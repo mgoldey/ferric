@@ -562,14 +562,11 @@ pub fn pdep_dynamic_polarizability_truncated(
     let b_ov = &inter.b_ov; // shape (naux, nov) — dressed B̃ = F·(Q|ia)
     let nocc = inter.nocc;
     let nvir = inter.nvir;
-    let nocc_total = inter.nocc_total;
-    let first_occ = inter.first_occ;
     let nov = nocc * nvir;
     let _naux = inter.naux;
 
     let eps = rhf.eps_r();
-    let eps_occ: Vec<f64> = eps[first_occ..first_occ + nocc].to_vec();
-    let eps_vir: Vec<f64> = eps[nocc_total..nocc_total + nvir].to_vec();
+    let (eps_occ, eps_vir) = inter.orbital_space().active_energies(eps);
     let mut e_ia = ndarray::Array1::<f64>::zeros(nov);
     for i in 0..nocc {
         for a in 0..nvir {
@@ -578,12 +575,7 @@ pub fn pdep_dynamic_polarizability_truncated(
     }
 
     let c = rhf.mos_r();
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + nocc])
-        .to_owned();
-    let c_vir = c
-        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
-        .to_owned();
+    let (c_occ, c_vir) = inter.orbital_space().active_blocks(c)?;
 
     // Becke grid + per-atom atom-centred AO dipoles (identical to full path).
     let grid_cfg = AtomicGridConfig::default();

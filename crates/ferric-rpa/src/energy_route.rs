@@ -225,7 +225,7 @@ pub fn run_pdep_rpa_energy(
     )?;
     t_setup.end();
     let freq = pool_charge.reserve_drpa_phase()?;
-    let (eps_occ, eps_vir) = active_energies(&inter, rhf);
+    let (eps_occ, eps_vir) = inter.orbital_space().active_energies(rhf.eps_r());
     aux_basis_log_det_energy(&inter, eps_occ, eps_vir, config, freq)
 }
 
@@ -382,17 +382,8 @@ pub(crate) fn energy_from_intermediates_panelled(
             ),
         );
     }
-    let (eps_occ, eps_vir) = active_energies(inter, rhf);
+    let (eps_occ, eps_vir) = inter.orbital_space().active_energies(rhf.eps_r());
     aux_basis_log_det_energy(inter, eps_occ, eps_vir, config, freq)
-}
-
-/// The active occupied and virtual orbital energies of `inter`.
-fn active_energies<'a>(inter: &RpaIntermediates, rhf: &'a ScfResult) -> (&'a [f64], &'a [f64]) {
-    let e = rhf.eps_r();
-    (
-        &e[inter.first_occ..inter.first_occ + inter.nocc],
-        &e[inter.nocc_total..inter.nocc_total + inter.nvir],
-    )
 }
 
 /// The aux-basis log-det route itself, once it is known to apply.

@@ -250,7 +250,7 @@ pub fn run_pdep_rpa_osv(
     let naux = inter.naux;
     let n_vir_red = dnv.n_vir_reduced;
 
-    let eps_occ: Vec<f64> = rhf.eps_r()[inter.first_occ..inter.first_occ + nocc].to_vec();
+    let (eps_occ, _) = inter.orbital_space().active_energies(rhf.eps_r());
     let eps_vir = dnv.eps_vir_reduced.clone();
     // Moved out of `dnv`, not cloned: `b_ov_pno` is never read through `dnv`
     // again (only the scalar `n_vir_reduced` is, below), so the clone was one

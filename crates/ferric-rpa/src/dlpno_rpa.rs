@@ -375,8 +375,8 @@ pub fn run_pdep_rpa_pno(
 
     let tr = build_dlpno_rpa_transform(&inter, eps, &domains, t_cut_pno)?;
 
-    let eps_occ: Vec<f64> = eps[inter.first_occ..inter.first_occ + inter.nocc].to_vec();
-    let e_c = rpa_energy_in_reduced_basis(&tr.b_ov_pno, &eps_occ, &tr.eps_vir_reduced, config)?;
+    let (eps_occ, _) = inter.orbital_space().active_energies(eps);
+    let e_c = rpa_energy_in_reduced_basis(&tr.b_ov_pno, eps_occ, &tr.eps_vir_reduced, config)?;
     let n = tr.n_vir_reduced;
     Ok((e_c, n, tr))
 }

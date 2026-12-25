@@ -143,7 +143,8 @@ fn boys_seed_one_spin(
     let first_occ = inter.first_occ;
     let b_ov = &inter.b_ov;
 
-    let c_occ_active = c_full.slice(s![.., first_occ..first_occ + nocc]).to_owned();
+    let active = inter.orbital_space().active_occupied();
+    let c_occ_active = active.columns(c_full).to_owned();
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
     // starting guess: convergence not needed (module docs)
     let boys = boys_localize(&c_occ_active, &dip, 200);
@@ -297,7 +298,8 @@ pub fn build_boys_seed(
 
     // Active-occupied canonical block (skip frozen core).
     let c_can = rhf.mos_r();
-    let c_occ_active = c_can.slice(s![.., first_occ..first_occ + nocc]).to_owned();
+    let space = inter.orbital_space();
+    let c_occ_active = space.active_occupied().columns(c_can).to_owned();
 
     // Dipole AO integrals at origin; Boys formula only needs the diagonal
     // differences and off-diagonals — origin choice is gauge-invariant for
@@ -321,8 +323,7 @@ pub fn build_boys_seed(
     let u_mix: Array2<f64> = c_occ_active.t().dot(&sc_loc); // (nocc, nocc)
 
     // Energy slices for the importance metric.
-    let eps_occ: Vec<f64> = rhf.eps_r()[first_occ..first_occ + nocc].to_vec();
-    let eps_vir: Vec<f64> = rhf.eps_r()[nocc_total..nocc_total + nvir].to_vec();
+    let (eps_occ, eps_vir) = space.active_energies(rhf.eps_r());
 
     let seed = match mode {
         BoysSeedMode::OccupiedOnly => {

@@ -644,11 +644,8 @@ pub fn build_screened_bov_boys(
     thresh: f64,
     dist_cutoff: f64,
 ) -> Result<(ScreenedBov, crate::boys_localize::BoysOccupied), FerricError> {
-    let nbas = obs.nbasis();
-    let nelec = mol.nelec() as usize;
-    let nocc_total = nelec / 2;
-    let nocc_active = ferric_mp2::rimp2::active_occ(nocc_total, frozen_core)?;
-    let _ = nbas;
+    let space = rhf.closed_shell_space(mol, frozen_core)?;
+    let (nocc_active, nocc_total) = (space.nocc, space.nocc_total);
 
     let boys = boys_localize_occupied(rhf, obs, frozen_core, nocc_active)?;
     let screened = build_screened_bov(

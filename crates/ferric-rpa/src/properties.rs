@@ -227,8 +227,6 @@ pub fn pdep_polarizability_static(
     let b_ov = &inter.b_ov; // shape (naux, nov)
     let nocc = inter.nocc;
     let nvir = inter.nvir;
-    let nocc_total = inter.nocc_total;
-    let first_occ = inter.first_occ;
     let naux = inter.naux;
     let nov = nocc * nvir;
     debug_assert_eq!(b_ov.shape(), &[naux, nov]);
@@ -248,18 +246,12 @@ pub fn pdep_polarizability_static(
     )?;
 
     let eps = rhf.eps_r();
-    let eps_occ: Vec<f64> = eps[first_occ..first_occ + nocc].to_vec();
-    let eps_vir: Vec<f64> = eps[nocc_total..nocc_total + nvir].to_vec();
+    let (eps_occ, eps_vir) = inter.orbital_space().active_energies(eps);
 
     // MO-basis dipole μ^d_{ia} = ⟨ψ_i|r_d|ψ_a⟩ from AO dipole + MO transform.
     let dip_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
     let c = rhf.mos_r();
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + nocc])
-        .to_owned();
-    let c_vir = c
-        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
-        .to_owned();
+    let (c_occ, c_vir) = inter.orbital_space().active_blocks(c)?;
     // mu_mo[d] : (nocc, nvir)
     let mu_mo: [Array2<f64>; 3] = std::array::from_fn(|d| {
         // C_occ^T · D^d_AO · C_vir
@@ -439,8 +431,6 @@ pub fn dielectric_spectrum_static(
     let b_ov = &inter.b_ov;
     let nocc = inter.nocc;
     let nvir = inter.nvir;
-    let nocc_total = inter.nocc_total;
-    let first_occ = inter.first_occ;
     let naux = inter.naux;
     let nov = nocc * nvir;
 
@@ -459,8 +449,7 @@ pub fn dielectric_spectrum_static(
     )?;
 
     let eps = rhf.eps_r();
-    let eps_occ: Vec<f64> = eps[first_occ..first_occ + nocc].to_vec();
-    let eps_vir: Vec<f64> = eps[nocc_total..nocc_total + nvir].to_vec();
+    let (eps_occ, eps_vir) = inter.orbital_space().active_energies(eps);
 
     let mut inv_de = ndarray::Array1::<f64>::zeros(nov);
     for i in 0..nocc {
@@ -566,43 +555,16 @@ pub fn pdep_polarizability_static_unrestricted(
 
     // Orbital-energy slices per spin.
     let eps_b_full: &[f64] = rhf.eps_b();
-    let eps_occ_a: Vec<f64> =
-        rhf.eps_a()[inter_a.first_occ..inter_a.first_occ + inter_a.nocc].to_vec();
-    let eps_vir_a: Vec<f64> =
-        rhf.eps_a()[inter_a.nocc_total..inter_a.nocc_total + inter_a.nvir].to_vec();
-    let eps_occ_b: Vec<f64> =
-        eps_b_full[inter_b.first_occ..inter_b.first_occ + inter_b.nocc].to_vec();
-    let eps_vir_b: Vec<f64> =
-        eps_b_full[inter_b.nocc_total..inter_b.nocc_total + inter_b.nvir].to_vec();
+    let (space_a, space_b) = (inter_a.orbital_space(), inter_b.orbital_space());
+    let (eps_occ_a, eps_vir_a) = space_a.active_energies(rhf.eps_a());
+    let (eps_occ_b, eps_vir_b) = space_b.active_energies(eps_b_full);
 
     // Per-spin MO-basis dipole μ_σ^d_{ia} = ⟨ψ_iσ|r_d|ψ_aσ⟩.
     let dip_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
     let c_a = rhf.mos_a();
     let c_b = rhf.mos_b();
-    let c_occ_a = c_a
-        .slice(ndarray::s![
-            ..,
-            inter_a.first_occ..inter_a.first_occ + inter_a.nocc
-        ])
-        .to_owned();
-    let c_vir_a = c_a
-        .slice(ndarray::s![
-            ..,
-            inter_a.nocc_total..inter_a.nocc_total + inter_a.nvir
-        ])
-        .to_owned();
-    let c_occ_b = c_b
-        .slice(ndarray::s![
-            ..,
-            inter_b.first_occ..inter_b.first_occ + inter_b.nocc
-        ])
-        .to_owned();
-    let c_vir_b = c_b
-        .slice(ndarray::s![
-            ..,
-            inter_b.nocc_total..inter_b.nocc_total + inter_b.nvir
-        ])
-        .to_owned();
+    let (c_occ_a, c_vir_a) = space_a.active_blocks(c_a)?;
+    let (c_occ_b, c_vir_b) = space_b.active_blocks(c_b)?;
     let mu_mo_a: [Array2<f64>; 3] =
         std::array::from_fn(|d| c_occ_a.t().dot(&dip_ao[d]).dot(&c_vir_a));
     let mu_mo_b: [Array2<f64>; 3] =
@@ -1484,8 +1446,7 @@ pub fn molecular_dynamic_polarizability(
         // Orbital-energy slices per spin.
         let eps_b_full: &[f64] = rhf.eps_b();
         let mk_eia = |inter: &ferric_mp2::rimp2::RpaIntermediates, eps_full: &[f64]| {
-            let eps_occ = &eps_full[inter.first_occ..inter.first_occ + inter.nocc];
-            let eps_vir = &eps_full[inter.nocc_total..inter.nocc_total + inter.nvir];
+            let (eps_occ, eps_vir) = inter.orbital_space().active_energies(eps_full);
             let mut v = ndarray::Array1::<f64>::zeros(inter.nocc * inter.nvir);
             for i in 0..inter.nocc {
                 for a in 0..inter.nvir {
@@ -1502,18 +1463,9 @@ pub fn molecular_dynamic_polarizability(
         let c_a = rhf.mos_a();
         let c_b = rhf.mos_b();
         let mk_mu = |inter: &ferric_mp2::rimp2::RpaIntermediates, c: &Array2<f64>| {
-            let c_occ = c
-                .slice(ndarray::s![
-                    ..,
-                    inter.first_occ..inter.first_occ + inter.nocc
-                ])
-                .to_owned();
-            let c_vir = c
-                .slice(ndarray::s![
-                    ..,
-                    inter.nocc_total..inter.nocc_total + inter.nvir
-                ])
-                .to_owned();
+            let space = inter.orbital_space();
+            let c_occ = space.active_occupied().columns(c).to_owned();
+            let c_vir = space.virtuals().columns(c).to_owned();
             let nov = inter.nocc * inter.nvir;
             let arr: [ndarray::Array1<f64>; 3] = std::array::from_fn(|d| {
                 if nov == 0 {
@@ -1633,8 +1585,6 @@ pub fn molecular_dynamic_polarizability(
     let b_ov = &inter.b_ov;
     let nocc = inter.nocc;
     let nvir = inter.nvir;
-    let nocc_total = inter.nocc_total;
-    let first_occ = inter.first_occ;
     let naux = inter.naux;
     let nov = nocc * nvir;
 
@@ -1660,8 +1610,7 @@ pub fn molecular_dynamic_polarizability(
     )?;
 
     let eps = rhf.eps_r();
-    let eps_occ: Vec<f64> = eps[first_occ..first_occ + nocc].to_vec();
-    let eps_vir: Vec<f64> = eps[nocc_total..nocc_total + nvir].to_vec();
+    let (eps_occ, eps_vir) = inter.orbital_space().active_energies(eps);
     let mut e_ia = ndarray::Array1::<f64>::zeros(nov);
     for i in 0..nocc {
         for a in 0..nvir {
@@ -1672,12 +1621,7 @@ pub fn molecular_dynamic_polarizability(
     // Lab-frame molecular dipole in the MO occ-vir basis.
     let dip_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
     let c = rhf.mos_r();
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + nocc])
-        .to_owned();
-    let c_vir = c
-        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
-        .to_owned();
+    let (c_occ, c_vir) = inter.orbital_space().active_blocks(c)?;
     let mu_flat: [ndarray::Array1<f64>; 3] = std::array::from_fn(|d| {
         let mo = c_occ.t().dot(&dip_ao[d]).dot(&c_vir);
         let mut v = ndarray::Array1::<f64>::zeros(nov);
@@ -1796,13 +1740,10 @@ pub fn molecular_dynamic_polarizability_pdep(
     let b_ov = &inter.b_ov; // V^{-1/2}-dressed occ-vir RI-MO tensor (naux × nov)
     let nocc = inter.nocc;
     let nvir = inter.nvir;
-    let nocc_total = inter.nocc_total;
-    let first_occ = inter.first_occ;
     let nov = nocc * nvir;
 
     let eps = rhf.eps_r();
-    let eps_occ: Vec<f64> = eps[first_occ..first_occ + nocc].to_vec();
-    let eps_vir: Vec<f64> = eps[nocc_total..nocc_total + nvir].to_vec();
+    let (eps_occ, eps_vir) = inter.orbital_space().active_energies(eps);
     let mut e_ia = ndarray::Array1::<f64>::zeros(nov);
     for i in 0..nocc {
         for a in 0..nvir {
@@ -1813,12 +1754,7 @@ pub fn molecular_dynamic_polarizability_pdep(
     // Lab-frame molecular dipole in the MO occ-vir basis (origin [0,0,0]).
     let dip_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
     let c = rhf.mos_r();
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + nocc])
-        .to_owned();
-    let c_vir = c
-        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
-        .to_owned();
+    let (c_occ, c_vir) = inter.orbital_space().active_blocks(c)?;
     let mu_flat: [ndarray::Array1<f64>; 3] = std::array::from_fn(|d| {
         let mo = c_occ.t().dot(&dip_ao[d]).dot(&c_vir);
         let mut v = ndarray::Array1::<f64>::zeros(nov);

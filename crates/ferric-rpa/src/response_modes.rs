@@ -170,8 +170,11 @@ pub fn response_modes(
 
     let dip_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
     let c = rhf.mos_r();
-    let c_occ = c.slice(ndarray::s![.., first_occ..first_occ + nocc]);
-    let c_vir = c.slice(ndarray::s![.., nocc_total..nocc_total + nvir]);
+    let space = inter.orbital_space();
+    let (c_occ, c_vir) = (
+        space.active_occupied().columns(c),
+        space.virtuals().columns(c),
+    );
     let mu: [Array1<f64>; 3] = std::array::from_fn(|d| {
         let m = c_occ.t().dot(&dip_ao[d]).dot(&c_vir);
         Array1::from_iter(m.iter().copied())

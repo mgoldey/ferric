@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use ferric_core::memory::pool::{self, Reservation};
 use ferric_core::mol::Molecule;
-use ferric_core::orbitals::OrbitalSpaces;
+use ferric_core::orbitals::{OrbitalSpace, OrbitalSpaces};
 use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -391,9 +391,8 @@ pub fn scan_charge_for(
     Ok((shape, charge_of(shape, cfg, budget, planes)))
 }
 
-/// The closed-shell preflight shape (the formula `compute_rpa_intermediates`
-/// uses for nocc/nvir). Cheap shape values only. `nmo` is the orbitals the
-/// reference retained, or before the SCF the basis size, their upper bound.
+/// The closed-shell preflight shape. `nmo` is the orbitals the reference
+/// retained, or before the SCF the basis size, their upper bound.
 fn scan_shape(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -401,14 +400,22 @@ fn scan_shape(
     dfbs: &PreparedBasis,
     cfg: &RsMp2RpaConfig,
 ) -> Result<crate::budget::PeakEstimateShape, FerricError> {
+    let space = OrbitalSpace::of_closed_shell(mol, nmo, cfg.frozen_core)?;
+    Ok(scan_shape_of(&space, obs, dfbs, cfg))
+}
+
+/// The preflight shape of one closed shell or spin. Cheap shape values only.
+fn scan_shape_of(
+    space: &OrbitalSpace,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    cfg: &RsMp2RpaConfig,
+) -> crate::budget::PeakEstimateShape {
     let naux = dfbs.nbasis();
-    let nbas = obs.nbasis();
-    let nocc_total = (mol.nelec() as usize) / 2;
-    let nocc = ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?;
-    Ok(crate::budget::PeakEstimateShape {
+    crate::budget::PeakEstimateShape {
         naux,
-        nocc,
-        nvir: nmo.saturating_sub(nocc_total),
+        nocc: space.nocc,
+        nvir: space.nvir,
         n_quad: cfg.drpa.quadrature.n_points,
         // One worker's scratch is the hard minimum of the spin and dRPA
         // phases; both run as many as the budget has room for.
@@ -416,12 +423,12 @@ fn scan_shape(
         // trunc_thresh is unknown pre-eigensolve; the default is 0.0 (keep-all).
         n_keep: naux,
         grid: None,
-        nao: nbas,
+        nao: obs.nbasis(),
         // rs-mp2-rpa consumes the RPA correlation energy only; it never asks
         // for inv_dielectric_freq, so the per-frequency stack is built,
         // consumed and dropped rather than retained.
         inv_dielectric: None,
-    })
+    }
 }
 
 /// What a scan's two frequency loops are sized against
@@ -1369,11 +1376,12 @@ impl SpinCase for ClosedCase<'_> {
         neg: &mut Self::Inter,
     ) -> Result<f64, FerricError> {
         let c = &self.ctx;
+        let (eps_occ, eps_vir) = pos.orbital_space().active_energies(self.eps);
         let channel = crate::energy::SignedChannel {
             pos: &pos.b_ov,
             neg: &neg.b_ov,
-            eps_occ: &self.eps[pos.first_occ..pos.first_occ + pos.nocc],
-            eps_vir: &self.eps[pos.nocc_total..pos.nocc_total + pos.nvir],
+            eps_occ,
+            eps_vir,
             prefactor: 4.0,
         };
         crate::energy::signed_drpa_energy_panelled(
@@ -1617,23 +1625,12 @@ fn scan_shapes_unrestricted(
     ),
     FerricError,
 > {
-    let closed = scan_shape(mol, obs, nmo[0], dfbs, cfg)?;
-    let nelec = mol.nelec() as i64;
-    let two_s = mol.multiplicity as i64 - 1;
-    let shape_for = |nocc_total: usize, nmo: usize| -> Result<_, FerricError> {
-        Ok(crate::budget::PeakEstimateShape {
-            nocc: ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?,
-            nvir: nmo.saturating_sub(nocc_total),
-            ..closed
-        })
-    };
-    let a = shape_for(((nelec + two_s) / 2) as usize, nmo[0])?;
+    let spaces = OrbitalSpaces::unrestricted(mol, nmo, cfg.frozen_core)?;
+    let [a, b] = spaces
+        .alpha_beta()?
+        .map(|space| scan_shape_of(space, obs, dfbs, cfg));
     // The AO tensor is spin-independent and charged once, on alpha.
-    let b = crate::budget::PeakEstimateShape {
-        nao: 0,
-        ..shape_for(((nelec - two_s) / 2) as usize, nmo[1])?
-    };
-    Ok((a, b))
+    Ok((a, crate::budget::PeakEstimateShape { nao: 0, ..b }))
 }
 
 /// [`crate::budget::scan_charge_unrestricted`] for `cfg` under `budget_bytes`.
@@ -2053,11 +2050,12 @@ impl SpinCase for OpenCase<'_> {
             n: &'a RpaIntermediates,
             eps: &'a [f64],
         ) -> crate::energy::SignedChannel<'a> {
+            let (eps_occ, eps_vir) = p.orbital_space().active_energies(eps);
             crate::energy::SignedChannel {
                 pos: &p.b_ov,
                 neg: &n.b_ov,
-                eps_occ: &eps[p.first_occ..p.first_occ + p.nocc],
-                eps_vir: &eps[p.nocc_total..p.nocc_total + p.nvir],
+                eps_occ,
+                eps_vir,
                 prefactor: 2.0,
             }
         }

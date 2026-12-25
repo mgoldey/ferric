@@ -378,12 +378,7 @@ impl ClosedResponse {
         let (first_occ, nocc_total) = (inter.first_occ, inter.nocc_total);
         let eps = rhf.eps_r();
         let c = rhf.mos_r();
-        let c_occ = c
-            .slice(ndarray::s![.., first_occ..first_occ + nocc])
-            .to_owned();
-        let c_vir = c
-            .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
-            .to_owned();
+        let (c_occ, c_vir) = inter.orbital_space().active_blocks(c)?;
         let mut e_ia = Array1::<f64>::zeros(nocc * nvir);
         for i in 0..nocc {
             for a in 0..nvir {
@@ -857,12 +852,9 @@ impl<'a> SpinChannel<'a> {
                 mu: std::array::from_fn(|_| Array1::zeros(1)),
             };
         }
-        let c_occ = c
-            .slice(ndarray::s![.., inter.first_occ..inter.first_occ + nocc])
-            .to_owned();
-        let c_vir = c
-            .slice(ndarray::s![.., inter.nocc_total..inter.nocc_total + nvir])
-            .to_owned();
+        let space = inter.orbital_space();
+        let c_occ = space.active_occupied().columns(c).to_owned();
+        let c_vir = space.virtuals().columns(c).to_owned();
         let ov = |ao: &Array2<f64>| flatten_ov(&c_occ.t().dot(ao).dot(&c_vir));
         Self {
             b_ov: &inter.b_ov,

@@ -663,13 +663,8 @@ pub(crate) fn stored_aux_summands(
     plan: &StoredPlan,
 ) -> Result<(Vec<f64>, usize, crate::quadrature::FrequencyGrid), FerricError> {
     let (mol, obs, dfbs, op, rhf) = sys;
-    let fc = config.frozen_core;
-    let nocc_total = (mol.nelec() as usize) / 2;
-    let nocc = ferric_mp2::rimp2::active_occ(nocc_total, fc)?;
-    let c = rhf.mos_r();
-    let nvir = ferric_core::orbitals::active_vir(c, nocc_total)?;
-    let c_occ = c.slice(s![.., fc..fc + nocc]).to_owned();
-    let c_vir = c.slice(s![.., nocc_total..nocc_total + nvir]).to_owned();
+    let space = rhf.closed_shell_space(mol, config.frozen_core)?;
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
     let m = ferric_mp2::metric_factor::MetricFactor::for_operator(op, dfbs)?.into_matrix()?;
     let budget = ao_source_budget(plan.ao_budget, dfbs.nbasis(), obs.nbasis())?;
     let mut src = ThreeIndexSource::build(op, obs, dfbs, budget)?;
@@ -678,8 +673,7 @@ pub(crate) fn stored_aux_summands(
     let coeffs = (&c_occ, &c_vir);
     let mut b = BOvPanels::build_in_passes(&mut src, &m, coeffs, widths, &plan.residency)?;
     t.end();
-    let e = rhf.eps_r();
-    let spin = (&e[fc..fc + nocc], &e[nocc_total..nocc_total + nvir]);
+    let spin = space.active_energies(rhf.eps_r());
     let grid = crate::quadrature::build_quadrature(&config.quadrature, &[spin])?;
     let t = crate::timing::Stage::start("pdep:freq_quad(aux-basis logdet, stored B)");
     let summands = b.trace_log_summands(spin.0, spin.1, &grid.freqs)?;

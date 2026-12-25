@@ -226,10 +226,7 @@ mod inner {
         let b_ov = &inter.b_ov;
         let nocc = inter.nocc;
         let nvir = inter.nvir;
-        let first_occ = inter.first_occ;
-        let nocc_total = inter.nocc_total;
-        let eps_occ: Vec<f64> = rhf.eps_r()[first_occ..first_occ + nocc].to_vec();
-        let eps_vir: Vec<f64> = rhf.eps_r()[nocc_total..nocc_total + nvir].to_vec();
+        let (eps_occ, eps_vir) = inter.orbital_space().active_energies(rhf.eps_r());
 
         // Steps 1-5: shared, replicated eigensolve (same function the serial
         // path uses).

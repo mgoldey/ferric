@@ -116,6 +116,7 @@ pub use energy_route::{
     run_pdep_rpa_energy_on, run_u_pdep_rpa_energy, run_u_pdep_rpa_energy_on, RpaEnergyRoute,
 };
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::{OrbitalSpace, OrbitalSpaces};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -591,12 +592,10 @@ pub(crate) fn closed_shell_charge(
     ),
     FerricError,
 > {
-    use ferric_mp2::rimp2::active_occ;
     let naux = dfbs.nbasis();
     let nbas = obs.nbasis();
-    let nocc_total = (mol.nelec() as usize) / 2;
-    let nocc = active_occ(nocc_total, config.frozen_core)?;
-    let nvir = nmo.saturating_sub(nocc_total);
+    let space = OrbitalSpace::of_closed_shell(mol, nmo, config.frozen_core)?;
+    let (nocc, nvir) = (space.nocc, space.nvir);
     let n_keep = naux; // trunc_thresh unknown pre-eigensolver; conservative upper bound
     let shape = budget::PeakEstimateShape {
         naux,
@@ -1062,15 +1061,10 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     config: &PdepRpaConfig,
 ) -> Result<EigensolveStage, FerricError> {
     let b_ov = &inter.b_ov;
-    let nocc = inter.nocc;
-    let nvir = inter.nvir;
     let naux = inter.naux;
-    let first_occ = inter.first_occ;
-    let nocc_total = inter.nocc_total;
 
     // Step 2: Extract orbital energy slices.
-    let eps_occ: Vec<f64> = rhf.eps_r()[first_occ..first_occ + nocc].to_vec();
-    let eps_vir: Vec<f64> = rhf.eps_r()[nocc_total..nocc_total + nvir].to_vec();
+    let (eps_occ, eps_vir) = inter.orbital_space().active_energies(rhf.eps_r());
 
     // Step 3: the static eigensolve at ω = 0.
     let max_vecs = projected_space(config, naux);
@@ -1284,12 +1278,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
 ) -> Result<PdepRpaResult, FerricError> {
     ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
     let b_ov = &inter.b_ov;
-    let nocc = inter.nocc;
-    let nvir = inter.nvir;
-    let first_occ = inter.first_occ;
-    let nocc_total = inter.nocc_total;
-    let eps_occ: Vec<f64> = rhf.eps_r()[first_occ..first_occ + nocc].to_vec();
-    let eps_vir: Vec<f64> = rhf.eps_r()[nocc_total..nocc_total + nvir].to_vec();
+    let (eps_occ, eps_vir) = inter.orbital_space().active_energies(rhf.eps_r());
 
     if config.need_inv_dielectric_freq && !matches!(config.chi0_backend, Chi0Backend::Dense) {
         return Err(FerricError::General(
@@ -1903,20 +1892,14 @@ fn u_pdep_preflight(
     config: &PdepRpaConfig,
 ) -> Result<UPdepPreflight, FerricError> {
     // Pre-flight peak-memory gate (M2-style fail-fast, see budget.rs). Cheap
-    // shape values only. Open-shell replicates compute_rpa_intermediates_spin's
-    // internal nocc_total/nocc/nvir formula for BOTH spins: both spins'
+    // shape values only, for BOTH spins: both spins'
     // planes stay resident through the spin-summed dielectric, while the AO
     // tensor lives through the builds only (`u_pdep_charge`).
     let nbas = obs.nbasis();
     let naux = dfbs.nbasis();
-    let nelec_total = mol.nelec() as usize;
-    let two_s = mol.multiplicity as i32 - 1;
-    let nocc_total_a = ((nelec_total as i32 + two_s) / 2) as usize;
-    let nocc_total_b = ((nelec_total as i32 - two_s) / 2) as usize;
-    let nocc_a = ferric_mp2::rimp2::active_occ(nocc_total_a, config.frozen_core)?;
-    let nocc_b = ferric_mp2::rimp2::active_occ(nocc_total_b, config.frozen_core)?;
-    let nvir_a = nmo[0].saturating_sub(nocc_total_a);
-    let nvir_b = nmo[1].saturating_sub(nocc_total_b);
+    let spaces = OrbitalSpaces::unrestricted(mol, nmo, config.frozen_core)?;
+    let [a, b] = spaces.alpha_beta()?;
+    let (nocc_a, nvir_a, nocc_b, nvir_b) = (a.nocc, a.nvir, b.nocc, b.nvir);
     let n_keep = naux;
     // The retained stack is spin-SUMMED, not per-spin: U-GW builds ONE
     // ε̃_U = I + Π_α + Π_β and inverts it, so there is a single n_quad x m^2
@@ -2076,18 +2059,11 @@ pub(crate) fn u_pdep_rpa_from_intermediates(
     rhf: &ScfResult,
     (config, freq, stack): (&PdepRpaConfig, energy::PanelAllowance, Tier),
 ) -> Result<PdepRpaResult, FerricError> {
-    let eps_occ_a: Vec<f64> =
-        rhf.eps_a()[inter_a.first_occ..inter_a.first_occ + inter_a.nocc].to_vec();
-    let eps_vir_a: Vec<f64> =
-        rhf.eps_a()[inter_a.nocc_total..inter_a.nocc_total + inter_a.nvir].to_vec();
     // `rhf` is UHF-shaped here (a ROHF input was semi-canonicalized above).
-    let eps_b_full: &[f64] = rhf.eps_b();
-    let eps_occ_b: Vec<f64> =
-        eps_b_full[inter_b.first_occ..inter_b.first_occ + inter_b.nocc].to_vec();
-    let eps_vir_b: Vec<f64> =
-        eps_b_full[inter_b.nocc_total..inter_b.nocc_total + inter_b.nvir].to_vec();
+    let (eps_occ_a, eps_vir_a) = inter_a.orbital_space().active_energies(rhf.eps_a());
+    let (eps_occ_b, eps_vir_b) = inter_b.orbital_space().active_energies(rhf.eps_b());
 
-    refuse_ungapped_spins([(&eps_occ_a, &eps_vir_a), (&eps_occ_b, &eps_vir_b)])?;
+    refuse_ungapped_spins([(eps_occ_a, eps_vir_a), (eps_occ_b, eps_vir_b)])?;
 
     // Everything below reads only the two intermediates, the four energy
     // slices and `config` (no mol/obs/dfbs/rhf), so it is shared verbatim with
