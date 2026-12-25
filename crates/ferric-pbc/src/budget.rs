@@ -15,6 +15,17 @@
 //! `ferric_core::memory::plan`'s module doc). It does not read RSS, so a gate
 //! decision is a pure function of the shapes and the budget (deterministic
 //! in tests).
+//!
+//! It is not an account of the process pool ([`ferric_core::memory::pool`]).
+//! What the pool has free changes while a run goes, and `Ledger::remaining`
+//! sets the lengths of the G-vector chunks, which regroup sums; and the kernels
+//! the periodic drivers call (ferric-scf, ferric-mp2, ferric-rpa) charge the
+//! pool themselves, so charging it here as well would refuse runs that fit.
+//!
+//! A tensor with a disk and a recomputed form is placed by
+//! [`ferric_tensors::store::decide_all`] within what the ledger has left, and
+//! the ledger is charged what its tier holds (the Gamma fit's `B`,
+//! `rsgdf::fit`).
 
 use ferric_core::memory::{check_alloc, resolve_budget_bytes};
 use ferric_core::FerricError;
@@ -36,35 +47,9 @@ pub fn derivative_budget(explicit: Option<usize>, resident_bytes: usize) -> usiz
     resolve(explicit).saturating_sub(resident_bytes).max(1)
 }
 
-/// The warning of a periodic run given storage `settings` (`key = value`, from
-/// `ferric_tensors::store::named_settings`): the periodic drivers keep their
-/// tensors in memory and refuse what does not fit, so the settings do nothing.
-/// `None` when there are none. The CLI and Python both print this text.
-pub fn storage_ignored_warning(settings: &[String]) -> Option<String> {
-    (!settings.is_empty()).then(|| {
-        format!(
-            "[memory] {} has no effect on a periodic run: its tensors stay in memory, and one \
-             that does not fit its budget is refused, not written to disk or recomputed",
-            settings.join(" and ")
-        )
-    })
-}
-
 #[cfg(test)]
 mod derivative_budget_tests {
-    use super::{derivative_budget, storage_ignored_warning};
-
-    #[test]
-    fn the_storage_warning_names_what_was_set_and_is_silent_otherwise() {
-        assert_eq!(storage_ignored_warning(&[]), None);
-        let set = [
-            "storage = \"disk\"".to_string(),
-            "scratch_dir = \"/x\"".into(),
-        ];
-        let w = storage_ignored_warning(&set).unwrap();
-        assert!(set.iter().all(|s| w.contains(s)), "{w}");
-        assert!(w.contains("no effect on a periodic run"), "{w}");
-    }
+    use super::derivative_budget;
 
     #[test]
     fn subtracts_the_resident_bytes_and_floors_at_one() {
