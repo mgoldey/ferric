@@ -59,7 +59,16 @@ pub fn dense_symmetric(a: Array2<f64>, wanted: Wanted) -> Result<DensePairs, Fer
 /// [`ferric_core::linalg::eigh_dc`], whose divide and conquer is faster but
 /// needs four more matrices of this size: [`whole_space_peak_elems`] plans for
 /// a workspace of a few vectors, and a job that fits today has to keep fitting.
-fn eigh(a: Array2<f64>) -> Result<(Vec<f64>, Array2<f64>), FerricError> {
+fn eigh(mut a: Array2<f64>) -> Result<(Vec<f64>, Array2<f64>), FerricError> {
+    // Which triangle `UPLO::Upper` means depends on the memory order of `a`
+    // (`ndarray-linalg` swaps the axes of a row-major array), so both hold it.
+    if a.is_square() {
+        for i in 0..a.nrows() {
+            for j in 0..i {
+                a[[i, j]] = a[[j, i]];
+            }
+        }
+    }
     let (theta, y) = a
         .eigh_into(UPLO::Upper)
         .map_err(|e| FerricError::Lapack(format!("dense symmetric eigensolve: {e}")))?;
