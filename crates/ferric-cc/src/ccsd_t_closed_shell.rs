@@ -1406,7 +1406,7 @@ pub fn ccsd_t_closed_shell(
     phases.stop(tok);
 
     let (eo, ev) = space.active_energies(rhf.eps_r());
-    let eijk = occupied_sums(&eo);
+    let eijk = occupied_sums(eo);
 
     // Banded parallel reduction over (a,b) jobs, a<=b, each running c=b..nv.
     // Band width is a pure function of (no, nv) and the byte budget (never the
@@ -1471,7 +1471,7 @@ pub fn ccsd_t_closed_shell(
                 nv,
             },
             eijk: &eijk,
-            ev: &ev,
+            ev,
             no,
             nv,
             nc,

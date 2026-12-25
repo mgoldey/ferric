@@ -602,9 +602,9 @@ pub fn pdep_polarizability_static_unrestricted(
     };
 
     let (mu_flat_a, mu_flat_inv_a, inv_de_a) =
-        build_flats(inter_a.nocc, inter_a.nvir, &eps_occ_a, &eps_vir_a, &mu_mo_a);
+        build_flats(inter_a.nocc, inter_a.nvir, eps_occ_a, eps_vir_a, &mu_mo_a);
     let (mu_flat_b, mu_flat_inv_b, inv_de_b) =
-        build_flats(inter_b.nocc, inter_b.nvir, &eps_occ_b, &eps_vir_b, &mu_mo_b);
+        build_flats(inter_b.nocc, inter_b.nvir, eps_occ_b, eps_vir_b, &mu_mo_b);
 
     // w_σ^d_P = Σ_ia B̃_σ^P_ia · μ_σ^d_ia / Δε_iaσ ; total w^d = w_α^d + w_β^d
     let w_a: [ndarray::Array1<f64>; 3] =

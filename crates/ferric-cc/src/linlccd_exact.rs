@@ -254,8 +254,8 @@ pub fn linlccd_exact(
     let (eo, ev) = space.active_energies(rhf.eps_r());
     solve_spin_orbital(
         SoBlocks { v_oovv, oooo, vvvv },
-        &eo,
-        &ev,
+        eo,
+        ev,
         cfg,
         diis,
         &format!("exact LinLCCD {variant:?}"),

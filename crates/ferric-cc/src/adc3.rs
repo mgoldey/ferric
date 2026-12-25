@@ -615,7 +615,7 @@ impl Adc3Operator {
         // t_ijab = (ia|jb) / D; E_MP2 = Σ (2 t − t_ba)(ia|jb).
         let ovov = ein("Pia,Pjb->ijab", &b_ov, &b_ov)?;
         let mut t2_1 = ovov.clone();
-        divide_by_denominator(&mut t2_1, &eo, &ev, 2);
+        divide_by_denominator(&mut t2_1, eo, ev, 2);
         let theta = crate::eom_ccsd::theta_of(&t2_1);
         let e_mp2 = theta
             .iter()
@@ -639,11 +639,11 @@ impl Adc3Operator {
             t1_2: ArrayD::zeros(IxDyn(&[0])),
         };
         drop((b_ov, b_oo, b_vv, b_vo));
-        let (t1_2, t2_2) = second_order_amplitudes(&g, &eo, &ev)?;
+        let (t1_2, t2_2) = second_order_amplitudes(&g, eo, ev)?;
         g.t1_2 = t1_2;
         g.t2_2 = t2_2;
 
-        let mut m = M11Builder::new(&eo, &ev);
+        let mut m = M11Builder::new(eo, ev);
         m11_from_terms(&mut m, &g)?;
         let m11 =
             m.m.into_shape_with_order((nov, nov))

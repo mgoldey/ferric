@@ -28,7 +28,7 @@ pub struct SignedBOv<'a> {
 const PAIR_COLUMNS: usize = 256;
 
 /// The blocks of right occupied orbitals (`nvir` columns each) the pair loops
-/// form `g_i` in: whole orbitals, at least [`PAIR_COLUMNS`] columns, a multiple
+/// form `g_i` in: whole orbitals, at least `PAIR_COLUMNS` columns, a multiple
 /// of the dressing's blocks. The orbitals held at once (all, or a panel off
 /// memory) then change no GEMM.
 pub fn pair_grid(nocc: usize, nvir: usize) -> Grid {
@@ -58,7 +58,7 @@ pub(crate) fn pair_gemm(
     }
 }
 
-/// `b_iᵀ b_r` by [`pair_gemm`].
+/// `b_iᵀ b_r` by `pair_gemm`.
 pub fn pair_block(
     b_i: &ndarray::ArrayView2<'_, f64>,
     b_r: &ndarray::ArrayView2<'_, f64>,

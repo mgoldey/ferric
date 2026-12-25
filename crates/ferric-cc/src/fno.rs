@@ -453,7 +453,7 @@ fn fno_reference_impl(
             let mut e = 0.0;
             for j in 0..no {
                 let k = pair_k(&b_ipa, i, j);
-                e += pair_energy(&k, eo[i] + eo[j], &ev);
+                e += pair_energy(&k, eo[i] + eo[j], ev);
                 let mut t = k;
                 for a in 0..nv {
                     for b in 0..nv {
@@ -517,7 +517,7 @@ fn fno_reference_impl(
 
     // Kept NOs (n_drop..nv), semicanonicalized in the kept space.
     let u = nos.slice(s![.., n_drop..]).to_owned(); // nv x nv_kept
-    let mut f_kept = u.t().dot(&Array2::from_diag(&ndarray::arr1(&ev)).dot(&u));
+    let mut f_kept = u.t().dot(&Array2::from_diag(&ndarray::arr1(ev)).dot(&u));
     let f_kept_t = f_kept.t().to_owned();
     f_kept = 0.5 * (&f_kept + &f_kept_t);
     #[allow(unused_mut)]

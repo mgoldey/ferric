@@ -822,7 +822,7 @@ impl EomCcsdOperator {
         let blocks = build_blocks(obs, dfbs, op, &c_occ, &c_vir, (route, workers), ao)?;
         let t1 = t1.clone().into_dyn();
         let t2 = t2.clone().into_dyn();
-        let imds = intermediates(&t1, &t2, &blocks, &eo, &ev)?;
+        let imds = intermediates(&t1, &t2, &blocks, eo, ev)?;
         Ok(Self {
             no,
             nv,

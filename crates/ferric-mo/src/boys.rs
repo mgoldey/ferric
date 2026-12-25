@@ -277,7 +277,7 @@ fn boys_sweeps_then_newton(
 #[derive(Debug)]
 pub struct BoysNewtonEnd {
     /// The orbitals ([`boys_newton_finish`]) or the rotation to them
-    /// ([`boys_newton_maximum`]).
+    /// (`boys_newton_maximum`).
     pub orbitals: Array2<f64>,
     /// Newton iterations.
     pub iters: usize,

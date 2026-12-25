@@ -573,7 +573,7 @@ pub(crate) fn cs_linlccd(
         let (correlation_energy, t2) = hh_direct::solve(
             b_ov.into_inner(),
             b_oo.map(|b| b.into_inner()),
-            (&eo, &ev),
+            (eo, ev),
             panel_virtuals,
         )?;
         return Ok(CcResult {
@@ -613,7 +613,7 @@ pub(crate) fn cs_linlccd(
     let shape_error = |e: ndarray::ShapeError| FerricError::General(format!("LinLCCD t2: {e}"));
     let mut t = ArrayD::<f64>::zeros(dims.clone());
     load_drivers(&v, flat(&mut t), |_, _| {})?;
-    over_denominators(flat(&mut t), &eo, &ev);
+    over_denominators(flat(&mut t), eo, ev);
     let mut r = ArrayD::<f64>::zeros(dims.clone());
     let mut e_old = 0.0;
     for iter in 0..cfg.max_iter {
@@ -636,7 +636,7 @@ pub(crate) fn cs_linlccd(
         e_old = e_corr;
 
         add_ladders(&t, w_hh.as_ref(), pp.as_ref(), &mut r)?;
-        over_denominators(flat(&mut r), &eo, &ev);
+        over_denominators(flat(&mut r), eo, ev);
         if let Some(diis) = diis.as_mut() {
             // The old amplitudes' buffer becomes the error vector.
             flat(&mut t)

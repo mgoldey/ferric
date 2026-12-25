@@ -440,7 +440,7 @@ pub fn usable_source_budget(
     source_budget.max(least_source_bytes(naux, nao)).min(budget)
 }
 
-/// Two blocks of [`MIN_SPLIT_SOURCE_ROWS`] raw aux rows, or the whole tensor.
+/// Two blocks of `MIN_SPLIT_SOURCE_ROWS` raw aux rows, or the whole tensor.
 pub fn least_source_bytes(naux: usize, nao: usize) -> usize {
     (2 * MIN_SPLIT_SOURCE_ROWS)
         .min(naux)
@@ -758,7 +758,7 @@ impl RowPanelShape {
         self.cols.saturating_mul(8).max(1)
     }
 
-    /// The least bytes [`place_rows`] admits under `policy`: the whole tensor
+    /// The least bytes `place_rows` admits under `policy`: the whole tensor
     /// in memory, else its lowest panels. A recomputed panel has none being read
     /// ahead of it, so one fewer is live than on disk.
     pub fn least_bytes(&self, policy: ferric_tensors::store::StoragePolicy) -> usize {

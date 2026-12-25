@@ -399,8 +399,8 @@ pub fn linlccd_spin_orbital(
     let (eo, ev) = space.active_energies(rhf.eps_r());
     solve_spin_orbital(
         SoBlocks { v_oovv, oooo, vvvv },
-        &eo,
-        &ev,
+        eo,
+        ev,
         cfg,
         diis,
         &format!("LinLCCD {variant:?}"),

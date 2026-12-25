@@ -1189,7 +1189,7 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     let eigenpotentials_aux = inter.v_inv_sqrt.t().dot(&eigenvectors);
 
     // Step 5: Build quadrature grid.
-    let grid = quadrature::build_quadrature(&config.quadrature, &[(&eps_occ, &eps_vir)])?;
+    let grid = quadrature::build_quadrature(&config.quadrature, &[(eps_occ, eps_vir)])?;
     let (quad_freqs, quad_weights) = (grid.freqs, grid.weights);
 
     Ok(EigensolveStage {
@@ -1309,7 +1309,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
         Some(energy::eval_trace_log_summands_panelled(
             &eigenvectors,
             b_ov,
-            (&eps_occ, &eps_vir),
+            (eps_occ, eps_vir),
             &quad_freqs,
             freq,
         )?)
@@ -1326,7 +1326,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
             None => energy::eval_eigenvalues_panelled(
                 &eigenvectors,
                 b_ov,
-                (&eps_occ, &eps_vir),
+                (eps_occ, eps_vir),
                 &quad_freqs,
                 freq,
             )?,
@@ -1335,8 +1335,8 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
             Some(q) => energy::eval_eigenvalues_at_frequencies_laplace(
                 &eigenvectors,
                 b_ov,
-                &eps_occ,
-                &eps_vir,
+                eps_occ,
+                eps_vir,
                 &quad_freqs,
                 q,
                 freq,
@@ -1355,8 +1355,8 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
         (true, None) => Some(energy::eval_inv_dielectric_matrices(
             &eigenvectors,
             b_ov,
-            &eps_occ,
-            &eps_vir,
+            eps_occ,
+            eps_vir,
             &quad_freqs,
             (freq, stack),
         )?),
@@ -1392,8 +1392,8 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
     let e_rpa_dft_diag = if config.run_diagnostics {
         Some(diagnostics::ri_drpa_energy(
             b_ov,
-            &eps_occ,
-            &eps_vir,
+            eps_occ,
+            eps_vir,
             &quad_freqs,
             &quad_weights,
             config.memory_budget_bytes,
@@ -2071,8 +2071,8 @@ pub(crate) fn u_pdep_rpa_from_intermediates(
     u_pdep_rpa_core(
         inter_a,
         inter_b,
-        (&eps_occ_a, &eps_vir_a),
-        (&eps_occ_b, &eps_vir_b),
+        (eps_occ_a, eps_vir_a),
+        (eps_occ_b, eps_vir_b),
         (config, freq, stack),
     )
 }

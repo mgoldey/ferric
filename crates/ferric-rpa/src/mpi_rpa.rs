@@ -224,8 +224,6 @@ mod inner {
         let freq = charge.reserve_drpa_phase();
         let freq = agree_ok(ctx, freq, "PDEP-RPA eigensolve charge")?;
         let b_ov = &inter.b_ov;
-        let nocc = inter.nocc;
-        let nvir = inter.nvir;
         let (eps_occ, eps_vir) = inter.orbital_space().active_energies(rhf.eps_r());
 
         // Steps 1-5: shared, replicated eigensolve (same function the serial
@@ -241,7 +239,7 @@ mod inner {
         let eigenvalues_freq = eval_eigenvalues_at_frequencies_mpi(
             ctx,
             (&stage.eigenvectors, b_ov),
-            (&eps_occ, &eps_vir),
+            (eps_occ, eps_vir),
             &stage.quad_freqs,
             freq,
         )?;
@@ -250,7 +248,7 @@ mod inner {
             Some(eval_inv_dielectric_matrices_mpi(
                 ctx,
                 (&stage.eigenvectors, b_ov),
-                (&eps_occ, &eps_vir),
+                (eps_occ, eps_vir),
                 &stage.quad_freqs,
                 (freq, charge.stack),
             )?)
