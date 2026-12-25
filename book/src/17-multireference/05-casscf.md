@@ -404,6 +404,12 @@ the core rotation and $D^a = C_a\gamma C_a^\mathsf{T}$ by the active
 rotation, so $F^I$ and $F^A$ in $C'$ are the rotated matrices up to the CI
 error of the second solve. `mo_energy` is the diagonal of $F^T$ in $C'$.
 
+Core or virtual orbitals closer than $10^{-6}$ Ha form a degenerate group. Their
+order and orientation come from the molecule's axes, not from their energies,
+which differ there only by rounding and convergence. `mo_energy` can then
+decrease inside a group by up to the group's splitting ($2.4\times10^{-11}$ Ha in
+O2), and an off-diagonal element of $F^T$ can reach half of it.
+
 ### Limits of the method as built
 
 Lowest root, no state averaging. The first macro iteration solves for the lowest

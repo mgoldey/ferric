@@ -229,7 +229,10 @@ virtual blocks of $F^I + F^A$ (ascending) and turns the active orbitals into
 natural orbitals (occupations descending), then solves the CAS-CI again in
 those orbitals, so `ci_vector`, `dm1` and `dm2` are in the returned
 `mo_coeff`. The energy is unchanged. `mo_energy` is the diagonal of
-$F^I + F^A$; it is `None` without canonicalization.
+$F^I + F^A$; it is `None` without canonicalization. Degenerate core or virtual
+orbitals (closer than $10^{-6}$ Ha) take their order and orientation from the
+molecule's axes, so `mo_energy` may decrease inside such a pair by up to its
+splitting.
 
 `n_elec_active = (n_alpha, n_beta)` with `n_alpha != n_beta` gives the lowest
 state of that $M_s$ sector, with one restricted orbital set and a doubly

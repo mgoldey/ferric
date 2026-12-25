@@ -1095,9 +1095,10 @@ pub struct CasScfResult {
 /// Canonical orbitals at the point `pt` evaluated at orbitals `c`.
 ///
 /// The core and virtual blocks of `F^T = F^I + F^A` (MO basis) are
-/// diagonalized, eigenvalues ascending and degenerate orbitals oriented by the
-/// molecule's axes ([`crate::canonical`]), and the active orbitals become the
-/// eigenvectors of the 1-RDM `γ`, occupations descending. Each new column
+/// diagonalized, eigenvalues ascending; the order and orientation inside a
+/// degenerate group come from the molecule's axes ([`crate::canonical`]). The
+/// active orbitals become the eigenvectors of the 1-RDM `γ`, occupations
+/// descending. Each new column
 /// is signed by [`sign_reference`]: its first AO coefficient within a
 /// relative 1e-6 of the largest magnitude is positive (the first index
 /// breaks the ties between symmetry-equivalent atoms). All three rotations
