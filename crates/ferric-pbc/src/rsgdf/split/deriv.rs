@@ -151,11 +151,6 @@ impl Stored for Sr3Contrib {
 }
 
 impl SplitPlan {
-    /// Whether any aux primitive moved (else the unsplit LR code runs).
-    pub(in crate::rsgdf) fn moves_aux(&self) -> bool {
-        !self.aux.s_sh.is_empty()
-    }
-
     /// Pool of erfc(ω) 3-centre derivative engines over the pair-piece orbital basis and the aux
     /// pieces, one per rayon worker.
     fn sr3_deriv_pool(&self, st: &Stage<'_>) -> Result<EnginePool, FerricError> {

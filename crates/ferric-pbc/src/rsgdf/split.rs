@@ -77,10 +77,11 @@
 //! `Production` only.
 
 use super::{
-    aux_ft_shells, copy_pair_rows_mirrored, dot3, lr_chunks, lr_gemms, pack_pair_ft, pair_bound,
+    add_clock, aux_ft_shells, copy_pair_rows_mirrored, dot3, lr_chunks, pack_pair_ft, pair_bound,
     segment_distance, subtract_g0_metric, subtract_g0_three, sum_counts_in_pair_order,
-    sum_s2_counts, unordered_pairs, AuxWindow, G0Handling, GShell, LrKernel, PackBufs, RsGdfConfig,
-    SrBinning, Stage, ENGINE_PRECISION, LR_GEMM_ROW_BLOCK, SUB_AUX_FT, SUB_P_PACK, SUB_XY_PACK,
+    sum_s2_counts, unordered_pairs, AuxWindow, G0Handling, GShell, LrKernel, LrTargets, PackBufs,
+    RsGdfConfig, SrBinning, Stage, ENGINE_PRECISION, LR_GEMM_ROW_BLOCK, SUB_AUX_FT, SUB_P_PACK,
+    SUB_XY_PACK,
 };
 use crate::budget::{bytes_of, Ledger};
 use crate::hcore::ONE_E_ENGINE_PRECISION;
@@ -96,7 +97,7 @@ use ferric_integrals::engine::Engine;
 use ferric_integrals::engine_pool::EnginePool;
 use ferric_integrals::ffi;
 use ferric_integrals::operator::Operator;
-use ndarray::{s, Array2, Array3};
+use ndarray::{Array2, Array3};
 use num_complex::Complex64;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -630,8 +631,8 @@ impl SplitPlan {
             .filter(|_| !self.aux.c_sh.is_empty())
     }
 
-    /// Whether the LR sink holds the split's extra aux rows
-    /// ([`moved_aux_extra_bytes_per_g`]).
+    /// Whether any aux primitive moved: the LR sink then holds the split's extra
+    /// aux rows ([`moved_aux_extra_bytes_per_g`]); else the unsplit LR code runs.
     pub(super) fn moves_aux(&self) -> bool {
         !self.aux.s_sh.is_empty()
     }
@@ -1250,16 +1251,15 @@ impl SplitPlan {
         &self,
         st: &Stage<'_>,
         gv: &[[f64; 3]],
-        mut j2: Option<&mut Array2<f64>>,
-        mut j3: Option<&mut Array2<f64>>,
+        j2: Option<&mut Array2<f64>>,
+        j3: Option<&mut Array2<f64>>,
         chunk_budget: usize,
         kernel: LrKernel,
         sub: &mut PbcTimings,
     ) -> Result<(usize, f64, Option<f64>), FerricError> {
         let naux = st.aux.nbasis();
-        let cols = st.win.block_cols(&st.aux_sh);
-        let win = st.win.f.clone();
         let with_pairs = j3.is_some();
+        let mut to = LrTargets::new(st, j2, j3, kernel);
         let (vol, omega) = (st.cell.volume(), st.omega);
         let extra_per_g = moved_aux_extra_bytes_per_g(st.obs.nbasis(), naux);
         let pair_ft_thresh = (0.01 * st.thresh).min(DEFAULT_PAIR_FT_THRESH);
@@ -1297,21 +1297,8 @@ impl SplitPlan {
             }
             sink_t.stop_sub(SUB_XY_PACK, &c);
             // Re[conj(A) B] = A.re B.re + A.im B.im
-            let j2_terms: [(&Array2<f64>, &Array2<f64>); 4] =
-                [(&yr, &xr), (&yi, &xi), (&xcwr, &xsr), (&xcwi, &xsi)];
-            let j3_terms = packed.map(|(pr, pim)| {
-                [
-                    (pr, yr.slice(s![win.clone(), ..])),
-                    (pim, yi.slice(s![win.clone(), ..])),
-                ]
-            });
-            lr_gemms(
-                j3.as_deref_mut().zip(j3_terms.as_ref().map(|t| &t[..])),
-                &cols,
-                j2.as_deref_mut().map(|j2| (j2, &j2_terms[..])),
-                kernel,
-                &mut sink_t,
-            );
+            let j2_terms = [(&yr, &xr), (&yi, &xi), (&xcwr, &xsr), (&xcwi, &xsi)];
+            to.add(packed, (&yr, &yi), &j2_terms, &mut sink_t);
             add_clock(&mut sink_wall, &mut sink_cpu, clock.elapsed());
             Ok(())
         };
@@ -1349,15 +1336,14 @@ impl SplitPlan {
         let ns = sm.prep.nbasis();
         let ns2 = ns * ns;
         let naux = st.aux.nbasis();
-        let cols = st.win.block_cols(&st.aux_sh);
-        let win = st.win.f.clone();
         let (vol, omega) = (st.cell.volume(), st.omega);
         let extra_per_g = ns2
             .saturating_mul(16)
             .saturating_add(naux.saturating_mul(32))
             .saturating_add(64);
         let pair_ft_thresh = (0.01 * st.thresh).min(DEFAULT_PAIR_FT_THRESH);
-        let mut acc = Array2::<f64>::zeros((ns2, win.len()));
+        let mut acc = Array2::<f64>::zeros((ns2, st.win.len()));
+        let mut to = LrTargets::new(st, None, Some(&mut acc), kernel);
         let (mut sink_wall, mut sink_cpu) = (0.0_f64, None::<f64>);
         let mut sink_t = PbcTimings::default();
         let mut bufs = PackBufs::default();
@@ -1382,19 +1368,7 @@ impl SplitPlan {
                 }
             }
             sink_t.stop_sub(SUB_XY_PACK, &c);
-            let terms = packed.map(|(pr, pim)| {
-                [
-                    (pr, xcwr.slice(s![win.clone(), ..])),
-                    (pim, xcwi.slice(s![win.clone(), ..])),
-                ]
-            });
-            lr_gemms(
-                terms.as_ref().map(|t| (&mut acc, &t[..])),
-                &cols,
-                None,
-                kernel,
-                &mut sink_t,
-            );
+            to.add(packed, (&xcwr, &xcwi), &[], &mut sink_t);
             add_clock(&mut sink_wall, &mut sink_cpu, clock.elapsed());
             Ok(())
         };
@@ -1469,15 +1443,6 @@ fn kernel_weights(g: &[f64; 3], vol: f64, omega: f64) -> (f64, f64) {
     let full = 2.0 / vol * 4.0 * PI / g2;
     let x = g2 / (4.0 * omega * omega);
     (full * (-x).exp(), -full * (-x).exp_m1())
-}
-
-/// Accumulates a `(wall, cpu)` clock reading: `wall` always adds; `cpu` becomes `Some` once any
-/// reading carries a CPU time.
-fn add_clock(wall: &mut f64, cpu: &mut Option<f64>, (w, c): (f64, Option<f64>)) {
-    *wall += w;
-    if let Some(c) = c {
-        *cpu = Some(cpu.unwrap_or(0.0) + c);
-    }
 }
 
 // ---------------------------------------------------------------------------

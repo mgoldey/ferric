@@ -90,6 +90,7 @@ use crate::drpa::{
 use crate::ewald::madelung_constant;
 use crate::lattice::Cell;
 use crate::mp2::{occupied_shift, GammaMp2Config, GammaMp2Integrals, Mp2Denominators};
+use crate::rsgdf::RsGdf;
 use crate::uhf::nocc_ab;
 use ferric_core::FerricError;
 use ferric_mp2::rimp2::{active_occ, RpaIntermediates};
@@ -265,20 +266,6 @@ fn spaces<'r>(
         madelung,
         occ_shift,
     })
-}
-
-/// `B[k, ia]` for one spin; a zero-width `(naux, 0)` block for an empty
-/// channel (no zero-size GEMM is formed). `spare` as in [`RsGdf::b_ov`].
-fn b_ov_spin(
-    gdf: &RsGdf,
-    sp: &USpaces<'_>,
-    s: usize,
-    spare: usize,
-) -> Result<Array2<f64>, FerricError> {
-    if !sp.live(s) {
-        return Ok(Array2::zeros((gdf.b_dim().0, 0)));
-    }
-    gdf.b_ov(sp.c_occ(s), sp.c_vir(s), spare)
 }
 
 /// Bytes of the wider spin's half-transform of one aux group of `B`.
@@ -684,13 +671,13 @@ pub fn gamma_ump2(
             )?;
             let spare = half + ledger.remaining();
             let ia = intermediates(
-                b_ov_spin(gdf, &sp, 0, spare)?,
+                gdf.b_ov(sp.c_occ(0), sp.c_vir(0), spare)?,
                 Array2::zeros((naux, 0)),
                 &sp,
                 0,
             );
             let ib = intermediates(
-                b_ov_spin(gdf, &sp, 1, spare)?,
+                gdf.b_ov(sp.c_occ(1), sp.c_vir(1), spare)?,
                 Array2::zeros((naux, 0)),
                 &sp,
                 1,
@@ -830,8 +817,13 @@ pub fn gamma_urpa(
             // wrong eigenpotentials when it did not.
             let f = w.t().to_owned();
             let spare = half + ledger.remaining();
-            let ia = intermediates(b_ov_spin(gdf, &sp, 0, spare)?, f.clone(), &sp, 0);
-            let ib = intermediates(b_ov_spin(gdf, &sp, 1, spare)?, f, &sp, 1);
+            let ia = intermediates(
+                gdf.b_ov(sp.c_occ(0), sp.c_vir(0), spare)?,
+                f.clone(),
+                &sp,
+                0,
+            );
+            let ib = intermediates(gdf.b_ov(sp.c_occ(1), sp.c_vir(1), spare)?, f, &sp, 1);
             let r = run_u_pdep_rpa_from_parts(
                 &ia,
                 &ib,

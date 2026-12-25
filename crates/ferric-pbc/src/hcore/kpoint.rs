@@ -752,17 +752,14 @@ impl<'a> SrKCtx<'a> {
         let out = Mutex::new((0..nk).map(|_| czero(n)).collect::<Vec<_>>());
         let skip_diag = mutant == Some(KHcorePairMutant::SkipDiagonal);
         let pairs = unordered_pairs(nsh);
-        let counts: Vec<Result<usize, FerricError>> = width.install(WALK, || {
-            pairs
-                .par_iter()
-                .map(|&(i1, i2)| {
-                    if skip_diag && i1 == i2 {
-                        return Ok(0);
-                    }
-                    self.pair_task(&pool, i1, i2, &out, mutant)
-                })
-                .collect()
-        })?;
+        let task = |&(i1, i2): &(usize, usize)| {
+            if skip_diag && i1 == i2 {
+                return Ok(0);
+            }
+            self.pair_task(&pool, i1, i2, &out, mutant)
+        };
+        let walk = || pairs.par_iter().map(task).collect::<Vec<_>>();
+        let counts: Vec<Result<usize, FerricError>> = width.install(WALK, walk)?;
         let (n_triplets, n_ordered) = sum_s2_pair_counts(&pairs, counts)?;
         Ok((
             out.into_inner().unwrap_or_else(|e| e.into_inner()),
