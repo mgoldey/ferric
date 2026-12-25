@@ -1,0 +1,15 @@
+# RI-K in localized orbitals, dropping what falls below a tolerance in Hartree.
+# Measured: E(approximate) - E(exact) = -5.6e-08 Hartree.
+[molecule]
+xyz = "testdata/molecules/alkane_4.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "rhf"
+
+[scf]
+df_j_aux = "def2-universal-jkfit"
+df_k_aux = "def2-universal-jkfit"
+ri_k_local = 1e-3

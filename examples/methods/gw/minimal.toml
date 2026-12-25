@@ -1,0 +1,9 @@
+# G0W0 quasiparticle energies on Hartree-Fock, HOMO-2 to LUMO+2.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "gw"

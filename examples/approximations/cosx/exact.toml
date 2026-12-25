@@ -1,0 +1,9 @@
+# Exact exchange from four-centre integrals.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "rhf"

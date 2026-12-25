@@ -3,6 +3,12 @@ name = "ferric-cuest"
 version = "0.1.0"
 license.workspace = true
 edition = "2021"
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Optional NVIDIA cuEST backend (GPU Gaussian-basis matrix quantities) for ferric"
 
 [lints]

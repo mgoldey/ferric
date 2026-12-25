@@ -1,0 +1,12 @@
+# The three lowest singlet excitations, full linear-response TDDFT.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "tddft"
+
+[tddft]
+xc = "PBE"

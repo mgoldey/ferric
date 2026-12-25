@@ -1,0 +1,9 @@
+# RI-MP2 with the Coulomb fitting metric.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "rimp2"

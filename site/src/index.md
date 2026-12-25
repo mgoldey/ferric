@@ -56,7 +56,7 @@ and what to cite.
 | Coming from PySCF | [For PySCF users](./using/pyscf-users.md) |
 | Working on drug-discovery workflows | [End-to-end applications](./using/applications.md) and [QM/MM](./using/qmmm.md) |
 | Driving ferric from ASE, QCFractal or geomeTRIC | [ASE calculator](./using/ase.md), [QCSchema](./using/qcschema.md) |
-| A method developer | [Architecture](./reference/architecture.md), [Rust API](./reference/api.md), [Research focus: electronic response](./idea/response.md) |
+| A method developer | [Design philosophy](./reference/design-philosophy.md), [Rust API](./reference/api.md), [Research focus: electronic response](./idea/response.md) |
 | An automated agent | [For automated agents](./using/agents.md) |
 
 ## Implemented ≠ validated

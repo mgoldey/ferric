@@ -2,9 +2,9 @@
 #
 # Every key of every section this run reads is written at the value the
 # CLI uses when the key is omitted, so this file and the minimal input
-# below describe the same run. A key with no value to write (its default
-# is "unset", or it is read only under another key's value or by another
-# kind) is listed in a `# key: ...` comment instead. Not written at all:
+# below describe the same run. `# key = value` is a key that is unset by
+# default, or that another key of this file excludes, with an example
+# value. `# key: ...` is a key this run does not read. Not written at all:
 # [cosmo], [pcm], [external_potential], [qmmm], [cell], [cdft], [f12],
 # each of which turns a feature on when present.
 #
@@ -27,7 +27,7 @@ multiplicity = 1                      # 2S + 1
 
 [basis]
 name = "sto-3g"  # bundled basis name, case-insensitive (required unless path is set) [minimal input]
-# path: Gaussian-94 basis file; not read here: read only when name is absent
+# path = "my-basis.gbs"  # Gaussian-94 basis file; unset: name selects a bundled basis; read only without name
 
 [method]
 kind = "wb97x-l-v"  # the method (required) [minimal input]
@@ -35,7 +35,7 @@ task = "energy"     # energy | optimize | frequencies | md
 
 [scf]
 max_iter = 200           # SCF iteration cap
-energy_conv = 1e-3       # energy-change bound, a sanity bound and not the convergence signal
+energy_conv = 0.001      # energy-change bound, a sanity bound and not the convergence signal
 density_conv = 1e-8      # density-change threshold, the convergence signal
 diis_size = 8            # DIIS subspace size
 diis = "pulay"           # pulay | adiis | ediis
@@ -48,10 +48,10 @@ screening = "schwarz"    # four-centre screening: schwarz | csb | csam
 eri = "auto"             # four-centre J/K build: auto | direct | incore
 mom_after_iter = 0       # maximum-overlap pinning after this many iterations; 0 = aufbau
 verbose = false          # one line per SCF iteration
-# density_max_conv: exit test on the largest density change (ORCA TolMaxP); unset by default: no max-element test; the density and energy changes gate the exit, with the orbital-gradient check
+# density_max_conv = 1e-5  # exit test on the largest density change (ORCA TolMaxP); unset: no max-element test; the density and energy changes gate the exit, with the orbital-gradient check
 # diis_switch_thresh: error level where ADIIS/EDIIS hand over to Pulay; not read here: only with diis = "adiis" or "ediis" (default 1e-1)
-# smearing_sigma: Fermi-Dirac smearing width, Hartree; unset by default: integer occupations
-# guess_basis: secondary-basis guess: converge in this basis first, then project; unset by default: no secondary-basis guess
+# smearing_sigma = 0.01  # Fermi-Dirac smearing width, Hartree; unset: integer occupations
+# guess_basis = "sto-3g"  # secondary-basis guess: converge in this basis first, then project; unset: no secondary-basis guess
 # guess_projection: fock | overlap; not read here: only with guess_basis (default "fock")
 # aurora: AURORA auxiliary-curvature accelerator; not read here: closed-shell rhf only
 # trah_trigger: DIIS error below which the TRAH solver takes over; not read here: rhf and uhf only
@@ -60,13 +60,13 @@ verbose = false          # one line per SCF iteration
 # ri_k_precision: RI-K tensor storage precision: f64 | f32; not read here: only with RI-K
 # ri_k_local: local RI-K tolerance in Hartree, (0, 1e-2] (omitted: FERRIC_RI_K_LOCAL, then off); not read here: only with RI-K
 # ri_k_local_aux: with ri_k_local: fit with nearby auxiliary functions only (omitted: FERRIC_RI_K_LOCAL_AUX, then off); not read here: only with RI-K
-# rsh_lr_exchange: long-range exchange builder of a range-separated hybrid: fitted | cosx | link; unset by default: exact, as the short range
-# rsh_lr_anchor: anchored exact long-range exchange: link; unset by default: no anchor: the long-range band uses rsh_lr_exchange alone
+# rsh_lr_exchange = "cosx"  # long-range exchange builder of a range-separated hybrid: fitted | cosx | link; unset: exact, as the short range
+# rsh_lr_anchor = "link"  # anchored exact long-range exchange: link; unset: no anchor: the long-range band uses rsh_lr_exchange alone
 # rsh_lr_anchor_threshold: rms dD at which the long-range anchor is set; not read here: only with rsh_lr_anchor = "link" (default 1e-3)
-# rsh_sr_ace: refresh interval k >= 2 of the compressed (ACE) exact short-range exchange of a range-separated hybrid; unset by default: off: no short-range compression
-# gc_rotation: direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto); unset by default: FERRIC_GC_ROTATE, then auto
-# jk_digest: direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair); unset by default: FERRIC_JK_DIGEST, then pair
-# gc_kernel: shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then auto); unset by default: FERRIC_GC_KERNEL, then auto
+# rsh_sr_ace = 3  # refresh interval k >= 2 of the compressed (ACE) exact short-range exchange of a range-separated hybrid; unset: off: no short-range compression
+# gc_rotation = "auto"  # direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto); unset: FERRIC_GC_ROTATE, then auto
+# jk_digest = "pair"  # direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair); unset: FERRIC_JK_DIGEST, then pair
+# gc_kernel = "auto"  # shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then auto); unset: FERRIC_GC_KERNEL, then auto
 # relativistic: x2c1e: spin-free X2C-1e core Hamiltonian (energy only); not read here: energies of the X2C kinds only
 # cosx_grid: COSX SCF grid; not read here: only with k_builder = "cosx", jk = "rijcosx" or rsh_lr_exchange = "cosx"
 # cosx_final_pass: COSX final pass on a larger grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"; refused with rsh_lr_exchange = "cosx"
@@ -76,9 +76,9 @@ verbose = false          # one line per SCF iteration
 # cosx_backend: COSX kernel; not read here: only with k_builder = "cosx", jk = "rijcosx" or rsh_lr_exchange = "cosx"
 # cosx_screen_thresh: COSX screen; not read here: only with k_builder = "cosx", jk = "rijcosx" or rsh_lr_exchange = "cosx"
 # cosx_half_transform: COSX half transform; not read here: only with k_builder = "cosx", jk = "rijcosx" or rsh_lr_exchange = "cosx"
-# cosx_fp64_multiplier: COSX precision-router threshold; not read here: only with k_builder = "cosx" or jk = "rijcosx"
-# df_j_aux: RI-J auxiliary basis; "" is exact J; unset by default: exact four-centre J
-# df_k_aux: RI-K auxiliary basis; "" is exact K; unset by default: exact four-centre K
+# cosx_fp64_multiplier: COSX precision-router threshold; not read here: only with k_builder = "cosx" and [precision] mixed_kernels containing cosx-kern
+# df_j_aux = "def2-universal-jkfit"  # RI-J auxiliary basis; "" is exact J; unset: exact four-centre J
+# df_k_aux = "def2-universal-jkfit"  # RI-K auxiliary basis; "" is exact K; unset: exact four-centre K
 # jk: reference J/K route of the MP2 family: exact | rijk | rijcosx; not read here: MP2-family kinds only
 # jk_aux: JK-fit basis of jk = rijk/rijcosx; not read here: only with jk = "rijk" or "rijcosx"
 # level_shift: virtual-block level shift, Hartree; not read here: the double hybrid's own SCF
@@ -95,7 +95,7 @@ verbose = false          # one line per SCF iteration
 # irrep_nelec: electrons per irrep; not read here: only with symmetry = true
 # save_reference: write the converged reference SCF to this file; not read here: correlated kinds with task = "energy" only
 # read_reference: read the reference SCF from a save_reference file instead of solving it; not read here: correlated kinds with task = "energy" only
-# read_reference_other_build: accept a read_reference / reference_file file written by another build; not read here: only with read_reference or reference_file
+# read_reference_other_build: accept a read_reference / reference_file file written by another build; not read here: correlated kinds with task = "energy" only
 # reference_file: read the reference SCF from this file when it exists, else solve it and save it there; not read here: correlated kinds with task = "energy" only
 # ladder: [[scf.ladder]] convergence-ladder rungs; not read here: rhf and ksdft only
 
@@ -148,26 +148,26 @@ frozen_core = 0          # frozen occupied orbitals: integer, "auto", true (= au
 # att_operator: erfc | terfc; not read here: att-rimp2 only
 # att_r0: terfc r0, Angstrom; not read here: att-rimp2 with att_operator = "terfc" only
 # att_omega: terfc sharpness, Angstrom^-1; not read here: att-rimp2 with att_operator = "terfc" only
-# cdd_tol: omega-RI-CDD pseudo-MO Cholesky truncation; not read here: laplace-mp2 / laplace-sos-mp2; setting it selects the omega-RI-CDD route
+# cdd_tol: omega-RI-CDD pseudo-MO Cholesky truncation; setting it selects that route; not read here: laplace-mp2 / laplace-sos-mp2; setting it selects the omega-RI-CDD route
 # cdd_schwarz_thresh: omega-RI-CDD exchange virtual screen; not read here: laplace-mp2 omega-RI-CDD route only
 # cdd_pair_thresh: omega-RI-CDD exchange pair prescreen; not read here: laplace-mp2 omega-RI-CDD route only
 
 [memory]
 storage = "auto"  # tensor storage: auto | memory | disk | recompute
-# budget_gb: memory budget, GB; unset by default: FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written
+# budget_gb = 4.0  # memory budget, GB; unset: FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written
 # three_index_budget_gb: not read here: deprecated alias of budget_gb
-# scratch_dir: directory for disk-backed tensors; unset by default: FERRIC_SCRATCH_DIR, else $TMPDIR, else /tmp; machine-dependent, so not written
+# scratch_dir = "/tmp"  # directory for disk-backed tensors; unset: FERRIC_SCRATCH_DIR, else $TMPDIR, else /tmp; machine-dependent, so not written
 
 [parallel]
-# blas_threads: OpenBLAS threads of the serial sections; unset by default: FERRIC_BLAS_THREADS, else the rayon thread count; machine-dependent, so not written
+# blas_threads = 4  # OpenBLAS threads of the serial sections; unset: FERRIC_BLAS_THREADS, else the rayon thread count; machine-dependent, so not written
 
 [gpu]
 preset = "off"      # off | auto | on | mixed | auto-mixed
 mode = "off"        # off | auto | on
 backend = "ferric"  # ferric | cuest (SCF integrals on NVIDIA cuEST; needs --features cuest)
-# device: not read here: only with mode = "auto" or "on" (default 0)
-# memory_gb: not read here: only with mode = "auto" or "on"
-# min_flops: not read here: only with mode = "auto" or "on"
+# device: device index; not read here: only with mode = "auto" or "on" (default 0)
+# memory_gb: device memory limit, GB; not read here: only with mode = "auto" or "on"
+# min_flops: smallest product sent to the device; not read here: only with mode = "auto" or "on"
 # precision: not read here: deprecated alias of [precision] mode
 # mixed_kernels: not read here: deprecated alias of [precision] mixed_kernels
 

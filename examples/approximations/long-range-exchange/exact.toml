@@ -1,0 +1,12 @@
+# A range-separated hybrid with exact long-range exchange, the default.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "wB97X-V"

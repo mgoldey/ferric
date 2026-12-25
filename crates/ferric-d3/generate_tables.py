@@ -13,8 +13,6 @@ JCP 132, 154104 (2010) and JCC 32, 1456 (2011).
 
 Usage:
     python3 generate_tables.py /path/to/s-dftd3-src /path/to/mctc-lib-src
-
-The default paths point at the copies vendored into the local xtb build tree.
 """
 
 import re
@@ -124,16 +122,9 @@ def parse_simple_table(path, decl_pat, expect, scale_name=None):
 
 
 def main():
-    src = (
-        Path(sys.argv[1])
-        if len(sys.argv) > 1
-        else Path("/home/matt/qc/xtb-build/xtb-6.7.1/build-cmake/_deps/s-dftd3-src")
-    )
-    mctc = (
-        Path(sys.argv[2])
-        if len(sys.argv) > 2
-        else Path("/home/matt/qc/xtb-build/xtb-6.7.1/build-cmake/_deps/mctc-lib-src")
-    )
+    if len(sys.argv) != 3:
+        raise SystemExit(__doc__)
+    src, mctc = Path(sys.argv[1]), Path(sys.argv[2])
     d3 = src / "src" / "dftd3"
 
     nref = parse_number_of_references(d3 / "reference.f90")

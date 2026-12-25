@@ -1,0 +1,9 @@
+# The wB97X-L-V double hybrid (lambda = 0.6, omega = 0.1 / Bohr).
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "wb97x-l-v"

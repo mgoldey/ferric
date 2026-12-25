@@ -1773,12 +1773,31 @@ jobs:
           sudo prlimit --pid $$ --core=unlimited
           scripts/ci-pytest-shard.sh ${{ matrix.shard }} ${{ matrix.of }} linux
 
+      # Every input in examples/methods and examples/approximations and every
+      # Python script, against examples/expected.txt; a third per shard. The
+      # CLI runs before the script is sourced: that takes OPENBLAS_CORETYPE
+      # from programs a shell starts, and only Python needs that.
+      - name: Small examples and Python scripts, with their energies
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          FERRIC="$PWD/wheelhouse/target/release/ferric-cli"
+          chmod +x "$FERRIC"
+          run=(make -C examples -k -j4 THREADS=1
+               SHARD=${{ matrix.shard }}/${{ matrix.of }} FERRIC="$FERRIC" PYTHON="$VPY")
+          status=0
+          "${run[@]}" small || status=1
+          source scripts/ci-blas-coretype.sh "$VPY"
+          "${run[@]}" python || status=1
+          exit "$status"
+
       - name: Upload test logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-tests-linux-${{ matrix.shard }}
           path: |
+            target/examples
             shard-files.txt
             pytest.log
             pytest-junit.xml
@@ -2282,14 +2301,15 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
-  # Every example input, once a week, on a release binary built once. `make -C
+  # The larger example inputs, once a week, on a release binary built once
+  # (python-shard runs the small ones on every pull request). `make -C
   # examples` runs each TOML input under a time limit and lists the ones that did
   # not pass (examples/Makefile); its exit status is nonzero if any did not. The
   # logs are kept when it fails. A budget of 10 GB (one example at a time on a
   # 16 GB runner) replaces the 3 GB pin, which exists for tests that run side by
   # side; an input that sets its own budget keeps it.
   examples:
-    name: examples (weekly, make -C examples on a release binary)
+    name: examples (weekly, the larger inputs on a release binary)
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '17 4 * * 0')
     runs-on: ubuntu-22.04
     timeout-minutes: 300
@@ -2309,8 +2329,10 @@ jobs:
       - name: Build the release binary
         run: cargo build --release --locked -p ferric-cli --bin ferric
 
-      - name: Run every example
-        run: make -C examples FERRIC="$PWD/target/release/ferric" TIMEOUT=1800
+      - name: Run every larger example
+        run: |
+          make -C examples FERRIC="$PWD/target/release/ferric" TIMEOUT=1800 \
+            SKIP="water-rhf-cuest methods/% approximations/%"
 
       - name: Keep the logs of a failed run
         if: ${{ failure() }}

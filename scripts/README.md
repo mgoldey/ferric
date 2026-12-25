@@ -244,7 +244,10 @@ and the weekly job prints that list in its run summary. To move a test into the
 weekly job, reword its reason (see `ISOLATED_REASON`). The weekly job fails on
 any failing test and retries nothing.
 
-The weekly `examples` job runs `make -C examples` on a release binary.
+The weekly `examples` job runs the larger inputs of `examples/` on a release
+binary. The small ones and the Python scripts run on every pull request, in
+`python-shard`, where `make -C examples small` and `make -C examples python`
+compare each result with `examples/expected.txt`.
 
 ## Mutation ledger runner (`check_anchor_mutations.py`)
 

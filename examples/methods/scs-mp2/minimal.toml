@@ -1,0 +1,9 @@
+# Spin-component-scaled MP2 (c_os = 1.2, c_ss = 1/3).
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "scs-mp2"

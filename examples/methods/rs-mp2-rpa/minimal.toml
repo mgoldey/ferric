@@ -1,0 +1,9 @@
+# Range-separated: MP2 at short range, RPA rings at long range.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "rs-mp2-rpa"

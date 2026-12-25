@@ -108,7 +108,7 @@ Prerequisites:
 - Linux x86_64 with an NVIDIA driver for CUDA 12.x (or 13.x);
 - the CUDA toolkit runtime libraries (cudart, cublas, cusolver, cusparse,
   nvrtc, nvJitLink);
-- Rust 1.87+;
+- Rust 1.89+;
 - `build-essential`, `libeigen3-dev`, `libopenblas-dev`, `liblapack-dev`,
   `libboost-dev` (libint2's headers include Boost.Preprocessor);
 - `curl`, `unzip`, `python3`, `zstd`, `patchelf`, and `tar` with zstd.

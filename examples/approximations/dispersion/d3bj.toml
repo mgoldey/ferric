@@ -1,0 +1,14 @@
+# PBE with the pairwise D3(BJ) dispersion energy added after the SCF.
+# Measured: E(d3bj) - E(exact) = -9.0e-03 Hartree.
+[molecule]
+xyz = "testdata/molecules/alkane_4.xyz"
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "PBE"
+dispersion = "d3bj"

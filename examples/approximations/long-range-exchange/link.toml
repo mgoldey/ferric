@@ -1,0 +1,17 @@
+# Exact long-range exchange over significant shell pairs (LinK); the short range is
+# fitted, and that is the whole difference.
+# Measured: E(link) - E(exact) = 1.1e-05 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "wB97X-V"
+
+[scf]
+rsh_lr_exchange = "link"

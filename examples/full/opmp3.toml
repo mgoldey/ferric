@@ -2,9 +2,9 @@
 #
 # Every key of every section this run reads is written at the value the
 # CLI uses when the key is omitted, so this file and the minimal input
-# below describe the same run. A key with no value to write (its default
-# is "unset", or it is read only under another key's value or by another
-# kind) is listed in a `# key: ...` comment instead. Not written at all:
+# below describe the same run. `# key = value` is a key that is unset by
+# default, or that another key of this file excludes, with an example
+# value. `# key: ...` is a key this run does not read. Not written at all:
 # [cosmo], [pcm], [external_potential], [qmmm], [cell], [cdft], [f12],
 # each of which turns a feature on when present.
 #
@@ -27,7 +27,7 @@ multiplicity = 1                      # 2S + 1
 
 [basis]
 name = "6-31g"  # bundled basis name, case-insensitive (required unless path is set) [minimal input]
-# path: Gaussian-94 basis file; not read here: read only when name is absent
+# path = "my-basis.gbs"  # Gaussian-94 basis file; unset: name selects a bundled basis; read only without name
 
 [method]
 kind = "opmp3"   # the method (required) [minimal input]
@@ -109,36 +109,36 @@ frozen_core = 0      # frozen occupied orbitals of each spin
 [local]
 scheme = "none"  # none | amplitude-threshold
 # eps: amplitude threshold (required with amplitude-threshold; no default); not read here: only with scheme = "amplitude-threshold", where it is required
-# eps_sweep: several eps on one SCF (drpa); not read here: only with scheme = "amplitude-threshold"
+# eps_sweep: several eps on one SCF (drpa); not read here: drpa with scheme = "amplitude-threshold" only
 # reference: also run the exact method; not read here: only with scheme = "amplitude-threshold"
-# integral_direct: integral-direct local MP2; not read here: only with scheme = "amplitude-threshold"
-# aux_radius: not read here: only with integral_direct = true
-# virt_radius: not read here: only with integral_direct = true
-# ao_tail: not read here: only with integral_direct = true
-# schwarz_skip: not read here: only with integral_direct = true
-# batch_merge: not read here: only with integral_direct = true
-# eri3_pass: not read here: only with integral_direct = true
-# gate_cal: not read here: only with integral_direct = true
-# virt_schwarz_kappa: not read here: only with integral_direct = true
-# pair_skip: not read here: only with integral_direct = true
-# fock_screen: not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
-# virtual_space: not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
-# virtual_tau: not read here: only with virtual_space = "local"
-# virtual_tau_loose: not read here: only with virtual_space = "local"
-# virtual_solve_radius: not read here: only with virtual_space = "local"
-# virtual_boys_tau: not read here: only with virtual_space = "local"
-# lambda_boys: not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
+# integral_direct: integral-direct local MP2; not read here: rimp2 and att-rimp2 with scheme = "amplitude-threshold" only
+# aux_radius: auxiliary-fit domain radius, Bohr; not read here: only with integral_direct = true
+# virt_radius: virtual domain radius, Bohr; not read here: only with integral_direct = true
+# ao_tail: AO support threshold on max |C|; not read here: only with integral_direct = true
+# schwarz_skip: Schwarz cut on the three-index integrals; not read here: only with integral_direct = true
+# batch_merge: occupied batches merged per pass; above 1 only with eri3_pass = "batches"; not read here: only with integral_direct = true
+# eri3_pass: aux-major | batches; not read here: only with integral_direct = true
+# gate_cal: calibration constant of the R^-6 pair gate; not read here: only with integral_direct = true
+# virt_schwarz_kappa: Schwarz screen on the virtual candidates; not read here: only with integral_direct = true
+# pair_skip: skip pairs proven empty: auto | off; not read here: only with integral_direct = true
+# fock_screen: keep amplitudes coupled through the Fock matrix; not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
+# virtual_space: virtual orbital build: dense | local; not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
+# virtual_tau: sparsity threshold of the local build; not read here: only with virtual_space = "local"
+# virtual_tau_loose: sparsity threshold of its intermediates; not read here: only with virtual_space = "local"
+# virtual_solve_radius: radius of its local solves, Bohr; not read here: only with virtual_space = "local"
+# virtual_boys_tau: threshold of its Boys step; not read here: only with virtual_space = "local"
+# lambda_boys: weight of the energy term in the occupied localization; not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
 # cg_energy_target: stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or "strict" (relres 1e-6 tightened to a 1e-10 Ha bound); not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2)
-# mask_certificate: not read here: only with scheme = "amplitude-threshold" in core (rimp2, att-rimp2)
+# mask_certificate: bound the energy of the dropped amplitudes; not read here: only with scheme = "amplitude-threshold" in core (rimp2, att-rimp2)
 
 [memory]
 storage = "auto"  # tensor storage: auto | memory | disk | recompute
-# budget_gb: memory budget, GB; unset by default: FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written
+# budget_gb = 4.0  # memory budget, GB; unset: FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written
 # three_index_budget_gb: not read here: deprecated alias of budget_gb
-# scratch_dir: directory for disk-backed tensors; unset by default: FERRIC_SCRATCH_DIR, else $TMPDIR, else /tmp; machine-dependent, so not written
+# scratch_dir = "/tmp"  # directory for disk-backed tensors; unset: FERRIC_SCRATCH_DIR, else $TMPDIR, else /tmp; machine-dependent, so not written
 
 [parallel]
-# blas_threads: OpenBLAS threads of the serial sections; unset by default: FERRIC_BLAS_THREADS, else the rayon thread count; machine-dependent, so not written
+# blas_threads = 4  # OpenBLAS threads of the serial sections; unset: FERRIC_BLAS_THREADS, else the rayon thread count; machine-dependent, so not written
 
 [output]
 json = true  # run-log path; true = <input-stem>.ferric.jsonl beside the input, false = off

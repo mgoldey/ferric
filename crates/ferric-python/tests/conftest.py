@@ -73,6 +73,7 @@ EXTENSION_FREE = frozenset(
         "test_ci_apt_install.py",
         "test_ci_blas_coretype.py",
         "test_ci_changes.py",
+        "test_ci_examples.py",
         "test_ci_gate_clears_the_lock_before_every_stage.py",
         "test_ci_gate_clippy_scope.py",
         "test_ci_gate_test_scope.py",

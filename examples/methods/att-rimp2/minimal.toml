@@ -1,0 +1,10 @@
+# Attenuated MP2: the correlation keeps only the short range, erfc(omega r)/r
+# with omega = 0.42 / Angstrom.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "att-rimp2"

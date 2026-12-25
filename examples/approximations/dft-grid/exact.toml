@@ -1,0 +1,15 @@
+# A large unpruned grid.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "PBE"
+grid_prune = "none"
+grid_radial = 99
+grid_angular = 590

@@ -1148,16 +1148,22 @@ mod tests {
     }
 
     /// Every default the generated full examples write is recognised, except
-    /// those listed: the default of the first five depends on the kind, and
-    /// other checks refuse the rest for a kind that does not read them. The
-    /// `[scf]` keys every reference SCF reads are not looked at.
+    /// those listed: the default of the first six depends on the kind or the
+    /// configuration, and other checks refuse the rest for a kind that does
+    /// not read them. The `[scf]` keys every reference SCF reads are not
+    /// looked at.
     #[test]
     fn the_defaults_of_the_full_examples_are_recognised() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/full");
         let mut missed = std::collections::BTreeSet::new();
         let read = [GRADIENT_REFERENCE_KEYS, GRADIENT_FIT_KEYS].concat();
         for file in std::fs::read_dir(dir).unwrap() {
-            let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            let path = file.unwrap().path();
+            // The `<name>+<feature>` files write keys only their feature reads.
+            if path.extension() != Some("toml".as_ref()) || path.to_string_lossy().contains('+') {
+                continue;
+            }
+            let text = std::fs::read_to_string(path).unwrap();
             // A value the minimal input sets is not a default.
             let lines = text.lines().filter(|l| !l.contains("[minimal input]"));
             let text = lines.collect::<Vec<_>>().join("\n");
@@ -1181,6 +1187,7 @@ mod tests {
             "[frequencies] ir_intensities",
             "[mp2] c_os",
             "[mp2] c_ss",
+            "[rpa] gradient",
             "[rpa] n_quad",
             "[rpa] trunc_thresh",
         ];

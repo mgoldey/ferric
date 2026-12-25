@@ -1,0 +1,16 @@
+# Static polarizability with the screened RPAx kernel (Smoke grade). The scissor
+# shift is needed: without it the kernel is unstable and the run stops.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "tdhf-static-polarizability"
+
+[rpa]
+xc = "PBE"
+
+[gw]
+scissor = 0.36
