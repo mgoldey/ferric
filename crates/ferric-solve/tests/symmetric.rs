@@ -20,6 +20,7 @@ fn options(n_roots: usize) -> SymmetricOptions {
         n_roots,
         n_track: n_roots,
         conv_tol: 1e-9,
+        guard_tol: None,
         max_iter: 200,
         max_space: N,
         keep: 8,
@@ -522,4 +523,48 @@ fn broken_input_is_an_error() {
     assert!(ragged.contains("differ in length"), "{ragged}");
     let none = run(copy, Vec::new());
     assert!(none.contains("no start vector"), "{none}");
+}
+
+/// The looser tolerance holds for the root that is only followed: it ends the
+/// solve earlier and the returned pair still meets the strict one.
+///
+/// MUTATION: reading `conv_tol` for every root: RED (no fewer products).
+/// Reading the guard for the returned root: RED (its residual).
+#[test]
+fn the_guard_tolerance_applies_to_the_followed_root_only() {
+    let a = with_spectrum(
+        &spectrum(N, 3, |k| 1.0 + 0.3 * k as f64, 4.0, 0.5),
+        0.1,
+        SEED,
+    );
+    let diag = a.diag().to_vec();
+    let start = || vec![unit(N, 0), ferric_solve::dense_start(N)];
+    let run = |guard_tol| {
+        let opts = SymmetricOptions {
+            n_track: 2,
+            guard_tol,
+            keep: 2,
+            ..options(1)
+        };
+        let mut op = FnOperator::new(|x: &[&[f64]]| {
+            Ok(x.iter()
+                .map(|v| a.dot(&ArrayView1::from(*v)).to_vec())
+                .collect())
+        });
+        davidson_symmetric(&mut op, &Jacobi(&diag), start(), &opts)
+            .unwrap()
+            .converged("guard")
+            .unwrap()
+    };
+    let (strict, loose) = (run(None), run(Some(1e-2)));
+    assert!(
+        loose.products < strict.products,
+        "{} {}",
+        loose.products,
+        strict.products
+    );
+    assert!(loose.residuals[0] <= 1e-9 && loose.residuals[1] <= 1e-2);
+    assert!(loose.residuals[1] > 1e-9, "the guard changed nothing");
+    assert_eq!(loose.eigenvalues.len(), 1);
+    assert!((loose.eigenvalues[0] - strict.eigenvalues[0]).abs() < 1e-12);
 }

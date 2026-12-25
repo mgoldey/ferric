@@ -131,8 +131,8 @@ use crate::uhf_newton::UhfNewtonInputs;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_solve::{
-    davidson_symmetric, davidson_symmetric_extended, ConvergedBy, Expand, Extension, FnOperator,
-    Jacobi, NullDirection, Outcome, Restart, SymmetricOptions,
+    davidson_symmetric, davidson_symmetric_extended, dense_start, ConvergedBy, Expand, Extension,
+    FnOperator, Jacobi, NullDirection, Outcome, Restart, SymmetricOptions,
 };
 use ferric_tensors::store::Tier;
 use ndarray::Array2;
@@ -1107,6 +1107,7 @@ fn block_options(dim: usize, cfg: &StabilityConfig, null_direction: f64) -> Symm
         // below the block leaves one of the block's residuals large.
         n_track: n_block,
         conv_tol: cfg.conv_thresh,
+        guard_tol: None,
         max_iter: cfg.max_iter,
         max_space,
         // Several Ritz vectors, so a restart does not discard the partially
@@ -1192,7 +1193,7 @@ where
 /// symmetric molecule is BLOCK DIAGONAL in the irreps of the point group, and a
 /// unit vector lies inside exactly ONE block. A dense pseudo-random vector
 /// overlaps every block, so it is what makes every root reachable at all. It
-/// comes from a fixed xorshift64 seed, so the analysis is reproducible.
+/// is [`dense_start`], the same in every run, so the analysis is reproducible.
 ///
 /// The unit vectors carry the physics guess (the smallest orbital-energy gaps
 /// are where an instability usually lives) and accelerate convergence. A single
@@ -1203,22 +1204,13 @@ where
 /// `davidson_single_root_converges_inside_a_symmetry_block`).
 fn seed_block(diag: &[f64], n_seed: usize) -> Vec<Vec<f64>> {
     let dim = diag.len();
-    let mut rng: u64 = 0x2545_F491_4F6C_DD1D;
-    let dense = (0..dim)
-        .map(|_| {
-            rng ^= rng << 13;
-            rng ^= rng >> 7;
-            rng ^= rng << 17;
-            ((rng >> 11) as f64) / ((1u64 << 53) as f64) * 2.0 - 1.0
-        })
-        .collect();
     let mut order: Vec<usize> = (0..dim).collect();
     order.sort_by(|&a, &b| {
         diag[a]
             .partial_cmp(&diag[b])
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    let mut start = vec![dense];
+    let mut start = vec![dense_start(dim)];
     for &i in order.iter().take(n_seed) {
         let mut e = vec![0.0; dim];
         e[i] = 1.0;

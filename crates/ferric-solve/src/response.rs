@@ -42,6 +42,7 @@ pub fn lowest_from_diagonal<O: SymmetricOperator + ?Sized>(
         n_roots,
         n_track: n_roots,
         conv_tol: settings.conv_tol,
+        guard_tol: None,
         max_iter: settings.max_iter,
         max_space: resolve_space(settings, guess.len(), n_roots, dim),
         keep: guess.len(),

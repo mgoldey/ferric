@@ -55,8 +55,8 @@ mod vecops;
 
 pub use augmented::{augmented_hessian_step, AugmentedStep, StepEnd};
 pub use davidson::{
-    davidson_symmetric, davidson_symmetric_extended, ConvergedBy, Expand, Extension, NullDirection,
-    Outcome, Restart, RitzPairs, Stall, SymmetricOptions, Unconverged,
+    davidson_symmetric, davidson_symmetric_extended, dense_start, ConvergedBy, Expand, Extension,
+    NullDirection, Outcome, Restart, RitzPairs, Stall, SymmetricOptions, Unconverged,
 };
 pub use dense::{dense_from_operator, dense_symmetric, whole_space_peak_elems, DensePairs};
 pub use diis::Diis;

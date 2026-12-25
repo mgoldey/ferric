@@ -397,6 +397,7 @@ pub(super) fn davidson_symmetric_extended<'py>(
         n_roots,
         n_track: n_roots,
         conv_tol: settings.limits.conv_tol,
+        guard_tol: None,
         max_iter: settings.limits.max_iter,
         max_space,
         keep: n_roots,
