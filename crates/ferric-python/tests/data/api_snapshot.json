@@ -1745,6 +1745,9 @@
     "rhf_energy": {
      "kind": "attribute"
     },
+    "root_changes": {
+     "kind": "attribute"
+    },
     "stability_follow_steps": {
      "kind": "attribute"
     },

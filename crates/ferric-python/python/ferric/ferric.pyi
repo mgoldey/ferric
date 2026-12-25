@@ -11930,6 +11930,9 @@ class CasScfResult:
     ci_residual_norm: float
     """Residual of the final CI vector; a CI solve that misses
     ``ci_conv_thresh`` at any macro iteration raises instead."""
+    root_changes: int
+    """Times the CI state changed during the optimization: at an orbital step,
+    or because the check at the converged orbitals found a lower root."""
     n_core: int
     integrals: str
     """Integral route the run used: ``"dense"``, ``"direct"`` or ``"ri"``
