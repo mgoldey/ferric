@@ -464,12 +464,37 @@ impl PyLocalPairs {
         let x = &x.get().x;
         self.run(py, |s, at| s.project(x, at))
     }
+    /// The weights of a smooth cutoff on the values `x`: 0 where the root mean
+    /// square `g` of `x_ij[a,b]` and `x_ij[b,a]` is at most `eps`, 1 from
+    /// `ratio * eps` on, and `u^3 (10 - 15 u + 6 u^2)` with `u = ln(g/eps) /
+    /// ln(ratio)` in between. `eps > 0` and `ratio > 1`, ValueError otherwise.
+    /// `x` must have `x_ji = x_ij^T` for weights `solve` can use.
+    fn switch_weights(
+        &self,
+        py: Python<'_>,
+        x: &Bound<'_, PyPairBlocks>,
+        eps: f64,
+        ratio: f64,
+    ) -> PyResult<PyPairBlocks> {
+        let x = &x.get().x;
+        self.run(py, |s, at| s.switch_weights(x, eps, ratio, at))
+    }
     /// `P A x`: `(A x)_ij = F_vv x_ij + x_ij F_vv - sum_k (F_ik x_kj + x_ik
     /// F_kj)` on the pattern, positive definite (`eps_a + eps_b - eps_i -
-    /// eps_j` in canonical orbitals).
-    fn matvec(&self, py: Python<'_>, x: &Bound<'_, PyPairBlocks>) -> PyResult<PyPairBlocks> {
-        let x = &x.get().x;
-        self.run(py, |s, at| s.matvec(x, at))
+    /// eps_j` in canonical orbitals). With `weights` `w`: `(w A w + (1 - w^2)
+    /// D) x`, `D` the diagonal orbital-energy differences.
+    #[pyo3(signature = (x, weights=None))]
+    fn matvec(
+        &self,
+        py: Python<'_>,
+        x: &Bound<'_, PyPairBlocks>,
+        weights: Option<&Bound<'_, PyPairBlocks>>,
+    ) -> PyResult<PyPairBlocks> {
+        let (x, w) = (&x.get().x, weights.map(|w| &w.get().x));
+        self.run(py, |s, at| match w {
+            None => s.matvec(x, at),
+            Some(w) => s.matvec_switched(x, w, at),
+        })
     }
     /// `t` with `P A P t = rhs` (no sign is added: MP2 amplitudes are
     /// `solve(-1 * j)`), by the local drivers' preconditioned CG to `|r| <
@@ -478,18 +503,28 @@ impl PyLocalPairs {
     /// (a lower bound on the preconditioned condition number) and `matvec`
     /// (`"planned"` or `"indexed"`, the same bits). Running out of `max_iter`
     /// does not raise: check `info["converged"]`.
-    #[pyo3(signature = (rhs, rtol=1e-10, max_iter=200))]
+    ///
+    /// With `weights` `w` (`switch_weights`; values in [0, 1]) the operator is
+    /// the switched one of `matvec`: for integrals `j`, `y = solve(j.times(w),
+    /// weights=w)` gives the amplitudes `y.times(w)`. An element with `w = 0` is
+    /// decoupled, so it leaves the pattern without a step in the energy.
+    #[pyo3(signature = (rhs, rtol=1e-10, max_iter=200, weights=None))]
     fn solve<'py>(
         &self,
         py: Python<'py>,
         rhs: &Bound<'py, PyPairBlocks>,
         rtol: f64,
         max_iter: usize,
+        weights: Option<&Bound<'py, PyPairBlocks>>,
     ) -> PyResult<(PyPairBlocks, Bound<'py, PyDict>)> {
         let _pool = crate::memory_scope::enter(self.at.gb);
         let (rhs, at) = (&rhs.get().x, self.at.place());
+        let w = weights.map(|w| &w.get().x);
         let (x, i) = py
-            .detach(|| self.sys.solve(rhs, rtol, max_iter, at))
+            .detach(|| match w {
+                None => self.sys.solve(rhs, rtol, max_iter, at),
+                Some(w) => self.sys.solve_switched(rhs, w, rtol, max_iter, at),
+            })
             .map_err(pair_err)?;
         let d = PyDict::new(py);
         d.set_item("converged", i.converged)?;
@@ -552,6 +587,13 @@ impl PyPairBlocks {
         let x = py
             .detach(|| self.x.swap(self.at.place()))
             .map_err(pair_err)?;
+        Ok(Self { x, at: self.at })
+    }
+    /// `x_ij[a, b] w_ij[a, b]`, element by element, on one pattern.
+    fn times(&self, py: Python<'_>, w: &Bound<'_, PyPairBlocks>) -> PyResult<Self> {
+        let _pool = crate::memory_scope::enter(self.at.gb);
+        let (w, at) = (&w.get().x, self.at.place());
+        let x = py.detach(|| self.x.times(w, at)).map_err(pair_err)?;
         Ok(Self { x, at: self.at })
     }
     /// `sum x_ij[a,b] y_ij[a,b]` over the ordered pairs of one pattern.
