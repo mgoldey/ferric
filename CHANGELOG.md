@@ -29,8 +29,13 @@ the files only.
   1e-14).** The four-centre derivatives of the HF and hybrid gradients and
   Hessians and the response equations of the MP2 gradients and polarizabilities
   now read the one shared value. On n-butane/cc-pVDZ the HF gradient was
-  1.6e-10 Ha/Bohr and the HF polarizability 6e-10 a.u. off the unscreened ones;
+  7.6e-12 Ha/Bohr and the HF polarizability 6.6e-11 a.u. off the unscreened ones;
   both now agree with them to rounding.
+- **`[memory] storage` and `scratch_dir` act on Gamma-point periodic runs with
+  `jk = "rsgdf"`** (they had no effect, with a warning). The fitted tensor of an
+  energy lives in memory, on disk or recomputed, with the same bits, and the
+  certificate names where it went. With too little memory it leaves memory by
+  itself. Forces, stress, k-point meshes and `jk = "dense"` keep theirs in memory.
 - **The reference SCF of a correlated energy converges its density to 1e-8 (was
   1e-6).** This is the default of every kind but `rhf`, `uhf`, `rohf` and
   `ksdft`, in the CLI and Python. The energies of these methods are of first
