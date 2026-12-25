@@ -342,7 +342,7 @@ sections @sec:periodic-xc-strain and @sec:nuclear-attraction-ecp-derivatives.
 and $f(s) = 1/s$ above `lindep`, 0 below. The energy per cell with a fraction
 $\alpha$ of exchange is
 
-$$ E = \sum_q\operatorname{tr}[f(J2)H](q),\qquad
+$$ E = \sum_q\operatorname{tr}[f(J2)H]\,(q),\qquad
 H_{PQ}(q) = \tfrac12\delta_{q0}\rho_P\rho_Q^* - \frac{\alpha}{2N_k^2}\sum_{k'\sigma}\operatorname{tr}\big[J3_PD_\sigma(k')J3_Q^{\mathsf H}D_\sigma(k)\big] . $$
 
 Vary $J3$. $H$ contains it twice, and the two variations are complex conjugates of each
