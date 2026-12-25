@@ -9,6 +9,7 @@
 //! (`$TMPDIR`, else `/tmp`).
 
 use super::os::free_bytes_at;
+use super::residency::{storage_policy, StoragePolicy, STORAGE_ENV};
 use ferric_core::error::FerricError;
 use std::path::PathBuf;
 use std::sync::RwLock;
@@ -125,18 +126,51 @@ pub(super) fn asks_only() -> bool {
 pub fn preflight(needed: u64, what: &str) -> Result<(), FerricError> {
     let dir = scratch_dir();
     match free_bytes(&dir) {
-        Some(free) if !disk_fits(needed, free) => Err(FerricError::General(format!(
-            "{what} needs {:.2} GB of scratch disk in {} but only {:.2} GB is free there \
-             (a {:.2} GB margin is kept so the write cannot fill the partition). Remedies: \
-             raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB so it stays in memory, or point \
-             scratch at a larger disk ([memory] scratch_dir / {SCRATCH_DIR_ENV}).",
-            needed as f64 / 1e9,
-            dir.display(),
-            free as f64 / 1e9,
-            headroom_bytes(free) as f64 / 1e9,
+        Some(free) if !disk_fits(needed, free) => Err(FerricError::General(no_room(
+            needed,
+            what,
+            &dir,
+            free,
+            storage_policy()?,
         ))),
         _ => Ok(()),
     }
+}
+
+/// The refusal of [`preflight`]. Under `disk` and `recompute` the policy sent the
+/// tensor to disk, so a larger memory budget would not keep it in memory.
+fn no_room(
+    needed: u64,
+    what: &str,
+    dir: &std::path::Path,
+    free: u64,
+    policy: StoragePolicy,
+) -> String {
+    let named = match policy {
+        StoragePolicy::Disk => Some("disk"),
+        StoragePolicy::Recompute => Some("recompute"),
+        StoragePolicy::Auto | StoragePolicy::Memory => None,
+    };
+    let larger_disk =
+        format!("point scratch at a larger disk ([memory] scratch_dir / {SCRATCH_DIR_ENV})");
+    let remedies = match named {
+        Some(storage) => format!(
+            "{larger_disk}, or leave out [memory] storage = \"{storage}\" ({STORAGE_ENV}), \
+             which puts it on disk at every memory budget"
+        ),
+        None => format!(
+            "raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB so it stays in memory, or \
+             {larger_disk}"
+        ),
+    };
+    format!(
+        "{what} needs {:.2} GB of scratch disk in {} but only {:.2} GB is free there (a {:.2} GB \
+         margin is kept so the write cannot fill the partition). Remedies: {remedies}.",
+        needed as f64 / 1e9,
+        dir.display(),
+        free as f64 / 1e9,
+        headroom_bytes(free) as f64 / 1e9,
+    )
 }
 
 #[cfg(test)]
@@ -154,6 +188,43 @@ mod tests {
             assert_eq!(free_bytes(&dir), None);
         });
         assert!(free_bytes(&dir).is_some());
+    }
+
+    /// Catches: a run told to raise a budget that would not keep the tensor in
+    /// memory, and one that is not told it could.
+    #[test]
+    fn the_refusal_names_only_remedies_that_help() {
+        let text = |policy| {
+            no_room(
+                3_000_000_000,
+                "B",
+                std::path::Path::new("/small"),
+                1_000_000_000,
+                policy,
+            )
+        };
+        for (policy, key) in [
+            (StoragePolicy::Disk, "storage = \"disk\""),
+            (StoragePolicy::Recompute, "storage = \"recompute\""),
+        ] {
+            let t = text(policy);
+            for part in [
+                "needs 3.00 GB",
+                "/small",
+                "1.00 GB is free",
+                SCRATCH_DIR_ENV,
+                key,
+            ] {
+                assert!(t.contains(part), "{part}: {t}");
+            }
+            assert!(!t.contains("budget_gb"), "{t}");
+        }
+        let t = text(StoragePolicy::Auto);
+        assert!(
+            t.contains("budget_gb") && t.contains(SCRATCH_DIR_ENV),
+            "{t}"
+        );
+        assert!(!t.contains("leave out"), "{t}");
     }
 
     #[test]

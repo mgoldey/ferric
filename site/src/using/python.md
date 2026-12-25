@@ -824,7 +824,7 @@ space as headroom, and a run that cannot have it is refused naming
 `scratch_dir`. Of the periodic drivers, the energies of `run_*_gamma` with
 `jk="rsgdf"` place their fitted three-index tensor this way; `run_*_kpts`,
 forces, stress and the dense integrals keep theirs in memory, and print how much
-under `"disk"` or `"recompute"`.
+under `"disk"` or `"recompute"`, and warn that a `scratch_dir` has no effect.
 
 `ferric.terf_table_dir()` returns the directory the
 [terf and terfc tables](./installation.md#the-terf-and-terfc-tables) are read
