@@ -61,7 +61,7 @@
 use crate::laplace_os::{add_gram_lower, lower_dot};
 use crate::mo_factors::{ao_source, for_each_panel_pair, ov_panels, MoPair};
 use crate::omega_ri::RiFit;
-use crate::rimp2::{active_occ, OvSource, OvStorePlan, MO_STREAM_CHUNK};
+use crate::rimp2::{OvSource, OvStorePlan, MO_STREAM_CHUNK};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -654,21 +654,15 @@ pub fn omega_ri_cdd_mp2(
         }
     }
     ferric_scf::occupations::require_gap(mol, rhf, "omega-RI-CDD MP2")?;
-    let nocc_total = mol.nelec() as usize / 2;
-    let fc = config.frozen_core;
-    let nocc = active_occ(nocc_total, fc)?;
-    let naux = dfbs.nbasis();
-    let eps = rhf.eps_r();
-    let c = rhf.mos_r();
     // Retained virtuals only: a lindep-filtered SCF pads zero columns with
     // orbital energy 1e6, which put `eps[nmo - 1]` (the Laplace range below)
     // at 1e6 and pushed the quadrature off its table.
-    let nvir = ferric_core::orbitals::active_vir(c, nocc_total)?;
-    let nmo = nocc_total + nvir;
-    let c_occ = c.slice(s![.., fc..nocc_total]).to_owned();
-    let c_vir = c.slice(s![.., nocc_total..nmo]).to_owned();
-    let eps_occ: Vec<f64> = eps[fc..nocc_total].to_vec();
-    let eps_vir: Vec<f64> = eps[nocc_total..nmo].to_vec();
+    let space = rhf.closed_shell_space(mol, config.frozen_core)?;
+    let (nocc, nvir, nocc_total) = (space.nocc, space.nvir, space.nocc_total);
+    let naux = dfbs.nbasis();
+    let eps = rhf.eps_r();
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
+    let (eps_occ, eps_vir) = space.active_energies(eps);
 
     // B(P|ia) and one B(t), both at most naux x nocc x nvir, beside the
     // dressing and the Coulomb matrix (naux² each) and one worker's exchange
@@ -726,7 +720,7 @@ pub fn omega_ri_cdd_mp2(
 
     // Laplace grid: the same range LaplaceMp2::compute_mo fits.
     let (ymin, ymax) =
-        crate::laplace_os::opposite_spin_range(&[(&eps[..nocc_total], &eps[nocc_total..nmo])])?;
+        crate::laplace_os::opposite_spin_range(&[(space.all_occupied().energies(eps), eps_vir)])?;
     let quad = LaplaceQuadrature::new(config.n_quad, ymin, ymax)?;
     let eps_f = 0.5 * (eps[nocc_total] + eps[nocc_total - 1]);
 
@@ -740,8 +734,8 @@ pub fn omega_ri_cdd_mp2(
         let f = cdd_factors(
             &lc_occ,
             &lc_vir,
-            &eps_occ,
-            &eps_vir,
+            eps_occ,
+            eps_vir,
             eps_f,
             t,
             config.orbitals,

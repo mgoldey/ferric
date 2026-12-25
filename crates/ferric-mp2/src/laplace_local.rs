@@ -473,15 +473,11 @@ pub fn sos_local_energy(
     weights: &[f64],
     memory_budget_bytes: Option<usize>,
 ) -> Result<(f64, LocalStats), FerricError> {
-    let nocc_total = mol.nelec() as usize / 2;
     let naux = dfbs.nbasis();
     let rhf = &*rhf.retained()?;
-    let eps = rhf.eps_r();
-    let c = rhf.mos_r();
-    let c_occ = c.slice(s![.., frozen_core..nocc_total]).to_owned();
-    let c_vir = c.slice(s![.., nocc_total..]).to_owned();
-    let eps_o: Vec<f64> = eps[frozen_core..nocc_total].to_vec();
-    let eps_v: Vec<f64> = eps[nocc_total..].to_vec();
+    let space = rhf.closed_shell_space(mol, frozen_core)?;
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
+    let (eps_o, eps_v) = space.active_energies(rhf.eps_r());
     let mut st = LocalStats::default();
 
     let t0 = Instant::now();
@@ -570,8 +566,8 @@ pub fn sos_local_energy(
         points.len(),
         width.wave_len("local Laplace points", points.len()),
         |k| {
-            let e = rotated_exp(&u, &eps_o, points[k]);
-            let q = rotated_exp(&r, &eps_v, -points[k]);
+            let e = rotated_exp(&u, eps_o, points[k]);
+            let q = rotated_exp(&r, eps_v, -points[k]);
             -weights[k] * point_energy(&h_hat, &dom, &e, &q)
         },
         // Ascending point order, so the energy's bits do not depend on how

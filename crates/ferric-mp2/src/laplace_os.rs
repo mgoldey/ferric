@@ -322,20 +322,19 @@ impl OsSpin {
 /// beta for a UHF-shaped one.
 fn spin_list(
     mol: &Molecule,
-    obs: &PreparedBasis,
     scf: &ScfResult,
     frozen_core: usize,
 ) -> Result<Vec<OsSpin>, FerricError> {
     if matches!(scf.spin, Spin::Restricted) {
-        let ((_, nvir, _, nocc_total), c_occ, c_vir) =
-            crate::rimp2::active_mo_blocks(mol, obs, scf, frozen_core)?;
+        let space = scf.closed_shell_space(mol, frozen_core)?;
+        let (c_occ, c_vir) = space.active_blocks(scf.mos_r())?;
         let eps = scf.eps_r();
         return Ok(vec![OsSpin {
             c_occ,
             c_vir,
-            eps_occ_all: eps[..nocc_total].to_vec(),
+            eps_occ_all: space.all_occupied().energies(eps).to_vec(),
             frozen_core,
-            eps_vir: eps[nocc_total..nocc_total + nvir].to_vec(),
+            eps_vir: space.virtuals().energies(eps).to_vec(),
         }]);
     }
     let spaces = scf.orbital_spaces(mol, frozen_core)?;
@@ -345,13 +344,14 @@ fn spin_list(
             // The retained virtuals only, and as many energies: the padded ones
             // (1e6) would stretch the quadrature range.
             let ov = crate::rimp2::spin_ov_blocks(scf, &spaces, alpha)?;
+            let space = ov.orbital_space();
             let eps = if alpha { scf.eps_a() } else { scf.eps_b() };
             Ok(OsSpin {
                 c_occ: ov.c_occ,
                 c_vir: ov.c_vir,
-                eps_occ_all: eps[..ov.nocc_total].to_vec(),
+                eps_occ_all: space.all_occupied().energies(eps).to_vec(),
                 frozen_core,
-                eps_vir: eps[ov.nocc_total..ov.nocc_total + ov.nvir].to_vec(),
+                eps_vir: space.virtuals().energies(eps).to_vec(),
             })
         })
         .collect()
@@ -496,7 +496,7 @@ pub(crate) fn reference_energy(
         "Laplace SOS-MP2",
     )?;
     let semi = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let spins = spin_list(mol, obs, &semi, frozen_core)?;
+    let spins = spin_list(mol, &semi, frozen_core)?;
     if spins.iter().any(OsSpin::is_empty) {
         // No opposite-spin pair (the hydrogen atom). `n_quad` is still
         // validated, so a bad value is an error on every system.
