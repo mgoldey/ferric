@@ -56,6 +56,11 @@ fn workspace_root() -> PathBuf {
 /// Run the CLI on `body` (written under `target/`, one file per `tag` so
 /// parallel tests never share a file).
 fn run_toml(tag: &str, body: &str) -> std::process::Output {
+    run_toml_env(tag, body, &[])
+}
+
+/// [`run_toml`] with extra environment variables.
+fn run_toml_env(tag: &str, body: &str, env: &[(&str, &str)]) -> std::process::Output {
     let root = workspace_root();
     let dir = root.join("target");
     // Absent under a custom CARGO_TARGET_DIR or a nextest archive.
@@ -68,6 +73,7 @@ fn run_toml(tag: &str, body: &str) -> std::process::Output {
         .current_dir(&root)
         .env("OPENBLAS_NUM_THREADS", "1")
         .env("RAYON_NUM_THREADS", "2")
+        .envs(env.iter().copied())
         .output()
         .expect("failed to run ferric-cli binary")
 }
@@ -1595,30 +1601,31 @@ fn rs_mp2_rpa_both_scan_runs_on_an_open_shell() {
 /// tier, and nothing warns. The dense integrals have no disk form and say so.
 #[test]
 fn periodic_run_puts_its_fitted_tensor_where_storage_says() {
-    let run = |tag: &str, jk: &str, memory: &str| {
-        let out = run_toml(
+    let run = |tag: &str, cell: &str, env: &[(&str, &str)]| {
+        let out = run_toml_env(
             tag,
             &format!(
                 "[molecule]\nxyz = \"testdata/molecules/h2.xyz\"\n[basis]\nname = \"sto-3g\"\n\
                  [method]\nkind = \"rhf\"\n[cell]\nunit = \"bohr\"\n\
                  lattice = [[6.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 6.0]]\n\
-                 {jk}[memory]\nbudget_gb = 1.0\n{memory}"
+                 {cell}"
             ),
+            env,
         );
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(out.status.success(), "{tag} must run:\n{err}");
         (String::from_utf8_lossy(&out.stdout).into_owned(), err)
     };
-    let fit = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\n";
-    let (plain, _) = run("pbc_storage_unset", fit, "");
+    let fit = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\n[memory]\nbudget_gb = 1.0\n";
+    let (plain, _) = run("pbc_storage_unset", fit, &[]);
     assert!(plain.contains("fitted B in memory"), "{plain}");
     let dir = format!("scratch_dir = {:?}\n", std::env::temp_dir());
     for (storage, line) in [
         ("disk", "fitted B on scratch disk"),
         ("recompute", "fitted B recomputed"),
     ] {
-        let keys = format!("storage = \"{storage}\"\n{dir}");
-        let (out, err) = run(&format!("pbc_storage_{storage}"), fit, &keys);
+        let keys = format!("{fit}storage = \"{storage}\"\n{dir}");
+        let (out, err) = run(&format!("pbc_storage_{storage}"), &keys, &[]);
         assert!(out.contains(line), "{storage}: {out}");
         assert!(
             !err.contains("no effect") && !err.contains("stay in memory"),
@@ -1630,11 +1637,9 @@ fn periodic_run_puts_its_fitted_tensor_where_storage_says() {
             "{storage}"
         );
     }
-    let (_, err) = run(
-        "pbc_storage_dense",
-        "jk = \"dense\"\n",
-        "storage = \"disk\"\n",
-    );
+    // A dense run refuses `[memory]`, so only the variable can ask it.
+    let disk = [("FERRIC_STORAGE", "disk")];
+    let (_, err) = run("pbc_storage_dense", "jk = \"dense\"\n", &disk);
     assert!(
         err.contains("dense analytic-FT integral tensor has no disk form"),
         "{err}"
