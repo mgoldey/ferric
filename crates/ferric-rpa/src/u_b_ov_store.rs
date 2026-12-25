@@ -54,8 +54,10 @@ use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_factors::{cut_panel_bytes, gathered_pair_bytes};
-use ferric_mp2::rimp2::{mo_stream_scratch_bytes, u_mo_side_worker_bytes, SpinOv};
+use ferric_mo::intermediates::SpinOv;
+use ferric_mo::mo_factors::{cut_panel_bytes, gathered_pair_bytes};
+use ferric_mo::mo_rows::mo_stream_scratch_bytes;
+use ferric_mo::ov_store::u_mo_side_worker_bytes;
 use ferric_mp2::u_rimp2::{
     u_ov_panels, u_pair_energies_from_panels, SpinChannel, SpinPanels, URiMp2Components,
 };
@@ -611,7 +613,7 @@ impl UStorePlan {
         } else {
             fill_bytes
         });
-        let ao_budget = ferric_mp2::mo_factors::usable_source_budget(
+        let ao_budget = ferric_mo::mo_factors::usable_source_budget(
             budget.saturating_sub(beside_source),
             (shape.naux, shape.nao),
             budget,

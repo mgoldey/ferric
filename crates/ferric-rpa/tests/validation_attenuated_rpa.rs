@@ -24,7 +24,7 @@
 //!
 //! # How `op` reaches the energy (read from the code)
 //!
-//! `run_pdep_rpa` → `ferric_mp2::rimp2::compute_rpa_intermediates(.., op, ..)`,
+//! `run_pdep_rpa` → `ferric_mo::intermediates::compute_rpa_intermediates(.., op, ..)`,
 //! which threads the one operator into all three RI pieces:
 //! the metric `threeindex::coulomb_metric_2c(op, dfbs)`, its factor
 //! `metric_inverse_sqrt(&v2c, op)` (regularized symmetric eigh, drop
@@ -106,9 +106,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex;
-use ferric_mp2::rimp2::{
-    eri3_budget_bytes, metric_inverse_sqrt, stream_dressed_mo_band, RpaIntermediates,
-};
+use ferric_mo::intermediates::RpaIntermediates;
+use ferric_mo::metric::metric_inverse_sqrt;
+use ferric_mo::mo_stream::{eri3_budget_bytes, stream_dressed_mo_band};
 use ferric_rpa::config::{Eigensolver, PdepRpaConfig, QuadratureConfig, QuadratureScheme};
 use ferric_rpa::{run_pdep_rpa, run_pdep_rpa_from_intermediates, PdepRpaResult, RsMp2RpaConfig};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};

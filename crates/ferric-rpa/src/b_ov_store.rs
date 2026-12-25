@@ -13,7 +13,7 @@
 //!
 //! One producer fills a panel: it streams the occupied orbitals the panel's
 //! columns touch through the shared AO→MO streamer
-//! ([`ferric_mp2::mo_factors::dressed_mo_blocks`]) and keeps the panel's
+//! ([`ferric_mo::mo_factors::dressed_mo_blocks`]) and keeps the panel's
 //! columns. The orbitals run in the blocks of the dressing's GEMMs, and what one
 //! pass over the AO integrals forms beyond the panel is kept for the next ones,
 //! so no block is formed twice. In memory and on
@@ -59,8 +59,8 @@ use crate::sternheimer::{build_scale_factors, SYRK_SUM_BLOCK};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::FerricError;
 use ferric_integrals::three_index_source::ThreeIndexSource;
-use ferric_mp2::mo_factors::{dressed_mo_blocks, MoPair};
-use ferric_mp2::rimp2::MO_STREAM_CHUNK;
+use ferric_mo::mo_factors::{dressed_mo_blocks, MoPair};
+use ferric_mo::mo_rows::MO_STREAM_CHUNK;
 use ferric_tensors::grid::Grid;
 use ferric_tensors::store::{Panels, Residency, StoreWant, Tier};
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
@@ -335,7 +335,7 @@ impl OvPanelSource for BOvPanels<'_> {
     }
 }
 
-pub use ferric_mp2::mo_factors::ao_source_budget;
+pub use ferric_mo::mo_factors::ao_source_budget;
 
 /// The store route of the aux-basis log-det dRPA: where `B` lives, its panel
 /// width and AO budget, and the pool charge held for the run.
@@ -624,7 +624,7 @@ fn stored_panels(
         // The producer's stream chunk, at its widest (every ov column).
         plan.reserve(
             "MO stream chunk",
-            ferric_mp2::rimp2::mo_stream_scratch_bytes(m, nov) / 8,
+            ferric_mo::mo_rows::mo_stream_scratch_bytes(m, nov) / 8,
             Lifetime::Resident,
         );
         let acc = shape.n_quad.max(1).saturating_mul(m).saturating_mul(m);
@@ -640,7 +640,7 @@ fn stored_panels(
     let planes = crate::budget::EnergyRoutePlanes::AuxBasisLogDet;
     let in_core = (in_core_need(shape, config, planes, numeric) <= numeric.bytes)
         .then(|| crate::energy::panel_width(m, nov, workers, allowance));
-    let dressed = ferric_mp2::mo_factors::dress_grid(shape.nocc, nvir);
+    let dressed = ferric_mo::mo_factors::dress_grid(shape.nocc, nvir);
     place_panels(room, (numeric.bytes, live), in_core, dressed)
 }
 
@@ -650,7 +650,7 @@ fn stored_panels(
 /// uses), then the panel-outer frequency loop. Returns the summands,
 /// `naux` and the frequency grid.
 ///
-/// [`MetricFactor`]: ferric_mp2::metric_factor::MetricFactor
+/// [`MetricFactor`]: ferric_mo::metric_factor::MetricFactor
 pub(crate) fn stored_aux_summands(
     sys: (
         &ferric_core::mol::Molecule,
@@ -665,7 +665,7 @@ pub(crate) fn stored_aux_summands(
     let (mol, obs, dfbs, op, rhf) = sys;
     let space = rhf.closed_shell_space(mol, config.frozen_core)?;
     let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
-    let m = ferric_mp2::metric_factor::MetricFactor::for_operator(op, dfbs)?.into_matrix()?;
+    let m = ferric_mo::metric_factor::MetricFactor::for_operator(op, dfbs)?.into_matrix()?;
     let budget = ao_source_budget(plan.ao_budget, dfbs.nbasis(), obs.nbasis())?;
     let mut src = ThreeIndexSource::build(op, obs, dfbs, budget)?;
     let t = crate::timing::Stage::start("pdep:b_ov_store(ERI3+metric+MOtransform)");

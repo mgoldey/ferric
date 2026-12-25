@@ -39,8 +39,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::omega_ri::RiFit;
-use ferric_mp2::rimp2::{compute_rpa_intermediates, RpaIntermediates};
+use ferric_mo::intermediates::{compute_rpa_intermediates, RpaIntermediates};
+use ferric_mo::omega_ri::RiFit;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ndarray::Array2;
@@ -502,7 +502,7 @@ mod tests {
                 &aux,
                 &rhf_large,
                 &cfg,
-                &ferric_mp2::omega_ri::RiFit::Coulomb,
+                &ferric_mo::omega_ri::RiFit::Coulomb,
             ),
         );
         assert_reference_refused(

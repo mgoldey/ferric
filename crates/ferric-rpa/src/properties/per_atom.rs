@@ -7,7 +7,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::rimp2::RpaIntermediates;
+use ferric_mo::intermediates::RpaIntermediates;
 use ferric_scf::properties::{hirshfeld_margin, hirshfeld_spacing, ProatomProvider, SlaterProatom};
 use ferric_scf::result::{ScfResult, Spin};
 use ndarray::{Array1, Array2};
@@ -366,7 +366,7 @@ impl ClosedResponse {
         cfg: &PdepRpaConfig,
     ) -> Result<Self, FerricError> {
         ferric_scf::occupations::require_gap(mol, rhf, "per-atom polarizability")?;
-        let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
+        let inter = ferric_mo::intermediates::compute_rpa_intermediates(
             obs,
             dfbs,
             op,
@@ -960,7 +960,7 @@ fn becke_dynamic_open_shell(
     cfg: &PdepRpaConfig,
     freqs: &[f64],
 ) -> Result<Vec<Vec<[[f64; 3]; 3]>>, FerricError> {
-    use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
+    use ferric_mo::intermediates::compute_rpa_intermediates_spin;
 
     ferric_scf::occupations::require_gap(mol, rhf, "per-atom polarizability")?;
     let natoms = mol.atoms.len();

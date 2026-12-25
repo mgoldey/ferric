@@ -46,7 +46,7 @@
 //!   fails at r0·ω = 2 (−1013.0 vs −4352.7 µHa; run on 0fe427de1, which is
 //!   this state).
 //! * Flip the signature to `+` (`K = B_Cᵀ B_C + B_sᵀ B_s`) in
-//!   `ferric_mp2::rimp2::signed_pair_block`: the same assertion fails
+//!   `ferric_mo::pair_blocks::signed_pair_block`: the same assertion fails
 //!   (e_dmp2_lr −2.5471 vs −0.0043527 Ha).
 //! * Drop the row negation in `ferric_rpa::energy::eval_signed_trace_log_summands`
 //!   (signed dRPA with signature +): the dimer `e_drpa_lr` assertion fails
@@ -123,8 +123,8 @@ fn raw(sys: &Sys, op: Operator) -> (Array2<f64>, Array2<f64>) {
     let c = sys.rhf.mos_r();
     let co = c.slice(ndarray::s![.., ..nocc]).to_owned();
     let cv = c.slice(ndarray::s![.., nocc..]).to_owned();
-    let j =
-        ferric_mp2::rimp2::eri3_mo_ov_blocked(op, &sys.obs, &sys.dfbs, &co, &cv, 1 << 30).unwrap();
+    let j = ferric_mo::mo_stream::eri3_mo_ov_blocked(op, &sys.obs, &sys.dfbs, &co, &cv, 1 << 30)
+        .unwrap();
     let naux = j.shape()[0];
     let nov = j.shape()[1] * j.shape()[2];
     let j = j.into_shape_with_order((naux, nov)).unwrap();

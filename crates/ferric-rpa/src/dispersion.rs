@@ -551,7 +551,7 @@ pub fn pdep_dynamic_polarizability_truncated(
 
     // frozen_core = 0: all occupied orbitals respond, matching the full path
     // and every other polarizability path (see pdep_polarizability_becke_dynamic).
-    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
+    let inter = ferric_mo::intermediates::compute_rpa_intermediates(
         obs,
         dfbs,
         op,

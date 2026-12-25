@@ -10,10 +10,9 @@ use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::rimp2::{
-    compute_rpa_intermediates, spin_components_from_b_ov_at_width,
-    spin_components_from_signed_b_ov, RpaIntermediates, SignedBOv,
-};
+use ferric_mo::intermediates::{compute_rpa_intermediates, RpaIntermediates};
+use ferric_mo::pair_blocks::SignedBOv;
+use ferric_mp2::rimp2::{spin_components_from_b_ov_at_width, spin_components_from_signed_b_ov};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::store::Tier;
@@ -144,7 +143,7 @@ pub enum Attenuator {
     ///
     /// The terf kernel is not positive definite, so it is never fitted in its
     /// own metric: the long-range integrals are Coulomb RI minus terfc RI (the
-    /// signed factor `ferric_mp2::rimp2::SignedBOv`), the LR dRPA is the
+    /// signed factor `ferric_mo::pair_blocks::SignedBOv`), the LR dRPA is the
     /// signed log-det ([`crate::energy::signed_drpa_energy`]), and formulation
     /// B refuses PDEP truncation, the Laplace χ₀ and the Boys-screened χ₀.
     Terf,
@@ -347,7 +346,7 @@ pub fn scan_peak_bytes(
 ) -> usize {
     let _ = n_omega;
     let nov = shape.nocc.saturating_mul(shape.nvir);
-    let stream = ferric_mp2::rimp2::mo_stream_scratch_bytes(shape.naux, nov);
+    let stream = ferric_mo::mo_rows::mo_stream_scratch_bytes(shape.naux, nov);
     let planes = scan_drpa_planes(&RsMp2RpaConfig::default());
     charged_on_route(
         crate::budget::scan_charge(shape, budget_bytes, nov, stream),
@@ -540,7 +539,7 @@ fn charge_of(
     } else {
         nov.max(1)
     };
-    let stream = ferric_mp2::rimp2::mo_stream_scratch_bytes(shape.naux, nov);
+    let stream = ferric_mo::mo_rows::mo_stream_scratch_bytes(shape.naux, nov);
     let mut base = charged_on_route(
         crate::budget::scan_charge(shape, budget_bytes, panel_width, stream),
         shape,
@@ -1320,7 +1319,7 @@ struct ClosedCase<'a> {
 }
 
 impl SpinCase for ClosedCase<'_> {
-    type Inter = ferric_mp2::rimp2::RpaIntermediates;
+    type Inter = ferric_mo::intermediates::RpaIntermediates;
 
     fn build(&self, op: Operator, _held: bool) -> Result<Self::Inter, FerricError> {
         let c = &self.ctx;
@@ -1549,13 +1548,13 @@ fn open_shell_terms(c: &ferric_mp2::u_rimp2::URiMp2Components, d_aa: f64, d_bb: 
 /// `D_σσ = Σ_{ijab∈σ} (ia|jb)²/Δ` is the `e_os` of the closed-shell kernel
 /// run on spin σ's `b_ov` and energies; an empty channel contributes 0.
 fn open_shell_parts(
-    a: &ferric_mp2::rimp2::RpaIntermediates,
-    b: &ferric_mp2::rimp2::RpaIntermediates,
+    a: &ferric_mo::intermediates::RpaIntermediates,
+    b: &ferric_mo::intermediates::RpaIntermediates,
     eps_a: &[f64],
     eps_b: &[f64],
     width: WorkerWidth,
 ) -> Result<RangeTerms, FerricError> {
-    let direct_same_spin = |it: &ferric_mp2::rimp2::RpaIntermediates, eps: &[f64]| -> f64 {
+    let direct_same_spin = |it: &ferric_mo::intermediates::RpaIntermediates, eps: &[f64]| -> f64 {
         if it.nocc == 0 || it.nvir == 0 {
             return 0.0;
         }
@@ -1574,19 +1573,19 @@ fn open_shell_parts(
 /// signed closed-shell kernel on spin σ.
 fn open_shell_signed_parts(
     (pa, na): (
-        &ferric_mp2::rimp2::RpaIntermediates,
-        &ferric_mp2::rimp2::RpaIntermediates,
+        &ferric_mo::intermediates::RpaIntermediates,
+        &ferric_mo::intermediates::RpaIntermediates,
     ),
     (pb, nb): (
-        &ferric_mp2::rimp2::RpaIntermediates,
-        &ferric_mp2::rimp2::RpaIntermediates,
+        &ferric_mo::intermediates::RpaIntermediates,
+        &ferric_mo::intermediates::RpaIntermediates,
     ),
     eps_a: &[f64],
     eps_b: &[f64],
     width: WorkerWidth,
 ) -> Result<RangeTerms, FerricError> {
-    let direct_same_spin = |p: &ferric_mp2::rimp2::RpaIntermediates,
-                            n: &ferric_mp2::rimp2::RpaIntermediates,
+    let direct_same_spin = |p: &ferric_mo::intermediates::RpaIntermediates,
+                            n: &ferric_mo::intermediates::RpaIntermediates,
                             eps: &[f64]|
      -> f64 {
         if p.nocc == 0 || p.nvir == 0 {
@@ -1660,7 +1659,7 @@ fn charge_of_unrestricted(
         nov
     };
     let stream = |s: crate::budget::PeakEstimateShape| {
-        ferric_mp2::rimp2::mo_stream_scratch_bytes(s.naux, s.nocc.saturating_mul(s.nvir))
+        ferric_mo::mo_rows::mo_stream_scratch_bytes(s.naux, s.nocc.saturating_mul(s.nvir))
     };
     let base = crate::budget::scan_charge_unrestricted(
         (a, b),
@@ -1981,15 +1980,15 @@ struct OpenCase<'a> {
 
 /// One operator's alpha and beta intermediates.
 type SpinPair = (
-    ferric_mp2::rimp2::RpaIntermediates,
-    ferric_mp2::rimp2::RpaIntermediates,
+    ferric_mo::intermediates::RpaIntermediates,
+    ferric_mo::intermediates::RpaIntermediates,
 );
 
 impl SpinCase for OpenCase<'_> {
     type Inter = SpinPair;
 
     fn build(&self, op: Operator, _held: bool) -> Result<SpinPair, FerricError> {
-        use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
+        use ferric_mo::intermediates::compute_rpa_intermediates_spin;
         let c = &self.ctx;
         let a = compute_rpa_intermediates_spin(
             c.obs,
@@ -2120,7 +2119,7 @@ mod tests {
         use crate::budget::{scan_charge, scan_dielectric_resident_bytes};
         let shape = panelled_shape();
         let nov = shape.nocc * shape.nvir;
-        let stream = ferric_mp2::rimp2::mo_stream_scratch_bytes(shape.naux, nov);
+        let stream = ferric_mo::mo_rows::mo_stream_scratch_bytes(shape.naux, nov);
         let resident = scan_dielectric_resident_bytes(shape, 0);
         let budget = resident + 30_000_000;
         let cfg = cfg_with_budget(budget, Attenuator::Erf);
@@ -3045,7 +3044,7 @@ mod tests {
     /// more than ten bars, or this test could not tell them apart.
     #[test]
     fn unrestricted_dmp2_is_the_second_order_of_the_udrpa() {
-        use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
+        use ferric_mo::intermediates::compute_rpa_intermediates_spin;
         let (mol, obs, dfbs, uhf) = setup_oh_uhf();
         let op = Operator::coulomb();
         let spaces = uhf.orbital_spaces(&mol, 0).unwrap();
@@ -3107,7 +3106,7 @@ mod tests {
     /// `run_u_pdep_rpa` driver, and the gap shrinks as 1/ω².
     #[test]
     fn unrestricted_omega_limits() {
-        use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
+        use ferric_mo::intermediates::compute_rpa_intermediates_spin;
         let (mol, obs, dfbs, uhf) = setup_oh_uhf();
         let ri = RiMp2Config::default();
         let ump2 = ferric_mp2::u_rimp2::u_ri_mp2(&mol, &obs, &dfbs, Operator::coulomb(), &uhf, &ri)

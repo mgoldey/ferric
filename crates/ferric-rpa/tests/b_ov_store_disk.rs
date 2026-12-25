@@ -98,13 +98,13 @@ fn stored_b_ov_is_the_same_bits_on_every_tier() {
     let c_vir = c.slice(s![.., nocc_total..]).to_owned();
     let nvir = c_vir.ncols();
     let op = Operator::coulomb();
-    let m = ferric_mp2::metric_factor::MetricFactor::for_operator(op, &s.dfbs)
+    let m = ferric_mo::metric_factor::MetricFactor::for_operator(op, &s.dfbs)
         .unwrap()
         .into_matrix()
         .unwrap();
     let mut src = ThreeIndexSource::build(op, &s.obs, &s.dfbs, 1 << 30).unwrap();
     let one_pass =
-        ferric_mp2::rimp2::stream_dressed_mo_band(&mut src, &m, &c_occ, &c_vir, None).unwrap();
+        ferric_mo::mo_stream::stream_dressed_mo_band(&mut src, &m, &c_occ, &c_vir, None).unwrap();
     assert!(4 * nvir > 256 && 256 % nvir != 0, "one block, cut orbitals");
     for width in [4 * nvir, 256, 2 * nvir, nvir + 5] {
         let mut dense = Vec::new();

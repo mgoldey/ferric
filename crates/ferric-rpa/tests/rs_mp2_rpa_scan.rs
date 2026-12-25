@@ -398,7 +398,7 @@ fn preflight_estimate_is_independent_of_the_number_of_points() {
         let nov = shape.nocc * shape.nvir;
         // At an ample budget the AO tensor is in core.
         let build =
-            ao_tensor_bytes(shape) + ferric_mp2::rimp2::mo_stream_scratch_bytes(shape.naux, nov);
+            ao_tensor_bytes(shape) + ferric_mo::mo_rows::mo_stream_scratch_bytes(shape.naux, nov);
         let spin = shape.n_workers * shape.nocc * shape.nvir * shape.nvir * 8;
         let drpa = quad_scratch_bytes(shape);
         assert_eq!(

@@ -179,10 +179,10 @@ mod inner {
         op: ferric_integrals::operator::Operator,
         rhf: &ferric_scf::ScfResult,
         (config, ao_budget): (&crate::config::PdepRpaConfig, usize),
-    ) -> Result<ferric_mp2::rimp2::RpaIntermediates, FerricError> {
+    ) -> Result<ferric_mo::intermediates::RpaIntermediates, FerricError> {
         let ao = crate::b_ov_store::ao_source_budget(ao_budget, dfbs.nbasis(), obs.nbasis())?;
         let spaces = rhf.orbital_spaces(mol, config.frozen_core)?;
-        ferric_mp2::rimp2::compute_rpa_intermediates(obs, dfbs, op, rhf, &spaces, Some(ao))
+        ferric_mo::intermediates::compute_rpa_intermediates(obs, dfbs, op, rhf, &spaces, Some(ao))
     }
 
     /// MPI-distributed top-level PDEP-RPA energy calculation.

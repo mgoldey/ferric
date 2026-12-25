@@ -83,10 +83,10 @@
 use crate::PdepRpaConfig;
 use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::FerricError;
+use ferric_mo::intermediates::RpaIntermediates;
 use ferric_mp2::local_pno::{build_pno_transforms, subspace_union, PnoTransforms};
 use ferric_mp2::oo_rimp2::compute_t2;
 use ferric_mp2::pair_domains::{complete_pair_domains, PairDomains};
-use ferric_mp2::rimp2::RpaIntermediates;
 use ndarray::{s, Array2};
 
 /// Shared reduced virtual basis built from TRUE per-pair PNOs.
@@ -354,7 +354,7 @@ pub fn run_pdep_rpa_pno(
     config: &PdepRpaConfig,
     t_cut_pno: f64,
 ) -> Result<(f64, usize, DlpnoRpaTransform), FerricError> {
-    use ferric_mp2::rimp2::compute_rpa_intermediates;
+    use ferric_mo::intermediates::compute_rpa_intermediates;
 
     ferric_scf::occupations::require_gap(mol, rhf, "run_pdep_rpa_pno")?;
     let inter = compute_rpa_intermediates(
@@ -452,7 +452,7 @@ mod tests {
     use ferric_core::parallel::ParallelContext;
     use ferric_integrals::basis_bridge::PreparedBasis;
     use ferric_integrals::operator::Operator;
-    use ferric_mp2::rimp2::compute_rpa_intermediates;
+    use ferric_mo::intermediates::compute_rpa_intermediates;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
     use ferric_scf::ScfResult;

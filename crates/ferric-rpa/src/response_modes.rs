@@ -7,7 +7,7 @@
 //!   ε̃(iω) = I + B̃ D(ω) B̃ᵀ,   B̃ = F·(Q|ia),   D(ω) = diag(4Δ_ia / (Δ_ia² + ω²))
 //! ```
 //!
-//! with `F` the metric factor of [`ferric_mp2::rimp2::RpaIntermediates`]
+//! with `F` the metric factor of [`ferric_mo::intermediates::RpaIntermediates`]
 //! (`F V Fᵀ = I`, `V = (P|Q)`). Its eigenvectors `u_α` are the PDEP
 //! eigenvectors. The physical aux coefficients are `c_α = Fᵀ u_α`; they solve
 //! the generalized problem
@@ -134,7 +134,7 @@ pub fn response_modes(
     }
 
     ferric_scf::occupations::require_gap(mol, rhf, "response_modes")?;
-    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
+    let inter = ferric_mo::intermediates::compute_rpa_intermediates(
         obs,
         dfbs,
         op,

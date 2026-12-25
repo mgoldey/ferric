@@ -78,8 +78,8 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::shell_pairs::Triangle;
 use ferric_integrals::three_index_source::ThreeIndexSource;
-use ferric_mp2::metric_factor::{signed_split, MetricFactor};
-use ferric_mp2::mo_factors::MoPair;
+use ferric_mo::metric_factor::{signed_split, MetricFactor};
+use ferric_mo::mo_factors::MoPair;
 use ferric_scf::{PreparedAux, ScfResult, Spin};
 use ndarray::{s, Array1, Array2, Axis, Zip};
 
@@ -1263,7 +1263,7 @@ impl RingProblem {
     /// subtracted; the gaps are kept. The blocks are linear in the
     /// interaction, so the problems built from the Coulomb and the terfc RI
     /// factors of the same orbitals give the terf problem as their
-    /// difference (the signed-factor form of [`ferric_mp2::rimp2::SignedBOv`]).
+    /// difference (the signed-factor form of [`ferric_mo::pair_blocks::SignedBOv`]).
     fn subtract_interaction(mut self, other: &RingProblem) -> Self {
         let sub = |c: &mut RingChannel, o: &RingChannel| {
             if let (Some(k), Some(ko)) = (c.k.as_mut(), o.k.as_ref()) {
@@ -1657,7 +1657,7 @@ fn preflight_construction(
 pub enum RingIntegrals<'a> {
     /// Density fitting in this auxiliary basis: `L = V^{-1/2} (P|op|pq)`
     /// (the RI-MP2 factors: [`MetricFactor::for_operator`] and one pass of
-    /// [`ferric_mp2::mo_factors::dressed_mo_blocks`]).
+    /// [`ferric_mo::mo_factors::dressed_mo_blocks`]).
     Ri(&'a PreparedBasis),
     /// Exact four-centre integrals: the dense AO tensor
     /// ([`ferric_integrals::dense_eri::dense_ao_eri`]) factorized exactly by a
@@ -1761,7 +1761,7 @@ fn exact_ao_factors(obs: &PreparedBasis, op: Operator) -> Result<Array2<f64>, Fe
 
 /// The factor source of one [`RingIntegrals`] route, set up once per
 /// problem and asked for MO bands `(naux, n_left · n_right)`, row-major in
-/// `(p, q)` like [`ferric_mp2::mo_factors::dressed_mo_blocks`].
+/// `(p, q)` like [`ferric_mo::mo_factors::dressed_mo_blocks`].
 enum FactorSource {
     Ri {
         src: Box<ThreeIndexSource>,
@@ -1805,12 +1805,12 @@ impl FactorSource {
     /// route makes ONE pass over its AO source for all of them.
     fn bands(&mut self, pairs: &[MoPair<'_>]) -> Result<Vec<Array2<f64>>, FerricError> {
         match self {
-            FactorSource::Ri { src, v_inv_sqrt } => ferric_mp2::mo_factors::dressed_mo_blocks(
+            FactorSource::Ri { src, v_inv_sqrt } => ferric_mo::mo_factors::dressed_mo_blocks(
                 src,
                 v_inv_sqrt,
                 pairs,
                 None,
-                ferric_mp2::rimp2::MO_STREAM_CHUNK,
+                ferric_mo::mo_rows::MO_STREAM_CHUNK,
             ),
             FactorSource::Exact { .. } => pairs
                 .iter()

@@ -932,7 +932,7 @@ pub(crate) fn eval_trace_log_summands_aux_panelled(
 
 /// One χ₀ channel of a signed dielectric (see [`eval_signed_trace_log_summands`]):
 /// the `+` and `−` blocks of a signed factor `K = B₊ᵀ B₊ − B₋ᵀ B₋`
-/// ([`ferric_mp2::rimp2::SignedBOv`]), the active occupied and virtual
+/// ([`ferric_mo::pair_blocks::SignedBOv`]), the active occupied and virtual
 /// energies, and the χ₀ prefactor (4 closed shell, 2 per spin open shell).
 #[derive(Clone, Copy, Debug)]
 pub struct SignedChannel<'a> {

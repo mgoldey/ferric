@@ -29,8 +29,8 @@
 //! thresholds.
 
 use ferric_core::FerricError;
+use ferric_mo::intermediates::RpaIntermediates;
 use ferric_mp2::oo_rimp2::compute_t2;
-use ferric_mp2::rimp2::RpaIntermediates;
 use ndarray::{s, Array2};
 use ndarray_linalg::Eigh;
 
@@ -233,7 +233,7 @@ pub fn run_pdep_rpa_osv(
     config: &crate::PdepRpaConfig,
     t_osv: f64,
 ) -> Result<(f64, usize, usize), FerricError> {
-    use ferric_mp2::rimp2::compute_rpa_intermediates;
+    use ferric_mo::intermediates::compute_rpa_intermediates;
 
     ferric_scf::occupations::require_gap(mol, rhf, "run_pdep_rpa_osv")?;
     let inter = compute_rpa_intermediates(
@@ -299,7 +299,7 @@ mod tests {
     use ferric_core::parallel::ParallelContext;
     use ferric_integrals::basis_bridge::PreparedBasis;
     use ferric_integrals::operator::Operator;
-    use ferric_mp2::rimp2::compute_rpa_intermediates;
+    use ferric_mo::intermediates::compute_rpa_intermediates;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
 

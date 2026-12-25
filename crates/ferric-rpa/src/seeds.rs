@@ -31,8 +31,8 @@
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::dipole;
+use ferric_mo::intermediates::RpaIntermediates;
 use ferric_mp2::boys::boys_localize;
-use ferric_mp2::rimp2::RpaIntermediates;
 use ferric_scf::ScfResult;
 use ndarray::{s, Array1, Array2};
 use ndarray_linalg::QR;

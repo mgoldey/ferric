@@ -21,7 +21,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::omega_ri::RiFit;
+use ferric_mo::omega_ri::RiFit;
 use ferric_rpa::config::{Eigensolver, PdepRpaConfig, QuadratureConfig, QuadratureScheme};
 use ferric_rpa::{run_pdep_rpa, run_pdep_rpa_fitted, run_u_pdep_rpa_fitted};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};

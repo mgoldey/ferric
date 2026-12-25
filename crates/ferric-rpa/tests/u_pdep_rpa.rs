@@ -270,7 +270,7 @@ fn u_ri_drpa_diagnostic_h_atom_matches_pyscf() {
     // diagnostic (full-basis dielectric, no PDEP truncation). If this
     // matches PySCF, the bug in u_pdep_rpa_h_atom_matches_pyscf is in
     // the eigensolver path, not the spin-summed dielectric.
-    use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
+    use ferric_mo::intermediates::compute_rpa_intermediates_spin;
     use ferric_rpa::config::{QuadratureConfig, QuadratureScheme};
     use ferric_rpa::diagnostics::u_ri_drpa_energy;
     use ferric_rpa::quadrature::build_quadrature;
@@ -450,7 +450,7 @@ fn u_laplace_dielectric_matches_u_dense_at_omega_zero_oh() {
     // modulation). This pins the spin-summation factor and per-spin Laplace
     // accumulator independently of the full-ω trace-log integration that
     // remains broken (see ignored tests above).
-    use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
+    use ferric_mo::intermediates::compute_rpa_intermediates_spin;
     use ferric_rpa::laplace_chi0::{
         build_laplace_for_gaps, dielectric_matrix_laplace_unrestricted,
     };

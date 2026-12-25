@@ -216,7 +216,7 @@ pub fn pdep_polarizability_static(
     // Build B̃^P_ia = V^{-1/2} (P|ia) and orbital-energy slices via the same
     // path `run_pdep_rpa` uses.  No frozen-core for α (response on all
     // occupied is physical).
-    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
+    let inter = ferric_mo::intermediates::compute_rpa_intermediates(
         obs,
         dfbs,
         op,
@@ -420,7 +420,7 @@ pub fn dielectric_spectrum_static(
         ));
     }
 
-    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
+    let inter = ferric_mo::intermediates::compute_rpa_intermediates(
         obs,
         dfbs,
         op,
@@ -514,7 +514,7 @@ pub fn pdep_polarizability_static_unrestricted(
     op: Operator,
     cfg: &PdepRpaConfig,
 ) -> Result<PolarizabilityResult, FerricError> {
-    use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
+    use ferric_mo::intermediates::compute_rpa_intermediates_spin;
     ferric_scf::occupations::require_gap(mol, rhf, "pdep_polarizability_static_unrestricted")?;
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies (the same view
     // run_u_pdep_rpa uses); UHF borrowed.
@@ -1394,7 +1394,7 @@ pub fn molecular_dynamic_polarizability(
     // [0,0,0]) rather than atom-centred, giving the DOSD-comparable molecular
     // total. ω=0 reproduces the static open-shell molecular α.
     if !matches!(rhf.spin, Spin::Restricted) {
-        use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
+        use ferric_mo::intermediates::compute_rpa_intermediates_spin;
         // ROHF/ROKS -> per-spin semi-canonical orbitals and energies (the same view
         // run_u_pdep_rpa uses); UHF borrowed.
         let rhf_view = ferric_scf::semicanonical::unrestricted_reference(mol, rhf)?;
@@ -1445,7 +1445,7 @@ pub fn molecular_dynamic_polarizability(
 
         // Orbital-energy slices per spin.
         let eps_b_full: &[f64] = rhf.eps_b();
-        let mk_eia = |inter: &ferric_mp2::rimp2::RpaIntermediates, eps_full: &[f64]| {
+        let mk_eia = |inter: &ferric_mo::intermediates::RpaIntermediates, eps_full: &[f64]| {
             let (eps_occ, eps_vir) = inter.orbital_space().active_energies(eps_full);
             let mut v = ndarray::Array1::<f64>::zeros(inter.nocc * inter.nvir);
             for i in 0..inter.nocc {
@@ -1462,7 +1462,7 @@ pub fn molecular_dynamic_polarizability(
         let dip_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
         let c_a = rhf.mos_a();
         let c_b = rhf.mos_b();
-        let mk_mu = |inter: &ferric_mp2::rimp2::RpaIntermediates, c: &Array2<f64>| {
+        let mk_mu = |inter: &ferric_mo::intermediates::RpaIntermediates, c: &Array2<f64>| {
             let space = inter.orbital_space();
             let c_occ = space.active_occupied().columns(c).to_owned();
             let c_vir = space.virtuals().columns(c).to_owned();
@@ -1574,7 +1574,7 @@ pub fn molecular_dynamic_polarizability(
         return Ok(out);
     }
 
-    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
+    let inter = ferric_mo::intermediates::compute_rpa_intermediates(
         obs,
         dfbs,
         op,
@@ -1729,7 +1729,7 @@ pub fn molecular_dynamic_polarizability_pdep(
         )
     })?;
 
-    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
+    let inter = ferric_mo::intermediates::compute_rpa_intermediates(
         obs,
         dfbs,
         op,

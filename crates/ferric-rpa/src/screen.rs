@@ -65,7 +65,7 @@ use ferric_integrals::operator::Operator;
 use ferric_integrals::schwarz;
 use ferric_integrals::shell_pairs::Triangle;
 use ferric_integrals::threeindex;
-use ferric_mp2::metric_factor::MetricFactor;
+use ferric_mo::metric_factor::MetricFactor;
 use ferric_scf::ScfResult;
 use ndarray::{s, Array2};
 
