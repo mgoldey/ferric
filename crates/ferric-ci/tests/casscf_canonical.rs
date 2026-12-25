@@ -31,7 +31,12 @@
 //!    `C₁,a U_aᵀ γ₀ U_a C₁,aᵀ = D^a`). The first term has diagonal core and
 //!    virtual blocks to `4 ε n_mo max|F|`; the second is bounded by
 //!    `L Σ_{t≤u} |δγ_tu|`, `L = max_{t≤u} max|F^A[C₁, B_tu]|` over the
-//!    symmetric unit matrices `B_tu`. The core and virtual diagonals are
+//!    symmetric unit matrices `B_tu`. A degenerate pair is not left as the
+//!    eigensolver returns it: ferric turns it to the molecule's axes, so inside
+//!    a degenerate group (neighbours closer than `DEGENERATE_TOL`) an element
+//!    may reach half the group's gap, taken from the block of `C₀` before the
+//!    rotation, plus the bar above; the gap itself is at most
+//!    `DEGENERATE_GAP_LIMIT`. The core and virtual diagonals are
 //!    ascending and the occupations descending.
 //! 6. Idempotence. Canonicalizing `C₁` again gives `C₂` with
 //!    `O = C₁ᵀ S C₂` the identity. For `p ≠ q` in one block,
@@ -53,6 +58,9 @@
 //! size of the active rotation and 4 at the size of `offdiag γ₀`; if `F^A` were
 //! missing from the canonical Fock, 5 would fail at `offdiag UᵀF^A U`.
 //!
+//! MUTATION: turning the first two orbitals of each block by 1e-9 rad at the end
+//! of `BlockCanonicalizer::rotation`: RED in 5.
+//!
 //! # Measured (2026-11-11) and mutations
 //!
 //! Tables in `book/src/17-multireference/05-casscf.md#casscf`.
@@ -60,6 +68,7 @@
 mod casscf_common;
 
 use casscf_common::{maxabs, molecule_text, pyscf_reference, setup_text, EPS};
+use ferric_ci::canonical::DEGENERATE_TOL;
 use ferric_ci::casscf::{canonicalize, CasScfConfig, CasScfPoint, CasScfProblem};
 use ferric_ci::hamiltonian::{dense_hamiltonian, DeterminantSpace};
 use ferric_ci::rdm::rdm_energy;
@@ -69,6 +78,14 @@ use ferric_ci::strings::enumerate_strings;
 use ferric_integrals::oneelectron::overlap;
 use ndarray::{s, Array2};
 use ndarray_linalg::{Eigh, UPLO};
+
+/// Largest splitting (Ha) of a degenerate core or virtual level. Its members are
+/// equal by symmetry, and only the density breaks the symmetry: through the RHF
+/// start, converged to 1e-10 (`setup_text`), and through the CI vector,
+/// converged to `ci_conv_thresh` = 1e-10. `F^T` follows the density with a factor
+/// of about one hartree (`L`, printed). A defect that breaks the symmetry by more
+/// opens the gap past this limit.
+const DEGENERATE_GAP_LIMIT: f64 = 1e-10;
 
 fn blocks(nc: usize, na: usize, nmo: usize) -> [(usize, usize); 3] {
     [(0, nc), (nc, nc + na), (nc + na, nmo)]
@@ -176,13 +193,26 @@ fn case(label: &str, xyz: &str, n_core: usize, n_active: usize, nel: (usize, usi
         }
     }
     let bar_f = 4.0 * EPS * nmo as f64 * maxabs(&ft) + lip * sum_dg;
-    let mut off_f = 0.0f64;
+    let ft0 = &p0.f_inactive + &p0.f_active;
+    let (mut off_f, mut off_pair, mut widest) = (0.0f64, 0.0f64, 0.0f64);
     let mut ordered = true;
     for &(lo, hi) in [(0, nc), (nc + na, nmo)].iter() {
+        // Levels of the block that was diagonalized, before the new orbitals.
+        let (e0, _) = ft0.slice(s![lo..hi, lo..hi]).eigh(UPLO::Upper).unwrap();
         for p in lo..hi {
-            for q in lo..hi {
-                if p != q {
-                    off_f = off_f.max(ft[(p, q)].abs());
+            for q in p + 1..hi {
+                let f = ft[(p, q)].abs().max(ft[(q, p)].abs());
+                let levels = e0.slice(s![p - lo..=q - lo]);
+                if levels
+                    .windows(2)
+                    .into_iter()
+                    .any(|w| w[1] - w[0] >= DEGENERATE_TOL)
+                {
+                    off_f = off_f.max(f);
+                } else {
+                    let gap = levels[q - p] - levels[0];
+                    widest = widest.max(gap);
+                    off_pair = off_pair.max(f - 0.5 * gap);
                 }
             }
             if p + 1 < hi {
@@ -345,6 +375,17 @@ fn case(label: &str, xyz: &str, n_core: usize, n_active: usize, nel: (usize, usi
     assert!(
         off_f <= bar_f,
         "{label}: F^T off-diagonal {off_f:e} > {bar_f:e}"
+    );
+    println!(
+        "  degenerate core/virtual groups: widest gap {widest:.1e}, |F| - gap/2 <= {off_pair:.1e}"
+    );
+    assert!(
+        off_pair <= bar_f,
+        "{label}: F^T inside a degenerate group exceeds half its gap by {off_pair:e} > {bar_f:e}"
+    );
+    assert!(
+        widest <= DEGENERATE_GAP_LIMIT,
+        "{label}: a degenerate group is split by {widest:e}"
     );
     assert!(ordered, "{label}: eigenvalue order");
     assert!(
