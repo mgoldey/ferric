@@ -115,8 +115,8 @@ S66-type noncovalent work they exist for, `aug-cc-pvtz-jkfit` is the set to
 use with aug-cc-pVTZ.
 
 `BasisSet.generate_aux(basis_set, mol, kind="accd", aux_threshold=1e-5)`
-generates a fitting set from the orbital basis instead, for any orbital basis
-and element. It serves J, K and correlation:
+generates a fitting set from the orbital basis instead, up to the
+angular-momentum limit of the linked libint2. It serves J, K and correlation:
 
 ```python
 bs = ferric.BasisSet.bundled("cc-pvdz")

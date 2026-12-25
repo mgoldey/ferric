@@ -1,0 +1,16 @@
+# Coulomb and exchange fitted on a set generated from the orbital basis by
+# atomic Cholesky decomposition, for a basis without a published fitting set.
+# Measured: E(approximate) - E(exact) = 1.2e-04 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "6-31g*"
+aux_threshold = 1e-5
+
+[method]
+kind = "rhf"
+
+[scf]
+df_j_aux = "accd"
+df_k_aux = "accd"

@@ -135,17 +135,22 @@ $$ \lVert f\rVert^2 - \sum_n y_n^2 . $$
 The decomposition stops when this is at most $0.2\,\tau$ for every picked
 product. The coefficients solve $\mathcal L^{\mathsf T}c = y$, with
 $\mathcal L$ the Cholesky factor in pivot order; they are the least-squares
-coefficients in the metric $A$. The primitive count can rise again when a
-basis has few primitives to start with, because one primitive set serves all
-products of the pair.
+coefficients in the metric $A$. The bound (@eq:atomic-cholesky-bound) is
+that of aCD. In an acCD set a picked product keeps at most $0.2\,\tau$
+outside, and another product keeps its aCD residual plus what the refitted
+functions lack; on oxygen the sum stays within $1.2\,\tau$. A product whose
+own contraction is no longer than the refit keeps it unchanged. So does a
+product whose refit runs out of independent primitives, to rounding, before
+it meets $0.2\,\tau$; that happens only near the lowest threshold.
 
 ## What the threshold does not cover {#atomic-cholesky-limits}
 
 The bound (@eq:atomic-cholesky-bound) holds for two functions on the same
 atom. A product of functions on two atoms is fitted by the auxiliary
-functions of both, and part of it stays outside for any threshold. The error
-of a molecule therefore falls with $\tau$ to a floor set by the orbital
-basis. For cc-pVDZ, def2-SVP and larger sets the floor is of the order of
+functions of both, and part of it stays outside for any threshold. The errors
+of J, of K and of the correlation energy of a molecule therefore fall with
+$\tau$ to a floor set by the orbital basis; J and K err in opposite
+directions, so their sum need not fall steadily. For cc-pVDZ, def2-SVP and larger sets the floor is of the order of
 the error of a published set or below it. For a minimal basis such as STO-3G
 it is mHa, because its few products span little; use a published set there.
 

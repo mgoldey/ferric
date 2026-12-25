@@ -1,0 +1,9 @@
+# Exact four-centre Coulomb and exchange, the default of every energy.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "6-31g*"
+
+[method]
+kind = "rhf"

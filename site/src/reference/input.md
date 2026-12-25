@@ -96,8 +96,8 @@ same table: `cc-pvdz-ri`, `cc-pvtz-rifit`, `aug-cc-pv{d,t,q}z-rifit`,
 
 A fitting-basis key also takes `"accd"` or `"acd"`: the set is generated from
 the orbital basis for the elements of the molecule, by atomic Cholesky
-decomposition. It serves J, K and correlation, and any orbital basis and
-element, also with a core potential.
+decomposition. It serves J, K and correlation, also for elements with a core
+potential. No run uses a generated set unless a key names it.
 
 ```toml
 [basis]
@@ -110,14 +110,36 @@ auxbasis = "accd"
 
 `aux_threshold` is the largest Coulomb self-energy, in Hartree, that a product
 of two orbital functions on one atom may keep outside the set; a smaller value
-gives more functions and a smaller fitting error. `accd` is the one to use:
+gives more functions and smaller errors of J, of K and of the correlation energy. `accd` is the one to use:
 `acd` has the same functions in longer contractions and takes longer. The run
-prints the name, the threshold and the number of functions. A generated set has
-more functions than the published one for the same orbital basis. Avoid it for
+prints the name, the threshold and the number of functions, and the
+certificate records the name and the functions per atom. Avoid it for
 minimal bases such as STO-3G, whose products span too little (errors of mHa).
-A shell above the angular-momentum limit of the linked libint2 is an error, and
-`[cell]` runs do not take a generated set. The construction is
-derived in `book/src/06-density-fitting/06-atomic-cholesky.md`.
+
+Measured fitting errors in mHa, against the same energy from exact
+four-centre integrals (HF and PBE0: J and K fitted; RI-MP2: the correlation
+energy of all electrons on exact HF orbitals), with the number of auxiliary
+functions:
+
+| Molecule / orbital basis | Fitting set | Functions | HF | PBE0 | RI-MP2 |
+|---|---|---|---|---|---|
+| Benzene / def2-SVP | `accd` (1e-5) | 552 | 0.119 | 0.016 | 0.036 |
+| | `def2-universal-jkfit` | 558 | 0.116 | -0.040 | 0.129 |
+| | `def2-svp-rifit` | 372 | -3.1 | -7.4 | 0.470 |
+| Benzene / pcseg-1 | `accd` (1e-5) | 564 | 0.110 | -0.009 | 0.031 |
+| | `def2-universal-jkfit` | 558 | 0.093 | -0.060 | -0.008 |
+| | `cc-pvdz-ri` | 420 | -4.2 | -8.2 | 0.458 |
+| CH3Br / def2-SVP | `accd` (1e-5) | 321 | 0.024 | -0.050 | 0.010 |
+| | `def2-universal-jkfit` | 395 | 0.059 | -0.024 | 0.107 |
+| | `def2-svp-rifit` | 217 | -754 | -7020 | -0.096 |
+`[cell]` runs do not take a generated set.
+
+The set reaches twice the highest angular momentum of the orbital basis, and
+the linked libint2 may stop below that (`ferric.build_info()["libint_max_am"]`).
+With the limit l = 7, elements with g functions are refused by name: O in
+cc-pVQZ and def2-QZVP, Fe already in def2-TZVPP. Gradients
+and analytic Hessians run on a generated set as on a bundled one. The
+construction is derived in `book/src/06-density-fitting/06-atomic-cholesky.md`.
 
 ## `[method]` (required)
 
@@ -176,7 +198,7 @@ Read by every kind, because every kind runs an SCF first.
 | `df_j_aux` | string | exact four-centre J for every energy; `def2-universal-jkfit` for a Kohn–Sham `task` of `optimize`, `frequencies` or `md` | aux basis name, or `""` | RI-J on the named set, for every kind and spin. `""` (also `exact`, `none`, `off`, `conventional`) selects exact J. The log's `SCF J/K` line says when a run took the fitted default. The MP2-family kinds use `jk`. See [Making it faster](../methods/scf.md#making-it-faster). |
 | `df_k_aux` | string | as `df_j_aux`; with a `k_builder` named, that builder | aux basis name, or `""` | RI-K. Use a JK-fit set. `""` selects exact K. An error next to a named `k_builder`. |
 | `jk` | string | `exact` for `task = "energy"`, closed and open shell; `rijk` for `task = "optimize"` and `"frequencies"`, unless `k_builder`, `eri`, `screening`, `df_increments`, `df_guess = true` or `df_guess_aux` is set (then `exact`) | `exact` `rijk` `rijcosx` | MP2-family kinds (`rimp2`, `oo-rimp2`, `att-rimp2`, `mp2-v`, `scs-mp2`, `scs-mp2-2terfc`, `laplace-mp2`, `laplace-sos-mp2`, `rs-mp2-rpa`) with `task = "energy"`, and `rimp2` / `scs-mp2` / `att-rimp2` / `scs-mp2-2terfc` / `oo-rimp2` with `task = "optimize"` or `"frequencies"` (`exact` or `rijk`; the gradient re-solves its reference on that route at every geometry): how the reference SCF builds J/K. Every other kind and task refuses `jk` / `jk_aux` (use `df_j_aux` / `df_k_aux`, `""` for four-centre). `rijk` = RI-J + RI-K on `jk_aux`; `rijcosx` = RI-J on `jk_aux` + COSX K (the `cosx_*` keys apply); `exact` = four-centre. Same rule as the Python `scf_jk` kwarg. Cannot be combined with `df_j_aux`/`df_k_aux`; a `k_builder` under `rijk`, or other than `cosx` under `rijcosx`, is an error. `oo-rimp2` accepts `exact` and `rijk` (its orbital steps rebuild J/K on the reference's route, so the HF energy and gradient are the fitted ones under `rijk`), the unrestricted OO-RI-MP2 of an open-shell molecule follows `rijk` the same way, and it refuses `rijcosx` (COSX has no OO route) and a fitted `df_j_aux`/`df_k_aux` (spell the fit `jk = "rijk"`). A fitted mode refuses `df_increments` and an explicit `df_guess = true`, and skips the default DF-guess pre-stage. The run log's `scf_jk` / `jk_aux` / `k_builder` record the route the SCF takes, the printout's `Reference SCF J/K:` line names it and, when `jk` is omitted, the rule that chose it, and the certificate carries the fitted reference as `scf ri-j` / `scf ri-k` with its aux (an optimization's `gradient` line names the RI-JK reference). An RI-JK optimization declares its gradient's peak memory before the reference SCF and stops when it exceeds `[memory] budget_gb`. Python resolves an omitted `scf_jk` the same way. |
-| `jk_aux` | string | the set matched to the orbital basis: `cc-pvtz-jkfit` for cc-pVDZ and cc-pVTZ, `cc-pvqz-jkfit` for cc-pVQZ, `aug-cc-pv{d,t,q}z-jkfit` for the augmented sets, `def2-universal-jkfit` otherwise | bundled JK-fit basis name | The fitting basis for `jk = "rijk"`/`"rijcosx"`. It is not the `[mp2] auxbasis` (an MP2-fit set for K costs mHa); a name without "jkfit" draws a warning. Setting it without `jk`, or with `jk = "exact"`, is an error. |
+| `jk_aux` | string | the set matched to the orbital basis: `cc-pvtz-jkfit` for cc-pVDZ and cc-pVTZ, `cc-pvqz-jkfit` for cc-pVQZ, `aug-cc-pv{d,t,q}z-jkfit` for the augmented sets, `def2-universal-jkfit` otherwise | bundled JK-fit basis name | The fitting basis for `jk = "rijk"`/`"rijcosx"`. It is not the `[mp2] auxbasis` (an MP2-fit set for K costs mHa); a bundled name without "jkfit" draws a warning; `"accd"` fits exchange too. Setting it without `jk`, or with `jk = "exact"`, is an error. |
 | `level_shift` | float | `0.0` | Hartree | Virtual-block shift. Left at 0 with a meta-GGA functional, the library applies 0.5. |
 | `mom_after_iter` | integer | `0` | | Maximum-overlap occupation pinning after this many iterations. `0` = aufbau throughout. Read by every open-shell reference, those of `pdep-rpa`, `gw` and `mp2-v` included. |
 | `mom_reference` | string | `"previous"` | `previous` `initial` | Which occupied set MOM compares against. `previous`: the set accepted at the previous iteration, from iteration `mom_after_iter + 1`. `initial`: the starting occupied block (the configured guess; the CLI has no `dm0` input), held from the first iteration (initial MOM, Barca, Gilbert and Gill 2018). UHF/UKS only; `rhf`/`rohf` kinds, `mom_after_iter > 0` and `stability_descent` are refused. Python: `run_uhf(mom_reference=)`. |
@@ -238,7 +260,7 @@ other `[mp2]` key on them is an error.
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|
-| `auxbasis` | string | the RI set matched to the orbital basis (cc-pVTZ: `cc-pvtz-rifit`; def2-TZVP: `def2-tzvp-rifit`) | aux basis name | Where no matched set is bundled (STO-3G, the Pople and pcseg sets) or it lacks an element of the molecule, the run uses `cc-pvdz-ri` and warns, naming larger sets. Python: `ferric.matched_ri_auxbasis(basis)`. |
+| `auxbasis` | string | the RI set matched to the orbital basis (cc-pVTZ: `cc-pvtz-rifit`; def2-TZVP: `def2-tzvp-rifit`) | aux basis name | Where no matched set is bundled (STO-3G, the Pople and pcseg sets) or it lacks an element of the molecule, the run uses `cc-pvdz-ri` and warns, naming larger sets and `"accd"`, which it never picks by itself. Python: `ferric.matched_ri_auxbasis(basis)`. |
 | `frozen_core` | int, string or bool | `0` | integer ≥ 0, `"auto"`, `"none"`, `true` (= auto), `false` (= 0) | `"auto"` gives the standard small core for this molecule after the ECP is applied, and the run prints the resolved count. An analytic MP2-family gradient (`task = "optimize"` or `"frequencies"`, and the double hybrids' gradients) refuses a count that splits a near-degenerate set of occupied orbitals (frozen/active orbital-energy gap below 4e-4 Ha, e.g. one of the eight carbon 1s orbitals of octane) before any correlated work, naming the counts that keep the set whole: the derivative of that energy holds only over steps far below a finite-difference or optimizer step. Energies accept any count. |
 | `omega` | float | `0.420` | Å⁻¹ | `att-rimp2` (erfc), `rs-mp2-rpa`. Ignored with a warning when `attenuator = "terf"`. An error on `att-rimp2` with `att_operator = "terfc"`. |
 | `kappa` | float | none | κ > 0, Hartree⁻¹ | κ-regularized MP2 for the closed-shell exact `rimp2` energy; an error with `[local]`, on an open shell, and with `task = "optimize"` or `"frequencies"` (the gradient is plain RI-MP2's). Absent = plain MP2. |

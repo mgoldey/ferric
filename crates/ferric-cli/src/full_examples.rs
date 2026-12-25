@@ -164,6 +164,7 @@ fn targets() -> Vec<Target> {
         t("pdep-rpa+cell", H2_STO, "[method]\nkind = \"pdep-rpa\"\n[cell]\nunit = \"bohr\"\nlattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]\nkmesh = [1, 1, 2]\njk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\ndenominators = \"shifted\"\n"),
         t("uhf+cdft", "[molecule]\nxyz = \"testdata/molecules/lih.xyz\"\n[basis]\nname = \"sto-3g\"\n", "[method]\nkind = \"uhf\"\n[cdft]\nconstraint = [{ atoms = [0], target = 2.2, kind = \"charge\" }]\n"),
         t("rimp2+rijk", W_STO, "[method]\nkind = \"rimp2\"\n[scf]\njk = \"rijk\"\n"),
+        t("rimp2+accd", W_631, "[method]\nkind = \"rimp2\"\n[mp2]\nauxbasis = \"accd\"\n"),
         t("rimp2+df-increments", W_STO, "[method]\nkind = \"rimp2\"\n[scf]\ndf_increments = true\n"),
         t("rimp2+local", W_631, "[method]\nkind = \"rimp2\"\n[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n"),
         t("rimp2+local-direct", W_631, "[method]\nkind = \"rimp2\"\n[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\nintegral_direct = true\nvirtual_space = \"local\"\n"),
@@ -533,7 +534,7 @@ fn keys() -> Vec<Key> {
         key!("molecule", "multiplicity", "2S + 1", |c| Set(c.mult.to_string())),
         key!("basis", "name", "bundled basis name, case-insensitive (required unless path is set)", |_| Off("required")),
         key!("basis", "path", "Gaussian-94 basis file", |_| Unset("\"my-basis.gbs\"", "name selects a bundled basis; read only without name")),
-        key!("basis", "aux_threshold", "Hartree; accuracy of a fitting basis spelled \"acd\" or \"accd\", generated from the orbital basis", |_| Off("only with a fitting basis spelled \"acd\" or \"accd\" (default 1e-5)")),
+        key!("basis", "aux_threshold", "Hartree; accuracy of a fitting basis spelled \"acd\" or \"accd\", generated from the orbital basis", |c| c.when(c.on("mp2", "auxbasis", "accd"), v(ferric_core::basis::acd::DEFAULT_THRESHOLD), "only with a fitting basis spelled \"acd\" or \"accd\" (default 1e-5)")),
         key!("method", "kind", "the method (required)", |_| Off("required")),
         key!("method", "task", "energy | optimize | frequencies | md", |c| s(&c.task)),
         // ---- [scf]
@@ -1442,8 +1443,15 @@ fn full_examples_load() {
     let root = super::doc_tests::repo_root();
     let mut problems = Vec::new();
     for t in targets() {
-        let path = dir.join(file_name(&t));
-        match load_config(path.to_str().unwrap()) {
+        // A generated fitting basis reads the geometry while the input loads,
+        // and the test does not run in the repository root.
+        let text = std::fs::read_to_string(dir.join(file_name(&t))).unwrap();
+        let absolute = format!("xyz = \"{}/testdata/", root.display());
+        let path = std::env::temp_dir().join(format!("ferric-full-{}.toml", std::process::id()));
+        std::fs::write(&path, text.replace("xyz = \"testdata/", &absolute)).unwrap();
+        let loaded = load_config(path.to_str().unwrap());
+        std::fs::remove_file(&path).unwrap();
+        match loaded {
             Ok(cfg) => {
                 if !root.join(&cfg.molecule.xyz).is_file() {
                     problems.push(format!("{}: xyz {:?} not found", t.name, cfg.molecule.xyz));
