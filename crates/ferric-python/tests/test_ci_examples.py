@@ -5,6 +5,7 @@ Programs that only print stand in for ferric and Python. Extension-free
 (conftest.EXTENSION_FREE).
 """
 
+import os
 import re
 import shutil
 import subprocess
@@ -69,6 +70,16 @@ def test_small_and_python_run_together_and_leave_the_large_inputs(tree, limit):
     out = _both(tree, *limit)
     assert out.returncode == 0, out.stdout + out.stderr
     assert out.stdout.count("ok  ") == 3 and "large" not in out.stdout
+
+
+def test_a_result_as_old_as_its_input_counts(tree):
+    """Where file times are compared in whole seconds, a quick run ties with its input."""
+    assert _both(tree).returncode == 0
+    for path in tree.rglob("*"):
+        if path.is_file():
+            os.utime(path, (1_700_000_000, 1_700_000_000))
+    out = _both(tree)
+    assert out.returncode == 0, out.stdout + out.stderr
 
 
 @pytest.mark.parametrize(

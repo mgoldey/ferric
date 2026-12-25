@@ -79,10 +79,11 @@ elif [ $$rc -eq 124 ] || [ $$rc -eq 142 ]; then echo "TIMEOUT  $$t s  $*"; \
 else echo "FAILED   $$t s  $*  ($(@:.ok=.log))"; fi
 endef
 
-# $(1): names; $(2): source suffix. An example passed if its .ok is newer than its source.
+# $(1): names; $(2): source suffix. An example passed if its .ok exists and its source is not newer.
+# (Not "the .ok is newer": the bash of macOS compares whole seconds, and a quick run takes less.)
 define summary
 @bad=0; for n in $(foreach n,$(1),"$(n)"); do \
-[ "$(OUT)/$$n.ok" -nt "$(ROOT)/examples/$$n$(2)" ] || { echo "not passed: $$n"; bad=$$((bad + 1)); }; done; \
+[ -e "$(OUT)/$$n.ok" ] && ! [ "$(ROOT)/examples/$$n$(2)" -nt "$(OUT)/$$n.ok" ] || { echo "not passed: $$n"; bad=$$((bad + 1)); }; done; \
 echo "$(words $(1)) examples, $$bad not passed"; [ $$bad -eq 0 ]
 endef
 
