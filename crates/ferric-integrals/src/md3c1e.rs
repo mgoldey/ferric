@@ -58,15 +58,9 @@
 //!
 //! # Boys function
 //!
-//! `F_n(T)` for `n <= 8` (`l_a + l_b <= 8`, i.e. up to g-g). For `T < 35`: a
-//! 10-term Taylor expansion about the nearest node of a table with spacing
-//! `1/8` (node values from the spec's Taylor-series/downward-recursion
-//! evaluator, [`boys_direct`]), then downward recursion; for `T >= 35`: the
-//! asymptotic `F_0 = ½√(π/T)` and upward recursion. The switch is at 35, not
-//! the common 25, because the asymptotic form's neglected `erfc` tail is
-//! `1.5e-12` relative at `T = 25` and `< 1e-16` only from `T ≈ 35` (measured
-//! against mpmath, see the unit tests). `T = 0` (probe on a nucleus) is
-//! exact by construction: there is no division by `T` anywhere.
+//! `F_n(T)` for `n <= 8` (`l_a + l_b <= 8`, i.e. up to g-g) from the shared
+//! table: [`BoysTable::fill`]. At `T = 0` (probe on a nucleus) nothing is
+//! divided by `T`.
 //!
 //! # Range-separated kernels (erf / erfc)
 //!
@@ -106,6 +100,7 @@ use ndarray::{Array2, Array3};
 use std::sync::OnceLock;
 
 use crate::basis_bridge::PreparedBasis;
+use crate::boys_function::{BoysTable, BoysTable32};
 use crate::cosx_a::{CosxPoint, CosxScreen, PairBounds};
 use crate::ecp;
 use crate::shell_pairs::{packed_len, Triangle};
@@ -139,39 +134,6 @@ const PRIM_SCREEN: f64 = 1e-30;
 
 /// Taylor/downward below this `T`, asymptotic/upward at or above it.
 pub const BOYS_T_SWITCH: f64 = 35.0;
-const BOYS_H: f64 = 0.125;
-const BOYS_INV_H: f64 = 8.0;
-/// Taylor terms about the nearest node: `|δ| <= 1/16`, so the first omitted
-/// term is `< (1/16)^10 / 10! ≈ 2.5e-19` relative.
-const BOYS_TAYLOR_TERMS: usize = 10;
-const BOYS_NMAX_TAB: usize = MAX_LTOT + BOYS_TAYLOR_TERMS;
-const BOYS_STRIDE: usize = BOYS_NMAX_TAB + 1;
-/// Nodes `T_k = k/8`, `k = 0..=281`, covering `T < 35` with `round(T*8) <= 280`.
-const BOYS_NODES: usize = 282;
-
-const INV_FACT: [f64; BOYS_TAYLOR_TERMS] = [
-    1.0,
-    1.0,
-    1.0 / 2.0,
-    1.0 / 6.0,
-    1.0 / 24.0,
-    1.0 / 120.0,
-    1.0 / 720.0,
-    1.0 / 5040.0,
-    1.0 / 40320.0,
-    1.0 / 362880.0,
-];
-
-/// `1/(2n+1)` for `n = 0..=MAX_LTOT`.
-const INV_ODD: [f64; MAX_LTOT + 1] = {
-    let mut a = [0.0_f64; MAX_LTOT + 1];
-    let mut n = 0;
-    while n <= MAX_LTOT {
-        a[n] = 1.0 / (2 * n + 1) as f64;
-        n += 1;
-    }
-    a
-};
 
 /// Direct evaluation of `F_0(T) .. F_nmax(T)` at one `T` — the spec's
 /// algorithm (`scripts/3c1e_reference.py::boys_vec`), scalar.
@@ -221,66 +183,6 @@ pub fn boys_series(nmax: usize, t: f64, out: &mut [f64]) {
     for n in (0..nmax).rev() {
         out[n] = (two_t * out[n + 1] + expt) / (2 * n + 1) as f64;
     }
-}
-
-struct BoysTable {
-    /// `[node][n]`, `n = 0..=BOYS_NMAX_TAB`.
-    vals: Vec<f64>,
-}
-
-static BOYS_TABLE: OnceLock<BoysTable> = OnceLock::new();
-
-fn boys_table() -> &'static BoysTable {
-    BOYS_TABLE.get_or_init(|| {
-        let mut vals = vec![0.0_f64; BOYS_NODES * BOYS_STRIDE];
-        for (k, row) in vals.as_chunks_mut::<BOYS_STRIDE>().0.iter_mut().enumerate() {
-            boys_direct(BOYS_NMAX_TAB, k as f64 * BOYS_H, row);
-        }
-        BoysTable { vals }
-    })
-}
-
-/// Table-accelerated `F_0..F_nmax` at one `T` (the hot-path evaluator).
-///
-/// Same branch structure as [`boys_direct`]; below the switch the top order
-/// comes from a [`BOYS_TAYLOR_TERMS`]-term Taylor expansion about the nearest
-/// table node instead of the full series.
-#[inline]
-fn boys_tabulated(tab: &BoysTable, nmax: usize, t: f64, out: &mut [f64], stride: usize) {
-    // `e^{-T}` enters only the recursions to and from `F_0`; at `nmax = 0`
-    // (every s-s primitive pair) neither runs, so it is not evaluated. The
-    // values are unchanged bit for bit.
-    let expt = if nmax > 0 { (-t).exp() } else { 0.0 };
-    if t < BOYS_T_SWITCH {
-        let k = (t * BOYS_INV_H + 0.5) as usize;
-        let neg_delta = k as f64 * BOYS_H - t;
-        let node = &tab.vals[k * BOYS_STRIDE + nmax..k * BOYS_STRIDE + nmax + BOYS_TAYLOR_TERMS];
-        let mut f = node[BOYS_TAYLOR_TERMS - 1] * INV_FACT[BOYS_TAYLOR_TERMS - 1];
-        for j in (0..BOYS_TAYLOR_TERMS - 1).rev() {
-            f = f * neg_delta + node[j] * INV_FACT[j];
-        }
-        out[nmax * stride] = f;
-        let two_t = 2.0 * t;
-        for n in (0..nmax).rev() {
-            f = (two_t * f + expt) * INV_ODD[n];
-            out[n * stride] = f;
-        }
-    } else {
-        let mut f = 0.5 * (std::f64::consts::PI / t).sqrt();
-        out[0] = f;
-        let inv_2t = 0.5 / t;
-        for n in 0..nmax {
-            f = ((2 * n + 1) as f64 * f - expt) * inv_2t;
-            out[(n + 1) * stride] = f;
-        }
-    }
-}
-
-/// Public scalar entry point for the table path (tests, diagnostics).
-pub fn boys(nmax: usize, t: f64, out: &mut [f64]) {
-    assert!(nmax <= MAX_LTOT, "boys: nmax {nmax} > MAX_LTOT {MAX_LTOT}");
-    assert!(out.len() > nmax);
-    boys_tabulated(boys_table(), nmax, t, out, 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -599,8 +501,6 @@ pub struct Md3c1e {
     comps: Vec<Vec<[u8; 3]>>,
     c2s: Vec<Vec<f64>>,
     use_fma: bool,
-    /// The Boys node table rounded to f32 once, at construction (f32 block path).
-    boys32: Vec<f32>,
     /// The potential integrated against (default Coulomb).
     point_kernel: PointKernel,
 }
@@ -707,9 +607,9 @@ fn seed_attenuated(
     let tw = t2.sqrt();
     let mut lr = [0.0_f64; MAX_LTOT + 1];
     for g in 0..TILE {
-        boys_tabulated(tab, lt, t[g] * t2, &mut lr, 1);
+        tab.fill::<false>(lt, t[g] * t2, &mut lr, 1);
         if erfc {
-            boys_tabulated(tab, lt, t[g], &mut boys[g..], TILE);
+            tab.fill::<false>(lt, t[g], &mut boys[g..], TILE);
         }
         let mut f = tw;
         for (n, &v) in lr.iter().enumerate().take(lt + 1) {
@@ -901,7 +801,6 @@ impl Md3c1e {
             comps,
             c2s,
             use_fma: detect_fma(),
-            boys32: boys_table().vals.iter().map(|&v| v as f32).collect(),
             point_kernel: PointKernel::Coulomb,
         })
     }
@@ -1048,7 +947,7 @@ impl Md3c1e {
         let gpad = ntile * TILE;
         let lt = sa.l + sb.l;
         let prog = &r_programs()[lt];
-        let tab = boys_table();
+        let tab = BoysTable::get();
         scr.cart.clear();
         scr.cart.resize(sa.ncart * sb.ncart * gpad, 0.0);
         scr.r.resize(prog.nvec * TILE, 0.0);
@@ -1085,7 +984,7 @@ impl Md3c1e {
                     match t2 {
                         None => {
                             for g in 0..TILE {
-                                boys_tabulated(tab, lt, t[g], &mut boys[g..], TILE);
+                                tab.fill::<false>(lt, t[g], &mut boys[g..], TILE);
                             }
                         }
                         Some(s) => seed_attenuated(tab, kern, lt, s, &t, boys),
@@ -1704,19 +1603,6 @@ mod tests {
     }
 
     #[test]
-    fn boys_table_path_matches_mpmath_oracle() {
-        let mut worst = 0.0_f64;
-        for &(t, ref want) in BOYS_ORACLE {
-            let mut got = [0.0; 9];
-            boys(MAX_LTOT, t, &mut got);
-            let r = max_rel(&got, want);
-            worst = worst.max(r);
-            assert!(r < 1e-15, "table Boys vs mpmath at T={t}: rel {r:.3e}");
-        }
-        println!("table Boys vs mpmath (n<=8): worst rel {worst:.3e}");
-    }
-
-    #[test]
     fn boys_direct_matches_mpmath_oracle() {
         for &(t, ref want) in BOYS_ORACLE {
             let mut got = [0.0; 9];
@@ -1724,40 +1610,6 @@ mod tests {
             let r = max_rel(&got, want);
             assert!(r < 1e-15, "direct Boys vs mpmath at T={t}: rel {r:.3e}");
         }
-    }
-
-    /// The table path against the spec's series evaluator on a dense sweep
-    /// (two constructions of the same function), all orders, including
-    /// tiny T and the region just below the switch.
-    #[test]
-    fn boys_table_matches_series_on_dense_sweep() {
-        let mut worst = 0.0_f64;
-        let mut ts: Vec<f64> = (0..2600).map(|i| i as f64 * 0.013457).collect();
-        ts.extend([
-            0.0,
-            1e-300,
-            1e-18,
-            1e-12,
-            1e-9,
-            3e-4,
-            34.999999,
-            34.9375,
-            35.0 - 1e-13,
-        ]);
-        for &t in &ts {
-            let mut a = [0.0; 9];
-            let mut b = [0.0; 9];
-            boys(MAX_LTOT, t, &mut a);
-            boys_direct(MAX_LTOT, t, &mut b);
-            let r = max_rel(&a, &b);
-            worst = worst.max(r);
-            // Both sides are double precision; the SERIES side sums ~100
-            // terms near T=30 and carries a few e-15 of rounding (measured
-            // 2.6e-15 at T=25.9), so this cross-construction bar is 1e-14.
-            // The absolute anchoring at 1e-15 is the mpmath oracle test.
-            assert!(r < 1e-14, "table vs series at T={t}: rel {r:.3e}");
-        }
-        println!("table vs series sweep: worst rel {worst:.3e}");
     }
 
     /// Breakpoint guard (spec §4): the asymptotic `F_0` must be exact to
