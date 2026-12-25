@@ -111,7 +111,11 @@ fn solve_cphf_cg_to(
     // below (up to max_iter=200 calls), instead of build_jk constructing a
     // fresh pool per call. Reduction order is unchanged, so results stay
     // bit-identical across thread counts.
-    let pool = ferric_scf::engine_pool::EnginePool::new(bounds.op, prep, 1e-14)?;
+    let pool = ferric_scf::engine_pool::EnginePool::new(
+        bounds.op,
+        prep,
+        ferric_integrals::engine_pool::eri_precision(),
+    )?;
 
     // compute_az_product returns twice the (A+B − Δε) coupling (its D^z is the
     // symmetric z density), hence the ½.
