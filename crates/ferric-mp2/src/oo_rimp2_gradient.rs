@@ -56,7 +56,7 @@ use crate::gradient::integral_response_gradient_3c2c;
 use crate::oo_rimp2::{
     build_mp2_density, compute_t2, BFullSource, DensityJk, OoRiMp2Result, JK_THRESH,
 };
-use crate::rimp2::{active_occ, cholesky_inverse_sqrt, Mp2Intermediates};
+use crate::rimp2::{cholesky_inverse_sqrt, Mp2Intermediates};
 use crate::zvector::{
     build_imat_ri_panels, build_x_ov, imat_width, x_ov_width, IMAT_ROW_BLOCK, IMAT_WIDTH,
     X_OV_WIDTH,
@@ -127,12 +127,14 @@ pub fn oo_ri_mp2_gradient(
     // The retained MOs: a zero column has F_mo = 0, and re-diagonalising the
     // virtual block with it would put a false virtual at 0 Ha in t2.
     let mos = &*retained_mos(&result.mos)?;
-    let nocc_total = (mol.nelec() / 2) as usize;
-    let nocc = active_occ(nocc_total, frozen_core)?;
-    let first_occ = frozen_core;
+    let OrbitalSpace {
+        nocc,
+        nvir,
+        nocc_total,
+        first_occ,
+    } = OrbitalSpace::of_closed_shell(mol, mos.ncols(), frozen_core)?;
     let naux = dfbs.nbasis();
     let nmo = mos.ncols();
-    let nvir = nmo - nocc_total;
     let mut acc = PhaseAccumulator::new().report_on_drop("OO-RI-MP2 gradient");
 
     ferric_scf::incore_jk::lend_store(bounds);

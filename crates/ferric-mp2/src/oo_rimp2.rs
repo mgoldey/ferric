@@ -34,7 +34,7 @@
 //! 1.2e-9 Ha (`... psi4`).
 
 use crate::orbital_rotation::cayley_rotation;
-use crate::rimp2::{active_occ, cholesky_inverse_sqrt};
+use crate::rimp2::cholesky_inverse_sqrt;
 use ferric_core::exec::width::{ordered_waves, WorkerWidth};
 use ferric_core::external_potential::ExternalPotential;
 use ferric_core::mol::Molecule;
@@ -710,11 +710,7 @@ fn compute_rimp2_with_orbitals(
         first_occ,
         nvir,
     } = *orb;
-
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + nocc])
-        .to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
+    let (c_occ, c_vir) = orb.active_blocks(c)?;
 
     // MO transform (P|μν) -> (P|ia) and dress with V^{-1/2} on the fly, via the
     // shared canonical streamer (see `compute_b_full_mo_with`'s doc):
@@ -1153,11 +1149,9 @@ fn orbital_gradient_solver_frame(
         budget_bytes,
         acc,
     )?;
-    let u_o = point.u_sc.slice(ndarray::s![
-        first_occ..first_occ + nocc,
-        first_occ..first_occ + nocc
-    ]);
-    let u_v = point.u_sc.slice(ndarray::s![nocc_total.., nocc_total..]);
+    let (act, vir) = (orb.active_occupied().range(), orb.virtuals().range());
+    let u_o = point.u_sc.slice(ndarray::s![act.clone(), act]);
+    let u_v = point.u_sc.slice(ndarray::s![vir.clone(), vir]);
     Ok((u_v.dot(&g_sc).dot(&u_o.t()), response_jk))
 }
 
@@ -1248,12 +1242,9 @@ pub fn oo_ri_mp2_preflight(
     frozen_core: usize,
     budget_bytes: usize,
 ) -> Result<(), FerricError> {
-    let nocc_total = mol.nelec() as usize / 2;
-    let nocc = active_occ(nocc_total, frozen_core)?;
-    let nvir = nmo.saturating_sub(nocc_total);
+    let orb = OrbitalSpace::of_closed_shell(mol, nmo, frozen_core)?;
     let label = "OO-RI-MP2 gradient intermediates";
-    check_gradient_intermediates_alloc(label, nocc, nvir, naux, nmo, budget_bytes)?;
-    let orb = OrbitalSpace::new(nocc, nvir, nocc_total, frozen_core);
+    check_gradient_intermediates_alloc(label, orb.nocc, orb.nvir, naux, nmo, budget_bytes)?;
     let [b_full, t2] = gradient_floor_bytes(naux, nmo, &orb)?;
     let what = "OO-RI-MP2 gradient B blocks and the least panels of b_full";
     ferric_core::memory::check_alloc(what, b_full, budget_bytes)?;
@@ -2415,17 +2406,18 @@ pub fn oo_ri_mp2(
     ferric_scf::occupations::check_perturbative_reference(mol, rhf, config.frozen_core, "OO-MP2")?;
     ferric_scf::incore_jk::lend_store(bounds);
     let nbas = obs.nbasis();
-    let nelec = mol.nelec() as usize;
-    let nocc_total = nelec / 2;
-    let nocc = active_occ(nocc_total, config.frozen_core)?;
-    let first_occ = config.frozen_core;
     // The SCF's retained MOs only: a lindep-filtered reference pads trailing
     // zero columns, and carrying them made the Löwdin step (CᵀSC) singular
     // at the first DIIS extrapolation. The optimisation runs in the
     // `nmo`-column space and the result is padded back to `nbas` columns.
-    let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
-    let nvir = ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
-    let orb = OrbitalSpace::new(nocc, nvir, nocc_total, first_occ);
+    let orb = rhf.closed_shell_space(mol, config.frozen_core)?;
+    let nmo = orb.nmo();
+    let OrbitalSpace {
+        nocc,
+        nvir,
+        nocc_total,
+        first_occ,
+    } = orb;
 
     // Resolved once per call (not per iteration): the AO-tensor budget above
     // and the t2/eri_ov_mat guard below both gate off the same configured

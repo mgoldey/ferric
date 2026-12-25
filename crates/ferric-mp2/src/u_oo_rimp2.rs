@@ -32,14 +32,13 @@ use crate::oo_rimp2::{
 };
 use crate::orbital_gradient_gemm::GradientB;
 use crate::orbital_rotation::cayley_rotation;
-use crate::rimp2::active_occ;
 use crate::u_rimp2::{
     build_u_mp2_density, compute_u_mp2_amplitudes, compute_u_mp2_orbital_gradient_timed,
     UMp2Amplitudes, URiMp2Components,
 };
 use ferric_core::external_potential::ExternalPotential;
 use ferric_core::mol::Molecule;
-use ferric_core::orbitals::{active_vir, pad_mo_columns, pad_orbital_energies, OrbitalSpace};
+use ferric_core::orbitals::{pad_mo_columns, pad_orbital_energies, OrbitalSpace, OrbitalSpaces};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
@@ -502,18 +501,7 @@ pub fn u_oo_ri_mp2_preflight(
     frozen_core: usize,
     budget_bytes: usize,
 ) -> Result<(), FerricError> {
-    let two_s = mol.multiplicity - 1;
-    let nocc_total_a = (mol.nelec() as usize + two_s) / 2;
-    let nocc_total_b = nocc_total_a - two_s;
-    let sp = USpaces {
-        nocc_total_a,
-        nocc_total_b,
-        nocc_a: active_occ(nocc_total_a, frozen_core)?,
-        nocc_b: active_occ(nocc_total_b, frozen_core)?,
-        nvir_a: nmo.saturating_sub(nocc_total_a),
-        nvir_b: nmo.saturating_sub(nocc_total_b),
-        first_occ: frozen_core,
-    };
+    let sp = USpaces::of(&OrbitalSpaces::unrestricted(mol, [nmo; 2], frozen_core)?)?;
     ferric_core::memory::check_alloc(
         "U-OO-RI-MP2 amplitudes and gradient intermediates",
         u_oo_least_bytes(naux, nmo, &sp)?,
@@ -626,6 +614,22 @@ struct USpaces {
     nvir_a: usize,
     nvir_b: usize,
     first_occ: usize,
+}
+
+impl USpaces {
+    /// Both spins of `spaces`; an error for a closed shell.
+    fn of(spaces: &OrbitalSpaces) -> Result<Self, FerricError> {
+        let [a, b] = spaces.alpha_beta()?;
+        Ok(Self {
+            nocc_total_a: a.nocc_total,
+            nocc_total_b: b.nocc_total,
+            nocc_a: a.nocc,
+            nocc_b: b.nocc,
+            nvir_a: a.nvir,
+            nvir_b: b.nvir,
+            first_occ: spaces.frozen_core(),
+        })
+    }
 }
 
 /// Everything the solver needs at one orbital pair `(c_a, c_b)` (the solver's
@@ -998,13 +1002,6 @@ pub fn u_oo_ri_mp2(
     ferric_scf::incore_jk::lend_store(bounds);
     let ctx = ParallelContext::default();
     let nbas = obs.nbasis();
-    let nelec_total = mol.nelec();
-    let two_s = mol.multiplicity as i32 - 1;
-    let nocc_total_a = ((nelec_total + two_s) / 2) as usize;
-    let nocc_total_b = ((nelec_total - two_s) / 2) as usize;
-    let nocc_a = active_occ(nocc_total_a, config.frozen_core)?;
-    let nocc_b = active_occ(nocc_total_b, config.frozen_core)?;
-    let first_occ = config.frozen_core;
     // The retained MOs only: a zero column has no Löwdin orthonormalisation
     // (the overlap of the trial orbitals would be singular). `finish` pads
     // the result back.
@@ -1014,17 +1011,14 @@ pub fn u_oo_ri_mp2(
         Spin::RestrictedOpen => uhf.mos_a(),
         Spin::Restricted => unreachable!(),
     };
-    let nvir_a = active_vir(uhf.mos_a(), nocc_total_a)?;
-    let nvir_b = active_vir(mos_b, nocc_total_b)?;
-    let sp = USpaces {
+    let sp = USpaces::of(&uhf.orbital_spaces(mol, config.frozen_core)?)?;
+    let USpaces {
         nocc_total_a,
         nocc_total_b,
-        nocc_a,
         nocc_b,
-        nvir_a,
-        nvir_b,
         first_occ,
-    };
+        ..
+    } = sp;
 
     // Initial MOs: copy from reference. For ROHF, β shares α MOs but with
     // different occupation (SOMO unoccupied in β). `c_a`/`c_b` are the
