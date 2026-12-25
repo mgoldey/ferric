@@ -277,6 +277,16 @@ fn nh2_on_grid<const N: usize>(
     (analytic(&p, &cfg), fd)
 }
 
+/// NH2 PBE/6-31G on `grid`: the analytic Hessian misses the extrapolated
+/// gradient difference (steps 1e-3 and 5e-4) by less than `TOL_HESS_FD`.
+fn nh2_fd_miss_on_grid(label: &str, grid: AtomicGridConfig) -> f64 {
+    assert_eq!(grid.partition, ferric_dft::becke::PartitionScheme::Ssf);
+    let (h, [coarse, fine]) = nh2_on_grid(grid, [1e-3, 5e-4]);
+    let miss = max_abs_diff(&h, &extrapolate(&coarse, &fine));
+    eprintln!("NH2 SSF grid, {label}: analytic vs FD {miss:.3e}");
+    miss
+}
+
 /// The production partition (SSF) and size, without pruning and weight cut:
 /// the analytic Hessian is the gradient difference to `TOL_HESS_FD`, from the
 /// steps 1e-3 and 5e-4. MEASURED at a nearby geometry: 1.0e-10. This is what
@@ -287,16 +297,66 @@ fn uks_hessian_matches_fd_on_the_ssf_grid_without_pruning_and_weight_cut() {
     if !has_deriv2() {
         return;
     }
+    let miss = nh2_fd_miss_on_grid(
+        "no pruning, no cut",
+        AtomicGridConfig {
+            prune: None,
+            weight_cut: None,
+            ..AtomicGridConfig::production()
+        },
+    );
+    assert!(miss < TOL_HESS_FD, "{miss:.3e}");
+}
+
+/// The default grid but for its weight cut: pruning is on. It leaves the grid
+/// smooth, so the limit is the same. MEASURED: 4.3e-11.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn uks_hessian_matches_fd_on_the_pruned_ssf_grid_without_weight_cut() {
+    if !has_deriv2() {
+        return;
+    }
     let grid = AtomicGridConfig {
-        prune: None,
         weight_cut: None,
         ..AtomicGridConfig::production()
     };
-    assert_eq!(grid.partition, ferric_dft::becke::PartitionScheme::Ssf);
-    let (h, [coarse, fine]) = nh2_on_grid(grid, [1e-3, 5e-4]);
-    let miss = max_abs_diff(&h, &extrapolate(&coarse, &fine));
-    eprintln!("NH2 SSF grid, no pruning, no cut: analytic vs FD {miss:.3e}");
+    assert!(grid.prune.is_some(), "vacuous: production does not prune");
+    let miss = nh2_fd_miss_on_grid("pruned, no cut", grid);
     assert!(miss < TOL_HESS_FD, "{miss:.3e}");
+}
+
+/// The weight cut, the one setting the two tests above leave out, moves the
+/// analytic Hessian of the default grid by no more than the points it drops do.
+/// Their weights are below 1e-14, but not the second derivatives of those
+/// weights. MEASURED, PBE/STO-3G: O2 2.9e-10, CH3 6.5e-10, NH2 1.5e-8 Ha/Bohr²
+/// (LDA, B3LYP and 6-31G within 20%); each limit is about 1.4 times that. Both
+/// Hessians are analytic, so no difference quotient hides an error here.
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn the_weight_cut_moves_the_uks_hessian_only_by_its_dropped_points() {
+    if !has_deriv2() {
+        return;
+    }
+    let grid = AtomicGridConfig::production();
+    assert!(grid.weight_cut.is_some(), "vacuous: production has no cut");
+    let no_cut = AtomicGridConfig {
+        weight_cut: None,
+        ..grid.clone()
+    };
+    for (name, mol, limit) in [
+        ("O2", o2(), 4e-10),
+        ("CH3", ch3(), 9e-10),
+        ("NH2", nh2(), 2.1e-8),
+    ] {
+        let [with, without] = [&grid, &no_cut].map(|g| {
+            let cfg = fd_reference_config(&config("PBE").with_dft_grid(g.clone()));
+            analytic(&scf(&mol, "sto-3g", &cfg), &cfg)
+        });
+        let moved = max_abs_diff(&with, &without);
+        eprintln!("{name}: the weight cut moves the Hessian by {moved:.3e}");
+        assert!(moved > 0.0, "{name}: vacuous, the cut dropped nothing");
+        assert!(moved < limit, "{name}: {moved:.3e}");
+    }
 }
 
 /// On the default grid the difference quotient, not the analytic Hessian, is
@@ -306,7 +366,8 @@ fn uks_hessian_matches_fd_on_the_ssf_grid_without_pruning_and_weight_cut() {
 /// to the analytic Hessian as h². MEASURED at a nearby geometry: 1.4e-6,
 /// 3.7e-7, 1.0e-7 at steps 2e-3, 1e-3, 5e-4, ratios 3.8 and 3.7. The limits
 /// below leave the grid's 4e-8 its room; an analytic Hessian wrong by 1e-7
-/// fails them, and a smaller error fails the test above.
+/// fails them. The three tests above hold smaller errors: partition, pruning
+/// and weight cut.
 #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
 fn the_fd_miss_on_the_default_grid_falls_with_the_step() {
