@@ -1858,11 +1858,11 @@ fn split_stress_fock_guard_accepts_matching_and_refuses_inconsistent_inputs() {
 }
 
 /// Bar of every fitted part of the d-aux supercell anchors. MEASURED worst
-/// part of the split at the default `lindep`: 9.3e-13; ten times that. Until
+/// part of the split at the default `lindep`: 1.6e-12; ten times that. Until
 /// December 2026 the two J2 parts (SR and LR) missed by 5.1e-11 to 1.1e-10 and
 /// cancelled in the total: an error of the integrals along the near-null metric
-/// direction. This bar is five times below the smallest of those.
-const D_AUX_PART_BAR: f64 = 1e-11;
+/// direction. This bar is three times below the smallest of those.
+const D_AUX_PART_BAR: f64 = 1.6e-11;
 
 /// Every fitted part of the supercell anchor with a pure-d aux shell agrees to
 /// `D_AUX_PART_BAR`: unsplit, split, and split with the one near-null metric

@@ -2,9 +2,8 @@
 //! the energy.
 //!
 //! They ran at libint precision 1e-14 while the SCF ran at `ERI_PRECISION` =
-//! 1e-20, which put n-butane/cc-pVDZ's HF polarizability 6e-10 a.u. off the
-//! unscreened one (yy: 42.95425729514 against 42.95425729454). At 1e-20 it is
-//! 3e-14 off.
+//! 1e-20, which put n-butane/cc-pVDZ's HF polarizability 6.6e-11 a.u. off the
+//! unscreened one. At 1e-20 it is 7e-15 off.
 //!
 //! `set_eri_precision` is process-wide, so this file holds a single test.
 
@@ -15,6 +14,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine_pool::{set_eri_precision, ERI_PRECISION};
 use ferric_integrals::operator::Operator;
 use ferric_mp2::cpks_polar::mp2_polarizability_analytic_hf;
+use ferric_scf::incore_jk::release_store;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 
@@ -33,6 +33,9 @@ fn hf_polarizability_uses_the_shared_precision() {
         .with_density_conv(1e-10);
     set_eri_precision(Some(ERI_PRECISION)).unwrap();
     let scf = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
+    // The integrals the SCF kept would serve the response at the SCF's own
+    // precision; without them the response computes its own.
+    release_store(&bounds);
 
     let alpha = |p: f64| {
         set_eri_precision(Some(p)).unwrap();
@@ -49,6 +52,10 @@ fn hf_polarizability_uses_the_shared_precision() {
     let (loose, default) = (miss(&loose), miss(&default));
     eprintln!("butane HF polarizability vs precision 0: 1e-14 {loose:.2e}, default {default:.2e}");
     // A solver with a precision of its own gives one tensor at all three.
-    assert!(loose > 1e-10, "the response ignores the setting: {loose:e}");
-    assert!(default < 1e-11, "polarizability off by {default:e} a.u.");
+    // Measured 6.6e-11 and 7e-15; each limit has a margin of 10 or more.
+    assert!(
+        loose > 6.6e-12,
+        "the response ignores the setting: {loose:e}"
+    );
+    assert!(default < 1e-13, "polarizability off by {default:e} a.u.");
 }

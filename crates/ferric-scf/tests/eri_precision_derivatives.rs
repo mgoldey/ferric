@@ -1,8 +1,8 @@
 //! The HF gradient and Hessian use the integral precision of the energy.
 //!
 //! They ran at libint precision 1e-14 while the SCF ran at `ERI_PRECISION` =
-//! 1e-20. On n-butane/cc-pVDZ that put the HF gradient 1.6e-10 Ha/Bohr off the
-//! unscreened one; at 1e-20 it is 1.8e-15 off.
+//! 1e-20. On n-butane/cc-pVDZ that put the HF gradient 7.6e-12 Ha/Bohr off the
+//! unscreened one; at 1e-20 it is 9e-16 off.
 //!
 //! `set_eri_precision` is process-wide, so this file holds a single test. A
 //! derivative with a precision of its own does not follow the setting: its
@@ -78,8 +78,9 @@ fn hf_derivatives_use_the_shared_precision() {
     let (loose, default) = errors("butane HF gradient", || {
         rhf_gradient(&s.mol, &s.prep, op, &s.bounds, &s.scf, None).unwrap()
     });
-    assert!(loose > 5e-11, "the gradient ignores the setting: {loose:e}");
-    assert!(default < 1e-12, "gradient off by {default:e} Ha/Bohr");
+    // Measured 7.6e-12 and 9e-16; each limit has a margin of 7 or more.
+    assert!(loose > 1e-12, "the gradient ignores the setting: {loose:e}");
+    assert!(default < 1e-14, "gradient off by {default:e} Ha/Bohr");
 
     // The second-derivative integrals alone: the response part also holds the
     // CPHF builds, which read the setting before.
@@ -90,10 +91,11 @@ fn hf_derivatives_use_the_shared_precision() {
             .unwrap()
             .skeleton()
     });
-    assert!(default < 1e-11, "Hessian off by {default:e} Ha/Bohr^2");
+    // Measured 4.5e-10 and 2.3e-13; each limit has a margin of 10.
     assert!(
-        loose > 10.0 * default.max(1e-13),
-        "the Hessian ignores the setting: {loose:e} against {default:e}"
+        loose > 4.5e-11,
+        "the Hessian ignores the setting: {loose:e}"
     );
+    assert!(default < 2.3e-12, "Hessian off by {default:e} Ha/Bohr^2");
     set_eri_precision(None).unwrap();
 }

@@ -3,7 +3,7 @@
 //!
 //! A second value written at a call site is a wrong number that no other test
 //! may notice: gradients, Hessians and polarizabilities ran at 1e-14 while the
-//! energy ran at 1e-20, which left n-butane's HF gradient 1.6e-10 Ha/Bohr off.
+//! energy ran at 1e-20, which left n-butane's HF gradient 7.6e-12 Ha/Bohr off.
 //! Some sites move their result too little to measure (the MP2 Z-vector by
 //! 1.8e-13), so this test reads the source.
 
