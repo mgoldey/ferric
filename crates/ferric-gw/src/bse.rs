@@ -1244,6 +1244,34 @@ fn subspace_blocks(method: BseMethod) -> usize {
     }
 }
 
+/// `ε_a − ε_i` over the `ia` pairs of `space`; `eps` by absolute MO.
+fn orbital_gaps(eps: &[f64], space: &OrbitalSpace) -> Array1<f64> {
+    let nvir = space.nvir;
+    Array1::from_shape_fn(space.nov(), |ia| {
+        eps[space.vir_mo(ia % nvir)] - eps[space.occ_mo(ia / nvir)]
+    })
+}
+
+/// The subspace charge assumes the `nominal` guess count; a tied diagonal
+/// starts from more columns. Reserves the difference, once `diag` is known.
+fn reserve_tied_guesses(
+    label: &str,
+    method: BseMethod,
+    diag: &Array1<f64>,
+    (n_roots, nominal): (usize, usize),
+) -> Result<Option<ferric_core::memory::pool::Reservation>, FerricError> {
+    let actual = ferric_core::davidson::guess_count(diag, n_roots);
+    if actual <= nominal {
+        return Ok(None);
+    }
+    let extra = (actual - nominal)
+        .saturating_mul(diag.len())
+        .saturating_mul(subspace_blocks(method))
+        * 8;
+    let label = format!("{label} (tied-diagonal guess columns)");
+    ferric_core::memory::pool::reserve_global(&label, extra).map(Some)
+}
+
 /// The lowest `n_roots` BSE roots, matrix-free (see [`BseSolver::Davidson`]).
 /// `eps_qp_full` is indexed by absolute MO; `(mob, m, w_red)` are the bare RI
 /// factors, the PDEP-projected modes (`None` when `mob` is rotated to them) and
@@ -1306,33 +1334,13 @@ fn bse_davidson(
     )?;
     let _reservation = ferric_core::memory::pool::reserve_global(&label, bytes)?;
     let f = BseFactors::new(src, (naux, nocc, nvir), w_red, budget);
-    let mut delta = Array1::<f64>::zeros(n);
-    for i in 0..nocc {
-        for a in 0..nvir {
-            delta[i * nvir + a] = eps_qp_full[space.vir_mo(a)] - eps_qp_full[space.occ_mo(i)];
-        }
-    }
+    let delta = orbital_gaps(eps_qp_full, space);
     let mut diag = f.diagonal(&delta)?;
     if let Some(p) = pcm {
         diag.scaled_add(2.0, &p.diagonal());
         diag += &p.direct_a_diagonal();
     }
-    // The reservation above assumed the lower bound of the guess count; a
-    // tied diagonal starts from more columns. Reserve the difference now that
-    // the diagonal is known (held with the first reservation's lifetime).
-    let actual = ferric_core::davidson::guess_count(&diag, n_roots);
-    let _tie_reservation = if actual > nominal {
-        let extra = (actual - nominal)
-            .saturating_mul(n)
-            .saturating_mul(subspace_blocks(method))
-            * 8;
-        Some(ferric_core::memory::pool::reserve_global(
-            &format!("{label} (tied-diagonal guess columns)"),
-            extra,
-        )?)
-    } else {
-        None
-    };
+    let _tie_reservation = reserve_tied_guesses(&label, method, &diag, (n_roots, nominal))?;
     match method {
         BseMethod::Tda => davidson_tda(
             |x: &Array2<f64>| {

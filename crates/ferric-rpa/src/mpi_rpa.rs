@@ -92,6 +92,7 @@ mod inner {
     use ferric_core::parallel::ParallelContext;
     use ferric_core::rank_agree::agree_ok;
     use ferric_core::FerricError;
+    use ferric_integrals::basis_bridge::PreparedBasis;
     use ferric_tensors::store::Tier;
     use ndarray::Array2;
 
@@ -153,6 +154,37 @@ mod inner {
         agree_ok(ctx, nodes, "RPA inverse dielectric")?.share_over(ctx)
     }
 
+    /// The serial route's charge, on every rank: each holds the planes the
+    /// serial run does (module notes). The ranks agree on whether the plan fits.
+    fn admit_on_every_rank(
+        ctx: &ParallelContext,
+        mol: &ferric_core::mol::Molecule,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        rhf: &ferric_scf::ScfResult,
+        config: &crate::config::PdepRpaConfig,
+    ) -> Result<crate::RpaPoolCharge, FerricError> {
+        let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
+        let label = "PDEP-RPA on each MPI rank";
+        let charge = crate::admit_or_go_on(mol, (obs, nmo, dfbs), config, label, |fits| {
+            let fits = agree_ok(ctx, fits, "PDEP-RPA memory plan")?;
+            ctx.try_all_true(fits, "PDEP-RPA memory plan fits")
+        });
+        agree_ok(ctx, charge, "PDEP-RPA memory charge")
+    }
+
+    /// This rank's RI intermediates, the AO tensor within `ao_budget`.
+    fn intermediates(
+        mol: &ferric_core::mol::Molecule,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        op: ferric_integrals::operator::Operator,
+        rhf: &ferric_scf::ScfResult,
+        (config, ao_budget): (&crate::config::PdepRpaConfig, usize),
+    ) -> Result<ferric_mp2::rimp2::RpaIntermediates, FerricError> {
+        let ao = crate::b_ov_store::ao_source_budget(ao_budget, dfbs.nbasis(), obs.nbasis())?;
+        let spaces = rhf.orbital_spaces(mol, config.frozen_core)?;
+        ferric_mp2::rimp2::compute_rpa_intermediates(obs, dfbs, op, rhf, &spaces, Some(ao))
+    }
+
     /// MPI-distributed top-level PDEP-RPA energy calculation.
     ///
     /// Identical to [`crate::run_pdep_rpa_from_intermediates`] through Step 5
@@ -186,35 +218,8 @@ mod inner {
             ));
         }
 
-        // The serial route's charge, on every rank: each holds the planes the
-        // serial run does (module notes). Held until return.
-        let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
-        let charge = crate::admit_or_go_on(
-            mol,
-            (obs, nmo, dfbs),
-            config,
-            "PDEP-RPA on each MPI rank",
-            |fits| {
-                let fits = agree_ok(ctx, fits, "PDEP-RPA memory plan")?;
-                ctx.try_all_true(fits, "PDEP-RPA memory plan fits")
-            },
-        );
-        let mut charge = agree_ok(ctx, charge, "PDEP-RPA memory charge")?;
-        let inter = (|| {
-            let ao_budget = crate::b_ov_store::ao_source_budget(
-                charge.ao_budget(),
-                dfbs.nbasis(),
-                obs.nbasis(),
-            )?;
-            ferric_mp2::rimp2::compute_rpa_intermediates(
-                obs,
-                dfbs,
-                op,
-                rhf,
-                &rhf.orbital_spaces(mol, config.frozen_core)?,
-                Some(ao_budget),
-            )
-        })();
+        let mut charge = admit_on_every_rank(ctx, mol, (obs, dfbs), rhf, config)?;
+        let inter = intermediates(mol, (obs, dfbs), op, rhf, (config, charge.ao_budget()));
         let inter = agree_ok(ctx, inter, "PDEP-RPA intermediates")?;
         let freq = charge.reserve_drpa_phase();
         let freq = agree_ok(ctx, freq, "PDEP-RPA eigensolve charge")?;

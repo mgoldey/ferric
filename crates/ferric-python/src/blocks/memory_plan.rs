@@ -360,10 +360,14 @@ pub(super) fn numeric_budget(budget_bytes: Option<usize>) -> (usize, &'static st
     (b.bytes, b.source.label())
 }
 
+fn register_pool(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyMemoryPool>()?;
+    m.add_class::<PyMemoryCharge>()
+}
+
 /// Register this module's classes and functions.
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<PyMemoryPool>()?;
-    m.add_class::<PyMemoryCharge>()?;
+    register_pool(m)?;
     m.add_class::<PyMemoryPlan>()?;
     m.add_class::<PyWidthRule>()?;
     m.add_class::<PySumBlocks>()?;

@@ -620,15 +620,20 @@ impl Reservation {
         &self.label
     }
 
+    /// Credit `bytes` of this debit to `pool`, the one it came from.
+    fn credit(&self, pool: &MemoryPool, bytes: usize) {
+        pool.release(&self.label, bytes);
+        if self.counted {
+            pool.inner.counted.fetch_sub(bytes, Ordering::AcqRel);
+        }
+    }
+
     /// Keep `bytes` of the reservation and give the rest back: the plane
     /// shrank in place. Never grows it.
     pub fn shrink_to(&mut self, bytes: usize) {
         if let Some(pool) = &self.pool {
             let freed = self.bytes.saturating_sub(bytes);
-            pool.release(&self.label, freed);
-            if self.counted {
-                pool.inner.counted.fetch_sub(freed, Ordering::AcqRel);
-            }
+            self.credit(pool, freed);
             self.bytes -= freed;
         }
     }
@@ -636,10 +641,7 @@ impl Reservation {
     /// Give the bytes back now rather than at end of scope. Idempotent.
     pub fn release_now(&mut self) {
         if let Some(pool) = self.pool.take() {
-            pool.release(&self.label, self.bytes);
-            if self.counted {
-                pool.inner.counted.fetch_sub(self.bytes, Ordering::AcqRel);
-            }
+            self.credit(&pool, self.bytes);
             self.bytes = 0;
         }
     }

@@ -86,21 +86,25 @@ impl FrequencyGrid {
                  relative error {:.1e}",
                 b.range.0, b.range.1, b.relative_error
             ),
-            (None, QuadratureScheme::GaussLegendre) => {
-                format!("Gauss-Legendre {n} points, u0 = {}", cfg.u0)
-            }
-            (None, QuadratureScheme::ChebyshevTan) => format!(
-                "Chebyshev-tan {n} points, u0 = {}, not placed on the excitation energies; \
-                 its error falls as 1/n^2",
-                cfg.u0
-            ),
-            (None, QuadratureScheme::MiniMax) => format!(
-                "Gauss-Legendre {n} points at the tabulated scale u0 = {} (\"minimax\"), not \
-                 placed on the excitation energies",
-                tabulated_u0(n)
-            ),
-            (None, QuadratureScheme::Elliptic) => format!("elliptic {n} points"),
+            (None, scheme) => describe_fixed(scheme, n, cfg.u0),
         }
+    }
+}
+
+/// The log line of a rule with no error estimate.
+fn describe_fixed(scheme: &QuadratureScheme, n: usize, u0: f64) -> String {
+    match scheme {
+        QuadratureScheme::GaussLegendre => format!("Gauss-Legendre {n} points, u0 = {u0}"),
+        QuadratureScheme::ChebyshevTan => format!(
+            "Chebyshev-tan {n} points, u0 = {u0}, not placed on the excitation energies; \
+             its error falls as 1/n^2"
+        ),
+        QuadratureScheme::MiniMax => format!(
+            "Gauss-Legendre {n} points at the tabulated scale u0 = {} (\"minimax\"), not \
+             placed on the excitation energies",
+            tabulated_u0(n)
+        ),
+        QuadratureScheme::Elliptic => format!("elliptic {n} points"),
     }
 }
 

@@ -510,18 +510,9 @@ impl RpaPoolCharge {
         &mut self,
         scratch: Option<ferric_core::memory::pool::MemoryPool>,
     ) -> Result<energy::PanelAllowance, FerricError> {
-        use ferric_core::memory::pool;
+        self.hold_static_eigensolve()?;
         if self.over {
-            let label = format!("{} [static eigensolve]", self.label);
-            self._drpa
-                .push(pool::count_global(&label, self.charge.drpa_hard));
             return Ok(self.allowance);
-        }
-        if self.charge.drpa_hard > 0 {
-            self._drpa.push(pool::reserve_global(
-                &format!("{} [static eigensolve]", self.label),
-                self.charge.drpa_hard,
-            )?);
         }
         // Without a pool the loop sizes itself. Counted bytes are not held
         // against the panel, whose width can move the last digits.
@@ -535,6 +526,21 @@ impl RpaPoolCharge {
         };
         self.note_narrowed(allowance);
         Ok(allowance)
+    }
+
+    /// Charge the static eigensolve planes; a run over its budget counts them.
+    fn hold_static_eigensolve(&mut self) -> Result<(), FerricError> {
+        use ferric_core::memory::pool;
+        let (label, bytes) = (
+            format!("{} [static eigensolve]", self.label),
+            self.charge.drpa_hard,
+        );
+        if self.over {
+            self._drpa.push(pool::count_global(&label, bytes));
+        } else if bytes > 0 {
+            self._drpa.push(pool::reserve_global(&label, bytes)?);
+        }
+        Ok(())
     }
 
     /// Record the panels of `allowance`.
@@ -710,7 +716,8 @@ pub(crate) fn frequency_loop_is_panelled(config: &PdepRpaConfig) -> bool {
 }
 
 /// The ceiling check of [`preflight_check_closed_shell`]: the whole charge
-/// against the resolved budget. Returns the label the reservation reuses.
+/// against the resolved budget. Returns the label the reservation reuses; a
+/// refusal is [`FerricError::MemoryExhausted`].
 fn closed_shell_ceiling(
     shape: budget::PeakEstimateShape,
     charge: &budget::ScanCharge,
@@ -726,8 +733,17 @@ fn closed_shell_ceiling(
         &format!("{label} (AO tensor tier {})", charge.ao_tier.name()),
         charge.total,
         budget_bytes,
-    )?;
+    )
+    .map_err(memory_refusal)?;
     Ok(label)
+}
+
+/// [`ferric_core::memory::check_alloc`]'s refusal as the memory error it is.
+fn memory_refusal(e: FerricError) -> FerricError {
+    match e {
+        FerricError::General(msg) => FerricError::MemoryExhausted(msg),
+        other => other,
+    }
 }
 
 /// The ceiling check [`run_pdep_rpa`] runs on entry (the static-eigenbasis
@@ -751,14 +767,7 @@ pub fn preflight_ceiling_closed_shell(
         config,
         budget::EnergyRoutePlanes::StaticEigenbasis,
     )?;
-    // Only the ceiling check is a memory refusal; a shape error above (no
-    // active occupied orbital, ...) propagates as it is.
-    closed_shell_ceiling(shape, &charge, config, "PDEP-RPA")
-        .map(|_| ())
-        .map_err(|e| match e {
-            FerricError::General(msg) => FerricError::MemoryExhausted(msg),
-            other => other,
-        })
+    closed_shell_ceiling(shape, &charge, config, "PDEP-RPA").map(|_| ())
 }
 
 /// Pre-flight peak-memory gate shared by [`run_pdep_rpa`] and

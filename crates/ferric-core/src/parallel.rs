@@ -1445,14 +1445,9 @@ mod tests {
         assert_eq!(threads_per_rank(2, 1), 1);
     }
 
-    /// Local size comes from the launcher env, in the documented precedence
-    /// order, with a fallback of 1 (== today's full-width behavior) when
-    /// nothing is set or the value is unparseable.
+    /// One voice a node: the launcher's local rank 0, or an unnumbered process.
     #[test]
-    fn local_ranks_detection_precedence_and_fallback() {
-        // Nothing set -> 1 (unrecognized launcher / plain `cargo run`).
-        assert_eq!(local_ranks_per_node_with(|_| None), 1);
-        // One voice a node: the launcher's local rank 0, or an unnumbered process.
+    fn one_rank_speaks_for_a_node() {
         use super::speaks_for_node_with;
         assert!(speaks_for_node_with(|_| None));
         for (rank, speaks) in [("0", true), ("1", false), ("3", false)] {
@@ -1461,6 +1456,15 @@ mod tests {
                 assert_eq!(speaks_for_node_with(get), speaks, "{var}={rank}");
             }
         }
+    }
+
+    /// Local size comes from the launcher env, in the documented precedence
+    /// order, with a fallback of 1 (== today's full-width behavior) when
+    /// nothing is set or the value is unparseable.
+    #[test]
+    fn local_ranks_detection_precedence_and_fallback() {
+        // Nothing set -> 1 (unrecognized launcher / plain `cargo run`).
+        assert_eq!(local_ranks_per_node_with(|_| None), 1);
 
         // Open MPI wins over every other var.
         let get = |k: &str| match k {
