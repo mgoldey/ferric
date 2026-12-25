@@ -45,12 +45,12 @@ pub struct Denominators {
 }
 
 impl Denominators {
-    /// `f(out[a, b], r[a, b] / (ε_a + ε_b − ε_i − ε_j))` for every element.
-    pub fn zip_quotient<S: Data<Elem = f64>>(
+    /// `f(out[a, b], r[a, b], ε_a + ε_b − ε_i − ε_j)` for every element.
+    pub fn zip_with<S: Data<Elem = f64>>(
         &self,
         out: &mut Array2<f64>,
         r: &ArrayBase<S, Ix2>,
-        f: impl Fn(&mut f64, f64),
+        f: impl Fn(&mut f64, f64, f64),
     ) {
         let col = ndarray::ArrayView1::from(&self.col);
         let [ei, ej] = self.occ;
@@ -58,8 +58,18 @@ impl Denominators {
             ndarray::Zip::from(o)
                 .and(r)
                 .and(&col)
-                .for_each(|o, &r, &eb| f(o, r / (ea + eb - ei - ej)));
+                .for_each(|o, &r, &eb| f(o, r, ea + eb - ei - ej));
         }
+    }
+
+    /// `f(out[a, b], r[a, b] / (ε_a + ε_b − ε_i − ε_j))` for every element.
+    pub fn zip_quotient<S: Data<Elem = f64>>(
+        &self,
+        out: &mut Array2<f64>,
+        r: &ArrayBase<S, Ix2>,
+        f: impl Fn(&mut f64, f64),
+    ) {
+        self.zip_with(out, r, |o, r, d| f(o, r / d));
     }
 
     /// `r / D`.
@@ -1372,7 +1382,7 @@ where
     budgeted_steered_rhs(
         rg,
         f_oo,
-        neg_j_rhs(rg),
+        (neg_j_rhs(rg), None),
         rtol,
         max_iter,
         (budget_bytes, Tier::Memory.into()),
@@ -1406,7 +1416,7 @@ where
     budgeted_steered_rhs(
         rg,
         f_oo,
-        neg_j_rhs(rg),
+        (neg_j_rhs(rg), None),
         rtol,
         max_iter,
         (budget_bytes, place),
@@ -1430,7 +1440,8 @@ pub fn solve_ragged_rhs(
 ) -> RaggedSolve {
     let budget = ferric_core::memory::resolve_budget_bytes(None);
     let at = (budget, Tier::Memory.into());
-    budgeted_steered_rhs(rg, f_oo, rhs.to_vec(), rtol, max_iter, at, 0.0, |_| None)
+    let rhs = (rhs.to_vec(), None);
+    budgeted_steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, 0.0, |_| None)
         .expect("a solve in memory does no IO")
         .solve
 }
@@ -1443,18 +1454,32 @@ pub fn solve_ragged_rhs(
 /// `f_oo` and Fvv blocks, a gap between them) and nothing of `rhs`: neither
 /// swap nor pair symmetry, and elements off the pattern are projected out.
 ///
+/// With element weights `w ∈ [0, 1]` (one block per pair) it solves
+///
+/// `(w A w + (1 − w²) D) y = P rhs`,
+///
+/// `D` the denominators, the operator of a smooth cutoff. `w = 1` everywhere
+/// is the plain solve. An element with `w = 0` is decoupled from the others,
+/// so a weight that reaches 0 before the element leaves the pattern makes the
+/// energy continuous there. The diagonal is `D` for every `w`, so the
+/// preconditioner is unchanged and the preconditioned spectrum stays inside
+/// that of the plain operator. The weights and the scaled search direction are
+/// two more vectors in memory, taken off `budget_bytes`.
+///
 /// # Errors
 ///
 /// IO errors of the disk tier.
-pub fn solve_ragged_rhs_stored(
+pub fn solve_ragged_switched_stored(
     rg: &Ragged,
     f_oo: &Array2<f64>,
-    rhs: Vec<Array2<f64>>,
+    (rhs, weights): (Vec<Array2<f64>>, Option<&[Array2<f64>]>),
     rtol: f64,
     max_iter: usize,
     budget_bytes: usize,
     tier: Option<Tier>,
 ) -> Result<BudgetedSolve, FerricError> {
+    let extra = weights.map_or(0, |_| 2 * amplitude_vector_bytes(rg));
+    let budget_bytes = budget_bytes.saturating_sub(extra);
     let at = (
         budget_bytes,
         PcgPlace {
@@ -1462,16 +1487,63 @@ pub fn solve_ragged_rhs_stored(
             panel_elems: pcg_panel_elems(rg, budget_bytes),
         },
     );
-    budgeted_steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, 0.0, |_| None)
+    budgeted_steered_rhs(rg, f_oo, (rhs, weights), rtol, max_iter, at, 0.0, |_| None)
 }
 
-/// [`solve_ragged_budgeted_steered`] with an explicit right-hand side,
-/// and the place of the PCG vectors.
+/// `x` times `w`, element by element, for every block this rank owns or reads.
+fn weighted(w: &[Array2<f64>], x: &[Array2<f64>]) -> Vec<Array2<f64>> {
+    w.par_iter().zip(x).map(|(w, x)| w * x).collect()
+}
+
+/// The blocks `first..first + out.len()` of `w A w x + (1 − w²) D x`, where
+/// `out` holds those of `A (w x)` on entry.
+pub(crate) fn close_switched(
+    rg: &Ragged,
+    w: &[Array2<f64>],
+    x: &[Array2<f64>],
+    first: usize,
+    out: &mut [Array2<f64>],
+) {
+    out.par_iter_mut().enumerate().for_each(|(k, o)| {
+        let p = first + k;
+        if !rg.owns(p) {
+            return;
+        }
+        *o *= &w[p];
+        let rest = w[p].mapv(|w| 1.0 - w * w) * &x[p];
+        rg.pairs[p].denom.zip_with(o, &rest, |o, r, d| *o += d * r);
+    });
+}
+
+/// The matvec of the solve: `matvec` itself, or with `weights` the switched
+/// operator of [`solve_ragged_switched_stored`] made from it. A product asks for
+/// its panels in block order, so the scaled direction is formed at block 0.
+fn switched<'a>(
+    rg: &'a Ragged,
+    weights: Option<&'a [Array2<f64>]>,
+    matvec: impl Fn(&[Array2<f64>], usize, &mut [Array2<f64>], &mut u64) + 'a,
+) -> impl FnMut(&[Array2<f64>], usize, &mut [Array2<f64>], &mut u64) + 'a {
+    let mut scaled = Vec::new();
+    move |x: &[Array2<f64>], first: usize, out: &mut [Array2<f64>], flops: &mut u64| {
+        let Some(w) = weights else {
+            return matvec(x, first, out, flops);
+        };
+        if first == 0 {
+            scaled = weighted(w, x);
+        }
+        matvec(&scaled, first, out, flops);
+        close_switched(rg, w, x, first, out);
+    }
+}
+
+/// [`solve_ragged_budgeted_steered`] with an explicit right-hand side, the
+/// element weights of a smooth cutoff (`None`: the plain operator), and the
+/// place of the PCG vectors.
 #[allow(clippy::too_many_arguments)]
 fn budgeted_steered_rhs<S>(
     rg: &Ragged,
     f_oo: &Array2<f64>,
-    rhs: Vec<Array2<f64>>,
+    (rhs, weights): (Vec<Array2<f64>>, Option<&[Array2<f64>]>),
     rtol: f64,
     max_iter: usize,
     (budget_bytes, place): (usize, PcgPlace),
@@ -1499,7 +1571,9 @@ where
             rtol,
             max_iter,
             place,
-            |p, first, ap, flops| matvec_indexed_from(rg, f_oo, p, first, ap, flops),
+            switched(rg, weights, |p, first, ap, flops| {
+                matvec_indexed_from(rg, f_oo, p, first, ap, flops)
+            }),
             steer,
         )?;
         return Ok(BudgetedSolve {
@@ -1524,7 +1598,9 @@ where
         rtol,
         max_iter,
         place,
-        |p, first, ap, flops| matvec_planned_from(rg, &plan, p, first, ap, flops),
+        switched(rg, weights, |p, first, ap, flops| {
+            matvec_planned_from(rg, &plan, p, first, ap, flops)
+        }),
         steer,
     )?;
     Ok(BudgetedSolve {
