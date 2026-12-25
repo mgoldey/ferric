@@ -1,0 +1,9 @@
+# MP2 on an exact Hartree-Fock reference.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "rimp2"

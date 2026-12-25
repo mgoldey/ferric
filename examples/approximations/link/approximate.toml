@@ -1,0 +1,14 @@
+# LinK: exchange over the significant shell pairs of the density only. It pays for
+# long molecules.
+# Measured: the energy of exact.toml to 1e-9 Hartree.
+[molecule]
+xyz = "testdata/molecules/alkane_4.xyz"
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "rhf"
+
+[scf]
+k_builder = "link"

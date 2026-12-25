@@ -1,0 +1,9 @@
+# Orbital-optimized MP2: the orbitals minimize the MP2 energy.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "oo-rimp2"

@@ -1,0 +1,16 @@
+# Periodic Hartree-Fock with range-separated Gaussian density fitting.
+# Measured: E(approximate) - E(exact) = -2.0e-06 Hartree.
+[molecule]
+xyz = "testdata/molecules/h2.xyz"
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "rhf"
+
+[cell]
+lattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+unit = "bohr"
+jk = "rsgdf"
+auxbasis = "cc-pvdz-ri"

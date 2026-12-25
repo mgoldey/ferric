@@ -1,0 +1,199 @@
+# The number each small example must print, checked by examples/Makefile after the run.
+#
+#   name   value   tolerance   label
+#
+# The label is the start of an output line, runs of spaces counted as one; the value is the
+# first number after it, on the last line that matches. Hartree unless the printed line names
+# another unit. Tables have the row number as label: root 1 of tda and tddft, mode 1 (cm^-1)
+# of a frequency run. These are regression values from ferric itself, not references: the
+# error against other programs is in site/src/reference/validation.md.
+
+methods/att-rimp2/frequencies                                        4690.87  0.5  1
+methods/att-rimp2/minimal                                     -76.2254162468  1e-07  Total =
+methods/att-rimp2/open-shell                                  -75.5414049935  1e-07  Total =
+methods/att-rimp2/optimize                                     -1.1539317337  1e-06  final E =
+methods/att-rimp2/python                                      -76.2254162468  1e-06  energy =
+methods/b2plyp/minimal                                        -76.3537990230  1e-07  Total =
+methods/b2plyp/open-shell                                     -75.6698260972  1e-07  Total =
+methods/b2plyp/python                                         -76.3537990230  1e-06  energy =
+methods/bse-tda/minimal                                               8.4576  0.0002  lowest singlet excitation =
+methods/bse-tda/python                                                8.4576  0.0002  lowest excitation (eV) =
+methods/casscf/minimal                                        -75.0087659551  1e-06  CASSCF energy =
+methods/casscf/python                                         -75.0087659551  1e-06  energy =
+methods/ccd/minimal                                           -75.0124129466  1e-06  Total =
+methods/ccd/python                                            -75.0124129466  1e-06  energy =
+methods/ccsd(t)/minimal                                       -76.2433412457  1e-06  Total =
+methods/ccsd(t)/open-shell                                    -75.5612300603  1e-06  Total =
+methods/ccsd(t)/python                                        -76.2433412457  1e-06  energy =
+methods/ccsd/minimal                                          -76.2402741872  1e-06  Total =
+methods/ccsd/open-shell                                       -75.5594769776  1e-06  Total =
+methods/ccsd/python                                           -76.2402741872  1e-06  energy =
+methods/drpa/minimal                                          -76.2579875457  1e-07  total energy =
+methods/drpa/python                                           -76.2579875457  1e-06  energy =
+methods/dsd-pbep86/minimal                                    -76.2850433051  1e-07  Total =
+methods/dsd-pbep86/open-shell                                 -75.6003133274  1e-07  Total =
+methods/dsd-pbep86/python                                     -76.2850433051  1e-06  energy =
+methods/eom-ccsd/minimal                                        0.2999479974  1e-06  root 1: omega =
+methods/eom-ccsd/python                                         0.2999479974  1e-06  lowest excitation =
+methods/gw/minimal                                                   12.1600  0.0002  HOMO IP =
+methods/gw/open-shell                                                13.5693  0.0002  alpha-HOMO IP =
+methods/gw/python                                                    12.1600  0.0002  HOMO IP (eV) =
+methods/ksdft/frequencies                                            4884.89  0.5  1
+methods/ksdft/minimal                                         -75.2257707286  1e-07  energy =
+methods/ksdft/open-shell                                      -74.5721944820  1e-07  energy =
+methods/ksdft/optimize                                         -1.1521462426  1e-06  final E =
+methods/ksdft/python                                          -75.2257707286  1e-06  energy =
+methods/laplace-mp2/minimal                                   -76.2308015361  1e-07  Total =
+methods/laplace-mp2/python                                    -76.2308015361  1e-06  energy =
+methods/laplace-sos-mp2/minimal                               -76.2249403394  1e-07  Total =
+methods/laplace-sos-mp2/open-shell                            -75.5422484126  1e-07  Total =
+methods/laplace-sos-mp2/python                                -76.2249403394  1e-06  energy =
+methods/linlccd/minimal                                       -76.2008533415  1e-06  Total =
+methods/linlccd/open-shell                                    -75.5228173636  1e-06  Total =
+methods/linlccd/python                                        -76.2008533415  1e-06  energy =
+methods/mp2-v/minimal                                          -1.1603982653  1e-07  Total =
+methods/mp2-v/open-shell                                      -75.5471400618  1e-07  Total =
+methods/mp2-v/python                                           -1.1603982653  1e-06  energy =
+methods/mp3/minimal                                           -76.2376950984  1e-07  Total =
+methods/mp3/open-shell                                        -75.5571888023  1e-07  Total =
+methods/mp3/python                                            -76.2376950984  1e-06  energy =
+methods/nevpt2/minimal                                        -75.0111608090  1e-06  Total =
+methods/nevpt2/python                                         -75.0111608090  1e-06  energy =
+methods/oo-rimp2/frequencies                                         4683.63  0.5  1
+methods/oo-rimp2/minimal                                      -76.2317003687  1e-06  Total =
+methods/oo-rimp2/open-shell                                   -75.5454466194  1e-06  Total =
+methods/oo-rimp2/optimize                                      -1.1552719616  1e-06  final E =
+methods/oo-rimp2/python                                       -76.2317003687  1e-06  energy =
+methods/opmp3/minimal                                         -76.1197208619  1e-06  SSD-OPMP3 =
+methods/opmp3/open-shell                                      -75.4609026512  1e-06  SSD-OPMP3 =
+methods/opmp3/python                                          -76.1197208619  1e-06  energy =
+methods/pdep-rpa/frequencies                                         4710.41  0.5  1
+methods/pdep-rpa/minimal                                      -76.2579875457  1e-07  Total (RHF+RPA):
+methods/pdep-rpa/open-shell                                   -75.5783467230  1e-07  Total (UHF+RPA):
+methods/pdep-rpa/optimize                                      -1.1736496701  1e-06  final E =
+methods/pdep-rpa/python                                       -76.2579875457  1e-06  energy =
+methods/rhf/frequencies                                              5018.65  0.5  1
+methods/rhf/minimal                                           -74.9631468000  1e-07  energy =
+methods/rhf/optimize                                           -1.1175058844  1e-06  final E =
+methods/rhf/python                                            -74.9631468000  1e-06  energy =
+methods/rimp2/frequencies                                            4686.07  0.5  1
+methods/rimp2/minimal                                         -76.2308014530  1e-07  Total =
+methods/rimp2/open-shell                                      -75.5448393005  1e-07  Total =
+methods/rimp2/optimize                                         -1.1552075906  1e-06  final E =
+methods/rimp2/python                                          -76.2308014530  1e-06  energy =
+methods/rohf/frequencies                                             4601.35  0.5  1
+methods/rohf/minimal                                          -74.3615307531  1e-07  energy =
+methods/rohf/optimize                                         -74.3636983900  1e-06  final E =
+methods/rohf/python                                           -74.3615307531  1e-06  energy =
+methods/rpax/minimal                                          -76.3041367474  1e-07  total energy =
+methods/rpax/open-shell                                       -75.6011267983  1e-07  total energy =
+methods/rpax/python                                           -76.3041367474  1e-06  energy =
+methods/rs-mp2-rpa/minimal                                    -76.2307989769  1e-07  Total energy =
+methods/rs-mp2-rpa/open-shell                                 -75.5448382877  1e-07  Total energy =
+methods/rs-mp2-rpa/python                                     -76.2307989769  1e-06  energy =
+methods/scs-mp2-2terfc/frequencies                                   4701.56  0.5  1
+methods/scs-mp2-2terfc/minimal                                 -1.1706457748  1e-07  Total =
+methods/scs-mp2-2terfc/open-shell                             -75.5396151635  1e-07  Total =
+methods/scs-mp2-2terfc/optimize                                -1.1597083302  1e-06  final E =
+methods/scs-mp2-2terfc/python                                  -1.1706457748  1e-06  energy =
+methods/scs-mp2/frequencies                                          4687.75  0.5  1
+methods/scs-mp2/minimal                                       -76.2268940012  1e-07  Total =
+methods/scs-mp2/open-shell                                    -75.5431119946  1e-07  Total =
+methods/scs-mp2/optimize                                       -1.1605066554  1e-06  final E =
+methods/scs-mp2/python                                        -76.2268940012  1e-06  energy =
+methods/tda/minimal                                                 0.269956  2e-06  1
+methods/tda/open-shell                                              0.093058  2e-06  1
+methods/tda/python                                                  0.269956  2e-06  lowest excitation =
+methods/tddft/minimal                                               0.268950  2e-06  1
+methods/tddft/open-shell                                            0.089862  2e-06  1
+methods/tddft/python                                                0.268950  2e-06  lowest excitation =
+methods/tdhf-static-polarizability/minimal                          5.204046  0.0001  alpha_iso (static) =
+methods/tdhf-static-polarizability/python                           5.204046  0.0001  isotropic polarizability (a.u.) =
+methods/uhf/frequencies                                              4589.17  0.5  1
+methods/uhf/minimal                                           -74.3626375456  1e-07  energy =
+methods/uhf/optimize                                          -74.3648857085  1e-06  final E =
+methods/uhf/python                                            -74.3626375456  1e-06  energy =
+methods/wb97x-l-v/minimal                                     -75.3621422869  1e-07  Total =
+methods/wb97x-l-v/python                                      -75.3621422869  1e-06  energy =
+
+approximations/attenuated/erfc                                -76.2559767194  1e-07  Total =
+approximations/attenuated/exact                               -76.2632694663  1e-07  Total =
+approximations/attenuated/terfc                               -76.2613535451  1e-07  Total =
+approximations/compressed-short-range-exchange/approximate    -76.3631570281  1e-07  energy =
+approximations/compressed-short-range-exchange/exact          -76.3631570283  1e-07  energy =
+approximations/cosx/approximate                               -76.0267680091  1e-07  energy =
+approximations/cosx/exact                                     -76.0267679974  1e-07  energy =
+approximations/dft-grid/approximate                           -76.3334817908  1e-07  energy =
+approximations/dft-grid/exact                                 -76.3334816211  1e-07  energy =
+approximations/dispersion/d3bj                               -156.3465370318  1e-07  energy =
+approximations/dispersion/exact                              -156.3374959509  1e-07  energy =
+approximations/dispersion/mbd                                -156.3464978458  1e-07  energy =
+approximations/f12-fit/approximate                             -1.1669378986  1e-07  Total (RI-MP2-F12) =
+approximations/f12-fit/exact                                   -1.1669387350  1e-07  Total (RI-MP2-F12) =
+approximations/f32-rij/approximate                            -76.0267360705  1e-06  energy =
+approximations/f32-rij/exact                                  -76.0267354428  1e-06  energy =
+approximations/f32-rik/approximate                            -76.0267355059  1e-06  energy =
+approximations/f32-rik/exact                                  -76.0267354428  1e-06  energy =
+approximations/frozen-core/approximate                        -76.2284642566  1e-07  Total =
+approximations/frozen-core/exact                              -76.2308014530  1e-07  Total =
+approximations/gw-pade/approximate                                   12.1600  0.0002  HOMO IP =
+approximations/gw-pade/exact                                         12.1600  0.0002  HOMO IP =
+approximations/laplace-cdd/approximate                        -76.2308024954  1e-07  omega-RI-CDD total:
+approximations/laplace-cdd/exact                              -76.2308015361  1e-07  Total =
+approximations/laplace/approximate                            -76.2308119128  1e-07  Total =
+approximations/laplace/exact                                  -76.2308015361  1e-07  Total =
+approximations/link/approximate                              -155.4632320570  1e-07  energy =
+approximations/link/exact                                    -155.4632320570  1e-07  energy =
+approximations/local-attenuated-mp2/approximate              -157.5813760111  1e-06  total energy =
+approximations/local-attenuated-mp2/exact                    -157.5815470786  1e-06  Total =
+approximations/local-drpa/approximate                         -76.1222746456  1e-06  total energy =
+approximations/local-drpa/exact                               -76.1222746105  1e-06  total energy =
+approximations/local-linlccd/approximate                      -76.0907792287  1e-06  Total =
+approximations/local-linlccd/exact                            -76.0907792444  1e-06  Total =
+approximations/local-mp2/approximate                         -157.6064892211  1e-06  total energy =
+approximations/local-mp2/exact                               -157.6066685694  1e-06  Total =
+approximations/local-mp2/integral-direct                     -157.6064890836  1e-06  total energy =
+approximations/local-mp2/local-virtuals                      -157.6064892211  1e-06  total energy =
+approximations/local-opmp3/approximate                        -76.1197199978  1e-06  SSD-OPMP3 =
+approximations/local-opmp3/exact                              -76.1197226668  1e-06  SSD-OPMP3 =
+approximations/local-rik/approximate                         -157.3070529378  1e-06  energy =
+approximations/local-rik/exact                               -157.3070528819  1e-06  energy =
+approximations/long-range-exchange/anchored-cosx              -76.3916075700  1e-07  energy =
+approximations/long-range-exchange/cosx                       -76.3916074604  1e-07  energy =
+approximations/long-range-exchange/exact                      -76.3916184915  1e-07  energy =
+approximations/long-range-exchange/fitted                     -76.3916075697  1e-07  energy =
+approximations/long-range-exchange/link                       -76.3916075700  1e-07  energy =
+approximations/natural-orbitals/approximate                   -76.2381021201  1e-06  Total =
+approximations/natural-orbitals/exact                         -76.2402741872  1e-06  Total =
+approximations/omega-ri/approximate                           -76.2307995924  1e-07  Total =
+approximations/omega-ri/exact                                 -76.2308014530  1e-07  Total =
+approximations/periodic-rsgdf/approximate                      -1.6585195068  1e-07  energy =
+approximations/periodic-rsgdf/exact                            -1.6585175362  1e-07  energy =
+approximations/ri-casscf/approximate                          -76.0778670922  1e-06  CASSCF energy =
+approximations/ri-casscf/exact                                -76.0779038561  1e-06  CASSCF energy =
+approximations/ri-correlation/approximate                     -76.0907792444  1e-07  Total =
+approximations/ri-correlation/exact                           -76.0907892246  1e-07  Total =
+approximations/rij/approximate                                -76.3335114136  1e-07  energy =
+approximations/rij/exact                                      -76.3334817908  1e-07  energy =
+approximations/rijcosx-mp2/approximate                        -76.2308019377  1e-07  Total =
+approximations/rijcosx-mp2/exact                              -76.2308014530  1e-07  Total =
+approximations/rijk/approximate                               -76.0267354428  1e-07  energy =
+approximations/rijk/exact                                     -76.0267679974  1e-07  energy =
+approximations/rpa-frequency-grid/approximate                 -76.2580264890  1e-07  Total (RHF+RPA):
+approximations/rpa-frequency-grid/exact                       -76.2579875457  1e-07  Total (RHF+RPA):
+approximations/rpa-truncation/approximate                     -76.2579873507  1e-07  Total (RHF+RPA):
+approximations/rpa-truncation/exact                           -76.2579875457  1e-07  Total (RHF+RPA):
+approximations/smearing/approximate                           -74.9419943184  1e-06  energy =
+approximations/smearing/exact                                 -74.9631468000  1e-06  energy =
+approximations/solvent/cosmo                                  -74.9689897027  1e-07  energy =
+approximations/solvent/exact                                  -74.9631468000  1e-07  energy =
+approximations/solvent/pcm                                    -74.9692016928  1e-07  energy =
+approximations/sparse-chi0/approximate                       -157.6795015407  1e-07  Total (RHF+RPA):
+approximations/sparse-chi0/exact                             -157.6816713161  1e-07  Total (RHF+RPA):
+approximations/sparse-sos-mp2/approximate                    -157.6198963671  1e-07  Total =
+approximations/sparse-sos-mp2/exact                          -157.6198975631  1e-07  Total =
+approximations/storage/disk                                   -76.2308014530  1e-07  Total =
+approximations/storage/memory                                 -76.2308014530  1e-07  Total =
+approximations/storage/recompute                              -76.2308014530  1e-07  Total =
+approximations/x2c/approximate                               -100.1002025410  1e-07  energy =
+approximations/x2c/exact                                     -100.0194112692  1e-07  energy =

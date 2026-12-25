@@ -23,9 +23,9 @@
 //! never reaches). The negative control at the end shows the comparison does
 //! see a one-key change.
 //!
-//! `mp2-v` and `scs-mp2-2terfc` default to the terfc operator and need the
-//! committed `terf-tables/` (or `FERRIC_TERF_TABLE_DIR`); they fail without them. Set `FERRIC_FULL_EXAMPLES=rhf,ccsd` to run
-//! a subset.
+//! The terf and terfc files need the committed `terf-tables/` (or
+//! `FERRIC_TERF_TABLE_DIR`) and fail without them. Set
+//! `FERRIC_FULL_EXAMPLES=rhf,ccsd` to run a subset.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -71,8 +71,6 @@ fn minimal_of(full: &str) -> String {
         .map(|l| format!("{l}\n"))
         .collect()
 }
-
-const TERF_KINDS: &[&str] = &["mp2-v", "scs-mp2-2terfc"];
 
 /// Run `toml` (written as `dir/<stem>.toml`) and return its run log, the
 /// `[output] json = true` default path beside the input.
@@ -120,9 +118,17 @@ const VOLATILE: &[&str] = &[
     // The auto budget is 0.8 x the RAM available at that moment.
     "memory_budget_bytes",
     "build_seconds",
+    "t_build_s",
+    "lambda_boys_t_s",
+    // The timings and counts of the local virtual build, as one line of text.
+    "virtual_space_log",
+    // Files named after the input, whose names differ here.
+    "trajectory",
+    "energies",
     // Why a value was chosen ("default", "explicit"); the value itself is
     // compared.
     "precision_source",
+    "sr_column_rotation_note",
     // The free-atom guess SCFs of different elements interleave their
     // records, so record order (and with it `seq`) is not reproducible; the
     // logs are compared as multisets of records instead.
@@ -262,6 +268,7 @@ fn full_examples_match_their_minimal_inputs_in_the_trivial_limit() {
     files.sort();
     assert!(!files.is_empty(), "no files in examples/full/");
     let dir = scratch();
+    use_terf_tables();
     let mut failures = Vec::new();
     let mut compared = 0;
     for path in &files {
@@ -270,16 +277,6 @@ fn full_examples_match_their_minimal_inputs_in_the_trivial_limit() {
             continue;
         }
         let full = std::fs::read_to_string(path).unwrap();
-        let kind = stem
-            .split("-optimize")
-            .next()
-            .unwrap()
-            .split("-frequencies")
-            .next()
-            .unwrap();
-        if TERF_KINDS.contains(&kind) {
-            use_terf_tables();
-        }
         let tag = stem.replace(['(', ')'], "_");
         let a = run(&dir, &format!("{tag}.min"), &minimal_of(&full));
         let b = run(&dir, &format!("{tag}.full"), &full);

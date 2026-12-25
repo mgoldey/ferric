@@ -108,7 +108,7 @@ const READ_SECTIONS: &[&str] = &[
 /// The `[scf]` keys a constrained run reads: the inner SCF's convergence and
 /// J/K settings that `run_cdft` also takes, plus the process-wide integral
 /// settings.
-const READ_SCF_KEYS: &[&str] = &[
+pub(crate) const READ_SCF_KEYS: &[&str] = &[
     "max_iter",
     "energy_conv",
     "density_conv",

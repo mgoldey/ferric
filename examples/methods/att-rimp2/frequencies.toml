@@ -1,0 +1,10 @@
+# Harmonic frequency and thermochemistry of H2.
+[molecule]
+xyz = "testdata/molecules/h2.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "att-rimp2"
+task = "frequencies"

@@ -1,0 +1,17 @@
+# Direct RPA with the amplitudes below eps dropped in localized orbitals.
+# Measured: E(approximate) - E(exact) = -3.5e-08 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "drpa"
+
+[mp2]
+auxbasis = "cc-pvdz-ri"
+
+[local]
+scheme = "amplitude-threshold"
+eps = 1e-4

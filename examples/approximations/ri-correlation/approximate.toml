@@ -1,0 +1,14 @@
+# The correlation integrals fitted on an auxiliary basis, as in every other
+# correlated kind.
+# Measured: E(approximate) - E(exact) = 1.0e-05 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "linlccd"
+
+[mp2]
+auxbasis = "cc-pvdz-ri"

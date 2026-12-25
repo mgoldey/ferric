@@ -1,0 +1,15 @@
+# Laplace MP2 in Cholesky pseudo-orbitals with screened exchange (CDD).
+# Measured: E(approximate) - E(exact) = -9.6e-07 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "laplace-mp2"
+
+[mp2]
+cdd_tol = 1e-6
+cdd_schwarz_thresh = 1e-9
+cdd_pair_thresh = 1e-6

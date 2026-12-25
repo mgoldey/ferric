@@ -1,0 +1,13 @@
+# CASSCF orbital optimization with exact integrals.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "casscf"
+
+[cas]
+n_active = 4
+n_elec_active = [2, 2]

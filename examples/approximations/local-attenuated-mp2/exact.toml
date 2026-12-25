@@ -1,0 +1,12 @@
+# Attenuated MP2 with every amplitude.
+[molecule]
+xyz = "testdata/molecules/alkane_4.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "att-rimp2"
+
+[mp2]
+auxbasis = "cc-pvdz-ri"

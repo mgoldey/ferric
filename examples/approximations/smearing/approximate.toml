@@ -1,0 +1,13 @@
+# Fermi-Dirac occupations of width sigma (Hartree): a convergence aid.
+# Measured: E(approximate) - E(exact) = 2.1e-02 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "rhf"
+
+[scf]
+smearing_sigma = 0.1

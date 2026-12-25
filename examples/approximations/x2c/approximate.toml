@@ -1,0 +1,14 @@
+# Scalar relativity by the one-electron X2C Hamiltonian: the difference is the
+# relativistic effect, not an error.
+# Measured: E(approximate) - E(exact) = -8.1e-02 Hartree.
+[molecule]
+xyz = "testdata/molecules/hf.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "rhf"
+
+[scf]
+relativistic = "x2c1e"

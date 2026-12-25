@@ -1,0 +1,9 @@
+# The five lowest singlet excitation energies from EOM-CCSD.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "eom-ccsd"

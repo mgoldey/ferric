@@ -1,0 +1,9 @@
+# The DSD-PBEP86 double hybrid, without dispersion.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "dsd-pbep86"

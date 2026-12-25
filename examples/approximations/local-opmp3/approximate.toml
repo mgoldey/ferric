@@ -1,0 +1,18 @@
+# OP-MP3 with the amplitudes below eps dropped in localized orbitals.
+# Measured: E(approximate) - E(exact) = 2.7e-06 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "opmp3"
+
+[opmp3]
+integrals = "ri"
+auxbasis = "cc-pvdz-ri"
+
+[local]
+scheme = "amplitude-threshold"
+eps = 1e-3

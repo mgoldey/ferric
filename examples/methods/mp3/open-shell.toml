@@ -1,0 +1,10 @@
+# The same method for the OH doublet, on UHF.
+[molecule]
+xyz = "testdata/molecules/oh.xyz"
+multiplicity = 2
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "mp3"

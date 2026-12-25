@@ -1,0 +1,13 @@
+# RPA without the eigenmodes below a threshold.
+# Measured: E(approximate) - E(exact) = 1.9e-07 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "pdep-rpa"
+
+[rpa]
+trunc_thresh = 1e-4

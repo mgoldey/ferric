@@ -1,0 +1,11 @@
+# Relax the OH bond length on this method's analytic gradient.
+[molecule]
+xyz = "testdata/molecules/oh.xyz"
+multiplicity = 2
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "uhf"
+task = "optimize"

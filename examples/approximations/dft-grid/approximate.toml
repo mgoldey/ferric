@@ -1,0 +1,13 @@
+# The default grid: 75 radial shells of at most 302 points, pruned near the nuclei.
+# Measured: E(approximate) - E(exact) = -1.7e-07 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "PBE"

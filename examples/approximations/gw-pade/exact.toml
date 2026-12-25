@@ -1,0 +1,9 @@
+# The self-energy at the quasiparticle energies by contour deformation, the default.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "gw"

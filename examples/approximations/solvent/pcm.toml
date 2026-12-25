@@ -1,0 +1,13 @@
+# Water in a polarizable continuum (IEF-PCM) of water.
+# Measured: E(pcm) - E(exact) = -6.1e-03 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "rhf"
+
+[pcm]
+solvent = "water"

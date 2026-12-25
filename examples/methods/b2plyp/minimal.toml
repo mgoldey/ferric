@@ -1,0 +1,9 @@
+# The B2PLYP double hybrid, without dispersion.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "b2plyp"

@@ -1157,7 +1157,12 @@ mod tests {
         let mut missed = std::collections::BTreeSet::new();
         let read = [GRADIENT_REFERENCE_KEYS, GRADIENT_FIT_KEYS].concat();
         for file in std::fs::read_dir(dir).unwrap() {
-            let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            let path = file.unwrap().path();
+            // The `<name>+<feature>` files write keys only their feature reads.
+            if path.extension() != Some("toml".as_ref()) || path.to_string_lossy().contains('+') {
+                continue;
+            }
+            let text = std::fs::read_to_string(path).unwrap();
             // A value the minimal input sets is not a default.
             let lines = text.lines().filter(|l| !l.contains("[minimal input]"));
             let text = lines.collect::<Vec<_>>().join("\n");

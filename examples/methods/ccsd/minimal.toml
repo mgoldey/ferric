@@ -1,0 +1,9 @@
+# CCSD energy with density-fitted integrals.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "ccsd"
