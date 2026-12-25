@@ -1745,6 +1745,9 @@
     "rhf_energy": {
      "kind": "attribute"
     },
+    "root_changes": {
+     "kind": "attribute"
+    },
     "stability_follow_steps": {
      "kind": "attribute"
     },
@@ -8678,6 +8681,21 @@
     "default": "Ellipsis",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "temperature_k"
+   }
+  ],
+  "boys_function": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "t"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nmax"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "reference"
    }
   ],
   "boys_localize": [
