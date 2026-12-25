@@ -31,9 +31,8 @@
 //!   (`|e| <= l_a + l_b`, `|f| <= l_c + l_d`), contracted, then the
 //!   Head-Gordon–Pople HRR once per quartet, written in libint's layout
 //!   `((a · n2 + b) · n3 + c) · n4 + d` and its Cartesian p order (x, y, z).
-//! * **Boys function:** a 7th-order Taylor table on a 0.1 grid for
-//!   `F_0 .. F_2` (truncation below 1e-16 relative), the asymptotic form from
-//!   `T = 40` (where `e^{-T} < 5e-18`).
+//! * **Boys function:** one Taylor sum per order from the shared table
+//!   ([`crate::boys_function`]).
 //!
 //! Against libint2 (tests in `seg_kernel/tests.rs`) every integral agrees to
 //! `1e-13 |I| + 1e-15`; J/K move at the 1e-14 relative level and SCF
@@ -41,143 +40,7 @@
 //! counts (each quartet is a function of its four shells alone).
 
 use crate::basis_bridge::PreparedBasis;
-use std::sync::OnceLock;
-
-// ---------------------------------------------------------------------------
-// Boys function F_0 .. F_2
-// ---------------------------------------------------------------------------
-
-const BOYS_H: f64 = 0.1;
-const BOYS_TMAX: f64 = 40.0;
-/// Highest order the kernels need (`L <= 2`).
-const BOYS_MAX_M: usize = 2;
-/// Stored orders per grid point (`F_m .. F_{m+7}` for every `m <= MAX_M`).
-const BOYS_NTAB: usize = BOYS_MAX_M + 8;
-
-struct BoysTable {
-    tab: Vec<[f64; BOYS_NTAB]>,
-}
-
-impl BoysTable {
-    fn new() -> Self {
-        let npt = (BOYS_TMAX / BOYS_H) as usize + 2;
-        let tab = (0..npt)
-            .map(|k| {
-                let t = k as f64 * BOYS_H;
-                let mtop = BOYS_NTAB - 1;
-                // The series of F_mtop, then the stable downward recursion.
-                let mut term = 1.0 / (2 * mtop + 1) as f64;
-                let mut sum = term;
-                let mut i = 1;
-                while term > 1e-18 * sum || i < 5 {
-                    term *= 2.0 * t / (2 * mtop + 2 * i + 1) as f64;
-                    sum += term;
-                    i += 1;
-                    if i > 4000 {
-                        break;
-                    }
-                }
-                let et = (-t).exp();
-                let mut f = [0.0; BOYS_NTAB];
-                f[mtop] = et * sum;
-                for m in (0..mtop).rev() {
-                    f[m] = (2.0 * t * f[m + 1] + et) / (2 * m + 1) as f64;
-                }
-                f
-            })
-            .collect();
-        BoysTable { tab }
-    }
-
-    fn get() -> &'static BoysTable {
-        static TABLE: OnceLock<BoysTable> = OnceLock::new();
-        TABLE.get_or_init(BoysTable::new)
-    }
-
-    /// `pre / √(p+q) · F_0 .. F_M(T)` for `T = x / s`, `x = p q |P−Q|²`,
-    /// `s = p + q`, `inv = 1/s`. In the asymptotic range (`T >= 40`, tested
-    /// as `x >= 40 s` without a division) `F_0 / √s = √π / (2 √x)` and
-    /// `F_{m+1} = F_m (2m+1) / (2T)`, one square root instead of two.
-    #[inline(always)]
-    fn scaled<const M: usize>(&self, x: f64, s: f64, inv: f64, pre: f64) -> [f64; 3] {
-        let mut f = [0.0; 3];
-        if x >= BOYS_TMAX * s {
-            const HALF_SQRT_PI: f64 = 0.886_226_925_452_758_0;
-            f[0] = pre * HALF_SQRT_PI / x.sqrt();
-            if M >= 1 {
-                // 1 / (2T) = s / (2x).
-                let h = 0.5 * s / x;
-                f[1] = f[0] * h;
-                if M >= 2 {
-                    f[2] = f[1] * 3.0 * h;
-                }
-            }
-            return f;
-        }
-        let t = x * inv;
-        let pre = pre * inv.sqrt();
-        let k = (t * (1.0 / BOYS_H) + 0.5) as usize;
-        let md = k as f64 * BOYS_H - t;
-        // SAFETY-BY-CONSTRUCTION: t < BOYS_TMAX, so k < npt.
-        let row = &self.tab[k];
-        f[0] = pre * taylor7(&row[0..8], md);
-        if M >= 1 {
-            f[1] = pre * taylor7(&row[1..9], md);
-        }
-        if M >= 2 {
-            f[2] = pre * taylor7(&row[2..10], md);
-        }
-        f
-    }
-
-    /// `F_0 .. F_{M}` at `t` (`M <= 2`).
-    #[inline(always)]
-    fn fm<const M: usize>(&self, t: f64) -> [f64; 3] {
-        let mut f = [0.0; 3];
-        if t >= BOYS_TMAX {
-            f[0] = 0.5 * (std::f64::consts::PI / t).sqrt();
-            if M >= 1 {
-                let h = 0.5 / t;
-                f[1] = f[0] * h;
-                if M >= 2 {
-                    f[2] = f[1] * 3.0 * h;
-                }
-            }
-            return f;
-        }
-        let k = (t * (1.0 / BOYS_H) + 0.5) as usize;
-        let md = k as f64 * BOYS_H - t;
-        // SAFETY-BY-CONSTRUCTION: t < BOYS_TMAX, so k <= TMAX/H + 0.5 < npt.
-        let row = &self.tab[k];
-        f[0] = taylor7(&row[0..8], md);
-        if M >= 1 {
-            f[1] = taylor7(&row[1..9], md);
-        }
-        if M >= 2 {
-            f[2] = taylor7(&row[2..10], md);
-        }
-        f
-    }
-}
-
-/// `Σ_{n=0}^{7} g[n] md^n / n!` (Horner).
-#[inline(always)]
-fn taylor7(g: &[f64], md: f64) -> f64 {
-    g[0] + md
-        * (g[1]
-            + md * (g[2] * 0.5
-                + md * (g[3] * (1.0 / 6.0)
-                    + md * (g[4] * (1.0 / 24.0)
-                        + md * (g[5] * (1.0 / 120.0)
-                            + md * (g[6] * (1.0 / 720.0) + md * g[7] * (1.0 / 5040.0)))))))
-}
-
-/// `F_0 .. F_mmax` at `t` from the kernel's table (`mmax <= 2`), for tests.
-#[doc(hidden)]
-pub fn boys_for_tests(t: f64, mmax: usize) -> Vec<f64> {
-    let f = BoysTable::get().fm::<2>(t);
-    f[..=mmax].to_vec()
-}
+use crate::boys_function::{BoysTable, T_POWER_LAW};
 
 // ---------------------------------------------------------------------------
 // Pair data
@@ -444,7 +307,11 @@ impl SegKernel {
                 let dy = pc[1] - qc[1];
                 let dz = pc[2] - qc[2];
                 let x = p * q * (dx * dx + dy * dy + dz * dz);
-                let inv = if x >= BOYS_TMAX * sum { 0.0 } else { 1.0 / sum };
+                let inv = if x >= T_POWER_LAW * sum {
+                    0.0
+                } else {
+                    1.0 / sum
+                };
                 t += boys.scaled::<0>(x, sum, inv, ku[kl])[0];
             }
             sum += self.u[ij] * t;

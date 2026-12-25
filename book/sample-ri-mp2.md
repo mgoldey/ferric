@@ -95,14 +95,14 @@ dissertation and most of the literature write $M = V^{-1/2}$, the symmetric
 inverse square root. The code uses $M = L^{-1}$, the inverse of the Cholesky
 factor $V = LL^{\mathsf T}$, which needs one $N_{\mathrm{aux}}^3/3$
 factorization and no eigendecomposition
-(`ferric-mp2/src/rimp2.rs::cholesky_inverse_sqrt`). A Cholesky failure means
+(`ferric-mo/src/metric.rs::cholesky_inverse_sqrt`). A Cholesky failure means
 the metric is not positive definite, which for the Coulomb operator is an
 error in the auxiliary basis or the integrals, and the run stops. The
 long-range operators erf and terf give a metric that loses rank in a
 Coulomb-fitted auxiliary basis; for those two
-`ferric-mp2/src/rimp2.rs::metric_inverse_sqrt` switches to a symmetric
+`ferric-mo/src/metric.rs::metric_inverse_sqrt` switches to a symmetric
 eigendecomposition that drops small eigenvalues
-(`ferric-mp2/src/rimp2.rs::eigh_inverse_sqrt`). Chapter 4 covers the
+(`ferric-mo/src/metric.rs::eigh_inverse_sqrt`). Chapter 4 covers the
 operators.
 
 > **Unverified equation 10.5** · the fitting error is quadratic
@@ -135,7 +135,7 @@ dissertation's table.
 
 | Step | Quantity | Cost | Function |
 |---|---|---|---|
-| 1 | $V_{PQ} = (P\vert Q)$, then $M$ | $N_{\mathrm{aux}}^3$ | `ferric-integrals/src/threeindex.rs::coulomb_metric_2c`, `ferric-mp2/src/rimp2.rs::metric_inverse_sqrt` |
+| 1 | $V_{PQ} = (P\vert Q)$, then $M$ | $N_{\mathrm{aux}}^3$ | `ferric-integrals/src/threeindex.rs::coulomb_metric_2c`, `ferric-mo/src/metric.rs::metric_inverse_sqrt` |
 | 2 | $(P\vert ia) = \sum_{\mu\nu} C_{\mu i}\,(P\vert \mu\nu)\,C_{\nu a}$ | $N_{\mathrm{aux}} N^2 n_o + N_{\mathrm{aux}} N n_o n_v$ | `ferric-mp2/src/rimp2.rs::stream_dressed_mo_band_budgeted` |
 | 3 | $B^P_{ia} = \sum_Q M_{PQ}\,(Q\vert ia)$ | $N_{\mathrm{aux}}^2 n_o n_v$ | same function, same pass |
 | 4 | $(ia\vert jb) = \sum_P B^P_{ia}B^P_{jb}$ and the energy | $\tfrac12 n_o(n_o+1)\,n_v^2 N_{\mathrm{aux}}$ | `ferric-mp2/src/rimp2.rs::spin_components_from_b_ov_kappa_cpu`, `ferric-mp2/src/rimp2.rs::pair_energy` |
@@ -233,7 +233,7 @@ Two choices make the energy independent of the thread count.
 | $G^{(i)}$ | at most $n_o n_v^2$ per worker thread | one $i$ task |
 | $M$, $V$ | $N_{\mathrm{aux}}^2$ each | whole energy evaluation |
 
-The budget is resolved once by `ferric-mp2/src/rimp2.rs::eri3_budget_bytes`.
+The budget is resolved once by `ferric-mo/src/mo_stream.rs::eri3_budget_bytes`.
 `ferric-mp2/src/rimp2.rs::check_mo_side_alloc` refuses a run whose $B_{ov}$
 cannot fit, before the AO tensor and $B_{ov}$ are allocated. The four-index integrals are never
 stored.

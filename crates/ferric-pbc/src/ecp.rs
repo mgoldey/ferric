@@ -162,6 +162,7 @@ use crate::kpts::{lattice_coords, KPointMesh};
 use crate::lattice::Cell;
 use crate::ordered::{ordered_units, window_budget, Stored};
 use ferric_core::basis::BasisSet;
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::ecp::{
@@ -1272,16 +1273,21 @@ pub(crate) fn periodic_ecp_gradient_weighted(
         acc = ecp_gradient_serial(&plan, d, &aoat, nc, natoms, None, ledger)?;
     } else {
         let ledger_ro: &Ledger = ledger;
-        ordered_units(
-            plan.l_list.len(),
-            window_budget(ledger_ro.remaining()),
-            24 * n * n,
-            |li| ecp_image_part(&plan, li, d, nc, mutation, ledger_ro),
-            |_, part: EcpImagePart| {
-                acc.add(&part, &aoat);
-                Ok(())
+        deriv_width(natoms.min(plan.sites.len()), nc, n, ledger_ro).install(
+            DERIV_WALK,
+            || {
+                ordered_units(
+                    plan.l_list.len(),
+                    window_budget(ledger_ro.remaining()),
+                    24 * n * n,
+                    |li| ecp_image_part(&plan, li, d, nc, mutation, ledger_ro),
+                    |_, part: EcpImagePart| {
+                        acc.add(&part, &aoat);
+                        Ok(())
+                    },
+                )
             },
-        )?;
+        )??;
     }
     let EcpGradAcc {
         g_bra,
@@ -1367,9 +1373,9 @@ impl EcpGradAcc {
 
 /// The PURE part of orbital image `plan.l_list[li]` (the serial loop body
 /// up to its `+=`): screen, mutation filter, compaction, the derivative
-/// block, and every addend. The transient derivative blocks are checked
-/// once per possible concurrent image (threads + 1), as the parallel SR
-/// walks check their scratch.
+/// block, and every addend. The transient derivative blocks of this
+/// one image are checked; the walk admits as many images at once as fit
+/// ([`deriv_width`]).
 fn ecp_image_part(
     plan: &EcpPlan,
     li: usize,
@@ -1408,13 +1414,9 @@ fn ecp_image_part(
     let (centres, site_of, mask) = plan.compact(&kept);
     let (groups, group_atom) = centre_groups(plan, &site_of);
     let ng = group_atom.len();
-    let concurrent = rayon::current_num_threads().saturating_add(1);
     ledger.check(
-        &format!(
-            "periodic ECP derivative blocks for one image ({ng} centre atoms) × {concurrent} \
-             concurrent images"
-        ),
-        bytes_of(((6 + 3 * ng) * (nc * nc + n * n)) as u64, 8).saturating_mul(concurrent),
+        &format!("periodic ECP derivative blocks for one image ({ng} centre atoms)"),
+        deriv_block_bytes(ng, nc, n),
     )?;
     let blk = ecp_block_deriv_spherical(
         &plan.shells,
@@ -1577,21 +1579,23 @@ pub(crate) fn periodic_ecp_strain_weighted(
     let mut total = [[0.0_f64; 3]; 3];
     let mut n_triples = 0usize;
     let ledger_ro: &Ledger = ledger;
-    ordered_units(
-        plan.l_list.len(),
-        window_budget(ledger_ro.remaining()),
-        24 * n * n,
-        |li| ecp_strain_image(&plan, li, d, &aopos, nc, mutation, ledger_ro),
-        |_, part: StrainPart| {
-            n_triples += part.n_triples;
-            for a in 0..3 {
-                for b in 0..3 {
-                    total[a][b] += part.virial[a][b];
+    deriv_width(plan.sites.len(), nc, n, ledger_ro).install(DERIV_WALK, || {
+        ordered_units(
+            plan.l_list.len(),
+            window_budget(ledger_ro.remaining()),
+            24 * n * n,
+            |li| ecp_strain_image(&plan, li, d, &aopos, nc, mutation, ledger_ro),
+            |_, part: StrainPart| {
+                n_triples += part.n_triples;
+                for a in 0..3 {
+                    for b in 0..3 {
+                        total[a][b] += part.virial[a][b];
+                    }
                 }
-            }
-            Ok(())
-        },
-    )?;
+                Ok(())
+            },
+        )
+    })??;
     Ok(Some((total, n_triples)))
 }
 
@@ -1632,13 +1636,9 @@ fn ecp_strain_image(
     let (centres, site_of, mask) = plan.compact(&kept);
     let ng = site_of.len();
     let groups: Vec<usize> = (0..ng).collect();
-    let concurrent = rayon::current_num_threads().saturating_add(1);
     ledger.check(
-        &format!(
-            "periodic ECP strain derivative blocks for one image ({ng} centre images) × \
-             {concurrent} concurrent images"
-        ),
-        bytes_of(((6 + 3 * ng) * (nc * nc + n * n)) as u64, 8).saturating_mul(concurrent),
+        &format!("periodic ECP strain derivative blocks for one image ({ng} centre images)"),
+        deriv_block_bytes(ng, nc, n),
     )?;
     let blk = ecp_block_deriv_spherical(
         &plan.shells,
@@ -1699,6 +1699,24 @@ fn ecp_strain_image(
         virial: out,
         n_triples: kept.len(),
     })
+}
+
+/// What [`WorkerWidth::run_width`] reports a collapse of, for the derivative
+/// walks.
+const DERIV_WALK: &str = "periodic ECP derivative walk";
+
+/// Bytes of one image's derivative blocks: bra and ket (`3 + 3`) and `3` per
+/// centre group, each over the `nc` Cartesian and the `n` spherical functions.
+fn deriv_block_bytes(ng: usize, nc: usize, n: usize) -> usize {
+    bytes_of(((6 + 3 * ng) * (nc * nc + n * n)) as u64, 8)
+}
+
+/// Images in flight in a derivative walk: as many as `ledger` has left for,
+/// each with the blocks of at most `ng_max` centre groups, and at least one.
+/// The walk applies images in order, so the width moves no bit; each image
+/// checks its own blocks.
+fn deriv_width(ng_max: usize, nc: usize, n: usize, ledger: &Ledger) -> WorkerWidth {
+    WorkerWidth::beside(deriv_block_bytes(ng_max, nc, n), 0, ledger.remaining())
 }
 
 /// Local centre groups of one image: the distinct cell atoms among its

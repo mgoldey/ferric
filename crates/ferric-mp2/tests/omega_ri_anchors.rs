@@ -33,8 +33,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mo::omega_ri::RiFit;
 use ferric_mp2::laplace::{laplace_sos_mp2, LaplaceMp2, SosFormulation, SosMp2Config};
-use ferric_mp2::omega_ri::RiFit;
 use ferric_mp2::omega_ri_cdd::{
     omega_ri_cdd_mp2, CddEnergy, OmegaRiCddConfig, OmegaRiCddResult, PseudoOrbitals,
 };

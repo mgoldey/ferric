@@ -33,8 +33,9 @@ use ferric_core::{basis, mol::Molecule, parallel::ParallelContext};
 use ferric_integrals::{basis_bridge::PreparedBasis, operator::Operator};
 use ferric_scf::{rhf::RhfConfig, rohf::solve_rohf, screening::SchwarzBounds};
 
-/// The ROKS/PBE ground state for OH / STO-3G, from the MOM-converged run.
-const OH_PBE_ENERGY: f64 = -74.5719102621;
+/// The ROKS/PBE ground state for OH / STO-3G: PySCF 2.13.1 with ferric's bundled
+/// basis, exact J and ferric's default grid settings.
+const OH_PBE_ENERGY: f64 = -74.571930576;
 
 /// The spurious higher state the un-MOM'd oscillation visits — asserted against
 /// so a future change that "converges" to it fails loudly instead of silently

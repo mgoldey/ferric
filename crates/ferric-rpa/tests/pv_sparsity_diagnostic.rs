@@ -146,7 +146,7 @@ fn decay_profile(m: &Array2<f64>, centers: &[[f64; 3]], bin_width: f64, nbins: u
 ///
 /// WHAT THIS ACTUALLY DOES: a Boys-style localization *within* the virtual
 /// space, driven by the same dipole-matrix Jacobi sweep the repo already uses
-/// for occupieds (`ferric_mp2::boys::boys_localize`). This is the standard
+/// for occupieds (`ferric_mo::boys::boys_localize`). This is the standard
 /// "localize the virtuals by minimizing orbital spread" operation, and it is
 /// the closest defensible approximation available without a minimal reference
 /// basis. It shares the property that matters for this test — it produces
@@ -159,7 +159,7 @@ fn boys_localize_virtuals(
     dip: &[Array2<f64>; 3],
     max_iter: usize,
 ) -> Array2<f64> {
-    ferric_mp2::boys::boys_localize(c_vir, dip, max_iter).c_loc
+    ferric_mo::boys::boys_localize(c_vir, dip, max_iter).c_loc
 }
 
 // ---------------------------------------------------------------------------

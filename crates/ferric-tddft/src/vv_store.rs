@@ -2,7 +2,7 @@
 //!
 //! Rows are the virtual `a`; the panel `[a0, a1)` is the aux-major block
 //! `B[:, a0..a1, :]`, `(naux, (a1 − a0)·nvir)`
-//! ([`ferric_mp2::mo_factors::ov_panels`]). Its one reader is the exchange
+//! ([`ferric_mo::mo_factors::ov_panels`]). Its one reader is the exchange
 //! `(ij|ab)`, dense or matrix-free, whose elements with different `a` are
 //! independent: a panel fills its own rows of the result, and nothing is
 //! summed across panels. The tensor is built and read in blocks of
@@ -13,8 +13,8 @@
 //! and its square.
 
 use ferric_core::FerricError;
-use ferric_mp2::mo_factors::{ov_panels, MoPair, SharedSource, ROW_GRID};
-use ferric_mp2::rimp2::MO_STREAM_CHUNK;
+use ferric_mo::mo_factors::{ov_panels, MoPair, SharedSource, ROW_GRID};
+use ferric_mo::mo_rows::MO_STREAM_CHUNK;
 use ferric_tensors::store::{PanelStore, Panels, Residency, Tier};
 use ndarray::{Array2, ArrayView2};
 

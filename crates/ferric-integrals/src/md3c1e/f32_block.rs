@@ -10,7 +10,7 @@
 //! * `P - r_g` formed in f64 and rounded (a device kernel gets the same from
 //!   coordinates relative to a local origin; the spike measured the naive
 //!   f32 subtraction as a separate, worse case and it is not used);
-//! * `T`, Boys (node table stored as f32 at construction, 10-term Taylor,
+//! * `T`, Boys ([`BoysTable32::fill`]: node table rounded to f32, 8-term Taylor,
 //!   downward recursion, `exp`), R recursion, contraction: f32;
 //! * the sum ACROSS primitive pairs: [`PrimPairSum`];
 //! * cart->sph and everything after: f64 (`cart_to_out`, the fold).
@@ -51,13 +51,14 @@
 //!   rounded, times `p`) and `F_n(T)` amplifies a relative `T` error by
 //!   `T F_{n+1} / F_n <= n + 1/2`: `7 l_tot + 4`;
 //! * Boys `38 + 5 l_tot`: node rounded, 9 Horner steps of 4 roundings, one
-//!   more for the factorial constant; 5 per downward or upward step including
-//!   the f32 `exp`, assumed within 1 ulp = `2 u32`.
+//!   more for the factorial constant (the table takes 7 steps, so this counts
+//!   8 roundings too many); 5 per downward or upward step including the f32
+//!   `exp`, assumed within 1 ulp = `2 u32`.
 //!
 //! Total `nnz + (2 + 4 + 7 + 5) l_tot + (1 + 1 + 4 + 38 + 3) = nnz + 18 l_tot
 //! + 47` (the constant keeps 3 spare roundings for the `p` and `c` operands).
 //! The Taylor terms sum to at most `e^{1/16} F` and the node value is within
-//! `e^{1/16}` of `F(T)` (`F_{n+1} <= F_n`, `|delta| <= 1/16`), hence the
+//! `e^{1/16}` of `F(T)` (`F_{n+1} <= F_n`, `|delta| <= 1/32`), hence at most the
 //! factor `e^{1/8}`. The `2 gamma_D(u64)` term covers the f64 reference and
 //! the f64 stages. The sum across primitive pairs adds `V`, with `n_pp`
 //! surviving primitive pairs and `A_pp` the per-pair block taken from the
@@ -227,35 +228,6 @@ fn fma32<const FMA: bool>(a: f32, b: f32, c: f32) -> f32 {
         a.mul_add(b, c)
     } else {
         a * b + c
-    }
-}
-
-/// f32 transcription of `boys_tabulated` (node table pre-rounded to f32).
-#[inline(always)]
-fn boys32(tab: &[f32], nmax: usize, t: f32, out: &mut [f32], stride: usize) {
-    let expt = (-t).exp();
-    if t < BOYS_T_SWITCH as f32 {
-        let k = (t * BOYS_INV_H as f32 + 0.5) as usize;
-        let neg_delta = k as f32 * BOYS_H as f32 - t;
-        let node = &tab[k * BOYS_STRIDE + nmax..k * BOYS_STRIDE + nmax + BOYS_TAYLOR_TERMS];
-        let mut f = node[BOYS_TAYLOR_TERMS - 1] * INV_FACT[BOYS_TAYLOR_TERMS - 1] as f32;
-        for j in (0..BOYS_TAYLOR_TERMS - 1).rev() {
-            f = f * neg_delta + node[j] * INV_FACT[j] as f32;
-        }
-        out[nmax * stride] = f;
-        let two_t = 2.0 * t;
-        for n in (0..nmax).rev() {
-            f = (two_t * f + expt) * INV_ODD[n] as f32;
-            out[n * stride] = f;
-        }
-    } else {
-        let mut f = 0.5 * (std::f32::consts::PI / t).sqrt();
-        out[0] = f;
-        let inv_2t = 0.5 / t;
-        for n in 0..nmax {
-            f = ((2 * n + 1) as f32 * f - expt) * inv_2t;
-            out[(n + 1) * stride] = f;
-        }
     }
 }
 
@@ -534,6 +506,7 @@ impl Md3c1e {
             start: coef_start,
         };
         let mut acc = Acc32 { sum, hi, lo, wide };
+        let tab = BoysTable32::get();
         let npts = pts.len();
         for tile in 0..gpad / TILE {
             let mut pc = [[0.0_f32; TILE]; 3];
@@ -546,7 +519,7 @@ impl Md3c1e {
                 t[g] = pp.p * (pc[0][g] * pc[0][g] + pc[1][g] * pc[1][g] + pc[2][g] * pc[2][g]);
             }
             for g in 0..TILE {
-                boys32(&self.boys32, lt, t[g], &mut boys[g..], TILE);
+                tab.fill(lt, t[g], &mut boys[g..], TILE);
             }
             let off = tile * TILE;
             if self.use_fma {
@@ -665,7 +638,7 @@ impl Md3c1e {
         scr: &mut Md3c1eScratch,
     ) {
         let prog = &r_programs()[lt];
-        let tab = boys_table();
+        let tab = BoysTable::get();
         let ncomp = tot.sabs.len();
         scr.r.resize(prog.nvec * TILE, 0.0);
         scr.boys.resize((lt + 1) * TILE, 0.0);
@@ -687,7 +660,7 @@ impl Md3c1e {
                 t[g] = p * (pc[0][g] * pc[0][g] + pc[1][g] * pc[1][g] + pc[2][g] * pc[2][g]);
             }
             for g in 0..TILE {
-                boys_tabulated(tab, lt, t[g], &mut scr.boys[g..], TILE);
+                tab.fill::<false>(lt, t[g], &mut scr.boys[g..], TILE);
             }
             for n in 0..=lt {
                 let sgn = if n % 2 == 0 { 1.0 } else { -1.0 };

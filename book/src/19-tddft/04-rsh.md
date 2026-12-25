@@ -99,7 +99,7 @@ $$ B^{\omega,P}_{pq} = \sum_Q[\mathbf M_\omega]_{PQ}(Q|\mathrm{erf}|pq),\qquad
 [\mathbf V_\omega]_{PQ} = (P|\mathrm{erf}|Q), $$
 
 with $\mathbf V_\omega^+$ the pseudo-inverse that drops eigenvalues below
-$10^{-10}$ (`ferric-mp2/src/rimp2.rs::metric_inverse_sqrt`, by
+$10^{-10}$ (`ferric-mo/src/metric.rs::metric_inverse_sqrt`, by
 eigendecomposition for the erf operator). Only the blocks the matrices use
 are built: $oo$ and $vv$ for the exchange of $\mathbf A$, and $ov$ for the
 exchange of $\mathbf B$ (Casida only).

@@ -21,12 +21,15 @@ ferric-integrals = { path = "../ferric-integrals" }
 # cycle: ferric-scf does not depend on ferric-pbc.
 ferric-scf = { path = "../ferric-scf" }
 ferric-solve = { path = "../ferric-solve" }
+# The memory, disk and recompute tiers of the fitted B (rsgdf/fit.rs).
+ferric-tensors = { path = "../ferric-tensors" }
 # Stage 2 Gamma KS-DFT: radial/Lebedev rules, the explicit-neighbour
 # partition, libxc and the unchanged semilocal V_xc kernel. No cycle:
 # ferric-dft does not depend on ferric-pbc.
 ferric-dft = { path = "../ferric-dft" }
 # Stage 6 Gamma MP2: active_occ + the existing B_ov / (ia|jb) energy kernels.
 # No cycle: ferric-mp2 does not depend on ferric-pbc.
+ferric-mo = { path = "../ferric-mo" }
 ferric-mp2 = { path = "../ferric-mp2" }
 # Stage 7 Gamma dRPA: run_pdep_rpa_from_parts (full-rank PDEP pipeline, no
 # molecular basis objects). No cycle: ferric-rpa does not depend on ferric-pbc.

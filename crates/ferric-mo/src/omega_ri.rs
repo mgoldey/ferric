@@ -1,8 +1,8 @@
 //! omega-RI: density fitting in the erfc-attenuated Coulomb metric.
 //!
 //! The one fit module shared by every omega-RI method in ferric: canonical
-//! omega-RI-MP2 ([`crate::rimp2::ri_mp2_fitted`]), omega-RI-CDD-MP2 and its
-//! SOS variant ([`crate::omega_ri_cdd`]), and omega-RI RPA
+//! omega-RI-MP2 (`ferric_mp2::rimp2::ri_mp2_fitted`), omega-RI-CDD-MP2 and its
+//! SOS variant (`ferric_mp2::omega_ri_cdd`), and omega-RI RPA
 //! (`ferric_rpa::omega_ri`). Each of them only changes how the dressed
 //! 3-index tensor `B` is built; the energy code downstream is unchanged.
 //!
@@ -181,7 +181,7 @@ pub fn omega_ri_dressing_peak_bytes(naux: usize) -> usize {
 ///   factor every existing RI path builds.
 /// * [`RiFit::OmegaRi`]: `(erfc(ω), Lᵀ V~^-1)` with `V = L Lᵀ` the Coulomb
 ///   metric. Built by Cholesky solves, never an explicit inverse (the metric is
-///   ill-conditioned; see `rimp2::solve_metric_system`). A Cholesky failure of
+///   ill-conditioned; see `crate::metric::solve_metric_system`). A Cholesky failure of
 ///   `V~` is reported as an error: the aux basis has lost rank in that metric.
 ///
 /// `budget_bytes` gates the omega-RI path's `naux²` planes before they are
@@ -196,7 +196,7 @@ pub fn fit_dressing(
     match fit {
         RiFit::Coulomb => {
             let v = threeindex::coulomb_metric_2c(phys, dfbs)?;
-            Ok((op3, crate::rimp2::metric_inverse_sqrt(&v, phys)?))
+            Ok((op3, crate::metric::metric_inverse_sqrt(&v, phys)?))
         }
         RiFit::OmegaRi { .. } => {
             let naux = dfbs.nbasis();
@@ -227,7 +227,7 @@ pub fn omega_ri_dressing_from_metrics(
         ))
     })?;
     // W = V~^-1 L  (naux x naux), then D = Wᵀ.
-    let w = crate::rimp2::solve_metric_system(v_w, &l)?;
+    let w = crate::metric::solve_metric_system(v_w, &l)?;
     Ok(w.t().as_standard_layout().into_owned())
 }
 

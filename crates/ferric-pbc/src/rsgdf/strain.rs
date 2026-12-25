@@ -41,8 +41,7 @@
 use super::deriv::{SrRotatedDeriv, Y3};
 use super::split::{LrStrain, SplitPlan};
 use super::{
-    check_obs_on_cell, gshells, pair_image_radius, require_pure_aux, GShell, LatticeWalker, RsGdf,
-    Stage, ENGINE_PRECISION,
+    check_obs_on_cell, pair_image_radius, require_pure_aux, GShell, RsGdf, Stage, ENGINE_PRECISION,
 };
 use crate::budget::{bytes_of, Ledger};
 use crate::hcore::{gvector_list_bytes, half_gvectors};
@@ -136,17 +135,14 @@ pub(crate) fn fit_strain(
     check_obs_on_cell(cell, obs)?;
     require_pure_aux(aux, "RS-GDF stress")?;
     let stats = gdf.stats();
-    let st = Stage {
+    let st = Stage::new(
         cell,
-        obs,
-        aux,
-        obs_sh: gshells(obs, "RS-GDF stress orbital basis")?,
-        aux_sh: gshells(aux, "RS-GDF stress aux basis")?,
-        omega: stats.omega,
-        thresh: stats.precision,
-        sr_screen: gp.sr_screen,
-        walker: LatticeWalker::new(cell),
-    };
+        (obs, aux),
+        "RS-GDF stress",
+        stats.omega,
+        stats.precision,
+        gp.sr_screen,
+    )?;
     let n = obs.nbasis();
     let n2 = n * n;
     let naux = aux.nbasis();
@@ -872,7 +868,7 @@ pub(in crate::rsgdf) fn aux_ft_strain_shells(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rsgdf::aux_ft;
+    use crate::rsgdf::{aux_ft, gshells};
     use ferric_core::basis::{BasisSet, Shell};
     use ferric_core::mol::{Atom, Molecule};
     use std::collections::HashMap;

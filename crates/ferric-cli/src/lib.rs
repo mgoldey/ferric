@@ -2994,7 +2994,7 @@ fn lmp2_local_json_with_vs(
 /// The printout's occupied-localization line: plain Boys at λ = 0, else λ,
 /// Jacobi sweeps, Newton iterations, final gradient, last Newton step and
 /// wall time of the λ-Boys stage.
-fn lambda_boys_line(lb: &ferric_mp2::boys::LambdaBoysReport) -> String {
+fn lambda_boys_line(lb: &ferric_mo::boys::LambdaBoysReport) -> String {
     if lb.lambda == 0.0 {
         "Boys (lambda_boys = 0)".to_string()
     } else {
@@ -3622,7 +3622,7 @@ fn run_rimp2(
 fn rimp2_energy_stage(
     dfbs: &ferric_scf::PreparedAux<'_>,
     result: &ferric_scf::result::ScfResult,
-    fit: &ferric_mp2::rimp2::RiFit,
+    fit: &ferric_mo::omega_ri::RiFit,
     mp2_config: &RiMp2Config,
 ) -> Result<(ferric_mp2::rimp2::RiMp2Result, serde_json::Value), CliError> {
     let ctx = ParallelContext::new();
@@ -3674,7 +3674,7 @@ fn rimp2_config(cfg: &Config, mol: &Molecule, budget_bytes: Option<usize>) -> Ri
 /// they do not fit.
 fn rimp2_runs_distributed(
     ctx: &ParallelContext,
-    fit: &ferric_mp2::rimp2::RiFit,
+    fit: &ferric_mo::omega_ri::RiFit,
     mp2_config: &RiMp2Config,
 ) -> bool {
     ctx.reduces() && fit.is_coulomb() && ferric_mp2::mpi_rimp2::mpi_ri_mp2_supports(mp2_config)

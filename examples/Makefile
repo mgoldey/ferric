@@ -26,6 +26,8 @@ BUILT   := $(ROOT)/target/release/ferric
 FERRIC  ?= $(BUILT)
 PYTHON  ?= python3
 TIMEOUT ?= 600
+# macOS has no `timeout`: Perl's alarm ends the run there (142 = 128 + SIGALRM).
+LIMIT   ?= $(if $(shell command -v timeout),timeout $(TIMEOUT),perl -e 'alarm shift; exec @ARGV' $(TIMEOUT))
 THREADS ?= 4
 ONLY    ?= %
 SKIP    ?= water-rhf-cuest
@@ -69,18 +71,19 @@ endef
 define run
 @mkdir -p "$(@D)"; cd "$(ROOT)"; start=$$SECONDS; \
 if [ -e "$@" ]; then touch -t 197001020000 "$@"; fi; \
-timeout $(TIMEOUT) $(1) > "$(@:.ok=.log)" 2>&1; rc=$$?; t=$$((SECONDS - start)); \
+$(LIMIT) $(1) > "$(@:.ok=.log)" 2>&1; rc=$$?; t=$$((SECONDS - start)); \
 if [ $$rc -eq 0 ] && ! $(call check,$*,$(@:.ok=.log)) >> "$(@:.ok=.log)"; then \
 echo "WRONG    $$t s  $*  ($$(tail -1 "$(@:.ok=.log)"))"; \
 elif [ $$rc -eq 0 ]; then echo "ok       $$t s  $*"; echo "$$t s" > "$@"; \
-elif [ $$rc -eq 124 ]; then echo "TIMEOUT  $$t s  $*"; \
+elif [ $$rc -eq 124 ] || [ $$rc -eq 142 ]; then echo "TIMEOUT  $$t s  $*"; \
 else echo "FAILED   $$t s  $*  ($(@:.ok=.log))"; fi
 endef
 
-# $(1): names; $(2): source suffix. An example passed if its .ok is newer than its source.
+# $(1): names; $(2): source suffix. An example passed if its .ok exists and its source is not newer.
+# (Not "the .ok is newer": the bash of macOS compares whole seconds, and a quick run takes less.)
 define summary
 @bad=0; for n in $(foreach n,$(1),"$(n)"); do \
-[ "$(OUT)/$$n.ok" -nt "$(ROOT)/examples/$$n$(2)" ] || { echo "not passed: $$n"; bad=$$((bad + 1)); }; done; \
+[ -e "$(OUT)/$$n.ok" ] && ! [ "$(ROOT)/examples/$$n$(2)" -nt "$(OUT)/$$n.ok" ] || { echo "not passed: $$n"; bad=$$((bad + 1)); }; done; \
 echo "$(words $(1)) examples, $$bad not passed"; [ $$bad -eq 0 ]
 endef
 

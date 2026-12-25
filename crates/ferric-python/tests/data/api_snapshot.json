@@ -8683,6 +8683,21 @@
     "name": "temperature_k"
    }
   ],
+  "boys_function": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "t"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nmax"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "reference"
+   }
+  ],
   "boys_localize": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",

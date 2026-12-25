@@ -537,7 +537,7 @@ impl PairSystem {
     /// `(ia|op|jb)` on the pattern in the RI of `op`'s own metric, for the
     /// orbitals `(c_occ, c_vir)` (nao × no, nao × nv). terf has no positive
     /// metric: its blocks are the Coulomb ones minus the terfc ones
-    /// ([`crate::metric_factor::signed_split`]).
+    /// ([`ferric_mo::metric_factor::signed_split`]).
     pub fn values_of_operator(
         self: &Arc<Self>,
         basis: (&PreparedBasis, &PreparedBasis),
@@ -549,7 +549,7 @@ impl PairSystem {
             let b = dressed_local_factor(basis, op, coeffs, at.budget_bytes)?;
             self.values_from_factor(b.view(), at)
         };
-        match crate::metric_factor::signed_split(op) {
+        match ferric_mo::metric_factor::signed_split(op) {
             None => of(op),
             Some((pos, neg)) => self.combine(&[(1.0, &of(pos)?), (-1.0, &of(neg)?)], at),
         }
@@ -895,7 +895,7 @@ pub fn dressed_local_factor(
     (c_occ, c_vir): (&Array2<f64>, &Array2<f64>),
     budget: Option<usize>,
 ) -> Result<Array2<f64>, FerricError> {
-    if crate::metric_factor::signed_split(op).is_some() {
+    if ferric_mo::metric_factor::signed_split(op).is_some() {
         return Err(err(
             "terf has no positive definite metric and so no single dressed factor; use the \
              Coulomb blocks minus the terfc blocks",
@@ -918,7 +918,7 @@ pub fn dressed_local_factor(
     };
     check_basis_planes(&shapes, budget)?;
     let bytes = resolve_budget_bytes(budget);
-    let raw = crate::rimp2::eri3_mo_ov_blocked(op, obs, dfbs, c_occ, c_vir, bytes)?
+    let raw = ferric_mo::mo_stream::eri3_mo_ov_blocked(op, obs, dfbs, c_occ, c_vir, bytes)?
         .into_shape_with_order((shapes.naux, no * nv))
         .map_err(|e| err(format!("dressed_local_factor: {e}")))?;
     let v = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;

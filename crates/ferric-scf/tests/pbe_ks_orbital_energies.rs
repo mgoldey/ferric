@@ -6,10 +6,9 @@
 //! PBE-KS (solve_rhf with xc=Some("pbe")) against PySCF dft.RKS xc=pbe on the
 //! identical H2O/cc-pVDZ setup used in gw100_full.
 //!
-//! PySCF reference (grids.level=3):
-//!   E      = -76.33348163 Ha
-//!   ε_HOMO = -6.12123 eV
-//!   ε_occ  = [-509.9147, -24.5743, -12.4260, -8.2887, -6.1212] eV
+//! Reference: PySCF 2.13.1 `dft.RKS` with ferric's bundled basis, J fitted in
+//! def2-universal-jkfit as here, and ferric's default grid settings (75x302,
+//! NWChem pruning, SSF partition).
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -21,9 +20,8 @@ use ferric_scf::screening::SchwarzBounds;
 
 const HA: f64 = 27.211386245988;
 
-// PySCF dft.RKS xc=pbe, H2O/cc-pVDZ, grids.level=3.
-const PYSCF_E: f64 = -76.33348163;
-const PYSCF_HOMO_EV: f64 = -6.12123;
+const PYSCF_E: f64 = -76.3335114998;
+const PYSCF_HOMO_EV: f64 = -6.121127;
 
 #[test]
 fn pbe_ks_h2o_energy_and_homo_match_pyscf() {
@@ -54,16 +52,15 @@ fn pbe_ks_h2o_energy_and_homo_match_pyscf() {
 
     // Total energy: tight (grid + functional agreement).
     assert!(
-        (rks.energy - PYSCF_E).abs() < 2e-3,
+        (rks.energy - PYSCF_E).abs() < 5e-6,
         "PBE-KS energy {:.8} vs PySCF {:.8} (Δ {:.2e} Ha)",
         rks.energy,
         PYSCF_E,
         rks.energy - PYSCF_E
     );
-    // HOMO orbital energy: the quantity GW consumes. Looser than energy because
-    // it is grid-sensitive, but must be well within chemical relevance.
+    // HOMO orbital energy: the quantity GW consumes.
     assert!(
-        (homo_ev - PYSCF_HOMO_EV).abs() < 0.05,
+        (homo_ev - PYSCF_HOMO_EV).abs() < 1e-3,
         "PBE-KS ε_HOMO {:.5} eV vs PySCF {:.5} eV (Δ {:.4} eV)",
         homo_ev,
         PYSCF_HOMO_EV,

@@ -20,6 +20,8 @@ pub mod ao_grid_third;
 pub mod basis_bridge;
 /// BLAS thread-count guard (re-exported from ferric-core for convenience).
 pub mod blas_threads;
+/// The Boys function: one table and the evaluators of every Rust kernel.
+pub mod boys_function;
 /// Complementary auxiliary basis sets (CABS) for F12 methods.
 pub mod cabs;
 /// Per-integral-class libint2 capability checks (refuse instead of a libint2 assert).

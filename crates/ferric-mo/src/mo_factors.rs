@@ -12,7 +12,7 @@
 //! source's block size, nor a panel height, nor a tier changes a bit:
 //!
 //! - the MO transform of an aux row reads only that row
-//!   (`crate::rimp2::mo_transform_rows`), its left orbitals in blocks of
+//!   (`crate::mo_rows::mo_transform_rows`), its left orbitals in blocks of
 //!   `HALF_BLOCK`;
 //! - the dressing sums over `Q` in chunks at multiples of `chunk` in the
 //!   GLOBAL aux index (`DressStream` buffers a chunk that straddles two source
@@ -25,7 +25,8 @@
 //! rest of its block and keeps its own part, unless the pair has blocks of its
 //! own ([`MoPair::on_left_grid`]).
 
-use crate::rimp2::{mo_transform_pairs_into, pair_gemm, pair_grid, DressRows};
+use crate::mo_rows::{mo_transform_pairs_into, DressRows};
+use crate::pair_blocks::{pair_gemm, pair_grid};
 use ferric_core::FerricError;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_tensors::grid::{Grid, MIN_FREE_EXTENT};
@@ -177,7 +178,7 @@ pub fn gathered_pair_bytes(naux: usize, (nocc, nvir): (usize, usize), rows: usiz
 /// For each pair, the first pair with the same (one and the same array) left
 /// coefficients, the same rows of them and the same blocks: pairs that share
 /// them (`ov` and `oo` share `c_occ`) share the first half-transform `c_leftᵀ (Q|μν)` of each row
-/// ([`crate::rimp2::mo_transform_pairs_into`]).
+/// ([`crate::mo_rows::mo_transform_pairs_into`]).
 pub(crate) fn shared_left(pairs: &[MoPair<'_>]) -> Vec<usize> {
     (0..pairs.len())
         .map(|k| {
@@ -220,7 +221,7 @@ impl<'a> DressStream<'a> {
     /// Output rows `band` of the dressing `m` (`(nout, naux)`, `MᵀM = V⁻¹`
     /// or its signed/eigen analogue), k-blocked in global aux chunks of
     /// `chunk` rows.
-    pub(crate) fn new(
+    pub fn new(
         m: &'a Array2<f64>,
         pairs: &'a [MoPair<'a>],
         band: (usize, usize),
@@ -301,7 +302,7 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
     /// Feed the AO rows `(n, nao, nao)` whose first global aux index is `q0`.
     /// Rows must arrive in order without gaps. Pairs sharing `c_left` share
     /// its half-transform, so their MO rows are formed together.
-    pub(crate) fn feed(&mut self, q0: usize, ao: ArrayView3<'_, f64>) -> Result<(), FerricError> {
+    pub fn feed(&mut self, q0: usize, ao: ArrayView3<'_, f64>) -> Result<(), FerricError> {
         let pairs = self.pairs;
         let whole = |k: usize, r: std::ops::Range<usize>| {
             let rows = ao.slice(s![r, .., ..]);
@@ -404,7 +405,7 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
     }
 
     /// The dressed blocks `(band rows, width)`, one per pair, in pair order.
-    pub(crate) fn finish(mut self) -> Vec<ArrayBase<S, Ix2>> {
+    pub fn finish(mut self) -> Vec<ArrayBase<S, Ix2>> {
         self.flush();
         self.out
     }
@@ -412,7 +413,7 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
 
 /// The budget to build an AO `(P|μν)` source at when `beside` bytes stay
 /// allocated next to it and its stream fills MO chunks of `width` pairs
-/// ([`crate::rimp2::mo_stream_scratch_bytes`]): what the two leave of
+/// ([`crate::mo_rows::mo_stream_scratch_bytes`]): what the two leave of
 /// `budget`.
 ///
 /// The source takes the largest tier its budget admits, so one built at the
@@ -423,7 +424,7 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
 pub fn ao_source_budget_beside(budget: usize, beside: usize, naux: usize, width: usize) -> usize {
     budget
         .saturating_sub(beside)
-        .saturating_sub(crate::rimp2::mo_stream_scratch_bytes(naux, width))
+        .saturating_sub(crate::mo_rows::mo_stream_scratch_bytes(naux, width))
 }
 
 /// `source_budget` raised to two blocks of `MIN_SPLIT_SOURCE_ROWS` aux rows
@@ -439,8 +440,8 @@ pub fn usable_source_budget(
     source_budget.max(least_source_bytes(naux, nao)).min(budget)
 }
 
-/// Two blocks of [`MIN_SPLIT_SOURCE_ROWS`] raw aux rows, or the whole tensor.
-pub(crate) fn least_source_bytes(naux: usize, nao: usize) -> usize {
+/// Two blocks of `MIN_SPLIT_SOURCE_ROWS` raw aux rows, or the whole tensor.
+pub fn least_source_bytes(naux: usize, nao: usize) -> usize {
     (2 * MIN_SPLIT_SOURCE_ROWS)
         .min(naux)
         .saturating_mul(nao)
@@ -618,7 +619,7 @@ pub fn dressed_mo_blocks_dense(
 /// column): `m · mo`, k-blocked in global aux chunks of `chunk` rows, `tile`
 /// columns per GEMM (those of the pair's [`MoPair::dress_grid`], for the bits
 /// of [`dressed_mo_blocks`]).
-pub(crate) fn dress_mo_rows(
+pub fn dress_mo_rows(
     m: &Array2<f64>,
     mo: ArrayView2<'_, f64>,
     (chunk, tile): (usize, usize),
@@ -725,7 +726,7 @@ pub fn rows_residency(
 /// A tensor that leaves memory (the storage policy can move one that fits) is
 /// read in panels, and its height is then the one whose live panels fit. Only
 /// for a tensor on a fixed grid of rows, whose bits do not follow the height.
-pub(crate) fn rows_placement(
+pub fn rows_placement(
     label: &str,
     shape: RowPanelShape,
     resident: usize,
@@ -745,7 +746,7 @@ pub(crate) fn rows_placement(
 
 /// `budget` narrowed to what the pool has free beside `charged` bytes of it
 /// that this run already holds.
-pub(crate) fn budget_in_pool(budget: usize, charged: usize) -> usize {
+pub fn budget_in_pool(budget: usize, charged: usize) -> usize {
     match ferric_core::memory::pool::global_available_bytes() {
         Some(free) => budget.min(charged.saturating_add(free)),
         None => budget,
@@ -757,10 +758,10 @@ impl RowPanelShape {
         self.cols.saturating_mul(8).max(1)
     }
 
-    /// The least bytes [`place_rows`] admits under `policy`: the whole tensor
+    /// The least bytes `place_rows` admits under `policy`: the whole tensor
     /// in memory, else its lowest panels. A recomputed panel has none being read
     /// ahead of it, so one fewer is live than on disk.
-    pub(crate) fn least_bytes(&self, policy: ferric_tensors::store::StoragePolicy) -> usize {
+    pub fn least_bytes(&self, policy: ferric_tensors::store::StoragePolicy) -> usize {
         use ferric_tensors::store::StoragePolicy;
         let whole = self.rows.saturating_mul(self.row_bytes());
         let panels = |live: usize| {
@@ -1082,10 +1083,10 @@ pub struct PairFactors<'b, 'p> {
 }
 
 /// [`ov_pair_loop`] over a signed interaction,
-/// `g_i = B₊ᵢᵀ B₊ − B₋ᵢᵀ B₋` ([`crate::rimp2::SignedBOv`]); `neg: None` is the
+/// `g_i = B₊ᵢᵀ B₊ − B₋ᵢᵀ B₋` ([`crate::pair_blocks::SignedBOv`]); `neg: None` is the
 /// one-factor loop. `pos` and `neg` must have the same occupied orbitals and
 /// panel heights; their aux dimensions may differ. Two GEMMs per block where
-/// one factor needs one, in the order of [`crate::rimp2::signed_pair_block`].
+/// one factor needs one, in the order of [`crate::pair_blocks::signed_pair_block`].
 pub fn ov_pair_loop_signed<'p, T: Send>(
     pos: PairFactors<'_, 'p>,
     neg: Option<PairFactors<'_, 'p>>,
@@ -1352,7 +1353,7 @@ fn stored_panel<'a>(
 /// `f(k, l, panel k, panel l)` for every pair of panels `k <= l` of `p`, `k`
 /// ascending and `l` within it: borrowed in memory, else panel `k` is read or
 /// regenerated once and held while the `l` pass by (two panels live).
-pub(crate) fn for_each_panel_pair(
+pub fn for_each_panel_pair(
     p: &mut Panels<'_>,
     mut f: impl FnMut(usize, usize, &[f64], &[f64]),
 ) -> Result<(), FerricError> {
@@ -1462,7 +1463,7 @@ pub fn mo_blocks_dense(eri3_ao: ArrayView3<'_, f64>, pairs: &[MoPair<'_>]) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rimp2::mo_transform_rows;
+    use crate::mo_rows::mo_transform_rows;
     use ndarray::Array3;
 
     /// The source and the streamed tensor fit the budget together at every
@@ -1741,7 +1742,7 @@ mod tests {
         let want: Vec<Array2<f64>> = (0..nl)
             .map(|i| {
                 let b_i = whole.slice(s![.., i * nr..(i + 1) * nr]);
-                crate::rimp2::pair_block(&b_i, &whole.slice(s![.., i * nr..]), (i, nr))
+                crate::pair_blocks::pair_block(&b_i, &whole.slice(s![.., i * nr..]), (i, nr))
             })
             .collect();
         for panel_rows in [nl, 1, 5, dress, pairs, pairs + 3] {

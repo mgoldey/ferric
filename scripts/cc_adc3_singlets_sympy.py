@@ -239,7 +239,7 @@ def code_text():
         "let mut blk = self.m.slice_mut(s![.., a, .., a]);",
         "let mut blk = self.m.slice_mut(s![i, .., i, ..]);",
         'let ovov = ein("Pia,Pjb->ijab", &b_ov, &b_ov)?;',
-        "divide_by_denominator(&mut t2_1, &eo, &ev, 2);",
+        "divide_by_denominator(&mut t2_1, eo, ev, 2);",
         "divide_by_denominator(&mut t1, eo, ev, 1);",
         "divide_by_denominator(&mut t2, eo, ev, 2);",
         "Target::Full => m.full(t.coef, &x),",

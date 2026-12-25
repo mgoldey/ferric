@@ -43,7 +43,7 @@
 //! # Mutation
 //!
 //! Flipping the signed pair block to `+` (`general_mat_mul(1.0, ..)` in
-//! `ferric_mp2::rimp2::signed_pair_block`) gives, at r0 = 10, dMP2[lr] =
+//! `ferric_mo::pair_blocks::signed_pair_block`) gives, at r0 = 10, dMP2[lr] =
 //! -1.5e-1 and B - U-MP2 = +1.5e-1 Ha; the first bar fails by assertion.
 //!
 //! Needs the terf interpolation tables (`FERRIC_TERF_TABLE_DIR`); fails without them.

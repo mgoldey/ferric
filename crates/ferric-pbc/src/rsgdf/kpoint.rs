@@ -147,8 +147,8 @@
 use super::split::{check_metric_guard, SplitPlan};
 use super::{
     aux_ft_shells, check_obs_on_cell, dot3, exchange_aux_groups, exchange_group_scratch_bytes,
-    gshells, pair_image_radius, sr3_rotation, subtract_g0, unordered_pairs, G0Handling, GShell,
-    LatticeWalker, RsGdfConfig, Sr3Ctx, Sr3Rotation, SrBinning, Stage, SR_WALKS,
+    pair_image_radius, sr3_rotation, subtract_g0, unordered_pairs, G0Handling, GShell, RsGdfConfig,
+    Sr3Ctx, Sr3Rotation, SrBinning, Stage, SR_WALKS,
 };
 use crate::budget::{bytes_of, Ledger};
 use crate::dense_aft::ExxDiv;
@@ -976,17 +976,14 @@ pub(super) fn diagnostic_stage<'a>(
 ) -> Result<(Stage<'a>, Vec<[f64; 3]>), FerricError> {
     cfg.validate()?;
     check_obs_on_cell(cell, obs)?;
-    let st = Stage {
+    let st = Stage::new(
         cell,
-        obs,
-        aux,
-        obs_sh: gshells(obs, "RsGdf orbital basis")?,
-        aux_sh: gshells(aux, "RsGdf aux basis")?,
-        omega: cfg.omega,
-        thresh: cfg.precision,
-        sr_screen: cfg.sr_screen,
-        walker: LatticeWalker::new(cell),
-    };
+        (obs, aux),
+        "RsGdf",
+        cfg.omega,
+        cfg.precision,
+        cfg.sr_screen,
+    )?;
     let images = cell.translations(pair_image_radius(&st, cfg.precision))?;
     Ok((st, images))
 }
@@ -1479,17 +1476,14 @@ impl KRsGdf {
             )));
         }
         check_obs_on_cell(cell, obs)?;
-        let st = Stage {
+        let st = Stage::new(
             cell,
-            obs,
-            aux,
-            obs_sh: gshells(obs, "KRsGdf orbital basis")?,
-            aux_sh: gshells(aux, "KRsGdf aux basis")?,
-            omega: g.omega,
-            thresh: g.precision,
-            sr_screen: g.sr_screen,
-            walker: LatticeWalker::new(cell),
-        };
+            (obs, aux),
+            "KRsGdf",
+            g.omega,
+            g.precision,
+            g.sr_screen,
+        )?;
         let mod_l = mesh.residue_moduli();
         let mod_t = mesh.n();
         let rl = mod_l[0] * mod_l[1] * mod_l[2];
@@ -1513,12 +1507,14 @@ impl KRsGdf {
                 8,
             ),
         )?;
+        let b_bytes = bytes_of(sat_prod(&[n_built, nk, naux, n2]), 16);
         ledger.reserve(
             &format!(
                 "KRsGdf resident B ({n_built} q classes x N_k = {nk} x naux = {naux} x nao² = {n2})"
             ),
-            bytes_of(sat_prod(&[n_built, nk, naux, n2]), 16),
+            b_bytes,
         )?;
+        ferric_tensors::store::no_scratch_notice("B of a k-point RS-GDF build", b_bytes)?;
         ledger.reserve(
             &format!("KRsGdf per-q working set (metric, eigenvectors, R_L = {rl} LR accumulators)"),
             bytes_of(

@@ -5517,7 +5517,7 @@ pub fn assemble_boo_direct(
     // GLOBAL whitening: (ik|jl) = Boõᵀ Boõ, one consistent whitened B —
     // gated columns are exactly zero, so this stays an exact Gram.
     let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let vis = crate::rimp2::metric_inverse_sqrt(&v2c, op)?;
+    let vis = ferric_mo::metric::metric_inverse_sqrt(&v2c, op)?;
     let boo_t = vis.dot(&boo);
     let g = boo_t.t().dot(&boo_t);
     Ok(OoGram { g, col_of, no })
@@ -5929,7 +5929,7 @@ pub fn amplitude_lmp2_direct_with_virtuals(
     let t_loc_s = t0.elapsed().as_secs_f64();
     mem_trace("localized", &[]);
     let (no, nv) = (spaces.no, spaces.nv);
-    let budget_bytes = crate::rimp2::eri3_budget_bytes(cfg.eri3_budget_bytes);
+    let budget_bytes = ferric_mo::mo_stream::eri3_budget_bytes(cfg.eri3_budget_bytes);
     let (rg, n_pairs_gated, mut dstats) = assemble_gated(
         mol,
         obs,

@@ -32,6 +32,7 @@ pub mod config;
 /// Multi-geometry conformer ensembles and Boltzmann-weighted property averaging.
 pub mod conformers;
 pub mod davidson;
+pub mod double_double;
 /// Effective core potentials (ECPs / pseudopotentials).
 pub mod ecp;
 /// Element symbol/atomic-number/mass lookup tables (Z = 1–118).
@@ -61,6 +62,8 @@ pub mod memory;
 pub mod model_hessian;
 /// Molecular geometry: [`Atom`](mol::Atom), [`Molecule`](mol::Molecule), XYZ parser, nuclear repulsion.
 pub mod mol;
+/// The Cayley orbital rotation.
+pub mod orbital_rotation;
 /// Occupied/virtual orbital partitions for post-HF methods.
 pub mod orbitals;
 /// Parallelism context: thread pools, optional MPI world handle.

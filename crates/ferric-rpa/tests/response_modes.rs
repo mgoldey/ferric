@@ -40,7 +40,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex::coulomb_metric_2c;
-use ferric_mp2::rimp2::{eri3_budget_bytes, eri3_mo_ov_blocked};
+use ferric_mo::mo_stream::{eri3_budget_bytes, eri3_mo_ov_blocked};
 use ferric_rpa::properties::pdep_polarizability_static;
 use ferric_rpa::response_modes::response_modes;
 use ferric_rpa::{run_pdep_rpa, PdepRpaConfig};

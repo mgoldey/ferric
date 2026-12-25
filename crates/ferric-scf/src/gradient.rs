@@ -9,7 +9,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
-use ferric_integrals::engine_pool::EnginePool;
+use ferric_integrals::engine_pool::{eri_precision, EnginePool};
 use ferric_integrals::ffi;
 use ferric_integrals::operator::Operator;
 use ndarray::Array2;
@@ -197,7 +197,7 @@ pub(crate) fn par_twoelectron_gradient(
     if walk.n_pairs() < PAR_2E_PAIR_THRESHOLD {
         // Serial fallback (free-atom rule): the same groups, folded in the
         // same order as `grouped_deterministic_sum`.
-        let mut eng = Engine::new_2e_deriv(op, prep, 1e-14)?;
+        let mut eng = Engine::new_2e_deriv(op, prep, eri_precision())?;
         for g in 0..walk.n_groups() {
             grad += &run_group(g, &mut eng);
         }
@@ -205,7 +205,7 @@ pub(crate) fn par_twoelectron_gradient(
         return Ok(grad);
     }
 
-    let pool = EnginePool::from_fn(|| Engine::new_2e_deriv(op, prep, 1e-14))?;
+    let pool = EnginePool::from_fn(|| Engine::new_2e_deriv(op, prep, eri_precision()))?;
     // Per-group partials are (natoms,3) — tiny — so the band budget in
     // grouped_deterministic_sum is effectively unbounded here; what we use it
     // for is the ascending-group-order fold (bit-identical across threads).
@@ -2940,7 +2940,7 @@ mod tests {
 
         // 2e gradient
         {
-            let mut eng = Engine::new_2e_deriv(op, prep, 1e-14).unwrap();
+            let mut eng = Engine::new_2e_deriv(op, prep, eri_precision()).unwrap();
             let max_d = d.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
             for s1 in 0..nsh {
                 for s2 in 0..=s1 {
@@ -3332,7 +3332,8 @@ mod tests {
         quads
             .par_chunks(4096)
             .map(|chunk| {
-                let mut eng = Engine::new_2e_deriv(Operator::coulomb(), prep, 1e-14).unwrap();
+                let mut eng =
+                    Engine::new_2e_deriv(Operator::coulomb(), prep, eri_precision()).unwrap();
                 let mut local = Array2::<f64>::zeros((natoms, 3));
                 for &(s1, s2, s3, s4) in chunk {
                     if let Some(dq) = eng.compute_eri_deriv_quartet(prep, s1, s2, s3, s4) {

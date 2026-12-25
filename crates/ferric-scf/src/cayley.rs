@@ -1,45 +1,18 @@
-//! The Cayley orbital rotation `U = (I − κ/2)⁻¹ (I + κ/2)` shared by the
-//! second-order SCF steps (RHF/UHF/ROHF Newton, ROHF AH, TRAH) and the
+//! Rotation of MO coefficients by [`cayley_rotation`]: `C ← C · U(κ)`, shared
+//! by the second-order SCF steps (RHF/UHF/ROHF Newton, ROHF AH, TRAH) and the
 //! best-effort descent in `uhf::rotate_mos` / `cdft_driver::rotate_mos`.
-//!
-//! For antisymmetric κ, `A = I − κ/2` and `B = I + κ/2` satisfy `A + B = 2I`,
-//! so `U = A⁻¹ B = A⁻¹ (2I − A) = 2 A⁻¹ − I`. That needs ONE LU of `A` and its
-//! inverse (`getrf` + `getri`, both BLAS3-blocked) and no second product.
-//! The former copies ran `a.solve(&b.column(j))` for every column `j`, which
-//! re-factorized the same `n × n` matrix `n` times: O(n⁴), ~0.45 s per call at
-//! nmo 356. The result is the same unitary to rounding (anchored against the
-//! per-column construction in the tests below).
 
 use ferric_core::blas_threads::{opt_in_blas_threads, with_blas_threads};
+use ferric_core::orbital_rotation::cayley_rotation;
 use ferric_core::FerricError;
 use ndarray::Array2;
-use ndarray_linalg::Inverse;
 
-/// `U = (I − κ/2)⁻¹ (I + κ/2)` for an antisymmetric `κ` (computed as
-/// `2 (I − κ/2)⁻¹ − I`, see the module doc). Exactly orthogonal up to
-/// rounding; `= exp(κ)` through second order. The inverse runs at the opt-in
-/// BLAS thread count, so a calling thread needs the stack that
-/// `ferric_core::blas_threads::init_threading` sets for threads spawned after
-/// it (the contract of every `with_blas_threads` site).
-pub(crate) fn cayley_unitary(kappa: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
-    let n = kappa.nrows();
-    let mut a = Array2::<f64>::eye(n);
-    a.scaled_add(-0.5, kappa);
-    let mut u = with_blas_threads(opt_in_blas_threads(), || a.inv())
-        .map_err(|e| FerricError::Lapack(format!("Cayley inverse: {e}")))?;
-    u *= 2.0;
-    for i in 0..n {
-        u[(i, i)] -= 1.0;
-    }
-    Ok(u)
-}
-
-/// `C · U` for the Cayley unitary of `κ` (see [`cayley_unitary`]).
+/// `C · U` for the Cayley unitary of `κ` (see [`cayley_rotation`]).
 pub(crate) fn cayley_rotate(
     c: &Array2<f64>,
     kappa: &Array2<f64>,
 ) -> Result<Array2<f64>, FerricError> {
-    let u = cayley_unitary(kappa)?;
+    let u = cayley_rotation(kappa)?;
     Ok(with_blas_threads(opt_in_blas_threads(), || c.dot(&u)))
 }
 
@@ -67,10 +40,10 @@ pub(crate) fn apply_cayley_ov(
 mod tests {
     use super::*;
     use ferric_testkit::compare::max_abs_diff;
-    use ndarray_linalg::Solve;
+    use ndarray_linalg::{Inverse, Solve};
 
-    /// The construction every call site used before: one `solve` (fresh LU)
-    /// per column of `I + κ/2`, then `C · U`.
+    /// The definition as written: one `solve` per column of `I + κ/2`, then
+    /// `C · U`.
     fn per_column_reference(c: &Array2<f64>, kappa: &Array2<f64>) -> Array2<f64> {
         let n = kappa.nrows();
         let half = 0.5 * kappa;
@@ -114,12 +87,12 @@ mod tests {
         max_abs_diff(&c.t().dot(&s.dot(c)), &Array2::<f64>::eye(n))
     }
 
-    /// Exactness anchor: the factor-once rotation equals the old per-column
-    /// one, for a dense antisymmetric κ and for the occ→virt block structure
+    /// Exactness anchor: the rotation equals the one solved column by column,
+    ///  for a dense antisymmetric κ and for the occ→virt block structure
     /// the Newton steps use (incl. n = 1, nocc = 0 and nocc = n), and keeps
     /// the orbitals S-orthonormal.
     #[test]
-    fn factor_once_matches_per_column_cayley() {
+    fn cayley_rotate_matches_per_column_solves() {
         let mut seed = 0x5eed_u64;
         for &(n, scale) in &[(1usize, 0.7), (2, 0.5), (7, 1.3), (40, 0.4), (97, 2.0)] {
             let (s, c) = s_and_orthonormal_c(n, &mut seed);
@@ -159,7 +132,7 @@ mod tests {
     /// Non-square C (nbf > nmo, e.g. a lindep-filtered basis): only the MO
     /// dimension enters the Cayley factor.
     #[test]
-    fn factor_once_matches_per_column_for_rectangular_c() {
+    fn cayley_rotate_matches_per_column_solves_for_rectangular_c() {
         let mut seed = 0xc0ffee_u64;
         let (nbf, n, nocc) = (23usize, 17usize, 5usize);
         let c = random(nbf, n, 1.0, &mut seed);

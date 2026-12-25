@@ -71,10 +71,15 @@ fn maps(kind: &str) -> DirectConfig {
 }
 
 #[test]
-#[ignore]
+#[ignore = "measurement: a research sweep that needs FERRIC_TERF_TABLE_DIR, FC, OPS and EPS"]
 fn terfc_locality_map() {
-    if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-        panic!("set FERRIC_TERF_TABLE_DIR");
+    let unset: Vec<&str> = ["FERRIC_TERF_TABLE_DIR", "FC", "OPS", "EPS"]
+        .into_iter()
+        .filter(|k| std::env::var_os(k).is_none())
+        .collect();
+    if !unset.is_empty() {
+        eprintln!("terfc_locality_map: nothing measured, unset: {unset:?} (see the file header)");
+        return;
     }
     let molf = std::env::var("MOL").unwrap_or("alkane_8.xyz".into());
     let fc: usize = std::env::var("FC").unwrap().parse().unwrap();

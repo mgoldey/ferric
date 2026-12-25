@@ -196,7 +196,7 @@ pub fn boys_localize_checked(
 }
 
 /// The warning of a localization returned without a confirmed maximum.
-pub(crate) fn warn_unconfirmed_maximum(why: Option<&str>) {
+pub fn warn_unconfirmed_maximum(why: Option<&str>) {
     if let Some(why) = why {
         eprintln!(
             "WARNING: Boys localization: {why}. The orbitals are orthonormal and span the right \
@@ -275,18 +275,18 @@ fn boys_sweeps_then_newton(
 
 /// Where the Newton stage of a Boys localization ended.
 #[derive(Debug)]
-pub(crate) struct BoysNewtonEnd {
+pub struct BoysNewtonEnd {
     /// The orbitals ([`boys_newton_finish`]) or the rotation to them
-    /// ([`boys_newton_maximum`]).
-    pub(crate) orbitals: Array2<f64>,
+    /// (`boys_newton_maximum`).
+    pub orbitals: Array2<f64>,
     /// Newton iterations.
-    pub(crate) iters: usize,
+    pub iters: usize,
     /// [`BoysResult::maximum_unconfirmed`].
-    pub(crate) maximum_unconfirmed: Option<String>,
+    pub maximum_unconfirmed: Option<String>,
 }
 
 /// Limits of the lowest-curvature eigensolve, before its one extension.
-pub(crate) const CURVATURE_LIMITS: StabilityLimits = StabilityLimits {
+pub const CURVATURE_LIMITS: StabilityLimits = StabilityLimits {
     max_iter: 500,
     max_subspace: 40,
 };
@@ -304,7 +304,7 @@ pub(crate) const CURVATURE_LIMITS: StabilityLimits = StabilityLimits {
 /// direction and the Newton stage repeated. A zero curvature is a symmetry of
 /// the functional, every point of which is a maximum, and is left alone. One
 /// thread drives a fixed order of operations with no random start.
-pub(crate) fn boys_newton_finish(
+pub fn boys_newton_finish(
     c: &Array2<f64>,
     dip: &[Array2<f64>; 3],
     solver: &LambdaBoysSolver,
@@ -1374,7 +1374,7 @@ pub fn build_domains(
 /// # Correctness anchor
 ///
 /// With domains covering every AO this reproduces the canonical
-/// [`crate::laplace::build_pseudo_density_occ`] to round-off, because
+/// `ferric_mp2::laplace::build_pseudo_density_occ` to round-off, because
 /// `C_loc exp(t F_loc) C_locᵀ = C_can exp(t ε) C_canᵀ` — the same operator in
 /// two bases. Asserted by `localized_pseudo_density_matches_canonical_when_full`.
 ///

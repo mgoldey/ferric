@@ -26,7 +26,7 @@ use ferric_ci::CasScfResult;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
-use ferric_mp2::ao_eri::AO_ERI_LABEL;
+use ferric_mo::ao_eri::AO_ERI_LABEL;
 use ferric_scf::ScfResult;
 use ferric_testkit::tiers::{
     assert_off_memory_tiers_agree, assert_tiers_agree, placed_under, policy_lock, Moves,

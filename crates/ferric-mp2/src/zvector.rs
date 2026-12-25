@@ -285,8 +285,8 @@ pub(crate) fn lagrangian_imat_timed(
     // worker of the loops below leave: those have no smaller tier, so they are
     // charged first, and the worker's room is handed to the loops in turn.
     let (x_bytes, one_worker) = lagrangian_floor_bytes(inter, &orb);
-    let _x_charge = crate::rimp2::charge_mo_side("MP2 Lagrangian x_ov", x_bytes)?;
-    let worker_room = crate::rimp2::charge_mo_side("MP2 Lagrangian worker", one_worker)?;
+    let _x_charge = ferric_mo::ov_store::charge_mo_side("MP2 Lagrangian x_ov", x_bytes)?;
+    let worker_room = ferric_mo::ov_store::charge_mo_side("MP2 Lagrangian worker", one_worker)?;
     let (source, mut placed) = crate::oo_rimp2::BFullSource::build_with_b_full(
         (prep, dfbs, op),
         metric,
@@ -387,7 +387,7 @@ pub(crate) fn solve_zvector_with_imat(
     // below (up to max_iter calls), instead of build_jk constructing a fresh
     // pool per call. Reduction order is unchanged, so results stay
     // bit-identical across thread counts.
-    let pool = jk.engine_pool(1e-14)?;
+    let pool = jk.engine_pool()?;
     // On the fitted route every `K[D^z]` is built from `L_P = B_P C_o`,
     // transformed once here (`ResponseJk::jk_factored`): `D^z` has rank
     // `nocc`, so each build is `4 naux n² o` flops instead of `4 naux n³`
@@ -1106,11 +1106,8 @@ fn response_density_ao(
     inv_scale: f64,
     orb: &OrbitalSpace,
 ) -> Array2<f64> {
-    let OrbitalSpace {
-        nocc, first_occ, ..
-    } = *orb;
     let x = response_factor(c, z, inv_scale, orb);
-    let c_occ = c.slice(ndarray::s![.., first_occ..first_occ + nocc]);
+    let c_occ = orb.active_occupied().columns(c);
     let t = with_blas_threads(opt_in_blas_threads(), || x.dot(&c_occ.t()));
     &t + &t.t()
 }
@@ -1123,12 +1120,8 @@ fn response_factor(
     inv_scale: f64,
     orb: &OrbitalSpace,
 ) -> Array2<f64> {
-    use ndarray::s;
-    let OrbitalSpace {
-        nvir, nocc_total, ..
-    } = *orb;
     let zs = z.mapv(|v| inv_scale * v);
-    let c_vir = c.slice(s![.., nocc_total..nocc_total + nvir]);
+    let c_vir = orb.virtuals().columns(c);
     with_blas_threads(opt_in_blas_threads(), || c_vir.dot(&zs))
 }
 

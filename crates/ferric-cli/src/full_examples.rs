@@ -710,7 +710,7 @@ fn keys() -> Vec<Key> {
         key!("local", "virtual_tau_loose", "sparsity threshold of its intermediates", |c| c.when(c.local_virtuals(), v(vvhv0().tau_loose), "only with virtual_space = \"local\"")),
         key!("local", "virtual_solve_radius", "radius of its local solves, Bohr", |c| c.when(c.local_virtuals(), v(vvhv0().solve_radius_bohr.unwrap()), "only with virtual_space = \"local\"")),
         key!("local", "virtual_boys_tau", "threshold of its Boys step", |c| c.when(c.local_virtuals(), v(vvhv0().boys_tau), "only with virtual_space = \"local\"")),
-        key!("local", "lambda_boys", "weight of the energy term in the occupied localization", |c| c.when(c.local() && c.is(&["rimp2", "att-rimp2", "opmp3"]), v(ferric_mp2::boys::LAMBDA_BOYS_DEFAULT), "only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2, opmp3)")),
+        key!("local", "lambda_boys", "weight of the energy term in the occupied localization", |c| c.when(c.local() && c.is(&["rimp2", "att-rimp2", "opmp3"]), v(ferric_mo::boys::LAMBDA_BOYS_DEFAULT), "only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2, opmp3)")),
         key!("local", "cg_energy_target", "stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or \"strict\" (relres 1e-6 tightened to a 1e-10 Ha bound)", |c| c.when(c.local_mp2(), v(ferric_mp2::lmp2_amplitude::LMP2_CG_ENERGY_TARGET_DEFAULT), "only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2)")),
         key!("local", "mask_certificate", "bound the energy of the dropped amplitudes", |c| c.when(c.local_mp2() && !c.local_direct(), n("false"), "only with scheme = \"amplitude-threshold\" in core (rimp2, att-rimp2)")),
         // ---- [cc] / [eom]

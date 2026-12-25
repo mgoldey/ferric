@@ -46,7 +46,7 @@ fn block_cost(exact: bool, nbas: usize, d: [usize; 4]) -> usize {
 
 fn ri_build_elems(dm: &UMp3Dims) -> usize {
     let (a, n) = (dm.naux, dm.nbas);
-    let q = a.min(ferric_mp2::rimp2::MO_STREAM_CHUNK);
+    let q = a.min(ferric_mo::mo_rows::MO_STREAM_CHUNK);
     let spin = |o: usize, v: usize| {
         let half = prod3(q, o, n);
         let widest = (o * v).max(o * o).max(v * v);

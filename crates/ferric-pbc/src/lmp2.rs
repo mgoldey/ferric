@@ -134,6 +134,7 @@ use crate::pair_ft::pair_ft;
 use crate::rsgdf::{PeriodicFitParts, RsGdf};
 use ferric_core::basis::{BasisSet, Shell};
 use ferric_core::linalg::{eigh_dc, Uplo};
+use ferric_core::orbitals::active_occ;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_mp2::lmp2_amplitude::{
@@ -141,7 +142,6 @@ use ferric_mp2::lmp2_amplitude::{
     pivoted_cholesky_order,
 };
 use ferric_mp2::ragged::{pair_block_from_g_cand_gated, solve_ragged, PairBlock, Ragged};
-use ferric_mp2::rimp2::active_occ;
 use ferric_scf::result::{ScfResult, Spin};
 use ndarray::{s, Array1, Array2, Array3, ArrayView1};
 use ndarray_linalg::Solve;
@@ -1353,12 +1353,17 @@ impl GammaPairIntegrals {
         let nov = no * nv;
         match fit_radius {
             None => {
-                let naux = gdf.b().nrows();
+                let (naux, _) = gdf.b_dim();
+                let half = gdf.b_ov_group_bytes(no, nv);
                 ledger.reserve(
-                    &format!("Gamma LMP2 half-transform + B[k,ia] (naux = {naux}, nao = {nao}, nov = {nov})"),
-                    bytes_of(naux as u64, (nao * nv + nov).saturating_mul(8)),
+                    &format!("Gamma LMP2 half-transform of one aux group + B[k,ia] (naux = {naux}, nao = {nao}, nov = {nov})"),
+                    bytes_of(naux as u64, nov.saturating_mul(8)).saturating_add(half),
                 )?;
-                let b_ov = b_ov_from_ao_b(gdf.b(), nao, spaces.c_occ.view(), spaces.c_vir.view())?;
+                let b_ov = gdf.b_ov(
+                    spaces.c_occ.view(),
+                    spaces.c_vir.view(),
+                    half + ledger.remaining(),
+                )?;
                 Ok(Self {
                     src: PairSource::Global { b_ov },
                     head: None,
@@ -1848,16 +1853,21 @@ pub fn gamma_lmp2_with_spaces(
         (_, false) => f64::NAN,
         (None, true) => e_ref,
         (Some(h), true) => {
-            let naux = ints.gdf.b().nrows();
+            let (naux, _) = ints.gdf.b_dim();
+            let half = ints.gdf.b_ov_group_bytes(no, nv);
             ledger.reserve(
                 &format!(
-                    "Gamma LMP2 closed-form target: half-transform + B[k,ia] + rotated copy \
+                    "Gamma LMP2 closed-form target: half-transform of one aux group + B[k,ia] + rotated copy \
                      (naux = {naux}, nov = {})",
                     no * nv
                 ),
-                bytes_of(naux as u64 + 1, (nao * nv + 2 * no * nv).saturating_mul(8)),
+                bytes_of(naux as u64 + 1, (2 * no * nv).saturating_mul(8)).saturating_add(half),
             )?;
-            let b_ov = b_ov_from_ao_b(ints.gdf.b(), nao, spaces.c_occ.view(), spaces.c_vir.view())?;
+            let b_ov = ints.gdf.b_ov(
+                spaces.c_occ.view(),
+                spaces.c_vir.view(),
+                half + ledger.remaining(),
+            )?;
             mp2_closed_form_local(&b_ov, Some(&h.column()), &spaces.f_oo, &spaces.f_vv)?
         }
     };

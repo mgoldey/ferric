@@ -236,7 +236,7 @@ Three properties make it the right construction.
   components and B's long-range dRPA share one set of integrals with the
   Coulomb and terfc ones.
 
-MP2 needs only the integrals: `ferric-mp2/src/rimp2.rs::signed_pair_block`
+MP2 needs only the integrals: `ferric-mo/src/pair_blocks.rs::signed_pair_block`
 forms each pair block with two GEMMs. The dRPA energy needs a determinant.
 Sylvester's identity (@eq:factorization-and-metric-signed-sylvester) moves it
 from the excitation space to the $2N_{\mathrm{aux}}$-dimensional space,
@@ -311,7 +311,7 @@ benchmark yet says whether it helps or hurts accuracy.
 
 ### What the code refuses, and why {#two-formulations-terf-refusals}
 
-- **A terf metric factor.** `ferric-mp2/src/rimp2.rs::metric_inverse_sqrt`
+- **A terf metric factor.** `ferric-mo/src/metric.rs::metric_inverse_sqrt`
   returns an error for terf: an indefinite metric has no inverse square root.
 - **PDEP truncation with B and terf** (`trunc_thresh > 0`). Truncation keeps
   the leading modes of a symmetric static dielectric matrix. The signed
@@ -401,7 +401,7 @@ T two.
 
 **RI.** Coulomb, erfc and terfc are each fitted in their own metric by
 Cholesky; erf by a symmetric $V^{-1/2}$ from an eigendecomposition with
-modes below $10^{-10}$ dropped (`ferric-mp2/src/rimp2.rs::metric_inverse_sqrt`).
+modes below $10^{-10}$ dropped (`ferric-mo/src/metric.rs::metric_inverse_sqrt`).
 For erf the fitted $(ia|jb)_{\mathrm C}$ is therefore not exactly
 $(ia|jb)_{\mathrm{sr}} + (ia|jb)_{\mathrm{lr}}$, and the decomposition
 (@eq:rsrpa-forms-orders)–(@eq:rsrpa-forms-one-mode), which compares
@@ -633,7 +633,7 @@ not cover it.
 |---|---|
 | section @sec:cross-term-split-energy | (@eq:two-formulations-1)–(@eq:rsrpa-forms-one-mode), the limits |
 | `crates/ferric-rpa/src/rs_mp2_rpa.rs` (`Rings::assemble`, `refuse_unsupported_signed_drpa`, `RsMp2RpaConfig`, `RsMp2RpaResult`) | @sec:two-formulations-code, @sec:two-formulations-terf-refusals, @sec:two-formulations-options |
-| `crates/ferric-mp2/src/rimp2.rs::metric_inverse_sqrt` | the RI paragraph |
+| `crates/ferric-mo/src/metric.rs::metric_inverse_sqrt` | the RI paragraph |
 | section @sec:factorization-and-metric-signed, `scripts/rpa_terf_signed_fit_sympy.py` | @sec:two-formulations-terf-signed |
 | `crates/ferric-rpa/tests/terf_signed_fit.rs`, `testdata/reference/ne2_terf_signed_fit.json` | the Ne$_2$ table |
 | `scripts/rpa_rs_mp2_rpa_sympy.py` | the verified boxes |

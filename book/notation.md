@@ -68,7 +68,7 @@ Two spin-orbital orderings exist in the code.
 
 | Ordering | Rule | Used by |
 |---|---|---|
-| Interleaved | spin orbital $2p + s$, $s = 0$ for $\alpha$ and $1$ for $\beta$ | `crates/ferric-mp2/src/spinorbital.rs:22`, `crates/ferric-mp2/src/mp3.rs:246-253`, the spin-orbital coupled-cluster codes (`book/src/16-coupled-cluster/01-ccd-ccsd-spin-orbital.md`) |
+| Interleaved | spin orbital $2p + s$, $s = 0$ for $\alpha$ and $1$ for $\beta$ | `crates/ferric-mo/src/spinorbital.rs:22`, `crates/ferric-mp2/src/mp3.rs:246-253`, the spin-orbital coupled-cluster codes (`book/src/16-coupled-cluster/01-ccd-ccsd-spin-orbital.md`) |
 | Blocked | mode $p$ is $p\alpha$, mode $n + p$ is $p\beta$ | CAS-CI determinants (`book/src/17-multireference/01-determinants.md`) |
 
 The ordering does not change any energy. It changes determinant phases, so
@@ -176,7 +176,7 @@ The code uses three forms of $U$, which agree through second order in $\kappa$.
 
 | Form | $U(\kappa)$ | Function |
 |---|---|---|
-| Cayley | $(1 - \tfrac12\kappa)^{-1}(1 + \tfrac12\kappa)$ | `cayley_rotation`, `crates/ferric-mp2/src/orbital_rotation.rs:53`; `cayley_unitary`, `crates/ferric-scf/src/cayley.rs:24` |
+| Cayley | $(1 - \tfrac12\kappa)^{-1}(1 + \tfrac12\kappa)$ | `cayley_rotation`, `crates/ferric-core/src/orbital_rotation.rs` |
 | Exponential | $e^{\kappa}$ by scaling and squaring | `expm_antisymmetric`, `crates/ferric-ci/src/casscf.rs:855` |
 | Geodesic | $e^{\kappa}$ in closed form from the SVD of the $vo$ block | `geodesic_rotation`, `crates/ferric-scf/src/aurora.rs:270` |
 
@@ -187,7 +187,7 @@ reversed form $(1 + \tfrac12\kappa)^{-1}(1 - \tfrac12\kappa)$ tracks
 $e^{-\kappa}$.
 
 The index placement is the same in every caller: `kappa[(a, i)] = v`,
-`kappa[(i, a)] = -v` (`crates/ferric-scf/src/cayley.rs:55-61`,
+`kappa[(i, a)] = -v` (`crates/ferric-scf/src/cayley.rs::apply_cayley_ov`,
 `crates/ferric-scf/src/rohf_newton.rs:219-236`,
 `crates/ferric-scf/src/cdft_driver.rs:1371-1380`). CASSCF uses
 $C' = C\,e^{K}$ with $K_{pq} = \kappa_{pq} = -K_{qp}$ for $p > q$
@@ -196,7 +196,7 @@ $C' = C\,e^{K}$ with $K_{pq} = \kappa_{pq} = -K_{qp}$ for $p > q$
 **Disagreements.**
 
 - The module documentation of
-  `crates/ferric-mp2/src/orbital_rotation.rs:5-13` records that the closed-shell
+  `crates/ferric-mo/src/orbital_rotation.rs:5-13` records that the closed-shell
   driver once used the reversed Cayley form. Any derivation older than that
   module is suspect for the sign of $\kappa$ and of the gradient.
 - Some derivations write the generator as the operator

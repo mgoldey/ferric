@@ -41,7 +41,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::{dipole, overlap};
 use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex;
-use ferric_mp2::boys::boys_localize;
+use ferric_mo::boys::boys_localize;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ndarray::{s, Array2};
@@ -233,12 +233,24 @@ fn main() {
         // (i_can, a_can) for the MP2 energy. eri3-limit fix: blocked AO->MO
         // transforms (bit-identical to the dense path; never materialize the
         // naux*nbas^2 AO tensor, ~13 GB at C32/cc-pVDZ).
-        let eri3_loc =
-            ferric_mp2::rimp2::eri3_mo_ov_blocked(op, &obs, &dfbs, &c_occ_loc, &c_vir_can, 2 << 30)
-                .unwrap();
-        let eri3_can =
-            ferric_mp2::rimp2::eri3_mo_ov_blocked(op, &obs, &dfbs, &c_occ_can, &c_vir_can, 2 << 30)
-                .unwrap();
+        let eri3_loc = ferric_mo::mo_stream::eri3_mo_ov_blocked(
+            op,
+            &obs,
+            &dfbs,
+            &c_occ_loc,
+            &c_vir_can,
+            2 << 30,
+        )
+        .unwrap();
+        let eri3_can = ferric_mo::mo_stream::eri3_mo_ov_blocked(
+            op,
+            &obs,
+            &dfbs,
+            &c_occ_can,
+            &c_vir_can,
+            2 << 30,
+        )
+        .unwrap();
 
         // Reshape (P, i, a) -> (P, ia) once; every fit below is a GEMM on this.
         let nov = nocc * nvir;

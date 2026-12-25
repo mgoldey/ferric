@@ -71,8 +71,8 @@ fn explicit_default_omega_is_the_default_build_bit_for_bit() {
     )
     .unwrap();
     assert_eq!(
-        dflt.b(),
-        explicit.b(),
+        &dflt.b().unwrap().to_owned(),
+        &explicit.b().unwrap().to_owned(),
         "ω = 1.0 explicit must be the default"
     );
 }

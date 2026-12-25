@@ -57,6 +57,9 @@ fn check(label: &str, mol: &Molecule, jk_aux: &str, frozen_core: usize) {
     let gmax = eig.iter().fold(0.0f64, |m, v| m.max(v.abs()));
     eprintln!("{label}: max |g_chol − g_eigen| = {d:.2e} Ha/Bohr (max |g| {gmax:.2e})");
     assert!(d < 1e-10, "{label}: routes differ by {d:.3e} Ha/Bohr");
+    // Two factorizations round differently: a difference of exactly zero means
+    // that both passes ran the same code, whatever the counter says.
+    assert!(d > 0.0, "{label}: both passes ran the same route");
 }
 
 #[test]
@@ -69,20 +72,23 @@ fn rimp2_gradient_cholesky_route_matches_eigen_route_water() {
     );
 }
 
-/// The size the change was made for (octane/cc-pVDZ, cc-pVTZ-JKFIT
-/// reference). `#[ignore]`: two ~15 s gradient evaluations.
+/// A chain with the cc-pVTZ-JKFIT reference the change was made for. The
+/// conditioning of the metric is what separates the two routes, and it hardly
+/// grows with the chain: 1.4e7 for pentane, 1.6e7 for hexane, 2.4e7 for octane.
+/// Octane needs 4.67 GB, more than CI's 3 GB budget; hexane, with 0.44 of its
+/// `nbf² naux`, needs about 2.1 GB.
 #[test]
-#[ignore]
-fn rimp2_gradient_cholesky_route_matches_eigen_route_octane() {
+#[ignore = "slow: two RI-MP2 gradients of hexane"]
+fn rimp2_gradient_cholesky_route_matches_eigen_route_hexane() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../testdata/molecules/alkane_8.xyz"
+        "/../../testdata/molecules/alkane_6.xyz"
     );
     let mol = Molecule::load_xyz(path).unwrap();
     check(
-        "octane RI-MP2/cc-pVDZ, cc-pvtz-jkfit",
+        "hexane RI-MP2/cc-pVDZ, cc-pvtz-jkfit",
         &mol,
         "cc-pvtz-jkfit",
-        8,
+        6,
     );
 }

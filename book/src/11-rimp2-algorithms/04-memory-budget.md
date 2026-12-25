@@ -4,9 +4,9 @@
 
 | Entry point | Location |
 |---|---|
-| Budget | `ferric-mp2/src/rimp2.rs::eri3_budget_bytes`, `ferric-core/src/memory.rs::resolve_budget_bytes` |
-| Admission | `ferric-mp2/src/rimp2.rs::check_mo_side_alloc`, `ferric-mp2/src/rimp2.rs::mo_side_alloc_bytes`, `ferric-core/src/memory.rs::check_alloc` |
-| Pool charges | `ferric-mp2/src/rimp2.rs::charge_mo_side` (hard), `ferric-mp2/src/rimp2.rs::charge_mo_side_soft` (soft), `ferric-core/src/memory/pool.rs` |
+| Budget | `ferric-mo/src/mo_stream.rs::eri3_budget_bytes`, `ferric-core/src/memory.rs::resolve_budget_bytes` |
+| Admission | `ferric-mp2/src/rimp2.rs::check_mo_side_alloc`, `ferric-mo/src/ov_store.rs::mo_side_alloc_bytes`, `ferric-core/src/memory.rs::check_alloc` |
+| Pool charges | `ferric-mo/src/ov_store.rs::charge_mo_side` (hard), `ferric-mo/src/ov_store.rs::charge_mo_side_soft` (soft), `ferric-core/src/memory/pool.rs` |
 | Raw-tensor tier | `ferric-integrals/src/three_index_source/jk_storage.rs::memory_tier` |
 | CLI | `[memory] budget_gb` (`site/src/reference/input.md`) |
 | Trace | `FERRIC_OOC_TRACE=1` logs the raw-tensor tier |

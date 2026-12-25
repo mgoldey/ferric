@@ -75,8 +75,8 @@ fn build_for_gradient_is_bitwise_build() {
         let a = RsGdf::build(&cell, &prep, &aux, &hc.s, &cfg).unwrap();
         let b = RsGdf::build_for_gradient(&cell, &prep, &aux, &hc.s, &cfg).unwrap();
         assert!(!a.has_gradient_parts() && b.has_gradient_parts());
-        assert_eq!(a.b().dim(), b.b().dim());
-        for (x, y) in a.b().iter().zip(b.b().iter()) {
+        assert_eq!(a.b_dim(), b.b_dim());
+        for (x, y) in a.b().unwrap().iter().zip(b.b().unwrap().iter()) {
             assert_eq!(x.to_bits(), y.to_bits());
         }
         for (x, y) in a.metric_inv_sqrt().iter().zip(b.metric_inv_sqrt().iter()) {

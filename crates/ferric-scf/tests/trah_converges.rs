@@ -232,7 +232,8 @@ fn uks_trah_defers_to_diis_instead_of_cycling_null_steps() {
     );
     // Sanity bound on the endpoint, not a precision check (see the doc comment):
     // measured spread across machines and solvers is ≤ 1.1e-6 Ha, while a wrong
-    // state or a broken step is off by mHa.
+    // state or a broken step is off by mHa. PySCF 2.13.1 on the same grid with
+    // the bundled basis gives -75.6449136, inside this bound.
     assert!(
         (r.energy - (-75.6449107465)).abs() < 1e-5,
         "energy {:.10} moved from the TRAH endpoint -75.6449107465",

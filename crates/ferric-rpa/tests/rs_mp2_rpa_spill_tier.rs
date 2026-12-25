@@ -67,9 +67,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::jk_storage::Tier;
 use ferric_integrals::three_index_source::ThreeIndexSource;
-use ferric_mp2::rimp2::{
-    compute_rpa_intermediates, spin_components_from_b_ov, stream_dressed_mo_band,
-};
+use ferric_mo::intermediates::compute_rpa_intermediates;
+use ferric_mo::mo_stream::stream_dressed_mo_band;
+use ferric_mp2::rimp2::spin_components_from_b_ov;
 use ferric_rpa::budget::ScanCharge;
 use ferric_rpa::rs_mp2_rpa::{
     rs_mp2_lr_rpa_scan, scan_charge_for, RsMp2RpaConfig, RsMp2RpaFormulation,
@@ -299,7 +299,11 @@ fn abs_majorant(sys: &Sys, op: Operator) -> Array2<f64> {
     it.v_inv_sqrt.mapv(f64::abs).dot(&raw.mapv(f64::abs))
 }
 
-fn intermediates(sys: &Sys, op: Operator, budget: usize) -> ferric_mp2::rimp2::RpaIntermediates {
+fn intermediates(
+    sys: &Sys,
+    op: Operator,
+    budget: usize,
+) -> ferric_mo::intermediates::RpaIntermediates {
     compute_rpa_intermediates(
         &sys.obs,
         &sys.dfbs,

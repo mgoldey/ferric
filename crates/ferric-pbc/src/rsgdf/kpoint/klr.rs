@@ -61,7 +61,7 @@ use crate::kpts::KPointMesh;
 use crate::kscf::eigh_herm;
 use crate::lattice::Cell;
 use crate::pair_ft::residues::residue_coords;
-use crate::rsgdf::{check_obs_on_cell, dot3, gshells, LatticeWalker, Stage};
+use crate::rsgdf::{check_obs_on_cell, dot3, Stage};
 use crate::rsh::RshParams;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -346,17 +346,14 @@ impl KRsGdf {
         } else {
             omega
         };
-        let st = Stage {
+        let st = Stage::new(
             cell,
-            obs,
-            aux,
-            obs_sh: gshells(obs, "KRsGdf attenuated orbital basis")?,
-            aux_sh: gshells(aux, "KRsGdf attenuated aux basis")?,
-            omega: w_eval,
-            thresh: g.precision,
-            sr_screen: g.sr_screen,
-            walker: LatticeWalker::new(cell),
-        };
+            (obs, aux),
+            "KRsGdf attenuated",
+            w_eval,
+            g.precision,
+            g.sr_screen,
+        )?;
         let mod_l = mesh.residue_moduli();
         let rl = mod_l[0] * mod_l[1] * mod_l[2];
         let reps: Vec<usize> = (0..nk).filter(|&iq| mesh.q_minus(iq) >= iq).collect();

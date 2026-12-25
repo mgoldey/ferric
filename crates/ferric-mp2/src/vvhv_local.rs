@@ -34,7 +34,6 @@ use rayon::prelude::*;
 
 use ferric_integrals::oneelectron::{dipole, overlap, r2_moment};
 
-use crate::boys::LAMBDA_BOYS_SOLVER;
 use crate::lmp2_amplitude::{
     boys_error, build_vvhv_traced_dense, canonical_orth, cross_overlap_with_minimal_atoms,
     solve_spd, StageTimings, VvHv, LMP2_BOYS_MAX_SWEEPS,
@@ -44,6 +43,7 @@ use crate::vvhv_bsr::{
     heap_pivoted_cholesky, newton_schulz_inv_sqrt, tc2_projector, BlockCount, Bsr, Partition,
     TieRule,
 };
+use ferric_mo::boys::LAMBDA_BOYS_SOLVER;
 
 /// Which VV-HV virtual-space build a local MP2 run uses.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -585,7 +585,7 @@ fn projected_minimal(
 }
 
 /// Screened Boys localization (design candidate F): the Jacobi sweep of
-/// [`crate::boys::boys_localize`] (same pair order, same angle, same skip
+/// [`ferric_mo::boys::boys_localize`] (same pair order, same angle, same skip
 /// and stop rules) with a pair screen: pair (i, j) is not rotated when
 /// `|q_ij| < boys_tau · |R_i − R_j|`, q_ij = (⟨i|x|j⟩, ⟨i|y|j⟩, ⟨i|z|j⟩) and
 /// R the current centroids. For a screened pair `A ≈ Σ_α (q_ii − q_jj)²/4`
@@ -871,14 +871,14 @@ pub(crate) fn build_vvhv_local_with(
             if !converged {
                 // the dense build's Newton stage, from the last sweep
                 let dip: [Array2<f64>; 3] = std::array::from_fn(|x| dip_b[x].to_dense());
-                let end = crate::boys::boys_newton_finish(
+                let end = ferric_mo::boys::boys_newton_finish(
                     &cl,
                     &dip,
                     &LAMBDA_BOYS_SOLVER,
-                    crate::boys::CURVATURE_LIMITS,
+                    ferric_mo::boys::CURVATURE_LIMITS,
                 )
                 .map_err(|e| boys_error("valence virtuals, local build", e))?;
-                crate::boys::warn_unconfirmed_maximum(end.maximum_unconfirmed.as_deref());
+                ferric_mo::boys::warn_unconfirmed_maximum(end.maximum_unconfirmed.as_deref());
                 maximum_unconfirmed = end.maximum_unconfirmed.is_some();
                 cl = end.orbitals;
             }

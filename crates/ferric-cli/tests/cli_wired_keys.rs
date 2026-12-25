@@ -56,6 +56,11 @@ fn workspace_root() -> PathBuf {
 /// Run the CLI on `body` (written under `target/`, one file per `tag` so
 /// parallel tests never share a file).
 fn run_toml(tag: &str, body: &str) -> std::process::Output {
+    run_toml_env(tag, body, &[])
+}
+
+/// [`run_toml`] with extra environment variables.
+fn run_toml_env(tag: &str, body: &str, env: &[(&str, &str)]) -> std::process::Output {
     let root = workspace_root();
     let dir = root.join("target");
     // Absent under a custom CARGO_TARGET_DIR or a nextest archive.
@@ -68,6 +73,7 @@ fn run_toml(tag: &str, body: &str) -> std::process::Output {
         .current_dir(&root)
         .env("OPENBLAS_NUM_THREADS", "1")
         .env("RAYON_NUM_THREADS", "2")
+        .envs(env.iter().copied())
         .output()
         .expect("failed to run ferric-cli binary")
 }
@@ -1396,7 +1402,7 @@ fn omega_ri_lib() -> (Lib, ScfResult, PreparedBasis) {
 /// insensitive to that. The negative control is the shift itself (~2e-6 Eh).
 #[test]
 fn omega_ri_rimp2_and_cdd_shifts_match_the_library() {
-    use ferric_mp2::omega_ri::RiFit;
+    use ferric_mo::omega_ri::RiFit;
     let (l, r, dfbs) = omega_ri_lib();
     let fit = RiFit::omega_ri(0.1).unwrap();
     let plain = format!("{TIGHT}[mp2]\nauxbasis = \"cc-pvdz-ri\"\n");
@@ -1463,7 +1469,7 @@ fn omega_ri_rimp2_and_cdd_shifts_match_the_library() {
 /// (compared as a shift so the CLI's own quadrature defaults cancel).
 #[test]
 fn omega_ri_pdep_rpa_shift_matches_the_library() {
-    use ferric_mp2::omega_ri::RiFit;
+    use ferric_mo::omega_ri::RiFit;
     let (l, r, dfbs) = omega_ri_lib();
     let base = format!("{TIGHT}[rpa]\nauxbasis = \"cc-pvdz-ri\"\n");
     let e_c = value(
@@ -1590,38 +1596,91 @@ fn rs_mp2_rpa_both_scan_runs_on_an_open_shell() {
     assert!((erf[0] - terf[0]).abs() > 1e-7, "the splits must differ");
 }
 
-/// `[memory] storage` / `scratch_dir` do nothing on a periodic run: the run
-/// still completes with the same energy, and stderr says so. Without the keys
-/// there is no such line.
+/// `[memory] storage` and `scratch_dir` place the fitted tensor of a periodic
+/// Gamma run: the energy keeps its printed digits, the certificate names the
+/// tier, and nothing warns. The dense integrals have no disk form and say so.
 #[test]
-fn periodic_run_warns_that_storage_has_no_effect() {
-    let run = |tag: &str, memory: &str| {
-        let out = run_toml(
+fn periodic_run_puts_its_fitted_tensor_where_storage_says() {
+    let run = |tag: &str, cell: &str, env: &[(&str, &str)]| {
+        let out = run_toml_env(
             tag,
             &format!(
                 "[molecule]\nxyz = \"testdata/molecules/h2.xyz\"\n[basis]\nname = \"sto-3g\"\n\
                  [method]\nkind = \"rhf\"\n[cell]\nunit = \"bohr\"\n\
                  lattice = [[6.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 6.0]]\n\
-                 jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\n[memory]\nbudget_gb = 1.0\n{memory}"
+                 {cell}"
             ),
+            env,
         );
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(out.status.success(), "{tag} must run:\n{err}");
-        let energy = value(&String::from_utf8_lossy(&out.stdout), "energy ");
-        (energy, err)
+        (String::from_utf8_lossy(&out.stdout).into_owned(), err)
     };
-    let (plain, quiet) = run("pbc_storage_unset", "");
-    assert!(!quiet.contains("no effect on a periodic run"), "{quiet}");
-    let dir = std::env::temp_dir();
-    let (set, warned) = run(
-        "pbc_storage_set",
-        &format!("storage = \"disk\"\nscratch_dir = {dir:?}\n"),
-    );
+    let fit = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\n[memory]\nbudget_gb = 1.0\n";
+    let (plain, _) = run("pbc_storage_unset", fit, &[]);
+    assert!(plain.contains("fitted B in memory"), "{plain}");
+    let dir = format!("scratch_dir = {:?}\n", std::env::temp_dir());
+    for (storage, line) in [
+        ("disk", "fitted B on scratch disk"),
+        ("recompute", "fitted B recomputed"),
+    ] {
+        let keys = format!("{fit}storage = \"{storage}\"\n{dir}");
+        let (out, err) = run(&format!("pbc_storage_{storage}"), &keys, &[]);
+        assert!(out.contains(line), "{storage}: {out}");
+        assert!(
+            !err.contains("no effect") && !err.contains("stay in memory"),
+            "{storage}: {err}"
+        );
+        assert_eq!(
+            value(&out, "energy "),
+            value(&plain, "energy "),
+            "{storage}"
+        );
+    }
+    // Named alone, the directory is used by nothing here and nothing is wrong:
+    // the fit could go there.
+    let (_, err) = run("pbc_scratch_energy", &format!("{fit}{dir}"), &[]);
+    assert!(!err.contains("no effect"), "{err}");
+    // What never leaves memory says that the directory does nothing for it.
+    for (tag, keys, what) in [
+        (
+            "pbc_scratch_stress",
+            format!("stress = true\n{fit}{dir}"),
+            "B of a periodic RS-GDF force or domain fit",
+        ),
+        (
+            "pbc_scratch_kpoint",
+            format!("kmesh = [1, 1, 2]\n{fit}{dir}"),
+            "B of a k-point RS-GDF build",
+        ),
+    ] {
+        let (_, err) = run(tag, &keys, &[]);
+        let warning = format!("has no effect here: {what} stays in memory");
+        assert!(err.contains(&warning), "{tag}: {err}");
+    }
+    let tmp = std::env::temp_dir();
+    let named = [("FERRIC_SCRATCH_DIR", tmp.to_str().unwrap())];
+    for (tag, keys, what) in [
+        (
+            "pbc_scratch_dense",
+            "jk = \"dense\"\n",
+            "The dense analytic-FT",
+        ),
+        (
+            "pbc_scratch_kdense",
+            "jk = \"dense\"\nkmesh = [1, 1, 2]\n",
+            "The dense k-point analytic-FT",
+        ),
+    ] {
+        let (_, err) = run(tag, keys, &named);
+        let warning = format!("has no effect here: {what} integral tensor stays in memory");
+        assert!(err.contains(&warning), "{tag}: {err}");
+    }
+    // A dense run refuses `[memory]`, so only the variable can ask it.
+    let disk = [("FERRIC_STORAGE", "disk")];
+    let (_, err) = run("pbc_storage_dense", "jk = \"dense\"\n", &disk);
     assert!(
-        warned.contains("no effect on a periodic run")
-            && warned.contains("storage = \"disk\"")
-            && warned.contains("scratch_dir = "),
-        "{warned}"
+        err.contains("dense analytic-FT integral tensor has no disk form"),
+        "{err}"
     );
-    assert_close("energy with storage set", set, plain, 1e-9);
 }

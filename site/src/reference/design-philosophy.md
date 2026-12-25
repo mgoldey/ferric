@@ -93,7 +93,10 @@ correlated   ferric-rpa     ferric-cc     ferric-ci     ferric-tddft
 methods           |             |             |               |
                   +-------------+-------------+---------------+
                                        v
-MP2, files              ferric-mp2         ferric-export
+MP2                     ferric-mp2              |
+                            |                   |
+                            v                   |
+orbitals, files         ferric-mo          ferric-export
                             |                   |
                             +----------+--------+
                                        v
@@ -160,7 +163,8 @@ the layers.
 | Crate | Owns | Must not contain | Why |
 |---|---|---|---|
 | `ferric-scf` | RHF, UHF, ROHF and Kohn–Sham; J and K builders; gradients and Hessians; geometry tasks; QM/MM; the meaning of omitted J/K settings | Correlation methods | Every molecular method starts from its result |
-| `ferric-mp2` | The MP2 family, MP3, double hybrids, local MP2 | Coupled cluster, RPA | It also holds the orbital transforms and localizers that other methods use; see [below](#boundaries-not-yet-met) |
+| `ferric-mo` | Orbital transforms, metric factors, dressed three-index factors, Boys localization, pair domains and pair natural orbitals | Energies | Every correlated method builds on them, and none should depend on another method for them |
+| `ferric-mp2` | The MP2 family, MP3, double hybrids, local MP2 | Coupled cluster, RPA | Its amplitudes and local spaces also serve RPA, coupled cluster and the periodic code; see [below](#boundaries-not-yet-met) |
 | `ferric-cc` | CCD, CCSD, (T), EOM-CCSD, ADC, linearized and local variants | RPA, GW | Methods beside each other stay independent |
 | `ferric-ci` | CAS-CI, CASSCF, NEVPT2, selected CI | Coupled cluster, RPA | As above |
 | `ferric-tddft` | TDA, TDDFT, transition properties | GW and BSE | As above |
@@ -254,18 +258,19 @@ The Python tests named here are in `crates/ferric-python/tests/`.
 
 ## Boundaries not yet met
 
-- **Shared code inside `ferric-mp2`.** Orbital transforms, metric factors,
-  localizers and pair lists are used by RPA, GW, coupled cluster, CI, TDDFT and
-  the periodic code, which therefore depend on the MP2 crate.
+- **RPA, coupled cluster and the periodic code depend on `ferric-mp2`** for
+  amplitudes, local spaces and energies. The orbital transforms, metric factors
+  and pair domains they share are in `ferric-mo`.
 - **`ferric-python` depends on `ferric-cli`** for more than the `ferric`
   command: the local-correlation settings, the frozen-core setting, reference
   files, resuming a geometry task and the scratch-directory checks.
-- **`ferric-pbc` does not use the tensor store.** It keeps its own memory
-  ledger, refuses what does not fit, and has no disk or recompute route. A
-  periodic run that sets one prints a warning.
+- **`ferric-pbc` uses the tensor store in part.** The fitted tensor of a Gamma
+  energy lives in memory, on disk or recomputed, like any other. Forces, stress,
+  k-point meshes and the dense integrals keep theirs in memory, in the crate's
+  own ledger, and refuse what does not fit.
 - **No check covers whether a shared Rust piece has a Python binding.**
-- **Some numerical routines exist more than once**: orbital rotations,
-  Boys-function tables and orbital localizers.
+- **Orbital localizers exist more than once**: `ferric-mo` has one for
+  molecules and `ferric-pbc` one for periodic cells.
 - **Free memory can still move a last digit** in a few routes when no budget is
   set, because a sum runs in another order or stored integrals replace computed
   ones. Those runs print and record it. Setting `[memory] budget_gb` avoids it.

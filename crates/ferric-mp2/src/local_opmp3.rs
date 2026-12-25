@@ -80,7 +80,7 @@ pub struct LocalOpmp3Result {
     /// Final relative residuals of the `c1` and `c2` solves.
     pub cg_relres: [f64; 2],
     /// The occupied localization.
-    pub lambda_boys: crate::boys::LambdaBoysReport,
+    pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
     /// The virtual-space build.
     pub virtual_space: crate::vvhv_local::VirtualSpaceReport,
 }
@@ -381,7 +381,7 @@ pub fn local_opmp3_on(
         dims.nbas, dims.naux
     );
     let peak = dense_peak_bytes(dense_shape(&shapes));
-    let _peak_charge = crate::rimp2::charge_mo_side(&label, peak)?;
+    let _peak_charge = ferric_mo::ov_store::charge_mo_side(&label, peak)?;
 
     let op = Operator::coulomb();
     let mut run = DenseClosedShell::new((obs, aux, op), &orbs)?;

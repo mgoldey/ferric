@@ -8,8 +8,7 @@
 mod tests {
     use std::time::Instant;
 
-    use crate::mo_factors::{dressed_mo_blocks_dense, MoPair};
-    use crate::rimp2::{cholesky_inverse_sqrt, SpinComponents, MO_STREAM_CHUNK};
+    use crate::rimp2::SpinComponents;
     use ferric_core::basis;
     use ferric_core::mol::Molecule;
     use ferric_core::parallel::ParallelContext;
@@ -18,6 +17,9 @@ mod tests {
     use ferric_integrals::operator::Operator;
     use ferric_integrals::qqr3::QqrBounds3;
     use ferric_integrals::threeindex;
+    use ferric_mo::metric::cholesky_inverse_sqrt;
+    use ferric_mo::mo_factors::{dressed_mo_blocks_dense, MoPair};
+    use ferric_mo::mo_rows::MO_STREAM_CHUNK;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
 
@@ -92,7 +94,7 @@ mod tests {
             let pct = 100.0 * n_kept as f64 / n_total as f64;
 
             // Step 3: MO transform (P|μν) → (P|ia) and B̃ = V^{-1/2} (P|ia)
-            // in one pass (crate::mo_factors).
+            // in one pass (ferric_mo::mo_factors).
             let t3 = Instant::now();
             let pair = [MoPair::new(&c_occ, &c_vir)];
             let b_flat =

@@ -23,9 +23,9 @@ use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mo::metric::metric_inverse_sqrt;
 use ferric_mp2::lmp2_amplitude::{build_vvhv, localized_spaces};
 use ferric_mp2::lmp2_direct::{assemble_boo_direct, DirectConfig, OoGram};
-use ferric_mp2::rimp2::metric_inverse_sqrt;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 
@@ -125,7 +125,7 @@ fn oo_global(su: &Setup, fc: usize) -> (ndarray::Array2<f64>, usize) {
     let op = Operator::coulomb();
     let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, &su.obs, &su.dfbs).unwrap();
     let naux = su.dfbs.nbasis();
-    let boo = ferric_mp2::mo_transform::transform_3center_oo(&eri3_ao, &spaces.c_locc)
+    let boo = ferric_mo::mo_transform::transform_3center_oo(&eri3_ao, &spaces.c_locc)
         .into_shape_with_order((naux, no * no))
         .unwrap();
     let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, &su.dfbs).unwrap();

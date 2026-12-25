@@ -1,13 +1,13 @@
 //! Unrestricted (per-spin) spin-orbital integral builders.
 //!
-//! The builders in [`crate::spinorbital`] map spin-orbital index `p` to spatial `p >> 1`,
+//! The builders in [`ferric_mo::spinorbital`] map spin-orbital index `p` to spatial `p >> 1`,
 //! i.e. they assume **one** spatial orbital set shared by both spins. That holds for an
 //! RHF reference, but not for UHF or for semi-canonicalized ROHF, where α and β have
 //! genuinely different spatial orbitals.
 //!
 //! These builders take the spatial chemist blocks **per spin combination** and assemble
 //! the same antisymmetrized `<pq||rs>` tensors. Spin convention is unchanged: even index
-//! = α, odd = β, so a consumer that already works with [`crate::spinorbital`] output
+//! = α, odd = β, so a consumer that already works with [`ferric_mo::spinorbital`] output
 //! needs no other change.
 //!
 //! # Which spatial blocks are needed
@@ -18,7 +18,7 @@
 //! `(pq|rs) = (rs|pq)`. Building it explicitly instead would double the transform cost
 //! for no information.
 
-use crate::spinorbital::{spat, spin};
+use ferric_mo::spinorbital::{spat, spin};
 use ndarray::{ArrayD, IxDyn};
 
 /// The three distinct spin blocks of a spatial chemist integral tensor.
@@ -78,7 +78,7 @@ impl SpinBlocks<'_> {
 ///
 /// Output shape `(no_a + no_b, no_a + no_b, nv_a + nv_b, nv_a + nv_b)` in the interleaved
 /// spin-orbital ordering (even = α, odd = β) — identical in layout to
-/// [`crate::spinorbital::asym_oovv`], so downstream code is unchanged.
+/// [`ferric_mo::spinorbital::asym_oovv`], so downstream code is unchanged.
 ///
 /// # Unequal spin dimensions
 ///
@@ -128,7 +128,7 @@ pub fn u_asym_oovv(
 /// `n_a`/`n_b` are the per-spin dimensions of that space.
 ///
 /// `blocks.aa[p,r,q,s] = (p_α r_α | q_α s_α)` — note the chemist index order matches
-/// [`crate::spinorbital::asym_same`]: `<pq||rs> = (pr|qs) − (ps|qr)`.
+/// [`ferric_mo::spinorbital::asym_same`]: `<pq||rs> = (pr|qs) − (ps|qr)`.
 #[allow(clippy::needless_range_loop)]
 pub fn u_asym_same(blocks: &SpinBlocks<'_>, n_a: usize, n_b: usize) -> ArrayD<f64> {
     let n2 = 2 * n_a.max(n_b);
@@ -168,7 +168,7 @@ pub fn interleaved_dims(no_a: usize, no_b: usize, nv_a: usize, nv_b: usize) -> (
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spinorbital::{asym_oovv, asym_same};
+    use ferric_mo::spinorbital::{asym_oovv, asym_same};
 
     /// When both spins share the same spatial orbitals, the unrestricted builders must
     /// reproduce the restricted ones EXACTLY.

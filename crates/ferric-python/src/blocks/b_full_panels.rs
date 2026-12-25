@@ -3,9 +3,9 @@
 //! `b_full` panels at any panel height and storage tier
 //! ([`ferric_mp2::zvector::build_imat_ri_panels`]), and
 //! `rows_residency(...)`, where a row-panelled tensor lives and its panel
-//! height ([`ferric_mp2::mo_factors::rows_residency`]), and
+//! height ([`ferric_mo::mo_factors::rows_residency`]), and
 //! `split_ao_source(...)`, how a budget divides between an AO source and the
-//! tensor streamed out of it ([`ferric_mp2::mo_factors::split_ao_source`]),
+//! tensor streamed out of it ([`ferric_mo::mo_factors::split_ao_source`]),
 //! for prototyping RI gradients and budget decisions in numpy.
 
 use super::make_err;
@@ -104,9 +104,9 @@ pub(super) fn split_ao_source(
     chunk_bytes: usize,
     floor_bytes: usize,
 ) -> (usize, usize) {
-    let s = ferric_mp2::mo_factors::split_ao_source(
+    let s = ferric_mo::mo_factors::split_ao_source(
         (naux, nao),
-        ferric_mp2::mo_factors::StreamedBytes {
+        ferric_mo::mo_factors::StreamedBytes {
             whole: whole_bytes,
             chunk: chunk_bytes,
             floor: floor_bytes,
@@ -133,9 +133,9 @@ pub(super) fn rows_residency(
     live: usize,
     recomputable: bool,
 ) -> PyResult<(&'static str, usize)> {
-    let r = ferric_mp2::mo_factors::rows_residency(
+    let r = ferric_mo::mo_factors::rows_residency(
         "python rows_residency",
-        ferric_mp2::mo_factors::RowPanelShape {
+        ferric_mo::mo_factors::RowPanelShape {
             rows,
             cols,
             align,

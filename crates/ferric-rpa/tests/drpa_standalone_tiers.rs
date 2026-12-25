@@ -36,7 +36,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::jk_storage::Tier;
-use ferric_mp2::rimp2::compute_rpa_intermediates;
+use ferric_mo::intermediates::compute_rpa_intermediates;
 use ferric_rpa::budget::{closed_shell_run_charge, EnergyRoutePlanes, PeakEstimateShape};
 use ferric_rpa::energy_route::{
     aux_route_charge, exact_drpa_config, run_pdep_rpa_energy,

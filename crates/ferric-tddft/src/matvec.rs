@@ -577,7 +577,7 @@ mod tests {
         };
         let whole = run(nvir);
         for blocks in [1, 2] {
-            let rows = blocks * ferric_mp2::mo_factors::ROW_GRID;
+            let rows = blocks * ferric_mo::mo_factors::ROW_GRID;
             assert!(run(rows) == whole, "panels of {rows}");
         }
     }

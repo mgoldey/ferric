@@ -14,7 +14,7 @@
 //!   triples (`ferric_cc::ccsd_t_closed_shell::cs_t_plan`).
 //! * `plan_ao_setup(shape, width, budget_bytes, held=0)`: where a method keeps
 //!   the AO 3-index tensor while it builds dressed blocks from it
-//!   (`ferric_mp2::mo_transform::AoSetup`).
+//!   (`ferric_mo::mo_transform::AoSetup`).
 //! * `linlccd_hh_solve(b_ov, b_oo, eps_occ, eps_vir, panel=None)`: LinLCCD(hh)
 //!   amplitudes by one eigendecomposition (`ferric_cc::linlccd_hh_direct`).
 //! * `linlccd_hh_spin_block(b_ov, w, eps_occ, eps_vir, same_spin, panel=None)`:
@@ -28,7 +28,7 @@ use ferric_cc::linlccd::LadderVariant;
 use ferric_cc::linlccd_u::ULinLccdShape;
 use ferric_cc::u_ccsd::UCcsdShape;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
-use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup, AoTier};
+use ferric_mo::mo_transform::{dressed_setup_elems, AoSetup, AoTier};
 use ferric_tensors::store::{Residency, StoragePolicy, StoreWant, Tier};
 use numpy::{PyArray2, PyArray4, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::prelude::*;
@@ -341,7 +341,7 @@ fn cs_t_plan(
 
 /// Where a method keeps the AO 3-index tensor `(naux, nao**2)` while it builds
 /// dressed blocks of `width` MO pairs in total from it, beside `held` f64 of
-/// its own (`ferric_mp2::mo_transform::AoSetup`): `(tier, rows, plan)`, the
+/// its own (`ferric_mo::mo_transform::AoSetup`): `(tier, rows, plan)`, the
 /// rows in memory at once and the `MemoryPlan` of the setup. The tensor goes to
 /// disk, or is recomputed, when it does not fit or the storage policy
 /// (`set_storage`) says so. When nothing fits it stays in memory and

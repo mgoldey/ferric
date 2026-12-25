@@ -212,7 +212,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::{deriv2_pair_index, Engine};
 use ferric_integrals::engine_pool::EnginePool;
-use ferric_integrals::engine_pool::DF_ERI_PRECISION;
+use ferric_integrals::engine_pool::{eri_precision, DF_ERI_PRECISION};
 use ferric_integrals::ffi;
 use ferric_integrals::operator::{Operator, OperatorKind};
 use ferric_integrals::shell_pairs::Triangle;
@@ -1677,7 +1677,7 @@ fn second_derivative_engines(
     Engine::new_1e_deriv2(ffi::OP_NUCLEAR, prep, 1e-14)?;
     Engine::new_1e_deriv2(ffi::OP_OVERLAP, prep, 1e-14)?;
     if four_centre {
-        Engine::new_2e_deriv2(op, prep, 1e-14)?;
+        Engine::new_2e_deriv2(op, prep, eri_precision())?;
     }
     Ok(())
 }
@@ -2422,7 +2422,7 @@ fn skeleton_hess_2e(
         prep.shell_offsets(),
         prep.shell_to_atom(),
     );
-    let pool = EnginePool::from_fn(|| Engine::new_2e_deriv2(op, prep, 1e-14))?;
+    let pool = EnginePool::from_fn(|| Engine::new_2e_deriv2(op, prep, eri_precision()))?;
     crate::reduce::grouped_deterministic_sum(
         &mut h,
         walk.n_groups(),
@@ -4935,7 +4935,7 @@ mod tests {
             prep.shell_offsets(),
             prep.shell_to_atom(),
         );
-        let mut eng = Engine::new_2e_deriv2(Operator::coulomb(), prep, 1e-14).unwrap();
+        let mut eng = Engine::new_2e_deriv2(Operator::coulomb(), prep, eri_precision()).unwrap();
         let n3 = 3 * natoms;
         let mut h = Array2::<f64>::zeros((n3, n3));
         let mut g = Vec::new();
@@ -4969,7 +4969,7 @@ mod tests {
             prep.shell_offsets(),
             prep.shell_to_atom(),
         );
-        let mut eng = Engine::new_2e_deriv(Operator::coulomb(), prep, 1e-14).unwrap();
+        let mut eng = Engine::new_2e_deriv(Operator::coulomb(), prep, eri_precision()).unwrap();
         let mut g = vec![vec![Array2::<f64>::zeros((nbf, nbf)); 3 * natoms]; specs.len()];
         let mut v = Vec::new();
         for &(s1, s2, s3, s4) in &quads {

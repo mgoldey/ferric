@@ -19,7 +19,7 @@
 //!
 //! # Integral sources (the Stage 6/7 enums, reused)
 //!
-//! * `RsGdf` — production. `B_σ = b_ov_from_ao_b(B, C_σ,occ, C_σ,vir)`
+//! * `RsGdf` — production. `B_σ = B.b_ov(C_σ,occ, C_σ,vir)`
 //!   (naux = the KEPT count, already metric-dressed, no further `V^{-1/2}`),
 //!   packed as two [`RpaIntermediates`], then
 //!   - UMP2: ferric-mp2's [`u_ri_mp2_from_parts`] (the molecular
@@ -89,12 +89,12 @@ use crate::drpa::{
 };
 use crate::ewald::madelung_constant;
 use crate::lattice::Cell;
-use crate::mp2::{
-    b_ov_from_ao_b, occupied_shift, GammaMp2Config, GammaMp2Integrals, Mp2Denominators,
-};
+use crate::mp2::{occupied_shift, GammaMp2Config, GammaMp2Integrals, Mp2Denominators};
+use crate::rsgdf::RsGdf;
 use crate::uhf::nocc_ab;
+use ferric_core::orbitals::active_occ;
 use ferric_core::FerricError;
-use ferric_mp2::rimp2::{active_occ, RpaIntermediates};
+use ferric_mo::intermediates::RpaIntermediates;
 use ferric_mp2::u_rimp2::u_ri_mp2_from_parts;
 pub use ferric_mp2::u_rimp2::URiMp2Components;
 use ferric_rpa::run_u_pdep_rpa_from_parts;
@@ -269,13 +269,10 @@ fn spaces<'r>(
     })
 }
 
-/// `B[k, ia]` for one spin; a zero-width `(naux, 0)` block for an empty
-/// channel (no zero-size GEMM is formed).
-fn b_ov_spin(b: &Array2<f64>, sp: &USpaces<'_>, s: usize) -> Result<Array2<f64>, FerricError> {
-    if !sp.live(s) {
-        return Ok(Array2::zeros((b.nrows(), 0)));
-    }
-    b_ov_from_ao_b(b, sp.nao, sp.c_occ(s), sp.c_vir(s))
+/// Bytes of the wider spin's half-transform of one aux group of `B`.
+fn half_transform_bytes(gdf: &RsGdf, sp: &USpaces<'_>) -> usize {
+    let of = |s: usize| gdf.b_ov_group_bytes(sp.nact[s], sp.nvir[s]);
+    of(0).max(of(1))
 }
 
 /// Per-spin dRPA intermediates from `b_ov` and the metric factor.
@@ -644,22 +641,21 @@ pub fn gamma_ump2(
 
     let (components, naux) = match ints {
         GammaMp2Integrals::RsGdf(gdf) => {
-            let b = gdf.b();
-            let naux = b.nrows();
-            if b.ncols() != nao * nao {
+            let (naux, n2) = gdf.b_dim();
+            if n2 != nao * nao {
                 return Err(FerricError::General(format!(
-                    "gamma_ump2: RS-GDF B has {} columns, the reference has nao = {nao}",
-                    b.ncols()
+                    "gamma_ump2: RS-GDF B has {n2} columns, the reference has nao = {nao}"
                 )));
             }
             let nx = naux as u64;
             let nv_max = sp.nvir[0].max(sp.nvir[1]);
+            let half = half_transform_bytes(gdf, &sp);
             ledger.reserve(
                 &format!(
-                    "Gamma UMP2 half-transformed B[k,μ,a] (naux = {naux}, nao = {nao}, \
+                    "Gamma UMP2 half-transformed B[k,μ,a] of one aux group (naux = {naux}, nao = {nao}, \
                      nvir = {nv_max})"
                 ),
-                bytes_of(nx.saturating_mul(nao as u64), nv_max.saturating_mul(8)),
+                half,
             )?;
             ledger.reserve(
                 &format!("Gamma UMP2 B[k,ia] α + β (naux = {naux}, nov = {nova} + {novb})"),
@@ -674,8 +670,19 @@ pub fn gamma_ump2(
                 &format!("Gamma UMP2 kernel G_i block per worker ({gi} elements)"),
                 bytes_of(gi as u64, 8),
             )?;
-            let ia = intermediates(b_ov_spin(b, &sp, 0)?, Array2::zeros((naux, 0)), &sp, 0);
-            let ib = intermediates(b_ov_spin(b, &sp, 1)?, Array2::zeros((naux, 0)), &sp, 1);
+            let spare = half + ledger.remaining();
+            let ia = intermediates(
+                gdf.b_ov(sp.c_occ(0), sp.c_vir(0), spare)?,
+                Array2::zeros((naux, 0)),
+                &sp,
+                0,
+            );
+            let ib = intermediates(
+                gdf.b_ov(sp.c_occ(1), sp.c_vir(1), spare)?,
+                Array2::zeros((naux, 0)),
+                &sp,
+                1,
+            );
             // v_inv_sqrt is never read by the MP2 kernels (eigenpotential
             // back-transform only), hence the empty (naux, 0) placeholders
             // (`F` is `(naux, naux_src)`; naux_src = 0 marks "no factor").
@@ -766,25 +773,25 @@ pub fn gamma_urpa(
 
     let (rpa_corr, naux, quad_points, eigenvalues_static) = match ints {
         GammaDrpaIntegrals::RsGdf(gdf) => {
-            let b = gdf.b();
-            let naux = b.nrows();
+            let (naux, n2) = gdf.b_dim();
             let w = gdf.metric_inv_sqrt();
-            if b.ncols() != nao * nao || w.ncols() != naux {
+            if n2 != nao * nao || w.ncols() != naux {
                 return Err(FerricError::General(format!(
                     "gamma_urpa: RS-GDF B {:?} / metric map {:?} inconsistent with nao = {nao}",
-                    b.dim(),
+                    gdf.b_dim(),
                     w.dim()
                 )));
             }
             let naux_ao = w.nrows();
             let (nx, na) = (naux as u64, naux_ao as u64);
             let nv_max = sp.nvir[0].max(sp.nvir[1]);
+            let half = half_transform_bytes(gdf, &sp);
             ledger.reserve(
                 &format!(
-                    "Gamma URPA half-transformed B[k,μ,a] (naux = {naux}, nao = {nao}, \
+                    "Gamma URPA half-transformed B[k,μ,a] of one aux group (naux = {naux}, nao = {nao}, \
                      nvir = {nv_max})"
                 ),
-                bytes_of(nx.saturating_mul(nao as u64), nv_max.saturating_mul(8)),
+                half,
             )?;
             ledger.reserve(
                 &format!("Gamma URPA B[k,ia] α + β (naux = {naux}, nov = {nova} + {novb})"),
@@ -810,8 +817,14 @@ pub fn gamma_urpa(
             // the back-transform once the lindep cut dropped a mode, and gave
             // wrong eigenpotentials when it did not.
             let f = w.t().to_owned();
-            let ia = intermediates(b_ov_spin(b, &sp, 0)?, f.clone(), &sp, 0);
-            let ib = intermediates(b_ov_spin(b, &sp, 1)?, f, &sp, 1);
+            let spare = half + ledger.remaining();
+            let ia = intermediates(
+                gdf.b_ov(sp.c_occ(0), sp.c_vir(0), spare)?,
+                f.clone(),
+                &sp,
+                0,
+            );
+            let ib = intermediates(gdf.b_ov(sp.c_occ(1), sp.c_vir(1), spare)?, f, &sp, 1);
             let r = run_u_pdep_rpa_from_parts(
                 &ia,
                 &ib,

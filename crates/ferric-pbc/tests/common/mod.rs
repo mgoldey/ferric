@@ -346,3 +346,29 @@ pub fn gamma_rhf(
     assert!(r.converged, "gamma-point RHF did not converge");
     r
 }
+
+/// `f()` in a rayon pool of `n` threads.
+pub fn on_threads<R: Send>(n: usize, f: impl FnOnce() -> R + Send) -> R {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(n)
+        .build()
+        .expect("rayon pool")
+        .install(f)
+}
+
+/// The smallest budget in `(refused, runs]` that `run` completes at, to within
+/// one byte. `run(refused)` must fail and `run(runs)` succeed.
+pub fn least_budget<T>(
+    (mut refused, mut runs): (usize, usize),
+    run: impl Fn(usize) -> Result<T, ferric_core::FerricError>,
+) -> usize {
+    assert!(run(refused).is_err() && run(runs).is_ok(), "no bracket");
+    while runs - refused > 1 {
+        let mid = refused + (runs - refused) / 2;
+        match run(mid) {
+            Ok(_) => runs = mid,
+            Err(_) => refused = mid,
+        }
+    }
+    runs
+}

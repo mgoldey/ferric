@@ -55,8 +55,8 @@ use ferric_core::worker_width::{ordered_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{AoSetup, AoTier, DressedRi};
-use ferric_mp2::rimp2::{active_occ, MO_STREAM_CHUNK};
+use ferric_mo::mo_rows::MO_STREAM_CHUNK;
+use ferric_mo::mo_transform::{AoSetup, AoTier, DressedRi};
 use ferric_scf::{PreparedAux, ScfResult};
 use ndarray::{s, Array2, Array3};
 
@@ -384,10 +384,9 @@ fn fno_reference_impl(
     let _ = fault;
     crate::helpers::require_converged_reference(rhf)?;
     ferric_scf::occupations::check_perturbative_reference(mol, rhf, cfg.frozen_core, "FNO-CCSD")?;
-    let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
-    let no = active_occ(nocc_total, cfg.frozen_core)?;
-    let nv = nmo - nocc_total;
-    let first_occ = cfg.frozen_core;
+    let space = crate::helpers::closed_shell_space(mol, rhf, cfg.frozen_core)?;
+    let (no, nv) = (space.nocc, space.nvir);
+    let nocc_total = space.nocc_total;
     let nbas = obs.nbasis();
     let eps = rhf.eps_r();
     let c = rhf.mos_r();
@@ -404,8 +403,7 @@ fn fno_reference_impl(
     } = plan_fno(nbas, dfbs.nbasis(), no, nv, cfg.memory_budget_bytes)?;
 
     // Dressed RI factors B^P_ia, laid out [i][P][a] so each i is a matrix.
-    let c_occ = c.slice(s![.., first_occ..nocc_total]).to_owned();
-    let c_vir = c.slice(s![.., nocc_total..nocc_total + nv]).to_owned();
+    let (c_occ, c_vir) = space.active_blocks(c)?;
     // Soft pool charge of the AO phase; the admission above is the hard one.
     let ao_charge = ferric_core::memory::pool::try_reserve_global(
         "FNO AO phase (AO tensor + dressed B_ov)",
@@ -420,8 +418,7 @@ fn fno_reference_impl(
         .to_owned();
     drop(b_pia);
 
-    let eo: Vec<f64> = (0..no).map(|i| eps[first_occ + i]).collect();
-    let ev: Vec<f64> = (0..nv).map(|a| eps[nocc_total + a]).collect();
+    let (eo, ev) = space.active_energies(eps);
 
     #[cfg(test)]
     let exchange = if fault == Fault::DensityWithoutExchange {
@@ -456,7 +453,7 @@ fn fno_reference_impl(
             let mut e = 0.0;
             for j in 0..no {
                 let k = pair_k(&b_ipa, i, j);
-                e += pair_energy(&k, eo[i] + eo[j], &ev);
+                e += pair_energy(&k, eo[i] + eo[j], ev);
                 let mut t = k;
                 for a in 0..nv {
                     for b in 0..nv {
@@ -520,7 +517,7 @@ fn fno_reference_impl(
 
     // Kept NOs (n_drop..nv), semicanonicalized in the kept space.
     let u = nos.slice(s![.., n_drop..]).to_owned(); // nv x nv_kept
-    let mut f_kept = u.t().dot(&Array2::from_diag(&ndarray::arr1(&ev)).dot(&u));
+    let mut f_kept = u.t().dot(&Array2::from_diag(&ndarray::arr1(ev)).dot(&u));
     let f_kept_t = f_kept.t().to_owned();
     f_kept = 0.5 * (&f_kept + &f_kept_t);
     #[allow(unused_mut)]
@@ -678,11 +675,11 @@ mod tests {
         let c_vir = cm.slice(s![.., no_t..no_t + nv]).to_owned();
         let op = Operator::coulomb();
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, &c.dfbs).unwrap();
-        let vis = ferric_mp2::rimp2::cholesky_inverse_sqrt(&v2c).unwrap();
+        let vis = ferric_mo::metric::cholesky_inverse_sqrt(&v2c).unwrap();
         let e3 = ferric_integrals::threeindex::eri3_tensor(op, &c.obs, &c.dfbs).unwrap();
         // The dense transform + GEMM, independent of the production DressedRi.
         let b = {
-            let mo = ferric_mp2::mo_transform::transform_3center_ov(&e3, &c_occ, &c_vir);
+            let mo = ferric_mo::mo_transform::transform_3center_ov(&e3, &c_occ, &c_vir);
             let (naux, d1, d2) = mo.dim();
             vis.dot(&mo.into_shape_with_order((naux, d1 * d2)).unwrap())
                 .into_shape_with_order((naux, d1, d2))

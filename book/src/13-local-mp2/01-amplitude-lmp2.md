@@ -358,7 +358,7 @@ of its directions are virtual. The code builds them in four operations:
 4. Boys-localize them: at most 200 Jacobi sweeps, and if those do not
    converge, the Newton stage of section
    @sec:amplitude-lmp2-lambda-boys-newton at $\lambda = 0$ from the last
-   sweep (`ferric-mp2/src/boys.rs::boys_localize_checked`). The valence
+   sweep (`ferric-mo/src/boys.rs::boys_localize_checked`). The valence
    virtuals of a $\pi$ system have the same soft directions as its
    occupieds, on which the sweeps creep. A negative lowest curvature of
    $-H$ is a saddle, which is left along that direction. If the eigensolve
@@ -1266,7 +1266,7 @@ angle is zero exactly when $a_{pq} > 0$, so a sweep that moves nothing ends
 on a point that is a maximum in every plane. Two limits:
 
 - $\lambda = 0$: $a$ and $b$ are the $A$ and $B$ of
-  `ferric-mp2/src/boys.rs::boys_localize`, which rotates by
+  `ferric-mo/src/boys.rs::boys_localize`, which rotates by
   $x' = c\,x - s\,y$ through $\tfrac14\operatorname{atan2}(-B, A)$. That is
   the same rotation, so the λ = 0 step is the Boys step.
 - Two orbitals on non-interacting fragments: $c_X = 0$ for every $X$,
@@ -1280,12 +1280,12 @@ its sign: the bound of section @sec:amplitude-lmp2-combined-p1 holds in
 any orthonormal occupied basis, and $E^*$ is the same
 in all of them.
 
-**The code.** `ferric-mp2/src/boys.rs::lambda_boys_localize_checked` runs
+**The code.** `ferric-mo/src/boys.rs::lambda_boys_localize_checked` runs
 converged Boys first, forms $r^x$ and $f$ in the Boys orbitals, and calls
-`ferric-mp2/src/boys.rs::lambda_boys_rotation`. Its sweep, with the setup
+`ferric-mo/src/boys.rs::lambda_boys_rotation`. Its sweep, with the setup
 and the result struct removed:
 
-<!-- excerpt: ferric-mp2/src/boys.rs::lambda_boys_rotation -->
+<!-- excerpt: ferric-mo/src/boys.rs::lambda_boys_rotation -->
 ```rust
 for p in 0..n {
     for q in p + 1..n {
@@ -1393,9 +1393,9 @@ of $t_{\mathrm{corr}}$.
 > | Proof | `scripts/lmp2_lambda_boys_sympy.py`, S1 to S4 |
 > | Negative control | the runner drops the factor 4 ("S1: gradient"), takes the minimum branch of the angle ("S2: maximum"), drops λ from the angle ("S3: stationarity") and flips the Boys angle ("S4: Boys") |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/boys.rs::lambda_boys_rotation` |
+> | Code | `ferric-mo/src/boys.rs::lambda_boys_rotation` |
 >
-> <!-- verified: id=lmp2.lambda-boys; script=scripts/lmp2_lambda_boys_sympy.py; claim=S3: stationarity; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/boys.rs::{lambda_boys_rotation,lambda_boys_pair_gradient,lambda_boys_pair_angle}; rust_test=ferric-mp2/src/boys.rs::lambda_boys_pair_gradient_matches_central_difference; registry=local-mp2 -->
+> <!-- verified: id=lmp2.lambda-boys; script=scripts/lmp2_lambda_boys_sympy.py; claim=S3: stationarity; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/boys.rs::{lambda_boys_rotation,lambda_boys_pair_gradient,lambda_boys_pair_angle}; rust_test=ferric-mo/src/boys.rs::lambda_boys_pair_gradient_matches_central_difference; registry=local-mp2 -->
 
 ### The Newton stage {#amplitude-lmp2-lambda-boys-newton}
 
@@ -1445,11 +1445,11 @@ rad. The step is measured with a second, tight solve (relative residual
 $10^{-12}$), because the loose solve of a Newton move ($10^{-3}$) leaves an
 error of $\lVert r\rVert/h$ along the flat mode.
 
-**The code.** `ferric-mp2/src/boys.rs::lambda_boys_solve` runs at most 100
-sweeps and then `ferric-mp2/src/boys.rs::lambda_boys_newton`. Its test and
+**The code.** `ferric-mo/src/boys.rs::lambda_boys_solve` runs at most 100
+sweeps and then `ferric-mo/src/boys.rs::lambda_boys_newton`. Its test and
 move, with the backtracking line search removed:
 
-<!-- excerpt: ferric-mp2/src/boys.rs::lambda_boys_newton -->
+<!-- excerpt: ferric-mo/src/boys.rs::lambda_boys_newton -->
 ```rust
 let noise = lambda_boys_grad_noise(x0, f0, lambda, &u, &gam);
 let g2 = antisym_dot(&gam, &gam).sqrt();
@@ -1539,9 +1539,9 @@ four reproduce canonical RI-MP2 to $4\times10^{-12}$ Ha.
 > | Proof | `scripts/lmp2_lambda_boys_sympy.py`, S5 and S6 |
 > | Negative control | the runner drops the factor 2 of $2[V_X, X]$ ("S5: Hessian") and steps along $+H^{-1}\gamma$ ("S6: Newton") |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/boys.rs::lambda_boys_hessian_vec` |
+> | Code | `ferric-mo/src/boys.rs::lambda_boys_hessian_vec` |
 >
-> <!-- verified: id=lmp2.lambda-boys-newton; script=scripts/lmp2_lambda_boys_sympy.py; claim=S5: Hessian; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/boys.rs::{lambda_boys_generator_gradient,lambda_boys_hessian_vec,lambda_boys_newton}; rust_test=ferric-mp2/src/boys.rs::lambda_boys_generator_gradient_and_hessian_match_finite_differences; registry=local-mp2 -->
+> <!-- verified: id=lmp2.lambda-boys-newton; script=scripts/lmp2_lambda_boys_sympy.py; claim=S5: Hessian; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/boys.rs::{lambda_boys_generator_gradient,lambda_boys_hessian_vec,lambda_boys_newton}; rust_test=ferric-mo/src/boys.rs::lambda_boys_generator_gradient_and_hessian_match_finite_differences; registry=local-mp2 -->
 
 ## Reproducibility and memory {#amplitude-lmp2-reproducibility-memory}
 
@@ -1549,7 +1549,7 @@ four reproduce canonical RI-MP2 to $4\times10^{-12}$ Ha.
   rayon. Each block is computed in the same arithmetic order whatever the
   schedule, so the product is bit-identical across thread counts.
 - The default assembly builds the global three-index tensor
-  $(N_{\mathrm{aux}}, n_on_v)$ once (`ferric-mp2/src/rimp2.rs::eri3_mo_ov_blocked`).
+  $(N_{\mathrm{aux}}, n_on_v)$ once (`ferric-mo/src/mo_stream.rs::eri3_mo_ov_blocked`).
   So amplitude-threshold LMP2 without `integral_direct` is not
   integral-direct and carries no scaling claim. The integral-direct path of
   section @sec:integral-direct removes that tensor.

@@ -202,11 +202,16 @@ fn check_window_rows(
     for k in (0..n_act).filter(|k| !rows.contains(k)) {
         c_pad.column_mut(k).fill(0.0);
     }
-    let pad =
-        ferric_mp2::rimp2::stream_dressed_mo_band(&mut src, &full.v_inv_sqrt, &c_pad, c_act, None)
-            .unwrap()
-            .into_shape_with_order((naux, n_act, n_act))
-            .unwrap();
+    let pad = ferric_mo::mo_stream::stream_dressed_mo_band(
+        &mut src,
+        &full.v_inv_sqrt,
+        &c_pad,
+        c_act,
+        None,
+    )
+    .unwrap()
+    .into_shape_with_order((naux, n_act, n_act))
+    .unwrap();
     assert!(
         same_bits(&flat(pad.slice(s![.., rows.clone(), ..])), &want_b),
         "{what}: the window's sums at the full build's shapes are not the full build's bits"

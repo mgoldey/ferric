@@ -7,7 +7,7 @@
 //! reclaim (cgroup `memory.stat`: `pgscan_direct≈2.0M`, `pgsteal_direct≈1.37M`,
 //! `workingset_refault_file≈1.29M`), and had to be killed manually. `[memory]
 //! budget_gb` already bounds the ERI3 AO-block transform (see
-//! `ferric_mp2::rimp2::eri3_mo_ov_blocked`) and the static eigensolve's panel
+//! `ferric_mo::mo_stream::eri3_mo_ov_blocked`) and the static eigensolve's panel
 //! (`static_eigs::panel_width`), but nothing checks the *other* large
 //! allocations that co-exist with those — most importantly the per-worker
 //! frequency-quadrature scratch in `energy::eval_eigenvalues_at_frequencies`,
@@ -20,7 +20,7 @@
 //! 1. The `RpaIntermediates` build (`compute_rpa_intermediates` /
 //!    `_spin`): the metric `V^{-1/2}` build (`metric_inverse_sqrt`, up to 3
 //!    co-resident `naux×naux` buffers on the `eigh` branch — see
-//!    `ferric_mp2::rimp2::eigh_inverse_sqrt`), plus the raw-AO-block →
+//!    `ferric_mo::metric::eigh_inverse_sqrt`), plus the raw-AO-block →
 //!    MO-tensor transform (`eri3_mo_ov_blocked`) which co-resides its
 //!    `(naux, nocc, nvir)` output with the dressed `b_ov` GEMM output of the
 //!    SAME shape (`rimp2.rs` lines ~499-504) — i.e. **two** `naux·nocc·nvir`
@@ -863,7 +863,7 @@ pub fn signed_quad_scratch_bytes(naux: usize, width: usize, n_workers: usize) ->
 }
 
 /// A [`ScanCharge`] adjusted for the terf long-range fit (Coulomb RI minus
-/// terfc RI, `ferric_mp2::rimp2::SignedBOv`).
+/// terfc RI, `ferric_mo::pair_blocks::SignedBOv`).
 ///
 /// The Coulomb `b_ov` of each spin (`held_b_ov_bytes` in all) stays resident
 /// for the whole scan and joins the persistent planes, which shrinks the

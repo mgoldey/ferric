@@ -316,13 +316,23 @@ pub(crate) fn add_re_column_dots(
     acc: &mut [f64],
 ) {
     acc.fill(0.0);
+    accumulate_re_column_dots(acc, a, b);
+    for (o, t) in out.iter_mut().zip(acc.iter()) {
+        *o += s * t;
+    }
+}
+
+/// `acc[g] += Re Σ_μ a[μ,g] b[μ,g]`, term by term in ascending `μ`, the sweep
+/// of [`add_re_column_dots`].
+pub(crate) fn accumulate_re_column_dots(
+    acc: &mut [f64],
+    a: ArrayView2<'_, Complex64>,
+    b: ArrayView2<'_, Complex64>,
+) {
     for (ra, rb) in a.rows().into_iter().zip(b.rows()) {
         for ((t, x), y) in acc.iter_mut().zip(ra.iter()).zip(rb.iter()) {
             *t += x.re * y.re - x.im * y.im;
         }
-    }
-    for (o, t) in out.iter_mut().zip(acc.iter()) {
-        *o += s * t;
     }
 }
 

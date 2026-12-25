@@ -26,6 +26,7 @@ ferric-core = { path = "../../crates/ferric-core" }
 ferric-integrals = { path = "../../crates/ferric-integrals" }
 ferric-scf = { path = "../../crates/ferric-scf" }
 ferric-dft = { path = "../../crates/ferric-dft" }
+ferric-mo = { path = "../../crates/ferric-mo" }
 ferric-mp2 = { path = "../../crates/ferric-mp2" }
 ferric-rpa = { path = "../../crates/ferric-rpa" }
 ferric-tensors = { path = "../../crates/ferric-tensors" }

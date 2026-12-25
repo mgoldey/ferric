@@ -366,6 +366,28 @@ where
     )
 }
 
+/// The G vectors of one chunk of a [`pair_ft_chunked`] pass over `prep`: as
+/// many as `chunk_budget_bytes` hold at the pair FT's own bytes and the sink's
+/// `extra_bytes_per_g`.
+///
+/// # Errors
+///
+/// The budget does not hold one G vector.
+pub(crate) fn pair_ft_chunk_len(
+    prep: &PreparedBasis,
+    chunk_budget_bytes: usize,
+    extra_bytes_per_g: usize,
+) -> Result<usize, FerricError> {
+    let nao = prep.nbasis();
+    let lmax = basis_lmax(prep);
+    let per_g = pair_ft_bytes_per_g(nao, lmax).saturating_add(extra_bytes_per_g);
+    Ledger::new(chunk_budget_bytes).check(
+        &format!("pair_ft chunk, one G vector (nao = {nao}, lmax = {lmax})"),
+        per_g,
+    )?;
+    Ok((chunk_budget_bytes / per_g).max(1))
+}
+
 /// [`pair_ft_chunked`] recording its sub-stages (`plan::SUB_PLAN`,
 /// `SUB_SETUP`, `SUB_KERNEL`), load-balance counters and the window counters
 /// ([`CTR_PARTIAL_WINDOW`], [`CTR_EMPTY_WINDOW`]) into `t` (observation
@@ -392,14 +414,7 @@ where
     if gvecs.is_empty() {
         return Ok(0);
     }
-    let nao = prep.nbasis();
-    let lmax = basis_lmax(prep);
-    let per_g = pair_ft_bytes_per_g(nao, lmax).saturating_add(extra_bytes_per_g);
-    Ledger::new(chunk_budget_bytes).check(
-        &format!("pair_ft chunk, one G vector (nao = {nao}, lmax = {lmax})"),
-        per_g,
-    )?;
-    let chunk = (chunk_budget_bytes / per_g).max(1);
+    let chunk = pair_ft_chunk_len(prep, chunk_budget_bytes, extra_bytes_per_g)?;
     let clock = StageClock::start();
     let plan = gamma_plan(cell, prep, gvecs, thresh)?;
     t.stop_sub(plan::SUB_PLAN, &clock);
@@ -437,14 +452,7 @@ where
     if gvecs.is_empty() {
         return Ok(0);
     }
-    let nao = prep.nbasis();
-    let lmax = basis_lmax(prep);
-    let per_g = pair_ft_bytes_per_g(nao, lmax).saturating_add(extra_bytes_per_g);
-    Ledger::new(chunk_budget_bytes).check(
-        &format!("pair_ft chunk, one G vector (nao = {nao}, lmax = {lmax})"),
-        per_g,
-    )?;
-    let chunk = (chunk_budget_bytes / per_g).max(1);
+    let chunk = pair_ft_chunk_len(prep, chunk_budget_bytes, extra_bytes_per_g)?;
     let gmax = max_gnorm(gvecs);
     let mut n_chunks = 0usize;
     for (c, gs) in gvecs.chunks(chunk).enumerate() {

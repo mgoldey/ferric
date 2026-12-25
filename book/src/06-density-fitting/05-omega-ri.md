@@ -14,7 +14,7 @@ its error is first order in the fitting residual.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-mp2/src/omega_ri.rs::{fit_dressing,omega_ri_dressing_from_metrics,RiFit}` |
+| Rust | `ferric-mo/src/omega_ri.rs::{fit_dressing,omega_ri_dressing_from_metrics,RiFit}` |
 | MP2 | `ferric-mp2/src/rimp2.rs::ri_mp2_fitted`, `ferric-mp2/src/omega_ri_cdd.rs::omega_ri_cdd_mp2` |
 | RPA | `ferric-rpa/src/lib.rs::{run_pdep_rpa_fitted,run_u_pdep_rpa_fitted}` |
 | Config | `[ri] metric = "erfc"`, `omega_bohr` (Bohr⁻¹); Python `run_omega_ri` |
@@ -118,9 +118,9 @@ at $\omega = 0.1$.
 > |---|---|
 > | Proof | `scripts/omega_ri_sympy.py`, claim 4 |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/omega_ri.rs::fit_dressing` |
+> | Code | `ferric-mo/src/omega_ri.rs::fit_dressing` |
 >
-> <!-- verified: id=df.omega-ri.order; script=scripts/omega_ri_sympy.py; claim=4; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/omega_ri.rs::fit_dressing -->
+> <!-- verified: id=df.omega-ri.order; script=scripts/omega_ri_sympy.py; claim=4; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/omega_ri.rs::fit_dressing -->
 
 What does this cost in energy? For water/cc-pVDZ (`examples/water-omega-ri-mp2.toml`)
 the RI-MP2 correlation energy is $-0.2040252384$ Eh with the Coulomb fit and
@@ -129,7 +129,7 @@ The papers recommend $\omega = 0.1$ Bohr⁻¹.
 
 ## The code {#omega-ri-fit-code}
 
-`ferric-mp2/src/omega_ri.rs::omega_ri_dressing_from_metrics` builds $D$ from the
+`ferric-mo/src/omega_ri.rs::omega_ri_dressing_from_metrics` builds $D$ from the
 two metrics (error mapping trimmed):
 
 ```rust
@@ -151,7 +151,7 @@ Ok(w.t().as_standard_layout().into_owned())                                   //
 ## Design choices {#omega-ri-fit-design}
 
 The fit is a parameter of the existing builders
-(`ferric-mp2/src/rimp2.rs::compute_rpa_intermediates_fitted`), not a new
+(`ferric-mo/src/intermediates.rs::compute_rpa_intermediates_fitted`), not a new
 pipeline: canonical MP2, the Laplace path and PDEP-RPA receive the dressed $B$
 and run unchanged. The algebra after $B$ stays dense, so in this code the fit
 changes the energy and leaves the cost where it is; the sparsity the erfc
@@ -168,9 +168,9 @@ integrals offer is not exploited.
 > |---|---|
 > | Proof | `scripts/omega_ri_sympy.py`, claim 5 |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/omega_ri.rs::omega_ri_dressing_from_metrics` |
+> | Code | `ferric-mo/src/omega_ri.rs::omega_ri_dressing_from_metrics` |
 >
-> <!-- verified: id=df.omega-ri.dressing; script=scripts/omega_ri_sympy.py; claim=5; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/omega_ri.rs::omega_ri_dressing_from_metrics -->
+> <!-- verified: id=df.omega-ri.dressing; script=scripts/omega_ri_sympy.py; claim=5; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/omega_ri.rs::omega_ri_dressing_from_metrics -->
 
 > **Verified equation {#eq:omega-ri-kernel-positive}** · the erfc kernel is positive definite
 >
@@ -181,9 +181,9 @@ integrals offer is not exploited.
 > |---|---|
 > | Proof | `scripts/omega_ri_sympy.py`, claim 1 |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/omega_ri.rs::fit_dressing` |
+> | Code | `ferric-mo/src/omega_ri.rs::fit_dressing` |
 >
-> <!-- verified: id=df.omega-ri.kernel; script=scripts/omega_ri_sympy.py; claim=1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/omega_ri.rs::fit_dressing -->
+> <!-- verified: id=df.omega-ri.kernel; script=scripts/omega_ri_sympy.py; claim=1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/omega_ri.rs::fit_dressing -->
 
 The script also checks both limits on the same closed-form model: as
 $\omega \to 0$ the energy approaches the Coulomb fit linearly in $\omega$

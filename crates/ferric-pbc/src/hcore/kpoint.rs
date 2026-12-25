@@ -83,6 +83,7 @@ use crate::lattice::Cell;
 use crate::pair_ft::residues::{pair_ft_residues_chunked, residue_coords};
 use crate::rsgdf::unordered_pairs;
 use crate::sr_rotation::{ColumnRotationMutant, RotatedBasis};
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
@@ -729,9 +730,9 @@ impl<'a> SrKCtx<'a> {
     /// ([`copy_block_herm`]); distinct unordered pairs own disjoint elements,
     /// so task finishing order cannot change a bit. One erfc 3-centre engine
     /// per rayon worker; the counts are integer sums (computed,
-    /// ordered-equivalent) and errors are returned in pair order. The
-    /// per-thread scratch is CHECKED on `ledger` (width independent of the
-    /// thread count). `mutant`: a test-only defect (`None` in production).
+    /// ordered-equivalent) and errors are returned in pair order. ONE task's
+    /// scratch is checked on `ledger`, and as many tasks run at once as it has
+    /// room for ([`WorkerWidth`]). `mutant`: a test-only defect (`None` in production).
     fn parallel(
         &self,
         ledger: &Ledger,
@@ -740,25 +741,25 @@ impl<'a> SrKCtx<'a> {
         let inp = self.inp;
         let (n, nk, nsh) = (inp.prep.nbasis(), self.nk(), inp.shells.len());
         let dmax = inp.shells.iter().map(|s| s.dim).max().unwrap_or(0) as u64;
-        let threads = rayon::current_num_threads();
+        const WALK: &str = "periodic_hcore_kpts short-range walk";
+        let one = bytes_of((nk as u64).saturating_mul(dmax * dmax), 16);
         ledger.check(
-            &format!("periodic_hcore_kpts SR per-thread scratch ({threads} threads, N_k = {nk})"),
-            bytes_of((nk as u64).saturating_mul(dmax * dmax), 16)
-                .saturating_mul(threads.saturating_add(1)),
+            &format!("periodic_hcore_kpts SR scratch of one task (N_k = {nk})"),
+            one,
         )?;
+        let width = WorkerWidth::admit(WALK, 0, one, ledger.remaining())?;
         let pool = sr_engine_pool(inp.prep, &self.site, inp.cfg.omega)?;
         let out = Mutex::new((0..nk).map(|_| czero(n)).collect::<Vec<_>>());
         let skip_diag = mutant == Some(KHcorePairMutant::SkipDiagonal);
         let pairs = unordered_pairs(nsh);
-        let counts: Vec<Result<usize, FerricError>> = pairs
-            .par_iter()
-            .map(|&(i1, i2)| {
-                if skip_diag && i1 == i2 {
-                    return Ok(0);
-                }
-                self.pair_task(&pool, i1, i2, &out, mutant)
-            })
-            .collect();
+        let task = |&(i1, i2): &(usize, usize)| {
+            if skip_diag && i1 == i2 {
+                return Ok(0);
+            }
+            self.pair_task(&pool, i1, i2, &out, mutant)
+        };
+        let walk = || pairs.par_iter().map(task).collect::<Vec<_>>();
+        let counts: Vec<Result<usize, FerricError>> = width.install(WALK, walk)?;
         let (n_triplets, n_ordered) = sum_s2_pair_counts(&pairs, counts)?;
         Ok((
             out.into_inner().unwrap_or_else(|e| e.into_inner()),

@@ -73,8 +73,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mo::intermediates::compute_rpa_intermediates;
 use ferric_mp2::drpa_amplitude::{amplitude_drpa, canonical_plasmon_drpa, AmplitudeDrpaConfig};
-use ferric_mp2::rimp2::compute_rpa_intermediates;
 use ferric_rpa::{
     config::DEFAULT_RPA_QUAD_POINTS, exact_drpa_config, run_pdep_rpa, run_pdep_rpa_energy,
     PdepRpaConfig, RpaEnergyRoute,

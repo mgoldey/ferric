@@ -6,7 +6,7 @@
 //! It screens which occupied triples `(i,j,k)` are evaluated by
 //! [`crate::ccsd_t_closed_shell`], attacking the `n_o³` triple count exactly as
 //! [`crate::dlpno_ccsd`] attacks the `n_o²` pair count and
-//! [`ferric_mp2::pair_domains`] attacks LinLCCD(hh)'s `n_o⁴` coupling block.
+//! [`ferric_mo::pair_domains`] attacks LinLCCD(hh)'s `n_o⁴` coupling block.
 //!
 //! It does **not** build per-triple PNO virtual bases. Real DLPNO-(T) evaluates
 //! each retained triple in a `[TNO]³` block whose dimension is far below `nv`,
@@ -94,10 +94,10 @@
 //! have SOME exploitable locality — the first TNOs discarded are measurably free
 //! (H2O/STO-3G at `t_cut_tno = 1e-4`: retention 0.986 for a 1.4e-20 Ha change) —
 //! it is just MILD, and so far too mild to pay for its own overhead at these
-//! sizes. See `ferric_mp2::pair_domains`' module doc.
+//! sizes. See `ferric_mo::pair_domains`' module doc.
 
 use ferric_core::FerricError;
-use ferric_mp2::pair_domains::{center_dist_sq, check_centers, check_cutoff};
+use ferric_mo::pair_domains::{center_dist_sq, check_centers, check_cutoff};
 use ndarray::Array2;
 
 /// Retained occupied triples `(i,j,k)` with `i <= j <= k`, plus their dense
@@ -360,7 +360,7 @@ mod tests {
     use ndarray::array;
 
     /// Four orbitals on a line at x = 0, 2, 20, 22 Bohr: two well-separated
-    /// clusters. Same fixture as `ferric_mp2::pair_domains`' tests.
+    /// clusters. Same fixture as `ferric_mo::pair_domains`' tests.
     fn two_clusters() -> Array2<f64> {
         array![
             [0.0, 0.0, 0.0],
@@ -704,7 +704,7 @@ mod tests {
         let c = two_clusters();
         let cut = 5.0;
         let d = build_triple_domains(&c, cut).unwrap();
-        let pd = ferric_mp2::pair_domains::build_pair_domains(&c, cut, f64::INFINITY).unwrap();
+        let pd = ferric_mo::pair_domains::build_pair_domains(&c, cut, f64::INFINITY).unwrap();
 
         for &(i, j, k) in &d.triples {
             if i == j || j == k || i == k {

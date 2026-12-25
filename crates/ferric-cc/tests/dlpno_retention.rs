@@ -14,7 +14,7 @@ use ferric_cc::pair_domains::{build_pair_domains, complete_pair_domains};
 use ferric_cc::pno::build_pno_transforms;
 use ferric_core::{basis, mol::Molecule, parallel::ParallelContext};
 use ferric_integrals::{basis_bridge::PreparedBasis, operator::Operator};
-use ferric_mp2::boys::boys_localize;
+use ferric_mo::boys::boys_localize;
 use ferric_scf::{
     rhf::{solve_rhf, RhfConfig},
     screening::SchwarzBounds,

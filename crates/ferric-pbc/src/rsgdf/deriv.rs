@@ -89,8 +89,8 @@
 
 use super::split::{LrAcc, LrChunk, LrForce, SplitPlan};
 use super::{
-    aux_ft_shells, check_obs_on_cell, gshells, pair_image_radius, require_pure_aux, LatticeWalker,
-    RsGdf, Stage, ENGINE_PRECISION,
+    aux_ft_shells, check_obs_on_cell, pair_image_radius, require_pure_aux, RsGdf, Stage,
+    ENGINE_PRECISION,
 };
 use crate::budget::{bytes_of, Ledger};
 use crate::hcore::{gvector_list_bytes, half_gvectors};
@@ -168,7 +168,7 @@ pub(crate) fn fit_densities(
     })?;
     let n = gdf.nao;
     let n2 = n * n;
-    let b = gdf.b();
+    let b = gdf.b()?;
     let w = gdf.metric_inv_sqrt();
     let nkeep = b.nrows();
     let naux = w.nrows();
@@ -379,17 +379,14 @@ pub(crate) fn fit_derivatives_with(
     check_obs_on_cell(cell, obs)?;
     require_pure_aux(aux, "RS-GDF forces")?;
     let stats = gdf.stats();
-    let st = Stage {
+    let st = Stage::new(
         cell,
-        obs,
-        aux,
-        obs_sh: gshells(obs, "RS-GDF forces orbital basis")?,
-        aux_sh: gshells(aux, "RS-GDF forces aux basis")?,
-        omega: stats.omega,
-        thresh: stats.precision,
-        sr_screen: gp.sr_screen,
-        walker: LatticeWalker::new(cell),
-    };
+        (obs, aux),
+        "RS-GDF forces",
+        stats.omega,
+        stats.precision,
+        gp.sr_screen,
+    )?;
     let n = obs.nbasis();
     let n2 = n * n;
     let naux = aux.nbasis();

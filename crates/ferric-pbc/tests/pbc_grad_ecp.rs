@@ -54,7 +54,7 @@
 
 mod common;
 
-use common::{gamma_config, max_abs_diff};
+use common::{gamma_config, least_budget, max_abs_diff, on_threads};
 use ferric_core::basis::{BasisSet, Shell};
 use ferric_core::ecp::{EcpDef, EcpShell, EcpTerm};
 use ferric_core::mol::{Atom, Molecule};
@@ -929,4 +929,45 @@ fn hi_compact_rhf_force_matches_fd_of_own_energy_and_catches_ecp_mutants() {
 #[ignore = "slow: full HI/LANL2DZ 6x6x7 (prototype system; ~14 s per ECP lattice-sum build in release), 13 hcore builds, 26 SCFs, 6 gradients; run in release with --ignored, serially"]
 fn hi_lanl2dz_rhf_force_matches_fd_of_own_energy_and_catches_ecp_mutants() {
     scf_fd_anchor(true);
+}
+
+/// The least budget of the ECP force and stress terms does not depend on the
+/// core count: what one thread runs, eight run too, to the same bits. Fails
+/// when an image's blocks are checked once per thread. (Capped ranges: a small
+/// image set.)
+#[test]
+fn ecp_derivatives_run_on_eight_threads_in_the_budget_of_one() {
+    let bs = hi_basis(false);
+    let cell = hi_cell(&MOVED, HI_A, &bs);
+    let p = prep(&cell, &bs);
+    let d = sym_density(p.nbasis());
+    let cfg = |budget: usize| PeriodicEcpConfig {
+        ecp_radius_cap: Some(7.5),
+        pair_radius_cap: Some(7.5),
+        budget_bytes: Some(budget),
+        ..PeriodicEcpConfig::with_precision(1e-6)
+    };
+    let force = |threads: usize, budget: usize| {
+        on_threads(threads, || {
+            periodic_ecp_gradient(&cell, &p, &cfg(budget), &d)
+        })
+    };
+    let strain = |threads: usize, budget: usize| {
+        on_threads(threads, || periodic_ecp_strain(&cell, &p, &cfg(budget), &d))
+    };
+    let least = least_budget((1, 1 << 26), |b| force(1, b));
+    let one = force(1, least).unwrap().expect("an ECP basis");
+    let eight = force(8, least).expect("force refused on eight threads only");
+    let eight = eight.expect("an ECP basis");
+    assert!(one.n_calls > 1, "one image: nothing runs side by side");
+    for (a, b) in one.grad.iter().zip(&eight.grad) {
+        assert_eq!(a.to_bits(), b.to_bits(), "force {a} vs {b}");
+    }
+    let least = least_budget((1, 1 << 26), |b| strain(1, b));
+    let (one, _) = strain(1, least).unwrap().expect("an ECP basis");
+    let eight = strain(8, least).expect("stress refused on eight threads only");
+    let (eight, _) = eight.expect("an ECP basis");
+    for (a, b) in one.iter().flatten().zip(eight.iter().flatten()) {
+        assert_eq!(a.to_bits(), b.to_bits(), "strain {a} vs {b}");
+    }
 }

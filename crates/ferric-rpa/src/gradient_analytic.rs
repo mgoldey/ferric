@@ -25,7 +25,8 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::{Operator, OperatorKind};
-use ferric_mp2::rimp2::{compute_rpa_intermediates, Mp2Intermediates};
+use ferric_mo::intermediates::compute_rpa_intermediates;
+use ferric_mp2::rimp2::Mp2Intermediates;
 use ferric_scf::result::ScfResult;
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::screening::SchwarzBounds;
@@ -469,11 +470,7 @@ pub fn rpa_analytic_gradient_from_rhf(
     }
     let _charge = plan.commit()?;
     let eps = rhf.eps_r();
-    let (first, nocc_total) = (ri.first_occ, ri.nocc_total);
-    let (eps_occ, eps_vir) = (
-        &eps[first..nocc_total],
-        &eps[nocc_total..nocc_total + ri.nvir],
-    );
+    let (eps_occ, eps_vir) = ri.orbital_space().active_energies(eps);
     let grid = build_quadrature(&cfg.quadrature, &[(eps_occ, eps_vir)])?;
     let dens = acc.time("frequency loop (Γ, P_oo, P_vv)", || {
         rpa_ri_densities(

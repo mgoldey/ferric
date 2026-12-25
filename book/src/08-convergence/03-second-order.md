@@ -18,14 +18,14 @@ quadratic model of the energy.
 | Symbol | Meaning | Code name |
 |---|---|---|
 | $\kappa_{ai}$ | occupied–virtual rotation, $C \leftarrow CU(\kappa)$ | `k`, `kappa` |
-| $U(\kappa)$ | Cayley unitary $(1 - \kappa/2)^{-1}(1 + \kappa/2)$ | `cayley_unitary` |
+| $U(\kappa)$ | Cayley unitary $(1 - \kappa/2)^{-1}(1 + \kappa/2)$ | `cayley_rotation` |
 | $g$ | the code's gradient, $f_{ai}$: a quarter of $\partial E/\partial\kappa_{ai}$ (RHF), half (UHF), not the $g$ of the notation page | `g` |
 | $\mathbf H\kappa$ | the code's Hessian product | `hessian_matvec_jk` (RHF), `hessian_matvec` (UHF) |
 | $\Delta_{\rm tr}$ | trust radius | the TRAH radius |
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-scf/src/rhf_newton.rs::{rhf_newton_step,hessian_matvec_jk}`, `ferric-scf/src/uhf_newton.rs::{uhf_newton_step,hessian_matvec}`, `ferric-scf/src/rohf_newton.rs::rohf_newton_step`, `ferric-scf/src/rohf_ah.rs::rohf_ah_step`, `ferric-scf/src/trah.rs::solve_trust_region`, `ferric-scf/src/cayley.rs::cayley_unitary` |
+| Rust | `ferric-scf/src/rhf_newton.rs::{rhf_newton_step,hessian_matvec_jk}`, `ferric-scf/src/uhf_newton.rs::{uhf_newton_step,hessian_matvec}`, `ferric-scf/src/rohf_newton.rs::rohf_newton_step`, `ferric-scf/src/rohf_ah.rs::rohf_ah_step`, `ferric-scf/src/trah.rs::solve_trust_region`, `ferric-core/src/orbital_rotation.rs::cayley_rotation` |
 | CLI | `[scf] soscf = true` (sets `newton_trigger` to $10^{-3}$), `[scf] trah_trigger` |
 | Python | `soscf=`, `trah_trigger=` on the SCF entry points |
 | Rust only | `RhfConfig::newton_trigger` at other values, `RhfConfig::ah_trigger` (ROHF) |
@@ -53,7 +53,7 @@ predicted energy change does, and so does a threshold on an eigenvalue
 
 $C \leftarrow CU(\kappa)$ with $\kappa$ antisymmetric, stored as $\kappa_{ai}$,
 and the Cayley unitary $U = (1 - \kappa/2)^{-1}(1 + \kappa/2)$
-(`cayley_unitary`). Two properties make it a valid parametrization.
+(`cayley_rotation`). Two properties make it a valid parametrization.
 
 It is orthogonal. Transpose $U$ and use $\kappa^{\mathsf T} = -\kappa$:
 $U^{\mathsf T} = (1 - \kappa/2)(1 + \kappa/2)^{-1}$. The factors are
@@ -200,27 +200,32 @@ Three points about it:
 
 ## The rotation in code {#second-order-rotation}
 
-The Cayley unitary needs one matrix inverse. The body of
-`ferric-scf/src/cayley.rs::cayley_unitary`, shown whole:
+The Cayley unitary needs one linear solve. The core of
+`ferric-core/src/orbital_rotation.rs::cayley_rotation`, without the BLAS
+thread scope and the error check:
 
 ```rust
-let mut a = Array2::<f64>::eye(n);
-a.scaled_add(-0.5, kappa);                                // 1 - k/2
-let mut u = with_blas_threads(opt_in_blas_threads(), || a.inv())
-    .map_err(|e| FerricError::Lapack(format!("Cayley inverse: {e}")))?; // (1 - k/2)^-1
-u *= 2.0;
-for i in 0..n {
-    u[(i, i)] -= 1.0;                                     // 2 (1 - k/2)^-1 - 1
+let mut a = Array2::from_shape_fn((n, n).f(), |(i, j)| {
+    f64::from(u8::from(i == j)) - 0.5 * kappa[(i, j)]     // 1 - k/2
+});
+let mut x = Array2::from_shape_fn((n, n).f(), |ij| kappa[ij]);
+lapack_sys::dgesv_(&n_i, &n_i, a.as_mut_ptr(), &n_i, ipiv.as_mut_ptr(),
+                   x.as_mut_ptr(), &n_i, &mut info);      // (1 - k/2) X = k
+let mut u = x.as_standard_layout().into_owned();
+for d in u.diag_mut() {
+    *d += 1.0;                                            // U = 1 + X
 }
 ```
 
-Why does the last line give $U$? Factor out the inverse:
-$2(1 - \kappa/2)^{-1} - 1 = (1 - \kappa/2)^{-1}\big(2 - (1 - \kappa/2)\big) = (1 - \kappa/2)^{-1}(1 + \kappa/2)$.
-One inverse and a diagonal update replace an inverse and a product.
+Why does the last line give $U$? Split the numerator:
+$1 + \kappa/2 = (1 - \kappa/2) + \kappa$, so
+$(1 - \kappa/2)^{-1}(1 + \kappa/2) = 1 + (1 - \kappa/2)^{-1}\kappa$.
+The solution $X$ is of the size of $\kappa$ and so is its rounding error, which
+leaves a small rotation exact to the rounding of the final sum.
 $1 - \kappa/2$ is never singular for antisymmetric $\kappa$: the eigenvalues of
 $\kappa$ are imaginary, so those of $1 - \kappa/2$ have real part 1. The
 exponential map would need an eigendecomposition; the Cayley map needs one
-matrix inverse and is exactly orthogonal.
+linear solve and is exactly orthogonal.
 
 ## The three steps {#second-order-three-steps}
 

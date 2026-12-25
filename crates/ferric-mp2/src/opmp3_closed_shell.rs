@@ -1086,7 +1086,7 @@ pub fn cs_mp3_energies(
     let job = run.job(Output::Energies);
     let d = decide_run(&job, job.name(), memory_budget_bytes)?;
     let peak_bytes = d.plan.peak_bytes();
-    let _charge = crate::rimp2::charge_mo_side(d.plan.label(), peak_bytes)?;
+    let _charge = ferric_mo::ov_store::charge_mo_side(d.plan.label(), peak_bytes)?;
     let stores = Stores::at(d.widths, job.tiers(d.widths, &d.tiers));
     Ok(CsMp3Energies {
         peak_bytes,
@@ -1154,7 +1154,7 @@ pub fn cs_opmp3_w(
     let job = run.job(Output::W);
     let d = decide_run(&job, job.name(), memory_budget_bytes)?;
     let peak = d.plan.peak_bytes();
-    let _charge = crate::rimp2::charge_mo_side(d.plan.label(), peak)?;
+    let _charge = ferric_mo::ov_store::charge_mo_side(d.plan.label(), peak)?;
     let stores = Stores::at(d.widths, job.tiers(d.widths, &d.tiers));
     run.run(d.widths, stores, peak)
 }

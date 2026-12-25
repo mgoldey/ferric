@@ -59,7 +59,7 @@ use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::hcore_ecp;
-use ferric_mp2::ao_eri::AoEri;
+use ferric_mo::ao_eri::AoEri;
 use ferric_scf::ScfResult;
 use ferric_tensors::store::{memory_only_notice, Panels, Residency, Tier};
 use ndarray::{s, Array2, ArrayView2};
@@ -873,7 +873,7 @@ impl<'a> CasScfProblem<'a> {
 }
 
 /// `J[D]` and `K[D]` from the AO block `(mn|ls)` in panels of its rows `m`
-/// ([`ferric_mp2::ao_eri::AoEri`]), `J_mn = Σ (mn|ls) D_ls`,
+/// ([`ferric_mo::ao_eri::AoEri`]), `J_mn = Σ (mn|ls) D_ls`,
 /// `K_mn = Σ (ml|ns) D_ls`.
 ///
 /// Parallel over the rows `m` of a panel: row `m` of `J` is the GEMV of the

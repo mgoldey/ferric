@@ -78,7 +78,7 @@ use ferric_integrals::dense_eri::dense_ao_eri;
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::site_basis::SiteBasis;
-use ferric_mp2::rimp2::compute_rpa_intermediates;
+use ferric_mo::intermediates::compute_rpa_intermediates;
 use ferric_pbc::dense_aft::{
     DenseAftEri, ExxDiv, DEFAULT_DENSE_AFT_MAX_BYTES, DEFAULT_DENSE_AFT_PRECISION,
 };
@@ -395,7 +395,7 @@ fn drpa_from_rsgdf_matches_dense_plasmon_in_the_trivial_aux_limit() {
         ANCHOR_QUAD,
     )
     .drpa_corr;
-    let b_ov = b_ov_from_ao_b(t.gdf.b(), nao, co, cv).unwrap();
+    let b_ov = b_ov_from_ao_b(&t.gdf.b().unwrap(), nao, co, cv).unwrap();
     let run = |b: Array2<f64>| {
         drpa_from_b_ov(b, None, &eo, &ev, ANCHOR_QUAD, Some(AMPLE))
             .unwrap()
@@ -407,10 +407,10 @@ fn drpa_from_rsgdf_matches_dense_plasmon_in_the_trivial_aux_limit() {
         "identity v_inv_sqrt changed E"
     );
     let spin = run(b_ov.mapv(|x| x / 2f64.sqrt())) - exact;
-    let cvcv = run(b_ov_from_ao_b(t.gdf.b(), nao, cv, cv).unwrap()) - exact;
+    let cvcv = run(b_ov_from_ao_b(&t.gdf.b().unwrap(), nao, cv, cv).unwrap()) - exact;
     let seven = SiteBasis::new(&anchor_sites(cell, &[0, 1, 2, 3, 4, 5, 6]), 0).unwrap();
     let g7 = RsGdf::build(cell, &t.prep, &seven.prep, &t.hc.s, &gdf_cfg(0.8)).unwrap();
-    let d7 = run(b_ov_from_ao_b(g7.b(), nao, co, cv).unwrap()) - exact;
+    let d7 = run(b_ov_from_ao_b(&g7.b().unwrap(), nao, co, cv).unwrap()) - exact;
     eprintln!(
         "mutants: spin factor 4->2 {spin:+.2e} (proto +1.5e-2); Cv⊗Cv {cvcv:+.2e} \
          (proto -6.3e-3); aux 7/8 {d7:+.2e} (proto +2.1e-8)"
@@ -430,7 +430,7 @@ fn drpa_second_order_term_is_direct_mp2_from_gamma_mp2() {
     let vm = madelung_constant(cell).unwrap();
     let c = t.rhf_dense.mos_r();
     let (co, cv) = (c.slice(s![.., ..2]), c.slice(s![.., 2..]));
-    let b_ov = b_ov_from_ao_b(t.gdf.b(), nao, co, cv).unwrap();
+    let b_ov = b_ov_from_ao_b(&t.gdf.b().unwrap(), nao, co, cv).unwrap();
     for (den, shift) in [(Shifted, -vm), (Unshifted, 0.0)] {
         let (eo, ev) = split_eps(&t.rhf_dense, 2, shift);
         let mcfg = GammaMp2Config {

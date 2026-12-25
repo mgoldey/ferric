@@ -387,7 +387,7 @@ fn dense_matches_projected_under_truncation() {
 }
 
 fn run_lanczos_eigensolve_benchmark(label: &str, xyz: &str, obs_name: &str, dfbs_name: &str) {
-    use ferric_mp2::rimp2::compute_rpa_intermediates;
+    use ferric_mo::intermediates::compute_rpa_intermediates;
     use ferric_rpa::static_eigs::operator_static_eigs;
     use ferric_rpa::sternheimer;
     use ferric_solve::{

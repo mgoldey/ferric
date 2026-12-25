@@ -65,7 +65,7 @@
 //!
 //! # Frozen core
 //!
-//! `frozen_core` goes through [`ferric_mp2::rimp2::active_occ`] (errors
+//! `frozen_core` goes through [`ferric_core::orbitals::active_occ`] (errors
 //! instead of underflowing). No periodic frozen-core measurement exists yet.
 //!
 //! # Memory
@@ -83,11 +83,12 @@ use crate::dense_aft::{DenseAftEri, ExxDiv};
 use crate::ewald::madelung_constant;
 use crate::lattice::Cell;
 use crate::rsgdf::RsGdf;
+use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::FerricError;
 pub use ferric_mp2::rimp2::SpinComponents;
-use ferric_mp2::rimp2::{active_occ, spin_components_from_b_ov, spin_components_from_g};
+use ferric_mp2::rimp2::{spin_components_from_b_ov, spin_components_from_g};
 use ferric_scf::result::{ScfResult, Spin};
-use ndarray::{s, Array2, ArrayView2};
+use ndarray::{s, Array2, ArrayBase, ArrayView2, Data, Ix2};
 
 /// Which occupied orbital energies the MP2 denominators use (module doc).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,8 +198,8 @@ pub struct GammaMp2Result {
 /// consumes. Result is standard layout; every intermediate is read by index
 /// or slice only (a `dot` output may be column-major when `nvir = 1`, e.g.
 /// H2/minimal — never flat-indexed here).
-pub fn b_ov_from_ao_b(
-    b: &Array2<f64>,
+pub fn b_ov_from_ao_b<S: Data<Elem = f64>>(
+    b: &ArrayBase<S, Ix2>,
     nao: usize,
     c_occ: ArrayView2<'_, f64>,
     c_vir: ArrayView2<'_, f64>,
@@ -293,8 +294,6 @@ pub fn gamma_mp2(
         )));
     }
     let nocc_total = (nelec / 2) as usize;
-    let nocc = active_occ(nocc_total, cfg.frozen_core)?;
-    let first_occ = cfg.frozen_core;
     let rhf = &*rhf.retained()?;
     let c = rhf.mos_r();
     let eps_in = rhf.eps_r();
@@ -306,7 +305,13 @@ pub fn gamma_mp2(
             eps_in.len()
         )));
     }
-    let nvir = nmo - nocc_total;
+    let space = OrbitalSpace::checked(nocc_total, nmo, cfg.frozen_core)?;
+    let OrbitalSpace {
+        nocc,
+        nvir,
+        first_occ,
+        ..
+    } = space;
 
     let madelung = madelung_constant(cell)?;
     let occ_shift = occupied_shift(cfg.reference_exxdiv, cfg.denominators, madelung);
@@ -315,24 +320,23 @@ pub fn gamma_mp2(
         *e += occ_shift;
     }
 
-    let c_occ = c.slice(s![.., first_occ..first_occ + nocc]);
-    let c_vir = c.slice(s![.., nocc_total..]);
+    let c_occ = space.active_occupied().columns(c);
+    let c_vir = space.virtuals().columns(c);
     let nov = nocc * nvir;
     let mut ledger = Ledger::new(crate::budget::resolve(cfg.budget_bytes));
 
     let (components, naux) = match ints {
         GammaMp2Integrals::RsGdf(gdf) => {
-            let b = gdf.b();
-            let naux = b.nrows();
-            if b.ncols() != nao * nao {
+            let (naux, n2) = gdf.b_dim();
+            if n2 != nao * nao {
                 return Err(FerricError::General(format!(
-                    "gamma_mp2: RS-GDF B has {} columns, the reference has nao = {nao}",
-                    b.ncols()
+                    "gamma_mp2: RS-GDF B has {n2} columns, the reference has nao = {nao}"
                 )));
             }
+            let half = gdf.b_ov_group_bytes(nocc, nvir);
             ledger.reserve(
-                &format!("Gamma MP2 half-transformed B[k,μ,a] (naux = {naux}, nao = {nao}, nvir = {nvir})"),
-                bytes_of((naux as u64).saturating_mul(nao as u64), nvir.saturating_mul(8)),
+                &format!("Gamma MP2 half-transformed B[k,μ,a] of one aux group (naux = {naux}, nao = {nao}, nvir = {nvir})"),
+                half,
             )?;
             ledger.reserve(
                 &format!("Gamma MP2 B[k,ia] (naux = {naux}, nocc = {nocc}, nvir = {nvir})"),
@@ -344,7 +348,7 @@ pub fn gamma_mp2(
                 ),
                 bytes_of(nvir as u64, nov.saturating_mul(8)),
             )?;
-            let b_ov = b_ov_from_ao_b(b, nao, c_occ, c_vir)?;
+            let b_ov = gdf.b_ov(c_occ, c_vir, half + ledger.remaining())?;
             (
                 spin_components_from_b_ov(&b_ov, &eps, nocc, nvir, first_occ, nocc_total),
                 Some(naux),

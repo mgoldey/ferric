@@ -18,8 +18,8 @@
 //!
 //! Integrals are chemist-notation MO blocks `(pq|rs) = Σ_P B^P_pq B^P_rs`
 //! built from the dressed RI 3-index blocks `B^P_pq` exactly as
-//! [`crate::ccsd`] does (same [`ferric_mp2::mo_transform`] quarter-transform +
-//! [`ferric_mp2::spinorbital::build_b`] metric dressing). We use the
+//! [`crate::ccsd`] does (same [`ferric_mo::mo_transform`] quarter-transform +
+//! [`ferric_mo::spinorbital::build_b`] metric dressing). We use the
 //! canonical-HF simplification: for RHF canonical orbitals the off-diagonal
 //! Fock matrix vanishes (`fov = foo_offdiag = fvv_offdiag = 0`), so every
 //! `fov`-contracted term in the Hirata equations drops and the `F`/`L`
@@ -91,9 +91,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{plan_ao_tensor, AoTier, DressedRi, AO_TENSOR_LABEL};
-use ferric_mp2::rimp2::active_occ;
-use ferric_mp2::spinorbital::{ri_ov_oo_vv, transpose_b};
+use ferric_mo::mo_transform::{plan_ao_tensor, AoTier, DressedRi, AO_TENSOR_LABEL};
+use ferric_mo::spinorbital::{ri_ov_oo_vv, transpose_b};
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::contract::ladder::{
     packed_dense_ladder, packed_ladder_scratch_elems, packed_vacbd, packed_w_elems,
@@ -825,10 +824,10 @@ fn cs_shape(
     let nbas = obs.nbasis();
     // The equations have no occupied-virtual Fock term.
     crate::helpers::require_hf_reference(rhf, "closed-shell CCSD (run solve_rhf)")?;
-    let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
+    let space = crate::helpers::closed_shell_space(mol, rhf, cfg.frozen_core)?;
     Ok(CsCcsdShape {
-        no: active_occ(nocc_total, cfg.frozen_core)?,
-        nv: nmo - nocc_total,
+        no: space.nocc,
+        nv: space.nvir,
         nbas,
         naux: dfbs.nbasis(),
         diis_subspace: cfg.diis_subspace,
@@ -1232,15 +1231,9 @@ pub(crate) fn solve(
     )?;
     let shape = cs_shape(mol, obs, dfbs, rhf, cfg)?;
     let (no, nv) = (shape.no, shape.nv); // spatial active occ / virtual
-    let first_occ = cfg.frozen_core;
-    let nocc_total = first_occ + no;
-
-    let eps = rhf.eps_r();
-    let c = rhf.mos_r();
-    let c_occ = c.slice(ndarray::s![.., first_occ..nocc_total]).to_owned();
-    let c_vir = c
-        .slice(ndarray::s![.., nocc_total..nocc_total + nv])
-        .to_owned();
+    let space = rhf.closed_shell_space(mol, cfg.frozen_core)?;
+    let (eo, ev) = space.active_energies(rhf.eps_r());
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
 
     // Fail-fast size guard: the plan and the route are one decision (see
     // `cs_ccsd_memory_plan`, `plan_ladder`). `_charge` lives to the end.
@@ -1338,8 +1331,6 @@ pub(crate) fn solve(
 
     // orbital energies (spatial) and denominators
     let tok = phases.begin("setup: denominators + MP2 guess");
-    let eo: Vec<f64> = (0..no).map(|i| eps[first_occ + i]).collect();
-    let ev: Vec<f64> = (0..nv).map(|a| eps[nocc_total + a]).collect();
     let mut dia = ArrayD::zeros(IxDyn(&[no, nv]));
     for i in 0..no {
         for a in 0..nv {
@@ -1954,7 +1945,7 @@ pub fn expand_amplitudes_to_spin_orbital(
     let (no, nv) = (t1.shape()[0], t1.shape()[1]);
     let (no2, nv2) = (2 * no, 2 * nv);
     // spin(p) = p % 2 (0 = α), spat(p) = p / 2 — the convention in
-    // `ferric_mp2::spinorbital`.
+    // `ferric_mo::spinorbital`.
     let spin = |p: usize| p % 2;
     let spat = |p: usize| p / 2;
 

@@ -1,6 +1,7 @@
 //! The segmented low-`l` kernel against libint2, integral by integral.
 
 use super::*;
+use crate::boys_function::tests::{edge_basis, EDGE_T};
 use crate::engine::Engine;
 use crate::engine_pool::ERI_PRECISION;
 use crate::operator::Operator;
@@ -88,81 +89,17 @@ fn kernel_matches_libint_on_segmented_and_general_shells() {
 }
 
 /// One-primitive shells placed so the Boys argument hits 0, grid points,
-/// the nearest-point switch and both sides of the asymptotic switch at 40;
+/// the nearest-point switch and both sides of the asymptotic switch at 44;
 /// tight × diffuse contracted pairs on top.
 #[test]
 fn kernel_matches_libint_at_boys_edges_and_extreme_exponents() {
-    let shell = |l: i32, e: f64| Shell {
-        l,
-        pure: l != 1,
-        exponents: vec![e],
-        coefficients: vec![1.0],
-    };
-    let mut bs = BasisSet {
-        name: "seg-kernel-test".into(),
-        shells: HashMap::new(),
-        ecps: HashMap::new(),
-    };
-    bs.shells.insert(1, vec![shell(0, 1.0), shell(1, 1.0)]);
-    bs.shells.insert(
-        2,
-        vec![
-            shell(0, 1.0),
-            Shell {
-                l: 0,
-                pure: true,
-                exponents: vec![1e4, 0.01],
-                coefficients: vec![0.3, 0.8],
-            },
-            shell(1, 0.03),
-        ],
-    );
-    for t in [
-        0.0f64, 1e-9, 0.05, 0.05000001, 0.1, 0.15, 3.25, 17.35, 39.9, 39.95, 39.99999, 40.0,
-        40.00001, 41.0, 60.0,
-    ] {
+    let bs = edge_basis(false);
+    for t in EDGE_T {
         let r_ang = t.sqrt() / ferric_core::units::ANGSTROM_TO_BOHR;
         let xyz = format!("2\nedge\nH 0 0 0\nHe 0.1 -0.2 {r_ang:.17}\n");
         let m = Molecule::parse_xyz(&xyz, 0, 2).unwrap();
         let prep = PreparedBasis::new(&m, &bs).unwrap();
         check(&prep, &format!("edge T = {t}"));
-    }
-}
-
-#[test]
-fn boys_table_matches_libint() {
-    let mut ts: Vec<f64> = vec![
-        0.0,
-        1e-12,
-        39.95,
-        39.99999999,
-        40.0,
-        40.0000001,
-        55.0,
-        117.0,
-    ];
-    for k in 0..400 {
-        let t0 = k as f64 * 0.1;
-        ts.extend([
-            t0,
-            t0 + 0.0499999999,
-            t0 + 0.05,
-            t0 + 0.0500000001,
-            t0 + 0.0731,
-        ]);
-    }
-    for &t in &ts {
-        let lib = crate::engine::boys_fm_chebyshev7(t, 2).unwrap();
-        let ours = boys_for_tests(t, 2);
-        for m in 0..3 {
-            let rel = (ours[m] - lib[m]).abs() / lib[m].abs();
-            assert!(
-                rel < 5e-15,
-                "F_{m}({t}): {} vs libint {} (rel {rel:e})",
-                ours[m],
-                lib[m]
-            );
-        }
     }
 }
 

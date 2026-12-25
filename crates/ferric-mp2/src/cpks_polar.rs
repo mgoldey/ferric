@@ -11,7 +11,7 @@
 //! diagnostics.
 
 use ferric_core::mol::Molecule;
-use ferric_core::orbitals::{active_vir, OrbitalSpace};
+use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -111,7 +111,11 @@ fn solve_cphf_cg_to(
     // below (up to max_iter=200 calls), instead of build_jk constructing a
     // fresh pool per call. Reduction order is unchanged, so results stay
     // bit-identical across thread counts.
-    let pool = ferric_scf::engine_pool::EnginePool::new(bounds.op, prep, 1e-14)?;
+    let pool = ferric_scf::engine_pool::EnginePool::new(
+        bounds.op,
+        prep,
+        ferric_integrals::engine_pool::eri_precision(),
+    )?;
 
     // compute_az_product returns twice the (A+B − Δε) coupling (its D^z is the
     // symmetric z density), hence the ½.
@@ -175,19 +179,8 @@ pub(crate) fn dipole_ov_mo(
     c: &Array2<f64>,
     orb: &OrbitalSpace,
 ) -> Result<[Array2<f64>; 3], FerricError> {
-    let OrbitalSpace {
-        nocc,
-        nvir,
-        nocc_total,
-        first_occ,
-    } = *orb;
     let dip_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + nocc])
-        .to_owned();
-    let c_vir = c
-        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
-        .to_owned();
+    let (c_occ, c_vir) = orb.active_blocks(c)?;
     Ok(std::array::from_fn(|d| {
         c_occ.t().dot(&dip_ao[d]).dot(&c_vir)
     }))
@@ -209,9 +202,8 @@ pub fn mp2_polarizability_analytic_hf(
     ferric_scf::occupations::require_gap(mol, rhf, "HF polarizability")?;
     let c = rhf.mos_r();
     let eps = rhf.eps_r();
-    let nocc = (mol.nelec() / 2) as usize;
-    let nvir = active_vir(c, nocc)?;
-    let orb = OrbitalSpace::new(nocc, nvir, nocc, 0);
+    let orb = rhf.closed_shell_space(mol, 0)?;
+    let (nocc, nvir) = (orb.nocc, orb.nvir);
     // No RiMp2Config reachable on this pure-HF-α path — hoist ONE resolve
     // here (not per CG iteration / per axis) rather than re-resolving inside
     // solve_cphf_cg's CG loop.
@@ -284,11 +276,10 @@ pub fn debug_dd_norms(
     h: f64,
 ) -> Result<(f64, f64, f64), FerricError> {
     let nbas = obs.nbasis();
-    let nocc = (mol.nelec() / 2) as usize;
     let c = rhf.mos_r();
-    let nvir = active_vir(c, nocc)?;
     let eps = rhf.eps_r();
-    let orb = OrbitalSpace::new(nocc, nvir, nocc, 0);
+    let orb = rhf.closed_shell_space(mol, 0)?;
+    let (nocc, nvir) = (orb.nocc, orb.nvir);
     // No RiMp2Config reachable on this diagnostic path — hoist ONE resolve
     // (not per CG iteration) rather than re-resolving inside solve_cphf_cg's
     // CG loop.
@@ -358,11 +349,10 @@ pub fn debug_dd_traces(
     h: f64,
 ) -> Result<([f64; 3], [f64; 3]), FerricError> {
     let nbas = obs.nbasis();
-    let nocc = (mol.nelec() / 2) as usize;
     let c = rhf.mos_r();
-    let nvir = active_vir(c, nocc)?;
     let eps = rhf.eps_r();
-    let orb = OrbitalSpace::new(nocc, nvir, nocc, 0);
+    let orb = rhf.closed_shell_space(mol, 0)?;
+    let (nocc, nvir) = (orb.nocc, orb.nvir);
     let dip_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
     // No RiMp2Config reachable on this diagnostic path — hoist ONE resolve
     // (not per CG iteration) rather than re-resolving inside solve_cphf_cg's
@@ -594,14 +584,8 @@ fn first_order_fock_response(
     r_ao: &Array2<f64>,
     budget_bytes: usize,
 ) -> Result<Array2<f64>, FerricError> {
-    let OrbitalSpace {
-        nocc,
-        nvir,
-        nocc_total,
-        first_occ,
-    } = *orb;
-    let c_occ = c.slice(ndarray::s![.., first_occ..first_occ + nocc]);
-    let c_vir = c.slice(ndarray::s![.., nocc_total..nocc_total + nvir]);
+    let c_occ = orb.active_occupied().columns(c);
+    let c_vir = orb.virtuals().columns(c);
     let r_vo = c_vir.t().dot(r_ao).dot(&c_occ);
     let (u, resid, iters, conv) = solve_cphf_cg(c, &(-&r_vo), obs, bounds, orb, eps, budget_bytes)?;
     if !conv {
@@ -810,7 +794,7 @@ fn guard_full_mo_eri(
         ferric_core::memory::resolve_budget_bytes(explicit_budget),
     )?;
     ferric_tensors::store::memory_only_notice(&label, peak)?;
-    crate::rimp2::charge_mo_side(&label, peak)
+    ferric_mo::ov_store::charge_mo_side(&label, peak)
 }
 
 /// Full-MO ERI (pq|rs) from the dressed B tensor. (nmo^4 — small systems only.)

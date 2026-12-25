@@ -1,5 +1,5 @@
-"""Gauss-Legendre points, Becke weights, Löwdin orthonormalization, the Cayley
-rotation and the thread-independent sum, each against its definition."""
+"""Gauss-Legendre points, the Boys function, Becke weights, Löwdin
+orthonormalization, the Cayley rotation and the thread-independent sum, each against its definition."""
 
 import ferric
 import numpy as np
@@ -29,6 +29,31 @@ def test_gauss_legendre_frequency_is_the_mapped_rule():
     assert abs(2 / np.pi * np.sum(dw * 0.7 / (om**2 + 0.49)) - 1) < 1e-13
     with pytest.raises(ValueError):
         ferric.gauss_legendre_frequency(5, u0=0.0)
+
+
+def test_boys_function_at_known_values():
+    """Values from mpmath at 50 digits, on both sides of every switch."""
+    known = {
+        0.0: (1.0, 0.2, 0.034482758620689655),
+        3.7: (0.4577223969254835, 0.020380615695487964, 0.0011137032092080124),
+        34.99: (0.14982109588297673, 9.177963957711098e-05, 4.734096586550551e-13),
+        35.0: (0.14979969134027404, 9.17140967389339e-05, 4.714522583668417e-13),
+        200.0: (0.06266570686577501, 1.1749820037332815e-06, 4.9831343372143685e-24),
+    }
+    t, want = np.array(list(known)), np.array(list(known.values()))
+    exact = ferric.boys_function(t, 14, reference=True)
+    assert exact.shape == (5, 15)
+    np.testing.assert_array_equal(exact[:, [0, 2, 14]], want)
+    np.testing.assert_allclose(ferric.boys_function(t, 14), exact, rtol=2.5e-15)
+    # The highest order alone is one Taylor sum: two roundings.
+    t = np.linspace(0, 60, 4001)
+    f0 = ferric.boys_function(t, 0)
+    np.testing.assert_allclose(f0, ferric.boys_function(t, 0, True), rtol=3e-16)
+    for bad in ((np.array([-1.0]), 0), (np.array([np.nan]), 0), (t, 17)):
+        with pytest.raises(ValueError):
+            ferric.boys_function(*bad)
+    with pytest.raises(ValueError):
+        ferric.boys_function(np.array([601.0]), 0, reference=True)
 
 
 def test_becke_weights_partition_unity():
@@ -129,6 +154,10 @@ def test_cayley_rotation_is_its_definition():
     u = ferric.cayley_rotation(k)
     np.testing.assert_allclose(u, np.linalg.solve(one - k / 2, one + k / 2), atol=1e-13)
     np.testing.assert_allclose(u.T @ u, one, atol=1e-13)
+    # A small rotation is the rounded 1 + k + k^2/2 + k^3/4 + ...
+    k *= 1e-4
+    small = k @ k @ k / 4 + k @ k / 2 + k + one
+    np.testing.assert_allclose(ferric.cayley_rotation(k), small, rtol=0, atol=3e-16)
     with pytest.raises(ValueError, match="antisymmetric"):
         ferric.cayley_rotation(np.ones((3, 3)))
 

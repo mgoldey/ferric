@@ -35,7 +35,7 @@ import numpy as np
 from protokit import df_inputs, mol_from_xyz, rhf_reference
 
 COL_BLOCK = 128  # ferric_core::linalg::PAR_GEMM_COL_BLOCK
-CHUNK = 256  # ferric_mp2::rimp2::MO_STREAM_CHUNK
+CHUNK = 256  # ferric_mo::mo_rows::MO_STREAM_CHUNK
 
 
 def balanced_cuts(weights, size):

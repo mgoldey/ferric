@@ -1,11 +1,11 @@
 //! `run_omega_ri`: the omega-RI (erfc-attenuated metric) fit for canonical
 //! RI-MP2, omega-RI-CDD-(SOS-)MP2 and omega-RI RPA. One entry point: every
 //! method differs only in what consumes the shared dressed `B` tensor
-//! (`ferric_mp2::omega_ri::fit_dressing`).
+//! (`ferric_mo::omega_ri::fit_dressing`).
 
 use super::*;
 use crate::frozen_core::FrozenCoreArg;
-use ferric_mp2::omega_ri::RiFit;
+use ferric_mo::omega_ri::RiFit;
 use ferric_mp2::omega_ri_cdd::{omega_ri_cdd_mp2_on, CddEnergy, OmegaRiCddConfig, PseudoOrbitals};
 
 #[pyclass(frozen)]

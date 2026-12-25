@@ -1,6 +1,10 @@
 //! ROKS regression suite — restricted-open Kohn-Sham DFT (spin-pure ⟨S²⟩).
 //!
-//! PySCF references generated with `dft.ROKS(mol, xc=...); grids.level = 5`.
+//! References: PySCF 2.13.1 `dft.ROKS` with ferric's bundled cc-pVDZ, exact
+//! Coulomb and exchange and a 150x590 unpruned grid (100x194 for VV10), converged
+//! by the second-order solver from two starting guesses. PySCF's default DIIS
+//! does not converge OH with LDA (100 cycles end 3.6 mHa too high), so
+//! `mf.newton()` is needed to regenerate them.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -11,98 +15,80 @@ use ferric_scf::rhf::RhfConfig;
 use ferric_scf::rohf::solve_rohf;
 use ferric_scf::screening::SchwarzBounds;
 
-fn run(xc: &str, xyz: &str, mult: usize, basis_name: &str) -> f64 {
-    use ferric_core::FerricError;
-    let mol = Molecule::parse_xyz(xyz, 0, mult).unwrap();
-    let bs = basis::bundled(basis_name).unwrap();
+const H: &str = "1\nH\nH 0 0 0\n";
+const OH: &str = "2\nOH\nO 0 0 0\nH 0 0 0.97\n";
+
+/// Bound for wB97X-V: ROKS fits range-separated exchange (RI-K), which moves H
+/// and OH by about 1e-5 Ha from the exact-exchange reference.
+const RSH_TOL: f64 = 2e-5;
+
+/// Converged cc-pVDZ ROKS energy of a doublet, checked against `pyscf`.
+fn assert_matches_pyscf(xc: &str, xyz: &str, pyscf: f64, tol: f64) {
+    let mol = Molecule::parse_xyz(xyz, 0, 2).unwrap();
+    let bs = basis::bundled("cc-pvdz").unwrap();
     let prep = PreparedBasis::new(&mol, &bs).unwrap();
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let cfg = RhfConfig::default()
         .with_xc(xc)
-        .with_energy_conv(1e-6)
-        .with_density_conv(1e-3)
+        .with_energy_conv(1e-9)
+        .with_density_conv(1e-7)
         .with_max_iter(400);
-    // Doublet OH at LDA/PBE develops a DIIS plateau where err_max won't drop
-    // below ~1e-3 (and oscillates), so SCF returns Err(ScfConvergence) even
-    // though the energy is converged to ~1 mHa. Accept the plateau energy.
-    match solve_rohf(&ParallelContext::default(), &mol, &prep, op, &bounds, &cfg) {
-        Ok(res) => {
-            eprintln!(
-                "ROKS {xc} {xyz} (mult={mult}, {basis_name}): E = {:.8} ({} iter, converged)",
-                res.energy, res.iterations
-            );
-            res.energy
-        }
-        Err(FerricError::ScfConvergence {
-            iterations,
-            last_energy,
-        }) => {
-            eprintln!("ROKS {xc} {xyz} (mult={mult}, {basis_name}): E = {:.8} (plateaued after {iterations} iter)",
-                      last_energy);
-            last_energy
-        }
-        Err(e) => panic!("ROKS unexpected error: {e:?}"),
-    }
+    let res = solve_rohf(&ParallelContext::default(), &mol, &prep, op, &bounds, &cfg)
+        .unwrap_or_else(|e| panic!("ROKS {xc}: {e:?}"));
+    let d = res.energy - pyscf;
+    eprintln!(
+        "ROKS {xc} {}: E = {:.9} ({} iter), PySCF {pyscf:.9}, difference {d:.1e}",
+        xyz.lines().nth(1).unwrap(),
+        res.energy,
+        res.iterations
+    );
+    assert!(res.converged, "ROKS {xc} did not converge");
+    assert!(
+        d.abs() < tol,
+        "ROKS {xc}: E = {:.9}, PySCF {pyscf:.9}, difference {d:.2e} >= {tol:.0e}",
+        res.energy
+    );
 }
 
-// H atom: ROKS should reduce to UKS (1 unpaired electron, no closed shell).
+// H atom: ROKS equals UKS (one unpaired electron, no closed shell).
 #[test]
 fn roks_h_atom_ccpvdz_lda() {
-    let e = run("LDA", "1\nH\nH 0 0 0\n", 2, "cc-pvdz");
-    assert!((e - (-0.47747)).abs() < 5e-4, "got E = {e}");
+    assert_matches_pyscf("LDA", H, -0.477466856, 1e-6);
 }
 
 #[test]
 fn roks_h_atom_ccpvdz_pbe() {
-    let e = run("PBE", "1\nH\nH 0 0 0\n", 2, "cc-pvdz");
-    assert!((e - (-0.49863)).abs() < 5e-4, "got E = {e}");
+    assert_matches_pyscf("PBE", H, -0.498628118, 1e-6);
 }
 
 #[test]
 fn roks_h_atom_ccpvdz_b3lyp() {
-    let e = run("B3LYP", "1\nH\nH 0 0 0\n", 2, "cc-pvdz");
-    assert!((e - (-0.50126)).abs() < 5e-4, "got E = {e}");
-}
-
-// OH (²Π): genuine ROKS — closed shell (4 doubly-occ) + 1 singly-α-occ.
-#[test]
-fn roks_oh_doublet_ccpvdz_lda() {
-    let e = run("LDA", "2\nOH\nO 0 0 0\nH 0 0 0.97\n", 2, "cc-pvdz");
-    // PySCF ROKS LDA: -75.15555
-    // ferric ROKS lands within ~5 mHa of PySCF ROKS (DIIS plateau drifts
-    // ~1-5 mHa run-to-run depending on thread interleaving), but safely
-    // above the spin-contaminated UKS minimum at -75.159.
-    assert!((e - (-75.15555)).abs() < 1e-2, "got E = {e}");
-}
-
-#[test]
-fn roks_oh_doublet_ccpvdz_pbe() {
-    let e = run("PBE", "2\nOH\nO 0 0 0\nH 0 0 0.97\n", 2, "cc-pvdz");
-    // PySCF ROKS PBE: -75.64176
-    // PBE doublet OH plateau lands ~5 mHa off PySCF — DIIS oscillates around
-    // the right region but doesn't quite settle. Looser tolerance acknowledges
-    // this is a known ROHF convergence quirk (separate followup).
-    assert!((e - (-75.64176)).abs() < 1e-2, "got E = {e}");
+    assert_matches_pyscf("B3LYP", H, -0.501257937, 1e-6);
 }
 
 #[test]
 fn roks_h_atom_ccpvdz_wb97x_v() {
-    let e = run("wB97X-V", "1\nH\nH 0 0 0\n", 2, "cc-pvdz");
-    // PySCF ROKS wB97X-V H/cc-pvdz: -0.49962
-    assert!((e - (-0.49962)).abs() < 5e-4, "got E = {e}");
+    assert_matches_pyscf("wB97X-V", H, -0.499621017, RSH_TOL);
+}
+
+// OH (²Π): closed shell (4 doubly occupied) plus one singly occupied orbital.
+#[test]
+fn roks_oh_doublet_ccpvdz_lda() {
+    assert_matches_pyscf("LDA", OH, -75.158358758, 1e-6);
 }
 
 #[test]
-fn roks_oh_doublet_ccpvdz_wb97x_v() {
-    let e = run("wB97X-V", "2\nOH\nO 0 0 0\nH 0 0 0.97\n", 2, "cc-pvdz");
-    // PySCF ROKS wB97X-V OH/cc-pvdz: -75.70232
-    assert!((e - (-75.70232)).abs() < 2e-3, "got E = {e}");
+fn roks_oh_doublet_ccpvdz_pbe() {
+    assert_matches_pyscf("PBE", OH, -75.643637028, 1e-6);
 }
 
 #[test]
 fn roks_oh_doublet_ccpvdz_b3lyp() {
-    let e = run("B3LYP", "2\nOH\nO 0 0 0\nH 0 0 0.97\n", 2, "cc-pvdz");
-    // PySCF ROKS B3LYP: -75.73051
-    assert!((e - (-75.73051)).abs() < 3e-3, "got E = {e}");
+    assert_matches_pyscf("B3LYP", OH, -75.730506794, 1e-6);
+}
+
+#[test]
+fn roks_oh_doublet_ccpvdz_wb97x_v() {
+    assert_matches_pyscf("wB97X-V", OH, -75.702319349, RSH_TOL);
 }

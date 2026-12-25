@@ -179,10 +179,10 @@ mod inner {
         op: ferric_integrals::operator::Operator,
         rhf: &ferric_scf::ScfResult,
         (config, ao_budget): (&crate::config::PdepRpaConfig, usize),
-    ) -> Result<ferric_mp2::rimp2::RpaIntermediates, FerricError> {
+    ) -> Result<ferric_mo::intermediates::RpaIntermediates, FerricError> {
         let ao = crate::b_ov_store::ao_source_budget(ao_budget, dfbs.nbasis(), obs.nbasis())?;
         let spaces = rhf.orbital_spaces(mol, config.frozen_core)?;
-        ferric_mp2::rimp2::compute_rpa_intermediates(obs, dfbs, op, rhf, &spaces, Some(ao))
+        ferric_mo::intermediates::compute_rpa_intermediates(obs, dfbs, op, rhf, &spaces, Some(ao))
     }
 
     /// MPI-distributed top-level PDEP-RPA energy calculation.
@@ -224,12 +224,7 @@ mod inner {
         let freq = charge.reserve_drpa_phase();
         let freq = agree_ok(ctx, freq, "PDEP-RPA eigensolve charge")?;
         let b_ov = &inter.b_ov;
-        let nocc = inter.nocc;
-        let nvir = inter.nvir;
-        let first_occ = inter.first_occ;
-        let nocc_total = inter.nocc_total;
-        let eps_occ: Vec<f64> = rhf.eps_r()[first_occ..first_occ + nocc].to_vec();
-        let eps_vir: Vec<f64> = rhf.eps_r()[nocc_total..nocc_total + nvir].to_vec();
+        let (eps_occ, eps_vir) = inter.orbital_space().active_energies(rhf.eps_r());
 
         // Steps 1-5: shared, replicated eigensolve (same function the serial
         // path uses).
@@ -244,7 +239,7 @@ mod inner {
         let eigenvalues_freq = eval_eigenvalues_at_frequencies_mpi(
             ctx,
             (&stage.eigenvectors, b_ov),
-            (&eps_occ, &eps_vir),
+            (eps_occ, eps_vir),
             &stage.quad_freqs,
             freq,
         )?;
@@ -253,7 +248,7 @@ mod inner {
             Some(eval_inv_dielectric_matrices_mpi(
                 ctx,
                 (&stage.eigenvectors, b_ov),
-                (&eps_occ, &eps_vir),
+                (eps_occ, eps_vir),
                 &stage.quad_freqs,
                 (freq, charge.stack),
             )?)

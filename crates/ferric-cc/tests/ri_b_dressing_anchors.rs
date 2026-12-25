@@ -44,12 +44,12 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mo::mo_transform::{whitened_oo_vv, AoTier};
 use ferric_mp2::attenuated::{attenuated_ri_mp2, AttenuatedMp2Config};
 use ferric_mp2::laplace::{
     laplace_ri_mp2, laplace_sos_mp2, LaplaceMp2, SosFormulation, SosMp2Config,
 };
 use ferric_mp2::lccd_cepa0::{lccd, LccdConfig};
-use ferric_mp2::mo_transform::{whitened_oo_vv, AoTier};
 use ferric_mp2::mp3::mp3_energy;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -304,7 +304,7 @@ fn mp2_family_matches_recorded() {
     );
 }
 
-/// `ferric_mp2::rimp2::MO_STREAM_CHUNK` (crate-private): the aux rows per
+/// `ferric_mo::mo_rows::MO_STREAM_CHUNK` (crate-private): the aux rows per
 /// dressing chunk.
 const MO_STREAM_CHUNK: usize = 256;
 
@@ -376,7 +376,7 @@ fn multi_chunk_dressing_matches_the_single_gemm_product() {
         x
     };
     let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, &s.dfbs).unwrap();
-    let chol = ferric_mp2::rimp2::cholesky_inverse_sqrt(&v2c).unwrap();
+    let chol = ferric_mo::metric::cholesky_inverse_sqrt(&v2c).unwrap();
     let b_ov = chol.dot(&mo_rows(&c_occ, &c_vir));
 
     // Closed-shell RI-MP2 from the reference B.
@@ -420,7 +420,7 @@ fn multi_chunk_dressing_matches_the_single_gemm_product() {
     let m3 = mp3_energy(&s.mol, &s.obs, &s.dfbs, op, &r, 0, None).unwrap();
     cmp("mp3 e_mp2", m3.e_mp2, e_ref);
 
-    let vis = ferric_mp2::rimp2::metric_inverse_sqrt(&v2c, op).unwrap();
+    let vis = ferric_mo::metric::metric_inverse_sqrt(&v2c, op).unwrap();
     let sq = |b: &Array2<f64>| b.iter().map(|x| x * x).sum::<f64>();
     let (boo, bvv) = whitened_oo_vv(
         op,

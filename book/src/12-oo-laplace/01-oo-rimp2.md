@@ -125,12 +125,12 @@ Section @sec:second-order-orbital-gradient-hessian derives the two properties th
 parametrization: $U$ is exactly orthogonal for antisymmetric $\kappa$, and
 its expansion agrees with $e^{\kappa}$ through $\kappa^2$. The first and
 second derivatives of $E(CU(t\kappa))$ at $t = 0$ are therefore those of the
-exponential map. Section @sec:second-order-rotation shows why one inverse is enough to form it.
+exponential map. Section @sec:second-order-rotation shows why one linear solve is enough to form it.
 
 To first order $U \approx 1 + \kappa$, so $C \leftarrow C(1 + \kappa)$ and
 the generator is $+\kappa$. With the gradient $g = +\partial E/\partial\kappa$
 the descent step is $\kappa = -g/(\text{gap} + \mu)$ (section @sec:oo-rimp2-algorithm).
-`crates/ferric-mp2/src/orbital_rotation.rs` fixes this convention for both
+`crates/ferric-mo/src/orbital_rotation.rs` fixes this convention for both
 OO drivers.
 
 > **Verified equation @eq:oo-cayley** · Cayley rotation
@@ -143,13 +143,13 @@ OO drivers.
 > | Proof | `scripts/mp2_variant_identities.py`, claim 6 |
 > | Negative control | the reversed form $(1 + \tfrac12\kappa)^{-1}(1 - \tfrac12\kappa)$ must track $e^{-\kappa}$, not $e^{\kappa}$ |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/orbital_rotation.rs::cayley_rotation` |
+> | Code | `ferric-core/src/orbital_rotation.rs::cayley_rotation` |
 > | Code test | `test_cayley_is_unitary` in `crates/ferric-mp2/src/oo_rimp2.rs` |
 >
-> <!-- verified: id=oo.cayley; script=scripts/mp2_variant_identities.py; claim=6; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/orbital_rotation.rs::cayley_rotation; rust_test=ferric-mp2/src/oo_rimp2.rs::test_cayley_is_unitary -->
+> <!-- verified: id=oo.cayley; script=scripts/mp2_variant_identities.py; claim=6; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-core/src/orbital_rotation.rs::cayley_rotation; rust_test=ferric-mp2/src/oo_rimp2.rs::test_cayley_is_unitary -->
 
-`cayley_rotation` factors $1 - \tfrac12\kappa$ once (LU) and solves for every
-column against that factor.
+`cayley_rotation` solves $(1 - \tfrac12\kappa)X = \kappa$ for all columns with
+one LU factorization and returns $1 + X$.
 
 ## The orbital gradient {#oo-rimp2-orbital-gradient}
 

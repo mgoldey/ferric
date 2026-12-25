@@ -315,3 +315,11 @@ slow-timeout = { period = "300s", terminate-after = 28 }
 [[profile.weekly-ignored.overrides]]
 filter = 'binary_id(=ferric-scf::cosx_mixed_error_law)'
 slow-timeout = { period = "300s", terminate-after = 36 }
+
+# The rotated-ECP supercell check: MEASURED 2934 s (2830 CPU s, almost all serial,
+# test profile, machine shared), ~3840 s at the 1.31x CI/local ratio of
+# ecp_gradient_ch2i_uhf above: past the profile's 3600 s. 2x the measurement,
+# 300 s x 20 = 6000 s. The other tests of the binary fit the profile.
+[[profile.weekly-ignored.overrides]]
+filter = 'binary_id(=ferric-pbc::pbc_kpoint_ecp_rotation) and test(=rotated_ecp_1x1x3_force_and_stress_are_the_supercell_ones_per_cell)'
+slow-timeout = { period = "300s", terminate-after = 20 }

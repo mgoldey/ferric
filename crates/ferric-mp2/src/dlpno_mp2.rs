@@ -1,7 +1,7 @@
 //! DLPNO-MP2 — pair-domain screening plus PNO virtual truncation for RI-MP2.
 //!
-//! Combines [`crate::pair_domains`] (which occupied pairs survive) with
-//! [`crate::local_pno`] (which virtuals survive *within* a pair) on top of the
+//! Combines [`ferric_mo::pair_domains`] (which occupied pairs survive) with
+//! [`ferric_mo::local_pno`] (which virtuals survive *within* a pair) on top of the
 //! existing RI-MP2 machinery.
 //!
 //! # Why MP2 is the right place to validate the whole DLPNO stack
@@ -74,11 +74,11 @@
 //! evidence that it is. What changed is that the question can now be asked at a
 //! size where the answer might be interesting.
 
-use crate::local_pno::{check_t_cut_pno, pno_for_pair, PnoPair};
-use crate::pair_domains::PairDomains;
 use crate::rimp2::SpinComponents;
 use ferric_core::memory::trace;
 use ferric_core::FerricError;
+use ferric_mo::local_pno::{check_t_cut_pno, pno_for_pair, PnoPair};
+use ferric_mo::pair_domains::PairDomains;
 use ndarray::{Array2, ArrayView2};
 
 /// Truncation settings for [`dlpno_mp2_spin_components`].
@@ -212,7 +212,7 @@ pub fn build_domains_for(
             cfg.coupling_cutoff,
         )
     } else {
-        crate::pair_domains::build_pair_domains(centers, cfg.pair_cutoff, cfg.coupling_cutoff)
+        ferric_mo::pair_domains::build_pair_domains(centers, cfg.pair_cutoff, cfg.coupling_cutoff)
     }
 }
 
@@ -436,7 +436,7 @@ pub fn dlpno_mp2_spin_components(
 
 /// Running totals for [`DlpnoDiagnostics`] when each pair's PNOs are built,
 /// used and dropped one at a time instead of collected into a
-/// [`crate::local_pno::PnoTransforms`].
+/// [`ferric_mo::local_pno::PnoTransforms`].
 ///
 /// # Why
 ///
@@ -754,9 +754,9 @@ pub fn dlpno_mp2_from_b_ov(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::local_pno::build_pno_transforms;
-    use crate::pair_domains::{build_pair_domains, complete_pair_domains};
     use crate::rimp2::spin_components_from_g;
+    use ferric_mo::local_pno::build_pno_transforms;
+    use ferric_mo::pair_domains::{build_pair_domains, complete_pair_domains};
     use ndarray::array;
 
     /// Deterministic symmetric-ish (ia|jb) block and a plausible eps ladder.

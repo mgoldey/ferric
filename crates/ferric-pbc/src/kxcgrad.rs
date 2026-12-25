@@ -298,6 +298,7 @@ use crate::dft::{
 };
 use crate::hcore::kpoint::PeriodicHcoreK;
 use crate::hcore::PeriodicHcoreConfig;
+use crate::kdft::{add_re_column_dots, conj, weighted_conj};
 use crate::kgrad::{
     assemble, check_fock, check_inputs, check_inputs_rsh, jk_build, open_ledger, KGradConfig,
     KGradJk, KGradient, KSpins,
@@ -306,11 +307,12 @@ use crate::kpts::KPointMesh;
 use crate::kscf::KScfResult;
 use crate::lattice::Cell;
 use crate::rsh::{resolve_periodic_functional_rsh, RshParams};
+use crate::xc_contract::{ao_force_pass, closed_kernel_vectors, ForceOpts, PointForce};
 use ferric_core::FerricError;
 use ferric_dft::density_on_grid::DensityGrid;
 use ferric_dft::grid::GridPoint;
 use ferric_dft::libxc::{FunctionalFamily, XcDef};
-use ferric_dft::vxc::{above_density_floor, closed_kernel};
+use ferric_dft::vxc::closed_kernel;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ndarray::{Array1, Array2, Array3, Axis};
 use num_complex::Complex64 as C64;
@@ -537,28 +539,20 @@ pub(crate) fn chunk_density(
     dchi: &[Array3<C64>],
     gga: bool,
 ) -> DensityGrid {
-    let nk = d.len();
-    let nbf = d[0].nrows();
     let np = chi[0].ncols();
-    let inv_nk = 1.0 / nk as f64;
+    let inv_nk = 1.0 / d.len() as f64;
     let mut rho = Array1::<f64>::zeros(np);
     let mut grad = Array2::<f64>::zeros((3, np));
-    for k in 0..nk {
-        let p = d[k].dot(&conj(&chi[k]));
-        for g in 0..np {
-            let mut r = C64::new(0.0, 0.0);
-            for mu in 0..nbf {
-                r += chi[k][(mu, g)] * p[(mu, g)];
-            }
-            rho[g] += inv_nk * r.re;
-            if gga {
-                for ax in 0..3 {
-                    let mut gr = C64::new(0.0, 0.0);
-                    for mu in 0..nbf {
-                        gr += dchi[k][(ax, mu, g)] * p[(mu, g)];
-                    }
-                    grad[(ax, g)] += inv_nk * 2.0 * gr.re;
-                }
+    let mut acc = vec![0.0; np];
+    for (k, dk) in d.iter().enumerate() {
+        let p = dk.dot(&conj(&chi[k]));
+        let out = rho.as_slice_mut().expect("standard layout");
+        add_re_column_dots(out, inv_nk, chi[k].view(), p.view(), &mut acc);
+        if gga {
+            for (ax, mut row) in grad.rows_mut().into_iter().enumerate() {
+                let d_ax = dchi[k].index_axis(Axis(0), ax);
+                let out = row.as_slice_mut().expect("standard layout");
+                add_re_column_dots(out, inv_nk * 2.0, d_ax, p.view(), &mut acc);
             }
         }
     }
@@ -584,13 +578,7 @@ pub(crate) fn chunk_vxc(
     let a: Vec<f64> = (0..np).map(|g| w[g] * vr[g]).collect();
     let mut v: Vec<Array2<C64>> = Vec::with_capacity(nk);
     for k in 0..nk {
-        let scale = |fac: &[f64]| {
-            let mut m = conj(&chi[k]);
-            for g in 0..np {
-                m.column_mut(g).mapv_inplace(|z| z * fac[g]);
-            }
-            m
-        };
+        let scale = |fac: &[f64]| weighted_conj(chi[k].view(), fac);
         let mut vk = scale(&a).dot(&chi[k].t());
         if gga {
             for ax in 0..3 {
@@ -610,22 +598,15 @@ pub(crate) fn chunk_vxc(
 /// Kinetic-energy density of one chunk (the arithmetic of
 /// `KPeriodicXc::chunk_tau`): `τ = (1/N_k) Σ_k ½ Σ_ax Re Σ_μν D(k)_μν ∂_axφ_μ (∂_axφ_ν)*`.
 pub(crate) fn chunk_tau(d: &[Array2<C64>], dchi: &[Array3<C64>]) -> Array1<f64> {
-    let nk = d.len();
-    let nbf = d[0].nrows();
     let np = dchi[0].shape()[2];
-    let w = 0.5 / nk as f64;
+    let w = 0.5 / d.len() as f64;
     let mut tau = Array1::<f64>::zeros(np);
-    for k in 0..nk {
-        for ax in 0..3 {
-            let d_ax = dchi[k].index_axis(Axis(0), ax).to_owned();
-            let p = d[k].dot(&conj(&d_ax));
-            for g in 0..np {
-                let mut t = C64::new(0.0, 0.0);
-                for mu in 0..nbf {
-                    t += d_ax[(mu, g)] * p[(mu, g)];
-                }
-                tau[g] += w * t.re;
-            }
+    let mut acc = vec![0.0; np];
+    for (dk, dchi_k) in d.iter().zip(dchi) {
+        for d_ax in dchi_k.outer_iter() {
+            let p = dk.dot(&conj(&d_ax.to_owned()));
+            let out = tau.as_slice_mut().expect("standard layout");
+            add_re_column_dots(out, w, d_ax, p.view(), &mut acc);
         }
     }
     tau
@@ -636,21 +617,45 @@ pub(crate) fn chunk_tau(d: &[Array2<C64>], dchi: &[Array3<C64>]) -> Array1<f64> 
 /// [`chunk_vxc`], which carries no tau; the closed-shell stress shares both
 /// this and [`chunk_tau`].
 pub(crate) fn add_vtau(v: &mut [Array2<C64>], dchi: &[Array3<C64>], w: &[f64], vt: &[f64]) {
-    let np = w.len();
-    for (k, vk) in v.iter_mut().enumerate() {
-        for ax in 0..3 {
-            let d_ax = dchi[k].index_axis(Axis(0), ax).to_owned();
-            let mut m = conj(&d_ax);
-            for g in 0..np {
-                m.column_mut(g).mapv_inplace(|z| z * (0.5 * w[g] * vt[g]));
-            }
-            *vk += &m.dot(&d_ax.t());
+    let fac: Vec<f64> = w.iter().zip(vt).map(|(w, vt)| 0.5 * w * vt).collect();
+    for (vk, dchi_k) in v.iter_mut().zip(dchi) {
+        for d_ax in dchi_k.outer_iter() {
+            *vk += &weighted_conj(d_ax, &fac).dot(&d_ax.t());
         }
     }
 }
 
-pub(crate) fn conj(m: &Array2<C64>) -> Array2<C64> {
-    m.mapv(|z| z.conj())
+/// The force contraction's switches under the defect `mutation`.
+pub(crate) fn force_opts(
+    mutation: Option<KXcMutation>,
+    gga: bool,
+    mgga: bool,
+    nk: usize,
+) -> ForceOpts {
+    let is = |m: KXcMutation| mutation == Some(m);
+    let pref = if is(KXcMutation::WrongFactor) {
+        -1.0
+    } else {
+        -2.0
+    };
+    ForceOpts {
+        use_gga: gga && !is(KXcMutation::NoGga),
+        tau_term: mgga && !is(KXcMutation::TauNoAo),
+        hessian: !is(KXcMutation::NoHessian),
+        pref,
+        // dτ/dR_{A,j} = −(1/N_k) Re Σ_{μ∈A,i} ∂_i∂_jφ_μ m^i_μ: the ½ of τ
+        // cancels the μ↔ν doubling, so the prefactor is `pref/2`.
+        tau_pref: if is(KXcMutation::TauDoubled) {
+            pref
+        } else {
+            0.5 * pref
+        },
+        kscale: if is(KXcMutation::NoInvNk) {
+            1.0
+        } else {
+            1.0 / nk as f64
+        },
+    }
 }
 
 /// One chunk's contributions.
@@ -733,8 +738,7 @@ impl KXcResponse for GridXc<'_> {
             per_chunk.saturating_mul(par),
         )?;
         let chunks = LatticeAoHess::chunks(&points, chunk_points);
-        let inv_nk = 1.0 / nk as f64;
-        let use_gga = self.gga && mutation != Some(KXcMutation::NoGga);
+        let opts = force_opts(mutation, self.gga, self.mgga, nk);
         let alt_phase = match mutation {
             Some(KXcMutation::NoPhase) => Some(BlochPhase::None),
             Some(KXcMutation::ConjPhase) => Some(BlochPhase::Conj),
@@ -749,7 +753,6 @@ impl KXcResponse for GridXc<'_> {
             let dens = chunk_density(d, &bl.chi, &bl.dchi, self.gga);
             let tau = self.mgga.then(|| chunk_tau(d, &bl.dchi));
             let kern = closed_kernel(&dens, tau.as_ref(), &self.xc);
-            let live = |g: usize| above_density_floor(dens.rho[g], kern.floor);
             let mut e = 0.0;
             let mut ne = 0.0;
             for g in 0..np {
@@ -757,105 +760,27 @@ impl KXcResponse for GridXc<'_> {
                 ne += pts[g].weight * dens.rho[g];
             }
             // Gated kernel vectors (the energy's gates).
-            let vr: Vec<f64> = (0..np)
-                .map(|g| if live(g) { kern.vrho[g] } else { 0.0 })
-                .collect();
-            let c = Array2::from_shape_fn((3, np), |(i, g)| {
-                if self.gga && live(g) {
-                    2.0 * kern.vsigma[g] * dens.grad[(i, g)]
-                } else {
-                    0.0
-                }
-            });
-            // v_tau, gated like the energy's V^tau (ρ above the `DensityFloor`).
-            let vt: Vec<f64> = (0..np)
-                .map(|g| {
-                    if self.mgga && live(g) {
-                        kern.vtau[g]
-                    } else {
-                        0.0
-                    }
-                })
-                .collect();
+            let sk = closed_kernel_vectors(&dens, &kern, self.gga, self.mgga);
             let tau_in_vxc = !matches!(
                 mutation,
                 Some(KXcMutation::TauNoVxc) | Some(KXcMutation::TauNoVxcUnguarded)
             );
             // --- V_xc(k) (the arithmetic of `KPeriodicXc::build`).
             let wts: Vec<f64> = pts.iter().map(|p| p.weight).collect();
-            let mut v = chunk_vxc(&bl.chi, &bl.dchi, &wts, &vr, &c, self.gga);
+            let mut v = chunk_vxc(&bl.chi, &bl.dchi, &wts, &sk.vr, &sk.c, self.gga);
             if self.mgga && tau_in_vxc {
-                add_vtau(&mut v, &bl.dchi, &wts, &vt);
+                add_vtau(&mut v, &bl.dchi, &wts, &sk.vt);
             }
-            // --- Force: a[g, A, j] (module doc, X1).
+            // --- Force: a[A, j, g] (module doc, X1).
             let alt: Option<BlochAoHess> = alt_phase
                 .map(|ph| ev.eval_bloch(&xyz, &self.kpts, ph, self.gga))
                 .transpose()?;
             let fb: &BlochAoHess = alt.as_ref().unwrap_or(&bl);
-            let pref = if mutation == Some(KXcMutation::WrongFactor) {
-                -1.0
-            } else {
-                -2.0
-            };
-            let kscale = if mutation == Some(KXcMutation::NoInvNk) {
-                1.0
-            } else {
-                inv_nk
-            };
-            let mut a_pt = Array3::<f64>::zeros((np, natoms, 3));
-            // The tau part of `a`, kept apart only for the `TauNoPoint` mutant
-            // (empty, and uncharged, otherwise).
-            let mut a_tau = Array3::<f64>::zeros((if tau_plane { np } else { 0 }, natoms, 3));
-            let tau_term = self.mgga && !matches!(mutation, Some(KXcMutation::TauNoAo));
-            // dτ/dR_{A,j} = −(1/N_k) Re Σ_{μ∈A,i} ∂_i∂_jφ_μ m^i_μ: the ½ of
-            // τ cancels the μ↔ν doubling, so the prefactor is `pref/2`.
-            let tau_pref = if mutation == Some(KXcMutation::TauDoubled) {
-                pref
-            } else {
-                0.5 * pref
-            };
+            // The tau part of `a` is kept apart only for the `TauNoPoint`
+            // mutant (and is uncharged otherwise).
+            let mut a_pt = PointForce::zeros(&self.aoat, natoms, np, tau_plane);
             if mutation != Some(KXcMutation::NoAo) {
-                for k in 0..nk {
-                    let p = d[k].dot(&conj(&fb.chi[k]));
-                    let md: Option<[Array2<C64>; 3]> = (use_gga || tau_term).then(|| {
-                        std::array::from_fn(|i| {
-                            d[k].dot(&conj(&fb.dchi[k].index_axis(Axis(0), i).to_owned()))
-                        })
-                    });
-                    for g in 0..np {
-                        let wg = pref * pts[g].weight * kscale;
-                        let wt = tau_pref * pts[g].weight * kscale * vt[g];
-                        for mu in 0..nbf {
-                            let at = self.aoat[mu];
-                            let pm = p[(mu, g)];
-                            for j in 0..3 {
-                                let dj = fb.dchi[k][(j, mu, g)];
-                                let mut t = dj * pm * vr[g];
-                                if let (Some(md), true) = (md.as_ref(), use_gga) {
-                                    for i in 0..3 {
-                                        let mut inner = dj * md[i][(mu, g)];
-                                        if mutation != Some(KXcMutation::NoHessian) {
-                                            inner += fb.ddchi[k][(j, i, mu, g)] * pm;
-                                        }
-                                        t += inner * c[(i, g)];
-                                    }
-                                }
-                                a_pt[(g, at, j)] += wg * t.re;
-                                if let (Some(md), true) = (md.as_ref(), tau_term) {
-                                    let mut tt = C64::new(0.0, 0.0);
-                                    for i in 0..3 {
-                                        tt += fb.ddchi[k][(j, i, mu, g)] * md[i][(mu, g)];
-                                    }
-                                    let val = wt * tt.re;
-                                    a_pt[(g, at, j)] += val;
-                                    if tau_plane {
-                                        a_tau[(g, at, j)] += val;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                ao_force_pass(d, &sk, fb, &wts, &opts, &mut a_pt);
             }
             let mut ao = Array2::<f64>::zeros((natoms, 3));
             let mut point = Array2::<f64>::zeros((natoms, 3));
@@ -865,11 +790,11 @@ impl KXcResponse for GridXc<'_> {
                 let mut tot = [0.0_f64; 3];
                 for at in 0..natoms {
                     for j in 0..3 {
-                        let val = a_pt[(g, at, j)];
+                        let val = a_pt.total[(at, j, g)];
                         ao[(at, j)] += val;
                         tot[j] += val;
-                        if tau_plane {
-                            tot[j] -= a_tau[(g, at, j)];
+                        if let Some(tau) = a_pt.tau.as_ref() {
+                            tot[j] -= tau[(at, j, g)];
                         }
                         if let Some(dw) = dweight.as_ref() {
                             let eps = dens.rho[g] * kern.exc[g];

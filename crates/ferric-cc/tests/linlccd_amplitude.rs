@@ -152,7 +152,7 @@ H 4.65332561 1.15247121 -2.06186400
         mixed.column_mut(j + 1).assign(&(&b * cs - &a * sn));
     }
     let dip = ferric_integrals::oneelectron::dipole(&su.obs, [0.0; 3]).unwrap();
-    let boys = ferric_mp2::boys::boys_localize_checked(&mixed, &dip, 1).unwrap();
+    let boys = ferric_mo::boys::boys_localize_checked(&mixed, &dip, 1).unwrap();
     assert!(boys.newton_iters > 0, "the Newton stage did not run");
     let mut newton = production.clone();
     newton.c_vloc.slice_mut(s![.., ..nl]).assign(&boys.c_loc);

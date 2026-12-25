@@ -100,11 +100,12 @@ pub fn run_periodic(cfg: &Config) -> Result<(), CliError> {
             "internal: run_periodic called without a periodic plan",
         ));
     };
-    if let Some(w) =
-        ferric_pbc::budget::storage_ignored_warning(&ferric_tensors::store::named_settings())
-    {
-        eprintln!("warning: {w}");
-    }
+    // A pool without a limit, for the choices the certificate lists: the
+    // periodic code holds itself to its budget with its own ledger, and a
+    // budget on the pool would refuse runs whose grid it does not count today.
+    ferric_core::memory::pool::install_global(
+        ferric_core::memory::pool::MemoryPool::with_capacity_bytes(usize::MAX),
+    );
     // `gdf_omega = "auto"`: price the cell, then run as if the chosen value
     // had been written (an explicit `gdf_omega` never reaches this).
     let mut s = setup(cfg, plan0)?;
@@ -227,7 +228,8 @@ fn periodic_certificate(
         ferric_build_info::VERSION,
         ferric_build_info::COMMIT,
         ferric_build_info::DIRTY,
-    ));
+    ))
+    .with_run_choices();
     if !out.converged && out.iterations.is_none() {
         c.push_warning("did not converge (iteration count not reported on this route)");
     }

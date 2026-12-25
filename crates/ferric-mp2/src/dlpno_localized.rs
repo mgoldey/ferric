@@ -59,11 +59,11 @@
 //! With `t_cut_pairs = 0` every pair is retained and the energy equals the
 //! canonical RI-MP2 energy (the energy is invariant to the occupied rotation).
 
-use crate::boys::boys_localize_checked;
-use crate::pair_domains::PairIndex;
 use crate::pair_energy_screen::build_pair_domains_by_energy;
 use crate::rimp2::SpinComponents;
 use ferric_core::FerricError;
+use ferric_mo::boys::boys_localize_checked;
+use ferric_mo::pair_domains::PairIndex;
 use ndarray::{s, Array2};
 use rayon::prelude::*;
 use std::ops::Range;

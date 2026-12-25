@@ -35,8 +35,8 @@
 //! * **`(ss|sp)` classes:** the Obara–Saika VRR `[e0|f0]` per primitive
 //!   quartet (`l_ab + l_cd = 1`), the same contraction, then the
 //!   Head-Gordon–Pople HRR once per contracted column quartet.
-//! * **Boys function:** a 7th-order Taylor table on a 0.1 grid (truncation
-//!   ≤ 6e-17), the asymptotic form from `T = 40`.
+//! * **Boys function:** one Taylor sum per order from the shared table
+//!   ([`crate::boys_function`]).
 //!
 //! Accuracy against libint (rotated cc-pVDZ / aug-cc-pVDZ / cc-pVTZ shells):
 //! ≤ 1e-14 of the class's largest integral; the relative error of an
@@ -58,118 +58,9 @@
 //! tested with cc-pVDZ's p shells forced pure.
 
 use crate::basis_bridge::PreparedBasis;
+use crate::boys_function::BoysTable;
 use crate::contraction_rotation::RotatedBasis;
 use ferric_core::FerricError;
-use std::sync::OnceLock;
-
-// ---------------------------------------------------------------------------
-// Boys function
-// ---------------------------------------------------------------------------
-
-/// Grid step of the Boys table.
-const BOYS_H: f64 = 0.1;
-/// From here on `F_m` is its asymptotic form (`e^{-T}` below 5e-18).
-const BOYS_TMAX: f64 = 40.0;
-/// Highest order the kernels need (`l1 + l2 + l3 + l4 <= 1`).
-const BOYS_MAX_M: usize = 1;
-/// Stored orders per grid point: `F_0 .. F_{MAX_M + 7}` (the Taylor series of
-/// `F_m` to 7th order reads `F_m .. F_{m+7}`).
-const BOYS_NTAB: usize = BOYS_MAX_M + 8;
-
-/// `F_m(T)` per grid point `T_k = k · BOYS_H`.
-struct BoysTable {
-    tab: Vec<[f64; BOYS_NTAB]>,
-}
-
-impl BoysTable {
-    fn new() -> Self {
-        let npt = (BOYS_TMAX / BOYS_H) as usize + 2;
-        let tab = (0..npt)
-            .map(|k| {
-                let t = k as f64 * BOYS_H;
-                let mtop = BOYS_NTAB - 1;
-                // The series of F_mtop, then the (stable) downward recursion.
-                let mut term = 1.0 / (2 * mtop + 1) as f64;
-                let mut sum = term;
-                let mut i = 1;
-                while term > 1e-18 * sum || i < 5 {
-                    term *= 2.0 * t / (2 * mtop + 2 * i + 1) as f64;
-                    sum += term;
-                    i += 1;
-                    if i > 4000 {
-                        break;
-                    }
-                }
-                let et = (-t).exp();
-                let mut f = [0.0; BOYS_NTAB];
-                f[mtop] = et * sum;
-                for m in (0..mtop).rev() {
-                    f[m] = (2.0 * t * f[m + 1] + et) / (2 * m + 1) as f64;
-                }
-                f
-            })
-            .collect();
-        BoysTable { tab }
-    }
-
-    /// The process-wide table (built once, ≈ 29 kB).
-    fn get() -> &'static BoysTable {
-        static TABLE: OnceLock<BoysTable> = OnceLock::new();
-        TABLE.get_or_init(BoysTable::new)
-    }
-
-    /// `F_0(t)`.
-    #[inline(always)]
-    fn f0(&self, t: f64) -> f64 {
-        if t >= BOYS_TMAX {
-            return 0.5 * (std::f64::consts::PI / t).sqrt();
-        }
-        let k = (t * (1.0 / BOYS_H) + 0.5) as usize;
-        let d = t - k as f64 * BOYS_H;
-        taylor7(&self.tab[k][..8], -d)
-    }
-
-    /// `F_0(t)` and `F_1(t)`.
-    #[inline(always)]
-    fn f01(&self, t: f64) -> [f64; 2] {
-        if t >= BOYS_TMAX {
-            let f0 = 0.5 * (std::f64::consts::PI / t).sqrt();
-            return [f0, f0 * (0.5 / t)];
-        }
-        let k = (t * (1.0 / BOYS_H) + 0.5) as usize;
-        let d = t - k as f64 * BOYS_H;
-        let f = &self.tab[k];
-        [taylor7(&f[..8], -d), taylor7(&f[1..9], -d)]
-    }
-}
-
-/// `Σ_{n=0}^{7} g[n] md^n / n!` (Horner).
-#[inline(always)]
-fn taylor7(g: &[f64], md: f64) -> f64 {
-    g[0] + md
-        * (g[1]
-            + md * (g[2] * 0.5
-                + md * (g[3] * (1.0 / 6.0)
-                    + md * (g[4] * (1.0 / 24.0)
-                        + md * (g[5] * (1.0 / 120.0)
-                            + md * (g[6] * (1.0 / 720.0) + md * g[7] * (1.0 / 5040.0)))))))
-}
-
-/// `F_0 .. F_mmax` at `t` from the kernel's table (`mmax <= 1`), for tests
-/// against libint's own Boys evaluator.
-#[doc(hidden)]
-pub fn boys_for_tests(t: f64, mmax: usize) -> Vec<f64> {
-    assert!(
-        mmax <= BOYS_MAX_M,
-        "gc_kernel Boys table: m <= {BOYS_MAX_M}"
-    );
-    let b = BoysTable::get();
-    if mmax == 0 {
-        vec![b.f0(t)]
-    } else {
-        b.f01(t).to_vec()
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Groups and pair data

@@ -199,12 +199,12 @@ closed-shell symmetry $t_{ji}^{ab}=t_{ij}^{ba}$ makes the other orientation
 its transpose.
 
 The integrals $(ia|jb)$ of one pair are formed, compressed to the pair's
-basis and dropped (`ferric_mp2::ov_pairs::ov_pair_blocks`, from $B^P_{ia}$ on
+basis and dropped (`ferric_mo::ov_pairs::ov_pair_blocks`, from $B^P_{ia}$ on
 the tensor store), so no array of size $n_o^2n_v^2$ is formed at any point.
 
 **PNOs.** From the MP2 amplitudes
 $t_{ij}^{ab} = -(ia|jb)/\Delta_{ij}^{ab}$, each retained pair
-gets the pair density (`ferric_mp2::local_pno::pno_for_pair`)
+gets the pair density (`ferric_mo::local_pno::pno_for_pair`)
 
 $$D^{ij} = T^{ij} T^{ij\,\mathsf T} + T^{ij\,\mathsf T} T^{ij},\qquad (T^{ij})_{ab} = t_{ij}^{ab},$$
 

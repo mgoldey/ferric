@@ -77,7 +77,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::rimp2::{compute_rpa_intermediates, RpaIntermediates};
+use ferric_mo::intermediates::{compute_rpa_intermediates, RpaIntermediates};
 use ferric_rpa::energy::{
     eval_trace_log_summands_aux_budgeted, eval_trace_log_summands_budgeted,
     rpa_correlation_energy_from_summands, trace_log_sum,

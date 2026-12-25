@@ -7,7 +7,7 @@
 //!   ε̃(iω) = I + B̃ D(ω) B̃ᵀ,   B̃ = F·(Q|ia),   D(ω) = diag(4Δ_ia / (Δ_ia² + ω²))
 //! ```
 //!
-//! with `F` the metric factor of [`ferric_mp2::rimp2::RpaIntermediates`]
+//! with `F` the metric factor of [`ferric_mo::intermediates::RpaIntermediates`]
 //! (`F V Fᵀ = I`, `V = (P|Q)`). Its eigenvectors `u_α` are the PDEP
 //! eigenvectors. The physical aux coefficients are `c_α = Fᵀ u_α`; they solve
 //! the generalized problem
@@ -134,7 +134,7 @@ pub fn response_modes(
     }
 
     ferric_scf::occupations::require_gap(mol, rhf, "response_modes")?;
-    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
+    let inter = ferric_mo::intermediates::compute_rpa_intermediates(
         obs,
         dfbs,
         op,
@@ -170,8 +170,11 @@ pub fn response_modes(
 
     let dip_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
     let c = rhf.mos_r();
-    let c_occ = c.slice(ndarray::s![.., first_occ..first_occ + nocc]);
-    let c_vir = c.slice(ndarray::s![.., nocc_total..nocc_total + nvir]);
+    let space = inter.orbital_space();
+    let (c_occ, c_vir) = (
+        space.active_occupied().columns(c),
+        space.virtuals().columns(c),
+    );
     let mu: [Array1<f64>; 3] = std::array::from_fn(|d| {
         let m = c_occ.t().dot(&dip_ao[d]).dot(&c_vir);
         Array1::from_iter(m.iter().copied())

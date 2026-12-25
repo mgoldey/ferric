@@ -1,10 +1,9 @@
-//! Bitwise pins of the PCM point-charge operators, whose shell-pair list
-//! moved onto `ferric_integrals::shell_pairs::ShellPairSet`.
+//! The PCM point-charge operators on `ferric_integrals::shell_pairs::ShellPairSet`.
 //!
-//! Each digest is FNV-1a over the IEEE-754 bits of the operator, captured on
-//! the commit before the port (257d11e73): both the batched kernel and the
-//! libint path walk every pair `s1 >= s2` in row-major order, and the port
-//! keeps that order, so the bits must not move.
+//! The libint2 path is pinned by a digest, FNV-1a over the IEEE-754 bits of the
+//! operator, captured on the commit before the port to the shared pair list
+//! (257d11e73): it walks every pair `s1 >= s2` in row-major order. The batched
+//! kernel walks the same list and is held to the libint2 operator.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -25,7 +24,7 @@ fn digest<'a>(xs: impl IntoIterator<Item = &'a f64>) -> u64 {
 }
 
 #[test]
-fn point_charge_operators_keep_their_bits() {
+fn point_charge_operators_keep_their_values() {
     let mol: Molecule = water_xyz();
     let prep = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
     let points: Vec<[f64; 3]> = (0..17)
@@ -38,8 +37,13 @@ fn point_charge_operators_keep_their_bits() {
     let kernel = Md3c1e::new(&prep).unwrap();
     let a = point_charge_operator_md3c1e(&kernel, &prep, &points, &q).unwrap();
     let b = point_charge_operator_libint(&prep, &points, &q).unwrap();
-    let got = [digest(a.iter()), digest(b.iter())];
-    eprintln!("md3c1e 0x{:016x}, libint 0x{:016x}", got[0], got[1]);
+    // The batched kernel reads the shared Boys table, so its last bits move with
+    // the table: it is held to libint2 element by element instead of to a digest.
+    let worst = (&a - &b).iter().fold(0.0_f64, |m, d| m.max(d.abs()));
+    let scale = b.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    eprintln!("largest element {scale:.3e}, md3c1e against libint2 {worst:.3e}");
+    assert!(worst <= 1e-14 * scale.max(1.0), "{worst:e}");
     // Captured on 257d11e73.
-    assert_eq!(got, [0xa8d6_ef85_d8df_6031, 0xb4ab_6358_6b5f_bd81]);
+    let got = digest(b.iter());
+    assert_eq!(got, 0xb4ab_6358_6b5f_bd81, "0x{got:016x}");
 }

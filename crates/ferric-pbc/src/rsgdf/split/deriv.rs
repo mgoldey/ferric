@@ -62,8 +62,8 @@ use crate::pair_ft::{
 use crate::rsgdf::deriv::Y3;
 use crate::rsgdf::strain::{aux_ft_strain_shells, FitStrainTerms};
 use crate::rsgdf::{
-    aux_ft_shells, check_obs_on_cell, dot3, gshells, pair_image_radius, require_pure_aux,
-    LatticeWalker, RsGdf, Stage, ENGINE_PRECISION,
+    aux_ft_shells, check_obs_on_cell, dot3, pair_image_radius, require_pure_aux, RsGdf, Stage,
+    ENGINE_PRECISION,
 };
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -151,11 +151,6 @@ impl Stored for Sr3Contrib {
 }
 
 impl SplitPlan {
-    /// Whether any aux primitive moved (else the unsplit LR code runs).
-    pub(in crate::rsgdf) fn moves_aux(&self) -> bool {
-        !self.aux.s_sh.is_empty()
-    }
-
     /// Pool of erfc(ω) 3-centre derivative engines over the pair-piece orbital basis and the aux
     /// pieces, one per rayon worker.
     fn sr3_deriv_pool(&self, st: &Stage<'_>) -> Result<EnginePool, FerricError> {
@@ -1548,17 +1543,14 @@ pub(crate) fn split_g0(
             stats.naux
         )));
     }
-    let st = Stage {
+    let st = Stage::new(
         cell,
-        obs,
-        aux,
-        obs_sh: gshells(obs, "RS-GDF split G = 0 orbital basis")?,
-        aux_sh: gshells(aux, "RS-GDF split G = 0 aux basis")?,
-        omega: stats.omega,
-        thresh: stats.precision,
-        sr_screen: gp.sr_screen,
-        walker: LatticeWalker::new(cell),
-    };
+        (obs, aux),
+        "RS-GDF split G = 0",
+        stats.omega,
+        stats.precision,
+        gp.sr_screen,
+    )?;
     let rpair = pair_image_radius(&st, st.thresh);
     ledger.reserve(
         &format!("{who}: pair-image list (r_pair = {rpair:.2} Bohr)"),

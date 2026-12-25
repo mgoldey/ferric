@@ -25,6 +25,26 @@ the files only.
   27% more CPU time. `[scf] eri_precision` (`FERRIC_ERI_PRECISION`) sets it for
   these methods too. MP2-F12 takes the same default and moves by at most
   8e-12 Ha.
+- **Gradients, Hessians and polarizabilities use that precision as well (was
+  1e-14).** The four-centre derivatives of the HF and hybrid gradients and
+  Hessians and the response equations of the MP2 gradients and polarizabilities
+  now read the one shared value. On n-butane/cc-pVDZ the HF gradient was
+  7.6e-12 Ha/Bohr and the HF polarizability 6.6e-11 a.u. off the unscreened ones;
+  both now agree with them to rounding.
+- **`[memory] storage` and `scratch_dir` act on Gamma-point periodic runs with
+  `jk = "rsgdf"`** (they had no effect, with a warning). The fitted tensor of an
+  energy lives in memory, on disk or recomputed, with the same bits, and the
+  certificate names where it went. With too little memory it leaves memory by
+  itself. Forces, stress, k-point meshes and `jk = "dense"` keep theirs in memory,
+  and warn that a named `scratch_dir` does nothing for them. As in the molecular
+  methods, `storage = "disk"` with too little free space in the scratch directory
+  is refused; such a periodic run used to ignore the key. The message gives the
+  space needed and free, and the remedies: another `scratch_dir`, or no `storage`
+  key.
+- **Rust: the orbital transforms, metric and three-index factors, Boys
+  localization, pair domains and pair natural orbitals moved from `ferric-mp2` to
+  the new crate `ferric-mo`.** `ferric-mp2` does not re-export them. The input
+  file and the Python API are unchanged.
 - **The reference SCF of a correlated energy converges its density to 1e-8 (was
   1e-6).** This is the default of every kind but `rhf`, `uhf`, `rohf` and
   `ksdft`, in the CLI and Python. The energies of these methods are of first
@@ -380,7 +400,7 @@ the files only.
 - **Python bindings of shared numerical pieces**:
   `davidson_symmetric_extended`, `davidson_nonsymmetric_from`,
   `davidson_casida_from` and their `DavidsonSettings`, `dense_symmetric`, `pcg_block`, `pcg_with`,
-  `gauss_legendre`, `gauss_legendre_frequency`, `becke_weights`, `SsfReach`,
+  `gauss_legendre`, `gauss_legendre_frequency`, `boys_function`, `becke_weights`, `SsfReach`,
   `lowdin_orthonormalize`, `cayley_rotation`, `grouped_deterministic_sum` and
   `redistribute`.
 - **The certificate states the SCF convergence thresholds** a molecular run used,

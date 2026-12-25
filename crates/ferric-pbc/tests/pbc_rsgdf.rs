@@ -274,8 +274,8 @@ fn lindep_drops_are_reported_and_harmless() {
         "the exact duplicate must be dropped and counted"
     );
     assert_eq!(s1.naux_kept + s1.n_dropped, s1.naux);
-    assert_eq!(g1.b().nrows(), s1.naux_kept);
-    assert!(g1.b().iter().all(|x| x.is_finite()));
+    assert_eq!(g1.b_dim().0, s1.naux_kept);
+    assert!(g1.b().unwrap().iter().all(|x| x.is_finite()));
     let d = fitted_vs_dense(&g1, &an.eri);
     assert!(d < 1e-10, "duplicated aux changed the exact fit: {d:.3e}");
 }
@@ -472,10 +472,10 @@ fn rsgdf_memory_gates_name_the_quantity_and_bytes() {
         msg.contains("RsGdf n×n matrices") && msg.contains(&format!("({} bytes", n2 * 32)),
         "{msg}"
     );
-    // Enough for the matrices, not for J3 + B + temporary: the gates compose.
+    // Enough for the matrices, not for the metric: the gates compose.
     let msg = build(n2 * 32 + 100).unwrap_err().to_string();
     assert!(
-        msg.contains("RsGdf 3-index J3") && msg.contains(&format!("({} bytes", n2 * naux * 24)),
+        msg.contains("RsGdf aux metric") && msg.contains(&format!("({} bytes", naux * naux * 32)),
         "{msg}"
     );
 

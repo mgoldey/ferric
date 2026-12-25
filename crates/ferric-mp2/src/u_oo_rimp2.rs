@@ -31,21 +31,20 @@ use crate::oo_rimp2::{
     semicanonical_rotation, split_b_full, OoRiMp2AoTensors,
 };
 use crate::orbital_gradient_gemm::GradientB;
-use crate::orbital_rotation::cayley_rotation;
-use crate::rimp2::active_occ;
 use crate::u_rimp2::{
     build_u_mp2_density, compute_u_mp2_amplitudes, compute_u_mp2_orbital_gradient_timed,
     UMp2Amplitudes, URiMp2Components,
 };
 use ferric_core::external_potential::ExternalPotential;
 use ferric_core::mol::Molecule;
-use ferric_core::orbitals::{active_vir, pad_mo_columns, pad_orbital_energies, OrbitalSpace};
+use ferric_core::orbitals::{pad_mo_columns, pad_orbital_energies, OrbitalSpace, OrbitalSpaces};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
+use ferric_mo::orbital_rotation::cayley_rotation;
 use ferric_scf::direct_j::DirectJ;
 use ferric_scf::direct_k::DirectK;
 use ferric_scf::fock::{JBuilder, KBuilder};
@@ -441,11 +440,11 @@ fn u_oo_source_budget(
     )
     .saturating_mul(8);
     let beside = point.saturating_add(kernel.max(point));
-    let left = crate::mo_factors::ao_source_budget_beside(budget, beside, naux, ov);
+    let left = ferric_mo::mo_factors::ao_source_budget_beside(budget, beside, naux, ov);
     let nmo = sp.nocc_total_a + sp.nvir_a;
     let b_stage = point.saturating_add(u_gradient_b_bytes(naux, sp));
     let b_full = split_b_full((naux, nao, nmo), b_stage, budget).source_budget;
-    let usable = crate::mo_factors::usable_source_budget(left.min(b_full), (naux, nao), budget);
+    let usable = ferric_mo::mo_factors::usable_source_budget(left.min(b_full), (naux, nao), budget);
     Ok(match ferric_core::memory::pool::global_available_bytes() {
         Some(free) => usable.min(free.saturating_sub(u_oo_beside_bytes(naux, sp)?)),
         None => usable,
@@ -502,18 +501,7 @@ pub fn u_oo_ri_mp2_preflight(
     frozen_core: usize,
     budget_bytes: usize,
 ) -> Result<(), FerricError> {
-    let two_s = mol.multiplicity - 1;
-    let nocc_total_a = (mol.nelec() as usize + two_s) / 2;
-    let nocc_total_b = nocc_total_a - two_s;
-    let sp = USpaces {
-        nocc_total_a,
-        nocc_total_b,
-        nocc_a: active_occ(nocc_total_a, frozen_core)?,
-        nocc_b: active_occ(nocc_total_b, frozen_core)?,
-        nvir_a: nmo.saturating_sub(nocc_total_a),
-        nvir_b: nmo.saturating_sub(nocc_total_b),
-        first_occ: frozen_core,
-    };
+    let sp = USpaces::of(&OrbitalSpaces::unrestricted(mol, [nmo; 2], frozen_core)?)?;
     ferric_core::memory::check_alloc(
         "U-OO-RI-MP2 amplitudes and gradient intermediates",
         u_oo_least_bytes(naux, nmo, &sp)?,
@@ -626,6 +614,22 @@ struct USpaces {
     nvir_a: usize,
     nvir_b: usize,
     first_occ: usize,
+}
+
+impl USpaces {
+    /// Both spins of `spaces`; an error for a closed shell.
+    fn of(spaces: &OrbitalSpaces) -> Result<Self, FerricError> {
+        let [a, b] = spaces.alpha_beta()?;
+        Ok(Self {
+            nocc_total_a: a.nocc_total,
+            nocc_total_b: b.nocc_total,
+            nocc_a: a.nocc,
+            nocc_b: b.nocc,
+            nvir_a: a.nvir,
+            nvir_b: b.nvir,
+            first_occ: spaces.frozen_core(),
+        })
+    }
 }
 
 /// Everything the solver needs at one orbital pair `(c_a, c_b)` (the solver's
@@ -805,12 +809,13 @@ fn u_gradient_solver_frame(
             crate::u_rimp2::u_gradient_intermediate_elems(naux, nocc_a, nvir_a, nocc_b, nvir_b)
                 .saturating_mul(8);
         jk.make_room(kernel);
-        let _b_charge = crate::rimp2::charge_mo_side("U-OO-RI-MP2 gradient B blocks", b_bytes)?;
+        let _b_charge =
+            ferric_mo::ov_store::charge_mo_side("U-OO-RI-MP2 gradient B blocks", b_bytes)?;
         // The J/K builders are live too.
         let charged = u_point_bytes(naux, sp)
             .saturating_add(b_bytes)
             .saturating_add(ao.source_bytes());
-        let budget_bytes = crate::mo_factors::budget_in_pool(budget_bytes, charged);
+        let budget_bytes = ferric_mo::mo_factors::budget_in_pool(budget_bytes, charged);
         // One spin's `b_full` at a time, placed beside the point and both
         // spins' blocks. The amplitudes and the blocks passed their own
         // checks: `b_full` takes its smallest form, not a refusal, when they
@@ -827,7 +832,7 @@ fn u_gradient_solver_frame(
         let ba = spin_b(&p.c_a_sc, nocc_a, nvir_a, nocc_total_a)?;
         let bb = spin_b(&p.c_b_sc, nocc_b, nvir_b, nocc_total_b)?;
         acc.stop(tok);
-        let _grad_charge = crate::rimp2::charge_mo_side(
+        let _grad_charge = ferric_mo::ov_store::charge_mo_side(
             "U-OO-RI-MP2 gradient intermediates (ooov + Γ)",
             kernel.saturating_sub(b_bytes),
         )?;
@@ -998,13 +1003,6 @@ pub fn u_oo_ri_mp2(
     ferric_scf::incore_jk::lend_store(bounds);
     let ctx = ParallelContext::default();
     let nbas = obs.nbasis();
-    let nelec_total = mol.nelec();
-    let two_s = mol.multiplicity as i32 - 1;
-    let nocc_total_a = ((nelec_total + two_s) / 2) as usize;
-    let nocc_total_b = ((nelec_total - two_s) / 2) as usize;
-    let nocc_a = active_occ(nocc_total_a, config.frozen_core)?;
-    let nocc_b = active_occ(nocc_total_b, config.frozen_core)?;
-    let first_occ = config.frozen_core;
     // The retained MOs only: a zero column has no Löwdin orthonormalisation
     // (the overlap of the trial orbitals would be singular). `finish` pads
     // the result back.
@@ -1014,17 +1012,14 @@ pub fn u_oo_ri_mp2(
         Spin::RestrictedOpen => uhf.mos_a(),
         Spin::Restricted => unreachable!(),
     };
-    let nvir_a = active_vir(uhf.mos_a(), nocc_total_a)?;
-    let nvir_b = active_vir(mos_b, nocc_total_b)?;
-    let sp = USpaces {
+    let sp = USpaces::of(&uhf.orbital_spaces(mol, config.frozen_core)?)?;
+    let USpaces {
         nocc_total_a,
         nocc_total_b,
-        nocc_a,
         nocc_b,
-        nvir_a,
-        nvir_b,
         first_occ,
-    };
+        ..
+    } = sp;
 
     // Initial MOs: copy from reference. For ROHF, β shares α MOs but with
     // different occupation (SOMO unoccupied in β). `c_a`/`c_b` are the
@@ -1083,7 +1078,7 @@ pub fn u_oo_ri_mp2(
     let beside = u_oo_beside_bytes(naux, &sp)?;
     ferric_scf::incore_jk::make_room(bounds, u_oo_least_bytes(naux, nbas, &sp)?);
     let source_budget = u_oo_source_budget((naux, nbas), &sp, budget_bytes)?;
-    let room = crate::rimp2::charge_mo_side("U-OO-RI-MP2 amplitudes and gradient", beside)?;
+    let room = ferric_mo::ov_store::charge_mo_side("U-OO-RI-MP2 amplitudes and gradient", beside)?;
     let ao = OoRiMp2AoTensors::build_with_budget(obs, dfbs, op, source_budget)?;
     let jk = UOoJk::for_reference(&ctx, mol, obs, bounds, uhf, budget_bytes)?;
     drop(room);
