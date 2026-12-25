@@ -25,6 +25,7 @@
 mod uks_hessian_common;
 
 use ferric_core::parallel::ParallelContext;
+use ferric_dft::grid::AtomicGridConfig;
 use ferric_integrals::operator::Operator;
 use ferric_scf::frequencies::{
     harmonic_frequencies, FrequencyConfig, FrequencyReference, HessianMethod, HessianSource,
@@ -230,8 +231,8 @@ fn uks_hessian_matches_fd_of_the_production_gradient() {
     eprintln!("worst STO-3G miss {worst:.3e}");
 }
 
-/// The same matrix at 6-31G, plus RI-J / RI-K (the production default fits)
-/// and the default (pruned) grid on NH2.
+/// The same matrix at 6-31G, plus RI-J / RI-K (the production default fits).
+/// The SSF partition and the default grid are in the two tests below.
 #[ignore = "tier slow (>60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
 fn uks_hessian_matches_fd_at_6_31g() {
@@ -256,20 +257,68 @@ fn uks_hessian_matches_fd_at_6_31g() {
             .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
             .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
     };
-    for (label, cfg) in [
-        ("NH2 RI-J", ri("PBE")),
-        ("NH2 RI-J/RI-K", ri("B3LYP")),
-        ("NH2 default grid", {
-            let mut c = config("PBE");
-            c.dft_grid = None;
-            c
-        }),
-    ] {
+    for (label, cfg) in [("NH2 RI-J", ri("PBE")), ("NH2 RI-J/RI-K", ri("B3LYP"))] {
         let miss = fd_case(label, &nh2(), "6-31g", &cfg);
         worst = worst.max(miss);
         assert!(miss < TOL_HESS_FD, "{label}: {miss:.3e}");
     }
     eprintln!("worst 6-31G miss {worst:.3e}");
+}
+
+/// NH2 PBE/6-31G on `grid`: the analytic Hessian and the central-difference
+/// Hessians at each of `steps`.
+fn nh2_on_grid<const N: usize>(
+    grid: AtomicGridConfig,
+    steps: [f64; N],
+) -> (Array2<f64>, [Array2<f64>; N]) {
+    let cfg = fd_reference_config(&config("PBE").with_dft_grid(grid));
+    let p = scf(&nh2(), "6-31g", &cfg);
+    let (fd, _) = central_differences_of_production_gradient(&p, "6-31g", &cfg, "PBE", steps);
+    (analytic(&p, &cfg), fd)
+}
+
+/// The production partition (SSF) and size, without pruning and weight cut:
+/// the analytic Hessian is the gradient difference to `TOL_HESS_FD`, from the
+/// steps 1e-3 and 5e-4. MEASURED at a nearby geometry: 1.0e-10. This is what
+/// checks the second derivatives of the SSF weights.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn uks_hessian_matches_fd_on_the_ssf_grid_without_pruning_and_weight_cut() {
+    if !has_deriv2() {
+        return;
+    }
+    let grid = AtomicGridConfig {
+        prune: None,
+        weight_cut: None,
+        ..AtomicGridConfig::production()
+    };
+    assert_eq!(grid.partition, ferric_dft::becke::PartitionScheme::Ssf);
+    let (h, [coarse, fine]) = nh2_on_grid(grid, [1e-3, 5e-4]);
+    let miss = max_abs_diff(&h, &extrapolate(&coarse, &fine));
+    eprintln!("NH2 SSF grid, no pruning, no cut: analytic vs FD {miss:.3e}");
+    assert!(miss < TOL_HESS_FD, "{miss:.3e}");
+}
+
+/// On the default grid the difference quotient, not the analytic Hessian, is
+/// what limits the comparison: the SSF weights have a jump in their fourth
+/// derivative and the weight cut drops points, so the extrapolated difference
+/// stops at 1e-8 to 1e-7. The plain central difference still has to converge
+/// to the analytic Hessian as h². MEASURED at a nearby geometry: 1.4e-6,
+/// 3.7e-7, 1.0e-7 at steps 2e-3, 1e-3, 5e-4, ratios 3.8 and 3.7. The limits
+/// below leave the grid's 4e-8 its room; an analytic Hessian wrong by 1e-7
+/// fails them, and a smaller error fails the test above.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn the_fd_miss_on_the_default_grid_falls_with_the_step() {
+    if !has_deriv2() {
+        return;
+    }
+    let (h, fd) = nh2_on_grid(AtomicGridConfig::production(), [2e-3, 1e-3, 5e-4]);
+    let [m2, m1, m05] = fd.map(|f| max_abs_diff(&h, &f));
+    let all = format!("{m2:.2e} at 2e-3, {m1:.2e} at 1e-3, {m05:.2e} at 5e-4 Bohr");
+    eprintln!("NH2 default grid, central difference misses: {all}");
+    assert!(m2 > 2.5 * m1 && m1 > 2.5 * m05, "not falling as h^2: {all}");
+    assert!(m05 < 2e-7, "{all}");
 }
 
 // ---------------------------------------------------------------------------

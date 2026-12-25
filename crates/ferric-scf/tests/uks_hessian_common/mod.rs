@@ -138,7 +138,7 @@ pub fn rich(h: f64, mut f: impl FnMut(f64) -> Array2<f64>) -> Array2<f64> {
     let mut d = |h: f64| (f(h) - f(-h)) / (2.0 * h);
     let coarse = d(h);
     let fine = d(0.5 * h);
-    (4.0 * fine - coarse) / 3.0
+    extrapolate(&coarse, &fine)
 }
 
 pub fn max_abs_diff(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
@@ -244,10 +244,17 @@ pub fn frozen_reference(p: &Pt, xc: &str) -> FrozenRef {
 /// harness `ks_moving_grid_common::fd_reference_config`): a displaced SCF that
 /// stops one iteration later than its neighbours breaks the cancellation of
 /// the shared residual.
+///
+/// The density bar decides the stop. An energy bar of 1e-14 lies under one unit
+/// in the last place of a molecule's energy (2.8e-14 Ha at O2's -147), so it
+/// waits for two bit-equal energies and the iteration is chance. At a density
+/// bar of 1e-13, O2/STO-3G/LDA stopped with `err_max` 2.0e-13, over
+/// [`FD_SCF_ERR_MAX`]; at 2e-14 the worst of O2, NH2 and CH3 with LDA, PBE and
+/// B3LYP is 1.7e-14, and the steps differ by at most one iteration.
 pub fn fd_reference_config(cfg: &RhfConfig) -> RhfConfig {
     cfg.clone()
-        .with_density_conv(cfg.density_conv.min(1e-13))
-        .with_energy_conv(cfg.energy_conv.min(1e-14))
+        .with_density_conv(cfg.density_conv.min(2e-14))
+        .with_energy_conv(cfg.energy_conv.min(1e-12))
 }
 
 /// Largest DIIS `err_max` an SCF behind a gradient difference may stop at
@@ -273,36 +280,60 @@ pub fn production_gradient(q: &Pt, cfg: &RhfConfig, xc: &str) -> Array2<f64> {
     )
 }
 
-/// Central difference of the production UKS gradient (production UKS SCF at
-/// every displaced geometry). Every displaced SCF must stop with DIIS
-/// `err_max` below [`FD_SCF_ERR_MAX`]. Returns the FD Hessian and the worst
-/// `err_max`.
+/// Richardson-extrapolated difference ([`rich`], steps [`H_FD`] and half of
+/// it) of the production UKS gradient (production UKS SCF at every displaced
+/// geometry). Every displaced SCF must stop with DIIS `err_max` below
+/// [`FD_SCF_ERR_MAX`]. Returns the FD Hessian and the worst `err_max`.
 pub fn fd_of_production_gradient(
     p: &Pt,
     basis_name: &str,
     cfg: &RhfConfig,
     xc: &str,
 ) -> (Array2<f64>, f64) {
+    let (central, worst) =
+        central_differences_of_production_gradient(p, basis_name, cfg, xc, [H_FD, 0.5 * H_FD]);
+    (extrapolate(&central[0], &central[1]), worst)
+}
+
+/// The `h²` error of a central difference at `h` (`coarse`) and `h/2` (`fine`)
+/// removed, as in [`rich`].
+pub fn extrapolate(coarse: &Array2<f64>, fine: &Array2<f64>) -> Array2<f64> {
+    (4.0 * fine - coarse) / 3.0
+}
+
+/// The plain central-difference Hessian of the production UKS gradient at each
+/// of `steps` (Bohr), and the worst DIIS `err_max` of the displaced SCFs.
+pub fn central_differences_of_production_gradient<const N: usize>(
+    p: &Pt,
+    basis_name: &str,
+    cfg: &RhfConfig,
+    xc: &str,
+    steps: [f64; N],
+) -> ([Array2<f64>; N], f64) {
     let n3 = 3 * p.mol.atoms.len();
-    let mut out = Array2::<f64>::zeros((n3, n3));
     let mut worst = 0.0f64;
-    for b in 0..n3 {
-        let col = rich(H_FD, |s| {
-            let q = scf(&displaced(&p.mol, b, s), basis_name, cfg);
-            let err_max = q
-                .res
-                .convergence
-                .as_ref()
-                .expect("a converged SCF reports its convergence signals")
-                .err_max;
-            worst = worst.max(err_max);
-            assert!(
-                err_max < FD_SCF_ERR_MAX,
-                "{basis_name} coordinate {b} step {s:+e}: SCF stopped at err_max {err_max:.2e}"
-            );
-            production_gradient(&q, cfg, xc)
-        });
-        out.column_mut(b).assign(&col.column(0));
-    }
+    let out = steps.map(|h| {
+        let mut out = Array2::<f64>::zeros((n3, n3));
+        for b in 0..n3 {
+            let mut gradient = |s: f64| {
+                let q = scf(&displaced(&p.mol, b, s), basis_name, cfg);
+                let err_max = q
+                    .res
+                    .convergence
+                    .as_ref()
+                    .expect("a converged SCF reports its convergence signals")
+                    .err_max;
+                worst = worst.max(err_max);
+                assert!(
+                    err_max < FD_SCF_ERR_MAX,
+                    "{basis_name} coordinate {b} step {s:+e}: SCF stopped at err_max {err_max:.2e}"
+                );
+                production_gradient(&q, cfg, xc)
+            };
+            let col = (gradient(h) - gradient(-h)) / (2.0 * h);
+            out.column_mut(b).assign(&col.column(0));
+        }
+        out
+    });
     (out, worst)
 }
