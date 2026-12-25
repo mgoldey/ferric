@@ -2,7 +2,7 @@
 //! (LMP2 linear solve; dRPA ring products; LinLCCD ladders). Extracted from
 //! `lmp2_amplitude` when the dRPA/LinLCCD ports moved onto the direct
 //! assembly path — the block layout, Eq-8 pattern conventions, and the
-//! solver are documented there and in wiki/amplitude-threshold-lmp2.md.
+//! solver are documented there and in `book/src/13-local-mp2/01-amplitude-lmp2.md`.
 
 use crate::ragged_transport::position_map;
 use ferric_core::FerricError;
@@ -771,7 +771,7 @@ pub fn pair_block_from_g_cand(
 ///
 /// Seam for ferric-pbc's Gamma LMP2, where the raw integral carries a
 /// distance-independent uniform-field term and a future gate may threshold
-/// on the integral MINUS that term (wiki/archive/ferric-pbc-residue-2026-10-25/reference/pbc/FINDINGS.md Iteration 5,
+/// on the integral MINUS that term (prototypes/pbc/FINDINGS.md Iteration 5,
 /// recommendation 6). No such gate is implemented here.
 #[allow(clippy::too_many_arguments)]
 pub fn pair_block_from_g_cand_gated(

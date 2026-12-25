@@ -102,6 +102,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::shell_pairs::packed_len;
+use ferric_integrals::three_index_source::pair_screen::aux_schwarz_max;
 use ferric_integrals::three_index_source::{
     jk_storage, F32Declined, F32Rounding, JkPlacement, JkStorage, PairScreen, ThreeIndexSource,
 };
@@ -130,6 +131,12 @@ pub struct DfJ<'a> {
     /// Budget-bounded raw 3-index source (in-core or disk-spill) — holds only
     /// this rank's aux band `[band_p0, band_p1)`.
     source: ThreeIndexSource,
+    /// Function pairs `(μ, ν <= μ)` the pair screen drops and `source` still
+    /// holds: their weights and their J are zero ([`Self::screen_pairs`]), so
+    /// J is the pair-screened tensor's wherever the integrals are kept.
+    dropped: Vec<(u32, u32)>,
+    /// `max_P √(P|P)` of the metric, the pair screen's auxiliary factor.
+    q_aux_max: f64,
     /// Cholesky factor of the (naux, naux) Coulomb metric V. FULL (all ranks
     /// hold it — it is small, O(naux²), and the V^{-1} d_P solve couples all P).
     ///
@@ -696,25 +703,24 @@ impl<'a> DfJ<'a> {
     /// `[scf] jk_storage` policy (memory, disk spill or recompute), which
     /// needs the molecule to re-prepare the bases for the recompute backend.
     ///
-    /// `pair_thresh > 0` stores only the AO pairs whose rows can exceed it
-    /// (Schwarz, see [`PairScreen`]) whenever that compressed tensor fits in
-    /// core; `<= 0` keeps every pair and is byte-identical to the unscreened
-    /// build, as is a screen that would drop nothing (small molecules). The
-    /// screen is skipped when the device path may take J (its
-    /// upload expects the full packed triangle) and for an operator without a
-    /// Schwarz table.
+    /// `pair_thresh > 0` keeps only the AO pairs whose rows can exceed it
+    /// (Schwarz, see [`PairScreen`]); `<= 0` keeps every pair and is
+    /// byte-identical to the unscreened build, as is a screen that would drop
+    /// nothing (small molecules). J is the screened tensor's on every tier and
+    /// on the device: the compressed tensor when it fits in core, else a tensor
+    /// that holds every pair and leaves the dropped ones out of both passes. An
+    /// operator without a Schwarz table keeps every pair.
     ///
     /// With `precision` f32 ([`dfj_f32_wanted`]) the tensor is built
     /// straight into the f32 tier (pair-screened when the screen drops pairs,
-    /// else packed; the device path is then not used, so the screen is not
-    /// skipped for it), sized at 4 bytes per element, and the f64 exit pass is
+    /// else packed; the device path is then not used), sized at 4 bytes per element, and the f64 exit pass is
     /// enabled. When the f32 tensor does not fit, the f64 placement below is
     /// read through the same rounding and screen (the J of the f32 tensor, bit
     /// for bit). Under `jk_storage` `disk`/`direct` the request is reported
     /// (stderr and provenance fallback count) and the f64 values are used.
     ///
     /// `site` is the SCF's RI-J site ([`ResolvedRiJPrecision::site`]): the
-    /// f64 tier keeps every pair only when the device gate takes J on it, and
+    /// f64 tier stores every pair only when the device gate takes J on it, and
     /// the device build is gated on it ([`DfJ::route_device_by`]).
     #[allow(clippy::too_many_arguments)]
     pub fn new_for_jk(
@@ -765,11 +771,16 @@ impl<'a> DfJ<'a> {
                 Err(back) => v = back,
             }
         }
-        let screen = pair_screen_for(op, obs, &v, pair_thresh, site);
+        let q_aux_max = aux_schwarz_max(&v);
+        let screen = pair_screen_with(op, obs, q_aux_max, pair_thresh);
+        // The device upload reads the full triangle.
+        let device = device_may_take_j(site.with_f64_tensor());
+        let stored = screen.clone().filter(|_| !device);
         let t = Stage::start("dfj:f64-tensor");
-        let source = jk_source(op, (mol, obs, dfbs), place, band, screen)?;
+        let source = jk_source(op, (mol, obs, dfbs), place, band, stored)?;
         t.end();
         let mut me = Self::from_source_and_metric(source, v, budget_bytes, ctx)?;
+        me.leave_out_dropped(screen.as_deref());
         me.route_device_by(site);
         Ok(me)
     }
@@ -806,7 +817,7 @@ impl<'a> DfJ<'a> {
         pair_thresh: f64,
         v: Array2<f64>,
     ) -> Result<Result<Self, Array2<f64>>, FerricError> {
-        let screen = pair_screen_with(op, obs, &v, pair_thresh, false);
+        let screen = pair_screen_with(op, obs, aux_schwarz_max(&v), pair_thresh);
         // Agreed over the ranks before anything is charged or built: with one
         // short rank every rank rounds its rows as it reads them.
         let t = Stage::start("dfj:f32-tensor");
@@ -960,6 +971,7 @@ impl<'a> DfJ<'a> {
                 "RI-J set-up: injected failure (fail_ri_j_set_up_for_test)".into(),
             ));
         }
+        let q_aux_max = aux_schwarz_max(&v);
         let t = Stage::start("dfj:metric-cholesky");
         let v_chol = v.factorizec(UPLO::Lower).map_err(|e| {
             FerricError::Lapack(format!(
@@ -977,6 +989,8 @@ impl<'a> DfJ<'a> {
         let ctx = ctx.filter(|c| c.size > 1);
         Ok(DfJ {
             source,
+            dropped: Vec::new(),
+            q_aux_max,
             v_chol,
             ctx,
             budget_bytes,
@@ -987,6 +1001,24 @@ impl<'a> DfJ<'a> {
             #[cfg(feature = "gpu")]
             device_site: None,
         })
+    }
+
+    /// Keep only the pairs of the shell-pair screen of [`Self::new_for_jk`] at
+    /// `pair_thresh`, for a tensor built elsewhere (the raw tensor shared with
+    /// DF-K, which holds every pair): J is then the screened tensor's.
+    pub(crate) fn screen_pairs(&mut self, op: Operator, obs: &PreparedBasis, pair_thresh: f64) {
+        let screen = pair_screen_with(op, obs, self.q_aux_max, pair_thresh);
+        self.leave_out_dropped(screen.as_deref());
+    }
+
+    /// Leave the pairs `screen` drops out of both passes, unless the tensor
+    /// already holds the kept ones only.
+    fn leave_out_dropped(&mut self, screen: Option<&PairScreen>) {
+        let held = self.source.pair_screened().is_some() || self.source.ri_j_f32_screen().is_some();
+        self.dropped = match screen {
+            Some(s) if !held => s.dropped_cols(),
+            _ => Vec::new(),
+        };
     }
 
     /// Gate the device build on `site` (the SCF's, from
@@ -1094,10 +1126,11 @@ fn jk_source(
     ThreeIndexSource::build_for_jk_placed(op, mol, (obs, dfbs), budget_bytes, band, place)
 }
 
-/// The f64-tier RI-J pair screen for `pair_thresh`, or `None` to keep every
-/// pair: `pair_thresh <= 0`, a device path that may take J on `site` with the
-/// f64 tensor, or an operator with no Schwarz table. `v` is the operator's
-/// own aux metric; its diagonal gives `max_P sqrt((P|P))`.
+/// The pair screen the f64 tensor is STORED under, `None` for one that holds
+/// every pair: [`pair_screen_with`], or a device path that may take J on
+/// `site` with the f64 tensor (its upload reads the full triangle; the dropped
+/// pairs are then left out of the passes). `v` is the operator's own aux
+/// metric.
 fn pair_screen_for(
     op: Operator,
     obs: &PreparedBasis,
@@ -1105,30 +1138,26 @@ fn pair_screen_for(
     pair_thresh: f64,
     site: DeviceSite,
 ) -> Option<std::sync::Arc<PairScreen>> {
-    pair_screen_with(
-        op,
-        obs,
-        v,
-        pair_thresh,
-        device_may_take_j(site.with_f64_tensor()),
-    )
+    if device_may_take_j(site.with_f64_tensor()) {
+        return None;
+    }
+    pair_screen_with(op, obs, aux_schwarz_max(v), pair_thresh)
 }
 
-/// [`pair_screen_for`] with the device decision given: `device` true keeps
-/// every pair (the device upload reads the full triangle). The f32 tier passes
-/// false: it never goes to the device.
-fn pair_screen_with(
+/// The RI-J pair screen at `pair_thresh`, the same whatever holds the tensor
+/// or builds J; `None` when it keeps every pair: `pair_thresh <= 0`, nothing
+/// dropped, or an operator with no Schwarz table. `q_aux_max` is `max_P
+/// sqrt((P|P))` of the operator's own aux metric. The gradient applies it too.
+pub(crate) fn pair_screen_with(
     op: Operator,
     obs: &PreparedBasis,
-    v: &Array2<f64>,
+    q_aux_max: f64,
     pair_thresh: f64,
-    device: bool,
 ) -> Option<std::sync::Arc<PairScreen>> {
-    if pair_thresh <= 0.0 || device {
+    if pair_thresh <= 0.0 {
         return None;
     }
     let t = Stage::start("dfj:pair-screen");
-    let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(v);
     let screen = PairScreen::schwarz(op, obs, q_aux_max, pair_thresh)
         .ok()
         // Nothing dropped: keep the packed tier, whose bits every other tier
@@ -1305,6 +1334,14 @@ fn scatter_pair_cols(acc: &[f64], cols: &[(u32, u32)], j: &mut Array2<f64>) {
     }
 }
 
+/// Zero both triangles' elements of `pairs` in `m`.
+fn zero_pairs(pairs: &[(u32, u32)], m: &mut Array2<f64>) {
+    for &(mu, nu) in pairs {
+        m[(mu as usize, nu as usize)] = 0.0;
+        m[(nu as usize, mu as usize)] = 0.0;
+    }
+}
+
 /// Expand a packed lower triangle into the full symmetric matrix `j`.
 pub(crate) fn unpack_symmetric(packed: &[f64], n: usize, j: &mut Array2<f64>) {
     let mut k = 0usize;
@@ -1318,6 +1355,22 @@ pub(crate) fn unpack_symmetric(packed: &[f64], n: usize, j: &mut Array2<f64>) {
 }
 
 impl DfJ<'_> {
+    /// [`packed_density_weights`] with the dropped pairs' weights zero.
+    fn packed_weights(&self, d: &Array2<f64>) -> Array1<f64> {
+        let mut w = packed_density_weights(d, self.source.nao());
+        for &(mu, nu) in &self.dropped {
+            let mu = mu as usize;
+            w[mu * (mu + 1) / 2 + nu as usize] = 0.0;
+        }
+        w
+    }
+
+    /// [`unpack_symmetric`] with the dropped pairs' J zero.
+    fn unpack_kept(&self, acc: &[f64], j: &mut Array2<f64>) {
+        unpack_symmetric(acc, self.source.nao(), j);
+        zero_pairs(&self.dropped, j);
+    }
+
     /// Two-pass J over the packed rows of every unscreened f64 tier (in core,
     /// spilled, recomputed).
     ///
@@ -1330,7 +1383,7 @@ impl DfJ<'_> {
         let naux = self.source.naux();
         let n = self.source.nao();
         let chunk = chunk_width(n);
-        let w = packed_density_weights(d, n);
+        let w = self.packed_weights(d);
         let pair = packed_len(n);
 
         let mut d_p = Array1::<f64>::zeros(naux);
@@ -1360,7 +1413,7 @@ impl DfJ<'_> {
                 pass2_block(&mut acc, blk.data, c_blk, chunk, band, &mut scratch);
                 Ok(())
             })?;
-            unpack_symmetric(&acc, n, j);
+            self.unpack_kept(&acc, j);
             Ok(())
         });
         self.settle_j(pass2, j)
@@ -1468,7 +1521,7 @@ impl DfJ<'_> {
     /// The packed or pair weights of `d` for the f32 columns.
     fn f32_weights(&self, d: &Array2<f64>) -> Vec<f64> {
         match self.source.ri_j_f32_screen() {
-            None => packed_density_weights(d, self.source.nao()),
+            None => self.packed_weights(d),
             Some(s) => pair_density_weights(d, s.cols()),
         }
         .to_vec()
@@ -1477,7 +1530,7 @@ impl DfJ<'_> {
     /// Write the f32 per-column accumulator into the full `j`.
     fn f32_scatter(&self, acc: &[f64], j: &mut Array2<f64>) {
         match self.source.ri_j_f32_screen() {
-            None => unpack_symmetric(acc, self.source.nao(), j),
+            None => self.unpack_kept(acc, j),
             Some(s) => scatter_pair_cols(acc, s.cols(), j),
         }
     }
@@ -1629,6 +1682,12 @@ impl JBuilder for DfJ<'_> {
         #[cfg(feature = "gpu")]
         {
             let site = self.j_site();
+            // The device holds every pair: the dropped ones leave D and J.
+            let kept = (!self.dropped.is_empty()).then(|| {
+                let mut kept = d.clone();
+                zero_pairs(&self.dropped, &mut kept);
+                kept
+            });
             let v_chol = &self.v_chol;
             let solve = |d_p: &Array1<f64>| {
                 v_chol
@@ -1639,10 +1698,11 @@ impl JBuilder for DfJ<'_> {
                 &mut self.device,
                 &mut self.source,
                 (self.ctx, self.k_reserve_bytes, site),
-                d,
+                kept.as_ref().unwrap_or(d),
                 j,
                 solve,
             )? {
+                zero_pairs(&self.dropped, j);
                 return Ok(0);
             }
         }

@@ -583,9 +583,6 @@ What the numbers show, read provisionally:
   times that of the dimer's $E_{\mathrm{corr}}$ ($1.4\times10^{-5}$). The
   gated pairs are the long-range dispersion pairs that bind the dimer.
 
-Raw results, drivers and the full tables (C12 to C64, cal 0.35 to 5.6)
-are in the untracked notes `wiki/notes/lmp2-pair-gate-scan-2026-11-24/`.
-
 ### Step 6: the integrals and the Eq-8 mask
 
 For each pair that survives the gate, the code needs the block

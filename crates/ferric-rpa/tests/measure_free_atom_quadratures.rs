@@ -1,6 +1,5 @@
-//! MEASUREMENT (not a gate): the free-atom volume on the three quadratures
-//! that matter — `mbd_volume_grid` (what MBD@rsSCS's denominator uses), the
-//! bounding-box lattice, and the production Becke-Lebedev grid.
+//! MEASUREMENT (not a gate): the free-atom volume on the production
+//! Becke-Lebedev grid and on the bounding-box lattice.
 //!
 //!   OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-rpa \
 //!       --test measure_free_atom_quadratures -- --ignored --nocapture
@@ -12,7 +11,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_rpa::properties::{
     atomic_effective_volumes_hirshfeld, atomic_effective_volumes_hirshfeld_on_grid,
-    hirshfeld_volume_grid, mbd_volume_grid,
+    hirshfeld_volume_grid,
 };
 use ferric_scf::properties::proatom_ground_state_mult;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
@@ -57,20 +56,9 @@ fn measure_free_atom_volume_quadratures() {
                 &hirshfeld_volume_grid(&mol),
             )
             .unwrap()[0];
-            let v_mbd = atomic_effective_volumes_hirshfeld_on_grid(
-                &mol,
-                &bs,
-                &d,
-                None,
-                &mbd_volume_grid(&mol),
-            )
-            .unwrap()[0];
             println!(
-                "{sym}/{bname}: becke {v_becke:.9} bbox {v_bbox:.9} ({:+.2e} rel) \
-                 mbd_lattice {v_mbd:.9} ({:+.2e} rel vs becke, {:+.2e} rel vs bbox)",
-                (v_bbox - v_becke) / v_becke,
-                (v_mbd - v_becke) / v_becke,
-                (v_mbd - v_bbox) / v_bbox
+                "{sym}/{bname}: becke {v_becke:.9} bbox {v_bbox:.9} ({:+.2e} rel)",
+                (v_bbox - v_becke) / v_becke
             );
         }
     }

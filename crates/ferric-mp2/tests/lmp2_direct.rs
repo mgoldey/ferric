@@ -927,7 +927,7 @@ fn bench_direct_alkane_series() {
     // t_asm INCLUDES t_loc (same start instant); t_spaces (VV-HV build +
     // check) is OUTSIDE t_asm, so the correlation wall is
     // t_corr = t_spaces + t_asm + t_solve. Exponents fitted to t_asm+t_solve
-    // alone omit the O(N^3) VV-HV stage (wiki/notes/t018-cubic-ops-audit-2026-11-06.md M0).
+    // alone omit the O(N^3) VV-HV stage.
     for nc in [4usize, 8, 12, 16, 20, 32, 48] {
         if nc < min_c {
             continue;
@@ -1405,9 +1405,8 @@ fn default_config_does_not_compute_the_canonical_reference() {
 
 /// DECISIVE-SCALING bench (2026-09-16): repeats + free size list + cpu_s.
 ///
-/// Motivation (wiki/amplitude-threshold-lmp2.md §34): the headline exponent
-/// rests on THREE points and moved 0.02-0.09 when only box conditions
-/// changed, and the doc itself records that an affine model t = a*N - b fits
+/// Motivation: the first exponent rested on THREE points and moved when only
+/// box conditions changed, and an affine model t = a*N - b fitted
 /// those same points as well as or better than a power law. A 4th point at
 /// the same spacing does not separate those models. Two things do:
 ///   (1) a per-size sigma, so an exponent can be compared to 1.0 at all;

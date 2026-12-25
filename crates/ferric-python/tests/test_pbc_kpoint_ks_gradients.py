@@ -10,7 +10,7 @@ from the energy call); this file checks the BINDING, with the units of the
 Gamma bindings (Hartree/Bohr per cell, atoms and lattice in Angstrom in).
 
 The XC energy has a hard neighbour cutoff, so every energy in a comparison
-uses ONE explicit `neighbour_cutoff` (the default depends on the cell and makes
+uses ONE explicit `neighbour_cutoff` (a cutoff that depended on the cell would make
 the energy jump by one step under a displacement).
 
 * EXACTNESS ANCHORS, independent constructions:
@@ -47,7 +47,7 @@ from test_pbc_kpoint_gradients import (  # noqa: E402,F401  (fixtures re-exporte
 FD_H = 1e-4
 FD_BAR = 2e-8
 # 14 Bohr, written in Angstrom (the binding's unit for neighbour_cutoff). Not the
-# default (10 Bohr in this 4 Bohr cell): a force that dropped the energy's cutoff
+# default (which has no cutoff): a force that dropped the energy's cutoff
 # moves by ~3e-6, far above the bar (FD_BAR = 2e-8 is ~10x the measured 1.5e-9 to
 # 2.4e-9 h^2 residual of every fixture here). At 10 Bohr a ~9e-11 Ha one-step energy
 # discontinuity is crossed by the x displacement and fakes a 4e-7 miss.

@@ -349,7 +349,6 @@ worker thread in the frequency loop. `[memory] budget_gb` sets the panel width.
 | Option | Values | Default | Effect |
 |---|---|---|---|
 | `[rpa] trunc_thresh`, `trunc_thresh=` | $\ge 0$ | 0 | $\tau$ in (@eq:pdep-3); 0 keeps every mode |
-| `[rpa] eigensolver_conv_thresh`, `eigensolver_conv_thresh=` | float | none | no effect, with a warning when set: the static eigensolve does not iterate |
 | `[rpa] chi0_sparsity` | `dense`, `boys[:thresh][@radius]` | `dense` | the Boys-screened static solve; only the name selects it, never the size of the molecule. `auto` runs the dense solve and warns |
 | `[rpa] quadrature`, `n_quad`, `u0` | section @sec:quadratures | elliptic, 20, not read | frequency grid |
 | `[rpa] frozen_core`, `frozen_core=` | integer | 0 | frozen occupied orbitals (the `drpa` kind reads `[mp2] frozen_core` instead) |

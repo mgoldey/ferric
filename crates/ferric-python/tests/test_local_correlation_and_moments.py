@@ -409,6 +409,7 @@ def test_tune_omega_h2_smoke():
     assert 0.3 < t["omega"] < 1.2
     assert abs(t["j"]) < 5e-3  # Koopmans residual driven down from ~1e-2
     assert len(t["evals"]) >= 2
+    assert t["converged"] and t["search_warning"] is None
     # H2+ has one electron, so one cation branch: no flag over the whole run.
     assert t["branch_warning"] is None
     # Continuation is OFF by default, so every evaluation uses the solver's

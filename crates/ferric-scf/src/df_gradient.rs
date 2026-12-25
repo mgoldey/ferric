@@ -111,6 +111,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::engine::Engine;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::three_index_source::pair_screen::aux_schwarz_max;
 use ferric_integrals::three_index_source::{PairScreen, ThreeIndexSource};
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ndarray::{Array1, Array2, Array3, ArrayView2, Axis};
@@ -585,6 +586,22 @@ fn density_on_kept_pairs(d: &Array2<f64>, screen: &PairScreen) -> Array2<f64> {
     out
 }
 
+/// `d` on the pairs the SCF energy kept: those of the kept tensor's own screen,
+/// else of the same screen built here from the metric `v`. `None` when every
+/// pair was kept.
+fn energy_density(
+    d: &Array2<f64>,
+    raw: Option<&RawRead<'_>>,
+    (op, obs, v): (Operator, &PreparedBasis, &Array2<f64>),
+    j_pair_thresh: f64,
+) -> Option<Array2<f64>> {
+    if let Some((_, screen)) = raw.and_then(|k| k.source().pair_screened()) {
+        return Some(density_on_kept_pairs(d, screen));
+    }
+    crate::df_j::pair_screen_with(op, obs, aux_schwarz_max(v), j_pair_thresh)
+        .map(|screen| density_on_kept_pairs(d, &screen))
+}
+
 /// The one pass over the raw `(P|μν)`: `d_P = Σ (P|μν) D_μν` for J (`j`:
 /// the density and whether the SCF's RI-J tensor was f32) and `L^s_P = Xᵀ
 /// (P|··) X` per exchange factor.
@@ -760,9 +777,9 @@ pub fn df_jk_gradient(
 /// rounded-B functional `E'_J = ½d̂ᵀV⁻¹d̂` the SCF minimised (derivative
 /// integrals and the metric derivative stay f64: `fl32(B(R))` is treated as
 /// `B(R)(1+δ)` with `δ` fixed, so its derivative is `∂B` to `u32` relative).
-/// Exchange channels are unaffected (DF-K is always f64). The pair screen of
-/// the SCF tensor is not reproduced (it drops pairs below `integral_thresh`,
-/// as for an f64 tensor).
+/// Exchange channels are unaffected (DF-K is always f64). Every shell pair is
+/// kept; the gradient of an SCF leaves out the pairs its RI-J dropped
+/// ([`routed_two_electron_gradient`]).
 #[allow(clippy::too_many_arguments)]
 pub fn df_jk_gradient_at_precision(
     natoms: usize,
@@ -780,7 +797,7 @@ pub fn df_jk_gradient_at_precision(
         j_density,
         k_channels,
         budget_bytes,
-        j_precision,
+        (j_precision, 0.0),
         None,
     )
 }
@@ -809,20 +826,54 @@ pub fn df_jk_gradient_with_raw(
     j_precision: RiJPrecision,
     raw: Option<KeptRaw>,
 ) -> Result<Array2<f64>, FerricError> {
-    let raw = raw.and_then(|k| match k.check(mol, obs, dfbs, aux, op) {
-        Ok(()) => Some(k),
-        Err(why) => {
-            crate::raw_handoff::note(&format!("kept tensor not used ({why}): recomputing"));
-            None
-        }
-    });
+    let raw = checked_raw(mol, (obs, dfbs, aux, op), raw);
     df_jk_gradient_core(
         mol.atoms.len(),
         (obs, dfbs, op),
         j_density,
         k_channels,
         budget_bytes,
-        j_precision,
+        (j_precision, 0.0),
+        raw.map(RawRead::Kept),
+    )
+}
+
+/// `raw`, when it was built for this molecule, bases and operator.
+fn checked_raw(
+    mol: &Molecule,
+    (obs, dfbs, aux, op): (&PreparedBasis, &PreparedBasis, &str, Operator),
+    raw: Option<KeptRaw>,
+) -> Option<KeptRaw> {
+    raw.and_then(|k| match k.check(mol, obs, dfbs, aux, op) {
+        Ok(()) => Some(k),
+        Err(why) => {
+            crate::raw_handoff::note(&format!("kept tensor not used ({why}): recomputing"));
+            None
+        }
+    })
+}
+
+/// The RI-J gradient of the energy `route` records, with the exchange
+/// channels fitted on the same auxiliary basis (none for a J-only pass): the
+/// RI-J precision and pair screen are the SCF's, whether the integrals come
+/// from the tensor it kept ([`crate::raw_handoff::with_kept_raw`]) or are
+/// recomputed.
+fn route_j_gradient(
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    (route, aux): (&DfJkRoute, &crate::FitBasis),
+    d: &Array2<f64>,
+    k_channels: &[DfKChannel<'_>],
+) -> Result<Array2<f64>, FerricError> {
+    let dfbs = aux.prepare(mol)?;
+    let raw = crate::raw_handoff::take_active(mol, prep, &dfbs, aux.label(), route.op);
+    df_jk_gradient_core(
+        mol.atoms.len(),
+        (prep, &dfbs, route.op),
+        Some(d),
+        k_channels,
+        route.budget_bytes,
+        (route.ri_j_precision, route.j_pair_thresh),
         raw.map(RawRead::Kept),
     )
 }
@@ -858,20 +909,21 @@ pub(crate) fn df_jk_gradient_reading(
         j_density,
         k_channels,
         budget_bytes,
-        j_precision,
+        (j_precision, 0.0),
         held.map(RawRead::Held),
     )
 }
 
 /// Body of [`df_jk_gradient_at_precision`] / [`df_jk_gradient_with_raw`];
 /// `raw` has already been checked against the bases, operator and geometry.
+/// `j_pair_thresh` is the shell-pair screen of the RI-J energy (0: none).
 fn df_jk_gradient_core(
     natoms: usize,
     (obs, dfbs, op): (&PreparedBasis, &PreparedBasis, Operator),
     j_density: Option<&Array2<f64>>,
     k_channels: &[DfKChannel<'_>],
     budget_bytes: usize,
-    j_precision: RiJPrecision,
+    (j_precision, j_pair_thresh): (RiJPrecision, f64),
     raw: Option<RawRead<'_>>,
 ) -> Result<Array2<f64>, FerricError> {
     let naux = dfbs.nbasis();
@@ -927,21 +979,18 @@ fn df_jk_gradient_core(
         raw,
     )?;
 
-    // A pair-screened kept tensor is the one the SCF energy used: pairs it
-    // dropped contribute zero to `d_P` and, through this density, to the
-    // derivative pass too.
-    let screened_density = match (
-        raw.as_ref().and_then(|k| k.source().pair_screened()),
-        j_density,
-    ) {
-        (Some((_, screen)), Some(d)) => Some(density_on_kept_pairs(d, screen)),
-        _ => None,
-    };
-    let j_density = screened_density.as_ref().or(j_density);
-
     let t_st = ferric_core::timing::Stage::start("dfg:metric2c");
     let v = coulomb_metric_2c(op, dfbs)?;
     t_st.end();
+
+    // The pairs the SCF energy dropped contribute zero to `d_P` and, through
+    // this density, to the derivative pass too: the pairs of the kept tensor's
+    // own screen, else those of the same screen built here, so the gradient
+    // does not depend on whether memory kept the tensor.
+    let screened_density =
+        j_density.and_then(|d| energy_density(d, raw.as_ref(), (op, obs, &v), j_pair_thresh));
+    let j_density = screened_density.as_ref().or(j_density);
+
     let t_st = ferric_core::timing::Stage::start("dfg:3c-pass");
     let (d_p, mut ls) = three_center_pass(
         (obs, dfbs, op),
@@ -1302,17 +1351,7 @@ pub(crate) fn df_j_gradient(
     let ja = route.j_aux.as_ref().ok_or_else(|| {
         FerricError::General("df_j_gradient: the SCF route has no RI-J aux basis".into())
     })?;
-    let dfbs = ja.prepare(mol)?;
-    df_jk_gradient_at_precision(
-        mol.atoms.len(),
-        prep,
-        &dfbs,
-        route.op,
-        Some(d),
-        &[],
-        route.budget_bytes,
-        route.ri_j_precision,
-    )
+    route_j_gradient(mol, prep, (route, ja), d, &[])
 }
 
 /// Two-electron (J + exact-exchange) gradient of the energy an SCF computed,
@@ -1382,35 +1421,11 @@ pub fn routed_two_electron_gradient(
     let budget = route.budget_bytes;
     match (j_df, k0_df) {
         (Some(ja), Some(ka)) if ja == ka => {
-            // The SCF's raw tensor, when its driver kept one for this
-            // gradient (`crate::raw_handoff::with_kept_raw`).
-            let dfbs = ja.prepare(mol)?;
-            grad += &df_jk_gradient_with_raw(
-                mol,
-                (prep, &dfbs, ja.label()),
-                route.op,
-                Some(&d_total),
-                &channels(mix.c_k),
-                budget,
-                route.ri_j_precision,
-                crate::raw_handoff::take_active(mol, prep, &dfbs, ja.label(), route.op),
-            )?;
+            grad += &route_j_gradient(mol, prep, (route, ja), &d_total, &channels(mix.c_k))?;
         }
         _ => {
-            // The J-only pass of a pure functional (or of a separate K aux)
-            // reads the SCF's RI-J tensor when its driver kept one.
             if let Some(ja) = j_df {
-                let dfbs = ja.prepare(mol)?;
-                grad += &df_jk_gradient_with_raw(
-                    mol,
-                    (prep, &dfbs, ja.label()),
-                    route.op,
-                    Some(&d_total),
-                    &[],
-                    budget,
-                    route.ri_j_precision,
-                    crate::raw_handoff::take_active(mol, prep, &dfbs, ja.label(), route.op),
-                )?;
+                grad += &route_j_gradient(mol, prep, (route, ja), &d_total, &[])?;
             }
             if let Some(ka) = k0_df {
                 let dfbs = ka.prepare(mol)?;

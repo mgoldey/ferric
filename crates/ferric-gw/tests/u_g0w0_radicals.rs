@@ -29,7 +29,7 @@
 //!
 //! 0.20 eV, per-channel. This is the documented ferric↔PySCF GW cross-check
 //! band: closed-shell G0W0@HF water agrees to <0.1 eV once the Σ_c offset is
-//! folded into the QP self-consistency (see `docs/VALIDATION.md`), and the ECP
+//! folded into the QP self-consistency, and the ECP
 //! GW set agrees to ≤10.7 meV. 0.20 eV leaves headroom for the two remaining
 //! deliberate methodological differences (PDEP-as-W vs AC-W screening; ferric's
 //! 16-node Gauss-Legendre imaginary-frequency grid vs PySCF's AC grid) while

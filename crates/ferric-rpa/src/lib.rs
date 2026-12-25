@@ -447,6 +447,9 @@ pub(crate) struct RpaPoolCharge {
     b_shape: (usize, usize),
     /// Where the inverse-dielectric matrices go.
     stack: Tier,
+    /// Set by [`admit_or_go_on`]: the run is over its budget, and its planes are
+    /// counted, not reserved.
+    over: bool,
 }
 
 impl RpaPoolCharge {
@@ -472,6 +475,7 @@ impl RpaPoolCharge {
             allowance,
             b_shape: (shape.naux, shape.nocc.saturating_mul(shape.nvir)),
             stack: shape.inv_dielectric.unwrap_or(Tier::Memory),
+            over: false,
         }
     }
 
@@ -506,15 +510,13 @@ impl RpaPoolCharge {
         &mut self,
         scratch: Option<ferric_core::memory::pool::MemoryPool>,
     ) -> Result<energy::PanelAllowance, FerricError> {
-        use ferric_core::memory::pool;
-        if self.charge.drpa_hard > 0 {
-            self._drpa.push(pool::reserve_global(
-                &format!("{} [static eigensolve]", self.label),
-                self.charge.drpa_hard,
-            )?);
+        self.hold_static_eigensolve()?;
+        if self.over {
+            return Ok(self.allowance);
         }
-        // Without a pool the loop sizes itself.
-        let rest = match scratch.map(|p| p.available_bytes()) {
+        // Without a pool the loop sizes itself. Counted bytes are not held
+        // against the panel, whose width can move the last digits.
+        let rest = match scratch.map(|p| p.reservable_bytes()) {
             Some(rest) if rest < self.nominal_scratch => rest,
             _ => return Ok(self.allowance),
         };
@@ -524,6 +526,21 @@ impl RpaPoolCharge {
         };
         self.note_narrowed(allowance);
         Ok(allowance)
+    }
+
+    /// Charge the static eigensolve planes; a run over its budget counts them.
+    fn hold_static_eigensolve(&mut self) -> Result<(), FerricError> {
+        use ferric_core::memory::pool;
+        let (label, bytes) = (
+            format!("{} [static eigensolve]", self.label),
+            self.charge.drpa_hard,
+        );
+        if self.over {
+            self._drpa.push(pool::count_global(&label, bytes));
+        } else if bytes > 0 {
+            self._drpa.push(pool::reserve_global(&label, bytes)?);
+        }
+        Ok(())
     }
 
     /// Record the panels of `allowance`.
@@ -699,7 +716,8 @@ pub(crate) fn frequency_loop_is_panelled(config: &PdepRpaConfig) -> bool {
 }
 
 /// The ceiling check of [`preflight_check_closed_shell`]: the whole charge
-/// against the resolved budget. Returns the label the reservation reuses.
+/// against the resolved budget. Returns the label the reservation reuses; a
+/// refusal is [`FerricError::MemoryExhausted`].
 fn closed_shell_ceiling(
     shape: budget::PeakEstimateShape,
     charge: &budget::ScanCharge,
@@ -715,8 +733,17 @@ fn closed_shell_ceiling(
         &format!("{label} (AO tensor tier {})", charge.ao_tier.name()),
         charge.total,
         budget_bytes,
-    )?;
+    )
+    .map_err(memory_refusal)?;
     Ok(label)
+}
+
+/// [`ferric_core::memory::check_alloc`]'s refusal as the memory error it is.
+fn memory_refusal(e: FerricError) -> FerricError {
+    match e {
+        FerricError::General(msg) => FerricError::MemoryExhausted(msg),
+        other => other,
+    }
 }
 
 /// The ceiling check [`run_pdep_rpa`] runs on entry (the static-eigenbasis
@@ -740,14 +767,7 @@ pub fn preflight_ceiling_closed_shell(
         config,
         budget::EnergyRoutePlanes::StaticEigenbasis,
     )?;
-    // Only the ceiling check is a memory refusal; a shape error above (no
-    // active occupied orbital, ...) propagates as it is.
-    closed_shell_ceiling(shape, &charge, config, "PDEP-RPA")
-        .map(|_| ())
-        .map_err(|e| match e {
-            FerricError::General(msg) => FerricError::MemoryExhausted(msg),
-            other => other,
-        })
+    closed_shell_ceiling(shape, &charge, config, "PDEP-RPA").map(|_| ())
 }
 
 /// Pre-flight peak-memory gate shared by [`run_pdep_rpa`] and
@@ -783,6 +803,83 @@ pub(crate) fn preflight_check_closed_shell(
         label,
         (shape, charge, allowance),
     ))
+}
+
+/// [`preflight_check_closed_shell`] for a driver that has always run whatever
+/// its budget: a run the check would refuse goes on with its least plan, the
+/// inverse-dielectric matrices on scratch disk unless `[memory] storage` keeps
+/// them, says so and is recorded
+/// ([`ferric_core::memory::choices::go_on_over_budget`]).
+///
+/// `fits_everywhere` settles over the ranks whether the plan fits, so all of them
+/// take the same panels. The panel of the least plan is one block of the
+/// dielectric's sum ([`sternheimer::SYRK_SUM_BLOCK`]): no narrower one saves
+/// much, and it moves no bit.
+#[cfg(feature = "mpi")]
+pub(crate) fn admit_or_go_on(
+    mol: &Molecule,
+    (obs, nmo, dfbs): (&PreparedBasis, usize, &PreparedBasis),
+    config: &PdepRpaConfig,
+    label: &str,
+    fits_everywhere: impl FnOnce(Result<bool, FerricError>) -> Result<bool, FerricError>,
+) -> Result<RpaPoolCharge, FerricError> {
+    use ferric_core::memory::{choices, pool, resolve_budget_bytes};
+    use ferric_integrals::three_index_source::{planned_residency, AUX_FOLD_GRID};
+    let planes = budget::EnergyRoutePlanes::StaticEigenbasis;
+    let budget_bytes = resolve_budget_bytes(config.memory_budget_bytes);
+    let plan = closed_shell_charge(mol, obs, nmo, dfbs, config, planes);
+    let fits = plan.as_ref().map(|(_, charge, _)| {
+        // What the two steps reserve beside the planes held through both.
+        let steps = charge.drpa_hard.max(charge.ao_resident);
+        let hard = charge.persistent.saturating_add(steps);
+        let room = pool::global_reservable_bytes().unwrap_or(usize::MAX);
+        charge.total <= budget_bytes && hard <= room
+    });
+    let fits = fits_everywhere(fits.map_err(|e| FerricError::General(e.to_string())));
+    let (shape, mut charge, mut allowance) = plan?;
+    let fits = fits?;
+    let label = format!(
+        "{label} (naux={}, nocc={}, nvir={})",
+        shape.naux, shape.nocc, shape.nvir
+    );
+    let what = format!("{label} [in-core]");
+    if fits {
+        let held = pool::reserve_global(&what, charge.persistent)?;
+        return Ok(RpaPoolCharge::new(held, label, (shape, charge, allowance)));
+    }
+    let nov = shape.nocc.saturating_mul(shape.nvir);
+    let block = nov.min(sternheimer::SYRK_SUM_BLOCK);
+    let scratch = shape
+        .n_keep
+        .saturating_mul(block.saturating_add(shape.n_keep))
+        .saturating_mul(8);
+    allowance =
+        energy::PanelAllowance::Scratch(scratch.saturating_mul(energy::panel_sizing_workers()));
+    charge.drpa_soft = scratch;
+    // The AO tensor's two blocks on disk, a fold of rows each.
+    let row = shape.nao.saturating_mul(shape.nao).saturating_mul(8);
+    let blocks = row.saturating_mul(2 * AUX_FOLD_GRID.min(shape.naux));
+    charge.ao_budget = charge.ao_budget.max(blocks);
+    // The source reserves a tensor its budget holds, so one the pool does not
+    // hold must not look as if it fitted.
+    let whole = row.saturating_mul(shape.naux);
+    let free = pool::global_reservable_bytes().unwrap_or(usize::MAX);
+    if whole > free {
+        charge.ao_budget = charge.ao_budget.min(whole - 1);
+    }
+    let (_, ao) = planned_residency(shape.nao, shape.naux, charge.ao_budget);
+    let build = ao.saturating_add(charge.stream_scratch);
+    let need = charge
+        .persistent
+        .saturating_add(build.max(charge.drpa_hard.saturating_add(scratch)));
+    // The pool can be the shorter of the two.
+    let room = pool::global_reservable_bytes().map_or(budget_bytes, |r| r.min(budget_bytes));
+    choices::go_on_over_budget(&label, need, room);
+    let held = pool::count_global(&what, charge.persistent);
+    Ok(RpaPoolCharge {
+        over: true,
+        ..RpaPoolCharge::new(held, label, (shape, charge, allowance))
+    })
 }
 
 /// Vectors in the subspace of [`Eigensolver::Projected`]: what the caller asked

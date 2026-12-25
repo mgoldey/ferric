@@ -67,6 +67,11 @@ impl<'a> DirectJ<'a> {
         }
     }
 
+    /// Screen the builds from here on at `thresh` (the engines stay).
+    pub(crate) fn set_thresh(&mut self, thresh: f64) {
+        self.thresh = thresh;
+    }
+
     /// Screen each quartet by `bound * max(|D12|, |D34|)`, the density blocks
     /// the Coulomb contraction reads, rather than the six-pairing max of the
     /// fused J+K sweep (whose four exchange blocks J never touches). A tighter

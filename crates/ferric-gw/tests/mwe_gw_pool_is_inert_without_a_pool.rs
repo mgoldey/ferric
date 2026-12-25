@@ -159,8 +159,7 @@ pub fn run(method: GwMethod) -> Vec<f64> {
 /// product-integrated Σc kernel (`sigma::sigma_c_at_z_product`): the five QP
 /// energies moved by +0.688, −0.219, −0.282, +0.429, +0.114 meV at this
 /// test's 8-point W grid. A numpy prototype on the same geometry, basis and
-/// aux (wiki/notes/gw-deep-states-2026-11-09, `mwe_water_sto3g_hf.log`)
-/// reproduces that move to 1 µeV and puts the new values CLOSER to the
+/// aux reproduces that move to 1 µeV and puts the new values CLOSER to the
 /// grid-free dRPA pole-sum reference on every state: |QP − exact| 0.069 /
 /// 0.016 / 0.089 / 0.085 / 0.012 meV, against 0.619 / 0.203 / 0.194 / 0.344 /
 /// 0.103 meV for the plain sum.

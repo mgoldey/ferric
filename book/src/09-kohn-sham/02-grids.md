@@ -91,10 +91,10 @@ different integral. The verified box below uses it as the negative control.
 >
 > <!-- verified: id=ks.grid.radial; script=scripts/dft_becke_weight_grad_sympy.py; claim=radial; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-dft/src/radial.rs::treutler_ahlrichs_m4; rust_test=ferric-dft/src/radial.rs::treutler_xi_matches_pyscf; registry=ks-grid -->
 
-The loop body of `ferric-dft/src/radial.rs::treutler_ahlrichs_m4` is the
+The loop body of `ferric-dft/src/radial.rs::treutler_ahlrichs_m4_scaled` is the
 three formulas in order:
 
-<!-- excerpt: ferric-dft/src/radial.rs::treutler_ahlrichs_m4 -->
+<!-- excerpt: ferric-dft/src/radial.rs::treutler_ahlrichs_m4_scaled -->
 ```rust
 let r = -ln2 * one_plus.powf(alpha) * log_term;
 // dr/dx = ln2 * (1+x)^α * [-α/(1+x) * ln((1-x)/2) + 1/(1-x)]

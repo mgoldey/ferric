@@ -64,9 +64,11 @@ mod local_pairs;
 mod memory_plan;
 mod mo_factors;
 mod orbital_spaces;
+mod orthogonal;
 mod ov_pair;
 mod pair_domains;
 mod pair_rows;
+mod partition;
 mod provenance;
 mod quadrature;
 mod ragged_store;
@@ -2158,9 +2160,9 @@ impl PyAoIntegrals {
     /// builder `run_rhf` switches to when the stored RI-J tensor would not
     /// fit in memory. It stores no 3-index tensor and recomputes the
     /// integrals in contracted form on every build, so memory stays at the
-    /// (naux, naux) metric factor plus shell-pair data. Shell pairs and aux
-    /// shells below `integral_thresh` are skipped (`<= 0` keeps all). Plain
-    /// Coulomb operator only.
+    /// (naux, naux) metric factor plus shell-pair data. The shell
+    /// pairs the stored tensor drops at `integral_thresh` are skipped (`<= 0`
+    /// keeps all). Plain Coulomb operator only.
     #[pyo3(signature = (aux, integral_thresh=1e-12))]
     fn split_ri_j(
         &self,
@@ -4309,7 +4311,7 @@ fn einsum(
 }
 
 /// The submodules' registrations, in the order the module adds them.
-const PARTS: [Register; 29] = [
+const PARTS: [Register; 32] = [
     register_classes,
     cosx_builder::register_builders,
     linear_solvers::register,
@@ -4322,6 +4324,7 @@ const PARTS: [Register; 29] = [
     tile_map::register,
     layout::register,
     orbital_spaces::register,
+    orthogonal::register,
     shell_pairs::register,
     pair_domains::register,
     singles::register,
@@ -4337,6 +4340,8 @@ const PARTS: [Register; 29] = [
     laplace_os::register,
     rpa_panels::register,
     quadrature::register,
+    quadrature::register_gauss_legendre,
+    partition::register,
     subspace_union::register,
     contract_plan::register,
 ];

@@ -3,8 +3,8 @@
 embedding (Lane B, Task B1) — the reference `crates/ferric-scf/src/polarizable.rs`
 is validated against.
 
-Model (Applequist-Thole induced point dipoles, matching
-`wiki/superpowers/specs/2026-08-27-qmmm-embedding-2-design.md` §5):
+Model (Applequist-Thole induced point dipoles, as in
+book/src/23-embedding/03-polarizable-embedding.md):
 
     mu_i = alpha_i * [ E_i^QM(D) + E_i^perm + sum_{j!=i} T_ij mu_j ]
 

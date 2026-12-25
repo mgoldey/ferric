@@ -62,7 +62,7 @@
 //!
 //! ωB97X-V carries VV10 nonlocal correlation and NOTHING in this workspace has
 //! a VV10 response kernel (`ferric_dft::fxc` has no VV10 term; `zvector_ks` and
-//! `ferric_dft::lr_kernel::resolve_singlet_response_xc` both refuse VV10
+//! `ferric_dft::lr_kernel::resolve_response_xc` both refuse VV10
 //! functionals for that reason). `stability::ks_reference_is_analysable`
 //! therefore REFUSES ωB97X-V via `StabilitySkip::Vv10Kernel`, and
 //! `RhfConfig::check_stability` never produces these numbers.

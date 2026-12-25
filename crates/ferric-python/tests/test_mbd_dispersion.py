@@ -84,6 +84,12 @@ def test_volume_ratios_are_reported_and_physical(water, mbd):
         assert math.isfinite(v) and 0.2 < v < 1.5, r
 
 
+def test_the_free_atoms_functional_is_reported(water, sto3g, mbd):
+    assert mbd.free_atom_functional.lower() == "pbe"
+    hybrid = ferric.run_dft(water, sto3g, functional="PBE0", dispersion="mbd")
+    assert hybrid.free_atom_functional.lower() == "pbe"
+
+
 def test_energy_matches_standalone_mbd_on_the_reported_ratios(water, mbd):
     ref = ferric.mbd_rsscs_energy(water, mbd.volume_ratios, functional="PBE")
     assert ref.beta == 0.83
@@ -107,6 +113,7 @@ def test_no_dispersion_is_byte_identical(plain):
     assert plain.e_dispersion is None
     assert plain.dispersion_model is None
     assert plain.volume_ratios is None
+    assert plain.free_atom_functional is None
     assert plain.total_energy == plain.e_scf
 
 
@@ -114,6 +121,7 @@ def test_d3_reports_its_model_and_no_ratios(water, sto3g):
     res = ferric.run_dft(water, sto3g, functional="PBE", dispersion="d3bj")
     assert res.dispersion_model == "D3(BJ)"
     assert res.volume_ratios is None
+    assert res.free_atom_functional is None
 
 
 @pytest.mark.parametrize(

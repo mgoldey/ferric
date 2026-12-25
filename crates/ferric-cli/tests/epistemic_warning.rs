@@ -1,5 +1,5 @@
 //! Confirms the CLI prints a one-line epistemic-status warning on stderr for
-//! Smoke/Stub-grade `method.kind` values (per docs/VALIDATION.md), and stays
+//! Smoke/Stub-grade `method.kind` values, and stays
 //! silent for Proven/Proven (narrow) methods. The text is the `warning` column
 //! of the method table (`crates/ferric-cli/src/methods.rs`).
 
@@ -54,8 +54,8 @@ fn run_example(toml_relpath: &str) -> std::process::Output {
 
 #[test]
 fn smoke_grade_method_warns_on_stderr() {
-    // tdhf-static-polarizability is Smoke-grade per docs/VALIDATION.md
-    // ("TDHF / RPAx polarizability ... Smoke — negative verdict for C6").
+    // tdhf-static-polarizability is Smoke-grade in the method table: its C6
+    // is about 63% low (site/src/reference/validation.md).
     let output = run_example("examples/water-tdhf-static-alpha.toml");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -93,7 +93,7 @@ fn smoke_grade_method_warns_on_stderr() {
 
 #[test]
 fn proven_grade_method_does_not_warn() {
-    // rhf is Proven per docs/VALIDATION.md (testdata/reference/*_rhf.json, <=1e-8 Ha).
+    // rhf is Proven (testdata/reference/*_rhf.json, <=1e-8 Ha).
     let output = run_example("examples/water-rhf.toml");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(

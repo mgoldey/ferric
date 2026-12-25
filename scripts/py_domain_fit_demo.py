@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Numpy demo of domain-truncated RI fitting with robust (Dunlap) assembly,
 built entirely on ferric's pyo3 bindings — the prototyping pattern for this
-lane (see wiki/local-ri-robust-domain-fitting.md; Rust is for when the answer
+lane (book/src/06-density-fitting/03-robust-fit.md; Rust is for when the answer
 IS the wall-clock).
 
 Bindings used: run_rhf (+ mo_coefficients, orbital_energies), boys_localize

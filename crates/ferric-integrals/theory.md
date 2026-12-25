@@ -36,5 +36,6 @@ The derivations, proofs and measurements for `ferric-integrals` are in the ferri
 | Export schemas | `export-schemas` | [`book/src/21-polarizabilities/03-export-schemas.md`](../../book/src/21-polarizabilities/03-export-schemas.md) | — | — |
 | The reaction field in the Fock matrix | `reaction-field` | [`book/src/22-implicit-solvation/03-reaction-field.md`](../../book/src/22-implicit-solvation/03-reaction-field.md) | — | — |
 | Point charges, smeared charges and uniform fields | `external-potentials` | [`book/src/23-embedding/01-external-potentials.md`](../../book/src/23-embedding/01-external-potentials.md) | `scripts/external_potential_sympy.py` | `ext.field.origin` |
+| Range-separated Gaussian density fitting for J and K | `rsgdf` | [`book/src/24-periodic/05-rsgdf.md`](../../book/src/24-periodic/05-rsgdf.md) | `scripts/pbc_rsgdf_options_sympy.py` | `pbc.rsgdf.column-rotation` |
 | Shared intermediates across the two kernels | `shared-intermediates` | [`book/src/26-rs-mp2-rpa/06-shared-intermediates.md`](../../book/src/26-rs-mp2-rpa/06-shared-intermediates.md) | — | — |
 | Notation and conventions | `notation` | [`book/src/00-notation.md`](../../book/src/00-notation.md) | — | — |

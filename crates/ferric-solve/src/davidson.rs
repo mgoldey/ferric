@@ -77,10 +77,10 @@ impl NullDirection {
 ///
 /// | | response ([`crate::response`]) | CI | orbital Hessian |
 /// |---|---|---|---|
-/// | start | `max(2n, n+8)` lowest diagonals, each with a dense part | lowest diagonal, or the caller's vector | one dense vector, then `n_seed` lowest diagonals |
-/// | `n_roots` / `n_track` | n / n | 1 / 1 | 1 / `n_block` |
+/// | start | `max(2n, n+8)` lowest diagonals, each with a dense part | lowest diagonal, or the caller's vector; again with one dense vector | one dense vector, then `n_seed` lowest diagonals |
+/// | `n_roots` / `n_track` | n / n | 1 / 1; again 1 / 2, the second to a looser `guard_tol` | 1 / `n_block` |
 /// | preconditioner | [`Olsen`](crate::Olsen) | [`Jacobi`](crate::Jacobi) | [`Jacobi`](crate::Jacobi) |
-/// | `restart`, `keep` | [`CollapseThenExpand`](Restart::CollapseThenExpand), the start count | [`ExpandThenCollapse`](Restart::ExpandThenCollapse), 1 | [`FillThenCollapse`](Restart::FillThenCollapse), `n_block` |
+/// | `restart`, `keep` | [`CollapseThenExpand`](Restart::CollapseThenExpand), the start count | [`ExpandThenCollapse`](Restart::ExpandThenCollapse), `n_track` | [`FillThenCollapse`](Restart::FillThenCollapse), `n_block` |
 /// | `expand` | unconverged | unconverged | tracked |
 /// | `null_direction` | relative 1e-10 | relative 1e-10 | absolute 1e-8 |
 /// | `root_floor` | 1e-10 (excitation energies) | none | none |
@@ -95,6 +95,10 @@ pub struct SymmetricOptions {
     pub n_track: usize,
     /// Converged when every tracked residual norm is at or below this.
     pub conv_tol: f64,
+    /// A looser tolerance for the tracked roots past `n_roots`, which are not
+    /// returned: they only have to show that no lower root was missed. `None`:
+    /// `conv_tol`; a value below `conv_tol` is read as `conv_tol`.
+    pub guard_tol: Option<f64>,
     /// Rayleigh–Ritz steps at most (0 is read as 1).
     pub max_iter: usize,
     /// Vectors the subspace holds at most. Raised to `keep + 1` and capped at
@@ -120,6 +124,14 @@ pub struct SymmetricOptions {
 }
 
 impl SymmetricOptions {
+    /// The residual norm the tracked root `k` has to reach.
+    fn tol(&self, k: usize) -> f64 {
+        match self.guard_tol {
+            Some(guard) if k >= self.n_roots => guard.max(self.conv_tol),
+            _ => self.conv_tol,
+        }
+    }
+
     /// `keep` and `max_space` as a problem of `dim` uses them: a restart
     /// leaves room for at least one correction.
     fn sizes(&self, dim: usize) -> (usize, usize) {
@@ -317,13 +329,12 @@ impl Tracked {
     fn corrections<P: Preconditioner + ?Sized>(
         &mut self,
         precond: &P,
-        expand: Expand,
-        tol: f64,
+        opts: &SymmetricOptions,
     ) -> Vec<Vec<f64>> {
         let r = std::mem::take(&mut self.r);
         let mut out = Vec::with_capacity(r.len());
         for (k, mut t) in r.into_iter().enumerate() {
-            if expand == Expand::Tracked || !(self.norms[k] <= tol) {
+            if opts.expand == Expand::Tracked || !(self.norms[k] <= opts.tol(k)) {
                 precond.correct(self.theta[k], &self.x[k], &mut t);
                 out.push(t);
             }
@@ -363,6 +374,26 @@ struct Counters {
     products: usize,
     restarts: usize,
     extended: bool,
+}
+
+/// A fixed pseudo-random vector with entries in `[-1, 1)`: the same for every
+/// call of one `dim`, thread count and machine.
+///
+/// A symmetric operator is block diagonal in its symmetries and Davidson never
+/// leaves the blocks its start vectors lie in. A unit vector lies in one block,
+/// this vector in every block, so as a start vector it makes every root
+/// reachable.
+pub fn dense_start(dim: usize) -> Vec<f64> {
+    // xorshift64
+    let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+    (0..dim)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 11) as f64) / ((1u64 << 53) as f64) * 2.0 - 1.0
+        })
+        .collect()
 }
 
 /// The common length of the start vectors.
@@ -528,7 +559,7 @@ where
         let found = roots.theta.len();
         if found >= n_roots {
             // Written so that a NaN norm is not converged.
-            let by_residual = roots.norms.iter().all(|&n| n <= opts.conv_tol);
+            let by_residual = (0..found).all(|k| roots.norms[k] <= opts.tol(k));
             let by = if by_residual {
                 Some(ConvergedBy::Residual)
             } else if opts.accept_full_space && space == dim {
@@ -559,7 +590,7 @@ where
             continue;
         }
 
-        let corrections = roots.corrections(precond, opts.expand, opts.conv_tol);
+        let corrections = roots.corrections(precond, opts);
         let overflow = space + corrections.len() > max_space && space < dim;
         if opts.restart == Restart::CollapseThenExpand && overflow {
             sub.collapse(&ritz, keep.min(space))?;

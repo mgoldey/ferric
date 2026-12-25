@@ -1,5 +1,5 @@
---- /tmp/claude-1000/boys.h.stock	2026-09-15 13:26:10.754181321 -0400
-+++ boys.h	2026-09-15 13:26:31.325239644 -0400
+--- boys.h.stock
++++ boys.h
 @@ -1604,6 +1604,7 @@
    namespace os_core_ints {
    template <typename Real, int K> struct r12_xx_K_gm_eval;

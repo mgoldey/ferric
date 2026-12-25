@@ -14,20 +14,29 @@
 //! let result = solve_rhf(&ctx, &mol, &prep, op, &bounds, &RhfConfig::default()).unwrap();
 //! println!("{result}");
 //! ```
+//!
+//! Every library crate is here except the optional interfaces `ferric-cuest`
+//! (reached through `ferric-scf`) and `ferric-xtb`, which need an external
+//! library, and the build and macro helpers.
 
 pub use ferric_cc as cc;
 pub use ferric_ci as ci;
 pub use ferric_core as core;
+pub use ferric_d3 as d3;
 pub use ferric_dft as dft;
 pub use ferric_export as export;
 pub use ferric_gw as gw;
 pub use ferric_integrals as integrals;
 pub use ferric_md as md;
+pub use ferric_mm as mm;
 pub use ferric_mp2 as mp2;
+pub use ferric_pbc as pbc;
 pub use ferric_pcm as pcm;
 pub use ferric_quadrature as quadrature;
 pub use ferric_rpa as rpa;
 pub use ferric_scf as scf;
+pub use ferric_solve as solve;
+pub use ferric_tddft as tddft;
 pub use ferric_tensors as tensors;
 
 /// Common imports for a typical ferric calculation.

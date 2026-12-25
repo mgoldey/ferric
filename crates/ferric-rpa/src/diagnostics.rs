@@ -3,6 +3,7 @@
 //! The RI-dRPA approximation evaluates RPA on the full RI-auxiliary basis without
 //! eigenpotential truncation. Used as a sanity check against PDEP-RPA.
 
+use ferric_core::memory::pool;
 use ferric_core::FerricError;
 use ndarray::{Array2, Axis, Zip};
 use rayon::prelude::*;
@@ -38,15 +39,39 @@ fn diag_worker_budget(
         .saturating_mul(nov)
         .saturating_mul(8)
         .saturating_mul(n_spin.max(1));
-    let eps = naux.saturating_mul(naux).saturating_mul(8);
-    // eigh eigenvectors + workspace: treat as ~3× the dielectric matrix.
-    let footprint = bscaled.saturating_add(eps.saturating_mul(4)).max(1);
+    let footprint = worker_bytes(naux, nov, n_spin);
     let budget = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
     // The channels' `b_ov` (one `naux·nov` plane per spin, the same size as
     // the per-worker scaled copies) is resident for the whole loop: size the
     // workers against what it leaves, not the whole budget.
     let by_budget = (budget.saturating_sub(bscaled) / footprint).max(1);
     by_budget.min(nfreq.max(1))
+}
+
+/// What one frequency holds: its scaled copy of every channel's `b_ov` and
+/// the dielectric matrix, with eigh's vectors and workspace taken as ~3 more
+/// of it.
+fn worker_bytes(naux: usize, nov: usize, n_spin: usize) -> usize {
+    let bscaled = naux.saturating_mul(nov).saturating_mul(n_spin.max(1));
+    let eps = naux.saturating_mul(naux);
+    bscaled
+        .saturating_add(eps.saturating_mul(4))
+        .saturating_mul(8)
+        .max(1)
+}
+
+/// `workers` cut to what the memory pool still has, and the pool charge of
+/// those that run. One worker always runs, charged when it fits: the
+/// diagnostic has no smaller route, and it is never the reason to refuse a
+/// run. The width does not change the result (one term per frequency, summed
+/// in order).
+fn charge_workers(workers: usize, per_worker: usize) -> (usize, pool::Reservation) {
+    let room = pool::global_available_bytes().map_or(usize::MAX, |b| b / per_worker);
+    let workers = workers.min(room).max(1);
+    let label = "full-basis dRPA diagnostic";
+    let charge = pool::try_reserve_global(label, workers.saturating_mul(per_worker))
+        .unwrap_or_else(|| pool::Reservation::inert(label));
+    (workers, charge)
 }
 
 /// Run `f` over the (frequency, weight) pairs with rayon parallelism capped at
@@ -168,6 +193,7 @@ pub fn u_ri_drpa_energy(
     // Two spin channels contribute a b_scaled copy each; size on the larger nov.
     let nov = chan_a.b_ov.shape()[1].max(chan_b.b_ov.shape()[1]);
     let max_workers = diag_worker_budget(naux, nov, 2, quad_freqs.len(), memory_budget_bytes);
+    let (max_workers, _charge) = charge_workers(max_workers, worker_bytes(naux, nov, 2));
 
     let contribs = par_map_capped(quad_freqs, quad_weights, max_workers, |omega, wk| {
         let mut eps_mat = Array2::<f64>::zeros((naux, naux));
@@ -220,6 +246,7 @@ pub fn ri_drpa_energy(
     let naux = b_ov.nrows();
     let nov = eps_occ.len() * eps_vir.len();
     let max_workers = diag_worker_budget(naux, nov, 1, quad_freqs.len(), memory_budget_bytes);
+    let (max_workers, _charge) = charge_workers(max_workers, worker_bytes(naux, nov, 1));
     let contribs = par_map_capped(quad_freqs, quad_weights, max_workers, |omega, wk| {
         let evals = ri_drpa_eigenvalues(b_ov, eps_occ, eps_vir, omega)?;
         // ln det(I + Π) − tr(Π) where Π = −χ₀ ≥ 0

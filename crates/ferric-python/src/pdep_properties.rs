@@ -205,9 +205,15 @@ pub(crate) fn run_property_bundle(
     rpa_result: &ferric_rpa::PdepRpaResult,
     cert_json: &str,
 ) -> PyResult<BundleOutput> {
-    use ferric_export::pdep_bundle::{export_eigenpotential_cubes, write_pdep_npz, NpzWrite};
+    use ferric_export::pdep_bundle::{
+        export_eigenpotential_cubes, write_pdep_npz, Eigenpotentials, NpzWrite,
+    };
     use ferric_rpa::property_bundle::{
         compute_pdep_properties, PropertyBundleError, PropertyInputs,
+    };
+    let modes = Eigenpotentials {
+        coefficients: &rpa_result.eigenpotentials,
+        eigenvalues: &rpa_result.eigenvalues_static,
     };
     let mut rep = CollectingReporter::default();
     let mut out = BundleOutput::default();
@@ -218,7 +224,7 @@ pub(crate) fn run_property_bundle(
             job.mol,
             &job.aux_bs.name,
             job.aux_bs,
-            rpa_result,
+            modes,
             &mut rep,
         );
     }
@@ -245,7 +251,7 @@ pub(crate) fn run_property_bundle(
         }
         let mut write_err = None;
         if let Some(path) = job.export_npz {
-            match write_pdep_npz(path, &inputs, &props, rpa_result, cert_json) {
+            match write_pdep_npz(path, job.rhf, &props, modes, cert_json) {
                 Ok(NpzWrite::Written) => out.written.push(path.to_string()),
                 Ok(NpzWrite::OtherRank) => {}
                 Err(e) => write_err = Some(format!("failed to write {path}: {e}")),

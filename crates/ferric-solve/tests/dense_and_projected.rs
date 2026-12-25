@@ -7,7 +7,7 @@ use ferric_solve::{
     Wanted,
 };
 use ferric_testkit::matrices::with_spectrum;
-use ndarray::{s, Array1, Array2};
+use ndarray::{s, Array1, Array2, ShapeBuilder};
 
 const N: usize = 40;
 
@@ -145,4 +145,28 @@ fn the_power_bound_rises_to_the_largest_eigenvalue() {
     assert!(power_lower_bound(start(), 0, |x| a.dot(x)).is_none());
     assert!(power_lower_bound(start(), 3, |x| x * 0.0).is_none());
     assert!(power_lower_bound(start(), 3, |x| x * f64::NAN).is_none());
+}
+
+/// `dense_symmetric` reads the upper triangle whatever the memory order: what
+/// stands below the diagonal changes nothing. Planted mistake: leave the lower
+/// triangle as it came (a row-major array is then solved from it).
+#[test]
+fn only_the_upper_triangle_is_read_in_both_memory_orders() {
+    let n = 6;
+    let full = Array2::from_shape_fn((n, n), |(i, j)| {
+        1.0 / (1.0 + (i + j) as f64) + if i == j { i as f64 } else { 0.0 }
+    });
+    let want = dense_symmetric(full.clone(), all()).unwrap();
+    let upper = Array2::from_shape_fn((n, n), |(i, j)| if i <= j { full[[i, j]] } else { 7.0 });
+    let mut column_major = Array2::zeros((n, n).f());
+    column_major.assign(&upper);
+    for a in [upper, column_major] {
+        let got = dense_symmetric(a, all()).unwrap();
+        for k in 0..n {
+            assert!((got.eigenvalues[k] - want.eigenvalues[k]).abs() < 1e-13);
+            let v = got.vectors.column(k);
+            let r = full.dot(&v) - &v * got.eigenvalues[k];
+            assert!(r.iter().all(|x| x.abs() < 1e-13), "pair {k}: {r}");
+        }
+    }
 }

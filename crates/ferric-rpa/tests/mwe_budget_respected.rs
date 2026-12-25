@@ -4,8 +4,7 @@
 //! This is the *proof* half of the memory-limits work. Each test states a
 //! contract a budget-respecting implementation must satisfy, in the smallest
 //! form that distinguishes "respected" from "ignored". They are the regression
-//! net for the fix; see
-//! `docs/superpowers/specs/2026-07-25-memory-limits-design.md`.
+//! net for the fix.
 //!
 //! Deliberately tiny shapes and no SCF: the claims under test are structural
 //! (does a knob respond to the budget? can it exceed it?), not scale-dependent.

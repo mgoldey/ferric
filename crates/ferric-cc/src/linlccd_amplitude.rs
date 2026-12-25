@@ -3,10 +3,9 @@
 //! rings/dRPA: `ferric_mp2::drpa_amplitude`; ladders: here, applied by
 //! `ferric_mp2::ladders`).
 //!
-//! Built AFTER the proof notebook
-//! `wiki/notebooks/13-amplitude-threshold-linlccd.ipynb`, which establishes
-//! by derivation-by-verification (spin-orbital vs candidate spatial residual
-//! on random symmetric inputs, 1e-14):
+//! The equations, whose spatial form equals the spin-orbital residual
+//! (`book/src/16-coupled-cluster/05-linlccd.md`, proved by
+//! `scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py`):
 //!
 //! ```text
 //! R_iajb = (ia|jb) + F(T)_iajb + Σ_kl (ik|jl) T_kalb   [hh ladder]

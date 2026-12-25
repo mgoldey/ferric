@@ -43,8 +43,20 @@
 //! term ever needs a partial-rank result before it's assembled, so ONE
 //! `Allreduce(sum)` (not DF-J's/RI-MP2's two-stage pattern) suffices.
 //!
-//! `inv_dielectric_freq` (one M×M matrix per ω_k) gets the same Allreduce as a
-//! zero-padded `(n_quad, m*m)` buffer, which then is its in-memory store.
+//! `inv_dielectric_freq` (one M×M matrix per ω_k) is reduced one node at a
+//! time through one M×M buffer into its store, in memory or on scratch disk.
+//!
+//! ## Memory
+//!
+//! Every rank holds what the serial run holds: `B(P|ia)`, the static
+//! eigensolve, the inverse-dielectric store. So every rank takes the serial
+//! run's plan and pool charge against its own budget. A plan that does not fit
+//! puts the inverse-dielectric store on disk; when even that does not fit the run
+//! goes on, as it did before its memory was counted, with one warning a node and
+//! a certificate entry. A budget the user
+//! sets is one rank's; one read from the machine is divided among the ranks
+//! that share the node (`ferric_core::memory::resolve_budget`). A step that can
+//! fail on one rank alone is voted on before the next collective.
 //!
 //! ## What is NOT distributed here
 //!
@@ -54,14 +66,11 @@
 //! identically (replicated) on every rank. It operates on the aux-basis
 //! dielectric built from `b_ov`, which is itself still fully replicated per
 //! rank (the RI 3-index transform, `compute_rpa_intermediates`, does not
-//! take an MPI context) — exactly the state `wiki/superpowers/mpi.md`
-//! Section 4 described pre-T10. Distributing the eigensolve itself (or the
+//! take an MPI context). Distributing the eigensolve itself (or the
 //! upstream RI transform) is a separate, larger lever that would need
 //! a distributed assembly and `eigh`; this module
 //! only distributes the compute-bound frequency loop that CONSUMES the
-//! eigensolve's small `(naux × M)` output — that loop is what
-//! `wiki/superpowers/mpi.md`'s Section 4 named as remaining ("RPA and GW
-//! (T10) are still undistributed").
+//! eigensolve's small `(naux × M)` output.
 //!
 //! ## GW inherits the W-construction half of this for free
 //!
@@ -78,154 +87,102 @@
 
 #[cfg(feature = "mpi")]
 mod inner {
-    use crate::energy::{dielectric_lapack_err, PanelAllowance};
-    use crate::inverse_dielectric::{DielectricNodes, InverseDielectric};
-    use crate::sternheimer::{build_scale_factors, dielectric_matrix_from_projection};
+    use crate::energy::{eval_eigenvalues_panelled, inv_dielectric_at_nodes, PanelAllowance};
+    use crate::inverse_dielectric::InverseDielectric;
     use ferric_core::parallel::ParallelContext;
+    use ferric_core::rank_agree::agree_ok;
     use ferric_core::FerricError;
-    use ferric_integrals::blas_threads::with_blas_threads;
+    use ferric_integrals::basis_bridge::PreparedBasis;
     use ferric_tensors::store::Tier;
     use ndarray::Array2;
-    use rayon::prelude::*;
+
+    /// This rank's nodes of `0..n_quad`: round-robin, as the direct-JK
+    /// shell-quartet convention (`idx % size == rank`).
+    fn own_nodes(ctx: &ParallelContext, n_quad: usize) -> Vec<usize> {
+        let size = ctx.size.max(1);
+        (0..n_quad).filter(|k| k % size == ctx.rank).collect()
+    }
 
     /// MPI-distributed variant of [`crate::energy::eval_eigenvalues_at_frequencies`].
     ///
     /// Splits `0..n_quad` round-robin across ranks (`k % size == rank`), runs
-    /// this rank's own frequency subset through the same
-    /// dielectric-projection + eigh kernel the serial function uses (rayon
-    /// inside this rank's subset), then `Allreduce(sum)`s a zero-padded
-    /// `(n_quad, m)` buffer so every rank ends up holding the full array —
-    /// algebraically exact (each row is written by exactly one rank and zero
-    /// everywhere else, so the sum reproduces the full matrix), not an
-    /// approximation. At `ctx.size == 1` every `k % 1 == 0` is true, so every
-    /// row is computed locally by this one rank and the Allreduce is a no-op
-    /// sum of one nonzero contribution per row — byte-identical to
-    /// [`crate::energy::eval_eigenvalues_at_frequencies`] (same GEMM/eigh
-    /// call per frequency, same row assembly order).
+    /// this rank's own frequencies through the serial loop (rayon inside this
+    /// rank's subset, its panel and scratch sized by `allowance`), then sums a
+    /// zero-padded `(n_quad, m)` array over the ranks so every rank ends up
+    /// holding all of it: each row is written by exactly one rank and zero
+    /// everywhere else, so the sum is the full matrix, not an approximation.
+    /// On one rank every row is this rank's and the bits are the serial loop's.
     pub fn eval_eigenvalues_at_frequencies_mpi(
         ctx: &ParallelContext,
-        eigenvectors: &Array2<f64>,
-        b_ov: &Array2<f64>,
-        eps_occ: &[f64],
-        eps_vir: &[f64],
+        (eigenvectors, b_ov): (&Array2<f64>, &Array2<f64>),
+        eps: (&[f64], &[f64]),
         quad_freqs: &[f64],
+        allowance: PanelAllowance,
     ) -> Result<Array2<f64>, FerricError> {
-        let n_quad = quad_freqs.len();
-        let m = eigenvectors.ncols();
-        let size = ctx.size.max(1);
-        let rank = ctx.rank;
-
-        // Frequency-independent projection, identical to the serial path.
-        let y = eigenvectors.t().dot(b_ov);
-
-        // This rank's owned frequency indices (round-robin, mirrors the
-        // direct-JK shell-quartet convention: idx % size == rank).
-        let my_idx: Vec<usize> = (0..n_quad).filter(|k| k % size == rank).collect();
-
-        // rayon over just this rank's frequencies; BLAS pinned to 1 under the
-        // rayon region (the per-frequency eigh must not nest OpenBLAS threads).
-        let my_rows: Vec<(usize, Vec<f64>)> = with_blas_threads(1, || {
-            my_idx
-                .par_iter()
-                .map(|&k| {
-                    let omega = quad_freqs[k];
-                    let scale = build_scale_factors(eps_occ, eps_vir, omega);
-                    let eps_proj = dielectric_matrix_from_projection(&y, &scale);
-                    // Eigenvalue-only divide-and-conquer solver (dsyevd_): only the
-                    // spectrum is consumed (eigenvectors discarded), and eigenvalues
-                    // are identical to `.eigh()` — so this is a safe, faster swap
-                    // (validated in ferric_core::linalg tests). Runs once per
-                    // quadrature point per rank.
-                    let evals = ferric_core::linalg::eigvalsh_dc(
-                        &eps_proj,
-                        ferric_core::linalg::Uplo::Upper,
-                    )
-                    .map_err(|e| dielectric_lapack_err("dielectric eigh failed", e))?;
-                    Ok((k, evals))
-                })
-                .collect::<Result<Vec<(usize, Vec<f64>)>, FerricError>>()
-        })?;
-
-        // Zero-padded local buffer: only this rank's owned rows are nonzero.
-        let mut local = Array2::<f64>::zeros((n_quad, m));
-        for (k, row) in &my_rows {
-            for (alpha, &val) in row.iter().enumerate() {
-                local[(*k, alpha)] = val;
-            }
-        }
-
-        if let Some(world) = ctx.world() {
-            use mpi::traits::CommunicatorCollectives;
-            let mut global = Array2::<f64>::zeros((n_quad, m));
-            world.all_reduce_into(
-                local.as_slice().unwrap(),
-                global.as_slice_mut().unwrap(),
-                mpi::collective::SystemOperation::sum(),
-            );
-            Ok(global)
+        let mine = own_nodes(ctx, quad_freqs.len());
+        let freqs: Vec<f64> = mine.iter().map(|&k| quad_freqs[k]).collect();
+        let rows = if freqs.is_empty() {
+            Ok(Array2::zeros((0, eigenvectors.ncols())))
         } else {
-            Ok(local)
+            eval_eigenvalues_panelled(eigenvectors, b_ov, eps, &freqs, allowance)
+        };
+        let rows = agree_ok(ctx, rows, "RPA dielectric eigenvalues")?;
+        let mut all = Array2::<f64>::zeros((quad_freqs.len(), eigenvectors.ncols()));
+        for (row, &k) in rows.rows().into_iter().zip(&mine) {
+            all.row_mut(k).assign(&row);
         }
+        ctx.all_reduce_sum_array(&mut all);
+        Ok(all)
     }
 
     /// MPI-distributed variant of [`crate::energy::eval_inv_dielectric_matrices`].
     ///
-    /// Same round-robin-over-frequency + zero-padded-Allreduce shape as
-    /// [`eval_eigenvalues_at_frequencies_mpi`], applied to the M×M
-    /// inverse-dielectric matrices instead of the M-length eigenvalue rows:
-    /// each rank runs the serial loop on its own ω_k, puts the matrices in one
-    /// zero-padded `(n_quad, m*m)` buffer and `Allreduce(sum)`s it. Every rank
-    /// keeps all of them in memory.
+    /// Same round-robin as [`eval_eigenvalues_at_frequencies_mpi`], applied to
+    /// the M×M inverse-dielectric matrices: each rank runs the serial loop on its
+    /// own ω_k into a store at `tier`, and the matrices of the other ranks are
+    /// summed into it one node at a time. The tier is each rank's own and moves
+    /// no bit.
     pub fn eval_inv_dielectric_matrices_mpi(
         ctx: &ParallelContext,
-        eigenvectors: &Array2<f64>,
-        b_ov: &Array2<f64>,
-        eps_occ: &[f64],
-        eps_vir: &[f64],
+        factors: (&Array2<f64>, &Array2<f64>),
+        eps: (&[f64], &[f64]),
         quad_freqs: &[f64],
+        (allowance, tier): (PanelAllowance, Tier),
     ) -> Result<InverseDielectric, FerricError> {
-        let n_quad = quad_freqs.len();
-        let m = eigenvectors.ncols();
-        let size = ctx.size.max(1);
-        let my_idx: Vec<usize> = (0..n_quad).filter(|k| k % size == ctx.rank).collect();
+        let mine = own_nodes(ctx, quad_freqs.len());
+        let nodes = inv_dielectric_at_nodes(factors, eps, (quad_freqs, &mine), (allowance, tier));
+        agree_ok(ctx, nodes, "RPA inverse dielectric")?.share_over(ctx)
+    }
 
-        // This rank's nodes from the serial loop, into a zero-padded
-        // (n_quad, m*m) buffer for a single Allreduce.
-        let mut local = Array2::<f64>::zeros((n_quad, m * m));
-        if !my_idx.is_empty() {
-            let my_freqs: Vec<f64> = my_idx.iter().map(|&k| quad_freqs[k]).collect();
-            let mine = crate::energy::eval_inv_dielectric_matrices(
-                eigenvectors,
-                b_ov,
-                eps_occ,
-                eps_vir,
-                &my_freqs,
-                (PanelAllowance::Unbudgeted, Tier::Memory),
-            )?;
-            for (i, &k) in my_idx.iter().enumerate() {
-                let node = mine.node(i)?;
-                local
-                    .row_mut(k)
-                    .iter_mut()
-                    .zip(node.view())
-                    .for_each(|(x, &w)| *x = w);
-            }
-        }
+    /// The serial route's charge, on every rank: each holds the planes the
+    /// serial run does (module notes). The ranks agree on whether the plan fits.
+    fn admit_on_every_rank(
+        ctx: &ParallelContext,
+        mol: &ferric_core::mol::Molecule,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        rhf: &ferric_scf::ScfResult,
+        config: &crate::config::PdepRpaConfig,
+    ) -> Result<crate::RpaPoolCharge, FerricError> {
+        let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
+        let label = "PDEP-RPA on each MPI rank";
+        let charge = crate::admit_or_go_on(mol, (obs, nmo, dfbs), config, label, |fits| {
+            let fits = agree_ok(ctx, fits, "PDEP-RPA memory plan")?;
+            ctx.try_all_true(fits, "PDEP-RPA memory plan fits")
+        });
+        agree_ok(ctx, charge, "PDEP-RPA memory charge")
+    }
 
-        let flat_global = if let Some(world) = ctx.world() {
-            use mpi::traits::CommunicatorCollectives;
-            let mut global = Array2::<f64>::zeros((n_quad, m * m));
-            world.all_reduce_into(
-                local.as_slice().unwrap(),
-                global.as_slice_mut().unwrap(),
-                mpi::collective::SystemOperation::sum(),
-            );
-            global
-        } else {
-            local
-        };
-
-        InverseDielectric::from_vec(n_quad, m, flat_global.into_raw_vec_and_offset().0)
+    /// This rank's RI intermediates, the AO tensor within `ao_budget`.
+    fn intermediates(
+        mol: &ferric_core::mol::Molecule,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        op: ferric_integrals::operator::Operator,
+        rhf: &ferric_scf::ScfResult,
+        (config, ao_budget): (&crate::config::PdepRpaConfig, usize),
+    ) -> Result<ferric_mp2::rimp2::RpaIntermediates, FerricError> {
+        let ao = crate::b_ov_store::ao_source_budget(ao_budget, dfbs.nbasis(), obs.nbasis())?;
+        let spaces = rhf.orbital_spaces(mol, config.frozen_core)?;
+        ferric_mp2::rimp2::compute_rpa_intermediates(obs, dfbs, op, rhf, &spaces, Some(ao))
     }
 
     /// MPI-distributed top-level PDEP-RPA energy calculation.
@@ -252,8 +209,6 @@ mod inner {
         rhf: &ferric_scf::ScfResult,
         config: &crate::config::PdepRpaConfig,
     ) -> Result<crate::PdepRpaResult, FerricError> {
-        use ferric_mp2::rimp2::compute_rpa_intermediates;
-
         ferric_scf::occupations::require_gap(mol, rhf, "run_pdep_rpa_mpi")?;
         if !matches!(config.chi0_backend, crate::config::Chi0Backend::Dense) {
             return Err(FerricError::General(
@@ -263,14 +218,11 @@ mod inner {
             ));
         }
 
-        let inter = compute_rpa_intermediates(
-            obs,
-            dfbs,
-            op,
-            rhf,
-            &rhf.orbital_spaces(mol, config.frozen_core)?,
-            config.memory_budget_bytes,
-        )?;
+        let mut charge = admit_on_every_rank(ctx, mol, (obs, dfbs), rhf, config)?;
+        let inter = intermediates(mol, (obs, dfbs), op, rhf, (config, charge.ao_budget()));
+        let inter = agree_ok(ctx, inter, "PDEP-RPA intermediates")?;
+        let freq = charge.reserve_drpa_phase();
+        let freq = agree_ok(ctx, freq, "PDEP-RPA eigensolve charge")?;
         let b_ov = &inter.b_ov;
         let nocc = inter.nocc;
         let nvir = inter.nvir;
@@ -281,7 +233,8 @@ mod inner {
 
         // Steps 1-5: shared, replicated eigensolve (same function the serial
         // path uses).
-        let stage = crate::run_pdep_rpa_eigensolve(&inter, mol, obs, dfbs, op, rhf, config)?;
+        let stage = crate::run_pdep_rpa_eigensolve(&inter, mol, obs, dfbs, op, rhf, config);
+        let stage = agree_ok(ctx, stage, "PDEP-RPA static eigensolve")?;
         debug_assert!(
             stage.laplace_chi0_quad.is_none(),
             "chi0_backend already checked Dense above"
@@ -290,21 +243,19 @@ mod inner {
         // Steps 6/6b: MPI-distributed frequency loop.
         let eigenvalues_freq = eval_eigenvalues_at_frequencies_mpi(
             ctx,
-            &stage.eigenvectors,
-            b_ov,
-            &eps_occ,
-            &eps_vir,
+            (&stage.eigenvectors, b_ov),
+            (&eps_occ, &eps_vir),
             &stage.quad_freqs,
+            freq,
         )?;
 
         let inv_dielectric_freq = if config.need_inv_dielectric_freq {
             Some(eval_inv_dielectric_matrices_mpi(
                 ctx,
-                &stage.eigenvectors,
-                b_ov,
-                &eps_occ,
-                &eps_vir,
+                (&stage.eigenvectors, b_ov),
+                (&eps_occ, &eps_vir),
                 &stage.quad_freqs,
+                (freq, charge.stack),
             )?)
         } else {
             None

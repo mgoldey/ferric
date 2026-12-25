@@ -1,7 +1,6 @@
 //! LinLCCD(hh) validation ladder.
 //!
 //! Method: Carter-Fenk, J. Phys. Chem. A 2025, 129, 7251-7260 (papers/linccd.pdf).
-//! Design + rationale for each rung: docs/superpowers/specs/2026-07-26-linlccd-hh-design.md
 //!
 //! Rung 1 (this file, `hh_ladder_off_reproduces_rimp2`) is the highest-value test: with
 //! the hh-ladder term switched off, LinLCCD(hh) must reduce EXACTLY to RI-MP2. That pins

@@ -16,8 +16,8 @@
 # A k mesh: in small cells like this one a single Gamma point samples only the
 # band bottom, and Gamma-point relaxations of small molecular crystals (H2, LiH)
 # found no minimum (a large enough supercell folds the k points onto Gamma;
-# check k-point convergence either way). neighbour_switch makes the XC grid's image cutoff smooth so the energy
-# is a smooth function of the cell (a hard cutoff jumps where an image crosses it).
+# check k-point convergence either way). neighbour_switch puts a smooth image cutoff on the XC
+# grid; without it (and without neighbour_cutoff) the grid has no cutoff, which is smooth too.
 #
 # Half a minute to run (17 evaluated cells; it ends on the fcc primitive cell, a = 2.12 A,
 # alpha = beta = gamma = 60 deg, V = 45.5 Bohr^3, pressure 20.01 GPa):

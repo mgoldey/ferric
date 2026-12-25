@@ -71,8 +71,15 @@ pub struct RhfConfig {
     /// d-manifolds (TM dimers/metals). See `smearing.rs`.
     pub smearing_sigma: Option<f64>,
     /// Integral screening threshold for the integral-driven J/K builds.
-    /// Default 1e-12.
+    /// Default 1e-12. Left at its default and not named, the four-centre build
+    /// an SCF can converge on is a full one at the tighter
+    /// [`FINAL_INTEGRAL_THRESH`](crate::options::FINAL_INTEGRAL_THRESH)
+    /// ([`Self::final_integral_thresh`]).
     pub integral_thresh: f64,
+    /// `integral_thresh` was given by the user, who then gets that value in
+    /// every build, the last included. Set by the options lowering. Default
+    /// `false`; a value other than the default counts as named without it.
+    pub integral_thresh_named: bool,
     /// Choose K matrix builder: direct (the default, also `None`), LinK, or
     /// COSX (seminumerical exchange, see [`crate::cosx_k`]); the frontends
     /// parse the user's spelling with
@@ -681,6 +688,7 @@ impl Default for RhfConfig {
             diis_switch_thresh: 1e-1,
             smearing_sigma: None,
             integral_thresh: crate::options::DEFAULT_INTEGRAL_THRESH,
+            integral_thresh_named: false,
             k_builder: None,
             cosx: crate::cosx_k::CosxConfig::default(),
             df_j_aux: None,
@@ -817,6 +825,29 @@ impl RhfConfig {
     pub fn with_ri_k_local(mut self, tol: f64) -> Self {
         self.ri_k_local = Some(tol);
         self
+    }
+
+    /// The screening threshold of the four-centre builds whose J and K a
+    /// result keeps: the user's `integral_thresh` when one was named, else
+    /// [`FINAL_INTEGRAL_THRESH`](crate::options::FINAL_INTEGRAL_THRESH).
+    pub fn final_integral_thresh(&self) -> f64 {
+        if self.integral_thresh_named
+            || self.integral_thresh != crate::options::DEFAULT_INTEGRAL_THRESH
+        {
+            self.integral_thresh
+        } else {
+            crate::options::FINAL_INTEGRAL_THRESH
+        }
+    }
+
+    /// The threshold of one SCF iteration's four-centre build: the final one
+    /// when the SCF can converge on it (`last`), else `integral_thresh`.
+    pub(crate) fn build_thresh(&self, last: bool) -> f64 {
+        if last {
+            self.final_integral_thresh()
+        } else {
+            self.integral_thresh
+        }
     }
 
     /// Whether the run is set to build response K (Newton, augmented-Hessian or
@@ -1358,14 +1389,25 @@ pub(crate) fn scf_converged(
     density_conv: f64,
     density_max_conv: Option<f64>,
 ) -> Option<crate::result::ScfExit> {
-    let dp_rms_ok = sig.dp_rms < density_conv;
-    let dp_max_ok = density_max_conv.is_none_or(|m| sig.dp_max < m);
     let energy_not_descending = sig.de < energy_conv;
-    if dp_rms_ok && dp_max_ok && energy_not_descending {
+    if density_settled((sig.dp_rms, sig.dp_max), density_conv, density_max_conv)
+        && energy_not_descending
+    {
         Some(crate::result::ScfExit::Converged)
     } else {
         None
     }
+}
+
+/// The density half of [`scf_converged`]. ΔP is known before the iteration's
+/// Fock build, so this also says whether the SCF can converge on that build
+/// ([`crate::driver::ScfMonitor::may_converge`]).
+pub(crate) fn density_settled(
+    (dp_rms, dp_max): (f64, f64),
+    density_conv: f64,
+    density_max_conv: Option<f64>,
+) -> bool {
+    dp_rms < density_conv && density_max_conv.is_none_or(|m| dp_max < m)
 }
 
 /// ADIIS/EDIIS only (#422): a density that has stopped moving while the
@@ -3296,11 +3338,20 @@ impl<'a> RhfJk<'a> {
         phases: &mut ferric_core::timing::PhaseAccumulator,
     ) -> Result<Option<f64>, FerricError> {
         let d = &st.d;
-        let direct_incremental = crate::driver::incremental_iteration(
-            self.incremental_direct,
-            self.d_last_fock.is_some(),
-            iter,
-        );
+        // A build the SCF can converge on is a full one at the final
+        // threshold, in place of the increment: the energy, F, the error
+        // vector and the convergence test are then all its own, and equal to
+        // the in-core store's to rounding. If the test fails, the loop goes on.
+        let last = st.mon.may_converge(inp.config, iter == inp.config.max_iter);
+        if let Some(djk) = self.direct_jk.as_mut() {
+            djk.set_thresh(inp.config.build_thresh(last));
+        }
+        let direct_incremental = !last
+            && crate::driver::incremental_iteration(
+                self.incremental_direct,
+                self.d_last_fock.is_some(),
+                iter,
+            );
         if !direct_incremental {
             self.j_buf.fill(0.0);
             self.k_buf.fill(0.0);
@@ -3362,8 +3413,9 @@ impl<'a> RhfJk<'a> {
                 self.total_quartets +=
                     djk.build_incremental(&delta_d, &mut self.j_buf, &mut self.k_buf)?;
             } else {
-                // Full rebuild (iter 1 or periodic drift-reset): j_buf/k_buf were
-                // zeroed above; build J(d)/K(d) from the full current density.
+                // Full rebuild (iter 1, periodic drift-reset, or a build the
+                // SCF can converge on): j_buf/k_buf were zeroed above; build
+                // J(d)/K(d) from the full current density.
                 self.total_quartets += djk.build(d, &mut self.j_buf, &mut self.k_buf)?;
             }
             // Record the density that now corresponds to the J/K in the buffers.
@@ -4859,6 +4911,7 @@ pub fn build_jk(
         store.add_jk(d, j, k)?;
         return Ok(store.quartets());
     }
+    let thresh = bounds.screen.full_build(thresh);
     let precision = ferric_integrals::engine_pool::eri_precision();
     // On a rotated basis the engines are the cached rotated ones; no pool on
     // the parent shells is built.
@@ -4935,6 +4988,7 @@ pub fn build_jk_with_pool(
         store.add_jk(d, j, k)?;
         return Ok(store.quartets());
     }
+    let thresh = bounds.screen.full_build(thresh);
     // Rank-local steps before the build's first vote (the rotation charge,
     // or the digest): settled in it ([`pooled_pre`]).
     let (rot, interrupted) = pooled_pre(ctx, bounds, prep, pool)?;
@@ -5331,6 +5385,7 @@ pub(crate) fn build_response_jk_with_pool_homogeneous(
         };
         return Ok((want_j.then_some(j), if want_k { k } else { None }));
     }
+    let thresh = bounds.screen.full_build(thresh);
     let (rot, interrupted) = pooled_pre(ctx, bounds, prep, pool)?;
     if let Some((rot, rpool)) = rot {
         // The rotated build of the same call (module `direct_jk::gc_rotation`).
@@ -5618,6 +5673,7 @@ pub(crate) fn build_multi_jk_with_pool_homogeneous(
     if let Some(store) = store {
         return store.jk_multi(jd, kd);
     }
+    let thresh = bounds.screen.full_build(thresh);
     let (rot, interrupted) = pooled_pre(ctx, bounds, prep, pool)?;
     // The unrotated walk's first vote. Its only data collective is the
     // reduction below, but a rank that failed before it knew which build
@@ -6379,9 +6435,8 @@ mod tests {
         );
     }
 
-    /// Coverage-widening companion to `pcm_water_solvation_energy_is_negative_and_reasonable_magnitude`
-    /// (see docs/VALIDATION.md's PCM entry / the "second system" cross-check task): that
-    /// original test is ONE point (water/STO-3G/eps=78.4). This helper drives the same
+    /// Coverage-widening companion to `pcm_water_solvation_energy_is_negative_and_reasonable_magnitude`:
+    /// that original test is ONE point (water/STO-3G/eps=78.4). This helper drives the same
     /// vacuum-vs-PCM comparison against an arbitrary molecule/basis/eps, so several
     /// independent systems can each get their own #[test] with their own PySCF reference
     /// number, all using the identical convention:

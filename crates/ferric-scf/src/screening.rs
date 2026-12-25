@@ -90,6 +90,10 @@ pub struct SchwarzBounds {
     /// direct J/K builder handed these bounds. Empty by default (and after an
     /// SCF that took the direct route), which is the integral-direct path.
     pub incore: crate::incore_jk::IncoreSlot,
+    /// The screen of the full four-centre builds that stand in for `incore`
+    /// ([`crate::incore_jk::ScreenSlot`]). Nothing recorded by default: each
+    /// build runs at the threshold it asks for. Clones share it.
+    pub screen: crate::incore_jk::ScreenSlot,
     /// The contraction rotation of generally contracted shells for the
     /// direct J/K builds on these bounds
     /// ([`crate::direct_jk::gc_rotation::GcSlot`]): the solver's request and
@@ -114,7 +118,8 @@ impl SchwarzBounds {
     /// The bounds of the open-shell guess Fock builds: the same tables and
     /// in-core slot, a detached contraction-rotation slot (nothing
     /// recorded, so the builds run unrotated) and a detached digest slot
-    /// recording [`JkDigest::Legacy`](crate::quartet_scatter::JkDigest).
+    /// recording [`JkDigest::Legacy`](crate::quartet_scatter::JkDigest), and
+    /// a detached screen slot (the guess keeps the threshold it asks for).
     /// The guess is a starting point, not part of the SCF's J/K route: its
     /// builds are the same whatever the SCF runs (a fitted SCF has no
     /// four-centre route to follow), whatever its `gc_rotation`,
@@ -127,6 +132,7 @@ impl SchwarzBounds {
     pub(crate) fn for_guess(&self) -> Self {
         let mut b = self.clone();
         b.gc = self.gc.detached();
+        b.screen = Default::default();
         b.digest = crate::quartet_scatter::DigestSlot::default();
         b.digest.set(Some(crate::quartet_scatter::JkDigest::Legacy));
         b.gc_kernel = Default::default();
@@ -151,6 +157,7 @@ impl SchwarzBounds {
             csb_m: None,
             csam_x: None,
             incore: Default::default(),
+            screen: Default::default(),
             gc: crate::direct_jk::gc_rotation::GcSlot::owned_by(crate::incore_jk::geometry_key(
                 prep, op,
             )),

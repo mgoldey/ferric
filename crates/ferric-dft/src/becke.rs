@@ -1051,9 +1051,12 @@ pub enum PartitionScheme {
     /// Stratmann–Scuseria–Frisch (CPL 257, 213 (1996)), PySCF `stratmann`:
     /// `g = (35m − 35m³ + 21m⁵ − 5m⁷)/16`, `m = ν/0.64`, and `g = ±1` for
     /// `|ν| ≥ 0.64`. COMPACT support: an atom farther than `κ` times the
-    /// point's nearest-atom distance carries no weight (`κ = 1.64/0.36` for
-    /// equal radii, larger with the size adjustment), so an image list that
-    /// covers that radius is exact. The default for periodic grids (FINDINGS
+    /// point's nearest-atom distance has no weight of its own (`κ = 1.64/0.36`
+    /// for equal radii, up to 9.6 with the size adjustment). It can still be a
+    /// factor in the cell function of another atom `E`, out to `κ d_E`, so a
+    /// list cut at `κ d_min` is NOT exact; one cut at `κ² d_min` is, and
+    /// [`SsfReach::support`] finds the smaller list that is exact at a given
+    /// point. The default for periodic grids (FINDINGS
     /// "Iteration 8": periodic SSF ≡ molecular SSF to 1e-16 in a 20+ Bohr
     /// box, Becke only algebraically).
     #[default]
@@ -1110,6 +1113,247 @@ pub struct NeighbourAtom {
     pub z: i32,
 }
 
+/// `|p − q|`.
+#[inline(always)]
+fn distance(p: &[f64; 3], q: &[f64; 3]) -> f64 {
+    let dx = p[0] - q[0];
+    let dy = p[1] - q[1];
+    let dz = p[2] - q[2];
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// Becke's size adjustment `a_BC` from the two Bragg-Slater radii, clipped to
+/// `|a| ≤ ½`.
+#[inline(always)]
+fn size_adjustment(radius_b: f64, radius_c: f64) -> f64 {
+    let chi = radius_b / radius_c;
+    let u = (chi - 1.0) / (chi + 1.0);
+    (u / (u * u - 1.0)).clamp(-0.5, 0.5)
+}
+
+/// Coordinates of one ordered pair of listed atoms at a point.
+struct ListedPair {
+    /// `R_BC`.
+    r_bc: f64,
+    /// `μ_BC = (d_B − d_C)/R_BC`.
+    mu: f64,
+    /// `a_BC`.
+    a_corr: f64,
+    /// `ν_BC = μ + a (1 − μ²)`.
+    nu: f64,
+}
+
+/// The pair `(B, C)` every explicit-list kernel evaluates, in the operation
+/// order of [`becke_weights_all`] (bit-identity); `None` when the two atoms
+/// coincide, which contributes no factor.
+#[inline(always)]
+fn listed_pair(
+    atoms: &[NeighbourAtom],
+    r_d: &[f64],
+    radii: &[f64],
+    b: usize,
+    c: usize,
+) -> Option<ListedPair> {
+    let r_bc = distance(&atoms[b].xyz, &atoms[c].xyz);
+    if r_bc < 1e-12 {
+        return None;
+    }
+    let mu = (r_d[b] - r_d[c]) / r_bc;
+    let a_corr = size_adjustment(radii[b], radii[c]);
+    Some(ListedPair {
+        r_bc,
+        mu,
+        a_corr,
+        nu: mu + a_corr * (1.0 - mu * mu),
+    })
+}
+
+/// Below this `Σ_B P_B` an explicit-list weight is 0. The sum is far below 1 in
+/// the middle of a wide vacuum gap (1e-27 at 18 Bohr from a graphene sheet), so
+/// the bar is the smallest normal number, not a physical scale.
+const NO_CELL: f64 = f64::MIN_POSITIVE;
+
+/// A cell function this much smaller than the nearest atom's counts as 0 in
+/// [`SsfReach::support`]: a thousand of them change a weight by 1e-21, far
+/// below rounding. In a vacuum gap thousands of image atoms have such cell
+/// functions, and following each one's reach would cost a list of ten thousand.
+const NEGLIGIBLE_CELL: f64 = 1e-24;
+
+/// What [`SsfReach::support`] found.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SsfSupport {
+    /// The home atom's weight at the point is 0 (exactly, or below 1e-24 of
+    /// the nearest atom's).
+    Dead,
+    /// The answer needs every atom within this distance (Bohr) of the point;
+    /// it is larger than the distance the caller vouched for.
+    Needs(f64),
+    /// Indices of the atoms that give the home atom's exact weight and weight
+    /// derivatives, nearest to the point first.
+    Atoms(Vec<usize>),
+}
+
+/// How far an SSF partition reaches, per pair of elements.
+///
+/// `s_BC = 0` once `d_B ≥ κ_BC d_C` (triangle inequality), with
+/// `κ_BC = (1 + m)/(1 − m)` and `m + a_BC(1 − m²) = 0.64`; since
+/// `ν_EB = −ν_BE`, also `s_EB = 1` once `d_B ≥ κ_BE d_E`. So atom `B` has
+/// `P_B = 0` beyond `min_C κ_BC d_C`, and changes no other cell function once
+/// it is beyond `κ_BE d_E` of every atom `E` that has weight. The second
+/// radius is up to `κ` times the first (book, `ssf-support`).
+#[derive(Debug, Clone)]
+pub struct SsfReach {
+    /// Distinct atomic numbers.
+    species: Vec<i32>,
+    /// `kappa[b · n + c] = κ_BC`.
+    kappa: Vec<f64>,
+}
+
+impl SsfReach {
+    /// The reach table of the elements in `zs` (repeats allowed).
+    pub fn new(zs: &[i32]) -> Self {
+        let mut species = zs.to_vec();
+        species.sort_unstable();
+        species.dedup();
+        let mut kappa = Vec::with_capacity(species.len() * species.len());
+        for &b in &species {
+            for &c in &species {
+                let a = size_adjustment(bragg_slater_bohr(b), bragg_slater_bohr(c));
+                // The root of a m² − m + (0.64 − a) = 0 in (−1, 1), in the
+                // form that is regular at a = 0.
+                let k = SSF_A - a;
+                let m = 2.0 * k / (1.0 + (1.0 - 4.0 * a * k).sqrt());
+                // The margin keeps an atom that rounding puts on the edge.
+                kappa.push((1.0 + m) / (1.0 - m) * (1.0 + 1e-12));
+            }
+        }
+        Self { species, kappa }
+    }
+
+    fn species_of(&self, z: i32) -> usize {
+        self.species
+            .binary_search(&z)
+            .expect("SsfReach: element not in the table")
+    }
+
+    /// `κ_BC` for two elements of the table.
+    pub fn kappa(&self, z_b: i32, z_c: i32) -> f64 {
+        self.kappa[self.species_of(z_b) * self.species.len() + self.species_of(z_c)]
+    }
+
+    /// The atoms that determine the SSF weight of `atoms[home]` at `r` in an
+    /// infinite set of which `atoms` holds every member within `known` of `r`
+    /// (it may hold farther ones). A larger `known` changes neither the list
+    /// nor its order, except the order of atoms equally far from `r`, which is
+    /// that of `atoms`.
+    ///
+    /// [`partition_weight_over`] and [`partition_weight_over_and_grad`] on the
+    /// returned list give the weight and derivatives over the infinite set to
+    /// rounding: an atom left out has no weight and is a factor of exactly 1,
+    /// with zero slope, in the cell function of every atom that has.
+    pub fn support(
+        &self,
+        atoms: &[NeighbourAtom],
+        home: usize,
+        r: [f64; 3],
+        known: f64,
+    ) -> SsfSupport {
+        let n_sp = self.species.len();
+        let r_d: Vec<f64> = atoms.iter().map(|a| distance(&r, &a.xyz)).collect();
+        let radii: Vec<f64> = atoms.iter().map(|a| bragg_slater_bohr(a.z)).collect();
+        let mut near: Vec<usize> = (0..atoms.len()).filter(|&i| r_d[i] <= known).collect();
+        near.sort_by(|&i, &j| r_d[i].total_cmp(&r_d[j]));
+        let factor = |b: usize, c: usize| {
+            listed_pair(atoms, &r_d, &radii, b, c)
+                .map_or(1.0, |p| partition_cell_factor(PartitionScheme::Ssf, p.nu))
+        };
+        // P_B over a list, stopped once it is `floor` or less: more atoms only
+        // lower it.
+        let cell_function = |b: usize, over: &[usize], floor: f64| {
+            let mut p = 1.0;
+            for &c in over {
+                if c != b {
+                    p *= factor(b, c);
+                }
+                if p <= floor {
+                    break;
+                }
+            }
+            p
+        };
+        let home_p = cell_function(home, &near, 0.0);
+        if home_p == 0.0 {
+            return SsfSupport::Dead;
+        }
+        let Some(&nearest) = near.first() else {
+            return SsfSupport::Needs(2.0 * known);
+        };
+        let sp: Vec<usize> = near.iter().map(|&i| self.species_of(atoms[i].z)).collect();
+        // The distance beyond which each element has no weight.
+        let own_reach: Vec<f64> = (0..n_sp)
+            .map(|b| {
+                near.iter()
+                    .zip(&sp)
+                    .map(|(&i, &c)| self.kappa[b * n_sp + c] * r_d[i])
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .collect();
+        // The largest distance at which an atom can matter to the cell function
+        // of `e`; that of the nearest atom covers every `own_reach`.
+        let reach_from = |e: usize| {
+            let c = self.species_of(atoms[e].z);
+            (0..n_sp)
+                .map(|b| self.kappa[b * n_sp + c] * r_d[e])
+                .fold(0.0, f64::max)
+        };
+        if reach_from(nearest) > known {
+            return SsfSupport::Needs(reach_from(nearest));
+        }
+        // Complete, and never 0: no pair with a nearer first atom reaches 0.64.
+        let floor = NEGLIGIBLE_CELL * cell_function(nearest, &near, 0.0);
+        if home_p <= floor {
+            return SsfSupport::Dead;
+        }
+        // Every atom that may have weight, plus the atoms that set `own_reach`
+        // (every kappa exceeds 1, so an atom beyond `known` sets none).
+        let inner: Vec<bool> = near
+            .iter()
+            .zip(&sp)
+            .map(|(&i, &s)| {
+                r_d[i] <= own_reach[s]
+                    || (0..n_sp).any(|b| self.kappa[b * n_sp + s] * r_d[i] == own_reach[b])
+            })
+            .collect();
+        let candidates: Vec<usize> = near
+            .iter()
+            .zip(&inner)
+            .filter_map(|(&i, &k)| k.then_some(i))
+            .collect();
+        let live: Vec<usize> = candidates
+            .iter()
+            .copied()
+            .filter(|&e| cell_function(e, &candidates, floor) > floor)
+            .collect();
+        let furthest = live.iter().map(|&e| reach_from(e)).fold(0.0, f64::max);
+        if furthest > known {
+            return SsfSupport::Needs(furthest);
+        }
+        let matters = |i: usize, s: usize| {
+            live.iter().any(|&e| {
+                let c = self.species_of(atoms[e].z);
+                e != i && r_d[i] < self.kappa[s * n_sp + c] * r_d[e] && factor(e, i) != 1.0
+            })
+        };
+        SsfSupport::Atoms(
+            near.iter()
+                .zip(sp.iter().zip(&inner))
+                .filter(|&(&i, (&s, &k))| k || matters(i, s))
+                .map(|(&i, _)| i)
+                .collect(),
+        )
+    }
+}
+
 /// Fuzzy-cell weight of `atoms[home]` at `r` over the explicit list `atoms`,
 /// with the same Becke/Bragg-Slater size adjustment as [`becke_weights_all`]
 /// (`ν = μ + a(1 − μ²)`, `|a| ≤ ½`):
@@ -1118,9 +1362,10 @@ pub struct NeighbourAtom {
 /// P_B(r) = Π_{C ≠ B} ½(1 − g(ν_BC(r))),    w = P_home / Σ_B P_B
 /// ```
 ///
-/// The CALLER chooses the list; for a periodic grid it is every image atom
-/// within a cutoff D of `r` (the same list for every home at a given `r`, so
-/// the weights stay an exact partition of unity). Size-adjustment caveat for
+/// The CALLER chooses the list; for a periodic grid it is the exact support
+/// ([`SsfReach::support`]) or, with a named cutoff D, every image atom within D
+/// of `r` (the same atoms for every home at a given `r`, so the weights stay an
+/// exact partition of unity). Size-adjustment caveat for
 /// SSF: with `|a| = ½` (e.g. Li–H) `ν → −1 + 4 r_B/R_BC`, so an atom `C` at
 /// distance `R_BC` still enters the SSF support while `r_B > 0.09 R_BC` —
 /// the exact zone is ~0.09 of the separation, not the 0.18 an unadjusted
@@ -1140,13 +1385,7 @@ pub fn partition_weight_over(
     if n == 1 {
         return 1.0;
     }
-    let dist = |p: &[f64; 3], q: &[f64; 3]| {
-        let dx = p[0] - q[0];
-        let dy = p[1] - q[1];
-        let dz = p[2] - q[2];
-        (dx * dx + dy * dy + dz * dz).sqrt()
-    };
-    let r_d: Vec<f64> = atoms.iter().map(|a| dist(&r, &a.xyz)).collect();
+    let r_d: Vec<f64> = atoms.iter().map(|a| distance(&r, &a.xyz)).collect();
     let radii: Vec<f64> = atoms.iter().map(|a| bragg_slater_bohr(a.z)).collect();
     let mut p_cell = vec![1.0_f64; n];
     for b in 0..n {
@@ -1155,19 +1394,12 @@ pub fn partition_weight_over(
             if b == c {
                 continue;
             }
-            let r_bc = dist(&atoms[b].xyz, &atoms[c].xyz);
-            if r_bc < 1e-12 {
-                continue; // degenerate; skip (as becke_weights_all)
-            }
-            let mu = (r_d[b] - r_d[c]) / r_bc;
-            // Same operation order as becke_weights_all (bit-identity).
-            let chi = radii[b] / radii[c];
-            let u = (chi - 1.0) / (chi + 1.0);
-            let a_corr = (u / (u * u - 1.0)).clamp(-0.5, 0.5);
-            let nu = mu + a_corr * (1.0 - mu * mu);
+            let Some(pair) = listed_pair(atoms, &r_d, &radii, b, c) else {
+                continue;
+            };
             let g = match scheme {
-                PartitionScheme::Becke => becke_smoothing(nu, 3),
-                PartitionScheme::Ssf => ssf_smoothing(nu),
+                PartitionScheme::Becke => becke_smoothing(pair.nu, 3),
+                PartitionScheme::Ssf => ssf_smoothing(pair.nu),
             };
             pb *= 0.5 * (1.0 - g);
             if pb == 0.0 {
@@ -1177,7 +1409,7 @@ pub fn partition_weight_over(
         p_cell[b] = pb;
     }
     let total: f64 = p_cell.iter().sum();
-    if total < 1e-30 {
+    if total < NO_CELL {
         return 0.0;
     }
     p_cell[home] / total
@@ -1246,13 +1478,7 @@ pub fn partition_weight_over_and_grad(
     if n == 1 {
         return (1.0, dw);
     }
-    let dist = |p: &[f64; 3], q: &[f64; 3]| {
-        let dx = p[0] - q[0];
-        let dy = p[1] - q[1];
-        let dz = p[2] - q[2];
-        (dx * dx + dy * dy + dz * dz).sqrt()
-    };
-    let r_d: Vec<f64> = atoms.iter().map(|a| dist(&r, &a.xyz)).collect();
+    let r_d: Vec<f64> = atoms.iter().map(|a| distance(&r, &a.xyz)).collect();
     let u: Vec<[f64; 3]> = atoms
         .iter()
         .zip(&r_d)
@@ -1287,25 +1513,21 @@ pub fn partition_weight_over_and_grad(
             if b == c {
                 continue;
             }
-            let r_bc = dist(&atoms[b].xyz, &atoms[c].xyz);
-            if r_bc < 1e-12 {
-                continue; // degenerate; skip (as partition_weight_over)
-            }
-            let m = (r_d[b] - r_d[c]) / r_bc;
-            // Same operation order as partition_weight_over (bit-identity of w).
-            let chi = radii[b] / radii[c];
-            let uu = (chi - 1.0) / (chi + 1.0);
-            let a_corr = (uu / (uu * uu - 1.0)).clamp(-0.5, 0.5);
-            let nu = m + a_corr * (1.0 - m * m);
-            let (g, gp) = smoothing_and_slope(scheme, nu);
+            let Some(pair) = listed_pair(atoms, &r_d, &radii, b, c) else {
+                continue;
+            };
+            let (g, gp) = smoothing_and_slope(scheme, pair.nu);
             let sbc = 0.5 * (1.0 - g);
             pb *= sbc;
             s[c] = sbc;
-            q[c] = -0.5 * gp * (1.0 - 2.0 * a_corr * m);
-            mu[c] = m;
-            rbc[c] = r_bc;
+            q[c] = -0.5 * gp * (1.0 - 2.0 * pair.a_corr * pair.mu);
+            mu[c] = pair.mu;
+            rbc[c] = pair.r_bc;
             if sbc == 0.0 {
                 n_zero += 1;
+                if n_zero >= 2 {
+                    break; // P_B and every excluded product are 0
+                }
             }
         }
         p_cell[b] = pb;
@@ -1343,7 +1565,7 @@ pub fn partition_weight_over_and_grad(
         }
     }
     let total: f64 = p_cell.iter().sum();
-    if total < 1e-30 {
+    if total < NO_CELL {
         return (0.0, dw);
     }
     let w = p_cell[home] / total;
@@ -1467,18 +1689,12 @@ fn switched_pair(
     if b == c || f[c] == 0.0 {
         return None;
     }
-    let dx = atoms[b].xyz[0] - atoms[c].xyz[0];
-    let dy = atoms[b].xyz[1] - atoms[c].xyz[1];
-    let dz = atoms[b].xyz[2] - atoms[c].xyz[2];
-    let r_bc = (dx * dx + dy * dy + dz * dz).sqrt();
-    if r_bc < 1e-12 {
-        return None; // degenerate; skip (as partition_weight_over)
-    }
-    let mu = (r_d[b] - r_d[c]) / r_bc;
-    let chi = radii[b] / radii[c];
-    let uu = (chi - 1.0) / (chi + 1.0);
-    let a_corr = (uu / (uu * uu - 1.0)).clamp(-0.5, 0.5);
-    let nu = mu + a_corr * (1.0 - mu * mu);
+    let ListedPair {
+        r_bc,
+        mu,
+        a_corr,
+        nu,
+    } = listed_pair(atoms, r_d, radii, b, c)?;
     let (g, gp) = smoothing_and_slope(scheme, nu);
     let s = 0.5 * (1.0 - g);
     let one_minus_s = 1.0 - s;
@@ -1613,7 +1829,7 @@ fn switched_weight(
         }
     }
     let total: f64 = p_cell.iter().sum();
-    if total < 1e-30 {
+    if total < NO_CELL {
         return (0.0, vec![[0.0_f64; 3]; if want_grad { n } else { 0 }]);
     }
     let w = p_cell[home] / total;
@@ -2088,6 +2304,42 @@ pub(crate) mod partition_over_tests {
         eprintln!("partition weight derivative vs FD: {worst:.2e} (max |dw| {live:.2e})");
         assert!(live > 1e-2, "the probe points must lie in a switching zone");
         assert!(worst < 1e-8, "{worst:e}");
+    }
+
+    /// The book's three atoms on a line through the point (distances 1, 2.2 and
+    /// 4.6 with `κ = 4.556`): the third has no weight but moves the first's by
+    /// 1.8e-3, so the support holds it. One beyond `κ · 2.2` is left out, and
+    /// changes no weight or derivative.
+    #[test]
+    fn ssf_support_keeps_a_weightless_atom_that_matters() {
+        let at = |x: f64| NeighbourAtom {
+            xyz: [x, 0.0, 0.0],
+            z: 1,
+        };
+        let r = [0.0; 3];
+        let line = [at(-1.0), at(2.2), at(-4.6), at(10.1)];
+        let reach = SsfReach::new(&[1]);
+        assert_eq!(
+            reach.support(&line, 0, r, 50.0),
+            SsfSupport::Atoms(vec![0, 1, 2])
+        );
+        // The third atom's own weight is 0.
+        assert_eq!(reach.support(&line, 2, r, 50.0), SsfSupport::Dead);
+        // A caller that vouches for less is told how far to look: 4.56 for the
+        // nearest atom, then 10.02 for the second.
+        for (known, want) in [(4.0, 41.0 / 9.0), (5.0, 2.2 * 41.0 / 9.0)] {
+            match reach.support(&line, 0, r, known) {
+                SsfSupport::Needs(d) => assert!((d - want).abs() < 1e-9, "{d} vs {want}"),
+                other => panic!("{other:?}"),
+            }
+        }
+        let w = |n: usize| partition_weight_over(PartitionScheme::Ssf, &line[..n], 0, r);
+        assert!((w(3) - w(2)).abs() > 1e-3, "{} {}", w(3), w(2));
+        assert_eq!(w(4), w(3));
+        let dw =
+            |n: usize| partition_weight_over_and_grad(PartitionScheme::Ssf, &line[..n], 0, r).1;
+        assert_eq!(dw(4)[..3], dw(3)[..]);
+        assert_eq!(dw(4)[3], [0.0; 3]);
     }
 
     #[test]

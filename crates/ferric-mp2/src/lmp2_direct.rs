@@ -1,6 +1,5 @@
-//! Integral-direct assembly for the amplitude-threshold local MP2 family —
-//! the missing piece named by the wall-clock measurement in
-//! `wiki/amplitude-threshold-lmp2.md` §20–21: the global 3-index tensor
+//! Integral-direct assembly for the amplitude-threshold local MP2 family
+//! (`book/src/13-local-mp2/02-integral-direct.md`): the global 3-index tensor
 //! (`eri3_mo_ov_blocked`, `(naux, no·nv)`), its N⁴ whitening `B̃ = V^{-1/2}B`,
 //! and the N⁵ all-pairs Gram product `J = B̃ᵀB̃` behind
 //! `assemble_ragged_direct_aux` are never formed here.
@@ -42,9 +41,9 @@
 //!
 //! If the locality is real: at FIXED radii/thresholds the extra error vs
 //! the eps-only path stays flat as the alkane grows, and strip sizes
-//! saturate past the onset. If a map is mis-constructed (the
-//! `docs/ao-laplace-locality-saturation.md` §5 failure class — mixed index
-//! sets), exactness will instead demand radii that track the molecular
+//! saturate past the onset. If a map is mis-constructed (mixed index
+//! sets, such as masking canonical orbital i by localized orbital i's domain),
+//! exactness will instead demand radii that track the molecular
 //! DIAMETER. These predictions differ, so the sweep can distinguish them.
 
 use ferric_integrals::engine_pool::DF_ERI_PRECISION;
@@ -8159,8 +8158,8 @@ mod stage_c_tests {
     fn pair_skip_is_bitwise_and_its_audit_holds_under_erfc() {
         let su = setup("alkane_8.xyz", 8);
         // octane is short (pair distances up to ~19 Bohr), so the anchor runs
-        // at a loose eps where the bound reaches pairs; production reach is
-        // measured on C20-C48 (wiki/notes/lmp2-attenuated-pair-skip-2026-11-24)
+        // at a loose eps where the bound reaches pairs; the reach at
+        // production settings needs chains of C20 and longer
         for (op, eps) in [(Operator::erfc(2.0), 1e-2), (Operator::erfc(1.0), 1e-2)] {
             let dcfg = DirectConfig {
                 aux_radius_bohr: 4.0,

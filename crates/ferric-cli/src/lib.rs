@@ -62,7 +62,9 @@ use ferric_mp2::att_vv10::{
 };
 use ferric_mp2::attenuated::{attenuated_ri_mp2_on, AttenuatedMp2Config};
 use ferric_mp2::double_hybrid::{mp2_double_hybrid_on, u_mp2_double_hybrid_on, DoubleHybridKind};
-use ferric_mp2::laplace::{laplace_ri_mp2_on, laplace_sos_mp2_on, SosFormulation, SosMp2Config};
+use ferric_mp2::laplace::{
+    laplace_ri_mp2_on, laplace_sos_mp2_on, SosFormulation, SosMp2Config, DEFAULT_SOS_C_OS,
+};
 use ferric_mp2::mp3::mp3_energy_on;
 use ferric_mp2::oo_rimp2::{oo_ri_mp2_on, OoRiMp2Config};
 use ferric_mp2::rimp2::RiMp2Config;
@@ -208,7 +210,7 @@ pub fn unsupported_task_message(task: &str) -> String {
 }
 
 /// Print a one-line epistemic-status warning to stderr if `method` is a
-/// Smoke/Stub-grade `method.kind` per `docs/VALIDATION.md`. No-op (and no
+/// Smoke/Stub-grade `method.kind` in the method table (`methods.rs`). No-op (and no
 /// output) for Proven / Proven (narrow) methods.
 fn warn_if_epistemically_unproven(method: &str) {
     if let Some(text) = epistemic_warning(method) {
@@ -434,8 +436,8 @@ fn install_gpu(
 /// job, so these are globals; validated here so a bad value fails before any
 /// work.
 ///
-/// * `eri_precision`: libint primitive-screening precision for every SCF J/K
-///   engine.
+/// * `eri_precision`: libint primitive-screening precision for every
+///   four-centre energy engine.
 /// * `jk_storage`: where the raw RI-J/K three-index tensor lives.
 fn install_integral_settings(scf: &config::ScfCfg) -> Result<(), String> {
     ferric_integrals::engine_pool::set_eri_precision(scf.eri_precision)
@@ -753,7 +755,7 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
         density_max_conv: s.density_max_conv,
         diis_size: Some(s.diis_size),
         diis_flavor: Some(diis_flavor),
-        integral_thresh: Some(s.integral_thresh),
+        integral_thresh: cfg.written_integral_thresh(),
         k_builder,
         cosx: Some(cosx),
         df_j_aux,
@@ -1515,11 +1517,9 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // virtual-block shift instead of silently running to max_iter. `build_ladder`
     // (config.rs) dispatches on `base.xc` -- KS-DFT runs get `ksdft_ladder`
     // (starts from the caller's own max_iter, carries the DFT grid), plain RHF
-    // gets `default_ladder_from` (hard-codes DF-JK, HF-tuned rung budgets). See
-    // docs/profiles-2026-07-14.md finding (2) + its 2026-07-19 correction note
-    // (the CLI's `ksdft` path previously fell through to the HF-tuned ladder,
-    // which starves rung 0 of iterations and walked the whole ladder to
-    // MaxIter instead of converging) + the ksdft_ladder tests in
+    // gets `default_ladder_from` (hard-codes DF-JK, HF-tuned rung budgets). The
+    // HF-tuned ladder starves rung 0 of a KS-DFT run of iterations and walks
+    // the whole ladder to MaxIter; see the ksdft_ladder tests in
     // ferric-scf/src/ladder.rs.
     if rhf_config.symmetry {
         // `Config::validate_symmetry_keys` admitted only kind "rhf"/"ksdft" + energy
@@ -1740,8 +1740,9 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
 
     // Same-basis Hirshfeld proatom: neutral free-atom SCF densities in the
     // molecule's OWN basis and SCF settings, built lazily per call. Shared by
-    // all Hirshfeld consumers (charges, effective volumes, per-atom
-    // polarizability) and by the Python `ferric.hirshfeld_charges` default.
+    // the Hirshfeld charges, the per-atom polarizability and the Python
+    // `ferric.hirshfeld_charges` default. The TS and MBD volume ratios use
+    // their own spherical free atoms (`MbdFreeAtomCache`).
     let proatom = ferric_scf::properties::scf_proatom_provider(ctx, &bs, op, &rhf_config);
 
     // `[dft] dispersion` is admitted only on a Kohn-Sham SCF (guarded above),
@@ -2257,12 +2258,41 @@ struct DispersionCorrection {
     params: String,
     /// Dispersion energy (Hartree), ADDED to the SCF energy.
     energy: f64,
-    /// MBD@rsSCS only: the range-separation β and the Hirshfeld volume ratios
-    /// v_A / v_A^free the TS inputs were scaled by.
-    mbd: Option<(f64, Vec<f64>)>,
+    /// MBD@rsSCS only.
+    mbd: Option<MbdDetails>,
+}
+
+/// What an MBD@rsSCS correction was evaluated with.
+struct MbdDetails {
+    /// The range-separation β.
+    beta: f64,
+    /// The Hirshfeld volume ratios v_A / v_A^free the TS inputs were scaled by.
+    volume_ratios: Vec<f64>,
+    /// The functional of the free atoms behind the ratios.
+    free_atoms: String,
 }
 
 impl DispersionCorrection {
+    /// The MBD@rsSCS result `r` at `beta` for the damping of `functional`, on
+    /// the free atoms of `cache`.
+    fn mbd(
+        functional: String,
+        beta: f64,
+        r: ferric_rpa::dispersion::mbd_scf::MbdScfResult,
+        cache: &ferric_rpa::dispersion::mbd_scf::MbdFreeAtomCache,
+    ) -> Self {
+        Self {
+            model: "MBD@rsSCS",
+            params: functional,
+            energy: r.energy,
+            mbd: Some(MbdDetails {
+                beta,
+                volume_ratios: r.volume_ratios,
+                free_atoms: cache.functional().to_string(),
+            }),
+        }
+    }
+
     /// The dispersion lines of an SCF printout: the uncorrected KS energy, the
     /// correction, and the corrected total on the `energy` line.
     fn print(&self, scf_energy: f64) {
@@ -2278,10 +2308,10 @@ impl DispersionCorrection {
                     scf_energy + self.energy
                 );
             }
-            Some((beta, _)) => {
+            Some(m) => {
                 println!(
-                    "  E(MBD@rsSCS) = {:+.10} Hartree [beta: {beta}, functional: {}]",
-                    self.energy, self.params
+                    "  E(MBD@rsSCS) = {:+.10} Hartree [beta: {}, functional: {}, free atoms: {}]",
+                    self.energy, m.beta, self.params, m.free_atoms
                 );
                 println!(
                     "  energy     = {:.10} Hartree (KS-DFT + MBD@rsSCS)",
@@ -2298,9 +2328,10 @@ impl DispersionCorrection {
             "params": self.params,
             "energy": self.energy,
         });
-        if let (Some((beta, ratios)), Some(obj)) = (&self.mbd, v.as_object_mut()) {
-            obj.insert("beta".to_string(), serde_json::json!(beta));
-            obj.insert("volume_ratios".to_string(), serde_json::json!(ratios));
+        if let Some(m) = &self.mbd {
+            v["beta"] = m.beta.into();
+            v["volume_ratios"] = m.volume_ratios.clone().into();
+            v["free_atoms"] = m.free_atoms.clone().into();
         }
         v
     }
@@ -2363,12 +2394,7 @@ fn dispersion_correction(
                         &mcfg,
                         false,
                     )
-                    .map(|r| DispersionCorrection {
-                        model: "MBD@rsSCS",
-                        params: functional,
-                        energy: r.energy,
-                        mbd: Some((mcfg.beta, r.volume_ratios)),
-                    })
+                    .map(|r| DispersionCorrection::mbd(functional, mcfg.beta, r, &cache))
                 }
             }
         }
@@ -2435,20 +2461,15 @@ impl DispersionGradientModel {
                 cache,
                 mcfg,
             } => {
-                let r = ferric_rpa::dispersion::mbd_scf::mbd_rsscs_for_scf(
+                let mut r = ferric_rpa::dispersion::mbd_scf::mbd_rsscs_for_scf(
                     ctx, cache, mol, bs, op, rhf_config, scf, mcfg,
                 )?;
-                let g = r.gradient.ok_or_else(|| {
+                let g = r.gradient.take().ok_or_else(|| {
                     ferric_core::FerricError::General(
                         "MBD@rsSCS returned no gradient although one was requested".to_string(),
                     )
                 })?;
-                let c = DispersionCorrection {
-                    model: "MBD@rsSCS",
-                    params: functional.clone(),
-                    energy: r.energy,
-                    mbd: Some((mcfg.beta, r.volume_ratios)),
-                };
+                let c = DispersionCorrection::mbd(functional.clone(), mcfg.beta, r, cache);
                 Ok((c, g))
             }
         }
@@ -3336,7 +3357,8 @@ fn mask_certificate_lines(m: &ferric_mp2::lmp2_mask_certificate::MaskCertificate
 /// reference and the error against it are printed only with `[local]
 /// reference = true` (OPT-IN: it is a full N^5 canonical RI-MP2 over the
 /// global 3-index tensor -- the object the integral-direct path exists to
-/// avoid). Measured record of the direct path: wiki/amplitude-threshold-lmp2.md.
+/// avoid). The direct path is described in
+/// `book/src/13-local-mp2/02-integral-direct.md`.
 ///
 /// `op` is the correlation operator: the system's Coulomb operator for
 /// `rimp2`, the attenuated one for `att-rimp2` (`run_att_rimp2_local`).
@@ -4285,7 +4307,10 @@ fn run_rs_mp2_rpa(
     // which stays Bohr-native (Operator::terf/terfc, the FFI shim, and the
     // terf-tables interpolation grids are all hard-Bohr all the way down).
     const ANG2BOHR_R0: f64 = ferric_core::units::ANGSTROM_TO_BOHR;
-    let r0_ang = cfg.mp2.r0.unwrap_or(3.18 / ANG2BOHR_R0);
+    let r0_ang = cfg
+        .mp2
+        .r0
+        .unwrap_or(ferric_rpa::rs_mp2_rpa::DEFAULT_R0_BOHR / ANG2BOHR_R0);
     let r0 = r0_ang * ANG2BOHR_R0;
     if matches!(attenuator, ferric_rpa::rs_mp2_rpa::Attenuator::Terf) && cfg.mp2.omega.is_some() {
         eprintln!("warning: [mp2] omega is ignored when attenuator = \"terf\" (ω is derived from r0 = {r0_ang} Å = {r0:.4} Bohr as ω = 1/(r0·√2))");
@@ -4802,7 +4827,7 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
     let r0_ang = cfg
         .mp2
         .r0
-        .unwrap_or(3.18 / ferric_core::units::ANGSTROM_TO_BOHR);
+        .unwrap_or(ferric_rpa::rs_mp2_rpa::DEFAULT_R0_BOHR / ferric_core::units::ANGSTROM_TO_BOHR);
     let rs_cfg = ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig {
         attenuator,
         r0: r0_ang * ferric_core::units::ANGSTROM_TO_BOHR,
@@ -5922,9 +5947,7 @@ fn run_drpa(
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         eri3_budget_bytes: budget_bytes,
         compute_reference: model.reference,
-        diis: Some(DRPA_DIIS_SUBSPACE),
-        eps_rtol_factor: Some(0.1),
-        ..Default::default()
+        ..AmplitudeDrpaConfig::accelerated()
     };
     let results = if model.is_sweep {
         let (rs, prefix_wall_s, _) = amplitude_drpa_scan_timed_on(&dfbs, result, &base, &points)?;
@@ -6331,10 +6354,6 @@ fn preflight_linlccd(
         ))
     })
 }
-
-/// DIIS subspace of the CLI's `[local]` dRPA Riccati solve (the Python
-/// binding's default).
-const DRPA_DIIS_SUBSPACE: usize = 8;
 
 /// The local MP2 of `rimp2` / `att-rimp2` under `model`: the in-core or the
 /// integral-direct route, at its smallest ε.
@@ -7028,22 +7047,19 @@ fn run_omega_ri_cdd(
     let aux_name = correlation_aux_name(&cfg.mp2.auxbasis, sys.basis_set(), sys.mol());
     let aux_bs = basis::bundled(aux_name)?;
     let dfbs = sys.prepare_aux(&aux_bs)?;
+    let d = OmegaRiCddConfig::default();
     let cdd_cfg = OmegaRiCddConfig {
         fit: cfg.ri_fit().map_err(CliError::msg)?,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         n_quad: cfg.mp2.laplace_points(),
-        orbitals: PseudoOrbitals::Cholesky {
-            tol: cfg.mp2.cdd_tol.unwrap_or(0.0),
-        },
+        orbitals: PseudoOrbitals::cholesky(cfg.mp2.cdd_tol),
         energy: if sos {
-            CddEnergy::Sos {
-                c_os: cfg.mp2.c_os.unwrap_or(1.3),
-            }
+            CddEnergy::sos(cfg.mp2.c_os)
         } else {
             CddEnergy::Mp2
         },
-        schwarz_thresh: cfg.mp2.cdd_schwarz_thresh.unwrap_or(0.0),
-        pair_thresh: cfg.mp2.cdd_pair_thresh.unwrap_or(0.0),
+        schwarz_thresh: cfg.mp2.cdd_schwarz_thresh.unwrap_or(d.schwarz_thresh),
+        pair_thresh: cfg.mp2.cdd_pair_thresh.unwrap_or(d.pair_thresh),
         memory_budget_bytes: budget_bytes,
     };
     let r = omega_ri_cdd_mp2_on(&dfbs, result, &cdd_cfg)?;
@@ -7189,7 +7205,7 @@ fn run_laplace_sos_mp2(
         );
     }
     let sos_cfg = SosMp2Config {
-        c_os: cfg.mp2.c_os.unwrap_or(1.3),
+        c_os: cfg.mp2.c_os.unwrap_or(DEFAULT_SOS_C_OS),
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         n_quad: cfg.mp2.laplace_points(),
         memory_budget_bytes: budget_bytes,
@@ -7389,7 +7405,7 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
             mol,
             aux_name,
             &aux_bs,
-            &rpa_result,
+            eigenpotentials(&rpa_result),
             &mut ferric_rpa::property_bundle::StdReporter,
         );
     }
@@ -7420,6 +7436,16 @@ fn print_pdep_route_and_modes(r: &ferric_rpa::PdepRpaResult) {
             "Eigenpotentials kept:  {n} / {n} (every mode; no static eigensolve)",
             n = r.n_eigenpotentials
         ),
+    }
+}
+
+/// The kept modes of an RPA result, as the file writers take them.
+fn eigenpotentials(
+    r: &ferric_rpa::PdepRpaResult,
+) -> ferric_export::pdep_bundle::Eigenpotentials<'_> {
+    ferric_export::pdep_bundle::Eigenpotentials {
+        coefficients: &r.eigenpotentials,
+        eigenvalues: &r.eigenvalues_static,
     }
 }
 
@@ -7487,7 +7513,13 @@ fn export_pdep_npz_bundle(
         })?;
     let rpa_cert_json = rpa_cert.to_json().to_string();
     // A file the caller asked for and did not get is not a warning.
-    let written = write_pdep_npz(npz_path, inputs, &props, rpa_result, &rpa_cert_json);
+    let written = write_pdep_npz(
+        npz_path,
+        inputs.result,
+        &props,
+        eigenpotentials(rpa_result),
+        &rpa_cert_json,
+    );
     let write_error = written
         .as_ref()
         .err()
@@ -7501,7 +7533,7 @@ fn export_pdep_npz_bundle(
                 "note: NPZ c6_iso/c6_aniso are per-atom PAIR tensors, not the \
                          molecular C6 total — do not sum them to approximate it (can be \
                          20-58% off). Read the NPZ key \"c6_molecular_iso\" for the \
-                         correct DOSD-comparable value (project wiki: dosd-c6-rpa-vs-ts.md). \
+                         value to compare with experiment (site/src/using/export.md). \
                          The per-atom arrays are a PARTITION CONVENTION, not an \
                          observable; the NPZ keys \"c6_partition\"/\"c6_source\" record \
                          which one produced them (decode with .tobytes().decode())."
@@ -8059,8 +8091,8 @@ fn run_tdhf_static_polarizability(
     let (mol, prep) = (sys.mol(), sys.basis());
     // RPAx@KS static (omega=0) polarizability only. SCOPE: this method
     // is deliberately narrow -- static alpha, nothing else. Do not
-    // extend this arm to surface C6/dynamic alpha(iw); docs/VALIDATION.md
-    // records a validated negative result for that extension of this
+    // extend this arm to surface C6/dynamic alpha(iw):
+    // site/src/reference/validation.md records a negative result for that extension of this
     // exact kernel (C6 stays ~63% low regardless of gap, worse than
     // ferric's production dRPA/PDEP C6 pipeline). See
     // ferric_gw::bse::run_rpax_static_polarizability's doc comment.
@@ -9029,9 +9061,9 @@ fn print_frequency_energy(
                     "  E(D3BJ)           = {:+.10} Hartree [params: {}]",
                     d.energy, d.params
                 ),
-                Some((beta, _)) => println!(
-                    "  E(MBD@rsSCS)      = {:+.10} Hartree [beta: {beta}, functional: {}]",
-                    d.energy, d.params
+                Some(m) => println!(
+                    "  E(MBD@rsSCS)      = {:+.10} Hartree [beta: {}, functional: {}, free atoms: {}]",
+                    d.energy, m.beta, d.params, m.free_atoms
                 ),
             }
             match res.hessian_source {
@@ -11190,6 +11222,7 @@ mod scf_config_lowering_tests {
         c.diis_switch_thresh = cfg.scf.diis_switch_thresh.unwrap_or(1e-1);
         c.smearing_sigma = cfg.scf.smearing_sigma;
         c.integral_thresh = cfg.scf.integral_thresh;
+        c.integral_thresh_named = cfg.written_integral_thresh().is_some();
         // Verbatim then; the solver refused an unknown spelling, which
         // `old_first_error` reports where the lowering now does.
         c.k_builder = ferric_scf::options::KBuilderKind::parse_opt(cfg.scf.k_builder.as_deref())

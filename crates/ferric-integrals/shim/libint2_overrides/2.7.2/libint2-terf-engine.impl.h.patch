@@ -1,0 +1,27 @@
+--- engine.impl.h.stock
++++ engine.impl.h
+@@ -80,7 +80,7 @@
+         (2emultipole,                \
+          (3emultipole,               \
+            (sphemultipole,           \
+-          (eri, (eri, (eri, (eri, (eri, (eri, (eri, (eri, (eri, (eri, BOOST_PP_NIL)))))))))))))))))))
++          (eri, (eri, (eri, (eri, (eri, (eri, (eri, (eri, (eri, (eri, (eri, BOOST_PP_NIL))))))))))))))))))))
+ 
+ #define BOOST_PP_NBODY_OPERATOR_INDEX_TUPLE \
+   BOOST_PP_MAKE_TUPLE(BOOST_PP_LIST_SIZE(BOOST_PP_NBODY_OPERATOR_LIST))
+@@ -1379,6 +1379,15 @@
+                           Operator::erfc_coulomb>::oper_params_type&>(core_ints_params_);
+                   core_eval_ptr->eval(gm_ptr, rho, T, mmax, core_ints_params);
+                 } break;
++                case Operator::terf: {
++                  const auto& core_eval_ptr =
++                      any_cast<const detail::core_eval_pack_type<Operator::terf>&>(core_eval_pack_)
++                          .first();
++                  const auto& core_ints_params =
++                      any_cast<const typename operator_traits<
++                          Operator::terf>::oper_params_type&>(core_ints_params_);
++                  core_eval_ptr->eval(gm_ptr, rho, T, mmax, core_ints_params);
++                } break;
+                 case Operator::stg: {
+                   const auto& core_eval_ptr =
+                       any_cast<const detail::core_eval_pack_type<Operator::stg>&>(core_eval_pack_)

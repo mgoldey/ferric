@@ -17,6 +17,14 @@ the files only.
 
 ### Changed
 
+- **The exact four-centre tensor uses the SCF's integral precision, 1e-20 (was
+  1e-14).** This moves CASSCF, NEVPT2, exact-integral MP2, MP3 and LinLCCD, and
+  RPAx on exact integrals. The dense CASSCF energy of octane/STO-3G was
+  5.7e-10 Ha off the unscreened one and is now 6e-14 Ha off; the correlation
+  energies measured move by at most 6e-12 Ha. Forming the tensor takes 16 to
+  27% more CPU time. `[scf] eri_precision` (`FERRIC_ERI_PRECISION`) sets it for
+  these methods too. MP2-F12 takes the same default and moves by at most
+  8e-12 Ha.
 - **The reference SCF of a correlated energy converges its density to 1e-8 (was
   1e-6).** This is the default of every kind but `rhf`, `uhf`, `rohf` and
   `ksdft`, in the CLI and Python. The energies of these methods are of first
@@ -28,6 +36,83 @@ the files only.
   iterations between the two values still gives its correlated energy: with
   `density_conv` left out, the run warns with the value it reached and the
   certificate records it. With `density_conv` named, missing it is an error.
+- **`ferric.solvers` runs the Rust solvers.** `davidson`, `davidson_rpa`,
+  `solve_linear` and `Diis` keep their interface and now need the extension
+  module. `davidson_rpa` measures a residual as
+  `sqrt((|r+|^2 + |r-|^2)/2)` of the normalized root and skips roots with
+  `omega^2 <= 1e-10`; a callable preconditioner of `solve_linear` gets one
+  column at a time; `Diis` leaves a linearly dependent entry out of a step
+  instead of dropping it. With a tight `max_space` the number of iterations of
+  `davidson_rpa` changes either way.
+- **TS and MBD free atoms are spherical and not spin-polarised, as in FHI-aims.**
+  Both the Hirshfeld weights and the free volumes of the ratios use them. TS C6
+  and MBD@rsSCS energies change; there is no setting for the old convention. The
+  switch is for agreement with the other codes. **Against experiment (DOSD) H2 and
+  CH4 get worse**: 9.17 to 6.28 a.u. for 12.1, and 136.8 to 110.3 for 129.7. H2O
+  and benzene get better: 49.1 to 42.5 for 45.3, and 1994 to 1748 for 1765. A
+  hybrid takes the atom of its semi-local parent (PBE for PBE0 and HSE06, BLYP for
+  B3LYP); Hartree-Fock and hybrids without a parent take the LDA atom. The output
+  names the atom's functional (Python: `free_atom_functional` of `DftResult` and
+  `PdepRpaResult`). Hirshfeld charges and the RPA polarizability partition keep the
+  spin-polarised atoms. In aug-cc-pVDZ (PySCF prototype; the old column already
+  has the converged volumes of the next entry):
+
+  | | TS C6 old (a.u.) | new | E_MBD old (1e-4 Ha) | new |
+  |---|---|---|---|---|
+  | H2, PBE | 9.17 | 6.28 | -0.894 | -0.801 |
+  | H2O, PBE | 49.14 | 42.47 | -2.463 | -2.409 |
+  | CH4, PBE | 136.77 | 110.32 | -9.530 | -9.611 |
+  | C6H6, PBE | 1993.6 | 1748.0 | -79.82 | -77.48 |
+  | H2, PBE0 | 8.69 | 5.95 | -0.799 | -0.713 |
+  | H2O, PBE0 | 45.61 | 39.53 | -2.152 | -2.101 |
+  | CH4, PBE0 | 132.46 | 107.01 | -8.221 | -8.281 |
+  | CH3OH, PBE0 | 229.5 | 197.6 | -13.31 | -13.10 |
+  | C6H6, PBE0 | 1984.4 | 1741.7 | -69.72 | -67.69 |
+- **TS and MBD volume ratios are converged in the density tail, and smooth.** The
+  Hirshfeld volumes of the molecule and of the free atoms come from one
+  atom-centred grid. Before, a density floor cut the free hydrogen atom (4% of
+  its volume in PBE/aug-cc-pVDZ, 0.1% in cc-pVDZ), a box ending 6 Bohr from the
+  atoms cut the MBD volumes (free Li 24%), and that box made steps of about
+  1e-7 Ha in the MBD energy as atoms moved.
+- **RI-J keeps the same shell pairs wherever its integrals live.** The tensor
+  held in memory dropped the pairs `integral_thresh` screens; on disk,
+  recomputed, on a GPU or shared with RI-K it kept them all, and Split-RI-J,
+  which `jk_storage = "auto"` takes when memory is short, dropped more. All now
+  keep the pairs of the tensor held in memory. Split-RI-J's far-field form is
+  used where its error is below one rounding (it was 1e-14 relative). J moves
+  by up to about 1e-11 at the default threshold.
+- **RI-JK keeps the same shell pairs in every memory state.** The default route
+  screened K's pairs (`integral_thresh`) only while its tensor fitted; short
+  memory changed to tensors that hold every pair, which moved K by about 2e-12
+  at the default. The tensor is now kept in bands of auxiliary rows instead, in
+  memory, on disk or recomputed.
+- **RI-J gradients leave out the pairs the energy left out.** A gradient that
+  read the tensor the SCF kept did so already; one that recomputed the
+  integrals, because memory did not keep it, used every pair. Both now
+  differentiate the screened energy and agree to rounding (they differed by
+  terms below `integral_thresh`). The threshold is saved in checkpoints.
+- **Short memory no longer drops the local exchange route.** With `ri_k_local`
+  set, RI-K tensors that did not fit fell back to the untruncated exchange. The
+  local route now keeps its tensor in bands of auxiliary rows, in memory, on
+  disk or recomputed, with the same truncation and bound.
+- **Several MPI ranks no longer drop or tighten the local exchange route.** A
+  range-separated hybrid with `ri_k_local` ran the untruncated exchange on more
+  than one rank; each rank now holds its share of the two tensors. The
+  truncation, there and for the other hybrids, is planned from the auxiliary
+  rows of all ranks, so it is the one-rank run's.
+- **CASSCF with `integrals = "auto"` gives one energy at every memory budget.**
+  When the dense integrals do not fit it computes them directly, now at a
+  Schwarz threshold of 1e-13 (was 1e-12), which leaves the energy the dense
+  one's to rounding. `integrals = "direct"` keeps its 1e-12 default.
+- **A direct SCF ends at the in-core store's energy.** With four-centre J and K
+  and no `integral_thresh` written, the build an SCF converges on is a full one
+  screened at 1e-13 (it was an increment at 1e-12, or for open shells a full
+  build at 1e-12). `eri = "auto"`, which takes the store or the direct build by
+  memory, therefore gives one energy: C6H14 and C12H26 in def2-SVP moved from
+  1.0e-10 and 3.6e-10 Ha to 5e-13 Ha from the store. Four-centre J/K builds
+  after such an SCF (response, Z-vector, stability, OO-MP2) are screened at
+  1e-13 too, also when the store was given up for their memory. A written
+  `integral_thresh`, 1e-12 included, is kept in every build.
 - **Meta-GGA ground states run on a 150 x 434 grid (was 75 x 302).** SCAN,
   r2SCAN, TPSS and their hybrids now have one default grid, the one TDDFT
   already used, in the SCF, its gradient and Hessian, RPA/GW references and
@@ -146,9 +231,9 @@ the files only.
   after it.** With `eri = "auto"` the four-centre integrals stayed charged to
   the memory budget, so MP3, OP-MP3, RPAx, CASSCF, NEVPT2 and the
   coupled-cluster methods needed up to the size of those integrals more than
-  they do now. The stage plans with the
-  whole budget, and the integrals go when it needs their memory. J and K built
-  after that are direct, about 1e-10 Ha away, and the run records it.
+  they do now. The stage plans with the whole budget, and the integrals go
+  when it needs their memory. J and K built after that are direct, the same to
+  rounding, and the run records it.
 - **Rust: unset `df_j_aux` and `df_k_aux` are exact in every solver.**
   `solve_rhf` fitted both when a functional was set, and all three solvers
   fitted the exchange of a range-separated one. `RhfConfig::with_ks_fits()`
@@ -292,6 +377,12 @@ the files only.
 
 ### Added
 
+- **Python bindings of shared numerical pieces**:
+  `davidson_symmetric_extended`, `davidson_nonsymmetric_from`,
+  `davidson_casida_from` and their `DavidsonSettings`, `dense_symmetric`, `pcg_block`, `pcg_with`,
+  `gauss_legendre`, `gauss_legendre_frequency`, `becke_weights`, `SsfReach`,
+  `lowdin_orthonormalize`, `cayley_rotation`, `grouped_deterministic_sum` and
+  `redistribute`.
 - **The certificate states the SCF convergence thresholds** a molecular run used,
   and whether the stability of the SCF solution was checked.
 - **TDA reports the roots at or below zero that it leaves out**, in
@@ -738,6 +829,20 @@ the files only.
 
 ### Fixed
 
+- **CAS-CI and CASSCF return the lowest root of their `(n_alpha, n_beta)`
+  sector.** The CI solve started from the lowest determinant only and could
+  converge to a higher state of that determinant's symmetry without a sign of
+  it. CASSCF(4,4)/6-31G of square cyclobutadiene gave the triplet,
+  -153.62220796 Ha, or the singlet, -153.64245821 Ha, depending on how the
+  molecule was turned; it now gives the singlet. A second solve that also starts
+  from a dense vector looks for a lower root. CASSCF makes this check at its
+  first and at its converged orbitals and follows the root in between; if the
+  last check finds a lower root, the optimization goes on with it. SC-NEVPT2 and
+  selected CI check in the same way. Selected CI returns the lowest state of its
+  final space; determinants that never couple to its reference, such as those of
+  another symmetry, still do not enter that space. The CASSCF certificate records
+  how often the state changed, and the warning of an unconverged run says so
+  (Python `CasScfResult.root_changes`).
 - **Open-shell OO-MP2 no longer stops after the SCF at a budget its first check
   admitted.** It runs from the least budget the check accepts, which is smaller
   than the least one that used to finish. `eri = "incore"` can still stop there.

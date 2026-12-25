@@ -245,6 +245,21 @@ impl PreparedBasis {
         Self::from_located(self.atoms.clone(), &located, bs)
     }
 
+    /// The same basis with a libint handle of its own, for an integral
+    /// producer that outlives this one.
+    pub fn duplicate(&self) -> Result<Self, FerricError> {
+        let shells: Vec<ferric_core::basis::Shell> = (0..self.nshells)
+            .map(|s| ferric_core::basis::Shell {
+                l: self.shell_l[s],
+                pure: self.shell_pure[s],
+                exponents: self.shell_exps[s].clone(),
+                coefficients: self.shell_coefs[s].clone(),
+            })
+            .collect();
+        let located: Vec<_> = self.shell_to_atom.iter().copied().zip(&shells).collect();
+        Self::from_located(self.atoms.clone(), &located, self.basis_set.clone())
+    }
+
     /// The libint basis of `located` (`(atom index, shell)` in shell order)
     /// on `c_atoms`, recorded with `bs`.
     fn from_located(

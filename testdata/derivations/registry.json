@@ -1,5 +1,5 @@
 {
-  "_doc": "Derivations registry (CONTRIBUTING.md, 'Every method has a derivation and a sympy proof'). routes: every derived CLI kind, analytic optimize/frequencies arm, CLI task = \"md\" kind (md:<kind>, from MD_KINDS) and Python entry point -> method ids. methods: book sections (book/src/<page>.md#<label>) plus sympy scripts, each run by a test under crates/ferric-python/tests. gaps: methods missing a piece, with the reason. Checked by crates/ferric-python/tests/test_derivation_registry.py.",
+  "_doc": "Derivations registry (CONTRIBUTING.md, 'Every method has a derivation and a sympy proof'). routes: every derived CLI kind, analytic optimize/frequencies arm, CLI task = \"md\" kind (md:<kind>, from MD_KINDS) and Python entry point -> method ids. methods: book sections (book/src/<page>.md#<label>) plus sympy scripts, each run by a test under crates/ferric-python/tests. gaps: methods missing a piece, with the reason. external: methods whose equations live in another program that ferric only calls, with the program, the binding, the book section that describes it and the primary papers. Checked by crates/ferric-python/tests/test_derivation_registry.py.",
   "routes": {
     "cli:att-rimp2": [
       "attenuated-mp2",
@@ -1331,6 +1331,77 @@
         "scripts/hf_energy_sympy.py"
       ]
     },
+    "pbc-ks": {
+      "book": [
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-one-cell",
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-potential",
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-force",
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-strain",
+        "book/src/24-periodic/06-kpoint-scf.md#kpoint-scf"
+      ],
+      "scripts": [
+        "scripts/pbc_xc_sympy.py",
+        "scripts/pbc_kpoint_corr_sympy.py"
+      ]
+    },
+    "pbc-rsh": {
+      "book": [
+        "book/src/24-periodic/04-exchange-divergence.md#exchange-divergence-rsh",
+        "book/src/24-periodic/04-exchange-divergence.md#exchange-divergence-rsh-derivatives",
+        "book/src/24-periodic/05-rsgdf.md#rsgdf-fitted-integrals"
+      ],
+      "scripts": [
+        "scripts/pbc_rsh_sympy.py",
+        "scripts/pbc_ewald_pairft_stress_sympy.py"
+      ]
+    },
+    "pbc-mgga": {
+      "book": [
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-mgga"
+      ],
+      "scripts": [
+        "scripts/pbc_xc_sympy.py"
+      ]
+    },
+    "pbc-kro-fock": {
+      "book": [
+        "book/src/24-periodic/06-kpoint-scf.md#kpoint-scf-rohf",
+        "book/src/07-hartree-fock/01-energy-functionals.md#energy-functionals-functionals"
+      ],
+      "scripts": [
+        "scripts/pbc_kro_fock_sympy.py",
+        "scripts/hf_energy_sympy.py"
+      ]
+    },
+    "pbc-ecp": {
+      "book": [
+        "book/src/24-periodic/03-nuclear-attraction.md#nuclear-attraction-ecp",
+        "book/src/24-periodic/03-nuclear-attraction.md#nuclear-attraction-ecp-derivatives"
+      ],
+      "scripts": [
+        "scripts/pbc_ecp_sympy.py"
+      ]
+    },
+    "pbc-rsgdf-options": {
+      "book": [
+        "book/src/24-periodic/05-rsgdf.md#rsgdf-options-equivalence"
+      ],
+      "scripts": [
+        "scripts/pbc_rsgdf_options_sympy.py"
+      ]
+    },
+    "pbc-stress-xc-ecp-rsgdf": {
+      "book": [
+        "book/src/24-periodic/08-stress.md#stress-rsgdf",
+        "book/src/24-periodic/10-periodic-xc.md#periodic-xc-strain",
+        "book/src/24-periodic/03-nuclear-attraction.md#nuclear-attraction-ecp-derivatives"
+      ],
+      "scripts": [
+        "scripts/pbc_rsgdf_strain_sympy.py",
+        "scripts/pbc_xc_sympy.py",
+        "scripts/pbc_ecp_sympy.py"
+      ]
+    },
     "pbc-mp2": {
       "book": [
         "book/src/24-periodic/09-mp2-drpa.md#mp2-drpa",
@@ -1962,99 +2033,115 @@
       "scripts": [
         "scripts/cc_adc2_singlets_sympy.py"
       ]
-    }
-  },
-  "gaps": {
-    "pbc-ks": {
-      "reason": "the energy functional, Fock convention, exxdiv and RS-GDF J/K are proven with pbc-hf (book sections #exchange-divergence and #rsgdf); the periodic XC grid quadrature and the XC force and stress terms have no book derivation and no sympy proof",
-      "book": [
-        "book/src/24-periodic/08-stress.md#stress-strain-moves",
-        "book/src/24-periodic/06-kpoint-scf.md#kpoint-scf"
-      ]
-    },
-    "adc3": {
-      "reason": "the equations are PySCF's restricted EE-ADC(3) (radc_ee.py), carried into Rust by scripts/gen_adc3_terms.py one contraction per einsum and checked against PySCF on like-for-like DF integrals (ferric-cc/tests/adc3_anchors.rs); ferric has no derivation of its own and no sympy proof of the third-order terms",
-      "book": [
-        "book/src/16-coupled-cluster/11-adc3.md#adc3"
-      ]
-    },
-    "xtb": {
-      "reason": "ferric adds no equations over libxtb (built with -Dtblite=disabled); appendix D describes the binding and derives nothing, and there is no sympy proof",
-      "book": [
-        "book/src/appendix-d-xtb.md#appendix-d"
-      ]
-    },
-    "u-ccsd-update-amps": {
-      "reason": "the per-spin factorization of ferric-cc/src/u_ccsd.rs::update_amps (PySCF uccsd.update_amps: per-spin F, the six W_ovvo ring blocks, the ladders) is not displayed in the book or transcribed in a script; u-ccsd proves the amplitude blocks, the energy split and the (T) classes, and the residual itself is held to the spin-orbital ccsd_uhf_spin_orbital solver amplitude by amplitude in Rust",
-      "book": [
-        "book/src/16-coupled-cluster/08-uccsd.md#uccsd-equations"
-      ]
     },
     "rpa-gradient-metric-term": {
-      "reason": "rpa_gradient_sympy.py uses a unit RI metric, so the two-centre gamma term of the RI-dRPA gradient has no proof; the mp2_gradient_sympy.py part G non-unit-metric model is the one to reuse. Evidence is the Rust FD tests",
       "book": [
+        "book/src/15-correlated-gradients/05-rpa-gradient.md#rpa-gradient-metric-term",
         "book/src/15-correlated-gradients/05-rpa-gradient.md#rpa-gradient-assembly"
+      ],
+      "scripts": [
+        "scripts/rpa_gradient_sympy.py"
       ]
     },
     "ks-zvector-null-mode": {
-      "reason": "the null-mode projection of the KS Z-vector solve (zvector_ks.rs) has no sympy claim; ks_zvector_sympy.py proves the RKS/UKS/ROKS response equations on models without a null mode",
       "book": [
-        "book/src/15-correlated-gradients/04-ks-zvector.md#ks-zvector"
+        "book/src/15-correlated-gradients/04-ks-zvector.md#ks-zvector-null-mode"
+      ],
+      "scripts": [
+        "scripts/ks_zvector_sympy.py"
       ]
     },
-    "linlccd-local": {
-      "reason": "linlccd with [local] (amplitude threshold): cc_triples_weights_and_linlccd_spin_adaptation_sympy.py proves the eps = 0 equations only; the pair gate and the truncation have no derivation or claim, and the Rust anchors are at eps = 0",
+    "u-ccsd-update-amps": {
       "book": [
-        "book/src/16-coupled-cluster/07-local-cc.md#local-cc-amplitude-threshold-linlccd"
+        "book/src/16-coupled-cluster/08-uccsd.md#uccsd-update-amps"
+      ],
+      "scripts": [
+        "scripts/cc_uccsd_update_amps_sympy.py"
       ]
-    },
-    "pbc-ecp": {
-      "reason": "the periodic ECP lattice sum V_ECP(k) = sum_L e^{ikL} V^L, its transpose symmetry and the supercell unfolding are written down in 24.3, but the ECP energy, force and strain terms have no sympy proof (ferric-pbc/src/ecp.rs)",
-      "book": [
-        "book/src/24-periodic/03-nuclear-attraction.md#nuclear-attraction-ecp"
-      ]
-    },
-    "pbc-rsh": {
-      "reason": "only the range-separated Madelung constant is proven (claim rsh-madelung of scripts/pbc_ewald_pairft_stress_sympy.py); the attenuated periodic exchange of rsh.rs and gamma_rsh.rs, its force and its stress have no book derivation and no proof",
-      "book": [
-        "book/src/24-periodic/04-exchange-divergence.md#exchange-divergence-term-does"
-      ]
-    },
-    "pbc-mgga": {
-      "reason": "the periodic meta-GGA (gamma_mgga.rs and the k-point tau terms) energy, force and stress have no book derivation and no sympy proof"
-    },
-    "pbc-stress-xc-ecp-rsgdf": {
-      "reason": "step 5 of the stress assembly in 24.8: the XC, ECP and RS-GDF strain terms (stress.rs xc_stress, ecp_strain_term, the strained fit tensors) have no derivation and no proof; they are tested only against finite differences of ferric's own energy",
-      "book": [
-        "book/src/24-periodic/08-stress.md#stress-assembling-electronic-stress"
-      ]
-    },
-    "pbc-rsgdf-options": {
-      "reason": "range_split and sr_column_rotation change which RS-GDF integrals are computed; 24.5 states them but there is no derivation of their equivalence to the unsplit fit and no sympy proof (gdf_omega = \"auto\" is proven: claim auto-omega-gcount of scripts/pbc_rsgdf_sympy.py)",
-      "book": [
-        "book/src/24-periodic/05-rsgdf.md#rsgdf-fitted-integrals"
-      ]
-    },
-    "pbc-kro-fock": {
-      "reason": "the k-point ROHF/ROKS effective Fock matrix on a mesh (kroks.rs) is not written in 24.6 and no claim covers it (kuhf-supercell is unrestricted)"
-    },
-    "ts-volume-ratio": {
-      "reason": "the Tkatchenko-Scheffler free-atom volume ratio that scales alpha and C6 in 25.2 and 25.3 has no sympy proof"
     },
     "mbd-gradient": {
-      "reason": "the MBD@rsSCS nuclear gradient through the Hirshfeld volumes and its Z-vector orbital relaxation have no book derivation and no sympy proof (only the coupled-dipole energy of 25.3 is proven)"
-    },
-    "drpa-local": {
-      "reason": "the masked Riccati solve is proven only in its exact limit (eps = 0, where it is the drpa method); no script or external reference checks the finite-threshold error model",
       "book": [
-        "book/src/18-rpa/06-local-drpa.md#local-drpa"
+        "book/src/25-dispersion/03-mbd.md#mbd-gradient",
+        "book/src/25-dispersion/03-mbd.md#mbd-gradient-hirshfeld-volumes"
+      ],
+      "scripts": [
+        "scripts/mbd_hirshfeld_gradient_sympy.py",
+        "scripts/mbd_coupled_dipole_sympy.py"
+      ]
+    },
+    "ts-volume-ratio": {
+      "book": [
+        "book/src/25-dispersion/02-casimir-polder-c6.md#casimir-polder-c6-volume-ratio",
+        "book/src/25-dispersion/03-mbd.md#mbd-atomic-oscillators"
+      ],
+      "scripts": [
+        "scripts/ts_volume_ratio_sympy.py"
       ]
     },
     "ks-omega-tuning": {
-      "reason": "tune_omega runs the range-separated hybrid of ks-hybrid-rsh at several omega; the tuning criterion J(omega) (the ionization-potential condition) is a definition stated in book section #hybrids-tuning, and the golden-section bookkeeping (11 steps from 0.9 to 5e-3, the best evaluated point returned) is checked against PySCF there but transcribed in no sympy script",
       "book": [
         "book/src/09-kohn-sham/04-hybrids.md#hybrids-tuning"
+      ],
+      "scripts": [
+        "scripts/omega_tuning_sympy.py"
+      ]
+    },
+    "linlccd-local": {
+      "book": [
+        "book/src/16-coupled-cluster/07-local-cc.md#local-cc-amplitude-threshold-linlccd",
+        "book/src/16-coupled-cluster/07-local-cc.md#local-cc-mask-error"
+      ],
+      "scripts": [
+        "scripts/local_amplitude_mask_sympy.py",
+        "scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py"
+      ]
+    },
+    "drpa-local": {
+      "book": [
+        "book/src/18-rpa/06-local-drpa.md#local-drpa",
+        "book/src/18-rpa/06-local-drpa.md#local-drpa-error-identity"
+      ],
+      "scripts": [
+        "scripts/local_amplitude_mask_sympy.py",
+        "scripts/rpa_drpa_pdep_sympy.py"
+      ]
+    },
+    "adc3": {
+      "book": [
+        "book/src/16-coupled-cluster/11-adc3.md#adc3-derivation",
+        "book/src/16-coupled-cluster/11-adc3.md#adc3-matrix"
+      ],
+      "scripts": [
+        "scripts/cc_adc3_singlets_sympy.py"
       ]
     }
-  }
+  },
+  "external": {
+    "xtb": {
+      "program": "xtb 6.7.1 (libxtb, built with -Dtblite=disabled)",
+      "reason": "ferric passes a molecule to libxtb and takes back an energy, a gradient and charges; it adds no equation of the methods",
+      "binding": "crates/ferric-xtb/src/calculator.rs",
+      "book": [
+        "book/src/appendix-d-xtb.md#appendix-d"
+      ],
+      "papers": [
+        {
+          "method": "GFN2-xTB",
+          "citation": "Bannwarth, Ehlert and Grimme, J. Chem. Theory Comput. 15, 1652 (2019)",
+          "doi": "10.1021/acs.jctc.8b01176"
+        },
+        {
+          "method": "GFN1-xTB",
+          "citation": "Grimme, Bannwarth and Shushkov, J. Chem. Theory Comput. 13, 1989 (2017)",
+          "doi": "10.1021/acs.jctc.7b00118"
+        },
+        {
+          "method": "GFN-FF",
+          "citation": "Spicher and Grimme, Angew. Chem. Int. Ed. 59, 15665 (2020)",
+          "doi": "10.1002/anie.202004239"
+        }
+      ]
+    }
+  },
+  "gaps": {}
 }

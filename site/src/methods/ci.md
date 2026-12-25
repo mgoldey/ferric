@@ -19,7 +19,7 @@ by `scripts/casci_slater_condon_phases_sympy.py`.
 | Space | full CI inside `n_active` spatial orbitals; no RAS1/RAS3 restrictions |
 | Reference | restricted (closed-shell) RHF start; the active-space sector `(n_alpha, n_beta)` may be unequal (see [CASSCF](#casscf)) |
 | Roots | the single lowest root |
-| Solver | CI-native Davidson, diagonal preconditioner `1/(H_ii - λ)` |
+| Solver | Davidson, diagonal preconditioner `1/(H_ii - λ)`, started from the lowest determinant; a second solve, also from a dense vector that reaches every symmetry, checks that no lower root was missed |
 | Entry points | Rust `ferric_ci::run_cas_ci` (re-exported as `ferric::ci`); Python `ferric.run_casci` |
 | Density matrices | spin-summed 1- and 2-RDM of the root, opt-in (`compute_rdms`) |
 | Orbital optimization | two-step CASSCF, single root of any $(n_\alpha, n_\beta)$ sector, optional canonical orbitals (see [CASSCF](#casscf)) |
@@ -130,7 +130,7 @@ $\partial E/\partial\kappa_{pq} = 2(F_{pq} - F_{qp})$. Equations:
 | `max_iter` (`casscf_max_iter`) | 300 | macro iterations |
 | `max_step` (`casscf_max_step`) | 0.2 | cap on the largest step element (rad) |
 | `optimizer` (`casscf_optimizer`) | `"ah"` | `"ah"`: augmented-Hessian step on the exact orbital Hessian at fixed RDMs, with a trust radius; `"bfgs"`: inverse BFGS from an approximate diagonal Hessian |
-| `integrals` (`casscf_integrals`) | `"auto"` | `"auto"`: dense when the block fits in half of the memory budget, else direct; `"direct"`: J, K and $(pu\|vw)$ from shell quartets every iteration, screening threshold `integral_thresh` (`casscf_integral_thresh`, 1e-12); `"dense"`: the $n_\text{bas}^4$ AO block; `"ri"`: density-fitted integrals in `auxbasis` (`casscf_auxbasis`, required, a bundled set such as `def2-universal-jkfit`), $n_\text{aux}n_\text{bas}^2$ held, a different Hamiltonian; never chosen by `"auto"` |
+| `integrals` (`casscf_integrals`) | `"auto"` | `"auto"`: dense when the block fits in half of the memory budget, else direct with a screening threshold of 1e-13, the same energy to rounding; `"direct"`: J, K and $(pu\|vw)$ from shell quartets every iteration, screening threshold `integral_thresh` (`casscf_integral_thresh`, 1e-12); `"dense"`: the $n_\text{bas}^4$ AO block; `"ri"`: density-fitted integrals in `auxbasis` (`casscf_auxbasis`, required, a bundled set such as `def2-universal-jkfit`), $n_\text{aux}n_\text{bas}^2$ held, a different Hamiltonian; never chosen by `"auto"` |
 | `ci_conv_thresh` | 1e-10 | Davidson residual $\lVert Hc - Ec\rVert$ of every CI solve; a solve that misses it returns an error |
 
 The default step (`optimizer = "ah"`) is the lowest eigenvector of the
@@ -229,7 +229,10 @@ virtual blocks of $F^I + F^A$ (ascending) and turns the active orbitals into
 natural orbitals (occupations descending), then solves the CAS-CI again in
 those orbitals, so `ci_vector`, `dm1` and `dm2` are in the returned
 `mo_coeff`. The energy is unchanged. `mo_energy` is the diagonal of
-$F^I + F^A$; it is `None` without canonicalization.
+$F^I + F^A$; it is `None` without canonicalization. Degenerate core or virtual
+orbitals (closer than $10^{-6}$ Ha) take their order and orientation from the
+molecule's axes, so `mo_energy` may decrease inside such a pair by up to its
+splitting.
 
 `n_elec_active = (n_alpha, n_beta)` with `n_alpha != n_beta` gives the lowest
 state of that $M_s$ sector, with one restricted orbital set and a doubly
@@ -349,7 +352,7 @@ orbitals, plus 1e-10 Ha. PySCF's gradients (2e-7 to 1e-6) set it.
   | 12e in 12 | 853,776 | not run | 0.83 / 0.18 s | 15.4 / 5.0 s | not run |
 
   The CAS-CI wall includes the integral transform; peak RSS at 12e in 12
-  is 0.31 GB. Raw logs: `wiki/notes/t020-sigma-2026-11-06/`.
+  is 0.31 GB.
 - The Davidson subspace needs `2 * max_subspace * N_det * 8` bytes.
   `memory_budget_bytes` bounds the integral transform and the subspace;
   `None` resolves through `FERRIC_MEM_BUDGET_GB`, then 0.8 of available RAM,

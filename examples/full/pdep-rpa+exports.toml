@@ -112,7 +112,6 @@ frozen_core = 0                         # as [mp2] frozen_core
 n_quad = 20                             # frequency quadrature points
 quadrature = "elliptic"                 # elliptic (RPA energies and gradients) | gauss-legendre | minimax | chebyshev-tan
 trunc_thresh = 0.0                      # PDEP truncation; 0 = full rank
-eigensolver_conv_thresh = 1e-6          # no effect: the static eigensolve does not iterate (alias davidson_conv_thresh)
 chi0_sparsity = "dense"                 # dense | boys[:thresh][@radius]
 run_diagnostics = false                 # print PDEP diagnostics
 export_eigpot_prefix = "target/h2-rpa"  # write <prefix>_eigpot_NNN.cube [minimal input]
@@ -140,6 +139,7 @@ c6_source = "ts"                        #
 c6_partition = "becke"                  # 
 # u0: scale of the gauss-legendre and chebyshev-tan maps (Hartree); not read here: read by gauss-legendre and chebyshev-tan only
 # gradient: fd | analytic; not read here: pdep-rpa with task = "optimize" or "frequencies" only
+# eigensolver_conv_thresh: deprecated (alias davidson_conv_thresh); not read here: has no effect and warns: the static eigensolve does not iterate
 # xc = "PBE"  # Kohn-Sham reference functional; unset: Hartree-Fock reference
 
 [memory]

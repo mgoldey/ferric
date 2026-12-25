@@ -39,8 +39,10 @@ use crate::operator::Operator;
 use ferric_core::FerricError;
 use std::sync::Mutex;
 
-/// libint2 engine precision for the two-electron integrals that build SCF
-/// energies and Fock matrices (J, K, LinK, CFMM, Newton/stability response).
+/// libint2 engine precision for the four-centre integrals that build energies
+/// and Fock matrices: J, K, LinK, CFMM and Newton/stability response of the
+/// SCF, and the exact tensor of CASSCF, NEVPT2, MP2, MP3, LinLCCD and RPAx
+/// ([`crate::dense_eri`]).
 ///
 /// libint2 drops primitive products whose estimated contribution falls below
 /// this value, and the dropped mass accumulates over contracted core shells.
@@ -62,7 +64,7 @@ use std::sync::Mutex;
 /// system measured.
 pub const ERI_PRECISION: f64 = 1e-20;
 
-/// The precision the SCF J/K engines actually use: [`ERI_PRECISION`] unless
+/// The precision the four-centre engines actually use: [`ERI_PRECISION`] unless
 /// overridden.
 ///
 /// Precedence, as for every [`ferric_core::config::ConfigVar`]: an explicit

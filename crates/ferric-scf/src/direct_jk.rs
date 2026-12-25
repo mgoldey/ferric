@@ -270,6 +270,11 @@ impl<'a> DirectJK<'a> {
         }
     }
 
+    /// Screen the builds from here on at `thresh` (the engines stay).
+    pub(crate) fn set_thresh(&mut self, thresh: f64) {
+        self.thresh = thresh;
+    }
+
     /// Choose the internal contraction rotation ([`gc_rotation`]) instead
     /// of following the bounds. It takes effect at the first direct build;
     /// a builder that has built already keeps its choice.

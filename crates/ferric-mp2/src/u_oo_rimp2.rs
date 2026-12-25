@@ -27,7 +27,7 @@
 
 use crate::oo_rimp2::rijk_route;
 use crate::oo_rimp2::{
-    b_full_floor_bytes, b_full_least_bytes, gradient_b_blocks, lowdin_orthonormalize,
+    b_full_floor_bytes, b_full_least_bytes, gradient_b_blocks, orthonormalize_extrapolated,
     semicanonical_rotation, split_b_full, OoRiMp2AoTensors,
 };
 use crate::orbital_gradient_gemm::GradientB;
@@ -230,15 +230,17 @@ impl<'a> UOoJk<'a> {
                 bounds,
                 budget_bytes,
             } => {
+                // As exact as the in-core store that `make_room` may have dropped.
+                let thresh = bounds.screen.full_build(1e-12);
                 let mut j_tot = Array2::zeros((n, n));
                 let mut k_a = Array2::zeros((n, n));
                 let mut k_b = Array2::zeros((n, n));
-                DirectJ::new(ctx, prep, bounds, 1e-12, *budget_bytes)
+                DirectJ::new(ctx, prep, bounds, thresh, *budget_bytes)
                     .build(&(d_a + d_b), &mut j_tot)?;
-                let mut dk = DirectK::new(ctx, prep, bounds, 1e-12, *budget_bytes);
+                let mut dk = DirectK::new(ctx, prep, bounds, thresh, *budget_bytes);
                 <DirectK as KBuilder>::build(&mut dk, d_a, &mut k_a)?;
                 if with_b {
-                    let mut dk = DirectK::new(ctx, prep, bounds, 1e-12, *budget_bytes);
+                    let mut dk = DirectK::new(ctx, prep, bounds, thresh, *budget_bytes);
                     <DirectK as KBuilder>::build(&mut dk, d_b, &mut k_b)?;
                 }
                 Ok((j_tot, k_a, k_b))
@@ -1209,16 +1211,16 @@ pub fn u_oo_ri_mp2(
 
         // DIIS per spin: error vector = g_antisym (full MO) projected to AO via
         // C. The extrapolated C is a linear combination of orbital sets and is
-        // Löwdin re-orthonormalised (see `oo_rimp2::lowdin_orthonormalize`).
+        // Löwdin re-orthonormalised (see `oo_rimp2::orthonormalize_extrapolated`).
         if let Some(ref mut d) = diis_a {
             let g_anti = antisymmetric_ov(&g_a_act, nmo_a, nocc_total_a, first_occ);
             let err = c_a_new.dot(&g_anti).dot(&c_a_new.t());
-            c_a_new = lowdin_orthonormalize(&d.step(&c_a_new, &err), &s_ao)?;
+            c_a_new = orthonormalize_extrapolated(&d.step(&c_a_new, &err), &s_ao)?;
         }
         if let (Some(d), true) = (diis_b.as_mut(), nocc_b > 0) {
             let g_anti = antisymmetric_ov(&g_b_act, nmo_b, nocc_total_b, first_occ);
             let err = c_b_new.dot(&g_anti).dot(&c_b_new.t());
-            c_b_new = lowdin_orthonormalize(&d.step(&c_b_new, &err), &s_ao)?;
+            c_b_new = orthonormalize_extrapolated(&d.step(&c_b_new, &err), &s_ao)?;
         }
 
         // Evaluate at new orbitals

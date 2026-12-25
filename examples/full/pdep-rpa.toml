@@ -104,16 +104,16 @@ metric = "coulomb"  # coulomb | erfc
 # omega_bohr: omega-RI attenuation, Bohr^-1; not read here: only with metric = "erfc", where it is required
 
 [rpa]
-auxbasis = "cc-pvdz-ri"         # RI auxiliary basis
-frozen_core = 0                 # as [mp2] frozen_core
-n_quad = 20                     # frequency quadrature points
-quadrature = "elliptic"         # elliptic (RPA energies and gradients) | gauss-legendre | minimax | chebyshev-tan
-trunc_thresh = 0.0              # PDEP truncation; 0 = full rank
-eigensolver_conv_thresh = 1e-6  # no effect: the static eigensolve does not iterate (alias davidson_conv_thresh)
-chi0_sparsity = "dense"         # dense | boys[:thresh][@radius]
-run_diagnostics = false         # print PDEP diagnostics
+auxbasis = "cc-pvdz-ri"  # RI auxiliary basis
+frozen_core = 0          # as [mp2] frozen_core
+n_quad = 20              # frequency quadrature points
+quadrature = "elliptic"  # elliptic (RPA energies and gradients) | gauss-legendre | minimax | chebyshev-tan
+trunc_thresh = 0.0       # PDEP truncation; 0 = full rank
+chi0_sparsity = "dense"  # dense | boys[:thresh][@radius]
+run_diagnostics = false  # print PDEP diagnostics
 # u0: scale of the gauss-legendre and chebyshev-tan maps (Hartree); not read here: read by gauss-legendre and chebyshev-tan only
 # gradient: fd | analytic; not read here: pdep-rpa with task = "optimize" or "frequencies" only
+# eigensolver_conv_thresh: deprecated (alias davidson_conv_thresh); not read here: has no effect and warns: the static eigensolve does not iterate
 # export_eigpot_prefix = "water"  # write <prefix>_eigpot_NNN.cube; unset: no cube files
 # export_eigpot_count: eigenpotentials written; not read here: only with export_eigpot_prefix (default 10)
 # cube_spacing: grid step, Bohr; not read here: only with export_eigpot_prefix (default 0.2 Bohr)

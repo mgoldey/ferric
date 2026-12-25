@@ -3,10 +3,9 @@
 //!
 //! # Why this exists
 //!
-//! `docs/bse-tda-benchmark-plan.md` §2.2 names the problem: matching computed
-//! BSE-TDA roots against a literature TBE table is a real ASSIGNMENT problem,
+//! Matching computed BSE-TDA roots against a literature TBE table is a real ASSIGNMENT problem,
 //! not a lookup. The previous benchmark statistic
-//! (`docs/bse-tda-phase2-results.md`, 10 molecules / 17 states, MAE 0.482 eV)
+//! (10 molecules / 17 states, MAE 0.482 eV)
 //! used per-reference-state nearest-computed-ENERGY matching, which has two
 //! structural defects:
 //!
@@ -18,7 +17,7 @@
 //!
 //! 2. **It is blind to the state's character.** Oscillator strength is the
 //!    only state-character information ferric currently computes (there are no
-//!    excited-state irrep labels, see §2.2). Ignoring it let ethylene's bright
+//!    excited-state irrep labels). Ignoring it let ethylene's bright
 //!    valence π→π\* reference (f=0.346) be assigned to a DARK computed root
 //!    (f=0.000) purely because that root happened to be 0.112 eV away, while
 //!    the genuinely bright computed root (f=0.438, 0.392 eV away) went unused.
@@ -26,12 +25,9 @@
 //! Both defects bias the statistic in the SAME direction — downward. Taking a
 //! per-state energy argmin is, by construction, a lower bound on the energy
 //! error of ANY other assignment, so the naive number cannot be an
-//! overestimate. §2.2 anticipated exactly this and asked for "a Hungarian
-//! assignment minimizing a combined energy+f distance ... validating that it
-//! doesn't silently mismatch states", with the explicit warning that "a
-//! plausible-looking but incorrect assignment is worse than an honest
-//! 'ambiguous, flagged' result". This module implements that, including the
-//! flagging.
+//! overestimate. This module is a Hungarian assignment that minimizes a
+//! combined energy+f distance. A plausible-looking but wrong assignment is
+//! worse than an honest "ambiguous" one, so it flags ambiguous states.
 //!
 //! # The cost function
 //!
@@ -380,7 +376,7 @@ pub fn assignment_stability_sweep(
 /// assignment must reproduce this in the trivial regime where nearest-energy
 /// is already one-to-one, and the module tests assert that. Do NOT use this to
 /// produce a benchmark statistic; it is non-injective and f-blind, which is
-/// the defect documented in `docs/bse-tda-phase2-results.md`.
+/// the defect described in the module doc.
 pub fn naive_nearest_energy(
     reference: &[StateRecord],
     computed: &[StateRecord],

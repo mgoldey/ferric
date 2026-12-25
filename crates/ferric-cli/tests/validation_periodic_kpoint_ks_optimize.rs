@@ -56,8 +56,7 @@ fn printed_force_equals_the_library_force_for_a_global_hybrid_with_mutants() {
         ExxDiv::Ewald,
     );
     assert!(max_diff(&g, &bad) > 1e-4, "functional mutant not detected");
-    // MUTANT: the explicit neighbour cutoff dropped (the default is not 14
-    // Bohr): ~3e-6, far above the bar that BAR sets.
+    // MUTANT: a neighbour cutoff of 10 Bohr, not the input's 14: ~3e-6, far above the bar that BAR sets.
     let bad = library_gradient(
         &at,
         Lib {

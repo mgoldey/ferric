@@ -5,13 +5,12 @@ crates/ferric-mp2/tests/rccd_family.rs.
 INDEPENDENT CONSTRUCTION, on purpose: this shares no code with ferric. It
 builds the closed-shell spatial drCCD/SOSEX/rCCD quantities from PySCF's
 EXACT (non-RI) MO integrals, using the formulation verified against a full
-spin-orbital antisymmetrized Riccati oracle in
-wiki/notebooks/15-sosex-rccd.ipynb.
+spin-orbital antisymmetrized Riccati oracle.
 
-Geometries are ferric's OWN testdata/molecules/*.xyz, NOT the notebook's --
-the notebook uses H2 at 0.74 A where ferric's testdata has 0.7414 A, so its
-published table cannot be asserted against ferric directly. That mismatch is
-the reason this script exists rather than hand-copied literals.
+Geometries are ferric's OWN testdata/molecules/*.xyz: the first derivation used
+H2 at 0.74 A where ferric's testdata has 0.7414 A, so its table cannot be
+asserted against ferric directly. That mismatch is the reason this script exists
+rather than hand-copied literals.
 
 The remaining ferric-vs-oracle gap is the RI floor (ferric fits (ia|jb) in an
 auxiliary basis; this does not), MEASURED at 1.2e-6..3.6e-5 for the systems

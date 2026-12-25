@@ -1,6 +1,6 @@
 //! Streaming and file-backed tensors shared by every correlated method.
 //!
-//! See `docs/design/tensor-store.md`. In short: a method declares its large
+//! A method declares its large
 //! tensors as [`StoreWant`]s in its memory plan, [`decide_all`] keeps them in
 //! memory when the plan fits and moves them to scratch disk in the method's order
 //! when it does not, and the method reads and updates them in panels through
@@ -29,8 +29,9 @@ pub use panel::{PanelStore, Rows};
 pub use panels::{Panels, Producer};
 pub use ragged::{row_panels, RaggedStore, RowProducer};
 pub use residency::{
-    decide_all, decide_all_with, decide_tier_dependent, memory_only_notice, move_notice, placed,
-    set_storage_policy, storage_policy, Residency, StoragePolicy, StoreWant, Tier,
+    decide_all, decide_all_with, decide_tier_dependent, memory_only_notice, move_notice,
+    named_settings, placed, set_storage_policy, storage_policy, Residency, StoragePolicy,
+    StoreWant, Tier,
 };
 pub use scratch::{scratch_dir, set_scratch_dir};
 pub use slab_file::{Chunk, SlabFile};

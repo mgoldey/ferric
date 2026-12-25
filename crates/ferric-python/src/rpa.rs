@@ -440,10 +440,12 @@ pub(crate) fn run_rs_mp2_rpa(
     // supplied in Å and converted to Bohr for RsMp2RpaConfig (Bohr-native).
     const ANG2BOHR_R0: f64 = ANGSTROM_TO_BOHR;
     let to_bohr = ferric_core::units::BOHR_INV_PER_ANG_INV;
+    let omega_default = ferric_mp2::attenuated::DEFAULT_OMEGA_PER_ANGSTROM;
+    let r0_default = ferric_rpa::rs_mp2_rpa::DEFAULT_R0_BOHR / ANG2BOHR_R0;
     let mut cfg = ferric_rpa::RsMp2RpaConfig {
-        omega: omegas.as_ref().map_or(0.420, |v| v[0]) * to_bohr,
+        omega: omegas.as_ref().map_or(omega_default, |v| v[0]) * to_bohr,
         attenuator: atten,
-        r0: r0s.as_ref().map_or(3.18 / ANG2BOHR_R0, |v| v[0]) * ANG2BOHR_R0,
+        r0: r0s.as_ref().map_or(r0_default, |v| v[0]) * ANG2BOHR_R0,
         // terf_omega in Å⁻¹ (same convention as omega); None keeps the
         // Dutoi curvature link ω = 1/(r0·√2). Terf-only.
         terf_omega: terf_omegas.as_ref().map(|v| v[0] * to_bohr),
@@ -504,7 +506,7 @@ pub(crate) fn run_rs_mp2_rpa(
                 )
             })?
         } else {
-            omegas.clone().unwrap_or_else(|| vec![0.420])
+            omegas.clone().unwrap_or_else(|| vec![omega_default])
         };
         let bohr: Vec<f64> = axis.iter().map(|w| w * to_bohr).collect();
         let rs = ferric_rpa::rs_mp2_lr_rpa_scan_on(&dfbs, &rhf, &cfg, &bohr, &forms)
@@ -977,6 +979,13 @@ impl PyPdepRpaResult {
     #[getter]
     fn c6_source(&self) -> Option<&'static str> {
         self.props.as_ref()?.c6.as_ref().map(|c| c.source)
+    }
+    /// Functional of the free atoms behind the "ts" / "mbd" volume ratios;
+    /// `None` for "pdep".
+    #[getter]
+    fn free_atom_functional(&self) -> Option<&str> {
+        let c6 = self.props.as_ref()?.c6.as_ref()?;
+        c6.free_atom_functional.as_deref()
     }
 
     /// Write a scree plot of the static dielectric eigenvalues to `path` (PNG).

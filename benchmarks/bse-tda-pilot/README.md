@@ -21,7 +21,7 @@ multi-root state-matching algorithm was built.
 
 - Method: `BSE-TDA[G0W0@HF]`, closed-shell, `frozen_core = 0`, `trunc_thresh
   = 0.0` (full-rank PDEP screening, no truncation), `n_quad = 16`
-  Gauss-Legendre, `eigensolver_conv_thresh = 1e-7` — same knobs as the
+  Gauss-Legendre — same knobs as the
   existing `examples/water-bse-tda.toml` gate test.
 - Basis: cc-pVDZ orbital / cc-pvdz-ri auxiliary for ethylene and
   formaldehyde. Water is now run at **aug-cc-pVDZ** orbital /

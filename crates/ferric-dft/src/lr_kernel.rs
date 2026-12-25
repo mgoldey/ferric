@@ -4,28 +4,19 @@
 //! (`f_αα − f_αβ`) excitations ([`ResponseSpin`]).
 //!
 //! This is the ONE implementation of that block. It lives here, in the crate
-//! that owns the kernels, so that every response driver shares it:
-//!
-//!   * `ferric_gw::tddft::run_tda_dft` — the library-only TDA-DFT path whose
-//!     result is cross-checked against PySCF `tddft.TDA`
-//!     (`crates/ferric-gw/tests/tda_dft_vs_pyscf.rs`); this code was moved here
-//!     from that module unchanged;
-//!   * `ferric_tddft::run_tddft` — the user-facing CLI `tda`/`tddft` and Python
-//!     `run_tddft` path, which until this module existed had a TODO where this
-//!     block belongs and returned kernel-less numbers for KS references.
+//! that owns the kernels; `ferric_tddft::run_tddft` (CLI `tda`/`tddft`, Python
+//! `run_tddft`) is the driver on top of it.
 //!
 //! # The two pieces
 //!
-//! [`resolve_singlet_response_xc`] decides whether a functional HAS a kernel
-//! ferric can apply, and what exact-exchange fraction goes on the `−c_HF` K-like
-//! terms. It hard-refuses (never silently degrades) every functional whose
-//! response would be incomplete: VV10-carrying functionals (the nonlocal
-//! response is not in the kernel) and range-separated hybrids (for drivers
-//! that do not build the long-range exchange term; [`resolve_response_xc`]
-//! accepts them and returns the CAM coefficients for a driver that does).
-//! LDA, GGA, global hybrids and τ-only meta-GGAs (SCAN / r2SCAN / TPSS) pass.
+//! [`resolve_response_xc`] decides whether a functional HAS a kernel
+//! ferric can apply, and what exact-exchange fractions go on the K-like terms.
+//! It hard-refuses (never silently degrades) a functional whose response would
+//! be incomplete: one carrying VV10, whose nonlocal response is not in the
+//! kernel. LDA, GGA, global and range-separated hybrids and τ-only meta-GGAs
+//! (SCAN / r2SCAN / TPSS) pass.
 //!
-//! [`singlet_fxc_ov_block`] builds `K_{ia,jb} = (ia| f_αα + f_αβ |jb)` from a
+//! [`fxc_ov_block`] builds `K_{ia,jb} = (ia| f_αα ± f_αβ |jb)` from a
 //! [`SingletKernel`]: the validated
 //! [`GgaFxcKernel`] AO operator, or the τ-only
 //! [`MggaFxcKernel`] for a meta-GGA. With real orbitals
@@ -50,7 +41,7 @@
 //! keeps δV_α = ∫(f_αα − f_αβ) δρ, with the same normalization
 //! (`book/src/19-tddft/05-triplets.md#triplets-spin-blocks`). The factor is not asserted from
 //! theory — it
-//! is pinned against PySCF `tddft.TDA` by `ferric-gw/tests/tda_dft_vs_pyscf.rs`
+//! is pinned against PySCF `tddft.TDA` by `ferric-tddft/tests/tda_water_vs_pyscf.rs`
 //! (LDA/PBE/B3LYP water, 1.0e-3 eV) and against PySCF `TDA`/`TDDFT` by
 //! `ferric-tddft/tests/validation_tddft.rs`.
 
@@ -74,7 +65,7 @@ use rayon::prelude::*;
 mod unrestricted;
 pub use unrestricted::{SpinOrbitals, UksKernel, UksOvFxc};
 
-/// Relative `(ia)`-block asymmetry above which [`singlet_fxc_ov_block`]'s
+/// Relative `(ia)`-block asymmetry above which [`fxc_ov_block`]'s
 /// result must be REJECTED rather than symmetrized.
 ///
 /// The kernel's AO operator is symmetric by construction, so the `(ia)` block
@@ -132,20 +123,6 @@ pub struct ResponseXc {
     pub xc_kernel: XcDef,
 }
 
-/// A functional that passed [`resolve_singlet_response_xc`]: its exact-exchange
-/// fraction and the (nspin = 2) XC definition for [`SingletKernel::new`].
-#[derive(Debug)]
-pub struct SingletResponseXc {
-    /// Exact-exchange fraction for the `−c_HF (ij|ab)` (A) and `−c_HF (ib|aj)`
-    /// (B) terms. Same resolution order as the SCF's `KMix`: the CAM
-    /// short-range coefficient (ω = 0 is enforced, so it equals the long-range
-    /// one), else the global-hybrid mix, else 0.
-    pub c_hf: f64,
-    /// Spin-resolved XC definition, ready for [`SingletKernel::new`] (which
-    /// consumes it).
-    pub xc_kernel: XcDef,
-}
-
 /// The spin-resolved f_xc kernel of a restricted reference, with its
 /// reference state: GGA-family (LDA / GGA / global hybrid) or τ-only
 /// meta-GGA. Built at D_α = D_β = ½D.
@@ -170,7 +147,7 @@ pub enum SingletKernel {
 }
 
 impl SingletKernel {
-    /// Build the kernel for `def` (from [`resolve_singlet_response_xc`]) on
+    /// Build the kernel for `def` (from [`resolve_response_xc`]) on
     /// `grid` — the reference SCF's grid — at the restricted reference
     /// `d_alpha` (= D_α = D_β).
     pub fn new(
@@ -249,8 +226,7 @@ impl SingletKernel {
 ///
 /// `caller` prefixes every error message so the user sees which driver
 /// refused. The caller must assemble the long-range exchange term
-/// `(c_lr − c_sr) K[erf(ω r)/r]` when `omega != 0`; a driver that does not
-/// uses [`resolve_singlet_response_xc`], which refuses those functionals.
+/// `(c_lr − c_sr) K[erf(ω r)/r]` when `omega != 0`.
 ///
 /// # Errors
 ///
@@ -301,39 +277,10 @@ pub fn resolve_response_xc(name: &str, caller: &str) -> Result<ResponseXc, Ferri
     })
 }
 
-/// [`resolve_response_xc`] for a driver that builds only the full-Coulomb
-/// exchange term: range-separated hybrids (`omega != 0`) are refused.
-///
-/// `caller` prefixes every error message so the user sees which driver
-/// refused.
-///
-/// # Errors
-///
-/// Those of [`resolve_response_xc`], plus a range-separated hybrid — the
-/// long-range exact-exchange response needs erf-attenuated integrals this
-/// caller does not build.
-pub fn resolve_singlet_response_xc(
-    name: &str,
-    caller: &str,
-) -> Result<SingletResponseXc, FerricError> {
-    let r = resolve_response_xc(name, caller)?;
-    if r.omega != 0.0 {
-        return Err(FerricError::General(format!(
-            "{caller}: functional '{name}' is range-separated (omega = {}); this driver \
-             does not assemble the long-range exact-exchange response term, so the \
-             excitation energies would be wrong. Refused; use a pure functional or \
-             a global hybrid (the user-facing TDA/TDDFT handles range separation).",
-            r.omega
-        )));
-    }
-    Ok(SingletResponseXc {
-        c_hf: r.c_sr,
-        xc_kernel: r.xc_kernel,
-    })
-}
-
-/// Build the singlet f_xc coupling block `K_{ia,jb} = (ia| f_αα + f_αβ |jb)` in
-/// the active `(ia)` space, via the [`SingletKernel`] AO adapter.
+/// Build the f_xc coupling block `K_{ia,jb} = (ia| f_αα ± f_αβ |jb)` in the
+/// active `(ia)` space, via the [`SingletKernel`] AO adapter: `+` for
+/// [`ResponseSpin::Singlet`], `−` for [`ResponseSpin::Triplet`] (the β
+/// perturbation is `−δD`).
 ///
 /// Index convention: row/column `ia = i*nvir + a` with `i` in
 /// `first_act..nocc_total` (local `0..nocc`) and `a` in
@@ -347,28 +294,6 @@ pub fn resolve_singlet_response_xc(
 /// Cost: `nocc·nvir` kernel applications. That is deliberate — it reuses the
 /// already-validated kernel unmodified rather than re-deriving the grid-space
 /// contraction. Peak memory is two `(n, n)` matrices (raw + symmetrized).
-pub fn singlet_fxc_ov_block(
-    kernel: &SingletKernel,
-    mo_coeff: &Array2<f64>,
-    first_act: usize,
-    nocc_total: usize,
-    nocc: usize,
-    nvir: usize,
-) -> (Array2<f64>, f64) {
-    fxc_ov_block(
-        kernel,
-        ResponseSpin::Singlet,
-        mo_coeff,
-        first_act,
-        nocc_total,
-        nocc,
-        nvir,
-    )
-}
-
-/// [`singlet_fxc_ov_block`] for either spin: `K_{ia,jb} = (ia| f_αα ± f_αβ |jb)`,
-/// `+` for [`ResponseSpin::Singlet`] (the same block), `−` for
-/// [`ResponseSpin::Triplet`] (the β perturbation is `−δD`).
 pub fn fxc_ov_block(
     kernel: &SingletKernel,
     spin: ResponseSpin,
@@ -700,7 +625,7 @@ impl SingletOvFxc {
 
     /// Build the operator for `kernel` at the restricted reference `d_alpha`
     /// (= D_α = D_β, the density the kernel was built at), over the same
-    /// `(ia)` space as [`singlet_fxc_ov_block`] with the same arguments.
+    /// `(ia)` space as [`fxc_ov_block`] with the same arguments.
     ///
     /// # Errors
     ///
@@ -1194,38 +1119,35 @@ mod tests {
     #[test]
     fn pure_functionals_resolve_with_no_exact_exchange() {
         for name in ["LDA", "PBE"] {
-            let r = resolve_singlet_response_xc(name, WHO)
+            let r = resolve_response_xc(name, WHO)
                 .unwrap_or_else(|e| panic!("{name} must have a kernel: {e}"));
-            assert_eq!(r.c_hf, 0.0, "{name}: a pure functional has c_HF = 0");
+            assert_eq!(r.c_sr, 0.0, "{name}: a pure functional has c_HF = 0");
         }
     }
 
     #[test]
     fn b3lyp_resolves_with_its_20_percent_exact_exchange() {
-        let r = resolve_singlet_response_xc("B3LYP", WHO).expect("B3LYP has a GGA kernel");
+        let r = resolve_response_xc("B3LYP", WHO).expect("B3LYP has a GGA kernel");
         assert!(
-            (r.c_hf - 0.2).abs() < 1e-12,
+            (r.c_sr - 0.2).abs() < 1e-12,
             "B3LYP c_HF must be 0.20, got {}",
-            r.c_hf
+            r.c_sr
         );
     }
 
     #[test]
     fn tau_only_meta_ggas_resolve_with_no_exact_exchange() {
         for name in ["SCAN", "r2SCAN", "TPSS"] {
-            let r = resolve_singlet_response_xc(name, WHO)
+            let r = resolve_response_xc(name, WHO)
                 .unwrap_or_else(|e| panic!("{name} has a tau f_xc kernel: {e}"));
-            assert_eq!(r.c_hf, 0.0, "{name}: a pure meta-GGA has c_HF = 0");
+            assert_eq!(r.c_sr, 0.0, "{name}: a pure meta-GGA has c_HF = 0");
         }
     }
 
     #[test]
-    fn range_separated_and_vv10_functionals_are_refused() {
-        // wB97X-V is BOTH range-separated and VV10-carrying; either refusal is
-        // correct, and both are hard errors.
-        assert!(resolve_singlet_response_xc("wB97X-V", WHO).is_err());
-        // Canonical libxc identifier (no friendly alias exists for CAM-B3LYP).
-        assert!(resolve_singlet_response_xc("HYB_GGA_XC_CAM_B3LYP", WHO).is_err());
+    fn vv10_functionals_are_refused() {
+        let e = resolve_response_xc("wB97X-V", WHO).unwrap_err().to_string();
+        assert!(e.contains("VV10"), "{e}");
     }
 
     /// [`resolve_response_xc`] accepts range-separated hybrids with libxc's
@@ -1377,7 +1299,7 @@ mod tests {
             .into_iter()
             .flat_map(|n| [ResponseSpin::Singlet, ResponseSpin::Triplet].map(|s| (n, s)))
         {
-            let spec = resolve_singlet_response_xc(name, WHO).unwrap();
+            let spec = resolve_response_xc(name, WHO).unwrap();
             let lean = |live_blocks: usize| {
                 SingletOvFxc::on_points(
                     &mol,
@@ -1456,7 +1378,7 @@ mod tests {
             .into_iter()
             .flat_map(|n| [ResponseSpin::Singlet, ResponseSpin::Triplet].map(|s| (n, s)))
         {
-            let spec = resolve_singlet_response_xc(name, WHO).unwrap();
+            let spec = resolve_response_xc(name, WHO).unwrap();
             let grid = AtomicGridConfig::default();
             let kern =
                 SingletKernel::new(&mol, &bs, spec.xc_kernel, &grid, &scf.density_alpha).unwrap();
@@ -1509,7 +1431,7 @@ mod tests {
         let (mol, bs, scf, nocc, nvir) = water_631g_hf();
         let c = scf.mos_r();
         for name in ["LDA", "PBE", "r2SCAN"] {
-            let spec = resolve_singlet_response_xc(name, WHO).unwrap();
+            let spec = resolve_response_xc(name, WHO).unwrap();
             let grid = AtomicGridConfig::default();
             let kern =
                 SingletKernel::new(&mol, &bs, spec.xc_kernel, &grid, &scf.density_alpha).unwrap();

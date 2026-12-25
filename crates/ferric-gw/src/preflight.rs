@@ -20,11 +20,17 @@
 //! (`ferric_rpa::preflight_ceiling_closed_shell`) already reads only the
 //! molecule and the bases; [`gw`] and [`bse`] run it before the SCF too.
 //!
+//! The modes and the dressing factor, `4 naux²` at full rank, are carried by every
+//! run: they help decide where the stack goes and refuse nothing.
+//!
 //! Only planes whose size is fixed by the inputs are counted. At full rank
 //! (`trunc_thresh == 0`, the default) the mode count is `naux` and the
 //! inverse-dielectric stack is counted beside `b_full`, as `run_gw` does: whole
 //! where it fits, two of its matrices where it goes to scratch disk. The
-//! projection onto the modes is `b_full` itself then. With
+//! projection onto the modes is `b_full` itself then, and what turns it in place
+//! ([`crate::mo_b::MoB::rotate_to`]) is counted. The matrix-free BSE solver is
+//! counted as its subspace and the fewest rows of `b_full` it can hold: the
+//! tensor itself goes to scratch disk when it does not fit beside the subspace. With
 //! a PDEP truncation (`trunc_thresh > 0`) the mode count is not known until the
 //! screening runs, so the stack and the projected tensor are left to the late
 //! guards.
@@ -40,10 +46,10 @@ use ferric_core::FerricError;
 use ferric_rpa::inverse_dielectric::{placement, resident_bytes};
 use ferric_rpa::PdepRpaConfig;
 use ferric_scf::PreparedAux;
-use ferric_tensors::store::Tier;
+use ferric_tensors::store::{storage_policy, StoragePolicy, Tier};
 
 use crate::bse::{BseMethod, BseOptions, BseSolver};
-use crate::{budget, GwConfig};
+use crate::{budget, GwConfig, GwMethod};
 
 /// The sizes a pre-flight reads, taken from the prepared bases and the
 /// molecule (ECP applied) before any SCF.
@@ -105,6 +111,24 @@ fn full_rank_stack(
     Ok(Some((tier, held(tier))))
 }
 
+/// [`full_rank_stack`] beside `planes` and what every run carries: the modes and
+/// one dressing factor. The run counts those and is not refused for them; here
+/// they only send the stack to disk.
+fn placed_stack(
+    shape: &Shape,
+    pdep_cfg: &PdepRpaConfig,
+    planes: usize,
+    budget_bytes: usize,
+) -> Result<Option<(Tier, usize)>, FerricError> {
+    let carried =
+        budget::mode_bytes(shape.naux, shape.naux).saturating_add(budget::factor_bytes(shape.naux));
+    full_rank_stack(
+        shape,
+        pdep_cfg,
+        (planes.saturating_add(carried), budget_bytes),
+    )
+}
+
 fn gb(bytes: usize) -> f64 {
     bytes as f64 / 1e9
 }
@@ -112,27 +136,49 @@ fn gb(bytes: usize) -> f64 {
 const RAISE: &str = "raise the budget (memory_budget_gb= in Python, [memory] budget_gb in the \
                      CLI, or FERRIC_MEM_BUDGET_GB)";
 
+/// What a full-rank run charges beside `b_full` once it is built: the copy of
+/// the modes with the block `b_full` is rotated in, or with the three matrices
+/// of the contour screening's check. 0 for a truncated run, whose projection
+/// has a size not known here.
+fn full_rank_turn(
+    (naux, rows, n_act): (usize, usize, usize),
+    pdep_cfg: &PdepRpaConfig,
+    gw_cfg: &GwConfig,
+) -> usize {
+    if pdep_cfg.trunc_thresh > 0.0 {
+        return 0;
+    }
+    let contour = gw_cfg.qp_continuation.may_use_contour()
+        && !matches!(gw_cfg.method, GwMethod::Cohsex | GwMethod::ScCohsex);
+    budget::rotation_bytes((naux, rows, n_act), contour)
+}
+
 /// `b_full` (window rows x active MOs), with a frozen core the narrowest panel
-/// of its exchange block, and the full-rank stack against the budget: the
-/// inequality `mo_b::build_window_b` checks after the screening.
+/// of its exchange block or, when larger, what the rotation to the modes adds
+/// ([`full_rank_turn`]), and the full-rank stack against the budget: what
+/// `run_gw` charges after the screening.
 fn check_b_full(
     who: &str,
     shape: &Shape,
     rows: usize,
-    frozen_core: usize,
     pdep_cfg: &PdepRpaConfig,
+    gw_cfg: &GwConfig,
     budget_bytes: usize,
 ) -> Result<(), FerricError> {
+    let frozen_core = gw_cfg.frozen_core;
     let n_act = shape.nbf.saturating_sub(frozen_core);
     let b_full = budget::b_full_rows_bytes(shape.naux, rows, n_act);
     let core = budget::core_exchange_bytes(shape.naux, rows, frozen_core.min(1), 1);
-    let planes = b_full.saturating_add(core);
-    let stack = full_rank_stack(shape, pdep_cfg, (planes, budget_bytes))?;
+    let turn = full_rank_turn((shape.naux, rows, n_act), pdep_cfg, gw_cfg);
+    let planes = b_full.saturating_add(core.max(turn));
+    let stack = placed_stack(shape, pdep_cfg, planes, budget_bytes)?;
     let need = planes.saturating_add(stack.map_or(0, |(_, bytes)| bytes));
     if need <= budget_bytes {
         return Ok(());
     }
-    let core_note = if core > 0 {
+    let core_note = if turn > core {
+        format!(" plus its rotation to the modes ({:.2} GB)", gb(turn))
+    } else if core > 0 {
         format!(
             " plus one frozen orbital's exchange block ({:.2} GB)",
             gb(core)
@@ -235,15 +281,16 @@ pub fn gw_planes(
         "run_gw",
         shape,
         rows.len(),
-        gw_cfg.frozen_core,
         pdep_cfg,
+        gw_cfg,
         ferric_core::memory::resolve_budget_bytes(gw_cfg.memory_budget_bytes),
     )
 }
 
 /// The plane checks of [`bse`], on a [`Shape`]: the all-active-MO `b_full` its G0W0
 /// step builds (beside the full-rank stack), and with the dense solver the
-/// `(ia)` matrices `check_bse_dense_alloc` counts.
+/// `(ia)` matrices `check_bse_dense_alloc` counts, with the matrix-free one its
+/// subspace and what it must hold of `b_full`.
 pub fn bse_planes(
     shape: &Shape,
     pdep_cfg: &PdepRpaConfig,
@@ -258,11 +305,17 @@ pub fn bse_planes(
     let space = shape.space(frozen_core)?;
     let window = qp_window(shape, &gw_cfg);
     let rows = crate::sigma_rows(&window, space.active_occupied(), &gw_cfg);
-    check_b_full(who, shape, rows.len(), frozen_core, pdep_cfg, budget_bytes)?;
-    if !matches!(opts.solver, BseSolver::Dense) {
-        return Ok(());
-    }
+    check_b_full(who, shape, rows.len(), pdep_cfg, &gw_cfg, budget_bytes)?;
     let (nocc, nvir, n) = (space.nocc, space.nvir, space.nov());
+    if let BseSolver::Davidson { n_roots, settings } = &opts.solver {
+        let columns = ferric_core::davidson::workspace_columns(settings, *n_roots, n);
+        return check_davidson(
+            who,
+            crate::bse::davidson_bytes(method, n, columns),
+            (shape.naux, space.nmo() - frozen_core, columns),
+            budget_bytes,
+        );
+    }
     // `check_dense_response_alloc` adds the eigensolver's output to the
     // matrices `dense_matrix_count` counts.
     let n_mats = crate::bse::dense_matrix_count(method, opts) + 1;
@@ -278,6 +331,34 @@ pub fn bse_planes(
          n_roots roots), a larger frozen_core, a smaller basis, or {RAISE}.",
         shape.nbf,
         gb(need),
+        gb(budget_bytes),
+    )))
+}
+
+/// The matrix-free solver's subspace of `columns` vectors and the part of
+/// `b_full` it must hold: all of it under `storage = "memory"`, else two rows
+/// ([`crate::bse_factors`]).
+fn check_davidson(
+    who: &str,
+    space_bytes: usize,
+    (naux, n_act, columns): (usize, usize, usize),
+    budget_bytes: usize,
+) -> Result<(), FerricError> {
+    let factors = match storage_policy()? {
+        StoragePolicy::Memory => budget::b_full_rows_bytes(naux, n_act, n_act),
+        _ => crate::bse_factors::least_factor_bytes(naux, n_act),
+    };
+    let need = space_bytes.saturating_add(factors);
+    if need <= budget_bytes {
+        return Ok(());
+    }
+    Err(FerricError::MemoryExhausted(format!(
+        "{who}: refused before the reference SCF: the matrix-free solver holds a subspace of \
+         {columns} vectors ({:.2} GB) beside {:.2} GB of b_full, but the memory budget is \
+         {:.2} GB (estimated with the basis size in place of the MO count). To fit: fewer \
+         n_roots, a smaller max_space, a larger frozen_core, a smaller basis, or {RAISE}.",
+        gb(space_bytes),
+        gb(factors),
         gb(budget_bytes),
     )))
 }
@@ -424,7 +505,81 @@ mod tests {
         // Full rank: b_full and the two matrices.
         let e = gw_planes(&s, &pdep(0.0, 0), &with_budget(b_full)).unwrap_err();
         assert!(e.to_string().contains("inverse-dielectric stack"), "{e}");
-        assert!(gw_planes(&s, &pdep(0.0, 0), &with_budget(b_full + stack)).is_ok());
+        // And the copy of the modes with the contour check's three matrices.
+        let turn = 4 * 400 * 400 * 8;
+        let full = b_full + stack + turn;
+        assert!(gw_planes(&s, &pdep(0.0, 0), &with_budget(full)).is_ok());
+        assert!(gw_planes(&s, &pdep(0.0, 0), &with_budget(full - 8)).is_err());
+    }
+
+    /// The modes and `V^{-1/2}` (`4 naux²`) send the stack to disk and refuse
+    /// nothing. Planted mistake: leave them out of the tier decision, or put
+    /// them in the refused need.
+    #[test]
+    fn the_carried_matrices_only_place_the_stack() {
+        let s = Shape {
+            nbf: 100,
+            naux: 400,
+            nocc: 10,
+        };
+        let p = pdep(0.0, 0);
+        let nodes = crate::self_energy_quadrature(&p.quadrature).n_points;
+        let square = 400 * 400 * 8;
+        let g = |b: usize| GwConfig {
+            memory_budget_bytes: Some(b),
+            ..Default::default()
+        };
+        let occupied = s.space(0).unwrap().active_occupied();
+        let rows = crate::sigma_rows(&qp_window(&s, &g(0)), occupied, &g(0)).len();
+        let planes =
+            budget::b_full_rows_bytes(400, rows, 100) + full_rank_turn((400, rows, 100), &p, &g(0));
+        let carried = budget::mode_bytes(400, 400) + budget::factor_bytes(400);
+        assert_eq!(carried, 4 * square);
+        let tier = |b| placed_stack(&s, &p, planes, b).unwrap().unwrap().0;
+        let all = planes + nodes * square;
+        assert_eq!(tier(all + carried), Tier::Memory);
+        assert_eq!(tier(all + carried - 8), Tier::Disk);
+        assert!(gw_planes(&s, &p, &g(all)).is_ok());
+        assert!(gw_planes(&s, &p, &g(planes + 2 * square)).is_ok());
+    }
+
+    /// n-dodecane/cc-pVDZ, ten roots matrix-free: the check asks for `b_full`,
+    /// two matrices of the stack, the copy of the modes and the block of the
+    /// rotation. It passed at 754 MB, without the last two, and the run then
+    /// held the blocks of `b_full` a second time (1.41 GB).
+    #[test]
+    fn matrix_free_bse_is_counted_as_it_runs() {
+        let s = Shape {
+            nbf: 298,
+            naux: 1036,
+            nocc: 49,
+        };
+        let opts = BseOptions {
+            solver: BseSolver::Davidson {
+                n_roots: 10,
+                settings: Default::default(),
+            },
+            pcm: None,
+        };
+        let at = |b: usize| bse_planes(&s, &pdep(0.0, b), 0, BseMethod::Tda, &opts);
+        let width = crate::mo_b::rotation_width(1036, 298 * 298);
+        let need = 8 * 1036 * (298 * 298 + 2 * 1036 + 1036 + width);
+        assert!(at(need).is_ok());
+        assert!(at(need - 8).is_err());
+        assert!((765_000_000..775_000_000).contains(&need), "{need}");
+        // A subspace larger than everything the GW step holds is refused.
+        let wide = BseOptions {
+            solver: BseSolver::Davidson {
+                n_roots: 10,
+                settings: ferric_core::davidson::DavidsonSettings {
+                    max_space: Some(4000),
+                    ..Default::default()
+                },
+            },
+            pcm: None,
+        };
+        let e = bse_planes(&s, &pdep(0.0, need), 0, BseMethod::Tda, &wide).unwrap_err();
+        assert!(e.to_string().contains("subspace"), "{e}");
     }
 
     /// n-dodecane/cc-pVDZ with cc-pVDZ-RI. Full rank must run in no more memory

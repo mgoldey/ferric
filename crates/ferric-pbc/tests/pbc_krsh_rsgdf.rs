@@ -418,7 +418,14 @@ fn roks_rsgdf_closed_shell_rsh_is_krks() {
 fn rsgdf_hse06_matches_the_python_binding_pin() {
     let cell = h2_cell(4.0);
     let bs = pyscf_sto3g_h();
-    let grid = PeriodicGrid::build(&cell, &PeriodicGridConfig::with_size(40, 110)).unwrap();
+    let grid = PeriodicGrid::build(
+        &cell,
+        &PeriodicGridConfig {
+            neighbour_cutoff: Some(10.0), // the pin's
+            ..PeriodicGridConfig::with_size(40, 110)
+        },
+    )
+    .unwrap();
     let mesh = KPointMesh::gamma_centred(&cell, [1, 1, 2]).unwrap();
     let e = run(&cell, &bs, Some("cc-pvdz-ri"), &mesh, &grid, "HSE06", None)
         .scf

@@ -1,5 +1,4 @@
-//! PNO-screening sensitivity of union-domain-fitted pair blocks — follow-up
-//! to wiki/local-ri-robust-domain-fitting.md §9's open question: does the
+//! PNO-screening sensitivity of union-domain-fitted pair blocks: does the
 //! few-percent RELATIVE error on distant (R^-3-small) pair blocks change what
 //! magnitude-based consumers keep?
 //!

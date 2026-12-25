@@ -642,16 +642,20 @@ fn guess_basis_without_the_element_reports_the_missing_element() {
     assert!(e.contains("I (Z=53)") && !e.contains("ECP"), "{e}");
 }
 
-/// The near-singular guard: two parallel columns make `Cᵀ S C` singular, and
-/// Löwdin orthonormalisation would divide by ~0.
+/// Two occupied orbitals that project onto the same target function are refused;
+/// nearly parallel ones give an orthonormal (poor) guess.
 #[test]
-fn lowdin_refuses_a_near_singular_occupied_block() {
+fn projection_refuses_dependent_occupied_orbitals() {
     let s = Array2::<f64>::eye(3);
     let c = ndarray::array![[1.0, 1.0], [0.0, 1e-9], [0.0, 0.0]];
-    let e = b2::lowdin_orthonormalize(&c, &s).unwrap_err().to_string();
+    let e = b2::project_occupied(&s, &s, &c).unwrap_err().to_string();
     assert!(e.contains("near-singular"), "{e}");
-    let ok = ndarray::array![[1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
-    assert!(b2::lowdin_orthonormalize(&ok, &s).is_ok());
+    for d in [1.0, 1e-5] {
+        let near = ndarray::array![[1.0, 1.0], [0.0, d], [0.0, 0.0]];
+        let u = b2::project_occupied(&s, &s, &near).unwrap();
+        let g = u.t().dot(&u) - Array2::<f64>::eye(2);
+        assert!(g.iter().all(|x| x.abs() < 1e-13), "d = {d}: {g}");
+    }
 }
 
 // --- Fock hooks (`solve_*_with_hook`) -------------------------------------

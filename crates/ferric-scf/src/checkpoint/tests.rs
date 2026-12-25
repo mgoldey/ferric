@@ -158,15 +158,19 @@ fn route() -> DfJkRoute {
         ri_k_precision: crate::df_k::RiKPrecision::F64,
         // The frozen v1 file predates the field: both halves fitted.
         rsh_sr_exact: false,
+        // The frozen v1 file predates the field: no screen to follow.
+        j_pair_thresh: 0.0,
     }
 }
 
-/// An f32 RI-J route survives the write/read round trip (the fixture above is
-/// f64, the value a file without the key reads back as).
+/// An f32 RI-J route and a pair screen survive the write/read round trip (the
+/// fixture above is f64 and unscreened, what a file without the keys reads
+/// back as).
 #[test]
 fn an_f32_ri_j_route_round_trips() {
     let route = DfJkRoute {
         ri_j_precision: crate::df_j::RiJPrecision::F32,
+        j_pair_thresh: 1e-12,
         ..route()
     };
     let back = format::route_from_meta(format::route_to_meta(&route)).unwrap();
@@ -1268,6 +1272,9 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         ("integral_thresh", Route, |s| {
             s.config.integral_thresh = 1e-11
         }),
+        ("integral_thresh_named", Route, |s| {
+            s.config.integral_thresh_named = true
+        }),
         ("screening", Route, |s| {
             s.config.screening = crate::screening::ScreeningKind::Csb;
         }),
@@ -1512,8 +1519,8 @@ fn each_identity_mismatch_is_one_named_error_or_the_documented_guess_outcome() {
 }
 
 /// Water with the fields written only off their default set off it: the
-/// range-separated routes (COSX, anchored, short-range ACE) and the local
-/// RI-K tolerance.
+/// range-separated routes (COSX, anchored, short-range ACE), the local RI-K
+/// tolerance and a named integral threshold.
 fn off_default_lr_route() -> Scenario {
     let mut s = Scenario::water(Spin::Restricted);
     s.config.ri_k_local = Some(1e-6);
@@ -1521,13 +1528,13 @@ fn off_default_lr_route() -> Scenario {
     s.config.rsh_lr_exchange = crate::RshLrExchange::Cosx;
     s.config.rsh_lr_anchor = Some(crate::RshLrAnchor::default());
     s.config.rsh_sr_ace = Some(3);
+    s.config.integral_thresh_named = true;
     s
 }
 
 #[test]
 fn every_identity_field_has_a_row() {
-    // The long-range route's and the local RI-K fields are written only off
-    // their default.
+    // The fields it sets are written only off their default.
     let fields: BTreeSet<String> = off_default_lr_route()
         .identity()
         .fields

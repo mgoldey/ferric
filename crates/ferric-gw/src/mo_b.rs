@@ -24,7 +24,7 @@ use ferric_integrals::threeindex;
 use ferric_mp2::metric_factor::MetricFactor;
 use ferric_mp2::mo_factors::{ao_source_budget_beside, dressed_mo_blocks, MoPair};
 use ferric_scf::{ScfResult, Spin};
-use ndarray::{s, Array1, Array2, Array3};
+use ndarray::{s, Array1, Array2, Array3, ArrayView2, ArrayViewMut2};
 use std::borrow::Cow;
 
 /// Dressed RI integrals over the full active-MO square.
@@ -80,6 +80,8 @@ pub struct MoB {
     /// Inert when no pool is installed -- the trivial limit that keeps the
     /// unbudgeted path bit-identical (`tests/mwe_gw_pool_is_inert_without_a_pool.rs`).
     _charge: ferric_core::memory::pool::Reservation,
+    /// The pool's count of `v_inv_sqrt`.
+    _factor: ferric_core::memory::pool::Reservation,
     /// The modes `V` that `b_full` is rotated to, `None` while it holds the
     /// dressed auxiliary functions themselves; see [`MoB::rotate_to`].
     frame: Option<Frame>,
@@ -109,6 +111,15 @@ fn charge_b_full(
     ferric_core::memory::pool::reserve_global(
         &format!("GW dressed MO tensor b_full ({naux}x{n_rows}x{n_act})"),
         crate::budget::b_full_rows_bytes(naux, n_rows, n_act),
+    )
+}
+
+/// The pool's count of one `V^{-1/2}`: it lowers what the stores beside it see,
+/// and refuses nothing.
+fn count_factor(naux: usize) -> ferric_core::memory::pool::Reservation {
+    ferric_core::memory::pool::count_global(
+        "GW dressing factor V^-1/2",
+        crate::budget::factor_bytes(naux),
     )
 }
 
@@ -148,6 +159,7 @@ impl MoB {
             eps_act,
             core_sigma_x: None,
             _charge,
+            _factor: count_factor(naux),
             frame: None,
         })
     }
@@ -222,28 +234,36 @@ impl MoB {
             ),
             Some(f) => (f._charge, Some(f.v)),
         };
-        let turn = before.map(|v0| v0.t().dot(v));
-        let turn = turn.as_ref().unwrap_or(v);
         let t = crate::timing::Stage::start("gw:m_proj(rotation in place)");
+        let mut copy = Array2::<f64>::zeros((n, width));
         let mut flat = self
             .b_full
             .view_mut()
             .into_shape_with_order((n, cols))
             .expect("b_full is in standard layout");
-        let mut copy = Array2::<f64>::zeros((n, width));
-        for c0 in (0..cols).step_by(width) {
-            let c1 = (c0 + width).min(cols);
-            let mut block = flat.slice_mut(s![.., c0..c1]);
-            let mut old = copy.slice_mut(s![.., ..c1 - c0]);
-            old.assign(&block);
-            ferric_core::linalg::par_gemm_into(1.0, &turn.t(), &old.view(), 0.0, block.view_mut());
-        }
+        let v = match before {
+            None => {
+                rotate_rows(&v.t(), flat, &mut copy);
+                v.clone()
+            }
+            // From V₀ to V: the overlap Vᵀ·V₀ is V₀ rotated like `b_full`, in
+            // its own memory, which then takes V.
+            Some(mut v0) => {
+                rotate_rows(&v.t(), v0.view_mut(), &mut copy);
+                rotate_rows(&v0.view(), flat.view_mut(), &mut copy);
+                v0.assign(v);
+                v0
+            }
+        };
         t.end();
-        self.frame = Some(Frame {
-            v: v.clone(),
-            _charge,
-        });
+        self.frame = Some(Frame { v, _charge });
         Ok(true)
+    }
+
+    /// `b_full` and its charge; everything else, the frame's copy of the modes
+    /// included, is freed.
+    pub(crate) fn into_b_full(self) -> (Array3<f64>, ferric_core::memory::pool::Reservation) {
+        (self.b_full, self._charge)
     }
 
     /// Number of rows `b_full` holds.
@@ -271,6 +291,18 @@ impl MoB {
 struct Frame {
     v: Array2<f64>,
     _charge: ferric_core::memory::pool::Reservation,
+}
+
+/// `a ← r·a` for a square `r`, through `copy`, a block of `a`'s columns at a time.
+fn rotate_rows(r: &ArrayView2<'_, f64>, mut a: ArrayViewMut2<'_, f64>, copy: &mut Array2<f64>) {
+    let (cols, width) = (a.ncols(), copy.ncols());
+    for c0 in (0..cols).step_by(width) {
+        let c1 = (c0 + width).min(cols);
+        let mut block = a.slice_mut(s![.., c0..c1]);
+        let mut old = copy.slice_mut(s![.., ..c1 - c0]);
+        old.assign(&block);
+        ferric_core::linalg::par_gemm_into(1.0, r, &old.view(), 0.0, block.view_mut());
+    }
 }
 
 /// Deviation of `‖V_α‖²` from one up to which [`MoB::rotate_to`] takes the modes
@@ -529,6 +561,7 @@ fn build_mo_bs(
     let t = crate::timing::Stage::start("gw:mo_b:metric(V^-1/2)");
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
     let v_inv_sqrt = MetricFactor::cholesky(&v2c)?.into_matrix()?;
+    let _factor = count_factor(naux);
     t.end();
 
     let t = crate::timing::Stage::start("gw:mo_b:ao_source(ERI3)");
@@ -667,7 +700,7 @@ fn admit_core(
 ) -> Result<AdmittedCore, FerricError> {
     guard_core_panel(budget, naux, (n_rows, n_act))?;
     let held = crate::budget::b_full_rows_bytes(naux, n_rows, n_act).saturating_mul(n_spins);
-    let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
+    let free = ferric_core::memory::pool::global_reservable_bytes().unwrap_or(usize::MAX);
     let room = budget.saturating_sub(held).min(free);
     let width = crate::budget::core_exchange_width(naux, n_rows, n_core, n_spins, room);
     let _charge = ferric_core::memory::pool::reserve_global(
@@ -800,6 +833,7 @@ fn build_mo_bs_from_source(
                 eps_act: sp.eps_full[range.clone()].to_vec(),
                 core_sigma_x: with_core.then_some(sx),
                 _charge: charge,
+                _factor: count_factor(naux),
                 frame: None,
             })
         })

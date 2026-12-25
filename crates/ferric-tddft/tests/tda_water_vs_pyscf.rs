@@ -1,14 +1,12 @@
-//! TDA-DFT excitation energies vs PySCF `tddft.TDA`.
-//!
-//! This is the half of the validation the CIS anchor cannot cover. The anchor
-//! (`tda_dft_cis_anchor.rs`) pins the A-matrix ASSEMBLY by switching the f_xc
-//! term off; it says nothing about whether the AO→(ia) f_xc adapter — the one
-//! genuinely new piece of physics — is right. That is what this file tests.
+//! TDA excitation energies of water against stored PySCF `tddft.TDA` values,
+//! fast enough for every CI run. `validation_tddft.rs` compares more molecules
+//! and functionals at a tighter bar, with the same density fitting on both
+//! sides.
 //!
 //! # State matching is by CHARACTER, not by energy order
 //!
-//! `docs/VALIDATION.md` records that BSE-TDA's reported MAE is only a LOWER
-//! BOUND because naive nearest-energy matching assigned a bright π→π* to a dark
+//! An MAE from naive nearest-energy matching is only a LOWER
+//! BOUND: on the BSE-TDA benchmark it assigned a bright π→π* to a dark
 //! root and double-assigned three N-heterocycle states. That failure mode is
 //! avoided here: each PySCF state carries its dominant `(i, a)` pair, and we
 //! match on that, then check the energies of the matched pairs. A test that
@@ -24,8 +22,9 @@
 //! ferric evaluates the `(ia|jb)` Coulomb coupling through the RI/density-fitted
 //! 3-index path; PySCF's `tddft.TDA` uses exact 4-index integrals. So a residual
 //! offset is EXPECTED and is not implementation error. The measured signature
-//! confirms that reading rather than assuming it — on HF/STO-3G every state
-//! deviates in the SAME direction (ferric low) with a tight relative spread:
+//! (dense solver) confirms that reading rather than assuming it — on HF/STO-3G
+//! every state deviates in the SAME direction (ferric low) with a tight
+//! relative spread:
 //!
 //! ```text
 //!   state   dev (eV)    relative
@@ -52,11 +51,11 @@
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
-use ferric_gw::tddft::{run_tda_dft, TdaDftConfig};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_tddft::{run_tddft, TddftConfig, TddftMethod, TddftSolver};
 
 const WATER: &str =
     "3\nwater\nO 0.0000 0.0000 0.1173\nH 0.0000 0.7572 -0.4692\nH 0.0000 -0.7572 -0.4692\n";
@@ -76,9 +75,6 @@ struct PyCase {
     states: Vec<PyState>,
 }
 
-/// Hand-parsed rather than serde-derived: `ferric-gw` carries `serde_json` as a
-/// dev-dependency but not `serde` with the derive feature, and a test is not a
-/// good reason to add one to the crate graph.
 fn load(key: &str) -> PyCase {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -112,20 +108,6 @@ fn load(key: &str) -> PyCase {
         nvir: c["nvir"].as_u64().unwrap() as usize,
         states,
     }
-}
-
-/// ferric's dominant (i, a) for state `n`, from the retained eigenvectors.
-fn dominant_ia(x: &ndarray::Array2<f64>, n: usize, nvir: usize) -> (usize, usize) {
-    let col = x.column(n);
-    let mut best = 0usize;
-    let mut best_w = -1.0f64;
-    for (ia, &v) in col.iter().enumerate() {
-        if v.abs() > best_w {
-            best_w = v.abs();
-            best = ia;
-        }
-    }
-    (best / nvir, best % nvir)
 }
 
 /// Run ferric TDA-DFT for one functional and compare against PySCF.
@@ -185,72 +167,50 @@ fn compare(xc: Option<&str>, key: &str, obs_name: &str, tol_ev: f64, n_check: us
     let ks = solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg).unwrap();
     assert!(ks.converged, "{key}: reference SCF did not converge");
 
-    let tda = run_tda_dft(&mol, &obs, &dfbs, op, &ks, xc, &TdaDftConfig::default()).unwrap();
+    for solver in [TddftSolver::Dense, TddftSolver::Davidson] {
+        let tda_cfg = TddftConfig {
+            xc: xc.map(str::to_string),
+            solver,
+            ..TddftConfig::new(n_check, TddftMethod::Tda)
+        };
+        let tda = run_tddft(&mol, &obs, &dfbs, &ks, &tda_cfg).unwrap();
+        assert_eq!(tda.solver, solver);
+        assert_eq!(tda.amplitudes.spaces, [(py.nocc, py.nvir)], "{key}");
+        // For a functional the f_xc term must be active, else this re-tests CIS.
+        assert_eq!(tda.fxc_included, xc.is_some(), "{key}");
+        assert_eq!(tda.excitation_energies.len(), n_check, "{key}");
 
-    assert_eq!(tda.nocc, py.nocc, "{key}: nocc mismatch");
-    assert_eq!(tda.nvir, py.nvir, "{key}: nvir mismatch");
-
-    // TEETH: for a DFT functional the f_xc term must actually be active, else
-    // this is silently re-testing the CIS path the anchor already covers.
-    if xc.is_some() {
+        let (mut max_dev, mut max_f_dev) = (0.0f64, 0.0f64);
+        for (s, want) in py.states.iter().take(n_check).enumerate() {
+            // The character check comes first: with another dominant (i, a) the
+            // energies compared would belong to different states.
+            let pair = tda.amplitudes.dominant_pairs(s, 1, 0.0)[0];
+            assert_eq!(
+                [pair.occ, pair.vir - py.nocc],
+                want.dominant_ia,
+                "{key} state {s} ({solver:?}): dominant (i, a) differs"
+            );
+            let dev = (tda.excitation_energies[s] * HARTREE_TO_EV - want.omega_ev).abs();
+            max_dev = max_dev.max(dev);
+            max_f_dev = max_f_dev.max((tda.oscillator_strengths[s] - want.osc_length).abs());
+        }
+        println!("{key} {solver:?}: max |dOmega| {max_dev:.3e} eV, max |df| {max_f_dev:.3e}");
         assert!(
-            tda.fxc_included,
-            "{key}: f_xc must be included for a functional"
+            max_dev < tol_ev,
+            "{key} ({solver:?}): max excitation-energy deviation {max_dev:.3e} eV exceeds \
+             {tol_ev:.1e} eV"
+        );
+        // Much more grid and basis sensitive than the energies; a wrong
+        // transition dipole shows at O(1).
+        assert!(
+            max_f_dev < 5e-2,
+            "{key} ({solver:?}): max oscillator-strength deviation {max_f_dev:.3e} exceeds 5e-2"
         );
     }
-
-    let n = n_check.min(py.states.len()).min(tda.omega.len());
-    let mut max_dev = 0.0f64;
-    let mut max_f_dev = 0.0f64;
-    println!("\n== {key} ==");
-    println!(
-        "{:>4} {:>12} {:>12} {:>10}  {:>10} {:>10}  match",
-        "st", "ferric(eV)", "pyscf(eV)", "dev(eV)", "f_ferric", "f_pyscf"
-    );
-    for s in 0..n {
-        let w_f = tda.omega[s] * HARTREE_TO_EV;
-        let w_p = py.states[s].omega_ev;
-        let dev = (w_f - w_p).abs();
-        let (i_f, a_f) = dominant_ia(&tda.x, s, tda.nvir);
-        let [i_p, a_p] = py.states[s].dominant_ia;
-        let same = i_f == i_p && a_f == a_p;
-        let f_f = tda.oscillator_strength[s];
-        let f_p = py.states[s].osc_length;
-        println!(
-            "{s:>4} {w_f:>12.6} {w_p:>12.6} {dev:>10.2e}  {f_f:>10.6} {f_p:>10.6}  \
-             ({i_f},{a_f}) vs ({i_p},{a_p}) {}",
-            if same { "OK" } else { "**DIFFER**" }
-        );
-        // The character check is the load-bearing one: if the dominant (i,a)
-        // disagrees we are comparing different states and the energy deviation
-        // below is meaningless, however small it looks.
-        assert!(
-            same,
-            "{key} state {s}: dominant (i,a) differs — ferric ({i_f},{a_f}) vs \
-             PySCF ({i_p},{a_p}). Comparing different states; do NOT read the \
-             energy agreement as validation."
-        );
-        max_dev = max_dev.max(dev);
-        max_f_dev = max_f_dev.max((f_f - f_p).abs());
-    }
-    println!("max |dOmega| = {max_dev:.3e} eV over {n} states; max |df| = {max_f_dev:.3e}");
-
-    assert!(
-        max_dev < tol_ev,
-        "{key}: max excitation-energy deviation {max_dev:.3e} eV exceeds {tol_ev:.1e} eV"
-    );
-    // Oscillator strengths are much more grid/basis sensitive than energies;
-    // a loose bound here still catches a wrong transition dipole (which shows
-    // up at O(1)) without failing on integration noise.
-    assert!(
-        max_f_dev < 5e-2,
-        "{key}: max oscillator-strength deviation {max_f_dev:.3e} exceeds 5e-2"
-    );
 }
 
-/// HF reference — this is CIS, and duplicates the anchor's coverage against an
-/// EXTERNAL reference rather than an internal one. If this fails while the
-/// anchor passes, the bug is in the (ia) Coulomb/exchange assembly, not f_xc.
+/// HF reference: this is CIS, so a failure here is in the (ia) Coulomb and
+/// exchange assembly, not in f_xc.
 #[test]
 fn tda_hf_water_sto3g_matches_pyscf() {
     compare(None, "sto-3g__HF", "sto-3g", 3e-3, 6);

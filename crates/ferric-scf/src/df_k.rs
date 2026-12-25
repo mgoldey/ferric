@@ -631,22 +631,25 @@ impl<'a> DfK<'a> {
     /// plain (not composite) Coulomb one, K is stored at f64 and not on the
     /// device, DF-K would try the Cholesky factor ([`attempts_cholesky`]:
     /// `FERRIC_DFK_METRIC=auto`, as on an energy run),
-    /// the numeric budget holds the tensor and so do `budget.live` and the
-    /// pool (a refusal by the last two is recorded), and the Cholesky route
-    /// certifies the metric. `thresh` is the Schwarz threshold of the pair
-    /// screen (`[scf] integral_thresh`); `gc_rotation` the configured
-    /// contraction rotation (`[scf] gc_rotation`), resolved against
-    /// `FERRIC_GC_ROTATE` as every other builder resolves it.
+    /// and the Cholesky route certifies the metric. Memory is no part of it: a
+    /// tensor that the budget, `budget.live` or the pool does not hold whole
+    /// is kept in bands of aux rows ([`PairMajor::plan_kept`], recorded), so
+    /// J and K leave out the same shell pairs in every memory state. `thresh`
+    /// is the Schwarz threshold of the pair screen (`[scf] integral_thresh`);
+    /// `gc_rotation` the configured contraction rotation (`[scf]
+    /// gc_rotation`), resolved against `FERRIC_GC_ROTATE` as every other
+    /// builder resolves it.
     ///
-    /// The size and pool checks come before the `O(naux³)` factorisation; a
-    /// decline after the metric or the factor were computed hands them on,
-    /// so the aux-major route computes neither again.
+    /// A decline after the metric was computed hands it on, so the aux-major
+    /// route does not compute it again.
+    ///
+    /// [`PairMajor::plan_kept`]: crate::df_pair::PairMajor::plan_kept
     ///
     /// On several ranks of `ctx` the tensor is spread over them
     /// ([`PairMajor::build_on`]) and every decision is agreed (`all_true`):
-    /// the gate, the budget and pool test (each rank's own share), and the
-    /// Cholesky certificate, at the same three serial points on every rank,
-    /// so the ranks take one route together. One rank: no collective.
+    /// the gate, the Cholesky certificate, and whether every rank's memory
+    /// holds its share whole, at the same serial points on every rank, so the
+    /// ranks take one route together. One rank: no collective.
     ///
     /// [`PairMajor::build_on`]: crate::df_pair::PairMajor::build_on
     pub(crate) fn try_pair_major(
@@ -679,43 +682,30 @@ impl<'a> DfK<'a> {
             return Ok(PairRoute::Declined(None));
         }
         let v = agree_ok(ctx, coulomb_metric_2c(op, dfbs), what)?;
-        let declined = |v, cholesky| Ok(PairRoute::Declined(Some(MetricWork { v, cholesky })));
         let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
-        // The tensor is held on the column-rotated shells the direct builder
-        // uses (`[scf] gc_rotation`, else `FERRIC_GC_ROTATE`, default both
-        // stages): a generally contracted basis fills faster and screens
-        // more pairs there.
-        // `FERRIC_GC_ROTATE` too is each rank's own: its parse is agreed,
-        // and so is the certificate that decides between its error and a
-        // decline, so the ranks leave together.
-        let level = crate::direct_jk::GcRotate::resolve(gc_rotation);
-        if !ctx.all_true(level.is_ok(), "pair-major set-up: the gc rotation") {
-            // A malformed value is reported only for a metric the Cholesky
-            // route certifies, as when the factor was computed first.
-            let certified = timed_certified_cholesky(&v).is_some();
-            if !all_ranks_vote_cholesky(Some(ctx), certified) {
-                return declined(v, Some(None));
-            }
-            return Err(level.err().unwrap_or_else(|| {
-                FerricError::General(format!(
-                    "{what}: another rank's gc_rotation failed (its error is in its own output)"
-                ))
-            }));
-        }
-        let level = level?.level();
-        let plan = PairMajor::plan_on(ctx, op, (obs, dfbs), (q_aux_max, thresh), level, budget);
-        // Exactly one vote per decision on every rank, whatever it decided:
-        // a rank whose plan failed (the rotation, the Schwarz bounds) fails
-        // with the others instead of leaving them in the vote.
-        let Some(plan) = crate::rank_agree::agree_plan(ctx, plan, what)? else {
-            return declined(v, None);
-        };
+        // The metric decides before memory does, so a decline is the same in
+        // every memory state and records nothing about the tensor's tier.
         let linv = timed_certified_cholesky(&v);
         let certified_everywhere = all_ranks_vote_cholesky(Some(ctx), linv.is_some());
         let Some(linv) = linv.filter(|_| certified_everywhere) else {
-            drop(plan); // releases the tensor's pool charge
-            return declined(v, Some(None));
+            return Ok(PairRoute::Declined(Some(MetricWork {
+                v,
+                cholesky: Some(None),
+            })));
         };
+        drop(v);
+        // The tensor is held on the column-rotated shells the direct builder
+        // uses (`[scf] gc_rotation`, else `FERRIC_GC_ROTATE`, default both
+        // stages): a generally contracted basis fills faster and screens
+        // more pairs there. `FERRIC_GC_ROTATE` too is each rank's own: its
+        // parse is agreed, so the ranks leave together.
+        let level = crate::direct_jk::GcRotate::resolve(gc_rotation);
+        let level = agree_ok(ctx, level, "pair-major set-up: the gc rotation")?.level();
+        // One screen and one tensor in every memory state: what memory does
+        // not hold whole is held in bands.
+        let site = crate::fock_assembly::RI_JK_ROUTE;
+        let screen = (q_aux_max, thresh);
+        let plan = PairMajor::plan_kept(ctx, op, (obs, dfbs), screen, level, (budget, site))?;
         let tensor = plan.build(&linv)?;
         crate::df_pair::note_pair_major_taken(&tensor);
         Ok(PairRoute::Taken(std::sync::Arc::new(tensor)))
@@ -724,72 +714,72 @@ impl<'a> DfK<'a> {
     /// The pair-major tensor of a range-separated hybrid's `erfc` or `erf`
     /// operator, for the local exchange route ([`crate::df_pair::local`]):
     /// `None` when the run keeps the aux-major tensor (another operator, the
-    /// `FERRIC_DF_LAYOUT=aux` opt-out, f32 storage, a device K, a square-tensor
-    /// request, or a tensor that does not fit `budget` and the pool).
-    /// One rank. The fit is the aux-major route's: `erfc` is dressed with the
+    /// `FERRIC_DF_LAYOUT=aux` opt-out, f32 storage, a device K or a square-tensor
+    /// request, on any rank). A tensor that does not fit `budget` and the pool,
+    /// or any with `banded` set, is kept in bands instead
+    /// ([`PairPlan::keep`](crate::df_pair::PairPlan::keep)), recorded at
+    /// [`RSH_RI_K_LOCAL`](crate::fock_assembly::RSH_RI_K_LOCAL). On several
+    /// ranks a collective: each holds its band of the dressed rows, and every
+    /// decision is agreed as in [`Self::try_pair_major`].
+    ///
+    /// The fit is the aux-major route's: `erfc` is dressed with the
     /// certified Cholesky factor as there, and `erf`, whose metric has
     /// near-null modes in every JK-fit basis, with the kept eigenmodes
     /// ([`metric_modes_factor`]). What differs is the pair screen, whose
     /// dropped pairs have `Q_μν · max_P Q_P ≤ thresh`. Returned with the
     /// metric route that dressed it, for [`Self::with_metric_route`].
     pub(crate) fn try_pair_major_attenuated(
+        ctx: &ParallelContext,
         op: Operator,
         (obs, dfbs): (&PreparedBasis, &PreparedBasis),
         budget: crate::fock_assembly::JkBudget,
         thresh: f64,
         precision: RiKPrecision,
-        gc_rotation: Option<crate::direct_jk::GcRotate>,
+        (gc_rotation, banded): (
+            Option<crate::direct_jk::GcRotate>,
+            Option<crate::df_pair::Short>,
+        ),
     ) -> Result<Option<(std::sync::Arc<crate::df_pair::PairMajor>, DfkMetricRoute)>, FerricError>
     {
         use crate::df_pair::PairMajor;
         use ferric_integrals::operator::OperatorKind;
-        let setting = effective_metric_setting()?;
-        if !crate::df_pair::pair_layout_requested()?
-            || !matches!(
+        let what = "range-separated pair-major set-up";
+        let setting = agree_ok(ctx, effective_metric_setting(), what)?;
+        let requested = agree_ok(ctx, crate::df_pair::pair_layout_requested(), what)?;
+        let eligible = requested
+            && matches!(
                 op.kind,
                 OperatorKind::ErfCoulomb | OperatorKind::ErfcCoulomb
             )
-            || op.is_composite()
-            || device_may_take_k(obs.nbasis())
-            || square_forced()
-            || effective_precision(precision) != RiKPrecision::F64
-        {
+            && !op.is_composite()
+            && !device_may_take_k(obs.nbasis())
+            && !square_forced()
+            && effective_precision(precision) == RiKPrecision::F64;
+        if !ctx.all_true(eligible, "range-separated pair-major set-up: eligibility") {
             return Ok(None);
         }
-        let v = coulomb_metric_2c(op, dfbs)?;
+        let v = agree_ok(ctx, coulomb_metric_2c(op, dfbs), what)?;
         let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
-        let level = crate::direct_jk::GcRotate::resolve(gc_rotation)?.level();
-        let ctx = ParallelContext::for_rank(0, 1);
-        let plan = |rows: usize| {
-            PairMajor::plan_rows(
-                &ctx,
-                op,
-                (obs, dfbs),
-                (q_aux_max, thresh),
-                level,
-                (budget, rows),
-            )
-        };
-        // Sized for every aux function first: a tensor that does not fit is
-        // declined before the `O(naux³)` factorisation the aux-major route
-        // would then repeat.
-        let Some(full) = plan(dfbs.nbasis())? else {
-            return Ok(None);
-        };
+        let level = crate::direct_jk::GcRotate::resolve(gc_rotation);
+        let level = agree_ok(ctx, level, what)?.level();
+        let plan = PairMajor::plan_layout(op, (obs, dfbs), (q_aux_max, thresh), level);
+        let mut plan = agree_ok(ctx, plan, what)?;
+        let kept = (crate::fock_assembly::RSH_RI_K_LOCAL, banded);
         let linv = if attempts_cholesky(op, setting) {
             timed_certified_cholesky(&v)
         } else {
             None
         };
-        let (tensor, route) = match linv {
-            Some(linv) => (full.build(&linv)?, DfkMetricRoute::Cholesky),
+        let certified = all_ranks_vote_cholesky(Some(ctx), linv.is_some());
+        let (tensor, route) = match linv.filter(|_| certified) {
+            Some(linv) => {
+                plan.keep(ctx, budget, dfbs.nbasis(), kept);
+                (plan.build(&linv)?, DfkMetricRoute::Cholesky)
+            }
             None => {
-                // Replanned for the kept modes, no more than the rows that fit.
-                drop(full);
-                let m = metric_modes_factor(op, dfbs, &v)?;
-                let Some(plan) = plan(m.nrows())? else {
-                    return Ok(None);
-                };
+                let m = agree_ok(ctx, metric_modes_factor(op, dfbs, &v), what)?;
+                let m = root_modes(ctx, m);
+                plan.keep(ctx, budget, m.nrows(), kept);
                 (plan.build_modes(&m)?, DfkMetricRoute::Eigh)
             }
         };
@@ -833,8 +823,15 @@ impl<'a> DfK<'a> {
     ) -> Result<Option<Self>, FerricError> {
         let budget = usize::MAX / 4;
         let route = crate::fock_assembly::JkBudget::explicit(budget);
-        let tensor =
-            Self::try_pair_major_attenuated(op, bases, route, thresh, RiKPrecision::F64, None)?;
+        let tensor = Self::try_pair_major_attenuated(
+            &ParallelContext::for_rank(0, 1),
+            op,
+            bases,
+            route,
+            thresh,
+            RiKPrecision::F64,
+            (None, None),
+        )?;
         tensor
             .map(|(t, route)| {
                 Self::from_pair_major(t, budget, None)
@@ -866,7 +863,7 @@ impl<'a> DfK<'a> {
 
     /// A one-rank DF-K on the pair-major tensor of `(op, obs, dfbs)` with the
     /// Schwarz threshold `thresh`, when [`Self::try_pair_major`] takes the
-    /// route under an unbounded budget; `None` when it declines. Test hook.
+    /// route; `None` when it declines. Test hook.
     #[doc(hidden)]
     pub fn pair_major_for_test(
         op: Operator,
@@ -1501,6 +1498,25 @@ fn metric_modes_factor(
     }
     crate::raw_handoff::offer_metric(op, dfbs, v, evals, evecs);
     Ok(m)
+}
+
+/// Rank 0's `modes × naux` factor on every rank of `ctx`, its number of modes
+/// first: two ranks' eigensolvers may round a mode to either side of the cut.
+/// A collective.
+fn root_modes(ctx: &ParallelContext, m: Array2<f64>) -> Array2<f64> {
+    if !ctx.reduces() {
+        return m;
+    }
+    let mut modes = [m.nrows() as f64];
+    ctx.broadcast_from_root(&mut modes);
+    let modes = modes[0] as usize;
+    let mut m = if m.nrows() == modes {
+        m.as_standard_layout().into_owned()
+    } else {
+        Array2::zeros((modes, m.ncols()))
+    };
+    ctx.broadcast_from_root(m.as_slice_mut().expect("standard layout"));
+    m
 }
 
 fn v_inv_sqrt_lindep(

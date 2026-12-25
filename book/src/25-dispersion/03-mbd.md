@@ -1,6 +1,6 @@
 # Many-body dispersion {#mbd}
 
-<!-- status: edit; registry: mbd -->
+<!-- status: edit; registry: mbd, mbd-gradient -->
 
 A pairwise $C_6$ sum gives each atom a fixed polarizability and lets each
 pair interact as if the other atoms were absent. In a molecule they are not
@@ -537,42 +537,39 @@ finite differences.
 ### On an SCF density {#mbd-gradient-scf-density}
 
 On an SCF density the volume ratios move with the nuclei too. The volumes
-$v_A = \sum_g\Delta V\,w_A(\mathbf r_g)\rho(\mathbf r_g)|\mathbf r_g - \mathbf R_A|^3$,
-with Hirshfeld weights $w_A = \rho^0_A/(\sum_C\rho^0_C + 10^{-12})$, are
-integrated on a cubic lattice anchored to the centroid of the nuclei, and
-the free-atom volumes on the same lattice, cached per element. Why a lattice
-and not the Becke grid of the TS $C_6$ path? A lattice that moves rigidly
-makes the lattice term below a single translation identity. With
+$v_A = \sum_gW_g\,w_A(\mathbf r_g)\rho(\mathbf r_g)|\mathbf r_g - \mathbf R_A|^3$,
+with Hirshfeld weights $w_A = \rho^0_A/\sum_C\rho^0_C$, are the ones of the
+TS $C_6$ path (@sec:casimir-polder-c6-volume-ratio), for the molecule and for
+the free atoms, which are cached per element. The free atoms are spherical and
+not spin-polarised, and they give both $\rho^0_A$ and $v_A^{\mathrm{free}}$.
+Each grid point sits at a fixed
+offset from one nucleus and $W_g$ is its Becke weight. The offsets depend on
+the elements of the molecule only (one radial scale for all atoms,
+@sec:casimir-polder-c6-volume-ratio). Points move with their
+atoms and none appears or disappears, so the energy is a smooth function of
+the nuclear positions. With
 $c_A = (\partial E/\partial\varrho_A)/v_A^{\mathrm{free}}$,
 `mbd_rsscs_for_scf` assembles
 
-$$ \frac{dE}{d\mathbf R_B} = \frac{\partial E}{\partial\mathbf R_B}\Big|_r + \sum_Ac_A\frac{\partial v_A}{\partial\mathbf R_B}\Big|_{D,\ \text{lattice}} + \mathcal O_B - \frac1N\sum_C\sum_Ac_A\frac{\partial v_A}{\partial\mathbf R_C}\Big|_{D,\ \text{lattice}} + \sum_{ai}Z_{ai}\frac{\partial F_{ai}}{\partial\mathbf R_B} , $$
+$$ \frac{dE}{d\mathbf R_B} = \frac{\partial E}{\partial\mathbf R_B}\Big|_r + \sum_Ac_A\frac{dv_A}{d\mathbf R_B}\Big|_{D} + \mathcal O_B + \sum_{ai}Z_{ai}\frac{\partial F_{ai}}{\partial\mathbf R_B} , $$
 
 term by term:
 
 | Term | What it carries | Function |
 |---|---|---|
 | explicit | $\partial E/\partial\mathbf R_B$ at fixed volume ratios | `mbd_rsscs_gradient` |
-| Hirshfeld volumes | $\sum_Ac_A\,\partial v_A/\partial\mathbf R_B$ at fixed density and lattice, $c_A = (\partial E/\partial\varrho_A)/v_A^{\mathrm{free}}$ | `ferric-scf/src/properties/hirshfeld_grid.rs::hirshfeld_volume_gradient` |
+| Hirshfeld volumes | $\sum_Ac_A\,dv_A/d\mathbf R_B$ at fixed density matrix, the grid moving with the atoms, $c_A = (\partial E/\partial\varrho_A)/v_A^{\mathrm{free}}$ | `ferric-scf/src/properties/hirshfeld_grid.rs::hirshfeld_volume_gradient` |
 | orthonormality | $-\tfrac12\operatorname{tr}[\mathbf Q\mathbf D\mathbf S^x\mathbf D]$ (per spin for UKS; a closed–open term for ROKS), $\mathbf Q = \partial(\sum_Ac_Av_A)/\partial\mathbf D$ | `ferric-rpa/src/dispersion/mbd_scf.rs::orthonormality_term` |
-| lattice | the volume lattice (`ferric-scf/src/properties/hirshfeld_grid.rs::mbd_volume_grid`, centred on the atom centroid) moves by $1/N$ of each displacement; translation invariance turns this into minus $1/N$ of the summed fixed-lattice term | `mbd_rsscs_for_scf` |
 | relaxation | $\sum_{ai}Z_{ai}\,\partial F_{ai}/\partial\mathbf R_B$ with the Kohn–Sham Z-vector driven by $\mathbf Q$ | `ferric_scf::zvector_ks` |
 
-The free-atom volumes use the same lattice
-(`FreeAtomVolumeQuadrature::Lattice`), so a lattice error in the free-atom
-denominator cancels against the same error in the molecular volumes. The
+The
 density derivative is
 `ferric-scf/src/properties/hirshfeld_grid.rs::hirshfeld_volume_density_derivative`:
 
-$$ \mathbf Q = \frac{\partial\big(\sum_Ac_Av_A\big)}{\partial\mathbf D} = \sum_g\Delta V\,\phi(\mathbf r_g)\,\chi_\mu(\mathbf r_g)\chi_\nu(\mathbf r_g), \qquad \phi(\mathbf r) = \sum_Ac_Aw_A(\mathbf r)\,|\mathbf r - \mathbf R_A|^3 . $$
+$$ \mathbf Q = \frac{\partial\big(\sum_Ac_Av_A\big)}{\partial\mathbf D} = \sum_gW_g\,\phi(\mathbf r_g)\,\chi_\mu(\mathbf r_g)\chi_\nu(\mathbf r_g), \qquad \phi(\mathbf r) = \sum_Ac_Aw_A(\mathbf r)\,|\mathbf r - \mathbf R_A|^3 . $$
 
-Each term answers one way the volumes can move. The AOs and proatoms move
-with their atoms (volumes). Differentiating $v_A$ at a fixed lattice point
-gives three terms per point, with $\mathbf d_B = \mathbf r - \mathbf R_B$,
-$\ell_B = |\mathbf d_B|$ and $\mathbf g_B = \partial\rho^0_B/\partial\mathbf R_B$:
-the density term $-2\Delta V\,\phi\sum_{\mu\in B}\nabla\chi_\mu(\mathbf D\chi)_\mu$,
-the weight term $\Delta V\rho\,(c_B\ell_B^3 - \phi)\,\mathbf g_B/(\sum_C\rho^0_C + 10^{-12})$,
-and the radial term $-3\Delta V\rho\,c_Bw_B\ell_B\,\mathbf d_B$. The occupied orbitals follow their basis
+Each term answers one way the volumes can move. The AOs, proatoms and
+grid points move with their atoms (volumes, @sec:mbd-gradient-hirshfeld-volumes). The occupied orbitals follow their basis
 functions and are Löwdin re-orthonormalized, $\delta C_o = -\tfrac12C_oS^x_{oo}$
 (orthonormality). For a closed shell, $\mathbf D = 2C_oC_o^{\mathsf T}$,
 $\delta\mathbf D = -\tfrac12\mathbf D\mathbf S^x\mathbf D$ and
@@ -585,22 +582,20 @@ orthonormalized as one set, $\mathcal O = -\operatorname{tr}[\mathbf S^x\mathbf 
 with $\mathbf W_Q$ of the box below. The code first checks $\mathbf D\mathbf S\mathbf D = 2\mathbf D$
 for a closed shell, $\mathbf D_\sigma\mathbf S\mathbf D_\sigma = \mathbf D_\sigma$
 per spin, and $\mathbf D_\alpha\mathbf S\mathbf D_\beta = \mathbf D_\beta$ for
-ROKS. Moving all atoms and the lattice together leaves $v_A$ unchanged at
-fixed density, so the lattice shift contributes minus $1/N$ of the summed
-fixed-lattice term to every atom (lattice). The density itself relaxes
+ROKS. The density itself relaxes
 (relaxation): `ferric-scf/src/zvector_ks.rs::{relaxation_gradient_closed,relaxation_gradient_unrestricted,relaxation_gradient_roks}`
 solve the Kohn–Sham Z-vector with $\mathbf Q$ as the right-hand side. The
-first four terms, without the relaxation, are returned as the result field
+first three terms, without the relaxation, are returned as the result field
 `gradient_unrelaxed`. MBD depends on the total density, so both spins see the same
 $\mathbf Q$. The Z-vector derivation is section @sec:ks-zvector. A reference the Z-vector does
 not support is an error; no unrelaxed gradient is returned as the exact
 one.
 
 The total is checked against central finite differences of the full
-SCF + MBD energy (@sec:mbd-options-anchors). The orthonormality and lattice terms are also
-proved on their own:
+SCF + MBD energy (@sec:mbd-options-anchors). The orthonormality term is also
+proved on its own:
 
-> **Verified** · the orthonormality and lattice terms
+> **Verified** · the orthonormality term
 >
 > With $\delta C_o = -\tfrac12C_oS^x_{oo}$ (Löwdin), the change of
 > $\operatorname{tr}[\mathbf Q\mathbf D]$ along an overlap derivative equals
@@ -608,25 +603,166 @@ proved on their own:
 > $2.2\times10^{-12}$ and $1.2\times10^{-12}$ (bar $10^{-9}$); the ROKS form
 > $-\operatorname{tr}[\mathbf S^x\mathbf W_Q]$,
 > $\mathbf W_Q = \mathbf D_\alpha\mathbf Q\mathbf D_\alpha + \mathbf P_c\mathbf Q\mathbf P_c + \tfrac12(\mathbf P_c\mathbf Q\mathbf P_o + \mathbf P_o\mathbf Q\mathbf P_c)$,
-> orthonormalizes the closed and open orbitals as one set. On a toy volume
-> sum with a centroid-anchored lattice, the fixed-lattice term minus $1/N$ of
-> its atom sum equals the total derivative to $3.2\times10^{-11}$ relative
-> (bar $10^{-8}$) while the lattice term is 7.5% of the gradient.
+> orthonormalizes the closed and open orbitals as one set.
 >
 > | | |
 > |---|---|
-> | Proof | `scripts/mbd_coupled_dipole_sympy.py`, checks `orthonormality-term`, `lattice-term` |
-> | Negative control | the runner uses $-1$ for the closed-shell $-\tfrac12$, drops the closed–open term of $\mathbf W_Q$, drops the $-1/N$ lattice shift; each turns its check red |
+> | Proof | `scripts/mbd_coupled_dipole_sympy.py`, check `orthonormality-term` |
+> | Negative control | the runner uses $-1$ for the closed-shell $-\tfrac12$, drops the closed–open term of $\mathbf W_Q$; each turns its check red |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
 > | Code | `ferric-rpa/src/dispersion/mbd_scf.rs::orthonormality_term`, `ferric-rpa/src/dispersion/mbd_scf.rs::mbd_rsscs_for_scf` |
 > | Code test | `mbd_exact_gradient_matches_fd_of_full_scf_pipeline` in `crates/ferric-rpa/tests/mbd_scf_gradient.rs` |
 >
 > <!-- verified: id=disp.mbd.scf-terms; script=scripts/mbd_coupled_dipole_sympy.py; claim=orthonormality-term; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-rpa/src/dispersion/mbd_scf.rs::{orthonormality_term,mbd_rsscs_for_scf}; rust_test=ferric-rpa/tests/mbd_scf_gradient.rs::mbd_exact_gradient_matches_fd_of_full_scf_pipeline; registry=mbd -->
 
-The Hirshfeld volume term and the Z-vector are not transcribed by the
-script; they rest on `hirshfeld_volume_gradient_matches_fd_slater_proatom`
-and the full-pipeline difference tests: central differences of the full
-SCF + MBD energy in `crates/ferric-rpa/tests/mbd_scf_gradient.rs` (RKS,
+### The Hirshfeld volumes and the relaxation {#mbd-gradient-hirshfeld-volumes}
+
+What is left to derive is $dv_A/d\mathbf R_B$, the matrix $\mathbf Q$, and why
+the four terms add up to the total derivative.
+
+**One fixed point.** Fix a point $\mathbf r$ and the density matrix
+$\mathbf D$. Write $p_A(\ell)$ for the proatom density,
+$T = \sum_Cp_C(\ell_C)$, and
+$\mathbf d_A = \mathbf r - \mathbf R_A$, $\ell_A = |\mathbf d_A|$. The point
+contributes $W\phi\,\rho$ to $\sum_Ac_Av_A$, with
+
+$$ \phi = \sum_Ac_Aw_A\ell_A^3, \qquad w_A = \frac{p_A}{T}, \qquad \rho = \sum_{\mu\nu}D_{\mu\nu}\chi_\mu\chi_\nu . $$
+
+Move atom $B$. Three factors change.
+
+1. *The density.* A function on $B$ depends on $\mathbf r - \mathbf R_B$, so
+   $\partial\chi_\mu/\partial\mathbf R_B = -\nabla\chi_\mu$. Both factors of
+   $\chi_\mu\chi_\nu$ can sit on $B$, which gives
+   $\partial\rho/\partial\mathbf R_B = -2\sum_{\mu\in B}\nabla\chi_\mu\,(\mathbf D^{\mathrm s}\boldsymbol\chi)_\mu$
+   with $\mathbf D^{\mathrm s} = \tfrac12(\mathbf D + \mathbf D^{\mathsf T})$.
+2. *The weights.* Only $p_B$ moves, by
+   $\mathbf g_B = \partial p_B/\partial\mathbf R_B = -p_B'(\ell_B)\,\mathbf d_B/\ell_B$.
+   It is in the numerator of $w_B$ and in every denominator:
+   $\partial w_A/\partial\mathbf R_B = (\delta_{AB} - w_A)\,\mathbf g_B/T$.
+   Sum over $A$ with $c_A\ell_A^3$: the Kronecker delta leaves
+   $c_B\ell_B^3$ and the rest is $-\phi$.
+3. *The radius.* $\partial\ell_B^3/\partial\mathbf R_B = -3\ell_B\,\mathbf d_B$.
+
+Their sum is
+
+$$ \mathbf t_B = \frac{\partial(\phi\rho)}{\partial\mathbf R_B} = -2\phi\sum_{\mu\in B}\nabla\chi_\mu(\mathbf D^{\mathrm s}\boldsymbol\chi)_\mu + \rho\,\frac{c_B\ell_B^3 - \phi}{T}\,\mathbf g_B - 3\rho\,c_Bw_B\ell_B\,\mathbf d_B . \label{eq:mbd-hirshfeld-point-gradient} $$
+
+**The moving grid.** Point $g$ sits at a fixed offset from its home atom
+$H(g)$. The integrand depends on the differences $\mathbf r - \mathbf R_C$
+only, so moving the point alone changes $\phi\rho$ by $-\sum_C\mathbf t_C$ per
+unit displacement. Its Becke weight depends on all nuclei (@sec:xc-gradient-becke-weight-derivative).
+Together
+
+$$ \sum_Ac_A\frac{dv_A}{d\mathbf R_B}\Big|_{D} = \sum_g\Big[W_g\Big(\mathbf t_B - \delta_{B,H(g)}\sum_C\mathbf t_C\Big) + \frac{dW_g}{d\mathbf R_B}\,\phi\rho\Big] . \label{eq:mbd-hirshfeld-volume-gradient} $$
+
+This differentiates the sum the energy evaluates and not the integral it
+approximates, and its sum over $B$ is zero. The lines of
+`ferric-scf/src/properties/hirshfeld_grid.rs::hirshfeld_volume_gradient` for
+the weight and radius terms:
+
+<!-- excerpt: ferric-scf/src/properties/hirshfeld_grid.rs::hirshfeld_volume_gradient -->
+```rust
+if a.r > NUCLEUS_TOL {
+    let slope = -a.drho0 / den / a.r;
+    let f = w_rho * (de_dv[b] * a.r3() - q) * slope;
+    for k in 0..3 {
+        ride(b, p.home_atom, k, f * a.d[k]);
+    }
+}
+// (iii)
+let f3 = -3.0 * w_rho * de_dv[b] * (a.rho0 / den) * a.r;
+```
+
+`ride(b, home, k, t)` adds $t$ to atom $b$ and takes it from the home atom.
+
+| Symbol | Code |
+|---|---|
+| $\phi$, $W\rho$, $T$ | `q`, `w_rho`, `den` |
+| $c_B$, $p_B$, $p_B'$ | `de_dv[b]`, `a.rho0`, `a.drho0` |
+| $\mathbf d_B$, $\ell_B$, $\ell_B^3$ | `a.d`, `a.r`, `a.r3()` |
+
+What is $\mathbf g_B$ on a grid point that sits on a nucleus? A Slater
+proatom has a cusp there and $\mathbf d_B/\ell_B$ has no direction. The code
+sets the term to zero within $10^{-9}$ Bohr. Because $p_B$ is even in
+$\mathbf d_B$, zero is also what a central difference gives.
+
+**The density derivative.** At fixed nuclei $\phi$ does not depend on
+$\mathbf D$, and $\rho$ is linear in it, so
+$Q_{\mu\nu} = \sum_gW_g\phi\,\chi_\mu\chi_\nu$, the matrix above.
+
+**The sum.** Let $E(\mathbf R, \boldsymbol\varrho)$ be the energy as a function
+of positions and ratios. The volumes depend on the nuclei directly and through
+the density, so
+
+$$ \frac{dE}{d\mathbf R_B} = \frac{\partial E}{\partial\mathbf R_B}\Big|_\varrho + \sum_Ac_A\frac{dv_A}{d\mathbf R_B}\Big|_{D} + \operatorname{tr}\Big[\mathbf Q\,\frac{d\mathbf D}{d\mathbf R_B}\Big] . \label{eq:mbd-gradient-chain} $$
+
+The density derivative splits as in @sec:ks-zvector-split. The part that keeps the occupied orbitals orthonormal
+gives $\mathcal O_B$. The rotation $\kappa$ that restores the
+Brillouin condition gives
+$\sum_{ai}Z_{ai}\,\partial F_{ai}/\partial\mathbf R_B$, with the right-hand
+sides of the linear equations
+
+$$ \text{RKS: } HZ = -4\,\mathbf C_v^{\mathsf T}\mathbf Q\mathbf C_o, \qquad \text{UKS: } (HZ)_\sigma = -2\,\mathbf C_{v\sigma}^{\mathsf T}\mathbf Q\mathbf C_{o\sigma} . $$
+
+The factor halves because one spin orbital holds one electron. The ROKS
+blocks are in @sec:ks-zvector.
+
+**Why the grid is atom-centred.** On a box lattice that ends a fixed distance
+from the outermost atom, a row of points appears or disappears as the atoms
+move, and the energy jumps by what the row carries. For water at
+PBE/def2-SVPD with a 6 Bohr margin and 0.2 Bohr spacing the jumps are
+$5$–$6\times10^{-8}$ Ha, one of them at every planar geometry, and no analytic
+gradient sees them. A smooth window at the edge would have to lie beyond 16
+Bohr for lithium and sodium. With the atom-centred grid, second differences of
+the energy over $2\times10^{-4}$ Bohr are at most $1.8\times10^{-12}$ Ha along
+the same path.
+
+> **Verified equation @eq:mbd-hirshfeld-volume-gradient** · the volume gradient, point by point
+>
+> For three atoms with undefined proatoms $p_A(\ell)$, undefined basis
+> functions and a density matrix that is not symmetric, the derivative of
+> $\phi\rho$ minus the three terms of
+> (@eq:mbd-hirshfeld-point-gradient) expands to zero in all nine directions.
+> $\partial(\phi\rho)/\partial D_{\mu\nu} = \phi\chi_\mu\chi_\nu$ in the same
+> way. The transcribed loop equals a finite difference of the transcribed
+> volumes on a moving Becke grid to $9.2\times10^{-12}$ relative (bar
+> $10^{-9}$), and a point on a nucleus agrees with the central difference.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/mbd_hirshfeld_gradient_sympy.py`, checks `volume-point-terms`, `density-derivative`, `volume-gradient-vs-fd`, `nucleus-guard` |
+> | Negative control | the runner drops $-\phi$ from the weight term, uses 2 for the 3 of the radius term, uses $\mathbf D$ for $\mathbf D^{\mathrm s}$, drops the motion of the points; each turns its check red |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-scf/src/properties/hirshfeld_grid.rs::{hirshfeld_volume_gradient,hirshfeld_volume_density_derivative}` |
+> | Code test | `mbd_exact_gradient_matches_fd_of_full_scf_pipeline` in `crates/ferric-rpa/tests/mbd_scf_gradient.rs` |
+>
+> <!-- verified: id=disp.mbd.volume-gradient; script=scripts/mbd_hirshfeld_gradient_sympy.py; claim=volume-point-terms; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/properties/hirshfeld_grid.rs::{hirshfeld_volume_gradient,hirshfeld_volume_density_derivative}; rust_test=ferric-rpa/tests/mbd_scf_gradient.rs::mbd_exact_gradient_matches_fd_of_full_scf_pipeline; registry=mbd-gradient -->
+
+> **Verified equation @eq:mbd-gradient-chain** · the terms against a full SCF
+>
+> A three-atom model with exact s-Gaussian integrals and a hybrid with half
+> of the exact exchange is converged at every displaced geometry, its volumes
+> are integrated on the moving Becke grid, and a pair energy of the ratios
+> stands in for $E_{\mathrm{MBD}}$, whose own derivatives the box above on the
+> backward pass proves. The sum of the terms equals the finite difference
+> to $8.8\times10^{-12}$ relative for a closed shell and
+> $9.6\times10^{-12}$ for a doublet (bar $10^{-7}$). The motion of the grid is
+> 2% of the gradient.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/mbd_hirshfeld_gradient_sympy.py`, checks `pipeline-rks`, `pipeline-uks`, `terms-nonzero` |
+> | Negative control | the runner uses $-4$ in the UKS right-hand side and drops the motion of the points; each turns its check red |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-rpa/src/dispersion/mbd_scf.rs::mbd_rsscs_for_scf`, `ferric-scf/src/zvector_ks.rs::{relaxation_gradient_closed,relaxation_gradient_unrestricted}` |
+> | Code test | `mbd_exact_gradient_matches_fd_of_full_scf_pipeline` in `crates/ferric-rpa/tests/mbd_scf_gradient.rs` |
+>
+> <!-- verified: id=disp.mbd.gradient-chain; script=scripts/mbd_hirshfeld_gradient_sympy.py; claim=pipeline-rks; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-rpa/src/dispersion/mbd_scf.rs::mbd_rsscs_for_scf, ferric-scf/src/zvector_ks.rs::{relaxation_gradient_closed,relaxation_gradient_unrestricted}; rust_test=ferric-rpa/tests/mbd_scf_gradient.rs::mbd_exact_gradient_matches_fd_of_full_scf_pipeline; registry=mbd-gradient -->
+
+The model has no exchange-correlation grid; the kernel $f_{xc}$ in $H$ is
+checked in @sec:ks-zvector. In ferric, central differences of the full
+SCF + MBD energy test the assembled gradient:
+`crates/ferric-rpa/tests/mbd_scf_gradient.rs` (RKS,
 $\le 3.5\times10^{-9}$ Ha/Bohr at 6-31G),
 `crates/ferric-rpa/tests/mbd_scf_gradient_uks.rs` (UKS) and
 `crates/ferric-rpa/tests/mbd_scf_gradient_roks.rs` (ROKS).
@@ -662,7 +798,7 @@ a measurement recorded in that documentation, not pinned by a test.
 
 | Step | Quantity | Cost | Function |
 |---|---|---|---|
-| 1 | Hirshfeld volumes of the SCF density and of each free atom on one lattice (free-atom SCFs cached per element) | grid × basis | `ferric-rpa/src/dispersion/mbd_scf.rs::MbdFreeAtomCache`, `ferric-scf/src/properties/hirshfeld_grid.rs::atomic_effective_volumes_hirshfeld_on_grid` |
+| 1 | Hirshfeld volumes of the SCF density and of each free atom (free-atom SCFs cached per element) | grid × basis | `ferric-rpa/src/dispersion/mbd_scf.rs::MbdFreeAtomCache`, `ferric-scf/src/properties/hirshfeld_grid.rs::atomic_effective_volumes_hirshfeld` |
 | 2 | TS inputs (@eq:mbd-1) | $N$ | `ferric-rpa/src/dispersion/mbd_rsscs.rs::ts_params_from_volume_ratios` |
 | 3 | per node: $\mathbf C(u_k)$, inverse, (@eq:disp-mbd-rsscs-screening) | $16\,(3N)^3$ | `rsscs_screen` |
 | 4 | (@eq:mbd-6), $\mathbf H$, eigensolve, (@eq:mbd-7) | $(3N)^3$ | `rsscs_forward` |
@@ -701,8 +837,6 @@ nuclear gradient" and "TS C6 and MBD@TS"):
   eigenvalue of $\mathbf H$) is an error; no substitute number is returned.
 - The exact SCF gradient needs a Kohn–Sham Z-vector for the functional;
   `mbd_rsscs_for_scf` names the reason when there is none.
-- The Hirshfeld volume gradient and the Z-vector relaxation of @sec:mbd-gradient rest
-  on finite-difference tests, not on a proof script.
 
 ## Sources {#mbd-sources}
 
@@ -710,8 +844,9 @@ nuclear gradient" and "TS C6 and MBD@TS"):
 |---|---|
 | `crates/ferric-rpa/src/dispersion/mbd_rsscs.rs` (module doc and loops) | (@eq:mbd-1)–(@eq:disp-mbd-adjoint-seed) |
 | `crates/ferric-rpa/src/dispersion/mbd_scf.rs` (module doc) | the SCF gradient terms |
+| `crates/ferric-scf/src/properties/hirshfeld_grid.rs` | (@eq:mbd-hirshfeld-volume-gradient) |
 | `crates/ferric-rpa/src/dispersion/mbd.rs` | (@eq:mbd-10) |
-| `scripts/mbd_coupled_dipole_sympy.py` | verified boxes |
+| `scripts/mbd_coupled_dipole_sympy.py`, `scripts/mbd_hirshfeld_gradient_sympy.py` | verified boxes |
 | `site/src/reference/validation.md` | anchors |
 
 Changes from the sources: the code and its docs write the imaginary frequency

@@ -7,7 +7,8 @@
 //! Atom-centred Treutler–Ahlrichs M4 radial × Lebedev grids on the CELL's
 //! atoms only (ferric's molecular radial/angular rules), each point weighted by
 //! its home atom's fuzzy-cell weight evaluated in the INFINITE crystal: the
-//! cell functions run over every IMAGE atom within a cutoff `D` of the point
+//! cell functions run over every IMAGE atom that affects the weight at the
+//! point, or, when a cutoff `D` is named, every one within `D` of it
 //! ([`ferric_dft::becke::partition_weight_over`]). With `w_{A,L}` the weight
 //! of image `A + L`, translation covariance gives `w_{A,L}(r) = w_{A,0}(r − L)`
 //! and `Σ_{A,L} w_{A,L} = 1`, so for a lattice-periodic `f`
@@ -24,23 +25,27 @@
 //! smaller `D` with [`PeriodicDftError::NeighbourCutoffTooSmall`].
 //!
 //! Partition: SSF by default ([`PartitionScheme::Ssf`]), Becke available.
-//! SSF has compact support: an image `B` at distance `d_B` from a point can
-//! carry weight only if `d_B < κ d_min`, `d_min` the distance to the
+//! SSF has compact support, in two steps. An image `B` at distance `d_B` from a
+//! point has weight only if `d_B < κ d_min`, `d_min` the distance to the
 //! point's nearest atom and `κ = (1 + m*)/(1 − m*)` with `m*` the `μ` at
 //! which the size-adjusted `ν` reaches 0.64 (`κ = 4.56` for equal radii,
-//! 5.3 for C–O, 9.6 at the clipped `|a| = ½`, e.g. Li–H). A cutoff `D`
-//! reproduces the untruncated SSF weights only once it exceeds about `κ`
-//! times the covering radius; below that the weights are still a partition
-//! of unity but jump wherever an image crosses `D` from a point, and the
-//! quadrature of those jumps converges erratically with the grid. The
-//! automatic `D` (floor [`DEFAULT_NEIGHBOUR_CUTOFF`]) is below that bound
-//! for typical cells: on H2 a = 4 the D = 10 weights differ from the D = 24
-//! ones by up to 6.9e-4 at (150, 590); on dry ice (cc-pVDZ, covering radius
-//! 4.24 Bohr) the fixed-density `E_xc` moves 3.2e-6 Ha between 200 and 250
-//! radial shells at D = 10 and 7e-9 at D = 20 or with a 2 Bohr
-//! [`PeriodicGridConfig::neighbour_switch`]
-//! (wiki/notes/dryice-pbe-mismatch-2026-11-12.md). In a 20+ Bohr box the
-//! periodic SSF weights reproduce the molecular ones to 1e-16.
+//! 5.3 for C–O, 9.6 at the clipped `|a| = ½`, e.g. Li–H). It is still a factor
+//! in the cell function of every atom `E` with `d_B < κ d_E`, so the weights
+//! need images out to `κ` times the farthest atom WITH weight, at most
+//! `κ² d_min` (book, `ssf-support`). By default each point gets the list that
+//! this gives, [`ferric_dft::becke::SsfReach::support`]: the weights are those
+//! of the infinite crystal and vary smoothly with the atoms and the cell.
+//!
+//! A named `D` ([`PeriodicGridConfig::neighbour_cutoff`]) is a hard mask
+//! instead. Below the support the weights are still a partition of unity, but
+//! they jump wherever an image crosses `D` from a point, and the quadrature of
+//! those jumps converges erratically with the grid: on dry ice (cc-pVDZ,
+//! covering radius 4.24 Bohr) the fixed-density `E_xc` moves 3.2e-6 Ha between
+//! 200 and 250 radial shells at D = 10 and 7e-9 at D = 20. A
+//! [`PeriodicGridConfig::neighbour_switch`] smooths the mask. Becke's cell
+//! functions have no compact support, so that partition always uses a mask,
+//! with floor [`DEFAULT_NEIGHBOUR_CUTOFF`]. In a 20+ Bohr box the periodic SSF
+//! weights reproduce the molecular ones to 1e-16.
 //!
 //! # Default grid: (75, 302), NOT the molecular (75, 110)
 //!
@@ -113,6 +118,7 @@ use ferric_core::FerricError;
 use ferric_dft::becke::{
     partition_weight_over, partition_weight_over_and_grad, partition_weight_over_switched,
     partition_weight_over_switched_and_grad, NeighbourAtom, NeighbourSwitch, PartitionScheme,
+    SsfReach, SsfSupport,
 };
 use ferric_dft::density_on_grid::{
     eval_density_closed, eval_density_uks, eval_tau_closed, eval_tau_uks,
@@ -144,9 +150,9 @@ use rayon::prelude::*;
 pub const DEFAULT_PERIODIC_N_RADIAL: usize = 75;
 /// Default Lebedev order (module doc); 434 / 590 are refinement grids.
 pub const DEFAULT_PERIODIC_N_ANGULAR: usize = 302;
-/// Floor of the automatic neighbour cutoff `D` (Bohr), the prototype's value
-/// for H2 a = 4. It does not reach the SSF support on that cell (D = 10 and
-/// D = 24 weights differ by up to 6.9e-4 at (150, 590)); see the module doc.
+/// Floor of the automatic neighbour cutoff `D` (Bohr) where a mask is used
+/// without naming `D`: the Becke partition, or a `neighbour_switch`. The
+/// default SSF grid has no `D` (module doc).
 pub const DEFAULT_NEIGHBOUR_CUTOFF: f64 = 10.0;
 /// Default AO truncation: every image shell whose value and gradient bound
 /// is below this at a point is skipped (prototype `ao_thresh`).
@@ -265,6 +271,13 @@ fn cart_to_frac(b: &[[f64; 3]; 3], d: [f64; 3]) -> [f64; 3] {
     ]
 }
 
+/// Fractional offset of `p` from the image of the atom at `atom` that
+/// rounding picks: each component within ½, so close to the nearest image but
+/// not always it. `b` is the reciprocal lattice.
+fn rounded_offset(b: &[[f64; 3]; 3], atom: &[f64; 3], p: &[f64; 3]) -> [f64; 3] {
+    cart_to_frac(b, [p[0] - atom[0], p[1] - atom[1], p[2] - atom[2]]).map(|f| f - f.round())
+}
+
 /// Upper bound (Bohr) on the covering radius of the cell's atom lattice,
 /// `max_r min_{A, L} |r − R_A − L|` — the smallest neighbour cutoff `D` for
 /// which every point of space has an atom within `D`.
@@ -305,12 +318,7 @@ pub fn covering_radius_bound(cell: &Cell) -> f64 {
             let p = frac_to_cart(a, f);
             let mut near = f64::INFINITY;
             for r in &pos {
-                let fr = cart_to_frac(&b, [p[0] - r[0], p[1] - r[1], p[2] - r[2]]);
-                let base = [
-                    fr[0] - fr[0].round(),
-                    fr[1] - fr[1].round(),
-                    fr[2] - fr[2].round(),
-                ];
+                let base = rounded_offset(&b, r, &p);
                 for n0 in -1..=1 {
                     for n1 in -1..=1 {
                         for n2 in -1..=1 {
@@ -342,9 +350,12 @@ pub struct PeriodicGridConfig {
     pub n_angular: usize,
     /// Fuzzy-cell partition (default SSF).
     pub partition: PartitionScheme,
-    /// Neighbour cutoff `D` (Bohr). `None` = `max(DEFAULT_NEIGHBOUR_CUTOFF,
-    /// covering_radius_bound)`; `Some(d)` is validated against
-    /// [`covering_radius_bound`] (typed error if smaller).
+    /// Neighbour cutoff `D` (Bohr). `None` = the exact SSF support of every
+    /// point ([`PeriodicGridConfig::exact_support`]); where that does not
+    /// apply (Becke, or a `neighbour_switch`),
+    /// `max(DEFAULT_NEIGHBOUR_CUTOFF, covering_radius_bound)`. `Some(d)` is a
+    /// hard mask, validated against [`covering_radius_bound`] (typed error if
+    /// smaller).
     pub neighbour_cutoff: Option<f64>,
     /// Width `W` (Bohr) of the smooth taper on the neighbour mask: an image
     /// atom at distance `d` from a point takes part in the partition with
@@ -352,7 +363,7 @@ pub struct PeriodicGridConfig {
     /// ([`NeighbourSwitch`], `ferric_dft::becke::partition_weight_over_switched`),
     /// so the energy, force and stress stay continuous as images cross `D`;
     /// the force and stress carry the taper's derivative. `0.0` (default) is
-    /// the hard cutoff, bit-identical to the unswitched grid. With `W > 0`
+    /// no taper. With `W > 0`
     /// the automatic `D` is `max(DEFAULT_NEIGHBOUR_CUTOFF, bound) + W` (the
     /// fully-present zone is the hard default's `D`) and an explicit `D` must
     /// satisfy `D − W >= covering_radius_bound`. The taper's energy cost is
@@ -394,6 +405,14 @@ impl PeriodicGridConfig {
             n_angular,
             ..Self::default()
         }
+    }
+
+    /// Whether the partition runs over the exact SSF support of each point: the
+    /// SSF scheme with neither a cutoff nor a taper named.
+    pub fn exact_support(&self) -> bool {
+        self.partition == PartitionScheme::Ssf
+            && self.neighbour_cutoff.is_none()
+            && self.neighbour_switch == 0.0
     }
 
     /// Rejects configurations the periodic grid does not support: any angular
@@ -441,7 +460,8 @@ impl PeriodicGridConfig {
     }
 }
 
-/// Resolve (and validate) the neighbour cutoff for `cell`: `Ok((D, bound))`.
+/// Resolve (and validate) the mask cutoff for `cell`: `Ok((D, bound))`. A grid
+/// with [`PeriodicGridConfig::exact_support`] uses no mask and does not call it.
 pub fn resolve_neighbour_cutoff(
     cell: &Cell,
     requested: Option<f64>,
@@ -454,7 +474,7 @@ pub fn resolve_neighbour_cutoff(
 /// space, so the requirement on `D` is `bound + width` (the error reports
 /// that as `required`), and the automatic value is
 /// `max(DEFAULT_NEIGHBOUR_CUTOFF, bound) + width`, so the fully-present zone
-/// is the hard default's cutoff. `width = 0` is [`resolve_neighbour_cutoff`].
+/// is the automatic hard mask. `width = 0` is [`resolve_neighbour_cutoff`].
 pub fn resolve_neighbour_cutoff_switched(
     cell: &Cell,
     requested: Option<f64>,
@@ -637,7 +657,9 @@ impl PeriodicGrid {
         self.points.is_empty()
     }
 
-    /// The neighbour cutoff `D` used (Bohr; 0 for a uniform grid).
+    /// The neighbour cutoff `D` used (Bohr); with
+    /// [`PeriodicGridConfig::exact_support`] the largest distance from a point
+    /// to an atom its weight needed; 0 for a uniform grid.
     pub fn neighbour_cutoff(&self) -> f64 {
         self.neighbour_cutoff
     }
@@ -652,8 +674,9 @@ impl PeriodicGrid {
         self.n_generated
     }
 
-    /// Mean image atoms within `D` per generated point (the O(n²) partition
-    /// cost driver).
+    /// Mean image atoms in the partition list per generated point (the
+    /// partition cost driver; 0 at a point whose weight vanishes before a list
+    /// is needed).
     pub fn mean_neighbours(&self) -> f64 {
         self.mean_neighbours
     }
@@ -663,6 +686,138 @@ impl PeriodicGrid {
     pub fn weight_sum(&self) -> f64 {
         self.points.iter().map(|g| g.weight).sum()
     }
+}
+
+/// The image atoms around one home atom, for every point of its atomic grid.
+struct ImageTable {
+    atoms: Vec<NeighbourAtom>,
+    /// The CELL atom each image belongs to.
+    cell_atom: Vec<usize>,
+    /// Distance of each image from the home atom.
+    from_home: Vec<f64>,
+    /// Index of the home atom.
+    home: usize,
+    /// Every image within this distance of the home atom is listed.
+    radius: f64,
+}
+
+/// The partition list of one point.
+struct PointNeighbours {
+    atoms: Vec<NeighbourAtom>,
+    cell_atom: Vec<usize>,
+    /// Index of the home atom.
+    home: usize,
+}
+
+impl ImageTable {
+    /// Images within `radius` of `home`, in translation order. `trans` must
+    /// hold every translation with an image that close.
+    fn new(cell: &Cell, trans: &[[f64; 3]], home: usize, radius: f64) -> Self {
+        let pos = cell.positions();
+        let mut t = Self {
+            atoms: Vec::new(),
+            cell_atom: Vec::new(),
+            from_home: Vec::new(),
+            home: usize::MAX,
+            radius,
+        };
+        for (li, l) in trans.iter().enumerate() {
+            for (b, (r_b, a)) in pos.iter().zip(&cell.mol().atoms).enumerate() {
+                let xyz = [r_b[0] + l[0], r_b[1] + l[1], r_b[2] + l[2]];
+                let d = dist3(&xyz, &pos[home]);
+                if d <= radius {
+                    if b == home && li == 0 {
+                        t.home = t.atoms.len();
+                    }
+                    t.atoms.push(NeighbourAtom { xyz, z: a.z });
+                    t.cell_atom.push(b);
+                    t.from_home.push(d);
+                }
+            }
+        }
+        debug_assert!(t.home != usize::MAX, "translations()[0] is the zero vector");
+        t
+    }
+
+    /// The same images, nearest to the home atom first (stable, so the order
+    /// of the ones in common does not depend on `radius`).
+    fn nearest_first(self) -> Self {
+        let mut order: Vec<usize> = (0..self.atoms.len()).collect();
+        order.sort_by(|&i, &j| self.from_home[i].total_cmp(&self.from_home[j]));
+        Self {
+            atoms: order.iter().map(|&i| self.atoms[i]).collect(),
+            cell_atom: order.iter().map(|&i| self.cell_atom[i]).collect(),
+            from_home: order.iter().map(|&i| self.from_home[i]).collect(),
+            home: order
+                .iter()
+                .position(|&i| i == self.home)
+                .expect("the home atom is in its own table"),
+            radius: self.radius,
+        }
+    }
+
+    fn pick(&self, list: &[usize]) -> PointNeighbours {
+        PointNeighbours {
+            atoms: list.iter().map(|&i| self.atoms[i]).collect(),
+            cell_atom: list.iter().map(|&i| self.cell_atom[i]).collect(),
+            home: list
+                .iter()
+                .position(|&i| i == self.home)
+                .expect("the home atom is in every list"),
+        }
+    }
+
+    /// The home atom and every image within `d_cut` of `xyz` (a named mask).
+    fn within(&self, xyz: [f64; 3], d_cut: f64) -> PointNeighbours {
+        let list: Vec<usize> = (0..self.atoms.len())
+            .filter(|&i| i == self.home || dist3(&self.atoms[i].xyz, &xyz) <= d_cut)
+            .collect();
+        self.pick(&list)
+    }
+
+    /// The exact SSF support at `xyz` of a [`Self::nearest_first`] table:
+    /// `Ok(None)` when the home weight is exactly 0, `Err(radius)` when the
+    /// table must reach `radius` to decide. `covering` is a distance within
+    /// which every point has an atom.
+    fn support(
+        &self,
+        reach: &SsfReach,
+        xyz: [f64; 3],
+        covering: f64,
+    ) -> Result<Option<PointNeighbours>, f64> {
+        let offset = dist3(&xyz, &self.atoms[self.home].xyz);
+        let mut known = covering;
+        loop {
+            // Images within `known` of the point are within this of the home
+            // atom (the margin is for rounding).
+            let ball = (offset + known) * (1.0 + 1e-12);
+            if ball > self.radius {
+                return Err(ball);
+            }
+            let m = self.from_home.partition_point(|&d| d <= ball);
+            match reach.support(&self.atoms[..m], self.home, xyz, known) {
+                SsfSupport::Dead => return Ok(None),
+                SsfSupport::Needs(d) => known = d,
+                SsfSupport::Atoms(list) => return Ok(Some(self.pick(&list))),
+            }
+        }
+    }
+}
+
+/// Every lattice translation with an image within `radius` of a home atom. A
+/// strained cell selects translations in its reference frame
+/// ([`Cell::strained`]), so the radius is stretched by the norm of the map.
+fn translations_covering(cell: &Cell, radius: f64) -> Result<Vec<[f64; 3]>, FerricError> {
+    let mut off = 0.0_f64;
+    for k in 0..3 {
+        let mut e = [0.0; 3];
+        e[k] = 1.0;
+        let m = cell.to_index_frame(e);
+        for x in 0..3 {
+            off += (m[x] - e[x]).powi(2);
+        }
+    }
+    cell.translations(radius * (1.0 + off.sqrt()))
 }
 
 /// Output of [`generate_points`]: the nonzero-weight points (with the
@@ -675,11 +830,208 @@ struct GeneratedPoints<T> {
     nb_total: usize,
 }
 
+/// One evaluated point of [`generate_points`].
+struct WeightedPoint<T> {
+    point: GridPoint,
+    n_neighbours: usize,
+    /// Distance to the farthest listed atom (the cutoff, with a mask).
+    furthest: f64,
+    payload: T,
+}
+
+/// Which image atoms enter the partition at a point: those within a mask, or
+/// the exact SSF support.
+struct ImageRule<'a> {
+    cell: &'a Cell,
+    /// Positions and atomic numbers of the cell atoms.
+    pos: Vec<[f64; 3]>,
+    zs: Vec<i32>,
+    recip: [[f64; 3]; 3],
+    reach: SsfReach,
+    /// The mask cutoff, or `None` for the exact SSF support.
+    mask: Option<f64>,
+    bound: f64,
+}
+
+impl<'a> ImageRule<'a> {
+    fn new(cell: &'a Cell, cfg: &PeriodicGridConfig) -> Result<Self, FerricError> {
+        let (mask, bound) = if cfg.exact_support() {
+            (None, covering_radius_bound(cell))
+        } else {
+            let (d, bound) = resolve_neighbour_cutoff_switched(
+                cell,
+                cfg.neighbour_cutoff,
+                cfg.neighbour_switch,
+            )?;
+            (Some(d), bound)
+        };
+        let zs: Vec<i32> = cell.mol().atoms.iter().map(|a| a.z).collect();
+        Ok(Self {
+            reach: SsfReach::new(&zs),
+            recip: cell.reciprocal(),
+            pos: cell.positions(),
+            cell,
+            zs,
+            mask,
+            bound,
+        })
+    }
+
+    /// Zero weight decided from one image per cell atom, before any table: a
+    /// point far from its home atom has some atom much nearer to it.
+    fn out_of_reach(&self, home: usize, xyz: &[f64; 3]) -> bool {
+        let r = dist3(xyz, &self.pos[home]);
+        r > self.bound
+            && self.pos.iter().zip(&self.zs).any(|(c, &z)| {
+                let v = frac_to_cart(self.cell.lattice(), rounded_offset(&self.recip, c, xyz));
+                r > self.reach.kappa(self.zs[home], z) * dot3(&v, &v).sqrt()
+            })
+    }
+
+    /// The partition list at `xyz`: `Ok(None)` when the weight of `home` is 0,
+    /// `Err(radius)` when `table` must reach `radius` to decide.
+    fn neighbours(
+        &self,
+        table: &ImageTable,
+        home: usize,
+        xyz: [f64; 3],
+    ) -> Result<Option<PointNeighbours>, f64> {
+        match self.mask {
+            Some(d) => Ok(Some(table.within(xyz, d))),
+            None if self.out_of_reach(home, &xyz) => Ok(None),
+            None => table.support(&self.reach, xyz, self.bound),
+        }
+    }
+
+    /// Distance to the farthest atom of the list at `xyz` (the cutoff, with a
+    /// mask).
+    fn furthest(&self, nb: &PointNeighbours, xyz: &[f64; 3]) -> f64 {
+        match self.mask {
+            Some(d) => d,
+            // The exact list is nearest first.
+            None => nb.atoms.last().map_or(0.0, |a| dist3(&a.xyz, xyz)),
+        }
+    }
+}
+
+/// The lattice translations of the image tables, and the radius they cover.
+struct ImageRange {
+    radius: f64,
+    trans: Vec<[f64; 3]>,
+}
+
+impl ImageRange {
+    /// With a mask, every image atom within 2D of a home atom can be within D
+    /// of one of its (|offset| <= D) points. For the exact support this is the
+    /// first guess; the range grows to what the points ask for.
+    fn new(rule: &ImageRule) -> Result<Self, FerricError> {
+        let radius = 2.0
+            * rule
+                .mask
+                .unwrap_or(DEFAULT_NEIGHBOUR_CUTOFF.max(rule.bound));
+        let trans = match rule.mask {
+            Some(_) => rule.cell.translations(radius)?,
+            None => translations_covering(rule.cell, radius)?,
+        };
+        Ok(Self { radius, trans })
+    }
+
+    fn grow(&mut self, rule: &ImageRule, radius: f64) -> Result<(), FerricError> {
+        self.radius = radius;
+        self.trans = translations_covering(rule.cell, radius)?;
+        Ok(())
+    }
+
+    fn table(&self, rule: &ImageRule, home: usize) -> ImageTable {
+        let table = ImageTable::new(rule.cell, &self.trans, home, self.radius);
+        match rule.mask {
+            Some(_) => table,
+            None => table.nearest_first(),
+        }
+    }
+}
+
+/// The points of the atomic grid of an atom at `centre` and their radial ×
+/// angular weights. Shells beyond a mask are left out: their home atom is not
+/// within it, so their weight is 0 by construction.
+fn atomic_points(
+    centre: &[f64; 3],
+    z: i32,
+    n_radial: usize,
+    (leb_pts, leb_w): (&[[f64; 3]], &[f64]),
+    mask: Option<f64>,
+) -> Vec<([f64; 3], f64)> {
+    let (rs, ws) = treutler_ahlrichs_m4(z, n_radial);
+    let mut pre = Vec::new();
+    for (r, w_r) in rs.iter().zip(&ws) {
+        if mask.is_some_and(|d| *r > d) {
+            continue;
+        }
+        for (u, w_l) in leb_pts.iter().zip(leb_w) {
+            pre.push((
+                [
+                    centre[0] + r * u[0],
+                    centre[1] + r * u[1],
+                    centre[2] + r * u[2],
+                ],
+                w_r * w_l,
+            ));
+        }
+    }
+    pre
+}
+
+/// `weigh(point, neighbours)` at every point of `pre` that has a partition
+/// list, in the order of `pre`. The points whose list needs images beyond
+/// `range` are done again after it has grown.
+fn weigh_points<T, F>(
+    rule: &ImageRule,
+    range: &mut ImageRange,
+    home: usize,
+    pre: &[([f64; 3], f64)],
+    weigh: F,
+) -> Result<Vec<Option<WeightedPoint<T>>>, FerricError>
+where
+    T: Send,
+    F: Fn([f64; 3], f64, &PointNeighbours) -> WeightedPoint<T> + Sync,
+{
+    let mut done: Vec<Option<WeightedPoint<T>>> = pre.iter().map(|_| None).collect();
+    let mut todo: Vec<usize> = (0..pre.len()).collect();
+    loop {
+        let table = range.table(rule, home);
+        let got: Vec<Result<Option<WeightedPoint<T>>, f64>> = todo
+            .par_iter()
+            .map(|&i| {
+                let (xyz, w_rl) = pre[i];
+                let nb = rule.neighbours(&table, home, xyz)?;
+                Ok(nb.map(|nb| weigh(xyz, w_rl, &nb)))
+            })
+            .collect();
+        let mut wanted = range.radius;
+        let mut again = Vec::new();
+        for (&i, g) in todo.iter().zip(got) {
+            match g {
+                Ok(p) => done[i] = p,
+                Err(r) => {
+                    wanted = wanted.max(r);
+                    again.push(i);
+                }
+            }
+        }
+        if again.is_empty() {
+            return Ok(done);
+        }
+        todo = again;
+        range.grow(rule, wanted)?;
+    }
+}
+
 /// The A2 construction shared by [`PeriodicGrid::build`] and
 /// [`build_response_grid`] (one code path, so both produce the same points
 /// and weights). For every candidate point `per_point(nb, nb_cells, h, xyz,
-/// home, w_rl)` gets the image atoms within `D` (the home atom always
-/// included, at index `h`), the CELL atom each image belongs to, the point,
+/// home, w_rl)` gets the image atoms of the point's partition list
+/// ([`ImageRule::neighbours`]; the home atom
+/// always included, at index `h`), the CELL atom each image belongs to, the point,
 /// its home cell atom and the radial × angular weight; it returns the
 /// partition weight `w` and a payload. The point's weight is `w_rl · w`, and
 /// exactly-zero weights are dropped. `extra_bytes_per_point` is added to the
@@ -696,15 +1048,12 @@ where
     F: Fn(&PartitionKernel, &[NeighbourAtom], &[usize], usize, [f64; 3], usize, f64) -> (f64, T)
         + Sync,
 {
-    let (d_cut, bound) =
-        resolve_neighbour_cutoff_switched(cell, cfg.neighbour_cutoff, cfg.neighbour_switch)?;
-    let kern = PartitionKernel::new(cfg, d_cut);
-    let pos = cell.positions();
-    let zs: Vec<i32> = cell.mol().atoms.iter().map(|a| a.z).collect();
+    let rule = ImageRule::new(cell, cfg)?;
+    let kern = PartitionKernel::new(cfg, rule.mask.unwrap_or(0.0));
     let (leb_pts, leb_w) = lebedev(cfg.n_angular);
 
     // Upper bound on the point count before anything is generated.
-    let n_max = pos.len() * cfg.n_radial * leb_pts.len();
+    let n_max = rule.pos.len() * cfg.n_radial * leb_pts.len();
     ledger.reserve(
         "periodic grid points",
         bytes_of(
@@ -713,83 +1062,40 @@ where
         ),
     )?;
 
-    // Every image atom within 2D of a home atom can be within D of one of
-    // its (|offset| <= D) points; translations(2D) is a superset of the
-    // needed L (min atom–atom distance <= 2D).
-    let trans = cell.translations(2.0 * d_cut)?;
+    let mut range = ImageRange::new(&rule)?;
     let mut points: Vec<(GridPoint, T)> = Vec::new();
     let mut n_generated = 0usize;
     let mut nb_total = 0usize;
-    for (home, r_a) in pos.iter().enumerate() {
-        let mut cands: Vec<NeighbourAtom> = Vec::new();
-        let mut cand_cell: Vec<usize> = Vec::new();
-        let mut home_c = usize::MAX;
-        for (li, l) in trans.iter().enumerate() {
-            for (b, r_b) in pos.iter().enumerate() {
-                let xyz = [r_b[0] + l[0], r_b[1] + l[1], r_b[2] + l[2]];
-                if dist3(&xyz, r_a) <= 2.0 * d_cut {
-                    if b == home && li == 0 {
-                        home_c = cands.len();
-                    }
-                    cands.push(NeighbourAtom { xyz, z: zs[b] });
-                    cand_cell.push(b);
-                }
-            }
-        }
-        debug_assert!(home_c != usize::MAX, "translations()[0] is the zero vector");
-        let (rs, ws) = treutler_ahlrichs_m4(zs[home], cfg.n_radial);
-        let mut pre: Vec<([f64; 3], f64)> = Vec::new();
-        for (r, w_r) in rs.iter().zip(&ws) {
-            if *r > d_cut {
-                continue; // home not within D: weight 0 by construction
-            }
-            for (u, w_l) in leb_pts.iter().zip(&leb_w) {
-                pre.push((
-                    [r_a[0] + r * u[0], r_a[1] + r * u[1], r_a[2] + r * u[2]],
-                    w_r * w_l,
-                ));
-            }
-        }
+    let mut furthest = 0.0_f64;
+    for (home, r_a) in rule.pos.iter().enumerate() {
+        let angular = (&leb_pts[..], &leb_w[..]);
+        let pre = atomic_points(r_a, rule.zs[home], cfg.n_radial, angular, rule.mask);
         n_generated += pre.len();
-        let weighted: Vec<(GridPoint, usize, T)> = pre
-            .par_iter()
-            .map(|&(xyz, w_rl)| {
-                let mut nb: Vec<NeighbourAtom> = Vec::new();
-                let mut nb_cell: Vec<usize> = Vec::new();
-                let mut h = usize::MAX;
-                for (ci, c) in cands.iter().enumerate() {
-                    if ci == home_c {
-                        h = nb.len();
-                        nb.push(*c);
-                        nb_cell.push(cand_cell[ci]);
-                    } else if dist3(&c.xyz, &xyz) <= d_cut {
-                        nb.push(*c);
-                        nb_cell.push(cand_cell[ci]);
-                    }
-                }
-                let (w, payload) = per_point(&kern, &nb, &nb_cell, h, xyz, home, w_rl);
-                (
-                    GridPoint {
-                        xyz,
-                        weight: w_rl * w,
-                        home_atom: home,
-                    },
-                    nb.len(),
-                    payload,
-                )
-            })
-            .collect();
-        for (g, nn, payload) in weighted {
-            nb_total += nn;
-            if g.weight != 0.0 {
-                points.push((g, payload));
+        let done = weigh_points(&rule, &mut range, home, &pre, |xyz, w_rl, nb| {
+            let (w, payload) = per_point(&kern, &nb.atoms, &nb.cell_atom, nb.home, xyz, home, w_rl);
+            WeightedPoint {
+                point: GridPoint {
+                    xyz,
+                    weight: w_rl * w,
+                    home_atom: home,
+                },
+                n_neighbours: nb.atoms.len(),
+                furthest: rule.furthest(nb, &xyz),
+                payload,
+            }
+        })?;
+        for p in done.into_iter().flatten() {
+            nb_total += p.n_neighbours;
+            furthest = furthest.max(p.furthest);
+            if p.point.weight != 0.0 {
+                points.push((p.point, p.payload));
             }
         }
     }
     Ok(GeneratedPoints {
         points,
-        d_cut,
-        bound,
+        d_cut: rule.mask.unwrap_or(furthest),
+        bound: rule.bound,
         n_generated,
         nb_total,
     })
@@ -2553,7 +2859,7 @@ impl GammaRksConfig {
             grid: PeriodicGridConfig::default(),
             exxdiv: ExxDiv::Ewald,
             xc: PeriodicXcConfig::default(),
-            scf: RhfConfig::periodic(1e-10, 200),
+            scf: crate::gamma_scf_defaults(),
         }
     }
 }
@@ -3247,11 +3553,31 @@ mod switch_tests {
     }
 
     fn functional_with(cell: &Cell, scheme: PartitionScheme, width: f64) -> f64 {
-        let g = PeriodicGrid::build(cell, &cfg_with(scheme, width)).unwrap();
+        functional_on(cell, &cfg_with(scheme, width))
+    }
+
+    fn functional_on(cell: &Cell, cfg: &PeriodicGridConfig) -> f64 {
+        let g = PeriodicGrid::build(cell, cfg).unwrap();
         g.points()
             .iter()
             .map(|p| p.weight * f_and_grad(p.xyz).0)
             .sum()
+    }
+
+    /// The grids whose weights are smooth in the geometry: tapered SSF and
+    /// Becke, and the default (the exact SSF support, no cutoff).
+    fn smooth_grids() -> [PeriodicGridConfig; 3] {
+        let default = PeriodicGridConfig::with_size(12, 26);
+        assert!(default.exact_support());
+        [
+            cfg_with(PartitionScheme::Ssf, WIDTH),
+            cfg_with(PartitionScheme::Becke, WIDTH),
+            default,
+        ]
+    }
+
+    fn label(cfg: &PeriodicGridConfig) -> String {
+        format!("{:?}, W = {}", cfg.partition, cfg.neighbour_switch)
     }
 
     /// Fourth-order central difference `(−E(2h) + 8E(h) − 8E(−h) + E(−2h)) / 12h`:
@@ -3265,7 +3591,7 @@ mod switch_tests {
     }
 
     /// EXACTNESS ANCHOR: width 0 is the hard cutoff, bit for bit (same points,
-    /// same weights, same response derivatives as the default config).
+    /// same weights, same response derivatives as a config without a switch).
     #[test]
     fn zero_width_is_the_hard_cutoff_bitwise() {
         let cell = lih([0.0; 3]);
@@ -3288,17 +3614,16 @@ mod switch_tests {
         }
     }
 
-    /// REGRESSION GUARD for the default (W = 0) grid: an FNV-style hash of every
+    /// REGRESSION GUARD for the hard-cutoff (W = 0) grid: an FNV-style hash of every
     /// point's weight and coordinates (bits), triclinic Li–H at (20, 50),
     /// pinned to the values measured on main before the switch existed
-    /// (auto D, D = 6.5, D = 12). A change to the hard path's arithmetic —
+    /// (D = 10, D = 6.5, D = 12). A change to the hard path's arithmetic —
     /// not only to the switch — fails here. Libm-sensitive inputs (radial
     /// grid logs) are part of the hash: a different platform libm can move
     /// it, which is a re-pin, not a defect, once the in-process anchor above
-    /// still holds. Seen failing: `DEFAULT_NEIGHBOUR_CUTOFF` 10 → 10.5 moves
-    /// the auto-D hash.
+    /// still holds. Seen failing: 10 → 10.5 moves the first hash.
     #[test]
-    fn default_grid_weights_match_the_pre_switch_hashes() {
+    fn hard_grid_weights_match_the_pre_switch_hashes() {
         let mol = Molecule {
             atoms: vec![
                 atom("Li", 3, [0.1, -0.05, 0.02]),
@@ -3309,12 +3634,12 @@ mod switch_tests {
         };
         let cell = Cell::new(mol, [[4.0, 0.0, 0.0], [0.3, 4.2, 0.0], [0.0, 0.1, 3.9]]).unwrap();
         for (d, want) in [
-            (None, 0x4ce1_c320_01a9_51e7_u64),
-            (Some(6.5), 0xc291_1dff_6c16_959f),
-            (Some(12.0), 0xc944_8985_25c5_ac3f),
+            (10.0, 0x4ce1_c320_01a9_51e7_u64),
+            (6.5, 0xc291_1dff_6c16_959f),
+            (12.0, 0xc944_8985_25c5_ac3f),
         ] {
             let cfg = PeriodicGridConfig {
-                neighbour_cutoff: d,
+                neighbour_cutoff: Some(d),
                 ..PeriodicGridConfig::with_size(20, 50)
             };
             let g = PeriodicGrid::build(&cell, &cfg).unwrap();
@@ -3332,7 +3657,7 @@ mod switch_tests {
                     h = h.wrapping_mul(0x0100_0000_01b3);
                 }
             }
-            assert_eq!(h, want, "D = {d:?}: {h:016x}");
+            assert_eq!(h, want, "D = {d}: {h:016x}");
         }
     }
 
@@ -3364,7 +3689,8 @@ mod switch_tests {
 
     /// The response grid's weight derivative (images folded onto cell atoms
     /// plus the home point's motion) reproduces the FD of `Σ W F` with the
-    /// taper live, for SSF and Becke. SSF alone cannot see the derivative of
+    /// taper live, for SSF and Becke, and with the default grid's exact
+    /// support. SSF alone cannot see the derivative of
     /// a non-home atom's OWN presence `f_B` (a tapered atom's `P_B` is
     /// exactly 0 under SSF here); Becke's nonzero tails can. Measured worst
     /// 2.3e-10 (fourth-order FD, h = 2e-4, roundoff-limited); mutants in the
@@ -3373,8 +3699,8 @@ mod switch_tests {
     fn switched_response_grid_matches_fd_of_the_grid_functional() {
         let cell = lih([0.0; 3]);
         let mut worst = 0.0_f64;
-        for scheme in [PartitionScheme::Ssf, PartitionScheme::Becke] {
-            let rg = build_response_grid(&cell, &cfg_with(scheme, WIDTH), &mut ledger()).unwrap();
+        for cfg in smooth_grids() {
+            let rg = build_response_grid(&cell, &cfg, &mut ledger()).unwrap();
             let n = rg.natoms;
             let mut an = [[0.0_f64; 3]; 2];
             for (g, p) in rg.points.iter().enumerate() {
@@ -3401,11 +3727,11 @@ mod switch_tests {
                         }
                         Cell::new(mol, *cell.lattice()).unwrap()
                     };
-                    let fd = fd4(h, |s| functional_with(&shift(s), scheme, WIDTH));
+                    let fd = fd4(h, |s| functional_on(&shift(s), &cfg));
                     miss = miss.max((fd - row[x]).abs());
                 }
             }
-            eprintln!("{scheme:?}: switched grid force vs FD: {miss:.2e}");
+            eprintln!("{}: grid force vs FD: {miss:.2e}", label(&cfg));
             worst = worst.max(miss);
         }
         assert!(worst < 1e-8, "{worst:e}");
@@ -3480,14 +3806,15 @@ mod switch_tests {
 
     /// The strain grid's weight derivative plus the anchored point motion
     /// `dr/dε_ab = e_a O_b` reproduces the FD of `Σ W F` under
-    /// `Cell::strained`, all nine components, taper live, SSF and Becke.
+    /// `Cell::strained`, all nine components, taper live, SSF and Becke, and
+    /// with the default grid's exact support.
     /// Measured worst 2.3e-10; mutants in the module ledger.
     #[test]
     fn switched_strain_grid_matches_fd_of_the_grid_functional() {
         let cell = lih([0.0; 3]);
         let mut worst = 0.0_f64;
-        for scheme in [PartitionScheme::Ssf, PartitionScheme::Becke] {
-            let sg = build_strain_grid(&cell, &cfg_with(scheme, WIDTH), &mut ledger()).unwrap();
+        for cfg in smooth_grids() {
+            let sg = build_strain_grid(&cell, &cfg, &mut ledger()).unwrap();
             let mut an = [[0.0_f64; 3]; 3];
             for (g, p) in sg.points.iter().enumerate() {
                 let (f, df) = f_and_grad(p.xyz);
@@ -3505,12 +3832,12 @@ mod switch_tests {
                     let at = |s: f64| {
                         let mut e = [[0.0; 3]; 3];
                         e[a][b] = s;
-                        functional_with(&cell.strained(&e).unwrap(), scheme, WIDTH)
+                        functional_on(&cell.strained(&e).unwrap(), &cfg)
                     };
                     miss = miss.max((fd4(h, at) - an[a][b]).abs());
                 }
             }
-            eprintln!("{scheme:?}: switched grid stress vs FD: {miss:.2e}");
+            eprintln!("{}: grid stress vs FD: {miss:.2e}", label(&cfg));
             worst = worst.max(miss);
         }
         assert!(worst < 1e-8, "{worst:e}");
@@ -3547,6 +3874,33 @@ mod switch_tests {
         assert!(s1 < 1e-3 * h1, "{s1:e} vs {h1:e}");
     }
 
+    /// The default grid has no jump either: the scan of
+    /// [`displacement_scan_has_no_jumps_with_the_switch`] over a path on which
+    /// images cross the cutoffs. A hard cutoff jumps there.
+    #[test]
+    fn displacement_scan_of_the_default_grid_has_no_jumps() {
+        let worst_d3 = |cfg: &PeriodicGridConfig, delta: f64| {
+            let n = (0.04 / delta).round() as usize;
+            let e: Vec<f64> = (0..=n)
+                .map(|i| {
+                    let s = i as f64 * delta;
+                    functional_on(&lih([s, 0.6 * s, -0.3 * s]), cfg)
+                })
+                .collect();
+            e.windows(4)
+                .map(|w| (w[3] - 3.0 * w[2] + 3.0 * w[1] - w[0]).abs())
+                .fold(0.0_f64, f64::max)
+        };
+        let default = PeriodicGridConfig::with_size(12, 26);
+        let (h1, h2) = (worst_d3(&cfg(0.0), 2e-3), worst_d3(&cfg(0.0), 1e-3));
+        let (s1, s2) = (worst_d3(&default, 2e-3), worst_d3(&default, 1e-3));
+        eprintln!(
+            "max |third difference|: D = {CUT} {h1:.2e} -> {h2:.2e}, default {s1:.2e} -> {s2:.2e}"
+        );
+        assert!(h2 > 0.25 * h1 && h2 > 1e2 * s2, "{h1:e} {h2:e}");
+        assert!(s2 < 0.25 * s1, "{s1:e} {s2:e}");
+    }
+
     /// Refusals: the fully-present zone must cover space, and the width
     /// must be finite and non-negative.
     #[test]
@@ -3575,43 +3929,71 @@ mod switch_tests {
     }
 }
 
-/// The hard neighbour cutoff `D` against the untruncated SSF partition.
+/// The default grid against the untruncated SSF partition, and what a list cut
+/// at a radius does.
 ///
-/// Every `D` gives a partition of unity, but the weights equal the
-/// infinite-crystal SSF weights only once `D` covers the partition's compact
-/// support; below that they jump wherever an image crosses `D` from a point,
-/// and the quadrature of the jump converges erratically in the radial order
-/// (dry ice: wiki/notes/dryice-pbe-mismatch-2026-11-12.md).
+/// The weights equal the infinite-crystal ones when every atom that is a factor
+/// in the cell function of an atom with weight is listed: up to `κ²` times the
+/// nearest-atom distance, not `κ` times. A shorter list gives a partition of
+/// unity whose weights jump wherever an image crosses its edge (dry ice: the
+/// module doc).
 #[cfg(test)]
 mod neighbour_truncation_tests {
     use super::*;
     use ferric_core::mol::{Atom, Molecule};
 
-    /// The prototype's H2 cell: cubic 4 Bohr, covering-radius bound below 10.
-    fn h2() -> Cell {
-        let h = |r: [f64; 3]| Atom {
-            symbol: "H".into(),
-            z: 1,
-            x: r[0],
-            y: r[1],
-            zpos: r[2],
-            ghost: false,
-            n_core_ecp: 0,
-        };
+    fn cell_of(atoms: &[(i32, [f64; 3])], lattice: [[f64; 3]; 3]) -> Cell {
+        let atoms = atoms
+            .iter()
+            .map(|&(z, r)| Atom {
+                symbol: ["H", "Li", "C"][[1, 3, 6].iter().position(|&k| k == z).unwrap()].into(),
+                z,
+                x: r[0],
+                y: r[1],
+                zpos: r[2],
+                ghost: false,
+                n_core_ecp: 0,
+            })
+            .collect();
         let mol = Molecule {
-            atoms: vec![h([0.3, 0.2, 0.1]), h([0.35, 0.12, 1.5])],
+            atoms,
             charge: 0,
             multiplicity: 1,
         };
-        Cell::new(mol, [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]).unwrap()
+        Cell::new(mol, lattice).unwrap()
     }
 
-    fn grid_at(cell: &Cell, d: f64) -> PeriodicGrid {
+    /// The prototype's H2 cell: cubic 4 Bohr, covering-radius bound below 10.
+    fn h2() -> Cell {
+        cell_of(
+            &[(1, [0.3, 0.2, 0.1]), (1, [0.35, 0.12, 1.5])],
+            [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        )
+    }
+
+    /// Li–H (the clipped size adjustment) in a cell sheared by 45 degrees.
+    fn sheared_lih() -> Cell {
+        cell_of(
+            &[(3, [0.1, 0.0, 0.0]), (1, [2.6, 2.4, 2.5])],
+            [[5.0, 0.0, 0.0], [5.0, 5.0, 0.0], [0.0, 1.0, 5.0]],
+        )
+    }
+
+    /// A graphene sheet with 12 Bohr between sheets.
+    fn slab() -> Cell {
+        let (a, h) = (4.65, 4.65 * 3f64.sqrt() / 2.0);
+        cell_of(
+            &[(6, [0.0; 3]), (6, [a / 2.0, h / 3.0, 0.0])],
+            [[a, 0.0, 0.0], [a / 2.0, h, 0.0], [0.0, 0.0, 12.0]],
+        )
+    }
+
+    fn grid(cell: &Cell, d: Option<f64>, size: (usize, usize)) -> PeriodicGrid {
         PeriodicGrid::build(
             cell,
             &PeriodicGridConfig {
-                neighbour_cutoff: Some(d),
-                ..PeriodicGridConfig::with_size(30, 50)
+                neighbour_cutoff: d,
+                ..PeriodicGridConfig::with_size(size.0, size.1)
             },
         )
         .unwrap()
@@ -3632,29 +4014,64 @@ mod neighbour_truncation_tests {
         wb.values().fold(dw, |m, w| m.max(w.abs()))
     }
 
-    /// Trivial limit: past the compact support (~4.6x the covering radius,
-    /// `(1 + 0.64)/(1 − 0.64)` for equal radii) a larger `D` changes no
-    /// weight (measured 5e-23). Bar: roundoff of `P_home / Σ_B P_B` over
-    /// ~10³ neighbours.
+    /// EXACTNESS ANCHOR: on a compact, a sheared and a slab cell the default
+    /// grid has the weights of a list 1.2 times longer than the farthest atom it
+    /// used. The bar is rounding: partition weights agree to 3e-16 (prototype,
+    /// eight cells) and the radial × angular factor is below 1e3 here. A 10 Bohr
+    /// cutoff misses by far more on every one.
+    ///
+    /// Mutation: with `SsfReach::support` reaching only as far as an atom can
+    /// have weight (`κ d_min`: `matters` always false) the prototype's weights
+    /// are off by 1.6e-3 on the H2 cell; see also the negative control below.
     #[test]
-    fn ssf_weights_do_not_move_past_the_compact_support() {
-        let cell = h2();
-        let dw = max_weight_change(&grid_at(&cell, 20.0), &grid_at(&cell, 24.0));
-        eprintln!("H2 a=4 (30, 50): max |w(D=20) - w(D=24)| = {dw:.3e}");
-        assert!(dw <= 1e-14, "{dw:e}");
+    fn support_weights_are_those_of_a_converged_list() {
+        for (name, cell) in [("H2", h2()), ("Li-H", sheared_lih()), ("slab", slab())] {
+            let exact = grid(&cell, None, (8, 26));
+            let far = 1.2 * exact.neighbour_cutoff();
+            let dw = max_weight_change(&exact, &grid(&cell, Some(far), (8, 26)));
+            let old = max_weight_change(&exact, &grid(&cell, Some(10.0), (8, 26)));
+            eprintln!(
+                "{name}: farthest atom {:.1}, {:.0} atoms/point; |dw| {dw:.1e}, D = 10 {old:.1e}",
+                exact.neighbour_cutoff(),
+                exact.mean_neighbours()
+            );
+            assert!(dw < 1e-12, "{name}: {dw:e}");
+            assert!(old > 1e-6, "{name}: {old:e}");
+        }
     }
 
-    /// The default floor `D = 10` is NOT past the support on this cell: some
-    /// weights differ from the untruncated ones (measured 1.5e-4 at (30, 50),
-    /// 6.9e-4 at (150, 590)); the bar sits a decade below the measurement.
+    /// NEGATIVE CONTROL: the ball that holds every atom with weight, `κ` times
+    /// the nearest-atom distance, does not give the exact weights; the ball of
+    /// `κ²` times does.
     #[test]
-    fn default_cutoff_truncates_ssf_weights() {
+    fn a_ball_of_kappa_times_the_nearest_distance_is_not_enough() {
         let cell = h2();
-        let (d, _) = resolve_neighbour_cutoff(&cell, None).unwrap();
-        assert_eq!(d, DEFAULT_NEIGHBOUR_CUTOFF);
-        let dw = max_weight_change(&grid_at(&cell, d), &grid_at(&cell, 24.0));
-        eprintln!("H2 a=4 (30, 50): max |w(D=10) - w(D=24)| = {dw:.3e}");
-        assert!(dw > 1e-5, "{dw:e}");
+        let kappa = SsfReach::new(&[1]).kappa(1, 1);
+        assert!((kappa - 41.0 / 9.0).abs() < 1e-9, "{kappa}");
+        let trans = cell.translations(90.0).unwrap();
+        let table = ImageTable::new(&cell, &trans, 0, 90.0);
+        let near = |p: &[f64; 3]| {
+            table
+                .atoms
+                .iter()
+                .map(|a| dist3(&a.xyz, p))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let weight = |p: [f64; 3], radius: f64| {
+            let nb = table.within(p, radius);
+            partition_weight_over(PartitionScheme::Ssf, &nb.atoms, nb.home, p)
+        };
+        let exact = grid(&cell, None, (8, 26));
+        let (mut one, mut two) = (0.0_f64, 0.0_f64);
+        for g in exact.points().iter().filter(|g| g.home_atom == 0) {
+            let d = near(&g.xyz);
+            let w = weight(g.xyz, (kappa * kappa * d).max(12.0));
+            one = one.max((weight(g.xyz, kappa * d) - w).abs());
+            two = two.max((weight(g.xyz, 1.2 * (kappa * kappa * d).max(12.0)) - w).abs());
+        }
+        eprintln!("H2: ball of kappa d_min off by {one:.1e}, kappa^2 d_min by {two:.1e}");
+        assert!(one > 1e-5, "{one:e}");
+        assert!(two < 1e-14, "{two:e}");
     }
 }
 

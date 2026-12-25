@@ -6,7 +6,7 @@ it runs exact-J + exact-K RHF (the reference) and exact-J + COSX RHF on
 several grids, so the energy difference is the COSX error alone (RI-J would
 add its own, separable error; see crates/ferric-scf/tests/cosx_rijcosx.rs).
 
-Pre-registered (from wiki/notes/cosx-default-grids-survey-2026-10-01.md):
+Fixed before the run:
 if the pruned 194-peak grid is genuinely better, it beats the old flat
 (50,110) default on EVERY system at fewer points and meets 0.1 kcal/mol on
 the isodesmic C3H8 + CH4 -> 2 C2H6 reaction; if butane was a lucky sign

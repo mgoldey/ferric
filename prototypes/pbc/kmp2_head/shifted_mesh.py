@@ -55,7 +55,7 @@ ARTIFACT HYPOTHESES / ANCHORS (all must pass before the decision is read; `ancho
       RELABEL-ONLY: at s = 1 the twist e^{i k_s.(D - t_r)} is exactly 1 (D - t_r is a supercell lattice vector), so
       this checks the k relabelling and the -k map with 2s = 2, and is blind to the twist (no_twist passes it).
 
-usage (cwd anywhere; data -> wiki/data/pbc-head-anomaly of the main checkout):
+usage (cwd anywhere; data -> the directory HEAD_DATA names):
   shifted_mesh.py anchor           Z0-Z3 (+ mutants)
   shifted_mesh.py gen n s          s in {0, 0.5}; npz head_anomaly_a6_n{n}_s0.5.npz or _s0regen.npz (Z4); never
                                    overwrites
@@ -75,7 +75,7 @@ PBC = os.path.dirname(HERE)
 sys.path.insert(0, PBC)
 sys.path.insert(0, HERE)
 
-DATA = os.environ.get("HEAD_DATA", "/home/matt/qc/ferric/wiki/data/pbc-head-anomaly")
+DATA = os.environ["HEAD_DATA"]  # a directory for the arrays
 A_CELL = 6.0
 E1_GAMMA = {  # stored rows (cub1, MP2); n = 6 from Iteration 12
     3: -1.3356869412022e-2,

@@ -3439,6 +3439,13 @@ class DftResult:
         ...
 
     @property
+    def free_atom_functional(self) -> str | None:
+        """MBD@rsSCS only: functional of the free atoms behind `volume_ratios`:
+        the run's own if semi-local, its semi-local parent for PBE0, HSE06 and
+        B3LYP, LDA for other hybrids. None otherwise."""
+        ...
+
+    @property
     def df_guess(self) -> dict[str, float | int | str | bool | None] | None:
         """The DF-guess pre-stage (``df_guess=``), as ``RhfResult.df_guess``;
         ``iterations`` counts the exact stage only."""
@@ -3919,6 +3926,12 @@ class PdepRpaResult:
     @property
     def c6_source(self) -> str | None:
         """alpha(i omega) source behind the per-atom C6 arrays: "ts", "pdep" or "mbd"."""
+        ...
+
+    @property
+    def free_atom_functional(self) -> str | None:
+        """Functional of the free atoms behind the "ts" / "mbd" volume ratios;
+        None for "pdep" or without C6."""
         ...
 
     def save_scree_plot(self, path: str, title: str | None = None) -> None:
@@ -4799,7 +4812,7 @@ class GammaRksResult:
     def n_grid_points(self) -> int: ...
     @property
     def neighbour_cutoff(self) -> float:
-        """Neighbour cutoff used, Angstrom."""
+        """Neighbour cutoff used, or by default the farthest image any grid weight needed, Angstrom."""
         ...
     @property
     def electrons_on_grid(self) -> float: ...
@@ -5276,12 +5289,13 @@ def run_uks_gamma(
     the Gamma J's aux basis and config); the SCAN0 / TPSSh hybrids run the same
     energy, with_gradient and with_stress on either J (#731); the
     range-separated LC-TMLYP on jk="dense" only (jk="rsgdf" raises); every
-    other meta-GGA (a raw component such as MGGA_X_TPSS) raises; VV10 raises. neighbour_cutoff in Angstrom (None = max(10
-    Bohr, covering bound)). neighbour_switch W in Angstrom (default 0.0 = the
-    hard cutoff): W > 0 tapers each image atom's presence in the grid
+    other meta-GGA (a raw component such as MGGA_X_TPSS) raises; VV10 raises. neighbour_cutoff in Angstrom (None = no
+    cutoff: the partition weights of the infinite crystal; a value keeps only the
+    images within it, and the energy jumps as one crosses). neighbour_switch W
+    in Angstrom (default 0.0 = no taper): W > 0 tapers each image atom's presence in the grid
     partition to zero over the last W before the cutoff, so the energy is
     continuous as images cross it (force and stress include the taper's
-    derivative); the automatic cutoff then grows by W and an explicit one must
+    derivative); the automatic cutoff is then max(10 Bohr, covering bound) + W and an explicit one must
     exceed the covering bound by W. Negative or non-finite W raises
     ValueError. Every KS binding (run_rks_gamma, run_roks_gamma, run_rks_kpts,
     run_uks_kpts, run_roks_kpts) takes neighbour_switch with this contract.
@@ -5551,10 +5565,9 @@ def run_rks_kpts(
     either runs for any non-meta-GGA functional and for the pure meta-GGAs
     SCAN / r2SCAN / TPSS and the SCAN0 / TPSSh hybrids at any lambda (another
     hybrid or range-separated meta-GGA with a split is a
-    ValueError). Set neighbour_cutoff (Angstrom)
-    explicitly with with_gradient / with_stress or finite differences: the
-    default depends on the atom positions in a large sparse cell and the
-    derivative omits that.
+    ValueError). Use the default grid (no
+    neighbour_cutoff) with with_gradient / with_stress or finite differences: a
+    cutoff makes the energy jump, and the derivative does not see the jumps.
 
     `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
     A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
@@ -8878,6 +8891,9 @@ def run_adc3(
     in it). Cost and memory are EOM-CCSD's: ``O(no^2 nv^4)`` per product and
     ``nv^4`` for ``vvvv``. No oscillator strengths, no triplets. An
     unconverged root raises.
+    ``n_roots`` may be as large as the number of singlet singles and doubles;
+    roots with a small ``singles_weight`` are double excitations, which are
+    treated to first order only.
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.
@@ -9091,7 +9107,13 @@ def run_pdep_rpa(
     energy differences, which gives an estimate of the quadrature error
     (``elliptic_quadrature``). "gauss-legendre" and "chebyshev-tan" (scale
     ``u0``, default 0.5) and "minimax" have none; ``u0`` alone selects
-    "gauss-legendre".
+    "gauss-legendre". Those three do not read the excitation energies.
+    "minimax" is not a minimax rule: it is "gauss-legendre" with a tabulated
+    scale (0.3 up to 8 points, 0.4 up to 16, 0.5 above). On the integral of
+    e/(w^2 + e^2) it misses by 4e-7 or less for e between 0.3 and 3 Hartree at
+    16 points and by 4.5% at e = 45 Hartree (2e-6 at 48 points). The error of
+    "chebyshev-tan" falls only as 1/n_quad^2: 2e-3 at 20 points and 4e-4 at 48
+    for e near 1 Hartree.
 
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
@@ -9283,6 +9305,7 @@ def run_gw(
     Defaults: 48 Gauss-Legendre points with u0 = 1 for W, trunc_thresh = 0
     (full rank), ev_conv_thresh = 1e-4 Ha. The two
     are a pair: n_quad without u0 runs at u0 = 0.5.
+    quadrature="minimax" and "chebyshev-tan" are described in run_pdep_rpa.
     quadrature="elliptic", the rule of the RPA energies, raises ValueError: its
     error bound does not cover the self-energy.
 
@@ -10112,6 +10135,12 @@ def tune_omega(
 ) -> dict[str, object]:
     """Optimal tuning of range-separation omega for an RSH functional.
 
+    ``converged`` is True when ``omega`` is a root of J to within ``omega_tol``:
+    the search met the tolerance and J changes sign over the evaluations.
+    Otherwise ``search_warning`` gives the reason (no root in the bracket, or
+    ``max_evals`` spent) and ``omega`` is still the evaluated omega with the
+    smallest |J|.
+
     ``check_cation_stability`` (default True) runs the UKS internal-stability
     analysis on every cation. Each ``evals`` dict gains ``cation_lambda_min``
     (Ha/rad^2 or None), ``cation_stability`` ("stable", "unstable",
@@ -10336,6 +10365,93 @@ def elliptic_quadrature(
     f(points[k])`` for sums of ``e/(w**2 + e**2)`` with every ``e`` in
     ``[emin, emax]``. ``error_bound`` bounds the relative error of each term.
     ValueError unless ``n_quad >= 1`` and ``0 < emin <= emax``."""
+    ...
+
+def gauss_legendre(n: int) -> tuple[list[float], list[float]]:
+    """``(points, weights)`` of the ``n``-point Gauss-Legendre rule on
+    ``[-1, 1]``, points ascending; exact for polynomials of degree
+    ``2n - 1``. ValueError for ``n = 0``."""
+    ...
+
+def gauss_legendre_frequency(
+    n: int, u0: float = 0.5
+) -> tuple[list[float], list[float]]:
+    """The same rule moved to ``[0, inf)`` by ``w = u0 (1 + x)/(1 - x)``: the
+    ``quadrature="gauss-legendre"`` frequency grid of the RPA and GW drivers.
+    ValueError unless ``n >= 1`` and ``u0 > 0``."""
+    ...
+
+def becke_weights(mol: Molecule, points: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Becke's partition weights ``(npoints, natoms)`` at ``points``
+    ``(npoints, 3)`` in Bohr, with the Bragg-Slater size correction the DFT
+    grids use. Every row sums to 1."""
+    ...
+
+class SsfReach:
+    """How far the SSF (Stratmann-Scuseria-Frisch) partition reaches, for the
+    elements in ``z``. Atom ``B`` has no weight at a point farther from it than
+    ``kappa(B, C)`` times the distance of any atom ``C``, but it still changes
+    the weights of other atoms out to ``kappa`` times theirs. The default
+    periodic grids find the atoms of every point with :meth:`support`."""
+
+    def __init__(self, z: Sequence[int]) -> None: ...
+    @property
+    def elements(self) -> list[int]:
+        """The distinct elements, ascending."""
+        ...
+    def kappa(self, z_b: int, z_c: int) -> float: ...
+    def support(
+        self,
+        xyz: NDArray[np.float64],
+        z: Sequence[int],
+        home: int,
+        point: Sequence[float],
+        known: float,
+    ) -> tuple[list[int] | None, float | None]:
+        """The atoms that decide the weight of atom ``home`` at ``point`` in a
+        set, possibly infinite, of which ``xyz`` ``(n, 3)`` (Bohr) and ``z`` hold
+        every member within ``known`` of the point. Returns ``(indices, None)``,
+        nearest first and empty when the weight is 0, or ``(None, radius)`` when
+        the list must be complete out to ``radius`` to decide."""
+        ...
+    def weight(
+        self,
+        xyz: NDArray[np.float64],
+        z: Sequence[int],
+        home: int,
+        point: Sequence[float],
+    ) -> float:
+        """The weight of atom ``home`` at ``point`` over the atoms given."""
+        ...
+
+def lowdin_orthonormalize(
+    c: NDArray[np.float64], s: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], tuple[float, float], int]:
+    """The columns of ``c`` made orthonormal in the metric ``s``:
+    ``c (c^T s c)^(-1/2)``. Returns ``(vectors, (smallest, largest), passes)``,
+    the ends of the spectrum of ``c^T s c`` and the passes run (more than one
+    for a nearly dependent set). RuntimeError when the columns are linearly
+    dependent to double precision (``smallest <= 8 eps largest``)."""
+    ...
+
+def cayley_rotation(kappa: NDArray[np.float64]) -> NDArray[np.float64]:
+    """The orthogonal matrix ``(1 - kappa/2)^(-1) (1 + kappa/2)`` of an
+    antisymmetric ``kappa``: ``exp(kappa)`` through second order, the orbital
+    rotation of the orbital-optimized methods. ValueError when ``kappa`` is not
+    antisymmetric."""
+    ...
+
+def grouped_deterministic_sum(
+    make: Callable[[int], NDArray[np.float64]],
+    n_groups: int,
+    n: int,
+    band_bytes: int | None = None,
+) -> NDArray[np.float64]:
+    """``make(0) + make(1) + ...`` over ``n_groups`` arrays ``(n, n)``, formed on
+    several threads and added in ascending order, so the bits do not depend on
+    the thread count: the reduction of the J/K builders. ``band_bytes`` bounds
+    the arrays alive at once (at least one is). ``make`` is called from other
+    threads and in any order."""
     ...
 
 def laplace_quadrature(
@@ -10584,6 +10700,21 @@ def exchange_plan(
     received per rank in each (default: MPI's count limit), the bytes each rank
     sends to the others, and each rank's largest send plus receive buffer.
     An error when the ranks do not hold exactly the wanted elements."""
+    ...
+
+def redistribute(
+    matrix: NDArray[np.float64],
+    held: list[tuple[int, int, int, int]],
+    wanted: list[tuple[int, int, int, int]],
+    panel_rows: int | None = None,
+    max_elems: int | None = None,
+    storage: str = "memory",
+) -> tuple[list[NDArray[np.float64]], list[int]]:
+    """Run the exchange ``exchange_plan`` describes on simulated ranks (threads
+    of this process, no MPI): each starts with its ``held`` section of
+    ``matrix`` in panels of ``panel_rows`` rows (default: one panel), in memory
+    or on scratch disk, and ends with its ``wanted`` one. Returns the wanted
+    sections and the bytes each rank sent."""
     ...
 
 def drpa_ring_plan(
@@ -10898,8 +11029,11 @@ class StoreDiis:
     def step(
         self, value: NDArray[np.float64], error: NDArray[np.float64]
     ) -> NDArray[np.float64]:
-        """Store ``value`` and ``error`` (same shape every call) and return
-        the extrapolated value (``value`` itself until two are held)."""
+        """Store ``value`` and ``error`` (each of one shape for every call) and
+        return the extrapolated value (``value`` itself until two are held)."""
+        ...
+    def __len__(self) -> int:
+        """Entries held."""
         ...
     def reset(self) -> None:
         """Forget every stored entry."""
@@ -10922,6 +11056,40 @@ def pcg(
     ``x0`` (default zero) the start. Returns ``(X (n, k), iterations,
     max|residual|)``, the last two per column; RuntimeError when a column
     does not converge or meets a direction with ``p.A p <= 0``."""
+    ...
+
+def pcg_block(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    rhs: NDArray[np.float64],
+    targets: list[float],
+    max_iter: list[int],
+    diag: NDArray[np.float64] | None = None,
+    precond: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None = None,
+) -> dict[str, Any]:
+    """``pcg`` from zero that reports how each column of ``rhs`` ``(n, k)`` ended
+    instead of raising. Column ``k`` stops at ``|residual|_2 <= targets[k]`` or
+    after ``max_iter[k]`` steps. The preconditioner is ``1/diag`` or ``precond``
+    on ``(n, 1)`` columns (default none). Returns ``x`` ``(n, k)`` and, per
+    column, ``iterations``, ``products``, ``residuals`` (recursive, not formed
+    from ``A x``), ``ends`` (``"converged"``, ``"max_iterations"``,
+    ``"curvature"`` for ``p.A p <= 0``, ``"breakdown"``) and ``curvatures``, the
+    ``p.A p`` that ended it (else nan)."""
+    ...
+
+def pcg_with(
+    vectors: Any,
+    residual: float,
+    tol: float,
+    max_iter: int = 200,
+) -> tuple[int, int, float, str]:
+    """The conjugate-gradient recurrence on vectors ``vectors`` keeps itself, on
+    disk or spread over processes. It has the methods ``product() -> p.A p``
+    (forms ``A p``), ``step(alpha, iteration) -> size`` (``x += alpha p``,
+    ``r -= alpha A p``, the size of the new ``r``), ``rz() -> r.M^-1 r`` and
+    ``turn(beta)`` (``p = M^-1 r + beta p``; ``beta`` is 0 the first time).
+    ``residual`` is the size of the first ``r``; a size at or below ``tol``
+    converges. Returns ``(iterations, products, residual, end)`` with the ends
+    of ``pcg_block``."""
     ...
 
 def gmres(
@@ -10964,6 +11132,64 @@ def davidson_symmetric(
     RuntimeError when it does not converge."""
     ...
 
+class DavidsonSettings:
+    """Where a Davidson solve from start vectors stops: residual norm
+    ``conv_tol``, ``max_iter`` iterations, a subspace of ``max_space`` vectors
+    (default ``max(6 n_roots, 2 n_roots + 20)``) kept in ``storage``
+    (``"memory"`` or ``"disk"``; the same bits either way)."""
+
+    def __init__(
+        self,
+        conv_tol: float = 1e-6,
+        max_iter: int = 100,
+        max_space: int | None = None,
+        storage: str = "memory",
+    ) -> None: ...
+    @property
+    def conv_tol(self) -> float: ...
+    @property
+    def max_iter(self) -> int: ...
+    @property
+    def max_space(self) -> int | None: ...
+    @property
+    def storage(self) -> str: ...
+
+def davidson_symmetric_extended(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    diag: NDArray[np.float64],
+    start: NDArray[np.float64],
+    n_roots: int,
+    settings: DavidsonSettings | None = None,
+    extended_max_iter: int | None = None,
+    extended_max_space: int | None = None,
+) -> dict[str, Any]:
+    """``davidson_symmetric`` from the span of the columns of ``start``
+    ``(n, m)``, with the Jacobi preconditioner ``diag``, that reports how it
+    ended instead of raising. A solve that reaches the ``max_iter`` of
+    ``settings`` (default ``DavidsonSettings()``) goes on, once,
+    to ``extended_max_iter`` steps in all with a subspace of
+    ``extended_max_space`` when those are given. The roots are the lowest the start
+    reaches: one inside an invariant subspace never leaves it.
+
+    Returns ``eigenvalues``, ``vectors`` ``(n, n_roots)``, ``residuals``,
+    ``iterations``, ``products`` (vectors multiplied), ``restarts``, ``extended``
+    and ``stopped``: ``None`` when converged, else ``"max_iterations"``,
+    ``"no_new_direction"`` or ``"too_few_roots"`` with the last pairs."""
+    ...
+
+def davidson_nonsymmetric_from(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    diag: NDArray[np.float64],
+    start: NDArray[np.float64],
+    n_roots: int,
+    settings: DavidsonSettings | None = None,
+    root_floor: float | None = None,
+) -> dict[str, Any]:
+    """``davidson_nonsymmetric`` from the span of the columns of ``start``, for
+    roots with a real part above ``root_floor`` (default: any), with the result
+    and the preconditioner of ``davidson_symmetric_extended``."""
+    ...
+
 def davidson_nonsymmetric(
     matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
     diag: NDArray[np.float64],
@@ -10999,6 +11225,31 @@ def davidson_casida(
     differences. Returns ``(omega, X + Y (n, n_roots), residuals,
     iterations)`` with ``(X + Y).(X - Y) = 1``; RuntimeError when it does not
     converge or when ``A - B`` is not positive definite."""
+    ...
+
+def davidson_casida_from(
+    apply_pm: Callable[
+        [NDArray[np.float64]], tuple[NDArray[np.float64], NDArray[np.float64]]
+    ],
+    diag: NDArray[np.float64],
+    start: NDArray[np.float64],
+    n_roots: int,
+    settings: DavidsonSettings | None = None,
+) -> dict[str, Any]:
+    """``davidson_casida`` from the span of the columns of ``start``, in a
+    subspace that never exceeds the ``max_space`` of ``settings``, with the result of
+    ``davidson_symmetric_extended``: ``vectors`` holds ``X + Y`` and the extra
+    key ``partners`` ``X - Y``. NumericalError when ``A - B`` or ``A + B`` is not
+    positive definite."""
+    ...
+
+def dense_symmetric(
+    a: NDArray[np.float64], wanted: int | float, centre: float = 0.0
+) -> tuple[list[float], NDArray[np.float64]]:
+    """The eigenpairs of the symmetric matrix ``a`` (its upper triangle is read)
+    farthest from ``centre``, farthest first: ``wanted`` of them for an ``int``,
+    all beyond that distance for a ``float``. Returns
+    ``(eigenvalues, vectors)``."""
     ...
 
 def augmented_hessian_step(
@@ -11679,6 +11930,9 @@ class CasScfResult:
     ci_residual_norm: float
     """Residual of the final CI vector; a CI solve that misses
     ``ci_conv_thresh`` at any macro iteration raises instead."""
+    root_changes: int
+    """Times the CI state changed during the optimization: at an orbital step,
+    or because the check at the converged orbitals found a lower root."""
     n_core: int
     integrals: str
     """Integral route the run used: ``"dense"``, ``"direct"`` or ``"ri"``
@@ -11777,7 +12031,8 @@ def run_casscf(
     rebuilds J/K and ``(pu|vw)`` from shell quartets every iteration with
     Schwarz threshold ``casscf_integral_thresh`` (default 1e-12), with no
     ``nbas^4`` array; ``"dense"`` holds the ``nbas^4`` AO block; ``"auto"``
-    (default) is dense when that block fits in half the memory budget;
+    (default) is dense when that block fits in half the memory budget, else
+    direct with a threshold of 1e-13, the same energy to rounding;
     ``"ri"`` density-fits the integrals in the bundled auxiliary basis
     ``casscf_auxbasis`` (required there and refused elsewhere, e.g.
     ``"def2-universal-jkfit"``), holding ``naux * nbas^2`` doubles. RI is an
@@ -11909,6 +12164,49 @@ def canonical_orbitals(
 # Arrays passed in are read in place when C-contiguous; arrays handed out
 # (panels, read_rows, to_numpy) are copies. A Python producer runs with the
 # GIL held, one panel at a time (it serializes).
+
+class MemoryPool:
+    """A ledger of what is allocated now against one capacity, separate from the
+    pool of a running calculation. ``reserve`` raises when the bytes do not fit,
+    ``try_reserve`` returns ``None``, and ``count`` debits memory that is held
+    either way: it shows in ``peak_bytes``, turns ``try_reserve`` away and refuses
+    no ``reserve``. Passing the capacity that way prints one warning."""
+
+    def __init__(self, capacity_bytes: int) -> None: ...
+    def reserve(self, label: str, bytes: int) -> MemoryCharge:
+        """Debit ``bytes`` or raise ``MemoryBudgetError`` with the breakdown."""
+        ...
+    def try_reserve(self, label: str, bytes: int) -> MemoryCharge | None: ...
+    def count(self, label: str, bytes: int) -> MemoryCharge:
+        """Debit ``bytes`` whatever is left."""
+        ...
+    @property
+    def capacity_bytes(self) -> int: ...
+    @property
+    def available_bytes(self) -> int: ...
+    @property
+    def reservable_bytes(self) -> int:
+        """What a ``reserve`` can still take: ``available_bytes`` without the
+        counted bytes held against it."""
+        ...
+    @property
+    def outstanding_bytes(self) -> int: ...
+    @property
+    def counted_bytes(self) -> int: ...
+    @property
+    def peak_bytes(self) -> int: ...
+    @property
+    def over_budget_bytes(self) -> int | None:
+        """The most needed when the total passed the capacity, else ``None``."""
+        ...
+
+class MemoryCharge:
+    """Bytes debited from a :class:`MemoryPool`, given back by ``release()`` or
+    when the object goes away."""
+
+    @property
+    def bytes(self) -> int: ...
+    def release(self) -> None: ...
 
 class MemoryPlan:
     """A memory budget and the allocations declared against it (f64

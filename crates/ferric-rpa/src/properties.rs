@@ -78,7 +78,7 @@ pub use ferric_scf::properties::{
     estimate_hirshfeld_grid_scan_bytes, estimate_hirshfeld_volume_gradient_bytes,
     hirshfeld_charges, hirshfeld_charges_report, hirshfeld_i_charges, hirshfeld_i_charges_report,
     hirshfeld_volume_density_derivative, hirshfeld_volume_gradient, hirshfeld_volume_grid,
-    hirshfeld_volume_grid_config, mbd_volume_grid, nbf_for_basis, preflight_hirshfeld_grid_scan,
+    hirshfeld_volume_grid_config, nbf_for_basis, preflight_hirshfeld_grid_scan,
     preflight_hirshfeld_grid_scan_reserved, HirshfeldCharges, HirshfeldIConfig, HirshfeldIResult,
     HIRSHFELD_GRAD_CHUNK_POINTS, HIRSHFELD_VOLUME_CHUNK_POINTS,
 };
@@ -1835,6 +1835,17 @@ pub fn molecular_dynamic_polarizability_pdep(
     let y = u.t().dot(b_ov);
 
     let freqs = &rpa.quad_freqs;
+    // Counted, not refused: `B`, its projection, and a matrix for each frequency
+    // in flight beside the store's own copy of its node.
+    let m = y.nrows();
+    let in_flight = rayon::current_num_threads().min(freqs.len());
+    let per_worker = (m * m * 8).saturating_add(winv.node_buffer_bytes());
+    let _held = ferric_core::memory::pool::count_global(
+        "PDEP dynamic polarizability",
+        (b_ov.len() + y.len())
+            .saturating_mul(8)
+            .saturating_add(per_worker.saturating_mul(in_flight)),
+    );
     // Each ω is independent — parallelize over frequencies. No scratch to
     // hoist here (unlike the full-naux siblings): `wpi`/`p` are small
     // (M × M / length-M, M = truncated PDEP rank) and cheaply allocated

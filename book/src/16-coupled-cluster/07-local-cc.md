@@ -1,6 +1,6 @@
 # Local coupled cluster: amplitude threshold and DLPNO {#local-cc}
 
-<!-- status: edit; registry: linlccd, ccsd-t -->
+<!-- status: edit; registry: linlccd, linlccd-local, ccsd-t -->
 
 In a localized basis most coupled-cluster amplitudes of a large molecule
 connect orbitals that are far apart, and their driving integrals are close
@@ -99,9 +99,94 @@ distant localized pairs.
 >
 > <!-- verified: id=cc.local.amplitude-spatial; script=scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py; claim=6; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-cc/src/linlccd_amplitude.rs::{linlccd_masked_solve,amplitude_linlccd}; rust_test=ferric-cc/tests/validation_linlccd_amplitude.rs::amplitude_linlccd_nh3_ccpvdz_vs_numpy; registry=linlccd -->
 
-What the box does not cover is the truncation itself: which amplitudes the
-mask drops and how the error grows with $\epsilon$. That is measured, not
-derived (anchors below).
+### What the mask costs {#local-cc-mask-error}
+
+The box covers $\epsilon = 0$. What happens at finite $\epsilon$? The masked
+energy is never below the exact one, and the error is quadratic in what is
+dropped. Both follow from one identity.
+
+Collect the amplitudes into a vector $T$ and the driving integrals into
+$b = (ia|jb)$. The equations are linear, $AT = -b$, with
+
+$$ (AT)_{iajb} = \sum_c\big(f_{ac}T_{icjb} + f_{bc}T_{iajc}\big) - \sum_k\big(f_{ik}T_{kajb} + f_{jk}T_{iakb}\big) + \sum_{kl}(ik|jl)T_{kalb} + \sum_{cd}(ac|bd)T_{icjd} . $$
+
+Three properties of $A$ are needed.
+
+1. *Symmetric.* $f$ is, and $(ik|jl) = (ki|lj)$.
+2. *It commutes with the exchange swap* $S$, $(ST)_{iajb} = T_{ibja}$. The
+   Fock terms on $a$ and $b$ trade places, the occupied terms do not touch the
+   virtual labels, and $(ac|bd) = (bd|ac)$. The energy is
+   $E = \langle b, GT\rangle$ with $G = 2 - S$. The eigenvalues of $S$ are
+   $\pm1$, so those of $G$ are 1 and 3.
+3. *Positive.* The Fock part is $\varepsilon_a + \varepsilon_b - \varepsilon_i - \varepsilon_j$
+   in canonical orbitals. As a matrix from $(k,l)$ to $(i,j)$, the ladder
+   $(ik|jl)$ is the operator $1/r_{12}$ between products
+   $\varphi_i(1)\varphi_j(2)$ and $\varphi_k(1)\varphi_l(2)$, and a positive multiplicative
+   operator is positive in any basis. The same holds for $(ac|bd)$. So
+   $A \ge \Delta_{\min}$, the smallest pair gap.
+
+Let $P$ project onto the pattern and $Q = 1 - P$. The masked solve is
+$PAPT_P = -Pb$ with $T_P = PT_P$: the matrix-vector product reads amplitudes that are zero off
+the pattern and drops what falls outside it. Because the pattern is
+swap-closed, $P$ commutes with $G$. Its residual lives outside the pattern,
+
+$$ r = b + AT_P = Q(b + AT_P), \qquad T_P - T_0 = A^{-1}r . $$
+
+Subtract the two energies and use $b = -AT_0$ and the symmetry of $GA$:
+
+$$ E(P) - E(0) = \langle b, GA^{-1}r\rangle = -\langle T_0, Gr\rangle = \langle T_P - T_0, Gr\rangle - \langle T_P, Gr\rangle . $$
+
+The last term vanishes: $T_P$ is on the pattern, $Gr$ is off it. What is left
+is
+
+$$ E(P) - E(0) = \langle r, GA^{-1}r\rangle \ge 0 . \label{eq:cc-local-mask-error} $$
+
+$G$ and $A^{-1}$ commute and are both positive, which gives the sign. The
+truncated energy lies above the exact one for every variant, every threshold
+and every swap-closed pattern, the pair gate's included. Two bounds follow:
+
+$$ E(P) - E(0) \le \langle QT_0, GA\,QT_0\rangle, \qquad E(P) - E(0) \le \frac{3\lVert r\rVert^2}{\Delta_{\min}} . $$
+
+The first says that the error is second order in the dropped exact
+amplitudes: the masked energy is the minimum of a quadratic form over the
+pattern, and $PT_0$ is a trial point. The second needs no exact solution. It
+is the local-MP2 argument of @sec:amplitude-lmp2-amplitude-equations-energy
+with the ladders in $A$.
+
+Two conditions limit the statement. The positivity of the ladders is exact
+for exact integrals; a fitted $\sum_PB^P_{ik}B^P_{jl}$ is not of the form
+$1/r_{12}$ in the pair $(i,j)$, so with RI it holds up to the fitting error.
+The energy in the code is the linear form, so an unconverged
+solve adds an error first order in the CG residual, of either sign.
+
+**The pair gate** is an estimate. Two neutral charge fluctuations interact
+as dipoles, so $(ia|jb)\propto R^{-3}$ and the pair energy
+$(ia|jb)^2/\Delta\propto R^{-6}$. Its coefficient is a product of two
+polarizabilities, and a polarizability scales like a volume, here $s^3$. The
+gate compares this pair energy, times the calibration $c$, with
+$10^{-2}\epsilon$, while the mask compares one integral with $\epsilon$. A gated pair
+can therefore hold integrals up to about
+$\tfrac1{10}\sqrt{\epsilon\Delta}$, which is above $\epsilon$ when
+$\epsilon < 10^{-2}\Delta$: the gate can drop amplitudes the mask would keep.
+The error still has the sign of (@eq:cc-local-mask-error).
+
+> **Verified equation @eq:cc-local-mask-error** · the error of the amplitude mask
+>
+> On 12 random models with non-diagonal Fock blocks, both ladders of a positive
+> interaction and random thresholds, the masked energy minus the exact one
+> equals $\langle r, GA^{-1}r\rangle$ to $3.0\times10^{-16}$ relative and is
+> positive, and both bounds hold. A pattern that is not swap-closed violates
+> the identity. For three amplitudes with one dropped it holds symbolically.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/local_amplitude_mask_sympy.py`, checks `operator-structure`, `mask-error-identity`, `mask-error-bounds`, `mask-open-pattern`, `hylleraas-symbolic` |
+> | Negative control | the runner leaves $G$ out of the right-hand side and flips the sign of the pp ladder; each turns its check red |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-cc/src/linlccd_amplitude.rs::linlccd_masked_solve`, `ferric-mp2/src/ladders.rs::apply_ladders_into` |
+> | Code test | `finite_eps_error_is_one_sided_and_monotone_nh3_ccpvdz` in `crates/ferric-cc/tests/validation_linlccd_amplitude.rs` |
+>
+> <!-- verified: id=cc.local.mask-error; script=scripts/local_amplitude_mask_sympy.py; claim=mask-error-identity; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-cc/src/linlccd_amplitude.rs::linlccd_masked_solve, ferric-mp2/src/ladders.rs::apply_ladders_into; rust_test=ferric-cc/tests/validation_linlccd_amplitude.rs::finite_eps_error_is_one_sided_and_monotone_nh3_ccpvdz; registry=linlccd-local -->
 
 ## DLPNO-LinLCCD(hh) {#local-cc-dlpno-linlccd-hh}
 
@@ -303,8 +388,8 @@ approximation that was never applied; the pair of tests rules that out.
 | the integral-direct path at $\epsilon = 0$ | same | $\le 3.0\times10^{-13}$ Ha | `crates/ferric-cc/tests/validation_linlccd_amplitude.rs` |
 | error at finite $\epsilon$, hh | NH3 / cc-pVDZ | $+1.6\times10^{-13}$ ($10^{-6}$), $+2.7\times10^{-9}$ ($10^{-5}$), $+1.07\times10^{-5}$ Ha ($10^{-4}$) | `finite_eps_error_is_one_sided_and_monotone_nh3_ccpvdz` in `crates/ferric-cc/tests/validation_linlccd_amplitude.rs` |
 
-The finite-$\epsilon$ errors are positive (the truncated energy lies above
-the exact one) and grow by three to four orders of magnitude per decade of
+The finite-$\epsilon$ errors are positive, as (@eq:cc-local-mask-error)
+requires, and grow by three to four orders of magnitude per decade of
 $\epsilon$ on this system.
 
 The DLPNO pieces carry no row in the validation page: there is no
@@ -317,6 +402,7 @@ the kernels above.
 |---|---|
 | `site/src/methods/cc.md`, "Local LinLCCD" | the user guide of the `[local]` path |
 | `scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py` | claims 2, 3, 6 and 7 |
+| `scripts/local_amplitude_mask_sympy.py` | the error of the mask |
 
 **Known limits (2026-11-15).** Closed shell and energy only. The PNO
 iteration of DLPNO-LinLCCD(hh), the TNO union and the pair screen have no

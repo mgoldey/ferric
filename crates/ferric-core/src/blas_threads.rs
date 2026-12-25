@@ -102,7 +102,7 @@
 //! plain 8 MB thread" diagnosis was a 2 MiB *test-harness* thread. With
 //! [`THREAD_STACK_BYTES`] stacks, LU / eigh / Cholesky / GEMM at any BLAS
 //! thread count run correctly on any thread, including several threads at
-//! once (crash matrix in `wiki/notes/blas-threads-2026-11-08/`).
+//! once (`examples/blas_stack_matrix.rs` measures the matrix of cases).
 //! [`init_threading`] applies that size to every thread spawned afterwards.
 //!
 //! Canonical home: this module lives in `ferric-core` (dependency-free, so any

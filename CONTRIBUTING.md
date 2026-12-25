@@ -13,7 +13,7 @@ references and new methods are all welcome.
 | Ask how to do something | [Discussions](https://github.com/mgoldey/ferric/discussions) |
 | Report a security problem | [SECURITY.md](SECURITY.md), not a public issue |
 | Fix a typo or an unclear page | A pull request, no issue needed |
-| Find a first task | [Open issues](https://github.com/mgoldey/ferric/issues), or a method without a derivation in the `gaps` list of [registry.json](testdata/derivations/registry.json); say on an issue that you are taking it |
+| Find a first task | [Open issues](https://github.com/mgoldey/ferric/issues), or a point under [Boundaries not yet met](site/src/reference/design-philosophy.md#boundaries-not-yet-met); say on an issue that you are taking it |
 | Add a method, an option or a dependency | Open an issue first, so the design is agreed before you write it |
 
 ### 2. Set up
@@ -123,6 +123,8 @@ with two committed pieces, in the same pull request as the code:
 `testdata/derivations/registry.json` maps the method to both pieces, and
 `test_derivation_registry.py` checks the map. `test_derivation_scripts.py` runs
 the proofs. A change to a method's working equations updates both pieces.
+A method whose equations are in another program that ferric only calls (xTB) goes
+under `external` instead, with the program, the binding and the primary papers.
 [scripts/fno_mp2_sympy.py](scripts/fno_mp2_sympy.py) is a readable example.
 
 ### Numbers and tests

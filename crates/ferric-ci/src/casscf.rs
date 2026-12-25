@@ -49,7 +49,9 @@ pub use crate::casscf_stability::{CasScfStability, CasScfStabilityMode};
 use crate::granularity::{self, Region};
 use crate::integrals::ActiveSpaceIntegrals;
 use crate::panel_rows::place;
-use crate::{run_cas_ci_on_integrals_timed, CasCiConfig, CasCiRdms, CasCiResult};
+use crate::{
+    has_lower_root, run_cas_ci_on_integrals_timed, CasCiConfig, CasCiRdms, CasCiResult, RootStart,
+};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::pool::Reservation;
 use ferric_core::mol::Molecule;
@@ -617,26 +619,33 @@ impl<'a> CasScfProblem<'a> {
         Ok((fi, e_core))
     }
 
-    fn solve_ci(
+    fn active_integrals(
         &self,
         ca: ArrayView2<'_, f64>,
         fi_ao: &Array2<f64>,
-        eri_act: Vec<f64>,
+        eri: Vec<f64>,
         e_core: f64,
-        compute_rdms: bool,
-        acc: &mut PhaseAccumulator,
-    ) -> Result<CasCiResult, FerricError> {
-        let ints = ActiveSpaceIntegrals {
+    ) -> ActiveSpaceIntegrals {
+        ActiveSpaceIntegrals {
             n_active: self.n_active,
             h: ca.t().dot(fi_ao).dot(&ca),
-            eri: eri_act,
+            eri,
             e_core,
-        };
+        }
+    }
+
+    fn solve_ci(
+        &self,
+        ints: ActiveSpaceIntegrals,
+        compute_rdms: bool,
+        root: RootStart<'_>,
+        acc: &mut PhaseAccumulator,
+    ) -> Result<CasCiResult, FerricError> {
         let cfg = CasCiConfig {
             compute_rdms,
             ..self.ci_config
         };
-        let ci = run_cas_ci_on_integrals_timed(ints, &cfg, acc)?;
+        let ci = run_cas_ci_on_integrals_timed(ints, &cfg, root, acc)?;
         // The CI flag is the residual criterion ‖Hc − Ec‖ < ci_conv_thresh
         // (when Davidson's correction vector vanishes it stops and reports
         // unconverged; the dense fallback sets the flag from the residual
@@ -693,10 +702,10 @@ impl<'a> CasScfProblem<'a> {
         let (fi_ao, e_core) = self.inactive(c)?;
         let ca = c.slice(s![.., nc..nc + na]);
         let eri = self.ints.paaa(self.prep, ca, ca)?;
-        let mut acc = PhaseAccumulator::new();
-        Ok(self
-            .solve_ci(ca, &fi_ao, eri, e_core, false, &mut acc)?
-            .e_total)
+        let ints = self.active_integrals(ca, &fi_ao, eri, e_core);
+        let acc = &mut PhaseAccumulator::new();
+        let ci = self.solve_ci(ints, false, RootStart::Lowest, acc)?;
+        Ok(ci.e_total)
     }
 
     /// Energy, orbital gradient and intermediates at orbitals `c`.
@@ -711,6 +720,16 @@ impl<'a> CasScfProblem<'a> {
         c: &Array2<f64>,
         acc: &mut PhaseAccumulator,
     ) -> Result<CasScfPoint, FerricError> {
+        self.evaluate_root(c, RootStart::Lowest, acc)
+    }
+
+    /// [`Self::evaluate_timed`] at the root `root` names.
+    pub(crate) fn evaluate_root(
+        &self,
+        c: &Array2<f64>,
+        root: RootStart<'_>,
+        acc: &mut PhaseAccumulator,
+    ) -> Result<CasScfPoint, FerricError> {
         self.check_orbitals(c)?;
         let (nc, na) = (self.n_core, self.n_active);
         let na3 = na * na * na;
@@ -721,7 +740,8 @@ impl<'a> CasScfProblem<'a> {
             self.ints.paaa(self.prep, c.view(), ca)
         })?;
         let eri_act = paaa[nc * na3..(nc + na) * na3].to_vec();
-        let ci = self.solve_ci(ca, &fi_ao, eri_act, e_core, true, acc)?;
+        let ints = self.active_integrals(ca, &fi_ao, eri_act, e_core);
+        let ci = self.solve_ci(ints, true, root, acc)?;
         let rdms = ci
             .rdms
             .as_ref()
@@ -1056,6 +1076,11 @@ pub struct CasScfResult {
     pub converged: bool,
     /// `‖Hc − Ec‖` of the final CI vector.
     pub ci_residual_norm: f64,
+    /// Times the CI state changed during the optimization: at an orbital step
+    /// after which the CI vectors overlap by less than one half, or because the
+    /// check at the converged orbitals found a lower root. The energy is that of
+    /// the lowest root at the final orbitals either way.
+    pub root_changes: usize,
     /// The integral route the run used (`Auto` resolved to `Dense` or
     /// `Direct`). On [`CasScfIntegrals::Ri`] the energy, orbitals and RDMs
     /// are those of the density-fitted Hamiltonian.
@@ -1070,9 +1095,10 @@ pub struct CasScfResult {
 /// Canonical orbitals at the point `pt` evaluated at orbitals `c`.
 ///
 /// The core and virtual blocks of `F^T = F^I + F^A` (MO basis) are
-/// diagonalized, eigenvalues ascending and degenerate orbitals oriented by the
-/// molecule's axes ([`crate::canonical`]), and the active orbitals become the
-/// eigenvectors of the 1-RDM `γ`, occupations descending. Each new column
+/// diagonalized, eigenvalues ascending; the order and orientation inside a
+/// degenerate group come from the molecule's axes ([`crate::canonical`]). The
+/// active orbitals become the eigenvectors of the 1-RDM `γ`, occupations
+/// descending. Each new column
 /// is signed by [`sign_reference`]: its first AO coefficient within a
 /// relative 1e-6 of the largest magnitude is positive (the first index
 /// breaks the ties between symmetry-equivalent atoms). All three rotations
@@ -1182,7 +1208,9 @@ pub fn optimize(
         }
     };
     let mut acc = PhaseAccumulator::new().report_on_drop("CASSCF");
-    let (pt, c, mut it, mut converged) = run_optimizer(problem, c0, config, &mut acc)?;
+    let mut watch = RootWatch::default();
+    let (pt, c, mut it, mut converged) =
+        optimize_lowest_root(problem, c0, config, &mut watch, &mut acc)?;
     let (mut c, mut pt) = canon(c, pt)?;
     let mut stability = None;
     if converged && config.stability != CasScfStabilityMode::Off && !problem.pairs.is_empty() {
@@ -1203,7 +1231,8 @@ pub fn optimize(
                     problem.follow_step(&c, pt.e_total, &st.eigenvector)
                 })?;
                 if let Some(c_down) = down {
-                    let (p2, c2, i2, conv2) = run_optimizer(problem, c_down, config, &mut acc)?;
+                    let (p2, c2, i2, conv2) =
+                        optimize_lowest_root(problem, c_down, config, &mut watch, &mut acc)?;
                     it += i2;
                     follow_steps += 1;
                     converged = conv2;
@@ -1245,9 +1274,70 @@ pub fn optimize(
         grad_norm,
         converged,
         ci_residual_norm: ci.residual_norm,
+        root_changes: watch.changes,
         integrals: problem.integrals(),
         stability,
     })
+}
+
+/// How often one run changed the CI state it optimizes the orbitals for: at an
+/// orbital step where the followed root turned into another state, or because
+/// the check at the final orbitals found a lower root.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RootWatch {
+    changes: usize,
+}
+
+impl RootWatch {
+    /// Compare the CI vectors of two consecutive accepted points. The active
+    /// orbitals are not mixed among each other by a step, so the determinants
+    /// keep their meaning.
+    pub(crate) fn step(&mut self, before: &[f64], after: &[f64]) {
+        if !crate::davidson::same_root(before, after) {
+            self.changes += 1;
+        }
+    }
+}
+
+/// Times one optimization goes on with a lower root found at its final
+/// orbitals. The energy falls at every switch, so a cycle is impossible; the
+/// cap bounds the work where many states cross.
+pub const MAX_ROOT_SWITCHES: usize = 5;
+
+/// [`run_optimizer`] for the lowest root of the sector. The optimizer takes the
+/// lowest root at its first orbitals and follows it. At the final orbitals the
+/// root is compared with the lowest one there, and where a lower one exists the
+/// optimization goes on from those orbitals with it. The point returned holds
+/// the lowest root at its orbitals, converged or not; one that still changed
+/// after [`MAX_ROOT_SWITCHES`] switches is returned as not converged.
+fn optimize_lowest_root(
+    problem: &CasScfProblem,
+    mut c: Array2<f64>,
+    config: &CasScfConfig,
+    watch: &mut RootWatch,
+    acc: &mut PhaseAccumulator,
+) -> Result<(CasScfPoint, Array2<f64>, usize, bool), FerricError> {
+    let mut iterations = 0;
+    let mut switches = 0;
+    loop {
+        let (pt, c_end, it, converged) = run_optimizer(problem, c, config, watch, acc)?;
+        iterations += it;
+        // One evaluation: the root of `pt` was checked when it was solved for.
+        let lower = it > 1
+            && acc.time("check for a lower CI root", || {
+                has_lower_root(&pt.ci, &problem.ci_config)
+            })?;
+        if !lower {
+            return Ok((pt, c_end, iterations, converged));
+        }
+        watch.changes += 1;
+        switches += 1;
+        c = c_end;
+        if !converged || switches > MAX_ROOT_SWITCHES {
+            let pt = problem.evaluate_timed(&c, acc)?;
+            return Ok((pt, c, iterations, false));
+        }
+    }
 }
 
 /// One run of the configured optimizer from `c0`: the final point, its
@@ -1256,13 +1346,14 @@ fn run_optimizer(
     problem: &CasScfProblem,
     c0: Array2<f64>,
     config: &CasScfConfig,
+    watch: &mut RootWatch,
     acc: &mut PhaseAccumulator,
 ) -> Result<(CasScfPoint, Array2<f64>, usize, bool), FerricError> {
     match config.optimizer {
         CasScfOptimizer::AugmentedHessian => {
-            crate::casscf_newton::optimize_ah(problem, c0, config, acc)
+            crate::casscf_newton::optimize_ah(problem, c0, config, watch, acc)
         }
-        CasScfOptimizer::Bfgs => optimize_bfgs(problem, c0, config, acc),
+        CasScfOptimizer::Bfgs => optimize_bfgs(problem, c0, config, watch, acc),
     }
 }
 
@@ -1271,6 +1362,7 @@ fn optimize_bfgs(
     problem: &CasScfProblem,
     c0: Array2<f64>,
     config: &CasScfConfig,
+    watch: &mut RootWatch,
     acc: &mut PhaseAccumulator,
 ) -> Result<(CasScfPoint, Array2<f64>, usize, bool), FerricError> {
     let npair = problem.pairs().len();
@@ -1279,10 +1371,19 @@ fn optimize_bfgs(
     let mut g_old: Vec<f64> = Vec::new();
     let mut s_old: Vec<f64> = Vec::new();
     let mut hinv: Option<Array2<f64>> = None;
+    let mut root_old: Vec<f64> = Vec::new();
     let mut it = 0usize;
     loop {
         it += 1;
-        let pt = problem.evaluate_timed(&c, acc)?;
+        let root = if it == 1 {
+            RootStart::Lowest
+        } else {
+            RootStart::Follow(&root_old)
+        };
+        let mut pt = problem.evaluate_root(&c, root, acc)?;
+        if it > 1 {
+            watch.step(&root_old, &pt.ci.ci_vector);
+        }
         let e = pt.e_total;
         let g = pt.gradient.clone();
         let gn = norm(&g);
@@ -1322,6 +1423,7 @@ fn optimize_bfgs(
         e_old = Some(e);
         g_old = g;
         s_old = step;
+        root_old = std::mem::take(&mut pt.ci.ci_vector);
     }
 }
 

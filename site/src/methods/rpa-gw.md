@@ -184,8 +184,8 @@ before the SCF.
 `run_drpa(..., local="amplitude-threshold", eps=1e-4)`) drops pair amplitudes
 whose localized `|2(ia|jb)|` is at or below `eps`. `eps` has no default and
 is printed and logged with the kept fraction; `eps = 0` is the exact method.
-dRPA is not variational, so the error is first order in what is dropped. It
-is positive (less correlation) at every point measured, which is a
+The error is second order in what is dropped, but dRPA is not variational and
+its sign is not proven. It is positive (less correlation) at every point measured, which is a
 measurement, not a guarantee, and grows faster than linearly in `eps`: on
 n-octane / 6-31G it is 6.7e-7, 3.9e-5, 5.5e-4 and 1.0e-2 Ha at `eps` = 1e-6,
 1e-5, 1e-4 and 1e-3, keeping 82%, 50%, 18% and 3% of the amplitudes
@@ -427,6 +427,11 @@ approximation on top of G0W0@HF quasiparticle energies, closed shell.
 **Run it.** `method.kind = "bse-tda"` (`examples/water-bse-tda.toml`, and a set
 of `*-bse-tda-augdz.toml` examples for small organics); Python
 `ferric.run_bse_tda`.
+
+**Memory.** The GW step holds one tensor of naux·nmo² numbers. With Python's
+`solver="davidson"` the excitation step reads that same tensor beside a small
+subspace, and moves it to scratch disk when the two do not fit the budget or
+`[memory] storage` says so. The tier changes no digit of the result.
 
 **Accuracy.** Smoke. Given the same quasiparticle energies, the lowest five
 singlet excitation energies match an independent numpy BSE-TDA (PySCF
@@ -777,11 +782,6 @@ more than the angular order (99 × 434 is worse than 99 × 302). SCAN is not
 grid-converged even at flat 150 × 590 (1.2e-3 eV from 200 × 590), so no grid
 here gets its roots to 1e-4 eV; the 150 × 434 default is 3.6e-3 eV from
 flat 150 × 590. Compare codes only on the same grid.
-
-A separate, **library-only** TDA-DFT in `ferric-gw/src/tddft.rs` uses the same
-kernel (`ferric_dft::lr_kernel`) and is pinned against PySCF
-(`ferric-gw/tests/tda_dft_vs_pyscf.rs`). The user-facing TDA reproduces it to
-1e-8 Ha for HF, PBE and B3LYP.
 
 ## Polarizabilities and dispersion coefficients
 

@@ -15,8 +15,7 @@
 //! f32 tier, and a build a device would take, go one density at a time, as does
 //! a single density, so a one-density call is [`DfJ::build`] exactly.
 
-use super::{chunk_width, packed_density_weights, pair_density_weights, scatter_pair_cols};
-use super::{unpack_symmetric, DfJ};
+use super::{chunk_width, pair_density_weights, scatter_pair_cols, DfJ};
 use crate::fock::JBuilder;
 use ferric_core::linalg::gemm;
 use ferric_core::memory::plan::{sum_blocks, SumBlocks};
@@ -130,7 +129,7 @@ impl DfJ<'_> {
         for (i, d) in ds.iter().enumerate() {
             let col = match self.source.pair_screened() {
                 Some((_, screen)) => pair_density_weights(d, screen.cols()),
-                None => packed_density_weights(d, self.source.nao()),
+                None => self.packed_weights(d),
             };
             w.column_mut(i).assign(&col);
         }
@@ -141,7 +140,7 @@ impl DfJ<'_> {
     fn lockstep_scatter(&self, acc: &[f64], j: &mut Array2<f64>) {
         match self.source.pair_screened() {
             Some((_, screen)) => scatter_pair_cols(acc, screen.cols(), j),
-            None => unpack_symmetric(acc, self.source.nao(), j),
+            None => self.unpack_kept(acc, j),
         }
     }
 

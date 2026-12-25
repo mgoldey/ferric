@@ -50,7 +50,7 @@
 //! Of these, only `run_rpax_static_polarizability` is wired into the
 //! CLI/Python surface — it is **static (ω=0) polarizability only**.
 //! `run_bse_c6`/`run_bse_c6_ks` (dynamic α(iω) and C6) are deliberately
-//! library-only: `docs/VALIDATION.md` records a validated negative result
+//! library-only: `site/src/reference/validation.md` records a negative result
 //! (C6 from this exact kernel stays ~63% low regardless of the HOMO-LUMO
 //! gap, worse than ferric's production dRPA/PDEP C6). See
 //! `run_rpax_static_polarizability`'s doc for the full caveat.
@@ -69,10 +69,14 @@ use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_solve::casida::davidson_casida;
 use ferric_solve::response::davidson_tda;
-use ndarray::{Array1, Array2, Array3, Axis};
+use ferric_tensors::store::Tier;
+use ndarray::{Array1, Array2};
 use ndarray_linalg::{Eigh, Solve, UPLO};
 
-use crate::cohsex::projection;
+use crate::bse_factors::{
+    factor_chunk, factor_tier, spill, work_bytes, Beside, BseFactors, FactorSource,
+};
+use crate::cohsex::{projection, MProj};
 use crate::method::GwMethod;
 use crate::{mo_b, w_pdep, GwConfig};
 
@@ -98,6 +102,9 @@ fn check_bse_dense_alloc(
         ferric_core::memory::resolve_budget_bytes(explicit_budget),
     )
 }
+
+/// Roots of [`BseSolver::Davidson`] unless a count is named.
+pub const DEFAULT_DAVIDSON_ROOTS: usize = 8;
 
 /// How the BSE eigenproblem is solved.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -491,13 +498,15 @@ pub(crate) fn bse_gw_config(nmo: usize, frozen_core: usize, pdep_cfg: &PdepRpaCo
 
 /// `pdep`'s modes on `mob`'s dressed functions, with `mob` rotated to them when
 /// they are complete ([`mo_b::MoB::rotate_to`]); [`projection`] then reads them.
+/// With them the pool's count of the modes, to hold as long.
 fn modes_in_place(
     mob: &mut mo_b::MoB,
     pdep: &ferric_rpa::PdepRpaResult,
-) -> Result<Array2<f64>, FerricError> {
+) -> Result<(Array2<f64>, ferric_core::memory::pool::Reservation), FerricError> {
     let (v_dressed, _dev) = w_pdep::redress_with_check(&mob.v_inv_sqrt, &pdep.eigenpotentials)?;
+    let count = crate::budget::count_modes(&v_dressed);
     mob.rotate_to(&v_dressed)?;
-    Ok(v_dressed)
+    Ok((v_dressed, count))
 }
 
 /// BSE reads every (p, q) pair of the dressed RI tensor: refuse one that
@@ -793,6 +802,7 @@ fn run_bse(
     // ended when `run_gw` returned, so free it rather than hold it uncharged
     // through b_full, m_proj, the dense A and its eigensolve.
     gw.pdep.inv_dielectric_freq = None;
+    let _vectors = crate::budget::count_vectors(&gw.pdep);
 
     // Conditioning diagnostic: name the MOs whose QP solve is poorly determined
     // and which are about to land on the TDA diagonal. Observability only — the
@@ -884,7 +894,7 @@ fn run_bse(
     //    window is every active MO) and its projection M[α,p,q] = Σ_P Ṽ_α b̃^P_pq,
     //    which at full rank is the same tensor rotated in place.
     full_rows(method.label(), &mob)?;
-    let v_dressed = modes_in_place(&mut mob, &gw.pdep)?;
+    let (v_dressed, _modes) = modes_in_place(&mut mob, &gw.pdep)?;
     let m_proj = projection(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?; // (M, n_act, n_act), local MO indices
     let m_modes = m_proj.shape()[0];
 
@@ -963,9 +973,12 @@ fn run_bse(
 
     // Matrix-free route: never forms the (ia) matrices.
     if let BseSolver::Davidson { n_roots, settings } = &opts.solver {
+        // Read no more: two copies of the modes and the screening's results.
+        drop((v_dressed, _modes, gw, _vectors));
+        let own_modes = m_proj.into_own();
         let out = bse_davidson(
             method,
-            (&mob.b_full, m_proj.beside_b_full(), &w_red),
+            (mob, own_modes, &w_red),
             &eps_qp_full,
             &space,
             (*n_roots, settings, pdep_cfg.memory_budget_bytes),
@@ -1207,375 +1220,133 @@ fn nonpositive_of(omega: &[f64]) -> Vec<f64> {
     omega.iter().copied().take_while(|&w| w <= cut).collect()
 }
 
-/// The RI factors of the BSE kernel, sliced into the blocks the products
-/// contract. Row `Q` of every tensor is one factor: the first `naux` are the
-/// bare Coulomb RI factors (weight 1, the `v` of `W = v + Σ_α w_α M^α M^α`),
-/// the rest the PDEP modes (weight `w_α = 1/λ_α(0) − 1`). At full rank the bare
-/// factors are rotated to the modes ([`mo_b::MoB::rotate_to`]) and the two sums
-/// are one: `naux` factors of weight `1 + w_α` in the screened exchange.
-struct BseFactors {
-    nocc: usize,
-    nvir: usize,
-    /// Number of bare RI factors (the Coulomb term uses only these).
-    naux: usize,
-    /// `(nq, nocc, nvir)`: `L^Q_{ia}`.
-    ov: Array3<f64>,
-    /// `(nq, nocc, nocc)`: `L^Q_{ij}`.
-    oo: Array3<f64>,
-    /// `(nq, nvir, nvir)`: `L^Q_{ab}`.
-    vv: Array3<f64>,
-    /// Weight of each factor in the screened exchange (`1` for the bare ones).
-    w: Vec<f64>,
-    /// The caller's memory budget (`None`: the run's, see
-    /// `ferric_core::memory::numeric_budget`).
-    budget: Option<usize>,
-}
-
-impl BseFactors {
-    /// From the bare factors `b` and the modes `m` of weights `w_red`, or `None`
-    /// when `b` is rotated to the modes.
-    fn new(
-        b: &Array3<f64>,
-        m: Option<&Array3<f64>>,
-        w_red: &[f64],
-        nocc: usize,
-        nvir: usize,
-    ) -> Self {
-        let naux = b.shape()[0];
-        let nq = naux + m.map_or(0, |m| m.shape()[0]);
-        let (o, v) = (0..nocc, nocc..nocc + nvir);
-        let mut ov = Array3::<f64>::zeros((nq, nocc, nvir));
-        let mut oo = Array3::<f64>::zeros((nq, nocc, nocc));
-        let mut vv = Array3::<f64>::zeros((nq, nvir, nvir));
-        for (src, off) in std::iter::once((b, 0)).chain(m.map(|m| (m, naux))) {
-            let n = src.shape()[0];
-            ov.slice_mut(ndarray::s![off..off + n, .., ..])
-                .assign(&src.slice(ndarray::s![.., o.clone(), v.clone()]));
-            oo.slice_mut(ndarray::s![off..off + n, .., ..])
-                .assign(&src.slice(ndarray::s![.., o.clone(), o.clone()]));
-            vv.slice_mut(ndarray::s![off..off + n, .., ..])
-                .assign(&src.slice(ndarray::s![.., v.clone(), v.clone()]));
-        }
-        let w = match m {
-            Some(_) => [vec![1.0; naux], w_red.to_vec()].concat(),
-            None => w_red.iter().map(|w| 1.0 + w).collect(),
-        };
-        Self {
-            nocc,
-            nvir,
-            naux,
-            ov,
-            oo,
-            vv,
-            w,
-            budget: None,
-        }
-    }
-
-    /// `A`'s diagonal: `Δ_ia + 2 Σ_P (L^P_ia)² − Σ_Q w_Q L^Q_ii L^Q_aa`.
-    fn diagonal(&self, delta: &Array1<f64>) -> Array1<f64> {
-        let (nocc, nvir) = (self.nocc, self.nvir);
-        let mut d = delta.clone();
-        for q in 0..self.w.len() {
-            for i in 0..nocc {
-                for a in 0..nvir {
-                    let mut t = -self.w[q] * self.oo[(q, i, i)] * self.vv[(q, a, a)];
-                    if q < self.naux {
-                        t += 2.0 * self.ov[(q, i, a)] * self.ov[(q, i, a)];
-                    }
-                    d[i * nvir + a] += t;
-                }
-            }
-        }
-        d
-    }
-
-    /// `(C X, S_A X, S_B X)` for a block of `(ia)` vectors `x` `(n, nvec)`:
-    /// the Coulomb term `C x = Σ_P L^P_ia (L^P·x)`, and the screened
-    /// exchanges `S_A = Σ_Q w_Q L^Q_oo X L^Q_vv` (the `(ab|W|ij)` of `A`) and
-    /// `S_B = Σ_Q w_Q L^Q_ov Xᵀ L^Q_ov` (the `(ib|W|aj)` of `B`, `None`
-    /// unless `with_b`). Each is `(n, nvec)`.
-    ///
-    /// Batched over the factors and the whole block of vectors, so every
-    /// contraction is a large GEMM ([`ferric_core::linalg::par_gemm`]: fixed
-    /// column blocks, so the bits do not depend on the thread count):
-    ///
-    /// * Coulomb: `G = L_ov X` `(naux, nvec)`, `C = L_ovᵀ G` (K = `n`, then `naux`).
-    /// * `S_A`, per chunk of `qc` factors: `Y = X_(n,i),a · [L^q_ab]_a,(q,b)`
-    ///   (K = `v`), then `S_A += [w_q L^q_ij]_i,(q,j) · Y_(q,j),(n,b)` (K = `qc·o`).
-    /// * `S_B`, per chunk: `T = [L^q_ia]_(q,i),a · Xᵀ_a,(n,j)` (K = `v`), then
-    ///   `S_B += [w_q T]_(n,i),(q,j) · [L^q_jb]_(q,j),b` (K = `qc·o`).
-    ///
-    /// The factor sum runs in fixed chunks in order ([`Self::factor_chunk`]),
-    /// the same at every budget that holds one chunk. Cost: the same FLOPs as the
-    /// per-factor products, `≈ 2·nq·nvec·o·v·(o + v)` for `S_A` and `4·nq·nvec·o²·v`
-    /// for `S_B`; memory `≈ 3·qc·nvec·o·v` doubles of chunk intermediates.
-    fn products_block(
-        &self,
-        x: &Array2<f64>,
-        with_b: bool,
-    ) -> (Array2<f64>, Array2<f64>, Option<Array2<f64>>) {
-        use ferric_core::linalg::par_gemm;
-        let (o, v) = (self.nocc, self.nvir);
-        let (n, nvec) = x.dim();
-        assert_eq!(n, o * v, "BSE products: x is (nocc*nvir, nvec)");
-        let nq = self.w.len();
-        // Coulomb.
-        let lov_all = self
-            .ov
-            .view()
-            .into_shape_with_order((nq, n))
-            .expect("ov is contiguous");
-        let l = lov_all.slice(ndarray::s![..self.naux, ..]);
-        let mut g = Array2::<f64>::zeros((self.naux, nvec));
-        par_gemm(1.0, &l, &x.view(), 0.0, &mut g);
-        let mut c = Array2::<f64>::zeros((n, nvec));
-        par_gemm(1.0, &l.t(), &g.view(), 0.0, &mut c);
-        // The block as X_(n,i),a and Xᵀ_a,(n,j).
-        let mut xs = Array2::<f64>::zeros((nvec * o, v));
-        let mut xt = Array2::<f64>::zeros((v, nvec * o));
-        for k in 0..nvec {
-            for i in 0..o {
-                for a in 0..v {
-                    let val = x[(i * v + a, k)];
-                    xs[(k * o + i, a)] = val;
-                    xt[(a, k * o + i)] = val;
-                }
-            }
-        }
-        let mut sa = Array2::<f64>::zeros((o, nvec * v)); // [i, (n,b)]
-        let mut sb = Array2::<f64>::zeros((nvec * o, v)); // [(n,i), b]
-        let qc = self.factor_chunk(nvec);
-        let mut q0 = 0;
-        while q0 < nq {
-            let q1 = (q0 + qc).min(nq);
-            let k = q1 - q0;
-            // S_A.
-            let mut lvv = Array2::<f64>::zeros((v, k * v)); // [a, (q,b)]
-            let mut loo = Array2::<f64>::zeros((o, k * o)); // [i, (q,j)], weighted
-            for (dq, q) in (q0..q1).enumerate() {
-                lvv.slice_mut(ndarray::s![.., dq * v..(dq + 1) * v])
-                    .assign(&self.vv.index_axis(Axis(0), q));
-                loo.slice_mut(ndarray::s![.., dq * o..(dq + 1) * o])
-                    .assign(&(&self.oo.index_axis(Axis(0), q) * self.w[q]));
-            }
-            let mut y = Array2::<f64>::zeros((nvec * o, k * v)); // [(n,j), (q,b)]
-            par_gemm(1.0, &xs.view(), &lvv.view(), 0.0, &mut y);
-            drop(lvv);
-            let mut z = Array2::<f64>::zeros((k * o, nvec * v)); // [(q,j), (n,b)]
-            for nn in 0..nvec {
-                for j in 0..o {
-                    for dq in 0..k {
-                        z.slice_mut(ndarray::s![dq * o + j, nn * v..(nn + 1) * v])
-                            .assign(&y.slice(ndarray::s![nn * o + j, dq * v..(dq + 1) * v]));
-                    }
-                }
-            }
-            drop(y);
-            par_gemm(1.0, &loo.view(), &z.view(), 1.0, &mut sa);
-            drop(z);
-            // S_B.
-            if with_b {
-                let lov = lov_all
-                    .slice(ndarray::s![q0..q1, ..])
-                    .into_shape_with_order((k * o, v))
-                    .expect("ov chunk is contiguous");
-                let mut t = Array2::<f64>::zeros((k * o, nvec * o)); // [(q,i), (n,j)]
-                par_gemm(1.0, &lov, &xt.view(), 0.0, &mut t);
-                let mut aw = Array2::<f64>::zeros((nvec * o, k * o)); // [(n,i), (q,j)]
-                for dq in 0..k {
-                    let wq = self.w[q0 + dq];
-                    for i in 0..o {
-                        for nn in 0..nvec {
-                            for j in 0..o {
-                                aw[(nn * o + i, dq * o + j)] = wq * t[(dq * o + i, nn * o + j)];
-                            }
-                        }
-                    }
-                }
-                drop(t);
-                par_gemm(1.0, &aw.view(), &lov, 1.0, &mut sb);
-            }
-            q0 = q1;
-        }
-        // Back to (n, nvec) columns.
-        let mut sa_out = Array2::<f64>::zeros((n, nvec));
-        let mut sb_out = with_b.then(|| Array2::<f64>::zeros((n, nvec)));
-        for nn in 0..nvec {
-            for i in 0..o {
-                for b in 0..v {
-                    sa_out[(i * v + b, nn)] = sa[(i, nn * v + b)];
-                    if let Some(sbo) = sb_out.as_mut() {
-                        sbo[(i * v + b, nn)] = sb[(nn * o + i, b)];
-                    }
-                }
-            }
-        }
-        (c, sa_out, sb_out)
-    }
-
-    /// Factors per chunk of [`Self::products_block`]: [`PAIR_SUM_BLOCK`],
-    /// a constant because it sets where the ordered factor sum is cut into
-    /// GEMMs. Narrowed (and reported) only when the chunk intermediates (`Y`,
-    /// `Z`, `T`, the weighted copy and the sliced factors: about
-    /// `3·nvec·o·v + v² + 2·nvec·o² + o²` doubles per factor) do not fit an
-    /// eighth of the numeric budget.
-    ///
-    /// [`PAIR_SUM_BLOCK`]: ferric_core::memory::plan::PAIR_SUM_BLOCK
-    fn factor_chunk(&self, nvec: usize) -> usize {
-        let (o, v) = (self.nocc, self.nvir);
-        let per_q = 3usize
-            .saturating_mul(nvec)
-            .saturating_mul(o * v)
-            .saturating_add(v * v)
-            .saturating_add(2usize.saturating_mul(nvec).saturating_mul(o * o))
-            .saturating_add(o * o)
-            .saturating_mul(8);
-        use ferric_core::memory::plan::{SumBlocks, PAIR_SUM_BLOCK};
-        SumBlocks::for_site(
-            "bse-factor-chunks",
-            self.w.len(),
-            PAIR_SUM_BLOCK,
-            (self.budget, 8),
-            per_q.max(1),
-        )
-        .block
-    }
-
-    /// The per-factor products of one vector, factor by factor in order: the
-    /// reference [`Self::products_block`] is checked against.
-    #[cfg(test)]
-    fn products_reference(&self, x: &Array1<f64>) -> (Array1<f64>, Array2<f64>, Array2<f64>) {
-        let (nocc, nvir) = (self.nocc, self.nvir);
-        let xm = x
-            .view()
-            .into_shape_with_order((nocc, nvir))
-            .expect("x is (nocc*nvir)")
-            .to_owned();
-        let xt = xm.t().to_owned();
-        let mut acc = (
-            Array1::<f64>::zeros(nocc * nvir),
-            Array2::<f64>::zeros((nocc, nvir)),
-            Array2::<f64>::zeros((nocc, nvir)),
-        );
-        for q in 0..self.w.len() {
-            let lov = self.ov.index_axis(Axis(0), q);
-            if q < self.naux {
-                let g: f64 = lov.iter().zip(xm.iter()).map(|(l, v)| l * v).sum();
-                acc.0
-                    .iter_mut()
-                    .zip(lov.iter())
-                    .for_each(|(c, l)| *c += g * l);
-            }
-            let w = self.w[q];
-            let loo = self.oo.index_axis(Axis(0), q);
-            let lvv = self.vv.index_axis(Axis(0), q);
-            acc.1.scaled_add(w, &loo.dot(&xm.dot(&lvv)));
-            acc.2.scaled_add(w, &lov.dot(&xt.dot(&lov)));
-        }
-        acc
-    }
-}
-
-/// Bytes the matrix-free route holds: the sliced factors plus the Davidson
-/// subspace (a few `n × max_space` blocks).
-fn davidson_bytes(nq: usize, nocc: usize, nvir: usize, max_space: usize, blocks: usize) -> usize {
-    let factors = nq.saturating_mul(nocc * nvir + nocc * nocc + nvir * nvir);
-    let space = nocc
-        .saturating_mul(nvir)
-        .saturating_mul(max_space)
-        .saturating_mul(blocks);
-    // The projected problem: the subspace matrices, a symmetric copy, the
-    // eigensolver's own copy and its divide-and-conquer work are `max_space`
-    // squared each (the full problem holds two projected matrices).
+/// Bytes of the Davidson subspace of `max_space` columns over `n` `(ia)` pairs:
+/// what the matrix-free route holds beside the factors. The blocks are `B` and
+/// `A B` (and `A-B` for the full problem) plus the Ritz vectors and the residual
+/// correction, `n × max_space` each; the projected problem holds the subspace
+/// matrices, a symmetric copy, the eigensolver's own copy and its
+/// divide-and-conquer work, `max_space` squared each (the full problem holds
+/// two projected matrices).
+pub(crate) fn davidson_bytes(method: BseMethod, n: usize, max_space: usize) -> usize {
+    let blocks = subspace_blocks(method);
+    let space = n.saturating_mul(max_space).saturating_mul(blocks);
     let projected = max_space
         .saturating_mul(max_space)
         .saturating_mul(2 * blocks + 2);
-    factors
-        .saturating_add(space)
-        .saturating_add(projected)
-        .saturating_mul(8)
+    space.saturating_add(projected).saturating_mul(8)
+}
+
+/// `n × max_space` blocks of [`davidson_bytes`].
+fn subspace_blocks(method: BseMethod) -> usize {
+    match method {
+        BseMethod::Tda => 4,
+        BseMethod::Full => 7,
+    }
+}
+
+/// `ε_a − ε_i` over the `ia` pairs of `space`; `eps` by absolute MO.
+fn orbital_gaps(eps: &[f64], space: &OrbitalSpace) -> Array1<f64> {
+    let nvir = space.nvir;
+    Array1::from_shape_fn(space.nov(), |ia| {
+        eps[space.vir_mo(ia % nvir)] - eps[space.occ_mo(ia / nvir)]
+    })
+}
+
+/// The subspace charge assumes the `nominal` guess count; a tied diagonal
+/// starts from more columns. Reserves the difference, once `diag` is known.
+fn reserve_tied_guesses(
+    label: &str,
+    method: BseMethod,
+    diag: &Array1<f64>,
+    (n_roots, nominal): (usize, usize),
+) -> Result<Option<ferric_core::memory::pool::Reservation>, FerricError> {
+    let actual = ferric_core::davidson::guess_count(diag, n_roots);
+    if actual <= nominal {
+        return Ok(None);
+    }
+    let extra = (actual - nominal)
+        .saturating_mul(diag.len())
+        .saturating_mul(subspace_blocks(method))
+        * 8;
+    let label = format!("{label} (tied-diagonal guess columns)");
+    ferric_core::memory::pool::reserve_global(&label, extra).map(Some)
 }
 
 /// The lowest `n_roots` BSE roots, matrix-free (see [`BseSolver::Davidson`]).
-/// `eps_qp_full` is indexed by absolute MO; `(b, m, w_red)` are the bare RI
-/// factors, the PDEP-projected modes (`None` when `b` is rotated to them) and
-/// their reduced weights.
+/// `eps_qp_full` is indexed by absolute MO; `(mob, m, w_red)` are the bare RI
+/// factors, the PDEP-projected modes (`None` when `mob` is rotated to them) and
+/// their reduced weights. The factors are read where they are, or from scratch
+/// disk when they do not fit beside the subspace ([`factor_tier`]); then `mob`
+/// and `m` are dropped, with their charges, before the solve.
 fn bse_davidson(
     method: BseMethod,
-    (b, m, w_red): (&Array3<f64>, Option<&Array3<f64>>, &[f64]),
+    (mob, m, w_red): (mo_b::MoB, Option<MProj>, &[f64]),
     eps_qp_full: &[f64],
     space: &OrbitalSpace,
     (n_roots, settings, budget): (usize, &DavidsonSettings, Option<usize>),
     pcm: Option<&PcmBlock>,
 ) -> Result<ferric_core::davidson::DavidsonOutcome, FerricError> {
     let (nocc, nvir, n) = (space.nocc, space.nvir, space.nov());
-    // The subspace blocks as the core solver sizes them (its guess count floor
-    // and its cap), not as the request words them: `B`, `A B` (and `A-B` for
-    // the full problem) plus the Ritz vectors and residual correction.
+    // The subspace as the core solver sizes it (its guess count floor and its
+    // cap), not as the request words it.
     let max_space = ferric_core::davidson::workspace_columns(settings, n_roots, n);
-    let blocks = match method {
-        BseMethod::Tda => 4,
-        BseMethod::Full => 7,
-    };
-    let own_modes = m.map_or(0, |m| m.shape()[0]);
-    let bytes = davidson_bytes(b.shape()[0] + own_modes, nocc, nvir, max_space, blocks);
+    let bytes = davidson_bytes(method, n, max_space);
+    let (naux, nmo) = (mob.naux, mob.n_act);
+    let own_modes = m.as_ref().map_or(0, |m| m.shape()[0]);
+    let nq = naux + own_modes;
     let label = format!(
-        "{} matrix-free (nocc={nocc}, nvir={nvir}, {} RI factors + {} PDEP modes)",
+        "{} matrix-free (nocc={nocc}, nvir={nvir}, {naux} RI factors + {own_modes} PDEP modes)",
         method.label(),
-        b.shape()[0],
-        own_modes
     );
+    // The guess count without ties, and the widest block of the solve.
+    let nominal = n_roots
+        .min(n)
+        .saturating_mul(2)
+        .max(n_roots.min(n).saturating_add(8))
+        .min(n);
+    let panel = factor_chunk(nq, (nocc, nvir), nominal, budget);
+    let beside = Beside {
+        space: bytes,
+        work: work_bytes((nocc, nvir), (panel, nominal), 0),
+    };
+    let held = nq.saturating_mul(nmo * nmo).saturating_mul(8);
+    let tier = factor_tier(&label, ((nq, nmo), panel), held, beside, budget)?;
+    let (b_full, b_charge) = mob.into_b_full();
+    let (disk, memory);
+    let src = if tier == Tier::Memory {
+        memory = (b_full, b_charge, m);
+        FactorSource::Memory {
+            b: &memory.0,
+            m: memory.2.as_deref(),
+        }
+    } else {
+        disk = spill(&b_full, m.as_deref(), panel)?;
+        drop((b_full, b_charge, m));
+        FactorSource::Disk(&disk)
+    };
     // The historical ceiling check first (the only gate on the unbudgeted
-    // path), then the shared pool: the sliced factors and the subspace are
-    // charged beside the live `b_full` and `m_proj` (whose own charges are
-    // already in the pool, so they are not added here) and the charge is held
-    // until the solve returns.
+    // path), then the shared pool, where the subspace is charged beside what is
+    // left of the factors until the solve returns.
     ferric_core::memory::check_alloc(
         &label,
         bytes,
         ferric_core::memory::resolve_budget_bytes(budget),
     )?;
     let _reservation = ferric_core::memory::pool::reserve_global(&label, bytes)?;
-    let f = BseFactors {
-        budget,
-        ..BseFactors::new(b, m, w_red, nocc, nvir)
-    };
-    let mut delta = Array1::<f64>::zeros(n);
-    for i in 0..nocc {
-        for a in 0..nvir {
-            delta[i * nvir + a] = eps_qp_full[space.vir_mo(a)] - eps_qp_full[space.occ_mo(i)];
-        }
-    }
-    let mut diag = f.diagonal(&delta);
+    let f = BseFactors::new(src, (naux, nocc, nvir), w_red, budget);
+    let delta = orbital_gaps(eps_qp_full, space);
+    let mut diag = f.diagonal(&delta)?;
     if let Some(p) = pcm {
         diag.scaled_add(2.0, &p.diagonal());
         diag += &p.direct_a_diagonal();
     }
-    // The reservation above assumed the lower bound of the guess count; a
-    // tied diagonal starts from more columns. Reserve the difference now that
-    // the diagonal is known (held with the first reservation's lifetime).
-    let nominal = n_roots
-        .min(n)
-        .saturating_mul(2)
-        .max(n_roots.min(n).saturating_add(8))
-        .min(n);
-    let actual = ferric_core::davidson::guess_count(&diag, n_roots);
-    let _tie_reservation = if actual > nominal {
-        let extra = (actual - nominal).saturating_mul(n).saturating_mul(blocks) * 8;
-        Some(ferric_core::memory::pool::reserve_global(
-            &format!("{label} (tied-diagonal guess columns)"),
-            extra,
-        )?)
-    } else {
-        None
-    };
+    let _tie_reservation = reserve_tied_guesses(&label, method, &diag, (n_roots, nominal))?;
     match method {
         BseMethod::Tda => davidson_tda(
             |x: &Array2<f64>| {
                 let mut out = Array2::<f64>::zeros(x.raw_dim());
                 let (c_all, sa_all, _) =
-                    f.products_block(&x.as_standard_layout().to_owned(), false);
+                    f.products_block(&x.as_standard_layout().to_owned(), false)?;
                 for (k, col) in x.columns().into_iter().enumerate() {
                     let col = col.to_owned();
                     let (c, sa) = (c_all.column(k), sa_all.column(k));
@@ -1598,7 +1369,7 @@ fn bse_davidson(
                 let mut apb = Array2::<f64>::zeros(x.raw_dim());
                 let mut amb = Array2::<f64>::zeros(x.raw_dim());
                 let (c_all, sa_all, sb_all) =
-                    f.products_block(&x.as_standard_layout().to_owned(), true);
+                    f.products_block(&x.as_standard_layout().to_owned(), true)?;
                 let sb_all = sb_all.expect("with_b");
                 for (k, col) in x.columns().into_iter().enumerate() {
                     let col = col.to_owned();
@@ -1952,6 +1723,7 @@ pub fn run_bse_c6(
     )?;
     // Dead from here, as in run_bse_tda: C6 reads the static modes only.
     gw.pdep.inv_dielectric_freq = None;
+    let _vectors = crate::budget::count_vectors(&gw.pdep);
     // Same all-MO QP diagonal as run_bse_tda, so the same conditioning
     // diagnostic applies. C6 weights the whole α(iω) tail rather than one
     // low-lying root, so a single poorly-determined high-virtual QP energy
@@ -1975,7 +1747,7 @@ pub fn run_bse_c6(
     // Projected screened modes + bare integrals (same path as run_bse_tda),
     // on the dressed tensor GW built (its window is every active MO).
     full_rows("BSE-C6", &mob)?;
-    let v_dressed = modes_in_place(&mut mob, &gw.pdep)?;
+    let (v_dressed, _modes) = modes_in_place(&mut mob, &gw.pdep)?;
     let m_proj = projection(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?;
     let m_modes = m_proj.shape()[0];
     // Reduced screening weight; screened W = bare v + Σ w_α MM (mode-set-robust,
@@ -2185,6 +1957,7 @@ pub fn run_bse_c6_ks(
 
     // PDEP screening modes from the KS response.
     let pdep = ferric_rpa::run_pdep_rpa(mol, obs, dfbs, op, ks, pdep_cfg)?;
+    let _vectors = crate::budget::count_vectors(&pdep);
     {
         let lmax = pdep
             .eigenvalues_static
@@ -2213,7 +1986,7 @@ pub fn run_bse_c6_ks(
         frozen_core,
         pdep_cfg.memory_budget_bytes,
     )?;
-    let v_dressed = modes_in_place(&mut mob, &pdep)?;
+    let (v_dressed, _modes) = modes_in_place(&mut mob, &pdep)?;
     let m_proj = projection(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?;
     let m_modes = m_proj.shape()[0];
     // Screened W = bare v + reduced-screening correction. Using the COMPLETE
@@ -2420,8 +2193,7 @@ pub const ALPHA_DIAGONAL_ZERO_TOL: f64 = 1e-8;
 /// kernel gives the same negative α_xx (−2.680881, water/cc-pVDZ@PBE, scissor
 /// 0), ferric matches that build to 5e-9 relative where α is positive, and the
 /// bare-exchange limit equals PySCF CPHF (see
-/// `crates/ferric-gw/tests/validation_rpax_alpha.rs`). The root-cause
-/// investigation is in `docs/rpax-negative-diagonal-investigation.md`.
+/// `crates/ferric-gw/tests/validation_rpax_alpha.rs`).
 ///
 /// Following the workspace "honest failure over silent-wrong" convention (see
 /// CLAUDE.md Reliability Conventions: solver honesty, TS/MBD honesty), this
@@ -2476,8 +2248,8 @@ pub fn check_alpha_diagonal_positive(
          reproduces it, and the bare-exchange limit matches PySCF CPHF). REMEDY: re-run with a nonzero scissor (~0.3-0.4 Ha for small \
          molecules; [gw] scissor in the CLI TOML, scissor= in Python) to widen the diagonal \
          toward the true GW gap, or source the diagonal from real G0W0 quasiparticle energies. \
-         Full diagonal: ({:+.6e}, {:+.6e}, {:+.6e}). Root cause: \
-         project wiki, rpax-negative-diagonal-investigation.md",
+         Full diagonal: ({:+.6e}, {:+.6e}, {:+.6e}). See \
+         site/src/methods/rpa-gw.md",
         tensor[0][0], tensor[1][1], tensor[2][2]
     )))
 }
@@ -2551,8 +2323,8 @@ pub fn run_rpax_static_polarizability_on(
 ///
 /// This function and its CLI/Python wiring are **static polarizability
 /// only**. Do **not** use this method, or extrapolate from its output, for
-/// C6/dispersion coefficients. `docs/VALIDATION.md`'s "Correlation / response
-/// (RPA, GW, BSE)" table records a validated NEGATIVE result for the dynamic
+/// C6/dispersion coefficients. `site/src/reference/validation.md`
+/// records a NEGATIVE result for the dynamic
 /// extension of this exact kernel: the C6 built from α(iω) on the
 /// same kernel stays ~63% low regardless of the HOMO-LUMO gap (a scissor-
 /// shift scan from the KS gap to the true GW gap ruled out "just a gap
@@ -2687,6 +2459,7 @@ pub fn rpax_static_polarizability_with_screening(
         }
         RpaxScreening::Bare => None,
     };
+    let _vectors = pdep.as_ref().map(crate::budget::count_vectors);
 
     // Fail-fast on the dense (A±B) buffers: apb + amb + sysm co-resident, same
     // 3 n×n f64 buffers as run_bse_c6_ks's per-frequency solve (here there's
@@ -2711,7 +2484,7 @@ pub fn rpax_static_polarizability_with_screening(
     // then the bare integral.
     let screening_modes = match &pdep {
         Some(pdep) => {
-            let v_dressed = modes_in_place(&mut mob, pdep)?;
+            let (v_dressed, _modes) = modes_in_place(&mut mob, pdep)?;
             let m_proj = projection(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?;
             let w_red: Vec<f64> = pdep
                 .eigenvalues_static
@@ -2862,6 +2635,7 @@ mod tests {
     use ferric_core::parallel::ParallelContext;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
+    use ndarray::Array3;
 
     // FERRIC_MEM_BUDGET_GB is process-global; serialize env-mutating tests
     // (blas_threads.rs / ferric-core memory.rs pattern).
@@ -2882,14 +2656,15 @@ mod tests {
         let m = Array3::from_shape_fn((nm, nmo, nmo), |(q, r, s)| wave(s, q, r));
         let w_red: Vec<f64> = (0..nm).map(|k| 0.3 + 0.01 * k as f64).collect();
         let xb = Array2::from_shape_fn((nocc * nvir, nvec), |(p, q)| wave(q, p, 1));
-        let mut f = BseFactors::new(&b, Some(&m), &w_red, nocc, nvir);
+        let src = FactorSource::Memory { b: &b, m: Some(&m) };
+        let mut f = BseFactors::new(src, (naux, nocc, nvir), &w_red, None);
         let (o, v) = (nocc, nvir);
         let per_q = (3 * nvec * o * v + v * v + 2 * nvec * o * o + o * o) * 8;
         // Budgets at which the old chunk was 40, 90 and every factor.
         let budget = |q: usize| Some(8 * per_q * q);
         let mut run = |b: Option<usize>| {
             f.budget = b;
-            (f.factor_chunk(nvec), f.products_block(&xb, true))
+            (f.factor_chunk(nvec), f.products_block(&xb, true).unwrap())
         };
         let first = run(budget(40));
         assert_eq!(first.0, PAIR_SUM_BLOCK);
@@ -2923,10 +2698,16 @@ mod tests {
             .unwrap();
         let w_red: Vec<f64> = (0..naux).map(|k| -0.05 * k as f64).collect();
         let xb = Array2::from_shape_fn((nocc * nvir, 4), |(p, q)| wave(p * 4 + q));
-        let two = BseFactors::new(&b, Some(&m), &w_red, nocc, nvir);
-        let one = BseFactors::new(&m, None, &w_red, nocc, nvir);
+        let shape = (naux, nocc, nvir);
+        let src = FactorSource::Memory { b: &b, m: Some(&m) };
+        let two = BseFactors::new(src, shape, &w_red, None);
+        let src = FactorSource::Memory { b: &m, m: None };
+        let one = BseFactors::new(src, shape, &w_red, None);
         assert_eq!((two.w.len(), one.w.len()), (2 * naux, naux));
-        let (want, got) = (two.products_block(&xb, true), one.products_block(&xb, true));
+        let (want, got) = (
+            two.products_block(&xb, true).unwrap(),
+            one.products_block(&xb, true).unwrap(),
+        );
         for (x, y) in [
             (&got.0, &want.0),
             (&got.1, &want.1),
@@ -2957,14 +2738,15 @@ mod tests {
         let b = Array3::from_shape_fn((naux, nmo, nmo), |_| next());
         let m = Array3::from_shape_fn((nm, nmo, nmo), |_| next());
         let w_red: Vec<f64> = (0..nm).map(|k| 0.3 + 0.05 * k as f64).collect();
-        let f = BseFactors::new(&b, Some(&m), &w_red, nocc, nvir);
+        let src = FactorSource::Memory { b: &b, m: Some(&m) };
+        let f = BseFactors::new(src, (naux, nocc, nvir), &w_red, None);
         let xb = Array2::from_shape_fn((nocc * nvir, nvec), |_| next());
         let at = |threads: usize| {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
                 .build()
                 .unwrap()
-                .install(|| f.products_block(&xb, true))
+                .install(|| f.products_block(&xb, true).unwrap())
         };
         let (c1, sa1, sb1) = at(1);
         let (c4, sa4, sb4) = at(4);
@@ -2974,7 +2756,8 @@ mod tests {
         assert_eq!(bits(&sb1.clone().unwrap()), bits(&sb4.unwrap()));
         let sb1 = sb1.unwrap();
         let (o, v, nq) = (nocc, nvir, naux + nm);
-        let (lov, loo, lvv, w) = (&f.ov, &f.oo, &f.vv, &f.w);
+        let [lov, loo, lvv] = &f.sliced();
+        let w = &f.w;
         let mut worst = 0.0_f64;
         let mut check =
             |got: f64, old: f64, (exact, abs): (f64, f64), n_terms: usize, what: &str| {
@@ -3043,7 +2826,7 @@ mod tests {
     /// and the message must name the axis, the value AND the remedy.
     #[test]
     fn alpha_diagonal_guard_fires_on_measured_negative_water_tensor() {
-        // Measured, docs/rpax-negative-diagonal-investigation.md step 1:
+        // Measured:
         // water/cc-pVDZ/PBE at scissor=0.0 -> diag (-2.6828, +14.5994, +16.4902),
         // iso +9.4690 (which on its own looks like a GOOD answer vs DOSD 9.64 --
         // exactly why a warning is not enough).
@@ -3389,7 +3172,7 @@ mod tests {
         full_rows("test", &mob).unwrap();
         let mut full = mo_b::build_full_b(&mol, &obs, &dfbs, op, &rhf, 0, None).unwrap();
         // GW rotated its tensor to the modes; the same rotation of the other one.
-        let v = modes_in_place(&mut full, &gw.pdep).unwrap();
+        let (v, _modes) = modes_in_place(&mut full, &gw.pdep).unwrap();
         assert!(mob.is_rotated_to(&v) && full.is_rotated_to(&v));
         assert_eq!(mob.b_full.dim(), full.b_full.dim());
         for (x, y) in mob.b_full.iter().zip(full.b_full.iter()) {

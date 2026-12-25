@@ -15,16 +15,15 @@
 //!
 //! `build_jk` used to N-fold under multi-rank MPI (every rank built the FULL
 //! J/K then did an unconditional `Allreduce(sum)`) — see
-//! `mpi_direct_jk_correctness.rs` and docs/superpowers/mpi.md Section 2/4 for
+//! `mpi_direct_jk_correctness.rs` for
 //! the original bug and its fix (rank-partition the flat `shell_pairs` list
-//! by `idx % ctx.size == ctx.rank` before reduction). `docs/superpowers/mpi.md`
-//! reasoned that since `free_atom_density`'s sub-solve calls the SAME
+//! by `idx % ctx.size == ctx.rank` before reduction).
+//! Since `free_atom_density`'s sub-solve calls the SAME
 //! `build_jk`, and `ParallelContext::default()` correctly derives the real
 //! MPI rank/size when the `mpi` feature is active, the SAD-guess path should
-//! be fixed as a side effect — but that had never been empirically verified
-//! end-to-end (only reasoned through).
+//! be right by the same fix.
 //!
-//! This test verifies it directly: `solve_rhf` on water (O + H, 2 distinct
+//! This test verifies it end to end: `solve_rhf` on water (O + H, 2 distinct
 //! elements — so the free-atom guess actually exercises MORE than one
 //! element/basis-block) with `use_sad_guess: true` (default) AND
 //! `df_j_aux`/`df_k_aux` left `None` — so BOTH the free-atom guess

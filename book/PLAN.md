@@ -170,7 +170,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `vxc` | $V_{xc}$ matrix elements: LDA, GGA, meta-GGA | S `dft_vxc_matrix_elements_sympy.py`; R ks-semilocal, ks-mgga | `ferric-dft/src/vxc.rs::{semilocal_vxc_closed,semilocal_vxc_polarized}`, `ferric-dft/src/density_on_grid.rs::{eval_density_closed,eval_tau_closed}` | ready |
 | `hybrids` | Global and range-separated hybrids; tuning $\omega$ | R ks-hybrid-rsh *gap* (a proof script is in progress on `docs/derivations-backfill`); D 1.3.2 | `ferric-scf/src/rsh_response.rs::exchange_response`, `ferric-scf/src/omega_tuning.rs::tune_omega` | ready |
 | `vv10` | VV10 nonlocal correlation | S `dft_vv10_potential_sympy.py`; R ks-vv10 | `ferric-dft/src/vv10.rs::{compute_vv10_energy_and_potentials,add_vv10_scratch}` | ready |
-| `fxc` | $f_{xc}$ response kernels | S `dft_fxc_kernel_sympy.py` | `ferric-dft/src/fxc.rs::{LdaFxcKernel,GgaFxcKernel,MggaFxcKernel}`, `ferric-dft/src/lr_kernel.rs::{fxc_ov_block,singlet_fxc_ov_block}` | ready |
+| `fxc` | $f_{xc}$ response kernels | S `dft_fxc_kernel_sympy.py` | `ferric-dft/src/fxc.rs::{LdaFxcKernel,GgaFxcKernel,MggaFxcKernel}`, `ferric-dft/src/lr_kernel.rs::fxc_ov_block` | ready |
 | `cdft` | Constrained DFT and electron-transfer coupling | M cdft; R cdft *gap* | `ferric-dft/src/cdft.rs::build_weight_matrix`, `ferric-scf/src/cdft_driver.rs::solve_cdft_uhf`, `ferric-scf/src/cdft_coupling.rs::coupling_hab` | ready |
 
 ### Part V. The MP2 family
@@ -270,7 +270,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `uccsd` | Unrestricted CCSD and CCSD(T) | S `cc_uccsd_spin_blocks_sympy.py`; R u-ccsd, u-ccsd-t | `ferric-cc/src/u_ccsd.rs::u_ccsd`, `ferric-cc/src/u_ccsd_t.rs::u_ccsd_t` | ready |
 | `fno` | Frozen natural orbitals with a ΔMP2 correction | S `fno_mp2_sympy.py`; R fno-ccsd | `ferric-cc/src/fno.rs::fno_reference`, `ferric-cc/src/fno.rs::pair_energy` | edit |
 | `adc2` | Strict ADC(2) singlets | S `cc_adc2_singlets_sympy.py`; R adc2 | `ferric-cc/src/adc2.rs::adc2_singlets`, `ferric-cc/src/adc2.rs::Adc2Operator` | edit |
-| `adc3` | Strict ADC(3) singlets | R adc3 (gap) | `ferric-cc/src/adc3.rs::adc3_singlets`, `ferric-cc/src/adc3.rs::Adc3Operator` | gap |
+| `adc3` | Strict ADC(3) singlets | S `cc_adc3_singlets_sympy.py`; R adc3 | `ferric-cc/src/adc3.rs::adc3_singlets`, `ferric-cc/src/adc3.rs::Adc3Operator` | edit |
 
 ### Part VIII. Multireference
 
@@ -292,7 +292,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | Label | Section | Sources | Code | Status |
 |---|---|---|---|---|
 | `drpa-three-ways` | dRPA three ways: frequency integral, plasmon formula, ring amplitudes | S `rpa_drpa_pdep_sympy.py`†; R drpa; P derivation §7–9 | `ferric-rpa/src/energy.rs::rpa_correlation_energy`, `ferric-rpa/src/diagnostics.rs::ri_drpa_energy`, `ferric-mp2/src/drpa_amplitude.rs::canonical_plasmon_drpa` | ready |
-| `quadratures` | Imaginary-frequency quadratures | none | `ferric-rpa/src/quadrature.rs::{build_quadrature,chebyshev_tan_nodes,gauss_legendre_nodes}` | ready |
+| `quadratures` | Imaginary-frequency quadratures | none | `ferric-rpa/src/quadrature.rs::build_quadrature`; `ferric-quadrature/src/frequency.rs::{gauss_legendre_nodes,chebyshev_tan_nodes}` | ready |
 | `pdep` | Projective dielectric eigenpotentials | S `rpa_drpa_pdep_sympy.py`†; R pdep-rpa; W §7 | `ferric-rpa/src/lib.rs::run_pdep_rpa`, `ferric-rpa/src/sternheimer.rs::{dielectric_matrix,dielectric_apply}`, `ferric-rpa/src/static_eigs.rs::full_rank_static_eigs` | ready |
 | `open-shell-dielectric` | Open-shell dielectric | R u-pdep-rpa | `ferric-rpa/src/lib.rs::run_u_pdep_rpa`, `ferric-rpa/src/sternheimer.rs::dielectric_matrix_unrestricted` | ready |
 | `laplace-ao-chi0` | Imaginary-time and AO forms of $\chi_0$ | none | `ferric-rpa/src/laplace_chi0.rs::dielectric_matrix_laplace`, `ferric-rpa/src/ao_rpa.rs::ao_rpa_correlation_energy` | ready |
@@ -372,6 +372,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `forces` | Forces | R pbc-ks *gap* | `ferric-pbc/src/grad.rs::gamma_rhf_gradient`, `ferric-pbc/src/kgrad.rs::kpoint_rhf_gradient` | edit |
 | `stress` | Stress | S `pbc_ewald_pairft_stress_sympy.py` | `ferric-pbc/src/stress.rs::gamma_rhf_stress`, `ferric-pbc/src/ewald.rs::ewald_nuclear_strain`, `ferric-pbc/src/pair_ft.rs::pair_ft_strain_chunked` | edit |
 | `mp2-drpa` | Periodic MP2 and dRPA | none; R pbc-mp2 *gap*, pbc-drpa *gap* | `ferric-pbc/src/mp2.rs::gamma_mp2`, `ferric-pbc/src/drpa.rs::gamma_drpa`, `ferric-pbc/src/kcorr.rs::{kpoint_mp2,kpoint_drpa}` | ready |
+| `periodic-xc` | Exchange and correlation on a periodic grid | S `pbc_xc_sympy.py`; R pbc-ks | `ferric-pbc/src/dft.rs::{PeriodicGrid,PeriodicXc}`, `ferric-pbc/src/kdft.rs::KPeriodicXc`, `ferric-pbc/src/grad.rs::xc_gradient`, `ferric-pbc/src/stress.rs::xc_stress` | edit |
 
 ### Part XIII. Dispersion
 
@@ -433,7 +434,7 @@ Time integration of the nuclei on any gradient source: velocity Verlet, Berendse
 | `appendix-a` | Index of verified equations and proof scripts (generated) | registry; box metadata | none | ready |
 | `appendix-b` | Index of functions cited (generated) | code-reference metadata | none | ready |
 | `appendix-c` | Validation grades (generated from the validation page) | `site/src/reference/validation.md` | `ferric-core/src/certificate/anchors.rs::EnergyAnchor` | ready |
-| `appendix-d` | The semiempirical interface (xTB) | R xtb *gap* | `ferric-xtb/src/calculator.rs::XtbCalculator` | gap |
+| `appendix-d` | The semiempirical interface (xTB) | R xtb (external) | `ferric-xtb/src/calculator.rs::XtbCalculator` | ready |
 
 ## 4. Coverage
 
@@ -465,20 +466,20 @@ registry row and are the largest block of `gap` sections.
 | IV. Density functional theory | 7 | 0 | 0 | 0 | 7 |
 | V. The MP2 family | 20 | 5 | 1 | 6 | 32 |
 | VI. Derivatives | 12 | 3 | 0 | 0 | 15 |
-| VII. Coupled cluster | 7 | 3 | 1 | 0 | 11 |
+| VII. Coupled cluster | 7 | 4 | 0 | 0 | 11 |
 | VIII. Multireference | 6 | 0 | 0 | 0 | 6 |
 | IX. RPA, PDEP and GW | 14 | 0 | 0 | 2 | 16 |
 | X. Response and excited states | 9 | 2 | 0 | 0 | 11 |
 | XI. Environment | 5 | 4 | 0 | 0 | 9 |
-| XII. Periodic systems | 6 | 3 | 0 | 0 | 9 |
+| XII. Periodic systems | 6 | 4 | 0 | 0 | 10 |
 | XIII. Dispersion | 2 | 1 | 0 | 0 | 3 |
 | XIV. Capstone | 1 | 3 | 4 | 0 | 8 |
 | XV. Interfaces | 1 | 5 | 1 | 0 | 7 |
 | XVI. Dynamics | 0 | 1 | 0 | 0 | 1 |
-| Appendices | 3 | 0 | 1 | 0 | 4 |
-| **Total** | **103** | **57** | **9** | **9** | **178** |
+| Appendices | 4 | 0 | 0 | 0 | 4 |
+| **Total** | **104** | **59** | **7** | **9** | **179** |
 
-178 sections: 58% `ready`, 32% `edit`, 5% `gap` and 5% `verify`.
+179 sections: 58% `ready`, 33% `edit`, 4% `gap` and 5% `verify`.
 <!-- status-table:end -->
 
 ## 5. Gaps, ranked by how much rests on them

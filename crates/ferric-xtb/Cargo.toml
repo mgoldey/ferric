@@ -20,11 +20,12 @@ workspace = true
 # Enable with `--features xtb` (requires libxtb on the linker search path,
 # e.g. built into $HOME/.local -- see build.rs).
 default = []
-xtb = ["dep:ferric-scf"]
+xtb = ["dep:ferric-core", "dep:ferric-scf", "dep:ndarray"]
 
 [dependencies]
-ferric-core = { path = "../ferric-core" }
-ndarray = { workspace = true }
-# Only with the `xtb` feature: the geometry/frequency drivers reuse the SCF
-# optimizer and finite-difference Hessian machinery.
+# All only with the `xtb` feature: without it the crate is one function. The
+# geometry/frequency drivers reuse the SCF optimizer and finite-difference
+# Hessian machinery.
+ferric-core = { path = "../ferric-core", optional = true }
+ndarray = { workspace = true, optional = true }
 ferric-scf = { path = "../ferric-scf", optional = true }

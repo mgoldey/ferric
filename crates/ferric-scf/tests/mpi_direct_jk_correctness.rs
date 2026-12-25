@@ -7,8 +7,7 @@
 //! COMPLETE J/K redundantly, an N-rank Allreduce N-FOLDED the result instead
 //! of summing a genuine partition — confirmed empirically: `-np 2` water RHF
 //! via this direct path converged to ~-3958 Ha instead of -76.03 Ha, with
-//! `converged: true` reported (no warning/error). See docs/superpowers/mpi.md
-//! Section 2/4 for the full writeup and T9's discovery of this bug.
+//! `converged: true` reported (no warning/error).
 //!
 //! The fix partitions the flat `shell_pairs` list by rank (round-robin,
 //! `idx % size == rank`, mirroring DirectJK::build in direct_jk.rs) before the

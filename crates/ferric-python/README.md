@@ -113,8 +113,8 @@ basis change instead of being a number you maintain by hand.
 * **`run_uhf`, `run_rohf`, `run_uks`, `run_roks`** (`mol, basis_set, ...`):
   Open-shell SCF (unrestricted and restricted-open Hartree-Fock and Kohn-Sham); the multiplicity comes from the `Molecule`. `run_optimize_uhf` optimizes on a UHF reference. Correlated open-shell calls include `run_rimp2`, `run_ccsd`, `run_ccsd_t`, `run_mp3`, `run_u_pdep_rpa`, `run_u_gw` and `run_u_rpax`.
 * **Other entry points** (see `ferric.pyi` for signatures): `run_dft`, `run_ksdft`, `run_cdft`, `run_frequencies`, `run_saddle`, `run_irc`, `run_ccsd`, `run_ccd`, `run_mp3`, `run_opmp3`, `run_oo_rimp2`, `run_adc2`, `run_adc3`, `run_gw`, `run_bse_tda`, `run_bse_full`, `run_tddft`, `run_drpa`, `run_rpax`, `run_double_hybrid`, `run_casci`, `run_casscf`, `run_nevpt2`, and the periodic `run_*_gamma` / `run_*_kpts` drivers.
-* **`run_pdep_rpa(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, frozen_core: int | str = None, n_quad: int = None, quadrature: str = None, u0: float = None, trunc_thresh: float = None, eigensolver_conv_thresh: float = None, run_diagnostics: bool = False, k_builder: str = None) -> PdepRpaResult`**:
-  Runs PDEP-RPA calculations. `eigensolver_conv_thresh` is ignored and prints a warning: the static dielectric matrix is diagonalized by one dense eigh with no convergence threshold (`warn_unused_conv_thresh` in `crates/ferric-python/src/lib.rs`).
+* **`run_pdep_rpa(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, frozen_core: int | str = None, n_quad: int = None, quadrature: str = None, u0: float = None, trunc_thresh: float = None, run_diagnostics: bool = False, k_builder: str = None) -> PdepRpaResult`**:
+  Runs PDEP-RPA calculations.
 
 ---
 
@@ -134,7 +134,6 @@ aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 rpa = ferric.run_pdep_rpa(
     mol, bs, aux, 
     trunc_thresh=1e-4, 
-    quadrature="minimax", 
     n_quad=30
 )
 

@@ -167,11 +167,14 @@ fn retained_force_matches_fd_and_a_stale_hcore_does_not() {
     }
     assert!(worst <= FD_BAR, "FD miss {worst:e}");
 
-    // MUTANT: the energy's explicit cutoff dropped from the force's grid (the
-    // default is 10 Bohr here, the energy ran at 14). The force either moves
+    // MUTANT: the force's grid has another image cutoff than the energy's (10
+    // Bohr, the energy ran at 14). The force either moves
     // by far more than the bar or the Fock guard refuses it.
     let mut cfg_drop = grad_cfg(ExxDiv::Ewald, None);
-    cfg_drop.grid = KXcGrid::Atom(PeriodicGridConfig::with_size(40, 110));
+    cfg_drop.grid = KXcGrid::Atom(PeriodicGridConfig {
+        neighbour_cutoff: Some(10.0),
+        ..PeriodicGridConfig::with_size(40, 110)
+    });
     let dropped = kpoint_rks_gradient(
         &cell,
         &prep,
@@ -184,13 +187,13 @@ fn retained_force_matches_fd_and_a_stale_hcore_does_not() {
         &cfg_drop,
     );
     match dropped {
-        Err(e) => eprintln!("dropped cutoff refused: {e}"),
+        Err(e) => eprintln!("wrong cutoff refused: {e}"),
         Ok(b) => {
             let miss = (0..2)
                 .flat_map(|a| (0..3).map(move |x| (a, x)))
                 .map(|ax| (b.grad[ax] - g.grad[ax]).abs())
                 .fold(0.0_f64, f64::max);
-            eprintln!("dropped cutoff moves the force by {miss:.2e}");
+            eprintln!("wrong cutoff moves the force by {miss:.2e}");
             assert!(miss > 50.0 * FD_BAR, "cutoff mutant not detected: {miss:e}");
         }
     }

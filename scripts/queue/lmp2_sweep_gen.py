@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Helper for scripts/queue/lmp2_sweep.sh (integral-direct amplitude-threshold
-LMP2 quiet-box sweep; replicates + extends wiki/amplitude-threshold-lmp2.md
-§33/§34). Stdlib only. Subcommands:
+LMP2 quiet-box sweep). Stdlib only. Subcommands:
 
   plan     write one TOML per cell + the interleaved run order (plan.tsv)
   sample   print one JSON line: load1/5, memory PSI, /proc/stat CPU jiffies

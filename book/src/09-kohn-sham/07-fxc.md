@@ -28,7 +28,7 @@ place of $v_\rho$ and $\mathbf G^\sigma$.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-dft/src/fxc.rs::{LdaFxcKernel,GgaFxcKernel,MggaFxcKernel}`, `ferric-dft/src/lr_kernel.rs::{SingletKernel,fxc_ov_block,singlet_fxc_ov_block,SingletOvFxc}` |
+| Rust | `ferric-dft/src/fxc.rs::{LdaFxcKernel,GgaFxcKernel,MggaFxcKernel}`, `ferric-dft/src/lr_kernel.rs::{SingletKernel,fxc_ov_block,SingletOvFxc}` |
 | Consumers | `ferric-scf/src/rohf.rs::FxcKernelStore` (Newton, stability, Z-vector), `ferric-tddft/src/tddft.rs::run_tddft` (chapter @sec:tddft) |
 
 ## The linearized potential {#fxc-linearized-potential}
@@ -303,7 +303,7 @@ and GGA), RKS/UKS internal stability, and the RKS/UKS/ROKS Z-vector
 (`zvector_ks`).
 `ferric-dft/src/lr_kernel.rs::SingletKernel` does the same for the singlet
 $(ia|f_{\alpha\alpha}+f_{\alpha\beta}|jb)$ block of TDA and Casida TDDFT
-(`ferric_tddft::run_tddft`, `ferric_gw::tddft::run_tda_dft`).
+(`ferric_tddft::run_tddft`).
 
 The meta-GGA refusals have two reasons. ROKS Newton, the augmented Hessian
 and TRAH keep DIIS, because no reference anchors them. The ROKS Newton step

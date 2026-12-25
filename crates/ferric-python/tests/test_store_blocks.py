@@ -72,6 +72,23 @@ def test_width_rule_and_widest_fitting():
         ferric.widest_fitting(10, boom)
 
 
+def test_pool_counts_what_it_does_not_refuse(capfd):
+    """Planted mistake: a ``count`` that reserves refuses ``firm``."""
+    pool = ferric.MemoryPool(1000)
+    held = pool.count("vectors", 400)
+    assert (pool.available_bytes, pool.reservable_bytes) == (600, 1000)
+    assert pool.try_reserve("soft", 700) is None
+    firm = pool.reserve("firm", 900)
+    assert pool.peak_bytes == pool.over_budget_bytes == 1300
+    assert "[memory-budget]" in capfd.readouterr().err
+    with pytest.raises(ferric.MemoryBudgetError):
+        pool.reserve("more", 200)
+    firm.release()
+    assert (firm.bytes, pool.outstanding_bytes, pool.counted_bytes) == (0, 400, 400)
+    held.release()
+    assert pool.available_bytes == pool.capacity_bytes == 1000
+
+
 def test_sum_blocks_keep_their_block_at_every_budget_that_holds_one():
     cuts = [ferric.SumBlocks(1000, a, 8, block=64) for a in (64 * 8, 200 * 8, 10**9)]
     assert [c.block for c in cuts] == [64, 64, 64]
@@ -351,6 +368,22 @@ def test_exchange_plan_counts_bytes():
     assert split[0] == 4 and split[1] == sent
     with pytest.raises(Exception, match="wants"):
         ferric.exchange_plan(held[:2] + [(7, 9, 0, 6)], wanted)
+
+
+@pytest.mark.parametrize("storage", ["memory", "disk"])
+@pytest.mark.parametrize("max_elems", [None, 12])
+def test_redistribute_moves_rows_to_columns(storage, max_elems):
+    m = np.arange(60.0).reshape(10, 6)
+    held = [(0, 4, 0, 6), (4, 7, 0, 6), (7, 10, 0, 6)]
+    wanted = [(0, 10, 0, 2), (0, 10, 2, 4), (0, 10, 4, 6)]
+    parts, sent = ferric.redistribute(
+        m, held, wanted, panel_rows=2, max_elems=max_elems, storage=storage
+    )
+    for part, (r0, r1, c0, c1) in zip(parts, wanted, strict=True):
+        np.testing.assert_array_equal(part, m[r0:r1, c0:c1])
+    assert sent == ferric.exchange_plan(held, wanted, max_elems)[1]
+    with pytest.raises(ValueError):
+        ferric.redistribute(m, held, wanted[:2] + [(0, 11, 4, 6)])
 
 
 def _trace_log(b, scale, sign):

@@ -190,7 +190,7 @@
 //!     than leaving positivity as an unexplained numerical fact.
 //!
 //! This also corroborates, and upgrades, ferric's pre-existing sweep
-//! (`scripts/terfc_pd_check.py` -> `wiki/data/terfc-pd-sweep.txt`, 2026-08-13),
+//! (`scripts/terfc_pd_check.py`, 2026-08-13),
 //! which found `P(u) >= 5.0e-4 > 0` over `c in [0.2, 50]` numerically. A sweep
 //! can only ever fail to find a violation; the closed form proves there is
 //! none, for ALL `r0` and `w`, including the decoupled `(r0, omega)` family.

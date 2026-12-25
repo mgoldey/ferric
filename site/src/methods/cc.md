@@ -299,9 +299,10 @@ correlation energy and `x1(k)`. Closed shell only; refuses
 `multiplicity > 1`. There is no CLI kind.
 
 **Accuracy.** Not graded (no row in the
-[validation matrix](../reference/validation.md)). Ferric has no derivation of
-its own for these equations; the derivations registry lists ADC(3) as a gap.
-What pins it is agreement with PySCF on the same integrals:
+[validation matrix](../reference/validation.md)). The equations are derived in
+book section 16.11, and `scripts/cc_adc3_singlets_sympy.py` checks every coded
+term against the definition of ADC(3) in determinant space, by block and order.
+The compiled code is pinned by agreement with PySCF on the same integrals:
 
 | Quantity | System / basis | Reference | Agreement | Pinned by |
 |---|---|---|---|---|
@@ -322,11 +323,14 @@ ADC(3) is less accurate than ADC(2) for valence states (mean absolute error
 (0.07 and 0.09 eV).
 
 **Limits.** Singlets only, closed shell only; no oscillator strengths; no
-triplets. An unconverged Davidson root is an error.
+triplets. An unconverged Davidson root is an error. `n_roots` may be as large
+as the number of singlet singles and doubles; more is refused. Roots with a
+small singles weight are double excitations, which strict ADC(3) treats to
+first order only.
 
 **Memory and cost.** Every integral block is held densely, including
 n<sub>v</sub>⁴ for `vvvv`, and each Davidson vector holds
-n<sub>o</sub>²n<sub>v</sub>² doubles. Each product costs
+the n<sub>o</sub>²n<sub>v</sub>²/2 distinct singlet doubles. Each product costs
 O(n<sub>o</sub>²n<sub>v</sub>⁴), the order of one EOM-CCSD product. The memory
 plan is checked before the build. Water / cc-pVDZ takes 1.4 s for five roots.
 The method is described in

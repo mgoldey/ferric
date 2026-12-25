@@ -182,6 +182,59 @@ pub fn record_fitted(
     keep(choice);
 }
 
+/// The site of [`go_on_over_budget`] in the record of choices.
+pub const OVER_BUDGET_SITE: &str = "memory-budget";
+
+/// Print and record that `label` goes on although it needs `need` bytes and the
+/// memory budget is `budget` bytes. For a run nothing smaller can replace: it
+/// completed before its memory was counted, and is not refused because it now
+/// is.
+///
+/// Printed the first time in a pool (without a pool, every time), by one process
+/// a node ([`crate::parallel::speaks_for_node`]); the record, and so the
+/// certificate, keeps the largest need.
+pub fn go_on_over_budget(label: &str, need: usize, budget: usize) {
+    match pool::global() {
+        Some(p) => over_budget(Some(&p), label, need, budget),
+        None => over_budget(None, label, need, budget),
+    }
+}
+
+/// [`go_on_over_budget`] for `need` outstanding bytes of `pool`.
+pub(super) fn pool_went_over(pool: &pool::MemoryPool, need: usize) {
+    over_budget(Some(pool), "this run", need, pool.capacity_bytes());
+}
+
+fn over_budget(pool: Option<&pool::MemoryPool>, label: &str, need: usize, budget: usize) {
+    let first = match pool.map(|p| p.note_over(need)) {
+        Some(None) => return,
+        Some(Some(before)) => before == 0,
+        None => true,
+    };
+    let gb = |b: usize| b as f64 / 1e9;
+    let why = format!(
+        "{label} needs {:.3} GB and the memory budget is {:.3} GB",
+        gb(need),
+        gb(budget)
+    );
+    if first && crate::parallel::speaks_for_node() {
+        eprintln!(
+            "ferric WARNING [{OVER_BUDGET_SITE}]: {why}. The run goes on over the budget; raise \
+             [memory] budget_gb / FERRIC_MEM_BUDGET_GB if the machine has the memory"
+        );
+    }
+    let Some(pool) = pool else { return };
+    let choice = Choice {
+        site: OVER_BUDGET_SITE.into(),
+        chosen: "went on over the budget".into(),
+        budget: super::resolve_numeric_budget(None),
+        narrowed: None,
+        fitted: Some(why),
+        changed: None,
+    };
+    keep_in(pool, choice);
+}
+
 /// What a [`record_fitted`] choice means for the numbers.
 pub const MORE_MEMORY: &str = "A run with more memory can differ in the last digits";
 
@@ -204,12 +257,17 @@ fn say_once(c: &Choice, effect: &str) {
 /// narrowed or changed choice stays.
 fn keep(c: Choice) {
     if let Some(p) = pool::global() {
-        p.with_choices(|all| match all.iter_mut().find(|x| x.site == c.site) {
-            Some(old) if old.departure() > c.departure() => {}
-            Some(old) => *old = c,
-            None => all.push(c),
-        });
+        keep_in(&p, c);
     }
+}
+
+/// [`keep`] in the record of `p`.
+fn keep_in(p: &pool::MemoryPool, c: Choice) {
+    p.with_choices(|all| match all.iter_mut().find(|x| x.site == c.site) {
+        Some(old) if old.departure() > c.departure() => {}
+        Some(old) => *old = c,
+        None => all.push(c),
+    });
 }
 
 /// Run `f`, a stage that only starts the calculation the record describes (the

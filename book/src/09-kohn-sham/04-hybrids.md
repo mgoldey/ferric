@@ -1,6 +1,6 @@
 # Global and range-separated hybrids; tuning $\omega$ {#hybrids}
 
-<!-- status: ready; registry: ks-hybrid-rsh -->
+<!-- status: ready; registry: ks-hybrid-rsh, ks-omega-tuning -->
 
 Exact exchange is the Hartree–Fock exchange energy evaluated with the
 Kohn–Sham orbitals. It is not a function of the density at one point: it
@@ -371,9 +371,32 @@ by golden-section search. $E(N-1) - E(N)$ is the ΔSCF ionization potential,
 so $J = 0$ means $\varepsilon_{\rm HOMO} = -\mathrm{IP}$.
 
 Equation (@eq:hybrids-1) is the ionization-potential condition of Stein, Kronik and
-Baer. It is a definition, not an identity, so it has no proof script; the
-evidence is the comparison of $J$, its parts and $\omega^*$ with PySCF in
-the anchors below.
+Baer.
+
+**What $J$ measures.** Let $E(N-1+n)$ be the energy with $n$ electrons in the
+HOMO and every orbital optimal at each $n$. For orthonormal orbitals with
+occupations $n_i$, the derivative of the energy at fixed orbitals is
+$\partial E/\partial n_k = \varepsilon_k$: one term from $n_kh_{kk}$, and two
+equal halves from the symmetric two-electron part. The orbitals are
+stationary, so their relaxation does not add to the first derivative. Hence
+$\varepsilon_{\rm HOMO}(n) = dE/dn$, and integrating from the cation to the
+neutral molecule
+
+$$ E(N) - E(N-1) = \int_0^1\varepsilon_{\rm HOMO}(n)\,dn, \qquad J = \int_0^1\big[\varepsilon_{\rm HOMO}(1) - \varepsilon_{\rm HOMO}(n)\big]\,dn . \label{eq:hybrids-tuning-curvature} $$
+
+$J$ is therefore a measure of how far $E$ is from a straight line in the
+electron number. It is zero when $E$ is linear, as it is for the exact
+functional, and $\tfrac12\,d^2E/dn^2$ when the curvature is constant.
+Semilocal functionals are usually convex, $J > 0$.
+
+Hartree–Fock lies on the other side. Freeze its orbitals and remove spin
+orbital $k$. The one-electron term $h_{kk}$ and the pair terms
+$\sum_j\langle kj\|kj\rangle$ leave the energy, which is
+$E(N-1) - E(N) = -\varepsilon_k$ and $J = 0$. Letting the cation relax can only
+lower $E(N-1)$, so $J \le 0$. A functional whose exact exchange grows with
+$\omega$ goes from the first behaviour towards the second, and the root in
+between is the tuned $\omega$. The search does not check that the bracket
+holds a root.
 
 | Step | What | Function |
 |---|---|---|
@@ -439,22 +462,23 @@ $\varphi^{-1}$. From the default bracket of width 0.9 to the tolerance
 $5\times10^{-3}$ takes 11 steps after the first two evaluations, 13
 evaluations in all, well inside the cap of 24. The function returns the
 evaluated $\omega$ with the smallest $\lvert J\rvert$, not the midpoint of the
-final bracket. This is one step of the loop in `tune_omega`, unchanged:
+final bracket. This is one step of the loop in `golden_section`, which
+`tune_omega` calls, unchanged:
 
-<!-- excerpt: ferric-scf/src/omega_tuning.rs::tune_omega -->
+<!-- excerpt: ferric-scf/src/omega_tuning.rs::golden_section -->
 ```rust
 if fc < fd {
     b = d;
     d = c;
     fd = fc;
     c = b - (b - a) * INVPHI;
-    fc = f(c, &mut evals, &mut seeds, &mut warnings)?;
+    fc = f(c)?;
 } else {
     a = c;
     c = d;
     fc = fd;
     d = a + (b - a) * INVPHI;
-    fd = f(d, &mut evals, &mut seeds, &mut warnings)?;
+    fd = f(d)?;
 }
 ```
 
@@ -463,6 +487,44 @@ and `d` are the interior points, and `fc`, `fd` their values. When
 $\lvert J(c)\rvert < \lvert J(d)\rvert$ the minimum lies in $[a, d]$, so $b$
 moves to $d$, the old $c$ becomes the new $d$, and only the new $c$ costs an
 evaluation.
+
+Why can the other point be reused? With $q = \varphi^{-1}$ the points are
+$c = b - q(b - a)$ and $d = a + q(b - a)$. After $b \leftarrow d$ the new upper
+point is $a + q(d - a) = a + q^2(b - a)$, and $q^2 = 1 - q$ makes it $c$. The
+other branch is its mirror image. The width after $k$ steps is $0.9\,q^k$, below
+$5\times10^{-3}$ first at $k = 11$ ($4.5\times10^{-3}$).
+
+If $\lvert J\rvert$ has one minimum in the bracket, the minimum stays inside
+$[a, b]$, and so does the best point evaluated. The error of $\omega^*$ is
+therefore below the tolerance. `converged` is true when both hold: the bracket
+is narrower than `omega_tol`, and $J$ changes sign over the evaluations.
+Otherwise the best point is still returned, and `search_warning` says why:
+
+- *No root in the bracket.* $\lvert J\rvert$ falls towards one end, or has a
+  minimum above zero, and the search ends there with $J$ of one sign
+  everywhere. Widen the bracket. A root closer than `omega_tol` to an end can
+  give the same warning, with a small $\lvert J\rvert$.
+- *Too few evaluations.* The bracket is still wider than `omega_tol` after
+  `max_evals`. The default bracket and tolerance need 13; the default cap is
+  24.
+
+> **Verified equation @eq:hybrids-tuning-curvature** · the condition and the search
+>
+> The slope, the integral and the frozen-orbital result hold symbolically, the
+> second for a general quartic $E(n)$. The transcribed loop
+> reproduces the 13 values of $\omega$ in the water table and
+> $\omega^* = 0.5057647468726$. On 400 random functions with one root the
+> largest error of $\omega^*$ is $8.6\times10^{-4}$ (bar $5\times10^{-3}$).
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/omega_tuning_sympy.py`, checks `orbital-energy-is-slope`, `curvature`, `koopmans-frozen`, `golden-ratio`, `search-steps`, `best-in-bracket`, `no-root`, `cap-flag` |
+> | Negative control | the runner flips the sign of $\varepsilon_{\rm HOMO}$, uses 0.6 for `INVPHI`, swaps the branches, drops the exchange integrals, ignores the sign of $J$, ignores the final width; each turns its check red |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-scf/src/omega_tuning.rs::{eval_j_seeded,tune_omega}` |
+> | Code test | `omega_star_h2o_wb97xv_vs_pyscf` in `crates/ferric-scf/tests/validation_rsh_omega.rs` |
+>
+> <!-- verified: id=ks.omega-tuning; script=scripts/omega_tuning_sympy.py; claim=curvature; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/omega_tuning.rs::{eval_j_seeded,tune_omega}; rust_test=ferric-scf/tests/validation_rsh_omega.rs::omega_star_h2o_wb97xv_vs_pyscf; registry=ks-omega-tuning -->
 
 Continuation (seeding each solve from the nearest evaluated $\omega$) is
 off by default: it leaves $\omega^*$ bit-identical on H2O and NH3, and moves

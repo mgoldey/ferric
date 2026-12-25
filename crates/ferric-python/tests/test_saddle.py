@@ -74,8 +74,7 @@ def test_is_transition_state_requires_both_halves():
 def test_the_whole_catalyst_procedure_is_reachable_from_python():
     """C0-C5 of the golden path, every step callable from Python.
 
-    The catalyst procedure is documented in
-    `wiki/golden-path-pipeline-2026-09-18.md` section 3b(b). Its steps were
+    Its steps were
     landing one at a time across several PRs, and the failure mode is a
     procedure that reads as complete while one step lives only in Rust -- which
     is exactly what happened to C3 until `run_saddle` was bound, and to C4's

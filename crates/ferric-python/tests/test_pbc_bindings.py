@@ -38,6 +38,8 @@ H_UHF = {"none": -0.402177788224, "ewald": -0.756839973159}
 # pbc_uks.rs H_SSF_E[0]: LDA, SSF 75x302, D = 10 Bohr, ewald; 19116 points.
 H_UKS_LDA = -0.667583328116
 H_SSF_NPTS = 19116
+# The image cutoff the prototype energies and point counts were computed at.
+PIN_CUTOFF = 10.0 * BOHR_IN_ANGSTROM
 # pbc_rks.rs H2_SSF_75X302 LDA, ewald; 36234 points.
 H2_RKS_LDA = -1.521871150768
 H2_SSF_NPTS = 36234
@@ -134,7 +136,9 @@ def test_uhf_ewald_minus_none_is_the_madelung_shift(h_atom, basis):
 @pytest.mark.parametrize("fn", ["run_uks_gamma", "run_roks_gamma"])
 def test_h_atom_lda_matches_pinned_prototype_ssf_grid(h_atom, basis, fn):
     # pbc_uks.rs H_SSF_E (LDA); one electron: ROKS == UKS.
-    r = getattr(ferric, fn)(h_atom, _cubic(), basis, "LDA", omega=OMEGA)
+    r = getattr(ferric, fn)(
+        h_atom, _cubic(), basis, "LDA", omega=OMEGA, neighbour_cutoff=PIN_CUTOFF
+    )
     assert r.converged and r.functional == "LDA"
     assert r.n_grid_points == H_SSF_NPTS
     assert abs(r.energy - H_UKS_LDA) < TOL, f"{fn}: {r.energy!r}"
@@ -143,11 +147,26 @@ def test_h_atom_lda_matches_pinned_prototype_ssf_grid(h_atom, basis, fn):
 
 
 def test_h2_rks_lda_matches_pinned_prototype_ssf_grid(h2, basis):
-    r = ferric.run_rks_gamma(h2, _cubic(), basis, "LDA", omega_ang=OMEGA)
+    r = ferric.run_rks_gamma(
+        h2, _cubic(), basis, "LDA", omega_ang=OMEGA, neighbour_cutoff=PIN_CUTOFF
+    )
     assert r.converged and r.n_grid_points == H2_SSF_NPTS
     assert abs(r.energy - H2_RKS_LDA) < TOL, f"{r.energy!r}"
-    # Default cutoff: max(10 Bohr, covering bound) = 10 Bohr for this cube.
-    assert abs(r.neighbour_cutoff - 10.0 * BOHR_IN_ANGSTROM) < 1e-9
+    assert abs(r.neighbour_cutoff - PIN_CUTOFF) < 1e-9
+    # The default grid has no cutoff: it reaches past 10 Bohr, and a list 1.2
+    # times longer than what it reports gives the same energy.
+    d = ferric.run_rks_gamma(h2, _cubic(), basis, "LDA", omega_ang=OMEGA)
+    assert d.neighbour_cutoff > 1.5 * PIN_CUTOFF
+    far = ferric.run_rks_gamma(
+        h2,
+        _cubic(),
+        basis,
+        "LDA",
+        omega_ang=OMEGA,
+        neighbour_cutoff=1.2 * d.neighbour_cutoff,
+    )
+    assert abs(d.energy - far.energy) < 1e-9, (d.energy, far.energy)
+    assert 1e-8 < abs(d.energy - r.energy) < 1e-4, (d.energy, r.energy)
 
 
 # ── Gamma correlation ──

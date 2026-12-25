@@ -327,6 +327,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         ri_j_task,
         ri_k_precision,
         integral_thresh,
+        integral_thresh_named,
         screening,
         rsh_sr_exchange,
         rsh_lr_exchange,
@@ -434,6 +435,9 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         // mode, which has its own field.
         ("ri_k_precision", format!("{ri_k_precision:?}")),
         ("integral_thresh", format!("{integral_thresh:?}")),
+        // A named threshold holds for the last build too, which is otherwise
+        // tighter. Written only when named.
+        ("integral_thresh_named", integral_thresh_named.to_string()),
         ("screening", format!("{screening:?}")),
         ("rsh_sr_exchange", format!("{rsh_sr_exchange:?}")),
         ("rsh_lr_exchange", format!("{rsh_lr_exchange:?}")),
@@ -599,7 +603,8 @@ impl ScfIdentity {
 /// iteration, `None`;
 /// `ri_k_local`: every earlier build ran the dense pair-major K, `off`;
 /// `ri_k_local_aux`: every earlier build fitted globally, `off`.
-const ABSENT_IN_OLDER_FILES: [(&str, &str); 8] = [
+const ABSENT_IN_OLDER_FILES: [(&str, &str); 9] = [
+    ("integral_thresh_named", "false"),
     ("ri_k_local_aux", "off"),
     ("ri_k_local", "off"),
     ("jk_digest", "legacy"),
@@ -615,7 +620,8 @@ const ABSENT_IN_OLDER_FILES: [(&str, &str); 8] = [
 /// wrote, and that build still reads it (it would see an unknown field as a
 /// mismatch). The comparison reads an absent field as that value on both
 /// sides.
-const OMITTED_AT_DEFAULT: [&str; 5] = [
+const OMITTED_AT_DEFAULT: [&str; 6] = [
+    "integral_thresh_named",
     "rsh_lr_exchange",
     "rsh_lr_anchor",
     "rsh_sr_ace",

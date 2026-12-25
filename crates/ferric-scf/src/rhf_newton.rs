@@ -359,7 +359,7 @@ pub fn rhf_newton_step(
     // Gradient already below tolerance: the step is κ⁰ itself, and the CG
     // residual (whose first term is an HVP) would never be read, so skip it.
     // Each HVP is a full response J/K plus f_xc build, and near convergence
-    // this is the common case (wiki/notes/scf-second-order-cost-2026-11).
+    // this is the common case.
     let gmax = max_abs(&g);
     if gmax >= cg_conv {
         let solved = solve_newton_system(

@@ -1,0 +1,142 @@
+{
+  "system": "h4_pairs",
+  "basis": "6-31g",
+  "aux_basis": "cc-pvdz-ri",
+  "nao": 8,
+  "naux": 56,
+  "nocc": 2,
+  "nvir": 6,
+  "dim": 156,
+  "nuclear_repulsion": 1.9164097772756048,
+  "rhf": {
+    "energy": -2.2221723849997383,
+    "mo_energy": [
+      -0.5718002173580203,
+      -0.536262967161395,
+      0.1484876804097981,
+      0.2852858539097465,
+      0.8265742462244463,
+      0.9407079636493725,
+      1.2590374763352388,
+      1.3543074024131432
+    ]
+  },
+  "mp2": {
+    "e_corr": -0.03876192719884762
+  },
+  "mp3": {
+    "e_corr": -0.05129090242511995
+  },
+  "adc3_singlets": {
+    "excitation_energies": [
+      0.45827543607717575,
+      0.4979566611834441,
+      0.5644289180807353,
+      0.645492760897621,
+      0.6536305348843275,
+      0.8539490613162657,
+      0.8691530910258954,
+      0.9308452444672771,
+      0.9419582973937135,
+      1.0619006150204806,
+      1.0787919831605424,
+      1.0860648096443686,
+      1.1332337233380614,
+      1.1335105647137653,
+      1.178680559800643,
+      1.194054580964905,
+      1.2584161057381726,
+      1.268920617419974,
+      1.338231399855354,
+      1.340134840965374,
+      1.4740656951550632,
+      1.4832587991640183,
+      1.5474869967267895,
+      1.5486599207701233,
+      1.5977113539516001,
+      1.6123697868114766,
+      1.6314152397684354,
+      1.6469760675553782,
+      1.6952459405939502,
+      1.7017901441329908,
+      1.7108196649229561,
+      1.752123421663052,
+      1.7612937813578726,
+      1.7699197382834582,
+      1.7834914469854313,
+      1.8089247899691219,
+      1.8104335949461527,
+      1.819083496571591,
+      1.8722646781262666,
+      1.9119942771906273
+    ],
+    "root_source": "dense",
+    "pyscf_kernel_excitation_energies": [],
+    "lowest_nonsinglet_eigenvalue": 1.854668972820233,
+    "m11_trace": 13.673677579746403,
+    "m11_frobenius": 4.223018174361721,
+    "m11_max_asymmetry": 1.3495783637980427e-16,
+    "m11_correlation_trace": -2.603502773253582,
+    "m11_correlation_frobenius": 0.8042597719378107,
+    "n_singles": 12
+  },
+  "provenance": {
+    "code": "PySCF + numpy",
+    "version": "2.13.1",
+    "keywords": {
+      "reference": "scf.RHF, exact 4-index J/K",
+      "correlation_integrals": "DF, B = L^-1 (P|mn) as gen_cc.py",
+      "adc": "pyscf.adc.ADC(mf), method adc(3), method_type ee, in-core eris from the DF blocks",
+      "roots": "lowest real eigenvalues of the whole matrix built column by column from radc_ee matvec, restricted to y_ijab = y_jiba (numpy eigvals)"
+    },
+    "grid": "none",
+    "aux_basis": "cc-pvdz-ri",
+    "frozen_core": 0,
+    "scf_convergence": 1e-12,
+    "stability": null,
+    "basis": "6-31g",
+    "basis_json": "crates/ferric-core/src/basis/bundled/6-31g.json",
+    "basis_sha256": "0c5f3f03df3efd000bf8750687caa1c2a6e777015d5c35b5e45aba794249bff8",
+    "ecp_json": "none",
+    "ecp_sha256": "none",
+    "geometry_xyz": "testdata/molecules/validation/h4_pairs.xyz",
+    "geometry_xyz_sha256": "12bb131a6406472b6b4818a914d15a5e4c991f87b769db4a8e0abd4aa44f478e",
+    "geometry_bohr": [
+      [
+        "H",
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        "H",
+        0.0,
+        0.0,
+        1.7007535121085557
+      ],
+      [
+        "H",
+        0.0,
+        0.0,
+        5.6691783736951855
+      ],
+      [
+        "H",
+        0.0,
+        0.0,
+        7.369931885803741
+      ]
+    ],
+    "bohr_in_angstrom": 0.52917721092,
+    "generator": "scripts/validation/gen_adc3.py",
+    "git_head": "dfdcd5c86a781b3817e81cfa62fbcd9bd656f1a0",
+    "generated_utc": "2026-12-24T16:31:14+00:00",
+    "basis_check": {
+      "nao": 8,
+      "replica_self_overlap_max_dev": 0.0,
+      "pyscf_diag_max_dev": 2.220446049250313e-16,
+      "diag_checked": 8,
+      "diag_skipped_cartesian": 0
+    }
+  }
+}

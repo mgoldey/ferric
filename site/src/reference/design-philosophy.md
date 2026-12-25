@@ -34,7 +34,7 @@ The switch is printed and recorded.
 
 **Memory is planned before it is allocated.** Large buffers are charged to one
 pool first. Keeping a tensor in memory, streaming it from disk and recomputing
-it are equal routes to the same numbers. Panels are as wide as the budget
+it are equal routes to the same numbers, to rounding. Panels are as wide as the budget
 allows, because one large matrix product is faster than many small ones. Disk
 traffic moves whole panels, and MPI ranks exchange coarse ones.
 
@@ -85,16 +85,17 @@ front ends    ferric-python -----> ferric-cli       ferric (Rust facade)
                     |                  |                    |
                     +------------------+--------------------+
                                        v
-on top of          ferric-gw     ferric-pbc     ferric-export
-RPA                    |              |               |
-                       +--------------+---------------+
+on top of               ferric-gw          ferric-pbc
+RPA                         |                   |
+                            +---------+---------+
                                       v
 correlated   ferric-rpa     ferric-cc     ferric-ci     ferric-tddft
 methods           |             |             |               |
                   +-------------+-------------+---------------+
                                        v
-MP2                               ferric-mp2
-                                       |
+MP2, files              ferric-mp2         ferric-export
+                            |                   |
+                            +----------+--------+
                                        v
 mean field                        ferric-scf
                                        |
@@ -106,23 +107,25 @@ models   ferric-dft  ferric-pcm    ferric-mm  ferric-cuest        |
                    |               ferric-md       |              |
                    v                   |           |              v
 pieces   ferric-integrals              |           |        ferric-solve
-         ferric-quadrature             |           |              |
                    |                   |           |              |
                    +-------------------|-----------|--------------+
                    v                   |           |
-tensors      ferric-tensors            |           |
+numerics     ferric-tensors            |           |
+             ferric-quadrature         |           |
                    |                   |           |
                    v                   v           v
 base     ferric-core
 ```
 
 The diagram leaves out direct links that skip a level, and these small crates:
-`ferric-d3` and `ferric-xtb`, which the front ends use and which need only
-`ferric-core` (the optional xTB drivers also use `ferric-scf`);
+`ferric-d3`, which needs only `ferric-core`, and `ferric-xtb`, which needs no
+other crate unless its `xtb` feature is on (then `ferric-core` and
+`ferric-scf`); the front ends use both;
 `ferric-build-info`, used by the front ends; `ferric-einsum-spec` and
 `ferric-tensor-macro`, under `ferric-tensors`; and the test helpers in
-`ferric-testkit`. `ferric-quadrature` depends on `ferric-core` only. Each
-`Cargo.toml` has the full list.
+`ferric-testkit`. `ferric-solve` does not use `ferric-quadrature`. Each
+`Cargo.toml` has the full list, and `scripts/check_crate_layers.py` the order of
+the layers.
 
 ### Base
 
@@ -138,7 +141,7 @@ The diagram leaves out direct links that skip a level, and these small crates:
 | Crate | Owns | Must not contain | Why |
 |---|---|---|---|
 | `ferric-solve` | Davidson, Casida, Lanczos, augmented Hessian, conjugate gradients, GMRES, DIIS | What the operator means | The caller passes the operator, preconditioner, start vectors and settings |
-| `ferric-quadrature` | Minimax Laplace points, elliptic frequency rule, Lebedev grids | Molecules' grids, integrands | Rules are pure tables and formulas |
+| `ferric-quadrature` | Gauss–Legendre, Chebyshev, minimax Laplace and elliptic frequency rules, Lebedev grids | Molecules' grids, integrands | Rules are pure tables and formulas |
 | `ferric-integrals` | The libint2 interface, all two-electron operators, derivatives, screening bounds, three-index blocks, ECPs, orbitals on a grid | Densities, Fock matrices | All C++ calls stay behind one boundary, where exceptions are caught |
 
 ### Physics models without an SCF loop
@@ -233,6 +236,8 @@ has the code conventions: options types, signatures, errors.
 | Test helpers do not ship | `scripts/check_testkit_dev_only.py` |
 | The Python package does not import the packages built on it | `test_python_does_not_import_above.py` |
 | Ordinary dependencies between crates do not form a circle | Cargo |
+| A crate depends only on crates below it; an exception inside a layer is listed with its reason | `scripts/check_crate_layers.py` |
+| A front end does not write a method's default as a number | `scripts/tests/test_front_end_defaults.py` |
 | The CLI's method table and the core list of methods agree | A compile-time assertion in `methods.rs`, and `method_kinds_are_listed.rs` |
 | Every accepted input key is documented, and no other | `input_reference_documents_exactly_the_accepted_keys` in `config_doc_tests.rs` |
 | Input blocks in the documentation parse | `every_toml_block_in_the_docs_parses`, same file |
@@ -241,7 +246,7 @@ has the code conventions: options types, signatures, errors.
 | The type stub lists every binding | `test_pyi_covers_every_binding.py` |
 | New code does not read the core count or the free memory | `scripts/thread_count_ratchet.py`; known reads are listed with a reason |
 | RHF, RI-MP2 and Laplace SOS-MP2 energies do not depend on the core count | `thread_count_determinism.rs`: equal bits with one BLAS thread, last-digit drift otherwise |
-| Every method has a derivation and a proof, or is a listed gap | `test_derivation_registry.py`; the list of gaps may only shrink |
+| Every method has a derivation and a proof, or is listed as `external`: its equations are in another program that ferric calls (today xTB) | `test_derivation_registry.py`; the list of gaps is empty |
 | The certificate's grades match the validation page | A unit test in `ferric-core`, and `grades_match_cli_warnings.rs` |
 | Functions do not gain long argument lists | Clippy and `scripts/too_many_arguments_ratchet.py` |
 
@@ -255,26 +260,14 @@ The Python tests named here are in `crates/ferric-python/tests/`.
 - **`ferric-python` depends on `ferric-cli`** for more than the `ferric`
   command: the local-correlation settings, the frozen-core setting, reference
   files, resuming a geometry task and the scratch-directory checks.
-- **`ferric-export` depends on `ferric-rpa`**, because one of its files is a
-  bundle of RPA results.
 - **`ferric-pbc` does not use the tensor store.** It keeps its own memory
-  ledger, refuses what does not fit, and ignores the disk setting.
-- **No check covers the direction of crate dependencies**, or that a shared Rust
-  piece has a Python binding. Several pieces have none, among them the tensors
-  spread over MPI ranks.
-- **Some defaults are written in a front end**, for example in the periodic
-  optimizer of the CLI and in a few Python signatures.
-- **Memory can change two density-fitting details.** When the fitted Coulomb
-  tensor does not fit, `jk_storage = "auto"` switches to Split-RI-J, which
-  screens more integrals, at the same threshold. When the tensors of a
-  range-separated hybrid do not fit, a requested local exchange route is
-  dropped. Both are printed and recorded.
-- **Some numerical routines exist more than once**: orbital rotations, Löwdin
-  orthogonalization and Gauss–Legendre points.
-- **When no budget is set, free memory can still move a last digit** in a few
-  routes. Those runs print and record it. Setting `[memory] budget_gb` avoids
-  it.
-- **Some derivations are missing.** The `gaps` list in
-  `testdata/derivations/registry.json` names them.
+  ledger, refuses what does not fit, and has no disk or recompute route. A
+  periodic run that sets one prints a warning.
+- **No check covers whether a shared Rust piece has a Python binding.**
+- **Some numerical routines exist more than once**: orbital rotations,
+  Boys-function tables and orbital localizers.
+- **Free memory can still move a last digit** in a few routes when no budget is
+  set, because a sum runs in another order or stored integrals replace computed
+  ones. Those runs print and record it. Setting `[memory] budget_gb` avoids it.
 - **Several source files are longer than 3000 lines**, which makes their parts
   hard to find.

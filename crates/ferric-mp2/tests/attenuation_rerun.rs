@@ -236,7 +236,7 @@ fn attenuated_alpha_finite_field_nh3() {
 }
 
 #[test]
-#[ignore = "measurement: attenuation sweep driver (SWEEP_* env vars), not a regression test; see wiki/notes/attenuated-mp2-alpha-c6-rerun-2026-11-05.md"]
+#[ignore = "measurement: attenuation sweep driver (SWEEP_* env vars), not a regression test"]
 fn attn_sweep() {
     let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
     let mols = env("SWEEP_MOLS", "h2o");

@@ -8,8 +8,8 @@
 //! GW-uncorrected KS gap on the response diagonal, which drives `(A-B)`
 //! non-positive-definite and can yield a NEGATIVE diagonal element of alpha --
 //! physically impossible (the molecule would polarize against the field). It is
-//! a genuine excitonic instability, not an assembly bug; full root cause in
-//! `docs/rpax-negative-diagonal-investigation.md`.
+//! a genuine excitonic instability, not an assembly bug; see
+//! `ferric_gw::bse::check_alpha_diagonal_positive`.
 //!
 //! System: water/STO-3G/PBE. Chosen because the investigation sweep
 //! (`rpax_negative_diagonal_sweep.rs::sweep_negative_diagonal`) already

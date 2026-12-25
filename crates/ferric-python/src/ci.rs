@@ -234,6 +234,10 @@ struct PyCasScfResult {
     converged: bool,
     #[pyo3(get)]
     ci_residual_norm: f64,
+    /// Times the CI state changed during the optimization: at an orbital step,
+    /// or because the check at the converged orbitals found a lower root.
+    #[pyo3(get)]
+    root_changes: usize,
     #[pyo3(get)]
     n_core: usize,
     /// Integral route the run used: "dense", "direct" or "ri".
@@ -330,7 +334,8 @@ impl PyCasScfResult {
 ///     rebuilds J/K and ``(pu|vw)`` from shell quartets every iteration with
 ///     Schwarz threshold ``casscf_integral_thresh`` (default 1e-12), with no
 ///     ``nbas^4`` array; ``"dense"`` holds the ``nbas^4`` AO block; ``"auto"``
-///     (default) is dense when that block fits in half the memory budget;
+///     (default) is dense when that block fits in half the memory budget, else
+///     direct with a threshold of 1e-13, the same energy to rounding;
 ///     ``"ri"`` density-fits the integrals in the bundled auxiliary basis
 ///     ``casscf_auxbasis`` (required there and refused elsewhere, e.g.
 ///     ``"def2-universal-jkfit"``), holding ``naux * nbas^2`` doubles. RI is an
@@ -476,6 +481,7 @@ fn run_casscf(
         grad_norm: r.grad_norm,
         converged: r.converged,
         ci_residual_norm: r.ci_residual_norm,
+        root_changes: r.root_changes,
         n_core,
         integrals: r.integrals.as_str().to_string(),
         auxbasis: r.integrals.aux().map(str::to_string),

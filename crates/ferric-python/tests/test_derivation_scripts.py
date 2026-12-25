@@ -282,10 +282,115 @@ CASES = [
                 "w_q = da @ v @ da + pc @ v @ pc",
                 "FAIL [orthonormality-term]",
             ),
+        ],
+    ),
+    (
+        "mbd_hirshfeld_gradient_sympy.py",
+        20,
+        [
             (
-                "lattice = np.tile(-fixed.sum(axis=0) / n, (n, 1))",
-                "lattice = np.tile(0.0 * fixed.sum(axis=0) / n, (n, 1))",
-                "FAIL [lattice-term]",
+                "term_ii = rho * (cc[b] * ell[b] ** 3 - phi) / den * g_b",
+                "term_ii = rho * (cc[b] * ell[b] ** 3) / den * g_b",
+                "FAIL [volume-point-terms]",
+            ),
+            (
+                "radial = -3.0 * wg * rho",
+                "radial = -2.0 * wg * rho",
+                "FAIL [volume-gradient-vs-fd]",
+            ),
+            (
+                "d_sym = 0.5 * (dens + dens.T)",
+                "d_sym = dens",
+                "FAIL [volume-gradient-vs-fd]",
+            ),
+            (
+                "rhs = [-2.0 * c[:, k:].T",
+                "rhs = [-4.0 * c[:, k:].T",
+                "FAIL [pipeline-uks]",
+            ),
+            (
+                "ride += np.einsum(",
+                "ride += 0.0 * np.einsum(",
+                "FAIL [volume-gradient-vs-fd]",
+            ),
+            (
+                "np.add.at(ride, home, -t.sum(axis=1))",
+                "np.add.at(ride, home, 0.0 * t.sum(axis=1))",
+                "FAIL [pipeline-rks]",
+            ),
+        ],
+    ),
+    (
+        "ts_volume_ratio_sympy.py",
+        20,
+        [
+            ("c6 = x * x * c6_free", "c6 = x * c6_free", "FAIL [frequency-unchanged]"),
+            ("MOMENT = 3  #", "MOMENT = 2  #", "FAIL [volume-scales-as-cube]"),
+            (
+                "g = -(r / z**2 + r**2 / (2 * z)) * phi0",
+                "g = -(r / z**2) * phi0",
+                "FAIL [hydrogenic-exponent]",
+            ),
+            (
+                'FLOOR = mp.mpf("0")',
+                'FLOOR = mp.mpf("1e-12")',
+                "FAIL [isolated-atom]",
+            ),
+            (
+                "return sp.Rational(1, 2 * l + 1)",
+                "return sp.Integer(1 if m == 0 else 0)",
+                "FAIL [spherical-shell]",
+            ),
+            (
+                "return sum(blocks, sp.zeros(*blocks[0].shape)) / len(blocks)",
+                "return blocks[len(blocks) // 2]",
+                "FAIL [averaged-fock]",
+            ),
+        ],
+    ),
+    (
+        "omega_tuning_sympy.py",
+        20,
+        [
+            (
+                "return eps_homo + e_cation - e_neutral",
+                "return -eps_homo + e_cation - e_neutral",
+                "FAIL [curvature]",
+            ),
+            ("INVPHI = 0.6180339887498949", "INVPHI = 0.6", "FAIL [search-steps]"),
+            ("< tol and changes", "< tol", "FAIL [no-root]"),
+            ("(b - a) < tol and", "len(evals) < max_evals and", "FAIL [cap-flag]"),
+            ("if fc < fd:", "if fc > fd:", "FAIL [best-in-bracket]"),
+            (
+                "return coul[i, j] - exch[i, j]",
+                "return coul[i, j]",
+                "FAIL [koopmans-frozen]",
+            ),
+        ],
+    ),
+    (
+        "local_amplitude_mask_sympy.py",
+        30,
+        [
+            (
+                "ident = max(ident, abs(err - r @ g @ np",
+                "ident = max(ident, abs(err - r @ np",
+                "FAIL [mask-error-identity]",
+            ),
+            (
+                'out += np.einsum("acbd,icjd->iajb"',
+                'out -= np.einsum("acbd,icjd->iajb"',
+                "FAIL [operator-structure]",
+            ),
+            (
+                "return k + d @ t + t @ d + k @ t + t @ k + t @ k @ t",
+                "return k + d @ t + t @ d + k @ t + t @ k",
+                "FAIL [riccati-error-identity]",
+            ),
+            (
+                "return k + d * x + x * d + k * x + x * k + x * k * x",
+                "return k + d * x + x * d + 2 * k * x + x * k + x * k * x",
+                "FAIL [riccati-expansion]",
             ),
         ],
     ),
@@ -395,6 +500,100 @@ CASES = [
         ],
     ),
     (
+        "cc_adc3_singlets_sympy.py",
+        60,
+        [
+            (
+                'TERMS_RS = rust("adc3_terms.rs")',
+                'TERMS_RS = rust("adc3_terms.rs").replace(\'spec: "ijab,jLAa,IiDb->IDLA"\', \'spec: "ijab,jLDa,IiAb->IDLA"\', 1)',
+                "FAIL [m11-third]",
+            ),
+            (
+                'TERMS_RS = rust("adc3_terms.rs")',
+                'TERMS_RS = rust("adc3_terms.rs").replace(\'coef: -2.0,\\n        spec: "Iiab,Labi->IL"\', \'coef: -1.0,\\n        spec: "Iiab,Labi->IL"\', 1)',
+                "FAIL [m11-second]",
+            ),
+            (
+                'TERMS_RS = rust("adc3_terms.rs")',
+                'TERMS_RS = rust("adc3_terms.rs").replace(\'s1.scaled_add(2.0, &ein_n("ILab,LbDa->ID"\', \'s1.scaled_add(-2.0, &ein_n("ILab,LbDa->ID"\', 1)',
+                "FAIL [m11-third]",
+            ),
+            (
+                'TERMS_RS = rust("adc3_terms.rs")',
+                'TERMS_RS = rust("adc3_terms.rs").replace(\'s1.scaled_add(-3.0, &ein_n("ijab,ikab,IDkj->ID"\', \'s1.scaled_add(-2.0, &ein_n("ijab,ikab,IDkj->ID"\', 1)',
+                "FAIL [m12-second]",
+            ),
+            (
+                'TERMS_RS = rust("adc3_terms.rs")',
+                'TERMS_RS = rust("adc3_terms.rs").replace(\'scaled_add(-1.0, &ein_n("Ia,iJCb,iaDb->IJCD"\', \'scaled_add(1.0, &ein_n("Ia,iJCb,iaDb->IJCD"\', 1)',
+                "FAIL [m21-second]",
+            ),
+            (
+                'TERMS_RS = rust("adc3_terms.rs")',
+                'TERMS_RS = rust("adc3_terms.rs").replace(\'s2.scaled_add(1.0, &ein_n("ijab,abcd->ijcd"\', \'s2.scaled_add(0.5, &ein_n("ijab,abcd->ijcd"\', 1)',
+                "FAIL [m22-first]",
+            ),
+            (
+                'ADC3_RS = rust("adc3.rs")',
+                'ADC3_RS = rust("adc3.rs").replace(\'t2.scaled_add(2.0, &ein("kcbj,kica->ijab"\', \'t2.scaled_add(1.0, &ein("kcbj,kica->ijab"\', 1)',
+                "FAIL [amplitudes]",
+            ),
+            (
+                'ADC3_RS = rust("adc3.rs")',
+                'ADC3_RS = rust("adc3.rs").replace(\'vvvv: ein("Pac,Pbd->abcd"\', \'vvvv: ein("Pab,Pcd->abcd"\', 1)',
+                "FAIL [amplitudes]",
+            ),
+            ("S2_RANKS = (1, 2)", "S2_RANKS = (2,)", "FAIL [m12-second]"),
+            (
+                "x2 = orthonormal(corr[1], [ground, x1])",
+                "x2 = orthonormal(corr[1], [ground])",
+                "FAIL [isr]",
+            ),
+            ("HALF = sp.Rational(1, 2)", "HALF = sp.Integer(1)", "FAIL [bch-orders]"),
+            (
+                "SWAP = sp.Rational(1, 2)",
+                "SWAP = sp.Integer(1)",
+                "FAIL [singlet-metric]",
+            ),
+        ],
+    ),
+    (
+        "cc_uccsd_update_amps_sympy.py",
+        10,
+        [
+            (
+                'woVvO = woVvO + 0.5 * ein("nJfB',
+                'woVvO = woVvO - 0.5 * ein("nJfB',
+                "FAIL [w-blocks]",
+            ),
+            (
+                'u2aa = u2aa + 2.0 * ein("iMaE',
+                'u2aa = u2aa + 1.0 * ein("iMaE',
+                "FAIL [t2-residual]",
+            ),
+            (
+                "def strict_hole_operand(oooo, ovoo, ovov, t1, tau, ladder=0.5):",
+                "def strict_hole_operand(oooo, ovoo, ovov, t1, tau, ladder=0.25):",
+                "FAIL [hole-operand]",
+            ),
+            (
+                'fa = fvva - 0.5 * ein("mb,me->be", t1a, fova)',
+                "fa = fvva",
+                "FAIL [t2-residual]",
+            ),
+            (
+                "def same_blocks(s, t1s, t2s, half=0.5):",
+                "def same_blocks(s, t1s, t2s, half=1.0):",
+                "FAIL [f-blocks]",
+            ),
+            (
+                "def symbolic(merged=sp.Rational(1, 2)):",
+                "def symbolic(merged=sp.Rational(1, 4)):",
+                "FAIL [tau-split]",
+            ),
+        ],
+    ),
+    (
         "rpa_gradient_sympy.py",
         20,
         [
@@ -422,6 +621,16 @@ CASES = [
                 "+ 4.0 * (cv.T @ g_op(lt, p_ao) @ co)",
                 "+ 2.0 * (cv.T @ g_op(lt, p_ao) @ co)",
                 "FAIL [gradient-vs-fd]",
+            ),
+            (
+                "g2c = -weight * c_fit @ y_ov.T",
+                "g2c = weight * c_fit @ y_ov.T",
+                "FAIL [gradient-vs-fd-metric]",
+            ),
+            (
+                "def metric_term(half=sp.Rational(1, 2)):",
+                "def metric_term(half=sp.Integer(1)):",
+                "FAIL [metric-term]",
             ),
         ],
     ),
@@ -2493,6 +2702,212 @@ CASES = [
         ],
     ),
     (
+        "pbc_xc_sympy.py",
+        120,
+        [
+            (
+                "    centre = r\n",
+                "    centre = Fr(0)\n",
+                "[FAIL] (claim cell-integral)",
+            ),
+            (
+                "size_slope = 1 - 2 * ac * mu",
+                "size_slope = 1",
+                "[FAIL] (claim weight-derivative)",
+            ),
+            (
+                "2 * ker[3] * grad[0] + ker[4] * grad[1],",
+                "2 * ker[3] * grad[0],",
+                "[FAIL] (claim vxc-bloch)",
+            ),
+            (
+                "x3[homes[g]] -= a_pt[g].sum(axis=0)",
+                "x3[homes[g]] += a_pt[g].sum(axis=0)",
+                "[FAIL] (claim xc-force)",
+            ),
+            (
+                "fold[home] -= wrl * dw.sum(axis=0)",
+                "fold[home] -= 0 * dw.sum(axis=0)",
+                "[FAIL] (claim xc-force)",
+            ),
+            (
+                "anch.append(POS[home])",
+                "anch.append(r)",
+                "[FAIL] (claim xc-strain)",
+            ),
+            (
+                "volume_response = np.eye(3)",
+                "volume_response = 0 * np.eye(3)",
+                "[FAIL] (claim xc-strain)",
+            ),
+            (
+                "(d1[k, i].conj() * (0.5 * wts * vt[s]))",
+                "(d1[k, i].conj() * (wts * vt[s]))",
+                "[FAIL] (claim mgga-vxc-bloch)",
+            ),
+            (
+                "+= -1 / NK * wts * vt[s] * t[mu].real",
+                "+= -2 / NK * wts * vt[s] * t[mu].real",
+                "[FAIL] (claim mgga-force)",
+            ),
+            (
+                "+= 1 / NK * np.sum(wts * vt[s] * t.sum(0).real)",
+                "+= 2 / NK * np.sum(wts * vt[s] * t.sum(0).real)",
+                "[FAIL] (claim mgga-strain)",
+            ),
+        ],
+    ),
+    (
+        "pbc_rsh_sympy.py",
+        300,
+        [
+            (
+                "math.pi / (w**2 * vol(lat)) - (erfc(w * r) / r).sum()",
+                "-(erfc(w * r) / r).sum()",
+                "[FAIL] (claim rsh-probe)",
+            ),
+            (
+                "    mad_lat = supercell(LAT)\n",
+                "    mad_lat = LAT\n",
+                "[FAIL] (claim rsh-supercell)",
+            ),
+            (
+                "out = np.eye(3) * e.sum() + 2 * np.einsum",
+                "out = 2 * np.einsum",
+                "[FAIL] (claim rsh-madelung-strain)",
+            ),
+            (
+                "f = csr + (clr - csr) * np.exp(-k2 / (4 * w**2))",
+                "f = clr + (csr - clr) * np.exp(-k2 / (4 * w**2))",
+                "[FAIL] (claim rsh-force)",
+            ),
+            (
+                "slope = -v / k2 + 4 * math.pi / k2 * fslope",
+                "slope = -v / k2",
+                "[FAIL] (claim rsh-strain)",
+            ),
+        ],
+    ),
+    (
+        "pbc_kro_fock_sympy.py",
+        60,
+        [
+            (
+                "f = f + h(po) @ fb @ pc",
+                "f = f + h(po) @ fa @ pc",
+                "[FAIL] (claim kro-blocks)",
+            ),
+            (
+                "h(pv) @ fc @ pv) * half",
+                "2 * h(pv) @ fc @ pv) * half",
+                "[FAIL] (claim kro-blocks)",
+            ),
+            (
+                "w = da @ fa @ da + da @ fb @ db",
+                "w = da @ fa @ da + db @ fb @ db",
+                "[FAIL] (claim kro-overlap)",
+            ),
+            (
+                "levels = sorted((e, k, i) for",
+                "levels = sorted((i, k, i) for",
+                "[FAIL] (claim kro-fixed-point)",
+            ),
+        ],
+    ),
+    (
+        "pbc_ecp_sympy.py",
+        300,
+        [
+            (
+                "centre = -(bra + ket)",
+                "centre = bra + ket",
+                "[FAIL] (claim ecp-force)",
+            ),
+            (
+                "p[ROWS[:, 1]] + l)",
+                "p[ROWS[:, 1]])",
+                "[FAIL] (claim ecp-strain)",
+            ),
+            (
+                "phases = [np.exp(2j",
+                "phases = [np.exp(-2j",
+                "[FAIL] (claim ecp-weight)",
+            ),
+            (
+                "(2 * l + 1) * f * env",
+                "f * env",
+                "[FAIL] (claim ecp-kernel)",
+            ),
+            (
+                "envelope = radial_k(al, be, ze, ra, rb)",
+                "envelope = al * be / (al + be) * (ra + rb) ** 2",
+                "[FAIL] (claim ecp-screen)",
+            ),
+        ],
+    ),
+    (
+        "pbc_rsgdf_options_sympy.py",
+        300,
+        [
+            (
+                "s = pair_ft(obs, obs, zero, kp) - pair_ft(os, os, zero, kp)",
+                "s = pair_ft(obs, obs, zero, kp)",
+                "[FAIL] (claim split-tensors)",
+            ),
+            (
+                "sr_three(obs, oc, ac) + sr_three(oc, os, ac)\n    j2",
+                "sr_three(obs, oc, ac) + sr_three(obs, os, ac)\n    j2",
+                "[FAIL] (claim split-tensors)",
+            ),
+            (
+                "v_sr = -full * np.expm1(-k2 / (4 * OMEGA**2))",
+                "g2 = ((kv - q @ RECIP) ** 2).sum(1) + 1e-9; v_sr = -4 * np.pi / g2 / VOLUME * np.expm1(-g2 / (4 * OMEGA**2))",
+                "[FAIL] (claim split-tensors)",
+            ),
+            (
+                "return e, f * libint(ll, e, c)",
+                "return e, libint(ll, e, c)",
+                "[FAIL] (claim split-factor)",
+            ),
+            (
+                "off = long[q] / single[q] * np.sqrt(norm2(ll, exps, single) / s_k)",
+                "off = long[q] / single[q]",
+                "[FAIL] (claim rotation-map)",
+            ),
+        ],
+    ),
+    (
+        "pbc_rsgdf_strain_sympy.py",
+        300,
+        [
+            (
+                "d_sr = -w_sr / k2 + w_lr / (4 * OMEGA**2)",
+                "d_sr = 0 * k2",
+                "[FAIL] (claim fit-strain)",
+            ),
+            (
+                "metric_volume = 1.0",
+                "metric_volume = 0.0",
+                "[FAIL] (claim fit-strain)",
+            ),
+            (
+                "lo[i, j] = (f[i] - f[j]) / (s[i] - s[j])",
+                "lo[i, j] = 0.0",
+                "[FAIL] (claim fit-derivative)",
+            ),
+            (
+                "smooth_volume = 1.0",
+                "smooth_volume = 0.0",
+                "[FAIL] (claim fit-strain)",
+            ),
+            (
+                "ket_vec = cb[image] - cc[it]",
+                "ket_vec = atoms[sb[0]] - cc[it]",
+                "[FAIL] (claim fit-strain)",
+            ),
+        ],
+    ),
+    (
         "dft_becke_weight_grad_sympy.py",
         120,
         [
@@ -2889,6 +3304,16 @@ CASES = [
                 "return alpha + closed + 0.5 * (cross + cross.T)",
                 "return alpha + closed",
                 "FAIL Z4 ROKS",
+            ),
+            (
+                "sgt = s0 @ model.gen.T",
+                "sgt = model.gen.T",
+                "FAIL Z5 UKS: the state breaks the symmetry and H u = 0",
+            ),
+            (
+                "def claim_z5_symbols(dropped_scale=1)",
+                "def claim_z5_symbols(dropped_scale=-1)",
+                "FAIL Z5 symbols",
             ),
         ],
     ),

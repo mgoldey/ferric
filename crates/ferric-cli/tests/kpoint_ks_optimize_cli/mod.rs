@@ -172,7 +172,8 @@ pub struct Lib<'a> {
     pub mesh: [usize; 3],
     pub exxdiv_scf: ExxDiv,
     pub rsgdf: bool,
-    /// Hand the explicit neighbour cutoff to the grid (false = the default).
+    /// Hand the input's neighbour cutoff to the grid (false = 10 Bohr, a wrong
+    /// one).
     pub cutoff: bool,
 }
 
@@ -209,7 +210,7 @@ pub fn try_library_gradient(
         c.krhf.rsgdf.gdf.sr_column_rotation = SrColumnRotation::on();
     }
     let mut grid = PeriodicGridConfig::with_size(N_RADIAL, N_ANGULAR);
-    grid.neighbour_cutoff = lib.cutoff.then_some(CUTOFF_BOHR);
+    grid.neighbour_cutoff = Some(if lib.cutoff { CUTOFF_BOHR } else { 10.0 });
     c.grid = grid.clone();
     let (r, kept) = solve_krks_keep(&cell, &prep, aux.as_ref(), &mesh, &c).expect("scf");
     assert!(r.scf.converged);

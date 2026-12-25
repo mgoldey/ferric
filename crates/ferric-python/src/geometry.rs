@@ -1578,7 +1578,9 @@ fn run_optimize_att_rimp2(
             spin,
         ));
     }
-    let omega = k.omega.unwrap_or(0.420);
+    let omega = k
+        .omega
+        .unwrap_or(ferric_mp2::attenuated::DEFAULT_OMEGA_PER_ANGSTROM);
     if !(omega.is_finite() && omega > 0.0) {
         return Err(value_error(format!(
             "run_optimize: method=\"att-rimp2\": omega must be finite and > 0 (Å⁻¹), got {omega}"
@@ -2670,7 +2672,9 @@ fn run_frequencies_att_rimp2(
     } else {
         ferric_mp2::att_rimp2_gradient::total_terfc_rimp2_gradient_on
     };
-    let omega = k.omega.unwrap_or(0.420);
+    let omega = k
+        .omega
+        .unwrap_or(ferric_mp2::attenuated::DEFAULT_OMEGA_PER_ANGSTROM);
     if !(omega.is_finite() && omega > 0.0) {
         return Err(value_error(format!(
             "run_frequencies: method=\"att-rimp2\": omega must be finite and > 0 (Å⁻¹), got {omega}"

@@ -92,10 +92,15 @@ fn the_second_plane_sees_what_the_first_left() {
 
     let mo_b = make_mo_b().expect("b_full fits the capacity on its own");
     assert_eq!(
-        pool::global_available_bytes(),
+        pool::global_reservable_bytes(),
         Some(capacity - one),
         "b_full must have DEBITED the ledger, not merely been compared to it"
     );
+
+    // `V^{-1/2}` is counted beside it: in the ledger, refusing nothing.
+    let ledger = pool::global().unwrap();
+    assert_eq!(ledger.counted_bytes(), budget::factor_bytes(NAUX));
+    assert_eq!(ledger.outstanding_bytes(), one + ledger.counted_bytes());
 
     let err = project_b_into_pdep(&mo_b, &v_dressed(), Some(usize::MAX))
         .expect_err(
@@ -125,7 +130,7 @@ fn a_capacity_that_holds_both_planes_runs_both() {
     assert_eq!(m.shape(), [NAUX, N_ACT, N_ACT]);
     // Both outstanding at once: b_full + m_proj, and nothing else.
     assert_eq!(
-        pool::global_available_bytes(),
+        pool::global_reservable_bytes(),
         Some(3 * one - 2 * one),
         "exactly the two planes must be outstanding"
     );
@@ -184,7 +189,7 @@ fn dropping_a_tensor_returns_its_bytes_to_the_pool() {
     let one = budget::b_full_bytes(NAUX, N_ACT);
     let _p = Installed::new(3 * one);
     let mo_b = make_mo_b().expect("b_full fits");
-    let before = pool::global_available_bytes().expect("pool installed");
+    let before = pool::global_reservable_bytes().expect("pool installed");
 
     for iteration in 0..4 {
         let m = project_b_into_pdep(&mo_b, &v_dressed(), Some(usize::MAX)).unwrap_or_else(|e| {
@@ -194,13 +199,13 @@ fn dropping_a_tensor_returns_its_bytes_to_the_pool() {
             )
         });
         assert_eq!(
-            pool::global_available_bytes(),
+            pool::global_reservable_bytes(),
             Some(before - budget::m_proj_bytes(NAUX, N_ACT)),
             "iteration {iteration}: m_proj must be outstanding while it is live"
         );
         drop(m);
         assert_eq!(
-            pool::global_available_bytes(),
+            pool::global_reservable_bytes(),
             Some(before),
             "iteration {iteration}: dropping m_proj must credit its bytes back"
         );
@@ -209,13 +214,13 @@ fn dropping_a_tensor_returns_its_bytes_to_the_pool() {
     // And b_full's charge outlives every one of those iterations, because the
     // guard lives in the MoB rather than in the constructor's scope.
     assert_eq!(
-        pool::global_available_bytes(),
+        pool::global_reservable_bytes(),
         Some(3 * one - one),
         "b_full's charge must still be outstanding: the MoB is still alive"
     );
     drop(mo_b);
     assert_eq!(
-        pool::global_available_bytes(),
+        pool::global_reservable_bytes(),
         Some(3 * one),
         "dropping the MoB must credit b_full back"
     );
@@ -236,9 +241,9 @@ fn m_proj_is_charged_once_not_twice() {
     let one = budget::b_full_bytes(NAUX, N_ACT);
     let _p = Installed::new(3 * one);
     let mo_b = make_mo_b().expect("b_full fits");
-    let after_b_full = pool::global_available_bytes().expect("pool");
+    let after_b_full = pool::global_reservable_bytes().expect("pool");
     let m = project_b_into_pdep(&mo_b, &v_dressed(), Some(usize::MAX)).expect("m_proj fits");
-    let after_m_proj = pool::global_available_bytes().expect("pool");
+    let after_m_proj = pool::global_reservable_bytes().expect("pool");
     let debited = after_b_full - after_m_proj;
     assert_eq!(
         debited,
@@ -295,7 +300,7 @@ fn the_soft_qp_scratch_declines_instead_of_refusing() {
     let m = project_b_into_pdep(&mo_b, &v_dressed(), Some(usize::MAX))
         .expect("m_proj is mandatory and must fit inside the window");
     // With both mandatory planes outstanding, the scratch cannot fit.
-    let avail = pool::global_available_bytes().expect("pool");
+    let avail = pool::global_reservable_bytes().expect("pool");
     assert!(
         scratch > avail,
         "fixture is wrong: the scratch ({scratch} B) fits in what is left ({avail} B) at \
@@ -356,13 +361,13 @@ fn the_qp_scratch_scales_with_the_worker_count() {
 fn without_a_pool_the_guards_are_inert() {
     let _g = lock();
     pool::clear_global();
-    assert!(pool::global_available_bytes().is_none());
+    assert!(pool::global_reservable_bytes().is_none());
     let mo_b = make_mo_b().expect("unbudgeted b_full must never be refused");
     let m = project_b_into_pdep(&mo_b, &v_dressed(), Some(usize::MAX))
         .expect("unbudgeted m_proj must never be refused");
     assert_eq!(m.shape(), [NAUX, N_ACT, N_ACT]);
     assert!(
-        pool::global_available_bytes().is_none(),
+        pool::global_reservable_bytes().is_none(),
         "an inert guard must not install a pool"
     );
 }

@@ -216,6 +216,28 @@ pub(crate) fn orthonormalize(
     Ok(kept)
 }
 
+/// The caller's `start` vectors of length `dim` made orthonormal, at most
+/// `limit` of them; an error when none is usable.
+pub(crate) fn start_vectors(
+    who: &str,
+    start: Vec<Vec<f64>>,
+    dim: usize,
+    limit: usize,
+) -> Result<Vec<Vec<f64>>, FerricError> {
+    if start.iter().any(|v| v.len() != dim) {
+        return Err(FerricError::General(format!(
+            "{who}: a start vector does not have the problem's length {dim}"
+        )));
+    }
+    let start = orthonormalize(None, start, NullDirection::Relative(1e-10), limit)?;
+    if start.is_empty() {
+        return Err(FerricError::General(format!(
+            "{who}: the start vectors are zero or not finite"
+        )));
+    }
+    Ok(start)
+}
+
 /// [`orthonormalize`] against `basis` for a whole block at once: the new
 /// directions among `candidates` (finite), at most `limit`.
 ///

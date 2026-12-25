@@ -10,8 +10,7 @@ use crate::reference_file::{
 // ── GW (closed-shell: G0W0 / COHSEX / evGW0 / evGW) ──
 //
 // `run_u_gw` is wired below; `bse.rs`'s `run_bse_tda` is wired further down
-// (see `run_cis_tda`/`run_bse_c6`/`run_bse_c6_ks`'s still-open note there) —
-// see docs/open-work-triage-2026-07-14-open.md #54.
+// (see `run_cis_tda`/`run_bse_c6`/`run_bse_c6_ks`'s note there).
 
 #[pyclass(frozen)]
 #[pyo3(name = "GwResult")]
@@ -199,17 +198,17 @@ fn gw_config(
     qp_newton_damp: Option<f64>,
     pdep: &ferric_rpa::PdepRpaConfig,
 ) -> ferric_gw::GwConfig {
+    let d = ferric_gw::GwConfig::default();
     ferric_gw::GwConfig {
         method,
         qp_mos: qp_mos.map(|(lo, hi)| lo..hi),
-        max_ev_iter: max_ev_iter.unwrap_or(20),
-        ev_conv_thresh: ev_conv_thresh.unwrap_or(1e-4),
-        pade_npts: pade_npts.unwrap_or(0),
-        qp_newton_damp: qp_newton_damp.unwrap_or(1.0),
+        max_ev_iter: max_ev_iter.unwrap_or(d.max_ev_iter),
+        ev_conv_thresh: ev_conv_thresh.unwrap_or(d.ev_conv_thresh),
+        pade_npts: pade_npts.unwrap_or(d.pade_npts),
+        qp_newton_damp: qp_newton_damp.unwrap_or(d.qp_newton_damp),
         frozen_core: pdep.frozen_core,
         memory_budget_bytes: pdep.memory_budget_bytes,
-        verbose: false,
-        ..Default::default()
+        ..d
     }
 }
 
@@ -464,7 +463,7 @@ pub(crate) fn run_gw(
 // ── U-GW (open-shell: U-G0W0 / U-COHSEX / U-evGW0 / U-evGW) ──
 //
 // BSE-TDA (`run_bse_tda`) is closed-shell only and wired further down
-// (see the "── BSE-TDA ──" section) — see docs/open-work-triage-2026-07-14-open.md #54.
+// (see the "── BSE-TDA ──" section).
 
 #[pyclass(frozen)]
 #[pyo3(name = "UGwResult")]
@@ -816,11 +815,9 @@ pub(crate) fn run_u_gw(
 
 // ── BSE-TDA (closed-shell singlet excitation energies on a G0W0@HF reference) ──
 //
-// `run_cis_tda`/`run_bse_c6`/`run_bse_c6_ks` are NOT wired here — see
-// docs/open-work-triage-2026-07-14-open.md #54. `run_cis_tda` is a
+// `run_cis_tda`/`run_bse_c6`/`run_bse_c6_ks` are NOT wired here. `run_cis_tda` is a
 // diagnostic-only assembly cross-check (not a production entry point, per
-// its own doc comment in `ferric_gw::bse`); the C6/dispersion variants are
-// lower-priority per the G9 task brief and still open.
+// its own doc comment in `ferric_gw::bse`); the C6 variants give C6 about 63% low.
 
 #[pyclass(frozen)]
 #[pyo3(name = "BseResult")]
@@ -977,7 +974,7 @@ fn parse_bse_solver(
             Ok(ferric_gw::bse::BseSolver::Dense)
         }
         "davidson" => {
-            let n_roots = n_roots.unwrap_or(8);
+            let n_roots = n_roots.unwrap_or(ferric_gw::bse::DEFAULT_DAVIDSON_ROOTS);
             if n_roots == 0 {
                 return Err(crate::errors::input_err("n_roots must be at least 1"));
             }
@@ -1365,10 +1362,10 @@ says so. `pcm_full_self_energy=True` (needs `pcm_state_specific=True`) replaces 
 // ── TDHF/RPAx static polarizability (closed-shell, KS reference) ──
 //
 // `run_bse_c6`/`run_bse_c6_ks` (the dynamic alpha(iw)/C6 variants of this same
-// kernel) are deliberately NOT wired here. docs/VALIDATION.md's "Correlation /
-// response (RPA, GW, BSE)" table records a validated negative result: C6 from
+// kernel) are deliberately NOT wired here: C6 from
 // alpha(iw) on this kernel stays ~63% low regardless of the HOMO-LUMO gap,
-// worse than ferric's production dRPA/PDEP C6 pipeline. Only the STATIC
+// worse than ferric's production dRPA/PDEP C6 pipeline
+// (site/src/reference/validation.md). Only the STATIC
 // (omega=0) polarizability is exposed as a production entry point.
 
 #[pyclass(frozen)]

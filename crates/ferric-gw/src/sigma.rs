@@ -275,9 +275,11 @@ impl ScreenedCache {
         );
         let charge = match ferric_core::memory::pool::global() {
             None => ferric_core::memory::pool::Reservation::inert("GW screened-element cache"),
-            Some(pool) => match pool.try_reserve(&what, bytes) {
-                Some(r) => r,
-                None => return Ok(None),
+            // `reserve`: elements built state by state differ in the last digits,
+            // so counted bytes must not decide this.
+            Some(pool) => match pool.reserve(&what, bytes) {
+                Ok(r) => r,
+                Err(_) => return Ok(None),
             },
         };
         let shape = (m_proj.shape()[0], n_act, n_quad);
@@ -554,7 +556,8 @@ fn admit_screened_batch(
     let charge = loop {
         let bytes = crate::budget::screened_batch_bytes(m_modes, grid.widest(), n_act, n_quad);
         if has_pool || bytes <= budget.bytes / 4 {
-            if let Some(charge) = pool::try_reserve_global(PLANE, bytes) {
+            // Not `try_reserve_global`: counted bytes must not move rounding.
+            if let Ok(charge) = pool::reserve_global(PLANE, bytes) {
                 break charge;
             }
         }
@@ -1005,8 +1008,8 @@ fn sigma_c_at_nodes_from_screened(
 /// ([`sigma_c_at_z_product`]) whenever the W quadrature is a scaled
 /// Gauss–Legendre rule, and falls back to the plain sum of [`sigma_c_at_z`]
 /// otherwise. The closed-shell drivers (G0W0, evGW₀, evGW, and the MPI
-/// sweep) all come through here. Measured against the exact Casida pole sum
-/// (wiki/notes/gw-deep-states-2026-11-09): the plain sum does not converge
+/// sweep) all come through here. Measured against the exact Casida pole sum:
+/// the plain sum does not converge
 /// in `n_quad` for states away from the frontier (H2O/cc-pVDZ G0W0@PBE
 /// HOMO−2: +136, −102, −9.7 meV from the exact-Σc QP at 40, 100, 200
 /// points), the product rule is within 0.004 meV from 40 points on.
@@ -1892,6 +1895,7 @@ pub fn run_evgw(
     // Each iteration's modes; at full rank `mo_b` is rotated to them in place.
     let mut current_v_dressed =
         w_pdep::redress_eigenpotentials(&mo_b.v_inv_sqrt, &current_pdep.eigenpotentials)?;
+    let mut modes = crate::budget::count_modes(&current_v_dressed);
 
     let mo_indices: Vec<usize> = qp_range.clone().collect();
     let mut eps_qp = Array1::<f64>::zeros(mo_indices.len());
@@ -1938,10 +1942,12 @@ pub fn run_evgw(
         }
         // Rebuild PDEP on iterations > 0.
         if it > 0 {
-            // Free the old stack and its charge BEFORE the rebuild allocates
-            // the new one: holding both doubles the stack's peak.
-            current_pdep.inv_dielectric_freq = None;
-            drop(stack);
+            // Free the old stack, its vectors and their charges BEFORE the
+            // rebuild allocates the new ones: holding both doubles the stack's
+            // peak.
+            crate::budget::free_screening(&mut current_pdep, stack);
+            drop(std::mem::take(&mut current_v_dressed));
+            modes.release_now();
             let t = crate::timing::Stage::start("gw:evGW:pdep_rebuild");
             current_pdep = ferric_rpa::run_pdep_rpa(mol, obs, dfbs, op, &shifted_rhf, pdep_cfg)?;
             t.end();
@@ -1949,8 +1955,10 @@ pub fn run_evgw(
             crate::budget::make_room(
                 &mut current_pdep,
                 (
-                    crate::budget::mo_b_bytes(mo_b),
-                    crate::budget::projection_bytes(mo_b, m_modes),
+                    crate::budget::mo_b_bytes(mo_b)
+                        .saturating_add(crate::budget::factor_bytes(mo_b.naux)),
+                    crate::budget::projection_bytes(mo_b, m_modes)
+                        .saturating_add(crate::budget::mode_bytes(mo_b.naux, m_modes)),
                 ),
                 gw_cfg.memory_budget_bytes,
             )?;
@@ -1958,6 +1966,7 @@ pub fn run_evgw(
             let t = crate::timing::Stage::start("gw:redress");
             current_v_dressed =
                 w_pdep::redress_eigenpotentials(&mo_b.v_inv_sqrt, &current_pdep.eigenpotentials)?;
+            modes = crate::budget::count_modes(&current_v_dressed);
             t.end();
         }
         mo_b.rotate_to(&current_v_dressed)?;

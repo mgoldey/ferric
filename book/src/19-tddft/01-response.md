@@ -166,7 +166,7 @@ $(ib|ja)$. No second integral set is needed for $\mathbf B$.
 > | Code | `ferric-tddft/src/tddft.rs::{build_a_matrix,build_b_matrix,coulomb_factor}` |
 > | Code test | `crates/ferric-tddft/tests/validation_tddft.rs` (against PySCF `TDA` and `TDDFT`) |
 >
-> <!-- verified: id=td.matrices.spin-adaptation; script=scripts/tddft_response_sympy.py; claim=B1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-tddft/src/tddft.rs::build_a_matrix; rust_test=ferric-tddft/tests/validation_tddft.rs::tda_matches_the_validated_library_tda_path; registry=tddft -->
+> <!-- verified: id=td.matrices.spin-adaptation; script=scripts/tddft_response_sympy.py; claim=B1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-tddft/src/tddft.rs::build_a_matrix; rust_test=ferric-tddft/tests/validation_tddft.rs::check_case; registry=tddft -->
 
 ## TDA and the Casida reduction {#response-tda-casida-reduction}
 
@@ -643,12 +643,10 @@ each calls `check_case` for one molecule, basis and functional.
 
 The B3LYP rows differ by grid alone; section @sec:kernel-grid-sensitivity explains why.
 
-Two more anchors sit inside the library. `ferric-gw/src/tddft.rs::run_tda_dft`
-is an earlier, library-only implementation of closed-shell singlet TDA,
-written before this crate and validated against PySCF on its own. It shares
-the kernel block and nothing else, so it is kept as an independent
-construction: `tda_matches_the_validated_library_tda_path` requires the two
-to agree, and with $K = 0$ and $c_{\rm HF} = 1$ both reduce to CIS. The prototype
+With $K = 0$ and $c_{\rm HF} = 1$ TDA is CIS, which
+`ferric-gw/src/bse.rs::run_cis_tda` assembles separately as the reference of the
+Bethe–Salpeter code. `tda_of_an_hf_reference_is_cis` in
+`crates/ferric-tddft/tests/cis_anchor.rs` requires the two to agree. The prototype
 `scripts/proto_tddft.py` builds the TDA and Casida matrices by hand from
 PySCF integrals and compares them with PySCF `tdscf` on water/cc-pVDZ.
 

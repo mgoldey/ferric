@@ -26,3 +26,4 @@ The derivations, proofs and measurements for `ferric-dft` are in the ferric book
 | Screened range-separated hybrids | `srsh` | [`book/src/19-tddft/08-srsh.md`](../../book/src/19-tddft/08-srsh.md) | `scripts/srsh_sympy.py` | `dft.srsh.def` |
 | RI factors and the exchange self-energy | `ri-factors-and-exchange` | [`book/src/20-gw-bse/01-ri-factors-and-exchange.md`](../../book/src/20-gw-bse/01-ri-factors-and-exchange.md) | — | — |
 | Atomic partitions: Becke, Hirshfeld, Löwdin, ESP fits | `atomic-partitions` | [`book/src/21-polarizabilities/02-atomic-partitions.md`](../../book/src/21-polarizabilities/02-atomic-partitions.md) | — | — |
+| Exchange and correlation on a periodic grid | `periodic-xc` | [`book/src/24-periodic/10-periodic-xc.md`](../../book/src/24-periodic/10-periodic-xc.md) | `scripts/pbc_xc_sympy.py` | `pbc.xc.ssf-support`, `pbc.xc.weight-derivative` |

@@ -291,8 +291,8 @@ fn rpax_pbe_c6_h2o_vs_dosd() {
 /// diagonal is (−2.68, +14.60, +16.49), i.e. UNPHYSICAL along x. That is
 /// precisely the hazard `check_alpha_diagonal_positive` refuses, so `scissor = 0.0` here
 /// returns `Err` by design (see `tests/rpax_alpha_diagonal_guard.rs`, which
-/// pins that refusal deliberately). 0.36 Ha is the documented GW-gap-matching
-/// remedy from `docs/rpax-negative-diagonal-investigation.md`. The
+/// pins that refusal deliberately). 0.36 Ha is the scissor that matches
+/// the KS gap to the GW gap. The
 /// static-vs-dynamic identity this test exists to check is independent of the
 /// scissor value, as long as BOTH paths use the same one.
 #[test]
@@ -333,7 +333,7 @@ fn rpax_static_polarizability_h2o_matches_dynamic_omega0() {
     // A nonzero scissor widens the gap and therefore REDUCES alpha, so this is
     // deliberately a loose physicality band, not an accuracy claim against DOSD
     // (the DOSD-matching 9.24 number is the scissor = 0.0 value, which this
-    // method cannot return; see docs/VALIDATION.md).
+    // method cannot return).
     assert!(
         (0.5..15.0).contains(&res.iso),
         "static alpha {:.3} outside sane window for water",

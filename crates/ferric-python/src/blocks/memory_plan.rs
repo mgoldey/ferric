@@ -1,4 +1,4 @@
-//! `MemoryPlan`, `WidthRule`, `SumBlocks`, `widest_fitting` and
+//! `MemoryPool`, `MemoryPlan`, `WidthRule`, `SumBlocks`, `widest_fitting` and
 //! `numeric_budget`: the memory plan every
 //! method declares its large tensors in (`ferric_core::memory::plan`), so a
 //! Python prototype sizes its panels with the rule the Rust methods use and
@@ -8,7 +8,105 @@ use super::make_err;
 use ferric_core::memory::plan::{
     widest_fitting as core_widest_fitting, Lifetime, MemoryPlan, SumBlocks, WidthRule,
 };
+use ferric_core::memory::pool::{MemoryPool, Reservation};
 use pyo3::prelude::*;
+
+/// A ledger of what is allocated now against one capacity
+/// (`ferric_core::memory::pool::MemoryPool`), separate from the pool of a
+/// running calculation.
+///
+/// `reserve` raises when the bytes do not fit, `try_reserve` returns `None`,
+/// and `count` debits memory that is held either way: it shows in
+/// `peak_bytes`, turns `try_reserve` away, and refuses no `reserve`. Passing
+/// the capacity that way prints one warning.
+#[pyclass]
+#[pyo3(name = "MemoryPool")]
+pub(super) struct PyMemoryPool {
+    inner: MemoryPool,
+}
+
+#[pymethods]
+impl PyMemoryPool {
+    #[new]
+    fn new(capacity_bytes: usize) -> Self {
+        Self {
+            inner: MemoryPool::with_capacity_bytes(capacity_bytes),
+        }
+    }
+    /// Debit `bytes` or raise `MemoryBudgetError` with the breakdown.
+    fn reserve(&self, label: &str, bytes: usize) -> PyResult<PyMemoryCharge> {
+        let r = self.inner.reserve(label, bytes).map_err(make_err)?;
+        Ok(PyMemoryCharge { inner: r })
+    }
+    /// Debit `bytes`, or `None` when they do not fit.
+    fn try_reserve(&self, label: &str, bytes: usize) -> Option<PyMemoryCharge> {
+        let r = self.inner.try_reserve(label, bytes)?;
+        Some(PyMemoryCharge { inner: r })
+    }
+    /// Debit `bytes` whatever is left.
+    fn count(&self, label: &str, bytes: usize) -> PyMemoryCharge {
+        PyMemoryCharge {
+            inner: self.inner.count(label, bytes),
+        }
+    }
+    /// The capacity in bytes.
+    #[getter]
+    fn capacity_bytes(&self) -> usize {
+        self.inner.capacity_bytes()
+    }
+    /// Bytes nothing has debited.
+    #[getter]
+    fn available_bytes(&self) -> usize {
+        self.inner.available_bytes()
+    }
+    /// What a `reserve` can still take: `available_bytes` without the counted
+    /// bytes held against it.
+    #[getter]
+    fn reservable_bytes(&self) -> usize {
+        self.inner.reservable_bytes()
+    }
+    /// Bytes debited now.
+    #[getter]
+    fn outstanding_bytes(&self) -> usize {
+        self.inner.outstanding_bytes()
+    }
+    /// The part of `outstanding_bytes` debited by `count`.
+    #[getter]
+    fn counted_bytes(&self) -> usize {
+        self.inner.counted_bytes()
+    }
+    /// The most debited at once.
+    #[getter]
+    fn peak_bytes(&self) -> usize {
+        self.inner.peak_bytes()
+    }
+    /// The most needed when the total passed the capacity, else `None`.
+    #[getter]
+    fn over_budget_bytes(&self) -> Option<usize> {
+        self.inner.over_budget_bytes()
+    }
+}
+
+/// Bytes debited from a `MemoryPool`, given back by `release()` or when the
+/// object goes away.
+#[pyclass]
+#[pyo3(name = "MemoryCharge")]
+pub(super) struct PyMemoryCharge {
+    inner: Reservation,
+}
+
+#[pymethods]
+impl PyMemoryCharge {
+    /// The bytes held; 0 after `release()`.
+    #[getter]
+    fn bytes(&self) -> usize {
+        self.inner.bytes()
+    }
+    /// Give the bytes back now.
+    fn release(&mut self) {
+        self.inner.release_now();
+    }
+}
 
 /// `"resident"`, `"transient"` or `"per_worker"`.
 fn parse_lifetime(s: &str) -> PyResult<Lifetime> {
@@ -262,8 +360,14 @@ pub(super) fn numeric_budget(budget_bytes: Option<usize>) -> (usize, &'static st
     (b.bytes, b.source.label())
 }
 
+fn register_pool(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyMemoryPool>()?;
+    m.add_class::<PyMemoryCharge>()
+}
+
 /// Register this module's classes and functions.
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    register_pool(m)?;
     m.add_class::<PyMemoryPlan>()?;
     m.add_class::<PyWidthRule>()?;
     m.add_class::<PySumBlocks>()?;

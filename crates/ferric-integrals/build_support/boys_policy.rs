@@ -21,9 +21,8 @@ pub const STOCK_BOYS_H_FNV1A64: [(&str, u64); 2] = [
 
 /// FNV-1a 64 of a STOCK `boys.h` above with ferric's terf patch applied: the
 /// `boys.h` of a terf-patched prefix (`FERRIC_LIBINT2_TERF`, issue #234).
-/// `shim/libint2_overrides/2.7.2/libint2-terf-boys.h.patch` is that patch (a
-/// byte-identical copy of `wiki/perf-tasks/patches/libint2-terf-boys.h.patch`,
-/// kept here so the hash is reproducible from tracked files). Such a prefix
+/// `shim/libint2_overrides/2.7.2/libint2-terf-boys.h.patch` is that patch,
+/// kept here so the hash is reproducible from tracked files. Such a prefix
 /// gets the same version's override, compiled with `TERF_DEFINE` so that it
 /// also carries the terf evaluator (on the no-copy call path); the prefix's
 /// other terf headers (`engine.h`, `engine.impl.h`, `boys_fwd.h`) are used

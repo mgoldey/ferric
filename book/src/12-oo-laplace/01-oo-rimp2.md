@@ -306,8 +306,11 @@ Notes on the table:
 - **Step 6.** DIIS returns a linear combination of coefficient matrices,
   which is not orthonormal. The energy of a non-orthonormal $C$ is not a
   determinant energy, and (@eq:oo-cs-gradient) assumes orthonormality, so Löwdin
-  orthonormalization follows every extrapolation. It raises an error if
-  $C^{\mathsf T}SC$ is not positive definite.
+  orthonormalization (`ferric-core/src/lowdin.rs::lowdin_orthonormalize`)
+  follows every extrapolation. It raises an error if the smallest eigenvalue of
+  $C^{\mathsf T}SC$ is zero to rounding, at most $8\epsilon$ times the
+  largest, and repeats the step when one pass would leave an error above
+  $10^{-10}$.
 - **Step 8.** If none of the ten halvings is accepted, the closed-shell
   driver takes the last halved step anyway. The unrestricted driver
   (section @sec:unrestricted-oo-rimp2) keeps the old point instead.

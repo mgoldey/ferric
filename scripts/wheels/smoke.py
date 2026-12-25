@@ -238,8 +238,8 @@ def case_cli():
 
 
 # name -> callable returning a short result string (raises on failure).
-# Linux energies: the spike's same-code Linux build (wiki/notes/
-# wheels-mac-win-2026-11-09), re-checked on main before this file landed.
+# Linux energies: the spike's same-code Linux build
+# (2026-11-09), re-checked on main before this file landed.
 # The KS values (pbe*, lda, *-water-ccpvdz, tda, pbe-gradient) are the defaults
 # of 2026-12-24: exact J and K, the 75x302 grid (150x434 for r2SCAN), SSF
 # partition. Checked that day against PySCF with exact J and K on the same flat

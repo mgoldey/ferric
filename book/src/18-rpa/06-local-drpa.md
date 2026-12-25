@@ -1,6 +1,6 @@
 # Ring amplitudes with a threshold: local dRPA {#local-drpa}
 
-<!-- status: verify; registry: drpa -->
+<!-- status: verify; registry: drpa, drpa-local -->
 
 In Boys-localized orbitals each occupied orbital sits on a bond or a lone
 pair, and each local virtual sits near some atom. Two particle-hole
@@ -9,10 +9,10 @@ coupling $K_{ia,jb} = 2(ia|jb)$ are small, as in local MP2 (section @sec:amplitu
 The local approximation drops the amplitudes whose coupling element is below
 a threshold $\varepsilon$ and solves the Riccati equation (@eq:drpa-three-ways-2) on the
 pattern that is left. At $\varepsilon = 0$ nothing is dropped and the energy
-is exact dRPA. At finite $\varepsilon$ it is an approximation with a
-measured, not a validated, error.
+is exact dRPA. At finite $\varepsilon$ it is an approximation whose error has
+an exact expression but no guaranteed sign.
 
-The plan: the masked equation and why its error is first order (@sec:local-drpa-masked-riccati-equation), the
+The plan: the masked equation (@sec:local-drpa-masked-riccati-equation) and its error (@sec:local-drpa-error-identity), the
 algorithm (@sec:local-drpa-algorithm), then options and the measured error map.
 
 | Index | Range | Code name |
@@ -52,33 +52,6 @@ Check the trivial limit. At $\varepsilon = 0$ the code keeps every element,
 zeros included (it tests `cfg.eps == 0.0 || x.abs() > cfg.eps`), so $P_{\mathcal M}$
 does nothing and (@eq:rpa-drpa-local-mask) is the unmasked iteration of (@eq:drpa-three-ways-2).
 
-**Why the error is first order.** dRPA is not variational in the amplitudes.
-The energy $\tfrac12\sum K\circ T$ is linear in $\mathbf T$ and has no
-stationary point to expand about. Let $\mathbf T_0$ be the unmasked solution
-and $\mathbf T_\varepsilon$ the masked one. Split the sum over all pairs
-into the kept and the dropped part:
-
-$$ E_c(\varepsilon) - E_c(0) = \tfrac12\sum_{\mathcal M}K\,(T_\varepsilon - T_0) - \tfrac12\sum_{\notin\mathcal M}K\,T_0 . $$
-
-Both terms are linear in an amplitude difference. Compare local MP2 (@sec:amplitude-lmp2-amplitude-equations-energy),
-where the Hylleraas energy is stationary at the solution, the term linear in
-the amplitude error cancels, and the truncation error is second order with a
-proven sign. dRPA has no such cancellation, so the error is first order in
-what is dropped, and nothing fixes its sign.
-
-The dropped term can be estimated further. On a dropped element the
-amplitude is small and close to its second-order value,
-$T_0 \approx -K/\Delta_{ij}^{ab}$, so
-
-$$ -\tfrac12\sum_{\notin\mathcal M}K\,T_0 \approx +\tfrac12\sum_{\notin\mathcal M}\frac{K^2}{\Delta_{ij}^{ab}} > 0 , $$
-
-an MP2-like positive term of size at most
-(dropped count)$\,\times\,\varepsilon^2/(2\Delta_{\min})$. It grows faster than
-linearly in $\varepsilon$, because both the count and $\varepsilon^2$ grow.
-The relaxation term $\tfrac12\sum_{\mathcal M}K(T_\varepsilon - T_0)$ is the
-part without a sign. This is an estimate, not a bound: nothing proves that
-the first term dominates.
-
 The energy sum of the code runs over the pattern only. From
 `ferric-mp2/src/drpa_amplitude.rs::riccati_masked_solve`, unchanged:
 
@@ -104,19 +77,90 @@ for (p, pb) in rg.pairs.iter().enumerate() {
 | `pb.pat[r * nbb + c]` | $(ia, jb) \in \mathcal M$ |
 | `b_blocks[p]`, `t[p]` | $K_{ia,jb}$, $T_{ia,jb}$ |
 
-> **Unverified equation @eq:rpa-drpa-local-mask** · the masked Riccati energy
+### The error of the mask {#local-drpa-error-identity}
+
+The residual the code drives to zero, with $\mathbf D$ the matrix
+$f_{ab}\delta_{ij} - f_{ij}\delta_{ab}$, is
+
+$$ \mathbf R(\mathbf T) = \mathbf K + \mathbf D\mathbf T + \mathbf T\mathbf D + \mathbf K\mathbf T + \mathbf T\mathbf K + \mathbf T\mathbf K\mathbf T . $$
+
+Let $\mathbf T_0$ solve $\mathbf R = 0$, let $\mathbf T_\varepsilon$ be the
+masked solution, and write $\boldsymbol\delta = \mathbf T_0 - \mathbf T_\varepsilon$.
+$\mathbf R$ is quadratic, so its expansion about $\mathbf T_\varepsilon$ stops
+at second order:
+
+$$ 0 = \mathbf R(\mathbf T_\varepsilon) + \mathbf L\boldsymbol\delta + \boldsymbol\delta\mathbf L^{\mathsf T} + \boldsymbol\delta\mathbf K\boldsymbol\delta, \qquad \mathbf L = \mathbf D + \mathbf K + \mathbf T_\varepsilon\mathbf K . $$
+
+The energy error is $-\tfrac12\langle\mathbf K, \boldsymbol\delta\rangle$. To
+express it through the residual, define the adjoint matrix
+$\boldsymbol\Lambda$ by
+
+$$ \mathbf L^{\mathsf T}\boldsymbol\Lambda + \boldsymbol\Lambda\mathbf L = \tfrac12\mathbf K . $$
+
+Then $\tfrac12\langle\mathbf K, \boldsymbol\delta\rangle = \langle\boldsymbol\Lambda, \mathbf L\boldsymbol\delta + \boldsymbol\delta\mathbf L^{\mathsf T}\rangle$.
+Insert the expansion. $\mathbf R(\mathbf T_\varepsilon)$ is zero on the
+pattern, so only the dropped elements remain:
+
+$$ E_c(\varepsilon) - E_c(0) = \sum_{\notin\mathcal M}\Lambda_{ia,jb}\,R_{ia,jb}(\mathbf T_\varepsilon) + \langle\boldsymbol\Lambda, \boldsymbol\delta\mathbf K\boldsymbol\delta\rangle . \label{eq:rpa-drpa-local-error} $$
+
+This is exact. Read its two terms.
+
+- *The second is not negative.* $\mathbf K$ is positive semidefinite, and so
+  is $\boldsymbol\delta\mathbf K\boldsymbol\delta$. When the eigenvalues of
+  $\mathbf L$ have positive real parts, as they do at a stable solution,
+  the Lyapunov equation makes $\boldsymbol\Lambda$ positive semidefinite too.
+- *The first is a product of two small numbers.* On a dropped element
+  $\mathbf R$ is $K_{ia,jb}$ plus ring terms, and $\boldsymbol\Lambda$ is
+  $K_{ia,jb}/(2\Delta_{ij}^{ab})$ plus ring terms.
+
+So the error is second order in what is dropped, as in local MP2, although
+dRPA is not variational in the amplitudes. To lowest order it is
+
+$$ E_c(\varepsilon) - E_c(0) \approx \sum_{\notin\mathcal M}\frac{K_{ia,jb}^2}{2\Delta_{ij}^{ab}} > 0 , $$
+
+of size at most (dropped count)$\,\times\,\varepsilon^2/(2\Delta_{\min})$.
+It grows faster than linearly in $\varepsilon$, because the count grows too.
+
+What differs from local MP2 is the sign. In (@eq:cc-local-mask-error) both
+factors are the same residual. Here $\Lambda$ and $R$ are not proportional.
+With all pair gaps equal to $\Delta$ and $\mathbf k = P_{\mathcal M}\mathbf K$,
+through third order in $\mathbf K$,
+
+$$ E_c(\varepsilon) - E_c(0) = \frac1{2\Delta}\sum_{\notin\mathcal M}\Big[\mathbf K - \frac2\Delta\mathbf K\mathbf K\Big]\Big[\mathbf K - \frac1\Delta(\mathbf K\mathbf k + \mathbf k\mathbf K)\Big] . $$
+
+The two brackets nearly agree. When a direct coupling almost cancels against
+the ring terms, one can change sign before the other. A model does it:
+
+$$ \mathbf K = \begin{pmatrix}0.3 & 0.2 & 0.045\\ 0.2 & 0.3 & 0.2\\ 0.045 & 0.2 & 0.3\end{pmatrix}, \qquad \mathbf D = 0.3\,\mathbf 1 , $$
+
+with the element 0.045 dropped, gives an energy *below* the exact one by
+$1.8\times10^{-4}$ of it. $\mathbf K$ is positive definite and the
+reference is stable. So no sign can be promised, but a negative
+error needs a dropped element that the rings nearly cancel, where the error is
+small.
+
+An unconverged solve leaves a residual on the pattern as well. It enters the
+same formula with the weight $\Lambda$ on the pattern, which is not small: a
+solver error is first order.
+
+> **Verified equation @eq:rpa-drpa-local-error** · the error of the masked Riccati energy
 >
-> The exact limit is covered: at $\varepsilon = 0$ the mask is vacuous and
-> (@eq:rpa-drpa-local-mask) is (@eq:drpa-three-ways-2), whose rotation invariance and equality with the plasmon
-> formula are verified in section @sec:drpa-three-ways. Nothing proves a bound on
-> $E_c(\varepsilon) - E_c(0)$ at finite $\varepsilon$.
+> The expansion of $\mathbf R$ holds with noncommuting symbols. On 20
+> random models with non-diagonal $\mathbf D$ the identity holds to
+> $4.0\times10^{-15}$ relative and its second term is positive. Halving the
+> dropped couplings between two blocks divides the error by 4.000. The
+> equal-gap form holds symbolically for a $3\times3$ model through third order,
+> and the negative error above is reproduced.
 >
 > | | |
 > |---|---|
-> | Proof | the $\varepsilon = 0$ limit only: `scripts/rpa_drpa_pdep_sympy.py`, check `riccati-vs-definition` (in a randomly rotated basis) |
-> | Status | verify: the finite-$\varepsilon$ error is a measured map on one molecule |
+> | Proof | `scripts/local_amplitude_mask_sympy.py`, checks `riccati-expansion`, `riccati-error-identity`, `riccati-error-order`, `riccati-equal-gaps`, `riccati-sign`; the $\varepsilon = 0$ limit in `scripts/rpa_drpa_pdep_sympy.py`, check `riccati-vs-definition` |
+> | Negative control | the runner drops $\mathbf T\mathbf K\mathbf T$ from the residual and counts $\mathbf K\mathbf T$ twice; each turns its check red |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/drpa_amplitude.rs::riccati_masked_solve` |
+> | Code test | `drpa_amplitude_eps_sweep_alkane_8_631g` in `crates/ferric-mp2/tests/validation_drpa_amplitude.rs` |
 >
-> <!-- unverified: id=rpa.drpa.local-mask; todo=state and test an error model for E(eps)-E(0) on more than one molecule; no proof exists -->
+> <!-- verified: id=rpa.drpa.local-error; script=scripts/local_amplitude_mask_sympy.py; claim=riccati-error-identity; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/drpa_amplitude.rs::riccati_masked_solve; rust_test=ferric-mp2/tests/validation_drpa_amplitude.rs::drpa_amplitude_eps_sweep_alkane_8_631g; registry=drpa-local -->
 
 ## The algorithm {#local-drpa-algorithm}
 
@@ -191,8 +235,8 @@ grows faster than linearly in $\varepsilon$ over this range: each tenfold
 step in $\varepsilon$ multiplies it by 14 to 58. The kept fraction falls
 quickly over the same range, so each step drops more amplitudes as well as
 larger ones. That is one molecule in one basis; the test asserts only the
-sign and the monotonic growth. The positive sign is a measurement, not a
-consequence of section @sec:local-drpa-masked-riccati-equation, which allows either sign.
+sign and the monotonic growth. The positive sign is what the
+leading term of (@eq:rpa-drpa-local-error) gives; the identity allows either.
 
 A smaller case you can run in seconds, from the `3f612e0b3` build:
 `run_drpa_scan` sweeps $\varepsilon$ on one SCF of water / 6-31G (oxygen

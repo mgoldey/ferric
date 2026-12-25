@@ -30,3 +30,8 @@ ferric-pcm = { path = "../ferric-pcm" }
 ferric-export = { path = "../ferric-export" }
 ferric-tensors = { path = "../ferric-tensors" }
 ferric-quadrature = { path = "../ferric-quadrature" }
+ferric-tddft = { path = "../ferric-tddft" }
+ferric-pbc = { path = "../ferric-pbc" }
+ferric-solve = { path = "../ferric-solve" }
+ferric-mm = { path = "../ferric-mm" }
+ferric-d3 = { path = "../ferric-d3" }

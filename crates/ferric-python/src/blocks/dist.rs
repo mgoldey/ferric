@@ -5,6 +5,8 @@
 //! * `distribute_by_cost(costs, ranks)`: contiguous runs of near-equal cost.
 //! * `exchange_plan(held, wanted, max_elems=None)`: the rounds of an exchange
 //!   and the bytes each rank sends and buffers.
+//! * `redistribute(matrix, held, wanted, ...)`: that exchange itself, between
+//!   `DistPanels` of simulated ranks (threads of this process).
 //! * `drpa_ring_plan(naux, nov, n_freq, ranks, ...)`: widths, traffic and
 //!   memory of the distributed dRPA (`ferric_rpa::ring_response`).
 //! * `ring_log_det_summands(b_ov, scales, ranks, ...)`: its response ring and
@@ -17,10 +19,13 @@ use ferric_rpa::ring_response::{
     RingWidths,
 };
 use ferric_tensors::dist::fake::run_ranks;
-use ferric_tensors::dist::{Distribution, Driver, ExchangePlan, Section, MAX_MESSAGE_ELEMS};
-use ferric_tensors::store::{Residency, Tier};
-use ndarray::{s, Array1, ArrayViewMut2};
-use numpy::PyReadonlyArray2;
+use ferric_tensors::dist::{
+    redistribute as move_panels, DistPanels, Distribution, Driver, ExchangePlan, Layout, Section,
+    MAX_MESSAGE_ELEMS,
+};
+use ferric_tensors::store::{PanelStore, Panels, Residency, Tier};
+use ndarray::{s, Array1, Array2, ArrayViewMut2};
+use numpy::{PyArray2, PyReadonlyArray2};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -41,6 +46,98 @@ fn distribute_by_cost(costs: Vec<f64>, ranks: usize) -> PyResult<Vec<(usize, usi
 /// A rectangle from Python: `(row0, row1, col0, col1)`.
 type Rect = (usize, usize, usize, usize);
 
+fn sections(rects: Vec<Rect>) -> Vec<Section> {
+    rects
+        .into_iter()
+        .map(|(r0, r1, c0, c1)| Section::new((r0, r1), (c0, c1)))
+        .collect()
+}
+
+/// Each rank's section after a redistribution, and the bytes each rank sent.
+type Moved<'py> = (Vec<Bound<'py, PyArray2<f64>>>, Vec<u64>);
+
+/// Move `matrix` from the sections `held` to the sections `wanted` between
+/// simulated ranks, one thread each, whose panels of `panel_rows` rows live at
+/// `storage`.
+#[pyfunction]
+#[pyo3(signature = (matrix, held, wanted, panel_rows=None, max_elems=None, storage="memory"))]
+fn redistribute<'py>(
+    py: Python<'py>,
+    matrix: PyReadonlyArray2<'py, f64>,
+    held: Vec<Rect>,
+    wanted: Vec<Rect>,
+    panel_rows: Option<usize>,
+    max_elems: Option<usize>,
+    storage: &str,
+) -> PyResult<Moved<'py>> {
+    let a = matrix.as_array().to_owned();
+    let (rows, cols) = a.dim();
+    let inside = |&(r0, r1, c0, c1): &Rect| r0 <= r1 && r1 <= rows && c0 <= c1 && c1 <= cols;
+    if held.is_empty() || held.len() != wanted.len() || panel_rows == Some(0) {
+        return Err(input_err(
+            "redistribute: held and wanted need one section per rank, and panel_rows at least 1",
+        ));
+    }
+    if !held.iter().chain(&wanted).all(inside) {
+        return Err(input_err(format!(
+            "redistribute: a section lies outside the {rows} x {cols} matrix"
+        )));
+    }
+    let tier = super::stored_solvers::history_tier(storage)?;
+    let layout = |rects| Layout {
+        sections: sections(rects),
+        panel_rows: panel_rows.unwrap_or(rows.max(1)),
+    };
+    let (from, to) = (layout(held), layout(wanted));
+    let limit = max_elems.unwrap_or(MAX_MESSAGE_ELEMS);
+    let plan = ExchangePlan::new(from.sections.clone(), to.sections.clone(), limit)
+        .map_err(|e| from_core(&e))?;
+    let residency = |layout: &Layout, rank: usize| Residency {
+        tier,
+        panel_rows: layout.local_panel_rows(rank),
+    };
+    let out = py.detach(|| {
+        run_ranks(plan.ranks(), |comm| {
+            let driver = Driver::enter(comm)?;
+            let me = driver.rank();
+            let (here, there) = (from.sections[me], to.sections[me]);
+            let fill = |r0: usize, mut out: ArrayViewMut2<'_, f64>| {
+                let p = here.rows.0 + r0;
+                let rows = out.nrows();
+                out.assign(&a.slice(s![p..p + rows, here.cols.0..here.cols.1]));
+                Ok(())
+            };
+            let what = "redistribute";
+            let source = Panels::build(
+                here.nrows(),
+                here.ncols(),
+                what,
+                &residency(&from, me),
+                fill,
+            )?;
+            let source = DistPanels::new(from.clone(), me, source)?;
+            let mut moved = move_panels(&driver, what, &plan, source, to.clone(), || {
+                PanelStore::new(there.nrows(), there.ncols(), what, &residency(&to, me))
+            })?;
+            let values = match moved.local().store() {
+                Some(store) => store.to_vec()?,
+                None => Vec::new(),
+            };
+            Ok::<_, ferric_core::FerricError>((values, driver.bytes_sent()))
+        })
+    });
+    let mut parts = Vec::with_capacity(out.len());
+    let mut sent = Vec::with_capacity(out.len());
+    for ((rank, _), section) in out.into_iter().zip(&to.sections) {
+        let (values, bytes) = rank.map_err(|e| from_core(&e))?;
+        let part = Array2::from_shape_vec((section.nrows(), section.ncols()), values)
+            .map_err(|e| crate::errors::computation(format!("redistribute: {e}")))?;
+        parts.push(PyArray2::from_owned_array(py, part));
+        sent.push(bytes);
+    }
+    Ok((parts, sent))
+}
+
 /// `(rounds, bytes_sent, buffer_bytes)` of moving a matrix from the sections
 /// `held` to the sections `wanted`, one `(row0, row1, col0, col1)` per rank.
 #[pyfunction]
@@ -50,12 +147,6 @@ fn exchange_plan(
     wanted: Vec<Rect>,
     max_elems: Option<usize>,
 ) -> PyResult<(usize, Vec<u64>, Vec<usize>)> {
-    let sections = |rects: Vec<Rect>| -> Vec<Section> {
-        rects
-            .into_iter()
-            .map(|(r0, r1, c0, c1)| Section::new((r0, r1), (c0, c1)))
-            .collect()
-    };
     if held.is_empty() || held.len() != wanted.len() {
         return Err(input_err(
             "exchange_plan: held and wanted need one section per rank",
@@ -192,6 +283,7 @@ fn ring_log_det_summands(
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(distribute_by_cost, m)?)?;
     m.add_function(wrap_pyfunction!(exchange_plan, m)?)?;
+    m.add_function(wrap_pyfunction!(redistribute, m)?)?;
     m.add_function(wrap_pyfunction!(drpa_ring_plan, m)?)?;
     m.add_function(wrap_pyfunction!(ring_log_det_summands, m)?)
 }

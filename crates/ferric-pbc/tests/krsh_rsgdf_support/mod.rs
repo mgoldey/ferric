@@ -320,7 +320,7 @@ pub const PYSCF: [(&str, [usize; 3], f64); 6] = [
 /// test_range_separated_hybrid_runs_on_rsgdf_energy_only` (the Python binding
 /// produced the number; the library reproduces it on the same input): H2 a = 4
 /// Bohr, 1x1x2 Gamma mesh, cc-pVDZ-RI aux, hcore omega 0.8, atom-centred grid
-/// (40, 110), HSE06.
+/// (40, 110) with a 10 Bohr image cutoff, HSE06.
 pub const HSE06_RSGDF_112_ATOM_GRID: f64 = -1.3484931727;
 
 /// RS-GDF vs dense RSH SCF energy on the same grid, for every mesh x aux x

@@ -238,13 +238,13 @@
       "evidence": "crates/ferric-mp2/tests/validation_sos_mp2.rs",
       "test": "sos_mp2_h2o_ccpvdz_vs_pyscf_dfmp2",
       "result": {
-        "patch_sha256": "81b7d371c565f36b464c804c98370c05992da9e82f1ed237d415dee6b49cedce",
-        "base_commit": "c919fef009af42e4efdea9f88ca5d2a8fba28dcd",
+        "patch_sha256": "3e4c6e8a050db6163ada78d41f70b3602a95e74a737d72cded4a86f027146013",
+        "base_commit": "d833aed2fcc246cd0d3cd42bf59843f8bb01fa5e",
         "failing_test": "sos_mp2_h2o_ccpvdz_vs_pyscf_dfmp2",
-        "assertion": "crates/ferric-mp2/tests/validation_sos_mp2.rs:303",
+        "assertion": "crates/ferric-mp2/tests/validation_sos_mp2.rs:296",
         "message": "assertion `left == right` failed: h2o/cc-pvdz: default c_os",
         "baseline_run": true,
-        "date": "2026-11-13"
+        "date": "2026-12-24"
       }
     },
     {

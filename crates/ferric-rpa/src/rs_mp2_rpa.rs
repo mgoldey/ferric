@@ -1,5 +1,5 @@
 //! SR-MP2 + LR-RPA range-separated correlation (Δ-form B and coupled-rings T).
-//! See wiki/superpowers/specs/2026-06-09-sr-mp2-lr-rpa-design.md.
+//! See `book/src/26-rs-mp2-rpa/04-two-formulations.md`.
 
 use std::collections::BTreeSet;
 
@@ -217,12 +217,17 @@ pub struct RsMp2RpaConfig {
     pub rings: RingSelection,
 }
 
+/// The terf radius `r0` (Bohr) unless one is named: by `omega = 1/(r0 √2)` the
+/// point of the erf default.
+pub const DEFAULT_R0_BOHR: f64 = 3.18;
+
 impl Default for RsMp2RpaConfig {
     fn default() -> Self {
         Self {
-            omega: 0.420 * ferric_core::units::BOHR_INV_PER_ANG_INV,
+            omega: ferric_mp2::attenuated::DEFAULT_OMEGA_PER_ANGSTROM
+                * ferric_core::units::BOHR_INV_PER_ANG_INV,
             attenuator: Attenuator::Erf,
-            r0: 3.18,
+            r0: DEFAULT_R0_BOHR,
             terf_omega: None,
             frozen_core: 0,
             drpa: PdepRpaConfig::default(),

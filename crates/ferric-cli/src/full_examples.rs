@@ -735,7 +735,7 @@ fn keys() -> Vec<Key> {
         }),
         key!("rpa", "trunc_thresh", "PDEP truncation; 0 = full rank", |_| n("0.0")),
         key!("rpa", "gradient", "fd | analytic", |c| c.when(c.is(&["pdep-rpa"]) && !c.energy(), s("analytic"), "pdep-rpa with task = \"optimize\" or \"frequencies\" only")),
-        key!("rpa", "eigensolver_conv_thresh", "no effect: the static eigensolve does not iterate (alias davidson_conv_thresh)", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("1e-6") }),
+        key!("rpa", "eigensolver_conv_thresh", "deprecated (alias davidson_conv_thresh)", |_| Off("has no effect and warns: the static eigensolve does not iterate")),
         key!("rpa", "chi0_sparsity", "dense | boys[:thresh][@radius]", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s("dense") }),
         key!("rpa", "run_diagnostics", "print PDEP diagnostics", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("false") }),
         key!("rpa", "export_eigpot_prefix", "write <prefix>_eigpot_NNN.cube", |c| if c.is(&["pdep-rpa"]) { Unset("\"water\"", "no cube files") } else { Off("pdep-rpa only") }),
@@ -1357,6 +1357,11 @@ const NOT_WRITTEN: &[(&str, &str, &str)] = &[
         "gpu",
         "mixed_kernels",
         "deprecated alias of [precision] mixed_kernels",
+    ),
+    (
+        "rpa",
+        "eigensolver_conv_thresh",
+        "deprecated, has no effect: the static eigensolve does not iterate",
     ),
 ];
 

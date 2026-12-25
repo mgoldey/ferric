@@ -33,22 +33,27 @@ fn solve(spin: Spin, config: &RhfConfig) -> ScfResult {
     .unwrap()
 }
 
-/// The iteration count of a plain run that stops at `density_conv`.
-fn iterations_to(spin: Spin, density_conv: f64) -> usize {
-    let r = solve(spin, &RhfConfig::default().with_density_conv(density_conv));
+/// The iteration count of a plain run of `base` that stops at `density_conv`.
+fn iterations_of(spin: Spin, base: &RhfConfig, density_conv: f64) -> usize {
+    let r = solve(spin, &base.clone().with_density_conv(density_conv));
     assert!(r.converged);
     r.iterations
 }
 
-fn between(spin: Spin) {
-    let loose = iterations_to(spin, DEFAULT_SCF_DENSITY_CONV);
-    let tight = iterations_to(spin, CORRELATED_REFERENCE_DENSITY_CONV);
+fn iterations_to(spin: Spin, density_conv: f64) -> usize {
+    iterations_of(spin, &RhfConfig::default(), density_conv)
+}
+
+/// Runs of `base` that end between the thresholds; the iteration they end on.
+fn between(spin: Spin, base: &RhfConfig) -> usize {
+    let loose = iterations_of(spin, base, DEFAULT_SCF_DENSITY_CONV);
+    let tight = iterations_of(spin, base, CORRELATED_REFERENCE_DENSITY_CONV);
     assert!(
         loose < tight,
         "{spin:?}: no iteration between: {loose}, {tight}"
     );
 
-    let mut unnamed = RhfConfig::default().with_max_iter(loose);
+    let mut unnamed = base.clone().with_max_iter(loose);
     unnamed.set_correlated_density_conv();
     let r = solve(spin, &unnamed);
     assert!(r.converged, "{spin:?}: the unnamed threshold must go on");
@@ -62,7 +67,7 @@ fn between(spin: Spin) {
     assert_eq!(met_by(&r, &unnamed), DEFAULT_SCF_DENSITY_CONV);
     // The state is the one a plain run accepts at 1e-6: a full converged exit,
     // with its own Fock matrix, not the best-effort one.
-    let plain = solve(spin, &RhfConfig::default().with_max_iter(loose));
+    let plain = solve(spin, &base.clone().with_max_iter(loose));
     assert_eq!(r.energy.to_bits(), plain.energy.to_bits(), "{spin:?}");
     assert_eq!(r.fock_alpha, plain.fock_alpha, "{spin:?}");
     assert_eq!(r.eps_alpha, plain.eps_alpha, "{spin:?}");
@@ -72,21 +77,39 @@ fn between(spin: Spin) {
         !solve(spin, &named).converged,
         "{spin:?}: a named threshold that is missed is not converged"
     );
+    loose
+}
+
+/// With incremental direct builds, an SCF accepted on its last iteration ends
+/// on a full Fock build, as one that meets its threshold does: the two runs
+/// are bit-equal. Catches: a last pass that adds an increment.
+#[test]
+fn the_last_iteration_builds_the_whole_fock_matrix() {
+    if ferric_testkit::pool::rerun_in_own_process() {
+        return;
+    }
+    std::env::set_var("FERRIC_SCF_INCREMENTAL", "1");
+    let mut base = RhfConfig::default();
+    base.eri = ferric_scf::incore_jk::EriMode::Direct;
+    for spin in [Spin::Restricted, Spin::Unrestricted, Spin::RestrictedOpen] {
+        let last = between(spin, &base);
+        assert_ne!(last % 8, 1, "{spin:?}: vacuous, a periodic full build");
+    }
 }
 
 #[test]
 fn rhf_between_the_thresholds() {
-    between(Spin::Restricted);
+    between(Spin::Restricted, &RhfConfig::default());
 }
 
 #[test]
 fn uhf_between_the_thresholds() {
-    between(Spin::Unrestricted);
+    between(Spin::Unrestricted, &RhfConfig::default());
 }
 
 #[test]
 fn rohf_between_the_thresholds() {
-    between(Spin::RestrictedOpen);
+    between(Spin::RestrictedOpen, &RhfConfig::default());
 }
 
 /// The fallback is for the last iteration only: with iterations left the SCF

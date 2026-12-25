@@ -1,0 +1,42 @@
+--- engine.h.stock
++++ engine.h
+@@ -154,6 +154,11 @@
+   stg,
+   /// Slater-type geminal times Coulomb, , \f$ \mathrm{exp}(-\zeta r_{12}) / r_{12} \f$
+   stg_x_coulomb,
++  /// tempered-erf attenuated Coulomb (Dutoi/Goldey),
++  /// \f$ \mathrm{terf}(r, r_0)/r \f$ with
++  /// \f$ \mathrm{terf} = \frac{1}{2}[\mathrm{erf}(\omega(r+r_0)) + \mathrm{erf}(\omega(r-r_0))] \f$.
++  /// params are {omega, r0}. Evaluated from 2D interpolation tables.
++  terf,
+   /// alias for Operator::stg_x_coulomb
+   yukawa = stg_x_coulomb,
+   // do not modify this
+@@ -162,7 +167,7 @@
+   first_1body_oper = overlap,
+   last_1body_oper = sphemultipole,
+   first_2body_oper = delta,
+-  last_2body_oper = stg_x_coulomb,
++  last_2body_oper = terf,
+   first_oper = first_1body_oper,
+   last_oper = last_2body_oper
+ };
+@@ -339,6 +344,18 @@
+       core_eval_type;
+ };
+ 
++template <>
++struct operator_traits<Operator::terf>
++    : public detail::default_operator_traits {
++  /// {omega, r0}: the attenuation width and the shell radius
++  typedef std::array<double, 2> oper_params_type;
++  static oper_params_type default_params() {
++    return oper_params_type{{0, 0}};
++  }
++  typedef const libint2::GenericGmEval<libint2::os_core_ints::terf_gm_eval<scalar_type>>
++      core_eval_type;
++};
++
+ template <>
+ struct operator_traits<Operator::stg>
+     : public detail::default_operator_traits {

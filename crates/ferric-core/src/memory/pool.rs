@@ -95,6 +95,10 @@ struct PoolInner {
     evictable: Mutex<Vec<EvictEntry>>,
     /// Id source for evictable reservations.
     next_evict_id: AtomicUsize,
+    /// The part of `outstanding` debited by [`MemoryPool::count`].
+    counted: AtomicUsize,
+    /// The most a run that went on over the capacity needed; 0 for none.
+    over: AtomicUsize,
 }
 
 /// One live evictable reservation: what to call to free its data.
@@ -177,6 +181,8 @@ pub struct Reservation {
     pool: Option<MemoryPool>,
     label: String,
     bytes: usize,
+    /// Debited by [`MemoryPool::count`].
+    counted: bool,
 }
 
 impl MemoryPool {
@@ -197,6 +203,8 @@ impl MemoryPool {
                 evictable_bytes: AtomicUsize::new(0),
                 evictable: Mutex::new(Vec::new()),
                 next_evict_id: AtomicUsize::new(1),
+                counted: AtomicUsize::new(0),
+                over: AtomicUsize::new(0),
             }),
         }
     }
@@ -344,17 +352,14 @@ impl MemoryPool {
 
     /// Evict the oldest evictable reservations until `need` bytes are free or
     /// none is left. Returns whether anything was evicted.
-    fn evict_for(&self, need: usize) -> bool {
+    fn evict_for(&self, need: usize, cap: usize) -> bool {
         let victims: Vec<EvictEntry> = {
             let mut list = self
                 .inner
                 .evictable
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let free = self
-                .inner
-                .capacity
-                .saturating_sub(self.inner.outstanding.load(Ordering::Acquire));
+            let free = cap.saturating_sub(self.inner.outstanding.load(Ordering::Acquire));
             let held: usize = list.iter().map(|e| e.bytes).sum();
             if free.saturating_add(held) < need {
                 // Evicting everything would not make room: keep the caches.
@@ -388,15 +393,104 @@ impl MemoryPool {
     ///
     /// When the request does not fit, evictable reservations are evicted
     /// (oldest first) and the request is tried again.
+    ///
+    /// Bytes under [`count`](Self::count) are not held against the request: a
+    /// run is not refused because of them.
     pub fn reserve(&self, label: &str, bytes: usize) -> Result<Reservation, FerricError> {
-        match self.reserve_once(label, bytes) {
-            Err(e) if self.evict_for(bytes) => self.reserve_once(label, bytes).map_err(|_| e),
+        let excused = self.counted_bytes();
+        self.reserve_below(label, bytes, self.inner.capacity.saturating_add(excused))
+    }
+
+    /// [`reserve`](Self::reserve) with everything outstanding, the request
+    /// included, held to `cap`.
+    fn reserve_below(
+        &self,
+        label: &str,
+        bytes: usize,
+        cap: usize,
+    ) -> Result<Reservation, FerricError> {
+        match self.reserve_once(label, bytes, cap) {
+            Err(e) if self.evict_for(bytes, cap) => {
+                self.reserve_once(label, bytes, cap).map_err(|_| e)
+            }
             r => r,
         }
     }
 
-    fn reserve_once(&self, label: &str, bytes: usize) -> Result<Reservation, FerricError> {
-        let cap = self.inner.capacity;
+    /// Debit `bytes` under `label` whatever is left, for memory the run holds
+    /// either way: refusing it would end a run that completes, leaving it out
+    /// would hide it.
+    ///
+    /// The bytes are outstanding, so they show in
+    /// [`peak_bytes`](Self::peak_bytes) and lower
+    /// [`available_bytes`](Self::available_bytes): whatever can go to disk or run
+    /// narrower decides with them, and [`try_reserve`](Self::try_reserve)
+    /// declines because of them. [`reserve`](Self::reserve) does not refuse
+    /// because of them. When the total passes the capacity the run goes on, and
+    /// says so ([`super::choices::go_on_over_budget`]).
+    pub fn count(&self, label: &str, bytes: usize) -> Reservation {
+        // Excused before it is outstanding, so that no concurrent `reserve` is
+        // refused because of it.
+        self.inner.counted.fetch_add(bytes, Ordering::AcqRel);
+        let prev = self.inner.outstanding.fetch_add(bytes, Ordering::AcqRel);
+        self.debited(label, bytes, prev, true)
+    }
+
+    /// The part of [`outstanding_bytes`](Self::outstanding_bytes) under
+    /// [`count`](Self::count).
+    pub fn counted_bytes(&self) -> usize {
+        self.inner.counted.load(Ordering::Acquire)
+    }
+
+    /// What a [`reserve`](Self::reserve) can still take:
+    /// [`available_bytes`](Self::available_bytes) without the counted bytes held
+    /// against it. For a choice that refuses, or that moves the last digits.
+    pub fn reservable_bytes(&self) -> usize {
+        let held = self
+            .outstanding_bytes()
+            .saturating_sub(self.counted_bytes())
+            .saturating_sub(self.evictable_bytes());
+        self.inner.capacity.saturating_sub(held)
+    }
+
+    /// The most the run needed when it went on over the capacity
+    /// ([`count`](Self::count)); `None` when it never did.
+    pub fn over_budget_bytes(&self) -> Option<usize> {
+        Some(self.inner.over.load(Ordering::Acquire)).filter(|&b| b > 0)
+    }
+
+    /// Note a need of `bytes` over the capacity. Returns the one noted before
+    /// (0 for none), or `None` when that was no smaller.
+    pub(super) fn note_over(&self, bytes: usize) -> Option<usize> {
+        let before = self.inner.over.fetch_max(bytes, Ordering::AcqRel);
+        (bytes > before).then_some(before)
+    }
+
+    /// The books of a debit already added to `outstanding`, which was `prev`.
+    fn debited(&self, label: &str, bytes: usize, prev: usize, counted: bool) -> Reservation {
+        let now = prev.saturating_add(bytes);
+        self.inner.peak.fetch_max(now, Ordering::AcqRel);
+        if let Ok(mut m) = self.inner.by_label.lock() {
+            *m.entry(label.to_string()).or_insert(0) += bytes;
+        }
+        let held = now.saturating_sub(self.evictable_bytes());
+        if held > self.inner.capacity {
+            super::choices::pool_went_over(self, held);
+        }
+        Reservation {
+            pool: Some(self.clone()),
+            label: label.to_string(),
+            bytes,
+            counted,
+        }
+    }
+
+    fn reserve_once(
+        &self,
+        label: &str,
+        bytes: usize,
+        cap: usize,
+    ) -> Result<Reservation, FerricError> {
         // REFUSE when the request would exceed the ceiling. `Some(next)`
         // unconditionally (the shape this had while it was being written)
         // makes `fetch_update` always succeed, which makes the `Err` arm below
@@ -415,25 +509,14 @@ impl MemoryPool {
                     (next <= cap).then_some(next)
                 });
         match outcome {
-            Ok(prev) => {
-                let now = prev.saturating_add(bytes);
-                self.inner.peak.fetch_max(now, Ordering::AcqRel);
-                if let Ok(mut m) = self.inner.by_label.lock() {
-                    *m.entry(label.to_string()).or_insert(0) += bytes;
-                }
-                Ok(Reservation {
-                    pool: Some(self.clone()),
-                    label: label.to_string(),
-                    bytes,
-                })
-            }
+            Ok(prev) => Ok(self.debited(label, bytes, prev, false)),
             Err(cur) => Err(FerricError::MemoryExhausted(format!(
                 "memory pool exhausted: \"{label}\" needs {:.3} GB but only {:.3} GB of the \
                  {:.3} GB pool is free (short by {:.3} GB) — raise [memory] budget_gb / \
                  FERRIC_MEM_BUDGET_GB, or shrink the system\n{}",
                 bytes as f64 / 1e9,
                 cap.saturating_sub(cur) as f64 / 1e9,
-                cap as f64 / 1e9,
+                self.inner.capacity as f64 / 1e9,
                 bytes.saturating_sub(cap.saturating_sub(cur)) as f64 / 1e9,
                 self.occupancy_report(),
             ))),
@@ -444,9 +527,10 @@ impl MemoryPool {
     /// the request does not fit.
     ///
     /// For gates that have a legitimate fallback (batch the grid, spill the
-    /// tensor to disk) rather than a hard failure.
+    /// tensor to disk) rather than a hard failure. Counted bytes
+    /// ([`count`](Self::count)) are held against it.
     pub fn try_reserve(&self, label: &str, bytes: usize) -> Option<Reservation> {
-        self.reserve(label, bytes).ok()
+        self.reserve_below(label, bytes, self.inner.capacity).ok()
     }
 
     /// The largest `k` for which `k × per_unit_bytes` fits in what is
@@ -517,6 +601,7 @@ impl Reservation {
             pool: None,
             label: label.into(),
             bytes: 0,
+            counted: false,
         }
     }
 
@@ -535,12 +620,20 @@ impl Reservation {
         &self.label
     }
 
+    /// Credit `bytes` of this debit to `pool`, the one it came from.
+    fn credit(&self, pool: &MemoryPool, bytes: usize) {
+        pool.release(&self.label, bytes);
+        if self.counted {
+            pool.inner.counted.fetch_sub(bytes, Ordering::AcqRel);
+        }
+    }
+
     /// Keep `bytes` of the reservation and give the rest back: the plane
     /// shrank in place. Never grows it.
     pub fn shrink_to(&mut self, bytes: usize) {
         if let Some(pool) = &self.pool {
             let freed = self.bytes.saturating_sub(bytes);
-            pool.release(&self.label, freed);
+            self.credit(pool, freed);
             self.bytes -= freed;
         }
     }
@@ -548,7 +641,7 @@ impl Reservation {
     /// Give the bytes back now rather than at end of scope. Idempotent.
     pub fn release_now(&mut self) {
         if let Some(pool) = self.pool.take() {
-            pool.release(&self.label, self.bytes);
+            self.credit(&pool, self.bytes);
             self.bytes = 0;
         }
     }
@@ -587,6 +680,9 @@ impl Drop for Reservation {
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
                 Some(cur.saturating_sub(bytes))
             });
+        if self.counted {
+            pool.inner.counted.fetch_sub(bytes, Ordering::AcqRel);
+        }
         // Scoped so the MutexGuard is released before `pool` goes out of
         // scope at the end of this body.
         if let Ok(mut m) = pool.inner.by_label.lock() {
@@ -660,6 +756,16 @@ pub fn try_reserve_global(label: &str, bytes: usize) -> Option<Reservation> {
         Some(pool) => pool.try_reserve(label, bytes),
         None => Some(Reservation::inert(label)),
     }
+}
+
+/// [`MemoryPool::count`] against the process-global pool; inert without one.
+pub fn count_global(label: &str, bytes: usize) -> Reservation {
+    global().map_or_else(|| Reservation::inert(label), |p| p.count(label, bytes))
+}
+
+/// [`MemoryPool::reservable_bytes`] of the global pool, `None` without one.
+pub fn global_reservable_bytes() -> Option<usize> {
+    global().map(|p| p.reservable_bytes())
 }
 
 /// [`MemoryPool::reserve_evictable`] against the process-global pool. With no
@@ -1104,5 +1210,54 @@ mod tests {
         assert!(pool
             .reserve_evictable("too big", 9 * GB, Box::new(|| {}))
             .is_none());
+    }
+
+    /// Counted bytes are in the peak, turn a request with a fallback away and
+    /// refuse none without one. Planted mistakes: `reserve` in place of `count`
+    /// refuses `firm`; leaving the bytes out of `outstanding` loses the peak.
+    #[test]
+    fn counted_bytes_show_and_refuse_nothing() {
+        let pool = MemoryPool::with_capacity_bytes(10 * GB);
+        let mut held = pool.count("vectors", 4 * GB);
+        assert_eq!(pool.outstanding_bytes(), 4 * GB);
+        assert_eq!(pool.available_bytes(), 6 * GB);
+        assert_eq!(pool.reservable_bytes(), 10 * GB);
+        assert!(pool.try_reserve("soft", 7 * GB).is_none());
+
+        let firm = pool.reserve("firm", 9 * GB).expect("fits without them");
+        assert_eq!(pool.peak_bytes(), 13 * GB);
+        assert_eq!(pool.over_budget_bytes(), Some(13 * GB));
+        assert!(pool.reserve("more", 2 * GB).is_err());
+        drop(firm);
+
+        held.shrink_to(GB);
+        assert_eq!((pool.counted_bytes(), pool.available_bytes()), (GB, 9 * GB));
+        held.release_now();
+        drop(held);
+        assert_eq!((pool.counted_bytes(), pool.outstanding_bytes()), (0, 0));
+        assert!(pool.reserve("whole", 10 * GB).is_ok());
+    }
+
+    /// Going over the capacity is one entry in the pool's record, and it keeps
+    /// the largest need.
+    #[test]
+    fn the_record_keeps_the_largest_need() {
+        let pool = MemoryPool::with_capacity_bytes(2 * GB);
+        let _a = pool.count("a", GB);
+        assert!(pool.over_budget_bytes().is_none());
+        assert_eq!(pool.with_choices(|c| c.len()), 0);
+        let b = pool.count("b", 2 * GB);
+        drop(b);
+        let _c = pool.count("c", 4 * GB);
+        let _d = pool.count("small", 1);
+        let entries = pool.with_choices(|c| c.clone());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].site, crate::memory::choices::OVER_BUDGET_SITE);
+        let why = entries[0].fitted.clone().unwrap();
+        assert!(
+            why.contains("5.000 GB") && why.contains("2.000 GB"),
+            "{why}"
+        );
+        assert_eq!(pool.over_budget_bytes(), Some(5 * GB + 1));
     }
 }

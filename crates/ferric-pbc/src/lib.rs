@@ -2,11 +2,9 @@
 //! k-point SCF, MP2 and dRPA, forces and stress, used by the CLI `[cell]`
 //! section and the Python `run_*_{gamma,kpts}` functions.
 //!
-//! Provenance notes in this crate cite `reference/pbc/` prototypes
-//! (`pbc_*.py`, `FINDINGS.md`, `stage1-design.md`). Only `reference/pbc/bench/`
-//! and a few design notes are in the repository; the rest are archived,
-//! untracked, under `wiki/archive/ferric-pbc-residue-2026-10-25/reference/pbc/`
-//! in the main checkout.
+//! Provenance notes in this crate cite the prototypes in `prototypes/pbc/`
+//! (`pbc_*.py`, `FINDINGS.md`, `stage1-design.md`), some of them by the older
+//! directory name `reference/pbc/`.
 //!
 //! * [`lattice`] — [`Cell`]: a [`Molecule`](ferric_core::mol::Molecule)
 //!   plus three lattice vectors, with volume, reciprocal vectors, real-space
@@ -223,7 +221,7 @@
 //! Units: Bohr and Hartree throughout; G vectors in Bohr⁻¹.
 //!
 //! Bound by the Python bindings (`ferric-python`, `src/pbc.rs`) and the CLI
-//! (`ferric-cli`, the `[cell]` path); `wiki/archive/ferric-pbc-residue-2026-10-25/reference/pbc/stage1-design.md` holds
+//! (`ferric-cli`, the `[cell]` path); `prototypes/pbc/stage1-design.md` holds
 //! the staging plan.
 
 pub mod budget;
@@ -362,3 +360,17 @@ pub use uhf::{
     gamma_uhf, occupation_gaps, EwaldStart, GammaUhfConfig, GammaUhfIntegrals, GammaUhfResult,
     SpinGapReport,
 };
+
+/// Iteration cap of a periodic SCF, at Gamma and on a k mesh.
+pub const DEFAULT_PERIODIC_SCF_MAX_ITER: usize = 200;
+/// `density_conv` of a Gamma-point SCF. A k-point SCF converges on
+/// [`KScfConfig`]'s `energy_conv` and `grad_conv` instead.
+pub const DEFAULT_PERIODIC_SCF_DENSITY_CONV: f64 = 1e-10;
+
+/// The SCF settings a Gamma-point configuration starts from.
+pub(crate) fn gamma_scf_defaults() -> ferric_scf::rhf::RhfConfig {
+    ferric_scf::rhf::RhfConfig::periodic(
+        DEFAULT_PERIODIC_SCF_DENSITY_CONV,
+        DEFAULT_PERIODIC_SCF_MAX_ITER,
+    )
+}

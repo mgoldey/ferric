@@ -25,6 +25,12 @@ use ferric_scf::rhf::RhfConfig;
 use ferric_scf::PreparedAux;
 use ndarray::Array2;
 
+// The plain-data record and its reporter are defined below the methods, so that
+// `ferric-export` can write them without depending on this crate.
+pub use ferric_scf::property_record::{
+    C6Properties, PdepProperties, PropertyReporter, StdReporter,
+};
+
 use crate::config::PdepRpaConfig;
 use crate::dispersion::{
     casimir_polder_c6, pdep_dynamic_polarizability, ts_dynamic_polarizability, C6Result, C6Source,
@@ -39,28 +45,6 @@ use crate::properties::{
 use crate::quadrature::build_quadrature;
 
 type Tensor3 = [[f64; 3]; 3];
-
-/// Sink for the progress lines and warnings of the property computation.
-pub trait PropertyReporter {
-    /// A progress / result line (the CLI prints it to stdout).
-    fn info(&mut self, msg: &str);
-    /// A warning (the CLI prints it to stderr). The text carries its own
-    /// `warning:` prefix.
-    fn warn(&mut self, msg: &str);
-}
-
-/// Prints [`PropertyReporter::info`] to stdout and
-/// [`PropertyReporter::warn`] to stderr.
-pub struct StdReporter;
-
-impl PropertyReporter for StdReporter {
-    fn info(&mut self, msg: &str) {
-        println!("{msg}");
-    }
-    fn warn(&mut self, msg: &str) {
-        eprintln!("{msg}");
-    }
-}
 
 /// Which properties to compute. [`Default`] is the `[rpa]` TOML default under
 /// `export_npz`: everything on except the ESP surface shell.
@@ -170,81 +154,6 @@ impl PropertyInputs<'_> {
     fn op(&self) -> Operator {
         self.aux.system().op()
     }
-}
-
-/// The C6 / dynamic-α block of the bundle with its provenance.
-#[derive(Debug, Clone)]
-pub struct C6Properties {
-    /// Atomic partition that produced the per-atom arrays (`"becke"` / `"hirshfeld"`).
-    pub partition: &'static str,
-    /// α(iω) source (`"ts"` / `"pdep"` / `"mbd"`).
-    pub source: &'static str,
-    /// Imaginary-frequency nodes.
-    pub freqs: Vec<f64>,
-    /// Quadrature weights.
-    pub weights: Vec<f64>,
-    /// Per-atom α^A(iω), `[natoms][nfreq]`.
-    pub alpha_atomic_dynamic: Vec<Vec<Tensor3>>,
-    /// α_CT(iω), `[nfreq]` (PDEP source only).
-    pub alpha_ct_dynamic: Option<Vec<Tensor3>>,
-    /// Per-atom-pair isotropic C6, (N, N).
-    pub c6_iso: Array2<f64>,
-    /// Per-atom-pair anisotropic C6, `[N][N]` 3x3.
-    pub c6_aniso: Vec<Vec<Tensor3>>,
-    /// Molecular isotropic C6.
-    pub c6_molecular_iso: f64,
-}
-
-/// The computed bundle. A `None` field was not requested or failed (a failure
-/// is also listed in [`Self::gaps`]).
-#[derive(Debug, Clone, Default)]
-pub struct PdepProperties {
-    /// Atomic coordinates (N, 3), Bohr.
-    pub coords: Array2<f64>,
-    /// Atomic numbers.
-    pub atomic_numbers: Vec<usize>,
-    /// ESP at the nuclei.
-    pub esp_atoms: Option<Vec<f64>>,
-    /// ESP on the surface shell.
-    pub esp_surface: Option<Vec<f64>>,
-    /// The shell's points (N, 3), Bohr.
-    pub esp_points: Option<Array2<f64>>,
-    /// Electric field at the nuclei, one `[x, y, z]` per atom.
-    pub electric_field: Option<Vec<[f64; 3]>>,
-    /// Molecular static polarizability.
-    pub alpha_tensor: Option<Tensor3>,
-    /// Per-atom intrinsic Becke polarizability.
-    pub alpha_atomic: Option<Vec<Tensor3>>,
-    /// Charge-transfer remainder `alpha_tensor - sum(alpha_atomic)`.
-    pub alpha_ct: Option<Tensor3>,
-    /// Whether the AO density matrix was requested.
-    pub density_matrix: bool,
-    /// Molecular dipole.
-    pub dipole: Option<[f64; 3]>,
-    /// Löwdin charges.
-    pub lowdin: Option<Vec<f64>>,
-    /// Hirshfeld charges.
-    pub hirshfeld: Option<Vec<f64>>,
-    /// Atoms whose Hirshfeld proatom was the crude single-Slater model (their
-    /// free-atom SCF failed), ascending. `Some(empty)` when every atom used
-    /// its SCF proatom; `None` when the charges were not computed.
-    pub hirshfeld_fallback_atoms: Option<Vec<usize>>,
-    /// Mulliken charges.
-    pub mulliken: Option<Vec<f64>>,
-    /// CHELPG charges.
-    pub chelpg: Option<Vec<f64>>,
-    /// RESP charges.
-    pub resp: Option<Vec<f64>>,
-    /// C6 block.
-    pub c6: Option<C6Properties>,
-    /// Orbital centroids (nmo, 3) (restricted references).
-    pub orbital_centers: Option<Array2<f64>>,
-    /// Orbital spreads (restricted references).
-    pub orbital_spreads: Option<Vec<f64>>,
-    /// Density second moment (3, 3) about the origin.
-    pub density_second_moment: Option<Array2<f64>>,
-    /// Requested properties that failed, one message each.
-    pub gaps: Vec<String>,
 }
 
 fn mean_trace(t: &Tensor3) -> f64 {
@@ -468,7 +377,8 @@ fn compute_charges_and_dipole(
     }
 }
 
-/// The TS / MBD single-pole route to a per-atom dynamic α and its C6.
+/// The TS / MBD single-pole route to a per-atom dynamic α and its C6, with the
+/// functional of the free atoms behind the volume ratios.
 ///
 /// Any failure warns and SKIPS C6 (`None`): there is no zero-α, unit-volume or
 /// unit-ratio fallback, because those exported wrong numbers that looked like
@@ -479,7 +389,7 @@ fn ts_or_mbd_c6(
     partition: DispersionPartition,
     alpha_atomic: Option<&Vec<Tensor3>>,
     rep: &mut dyn PropertyReporter,
-) -> Option<C6Result> {
+) -> Option<(C6Result, String)> {
     let (mol, prep, bs, dfbs, result, op, rpa_cfg) = (
         inp.mol(),
         inp.prep(),
@@ -506,28 +416,18 @@ fn ts_or_mbd_c6(
             return None;
         }
     };
-    // TS volumes must always use Hirshfeld partition — TS was parameterized
-    // with Hirshfeld volumes (TS PRL 2009). Becke volumes blow up for
-    // π-system H atoms (vol_ratio >> 1) because Becke is atom-size-blind;
-    // Hirshfeld proatom weights correctly compress H relative to C. The
-    // c6_partition setting only governs the alpha_static shape tensor, not
-    // these volumes.
-    let vols = match atomic_effective_volumes_hirshfeld(
-        mol,
-        bs,
-        result.density_total(),
-        Some(inp.proatom),
-    ) {
-        Ok(v) => v,
+    let z: Vec<usize> = mol.atoms.iter().map(|a| a.z as usize).collect();
+    let (ratio, atom_functional) = match ts_volume_ratios(inp) {
+        Ok(found) => found,
         Err(e) => {
             rep.warn(&format!(
-                "warning: TS C6 skipped — Hirshfeld effective volumes failed: {e}"
+                "warning: TS C6 skipped — no free-atom/molecular volume ratio: {e}. No tabulated \
+                 volume is substituted. Use c6_source=\"pdep\" for a dispersion source without \
+                 free-atom data."
             ));
             return None;
         }
     };
-    let z: Vec<usize> = mol.atoms.iter().map(|a| a.z as usize).collect();
-    let ratio = ts_volume_ratios(inp, &z, &vols, rep)?;
     let (freqs, weights) = match build_quadrature(&rpa_cfg.quadrature.range_free(), &[]) {
         Ok(g) => (g.freqs, g.weights),
         Err(e) => {
@@ -561,77 +461,47 @@ fn ts_or_mbd_c6(
     };
     let ts_res = casimir_polder_c6(&dp);
     rep.info(&format!(
-        "Computed {} C6: {} atoms; molecular C6 = {:.3} a.u.",
+        "Computed {} C6: {} atoms; molecular C6 = {:.3} a.u. ({atom_functional} free atoms)",
         if is_mbd { "MBD" } else { "TS" },
         z.len(),
         ts_res.c6_molecular_iso
     ));
-    Some(ts_res)
+    Some((ts_res, atom_functional))
 }
 
-/// Molecular / free-atom volume ratios for the TS model, or `None` (with a
-/// warning) when no scale-consistent free-atom volume is available.
+/// Molecular / free-atom volume ratios for the TS model: the ones of the MBD
+/// energy, from [`crate::dispersion::MbdFreeAtomCache`], and the functional of
+/// the free atoms.
 ///
-/// vol_free comes ONLY from a live free-atom SCF in the same basis and SCF
-/// settings, then Hirshfeld on the isolated atom (weight 1 wherever the Slater
-/// ρ⁰ is above the 1e-12 floor) on the SAME atom-centred Becke–Lebedev
-/// quadrature the molecular volumes were integrated on, so the ratio is
-/// scale-consistent. There is deliberately NO table fallback: the hardcoded
-/// `ts_free_atom` vol_free values were on a mismatched integration scale and
-/// (for Z outside {H,He,C,N,O,F,Ne}) were never sourced. A genuine live-SCF
-/// failure SKIPS TS C6 with a warning instead of substituting a
-/// scale-mismatched denominator.
-fn ts_volume_ratios(
-    inp: &PropertyInputs,
-    z: &[usize],
-    vols: &[f64],
-    rep: &mut dyn PropertyReporter,
-) -> Option<Vec<f64>> {
-    let mut vol_free_computed: std::collections::HashMap<usize, f64> =
-        std::collections::HashMap::new();
-    for &zi in z.iter().collect::<std::collections::HashSet<_>>() {
-        if let Ok(vf) = crate::dispersion::live_free_atom_volume(
-            inp.ctx(),
-            zi,
-            inp.bs(),
-            inp.op(),
-            inp.rhf_config,
-        ) {
-            vol_free_computed.insert(zi, vf);
-        }
-    }
-    let mut ratio = Vec::with_capacity(z.len());
-    for (i, &zi) in z.iter().enumerate() {
-        let sym = ferric_core::elements::z_to_symbol(zi as i32).unwrap_or("?");
-        let vf = match vol_free_computed.get(&zi).copied() {
-            Some(v) => v,
-            None => {
-                rep.warn(&format!(
-                    "warning: TS C6 skipped — live free-atom SCF failed for \
-                     {sym} (Z={zi}) and no scale-consistent free-atom volume \
-                     is available. The TS free-atom vol_free denominator MUST \
-                     come from a live SCF on the same integration scale as the \
-                     molecular volume; the old hardcoded-table fallback was \
-                     removed because it is on a mismatched scale and was never \
-                     sourced for most elements (project wiki: vol-free-verification.md). \
-                     Refusing to fabricate a C6 from a mismatched denominator \
-                     (same convention as the Z>18 hard-error path — see \
-                     ts_atom_params). Use \
-                     c6_source=\"pdep\" for a table-free dispersion source."
-                ));
-                return None;
-            }
-        };
-        if vf <= 1e-10 {
-            rep.warn(&format!(
-                "warning: TS C6 skipped — degenerate free-atom volume \
-                 {vf:.3e} for {sym} (Z={zi})"
-            ));
-            return None;
-        }
-        ratio.push(vols[i] / vf);
-    }
-    Some(ratio)
+/// TS volumes always use the Hirshfeld partition, the one TS was parameterized
+/// with (PRL 102, 073005 (2009)); Becke cells ignore atom sizes and give the H
+/// atoms of a π system ratios far above 1. `c6_partition` governs only the shape
+/// tensor. Both volumes are integrated on the same quadrature and weighted with
+/// the same free atoms.
+fn ts_volume_ratios(inp: &PropertyInputs) -> Result<(Vec<f64>, String), FerricError> {
+    let mol = inp.mol();
+    let atoms = crate::dispersion::MbdFreeAtomCache::build(
+        inp.ctx(),
+        mol,
+        inp.bs(),
+        inp.op(),
+        inp.rhf_config,
+    )?;
+    let volumes = atomic_effective_volumes_hirshfeld(
+        mol,
+        inp.bs(),
+        inp.result.density_total(),
+        Some(&atoms.proatom()),
+    )?;
+    let ratio = |(atom, volume): (&ferric_core::mol::Atom, f64)| -> Result<f64, FerricError> {
+        let free = atoms.free_volume(atom.z as usize).ok_or_else(|| {
+            FerricError::General(format!("no free-atom volume for {}", atom.symbol))
+        })?;
+        Ok(volume / free)
+    };
+    let ratios = mol.atoms.iter().zip(volumes).map(ratio);
+    let ratios = ratios.collect::<Result<Vec<f64>, _>>()?;
+    Ok((ratios, atoms.functional().to_string()))
 }
 
 /// C6 and per-atom dynamic α from the requested source.
@@ -663,7 +533,7 @@ fn compute_c6_block(
     } else {
         partition
     };
-    let res_opt = if use_pdep {
+    let found = if use_pdep {
         // PDEP-RPA dynamic α(iω). Origin-independent for the molecular total
         // AND the per-atom intrinsic α^A (atom-centred (r−R_A); bond-axis
         // anisotropy is a coupled/molecular property, not per-atom). Uses the
@@ -688,7 +558,7 @@ fn compute_c6_block(
                     dp.freqs.len(),
                     res.c6_molecular_iso
                 ));
-                Some(res)
+                Some((res, None))
             }
             Err(e) => {
                 rep.warn(&format!("warning: PDEP-RPA C6 failed: {e}"));
@@ -697,8 +567,9 @@ fn compute_c6_block(
         }
     } else {
         ts_or_mbd_c6(inp, c6_source, partition, out.alpha_atomic.as_ref(), rep)
+            .map(|(res, atom_functional)| (res, Some(atom_functional)))
     };
-    let Some(res) = res_opt else {
+    let Some((res, free_atom_functional)) = found else {
         // Reaching this point with C6 requested means every path to it warned
         // and bailed; the specific reason is already on the reporter.
         out.gaps
@@ -728,6 +599,7 @@ fn compute_c6_block(
     out.c6 = Some(C6Properties {
         partition: partition.as_config_str(),
         source: c6_source.as_config_str(),
+        free_atom_functional,
         freqs: res.per_atom_dynamic.freqs.clone(),
         weights: res.per_atom_dynamic.weights.clone(),
         alpha_atomic_dynamic: res.per_atom_dynamic.per_atom.clone(),

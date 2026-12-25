@@ -10,8 +10,9 @@
 //! * Each half's exchange-energy change stays within the bound the build
 //!   reports, and that within its tolerance.
 //! * ωB97X energies with `ri_k_local` set match the default route, closed and
-//!   open shell; two far-apart chains cost no error of their own; unset, or when the
-//!   two tensors do not fit the budget, the default route runs bit for bit.
+//!   open shell; two far-apart chains cost no error of their own; unset, the
+//!   default route runs; a budget too small for the two tensors keeps the local
+//!   route and its energy.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -359,21 +360,55 @@ fn far_apart_fragments_add_no_error() {
     );
 }
 
-/// Both tensors or neither: a budget that holds the default route's packed
-/// bands but not both pair-major tensors keeps the default route's bits.
+/// A budget that does not hold the two pair-major tensors keeps them in bands
+/// and runs the same local route: the energy is the ample run's to rounding,
+/// while the route itself moves it by far more, so a dropped or loosened one
+/// shows. The run says what it did with the tensors.
+///
+/// MUTATION: take the aux-major route in `rsh_fitter` when `short` is set (what
+/// it did until 2026-12-24): RED at every budget.
 #[test]
-fn a_budget_too_small_for_both_tensors_keeps_the_default_route() {
+fn a_tight_budget_keeps_the_local_route() {
+    if ferric_testkit::pool::rerun_in_own_process() {
+        return;
+    }
+    use ferric_core::memory::{choices, pool};
+    let _slot = ferric_testkit::pool::CleanSlot::acquire();
+    const TOL: f64 = 1e-3;
     let (obs, dfbs) = bases(3, "def2-svp");
     let square = obs.nbasis() * obs.nbasis() * dfbs.nbasis() * 8;
-    let run = |tol: Option<f64>| {
-        wb97x(&chain(3), 0, |mut c| {
-            c.three_index_budget_bytes = square + square / 4;
-            c.ri_k_local = tol;
-            c
+    let run = |tol: f64, budget: usize| {
+        // The record of choices lives in the pool: a new one for each run.
+        pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 32));
+        wb97x(&chain(3), 0, |c| {
+            let mut c = c.with_energy_conv(1e-11).with_density_conv(1e-9);
+            c.three_index_budget_bytes = budget;
+            c.with_ri_k_local(tol)
         })
     };
-    let (default, _) = run(None);
-    let (local, n) = run(Some(1e-6));
-    assert_eq!(n, 0, "one half alone took the pair route");
-    assert_eq!(local.to_bits(), default.to_bits());
+    let banded = || {
+        choices::snapshot()
+            .iter()
+            .any(|c| c.site == "rsh-ri-k-local" && c.chosen.contains("aux rows at a time"))
+    };
+    let (ample, n) = run(TOL, 8 * square);
+    assert!(n == 2 && !banded(), "both tensors held whole");
+    let (dense, _) = run(1e-9, 8 * square);
+    let cut = (ample - dense).abs();
+    assert!(cut > 1e-8, "vacuous: the route moves E by {cut:e}");
+    // The first budget holds either tensor, not both.
+    let size = |op| {
+        let t = attenuated(op, (&obs, &dfbs), 1e-12, None).unwrap().unwrap();
+        t.resident_tensor_bytes()
+    };
+    let (sr, lr) = (size(Operator::erfc(OMEGA)), size(Operator::erf(OMEGA)));
+    let one = square + square / 4;
+    assert!(sr.max(lr) < one && one < sr + lr, "vacuous: {sr}, {lr}");
+    for budget in [one, square / 8] {
+        let (tight, n) = run(TOL, budget);
+        assert_eq!(n, 2, "budget {budget}: the local route was dropped");
+        assert!(banded(), "budget {budget}: not recorded");
+        let de = (tight - ample).abs();
+        assert!(de < 1e-10, "budget {budget}: {de:e}");
+    }
 }

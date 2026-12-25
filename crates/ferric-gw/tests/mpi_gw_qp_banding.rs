@@ -79,13 +79,10 @@ fn water() -> Molecule {
     .unwrap()
 }
 
-/// Converge RHF via the DF-J/DF-K path with an hcore guess — same workaround
-/// T9/T10 documented for the pre-existing `ferric-scf` MPI bugs (see
-/// `docs/superpowers/mpi.md`'s "Two pre-existing ferric-scf MPI bugs"
-/// section): the direct (non-DF) J/K path N-folds under MPI instead of
-/// partitioning, and the default SAD guess routes free-atom sub-solves
-/// through that same broken direct path even under an active multi-rank MPI
-/// world.
+/// Converge RHF via the DF-J/DF-K path with an hcore guess — so that
+/// this test covers the quasiparticle bands alone. The direct J/K path and the
+/// SAD guess under MPI have their own tests: `mpi_direct_jk_correctness.rs` and
+/// `mpi_sad_guess_correctness.rs` in ferric-scf.
 fn df_rhf_config() -> RhfConfig {
     RhfConfig::default()
         .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())

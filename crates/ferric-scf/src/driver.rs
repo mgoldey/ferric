@@ -412,12 +412,16 @@ fn rsh_exchange<'a>(
     };
     // Every rank resolves the tolerance (FERRIC_RI_K_LOCAL may differ
     // between them): one vote, so a bad value fails on every rank before
-    // the fitters' first collective.
+    // the fitters' first collective, and then rank 0's on all of them, so the
+    // ranks take one route.
     let local_tol = ferric_core::rank_agree::agree_ok(
         ctx,
         crate::df_pair::local::resolve_local_tol(config.ri_k_local),
         "range-separated local RI-K tolerance",
     )?;
+    let mut root_tol = [local_tol.unwrap_or(0.0)];
+    ctx.broadcast_from_root(&mut root_tol);
+    let local_tol = (root_tol[0] > 0.0).then_some(root_tol[0]);
     let request = crate::fock_assembly::RshKRequest {
         precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision),
         local: local_tol
@@ -723,7 +727,13 @@ pub(crate) fn build_df_fitters<'a>(
                 .unwrap_or(crate::df_k::RiKPrecision::F64);
             r.with_ri_k_precision(stored)
         })
-        .map(|r| r.with_rsh_sr_exact(env.sr_exact.is_some()));
+        .map(|r| r.with_rsh_sr_exact(env.sr_exact.is_some()))
+        .map(|r| match &df_j {
+            Some(crate::split_rij::RiJ::Stored(_) | crate::split_rij::RiJ::Split(_)) => {
+                r.with_j_pair_thresh(config.integral_thresh)
+            }
+            Some(crate::split_rij::RiJ::Pair(_)) | None => r,
+        });
     if ctx.is_root() {
         // A range-separated hybrid holds the tolerance on its two fitters.
         let rsh = [&env.dfk_sr, &env.dfk_lr];
@@ -796,8 +806,8 @@ pub(crate) fn note_unused_ri_k_local(requested: Option<f64>, held: Option<f64>) 
     }
     eprintln!(
         "[ferric] warning: ri_k_local is set, but this SCF does not build its exchange \
-         on the pair-major RI-K route (it needs fitted exchange, RI-K, for Hartree-Fock \
-         or a hybrid, held within the memory budget), so the setting has no effect here; said once per process"
+         on the pair-major RI-K route (it needs fitted f64 exchange, RI-K, on the CPU, for \
+         Hartree-Fock or a hybrid), so the setting has no effect here; said once per process"
     );
     true
 }
@@ -845,8 +855,9 @@ pub(crate) fn jk_ladder(df_j: bool, df_k: bool, env: &ScfEnv<'_>) -> crate::jk_l
 /// Psi4's 5 and amortizing the full-build cost, verified to hold the
 /// incremental-vs-full energy well within the direct-path noise floor. A full
 /// rebuild fires on iteration 1, whenever `iter % INCREMENTAL_FULL_REBUILD_EVERY
-/// == 1`, and whenever no last-Fock density is held. One value for all three
-/// drivers.
+/// == 1`, whenever no last-Fock density is held, and on a build the SCF can
+/// converge on ([`ScfMonitor::may_converge`], tested by the callers). One value
+/// for all three drivers.
 pub(crate) const INCREMENTAL_FULL_REBUILD_EVERY: usize = 8;
 
 /// The incremental-Fock schedule shared by every ΔD build (DirectJK closed
@@ -1059,9 +1070,14 @@ impl<'a> OpenShellJk<'a> {
     /// Zero the buffers unless this iteration accumulates onto them: on an
     /// incremental iteration they KEEP the previous iteration's J/K_σ (the
     /// delta is added onto them). Returns whether it is incremental.
-    pub(crate) fn begin_iteration(&mut self, iter: usize) -> bool {
-        let direct_incremental =
-            incremental_iteration(self.incremental_direct, self.d_last_fock.is_some(), iter);
+    ///
+    /// `last`: the SCF can converge on this build ([`ScfMonitor::may_converge`]).
+    /// It is then a full one at the final threshold, as in the closed shell
+    /// (`rhf::RhfJk::build_fock`), when J and K are both four-centre.
+    pub(crate) fn begin_iteration(&mut self, iter: usize, last: bool, config: &RhfConfig) -> bool {
+        self.screen_four_centre_at(config.build_thresh(last));
+        let direct_incremental = !last
+            && incremental_iteration(self.incremental_direct, self.d_last_fock.is_some(), iter);
         self.k_iter = iter;
         if !direct_incremental {
             self.j_buf.fill(0.0);
@@ -1069,6 +1085,21 @@ impl<'a> OpenShellJk<'a> {
             self.k_b_buf.fill(0.0);
         }
         direct_incremental
+    }
+
+    /// Screen the builds from here on at `thresh` when J and K are both
+    /// four-centre.
+    fn screen_four_centre_at(&mut self, thresh: f64) {
+        if let Some(djk) = self.direct_jk.as_mut() {
+            djk.set_thresh(thresh);
+        } else if self.df_j.is_none() && self.df_k.is_none() && self.pluggable_k.is_none() {
+            if let Some(dj) = self.direct_j.as_mut() {
+                dj.set_thresh(thresh);
+            }
+            if let Some(dk) = self.direct_k.as_mut() {
+                dk.set_thresh(thresh);
+            }
+        }
     }
 
     /// The Fock build stage: J (and, on the combined path, K_α/K_β) into the
@@ -1978,6 +2009,19 @@ impl ScfMonitor {
         self.dp_rms = f64::INFINITY;
         self.dp_max = f64::INFINITY;
         self.de_invalid_at = Some(self.prev_e.to_bits());
+    }
+
+    /// Whether the SCF can converge on the Fock build about to run: the ΔP
+    /// its convergence decision will read is recorded already and passes.
+    /// `last_pass`: no iteration is left after this one, so the fallback
+    /// threshold counts ([`crate::density_target`]). A solve that ends on a
+    /// stall is not known in advance and keeps its increment.
+    pub fn may_converge(&self, config: &RhfConfig, last_pass: bool) -> bool {
+        crate::rhf::density_settled(
+            (self.dp_rms, self.dp_max),
+            crate::density_target::in_force(config, last_pass),
+            config.density_max_conv,
+        )
     }
 
     /// The settled signals for this iteration's convergence decision.

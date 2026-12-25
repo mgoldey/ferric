@@ -176,7 +176,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         (
             "auxbasis certificate ci_residual_norm ci_vector converged dm1 dm2 "
             "e_core e_total grad_norm integrals iterations mo_coeff mo_energy "
-            "n_core n_determinants rhf_energy stability_follow_steps "
+            "n_core n_determinants rhf_energy root_changes "
+            "stability_follow_steps "
             "stability_lowest_eigenvalue stability_verdict"
         ),
     ),
@@ -200,12 +201,14 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "CosxK": _s("cache_bytes last_timings nao npts"),
     "Cphf": _s("", "density"),
     "CurveFrame": _s("cell dims lo"),
+    "DavidsonSettings": _s("conv_tol max_iter max_space storage"),
     "DfJk": _s("naux"),
     "DfMoBatches": _s("aux_block aux_range batch_size naux path peak_gb"),
     "DftResult": _s(
         (
             "certificate converged cosx_final_pass df_guess dispersion_model "
-            "e_dispersion e_scf e_xc energy exit_reason fock_hooked guess_basis iterations "
+            "e_dispersion e_scf e_xc energy exit_reason fock_hooked "
+            "free_atom_functional guess_basis iterations "
             "n_dropped n_retained one_step_energy_drop precision "
             "ri_j_precision ri_k_precision rsh_lr "
             "stationarity_tol total_energy volume_ratios"
@@ -337,7 +340,14 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "velocities"
         ),
     ),
+    "MemoryCharge": _s("bytes"),
     "MemoryPlan": _s("budget_bytes label peak_bytes remaining_bytes"),
+    "MemoryPool": _s(
+        (
+            "available_bytes capacity_bytes counted_bytes outstanding_bytes "
+            "over_budget_bytes peak_bytes reservable_bytes"
+        ),
+    ),
     "MetricFactor": _s("kind matrix rows"),
     "MmTopology": _s(""),
     "Mp2VResult": _s(
@@ -385,7 +395,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "density_matrix density_second_moment dipole dressed_eigenvectors "
             "e_rpa e_rpa_dft_diag e_singles eigenpotentials eigensolver_converged "
             "eigenvalues_freq eigenvalues_static electric_field esp_atoms "
-            "esp_points esp_surface hirshfeld_charges "
+            "esp_points esp_surface free_atom_functional hirshfeld_charges "
             "hirshfeld_fallback_atoms inv_dielectric_freq "
             "lowdin_charges mo_coeffs mulliken_charges n_eigenpotentials "
             "orbital_centers orbital_energies orbital_spreads property_gaps "
@@ -458,6 +468,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "SparsePanels": _s("kept_panels panel_rows tier total"),
     "SplitRiJ": _s("memory_bytes naux"),
+    "SsfReach": _s("elements"),
     "StoreDiis": _s(""),
     "StoreWant": _s("cols label movable panel_rows recomputable rows"),
     "SumBlocks": _s("block outer"),

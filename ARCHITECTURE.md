@@ -13,6 +13,7 @@ by hand. The rules below keep that from growing.
 
 - Every default (convergence thresholds, auxiliary basis names, rules that link
   two options) is a named `const` or a `Default` impl in the method crate.
+  `scripts/tests/test_front_end_defaults.py` finds a number written in a front end.
 - The CLI turns TOML into the method crate's options type, and the bindings turn
   keyword arguments into the same type. New SCF entry points go through
   `ferric_scf::options`.

@@ -1,7 +1,6 @@
 //! Amplitude-space single-threshold local MP2 (Wang/Shen/Head-Gordon,
 //! JCTC 19, 7577 (2023)) — Rust Phase 2 of the prototype in
-//! `scripts/amplitude_lmp2_proto.py` (measurement history in
-//! `wiki/amplitude-threshold-lmp2.md` §1–§18).
+//! `scripts/amplitude_lmp2_proto.py`.
 //!
 //! Pipeline: Boys-localized active occupieds + VV-HV orthogonal localized
 //! virtuals → integral-free R⁻⁶ pair gate → per-unique-pair direct RI
@@ -11,7 +10,7 @@
 //! the symmetric Eq-8 test, closed under the exchange swap so the
 //! Hylleraas energy retains full same-spin exchange) → ragged per-pair
 //! domain-block preconditioned-CG solve → Hylleraas energy.
-//! Derivation: `wiki/sympy_derivations.md` §14 + notebook 14 (Hylleraas
+//! Derivation: `book/src/13-local-mp2/01-amplitude-lmp2.md` (Hylleraas
 //! stationarity, swap-closure ⇒ one-sided error, gate/fit/aux bounds).
 //!
 //! # Exactness anchor
@@ -63,8 +62,7 @@
 //!   (`aux_tail_frac`) — no no·nv × no·nv object is ever formed. The
 //!   3-index B tensor is still built globally (`eri3_mo_ov_blocked`), so
 //!   the assembly is NOT integral-direct and no asymptotic scaling claim
-//!   attaches; the measured record (C16/erfc/ε=1e-3 crossover, aux-domain
-//!   saturation) is in `wiki/amplitude-threshold-lmp2.md` §§23–26.
+//!   attaches.
 
 use ferric_core::layout::{
     rows_as_points, spatial_order, submatrix, CurveFrame, IndexRuns, Permutation, DEFAULT_CELL_BOHR,
@@ -75,7 +73,8 @@ use std::collections::HashMap;
 
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
-use ferric_core::linalg::max_or_nan;
+use ferric_core::linalg::{eigh_dc, eigvalsh_dc, max_or_nan, Uplo};
+use ferric_core::lowdin::lowdin_orthonormalize;
 use ferric_core::memory::trace;
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::retained_mos;
@@ -759,50 +758,22 @@ impl VvHv {
 }
 
 // ---------------------------------------------------------------------------
-// small dense-linear-algebra helpers (nao-scale eigh via ndarray-linalg)
+// orthonormalization of the virtual spaces
 // ---------------------------------------------------------------------------
 
-pub(crate) fn eigh(m: &Array2<f64>) -> Result<(Vec<f64>, Array2<f64>), FerricError> {
-    use ndarray_linalg::Eigh;
-    let (w, v) = m
-        .eigh(ndarray_linalg::UPLO::Lower)
-        .map_err(|e| FerricError::General(format!("lmp2_amplitude eigh failed: {e}")))?;
-    Ok((w.to_vec(), v))
-}
-
-/// Ascending eigenvalues of a symmetric matrix, no eigenvectors (LAPACK
-/// `dsyevd` with `jobz = 'N'`, reading the same lower triangle as [`eigh`]).
-/// Not `ndarray_linalg::EigValsh`: in ndarray-linalg 0.17 it calls lax's
-/// `eigh(calc_eigenvec = true, ..)` and so computes the eigenvectors anyway.
-fn eigvalsh(m: &Array2<f64>) -> Result<Vec<f64>, FerricError> {
-    ferric_core::linalg::eigvalsh_dc(m, ferric_core::linalg::Uplo::Lower)
-}
-
-/// Symmetric (Löwdin) orthonormalization of the columns of `c` w.r.t. `s`.
-///
-/// `pub` (visibility only, 2026-09-24) so ferric-pbc's Gamma LMP2 builds its
-/// periodic VV-HV space with the SAME orthonormalization; the body is
-/// unchanged, so the molecular path is byte-identical.
-pub fn lowdin(c: &Array2<f64>, s: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
-    let o = c.t().dot(&s.dot(c));
-    let (w, v) = eigh(&o)?;
-    let wmin = w.iter().cloned().fold(f64::INFINITY, f64::min);
-    if wmin < 1e-10 {
-        return Err(FerricError::General(format!(
-            "lmp2_amplitude: Löwdin set near-singular (min eig {wmin:.2e})"
-        )));
-    }
-    let mut vs = v.clone();
-    for (k, wk) in w.iter().enumerate() {
-        let f = 1.0 / wk.sqrt();
-        vs.column_mut(k).mapv_inplace(|x| x * f);
-    }
-    Ok(c.dot(&vs.dot(&v.t())))
+/// The selected hard virtuals, Löwdin-orthonormalized in the metric `s`. `pub`
+/// so ferric-pbc's Gamma LMP2 builds its periodic VV-HV space the same way.
+pub fn orthonormal_hard_virtuals(
+    c: &Array2<f64>,
+    s: &Array2<f64>,
+) -> Result<Array2<f64>, FerricError> {
+    let who = "local MP2 hard virtuals";
+    Ok(lowdin_orthonormalize(c, s, who)?.into_vectors_warning(who))
 }
 
 /// Canonical orthonormalization keeping the `rank` largest-eigenvalue
 /// directions; errors if the kept spectrum dips below the lindep floor.
-/// `pub` for ferric-pbc (visibility only; see [`lowdin`]).
+/// `pub` for ferric-pbc, like [`pivoted_cholesky_order`].
 pub fn canonical_orth(
     c: &Array2<f64>,
     s: &Array2<f64>,
@@ -810,7 +781,7 @@ pub fn canonical_orth(
 ) -> Result<Array2<f64>, FerricError> {
     const LINDEP: f64 = 1e-8;
     let o = c.t().dot(&s.dot(c));
-    let (w, v) = eigh(&o)?;
+    let (w, v) = eigh_dc(&o, Uplo::Lower)?;
     // eigh returns ascending; take the top `rank`.
     let n = w.len();
     if rank > n {
@@ -858,7 +829,7 @@ fn select_pivot(d: &[f64]) -> (usize, f64) {
 
 /// Greedy pivoted Cholesky on a PSD matrix; returns `rank` pivot indices.
 /// Near-ties (within [`PIVOT_TIE_RTOL`] relative) go to the lowest index.
-/// `pub` for ferric-pbc (visibility only; see [`lowdin`]).
+/// `pub` for ferric-pbc.
 pub fn pivoted_cholesky_order(m: &Array2<f64>, rank: usize) -> Result<Vec<usize>, FerricError> {
     let n = m.nrows();
     let mut d: Vec<f64> = (0..n).map(|i| m[(i, i)]).collect();
@@ -1269,7 +1240,7 @@ fn build_vvhv_traced(
             sel_parents.push(parents[p]);
             hard_aos.push(keep_cols[p].0);
         }
-        let mut ch = lowdin(&sel, &s)?;
+        let mut ch = orthonormal_hard_virtuals(&sel, &s)?;
         // per-atom pseudo-canonicalization (block-diagonal — cannot
         // delocalize, unlike full semicanonicalization)
         // Only the ATOM-DIAGONAL blocks F^h_AA = C_{h,A}ᵀ F C_{h,A} are read
@@ -1283,7 +1254,7 @@ fn build_vvhv_traced(
         }
         for idx in by_atom.values() {
             let blk = ch.select(Axis(1), idx).t().dot(&fch.select(Axis(1), idx));
-            let (_, u) = eigh(&blk)?;
+            let (_, u) = eigh_dc(&blk, Uplo::Lower)?;
             let cols: Vec<ndarray::Array1<f64>> =
                 idx.iter().map(|&ic| ch.column(ic).to_owned()).collect();
             for (cnew, &ic) in idx.iter().enumerate() {
@@ -2446,8 +2417,8 @@ pub fn operator_lambda_min_lower_bound(
     f_oo: &Array2<f64>,
     f_vv: &Array2<f64>,
 ) -> Result<f64, FerricError> {
-    let eo = eigvalsh(f_oo)?;
-    let ev = eigvalsh(f_vv)?;
+    let eo = eigvalsh_dc(f_oo, Uplo::Lower)?;
+    let ev = eigvalsh_dc(f_vv, Uplo::Lower)?;
     let (Some(&homo), Some(&lumo)) = (eo.last(), ev.first()) else {
         return Ok(f64::NAN);
     };
@@ -4318,7 +4289,7 @@ H 4.65332561 1.15247121 -2.06186400
                 sel_parents.push(parents[p]);
                 hard_aos.push(keep_cols[p].0);
             }
-            let mut ch = lowdin(&sel, &s)?;
+            let mut ch = orthonormal_hard_virtuals(&sel, &s)?;
             let f_ao = rhf.fock_r();
             let fh = ch.t().dot(&f_ao.dot(&ch));
             let mut by_atom: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -4333,7 +4304,7 @@ H 4.65332561 1.15247121 -2.06186400
                         blk[(r, c)] = fh[(ir, ic)];
                     }
                 }
-                let (_, u) = eigh(&blk)?;
+                let (_, u) = eigh_dc(&blk, Uplo::Lower)?;
                 let cols: Vec<ndarray::Array1<f64>> =
                     idx.iter().map(|&ic| ch.column(ic).to_owned()).collect();
                 for (cnew, &ic) in idx.iter().enumerate() {
@@ -4502,8 +4473,8 @@ H 4.65332561 1.15247121 -2.06186400
         let vvhv = build_vvhv(&mol, &obs, &bs, &rhf).unwrap();
         let sp = localized_spaces(&mol, &obs, &rhf, 8, &vvhv).unwrap();
         let new = operator_lambda_min_lower_bound(&sp.f_oo, &sp.f_vv).unwrap();
-        let (eo, _) = eigh(&sp.f_oo).unwrap();
-        let (ev, _) = eigh(&sp.f_vv).unwrap();
+        let (eo, _) = eigh_dc(&sp.f_oo, Uplo::Lower).unwrap();
+        let (ev, _) = eigh_dc(&sp.f_vv, Uplo::Lower).unwrap();
         let old = 2.0 * (ev[0] - eo[eo.len() - 1]);
         eprintln!("lambda new {new:.17e} old {old:.17e}");
         assert!(old > 0.0);

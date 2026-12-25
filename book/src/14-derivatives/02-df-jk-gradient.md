@@ -319,10 +319,11 @@ The nine are three Cartesian directions for each of the three centres
 
 ## RI-J on a pair-screened tensor {#df-jk-gradient-pair-screened-ri-j}
 
-A J-only SCF (a pure functional with RI-J and no exact exchange) can store
-its raw tensor compressed: most AO pairs on a large molecule are two
+A J-only SCF (a pure functional with RI-J and no exact exchange) stores
+its raw tensor compressed where memory holds it: most AO pairs on a large molecule are two
 functions on distant atoms whose product is numerically zero, and their
-rows are left out (section @sec:three-index-sources). The SCF energy is then the energy of
+rows are left out (section @sec:three-index-sources). On disk, recomputed or on a device
+the same pairs are left out. The SCF energy is then the energy of
 the kept pairs only. Its gradient has to be the derivative of that energy,
 or a search walks one surface while reporting another.
 
@@ -372,8 +373,12 @@ density it is handed, with $d$, $c$ and the derivative contraction all formed
 from $\tilde D$. The metric term uses $V$ and $\tilde c$ only, so nothing
 else changes.
 
-**The code.** `ferric-scf/src/df_gradient.rs::df_jk_gradient_core` does two
-things when the kept tensor it was handed is pair-screened. It forms
+**The code.** The SCF records its $\tau$ in `DfJkRoute::j_pair_thresh`, and
+`ferric-scf/src/df_gradient.rs::df_jk_gradient_core` contracts $\tilde D$ in
+place of $D$: the pairs come from the kept tensor's own screen, or, when the
+integrals are recomputed, from the same screen built again. So the gradient
+does not depend on whether memory kept the tensor. When it is handed a
+pair-screened tensor it forms
 $\tilde d$ from the stored columns
 (`ferric-scf/src/df_gradient.rs::screened_d_p`). A stored column is one
 function pair $(\mu, \nu)$ with $\nu \le \mu$, so an off-diagonal column
@@ -439,12 +444,12 @@ PBE with RI-J only (def2-SVP, def2-universal-jkfit, `energy_conv` $10^{-11}$,
 | Test | Check | Bar |
 |---|---|---|
 | `without_screening_reuse_is_bitwise_the_recompute` | butane at $\tau = 0$: reading the kept tensor and recomputing give the same bits | bitwise; the gradient is not near zero ($> 10^{-3}$) |
-| `screened_reuse_matches_the_density_masked_recompute_on_water`, `..._on_butane` | $g_{\text{reuse}} - g_{\text{recompute}} = g_J(\tilde D) - g_J(D)$, the right side from the public recomputing `df_jk_gradient` and an independently built pair screen (`ri_j_pair_screen_for_test`). Water uses the first threshold of the ladder $10^{-3}, 3\times10^{-3}, \ldots, 3\times10^{-1}$ at which a pair drops; butane uses $10^{-5}$ | identity residual $< 10^{-11}$ Ha/Bohr; the difference itself above $10^{-10}$ (not vacuous) and below $4\cdot2\,r\max\lvert g_J(D)\rvert$, $r = \lVert D - \tilde D\rVert_F/\lVert D\rVert_F$ (a scaling bar with a safety factor of 4, not a theorem) |
+| `screened_gradients_match_the_density_masked_one_on_water`, `..._on_butane` | the recomputed gradient is the one read from the kept tensor, and $g_{\text{reuse}} - g_{\text{unscreened}} = g_J(\tilde D) - g_J(D)$, the right side from the public recomputing `df_jk_gradient` and an independently built pair screen (`ri_j_pair_screen_for_test`). Water uses the first threshold of the ladder $10^{-3}, 3\times10^{-3}, \ldots, 3\times10^{-1}$ at which a pair drops; butane uses $10^{-5}$ | both residuals $< 10^{-11}$ Ha/Bohr; the difference itself above $10^{-10}$ (not vacuous) and below $4\cdot2\,r\max\lvert g_J(D)\rvert$, $r = \lVert D - \tilde D\rVert_F/\lVert D\rVert_F$ (a scaling bar with a safety factor of 4, not a theorem) |
 | `dropped_pairs_move_d_p_by_less_than_thresh_times_their_weight` | butane, $\tau = 10^{-5}$: $\max_P\lvert d_P - \tilde d_P\rvert$ from the full tensor against $\tau\sum_{\text{dropped}}\lvert D_{\mu\nu}\rvert$ | the Schwarz bound, rigorous |
-| `screened_gradient_is_the_derivative_of_the_screened_energy` | water: central difference ($h = 2\times10^{-3}$ Bohr, three coordinates) of the SCF energy run with the same screening | the screened route's error at most the recompute route's error plus twice the FD step floor $\lvert\mathrm{fd}(h)-\mathrm{fd}(h/2)\rvert$ plus $10^{-7}$ |
+| `screened_gradient_is_the_derivative_of_the_screened_energy` | water: central difference ($h = 2\times10^{-3}$ Bohr, three coordinates) of the SCF energy run with the same screening | the screened gradient's error at most the unscreened one's plus twice the FD step floor $\lvert\mathrm{fd}(h)-\mathrm{fd}(h/2)\rvert$ plus $10^{-7}$ |
 
 The test file records its artifact hypothesis: a stale or unscreened tensor
-would make reuse equal recompute, which the identity test rules out because
+would make reuse equal the unscreened gradient, which the identity test rules out because
 the difference is nonzero by construction when pairs drop; zeroing the wrong
 pairs would miss the identity by $O(r)$. The gradient bound of the expansion
 above is a scaling statement; only the bound on $d_P$ is proved.

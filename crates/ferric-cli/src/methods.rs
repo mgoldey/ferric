@@ -778,7 +778,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         logs_result: true,
         preflight: Some(crate::preflight_exact_drpa),
         local_memory: Some(|_, model, _, _| {
-            crate::local_drpa_memory(model, crate::DRPA_DIIS_SUBSPACE)
+            crate::local_drpa_memory(model, ferric_mp2::drpa_amplitude::ACCELERATED_DIIS_SUBSPACE)
         }),
         energy: Some(Energy::OnReference(|r| {
             crate::run_drpa(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)

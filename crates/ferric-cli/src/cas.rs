@@ -538,6 +538,7 @@ pub fn run_cas(cfg: &Config, gpu_flag: bool) -> Result<(), CliError> {
                         "grad_norm": r.grad_norm,
                         "converged": r.converged,
                         "ci_residual_norm": r.ci_residual_norm,
+                        "root_changes": r.root_changes,
                         "active_occupations": r.rdms.dm1.diag().to_vec(),
                         "mo_energy": r.mo_energy,
                         "stability": stability_json(r.stability.as_ref()),

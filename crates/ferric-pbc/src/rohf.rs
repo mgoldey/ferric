@@ -126,7 +126,7 @@ impl Default for GammaRohfConfig {
         Self {
             exxdiv: ExxDiv::Ewald,
             ewald_start: EwaldStart::Staged,
-            scf: RhfConfig::periodic(1e-10, 200),
+            scf: crate::gamma_scf_defaults(),
             initial_mos: None,
             solver: RohfSolver::Diis,
         }

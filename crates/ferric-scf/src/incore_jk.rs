@@ -103,9 +103,9 @@ pub const ERI_MODES: &[&str] = &["auto", "direct", "incore"];
 /// budget being the numeric one
 /// ([`ferric_core::memory::resolve_numeric_budget`]: the user's, else a fixed
 /// figure), because the store and the direct builders give energies about
-/// 1e-10 Ha apart. The store stays resident for the SCF and every response
-/// build that follows on the same bounds (a correlated method's own tensors
-/// among them), so it may claim a quarter of the budget, not all of it.
+/// 1e-10 Ha apart. The store is held for the SCF and kept for the response
+/// builds that follow on the same bounds until a later stage needs its memory.
+/// The SCF's own planes share the budget with it, so it may claim a quarter.
 pub const AUTO_BUDGET_DIVISOR: usize = 4;
 
 /// `auto` takes the store only when at least this fraction of the integrals
@@ -932,6 +932,35 @@ impl IncoreSlot {
     }
 }
 
+/// The tightest screen of the four-centre builds on one [`SchwarzBounds`]
+/// after an SCF whose J and K came from the four-centre route
+/// ([`attach_for_scf`] records it; clones share it). The in-core store answers
+/// those builds unscreened while it is attached, and `eri = "auto"` attaches it
+/// or not, and the pool may take it back ([`lend_store`]), by memory; the direct builds that stand
+/// in for it are therefore screened at
+/// [`FINAL_INTEGRAL_THRESH`](crate::options::FINAL_INTEGRAL_THRESH) or
+/// tighter, which is equal to the store to rounding. Nothing is recorded when
+/// the user named `integral_thresh`: each build then keeps the threshold it
+/// asks for.
+#[derive(Clone, Default, Debug)]
+pub struct ScreenSlot(Arc<RwLock<Option<f64>>>);
+
+impl ScreenSlot {
+    fn set(&self, thresh: Option<f64>) {
+        if let Ok(mut g) = self.0.write() {
+            *g = thresh;
+        }
+    }
+
+    /// The threshold of a full four-centre build that asks for `thresh`.
+    pub fn full_build(&self, thresh: f64) -> f64 {
+        match self.0.read().map(|g| *g).unwrap_or_default() {
+            Some(t) => thresh.min(t),
+            None => thresh,
+        }
+    }
+}
+
 /// Detach any store from `bounds` at the start of an SCF, so every SCF
 /// decides its own store ([`attach_for_scf`]) and a repeat SCF on the same
 /// bounds builds J/K exactly as the first did. The open-shell guess runs
@@ -941,6 +970,7 @@ impl IncoreSlot {
 /// its memory ([`lend_store`]).
 pub fn begin_scf(bounds: &SchwarzBounds) {
     release_store(bounds);
+    bounds.screen.set(None);
 }
 
 /// Detach any store from `bounds`, which frees its memory and returns its
@@ -956,7 +986,8 @@ pub fn release_store(bounds: &SchwarzBounds) {
 /// that `eri = "auto"` chose. Its bytes count as free from here on, so a stage
 /// after the SCF plans with the whole budget, and the first reservation that
 /// needs them drops the store. J/K builds that follow are then
-/// integral-direct, and the first of them records it
+/// integral-direct at the screen of [`ScreenSlot`], the same J and K to
+/// rounding, and the first of them records it
 /// (`eri-after-scf`, [`ferric_core::memory::choices::record_short`]); until
 /// then they still use the store. A store asked for by name stays. Without a
 /// pool nothing happens.
@@ -1166,6 +1197,11 @@ pub fn attach_for_scf(
         Ok(None)
     };
     let exact = direct_route && omega == 0.0 && bounds.op == Operator::coulomb();
+    // A named threshold is kept as each build asks for it.
+    let last = config.final_integral_thresh();
+    bounds
+        .screen
+        .set((exact && last != config.integral_thresh).then_some(last));
     match (mode, exact) {
         (EriMode::Direct, _) => return clear(),
         (EriMode::Auto, false) => return clear(),

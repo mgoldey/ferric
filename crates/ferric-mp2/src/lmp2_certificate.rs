@@ -7,8 +7,7 @@
 //! (the library does not link `ferric-build-info`).
 //!
 //! The ε-trust line quotes the MEASURED local-error record (C4/cc-pVDZ and
-//! C8 at ε = 1e-3, Coulomb operator; `wiki/amplitude-threshold-lmp2.md`;
-//! memory "local error is superlinear in eps"). It is a record of
+//! C8 at ε = 1e-3, Coulomb operator; the error falls faster than ε). It is a record of
 //! measurements on n-alkanes, not a bound, and it was measured for the
 //! Coulomb operator only: a run on any other operator (`att-rimp2`, erfc)
 //! gets the same table plus an explicit caveat and warning.

@@ -171,7 +171,8 @@ is already visible in the repository.
    marked with a gap line, or the check fails. A change to a kernel then fails
    the book until the excerpt and the text around it are reread.
 3. **Sections name their registry ids.** A section header comment lists the
-   registry method ids it covers and its status. The checker fails when a
+   registry ids it covers (under `methods`, or under `external` for a method
+   whose equations live in another program) and its status. The checker fails when a
    `ready` section covers an id that the registry lists under `gaps`, when a
    registry id is covered by no section, and when the status table in
    `book/PLAN.md` differs from the count of section statuses.

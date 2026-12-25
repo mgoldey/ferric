@@ -16,7 +16,6 @@ workspace = true
 
 [dependencies]
 ndarray = { workspace = true }
-ndarray-linalg = { workspace = true }
 rayon = { workspace = true }
 openblas-src = { workspace = true }
 thiserror = { workspace = true }

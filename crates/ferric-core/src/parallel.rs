@@ -606,6 +606,28 @@ pub fn local_ranks_hint_with(get: impl Fn(&str) -> Option<String>) -> Option<usi
     None
 }
 
+/// Whether this process prints what is said once a node: the first of the ranks
+/// that share it, by the launcher's node-local rank, or every process no
+/// launcher numbers.
+pub fn speaks_for_node() -> bool {
+    speaks_for_node_with(|k| std::env::var(k).ok())
+}
+
+/// [`speaks_for_node`] with an injected env lookup.
+#[doc(hidden)]
+pub fn speaks_for_node_with(get: impl Fn(&str) -> Option<String>) -> bool {
+    const LOCAL_RANK_VARS: [&str; 4] = [
+        "OMPI_COMM_WORLD_LOCAL_RANK",
+        "MV2_COMM_WORLD_LOCAL_RANK",
+        "MPI_LOCALRANKID",
+        "SLURM_LOCALID",
+    ];
+    LOCAL_RANK_VARS
+        .iter()
+        .find_map(|k| get(k)?.trim().parse::<usize>().ok())
+        .is_none_or(|rank| rank == 0)
+}
+
 /// Physical core count of this machine (SMT siblings collapsed), falling back
 /// to the logical count when topology is unreadable.
 ///
@@ -1421,6 +1443,19 @@ mod tests {
         assert_eq!(threads_per_rank(12, 6), 1);
         assert_eq!(threads_per_rank(1000, 6), 1);
         assert_eq!(threads_per_rank(2, 1), 1);
+    }
+
+    /// One voice a node: the launcher's local rank 0, or an unnumbered process.
+    #[test]
+    fn one_rank_speaks_for_a_node() {
+        use super::speaks_for_node_with;
+        assert!(speaks_for_node_with(|_| None));
+        for (rank, speaks) in [("0", true), ("1", false), ("3", false)] {
+            for var in ["OMPI_COMM_WORLD_LOCAL_RANK", "SLURM_LOCALID"] {
+                let get = |k: &str| (k == var).then(|| rank.to_string());
+                assert_eq!(speaks_for_node_with(get), speaks, "{var}={rank}");
+            }
+        }
     }
 
     /// Local size comes from the launcher env, in the documented precedence

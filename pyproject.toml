@@ -185,8 +185,8 @@ ferric-terf-tables = { path = "terf-tables" }
 
 
 [tool.pytest.ini_options]
-# The validation tier (external-reference comparisons, design
-# wiki/superpowers/specs/2026-09-24-validation-campaign-design.md §2.1) is
+# The validation tier (external-reference comparisons,
+# site/src/reference/validation.md) is
 # excluded from every default run and selected explicitly with
 # `pytest -m validation` -- a later `-m` on the command line overrides this one.
 # --strict-markers is deliberately NOT added here: it would turn every

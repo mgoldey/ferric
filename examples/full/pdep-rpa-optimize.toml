@@ -101,15 +101,15 @@ check_stability = false                # diagnostic orbital-Hessian check of the
 # ladder: [[scf.ladder]] convergence-ladder rungs; not read here: rhf and ksdft only
 
 [rpa]
-auxbasis = "cc-pvdz-ri"         # RI auxiliary basis
-frozen_core = 0                 # as [mp2] frozen_core
-n_quad = 20                     # frequency quadrature points
-quadrature = "elliptic"         # elliptic (RPA energies and gradients) | gauss-legendre | minimax | chebyshev-tan
-trunc_thresh = 0.0              # PDEP truncation; 0 = full rank
-gradient = "analytic"           # fd | analytic
-eigensolver_conv_thresh = 1e-6  # no effect: the static eigensolve does not iterate (alias davidson_conv_thresh)
-chi0_sparsity = "dense"         # dense | boys[:thresh][@radius]
+auxbasis = "cc-pvdz-ri"  # RI auxiliary basis
+frozen_core = 0          # as [mp2] frozen_core
+n_quad = 20              # frequency quadrature points
+quadrature = "elliptic"  # elliptic (RPA energies and gradients) | gauss-legendre | minimax | chebyshev-tan
+trunc_thresh = 0.0       # PDEP truncation; 0 = full rank
+gradient = "analytic"    # fd | analytic
+chi0_sparsity = "dense"  # dense | boys[:thresh][@radius]
 # u0: scale of the gauss-legendre and chebyshev-tan maps (Hartree); not read here: read by gauss-legendre and chebyshev-tan only
+# eigensolver_conv_thresh: deprecated (alias davidson_conv_thresh); not read here: has no effect and warns: the static eigensolve does not iterate
 # run_diagnostics: print PDEP diagnostics; not read here: this run does not use it: a warning at the default, an error at another value
 # export_eigpot_prefix: write <prefix>_eigpot_NNN.cube; not read here: refused: this run does not read it
 # export_eigpot_count: eigenpotentials written; not read here: only with export_eigpot_prefix (default 10)

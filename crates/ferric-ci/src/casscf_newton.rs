@@ -61,7 +61,8 @@
 //! `book/src/17-multireference/05-casscf.md#casscf-proven-optimizers`; prototype
 //! `scripts/prototypes/casscf_newton_proto.py`.
 
-use crate::casscf::{CasScfConfig, CasScfPoint, CasScfProblem};
+use crate::casscf::{CasScfConfig, CasScfPoint, CasScfProblem, RootWatch};
+use crate::RootStart;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ferric_solve::{augmented_hessian_step, FnOperator};
@@ -460,6 +461,7 @@ pub(crate) fn optimize_ah(
     problem: &CasScfProblem,
     c0: Array2<f64>,
     config: &CasScfConfig,
+    watch: &mut RootWatch,
     acc: &mut PhaseAccumulator,
 ) -> Result<(CasScfPoint, Array2<f64>, usize, bool), FerricError> {
     let npair = problem.pairs().len();
@@ -514,7 +516,7 @@ pub(crate) fn optimize_ah(
         let (c_new, pt_new, pred) = loop {
             let pred = dot(&pt.gradient, &s) + 0.5 * dot(&s, &hs) / alpha;
             let c_try = acc.time("orbital rotation", || problem.rotate(&c, &s))?;
-            let pt_try = problem.evaluate_timed(&c_try, acc)?;
+            let pt_try = problem.evaluate_root(&c_try, RootStart::Follow(&pt.ci.ci_vector), acc)?;
             it += 1;
             if pt_try.e_total - pt.e_total > AH_REJECT_RISE && it < config.max_iter {
                 s.iter_mut().for_each(|x| *x *= 0.5);
@@ -540,6 +542,7 @@ pub(crate) fn optimize_ah(
         } else if ratio > 0.75 && sn >= 0.99 * radius {
             radius = (2.0 * radius).min(AH_MAX_RADIUS);
         }
+        watch.step(&pt.ci.ci_vector, &pt_new.ci.ci_vector);
         e_old = Some(pt.e_total);
         c = c_new;
         pt = pt_new;

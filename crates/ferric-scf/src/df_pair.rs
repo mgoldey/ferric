@@ -48,6 +48,14 @@
 //! ones by the split of their sums over `P` only (measured `|ΔE| ≤ 6e-14` Ha,
 //! water RHF at np 2 and 3: `tests/mpi_pair_major.rs`).
 //!
+//! # When memory does not hold it
+//!
+//! The SCF keeps this tensor whatever the memory: its `ν ≤ μ` half then lives
+//! in bands of aux rows in memory, on disk or recomputed, and J and K are
+//! summed band by band (`df_pair_bands.rs`). Leaving it for the aux-major
+//! tensors would change which pairs K drops, and the local route
+//! ([`local`](crate::df_pair::local)) has no aux-major form.
+//!
 //! # Error of the screen
 //!
 //! A dropped shell pair has `Q_μν · max_P Q_P ≤ thresh`
@@ -71,6 +79,8 @@
 //! [`K_REDUCE_ROWS`]: crate::df_pair::K_REDUCE_ROWS
 //! [`half_transform_rows`]: crate::df_pair::half_transform_rows
 
+#[path = "df_pair_bands.rs"]
+mod bands;
 #[path = "df_pair_local.rs"]
 pub mod local;
 
@@ -85,8 +95,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::shell_pairs::{packed_len, PairCut, PairOrder, ShellPairSet, Triangle};
 use ferric_integrals::threeindex::for_each_eri3_engine;
-use ndarray::{Array2, Array3};
+use ndarray::{Array2, Array3, ArrayViewMut3};
 use rayon::prelude::*;
+use std::sync::Arc;
 
 /// A context with one rank and no MPI world: the single-rank set-up.
 fn serial() -> ParallelContext {
@@ -413,10 +424,13 @@ pub struct PairMajor {
     naux: usize,
     /// The aux rows held, `[p0, p1)`: `(0, naux)` on one rank.
     rows: (usize, usize),
-    layout: PairLayout,
+    layout: Arc<PairLayout>,
+    /// Empty when `bands` holds the tensor.
     /// `data[(sig_start[μ] + k)·w + P − p0] = B[P, μ, sig(μ)[k]]`, with
     /// `w = p1 − p0` the held rows.
     data: Vec<f64>,
+    /// The tensor when memory does not hold it whole.
+    bands: Option<Box<bands::Bands>>,
     /// The half-transformed intermediate of [`Self::build_k_occ`], reused.
     k_scratch: std::sync::Mutex<KScratch>,
     /// Norms over the held aux rows of each stored column, for the local
@@ -425,7 +439,7 @@ pub struct PairMajor {
     /// Set when the tensor is held on column-rotated shells: every public
     /// entry point takes and returns parent-basis matrices.
     rot: Option<Rotation>,
-    _charge: Reservation,
+    _charge: Option<Reservation>,
 }
 
 /// The retained K workspace and the pool charge for its capacity.
@@ -444,8 +458,8 @@ struct Rotation {
     t: Array2<f64>,
 }
 
-/// A pair-major tensor screened and charged to the pool but not yet filled
-/// ([`PairMajor::plan`]); dropping it releases the charge.
+/// A pair-major tensor screened but not yet filled ([`PairMajor::plan`]), with
+/// its pool charge; dropping it releases the charge.
 pub struct PairPlan<'b> {
     op: Operator,
     obs: &'b PreparedBasis,
@@ -454,54 +468,161 @@ pub struct PairPlan<'b> {
     layout: PairLayout,
     /// Distribute over these ranks ([`PairMajor::build_on`]); `None` on one.
     ctx: Option<ParallelContext>,
-    charge: Reservation,
+    charge: Option<Reservation>,
+    /// Memory does not hold the tensor: keep it in these bands.
+    bands: Option<bands::BandPlan>,
+}
+
+/// Why memory does not hold a pair-major tensor ([`PairPlan::hold`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Short {
+    /// The numeric budget is smaller than these bytes, or the exchange over
+    /// the ranks cannot move them (`usize::MAX`).
+    Budget(usize),
+    /// The numeric budget holds these bytes and live memory does not.
+    Memory(usize),
+    /// It holds this rank's share, and another rank's memory does not.
+    OtherRank,
+}
+
+impl Short {
+    /// Record that `site` took `chosen` for this reason.
+    pub(crate) fn record(
+        self,
+        site: &'static str,
+        chosen: String,
+        budget: ferric_core::memory::BudgetResolution,
+    ) {
+        use ferric_core::memory::choices;
+        let gb = |b: usize| b as f64 / 1e9;
+        match self {
+            Short::Budget(usize::MAX) => {
+                let why = "the exchange over the ranks is too large for MPI's counts";
+                choices::record_narrowed(site, chosen, budget, why);
+            }
+            Short::Budget(need) => {
+                let why = format!(
+                    "the pair-major tensor needs {:.3} GB of {:.3} GB",
+                    gb(need),
+                    gb(budget.bytes)
+                );
+                choices::record_narrowed(site, chosen, budget, why);
+            }
+            Short::Memory(need) => {
+                let what = format!("{:.3} GB of the pair-major tensor", gb(need));
+                choices::record_short(site, chosen, budget, &what);
+            }
+            Short::OtherRank => {
+                let why = "another rank's memory does not hold its part of the tensor";
+                choices::record_changed(site, chosen, budget, why);
+            }
+        }
+    }
 }
 
 impl PairPlan<'_> {
+    /// Charge the pool for the whole tensor of `naux` dressed rows (this
+    /// rank's band of it on several ranks of `ctx`), or say why memory does
+    /// not hold it.
+    pub(crate) fn hold(
+        &mut self,
+        ctx: &ParallelContext,
+        budget: JkBudget,
+        naux: usize,
+    ) -> Result<(), Short> {
+        (self.charge, self.bands) = (None, None);
+        let whole = self.layout.tensor_bytes(naux);
+        let (need, held) = if ctx.reduces() {
+            self.ctx = Some(*ctx);
+            let (p0, p1) = ctx.aux_band(naux);
+            let peak = self.layout.rank_peak_bytes(naux, ctx.rank, ctx.size);
+            // A rectangular factor dresses out of place: the raw columns and
+            // the factor are beside the dressed columns.
+            let full = self.dfbs.nbasis();
+            let raw = if naux == full {
+                0
+            } else {
+                let mine = self.layout.shell_ranges(ctx.size)[ctx.rank];
+                (self.layout.lower_in(mine) + naux) * full * 8
+            };
+            (
+                peak.ok_or(Short::Budget(usize::MAX))?.saturating_add(raw),
+                self.layout.tensor_bytes(p1 - p0),
+            )
+        } else {
+            (whole, whole)
+        };
+        if need > budget.numeric.bytes {
+            return Err(Short::Budget(need));
+        }
+        self.charge = (need <= budget.live)
+            .then(|| ferric_core::memory::pool::try_reserve_global(PAIR_TENSOR_LABEL, held))
+            .flatten();
+        match self.charge {
+            Some(_) => Ok(()),
+            None => Err(Short::Memory(need)),
+        }
+    }
+
+    /// The tensor of `naux` dressed rows whole, or in bands ([`Self::band`],
+    /// recorded at `site`) when `banded` says so or memory does not hold it, on
+    /// every rank of `ctx` when on any. A collective on several ranks.
+    pub(crate) fn keep(
+        &mut self,
+        ctx: &ParallelContext,
+        budget: JkBudget,
+        naux: usize,
+        (site, banded): (&'static str, Option<Short>),
+    ) {
+        let held = match banded {
+            Some(short) => Err(short),
+            None => self.hold(ctx, budget, naux),
+        };
+        if !ctx.all_true(held.is_ok(), "pair-major set-up: the whole tensor") {
+            let short = held.err().unwrap_or(Short::OtherRank);
+            self.band(ctx, budget, naux, (site, short));
+        }
+    }
+
+    /// Keep the tensor of `naux` dressed rows in bands ([`bands`]) and record
+    /// at `site` that `short` was the reason.
+    pub(crate) fn band(
+        &mut self,
+        ctx: &ParallelContext,
+        budget: JkBudget,
+        naux: usize,
+        (site, short): (&'static str, Short),
+    ) {
+        self.charge = None;
+        self.ctx = ctx.reduces().then_some(*ctx);
+        let (p0, p1) = self.held(naux);
+        let plan = bands::BandPlan::new(&self.layout, p1 - p0, self.dfbs.nbasis(), budget);
+        short.record(site, plan.describe(), budget.numeric);
+        self.bands = Some(plan);
+    }
+
+    /// The aux rows of `naux` this rank holds.
+    fn held(&self, naux: usize) -> (usize, usize) {
+        self.ctx.map_or((0, naux), |c| c.aux_band(naux))
+    }
+
     /// Fill and dress the planned tensor (`linv` as in [`PairMajor::dress`]).
     /// On several ranks a collective: every rank calls it, with the same
     /// plan, and holds rank 0's `linv` (broadcast) afterwards.
     pub fn build(self, linv: &Array2<f64>) -> Result<PairMajor, FerricError> {
-        use ferric_core::timing::Stage;
-        use ferric_integrals::contraction_rotation::DerivRotMutant;
-        let PairPlan {
-            op,
-            obs,
-            dfbs,
-            rot,
-            layout,
-            ctx,
-            charge,
-        } = self;
-        let ints = rot.as_ref().map_or(obs, |r| &r.prep);
-        let mut tensor = match ctx {
-            Some(ctx) => {
-                PairMajor::fill_dress_distributed(&ctx, op, (ints, dfbs), layout, linv, charge)?
-            }
-            None => {
-                let t = Stage::start("dfpair:fill");
-                let mut tensor = PairMajor::fill_charged(op, ints, dfbs, layout, charge)?;
-                t.end();
-                let t = Stage::start("dfpair:dress");
-                tensor.dress(linv)?;
-                t.end();
-                tensor
-            }
-        };
-        tensor.rot = rot.map(|basis| Rotation {
-            forward: basis.ao_transpose(DerivRotMutant::None),
-            t: basis.dense_t(),
-            basis,
-        });
-        Ok(tensor)
+        self.build_with(bands::Factor::Cholesky(linv))
     }
 
     /// Fill and dress the planned tensor with a rectangular factor: `m` is
     /// `(modes, naux)` with `MᵀM` the (truncated) inverse metric, and the
     /// tensor holds `modes` rows ([`PairMajor::fill_dress_modes`]). The plan
-    /// must have been made for `modes` rows ([`PairMajor::plan_rows`]) on one
-    /// rank.
+    /// must have been made for `modes` rows ([`PairPlan::hold`]), the same
+    /// number on every rank. A collective as [`Self::build`] is.
     pub(crate) fn build_modes(self, m: &Array2<f64>) -> Result<PairMajor, FerricError> {
+        self.build_with(bands::Factor::Modes(m))
+    }
+
+    fn build_with(self, factor: bands::Factor<'_>) -> Result<PairMajor, FerricError> {
         use ferric_integrals::contraction_rotation::DerivRotMutant;
         let PairPlan {
             op,
@@ -511,14 +632,21 @@ impl PairPlan<'_> {
             layout,
             ctx,
             charge,
+            bands,
         } = self;
-        if ctx.is_some() {
-            return Err(FerricError::General(
-                "pair-major modes: the rectangular dressing runs on one rank".into(),
-            ));
-        }
         let ints = rot.as_ref().map_or(obs, |r| &r.prep);
-        let mut tensor = PairMajor::fill_dress_modes(op, (ints, dfbs), layout, m, charge)?;
+        let mut tensor = match (ctx, bands) {
+            (ctx, Some(plan)) => {
+                PairMajor::fill_bands(ctx, op, (ints, dfbs), layout, factor, plan)?
+            }
+            (Some(ctx), None) => {
+                PairMajor::fill_dress_distributed(&ctx, op, (ints, dfbs), layout, factor, charge)?
+            }
+            (None, None) => PairMajor::fill_dress_whole(op, (ints, dfbs), layout, factor, charge)?,
+        };
+        if let Some(ctx) = &ctx {
+            tensor.share_norms(ctx);
+        }
         tensor.rot = rot.map(|basis| Rotation {
             forward: basis.ao_transpose(DerivRotMutant::None),
             t: basis.dense_t(),
@@ -886,6 +1014,98 @@ impl LowerColumns {
         Ok(())
     }
 
+    /// The columns dressed by the rectangular factor `m` (`modes × naux`,
+    /// [`PairMajor::fill_dress_modes`]), `modes` rows each.
+    fn dress_modes(self, layout: &PairLayout, m: &Array2<f64>) -> Result<Self, FerricError> {
+        let modes = m.nrows();
+        let mut data = ferric_core::memory::vec_zeros_huge_paged(self.columns() * modes);
+        self.dress_modes_into(layout, m, &self.starts, &mut data)?;
+        Ok(Self {
+            naux: modes,
+            data,
+            ..self
+        })
+    }
+
+    /// `m · c` for every held column `c`, column `k` of `μ` at
+    /// `data[(starts[μ − μ_lo] + k)·modes..]`, by the fixed-width calls of
+    /// [`dress_calls`]: a column's bits do not depend on where it lands.
+    fn dress_modes_into(
+        &self,
+        layout: &PairLayout,
+        m: &Array2<f64>,
+        starts: &[usize],
+        data: &mut [f64],
+    ) -> Result<(), FerricError> {
+        let (modes, naux) = m.dim();
+        if naux != self.naux || !lower_columns_fit(layout, self.mus, starts, modes, data.len()) {
+            return Err(FerricError::General(format!(
+                "pair-major modes: the metric factor is {:?}, which does not fit {} aux rows \
+                 and {} dressed values",
+                m.dim(),
+                self.naux,
+                data.len()
+            )));
+        }
+        if modes == 0 || naux == 0 {
+            return Ok(());
+        }
+        let m = m.as_standard_layout();
+        let mptr = m.as_ptr() as usize;
+        let base = SharedMut(data.as_mut_ptr());
+        dress_calls(layout, self.mus).into_par_iter().for_each_init(
+            Vec::new,
+            |buf: &mut Vec<f64>, call| {
+                // Padded to the fixed width, as `dress_lower` does.
+                buf.resize((naux + modes) * DRESS_CALL_COLS, 0.0);
+                let (x, y) = buf.split_at_mut(naux * DRESS_CALL_COLS);
+                let mut at = 0usize;
+                for &(mu, k, n) in &call {
+                    let c = (self.starts[mu - self.mus.0] + k) * naux;
+                    x[at..at + n * naux].copy_from_slice(&self.data[c..c + n * naux]);
+                    at += n * naux;
+                }
+                x[at..].fill(0.0);
+                let (mi, ni, ki) = (modes as i32, DRESS_CALL_COLS as i32, naux as i32);
+                let (one, zero) = (1.0f64, 0.0f64);
+                // SAFETY: the row-major `modes × naux` factor is the
+                // column-major `naux × modes` one, transposed here; `x` and
+                // `y` hold DRESS_CALL_COLS columns.
+                unsafe {
+                    dgemm_(
+                        c"T".as_ptr().cast(),
+                        c"N".as_ptr().cast(),
+                        &mi,
+                        &ni,
+                        &ki,
+                        &one,
+                        mptr as *const f64,
+                        &ki,
+                        x.as_ptr(),
+                        &ki,
+                        &zero,
+                        y.as_mut_ptr(),
+                        &mi,
+                    );
+                }
+                let mut at = 0usize;
+                for &(mu, k, n) in &call {
+                    // SAFETY: columns `[k, k + n)` of `mu` belong to this
+                    // call only and lie inside `data` (checked above).
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            y.as_ptr().add(at),
+                            base.ptr().add((starts[mu - self.mus.0] + k) * modes),
+                            n * modes,
+                        );
+                    }
+                    at += n * modes;
+                }
+            },
+        );
+        Ok(())
+    }
+
     /// Columns held.
     pub(crate) fn columns(&self) -> usize {
         self.data.len() / self.naux.max(1)
@@ -971,7 +1191,7 @@ impl PairMajor {
             PAIR_TENSOR_LABEL,
             layout.tensor_bytes(naux),
         )?;
-        Self::fill_charged(op, obs, dfbs, layout, charge)
+        Self::fill_charged(op, obs, dfbs, layout, Some(charge))
     }
 
     /// [`Self::fill`] with the tensor's pool charge already taken.
@@ -980,7 +1200,7 @@ impl PairMajor {
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
         layout: PairLayout,
-        charge: Reservation,
+        charge: Option<Reservation>,
     ) -> Result<Self, FerricError> {
         let naux = dfbs.nbasis();
         // The raw-pointer scatter below trusts the layout's column positions,
@@ -1006,8 +1226,9 @@ impl PairMajor {
         Ok(Self {
             naux,
             rows: (0, naux),
-            layout,
+            layout: layout.into(),
             data,
+            bands: None,
             k_scratch: std::sync::Mutex::new(KScratch::default()),
             col_norms: std::sync::OnceLock::new(),
             rot: None,
@@ -1063,7 +1284,7 @@ impl PairMajor {
         (obs, dfbs): (&PreparedBasis, &PreparedBasis),
         layout: PairLayout,
         m: &Array2<f64>,
-        charge: Reservation,
+        charge: Option<Reservation>,
     ) -> Result<Self, FerricError> {
         use ferric_core::timing::Stage;
         let (modes, naux) = m.dim();
@@ -1075,8 +1296,6 @@ impl PairMajor {
                 dfbs.nbasis()
             )));
         }
-        let m = m.as_standard_layout();
-        let mptr = m.as_ptr() as usize;
         let mut data = ferric_core::memory::vec_zeros_huge_paged(layout.stored() * modes);
         let raw_bytes = layout.stored_lower() * naux * 8;
         let blocks = layout.split_shells(
@@ -1093,59 +1312,7 @@ impl PairMajor {
             let raw = LowerColumns::fill(op, (obs, dfbs), &layout, shells)?;
             t.end();
             let t = Stage::start("dfpair:dress");
-            let base = SharedMut(data.as_mut_ptr());
-            if modes > 0 && naux > 0 {
-                dress_calls(&layout, raw.mus).into_par_iter().for_each_init(
-                    Vec::new,
-                    |buf: &mut Vec<f64>, call| {
-                        // Padded to the fixed width, as `dress_lower` does.
-                        buf.resize((naux + modes) * DRESS_CALL_COLS, 0.0);
-                        let (x, y) = buf.split_at_mut(naux * DRESS_CALL_COLS);
-                        let mut at = 0usize;
-                        for &(mu, k, n) in &call {
-                            let c = (raw.starts[mu - raw.mus.0] + k) * naux;
-                            x[at..at + n * naux].copy_from_slice(&raw.data[c..c + n * naux]);
-                            at += n * naux;
-                        }
-                        x[at..].fill(0.0);
-                        let (mi, ni, ki) = (modes as i32, DRESS_CALL_COLS as i32, naux as i32);
-                        let (one, zero) = (1.0f64, 0.0f64);
-                        // SAFETY: the row-major `modes × naux` factor is the
-                        // column-major `naux × modes` one, transposed here;
-                        // `x` and `y` hold DRESS_CALL_COLS columns.
-                        unsafe {
-                            dgemm_(
-                                c"T".as_ptr().cast(),
-                                c"N".as_ptr().cast(),
-                                &mi,
-                                &ni,
-                                &ki,
-                                &one,
-                                mptr as *const f64,
-                                &ki,
-                                x.as_ptr(),
-                                &ki,
-                                &zero,
-                                y.as_mut_ptr(),
-                                &mi,
-                            );
-                        }
-                        let mut at = 0usize;
-                        for &(mu, k, n) in &call {
-                            // SAFETY: columns `[k, k + n)` of `mu` belong to
-                            // this call only and lie inside `data`.
-                            unsafe {
-                                std::ptr::copy_nonoverlapping(
-                                    y.as_ptr().add(at),
-                                    base.ptr().add((layout.sig_start[mu] + k) * modes),
-                                    n * modes,
-                                );
-                            }
-                            at += n * modes;
-                        }
-                    },
-                );
-            }
+            raw.dress_modes_into(&layout, m, &layout.sig_start[raw.mus.0..], &mut data)?;
             t.end();
         }
         let t = Stage::start("dfpair:dress-mirror");
@@ -1154,13 +1321,54 @@ impl PairMajor {
         Ok(Self {
             naux: modes,
             rows: (0, modes),
-            layout,
+            layout: layout.into(),
             data,
+            bands: None,
             k_scratch: std::sync::Mutex::new(KScratch::default()),
             col_norms: std::sync::OnceLock::new(),
             rot: None,
             _charge: charge,
         })
+    }
+
+    /// The whole tensor on one rank, dressed with `factor`.
+    fn fill_dress_whole(
+        op: Operator,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        layout: PairLayout,
+        factor: bands::Factor<'_>,
+        charge: Option<Reservation>,
+    ) -> Result<Self, FerricError> {
+        use ferric_core::timing::Stage;
+        let linv = match factor {
+            bands::Factor::Cholesky(linv) => linv,
+            bands::Factor::Modes(m) => {
+                return Self::fill_dress_modes(op, (obs, dfbs), layout, m, charge);
+            }
+        };
+        let t = Stage::start("dfpair:fill");
+        let mut tensor = Self::fill_charged(op, obs, dfbs, layout, charge)?;
+        t.end();
+        let t = Stage::start("dfpair:dress");
+        tensor.dress(linv)?;
+        t.end();
+        Ok(tensor)
+    }
+
+    /// Replace this rank's column norms by those over the rows of every rank,
+    /// the same bits on each: the local route then plans, truncates and
+    /// bounds K as one rank does. A collective.
+    fn share_norms(&mut self, ctx: &ParallelContext) {
+        let mut norms: Vec<f64> = self.column_norms().iter().map(|v| v * v).collect();
+        // A rank with no rows (more ranks than aux functions) has no columns.
+        norms.resize(self.layout.stored(), 0.0);
+        ctx.all_reduce_sum(&mut norms);
+        ctx.broadcast_from_root(&mut norms);
+        norms.iter_mut().for_each(|v| *v = v.sqrt());
+        if let Some(bands) = &mut self.bands {
+            bands.norms = Vec::new();
+        }
+        self.col_norms = std::sync::OnceLock::from(norms);
     }
 
     /// The set-up on several ranks ([`PairMajor::build_on`]): this rank fills
@@ -1169,18 +1377,18 @@ impl PairMajor {
     /// `MPI_Alltoallv` hands every rank the rows of its aux band of every
     /// such column, and each rank mirrors its band to `ν > μ`. Every held
     /// element is the single-rank tensor's bit for bit when every rank
-    /// dresses with the same `linv`, which is why rank 0's is broadcast
+    /// dresses with the same factor, which is why rank 0's is broadcast
     /// first. `charge` is this rank's band.
     fn fill_dress_distributed(
         ctx: &ParallelContext,
         op: Operator,
         (obs, dfbs): (&PreparedBasis, &PreparedBasis),
         layout: PairLayout,
-        linv: &Array2<f64>,
-        charge: Reservation,
+        factor: bands::Factor<'_>,
+        charge: Option<Reservation>,
     ) -> Result<Self, FerricError> {
         use ferric_core::timing::Stage;
-        let (naux, size, rank) = (dfbs.nbasis(), ctx.size, ctx.rank);
+        let (naux, size, rank) = (factor.rows(), ctx.size, ctx.rank);
         // Every rank built its layout alone; the exchange below trusts them
         // to be one layout. Checked collectively, so all ranks fail together.
         for (what, v) in [
@@ -1195,13 +1403,12 @@ impl PairMajor {
                 )));
             }
         }
-        // The broadcast below moves `naux²` values: every rank must pass
-        // that count (a mismatched one is an MPI type-signature error or a
-        // hang), so the shape is agreed before it, not checked after.
-        let shape = check_factor("pair-major MPI set-up", linv, naux);
-        agree_ok(ctx, shape, "pair-major MPI set-up: the metric factor")?;
-        let mut linv = linv.as_standard_layout().into_owned();
-        ctx.broadcast_from_root(linv.as_slice_mut().expect("standard layout"));
+        let copy = factor.root_copy(
+            ctx,
+            dfbs.nbasis(),
+            "pair-major MPI set-up: the metric factor",
+        )?;
+        let factor = factor.of(&copy);
         let ranges = layout.shell_ranges(size);
         let bands: Vec<(usize, usize)> = (0..size)
             .map(|r| ferric_core::parallel::aux_band_for(naux, r, size))
@@ -1211,11 +1418,11 @@ impl PairMajor {
         t.end();
         let t = Stage::start("dfpair:dress");
         let t2 = Stage::start("dfpair:dress-trmm");
-        let mine = mine.and_then(|mut m| m.dress(&layout, &linv).map(|()| m));
+        let mine = mine.and_then(|m| factor.dress(m, &layout));
         t2.end();
         // The copy is live through the fill and the dressing only
         // ([`PairLayout::rank_peak_bytes`]).
-        drop(linv);
+        drop(copy);
         // A rank whose fill or dressing failed must not leave the others in
         // the exchange.
         let mine = agree_ok(ctx, mine, "pair-major MPI set-up")?;
@@ -1238,16 +1445,58 @@ impl PairMajor {
         Ok(band)
     }
 
+    /// The tensor kept in `plan`'s bands ([`bands`]), this rank's rows of it on
+    /// several ranks of `ctx`: each fills every column for itself (no
+    /// exchange) and dresses with rank 0's factor.
+    fn fill_bands(
+        ctx: Option<ParallelContext>,
+        op: Operator,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        layout: PairLayout,
+        factor: bands::Factor<'_>,
+        plan: bands::BandPlan,
+    ) -> Result<Self, FerricError> {
+        let what = "pair-major band set-up";
+        let layout = Arc::new(layout);
+        let naux = factor.rows();
+        let rows = ctx.map_or((0, naux), |c| c.aux_band(naux));
+        let build = |factor: bands::Factor<'_>| {
+            bands::Bands::build(op, (obs, dfbs), &layout, rows, factor, &plan)
+        };
+        let bands = match &ctx {
+            Some(ctx) => {
+                let copy = factor.root_copy(ctx, dfbs.nbasis(), what)?;
+                agree_ok(ctx, build(factor.of(&copy)), what)?
+            }
+            None => {
+                factor.check(what, dfbs.nbasis())?;
+                build(factor)?
+            }
+        };
+        Ok(Self {
+            naux,
+            rows,
+            layout,
+            data: Vec::new(),
+            bands: Some(Box::new(bands)),
+            k_scratch: std::sync::Mutex::new(KScratch::default()),
+            col_norms: std::sync::OnceLock::new(),
+            rot: None,
+            _charge: plan.into_charge(),
+        })
+    }
+
     /// The band `rows` of the tensor from the received `ν ≤ μ` rows
     /// ([`scatter_lower_band`]), mirrored to `ν > μ`.
     fn from_lower_band(
         naux: usize,
         rows: (usize, usize),
-        layout: PairLayout,
+        layout: impl Into<Arc<PairLayout>>,
         ranges: &[(usize, usize)],
         recv: &[f64],
-        charge: Reservation,
+        charge: impl Into<Option<Reservation>>,
     ) -> Self {
+        let layout: Arc<PairLayout> = layout.into();
         let w = rows.1 - rows.0;
         let mut data = ferric_core::memory::vec_zeros_huge_paged(layout.stored() * w);
         scatter_lower_band(&layout, ranges, w, recv, &mut data);
@@ -1259,10 +1508,11 @@ impl PairMajor {
             rows,
             layout,
             data,
+            bands: None,
             k_scratch: std::sync::Mutex::new(KScratch::default()),
             col_norms: std::sync::OnceLock::new(),
             rot: None,
-            _charge: charge,
+            _charge: charge.into(),
         }
     }
 
@@ -1277,7 +1527,7 @@ impl PairMajor {
         self.rows
     }
     /// The held rows of the stored column `k` of `mu` (`B[p0..p1, μ,
-    /// sig(μ)[k]]`). Test hook.
+    /// sig(μ)[k]]`) of a tensor held whole. Test hook.
     #[doc(hidden)]
     pub fn column_for_test(&self, mu: usize, k: usize) -> &[f64] {
         let w = self.held();
@@ -1302,9 +1552,13 @@ impl PairMajor {
     pub fn layout(&self) -> &PairLayout {
         &self.layout
     }
-    /// Bytes of the resident tensor.
+    /// Bytes of the tensor in memory.
     pub fn bytes(&self) -> usize {
-        self.data.len() * 8
+        self.data.len() * 8 + self.bands.as_ref().map_or(0, |b| b.resident_bytes())
+    }
+    /// Whether memory did not hold the tensor and it is kept in bands.
+    pub fn is_banded(&self) -> bool {
+        self.bands.is_some()
     }
 
     fn block_ptr(&self, mu: usize) -> *const f64 {
@@ -1337,16 +1591,31 @@ impl PairMajor {
         out: &mut Array3<f64>,
         rows: &mut Vec<f64>,
     ) -> Result<(), FerricError> {
-        let (n, naux, w) = (self.layout.nao, self.held(), p1 - p0);
         assert!(
-            p0 <= p1 && p1 <= naux,
+            p0 <= p1 && p1 <= self.held(),
             "pair-major unpack: rows outside the held band"
         );
+        match &self.bands {
+            Some(bands) => bands.unpack(self, (p0, p1), out.view_mut(), rows),
+            None => self.unpack_rows(self.rot.as_ref(), (p0, p1), out.view_mut(), rows),
+        }
+    }
+
+    /// [`Self::unpack_square`] of a tensor held whole, on the shells `rot`
+    /// rotated.
+    fn unpack_rows(
+        &self,
+        rot: Option<&Rotation>,
+        (p0, p1): (usize, usize),
+        mut out: ArrayViewMut3<'_, f64>,
+        rows: &mut Vec<f64>,
+    ) -> Result<(), FerricError> {
+        let (n, naux, w) = (self.layout.nao, self.held(), p1 - p0);
         assert_eq!(out.dim(), (w, n, n), "pair-major unpack: block shape");
         assert!(out.is_standard_layout(), "pair-major unpack: block layout");
         let nn = n * n;
         let base = SharedMut(out.as_mut_ptr());
-        let Some(rot) = &self.rot else {
+        let Some(rot) = rot else {
             (0..n).into_par_iter().for_each(|mu| {
                 let col0 = self.layout.sig_start[mu];
                 for (k, &nu) in self.layout.partners(mu).iter().enumerate() {
@@ -1525,9 +1794,7 @@ impl PairMajor {
     /// ([`PairLayout::rank_peak_bytes`]) and the charge its band; a set-up
     /// whose exchange would not fit MPI's `int` counts is declined.
     ///
-    /// The numeric budget decides the route. A tensor it holds and live memory
-    /// does not has no other tier (K reads it whole), so that decline changes
-    /// the route and is recorded.
+    /// `plan_kept`, which the SCF takes, keeps such a tensor in bands.
     pub fn plan_on<'b>(
         ctx: &ParallelContext,
         op: Operator,
@@ -1536,8 +1803,11 @@ impl PairMajor {
         level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
         budget: JkBudget,
     ) -> Result<Option<PairPlan<'b>>, FerricError> {
-        let screen = (q_aux_max, thresh);
-        Self::plan_rows(ctx, op, (obs, dfbs), screen, level, (budget, dfbs.nbasis()))
+        let mut plan = Self::plan_layout(op, (obs, dfbs), (q_aux_max, thresh), level)?;
+        Ok(plan
+            .hold(ctx, budget, dfbs.nbasis())
+            .is_ok()
+            .then_some(plan))
     }
 
     /// Bytes of the one-rank tensor [`Self::plan`] would charge, without
@@ -1558,17 +1828,30 @@ impl PairMajor {
         Ok(layout.tensor_bytes(dfbs.nbasis()))
     }
 
-    /// [`Self::plan_on`] for a tensor of `naux` dressed rows, which is fewer
-    /// than the aux functions when the metric's near-null modes are dropped
-    /// ([`PairPlan::build_modes`], one rank).
-    pub(crate) fn plan_rows<'b>(
+    /// [`Self::plan_on`] for a run whose approximation is this tensor's: one
+    /// that memory does not hold is kept in bands ([`PairPlan::band`]), recorded at `site`, on every rank of `ctx` when
+    /// any rank's memory is short. A collective on several ranks.
+    pub(crate) fn plan_kept<'b>(
         ctx: &ParallelContext,
+        op: Operator,
+        bases: (&'b PreparedBasis, &'b PreparedBasis),
+        screen: (f64, f64),
+        level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
+        (budget, site): (JkBudget, &'static str),
+    ) -> Result<PairPlan<'b>, FerricError> {
+        let plan = Self::plan_layout(op, bases, screen, level);
+        let mut plan = agree_ok(ctx, plan, "pair-major set-up")?;
+        plan.keep(ctx, budget, bases.1.nbasis(), (site, None));
+        Ok(plan)
+    }
+
+    /// The rotation and the pair screen, nothing charged.
+    pub(crate) fn plan_layout<'b>(
         op: Operator,
         (obs, dfbs): (&'b PreparedBasis, &'b PreparedBasis),
         (q_aux_max, thresh): (f64, f64),
         level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
-        (budget, naux): (JkBudget, usize),
-    ) -> Result<Option<PairPlan<'b>>, FerricError> {
+    ) -> Result<PairPlan<'b>, FerricError> {
         use ferric_integrals::contraction_rotation::RotatedBasis;
         let t = ferric_core::timing::Stage::start("dfpair:rotate");
         let rot = match level {
@@ -1580,41 +1863,16 @@ impl PairMajor {
         let t = ferric_core::timing::Stage::start("dfpair:schwarz");
         let layout = PairLayout::schwarz(op, ints, q_aux_max, thresh)?;
         t.end();
-        let (need, held, ctx) = if ctx.reduces() {
-            let Some(peak) = layout.rank_peak_bytes(naux, ctx.rank, ctx.size) else {
-                return Ok(None);
-            };
-            let (p0, p1) = ctx.aux_band(naux);
-            (peak, layout.tensor_bytes(p1 - p0), Some(*ctx))
-        } else {
-            (layout.tensor_bytes(naux), layout.tensor_bytes(naux), None)
-        };
-        if need > budget.numeric.bytes {
-            return Ok(None);
-        }
-        // Memory that cannot hold the tensor is a reason to take the
-        // aux-major route (which can spill or recompute), not to end the run.
-        let charge = (need <= budget.live)
-            .then(|| ferric_core::memory::pool::try_reserve_global(PAIR_TENSOR_LABEL, held))
-            .flatten();
-        let Some(charge) = charge else {
-            ferric_core::memory::choices::record_short(
-                crate::fock_assembly::RI_JK_ROUTE,
-                "the aux-major tensors",
-                budget.numeric,
-                &format!("{:.3} GB of the pair-major tensor", need as f64 / 1e9),
-            );
-            return Ok(None);
-        };
-        Ok(Some(PairPlan {
+        Ok(PairPlan {
             op,
             obs,
             dfbs,
             rot,
             layout,
-            ctx,
-            charge,
-        }))
+            ctx: None,
+            charge: None,
+            bands: None,
+        })
     }
 
     /// `J[μν] = Σ_P B[P,μν] g_P`, `g_P = Σ_λσ B[P,λσ] D[λσ]`, for any `D`
@@ -1629,6 +1887,9 @@ impl PairMajor {
                 d.dim(),
                 j.dim()
             )));
+        }
+        if let Some(bands) = &self.bands {
+            return self.sum_bands(bands, j, |t, part| t.build_j_stored(d, part));
         }
         // An empty band (more ranks than aux rows) holds no rows: its partial
         // J is zero, and a GEMV of `m = 0` rows would pass `lda = 0`, which
@@ -1725,6 +1986,22 @@ impl PairMajor {
         Ok(())
     }
 
+    /// [`Self::build_k_occ_stored`] on a tensor kept in `bands`.
+    fn build_k_occ_in_bands(
+        &self,
+        bands: &bands::Bands,
+        c: &Array2<f64>,
+        k: &mut Array2<f64>,
+        (band_bytes, tol): (usize, Option<f64>),
+    ) -> Result<(), FerricError> {
+        // One plan from every row's norms: the bands truncate alike.
+        let plan = tol.and_then(|tol| self.local_plan(c, tol));
+        self.sum_bands(bands, k, |t, part| match &plan {
+            Some(plan) => t.run_local_plan(plan, part, band_bytes),
+            None => t.build_k_occ_stored(c, part, band_bytes, None),
+        })
+    }
+
     /// `K = Σ_P (B_P C)(B_P C)ᵀ` for an `n × m` factor `C` (occupied orbitals
     /// with `D = C Cᵀ`, or any factor of a positive semidefinite density).
     /// `k` is overwritten and exactly symmetric.
@@ -1745,6 +2022,9 @@ impl PairMajor {
             )));
         }
         let nocc = c.ncols();
+        if let Some(bands) = &self.bands {
+            return self.build_k_occ_in_bands(bands, c, k, (band_bytes, tol));
+        }
         // The local route (`local`): the pivoted Cholesky factor of C Cᵀ in
         // place of C, when a tolerance is set and a truncation meets it.
         if self.build_k_occ_local(c, k, band_bytes, tol)?.is_some() {
@@ -2545,61 +2825,51 @@ mod tests {
         }
     }
 
-    /// A pair route that declines after computing DF-K's metric (the tensor
-    /// does not fit the budget) hands that metric to the aux-major route,
-    /// and the RHF energy is the opted-out aux-major run's bit for bit.
-    /// Catches a handed-on metric or factor that differs from the one the
-    /// aux-major route computes itself, and a decline that takes the pair
-    /// route anyway.
+    /// A budget that does not hold the pair-major tensor keeps it, in bands,
+    /// and the RHF energy is the ample budget's to rounding, at a screen
+    /// coarse enough that the unscreened energy is another one.
+    ///
+    /// MUTATION: plan with `PairMajor::plan_on` in `DfK::try_pair_major` and
+    /// decline on `None`: the set-up counter stays 0 and the short run gives
+    /// the unscreened K (RED).
     #[test]
-    fn a_declined_pair_route_gives_the_aux_major_energy_bit_for_bit() {
+    fn a_short_budget_keeps_the_pair_screened_energy() {
         use crate::rhf::{solve_rhf, RhfConfig};
         let sys = system("def2-svp");
         let op = Operator::coulomb();
         let full = PairLayout::schwarz(op, &sys.obs, sys.q_aux_max, 0.0)
             .unwrap()
             .tensor_bytes(sys.dfbs.nbasis());
-        let budget = full / 2;
-        let declined = {
-            let _g = override_pair_layout_for_test(true);
-            DfK::try_pair_major(
-                &serial(),
-                op,
-                (&sys.obs, &sys.dfbs),
-                crate::fock_assembly::JkBudget::explicit(budget),
-                1e-12,
-                crate::df_k::RiKPrecision::F64,
-                None,
-            )
-            .unwrap()
-        };
-        assert!(
-            matches!(declined, crate::df_k::PairRoute::Declined(Some(_))),
-            "the attempt must decline after computing the metric"
-        );
         let mol = Molecule::parse_xyz(TWO_WATERS, 0, 1).unwrap();
         let ctx = ferric_core::parallel::ParallelContext::default();
         let bounds = crate::screening::SchwarzBounds::compute(op, &sys.obs).unwrap();
-        let mut cfg = RhfConfig::default()
-            .with_energy_conv(1e-3)
-            .with_density_conv(1e-9)
-            .with_max_iter(100)
-            .with_df_j_aux(crate::options::AuxBasis::parse(AUX).unwrap())
-            .with_df_k_aux(crate::options::AuxBasis::parse(AUX).unwrap())
-            .with_ri_j_precision(crate::df_j::RiJPrecision::F64);
-        cfg.three_index_budget_bytes = budget;
-        let run = |pair: bool| {
-            let _g = override_pair_layout_for_test(pair);
+        let run = |budget: usize, thresh: f64| {
+            let mut cfg = RhfConfig::default()
+                .with_energy_conv(1e-3)
+                .with_density_conv(1e-9)
+                .with_max_iter(100)
+                .with_df_j_aux(crate::options::AuxBasis::parse(AUX).unwrap())
+                .with_df_k_aux(crate::options::AuxBasis::parse(AUX).unwrap())
+                .with_ri_j_precision(crate::df_j::RiJPrecision::F64);
+            cfg.three_index_budget_bytes = budget;
+            cfg.integral_thresh = thresh;
+            let _g = override_pair_layout_for_test(true);
             let before = pair_major_count_for_test();
             let r = solve_rhf(&ctx, &mol, &sys.obs, op, &bounds, &cfg).unwrap();
-            (r.energy, pair_major_count_for_test() - before)
+            assert!(
+                pair_major_count_for_test() > before,
+                "budget {budget}: no pair-major set-up"
+            );
+            r.energy
         };
-        let (e_aux, taken_aux) = run(false);
-        let (e_pair, taken_pair) = run(true);
-        assert_eq!((taken_aux, taken_pair), (0, 0), "a pair route was taken");
+        const COARSE: f64 = 1e-4;
+        let ample = run(4 * full, COARSE);
+        let cut = (ample - run(4 * full, 0.0)).abs();
+        assert!(cut > 1e-9, "vacuous: the screen moves E by {cut:e}");
+        let short = run(full / 2, COARSE);
         assert!(
-            e_pair.to_bits() == e_aux.to_bits(),
-            "declined pair route {e_pair} vs aux-major {e_aux}"
+            (short - ample).abs() < 1e-10,
+            "short budget {short:.14} vs ample {ample:.14}"
         );
     }
 

@@ -1,5 +1,5 @@
 //! Anchors for amplitude-threshold LinLCCD. Formulation proved in
-//! wiki/notebooks/13-amplitude-threshold-linlccd.ipynb; the canonical
+//! book/src/16-coupled-cluster/05-linlccd.md; the canonical
 //! reference is ferric_cc::linlccd::linlccd — the spin-orbital einsum
 //! implementation, an INDEPENDENT formulation sharing only RI integrals.
 use ferric_cc::linlccd::{linlccd, LadderVariant};

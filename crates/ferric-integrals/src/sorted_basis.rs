@@ -1,8 +1,7 @@
 //! A basis whose atoms (and so shells and AOs) are permuted into a spatial
 //! order, carrying the [`Permutation`]s that un-permute it at the AO boundary.
 //!
-//! Design: `docs/design/ordering-sparsity.md` §4.7. The sorted basis is the
-//! [`PreparedBasis`] of the atom-permuted molecule. Shells stay grouped by
+//! The sorted basis is the [`PreparedBasis`] of the atom-permuted molecule. Shells stay grouped by
 //! atom and in basis-file order, so the shell and AO permutations are block
 //! expansions of the atom permutation. Data is stored sorted; only the API
 //! boundary un-permutes ([`SortedBasis::to_input`], or one axis with

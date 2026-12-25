@@ -14,6 +14,7 @@ import pytest
 ferric = pytest.importorskip("ferric", reason="the compiled extension is not built")
 
 from test_pbc_bindings import (  # noqa: E402,F401  (fixtures are re-exported)
+    BOHR_IN_ANGSTROM,
     OMEGA,
     _cubic,
     basis,
@@ -23,6 +24,8 @@ from test_pbc_bindings import (  # noqa: E402,F401  (fixtures are re-exported)
 
 # Small grid keeps these dense-AFT runs fast; both sides use the same grid.
 GRID = {"n_radial": 40, "n_angular": 110}
+# The HSE06 pins were computed with a 10 Bohr image cutoff (in Angstrom here).
+PIN_GRID = {**GRID, "neighbour_cutoff": 10.0 * BOHR_IN_ANGSTROM}
 
 
 @pytest.mark.parametrize("functional", ["LDA", "PBE", "PBE0"])
@@ -90,14 +93,14 @@ HSE06_RSGDF_112 = -1.3484931727
 def test_range_separated_hybrid_runs_on_rsgdf(h2, h_atom, basis):
     lat = _cubic()
     r = ferric.run_rks_kpts(
-        h2, lat, basis, "HSE06", (1, 1, 2), omega_ang=OMEGA, **RSGDF, **GRID
+        h2, lat, basis, "HSE06", (1, 1, 2), omega_ang=OMEGA, **RSGDF, **PIN_GRID
     )
     assert r.converged
     assert abs(r.energy - HSE06_RSGDF_112) < 1e-7, f"{r.energy!r}"
     # The reported constant is the MIXED one that was applied, not the
     # full-Coulomb mesh constant of a global hybrid on the same mesh.
     p = ferric.run_rks_kpts(
-        h2, lat, basis, "PBE0", (1, 1, 2), omega_ang=OMEGA, **RSGDF, **GRID
+        h2, lat, basis, "PBE0", (1, 1, 2), omega_ang=OMEGA, **RSGDF, **PIN_GRID
     )
     assert abs(r.energy - p.energy) > 1e-4
     assert abs(r.madelung - p.madelung) > 1e-2
@@ -114,7 +117,7 @@ def test_range_separated_hybrid_runs_on_rsgdf(h2, h_atom, basis):
         with_gradient=True,
         with_stress=True,
         **RSGDF,
-        **GRID,
+        **PIN_GRID,
     )
     assert d.energy == r.energy
     assert np.isfinite(d.gradient()).all() and np.isfinite(d.stress()).all()
@@ -129,7 +132,7 @@ def test_range_separated_hybrid_runs_on_rsgdf(h2, h_atom, basis):
         omega_ang=OMEGA,
         with_stress=True,
         **RSGDF,
-        **GRID,
+        **PIN_GRID,
     )
     assert np.isfinite(r.stress()).all()
     with pytest.raises(ValueError, match="VV10"):
@@ -142,7 +145,7 @@ def test_range_separated_hybrid_runs_on_rsgdf(h2, h_atom, basis):
             omega_ang=OMEGA,
             with_stress=True,
             **RSGDF,
-            **GRID,
+            **PIN_GRID,
         )
 
 
@@ -159,11 +162,15 @@ HSE06_DENSE_112 = -1.3482880002
 
 def test_range_separated_hybrid_runs_on_dense_jk(h2, basis):
     lat = _cubic()
-    d = ferric.run_rks_kpts(h2, lat, basis, "HSE06", (1, 1, 2), omega_ang=OMEGA, **GRID)
+    d = ferric.run_rks_kpts(
+        h2, lat, basis, "HSE06", (1, 1, 2), omega_ang=OMEGA, **PIN_GRID
+    )
     assert d.converged
     assert abs(d.energy - HSE06_RSGDF_112) < 1e-3, f"{d.energy!r}"
     assert abs(d.energy - HSE06_DENSE_112) < 1e-8, f"{d.energy!r}"
-    p = ferric.run_rks_kpts(h2, lat, basis, "PBE0", (1, 1, 2), omega_ang=OMEGA, **GRID)
+    p = ferric.run_rks_kpts(
+        h2, lat, basis, "PBE0", (1, 1, 2), omega_ang=OMEGA, **PIN_GRID
+    )
     assert abs(d.energy - p.energy) > 1e-4
     assert abs(d.madelung - p.madelung) > 1e-2
     # The dense-AFT force and stress are wired (anchors:
@@ -177,7 +184,7 @@ def test_range_separated_hybrid_runs_on_dense_jk(h2, basis):
         omega_ang=OMEGA,
         with_gradient=True,
         with_stress=True,
-        **GRID,
+        **PIN_GRID,
     )
     assert r.gradient().shape == (2, 3) and r.stress().shape == (3, 3)
     assert r.energy == d.energy

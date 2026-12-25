@@ -1093,8 +1093,8 @@ def check_section_header(root: Path, p: Path, rep: Report, ctx: dict) -> None:
                     where,
                     f"ready section covers registry gap {rid} ({reg['gaps'][rid].get('reason', '')})",
                 )
-        elif rid not in reg.get("methods", {}):
-            rep.err(where, f"registry id {rid} is in neither methods nor gaps")
+        elif rid not in reg.get("methods", {}) and rid not in reg.get("external", {}):
+            rep.err(where, f"registry id {rid} is not in methods, external or gaps")
     if "theory" in f:
         rep.err(
             where,
@@ -1413,7 +1413,8 @@ def appendix_a(root: Path) -> str:
         "## Registry methods {#appendix-a-registry}",
         "",
         "`testdata/derivations/registry.json` is the coverage ledger: every method "
-        "with a derivation and a proof, and every recorded gap.",
+        "with a derivation and a proof, every method of an external program, and "
+        "every recorded gap.",
         "",
         "| Method | Sections | Registry scripts |",
         "|---|---|---|",
@@ -1425,6 +1426,22 @@ def appendix_a(root: Path) -> str:
             f"| {mid} | {', '.join(labs) or '-'} | "
             f"{', '.join(f'`{cell(s)}`' for s in scripts) or '-'} |"
         )
+    external = reg.get("external", {})
+    if external:
+        out += [
+            "",
+            "Methods whose equations live in another program, which ferric calls:",
+            "",
+            "| Method | Program | Papers |",
+            "|---|---|---|",
+        ]
+        for mid in sorted(external):
+            papers = "; ".join(
+                f"{p['method']}: {p['citation']}, doi:{p['doi']}"
+                for p in external[mid].get("papers", [])
+            )
+            program = cell(external[mid].get("program", ""))
+            out.append(f"| {mid} | {program} | {cell(papers)} |")
     out += ["", "Recorded gaps (no proof yet):", "", "| Gap | Reason |", "|---|---|"]
     for gid in sorted(reg.get("gaps", {})):
         out.append(f"| {gid} | {cell(reg['gaps'][gid].get('reason', ''))} |")

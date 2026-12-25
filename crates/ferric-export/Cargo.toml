@@ -17,9 +17,6 @@ workspace = true
 [dependencies]
 ferric-core = { path = "../ferric-core" }
 ferric-integrals = { path = "../ferric-integrals" }
-# The PDEP property-bundle writer (`pdep_bundle`) turns `ferric-rpa` data into
-# files; the method crate does not depend on this writer.
-ferric-rpa = { path = "../ferric-rpa" }
 ferric-scf = { path = "../ferric-scf" }
 ndarray = { workspace = true }
 # Writes Stored npz only (NpzWriter::new); no deflate/zopfli in the wheel.
@@ -28,3 +25,7 @@ ndarray = { workspace = true }
 ndarray-npy = { version = "0.11", default-features = false, features = ["npz"] }
 thiserror = { workspace = true }
 rayon = { workspace = true }
+
+[dev-dependencies]
+# tests/pdep_bundle.rs writes the bundle of a real PDEP-RPA run.
+ferric-rpa = { path = "../ferric-rpa" }

@@ -107,7 +107,7 @@ PBC = os.path.dirname(HERE)
 sys.path.insert(0, PBC)
 sys.path.insert(0, HERE)
 
-DATA = os.environ.get("HEAD_DATA", "/home/matt/qc/ferric/wiki/data/pbc-head-anomaly")
+DATA = os.environ["HEAD_DATA"]  # a directory for the arrays
 A_CELL = 6.0
 ORIENTS = ("z", "111")
 

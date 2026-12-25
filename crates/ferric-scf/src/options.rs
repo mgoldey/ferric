@@ -79,6 +79,13 @@ pub const CORRELATED_REFERENCE_DENSITY_CONV: f64 = 1e-8;
 pub const DEFAULT_DIIS_SIZE: usize = 8;
 /// Default integral screening threshold ([`RhfConfig::integral_thresh`]).
 pub const DEFAULT_INTEGRAL_THRESH: f64 = 1e-12;
+/// Screening threshold of the four-centre builds whose J and K a result keeps
+/// when no `integral_thresh` is named: the build an SCF can converge on
+/// ([`RhfConfig::final_integral_thresh`]) and the builds after it
+/// ([`crate::incore_jk::ScreenSlot`]). A full build at this value agrees with
+/// the unscreened in-core store to a few 1e-13 Ha (C6H14, C12H26/def2-SVP), so
+/// `eri = "auto"`, which picks one or the other by memory, gives one energy.
+pub const FINAL_INTEGRAL_THRESH: f64 = 1e-13;
 /// The `newton_trigger` (DIIS `err_max`) a `soscf = true` request arms.
 pub const SOSCF_NEWTON_TRIGGER: f64 = 1e-3;
 /// Default JK-fit auxiliary basis wherever RI-J/RI-K is auto-selected.
@@ -539,6 +546,7 @@ impl ScfOptions {
         }
         if let Some(v) = integral_thresh {
             c.integral_thresh = v;
+            c.integral_thresh_named = true;
         }
         if k_builder.is_some() {
             c.k_builder = k_builder;
@@ -781,6 +789,7 @@ mod tests {
             density_conv: k.density_conv.unwrap_or(1e-6),
             diis_size: k.diis_size.unwrap_or(8),
             integral_thresh: k.integral_thresh.unwrap_or(1e-12),
+            integral_thresh_named: k.integral_thresh.is_some(),
             k_builder: kb(k.k_builder),
             cosx: k.cosx.unwrap(),
             df_j_aux: k
@@ -825,6 +834,7 @@ mod tests {
             density_conv: k.density_conv.unwrap_or(1e-6),
             diis_size: k.diis_size.unwrap_or(8),
             integral_thresh: k.integral_thresh.unwrap_or(1e-12),
+            integral_thresh_named: k.integral_thresh.is_some(),
             k_builder: kb(k.k_builder),
             cosx: k.cosx.unwrap(),
             df_j_aux: k
@@ -859,6 +869,7 @@ mod tests {
             density_conv: k.density_conv.unwrap_or(1e-6),
             diis_size: k.diis_size.unwrap_or(8),
             integral_thresh: k.integral_thresh.unwrap_or(1e-12),
+            integral_thresh_named: k.integral_thresh.is_some(),
             k_builder: kb(k.k_builder),
             df_j_aux: k
                 .df_j_aux
@@ -1629,12 +1640,37 @@ mod tests {
         assert_eq!(d.density_conv, DEFAULT_SCF_DENSITY_CONV);
         assert_eq!(d.diis_size, DEFAULT_DIIS_SIZE);
         assert_eq!(d.integral_thresh, DEFAULT_INTEGRAL_THRESH);
+        assert_eq!(d.final_integral_thresh(), FINAL_INTEGRAL_THRESH);
         same(
             &ScfOptions::default()
                 .into_rhf_config(crate::df_j::RiJTask::default())
                 .unwrap(),
             &d,
         );
+    }
+
+    /// A named `integral_thresh` holds for every build, the default's own
+    /// value included; so does one a library caller assigned.
+    #[test]
+    fn a_named_integral_thresh_is_the_final_one_too() {
+        for v in [1e-10, DEFAULT_INTEGRAL_THRESH, 1e-15] {
+            let named = ScfOptions {
+                integral_thresh: Some(v),
+                ..Default::default()
+            }
+            .into_rhf_config(crate::df_j::RiJTask::default())
+            .unwrap();
+            assert_eq!(named.build_thresh(false), v);
+            assert_eq!(named.build_thresh(true), v);
+        }
+        let assigned = RhfConfig {
+            integral_thresh: 1e-9,
+            ..Default::default()
+        };
+        assert_eq!(assigned.build_thresh(true), 1e-9);
+        let unnamed = RhfConfig::default();
+        assert_eq!(unnamed.build_thresh(false), DEFAULT_INTEGRAL_THRESH);
+        assert_eq!(unnamed.build_thresh(true), FINAL_INTEGRAL_THRESH);
     }
 
     #[test]
@@ -1710,6 +1746,7 @@ mod tests {
             diis_switch_thresh: _,        // lowered
             smearing_sigma: _,            // lowered
             integral_thresh: _,           // lowered
+            integral_thresh_named: _,     // lowered (integral_thresh was given)
             k_builder: _,                 // lowered
             cosx: _,                      // lowered
             df_j_aux: _,                  // lowered
@@ -1936,6 +1973,7 @@ mod tests {
                 density_conv: c.density_conv.unwrap_or(defaults.density_conv),
                 diis_size: c.diis_size.unwrap_or(defaults.diis_size),
                 integral_thresh: c.integral_thresh.unwrap_or(defaults.integral_thresh),
+                integral_thresh_named: c.integral_thresh.is_some(),
                 k_builder: c.k_builder,
                 df_j_aux: c
                     .df_j_aux

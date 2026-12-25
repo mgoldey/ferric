@@ -23,7 +23,7 @@ reproducibility (@sec:direct-and-incremental-incremental-build-runs, @sec:direct
 | $s_1 \ge s_2$, $s_3$, $s_4$ | shell indices of a canonical quartet | `s1`, `s2`, `s3`, `s4` |
 | $Q_{st}$ | Schwarz factor of the shell pair $(s, t)$ | `q_table[(s1, s2)]` |
 | $d_{\max}$ | density bound for the quartet | `screen.dmax(s1, s2, s3, s4)` |
-| $\tau_{\rm int}$ | `[scf] integral_thresh`, default $10^{-12}$ | `thresh` |
+| $\tau_{\rm int}$ | `[scf] integral_thresh`, default $10^{-12}$; $10^{-13}$ in the build the SCF converges on | `thresh` |
 | $\Delta D$ | change of the density since the last build | `delta_d` |
 
 | Entry point | Location |
@@ -151,8 +151,18 @@ Each bracket is the sum of the terms one screened build dropped, each below
 $\tau_{\rm int}$. So the error grows with the number of screened builds
 since the last full one. The buffers are rebuilt from the full density on
 iterations $1, 9, 17, \dots$ (every 8), so at most seven increments follow
-each full build. No other event (a DIIS reset, MOM, a level-shift change)
-forces a rebuild.
+each full build.
+
+The SCF does not converge on an increment. The density change that the
+convergence test reads is known before the Fock build, so when it already
+meets `density_conv` the build is a full one, in place of the increment, at
+$\tau_{\rm int} = 10^{-13}$ (`FINAL_INTEGRAL_THRESH`), or at the user's
+`integral_thresh` when one is written. The energy, the orbitals and the
+convergence test then belong to a Fock matrix with one build's dropped terms
+in it. For hexane and dodecane in def2-SVP that moves the direct energy from
+1.0e-10 and 3.6e-10 Ha to 5e-13 Ha from the unscreened one. If the energy
+test fails, the loop continues. No other event (a DIIS reset, MOM, a
+level-shift change) forces a rebuild.
 
 The scheme is on only when it can pay and its error cannot reach the
 convergence target; section @sec:direct-and-incremental-incremental-build-runs
@@ -167,14 +177,16 @@ geometry are stored as the packed lower triangle of the pair matrix, and $J$
 and $K$ come from matrix products. `"auto"` takes the store when it fits a
 quarter of the numeric budget (section @sec:determinism-and-memory-memory-budget) and both $J$ and $K$ are four-centre. The
 incremental build is off with the store: a stored-integral build costs the
-same for $\Delta D$ as for $D$, so there is nothing to save.
-
+same for $\Delta D$ as for $D$, so there is nothing to save. The store screens
+nothing and the direct build ends at $10^{-13}$, so the choice, which depends
+on memory, moves the energy by rounding only.
 A stage after the SCF plans its memory with the whole budget. The store stays
 for the $J$ and $K$ builds of that stage, if it has any, and goes when a
-reservation needs its bytes (`crates/ferric-scf/src/incore_jk.rs::lend_store`). Later $J$ and $K$ are
-then integral-direct, which moves an energy by about $10^{-10}$ Ha and is
-recorded as `eri-after-scf`. A store asked for with `eri = "incore"` stays, and
-every SCF decides on its own store.
+reservation needs its bytes (`crates/ferric-scf/src/incore_jk.rs::lend_store`).
+Later $J$ and $K$ are then integral-direct at the same $10^{-13}$
+(`crates/ferric-scf/src/incore_jk.rs::ScreenSlot`), equal to rounding, and the
+change is recorded as `eri-after-scf`. A store asked for with `eri = "incore"`
+stays, and every SCF decides on its own store.
 
 > **Verified equation {#eq:scf-incremental-jk}** · incremental builds
 >
@@ -583,7 +595,9 @@ The incremental build is closed-shell, direct-only and conditional:
 
 The full rebuild every 8 iterations is
 `ferric-scf/src/driver.rs::INCREMENTAL_FULL_REBUILD_EVERY`, one value for
-the three drivers; nothing else, including a DIIS reset, forces one.
+the three drivers; the build the SCF can converge on is full too
+(`ScfMonitor::may_converge`), and nothing else, including a DIIS reset, forces
+one.
 
 A pluggable $K$ builder has its own incremental schedule
 (`ferric-scf/src/fock_assembly.rs::pluggable_k_incremental_enabled`): the same
@@ -644,7 +658,7 @@ the in-core store off, on water, methane and hexane in cc-pVDZ
 
 | Option | Effect |
 |---|---|
-| `[scf] integral_thresh` | $\tau_{\rm int}$ |
+| `[scf] integral_thresh` | $\tau_{\rm int}$, in every build when written |
 | `[scf] screening = "csb"` | the tighter rigorous bound $\min(Q_{12}Q_{34}, M_{13}M_{24}, M_{14}M_{23})$ |
 | `[scf] screening = "csam"` | the Schwarz product times $\max(X_{13}X_{24}, X_{14}X_{23})^{1/2}$; an estimate, not a bound |
 | `[scf] eri = "incore"` / `"auto"` | stores the integrals once and builds $J$, $K$ by matrix products (`crates/ferric-scf/src/incore_jk.rs`) |

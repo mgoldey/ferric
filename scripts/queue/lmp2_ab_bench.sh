@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Interleaved A/B of bench_direct_alkane_series: main (A-D, relaxed cg_rtol) vs
-# the commit before #601. Same instrument as wiki/amplitude-threshold-lmp2.md
-# sec. 33/34. Seconds from sec. 34 predate the fan fix, so only same-box ratios
-# from this run are comparable. Measurement only; no interpretation here.
+# the commit before #601. Seconds from earlier runs predate a
+# cooling fix of the machine, so only same-box ratios from this run are
+# comparable. Measurement only; no interpretation here.
 #
 # Plan: base/main at eps 1e-3,1e-4 in ABBA order at C20 and C32, AB at C48, then
 # main-only eps 1e-5, per size and operator (separately, so a kill loses one cell).
