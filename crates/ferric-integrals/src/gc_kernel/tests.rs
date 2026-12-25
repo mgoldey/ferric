@@ -1,6 +1,7 @@
 //! The shared-primitive kernel against libint, integral by integral.
 
 use super::*;
+use crate::boys_function::tests::{edge_basis, EDGE_T};
 use crate::contraction_rotation::RotationLevel;
 use crate::engine::Engine;
 use crate::engine_pool::ERI_PRECISION;
@@ -338,51 +339,8 @@ fn duplicated_exponent_in_a_column_is_summed() {
 /// of the asymptotic switch at 44; tight × diffuse pairs on top.
 #[test]
 fn kernel_matches_libint_at_boys_edges_and_extreme_exponents() {
-    let shell = |l: i32, e: f64| Shell {
-        l,
-        pure: true,
-        exponents: vec![e],
-        coefficients: vec![1.0],
-    };
-    let mut bs = BasisSet {
-        name: "gc-kernel-test".into(),
-        shells: HashMap::new(),
-        ecps: HashMap::new(),
-    };
-    // H: s(1.0), p(1.0); He: s(1.0), s(1e4)+s(0.01) contracted, p(0.03).
-    bs.shells.insert(1, vec![shell(0, 1.0), shell(1, 1.0)]);
-    bs.shells.insert(
-        2,
-        vec![
-            shell(0, 1.0),
-            Shell {
-                l: 0,
-                pure: true,
-                exponents: vec![1e4, 0.01],
-                coefficients: vec![0.3, 0.8],
-            },
-            shell(1, 0.03),
-        ],
-    );
-    for t in [
-        0.0,
-        1e-9,
-        0.05,
-        0.05000001,
-        0.1,
-        0.15,
-        3.25,
-        17.35,
-        1.0 / 32.0,
-        1.0 / 16.0,
-        3.28125,
-        43.96874,
-        43.99999,
-        44.0,
-        44.00001,
-        41.0,
-        60.0,
-    ] {
+    let bs = edge_basis(true);
+    for t in EDGE_T {
         let r = f64::sqrt(t);
         // `Molecule` coordinates are Angstrom; T = α R² in Bohr.
         let r_ang = r / ferric_core::units::ANGSTROM_TO_BOHR;

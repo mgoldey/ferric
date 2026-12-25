@@ -11,16 +11,18 @@ The derivations, proofs and measurements for `ferric-core` are in the ferric boo
 | Determinism, threads and the memory budget | `determinism-and-memory` | [`book/src/02-molecules-and-numerics/03-determinism-and-memory.md`](../../book/src/02-molecules-and-numerics/03-determinism-and-memory.md) | — | — |
 | One-electron integrals and multipoles | `one-electron` | [`book/src/03-integrals/01-one-electron.md`](../../book/src/03-integrals/01-one-electron.md) | — | — |
 | RI-J, RI-K and Split-RI-J | `ri-j-ri-k-split-ri-j` | [`book/src/07-hartree-fock/04-ri-j-ri-k-split-ri-j.md`](../../book/src/07-hartree-fock/04-ri-j-ri-k-split-ri-j.md) | — | — |
+| Second-order steps: Newton, augmented Hessian, trust region | `second-order` | [`book/src/08-convergence/03-second-order.md`](../../book/src/08-convergence/03-second-order.md) | — | — |
 | Closed-shell RI-MP2 energy | `closed-shell-ri-mp2` | [`book/src/10-mp2/01-closed-shell-ri-mp2.md`](../../book/src/10-mp2/01-closed-shell-ri-mp2.md) | — | — |
 | Streaming the MO transform and the dressing | `streaming-transform` | [`book/src/11-rimp2-algorithms/02-streaming-transform.md`](../../book/src/11-rimp2-algorithms/02-streaming-transform.md) | — | — |
 | The memory budget, the admission checks and the shared pool | `memory-budget` | [`book/src/11-rimp2-algorithms/04-memory-budget.md`](../../book/src/11-rimp2-algorithms/04-memory-budget.md) | — | — |
 | Device and mixed-precision kernels | `device-mixed-precision` | [`book/src/11-rimp2-algorithms/06-device-mixed-precision.md`](../../book/src/11-rimp2-algorithms/06-device-mixed-precision.md) | `scripts/mp2_variant_identities.py` | `rimp2alg.mixed-element-bound` |
 | Distributed RI-MP2 by auxiliary bands | `distributed-rimp2` | [`book/src/11-rimp2-algorithms/07-distributed-rimp2.md`](../../book/src/11-rimp2-algorithms/07-distributed-rimp2.md) | `scripts/mp2_variant_identities.py` | `rimp2alg.aux-band-decomposition` |
-| Closed-shell orbital-optimized RI-MP2 | `oo-rimp2` | [`book/src/12-oo-laplace/01-oo-rimp2.md`](../../book/src/12-oo-laplace/01-oo-rimp2.md) | — | — |
+| Closed-shell orbital-optimized RI-MP2 | `oo-rimp2` | [`book/src/12-oo-laplace/01-oo-rimp2.md`](../../book/src/12-oo-laplace/01-oo-rimp2.md) | `scripts/mp2_variant_identities.py` | `oo.cayley` |
 | Hartree–Fock Hessian and coupled-perturbed equations | `hf-hessian` | [`book/src/14-derivatives/04-hf-hessian.md`](../../book/src/14-derivatives/04-hf-hessian.md) | `scripts/hessian_one_electron_ops_sympy.py` | `scf.hess.one-electron-operator` |
 | Harmonic frequencies | `frequencies` | [`book/src/14-derivatives/06-frequencies.md`](../../book/src/14-derivatives/06-frequencies.md) | — | — |
 | Geometry optimization, saddle points and reaction paths | `geometry-search` | [`book/src/14-derivatives/08-geometry-search.md`](../../book/src/14-derivatives/08-geometry-search.md) | `scripts/lindh_hessian_sympy.py` | `geom.lindh` |
 | RI-MP2 gradient with exact and RI-JK references; SCS-MP2 | `rimp2-gradient` | [`book/src/15-correlated-gradients/02-rimp2-gradient.md`](../../book/src/15-correlated-gradients/02-rimp2-gradient.md) | — | — |
+| Kohn–Sham Z-vector for post-SCF corrections | `ks-zvector` | [`book/src/15-correlated-gradients/04-ks-zvector.md`](../../book/src/15-correlated-gradients/04-ks-zvector.md) | — | — |
 | Response matrices, TDA and the Casida equations | `response` | [`book/src/19-tddft/01-response.md`](../../book/src/19-tddft/01-response.md) | — | — |
 | Point charges, smeared charges and uniform fields | `external-potentials` | [`book/src/23-embedding/01-external-potentials.md`](../../book/src/23-embedding/01-external-potentials.md) | `scripts/external_potential_sympy.py` | `ext.smeared.classical` |
 | Many-body dispersion | `mbd` | [`book/src/25-dispersion/03-mbd.md`](../../book/src/25-dispersion/03-mbd.md) | — | — |

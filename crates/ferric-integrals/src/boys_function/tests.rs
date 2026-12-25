@@ -1,4 +1,6 @@
 use super::*;
+use ferric_core::basis::{BasisSet, Shell};
+use std::collections::HashMap;
 
 /// `(T, [F_0, F_1, F_2, F_8, F_14])` from mpmath at 50 digits, rounded once.
 const ORACLE: [(f64, [f64; 5]); 10] = [
@@ -549,4 +551,52 @@ fn fill_matches_the_fifty_digit_values_to_order_eight() {
         let r = max_rel(&got, want);
         assert!(r < 1e-15, "dividing at T = {t}: {r:.3e}");
     }
+}
+
+/// Boys arguments at the table's edges for the kernel tests: 0, grid points,
+/// the nearest-point switch, both sides of the asymptotic switch and beyond.
+pub(crate) const EDGE_T: [f64; 17] = [
+    0.0,
+    1e-9,
+    0.05,
+    0.05000001,
+    0.1,
+    0.15,
+    3.25,
+    17.35,
+    1.0 / 32.0,
+    1.0 / 16.0,
+    3.28125,
+    43.96874,
+    43.99999,
+    44.0,
+    44.00001,
+    41.0,
+    60.0,
+];
+
+/// H `s(1)`, `p(1)`; He `s(1)`, a contracted `s(1e4) + s(0.01)`, `p(0.03)`:
+/// at `T = R²` Bohr², with tight × diffuse pairs. `pure_p` as the kernel
+/// under test takes its p shells.
+pub(crate) fn edge_basis(pure_p: bool) -> BasisSet {
+    let shell = |l: i32, exponents: &[f64], coefficients: &[f64]| Shell {
+        l,
+        pure: l != 1 || pure_p,
+        exponents: exponents.to_vec(),
+        coefficients: coefficients.to_vec(),
+    };
+    let mut bs = BasisSet {
+        name: "kernel-edge-test".into(),
+        shells: HashMap::new(),
+        ecps: HashMap::new(),
+    };
+    let h = vec![shell(0, &[1.0], &[1.0]), shell(1, &[1.0], &[1.0])];
+    let he = vec![
+        shell(0, &[1.0], &[1.0]),
+        shell(0, &[1e4, 0.01], &[0.3, 0.8]),
+        shell(1, &[0.03], &[1.0]),
+    ];
+    bs.shells.insert(1, h);
+    bs.shells.insert(2, he);
+    bs
 }
