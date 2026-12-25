@@ -65,7 +65,7 @@
 //!
 //! # Frozen core
 //!
-//! `frozen_core` goes through [`ferric_mp2::rimp2::active_occ`] (errors
+//! `frozen_core` goes through [`ferric_core::orbitals::active_occ`] (errors
 //! instead of underflowing). No periodic frozen-core measurement exists yet.
 //!
 //! # Memory

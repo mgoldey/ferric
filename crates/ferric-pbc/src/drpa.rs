@@ -15,7 +15,7 @@
 //!
 //! * [`GammaDrpaIntegrals::RsGdf`] — production. The SCF's own metric-dressed
 //!   RS-GDF `B[k, μν]` → `B[k, ia]` ([`crate::mp2::b_ov_from_ao_b`], shared
-//!   with MP2) → a [`ferric_mp2::rimp2::RpaIntermediates`] → ferric-rpa's
+//!   with MP2) → a [`ferric_mo::intermediates::RpaIntermediates`] → ferric-rpa's
 //!   [`ferric_rpa::run_pdep_rpa_from_parts`]: the molecular PDEP-RPA default
 //!   pipeline (full-rank dense eigensolve of ε̃(0), log-det frequency
 //!   summands, the same energy integrator) without any molecular basis
@@ -79,7 +79,7 @@ use crate::mp2::{b_ov_from_ao_b, occupied_shift, ovov_from_dense, Mp2Denominator
 use crate::rsgdf::RsGdf;
 use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::FerricError;
-use ferric_mp2::rimp2::RpaIntermediates;
+use ferric_mo::intermediates::RpaIntermediates;
 use ferric_rpa::config::{QuadratureConfig, QuadratureScheme};
 use ferric_rpa::{
     run_pdep_rpa_from_parts, Chi0Backend, Chi0Sparsity, Eigensolver, PdepRpaConfig, PdepRpaResult,
