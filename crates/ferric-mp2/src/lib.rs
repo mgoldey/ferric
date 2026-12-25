@@ -13,8 +13,6 @@
 #![allow(clippy::op_ref)]
 #![allow(clippy::needless_range_loop)]
 
-/// Boys localization of occupied orbitals.
-pub mod boys;
 /// Result certificates of the MP2-family methods.
 pub mod certificate;
 /// DLPNO-MP2 pair screening on localized occupieds (Fock-coupled amplitude solve).
@@ -76,8 +74,6 @@ pub mod laplace_local;
 pub mod laplace_os;
 pub mod lmp2_direct;
 pub mod lmp2_pair_skip;
-/// Pair natural orbital (PNO) construction and truncation.
-pub mod local_pno;
 /// Third-order Moller-Plesset perturbation theory (MP3).
 pub mod mp3;
 /// MPI-distributed RI-MP2 (aux-band striping across ranks).
@@ -99,10 +95,6 @@ pub mod opmp3_reference;
 pub mod optimize;
 /// GEMM building blocks of the OO-MP2 orbital gradients and the U-MP2 density.
 pub(crate) mod orbital_gradient_gemm;
-/// Cayley/exponential orbital rotation helpers for OO-MP2.
-pub mod orbital_rotation;
-/// Projected atomic orbital (PAO) domain construction for local correlation.
-pub mod pair_domains;
 /// Energy-based pair screening for local correlation methods.
 pub mod pair_energy_screen;
 /// Where the attenuated methods' parameters were fitted, and the notices of a
@@ -142,6 +134,7 @@ pub mod vvhv_local;
 pub mod zvector;
 
 pub use ferric_mo::{
-    ao_eri, intermediates, metric, metric_factor, mo_factors, mo_rows, mo_stream, mo_transform,
-    omega_ri, ov_pairs, ov_store, pair_blocks, panel_contract, spinorbital,
+    ao_eri, boys, intermediates, local_pno, metric, metric_factor, mo_factors, mo_rows, mo_stream,
+    mo_transform, omega_ri, orbital_rotation, ov_pairs, ov_store, pair_blocks, pair_domains,
+    panel_contract, spinorbital,
 };

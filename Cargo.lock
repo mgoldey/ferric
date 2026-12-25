@@ -613,6 +613,7 @@ dependencies = [
  "ferric-core",
  "ferric-integrals",
  "ferric-scf",
+ "ferric-solve",
  "ferric-tensors",
  "ferric-testkit",
  "ndarray",
