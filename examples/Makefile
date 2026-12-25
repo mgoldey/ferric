@@ -10,6 +10,9 @@
 # and `python` need a row for each of their files, and a file for each row. They can be combined.
 #
 # Finished examples are skipped on the next run; a failed, timed-out or edited one runs again.
+# An input with a generated fitting basis ("accd", "acd") needs a libint2 that takes Cartesian
+# auxiliary functions. The published wheels' does not; there ferric refuses the input, and it is
+# reported as skipped, not as passed. Any other error is a failure.
 # Logs go to target/examples/. The exit status is nonzero if any example did not pass.
 #
 #   ONLY=water-r%     only names matching this make pattern (% is the wildcard), e.g. ONLY=full/%
@@ -65,15 +68,23 @@ printf "expected %s %s within %s, got %s\n", label, want, tol, (got == "" ? "no 
 "$(ROOT)/examples/expected.txt" "$(2)"
 endef
 
+# $(1): the source; $(2): its log. True if ferric refused the generated fitting basis the source
+# names because the linked libint2 has only spherical auxiliary functions.
+define unavailable
+grep -Eq '^[^#]*= *"(acd|accd)"' "$(1)" && grep -q 'has only spherical auxiliary functions' "$(2)"
+endef
+
 # $(1): the command. Writes <name>.log, and <name>.ok only on success, so a failure is retried.
 # An earlier <name>.ok is backdated first, so it cannot stand in for a rerun that fails.
 # Inputs name their files relative to the repository root, so everything runs there.
 define run
 @mkdir -p "$(@D)"; cd "$(ROOT)"; start=$$SECONDS; \
-if [ -e "$@" ]; then touch -t 197001020000 "$@"; fi; \
+rm -f "$(@:.ok=.skip)"; if [ -e "$@" ]; then touch -t 197001020000 "$@"; fi; \
 $(LIMIT) $(1) > "$(@:.ok=.log)" 2>&1; rc=$$?; t=$$((SECONDS - start)); \
 if [ $$rc -eq 0 ] && ! $(call check,$*,$(@:.ok=.log)) >> "$(@:.ok=.log)"; then \
 echo "WRONG    $$t s  $*  ($$(tail -1 "$(@:.ok=.log)"))"; \
+elif [ $$rc -ne 0 ] && $(call unavailable,$<,$(@:.ok=.log)); then \
+echo "skipped  $$t s  $*  (this libint2 has only spherical auxiliary functions)"; touch "$(@:.ok=.skip)"; \
 elif [ $$rc -eq 0 ]; then echo "ok       $$t s  $*"; echo "$$t s" > "$@"; \
 elif [ $$rc -eq 124 ] || [ $$rc -eq 142 ]; then echo "TIMEOUT  $$t s  $*"; \
 else echo "FAILED   $$t s  $*  ($(@:.ok=.log))"; fi
@@ -81,9 +92,11 @@ endef
 
 # $(1): names; $(2): source suffix. An example passed if its .ok is newer than its source.
 define summary
-@bad=0; for n in $(foreach n,$(1),"$(n)"); do \
+@bad=0; skipped=0; for n in $(foreach n,$(1),"$(n)"); do \
+if [ "$(OUT)/$$n.skip" -nt "$(ROOT)/examples/$$n$(2)" ]; then \
+echo "skipped, needs Cartesian auxiliary functions in libint2: $$n"; skipped=$$((skipped + 1)); continue; fi; \
 [ "$(OUT)/$$n.ok" -nt "$(ROOT)/examples/$$n$(2)" ] || { echo "not passed: $$n"; bad=$$((bad + 1)); }; done; \
-echo "$(words $(1)) examples, $$bad not passed"; [ $$bad -eq 0 ]
+echo "$(words $(1)) examples, $$bad not passed, $$skipped skipped"; [ $$bad -eq 0 ]
 endef
 
 all: $(foreach n,$(TOMLS),$(OUT)/$(n).ok)

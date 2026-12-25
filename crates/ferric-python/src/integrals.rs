@@ -606,6 +606,10 @@ pub(crate) fn _cli_main(py: Python<'_>) -> PyResult<()> {
 ///   integral class (``"eri"``, ``"eri3"``, ``"eri2"``, ``"onebody"``),
 ///   entry ``d`` for derivative order ``d``. Tells the PyPI wheel (small
 ///   libint) from a conda-forge 2.13.1 build, which share version and commit.
+/// - ``libint_spherical_aux_only`` (dict[str, bool]): for ``"eri3"`` and
+///   ``"eri2"``, whether libint2 takes only spherical auxiliary functions
+///   (l > 1). True in the published wheels; generated fitting sets
+///   (``BasisSet.generate_aux``) are refused there.
 /// - ``libint_g12_max_am`` (int or None): ``LIBINT2_MAX_AM_R12kG12``.
 /// - ``libint_linkage`` (str): ``"static"`` or ``"shared"`` libint2.
 ///
@@ -655,6 +659,18 @@ pub(crate) fn _set_libint_max_am_for_test(table: Option<Vec<Vec<i32>>>) -> PyRes
         .collect())
 }
 
+/// Test hook (not public API): stand in for a libint2 with (`True`) or without
+/// (`False`) spherical auxiliary functions only; `None` restores the linked
+/// library's answer. Process-wide. Returns the linked library's answer.
+#[pyfunction]
+#[pyo3(signature = (only=None))]
+pub(crate) fn _set_spherical_aux_only_for_test(only: Option<bool>) -> bool {
+    ferric_integrals::capability::set_spherical_aux_only_for_test(None);
+    let linked = ferric_integrals::capability::spherical_aux_only();
+    ferric_integrals::capability::set_spherical_aux_only_for_test(only);
+    linked
+}
+
 /// The `libint_*` entries of [`build_info`].
 pub(crate) fn add_libint_info(d: &Bound<'_, pyo3::types::PyDict>) -> PyResult<()> {
     d.set_item("libint_version", ferric_integrals::libint_version())?;
@@ -663,6 +679,10 @@ pub(crate) fn add_libint_info(d: &Bound<'_, pyo3::types::PyDict>) -> PyResult<()
         ferric_integrals::libint_max_deriv_order(),
     )?;
     d.set_item("libint_max_am", ferric_integrals::libint_max_am())?;
+    d.set_item(
+        "libint_spherical_aux_only",
+        ferric_integrals::libint_spherical_aux_only(),
+    )?;
     d.set_item("libint_g12_max_am", ferric_integrals::libint_g12_max_am())?;
     d.set_item("libint_linkage", ferric_integrals::libint_linkage())
 }
@@ -689,6 +709,7 @@ pub(crate) fn add_build_identity(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_build_stamp(m)?;
     m.add_function(wrap_pyfunction!(build_info, m)?)?;
     m.add_function(wrap_pyfunction!(_set_libint_max_am_for_test, m)?)?;
+    m.add_function(wrap_pyfunction!(_set_spherical_aux_only_for_test, m)?)?;
     m.add_function(wrap_pyfunction!(set_blas_threads, m)?)?;
     m.add_function(wrap_pyfunction!(blas_threads, m)?)?;
     m.add_function(wrap_pyfunction!(set_storage, m)?)?;

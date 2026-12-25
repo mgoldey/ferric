@@ -403,11 +403,18 @@ the files only.
   (default 1e-5 Ha). It serves J, K and correlation and needs no published
   set, also for elements with a core potential. Elements whose products need
   more angular momentum than the linked libint2 has (g functions, with its
-  limit l = 7) are refused by name. The output and the certificate state the
+  limit l = 7) are refused by name. **The published wheels cannot use generated
+  sets yet**: the set has Cartesian shells and their libint2 has only spherical
+  auxiliary functions, so the input is refused with a message. The output and the certificate state the
   set, its threshold and its size. In Python:
   `BasisSet.generate_aux(basis_set, mol, kind="accd", aux_threshold=1e-5)`, and
   `BasisSet.name`. No run uses a generated set unless it is named; the warning
   about an orbital basis without a matched fitting set now mentions it.
+- **A Cartesian fitting set no longer aborts the process** where libint2 has
+  only spherical auxiliary functions, as in the published wheels, and neither
+  does an auxiliary shell above the library's angular-momentum limit: both are
+  errors. `ferric --version` and
+  `ferric.build_info()["libint_spherical_aux_only"]` state the limit.
 - 2- and 3-centre integral engines allocate for the contractions they compute
   instead of the fourth power of the longest one, so long auxiliary
   contractions no longer take gigabytes.

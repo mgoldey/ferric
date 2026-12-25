@@ -1,5 +1,7 @@
 # Coulomb and exchange fitted on a set generated from the orbital basis by
 # atomic Cholesky decomposition, for a basis without a published fitting set.
+# Needs a libint2 with Cartesian auxiliary functions (a source build). The
+# published wheels' has only spherical ones and refuses this input for now.
 # Measured: E(approximate) - E(exact) = 1.2e-04 Hartree.
 [molecule]
 xyz = "testdata/molecules/water.xyz"

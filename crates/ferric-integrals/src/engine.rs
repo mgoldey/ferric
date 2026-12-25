@@ -5,7 +5,7 @@
 //! and reused across shell loops.
 
 use crate::basis_bridge::PreparedBasis;
-use crate::capability::{require_libint_class, LibintClass};
+use crate::capability::{require_aux_engine, require_libint_class, LibintClass};
 use crate::ffi;
 use crate::ffi::CAtom;
 use crate::operator::{Operator, OperatorKind};
@@ -959,6 +959,7 @@ impl Engine {
             });
         }
 
+        require_aux_engine(LibintClass::ThreeCentre, 0, dfbs, obs)?;
         let nprim = three_center_nprim(obs, dfbs);
         let mut handles = Vec::new();
 
@@ -1015,6 +1016,7 @@ impl Engine {
             });
         }
 
+        require_aux_engine(LibintClass::TwoCentre, 0, dfbs, dfbs)?;
         let mut handles = Vec::new();
 
         let n_comp = if op.is_composite {
@@ -1707,7 +1709,7 @@ impl Engine {
                 "3-center",
             );
         }
-        require_libint_class(LibintClass::ThreeCentre, 1, dfbs.max_l(), obs.max_l())?;
+        require_aux_engine(LibintClass::ThreeCentre, 1, dfbs, obs)?;
         let nprim = three_center_nprim(obs, dfbs);
         let max_l = obs.max_l().max(dfbs.max_l());
         let max_fn_obs = obs.shell_dims().iter().copied().max().unwrap_or(1);
@@ -1781,7 +1783,7 @@ impl Engine {
                 "2-center",
             );
         }
-        require_libint_class(LibintClass::TwoCentre, 1, dfbs.max_l(), dfbs.max_l())?;
+        require_aux_engine(LibintClass::TwoCentre, 1, dfbs, dfbs)?;
         let max_fn = dfbs.shell_dims().iter().copied().max().unwrap_or(1);
         let (max_nprim, max_l) = (dfbs.max_nprim(), dfbs.max_l());
         Self::libint_deriv_engine(&op, 6 * max_fn * max_fn, "2-center", |op_kind, omega| {

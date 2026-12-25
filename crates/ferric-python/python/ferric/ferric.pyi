@@ -56,6 +56,9 @@ class BuildInfo(TypedDict):
     libint_max_am: dict[str, list[int]]
     """Max angular momentum per class (``"eri"``, ``"eri3"``, ``"eri2"``,
     ``"onebody"``); entry ``d`` is derivative order ``d``."""
+    libint_spherical_aux_only: dict[str, bool]
+    """Per class (``"eri3"``, ``"eri2"``): libint2 takes only spherical auxiliary
+    functions. Generated fitting sets are refused there."""
     libint_g12_max_am: int | None
     """``LIBINT2_MAX_AM_R12kG12``, or ``None`` if the build defines none."""
     libint_linkage: str

@@ -1279,6 +1279,20 @@ int scf_libint_max_am(int cls, int deriv) {
     return table[cls][deriv];
 }
 
+/* The very macros engine.impl.h asserts under (2.7.2: ERI3_PURE_SH; 2.13:
+ * LIBINT_ERI3_PURE_SH), and the generator's own record in libint2_params.h. */
+int scf_libint_spherical_aux_only(int cls) {
+    switch (cls) {
+#if defined(ERI3_PURE_SH) || defined(LIBINT_ERI3_PURE_SH) || defined(LIBINT2_ERI3_PURE_SH)
+        case 1: return 1;
+#endif
+#if defined(ERI2_PURE_SH) || defined(LIBINT_ERI2_PURE_SH) || defined(LIBINT2_ERI2_PURE_SH)
+        case 2: return 1;
+#endif
+        default: return 0;
+    }
+}
+
 int scf_libint_g12_max_am(void) {
 #if defined(LIBINT2_SUPPORT_G12) && defined(LIBINT2_MAX_AM_R12kG12)
     return LIBINT2_MAX_AM_R12kG12;

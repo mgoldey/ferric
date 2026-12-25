@@ -459,8 +459,10 @@ impl PyBasisSet {
     /// threshold, not on the geometry; ghost atoms get functions too.
     ///
     /// Raises `ValueError` for an unknown `kind`, a threshold out of range, an
-    /// element the orbital basis lacks, or a needed angular momentum above
-    /// what the linked libint2 has.
+    /// element the orbital basis lacks, a needed angular momentum above what
+    /// the linked libint2 has, or a libint2 with spherical auxiliary functions
+    /// only (`build_info()["libint_spherical_aux_only"]`; the published wheels
+    /// have one), because generated sets have Cartesian shells.
     #[staticmethod]
     #[pyo3(signature = (basis_set, mol, kind="accd", aux_threshold=basis::acd::DEFAULT_THRESHOLD))]
     fn generate_aux(
@@ -473,13 +475,17 @@ impl PyBasisSet {
             crate::errors::input_err(format!("kind must be \"acd\" or \"accd\", got {kind:?}"))
         })?;
         let zs: Vec<i32> = mol.inner.atoms.iter().map(|a| a.z).collect();
-        let max_l = ferric_integrals::capability::max_auxiliary_l();
-        basis::acd::generate(&basis_set.inner, &zs, parsed, aux_threshold, max_l)
-            .map(|inner| {
-                basis::register_generated(inner.clone());
-                PyBasisSet { inner }
-            })
-            .map_err(crate::errors::input_err)
+        ferric_integrals::capability::generate_auxiliary(
+            &basis_set.inner,
+            &zs,
+            parsed,
+            aux_threshold,
+        )
+        .map(|inner| {
+            basis::register_generated(inner.clone());
+            PyBasisSet { inner }
+        })
+        .map_err(crate::errors::input_err)
     }
     /// The name of the set. That of a generated set (`generate_aux`) ends in a
     /// fingerprint of its shells and loads the set for the rest of the

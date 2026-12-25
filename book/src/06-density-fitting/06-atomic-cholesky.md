@@ -150,8 +150,9 @@ atom. A product of functions on two atoms is fitted by the auxiliary
 functions of both, and part of it stays outside for any threshold. The errors
 of J, of K and of the correlation energy of a molecule therefore fall with
 $\tau$ to a floor set by the orbital basis; J and K err in opposite
-directions, so their sum need not fall steadily. For cc-pVDZ, def2-SVP and larger sets the floor is of the order of
-the error of a published set or below it. For a minimal basis such as STO-3G
+directions, so their sum need not fall steadily. For cc-pVDZ, def2-SVP and
+larger sets the floor is of the order of the error of a published set or below
+it. For a minimal basis such as STO-3G
 it is mHa, because its few products span little; use a published set there.
 
 ## Design choices {#atomic-cholesky-design}
@@ -168,6 +169,13 @@ it is mHa, because its few products span little; use a published set there.
 - **Angular momentum.** Products reach $2l_{\max}$. A picked product above
   the limit of the linked libint2 is an error that names the element, the
   basis and both numbers. Leaving it out would break
+  (@eq:atomic-cholesky-bound).
+- **Cartesian shells.** A product of two shells with $l > 0$ holds the lower
+  channels $l - 2, l - 4, \dots$ too, so its auxiliary shell is Cartesian.
+  A libint2 generated for spherical auxiliary functions only cannot take it.
+  The one in the published ferric wheels is, so generated sets do not work
+  there yet: `ferric-integrals/src/capability.rs::generate_auxiliary` refuses
+  them by name. Keeping only the top channel would break
   (@eq:atomic-cholesky-bound).
 - **Derivatives.** The exponents and coefficients do not depend on the
   geometry, so the gradients of a published set apply unchanged.

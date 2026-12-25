@@ -116,7 +116,11 @@ use with aug-cc-pVTZ.
 
 `BasisSet.generate_aux(basis_set, mol, kind="accd", aux_threshold=1e-5)`
 generates a fitting set from the orbital basis instead, up to the
-angular-momentum limit of the linked libint2. It serves J, K and correlation:
+angular-momentum limit of the linked libint2. It serves J, K and correlation.
+It needs a libint2 that takes Cartesian auxiliary functions, as conda-forge's
+does. The published wheels' does not
+(`ferric.build_info()["libint_spherical_aux_only"]`), and there the call raises
+`ValueError`:
 
 ```python
 bs = ferric.BasisSet.bundled("cc-pvdz")
@@ -124,8 +128,8 @@ aux = ferric.BasisSet.generate_aux(bs, mol, aux_threshold=1e-6)
 result = ferric.run_rimp2(mol, bs, aux)
 ```
 
-Functions that take a fitting basis by name (`run_optimize`) accept
-`aux.name`. The threshold and its limits are under
+Functions that take a fitting basis by name (`run_optimize`, `run_casscf`)
+accept `aux.name`. Periodic functions take no generated set. The threshold and its limits are under
 [`[basis]`](../reference/input.md#basis-required).
 
 Each set covers what its source covers, and an element it lacks is an error

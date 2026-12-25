@@ -99,6 +99,12 @@ the orbital basis for the elements of the molecule, by atomic Cholesky
 decomposition. It serves J, K and correlation, also for elements with a core
 potential. No run uses a generated set unless a key names it.
 
+**The published wheels cannot use generated sets yet.** The set has Cartesian
+shells, and the libint2 in the PyPI, macOS and Windows wheels has only
+spherical auxiliary functions (`ferric --version` says `spherical auxiliary
+only`). ferric refuses the input there with a message. A source build with
+`scripts/install-libint.sh` (conda-forge's libint2) runs it.
+
 ```toml
 [basis]
 name = "cc-pvtz"
@@ -110,8 +116,9 @@ auxbasis = "accd"
 
 `aux_threshold` is the largest Coulomb self-energy, in Hartree, that a product
 of two orbital functions on one atom may keep outside the set; a smaller value
-gives more functions and smaller errors of J, of K and of the correlation energy. `accd` is the one to use:
-`acd` has the same functions in longer contractions and takes longer. The run
+gives more functions and smaller errors of J, of K and of the correlation
+energy. `accd` is the one to use: `acd` has the same functions in longer
+contractions and takes longer. The run
 prints the name, the threshold and the number of functions, and the
 certificate records the name and the functions per atom. Avoid it for
 minimal bases such as STO-3G, whose products span too little (errors of mHa).
@@ -132,14 +139,14 @@ functions:
 | CH3Br / def2-SVP | `accd` (1e-5) | 321 | 0.024 | -0.050 | 0.010 |
 | | `def2-universal-jkfit` | 395 | 0.059 | -0.024 | 0.107 |
 | | `def2-svp-rifit` | 217 | -754 | -7020 | -0.096 |
-`[cell]` runs do not take a generated set.
+
+Generated sets are for molecules: periodic (`[cell]`) runs refuse them.
 
 The set reaches twice the highest angular momentum of the orbital basis, and
 the linked libint2 may stop below that (`ferric.build_info()["libint_max_am"]`).
 With the limit l = 7, elements with g functions are refused by name: O in
-cc-pVQZ and def2-QZVP, Fe already in def2-TZVPP. Gradients
-and analytic Hessians run on a generated set as on a bundled one. The
-construction is derived in `book/src/06-density-fitting/06-atomic-cholesky.md`.
+cc-pVQZ and def2-QZVP, Fe already in def2-TZVPP. Gradients and analytic
+Hessians run on a generated set as on a bundled one. The construction is derived in `book/src/06-density-fitting/06-atomic-cholesky.md`.
 
 ## `[method]` (required)
 

@@ -37,6 +37,7 @@ def test_build_info_has_every_field_with_a_definite_type():
         "libint_version",
         "libint_max_deriv_order",
         "libint_max_am",
+        "libint_spherical_aux_only",
         "libint_g12_max_am",
         "libint_linkage",
     }
@@ -64,6 +65,9 @@ def test_libint_limits_are_well_formed():
         # Empty when the build generated no integrals of that class at all.
         assert 0 <= len(ams) <= order + 1, (cls, ams, order)
         assert all(type(lmax) is int and lmax >= 0 for lmax in ams), (cls, ams)
+    spherical = info["libint_spherical_aux_only"]
+    assert set(spherical) == {"eri3", "eri2"}
+    assert all(type(only) is bool for only in spherical.values()), spherical
     g12 = info["libint_g12_max_am"]
     assert g12 is None or (type(g12) is int and g12 >= 0)
     assert info["libint_linkage"] in {"static", "shared"}
@@ -88,6 +92,7 @@ def test_conda_forge_2_13_1_limits():
         "eri2": [7, 7, 4],
         "onebody": [7, 6, 3],
     }
+    assert info["libint_spherical_aux_only"] == {"eri3": False, "eri2": False}
     assert info["libint_g12_max_am"] == 4
 
 
