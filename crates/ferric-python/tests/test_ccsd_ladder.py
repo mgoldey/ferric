@@ -47,12 +47,13 @@ def test_every_ladder_spelling_gives_the_same_ccsd_energy(water):
 
 def test_ri_runs_under_a_budget_the_dense_ladder_is_refused(water):
     mol, obs, aux = water
-    # water/cc-pVDZ (nv=19): with the AO tensor and the DIIS history on disk
-    # and ovvv recomputed, the smallest budget a run accepts, found by
-    # bisecting the refusal, is 2.52 MB for the dense ladder (the resident
-    # packed (ac|bd) block) and 1.97 MB for the RI ladder at block 1. 2.25 MB
-    # sits ~0.27 MB from each, so it refuses dense and admits RI.
-    gb = 2.25e-3
+    # water/cc-pVDZ (nv=19): with the AO tensor and the DIIS history on disk,
+    # ovvv recomputed and the integrals of the reference SCF released, the
+    # smallest budget a run accepts, found by bisecting the refusal, is
+    # 2.12e-3 GiB for the dense ladder (the resident packed (ac|bd) block) and
+    # 1.57e-3 GiB for the RI ladder at block 1. 1.85e-3 is midway, so it
+    # refuses dense and admits RI.
+    gb = 1.85e-3
     with pytest.raises(RuntimeError, match="budget is"):
         ferric.run_ccsd(mol, obs, aux, memory_budget_gb=gb, ladder="dense")
     e_ri = ferric.run_ccsd(
