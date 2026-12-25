@@ -221,10 +221,14 @@ jobs:
             crates/ferric-python/tests/test_python_does_not_import_above.py \
             crates/ferric-python/tests/test_docs_qmmm_page_is_current.py
 
-      # No ferric build and no package but pytest; about half a minute. A test
-      # that needs rust-code-analysis-cli skips with its reason (-rs).
+      # No ferric build, and no package but pytest and tomli (Python 3.10 has no
+      # tomllib); about half a minute. A test that needs rust-code-analysis-cli
+      # skips with its reason (-rs).
       - name: Tests of scripts/
-        run: python3 -m pytest -q -rs -p no:cacheprovider scripts/tests
+        run: |
+          set -euo pipefail
+          python3 -m pip install -q "tomli==2.2.1"
+          python3 -m pytest -q -rs -p no:cacheprovider scripts/tests
 
   # One check for "everything this run needed has passed": a heavy job may be
   # skipped only when `changes` said so.
@@ -409,7 +413,10 @@ jobs:
 
       # A crate may depend only on crates below it (LAYERS in the script).
       - name: crate layers
-        run: python3 scripts/check_crate_layers.py
+        run: |
+          set -euo pipefail
+          python3 -m pip install -q "tomli==2.2.1"  # Python 3.10 has no tomllib
+          python3 scripts/check_crate_layers.py
 
       # The working notes are not in the repository: no tracked file may cite them.
       - name: no wiki citations
