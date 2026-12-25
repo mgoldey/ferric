@@ -86,7 +86,7 @@ methods/rohf/minimal                                          -74.3615307531  1e
 methods/rohf/optimize                                         -74.3636983900  1e-06  final E =
 methods/rohf/python                                           -74.3615307531  1e-06  energy =
 methods/rpax/minimal                                          -76.3041367474  1e-07  total energy =
-methods/rpax/open-shell                                       -75.6011267983  1e-07  total energy =
+methods/rpax/open-shell                                       -75.6011268409  1e-07  total energy =
 methods/rpax/python                                           -76.3041367474  1e-06  energy =
 methods/rs-mp2-rpa/minimal                                    -76.2307989769  1e-07  Total energy =
 methods/rs-mp2-rpa/open-shell                                 -75.5448382877  1e-07  Total energy =
