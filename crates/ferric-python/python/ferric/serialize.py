@@ -176,7 +176,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         (
             "auxbasis certificate ci_residual_norm ci_vector converged dm1 dm2 "
             "e_core e_total grad_norm integrals iterations mo_coeff mo_energy "
-            "n_core n_determinants rhf_energy stability_follow_steps "
+            "n_core n_determinants rhf_energy root_changes "
+            "stability_follow_steps "
             "stability_lowest_eigenvalue stability_verdict"
         ),
     ),

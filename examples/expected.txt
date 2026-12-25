@@ -129,7 +129,7 @@ approximations/dft-grid/approximate                           -76.3334817908  1e
 approximations/dft-grid/exact                                 -76.3334816211  1e-07  energy =
 approximations/dispersion/d3bj                               -156.3465370318  1e-07  energy =
 approximations/dispersion/exact                              -156.3374959509  1e-07  energy =
-approximations/dispersion/mbd                                -156.3464978458  1e-07  energy =
+approximations/dispersion/mbd                                -156.3464976621  1e-07  energy =
 approximations/f12-fit/approximate                             -1.1669378986  1e-07  Total (RI-MP2-F12) =
 approximations/f12-fit/exact                                   -1.1669387350  1e-07  Total (RI-MP2-F12) =
 approximations/f32-rij/approximate                            -76.0267360705  1e-06  energy =

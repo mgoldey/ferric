@@ -107,7 +107,6 @@ fn dense_symmetric<'py>(
     wanted: Wanted,
     centre: f64,
 ) -> PyResult<(Vec<f64>, Bound<'py, PyArray2<f64>>)> {
-    // Standard layout: LAPACK's "upper" is of the array as laid out.
     let a = a.as_array().as_standard_layout().into_owned();
     if a.nrows() != a.ncols() {
         return Err(crate::errors::input_err(format!(
