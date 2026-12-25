@@ -567,6 +567,7 @@ fn is_default(cfg: &Config, run: &Run<'_>, section: &str, key: &str, value: &tom
 /// counts as the default too: inputs that copied it still run, with the
 /// warning.
 fn same_aux_as_run(cfg: &Config, run: &Run<'_>, name: &str) -> bool {
+    use ferric_core::basis::acd;
     use ferric_scf::scf_jk::defaults;
     let own = [("mp2", &cfg.mp2.auxbasis), ("rpa", &cfg.rpa.auxbasis)]
         .into_iter()
@@ -574,7 +575,12 @@ fn same_aux_as_run(cfg: &Config, run: &Run<'_>, name: &str) -> bool {
         .and_then(|(_, aux)| aux.as_deref());
     let stem = ferric_core::basis::bundled_stem;
     let orbital = cfg.basis.name.as_deref().unwrap_or_default();
-    let same = |other: &str| stem(name).is_some() && stem(name) == stem(other);
+    // `own` is resolved, `name` as written: "accd" against "accd(...)#...".
+    let generated = acd::Kind::parse(name);
+    let same = |other: &str| {
+        generated.is_some() && generated == acd::kind_of_name(other)
+            || stem(name).is_some() && stem(name) == stem(other)
+    };
     match own {
         Some(own) => same(own),
         None => {
@@ -1132,6 +1138,13 @@ mod tests {
         // basis than the one asked for.
         let rest = "[mp2]\nauxbasis = \"cc-pvdz-ri\"\n[rpa]\nauxbasis = \"cc-pvtz-ri\"\n";
         assert!(check(&config("pdep-rpa", "energy", 1, rest)).is_err());
+        // A generated basis: the section the run reads holds the resolved name.
+        for (mp2, same) in [("accd", true), ("acd", false)] {
+            let rest = format!("[mp2]\nauxbasis = \"{mp2}\"\n[rpa]\nauxbasis = \"accd\"\n");
+            let mut cfg = config("pdep-rpa", "energy", 1, &rest);
+            cfg.rpa.auxbasis = Some("accd(sto-3g,1e-5)#0123456789abcdef".into());
+            assert_eq!(check(&cfg).is_ok(), same, "{mp2}");
+        }
         // With [rpa] auxbasis omitted the run fits with the set matched to the
         // orbital basis; the old default still passes, with the warning.
         for basis in ["cc-pvdz", "aug-cc-pvtz", "def2-svp"] {

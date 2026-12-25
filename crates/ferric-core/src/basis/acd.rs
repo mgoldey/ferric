@@ -24,7 +24,7 @@
 //! summed residual (an upper bound of each component's), not the largest
 //! single component.
 
-use super::{num_functions, renormalize_contraction, BasisSet, Shell};
+use super::{canonical_name, num_functions, renormalize_contraction, BasisSet, Shell};
 use crate::FerricError;
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -78,9 +78,28 @@ impl Kind {
     }
 }
 
-/// Whether `name` is that of a generated set (`"accd(cc-pvdz,1e-5)..."`).
-pub fn is_generated_name(name: &str) -> bool {
-    name.starts_with("acd(") || name.starts_with("accd(")
+/// The kind of the generated set called `name` (`"accd(cc-pvdz,1e-5)#..."`),
+/// `None` for any other set.
+pub fn kind_of_name(name: &str) -> Option<Kind> {
+    Kind::parse(name.split_once('(')?.0)
+}
+
+/// What a record says of the fitting basis `name`: the name, and for a
+/// generated set of this process its functions per atom, which no
+/// publication lists.
+pub fn describe(name: &str) -> String {
+    let Some(set) = super::generated(name) else {
+        return name.to_string();
+    };
+    let sizes: Vec<String> = set
+        .elements()
+        .into_iter()
+        .map(|z| {
+            let symbol = crate::elements::z_to_symbol(z).unwrap_or("?");
+            format!("{symbol} {}", functions_per_atom(&set.shells[&z]))
+        })
+        .collect();
+    format!("{name} (functions per atom: {})", sizes.join(", "))
 }
 
 /// The auxiliary set of `orbital` for the elements `zs`, to `threshold`
@@ -91,13 +110,16 @@ pub fn is_generated_name(name: &str) -> bool {
 /// The set depends on the element's orbital shells and the threshold only,
 /// not on the geometry, the axes or the other elements. An effective core
 /// potential changes nothing here: the products are those of the orbital
-/// shells the basis has. The returned set carries no core potentials.
+/// shells the basis has. The returned set carries no core potentials. Its name
+/// states the kind, the orbital basis, the threshold and the content
+/// fingerprint, so every record of a run names the one set it used.
 ///
 /// ```
 /// use ferric_core::basis::{acd, bundled};
 /// let orbital = bundled("cc-pvdz").unwrap();
 /// let aux = acd::generate(&orbital, &[1, 8], acd::Kind::Accd, 1e-5, 7).unwrap();
-/// assert_eq!(aux.name, "accd(cc-pvdz,1e-5)");
+/// let fingerprint = aux.content_fingerprint();
+/// assert_eq!(aux.name, format!("accd(cc-pvdz,1e-5)#{fingerprint}"));
 /// assert_eq!(aux.elements(), [1, 8]);
 /// ```
 pub fn generate(
@@ -136,11 +158,18 @@ pub fn generate(
         }
         shells.insert(z, aux);
     }
-    Ok(BasisSet {
-        name: format!("{}({},{threshold:e})", kind.as_str(), orbital.name),
+    let mut set = BasisSet {
+        name: String::new(),
         shells,
         ecps: HashMap::new(),
-    })
+    };
+    set.name = canonical_name(&format!(
+        "{}({},{threshold:e})#{}",
+        kind.as_str(),
+        orbital.name,
+        set.content_fingerprint()
+    ));
+    Ok(set)
 }
 
 /// A product of two orbital shells on one centre.
@@ -193,6 +222,13 @@ impl Products {
             .map(|(a, b)| product(&orbital[a], &orbital[b], &exponents))
             .collect();
         Self { list, exponents }
+    }
+
+    /// `(exponent, coefficient of r^l exp(-e r^2))` of product `k`.
+    fn contraction(&self, k: usize) -> Vec<(f64, f64)> {
+        let q = &self.list[k];
+        let exps = &self.exponents[q.l as usize];
+        q.terms.iter().map(|&(i, c)| (exps[i], c)).collect()
     }
 
     /// `(k|q)` in `channel` for every product `q` (0 where `q` lacks it).
@@ -460,7 +496,9 @@ fn select(products: &Products, threshold: f64) -> Vec<usize> {
 /// products `kept`, all of one key, refitted in the primitives a pivoted
 /// Cholesky decomposition of the primitive products picks. The fit is least
 /// squares in the Coulomb norm summed over the angular channels of the
-/// product, and stops when each residual is at most `target`.
+/// product, and stops when each residual is at most `target`. A product keeps
+/// its own contraction where that is no longer than the refit, or where the
+/// primitives run out, to rounding, before the target is met.
 fn refit(products: &Products, kept: &[usize], target: f64) -> Vec<Vec<(f64, f64)>> {
     let first = &products.list[kept[0]];
     let exps = &products.exponents[first.l as usize];
@@ -531,23 +569,26 @@ fn refit(products: &Products, kept: &[usize], target: f64) -> Vec<Vec<(f64, f64)
         pivots.push(p);
         vectors.push(v);
     }
-    y.iter()
-        .map(|y| {
-            // Back substitution: L^T c = y with L[m][n] = vectors[n][pivots[m]].
-            let mut c = y.clone();
-            for n in (0..c.len()).rev() {
-                let later: f64 = (n + 1..c.len()).map(|m| vectors[n][pivots[m]] * c[m]).sum();
-                c[n] = (c[n] - later) / vectors[n][pivots[n]];
-            }
-            let mut out: Vec<(f64, f64)> = pivots
-                .iter()
-                .zip(&c)
-                .map(|(&p, c)| (exps[pool[p]], c * scale[p]))
-                .collect();
-            out.sort_by(|a, b| b.0.total_cmp(&a.0));
-            out
-        })
-        .collect()
+    let fits = kept.iter().zip(&error).zip(&y);
+    fits.map(|((&k, &error), y)| {
+        if error > target || products.list[k].terms.len() <= pivots.len() {
+            return products.contraction(k);
+        }
+        // Back substitution: L^T c = y with L[m][n] = vectors[n][pivots[m]].
+        let mut c = y.clone();
+        for n in (0..c.len()).rev() {
+            let later: f64 = (n + 1..c.len()).map(|m| vectors[n][pivots[m]] * c[m]).sum();
+            c[n] = (c[n] - later) / vectors[n][pivots[n]];
+        }
+        let mut out: Vec<(f64, f64)> = pivots
+            .iter()
+            .zip(&c)
+            .map(|(&p, c)| (exps[pool[p]], c * scale[p]))
+            .collect();
+        out.sort_by(|a, b| b.0.total_cmp(&a.0));
+        out
+    })
+    .collect()
 }
 
 /// The auxiliary shells of one element, by `l`, then by the shells they come
@@ -560,14 +601,7 @@ fn element_shells(orbital: &[Shell], kind: Kind, threshold: f64) -> Vec<Shell> {
     for group in kept.chunk_by(|&a, &b| products.list[a].key == products.list[b].key) {
         let contractions = match kind {
             Kind::Accd => refit(&products, group, REFIT_FRACTION * threshold),
-            Kind::Acd => group
-                .iter()
-                .map(|&k| {
-                    let q = &products.list[k];
-                    let exps = &products.exponents[q.l as usize];
-                    q.terms.iter().map(|&(i, c)| (exps[i], c)).collect()
-                })
-                .collect(),
+            Kind::Acd => group.iter().map(|&k| products.contraction(k)).collect(),
         };
         let q = &products.list[group[0]];
         for contraction in contractions {

@@ -228,6 +228,7 @@ fn approximations(
     let route = result.df_jk.as_ref();
     if let Some(r) = route.filter(|r| r.j_aux.is_some()) {
         let a = r.j_aux.as_ref().map_or("", crate::FitBasis::label);
+        let a = ferric_core::basis::acd::describe(a);
         // What ran, then what was requested and why (`explicit`,
         // `mixed_kernels` or the f64 default).
         let req = crate::df_j::resolve_ri_j_precision(
@@ -249,6 +250,7 @@ fn approximations(
         .map(|r| format!(", {} tensor storage", r.ri_k_precision))
         .unwrap_or_default();
     if let Some(a) = route.and_then(|r| r.k_aux.as_ref()) {
+        let a = ferric_core::basis::acd::describe(a.label());
         out.push(("ri-k", format!("aux {a}{k_storage}")));
     }
     if let Some(r) = route.filter(|r| r.rsh_k.is_some()) {
@@ -349,6 +351,7 @@ fn rsh_exchange_approximation(
     let Some((a, w)) = r.rsh_k.as_ref() else {
         return ("ri-k", "range-separated exchange".to_string());
     };
+    let a = ferric_core::basis::acd::describe(a.label());
     let sr = if r.rsh_sr_exact {
         "short range by exact erfc LinK".to_string()
     } else {

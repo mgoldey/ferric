@@ -751,7 +751,7 @@ class BasisSet:
     @property
     def name(self) -> str:
         """Name of the set. That of a generated set ends in a fingerprint of
-        its shells; once read, it loads the set by name in this process."""
+        its shells and loads the set in this process."""
         ...
 
     def elements(self) -> list[int]:

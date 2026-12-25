@@ -475,19 +475,18 @@ impl PyBasisSet {
         let zs: Vec<i32> = mol.inner.atoms.iter().map(|a| a.z).collect();
         let max_l = ferric_integrals::capability::max_auxiliary_l();
         basis::acd::generate(&basis_set.inner, &zs, parsed, aux_threshold, max_l)
-            .map(|inner| PyBasisSet { inner })
+            .map(|inner| {
+                basis::register_generated(inner.clone());
+                PyBasisSet { inner }
+            })
             .map_err(crate::errors::input_err)
     }
     /// The name of the set. That of a generated set (`generate_aux`) ends in a
-    /// fingerprint of its shells; once read, it loads the set by name for the
-    /// rest of the process.
+    /// fingerprint of its shells and loads the set for the rest of the
+    /// process.
     #[getter]
-    fn name(&self) -> String {
-        if basis::acd::is_generated_name(&self.inner.name) {
-            basis::register_generated(self.inner.clone())
-        } else {
-            self.inner.name.clone()
-        }
+    fn name(&self) -> &str {
+        &self.inner.name
     }
     /// Atomic numbers this basis has shells for, ascending.
     fn elements(&self) -> Vec<i32> {

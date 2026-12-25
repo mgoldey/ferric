@@ -376,7 +376,7 @@ impl ScfJk {
         // A generated set fits the orbital products themselves, so it serves
         // J, K and correlation alike.
         let for_exchange = aux.to_ascii_lowercase().contains("jkfit")
-            || ferric_core::basis::acd::is_generated_name(aux);
+            || ferric_core::basis::acd::kind_of_name(aux).is_some();
         (!for_exchange).then(|| {
             format!(
                 "{} = \"{aux}\" is not a JK-fitting set (its name lacks \"jkfit\"); an \

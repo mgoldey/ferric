@@ -1062,6 +1062,11 @@ fn load_and_install(cli: &CliArgs) -> Result<Config, CliError> {
         Some(p) => {
             if ferric_scf::runlog::init(&p) {
                 eprintln!("[ferric] JSON run log: {}", p.display());
+                if let Some(rl) = ferric_scf::runlog::log() {
+                    for text in &cfg.generated_aux {
+                        rl.note("generated_aux", serde_json::json!({ "text": text }));
+                    }
+                }
             }
         }
         // Explicitly poison the sink so a later library call cannot install

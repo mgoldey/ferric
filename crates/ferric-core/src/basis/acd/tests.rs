@@ -73,6 +73,9 @@ fn accd_has_the_shells_of_acd_in_fewer_primitives() {
     );
     assert_eq!(shape(&full), shape(&compact));
     assert!(2 * primitives(&compact) < primitives(&full));
+    for (a, b) in full.iter().zip(&compact) {
+        assert!(b.exponents.len() <= a.exponents.len());
+    }
 }
 
 /// A set is the same whatever else is in the molecule, and on every call.
@@ -116,11 +119,73 @@ fn what_the_integral_library_lacks_is_refused_by_name() {
 fn a_registered_set_is_found_by_its_name() {
     let set = generate(&bundled("cc-pvdz").unwrap(), &[1], Kind::Accd, 1e-5, 7).unwrap();
     let name = crate::basis::register_generated(set.clone());
-    assert!(is_generated_name(&name), "{name}");
+    assert_eq!(name, set.name);
+    assert_eq!(kind_of_name(&name), Some(Kind::Accd));
+    assert_eq!(kind_of_name("cc-pvdz-ri"), None);
+    assert!(
+        describe(&name).starts_with(&format!("{name} (functions per atom: H ")),
+        "{}",
+        describe(&name)
+    );
+    assert_eq!(describe("cc-pvdz-ri"), "cc-pvdz-ri");
     assert_eq!(bundled(&name).unwrap(), set);
     assert_eq!(crate::basis::generated(&name), Some(set));
     // The name without its fingerprint, or the bare spelling, names no one set.
     assert!(bundled("accd(cc-pvdz,1e-5)").is_err());
     let e = bundled("accd").unwrap_err().to_string();
     assert!(e.contains("generated from the orbital basis"), "{e}");
+}
+
+/// `|f - g|^2` of two contractions of one product's angular part, in the
+/// Coulomb norm summed over its channels.
+fn distance(like: &Product, f: &[(f64, f64)], g: &[(f64, f64)]) -> f64 {
+    let diff: Vec<(f64, f64)> = f
+        .iter()
+        .copied()
+        .chain(g.iter().map(|&(e, c)| (e, -c)))
+        .collect();
+    let channel = |&(c, w): &(i32, f64)| {
+        let j = RadialCoulomb::new(c, like.l, like.l);
+        let row = |p: f64| -> f64 { diff.iter().map(|&(q, d)| d * j.value(p, q)).sum() };
+        w * diff.iter().map(|&(p, d)| d * row(p)).sum::<f64>()
+    };
+    like.weights.iter().map(channel).sum()
+}
+
+/// The refit reaches its target for every kept product, from the loosest to
+/// the tightest threshold and up to heavy elements.
+#[test]
+fn every_refit_reaches_its_target() {
+    for (name, zs) in [
+        ("6-31g*", &[8, 17][..]),
+        ("cc-pvtz", &[8, 17, 35]),
+        ("def2-tzvp", &[17, 26, 35, 53, 79]),
+    ] {
+        let orbital = bundled(name).unwrap();
+        for &z in zs {
+            let products = Products::of(&orbital.shells[&z]);
+            for threshold in [1e-2, 1e-5, 1e-8, 1e-10] {
+                let mut kept = select(&products, threshold);
+                kept.sort_by_key(|&k| (products.list[k].l, products.list[k].key, k));
+                let same = |&a: &usize, &b: &usize| products.list[a].key == products.list[b].key;
+                for group in kept.chunk_by(same) {
+                    let target = REFIT_FRACTION * threshold;
+                    let fits = refit(&products, group, target);
+                    for (&k, fit) in group.iter().zip(&fits) {
+                        let q = &products.list[k];
+                        let full = products.contraction(k);
+                        let left = distance(q, &full, fit);
+                        // Rounding of the difference of two norms.
+                        let rounding = 1e-13 * distance(q, &full, &[]);
+                        assert!(
+                            left <= target + rounding,
+                            "{name} Z={z} {threshold:e} l={}: {left:e} of {:e}",
+                            q.l,
+                            distance(q, &full, &[])
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

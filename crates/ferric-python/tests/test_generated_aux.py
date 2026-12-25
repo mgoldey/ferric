@@ -17,6 +17,10 @@ Anchors:
 
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 
@@ -171,6 +175,56 @@ def test_one_name_per_set_that_drivers_accept():
         mol, basis, df_j_aux=loose.name, df_k_aux=loose.name
     ).energy
     assert by_set == by_name
+
+
+def test_an_input_file_takes_the_same_set_and_every_record_names_it(tmp_path):
+    """Same energy as Python; the certificates state the set, its threshold and
+    its size, once by the SCF and once by the correlation method."""
+    (tmp_path / "water.xyz").write_text(WATER)
+    log, toml = tmp_path / "run.jsonl", tmp_path / "input.toml"
+    toml.write_text(
+        '[molecule]\nxyz = "water.xyz"\n[basis]\nname = "6-31g*"\naux_threshold = 1e-4\n'
+        '[method]\nkind = "rimp2"\n[mp2]\nauxbasis = "accd"\nfrozen_core = 0\n'
+        '[scf]\njk = "rijk"\njk_aux = "accd"\n'
+    )
+    main = "import sys, ferric; sys.exit(ferric._cli_main())"
+    run = subprocess.run(
+        [sys.executable, "-c", main, str(toml), "--json", str(log)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    records = [json.loads(line) for line in log.read_text().splitlines()]
+
+    mol, basis = _mol(WATER), ferric.BasisSet.bundled("6-31g*")
+    aux = _aux(basis, mol, 1e-4)
+    result = ferric.run_rimp2(
+        mol, basis, aux, frozen_core=0, scf_jk="rijk", jk_auxbasis=aux.name
+    )
+    [corr] = [r for r in records if r["record"] == "result" and r["kind"] == "rimp2"]
+    assert corr["total"] == pytest.approx(result.total_energy, abs=1e-9)
+
+    oxygen, hydrogen = (
+        sum(
+            2 * s[0] + 1 if s[1] else (s[0] + 1) * (s[0] + 2) // 2
+            for s in aux.shells(z)
+        )
+        for z in (8, 1)
+    )
+    stated = f"{aux.name} (functions per atom: H {hydrogen}, O {oxygen})"
+    for text in (
+        json.dumps(corr["components"]["certificate"]),
+        json.dumps(result.certificate),
+    ):
+        assert text.count(stated) == 3, text  # ri, scf ri-j and scf ri-k
+    total = oxygen + 2 * hydrogen
+    assert total == aux.n_functions(mol)
+    line = f'"accd": {aux.name}, aux_threshold 1e-4 Hartree, {total} functions'
+    assert line in run.stderr
+    [note] = [r for r in records if r["record"] == "generated_aux"]
+    assert line in note["text"]
 
 
 def test_bad_requests_are_refused():

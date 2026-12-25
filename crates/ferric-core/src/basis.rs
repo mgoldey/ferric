@@ -772,15 +772,15 @@ pub fn bundled_stem(name: &str) -> Option<&'static str> {
     registry_stem(&canonical_name(name))
 }
 
-/// The generated sets of this process, by registered name.
+/// The generated sets of this process, by name.
 static GENERATED: Mutex<std::collections::BTreeMap<String, BasisSet>> =
     Mutex::new(std::collections::BTreeMap::new());
 
 /// Make a generated auxiliary set ([`acd::generate`]) loadable by name with
-/// [`bundled`] for the rest of this process, and return that name:
-/// `<set name>#<content fingerprint>`, so two different sets never share one.
+/// [`bundled`] for the rest of this process, and return that name. It ends in
+/// the fingerprint of the set, so two different sets never share one.
 pub fn register_generated(set: BasisSet) -> String {
-    let name = canonical_name(&format!("{}#{}", set.name, set.content_fingerprint()));
+    let name = set.name.clone();
     GENERATED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
