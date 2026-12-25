@@ -186,6 +186,13 @@ fn every_local_kind_is_refused_before_the_scf_and_admitted_at_its_minimum() {
             riccati_gate,
         ),
         (
+            "rs_mp2_rpa_matched",
+            "rs-mp2-rpa",
+            format!("{MP2}{}subtraction = \"matched\"\n", local("1e-4")),
+            // the exact long-range ring checks its own plan after the SCF
+            Some("RS-MP2-RPA preflight"),
+        ),
+        (
             "rs_mp2_rpa_eps0",
             "rs-mp2-rpa",
             format!("{MP2}{}", local("0.0")),

@@ -231,6 +231,74 @@ def test_memory_and_disk_tiers_agree_bitwise(sys):
     assert run("memory") == run("disk")
 
 
+def _smoothstep_weights(x, eps, ratio):
+    g = np.sqrt(0.5 * (x**2 + _swap(x) ** 2))
+    u = np.clip(np.log(np.maximum(g, 1e-300) / eps) / np.log(ratio), 0.0, 1.0)
+    return u**3 * (10.0 - 15.0 * u + 6.0 * u**2)
+
+
+def test_switched_solve_matches_a_dense_solve(sys):
+    """`(w A w + (1 - w^2) D) y = w j` against numpy on every element."""
+    full = sys.full()
+    c, _ = sys.blocks(full)
+    x = c.to_dense()
+    eps, ratio = 1e-3, 4.0
+    w = full.switch_weights(c, eps, ratio)
+    wd = w.to_dense()
+    np.testing.assert_allclose(wd, _smoothstep_weights(x, eps, ratio), atol=1e-12)
+    assert ((wd > 0) & (wd < 1)).sum() > 50 and (wd == 0).sum() > 50
+    # the threshold pattern of the same cutoff holds every element with a weight
+    cut = full.with_threshold(c, eps)
+    np.testing.assert_array_equal(cut.project(w).to_dense(), wd)
+
+    foo, fvv = sys.sp.f_oo, sys.sp.f_vv
+    dv, do = np.diag(fvv), np.diag(foo)
+    den = (
+        dv[None, None, :, None]
+        + dv[None, None, None, :]
+        - do[:, None, None, None]
+        - do[None, :, None, None]
+    )
+
+    def dense_op(y):
+        t = wd * y
+        at = np.einsum("ac,ijcb->ijab", fvv, t) + np.einsum("ijac,cb->ijab", t, fvv)
+        at -= np.einsum("ik,kjab->ijab", foo, t) + np.einsum("ikab,kj->ijab", t, foo)
+        return wd * at + (1.0 - wd**2) * den * y
+
+    for pairs, weights, j in [
+        (full, w, c),
+        (cut, cut.project(w), cut.project(c)),
+    ]:
+        rhs = j.times(weights)
+        y, info = pairs.solve(rhs, rtol=1e-12, weights=weights)
+        assert info["converged"]
+        yd = y.to_dense()
+        # the dense residual, and nothing outside the weights' support
+        np.testing.assert_allclose(dense_op(yd), wd * x, atol=1e-11)
+        assert not yd[wd == 0].any()
+        back = pairs.matvec_switched(y, weights) - rhs
+        assert back.dot(back) < 1e-20 * rhs.dot(rhs)
+    plain, _ = full.solve(c, rtol=1e-12)
+    assert abs((plain - full.solve(c.times(w), weights=w)[0].times(w)).dot(c)) > 1e-5
+    one = full.blocks_from_dense(np.ones_like(x))
+    same, _ = full.solve(c, rtol=1e-12, weights=one)
+    np.testing.assert_array_equal(same.to_dense(), plain.to_dense())
+
+
+def test_bad_switch_weights_are_refused(sys):
+    full = sys.full()
+    c, _ = sys.blocks(full)
+    for eps, ratio in [(0.0, 3.0), (-1.0, 3.0), (1e-3, 1.0), (1e-3, float("nan"))]:
+        with pytest.raises(ValueError):
+            full.switch_weights(c, eps, ratio)
+    with pytest.raises(ValueError, match="0, 1"):
+        full.solve(
+            c,
+            weights=2.0 * full.blocks_from_dense(np.ones((4, 4) + (sys.sp.n_vir,) * 2)),
+        )
+
+
 @pytest.mark.needs_terf
 def test_terf_is_coulomb_minus_terfc(sys):
     pairs = _truncated(sys)

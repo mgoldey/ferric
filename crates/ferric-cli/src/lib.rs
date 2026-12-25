@@ -4368,6 +4368,13 @@ fn run_rs_mp2_rpa(
             ferric_rpa::rs_mp2_rpa::rs_mp2_lr_rpa_on(&dfbs, result, &rs_cfg)
                 .map_err(CliError::msg)?
         }
+        Some(LocalModel {
+            matched: Some(m), ..
+        }) => {
+            print_rs_frequency_grid(&rs_cfg, mol, result)?;
+            ferric_rpa::rs_mp2_rpa_matched::rs_mp2_lr_rpa_matched_on(&dfbs, result, &rs_cfg, m)
+                .map_err(CliError::msg)?
+        }
         Some(m) => {
             // eps and the PCG stop come from the shared `[local]` model; the
             // library route refuses what it cannot mask (terf, open shell).
@@ -4476,16 +4483,7 @@ fn print_rs_mp2_rpa_block(
         ferric_rpa::rs_mp2_rpa::Attenuator::Terf => ("terfc", "terf"),
     };
     println!("  E(MP2, Coulomb)      = {:>16.10} Hartree", r.e_mp2_full);
-    println!(
-        "  {:<20} = {:>16.10} Hartree",
-        format!("E(SR-MP2, {sr_name})"),
-        r.e_sr_mp2
-    );
-    println!(
-        "  {:<20} = {:>16.10} Hartree",
-        format!("E(LR-MP2, {lr_name})"),
-        r.e_lr_mp2
-    );
+    print_range_mp2(r, [lr_name, sr_name]);
     println!(
         "  {:<20} = {:>16.10} Hartree",
         format!("E(dMP2, {lr_name})"),
@@ -4499,7 +4497,9 @@ fn print_rs_mp2_rpa_block(
                 format!("E(dRPA, {lr_name})"),
                 r.e_drpa_lr.unwrap()
             );
-            println!("  E_corr naive (A)     = {:>16.10} Hartree   [diagnostic: misses SR×LR cross terms]", r.e_corr_naive.unwrap());
+            r.e_corr_naive.into_iter().for_each(|e| {
+                println!("  E_corr naive (A)     = {e:>16.10} Hartree   [diagnostic: misses SR×LR cross terms]");
+            });
             println!("  E_corr Δ-form (B)    = {:>16.10} Hartree", r.e_corr);
         }
         ferric_rpa::RsMp2RpaFormulation::CoupledRings => {
@@ -4523,12 +4523,15 @@ fn print_rs_mp2_rpa_block(
         );
     }
     println!("  Total energy         = {:>16.10} Hartree", r.total_energy);
-    let mut cert = ferric_rpa::certificate::rs_mp2_rpa_certificate(scf_cert, aux_name, rs_cfg);
-    if let Some(eps) = r.local_eps {
-        cert = ferric_rpa::certificate::with_rs_mp2_rpa_local(cert, eps);
-    }
+    let cert = ferric_rpa::certificate::with_rs_mp2_rpa_result(
+        ferric_rpa::certificate::rs_mp2_rpa_certificate(scf_cert, aux_name, rs_cfg),
+        r,
+    );
     let cert = print_certificate(&cert);
-    print_range_terms(r, [lr_name, sr_name]);
+    match &r.matched {
+        Some(m) => println!("  Local second order   : {m}"),
+        None => print_range_terms(r, [lr_name, sr_name]),
+    }
     if let Some(rl) = ferric_scf::runlog::log() {
         let mut detail = serde_json::json!({
             "e_mp2_full": r.e_mp2_full,
@@ -4545,6 +4548,7 @@ fn print_rs_mp2_rpa_block(
             "scf_converged": result.converged,
             "certificate": cert,
         });
+        add_matched_json(&mut detail, r);
         if scan {
             detail["omega_ang_inv"] = serde_json::json!(omega_ang_inv);
             if rs_cfg.attenuator == ferric_rpa::rs_mp2_rpa::Attenuator::Terf {
@@ -4558,6 +4562,36 @@ fn print_rs_mp2_rpa_block(
         }
         rl.result("rs-mp2-rpa", r.total_energy, detail);
     }
+}
+
+/// The MP2 energy of each range; the matched local form solves neither.
+fn print_range_mp2(r: &ferric_rpa::RsMp2RpaResult, [lr_name, sr_name]: [&str; 2]) {
+    if r.matched.is_some() {
+        return;
+    }
+    for (name, e) in [
+        (format!("E(SR-MP2, {sr_name})"), r.e_sr_mp2),
+        (format!("E(LR-MP2, {lr_name})"), r.e_lr_mp2),
+    ] {
+        println!("  {name:<20} = {e:>16.10} Hartree");
+    }
+}
+
+/// Add what a matched local run kept to the run-log entry of `r`.
+fn add_matched_json(detail: &mut serde_json::Value, r: &ferric_rpa::RsMp2RpaResult) {
+    let Some(m) = &r.matched else { return };
+    detail["e_dmp2_lr"] = serde_json::json!(r.e_dmp2_lr);
+    detail["local"] = serde_json::json!({
+        "subtraction": "matched",
+        "eps": m.local.eps,
+        "switch_ratio": m.local.switch_ratio,
+        "pairs": m.pairs,
+        "pairs_total": m.pairs_total,
+        "mean_domain": m.mean_domain,
+        "n_vir": m.n_vir,
+        "kept_fraction": m.kept_fraction,
+        "iterations": m.iterations,
+    });
 }
 
 /// One range's terms as run-log JSON (`null` for a ring that was not run).
@@ -6400,6 +6434,17 @@ fn local_drpa_memory(
         eps: model.smallest_eps(),
         diis: Some(diis),
     }))
+}
+
+/// The local `rs-mp2-rpa` under `model`: the pair solves of the matched
+/// subtraction, or the masked rings, whose dRPA is the largest part.
+fn local_rs_mp2_rpa_memory(
+    model: &config::LocalModel,
+) -> Result<Box<dyn ferric_mp2::local_memory::LocalMemoryModel>, CliError> {
+    match model.matched {
+        Some(m) => Ok(Box::new(m.memory())),
+        None => local_drpa_memory(model, ferric_mp2::local_operators::DRPA_DIIS_SUBSPACE),
+    }
 }
 
 /// The local LinLCCD under `model`, at its smallest ε.

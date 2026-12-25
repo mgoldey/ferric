@@ -3985,6 +3985,23 @@
       }
      ]
     },
+    "matvec_switched": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "x"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "weights"
+      }
+     ]
+    },
     "n_kept": {
      "kind": "attribute"
     },
@@ -4033,6 +4050,32 @@
        "default": "200",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "max_iter"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "weights"
+      }
+     ]
+    },
+    "switch_weights": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "x"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "eps"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "ratio"
       }
      ]
     },
@@ -5320,6 +5363,19 @@
     },
     "tier": {
      "kind": "attribute"
+    },
+    "times": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "w"
+      }
+     ]
     },
     "to_dense": {
      "kind": "method",
@@ -6732,6 +6788,9 @@
      "kind": "attribute"
     },
     "jk_label": {
+     "kind": "attribute"
+    },
+    "local": {
      "kind": "attribute"
     },
     "lr": {
@@ -17962,6 +18021,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "omega_bohr"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "local_matched_eps"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "local_switch_ratio"
    }
   ],
   "run_saddle": [

@@ -173,6 +173,7 @@ fn targets() -> Vec<Target> {
         t("rimp2+gpu", W_STO, "[method]\nkind = \"rimp2\"\n[gpu]\nmode = \"auto\"\n"),
         t("att-rimp2+terfc", W_STO, "[method]\nkind = \"att-rimp2\"\n[mp2]\natt_operator = \"terfc\"\natt_r0 = 1.05\n"),
         t("rs-mp2-rpa+terf", W_STO, "[method]\nkind = \"rs-mp2-rpa\"\n[mp2]\nattenuator = \"terf\"\n"),
+        t("rs-mp2-rpa+local", W_631, "[method]\nkind = \"rs-mp2-rpa\"\n[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\nsubtraction = \"matched\"\n"),
         t("laplace-mp2+cdd", W_STO, "[method]\nkind = \"laplace-mp2\"\n[mp2]\ncdd_tol = 0.0\n"),
         t("laplace-sos-mp2+ao-sparse", W_STO, "[method]\nkind = \"laplace-sos-mp2\"\n[mp2]\nsos_formulation = \"ao-sparse\"\ndomain_cutoff_bohr = 12.0\n"),
         t("drpa+local", W_631, "[method]\nkind = \"drpa\"\n[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n"),
@@ -715,6 +716,8 @@ fn keys() -> Vec<Key> {
         key!("local", "lambda_boys", "weight of the energy term in the occupied localization", |c| c.when(c.local() && c.is(&["rimp2", "att-rimp2", "opmp3"]), v(ferric_mo::boys::LAMBDA_BOYS_DEFAULT), "only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2, opmp3)")),
         key!("local", "cg_energy_target", "stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or \"strict\" (relres 1e-6 tightened to a 1e-10 Ha bound)", |c| c.when(c.local_mp2(), v(ferric_mp2::lmp2_amplitude::LMP2_CG_ENERGY_TARGET_DEFAULT), "only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2)")),
         key!("local", "mask_certificate", "bound the energy of the dropped amplitudes", |c| c.when(c.local_mp2() && !c.local_direct(), n("false"), "only with scheme = \"amplitude-threshold\" in core (rimp2, att-rimp2)")),
+        key!("local", "subtraction", "per-range | matched: the long-range second order of rs-mp2-rpa", |c| c.when(c.local() && c.is(&["rs-mp2-rpa"]), s("per-range"), "rs-mp2-rpa with scheme = \"amplitude-threshold\" only")),
+        key!("local", "switch_ratio", "width of the smooth cutoff, as a multiple of eps", |c| c.when(c.on("local", "subtraction", "matched"), v(ferric_rpa::rs_mp2_rpa_matched::SWITCH_RATIO_DEFAULT), "only with subtraction = \"matched\" (rs-mp2-rpa)")),
         // ---- [cc] / [eom]
         key!("cc", "ladder", "particle-particle ladder: auto | dense | ri", |_| s("auto")),
         key!("cc", "fno_threshold", "frozen natural orbitals: keep MP2 natural virtuals with occupation >= this, add DeltaMP2 (0 = all)", |c| if c.is(&["eom-ccsd"]) { Off("ccsd and ccsd(t) only") } else { Unset("1e-5", "the canonical virtual space; exclusive with fno_retained") }),

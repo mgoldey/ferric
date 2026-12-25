@@ -169,6 +169,8 @@ mask_certificate = false        # bound the energy of the dropped amplitudes
 # virtual_tau_loose: sparsity threshold of its intermediates; not read here: only with virtual_space = "local"
 # virtual_solve_radius: radius of its local solves, Bohr; not read here: only with virtual_space = "local"
 # virtual_boys_tau: threshold of its Boys step; not read here: only with virtual_space = "local"
+# subtraction: per-range | matched: the long-range second order of rs-mp2-rpa; not read here: rs-mp2-rpa with scheme = "amplitude-threshold" only
+# switch_ratio: width of the smooth cutoff, as a multiple of eps; not read here: only with subtraction = "matched" (rs-mp2-rpa)
 
 [ri]
 metric = "coulomb"  # coulomb | erfc

@@ -166,6 +166,8 @@ scheme = "none"  # none | amplitude-threshold
 # lambda_boys: weight of the energy term in the occupied localization; not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
 # cg_energy_target: stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or "strict" (relres 1e-6 tightened to a 1e-10 Ha bound); not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2)
 # mask_certificate: bound the energy of the dropped amplitudes; not read here: only with scheme = "amplitude-threshold" in core (rimp2, att-rimp2)
+# subtraction: per-range | matched: the long-range second order of rs-mp2-rpa; not read here: rs-mp2-rpa with scheme = "amplitude-threshold" only
+# switch_ratio: width of the smooth cutoff, as a multiple of eps; not read here: only with subtraction = "matched" (rs-mp2-rpa)
 
 [memory]
 storage = "auto"  # tensor storage: auto | memory | disk | recompute

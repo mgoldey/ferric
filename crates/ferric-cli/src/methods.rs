@@ -616,9 +616,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             ..Keys::NONE
         }),
         logs_result: true,
-        local_memory: Some(|_, model, _, _| {
-            crate::local_drpa_memory(model, ferric_mp2::local_operators::DRPA_DIIS_SUBSPACE)
-        }),
+        local_memory: Some(|_, model, _, _| crate::local_rs_mp2_rpa_memory(model)),
         energy: Some(Energy::OnReference(|r| {
             crate::run_rs_mp2_rpa(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
         })),

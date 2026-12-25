@@ -410,6 +410,15 @@ the files only.
   `BasisSet.generate_aux(basis_set, mol, kind="accd", aux_threshold=1e-5)`, and
   `BasisSet.name`. No run uses a generated set unless it is named; the warning
   about an orbital basis without a matched fitting set now mentions it.
+- **Local second order for `rs-mp2-rpa` with an exact long-range dRPA.**
+  `[local] subtraction = "matched"` (Python `local_matched_eps=`) solves the MP2
+  energy and the subtracted long-range second-order term in localized orbitals
+  on one set of kept amplitudes, so a dropped distant pair loses only its
+  short-range and exchange energy. It takes the erf and the terf split, closed
+  shell and formulation `delta-lr`. `switch_ratio` (`local_switch_ratio=`) sets
+  the width of the smooth cutoff, which leaves no step along a geometry path;
+  `eps = 0` is the exact energy. Off unless named. In Python,
+  `LocalPairs.switch_weights` gives the element weights.
 - **A Cartesian fitting set no longer aborts the process** where libint2 has
   only spherical auxiliary functions, as in the published wheels, and neither
   does an auxiliary shell above the library's angular-momentum limit: both are
