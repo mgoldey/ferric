@@ -35,7 +35,12 @@ the files only.
   `jk = "rsgdf"`** (they had no effect, with a warning). The fitted tensor of an
   energy lives in memory, on disk or recomputed, with the same bits, and the
   certificate names where it went. With too little memory it leaves memory by
-  itself. Forces, stress, k-point meshes and `jk = "dense"` keep theirs in memory.
+  itself. Forces, stress, k-point meshes and `jk = "dense"` keep theirs in memory,
+  and warn that a named `scratch_dir` does nothing for them. As in the molecular
+  methods, `storage = "disk"` with too little free space in the scratch directory
+  is refused; such a periodic run used to ignore the key. The message gives the
+  space needed and free, and the remedies: another `scratch_dir`, or no `storage`
+  key.
 - **Rust: the orbital transforms, metric and three-index factors, Boys
   localization, pair domains and pair natural orbitals moved from `ferric-mp2` to
   the new crate `ferric-mo`.** `ferric-mp2` does not re-export them. The input
