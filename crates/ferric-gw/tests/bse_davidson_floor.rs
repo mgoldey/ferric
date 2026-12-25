@@ -81,7 +81,7 @@ fn matrix_free_bse_needs_its_gw_step_and_the_subspace() {
         let opts = BseOptions {
             solver: BseSolver::Davidson {
                 n_roots: N_ROOTS,
-                settings: settings.clone(),
+                settings,
             },
             pcm: None,
         };
