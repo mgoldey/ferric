@@ -356,6 +356,7 @@ dependencies = [
  "ferric-integrals",
  "ferric-md",
  "ferric-mm",
+ "ferric-mo",
  "ferric-mp2",
  "ferric-pbc",
  "ferric-pcm",
@@ -602,6 +603,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferric-mo"
+version = "0.1.0"
+dependencies = [
+ "ferric-core",
+ "ferric-integrals",
+ "ferric-scf",
+ "ferric-tensors",
+ "ferric-testkit",
+ "ndarray",
+ "ndarray-linalg",
+ "rayon",
+]
+
+[[package]]
 name = "ferric-mp2"
 version = "0.1.0"
 dependencies = [
@@ -609,6 +624,7 @@ dependencies = [
  "ferric-d3",
  "ferric-dft",
  "ferric-integrals",
+ "ferric-mo",
  "ferric-quadrature",
  "ferric-scf",
  "ferric-solve",

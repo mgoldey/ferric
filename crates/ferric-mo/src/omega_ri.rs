@@ -1,8 +1,8 @@
 //! omega-RI: density fitting in the erfc-attenuated Coulomb metric.
 //!
 //! The one fit module shared by every omega-RI method in ferric: canonical
-//! omega-RI-MP2 ([`crate::rimp2::ri_mp2_fitted`]), omega-RI-CDD-MP2 and its
-//! SOS variant ([`crate::omega_ri_cdd`]), and omega-RI RPA
+//! omega-RI-MP2 (`ferric_mp2::rimp2::ri_mp2_fitted`), omega-RI-CDD-MP2 and its
+//! SOS variant (`ferric_mp2::omega_ri_cdd`), and omega-RI RPA
 //! (`ferric_rpa::omega_ri`). Each of them only changes how the dressed
 //! 3-index tensor `B` is built; the energy code downstream is unchanged.
 //!

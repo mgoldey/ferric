@@ -45,7 +45,7 @@ pub fn rotated_three_index_basis(
 /// Resident-bytes ceiling for the raw (P|μν) tensor during MO transforms.
 ///
 /// Resolves via [`ferric_core::memory::resolve_budget_bytes`]: `explicit`
-/// (from [`RiMp2Config::memory_budget_bytes`]) is honored unless an env override
+/// (from `RiMp2Config::memory_budget_bytes` (ferric-mp2)) is honored unless an env override
 /// (`FERRIC_MEM_BUDGET_GB` / legacy vars) wins; otherwise auto 0.8×RAM, then a
 /// 2 GiB fallback. Passing `None` reproduces the pure-env/auto chain.
 pub fn eri3_budget_bytes(explicit: Option<usize>) -> usize {
@@ -109,7 +109,7 @@ fn mo_ov_block_rows(naux: usize, nao: usize, ov: usize, budget: usize) -> usize 
 /// second full-size dressed copy. Exactness: the same contraction as
 /// `v_inv_sqrt.dot(transform_3center(eri3_tensor(..), c_left, c_right))`,
 /// reordered per aux-block, not approximated.
-pub(crate) fn eri3_mo_block_dressed(
+pub fn eri3_mo_block_dressed(
     src: &mut ThreeIndexSource,
     v_inv_sqrt: &Array2<f64>,
     c_left: &Array2<f64>,
@@ -138,7 +138,7 @@ pub(crate) fn eri3_mo_block_dressed(
 /// caller's `[band_p0, band_p1)` output band — this function is now a thin
 /// `(c_left, c_right) = (c_occ, c_vir)`-shaped wrapper kept for its existing
 /// callers/name.
-pub(crate) fn eri3_mo_block_dressed_band(
+pub fn eri3_mo_block_dressed_band(
     src: &mut ThreeIndexSource,
     v_inv_sqrt: &Array2<f64>,
     c_left: &Array2<f64>,

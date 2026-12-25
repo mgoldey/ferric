@@ -4,7 +4,8 @@
 //! - [`crate::oo_rimp2`] -- Orbital-optimized RI-MP2 with analytic gradients and Cayley rotations
 //! - [`crate::canonical`] -- Canonical MP2 via full 4-center AO-to-MO transformation (for validation)
 //! - [`crate::gradient`] -- RI-MP2 nuclear gradient via finite differences
-//! - [`crate::mo_transform`] -- AO-to-MO integral transformation utilities
+//!
+//! The AO→MO passes and dressed factors these are built from are in ferric-mo.
 
 // op_ref: ndarray expressions like `4.0 * &jz - &kz - &kz.t()` reference `kz`
 // because it is reused (`.t()`) on the same line; dropping `&` would move it.
@@ -40,8 +41,6 @@ pub mod local_pairs;
 /// Ring-CCD family: rCCD, drCCD amplitude solvers.
 pub mod rccd_family;
 
-/// The exact AO integrals `(mn|ls)` as a tensor in memory, on disk or recomputed.
-pub mod ao_eri;
 /// Analytic nuclear gradient of attenuated (erfc) RI-MP2 on a Coulomb RHF.
 pub mod att_rimp2_gradient;
 /// Attenuated MP2 + VV10 nonlocal correlation combination.
@@ -66,7 +65,6 @@ pub mod ff_polar;
 pub mod gradient;
 /// Memory pre-flight of the MP2 gradients on an RI-JK reference.
 pub mod gradient_memory;
-pub mod intermediates;
 /// hh / pp ladder application on the ragged pair-block pattern (LinLCCD).
 pub mod ladders;
 /// Laplace-transform SOS-MP2 (MO, AO, and AO-sparse formulations).
@@ -80,21 +78,12 @@ pub mod lmp2_direct;
 pub mod lmp2_pair_skip;
 /// Pair natural orbital (PNO) construction and truncation.
 pub mod local_pno;
-pub mod metric;
-pub mod metric_factor;
-/// One AO-to-MO pass for every dressed RI factor a method needs.
-pub mod mo_factors;
-pub mod mo_rows;
-pub mod mo_stream;
-/// AO-to-MO integral transformation utilities.
-pub mod mo_transform;
 /// Third-order Moller-Plesset perturbation theory (MP3).
 pub mod mp3;
 /// MPI-distributed RI-MP2 (aux-band striping across ranks).
 pub mod mpi_rimp2;
-/// Orbital-optimized RI-MP2 with analytic gradients and Cayley rotations.
-pub mod omega_ri;
 pub mod omega_ri_cdd;
+/// Orbital-optimized RI-MP2 with analytic gradients and Cayley rotations.
 pub mod oo_rimp2;
 /// OO-RI-MP2 analytical nuclear gradient.
 pub mod oo_rimp2_gradient;
@@ -112,17 +101,10 @@ pub mod optimize;
 pub(crate) mod orbital_gradient_gemm;
 /// Cayley/exponential orbital rotation helpers for OO-MP2.
 pub mod orbital_rotation;
-/// Occupied-pair integral blocks `(ia|jb)` one pair at a time, from store panels.
-pub mod ov_pairs;
-pub mod ov_store;
-pub mod pair_blocks;
 /// Projected atomic orbital (PAO) domain construction for local correlation.
 pub mod pair_domains;
 /// Energy-based pair screening for local correlation methods.
 pub mod pair_energy_screen;
-/// Dressed RI factors as memory/disk/recompute panels, shared by the
-/// amplitude methods.
-pub mod panel_contract;
 /// Where the attenuated methods' parameters were fitted, and the notices of a
 /// run outside that setting.
 pub mod parameter_fit;
@@ -137,8 +119,6 @@ pub mod rimp2_gpu;
 pub mod scs;
 /// Analytic gradient of SCS-MP2(2terfc), closed and open shell.
 pub mod scs_2terfc_gradient;
-/// Spin-orbital integral/amplitude helpers for closed-shell references.
-pub mod spinorbital;
 /// Spin-orbital integral/amplitude helpers for unrestricted references.
 pub mod spinorbital_u;
 pub mod terfc_r0;
@@ -160,3 +140,8 @@ pub(crate) mod vvhv_bsr;
 pub mod vvhv_local;
 /// Z-vector response equations for MP2 relaxed density and gradients.
 pub mod zvector;
+
+pub use ferric_mo::{
+    ao_eri, intermediates, metric, metric_factor, mo_factors, mo_rows, mo_stream, mo_transform,
+    omega_ri, ov_pairs, ov_store, pair_blocks, panel_contract, spinorbital,
+};

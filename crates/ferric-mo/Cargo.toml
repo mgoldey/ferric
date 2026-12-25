@@ -1,0 +1,23 @@
+[package]
+name = "ferric-mo"
+version = "0.1.0"
+license.workspace = true
+edition = "2021"
+description = "Orbital transforms and dressed three-index factors shared by the correlated methods"
+
+[lints]
+workspace = true
+
+# Between ferric-scf (whose results it reads) and the correlated methods, which
+# all build their factors here. Nothing in it is an energy.
+[dependencies]
+ferric-core = { path = "../ferric-core" }
+ferric-integrals = { path = "../ferric-integrals" }
+ferric-scf = { path = "../ferric-scf" }
+ferric-tensors = { path = "../ferric-tensors" }
+ndarray = { workspace = true, features = ["rayon"] }
+ndarray-linalg = { workspace = true }
+rayon = { workspace = true }
+
+[dev-dependencies]
+ferric-testkit = { path = "../ferric-testkit" }

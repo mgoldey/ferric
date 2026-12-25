@@ -31,7 +31,7 @@ const PAIR_COLUMNS: usize = 256;
 /// form `g_i` in: whole orbitals, at least [`PAIR_COLUMNS`] columns, a multiple
 /// of the dressing's blocks. The orbitals held at once (all, or a panel off
 /// memory) then change no GEMM.
-pub(crate) fn pair_grid(nocc: usize, nvir: usize) -> Grid {
+pub fn pair_grid(nocc: usize, nvir: usize) -> Grid {
     Grid::of_items(nocc, nvir, PAIR_COLUMNS)
 }
 
@@ -59,7 +59,7 @@ pub(crate) fn pair_gemm(
 }
 
 /// `b_iᵀ b_r` by [`pair_gemm`].
-pub(crate) fn pair_block(
+pub fn pair_block(
     b_i: &ndarray::ArrayView2<'_, f64>,
     b_r: &ndarray::ArrayView2<'_, f64>,
     right: (usize, usize),

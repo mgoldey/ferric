@@ -85,7 +85,7 @@ pub fn mo_side_alloc_bytes(naux: usize, nocc: usize, nvir: usize, include_b_vv: 
 /// Inert when no pool is installed — the trivial limit that keeps the
 /// unbudgeted path bit-identical, pinned by
 /// `tests/mwe_mp2_pool_is_inert_without_a_pool.rs`.
-pub(crate) fn charge_mo_side(
+pub fn charge_mo_side(
     label: &str,
     bytes: usize,
 ) -> Result<ferric_core::memory::pool::Reservation, FerricError> {
@@ -119,16 +119,13 @@ pub(crate) fn charge_mo_side(
 ///    the pre-migration tree at `budget_gb = 0.05`. Per the standing decision
 ///    ("THE MIGRATION MUST NOT REFUSE A JOB THAT THE CURRENT TREE
 ///    COMPLETES"), it is soft and reported.
-pub(crate) fn charge_mo_side_soft(
-    label: &str,
-    bytes: usize,
-) -> ferric_core::memory::pool::Reservation {
+pub fn charge_mo_side_soft(label: &str, bytes: usize) -> ferric_core::memory::pool::Reservation {
     ferric_core::memory::pool::try_reserve_global(label, bytes)
         .unwrap_or_else(|| ferric_core::memory::pool::Reservation::inert(label))
 }
 
 /// One energy-loop worker's `g_i` transient: the `i = 0` block
-/// `(nvir, nocc·nvir)` of [`spin_components_from_b_ov_kappa_cpu`].
+/// `(nvir, nocc·nvir)` of `ferric_mp2::rimp2::spin_components_from_b_ov_kappa_cpu`.
 pub fn mo_side_worker_bytes(nocc: usize, nvir: usize) -> usize {
     nocc.saturating_mul(nvir)
         .saturating_mul(nvir)
@@ -154,7 +151,7 @@ pub fn u_mo_side_worker_bytes(nocc_a: usize, nvir_a: usize, nocc_b: usize, nvir_
 /// ([`crate::mo_factors::ov_panels`]; both spins of U-RI-MP2 share one plan)
 /// and the widths that go with it.
 #[derive(Clone, Debug)]
-pub(crate) struct OvStorePlan {
+pub struct OvStorePlan {
     /// Per factor, parallel to the shapes it was decided for; the panel height
     /// (shared) is also the occupied orbitals per AO pass of the build.
     pub residency: Vec<Residency>,
@@ -181,7 +178,7 @@ pub(crate) struct OvStorePlan {
 /// The AO source the factors of an [`OvStorePlan`] are streamed from: its
 /// shape and the aux rows per MO chunk of its stream.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct OvSource {
+pub struct OvSource {
     pub naux: usize,
     pub nao: usize,
     pub chunk: usize,
@@ -191,7 +188,7 @@ impl OvStorePlan {
     /// Decide the factors of `shapes` (`(naux, nocc, nvir)` each) against
     /// `budget`, beside one closed-shell pair-loop worker's `g_i`
     /// (`nocc·nvir²` of the widest factor).
-    pub(crate) fn decide(
+    pub fn decide(
         label: &str,
         shapes: &[(usize, usize, usize)],
         budget: usize,
@@ -209,7 +206,7 @@ impl OvStorePlan {
     /// narrower one keeps the bits and forms its blocks in scratch, which
     /// [`beside_source`](Self::beside_source) takes off the source's budget and
     /// [`charge`](Self::charge) counts.
-    pub(crate) fn decide_with(
+    pub fn decide_with(
         label: &str,
         shapes: &[(usize, usize, usize)],
         per_worker: usize,
@@ -242,7 +239,7 @@ impl OvStorePlan {
     }
 
     /// Occupied orbitals per panel (all of a factor that has fewer).
-    pub(crate) fn panel_rows(&self) -> usize {
+    pub fn panel_rows(&self) -> usize {
         self.residency
             .iter()
             .map(|r| r.panel_rows)
@@ -254,7 +251,7 @@ impl OvStorePlan {
     /// occupied orbitals wherever one block fits, for factors built on that
     /// grid ([`crate::mo_factors::MoPair::on_left_grid`]). The caller records
     /// the choice ([`crate::mo_factors::note_grid_panels`]).
-    pub(crate) fn decide_on_grid(
+    pub fn decide_on_grid(
         label: &str,
         shapes: &[(usize, usize, usize)],
         per_worker: usize,
@@ -358,7 +355,7 @@ impl OvStorePlan {
     /// each regeneration holds an MO chunk and (at one panel, which the
     /// decision does not charge) the producer's output: those and the source
     /// come off the room the extra workers take.
-    pub(crate) fn beside_source(
+    pub fn beside_source(
         mut self,
         src: OvSource,
         budget: usize,
@@ -457,7 +454,7 @@ impl OvStorePlan {
     }
 
     /// For panels that no [`crate::mo_factors::ov_pair_loop`] reads.
-    pub(crate) fn without_pair_loop(self) -> Self {
+    pub fn without_pair_loop(self) -> Self {
         Self {
             pair_loop: false,
             ..self
@@ -491,7 +488,7 @@ impl OvStorePlan {
     }
 
     /// Bytes the run holds at one worker, the fill of cut panels included.
-    pub(crate) fn held_bytes(&self) -> usize {
+    pub fn held_bytes(&self) -> usize {
         self.floor_bytes.saturating_add(self.cut_bytes)
     }
 
@@ -507,13 +504,13 @@ impl OvStorePlan {
     /// Debit the process pool for the plan's one-worker peak, SOFT as the
     /// aux-major lane's `b_ov` charge (a job the budget admits is not refused
     /// for what the ledger holds elsewhere).
-    pub(crate) fn charge(&self, label: &str) -> ferric_core::memory::pool::Reservation {
+    pub fn charge(&self, label: &str) -> ferric_core::memory::pool::Reservation {
         charge_mo_side_soft(label, self.held_bytes())
     }
 
     /// Occupied orbitals per pair-loop wave: the admitted run width, and off
     /// memory no more than a panel.
-    pub(crate) fn wave(&self, b: &Panels<'_>, what: &'static str) -> usize {
+    pub fn wave(&self, b: &Panels<'_>, what: &'static str) -> usize {
         let run = self.width.run_width(what);
         match b.tier() {
             Tier::Memory => run,

@@ -24,10 +24,7 @@ use ndarray_linalg::{Cholesky, Eigh, UPLO};
 /// fail, and that surfaces as an error. That is the documented "this omega_m is
 /// unusable" signal (`metric_attenuation_gate` records it as such), where
 /// the explicit inverse used to return a numerically meaningless matrix.
-pub(crate) fn solve_metric_system(
-    v: &Array2<f64>,
-    rhs: &Array2<f64>,
-) -> Result<Array2<f64>, FerricError> {
+pub fn solve_metric_system(v: &Array2<f64>, rhs: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
     use ndarray_linalg::{Diag, SolveTriangular};
     with_blas_threads(opt_in_blas_threads(), || {
         let l = v.cholesky(UPLO::Lower).map_err(|e| {

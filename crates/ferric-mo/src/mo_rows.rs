@@ -14,7 +14,7 @@ use ndarray::Array2;
 /// qc=256, nao=nmo=80 (work=256*80²=1,638,400) serial 19.4ms vs rayon
 /// 7.2ms — a clean ~2.7x win. The threshold sits an order of magnitude above
 /// the small-noisy point and well below the large-clean-win point.
-pub(crate) const PAR_MO_TRANSFORM_WORK_THRESHOLD: usize = 200_000;
+pub const PAR_MO_TRANSFORM_WORK_THRESHOLD: usize = 200_000;
 
 /// Aux-row chunk for the streamed MO transform + metric dressing. Caps the
 /// MO-transformed transient at `MO_STREAM_CHUNK · width · 8` bytes regardless
@@ -73,7 +73,7 @@ pub(crate) struct DressRows {
 
 impl DressRows {
     /// GEMMs of [`DRESS_ROWS`] output rows, for an output held whole.
-    pub(crate) fn of(m: &Array2<f64>) -> Self {
+    pub fn of(m: &Array2<f64>) -> Self {
         Self::of_height(m, DRESS_ROWS)
     }
 
@@ -96,7 +96,7 @@ impl DressRows {
     /// `[band_p0, band_p1)` that can be nonzero for this chunk: one GEMM per
     /// block of `height` rows and `tile` columns, the column tiles over
     /// the rayon pool.
-    pub(crate) fn chunk(
+    pub fn chunk(
         &self,
         (m, tile): (&Array2<f64>, usize),
         (band_p0, band_p1): (usize, usize),
@@ -126,12 +126,12 @@ impl DressRows {
 /// `(qc, nleft·nright)`.
 ///
 /// The per-row kernel of [`crate::mo_stream::stream_dressed_mo_band`] and of the MPI
-/// aux-band fill (`crate::mpi_rimp2`): each row is two BLAS3 products on its
+/// aux-band fill (`ferric_mp2::mpi_rimp2`): each row is two BLAS3 products on its
 /// own AO slab and writes its own output row, so a row's bits do not depend
 /// on which other rows share the call, the chunking, or the thread count.
 /// Above [`PAR_MO_TRANSFORM_WORK_THRESHOLD`] the rows fan out over rayon with
 /// BLAS pinned to one thread.
-pub(crate) fn mo_transform_rows(
+pub fn mo_transform_rows(
     rows: ndarray::ArrayView3<'_, f64>,
     c_left: &Array2<f64>,
     c_right: &Array2<f64>,

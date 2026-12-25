@@ -68,7 +68,7 @@ impl RpaIntermediates {
 ///
 /// `spaces` are those of `scf` (`ScfResult::orbital_spaces`).
 /// `memory_budget_bytes` bounds the AO three-index source; `None` resolves it
-/// as [`RiMp2Config::memory_budget_bytes`] does.
+/// as `RiMp2Config::memory_budget_bytes` (ferric-mp2) does.
 pub fn compute_rpa_intermediates_spin(
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
@@ -241,8 +241,8 @@ fn intermediates_of_space(
 /// error the `_charge` field pattern exists to prevent.
 ///
 /// So the charge is taken by the CALLERS inside this crate that hold the
-/// tensor for a known span -- [`crate::u_rimp2::u_ri_mp2`] and
-/// [`crate::u_rimp2::compute_u_mp2_amplitudes`], both of which hold BOTH spins
+/// tensor for a known span -- `ferric_mp2::u_rimp2::u_ri_mp2` and
+/// `ferric_mp2::u_rimp2::compute_u_mp2_amplitudes`, both of which hold BOTH spins
 /// at once and charge them together. The AO 3-index tensor this function
 /// builds IS charged, by `ThreeIndexSource` in ferric-integrals.
 ///

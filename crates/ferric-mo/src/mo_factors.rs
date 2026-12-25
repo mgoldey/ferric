@@ -221,7 +221,7 @@ impl<'a> DressStream<'a> {
     /// Output rows `band` of the dressing `m` (`(nout, naux)`, `MᵀM = V⁻¹`
     /// or its signed/eigen analogue), k-blocked in global aux chunks of
     /// `chunk` rows.
-    pub(crate) fn new(
+    pub fn new(
         m: &'a Array2<f64>,
         pairs: &'a [MoPair<'a>],
         band: (usize, usize),
@@ -302,7 +302,7 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
     /// Feed the AO rows `(n, nao, nao)` whose first global aux index is `q0`.
     /// Rows must arrive in order without gaps. Pairs sharing `c_left` share
     /// its half-transform, so their MO rows are formed together.
-    pub(crate) fn feed(&mut self, q0: usize, ao: ArrayView3<'_, f64>) -> Result<(), FerricError> {
+    pub fn feed(&mut self, q0: usize, ao: ArrayView3<'_, f64>) -> Result<(), FerricError> {
         let pairs = self.pairs;
         let whole = |k: usize, r: std::ops::Range<usize>| {
             let rows = ao.slice(s![r, .., ..]);
@@ -405,7 +405,7 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
     }
 
     /// The dressed blocks `(band rows, width)`, one per pair, in pair order.
-    pub(crate) fn finish(mut self) -> Vec<ArrayBase<S, Ix2>> {
+    pub fn finish(mut self) -> Vec<ArrayBase<S, Ix2>> {
         self.flush();
         self.out
     }
@@ -441,7 +441,7 @@ pub fn usable_source_budget(
 }
 
 /// Two blocks of [`MIN_SPLIT_SOURCE_ROWS`] raw aux rows, or the whole tensor.
-pub(crate) fn least_source_bytes(naux: usize, nao: usize) -> usize {
+pub fn least_source_bytes(naux: usize, nao: usize) -> usize {
     (2 * MIN_SPLIT_SOURCE_ROWS)
         .min(naux)
         .saturating_mul(nao)
@@ -619,7 +619,7 @@ pub fn dressed_mo_blocks_dense(
 /// column): `m · mo`, k-blocked in global aux chunks of `chunk` rows, `tile`
 /// columns per GEMM (those of the pair's [`MoPair::dress_grid`], for the bits
 /// of [`dressed_mo_blocks`]).
-pub(crate) fn dress_mo_rows(
+pub fn dress_mo_rows(
     m: &Array2<f64>,
     mo: ArrayView2<'_, f64>,
     (chunk, tile): (usize, usize),
@@ -726,7 +726,7 @@ pub fn rows_residency(
 /// A tensor that leaves memory (the storage policy can move one that fits) is
 /// read in panels, and its height is then the one whose live panels fit. Only
 /// for a tensor on a fixed grid of rows, whose bits do not follow the height.
-pub(crate) fn rows_placement(
+pub fn rows_placement(
     label: &str,
     shape: RowPanelShape,
     resident: usize,
@@ -746,7 +746,7 @@ pub(crate) fn rows_placement(
 
 /// `budget` narrowed to what the pool has free beside `charged` bytes of it
 /// that this run already holds.
-pub(crate) fn budget_in_pool(budget: usize, charged: usize) -> usize {
+pub fn budget_in_pool(budget: usize, charged: usize) -> usize {
     match ferric_core::memory::pool::global_available_bytes() {
         Some(free) => budget.min(charged.saturating_add(free)),
         None => budget,
@@ -761,7 +761,7 @@ impl RowPanelShape {
     /// The least bytes [`place_rows`] admits under `policy`: the whole tensor
     /// in memory, else its lowest panels. A recomputed panel has none being read
     /// ahead of it, so one fewer is live than on disk.
-    pub(crate) fn least_bytes(&self, policy: ferric_tensors::store::StoragePolicy) -> usize {
+    pub fn least_bytes(&self, policy: ferric_tensors::store::StoragePolicy) -> usize {
         use ferric_tensors::store::StoragePolicy;
         let whole = self.rows.saturating_mul(self.row_bytes());
         let panels = |live: usize| {
@@ -1353,7 +1353,7 @@ fn stored_panel<'a>(
 /// `f(k, l, panel k, panel l)` for every pair of panels `k <= l` of `p`, `k`
 /// ascending and `l` within it: borrowed in memory, else panel `k` is read or
 /// regenerated once and held while the `l` pass by (two panels live).
-pub(crate) fn for_each_panel_pair(
+pub fn for_each_panel_pair(
     p: &mut Panels<'_>,
     mut f: impl FnMut(usize, usize, &[f64], &[f64]),
 ) -> Result<(), FerricError> {
