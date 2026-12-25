@@ -149,7 +149,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         ),
     ),
     "BOvPanels": _s("naux nov tier width"),
-    "BasisSet": _s(""),
+    "BasisSet": _s("name"),
     "BoltzmannWeights": _s(
         (
             "kt_hartree min_index partition_function relative_energies "
