@@ -690,23 +690,30 @@ mod tests {
     fn the_energy_is_the_point_order_sum_at_every_pool_size() {
         let f = water();
         let points: Vec<f64> = (0..11).map(|k| 0.013 * 1.9f64.powi(k)).collect();
-        let weights: Vec<f64> = points.iter().map(|t| 0.37 * t).collect();
-        let terms: Vec<f64> = (0..points.len())
-            .map(|k| energy(&f, &points[k..=k], &weights[k..=k], None))
-            .collect();
         let serial = |r: &[f64]| r.iter().fold(0.0, |a, b| a + b);
-        let want = serial(&terms);
+        // Some split into two or three groups must have other bits, or the
+        // comparison below shows nothing. The last bits of the terms vary with
+        // the CPU, so the weights are the first of 40 sets with such a split.
+        let tells_groupings_apart = |terms: &[f64]| {
+            let (n, want) = (terms.len(), serial(terms));
+            (1..n).any(|j| {
+                (j + 1..=n).any(|k| {
+                    let tail = serial(&terms[j..k]) + serial(&terms[k..]);
+                    (serial(&terms[..j]) + tail).to_bits() != want.to_bits()
+                })
+            })
+        };
+        let (weights, want) = (0..40)
+            .find_map(|trial| {
+                let scale = 0.37 + 0.01 * f64::from(trial);
+                let weights: Vec<f64> = points.iter().map(|t| scale * t).collect();
+                let terms: Vec<f64> = (0..points.len())
+                    .map(|k| energy(&f, &points[k..=k], &weights[k..=k], None))
+                    .collect();
+                tells_groupings_apart(&terms).then(|| (weights, serial(&terms)))
+            })
+            .expect("no set of weights tells one grouping from another");
         assert!(want < -1e-3, "vacuous energy {want:e}");
-        // Not vacuous: some split into two or three groups has other bits. The
-        // last bits of the terms vary with the CPU, and ten two-way splits
-        // alone can all round alike.
-        let n = terms.len();
-        let grouped =
-            |j: usize, k: usize| serial(&terms[..j]) + (serial(&terms[j..k]) + serial(&terms[k..]));
-        assert!(
-            (1..n).any(|j| (j + 1..=n).any(|k| grouped(j, k).to_bits() != want.to_bits())),
-            "these terms cannot tell one grouping from another"
-        );
         for threads in [1, 2, 3, 8] {
             for _ in 0..5 {
                 let got = in_pool(threads, || energy(&f, &points, &weights, None));
