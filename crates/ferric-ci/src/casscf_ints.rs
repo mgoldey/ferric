@@ -14,7 +14,7 @@
 //! peak is the half-transformed block `(mn|vw)`, `nbas^2 n_act^2` doubles.
 //!
 //! [`CasScfIntegrals::Dense`] keeps the full `nbas^4` AO block
-//! ([`ferric_mp2::ao_eri::AoEri`]: in memory, on scratch disk, or recomputed
+//! ([`ferric_mo::ao_eri::AoEri`]: in memory, on scratch disk, or recomputed
 //! on every read, as `[memory] storage` and the budget decide) and contracts
 //! it by parallel GEMVs (`dense_jk`) and quarter-transform GEMMs, one panel of
 //! its first index at a time. It is the test oracle for the direct route. The
@@ -40,7 +40,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::engine_pool::EnginePool;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::ao_eri::AoEri;
+use ferric_mo::ao_eri::AoEri;
 use ferric_scf::screening::SchwarzBounds;
 use ferric_tensors::store::{Residency, StoreWant};
 use ndarray::{Array2, ArrayView2};

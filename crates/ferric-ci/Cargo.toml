@@ -11,8 +11,8 @@ workspace = true
 ferric-core = { path = "../ferric-core" }
 ferric-integrals = { path = "../ferric-integrals" }
 # Reuses ferric_mo::ao_eri::AoEri (the AO ERIs in memory, on disk or recomputed)
-# and the RI metric. No cycle: ferric-mp2 does not depend on ferric-ci.
-ferric-mp2 = { path = "../ferric-mp2" }
+# and the RI metric.
+ferric-mo = { path = "../ferric-mo" }
 ferric-scf = { path = "../ferric-scf" }
 ferric-solve = { path = "../ferric-solve" }
 ferric-tensors = { path = "../ferric-tensors" }

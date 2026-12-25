@@ -132,7 +132,7 @@ impl RiTensor {
         let dfbs = aux_prepared(mol, aux)?;
         let op = Operator::coulomb();
         let v2c = threeindex::coulomb_metric_2c(op, &dfbs)?;
-        let linv = ferric_mp2::rimp2::metric_inverse_sqrt(&v2c, op)?;
+        let linv = ferric_mo::metric::metric_inverse_sqrt(&v2c, op)?;
         drop(v2c);
         let nbas = prep.nbasis();
         let naux = dfbs.nbasis();
