@@ -181,7 +181,7 @@ pub fn omega_ri_dressing_peak_bytes(naux: usize) -> usize {
 ///   factor every existing RI path builds.
 /// * [`RiFit::OmegaRi`]: `(erfc(ω), Lᵀ V~^-1)` with `V = L Lᵀ` the Coulomb
 ///   metric. Built by Cholesky solves, never an explicit inverse (the metric is
-///   ill-conditioned; see `rimp2::solve_metric_system`). A Cholesky failure of
+///   ill-conditioned; see `crate::metric::solve_metric_system`). A Cholesky failure of
 ///   `V~` is reported as an error: the aux basis has lost rank in that metric.
 ///
 /// `budget_bytes` gates the omega-RI path's `naux²` planes before they are

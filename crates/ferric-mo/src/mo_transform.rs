@@ -11,7 +11,7 @@
 //!    hard charge has to be able to refuse.
 //! 2. **The callers that matter are already charged at a better place.** The
 //!    RI-MP2 energy lane does not come through here at all -- it uses
-//!    `rimp2::stream_dressed_mo_band`, which streams aux-blocks and
+//!    `crate::mo_stream::stream_dressed_mo_band`, which streams aux-blocks and
 //!    never materialises the dense AO tensor, and whose output IS charged.
 //!    The dense-AO families (CC, EOM, FNO, LinLCCD, MP3, LCCD) charge the AO
 //!    tensor and the dressed blocks in their own memory plans.

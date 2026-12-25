@@ -223,7 +223,7 @@ pub(crate) fn ordered_task_parts(
 
 /// Soft pool charge for the per-worker `nvir × nvir` combination scratch of
 /// [`pair_gamma_rows`] and [`pair_ooov_term`]. Soft because its size reads the
-/// worker count (see `rimp2::charge_mo_side_soft`); no width reads it.
+/// worker count (see `ferric_mo::ov_store::charge_mo_side_soft`); no width reads it.
 pub(crate) fn charge_pair_scratch(
     label: &str,
     nvir: usize,

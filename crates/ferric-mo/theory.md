@@ -18,8 +18,10 @@ The derivations, proofs and measurements for `ferric-mo` are in the ferric book 
 | Streaming the MO transform and the dressing | `streaming-transform` | [`book/src/11-rimp2-algorithms/02-streaming-transform.md`](../../book/src/11-rimp2-algorithms/02-streaming-transform.md) | `scripts/mp2_variant_identities.py` | `rimp2alg.chunked-dressing` |
 | The pair-energy kernel | `pair-kernel` | [`book/src/11-rimp2-algorithms/03-pair-kernel.md`](../../book/src/11-rimp2-algorithms/03-pair-kernel.md) | — | — |
 | The memory budget, the admission checks and the shared pool | `memory-budget` | [`book/src/11-rimp2-algorithms/04-memory-budget.md`](../../book/src/11-rimp2-algorithms/04-memory-budget.md) | — | — |
-| Localized Laplace SOS-MP2 | `local-laplace-sos` | [`book/src/12-oo-laplace/04-local-laplace-sos.md`](../../book/src/12-oo-laplace/04-local-laplace-sos.md) | — | — |
-| Amplitude-threshold local MP2 | `amplitude-lmp2` | [`book/src/13-local-mp2/01-amplitude-lmp2.md`](../../book/src/13-local-mp2/01-amplitude-lmp2.md) | — | — |
+| Closed-shell orbital-optimized RI-MP2 | `oo-rimp2` | [`book/src/12-oo-laplace/01-oo-rimp2.md`](../../book/src/12-oo-laplace/01-oo-rimp2.md) | `scripts/mp2_variant_identities.py` | `oo.cayley` |
+| Localized Laplace SOS-MP2 | `local-laplace-sos` | [`book/src/12-oo-laplace/04-local-laplace-sos.md`](../../book/src/12-oo-laplace/04-local-laplace-sos.md) | `scripts/laplace_local_sympy.py` | `laplace.local.ao-sparse` |
+| Amplitude-threshold local MP2 | `amplitude-lmp2` | [`book/src/13-local-mp2/01-amplitude-lmp2.md`](../../book/src/13-local-mp2/01-amplitude-lmp2.md) | `scripts/lmp2_lambda_boys_sympy.py` | `lmp2.lambda-boys`, `lmp2.lambda-boys-newton` |
+| Pair natural orbitals and DLPNO-MP2 | `pno-dlpno` | [`book/src/13-local-mp2/03-pno-dlpno.md`](../../book/src/13-local-mp2/03-pno-dlpno.md) | `scripts/local_mp2_fit_pno_sympy.py` | `dlpno.pair-density` |
 | Response matrices, TDA and the Casida equations | `response` | [`book/src/19-tddft/01-response.md`](../../book/src/19-tddft/01-response.md) | — | — |
 | Range-separated hybrids | `rsh` | [`book/src/19-tddft/04-rsh.md`](../../book/src/19-tddft/04-rsh.md) | — | — |
 | The two formulations in the code | `two-formulations` | [`book/src/26-rs-mp2-rpa/04-two-formulations.md`](../../book/src/26-rs-mp2-rpa/04-two-formulations.md) | — | — |

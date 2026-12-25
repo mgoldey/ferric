@@ -176,7 +176,7 @@ The code uses three forms of $U$, which agree through second order in $\kappa$.
 
 | Form | $U(\kappa)$ | Function |
 |---|---|---|
-| Cayley | $(1 - \tfrac12\kappa)^{-1}(1 + \tfrac12\kappa)$ | `cayley_rotation`, `crates/ferric-mp2/src/orbital_rotation.rs:53`; `cayley_unitary`, `crates/ferric-scf/src/cayley.rs:24` |
+| Cayley | $(1 - \tfrac12\kappa)^{-1}(1 + \tfrac12\kappa)$ | `cayley_rotation`, `crates/ferric-mo/src/orbital_rotation.rs:53`; `cayley_unitary`, `crates/ferric-scf/src/cayley.rs:24` |
 | Exponential | $e^{\kappa}$ by scaling and squaring | `expm_antisymmetric`, `crates/ferric-ci/src/casscf.rs:855` |
 | Geodesic | $e^{\kappa}$ in closed form from the SVD of the $vo$ block | `geodesic_rotation`, `crates/ferric-scf/src/aurora.rs:270` |
 
@@ -196,7 +196,7 @@ $C' = C\,e^{K}$ with $K_{pq} = \kappa_{pq} = -K_{qp}$ for $p > q$
 **Disagreements.**
 
 - The module documentation of
-  `crates/ferric-mp2/src/orbital_rotation.rs:5-13` records that the closed-shell
+  `crates/ferric-mo/src/orbital_rotation.rs:5-13` records that the closed-shell
   driver once used the reversed Cayley form. Any derivation older than that
   module is suspect for the sign of $\kappa$ and of the gradient.
 - Some derivations write the generator as the operator

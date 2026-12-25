@@ -210,10 +210,10 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | Label | Section | Sources | Code | Status |
 |---|---|---|---|---|
 | `oo-laplace` | Chapter overview: orbital optimization and Laplace forms | none | none | verify |
-| `oo-rimp2` | Orbital-optimized RI-MP2 | S `oomp2_mp3_identities_sympy.py`; S `mp2_variant_identities.py` claim 6; R oo-rimp2 | `ferric-mp2/src/oo_rimp2.rs::{oo_ri_mp2,build_oo_mp2_relaxed_density}`, `ferric-mp2/src/orbital_rotation.rs::cayley_rotation` | ready |
+| `oo-rimp2` | Orbital-optimized RI-MP2 | S `oomp2_mp3_identities_sympy.py`; S `mp2_variant_identities.py` claim 6; R oo-rimp2 | `ferric-mp2/src/oo_rimp2.rs::{oo_ri_mp2,build_oo_mp2_relaxed_density}`, `ferric-mo/src/orbital_rotation.rs::cayley_rotation` | ready |
 | `unrestricted-oo-rimp2` | Unrestricted OO-RI-MP2 | R u-oo-rimp2 *gap* | `ferric-mp2/src/u_oo_rimp2.rs::u_oo_ri_mp2`, `ferric-mp2/src/u_rimp2.rs::compute_u_mp2_orbital_gradient` | verify |
 | `laplace-mp2` | Laplace-transform MP2 and SOS-MP2 | S `mp2_variant_identities.py` claim 3; R laplace-mp2, laplace-sos-mp2; W §11 | `ferric-mp2/src/laplace.rs::{laplace_ri_mp2,laplace_sos_mp2,build_pseudo_density_occ,build_pseudo_density_vir}`, `ferric-quadrature/src/minimax.rs::select_minimax_points` | ready |
-| `local-laplace-sos` | Local Laplace SOS-MP2 | M mp2 "Laplace formulations" | `ferric-mp2/src/laplace_local.rs::sos_local_energy`, `ferric-mp2/src/boys.rs::boys_localize` | gap |
+| `local-laplace-sos` | Local Laplace SOS-MP2 | M mp2 "Laplace formulations" | `ferric-mp2/src/laplace_local.rs::sos_local_energy`, `ferric-mo/src/boys.rs::boys_localize` | gap |
 | `omega-ri-cdd-mp2` | omega-RI-CDD-MP2 | S `omega_ri_sympy.py` claim 6 | `ferric-mp2/src/omega_ri_cdd.rs::{omega_ri_cdd_mp2,cdd_factors}` | verify |
 
 **Local MP2** (chapter `local-mp2`)
@@ -222,7 +222,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 |---|---|---|---|---|
 | `amplitude-lmp2` | Amplitude-threshold local MP2 | S `lmp2_hylleraas_vs_wshg23_sympy.py`; W §14; R local-mp2 | `ferric-mp2/src/lmp2_amplitude.rs::{amplitude_lmp2,build_vvhv,hylleraas_energy}`, `ferric-mp2/src/ragged.rs::solve_ragged` | ready |
 | `integral-direct` | The integral-direct path | M mp2 "Exact and local MP2" | `ferric-mp2/src/lmp2_direct.rs::amplitude_lmp2_direct` | ready |
-| `pno-dlpno` | Pair natural orbitals and DLPNO-MP2 | W §10 | `ferric-mp2/src/dlpno_mp2.rs::dlpno_mp2_from_b_ov`, `ferric-mp2/src/local_pno.rs::build_pno_transforms` | ready |
+| `pno-dlpno` | Pair natural orbitals and DLPNO-MP2 | W §10 | `ferric-mp2/src/dlpno_mp2.rs::dlpno_mp2_from_b_ov`, `ferric-mo/src/local_pno.rs::build_pno_transforms` | ready |
 | `local-opmp3` | Amplitude-threshold local OP-MP3 | S `local_opmp3_sympy.py`; P `prototypes/local_opmp3_proto.py`; R local-opmp3 | `ferric-mp2/src/opmp3.rs::{pade_trace,ssd_opmp3}`, `ferric-mp2/src/ragged.rs::solve_ragged` | ready |
 | `amplitude-lmp2-combined-truncation` | Combining the screen, the embedding and λ-Boys orbitals | S `lmp2_combined_sympy.py`; R local-mp2 | `ferric-mp2/src/ragged.rs::{pair_blocks_screened,fock_dressed_gate}` | ready |
 | `lmp2-mask-certificate` | The mask certificate | S `lmp2_mask_certificate_sympy.py`; R local-mp2 | `ferric-mp2/src/lmp2_mask_certificate.rs::{mask_certificate,radau_one_step}` | edit |

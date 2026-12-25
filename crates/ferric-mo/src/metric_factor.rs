@@ -14,7 +14,7 @@
 //! the metric is indefinite and dropping its negative modes fits the positive
 //! part of the kernel only. It is formed as `terf = Coulomb − terfc` (an exact
 //! identity of the kernels), each part fitted in its own positive definite
-//! metric, and enters a method as a signed factor (`ferric_mp2::rimp2::SignedBOv`).
+//! metric, and enters a method as a signed factor ([`crate::pair_blocks::SignedBOv`]).
 //!
 //! The factorizations themselves are [`crate::metric::cholesky_inverse_sqrt`]
 //! and [`crate::metric::eigh_inverse_sqrt`]; this module only chooses between

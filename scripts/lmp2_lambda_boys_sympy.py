@@ -2,7 +2,7 @@
 
 Book: book/src/13-local-mp2/01-amplitude-lmp2.md#amplitude-lmp2-lambda-boys
 and #amplitude-lmp2-lambda-boys-newton.
-Code: crates/ferric-mp2/src/boys.rs (lambda_boys_rotation,
+Code: crates/ferric-mo/src/boys.rs (lambda_boys_rotation,
 lambda_boys_pair_gradient, lambda_boys_pair_angle, rotate_sym_pair;
 lambda_boys_generator_gradient, lambda_boys_hessian_vec, lambda_boys_newton).
 

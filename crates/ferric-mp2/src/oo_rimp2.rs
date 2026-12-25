@@ -390,14 +390,9 @@ fn b_full_whole(
     m: &Array2<f64>,
     c: &Array2<f64>,
 ) -> Result<Array2<f64>, FerricError> {
-    let chunk = ferric_mo::mo_rows::MO_STREAM_CHUNK;
-    let mut out = ferric_mo::mo_factors::dressed_mo_blocks(
-        src,
-        m,
-        &[b_full_pair(c, c.ncols())],
-        None,
-        chunk,
-    )?;
+    use ferric_mo::{mo_factors::dressed_mo_blocks, mo_rows::MO_STREAM_CHUNK};
+    let pairs = [b_full_pair(c, c.ncols())];
+    let mut out = dressed_mo_blocks(src, m, &pairs, None, MO_STREAM_CHUNK)?;
     Ok(out.pop().expect("one pair in, one block out"))
 }
 

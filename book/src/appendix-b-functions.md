@@ -638,9 +638,28 @@ The text also has 2259 distinct backticked snake_case names that are not in this
 
 | Item | Kind | Sections |
 |---|---|---|
+| `ferric-mo/src/boys.rs::boys_localize` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
+| `ferric-mo/src/boys.rs::boys_localize_checked` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
+| `ferric-mo/src/boys.rs::build_domains` | function | [12.4](12-oo-laplace/04-local-laplace-sos.md) |
+| `ferric-mo/src/boys.rs::build_pseudo_density_occ_sparse` | function | [12.4](12-oo-laplace/04-local-laplace-sos.md) |
+| `ferric-mo/src/boys.rs::build_pseudo_density_vir_sparse` | function | [12.4](12-oo-laplace/04-local-laplace-sos.md) |
+| `ferric-mo/src/boys.rs::lambda_boys_generator_gradient` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
+| `ferric-mo/src/boys.rs::lambda_boys_generator_gradient_and_hessian_match_finite_differences` | test | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
+| `ferric-mo/src/boys.rs::lambda_boys_hessian_vec` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
+| `ferric-mo/src/boys.rs::lambda_boys_localize_checked` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
+| `ferric-mo/src/boys.rs::lambda_boys_newton` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
+| `ferric-mo/src/boys.rs::lambda_boys_pair_angle` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
+| `ferric-mo/src/boys.rs::lambda_boys_pair_gradient` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
+| `ferric-mo/src/boys.rs::lambda_boys_pair_gradient_matches_central_difference` | test | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
+| `ferric-mo/src/boys.rs::lambda_boys_rotation` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
+| `ferric-mo/src/boys.rs::lambda_boys_solve` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
+| `ferric-mo/src/boys.rs::localized_pseudo_density_matches_canonical_when_full` | test | [12.4](12-oo-laplace/04-local-laplace-sos.md) |
 | `ferric-mo/src/intermediates.rs::RpaIntermediates` | type | [26.6](26-rs-mp2-rpa/06-shared-intermediates.md) |
 | `ferric-mo/src/intermediates.rs::compute_rpa_intermediates` | function | [26.6](26-rs-mp2-rpa/06-shared-intermediates.md) |
 | `ferric-mo/src/intermediates.rs::compute_rpa_intermediates_fitted` | function | [6.5](06-density-fitting/05-omega-ri.md) |
+| `ferric-mo/src/local_pno.rs::build_pno_transforms` | function | [13.3](13-local-mp2/03-pno-dlpno.md) |
+| `ferric-mo/src/local_pno.rs::pno_for_pair` | function | [13.3](13-local-mp2/03-pno-dlpno.md) |
+| `ferric-mo/src/local_pno.rs::pno_zero_threshold_keeps_everything` | test | [13.3](13-local-mp2/03-pno-dlpno.md) |
 | `ferric-mo/src/metric.rs::cholesky_inverse_sqrt` | function | [Notation](00-notation.md), [6.1](06-density-fitting/01-factorization-and-metric.md), [10.1](10-mp2/01-closed-shell-ri-mp2.md) |
 | `ferric-mo/src/metric.rs::cholesky_whiten` | function | [12.4](12-oo-laplace/04-local-laplace-sos.md) |
 | `ferric-mo/src/metric.rs::eigh_inverse_sqrt` | function | [Notation](00-notation.md), [6.1](06-density-fitting/01-factorization-and-metric.md), [10.1](10-mp2/01-closed-shell-ri-mp2.md) |
@@ -657,6 +676,7 @@ The text also has 2259 distinct backticked snake_case names that are not in this
 | `ferric-mo/src/omega_ri.rs::RiFit` | type | [6.5](06-density-fitting/05-omega-ri.md) |
 | `ferric-mo/src/omega_ri.rs::fit_dressing` | function | [6.5](06-density-fitting/05-omega-ri.md) |
 | `ferric-mo/src/omega_ri.rs::omega_ri_dressing_from_metrics` | function | [6.5](06-density-fitting/05-omega-ri.md) |
+| `ferric-mo/src/orbital_rotation.rs::cayley_rotation` | function | [Notation](00-notation.md), [12.1](12-oo-laplace/01-oo-rimp2.md) |
 | `ferric-mo/src/ov_store.rs::charge_mo_side` | function | [11.4](11-rimp2-algorithms/04-memory-budget.md) |
 | `ferric-mo/src/ov_store.rs::charge_mo_side_soft` | function | [11.4](11-rimp2-algorithms/04-memory-budget.md) |
 | `ferric-mo/src/ov_store.rs::mo_side_alloc_bytes` | function | [11.4](11-rimp2-algorithms/04-memory-budget.md) |
@@ -688,22 +708,6 @@ The text also has 2259 distinct backticked snake_case names that are not in this
 | `ferric-mp2/src/attenuated.rs::attenuated_ri_mp2_long_range` | function | [10.7](10-mp2/07-range-split-cross-term.md) |
 | `ferric-mp2/src/attenuated.rs::rs_mp2_decomposition` | function | [10.7](10-mp2/07-range-split-cross-term.md) |
 | `ferric-mp2/src/attenuated.rs::tests::test_rs_mp2_decomposition_sums_approximately_to_full` | test | [10.7](10-mp2/07-range-split-cross-term.md) |
-| `ferric-mp2/src/boys.rs::boys_localize` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
-| `ferric-mp2/src/boys.rs::boys_localize_checked` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
-| `ferric-mp2/src/boys.rs::build_domains` | function | [12.4](12-oo-laplace/04-local-laplace-sos.md) |
-| `ferric-mp2/src/boys.rs::build_pseudo_density_occ_sparse` | function | [12.4](12-oo-laplace/04-local-laplace-sos.md) |
-| `ferric-mp2/src/boys.rs::build_pseudo_density_vir_sparse` | function | [12.4](12-oo-laplace/04-local-laplace-sos.md) |
-| `ferric-mp2/src/boys.rs::lambda_boys_generator_gradient` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
-| `ferric-mp2/src/boys.rs::lambda_boys_generator_gradient_and_hessian_match_finite_differences` | test | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
-| `ferric-mp2/src/boys.rs::lambda_boys_hessian_vec` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
-| `ferric-mp2/src/boys.rs::lambda_boys_localize_checked` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
-| `ferric-mp2/src/boys.rs::lambda_boys_newton` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
-| `ferric-mp2/src/boys.rs::lambda_boys_pair_angle` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
-| `ferric-mp2/src/boys.rs::lambda_boys_pair_gradient` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
-| `ferric-mp2/src/boys.rs::lambda_boys_pair_gradient_matches_central_difference` | test | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
-| `ferric-mp2/src/boys.rs::lambda_boys_rotation` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
-| `ferric-mp2/src/boys.rs::lambda_boys_solve` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
-| `ferric-mp2/src/boys.rs::localized_pseudo_density_matches_canonical_when_full` | test | [12.4](12-oo-laplace/04-local-laplace-sos.md) |
 | `ferric-mp2/src/cpks_polar.rs::analytic_alpha_relaxed` | function | [15.6](15-correlated-gradients/06-mp2-polarizability.md) |
 | `ferric-mp2/src/cpks_polar.rs::build_apb_amb` | function | [15.6](15-correlated-gradients/06-mp2-polarizability.md) |
 | `ferric-mp2/src/cpks_polar.rs::cphf_c6_molecular` | function | [15.6](15-correlated-gradients/06-mp2-polarizability.md) |
@@ -847,9 +851,6 @@ The text also has 2259 distinct backticked snake_case names that are not in this
 | `ferric-mp2/src/local_pairs.rs::swap` | function | [26.8](26-rs-mp2-rpa/08-matched-local.md) |
 | `ferric-mp2/src/local_pairs.rs::values_of_operator` | function | [26.8](26-rs-mp2-rpa/08-matched-local.md) |
 | `ferric-mp2/src/local_pairs.rs::with_threshold` | function | [26.8](26-rs-mp2-rpa/08-matched-local.md) |
-| `ferric-mp2/src/local_pno.rs::build_pno_transforms` | function | [13.3](13-local-mp2/03-pno-dlpno.md) |
-| `ferric-mp2/src/local_pno.rs::pno_for_pair` | function | [13.3](13-local-mp2/03-pno-dlpno.md) |
-| `ferric-mp2/src/local_pno.rs::pno_zero_threshold_keeps_everything` | test | [13.3](13-local-mp2/03-pno-dlpno.md) |
 | `ferric-mp2/src/mp3.rs::mp3_energy` | function | [Notation](00-notation.md), [1.2](01-second-quantization/02-wick.md), [10.9](10-mp2/09-mp3.md) |
 | `ferric-mp2/src/mpi_rimp2.rs::refuse_unsupported_mpi_config` | function | [11.7](11-rimp2-algorithms/07-distributed-rimp2.md) |
 | `ferric-mp2/src/mpi_rimp2.rs::run_mpi_ri_mp2` | function | [11.7](11-rimp2-algorithms/07-distributed-rimp2.md) |
@@ -903,7 +904,6 @@ The text also has 2259 distinct backticked snake_case names that are not in this
 | `ferric-mp2/src/orbital_gradient_gemm.rs::pair_combination` | function | [12.2](12-oo-laplace/02-unrestricted-oo-rimp2.md) |
 | `ferric-mp2/src/orbital_gradient_gemm.rs::pair_gamma_rows` | function | [12.2](12-oo-laplace/02-unrestricted-oo-rimp2.md) |
 | `ferric-mp2/src/orbital_gradient_gemm.rs::pair_ooov_term` | function | [12.2](12-oo-laplace/02-unrestricted-oo-rimp2.md) |
-| `ferric-mp2/src/orbital_rotation.rs::cayley_rotation` | function | [Notation](00-notation.md), [12.1](12-oo-laplace/01-oo-rimp2.md) |
 | `ferric-mp2/src/pair_energy_screen.rs::build_pair_domains_by_energy` | function | [13.3](13-local-mp2/03-pno-dlpno.md) |
 | `ferric-mp2/src/ragged.rs::PairBlock` | type | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
 | `ferric-mp2/src/ragged.rs::check_swap_closed` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md), [26.8](26-rs-mp2-rpa/08-matched-local.md) |

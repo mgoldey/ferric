@@ -1521,7 +1521,7 @@ fn open_shell_attenuated_half_is_smaller_than_full_u_mp2() {
 }
 
 /// `frozen_core` must be honoured on the open-shell path, and an out-of-range
-/// value must ERROR (via `rimp2::active_occ`) rather than underflow.
+/// value must ERROR (via `ferric_core::orbitals::active_occ`) rather than underflow.
 #[test]
 fn open_shell_frozen_core_is_honoured_and_range_checked() {
     let c = oh_radical_uhf();
