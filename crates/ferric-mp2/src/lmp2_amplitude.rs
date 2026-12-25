@@ -89,7 +89,7 @@ use crate::ragged::{
     solve_ragged_stored_steered, BudgetedSolve, MatvecPath, PairBlock, Ragged, SolvePlan,
 };
 use crate::rimp2::{
-    active_occ, eri3_budget_bytes, eri3_mo_ov_blocked, metric_inverse_sqrt, ri_mp2, RiMp2Config,
+    eri3_budget_bytes, eri3_mo_ov_blocked, metric_inverse_sqrt, ri_mp2, RiMp2Config,
 };
 use ferric_integrals::threeindex::coulomb_metric_2c;
 
@@ -1152,8 +1152,9 @@ fn build_vvhv_traced(
 ) -> Result<(VvHv, Vec<usize>), FerricError> {
     let s = overlap(obs);
     let nao = obs.nbasis();
-    let nocc_total = (mol.nelec() as usize) / 2;
-    let c_occ_all = rhf.mos_r().slice(s![.., ..nocc_total]).to_owned();
+    let space = rhf.closed_shell_space(mol, 0)?;
+    let nocc_total = space.nocc_total;
+    let c_occ_all = space.all_occupied().columns(rhf.mos_r()).to_owned();
 
     // valence virtuals: projected STO-3G minus the occupied span
     // The retained orbital space: with a dropped function its projector C Cᵀ
@@ -1941,10 +1942,9 @@ pub(crate) fn localized_spaces_capped(
 ) -> Result<LocalizedSpaces, FerricError> {
     // The conjugate-gradient solves need a positive orbital-energy operator.
     ferric_scf::occupations::require_gap(mol, rhf, "local correlation")?;
-    let nocc_total = (mol.nelec() as usize) / 2;
-    let no = active_occ(nocc_total, frozen_core)?;
-    let first_occ = frozen_core;
-    let c_occ_can = rhf.mos_r().slice(s![.., first_occ..nocc_total]).to_owned();
+    let active = rhf.closed_shell_space(mol, frozen_core)?.active_occupied();
+    let no = active.len();
+    let c_occ_can = active.columns(rhf.mos_r()).to_owned();
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
     let (boys, mut lambda_report) = crate::boys::lambda_boys_localize_checked(
         &c_occ_can,
