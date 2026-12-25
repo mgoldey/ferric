@@ -119,6 +119,7 @@ const VOLATILE: &[&str] = &[
     "memory_budget_bytes",
     "build_seconds",
     "t_build_s",
+    "unattributed_wall_s",
     "lambda_boys_t_s",
     // The timings and counts of the local virtual build, as one line of text.
     "virtual_space_log",

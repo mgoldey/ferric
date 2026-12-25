@@ -175,7 +175,7 @@ fn targets() -> Vec<Target> {
         t("laplace-mp2+cdd", W_STO, "[method]\nkind = \"laplace-mp2\"\n[mp2]\ncdd_tol = 0.0\n"),
         t("laplace-sos-mp2+ao-sparse", W_STO, "[method]\nkind = \"laplace-sos-mp2\"\n[mp2]\nsos_formulation = \"ao-sparse\"\ndomain_cutoff_bohr = 12.0\n"),
         t("drpa+local", W_631, "[method]\nkind = \"drpa\"\n[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n"),
-        t("pdep-rpa+exports", W_STO, "[method]\nkind = \"pdep-rpa\"\n[rpa]\nexport_npz = \"target/water-rpa.npz\"\nexport_eigpot_prefix = \"target/water-rpa\"\n"),
+        t("pdep-rpa+exports", H2_STO, "[method]\nkind = \"pdep-rpa\"\n[rpa]\nexport_npz = \"target/h2-rpa.npz\"\nexport_eigpot_prefix = \"target/h2-rpa\"\n"),
         t("gw+evgw0", W_631, "[method]\nkind = \"gw\"\n[gw]\nmethod = \"evgw0\"\n"),
         t("tda+pcm", W_631, "[method]\nkind = \"tda\"\n[tddft]\nxc = \"PBE\"\n[pcm]\nsolvent = \"water\"\n"),
         t("casscf+ri", W_STO, "[method]\nkind = \"casscf\"\n[cas]\nn_active = 4\nn_elec_active = [2, 2]\nintegrals = \"ri\"\nauxbasis = \"def2-universal-jkfit\"\n"),
@@ -437,7 +437,19 @@ impl Ctx {
     /// The `rhf` and `ksdft` energies, exact J/K by default: the DF-guess
     /// pre-stage runs before their convergence ladder when `df_guess` is on.
     fn ladder_df_guess(&self) -> bool {
-        self.is(&["rhf", "ksdft"]) && self.energy() && self.mult == 1 && !self.fits_jk()
+        let plain = self.mult == 1 && !self.fits_jk() && self.own_guess().is_none();
+        self.is(&["rhf", "ksdft"]) && self.energy() && plain
+    }
+    /// The key of an `rhf` or `ksdft` run that leaves no room for the DF-guess
+    /// pre-stage: `df_guess = true` beside it is refused.
+    fn own_guess(&self) -> Option<&'static str> {
+        if self.flag("scf", "symmetry") {
+            Some("refused with symmetry = true")
+        } else if self.has("scf", "guess_basis") {
+            Some("refused with guess_basis")
+        } else {
+            None
+        }
     }
     /// The closed-shell, non-laddered reference SCF that reads `df_guess`
     /// and `df_increments`.
@@ -594,7 +606,7 @@ fn keys() -> Vec<Key> {
         key!("scf", "mom_reference", "previous | initial", |c| c.only(&["uhf"], s("previous"), "UHF/UKS only")),
         key!("scf", "verbose", "one line per SCF iteration", |_| n("false")),
         key!("scf", "df_guess", "two-stage SCF: DF first, then exact", |c| {
-            if c.df_guess_runs() { n("true") } else if c.fits_jk() { Off("skipped: the reference already fits J and K") } else if c.is(&["rhf", "ksdft"]) { Off("energy task only") } else if c.flag("scf", "df_increments") { Off("exclusive with df_increments = true") } else { Off("closed-shell correlated kinds only") }
+            if c.df_guess_runs() { n("true") } else if c.fits_jk() { Off("skipped: the reference already fits J and K") } else if let Some(why) = c.own_guess() { Off(why) } else if c.is(&["rhf", "ksdft"]) { Off("energy task only") } else if c.flag("scf", "df_increments") { Off("exclusive with df_increments = true") } else { Off("closed-shell correlated kinds only") }
         }),
         key!("scf", "df_guess_aux", "aux basis of the DF-guess pre-stage", |c| if c.df_guess_runs() { s(DEFAULT_JK_AUX) } else { Off("only with df_guess") }),
         key!("scf", "df_increments", "DF-corrected incremental Fock SCF", |c| if c.df_guess_path() { n("false") } else if c.is(&["rhf", "ksdft"]) { Off("closed-shell correlated kinds only") } else { Off("same scope as df_guess") }),
@@ -748,7 +760,7 @@ fn keys() -> Vec<Key> {
         key!("rpa", "compute_c6", "", |c| c.when(c.has("rpa", "export_npz"), v(npz0().c6), NPZ)),
         key!("rpa", "allow_partial_npz", "exit 0 although a requested property failed", |c| c.when(c.has("rpa", "export_npz"), v(RpaCfg::default().allows_partial_npz()), NPZ)),
         key!("rpa", "c6_source", "", |c| c.when(c.has("rpa", "export_npz"), s("ts"), "only with export_npz (default \"ts\")")),
-        key!("rpa", "c6_partition", "", |c| c.when(c.has("rpa", "export_npz"), s("hirshfeld"), "only with export_npz")),
+        key!("rpa", "c6_partition", "", |c| c.when(c.has("rpa", "export_npz"), s("becke"), "only with export_npz")),
         key!("rpa", "xc", "Kohn-Sham reference functional", |c| {
             if c.is(&["pdep-rpa", "gw"]) { Unset("\"PBE\"", "Hartree-Fock reference") } else if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { Off("refused by bse-tda") }
         }),
@@ -778,7 +790,7 @@ fn keys() -> Vec<Key> {
         key!("optimize", "e_conv", "energy change, Hartree", |_| v(optimize0().e_conv)),
         key!("optimize", "trust_radius", "initial step, Bohr", |_| v(optimize0().trust_radius)),
         key!("optimize", "coordinates", "cartesian | internal", |_| s("cartesian")),
-        key!("optimize", "initial_hessian", "lindh | simple", |_| s("lindh")),
+        key!("optimize", "initial_hessian", "lindh | simple (periodic cells: simple only)", |c| s(if c.cell() { "simple" } else { "lindh" })),
         key!("optimize", "trust_update", "ratio | fixed", |_| s("ratio")),
         key!("optimize", "scf_warm_start", "start each SCF from the previous geometry's orbitals", |_| v(optimize0().scf_warm_start)),
         key!("optimize", "cell", "fixed | full | isotropic", |c| c.when(c.cell(), s("fixed"), "periodic [cell] runs only (default \"fixed\")")),
@@ -894,7 +906,7 @@ fn keys() -> Vec<Key> {
         key!("memory", "storage", "tensor storage: auto | memory | disk | recompute", |_| s("auto")),
         key!("memory", "scratch_dir", "directory for disk-backed tensors", |_| Unset("\"/tmp\"", "FERRIC_SCRATCH_DIR, else $TMPDIR, else /tmp; machine-dependent, so not written")),
         key!("parallel", "blas_threads", "OpenBLAS threads of the serial sections", |_| Unset("4", "FERRIC_BLAS_THREADS, else the rayon thread count; machine-dependent, so not written")),
-        key!("gpu", "preset", "off | auto | on | mixed | auto-mixed", |c| if c.has("gpu", "mode") { Off("written as mode; a preset sets several keys at once") } else { s("off") }),
+        key!("gpu", "preset", "off | auto | on | mixed | auto-mixed", |c| if c.has("gpu", "mode") { Off("written as mode; a preset sets several keys at once") } else if c.has("precision", "mode") { Off("a preset sets [precision] mode too, which this file writes") } else { s("off") }),
         key!("gpu", "mode", "off | auto | on", |_| s("off")),
         key!("gpu", "device", "device index", |c| c.when(c.has("gpu", "mode"), n("0"), "only with mode = \"auto\" or \"on\" (default 0)")),
         key!("gpu", "memory_gb", "device memory limit, GB", |c| c.when(c.has("gpu", "mode"), Unset("4.0", "80% of the free device memory"), "only with mode = \"auto\" or \"on\"")),
@@ -983,10 +995,12 @@ fn sections(c: &Ctx) -> Vec<&'static str> {
     if c.is(&mp2_kinds) {
         out.push("mp2");
     }
-    if c.is(&methods::kinds(|m| m.local)) && c.energy() {
+    // MP2-F12 is canonical on the Coulomb metric: it refuses both sections.
+    let plain_energy = c.energy() && !c.section("f12");
+    if c.is(&methods::kinds(|m| m.local)) && plain_energy {
         out.push("local");
     }
-    if c.is(&methods::kinds(|m| m.ri)) && c.energy() {
+    if c.is(&methods::kinds(|m| m.ri)) && plain_energy {
         out.push("ri");
     }
     if c.is(&["ccsd", "ccsd(t)", "eom-ccsd"]) {

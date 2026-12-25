@@ -1148,9 +1148,10 @@ mod tests {
     }
 
     /// Every default the generated full examples write is recognised, except
-    /// those listed: the default of the first five depends on the kind, and
-    /// other checks refuse the rest for a kind that does not read them. The
-    /// `[scf]` keys every reference SCF reads are not looked at.
+    /// those listed: the default of the first six depends on the kind or the
+    /// configuration, and other checks refuse the rest for a kind that does
+    /// not read them. The `[scf]` keys every reference SCF reads are not
+    /// looked at.
     #[test]
     fn the_defaults_of_the_full_examples_are_recognised() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/full");
@@ -1186,6 +1187,7 @@ mod tests {
             "[frequencies] ir_intensities",
             "[mp2] c_os",
             "[mp2] c_ss",
+            "[rpa] gradient",
             "[rpa] n_quad",
             "[rpa] trunc_thresh",
         ];
