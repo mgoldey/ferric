@@ -4380,9 +4380,10 @@ mod tests {
             "H2/cc-pVDZ RHF energy: {:.10}, RI-MP2 corr: {:.10}, total: {:.10}",
             rhf.energy, mp2.mp2_corr, mp2.total_energy
         );
-        // PySCF canonical MP2: -0.0263715576 (RI should be close)
+        // PySCF 2.13.1 DFMP2, ferric's bundled basis and fit (canonical MP2 is
+        // -0.0263715576).
         assert!(
-            (mp2.mp2_corr - (-0.0263715576)).abs() < 1e-4,
+            (mp2.mp2_corr - (-0.0263603386)).abs() < 1e-6,
             "H2 RI-MP2 corr: {:.10}",
             mp2.mp2_corr
         );

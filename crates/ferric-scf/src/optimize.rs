@@ -2439,10 +2439,10 @@ mod tests {
         assert!(result.converged);
         let dist = (result.mol.atoms[0].zpos - result.mol.atoms[1].zpos).abs();
         eprintln!("H2/STO-3G optimized distance: {:.6} Bohr", dist);
-        // STO-3G H2 bond length is ~1.346 Bohr
+        // PySCF 2.13.1 RHF, minimised along the bond.
         assert!(
-            (dist - 1.346).abs() < 1e-2,
-            "dist = {dist}, expected ~1.346"
+            (dist - 1.345919).abs() < 1e-3,
+            "dist = {dist}, expected 1.345919 (PySCF)"
         );
     }
 
@@ -2532,14 +2532,14 @@ mod tests {
         let h2 = &result.mol.atoms[2];
         let r1 = ((o.x - h1.x).powi(2) + (o.y - h1.y).powi(2) + (o.zpos - h1.zpos).powi(2)).sqrt();
         let r2 = ((o.x - h2.x).powi(2) + (o.y - h2.y).powi(2) + (o.zpos - h2.zpos).powi(2)).sqrt();
-        eprintln!("H2O/STO-3G optimized O-H distances: {r1:.6}, {r2:.6} Bohr (ref 1.869732)");
+        eprintln!("H2O/STO-3G optimized O-H distances: {r1:.6}, {r2:.6} Bohr (ref 1.869712)");
         assert!(
-            (r1 - 1.869732).abs() < 1e-2,
-            "r1 = {r1}, expected ~1.869732"
+            (r1 - 1.869712).abs() < 1e-3,
+            "r1 = {r1}, expected 1.869712 (PySCF)"
         );
         assert!(
-            (r2 - 1.869732).abs() < 1e-2,
-            "r2 = {r2}, expected ~1.869732"
+            (r2 - 1.869712).abs() < 1e-3,
+            "r2 = {r2}, expected 1.869712 (PySCF)"
         );
     }
 

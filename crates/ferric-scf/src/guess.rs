@@ -1494,12 +1494,19 @@ mod tests {
             r.energy, r.iterations, r.converged, homo, gap_ev, dt
         );
         assert!(r.converged, "Cu2 RKS-PBE did not converge from MINAO guess");
+        // PySCF 2.13.1 RKS PBE, ferric's bundled basis, def2-universal-jkfit
+        // Coulomb fit, the same flat 75x110 Becke-partitioned grid.
+        const PYSCF: f64 = -3280.6411909330;
         assert!(
-            (r.energy - (-3280.641)).abs() < 0.05,
-            "Cu2 E={:.6}, expected ≈-3280.641",
+            (r.energy - PYSCF).abs() < 1e-5,
+            "Cu2 E={:.10}, PySCF {PYSCF:.10}",
             r.energy
         );
     }
+
+    /// PySCF 2.13.1 RKS PBE of water/STO-3G, ferric's bundled basis, Coulomb fit
+    /// and default grid settings.
+    const WATER_PBE_PYSCF: f64 = -75.2262102234;
 
     /// MINAO must converge a light closed-shell DFT case (water/STO-3G/PBE) at the
     /// production density_conv (1e-6) to the PySCF energy, from the default guess.
@@ -1540,6 +1547,7 @@ mod tests {
                     "MINAO water/STO-3G PBE did not converge (exit={:?})",
                     r.exit
                 );
+                assert!((r.energy - WATER_PBE_PYSCF).abs() < 1e-6, "{}", r.energy);
             })
             .unwrap()
             .join()
@@ -1547,7 +1555,7 @@ mod tests {
     }
 
     /// SAD guess + RHF on C2H3Br / aug-cc-pVDZ with NO level shift must converge
-    /// to the PySCF reference energy −2649.796875 within 1e-5 Ha.
+    /// to the PySCF reference energy within 2e-6 Ha.
     ///
     /// Without a SAD guess, ferric's hcore initial guess diverges on this system
     /// unless a level_shift ≥ 1.0 Ha is applied (57 iterations). SAD provides a
@@ -1588,9 +1596,11 @@ mod tests {
             result.energy, result.iterations
         );
         assert!(result.converged, "RHF with SAD guess did not converge");
+        // PySCF 2.13.1 RHF, ferric's bundled aug-cc-pVDZ.
+        const PYSCF: f64 = -2649.7968754210;
         assert!(
-            (result.energy - (-2649.796875)).abs() < 1e-5,
-            "C2H3Br SAD RHF: got {:.10}, expected ≈-2649.796875",
+            (result.energy - PYSCF).abs() < 2e-6,
+            "C2H3Br SAD RHF: got {:.10}, PySCF {PYSCF:.10}",
             result.energy
         );
     }

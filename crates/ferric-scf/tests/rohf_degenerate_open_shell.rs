@@ -66,6 +66,13 @@
 //! 1e-8 bound would be testing the grid, not the SCF. Plain ROHF has no grid,
 //! and there the bound is 1e-7 — set by the geometry change itself: moving H
 //! 1e-3 Å off-axis changes the ROHF energy by 5.3e-8 Ha (measured).
+//!
+//! # Reference energies
+//!
+//! PySCF 2.13.1 ROHF / ROKS with ferric's bundled basis, exact J and K and, for
+//! ROKS, ferric's default grid settings (75x302, NWChem pruning, SSF partition),
+//! converged by the second-order solver. Every sweep energy must be within
+//! `STATE_TOL` of them, which the grid's orientation spread above sets.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -116,10 +123,11 @@ fn cfg(xc: Option<&str>) -> RhfConfig {
     c
 }
 
+/// Largest accepted distance (Ha) from the PySCF ground state (module doc).
+const STATE_TOL: f64 = 1e-5;
+
 /// Run the sweep and assert: all converge within `max_iters`, the energies
-/// agree to `spread_tol`, and every one is within 1e-3 Ha of `e_ground`
-/// (i.e. it is the ground STATE; the gaps to every other state seen are
-/// ≥ 0.1 Ha, so 1e-3 cannot confuse two states).
+/// agree to `spread_tol`, and every one is within [`STATE_TOL`] of `e_ground`.
 fn assert_sweep(
     label: &str,
     cfg: &RhfConfig,
@@ -144,7 +152,7 @@ fn assert_sweep(
                         r.iterations
                     ));
                 }
-                if (r.energy - e_ground).abs() > 1e-3 {
+                if (r.energy - e_ground).abs() > STATE_TOL {
                     failures.push(format!(
                         "{tag}: E = {:.10} is not the ground state {e_ground:.10} \
                          (spurious σ*-occupied state for reference: {OH_PBE_STO3G_SPURIOUS})",
@@ -171,9 +179,8 @@ fn assert_sweep(
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// OH ROKS/PBE/STO-3G. Ground state from the replica on the same grid spec
-/// (−74.5719105) agrees with ferric's own exact-J unperturbed run (−74.5719108)
-/// to 3e-7. Budget 60: the replica needed ≤ 14 iterations at every point.
+/// OH ROKS/PBE/STO-3G. Budget 60: the replica needed ≤ 14 iterations at every
+/// point.
 #[test]
 fn oh_roks_pbe_perturbation_sweep_sto3g() {
     assert_sweep(
@@ -181,15 +188,14 @@ fn oh_roks_pbe_perturbation_sweep_sto3g() {
         &cfg(Some("PBE")),
         "sto-3g",
         0.97,
-        -74.571_910_5,
+        -74.571_930_576,
         60,
         1e-5,
     );
 }
 
-/// OH ROKS/PBE/6-31G — failed at EVERY perturbation, including none. Ground
-/// state from the replica (−75.6208441 .. −75.6208457 across the sweep).
-/// Budget 60: the replica needed ≤ 23 iterations.
+/// OH ROKS/PBE/6-31G — failed at EVERY perturbation, including none. Budget 60:
+/// the replica needed ≤ 23 iterations.
 #[test]
 fn oh_roks_pbe_perturbation_sweep_631g() {
     assert_sweep(
@@ -197,15 +203,14 @@ fn oh_roks_pbe_perturbation_sweep_631g() {
         &cfg(Some("PBE")),
         "6-31g",
         0.97,
-        -75.620_845_0,
+        -75.620_844_776,
         60,
         1e-5,
     );
 }
 
 /// The control: plain ROHF never swapped, converged in 7 / 10 iterations at
-/// every perturbation before the fix, and must still. Energies from ferric's
-/// CLI (STO-3G) and the PySCF reference in `rohf_state_selection.rs` (6-31G).
+/// every perturbation before the fix, and must still.
 #[test]
 fn oh_rohf_perturbation_sweep_is_unchanged() {
     let hf = cfg(None);
@@ -214,7 +219,7 @@ fn oh_rohf_perturbation_sweep_is_unchanged() {
         &hf,
         "sto-3g",
         0.97,
-        -74.361_562_0,
+        -74.361_561_984_9,
         15,
         1e-7,
     );
@@ -250,8 +255,8 @@ fn oh_rohf_perturbation_sweep_is_unchanged() {
 /// zero-step baseline (recorded there as −73.4949867620) was the excited
 /// state all along; its assertions never looked at the energy.
 ///
-/// −74.0752151 (replica) / −74.0752223 (ferric) is the SVWN ground state; the
-/// 7e-6 difference is the two codes' grids, not a state.
+/// The −74.07522 values above are on the 75x110 grid that was the default then;
+/// the reference below is on today's default grid.
 #[test]
 fn oh_roks_lda_098_sweep_loose_and_tight() {
     let loose = RhfConfig::default()
@@ -264,7 +269,7 @@ fn oh_roks_lda_098_sweep_loose_and_tight() {
         &loose,
         "sto-3g",
         0.98,
-        -74.075_215_1,
+        -74.075_242_074,
         40,
         1e-5,
     );
@@ -273,7 +278,7 @@ fn oh_roks_lda_098_sweep_loose_and_tight() {
         &cfg(Some("LDA")),
         "sto-3g",
         0.98,
-        -74.075_215_1,
+        -74.075_242_074,
         60,
         1e-5,
     );
@@ -284,10 +289,10 @@ fn oh_roks_lda_098_sweep_loose_and_tight() {
 #[test]
 fn no_and_ch_roks_pbe_converge() {
     let ctx = ParallelContext::default();
-    // (A, B, R/Å, replica ground state, iteration budget). Budgets are ~3x
+    // (A, B, R/Å, PySCF ground state, iteration budget). Budgets are ~3x
     // the replica's worst over a six-point sweep: CH 26, NO 44 iterations.
     for (a, b, r, e_ground, budget) in [
-        ("C", "H", 1.1199, -38.402_545_5, 80),
+        ("C", "H", 1.1199, -38.402_554_071, 80),
         ("N", "O", 1.1508, NO_PBE_631G, 120),
     ] {
         let mut energies = Vec::new();
@@ -312,7 +317,7 @@ fn no_and_ch_roks_pbe_converge() {
                 res.iterations
             );
             assert!(
-                (res.energy - e_ground).abs() < 1e-3,
+                (res.energy - e_ground).abs() < STATE_TOL,
                 "{a}{b} d={d:?}: E = {:.10} is not the ground state {e_ground:.10}",
                 res.energy
             );
@@ -326,8 +331,8 @@ fn no_and_ch_roks_pbe_converge() {
     }
 }
 
-/// NO ROKS/PBE/6-31G ground state (replica, same grid spec).
-const NO_PBE_631G: f64 = -129.704_266_3;
+/// NO ROKS/PBE/6-31G ground state (PySCF, module doc).
+const NO_PBE_631G: f64 = -129.704_327_064;
 
 /// OH/6-31G ROHF, the PySCF reference (`rohf_state_selection.rs::OH_631G`).
 const OH_631G: f64 = -75.361_846_292_5;

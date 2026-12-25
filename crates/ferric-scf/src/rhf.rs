@@ -6731,9 +6731,11 @@ mod tests {
             ..config
         };
         let r16 = solve_rhf(&ctx, &mol, &prep, op, &bounds, &config16).unwrap();
+        // PySCF 2.13.1 density-fitted RHF, ferric's bundled basis and fit.
+        const PYSCF: f64 = -604.8439256919;
         assert!(
-            (r16.energy - (-604.8439254747)).abs() < 1e-5,
-            "DIIS-16+MOM: got {:.10}, expected -604.8439254747",
+            (r16.energy - PYSCF).abs() < 1e-6,
+            "DIIS-16+MOM: got {:.10}, PySCF {PYSCF:.10}",
             r16.energy
         );
     }
