@@ -143,13 +143,13 @@ OO drivers.
 > | Proof | `scripts/mp2_variant_identities.py`, claim 6 |
 > | Negative control | the reversed form $(1 + \tfrac12\kappa)^{-1}(1 - \tfrac12\kappa)$ must track $e^{-\kappa}$, not $e^{\kappa}$ |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/orbital_rotation.rs::cayley_rotation` |
+> | Code | `ferric-core/src/orbital_rotation.rs::cayley_rotation` |
 > | Code test | `test_cayley_is_unitary` in `crates/ferric-mp2/src/oo_rimp2.rs` |
 >
-> <!-- verified: id=oo.cayley; script=scripts/mp2_variant_identities.py; claim=6; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/orbital_rotation.rs::cayley_rotation; rust_test=ferric-mp2/src/oo_rimp2.rs::test_cayley_is_unitary -->
+> <!-- verified: id=oo.cayley; script=scripts/mp2_variant_identities.py; claim=6; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-core/src/orbital_rotation.rs::cayley_rotation; rust_test=ferric-mp2/src/oo_rimp2.rs::test_cayley_is_unitary -->
 
-`cayley_rotation` factors $1 - \tfrac12\kappa$ once (LU) and solves for every
-column against that factor.
+`cayley_rotation` solves $(1 - \tfrac12\kappa)X = \kappa$ for all columns with
+one LU factorization and returns $1 + X$.
 
 ## The orbital gradient {#oo-rimp2-orbital-gradient}
 

@@ -210,7 +210,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | Label | Section | Sources | Code | Status |
 |---|---|---|---|---|
 | `oo-laplace` | Chapter overview: orbital optimization and Laplace forms | none | none | verify |
-| `oo-rimp2` | Orbital-optimized RI-MP2 | S `oomp2_mp3_identities_sympy.py`; S `mp2_variant_identities.py` claim 6; R oo-rimp2 | `ferric-mp2/src/oo_rimp2.rs::{oo_ri_mp2,build_oo_mp2_relaxed_density}`, `ferric-mp2/src/orbital_rotation.rs::cayley_rotation` | ready |
+| `oo-rimp2` | Orbital-optimized RI-MP2 | S `oomp2_mp3_identities_sympy.py`; S `mp2_variant_identities.py` claim 6; R oo-rimp2 | `ferric-mp2/src/oo_rimp2.rs::{oo_ri_mp2,build_oo_mp2_relaxed_density}`, `ferric-core/src/orbital_rotation.rs::cayley_rotation` | ready |
 | `unrestricted-oo-rimp2` | Unrestricted OO-RI-MP2 | R u-oo-rimp2 *gap* | `ferric-mp2/src/u_oo_rimp2.rs::u_oo_ri_mp2`, `ferric-mp2/src/u_rimp2.rs::compute_u_mp2_orbital_gradient` | verify |
 | `laplace-mp2` | Laplace-transform MP2 and SOS-MP2 | S `mp2_variant_identities.py` claim 3; R laplace-mp2, laplace-sos-mp2; W §11 | `ferric-mp2/src/laplace.rs::{laplace_ri_mp2,laplace_sos_mp2,build_pseudo_density_occ,build_pseudo_density_vir}`, `ferric-quadrature/src/minimax.rs::select_minimax_points` | ready |
 | `local-laplace-sos` | Local Laplace SOS-MP2 | M mp2 "Laplace formulations" | `ferric-mp2/src/laplace_local.rs::sos_local_energy`, `ferric-mp2/src/boys.rs::boys_localize` | gap |
