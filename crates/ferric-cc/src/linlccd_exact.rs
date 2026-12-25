@@ -16,7 +16,6 @@ use crate::linlccd::{solve_spin_orbital, LadderVariant, LinLccdShape, SoBlocks};
 use crate::{CcConfig, CcResult};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
-use ferric_core::orbitals::active_vir;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::dense_eri::dense_ao_eri;
@@ -191,14 +190,11 @@ pub fn linlccd_exact(
     }
 
     let nbas = obs.nbasis();
-    let nelec = mol.nelec() as usize;
-    let nocc_total = nelec / 2;
-    let no = ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?;
-    let first_occ = cfg.frozen_core;
     // Retained MOs only: a lindep-padded virtual column is all zeros, and
     // would only enlarge the amplitudes and ladder blocks.
     let rhf = &*rhf.retained()?;
-    let nv = active_vir(rhf.mos_r(), nocc_total)?;
+    let space = rhf.closed_shell_space(mol, cfg.frozen_core)?;
+    let (no, nv) = (space.nocc, space.nvir);
     let shape = LinLccdShape {
         no,
         nv,
@@ -226,12 +222,7 @@ pub fn linlccd_exact(
     )?;
     let _charge = plan.commit()?;
 
-    let eps = rhf.eps_r();
-    let c = rhf.mos_r();
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + no])
-        .to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
 
     let ao = dense_ao_eri(obs, op)?;
 
@@ -260,8 +251,7 @@ pub fn linlccd_exact(
     };
     drop(ao);
 
-    let eo: Vec<f64> = (first_occ..first_occ + no).map(|i| eps[i]).collect();
-    let ev: Vec<f64> = (nocc_total..nocc_total + nv).map(|a| eps[a]).collect();
+    let (eo, ev) = space.active_energies(rhf.eps_r());
     solve_spin_orbital(
         SoBlocks { v_oovv, oooo, vvvv },
         &eo,

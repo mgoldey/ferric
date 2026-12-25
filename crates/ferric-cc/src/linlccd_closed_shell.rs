@@ -77,7 +77,6 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi};
-use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::ri_bs;
 use ferric_scf::ScfResult;
 use ferric_tensors::contract::ladder::{
@@ -493,10 +492,8 @@ pub(crate) fn cs_linlccd(
     }
     crate::helpers::require_converged_reference(rhf)?;
     ferric_scf::occupations::check_perturbative_reference(mol, rhf, cfg.frozen_core, "LinLCCD")?;
-    let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
-    let first_occ = cfg.frozen_core;
-    let no = active_occ(nocc_total, first_occ)?;
-    let nv = nmo - nocc_total;
+    let space = crate::helpers::closed_shell_space(mol, rhf, cfg.frozen_core)?;
+    let (no, nv) = (space.nocc, space.nvir);
     let shape = LinLccdShape {
         no,
         nv,
@@ -549,10 +546,7 @@ pub(crate) fn cs_linlccd(
         );
     }
 
-    let eps = rhf.eps_r();
-    let c = rhf.mos_r();
-    let c_occ = c.slice(ndarray::s![.., first_occ..nocc_total]).to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..nmo]).to_owned();
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
 
     // --- dressed RI blocks, then the loop-invariant operands -------------
     // Every block the variant reads, in one pass over the AO tensor.
@@ -574,8 +568,7 @@ pub(crate) fn cs_linlccd(
         .needs_vvvv()
         .then(|| b.next().expect("b_vv was requested"));
 
-    let eo: Vec<f64> = (first_occ..nocc_total).map(|i| eps[i]).collect();
-    let ev: Vec<f64> = (nocc_total..nmo).map(|a| eps[a]).collect();
+    let (eo, ev) = space.active_energies(rhf.eps_r());
     if !variant.needs_vvvv() {
         let (correlation_energy, t2) = hh_direct::solve(
             b_ov.into_inner(),

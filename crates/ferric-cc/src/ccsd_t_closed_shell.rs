@@ -190,7 +190,6 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::with_blas_threads;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi};
-use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
@@ -1330,10 +1329,8 @@ pub fn ccsd_t_closed_shell(
     })?;
 
     crate::helpers::require_hf_reference(rhf, "closed-shell CCSD(T) (run solve_rhf)")?;
-    let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
-    let first_occ = cfg.frozen_core;
-    let no = active_occ(nocc_total, first_occ)?;
-    let nv = nmo - nocc_total;
+    let space = crate::helpers::closed_shell_space(mol, rhf, cfg.frozen_core)?;
+    let (no, nv) = (space.nocc, space.nvir);
 
     check_spatial_amplitudes(t1, &cc.t2, (no, nv))?;
 
@@ -1378,10 +1375,7 @@ pub fn ccsd_t_closed_shell(
         setup_bytes.saturating_sub(plan.peak_bytes()),
     );
 
-    let eps = rhf.eps_r();
-    let c = rhf.mos_r();
-    let c_occ = c.slice(s![.., first_occ..nocc_total]).to_owned();
-    let c_vir = c.slice(s![.., nocc_total..nmo]).to_owned();
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
 
     // Dressed RI 3-index MO blocks — identical construction to the CCSD
     // drivers, so the RI error cancels between CCSD and (T).
@@ -1411,8 +1405,7 @@ pub fn ccsd_t_closed_shell(
     let b_ov = ovvv.is_none().then_some(b_ov);
     phases.stop(tok);
 
-    let eo: Vec<f64> = (0..no).map(|i| eps[first_occ + i]).collect();
-    let ev: Vec<f64> = (0..nv).map(|a| eps[nocc_total + a]).collect();
+    let (eo, ev) = space.active_energies(rhf.eps_r());
     let eijk = occupied_sums(&eo);
 
     // Banded parallel reduction over (a,b) jobs, a<=b, each running c=b..nv.

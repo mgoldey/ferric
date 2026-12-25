@@ -56,7 +56,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::mo_transform::{AoSetup, AoTier, DressedRi};
-use ferric_mp2::rimp2::{active_occ, MO_STREAM_CHUNK};
+use ferric_mp2::rimp2::MO_STREAM_CHUNK;
 use ferric_scf::{PreparedAux, ScfResult};
 use ndarray::{s, Array2, Array3};
 
@@ -384,10 +384,9 @@ fn fno_reference_impl(
     let _ = fault;
     crate::helpers::require_converged_reference(rhf)?;
     ferric_scf::occupations::check_perturbative_reference(mol, rhf, cfg.frozen_core, "FNO-CCSD")?;
-    let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
-    let no = active_occ(nocc_total, cfg.frozen_core)?;
-    let nv = nmo - nocc_total;
-    let first_occ = cfg.frozen_core;
+    let space = crate::helpers::closed_shell_space(mol, rhf, cfg.frozen_core)?;
+    let (no, nv) = (space.nocc, space.nvir);
+    let nocc_total = space.nocc_total;
     let nbas = obs.nbasis();
     let eps = rhf.eps_r();
     let c = rhf.mos_r();
@@ -404,8 +403,7 @@ fn fno_reference_impl(
     } = plan_fno(nbas, dfbs.nbasis(), no, nv, cfg.memory_budget_bytes)?;
 
     // Dressed RI factors B^P_ia, laid out [i][P][a] so each i is a matrix.
-    let c_occ = c.slice(s![.., first_occ..nocc_total]).to_owned();
-    let c_vir = c.slice(s![.., nocc_total..nocc_total + nv]).to_owned();
+    let (c_occ, c_vir) = space.active_blocks(c)?;
     // Soft pool charge of the AO phase; the admission above is the hard one.
     let ao_charge = ferric_core::memory::pool::try_reserve_global(
         "FNO AO phase (AO tensor + dressed B_ov)",
@@ -420,8 +418,7 @@ fn fno_reference_impl(
         .to_owned();
     drop(b_pia);
 
-    let eo: Vec<f64> = (0..no).map(|i| eps[first_occ + i]).collect();
-    let ev: Vec<f64> = (0..nv).map(|a| eps[nocc_total + a]).collect();
+    let (eo, ev) = space.active_energies(eps);
 
     #[cfg(test)]
     let exchange = if fault == Fault::DensityWithoutExchange {
