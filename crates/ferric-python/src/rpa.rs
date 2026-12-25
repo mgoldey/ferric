@@ -330,13 +330,7 @@ pub(crate) fn run_rs_mp2_rpa(
     if n_quad == Some(0) {
         return Err(crate::errors::input_err("n_quad must be at least 1"));
     }
-    let matched = matched_local(local_matched_eps, local_switch_ratio)?;
-    if matched.is_some() && (mol.inner.multiplicity != 1 || rings == Some("all")) {
-        return Err(crate::errors::input_err(
-            "local_matched_eps needs a closed-shell molecule and computes the long-range ring \
-             only: drop rings=\"all\", or drop local_matched_eps",
-        ));
-    }
+    let matched = matched_local(local_matched_eps, local_switch_ratio, mol, rings)?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     let rings = match rings.unwrap_or("needed") {
         "needed" => ferric_rpa::RingSelection::Needed,
@@ -449,11 +443,11 @@ pub(crate) fn run_rs_mp2_rpa(
         ));
     }
     let is_scan = forms_seq || omega_seq || terf_seq || r0_seq || both;
-    if matched.is_some() && (is_scan || forms[0] != ferric_rpa::RsMp2RpaFormulation::DeltaLr) {
-        return Err(crate::errors::input_err(
-            "local_matched_eps runs one point of formulation \"delta-lr\": pass scalars",
-        ));
-    }
+    refuse_matched(
+        &matched,
+        is_scan || forms[0] != ferric_rpa::RsMp2RpaFormulation::DeltaLr,
+        "local_matched_eps runs one point of formulation \"delta-lr\": pass scalars",
+    )?;
     for (name, v) in [
         ("omega", &omegas),
         ("terf_omega", &terf_omegas),
@@ -563,12 +557,12 @@ pub(crate) fn run_rs_mp2_rpa(
             points.push((c, r));
         }
     } else {
-        let r = match &matched {
-            None => ferric_rpa::rs_mp2_lr_rpa_on(&dfbs, &rhf, &cfg),
-            Some(m) => {
-                ferric_rpa::rs_mp2_rpa_matched::rs_mp2_lr_rpa_matched_on(&dfbs, &rhf, &cfg, m)
-            }
-        }
+        let r = ferric_rpa::rs_mp2_rpa_matched::rs_mp2_lr_rpa_point_on(
+            &dfbs,
+            &rhf,
+            &cfg,
+            matched.as_ref(),
+        )
         .map_err(crate::make_err)?;
         points.push((cfg.clone(), r));
     }
@@ -578,12 +572,10 @@ pub(crate) fn run_rs_mp2_rpa(
     );
     let mut out = Vec::with_capacity(points.len());
     for (c, r) in points {
-        let mut certificate_data =
-            ferric_rpa::certificate::rs_mp2_rpa_certificate(&base_cert, &auxbasis.inner.name, &c);
-        if let Some(m) = &r.matched {
-            certificate_data =
-                ferric_rpa::certificate::with_rs_mp2_rpa_matched(certificate_data, m);
-        }
+        let certificate_data = ferric_rpa::certificate::with_rs_mp2_rpa_result(
+            ferric_rpa::certificate::rs_mp2_rpa_certificate(&base_cert, &auxbasis.inner.name, &c),
+            &r,
+        );
         out.push(PyRsMp2RpaResult {
             total_energy: r.total_energy,
             reference: crate::mp2::reference_name(&rhf),
@@ -622,11 +614,25 @@ pub(crate) fn run_rs_mp2_rpa(
     }
 }
 
+/// The input error `why` when a matched run meets something it does not do.
+fn refuse_matched(
+    matched: &Option<ferric_rpa::rs_mp2_rpa_matched::MatchedLocal>,
+    unsupported: bool,
+    why: &str,
+) -> PyResult<()> {
+    if matched.is_some() && unsupported {
+        return Err(crate::errors::input_err(why.to_string()));
+    }
+    Ok(())
+}
+
 /// `local_matched_eps` and `local_switch_ratio`, validated; `None` is the
 /// exact run.
 fn matched_local(
     eps: Option<f64>,
     ratio: Option<f64>,
+    mol: &PyMolecule,
+    rings: Option<&str>,
 ) -> PyResult<Option<ferric_rpa::rs_mp2_rpa_matched::MatchedLocal>> {
     let Some(eps) = eps else {
         return match ratio {
@@ -640,7 +646,14 @@ fn matched_local(
     m.switch_ratio = ratio.unwrap_or(m.switch_ratio);
     m.validate()
         .map_err(|e| crate::errors::input_err(e.to_string()))?;
-    Ok(Some(m))
+    let m = Some(m);
+    refuse_matched(
+        &m,
+        mol.inner.multiplicity != 1 || rings == Some("all"),
+        "local_matched_eps needs a closed-shell molecule and computes the long-range ring only: \
+         drop rings=\"all\", or drop local_matched_eps",
+    )?;
+    Ok(m)
 }
 
 /// A scalar-or-sequence keyword: `(values, was_sequence)`; `None` is absent.

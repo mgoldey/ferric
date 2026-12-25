@@ -129,6 +129,8 @@ pub struct PairSolveInfo {
     /// Lanczos lower bound on the preconditioned condition number (NaN when
     /// no iteration ran).
     pub kappa: f64,
+    /// Multiply-adds of one matvec, averaged over the iterations.
+    pub flops_per_matvec: u64,
     /// The matvec the budget admitted (the same result either way).
     pub path: MatvecPath,
 }
@@ -681,20 +683,12 @@ impl PairSystem {
 
     /// `P A x` (the module docs' operator).
     pub fn matvec(self: &Arc<Self>, x: &PairValues, at: Place) -> Result<PairValues, FerricError> {
-        self.matvec_with(x, None, at)
+        self.matvec_switched(x, None, at)
     }
 
-    /// `(w A w + (1 − w²) D) x`, the operator of [`Self::solve_switched`].
+    /// `(w A w + (1 − w²) D) x`, the operator of [`Self::solve_switched`];
+    /// without weights [`Self::matvec`].
     pub fn matvec_switched(
-        self: &Arc<Self>,
-        x: &PairValues,
-        w: &PairValues,
-        at: Place,
-    ) -> Result<PairValues, FerricError> {
-        self.matvec_with(x, Some(w), at)
-    }
-
-    fn matvec_with(
         self: &Arc<Self>,
         x: &PairValues,
         w: Option<&PairValues>,
@@ -746,26 +740,15 @@ impl PairSystem {
         max_iter: usize,
         at: Place,
     ) -> Result<(PairValues, PairSolveInfo), FerricError> {
-        self.solve_with(rhs, None, (rtol, max_iter), at)
+        self.solve_switched(rhs, None, (rtol, max_iter), at)
     }
 
     /// `y` with `(w A w + (1 − w²) D) y = rhs`, `D` the denominators and `w` the
     /// element weights of a smooth cutoff ([`Self::switch_weights`]), by the CG
     /// of [`Self::solve`]. With `rhs = w b` the amplitudes are `w y`, and
-    /// `⟨w y, b⟩ = ⟨y, rhs⟩`. `w = 1` everywhere gives [`Self::solve`] bit for
-    /// bit.
+    /// `⟨w y, b⟩ = ⟨y, rhs⟩`. No weights is [`Self::solve`], and `w = 1`
+    /// everywhere gives it bit for bit.
     pub fn solve_switched(
-        self: &Arc<Self>,
-        rhs: &PairValues,
-        w: &PairValues,
-        rtol: f64,
-        max_iter: usize,
-        at: Place,
-    ) -> Result<(PairValues, PairSolveInfo), FerricError> {
-        self.solve_with(rhs, Some(w), (rtol, max_iter), at)
-    }
-
-    fn solve_with(
         self: &Arc<Self>,
         rhs: &PairValues,
         w: Option<&PairValues>,
@@ -802,6 +785,7 @@ impl PairSystem {
             iterations: s.iterations,
             relres: s.relres,
             kappa: lanczos_kappa(&s.trace),
+            flops_per_matvec: s.flops_per_matvec,
             path,
         };
         let mut out = self.blank("pair amplitudes", at)?;
@@ -1284,9 +1268,9 @@ mod tests {
             .solve(&kept.iter().map(|&x| rd[x]).collect::<Array1<f64>>())
             .unwrap();
         let bits = |at: Place, w: &PairValues| {
-            let (y, info) = s.solve_switched(&rhs, w, 1e-13, 200, at).unwrap();
+            let (y, info) = s.solve_switched(&rhs, Some(w), (1e-13, 200), at).unwrap();
             assert!(info.converged, "{info:?}");
-            let back = s.matvec_switched(&y, w, at).unwrap();
+            let back = s.matvec_switched(&y, Some(w), at).unwrap();
             let left = s.combine(&[(1.0, &back), (-1.0, &rhs)], at).unwrap();
             assert!(left.dot(&left).unwrap() < 1e-22 * rhs.dot(&rhs).unwrap());
             y.to_dense(None).unwrap()
@@ -1316,7 +1300,9 @@ mod tests {
         let w = full.project(&inside, MEM).unwrap();
         let j = full.values_from_factor(b.view(), MEM).unwrap();
         let rhs = j.times(&w, MEM).unwrap();
-        let (y, _) = full.solve_switched(&rhs, &w, 1e-13, 200, MEM).unwrap();
+        let (y, _) = full
+            .solve_switched(&rhs, Some(&w), (1e-13, 200), MEM)
+            .unwrap();
         let small = cut.values_from_factor(b.view(), MEM).unwrap();
         let (t, _) = cut.solve(&small, 1e-13, 200, MEM).unwrap();
         let (y, t) = (y.to_dense(None).unwrap(), t.to_dense(None).unwrap());
@@ -1351,7 +1337,7 @@ mod tests {
             assert!(s.switch_weights(&x, bad.0, bad.1, MEM).is_err(), "{bad:?}");
         }
         // weights outside [0, 1] are refused
-        assert!(s.solve_switched(&x, &x, 1e-8, 9, MEM).is_err());
+        assert!(s.solve_switched(&x, Some(&x), (1e-8, 9), MEM).is_err());
     }
 
     /// On disk each operation reads and writes whole panels. Catches: a read or

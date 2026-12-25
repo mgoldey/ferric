@@ -11005,9 +11005,12 @@ class LocalPairs:
         mean square of ``x_ij[a,b]`` and ``x_ij[b,a]`` is at most ``eps``, 1 from
         ``ratio * eps`` on, a smoothstep in the logarithm in between."""
         ...
-    def matvec(self, x: PairBlocks, weights: PairBlocks | None = None) -> PairBlocks:
-        """``A x`` on the pattern; with ``weights`` ``w``, ``(w A w + (1 - w^2)
-        D) x``, ``D`` the diagonal orbital-energy differences."""
+    def matvec(self, x: PairBlocks) -> PairBlocks:
+        """``A x`` on the pattern."""
+        ...
+    def matvec_switched(self, x: PairBlocks, weights: PairBlocks) -> PairBlocks:
+        """``(w A w + (1 - w^2) D) x``, ``w`` the ``weights`` and ``D`` the
+        diagonal orbital-energy differences."""
         ...
     def solve(
         self,
@@ -11020,11 +11023,12 @@ class LocalPairs:
         sign is added), by the local drivers' preconditioned CG to ``|r| < rtol
         |rhs|``; ``rhs`` may have any symmetry or none. Returns ``(t, info)``:
         ``converged``, ``iterations``, ``relres``, ``kappa`` (a lower bound on
-        the preconditioned condition number) and ``matvec``. Running out of
+        the preconditioned condition number), ``flops_per_matvec``
+        (multiply-adds of one iteration) and ``matvec``. Running out of
         ``max_iter`` does not raise: check ``info["converged"]``.
 
         With ``weights`` ``w`` (``switch_weights``; values in [0, 1]) the
-        operator is the switched one of ``matvec``: for integrals ``j``,
+        operator is that of ``matvec_switched``: for integrals ``j``,
         ``y = solve(j.times(w), weights=w)`` gives the amplitudes
         ``y.times(w)``. An element with ``w = 0`` is decoupled, so it leaves the
         pattern without a step in the energy."""

@@ -204,6 +204,23 @@ pub fn rs_mp2_lr_rpa_matched_on(
     })
 }
 
+/// Formulation B at the split of `cfg`: the exact run, or with `local` the
+/// matched one.
+///
+/// # Errors
+/// Those of [`crate::rs_mp2_lr_rpa_on`] or of [`rs_mp2_lr_rpa_matched_on`].
+pub fn rs_mp2_lr_rpa_point_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    cfg: &RsMp2RpaConfig,
+    local: Option<&MatchedLocal>,
+) -> Result<RsMp2RpaResult, FerricError> {
+    match local {
+        None => crate::rs_mp2_rpa::rs_mp2_lr_rpa_on(aux, rhf, cfg),
+        Some(local) => rs_mp2_lr_rpa_matched_on(aux, rhf, cfg, local),
+    }
+}
+
 /// `(E_MP2[C], E_dMP2[lr])` on the kept set of `local`.
 fn second_order(
     aux: &PreparedAux<'_>,
@@ -268,18 +285,12 @@ impl Kept {
     /// and `⟨S y, 2b − Ay⟩`, whose errors are quadratic in the solver's.
     fn energies(&self, j: PairValues) -> Result<(f64, f64, usize), FerricError> {
         let (s, at) = (&self.pairs, self.at);
-        let (rhs, (y, info)) = match &self.weights {
-            None => {
-                let solved = s.solve(&j, PAIR_RTOL, PAIR_MAX_ITER, at)?;
-                (j, solved)
-            }
-            Some(w) => {
-                let rhs = j.times(w, at)?;
-                drop(j);
-                let solved = s.solve_switched(&rhs, w, PAIR_RTOL, PAIR_MAX_ITER, at)?;
-                (rhs, solved)
-            }
+        let w = self.weights.as_ref();
+        let rhs = match w {
+            None => j,
+            Some(w) => j.times(w, at)?,
         };
+        let (y, info) = s.solve_switched(&rhs, w, (PAIR_RTOL, PAIR_MAX_ITER), at)?;
         if !info.converged {
             return Err(FerricError::General(format!(
                 "local rs-mp2-rpa: the pair amplitudes did not converge in {} iterations \
@@ -287,10 +298,7 @@ impl Kept {
                 info.iterations, info.relres
             )));
         }
-        let ay = match &self.weights {
-            None => s.matvec(&y, at)?,
-            Some(w) => s.matvec_switched(&y, w, at)?,
-        };
+        let ay = s.matvec_switched(&y, w, at)?;
         let v = s.combine(&[(2.0, &rhs), (-1.0, &ay)], at)?;
         drop((rhs, ay));
         let direct = y.dot(&v)?;

@@ -481,31 +481,33 @@ impl PyLocalPairs {
     }
     /// `P A x`: `(A x)_ij = F_vv x_ij + x_ij F_vv - sum_k (F_ik x_kj + x_ik
     /// F_kj)` on the pattern, positive definite (`eps_a + eps_b - eps_i -
-    /// eps_j` in canonical orbitals). With `weights` `w`: `(w A w + (1 - w^2)
-    /// D) x`, `D` the diagonal orbital-energy differences.
-    #[pyo3(signature = (x, weights=None))]
-    fn matvec(
+    /// eps_j` in canonical orbitals).
+    fn matvec(&self, py: Python<'_>, x: &Bound<'_, PyPairBlocks>) -> PyResult<PyPairBlocks> {
+        let x = &x.get().x;
+        self.run(py, |s, at| s.matvec(x, at))
+    }
+    /// `(w A w + (1 - w^2) D) x` with the `weights` `w` of `switch_weights`, `A`
+    /// the operator of `matvec` and `D` the diagonal orbital-energy differences.
+    fn matvec_switched(
         &self,
         py: Python<'_>,
         x: &Bound<'_, PyPairBlocks>,
-        weights: Option<&Bound<'_, PyPairBlocks>>,
+        weights: &Bound<'_, PyPairBlocks>,
     ) -> PyResult<PyPairBlocks> {
-        let (x, w) = (&x.get().x, weights.map(|w| &w.get().x));
-        self.run(py, |s, at| match w {
-            None => s.matvec(x, at),
-            Some(w) => s.matvec_switched(x, w, at),
-        })
+        let (x, w) = (&x.get().x, &weights.get().x);
+        self.run(py, |s, at| s.matvec_switched(x, Some(w), at))
     }
     /// `t` with `P A P t = rhs` (no sign is added: MP2 amplitudes are
     /// `solve(-1 * j)`), by the local drivers' preconditioned CG to `|r| <
     /// rtol |rhs|`; the right-hand side may have any symmetry or none. Returns
     /// `(t, info)`, `info` with `converged`, `iterations`, `relres`, `kappa`
-    /// (a lower bound on the preconditioned condition number) and `matvec`
+    /// (a lower bound on the preconditioned condition number),
+    /// `flops_per_matvec` (multiply-adds of one iteration) and `matvec`
     /// (`"planned"` or `"indexed"`, the same bits). Running out of `max_iter`
     /// does not raise: check `info["converged"]`.
     ///
     /// With `weights` `w` (`switch_weights`; values in [0, 1]) the operator is
-    /// the switched one of `matvec`: for integrals `j`, `y = solve(j.times(w),
+    /// `matvec_switched`: for integrals `j`, `y = solve(j.times(w),
     /// weights=w)` gives the amplitudes `y.times(w)`. An element with `w = 0` is
     /// decoupled, so it leaves the pattern without a step in the energy.
     #[pyo3(signature = (rhs, rtol=1e-10, max_iter=200, weights=None))]
@@ -521,16 +523,14 @@ impl PyLocalPairs {
         let (rhs, at) = (&rhs.get().x, self.at.place());
         let w = weights.map(|w| &w.get().x);
         let (x, i) = py
-            .detach(|| match w {
-                None => self.sys.solve(rhs, rtol, max_iter, at),
-                Some(w) => self.sys.solve_switched(rhs, w, rtol, max_iter, at),
-            })
+            .detach(|| self.sys.solve_switched(rhs, w, (rtol, max_iter), at))
             .map_err(pair_err)?;
         let d = PyDict::new(py);
         d.set_item("converged", i.converged)?;
         d.set_item("iterations", i.iterations)?;
         d.set_item("relres", i.relres)?;
         d.set_item("kappa", i.kappa)?;
+        d.set_item("flops_per_matvec", i.flops_per_matvec)?;
         d.set_item("matvec", i.path.as_str())?;
         Ok((PyPairBlocks { x, at: self.at }, d))
     }

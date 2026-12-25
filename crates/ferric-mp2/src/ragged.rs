@@ -1536,6 +1536,24 @@ fn switched<'a>(
     }
 }
 
+/// [`pcg_steered`] for the switched operator made from `matvec`.
+fn pcg_switched<F, S>(
+    rg: &Ragged,
+    (rhs, weights): (Vec<Array2<f64>>, Option<&[Array2<f64>]>),
+    rtol: f64,
+    max_iter: usize,
+    at: PcgPlace,
+    matvec: F,
+    steer: S,
+) -> Result<RaggedSolve, FerricError>
+where
+    F: Fn(&[Array2<f64>], usize, &mut [Array2<f64>], &mut u64),
+    S: FnMut(f64) -> Option<f64>,
+{
+    let matvec = switched(rg, weights, matvec);
+    pcg_steered(rg, rhs, rtol, max_iter, at, matvec, steer)
+}
+
 /// [`solve_ragged_budgeted_steered`] with an explicit right-hand side, the
 /// element weights of a smooth cutoff (`None`: the plain operator), and the
 /// place of the PCG vectors.
@@ -1565,15 +1583,13 @@ where
             resident_bytes as f64 / 1e9,
             budget_bytes as f64 / 1e9
         );
-        let solve = pcg_steered(
+        let solve = pcg_switched(
             rg,
-            rhs,
+            (rhs, weights),
             rtol,
             max_iter,
             place,
-            switched(rg, weights, |p, first, ap, flops| {
-                matvec_indexed_from(rg, f_oo, p, first, ap, flops)
-            }),
+            |p, first, ap, flops| matvec_indexed_from(rg, f_oo, p, first, ap, flops),
             steer,
         )?;
         return Ok(BudgetedSolve {
@@ -1592,15 +1608,13 @@ where
         "solve-plan",
         &[("plan", plan_bytes), ("resident", resident_bytes)],
     );
-    let solve = pcg_steered(
+    let solve = pcg_switched(
         rg,
-        rhs,
+        (rhs, weights),
         rtol,
         max_iter,
         place,
-        switched(rg, weights, |p, first, ap, flops| {
-            matvec_planned_from(rg, &plan, p, first, ap, flops)
-        }),
+        |p, first, ap, flops| matvec_planned_from(rg, &plan, p, first, ap, flops),
         steer,
     )?;
     Ok(BudgetedSolve {

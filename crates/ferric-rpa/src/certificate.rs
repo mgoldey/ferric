@@ -170,6 +170,15 @@ pub fn with_rs_mp2_rpa_local(c: Certificate, eps: f64) -> Certificate {
     )
 }
 
+/// Record the local approximation the result `r` was computed with, if any.
+pub fn with_rs_mp2_rpa_result(c: Certificate, r: &crate::RsMp2RpaResult) -> Certificate {
+    match (&r.matched, r.local_eps) {
+        (Some(m), _) => with_rs_mp2_rpa_matched(c, m),
+        (None, Some(eps)) => with_rs_mp2_rpa_local(c, eps),
+        (None, None) => c,
+    }
+}
+
 /// Record the matched local second order of `rs_mp2_rpa_matched`: the cutoff,
 /// the switch and what was kept. A finite cutoff is capped to
 /// [`ferric_core::certificate::Grade::Ungraded`].

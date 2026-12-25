@@ -4463,19 +4463,7 @@ fn print_rs_mp2_rpa_block(
         ferric_rpa::rs_mp2_rpa::Attenuator::Terf => ("terfc", "terf"),
     };
     println!("  E(MP2, Coulomb)      = {:>16.10} Hartree", r.e_mp2_full);
-    // The matched local form solves neither range's MP2.
-    if r.matched.is_none() {
-        println!(
-            "  {:<20} = {:>16.10} Hartree",
-            format!("E(SR-MP2, {sr_name})"),
-            r.e_sr_mp2
-        );
-        println!(
-            "  {:<20} = {:>16.10} Hartree",
-            format!("E(LR-MP2, {lr_name})"),
-            r.e_lr_mp2
-        );
-    }
+    print_range_mp2(r, [lr_name, sr_name]);
     println!(
         "  {:<20} = {:>16.10} Hartree",
         format!("E(dMP2, {lr_name})"),
@@ -4489,9 +4477,9 @@ fn print_rs_mp2_rpa_block(
                 format!("E(dRPA, {lr_name})"),
                 r.e_drpa_lr.unwrap()
             );
-            if let Some(e) = r.e_corr_naive {
+            r.e_corr_naive.into_iter().for_each(|e| {
                 println!("  E_corr naive (A)     = {e:>16.10} Hartree   [diagnostic: misses SR×LR cross terms]");
-            }
+            });
             println!("  E_corr Δ-form (B)    = {:>16.10} Hartree", r.e_corr);
         }
         ferric_rpa::RsMp2RpaFormulation::CoupledRings => {
@@ -4515,14 +4503,10 @@ fn print_rs_mp2_rpa_block(
         );
     }
     println!("  Total energy         = {:>16.10} Hartree", r.total_energy);
-    let mut cert = ferric_rpa::certificate::rs_mp2_rpa_certificate(scf_cert, aux_name, rs_cfg);
-    match (&r.matched, r.local_eps) {
-        (Some(m), _) => cert = ferric_rpa::certificate::with_rs_mp2_rpa_matched(cert, m),
-        (None, Some(eps)) => {
-            cert = ferric_rpa::certificate::with_rs_mp2_rpa_local(cert, eps);
-        }
-        (None, None) => {}
-    }
+    let cert = ferric_rpa::certificate::with_rs_mp2_rpa_result(
+        ferric_rpa::certificate::rs_mp2_rpa_certificate(scf_cert, aux_name, rs_cfg),
+        r,
+    );
     let cert = print_certificate(&cert);
     match &r.matched {
         Some(m) => println!("  Local second order   : {m}"),
@@ -4544,10 +4528,7 @@ fn print_rs_mp2_rpa_block(
             "scf_converged": result.converged,
             "certificate": cert,
         });
-        if let Some(m) = &r.matched {
-            detail["e_dmp2_lr"] = serde_json::json!(r.e_dmp2_lr);
-            detail["local"] = matched_json(m);
-        }
+        add_matched_json(&mut detail, r);
         if scan {
             detail["omega_ang_inv"] = serde_json::json!(omega_ang_inv);
             if rs_cfg.attenuator == ferric_rpa::rs_mp2_rpa::Attenuator::Terf {
@@ -4563,9 +4544,24 @@ fn print_rs_mp2_rpa_block(
     }
 }
 
-/// What a matched local run kept, as run-log JSON.
-fn matched_json(m: &ferric_rpa::rs_mp2_rpa_matched::MatchedStats) -> serde_json::Value {
-    serde_json::json!({
+/// The MP2 energy of each range; the matched local form solves neither.
+fn print_range_mp2(r: &ferric_rpa::RsMp2RpaResult, [lr_name, sr_name]: [&str; 2]) {
+    if r.matched.is_some() {
+        return;
+    }
+    for (name, e) in [
+        (format!("E(SR-MP2, {sr_name})"), r.e_sr_mp2),
+        (format!("E(LR-MP2, {lr_name})"), r.e_lr_mp2),
+    ] {
+        println!("  {name:<20} = {e:>16.10} Hartree");
+    }
+}
+
+/// Add what a matched local run kept to the run-log entry of `r`.
+fn add_matched_json(detail: &mut serde_json::Value, r: &ferric_rpa::RsMp2RpaResult) {
+    let Some(m) = &r.matched else { return };
+    detail["e_dmp2_lr"] = serde_json::json!(r.e_dmp2_lr);
+    detail["local"] = serde_json::json!({
         "subtraction": "matched",
         "eps": m.local.eps,
         "switch_ratio": m.local.switch_ratio,
@@ -4575,7 +4571,7 @@ fn matched_json(m: &ferric_rpa::rs_mp2_rpa_matched::MatchedStats) -> serde_json:
         "n_vir": m.n_vir,
         "kept_fraction": m.kept_fraction,
         "iterations": m.iterations,
-    })
+    });
 }
 
 /// One range's terms as run-log JSON (`null` for a ring that was not run).

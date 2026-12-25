@@ -22,7 +22,7 @@
 
 use crate::config::{
     is_gradient_task, re_solves_reference, Config, ExternalPotentialCfg, FrequenciesCfg, GwCfg,
-    LocalModel, Mp2Cfg, OptimizeCfg, QmmmCfg, RpaCfg, ScfCfg, TddftCfg,
+    Mp2Cfg, OptimizeCfg, QmmmCfg, RpaCfg, ScfCfg, TddftCfg,
 };
 use crate::methods::{self, GradientReference, MethodEntry};
 use ferric_cc::linlccd::LinLccdIntegrals;
@@ -266,13 +266,7 @@ impl<'a> Run<'a> {
             task: cfg.method.task.as_str(),
             open_shell: cfg.molecule.multiplicity > 1,
             local: matches!(local, Ok(Some(_))),
-            matched: matches!(
-                local,
-                Ok(Some(LocalModel {
-                    matched: Some(_),
-                    ..
-                }))
-            ),
+            matched: local.is_ok_and(|m| m.is_some_and(|m| m.matched.is_some())),
             exact_linlccd: cfg.mp2.linlccd_integrals() == Ok(LinLccdIntegrals::Exact),
             export_eigpot: cfg.rpa.export_eigpot_prefix.is_some(),
             export_npz: cfg.rpa.export_npz.is_some(),

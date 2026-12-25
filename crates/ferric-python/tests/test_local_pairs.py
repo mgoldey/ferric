@@ -277,7 +277,7 @@ def test_switched_solve_matches_a_dense_solve(sys):
         # the dense residual, and nothing outside the weights' support
         np.testing.assert_allclose(dense_op(yd), wd * x, atol=1e-11)
         assert not yd[wd == 0].any()
-        back = pairs.matvec(y, weights=weights) - rhs
+        back = pairs.matvec_switched(y, weights) - rhs
         assert back.dot(back) < 1e-20 * rhs.dot(rhs)
     plain, _ = full.solve(c, rtol=1e-12)
     assert abs((plain - full.solve(c.times(w), weights=w)[0].times(w)).dot(c)) > 1e-5
