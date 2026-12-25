@@ -107,7 +107,7 @@ pub(crate) fn resolve(
         None => Ok(None),
         // An explicit count is passed through untouched, including one too
         // large to correlate anything: that case has always been the
-        // correlation kernel's own error (`ferric_mp2::rimp2::active_occ`),
+        // correlation kernel's own error (`ferric_core::orbitals::active_occ`),
         // and it names the number the caller wrote. Only `"auto"` is checked
         // below, because only `"auto"` produces a number the caller did not
         // write and so cannot recognise in that message.
@@ -150,7 +150,7 @@ pub(crate) fn resolve_named(
 /// molecule runs out of β occupieds first. For a closed-shell molecule the two
 /// counts coincide. This mirrors `ferric_cli::config::Config::
 /// validate_frozen_core`, and the condition is the one
-/// `ferric_mp2::rimp2::active_occ` enforces inside the kernels — caught here
+/// `ferric_core::orbitals::active_occ` enforces inside the kernels — caught here
 /// so the message can say `frozen_core="auto"` rather than quote a count the
 /// caller never typed.
 fn refuse_all_frozen(n_frozen: usize, mol: &Molecule) -> PyResult<()> {

@@ -99,7 +99,7 @@ fn entries<'a>() -> Vec<Entry<'a>> {
                     ferric_mp2::rimp2::ri_mp2_fitted_on(
                         a,
                         r,
-                        &ferric_mp2::omega_ri::RiFit::Coulomb,
+                        &ferric_mo::omega_ri::RiFit::Coulomb,
                         &mp2(),
                     )
                 })
@@ -114,7 +114,7 @@ fn entries<'a>() -> Vec<Entry<'a>> {
                         a,
                         r,
                         &mp2(),
-                        &ferric_mp2::omega_ri::RiFit::Coulomb,
+                        &ferric_mo::omega_ri::RiFit::Coulomb,
                     )
                 })
             }),
@@ -391,7 +391,7 @@ fn entries<'a>() -> Vec<Entry<'a>> {
                         a,
                         r,
                         &pdep(),
-                        &ferric_mp2::omega_ri::RiFit::Coulomb,
+                        &ferric_mo::omega_ri::RiFit::Coulomb,
                     )
                 })
             }),
@@ -405,7 +405,7 @@ fn entries<'a>() -> Vec<Entry<'a>> {
                         a,
                         r,
                         &pdep(),
-                        &ferric_mp2::omega_ri::RiFit::Coulomb,
+                        &ferric_mo::omega_ri::RiFit::Coulomb,
                     )
                 })
             }),

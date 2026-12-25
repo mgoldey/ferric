@@ -1,9 +1,9 @@
 //! One-pass AO→MO dressing as prototyping blocks: `MetricFactor`
-//! (`ferric_mp2::metric_factor`, the one place that picks Cholesky, eigh or
-//! the signed terf factor), `dressed_mo_blocks` (`ferric_mp2::mo_factors`:
+//! (`ferric_mo::metric_factor`, the one place that picks Cholesky, eigh or
+//! the signed terf factor), `dressed_mo_blocks` (`ferric_mo::mo_factors`:
 //! several `(c_left, c_right)` blocks from one pass over a 3-index source
 //! of a chosen tier) and `dressed_factor_panels`
-//! (`ferric_mp2::panel_contract`: one dressed factor as `Panels`).
+//! (`ferric_mo::panel_contract`: one dressed factor as `Panels`).
 //!
 //! The MO coefficients and factor are copied in once; the results are moved
 //! out to numpy without a copy.
@@ -15,10 +15,10 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
-use ferric_mp2::metric_factor::MetricFactor;
-use ferric_mp2::mo_factors::{self as mf, MoPair};
-use ferric_mp2::panel_contract::{self as pc, AoRows};
-use ferric_mp2::rimp2::MO_STREAM_CHUNK;
+use ferric_mo::metric_factor::MetricFactor;
+use ferric_mo::mo_factors::{self as mf, MoPair};
+use ferric_mo::mo_rows::MO_STREAM_CHUNK;
+use ferric_mo::panel_contract::{self as pc, AoRows};
 use ferric_tensors::store::Tier;
 use ndarray::Array2;
 use numpy::{PyArray2, PyReadonlyArray2};
@@ -110,7 +110,7 @@ pub(super) fn factor_matrix(obj: &Bound<'_, PyAny>) -> PyResult<Array2<f64>> {
     Ok(a.as_array().to_owned())
 }
 
-/// The RI dressing `F` of an operator (`ferric_mp2::metric_factor::MetricFactor`),
+/// The RI dressing `F` of an operator (`ferric_mo::metric_factor::MetricFactor`),
 /// with `F V F^T = I` on the kept modes, `V = (P|op|Q)`:
 ///
 /// * `"cholesky"`: `F = L^-1`, `V = L L^T` (Coulomb, erfc, terfc);
@@ -216,7 +216,7 @@ impl PyMetricFactor {
 /// Every `(c_left, c_right)` block of `B[P, (pq)] = sum_Q F[P, Q]
 /// (c_left^T (Q|μν) c_right)[p, q]` from ONE pass over the AO 3-index
 /// source: a list of `(nrows, nleft * nright)` arrays in pair order
-/// (`ferric_mp2::mo_factors::dressed_mo_blocks`).
+/// (`ferric_mo::mo_factors::dressed_mo_blocks`).
 ///
 /// `factor` is a (unsigned) `MetricFactor` or an `(nout, naux)` array; for
 /// a signed (terf) factor call once per part with that part's `operator`.
@@ -226,7 +226,7 @@ impl PyMetricFactor {
 /// size never change the bits. `band=(p0, p1)` returns only output rows
 /// `[p0, p1)`. `source="direct"` stores nothing: integral-direct blocks, the
 /// widest `source_budget_bytes` holds up to 256 aux rows, as the setup of a
-/// panelled factor (`ferric_mp2::panel_contract::dressed_blocks_from`; whole
+/// panelled factor (`ferric_mo::panel_contract::dressed_blocks_from`; whole
 /// output at the default `chunk` only).
 #[pyfunction]
 #[pyo3(signature = (ints, aux, factor, pairs, operator="coulomb", omega=None, r0=None, source="memory", source_budget_bytes=None, band=None, chunk=256))]
@@ -304,7 +304,7 @@ pub(super) fn dressed_mo_blocks<'py>(
 
 /// One dressed RI factor `B[P, (pq)]` (`naux x nleft*nright`, rows `P`) as
 /// `Panels` at `residency`
-/// (`ferric_mp2::panel_contract::dressed_factor_panels_built`).
+/// (`ferric_mo::panel_contract::dressed_factor_panels_built`).
 ///
 /// A stored factor dresses `build_rows` aux rows (whole panels, default one)
 /// per pass over the AO `(P|μν)`; recomputed, every read rebuilds the

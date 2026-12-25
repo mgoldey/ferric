@@ -473,7 +473,7 @@ pub(super) fn df_mo_batches(
     let (v_is, half) = py
         .detach(|| -> Result<_, FerricError> {
             let v = coulomb_metric_2c(op, &dfbs)?;
-            let v_is = ferric_mp2::rimp2::metric_inverse_sqrt(&v, op)?;
+            let v_is = ferric_mo::metric::metric_inverse_sqrt(&v, op)?;
             drop(v);
             let half = match plan.path {
                 DfBatchPath::HalfTransformed => {
@@ -533,14 +533,14 @@ pub(super) fn df_mo_band(
     let (k1, k2) = (c1.ncols(), c2.ncols());
     let (p0, p1) = band;
     let v = coulomb_metric_2c(op, dfbs)?;
-    let v_is = ferric_mp2::rimp2::metric_inverse_sqrt(&v, op)?;
+    let v_is = ferric_mo::metric::metric_inverse_sqrt(&v, op)?;
     drop(v);
     let mut out = Array2::<f64>::zeros((p1 - p0, k1 * k2));
     if p1 > p0 {
         let block = ((1usize << 26) / (nao * nao).max(1)).max(1);
         for (q0, q1) in aux_blocks(naux, block) {
             let raw = eri3_block(op, obs, dfbs, q0, q1)?;
-            let mo = ferric_mp2::mo_transform::transform_3center_ov(&raw, c1, c2);
+            let mo = ferric_mo::mo_transform::transform_3center_ov(&raw, c1, c2);
             drop(raw);
             let flat = mo
                 .into_shape_with_order((q1 - q0, k1 * k2))

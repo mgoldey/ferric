@@ -1482,7 +1482,7 @@ pub(crate) fn run_u_pdep_rpa(
     };
     let r = py
         .detach(|| {
-            let fit = ferric_mp2::omega_ri::RiFit::Coulomb;
+            let fit = ferric_mo::omega_ri::RiFit::Coulomb;
             if energy_only {
                 ferric_rpa::run_u_pdep_rpa_energy_on(&dfbs, &scf, &cfg, &fit)
             } else {

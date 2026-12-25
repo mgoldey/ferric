@@ -163,7 +163,7 @@ impl Config {
     /// Reject a frozen core that would leave nothing to correlate, naming the
     /// section that set it.
     ///
-    /// This is the same condition `ferric_mp2::rimp2::active_occ` enforces deep
+    /// This is the same condition `ferric_core::orbitals::active_occ` enforces deep
     /// in the correlation kernels; catching it here turns "SCF converged, then
     /// a bare error 40 seconds later" into an error before any integral is
     /// computed, and lets the message name the TOML key (and whether the count
@@ -1639,8 +1639,8 @@ pub struct RiCfg {
 
 impl RiCfg {
     /// The library fit this section names (strict).
-    pub fn fit(&self) -> Result<ferric_mp2::omega_ri::RiFit, String> {
-        ferric_mp2::omega_ri::RiFit::parse_config(self.metric.as_deref(), self.omega_bohr)
+    pub fn fit(&self) -> Result<ferric_mo::omega_ri::RiFit, String> {
+        ferric_mo::omega_ri::RiFit::parse_config(self.metric.as_deref(), self.omega_bohr)
             .map_err(|e| format!("[ri] {e}"))
     }
 }
@@ -6626,9 +6626,9 @@ impl Config {
     }
 
     /// The fit selected by `[ri]` (`Coulomb` when the section is absent).
-    pub fn ri_fit(&self) -> Result<ferric_mp2::omega_ri::RiFit, String> {
+    pub fn ri_fit(&self) -> Result<ferric_mo::omega_ri::RiFit, String> {
         match &self.ri {
-            None => Ok(ferric_mp2::omega_ri::RiFit::Coulomb),
+            None => Ok(ferric_mo::omega_ri::RiFit::Coulomb),
             Some(r) => r.fit(),
         }
     }

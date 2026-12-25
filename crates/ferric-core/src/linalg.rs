@@ -566,7 +566,7 @@ pub fn logdet_lu(a: &Array2<f64>) -> Result<f64, FerricError> {
 ///
 /// Returns the lower-triangular `L⁻¹` with the strict upper triangle zero, so
 /// `L⁻¹ V L⁻ᵀ = I` and `(L⁻¹)ᵀ L⁻¹ = V⁻¹`. This is the RI metric factor every
-/// `B = L⁻¹ (P|ia)` builder uses (`ferric_mp2::rimp2::cholesky_inverse_sqrt`).
+/// `B = L⁻¹ (P|ia)` builder uses (`ferric_mo::metric::cholesky_inverse_sqrt`).
 ///
 /// Layout: the row-major buffer of a symmetric `V` is its column-major buffer,
 /// so `dpotrf_('U')` factors `V = Uᵀ U` in place with `U` upper triangular in

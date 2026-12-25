@@ -126,7 +126,7 @@ pub(crate) fn compute_eri3_mo<'py>(
     }
     let budget = (memory_budget_gb.max(0.1) * (1u64 << 30) as f64) as usize;
     let op = resolve_operator(operator, omega, r0)?;
-    let mo = ferric_mp2::rimp2::eri3_mo_ov_blocked(op, &obs, &dfbs, &cl, &cr, budget)
+    let mo = ferric_mo::mo_stream::eri3_mo_ov_blocked(op, &obs, &dfbs, &cl, &cr, budget)
         .map_err(make_err)?;
     Ok(PyArray3::from_owned_array(py, mo))
 }

@@ -1396,7 +1396,7 @@ fn omega_ri_lib() -> (Lib, ScfResult, PreparedBasis) {
 /// insensitive to that. The negative control is the shift itself (~2e-6 Eh).
 #[test]
 fn omega_ri_rimp2_and_cdd_shifts_match_the_library() {
-    use ferric_mp2::omega_ri::RiFit;
+    use ferric_mo::omega_ri::RiFit;
     let (l, r, dfbs) = omega_ri_lib();
     let fit = RiFit::omega_ri(0.1).unwrap();
     let plain = format!("{TIGHT}[mp2]\nauxbasis = \"cc-pvdz-ri\"\n");
@@ -1463,7 +1463,7 @@ fn omega_ri_rimp2_and_cdd_shifts_match_the_library() {
 /// (compared as a shift so the CLI's own quadrature defaults cancel).
 #[test]
 fn omega_ri_pdep_rpa_shift_matches_the_library() {
-    use ferric_mp2::omega_ri::RiFit;
+    use ferric_mo::omega_ri::RiFit;
     let (l, r, dfbs) = omega_ri_lib();
     let base = format!("{TIGHT}[rpa]\nauxbasis = \"cc-pvdz-ri\"\n");
     let e_c = value(

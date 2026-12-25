@@ -30,7 +30,7 @@
 //!   `crates/ferric-cc/src/{ccd,ccsd,ccsd_closed_shell,ccsd_t}.rs`, ~200
 //!   call sites total) computes its occupied/virtual/aux dimensions ONCE per
 //!   function from validated inputs (`nocc_total`,
-//!   `ferric_mp2::rimp2::active_occ`-checked `frozen_core`, `nbas`) and
+//!   `ferric_core::orbitals::active_occ`-checked `frozen_core`, `nbas`) and
 //!   threads those same dimensions into every `Tensor`/`ArrayD` built
 //!   downstream in that function — so a genuine runtime shape mismatch
 //!   inside one `einsum!` call can only happen via an internal

@@ -45,15 +45,15 @@ mod run {
         MixedKernelSet, Precision,
     };
     use ferric_core::mol::Molecule;
+    use ferric_core::orbitals::active_occ;
     use ferric_core::parallel::ParallelContext;
     use ferric_integrals::basis_bridge::PreparedBasis;
     use ferric_integrals::operator::Operator;
     use ferric_integrals::three_index_source::ThreeIndexSource;
     use ferric_integrals::threeindex;
-    use ferric_mp2::rimp2::{
-        active_occ, eri3_budget_bytes, metric_inverse_sqrt, spin_components_from_b_ov_kappa_cpu,
-        stream_dressed_mo_band, SpinComponents,
-    };
+    use ferric_mo::metric::metric_inverse_sqrt;
+    use ferric_mo::mo_stream::{eri3_budget_bytes, stream_dressed_mo_band};
+    use ferric_mp2::rimp2::{spin_components_from_b_ov_kappa_cpu, SpinComponents};
     use ferric_mp2::rimp2_gpu::spin_components_on_device;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
