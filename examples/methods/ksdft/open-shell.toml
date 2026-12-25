@@ -1,0 +1,13 @@
+# The same method for the OH doublet, on an unrestricted Kohn-Sham reference.
+[molecule]
+xyz = "testdata/molecules/oh.xyz"
+multiplicity = 2
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "PBE"

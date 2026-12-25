@@ -1,0 +1,17 @@
+# Long-range exchange on a grid (COSX); naming a long-range builder also fits the
+# short range.
+# Measured: E(cosx) - E(exact) = 1.1e-05 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "wB97X-V"
+
+[scf]
+rsh_lr_exchange = "cosx"

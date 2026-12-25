@@ -1,0 +1,13 @@
+# The reference of an MP2 run with fitted Coulomb and grid exchange (RIJCOSX).
+# Measured: E(approximate) - E(exact) = -4.8e-07 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "rimp2"
+
+[scf]
+jk = "rijcosx"

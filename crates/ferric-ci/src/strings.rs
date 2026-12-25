@@ -41,8 +41,8 @@ pub fn enumerate_strings(n_orb: usize, k: usize) -> Vec<u64> {
         //
         // clippy >= 1.98 suggests `x.isolate_lowest_one()` here. Do NOT take it:
         // that method is still UNSTABLE on 1.95 (feature
-        // `isolate_most_least_significant_one`), and this crate advertises
-        // Rust 1.75+ in README.md/CLAUDE.md, so using it would break every
+        // `isolate_most_least_significant_one`), newer than the workspace's
+        // `rust-version`, so using it would break every
         // toolchain older than its stabilization. `x & x.wrapping_neg()` is the
         // portable idiom and compiles identically.
         // `unknown_lints` first: 1.95 does not KNOW manual_isolate_lowest_one

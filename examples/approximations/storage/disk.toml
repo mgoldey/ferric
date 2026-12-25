@@ -1,0 +1,13 @@
+# Tensors in scratch files. Storage changes no number.
+# Measured: the energy of memory.toml to 1e-9 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "rimp2"
+
+[memory]
+storage = "disk"

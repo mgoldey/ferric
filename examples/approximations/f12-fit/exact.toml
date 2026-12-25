@@ -1,0 +1,12 @@
+# MP2-F12 with exact geminal integrals.
+[molecule]
+xyz = "testdata/molecules/h2.xyz"
+
+[basis]
+name = "cc-pvdz-f12"
+
+[method]
+kind = "rimp2"
+
+[f12]
+cabs = "cc-pvdz-f12-optri"

@@ -195,13 +195,14 @@ def _steps(workflow):
             yield job.split(":")[0], step
 
 
-# A step that starts pytest or the crosscode containers.
+# A step that starts pytest, the crosscode containers or the example scripts.
 RUNS_NUMPY = re.compile(
     r"-m pytest|--no-sync pytest|make -C benchmarks/crosscode (?!ext)"
+    r'|"\$\{run\[@\]\}" python'
 )
 
 
-@pytest.mark.parametrize(("workflow", "count"), [("ci.yml", 8), ("crosscode.yml", 2)])
+@pytest.mark.parametrize(("workflow", "count"), [("ci.yml", 9), ("crosscode.yml", 2)])
 def test_every_step_that_runs_numpy_sources_the_script(workflow, count):
     steps = [
         step

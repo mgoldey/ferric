@@ -1,0 +1,13 @@
+# OP-MP3 with every amplitude.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "opmp3"
+
+[opmp3]
+integrals = "ri"
+auxbasis = "cc-pvdz-ri"

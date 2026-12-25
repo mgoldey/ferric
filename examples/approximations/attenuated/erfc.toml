@@ -1,0 +1,11 @@
+# MP2 with a short-range correlation, erfc(omega r)/r. In a small basis it cancels part of
+# the basis-set superposition error of weak complexes.
+# Measured: E(erfc) - E(exact) = 7.3e-03 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "aug-cc-pvdz"
+
+[method]
+kind = "att-rimp2"

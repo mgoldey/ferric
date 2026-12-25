@@ -1,0 +1,14 @@
+# The same fit with a short-range metric, which makes it sparse (omega-RI).
+# Measured: E(approximate) - E(exact) = 1.9e-06 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "rimp2"
+
+[ri]
+metric = "erfc"
+omega_bohr = 0.1

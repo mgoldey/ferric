@@ -1,0 +1,12 @@
+# The three lowest singlet excitations, Tamm-Dancoff TDDFT.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "tda"
+
+[tddft]
+xc = "PBE"

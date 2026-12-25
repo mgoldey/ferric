@@ -1,0 +1,9 @@
+# MP2 with the full Coulomb correlation.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "aug-cc-pvdz"
+
+[method]
+kind = "rimp2"

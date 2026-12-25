@@ -1,0 +1,13 @@
+# The self-energy continued from the imaginary axis with Pade approximants.
+# Measured: the HOMO and LUMO energies of exact.toml to 1e-4 eV.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "gw"
+
+[gw]
+qp_continuation = "pade"

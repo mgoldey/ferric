@@ -358,8 +358,8 @@ pub fn run_cas_ci_on_integrals(
 pub(crate) enum RootStart<'a> {
     /// The lowest of the sector, checked ([`davidson::lowest_root`]).
     Lowest,
-    /// The one this vector leads to, unchecked: the root of a nearby
-    /// Hamiltonian over the same determinants.
+    /// The root of a nearby Hamiltonian over the same determinants, whose
+    /// vector this is, followed without a check ([`davidson::followed_root`]).
     Follow(&'a [f64]),
 }
 
@@ -441,7 +441,7 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
             davidson::lowest_root(ndet, matvec, &diag, None, conv, max_sub, max_iter)?
         }
         RootStart::Follow(c) => {
-            davidson::davidson_lowest_from(ndet, matvec, &diag, Some(c), conv, max_sub, max_iter)?
+            davidson::followed_root(ndet, matvec, &diag, c, conv, max_sub, max_iter)?
         }
     };
     let mut residual_norm = eigen_residual(&direct, &dav);

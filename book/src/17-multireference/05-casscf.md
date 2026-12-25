@@ -404,12 +404,20 @@ the core rotation and $D^a = C_a\gamma C_a^\mathsf{T}$ by the active
 rotation, so $F^I$ and $F^A$ in $C'$ are the rotated matrices up to the CI
 error of the second solve. `mo_energy` is the diagonal of $F^T$ in $C'$.
 
+Core or virtual orbitals closer than $10^{-6}$ Ha form a degenerate group. Their
+order and orientation come from the molecule's axes, not from their energies,
+which differ there only by rounding and convergence. `mo_energy` can then
+decrease inside a group by up to the group's splitting ($2.4\times10^{-11}$ Ha in
+O2), and an off-diagonal element of $F^T$ can reach half of it.
+
 ### Limits of the method as built
 
 Lowest root, no state averaging. The first macro iteration solves for the lowest
 root of the sector, whatever its symmetry
-(section @sec:direct-sigma-davidson-davidson-solver), and each later one starts
-from the CI vector of the last accepted step and follows that root. When the
+(section @sec:direct-sigma-davidson-davidson-solver), and each later one follows
+that root: it solves from the lowest determinant, and where this ends in another
+state (CI vectors overlapping by less than one half) also from the last CI vector,
+and keeps the lower of the two. When the
 orbitals have converged, the root is compared with the lowest one at those
 orbitals. If a lower root exists, the optimization goes on with it, at most
 `MAX_ROOT_SWITCHES` = 5 times; a run that still finds a lower root then is

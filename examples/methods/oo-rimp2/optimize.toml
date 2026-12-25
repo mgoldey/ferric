@@ -1,0 +1,10 @@
+# Relax the H2 bond length on this method's analytic gradient.
+[molecule]
+xyz = "testdata/molecules/h2.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "oo-rimp2"
+task = "optimize"

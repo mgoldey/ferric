@@ -1,0 +1,11 @@
+# Harmonic frequency and thermochemistry of OH.
+[molecule]
+xyz = "testdata/molecules/oh.xyz"
+multiplicity = 2
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "rohf"
+task = "frequencies"

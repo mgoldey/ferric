@@ -16,15 +16,13 @@
 //! the rounding of energies near 150 Ha stay well below 1e-9 Ha. The reference has
 //! ten decimals.
 //!
-//! The optimization compares its root with the lowest one at its first and at
-//! its final orbitals. From the higher of the two RHF solutions (the turns 0.05
-//! and 0.25) the lowest root at the first orbitals leads to a point where
-//! another state is lower, so only the check at the final orbitals finds the
-//! minimum.
+//! CASSCF compares its root with the lowest one at its first and at its final
+//! orbitals, selected CI in its first and in its final space. The two
+//! `only_the_check_*` tests have a triplet that only the last check can find.
 //!
-//! MUTATION: `has_lower_root` answering `false` in `optimize_lowest_root`: RED
-//! at 0.05 rad. `RootStart::Lowest` solving with `davidson_lowest`: RED in the
-//! CAS-CI test. `run_hci` without its checks: RED in the same test.
+//! MUTATION: no check at the end of `optimize_lowest_root`: RED (CH2). No
+//! `take_lower_root` in `run_hci`: RED (CH3-CH). `RootStart::Lowest` solving with
+//! `davidson_lowest_from`: RED in the CAS-CI and cyclobutadiene tests.
 
 mod casscf_common;
 
@@ -125,4 +123,80 @@ fn casci_and_selected_ci_return_the_lowest_root() {
         "{}",
         h.e_var
     );
+}
+
+/// CH2 at 1.08 Angstrom and 120 degrees, where the triplet lies below the singlet
+/// by less than its exchange integral: the closed shell stays the determinant of
+/// lowest energy, so no solve that starts from it alone reaches the triplet.
+fn bent_ch2() -> String {
+    let half = 60f64.to_radians();
+    let (y, z) = (1.08 * half.sin(), 1.08 * half.cos());
+    format!(
+        "3\n\nC 0 0 0\nH 0 {y:.12} {z:.12}\nH 0 {:.12} {z:.12}\n",
+        -y
+    )
+}
+
+/// The lowest root changes from the singlet to the triplet as the orbitals
+/// relax, and nothing but the check at the converged orbitals can see it: the
+/// closed-shell determinant is even under exchange of the spins, the triplet odd.
+#[test]
+fn only_the_check_at_the_final_orbitals_finds_the_triplet() {
+    let (mol, prep, mut rhf) = setup_text(&bent_ch2(), "6-31g");
+    let cfg = CasScfConfig {
+        n_active: 2,
+        n_core: 3,
+        n_elec_active: (1, 1),
+        ..Default::default()
+    };
+    let triplet = run_casscf(&mol, &prep, &rhf, &cfg).unwrap();
+    assert!(triplet.converged && triplet.root_changes == 0);
+    // An empty orbital far above the fifth one takes its place, so that the
+    // closed-shell singlet is the lowest root of the start.
+    for r in 0..rhf.mos_alpha.nrows() {
+        rhf.mos_alpha.swap((r, 4), (r, 9));
+    }
+    let r = run_casscf(&mol, &prep, &rhf, &cfg).unwrap();
+    println!(
+        "CASSCF {:.10} and {:.10}, {} root changes",
+        triplet.e_total, r.e_total, r.root_changes
+    );
+    assert!(r.converged);
+    assert_eq!(r.root_changes, 1);
+    assert!((r.e_total - triplet.e_total).abs() < 1e-9);
+}
+
+/// CH3-CH with the methyl group turned off the symmetry plane.
+const ETHYLIDENE: &str = "6\n\
+\n\
+C 0.000000 0.000000 0.000000\n\
+C 0.000000 0.000000 1.480000\n\
+H 0.770746 0.000000 -0.770746\n\
+H 0.962494 0.350319 1.852802\n\
+H -0.784632 0.658385 1.852802\n\
+H -0.177862 -1.008704 1.852802\n\
+";
+
+/// Selected CI follows the singlet while the space grows; the triplet's
+/// determinants enter with the second pass. The energy of the last pass is
+/// still the singlet's, and the check of the final space replaces it.
+#[test]
+fn only_the_check_of_the_final_space_finds_the_triplet_in_selected_ci() {
+    let (mol, prep, rhf) = setup_text(ETHYLIDENE, "sto-3g");
+    let cfg = CasCiConfig {
+        n_active: 4,
+        n_elec_active: (2, 2),
+        active_start: 6,
+        ..Default::default()
+    };
+    let exact = run_cas_ci(&mol, &prep, &rhf, cfg).unwrap();
+    let h = run_hci(&exact.integrals, &HciConfig::new(2, 2, 1e-5)).unwrap();
+    let last = h.iterations.last().unwrap();
+    println!(
+        "last pass {:.10}, returned {:.10}, CAS-CI {:.10}",
+        last.e_var, h.e_var, exact.e_total
+    );
+    assert!(h.converged && h.iterations.len() > 1 && last.n_det == 36);
+    assert!(last.e_var - h.e_var > 1e-2);
+    assert!((h.e_var - exact.e_total).abs() < 1e-9);
 }

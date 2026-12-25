@@ -1,0 +1,16 @@
+# Coulomb fitted on an auxiliary basis (RI-J); a pure functional has no exchange to build.
+# Measured: E(approximate) - E(exact) = -3.0e-05 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "PBE"
+
+[scf]
+df_j_aux = "def2-universal-jkfit"

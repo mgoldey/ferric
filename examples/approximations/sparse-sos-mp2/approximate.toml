@@ -1,0 +1,15 @@
+# Pseudo-densities cut to atoms within a radius (Bohr) of each localized orbital.
+# Measured: E(approximate) - E(exact) = 1.2e-06 Hartree.
+[molecule]
+xyz = "testdata/molecules/alkane_4.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "laplace-sos-mp2"
+
+[mp2]
+auxbasis = "cc-pvdz-ri"
+sos_formulation = "ao-sparse"
+domain_cutoff_bohr = 5.0

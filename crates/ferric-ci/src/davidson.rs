@@ -11,8 +11,8 @@
 //! one with nothing in the residual to show it. [`lowest_root`] therefore also
 //! solves from a block that reaches every symmetry, and returns the lower of
 //! the two. CASSCF and selected CI check in that way at their first solve and
-//! at their final state, and follow the root with [`davidson_lowest_from`] in
-//! between. Only the lowest root of a sector is offered in this crate; a caller
+//! at their final state, and follow the root in between (CASSCF with
+//! `followed_root`, selected CI from its last vector). Only the lowest root of a sector is offered in this crate; a caller
 //! after another root must not use the checked solve, which returns the lowest.
 
 use ferric_core::FerricError;
@@ -116,6 +116,59 @@ where
         converged: own.converged && block.converged,
         ..own
     })
+}
+
+/// Overlap of the CI vectors of two nearby Hamiltonians below which they are
+/// different states. One state followed through a step keeps an overlap near 1
+/// and two states have one near 0.
+const SAME_ROOT_OVERLAP: f64 = 0.5;
+
+/// Whether two CI vectors over the same determinants are one state.
+pub(crate) fn same_root(a: &[f64], b: &[f64]) -> bool {
+    let overlap: f64 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    overlap.abs() >= SAME_ROOT_OVERLAP
+}
+
+/// The root that `previous`, the vector of a nearby Hamiltonian over the same
+/// determinants, belongs to.
+///
+/// The solve starts from the lowest determinant, not from `previous`: a start
+/// from the last vector carries its rounding errors into every later step, and
+/// they leave a symmetric state after enough of them (water CAS(6,6)/cc-pVDZ
+/// left its saddle, after 51 steps on one route and 58 on another). Only where
+/// that solve ends in another state, or does not converge, is `previous` the
+/// start of a second one, and the lower of the two is returned.
+pub(crate) fn followed_root<F>(
+    ndet: usize,
+    matvec: F,
+    diag: &[f64],
+    previous: &[f64],
+    conv_thresh: f64,
+    max_subspace: usize,
+    max_iter: usize,
+) -> Result<CiDavidsonResult, FerricError>
+where
+    F: Fn(&[f64]) -> Vec<f64>,
+{
+    let solve = |start| {
+        davidson_lowest_from(
+            ndet,
+            &matvec,
+            diag,
+            start,
+            conv_thresh,
+            max_subspace,
+            max_iter,
+        )
+    };
+    let own = solve(None)?;
+    if own.converged && same_root(&own.eigenvector, previous) {
+        return Ok(own);
+    }
+    let other = solve(Some(previous))?;
+    let lower = own.eigenvalue - other.eigenvalue > conv_thresh;
+    let better = other.converged && !own.converged;
+    Ok(if lower || better { other } else { own })
 }
 
 /// The second solve of [`lowest_root`] by itself: the check a caller that

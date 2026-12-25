@@ -6,6 +6,13 @@ resolver = "2"
 authors = ["Matthew Goldey <matthew.goldey@gmail.com>"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/mgoldey/ferric"
+homepage = "https://matthew.thegoldeys.com/ferric/"
+documentation = "https://matthew.thegoldeys.com/ferric/api/ferric/index.html"
+# The oldest compiler the code can build with: `File::try_lock` (ferric-core's
+# atomic_write.rs) is stable since 1.89. CI builds with the current stable only.
+rust-version = "1.89"
+keywords = ["quantum-chemistry", "electronic-structure", "dft", "mp2", "rpa"]
+categories = ["science::computational-chemistry::electronic-structure"]
 
 # G1 correctness gate (docs/perf-tasks/G1-correctness-ci-gate.md): allow-list
 # derived empirically from `cargo clippy --workspace --all-targets` on current,

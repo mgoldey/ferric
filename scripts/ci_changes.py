@@ -66,6 +66,9 @@ MENTIONS = (
 
 HARMLESS_FILES = GUARDED | {
     ".dockerignore",
+    ".editorconfig",
+    ".github/CODEOWNERS",
+    ".github/PULL_REQUEST_TEMPLATE.md",
     ".github/dependabot.yml",
     # Every workflow but ci.yml. Each runs itself when it needs to.
     ".github/workflows/book.yml",
@@ -79,9 +82,12 @@ HARMLESS_FILES = GUARDED | {
     "ARCHITECTURE.md",
     "CHANGELOG.md",
     "CITATION.cff",
+    "CODE_OF_CONDUCT.md",
     "CONTRIBUTING.md",
     "LICENSE-APACHE",
     "LICENSE-MIT",
+    "SECURITY.md",
+    "SUPPORT.md",
     "THIRD_PARTY_NOTICES.md",
     # Used only by the wheel workflows.
     "scripts/check_wheel_openblas_kernels.py",
@@ -98,6 +104,7 @@ HARMLESS_FILES = GUARDED | {
     "scripts/wheels/stamp_version.py",
 }
 HARMLESS_DIRS = (
+    ".github/ISSUE_TEMPLATE/",
     # Inputs, outputs and tools of the cross-code timings (crosscode.yml).
     "benchmarks/crosscode/",
     "scripts/wheels/openblas-patches/",

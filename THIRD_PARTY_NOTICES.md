@@ -32,6 +32,13 @@ The optional GPU backends (CUDA through cuBLAS, and the separate
 `ferric-cuest` crate) and the optional MPI build are source-build features.
 No wheel on PyPI contains them.
 
+### Rust files derived from other projects
+
+| File | Origin | License |
+|---|---|---|
+| `crates/ferric-cc/src/adc3_terms.rs` | Generated from `pyscf/adc/radc_ee.py` of [PySCF](https://github.com/pyscf/pyscf) by `scripts/gen_adc3_terms.py` | Apache-2.0 only, not MIT; PySCF's attribution notices are at the top of the file |
+| `crates/ferric-d3/src/tables.rs` | The published D3 parameters, read from the sources of [simple-dftd3](https://github.com/dftd3/simple-dftd3) (LGPL-3.0-or-later) by `crates/ferric-d3/generate_tables.py` | Data only; no simple-dftd3 code is copied or linked |
+
 ## What each wheel contains
 
 Checked on the 0.1.0rc15 release files, downloaded from the

@@ -659,7 +659,10 @@ pub struct HciTimings {
 /// Result of one HCI run.
 #[derive(Debug, Clone)]
 pub struct HciResult {
-    /// Variational energy of the selected space, `e_core` included.
+    /// Variational energy of the lowest state of the selected space, `e_core`
+    /// included. Below the last entry of `iterations` if the final check found a
+    /// lower state than the one followed. A state whose determinants do not
+    /// couple to the reference (another symmetry) never enters the space.
     pub e_var: f64,
     /// Epstein–Nesbet correction (`None` when [`HciConfig::pt2`] is off).
     /// Not negative-definite in general; see

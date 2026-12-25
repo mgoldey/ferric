@@ -4,9 +4,11 @@ Notable changes to ferric, by release. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A release's section
 is headed `## [<version>] - YYYY-MM-DD`, with the version exactly as in its
 tag without the `v` (`0.1.0rc13` for `v0.1.0rc13`). That section becomes the
-"Changes" part of the tag's GitHub release, and the release build refuses a
-tag whose section is missing, empty or undated (`scripts/release_notes.py`),
-so move the Unreleased entries under a dated heading before tagging.
+"Changes" part of the tag's GitHub release (`scripts/release_notes.py`). A tag
+without a section is released with GitHub's list of merged pull requests.
+
+A pull request that changes a result, a default, an input key or the Python API
+adds an entry under Unreleased.
 
 Releases up to 0.1.0rc12 predate this file; their GitHub release pages list
 the files only.
@@ -842,9 +844,11 @@ the files only.
   from a dense vector looks for a lower root. CASSCF makes this check at its
   first and at its converged orbitals and follows the root in between; if the
   last check finds a lower root, the optimization goes on with it. SC-NEVPT2 and
-  selected CI check in the same way. The CASSCF certificate records how often the
-  state changed, and the warning of an unconverged run says so (Python
-  `CasScfResult.root_changes`).
+  selected CI check in the same way. Selected CI returns the lowest state of its
+  final space; determinants that never couple to its reference, such as those of
+  another symmetry, still do not enter that space. The CASSCF certificate records
+  how often the state changed, and the warning of an unconverged run says so
+  (Python `CasScfResult.root_changes`).
 - **Open-shell OO-MP2 no longer stops after the SCF at a budget its first check
   admitted.** It runs from the least budget the check accepts, which is smaller
   than the least one that used to finish. `eri = "incore"` can still stop there.

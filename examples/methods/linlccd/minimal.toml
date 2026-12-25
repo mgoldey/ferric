@@ -1,0 +1,9 @@
+# Linearized CCD with the hole-hole ladder, LinLCCD(hh).
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "linlccd"

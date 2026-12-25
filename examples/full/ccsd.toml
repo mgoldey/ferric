@@ -2,9 +2,9 @@
 #
 # Every key of every section this run reads is written at the value the
 # CLI uses when the key is omitted, so this file and the minimal input
-# below describe the same run. A key with no value to write (its default
-# is "unset", or it is read only under another key's value or by another
-# kind) is listed in a `# key: ...` comment instead. Not written at all:
+# below describe the same run. `# key = value` is a key that is unset by
+# default, or that another key of this file excludes, with an example
+# value. `# key: ...` is a key this run does not read. Not written at all:
 # [cosmo], [pcm], [external_potential], [qmmm], [cell], [cdft], [f12],
 # each of which turns a feature on when present.
 #
@@ -27,7 +27,7 @@ multiplicity = 1                      # 2S + 1
 
 [basis]
 name = "sto-3g"  # bundled basis name, case-insensitive (required unless path is set) [minimal input]
-# path: Gaussian-94 basis file; not read here: read only when name is absent
+# path = "my-basis.gbs"  # Gaussian-94 basis file; unset: name selects a bundled basis; read only without name
 
 [method]
 kind = "ccsd"    # the method (required) [minimal input]
@@ -35,7 +35,7 @@ task = "energy"  # energy | optimize | frequencies | md
 
 [scf]
 max_iter = 200                         # SCF iteration cap
-energy_conv = 1e-3                     # energy-change bound, a sanity bound and not the convergence signal
+energy_conv = 0.001                    # energy-change bound, a sanity bound and not the convergence signal
 density_conv = 1e-8                    # density-change threshold, the convergence signal
 diis_size = 8                          # DIIS subspace size
 diis = "pulay"                         # pulay | adiis | ediis
@@ -53,10 +53,10 @@ df_guess = true                        # two-stage SCF: DF first, then exact
 df_guess_aux = "def2-universal-jkfit"  # aux basis of the DF-guess pre-stage
 df_increments = false                  # DF-corrected incremental Fock SCF
 check_stability = false                # diagnostic orbital-Hessian check of the converged SCF
-# density_max_conv: exit test on the largest density change (ORCA TolMaxP); unset by default: no max-element test; the density and energy changes gate the exit, with the orbital-gradient check
+# density_max_conv = 1e-5  # exit test on the largest density change (ORCA TolMaxP); unset: no max-element test; the density and energy changes gate the exit, with the orbital-gradient check
 # diis_switch_thresh: error level where ADIIS/EDIIS hand over to Pulay; not read here: only with diis = "adiis" or "ediis" (default 1e-1)
-# smearing_sigma: Fermi-Dirac smearing width, Hartree; unset by default: integer occupations
-# guess_basis: secondary-basis guess: converge in this basis first, then project; unset by default: no secondary-basis guess
+# smearing_sigma = 0.01  # Fermi-Dirac smearing width, Hartree; unset: integer occupations
+# guess_basis = "sto-3g"  # secondary-basis guess: converge in this basis first, then project; unset: no secondary-basis guess
 # guess_projection: fock | overlap; not read here: only with guess_basis (default "fock")
 # aurora: AURORA auxiliary-curvature accelerator; not read here: closed-shell rhf only
 # trah_trigger: DIIS error below which the TRAH solver takes over; not read here: rhf and uhf only
@@ -69,10 +69,10 @@ check_stability = false                # diagnostic orbital-Hessian check of the
 # rsh_lr_anchor: anchored exact long-range exchange: link; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
 # rsh_lr_anchor_threshold: rms dD at which the long-range anchor is set; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
 # rsh_sr_ace: refresh interval k >= 2 of the compressed (ACE) exact short-range exchange of a range-separated hybrid; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
-# gc_rotation: direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto); unset by default: FERRIC_GC_ROTATE, then auto
-# jk_digest: direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair); unset by default: FERRIC_JK_DIGEST, then pair
-# gc_kernel: shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then auto); unset by default: FERRIC_GC_KERNEL, then auto
-# relativistic: x2c1e: spin-free X2C-1e core Hamiltonian (energy only); unset by default: nonrelativistic
+# gc_rotation = "auto"  # direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto); unset: FERRIC_GC_ROTATE, then auto
+# jk_digest = "pair"  # direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair); unset: FERRIC_JK_DIGEST, then pair
+# gc_kernel = "auto"  # shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then auto); unset: FERRIC_GC_KERNEL, then auto
+# relativistic = "x2c1e"  # x2c1e: spin-free X2C-1e core Hamiltonian (energy only); unset: nonrelativistic
 # cosx_grid: COSX SCF grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
 # cosx_final_pass: COSX final pass on a larger grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
 # cosx_final_grid: COSX final-pass grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
@@ -81,9 +81,9 @@ check_stability = false                # diagnostic orbital-Hessian check of the
 # cosx_backend: COSX kernel; not read here: only with k_builder = "cosx" or jk = "rijcosx"
 # cosx_screen_thresh: COSX screen; not read here: only with k_builder = "cosx" or jk = "rijcosx"
 # cosx_half_transform: COSX half transform; not read here: only with k_builder = "cosx" or jk = "rijcosx"
-# cosx_fp64_multiplier: COSX precision-router threshold; not read here: only with k_builder = "cosx" or jk = "rijcosx"
-# df_j_aux: RI-J auxiliary basis; "" is exact J; unset by default: exact four-centre J
-# df_k_aux: RI-K auxiliary basis; "" is exact K; unset by default: exact four-centre K
+# cosx_fp64_multiplier: COSX precision-router threshold; not read here: only with k_builder = "cosx" and [precision] mixed_kernels containing cosx-kern
+# df_j_aux = "def2-universal-jkfit"  # RI-J auxiliary basis; "" is exact J; unset: exact four-centre J
+# df_k_aux = "def2-universal-jkfit"  # RI-K auxiliary basis; "" is exact K; unset: exact four-centre K
 # jk: reference J/K route of the MP2 family: exact | rijk | rijcosx; not read here: MP2-family kinds only
 # jk_aux: JK-fit basis of jk = rijk/rijcosx; not read here: only with jk = "rijk" or "rijcosx"
 # mom_reference: previous | initial; not read here: UHF/UKS only
@@ -93,10 +93,10 @@ check_stability = false                # diagnostic orbital-Hessian check of the
 # stability_max_subspace: vectors of the stability eigensolve before a restart; not read here: only with check_stability or stability_descent (default 40)
 # symmetry: point-group-blocked closed-shell RHF/RKS; not read here: closed-shell rhf/ksdft energies only
 # irrep_nelec: electrons per irrep; not read here: only with symmetry = true
-# save_reference: write the converged reference SCF to this file; unset by default: no file is written
-# read_reference: read the reference SCF from a save_reference file instead of solving it; unset by default: the reference SCF is solved
-# read_reference_other_build: accept a read_reference / reference_file file written by another build; not read here: only with read_reference or reference_file
-# reference_file: read the reference SCF from this file when it exists, else solve it and save it there; unset by default: the reference SCF is solved and not saved
+# save_reference = "water.ref"  # write the converged reference SCF to this file; unset: no file is written
+# read_reference = "water.ref"  # read the reference SCF from a save_reference file instead of solving it; unset: the reference SCF is solved
+# read_reference_other_build = true  # accept a read_reference / reference_file file written by another build; unset: such a file is refused; read only with read_reference or reference_file
+# reference_file = "water.ref"  # read the reference SCF from this file when it exists, else solve it and save it there; unset: the reference SCF is solved and not saved
 # ladder: [[scf.ladder]] convergence-ladder rungs; not read here: rhf and ksdft only
 
 [mp2]
@@ -137,31 +137,31 @@ frozen_core = 0          # frozen occupied orbitals: integer, "auto", true (= au
 # att_operator: erfc | terfc; not read here: att-rimp2 only
 # att_r0: terfc r0, Angstrom; not read here: att-rimp2 with att_operator = "terfc" only
 # att_omega: terfc sharpness, Angstrom^-1; not read here: att-rimp2 with att_operator = "terfc" only
-# cdd_tol: omega-RI-CDD pseudo-MO Cholesky truncation; not read here: laplace-mp2 / laplace-sos-mp2; setting it selects the omega-RI-CDD route
+# cdd_tol: omega-RI-CDD pseudo-MO Cholesky truncation; setting it selects that route; not read here: laplace-mp2 / laplace-sos-mp2; setting it selects the omega-RI-CDD route
 # cdd_schwarz_thresh: omega-RI-CDD exchange virtual screen; not read here: laplace-mp2 omega-RI-CDD route only
 # cdd_pair_thresh: omega-RI-CDD exchange pair prescreen; not read here: laplace-mp2 omega-RI-CDD route only
 
 [cc]
 ladder = "auto"  # particle-particle ladder: auto | dense | ri
-# fno_threshold: frozen natural orbitals: keep MP2 natural virtuals with occupation >= this, add DeltaMP2 (0 = all); unset by default: the canonical virtual space; exclusive with fno_retained
-# fno_retained: frozen natural orbitals: keep the fewest MP2 natural virtuals holding this fraction of the virtual occupation, add DeltaMP2 (1 = all); unset by default: the canonical virtual space; exclusive with fno_threshold
+# fno_threshold = 1e-5  # frozen natural orbitals: keep MP2 natural virtuals with occupation >= this, add DeltaMP2 (0 = all); unset: the canonical virtual space; exclusive with fno_retained
+# fno_retained = 0.995  # frozen natural orbitals: keep the fewest MP2 natural virtuals holding this fraction of the virtual occupation, add DeltaMP2 (1 = all); unset: the canonical virtual space; exclusive with fno_threshold
 
 [memory]
 storage = "auto"  # tensor storage: auto | memory | disk | recompute
-# budget_gb: memory budget, GB; unset by default: FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written
+# budget_gb = 4.0  # memory budget, GB; unset: FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written
 # three_index_budget_gb: not read here: deprecated alias of budget_gb
-# scratch_dir: directory for disk-backed tensors; unset by default: FERRIC_SCRATCH_DIR, else $TMPDIR, else /tmp; machine-dependent, so not written
+# scratch_dir = "/tmp"  # directory for disk-backed tensors; unset: FERRIC_SCRATCH_DIR, else $TMPDIR, else /tmp; machine-dependent, so not written
 
 [parallel]
-# blas_threads: OpenBLAS threads of the serial sections; unset by default: FERRIC_BLAS_THREADS, else the rayon thread count; machine-dependent, so not written
+# blas_threads = 4  # OpenBLAS threads of the serial sections; unset: FERRIC_BLAS_THREADS, else the rayon thread count; machine-dependent, so not written
 
 [gpu]
 preset = "off"      # off | auto | on | mixed | auto-mixed
 mode = "off"        # off | auto | on
 backend = "ferric"  # ferric | cuest (SCF integrals on NVIDIA cuEST; needs --features cuest)
-# device: not read here: only with mode = "auto" or "on" (default 0)
-# memory_gb: not read here: only with mode = "auto" or "on"
-# min_flops: not read here: only with mode = "auto" or "on"
+# device: device index; not read here: only with mode = "auto" or "on" (default 0)
+# memory_gb: device memory limit, GB; not read here: only with mode = "auto" or "on"
+# min_flops: smallest product sent to the device; not read here: only with mode = "auto" or "on"
 # precision: not read here: deprecated alias of [precision] mode
 # mixed_kernels: not read here: deprecated alias of [precision] mixed_kernels
 

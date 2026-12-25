@@ -1,0 +1,13 @@
+# The same integral on 6 points.
+# Measured: E(approximate) - E(exact) = -3.9e-05 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "pdep-rpa"
+
+[rpa]
+n_quad = 6

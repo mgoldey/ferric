@@ -1,0 +1,12 @@
+# Short-range exchange built from scratch in every iteration.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "HYB_GGA_XC_WB97X"

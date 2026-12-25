@@ -1,0 +1,10 @@
+# Lowest singlet excitations from the Bethe-Salpeter equation on G0W0 energies
+# (Smoke grade: the run prints what is and is not checked).
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "bse-tda"

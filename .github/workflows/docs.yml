@@ -23,12 +23,10 @@ on:
   # recent successful CI run left behind (or without API docs, if none).
   workflow_dispatch:
 
-# Least privilege: read the tree, write Pages, and mint the OIDC token the
+# Least privilege: only `deploy` may write Pages and mint the OIDC token the
 # deploy action exchanges for a deployment.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 # Never run two deploys at once, but do NOT cancel one in flight — a
 # half-finished Pages deployment is worse than a slightly stale site.
@@ -41,7 +39,17 @@ env:
 
 jobs:
   build:
+    # Never publish from a pull request's CI run. `branches: [main]` above
+    # matches the HEAD branch name, so a pull request opened from a fork's own
+    # `main` matches it too, and this job would publish that run's `api-docs`.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event != 'pull_request' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -100,6 +108,9 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

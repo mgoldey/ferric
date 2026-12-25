@@ -20,6 +20,9 @@
 //! that subgroup uses: the two pi pairs of N2 become `(x, y)` and `(x, y)`.
 //! `W` does not enter the energy or the orbital energies.
 //!
+//! The order inside a group is that of `W`, too. It does not follow the
+//! eigenvalues of `F`, whose differences there are noise.
+//!
 //! Orbitals outside a degenerate group are the plain eigenvectors.
 
 use ferric_core::external_potential::{ExternalPotential, PointCharge};

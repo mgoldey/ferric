@@ -107,7 +107,7 @@ fn child_bits(env: Option<&str>) -> u64 {
     assert!(out.status.success(), "child failed: {stdout}");
     let line = stdout
         .lines()
-        .find_map(|l| l.strip_prefix("GC_BITS "))
+        .find_map(|l| l.split_once("GC_BITS ").map(|(_, bits)| bits))
         .unwrap_or_else(|| panic!("no GC_BITS line: {stdout}"));
     u64::from_str_radix(line.trim(), 16).unwrap()
 }

@@ -1,0 +1,10 @@
+# SCS-MP2 with two terfc attenuators. Its parameters exist for aug-cc-pVTZ only.
+# Needs the terf tables (site/src/using/installation.md).
+[molecule]
+xyz = "testdata/molecules/h2.xyz"
+
+[basis]
+name = "aug-cc-pvtz"
+
+[method]
+kind = "scs-mp2-2terfc"
