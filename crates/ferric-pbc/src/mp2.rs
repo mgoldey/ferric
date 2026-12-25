@@ -83,9 +83,10 @@ use crate::dense_aft::{DenseAftEri, ExxDiv};
 use crate::ewald::madelung_constant;
 use crate::lattice::Cell;
 use crate::rsgdf::RsGdf;
+use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::FerricError;
 pub use ferric_mp2::rimp2::SpinComponents;
-use ferric_mp2::rimp2::{active_occ, spin_components_from_b_ov, spin_components_from_g};
+use ferric_mp2::rimp2::{spin_components_from_b_ov, spin_components_from_g};
 use ferric_scf::result::{ScfResult, Spin};
 use ndarray::{s, Array2, ArrayView2};
 
@@ -293,8 +294,6 @@ pub fn gamma_mp2(
         )));
     }
     let nocc_total = (nelec / 2) as usize;
-    let nocc = active_occ(nocc_total, cfg.frozen_core)?;
-    let first_occ = cfg.frozen_core;
     let rhf = &*rhf.retained()?;
     let c = rhf.mos_r();
     let eps_in = rhf.eps_r();
@@ -306,7 +305,13 @@ pub fn gamma_mp2(
             eps_in.len()
         )));
     }
-    let nvir = nmo - nocc_total;
+    let space = OrbitalSpace::checked(nocc_total, nmo, cfg.frozen_core)?;
+    let OrbitalSpace {
+        nocc,
+        nvir,
+        first_occ,
+        ..
+    } = space;
 
     let madelung = madelung_constant(cell)?;
     let occ_shift = occupied_shift(cfg.reference_exxdiv, cfg.denominators, madelung);
@@ -315,8 +320,8 @@ pub fn gamma_mp2(
         *e += occ_shift;
     }
 
-    let c_occ = c.slice(s![.., first_occ..first_occ + nocc]);
-    let c_vir = c.slice(s![.., nocc_total..]);
+    let c_occ = space.active_occupied().columns(c);
+    let c_vir = space.virtuals().columns(c);
     let nov = nocc * nvir;
     let mut ledger = Ledger::new(crate::budget::resolve(cfg.budget_bytes));
 
