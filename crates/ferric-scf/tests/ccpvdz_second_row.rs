@@ -13,49 +13,23 @@
 //! against the authoritative source" is a better provenance than "happened to
 //! agree with my reconstruction".)
 //!
-//! # ROOT CAUSE FOUND (2026-07-27): the shipped data is NOT PySCF's basis
+//! # PySCF references
 //!
-//! All eight elements differ from PySCF, and the four that appeared to
-//! "validate" were a COINCIDENCE at the energy level, not agreement.
+//! The references are PySCF 2.13.1 RHF energies computed with ferric's bundled
+//! basis (`crates/ferric-core/src/basis/bundled/cc-pvdz.json`) passed to PySCF
+//! as explicit exponents and coefficients.
 //!
-//! The difference is in the one-electron integrals, so it has nothing to do with
-//! SCF, screening or convergence. NaH kinetic-energy diagonal, ferric vs PySCF:
+//! PySCF's own cc-pVDZ is a different basis for two of the six elements below: its
+//! d exponent is 0.0973 for Na (the Basis Set Exchange has 0.0928) and 0.187
+//! for Mg (0.1932). With PySCF's own basis NaH comes out 6.7e-6 Ha lower and
+//! MgH2 6.1e-5 Ha higher, so a reference made with it does not apply here.
 //!
-//! ```text
-//!   AO      PySCF      ferric
-//!   1s    56.2724     56.2719     ~
-//!   3s     0.6472      0.2698     2.4x OFF
-//!   3p     0.4783      0.1411     3.4x OFF
-//!   4s     0.03461     0.03461    exact
-//! ```
-//!
-//! H2S shows the same signature (3s 7.735 vs 2.470, 3p 4.530 vs 1.812) even
-//! though its ENERGY matched PySCF to 10 digits — which is why the energy check
-//! alone was not sufficient evidence.
-//!
-//! **What differs.** BSE's canonical cc-pVDZ for Z >= 11 fuses the most diffuse
-//! s/p primitive into the contracted shell AND repeats it as a standalone
-//! function: contractions 0-2 span all 12 primitives (coefficient on the 12th is
-//! 2.4e-4 / -5.7e-3 / 4.3e-1 for Na — not negligible), plus a 4th contraction
-//! that is just that primitive. PySCF instead contracts only the first 11 and
-//! carries the 12th as a genuinely separate uncontracted shell.
-//!
-//! These span the same FUNCTION SPACE, which is why the total energies can land
-//! close, but they are different non-orthogonal basis sets, so individual
-//! integrals and any energy sensitive to the contraction differ. Na and Mg show
-//! it worst because their diffuse exponent is the smallest (0.02307 for Na vs
-//! 0.157 for S), so the fused-vs-separate choice matters most there.
-//!
-//! **Consequence.** ferric's Z = 11..18 cc-pVDZ is the BSE-canonical form. It is
-//! internally consistent and a legitimate cc-pVDZ, but it is NOT bit-comparable
-//! to PySCF's, and no element here should be quoted as PySCF-cross-checked. The
-//! test below therefore pins the MEASURED deviations rather than asserting an
-//! agreement that does not exist.
-//!
-//! Anyone needing PySCF-comparable second-row cc-pVDZ must split the diffuse
-//! primitive out of the contractions to match PySCF's convention — a real change
-//! to the shipped data, not done here because it is not obviously the right
-//! convention to prefer.
+//! The contracted s and p shells also look different: the Basis Set Exchange
+//! includes the most diffuse primitive in the contractions and repeats it as a
+//! shell of its own, while PySCF leaves it out of the contractions. The two
+//! forms differ by a multiple of that separate shell and span the same space,
+//! so individual integrals differ and SCF energies do not: Si, S, Cl and Ar
+//! give the same energy with either basis.
 
 use ferric_core::{basis, mol::Molecule, parallel::ParallelContext};
 use ferric_integrals::{basis_bridge::PreparedBasis, operator::Operator};
@@ -68,14 +42,25 @@ struct Case {
     label: &'static str,
     xyz: &'static str,
     nbasis: usize,
-    /// PySCF cc-pVDZ RHF reference (pyscf 2.13.0) at this exact geometry.
+    /// PySCF 2.13.1 RHF energy at this geometry with ferric's bundled cc-pVDZ.
     pyscf: f64,
 }
 
-/// Elements whose TOTAL energy happens to land within 1e-8 of PySCF despite the
-/// different contraction convention (see the module doc — their integrals do NOT
-/// agree). Kept as a stability pin, NOT as a cross-validation.
-const ENERGY_COINCIDES: &[Case] = &[
+/// One molecule per element that has a bundled cc-pVDZ and a cheap closed-shell
+/// hydride (or is a closed-shell atom).
+const CASES: &[Case] = &[
+    Case {
+        label: "NaH (Z=11)",
+        xyz: "2\n\nNa 0.0 0.0 0.0\nH 0.0 0.0 1.887\n",
+        nbasis: 23,
+        pyscf: -162.3839401579,
+    },
+    Case {
+        label: "MgH2 (Z=12)",
+        xyz: "3\n\nMg 0.0 0.0 0.0\nH 0.0 0.0 1.73\nH 0.0 0.0 -1.73\n",
+        nbasis: 28,
+        pyscf: -200.7293616206,
+    },
     Case {
         label: "SiH4 (Z=14)",
         xyz: "5\n\nSi 0.0 0.0 0.0\nH 0.0 0.0 1.480\nH 1.395 0.0 -0.493\n\
@@ -103,29 +88,6 @@ const ENERGY_COINCIDES: &[Case] = &[
     },
 ];
 
-/// Elements that do NOT agree, pinned so the discrepancy cannot silently grow
-/// or silently disappear unnoticed.
-const KNOWN_DIVERGENT: &[(Case, f64)] = &[
-    (
-        Case {
-            label: "NaH (Z=11)",
-            xyz: "2\n\nNa 0.0 0.0 0.0\nH 0.0 0.0 1.887\n",
-            nbasis: 23,
-            pyscf: -162.3839468805,
-        },
-        6.8e-6,
-    ),
-    (
-        Case {
-            label: "MgH2 (Z=12)",
-            xyz: "3\n\nMg 0.0 0.0 0.0\nH 0.0 0.0 1.73\nH 0.0 0.0 -1.73\n",
-            nbasis: 28,
-            pyscf: -200.7293003289,
-        },
-        6.2e-5,
-    ),
-];
-
 fn run(case: &Case) -> f64 {
     let ctx = ParallelContext::default();
     let bs = basis::bundled("cc-pvdz").expect("cc-pvdz must load");
@@ -149,17 +111,12 @@ fn run(case: &Case) -> f64 {
     rhf.energy
 }
 
-/// Si, S, Cl, Ar land within 1e-8 of PySCF's total energy.
-///
-/// This is a STABILITY pin, not a validation: their one-electron integrals
-/// demonstrably differ from PySCF's (module doc), so the energy agreement is a
-/// coincidence of the two contraction conventions spanning the same space. If
-/// this test breaks, the shipped data changed — investigate, but do not read a
-/// pass here as "ferric matches PySCF for these elements".
+/// Every second-row case reproduces PySCF's RHF energy in the same basis to
+/// 1e-8 Ha.
 #[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
-fn energy_coincidence_is_stable() {
-    for case in ENERGY_COINCIDES {
+fn second_row_matches_pyscf_in_the_same_basis() {
+    for case in CASES {
         let e = run(case);
         let d = (e - case.pyscf).abs();
         eprintln!(
@@ -171,38 +128,6 @@ fn energy_coincidence_is_stable() {
             "{}: ferric {e:.10} vs PySCF {:.10}, |dE| = {d:.3e}",
             case.label,
             case.pyscf
-        );
-    }
-}
-
-/// Na and Mg diverge from PySCF. Pinned at their MEASURED size.
-///
-/// This asserts the discrepancy stays in its known band rather than asserting it
-/// away: a tightening (someone fixes it) or a widening (someone makes it worse)
-/// both fail the test and demand a look. Deliberately not `#[ignore]`d — an
-/// ignored test is one nobody reads.
-#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
-#[test]
-fn known_divergent_second_row_stays_in_band() {
-    for (case, expected) in KNOWN_DIVERGENT {
-        let e = run(case);
-        let d = (e - case.pyscf).abs();
-        eprintln!(
-            "{:12} ferric {e:.10}  PySCF {:.10}  |dE| = {d:.2e}  (known ~{expected:.1e})",
-            case.label, case.pyscf
-        );
-        assert!(
-            d > 1e-8,
-            "{} now AGREES with PySCF (|dE| = {d:.3e}) — either the shipped data \
-             was changed to PySCF's split-primitive convention, or PySCF changed. \
-             Record which before updating this test.",
-            case.label
-        );
-        assert!(
-            d < expected * 3.0,
-            "{}: |dE| = {d:.3e} has grown well beyond the known {expected:.1e} — \
-             something regressed",
-            case.label
         );
     }
 }
