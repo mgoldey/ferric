@@ -290,7 +290,6 @@ fn correction_config(
     let fcfg = F12Config {
         gamma,
         frozen_core,
-        precision: 1e-14,
         geminal: f
             .geminal
             .as_deref()
@@ -305,6 +304,7 @@ fn correction_config(
             .transpose()
             .map_err(CliError::msg)?,
         memory_budget_bytes: cfg.memory.budget_bytes(),
+        ..Default::default()
     };
     Ok((cabs, fcfg))
 }

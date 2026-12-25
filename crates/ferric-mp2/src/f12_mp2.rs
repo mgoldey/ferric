@@ -65,7 +65,8 @@ pub struct F12Config {
     pub gamma: f64,
     /// Lowest occupied orbitals left uncorrelated (they stay in the `Q12` projector).
     pub frozen_core: usize,
-    /// libint2 integral precision.
+    /// libint2 integral precision; the default is the SCF's
+    /// ([`ferric_integrals::engine_pool::eri_precision`]).
     pub precision: f64,
     /// The correlation factor: the exact Slater geminal or its six-Gaussian fit.
     pub geminal: Geminal,
@@ -85,7 +86,7 @@ impl Default for F12Config {
         Self {
             gamma: 1.0,
             frozen_core: 0,
-            precision: 1e-14,
+            precision: ferric_integrals::engine_pool::eri_precision(),
             geminal: Geminal::Slater,
             fit_aux: None,
             memory_budget_bytes: None,
