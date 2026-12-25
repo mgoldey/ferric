@@ -2889,6 +2889,8 @@ jobs:
           run_ranks mpi_rpa_freq_banding                   1 _water 3
           run_ranks mpi_rpa_is_charged                     1 every_rank_charges_what_it_holds 1
           run_ranks mpi_gw_qp_banding                      1 _water_g0w0 3
+          # 1 rank only: it has no MPI world, so more ranks would repeat the
+          # same check, and mpirun kills the rest when the first one exits.
           run_ranks mpi_gw_stack_is_charged                1 '' 2
           run_ranks mpi_reduce_in_place                    1 '' 4
           run_ranks mpi_exchange_validation                1 '' 5
@@ -2920,7 +2922,6 @@ jobs:
           run_ranks mpi_rpa_freq_banding                   2 _water 3
           run_ranks mpi_rpa_is_charged                     2 every_rank_charges_what_it_holds 1
           run_ranks mpi_gw_qp_banding                      2 _water_g0w0 3
-          run_ranks mpi_gw_stack_is_charged                2 '' 2
           run_ranks mpi_reduce_in_place                    2 '' 4
           run_ranks mpi_exchange_validation                2 '' 5
 
@@ -2951,7 +2952,6 @@ jobs:
           run_ranks mpi_rpa_freq_banding                   3 _water 3
           run_ranks mpi_rpa_is_charged                     3 every_rank_charges_what_it_holds 1
           run_ranks mpi_gw_qp_banding                      3 _water_g0w0 3
-          run_ranks mpi_gw_stack_is_charged                3 '' 2
           run_ranks mpi_reduce_in_place                    3 '' 4
           run_ranks mpi_exchange_validation                3 '' 5
 
