@@ -34,8 +34,15 @@ fn expected_libint_value() -> String {
     let g12 = ferric_integrals::libint_g12_max_am()
         .map(|l| l.to_string())
         .unwrap_or_else(|| "none".into());
+    let only = ferric_integrals::libint_spherical_aux_only();
+    let spherical = match (only["eri3"], only["eri2"]) {
+        (true, true) => "; spherical auxiliary only: eri3,eri2",
+        (true, false) => "; spherical auxiliary only: eri3",
+        (false, true) => "; spherical auxiliary only: eri2",
+        (false, false) => "",
+    };
     format!(
-        "{} (eri {}; eri3 {}; eri2 {}; onebody {}; g12 {g12})",
+        "{} (eri {}; eri3 {}; eri2 {}; onebody {}; g12 {g12}{spherical})",
         ferric_integrals::libint_version(),
         join("eri"),
         join("eri3"),

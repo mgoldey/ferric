@@ -13,6 +13,10 @@ Anchors:
    every product there), and on a molecule they fall to the floor left by the
    two-centre products.
 3. The existing fitted gradients match finite differences on a generated set.
+
+A libint2 with spherical auxiliary functions only (the published wheels, macOS
+and Windows) takes no generated set: there every test but the refusal is
+skipped, by capability and not by platform.
 """
 
 from __future__ import annotations
@@ -30,6 +34,12 @@ WATER = "3\n\nO 0 0 0.117\nH 0 0.757 -0.47\nH 0 -0.757 -0.47\n"
 HI = "2\n\nH 0 0 0\nI 0 0 1.609\n"
 NE = "1\n\nNe 0 0 0\n"
 ERFC_OMEGA = 0.42  # Bohr^-1
+SPHERICAL_ONLY = any(ferric.build_info()["libint_spherical_aux_only"].values())
+REFUSAL = "has only spherical auxiliary functions"
+
+needs_cartesian_aux = pytest.mark.skipif(
+    SPHERICAL_ONLY, reason="this libint2 takes no Cartesian auxiliary functions"
+)
 
 
 def _mol(xyz):
@@ -75,6 +85,7 @@ def _fit_errors(xyz, name, thresholds, kind="accd"):
     return np.array(rows)
 
 
+@needs_cartesian_aux
 @pytest.mark.parametrize("kind", ["acd", "accd"])
 @pytest.mark.parametrize("name", ["6-31g*", "def2-svp", "cc-pvdz"])
 def test_every_one_centre_product_is_fitted_to_the_threshold(name, kind):
@@ -90,6 +101,7 @@ def test_every_one_centre_product_is_fitted_to_the_threshold(name, kind):
         assert left.min() >= -1e-10, (threshold, left.min())
 
 
+@needs_cartesian_aux
 @pytest.mark.parametrize("name", ["6-31g*", "def2-svp", "cc-pvdz"])
 def test_atom_errors_vanish_with_the_threshold(name):
     errors = _fit_errors(NE, name, (1e-3, 1e-7))
@@ -97,6 +109,7 @@ def test_atom_errors_vanish_with_the_threshold(name):
     assert np.all(errors[1] < errors[0]), errors
 
 
+@needs_cartesian_aux
 @pytest.mark.parametrize(
     ("xyz", "name"),
     [(WATER, "6-31g*"), (WATER, "def2-svp"), (WATER, "cc-pvdz"), (HI, "def2-svp")],
@@ -122,6 +135,7 @@ def _five_point(energy, step_angstrom):
     return (8 * (e[0] - e[1]) - (e[2] - e[3])) / (12 * step_angstrom / bohr)
 
 
+@needs_cartesian_aux
 @pytest.mark.parametrize(("xyz", "name"), [(WATER, "6-31g*"), (HI, "def2-svp")])
 def test_the_fitted_hf_gradient_matches_finite_differences(xyz, name):
     basis = ferric.BasisSet.bundled(name)
@@ -141,6 +155,7 @@ def test_the_fitted_hf_gradient_matches_finite_differences(xyz, name):
     assert analytic == pytest.approx(numeric, abs=1e-7)
 
 
+@needs_cartesian_aux
 def test_the_rimp2_gradient_matches_finite_differences():
     basis = ferric.BasisSet.bundled("6-31g*")
     aux = _aux(basis, _mol(WATER), 1e-5)
@@ -163,6 +178,7 @@ def test_the_rimp2_gradient_matches_finite_differences():
     assert analytic == pytest.approx(numeric, abs=1e-7)
 
 
+@needs_cartesian_aux
 def test_one_name_per_set_that_drivers_accept():
     mol, basis = _mol(WATER), ferric.BasisSet.bundled("6-31g*")
     loose, tight = _aux(basis, mol, 1e-3), _aux(basis, mol, 1e-5)
@@ -177,6 +193,7 @@ def test_one_name_per_set_that_drivers_accept():
     assert by_set == by_name
 
 
+@needs_cartesian_aux
 def test_an_input_file_takes_the_same_set_and_every_record_names_it(tmp_path):
     """Same energy as Python; the certificates state the set, its threshold and
     its size, once by the SCF and once by the correlation method."""
@@ -227,6 +244,108 @@ def test_an_input_file_takes_the_same_set_and_every_record_names_it(tmp_path):
     assert line in note["text"]
 
 
+@needs_cartesian_aux
+def test_rotating_the_molecule_changes_no_energy():
+    """The set has whole shells, so it does not depend on the axes."""
+    mol, basis = _mol(WATER), ferric.BasisSet.bundled("6-31g*")
+    aux = _aux(basis, mol, 1e-5)
+    atoms = [line.split() for line in WATER.splitlines()[2:]]
+    xyz = np.array([[float(x) for x in atom[1:]] for atom in atoms])
+    keys = {"scf_jk": "rijk", "jk_auxbasis": aux.name}
+    keys |= {"scf_energy_conv": 1e-11, "scf_density_conv": 1e-9}
+
+    def energies(turn):
+        lines = [
+            f"{atom[0]} " + " ".join(repr(float(x)) for x in row)
+            for atom, row in zip(atoms, xyz @ turn.T, strict=True)
+        ]
+        turned = _mol("3\n\n" + "\n".join(lines) + "\n")
+        run = ferric.run_rimp2(turned, basis, aux, **keys)
+        return np.array([run.rhf_energy, run.mp2_corr])
+
+    reference = energies(np.eye(3))
+    rng = np.random.default_rng(7)
+    for _ in range(2):
+        turn, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+        turn *= np.sign(np.linalg.det(turn))
+        assert np.abs(energies(turn) - reference).max() < 1e-11
+
+
+@needs_cartesian_aux
+def test_casscf_and_nevpt2_take_the_name():
+    mol, basis = _mol(WATER), ferric.BasisSet.bundled("6-31g")
+    aux = _aux(basis, mol, 1e-5)
+    keys = {"n_active": 4, "n_elec_active": (2, 2)}
+    fit = {"casscf_integrals": "ri", "casscf_auxbasis": aux.name}
+    for run, energy in [(ferric.run_casscf, "e_total"), (ferric.run_nevpt2, "e_total")]:
+        exact = getattr(run(mol, basis, **keys), energy)
+        fitted = getattr(run(mol, basis, **keys, **fit), energy)
+        assert 0 < abs(fitted - exact) < 1e-3, run.__name__
+
+
+@needs_cartesian_aux
+def test_a_periodic_run_says_that_generated_sets_are_for_molecules():
+    mol = _mol("2\n\nH 0 0 0\nH 0 0 0.74\n")
+    lattice = [[8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 8.0]]
+    # STO-3G gives s shells only, which no check of the shells would stop.
+    for name in ("sto-3g", "6-31g**"):
+        basis = ferric.BasisSet.bundled(name)
+        with pytest.raises(
+            ValueError, match="generated fitting sets are for molecules"
+        ):
+            ferric.run_rhf_gamma(
+                mol, lattice, basis, jk="rsgdf", auxbasis=_aux(basis, mol, 1e-5)
+            )
+
+
+REFUSED = """
+import sys, ferric
+ferric._set_spherical_aux_only_for_test(True)
+mol = ferric.Molecule.from_xyz_string({water!r})
+basis = ferric.BasisSet.bundled("6-31g*")
+try:
+    ferric.BasisSet.generate_aux(basis, mol)
+except ValueError as e:
+    print("GENERATE", e)
+# A Cartesian set of the user's own: 6-31G* has Cartesian d shells.
+runs = dict(
+    MP2=lambda: ferric.run_rimp2(mol, basis, basis),
+    HF=lambda: ferric.run_rhf(mol, basis, df_j_aux=basis, df_k_aux=basis),
+)
+for name, run in runs.items():
+    try:
+        run()
+    except Exception as e:
+        print(name, e)
+sys.stdout.flush()
+sys.exit(ferric._cli_main())
+"""
+
+
+def test_a_libint2_with_spherical_auxiliary_functions_only_refuses(tmp_path):
+    """Never an abort: a message, for a generated set and for a set of the
+    user's own, in Python and from an input file. The limit is stated for the
+    test, so this runs with every libint2."""
+    (tmp_path / "water.xyz").write_text(WATER)
+    toml = tmp_path / "input.toml"
+    toml.write_text(
+        '[molecule]\nxyz = "water.xyz"\n[basis]\nname = "6-31g*"\n'
+        '[method]\nkind = "rimp2"\n[mp2]\nauxbasis = "accd"\n'
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", REFUSED.format(water=WATER), str(toml)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == 1, run.stderr
+    lines = {line.split()[0]: line for line in run.stdout.splitlines() if line}
+    for source in (lines["GENERATE"], lines["MP2"], lines["HF"], run.stderr):
+        for part in (REFUSAL, "published ferric wheels", "bundled fitting basis"):
+            assert part in source, source
+
+
 def test_bad_requests_are_refused():
     mol, basis = _mol(WATER), ferric.BasisSet.bundled("cc-pvdz")
     with pytest.raises(ValueError, match="kind"):
@@ -242,5 +361,5 @@ def test_bad_requests_are_refused():
     neon, qz = _mol(NE), ferric.BasisSet.bundled("cc-pvqz")
     limit = min(ferric.build_info()["libint_max_am"][k][0] for k in ("eri2", "eri3"))
     if limit < 8:
-        with pytest.raises(ValueError, match="l = 8"):
+        with pytest.raises(ValueError, match=REFUSAL if SPHERICAL_ONLY else "l = 8"):
             _aux(qz, neon, 1e-10)

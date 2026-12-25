@@ -33,6 +33,7 @@ use std::process::Command;
 #[path = "support/cli_bin.rs"]
 mod cli_bin;
 use cli_bin::ferric_cli_bin;
+use ferric_integrals::capability::{spherical_aux_only, SPHERICAL_AUX_ONLY};
 use ferric_testkit::paths::use_terf_tables;
 
 fn workspace_root() -> PathBuf {
@@ -287,6 +288,13 @@ fn full_examples_match_their_minimal_inputs_in_the_trivial_limit() {
                     failures.push(format!("{stem}: {d}"));
                 }
                 compared += 1;
+            }
+            // The published wheels' libint2 takes no generated fitting basis.
+            (Err(a), Err(b))
+                if spherical_aux_only()
+                    && [&a, &b].iter().all(|e| e.contains(SPHERICAL_AUX_ONLY)) =>
+            {
+                eprintln!("{stem}: refused by both inputs, {SPHERICAL_AUX_ONLY}");
             }
             (Err(e), _) | (_, Err(e)) => failures.push(format!("{stem}: {e}")),
         }

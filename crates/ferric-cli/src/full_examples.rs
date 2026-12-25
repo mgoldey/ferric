@@ -1439,6 +1439,7 @@ fn commented_example_values_parse() {
 
 #[test]
 fn full_examples_load() {
+    use ferric_integrals::capability::{spherical_aux_only, SPHERICAL_AUX_ONLY};
     let dir = full_dir();
     let root = super::doc_tests::repo_root();
     let mut problems = Vec::new();
@@ -1460,6 +1461,8 @@ fn full_examples_load() {
                     problems.push(format!("{}: {e}", t.name));
                 }
             }
+            // The published wheels' libint2 takes no generated fitting basis.
+            Err(e) if spherical_aux_only() && e.contains(SPHERICAL_AUX_ONLY) => {}
             Err(e) => problems.push(format!("{}: {e}", t.name)),
         }
     }

@@ -149,8 +149,8 @@ pub fn generate(
                 crate::elements::z_to_symbol(z).map_or_else(|| format!("Z={z}"), str::to_string);
             return Err(FerricError::Basis(format!(
                 "\"{}\" for {element} in {} needs an auxiliary shell with l = {}, and the linked \
-                 integral library stops at l = {max_l}; use a larger aux_threshold, an orbital \
-                 basis with a smaller l, or a bundled auxiliary set",
+                 integral library stops at l = {max_l}; use an orbital basis with a smaller l, or \
+                 a bundled auxiliary set",
                 kind.as_str(),
                 orbital.name,
                 s.l
@@ -492,6 +492,148 @@ fn select(products: &Products, threshold: f64) -> Vec<usize> {
     }
 }
 
+/// The primitives products with one angular part may be refitted in.
+struct PrimitivePool<'a> {
+    products: &'a Products,
+    /// The exponents of the products' `l`.
+    exponents: &'a [f64],
+    /// The exponents any product with this angular part uses, as indices.
+    used: Vec<usize>,
+    /// Per primitive of `used`: the scale of a product of two normalised
+    /// primitives.
+    scale: Vec<f64>,
+    /// Weight and Coulomb integral of each angular channel.
+    kernels: Vec<(f64, RadialCoulomb)>,
+}
+
+impl<'a> PrimitivePool<'a> {
+    /// The pool of the products with the angular part of product `k`.
+    fn of(products: &'a Products, k: usize) -> Self {
+        let first = &products.list[k];
+        let exponents = &products.exponents[first.l as usize];
+        let mut used = vec![false; exponents.len()];
+        for q in products.list.iter().filter(|q| q.key == first.key) {
+            q.terms.iter().for_each(|&(i, _)| used[i] = true);
+        }
+        let used: Vec<usize> = (0..exponents.len()).filter(|&i| used[i]).collect();
+        let norm = |l: i32, i: usize| radial_norm(l, 0.5 * exponents[i]);
+        let (la, _, lb, _) = first.key;
+        Self {
+            products,
+            exponents,
+            scale: used.iter().map(|&i| norm(la, i) * norm(lb, i)).collect(),
+            used,
+            kernels: first
+                .weights
+                .iter()
+                .map(|&(c, w)| (w, RadialCoulomb::new(c, first.l, first.l)))
+                .collect(),
+        }
+    }
+
+    /// Coulomb integral of two unscaled primitives, summed over the channels.
+    fn metric(&self, a: usize, b: usize) -> f64 {
+        let (a, b) = (self.exponents[a], self.exponents[b]);
+        self.kernels.iter().map(|(w, j)| w * j.value(a, b)).sum()
+    }
+
+    /// Coulomb integral of the scaled primitives `a` and `b` of the pool.
+    fn element(&self, a: usize, b: usize) -> f64 {
+        self.scale[a] * self.scale[b] * self.metric(self.used[a], self.used[b])
+    }
+
+    /// `(primitive | k)` for every primitive of the pool, and `(k | k)`.
+    fn overlap(&self, k: usize) -> (Vec<f64>, f64) {
+        let terms = &self.products.list[k].terms;
+        let with = |e: usize| -> f64 { terms.iter().map(|&(i, c)| c * self.metric(e, i)).sum() };
+        let pool = self.used.iter().zip(&self.scale);
+        (
+            pool.map(|(&e, s)| s * with(e)).collect(),
+            terms.iter().map(|&(i, c)| c * with(i)).sum(),
+        )
+    }
+}
+
+/// Primitives of a [`PrimitivePool`] picked by pivoted Cholesky
+/// decomposition, and the products projected on them.
+struct PrimitiveFit<'a> {
+    pool: PrimitivePool<'a>,
+    pivots: Vec<usize>,
+    vectors: Vec<Vec<f64>>,
+    /// `projections[c][n]`: product `c` on the n-th orthonormal vector.
+    projections: Vec<Vec<f64>>,
+    /// What each product keeps outside the picked primitives.
+    errors: Vec<f64>,
+}
+
+impl<'a> PrimitiveFit<'a> {
+    /// Pick primitives until no product of `kept` keeps more than `target`
+    /// outside them, or until they run out, to rounding.
+    fn choose(pool: PrimitivePool<'a>, kept: &[usize], target: f64) -> Self {
+        let (mut overlaps, errors): (Vec<_>, Vec<_>) =
+            kept.iter().map(|&k| pool.overlap(k)).unzip();
+        let mut residual: Vec<f64> = (0..pool.used.len()).map(|a| pool.element(a, a)).collect();
+        let floor = DEPENDENT * residual.iter().copied().fold(0.0, f64::max);
+        let mut fit = Self {
+            pool,
+            pivots: Vec::new(),
+            vectors: Vec::new(),
+            projections: vec![Vec::new(); kept.len()],
+            errors,
+        };
+        while fit.errors.iter().any(|&e| e > target) {
+            match first_largest(residual.iter().copied()) {
+                Some((p, d)) if d > floor => fit.add(p, &mut residual, &mut overlaps),
+                _ => break,
+            }
+        }
+        fit
+    }
+
+    /// Take primitive `p` into the fit; `residual` and `overlaps` lose their
+    /// part along it.
+    fn add(&mut self, p: usize, residual: &mut [f64], overlaps: &mut [Vec<f64>]) {
+        let root = residual[p].sqrt();
+        let mut v: Vec<f64> = (0..residual.len())
+            .map(|a| self.pool.element(a, p))
+            .collect();
+        for u in &self.vectors {
+            let f = u[p];
+            v.iter_mut().zip(u).for_each(|(x, z)| *x -= f * z);
+        }
+        for (x, r) in v.iter_mut().zip(residual.iter_mut()) {
+            *x /= root;
+            *r = (*r - *x * *x).max(0.0);
+        }
+        residual[p] = 0.0;
+        let products = overlaps.iter_mut().zip(&mut self.errors);
+        for ((o, e), y) in products.zip(&mut self.projections) {
+            let f = o[p] / root;
+            o.iter_mut().zip(&v).for_each(|(x, z)| *x -= f * z);
+            *e -= f * f;
+            y.push(f);
+        }
+        self.pivots.push(p);
+        self.vectors.push(v);
+    }
+
+    /// The least-squares contraction of product `c` in the picked primitives,
+    /// by back substitution: `L^T x = y`, `L[m][n] = vectors[n][pivots[m]]`.
+    fn contraction(&self, c: usize) -> Vec<(f64, f64)> {
+        let mut x = self.projections[c].clone();
+        for n in (0..x.len()).rev() {
+            let v = &self.vectors[n];
+            let later: f64 = (n + 1..x.len()).map(|m| v[self.pivots[m]] * x[m]).sum();
+            x[n] = (x[n] - later) / v[self.pivots[n]];
+        }
+        let pool = &self.pool;
+        let primitive = |(&p, x): (&usize, &f64)| (pool.exponents[pool.used[p]], x * pool.scale[p]);
+        let mut out: Vec<(f64, f64)> = self.pivots.iter().zip(&x).map(primitive).collect();
+        out.sort_by(|a, b| b.0.total_cmp(&a.0));
+        out
+    }
+}
+
 /// The contractions `(exponent, coefficient of r^l exp(-e r^2))` of the
 /// products `kept`, all of one key, refitted in the primitives a pivoted
 /// Cholesky decomposition of the primitive products picks. The fit is least
@@ -500,95 +642,19 @@ fn select(products: &Products, threshold: f64) -> Vec<usize> {
 /// its own contraction where that is no longer than the refit, or where the
 /// primitives run out, to rounding, before the target is met.
 fn refit(products: &Products, kept: &[usize], target: f64) -> Vec<Vec<(f64, f64)>> {
-    let first = &products.list[kept[0]];
-    let exps = &products.exponents[first.l as usize];
-    // The exponents any product with this angular part uses.
-    let mut used = vec![false; exps.len()];
-    for q in products.list.iter().filter(|q| q.key == first.key) {
-        q.terms.iter().for_each(|&(i, _)| used[i] = true);
-    }
-    let pool: Vec<usize> = (0..exps.len()).filter(|&i| used[i]).collect();
-    // Primitives on the scale of a product of two normalised primitives.
-    let scale: Vec<f64> = pool
-        .iter()
-        .map(|&i| radial_norm(first.key.0, 0.5 * exps[i]) * radial_norm(first.key.2, 0.5 * exps[i]))
-        .collect();
-    let kernels: Vec<(f64, RadialCoulomb)> = first
-        .weights
-        .iter()
-        .map(|&(c, w)| (w, RadialCoulomb::new(c, first.l, first.l)))
-        .collect();
-    let metric = |a: usize, b: usize| -> f64 {
-        kernels
-            .iter()
-            .map(|(w, j)| w * j.value(exps[a], exps[b]))
-            .sum()
-    };
-    let element = |a: usize, b: usize| scale[a] * scale[b] * metric(pool[a], pool[b]);
-
-    // (primitive | product), then its residual.
-    let mut overlap: Vec<Vec<f64>> = Vec::with_capacity(kept.len());
-    let mut error: Vec<f64> = Vec::with_capacity(kept.len());
-    for &k in kept {
-        let terms = &products.list[k].terms;
-        let with = |e: usize| -> f64 { terms.iter().map(|&(i, c)| c * metric(e, i)).sum() };
-        overlap.push(pool.iter().zip(&scale).map(|(&e, s)| s * with(e)).collect());
-        error.push(terms.iter().map(|&(i, c)| c * with(i)).sum());
-    }
-    let initial: Vec<f64> = (0..pool.len()).map(|a| element(a, a)).collect();
-    let floor = DEPENDENT * initial.iter().copied().fold(0.0, f64::max);
-    let mut residual = initial;
-    let mut pivots: Vec<usize> = Vec::new();
-    let mut vectors: Vec<Vec<f64>> = Vec::new();
-    // y[c][n]: product c on the n-th orthonormal vector.
-    let mut y: Vec<Vec<f64>> = vec![Vec::new(); kept.len()];
-    while error.iter().any(|&e| e > target) {
-        let Some((p, d)) = first_largest(residual.iter().copied()) else {
-            break;
-        };
-        if d <= floor {
-            break;
-        }
-        let root = residual[p].sqrt();
-        let mut v: Vec<f64> = (0..pool.len()).map(|a| element(a, p)).collect();
-        for u in &vectors {
-            let f = u[p];
-            v.iter_mut().zip(u).for_each(|(x, z)| *x -= f * z);
-        }
-        for (x, r) in v.iter_mut().zip(&mut residual) {
-            *x /= root;
-            *r = (*r - *x * *x).max(0.0);
-        }
-        residual[p] = 0.0;
-        for ((o, e), y) in overlap.iter_mut().zip(&mut error).zip(&mut y) {
-            let f = o[p] / root;
-            o.iter_mut().zip(&v).for_each(|(x, z)| *x -= f * z);
-            *e -= f * f;
-            y.push(f);
-        }
-        pivots.push(p);
-        vectors.push(v);
-    }
-    let fits = kept.iter().zip(&error).zip(&y);
-    fits.map(|((&k, &error), y)| {
-        if error > target || products.list[k].terms.len() <= pivots.len() {
-            return products.contraction(k);
-        }
-        // Back substitution: L^T c = y with L[m][n] = vectors[n][pivots[m]].
-        let mut c = y.clone();
-        for n in (0..c.len()).rev() {
-            let later: f64 = (n + 1..c.len()).map(|m| vectors[n][pivots[m]] * c[m]).sum();
-            c[n] = (c[n] - later) / vectors[n][pivots[n]];
-        }
-        let mut out: Vec<(f64, f64)> = pivots
-            .iter()
-            .zip(&c)
-            .map(|(&p, c)| (exps[pool[p]], c * scale[p]))
-            .collect();
-        out.sort_by(|a, b| b.0.total_cmp(&a.0));
-        out
-    })
-    .collect()
+    let fit = PrimitiveFit::choose(PrimitivePool::of(products, kept[0]), kept, target);
+    let missed = |c: usize| fit.errors[c] > target;
+    let no_shorter = |k: usize| products.list[k].terms.len() <= fit.pivots.len();
+    kept.iter()
+        .enumerate()
+        .map(|(c, &k)| {
+            if missed(c) || no_shorter(k) {
+                products.contraction(k)
+            } else {
+                fit.contraction(c)
+            }
+        })
+        .collect()
 }
 
 /// The auxiliary shells of one element, by `l`, then by the shells they come

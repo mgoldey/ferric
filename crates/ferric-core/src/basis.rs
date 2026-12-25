@@ -788,6 +788,37 @@ pub fn register_generated(set: BasisSet) -> String {
     name
 }
 
+/// The one spelling of a loadable name that lives as long as the process: a
+/// bundled set's primary name (aliases included), or a registered generated
+/// set's own name. `None` for a name [`bundled`] does not load.
+///
+/// ```
+/// assert_eq!(ferric_core::basis::primary_name("6-31G(d)"), Some("6-31g*"));
+/// assert_eq!(ferric_core::basis::primary_name("no-such-set"), None);
+/// ```
+pub fn primary_name(name: &str) -> Option<&'static str> {
+    static GENERATED_NAMES: Mutex<std::collections::BTreeSet<&'static str>> =
+        Mutex::new(std::collections::BTreeSet::new());
+    let canonical = canonical_name(name);
+    let bundled = REGISTRY
+        .iter()
+        .find(|(_, names)| names.contains(&canonical.as_str()));
+    if let Some((_, names)) = bundled {
+        return Some(names[0]);
+    }
+    let set = generated(&canonical)?;
+    let mut known = GENERATED_NAMES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(name) = known.get(set.name.as_str()) {
+        return Some(*name);
+    }
+    // One leak per distinct set; the registry keeps the set as long.
+    let name: &'static str = Box::leak(set.name.into_boxed_str());
+    known.insert(name);
+    Some(name)
+}
+
 /// The set [`register_generated`] stored under `name`, if any.
 pub fn generated(name: &str) -> Option<BasisSet> {
     GENERATED
