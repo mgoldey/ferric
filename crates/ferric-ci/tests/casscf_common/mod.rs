@@ -24,7 +24,15 @@ pub fn workspace_root() -> PathBuf {
 
 /// Molecule from xyz text (charge 0, singlet: the RHF start), exact-J/K RHF.
 pub fn setup_text(xyz: &str, basis_name: &str) -> (Molecule, PreparedBasis, ScfResult) {
-    let mol = Molecule::parse_xyz(xyz, 0, 1).unwrap();
+    setup_charged(xyz, 0, basis_name)
+}
+
+pub fn setup_charged(
+    xyz: &str,
+    charge: i32,
+    basis_name: &str,
+) -> (Molecule, PreparedBasis, ScfResult) {
+    let mol = Molecule::parse_xyz(xyz, charge, 1).unwrap();
     let prep = PreparedBasis::new(&mol, &basis::bundled(basis_name).unwrap()).unwrap();
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();

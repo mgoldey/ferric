@@ -773,6 +773,28 @@ pub fn solve_rohf_warm(
     )
 }
 
+/// Converge the SCF of `config` on `sys` from `start`, a converged solution of
+/// the same molecule and basis at looser thresholds (a reference read from a
+/// file). The spin treatment is `start`'s. The thresholds, and so the
+/// converged solution, are those of a fresh solve that reaches the same state.
+pub fn continue_scf(
+    sys: &crate::prepared::PreparedSystem,
+    config: &RhfConfig,
+    start: &ScfResult,
+) -> Result<ScfResult, FerricError> {
+    let (ctx, mol, prep, bounds) = (sys.ctx(), sys.mol(), sys.basis(), sys.bounds());
+    let mut warm = ScfWarmStart::new(true).with_df_guess(false);
+    warm.remember(mol, prep, start);
+    match start.spin {
+        Spin::Restricted => solve_rhf_warm(ctx, mol, prep, sys.op(), bounds, config, &mut warm),
+        Spin::Unrestricted => solve_uhf_warm(ctx, mol, prep, bounds, config, &mut warm),
+        Spin::RestrictedOpen => {
+            solve_rohf_warm(ctx, mol, prep, sys.op(), bounds, config, &mut warm)
+        }
+    }
+    .and_then(ScfResult::into_converged)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

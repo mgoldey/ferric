@@ -24,17 +24,17 @@
 //! `vxc_diag = None` (UHF/ROHF reference) every Δ is exactly `0.0` (Σ_x is
 //! already in ε_mf for an HF reference).
 
-use crate::cohsex::{project_b_into_pdep, sigma_x_diag};
+use crate::cohsex::{projection, sigma_x_diag};
 use crate::contour::{ContourChannel, ContourScreen, RealFreqScreening, ScreeningChannel};
 use crate::mo_b::MoB;
 use crate::sigma::{
     fermi_level, screened_elements_timed, solve_qp_for_mo_with, solve_qp_from_screened,
-    warn_if_unconverged, ProductQuadrature, QpLevel, ScreenedCache,
+    warn_if_unconverged, worker_extra_bytes, ProductQuadrature, QpLevel, ScreenedCache,
 };
 use crate::w_pdep;
 use crate::{GwConfig, UGwResult};
 use ferric_core::FerricError;
-use ferric_rpa::PdepRpaResult;
+use ferric_rpa::{DielectricNodes, PdepRpaResult};
 use ndarray::Array1;
 
 /// The contour screen of a U-GW sweep (`None` under Padé): the spin-summed
@@ -44,7 +44,7 @@ fn u_screen<'a>(
     gw_cfg: &GwConfig,
     (m_proj_a, mo_b_a, eps_w_a): (&'a ndarray::Array3<f64>, &MoB, &'a [f64]),
     (m_proj_b, mo_b_b, eps_w_b): (&'a ndarray::Array3<f64>, &MoB, &'a [f64]),
-    inv_diel_freq: &[ndarray::Array2<f64>],
+    inv_diel_freq: &dyn DielectricNodes,
     (quad_freqs, quad_weights): (&[f64], &[f64]),
 ) -> Result<Option<ContourScreen<'a>>, FerricError> {
     ContourScreen::for_config(
@@ -101,15 +101,10 @@ pub fn run_u_g0w0(
         ));
     }
     // Spin-summed pre-flight: both projections are live together below, but
-    // each project_b_into_pdep gates only against the whole budget alone.
-    crate::cohsex::guard_m_proj_both_mob(
-        v_dressed.ncols(),
-        mo_b_a,
-        mo_b_b,
-        gw_cfg.memory_budget_bytes,
-    )?;
-    let m_proj_a = project_b_into_pdep(mo_b_a, v_dressed, gw_cfg.memory_budget_bytes)?;
-    let m_proj_b = project_b_into_pdep(mo_b_b, v_dressed, gw_cfg.memory_budget_bytes)?;
+    // each projection gates only against the whole budget alone.
+    crate::cohsex::guard_m_proj_both_mob(v_dressed, mo_b_a, mo_b_b, gw_cfg.memory_budget_bytes)?;
+    let m_proj_a = projection(mo_b_a, v_dressed, gw_cfg.memory_budget_bytes)?;
+    let m_proj_b = projection(mo_b_b, v_dressed, gw_cfg.memory_budget_bytes)?;
     let sigma_x_a_all = sigma_x_diag(mo_b_a)?;
     let sigma_x_b_all = sigma_x_diag(mo_b_b)?;
     let inv_diel_freq = pdep.inv_dielectric_freq.as_ref().ok_or_else(|| {
@@ -189,7 +184,7 @@ fn qp_per_spin_g0w0(
     mo_b: &MoB,
     m_proj: &ndarray::Array3<f64>,
     sigma_x_all: &Array1<f64>,
-    inv_diel_freq: &[ndarray::Array2<f64>],
+    inv_diel_freq: &dyn DielectricNodes,
     quad_weights: &[f64],
     quad_freqs: &[f64],
     qp_range: &std::ops::Range<usize>,
@@ -268,7 +263,9 @@ fn qp_per_spin_g0w0(
         mo_b.n_act,
         quad_freqs.len(),
         1,
-        contour.map_or(0, |c| c.worker_scratch_bytes()),
+        contour
+            .map_or(0, |c| c.worker_scratch_bytes())
+            .saturating_add(inv_diel_freq.node_buffer_bytes()),
         0,
     );
     let qp_rows = crate::sigma::run_qp_sweep(
@@ -308,15 +305,10 @@ pub fn run_u_evgw0(
         ));
     }
     // Spin-summed pre-flight: both projections are live together below, but
-    // each project_b_into_pdep gates only against the whole budget alone.
-    crate::cohsex::guard_m_proj_both_mob(
-        v_dressed.ncols(),
-        mo_b_a,
-        mo_b_b,
-        gw_cfg.memory_budget_bytes,
-    )?;
-    let m_proj_a = project_b_into_pdep(mo_b_a, v_dressed, gw_cfg.memory_budget_bytes)?;
-    let m_proj_b = project_b_into_pdep(mo_b_b, v_dressed, gw_cfg.memory_budget_bytes)?;
+    // each projection gates only against the whole budget alone.
+    crate::cohsex::guard_m_proj_both_mob(v_dressed, mo_b_a, mo_b_b, gw_cfg.memory_budget_bytes)?;
+    let m_proj_a = projection(mo_b_a, v_dressed, gw_cfg.memory_budget_bytes)?;
+    let m_proj_b = projection(mo_b_b, v_dressed, gw_cfg.memory_budget_bytes)?;
     let sigma_x_a_all = sigma_x_diag(mo_b_a)?;
     let sigma_x_b_all = sigma_x_diag(mo_b_b)?;
     let inv_diel_freq = pdep.inv_dielectric_freq.as_ref().ok_or_else(|| {
@@ -438,7 +430,7 @@ pub fn run_u_evgw0(
                 let w_nk = match cache.as_ref() {
                     Some(c) => c.state(idx),
                     None => {
-                        built = screened_elements_timed(row, m_proj, inv_diel_freq);
+                        built = screened_elements_timed(row, m_proj, inv_diel_freq)?;
                         &built
                     }
                 };
@@ -492,7 +484,10 @@ pub fn run_u_evgw0(
                     mo_b_a.n_act.max(mo_b_b.n_act),
                     pdep.quad_freqs.len(),
                     2,
-                    crate::contour::worker_scratch_of(screen.as_ref()),
+                    worker_extra_bytes(
+                        screen.as_ref(),
+                        (!cached).then_some(inv_diel_freq as &dyn DielectricNodes),
+                    ),
                     0,
                 ),
                 solve_one,
@@ -566,8 +561,8 @@ pub fn run_u_evgw(
     op: ferric_integrals::operator::Operator,
     scf: &ferric_scf::ScfResult,
     pdep_cfg: &ferric_rpa::config::PdepRpaConfig,
-    mo_b_a: &MoB,
-    mo_b_b: &MoB,
+    mo_b_a: &mut MoB,
+    mo_b_b: &mut MoB,
     (pdep0, stack0): (PdepRpaResult, crate::budget::StackCharge),
     qp_range: std::ops::Range<usize>,
     gw_cfg: &GwConfig,
@@ -658,23 +653,34 @@ pub fn run_u_evgw(
             let t = crate::timing::Stage::start("ugw:U-evGW:pdep_rebuild");
             current_pdep = ferric_rpa::run_u_pdep_rpa(mol, obs, dfbs, op, &shifted_scf, pdep_cfg)?;
             t.end();
+            let modes = current_pdep.eigenpotentials.ncols();
+            let sum = |f: &dyn Fn(&MoB) -> usize| f(&*mo_b_a).saturating_add(f(&*mo_b_b));
+            let beside = (
+                sum(&crate::budget::mo_b_bytes),
+                sum(&|b| crate::budget::projection_bytes(b, modes)),
+            );
+            crate::budget::make_room(&mut current_pdep, beside, gw_cfg.memory_budget_bytes)?;
             stack = crate::budget::StackCharge::of(&current_pdep)?;
             let t = crate::timing::Stage::start("gw:redress");
             current_v_dressed =
                 w_pdep::redress_eigenpotentials(&mo_b_a.v_inv_sqrt, &current_pdep.eigenpotentials)?;
             t.end();
         }
+        // At full rank both tensors are rotated to this iteration's modes.
+        mo_b_a.rotate_to(&current_v_dressed)?;
+        mo_b_b.rotate_to(&current_v_dressed)?;
+        let (mo_b_a, mo_b_b) = (&*mo_b_a, &*mo_b_b);
         // Spin-summed pre-flight, inside the evGW loop: the pair is rebuilt
         // every iteration, so this is checked every iteration too.
         crate::cohsex::guard_m_proj_both_mob(
-            current_v_dressed.ncols(),
+            &current_v_dressed,
             mo_b_a,
             mo_b_b,
             stack.beside(gw_cfg.memory_budget_bytes),
         )?;
         let beside = stack.beside(gw_cfg.memory_budget_bytes);
-        let m_proj_a = project_b_into_pdep(mo_b_a, &current_v_dressed, beside)?;
-        let m_proj_b = project_b_into_pdep(mo_b_b, &current_v_dressed, beside)?;
+        let m_proj_a = projection(mo_b_a, &current_v_dressed, beside)?;
+        let m_proj_b = projection(mo_b_b, &current_v_dressed, beside)?;
         let inv_diel_freq = current_pdep.inv_dielectric_freq.as_ref().ok_or_else(|| {
             FerricError::General(
                 "PDEP result missing inv_dielectric_freq (GW requires the dense χ₀ path)".into(),
@@ -750,7 +756,7 @@ pub fn run_u_evgw(
                     mo_b_a.n_act.max(mo_b_b.n_act),
                     current_pdep.quad_freqs.len(),
                     2,
-                    crate::contour::worker_scratch_of(screen.as_ref()),
+                    worker_extra_bytes(screen.as_ref(), Some(inv_diel_freq)),
                     0,
                 ),
                 solve_one,

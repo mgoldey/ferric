@@ -142,11 +142,11 @@ The unit test
 bounds that residual by 0.05 Ha for H2 at $\omega = 0.5$ Bohr⁻¹. That is a
 smoke check that the three energies are wired, not a measurement of $X$.
 
-For water in cc-pVDZ at $\omega = 0.420$ Å⁻¹, from the `589b50832` build, the
-three energies and the residual are below. `run_rs_mp2_rpa` converges its
-reference with RI-JK by default, so its $E_{\mathrm{MP2}}[1/r]$ differs from
+For water in cc-pVDZ at $\omega = 0.420$ Å⁻¹, from the `4cd32d995` build, the
+three energies and the residual are below. That build converged the
+`run_rs_mp2_rpa` reference with RI-JK by default, so its $E_{\mathrm{MP2}}[1/r]$ differs from
 the value of section @sec:closed-shell-ri-mp2 by $2.5\times10^{-5}$ Ha;
-`scf_jk="exact"` gives an exact-$J/K$ reference. The residual is 5 mEh, larger than
+the default is now an exact-$J/K$ reference. The residual is 5 mEh, larger than
 the long-range energy itself; it is $X$ plus the three fitting differences,
 and this run does not separate the two:
 
@@ -157,7 +157,7 @@ mol = ferric.Molecule.from_xyz("testdata/molecules/water.xyz")
 bs = ferric.BasisSet.bundled("cc-pvdz")
 aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 
-r = ferric.run_rs_mp2_rpa(mol, bs, aux, omega=0.420, formulation="delta-lr")  # omega in 1/Angstrom
+r = ferric.run_rs_mp2_rpa(mol, bs, aux, omega_ang=0.420, formulation="delta-lr")
 print(f"E_MP2[1/r]  = {r.e_mp2_full:.8f} Ha")
 print(f"E_MP2[erfc] = {r.e_sr_mp2:.8f} Ha")
 print(f"E_MP2[erf]  = {r.e_lr_mp2:.8f} Ha")
@@ -165,10 +165,10 @@ print(f"residual E[1/r] - E[erfc] - E[erf] = {r.e_mp2_full - r.e_sr_mp2 - r.e_lr
 ```
 
 ```text
-E_MP2[1/r]  = -0.20400857 Ha
-E_MP2[erfc] = -0.19862440 Ha
-E_MP2[erf]  = -0.00014730 Ha
-residual E[1/r] - E[erfc] - E[erf] = -0.00523687 Ha  (X plus fit differences)
+E_MP2[1/r]  = -0.20403346 Ha
+E_MP2[erfc] = -0.19864825 Ha
+E_MP2[erf]  = -0.00014733 Ha
+residual E[1/r] - E[erfc] - E[erf] = -0.00523787 Ha  (X plus fit differences)
 ```
 
 ## Known limits {#range-split-cross-term-limits}

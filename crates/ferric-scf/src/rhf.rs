@@ -46,6 +46,10 @@ pub struct RhfConfig {
     pub energy_conv: f64,
     /// Convergence threshold on the RMS density change. Default 1e-6.
     pub density_conv: f64,
+    /// The threshold a solve that ends without meeting `density_conv` is still
+    /// accepted at, with a warning ([`crate::density_target`]). `Some` only for
+    /// the default threshold of a correlated reference. Default `None`.
+    pub density_conv_fallback: Option<f64>,
     /// Optional threshold on the largest element of the density change
     /// (ORCA's `TolMaxP`): when set, an exit also needs `dp_max` below it.
     /// Default `None`: the exit tests `density_conv` and `energy_conv` only,
@@ -77,8 +81,8 @@ pub struct RhfConfig {
     /// `solve_rhf` read it, so it was a silent no-op for open-shell runs).
     /// The open-shell solvers build K_α and K_β from ONE builder instance,
     /// refreshing any density-dependent state per spin. Ignored WITH A WARNING
-    /// whenever density-fitted J/K is active (`df_j_aux` / `df_k_aux` set, or
-    /// auto-defaulted for a functional), the functional uses no exact exchange,
+    /// whenever density-fitted J/K is active (`df_j_aux` / `df_k_aux` name a
+    /// fit), the functional uses no exact exchange,
     /// or the functional is range-separated (exchange then comes from the
     /// SR/LR density-fitted fitters).
     pub k_builder: Option<KBuilderKind>,
@@ -87,12 +91,13 @@ pub struct RhfConfig {
     pub cosx: crate::cosx_k::CosxConfig,
     /// Auxiliary basis for density-fitted Coulomb (RI-J). When fitted, J is
     /// built from precomputed 3-center ERIs in O(N^2 · naux) per iteration instead
-    /// of contracting full 4-index ERIs. `None` is the solver's default (fitted
-    /// on [`DEFAULT_JK_AUX`](crate::options::DEFAULT_JK_AUX) for a restricted
-    /// Kohn-Sham functional, else exact), `Some(AuxBasis::Off)` exact.
+    /// of contracting full 4-index ERIs. `None` and `Some(AuxBasis::Off)` are
+    /// both exact four-centre J, in every solver and for every functional;
+    /// [`Self::with_ks_fits`] names the fits a Kohn-Sham optimization defaults
+    /// to.
     pub df_j_aux: Option<crate::options::AuxBasis>,
-    /// Auxiliary basis for density-fitted exchange (RI-K), with the same `None` /
-    /// `Off` meanings as [`Self::df_j_aux`]. When fitted, K is
+    /// Auxiliary basis for density-fitted exchange (RI-K); `None` and `Off` are
+    /// exact, as for [`Self::df_j_aux`]. When fitted, K is
     /// built from the V^{-1/2}-dressed 3-center tensor in O(N^3 · naux) GEMMs.
     /// Should be a JK-fit basis (e.g. `def2-universal-jkfit`), not an RI/MP2-fit
     /// basis, which would introduce mHa-scale error in K.
@@ -131,7 +136,8 @@ pub struct RhfConfig {
     /// (byte-identical path). Hard error via libxc if `xc` has no `_omega`
     /// parameter (never silently ignored).
     pub xc_omega: Option<f64>,
-    /// Main DFT grid spec. `None` = `AtomicGridConfig::production()` (75x302,
+    /// Main DFT grid spec. `None` = `AtomicGridConfig::for_functional`:
+    /// `meta_gga()` (150x434) for a meta-GGA, else `production()` (75x302,
     /// `nwchem-radial` pruned, 1e-14 weight cut) on every KS path.
     pub dft_grid: Option<ferric_dft::grid::AtomicGridConfig>,
     /// NLC (VV10) grid spec. `None` = `AtomicGridConfig::default_nlc()` (flat
@@ -372,6 +378,10 @@ pub struct RhfConfig {
     /// the `FERRIC_MEM_BUDGET_GB` / `FERRIC_OOC_BUDGET_GB` env vars; env fills in
     /// only when this is 0; then auto-detect 0.8×RAM; then a 2 GiB fallback).
     pub three_index_budget_bytes: usize,
+    /// Where this SCF keeps its raw RI-J/K tensors. `None`: the process's
+    /// policy (`[scf] jk_storage`, `FERRIC_JK_STORAGE`). Read through
+    /// [`RhfConfig::storage`].
+    pub jk_storage: Option<ferric_integrals::three_index_source::JkStorage>,
     /// Optional externally-supplied initial density matrix. When `Some(d)`, the
     /// SCF loop uses this density as the starting point instead of computing an
     /// hcore or SAD guess internally. Shape must match `(nbasis, nbasis)`. The
@@ -613,8 +623,8 @@ pub struct RhfConfig {
     pub ri_k_local: Option<f64>,
     /// `[scf] ri_k_local_aux`: with [`ri_k_local`](Self::ri_k_local) set, fit
     /// each group of density vectors with nearby auxiliary functions only
-    /// ([`crate::df_k_nearby`]), at the same tolerance, on molecules extended
-    /// enough for it to pay. `None` (the default) leaves it to
+    /// ([`crate::df_k_nearby`]), at the same tolerance, whatever the
+    /// molecule's size. `None` (the default) leaves it to
     /// `FERRIC_RI_K_LOCAL_AUX`, then off; `Some(false)` is off whatever the
     /// variable holds.
     pub ri_k_local_aux: Option<bool>,
@@ -664,6 +674,7 @@ impl Default for RhfConfig {
             max_iter: crate::options::DEFAULT_SCF_MAX_ITER,
             energy_conv: crate::options::DEFAULT_SCF_ENERGY_CONV,
             density_conv: crate::options::DEFAULT_SCF_DENSITY_CONV,
+            density_conv_fallback: None,
             density_max_conv: None,
             diis_size: crate::options::DEFAULT_DIIS_SIZE,
             diis_flavor: crate::diis::DiisFlavor::Pulay,
@@ -701,6 +712,7 @@ impl Default for RhfConfig {
             fractional_occ: false,
             // 0 = "unset" → resolve_three_index_budget auto-detects (0.8×RAM).
             three_index_budget_bytes: 0,
+            jk_storage: None,
             init_guess_density: None,
             guess_basis: None,
             use_sad_guess: true,
@@ -840,7 +852,7 @@ impl RhfConfig {
     /// Set the density convergence threshold (dp_rms).
     #[must_use]
     pub fn with_density_conv(mut self, thresh: f64) -> Self {
-        self.density_conv = thresh;
+        self.set_density_conv(thresh);
         self
     }
     /// Set the energy convergence threshold (|ΔE|, Ha).
@@ -906,6 +918,26 @@ impl RhfConfig {
         self.df_k_aux = Some(aux);
         self
     }
+    /// The J and K fits a Kohn-Sham optimization of this config defaults to,
+    /// where they are unset (`def2-universal-jkfit`; K only without a named
+    /// `k_builder`, so set that first). Hartree-Fock is unchanged: it defaults
+    /// to exact J and K for every task.
+    ///
+    /// ```
+    /// use ferric_scf::rhf::RhfConfig;
+    /// let cfg = RhfConfig::default().with_xc("PBE0");
+    /// assert!(cfg.df_j_aux.is_none()); // exact
+    /// assert!(cfg.with_ks_fits().df_j_aux.unwrap().fit().is_some());
+    /// ```
+    #[must_use]
+    pub fn with_ks_fits(mut self) -> Self {
+        use crate::scf_jk::defaults::{omitted_jk, ReferenceClass};
+        let reference = ReferenceClass::of_functional(self.xc.as_deref());
+        omitted_jk(reference, crate::df_j::RiJTask::Geometry, "", None)
+            .fill(&mut self)
+            .expect("the default JK-fit set is bundled (fit_basis tests)");
+        self
+    }
     /// Enable verbose per-iteration SCF output.
     #[must_use]
     pub fn with_verbose(mut self, verbose: bool) -> Self {
@@ -917,6 +949,13 @@ impl RhfConfig {
     pub fn with_check_stability(mut self, check: bool) -> Self {
         self.check_stability = check;
         self
+    }
+    /// Where this SCF keeps its raw RI-J/K tensors: [`Self::jk_storage`], else
+    /// the process's policy.
+    #[must_use]
+    pub fn storage(&self) -> ferric_integrals::three_index_source::JkStorage {
+        self.jk_storage
+            .unwrap_or_else(ferric_integrals::three_index_source::jk_storage)
     }
     /// Settings of a stability eigensolve under this config: the default ones
     /// with [`Self::stability_limits`] and the memory budget.
@@ -2310,14 +2349,8 @@ pub(crate) fn molecular_ks_xc(
     let Some(name) = config.xc.as_deref() else {
         return Ok(None);
     };
-    let main = config
-        .dft_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
-    let nlc = config
-        .nlc_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::default_nlc);
+    let crate::ks_gradient::KsGradGrids { main, nlc } =
+        crate::ks_gradient::KsGradGrids::from_config(config);
     // Thread the caller's `[memory] budget_gb` into the grid AO cache --
     // the largest single allocation in a DFT job. This used to call the
     // UNbudgeted `new_with_omega`, which resolves from env/auto-detect
@@ -2406,6 +2439,7 @@ fn solve_rhf_impl_recorded(
     r.precision = probe.finish(ferric_core::gpu::provenance::SCF_KERNELS);
     r.xc = xc;
     r.relativistic = config.relativistic;
+    r.xc_grids = crate::ks_gradient::KsGradGrids::record(config);
     Ok(r)
 }
 
@@ -2476,7 +2510,7 @@ fn solve_rhf_impl(
 
     // Build the XC contribution once. None for pure HF. Built FIRST so the
     // shared driver env can size the RSH fitter pair from k_mix, and so the
-    // JK-aux auto-defaults can see hybrid/RSH-ness. It takes its memory only
+    // J/K route can see hybrid/RSH-ness. It takes its memory only
     // at `driver::commit_xc` (in `RhfJk::new`), after RI-J/K setup.
     let xc_contrib: Option<Box<dyn ferric_dft::xc_trait::XcContribution>> =
         molecular_ks_xc(mol, prep.basis_set(), config, Some(ctx))?
@@ -2513,7 +2547,7 @@ fn solve_rhf_impl(
         crate::driver::refuse_exact_sr(&env, "stability analysis")?;
         crate::rsh_lr::refuse_nondefault(config, k_mix.omega, "stability analysis")?;
     }
-    let rsh_response = crate::driver::rsh_response(&env, k_mix);
+    let rsh_response = crate::driver::rsh_response((ctx, prep), &env, k_mix);
     let n = prep.nbasis();
     let nocc = rhf_nocc(mol)?;
     let d = rhf_initial_density(&mut phases, mol, prep, config, &env, nocc)?;
@@ -2784,12 +2818,9 @@ fn prime_k_builders(
 /// decision for all three solvers; its module doc tabulates every case) and
 /// the gates derived from it.
 ///
-/// For a functional, unset `df_j_aux` / `df_k_aux` auto-default to
-/// `def2-universal-jkfit`, `""` is the explicit four-centre opt-out, and a
-/// name is used as given. Comparing against an exact-Coulomb code measures
-/// the RI-J fitting error (PBE/STO-3G against conventional J: water 0.28,
-/// benzene 1.16, a 71-atom drug molecule 9.5 kcal/mol), so the opt-out
-/// matters.
+/// J and K are four-centre unless `df_j_aux` / `df_k_aux` name a fit. The RI-J
+/// error of PBE/STO-3G against four-centre J is 0.28 kcal/mol for water, 1.16
+/// for benzene and 9.5 for a 71-atom drug molecule.
 ///
 /// A K that never reaches F is not built: a pure functional's (k_mix = 0)
 /// and the main DfK of a range-separated one (its exchange comes from the
@@ -2806,10 +2837,10 @@ struct RhfRoute {
     /// HF (k_mix = {1, 1, 0}) and ω = 0 hybrids.
     k_buf_consumed: bool,
     /// A pluggable K builder (LinK or COSX) is only consumed on the non-DF
-    /// path (see the branch structure of [`RhfJk::build_fock`]): when DF-J or
-    /// DF-K is active it would be built and then silently ignored — a
-    /// pre-existing silent no-op for "link" — so `resolve_k_builder` warns
-    /// and skips construction.
+    /// path or beside DF-J (see the branch structure of
+    /// [`RhfJk::build_fock`]): when DF-K is active it would be built and then
+    /// silently ignored, so `JkRoute::construct_k` warns and skips
+    /// construction.
     df_any: bool,
     /// The pluggable K builder this run constructs, if any.
     pluggable_k: Option<KBuilderKind>,
@@ -2849,7 +2880,6 @@ impl RhfRoute {
         let jk_route = crate::fock_assembly::resolve_jk_route(
             config,
             crate::fock_assembly::JkExchange { functional, k_mix },
-            Spin::Restricted,
         )?;
         // Whether the SCF actually consumes an exact-exchange matrix. True for
         // pure HF (no functional) and for hybrids / RSH. FALSE for a pure
@@ -2865,7 +2895,7 @@ impl RhfRoute {
         // the run takes the `df_any` branch (DirectJ + DfK) rather than the
         // combined DirectJK path, which would build a 4-centre K for a functional
         // that has no use for it.
-        let df_k_skipped = jk_route.k_df_routed && jk_route.k_aux.is_none();
+        let df_k_skipped = jk_route.k_own_route && jk_route.k_aux.is_none();
         let (df_j, df_k, df_jk_route) = crate::driver::build_df_fitters(
             phases,
             ctx,
@@ -2878,22 +2908,7 @@ impl RhfRoute {
             functional.then_some(k_mix),
         )?;
         let df_any = df_j.is_some() || df_k.is_some() || df_k_skipped;
-        // DF-J alone does not override COSX (RIJCOSX: J from DfJ, K from COSX);
-        // an active or dropped DF-K does. A pure / RSH functional cannot consume
-        // a pluggable K at all (`narrow_k_builder_to_supported` warns).
-        let pluggable_k = crate::fock_assembly::resolve_k_builder(
-            config.k_builder,
-            df_j.is_some(),
-            df_k.is_some() || df_k_skipped,
-            df_k.is_some(),
-            k_consumed,
-            k_mix.omega,
-        );
-        let pluggable_k = crate::fock_assembly::narrow_k_builder_to_supported(
-            pluggable_k,
-            k_consumed,
-            k_mix.omega,
-        );
+        let pluggable_k = jk_route.construct_k(config.k_builder);
         let route = RhfRoute {
             k_buf_consumed,
             df_any,
@@ -3396,6 +3411,12 @@ impl<'a> RhfJk<'a> {
                 f,
                 (k_mix.sr, k_mix.lr, 0.5),
             )?;
+        } else if let Some(exact) = inp.env.rsh_exact.as_ref() {
+            // `df_k_aux = Off`: both bands from the four-centre integrals.
+            let c = (k_mix.sr, k_mix.lr);
+            let (k, q) = exact.exchange((inp.ctx, inp.prep), &st.d, c)?;
+            self.total_quartets += q;
+            f.scaled_add(-0.5, &k);
         } else if k_mix.omega > 0.0 {
             // Range-separated: SR/LR DfK fitters were built once before the
             // loop (geometry-only). Only the D-dependent contraction runs here.
@@ -3508,9 +3529,8 @@ impl<'a> RhfJk<'a> {
         phases: &mut ferric_core::timing::PhaseAccumulator,
     ) -> Result<(), FerricError> {
         if self.k_builder.is_some() {
-            // RIJCOSX: J came from DF-J above, K from the pluggable
-            // builder (COSX — the only one `resolve_k_builder` admits next
-            // to an active DF-J).
+            // J came from DF-J above, K from the pluggable builder (COSX:
+            // the RIJCOSX composite; or LinK).
             self.build_pluggable_k(iter, d)?;
         } else if let Some(dfk) = self.df_k.as_mut() {
             // O(naux·n²·nocc) C_occ half-transform instead of the
@@ -3907,6 +3927,8 @@ impl RhfState {
         let config = inp.config;
         let is_root = inp.ctx.is_root();
         let sig = self.mon.signals(energy);
+        let last = self.mon.is_last(config, (iter, config.max_iter), err_max);
+        let density_conv = crate::density_target::in_force(config, last);
         let conv_exit = crate::cosx_schedule::gate(
             &mut jk.cosx_sched,
             iter,
@@ -3914,7 +3936,7 @@ impl RhfState {
             scf_converged(
                 sig,
                 config.energy_conv,
-                config.density_conv,
+                density_conv,
                 config.density_max_conv,
             ),
         );
@@ -3934,7 +3956,7 @@ impl RhfState {
             inp.x,
             &self.err,
             iter,
-            config.density_conv,
+            density_conv,
             is_root,
             &mut self.last_report,
         );
@@ -3964,7 +3986,7 @@ impl RhfState {
         // Stall: running-min err_max over a window stopped falling. Robust to
         // oscillation (a wide-band limit cycle has net-zero running-min change).
         // Only fires above the 1e-4 floor — below it the ΔD stopping test decides.
-        if self.mon.stalled(err_max, config.stall_window) {
+        if self.mon.stalled(err_max, config.stall_window) && conv_exit.is_none() {
             if scf_trace() {
                 let w = config.stall_window.unwrap_or(0);
                 eprintln!("SCF stalled at iter={iter}: err_max={err_max:.3e} (no progress over {w} iters)");
@@ -3972,7 +3994,10 @@ impl RhfState {
             return Ok(RhfGate::Stop(ScfExit::Stalled));
         }
         Ok(match conv_exit {
-            Some(exit) if iter > 1 => RhfGate::Converged(exit),
+            Some(exit) if iter > 1 => {
+                crate::density_target::note_accepted(config, self.last_report.as_mut(), is_root);
+                RhfGate::Converged(exit)
+            }
             _ => RhfGate::Iterate,
         })
     }
@@ -4119,6 +4144,7 @@ impl RhfState {
         );
         Ok(ScfResult {
             pcm: inp.config.pcm.clone(),
+            xc_grids: None,
             guess_basis: None,
             spin: Spin::Restricted,
             energy,
@@ -4164,6 +4190,7 @@ impl RhfState {
         let d = &self.d;
         ScfResult {
             pcm: inp.config.pcm.clone(),
+            xc_grids: None,
             guess_basis: None,
             spin: Spin::Restricted,
             energy,
@@ -6511,7 +6538,8 @@ mod tests {
         let base_config = RhfConfig {
             xc: Some("PBE".to_string()),
             ..Default::default()
-        };
+        }
+        .with_ks_fits();
         let base = solve_rhf(&ctx, &mol, &prep, op, &bounds, &base_config).unwrap();
 
         let ext = ExternalPotential {
@@ -6528,7 +6556,8 @@ mod tests {
             xc: Some("PBE".to_string()),
             external_potential: Some(ext),
             ..Default::default()
-        };
+        }
+        .with_ks_fits();
         let perturbed = solve_rhf(&ctx, &mol, &prep, op, &bounds, &config).unwrap();
 
         assert!(perturbed.converged);
@@ -6722,15 +6751,13 @@ mod tests {
         );
     }
 
-    /// Na4 at aug-cc-pVTZ has a near-degenerate occupied manifold (four overlap
-    /// eigenvalues ≈ 3e-5): bare DIIS reaches the correct ground-state energy but
-    /// the orbital gradient parks on a noise floor (err_max ≈ 3e-5) it can never
-    /// drain, so a stopping test on the commutator spins to max_iter (the "stuck
-    /// job" in the GW100 aTZ sweep). The density-change test (`scf_converged`)
-    /// accepts it once ΔD settles. This is the regression: it must converge
-    /// to the CORRECT ground state −774.894064, NOT the ~−771.5/−771.7 excited
-    /// states that MOM or a raised lindep threshold converge to. Slow (~5-7 min
-    /// release): run with --ignored.
+    /// Na4 at aug-cc-pVTZ: four overlap eigenvalues lie between 2e-5 and 8e-5,
+    /// so bare DIIS may park the commutator above any tight threshold; the
+    /// density-change test (`scf_converged`) ends the solve. It must end at the
+    /// ground state. Reference: PySCF 2.13.1 RHF with the bundled basis
+    /// (`conv_tol` 1e-11, internally stable). PySCF's own aug-cc-pVTZ for Na has
+    /// other diffuse and polarization exponents and gives -647.4350126853.
+    /// Slow (minutes in release): run with --ignored.
     #[test]
     #[ignore]
     fn rhf_na4_atz_near_degeneracy_plateau_converges() {
@@ -6756,10 +6783,8 @@ mod tests {
             result.iterations
         );
         assert!(
-            (result.energy - (-774.894064)).abs() < 1e-4,
-            "Na4/aTZ converged to the WRONG state: got {:.6}, expected ground state \
-             -774.894064 (a value near -771.5/-771.7 means the plateau ceiling let an \
-             excited state through)",
+            (result.energy - (-647.435_025_606_0)).abs() < 1e-7,
+            "Na4/aTZ: got {:.10}, expected the ground state -647.4350256060",
             result.energy
         );
     }
@@ -7511,7 +7536,7 @@ mod tests {
     // only `build_df_jk` call on this thread is the molecule's own.
 
     /// Number of DfK fitters `solve_rhf` constructed for water/STO-3G with
-    /// `xc` and `df_k_aux`; `df_j_aux` left unset (auto RI-J for a functional).
+    /// `xc` and `df_k_aux`; `df_j_aux` left unset (exact J).
     fn df_k_builds(xc: Option<&str>, df_k_aux: Option<&str>) -> usize {
         // See ENV_LOCK doc comment: solve_rhf reads the budget env vars.
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -7550,7 +7575,7 @@ mod tests {
             df_k_builds(Some("PBE"), Some(crate::fock_assembly::DEFAULT_JK_AUX)),
             0
         );
-        // Unset aux must not auto-default one either (needs_k is false).
+        // Nor does an unset one.
         assert_eq!(df_k_builds(Some("PBE"), None), 0);
     }
 
@@ -7573,7 +7598,8 @@ mod tests {
             df_k_builds(None, Some(crate::fock_assembly::DEFAULT_JK_AUX)),
             1
         );
-        assert_eq!(df_k_builds(Some("B3LYP"), None), 1);
+        // Unset is exact exchange, for every functional.
+        assert_eq!(df_k_builds(Some("B3LYP"), None), 0);
         assert_eq!(
             df_k_builds(Some("B3LYP"), Some(crate::fock_assembly::DEFAULT_JK_AUX)),
             1

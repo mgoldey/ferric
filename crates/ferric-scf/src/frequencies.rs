@@ -231,9 +231,8 @@ pub enum HessianMethod {
     /// otherwise central differences of the analytic gradient (always for
     /// ROKS, meta-GGA, VV10, range-separated hybrids, external
     /// potentials, an ECP system with shells above f or on the libecpint
-    /// backend, a response AO table above its size cap (large basis times
-    /// grid) and every other configuration those predicates refuse). The
-    /// choice is made before the SCF; an error the chosen analytic path raises
+    /// backend, and every other configuration those predicates refuse). The
+    /// size of the system does not enter for Kohn-Sham. The choice is made before the SCF; an error the chosen analytic path raises
     /// after it (a non-converged SCF included) is returned, never retried with
     /// finite differences, except that a failed UKS response solve (CPHF) runs
     /// the finite-difference route instead, with a warning.

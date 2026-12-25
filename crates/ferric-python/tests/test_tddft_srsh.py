@@ -33,6 +33,8 @@ MATCHED = dict(
     grid_prune="none",
     grid_weight_cut=0,
     grid_partition="becke",
+    df_j_aux="def2-universal-jkfit",
+    df_k_aux="def2-universal-jkfit",
     scf_ri_j_precision="f64",
     scf_density_conv=1e-8,
     solver="davidson",
@@ -103,6 +105,8 @@ def test_scf_energies_carry_the_override(formaldehyde):
         grid_prune="none",
         grid_weight_cut=0,
         grid_partition="becke",
+        df_j_aux="def2-universal-jkfit",
+        df_k_aux="def2-universal-jkfit",
     )
     e = ferric.run_dft(mol, bs, functional=SRSH, **kw).energy
     # run_dft's default density_conv and RI-J storage differ from the

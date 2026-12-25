@@ -22,7 +22,7 @@ UHF otherwise), ``"rhf"``, ``"uhf"``, ``"rohf"``, ``"dft"`` / ``"rks"``
 (closed-shell Kohn-Sham, ``run_dft``), ``"uks"`` and ``"roks"`` (open-shell
 Kohn-Sham, ``run_uks`` / ``run_roks``; ``"dft"`` is UKS for a multiplicity
 above 1), ``"rimp2"`` and ``"oo-rimp2"``
-(``auxbasis`` required). Periodic methods (``atoms.pbc`` all True):
+(``auxbasis`` defaults to the RI set matched to ``basis``). Periodic methods (``atoms.pbc`` all True):
 ``"hf"``, ``"rhf"``, ``"uhf"``, ``"rohf"``, ``"dft"``, ``"rks"``, ``"uks"``,
 ``"roks"`` at the Gamma point (``kpts=None``) or on a ``kpts=(n1, n2, n3)``
 mesh, through ``run_<method>_gamma`` / ``run_<method>_kpts``. Mixed
@@ -30,7 +30,7 @@ periodicity raises ``CalculatorSetupError`` (ferric's periodic code is 3-D
 only).
 
 ``options`` is passed unchanged to the ferric driver as keyword arguments
-(``density_conv``, ``jk``, ``omega``, ``solvent`` ...), so every driver
+(``density_conv``, ``jk``, ``omega_ang``, ``solvent`` ...), so every driver
 refusal applies. A property is computed only when ASE asks for it; asking for
 ``forces`` adds ``with_gradient=True`` and ``stress`` adds ``with_stress=True``
 to the same call. The molecular SCF and Kohn-Sham drivers run with
@@ -48,6 +48,10 @@ before. A fractional initial-charge sum, non-collinear (N, 3) magnetic moments
 or a magnetic-moment sum that is not an integer (within 1e-3) raise
 ``CalculatorSetupError``. An explicit value always wins.
 
+Name the ``basis``. A calculator built without one runs STO-3G
+and warns (``UserWarning``) at its first calculation: a minimal
+basis gives poor geometries and energies.
+
 ``dipole`` (e*Angstrom, about the coordinate origin; origin-independent for a
 neutral molecule) is available for the molecular SCF and Kohn-Sham methods
 (rhf, uhf, rohf, rks, uks, roks): the SCF density contracted with
@@ -63,6 +67,8 @@ calculator is built and in ``set()``. Any ``set()`` discards the cached SCF.
 """
 
 from __future__ import annotations
+
+import warnings
 
 import numpy as np
 
@@ -127,6 +133,8 @@ class FerricCalculator(Calculator):
     ]
     # Every parameter changes the energy surface, so any change in set() resets.
     discard_results_on_any_change = True
+    # Whether a caller named the basis; the default gets one warning.
+    _basis_named = False
     default_parameters = {
         "method": "hf",
         "basis": "sto-3g",
@@ -161,6 +169,8 @@ class FerricCalculator(Calculator):
                 f"FerricCalculator: unknown parameter(s) {unknown}"
             )
         _check_scheme(kwargs)
+        if "basis" in kwargs:
+            self._basis_named = True
         return Calculator.set(self, **kwargs)
 
     def reset(self):
@@ -180,6 +190,15 @@ class FerricCalculator(Calculator):
                 "FerricCalculator: stress needs a 3-D periodic cell (atoms.pbc all True)"
             )
         p = self.parameters
+        if not self._basis_named:
+            self._basis_named = True  # one warning per calculator
+            warnings.warn(
+                f"FerricCalculator: no basis was given, so this runs {p.basis.upper()}, a "
+                "minimal basis whose geometries and energies are poor; pass basis=, for "
+                'example basis="def2-svp"',
+                UserWarning,
+                stacklevel=2,
+            )
         charge, multiplicity = self._charge_multiplicity(atoms)
         if want_dipole or want_charges:
             method = self._method(_PERIODIC if periodic else _MOLECULAR)
@@ -310,10 +329,6 @@ class FerricCalculator(Calculator):
             raise CalculatorSetupError("FerricCalculator: kpts needs a periodic cell")
         if want_forces:
             options["with_gradient"] = True
-        if method in ("rhf", "uhf", "rohf", "rks", "uks", "roks"):
-            # Energies and forces must come from one surface: an unset RI-J
-            # precision is f64 here, as on every ferric geometry entry point.
-            options.setdefault("ri_j_precision", "f64")
         if method in ("rhf", "uhf", "rohf"):
             result = getattr(ferric, f"run_{method}")(mol, basis, **options)
             return result, result.energy
@@ -328,15 +343,9 @@ class FerricCalculator(Calculator):
             driver = getattr(ferric, f"run_{method}")
             result = driver(mol, basis, p.functional, **options)
             return result, result.energy
-        if p.auxbasis is None:
-            raise CalculatorSetupError(
-                f"FerricCalculator: method {p.method!r} needs auxbasis="
-            )
-        aux = (
-            p.auxbasis
-            if isinstance(p.auxbasis, ferric.BasisSet)
-            else ferric.BasisSet.bundled(p.auxbasis)
-        )
+        aux = p.auxbasis
+        if isinstance(aux, str):
+            aux = ferric.BasisSet.bundled(aux)
         driver = ferric.run_rimp2 if method == "rimp2" else ferric.run_oo_rimp2
         result = driver(mol, basis, aux, **options)
         return result, result.total_energy

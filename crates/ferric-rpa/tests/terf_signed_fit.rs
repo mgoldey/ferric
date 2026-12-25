@@ -26,9 +26,9 @@
 //! * Identity bar (ferric vs `c_minus_sr`, same algebra): `10 κ ε |E|`
 //!   with κ the larger condition number of `V_C`, `V_s` and ε the machine
 //!   epsilon, plus the quadrature bar for dRPA terms.
-//! * Quadrature bar: 48-point Gauss–Legendre (`EXACT_DRPA_QUAD_POINTS`, the
-//!   order at which `tests/validation_drpa_frequency.rs` reaches the rounding
-//!   floor against the plasmon formula). Set to 1e-8 Ha and shown REACHED by
+//! * Quadrature bar: the default elliptic rule, which
+//!   `tests/validation_drpa_frequency.rs` holds to the rounding floor against
+//!   the plasmon formula. Set to 1e-8 Ha and shown REACHED by
 //!   the same check on the Coulomb dRPA of the same system.
 //! * Fit bar (ferric vs `signed_pinv`, `sandwich` on the counterpoise
 //!   interaction of `E_dRPA − dMP2`): 0.5 µHa. `scripts/gen_terf_signed_fit_refs.py`
@@ -66,6 +66,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex::coulomb_metric_2c;
+use ferric_rpa::config::{QuadratureConfig, QuadratureScheme};
 use ferric_rpa::rs_mp2_rpa::{
     rs_mp2_lr_rpa, rs_mp2_lr_rpa_scan, Attenuator, RsMp2RpaConfig, RsMp2RpaFormulation,
 };
@@ -199,11 +200,6 @@ fn plasmon(k: &Array2<f64>, d: &Array1<f64>) -> f64 {
 fn drpa_cfg() -> PdepRpaConfig {
     PdepRpaConfig {
         trunc_thresh: 0.0,
-        quadrature: ferric_rpa::config::QuadratureConfig {
-            scheme: ferric_rpa::config::QuadratureScheme::GaussLegendre,
-            n_points: ferric_rpa::energy_route::EXACT_DRPA_QUAD_POINTS,
-            u0: 0.5,
-        },
         ..Default::default()
     }
 }
@@ -406,12 +402,24 @@ fn paths_without_a_terf_fit_are_unchanged() {
         RsMp2RpaFormulation::DeltaLr,
         RsMp2RpaFormulation::CoupledRings,
     ];
+    // The pins were recorded on this grid, the default of that time.
+    let pinned_grid = || PdepRpaConfig {
+        quadrature: QuadratureConfig {
+            scheme: QuadratureScheme::GaussLegendre,
+            n_points: 20,
+            u0: 0.5,
+        },
+        ..Default::default()
+    };
     let erf = rs_mp2_lr_rpa_scan(
         &sys.mol,
         &sys.obs,
         &sys.dfbs,
         &sys.rhf,
-        &RsMp2RpaConfig::default(),
+        &RsMp2RpaConfig {
+            drpa: pinned_grid(),
+            ..Default::default()
+        },
         &[0.222, 0.5],
         &both,
     )
@@ -455,6 +463,7 @@ fn paths_without_a_terf_fit_are_unchanged() {
         &RsMp2RpaConfig {
             attenuator: Attenuator::Terf,
             formulation: RsMp2RpaFormulation::CoupledRings,
+            drpa: pinned_grid(),
             ..Default::default()
         },
     )

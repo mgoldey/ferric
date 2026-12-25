@@ -857,7 +857,7 @@ fn consumers(request: Option<Option<GcRotate>>) -> Vec<Array2<f64>> {
         .with_density_conv(1e-9)
         .with_gc_rotation(GcRotate::Off);
     cfg.xc = Some("PBE0".into());
-    // Four-centre J and K (a functional defaults to RI-JK).
+    // Four-centre J and K.
     cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::Off);
     cfg.df_k_aux = Some(ferric_scf::options::AuxBasis::Off);
     cfg.eri = EriMode::Direct;
@@ -899,6 +899,8 @@ fn off_config_reaches_the_consumers_bitwise() {
     }
     let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
     cmd.args(["child_prints_unset_config_bits", "--exact", "--nocapture"])
+        // With RUST_TEST_THREADS=1 libtest prints the test name on the line read here.
+        .env_remove("RUST_TEST_THREADS")
         .env(CHILD, "1")
         .env("FERRIC_GC_ROTATE", "off");
     let out = cmd.output().expect("spawn the child");
@@ -967,7 +969,7 @@ fn ks_and_rohf_gradients_rotated_match_unrotated() {
             .with_density_conv(1e-9)
             .with_gc_rotation(mode);
         c.xc = xc.map(Into::into);
-        // Four-centre J and K (a functional defaults to RI-JK).
+        // Four-centre J and K.
         c.df_j_aux = Some(ferric_scf::options::AuxBasis::Off);
         c.df_k_aux = Some(ferric_scf::options::AuxBasis::Off);
         c.eri = EriMode::Direct;

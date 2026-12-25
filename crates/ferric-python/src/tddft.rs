@@ -55,6 +55,7 @@ pub(crate) struct PyTddftResult {
     pub(crate) iterations: usize,
     pub(crate) residuals: Vec<f64>,
     pub(crate) excitation_energies: Vec<f64>,
+    pub(crate) nonpositive_roots: Vec<f64>,
     pub(crate) oscillator_strengths: Vec<f64>,
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
     /// `"nonequilibrium"` or `"equilibrium"` with `solvent=`; `None` in vacuum.
@@ -117,6 +118,13 @@ impl PyTddftResult {
     #[getter]
     fn excitation_energies<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_slice(py, &self.excitation_energies)
+    }
+    /// TDA eigenvalues at or below zero, left out of `excitation_energies`: a
+    /// negative one means the reference is not the lowest SCF solution. From the Davidson solver,
+    /// unconverged upper bounds. Empty for Casida.
+    #[getter]
+    fn nonpositive_roots<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.nonpositive_roots)
     }
     /// `<S^2>` of each root, same order as the energies.
     #[getter]
@@ -291,17 +299,15 @@ fn check_hartree_kernel(
 
 /// Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
 ///     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
-///     "tdhf"); a functional converges that KS reference (RI-JK,
-///     def2-universal-jkfit) and adds the (ia|f_xc|jb) kernel block to A (and B
+///     "tdhf"); a functional converges that KS reference (exact four-centre
+///     J and K) and adds the (ia|f_xc|jb) kernel block to A (and B
 ///     for Casida) on the same grid.
 ///
-///     Grid: the grid_* kwargs mean what they mean in run_dft. With none set, a
-///     meta-GGA (SCAN, r2SCAN, TPSS, or a hybrid such as TPSSh, M06-2X) runs
-///     on 150x434 nwchem-radial (default
-///     weight cut), every other functional on the production 75x302
-///     nwchem-radial grid. There r2SCAN water roots sit up to 1.4e-3 eV
-///     from a flat 200x974 grid; on 150x434, within 1e-4 eV. Any grid_* kwarg
-///     replaces that default. With functional=None a grid_* kwarg is a
+///     Grid: the grid_* kwargs and their defaults are run_dft's: 150x434 for a
+///     meta-GGA (SCAN, r2SCAN, TPSS, or a hybrid such as TPSSh, M06-2X), 75x302
+///     for every other functional. On 75x302 r2SCAN water roots sit up to
+///     1.4e-3 eV from a flat 200x974 grid; on 150x434, within 1e-4 eV.
+///     With functional=None a grid_* kwarg is a
 ///     ValueError. TddftResult.grid reports the grid used.
 ///
 ///     Range-separated hybrids (e.g. "HYB_GGA_XC_CAM_B3LYP", "HYB_GGA_XC_WB97X")
@@ -326,8 +332,8 @@ fn check_hartree_kernel(
 ///     problem with Omega^2 < 0 (a triplet instability of the reference) raises.
 ///     Any other value is a ValueError. Coulomb/exchange response
 ///     integrals are RI over `auxbasis`. `scf_max_iter`, `scf_energy_conv`,
-///     `scf_density_conv` set the reference SCF as in `run_rhf` (defaults unchanged
-///     when omitted).
+///     `scf_density_conv` set the reference SCF as in `run_rhf` (same defaults,
+///     but `scf_density_conv` 1e-8).
 ///
 ///     solver: "dense" (full A, B and eigh), "davidson" (matrix-free block
 ///     Davidson; an unconverged root raises) or "auto" (dense up to
@@ -412,9 +418,13 @@ fn check_hartree_kernel(
 ///     the resolved default (FERRIC_MEM_BUDGET_GB, a cgroup limit, or total RAM).
 ///     TddftResult.memory_projected_peak_gb reports what was declared; it is a lower bound on
 ///     the process peak, measured at 1.5 to 3.0 times smaller (see the methods page).
+///
+///     df_j_aux / df_k_aux: density-fitted J / K for the reference SCF, with
+///     run_rhf's spellings. Unset is exact four-centre J/K, with and without a
+///     functional.
 #[pyfunction]
 #[pyo3(signature = (
-    mol, basis_set, auxbasis, functional=None, n_roots=3, method="tda",
+    mol, basis_set, auxbasis=None, functional=None, n_roots=3, method="tda",
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
     grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None, scf_ri_j_precision=None,
     solver="auto", spin="singlet", reference="auto", scf_df_guess=None,
@@ -423,13 +433,14 @@ fn check_hartree_kernel(
     amplitudes=false, atom_character=None, memory_budget_gb=None,
     save_reference=None, read_reference=None, reference_file=None,
     read_reference_other_build=false, kernel="full", grid_partition=None, scf_ri_k_local=None,
+    *, df_j_aux=None, df_k_aux=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tddft(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     functional: Option<&str>,
     n_roots: usize,
     method: &str,
@@ -461,8 +472,19 @@ pub(crate) fn run_tddft(
     kernel: &str,
     grid_partition: Option<&str>,
     scf_ri_k_local: Option<f64>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
 ) -> PyResult<PyTddftResult> {
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_tddft",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+    let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
     use crate::reference_file::{
         solve_ks_ladder_reference, solve_open_shell_reference, solve_rhf_reference,
         with_read_route, ReferenceFile,
@@ -568,26 +590,27 @@ pub(crate) fn run_tddft(
     // ground-state model goes to the response.
     scf_cfg.pcm = tddft_pcm.as_ref().map(|p| p.pcm.clone());
     scf_cfg.three_index_budget_bytes = budget.unwrap_or(0);
+    scf_cfg.set_correlated_density_conv();
     let (scf, read_from, grid) = if let Some(xc_name) = functional {
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
             .ri_k_local(scf_ri_k_local)
             .apply(&mut scf_cfg);
-        scf_cfg = ks_jkfit_config(scf_cfg, xc_name, parse_ri_j_precision(scf_ri_j_precision)?);
+        scf_cfg = ks_reference_config(
+            scf_cfg,
+            xc_name,
+            parse_ri_j_precision(scf_ri_j_precision)?,
+            &df_aux,
+        )?;
         let cfg = &mut scf_cfg;
-        // Explicit grid kwargs win; with none, a meta-GGA gets the finer
-        // response grid, everything else the production grid.
         cfg.dft_grid = resolve_dft_grid_with_cut(
+            Some(xc_name),
             grid_radial,
             grid_angular,
             grid_prune,
             grid_weight_cut,
             grid_partition,
-        )?
-        .or_else(|| ferric_dft::grid::response_default_grid(Some(xc_name)));
-        let grid = cfg
-            .dft_grid
-            .clone()
-            .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+        )?;
+        let grid = ferric_scf::ks_gradient::KsGradGrids::from_config(cfg).main;
         let df_guess = crate::scf::reference_plan_for(
             "run_tddft",
             scf_df_guess,
@@ -603,11 +626,12 @@ pub(crate) fn run_tddft(
                 solve_ks_ladder_reference(file, &sys, cfg, &df_guess)?;
             (scf, read_from)
         };
-        (scf, read_from, grid)
+        (scf, read_from, Some(grid))
     } else {
         ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
             .ri_k_local(scf_ri_k_local)
             .apply(&mut scf_cfg);
+        scf_cfg = df_aux.apply(scf_cfg)?;
         let df_guess = crate::scf::reference_plan_for(
             "run_tddft",
             scf_df_guess,
@@ -621,15 +645,11 @@ pub(crate) fn run_tddft(
         } else {
             solve_rhf_reference(file, "run_tddft", &sys, &scf_cfg, &df_guess)?
         };
-        (
-            scf,
-            read_from,
-            ferric_dft::grid::AtomicGridConfig::default(),
-        )
+        (scf, read_from, None)
     };
     let scf = scf.into_converged().map_err(make_err)?;
 
-    let grid_used = functional.map(|_| {
+    let grid_used = grid.as_ref().map(|grid| {
         (
             grid.n_radial,
             grid.n_angular,
@@ -753,6 +773,7 @@ pub(crate) fn run_tddft(
             })
             .collect(),
         excitation_energies: r.excitation_energies,
+        nonpositive_roots: r.nonpositive_roots,
         oscillator_strengths: r.oscillator_strengths,
     })
 }

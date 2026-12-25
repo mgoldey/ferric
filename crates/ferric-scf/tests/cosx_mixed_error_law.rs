@@ -145,7 +145,7 @@ fn ethane_def2_svp_quick_cell() {
 }
 
 #[test]
-#[ignore = "precondition: quiet box; 26 min at load ~14 (the nextest slow-timeout is 8 min)"]
+#[ignore = "correctness: asserts the mixed-precision K error stays inside its bound; was: precondition: quiet box; 26 min at load ~14 (the nextest slow-timeout is 8 min)"]
 fn alkane_def2_svp_c4_cell() {
     let rows = sweep(&[4]);
     report(&rows);
@@ -153,7 +153,7 @@ fn alkane_def2_svp_c4_cell() {
 }
 
 #[test]
-#[ignore = "precondition: quiet box; the C8 and C12 default-grid cells take hours when the box is loaded"]
+#[ignore = "correctness: asserts the mixed-precision K error stays inside its bound; was: precondition: quiet box; the C8 and C12 default-grid cells take hours when the box is loaded"]
 fn alkane_def2_svp_error_law_c4_c8_c12() {
     let rows = sweep(&[4, 8, 12]);
     report(&rows);
@@ -161,7 +161,7 @@ fn alkane_def2_svp_error_law_c4_c8_c12() {
 }
 
 #[test]
-#[ignore = "precondition: quiet box; butane/def2-TZVP default-grid cell"]
+#[ignore = "correctness: asserts the mixed-precision K error stays inside its bound; was: precondition: quiet box; butane/def2-TZVP default-grid cell"]
 fn butane_def2_tzvp_cell() {
     let sys = common_map::load("C4", "alkane_4.xyz", "def2-tzvp");
     let rows = common_map::run_system(&sys, &MULTS, &[1e5], &common_map::Opts::production());
@@ -170,7 +170,7 @@ fn butane_def2_tzvp_cell() {
 }
 
 #[test]
-#[ignore = "precondition: quiet box; C16/C20 default-grid builds take tens of minutes"]
+#[ignore = "correctness: asserts the mixed-precision K error stays inside its bound; was: precondition: quiet box; C16/C20 default-grid builds take tens of minutes"]
 fn alkane_def2_svp_error_law_c4_to_c20() {
     let rows = sweep(&[4, 8, 12, 16, 20]);
     report(&rows);

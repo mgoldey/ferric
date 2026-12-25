@@ -368,13 +368,13 @@ fn rohf_reference_is_semicanonicalized_ch3() {
 }
 
 #[test]
-#[ignore = "measurement: effective-Fock vs semi-canonical ROHF reference; run with --release --ignored --nocapture"]
+#[ignore = "correctness: asserts the effective-Fock and semicanonical ROHF QP inputs agree within tolerance; was: measurement: effective-Fock vs semi-canonical ROHF reference; run with --release --ignored --nocapture"]
 fn rohf_effective_fock_vs_semicanonical_differ_oh() {
     defect_magnitude("oh");
 }
 
 #[test]
-#[ignore = "measurement: effective-Fock vs semi-canonical ROHF reference; run with --release --ignored --nocapture"]
+#[ignore = "correctness: asserts the effective-Fock and semicanonical ROHF QP inputs agree within tolerance; was: measurement: effective-Fock vs semi-canonical ROHF reference; run with --release --ignored --nocapture"]
 fn rohf_effective_fock_vs_semicanonical_differ_ch3() {
     defect_magnitude("ch3");
 }

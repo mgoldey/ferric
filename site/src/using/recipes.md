@@ -221,14 +221,16 @@ Measure one species before you queue many.
 
 Three causes account for most spurious "ferric disagrees" reports:
 
-**Density fitting.** ferric's KS-DFT (`kind = "ksdft"`, `run_dft`) fits the
-Coulomb term by default, and the fitting error grows with system size. MEASURED
-at PBE/STO-3G against exact Coulomb: water 0.28, benzene 1.16, and a 71-atom
-drug molecule 9.5 kcal/mol. Compare like with like. `run_dft(...,
-df_j_aux="exact")` turns fitting off, or you can turn it on in the other code.
+**Density fitting.** ferric's energies build J and K exactly. Its KS-DFT and
+MP2-family optimizations and frequencies fit them, and so do many codes by
+default. The fitting error grows with system size: at PBE/STO-3G against exact
+Coulomb it is 0.28 kcal/mol for water, 1.16 for benzene and 9.5 for a 71-atom
+drug molecule. Compare like with like: name the same fit in both codes
+(`df_j_aux`, `df_k_aux`), or none.
 
 **Grid.** ferric's KS-DFT default grid is `(75, 302)` (radial, angular), pruned
-with `nwchem-radial` (50 radial shells for H/He, 66 for Li-Ne). PySCF's default
+with `nwchem-radial` (50 radial shells for H/He, 66 for Li-Ne), and `(150, 434)` for
+a meta-GGA such as r2SCAN. PySCF's default
 `grid.level=3` is roughly `(75, 302)` with `nwchem_prune`. A smaller grid such as
 `(75, 110)` differs by ~1e-5 Ha on water, and the difference grows with atom count, because
 grid error scales with the number of atoms, not the basis size. A small basis

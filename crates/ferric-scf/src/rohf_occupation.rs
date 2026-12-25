@@ -396,6 +396,9 @@ pub(crate) struct OccupationGuard {
     restarts: usize,
     /// Extra passes used by probes; they do not consume `max_iter`.
     probe_iters: usize,
+    /// The first pass since the start or the last restart that met the
+    /// fallback density threshold (see [`OccupationGuard::note_fallback`]).
+    fallback_met_at: Option<usize>,
 }
 
 impl OccupationGuard {
@@ -412,6 +415,19 @@ impl OccupationGuard {
             pending_orbitals: None,
             restarts: 0,
             probe_iters: 0,
+            fallback_met_at: None,
+        }
+    }
+
+    /// `met`: pass `iter` meets the fallback threshold of an unnamed
+    /// `density_conv` (`crate::density_target`), and counts if its orbital
+    /// gradient would be accepted. The passes from the first such one to the
+    /// tighter default do not count towards `max_iter` when the witness then
+    /// restarts the solve: otherwise the tighter default would take from the
+    /// lower state the iterations it needs.
+    pub(crate) fn note_fallback(&mut self, met: bool, err_max: f64, iter: usize) {
+        if met && iter > 1 && err_max <= ACCEPT_MAX_ORBITAL_GRADIENT {
+            self.fallback_met_at.get_or_insert(iter);
         }
     }
 
@@ -648,6 +664,9 @@ impl OccupationGuard {
             held.exit = ScfExit::NotCertified;
             held.iterations = iter;
             return GuardStep::Stop(held);
+        }
+        if let Some(first) = self.fallback_met_at.take() {
+            self.probe_iters += probe.stash.iterations - first;
         }
         self.locked = self.lock_enabled;
         self.swap_streak = 0;

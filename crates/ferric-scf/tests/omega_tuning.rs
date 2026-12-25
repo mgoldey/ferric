@@ -38,7 +38,8 @@ fn omega_override_at_published_value_matches_default() {
     let w_pub = f.ext_param_defaults()[pos];
     let base = RhfConfig::default()
         .with_xc("wB97X-V")
-        .with_energy_conv(1e-9);
+        .with_energy_conv(1e-9)
+        .with_ks_fits();
     let r0 = solve_rhf(&ctx, &mol, &prep, Operator::coulomb(), &bounds, &base).unwrap();
     let r1 = solve_rhf(&ctx, &mol, &prep, Operator::coulomb(), &bounds, &{
         let mut c = base;
@@ -60,7 +61,8 @@ fn omega_override_moves_the_energy_and_homo() {
     let ctx = ParallelContext::default();
     let base = RhfConfig::default()
         .with_xc("wB97X-V")
-        .with_energy_conv(1e-9);
+        .with_energy_conv(1e-9)
+        .with_ks_fits();
     let run = |w: f64| {
         solve_rhf(&ctx, &mol, &prep, Operator::coulomb(), &bounds, &{
             let mut c = base.clone();

@@ -279,6 +279,7 @@ fn uks_cpks_factored_k_matches_the_density_path() {
             ([uks.mos_a(), uks.mos_b()], nocc),
             1.0,
             &XcMutants::default(),
+            Default::default(),
         )
         .unwrap();
     let exx = grid.exact_exchange();

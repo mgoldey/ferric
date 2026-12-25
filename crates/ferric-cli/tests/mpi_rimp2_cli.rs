@@ -11,8 +11,8 @@
 //! `--json` run log. What is asserted:
 //!   * every rank completed exactly one distributed stage under >1 rank, and
 //!     none under one rank (`ferric_mp2::mpi_rimp2::distributed_runs`);
-//!   * rank 0's run-log `rimp2` result: `e_corr` equals the single-rank value
-//!     (see `E_CORR_NP1`), and its `mpi` record names the rank count.
+//!   * rank 0's run-log `rimp2` result: `e_corr` equals the converged serial value
+//!     (see `E_CORR_CONVERGED`), and its `mpi` record names the rank count.
 //! How many result blocks are PRINTED is the process-level stdout gate's
 //! business, not this stage's.
 
@@ -20,16 +20,15 @@
 
 use ferric_core::parallel::ParallelContext;
 
-/// `e_corr` of this input from `mpirun -np 1` (the serial stage). The
-/// reference SCF is exact J/K (`[scf] jk = "exact"`), whose shell-pair stripe
-/// is the same build under any rank count up to the order of the J/K sums
-/// (the default RI-JK route switches DF-K layout with the rank count, which
-/// moves E_corr by ~2e-7 Eh and is not this stage's doing); the ranks'
-/// re-associated sums can still move the converged density in the last
-/// digits, which `E_CORR_TOL` bounds (measured: np 2 and np 3 both give
-/// -0.204033455649788, 7.2e-12 Eh from np 1; the stage itself is bit-exact
-/// on a fixed reference, see `mpi_rimp2_banding`).
-const E_CORR_NP1: f64 = -0.204_033_455_657_011;
+/// `e_corr` of this input with the reference SCF converged to a density change
+/// of 1e-11 (serial, the same with stored and recomputed integrals to 2e-15).
+/// The input leaves `density_conv` at its default, 1e-8, which ends 1.8e-11 Eh
+/// from it. The reference SCF is exact J/K (`[scf] jk = "exact"`), whose
+/// shell-pair stripe is the same build under any rank count up to the order of
+/// the J/K sums; the ranks' re-associated sums can move the converged density
+/// in the last digits. `E_CORR_TOL` bounds both. The stage itself is bit-exact
+/// on a fixed reference (`mpi_rimp2_banding`).
+const E_CORR_CONVERGED: f64 = -0.204_033_457_055_325;
 const E_CORR_TOL: f64 = 1e-10;
 
 fn rimp2_input(dir: &std::path::Path) -> std::path::PathBuf {
@@ -107,8 +106,8 @@ fn mpi_rimp2_cli_runs_the_stage_distributed_water() {
         assert_eq!(mpi["distributed"].as_bool(), Some(true), "{mpi}");
     }
     assert!(
-        (e_corr - E_CORR_NP1).abs() <= E_CORR_TOL,
-        "rimp2 e_corr {e_corr:.15} vs single-rank {E_CORR_NP1:.15}"
+        (e_corr - E_CORR_CONVERGED).abs() <= E_CORR_TOL,
+        "rimp2 e_corr {e_corr:.15} vs converged {E_CORR_CONVERGED:.15}"
     );
     ctx.all_true(true, "test: every rank done");
 }

@@ -130,7 +130,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "Adc2Result": _s(
         (
             "certificate excitation_energies mp2_correlation_energy "
-            "newton_iterations products residuals rhf_energy singles_weight"
+            "newton_iterations nonpositive_roots products residuals rhf_energy "
+            "singles_weight"
         ),
     ),
     "Adc3Result": _s(
@@ -158,7 +159,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "BoysResult": _s("converged iterations newton_iters"),
     "BseResult": _s(
         (
-            "certificate eps_qp iterations method nocc nvir omega "
+            "certificate eps_qp iterations method nocc nonpositive_roots nvir omega "
             "oscillator_strength pcm_full_self_energy pcm_response_epsilon "
             "pcm_state_specific "
             "qp_suspect_mos residuals solver"
@@ -342,7 +343,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "Mp2VResult": _s(
         (
             "att_mp2_corr certificate e_os e_ss jk_auxbasis jk_label n_nlc_points "
-            "rhf_energy scf_jk total_energy vv10_e_nl"
+            "reference rhf_energy scf_jk total_energy vv10_e_nl"
         ),
     ),
     "Mp3Result": _s("certificate e_corr e_hf e_mp2 e_mp3 e_total"),
@@ -364,7 +365,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "OoRiMp2Result": _s(
         (
             "certificate converged grad_norm hf_energy iterations jk_auxbasis jk_label "
-            "mp2_corr scf_jk total_energy"
+            "mp2_corr reference scf_jk total_energy"
         ),
         "gradient",
     ),
@@ -473,7 +474,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "dominant_pairs excitation_energies fxc_included grid "
             "hole_weights hole_weights_by_partition iterations kernel "
             "memory_budget_explicit memory_budget_gb memory_plan "
-            "memory_projected_peak_gb method n_roots omega "
+            "memory_projected_peak_gb method n_roots nonpositive_roots omega "
             "oscillator_strengths particle_weights "
             "particle_weights_by_partition pcm_epsilon pcm_epsilon_response "
             "pcm_n_tesserae pcm_solvation reference residuals s2 "

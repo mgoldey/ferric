@@ -220,7 +220,7 @@ def test_certificate_flags_a_non_coulomb_operator(water):
         local="amplitude-threshold",
         eps=1e-5,
         att_operator="erfc",
-        omega=0.42,
+        omega_ang=0.42,
     )
     loc = r.local
     assert loc["operator"].startswith("erfc(")

@@ -14,7 +14,8 @@
 //! |---|---|
 //! | `CdftConstraint(atoms, target, kind)` | one `[[cdft.constraint]]` with `atoms`, `target`, `kind` |
 //! | `lambda_tol`, `max_outer`, `stability_descent` | `[cdft]` keys of the same names |
-//! | `grid_radial`, `grid_angular` | `[cdft]` keys of the same names |
+//! | `grid_radial`, `grid_angular` | `[cdft]` or `[dft]` keys of the same names |
+//! | `grid_prune`, `grid_weight_cut`, `grid_partition` | `[dft]` keys of the same names |
 //! | `functional` | `[dft] functional` |
 //! | `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`, ... | `[scf] max_iter`, `energy_conv`, `density_conv`, ... |
 //!
@@ -23,10 +24,11 @@
 //! names); `[cdft]` has no keys for them.
 //!
 //! The lambda loop has its own iteration cap (`[cdft] max_outer`); `[scf]
-//! max_iter` is the cap of each inner SCF. The grid of the weight operator
-//! (and of the XC functional, when there is one) is set in `[cdft]`, so the
-//! `[dft]` grid keys are refused here: two places to size one grid would
-//! disagree.
+//! max_iter` is the cap of each inner SCF. The weight operator and the XC
+//! functional, when there is one, share one grid. The `[dft]` grid keys set it
+//! as they set any Kohn-Sham grid; `[cdft] grid_radial` / `grid_angular` are
+//! the same two sizes under this section's name, so a size may be given in one
+//! of the two sections only ([`main_grid`]).
 //!
 //! Every section and every `[scf]` key outside what the constrained solve
 //! reads is refused at load time ([`check_sections`]), the convention of
@@ -64,10 +66,12 @@ pub struct CdftCfg {
     /// Its eigensolve has the limits `[scf] stability_max_iter` and
     /// `stability_max_subspace`: there are no `[cdft]` keys for them.
     pub stability_descent: Option<bool>,
-    /// Radial points of the Becke/Lebedev grid of the weight operator, and of
-    /// the XC functional when one is set. With both grid keys unset the
-    /// weight operator uses 99 x 302 and the XC grid its own default;
-    /// setting either puts both on the given grid, the unset one at 99 / 302.
+    /// Radial points of the grid of the weight operator, and of the XC
+    /// functional when one is set: `[dft] grid_radial` under this section's
+    /// name (setting a size in both sections is an error). With no grid key in
+    /// either section the weight operator uses a flat 99 x 302 grid and the XC
+    /// functional its own default; any grid key puts both on the grid the
+    /// `[dft]` keys describe, unset ones at the functional's default.
     pub grid_radial: Option<usize>,
     /// Lebedev points per radial shell; see `grid_radial`.
     pub grid_angular: Option<usize>,
@@ -180,18 +184,10 @@ pub fn validate(cfg: &Config) -> Result<(), String> {
                 .to_string(),
         );
     }
-    if cfg.dft.sets_grid_size()
-        || cfg.dft.grid_prune.is_some()
-        || cfg.dft.grid_weight_cut.is_some()
-        || cfg.dft.grid_partition.is_some()
-        || cfg.dft.dispersion.is_some()
-        || cfg.dft.lambda.is_some()
-        || cfg.dft.omega.is_some()
-    {
+    if cfg.dft.dispersion.is_some() || cfg.dft.lambda.is_some() || cfg.dft.omega.is_some() {
         return Err(
-            "[cdft] reads [dft] functional only. The grid of the weight operator and of the \
-             functional is [cdft] grid_radial / grid_angular, and there is no pruning, \
-             weight cut or dispersion on this path"
+            "[cdft] reads [dft] functional and the [dft] grid keys only: there is no \
+             dispersion correction on this path"
                 .to_string(),
         );
     }
@@ -242,7 +238,12 @@ pub fn validate(cfg: &Config) -> Result<(), String> {
     if c.max_outer == Some(0) {
         return Err("[cdft] max_outer must be >= 1".to_string());
     }
-    cdft_grid(c)?;
+    let prune = match cfg.dft.grid_prune.as_deref() {
+        Some(s) => ferric_dft::prune::PruneScheme::parse_config_str(s)
+            .map_err(|e| format!("[dft] grid_prune: {e}"))?,
+        None => None,
+    };
+    cfg.main_dft_grid(prune)?;
     Ok(())
 }
 
@@ -264,7 +265,7 @@ pub fn check_sections(cfg: &Config, text: &str) -> Result<(), String> {
             if !READ_SECTIONS.contains(&section.as_str()) {
                 return Err(format!(
                     "[{section}] is not read by a [cdft] run, which reads [scf] {}, \
-                     [dft] functional, [external_potential], [memory], [parallel] and [output]; \
+                     [dft] functional and grid keys, [external_potential], [memory], [parallel] and [output]; \
                      remove it",
                     READ_SCF_KEYS.join(" / ")
                 ));
@@ -284,28 +285,29 @@ pub fn check_sections(cfg: &Config, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `[cdft]` grid keys as the explicit grid of `run_cdft`: `None` when both are
-/// unset, else the given size with the unset one at 99 / 302.
-fn cdft_grid(c: &CdftCfg) -> Result<Option<ferric_dft::grid::AtomicGridConfig>, String> {
-    if c.grid_radial.is_none() && c.grid_angular.is_none() {
-        return Ok(None);
+/// The grid of a constrained run: the `[dft]` grid keys, with a size written in
+/// `[cdft]` standing for the `[dft]` key of the same name
+/// ([`crate::config::DftCfg::grid_config`]). `None` when no key is set in
+/// either section. A size given in both is an error.
+pub(crate) fn main_grid(
+    c: &CdftCfg,
+    dft: &crate::config::DftCfg,
+    prune: Option<ferric_dft::prune::PruneScheme>,
+    xc: Option<&str>,
+) -> Result<Option<ferric_dft::grid::AtomicGridConfig>, String> {
+    let mut grid = dft.clone();
+    for (name, own, shared) in [
+        ("grid_radial", c.grid_radial, &mut grid.grid_radial),
+        ("grid_angular", c.grid_angular, &mut grid.grid_angular),
+    ] {
+        if own.is_some() && shared.is_some() {
+            return Err(format!(
+                "[cdft] {name} and [dft] {name} size the same grid; keep one of them"
+            ));
+        }
+        *shared = own.or(*shared);
     }
-    let n_radial = c.grid_radial.unwrap_or(99);
-    let n_angular = c.grid_angular.unwrap_or(302);
-    if n_radial == 0 {
-        return Err("[cdft] grid_radial must be > 0".to_string());
-    }
-    if !ferric_dft::prune::SUPPORTED_LEBEDEV_ORDERS.contains(&n_angular) {
-        return Err(format!(
-            "[cdft] grid_angular = {n_angular} is not a supported Lebedev order (supported: {:?})",
-            ferric_dft::prune::SUPPORTED_LEBEDEV_ORDERS
-        ));
-    }
-    Ok(Some(ferric_dft::grid::AtomicGridConfig {
-        n_radial,
-        n_angular,
-        ..Default::default()
-    }))
+    grid.grid_config(prune, xc)
 }
 
 /// The library constraints of `c` for `mol` (after `apply_ecp`, so `nelec` is
@@ -358,8 +360,8 @@ fn constraints_for(c: &CdftCfg, mol: &Molecule) -> Result<Vec<Constraint>, Strin
 
 /// Run the constrained solve of `cfg.cdft` on the already-built molecule and
 /// reference config (`rhf_config` is the run's `RhfConfig`, whose `xc` is the
-/// `[dft] functional`), print the result and write the run log's `result` and
-/// `run_end` records.
+/// `[dft] functional` and whose `dft_grid` is [`main_grid`]), print the result
+/// and write the run log's `result` and `run_end` records.
 pub fn run(
     cfg: &Config,
     sys: &PreparedSystem,
@@ -381,8 +383,7 @@ pub fn run(
     config.cdft_stability_descent = c
         .stability_descent
         .unwrap_or(defaults.cdft_stability_descent);
-    config.dft_grid = cdft_grid(c).map_err(CliError::msg)?;
-    crate::log_jk_path(&config, true);
+    crate::log_jk_path(&config);
     let r = ferric_scf::cdft_driver::solve_cdft_uhf(ctx, mol, prep, bs, bounds, &config)
         .map_err(CliError::msg)?;
     let max_constraint_error = r.max_residual();
@@ -560,32 +561,82 @@ mod tests {
         assert!(validate(&with("lambda_tol = 1e-8\nmax_outer = 5\ngrid_radial = 75")).is_ok());
     }
 
+    /// A size keeps the production scheme (pruning, weight cutoff and
+    /// partition), whichever section it is written in, and the other `[dft]`
+    /// grid keys act.
     #[test]
-    fn grid_keys_default_to_99_by_302_for_the_unset_one() {
-        let g = |extra: &str| {
+    fn grid_keys_keep_the_production_scheme_in_either_section() {
+        use ferric_dft::grid::AtomicGridConfig;
+        let g = |dft: &str, cdft: &str| {
             let c = uhf(&format!(
-                "[cdft]\n{extra}\n[[cdft.constraint]]\natoms = [0]\ntarget = 2.2\n"
+                "[dft]\n{dft}\n[cdft]\n{cdft}\n[[cdft.constraint]]\natoms = [0]\ntarget = 2.2\n"
             ));
-            cdft_grid(c.cdft.as_ref().unwrap()).unwrap()
+            validate(&c).unwrap();
+            c.validate_dft_section().unwrap();
+            let prune = c
+                .dft
+                .grid_prune
+                .as_deref()
+                .and_then(|s| ferric_dft::prune::PruneScheme::parse_config_str(s).unwrap());
+            c.main_dft_grid(prune).unwrap().map(|g| format!("{g:?}"))
         };
-        assert!(g("").is_none());
-        let a = g("grid_radial = 75").unwrap();
-        assert_eq!((a.n_radial, a.n_angular), (75, 302));
-        let b = g("grid_angular = 110").unwrap();
-        assert_eq!((b.n_radial, b.n_angular), (99, 110));
+        let sized = |r, a| Some(format!("{:?}", AtomicGridConfig::production_sized(r, a)));
+        assert!(g("", "").is_none());
+        assert_eq!(
+            g("", "grid_radial = 99\ngrid_angular = 302"),
+            sized(99, 302)
+        );
+        assert_eq!(
+            g("grid_radial = 99\ngrid_angular = 302", ""),
+            sized(99, 302)
+        );
+        assert_eq!(g("grid_radial = 99", "grid_angular = 434"), sized(99, 434));
+        assert_eq!(g("", "grid_angular = 110"), sized(75, 110));
+        // The unset size is the functional's default, as on any [dft] grid.
+        assert_eq!(
+            g("functional = \"r2SCAN\"", "grid_radial = 99"),
+            sized(99, 434)
+        );
+        let flat = g(
+            "grid_prune = \"none\"\ngrid_weight_cut = 0\ngrid_partition = \"becke\"",
+            "grid_radial = 99\ngrid_angular = 302",
+        );
+        assert_eq!(
+            flat,
+            Some(format!(
+                "{:?}",
+                AtomicGridConfig {
+                    n_radial: 99,
+                    n_angular: 302,
+                    ..Default::default()
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn one_grid_size_is_written_in_one_section() {
+        let both = |key: &str| {
+            uhf(&format!(
+                "[dft]\n{key} = 110\n[cdft]\n{key} = 110\n\
+                 [[cdft.constraint]]\natoms = [0]\ntarget = 2.2\n"
+            ))
+        };
+        refused(&both("grid_radial"), "keep one of them");
+        refused(&both("grid_angular"), "keep one of them");
+        refused(
+            &uhf(&format!("[dft]\ngrid_prune = \"nonsense\"\n{ONE}")),
+            "grid_prune",
+        );
     }
 
     #[test]
     fn keys_the_constrained_solve_does_not_read_are_refused() {
         refused(
-            &uhf(&format!("[dft]\ngrid_radial = 75\n{ONE}")),
-            "grid_radial / grid_angular",
-        );
-        refused(
             &uhf(&format!(
                 "[dft]\nfunctional = \"PBE\"\ndispersion = \"d3bj\"\n{ONE}"
             )),
-            "functional only",
+            "grid keys only",
         );
         refused(&uhf(&format!("[scf]\nk_builder = \"cosx\"\n{ONE}")), "cosx");
         refused(

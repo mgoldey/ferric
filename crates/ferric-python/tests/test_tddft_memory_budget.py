@@ -60,9 +60,28 @@ def test_a_generous_budget_changes_nothing(system, solver):
     assert free.memory_projected_peak_gb == held.memory_projected_peak_gb
     assert not free.memory_budget_explicit
     assert held.memory_budget_explicit
-    # memory_budget_gb is GiB in, and the report prints GB (10^9 B).
-    assert held.memory_budget_gb == pytest.approx(8 * 1024**3 / 1e9)
+    # memory_budget_gb is GiB in, and the report prints GB (10^9 B). The
+    # integrals of the reference SCF do not count against the response.
+    assert held.memory_budget_gb == pytest.approx(8 * 1024**3 / 1e9, rel=1e-12)
     assert free.memory_budget_gb > held.memory_budget_gb or free.memory_budget_gb > 1.0
+
+
+def test_the_response_does_not_plan_beside_the_reference_integrals(system):
+    """At a budget the response fits but the response and the in-core integrals
+    of the reference do not, twice on the same molecule object."""
+    mol, bs, aux = system
+    kw = dict(n_roots=3, solver="dense")
+    free = ferric.run_tddft(mol, bs, aux, **kw)
+    n = 22  # H2CO / 6-31G
+    pairs = n * (n + 1) // 2
+    integrals = 8 * pairs * (pairs + 1) // 2
+    peak = free.memory_projected_peak_gb * 1e9
+    budget = peak + integrals / 2
+    assert integrals < budget / 4, "vacuous: the reference would not keep them"
+    for _ in range(2):
+        held = ferric.run_tddft(mol, bs, aux, memory_budget_gb=budget / 1024**3, **kw)
+        assert np.array_equal(free.excitation_energies, held.excitation_energies)
+        assert held.memory_budget_gb * 1e9 == pytest.approx(budget, abs=2)
 
 
 def test_the_report_and_the_certificate_agree(system):

@@ -84,6 +84,14 @@ const BASIS: &str = "6-31g";
 const SOLVERS: [TddftSolver; 2] = [TddftSolver::Dense, TddftSolver::Davidson];
 const DAVIDSON: &[TddftSolver] = &[TddftSolver::Davidson];
 
+thread_local! {
+    /// The TDDFT memory budget of the test on this thread. `None` leaves it to
+    /// `FERRIC_MEM_BUDGET_GB` (3 GB in CI). A test that needs more says so in
+    /// its own function ([`srsh_matrix`]'s `budget_gib`), so the need is in
+    /// the test and not in the workflow.
+    static BUDGET_BYTES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 fn flat_grid() -> AtomicGridConfig {
     AtomicGridConfig {
         n_radial: 75,
@@ -248,11 +256,12 @@ fn run(
     let cfg = TddftConfig {
         n_roots: N_CHECK,
         method,
-        grid: flat_grid(),
+        grid: Some(flat_grid()),
         xc: xc.map(str::to_string),
         solver,
         spin,
         pcm,
+        memory_budget_bytes: BUDGET_BYTES.with(std::cell::Cell::get),
         ..Default::default()
     };
     run_tddft(&s.mol, &s.obs, &s.dfbs, &s.scf, &cfg)
@@ -924,21 +933,46 @@ srsh!(
 // `FERRIC_SRSH_POINTS=A,C1` restricts the points (matched against the
 // stored point keys). The dense-route molecules run their first point with
 // the dense ferric solver as well as Davidson, the rest with Davidson only.
+//
+// Cost, measured in CI (run 51468563235 of main and the batch 3 run; slow runners
+// 1.2x to 1.6x the fast ones). The first point of a reference carries the dense
+// solver and the native-cavity check and costs nearly all of it: formaldehyde
+// aug-cc-pVDZ point A 1608 s, the other 10 points 15 to 26 s each; methaniminium
+// aug-cc-pVDZ points C2 49 s, A more than 1750 s (never finished in 1800 s).
+// Those two therefore run as two tests each, `_point_a` and `_other_points`,
+// with their own time limits in `.config/nextest.toml`. The two azobenzenes
+// need more than the 3 GB of CI (4.62 and 7.72 GB without the disk route), so
+// they set their own budget and run each in a job of its own (ci.yml,
+// `validation-solvent-*`).
 // ---------------------------------------------------------------------------
 
-fn srsh_matrix(stem: &str, first: &[TddftSolver], native_shift: bool) {
+/// Which of a reference's points one test runs.
+#[derive(Clone, Copy, PartialEq)]
+enum Points {
+    All,
+    /// The point that carries the stored controls (dense route), else A.
+    First,
+    /// Every other point.
+    Rest,
+}
+
+/// The budget of the two azobenzenes (GiB). Azobenzene needs 4.62 GB (decimal)
+/// of the TDDFT memory plan; aminonitroazobenzene needs 7.72 GB in memory and
+/// ran in 5 GiB through the disk route (2 h 12 min on 3 threads, batch 3 check).
+const SOLVENT_BIG_BUDGET_GIB: usize = 5;
+
+fn srsh_matrix(
+    stem: &str,
+    first: &[TddftSolver],
+    native_shift: bool,
+    points: Points,
+    budget_gib: Option<usize>,
+) {
+    BUDGET_BYTES.with(|b| b.set(budget_gib.map(|g| g << 30)));
     let refj = load_srsh(stem);
     let only: Option<Vec<String>> = std::env::var("FERRIC_SRSH_POINTS")
         .ok()
         .map(|v| v.split(',').map(|s| s.trim().to_string()).collect());
-    let keys: Vec<(String, String)> = refj["cases"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(k, v)| (k.clone(), v["point"].as_str().unwrap().to_string()))
-        .filter(|(_, p)| only.as_ref().is_none_or(|o| o.contains(p)))
-        .collect();
-    assert!(!keys.is_empty(), "{stem}: no points selected");
     // The point that carries the stored controls (dense route), else A, else
     // the only one, also gets `first` and the native-cavity check.
     let cases = refj["cases"].as_object().unwrap();
@@ -949,6 +983,17 @@ fn srsh_matrix(stem: &str, first: &[TddftSolver], native_shift: bool) {
         .map(point_of)
         .or_else(|| cases.values().map(point_of).find(|p| p == "A"))
         .unwrap_or_else(|| point_of(cases.values().next().unwrap()));
+    let keys: Vec<(String, String)> = cases
+        .iter()
+        .map(|(k, v)| (k.clone(), point_of(v)))
+        .filter(|(_, p)| match points {
+            Points::All => true,
+            Points::First => *p == first_point,
+            Points::Rest => *p != first_point,
+        })
+        .filter(|(_, p)| only.as_ref().is_none_or(|o| o.contains(p)))
+        .collect();
+    assert!(!keys.is_empty(), "{stem}: no points selected");
     let mut failed = Vec::new();
     for (key, point) in &keys {
         let tag = format!("{stem}[{point}]");
@@ -990,25 +1035,45 @@ fn srsh_matrix(stem: &str, first: &[TddftSolver], native_shift: bool) {
 
 macro_rules! srsh_matrix {
     ($name:ident, $stem:literal, $first:expr, $shift:expr) => {
+        srsh_matrix!($name, $stem, $first, $shift, Points::All);
+    };
+    ($name:ident, $stem:literal, $first:expr, $shift:expr, $points:expr) => {
         #[test]
         #[ignore = "validation: SRSH-PBE matrix vs PySCF (bases, charge/spin, parameter box)"]
         fn $name() {
-            srsh_matrix($stem, $first, $shift);
+            srsh_matrix($stem, $first, $shift, $points, None);
         }
     };
 }
 
+// Formaldehyde and methaniminium: the first point alone, the rest together.
 srsh_matrix!(
-    srsh_matrix_formaldehyde_aug_cc_pvdz,
+    srsh_matrix_formaldehyde_aug_cc_pvdz_point_a,
     "formaldehyde_aug-cc-pvdz",
     &SOLVERS,
-    true
+    true,
+    Points::First
 );
 srsh_matrix!(
-    srsh_matrix_methaniminium_aug_cc_pvdz,
+    srsh_matrix_formaldehyde_aug_cc_pvdz_other_points,
+    "formaldehyde_aug-cc-pvdz",
+    &SOLVERS,
+    true,
+    Points::Rest
+);
+srsh_matrix!(
+    srsh_matrix_methaniminium_aug_cc_pvdz_point_a,
     "methaniminium_aug-cc-pvdz",
     &SOLVERS,
-    false
+    false,
+    Points::First
+);
+srsh_matrix!(
+    srsh_matrix_methaniminium_aug_cc_pvdz_other_points,
+    "methaniminium_aug-cc-pvdz",
+    &SOLVERS,
+    false,
+    Points::Rest
 );
 srsh_matrix!(
     srsh_matrix_o2_aug_cc_pvdz,
@@ -1046,15 +1111,30 @@ srsh_matrix!(
     DAVIDSON,
     false
 );
-srsh_matrix!(
-    srsh_matrix_azobenzene_def2_svpd,
-    "azobenzene_def2-svpd",
-    DAVIDSON,
-    true
-);
-srsh_matrix!(
-    srsh_matrix_aminonitroazobenzene_def2_svpd,
-    "aminonitroazobenzene_def2-svpd",
-    DAVIDSON,
-    false
-);
+
+// The two azobenzenes: a budget of their own and a CI job each (written out,
+// not generated, because ci_validation_tier_guard.rs reads a solo job's test
+// by its `fn` line).
+#[test]
+#[ignore = "validation: SRSH-PBE matrix vs PySCF (bases, charge/spin, parameter box)"]
+fn srsh_matrix_azobenzene_def2_svpd() {
+    srsh_matrix(
+        "azobenzene_def2-svpd",
+        DAVIDSON,
+        true,
+        Points::All,
+        Some(SOLVENT_BIG_BUDGET_GIB),
+    );
+}
+
+#[test]
+#[ignore = "validation: SRSH-PBE matrix vs PySCF (bases, charge/spin, parameter box)"]
+fn srsh_matrix_aminonitroazobenzene_def2_svpd() {
+    srsh_matrix(
+        "aminonitroazobenzene_def2-svpd",
+        DAVIDSON,
+        false,
+        Points::All,
+        Some(SOLVENT_BIG_BUDGET_GIB),
+    );
+}

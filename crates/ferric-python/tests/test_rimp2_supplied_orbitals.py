@@ -52,7 +52,7 @@ def test_eps_zero_on_supplied_orbitals_is_exact_attenuated_rimp2(water):
         mol,
         basis,
         aux,
-        omega=0.42,
+        omega_ang=0.42,
         scf_jk="rijk",
         jk_auxbasis=JK,
         scf_energy_conv=1e-11,

@@ -95,7 +95,7 @@ def _rhf(mol, basis, **kw):
         basis,
         jk="rsgdf",
         auxbasis=AUX,
-        omega=_per_angstrom(HCORE_OMEGA_BOHR),
+        omega_ang=_per_angstrom(HCORE_OMEGA_BOHR),
         **kw,
     )
 

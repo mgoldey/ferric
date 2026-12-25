@@ -567,13 +567,11 @@ fn rohf_df_k_with_link_builder_warns_and_skips() {
 // ── (e2) `k_builder = "direct"` under density fitting: warned, not silent ────
 //
 // User report (0.1.0rc10): `run_dft(..., k_builder="direct")` was inert under
-// the auto-defaulted RI-K, bitwise the default energy, and printed nothing,
-// while `"link"` in the same state printed the IGNORED warning. Each child
-// asserts the inertness (bitwise the run without `k_builder`); each parent
-// asserts the warning. MUTATION (recorded in the commit): restoring the
+// the fitted default of that version. A named builder runs unless `df_k_aux` names a
+// fit; then the child asserts the inertness (bitwise the run without
+// `k_builder`) and the parent the warning. MUTATION: restoring the
 // link/cosx-only gate in `fock_assembly::k_builder_ignored_warning` turns the
-// three `..._direct_builder_warns` parents RED and leaves the silent-path
-// parent green.
+// two `..._direct_builder_warns` parents RED.
 
 const DF_WARN_DIRECT: &str =
     "k_builder = \"direct\" is IGNORED because density-fitted J/K is active";
@@ -633,8 +631,8 @@ fn probe_child_rohf_df_k_with_direct_builder() {
     assert_inert("ROHF", &plain, &with_kb);
 }
 
-/// The reported case: a global hybrid whose RI-J and RI-K come from the
-/// Kohn–Sham auto-default (no `df_*_aux` set), as `run_dft` reaches it.
+/// The reported case: a global hybrid with no `df_*_aux` set. Naming the
+/// builder runs it: bitwise the run with K opted out, and not the fitted one.
 #[test]
 fn probe_child_rks_auto_df_with_direct_builder() {
     if !probe_armed() {
@@ -652,10 +650,18 @@ fn probe_child_rks_auto_df_with_direct_builder() {
             })
     };
     let op = Operator::coulomb();
-    let plain = solve_rhf(&ctx, &mol, &prep, op, &bounds, &b3lyp(None)).expect("rks");
+    let plain =
+        solve_rhf(&ctx, &mol, &prep, op, &bounds, &b3lyp(None).with_ks_fits()).expect("rks");
     let with_kb =
         solve_rhf(&ctx, &mol, &prep, op, &bounds, &b3lyp(Some("direct"))).expect("rks+direct");
-    assert_inert("RKS", &plain, &with_kb);
+    let mut off = b3lyp(None);
+    off.df_k_aux = Some(ferric_scf::options::AuxBasis::Off);
+    let off = solve_rhf(&ctx, &mol, &prep, op, &bounds, &off).expect("rks, K off");
+    assert_inert("RKS", &off, &with_kb);
+    assert!(
+        (plain.energy - with_kb.energy).abs() > 1e-9,
+        "RI-K still ran"
+    );
 }
 
 /// No density fitting anywhere: `"direct"` is the builder used, so the run
@@ -696,13 +702,10 @@ fn rohf_df_k_with_direct_builder_warns() {
 }
 
 #[test]
-fn rks_auto_df_with_direct_builder_warns() {
+fn rks_auto_df_with_direct_builder_runs_it() {
     let (ok, stderr) = run_probe("probe_child_rks_auto_df_with_direct_builder");
     assert!(ok, "child probe failed (see its output above)");
-    assert!(
-        stderr.contains(DF_WARN_DIRECT) && stderr.contains("exchange comes from DF-K"),
-        "RKS (auto RI-JK): k_builder=direct did not print the IGNORED warning naming DF-K"
-    );
+    assert!(!stderr.contains("IGNORED"), "{stderr}");
 }
 
 #[test]
@@ -761,10 +764,9 @@ fn rsh_cfg(kb: Option<&str>) -> RhfConfig {
         })
 }
 
-/// CHILD: an RSH functional routes exchange through the SR/LR DF-K fitters, so
-/// a pluggable K has nothing to do. Same semantics as `solve_rhf` (where the
-/// RSH auto-defaulted DF-K triggers the IGNORED warning): warn, and produce
-/// bitwise the plain run.
+/// CHILD: an RSH functional builds exchange as an SR/LR pair, so a pluggable
+/// ω = 0 K has nothing to do. Same semantics as `solve_rhf`: warn, and
+/// produce bitwise the plain run.
 #[test]
 fn probe_child_uks_rsh_with_cosx_builder() {
     if !probe_armed() {
@@ -794,10 +796,8 @@ fn uks_rsh_with_cosx_builder_warns_and_skips() {
 }
 
 /// CHILD: UKS with a range-separated functional and no density-fitting keys.
-/// `solve_uhf` turns DF-J off for omega > 0 and never builds the main DF-K, so
-/// without `open_shell_df_k_active` nothing marks the run as overridden and
-/// `k_builder = "direct"` is silent although exchange comes only from the
-/// SR/LR fitters. Inert (bitwise) and, per the parent, warned.
+/// `k_builder = "direct"` builds both bands from the four-centre integrals:
+/// bitwise the run with K opted out, and not the fitted pair.
 #[test]
 fn probe_child_uks_rsh_with_direct_builder() {
     if !probe_armed() {
@@ -805,22 +805,26 @@ fn probe_child_uks_rsh_with_direct_builder() {
     }
     let (mol, prep, bounds) = setup(CH3_XYZ, 0, 2, "sto-3g", Operator::coulomb());
     let ctx = ParallelContext::default();
-    let plain = solve_uhf(&ctx, &mol, &prep, &bounds, &rsh_cfg(None)).expect("uks rsh");
+    let plain =
+        solve_uhf(&ctx, &mol, &prep, &bounds, &rsh_cfg(None).with_ks_fits()).expect("uks rsh");
     let with_kb =
         solve_uhf(&ctx, &mol, &prep, &bounds, &rsh_cfg(Some("direct"))).expect("uks rsh+direct");
-    assert!(plain.converged && with_kb.converged);
-    assert_eq!(plain.energy.to_bits(), with_kb.energy.to_bits());
+    let mut off = rsh_cfg(None);
+    off.df_k_aux = Some(ferric_scf::options::AuxBasis::Off);
+    let off = solve_uhf(&ctx, &mol, &prep, &bounds, &off).expect("uks rsh, K off");
+    assert!(plain.converged && with_kb.converged && off.converged);
+    assert_eq!(off.energy.to_bits(), with_kb.energy.to_bits());
+    assert!(
+        (plain.energy - with_kb.energy).abs() > 1e-9,
+        "the fitted pair ran"
+    );
 }
 
 #[test]
-fn uks_rsh_with_direct_builder_warns() {
+fn uks_rsh_with_direct_builder_runs_it() {
     let (ok, stderr) = run_probe("probe_child_uks_rsh_with_direct_builder");
     assert!(ok, "child probe failed (see its output above)");
-    assert!(
-        stderr.contains("k_builder = \"direct\" is IGNORED because")
-            && stderr.contains("SR/LR density-fitted"),
-        "UKS RSH: k_builder=direct did not print the IGNORED warning"
-    );
+    assert!(!stderr.contains("IGNORED"), "{stderr}");
 }
 
 // ── (d2) LinK per-spin pair lists: where it IS observable ───────────────────

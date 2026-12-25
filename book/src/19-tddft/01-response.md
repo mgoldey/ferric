@@ -317,7 +317,13 @@ diagonalization in place of two, and it never needs $\mathbf A-\mathbf B$ to
 be positive definite, so it runs on references where Casida fails. The
 cost is the $\mathbf B$ shift of each root, $-b^2/(2a)$ in the scalar case.
 
-TDA and Casida side by side for water / 6-31G, from the `589b50832` build,
+An eigenvalue of $\mathbf A$ can be negative. Since
+$\mathbf A = \tfrac12[(\mathbf A+\mathbf B)+(\mathbf A-\mathbf B)]$, one of the two
+stability matrices then has a negative eigenvalue, and the reference is not a
+minimum. ferric returns the lowest `n_roots` eigenvalues above $10^{-10}$ Ha and
+reports the others in `TddftResult.nonpositive_roots` with a warning.
+
+TDA and Casida side by side for water / 6-31G, from the `4cd32d995` build,
 at HF (CIS and TDHF), PBE and B3LYP. Every Casida root lies below its TDA
 partner, by 0.003 to 0.09 eV. At B3LYP the second and third roots change
 order between the two: the bright one ($f \approx 0.1$) is the third TDA
@@ -360,17 +366,17 @@ HF (CIS / TDHF)
   root 4: TDA  13.95825 eV  Casida  13.86799 eV  Casida - TDA -0.09026 eV  f(TDA) 0.10455  f(Casida) 0.09618
   root 5: TDA  15.50651 eV  Casida  15.45368 eV  Casida - TDA -0.05283 eV  f(TDA) 0.47123  f(Casida) 0.44163
 PBE
-  root 1: TDA   7.53950 eV  Casida   7.51906 eV  Casida - TDA -0.02044 eV  f(TDA) 0.01227  f(Casida) 0.01164
-  root 2: TDA   9.68326 eV  Casida   9.59501 eV  Casida - TDA -0.08825 eV  f(TDA) 0.10769  f(Casida) 0.09779
-  root 3: TDA   9.73256 eV  Casida   9.72987 eV  Casida - TDA -0.00270 eV  f(TDA) 0.00000  f(Casida) 0.00000
-  root 4: TDA  12.22189 eV  Casida  12.15415 eV  Casida - TDA -0.06774 eV  f(TDA) 0.09875  f(Casida) 0.09006
-  root 5: TDA  14.72545 eV  Casida  14.64695 eV  Casida - TDA -0.07851 eV  f(TDA) 0.45631  f(Casida) 0.39791
+  root 1: TDA   7.53938 eV  Casida   7.51894 eV  Casida - TDA -0.02044 eV  f(TDA) 0.01226  f(Casida) 0.01164
+  root 2: TDA   9.68354 eV  Casida   9.59527 eV  Casida - TDA -0.08827 eV  f(TDA) 0.10771  f(Casida) 0.09781
+  root 3: TDA   9.73302 eV  Casida   9.73032 eV  Casida - TDA -0.00270 eV  f(TDA) 0.00000  f(Casida) 0.00000
+  root 4: TDA  12.22273 eV  Casida  12.15499 eV  Casida - TDA -0.06774 eV  f(TDA) 0.09874  f(Casida) 0.09005
+  root 5: TDA  14.72550 eV  Casida  14.64697 eV  Casida - TDA -0.07853 eV  f(TDA) 0.45648  f(Casida) 0.39805
 B3LYP
-  root 1: TDA   7.82610 eV  Casida   7.80519 eV  Casida - TDA -0.02090 eV  f(TDA) 0.01221  f(Casida) 0.01157
-  root 2: TDA   9.95555 eV  Casida   9.93123 eV  Casida - TDA -0.02432 eV  f(TDA) 0.00000  f(Casida) 0.09675
-  root 3: TDA  10.01225 eV  Casida   9.95087 eV  Casida - TDA -0.06139 eV  f(TDA) 0.10640  f(Casida) 0.00000
-  root 4: TDA  12.45036 eV  Casida  12.39400 eV  Casida - TDA -0.05636 eV  f(TDA) 0.09492  f(Casida) 0.08685
-  root 5: TDA  14.80836 eV  Casida  14.74155 eV  Casida - TDA -0.06682 eV  f(TDA) 0.46594  f(Casida) 0.41112
+  root 1: TDA   7.82601 eV  Casida   7.80510 eV  Casida - TDA -0.02090 eV  f(TDA) 0.01221  f(Casida) 0.01157
+  root 2: TDA   9.95585 eV  Casida   9.93139 eV  Casida - TDA -0.02446 eV  f(TDA) 0.00000  f(Casida) 0.09677
+  root 3: TDA  10.01243 eV  Casida   9.95117 eV  Casida - TDA -0.06126 eV  f(TDA) 0.10642  f(Casida) 0.00000
+  root 4: TDA  12.45094 eV  Casida  12.39458 eV  Casida - TDA -0.05636 eV  f(TDA) 0.09490  f(Casida) 0.08684
+  root 5: TDA  14.80840 eV  Casida  14.74157 eV  Casida - TDA -0.06683 eV  f(TDA) 0.46608  f(Casida) 0.41124
 ```
 
 ## The matrix-free solvers {#response-matrix-free-solvers}

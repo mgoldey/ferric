@@ -12,7 +12,7 @@ use ferric_rpa::dist_rpa::run_pdep_rpa_energy_mpi;
 /// gets the same energy; without MPI, or on one rank, it is the serial energy.
 #[pyfunction]
 #[pyo3(signature = (
-    mol, basis_set, auxbasis, frozen_core=None, n_quad=None, k_builder=None,
+    mol, basis_set, auxbasis=None, frozen_core=None, n_quad=None, k_builder=None,
     memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None,
     scf_density_conv=None))]
 #[allow(clippy::too_many_arguments)]
@@ -20,7 +20,7 @@ pub(crate) fn run_drpa_distributed<'py>(
     py: Python<'py>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
-    auxbasis: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
     frozen_core: Option<FrozenCoreArg>,
     n_quad: Option<usize>,
     k_builder: Option<&str>,
@@ -29,6 +29,14 @@ pub(crate) fn run_drpa_distributed<'py>(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
 ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    let mut omitted_aux = None;
+    let auxbasis = crate::system::correlation_aux_set(
+        "run_drpa_distributed",
+        auxbasis,
+        basis_set,
+        mol,
+        &mut omitted_aux,
+    )?;
     const WHO: &str = "run_drpa_distributed";
     if mol.inner.multiplicity != 1 {
         return Err(crate::errors::input_err(format!(

@@ -412,10 +412,11 @@ fn rohf_ri_jk_gradient_matches_fd_of_ri_energy() {
 
 #[test]
 fn pbe_default_ri_j_gradient_matches_fd() {
-    // The default KS path: df_j_aux unset → RI-J auto-default. Predicted 7.2e-6.
+    // The fits of a KS optimization: RI-J. Predicted 7.2e-6.
     let cfg = base_cfg()
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
-        .with_xc("PBE");
+        .with_xc("PBE")
+        .with_ks_fits();
     check_differential(
         "PBE (default RI-J) water/6-31G",
         Kind::Rhf,
@@ -431,10 +432,11 @@ fn pbe_default_ri_j_gradient_matches_fd() {
 #[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
 fn b3lyp_default_ri_jk_gradient_matches_fd() {
-    // Hybrid default: RI-J and RI-K both auto-default. Predicted 6.0e-6.
+    // The fits of a hybrid's optimization: RI-J and RI-K. Predicted 6.0e-6.
     let cfg = base_cfg()
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
-        .with_xc("B3LYP");
+        .with_xc("B3LYP")
+        .with_ks_fits();
     check_differential(
         "B3LYP (default RI-JK) water/6-31G",
         Kind::Rhf,
@@ -450,7 +452,6 @@ fn b3lyp_default_ri_jk_gradient_matches_fd() {
 #[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
 #[test]
 fn uks_b3lyp_ri_jk_gradient_matches_fd() {
-    // Open-shell KS: no auto-default on the UHF path, so name the aux basis.
     let cfg = df(true, true)
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
         .with_xc("B3LYP");
@@ -467,11 +468,11 @@ fn uks_b3lyp_ri_jk_gradient_matches_fd() {
     );
 }
 
-/// Range-separated hybrid: SR (erfc) and LR (erf) exchange are ALWAYS fitted,
-/// the LR metric has eigenvalues below DfK's 1e-10 cut (and a noise band up to
+/// Range-separated hybrid with SR (erfc) and LR (erf) exchange fitted: the
+/// LR metric has eigenvalues below DfK's 1e-10 cut (and a noise band up to
 /// 1e-7 that the gradient treats as dropped — see `df_gradient` module doc).
-/// No exact-K run exists to difference against, so this is an absolute check
-/// with the grid residual inside the tolerance: 2e-6, i.e. twice `TOL` for
+/// This is an absolute check with the grid residual inside the tolerance:
+/// 2e-6, i.e. twice `TOL` for
 /// the (unmeasured here, ≤~1e-6 from the pre-fix PBE/B3LYP comparison
 /// against PySCF's predicted defect) grid residual. Pre-fix residual on this
 /// exact system: 7.7e-6.
@@ -482,7 +483,8 @@ fn wb97x_rsh_gradient_matches_fd() {
     let bs = basis::bundled("6-31g").unwrap();
     let cfg = base_cfg()
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
-        .with_xc(xc);
+        .with_xc(xc)
+        .with_ks_fits();
     let res = solve(Kind::Rhf, &mol, &bs, &cfg);
     let route = res
         .df_jk
@@ -511,7 +513,7 @@ fn wb97x_exact_sr_energy_and_gradient_match_fd() {
     let xc = "HYB_GGA_XC_WB97X";
     let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
     let bs = basis::bundled("6-31g").unwrap();
-    let fitted = base_cfg().with_xc(xc);
+    let fitted = base_cfg().with_xc(xc).with_ks_fits();
     let mut cfg = fitted.clone();
     cfg.rsh_sr_exchange = RshSrExchange::Link;
     cfg.screening = ferric_scf::screening::ScreeningKind::parse_config_str("csb").unwrap();
@@ -651,8 +653,8 @@ fn uhf_ri_jk_gradient_matches_pyscf_df() {
 // ---------------------------------------------------- routing + regression --
 
 /// The solver records EXACTLY the builders it used, across the resolution
-/// rules (auto-defaults, the `Some("")` opt-out, the consumption gates, the
-/// open-shell "no auto-default" rule, and RSH's always-fitted exchange).
+/// rules (unset is exact on every solver, `Some("")`, a named fit, the
+/// consumption gates, and a range-separated pair).
 /// Fails if any solver stops recording, or records a builder it skipped
 /// (e.g. the DF-K a pure functional never builds).
 #[test]
@@ -682,11 +684,23 @@ fn scf_records_the_df_route_it_used() {
 
     // Plain HF: nothing fitted, no route (exact gradient path).
     assert!(rhf(RhfConfig::default()).df_jk.is_none());
-    // PBE: RI-J auto-default; the requested-but-unconsumed DF-K is NOT recorded.
+    // Nor does a functional with nothing named.
+    for xc in ["PBE", "B3LYP", "HYB_GGA_XC_WB97X"] {
+        assert!(
+            rhf(RhfConfig::default().with_xc(xc)).df_jk.is_none(),
+            "{xc}"
+        );
+        assert!(
+            uhf(RhfConfig::default().with_xc(xc)).df_jk.is_none(),
+            "{xc}"
+        );
+    }
+    // PBE with RI-J; the requested-but-unconsumed DF-K is NOT recorded.
     let r = rhf({
         let mut c = RhfConfig::default()
             .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
-            .with_xc("PBE");
+            .with_xc("PBE")
+            .with_ks_fits();
         c.df_k_aux = j.clone().map(ferric_scf::options::AuxBasis::Fit);
         c
     })
@@ -696,10 +710,11 @@ fn scf_records_the_df_route_it_used() {
         (r.j_aux.clone(), r.k_aux.clone(), r.rsh_k.clone()),
         (j.clone(), None, None)
     );
-    // B3LYP: both auto-default.
+    // B3LYP: both.
     let r = rhf(RhfConfig::default()
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
-        .with_xc("B3LYP"))
+        .with_xc("B3LYP")
+        .with_ks_fits())
     .df_jk
     .unwrap();
     assert_eq!((r.j_aux.clone(), r.k_aux.clone()), (j.clone(), j.clone()));
@@ -714,20 +729,15 @@ fn scf_records_the_df_route_it_used() {
     // RSH: RI-J + the SR/LR pair at the functional's ω; no ω = 0 DF-K.
     let r = rhf(RhfConfig::default()
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
-        .with_xc("HYB_GGA_XC_WB97X"))
+        .with_xc("HYB_GGA_XC_WB97X")
+        .with_ks_fits())
     .df_jk
     .unwrap();
     assert_eq!(r.k_aux, None);
     let (aux, omega) = r.rsh_k.clone().unwrap();
     assert_eq!(aux.label(), JKFIT);
     assert!((omega - 0.3).abs() < 1e-12, "wB97X ω = {omega}");
-    // Open shell: no auto-default, so PBE UKS without names is all exact...
-    assert!(uhf(RhfConfig::default()
-        .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
-        .with_xc("PBE"))
-    .df_jk
-    .is_none());
-    // ...and named aux bases are recorded as used.
+    // Open shell: named aux bases are recorded as used.
     let r = uhf({
         let mut c = RhfConfig::default()
             .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
@@ -739,10 +749,11 @@ fn scf_records_the_df_route_it_used() {
     .df_jk
     .unwrap();
     assert_eq!((r.j_aux.clone(), r.k_aux.clone()), (j.clone(), j.clone()));
-    // Open-shell RSH: J exact (the UHF path fits no J when ω > 0), exchange fitted.
+    // Open-shell RSH: J exact, exchange fitted.
     let r = uhf(RhfConfig::default()
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
-        .with_xc("HYB_GGA_XC_WB97X"))
+        .with_xc("HYB_GGA_XC_WB97X")
+        .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk()))
     .df_jk
     .unwrap();
     assert_eq!(r.j_aux, None);

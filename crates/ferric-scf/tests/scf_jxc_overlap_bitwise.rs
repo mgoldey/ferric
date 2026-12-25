@@ -111,6 +111,7 @@ fn solve(c: &Case) -> (ScfResult, usize) {
     let cfg = RhfConfig::default()
         .with_xc(c.xc)
         .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_ks_fits()
         .with_energy_conv(1e-10)
         .with_density_conv(1e-8);
     let before = JXC_OVERLAP_BUILDS.load(Ordering::Relaxed);

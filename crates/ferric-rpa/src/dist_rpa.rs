@@ -200,7 +200,8 @@ pub fn ring_drpa_energy(
         Some((pos, neg)) => (vec![pos, neg], Finish::Signed { n_pos: naux }),
         None => (vec![op], Finish::Dielectric),
     };
-    let (freqs, weights) = crate::quadrature::build_quadrature(&config.quadrature);
+    let grid = crate::quadrature::build_quadrature(&config.quadrature, &[(eps_occ, eps_vir)])?;
+    let (freqs, weights) = (&grid.freqs, &grid.weights);
 
     // One plan on every rank, from the smallest budget.
     let budgets = driver.all_values(
@@ -289,9 +290,9 @@ pub fn ring_drpa_energy(
     let channels = [RingChannel { rows, scales }];
     let summands = ring_log_det_summands(&driver, &ring_plan, &channels, finish)?;
     t.end();
-    let e_rpa = crate::energy::rpa_correlation_energy_from_summands(&weights, &summands);
+    let e_rpa = crate::energy::rpa_correlation_energy_from_summands(weights, &summands);
     Ok(DistRpaEnergy {
-        result: aux_route_result(shape.rows, e_rpa, (freqs, weights), None),
+        result: aux_route_result(shape.rows, e_rpa, grid, None),
         ring: Some(RingRun {
             aux_rows: ring_plan.rows(me),
             tier,
@@ -344,7 +345,7 @@ pub fn run_pdep_rpa_energy_mpi(
     let reason = if config.run_diagnostics {
         Some("run_diagnostics reads the dense B(P|ia)")
     } else {
-        static_route_required(config, mol.atoms.len())
+        static_route_required(config)
     };
     let rhf = share_reference(ctx, rhf);
     if let Some(reason) = reason {

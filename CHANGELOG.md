@@ -15,6 +15,171 @@ the files only.
 
 ### Changed
 
+- **The reference SCF of a correlated energy converges its density to 1e-8 (was
+  1e-6).** This is the default of every kind but `rhf`, `uhf`, `rohf` and
+  `ksdft`, in the CLI and Python. The energies of these methods are of first
+  order in the density error: total RI-MP2, CCSD and RPA energies of five small
+  molecules were off by up to 6e-8 Ha at 1e-6 and are within 2e-10 Ha at 1e-8,
+  for 3 to 4 more iterations. `[scf] density_conv` (Python `scf_density_conv`)
+  still sets it. A reference file saved at a looser threshold is still accepted
+  at the default: the SCF continues from it. An SCF that spends all its
+  iterations between the two values still gives its correlated energy: with
+  `density_conv` left out, the run warns with the value it reached and the
+  certificate records it. With `density_conv` named, missing it is an error.
+- **Meta-GGA ground states run on a 150 x 434 grid (was 75 x 302).** SCAN,
+  r2SCAN, TPSS and their hybrids now have one default grid, the one TDDFT
+  already used, in the SCF, its gradient and Hessian, RPA/GW references and
+  TDDFT, in Rust, the CLI and Python. Their energies move by the error of the
+  old grid and an XC pass costs about three times as much; `grid_radial = 75`
+  with `grid_angular = 302` gives the old numbers. A single grid key on a
+  meta-GGA now keeps the other keys at that default (before: at 75 x 302).
+  Periodic runs keep their own grid. A checkpoint of a meta-GGA SCF on the old
+  default grid does not match the new one.
+- **Constrained DFT takes the `[dft]` grid keys, and a grid size keeps the
+  default scheme.** `[cdft] grid_radial` / `grid_angular` (Python `run_cdft`)
+  used to switch to a flat Becke grid with no weight cutoff; they now give the
+  default pruning, cutoff and partition at that size, an unset size is the
+  functional's default (was 99 / 302), and `grid_prune`, `grid_weight_cut` and
+  `grid_partition` act. `"none"`, `0` and `"becke"` give the old grid. With no
+  grid key nothing changes.
+- **VV10 sums every pair of grid points.** It dropped pairs more than about
+  40 Bohr apart on molecules longer than about 80 Bohr, which put a small step
+  in the energy of fragments pulled apart. Shorter molecules keep their numbers
+  bit for bit; a long one moves by under about 1e-8 Ha and its VV10 pass costs
+  the full pair sum. `Vv10Screen`, `compute_vv10_screened` and
+  `vv10_energy_on_density_screened` (Rust), which nothing used, are removed.
+- **`ks_gradient_closed`, `ks_gradient_uks` and `ks_gradient_roks` (Rust)
+  differentiate the grid the SCF ran on**, which the SCF result now records
+  (`ScfResult::xc_grids`). They used the default grid whatever the SCF ran on,
+  so after an SCF on another grid they missed the gradient of its energy by up
+  to ~3e-4 Ha/Bohr. The CLI and Python already passed the SCF's grid. The GW
+  `V_xc` correction takes its grid from the same record.
+- **TDDFT from Rust takes its kernel grid from the reference SCF.**
+  `TddftConfig::grid` and `TdaDftConfig::grid` are now `Option`s; unset, the
+  kernel runs on the grid the SCF recorded. They defaulted to 75 x 302 for every
+  functional, so a meta-GGA response, or one after an SCF on a set grid, could
+  run on another grid than its reference. `TddftResult::grid` reports the grid.
+  The CLI and Python already passed the SCF's grid.
+- **`hessian = "auto"` stays analytic for RKS and UKS at any size.** It fell to
+  finite differences when the response's basis functions on the grid took more
+  than 2 GiB, and `"analytic-moving-grid"` refused such a system. The response
+  now keeps molecular orbitals on the grid in memory, on scratch disk or
+  recomputed, as the memory budget allows, with the same bits each way.
+- **DFT Hessians in GPU builds build many Coulomb matrices in one pass** where
+  no device takes the build; they built one at a time.
+- **SC-NEVPT2 no longer depends on the thread count when orbitals are
+  degenerate.** The strongly contracted energy depends on how degenerate core or
+  virtual orbitals are oriented inside their group, and that was left to the
+  eigensolver: N2 / 6-31G CAS(6,6) moved by up to 1.8e-7 Ha with the number of
+  BLAS threads, all of it in `Srs`. Degenerate orbitals now lie along the
+  molecule's own symmetry axes, as in PySCF with `symmetry=True`.
+  `examples/n2-nevpt2.toml` gives -109.0832800045 Ha (was -109.0832798283 to
+  -109.0832800042). Molecules without degenerate orbitals are unchanged.
+  `run_casscf(canonicalize=True)` orients its core and virtual orbitals the same
+  way, and Python has the step as `canonical_orbitals`.
+  A square or a hexagon has two kinds of symmetry axes, through the atoms and
+  through the bond midpoints. The geometry now picks the kind, so the energy
+  does not depend on the orientation of the molecule or on rounding of its
+  coordinates; square cyclobutadiene / 6-31G CAS(4,4) moved by 4.5e-5 Ha. Where
+  a distortion lifts a degeneracy, the limit of the strongly contracted energy
+  can still depend on the direction of the distortion: that belongs to the
+  method.
+- **Thermochemistry counts the rotational symmetry number from the geometry.**
+  It was 1 unless set. Water now has 2, which raises G by RT ln 2 and lowers the
+  rotational entropy by 1.38 cal/mol/K. The number is printed; an explicit
+  `symmetry_number` still wins. `ferric.rotational_symmetry_number(mol, tol=)`
+  returns it alone.
+- **A COSX geometry optimization ends with the final-grid pass of a single
+  point**, so its last energy is the one a single point at that geometry prints.
+- **`omega=` in the Python drivers warns and states its unit.** `omega_ang`
+  (1/Angstrom) and `omega_bohr` (1/Bohr) name it; the old name keeps its value.
+- **`FerricCalculator` warns when it falls back to STO-3G** because no basis was
+  named.
+- **The "parameters used outside their fit" notice covers `att-rimp2` and
+  `scs-mp2-2terfc`** when their defaults are used with another basis. Named
+  parameters get no notice.
+- **One frequency rule for every RPA energy and gradient, with a printed error
+  estimate.** `pdep-rpa`, `rs-mp2-rpa`, `drpa`, their gradients and the Python
+  drivers use 20 points of an elliptic midpoint rule placed on the range of the
+  orbital-energy differences (`quadrature = "elliptic"`). They used 20, 16 or 48
+  Gauss-Legendre points at `u0 = 0.5` depending on the kind and task, with no
+  error estimate: 20 points missed water/cc-pVDZ by 3.4e-6 Ha, and 48 points
+  all-electron Ne/cc-pVQZ by 1.3e-5 Ha. The run prints the grid and the estimated error and
+  warns above 1e-6. `u0` without `quadrature` selects Gauss-Legendre; an input
+  that names only `n_quad` now runs the elliptic rule with that many points.
+- **RPA, GW and BSE are full rank by default.** An unset `trunc_thresh` is 0 for
+  every kind and task, `gradient = "fd"` included; it was 1e-4 except for
+  `rs-mp2-rpa`, `drpa` and the analytic gradient. Name `trunc_thresh = 1e-4` for the old
+  runs.
+- **Full-rank GW and BSE need less memory than the truncated default did.** The
+  three-index tensor is rotated to the dielectric modes in place instead of
+  copied, and the inverse dielectric matrices go to scratch disk, one frequency
+  at a time, when they do not fit. The result has the same bits on either tier.
+  The matrix-free BSE solver keeps one set of factors instead of two.
+- **GW and BSE share one default grid**: Gauss-Legendre with 48 points at
+  `u0 = 1`. GW used 40 and `bse-tda` 20 points at `u0 = 0.5`, which missed core
+  states by up to 0.04 meV and by several eV, respectively. `n_quad` without
+  `u0` still runs at `u0 = 0.5`.
+- **`chi0_sparsity = "auto"` no longer screens.** It switched to the
+  Boys-screened χ₀ at 30 atoms, so the approximation depended on the size of the
+  molecule. It now runs dense and warns; `"boys"` asks for the screening.
+- **Open-shell `pdep-rpa`, `gw` and `mp2-v` honour `[scf] mom_after_iter`.** They
+  overwrote it with 5; unset, the UHF is now the one the `uhf` kind solves.
+  `mom_after_iter = 5` restores the old reference. Python `run_u_gw` and
+  `run_u_pdep_rpa` take `scf_mom_after_iter=`.
+- **Every energy builds J and K exactly unless you name a fit.** The CLI fitted
+  the reference SCF of closed-shell MP2-family, `pdep-rpa`, `gw`, `bse-tda`,
+  `tda`, `tddft`, `rs-mp2-rpa`, `tdhf-static-polarizability` and all `ksdft`
+  energies; Python fitted `run_dft`, `run_ksdft`, `run_uks`, `run_roks`,
+  `run_rs_mp2_rpa`, `run_double_hybrid` and the Kohn-Sham references of GW,
+  TDDFT and QM/MM. An omitted setting now means the same in both, for closed
+  and open shells: exact for an energy, density-fitted for Kohn-Sham and
+  MP2-family optimizations and frequencies and for Kohn-Sham MD (the run log
+  says so). Water/cc-pVDZ `rimp2` from the CLI: -76.2307900547 to
+  -76.2308014530 Ha. The old energies come back with `df_j_aux` and `df_k_aux`
+  = `"def2-universal-jkfit"`, or `[scf] jk = "rijk"` (`scf_jk="rijk"`) in the
+  MP2 family, and are several times faster on larger molecules: see "Making it
+  faster" on the SCF page. `ferric.default_scf_jk` returns the rule.
+- **The integrals an SCF keeps in memory no longer count against the stage
+  after it.** With `eri = "auto"` the four-centre integrals stayed charged to
+  the memory budget, so MP3, OP-MP3, RPAx, CASSCF, NEVPT2 and the
+  coupled-cluster methods needed up to the size of those integrals more than
+  they do now. The stage plans with the
+  whole budget, and the integrals go when it needs their memory. J and K built
+  after that are direct, about 1e-10 Ha away, and the run records it.
+- **Rust: unset `df_j_aux` and `df_k_aux` are exact in every solver.**
+  `solve_rhf` fitted both when a functional was set, and all three solvers
+  fitted the exchange of a range-separated one. `RhfConfig::with_ks_fits()`
+  names those fits. `resolve_jk_route` and `scf_jk_route` lose the argument
+  that told closed and open shells apart.
+- **Range-separated hybrids can run without fitting.** Exact short- and
+  long-range exchange now exists for closed and open shells and is the default
+  of an energy; `df_k_aux = ""` used to be refused.
+- **`jk = "rijk"` written out uses the JK-fit set matched to the orbital
+  basis**, as the omitted default did; it used `def2-universal-jkfit`.
+- **An omitted `auxbasis` is the RI set matched to the orbital basis**, not
+  always `cc-pvdz-ri`. Water RI-MP2 correlation in aug-cc-pVTZ: -0.2847706637
+  to -0.2835586784 Ha. Where none is bundled, or it lacks an element,
+  `cc-pvdz-ri` stays, with a warning that names larger sets. In Python
+  `auxbasis` is optional for every correlated energy by the same rule; before a
+  required argument (`run_drpa_scan`, `run_mp2_v_scan`, `run_omega_ri`,
+  `run_tdhf_static_polarizability`) it takes `None`. The ASE calculator follows
+  it too.
+  `ferric.matched_ri_auxbasis` and `ferric.matched_jk_auxbasis` name the sets.
+- **A named `k_builder` runs.** `link` next to a fitted J, or on a
+  range-separated functional, was ignored with a warning. A builder next to a
+  named `df_k_aux` is an error. RIJCOSX on a functional now needs `df_j_aux`
+  named; without it J is exact.
+- **A missing functional is an error.** `kind = "ksdft"`, `run_dft` and
+  `run_ksdft` ran LDA.
+- **The starting guess follows the input only.** The DF-guess pre-stage no
+  longer reads a cost estimate or the free memory: it runs wherever it applies
+  (see `df_guess`), and recomputes its integrals when they do not fit. Long,
+  sparse systems in small bases, where it was skipped, are slower with it: 48
+  waters in def2-SVP took 320 s against 187 s with `df_guess = false`, measured
+  with the pre-stage on the full grid. The `df_guess_cost` run-log record is
+  gone.
+- **`ri_j_precision` and `ri_k_precision` warn when the SCF fits no J or K.**
 - **The RI-J tensor is f64 unless f32 is named.** An energy with RI-J alone (a
   pure or range-separated functional, RIJCOSX) stored it in f32 by default, and
   a tensor that did not fit memory changed to Split-RI-J in f64, so the energy
@@ -125,6 +290,21 @@ the files only.
 
 ### Added
 
+- **The certificate states the SCF convergence thresholds** a molecular run used,
+  and whether the stability of the SCF solution was checked.
+- **TDA reports the roots at or below zero that it leaves out**, in
+  `TddftResult.nonpositive_roots`, a warning and the certificate. The excitation
+  energies are still the lowest positive roots.
+  BSE-TDA (`BseResult.nonpositive_roots`) and ADC(2)
+  (`Adc2Result.nonpositive_roots`) report them the same way.
+- **The Avogadro plugin names its density fit.** Its Kohn-Sham runs fit J and K in
+  def2-universal-jkfit to stay inside Avogadro's time limits, and the log says so.
+- **`run_optimize` takes `g_max_thresh`, `g_rms_thresh` and `trust_radius`.**
+- **`run_oo_rimp2` and `run_mp2_v` accept open-shell molecules** in Python.
+- **`ferric.mlip.write_extxyz` takes `energy_key`, `forces_key` and `stress_key`**,
+  for example `REF_energy`, `REF_forces` and `REF_stress` for MACE.
+- **`elliptic_quadrature(n_quad, emin, emax)`** in Python: the points, weights and
+  error bound of the RPA frequency rule.
 - **Stress labels in the ML training-data export.** `ferric.mlip` writes the
   stress a `FerricCalculator` has cached for a periodic cell to extended XYZ and
   ASE databases (eV/Angstrom^3, ASE's Voigt order and sign, `stress_unit` in the
@@ -155,16 +335,15 @@ the files only.
   (the LK idea of Aquilante, Pedersen & Lindh 2007, with Ochsenfeld's CDD
   factor). The fit is unchanged. Each build computes a rigorous bound on its
   exchange-energy error and takes the loosest truncation within `tol`; a
-  build that cannot meet it, or would not be cheaper, runs the dense K. Off
+  build that cannot meet it runs the dense K. The route acts at every size
+  (no cost rule turns it off), so leave it unset on compact molecules. Off
   by default: with the key and `FERRIC_RI_K_LOCAL` unset, K is bit for bit
   the dense route's. PBE0 /
   def2-SVP / def2-universal-jkfit water chains, 4 threads, `tol = 1e-6`:
   144 atoms 210 s -> 64 s, energy within 1.8e-12 Ha of the dense route;
   error per water constant with chain length. Size consistent to within
   `tol`, not exactly: Cholesky vectors are grouped within one fragment, so
-  two 15-water chains 500 Å apart match twice one to 1e-11 Ha at `1e-3`, but
-  the cost gate is decided for the whole molecule (a 7-water chain alone
-  keeps the dense K, two of them go local: 5.0e-9 Ha apart at `1e-3`). An
+  two 15-water chains 500 Å apart match twice one to 1e-11 Ha at `1e-3`. An
   explicit setting that an SCF cannot use (exact or COSX K, a pure
   functional) prints one warning per process;
   the CLI refuses the key, and Python `scf_ri_k_local`, on correlated
@@ -194,8 +373,9 @@ the files only.
   measured estimate of the fit's loss, which is not. PBE0 / def2-SVP water
   chains, 4 threads, 15 GB of memory: 288 atoms in 263 s at `tol = 1e-6`, where
   the global fit needs 230 GB of disk. At 192 atoms 110 s -> 73 s at `1e-5`
-  (+6.7e-7 Ha) and no gain at `1e-6`. Smaller or compact molecules keep the
-  global fit.
+  (+6.7e-7 Ha) and no gain at `1e-6`. It acts at every
+  size and is slower than the global fit on compact molecules; a run that cannot
+  take it says so once.
   See *SCF: Nearby auxiliary fits*.
 
 - **Route capability table and up-front refusals.** The method-kind route
@@ -556,6 +736,13 @@ the files only.
 
 ### Fixed
 
+- **Open-shell OO-MP2 no longer stops after the SCF at a budget its first check
+  admitted.** It runs from the least budget the check accepts, which is smaller
+  than the least one that used to finish. `eri = "incore"` can still stop there.
+- **A tensor placement narrowed by a small set budget is recorded as that**, not
+  as "changed by live memory".
+- **`ferric.mlip.frames` converts ASE `Atoms` from ASE's unit constants to
+  ferric's.**
 - **RPAx takes the memory it is charged.** Beside the stored matrices, a run held
   19 matrices of the size of the excitation space and was charged for 10. It now
   frees each one after its last use, holds 8 and is charged for 8, so an `rpax`
@@ -676,18 +863,7 @@ the files only.
 
 ### Changed
 
-- **The default DF-guess pre-stage pays for itself or is skipped.** Left
-  unset, `df_guess` now estimates before any SCF iteration how a fitted J/K
-  build compares with an exact one (Schwarz-surviving quartets against
-  `naux·nbf²·nocc`; run log `df_guess_cost`). Where fitted builds are very
-  cheap it runs to its stall point as before; where they are only cheap it
-  stops at the loose threshold; where they cost about as much as exact ones
-  (long, sparse systems in small bases) it is skipped, with a stderr line
-  saying so. An explicit `df_guess = true` always runs it. A Kohn-Sham
-  pre-stage now integrates XC on a coarse 50 x 110 grid. PBE0/def2-SVP water
-  chains, exact J/K, 4 threads: 24 waters 49.7 s -> 37.7 s, 48 waters
-  320.4 s -> 185.0 s (skipped); dodecane and benzene keep the pre-stage
-  (see the SCF page).
+- **A Kohn-Sham DF-guess pre-stage integrates XC on a coarse 50 x 110 grid.**
 
 ## [0.1.0rc13] - 2026-12-08
 

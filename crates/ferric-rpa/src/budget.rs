@@ -55,6 +55,8 @@
 //! not shaving the last few percent off a tight-but-correct estimate.
 
 /// Bytes per `f64`.
+use ferric_tensors::store::Tier;
+
 const F64_BYTES: usize = 8;
 
 /// Shape parameters for [`estimate_peak_bytes`]. All fields are the ACTIVE
@@ -93,32 +95,16 @@ pub struct PeakEstimateShape {
     /// estimator modelled only naux/nocc/nvir/n_workers, so it would have
     /// passed a 16-17 GB job as fitting a 10 GB budget.
     pub grid: Option<GridEstimateShape>,
-    /// The caller needs `PdepRpaResult::inv_dielectric_freq`, i.e.
-    /// `PdepRpaConfig::need_inv_dielectric_freq` is set.
+    /// Where the run keeps `PdepRpaResult::inv_dielectric_freq`
+    /// ([`crate::inverse_dielectric`]); `None` for a run that asks for none
+    /// (`PdepRpaConfig::need_inv_dielectric_freq` unset).
     ///
-    /// This is the ONLY circumstance under which [`PeakEstimateShape::n_quad`]
-    /// is a peak-resident multiplier rather than a wall-time one, and getting
-    /// that distinction right is the whole reason the field exists:
-    ///
-    /// * `false` (the energy path): quadrature points are processed per worker
-    ///   via `map_init` and never retained, so `n_quad` genuinely drives only
-    ///   wall time. `mwe_estimator_sees_grid.rs` documents this under "what is
-    ///   NOT a defect" and says not to "fix" it — correctly, for that path.
-    /// * `true`: `run_pdep_rpa` calls `energy::eval_inv_dielectric_matrices`,
-    ///   which ends in `per_frequency(..)` whose `.collect()` RETAINS one owned
-    ///   `(m, m)` matrix per frequency. `n_quad` then multiplies peak bytes.
-    ///
-    /// It is not a corner case: `ferric_gw::with_inv_dielectric` forces the
-    /// flag on for EVERY GW method (Σ_c reads the stack), so every
-    /// G0W0/evGW/COHSEX/BSE run was pre-flighted against an estimate that
-    /// charged zero for it. At the benzene-dimer/aug-cc-pVTZ shape
-    /// `ferric_rpa::lib`'s own comment quotes (naux = m = 2976, nov = 61,740,
-    /// n_quad = 20, 8 workers) the omission was 1.42 GB of retained stack plus
-    /// 11.76 GB of concurrent `y` clones.
-    ///
-    /// Energy-path callers pass `false` and estimate byte-identically to
-    /// before this field existed.
-    pub need_inv_dielectric: bool,
+    /// The only circumstance under which [`PeakEstimateShape::n_quad`]
+    /// multiplies peak bytes. An energy run drops every frequency as it is
+    /// done, and there `n_quad` drives wall time alone. Every GW method asks
+    /// for the matrices: in memory all `n_quad` of them are charged, on disk
+    /// two.
+    pub inv_dielectric: Option<Tier>,
     /// AO basis size, for the `(naux, nao, nao)` three-index AO tensor that
     /// `ThreeIndexSource` holds resident while `b_ov` is streamed out of it.
     ///
@@ -686,7 +672,7 @@ fn phased_charge(
 /// The persistent planes are [`closed_shell_run_charge`]'s hard planes less
 /// the static eigensolve (which a run on [`EnergyRoutePlanes::StaticEigenbasis`]
 /// allocates AFTER the AO tensor is dropped, and so charges in the dRPA phase
-/// as `drpa_hard`). With `need_inv_dielectric` off and no grid they are
+/// as `drpa_hard`). With `inv_dielectric` unset and no grid they are
 /// exactly [`scan_persistent_bytes`], which is why a standalone dRPA never
 /// needs more than the scan's Coulomb stage on the same system and budget.
 /// Before this the AO tensor was charged in core, on top of every other
@@ -927,8 +913,7 @@ pub fn with_signed_lr(
 /// `naux·nao²` AO three-index tensor), the full-rank dense eigensolve
 /// (`2·naux²`), the per-worker quadrature scratch
 /// ([`quad_scratch_bytes`]), the `y` projection, the eigenvector outputs,
-/// the retained inverse-dielectric stack and its per-worker clones when
-/// `need_inv_dielectric` is set, and the per-atom grid term when `grid` is
+/// the inverse-dielectric matrices at their tier when `inv_dielectric` is set, and the per-atom grid term when `grid` is
 /// `Some`. All arithmetic saturates. The contract is to over- rather than
 /// under-estimate.
 pub fn estimate_peak_bytes(shape: PeakEstimateShape) -> usize {
@@ -940,7 +925,7 @@ pub fn estimate_peak_bytes(shape: PeakEstimateShape) -> usize {
         n_workers,
         n_keep,
         grid,
-        need_inv_dielectric,
+        inv_dielectric,
         nao,
     } = shape;
     let nov = nocc.saturating_mul(nvir);
@@ -1027,71 +1012,16 @@ pub fn estimate_peak_bytes(shape: PeakEstimateShape) -> usize {
     // loop runs (b_ov + eigensolve output + per-worker scratch), but we must
     // not double the eri3/b_ov term again here.
 
-    // (3b) The per-frequency inverse-dielectric stack, when the caller keeps it.
-    //
-    // This is the slot the old `n_quad_unused_guard` no-op reserved. Its
-    // comment said "n_quad only affects wall-time, not peak resident bytes
-    // here" — true on the energy path, where `per_frequency`'s results are
-    // consumed and dropped, and FALSE under `need_inv_dielectric_freq`, where
-    // `eval_inv_dielectric_matrices` collects them into a retained
-    // `Vec<Array2>`. `ferric_gw::with_inv_dielectric` sets that flag for every
-    // GW method, so the common GW path was the one being mis-estimated.
-    //
-    // Two terms, both measured at the benzene-dimer/aTZ shape:
-    //   * the retained stack, n_quad owned (m, m) matrices          (1.42 GB)
-    //   * the concurrent `y.clone()` inside
-    //     `dielectric_matrix_from_projection`, one (m, nov) per live
-    //     worker — saturating at n_workers, since rayon runs at most
-    //     that many closures at once                               (11.76 GB)
-    //
-    // WHY `clones` STAYS IN THE **HARD** HALF (checked 2026-09-18).
-    //
-    // The ferric-gw migration binary-searched the smallest completing pool
-    // capacity and found it worker-DEPENDENT, with the whole spread traceable
-    // to this term and none of it to ferric-gw:
-    //
-    //     workers   min completing   delta vs w=1   min(n_quad,w) x 6_720
-    //     1             899_808              0            6_720 x 1
-    //     2             906_528          6_720           13_440 (+1 unit)
-    //     4             919_968         20_160           26_880 (+3 units)
-    //     12            946_848         47_040           53_760 (+7 units)
-    //     24            946_848         47_040          saturated at w=8
-    //
-    // It saturates at w = 8 = n_quad, which is this expression's `min` and
-    // nothing else's. The natural reaction is "per-worker scratch belongs in
-    // the SOFT half" -- and that would be WRONG here. A soft charge is only
-    // honest if its `None` branch really streams. The in-place
-    // `dielectric_matrix_from_projection_into` exists, but every call site is
-    // inside `#[cfg(test)]`; the production `eval_inv_dielectric_matrices`
-    // path still clones. Softening this would declare a fallback that does
-    // not exist, and the run would allocate the bytes anyway after the gate
-    // waved it through -- the exact overcommit the pool was built to stop.
-    //
-    // So: HARD until the in-place variant is actually wired into the
-    // production path. Wiring it is the real fix and would shrink the term
-    // rather than reclassify it.
-    //
-    // The clone term is the larger of the two and is charged rather than
-    // designed away here on purpose: a scratch-reusing
-    // `dielectric_matrix_from_projection_into` already exists beside the
-    // cloning variant, so removing the clone is a real follow-up — but an
-    // estimator must charge what the code allocates TODAY, not what a future
-    // refactor might. Under-charging is how a gate approves a job that then
-    // gets OOM-killed.
-    let inv_dielectric_bytes = if need_inv_dielectric {
-        let stack = n_quad
-            .saturating_mul(m)
-            .saturating_mul(m)
-            .saturating_mul(F64_BYTES);
-        let clones = n_quad
+    // (3b) The per-frequency inverse-dielectric matrices, when the caller keeps
+    // them, at their tier, and the inverse each worker forms before it is
+    // stored (its dielectric and scaled panel are the quadrature scratch above).
+    let inv_dielectric_bytes = inv_dielectric.map_or(0, |tier| {
+        let inverses = n_quad
             .min(crate::energy::frequency_scratch_workers(n_workers))
-            .saturating_mul(m)
-            .saturating_mul(nov)
+            .saturating_mul(m.saturating_mul(m))
             .saturating_mul(F64_BYTES);
-        stack.saturating_add(clones)
-    } else {
-        0
-    };
+        crate::inverse_dielectric::resident_bytes(n_quad, m, tier).saturating_add(inverses)
+    });
 
     // (4) Grid path, when the caller is a per-atom property path. Additive:
     // chi/d_ai_ao/band-partials are live at the same time as b_ov and the
@@ -1120,7 +1050,7 @@ mod tests {
             n_workers: 6,
             n_keep: 700,
             grid: None,
-            need_inv_dielectric: false,
+            inv_dielectric: None,
             nao: 202,
         }
     }
@@ -1174,7 +1104,7 @@ mod tests {
                 n_workers: 8,
                 n_keep: 2976,
                 grid: None,
-                need_inv_dielectric: false,
+                inv_dielectric: None,
                 nao: 414,
             },
             PeakEstimateShape {
@@ -1191,7 +1121,7 @@ mod tests {
                     dipole_band_width: 4,
                     n_workers: 1,
                 }),
-                need_inv_dielectric: true,
+                inv_dielectric: Some(Tier::Memory),
                 nao: 24,
             },
         ] {
@@ -1229,7 +1159,7 @@ mod tests {
         let shape = PeakEstimateShape {
             // AO tensor not modelled by this case.
             nao: 0,
-            need_inv_dielectric: false,
+            inv_dielectric: None,
             naux: 2976,
             nocc: 42,
             nvir: 1470,
@@ -1274,7 +1204,7 @@ mod tests {
         let shape = PeakEstimateShape {
             // AO tensor not modelled by this case.
             nao: 0,
-            need_inv_dielectric: false,
+            inv_dielectric: None,
             naux: 116,
             nocc: 5,
             nvir: 19,
@@ -1303,7 +1233,7 @@ mod tests {
         let base = PeakEstimateShape {
             // AO tensor not modelled by this case.
             nao: 0,
-            need_inv_dielectric: false,
+            inv_dielectric: None,
             naux: 500,
             nocc: 10,
             nvir: 100,
@@ -1332,7 +1262,7 @@ mod tests {
         let shape = PeakEstimateShape {
             // AO tensor not modelled by this case.
             nao: 0,
-            need_inv_dielectric: false,
+            inv_dielectric: None,
             naux: 50,
             nocc: 5,
             nvir: 20,

@@ -261,7 +261,7 @@ fn pbe0_uks_stress_matches_fd_rsgdf_ewald_1x1x3() {
 }
 
 #[test]
-#[ignore = "8-point shifted mesh, 2 components x 2 SCFs; needs a quiet box"]
+#[ignore = "correctness: asserts the UKS PBE0 stress matches finite differences on the shifted mesh; was: 8-point shifted mesh, 2 components x 2 SCFs; needs a quiet box"]
 fn pbe0_uks_stress_matches_fd_on_the_monkhorst_pack_mesh() {
     let m = Mesh {
         n: [2, 2, 2],

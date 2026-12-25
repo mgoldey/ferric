@@ -5,7 +5,9 @@
 
 use ferric_core::certificate::{with_anchor_in_scope, Certificate};
 
-use crate::config::{Chi0Backend, Chi0Sparsity, Eigensolver, PdepRpaConfig, QuadratureScheme};
+use crate::config::{
+    Chi0Backend, Chi0Sparsity, Eigensolver, PdepRpaConfig, QuadratureConfig, QuadratureScheme,
+};
 use crate::rs_mp2_rpa::Attenuator;
 use crate::{PdepRpaResult, RpaEnergyRoute, RsMp2RpaConfig};
 
@@ -16,19 +18,30 @@ const EVIDENCE_N_POINTS: [usize; 2] = [6, 40];
 /// Whether `cfg` on `reference` is what the PDEP-RPA anchor's evidence runs: an
 /// RHF reference, all electrons correlated, every dielectric mode kept
 /// (`trunc_thresh <= 0`, the one dense `eigh` of [`Eigensolver::Dense`]), the dense
-/// χ₀, and Gauss-Legendre points at u₀ = 0.5 on the grids of
-/// `EVIDENCE_N_POINTS`.
+/// χ₀, and a frequency grid of `in_evidence_grids`.
 fn in_pdep_anchor_scope(reference: &Certificate, cfg: &PdepRpaConfig) -> bool {
-    let q = &cfg.quadrature;
     reference.capability == "rhf"
         && cfg.frozen_core == 0
         && cfg.trunc_thresh <= 0.0
         && cfg.eigensolver == Eigensolver::Dense
         && cfg.chi0_backend == Chi0Backend::Dense
         && cfg.chi0_sparsity == Chi0Sparsity::Dense
-        && q.scheme == QuadratureScheme::GaussLegendre
-        && q.u0 == 0.5
-        && EVIDENCE_N_POINTS.contains(&q.n_points)
+        && in_evidence_grids(&cfg.quadrature, &EVIDENCE_N_POINTS)
+}
+
+/// The frequency grids the evidence tests compare with PySCF's
+/// Gauss-Legendre ones: the same grid (u₀ = 0.5, one of `n_points`), and the
+/// default elliptic rule against the 40-point reference.
+fn in_evidence_grids(q: &QuadratureConfig, n_points: &[usize]) -> bool {
+    *q == QuadratureConfig::elliptic_default()
+        || (q.scheme == QuadratureScheme::GaussLegendre
+            && q.u0 == 0.5
+            && n_points.contains(&q.n_points))
+}
+
+/// The frequency rule of a run, for its certificate.
+fn quadrature_label(q: &QuadratureConfig) -> String {
+    format!("{:?}, {} points", q.scheme, q.n_points).to_lowercase()
 }
 
 /// PDEP-RPA (`pdep-rpa`) run with `cfg`. The PDEP-RPA energy anchor is
@@ -39,14 +52,10 @@ pub fn pdep_rpa_certificate(
     cfg: &PdepRpaConfig,
     r: &PdepRpaResult,
 ) -> Certificate {
-    let q = &cfg.quadrature;
     let mut c = Certificate::for_post_scf("pdep-rpa", reference)
         .with_ri(aux)
         .with_frozen_core(cfg.frozen_core)
-        .with_approximation(
-            "frequency-quadrature",
-            format!("{:?}, {} points", q.scheme, q.n_points).to_lowercase(),
-        );
+        .with_approximation("frequency-quadrature", quadrature_label(&cfg.quadrature));
     c = with_anchor_in_scope(c, "PDEP-RPA", in_pdep_anchor_scope(reference, cfg))
         .with_route("rpa-energy", r.route.describe());
     // The aux-basis route runs only when every mode is kept, so nothing is
@@ -102,12 +111,8 @@ pub fn exact_drpa_certificate(
     cfg: &PdepRpaConfig,
     r: &PdepRpaResult,
 ) -> Certificate {
-    let q = &cfg.quadrature;
     ferric_scf::certificate::ri_correlation_certificate("drpa", reference, aux, cfg.frozen_core, op)
-        .with_approximation(
-            "frequency-quadrature",
-            format!("{:?}, {} points, u0 = {}", q.scheme, q.n_points, q.u0).to_lowercase(),
-        )
+        .with_approximation("frequency-quadrature", quadrature_label(&cfg.quadrature))
         .with_route("rpa-energy", r.route.describe())
 }
 
@@ -116,10 +121,9 @@ pub fn exact_drpa_certificate(
 /// K (no approximation on the reference certificate), the erf/erfc split at
 /// the default omega (0.420 Angstrom^-1), all electrons correlated, either
 /// formulation, and the dRPA settings of [`in_pdep_anchor_scope`] on the
-/// Gauss-Legendre grids that test runs (20 points, the default, and 40).
+/// grids that test runs (`in_evidence_grids`).
 fn in_rs_mp2_rpa_anchor_scope(reference: &Certificate, cfg: &RsMp2RpaConfig) -> bool {
     let d = &cfg.drpa;
-    let q = &d.quadrature;
     reference.capability == "rhf"
         && reference.approximations.is_empty()
         && cfg.attenuator == Attenuator::Erf
@@ -129,13 +133,11 @@ fn in_rs_mp2_rpa_anchor_scope(reference: &Certificate, cfg: &RsMp2RpaConfig) -> 
         && d.eigensolver == Eigensolver::Dense
         && d.chi0_backend == Chi0Backend::Dense
         && d.chi0_sparsity == Chi0Sparsity::Dense
-        && q.scheme == QuadratureScheme::GaussLegendre
-        && q.u0 == 0.5
-        && RS_EVIDENCE_N_POINTS.contains(&q.n_points)
+        && in_evidence_grids(&d.quadrature, &RS_EVIDENCE_N_POINTS)
 }
 
 /// The quadrature sizes `validation_rs_mp2_rpa_pyscf.rs` compares with
-/// PySCF's `gw.rpa.RPA`: ferric's default 20 points and 40.
+/// PySCF's `gw.rpa.RPA`.
 const RS_EVIDENCE_N_POINTS: [usize; 2] = [20, 40];
 
 /// Range-separated MP2 + long-range RPA (`rs-mp2-rpa`) run with `cfg`. The
@@ -150,7 +152,6 @@ pub fn rs_mp2_rpa_certificate(
         Attenuator::Erf => format!("erf/erfc split, omega = {} Bohr^-1", cfg.omega),
         Attenuator::Terf => format!("terf/terfc split, r0 = {} Bohr", cfg.r0),
     };
-    let q = &cfg.drpa.quadrature;
     let c = Certificate::for_post_scf("rs-mp2-rpa", reference)
         .with_ri(aux)
         .with_frozen_core(cfg.frozen_core)
@@ -160,7 +161,7 @@ pub fn rs_mp2_rpa_certificate(
         )
         .with_approximation(
             "frequency-quadrature",
-            format!("{:?}, {} points", q.scheme, q.n_points).to_lowercase(),
+            quadrature_label(&cfg.drpa.quadrature),
         );
     with_anchor_in_scope(c, "RS-MP2-RPA", in_rs_mp2_rpa_anchor_scope(reference, cfg))
 }
@@ -262,7 +263,7 @@ mod tests {
         let rhf = Certificate::for_method_kind("rhf");
         let base = || PdepRpaConfig {
             trunc_thresh: 0.0,
-            quadrature: crate::config::QuadratureConfig {
+            quadrature: QuadratureConfig {
                 n_points: 40,
                 ..Default::default()
             },
@@ -282,6 +283,9 @@ mod tests {
             m.evidence,
             "crates/ferric-rpa/tests/validation_rpa_gradient.rs"
         );
+        assert!(cert(&rhf, &PdepRpaConfig::default())
+            .measured_error
+            .is_some());
         let mut coarse = base();
         coarse.quadrature.n_points = 6;
         assert!(cert(&rhf, &coarse).measured_error.is_some());
@@ -346,7 +350,11 @@ mod tests {
     #[test]
     fn rs_mp2_rpa_anchor_is_attached_inside_the_evidence_scope_only() {
         let rhf = Certificate::for_method_kind("rhf");
-        let base = RsMp2RpaConfig::default;
+        let base = || {
+            let mut c = RsMp2RpaConfig::default();
+            c.drpa.quadrature = QuadratureConfig::default();
+            c
+        };
         let cert = |reference: &Certificate, cfg: &RsMp2RpaConfig| {
             rs_mp2_rpa_certificate(reference, "cc-pvdz-ri", cfg)
         };
@@ -364,6 +372,10 @@ mod tests {
         };
         let inside = [
             (
+                "the default elliptic grid",
+                with(&|c| c.drpa.quadrature = QuadratureConfig::elliptic_default()),
+            ),
+            (
                 "coupled rings",
                 with(&|c| c.formulation = crate::RsMp2RpaFormulation::CoupledRings),
             ),
@@ -376,6 +388,15 @@ mod tests {
             );
         }
         let outside = [
+            (
+                "elliptic, 12 points",
+                with(&|c| {
+                    c.drpa.quadrature = QuadratureConfig {
+                        n_points: 12,
+                        ..QuadratureConfig::elliptic_default()
+                    }
+                }),
+            ),
             ("omega", with(&|c| c.omega = 0.42)),
             ("terf", with(&|c| c.attenuator = Attenuator::Terf)),
             ("frozen core", with(&|c| c.frozen_core = 1)),

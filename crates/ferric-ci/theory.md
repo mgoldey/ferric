@@ -13,5 +13,5 @@ The derivations, proofs and measurements for `ferric-ci` are in the ferric book 
 | Direct sigma and the Davidson solver | `direct-sigma-davidson` | [`book/src/17-multireference/03-direct-sigma-davidson.md`](../../book/src/17-multireference/03-direct-sigma-davidson.md) | `scripts/ci_rdm_casscf_gradient_sympy.py` | `ci.sigma.split` |
 | Reduced density matrices | `rdms` | [`book/src/17-multireference/04-rdms.md`](../../book/src/17-multireference/04-rdms.md) | `scripts/ci_rdm_casscf_gradient_sympy.py` | `ci.rdm.energy` |
 | Two-step CASSCF | `casscf` | [`book/src/17-multireference/05-casscf.md`](../../book/src/17-multireference/05-casscf.md) | `scripts/ci_rdm_casscf_gradient_sympy.py` | `ci.casscf.ah-hessian`, `ci.casscf.gradient`, `ci.casscf.relaxed-hessian` |
-| SC-NEVPT2 | `nevpt2` | [`book/src/17-multireference/06-nevpt2.md`](../../book/src/17-multireference/06-nevpt2.md) | `scripts/nevpt2_sympy.py` | `ci.nevpt2.classes`, `ci.nevpt2.rdms` |
+| SC-NEVPT2 | `nevpt2` | [`book/src/17-multireference/06-nevpt2.md`](../../book/src/17-multireference/06-nevpt2.md) | `scripts/nevpt2_sympy.py` | `ci.nevpt2.classes`, `ci.nevpt2.orientation`, `ci.nevpt2.rdms` |
 | Notation and conventions | `notation` | [`book/src/00-notation.md`](../../book/src/00-notation.md) | — | — |

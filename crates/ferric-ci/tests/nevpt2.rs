@@ -53,7 +53,7 @@
 
 mod casscf_common;
 
-use casscf_common::{f64s, molecule_text, num, setup_text, workspace_root, EPS};
+use casscf_common::{f64s, molecule_text, num, setup_charged, setup_text, workspace_root, EPS};
 use ferric_ci::nevpt2::{sc_nevpt2, Nevpt2Classes, Nevpt2Config, Nevpt2Reference};
 use ferric_ci::{run_cas_ci, run_casscf, CasCiConfig, CasScfConfig};
 use ferric_core::mol::Molecule;
@@ -494,4 +494,317 @@ fn unsupported_references_are_refused() {
         ..Default::default()
     };
     assert!(Nevpt2Reference::from_casscf(&unconverged, &cas_cfg).is_err());
+}
+
+/// A pseudo-random orthogonal `n x n` matrix (Gram-Schmidt on a linear
+/// congruential sequence).
+fn random_orthogonal(n: usize, seed: u64) -> Array2<f64> {
+    let mut st = seed;
+    let mut q = Array2::from_shape_fn((n, n), |_| {
+        st = st
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((st >> 11) as f64 / (1u64 << 53) as f64) - 0.5
+    });
+    for j in 0..n {
+        // Twice, so that the columns are orthogonal to rounding.
+        for _ in 0..2 {
+            for k in 0..j {
+                let d = q.column(k).dot(&q.column(j));
+                let qk = q.column(k).to_owned();
+                q.column_mut(j).scaled_add(-d, &qk);
+            }
+        }
+        let nrm = q.column(j).dot(&q.column(j)).sqrt();
+        q.column_mut(j).mapv_inplace(|x| x / nrm);
+    }
+    q
+}
+
+/// Molecules with degenerate core or virtual orbitals, `(label, xyz, n_core,
+/// n_active)`: N2 (two virtual pi pairs), NH3
+/// above its `1e` core pair (every class with a core label sees a degenerate
+/// pair), CH4 (virtual t2 triples) and Cl2 (three core and two virtual pi
+/// pairs). Without a fixed orientation `Srs` moves in N2 (2e-8 Ha here) and
+/// CH4 (1e-10), and `Sir` in Cl2 (3e-9).
+fn degenerate_cases() -> Vec<(&'static str, String, usize, usize)> {
+    let turn = 2.0 * std::f64::consts::PI / 3.0;
+    let mut nh3 = "4\n\nN 0 0 0\n".to_string();
+    for k in 0..3 {
+        let (s, c) = (turn * k as f64).sin_cos();
+        nh3 += &format!("H {:.15} {:.15} -0.38\n", 0.94 * c, 0.94 * s);
+    }
+    let d = 0.629;
+    let ch4 =
+        format!("5\n\nC 0 0 0\nH {d} {d} {d}\nH -{d} -{d} {d}\nH {d} -{d} -{d}\nH -{d} {d} -{d}\n");
+    let n2 = "2\n\nN 0 0 0\nN 0 0 1.0977\n".to_string();
+    let cl2 = "2\n\nCl 0 0 0\nCl 0 0 1.99\n".to_string();
+    vec![
+        ("N2 CAS(6,6)", n2, 4, 6),
+        ("NH3 CAS(2,2)", nh3, 4, 2),
+        ("CH4 CAS(6,4)", ch4, 2, 4),
+        ("Cl2 CAS(4,3)", cl2, 15, 3),
+    ]
+}
+
+/// `xyz` turned by the rotation `r`.
+fn turned(xyz: &str, r: &Array2<f64>) -> String {
+    let mut out = String::new();
+    for (k, line) in xyz.lines().enumerate() {
+        if k < 2 {
+            out += &format!("{line}\n");
+            continue;
+        }
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let x = ndarray::arr1(&[1, 2, 3].map(|i| f[i].parse::<f64>().unwrap()));
+        let y = r.dot(&x);
+        out += &format!("{} {:.15} {:.15} {:.15}\n", f[0], y[0], y[1], y[2]);
+    }
+    out
+}
+
+fn assert_same_classes(label: &str, a: &Nevpt2Classes, b: &Nevpt2Classes, bar: f64) {
+    for ((name, x), y) in Nevpt2Classes::NAMES
+        .iter()
+        .zip(a.to_array())
+        .zip(b.to_array())
+    {
+        assert!(
+            (x - y).abs() < bar,
+            "{label} {name}: {x:.13} vs {y:.13}, {:.1e} apart (bar {bar:.0e})",
+            (x - y).abs()
+        );
+    }
+}
+
+/// The energy depends on the core and virtual spaces only, not on the
+/// orbitals that span them on input. The eigenvectors of `F` inside a
+/// degenerate group are otherwise the eigensolver's choice, which follows the
+/// last bits of `F` and with them the BLAS thread count; SC-NEVPT2 is not
+/// invariant to that choice.
+#[test]
+fn degenerate_orbitals_do_not_change_the_energy() {
+    for (label, xyz, nc, na) in degenerate_cases() {
+        let (mol, prep, rhf) = setup_text(&xyz, "6-31g");
+        let ne = mol.nelec() as usize / 2 - nc;
+        let cfg = CasCiConfig {
+            n_active: na,
+            n_elec_active: (ne, ne),
+            active_start: nc,
+            conv_thresh: 1e-10,
+            ..Default::default()
+        };
+        let ci = run_cas_ci(&mol, &prep, &rhf, cfg).unwrap();
+        let run = |c: &Array2<f64>| {
+            let reference = Nevpt2Reference::from_casci(&ci, c, &cfg).unwrap();
+            sc_nevpt2(&mol, &prep, &reference, &Nevpt2Config::default()).unwrap()
+        };
+        let c0 = rhf.mos_r();
+        let base = run(c0);
+        let eps = &base.mo_energy;
+        let pairs = |lo: usize, hi: usize| {
+            (lo + 1..hi)
+                .filter(|&p| (eps[p] - eps[p - 1]).abs() < 1e-7)
+                .count()
+        };
+        let nmo = eps.len();
+        eprintln!(
+            "{label}: degenerate neighbours core {} virtual {}, {:?}",
+            pairs(0, nc),
+            pairs(nc + na, nmo),
+            base.energies
+        );
+        assert!(
+            pairs(nc + na, nmo) >= 2,
+            "{label}: no two degenerate groups"
+        );
+        for seed in 1..5 {
+            let mut c = c0.clone();
+            for (lo, hi) in [(0, nc), (nc + na, nmo)] {
+                let blk = c0.slice(ndarray::s![.., lo..hi]);
+                c.slice_mut(ndarray::s![.., lo..hi])
+                    .assign(&blk.dot(&random_orthogonal(hi - lo, seed)));
+            }
+            let e = run(&c).energies;
+            assert_same_classes(&format!("{label} seed {seed}"), &e, &base.energies, 1e-11);
+        }
+    }
+}
+
+/// Turning the molecule in space does not change the energy: the orientation
+/// of degenerate orbitals follows the molecule, not the axes. Bar: the RHF
+/// orbitals are converged to 1e-10 in the density and the coordinates turned
+/// to 1e-15 Angstrom.
+#[test]
+fn turning_the_molecule_does_not_change_the_energy() {
+    for (label, xyz, nc, na) in degenerate_cases() {
+        let base = casci_nevpt2(&xyz, "6-31g", nc, na);
+        for seed in 1..4 {
+            let e = casci_nevpt2(
+                &turned(&xyz, &random_orthogonal(3, 100 + seed)),
+                "6-31g",
+                nc,
+                na,
+            );
+            assert_same_classes(&format!("{label} turn {seed}"), &e, &base, 1e-9);
+        }
+    }
+}
+
+/// With point-group symmetry on, PySCF orients degenerate orbitals along the
+/// axes of the largest Abelian subgroup. ferric's classes are those, not the
+/// ones PySCF gives without symmetry, where LAPACK picks the orientation.
+#[test]
+fn degenerate_orbitals_match_pyscf_with_symmetry() {
+    let path = workspace_root().join("testdata/reference/nevpt2_symmetry_pyscf.json");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let mut widest = 0.0f64;
+    for s in v["systems"].as_array().unwrap() {
+        let label = s["system"].as_str().unwrap();
+        let n_core = s["symmetry"]["n_core"].as_u64().unwrap() as usize;
+        let n_active = s["n_active"].as_u64().unwrap() as usize;
+        let e = casci_nevpt2(s["xyz"].as_str().unwrap(), "6-31g", n_core, n_active);
+        for (name, got) in Nevpt2Classes::NAMES.iter().zip(e.to_array()) {
+            let want = class(&s["symmetry"]["classes"], name);
+            let plain = class(&s["no_symmetry"]["classes"], name);
+            eprintln!(
+                "{label} {name:6} {got:.13} PySCF symmetry {want:.13} diff {:.1e}, no symmetry {:.1e}",
+                got - want,
+                got - plain
+            );
+            widest = widest.max((plain - want).abs());
+            assert!((got - want).abs() < 1e-9, "{label} {name}: {got} vs {want}");
+        }
+    }
+    assert!(
+        widest > 1e-8,
+        "no class of the reference sees the orientation"
+    );
+}
+
+/// Cyclobutadiene: C at `(+-x, +-y)`, H 1.0805 Angstrom out along the
+/// diagonals.
+fn cyclobutadiene(corners: [[f64; 2]; 4]) -> String {
+    let mut out = "8\n\n".to_string();
+    for [x, y] in corners {
+        let r = x.hypot(y);
+        let h = (r + 1.0805) / r;
+        out += &format!("C {x:.15} {y:.15} 0\nH {:.15} {:.15} 0\n", h * x, h * y);
+    }
+    out
+}
+
+fn rectangle(d: f64) -> String {
+    let (x, y) = (0.725 + d, 0.725 - d);
+    cyclobutadiene([[x, y], [-x, y], [-x, -y], [x, -y]])
+}
+
+/// Benzene, C at 1.395 and H at 2.48 Angstrom from the centre.
+fn benzene() -> String {
+    let mut out = "12\n\n".to_string();
+    for k in 0..6 {
+        let (s, c) = (f64::from(k) * std::f64::consts::FRAC_PI_3).sin_cos();
+        for (el, r) in [("C", 1.395), ("H", 2.48)] {
+            out += &format!("{el} {:.15} {:.15} 0\n", r * c, r * s);
+        }
+    }
+    out
+}
+
+fn about_z(t: f64) -> ndarray::Array2<f64> {
+    let (s, c) = t.sin_cos();
+    ndarray::arr2(&[[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+}
+
+/// CASSCF and SC-NEVPT2 with two active electrons per `n_pairs`:
+/// `(E_CASSCF, classes)`.
+fn cas_nevpt2(
+    (xyz, charge, basis): (&str, i32, &str),
+    n_core: usize,
+    (n_pairs, n_active): (usize, usize),
+) -> (f64, Nevpt2Classes) {
+    let (mol, prep, rhf) = setup_charged(xyz, charge, basis);
+    let cfg = CasScfConfig {
+        n_active,
+        n_elec_active: (n_pairs, n_pairs),
+        n_core,
+        canonicalize: true,
+        ..Default::default()
+    };
+    let cas = run_casscf(&mol, &prep, &rhf, &cfg).unwrap();
+    let reference = Nevpt2Reference::from_casscf(&cas, &cfg).unwrap();
+    let r = sc_nevpt2(&mol, &prep, &reference, &Nevpt2Config::default()).unwrap();
+    let total: f64 = r.energies.to_array().iter().sum();
+    eprintln!("E(CASSCF) {:.10}, E(NEVPT2) {total:.10}", cas.e_total);
+    (cas.e_total, r.energies)
+}
+
+/// The cyclobutadiene dication / 6-31G, CAS(2,3). The neutral square is no
+/// test: its lowest triplet and singlet share the `M_S = 0` determinants, and
+/// the CI start can miss the singlet.
+fn dication(xyz: &str) -> (f64, Nevpt2Classes) {
+    cas_nevpt2((xyz, 2, "6-31g"), 12, (1, 3))
+}
+
+/// A square has two kinds of D2h axes, through the atoms and through the bond
+/// midpoints, and its degenerate `e_g` and `e_u` orbitals give different
+/// energies along them. The geometry picks the kind, whatever the
+/// input axes and the last digits of the coordinates; it is the kind of the
+/// rectangles, so the energy has no step where a rectangle becomes a square.
+#[test]
+fn a_square_molecule_has_one_energy() {
+    let square = rectangle(0.0);
+    let (e_cas, base) = dication(&square);
+    let nudged = square.replacen("0.725", "0.725000001", 1);
+    assert_ne!(nudged, square);
+    let cases = [
+        (
+            "turned 45 degrees",
+            turned(&square, &about_z(std::f64::consts::FRAC_PI_4)),
+        ),
+        ("one atom moved 1e-9 A", nudged),
+        ("rectangle, d = 1e-4 A", rectangle(1e-4)),
+    ];
+    for (label, xyz) in cases {
+        let (e, classes) = dication(&xyz);
+        // The CASSCF energy of the rectangle is quadratic in d: 1.2e-7 Ha here.
+        assert!((e - e_cas).abs() < 2e-7, "{label}: CASSCF {e} vs {e_cas}");
+        let bar = if label.starts_with("rect") {
+            1e-6
+        } else {
+            1e-8
+        };
+        assert_same_classes(label, &classes, &base, bar);
+    }
+}
+
+/// A hexagon also has two kinds of D2h axes, 30 degrees apart: benzene's
+/// `e1g` and `e2u` orbitals take the same one in every orientation.
+#[test]
+fn benzene_has_one_energy() {
+    let (e_cas, base) = cas_nevpt2((&benzene(), 0, "sto-3g"), 19, (2, 4));
+    for t in [std::f64::consts::FRAC_PI_6, 0.5] {
+        let (e, classes) = cas_nevpt2((&turned(&benzene(), &about_z(t)), 0, "sto-3g"), 19, (2, 4));
+        assert!((e - e_cas).abs() < 1e-8, "{t}: CASSCF {e} vs {e_cas}");
+        assert_same_classes(&format!("benzene turned {t:.3}"), &classes, &base, 1e-8);
+    }
+}
+
+/// The limit of the energy at a square depends on the distortion it is taken
+/// along: a rhombus keeps the axes through the atoms. A property of strong
+/// contraction, measured here, not an error bar.
+#[test]
+#[ignore = "a measurement for the book: prints the two limits"]
+fn the_limits_from_a_rectangle_and_a_rhombus_differ() {
+    let r0 = 0.725 * 2.0f64.sqrt();
+    let rhombus = |d: f64| {
+        let (a, b) = (r0 + d, r0 - d);
+        cyclobutadiene([[a, 0.0], [0.0, b], [-a, 0.0], [0.0, -b]])
+    };
+    let total = |xyz: &str| dication(xyz).1.to_array().iter().sum::<f64>();
+    let from_rectangle = total(&rectangle(1e-4));
+    let from_rhombus = [3e-4, 1e-4].map(|d| total(&rhombus(d)));
+    let gap = from_rhombus[1] - from_rectangle;
+    eprintln!("rectangle {from_rectangle:.10}, rhombus {from_rhombus:?}, gap {gap:.3e}");
+    assert!((from_rhombus[0] - from_rhombus[1]).abs() < 0.1 * gap.abs());
 }

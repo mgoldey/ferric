@@ -90,7 +90,7 @@ fn singlet_uks_hessian_equals_the_rks_hessian() {
     }
     let ctx = ParallelContext::default();
     let op = Operator::coulomb();
-    // UKS fits only a named auxiliary basis (unset = exact), so name it.
+    // Unset is exact, so name the fit.
     // f64 RI-J tensor: an f32 tensor's energy surface jitters (~1e-7 Ha
     // between nearby geometries), which a gradient difference amplifies; the
     // analytic Hessian follows whichever precision the SCF recorded.
@@ -212,7 +212,7 @@ fn uks_hessian_matches_fd_of_the_production_gradient() {
             assert!(miss < TOL_HESS_FD, "{name} {xc}: {miss:.3e}");
         }
     }
-    // UKS fits only a named auxiliary basis (unset = exact), so name it.
+    // Unset is exact, so name the fit.
     // f64 RI-J tensor: an f32 tensor's energy surface jitters (~1e-7 Ha
     // between nearby geometries), which a gradient difference amplifies; the
     // analytic Hessian follows whichever precision the SCF recorded.
@@ -246,7 +246,7 @@ fn uks_hessian_matches_fd_at_6_31g() {
             assert!(miss < TOL_HESS_FD, "{name} {xc}: {miss:.3e}");
         }
     }
-    // UKS fits only a named auxiliary basis (unset = exact), so name it.
+    // Unset is exact, so name the fit.
     // f64 RI-J tensor: an f32 tensor's energy surface jitters (~1e-7 Ha
     // between nearby geometries), which a gradient difference amplifies; the
     // analytic Hessian follows whichever precision the SCF recorded.

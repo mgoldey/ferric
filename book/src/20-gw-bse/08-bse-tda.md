@@ -236,7 +236,7 @@ mol = ferric.Molecule.from_xyz("testdata/molecules/water.xyz")
 bs = ferric.BasisSet.bundled("cc-pvdz")
 aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 
-r = ferric.run_bse_tda(mol, bs, aux, n_quad=100, trunc_thresh=0.0)
+r = ferric.run_bse_tda(mol, bs, aux, n_quad=100, u0=0.5, trunc_thresh=0.0)
 homo = r.nocc - 1  # active indices; frozen_core = 0 here
 gap = r.eps_qp[homo + 1] - r.eps_qp[homo]
 print(f"G0W0@HF gap: {gap*HA_EV:.4f} eV")
@@ -297,8 +297,9 @@ isolation test for the kernel layout.
 **Known limits (2026-11-19).** Singlets only, static $W$, no dynamical
 correction, dense. HF starting point only: `run_bse_tda` takes an RHF
 reference and the Python call has no `xc`. The quasiparticle energies come
-from the internal G0W0, which matches PySCF only at `n_quad = 100`,
-`trunc_thresh = 0`; the defaults are coarser. The grade is Smoke: the lowest
+from the internal G0W0, whose agreement with PySCF is recorded at `n_quad = 100`,
+$u_0 = 0.5$ and `trunc_thresh = 0`; the defaults are those of `gw` (48 points at
+$u_0 = 1$, full rank). The grade is Smoke: the lowest
 five singlets match an independent numpy BSE-TDA given the same QP energies.
 The physics has one committed benchmark: BSE-TDA[G0W0@HF] / aug-cc-pVDZ on
 a ten-molecule Thiel-set subset against the QUEST best estimates

@@ -39,14 +39,12 @@
 //! # Quadrature order (convergence table)
 //!
 //! `drpa_frequency_quadrature_convergence_table` prints the error against the
-//! reference at n = 24 … 200 Gauss-Legendre points (u0 = 0.5) for every system
-//! and frozen core, with each order's rounding bar, and asserts the chosen
-//! order. MEASURED (2026-11-14): with every orbital correlated 32 points miss
-//! by up to 1.3e-8 Eh (water/cc-pVDZ) and 4.7e-9 (n-butane/cc-pVDZ), 40 by up
-//! to 9.4e-10; at 48 every row is within 2.7e-10 (n-octane/6-31G, bar
-//! 4.1e-10; every other row ≤ 9.8e-11), and from 64 points on the rounding
-//! grows past the quadrature error (up to 4.0e-9 at 200). Hence
-//! `EXACT_DRPA_QUAD_POINTS = 48`.
+//! reference at n = 4 … 48 points of the elliptic rule for every system and
+//! frozen core, with each order's rounding bar, and asserts the default,
+//! `DEFAULT_RPA_QUAD_POINTS` = 20. The rule's own bound falls by about a
+//! thousand every four points at these gap ranges (2e-8 Eh at 12, 2e-11 at
+//! 16, below 1e-13 at 20 for water/cc-pVDZ), so past 16 points the table shows
+//! the SCF and integral differences between the codes and the rounding.
 //!
 //! # Riccati, plasmon and frequency routes
 //!
@@ -78,8 +76,8 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::drpa_amplitude::{amplitude_drpa, canonical_plasmon_drpa, AmplitudeDrpaConfig};
 use ferric_mp2::rimp2::compute_rpa_intermediates;
 use ferric_rpa::{
-    exact_drpa_config, run_pdep_rpa, run_pdep_rpa_energy, PdepRpaConfig, RpaEnergyRoute,
-    EXACT_DRPA_QUAD_POINTS,
+    config::DEFAULT_RPA_QUAD_POINTS, exact_drpa_config, run_pdep_rpa, run_pdep_rpa_energy,
+    PdepRpaConfig, RpaEnergyRoute,
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -101,7 +99,7 @@ const TOL_E_CORR: f64 = 3e-10;
 /// A reference the route must MISS (the Riccati file's negative-control bar).
 const MUST_MISS: f64 = 1e-6;
 /// The quadrature orders the convergence table walks.
-const TABLE_POINTS: [usize; 10] = [24, 32, 40, 48, 56, 64, 80, 96, 128, 200];
+const TABLE_POINTS: [usize; 10] = [4, 6, 8, 10, 12, 16, 20, 24, 32, 48];
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -261,10 +259,10 @@ fn frequency_route(su: &Setup, frozen_core: usize, n_points: usize) -> f64 {
 /// `σ_k = (2·M + √(M·N))·u·λ_max(iω_k)` (the trace, the LU log-det and the
 /// assembly of `ε̃` from `N = nocc·nvir` pairs), summed in absolute value with
 /// the weights, `(1/2π) Σ_k w_k σ_k`. `λ_max(iω_k)` comes from the full-rank
-/// static route with the per-frequency eigenvalues kept. The weights of the
-/// mapped Gauss-Legendre rule grow without bound towards `ω → ∞`, where every
-/// summand still carries `O(M·u)` absolute rounding, so this bar grows with
-/// the number of points: the reason more points stop helping.
+/// static route with the per-frequency eigenvalues kept. The weights grow with
+/// the frequency, and every summand still carries `O(M·u)` absolute rounding,
+/// so this bar grows with the number of points: the reason more points stop
+/// helping.
 fn rounding_bar(su: &Setup, frozen_core: usize, n_points: usize) -> f64 {
     const U: f64 = f64::EPSILON / 2.0;
     let cfg = PdepRpaConfig {
@@ -299,8 +297,8 @@ fn check_against_reference(system: &str, basis_name: &str, aux_name: &str) {
     let settings = frozen_settings(&r, &su.ctx);
     for &(fc, e_ref, e_ring) in &settings {
         let ctx = format!("{}/fc={fc}", su.ctx);
-        let e = frequency_route(&su, fc, EXACT_DRPA_QUAD_POINTS);
-        let bar = TOL_E_CORR + rounding_bar(&su, fc, EXACT_DRPA_QUAD_POINTS);
+        let e = frequency_route(&su, fc, DEFAULT_RPA_QUAD_POINTS);
+        let bar = TOL_E_CORR + rounding_bar(&su, fc, DEFAULT_RPA_QUAD_POINTS);
         println!(
             "{ctx}: E_c {e:.13} vs reference {e_ref:.13}: |d| {:.2e} (bar {bar:.2e})",
             (e - e_ref).abs()
@@ -353,7 +351,7 @@ fn drpa_frequency_alkane_8_631g_vs_numpy_plasmon() {
 
 /// The quadrature order: error against the reference at each order in
 /// [`TABLE_POINTS`], every system and frozen core, with the rounding bar of
-/// each order on the next line. Asserted: at `EXACT_DRPA_QUAD_POINTS` the
+/// each order on the next line. Asserted: at `DEFAULT_RPA_QUAD_POINTS` the
 /// error is within [`TOL_E_CORR`] plus that order's rounding bar.
 #[test]
 #[ignore = "validation: Exact dRPA (frequency route)"]
@@ -389,7 +387,7 @@ fn drpa_frequency_quadrature_convergence_table() {
             println!("{:<26}{}", format!("{}/fc={fc}", su.ctx), cells(&errs));
             println!("{:<26}{}", "  rounding bar", cells(&bars));
             for ((&n, &e), &b) in TABLE_POINTS.iter().zip(&errs).zip(&bars) {
-                if n == EXACT_DRPA_QUAD_POINTS && e.abs() > TOL_E_CORR + b {
+                if n == DEFAULT_RPA_QUAD_POINTS && e.abs() > TOL_E_CORR + b {
                     misses.push(format!("{}/fc={fc}: n = {n}: error {e:.2e}", su.ctx));
                 }
             }
@@ -478,12 +476,12 @@ fn plasmon_rounding_bar(su: &Setup, frozen_core: usize) -> f64 {
     0.5 * (eig + sums)
 }
 
-/// The frequency route's error bar at `EXACT_DRPA_QUAD_POINTS`: the
+/// The frequency route's error bar at `DEFAULT_RPA_QUAD_POINTS`: the
 /// quadrature error, estimated as the distance to the same route at twice the
 /// points, plus the [`rounding_bar`] of both orders (the estimate carries the
 /// rounding of each, and the value under test the rounding of the first).
 fn quadrature_bar(su: &Setup, frozen_core: usize, e_n: f64) -> f64 {
-    let n = EXACT_DRPA_QUAD_POINTS;
+    let n = DEFAULT_RPA_QUAD_POINTS;
     let e_2n = frequency_route(su, frozen_core, 2 * n);
     (e_n - e_2n).abs()
         + 2.0 * rounding_bar(su, frozen_core, n)
@@ -507,7 +505,7 @@ fn three_routes_agree(su: &Setup, frozen_core: usize) {
     assert!(ric.converged, "{ctx}");
     let plasmon = canonical_plasmon_drpa(&su.mol, &su.obs, &su.dfbs, op, &su.rhf, &ric_cfg)
         .unwrap_or_else(|e| panic!("{ctx}: plasmon failed: {e:?}"));
-    let freq = frequency_route(su, frozen_core, EXACT_DRPA_QUAD_POINTS);
+    let freq = frequency_route(su, frozen_core, DEFAULT_RPA_QUAD_POINTS);
     let b_ric = riccati_residual_bar(su, frozen_core, ric.relres);
     let b_quad = quadrature_bar(su, frozen_core, freq);
     let b_pla = plasmon_rounding_bar(su, frozen_core);

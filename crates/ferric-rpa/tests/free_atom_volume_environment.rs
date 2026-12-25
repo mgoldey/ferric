@@ -127,7 +127,9 @@ fn free_atom_volume_solves_exact_sr_runs_on_the_fitted_route() {
     let ctx = ParallelContext::default();
     let bs = basis::bundled("6-31g").expect("6-31g");
     let op = Operator::coulomb();
-    let fitted = base().with_xc("HYB_GGA_XC_WB97X");
+    let fitted = base()
+        .with_xc("HYB_GGA_XC_WB97X")
+        .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk());
     let mut link = fitted.clone();
     link.rsh_sr_exchange = ferric_scf::RshSrExchange::Link;
     let mut hf = fitted.clone();

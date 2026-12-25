@@ -92,7 +92,8 @@ read the `result` record ([Run logs](run-logs.md)).
    results bit-identical across thread counts.
 5. **Under-converged density.** `energy_conv` alone doesn't converge the
    density. Correlation energies and properties inherit the full first-order
-   density error. E_HF doesn't, because it's variational. Set `density_conv`.
+   density error. E_HF doesn't, because it's variational. `density_conv` is the
+   key that converges it (default 1e-8 for a correlated energy).
 6. **Serialize QM jobs.** Two concurrent ferric runs slow each other by more
    than half. Measured: a pair of them pushed a single point that normally
    takes seconds past a 15-minute timeout. Each run wants all the cores and
@@ -159,7 +160,7 @@ program or an MD code. The QM is the product.
 
 Its analytic Hessian covers RHF, UHF, ROHF and RKS/UKS LDA/GGA (other
 frequencies are finite differences of the gradient). Frequency runs report ideal-gas
-thermochemistry; set `[frequencies] symmetry_number`, which is not detected. Transition-state search and IRC are Python-only and closed-shell only
+thermochemistry, with the rotational symmetry number counted from the geometry. Transition-state search and IRC are Python-only and closed-shell only
 ([Golden paths](applications.md) Step 5). If a task asks for something ferric
 can't do, such as designing mutations or predicting ΔΔG, say so instead of
 approximating it with something adjacent.

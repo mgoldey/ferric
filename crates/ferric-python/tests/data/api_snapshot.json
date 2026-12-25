@@ -15,6 +15,9 @@
     "newton_iterations": {
      "kind": "attribute"
     },
+    "nonpositive_roots": {
+     "kind": "attribute"
+    },
     "products": {
      "kind": "attribute"
     },
@@ -1606,6 +1609,9 @@
     "nocc": {
      "kind": "attribute"
     },
+    "nonpositive_roots": {
+     "kind": "attribute"
+    },
     "nvir": {
      "kind": "attribute"
     },
@@ -2734,7 +2740,7 @@
        "name": "pressure"
       },
       {
-       "default": "1",
+       "default": "None",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "symmetry_number"
       }
@@ -4645,6 +4651,9 @@
     "n_nlc_points": {
      "kind": "attribute"
     },
+    "reference": {
+     "kind": "attribute"
+    },
     "rhf_energy": {
      "kind": "attribute"
     },
@@ -4901,6 +4910,9 @@
      "kind": "attribute"
     },
     "mp2_corr": {
+     "kind": "attribute"
+    },
+    "reference": {
      "kind": "attribute"
     },
     "scf_jk": {
@@ -7361,6 +7373,9 @@
     "n_roots": {
      "kind": "attribute"
     },
+    "nonpositive_roots": {
+     "kind": "attribute"
+    },
     "omega": {
      "kind": "attribute"
     },
@@ -8482,6 +8497,24 @@
    }
   ],
   "build_info": [],
+  "canonical_orbitals": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis_set"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fock"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "c_block"
+   }
+  ],
   "cdft_coupling": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -8900,6 +8933,21 @@
     "name": "disk_free"
    }
   ],
+  "default_scf_jk": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "reference"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis"
+   },
+   {
+    "default": "'energy'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "task"
+   }
+  ],
   "dense_from_operator": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -8967,6 +9015,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "grid_partition"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "functional"
    }
   ],
   "dielectrics_over_channels": [
@@ -9171,6 +9224,20 @@
     "default": "0.0",
     "kind": "KEYWORD_ONLY",
     "name": "beta"
+   }
+  ],
+  "elliptic_quadrature": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "n_quad"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "emin"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "emax"
    }
   ],
   "empty_shell_pairs": [
@@ -9712,6 +9779,18 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "result"
+   }
+  ],
+  "matched_jk_auxbasis": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis"
+   }
+  ],
+  "matched_ri_auxbasis": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis"
    }
   ],
   "mbd_rsscs_energy": [
@@ -10420,6 +10499,17 @@
     "name": "i"
    }
   ],
+  "rotational_symmetry_number": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "tol"
+   }
+  ],
   "route_capabilities": [],
   "row_panels_gemm_acc": [
    {
@@ -10492,6 +10582,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -10576,6 +10667,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -10774,6 +10866,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -10856,6 +10949,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_bse_full": [
@@ -10868,6 +10971,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -11000,6 +11104,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "df_j_aux"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "df_k_aux"
    }
   ],
   "run_bse_tda": [
@@ -11012,6 +11126,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -11144,6 +11259,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "df_j_aux"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "df_k_aux"
    }
   ],
   "run_casci": [
@@ -11337,6 +11462,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -11391,6 +11517,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -11485,6 +11612,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -11721,6 +11849,21 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "stability_max_subspace"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grid_prune"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grid_weight_cut"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grid_partition"
    }
   ],
   "run_dft": [
@@ -12023,6 +12166,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -12095,6 +12239,26 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "df_j_aux"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "df_k_aux"
    }
   ],
   "run_drpa": [
@@ -12107,6 +12271,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -12206,6 +12371,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -12325,6 +12491,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "sr_column_rotation"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_drpa_kpts": [
@@ -12416,6 +12592,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "gdf_omega"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_drpa_scan": [
@@ -12501,6 +12687,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -12891,6 +13078,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_gw": [
@@ -12903,6 +13100,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -13311,6 +13509,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -13405,6 +13604,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -13514,6 +13714,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -13673,6 +13874,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "sr_column_rotation"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_mp2_kpts": [
@@ -13754,6 +13965,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "gdf_omega"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_mp2_v": [
@@ -13766,6 +13987,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -13873,6 +14095,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_mp2_v_scan": [
@@ -13977,6 +14209,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -14272,6 +14505,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -14699,6 +14933,31 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "g_max_thresh"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "g_rms_thresh"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "trust_radius"
    }
   ],
   "run_optimize_qmmm": [
@@ -14859,6 +15118,21 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "g_max_thresh"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "g_rms_thresh"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "trust_radius"
    }
   ],
   "run_pdep_rpa": [
@@ -14871,6 +15145,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -15203,6 +15478,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "memory_budget_gb"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "df_j_aux"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "df_k_aux"
    }
   ],
   "run_rhf": [
@@ -15522,6 +15807,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "sr_column_rotation"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_rhf_kpts": [
@@ -15610,6 +15905,16 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "with_stress"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_rimp2": [
@@ -15622,6 +15927,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -15884,6 +16190,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "reference"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_rks_gamma": [
@@ -15987,6 +16303,16 @@
     "default": "0.0",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "neighbour_switch"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_rks_kpts": [
@@ -16099,6 +16425,16 @@
     "default": "0.0",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "neighbour_switch"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_rohf": [
@@ -16373,6 +16709,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "sr_column_rotation"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_rohf_kpts": [
@@ -16466,6 +16812,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "gdf_omega"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_roks": [
@@ -16793,6 +17149,16 @@
     "default": "0.0",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "neighbour_switch"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_roks_kpts": [
@@ -16915,6 +17281,16 @@
     "default": "0.0",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "neighbour_switch"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_rpax": [
@@ -16955,6 +17331,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -17067,6 +17444,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "n_quad"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_saddle": [
@@ -17169,6 +17556,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -17273,6 +17661,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -17382,6 +17771,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -17539,6 +17929,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "df_j_aux"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "df_k_aux"
    }
   ],
   "run_tdhf_static_polarizability": [
@@ -17637,6 +18037,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "df_j_aux"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "df_k_aux"
    }
   ],
   "run_terfc_rimp2": [
@@ -17649,6 +18059,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -17743,6 +18154,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -17895,6 +18307,11 @@
     "default": "None",
     "kind": "KEYWORD_ONLY",
     "name": "df_k_aux"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "scf_mom_after_iter"
    }
   ],
   "run_u_pdep_rpa": [
@@ -17907,6 +18324,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -18019,6 +18437,11 @@
     "default": "False",
     "kind": "KEYWORD_ONLY",
     "name": "energy_only"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "scf_mom_after_iter"
    }
   ],
   "run_u_rpax": [
@@ -18031,6 +18454,7 @@
     "name": "basis_set"
    },
    {
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "auxbasis"
    },
@@ -18392,6 +18816,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "sr_column_rotation"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_uhf_kpts": [
@@ -18485,6 +18919,16 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "with_stress"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_uks": [
@@ -18837,6 +19281,16 @@
     "default": "0.0",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "neighbour_switch"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_uks_kpts": [
@@ -18954,6 +19408,16 @@
     "default": "0.0",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "neighbour_switch"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_ang"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "omega_bohr"
    }
   ],
   "run_vv10_variants": [

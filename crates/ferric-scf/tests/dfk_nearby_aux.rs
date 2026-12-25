@@ -16,8 +16,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::operator::Operator;
 use ferric_scf::df_k_nearby::resolve_nearby_tol;
 use ferric_scf::df_pair::local::{
-    override_local_force_for_test, override_local_tol_for_test,
-    override_local_untruncated_for_test, pivoted_cholesky_of_factor,
+    override_local_tol_for_test, override_local_untruncated_for_test, pivoted_cholesky_of_factor,
 };
 use ferric_scf::df_pair::PairMajor;
 use ferric_scf::options::AuxBasis;
@@ -294,7 +293,9 @@ fn separated_fragments_lose_what_they_lose_alone() {
 
 /// Energies through the SCF set-up. The energy functional lies above the
 /// global fit's for every density, so the converged energy does too; the cap
-/// is the tolerance times the exchange fraction (1 here, per spin for UHF).
+/// is the tolerance times the exchange fraction (1 here, per spin for UHF). At
+/// 14 waters the route costs more than the global fit; it runs because it was
+/// asked for.
 #[test]
 fn hartree_fock_energies_lie_above_the_global_fit_by_at_most_the_tolerance() {
     let xyz = chain(14);
@@ -308,8 +309,6 @@ fn hartree_fock_energies_lie_above_the_global_fit_by_at_most_the_tolerance() {
         .with_ri_k_local_aux(false);
     let tol = 1e-5;
     let _t = override_local_tol_for_test(None);
-    // The chain is shorter than the gate asks for.
-    let _f = override_local_force_for_test(true);
     let near = base.clone().with_ri_k_local(tol).with_ri_k_local_aux(true);
 
     let s = system(&xyz);
@@ -337,17 +336,6 @@ fn hartree_fock_energies_lie_above_the_global_fit_by_at_most_the_tolerance() {
     assert!(de > 1e-9 && de <= tol, "UHF: {de:e}");
 }
 
-/// The gate reads the geometry only: a chain pays, a compact block and a
-/// short chain do not.
-#[test]
-fn only_extended_molecules_take_the_nearby_fit() {
-    let pays = |xyz: &str| nearby(&system(xyz), 1e-6, usize::MAX).pays();
-    assert!(pays(&chain(48)));
-    assert!(!pays(&chain(16)));
-    let block = (0..27).map(|k| [k / 9, k / 3 % 3, k % 3].map(|v| SPACING * v as f64));
-    assert!(!pays(&waters(block)));
-}
-
 /// A run that will need response K says so, and then keeps the global fit.
 #[test]
 fn second_order_runs_keep_the_global_fit() {
@@ -362,7 +350,6 @@ fn second_order_runs_keep_the_global_fit() {
     let (op, s) = (Operator::coulomb(), system(&xyz));
     let bounds = SchwarzBounds::compute(op, &s.obs).unwrap();
     let mol = Molecule::parse_xyz(&xyz, 0, 1).unwrap();
-    let _f = override_local_force_for_test(true);
     let base = newton
         .with_density_conv(1e-7)
         .with_df_j_aux(AuxBasis::parse(AUX).unwrap())

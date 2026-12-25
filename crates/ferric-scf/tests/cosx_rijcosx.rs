@@ -2,7 +2,7 @@
 //! `sgx` COSX grid, and the final-grid pass.
 //!
 //! RIJCOSX is what `k_builder = "cosx"` does whenever an RI-J aux basis is
-//! active (named, or auto-defaulted for a functional): J from `DfJ`, K from
+//! active: J from `DfJ`, K from
 //! COSX (Neese et al. 2009; ORCA RIJCOSX; Psi4 DFDIRJ+COSX). Before it, any
 //! active DF switched COSX off.
 //!
@@ -218,7 +218,7 @@ fn seeded(c: &RhfConfig, seed: &Array2<f64>) -> RhfConfig {
 // Dispatch
 // ---------------------------------------------------------------------------
 
-/// `k_builder = "cosx"` stays COSX under RI-J (named or auto-defaulted) and is
+/// `k_builder = "cosx"` stays COSX with or without RI-J and is
 /// refused next to a NAMED df_k_aux. Fails if the old rule (any DF switches
 /// COSX off) is restored, or if the conflict is resolved silently.
 #[test]
@@ -226,7 +226,7 @@ fn rijcosx_dispatch_rules() {
     let named_j = cfg(None, true, Some(cosx_exact()));
     assert!(scf_exchange_is_cosx(&named_j, false).unwrap());
     assert!(scf_exchange_is_cosx(&named_j, true).unwrap());
-    // B3LYP with the RHF auto-defaults (df_j_aux / df_k_aux unset): RIJCOSX.
+    // B3LYP with nothing else named: exact J, COSX exchange.
     let auto = RhfConfig::default()
         .with_k_builder(ferric_scf::options::KBuilderKind::Cosx)
         .with_xc("B3LYP");
@@ -373,11 +373,11 @@ fn rijcosx_energy_is_rij_plus_the_cosx_error_uhf() {
     separation_case("HO2/6-31G UHF", corners);
 }
 
-/// The B3LYP auto-default: `k_builder = "cosx"` with df_j_aux/df_k_aux UNSET
-/// must equal the explicitly-named RIJCOSX run bit for bit (the auto-default
-/// RI-J is on, the auto-default RI-K is replaced by COSX).
+/// `k_builder = "cosx"` on a functional with df_j_aux/df_k_aux unset is exact J
+/// with COSX exchange, bit for bit the run that names `""` for both; the fits
+/// of a Kohn-Sham optimization turn it into RIJCOSX.
 #[test]
-fn b3lyp_auto_default_is_rijcosx() {
+fn b3lyp_cosx_builds_exact_j_unless_a_fit_is_named() {
     let mol = mol_of(WATER, 1);
     let auto = RhfConfig::default()
         .with_k_builder(ferric_scf::options::KBuilderKind::Cosx)
@@ -388,18 +388,20 @@ fn b3lyp_auto_default_is_rijcosx() {
         .with_max_iter(300);
     let named = auto
         .clone()
-        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(JK).unwrap())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
         .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
     let a = solve_r(&mol, "sto-3g", &auto);
     let b = solve_r(&mol, "sto-3g", &named);
     println!("B3LYP auto {:.12} named {:.12}", a.energy, b.energy);
     assert_eq!(a.energy.to_bits(), b.energy.to_bits());
-    let route = a.df_jk.as_ref().expect("RI-J route recorded");
+    assert!(a.df_jk.is_none(), "{:?}", a.df_jk);
+    let c = solve_r(&mol, "sto-3g", &auto.with_ks_fits());
+    let route = c.df_jk.as_ref().expect("RI-J route recorded");
     assert_eq!(
         route.j_aux.as_ref().map(ferric_scf::FitBasis::label),
         Some(JK)
     );
-    assert!(route.k_aux.is_none(), "COSX replaced the RI-K auto-default");
+    assert!(route.k_aux.is_none(), "COSX supplies the exchange");
 }
 
 // ---------------------------------------------------------------------------
@@ -741,7 +743,7 @@ fn geometry_drivers_drop_the_final_pass() {
 /// FD(E_scf)|`, the size of the inconsistency (a) accepts by not pairing its
 /// gradient with E_final. Asserts only that (a) is the derivative of E_scf.
 #[test]
-#[ignore = "measurement: 36 SCFs with a final pass"]
+#[ignore = "correctness: asserts the final-pass gradient is the derivative of E_scf; was: measurement: 36 SCFs with a final pass"]
 fn final_pass_gradient_options_measured() {
     let basis = "6-31g";
     let mol = mol_of(WATER, 1);

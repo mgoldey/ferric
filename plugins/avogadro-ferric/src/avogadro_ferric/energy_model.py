@@ -84,7 +84,8 @@ def serve(bootstrap: dict, stream=None, compute=None) -> None:
     engine.ferric()  # import now, not inside the first timed request
     natoms = len(job.numbers)
     print(
-        f"[avogadro-ferric] energy model {job.label}, {natoms} atoms", file=sys.stderr
+        f"[avogadro-ferric] energy model {job.label}, {natoms} atoms, {job.integrals}",
+        file=sys.stderr,
     )
 
     last_coords: np.ndarray | None = None

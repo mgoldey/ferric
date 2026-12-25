@@ -48,6 +48,8 @@ pub mod dispersion;
 pub mod dlpno_rpa;
 /// Imaginary-frequency quadrature evaluation and RPA correlation energy.
 pub mod energy;
+/// `ε̃(iω)⁻¹ − I` per quadrature node on the tensor store (memory or disk).
+pub mod inverse_dielectric;
 /// The panel-outer frequency loop: one dielectric accumulator per frequency
 /// over the ov panels of `B(P|ia)` from any source (memory, disk, recomputed).
 pub mod panel_freq;
@@ -112,7 +114,6 @@ pub use energy_route::{
     aux_route_charge, aux_route_charge_bytes, aux_route_charge_bytes_on, aux_route_charge_on,
     exact_drpa_config, run_pdep_rpa_energy, run_pdep_rpa_energy_from_intermediates,
     run_pdep_rpa_energy_on, run_u_pdep_rpa_energy, run_u_pdep_rpa_energy_on, RpaEnergyRoute,
-    EXACT_DRPA_QUAD_POINTS,
 };
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -122,6 +123,7 @@ use ferric_mp2::omega_ri::RiFit;
 use ferric_mp2::rimp2::compute_rpa_intermediates_fitted;
 use ferric_scf::occupations::{refuse_ungapped, ungapped};
 use ferric_scf::{PreparedAux, ScfResult};
+use ferric_tensors::store::Tier;
 use ndarray::{Array1, Array2};
 
 pub use config::{Chi0Backend, Chi0Sparsity, Eigensolver, PdepRpaConfig};
@@ -129,6 +131,8 @@ pub use dispersion::{
     casimir_polder_c6, pdep_dynamic_polarizability, ts_dynamic_polarizability, C6Result,
     DispersionPartition, DynamicPolarizability,
 };
+pub use inverse_dielectric::{DielectricNodes, InverseDielectric};
+
 pub use exchange_variants::{
     rpax_on_uhf, rpax_peak_bytes, rpax_peak_bytes_dims, rpax_preflight_uhf, run_rpa_variants,
     run_rpax, ChannelStability, RingIntegrals, RingProblem, RpaVariant, RpaVariantsConfig,
@@ -365,7 +369,7 @@ pub struct PdepRpaResult {
     /// Σ_c: the diagonal `eigenvalues_freq` weights are computed in a per-ω
     /// rotated eigenbasis and are NOT consistent with the static B̃ projection,
     /// so the GW self-energy must use these full matrices instead.
-    pub inv_dielectric_freq: Option<Vec<Array2<f64>>>,
+    pub inv_dielectric_freq: Option<InverseDielectric>,
     /// RI-dRPA sanity-check energy (None unless run_diagnostics=true).
     pub e_rpa_dft_diag: Option<f64>,
     /// Whether the static eigensolve gave eigenpairs
@@ -441,6 +445,8 @@ pub(crate) struct RpaPoolCharge {
     allowance: energy::PanelAllowance,
     /// Rows and columns of `B(P|ia)`.
     b_shape: (usize, usize),
+    /// Where the inverse-dielectric matrices go.
+    stack: Tier,
 }
 
 impl RpaPoolCharge {
@@ -465,6 +471,7 @@ impl RpaPoolCharge {
             nominal_scratch,
             allowance,
             b_shape: (shape.naux, shape.nocc.saturating_mul(shape.nvir)),
+            stack: shape.inv_dielectric.unwrap_or(Tier::Memory),
         }
     }
 
@@ -590,7 +597,7 @@ pub(crate) fn closed_shell_charge(
         // Read the live flag, not a constant: under it the per-frequency
         // inverse-dielectric stack is RETAINED, so n_quad multiplies peak bytes
         // instead of only wall time. ferric_gw sets this for every GW method.
-        need_inv_dielectric: config.need_inv_dielectric_freq,
+        inv_dielectric: config.need_inv_dielectric_freq.then_some(Tier::Memory),
     };
     // Charge the per-worker scratch at the width the frequency loop will
     // allocate. Under a SET budget (config, kwarg or environment) the panel
@@ -600,13 +607,56 @@ pub(crate) fn closed_shell_charge(
     // (auto-detected) runs keep the full width. The Laplace-chi0 loop is
     // never panelled: full width, and the allowance bounds its workers only.
     let resolved = ferric_core::memory::resolve_budget(config.memory_budget_bytes);
-    let (charge, allowance) = closed_shell_charge_of(
-        shape,
-        planes,
-        frequency_loop_is_panelled(config),
-        (resolved.bytes, resolved.explicit_bytes()),
+    let at = |shape| {
+        closed_shell_charge_of(
+            shape,
+            planes,
+            frequency_loop_is_panelled(config),
+            (resolved.bytes, resolved.explicit_bytes()),
+        )
+    };
+    let (charge, allowance) = at(shape);
+    if shape.inv_dielectric.is_none() {
+        return Ok((shape, charge, allowance));
+    }
+    let width = energy::panel_width(
+        n_keep,
+        nocc * nvir,
+        energy::panel_sizing_workers(),
+        allowance,
     );
+    let shape = budget::PeakEstimateShape {
+        inv_dielectric: Some(stack_tier(
+            shape,
+            (
+                charge.total,
+                charge.persistent.saturating_add(charge.drpa_hard),
+                resolved.bytes,
+            ),
+            (width, nocc * nvir),
+        )?),
+        ..shape
+    };
+    let (charge, allowance) = at(shape);
     Ok((shape, charge, allowance))
+}
+
+/// Where the inverse-dielectric matrices of a run of `shape` go, given what the
+/// run needs with all of them in memory: `total` bytes at its peak, `hard` of
+/// them reserved from the pool (the persistent planes and the static eigensolve
+/// beside them), and an occupied-virtual panel of `width`
+/// of `nov` columns. They stay when that fits the budget and the pool and leaves
+/// the panel at least one block of the dielectric's sum, below which the last
+/// digits would follow the budget.
+fn stack_tier(
+    shape: budget::PeakEstimateShape,
+    (total, hard, budget_bytes): (usize, usize, usize),
+    (width, nov): (usize, usize),
+) -> Result<Tier, FerricError> {
+    let room = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
+    let fits =
+        total <= budget_bytes && hard <= room && width >= nov.min(sternheimer::SYRK_SUM_BLOCK);
+    inverse_dielectric::placement((shape.n_quad, shape.n_keep), fits)
 }
 
 /// [`closed_shell_charge`] of a shape: the charge at the panel width the
@@ -778,16 +828,11 @@ pub fn run_pdep_rpa_on(
 /// 3-index quantities outside the dressed `b_ov` (the Boys-screened chi0
 /// recomputes its own fit), so a non-Coulomb fit can never be silently
 /// mixed with a Coulomb one.
-fn check_fit_supported(
-    fit: &RiFit,
-    config: &PdepRpaConfig,
-    natoms: usize,
-    who: &str,
-) -> Result<(), FerricError> {
+fn check_fit_supported(fit: &RiFit, config: &PdepRpaConfig, who: &str) -> Result<(), FerricError> {
     if fit.is_coulomb() {
         return Ok(());
     }
-    if !matches!(config.chi0_sparsity.resolve(natoms), Chi0Sparsity::Dense) {
+    if !matches!(config.chi0_sparsity, Chi0Sparsity::Dense) {
         return Err(FerricError::General(format!(
             "{who}: the {} fit supports chi0_sparsity = dense only (the Boys-screened chi0 \
              builds its own Coulomb-fitted 3-index tensor)",
@@ -841,7 +886,7 @@ pub fn run_pdep_rpa_fitted(
     fit: &RiFit,
 ) -> Result<PdepRpaResult, FerricError> {
     ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
-    check_fit_supported(fit, config, mol.atoms.len(), "PDEP-RPA")?;
+    check_fit_supported(fit, config, "PDEP-RPA")?;
     // Bound at FUNCTION scope: the planes stay resident through
     // `compute_rpa_intermediates` and the whole
     // `run_pdep_rpa_from_intermediates` solve below.
@@ -873,7 +918,15 @@ pub fn run_pdep_rpa_fitted(
     )?;
     _t_setup.end();
     let freq = pool_charge.reserve_drpa_phase()?;
-    run_pdep_rpa_from_intermediates_panelled(&inter, mol, obs, dfbs, op, rhf, (config, freq))
+    run_pdep_rpa_from_intermediates_panelled(
+        &inter,
+        mol,
+        obs,
+        dfbs,
+        op,
+        rhf,
+        (config, freq, pool_charge.stack),
+    )
 }
 
 /// Output of the static eigensolve stage (Steps 1-5 of
@@ -953,36 +1006,9 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     // per-orbital aux-row screening). Only used by the static
     // eigensolve when `chi0_sparsity = BoysScreened`. The
     // energy integration still uses the dense b_ov path for correctness.
-    // Resolve Auto → Dense/BoysScreened by atom count (boys-screening-crossover).
-    let resolved_sparsity = config.chi0_sparsity.resolve(mol.atoms.len());
-    if let Chi0Sparsity::Auto {
-        boys_thresh,
-        atom_cutoff,
-        ..
-    } = config.chi0_sparsity
-    {
-        let picked = match resolved_sparsity {
-            Chi0Sparsity::BoysScreened {
-                thresh,
-                dist_cutoff,
-            } => {
-                format!("BoysScreened{{{thresh:e}, dist_cutoff {dist_cutoff}}}")
-            }
-            _ => "Dense".to_string(),
-        };
-        let cmp = if mol.atoms.len() >= atom_cutoff {
-            "≥"
-        } else {
-            "<"
-        };
-        eprintln!(
-            "chi0_sparsity auto: {} atoms {cmp} cutoff {atom_cutoff} → {picked} (boys_thresh {boys_thresh:e})",
-            mol.atoms.len()
-        );
-    }
     let _t_screen_build =
         crate::timing::Stage::start("pdep:boys_screen_build(localize+screened_3idx)");
-    let screened_bov_opt: Option<ScreenedBov> = match resolved_sparsity {
+    let screened_bov_opt: Option<ScreenedBov> = match config.chi0_sparsity {
         Chi0Sparsity::Dense => None,
         Chi0Sparsity::BoysScreened {
             thresh,
@@ -1000,9 +1026,6 @@ pub(crate) fn run_pdep_rpa_eigensolve(
             )?;
             Some(sb)
         }
-        // `resolve` never returns Auto; this arm is unreachable but keeps the
-        // match exhaustive without a catch-all that could hide a future variant.
-        Chi0Sparsity::Auto { .. } => unreachable!("resolve() collapses Auto"),
     };
     _t_screen_build.end();
 
@@ -1075,7 +1098,8 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     let eigenpotentials_aux = inter.v_inv_sqrt.t().dot(&eigenvectors);
 
     // Step 5: Build quadrature grid.
-    let (quad_freqs, quad_weights) = quadrature::build_quadrature(&config.quadrature);
+    let grid = quadrature::build_quadrature(&config.quadrature, &[(&eps_occ, &eps_vir)])?;
+    let (quad_freqs, quad_weights) = (grid.freqs, grid.weights);
 
     Ok(EigensolveStage {
         eigenvectors,
@@ -1138,12 +1162,17 @@ pub fn run_pdep_rpa_from_intermediates(
         dfbs,
         op,
         rhf,
-        (config, config.memory_budget_bytes.into()),
+        (
+            config,
+            config.memory_budget_bytes.into(),
+            inverse_dielectric::placement((config.quadrature.n_points, inter.naux), true)?,
+        ),
     )
 }
 
 /// [`run_pdep_rpa_from_intermediates`] with the frequency loop's panel sized
-/// by `freq` instead of `config.memory_budget_bytes`. A caller that holds
+/// by `freq` instead of `config.memory_budget_bytes`, and the inverse-dielectric
+/// matrices, when asked for, kept at `stack`. A caller that holds
 /// planes beside the dRPA (the rs-mp2-rpa scan) passes what the budget leaves
 /// after them ([`budget::panel_budget_beside`]); everything else (the
 /// eigensolve, the stage-seam check) still reads `config`.
@@ -1154,7 +1183,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
     dfbs: &PreparedBasis,
     op: Operator,
     rhf: &ScfResult,
-    (config, freq): (&PdepRpaConfig, energy::PanelAllowance),
+    (config, freq, stack): (&PdepRpaConfig, energy::PanelAllowance, Tier),
 ) -> Result<PdepRpaResult, FerricError> {
     ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
     let b_ov = &inter.b_ov;
@@ -1232,8 +1261,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
     // Step 6b: Per-frequency full inverse-dielectric matrices in the PDEP basis
     // (for the GW self-energy; not needed by the RPA energy). Only the dense
     // (non-Laplace) χ₀ path is wired here. Gated on `need_inv_dielectric_freq`
-    // so energy-only runs never materialize the nquad × M² stack (~1.85 GB at
-    // dimer/aTZ scale) — GW/BSE/property callers set the flag (M9).
+    // so energy-only runs never form them; GW/BSE/property callers set the flag.
     let inv_dielectric_freq = match (
         config.need_inv_dielectric_freq,
         stage.laplace_chi0_quad.as_ref(),
@@ -1244,7 +1272,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
             &eps_occ,
             &eps_vir,
             &quad_freqs,
-            freq,
+            (freq, stack),
         )?),
         (true, Some(_)) => return Err(FerricError::General(
             "PDEP-RPA: need_inv_dielectric_freq cannot be honoured on the Laplace chi0_backend \
@@ -1439,7 +1467,7 @@ pub fn run_pdep_rpa_from_parts(
     }
 
     // Molecular-style ceiling check (no AO tensor on this path).
-    let est = budget::estimate_peak_bytes(budget::PeakEstimateShape {
+    let shape = |tier: Option<Tier>| budget::PeakEstimateShape {
         naux,
         nocc,
         nvir,
@@ -1448,12 +1476,23 @@ pub fn run_pdep_rpa_from_parts(
         n_keep: naux,
         grid: None,
         nao: 0,
-        need_inv_dielectric: config.need_inv_dielectric_freq,
-    });
+        inv_dielectric: tier,
+    };
+    let budget_bytes = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
+    let in_memory = budget::estimate_peak_bytes(shape(Some(Tier::Memory)));
+    let stack = if config.need_inv_dielectric_freq {
+        inverse_dielectric::placement(
+            (config.quadrature.n_points, naux),
+            in_memory <= budget_bytes,
+        )?
+    } else {
+        Tier::Memory
+    };
+    let est = budget::estimate_peak_bytes(shape(config.need_inv_dielectric_freq.then_some(stack)));
     ferric_core::memory::check_alloc(
         &format!("PDEP-RPA (from parts) preflight (naux={naux}, nocc={nocc}, nvir={nvir})"),
         est,
-        ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
+        budget_bytes,
     )?;
 
     // Eigensolve: the (`Eigensolver::Dense`, dense χ₀) arm, verbatim.
@@ -1468,7 +1507,8 @@ pub fn run_pdep_rpa_from_parts(
     // c = Fᵀ·u, the ONE `RpaIntermediates::v_inv_sqrt` convention (#573) —
     // the same back-transform as `run_pdep_rpa_eigensolve`. (`F·u` is correct only for an untransposed RS-GDF map.)
     let eigenpotentials_aux = inter.v_inv_sqrt.t().dot(&eigenvectors);
-    let (quad_freqs, quad_weights) = quadrature::build_quadrature(&config.quadrature);
+    let grid = quadrature::build_quadrature(&config.quadrature, &[(eps_occ, eps_vir)])?;
+    let (quad_freqs, quad_weights) = (grid.freqs, grid.weights);
 
     let logdet_ok = !config.need_eigenvalues_freq && !config.need_inv_dielectric_freq;
     let (e_rpa, eigenvalues_freq) = if logdet_ok {
@@ -1502,7 +1542,7 @@ pub fn run_pdep_rpa_from_parts(
             eps_occ,
             eps_vir,
             &quad_freqs,
-            config.memory_budget_bytes.into(),
+            (config.memory_budget_bytes.into(), stack),
         )?)
     } else {
         None
@@ -1595,11 +1635,10 @@ pub(crate) fn refuse_ungapped_spins(spins: [(&[f64], &[f64]); 2]) -> Result<(), 
 ///
 /// # Refused (config honesty: errors, never silent)
 ///
-/// * `chi0_sparsity = BoysScreened`, and `Auto` whenever it resolves to
-///   `BoysScreened` for this molecule. The screened χ₀ representation
+/// * `chi0_sparsity = BoysScreened`. The screened χ₀ representation
 ///   ([`screen::build_screened_bov_boys`]) is built from a closed-shell
 ///   reference (`mos_r`, `fock_r`, `nelec / 2` occupied); no per-spin
-///   version exists. `Auto` resolving to `Dense` runs the dense path.
+///   version exists.
 /// * `chi0_backend = Laplace` with `need_inv_dielectric_freq = true`: the
 ///   inverse-dielectric stack is built on the Dense backend only.
 ///
@@ -1653,7 +1692,7 @@ pub fn run_u_pdep_rpa_fitted(
 ) -> Result<PdepRpaResult, FerricError> {
     use ferric_mp2::rimp2::compute_rpa_intermediates_spin_fitted;
     use ferric_scf::Spin;
-    check_fit_supported(fit, config, mol.atoms.len(), "U-PDEP-RPA")?;
+    check_fit_supported(fit, config, "U-PDEP-RPA")?;
 
     if matches!(rhf.spin, Spin::Restricted) {
         return Err(FerricError::General(
@@ -1662,13 +1701,12 @@ pub fn run_u_pdep_rpa_fitted(
     }
     // Refuse the Boys-screened χ₀ before any integral work: the screened
     // representation is closed-shell only (see the doc comment).
-    if let Chi0Sparsity::BoysScreened { .. } = config.chi0_sparsity.resolve(mol.atoms.len()) {
+    if let Chi0Sparsity::BoysScreened { .. } = config.chi0_sparsity {
         return Err(FerricError::General(format!(
-            "run_u_pdep_rpa: chi0_sparsity {:?} resolves to the Boys-screened χ₀ for this \
-             {}-atom molecule, which is implemented for closed-shell (RHF) references only; \
-             use chi0_sparsity = \"dense\" for an open-shell reference",
-            config.chi0_sparsity,
-            mol.atoms.len()
+            "run_u_pdep_rpa: chi0_sparsity {:?} is the Boys-screened χ₀, which is implemented \
+             for closed-shell (RHF) references only; use chi0_sparsity = \"dense\" for an \
+             open-shell reference",
+            config.chi0_sparsity
         )));
     }
     let e_singles = reference_singles(mol, rhf, config.frozen_core)?;
@@ -1684,6 +1722,7 @@ pub fn run_u_pdep_rpa_fitted(
         bytes,
         ao_budget,
         freq,
+        stack,
         label,
     } = u_pdep_preflight(mol, obs, nmo, dfbs, config)?;
     ferric_core::memory::check_alloc(
@@ -1728,7 +1767,7 @@ pub fn run_u_pdep_rpa_fitted(
     )?;
     _t_setup.end();
     debug_assert_eq!(inter_a.naux, inter_b.naux);
-    let r = u_pdep_rpa_from_intermediates(&inter_a, &inter_b, rhf, (config, freq))?;
+    let r = u_pdep_rpa_from_intermediates(&inter_a, &inter_b, rhf, (config, freq, stack))?;
     Ok(PdepRpaResult { e_singles, ..r })
 }
 
@@ -1751,6 +1790,8 @@ struct UPdepPreflight {
     ao_budget: usize,
     /// The frequency loop's panel allowance.
     freq: energy::PanelAllowance,
+    /// Where the inverse-dielectric matrices go.
+    stack: Tier,
     /// The check's label.
     label: String,
 }
@@ -1794,7 +1835,7 @@ fn u_pdep_preflight(
         n_keep,
         grid: None,
         nao: nbas,
-        need_inv_dielectric: config.need_inv_dielectric_freq,
+        inv_dielectric: config.need_inv_dielectric_freq.then_some(Tier::Memory),
     };
     let shape_b = budget::PeakEstimateShape {
         naux,
@@ -1808,9 +1849,22 @@ fn u_pdep_preflight(
         // feeds both channels), so it is charged on the alpha shape only —
         // charging it twice would refuse U-RPA jobs that fit.
         nao: 0,
-        need_inv_dielectric: false,
+        inv_dielectric: None,
     };
-    let (bytes, ao_budget, freq) = u_pdep_charge((shape_a, shape_b), config);
+    let (mut bytes, mut ao_budget, mut freq) = u_pdep_charge((shape_a, shape_b), config);
+    let mut stack = Tier::Memory;
+    if shape_a.inv_dielectric.is_some() {
+        let nov = (nocc_a * nvir_a).max(nocc_b * nvir_b);
+        let width =
+            energy::unrestricted_panel_width(naux, nov, energy::panel_sizing_workers(), freq);
+        let budget_bytes = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
+        stack = stack_tier(shape_a, (bytes, 0, budget_bytes), (width, nov))?;
+        let shape_a = budget::PeakEstimateShape {
+            inv_dielectric: Some(stack),
+            ..shape_a
+        };
+        (bytes, ao_budget, freq) = u_pdep_charge((shape_a, shape_b), config);
+    }
     let label = format!(
         "U-PDEP-RPA preflight (naux={naux}, nocc_a={nocc_a}, nvir_a={nvir_a}, \
          nocc_b={nocc_b}, nvir_b={nvir_b})"
@@ -1819,6 +1873,7 @@ fn u_pdep_preflight(
         bytes,
         ao_budget,
         freq,
+        stack,
         label,
     })
 }
@@ -1865,10 +1920,10 @@ fn u_pdep_charge(
             budget::panel_budget_beside(explicit, resident),
         );
     }
-    // The retained inverse stack: one per run, charged on alpha.
+    // The inverse-dielectric matrices: one set per run, charged on alpha.
     let stack = budget::estimate_peak_bytes(shape_a).saturating_sub(budget::estimate_peak_bytes(
         budget::PeakEstimateShape {
-            need_inv_dielectric: false,
+            inv_dielectric: None,
             ..shape_a
         },
     ));
@@ -1922,7 +1977,7 @@ pub(crate) fn u_pdep_rpa_from_intermediates(
     inter_a: &ferric_mp2::rimp2::RpaIntermediates,
     inter_b: &ferric_mp2::rimp2::RpaIntermediates,
     rhf: &ScfResult,
-    (config, freq): (&PdepRpaConfig, energy::PanelAllowance),
+    (config, freq, stack): (&PdepRpaConfig, energy::PanelAllowance, Tier),
 ) -> Result<PdepRpaResult, FerricError> {
     let eps_occ_a: Vec<f64> =
         rhf.eps_a()[inter_a.first_occ..inter_a.first_occ + inter_a.nocc].to_vec();
@@ -1945,7 +2000,7 @@ pub(crate) fn u_pdep_rpa_from_intermediates(
         inter_b,
         (&eps_occ_a, &eps_vir_a),
         (&eps_occ_b, &eps_vir_b),
-        (config, freq),
+        (config, freq, stack),
     )
 }
 
@@ -2084,7 +2139,7 @@ pub fn run_u_pdep_rpa_from_parts(
     }
 
     // Molecular-style ceiling check (per-spin sum, no AO tensor on this path).
-    let shape = |nocc: usize, nvir: usize, need_inv: bool| budget::PeakEstimateShape {
+    let shape = |nocc: usize, nvir: usize, stack: Option<Tier>| budget::PeakEstimateShape {
         naux,
         nocc,
         nvir,
@@ -2093,13 +2148,24 @@ pub fn run_u_pdep_rpa_from_parts(
         n_keep: naux,
         grid: None,
         nao: 0,
-        need_inv_dielectric: need_inv,
+        inv_dielectric: stack,
     };
-    let (total, resident) = every_plane_at_once([
-        shape(inter_a.nocc, inter_a.nvir, config.need_inv_dielectric_freq),
-        shape(inter_b.nocc, inter_b.nvir, false),
-    ]);
+    let planes = |stack| {
+        every_plane_at_once([
+            shape(inter_a.nocc, inter_a.nvir, stack),
+            shape(inter_b.nocc, inter_b.nvir, None),
+        ])
+    };
     let limit = ferric_core::memory::resolve_budget(config.memory_budget_bytes);
+    let stack = if config.need_inv_dielectric_freq {
+        inverse_dielectric::placement(
+            (config.quadrature.n_points, naux),
+            planes(Some(Tier::Memory)).0 <= limit.bytes,
+        )?
+    } else {
+        Tier::Memory
+    };
+    let (total, resident) = planes(config.need_inv_dielectric_freq.then_some(stack));
     ferric_core::memory::check_alloc(
         &format!(
             "U-PDEP-RPA (from parts) preflight (naux={naux}, nocc_a={}, nvir_a={}, nocc_b={}, \
@@ -2118,7 +2184,7 @@ pub fn run_u_pdep_rpa_from_parts(
         inter_b,
         (eps_occ_a, eps_vir_a),
         (eps_occ_b, eps_vir_b),
-        (config, freq),
+        (config, freq, stack),
     )?;
     if !r.e_rpa.is_finite() {
         return err(format!("non-finite dRPA energy {}", r.e_rpa));
@@ -2133,7 +2199,7 @@ fn u_pdep_rpa_core(
     inter_b: &ferric_mp2::rimp2::RpaIntermediates,
     (eps_occ_a, eps_vir_a): (&[f64], &[f64]),
     (eps_occ_b, eps_vir_b): (&[f64], &[f64]),
-    (config, freq): (&PdepRpaConfig, energy::PanelAllowance),
+    (config, freq, stack): (&PdepRpaConfig, energy::PanelAllowance, Tier),
 ) -> Result<PdepRpaResult, FerricError> {
     let naux = inter_a.naux;
 
@@ -2214,7 +2280,11 @@ fn u_pdep_rpa_core(
     // two different ones).
     let eigenpotentials_aux = inter_a.v_inv_sqrt.t().dot(&eigenvectors);
 
-    let (quad_freqs, quad_weights) = quadrature::build_quadrature(&config.quadrature);
+    let grid = quadrature::build_quadrature(
+        &config.quadrature,
+        &[(eps_occ_a, eps_vir_a), (eps_occ_b, eps_vir_b)],
+    )?;
+    let (quad_freqs, quad_weights) = (grid.freqs, grid.weights);
 
     let freq_chan_a = channel::RpaChannel::new(&inter_a.b_ov, eps_occ_a, eps_vir_a);
     let freq_chan_b = channel::RpaChannel::new(&inter_b.b_ov, eps_occ_b, eps_vir_b);
@@ -2239,14 +2309,14 @@ fn u_pdep_rpa_core(
     let e_rpa = energy::rpa_correlation_energy(&quad_weights, &eigenvalues_freq);
 
     // Gated on `need_inv_dielectric_freq` (M9): only U-GW consumes the
-    // nquad × M² inverse-dielectric stack; energy-only runs skip it.
+    // nquad inverse-dielectric matrices; energy-only runs skip it.
     let inv_dielectric_freq = match (config.need_inv_dielectric_freq, laplace_pair.as_ref()) {
         (true, None) => Some(energy::eval_inv_dielectric_matrices_unrestricted(
             &eigenvectors,
             &freq_chan_a,
             &freq_chan_b,
             &quad_freqs,
-            freq,
+            (freq, stack),
         )?),
         (true, Some(_)) => return Err(FerricError::General(
             "U-PDEP-RPA: need_inv_dielectric_freq cannot be honoured on the Laplace chi0_backend \

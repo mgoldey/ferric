@@ -116,13 +116,21 @@ def _check(tag, r):
 
 def _rks_k(basis, f, atoms=H2, **kw):
     return ferric.run_rks_kpts(
-        _mol(atoms), _lat(4.0), basis, f, (1, 1, 2), omega=OMEGA, **GRID, **KSCF, **kw
+        _mol(atoms),
+        _lat(4.0),
+        basis,
+        f,
+        (1, 1, 2),
+        omega_ang=OMEGA,
+        **GRID,
+        **KSCF,
+        **kw,
     )
 
 
 def _rks_g(basis, f, atoms=H2, **kw):
     return ferric.run_rks_gamma(
-        _mol(atoms), _lat(4.0), basis, f, omega=OMEGA, **GRID, **GSCF, **kw
+        _mol(atoms), _lat(4.0), basis, f, omega_ang=OMEGA, **GRID, **GSCF, **kw
     )
 
 
@@ -215,7 +223,7 @@ def test_rsgdf_fit_error_of_scan0_transfers_from_pbe0(basis):
             basis,
             f,
             (1, 1, 2),
-            omega=OMEGA,
+            omega_ang=OMEGA,
             **GRID,
             **KSCF,
             **kw,
@@ -268,7 +276,7 @@ def _krks(atoms, basis, f, **kw):
         basis,
         f,
         (1, 1, 3),
-        omega=OMEGA,
+        omega_ang=OMEGA,
         **FD_GRID,
         **FD_KSCF,
         **kw,
@@ -300,7 +308,7 @@ def test_gamma_force_matches_fd_of_the_binding_energy(basis, f):
             _lat(4.0),
             basis,
             f,
-            omega=OMEGA,
+            omega_ang=OMEGA,
             density_conv=1e-12,
             **FD_GRID,
             **kw,
@@ -326,13 +334,20 @@ def test_one_point_mesh_equals_the_gamma_binding_force_and_stress(basis, f):
         basis,
         f,
         (1, 1, 1),
-        omega=OMEGA,
+        omega_ang=OMEGA,
         **FD_GRID,
         **FD_KSCF,
         **kw,
     )
     g = ferric.run_rks_gamma(
-        _mol(H2), _lat(4.0), basis, f, omega=OMEGA, density_conv=1e-12, **FD_GRID, **kw
+        _mol(H2),
+        _lat(4.0),
+        basis,
+        f,
+        omega_ang=OMEGA,
+        density_conv=1e-12,
+        **FD_GRID,
+        **kw,
     )
     dg = np.abs(k.gradient() - g.gradient()).max()
     ds = np.abs(k.stress() - g.stress()).max()
@@ -354,7 +369,7 @@ def test_stress_trace_matches_isotropic_strain(basis):
             basis,
             f,
             (1, 1, 3),
-            omega=OMEGA,
+            omega_ang=OMEGA,
             **FD_GRID,
             **FD_KSCF,
         ).energy

@@ -504,6 +504,12 @@ jobs:
           # notice paths run; the real-device test skips with a printed notice.
           OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --features gpu --locked --test gpu_section -- --nocapture 2>&1 | tee gpu-section.log
           grep -q 'skipping: no usable CUDA device' gpu-section.log
+          # ferric-scf's unit tests in a gpu-feature build (13 tests in hessian::cpks_block_tests
+          # and df_j::many; 8 failed here only with the feature on, and no job ran them).
+          # They need no device. cargo test passes on an empty filter, so the log must show
+          # at least one test run (a renamed module would otherwise leave this step green).
+          OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --features gpu --locked --lib -- cpks_block_tests df_j::many 2>&1 | tee gpu-scf-lib.log
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed' gpu-scf-lib.log
 
       # rustdoc is built HERE, not in docs.yml, and the reason is structural:
       # `cargo doc` does not link, but it DOES run build scripts, and
@@ -2056,7 +2062,7 @@ jobs:
           # this exclusion list against those jobs' filters.
           cargo nextest run --profile validation --locked "${ARGS[@]}" \
             --partition "count:${{ matrix.partition }}/8" \
-            --run-ignored only -E 'binary(/^validation_/) and not (binary_id(=ferric-scf::validation_scf_ladder) and test(=cr_co6_default_ladder_reaches_stable_rhf_minimum))'
+            --run-ignored only -E 'binary(/^validation_/) and not ((binary_id(=ferric-scf::validation_scf_ladder) and test(=cr_co6_default_ladder_reaches_stable_rhf_minimum)) or (binary_id(=ferric-tddft::validation_tddft_pcm) and test(=srsh_matrix_azobenzene_def2_svpd)) or (binary_id(=ferric-tddft::validation_tddft_pcm) and test(=srsh_matrix_aminonitroazobenzene_def2_svpd)))'
 
       # ── Python half of the tier: `@pytest.mark.validation` tests ──────────
       # Excluded everywhere else by pyproject's `addopts = -m "not validation"`
@@ -2138,38 +2144,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Free runner disk space
-        run: |
-          echo "--- before"; df -h / | tail -1
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost \
-            "$AGENT_TOOLSDIRECTORY/CodeQL" 2>/dev/null || true
-          sudo docker image prune --all --force > /dev/null 2>&1 || true
-          echo "--- after"; df -h / | tail -1
-
-      - name: Install system dependencies
-        run: scripts/ci-apt-install.sh
-
-      - name: Install libint2
-        run: scripts/install-libint.sh "$LIBINT2_PREFIX"
-
-      # libxc 7.0.0 (.github/actions/install-libxc: pinned, cached build).
-      - name: Install libxc
-        uses: ./.github/actions/install-libxc
-
-      - name: Restore cargo cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-v3-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-v3-${{ runner.os }}-
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
-        with:
-          tool: cargo-nextest
+      - uses: ./.github/actions/ci-build-env
 
       - name: Run the Cr(CO)6 SCF ladder validation test
         # --no-tests=fail: a filter that matches nothing (a renamed test) must
@@ -2180,6 +2155,162 @@ jobs:
             -p ferric-scf --test validation_scf_ladder \
             --run-ignored only --no-tests=fail \
             -E 'binary_id(=ferric-scf::validation_scf_ladder) and test(=cr_co6_default_ladder_reaches_stable_rhf_minimum)'
+
+  validation-solvent-azobenzene:
+    name: validation (weekly, external references, azobenzene solvent TDDFT)
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '17 4 * * 0')
+    runs-on: ubuntu-22.04
+    # 205: nextest terminates the test at 180 min (.config/nextest.toml: 300 s x 36;
+    # estimated at ~87 min on CI, not measured at this budget), plus the build of
+    # one test binary and ~20 min of setup. The test sets its own 5 GiB budget
+    # (azobenzene needs 4.62 GB of the plan; CI's 3 GB refused it).
+    timeout-minutes: 205
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/ci-build-env
+
+      - name: Run the azobenzene solvent TDDFT validation test
+        # --no-tests=fail: a filter that matches nothing (a renamed test) must
+        # fail, not pass with zero tests run.
+        run: |
+          set -euo pipefail
+          cargo nextest run --profile validation --locked \
+            -p ferric-tddft --test validation_tddft_pcm \
+            --run-ignored only --no-tests=fail \
+            -E 'binary_id(=ferric-tddft::validation_tddft_pcm) and test(=srsh_matrix_azobenzene_def2_svpd)'
+
+  validation-solvent-aminonitroazobenzene:
+    name: validation (weekly, external references, aminonitroazobenzene solvent TDDFT)
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '17 4 * * 0')
+    runs-on: ubuntu-22.04
+    # 355: nextest terminates the test at 330 min (.config/nextest.toml: 300 s x 66),
+    # plus ~25 min of setup and the build of one test binary; GitHub's cap is 360.
+    # Measured 2 h 12 min on 3 threads at its own 5 GiB budget through the disk
+    # route (batch 3 check), so ~173 min expected on CI. It needs 7.72 GB in
+    # memory, so it cannot run in a shard at the 3 GB pin, and next to another
+    # test it would not have the memory.
+    timeout-minutes: 355
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/ci-build-env
+
+      - name: Run the aminonitroazobenzene solvent TDDFT validation test
+        # --no-tests=fail: a filter that matches nothing (a renamed test) must
+        # fail, not pass with zero tests run.
+        run: |
+          set -euo pipefail
+          cargo nextest run --profile validation --locked \
+            -p ferric-tddft --test validation_tddft_pcm \
+            --run-ignored only --no-tests=fail \
+            -E 'binary_id(=ferric-tddft::validation_tddft_pcm) and test(=srsh_matrix_aminonitroazobenzene_def2_svpd)'
+
+  # Every ignored test that no other job runs, weekly, in shards. The classes
+  # (scripts/ci_ignored_weekly.py): tiered tests run in pull requests, validation
+  # tests in `validation*`, MPI tests in `mpi`; the rest, the "weekly" class, are
+  # tests that assert a result and name no precondition ("slow: ...", a bare
+  # `#[ignore]`). Tests that need a quiet box or only measure (timings,
+  # benchmarks, probes) cannot run meaningfully on a shared runner: they are not
+  # run, and the first step prints every one of them with its reason into the run
+  # summary, so none is skipped silently. A failure fails the job and is listed
+  # in the summary; nothing is retried (profile weekly-ignored). Same schedule as
+  # `validation`: a second Sunday cron entry would run the nightly jobs twice.
+  # Not in ci-complete (weekly, like `validation`); per-PR time is unchanged.
+  # Builds every test target of the workspace (default features), so a failure to
+  # compile one is visible here too. The 8 shards are round-robin by name: no
+  # weight is known yet, the first run's times fix the shard count.
+  ignored-tests:
+    name: ignored tests (weekly, not tiered, not validation, shard ${{ matrix.partition }}/8)
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '17 4 * * 0')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3, 4, 5, 6, 7, 8]
+    # The debug info drop of build-tests: with line tables, the workspace's test
+    # binaries filled the 108 GB disk before any test ran (run 51667292821).
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: debuginfo
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_TEST_STRIP: debuginfo
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/ci-build-env
+
+      - name: List the ignored tests no job runs
+        if: ${{ matrix.partition == 1 }}
+        run: python3 scripts/ci_ignored_weekly.py report >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run the weekly ignored tests, shard ${{ matrix.partition }}
+        run: |
+          set -uo pipefail
+          WEEKLY="$(python3 scripts/ci_ignored_weekly.py filter)"
+          LOG="$RUNNER_TEMP/weekly-ignored.log"
+          cargo nextest run --profile weekly-ignored --locked --workspace \
+            --partition "count:${{ matrix.partition }}/8" --no-tests=fail \
+            --run-ignored only -E "($WEEKLY)" 2>&1 | tee "$LOG"
+          status="${PIPESTATUS[0]}"
+          {
+            echo "### Weekly ignored tests, shard ${{ matrix.partition }}/8: exit status $status"
+            echo '```'
+            awk '$1 ~ /^(FAIL|TIMEOUT|SIGABRT|SIGSEGV|SIGKILL|SIGTERM|LEAK-FAIL|EXECFAIL)$/' "$LOG" | sort -u
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  # Every example input, once a week, on a release binary built once. `make -C
+  # examples` runs each TOML input under a time limit and lists the ones that did
+  # not pass (examples/Makefile); its exit status is nonzero if any did not. The
+  # logs are kept when it fails. A budget of 10 GB (one example at a time on a
+  # 16 GB runner) replaces the 3 GB pin, which exists for tests that run side by
+  # side; an input that sets its own budget keeps it.
+  examples:
+    name: examples (weekly, make -C examples on a release binary)
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '17 4 * * 0')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    env:
+      FERRIC_MEM_BUDGET_GB: "10"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/ci-build-env
+        with:
+          nextest: 'false'
+
+      - name: Build the release binary
+        run: cargo build --release --locked -p ferric-cli --bin ferric
+
+      - name: Run every example
+        run: make -C examples FERRIC="$PWD/target/release/ferric" TIMEOUT=1800
+
+      - name: Keep the logs of a failed run
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: example-logs
+          path: target/examples
+          retention-days: 14
 
   # The ONLY job that builds the `mpi` cargo feature at all. Nothing else in
   # this workflow does: every other job builds default features, under which

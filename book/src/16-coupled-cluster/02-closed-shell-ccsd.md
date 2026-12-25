@@ -324,7 +324,7 @@ The term-by-term factorization is also in the module documentation of
 and returned in `CcResult::ladder_route`.
 
 The two routes on water in cc-pVDZ. The output below is from the
-`589b50832` build and has not been re-run on the pair-packed ladder; the
+`4cd32d995` build, on the pair-packed ladder; the
 packed routes agree with each other and with the unpacked contraction to
 $10^{-16}$ Ha (`tests/cs_ccsd_packed_ladder.rs`). `ladder_block` is the panel
 width the RI route chose:
@@ -346,11 +346,11 @@ print(f"difference: {abs(dense.correlation_energy - ri.correlation_energy):.2e} 
 ```
 
 ```text
-closed-shell CCSD converged in 10 iterations. E_corr = -0.2135061893
-closed-shell CCSD converged in 10 iterations. E_corr = -0.2135061893
-dense: -0.213506189269  route=dense
-ri:    -0.213506189269  route=ri block=19
-difference: 1.39e-16 Ha
+closed-shell CCSD converged in 10 iterations. E_corr = -0.2135061894
+closed-shell CCSD converged in 10 iterations. E_corr = -0.2135061894
+dense: -0.213506189381  route=dense
+ri:    -0.213506189381  route=ri block=19
+difference: 0.00e+00 Ha
 ```
 
 **Why two routes.** The dense route holds the packed $(ac|bd)$ block, about

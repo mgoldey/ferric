@@ -31,6 +31,43 @@ pub(crate) fn ecp_molecule(mol: &PyMolecule, basis_set: &PyBasisSet) -> Molecule
     EcpMolecule::new(mol.inner.clone(), &basis_set.inner).into_mol()
 }
 
+/// The RI basis of a correlated run: `given`, or when omitted the set matched
+/// to the orbital basis `basis_name` by the rule the CLI uses
+/// (`ferric_scf::scf_jk::defaults::omitted_ri_aux`), with its warning on
+/// stderr where there is none.
+pub(crate) fn correlation_aux<'a>(
+    caller: &str,
+    given: Option<&'a str>,
+    basis_name: &str,
+    mol: &Molecule,
+) -> Option<&'a str> {
+    given.or_else(|| {
+        let omitted = ferric_scf::scf_jk::defaults::omitted_ri_aux(basis_name, &mol.atoms);
+        if let Some(text) = omitted.warning {
+            eprintln!("[ferric] warning: {caller}: {text}");
+        }
+        Some(omitted.name)
+    })
+}
+
+/// [`correlation_aux`] for a driver that takes `auxbasis` as a `BasisSet`:
+/// `given`, or the omitted one loaded into `slot`.
+pub(crate) fn correlation_aux_set<'a>(
+    caller: &str,
+    given: Option<&'a PyBasisSet>,
+    basis_set: &PyBasisSet,
+    mol: &PyMolecule,
+    slot: &'a mut Option<PyBasisSet>,
+) -> PyResult<&'a PyBasisSet> {
+    if let Some(set) = given {
+        return Ok(set);
+    }
+    let name = correlation_aux(caller, None, &basis_set.inner.name, &mol.inner)
+        .unwrap_or(ferric_scf::scf_jk::defaults::UNMATCHED_RI_AUX);
+    let inner = basis::bundled(name).map_err(crate::errors::input_err)?;
+    Ok(slot.insert(PyBasisSet { inner }))
+}
+
 /// `f` with the GIL released (the integral work of preparing a system or a
 /// fitting basis touches no Python object).
 fn without_gil<T: Send>(py: Python<'_>, f: impl FnOnce() -> T + Send) -> T {

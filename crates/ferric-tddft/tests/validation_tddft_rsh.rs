@@ -147,6 +147,7 @@ fn setup(refj: &Value, xc: Option<&str>) -> Setup {
         .with_density_conv(1e-8)
         .with_max_iter(200);
     cfg.xc = xc.map(str::to_string);
+    cfg = cfg.with_ks_fits();
     let scf = solve_rhf(&ParallelContext::default(), &mol, &obs, op, &bounds, &cfg).unwrap();
     assert!(scf.converged, "{xc:?}: reference SCF did not converge");
     Setup {
@@ -167,7 +168,7 @@ fn run(
     let cfg = TddftConfig {
         n_roots: N_CHECK,
         method,
-        grid: flat_grid(),
+        grid: Some(flat_grid()),
         xc: xc.map(str::to_string),
         solver,
         spin,

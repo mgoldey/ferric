@@ -688,8 +688,10 @@ pub(crate) fn note_auto_fallback(
 /// the same with the choices of `p` pinned; `describe` names those choices, and
 /// says why where the budget itself was too small for the usual one.
 /// Where `live` does not hold the numeric choice, or the numeric budget holds
-/// none, the choice is made from `live` and recorded as a change
-/// ([`ferric_core::memory::choices`]), so no run is refused that `live` admits.
+/// none, the choice is made from `live` and recorded
+/// ([`ferric_core::memory::choices`]) with what was short: the rest of the set
+/// budget, live memory, or the scratch disk. So no run is refused that `live`
+/// admits.
 /// A set budget too small for every route refuses as before, since `live` is
 /// never more.
 pub(crate) fn plan_numeric_choice<P>(
@@ -714,11 +716,20 @@ pub(crate) fn plan_numeric_choice<P>(
             None => choices::record(site, chosen, budget),
             Some(why) => choices::record_narrowed(site, chosen, budget, why),
         }
-    } else {
-        let wanted = wanted.unwrap_or_else(|| "no route".into());
-        let free = live as f64 / 1e9;
-        let why = format!("the numeric budget holds {wanted}, the {free:.3} GB free do not match");
+        return Ok(p);
+    }
+    let (Some(wanted), Some(nominal)) = (wanted, &nominal) else {
+        let why = "the numeric budget holds no route, the free memory does".to_string();
         choices::record_changed(site, chosen, budget, why);
+        return Ok(p);
+    };
+    let with_disk =
+        ferric_tensors::store::scratch::with_ample_disk(|| plan_at(Some(nominal), live));
+    if with_disk.is_ok() {
+        let why = format!("the scratch disk has no room for the stores of {wanted}");
+        choices::record_fitted(site, chosen, budget, why);
+    } else {
+        choices::record_short(site, chosen, budget, &format!("the arrays of {wanted}"));
     }
     Ok(p)
 }

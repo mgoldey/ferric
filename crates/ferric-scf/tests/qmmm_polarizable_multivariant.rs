@@ -354,7 +354,8 @@ fn ks_gradient_closed_with_polarizable_none_matches_plain() {
     let cfg = RhfConfig::default()
         .with_xc("PBE")
         .with_density_conv(1e-9)
-        .with_max_iter(300);
+        .with_max_iter(300)
+        .with_ks_fits();
     let result = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
     assert!(result.converged);
 
@@ -451,7 +452,7 @@ fn rks_scf_energy_polarizable(
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let ctx = ParallelContext::default();
-    let cfg = rhf_polarizable_cfg(sites, ext).with_xc(xc);
+    let cfg = rhf_polarizable_cfg(sites, ext).with_xc(xc).with_ks_fits();
     let r = solve_rhf(&ctx, mol, &prep, op, &bounds, &cfg).unwrap();
     assert!(r.converged, "RKS+polarizable FD point failed to converge");
     r.energy
@@ -467,7 +468,7 @@ fn ks_gradient_closed_with_polarizable_matches_finite_difference() {
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let ctx = ParallelContext::default();
-    let cfg = rhf_polarizable_cfg(&sites, &ext).with_xc(xc);
+    let cfg = rhf_polarizable_cfg(&sites, &ext).with_xc(xc).with_ks_fits();
     let result = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
     assert!(result.converged);
 

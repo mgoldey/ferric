@@ -75,7 +75,8 @@ fn h2o_pbe() -> Case {
         .with_xc("pbe")
         .with_max_iter(200)
         .with_energy_conv(1e-10)
-        .with_density_conv(1e-9);
+        .with_density_conv(1e-9)
+        .with_ks_fits();
     let rks = solve_rhf(
         &ParallelContext::default(),
         &mol,

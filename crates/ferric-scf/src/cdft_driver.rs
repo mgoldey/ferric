@@ -698,6 +698,17 @@ const UNAPPLIED_LAMBDA: f64 = 1e-10;
 /// below) and `loose_tolerance_still_applies_the_constraint` (6.93e-2, above).
 const VACUOUS_RESIDUAL_FLOOR: f64 = 1e-3;
 
+/// The grid the constraint's weight operator is integrated on: the run's
+/// explicit `dft_grid`, else a flat 99 x 302 Becke grid (finer than the XC
+/// default, which a constrained KS run keeps for its functional).
+pub fn weight_grid(config: &RhfConfig) -> AtomicGridConfig {
+    config.dft_grid.clone().unwrap_or(AtomicGridConfig {
+        n_radial: 99,
+        n_angular: 302,
+        ..Default::default()
+    })
+}
+
 /// One inner solve at fixed λ: the SCF result, the residuals `c_C` and the
 /// populations `N_C`, one per constraint.
 type InnerSolve = (ScfResult, Vec<f64>, Vec<f64>);
@@ -839,13 +850,8 @@ pub fn solve_cdft_uhf_seeded(
     // The weight quadrature must be converged tighter than cdft_lambda_tol or
     // the constraint can never be satisfied; the default (75,110) grid plateaus
     // at ~1e-4 on a population, so use the 302-pt angular grid (the Lebedev
-    // table max), which recovers populations to ~1e-8. Honor an explicit
-    // config.dft_grid if the caller set one.
-    let grid_cfg = config.dft_grid.clone().unwrap_or(AtomicGridConfig {
-        n_radial: 99,
-        n_angular: 302,
-        ..Default::default()
-    });
+    // table max), which recovers populations to ~1e-8.
+    let grid_cfg = weight_grid(config);
     let grid = build_atomic_grid(mol, &grid_cfg);
     let pts: Vec<[f64; 3]> = grid.iter().map(|g| g.xyz).collect();
     // Pre-flight the AO-grid buffer against the memory budget.

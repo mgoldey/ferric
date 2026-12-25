@@ -691,9 +691,10 @@ impl<'a> PolarizedKs<'a> {
     }
 
     /// The spin-coupled kernel `(D1^α, D1^β) ↦ (V1^α, V1^β)` of the response,
-    /// with the AOs and the functional's second derivatives at the converged
-    /// spin densities kept resident. `factor` scales the response (1 in
-    /// production); `m.gradient_terms` and `m.spin` are the mutants.
+    /// with the AOs (always in memory) and the functional's second derivatives
+    /// at the converged spin densities. `factor` scales the response (1 in
+    /// production); `m.gradient_terms` and `m.spin` are the mutants. The oracle
+    /// of [`Self::response_mo`], which the Hessian runs.
     pub fn response(
         &self,
         geo: &XcGeometry<'_>,
@@ -701,37 +702,31 @@ impl<'a> PolarizedKs<'a> {
         factor: f64,
         m: &XcMutants,
     ) -> Result<PolarizedXcResponse, FerricError> {
-        let nbf = d[0].nrows();
-        self.grid.check_response_table(nbf)?;
-        let mut table = AoTable::zeros(nbf, self.grid.npts(), self.grid.gga);
+        let mut table = AoTable::zeros(d[0].nrows(), self.grid.npts(), self.grid.gga);
         let kernel = self.response_kernel(geo, d, (factor, m), |g0, ao| {
-            table.store(g0, &ao.chi, ao.dchi.as_ref())
+            table.store(g0, &ao.chi, ao.dchi.as_ref());
+            Ok(())
         })?;
         Ok(PolarizedXcResponse { table, kernel })
     }
 
     /// [`Self::response`] in the MO form the CPKS iterates in: each spin's
     /// MOs `c[s]` (the first `nocc[s]` occupied) on the grid replace the AO
-    /// table ([`PolarizedXcMoResponse`]). Two spin tables of `nmo × npts` per
-    /// plane: [`check_response_table`] is charged for `2 nbf` rows.
+    /// table ([`PolarizedXcMoResponse`]), placed by `budget` as in
+    /// [`FixedGridKs::response_mo`].
     pub fn response_mo(
         &self,
-        geo: &XcGeometry<'_>,
+        geo: &XcGeometry<'a>,
         d: [&Array2<f64>; 2],
         (c, nocc): ([&Array2<f64>; 2], [usize; 2]),
         factor: f64,
         m: &XcMutants,
-    ) -> Result<PolarizedXcMoResponse, FerricError> {
-        let npts = self.grid.npts();
-        self.grid.check_response_table(2 * d[0].nrows())?;
-        let mut tables =
-            [0, 1].map(|s| mo_response::MoTable::zeros(c[s].ncols(), nocc[s], npts, self.grid.gga));
-        let kernel = self.response_kernel(geo, d, (factor, m), |g0, ao| {
-            for s in 0..2 {
-                tables[s].store(c[s], g0, &ao.chi, ao.dchi.as_ref());
-            }
-        })?;
-        Ok(PolarizedXcMoResponse { tables, kernel })
+        budget: ResponseBudget,
+    ) -> Result<PolarizedXcMoResponse<'a>, FerricError> {
+        let mos = [(c[0], nocc[0]), (c[1], nocc[1])];
+        let mut table = mo_response::MoTable::new(self.grid, geo, &mos, budget)?;
+        let kernel = self.response_kernel(geo, d, (factor, m), |g0, ao| table.store(g0, ao))?;
+        Ok(PolarizedXcMoResponse { table, kernel })
     }
 
     /// The spin-coupled kernel at `d` over the whole grid, each batch's AOs
@@ -741,7 +736,7 @@ impl<'a> PolarizedKs<'a> {
         geo: &XcGeometry<'_>,
         d: [&Array2<f64>; 2],
         (factor, m): (f64, &XcMutants),
-        mut store: impl FnMut(usize, &Ao),
+        mut store: impl FnMut(usize, &Ao) -> Result<(), FerricError>,
     ) -> Result<PolarizedKernel, FerricError> {
         let grid = self.grid;
         let npts = grid.npts();
@@ -757,7 +752,7 @@ impl<'a> PolarizedKs<'a> {
         };
         for (g0, g1) in grid.ranges() {
             let b = self.batch(geo, d, (g0, g1), Level::Value, true, m)?;
-            store(g0, &b.spins[0].ao);
+            store(g0, &b.spins[0].ao)?;
             if let Some(gd) = g.as_mut() {
                 for s in 0..2 {
                     let gp = b.spins[s].grad.as_ref().expect("gradient part");
@@ -934,26 +929,27 @@ impl PolarizedXcResponse {
 /// rotations `(U_α, U_β)` (rows over each spin's MOs `input`) of the spin
 /// densities `D1_s = C_r^s U_s C_o^sᵀ + C_o^s U_sᵀ C_r^sᵀ`, the projections
 /// `C_p^sᵀ V1^s C_o^s` on each spin's MO rows `output`.
-pub struct PolarizedXcMoResponse {
-    tables: [super::mo_response::MoTable; 2],
+pub struct PolarizedXcMoResponse<'a> {
+    table: super::mo_response::MoTable<'a>,
     kernel: PolarizedKernel,
 }
 
-impl PolarizedXcMoResponse {
+impl PolarizedXcMoResponse<'_> {
     /// `[C_out^αᵀ V1^α C_o^α, C_out^βᵀ V1^β C_o^β]` for every rotation pair.
     pub fn apply_many(
         &self,
         us: &[[&Array2<f64>; 2]],
         input: MoRows,
         output: MoRows,
-    ) -> Vec<[Array2<f64>; 2]> {
+    ) -> Result<Vec<[Array2<f64>; 2]>, FerricError> {
         let flat: Vec<&Array2<f64>> = us.iter().flat_map(|[a, b]| [*a, *b]).collect();
         let product = super::mo_response::MoProduct {
-            tables: &[&self.tables[0], &self.tables[1]],
+            table: &self.table,
             input,
             output,
             scale: 2.0,
         };
-        pairs(product.apply(&flat, |c0, c1, pd| self.kernel.chunk_weights(c0, c1, pd)))
+        let v = product.apply(&flat, |c0, c1, pd| self.kernel.chunk_weights(c0, c1, pd))?;
+        Ok(pairs(v))
     }
 }

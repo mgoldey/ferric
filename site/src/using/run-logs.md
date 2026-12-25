@@ -139,8 +139,8 @@ or pin `[scf] jk_storage` to change it.
 Under `jk_storage = "auto"`, an SCF whose RI-J tensor would not be held in
 memory in any tier computes J by Split-RI-J instead (no stored J tensor), and
 says so with one `ri_j_auto_split` record carrying the `reason`: the memory
-budget, or the free memory (then also a changed `ri-jk-route` in the
-certificate). Only an f64 tensor is replaced, so the precision stays the same;
+budget, or the free memory (then also an `ri-jk-route` entry in the
+certificate that says what was short). Only an f64 tensor is replaced, so the precision stays the same;
 with `ri_j_precision = "f32"` the run keeps the f32 values
 instead and logs `ri_j_f32_streamed`. A free-atom SCF of the
 MINAO guess makes the same choice for its own tensor under a small budget, and
@@ -165,7 +165,8 @@ total. `extra.energy_is` says which. Per-iteration records for MP2/RPA/CC/GW
 are not implemented yet.
 
 With `[scf] read_reference`, `extra.scf_iterations` is 0 (the iterations this
-run took) and `extra.scf_reference` records the file: `read`, `checksum`,
+run took; for a file at a looser `density_conv` than the default 1e-8, the
+iterations that continued it, also in `continued_iterations`) and `extra.scf_reference` records the file: `read`, `checksum`,
 `file_iterations`, `file_energy_conv`, `file_density_conv`, `file_threads` (the saving run's rayon threads; `null` when unknown), `file_build` and `build_override_used`; `extra.scf_precision`
 is the read reference's record (as the run that solved it wrote it), while
 `extra.precision` covers only the kernels this run ran. A run with
@@ -254,7 +255,7 @@ precision:
 | `asymmetry` | largest \|H_ij − H_ji\| of the raw Hessian, Hartree/Bohr² |
 | `n_gradient_evaluations` | gradients the finite-difference Hessian took (0 when analytic) |
 | `cartesian_hessian` | the Cartesian Hessian before mass-weighting, row-major 3N × 3N, Hartree/Bohr² |
-| `thermochemistry` | RRHO thermochemistry: `temperature_k`, `pressure_pa`, `symmetry_number`, `rotor`, `rotational_constants_ghz`, `e0`, `zpe`, `n_imaginary_excluded`, `warnings`, and `electronic`/`translational`/`rotational`/`vibrational`/`total`, each `{energy, enthalpy, entropy, gibbs, cv, cp}` in Hartree and Hartree/K |
+| `thermochemistry` | RRHO thermochemistry: `temperature_k`, `pressure_pa`, `symmetry_number`, `symmetry_number_source` (`"detected"` or `"given"`), `rotor`, `rotational_constants_ghz`, `e0`, `zpe`, `n_imaginary_excluded`, `warnings`, and `electronic`/`translational`/`rotational`/`vibrational`/`total`, each `{energy, enthalpy, entropy, gibbs, cv, cp}` in Hartree and Hartree/K |
 | `ir_intensities_km_mol` | IR intensity of each mode, km/mol, in the order of `frequencies_cm1`; `null` for the correlated kinds or with `ir_intensities = false` |
 | `dipole_derivatives` | the dipole derivative ∂μ_a/∂R_i, row-major 3 × 3N, e (only with intensities) |
 | `ir_sum_rule_residual` | max \|Σ_A ∂μ_a/∂R_{A,b} − Q δ_ab\|, e; `null` with external point charges (only with intensities) |

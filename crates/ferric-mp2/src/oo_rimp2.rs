@@ -1210,12 +1210,22 @@ fn gradient_floor_bytes(
     orb: &OrbitalSpace,
 ) -> Result<[usize; 2], FerricError> {
     let policy = ferric_tensors::store::storage_policy()?;
-    let b_full = b_full_shape(naux, nmo, 0).least_bytes(policy);
+    let b_full = b_full_floor_bytes(naux, nmo, policy);
     let t2 = t2_slab_shape(orb).least_bytes(policy);
     Ok([
         b_full.saturating_add(b_block_stage_bytes(naux, orb)),
         t2.saturating_add(t2_stage_bytes(naux, orb)),
     ])
+}
+
+/// The least bytes `b_full` is admitted in under `policy`, on the tier that holds
+/// least ([`b_full_least_bytes`] keeps room to read ahead).
+pub(crate) fn b_full_floor_bytes(
+    naux: usize,
+    nmo: usize,
+    policy: ferric_tensors::store::StoragePolicy,
+) -> usize {
+    b_full_shape(naux, nmo, 0).least_bytes(policy)
 }
 
 /// The t2 slabs of the gradient, one occupied row and up.
@@ -1240,9 +1250,10 @@ fn t2_least_slab_bytes(orb: &OrbitalSpace) -> usize {
 /// Refuse an [`oo_ri_mp2`] run whose orbital gradient cannot fit `budget_bytes`,
 /// from the molecule and the sizes alone: for a driver to call before the
 /// reference SCF. `nmo` is the orbitals the SCF will keep
-/// ([`ferric_scf::lindep::retained_orbitals`]). The AO source and the J/K builders
-/// are not counted, so a budget between this and the least one that runs is
-/// refused only after the SCF.
+/// ([`ferric_scf::lindep::retained_orbitals`]). A budget this admits runs: the AO
+/// source and the J/K builders take their tiers from what the gradient leaves. An
+/// in-core ERI store asked for by name (`[scf] eri = "incore"`) is kept, and is
+/// not counted here.
 ///
 /// # Errors
 ///
@@ -2419,6 +2430,7 @@ pub fn oo_ri_mp2(
         "orbital-optimized MP2 (it rebuilds the nonrelativistic core Hamiltonian)",
     )?;
     ferric_scf::occupations::check_perturbative_reference(mol, rhf, config.frozen_core, "OO-MP2")?;
+    ferric_scf::incore_jk::lend_store(bounds);
     let nbas = obs.nbasis();
     let nelec = mol.nelec() as usize;
     let nocc_total = nelec / 2;

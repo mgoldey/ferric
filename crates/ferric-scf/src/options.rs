@@ -21,33 +21,32 @@
 //! [`RhfConfig::default`] value.
 //!
 //! Cross-option defaults that more than one frontend applies before filling
-//! an [`ScfOptions`] live here as pure functions
-//! (e.g. [`df_k_aux_or_default`], the
-//! RIJCOSX "no RI-K default under COSX" rule).
+//! an [`ScfOptions`] live in the shared crates as
+//! pure functions: the omitted J/K settings and fitting sets in
+//! [`crate::scf_jk::defaults`].
 //!
 //! # Per-frontend defaults
 //!
 //! What each frontend puts in the [`ScfOptions`]
 //! fields that differ between them when the caller says nothing ("unset" =
 //! the field is `None`, so the [`RhfConfig::default`]
-//! value applies). `JK` is [`DEFAULT_JK_AUX`];
-//! "no RI-K under COSX" is [`df_k_aux_or_default`].
-//! A caller's explicit value always wins (aux spellings through
+//! value applies). "exact" and the fitted defaults of geometry tasks are
+//! [`crate::scf_jk::defaults`]. A caller's explicit value always wins (aux spellings through
 //! [`AuxBasis::parse`]).
 //!
 //! | Frontend | `df_j_aux` | `df_k_aux` | `guess` | `cosx` | `ri_j_task` | `xc` |
 //! |---|---|---|---|---|---|---|
 //! | `run_rhf` / `run_uhf` / `run_rohf` | unset (exact J) | unset (exact K) | `guess=` kwarg, else SAD | the `cosx_*` kwargs | `Energy` | unset (HF) |
-//! | `run_dft` | `JK` | `JK`; no RI-K under COSX | `guess=` kwarg, else SAD | the `cosx_*` kwargs | `Energy` | the functional, default `"LDA"` |
-//! | `run_uks` / `run_roks` | `JK` | `JK`; no RI-K under COSX | `guess=` kwarg, else SAD | the `cosx_*` kwargs | `Energy` | the functional (required) |
-//! | CLI `[scf]` | the kind's default: `JK` for Kohn-Sham, RPA/response and TDA/TDDFT kinds, else unset | as `df_j_aux`; no RI-K under COSX | `[scf] guess`, else SAD | `[scf] cosx_*` and the `[gpu]` fp64 router | from `method.task`: geometry for `optimize` / `frequencies` / `md`, else energy | the kind's functional (`[dft]`, `[rpa] xc`, `[tddft] xc`), else unset |
+//! | `run_dft` / `run_uks` / `run_roks` | exact J | exact K | `guess=` kwarg, else SAD | the `cosx_*` kwargs | `Energy` | the functional (required) |
+//! | CLI `[scf]` | exact J for an energy, the fitted default for Kohn-Sham and MP2-family geometry tasks | as `df_j_aux`; not fitted next to a named `k_builder` | `[scf] guess`, else SAD | `[scf] cosx_*` and the `[gpu]` fp64 router | from `method.task`: geometry for `optimize` / `frequencies` / `md`, else energy | the kind's functional (`[dft]`, `[rpa] xc`, `[tddft] xc`), else unset |
 //!
 //! `ri_j_task` is not an option but the argument of
 //! [`ScfOptions::into_rhf_config`]:
 //! the task class the frontend runs.
 //!
-//! The CLI column is `Config::scf_xc_and_aux_defaults` and `ri_j_task_for`
-//! in `ferric-cli`; the Python rows are
+//! Both front ends fill an omitted J or K with the rule of
+//! [`scf_jk::defaults`](crate::scf_jk::defaults). The CLI's task class is
+//! `ri_j_task_for` in `ferric-cli`; the Python rows are
 //! [`ScfEntryPoint::options`](crate::options::entry::ScfEntryPoint::options),
 //! which all six bindings call, and which also lists the knobs each entry
 //! point refuses because its solver cannot honour them
@@ -66,6 +65,16 @@ pub const DEFAULT_SCF_MAX_ITER: usize = 200;
 pub const DEFAULT_SCF_ENERGY_CONV: f64 = 1e-3;
 /// Default RMS density-change gate ([`RhfConfig::density_conv`]).
 pub const DEFAULT_SCF_DENSITY_CONV: f64 = 1e-6;
+/// Default RMS density-change gate of the reference SCF of a post-SCF energy
+/// (MP2, coupled cluster, RPA, GW, BSE, TDDFT, CAS, double hybrids).
+///
+/// An SCF energy has an error of second order in the density error, an energy
+/// computed on its orbitals one of first order. Total RI-MP2 and CCSD
+/// energies of water, OH, NH2, H2CO and benzene and dRPA energies of the
+/// closed shells among them, in cc-pVDZ against a reference converged to
+/// 1e-10, are off by up to 6e-8 Ha at 1e-6, 5e-9 Ha at 1e-7 and 2e-10 Ha at
+/// 1e-8, which costs 3 or 4 more iterations than 1e-6.
+pub const CORRELATED_REFERENCE_DENSITY_CONV: f64 = 1e-8;
 /// Default DIIS subspace size ([`RhfConfig::diis_size`]).
 pub const DEFAULT_DIIS_SIZE: usize = 8;
 /// Default integral screening threshold ([`RhfConfig::integral_thresh`]).
@@ -174,48 +183,6 @@ impl std::fmt::Display for KBuilderKind {
     }
 }
 
-/// The RIJCOSX rule for the RI-K auxiliary basis: an `explicit` choice
-/// always wins; otherwise the frontend's `default` applies, except under
-/// `k_builder = "cosx"`, where COSX replaces RI-K and no RI-K default is
-/// applied (`None`; a NAMED `df_k_aux` next to COSX, with HF exchange or a
-/// global hybrid, stays the conflict the SCF refuses, while `df_k_aux = ""`
-/// is fine and pure or range-separated functionals ignore COSX). RI-J is
-/// unaffected.
-///
-/// Generic over the aux representation; the Python KS entry points and the
-/// CLI `[scf]` lowering both pass [`AuxBasis`].
-pub fn df_k_aux_or_default<T>(
-    k_builder: Option<KBuilderKind>,
-    explicit: Option<T>,
-    default: Option<T>,
-) -> Option<T> {
-    explicit.or(if k_builder == Some(KBuilderKind::Cosx) {
-        None
-    } else {
-        default
-    })
-}
-
-/// The Kohn-Sham JK-fit defaults: RI-J on `jk` unless `df_j_aux` names a
-/// choice, and RI-K on `jk` under the RIJCOSX rule
-/// ([`df_k_aux_or_default`]: no RI-K default under COSX). The one home of
-/// the Kohn-Sham JK-fit default, for the Python KS entry points
-/// ([`ScfEntryPoint::options`](crate::options::entry::ScfEntryPoint::options),
-/// over [`AuxBasis`]) and `ksdft_ladder` (over a lowered config's names).
-/// Returns `(df_j_aux, df_k_aux)`: RI-J always has a choice, RI-K may not.
-///
-/// The CLI's per-kind defaults are deliberately separate
-/// (`Config::scf_xc_and_aux_defaults`) and share only the RIJCOSX rule.
-pub fn ks_jk_fit_defaults<T: Clone>(
-    k_builder: Option<KBuilderKind>,
-    df_j_aux: Option<T>,
-    df_k_aux: Option<T>,
-    jk: T,
-) -> (T, Option<T>) {
-    let df_k_aux = df_k_aux_or_default(k_builder, df_k_aux, Some(jk.clone()));
-    (df_j_aux.unwrap_or(jk), df_k_aux)
-}
-
 /// A density-fitting auxiliary basis choice for [`RhfConfig::df_j_aux`] /
 /// [`RhfConfig::df_k_aux`] (`None` there is the solver's default).
 #[derive(Debug, Clone, PartialEq)]
@@ -242,8 +209,8 @@ impl AuxBasis {
         }
     }
 
-    /// [`DEFAULT_JK_AUX`], the auxiliary basis the Kohn-Sham entry points
-    /// fit with when the caller names none.
+    /// [`DEFAULT_JK_AUX`], the fit a Kohn-Sham optimization or
+    /// frequency run defaults to.
     pub fn default_jk() -> Self {
         Self::Fit(crate::FitBasis::default_jk())
     }
@@ -348,6 +315,9 @@ pub struct ScfOptions {
     pub energy_conv: Option<f64>,
     /// [`RhfConfig::density_conv`].
     pub density_conv: Option<f64>,
+    /// [`RhfConfig::density_conv_fallback`], set by
+    /// [`ScfOptions::for_correlated_reference`].
+    pub density_conv_fallback: Option<f64>,
     /// [`RhfConfig::density_max_conv`]: `Some(x)` also gates the exit on
     /// the largest density change being below `x`.
     pub density_max_conv: Option<f64>,
@@ -461,6 +431,19 @@ impl ScfOptions {
         self
     }
 
+    /// These options for the reference SCF of a post-SCF energy: an unset
+    /// `density_conv` becomes [`CORRELATED_REFERENCE_DENSITY_CONV`], with
+    /// [`DEFAULT_SCF_DENSITY_CONV`] as its fallback
+    /// ([`crate::density_target`]).
+    #[must_use]
+    pub fn for_correlated_reference(mut self) -> Self {
+        if self.density_conv.is_none() {
+            self.density_conv = Some(CORRELATED_REFERENCE_DENSITY_CONV);
+            self.density_conv_fallback = Some(DEFAULT_SCF_DENSITY_CONV);
+        }
+        self
+    }
+
     /// Lower these options onto [`RhfConfig::default`] (also the
     /// `UhfConfig` / `RohfConfig` aliases). Pure: no I/O, no environment.
     ///
@@ -489,6 +472,7 @@ impl ScfOptions {
             max_iter,
             energy_conv,
             density_conv,
+            density_conv_fallback,
             density_max_conv,
             diis_size,
             diis_flavor,
@@ -538,6 +522,7 @@ impl ScfOptions {
         if let Some(v) = density_conv {
             c.density_conv = v;
         }
+        c.density_conv_fallback = density_conv_fallback;
         if let Some(m) = density_max_conv {
             if !(m.is_finite() && m > 0.0) {
                 return Err(FerricError::General(format!(
@@ -918,8 +903,8 @@ mod tests {
         t.map(|v| TrahTrigger::new(v).unwrap())
     }
 
-    /// The `functional=` an open-shell KS call passes (required there).
-    const OPEN_KS_DEFAULT_FUNCTIONAL: &str = "PBE";
+    /// The `functional=` a Kohn-Sham call passes (required there).
+    const KS_FUNCTIONAL: &str = "PBE";
 
     fn kwargs(entry: ScfEntryPoint, k: &Kw) -> ScfKwargs<'static> {
         use ScfEntryPoint as E;
@@ -994,8 +979,7 @@ mod tests {
                 None
             },
             functional: match entry {
-                E::Dft => k.functional,
-                E::Uks | E::Roks => Some(k.functional.unwrap_or(OPEN_KS_DEFAULT_FUNCTIONAL)),
+                E::Dft | E::Uks | E::Roks => Some(k.functional.unwrap_or(KS_FUNCTIONAL)),
                 _ => None,
             },
             dft_grid: if hf { None } else { k.dft_grid.clone() },
@@ -1209,13 +1193,23 @@ mod tests {
         }
     }
 
+    /// `k` without its `k_builder` where a K fit is named too: that pair is
+    /// refused (`entry::tests::omitted_jk_is_exact_at_every_entry_point`).
+    fn without_a_builder_clash(mut k: Kw) -> Kw {
+        let fit = k.df_k_aux.map(|a| AuxBasis::parse(a).unwrap());
+        if fit.is_some_and(|a| a.fit().is_some()) {
+            k.k_builder = None;
+        }
+        k
+    }
+
     /// 256 seeded random kwarg sets per entry point: the lowering equals the
     /// pre-refactor literal (the `old_*` oracles) for each.
     #[test]
     fn random_kwargs_match_old_literals() {
         let mut r = Rng(0x5eed_f00d_cafe_0001);
         for case in 0..256 {
-            let k = random_kw(&mut r);
+            let k = without_a_builder_clash(random_kw(&mut r));
             let msg = |who: &str| format!("{who}, case {case}");
             let (a, b) = (old_run_rhf(k.clone()), new_run_rhf(k.clone()));
             same_msg(&a, &b, &msg("run_rhf"));
@@ -1231,7 +1225,7 @@ mod tests {
     // Oracles: the pre-lowering construction in `ferric-python/src/dft.rs`
     // (`run_dft` and the shared `run_open_ks` body), copied verbatim with the
     // two `ferric-python` helpers it called (`rhf_config_budgeted`,
-    // `resolve_df_aux`) inlined below as they were.
+    // `resolve_df_aux`) inlined below.
 
     fn old_rhf_config_budgeted(k_builder: Option<&str>, budget_bytes: Option<usize>) -> RhfConfig {
         RhfConfig {
@@ -1241,8 +1235,10 @@ mod tests {
         }
     }
 
-    fn old_resolve_df_aux(requested: Option<&str>, default_aux: &str) -> Option<AuxBasis> {
-        Some(AuxBasis::parse(requested.unwrap_or(default_aux)).unwrap())
+    /// The omitted fit is the one line of the old construction that changed:
+    /// unset, which is exact, instead of def2-universal-jkfit.
+    fn resolve_df_aux(requested: Option<&str>) -> Option<AuxBasis> {
+        requested.map(|a| AuxBasis::parse(a).unwrap())
     }
 
     /// `run_dft` before the lowering. `k.cosx` is what `resolve_cosx_kwargs`
@@ -1251,7 +1247,6 @@ mod tests {
         let k_builder = k.k_builder;
         let (max_iter, energy_conv, density_conv) = (k.max_iter, k.energy_conv, k.density_conv);
         let (level_shift, mom_after_iter) = (k.level_shift, k.mom_after_iter);
-        let (df_j_aux, df_k_aux) = (k.df_j_aux, k.df_k_aux);
         let mut cfg = old_rhf_config_budgeted(k_builder, k.budget_bytes);
         cfg.max_iter = max_iter.unwrap_or(cfg.max_iter);
         cfg.energy_conv = energy_conv.unwrap_or(cfg.energy_conv);
@@ -1260,19 +1255,15 @@ mod tests {
         cfg.meta_gga_auto_level_shift = level_shift.is_none();
         cfg.mom_after_iter = mom_after_iter.unwrap_or(cfg.mom_after_iter);
         cfg.external_potential = k.external_potential;
-        let xc_name = k.functional.unwrap_or("LDA").to_string();
+        let xc_name = k.functional.unwrap_or(KS_FUNCTIONAL).to_string();
         cfg.xc = Some(xc_name.clone());
         cfg.guess_basis = k.guess_basis;
         cfg.relativistic = k.relativistic;
         cfg.init_guess_density = k.init_guess_density;
-        cfg.df_j_aux = old_resolve_df_aux(df_j_aux, "def2-universal-jkfit");
+        cfg.df_j_aux = resolve_df_aux(k.df_j_aux);
         cfg.ri_j_precision = k.ri_j_precision;
         cfg.ri_k_precision = k.ri_k_precision;
-        cfg.df_k_aux = if k_builder == Some("cosx") && df_k_aux.is_none() {
-            None
-        } else {
-            old_resolve_df_aux(df_k_aux, "def2-universal-jkfit")
-        };
+        cfg.df_k_aux = resolve_df_aux(k.df_k_aux);
         cfg.cosx = k.cosx.unwrap();
         cfg.dft_grid = k.dft_grid;
         if k.symmetry || k.irrep_nelec.is_some() {
@@ -1299,8 +1290,8 @@ mod tests {
         config.external_potential = k.external_potential;
         config.xc = Some(functional.to_string());
         config.relativistic = k.relativistic;
-        config.df_j_aux = old_resolve_df_aux(k.df_j_aux, "def2-universal-jkfit");
-        config.df_k_aux = old_resolve_df_aux(k.df_k_aux, "def2-universal-jkfit");
+        config.df_j_aux = resolve_df_aux(k.df_j_aux);
+        config.df_k_aux = resolve_df_aux(k.df_k_aux);
         config.ri_j_precision = k.ri_j_precision;
         config.ri_k_precision = k.ri_k_precision;
         config.dft_grid = k.dft_grid;
@@ -1311,19 +1302,9 @@ mod tests {
         new_config(ScfEntryPoint::Dft, &k)
     }
 
-    /// `run_uks` with `functional` and `guess` given by `use_sad_guess`.
-    fn new_run_open_ks(k: Kw, functional: &'static str, use_sad_guess: bool) -> RhfConfig {
-        let k = Kw {
-            functional: Some(functional),
-            guess_sad: Some(use_sad_guess),
-            ..k
-        };
-        new_config(ScfEntryPoint::Uks, &k)
-    }
-
     /// One KS call checked against its oracle: `run_dft` as given, `run_uks`
     /// with and without `guess="hcore"` and `run_roks` (guess always MINAO),
-    /// for `functional` (default `"PBE"`; required there).
+    /// for `functional` (default `"PBE"`).
     fn check_ks(k: &Kw, msg: &str) {
         if k.irrep_nelec.is_some() && !k.symmetry {
             // The binding refuses this before the policy runs
@@ -1342,7 +1323,7 @@ mod tests {
                 &format!("run_dft, {msg}"),
             );
         }
-        let f = k.functional.unwrap_or(OPEN_KS_DEFAULT_FUNCTIONAL);
+        let f = k.functional.unwrap_or(KS_FUNCTIONAL);
         let open = [
             (ScfEntryPoint::Uks, Some(true)),
             (ScfEntryPoint::Uks, Some(false)),
@@ -1359,75 +1340,7 @@ mod tests {
             let old = old_run_open_ks(k.clone(), f, sad);
             let new = new_config(entry, &k);
             let who = format!("{} (guess_sad={guess_sad:?}), {msg}", entry.name());
-            if open_ks_takes_rijcosx_rule(&k) {
-                // The one intended change (see
-                // `open_ks_cosx_drops_the_ri_k_default`): everything but
-                // df_k_aux is the old construction.
-                assert_eq!(new.df_k_aux, None, "{who}");
-                let old = RhfConfig {
-                    df_k_aux: None,
-                    ..old
-                };
-                same_msg(&old, &new, &format!("cosx: {who}"));
-            } else {
-                same_msg(&old, &new, &who);
-            }
-        }
-    }
-
-    /// Where `run_uks` / `run_roks` now differ from their old construction:
-    /// `k_builder = "cosx"` with no explicit `df_k_aux`. The old body applied
-    /// the RI-K default regardless, so COSX always met a df_k_aux conflict
-    /// the caller never set; it now takes the RIJCOSX rule, as `run_dft`.
-    fn open_ks_takes_rijcosx_rule(k: &Kw) -> bool {
-        k.k_builder == Some("cosx") && k.df_k_aux.is_none()
-    }
-
-    #[test]
-    fn open_ks_cosx_drops_the_ri_k_default() {
-        let k = Kw {
-            k_builder: Some("cosx"),
-            ..Kw::default()
-        };
-        for sad in [true, false] {
-            let c = new_run_open_ks(k.clone(), "PBE0", sad);
-            assert_eq!(c.k_builder, Some(KBuilderKind::Cosx));
-            assert_eq!(c.df_k_aux, None);
-            assert_eq!(
-                c.df_j_aux.as_ref().map(crate::options::AuxBasis::label),
-                Some(DEFAULT_JK_AUX)
-            );
-            // The old construction kept the RI-K default (the bug).
-            let old = old_run_open_ks(k.clone(), "PBE0", sad);
-            assert_eq!(
-                old.df_k_aux.as_ref().map(crate::options::AuxBasis::label),
-                Some(DEFAULT_JK_AUX)
-            );
-        }
-        // An explicit df_k_aux still wins (and stays the SCF's conflict).
-        let k = Kw {
-            df_k_aux: Some("def2-universal-jkfit"),
-            ..k
-        };
-        assert_eq!(
-            new_run_open_ks(k, "PBE0", true)
-                .df_k_aux
-                .as_ref()
-                .map(crate::options::AuxBasis::label),
-            Some(DEFAULT_JK_AUX)
-        );
-        // Without COSX the RI-K default is unchanged.
-        for kb in [None, Some("direct"), Some("link")] {
-            let k = Kw {
-                k_builder: kb,
-                ..Kw::default()
-            };
-            let c = new_run_open_ks(k, "PBE0", true);
-            assert_eq!(
-                c.df_k_aux.as_ref().map(crate::options::AuxBasis::label),
-                Some(DEFAULT_JK_AUX),
-                "{kb:?}"
-            );
+            same_msg(&old, &new, &who);
         }
     }
 
@@ -1468,18 +1381,12 @@ mod tests {
     #[test]
     fn ks_defaults_match_old_construction() {
         check_ks(&defaults_with_cosx(), "defaults");
-        // run_dft with k_builder="cosx" and nothing else: RIJCOSX, no RI-K.
+        // k_builder="cosx" and nothing else: exact J, COSX K.
         let k = Kw {
             k_builder: Some("cosx"),
             ..defaults_with_cosx()
         };
         check_ks(&k, "cosx defaults");
-        let c = new_run_dft(k);
-        assert_eq!(c.df_k_aux, None);
-        assert_eq!(
-            c.df_j_aux.as_ref().map(crate::options::AuxBasis::label),
-            Some(DEFAULT_JK_AUX)
-        );
     }
 
     #[test]
@@ -1500,7 +1407,7 @@ mod tests {
     fn ks_random_kwargs_match_old_construction() {
         let mut r = Rng(0x5eed_f00d_cafe_0006);
         for case in 0..256 {
-            let k = random_kw(&mut r);
+            let k = without_a_builder_clash(random_kw(&mut r));
             check_ks(&k, &format!("case {case}"));
         }
     }
@@ -1683,28 +1590,6 @@ mod tests {
     }
 
     #[test]
-    fn rijcosx_rule_drops_only_the_ri_k_default() {
-        let named = |s: &str| Some(AuxBasis::parse(s).unwrap());
-        let d = named(DEFAULT_JK_AUX);
-        assert_eq!(
-            df_k_aux_or_default(Some(KBuilderKind::Cosx), None, d.clone()),
-            None
-        );
-        assert_eq!(
-            df_k_aux_or_default(Some(KBuilderKind::Cosx), named("cc-pvtz-jkfit"), d.clone()),
-            named("cc-pvtz-jkfit")
-        );
-        assert_eq!(
-            df_k_aux_or_default(Some(KBuilderKind::Cosx), Some(AuxBasis::Off), d.clone()),
-            Some(AuxBasis::Off)
-        );
-        for kb in [None, Some(KBuilderKind::Direct), Some(KBuilderKind::Link)] {
-            assert_eq!(df_k_aux_or_default(kb, None, d.clone()), d, "{kb:?}");
-            assert_eq!(df_k_aux_or_default::<String>(kb, None, None), None);
-        }
-    }
-
-    #[test]
     fn aux_basis_parse_maps_opt_outs_to_off_and_names_to_bundled_sets() {
         for s in ["", "  ", "none", "OFF", " Exact ", "conventional"] {
             assert_eq!(AuxBasis::parse(s).unwrap(), AuxBasis::Off, "{s:?}");
@@ -1818,6 +1703,7 @@ mod tests {
             max_iter: _,                  // lowered
             energy_conv: _,               // lowered
             density_conv: _,              // lowered
+            density_conv_fallback: _,     // lowered (for_correlated_reference)
             density_max_conv: _,          // lowered
             diis_size: _,                 // lowered
             diis_flavor: _,               // lowered
@@ -1854,6 +1740,7 @@ mod tests {
             scf_stability_descent: _,     // lowered (stability_descent)
             fractional_occ: _,            // default
             three_index_budget_bytes: _,  // lowered
+            jk_storage: _,                // default (the process's policy)
             init_guess_density: _,        // lowered
             guess_basis: _,               // lowered
             use_sad_guess: _,             // lowered

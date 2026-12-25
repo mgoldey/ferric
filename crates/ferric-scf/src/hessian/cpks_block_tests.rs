@@ -23,7 +23,7 @@
 //! hybrid (`FixedGridKs` refuses meta-GGAs), so there is no τ term to anchor.
 
 use super::*;
-use crate::ks_fixed_grid::{FixedGridKs, MoRows, XcGeometry, XcMutants};
+use crate::ks_fixed_grid::{FixedGridKs, MoRows, ResponseBudget, XcGeometry, XcMutants};
 use ferric_dft::grid::AtomicGridConfig;
 
 const AUX: &str = "def2-universal-jkfit";
@@ -188,10 +188,11 @@ impl RksCase {
         XcGeometry::new(&self.mol, &self.prep).unwrap()
     }
 
-    fn mo_kernel(&self) -> crate::ks_fixed_grid::XcMoResponse {
+    fn mo_kernel(&self) -> crate::ks_fixed_grid::XcMoResponse<'_> {
         let mos = (self.rks.mos_r(), self.nocc);
+        let budget = ResponseBudget::default();
         self.grid
-            .response_mo(&self.geo(), self.rks.density_r(), mos, 1.0, 1.0)
+            .response_mo(&self.geo(), self.rks.density_r(), mos, 1.0, 1.0, budget)
             .unwrap()
     }
 
@@ -235,7 +236,7 @@ fn mo_product_equals_the_projected_ao_product() {
                 .map(|k| probe(c_r.ncols(), case.nocc, 0.3 * k as f64))
                 .collect();
             let refs: Vec<&Array2<f64>> = us.iter().collect();
-            let got = mo.apply_many(&refs, input, MoRows::All);
+            let got = mo.apply_many(&refs, input, MoRows::All).unwrap();
             let dens: Vec<Array2<f64>> = us
                 .iter()
                 .map(|u| {
@@ -418,7 +419,7 @@ impl UksCase {
     fn kernels(
         &self,
     ) -> (
-        crate::ks_fixed_grid::PolarizedXcMoResponse,
+        crate::ks_fixed_grid::PolarizedXcMoResponse<'_>,
         crate::ks_fixed_grid::PolarizedXcResponse,
     ) {
         let (da, db) = uhf_spin_densities(&self.uks).unwrap();
@@ -427,7 +428,8 @@ impl UksCase {
         let m = XcMutants::default();
         let mos = ([self.uks.mos_a(), self.uks.mos_b()], self.nocc);
         (
-            pol.response_mo(&geo, [da, db], mos, 1.0, &m).unwrap(),
+            pol.response_mo(&geo, [da, db], mos, 1.0, &m, ResponseBudget::default())
+                .unwrap(),
             pol.response(&geo, [da, db], 1.0, &m).unwrap(),
         )
     }
@@ -494,7 +496,9 @@ fn polarized_mo_product_case(case: &UksCase) {
             })
         })
         .collect();
-    let got = mo.apply_many(&pair_refs(&us), MoRows::Virtual, MoRows::All);
+    let got = mo
+        .apply_many(&pair_refs(&us), MoRows::Virtual, MoRows::All)
+        .unwrap();
     let dens: Vec<[Array2<f64>; 2]> = us
         .iter()
         .map(|u| [0, 1].map(|sp| frames[sp].response_density(&u[sp])))

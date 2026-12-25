@@ -115,25 +115,31 @@ fn run(
 }
 
 /// The projection guard compares `m_proj + b_full` against the budget LESS
-/// the stack: one byte short of `stack + projection peak` refuses, exactly
-/// that much runs. Without the stack charge (guard against the whole budget)
-/// the one-byte-short budget runs, which is the mutation this catches.
+/// the stack. The stack goes to scratch disk before a run is refused, so the
+/// least budget holds two of its matrices: one byte short of those plus the
+/// projection peak refuses, exactly that much runs, and gives the bits of the
+/// run with the whole stack in memory. Without the stack charge (guard against
+/// the whole budget) the one-byte-short budget runs, which is the mutation this
+/// catches.
 #[test]
 fn m_proj_is_sized_beside_the_stack() {
     let _g = lock();
     let f = fixture();
     let stack = budget::inv_dielectric_stack_bytes(&f.pdep);
     let m = f.v.ncols();
+    let on_disk = 2 * m * m * 8;
     let need = budget::projection_peak_bytes(m, f.mo_b.n_act, f.mo_b.naux);
-    assert!(stack > 0 && need > 0, "vacuous fixture");
+    assert!(stack > on_disk && need > 0, "vacuous fixture");
 
-    let short = run(&f, Some(stack + need - 1));
+    let short = run(&f, Some(on_disk + need - 1));
     assert!(
         short.is_err(),
-        "a budget one byte short of stack ({stack} B) + projection ({need} B) must refuse: \
-         the stack is resident beside m_proj"
+        "a budget one byte short of two matrices ({on_disk} B) + projection ({need} B) must \
+         refuse: they are resident beside m_proj"
     );
-    let _ = run(&f, Some(stack + need)).expect("stack + projection exactly fits");
+    let tight = run(&f, Some(on_disk + need)).expect("two matrices + projection exactly fit");
+    let ample = run(&f, None).expect("unbudgeted");
+    assert_eq!(tight.eps_qp, ample.eps_qp, "the stack's tier moved a bit");
 }
 
 /// Under a pool: the stack and `m_proj` are charged at once (the peak holds

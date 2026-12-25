@@ -210,14 +210,71 @@ pub fn fits_beside_pending(want: usize, pending_hard: usize) -> bool {
     }
 }
 
-/// Bytes of a PDEP result's retained inverse-dielectric stack
-/// (`n_quad` matrices of `m x m` f64); 0 when it carries none.
+/// Bytes a PDEP result's retained inverse-dielectric stack holds in memory
+/// ([`InverseDielectric::resident_bytes`]); 0 when it carries none.
+///
+/// [`InverseDielectric::resident_bytes`]: ferric_rpa::InverseDielectric::resident_bytes
 pub fn inv_dielectric_stack_bytes(pdep: &ferric_rpa::PdepRpaResult) -> usize {
-    pdep.inv_dielectric_freq.as_ref().map_or(0, |stack| {
-        stack.iter().fold(0usize, |acc, w| {
-            acc.saturating_add(w.len().saturating_mul(8))
-        })
-    })
+    pdep.inv_dielectric_freq
+        .as_ref()
+        .map_or(0, |stack| stack.resident_bytes())
+}
+
+/// Bytes of the `b_full` that `mo_b` holds.
+pub(crate) fn mo_b_bytes(mo_b: &crate::mo_b::MoB) -> usize {
+    b_full_rows_bytes(mo_b.naux, mo_b.n_rows(), mo_b.n_act)
+}
+
+/// Bytes a self-energy stage adds to a built `b_full` of
+/// `(naux, n_rows, n_act)` for the projection onto `m_modes` modes: a second
+/// tensor, or at full rank the copy of the modes and one rotation block
+/// ([`crate::mo_b::MoB::rotate_to`]); and beside either the contour screening
+/// check's three `m_modes²` matrices.
+pub(crate) fn projection_shape_bytes(
+    (naux, n_rows, n_act): (usize, usize, usize),
+    m_modes: usize,
+) -> usize {
+    let square = |n: usize| n.saturating_mul(n).saturating_mul(F64_BYTES);
+    let check = square(m_modes).saturating_mul(3);
+    if m_modes < naux {
+        return m_proj_rows_bytes(m_modes, n_rows, n_act).saturating_add(check);
+    }
+    let width = crate::mo_b::rotation_width(naux, n_rows.saturating_mul(n_act));
+    let block = naux.saturating_mul(width).saturating_mul(F64_BYTES);
+    square(naux).saturating_add(block.max(check))
+}
+
+/// [`projection_shape_bytes`] of a built `mo_b`.
+pub(crate) fn projection_bytes(mo_b: &crate::mo_b::MoB, m_modes: usize) -> usize {
+    projection_shape_bytes((mo_b.naux, mo_b.n_rows(), mo_b.n_act), m_modes)
+}
+
+/// Move `pdep`'s inverse-dielectric stack to scratch disk when the stage that
+/// reads it does not fit beside it in memory: `held` bytes are resident already
+/// (and charged to the pool), `coming` are still to be allocated. The matrices
+/// are the same bits on either tier ([`ferric_rpa::inverse_dielectric`]), so
+/// this moves time, never a result. `[memory] storage` decides as everywhere.
+///
+/// # Errors
+///
+/// A malformed storage policy, or a failed write to the scratch disk.
+pub fn make_room(
+    pdep: &mut ferric_rpa::PdepRpaResult,
+    (held, coming): (usize, usize),
+    budget: Option<usize>,
+) -> Result<(), ferric_core::FerricError> {
+    use ferric_rpa::{inverse_dielectric::placement, DielectricNodes};
+    let Some(stack) = pdep.inv_dielectric_freq.as_mut() else {
+        return Ok(());
+    };
+    let bytes = stack.resident_bytes();
+    let need = bytes.saturating_add(held).saturating_add(coming);
+    let fits = need <= ferric_core::memory::resolve_budget_bytes(budget)
+        && fits_beside_pending(bytes, coming);
+    match placement((stack.n_nodes(), stack.modes()), fits)? {
+        ferric_tensors::store::Tier::Disk => stack.to_disk(),
+        _ => Ok(()),
+    }
 }
 
 /// The budget a guard must compare against while `held` bytes are resident
@@ -251,9 +308,10 @@ impl StackCharge {
         let bytes = inv_dielectric_stack_bytes(pdep);
         let label = match pdep.inv_dielectric_freq.as_ref() {
             Some(s) => format!(
-                "GW inverse-dielectric stack ({} x {m}x{m})",
-                s.len(),
-                m = s.first().map_or(0, |w| w.nrows())
+                "GW inverse-dielectric stack ({} x {m}x{m}, {:?})",
+                ferric_rpa::DielectricNodes::n_nodes(s),
+                s.tier(),
+                m = s.modes()
             ),
             None => "GW inverse-dielectric stack (none)".to_string(),
         };

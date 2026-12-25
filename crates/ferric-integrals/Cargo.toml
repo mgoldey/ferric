@@ -16,7 +16,6 @@ ndarray = { workspace = true }
 rayon = { workspace = true }
 thiserror = { workspace = true }
 tempfile = "3"
-bytemuck = "1"
 libc = "0.2"
 
 [build-dependencies]

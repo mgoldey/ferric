@@ -526,7 +526,6 @@ name = "ferric-export"
 version = "0.1.0"
 dependencies = [
  "ferric-core",
- "ferric-dft",
  "ferric-integrals",
  "ferric-rpa",
  "ferric-scf",
@@ -545,7 +544,6 @@ dependencies = [
  "ferric-integrals",
  "ferric-mp2",
  "ferric-pcm",
- "ferric-quadrature",
  "ferric-rpa",
  "ferric-scf",
  "ferric-solve",
@@ -564,7 +562,6 @@ dependencies = [
 name = "ferric-integrals"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "cc",
  "ferric-core",
  "ferric-cuest",
@@ -655,8 +652,6 @@ dependencies = [
  "openblas-src",
  "rayon",
  "serde",
- "serde_json",
- "thiserror",
  "toml",
 ]
 
@@ -697,10 +692,7 @@ name = "ferric-quadrature"
 version = "0.1.0"
 dependencies = [
  "ferric-core",
- "ndarray",
- "serde",
  "serde_json",
- "thiserror",
 ]
 
 [[package]]
@@ -785,7 +777,6 @@ dependencies = [
  "ndarray",
  "ndarray-linalg",
  "rayon",
- "serde",
  "serde_json",
 ]
 
@@ -813,7 +804,6 @@ dependencies = [
  "ndarray-linalg",
  "openblas-src",
  "rayon",
- "serde",
  "tempfile",
  "thiserror",
 ]

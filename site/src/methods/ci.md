@@ -291,7 +291,9 @@ most 5.7e-14 Ha; the RDMs of the returned CI vector rebuild it to 2.8e-14 Ha.
 the default) or CAS-CI (`reference="casci"`, on the RHF orbitals) root. The
 zeroth-order Hamiltonian is Dyall's; the core and virtual orbitals are the
 eigenvectors of the core and virtual blocks of $F^I + F^A$, as in PySCF
-`mrpt.NEVPT`. The result carries the eight class energies and norms
+`mrpt.NEVPT`. Degenerate core or virtual orbitals lie along the molecule's
+symmetry axes, as in PySCF with `symmetry=True`: the strongly contracted energy
+depends on how they are oriented, by up to 1.8e-7 Ha in N2. The result carries the eight class energies and norms
 (`Sr`, `Si`, `Sijrs`, `Sijr`, `Srsi`, `Srs`, `Sij`, `Sir`), their sum
 `e_corr`, and `e_total = e_reference + e_corr`. Equations:
 `book/src/17-multireference/06-nevpt2.md#nevpt2-method`.

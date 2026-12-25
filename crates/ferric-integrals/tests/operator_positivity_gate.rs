@@ -33,18 +33,6 @@ fn water() -> PreparedBasis {
     PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap()
 }
 
-/// Minimum 2-center diagonal element `(P|P)` over all shells.
-fn min_diagonal(op: Operator, dfbs: &PreparedBasis) -> f64 {
-    let mut eng = Engine::new_2center(op, dfbs, 0.0).expect("2-center engine");
-    let mut lo = f64::INFINITY;
-    for p in 0..dfbs.nshells() {
-        for &x in eng.compute_eri2(dfbs, p, p).iter() {
-            lo = lo.min(x);
-        }
-    }
-    lo
-}
-
 /// Minimum TRUE diagonal element `(P_i|P_i)` over all shells. A positive-definite
 /// kernel bounds only these: the in-shell cross elements `(P_x|P_y)` are zero by
 /// symmetry, so their sign is roundoff (-4.6e-22 for erf(0.1) on macOS arm64,
@@ -115,8 +103,8 @@ fn terf_is_indefinite_and_terfc_is_not() {
     // about WHERE the effect shows up rather than claiming it is universal.
     let mut saw_negative = false;
     for &r0 in &[0.5_f64, 1.0, 2.0, 4.0] {
-        let terf = min_diagonal(Operator::terf(r0), &dfbs);
-        let terfc = min_diagonal(Operator::terfc(r0), &dfbs);
+        let terf = min_true_diagonal(Operator::terf(r0), &dfbs);
+        let terfc = min_true_diagonal(Operator::terfc(r0), &dfbs);
 
         assert!(
             terfc >= 0.0,

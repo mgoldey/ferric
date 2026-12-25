@@ -6,7 +6,7 @@ binding) maps `scf_jk="exact"|"rijk"|"rijcosx"` onto the reference SCF's
 
 HOW THESE FAIL IF BROKEN: mapping "rijk" to "exact" makes the run_rhf match
 and the PySCF anchor miss by the RI-JK fitting error (~3e-5 Ha); dropping
-`jk_auxbasis` makes the cc-pvtz-jkfit run equal the default-aux run; putting
+`jk_auxbasis` makes the def2-universal-jkfit run equal the default-aux run; putting
 the JK aux on the K side of "rijcosx" is refused by the SCF (two exchange
 builders); a lax parser stops raising.
 """
@@ -25,7 +25,9 @@ WATER = str(ROOT / "testdata" / "molecules" / "water.xyz")
 REF = (
     ROOT / "testdata" / "reference" / "h2o_cc-pvdz_rijk-def2-universal-jkfit_dfmp2.json"
 )
-JK = "def2-universal-jkfit"
+# The JK-fit set matched to cc-pVDZ, which "rijk" uses without jk_auxbasis.
+JK = "cc-pvtz-jkfit"
+UNIVERSAL = "def2-universal-jkfit"
 
 ALL_ENTRY_POINTS = [
     "run_rimp2",
@@ -58,8 +60,8 @@ def water():
 
 
 def _rhf(mol, bs, **kw):
-    """run_rhf with the MP2 entry points' own SCF defaults (RhfConfig::default)."""
-    return ferric.run_rhf(mol, bs, energy_conv=1e-3, density_conv=1e-6, **kw).energy
+    """run_rhf with the MP2 entry points' own SCF defaults."""
+    return ferric.run_rhf(mol, bs, energy_conv=1e-3, density_conv=1e-8, **kw).energy
 
 
 @pytest.mark.parametrize("name", ["run_rimp2", "run_scs_mp2"])
@@ -72,14 +74,15 @@ def test_default_is_exact_bitwise(water, name):
     assert (default.scf_jk, default.jk_auxbasis) == ("exact", None)
 
 
-def test_rs_mp2_rpa_default_is_rijk_and_says_so(water):
+def test_rs_mp2_rpa_defaults_to_exact_like_the_others(water):
     default = ferric.run_rs_mp2_rpa(*water)
-    rijk = ferric.run_rs_mp2_rpa(*water, scf_jk="rijk")
-    assert default.total_energy == rijk.total_energy
-    assert (default.scf_jk, default.jk_auxbasis) == ("rijk", JK)
     exact = ferric.run_rs_mp2_rpa(*water, scf_jk="exact")
-    assert exact.scf_jk == "exact"
-    assert abs(exact.rhf_energy - default.rhf_energy) > 1e-7
+    assert default.total_energy == exact.total_energy
+    assert (default.scf_jk, default.jk_auxbasis) == ("exact", None)
+    # jk_auxbasis alone has always selected RI-JK here.
+    named = ferric.run_rs_mp2_rpa(*water, jk_auxbasis=JK)
+    assert (named.scf_jk, named.jk_auxbasis) == ("rijk", JK)
+    assert abs(named.rhf_energy - default.rhf_energy) > 1e-7
 
 
 @pytest.mark.parametrize("name", WITH_RHF_ENERGY)
@@ -95,8 +98,7 @@ def test_rijk_reference_is_run_rhf_with_both_fits(water, name):
 
 def test_rijk_rimp2_matches_pyscf_density_fit_dfmp2(water):
     ref = json.loads(REF.read_text())
-    # f64 RI-J: PySCF's DF reference is f64; an f32 tensor is ~1e-6 Ha away.
-    r = ferric.run_rimp2(*water, scf_jk="rijk", scf_ri_j_precision="f64")
+    r = ferric.run_rimp2(*water, scf_jk="rijk", jk_auxbasis=UNIVERSAL)
     assert abs(r.rhf_energy - ref["rhf_energy"]) <= 1e-8, (r.rhf_energy, ref)
     assert abs(r.mp2_corr - ref["mp2_corr"]) <= 1e-8, (r.mp2_corr, ref)
     assert abs(r.total_energy - ref["total_energy"]) <= 1e-8
@@ -104,12 +106,12 @@ def test_rijk_rimp2_matches_pyscf_density_fit_dfmp2(water):
 
 def test_named_jk_auxbasis_reaches_both_fits(water):
     mol, bs, aux = water
-    tz = ferric.run_rimp2(mol, bs, aux, scf_jk="rijk", jk_auxbasis="cc-pvtz-jkfit")
-    assert tz.jk_auxbasis == "cc-pvtz-jkfit"
-    ref = _rhf(mol, bs, df_j_aux="cc-pvtz-jkfit", df_k_aux="cc-pvtz-jkfit")
-    assert abs(tz.rhf_energy - ref) <= 1e-12
-    default_aux = ferric.run_rimp2(mol, bs, aux, scf_jk="rijk")
-    assert abs(tz.rhf_energy - default_aux.rhf_energy) > 1e-8
+    named = ferric.run_rimp2(mol, bs, aux, scf_jk="rijk", jk_auxbasis=UNIVERSAL)
+    assert named.jk_auxbasis == UNIVERSAL
+    ref = _rhf(mol, bs, df_j_aux=UNIVERSAL, df_k_aux=UNIVERSAL)
+    assert abs(named.rhf_energy - ref) <= 1e-12
+    matched = ferric.run_rimp2(mol, bs, aux, scf_jk="rijk")
+    assert abs(named.rhf_energy - matched.rhf_energy) > 1e-8
 
 
 def test_rijcosx_reference_is_run_rhf_ri_j_plus_cosx(water):

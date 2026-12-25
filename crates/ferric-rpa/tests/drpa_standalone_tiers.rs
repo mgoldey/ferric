@@ -174,7 +174,7 @@ fn a_shape_the_in_core_charge_refuses_is_admitted_at_the_spill_tier() {
             n_workers: WORKERS,
             n_keep: sys.dfbs.nbasis(),
             grid: None,
-            need_inv_dielectric: false,
+            inv_dielectric: None,
             nao: sys.obs.nbasis(),
         };
         let nov = shape.nocc * shape.nvir;

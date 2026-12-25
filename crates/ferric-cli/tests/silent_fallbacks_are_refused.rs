@@ -200,8 +200,13 @@ const TIGHT_SCF: &str = "[scf]\ndensity_conv = 1e-8\nenergy_conv = 1e-10\nmax_it
 /// PySCF UKS/PBE/STO-3G gas-phase energy of OH at 0.97 Angstrom
 /// (testdata/reference/oh_sto-3g_uqmmm_dft_pbe.json, `e_gas_phase`), the
 /// number `ferric-scf/tests/qmmm_dft_vs_pyscf.rs` holds `solve_uhf` to within
-/// 2e-5 under the same RI-JK aux (def2-universal-jkfit) the CLI defaults to.
+/// 2e-5. The reference fits J in def2-universal-jkfit, so a run compared with it
+/// names that set.
 const PYSCF_OH_UKS_PBE_STO3G: f64 = -74.57265754425002;
+
+/// The same calculation with four-centre J, the CLI's default (PySCF 2.13.1,
+/// the script's grid: (75, 110) unpruned, Becke radii).
+const PYSCF_OH_UKS_PBE_STO3G_EXACT_J: f64 = -74.5722321512995;
 
 fn read_reference(name: &str) -> serde_json::Value {
     let path = workspace_root().join("testdata/reference").join(name);
@@ -221,28 +226,25 @@ fn read_reference(name: &str) -> serde_json::Value {
 #[test]
 fn ksdft_on_a_doublet_runs_uks_and_matches_pyscf() {
     let xyz = oh_097_xyz("ksdft_on_a_doublet_runs_uks_and_matches_pyscf");
-    let out = run_ok(
-        "ksdft_oh_uks",
-        &body_at(
-            &xyz,
-            2,
-            "sto-3g",
-            "ksdft",
-            "energy",
-            &format!("[dft]\nfunctional = \"PBE\"\n\n{TIGHT_SCF}"),
-        ),
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("UKS[PBE]/sto-3g"), "{stdout}");
-    let e = stdout_value(&out, "energy ");
-    assert!(
-        (e - PYSCF_OH_UKS_PBE_STO3G).abs() < 2e-5,
-        "CLI UKS/PBE {e:.10} vs PySCF {PYSCF_OH_UKS_PBE_STO3G:.10}"
-    );
-    // The J/K line names the fitted Coulomb and says a pure GGA builds no K.
+    let run = |tag: &str, fit: &str, want: f64| {
+        let extra = format!("[dft]\nfunctional = \"PBE\"\n\n{TIGHT_SCF}{fit}");
+        let out = run_ok(tag, &body_at(&xyz, 2, "sto-3g", "ksdft", "energy", &extra));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("UKS[PBE]/sto-3g"), "{stdout}");
+        let e = stdout_value(&out, "energy ");
+        assert!(
+            (e - want).abs() < 2e-5,
+            "{tag}: CLI UKS/PBE {e:.10} vs PySCF {want:.10}"
+        );
+        out
+    };
+    let fitted = "df_j_aux = \"def2-universal-jkfit\"\n";
+    run("ksdft_oh_uks_fitted", fitted, PYSCF_OH_UKS_PBE_STO3G);
+    let out = run("ksdft_oh_uks", "", PYSCF_OH_UKS_PBE_STO3G_EXACT_J);
+    // The J/K line names the exact Coulomb and says a pure GGA builds no K.
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("[ferric] SCF J/K: RI-J via def2-universal-jkfit; no K (pure functional)"),
+        err.contains("[ferric] SCF J/K: exact J (four-centre); no K (pure functional)"),
         "{err}"
     );
 }
@@ -252,7 +254,7 @@ fn ksdft_on_a_doublet_runs_uks_and_matches_pyscf() {
 /// the key); #159 refused it; now the functional promotes the reference.
 ///
 /// * uhf + PBE must EQUAL the ksdft doublet run (one calculation, two
-///   spellings: same UKS solver, same RI-JK default) and differ from plain
+///   spellings: same UKS solver, same exact J/K default) and differ from plain
 ///   UHF by the correlation-exchange difference (> 0.1 Ha here). Reverting
 ///   `Config::ks_functional`'s `"uhf"` arm makes uhf + PBE the UHF number and
 ///   fails both.
@@ -346,10 +348,12 @@ fn uhf_rohf_and_rhf_with_a_functional_run_kohn_sham() {
 fn ksdft_optimize_on_a_doublet_runs_on_the_uks_surface() {
     let xyz = oh_097_xyz("ksdft_optimize_on_a_doublet_runs_on_the_uks_surface");
     let pbe = format!("[dft]\nfunctional = \"PBE\"\n\n{TIGHT_SCF}");
+    // The optimization's default RI-J, on the start energy too.
+    let fitted = format!("{pbe}df_j_aux = \"def2-universal-jkfit\"\n");
     let e_start = stdout_value(
         &run_ok(
             "oh_uks_sp",
-            &body_at(&xyz, 2, "sto-3g", "ksdft", "energy", &pbe),
+            &body_at(&xyz, 2, "sto-3g", "ksdft", "energy", &fitted),
         ),
         "energy ",
     );
@@ -967,12 +971,11 @@ fn jk_log_line_names_exact_coulomb_when_df_is_off() {
 
 /// `b2plyp`/`dsd-pbep86` used to overwrite `[scf] df_j_aux`/`df_k_aux` with
 /// def2-universal-jkfit unconditionally, so a user's aux (or opt-out) was
-/// silently ignored. Now an omitted key keeps that default, `""`/"exact"
-/// select conventional J, and a name is honoured -- the `ksdft` rule.
+/// silently ignored. An omitted key is exact, as `""`/"exact" are, and a
+/// name is honoured -- the `ksdft` rule.
 ///
 /// Mutation caught: restoring the unconditional overwrite makes all four runs
-/// identical (same J/K line, same energy), failing every assertion below the
-/// default run.
+/// identical (same J/K line, same energy), failing every assertion.
 #[test]
 fn b2plyp_honours_scf_df_j_aux() {
     let water = "testdata/molecules/water.xyz";
@@ -1001,32 +1004,26 @@ fn b2plyp_honours_scf_df_j_aux() {
     let exact_word = run("b2plyp_exact_word", "df_j_aux = \"exact\"\n");
     let named = run("b2plyp_named_j", "df_j_aux = \"cc-pvdz-ri\"\n");
 
-    assert_eq!(
-        jk(&default),
-        "[ferric] SCF J/K: RI-JK via def2-universal-jkfit"
+    assert!(
+        jk(&default).starts_with("[ferric] SCF J/K: exact 4-index"),
+        "{}",
+        jk(&default)
     );
-    assert_eq!(
-        jk(&exact),
-        "[ferric] SCF J/K: exact J (four-centre), RI-K via def2-universal-jkfit"
-    );
-    assert_eq!(jk(&exact_word), jk(&exact));
+    assert_eq!(jk(&exact), jk(&default));
+    assert_eq!(jk(&exact_word), jk(&default));
     assert_eq!(
         jk(&named),
-        "[ferric] SCF J/K: RI-J via cc-pvdz-ri, RI-K via def2-universal-jkfit"
+        "[ferric] SCF J/K: RI-J via cc-pvdz-ri, exact K (four-centre)"
     );
 
     let e_default = stdout_value(&default, "Total");
     let e_exact = stdout_value(&exact, "Total");
     let e_named = stdout_value(&named, "Total");
-    // Two spellings of one Hamiltonian: the same number.
+    // Three spellings of one Hamiltonian: the same number.
     assert_eq!(e_exact, stdout_value(&exact_word, "Total"));
-    // Different Coulomb treatments: different numbers. Measured on water:
-    // exact - default = 4.39e-4, named - default = -7.63e-4 (fitting error);
-    // the 1e-5 floor sits 40x below both. Ignoring df_j_aux gives 0.
-    assert!(
-        (e_exact - e_default).abs() > 1e-5,
-        "{e_exact} vs {e_default}"
-    );
+    assert_eq!(e_exact, e_default);
+    // A different Coulomb treatment: a different number, by the fitting error
+    // (about 1e-3 Ha for this set on water). Ignoring df_j_aux gives 0.
     assert!(
         (e_named - e_default).abs() > 1e-5,
         "{e_named} vs {e_default}"

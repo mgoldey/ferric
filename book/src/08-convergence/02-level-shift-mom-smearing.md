@@ -117,7 +117,8 @@ The box proves the block structure and the unchanged density. The
 first-order step and the one-rotation model above are a perturbation
 argument that no claim covers.
 
-The same water / cc-pVDZ SCF with three shifts, from the `589b50832` build,
+The same water / cc-pVDZ SCF with three shifts, from the `4cd32d995` build and
+without the density-fitted pre-stage (`df_guess=False`),
 lands on the same energy to every printed digit; only the iteration count
 moves:
 
@@ -130,7 +131,7 @@ mol = ferric.Molecule.from_xyz("testdata/molecules/water.xyz")
 bs = ferric.BasisSet.bundled("cc-pvdz")
 
 for shift in (0.0, 0.5, 2.0):
-    r = ferric.run_rhf(mol, bs, level_shift=shift, max_iter=200)
+    r = ferric.run_rhf(mol, bs, level_shift=shift, max_iter=200, df_guess=False)
     print(f"level_shift={shift}: E = {r.energy:.10f}  converged={r.converged}  iterations={r.iterations}")
 ```
 

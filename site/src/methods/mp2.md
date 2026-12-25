@@ -52,8 +52,8 @@ Derivation and proof: `book/src/10-mp2/12-mp2-f12.md#mp2-f12`. Measurements:
 then take unrestricted RI-MP2 (UMP2, as PySCF `mp.MP2(uhf)`) or unrestricted
 OO-RI-MP2. `[mp2] kappa` is refused on an open shell. From Python,
 `run_rimp2` does the same (UHF + UMP2 when `multiplicity > 1`;
-`result.reference` says which, and `kappa` raises); `run_oo_rimp2` is closed
-shell only.
+`result.reference` says which, and `kappa` raises), and `run_oo_rimp2` runs the
+unrestricted OO-RI-MP2 (energy only: `with_gradient=True` raises).
 
 **ROHF-MP2.** `[mp2] reference = "rohf"` (Python `run_rimp2(reference="rohf")`)
 runs the open-shell `rimp2` energy on ROHF orbitals, which avoids the spin
@@ -122,8 +122,8 @@ and of PySCF's UHF + DF-UMP2 energy on an erfc fit (see the
 
 `mp3` and `run_mp3` also take a UHF reference, energy only
 ([below](#orbital-optimized-mp2-and-mp3)). `laplace-mp2` and `run_laplace_mp2` are closed shell only. `mp2-v` switches to a UHF reference
-when `multiplicity > 1` (CLI, energy only); Python `run_mp2_v` is closed shell
-only.
+when `multiplicity > 1` (energy only), and so does Python `run_mp2_v`; both warn
+that its parameters were fitted on closed-shell dimers only.
 
 **The reference SCF: exact, RI-JK or RIJCOSX.** The `auxbasis` above fits the
 correlation step only. The reference SCF is a separate choice, `scf_jk` on
@@ -134,24 +134,22 @@ every MP2-family Python driver (`[scf] jk` in the CLI, task `energy`, and
 basis. It is never the MP2 `auxbasis`, because an MP2-fit set used for K costs
 mHa.
 
-In the CLI an omitted `[scf] jk` gives a closed-shell energy of these kinds,
-a closed-shell `rimp2`, `scs-mp2` or `oo-rimp2` optimization, and an
-open-shell `rimp2` or `scs-mp2` optimization,
-`"rijk"` on the JK-fit set matched to the orbital basis: `cc-pvtz-jkfit` for
-cc-pVDZ and cc-pVTZ, `cc-pvqz-jkfit` for cc-pVQZ, `aug-cc-pvXz-jkfit` for
-aug-cc-pVXZ, `def2-universal-jkfit` for every other basis. The reference stays
-four-centre for an open-shell energy and for an input that sets a key only
-the four-centre route reads (`k_builder`, `eri`, `screening`,
-`df_increments`, `df_guess = true`, `df_guess_aux`). `rs-mp2-rpa` takes
-`"rijk"` on `def2-universal-jkfit`. The run prints `Reference SCF J/K:` with
-the route, its aux set and why it was chosen, and the certificate lists the fit
-as `scf ri-j` and `scf ri-k` with the aux set (an optimization's `gradient`
-line names the RI-JK reference). `jk = "exact"` gives the four-centre
-reference. Python's `run_optimize` resolves an omitted `scf_jk` for
-`method="rimp2"`, `"scs-mp2"` and `"oo-rimp2"` the same way (four-centre for
-`oo-rimp2` when `scf_eri` is set). The energy entry points' `scf_jk` keyword
-defaults to `"exact"` (`jk_auxbasis` default `def2-universal-jkfit`). Every
-result echoes `scf_jk` and `jk_auxbasis`.
+With the setting omitted, every energy uses the exact reference, closed and
+open shell, in the CLI and in Python. The optimizations and frequencies of
+`rimp2`, `scs-mp2`, `oo-rimp2`, `att-rimp2` and `scs-mp2-2terfc` default to
+`"rijk"`, unless the input sets a key only the four-centre route reads
+(`k_builder`, `eri`, `screening`, `df_increments`, `df_guess = true`,
+`df_guess_aux`). A `"rijk"` or `"rijcosx"` without a named set uses the JK-fit
+set matched to the orbital basis, whether you wrote the mode out or it is the
+default: `cc-pvtz-jkfit` for cc-pVDZ and cc-pVTZ, `cc-pvqz-jkfit` for cc-pVQZ,
+`aug-cc-pvXz-jkfit` for aug-cc-pVXZ, `def2-universal-jkfit` for every other
+basis. The run prints `Reference SCF J/K:` with the route, its aux set and why
+it was chosen, and the certificate lists the fit as `scf ri-j` and `scf ri-k`
+with the aux set (an optimization's `gradient` line names the RI-JK
+reference). Every Python result echoes `scf_jk` and `jk_auxbasis`.
+
+An energy and an optimization of the same input therefore differ by the
+fitting error of the reference. Name `jk` in both to compare them.
 
 **Memory of the fitted gradient.** The gradient on an RI-JK reference keeps
 the reference's RI-J and RI-K tensors for the Z-vector and differentiates the
@@ -190,12 +188,12 @@ matched set halves the total shift relative to def2-universal-jkfit and stays
 below the fit error; both shifts are positive, so they add: on propane/cc-pVTZ
 the deviation from conventional MP2 grows from 91 to 155 µHa. Named
 f32 RI-J storage (`ri_j_precision = "f32"`) moves the fitted octane energy by 2.7 µHa (cc-pVDZ)
-and 3.9 µHa (cc-pVTZ), toward the four-centre value. On butane/cc-pVDZ the
-default moves `rimp2`, `scs-mp2`, `att-rimp2`, `laplace-sos-mp2` and
+and 3.9 µHa (cc-pVTZ), toward the four-centre value. On butane/cc-pVDZ
+`jk = "rijk"` moves `rimp2`, `scs-mp2`, `att-rimp2`, `laplace-sos-mp2` and
 `oo-rimp2` alike, by +30 to +32 µHa.
 
 An unknown mode, `jk_auxbasis` with `"exact"`, or a `k_builder` the mode would
-override is an error (so is any `k_builder` on `rs-mp2-rpa`'s RI-JK default, in the CLI as in Python). A
+override is an error. A
 `jk_auxbasis` whose name lacks "jkfit" draws a warning. `oo-rimp2` accepts
 `"exact"` and `"rijk"`: orbital optimisation rebuilds J/K at every orbital step
 on the reference's own route, so under `"rijk"` its HF energy, orbital steps
@@ -205,8 +203,8 @@ molecule follows an RI-JK reference the same way, per spin. In the CLI a fitted
 reference cannot be combined with `[scf] df_increments` (an exact-J/K scheme)
 or an explicit `df_guess = true`, and it skips the default DF-guess
 pre-stage. At aug-cc-pVTZ
-the four-centre SCF is most of an MP2 single point, so a fitted reference is the
-usual choice for interaction-energy benchmarks. The fitting error is small and
+the four-centre SCF is most of an MP2 single point, so name a fitted reference
+for interaction-energy benchmarks. The fitting error is small and
 largely cancels in a counterpoise-corrected interaction energy. Measured with
 PySCF DF-MP2 (frozen core, `aug-cc-pvXz-ri` for MP2) on the S66 water dimer:
 
@@ -227,7 +225,30 @@ well-separated dimer against twice the monomer
 
 **Knobs.** `frozen_core` defaults to 0 (all electrons correlated). Several
 published parameterizations below assume frozen core, so set it when you use
-them.
+them. An omitted `auxbasis` is the RI set matched to the orbital basis; with
+none bundled (STO-3G, the Pople and pcseg sets) or one that lacks
+an element of the molecule, it is `cc-pvdz-ri` with a warning that names better
+choices. The CLI and the Python drivers follow the same rule, and
+`ferric.matched_ri_auxbasis("cc-pvtz")` returns the matched name.
+
+### Making it faster
+
+The reference SCF is usually the larger part of an RI-MP2 energy, so start
+there. Each of these is a choice you name:
+
+| Choice | CLI | Python `run_rimp2` | What changes |
+|---|---|---|---|
+| RI-JK reference | `[scf] jk = "rijk"` | `scf_jk="rijk"` | The SCF's J and K are fitted on the matched JK-fit set. |
+| RIJCOSX reference | `[scf] jk = "rijcosx"` | `scf_jk="rijcosx"` | J is fitted and K built on a grid. For large basis sets where the RI-JK tensors do not fit in memory. |
+| LinK reference | `[scf] k_builder = "link"` | `k_builder="link"` | Still exact; faster on long systems. |
+| Frozen core | `[mp2] frozen_core = "auto"` | `frozen_core="auto"` | The core electrons are left out of the correlation. This is a different energy, not an approximation to the all-electron one: use it on every species you compare. |
+
+n-decane / def2-SVP RI-MP2, 4 threads, one run each: 8.0 s with the exact
+reference and 3.2 s with `jk = "rijk"`, a total energy 2.4e-4 Ha apart.
+
+`jk_aux` (Python `jk_auxbasis`) names another JK-fit set. Use one reference for
+every energy you subtract. [SCF: Making it faster](./scf.md#making-it-faster)
+has the same choices for Hartree–Fock and DFT.
 
 ## Attenuated MP2
 
@@ -253,7 +274,7 @@ through VV10.
 
 **Parameterization.** The attenuation parameters are fitted, and each fit belongs to one basis. The aug-cc-pVTZ sets that ferric ships as
 defaults were fitted on S66 without counterpoise and with frozen core
-(stated in `crates/ferric-mp2/src/scs.rs`):
+(the fits are recorded in `crates/ferric-mp2/src/parameter_fit.rs` and stated in `crates/ferric-mp2/src/scs.rs`):
 
 | Variant | Parameters | Basis of the fit | Source |
 |---|---|---|---|
@@ -263,7 +284,12 @@ defaults were fitted on S66 without counterpoise and with frozen core
 | MP2-V | \\( r_0 \\) = 1.00 Å, b = 11.0, C = 0.0089, terfc | aug-cc-pVTZ, no counterpoise, frozen core | Goldey, Belzunces & Head-Gordon 2015 |
 
 Running a fitted variant in another basis, with counterpoise, or with
-`frozen_core = 0` (the default) is extrapolation outside the fit.
+`frozen_core = 0` (the default) is extrapolation outside the fit. The run goes
+ahead and prints a warning that names the basis or the frozen core that differs:
+in the CLI for every task, in Python as a `RuntimeWarning`. The warning is about
+ferric's default parameters, so naming them yourself (`omega`, `att_r0`, or all
+four of the 2terfc model) turns it off; MP2-V always warns. For erfc only the
+basis is checked, because the 2012 paper does not state its core treatment.
 
 **Default terfc \\( r_0 \\) by basis.** With `att_operator = "terfc"` and no
 `att_r0` (Python `run_terfc_rimp2` without `r0`), the run uses the S66-optimal
@@ -296,7 +322,7 @@ MP2-V defaults are not basis-aware.
 
 | Variant | `method.kind` | Example | Python |
 |---|---|---|---|
-| erfc | `att-rimp2` | `examples/water-attmp2.toml` | `run_attenuated_rimp2(..., omega=0.420)` (Å⁻¹) |
+| erfc | `att-rimp2` | `examples/water-attmp2.toml` | `run_attenuated_rimp2(..., omega_ang=0.420)` (Å⁻¹) |
 | terfc | `att-rimp2` with `[mp2] att_operator = "terfc"`, `att_r0` (Å) | `examples/water-attmp2-terfc.toml` | `run_terfc_rimp2(..., r0=...)` |
 | SCS-MP2 (Grimme) | `scs-mp2` | `examples/water-scs-mp2.toml` | `run_scs_mp2(..., c_os=, c_ss=)` |
 | SCS-MP2(2terfc) | `scs-mp2-2terfc` | `examples/water-scs-mp2-2terfc.toml` | `run_scs_mp2_2terfc(...)` |
@@ -348,7 +374,7 @@ by a fitted dispersion term. Two formulations:
 - `coupled-rings`: \\( E_{MP2}[\text{Coulomb}] + \Delta dRPA[\text{Coulomb}] - \Delta dRPA[\text{erfc}] \\), two dRPA calls; includes the mixed short/long-range ring diagrams.
 
 **Run it.** `method.kind = "rs-mp2-rpa"` (`examples/water-rs-mp2-rpa.toml`,
-`[mp2] formulation`); Python `run_rs_mp2_rpa(..., omega=0.420, formulation="delta-lr")`.
+`[mp2] formulation`); Python `run_rs_mp2_rpa(..., omega_ang=0.420, formulation="delta-lr")`.
 `attenuator = "terf"` needs the [terf tables](../using/installation.md#the-terf-and-terfc-tables).
 
 **Scanning ω.** `omega_scan` and `formulations` run several points in one job
@@ -357,7 +383,7 @@ Coulomb stage (MP2 spin components, and for `coupled-rings` the Coulomb dRPA)
 run once, and each ω adds only its erf and erfc intermediates, shared between
 the two formulations. Each (ω, formulation) result equals a separate
 single-ω run bit for bit, and peak memory does not grow with the number of
-points. Python takes lists: `run_rs_mp2_rpa(..., omega=[0.2, 0.42, 0.673],
+points. Python takes lists: `run_rs_mp2_rpa(..., omega_ang=[0.2, 0.42, 0.673],
 formulation=["delta-lr", "coupled-rings"])` returns a list of results,
 ω-major.
 
@@ -379,6 +405,12 @@ difference of the fitted energy to 1.2e-8 Ha/Bohr (H2O / STO-3G), and at the
 end of a water optimization the analytic gradient matches the fitted
 energy's finite difference to the stencil's h² error (3.1e-7 at h = 1e-3,
 7.7e-8 at h = 5e-4) while missing the four-centre energy's by 2.0e-5.
+
+A memory budget the orbital optimization does not fit is refused before the SCF,
+for closed and open shells; the least one admitted runs, with the AO integrals
+streamed and, in an open shell, the SCF's in-core ERI store replaced by direct J/K
+where it is in the way (printed and recorded). Only a store named with
+`[scf] eri = "incore"` stays, and can still end the run after the SCF.
 
 **MP3** (`mp3`, `examples/water-mp3.toml`, `run_mp3`): spin-orbital
 third-order Møller–Plesset through the `einsum!` framework. Proven.

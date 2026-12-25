@@ -28,12 +28,12 @@ print(atoms.calc.results["certificate"])     # ferric's validation certificate
 | Parameter | Default | Meaning |
 |---|---|---|
 | `method` | `"hf"` | See the table below |
-| `basis` | `"sto-3g"` | A bundled basis name or a `ferric.BasisSet` |
+| `basis` | `"sto-3g"`, with a warning | A bundled basis name or a `ferric.BasisSet`. Name it: STO-3G is a minimal basis with poor geometries and energies, so a calculator that falls back to it warns once |
 | `functional` | `None` | XC functional, required by the Kohn-Sham methods |
 | `auxbasis` | `None` | RI basis, required by `rimp2` / `oo-rimp2`; for a periodic cell it is passed as `auxbasis` (with `options={"jk": "rsgdf"}`) |
 | `charge`, `multiplicity` | `0`, `1` | Electron count and spin |
 | `kpts` | `None` | Periodic only: `None` is the Gamma point, `(n1, n2, n3)` a k-point mesh |
-| `options` | `None` | A dict passed unchanged to the ferric driver as keyword arguments (`density_conv`, `solvent`, `point_charges`, `jk`, `omega`, ...) |
+| `options` | `None` | A dict passed unchanged to the ferric driver as keyword arguments (`density_conv`, `solvent`, `point_charges`, `jk`, `omega_ang`, ...) |
 
 An unknown parameter raises `CalculatorSetupError`; driver keywords go in
 `options`, where the driver's own checks apply.

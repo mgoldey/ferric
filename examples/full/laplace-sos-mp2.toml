@@ -34,24 +34,26 @@ kind = "laplace-sos-mp2"  # the method (required) [minimal input]
 task = "energy"           # energy | optimize | frequencies | md
 
 [scf]
-max_iter = 200                   # SCF iteration cap
-energy_conv = 1e-3               # energy-change bound, a sanity bound and not the convergence signal
-density_conv = 1e-6              # density-change threshold, the convergence signal
-diis_size = 8                    # DIIS subspace size
-diis = "pulay"                   # pulay | adiis | ediis
-guess = "minao"                  # minao | sad (alias of minao) | hcore
-soscf = false                    # second-order (Newton) step in the SCF tail
-integral_thresh = 1e-12          # integral screening threshold
-eri_precision = 1e-20            # libint primitive-screening precision, 0 to 1e-8 (omitted: FERRIC_ERI_PRECISION, else 1e-20)
-jk_storage = "auto"              # RI tensor storage: auto | memory | disk | direct | split
-ri_j_precision = "f64"           # RI-J tensor storage precision: f32 | f64 (omitted: f64)
-ri_k_precision = "f64"           # RI-K tensor storage precision: f64 | f32
-jk = "rijk"                      # reference J/K route of the MP2 family: exact | rijk | rijcosx
-jk_aux = "def2-universal-jkfit"  # JK-fit basis of jk = rijk/rijcosx
-level_shift = 0.0                # virtual-block level shift, Hartree
-mom_after_iter = 0               # maximum-overlap pinning after this many iterations; 0 = aufbau
-verbose = false                  # one line per SCF iteration
-check_stability = false          # diagnostic orbital-Hessian check of the converged SCF
+max_iter = 200                         # SCF iteration cap
+energy_conv = 1e-3                     # energy-change bound, a sanity bound and not the convergence signal
+density_conv = 1e-8                    # density-change threshold, the convergence signal
+diis_size = 8                          # DIIS subspace size
+diis = "pulay"                         # pulay | adiis | ediis
+guess = "minao"                        # minao | sad (alias of minao) | hcore
+soscf = false                          # second-order (Newton) step in the SCF tail
+integral_thresh = 1e-12                # integral screening threshold
+eri_precision = 1e-20                  # libint primitive-screening precision, 0 to 1e-8 (omitted: FERRIC_ERI_PRECISION, else 1e-20)
+k_builder = "direct"                   # exchange builder: direct | link | cosx
+screening = "schwarz"                  # four-centre screening: schwarz | csb | csam
+eri = "auto"                           # four-centre J/K build: auto | direct | incore
+jk = "exact"                           # reference J/K route of the MP2 family: exact | rijk | rijcosx
+level_shift = 0.0                      # virtual-block level shift, Hartree
+mom_after_iter = 0                     # maximum-overlap pinning after this many iterations; 0 = aufbau
+verbose = false                        # one line per SCF iteration
+df_guess = true                        # two-stage SCF: DF first, then exact
+df_guess_aux = "def2-universal-jkfit"  # aux basis of the DF-guess pre-stage
+df_increments = false                  # DF-corrected incremental Fock SCF
+check_stability = false                # diagnostic orbital-Hessian check of the converged SCF
 # density_max_conv: exit test on the largest density change (ORCA TolMaxP); unset by default: no max-element test; the density and energy changes gate the exit, with the orbital-gradient check
 # diis_switch_thresh: error level where ADIIS/EDIIS hand over to Pulay; not read here: only with diis = "adiis" or "ediis" (default 1e-1)
 # smearing_sigma: Fermi-Dirac smearing width, Hartree; unset by default: integer occupations
@@ -59,18 +61,18 @@ check_stability = false          # diagnostic orbital-Hessian check of the conve
 # guess_projection: fock | overlap; not read here: only with guess_basis (default "fock")
 # aurora: AURORA auxiliary-curvature accelerator; not read here: closed-shell rhf only
 # trah_trigger: DIIS error below which the TRAH solver takes over; not read here: rhf and uhf only
-# ri_k_local: local RI-K tolerance in Hartree, (0, 1e-2] (omitted: FERRIC_RI_K_LOCAL, then off); unset by default: off
-# ri_k_local_aux: with ri_k_local: fit with nearby auxiliary functions only (omitted: FERRIC_RI_K_LOCAL_AUX, then off); unset by default: off
-# k_builder: exchange builder: direct | link | cosx; not read here: only on a four-centre exchange route; this run fits K
-# screening: four-centre screening: schwarz | csb | csam; not read here: only on a four-centre exchange route; this run fits K
+# jk_storage: RI tensor storage: auto | memory | disk | direct | split; not read here: only with RI-J or RI-K
+# ri_j_precision: RI-J tensor storage precision: f32 | f64 (omitted: f64); not read here: only with RI-J
+# ri_k_precision: RI-K tensor storage precision: f64 | f32; not read here: only with RI-K
+# ri_k_local: local RI-K tolerance in Hartree, (0, 1e-2] (omitted: FERRIC_RI_K_LOCAL, then off); not read here: only with RI-K
+# ri_k_local_aux: with ri_k_local: fit with nearby auxiliary functions only (omitted: FERRIC_RI_K_LOCAL_AUX, then off); not read here: only with RI-K
 # rsh_lr_exchange: long-range exchange builder of a range-separated hybrid: fitted | cosx | link; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
 # rsh_lr_anchor: anchored exact long-range exchange: link; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
 # rsh_lr_anchor_threshold: rms dD at which the long-range anchor is set; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
 # rsh_sr_ace: refresh interval k >= 2 of the compressed (ACE) exact short-range exchange of a range-separated hybrid; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
-# eri: four-centre J/K build: auto | direct | incore; not read here: only on a four-centre exchange route; this run fits K
-# gc_rotation: direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto); not read here: only on a four-centre exchange route; this run fits K
-# jk_digest: direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair); not read here: only on a four-centre J or K route; this run fits both
-# gc_kernel: shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then auto); not read here: only on a four-centre exchange route; this run fits K
+# gc_rotation: direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto); unset by default: FERRIC_GC_ROTATE, then auto
+# jk_digest: direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair); unset by default: FERRIC_JK_DIGEST, then pair
+# gc_kernel: shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then auto); unset by default: FERRIC_GC_KERNEL, then auto
 # relativistic: x2c1e: spin-free X2C-1e core Hamiltonian (energy only); not read here: energies of the X2C kinds only
 # cosx_grid: COSX SCF grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
 # cosx_final_pass: COSX final pass on a larger grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
@@ -83,10 +85,8 @@ check_stability = false          # diagnostic orbital-Hessian check of the conve
 # cosx_fp64_multiplier: COSX precision-router threshold; not read here: only with k_builder = "cosx" or jk = "rijcosx"
 # df_j_aux: RI-J auxiliary basis; "" is exact J; not read here: jk sets the fit on this kind; the two spellings cannot be combined
 # df_k_aux: RI-K auxiliary basis; "" is exact K; not read here: jk sets the fit on this kind; the two spellings cannot be combined
+# jk_aux: JK-fit basis of jk = rijk/rijcosx; not read here: only with jk = "rijk" or "rijcosx"
 # mom_reference: previous | initial; not read here: UHF/UKS only
-# df_guess: two-stage SCF: DF first, then exact; not read here: skipped: the reference already fits J and K
-# df_guess_aux: aux basis of the DF-guess pre-stage; not read here: only with df_guess
-# df_increments: DF-corrected incremental Fock SCF; not read here: same scope as df_guess
 # df_increments_aux: aux basis of df_increments; not read here: only with df_increments = true (default def2-universal-jkfit)
 # stability_descent: follow a downhill mode at a saddle and re-converge; not read here: rhf, uhf and ksdft energies only
 # stability_max_iter: iterations of the stability eigensolve, extended once before it gives up; not read here: only with check_stability or stability_descent (default 100)

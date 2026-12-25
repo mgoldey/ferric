@@ -15,13 +15,24 @@ low-rank 8-fold-symmetric (pq|rs). Psi_0 is the lowest root of the active
 Hamiltonian built on F^I; the core and virtual orbitals are rotated to
 diagonalize the core and virtual blocks of F = F^I + F^A, as sc_nevpt2_on does.
 
-Claims (the book cites claim D, claim R, claim T and claim C):
+Claims (the book cites claim D, claim O, claim R, claim T and claim C):
 
   D  (sympy) One strongly contracted perturber Psi_l = P_l H Psi_0 with
      Dyall's H_D gives the second-order term -|<Psi_l|H|Psi_0>|^2 / N_l /
      (E_l - E_0), E_l = <Psi_l|H_D|Psi_l>/N_l; with <Psi_l|H|Psi_0> = N_l and
      E_l - E_0 = Delta_l + K_l/N_l this is -N_l/(Delta_l + K_l/N_l), the
      norm_to_energy formula.
+  O  (sympy) Orientation of degenerate orbitals (canonical.rs). Two virtual
+     pi pairs r, s over an active pi pair, with every amplitude (ra|sb) and
+     Koopmans matrix that axial symmetry allows: the pair-label energy
+     -sum_rs N/(Delta + K/N)
+       O1 does not change when both pairs turn together;
+       O2 does when s turns against r, and is even in that angle;
+       O3 does not when the Koopmans matrix is one number.
+     The orientation chosen, the limit x -> 0 of the eigenvectors of F + x W:
+       O4 turns a pi pair given at any angle onto the axes;
+       O5 the charges of canonical.rs (AXIS_CHARGES, parsed) split the
+          cos(m phi), sin(m phi) pair for m = 1, 2, 3.
   R  RDM inputs, on the model's CI vector, every one by two routes.
        R1 the normal-ordered dm1..dm3 (annihilated vectors a a a Psi, Gram
           matrices) against the E-product <E E>, <E E E> (dense E_pq
@@ -61,6 +72,7 @@ as an exact substitution and requires the named FAIL):
   * a coefficient of hole_rdms 2 -> 1 ("FAIL R2");
   * R' built with the R index order ("FAIL R3");
   * the sign of the Sij denominator flipped ("FAIL C7");
+  * the charges on x and y made equal ("FAIL O5");
   * one Blocks permutation changed, i <-> j of v_sijr ("FAIL T"; Sijr is
     symmetrized over the pair, so only part T sees it).
 
@@ -121,6 +133,90 @@ def part_d():
         "D  -|<l|H|0>|^2/N/(E_l - E_0) = -N/(Delta + K/N)",
         sp.simplify(e2 + n / (d + k / n)) == 0,
     )
+
+
+# ------------------------------------------------------------------ part O
+def axis_charges():
+    text = (repo_root() / "crates/ferric-ci/src/canonical.rs").read_text()
+    m = re.search(r"const AXIS_CHARGES: \[f64; 3\] = \[([^\]]*)\]", text)
+    return [sp.nsimplify(x) for x in m.group(1).split(",") if x.strip()]
+
+
+def part_o():
+    print("O  orientation of degenerate orbitals")
+    a, b, c, delta = sp.symbols("a b c Delta", positive=True)
+    k = sp.symbols("k0 k1 k2", positive=True)
+    th, ph = sp.symbols("theta phi", real=True)
+    i2 = sp.eye(2)
+    dl2 = sp.KroneckerDelta
+    # (r t|s u): the most general invariant of rotations about the axis and
+    # reflections, one pair index each.
+    amp = {
+        (r, s_, t, u): a * dl2(r, t) * dl2(s_, u)
+        + b * dl2(r, u) * dl2(s_, t)
+        + c * dl2(r, s_) * dl2(t, u)
+        for r, s_, t, u in itertools.product(range(2), repeat=4)
+    }
+
+    def rot(x):
+        return sp.Matrix([[sp.cos(x), -sp.sin(x)], [sp.sin(x), sp.cos(x)]])
+
+    def energy(rr, rs_, kk):
+        total = 0
+        for r, s_ in itertools.product(range(2), repeat=2):
+            v = sp.zeros(2, 2)
+            for r0, s0, t, u in itertools.product(range(2), repeat=4):
+                v[t, u] += rr[r0, r] * rs_[s0, s_] * amp[r0, s0, t, u]
+            tr = v.trace() / 2
+            parts = [tr * i2, (v - v.T) / 2, (v + v.T) / 2 - tr * i2]
+            w = [sum(x**2 for x in p) for p in parts]  # weight per symmetry
+            n = sum(w)
+            total -= n / (delta + sum(x * y for x, y in zip(kk, w)) / n)
+        return total
+
+    e0 = energy(i2, i2, k)
+    vals = {a: 0.3, b: 0.1, c: 0.05, delta: 2.0, k[0]: 0.2, k[1]: 0.5, k[2]: 0.9}
+
+    def num(e, **ang):
+        return float(e.subs(vals).subs({th: ang.get("th", 0), ph: ang.get("ph", 0)}))
+
+    both = energy(rot(ph), rot(ph), k)
+    check(
+        "O1 a common turn of both pairs leaves the energy",
+        max(abs(num(both, ph=x) - num(e0)) for x in (0.3, 0.8, 1.4)) < 1e-14,
+    )
+    rel = energy(i2, rot(th), k)
+    moved = abs(num(rel, th=0.6) - num(e0))
+    even = max(abs(num(rel, th=x) - num(rel, th=-x)) for x in (0.2, 0.6, 1.1))
+    check(
+        "O2 a relative turn changes it, evenly",
+        moved > 1e-5 and even < 1e-14,
+        f"{moved:.1e}, odd part {even:.1e}",
+    )
+    flat = energy(i2, rot(th), [k[0]] * 3)
+    check(
+        "O3 it does not with one Koopmans energy",
+        sp.simplify(flat - energy(i2, i2, [k[0]] * 3)) == 0,
+    )
+    # A pair given at angle phi: W in that basis, and its eigenvectors back in
+    # the molecule's axes.
+    w1, w2 = sp.symbols("w1 w2", real=True)
+    w_given = rot(ph).T * sp.diag(w1, w2) * rot(ph)
+    u = rot(ph).T  # eigenvectors of w_given, eigenvalues w1, w2
+    check(
+        "O4 diagonalizing W in the group returns the axes",
+        sp.simplify(w_given * u - u * sp.diag(w1, w2)) == sp.zeros(2, 2)
+        and sp.simplify(rot(ph) * u - i2) == sp.zeros(2, 2),
+    )
+    # The part of a potential on the pair (cos m phi, sin m phi) that splits it
+    # is its cos(2 m phi) component; a charge q at angle phi_k adds q
+    # cos(2 m phi_k) times one radial factor.
+    qx, qy, _ = axis_charges()
+    split = [
+        2 * sum(q * sp.cos(2 * m * f) for q, f in ((qx, 0), (qy, sp.pi / 2)))
+        for m in (1, 2, 3)
+    ]
+    check("O5 the charges split m = 1, 2, 3", all(x != 0 for x in split), f"{split}")
 
 
 # ---------------------------------------------------- second quantization
@@ -1025,6 +1121,7 @@ def canonical_model(spin2):
 
 if __name__ == "__main__":
     part_d()
+    part_o()
     part_t()
     act = slice(NC, NC + NA)
     for spin2, root in ((0.0, "singlet"), (2.0, "M_s = 0 triplet")):

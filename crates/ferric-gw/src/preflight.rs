@@ -20,11 +20,14 @@
 //! (`ferric_rpa::preflight_ceiling_closed_shell`) already reads only the
 //! molecule and the bases; [`gw`] and [`bse`] run it before the SCF too.
 //!
-//! Only planes whose size is fixed by the inputs are counted. At the default
-//! PDEP truncation (`trunc_thresh > 0`) the mode count is not known until the
-//! screening runs, so the inverse-dielectric stack and the projected tensor are
-//! left to the late guards; at full rank (`trunc_thresh == 0`) the mode count
-//! is `naux` and the stack is counted beside `b_full`, as `run_gw` does.
+//! Only planes whose size is fixed by the inputs are counted. At full rank
+//! (`trunc_thresh == 0`, the default) the mode count is `naux` and the
+//! inverse-dielectric stack is counted beside `b_full`, as `run_gw` does: whole
+//! where it fits, two of its matrices where it goes to scratch disk. The
+//! projection onto the modes is `b_full` itself then. With
+//! a PDEP truncation (`trunc_thresh > 0`) the mode count is not known until the
+//! screening runs, so the stack and the projected tensor are left to the late
+//! guards.
 //!
 //! A refusal is [`FerricError::MemoryExhausted`] (Python: `MemoryBudgetError`,
 //! also a `RuntimeError`), and names what would make the job fit.
@@ -34,8 +37,10 @@
 
 use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::FerricError;
+use ferric_rpa::inverse_dielectric::{placement, resident_bytes};
 use ferric_rpa::PdepRpaConfig;
 use ferric_scf::PreparedAux;
+use ferric_tensors::store::Tier;
 
 use crate::bse::{BseMethod, BseOptions, BseSolver};
 use crate::{budget, GwConfig};
@@ -80,20 +85,24 @@ fn qp_window(shape: &Shape, gw_cfg: &GwConfig) -> std::ops::Range<usize> {
     })
 }
 
-/// Bytes of the inverse-dielectric stack when its size is fixed by the
-/// inputs (full rank, `m_modes == naux`, at `trunc_thresh <= 0`); 0
-/// otherwise.
-fn full_rank_stack_bytes(shape: &Shape, pdep_cfg: &PdepRpaConfig) -> usize {
+/// The inverse-dielectric stack when its size is fixed by the inputs (full
+/// rank, `m_modes == naux`, at `trunc_thresh <= 0`): its tier beside `beside`
+/// bytes in `budget_bytes`, as `budget::make_room` chooses it, and the bytes it
+/// then holds. `None` for a truncated run.
+fn full_rank_stack(
+    shape: &Shape,
+    pdep_cfg: &PdepRpaConfig,
+    (beside, budget_bytes): (usize, usize),
+) -> Result<Option<(Tier, usize)>, FerricError> {
     // `PdepRpaConfig::n_kept_modes` keeps every mode at `trunc_thresh <= 0`.
-    if pdep_cfg.trunc_thresh <= 0.0 {
-        shape
-            .naux
-            .saturating_mul(shape.naux)
-            .saturating_mul(pdep_cfg.quadrature.n_points)
-            .saturating_mul(8)
-    } else {
-        0
+    if pdep_cfg.trunc_thresh > 0.0 {
+        return Ok(None);
     }
+    let nodes = crate::self_energy_quadrature(&pdep_cfg.quadrature).n_points;
+    let held = |tier| resident_bytes(nodes, shape.naux, tier);
+    let fits = held(Tier::Memory).saturating_add(beside) <= budget_bytes;
+    let tier = placement((nodes, shape.naux), fits)?;
+    Ok(Some((tier, held(tier))))
 }
 
 fn gb(bytes: usize) -> f64 {
@@ -116,9 +125,10 @@ fn check_b_full(
 ) -> Result<(), FerricError> {
     let n_act = shape.nbf.saturating_sub(frozen_core);
     let b_full = budget::b_full_rows_bytes(shape.naux, rows, n_act);
-    let stack = full_rank_stack_bytes(shape, pdep_cfg);
     let core = budget::core_exchange_bytes(shape.naux, rows, frozen_core.min(1), 1);
-    let need = b_full.saturating_add(stack).saturating_add(core);
+    let planes = b_full.saturating_add(core);
+    let stack = full_rank_stack(shape, pdep_cfg, (planes, budget_bytes))?;
+    let need = planes.saturating_add(stack.map_or(0, |(_, bytes)| bytes));
     if need <= budget_bytes {
         return Ok(());
     }
@@ -130,16 +140,18 @@ fn check_b_full(
     } else {
         String::new()
     };
-    let stack_note = if stack > 0 {
-        format!(
-            " plus the full-rank inverse-dielectric stack ({} x {n}x{n} = {:.2} GB; \
-             trunc_thresh > 0 shrinks it)",
-            pdep_cfg.quadrature.n_points,
-            gb(stack),
+    let stack_note = match stack {
+        None => String::new(),
+        Some((tier, bytes)) => format!(
+            " plus the inverse-dielectric stack ({} x {n}x{n}, {}: {:.2} GB)",
+            crate::self_energy_quadrature(&pdep_cfg.quadrature).n_points,
+            match tier {
+                Tier::Memory => "in memory",
+                _ => "two of its matrices in memory, the rest on scratch disk",
+            },
+            gb(bytes),
             n = shape.naux,
-        )
-    } else {
-        String::new()
+        ),
     };
     Err(FerricError::MemoryExhausted(format!(
         "{who}: refused before the reference SCF: the dressed MO tensor b_full \
@@ -280,7 +292,8 @@ mod tests {
             memory_budget_bytes: Some(budget),
             ..Default::default()
         };
-        c.quadrature.n_points = 20;
+        // Gauss-Legendre, 20 points.
+        c.quadrature = ferric_rpa::config::QuadratureConfig::default();
         c
     }
 
@@ -398,7 +411,8 @@ mod tests {
         let occupied = s.space(0).unwrap().active_occupied();
         let rows = crate::sigma_rows(&qp_window(&s, &g), occupied, &g);
         let b_full = budget::b_full_rows_bytes(400, rows.len(), 100);
-        let stack = 20 * 400 * 400 * 8;
+        // All 20 matrices do not fit beside b_full: two are held, the rest on disk.
+        let stack = 2 * 400 * 400 * 8;
         let with_budget = |b: usize| GwConfig {
             memory_budget_bytes: Some(b),
             ..Default::default()
@@ -407,10 +421,43 @@ mod tests {
         assert!(gw_planes(&s, &pdep(1e-4, 0), &with_budget(b_full)).is_ok());
         // A negative threshold keeps every mode too.
         assert!(gw_planes(&s, &pdep(-1.0, 0), &with_budget(b_full)).is_err());
-        // Full rank: b_full + stack.
+        // Full rank: b_full and the two matrices.
         let e = gw_planes(&s, &pdep(0.0, 0), &with_budget(b_full)).unwrap_err();
         assert!(e.to_string().contains("inverse-dielectric stack"), "{e}");
         assert!(gw_planes(&s, &pdep(0.0, 0), &with_budget(b_full + stack)).is_ok());
+    }
+
+    /// n-dodecane/cc-pVDZ with cc-pVDZ-RI. Full rank must run in no more memory
+    /// than the earlier default (40 or 20 points, `trunc_thresh = 1e-4`) needed:
+    /// `b_full`, a projection of `modes` rows beside it, and every matrix of the
+    /// stack. `modes` is a lower estimate of what 1e-4 keeps, so the bar is low.
+    #[test]
+    fn full_rank_needs_no_more_than_the_truncated_default_did() {
+        let s = Shape {
+            nbf: 298,
+            naux: 1036,
+            nocc: 49,
+        };
+        let modes = 600;
+        let rows_gw = {
+            let g = GwConfig::default();
+            crate::sigma_rows(
+                &qp_window(&s, &g),
+                s.space(0).unwrap().active_occupied(),
+                &g,
+            )
+            .len()
+        };
+        for (rows, nodes) in [(rows_gw, 40), (s.nbf, 20)] {
+            let shape = (s.naux, rows, s.nbf);
+            let b_full = budget::b_full_rows_bytes(s.naux, rows, s.nbf);
+            let before =
+                b_full + budget::m_proj_rows_bytes(modes, rows, s.nbf) + nodes * modes * modes * 8;
+            let now = b_full
+                + budget::projection_shape_bytes(shape, s.naux)
+                + resident_bytes(nodes, s.naux, Tier::Disk);
+            assert!(now <= before, "{rows} rows: {now} B > {before} B");
+        }
     }
 
     #[test]

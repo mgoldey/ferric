@@ -20,8 +20,10 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_scf::df_j::RiJTask;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
-use ferric_scf::scf_jk::{ScfJk, ScfJkKeys, ScfJkMode, DEFAULT_SCF_JK_AUX};
+use ferric_scf::scf_jk::defaults::{omitted_jk, ReferenceClass};
+use ferric_scf::scf_jk::{ScfJk, ScfJkKeys, DEFAULT_SCF_JK_AUX};
 use ferric_scf::screening::SchwarzBounds;
 
 const WATER: &str =
@@ -39,8 +41,10 @@ fn energy(cfg: &RhfConfig) -> Result<f64, ferric_core::FerricError> {
 }
 
 fn through_rule(mode: &str, aux: Option<&str>) -> RhfConfig {
-    let jk = ScfJk::resolve(Some(mode), aux, None, ScfJkMode::Exact, ScfJkKeys::PYTHON)
-        .expect("valid scf_jk");
+    // 6-31g has no matched JK-fit set, so the universal one.
+    let omitted = omitted_jk(ReferenceClass::HartreeFock, RiJTask::Energy, "6-31g", None);
+    let jk =
+        ScfJk::resolve(Some(mode), aux, None, &omitted, ScfJkKeys::PYTHON).expect("valid scf_jk");
     let mut cfg = RhfConfig::default();
     jk.apply(&mut cfg);
     cfg

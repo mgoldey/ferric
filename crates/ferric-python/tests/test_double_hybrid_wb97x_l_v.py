@@ -45,7 +45,7 @@ def _approximation(result, name):
 
 
 def test_omitted_lambda_and_omega_are_the_published_values(published):
-    explicit = _run(lambda_=0.6, omega=0.1)
+    explicit = _run(lambda_=0.6, omega_bohr=0.1)
     assert published.c_os == 0.6
     assert explicit.total_energy == pytest.approx(published.total_energy, abs=1e-10)
     assert _approximation(published, "double-hybrid").startswith(
@@ -69,7 +69,7 @@ def test_lambda_and_omega_reach_the_driver(published):
     assert off.total_energy == off.e_ks
     assert off.e_ks == pytest.approx(published.e_ks, abs=1e-9)
     # A larger omega shortens erfc(omega r)/r, so less correlation is recovered.
-    short = _run(omega=0.4)
+    short = _run(omega_bohr=0.4)
     assert short.e_ks == pytest.approx(published.e_ks, abs=1e-9)
     assert published.e_os < short.e_os < 0.0
     assert abs(short.e_os - published.e_os) > 1e-5
@@ -93,8 +93,8 @@ def test_certificate_describes_the_wb97x_l_v_reference(published):
         ({"dispersion": "d3bj"}, "dispersion"),
         ({"unrestricted": True}, "closed-shell only"),
         ({"lambda_": 1.5}, "lambda_ must lie in"),
-        ({"omega": 0.0}, "omega must be a positive"),
-        # The reference fits J and K: there is no pre-stage to require.
+        ({"omega_bohr": 0.0}, "omega must be a positive"),
+        # The route solves its own ladder: there is no pre-stage to require.
         ({"scf_df_guess": True}, "df_guess = true does not apply here"),
     ],
 )
@@ -108,7 +108,7 @@ def test_an_open_shell_molecule_is_refused():
         ferric.run_double_hybrid(*_args(multiplicity=2, charge=1), kind="wb97x-l-v")
 
 
-@pytest.mark.parametrize("kw", [{"lambda_": 0.5}, {"omega": 0.2}])
+@pytest.mark.parametrize("kw", [{"lambda_": 0.5}, {"omega_bohr": 0.2}])
 def test_lambda_and_omega_are_refused_for_the_mp2_kinds(kw):
     with pytest.raises(ValueError, match="wb97x-l-v' only"):
         ferric.run_double_hybrid(*_args(), kind="b2plyp", **kw)

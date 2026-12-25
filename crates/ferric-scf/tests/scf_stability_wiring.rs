@@ -477,7 +477,8 @@ fn ks_reference_is_analysed_with_the_xc_kernel_not_the_hf_hessian() {
         .with_density_conv(1e-9)
         .with_max_iter(400)
         .with_check_stability(true)
-        .with_xc("PBE");
+        .with_xc("PBE")
+        .with_ks_fits();
     let res = solve_rhf(&ctx, &mol, &prep, Operator::coulomb(), &bounds, &cfg).unwrap();
     assert!(res.converged, "RKS/PBE must converge");
     let wired = res

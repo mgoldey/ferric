@@ -89,6 +89,7 @@ mod md;
 mod memory_scope;
 mod mp2;
 mod omega_ri;
+mod omega_unit;
 mod opmp3;
 mod parallel;
 mod pbc;
@@ -100,6 +101,7 @@ mod reference_file;
 mod response_modes;
 mod rpa;
 mod scf;
+mod scf_defaults;
 mod system;
 mod tddft;
 mod tensor_plan;
@@ -545,9 +547,9 @@ fn budget_bytes_from_gb(memory_budget_gb: Option<f64>) -> Option<usize> {
 /// (`run_rhf`/`run_uhf`/`run_rohf`/`run_dft`/`run_qmmm`, ...) spells them bare;
 /// every other driver (post-SCF methods, geometry/path drivers) spells them
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`, so `max_iter` never
-/// has to guess which stage it caps. `None` leaves the `RhfConfig` default
-/// untouched, so omitting all three is byte-identical to a call that never
-/// had them.
+/// has to guess which stage it caps. `None` keeps the value of the driver's
+/// config: for a post-SCF energy ([`rhf_config_budgeted`]) `density_conv` is
+/// `ferric_scf::options::CORRELATED_REFERENCE_DENSITY_CONV`.
 #[derive(Debug, Clone, Copy, Default)]
 struct ScfConv {
     max_iter: Option<usize>,
@@ -578,7 +580,7 @@ impl ScfConv {
     fn apply(self, cfg: &mut RhfConfig) {
         cfg.max_iter = self.max_iter.unwrap_or(cfg.max_iter);
         cfg.energy_conv = self.energy_conv.unwrap_or(cfg.energy_conv);
-        cfg.density_conv = self.density_conv.unwrap_or(cfg.density_conv);
+        cfg.override_density_conv(self.density_conv);
         cfg.ri_k_local = self.ri_k_local.or(cfg.ri_k_local);
     }
 }
@@ -639,6 +641,7 @@ fn rhf_config_budgeted(
         three_index_budget_bytes: budget_bytes,
         ..Default::default()
     }
+    .for_correlated_reference()
     .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
     .py()
 }
@@ -704,31 +707,11 @@ impl<'a, 'py> FromPyObject<'a, 'py> for AuxArg {
     }
 }
 
-/// `requested`, or RI-JK through [`DEFAULT_SCF_JK_AUX`] when the argument
-/// was omitted. An opt-out spelling arrives as
-/// [`AuxBasis::Off`](ferric_scf::options::AuxBasis::Off), which the SCF reads
-/// as "explicitly do not density-fit"; returning `None` here would mean
-/// "unset", which the auto-default then fills back in.
-///
-/// Why this exists: `run_dft` hardcoded RI-J with no override, so a caller
-/// comparing ferric against an exact-Coulomb reference measured the RI-J
-/// fitting error and read it as a ferric defect. It grows with system size --
-/// MEASURED at PBE/STO-3G against conventional J: water 0.28, benzene 1.16,
-/// and a 71-atom drug molecule 9.5 kcal/mol.
-///
-/// [`DEFAULT_SCF_JK_AUX`]: ferric_scf::scf_jk::DEFAULT_SCF_JK_AUX
-fn resolve_df_aux(requested: Option<AuxArg>) -> Option<ferric_scf::options::AuxBasis> {
-    Some(requested.map_or_else(
-        ferric_scf::options::AuxBasis::default_jk,
-        AuxArg::into_inner,
-    ))
-}
-
 /// The `df_j_aux` / `df_k_aux` pair of a correlated driver's reference SCF
 /// (`run_pdep_rpa`, `run_u_pdep_rpa`, `run_gw`, `run_u_gw`), checked before
 /// any integral is computed. Each value has `run_rhf`'s spellings
 /// (`ferric_scf::rhf::normalize_df_aux`): an opt-out spelling is the `""`
-/// sentinel (exact four-centre), `None` leaves the driver's own default. A
+/// sentinel (exact four-centre), and so is an omitted one. A
 /// name that is not a bundled basis raises `ValueError` here, before the SCF,
 /// rather than at the first Fock build.
 #[derive(Clone, Debug, Default)]
@@ -750,39 +733,38 @@ impl DfAuxKwargs {
         self.j.is_some() || self.k.is_some()
     }
 
-    /// `cfg` with each GIVEN key applied; an unset key keeps `cfg`'s value
-    /// (exact J/K for Hartree-Fock, the RI-JK default of a Kohn-Sham reference).
-    pub(crate) fn apply(&self, mut cfg: RhfConfig) -> RhfConfig {
-        if let Some(j) = &self.j {
-            cfg.df_j_aux = Some(j.clone());
-        }
-        if let Some(k) = &self.k {
-            cfg.df_k_aux = Some(k.clone());
-        }
-        cfg
+    /// `cfg` with these fits, an omitted one by the rule both front ends
+    /// share (`ferric_scf::scf_jk::defaults::fill_omitted_fits`, for `cfg`'s
+    /// functional and task). `cfg`'s `k_builder` next to a named K fit
+    /// raises `ValueError`.
+    pub(crate) fn apply(&self, mut cfg: RhfConfig) -> PyResult<RhfConfig> {
+        use ferric_scf::scf_jk::defaults;
+        defaults::refuse_builder_beside_k_fit(cfg.k_builder, self.k.as_ref())
+            .map_err(crate::errors::input_err)?;
+        cfg.df_j_aux = self.j.clone();
+        cfg.df_k_aux = self.k.clone();
+        defaults::fill_omitted_fits(&mut cfg).map_err(crate::errors::input_err)?;
+        Ok(cfg)
     }
 }
 
 /// `df_j_aux` / `df_k_aux` of a geometry driver (`run_optimize`,
-/// `run_frequencies`): the CLI's rule, one for both surfaces. With `xc` an
-/// unset aux is `def2-universal-jkfit` (`ferric_scf::scf_jk::DEFAULT_SCF_JK_AUX`)
-/// for RKS, UKS and ROKS alike, as `[scf]` with a functional resolves it;
-/// without `xc` an unset aux stays exact four-centre J/K. Opt-out spellings
-/// map to the `""` sentinel either way.
-///
-/// Why the CLI's rule and not exact J/K: the restricted solver already fits a
-/// functional's J/K when the aux is unset, so the old Python default gave
-/// RKS the fitted surface and UKS/ROKS the exact one for the same
-/// `run_optimize` call; the KS energy entry points (`run_dft`, `run_uks`,
-/// `run_roks`) and the CLI fit for every spin case.
-fn geometry_df_aux(
-    xc: Option<&str>,
-    requested: Option<AuxArg>,
-) -> Option<ferric_scf::options::AuxBasis> {
-    match xc {
-        Some(_) => resolve_df_aux(requested),
-        None => requested.map(AuxArg::into_inner),
+/// `run_frequencies`, `run_saddle`, `run_irc`, `run_aimd`) on `cfg`, by the
+/// rule the CLI uses (`ferric_scf::scf_jk::defaults`): with a functional an
+/// omitted fit is `def2-universal-jkfit` for RKS, UKS and ROKS alike, said on
+/// stderr; without one it stays exact. Opt-out spellings are exact either way.
+fn geometry_fits(cfg: &mut RhfConfig, j: Option<AuxArg>, k: Option<AuxArg>) -> PyResult<()> {
+    use ferric_scf::scf_jk::defaults::{omitted_jk, ReferenceClass};
+    cfg.df_j_aux = j.map(AuxArg::into_inner);
+    cfg.df_k_aux = k.map(AuxArg::into_inner);
+    let reference = ReferenceClass::of_functional(cfg.xc.as_deref());
+    let omitted = omitted_jk(reference, ferric_scf::df_j::RiJTask::Geometry, "", None);
+    let j_omitted = cfg.df_j_aux.is_none();
+    omitted.fill(cfg).map_err(crate::errors::input_err)?;
+    if let Some(line) = omitted.fitted_line("df_j_aux", cfg).filter(|_| j_omitted) {
+        eprintln!("[ferric] {line}");
     }
+    Ok(())
 }
 
 /// One COSX grid kwarg: `(radial, angular)` (flat) or `(radial, angular,
@@ -1043,8 +1025,9 @@ fn rsh_lr_dict(
 /// `grid_weight_cut` kwargs into the main KS grid config (`RhfConfig::dft_grid`).
 ///
 /// All `None` returns `None`, which every KS path resolves to
-/// `AtomicGridConfig::production()` (75x302, nwchem-radial, 1e-14 weight
-/// cutoff). Any one set materialises an explicit config: unset sizes from that
+/// `AtomicGridConfig::for_functional(xc)` (150x434 for a meta-GGA, else 75x302;
+/// nwchem-radial, 1e-14 weight cutoff). Any one set materialises an explicit
+/// config: unset sizes from that
 /// same grid, and an unset `grid_prune` / `grid_weight_cut` keeps the default
 /// scheme / cutoff (`AtomicGridConfig::production_sized`); `"none"` / `0.0`
 /// turn them off. It touches the MAIN grid only: the VV10/NLC grid keeps its
@@ -1063,6 +1046,7 @@ fn rsh_lr_dict(
 /// or infinite `grid_weight_cut` is a `ValueError`, mirroring the CLI's
 /// `[dft] grid_weight_cut`.
 fn resolve_dft_grid_with_cut(
+    xc: Option<&str>,
     grid_radial: Option<usize>,
     grid_angular: Option<usize>,
     grid_prune: Option<&str>,
@@ -1085,8 +1069,8 @@ fn resolve_dft_grid_with_cut(
             )))
         }
     };
-    // Absent keywords mean the production grid (`None`, which every KS path
-    // resolves to `AtomicGridConfig::production`). An explicit size keeps the
+    // Absent keywords mean the functional's default grid (`None`, which every
+    // KS path resolves to `AtomicGridConfig::for_functional`). An explicit size keeps the
     // default scheme and cutoff unless grid_prune / grid_weight_cut say
     // otherwise ("none", 0), exactly as the CLI's `[dft]` section does.
     let partition = match grid_partition {
@@ -1104,7 +1088,7 @@ fn resolve_dft_grid_with_cut(
     {
         return Ok(None);
     }
-    let default = ferric_dft::grid::AtomicGridConfig::production();
+    let default = ferric_dft::grid::AtomicGridConfig::for_functional(xc);
     let n_radial = grid_radial.unwrap_or(default.n_radial);
     let n_angular = grid_angular.unwrap_or(default.n_angular);
     let sized = ferric_dft::grid::AtomicGridConfig::production_sized(n_radial, n_angular);
@@ -1696,12 +1680,13 @@ fn run_saddle(
         three_index_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         ..Default::default()
     }
-    .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
+    .into_rhf_config(ferric_scf::df_j::RiJTask::Geometry)
     .py()?;
     ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
         .ri_k_local(scf_ri_k_local)
         .apply(&mut scf_cfg);
     geometry_task_scf(&mut scf_cfg, scf_ri_j_precision)?;
+    geometry_fits(&mut scf_cfg, None, None)?;
     let mut cfg = SaddleConfig::default();
     cfg.max_steps = max_steps.unwrap_or(cfg.max_steps);
     cfg.trust_radius = trust_radius.unwrap_or(cfg.trust_radius);
@@ -1943,12 +1928,13 @@ fn run_irc(
         three_index_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         ..Default::default()
     }
-    .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
+    .into_rhf_config(ferric_scf::df_j::RiJTask::Geometry)
     .py()?;
     ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
         .ri_k_local(scf_ri_k_local)
         .apply(&mut scf_cfg);
     geometry_task_scf(&mut scf_cfg, scf_ri_j_precision)?;
+    geometry_fits(&mut scf_cfg, None, None)?;
     let mut cfg = IrcConfig::default();
     if let Some(v) = step {
         cfg.step = v;
@@ -2203,6 +2189,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_qmmm, m)?)?;
     m.add_function(wrap_pyfunction!(run_optimize_qmmm, m)?)?;
     m.add_function(wrap_pyfunction!(run_frequencies, m)?)?;
+    m.add_function(wrap_pyfunction!(rotational_symmetry_number, m)?)?;
     m.add_function(wrap_pyfunction!(run_xtb_energy_gradient, m)?)?;
     m.add_function(wrap_pyfunction!(run_xtb_optimize, m)?)?;
     m.add_function(wrap_pyfunction!(run_aimd, m)?)?;
@@ -2251,6 +2238,9 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_dft, m)?)?;
     m.add_function(wrap_pyfunction!(cosx_grid_point_count, m)?)?;
     m.add_function(wrap_pyfunction!(run_ksdft, m)?)?;
+    m.add_function(wrap_pyfunction!(scf_defaults::default_scf_jk, m)?)?;
+    m.add_function(wrap_pyfunction!(scf_defaults::matched_ri_auxbasis, m)?)?;
+    m.add_function(wrap_pyfunction!(scf_defaults::matched_jk_auxbasis, m)?)?;
     m.add_function(wrap_pyfunction!(dft_grid_point_count, m)?)?;
     m.add_function(wrap_pyfunction!(d3bj_energy, m)?)?;
     m.add_function(wrap_pyfunction!(mbd_rsscs_energy, m)?)?;

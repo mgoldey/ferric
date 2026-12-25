@@ -20,7 +20,7 @@ Anchors, in the order they were established:
 Artifact hypotheses: a factor-2 / spin-sum error moves anchor 1 by about
 E_c (0.2 Ha); a dropped `dm0` returns the default state's reference energy
 in anchor 3 (0.25 Ha off); a binding that rebuilt the PDEP config with other
-defaults moves the CLI comparison by >= 1e-6 Ha (n_quad 20 vs 40 is ~1e-4).
+truncation or rule moves the CLI comparison by >= 1e-6 Ha.
 """
 
 from __future__ import annotations
@@ -90,7 +90,12 @@ def test_oh_matches_pyscf_u_ri_rpa():
     # PySCF U-RI-RPA (gen_pyscf_u_rpa_ref.py): E_scf -75.3938389266,
     # E_c -0.1845116418 (20-point Gauss-Legendre, u0 = 0.5, all modes).
     r = ferric.run_u_pdep_rpa(
-        _mol(OH, 0, 2), _bs("cc-pvdz"), _bs("cc-pvdz-ri"), **FULL_RANK, **TIGHT_SCF
+        _mol(OH, 0, 2),
+        _bs("cc-pvdz"),
+        _bs("cc-pvdz-ri"),
+        quadrature="gauss-legendre",
+        **FULL_RANK,
+        **TIGHT_SCF,
     )
     assert abs(r.rhf_energy - (-75.3938389266)) < 1e-8, r.rhf_energy
     assert abs(r.e_rpa - (-0.1845116418)) < 1e-8, r.e_rpa  # measured 1.1e-9
@@ -187,7 +192,7 @@ def test_dm0_keeps_the_entry_on_the_callers_stationary_point():
 
 def test_dm0_core_hole_is_held_from_the_first_iteration():
     # The water cation's O 1s core hole (neutral RHF orbitals, beta 1s
-    # emptied). With MOM delayed to iteration 5 the aufbau steps refill the
+    # emptied). With a delayed MOM the aufbau steps refill the
     # hole (a state ~19 Ha lower) and the entry returns that state's RPA. It
     # must stay on the supplied state, for which RPA has no value: the O 1s
     # virtual lies below the occupied orbitals, so it refuses with the gap.
@@ -213,6 +218,11 @@ def test_dm0_core_hole_is_held_from_the_first_iteration():
         density_conv=1e-9,
     )
     assert refilled.energy < held.energy - 1.0  # reachability of the artifact
+    # An explicit scf_mom_after_iter is the caller's choice: run_uhf's state.
+    named = ferric.run_u_pdep_rpa(
+        cation, obs, aux, dm0=(d_a, d_b), scf_mom_after_iter=1, **TIGHT_SCF
+    )
+    assert abs(named.rhf_energy - refilled.energy) < 1e-8
     with pytest.raises(Exception, match="beta orbital energies are not gapped"):
         ferric.run_u_pdep_rpa(cation, obs, aux, dm0=(d_a, d_b), **TIGHT_SCF)
 

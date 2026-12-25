@@ -83,7 +83,7 @@ check_stability = false  # diagnostic orbital-Hessian check of the converged SCF
 # df_j_aux: RI-J auxiliary basis; "" is exact J; unset by default: exact four-centre J
 # df_k_aux: RI-K auxiliary basis; "" is exact K; unset by default: exact four-centre K
 # jk: reference J/K route of the MP2 family: exact | rijk | rijcosx; not read here: MP2-family kinds only
-# jk_aux: JK-fit basis of jk = rijk/rijcosx; not read here: only with jk
+# jk_aux: JK-fit basis of jk = rijk/rijcosx; not read here: only with jk = "rijk" or "rijcosx"
 # mom_reference: previous | initial; not read here: UHF/UKS only
 # df_guess: two-stage SCF: DF first, then exact; not read here: energy task only
 # df_guess_aux: aux basis of the DF-guess pre-stage; not read here: only with df_guess
@@ -115,10 +115,10 @@ check_stability = false  # diagnostic orbital-Hessian check of the converged SCF
 hessian = "auto"       # auto | analytic | analytic-moving-grid | fd
 temperature = 298.15   # thermochemistry temperature, K
 pressure = 101325.0    # thermochemistry pressure, Pa
-symmetry_number = 1    # rotational symmetry number
 ir_intensities = true  # IR intensities from the dipole derivative
 # delta: central-difference step, Bohr; not read here: finite-difference Hessians only; auto is analytic here (default 5e-3)
 # scf_warm_start: warm-start the displaced SCFs; not read here: finite-difference Hessians only
+# symmetry_number: rotational symmetry number; unset by default: counted from the geometry
 # resume: keep each displaced gradient in a resume file and reuse it: true (<input stem>.freq-resume.jsonl) or a path; unset by default: no resume file is kept
 
 [memory]

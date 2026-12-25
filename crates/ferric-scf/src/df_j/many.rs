@@ -12,8 +12,8 @@
 //!
 //! Every f64 tier takes this path: in core, spilled or recomputed (the packed
 //! lower triangle, streamed by block) and pair-screened (the kept pairs). The
-//! f32 and device tiers build one density at a time, as does a single density,
-//! so a one-density call is [`DfJ::build`] exactly.
+//! f32 tier, and a build a device would take, go one density at a time, as does
+//! a single density, so a one-density call is [`DfJ::build`] exactly.
 
 use super::{chunk_width, packed_density_weights, pair_density_weights, scatter_pair_cols};
 use super::{unpack_symmetric, DfJ};
@@ -104,10 +104,11 @@ impl DfJ<'_> {
         Ok(j)
     }
 
-    /// Whether the tensor is an f64 tier the lockstep pass reads (the device
-    /// path, when compiled in, keeps its one-density builds).
+    /// Whether the tensor is an f64 tier the lockstep pass reads and no device
+    /// takes the build. A `gpu` build with the device off, absent or declined
+    /// runs the lockstep pass like any other build.
     pub(crate) fn lockstep_supported(&self) -> bool {
-        if cfg!(feature = "gpu") || self.source.is_ri_j_f32() {
+        if self.device_wants_j() || self.source.is_ri_j_f32() {
             return false;
         }
         self.source.pair_screened().is_some() || self.source.supports_packed_stream()

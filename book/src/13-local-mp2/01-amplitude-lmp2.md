@@ -1703,11 +1703,11 @@ for eps in (0.0, 1e-5, 1e-4, 1e-3):
 ```
 
 ```text
-exact RI-MP2 E_corr = -0.5996452251 Ha
-eps=  0e+00  E_corr=-0.5996452251  recovery=100.0000%  E-E*=+2.726e-13 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.0, 'keep_fraction': 1.0, ...}
-eps=  1e-05  E_corr=-0.5996393999  recovery= 99.9990%  E-E*=+5.825e-06 Ha  local={'scheme': 'amplitude-threshold', 'eps': 1e-05, 'keep_fraction': 0.6214949617088122, ...}
-eps=  1e-04  E_corr=-0.5990032819  recovery= 99.8929%  E-E*=+6.419e-04 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.0001, 'keep_fraction': 0.25059967175861636, ...}
-eps=  1e-03  E_corr=-0.5791405455  recovery= 96.5805%  E-E*=+2.050e-02 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.001, 'keep_fraction': 0.03658314436374073, ...}
+exact RI-MP2 E_corr = -0.5996452281 Ha
+eps=  0e+00  E_corr=-0.5996452264  recovery=100.0000%  E-E*=+1.711e-09 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.0, 'keep_fraction': 1.0, ...}
+eps=  1e-05  E_corr=-0.5996394014  recovery= 99.9990%  E-E*=+5.827e-06 Ha  local={'scheme': 'amplitude-threshold', 'eps': 1e-05, 'keep_fraction': 0.6214949617088122, ...}
+eps=  1e-04  E_corr=-0.5990032844  recovery= 99.8929%  E-E*=+6.419e-04 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.0001, 'keep_fraction': 0.25059967175861636, ...}
+eps=  1e-03  E_corr=-0.5791405467  recovery= 96.5805%  E-E*=+2.050e-02 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.001, 'keep_fraction': 0.03658314436374073, ...}
 ```
 
 ## Sources

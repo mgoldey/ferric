@@ -1,7 +1,7 @@
 # Default XC grid
 
 Why ferric's default Kohn-Sham grid is 75 x 302 (`nwchem-radial` pruning,
-1e-14 weight cut) on the SSF partition, what each costs, and why ferric's
+1e-14 weight cut) on the SSF partition (150 x 434 for a meta-GGA), what each costs, and why ferric's
 Becke-partition PBE0 energies differ from PySCF's and Psi4's defaults by about
 1 uHa per water even on a matched grid.
 
@@ -139,4 +139,8 @@ The SSF partition uses the same Becke adjustment.
 ## Run
 
     RAYON_NUM_THREADS=4 python benchmarks/xc-grid/grid_ladder.py --json grid.json
+    for xc in r2scan scan tpss; do
+      python benchmarks/xc-grid/grid_ladder.py --functional $xc --reference-radial 200 \
+        --grids 75x302,75x434,150x434 --systems "H2O,(H2O)2,Benzene" --json grid-$xc.json
+    done
     python benchmarks/xc-grid/partition_adjust_pyscf.py --n 1,2,4 --ladder   # needs PySCF

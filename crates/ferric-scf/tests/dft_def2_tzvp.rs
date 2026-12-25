@@ -25,7 +25,8 @@ fn run_h2o(xc: &str, basis_name: &str) -> f64 {
         .with_xc(xc)
         .with_energy_conv(1e-9)
         .with_density_conv(1e-7)
-        .with_max_iter(200);
+        .with_max_iter(200)
+        .with_ks_fits();
     let res = solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &cfg).unwrap();
     eprintln!(
         "{xc} H2O/{basis_name}: E = {:.8} ({} iter)",

@@ -86,6 +86,7 @@ from `crates/ferric-core/src/certificate.rs`:
 | `approximations` | `(name, detail)` pairs in effect: RI and its auxiliary basis, frozen core, local cutoffs, grids, Hessian construction, inherited SCF ones prefixed `scf ` | to split or filter a dataset by setting |
 | `precision` | `F64`, or `Mixed` with one record per kernel allowed to run mixed, when attached | to keep mixed-precision samples apart |
 | `warnings` | warnings raised during the run, duplicates dropped | to drop suspect samples |
+| `settings` | the SCF convergence thresholds (`convergence`) and the stability verdict or `not checked` (`stability`); prefixed `scf ` on a correlated result | to keep loosely converged or unchecked samples apart |
 | `blocks`, `routes` | building-block records and exact routes, when used | composed or unusual paths |
 
 The grade has two spellings. The JSON form (the NPZ `certificate` key, and
@@ -114,9 +115,9 @@ Three cautions apply when you use the certificate as a trust label.
    The trust level of an exported property is that of its own validation row
    (section @sec:reproducibility-and-grades).
 2. **`measured_error` is often absent.** The `pdep-rpa` anchor covers frozen
-   core 0, `trunc_thresh` 0 or below, and Gauss–Legendre with 6 or 40 points
-   at $u_0 = 0.5$ (`site/src/reference/validation.md`, "Certificates"). The
-   default 20-point grid, or any truncation, is outside that scope and gives
+   core 0, `trunc_thresh` 0 or below, and either the default elliptic grid or
+   Gauss–Legendre with 6 or 40 points at $u_0 = 0.5$ (`site/src/reference/validation.md`, "Certificates"). Another
+   grid, or any truncation, is outside that scope and gives
    no `measured_error`. Absence means "no anchor for these settings", not
    "no error".
 3. **Composed results are ungraded.** `certificate_from_blocks` records the

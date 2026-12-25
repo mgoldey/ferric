@@ -560,28 +560,15 @@ fn schwarz_triple_cut_is_conservative() {
     );
 }
 
-/// TERFC PROBE — the Gate-0 reopen measurement. The 2026-07-09 kill of the
-/// terfc RI lane applies to the GLOBAL-inverse formulation only (the
-/// integrals bug behind the metric garbage was fixed on main, ea7fee6+);
-/// the lit-validated escape (Glasbrenner 2020) is "never form the global
-/// inverse" — which is what this path's per-pair domain V_DD inverses do
-/// by construction. This probe measures whether terfc survives the
-/// integral-direct route: (a) trivial-limit anchor vs canonical terfc
-/// ri_mp2 on water AND alkane_8 (the system that was −1.9e7 Ha garbage
-/// pre-fix), (b) the recorded detection invariants — |E| monotone toward
-/// Coulomb as r0 grows, |E(terfc)| ≤ |E(coulomb)| — and (c) production
-/// maps assemble without a V_DD Cholesky failure at C8.
-/// Needs the terf tables:
-///   FERRIC_TERF_TABLE_DIR=$PWD/terf-tables OPENBLAS_NUM_THREADS=1 \
-///     cargo test -p ferric-mp2 --release --test lmp2_direct -- \
-///     --ignored --nocapture terfc_direct_probe
+/// The integral-direct route with the terfc operator, which never forms the
+/// global metric inverse: (a) with trivial maps it equals the canonical terfc
+/// RI-MP2 for water and alkane_8, (b) |E| grows toward the Coulomb value with
+/// r0 and stays near or under it, (c) production maps assemble at C8 without a
+/// Cholesky failure of a domain metric.
 #[test]
-#[ignore]
-fn terfc_direct_probe() {
-    if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-        eprintln!("terfc_direct_probe SKIPPED: set FERRIC_TERF_TABLE_DIR (repo terf-tables/)");
-        return;
-    }
+#[ignore = "slow: canonical and direct terfc LMP2 of octane at three r0 values"]
+fn terfc_direct_equals_canonical_ri_mp2() {
+    ferric_testkit::paths::use_terf_tables();
     // r0 in Bohr; ≈ the 0.75/1.05/2.0 Å frontier rows of the 2026-07-09 table
     let r0s = [1.4, 2.0, 3.8];
     for (xyz, fc) in [("water.xyz", 0usize), ("alkane_8.xyz", 8)] {

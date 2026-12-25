@@ -117,6 +117,9 @@ pub mod pair_energy_screen;
 /// Dressed RI factors as memory/disk/recompute panels, shared by the
 /// amplitude methods.
 pub mod panel_contract;
+/// Where the attenuated methods' parameters were fitted, and the notices of a
+/// run outside that setting.
+pub mod parameter_fit;
 /// Ragged per-pair domain-block storage for local correlation.
 pub mod ragged;
 mod ragged_transport;

@@ -63,21 +63,28 @@ without.
 
 ## Training with MACE
 
-The files store the labels under ASE's own names, `energy` and `forces`. MACE
-looks for `REF_energy` and `REF_forces` by default and stops with "None of
-'REF_energy', 'REF_forces' ... found", so name the keys:
+MACE looks for the labels `REF_energy` and `REF_forces`. Write them under those
+names, and no key options are needed:
+
+```python
+write_extxyz("train.xyz", results, energy_key="REF_energy", forces_key="REF_forces")
+```
 
 ```bash
 mace_run_train --name=water --train_file=train.xyz --valid_fraction=0.1 \
-    --E0s=average --energy_key=energy --forces_key=forces --batch_size=2
+    --E0s=average --batch_size=2
 ```
 
-MACE warns that `energy` and `forces` are unsafe names and renames them itself as
-it loads the file. Checked with MACE 0.3.16 and ASE 3.29. The small batch size is for the three
-frames above: MACE drops an incomplete batch, and its default of 10 would leave
-nothing to train on. `E0s=average` fits the
+Without the two arguments the file uses ASE's names, `energy` and `forces`,
+which `ase.io.read` returns through `get_potential_energy()` and
+`get_forces()`. MACE then needs `--energy_key=energy --forces_key=forces`
+and warns about the names (checked with MACE 0.3.16 and ASE 3.29). The small
+batch size is for the three frames above: MACE drops an incomplete batch, and
+its default of 10 would leave nothing to train on. `E0s=average` fits the
 atomic energies to the data; for a real training set compute them with ferric at
-the same level of theory.
+the same level of theory. For good energies add `--swa`: MACE then trains a
+second stage with a larger weight on the energy; the first stage mostly fits the
+forces.
 
 To train on stress as well, name its key and choose a loss that uses it:
 
@@ -85,6 +92,13 @@ To train on stress as well, name its key and choose a loss that uses it:
 mace_run_train --name=crystals --train_file=crystals.xyz --valid_fraction=0.1 \
     --E0s=average --energy_key=energy --forces_key=forces --stress_key=stress \
     --loss=stress --compute_stress=True --batch_size=2
+```
+
+Or write the crystals under MACE's names and leave the three key options out:
+
+```python
+write_extxyz("crystals.xyz", crystals,
+             energy_key="REF_energy", forces_key="REF_forces", stress_key="REF_stress")
 ```
 
 MACE's stress has the same sign and unit as ferric's. The default `weighted` loss
@@ -131,18 +145,22 @@ The units are stated in the data, not inherited from the input.
 | positions | Angstrom | Bohr times `BOHR_TO_ANGSTROM` |
 | energy | eV | Hartree times `HARTREE_TO_EV` |
 | forces | eV/Angstrom | minus the gradient, times `HARTREE_TO_EV / BOHR_TO_ANGSTROM` |
-| stress | eV/Angstrom^3 | not in QCSchema; from `FerricCalculator` only |
+| stress | eV/Angstrom^3 | not in QCSchema; from `FerricCalculator` only, in Hartree/Bohr^3 times `HARTREE_TO_EV / BOHR_TO_ANGSTROM**3` |
 
 The factors are `ferric.units`' (27.211386245988 eV per Hartree, 0.52917721092
 Angstrom per Bohr), the same numbers the Rust crates use; `ase.units` differs
-from them by about 8e-9 relative (Hartree) and 7e-10 (Bohr). A gradient of 1 Hartree/Bohr is a force of
+from them by about 8e-9 relative (Hartree) and 7e-10 (Bohr). `FerricCalculator`
+converts with `ase.units`, so the labels of an `Atoms` input are rescaled to
+`ferric.units`: both input kinds give the same numbers for one calculation.
+A gradient of 1 Hartree/Bohr is a force of
 -51.42208 eV/Angstrom. Every frame carries `energy_unit`, `forces_unit` and
 `positions_unit`, and `stress_unit` when it has a stress.
 
 The stress is `(1/V) dE/d(strain)`, so a cell under compression has negative
 diagonal components. `Frame.stress` holds six numbers in ASE's Voigt order (xx, yy, zz,
 yz, xz, xy). ASE writes them to extended XYZ as the full nine-component tensor and
-returns the six on reading.
+returns the six on reading. Under another `stress_key`, ASE reads the (3, 3) tensor into
+`atoms.info`.
 
 ## Metadata
 

@@ -224,7 +224,7 @@ fn bench(naux: usize, nocc: usize, nvir: usize) {
 }
 
 #[test]
-#[ignore = "benchmark: run with --release --ignored --nocapture"]
+#[ignore = "correctness: asserts the einsum ladder equals the scalar ladder to 1e-9; was: benchmark: run with --release --ignored --nocapture"]
 fn ladder_scalar_vs_einsum() {
     println!();
     println!("=== CCD ladder contractions: scalar Σ-loop vs einsum!/BLAS3 ===");

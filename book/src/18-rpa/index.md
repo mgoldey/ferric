@@ -2,7 +2,7 @@
 
 This chapter covers the direct random phase approximation (dRPA): the
 energy three ways (@sec:drpa-three-ways), the imaginary-frequency grids it
-is integrated on (@sec:quadratures), the projective dielectric
+is integrated on, with an estimate of their error (@sec:quadratures), the projective dielectric
 eigenpotentials (PDEP, @sec:pdep) and their open-shell form
 (@sec:open-shell-dielectric), the Laplace form of the response function
 (@sec:laplace-ao-chi0), the amplitude-threshold local approximation

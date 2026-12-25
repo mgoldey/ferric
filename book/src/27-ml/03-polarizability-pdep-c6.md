@@ -199,7 +199,7 @@ charge transfer, so `alpha_ct_dynamic` is written only for `pdep`.
 ## Casimir–Polder $C_6$ {#polarizability-pdep-c6-casimir-polder}
 
 Section @sec:casimir-polder-c6-casimir-polder-integral derives the Casimir–Polder integral; the code replaces it by a
-sum over the run's RPA frequency quadrature. The nodes $u_k$ and weights
+sum over a frequency quadrature that does not depend on the molecule. The nodes $u_k$ and weights
 $w_k$ are by default 20-point Gauss–Legendre with $u_0 = 0.5$, so changing
 `[rpa] n_quad` changes `c6_freqs`, and two datasets with different `n_quad`
 have arrays of different length under the same key. The pair and molecular

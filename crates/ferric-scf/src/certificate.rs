@@ -74,7 +74,10 @@ pub fn scf_certificate(mol: &Molecule, result: &ScfResult, config: &RhfConfig) -
         c = c.with_approximation(name, detail);
     }
     c = with_lindep(c, result);
-    c = with_eri_route(c, config).with_run_choices();
+    c = with_eri_route(c, config)
+        .with_run_choices()
+        .with_setting("convergence", convergence_text(result, config))
+        .with_setting("stability", stability_text(result, config));
     stability_warnings(&mut c, result);
     c = relativistic_cap(c, result);
     if !result.converged {
@@ -89,7 +92,47 @@ pub fn scf_certificate(mol: &Molecule, result: &ScfResult, config: &RhfConfig) -
         };
         c = c.cap_grade(Grade::Ungraded, why);
     }
+    if let Some(r) = crate::density_target::accepted_at_fallback(result, config) {
+        c.push_warning(format!(
+            "the SCF ended after {} iterations with an RMS density change of {:.1e}, above the \
+             default {:e} for a correlated calculation; it was accepted at {:e}",
+            result.iterations, r.dp_rms, config.density_conv, r.density_conv
+        ));
+    }
     c
+}
+
+/// The convergence thresholds `config` stops an SCF on, in words.
+fn convergence_text(result: &ScfResult, config: &RhfConfig) -> String {
+    let max = config.density_max_conv.map_or(String::new(), |m| {
+        format!(", largest density change < {m:e}")
+    });
+    format!(
+        "RMS density change < {:e}{max}, energy change < {:e} Ha",
+        crate::density_target::met_by(result, config),
+        config.energy_conv
+    )
+}
+
+/// The stability checks that ran on `result`, or that none did.
+fn stability_text(result: &ScfResult, config: &RhfConfig) -> String {
+    let ran: Vec<String> = [&result.stability, &result.stability_external]
+        .into_iter()
+        .flatten()
+        .map(StabilityResult::summary)
+        .collect();
+    if !ran.is_empty() {
+        return ran.join("; ");
+    }
+    if result.spin == Spin::RestrictedOpen {
+        "not checked (there is no check for an ROHF solution)"
+    } else if config.check_stability {
+        "not checked: the requested check could not run (the SCF output says why)"
+    } else {
+        "not checked, so the solution may be a saddle point ([scf] check_stability = true, \
+         Python stability_descent=True)"
+    }
+    .to_string()
 }
 
 /// `c` with a `lindep` approximation when `result` dropped functions from a
@@ -148,13 +191,12 @@ pub fn with_scf_envelope(
     )
 }
 
-/// The J/K route `config` resolves to for `result`'s solver
-/// (`ferric_scf::resolve_jk_route`, the decision the solver built from), or
-/// `None` for a config the solver refuses. For a solve with this `config` it
-/// names the same fitted builders as `result.df_jk`
+/// The J/K route `config` resolves to (`ferric_scf::resolve_jk_route`, the
+/// decision every solver builds from), or `None` for a config the solver
+/// refuses. For a solve with this `config` it names the same fitted builders as the result's `df_jk`
 /// ([`crate::JkRoute::matches_record`]).
-pub fn scf_jk_route(result: &ScfResult, config: &RhfConfig) -> Option<crate::JkRoute> {
-    crate::resolve_jk_route(config, crate::JkExchange::from_config(config), result.spin).ok()
+pub fn scf_jk_route(config: &RhfConfig) -> Option<crate::JkRoute> {
+    crate::resolve_jk_route(config, crate::JkExchange::from_config(config)).ok()
 }
 
 /// An integration grid as certificates write it:
@@ -214,7 +256,7 @@ fn approximations(
     }
     // The pluggable exchange builder the solver ran: the route's decision,
     // so a `k_builder` that density fitting overrode is not certified.
-    let pluggable = scf_jk_route(result, config).and_then(|r| r.pluggable_k(config.k_builder));
+    let pluggable = scf_jk_route(config).and_then(|r| r.pluggable_k(config.k_builder));
     match pluggable {
         Some(KBuilderKind::Link) => out.push(("link", "LinK screened exchange".to_string())),
         Some(KBuilderKind::Cosx) => {
@@ -667,6 +709,7 @@ pub fn cdft_certificate(
         reference
             .warnings
             .retain(|w| !w.starts_with("internal stability not checked"));
+        reference.settings.retain(|s| s.name != "stability");
     }
     let mut c = Certificate::ungraded(format!("cdft:{family}")).with_reference(&reference);
     for (i, k) in config.constraints.iter().enumerate() {
@@ -683,14 +726,7 @@ pub fn cdft_certificate(
             ),
         );
     }
-    let w_grid = config
-        .dft_grid
-        .clone()
-        .unwrap_or(ferric_dft::grid::AtomicGridConfig {
-            n_radial: 99,
-            n_angular: 302,
-            ..Default::default()
-        });
+    let w_grid = crate::cdft_driver::weight_grid(config);
     c = c
         .with_approximation(
             "cdft-weight-grid",

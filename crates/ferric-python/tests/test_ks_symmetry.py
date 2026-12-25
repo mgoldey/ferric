@@ -1,8 +1,8 @@
 """run_dft / run_ksdft(symmetry=True): point-group-blocked RKS through Python (#294).
 
 Reference: PySCF dft.RKS PBE with mol.symmetry = True on ferric's KS recipe
-(75x110 grid, Becke partition, RI-J with def2-universal-jkfit), the `rks_pbe`
-blocks of testdata/reference/validation/scf_symmetry/*.json
+(75x110 grid, Becke partition, RI-J with def2-universal-jkfit, named here), the
+`rks_pbe` blocks of testdata/reference/validation/scf_symmetry/*.json
 (scripts/validation/gen_scf_symmetry.py).
 """
 
@@ -23,6 +23,7 @@ TIGHT = dict(
     density_conv=1e-10,
     energy_conv=1e-8,
     max_iter=200,
+    df_j_aux="def2-universal-jkfit",
     ri_j_precision="f64",
     grid_angular=110,
     grid_partition="becke",

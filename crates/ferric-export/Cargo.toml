@@ -9,7 +9,6 @@ workspace = true
 
 [dependencies]
 ferric-core = { path = "../ferric-core" }
-ferric-dft = { path = "../ferric-dft" }
 ferric-integrals = { path = "../ferric-integrals" }
 # The PDEP property-bundle writer (`pdep_bundle`) turns `ferric-rpa` data into
 # files; the method crate does not depend on this writer.

@@ -348,7 +348,11 @@ pub fn solve_rhf_with_df_increments(
         prep,
         Some(&fit),
         Some(&fit),
-        crate::fock_assembly::JkBudget::new(ooc_budget, base.three_index_budget_bytes),
+        crate::fock_assembly::JkBudget::new(
+            ooc_budget,
+            base.three_index_budget_bytes,
+            base.storage(),
+        ),
         0.0,
         base.resolved_ri_j_precision(ferric_core::gpu::DeviceSite::plain(prep.nbasis())),
         crate::fock_assembly::DfKRequest {
@@ -506,6 +510,7 @@ pub fn solve_rhf_with_df_increments(
             let density_alpha = 0.5 * &d_cur;
             let result = ScfResult {
                 pcm: None,
+                xc_grids: crate::ks_gradient::KsGradGrids::record(base),
                 guess_basis: guess_basis_report.clone(),
                 spin: Spin::Restricted,
                 energy,
@@ -553,6 +558,7 @@ pub fn solve_rhf_with_df_increments(
             let density_alpha = 0.5 * &d_new;
             let result = ScfResult {
                 pcm: None,
+                xc_grids: crate::ks_gradient::KsGradGrids::record(base),
                 guess_basis: guess_basis_report.clone(),
                 spin: Spin::Restricted,
                 energy,

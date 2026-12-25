@@ -130,8 +130,12 @@ def test_hene_plus_reproduces_the_rust_pinned_constrained_solution():
         lambda_tol=1e-5,
         max_outer=40,
         stability_descent=False,
+        # The recorded grid: a flat 99 x 302 Becke grid with no weight cutoff.
         grid_radial=99,
         grid_angular=302,
+        grid_prune="none",
+        grid_weight_cut=0.0,
+        grid_partition="becke",
     )
     print(
         f"HeNe+ anchor: E={r.energy:.12f} (rust {anchor_e:.12f}) "
@@ -349,6 +353,9 @@ def test_repeated_constraint_raises():
         {"max_outer": 0},
         {"grid_angular": 111},
         {"grid_radial": 0},
+        {"grid_prune": "nonsense"},
+        {"grid_weight_cut": -1.0},
+        {"grid_partition": "nonsense"},
         {"functional": "PBEE"},
         {"guess": "hcroe"},
     ],

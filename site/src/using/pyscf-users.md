@@ -100,24 +100,21 @@ and basis, not a converged `mf`.
 (`from_xyz_string(..., multiplicity=3)`). `run_uhf` and `run_rohf` have no spin
 keyword.
 
-**The auxiliary basis is always explicit.** PySCF picks an auxiliary basis for
-you when you call `.density_fit()` without one. ferric's MP2, CC, RPA, GW and
-TDDFT drivers take the RI basis as a required argument. Only SCF-level
-fitting has a default: `run_dft` and `run_ksdft` fit J (and K for hybrids)
-with `def2-universal-jkfit` unless you pass `df_j_aux`/`df_k_aux`. These fit
-their reference SCF with `def2-universal-jkfit` and take no override:
-`run_qmmm` with a KS method, `run_gw` and `run_u_gw` with `xc`, `run_tddft`
-with a functional, `run_tdhf_static_polarizability`, `run_double_hybrid`, and
-`run_rs_mp2_rpa` (its HF reference).
+**Correlated methods are density-fitted.** ferric's MP2, CC, RPA, GW and TDDFT
+drivers take the RI basis as `auxbasis`. Left out, it is the set built for the
+orbital basis (`ferric.matched_ri_auxbasis("cc-pvtz")` names it), or
+`cc-pvdz-ri` with a warning when none is bundled.
 
-**Density fitting is on in `run_dft` and off in `run_rhf`.** `run_dft` uses
-RI-J by default, and RI-K for hybrids. `dft.RKS` in PySCF uses exact Coulomb
-unless you call `.density_fit()`. `run_rhf` builds exact four-centre J and K
-unless you pass `df_j_aux`/`df_k_aux`. The difference between a fitted and an
-exact energy is the fitting error, not a bug; the ferric source records it at
-PBE/STO-3G against conventional J as 0.28 (water), 1.16 (benzene) and
-9.5 kcal/mol (a 71-atom drug molecule). Pass `df_j_aux="exact"` to `run_dft`
-when you compare against exact-Coulomb PySCF.
+**Density fitting of the SCF is off unless you name it, as in PySCF.**
+`run_rhf`, `run_dft` and the reference SCF of every correlated energy build
+exact four-centre J and K, like `scf.RHF` and `dft.RKS`. `df_j_aux=` and
+`df_k_aux=` (`scf_jk="rijk"` in the MP2 family) are ferric's `.density_fit()`.
+`run_optimize`, `run_frequencies` and `run_aimd` do fit by default with a
+functional or an MP2-family method; pass `df_j_aux="exact"` and
+`df_k_aux="exact"` (or `scf_jk="exact"`) there when you compare against
+exact-Coulomb PySCF. The difference between a fitted and an exact energy is the
+fitting error, not a bug; at PBE/STO-3G it is 0.28 (water), 1.16 (benzene) and
+9.5 kcal/mol (a 71-atom drug molecule).
 
 **The DFT grid is similar but not identical.** ferric's default is 75 radial ×
 302 Lebedev angular points, pruned with `nwchem-radial` (50 radial shells for
@@ -135,9 +132,10 @@ build their integrals from the auxiliary basis you pass. The fair PySCF
 comparison is `cc.CCSD(mf).density_fit(...)`, not plain `cc.CCSD(mf)`, which
 uses exact four-index integrals.
 
-**Range-separation ω is in Å⁻¹ in the `run_*` drivers.** `omega` on
-`run_attenuated_rimp2` and `run_rs_mp2_rpa` is in Å⁻¹ (default 0.420). PySCF,
-and ferric's low-level `compute_eri3_mo` and `compute_metric_2c`, take Bohr⁻¹.
+**Name the unit of the range-separation ω.** The `run_*` drivers take
+`omega_ang` (Å⁻¹) or `omega_bohr` (Bohr⁻¹, PySCF's unit); a bare `omega` is read
+in Å⁻¹ by most of them and warns. ferric's low-level `compute_eri3_mo` and
+`compute_metric_2c` take `omega` in Bohr⁻¹.
 
 **Point charges are in Bohr; `QmmmSystem` coordinates are in Å.**
 `point_charges=` on `run_rhf` and the other SCF drivers takes Bohr. PySCF's

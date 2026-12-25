@@ -57,8 +57,8 @@
 //!
 //! # RI-K (global hybrids)
 //!
-//! When the SCF's exchange matrix is the fitted one (`df_k_aux` named or
-//! auto-defaulted for a hybrid, or a recorded RI-K route), the exchange energy is
+//! When the SCF's exchange matrix is the fitted one (`df_k_aux` named
+//! or a recorded RI-K route), the exchange energy is
 //! `−(a/4) Tr[D K_DF(D)]`, i.e. the one closed-shell channel of
 //! [`crate::hessian_df_k`] with weight `α = −a/4` (the Hartree-Fock `−¼`
 //! scaled by `a`) and `X = √2 C_occ`. Every RI-K piece is linear in `α` at fixed
@@ -291,10 +291,9 @@ pub fn rks_moving_grid_hessian_preflight(
 /// second-derivative engines for this basis) on the fitting bases the SCF
 /// will use (resolved exactly as `solve_rhf` does: unset means the default
 /// `def2-universal-jkfit` for J, and for K of a hybrid; `Some("")` means
-/// exact; a pure functional builds no K), and the size of the response's
-/// resident AO table on the production grid
-/// ([`crate::ks_fixed_grid::check_response_table`], the check the Hessian
-/// itself runs). Both [`crate::frequencies::HessianMethod::AnalyticMovingGrid`]
+/// exact; a pure functional builds no K). The size of the grid and basis does
+/// not enter: the response's orbitals on the grid go to disk, or are
+/// recomputed, when memory does not hold them. Both [`crate::frequencies::HessianMethod::AnalyticMovingGrid`]
 /// (which returns the error) and [`crate::frequencies::HessianMethod::Auto`]
 /// for a closed-shell KS reference (which runs finite differences instead)
 /// consult this one function, so the two cannot drift.
@@ -324,32 +323,16 @@ pub fn rks_moving_grid_hessian_check(
     let grid = FixedGridKs::new(
         mol,
         name,
-        &config
-            .dft_grid
-            .clone()
-            .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production),
+        &crate::ks_gradient::KsGradGrids::from_config(config).main,
     )?;
-    grid.check_response_table(prep.nbasis())?;
-    let resolve = |requested: &Option<AuxBasis>, needed: bool| match requested {
-        None if needed => Some(AuxBasis::default_jk()),
-        None => Some(AuxBasis::Off),
-        Some(a) => Some(a.clone()),
-    };
-    let hf = RhfConfig {
+    let mut hf = RhfConfig {
         xc: None,
-        df_j_aux: resolve(&config.df_j_aux, true),
-        df_k_aux: resolve(&config.df_k_aux, grid.exact_exchange() > 0.0),
         ..config.clone()
     };
     // A pure functional builds no K, whatever `df_k_aux` names.
-    let hf = if grid.exact_exchange() == 0.0 {
-        RhfConfig {
-            df_k_aux: Some(AuxBasis::Off),
-            ..hf
-        }
-    } else {
-        hf
-    };
+    if grid.exact_exchange() == 0.0 {
+        hf.df_k_aux = Some(AuxBasis::Off);
+    }
     super::available(
         Reference::Rhf,
         mol,
@@ -410,9 +393,8 @@ pub(super) fn functional_refusal(
 }
 
 /// `config` as the closed-shell checklist sees it: no functional, and an unset
-/// `df_j_aux` resolved the way `solve_rhf` resolves it (a Kohn-Sham SCF fits J
-/// over the default basis), so the SAME `RhfConfig` serves the SCF and the
-/// Hessian. A stated basis that differs from the recorded route is refused here
+/// fit taken from the SCF's recorded route where that is the default JK-fit
+/// set. A stated basis that differs from the recorded route is refused here
 /// with a Kohn-Sham message.
 pub(super) fn checklist_config(
     rks: &ScfResult,
@@ -447,8 +429,8 @@ pub(super) fn checklist_config(
             return Err(FerricError::General(format!(
                 "the analytic Kohn-Sham Hessian: the SCF fitted {what} over {recorded:?} but the \
                  configuration states {key} = {named:?}. Pass the RhfConfig the SCF ran with \
-                 ({key} = None means the default {:?} where the SCF fits {what}, as in \
-                 solve_rhf; Some(\"\") means exact {what}). Do not fall back to \
+                 ({key} = None means exact {what}, or the default {:?} where the SCF \
+                 recorded it). Do not fall back to \
                  harmonic_frequencies for a KS result: it differentiates the moving-grid surface \
                  (with the Becke weight response), a different one; rks_moving_grid_hessian is \
                  the analytic Hessian of that surface.",
@@ -640,10 +622,7 @@ pub fn rks_fixed_grid_hessian_parts(
     crate::x2c::refuse_relativistic(rks.relativistic, "analytic Hessian")?;
     ks_refusal(rks, config)?;
     let name = config.xc.as_deref().unwrap_or_default();
-    let cfg = config
-        .dft_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+    let cfg = crate::ks_gradient::KsGradGrids::from_config(config).main;
     let grid = FixedGridKs::new(mol, name, &cfg)?;
     rks_fixed_grid_hessian_parts_with(
         ctx,
@@ -723,10 +702,7 @@ pub fn rks_moving_grid_hessian_parts(
     crate::x2c::refuse_relativistic(rks.relativistic, "analytic Hessian")?;
     ks_refusal(rks, config)?;
     let name = config.xc.as_deref().unwrap_or_default();
-    let cfg = config
-        .dft_grid
-        .clone()
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+    let cfg = crate::ks_gradient::KsGradGrids::from_config(config).main;
     let grid = FixedGridKs::new(mol, name, &cfg)?;
     rks_moving_grid_hessian_parts_with(
         ctx,
@@ -1049,14 +1025,14 @@ fn rks_fixed_grid_hessian_core(
         },
         _ => fits,
     };
+    let geo = XcGeometry::new(mol, prep)?;
     // The rank-local steps between the Fock check's collectives and the
     // CPKS's.
-    let (one_electron, overlap, two_electron, first, kernel, _cphf_charge, df_k, g) =
+    let (one_electron, overlap, two_electron, first, _cphf_charge, df_k, g) =
         rank_local(ctx, || {
             let natoms = mol.atoms.len();
             let d = rks.density_r();
             let w = build_energy_weighted_density(rks, nocc);
-            let geo = XcGeometry::new(mol, prep)?;
             let t = phases.begin("1e + overlap skeleton");
             // `extra_skeleton` is the ECP skeleton here (an external potential is refused).
             let one_electron =
@@ -1124,15 +1100,6 @@ fn rks_fixed_grid_hessian_core(
             phases.stop(t);
             first.add(0, &vx)?;
             drop(vx);
-            let t = phases.begin("XC response kernel build");
-            let kernel = grid.response_mo(
-                &geo,
-                d,
-                (rks.mos_r(), nocc),
-                mutants.response_fxc,
-                mutants.response_gradient,
-            )?;
-            phases.stop(t);
             let t = phases.begin("CPKS fitted J/K construction");
             let df_k = cphf_dfk(prep, op, j_for_k(mutants.cphf_dfk_from_j_aux), mutants)?;
             phases.stop(t);
@@ -1142,13 +1109,28 @@ fn rks_fixed_grid_hessian_core(
                 overlap,
                 two_electron,
                 first,
-                kernel,
                 fitted.cphf_charge,
                 df_k,
                 g,
             ))
         })?;
     let df_j = cphf_dfj(ctx, prep, op, j_for_k(mutants.cphf_dfk_from_j_aux), mutants)?;
+    // After the fitted J and K, which so find the memory they always had.
+    let t = phases.begin("XC response kernel build");
+    let kernel = rank_local(ctx, || {
+        let n3 = 3 * mol.atoms.len();
+        let budget =
+            super::ks_response_budget(config, prep.nbasis(), (2, n3), df_k.as_ref(), &[nocc]);
+        grid.response_mo(
+            &geo,
+            rks.density_r(),
+            (rks.mos_r(), nocc),
+            mutants.response_fxc,
+            mutants.response_gradient,
+            budget,
+        )
+    })?;
+    phases.stop(t);
     let g = g
         .with_run_budget(config)
         .fitted(df_j, df_k, false)

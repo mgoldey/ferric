@@ -158,6 +158,7 @@ fn setup(refj: &Value, xc: Option<&str>) -> Setup {
         .with_density_conv(1e-8)
         .with_max_iter(200);
     cfg.xc = xc.map(str::to_string);
+    cfg = cfg.with_ks_fits();
     let scf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg).unwrap();
     assert!(
         scf.converged,
@@ -188,7 +189,7 @@ fn run(
     let cfg = TddftConfig {
         n_roots,
         method,
-        grid: reference_grid(),
+        grid: Some(reference_grid()),
         xc: xc.map(str::to_string),
         solver,
         ..Default::default()
@@ -548,7 +549,7 @@ fn tda_matches_the_validated_library_tda_path() {
             &s.scf,
             xc,
             &TdaDftConfig {
-                grid: reference_grid(),
+                grid: Some(reference_grid()),
                 ..Default::default()
             },
         )
@@ -585,7 +586,7 @@ fn tda_matches_the_validated_library_tda_path() {
 }
 
 /// (d) The meta-GGA response default grid
-/// (`ferric_dft::grid::response_default_grid`, what the CLI and Python pick
+/// (`ferric_dft::grid::AtomicGridConfig::for_functional`, what the CLI and Python pick
 /// for a meta-GGA TDA run with no grid key) puts the five lowest r2SCAN TDA
 /// roots of water/6-31G within `META_GGA_TOL_EV` of a flat 200 x 974 grid
 /// (measured: 7.8e-5 eV). The reference is ferric on that grid: on a shared
@@ -622,7 +623,7 @@ fn water_631g_r2scan_default_grid_matches_fine_flat_grid() {
         let t = TddftConfig {
             n_roots: N_CHECK,
             method: TddftMethod::Tda,
-            grid,
+            grid: Some(grid),
             xc: Some(xc.to_string()),
             ..Default::default()
         };
@@ -644,8 +645,7 @@ fn water_631g_r2scan_default_grid_matches_fine_flat_grid() {
         n_angular: 974,
         ..Default::default()
     });
-    let default_grid = ferric_dft::grid::response_default_grid(Some(xc))
-        .expect("r2SCAN is a meta-GGA: it must get the response grid");
+    let default_grid = ferric_dft::grid::AtomicGridConfig::for_functional(Some(xc));
     let dev = max_dev(&roots(default_grid), &reference);
     let dev_prod = max_dev(&roots(AtomicGridConfig::production()), &reference);
     println!("r2SCAN water/6-31G TDA: default grid {dev:.3e} eV, production {dev_prod:.3e} eV");
@@ -655,6 +655,6 @@ fn water_631g_r2scan_default_grid_matches_fine_flat_grid() {
     );
     assert!(
         dev < META_GGA_TOL_EV,
-        "meta-GGA response grid: {dev:.2e} eV from flat 200x974 (bar {META_GGA_TOL_EV:.0e})"
+        "meta-GGA default grid: {dev:.2e} eV from flat 200x974 (bar {META_GGA_TOL_EV:.0e})"
     );
 }

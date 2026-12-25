@@ -25,6 +25,7 @@ use ferric_mp2::metric_factor::MetricFactor;
 use ferric_mp2::mo_factors::{ao_source_budget_beside, dressed_mo_blocks, MoPair};
 use ferric_scf::{ScfResult, Spin};
 use ndarray::{s, Array1, Array2, Array3};
+use std::borrow::Cow;
 
 /// Dressed RI integrals over the full active-MO square.
 ///
@@ -79,6 +80,9 @@ pub struct MoB {
     /// Inert when no pool is installed -- the trivial limit that keeps the
     /// unbudgeted path bit-identical (`tests/mwe_gw_pool_is_inert_without_a_pool.rs`).
     _charge: ferric_core::memory::pool::Reservation,
+    /// The modes `V` that `b_full` is rotated to, `None` while it holds the
+    /// dressed auxiliary functions themselves; see [`MoB::rotate_to`].
+    frame: Option<Frame>,
 }
 
 /// Debit the shared pool for one `b_full` plane.
@@ -144,6 +148,7 @@ impl MoB {
             eps_act,
             core_sigma_x: None,
             _charge,
+            frame: None,
         })
     }
 }
@@ -165,6 +170,82 @@ impl MoB {
         Ok(self.core_sigma_x.as_ref())
     }
 
+    /// Whether `b_full` holds `Vᵀ·B̃` for exactly this `v`.
+    pub fn is_rotated_to(&self, v: &Array2<f64>) -> bool {
+        self.frame.as_ref().is_some_and(|f| f.v == *v)
+    }
+
+    /// The matrix `R` with `Vᵀ·B̃ = Rᵀ·b_full` for `V = v`: `v` itself, or
+    /// `V₀ᵀ·v` when `b_full` is already rotated to `V₀`.
+    pub(crate) fn turn_to<'v>(&self, v: &'v Array2<f64>) -> Cow<'v, Array2<f64>> {
+        match &self.frame {
+            None => Cow::Borrowed(v),
+            Some(f) => Cow::Owned(f.v.t().dot(v)),
+        }
+    }
+
+    /// Replace `b_full` by its projection `Vᵀ·B̃` on the dressed modes `v`, in
+    /// place, when `v` is a complete orthonormal set (`naux` unit columns; they
+    /// are eigenvectors of one symmetric matrix). Returns whether it did.
+    ///
+    /// At full rank the projection is a rotation of the auxiliary index:
+    /// `Σ_P B̃_P B̃_P = Σ_α M_α M_α`, so the bare Coulomb integrals, Σ_x and the
+    /// screened interaction all read this one tensor, and the second
+    /// `(naux, rows, n_act)` array a projection would add is never made. With
+    /// fewer modes than `naux`, or an `erf`/`terf` metric whose null modes were
+    /// dropped (columns shorter than one), `b_full` stays as it is.
+    ///
+    /// The columns are rotated a block at a time (`rotation_width`, from the
+    /// shape alone). The choice reads `v` only, never the memory left.
+    ///
+    /// # Errors
+    ///
+    /// The memory pool refuses the block's copy or the copy of `v`.
+    pub fn rotate_to(&mut self, v: &Array2<f64>) -> Result<bool, FerricError> {
+        use ferric_core::memory::pool::reserve_global;
+        let n = self.naux;
+        let unit = |c: ndarray::ArrayView1<f64>| (c.dot(&c) - 1.0).abs() <= UNIT_COLUMN_TOL;
+        if v.dim() != (n, n) || !v.columns().into_iter().all(unit) {
+            return Ok(false);
+        }
+        if self.is_rotated_to(v) {
+            return Ok(true);
+        }
+        let cols = self.n_rows() * self.n_act;
+        let width = rotation_width(n, cols);
+        // Everything that can fail comes first: `b_full` and `frame` change together.
+        let _block = reserve_global("GW b_full rotation block", n * width * 8)?;
+        let (_charge, before) = match self.frame.take() {
+            None => (
+                reserve_global("GW modes of the rotated b_full", n * n * 8)?,
+                None,
+            ),
+            Some(f) => (f._charge, Some(f.v)),
+        };
+        let turn = before.map(|v0| v0.t().dot(v));
+        let turn = turn.as_ref().unwrap_or(v);
+        let t = crate::timing::Stage::start("gw:m_proj(rotation in place)");
+        let mut flat = self
+            .b_full
+            .view_mut()
+            .into_shape_with_order((n, cols))
+            .expect("b_full is in standard layout");
+        let mut copy = Array2::<f64>::zeros((n, width));
+        for c0 in (0..cols).step_by(width) {
+            let c1 = (c0 + width).min(cols);
+            let mut block = flat.slice_mut(s![.., c0..c1]);
+            let mut old = copy.slice_mut(s![.., ..c1 - c0]);
+            old.assign(&block);
+            ferric_core::linalg::par_gemm_into(1.0, &turn.t(), &old.view(), 0.0, block.view_mut());
+        }
+        t.end();
+        self.frame = Some(Frame {
+            v: v.clone(),
+            _charge,
+        });
+        Ok(true)
+    }
+
     /// Number of rows `b_full` holds.
     pub fn n_rows(&self) -> usize {
         self.rows.len()
@@ -183,6 +264,29 @@ impl MoB {
             )))
         }
     }
+}
+
+/// The modes a [`MoB`]'s `b_full` is rotated to, with the charge of the copy.
+#[derive(Debug)]
+struct Frame {
+    v: Array2<f64>,
+    _charge: ferric_core::memory::pool::Reservation,
+}
+
+/// Deviation of `‖V_α‖²` from one up to which [`MoB::rotate_to`] takes the modes
+/// as orthonormal: above the rounding of the triangular solve that dresses them,
+/// far below the norm a dropped metric null mode removes.
+const UNIT_COLUMN_TOL: f64 = 1e-8;
+
+/// Columns [`MoB::rotate_to`] copies and rotates at a time: a quarter of them,
+/// at most `naux`, in whole GEMM column blocks.
+pub(crate) fn rotation_width(naux: usize, cols: usize) -> usize {
+    use ferric_core::linalg::PAR_GEMM_COL_BLOCK;
+    cols.div_ceil(4)
+        .min(naux)
+        .next_multiple_of(PAR_GEMM_COL_BLOCK)
+        .min(cols)
+        .max(1)
 }
 
 /// Peak resident bytes of a dressed MO tensor `b_full` of shape
@@ -696,6 +800,7 @@ fn build_mo_bs_from_source(
                 eps_act: sp.eps_full[range.clone()].to_vec(),
                 core_sigma_x: with_core.then_some(sx),
                 _charge: charge,
+                frame: None,
             })
         })
         .collect()
@@ -852,6 +957,61 @@ fn build_b_both_spins(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rotated tensor is the projection a second tensor would hold, the sum
+    /// over the auxiliary index (the bare Coulomb integrals, Σ_x) is unchanged,
+    /// a second rotation goes through the first, and only a complete orthonormal
+    /// set rotates.
+    #[test]
+    fn a_rotated_tensor_is_the_projection_and_keeps_the_aux_sums() {
+        use ndarray_linalg::{Eigh, UPLO};
+        // 7*41 columns: several GEMM column blocks and a partial one.
+        let (naux, rows, n_act) = (9usize, 7usize, 41usize);
+        assert!(rotation_width(naux, 41 * 41) < 41 * 41, "one block only");
+        let wave = |k: usize| ((k * 7919 % 1009) as f64 * 0.37).sin();
+        let modes = |seed: usize| {
+            let a = Array2::from_shape_fn((naux, naux), |(p, q)| wave(seed + p * naux + q));
+            (&a + &a.t()).eigh(UPLO::Lower).unwrap().1
+        };
+        let mut b = Array3::from_shape_fn((naux, n_act, n_act), |(p, r, n)| {
+            wave(p * 1681 + r * n_act + n)
+        });
+        b.slice_mut(s![.., rows.., ..]).fill(0.0);
+        let make = || {
+            let eps = vec![0.0; n_act];
+            MoB::from_parts(b.clone(), Array2::eye(naux), naux, n_act, 0, 3, eps).unwrap()
+        };
+        let close = |x: &Array3<f64>, y: &Array3<f64>| {
+            let worst = (x - y).iter().fold(0.0_f64, |m, d| m.max(d.abs()));
+            assert!(worst < 1e-13, "{worst:e}");
+        };
+        let plain = make();
+        let mut turned = make();
+        for v in [modes(1), modes(500)] {
+            let want = crate::cohsex::project_b_into_pdep(&plain, &v, None).unwrap();
+            // Before the turn it is projected through the frame it is in.
+            close(
+                &crate::cohsex::project_b_into_pdep(&turned, &v, None).unwrap(),
+                &want,
+            );
+            assert!(turned.rotate_to(&v).unwrap());
+            close(&turned.b_full, &want);
+            let m = crate::cohsex::projection(&turned, &v, None).unwrap();
+            assert!(m.beside_b_full().is_none(), "a second tensor at full rank");
+            for (r, n, q, l) in [(0, 0, 0, 0), (3, 40, 6, 2), (5, 11, 5, 11)] {
+                let sum = |t: &Array3<f64>| -> f64 {
+                    (0..naux).map(|p| t[(p, r, n)] * t[(p, q, l)]).sum()
+                };
+                assert!((sum(&turned.b_full) - sum(&plain.b_full)).abs() < 1e-13);
+            }
+        }
+        let mut kept = make();
+        assert!(!kept
+            .rotate_to(&modes(1).slice(s![.., ..8]).to_owned())
+            .unwrap());
+        assert!(!kept.rotate_to(&(modes(1) * 0.99)).unwrap());
+        assert_eq!(kept.b_full, b);
+    }
     use ferric_core::basis;
 
     // NOTE: the real-env FERRIC_BLAS_THREADS=2 identity test for the wrapped

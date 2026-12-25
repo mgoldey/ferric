@@ -83,7 +83,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
-use ferric_core::memory::pool::Reservation;
+use ferric_core::memory::pool::{EvictableReservation, Reservation};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::worker_width::{ordered_waves, WorkerWidth};
 use ferric_core::FerricError;
@@ -248,6 +248,16 @@ pub(crate) fn geometry_key(prep: &PreparedBasis, op: Operator) -> u64 {
     h.finish()
 }
 
+/// The store's bytes in the memory pool.
+#[allow(dead_code)] // held for their `Drop`
+enum StoreCharge {
+    /// The store stays until an SCF or a stage releases it.
+    Held(Reservation),
+    /// The pool takes the bytes back when a reservation needs them
+    /// ([`lend_store`]).
+    Lent(EvictableReservation),
+}
+
 /// The AO ERIs of one geometry, pair-packed (see the module doc).
 pub struct IncoreEri {
     n: usize,
@@ -257,7 +267,7 @@ pub struct IncoreEri {
     key: u64,
     quartets: usize,
     build_seconds: f64,
-    _charge: Reservation,
+    charge: Mutex<StoreCharge>,
     /// How many K slab blocks the budget holds beside the store.
     k_width: WorkerWidth,
     /// The contraction rotation the integrals were computed in
@@ -265,6 +275,8 @@ pub struct IncoreEri {
     /// rotated shells, and every J/K is `T X'[Tᵀ D T] Tᵀ`. `None`: the
     /// basis's own shells.
     rot: Option<Arc<crate::direct_jk::gc_rotation::RotatedJk>>,
+    /// Asked for by name (`eri = "incore"`), so [`make_room`] leaves it.
+    named: bool,
 }
 
 impl std::fmt::Debug for IncoreEri {
@@ -458,9 +470,10 @@ impl IncoreEri {
             key: geometry_key(parent, op),
             quartets: quartets.load(Ordering::SeqCst),
             build_seconds: t0.elapsed().as_secs_f64(),
-            _charge: charge,
+            charge: Mutex::new(StoreCharge::Held(charge)),
             k_width,
             rot,
+            named: false,
         })
     }
 
@@ -520,9 +533,12 @@ impl IncoreEri {
             key: self.key,
             quartets: self.quartets,
             build_seconds: 0.0,
-            _charge: Reservation::inert("in-core ERI abs copy"),
+            charge: Mutex::new(StoreCharge::Held(Reservation::inert(
+                "in-core ERI abs copy",
+            ))),
             k_width: self.k_width,
             rot: None,
+            named: self.named,
         })
     }
 
@@ -862,7 +878,15 @@ impl IncoreEri {
 /// The store slot of one [`SchwarzBounds`]. Clones share the slot (a cloned
 /// bounds describes the same geometry).
 #[derive(Clone, Default)]
-pub struct IncoreSlot(Arc<RwLock<Option<Arc<IncoreEri>>>>);
+pub struct IncoreSlot(Arc<RwLock<SlotState>>);
+
+#[derive(Default)]
+struct SlotState {
+    store: Option<Arc<IncoreEri>>,
+    /// The memory pool took the store ([`lend_store`]), and no J/K was built
+    /// since.
+    taken: bool,
+}
 
 impl std::fmt::Debug for IncoreSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -876,14 +900,35 @@ impl std::fmt::Debug for IncoreSlot {
 impl IncoreSlot {
     /// The attached store, if any.
     pub fn get(&self) -> Option<Arc<IncoreEri>> {
-        self.0.read().ok().and_then(|g| g.clone())
+        self.0.read().ok().and_then(|g| g.store.clone())
     }
 
     /// Attach (`Some`) or clear (`None`) the store.
     pub fn set(&self, store: Option<Arc<IncoreEri>>) {
+        self.replace(store, false);
+    }
+
+    fn replace(&self, store: Option<Arc<IncoreEri>>, taken: bool) {
         if let Ok(mut g) = self.0.write() {
-            *g = store;
+            *g = SlotState { store, taken };
         }
+    }
+
+    /// A J/K build finds no store: the first one after the pool took it
+    /// records that the route changed. A stage that builds none has nothing to
+    /// record.
+    fn note_direct_build(&self) {
+        use ferric_core::memory::{choices, resolve_numeric_budget};
+        if !self.0.read().is_ok_and(|g| g.taken) {
+            return;
+        }
+        self.replace(None, false);
+        choices::record_short(
+            "eri-after-scf",
+            "integral-direct J/K",
+            resolve_numeric_budget(None),
+            "the integrals of the in-core ERI store",
+        );
     }
 }
 
@@ -892,7 +937,8 @@ impl IncoreSlot {
 /// bounds builds J/K exactly as the first did. The open-shell guess runs
 /// after the attach (`driver::OpenShellJk::guess_jk`) and is served by the
 /// store the iterations use; the response solves that follow the SCF on the
-/// same bounds (CPHF, Z-vector, OO-MP2) still find it.
+/// same bounds (CPHF, Z-vector, OO-MP2) still find it, unless the pool needed
+/// its memory ([`lend_store`]).
 pub fn begin_scf(bounds: &SchwarzBounds) {
     release_store(bounds);
 }
@@ -906,6 +952,59 @@ pub fn release_store(bounds: &SchwarzBounds) {
     bounds.incore.set(None);
 }
 
+/// The SCF on `bounds` is over: the pool may take the memory of the store
+/// that `eri = "auto"` chose. Its bytes count as free from here on, so a stage
+/// after the SCF plans with the whole budget, and the first reservation that
+/// needs them drops the store. J/K builds that follow are then
+/// integral-direct, and the first of them records it
+/// (`eri-after-scf`, [`ferric_core::memory::choices::record_short`]); until
+/// then they still use the store. A store asked for by name stays. Without a
+/// pool nothing happens.
+pub fn lend_store(bounds: &SchwarzBounds) {
+    let Some(store) = bounds.incore.get().filter(|s| !s.named) else {
+        return;
+    };
+    let mut charge = store.charge.lock().unwrap_or_else(|e| e.into_inner());
+    let StoreCharge::Held(held) = &mut *charge else {
+        return;
+    };
+    if held.is_inert() {
+        return;
+    }
+    // Weak: the pool must not keep the store alive.
+    let slot = Arc::downgrade(&bounds.incore.0);
+    let this = Arc::downgrade(&store);
+    let evict = move || {
+        if let Some(slot) = slot.upgrade().map(IncoreSlot) {
+            if slot.get().is_some_and(|s| Arc::as_ptr(&s) == this.as_ptr()) {
+                slot.replace(None, true);
+            }
+        }
+    };
+    let (label, bytes) = (held.label().to_string(), held.bytes());
+    held.release_now();
+    match ferric_core::memory::pool::reserve_evictable_global(&label, bytes, Box::new(evict)) {
+        Some(lent) => *charge = StoreCharge::Lent(lent),
+        // Another thread took the bytes in between.
+        None => {
+            drop(charge);
+            bounds.incore.replace(None, true);
+        }
+    }
+}
+
+/// Free what J/K builds on `bounds` can do without until the memory pool has
+/// `bytes` free, for a stage after the SCF that charges them and goes on
+/// building J/K: the automatic store is lent ([`lend_store`]), and if that is
+/// not enough the cached kernel data goes, which the next build makes again
+/// where it fits. Without a pool, or with the bytes free, nothing is dropped.
+pub fn make_room(bounds: &SchwarzBounds, bytes: usize) {
+    lend_store(bounds);
+    if ferric_core::memory::pool::global_available_bytes().is_some_and(|free| free < bytes) {
+        bounds.gc.drop_kernel_data();
+    }
+}
+
 /// The store `bounds` carries for `prep`: `Ok(None)` when it carries none,
 /// an error when it carries one built for another geometry, basis or
 /// operator (a stale store must never answer).
@@ -914,6 +1013,7 @@ pub fn store_for(
     prep: &PreparedBasis,
 ) -> Result<Option<Arc<IncoreEri>>, FerricError> {
     let Some(s) = bounds.incore.get() else {
+        bounds.incore.note_direct_build();
         return Ok(None);
     };
     if !s.serves(prep, bounds.op) {
@@ -1128,9 +1228,9 @@ pub fn attach_for_scf(
         return clear();
     }
     let charge = plan.commit()?;
-    let store = Arc::new(IncoreEri::build_in(
-        ctx, prep, rot, bounds.op, &plan, charge,
-    )?);
+    let mut store = IncoreEri::build_in(ctx, prep, rot, bounds.op, &plan, charge)?;
+    store.named = mode == EriMode::Incore;
+    let store = Arc::new(store);
     bounds.incore.set(Some(store.clone()));
     let route_rotated = store.rotated();
     let route = record(&store, true);
@@ -1307,6 +1407,77 @@ mod tests {
                 assert_eq!(exchange(threads, budget).unwrap(), ample, "{threads}");
             }
         }
+    }
+
+    /// Catches: the integrals of the reference SCF still counting against the
+    /// stage after it, a pool that keeps them alive, a second SCF without its
+    /// own store, and a store asked for by name leaving.
+    #[test]
+    fn an_automatic_store_leaves_when_the_next_stage_needs_its_memory() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use crate::prepared::PreparedSystem;
+        use ferric_core::memory::{choices, pool};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let bs = ferric_core::basis::bundled("6-31g").unwrap();
+        let sys = PreparedSystem::new(ferric_testkit::molecules::water_xyz(), &bs).unwrap();
+        let store = store_elems(sys.basis().nbasis()).unwrap() * F64_BYTES;
+        let cap = 100 * store;
+        pool::install_global(pool::MemoryPool::with_capacity_bytes(cap));
+        // Bytes the next stage cannot have: charged and not evictable.
+        let fixed = || {
+            let p = pool::global().unwrap();
+            p.outstanding_bytes() - p.evictable_bytes()
+        };
+        let held = || sys.bounds().incore.get().is_some();
+        let solve = |eri| {
+            let config = RhfConfig {
+                eri,
+                ..Default::default()
+            };
+            sys.solve_rhf(&config).unwrap()
+        };
+        let jk = |d: &Array2<f64>| {
+            crate::response_jk::ResponseJk::exact(sys.ctx(), sys.basis(), sys.bounds())
+                .jk(d, 1e-12)
+                .unwrap()
+        };
+        let changed = || {
+            choices::snapshot()
+                .iter()
+                .any(|c| c.site == "eri-after-scf")
+        };
+
+        let first = solve(EriMode::Auto);
+        assert!(held() && fixed() >= store, "vacuous: nothing is held");
+        sys.check_reference(&first).unwrap();
+        assert_eq!(fixed(), 0);
+        assert!(held(), "kept until its memory is needed");
+        let (j, k) = jk(&first.density_total);
+        let stage = pool::reserve_global("stage", cap).unwrap();
+        assert!(!held());
+        assert!(!changed(), "a stage without J/K changes no route");
+        drop(stage);
+        let (j2, k2) = jk(&first.density_total);
+        assert!(changed(), "the first direct build is recorded");
+        for (a, b) in [(&j, &j2), (&k, &k2)] {
+            assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-10));
+        }
+
+        let second = solve(EriMode::Auto);
+        assert!(held(), "a later SCF builds its own store");
+        assert_eq!(second.energy.to_bits(), first.energy.to_bits());
+        sys.check_reference(&second).unwrap();
+
+        let named = solve(EriMode::Incore);
+        sys.check_reference(&named).unwrap();
+        assert!(pool::reserve_global("stage", cap).is_err());
+        assert!(held(), "a store asked for by name stays");
+        let auto = solve(EriMode::Auto);
+        sys.check_reference(&auto).unwrap();
+        drop(sys);
+        assert_eq!(pool::global().unwrap().outstanding_bytes(), 0);
     }
 
     /// `eri = "auto"` under two free memories that both hold the store, one of

@@ -9,6 +9,7 @@ used; anything else raises ValueError before any integral.
 import ferric
 import pytest
 
+JK = "def2-universal-jkfit"
 WATER = "3\n\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n"
 
 
@@ -23,9 +24,9 @@ def _ri_k_detail(r):
 
 def test_run_dft_default_is_f64_and_explicit_values_are_honoured():
     bs = ferric.BasisSet.bundled("sto-3g")
-    d = ferric.run_dft(_water(), bs, "B3LYP")
-    f64 = ferric.run_dft(_water(), bs, "B3LYP", ri_k_precision="f64")
-    f32 = ferric.run_dft(_water(), bs, "B3LYP", ri_k_precision="f32")
+    d = ferric.run_dft(_water(), bs, "B3LYP", df_k_aux=JK)
+    f64 = ferric.run_dft(_water(), bs, "B3LYP", df_k_aux=JK, ri_k_precision="f64")
+    f32 = ferric.run_dft(_water(), bs, "B3LYP", df_k_aux=JK, ri_k_precision="f32")
     assert d.ri_k_precision == "f64"
     assert f64.ri_k_precision == "f64"
     assert f32.ri_k_precision == "f32"
@@ -39,7 +40,8 @@ def test_run_dft_default_is_f64_and_explicit_values_are_honoured():
 
 def test_no_ri_k_reports_no_precision():
     bs = ferric.BasisSet.bundled("sto-3g")
-    assert ferric.run_dft(_water(), bs, "PBE").ri_k_precision is None
+    assert ferric.run_dft(_water(), bs, "PBE", df_k_aux=JK).ri_k_precision is None
+    assert ferric.run_dft(_water(), bs, "B3LYP").ri_k_precision is None
     assert ferric.run_rhf(_water(), bs).ri_k_precision is None
 
 

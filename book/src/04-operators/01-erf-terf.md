@@ -254,7 +254,7 @@ exception: it is in Bohr$^{-1}$ (chapter @sec:notation, section @sec:notation-at
 
 | Parameter | Surface | Default | Used by |
 |---|---|---|---|
-| $\omega$, erfc | `[mp2] omega`, `run_attenuated_rimp2(omega=)` | 0.420 Å$^{-1}$ (0.2223 Bohr$^{-1}$) | `att-rimp2` with erfc |
+| $\omega$, erfc | `[mp2] omega`, `run_attenuated_rimp2(omega_ang=)` | 0.420 Å$^{-1}$ (0.2223 Bohr$^{-1}$) | `att-rimp2` with erfc |
 | kernel of `att-rimp2` | `[mp2] att_operator`, `run_rimp2(att_operator=)` | `"erfc"`; `"terfc"` is the other value | `att-rimp2` |
 | $r_0$, terfc | `[mp2] att_r0`, `run_terfc_rimp2(r0=)`, `run_rimp2(att_r0=)` | basis-aware: 1.05 Å for aug-cc-pVDZ, 1.35 Å for aug-cc-pVTZ (`ferric-mp2/src/terfc_r0.rs::resolve_terfc_r0`); an untabulated basis is an error | `att-rimp2` with `att_operator = "terfc"` |
 | free $\omega$, terfc | `[mp2] att_omega`, `run_rimp2(att_omega=)` | linked, $1/(\sqrt2 r_0)$ | same, `Operator::terfc_with_omega` |

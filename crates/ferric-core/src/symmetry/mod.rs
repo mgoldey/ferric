@@ -4,7 +4,8 @@
 //! Scope is D2h and its seven subgroups (C1, Ci, Cs, C2, C2v, C2h, D2, D2h),
 //! the groups SCF programs use for orbital blocking. A molecule of higher
 //! symmetry (Td, D6h, D-infinity-h, ...) is handled by its largest Abelian
-//! subgroup.
+//! subgroup. [`rotational_symmetry_number`]
+//! is the exception: it counts the proper rotations of the full point group.
 //!
 //! # Frame convention
 //!
@@ -75,7 +76,7 @@ mod ao_rep;
 mod detect;
 
 pub use ao_rep::{ao_function_parity, AoRepresentation};
-pub use detect::{detect, SymmetryDetection};
+pub use detect::{detect, rotational_symmetry_number, SymmetryDetection};
 
 use crate::external_potential::ExternalPotential;
 use crate::FerricError;
@@ -96,6 +97,13 @@ pub fn require_no_external_potential(ext: Option<&ExternalPotential>) -> Result<
 
 /// Default symmetry-detection tolerance in Bohr.
 pub const DEFAULT_SYMMETRY_TOL: f64 = 1e-4;
+
+/// Tolerance in Bohr of the rotational symmetry number used in
+/// thermochemistry. Wider than [`DEFAULT_SYMMETRY_TOL`]
+/// because no integral depends on it and an optimization stops with atoms about
+/// 1e-3 Bohr from their symmetric positions; 0.01 Bohr is still far below the
+/// amplitude of any zero-point motion.
+pub const SYMMETRY_NUMBER_TOL: f64 = 1e-2;
 
 /// Sign pattern `(sx, sy, sz)` of each D2h operation in the symmetry frame.
 pub const OP_SIGNS: [[i8; 3]; 8] = [

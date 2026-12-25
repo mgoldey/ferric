@@ -336,6 +336,12 @@ fn check_orthonormal(ctx: &str, obs: &PreparedBasis, rhf: &ScfResult, r: &Value)
     );
 }
 
+/// Bar of the default elliptic rule against the 40-point Gauss–Legendre energy
+/// that the loop has just checked against PySCF's. The 40-point rule misses the
+/// plasmon formula by up to 1.0e-9 Ha per water and dRPA term (all electrons,
+/// aug-cc-pVDZ); the dimer's formulation T holds two terms.
+const GL40_ERROR: f64 = 5e-9;
+
 /// δ: the largest relative difference of ferric's Gauss–Legendre nodes and
 /// weights from PySCF's.
 fn quadrature_delta(ctx: &str, q: &Value, n: usize) -> f64 {
@@ -377,11 +383,14 @@ fn quadrature_delta(ctx: &str, q: &Value, n: usize) -> f64 {
     d
 }
 
-fn run(sys: &Sys, form: RsMp2RpaFormulation, n_points: usize) -> RsMp2RpaResult {
+fn run(sys: &Sys, form: RsMp2RpaFormulation, quadrature: QuadratureConfig) -> RsMp2RpaResult {
     let cfg = RsMp2RpaConfig {
         formulation: form,
         frozen_core: 0,
-        drpa: rpa_cfg(n_points),
+        drpa: PdepRpaConfig {
+            quadrature,
+            ..rpa_cfg(N_QUADS[0])
+        },
         ..Default::default()
     };
     rs_mp2_lr_rpa(&sys.mol, &sys.obs, &sys.dfbs, &sys.rhf, &cfg)
@@ -472,8 +481,12 @@ fn run_case(system: &str, basis_name: &str) {
         let q = &sys.r["quadratures"][nq.to_string()];
         let qctx = format!("{ctx} GL-{nq}");
         let dq = quadrature_delta(&qctx, q, nq);
-        let b = run(&sys, RsMp2RpaFormulation::DeltaLr, nq);
-        let t = run(&sys, RsMp2RpaFormulation::CoupledRings, nq);
+        let b = run(&sys, RsMp2RpaFormulation::DeltaLr, rpa_cfg(nq).quadrature);
+        let t = run(
+            &sys,
+            RsMp2RpaFormulation::CoupledRings,
+            rpa_cfg(nq).quadrature,
+        );
         let opt =
             |v: Option<f64>, name: &str| v.unwrap_or_else(|| panic!("{qctx}: {name} missing"));
         let fields = [
@@ -533,6 +546,21 @@ fn run_case(system: &str, basis_name: &str) {
             num_ctx(q, "/fields/B_e_corr", &ctx),
             bars["T_e_corr"],
         );
+        if nq == 40 {
+            for (form, e_gl) in [
+                (RsMp2RpaFormulation::DeltaLr, b.e_corr),
+                (RsMp2RpaFormulation::CoupledRings, t.e_corr),
+            ] {
+                let e = run(&sys, form, QuadratureConfig::elliptic_default()).e_corr;
+                let d = (e - e_gl).abs();
+                eprintln!("{ctx}: {form:?} default quadrature vs GL-40: {d:.2e} Ha");
+                assert!(
+                    d < GL40_ERROR,
+                    "{ctx}: {form:?}: the default quadrature gives {e:.12}, 40 Gauss-Legendre \
+                     points {e_gl:.12} (|d| {d:.2e} Ha)"
+                );
+            }
+        }
     }
     eprintln!(
         "{ctx}: worst B/T e_corr |ferric - PySCF| {:.2e} Ha (largest bar {:.2e})",

@@ -286,7 +286,11 @@ which is 8 GiB.
 When the numeric choice does not fit the memory that is free, the run first
 moves the tensor to disk or recomputes it. Only where that is impossible does
 it take a smaller choice, and then it prints a warning and records it in the
-certificate. A machine with much more memory than 8 GiB therefore needs
+certificate. The record names what was short. With a set budget that the rest of
+the run has partly used, the budget was too small, and every run at that budget
+makes the same choice. With no budget set, or in a process that shares its
+memory with other calls, the choice was changed by live memory and may differ
+next time. Where the scratch disk had no room, the record says that. A machine with much more memory than 8 GiB therefore needs
 `budget_gb` to reach the routes that memory allows; a machine with less should
 set a figure it holds.
 

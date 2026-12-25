@@ -77,6 +77,7 @@ fn uks_h_atom_ccpvdz_wb97x_v() {
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let cfg = RhfConfig::default()
         .with_xc("wB97X-V")
+        .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk())
         .with_energy_conv(1e-9)
         .with_density_conv(1e-7)
         .with_max_iter(200);
@@ -102,6 +103,7 @@ fn uks_oh_doublet_ccpvdz_wb97x_v() {
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let cfg = RhfConfig::default()
         .with_xc("wB97X-V")
+        .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk())
         .with_energy_conv(1e-7)
         .with_density_conv(1e-5)
         .with_max_iter(400);

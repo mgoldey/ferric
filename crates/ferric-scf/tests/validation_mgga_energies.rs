@@ -30,11 +30,8 @@
 //! * Grid: ferric's `AtomicGridConfig::default()` = (75,110) flat Becke grid
 //!   with Becke-1988 radii; PySCF `atom_grid=(75,110)`, `prune=None`,
 //!   `radii_adjust=becke_atomic_radii_adjust`, `small_rho_cutoff=0`.
-//! * Coulomb: for a functional, an UNSET `df_j_aux` auto-defaults to RI-J with
-//!   def2-universal-jkfit in `solve_rhf` (rhf.rs `resolve_aux`); the RI-J
-//!   closed-shell case leaves it unset and asserts the SCF recorded RI-J, the
-//!   exact-J case sets `Some("")`. `solve_uhf` reads `df_j_aux` verbatim, so
-//!   UKS sets `Some(AUX)`. PySCF: `density_fit(aux)` / plain KS.
+//! * Coulomb: the RI-J cases name def2-universal-jkfit and assert the SCF
+//!   recorded RI-J, the exact-J case sets `Some("")`. PySCF: `density_fit(aux)` / plain KS.
 //! * XC density floor: ferric zeroes every meta-GGA V_xc factor where
 //!   ρ ≤ 1e-10 (total ρ closed shell, ρ_σ per spin open shell) and sums E_xc
 //!   unfloored (vxc.rs `DensityFloor::META_GGA`); the generator applies the same
@@ -250,12 +247,12 @@ fn load_system(system: &str, basis_name: &str, reference: &Value) -> System {
     }
 }
 
-/// Closed-shell config. `j = "rij"` leaves `df_j_aux` UNSET on purpose: that
-/// is ferric's default KS path (auto RI-J with def2-universal-jkfit), and the
-/// caller asserts the SCF recorded it. `j = "exact"` opts out explicitly.
+/// Closed-shell config. `j = "rij"` names RI-J with def2-universal-jkfit, the
+/// fit of a Kohn-Sham optimization, and the caller asserts the SCF recorded it;
+/// `j = "exact"` names exact J.
 fn rks_config(xc: &str, j: &str) -> RhfConfig {
     let df_j_aux = match j {
-        "rij" => None,
+        "rij" => Some(AUX.to_string()),
         "exact" => Some(String::new()),
         other => panic!("unknown J mode {other}"),
     };
@@ -274,8 +271,7 @@ fn rks_config(xc: &str, j: &str) -> RhfConfig {
     c
 }
 
-/// Open-shell config: `solve_uhf` reads `df_j_aux` verbatim (no auto-default),
-/// so RI-J is requested explicitly to match PySCF `density_fit`.
+/// Open-shell config: RI-J is named to match PySCF `density_fit`.
 fn uks_config(xc: &str) -> RhfConfig {
     RhfConfig::default()
         .with_xc(ferric_xc(xc))

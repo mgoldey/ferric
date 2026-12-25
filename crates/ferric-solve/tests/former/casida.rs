@@ -167,6 +167,7 @@ where
         if omegas.len() == n_roots && corr.ncols() == 0 {
             return Ok(DavidsonOutcome {
                 eigenvalues: Array1::from(omegas),
+                nonpositive: Vec::new(),
                 vectors: xpy,
                 residuals,
                 iterations: iter,

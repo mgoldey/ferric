@@ -80,6 +80,7 @@ fn run_with_aux(
         .with_density_conv(1e-8)
         .with_max_iter(300);
     cfg.xc = xc.map(|s| s.to_string());
+    cfg = cfg.with_ks_fits();
     cfg.trah_trigger = Some(1e-2);
     cfg.trah = TrahConfig {
         aux_curvature: aux,
@@ -266,6 +267,7 @@ fn run_diis(xyz: &str, bas: &str, xc: Option<&str>) -> usize {
         .with_density_conv(1e-8)
         .with_max_iter(300);
     cfg.xc = xc.map(|s| s.to_string());
+    cfg = cfg.with_ks_fits();
     solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg)
         .expect("scf")
         .iterations
@@ -301,7 +303,7 @@ fn run_diis(xyz: &str, bas: &str, xc: Option<&str>) -> usize {
 /// lands rho below 1. Prediction written before the measurement; direction and
 /// sign both confirmed.
 #[test]
-#[ignore = "measurement harness: run deliberately"]
+#[ignore = "correctness: asserts the exact-curvature rho stays near 1; was: measurement harness: run deliberately"]
 fn aux_curvature_biases_rho_below_one() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
 

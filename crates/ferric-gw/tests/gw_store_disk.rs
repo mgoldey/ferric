@@ -3,11 +3,10 @@
 //! tensor `b_full` streams from (`mo_b::build_mo_bs_from_source`) takes its
 //! spill tier, and the shared streamer chunks the dressing at global aux
 //! multiples, so neither the quasiparticle nor the excitation energies move in
-//! the last bit. (`b_full` itself is not on the store yet, nor are the
-//! intermediates of the screened interaction, which `run_pdep_rpa` and
-//! `run_u_pdep_rpa` build in core whatever the policy.)
+//! the last bit. The inverse dielectric matrices `ε̃(iω_k)⁻¹ − I` go to disk
+//! with it, one node per panel. (`b_full` itself is one dense array.)
 //!
-//! `ferric_testkit::tiers` checks that each run spilled the source; the QP
+//! `ferric_testkit::tiers` checks that each run spilled both; the QP
 //! correction and the BSE energies are checked to be non-trivial.
 //!
 //! About 15 s.
@@ -31,8 +30,11 @@ use ferric_testkit::tiers::{assert_tiers_agree, Moves, Tier};
 const WATER: &str = "3\nH2O\nO 0 0 0.117790\nH 0 0.755453 -0.471161\nH 0 -0.755453 -0.471161\n";
 const NH2: &str = "3\nNH2\nN 0 0 0.150\nH 0 0.800 -0.450\nH 0 -0.800 -0.450\n";
 
-/// The AO source spills to disk under `storage = "recompute"` too.
-const AO_SOURCE: &[Moves<'static>] = &[(AO_SPILL_LABEL, Tier::Disk)];
+/// Both go to disk under `storage = "recompute"` too.
+const MOVED: &[Moves<'static>] = &[
+    (AO_SPILL_LABEL, Tier::Disk),
+    ("the inverse dielectric W(iω)", Tier::Disk),
+];
 
 struct Sys {
     mol: Molecule,
@@ -99,10 +101,10 @@ fn g0w0() -> GwConfig {
 }
 
 #[test]
-fn g0w0_qp_energies_are_the_same_bits_with_the_ao_source_out_of_memory() {
+fn g0w0_qp_energies_are_the_same_bits_with_the_stores_out_of_memory() {
     let s = system(Ref::Rhf, "cc-pvdz");
     let op = Operator::coulomb();
-    let qp = assert_tiers_agree("G0W0@RHF", AO_SOURCE, || {
+    let qp = assert_tiers_agree("G0W0@RHF", MOVED, || {
         let r = run_gw(
             &s.mol,
             &s.obs,
@@ -123,7 +125,7 @@ fn g0w0_qp_energies_are_the_same_bits_with_the_ao_source_out_of_memory() {
 /// part of Σ_x, which a Kohn–Sham reference brings into the QP energies. The
 /// v_xc here is a constant: only the bits are compared.
 #[test]
-fn frozen_core_exchange_is_the_same_bits_with_the_ao_source_out_of_memory() {
+fn frozen_core_exchange_is_the_same_bits_with_the_stores_out_of_memory() {
     let s = system(Ref::Rhf, "6-31g");
     let vxc = ndarray::Array1::from_elem(s.scf.eps_r().len(), -0.4);
     let run = |frozen_core: usize| {
@@ -138,7 +140,7 @@ fn frozen_core_exchange_is_the_same_bits_with_the_ao_source_out_of_memory() {
         let op = Operator::coulomb();
         run_gw(&s.mol, &s.obs, &s.dfbs, op, &s.scf, &pdep, &gw, Some(&vxc)).unwrap()
     };
-    let got = assert_tiers_agree("G0W0, frozen core 1", AO_SOURCE, || {
+    let got = assert_tiers_agree("G0W0, frozen core 1", MOVED, || {
         let r = run(1);
         r.eps_qp.iter().chain(&r.sigma_x).copied().collect()
     });
@@ -149,12 +151,12 @@ fn frozen_core_exchange_is_the_same_bits_with_the_ao_source_out_of_memory() {
 }
 
 #[test]
-fn u_g0w0_qp_energies_are_the_same_bits_with_the_ao_source_out_of_memory() {
+fn u_g0w0_qp_energies_are_the_same_bits_with_the_stores_out_of_memory() {
     let op = Operator::coulomb();
     for reference in [Ref::Uhf, Ref::Rohf] {
         let s = system(reference, "6-31g");
         let what = format!("U-G0W0@{reference:?}");
-        let qp = assert_tiers_agree(&what, AO_SOURCE, || {
+        let qp = assert_tiers_agree(&what, MOVED, || {
             let r = run_u_gw(
                 &s.mol,
                 &s.obs,
@@ -173,7 +175,7 @@ fn u_g0w0_qp_energies_are_the_same_bits_with_the_ao_source_out_of_memory() {
 }
 
 #[test]
-fn bse_energies_are_the_same_bits_with_the_ao_source_out_of_memory() {
+fn bse_energies_are_the_same_bits_with_the_stores_out_of_memory() {
     let s = system(Ref::Rhf, "6-31g");
     let op = Operator::coulomb();
     for (what, run) in [
@@ -187,7 +189,7 @@ fn bse_energies_are_the_same_bits_with_the_ao_source_out_of_memory() {
                 frozen_core,
                 ..pdep_cfg()
             };
-            let w = assert_tiers_agree(&what, AO_SOURCE, || {
+            let w = assert_tiers_agree(&what, MOVED, || {
                 let r = run(&s.mol, &s.obs, &s.dfbs, op, &s.scf, &cfg, frozen_core).unwrap();
                 r.omega.to_vec()
             });

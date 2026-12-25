@@ -211,6 +211,7 @@ pub fn lanczos<O: BlockOperator + ?Sized>(
         let vectors = combine(&v, to_columns(space, &coefficients).view())?;
         let pairs = RitzPairs {
             eigenvalues: picks.iter().map(|&k| theta[k]).collect(),
+            below_floor: Vec::new(),
             vectors,
             residuals,
             iterations,

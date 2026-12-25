@@ -804,6 +804,21 @@ fn note_build(dd: &DeviceDfJ) {
     stats::note_dfj_build(8 * (pair + naux), 8 * (naux + pair));
 }
 
+/// Would [`try_build`] go for the device on `site`? `false` when the mode is
+/// off, no device is ready, `auto` keeps this size or functional on the CPU, or
+/// an earlier build declined. The upload itself can still decline.
+pub(crate) fn wants_j(slot: &DeviceSlot, site: ferric_core::gpu::DeviceSite) -> bool {
+    let mode = ferric_core::gpu::settings().mode;
+    !force_host()
+        && !matches!(slot, DeviceSlot::Declined)
+        && ferric_core::gpu::routes_to_device(
+            mode,
+            ferric_core::gpu::AutoPath::RiJ,
+            site.with_f64_tensor(),
+        )
+        && matches!(ferric_core::gpu::status(), GpuStatus::Ready(_))
+}
+
 /// One device J build: `Ok(true)` means `j` holds the full J (no cross-rank
 /// reduction is needed: the device path never runs under MPI); `Ok(false)` means
 /// run the CPU path (`j` untouched by this call). `solve` is `DfJ`'s own metric

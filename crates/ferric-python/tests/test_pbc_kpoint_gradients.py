@@ -120,13 +120,13 @@ def basis(tmp_path_factory):
 
 def _krhf(atoms, basis, mesh=(1, 1, 3), **kw):
     return ferric.run_rhf_kpts(
-        _mol(atoms), _lat(H2_A), basis, mesh, omega=OMEGA, **SCF, **kw
+        _mol(atoms), _lat(H2_A), basis, mesh, omega_ang=OMEGA, **SCF, **kw
     )
 
 
 def _kuhf(atoms, basis, mesh=(1, 1, 3), **kw):
     return ferric.run_uhf_kpts(
-        _mol(atoms, 2), _lat(H3_A), basis, mesh, omega=OMEGA, **SCF, **kw
+        _mol(atoms, 2), _lat(H3_A), basis, mesh, omega_ang=OMEGA, **SCF, **kw
     )
 
 
@@ -163,7 +163,7 @@ def test_krhf_stress_trace_matches_isotropic_scaling(basis):
         f = 1.0 + s
         atoms = [tuple(f * c for c in p) for p in H2_ATOMS]
         return ferric.run_rhf_kpts(
-            _mol(atoms), _lat(f * H2_A), basis, (1, 1, 3), omega=OMEGA, **SCF
+            _mol(atoms), _lat(f * H2_A), basis, (1, 1, 3), omega_ang=OMEGA, **SCF
         ).energy
 
     de = (e_scaled(FD_H) - e_scaled(-FD_H)) / (2.0 * FD_H)
@@ -187,7 +187,7 @@ def test_one_point_mesh_equals_the_gamma_bindings(basis, exx):
         _lat(H2_A),
         basis,
         exxdiv=exx,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         density_conv=1e-12,
         with_gradient=True,
         with_stress=True,
@@ -205,7 +205,7 @@ def test_k_mesh_force_is_the_gamma_force_on_one_supercell_copy(basis):
         _mol(sc_atoms),
         _lat(H2_A, n * H2_A),
         basis,
-        omega=OMEGA,
+        omega_ang=OMEGA,
         density_conv=1e-12,
         with_gradient=True,
     ).gradient()
@@ -229,7 +229,7 @@ def test_kuhf_gradient_and_stress_match_fd_staged_ewald(basis):
         f = 1.0 + s
         atoms = [tuple(f * c for c in p) for p in H3_ATOMS]
         return ferric.run_uhf_kpts(
-            _mol(atoms, 2), _lat(f * H3_A), basis, (1, 1, 3), omega=OMEGA, **SCF
+            _mol(atoms, 2), _lat(f * H3_A), basis, (1, 1, 3), omega_ang=OMEGA, **SCF
         ).energy
 
     de = (e_scaled(FD_H) - e_scaled(-FD_H)) / (2.0 * FD_H)
@@ -307,7 +307,7 @@ def test_krhf_rsgdf_1x1x3_force_and_stress_match_fd(basis):
         f = 1.0 + s
         atoms = [tuple(f * c for c in p) for p in H2_ATOMS]
         return ferric.run_rhf_kpts(
-            _mol(atoms), _lat(f * H2_A), basis, (1, 1, 3), omega=OMEGA, **SCF, **kw
+            _mol(atoms), _lat(f * H2_A), basis, (1, 1, 3), omega_ang=OMEGA, **SCF, **kw
         ).energy
 
     de = (e_scaled(FD_H) - e_scaled(-FD_H)) / (2.0 * FD_H)
@@ -338,7 +338,14 @@ def test_rotating_basis_rsgdf_force_matches_fd():
 
     def run(at, **extra):
         return ferric.run_rhf_kpts(
-            _mol(at), _lat(H2_A), ccpvdz, (1, 1, 2), omega=OMEGA, **SCF, **kw, **extra
+            _mol(at),
+            _lat(H2_A),
+            ccpvdz,
+            (1, 1, 2),
+            omega_ang=OMEGA,
+            **SCF,
+            **kw,
+            **extra,
         )
 
     r = run(H2_ATOMS, with_gradient=True, with_stress=True)

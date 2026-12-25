@@ -83,7 +83,7 @@ check_stability = false  # diagnostic orbital-Hessian check of the converged SCF
 # df_j_aux: RI-J auxiliary basis; "" is exact J; unset by default: exact four-centre J
 # df_k_aux: RI-K auxiliary basis; "" is exact K; unset by default: exact four-centre K
 # jk: reference J/K route of the MP2 family: exact | rijk | rijcosx; not read here: MP2-family kinds only
-# jk_aux: JK-fit basis of jk = rijk/rijcosx; not read here: only with jk
+# jk_aux: JK-fit basis of jk = rijk/rijcosx; not read here: only with jk = "rijk" or "rijcosx"
 # mom_reference: previous | initial; not read here: UHF/UKS only
 # df_guess: two-stage SCF: DF first, then exact; not read here: energy task only
 # df_guess_aux: aux basis of the DF-guess pre-stage; not read here: only with df_guess

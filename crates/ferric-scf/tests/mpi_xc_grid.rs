@@ -300,14 +300,12 @@ fn mpi_xc_grid_matrices_match_single_rank() {
 /// Converged KS energies: the SCF with the distributed grid (and the
 /// distributed J/K the context selects) against the same SCF on a one-rank
 /// context, on every rank. Four-centre direct J/K for the hybrids
-/// (`df_j_aux = df_k_aux = ""`, the explicit opt-out of the hybrid DF
-/// auto-default), so the J/K side only reorders a sum too. On this branch's
-/// base the auto-default RI-K takes a different route under MPI (aux-major,
+/// (`df_j_aux = df_k_aux = ""`), so the J/K side only reorders a sum too. On
+/// this branch's base RI-K takes a different route under MPI (aux-major,
 /// banded) than on one rank (pair-major) and the two differ by 2.7e-7 Eh
 /// (measured, B3LYP water, np 2 and 3 alike): a J/K property, not the
 /// grid's. That rank-count difference is fixed on the MPI integration branch
-/// (`perf/mpi-parallelism`), so once this merges there the four-centre pin
-/// can be dropped and the hybrids run on the RI-JK default.
+/// (`perf/mpi-parallelism`).
 #[test]
 fn mpi_xc_grid_scf_energies_match_single_rank() {
     use ferric_scf::rhf::{solve_rhf, RhfConfig};

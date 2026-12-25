@@ -203,8 +203,8 @@ mol = ferric.Molecule.from_xyz("testdata/molecules/water.xyz")
 bs = ferric.BasisSet.bundled("cc-pvdz")
 aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 
-# Matched settings of the validation tables (n_quad = 100, trunc_thresh = 0).
-r = ferric.run_gw(mol, bs, aux, method="g0w0", n_quad=100, trunc_thresh=0.0)
+# Matched settings of the validation tables (n_quad = 100, u0 = 0.5, trunc_thresh = 0).
+r = ferric.run_gw(mol, bs, aux, method="g0w0", n_quad=100, u0=0.5, trunc_thresh=0.0)
 print(" MO   eps_HF(eV)  eps_QP(eV)  Sigma_x(eV) Sigma_c(eV)   Z    converged")
 for k, mo in enumerate(r.mo_indices):
     print(f"{mo:3d} {r.eps_mf[k]*HA_EV:11.4f} {r.eps_qp[k]*HA_EV:11.4f} "
@@ -663,8 +663,9 @@ reference. `"hybrid"` and `"pade"` stay selectable; BSE and the TDHF static
 polarizability keep `"pade"`.
 
 **What it costs.** Measured 2026-12-08: `run_gw` end to end (SCF, PDEP,
-GW) at the defaults (`n_quad` 40, `trunc_thresh` $10^{-4}$, the window
-HOMO−2 … LUMO+2), cc-pVDZ / cc-pvdz-ri, one process per run, two runs each,
+GW) at `n_quad = 40`, $u_0 = 0.5$ and `trunc_thresh = 1e-4` (not the
+defaults, which are 48 points at $u_0 = 1$ and full rank), the window
+HOMO−2 … LUMO+2, cc-pVDZ / cc-pvdz-ri, one process per run, two runs each,
 `OPENBLAS_NUM_THREADS=1`, the rayon pool at its default, under a timing
 lease. Peak RSS is the process's `ru_maxrss`.
 

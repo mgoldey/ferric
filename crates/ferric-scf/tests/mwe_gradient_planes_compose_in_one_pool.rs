@@ -77,6 +77,7 @@ fn fixture(xc: Option<&str>) -> Fixture {
     let ctx = ParallelContext::default();
     let mut cfg = RhfConfig::default();
     cfg.xc = xc.map(str::to_string);
+    cfg = cfg.with_ks_fits();
     let scf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg).expect("SCF must converge");
     Fixture {
         mol,

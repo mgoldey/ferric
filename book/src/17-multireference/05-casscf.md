@@ -12,7 +12,7 @@ CAS-CI in the current orbitals (sections @sec:determinants–@sec:rdms), then an
 $C \leftarrow C\exp(K)$ from the gradient at those fixed RDMs.
 
 Water in a CAS(4,4) in 6-31G shows the size of the effect, from the
-`3f612e0b3` build. The CAS-CI on RHF orbitals is 1.1 mHa below RHF; letting
+`4cd32d995` build. The CAS-CI on RHF orbitals is 1.1 mHa below RHF; letting
 the orbitals relax lowers the energy by another 52 mHa. The natural
 occupations (`canonicalize=True` returns natural active orbitals) show what
 changed: on RHF orbitals the active space is almost a closed shell, while
@@ -38,8 +38,8 @@ print("occupations CASSCF  :", " ".join(f"{x:.4f}" for x in np.diag(sc.dm1)))
 
 ```text
 E_RHF    = -75.9838311136
-E_CASCI  = -75.9849549438  (36 determinants)
-E_CASSCF = -76.0369690965  iterations=22  |g|=2.15e-08  converged=True
+E_CASCI  = -75.9849549437  (36 determinants)
+E_CASSCF = -76.0369690965  iterations=22  |g|=2.25e-08  converged=True
 occupations CAS-CI  : 1.9997 1.9986 0.0011 0.0006
 occupations CASSCF  : 1.9782 1.9752 0.0236 0.0230
 ```
@@ -980,13 +980,11 @@ in the MO blocks) and $e_\text{abs} = \max \sum_P |B_{P,mn}||B_{P,ls}|$:
 
 SC-NEVPT2 on the converged RI CASSCF, with the canonical orbitals used as
 given on both routes, agrees with the dense route within
-$2.5\times10^{-16}$ in every class (water, N2). Re-diagonalizing the core
-and virtual blocks instead (`canonicalize = true`) moves N2's $S_{rs}$ by
-$1.6\times10^{-8}$ between the two routes and by $1.2\times10^{-7}$ from the
-as-given value. N2's virtual $\pi$ pairs are degenerate, the eigensolver's
-rotation within them follows $10^{-14}$ differences in $F$, and the
-strongly contracted energy is not invariant to that rotation. The
-comparisons below therefore fix the orbitals.
+$2.5\times10^{-16}$ in every class (water, N2). The strongly contracted energy
+depends on how N2's degenerate virtual $\pi$ pairs are oriented, so
+`canonicalize` turns degenerate core and virtual orbitals onto the molecule's
+symmetry axes ([Orbitals](06-nevpt2.md#nevpt2-method)). The comparisons below use
+those orbitals in both codes.
 
 **RI against PySCF `density_fit()`.** The references come from
 `scripts/gen_casscf_ri_refs.py`, with PySCF built on ferric's basis data;

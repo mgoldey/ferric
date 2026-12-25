@@ -59,7 +59,7 @@ def test_periodic_scf_results_have_both_spellings(tmp_path):
     h = ferric.Molecule.from_xyz_string(_xyz(H_ATOM), multiplicity=2)
     h2 = ferric.Molecule.from_xyz_string(_xyz(H2_ATOMS))
     lat = _cubic()
-    kw = {"omega": OMEGA}
+    kw = {"omega_ang": OMEGA}
     results = {
         "GammaRhfResult": ferric.run_rhf_gamma(h2, lat, basis, **kw),
         "GammaRksResult": ferric.run_rks_gamma(h2, lat, basis, "LDA", **kw),

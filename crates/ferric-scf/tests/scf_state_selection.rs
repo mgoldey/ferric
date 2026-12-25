@@ -1170,7 +1170,9 @@ fn oh_reaches_the_pyscf_reference_after_the_fix() {
 #[test]
 fn the_descent_skips_a_reference_it_cannot_analyse() {
     let sys = diatomic("O", "H", 0.97, 0, 2, "6-31g");
-    let base = tight_cfg().with_xc("wB97X-V");
+    let base = tight_cfg()
+        .with_xc("wB97X-V")
+        .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk());
     let mut with_descent = base.clone();
     with_descent.scf_stability_descent = true;
     let off = solve_uhf(&sys.ctx, &sys.mol, &sys.prep, &sys.bounds, &base);

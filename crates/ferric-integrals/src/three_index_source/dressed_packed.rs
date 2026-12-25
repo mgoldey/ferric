@@ -381,6 +381,7 @@ impl ThreeIndexSource {
             band_p0,
             band_p1,
             backend,
+            storage: None,
             _charge: charge,
         })))
     }

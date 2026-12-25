@@ -285,8 +285,7 @@ fn pbe_config() -> RhfConfig {
         .with_xc("pbe")
         // The reference's flat (75, 110) Becke grid, not the KS default.
         .with_dft_grid(AtomicGridConfig::default())
-        // Exact J, as the reference (an empty name is the explicit opt-out of
-        // the RI-J auto-default in rhf.rs `resolve_aux`).
+        // Exact J, as the reference.
         .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
 }
 

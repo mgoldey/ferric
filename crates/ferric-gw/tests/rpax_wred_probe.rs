@@ -57,7 +57,7 @@ fn wred_probe_water_pbe() {
         &obs,
         op,
         &bounds,
-        &RhfConfig::default().with_xc("PBE"),
+        &RhfConfig::default().with_xc("PBE").with_ks_fits(),
     )
     .unwrap();
 

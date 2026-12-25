@@ -8,7 +8,7 @@ against an independent construction, ferric's own Rust driver:
 * `cis_from_blocks.cis_singlets` on df_mo integrals equals
   `run_tddft(functional=None, method="tda")`, which builds and solves its A
   matrix in Rust (`ferric_tddft`). Both run on the orbitals of `run_rhf` at
-  its default thresholds, the SCF `run_tddft` runs internally.
+  `density_conv=1e-8`, the SCF `run_tddft` runs internally.
 
 HOW THESE FAIL IF BROKEN: K without the 0.5 (or J/K swapped) moves the RHF
 energy by Hartrees; dropping the MP2 exchange term or its factor 2 moves
@@ -81,7 +81,9 @@ def test_rimp2_port_matches_run_rimp2(water_dz):
 
 def test_cis_port_matches_run_tddft_tda(water_dz):
     mol, bs, ints, _, aux = water_dz
-    mf = cis_mod.orbitals_of(ferric.run_rhf(mol, bs), ints.nelec // 2)
+    mf = cis_mod.orbitals_of(
+        ferric.run_rhf(mol, bs, density_conv=1e-8), ints.nelec // 2
+    )
     w = cis_mod.cis_singlets(ints, mf, 4, aux)
     ref = ferric.run_tddft(mol, bs, aux, functional=None, n_roots=4, method="tda")
     np.testing.assert_allclose(

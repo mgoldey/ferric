@@ -103,15 +103,16 @@ def test_dense_bse_refused_before_the_scf(system, fn):
     # cc-pVDZ water: nocc=5, nvir=19, (ia)=95; the dense matrices need
     # 95^2 * 8 B per matrix (72 kB; 1 for TDA, 8 for the full problem), the
     # all-MO b_full 84*24*24*8 = 387 kB. 100 kB fits neither, so b_full is
-    # what is named; 0.00045 GiB (483 kB) fits b_full and the TDA matrix but
-    # not the full problem's eight (578 kB).
+    # what is named; 0.0005 GiB (537 kB) fits b_full with the two
+    # inverse-dielectric matrices in memory beside it (500 kB) and the TDA
+    # matrix, but not the full problem's eight (578 kB).
     out, events = scf_events(lambda: run(mol, bs, aux, memory_budget_gb=1e-4))
     assert isinstance(out, ferric.MemoryBudgetError), out
     assert isinstance(out, RuntimeError)
     assert "before the reference SCF" in str(out) and "b_full" in str(out)
     assert events == []
     if fn == "run_bse_full":
-        out, events = scf_events(lambda: run(mol, bs, aux, memory_budget_gb=4.5e-4))
+        out, events = scf_events(lambda: run(mol, bs, aux, memory_budget_gb=5e-4))
         assert isinstance(out, ferric.MemoryBudgetError), out
         assert 'solver="davidson"' in str(out) and "(ia) matrices" in str(out)
         assert events == []
@@ -129,10 +130,9 @@ def test_gw_qp_window_past_the_basis_refused_before_the_scf(system):
 
 def test_gw_full_rank_stack_is_counted(system):
     mol, bs, aux = system
-    # trunc_thresh=0: n_quad * naux^2 * 8 = 40 * 84^2 * 8 = 2.26 MB of stack.
-    out, events = scf_events(
-        lambda: ferric.run_gw(mol, bs, aux, trunc_thresh=0.0, memory_budget_gb=1e-3)
-    )
+    # Full rank: two matrices of the stack, 2 * 84^2 * 8 = 113 kB, beside b_full
+    # (the rest on scratch disk).
+    out, events = scf_events(lambda: ferric.run_gw(mol, bs, aux, memory_budget_gb=2e-4))
     assert isinstance(out, ferric.MemoryBudgetError), out
     assert "inverse-dielectric stack" in str(out)
     assert events == []

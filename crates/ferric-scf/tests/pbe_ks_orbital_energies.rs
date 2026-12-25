@@ -38,7 +38,8 @@ fn pbe_ks_h2o_energy_and_homo_match_pyscf() {
     let cfg = RhfConfig::default()
         .with_xc("pbe")
         .with_energy_conv(1e-9)
-        .with_density_conv(1e-7);
+        .with_density_conv(1e-7)
+        .with_ks_fits();
     let rks = solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg).expect("PBE-KS SCF");
     let nocc = (mol.nelec() as usize) / 2;
     let homo_ev = rks.eps_r()[nocc - 1] * HA;

@@ -85,6 +85,7 @@ fn run(xyz: &str, bas: &str, xc: Option<&str>, arm: Arm) -> Row {
         .with_density_conv(1e-8)
         .with_max_iter(300);
     cfg.xc = xc.map(|s| s.to_string());
+    cfg = cfg.with_ks_fits();
     cfg.aurora = AuroraConfig {
         enabled: arm == Arm::Aurora,
         ..Default::default()
@@ -105,7 +106,7 @@ fn run(xyz: &str, bas: &str, xc: Option<&str>, arm: Arm) -> Row {
 }
 
 #[test]
-#[ignore = "measurement harness: run deliberately, ideally on a quiet box"]
+#[ignore = "correctness: asserts AURORA and TRAH reach the DIIS state (energy agreement 1e-7); was: measurement harness: run deliberately, ideally on a quiet box"]
 fn diis_vs_aurora_vs_trah() {
     // Closed-shell RHF and RKS, spanning a size range. The RKS/PBE water row
     // is the case TRAH used to FAIL on (200 iters, stale dp_rms) and now

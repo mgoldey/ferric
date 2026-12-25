@@ -519,7 +519,7 @@ record it with the arrays. `c6_partition` tags the dispersion block
 `alpha_atomic` and `alpha_ct` are always Becke and carry no tag, and no
 equivalent tag exists for the charges.
 
-Both halves on one water / cc-pVDZ density, from the `589b50832` build. The
+Both halves on one water / cc-pVDZ density, from the `4cd32d995` build. The
 first block is the Becke split of $\alpha$ and its charge-transfer remainder
 (@eq:part-ct-sum-rule), here 37.0% of $\alpha_{\rm iso}$ at cc-pVDZ; the residual of
 the sum rule prints as 0.0. The second block is the five Python charge models: each sums
@@ -559,16 +559,16 @@ for name, q in rules.items():
 ```
 
 ```text
-alpha_iso       : 3.110850466940373
+alpha_iso       : 3.1108501741129735
 alpha_atomic O : iso 1.185806
 alpha_atomic H : iso 0.386672
 alpha_atomic H : iso 0.386672
-alpha_ct iso    : 1.1517009421877453 (37.0% of alpha)
+alpha_ct iso    : 1.1517008286253791 (37.0% of alpha)
 max |sum_A alpha^A + alpha_ct - alpha|: 0.0
 rule               O          H          H       sum
-hirshfeld   -0.32158    0.16079    0.16079   5.55e-16
-lowdin      -0.48085    0.24042    0.24042   9.66e-15
-mulliken    -0.30539    0.15269    0.15269   1.55e-15
+hirshfeld   -0.32158    0.16079    0.16079   1.78e-15
+lowdin      -0.48085    0.24042    0.24042   1.43e-14
+mulliken    -0.30539    0.15269    0.15269  -1.33e-15
 chelpg      -0.73999    0.37000    0.37000   0.00e+00
 resp        -0.73997    0.36998    0.36998   0.00e+00
 ```

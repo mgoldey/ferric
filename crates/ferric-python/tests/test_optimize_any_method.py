@@ -44,9 +44,9 @@ Mutations measured to fail (each on an assertion, then restored):
   7 vs 6) and `test_certificate_names_the_coordinates`;
   `test_run_optimize_uhf_passes_coordinates` cannot see it (both sides
   drop the kwarg alike) and guards only the wrapper's pass-through;
-- `refuse_unread_optimize_kwargs` returning early fails the nine cases it
-  owns (two of them, "needs auxbasis" and "closed-shell only", then fail on
-  the downstream RuntimeError rather than the ValueError match); the other
+- `refuse_unread_optimize_kwargs` returning early fails the cases it
+  owns ("closed-shell only" then fails on the downstream RuntimeError rather
+  than the ValueError match); the other
   cases are refused by the method/reference parsers or the J/K resolver.
 """
 
@@ -404,7 +404,6 @@ AUX = {"auxbasis": "cc-pvdz-ri"}
         (WATER_MOL, dict(reference="rks"), "unknown reference"),
         (WATER_MOL, dict(auxbasis="cc-pvdz-ri"), "auxbasis is not read"),
         (WATER_MOL, dict(oo_max_iter=5), "oo_max_iter is not read"),
-        (WATER_MOL, dict(method="rimp2"), "needs auxbasis"),
         (WATER_MOL, dict(method="rimp2", xc="PBE", **AUX), "xc is not read"),
         (WATER_MOL, dict(method="rimp2", solvent="water", **AUX), "solvent"),
         (
@@ -436,6 +435,15 @@ AUX = {"auxbasis": "cc-pvdz-ri"}
 def test_unread_kwarg_is_refused(mol, kwargs, needle):
     with pytest.raises(ValueError, match=re.escape(needle)):
         ferric.run_optimize(mol, "sto-3g", **kwargs)
+
+
+def test_an_omitted_auxbasis_is_the_matched_set():
+    basis = "cc-pvdz"
+    kw = dict(method="rimp2", max_steps=1)
+    omitted = ferric.run_optimize(WATER_MOL, basis, **kw)
+    aux = ferric.matched_ri_auxbasis(basis)
+    named = ferric.run_optimize(WATER_MOL, basis, auxbasis=aux, **kw)
+    assert omitted.energy == named.energy
 
 
 def _oo_rijk_endpoint():
@@ -642,3 +650,35 @@ def test_correlated_gradient_reference_follows_scf_density_conv(method):
     with pytest.warns(RuntimeWarning, match="forces lose accuracy"):
         loose = energies(scf_density_conv=1e-3)
     assert loose != default
+
+
+def test_gradient_thresholds_and_trust_radius_are_read():
+    """The CLI's [optimize] g_max_thresh, g_rms_thresh and trust_radius."""
+    water = ferric.Molecule.from_xyz_string(WATER)
+    default = ferric.run_optimize(water, "sto-3g", **SCF_CONV)
+    tight = ferric.run_optimize(
+        water, "sto-3g", g_max_thresh=1e-6, g_rms_thresh=1e-6, **SCF_CONV
+    )
+    assert default.converged and tight.converged
+    assert tight.steps > default.steps
+    assert tight.energy <= default.energy + 1e-9
+    short = ferric.run_optimize(water, "sto-3g", trust_radius=0.01, **SCF_CONV)
+    assert short.energy_trace[1] != default.energy_trace[1]
+    search = next(
+        a["detail"]
+        for a in ferric.run_optimize_uhf(
+            water, "sto-3g", g_max_thresh=1e-3, g_rms_thresh=5e-4, trust_radius=0.05
+        ).certificate["approximations"]
+        if a["name"] == "optimizer"
+    )
+    for part in ("trust radius 0.05 Bohr", "g_max 1e-3", "g_rms 5e-4"):
+        assert part in search, search
+
+
+@pytest.mark.parametrize("key", ["g_max_thresh", "g_rms_thresh", "trust_radius"])
+@pytest.mark.parametrize("bad", [0.0, -1e-3, float("nan")])
+def test_a_threshold_that_is_not_positive_raises(key, bad):
+    with pytest.raises(ValueError, match=f"{key} must be finite and > 0"):
+        ferric.run_optimize(
+            ferric.Molecule.from_xyz_string(WATER), "sto-3g", **{key: bad}
+        )

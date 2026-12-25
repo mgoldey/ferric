@@ -171,8 +171,9 @@ PBE on a distorted water in 6-31G, from the `3f612e0b3` build, on the
 default grid. The forces sum to zero to $10^{-14}$. The central differences
 ($h = 10^{-3}$ Bohr) match the analytic gradient to 7.0e-8 and 1.1e-7
 Ha/Bohr, the $O(h^2)$ error of the stencil and the 1e-7 of the custom-grid
-row in the anchors table below. Every run stores the RI-J tensor in f64,
-as in section @sec:df-jk-gradient. With `ri_j_precision="f32"` the same comparison misses by
+row in the anchors table below. Coulomb is exact, the default. With a
+fitted J stored in f32 (`df_j_aux` and `ri_j_precision="f32"`, section
+@sec:df-jk-gradient; measured with the `4cd32d995` build) the same comparison misses by
 1.1e-5 and 1.3e-5 Ha/Bohr: the f32 rounding of the fitted Coulomb energy,
 divided by $2h$. It also moves the analytic gradient itself by
 1.6e-7 and 1.3e-7 Ha/Bohr; that gradient is the derivative of the
@@ -189,9 +190,8 @@ bs = ferric.BasisSet.bundled("6-31g")
 
 def run(x, grad=False):
     mol = ferric.Molecule.from_arrays(sym, x, units="bohr")
-    # f64 RI-J storage on every run (the default)
     return ferric.run_dft(mol, bs, functional="PBE", energy_conv=1e-11, density_conv=1e-9,
-                          ri_j_precision="f64", with_gradient=grad)
+                          with_gradient=grad)
 
 
 g = np.asarray(run(x0, grad=True).gradient())
@@ -207,12 +207,12 @@ for atom, axis in ((0, 2), (2, 1)):
 
 ```text
 PBE gradient (Ha/Bohr):
- [[-8.14069181e-15 -2.16675889e-02 -9.43171220e-03]
- [-5.33206590e-16 -9.23320282e-03 -5.06386320e-03]
- [-6.04595639e-16  3.09007918e-02  1.44955754e-02]]
-sum over atoms: [-9.27849404e-15  1.07587550e-14  2.38697950e-15]
-atom 0 axis 2: analytic -0.0094317122  FD -0.0094317825  diff 7.0e-08
-atom 2 axis 1: analytic 0.0309007918  FD 0.0309008985  diff 1.1e-07
+ [[ 5.07158580e-15 -2.17785582e-02 -9.74668969e-03]
+ [-4.84255432e-16 -9.11245159e-03 -4.87015893e-03]
+ [-7.44704415e-16  3.08910098e-02  1.46168486e-02]]
+sum over atoms: [ 3.84262595e-15 -5.10355647e-15 -1.02418074e-14]
+atom 0 axis 2: analytic -0.0097466897  FD -0.0097467601  diff 7.0e-08
+atom 2 axis 1: analytic 0.0308910098  FD 0.0308911200  diff 1.1e-07
 ```
 
 The proof script uses $p$- and $s$-Gaussians on two centres at an exact
@@ -323,8 +323,7 @@ Partners $p$ on the same atom as $i$ stay in $\partial f_i/\partial\mathbf r_i$;
 their contributions cancel pairwise in the sum over that atom's points, as
 the rigid-pair limit above requires. $\partial f_i/\partial\mathbf r_i$ is a pair
 sum of the same shape as $f_i$ itself (`ferric-dft/src/vv10.rs::vv10_egrad`),
-over the same cell list and cutoff, so it differentiates the pairs the
-energy kept.
+over the same pairs.
 
 The weight factor $\rho_i(\beta + f_i)$ comes out of the energy pair sum,
 next to $v_\rho$ and $v_\sigma$
@@ -425,7 +424,7 @@ add_weight_response(&mut grad, &weight1, 0, grid.len(), |g| vv.de_dw[g]);
 
 `ferric-dft/src/vv10.rs::compute_vv10_potentials` and
 `compute_vv10_gradient_pieces` run the same pair sum as the SCF energy (the
-40 Bohr cutoff and the $\rho < 10^{-8}$ skip included), so $v_\rho$, $v_\sigma$
+$\rho < 10^{-8}$ skip included), so $v_\rho$, $v_\sigma$
 and $\rho_i(\beta + f_i)$ are the derivatives of the energy the SCF computed.
 `ferric-dft/src/gradient.rs::vv10_ao_and_home_terms` forms $m = D\chi$ and
 $D\,\partial_b\chi$ once for both of its terms.

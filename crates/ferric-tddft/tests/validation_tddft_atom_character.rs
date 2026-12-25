@@ -136,6 +136,7 @@ fn check_case(mol: &str, key: &str, xc: Option<&str>) {
         .with_density_conv(1e-8)
         .with_max_iter(300);
     cfg.xc = xc.map(str::to_string);
+    cfg = cfg.with_ks_fits();
     let ctx = ParallelContext::default();
     let scf = solve_rhf(&ctx, &m, &obs, op, &bounds, &cfg).unwrap();
     let frags = fragments(&refj);
@@ -152,7 +153,7 @@ fn check_case(mol: &str, key: &str, xc: Option<&str>) {
                 let tcfg = TddftConfig {
                     n_roots: n_states,
                     method,
-                    grid: flat_grid(),
+                    grid: Some(flat_grid()),
                     xc: xc.map(str::to_string),
                     solver,
                     atom_character: schemes,
@@ -230,7 +231,7 @@ fn check_case(mol: &str, key: &str, xc: Option<&str>) {
     let off = TddftConfig {
         n_roots: n_states,
         method: TddftMethod::Tda,
-        grid: flat_grid(),
+        grid: Some(flat_grid()),
         xc: xc.map(str::to_string),
         solver: TddftSolver::Dense,
         ..Default::default()

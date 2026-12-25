@@ -26,7 +26,10 @@ use ferric_scf::screening::SchwarzBounds;
 const WATER: &str = "3\nwater\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n";
 
 fn scan() -> RhfConfig {
-    RhfConfig::default().with_xc("SCAN").with_max_iter(60)
+    RhfConfig::default()
+        .with_xc("SCAN")
+        .with_max_iter(60)
+        .with_ks_fits()
 }
 
 fn solve(cfg: &RhfConfig) -> (Molecule, Result<ScfResult, ferric_core::FerricError>) {

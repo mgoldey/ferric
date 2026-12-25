@@ -40,7 +40,8 @@ fn pbe_energy(n_angular: usize) -> f64 {
             prune: None,
             weight_cut: None,
             partition: ferric_dft::becke::PartitionScheme::Becke,
-        });
+        })
+        .with_ks_fits();
     let r = solve_rhf(&ParallelContext::default(), &mol, &obs, op, &bounds, &cfg).unwrap();
     assert!(r.converged, "{n_angular}: SCF did not converge");
     r.energy

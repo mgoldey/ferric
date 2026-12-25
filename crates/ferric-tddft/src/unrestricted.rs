@@ -25,6 +25,7 @@ use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
+use ferric_dft::grid::AtomicGridConfig;
 use ferric_dft::ks::FxcResponseGrid;
 use ferric_dft::libxc::XcDef;
 use ferric_dft::lr_kernel::{SpinOrbitals, UksOvFxc, FXC_BLOCK_ASYMMETRY_TOL};
@@ -318,6 +319,7 @@ fn solve_dense_u(
                 x: amplitudes.clone(),
                 roots: Roots {
                     omega,
+                    nonpositive: crate::tddft::nonpositive_roots(&w),
                     amplitudes,
                     xmy: None,
                     residuals,
@@ -336,6 +338,7 @@ fn solve_dense_u(
                 x,
                 roots: Roots {
                     omega,
+                    nonpositive: Vec::new(),
                     amplitudes,
                     xmy: Some(xmy),
                     residuals,
@@ -371,6 +374,7 @@ fn solve_davidson_u(
         x,
         roots: Roots {
             omega: out.eigenvalues,
+            nonpositive: out.nonpositive,
             amplitudes: out.vectors,
             xmy,
             residuals: out.residuals,
@@ -551,21 +555,22 @@ fn fxc_batch_config() -> XcBatchConfig {
     XcBatchConfig::default()
 }
 
-/// The screened grid (`config.grid`, the reference SCF's) the unrestricted
-/// f_xc response is evaluated on. Its AO storage is not decided yet:
+/// The screened grid the unrestricted f_xc response is evaluated on, from
+/// `grid` ([`TddftConfig::response_grid`]). Its AO storage is not decided yet:
 /// [`place_vv_beside_fxc`] plans it and [`commit_fxc_grid`] charges it.
 pub(crate) fn fxc_grid(
     mol: &Molecule,
     obs: &PreparedBasis,
     def: &XcDef,
-    config: &TddftConfig,
+    grid: &AtomicGridConfig,
+    budget_bytes: Option<usize>,
 ) -> Result<FxcResponseGrid, FerricError> {
     FxcResponseGrid::new_deferred(
         mol,
         obs.basis_set(),
         def,
-        &config.grid,
-        config.memory_budget_bytes,
+        grid,
+        budget_bytes,
         fxc_batch_config(),
     )
     .map_err(|e| e.into_ferric("run_tddft: f_xc response grid"))
@@ -717,10 +722,12 @@ pub(crate) fn run_unrestricted(
         })
         .collect();
     reserve_response_tensors(&mut plan, &sets);
+    let grid_config = config.response_grid(scf);
     let mut grid = acc.time("f_xc kernel setup", || {
         xc_def
             .as_ref()
-            .map(|def| fxc_grid(mol, obs, def, config))
+            .zip(grid_config.as_ref())
+            .map(|(def, g)| fxc_grid(mol, obs, def, g, config.memory_budget_bytes))
             .transpose()
     })?;
     let spaces = [&sp.spins[0], &sp.spins[1]];
@@ -807,8 +814,10 @@ pub(crate) fn run_unrestricted(
         &mut acc,
     )?;
 
+    ferric_core::davidson::warn_nonpositive("TDA", &ur.roots.nonpositive, true);
     Ok(TddftResult {
         excitation_energies: ur.roots.omega.to_vec(),
+        nonpositive_roots: ur.roots.nonpositive,
         oscillator_strengths,
         transition_dipoles,
         method: config.method,
@@ -820,6 +829,7 @@ pub(crate) fn run_unrestricted(
         s2,
         s2_reference: so.reference(),
         fxc_included: kernel.is_some(),
+        grid: grid_config,
         kernel: crate::ResponseKernel::Full,
         solver,
         amplitudes,

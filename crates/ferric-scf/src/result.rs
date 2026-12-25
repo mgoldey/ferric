@@ -148,7 +148,7 @@ pub struct ScfResult {
     /// result). The analytic gradients (`rhf_gradient`, `uhf_gradient`,
     /// `rohf_gradient`, `ks_gradient_*`) read this field and differentiate the
     /// SAME approximate energy: without it they could only re-derive the
-    /// solver's aux-basis resolution (auto-defaults, the `Some("")` opt-out,
+    /// solver's aux-basis resolution (the exact default, the `Some("")` opt-out,
     /// the consumption gates), and a re-derivation that drifts from the
     /// solver pairs an RI energy with an exact-integral gradient.
     pub df_jk: Option<DfJkRoute>,
@@ -166,6 +166,15 @@ pub struct ScfResult {
     /// otherwise be differentiated as the Hartree-Fock energy at KS orbitals
     /// and return a wrong Hessian silently.
     pub xc: Option<String>,
+    /// The XC grids this SCF's energy was integrated on (`RhfConfig::dft_grid`
+    /// / `nlc_grid`, defaults filled in), stamped with [`Self::xc`] from the
+    /// configuration that ran. `None` for Hartree-Fock, for a functional that
+    /// came through `PeriodicInjection::xc` and for a result built by hand.
+    ///
+    /// Read by `ks_gradient_{closed,uks,roks}` and their `_with_exchange` /
+    /// `_with_polarizable` forms, which so differentiate the energy the SCF
+    /// converged and not that of another grid.
+    pub xc_grids: Option<crate::ks_gradient::KsGradGrids>,
     /// ROHF/ROKS only: the converged SPIN Fock matrices `(F_α, F_β)` (AO
     /// basis, including XC and solvent terms). `fock_alpha` holds the Roothaan
     /// EFFECTIVE Fock for ROHF, whose diagonal blocks mix `F_α` and `F_β` by a
@@ -193,8 +202,9 @@ pub struct ScfResult {
     /// they were judged against, so a failed (or barely passed) run is
     /// diagnosable without re-running under `FERRIC_SCF_TRACE`. Set by
     /// `solve_rhf` (converged and non-converged exits) and by `solve_uhf`'s
-    /// converged and max-iteration results; `None` for ROHF/ROKS and for
-    /// hand-built results. Purely a report: nothing reads it back, so
+    /// converged and max-iteration results; `None` for hand-built results
+    /// and for ROHF/ROKS, except one accepted at the fallback density
+    /// threshold (`crate::density_target`). Purely a report: nothing reads it back, so
     /// energies and iteration counts are bit-identical with or without it.
     pub convergence: Option<ConvergenceReport>,
     /// The secondary-basis guess stage (`RhfConfig::guess_basis`): basis,

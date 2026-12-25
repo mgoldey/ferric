@@ -796,7 +796,7 @@ reaction. The step, initial displacement and threshold must be finite and
 positive. Infinities would fail without an error (an infinite threshold
 reports the first point as converged), so they are refused at the boundary.
 
-All three searches on small systems at RHF/STO-3G, from the `589b50832`
+All three searches on small systems at RHF/STO-3G, from the `4cd32d995`
 build: a distorted water minimized with the default (`lindh` + `ratio`) and
 with `simple` + `fixed`, then the NH3 inversion saddle from a
 near-planar start and the IRC from it. `run_optimize` prints a step table
@@ -845,9 +845,9 @@ Step | Energy (Ha) | Delta E | Max Grad | RMS Grad
 ...
 lindh+ratio steps: 3 True -74.9659012168
 simple+fixed steps: 6 True -74.9659012161
-saddle: True  n_imaginary: 1  transition state: True  E = -55.4376652481
+saddle: True  n_imaginary: 1  transition state: True  E = -55.4376652480
 IRC both converged: True  forward/reverse steps: 63 63
-barriers (Ha): 0.01775452065485439 0.01775452159194657
+barriers (Ha): 0.01775452188212512 0.017754520949118557
 ```
 
 ## Measured search behaviour {#geometry-search-measurements}

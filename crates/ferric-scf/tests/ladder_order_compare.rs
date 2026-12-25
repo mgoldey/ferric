@@ -162,6 +162,7 @@ fn ks(xc: &str) -> RhfConfig {
         .with_energy_conv(1e-8)
         .with_density_conv(1e-7)
         .with_check_stability(true)
+        .with_ks_fits()
 }
 
 /// The case the current ladder is documented to FAIL (`trah_hard_systems.rs`,

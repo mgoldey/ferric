@@ -18,17 +18,11 @@
 //! either used the wrong kernel or (ROHF, `rohf.rs`) passed `k_mix_sr = 0.0`
 //! and dropped the exchange response entirely.
 //!
-//! # Why density fitting, not direct four-centre erf/erfc integrals
+//! # Why the response runs the SCF's own builders
 //!
-//! libint2 can compute four-centre `erf`/`erfc` ERIs, and
-//! [`crate::screening`] admits Schwarz bounds for both kernels, so a direct
-//! path is *buildable*. It would nevertheless be the WRONG operator here.
-//! `crate::driver::prepare` states the constraint:
-//!
-//! > RSH exchange is density-fitted ONLY: there is no conventional four-centre
-//! > erf/erfc exchange path.
-//!
-//! The energy the SCF minimizes is therefore the density-FITTED RSH energy. Its
+//! An SCF on the exact pair (`fock_assembly::ExactRsh`) takes its response
+//! from that pair (`RshResponse::exact`). When the SCF fitted the pair, the
+//! energy it minimizes is the density-FITTED RSH energy. Its
 //! second derivative is the response of the density-fitted exchange, built from
 //! the SAME `B[P,μ,ν]` tensors. A direct four-centre response would be the
 //! second derivative of a different functional: it would differ from the true
@@ -140,6 +134,31 @@ impl<'a> RshResponse<'a> {
                 k_sr *= c_sr;
                 k_sr.scaled_add(c_lr, &k_lr);
                 Ok(k_sr)
+            }),
+            c_sr,
+            c_lr,
+            omega,
+        }
+    }
+
+    /// The response of an SCF whose range-separated exchange is exact
+    /// ([`ExactRsh`](crate::fock_assembly::ExactRsh)): the same four-centre
+    /// builds the Fock matrix is assembled from, on `dd / max|dd|` (the
+    /// integral screen is absolute, and the response is linear).
+    pub(crate) fn exact(
+        (ctx, prep): (&'a ParallelContext, &'a PreparedBasis),
+        pair: &'a crate::fock_assembly::ExactRsh,
+        (c_sr, c_lr, omega): (f64, f64, f64),
+    ) -> Self {
+        Self {
+            apply: Box::new(move |dd: &Array2<f64>| {
+                let s = dd.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+                if s == 0.0 {
+                    return Ok(Array2::zeros(dd.raw_dim()));
+                }
+                let (mut k, _) = pair.exchange((ctx, prep), &(dd / s), (c_sr, c_lr))?;
+                k *= s;
+                Ok(k)
             }),
             c_sr,
             c_lr,

@@ -2,7 +2,8 @@
 //! matrices (`∂S/∂x`, `∂F/∂x|_D`) in memory and on scratch disk (`[memory]
 //! storage`), built whole or a few atoms at a time, and each run is checked to
 //! have put them there (`ferric_testkit::tiers`). They have no recomputed
-//! form: `storage = "recompute"` puts them on disk.
+//! form: `storage = "recompute"` puts them on disk. The Kohn-Sham Hessians add
+//! the response's orbitals on the grid, which have one.
 //!
 //! The panel width cannot change a bit either (each element sees the same
 //! additions in the same order), so the runs under a budget that forces
@@ -17,9 +18,10 @@ use ferric_core::parallel::ParallelContext;
 use ferric_dft::grid::AtomicGridConfig;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_scf::hessian::rij_support::FIRST_ORDER_LABELS;
+use ferric_scf::hessian::rij_support::{FIRST_ORDER_LABELS, KS_RESPONSE_LABEL};
 use ferric_scf::hessian::{
-    rhf_hessian, rks_moving_grid_hessian, rohf_hessian, uhf_hessian, with_cphf_block_for_test,
+    rhf_hessian, rks_moving_grid_hessian, rohf_hessian, uhf_hessian, uks_moving_grid_hessian,
+    with_cphf_block_for_test,
 };
 use ferric_scf::incore_jk::{store_for, EriMode};
 use ferric_scf::options::AuxBasis;
@@ -47,6 +49,7 @@ enum Ref {
     Uhf,
     Rohf,
     Rks,
+    Uks,
 }
 
 struct Sys {
@@ -61,7 +64,7 @@ struct Sys {
 /// Water, or the NH2 doublet for the open-shell references.
 fn molecule(kind: Ref) -> Molecule {
     match kind {
-        Ref::Uhf | Ref::Rohf => Molecule::parse_xyz(NH2, 0, 2),
+        Ref::Uhf | Ref::Rohf | Ref::Uks => Molecule::parse_xyz(NH2, 0, 2),
         _ => Molecule::parse_xyz(WATER, 0, 1),
     }
     .unwrap()
@@ -90,7 +93,7 @@ fn converged(kind: Ref, mol: Molecule, eri: EriMode) -> Sys {
             cfg = cfg.with_df_j_aux(AuxBasis::parse("def2-universal-jkfit").unwrap());
         }
         // Any grid does: every tier runs the same one.
-        Ref::Rks => {
+        Ref::Rks | Ref::Uks => {
             cfg = cfg.with_xc("PBE0").with_dft_grid(AtomicGridConfig {
                 n_radial: 30,
                 n_angular: 110,
@@ -102,7 +105,7 @@ fn converged(kind: Ref, mol: Molecule, eri: EriMode) -> Sys {
         _ => {}
     }
     let scf = match kind {
-        Ref::Uhf => solve_uhf(&ctx, &mol, &prep, &bounds, &cfg),
+        Ref::Uhf | Ref::Uks => solve_uhf(&ctx, &mol, &prep, &bounds, &cfg),
         Ref::Rohf => solve_rohf(&ctx, &mol, &prep, op, &bounds, &cfg),
         _ => solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg),
     }
@@ -128,6 +131,7 @@ fn hessian(s: &Sys, bytes: usize) -> Vec<f64> {
         Ref::Uhf => uhf_hessian,
         Ref::Rohf => rohf_hessian,
         Ref::Rks => rks_moving_grid_hessian,
+        Ref::Uks => uks_moving_grid_hessian,
         Ref::Rhf | Ref::RhfRiJ => rhf_hessian,
     };
     run(&ctx, &s.mol, &s.prep, op, &s.bounds, &s.scf, &cfg)
@@ -210,6 +214,41 @@ fn a_tight_budget_builds_atom_panels_on_disk() {
                 "{what}, {label}: differs from the ample run"
             );
         }
+    }
+}
+
+/// The Kohn-Sham Hessians have the same bits with the response's orbitals on
+/// the grid in memory, on disk and recomputed; and at a budget that holds only
+/// a few point chunks of them, where the run takes panels by itself. The CPHF
+/// block is pinned: its width moves the J/K rounding.
+#[test]
+fn the_ks_response_orbitals_have_the_same_bits_on_every_tier() {
+    if no_second_derivatives() {
+        return;
+    }
+    let moves = [STORES[0], STORES[1], (KS_RESPONSE_LABEL, Tier::Recompute)];
+    for kind in [Ref::Rks, Ref::Uks] {
+        let s = system(kind);
+        let run = |bytes: usize| with_cphf_block_for_test(1, || hessian(&s, bytes));
+        let what = format!("{kind:?} Hessian");
+        let ample = assert_tiers_agree(&what, &moves, || run(1 << 30));
+        // Two disk panels of two chunks are 4 x 4 planes x 13 MOs x 1024 points
+        // x 8 bytes = 1.7 MB a spin, the whole table (10 chunks) 4.3 MB.
+        let tight = 3 << 20;
+        let _g = policy_lock();
+        let (cut, placed) = placed_under(StoragePolicy::Auto, || run(tight));
+        assert!(
+            placed.iter().any(|p| p.what == KS_RESPONSE_LABEL
+                && p.tier == Tier::Disk
+                && p.panel_rows < p.rows),
+            "{what} at {tight} B: {placed:?}"
+        );
+        assert!(
+            cut.iter()
+                .zip(&ample)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "{what} at {tight} B: differs from the ample run"
+        );
     }
 }
 

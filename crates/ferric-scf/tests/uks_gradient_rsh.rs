@@ -14,6 +14,7 @@ use ndarray::Array2;
 fn cfg() -> RhfConfig {
     RhfConfig::default()
         .with_xc("wB97X-V")
+        .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk())
         .with_energy_conv(1e-7)
         .with_density_conv(1e-5)
         .with_max_iter(400)

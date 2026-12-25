@@ -90,6 +90,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
+use ferric_scf::ks_gradient::KsGradGrids;
 use ferric_scf::ScfResult;
 use ndarray::{s, Array2};
 use ndarray_linalg::{Eigh, UPLO};
@@ -128,8 +129,9 @@ pub struct TdaDftConfig {
     /// Override the exact-exchange fraction on the `−c_HF(ij|ab)` term.
     /// `None` (default) takes it from the functional's `KMix`.
     pub c_hf_override: Option<f64>,
-    /// Grid for the f_xc kernel. Should match the SCF's XC grid.
-    pub grid: AtomicGridConfig,
+    /// Grid for the f_xc kernel. `None` (default) takes the grid the reference
+    /// SCF ran on ([`KsGradGrids::from_result`]).
+    pub grid: Option<AtomicGridConfig>,
     /// Freeze the lowest `frozen_core` occupied orbitals out of the (ia) space.
     pub frozen_core: usize,
     /// Optional resident-bytes ceiling for the dense `(n, n)` matrices and the
@@ -148,8 +150,7 @@ impl Default for TdaDftConfig {
         Self {
             include_fxc: true,
             c_hf_override: None,
-            // The SCF drivers' default grid (the reference's quadrature).
-            grid: AtomicGridConfig::production(),
+            grid: None,
             frozen_core: 0,
             memory_budget_bytes: None,
         }
@@ -330,13 +331,15 @@ pub fn run_tda_dft(
             // which functionals have a complete kernel.
             let spec = resolve_singlet_response_xc(name, "run_tda_dft")?;
             let kern = if cfg.include_fxc {
+                let recorded = || KsGradGrids::from_result(ks, name).main;
+                let grid = cfg.grid.clone().unwrap_or_else(recorded);
                 Some(
                     // Restricted reference: D_α = D_β = `density_alpha`.
                     SingletKernel::new(
                         mol,
                         obs.basis_set(),
                         spec.xc_kernel,
-                        &cfg.grid,
+                        &grid,
                         &ks.density_alpha,
                     )
                     .map_err(|e| FerricError::General(format!("run_tda_dft: f_xc kernel: {e}")))?,

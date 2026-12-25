@@ -839,8 +839,7 @@ fn vxc_diagonal_mo(
 fn pbe_config() -> RhfConfig {
     rhf_config()
         .with_xc("pbe")
-        // Exact J, as the reference (an empty name is the explicit opt-out of
-        // the RI-J auto-default in rhf.rs `resolve_aux`).
+        // Exact J, as the reference.
         .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
         // KS densities floor above 1e-10 on the grid (KS-DFT row uses 1e-8).
         .with_density_conv(1e-10)

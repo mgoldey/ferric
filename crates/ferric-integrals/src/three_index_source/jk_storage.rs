@@ -141,6 +141,33 @@ pub fn set_jk_storage(value: Option<JkStorage>) {
     OVERRIDE.store(value.map_or(UNSET, JkStorage::code), Ordering::Relaxed);
 }
 
+/// Run `f` under `policy`, and where free memory refuses it
+/// ([`FerricError::MemoryExhausted`]) run it again under
+/// [`JkStorage::Direct`], every three-centre tensor recomputed instead of
+/// stored: the same result, slower. The rerun is recorded under `site`.
+///
+/// Only [`JkStorage::Auto`] gives way. A named policy stands and the refusal
+/// is returned. The policy reaches `f` as its argument and nothing else
+/// changes, so a run on another thread keeps its own.
+pub fn recompute_if_refused<T>(
+    site: &'static str,
+    policy: JkStorage,
+    mut f: impl FnMut(JkStorage) -> Result<T, FerricError>,
+) -> Result<T, FerricError> {
+    match f(policy) {
+        Err(FerricError::MemoryExhausted(why)) if policy == JkStorage::Auto => {
+            ferric_core::memory::choices::record_changed(
+                site,
+                "integrals recomputed in every build",
+                ferric_core::memory::resolve_numeric_budget(None),
+                why,
+            );
+            f(JkStorage::Direct)
+        }
+        done => done,
+    }
+}
+
 /// Where a built source lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
@@ -498,7 +525,31 @@ fn cached_calibration(
     Ok(c)
 }
 
+/// Where the raw tensor of one RI-J/K set-up is placed, and beside what.
+#[derive(Clone, Copy, Debug)]
+pub struct JkPlacement {
+    /// The run's storage policy.
+    pub policy: JkStorage,
+    /// Whether DF-K dresses from this tensor.
+    pub dressed_for_k: bool,
+    /// Bytes of the dressed band held in core beside it (0: none).
+    pub dressed_beside: usize,
+}
+
 impl ThreeIndexSource {
+    /// This tensor built for a run with the storage policy `policy`, which
+    /// then also places what is derived from it.
+    #[must_use]
+    pub fn with_storage(mut self, policy: JkStorage) -> Self {
+        self.storage = Some(policy);
+        self
+    }
+
+    /// The storage policy this tensor follows.
+    pub(super) fn storage(&self) -> JkStorage {
+        self.storage.unwrap_or_else(jk_storage)
+    }
+
     /// Would `budget_bytes`, with `pool_free` bytes left in the shared pool
     /// (`usize::MAX`: the budget alone decides), hold RI-J's f64 tensor for a
     /// band of `rows` aux functions in a memory tier (pair-screened when
@@ -513,7 +564,7 @@ impl ThreeIndexSource {
             || memory_tier_within(nao, rows, budget_bytes, pool_free).is_some()
     }
 
-    /// Build the raw tensor for the SCF RI-J/K path under the effective
+    /// Build the raw tensor for the SCF RI-J/K path under the process's
     /// [`jk_storage`] policy. `mol` is needed only to re-prepare the bases for
     /// the recompute backend, which owns them.
     pub fn build_for_jk(
@@ -525,29 +576,35 @@ impl ThreeIndexSource {
         band: (usize, usize),
         dressed_for_k: bool,
     ) -> Result<Self, FerricError> {
-        Self::build_for_jk_beside(op, mol, obs, dfbs, budget_bytes, band, dressed_for_k, 0)
+        let place = JkPlacement {
+            policy: jk_storage(),
+            dressed_for_k,
+            dressed_beside: 0,
+        };
+        Self::build_for_jk_placed(op, mol, (obs, dfbs), budget_bytes, band, place)
     }
 
-    /// [`Self::build_for_jk`] for a raw tensor that DF-K will dress into a
-    /// band of `dressed_beside` bytes held in core beside it (0: no such
-    /// band, identical to `build_for_jk`). The unpacked in-core tier is taken
+    /// [`Self::build_for_jk`] under `place`'s policy, for a raw tensor that
+    /// DF-K may dress into a band of `dressed_beside` bytes held in core beside
+    /// it (0: no such band). The unpacked in-core tier is taken
     /// only when the raw tensor AND that band fit the budget and the pool;
     /// otherwise the raw tensor is held packed (when that fits), so the
     /// dressed band is not pushed to disk by a raw tensor that could have been
     /// half its size. A run whose unpacked raw tensor and dressed band both fit
     /// is unchanged.
-    #[allow(clippy::too_many_arguments)]
-    pub fn build_for_jk_beside(
+    pub fn build_for_jk_placed(
         op: Operator,
         mol: &ferric_core::mol::Molecule,
-        obs: &PreparedBasis,
-        dfbs: &PreparedBasis,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
         budget_bytes: usize,
         (band_p0, band_p1): (usize, usize),
-        dressed_for_k: bool,
-        dressed_beside: usize,
+        place: JkPlacement,
     ) -> Result<Self, FerricError> {
-        let policy = jk_storage();
+        let JkPlacement {
+            policy,
+            dressed_for_k,
+            dressed_beside,
+        } = place;
         let nao = obs.nbasis();
         let band = band_p1 - band_p0;
         let (mut tier, cal) = decide(
@@ -611,15 +668,16 @@ impl ThreeIndexSource {
                 budget_bytes,
                 (band_p0, band_p1),
                 None,
-            );
+            )
+            .map(|s| s.with_storage(policy));
         }
-        Self::build_band_tier(op, obs, dfbs, budget_bytes, (band_p0, band_p1), None, tier).map_err(
-            |e| match (policy, e) {
+        Self::build_band_tier(op, obs, dfbs, budget_bytes, (band_p0, band_p1), None, tier)
+            .map(|s| s.with_storage(policy))
+            .map_err(|e| match (policy, e) {
                 // The user's instruction, not a guess to drop: never a fallback signal.
                 (JkStorage::Memory, FerricError::MemoryExhausted(m)) => FerricError::General(m),
                 (_, e) => e,
-            },
-        )
+            })
     }
 
     /// Bytes a dress-first raw source ([`Self::build_dress_stream`]) holds while
@@ -691,9 +749,8 @@ impl ThreeIndexSource {
         let block_budget = (2 * rows * nao * nao * 8).min(budget_bytes);
         if super::ooc_trace() {
             eprintln!(
-                "[OOC build] jk_storage={} nao={nao} band=[0,{naux}) budget={:.2}GB -> \
+                "[OOC build] nao={nao} band=[0,{naux}) budget={:.2}GB -> \
                  Recompute (dress first: streamed once for DF-K, {rows}-row block)",
-                jk_storage(),
                 budget_bytes as f64 / 1e9,
             );
         }
@@ -715,8 +772,8 @@ impl ThreeIndexSource {
         budget_bytes: usize,
         band: (usize, usize),
         screen: Arc<super::PairScreen>,
+        policy: JkStorage,
     ) -> Result<Option<Self>, FerricError> {
-        let policy = jk_storage();
         if !pair_screened_fits(policy, band.1 - band.0, &screen, budget_bytes) {
             return Ok(None);
         }
@@ -726,7 +783,8 @@ impl ThreeIndexSource {
             budget_bytes,
             &screen,
         );
-        Self::build_pair_screened_in_core(op, obs, dfbs, band, screen).map(Some)
+        Self::build_pair_screened_in_core(op, obs, dfbs, band, screen)
+            .map(|s| Some(s.with_storage(policy)))
     }
 
     /// The recompute backend over the band `[band_p0, band_p1)`, always (it
@@ -769,6 +827,7 @@ impl ThreeIndexSource {
                 scratch,
                 screen,
             },
+            storage: None,
             _charge,
         })
     }

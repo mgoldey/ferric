@@ -386,7 +386,7 @@ equation and equal to the iterated amplitudes; `determinant-product` checks
 $\det(\mathbf 1 + \boldsymbol\Pi(iu)) = \prod_n(u^2 + \Omega_n^2)/(u^2 + \Delta_n^2)$
 at three values of $u$.
 
-Water / 6-31G with the oxygen core frozen, from the `589b50832` build, runs two of the
+Water / 6-31G with the oxygen core frozen, from the `4cd32d995` build, runs two of the
 routes: the Riccati solve of `run_drpa` and the full-rank frequency integral
 of `run_pdep_rpa` on 48 Gauss–Legendre nodes. The last two lines put dRPA
 next to direct MP2, $2E_{\mathrm{OS}}$, the second-order term of the ring
@@ -412,11 +412,11 @@ print(f"MP2 = E_OS + E_SS       {mp2.e_os + mp2.e_ss:.10f}")
 ```
 
 ```text
-dRPA, Riccati           -0.1370918099
-dRPA, frequency (48 GL) -0.1370918099
-difference              1.94e-15
-2 E_OS (direct MP2)     -0.1959636980
-MP2 = E_OS + E_SS       -0.1278349610
+dRPA, Riccati           -0.1370918106
+dRPA, frequency (48 GL) -0.1370918106
+difference              2.03e-15
+2 E_OS (direct MP2)     -0.1959636992
+MP2 = E_OS + E_SS       -0.1278349618
 ```
 
 The rings beyond second order remove 30% of direct MP2 here
@@ -438,9 +438,12 @@ Each form costs something different, which is why each has one job.
 Step 2 is one symmetric rank-$k$ update (SYRK) of the scaled factor, a BLAS3
 operation.
 
-`exact_drpa_config` fixes `trunc_thresh = 0`, Gauss–Legendre with 48 nodes at
-$u_0 = 0.5$, the dense $\chi_0$ and no eigenvalue requests. That is exactly
-the condition under which `run_pdep_rpa_energy` skips the static eigensolve.
+`exact_drpa_config` is the default `PdepRpaConfig` with the frozen core and the
+memory budget of the run: `trunc_thresh = 0`, 20 nodes of the elliptic rule
+(section @sec:quadratures-elliptic), the dense $\chi_0$ and no eigenvalue
+requests. That is exactly the condition under which `run_pdep_rpa_energy` skips
+the static eigensolve, so `drpa` and a default `pdep-rpa` energy are the same
+calculation.
 Any other setting falls back to the PDEP route of section @sec:pdep, and the
 reason is printed. The log line and the certificate name the route taken.
 
@@ -472,13 +475,14 @@ committed tests named there.
 
 | Quantity | Systems | Error | Test |
 |---|---|---|---|
-| Frequency route vs an independent numpy plasmon dRPA on PySCF integrals | H2, water, n-butane at 6-31G and cc-pVDZ, n-octane at 6-31G, every frozen core | $\le 2.7\times10^{-10}$ Ha | `crates/ferric-rpa/tests/validation_drpa_frequency.rs` |
+| Frequency route vs an independent numpy plasmon dRPA on PySCF integrals | H2, water, n-butane at 6-31G and cc-pVDZ, n-octane at 6-31G, every frozen core | within $3\times10^{-10}$ Ha plus rounding | `crates/ferric-rpa/tests/validation_drpa_frequency.rs` |
 | Riccati route vs the same references | same | $\le 3.0\times10^{-11}$ Ha | `crates/ferric-mp2/tests/validation_drpa_amplitude.rs` |
 | Riccati vs frequency route | water and n-hexane / cc-pVDZ | $\le 4.3\times10^{-11}$ Ha | `crates/ferric-rpa/tests/validation_drpa_frequency.rs` |
 
-The frequency-route bar, $2.7\times10^{-10}$ Ha, is the number the
-quadrature convergence table gives at 48 nodes (section @sec:quadratures). The Riccati
-route has no quadrature.
+The quadrature error of the frequency route has a closed-form estimate, which
+the run prints (section @sec:quadratures-elliptic); in these systems it is far below the
+bar. What remains is the difference of the SCF and the integrals between the
+codes, and rounding. The Riccati route has no quadrature.
 
 ## Sources {#drpa-three-ways-sources}
 

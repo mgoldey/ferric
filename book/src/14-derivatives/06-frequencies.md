@@ -193,7 +193,7 @@ distance-preserving rotations, rank 5 for a linear triatomic), and that the
 projection leaves the vibrations of a pair-spring model unchanged at its
 minimum and zeroes six modes away from it.
 
-The rank rule on two molecules at RHF/STO-3G, from the `3f612e0b3` build.
+The rank rule on two molecules at RHF/STO-3G, from the `4cd32d995` build.
 Water is first optimized at the same level, because the thermochemistry
 needs a stationary point (the optimizer's step table is left out of the
 output). Water keeps six projected rigid modes, all within $10^{-4}$ cm⁻¹ of
@@ -225,11 +225,11 @@ print("IR intensities (km/mol):", [f"{a:.2f}" for a in r.ir_intensities()])
 
 ```text
 water linear: False  hessian: analytic
-water rigid-mode cm-1 (expect 6 near zero): ['-5.20e-05', '-1.12e-05', '-1.21e-08', '4.80e-12', '1.84e-05', '5.18e-05']
+water rigid-mode cm-1 (expect 6 near zero): ['-1.61e-05', '-7.80e-06', '-4.85e-09', '1.60e-08', '2.12e-05', '7.25e-05']
 water vibrations cm-1: ['2169.85', '4139.63', '4390.67']
 co2 linear: True  rigid modes: 5  vibrations: 4
-zpe (Ha): 0.024376749299640968  S_vib (Ha/K): 1.0299306321016321e-09
-G total (Ha): -74.95926274869072
+zpe (Ha): 0.024376753083282708  S_vib (Ha/K): 1.0299337958821875e-09
+G total (Ha): -74.95926274447552
 IR intensities (km/mol): ['7.24', '44.28', '29.97']
 ```
 
@@ -462,11 +462,13 @@ same frequencies, geometry, masses and constants.
 >
 > <!-- verified: id=freq.rrho-thermo; script=scripts/rrho_thermo_sympy.py; claim=N1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/thermo.rs::rrho_thermochemistry_with_masses; rust_test=ferric-scf/src/thermo.rs::thermo_matches_exact_in_the_trivial_limit; registry=rrho-thermo -->
 
-**The symmetry number is an input.** The default is $\sigma = 1$. ferric
-detects Abelian point groups only, so it cannot count the proper rotations
-of NH3 or CH4. With $\sigma = 1$ for a molecule whose true value is
-$\sigma$, $S_{\rm rot}$ is too large by $k_{\rm B}\ln\sigma$ and $G$ too low by
-$k_{\rm B}T\ln\sigma$.
+**The symmetry number is counted from the geometry** unless it is given:
+`ferric-core/src/symmetry/detect.rs::rotational_symmetry_number` tries every
+rotation that sends one non-collinear pair of atoms to an equivalent pair, and
+counts those that map all atoms onto their like within 0.01 Bohr. This covers
+non-Abelian groups (3 for NH3, 12 for CH4). A given value that is too small by a
+factor $s$ makes $S_{\rm rot}$ too large by $k_{\rm B}\ln s$ and $G$ too low by
+$k_{\rm B}T\ln s$.
 
 ### Infrared intensities
 

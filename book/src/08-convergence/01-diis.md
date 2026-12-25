@@ -173,8 +173,9 @@ in $F$.
 >
 > <!-- verified: id=scf.diis-system; script=scripts/scf_diis_sympy.py; claim=N3; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-solve/src/diis.rs::coefficients; registry=rhf -->
 
-Water in cc-pVDZ, from the `589b50832` build, with the default eight-vector
-history against `diis_size = 1`, which is plain Roothaan iteration: the same
+Water in cc-pVDZ, from the `4cd32d995` build, with the default eight-vector
+history against `diis_size = 1`, which is plain Roothaan iteration, both
+without the density-fitted pre-stage (`df_guess=False`): the same
 energy, in less than half the iterations.
 
 ```python
@@ -186,7 +187,7 @@ mol = ferric.Molecule.from_xyz("testdata/molecules/water.xyz")
 bs = ferric.BasisSet.bundled("cc-pvdz")
 
 for size in (8, 1):
-    r = ferric.run_rhf(mol, bs, diis_size=size, max_iter=200)
+    r = ferric.run_rhf(mol, bs, diis_size=size, max_iter=200, df_guess=False)
     print(f"diis_size={size}: E = {r.energy:.10f}  converged={r.converged}  iterations={r.iterations}")
 ```
 

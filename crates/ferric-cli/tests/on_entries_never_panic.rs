@@ -73,7 +73,7 @@ fn entries<'a>() -> Vec<Entry<'a>> {
     let pdep = || ferric_rpa::PdepRpaConfig {
         quadrature: ferric_rpa::config::QuadratureConfig {
             n_points: 4,
-            ..Default::default()
+            ..ferric_rpa::config::QuadratureConfig::elliptic_default()
         },
         ..Default::default()
     };

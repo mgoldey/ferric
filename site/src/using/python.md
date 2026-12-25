@@ -63,7 +63,7 @@ from the molecule. The geometry-changing drivers (`run_frequencies`,
 | `point_charges=` / `smeared_charges=` on `run_rhf`, `run_uhf`, `run_rohf`, `run_dft`, … | Bohr, charges in e |
 | `external_field=` | Hartree atomic units |
 | `esp_at_points(..., points)` | points in Bohr; potential in atomic units |
-| `omega` on `run_attenuated_rimp2`, `run_rs_mp2_rpa` | Å⁻¹ (default 0.420) |
+| `omega_ang` / `omega_bohr` on every driver with a range-separation or attenuation ω (`run_attenuated_rimp2`, `run_rs_mp2_rpa`, `run_rimp2`, `run_mp2_v`, `run_double_hybrid`, `run_optimize`, `run_frequencies`, the periodic drivers) | Å⁻¹ / Bohr⁻¹. A bare `omega` still works and warns: it is read in Å⁻¹, except by `run_double_hybrid` (Bohr⁻¹) |
 | `r0` on the terfc drivers | Å |
 | `omega` / `r0` on `compute_eri3_mo`, `compute_metric_2c` | Bohr⁻¹ / Bohr (raw, unlike the `run_*` drivers) |
 | `QmmmSystem(..., coords_angstrom)` | Ångström |
@@ -206,10 +206,13 @@ dft = ferric.run_dft(water, bs_dz, functional="b3lyp")
 print(f"B3LYP {dft.total_energy:.10f}")
 ```
 
-`run_dft` is closed-shell only, and its default functional is LDA. It uses
-density fitting by default (`def2-universal-jkfit`); `run_rhf` does not. Every
-functional gets RI-J; a global hybrid also gets RI-K, and a range-separated
-one two RI-K fitters (short- and long-range); a pure functional builds no RI-K.
+`run_dft` is closed-shell only, and `functional=` is required. J and K are
+exact, as in `run_rhf`. `df_j_aux="def2-universal-jkfit"` fits J (RI-J) and
+`df_k_aux="def2-universal-jkfit"` fits K (RI-K): several times faster, with an
+error that grows with the molecule
+([Making it faster](../methods/scf.md#making-it-faster)). A range-separated
+functional gets two RI-K fitters (short- and long-range); a pure functional
+builds no K.
 For a range-separated functional, `rsh_sr_exchange="link"` builds the
 short-range exchange exactly with LinK each iteration and fits only the
 long-range part; pair it with `screening="csb"`, the quartet bound that makes
@@ -224,10 +227,14 @@ builder to exact LinK, which takes two exact builds per SCF and reports an
 energy exact at the anchor and through first order in the density change,
 with the second-order term from the cheap builder (see
 [long-range exchange of range-separated hybrids](../methods/scf.md#long-range-exchange-of-range-separated-hybrids)).
-Pass `df_j_aux="exact"` for conventional four-centre Coulomb when you
-compare against an exact-Coulomb code. `run_uks`, `run_roks`, `run_optimize` and
-`run_frequencies` with `xc=` take the same default for RKS, UKS and ROKS alike, so a
-geometry run and a single point of the same input use the same J/K. The RI-J tensor is stored in f64,
+`run_uks`, `run_roks` and the reference SCF of every correlated energy are exact
+by default too. `run_optimize`, `run_frequencies` and `run_aimd` with `xc=` fit
+both on `def2-universal-jkfit`, for RKS, UKS and ROKS alike, so name the same
+`df_j_aux` and `df_k_aux` (or `"exact"`) when you compare their energies with a
+single point. `ferric.default_scf_jk("ks", basis, task="geometry")` returns what
+an omitted setting means, for any reference and task, and
+`ferric.matched_jk_auxbasis(basis)` and `ferric.matched_ri_auxbasis(basis)` name
+the fitting sets built for an orbital basis. A named RI-J tensor is stored in f64,
 whatever the task, the system size or the memory. `ri_j_precision="f32"` stores
 it in f32 at every size (half the memory; about 1e-7 Ha per atom of energy
 shift, see [RI-J tensor precision](../methods/scf.md#ri-j-tensor-precision)),
@@ -242,11 +249,9 @@ tensor is sized by its own auxiliary basis: RI-K's has
 `naux_K * nbf * (nbf + 1) / 2` elements (`naux_K * nbf**2` in a `[gpu]` mode
 that may build K on the device), RI-J's at most `naux_J * nbf * (nbf + 1) / 2`
 (Schwarz pair screening can drop AO pairs). `BasisSet.n_functions(mol)` gives
-`nbf` and each `naux`. For a global hybrid, `df_k_aux=""` selects exact
-four-centre K and builds no RI-K tensor. While RI-K is active `k_builder` is
-ignored with a warning: `k_builder="direct"` needs `df_k_aux=""`, and
-`"link"` needs `df_j_aux=""` as well, since RI-J replaces the four-centre
-pass LinK builds J and K in. Wherever a driver takes `df_j_aux` / `df_k_aux`, the value
+`nbf` and each `naux`. `k_builder` names the builder of an exact K; next to a
+named `df_k_aux` it raises. `k_builder="cosx"` with `df_j_aux` named is
+RIJCOSX. Wherever a driver takes `df_j_aux` / `df_k_aux`, the value
 may also be a `BasisSet` object, which is then the fitting basis itself; a
 trimmed or edited fitting set built with `BasisSet.from_bse_json` runs
 through the same SCF, gradients, Hessians and checkpoints as a bundled one. A
@@ -268,7 +273,7 @@ the open-shell entry points are `run_uks(mol, bs, "pbe")` (unrestricted) and
 as a required argument, return the `UhfResult` of `run_uhf` (α and β densities,
 orbital energies, MOs and occupations, `certificate`) and accept
 `with_gradient=True` for the analytic gradient. Their SCF settings are
-`run_dft`'s (RI-J/RI-K through `def2-universal-jkfit`, the production grid,
+`run_dft`'s (exact J and K unless a fit is named, the production grid,
 `dm0=(D_a, D_b)`), and they take `k_builder` (with the `cosx_*` settings),
 `solvent` and `fock_hook`. `run_roks` has no COSX final-grid pass: the default
 one is skipped, and `cosx_final_pass=True` or a `cosx_final_grid` raises.
@@ -295,9 +300,11 @@ method is the SCF itself (`run_rhf`, `run_uhf`, `run_rohf`, `run_dft`,
 among others (MP2, CC, RPA, GW, TDDFT, orbital optimization, constrained DFT,
 frequencies, geometry optimizers, saddle and IRC searches), so its SCF knobs are
 `scf_max_iter`, `scf_energy_conv` and `scf_density_conv`, with the meaning of
-`run_rhf`'s. The defaults are `run_rhf`'s too, except that the gradient-based
-drivers (`run_optimize`, `run_frequencies`) converge the density to 1e-9 instead
-of 1e-6. Another stage's iteration knob is stage-named
+`run_rhf`'s. The defaults are `run_rhf`'s too, except the density threshold
+(1e-6 there): the reference SCF of a correlated energy converges to 1e-8, and
+that of `run_optimize` and `run_frequencies` with a correlated `method` to 1e-9
+(with `method="scf"` they keep 1e-6).
+`result.certificate["settings"]` holds the thresholds a run used. Another stage's iteration knob is stage-named
 (`oo_max_iter`, `max_outer`, `max_steps`, `eigensolver_*`). The bare spellings
 that older releases accepted on `run_cdft`, `run_frequencies` and
 `run_oo_rimp2` (`max_iter` there) still work, warn with a
@@ -348,12 +355,12 @@ print(f"         {cc.t_correction:.10f}  (T)")
 ```
 
 ```text
-closed-shell CCSD converged in 10 iterations. E_corr = -0.2135061893
+closed-shell CCSD converged in 10 iterations. E_corr = -0.2135061894
 RHF      -76.0267679974
-RI-MP2   -76.2308014541  (corr -0.2040334567)
-CCSD(T)  -76.2433412449  total
-         -0.2135061893  CCSD correlation
-         -0.0030670582  (T)
+RI-MP2   -76.2308014544  (corr -0.2040334571)
+CCSD(T)  -76.2433412447  total
+         -0.2135061894  CCSD correlation
+         -0.0030670580  (T)
 ```
 
 The first line is progress output that the CCSD solver prints to stdout.
@@ -367,7 +374,7 @@ Other members of the family use the same call shape:
 
 <!-- doctest -->
 ```python
-att   = ferric.run_attenuated_rimp2(water, bs_dz, aux, omega=0.420)  # Å⁻¹
+att   = ferric.run_attenuated_rimp2(water, bs_dz, aux, omega_ang=0.420)  # Å⁻¹
 scs   = ferric.run_scs_mp2(water, bs_dz, aux)
 sos   = ferric.run_laplace_sos_mp2(water, bs_dz, aux)
 oo    = ferric.run_oo_rimp2(water, bs_dz, aux)
@@ -410,7 +417,7 @@ matrices, `"davidson"` is matrix-free (an unconverged root raises), and
 `result.solver` and `result.residuals` report what ran. With `functional=...` it includes the
 `(ia|f_xc|jb)` exchange-correlation kernel; VV10 functionals are refused
 because their kernel is not built. A τ-only meta-GGA
-(SCAN, r2SCAN, TPSS, and hybrids such as TPSSh and M06-2X) defaults to a 150 × 434 grid; `result.grid` reports the
+(SCAN, r2SCAN, TPSS, and hybrids such as TPSSh and M06-2X) defaults to a 150 × 434 grid, as in `run_dft`; `result.grid` reports the
 grid the reference SCF and the kernel shared, and `result.certificate` lists it
 as `response-grid`. With no
 `functional`, it is CIS (`method="tda"`) or TDHF (`method="casida"`). Both
@@ -487,8 +494,6 @@ r = ferric.run_pdep_rpa(
     properties=True,
     c6_source="pdep",                     # "ts" (default), "pdep" or "mbd"
     c6_partition="becke",                 # unset: the source's default
-    df_j_aux="def2-universal-jkfit",      # the CLI's reference SCF is RI-JK
-    df_k_aux="def2-universal-jkfit",
 )
 r.alpha_tensor          # (3, 3) molecular static polarizability
 r.alpha_atomic          # (N, 3, 3) per-atom intrinsic Becke polarizability
@@ -511,11 +516,8 @@ and `c6_aniso` are per-atom-pair tensors that depend on the partition, and the
 partition-independent molecular value is `c6_molecular_iso`.
 
 For the same settings the arrays are bitwise the CLI's NPZ arrays, because
-both call one library function. "Same settings" includes the reference SCF:
-the CLI's `pdep-rpa` reference uses RI-JK on `def2-universal-jkfit` and a
-DF-guess pre-stage, while `run_pdep_rpa` uses exact J/K and no pre-stage unless
-`df_j_aux=` / `df_k_aux=` are passed, so a default Python run and a default CLI
-run differ at the SCF convergence level (about 5e-14 with tight thresholds).
+both call one library function. "Same settings" includes the reference SCF,
+whose J and K are exact by default in both.
 
 A property that fails is `None`, listed in `r.property_gaps`, and raised as a
 `RuntimeWarning` (the same text the CLI prints, e.g. a skipped TS C6). With
@@ -924,7 +926,7 @@ See [Constrained DFT](../methods/cdft.md) for a worked example.
 | Name | Purpose | CLI |
 |---|---|---|
 | `run_optimize` | Geometry optimization (basis by name). `method="scf"` (default): RHF/UHF/ROHF, RKS/UKS/ROKS with `xc=` (`reference=`, unset: by multiplicity), `dispersion=` as in `run_dft`, `df_j_aux` / `df_k_aux` as in `run_frequencies`; `method="rimp2"` (`auxbasis=`, `scf_jk="exact"`/`"rijk"`), `method="scs-mp2"` (as `"rimp2"`, plus `c_os=` / `c_ss=`, defaults 6/5 and 1/3), `method="oo-rimp2"` (`auxbasis=`, `scf_jk="exact"`/`"rijk"`, `oo_max_iter`, `oo_grad_conv`), `method="att-rimp2"` (as `"rimp2"`, plus `omega=` in Å⁻¹, erfc; or `att_operator="terfc"` with `r0=` in Å), `method="scs-mp2-2terfc"` (as `"rimp2"`, plus `r0_bonded=` / `r0_nonbonded=` in Å, defaults 0.75 / 1.05, and `c_os=` / `c_ss=`, defaults 1.27 / 4.05) and `method="pdep-rpa"` (`auxbasis=`, `rpa_gradient=`, `n_quad=`), closed shell; `"rimp2"`, `"scs-mp2"`, `"att-rimp2"` and `"scs-mp2-2terfc"` also on a UHF open shell (ROHF raises). A kwarg the method does not read raises. `run_optimize_uhf` is `reference="uhf"`. `solvent` / `pcm_lebedev_order` optimize on the IEF-PCM surface (`method="scf"`); `scf_warm_start=False` re-guesses every geometry's SCF instead of starting from the previous geometry's orbitals (`[optimize] scf_warm_start`); `coordinates="cartesian"` (default) or `"internal"` (redundant internal coordinates) sets the step coordinates for every method (`[optimize] coordinates`), and anything else raises `ValueError`; `coordinates="internal"` together with `point_charges=` or `external_field=` also raises `ValueError`, because fixed charges and a field exert a net force and torque that internal steps cannot follow (use `"cartesian"`; `solvent=` is fine); `initial_hessian="lindh"` (default) or `"simple"` and `trust_update="ratio"` (default) or `"fixed"` set the BFGS start and the trust-radius rule (`[optimize] initial_hessian`, `trust_update`). | `task = "optimize"` |
-| `run_frequencies` | Harmonic frequencies from the analytic Hessian (RHF, UHF, ROHF with exact J/K, or RI-J / RI-K) or finite differences of the analytic gradient; RHF/UHF/ROHF or their KS variants. Closed-shell KS and UKS (`reference="uhf"`) (LDA/GGA, pure or global hybrid) use the analytic moving-grid Hessian under the default `hessian="auto"` (explicitly: `hessian="analytic-moving-grid"`); other KS references use finite differences. `method="pdep-rpa"`, `"att-rimp2"`, `"rimp2"`, `"scs-mp2"`, `"scs-mp2-2terfc"` and `"oo-rimp2"` (`auxbasis=` required) difference the analytic gradient of that method centrally, as the CLI's `task = "frequencies"` does for those kinds; `att-rimp2` reads `omega=` (inverse Angstrom), `att_operator=` and `r0=` (Å), `scf_jk=`, `jk_auxbasis=` and `frozen_core=`; `rimp2` (UHF reference and unrestricted gradient when the molecule's multiplicity is above 1), `scs-mp2` (`c_os=`, `c_ss=`; likewise), `scs-mp2-2terfc` (`r0_bonded=`, `r0_nonbonded=`, `c_os=`, `c_ss=`; UHF when the multiplicity is above 1) and `oo-rimp2` (`oo_max_iter=`, `oo_grad_conv=`, `frozen_core` 0) read the same reference kwargs, with `oo-rimp2` closed shell only; `pdep-rpa` reads `rpa_gradient=`, `n_quad=`, `quadrature=` and `trunc_thresh=`; neither gives IR intensities. `scf_warm_start=True` (opt-in) starts every displaced SCF of a finite-difference Hessian from the reference geometry's orbitals (`[frequencies] scf_warm_start`); pair it with a tighter `scf_density_conv`. | `task = "frequencies"` |
+| `run_frequencies` | Harmonic frequencies from the analytic Hessian (RHF, UHF, ROHF with exact J/K, or RI-J / RI-K) or finite differences of the analytic gradient; RHF/UHF/ROHF or their KS variants. Closed-shell KS and UKS (`reference="uhf"`) (LDA/GGA, pure or global hybrid) use the analytic moving-grid Hessian under the default `hessian="auto"` (explicitly: `hessian="analytic-moving-grid"`); other KS references use finite differences. `method="pdep-rpa"`, `"att-rimp2"`, `"rimp2"`, `"scs-mp2"`, `"scs-mp2-2terfc"` and `"oo-rimp2"` (`auxbasis=`, omitted: the matched set) difference the analytic gradient of that method centrally, as the CLI's `task = "frequencies"` does for those kinds; `att-rimp2` reads `omega=` (inverse Angstrom), `att_operator=` and `r0=` (Å), `scf_jk=`, `jk_auxbasis=` and `frozen_core=`; `rimp2` (UHF reference and unrestricted gradient when the molecule's multiplicity is above 1), `scs-mp2` (`c_os=`, `c_ss=`; likewise), `scs-mp2-2terfc` (`r0_bonded=`, `r0_nonbonded=`, `c_os=`, `c_ss=`; UHF when the multiplicity is above 1) and `oo-rimp2` (`oo_max_iter=`, `oo_grad_conv=`, `frozen_core` 0) read the same reference kwargs, with `oo-rimp2` closed shell only; `pdep-rpa` reads `rpa_gradient=`, `n_quad=`, `quadrature=` and `trunc_thresh=`; neither gives IR intensities. `scf_warm_start=True` (opt-in) starts every displaced SCF of a finite-difference Hessian from the reference geometry's orbitals (`[frequencies] scf_warm_start`); pair it with a tighter `scf_density_conv`. | `task = "frequencies"` |
 | `run_xtb_energy_gradient` | GFN1/GFN2/GFN-FF energy and gradient (Hartree, Hartree/Bohr). Present in every build; raises `RuntimeError` unless the extension was built with the `xtb` cargo feature (libxtb on the loader path). | no CLI kind |
 | `run_xtb_optimize` | Geometry optimization on a GFN-xTB surface with the `run_optimize` BFGS driver; `max_steps` bounds geometry steps, `scc_max_iter` the SCC at each geometry, and an unconverged SCC raises. Certificate is `not graded`. | no CLI kind |
 | `run_xtb_frequencies` | Harmonic frequencies on a GFN-xTB surface: central differences of the xTB gradient (`6N` evaluations), shared mass-weighting and translation/rotation projection. | no CLI kind |
@@ -964,13 +966,13 @@ See [QM/MM](./qmmm.md) for a worked example.
 | Name | Purpose | CLI |
 |---|---|---|
 | `run_rimp2` | RI-MP2 on an RHF reference; UHF + unrestricted RI-MP2 when `multiplicity > 1` (`reference` says which). Exact by default; `local=`/`eps=` for the local approximation. `with_gradient=True` adds the analytic gradient (closed-shell exact RI-MP2 on an exact-J/K RHF). | `rimp2` |
-| `run_oo_rimp2` | Orbital-optimized RI-MP2 (level-shifted Newton + DIIS + Cayley rotation). Closed shell only; open-shell OO-RI-MP2 is CLI-only. `with_gradient=True` adds the analytic gradient (`frozen_core=0`, converged loop). | `oo-rimp2` |
+| `run_oo_rimp2` | Orbital-optimized RI-MP2 (level-shifted Newton + DIIS + Cayley rotation). UHF start and unrestricted OO-RI-MP2 when `multiplicity > 1` (`reference` says which). `with_gradient=True` adds the analytic gradient (closed shell, `frozen_core=0`, converged loop). | `oo-rimp2` |
 | `run_mp3` | MP3 on an RHF reference, with RI integrals. | `mp3` |
 | `run_attenuated_rimp2` | RI-MP2 with the erfc-attenuated operator; ω in Å⁻¹, default 0.420. | `att-rimp2` |
 | `run_terfc_rimp2` | RI-MP2 with the exact tempered-erfc operator at one cutoff `r0` (Å); needs the terfc tables. | — |
 | `run_scs_mp2` | Spin-component-scaled MP2 (defaults c_OS = 6/5, c_SS = 1/3). `relativistic="x2c1e"` for an X2C reference. | `scs-mp2` |
 | `run_scs_mp2_2terfc` | Dual-attenuated SCS-MP2(2terfc); needs the terfc tables. | `scs-mp2-2terfc` |
-| `run_mp2_v` | MP2-V: attenuated MP2 plus damped VV10 nonlocal correlation. | `mp2-v` |
+| `run_mp2_v` | MP2-V: attenuated MP2 plus damped VV10 nonlocal correlation; UHF when `multiplicity > 1` (with a warning: fitted on closed shells). | `mp2-v` |
 | `run_double_hybrid` | B2PLYP or DSD-PBEP86 double hybrid; UKS reference for `multiplicity > 1` or `unrestricted=True`; `dispersion="d3bj"` selects the kind's D3(BJ) set; the result carries a `certificate` (Proven). `kind="wb97x-l-v"` runs ωB97X-L-V (closed-shell; `lambda_` / `omega` override the published 0.6 and 0.1 Bohr⁻¹; `dispersion=` raises). | `b2plyp`, `dsd-pbep86`, `wb97x-l-v` |
 | `run_laplace_mp2` | Laplace-transform RI-MP2 (default 7 quadrature points). | `laplace-mp2` |
 | `run_laplace_sos_mp2` | Laplace-transform SOS-MP2, `E = c_os · E_OS`; MO, AO or AO-sparse formulations. UHF reference for `multiplicity > 1` (MO only). | `laplace-sos-mp2` |
@@ -988,8 +990,9 @@ See [QM/MM](./qmmm.md) for a worked example.
 `run_scs_mp2`, `run_scs_mp2_2terfc`, `run_mp2_v`, `run_laplace_mp2`,
 `run_laplace_sos_mp2` and `run_rs_mp2_rpa` take `scf_jk="exact"|"rijk"|"rijcosx"`
 and `jk_auxbasis=` to choose how the reference SCF builds J and K, and their
-results echo `scf_jk` and `jk_auxbasis`. The default is `"exact"`, except for
-`run_rs_mp2_rpa`, whose default is `"rijk"`. `run_oo_rimp2` and
+results echo `scf_jk` and `jk_auxbasis`. The default is `"exact"`.
+`run_optimize` and `run_frequencies` of these methods default to `"rijk"`. A
+fitted mode without `jk_auxbasis` uses the set matched to the orbital basis. `run_oo_rimp2` and
 `run_optimize(method="oo-rimp2")` accept `"exact"` and `"rijk"` (the orbital
 steps rebuild J/K on the reference's route) and raise on `"rijcosx"`. See
 [The MP2 family](../methods/mp2.md).
@@ -1035,13 +1038,14 @@ paths are closed shell.
 
 | Name | Purpose | CLI |
 |---|---|---|
-| `run_drpa` | dRPA@HF by the drCCD Riccati solve. Exact by default (equals the plasmon formula); `MemoryError` before the SCF when the exact solve cannot fit (use `run_pdep_rpa(..., trunc_thresh=0)`). `diis=` (default 8); `eps_rtol_factor=` (local only). The CLI's exact `drpa` takes the frequency route instead (no static eigensolve, 48 Gauss–Legendre points); the two agree to the quadrature and rounding error (4.3e-11 Ha on n-hexane / cc-pVDZ). | `drpa` (`[local]` for the local scheme) |
+| `run_drpa` | dRPA@HF by the drCCD Riccati solve. Exact by default (equals the plasmon formula); `MemoryError` before the SCF when the exact solve cannot fit (use `run_pdep_rpa(..., trunc_thresh=0)`). `diis=` (default 8); `eps_rtol_factor=` (local only). The CLI's exact `drpa` takes the frequency route instead (no static eigensolve, 20 points of the elliptic rule); the two agree to rounding and the Riccati residual. | `drpa` (`[local]` for the local scheme) |
 | `run_drpa_scan` | The local dRPA over a list of `eps` values, sharing one SCF and localization; each dict carries `"local"`. | `drpa` + `[local] eps_sweep` |
 | `run_linlccd` | Linearized ladder CCD, `variant` = `"hh"` (default), `"drivers-only"`, `"full"`. Exact by default. | `linlccd` |
 
 ### Coupled cluster
 
-All use RI integrals from the `auxbasis` argument. The reference is RHF; for a
+All use RI integrals from `auxbasis` (omitted: the set matched to the orbital
+basis). The reference is RHF; for a
 molecule with `multiplicity > 1`, `run_ccsd` and `run_ccsd_t` run the
 spin-blocked UCCSD and UCCSD(T) on UHF, and the others refuse it.
 
@@ -1065,16 +1069,17 @@ All start from the canonical exact-J/K RHF orbitals of a closed-shell molecule.
 |---|---|---|
 | `run_casci` | CAS-CI, lowest root of the `(n_alpha, n_beta)` sector; `compute_rdms=True` returns the RDMs. | library only |
 | `run_casscf` | Two-step CASSCF; `casscf_grad_tol`, `casscf_energy_tol`, `casscf_max_iter`, `casscf_max_step`, `casscf_optimizer`, `casscf_integrals`, `casscf_integral_thresh`, `canonicalize`. Returns a `CasScfResult` with a `certificate`. | `casscf` |
+| `canonical_orbitals` | Canonical orbitals and energies of one Fock block, degenerate orbitals along the molecule's symmetry axes, as CASSCF and SC-NEVPT2 form them. | |
 | `run_nevpt2` | Strongly contracted NEVPT2 on a CASSCF (`reference="casscf"`) or CAS-CI (`"casci"`) reference, closed-shell active space (`n_alpha = n_beta`). Returns a `Nevpt2Result` with the eight class `energies`. | `nevpt2` |
 
 ### RPA, GW and excited states
 
 | Name | Purpose | CLI |
 |---|---|---|
-| `run_pdep_rpa` | Direct RPA correlation energy by PDEP (projective dielectric eigenpotentials); accepts point charges, field and solvent. `properties=True` / `export_npz=` add the CLI's `[rpa]` property bundle (polarizabilities, per-atom and charge-transfer α, C6, charges, ESP, field, NPZ); `export_eigpot_prefix=` writes eigenpotential cubes. Closed shell only; open-shell U-PDEP-RPA is CLI-only. `with_gradient=True` adds the analytic nuclear gradient of the total energy (`result.gradient()`, `(natoms, 3)` Hartree/Bohr, as `run_rimp2`): full-rank dense Coulomb RPA on an exact RHF reference, so an unset `trunc_thresh` is 0 and an unset `scf_density_conv` is 1e-9; a nonzero `trunc_thresh`, `chi0_sparsity`, `k_builder="cosx"`, `df_j_aux` / `df_k_aux`, point charges, field, solvent, the property keys, `run_diagnostics` and an open shell raise `ValueError` before the SCF. | `pdep-rpa` |
+| `run_pdep_rpa` | Direct RPA correlation energy by PDEP (projective dielectric eigenpotentials); accepts point charges, field and solvent. `properties=True` / `export_npz=` add the CLI's `[rpa]` property bundle (polarizabilities, per-atom and charge-transfer α, C6, charges, ESP, field, NPZ); `export_eigpot_prefix=` writes eigenpotential cubes. Closed shell only; `run_u_pdep_rpa` is the open shell. The defaults are full rank on the 20-point elliptic frequency grid. `with_gradient=True` adds the analytic nuclear gradient of the total energy (`result.gradient()`, `(natoms, 3)` Hartree/Bohr, as `run_rimp2`): full-rank dense Coulomb RPA on an exact RHF reference, so an unset `scf_density_conv` is 1e-9; a nonzero `trunc_thresh`, `chi0_sparsity`, `k_builder="cosx"`, `df_j_aux` / `df_k_aux`, point charges, field, solvent, the property keys, `run_diagnostics` and an open shell raise `ValueError` before the SCF. | `pdep-rpa` |
 | `run_rs_mp2_rpa` | Range-separated SR-MP2 + LR-RPA (`formulation` = `"delta-lr"` or `"coupled-rings"`; ω in Å⁻¹; a list for `omega` or `formulation` returns a list of results from one SCF). | `rs-mp2-rpa` |
-| `run_gw` | Closed-shell G0W0 / COHSEX / evGW0 / evGW on an RHF or RKS reference. | `gw` |
-| `run_u_gw` | Open-shell GW variants on a UHF/UKS or ROHF reference. | `gw` with multiplicity > 1 |
+| `run_gw` | Closed-shell G0W0 / COHSEX / evGW0 / evGW on an RHF or RKS reference. The defaults are full rank and Gauss–Legendre `n_quad=48` at `u0=1`; `n_quad` alone runs at `u0=0.5`. | `gw` |
+| `run_u_gw` | Open-shell GW variants on a UHF/UKS or ROHF reference. `scf_mom_after_iter=` pins the occupations of the UHF or ROHF solve from that iteration on (default: no pinning). | `gw` with multiplicity > 1 |
 | `run_bse_tda` | BSE-TDA singlet excitation energies on a closed-shell RHF reference; `xc=` starts from a KS reference (G0W0@KS, ungraded); `solver="davidson"` is the matrix-free solver for large molecules; `solvent=` adds the IEF-PCM response term (local-field part only, ungraded; `pcm_state_specific=True` also puts the solvent in the quasiparticle energies and the direct term, ungraded). | `bse-tda` |
 | `run_bse_full` | Full (non-Tamm-Dancoff) BSE singlets: `run_bse_tda`'s quasiparticles and static W with the B block, Casida form. Ungraded certificate (`bse`); `xc=` and `solver=` as for `run_bse_tda`. | — |
 | `run_tdhf_static_polarizability` | RPAx@KS static (ω = 0) polarizability on a closed-shell KS reference. | `tdhf-static-polarizability` |

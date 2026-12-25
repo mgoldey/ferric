@@ -752,6 +752,7 @@ fn solve_uhf_impl_recorded(
     r.precision = probe.finish(ferric_core::gpu::provenance::SCF_KERNELS);
     r.xc = xc;
     r.relativistic = config.relativistic;
+    r.xc_grids = crate::ks_gradient::KsGradGrids::record(config);
     Ok(r)
 }
 
@@ -851,7 +852,7 @@ fn solve_uhf_impl(
         crate::driver::xc_plan(xc_contrib.as_deref()),
     )?;
     crate::driver::refuse_exact_sr(&env, "unrestricted (UHF/UKS) SCF")?;
-    let rsh_response = crate::driver::rsh_response(&env, k_mix);
+    let rsh_response = crate::driver::rsh_response((ctx, prep), &env, k_mix);
     let n = prep.nbasis();
     let (nocc_a, nocc_b) = uhf_nocc(mol)?;
     // Canonical orthogonalizer X (n × m): drops eigenvectors of S below
@@ -881,8 +882,7 @@ fn solve_uhf_impl(
     let coulomb_op = bounds.op;
     // The J/K route: one decision for all three solvers
     // (`fock_assembly::resolve_jk_route`, whose module doc tabulates every
-    // case). The open-shell solvers fit only over a NAMED aux basis (no auto
-    // default), J fits for a range-separated hybrid exactly as for any
+    // case). J fits for a range-separated hybrid exactly as for any
     // other functional, and with `k_builder = "cosx"` COSX replaces the
     // ω = 0 DF-K (a named `df_k_aux` alongside it is refused).
     let jk_route = crate::fock_assembly::resolve_jk_route(
@@ -891,7 +891,6 @@ fn solve_uhf_impl(
             functional: xc_contrib.is_some(),
             k_mix,
         },
-        Spin::Unrestricted,
     )?;
     let (df_j, df_k, df_jk_route) = crate::driver::build_df_fitters(
         &mut phases,
@@ -906,7 +905,7 @@ fn solve_uhf_impl(
     )?;
     // ── Pluggable exchange builder ("link" / "cosx") ────────────────────────
     // Same semantics, warnings and hard errors as `solve_rhf` (shared helper —
-    // see `fock_assembly::resolve_k_builder`). ONE builder instance serves
+    // see `fock_assembly::JkRoute::construct_k`). ONE builder instance serves
     // BOTH spins: LinK's density-pair list is density-dependent, so
     // `build_open_shell_pluggable_k` calls `update_density(D_σ)` immediately
     // before each `build(D_σ)` — per-spin lists, not one list from D_α + D_β
@@ -914,16 +913,7 @@ fn solve_uhf_impl(
     // no density state at all. Only consumed on the non-DF, ω = 0,
     // exact-exchange path — exactly where the combined `DirectJK` would
     // otherwise run; J then comes from `DirectJ`.
-    let pluggable_k_kind = crate::fock_assembly::resolve_k_builder(
-        config.k_builder,
-        df_j.is_some(),
-        jk_route.k_df_routed,
-        df_k.is_some(),
-        need_k,
-        k_mix.omega,
-    );
-    let pluggable_k_kind =
-        crate::fock_assembly::narrow_k_builder_to_supported(pluggable_k_kind, need_k, k_mix.omega);
+    let pluggable_k_kind = jk_route.construct_k(config.k_builder);
     // `LinkBound::SchwarzRef` applies whichever refinement the caller's
     // `bounds` carries — CSB (Eq. (8) of Thompson & Ochsenfeld, JCP 147,
     // 144101 (2017)) for a `csb_m` table, the non-rigorous CSAM estimate for a
@@ -1576,6 +1566,7 @@ impl UhfState {
             &mut jk.cosx_sched,
             UhfIterGradients {
                 iter,
+                last: self.mon.is_last(config, (iter, config.max_iter), err_max),
                 sig,
                 err_max,
                 err: [&self.err_a, &self.err_b],
@@ -1599,8 +1590,15 @@ impl UhfState {
                 return Ok(UhfGate::Redo);
             }
         };
-        crate::driver::bail_if_diverged_or_stalled(&mut self.mon, (energy, err_max, iter), config)?;
+        crate::driver::bail_if_diverged_or_stalled(
+            &mut self.mon,
+            (energy, err_max, iter),
+            config,
+            conv_exit.is_some(),
+        )?;
         Ok(if iter > 1 && conv_exit.is_some() {
+            let (report, root) = (self.last_report.as_mut(), inp.ctx.is_root());
+            crate::density_target::note_accepted(config, report, root);
             UhfGate::Converged(swapped)
         } else {
             UhfGate::Iterate
@@ -1776,6 +1774,7 @@ impl UhfState {
         );
         Ok(ScfResult {
             pcm: inp.config.pcm.clone(),
+            xc_grids: None,
             guess_basis: None,
             spin: Spin::Unrestricted,
             energy,
@@ -1834,6 +1833,7 @@ impl UhfState {
         let density_total = &self.d_a + &self.d_b;
         ScfResult {
             pcm: inp.config.pcm.clone(),
+            xc_grids: None,
             guess_basis: None,
             spin: Spin::Unrestricted,
             energy: self.mon.prev_e,
@@ -2348,10 +2348,7 @@ fn uks_fxc_response<'s>(
     let name = config.xc.as_deref().expect("xc_contrib implies Some(xc)");
     // Evaluated only on the dense fallback (it reads this process's RSS).
     let budget = || {
-        let main = config
-            .dft_grid
-            .clone()
-            .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+        let main = crate::ks_gradient::KsGradGrids::from_config(config).main;
         let needed = fxc_kernel_duplicate_bytes(prep.nbasis(), mol.atoms.len(), &main);
         (needed, crate::rohf::fxc_no_pool_budget(config))
     };
@@ -2575,6 +2572,8 @@ const SWAP_GRADIENT_FLOOR: f64 = 1e-6;
 /// One iteration's inputs to [`UhfExitGate::decide`].
 struct UhfIterGradients<'a> {
     iter: usize,
+    /// The solve ends with this iteration if the gate does not accept it.
+    last: bool,
     sig: crate::rhf::ConvergenceSignals,
     /// max over spins of |F_σD_σS − SD_σF_σ| (AO basis, pre-DIIS).
     err_max: f64,
@@ -2698,7 +2697,10 @@ impl UhfExitGate {
         announce: bool,
         report: &mut Option<crate::result::ConvergenceReport>,
     ) -> (Option<ScfExit>, bool) {
-        let (econv, dconv) = (config.energy_conv, config.density_conv);
+        let (econv, dconv) = (
+            config.energy_conv,
+            crate::density_target::in_force(config, it.last),
+        );
         let prev_err_max = self
             .prev_err_max
             .replace(it.err_max)
@@ -3681,6 +3683,7 @@ mod tests {
             &mut None,
             UhfIterGradients {
                 iter: 12,
+                last: false,
                 sig: signals(2.4e-12, 3.4e-8),
                 err_max: 0.136,
                 err: [&err, &err],
@@ -3727,6 +3730,7 @@ mod tests {
                 &mut None,
                 UhfIterGradients {
                     iter,
+                    last: false,
                     sig: signals(1e-9, 1.0),
                     err_max: 1e-9,
                     err: [&err, &err],
@@ -4097,6 +4101,7 @@ mod tests {
                 &mut None,
                 UhfIterGradients {
                     iter,
+                    last: false,
                     sig,
                     err_max,
                     err: [&err, &err],

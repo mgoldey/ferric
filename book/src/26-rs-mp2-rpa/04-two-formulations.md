@@ -23,7 +23,7 @@ The plan:
 |---|---|
 | Rust | `ferric-rpa/src/rs_mp2_rpa.rs::{rs_mp2_lr_rpa,RsMp2RpaFormulation,RsMp2RpaConfig,RsMp2RpaResult}` |
 | CLI | `method.kind = "rs-mp2-rpa"` with `[mp2] formulation`, `omega`, `attenuator`, `r0`, `terf_omega`, `frozen_core`, `auxbasis` (`examples/water-rs-mp2-rpa.toml`) |
-| Python | `run_rs_mp2_rpa(mol, basis_set, auxbasis, omega=, formulation=, attenuator=, r0=, terf_omega=, frozen_core=)` |
+| Python | `run_rs_mp2_rpa(mol, basis_set, auxbasis, omega_ang=, formulation=, attenuator=, r0=, terf_omega=, frozen_core=)` |
 
 ## The energies {#two-formulations-energies}
 
@@ -320,9 +320,8 @@ benchmark yet says whether it helps or hurts accuracy.
 - **The Laplace $\chi_0$ backend with B and terf.** The signed route
   implements one $\chi_0$: dense, with the exact energy denominator at each
   frequency.
-- **The Boys-screened $\chi_0$ with B and terf**, including an `Auto`
-  sparsity that resolves to it for a molecule with at least the cutoff
-  number of atoms. The signed route has no screened build.
+- **The Boys-screened $\chi_0$ with B and terf.** The signed route has no
+  screened build.
 - **The inverse dielectric with B and terf** (`need_inv_dielectric_freq`).
   The signed route returns only the per-frequency energy summands.
 - **A nonpositive determinant** at any frequency, in
@@ -342,8 +341,8 @@ the caller set it, `reason` gives the cause and the supported alternative
 triggers each on a closed-shell reference, and truncation also on an
 open-shell one, and shows that erf
 with B and terf with T take the same options. T with terf needs none of them:
-its dRPA energies use Coulomb and terfc. The CLI reads only `trunc_thresh` from
-`[rpa]` for `rs-mp2-rpa`, and `run_rs_mp2_rpa` exposes no dRPA option, so the
+its dRPA energies use Coulomb and terfc. The CLI reads `trunc_thresh`
+and the grid keys (`n_quad`, `quadrature`, `u0`) from `[rpa]` for `rs-mp2-rpa`; the
 others are reachable from Rust through `RsMp2RpaConfig::drpa` only. The Python
 binding maps `Unsupported` to `NotImplementedError`.
 
@@ -415,8 +414,7 @@ third order for any fit.
 ## A run on water {#two-formulations-run}
 
 Water in cc-pVDZ, both formulations and both attenuators at their defaults,
-from the `18375bead` build. `run_rs_mp2_rpa` uses RI-JK for the reference by
-default; `scf_jk="exact"` gives the exact-J/K reference the anchors use. The
+from the `4cd32d995` build, on the exact-J/K reference the anchors use. The
 `os.environ` line points at the repository's `terf-tables/`:
 
 ```python
@@ -440,10 +438,10 @@ for att in ("erf", "terf"):                    # erf at omega = 0.420 A^-1; terf
 ```text
 erf   E_MP2[C] = -0.20403346  E_MP2[lr] = -0.00014733  2E_OS[lr] = -0.00019046
       B: E_dRPA[lr] = -0.00018798  E_c = -0.20403098  naive A = -0.19883623
-      T: dRPA[C] - 2E_OS[C] = 0.07365746  dRPA[sr] - 2E_OS[sr] = 0.07149869  E_c = -0.20187469
+      T: dRPA[C] - 2E_OS[C] = 0.07366088  dRPA[sr] - 2E_OS[sr] = 0.07150210  E_c = -0.20187468
 terf  E_MP2[C] = -0.20403346  E_MP2[lr] = -0.00000244  2E_OS[lr] = -0.00000318
       B: E_dRPA[lr] = -0.00000318  E_c = -0.20403345  naive A = -0.20407882
-      T: dRPA[C] - 2E_OS[C] = 0.07365746  dRPA[sr] - 2E_OS[sr] = 0.07373603  E_c = -0.20411203
+      T: dRPA[C] - 2E_OS[C] = 0.07366088  dRPA[sr] - 2E_OS[sr] = 0.07373945  E_c = -0.20411203
 ```
 
 With erf, B lies 2.48 µHa above MP2 and T 2.16 mHa above it; the naive
@@ -465,8 +463,9 @@ Coulomb one.
 | `frozen_core` | integer | 0 | applied to every MP2 and dRPA call |
 
 The dRPA runs at full rank by default (`RsMp2RpaConfig::drpa`, a
-`PdepRpaConfig` with `trunc_thresh = 0`). The CLI reads only `trunc_thresh`
-from `[rpa]`; the Python entry point exposes no dRPA option. The choice of
+`PdepRpaConfig` with `trunc_thresh = 0`). Every dRPA term runs on the elliptic
+grid of section @sec:quadratures-elliptic, built once from the orbital energies.
+The CLI reads `trunc_thresh`, `n_quad`, `quadrature` and `u0` from `[rpa]`. The choice of
 $\omega$ is not benchmarked, and the CLI prints a notice saying so. The
 validation page says the same in more detail: ACONF ties RI-MP2 at
 $\omega \le 0.3$ Å$^{-1}$, and the aug-cc-pVTZ criterion was met only
@@ -591,7 +590,8 @@ RHF reference; the open-shell row of that page is an anchor, outside the
 The grade covers an RHF reference with exact J and K, the erf attenuator at
 the default $\omega$, either formulation, frozen core 0, `trunc_thresh` 0 or
 below, the dense eigensolver, the dense $\chi_0$ backend and sparsity, and
-Gauss–Legendre quadrature with $u_0 = 0.5$ and 20 or 40 points. Runs with
+either the default elliptic grid or Gauss–Legendre with $u_0 = 0.5$ and 20 or 40
+points. Runs with
 PDEP truncation (`trunc_thresh` above 0) are outside this scope.
 The terf split is checked by its limits and, for B's long range, by the
 Ne$_2$ comparison of section @sec:two-formulations-terf-sign; the grade does

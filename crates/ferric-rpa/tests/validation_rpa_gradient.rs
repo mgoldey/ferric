@@ -105,6 +105,9 @@ const TOL_ENUC: f64 = 1e-9;
 const TOL_E_RHF: f64 = 1e-11;
 // E_c (40- and 6-point): 9.2e-13 (distorted CH4; H2O and NH3 are below 1.5e-13).
 const TOL_E_C: f64 = 5e-12;
+// The 40-point Gauss-Legendre energies against the plasmon formula: up to
+// 9.3e-10 Ha (distorted H2O). The default elliptic rule is compared with them.
+const GL40_ERROR: f64 = 2e-9;
 // E_tot from total_rpa_gradient's own SCF: 2.3e-12.
 const TOL_E_TOT_LIB: f64 = 2e-11;
 // Same 3-point stencil and h on both surfaces: 1.9e-9 Ha/Bohr.
@@ -269,6 +272,14 @@ fn load_system(system: &str) -> Sys {
     }
 }
 
+/// [`rpa_cfg`] on the default frequency quadrature.
+fn default_cfg() -> PdepRpaConfig {
+    PdepRpaConfig {
+        quadrature: QuadratureConfig::elliptic_default(),
+        ..rpa_cfg(N_QUAD, 0)
+    }
+}
+
 /// Full rank (trunc 0: the default eigensolver is one dense eigh keeping every mode),
 /// Gauss–Legendre with PySCF's map.
 fn rpa_cfg(n_quad: usize, frozen_core: usize) -> PdepRpaConfig {
@@ -402,6 +413,14 @@ fn energy_case(system: &str) {
         num_ctx(&sys.r, "/energy/e_c", &ctx),
         TOL_E_C,
     );
+    let (_, e_c_default) = own_energy(&sys, &sys.mol, &default_cfg());
+    check_close(
+        &ctx,
+        "E_c (default quadrature)",
+        e_c_default,
+        num_ctx(&sys.r, "/energy/e_c", &ctx),
+        TOL_E_C + GL40_ERROR,
+    );
     let (_, e_c6) = own_energy(&sys, &sys.mol, &rpa_cfg(N_QUAD_COARSE, 0));
     check_close(
         &ctx,
@@ -452,6 +471,14 @@ fn gradient_vs_pyscf_case(system: &str) {
         TOL_G_FD5,
     );
     translation_invariance(&ctx, &g);
+    let (_, g_default) = lib_gradient(&sys, &default_cfg());
+    check_grad(
+        &ctx,
+        "default quadrature vs PySCF 5-pt FD",
+        &g_default,
+        &fd(FD5_PRIMARY, "total"),
+        TOL_G_FD5,
+    );
     // Controls: the reference distinguishes the two wrong quantities a total
     // gradient could silently be.
     assert_grad_misses(

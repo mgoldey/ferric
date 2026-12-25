@@ -114,9 +114,11 @@ def _zero_hook(d):
 def test_hooked_run_dft_continues_the_ladder():
     # max_iter caps rung 0 only; rung 1 (ADIIS, 60 iterations) converges.
     mol, bs, _ = _water("sto-3g")
-    assert ferric.run_dft(mol, bs, functional="PBE", **TIGHT).iterations > 3
+    # A hooked SCF has no DF-guess pre-stage: the same start for both.
+    start = {"df_guess": False}
+    assert ferric.run_dft(mol, bs, functional="PBE", **start, **TIGHT).iterations > 3
     kw = {"functional": "PBE", "max_iter": 3, **TIGHT}
-    plain = ferric.run_dft(mol, bs, **kw)
+    plain = ferric.run_dft(mol, bs, **start, **kw)
     hooked = ferric.run_dft(mol, bs, fock_hook=_zero_hook, **kw)
     assert hooked.converged
     assert hooked.iterations == plain.iterations

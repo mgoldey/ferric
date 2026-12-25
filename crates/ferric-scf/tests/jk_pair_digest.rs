@@ -712,14 +712,15 @@ fn consumers(digest: Option<JkDigest>) -> Consumers {
             .with_density_conv(1e-8)
             .with_gc_rotation(GcRotate::Off);
         cfg.xc = Some(xc.into());
-        // Four-centre J (a functional defaults to RI-JK); four-centre K for
-        // PBE0 (the range-separated SCF builds its K by RI-K only, but its
-        // Z-vector's response K is four-centre, on fresh bounds per
-        // operator).
+        // Four-centre J, and K for PBE0. The range-separated SCF fits its K
+        // here; its Z-vector's response K is four-centre, on fresh bounds per
+        // operator.
         cfg.df_j_aux = Some(ferric_scf::options::AuxBasis::Off);
-        if xc == "PBE0" {
-            cfg.df_k_aux = Some(ferric_scf::options::AuxBasis::Off);
-        }
+        cfg.df_k_aux = Some(if xc == "PBE0" {
+            ferric_scf::options::AuxBasis::Off
+        } else {
+            ferric_scf::options::AuxBasis::default_jk()
+        });
         cfg.eri = EriMode::Direct;
         cfg.jk_digest = digest;
         let res = probed(|| solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap());
@@ -831,6 +832,8 @@ fn align_phases_aligns_every_component() {
 fn child_bits() -> Vec<(u64, String)> {
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["child_prints_unset_config_bits", "--exact", "--nocapture"])
+        // With RUST_TEST_THREADS=1 libtest prints the test name on the line read here.
+        .env_remove("RUST_TEST_THREADS")
         .env(CHILD, "1")
         .env("FERRIC_JK_DIGEST", "legacy")
         .output()

@@ -315,6 +315,7 @@ impl RitzPairs {
         DavidsonOutcome {
             vectors: self.columns(dim),
             eigenvalues: Array1::from(self.eigenvalues),
+            nonpositive: self.below_floor,
             residuals: self.residuals,
             iterations: self.iterations,
             products: self.products,

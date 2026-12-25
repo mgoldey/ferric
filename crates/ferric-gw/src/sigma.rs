@@ -25,7 +25,7 @@
 //! Padé continued-fraction model (`crate::pade::PadeCF`) on the sampled
 //! values and evaluate at real ω = ε^QP_m via Newton iteration.
 
-use crate::cohsex::{project_b_into_pdep, sigma_x_diag};
+use crate::cohsex::{projection, sigma_x_diag};
 use crate::contour::{
     ContourChannel, ContourScreen, RealFreqScreening, ScreeningChannel, StateContour,
 };
@@ -35,7 +35,7 @@ use crate::w_pdep;
 use crate::{GwConfig, GwResult};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
-use ferric_rpa::PdepRpaResult;
+use ferric_rpa::{DielectricNodes, PdepRpaResult};
 use ferric_scf::ScfResult;
 
 /// How wide the QP sweep may fan out, and the charge for its per-worker
@@ -264,10 +264,10 @@ impl ScreenedCache {
         label: &'static str,
         rows: &[usize],
         m_proj: &ndarray::Array3<f64>,
-        inv_diel_freq: &[Array2<f64>],
+        inv_diel_freq: &dyn DielectricNodes,
     ) -> Result<Option<Self>, FerricError> {
         let n_act = m_proj.shape()[2];
-        let n_quad = inv_diel_freq.len();
+        let n_quad = inv_diel_freq.n_nodes();
         let bytes = crate::budget::screened_cache_bytes(rows.len(), n_act, n_quad);
         let what = format!(
             "GW screened-element cache ({} x {n_act}x{n_quad})",
@@ -285,7 +285,7 @@ impl ScreenedCache {
             return Ok(None);
         };
         let timer = crate::timing::SweepTimer::start(label);
-        let w_nk = screened_rows_timed(batch, rows, m_proj, inv_diel_freq);
+        let w_nk = screened_rows_timed(batch, rows, m_proj, inv_diel_freq)?;
         timer.end();
         Ok(Some(Self {
             w_nk,
@@ -448,11 +448,15 @@ pub(crate) fn fermi_level(eps_act: &[f64], n_occ_act: usize) -> f64 {
 /// Public as a stable test hook: it lets a validation test compare Σ_c on the
 /// imaginary axis directly against an external code, with no Padé in between
 /// (`tests/validation_gw.rs`). Its signature is part of that contract.
+///
+/// # Panics
+///
+/// A node of W on scratch disk cannot be read.
 pub fn sigma_c_at_z(
     m_idx: usize,
     z: Complex64,
     m_proj: &ndarray::Array3<f64>,
-    inv_diel_freq: &[Array2<f64>], // length N_quad, each (M, M): W̃_d(iω_k) = ε̃⁻¹ − I
+    inv_diel_freq: &dyn DielectricNodes, // N_quad nodes, each (M, M): W̃_d(iω_k) = ε̃⁻¹ − I
     quad_weights: &[f64],
     quad_freqs: &[f64],
     eps_act: &[f64],
@@ -471,7 +475,8 @@ pub fn sigma_c_at_z(
     // summation order differs from a nested scalar loop (BLAS vs nested-scalar), so
     // the two agree to machine precision, not bit-identically.
     // w_nk[(n, k)] = screened element W_{mn}(iω_k), real.
-    let w_nk = screened_elements(m_idx, m_proj, inv_diel_freq);
+    let w_nk =
+        screened_elements(m_idx, m_proj, inv_diel_freq).expect("a node of W could not be read");
     sigma_c_from_screened(z, &w_nk, quad_weights, quad_freqs, eps_act)
 }
 
@@ -509,15 +514,15 @@ fn sigma_c_from_screened(
 /// Screened matrix elements `W_{mn}(iω_k) = Mᵀ_{mn} · W̃_d(iω_k) · M_{mn}` for
 /// every active `n` and every matrix in `w_tilde`: [`screened_elements_rows`]
 /// of the one state `m_idx`, charged by the caller
-/// ([`crate::budget::qp_worker_scratch_bytes`]). Returns `(n_act, w_tilde.len())`.
+/// ([`crate::budget::qp_worker_scratch_bytes`]). Returns `(n_act, n_nodes)`.
 pub(crate) fn screened_elements(
     m_idx: usize,
     m_proj: &ndarray::Array3<f64>,
-    w_tilde: &[Array2<f64>],
-) -> Array2<f64> {
-    screened_rows_by(1, &[m_idx], m_proj, w_tilde)
+    w_tilde: &dyn DielectricNodes,
+) -> Result<Array2<f64>, FerricError> {
+    Ok(screened_rows_by(1, &[m_idx], m_proj, w_tilde)?
         .pop()
-        .expect("one state in, one out")
+        .expect("one state in, one out"))
 }
 
 /// States per batch of [`screened_elements_rows`]: as many as give 16 column
@@ -574,7 +579,7 @@ fn admit_screened_batch(
 }
 
 /// `screened_elements` for the `m_proj` rows `rows` at once, one
-/// `(n_act, w_tilde.len())` per row in order.
+/// `(n_act, n_nodes)` per row in order.
 ///
 /// `V = [M[:, r, :] for r in rows]` is gathered once as one
 /// `(m_modes, n_rows·n_act)` matrix, and each frequency is ONE GEMM
@@ -598,21 +603,22 @@ fn admit_screened_batch(
 /// plus the result.
 ///
 /// # Errors
-/// [`FerricError::MemoryExhausted`] when the pool does not hold one state.
+/// [`FerricError::MemoryExhausted`] when the pool does not hold one state;
+/// a failed read of a node on scratch disk.
 pub fn screened_elements_rows(
     rows: &[usize],
     m_proj: &ndarray::Array3<f64>,
-    w_tilde: &[Array2<f64>],
+    w_tilde: &dyn DielectricNodes,
 ) -> Result<Vec<Array2<f64>>, FerricError> {
     let (m_modes, n_act) = (m_proj.shape()[0], m_proj.shape()[2]);
-    let shape = (m_modes, n_act, w_tilde.len());
+    let shape = (m_modes, n_act, w_tilde.n_nodes());
     let (batch, _charge) = admit_screened_batch(shape, rows.len()).ok_or_else(|| {
-        let one = crate::budget::screened_batch_bytes(m_modes, 1, n_act, w_tilde.len());
+        let one = crate::budget::screened_batch_bytes(m_modes, 1, n_act, w_tilde.n_nodes());
         FerricError::MemoryExhausted(format!(
             "GW screened elements: one state needs {one} bytes, more than the memory pool has free"
         ))
     })?;
-    Ok(screened_rows_by(batch, rows, m_proj, w_tilde))
+    screened_rows_by(batch, rows, m_proj, w_tilde)
 }
 
 /// [`screened_elements_rows`] in batches of `batch` states, uncharged.
@@ -620,10 +626,10 @@ fn screened_rows_by(
     batch: usize,
     rows: &[usize],
     m_proj: &ndarray::Array3<f64>,
-    w_tilde: &[Array2<f64>],
-) -> Vec<Array2<f64>> {
+    w_tilde: &dyn DielectricNodes,
+) -> Result<Vec<Array2<f64>>, FerricError> {
     let (m_modes, n_act) = (m_proj.shape()[0], m_proj.shape()[2]);
-    let n_quad = w_tilde.len();
+    let n_quad = w_tilde.n_nodes();
     let mut out = Vec::with_capacity(rows.len());
     for chunk in rows.chunks(batch.max(1)) {
         let ncols = chunk.len() * n_act;
@@ -635,8 +641,10 @@ fn screened_rows_by(
         let mut w = Array2::<f64>::zeros((ncols, n_quad));
         let mut wv = Array2::<f64>::zeros((m_modes, ncols));
         let mut col = Array1::<f64>::zeros(ncols);
-        for (k, wt) in w_tilde.iter().enumerate() {
+        for k in 0..n_quad {
+            let wt = w_tilde.node(k)?;
             ferric_core::linalg::par_gemm_into(1.0, &wt.view(), &v.view(), 0.0, wv.view_mut());
+            drop(wt);
             col.fill(0.0);
             for (v, wv) in v.rows().into_iter().zip(wv.rows()) {
                 ndarray::Zip::from(&mut col)
@@ -653,7 +661,7 @@ fn screened_rows_by(
             );
         }
     }
-    out
+    Ok(out)
 }
 
 /// `ln(1e6)`: where `n·ln ρ(x0)` exceeds it, [`ProductQuadrature`] uses the
@@ -844,15 +852,20 @@ impl ProductQuadrature {
 /// partial fractions cancel), and each Cauchy-type integral is done exactly
 /// for the interpolant ([`ProductQuadrature`]). A frequency-independent W
 /// gives `(π/2)·sgn(Re a)` exactly (the COHSEX limit) at any grid.
+///
+/// # Panics
+///
+/// A node of W on scratch disk cannot be read.
 pub fn sigma_c_at_z_product(
     m_idx: usize,
     z: Complex64,
     m_proj: &ndarray::Array3<f64>,
-    inv_diel_freq: &[Array2<f64>],
+    inv_diel_freq: &dyn DielectricNodes,
     pq: &ProductQuadrature,
     eps_act: &[f64],
 ) -> Complex64 {
-    let w_nk = screened_elements(m_idx, m_proj, inv_diel_freq);
+    let w_nk =
+        screened_elements(m_idx, m_proj, inv_diel_freq).expect("a node of W could not be read");
     sigma_c_product_from_screened(z, &w_nk, pq, eps_act)
 }
 
@@ -915,12 +928,12 @@ pub(crate) fn sigma_c_at_nodes(
     m_loc: usize,
     z_nodes: &[Complex64],
     m_proj: &ndarray::Array3<f64>,
-    inv_diel_freq: &[Array2<f64>],
+    inv_diel_freq: &dyn DielectricNodes,
     (quad_weights, quad_freqs): (&[f64], &[f64]),
     eps_prop: &[f64],
     product: Option<&ProductQuadrature>,
 ) -> Vec<Complex64> {
-    let w_nk = screened_elements_timed(m_loc, m_proj, inv_diel_freq);
+    let w_nk = screened_elements_timed(m_loc, m_proj, inv_diel_freq).expect("W in memory");
     sigma_c_at_nodes_from_screened(
         &w_nk,
         z_nodes,
@@ -935,8 +948,8 @@ fn screened_rows_timed(
     batch: usize,
     rows: &[usize],
     m_proj: &ndarray::Array3<f64>,
-    inv_diel_freq: &[Array2<f64>],
-) -> Vec<Array2<f64>> {
+    inv_diel_freq: &dyn DielectricNodes,
+) -> Result<Vec<Array2<f64>>, FerricError> {
     use crate::timing::{part_end, part_start, SweepPart};
     let t = part_start();
     let w = screened_rows_by(batch, rows, m_proj, inv_diel_freq);
@@ -948,8 +961,8 @@ fn screened_rows_timed(
 pub(crate) fn screened_elements_timed(
     m_loc: usize,
     m_proj: &ndarray::Array3<f64>,
-    inv_diel_freq: &[Array2<f64>],
-) -> Array2<f64> {
+    inv_diel_freq: &dyn DielectricNodes,
+) -> Result<Array2<f64>, FerricError> {
     use crate::timing::{part_end, part_start, SweepPart};
     let t = part_start();
     let w_nk = screened_elements(m_loc, m_proj, inv_diel_freq);
@@ -1003,7 +1016,7 @@ pub(crate) fn solve_qp_for_mo(
     m_loc: usize,
     eps_m_mf: f64,
     m_proj: &ndarray::Array3<f64>,
-    inv_diel_freq: &[Array2<f64>],
+    inv_diel_freq: &dyn DielectricNodes,
     quad_weights: &[f64],
     quad_freqs: &[f64],
     eps_prop: &[f64],
@@ -1069,7 +1082,7 @@ pub(crate) fn solve_qp_for_mo_with(
     m_loc: usize,
     eps_m_mf: f64,
     m_proj: &ndarray::Array3<f64>,
-    inv_diel_freq: &[Array2<f64>],
+    inv_diel_freq: &dyn DielectricNodes,
     quad_weights: &[f64],
     quad_freqs: &[f64],
     eps_prop: &[f64],
@@ -1080,7 +1093,7 @@ pub(crate) fn solve_qp_for_mo_with(
     product: Option<&ProductQuadrature>,
     contour: Option<ContourChannel<'_, '_>>,
 ) -> Result<(f64, f64, f64, bool), FerricError> {
-    let w_nk = screened_elements_timed(m_loc, m_proj, inv_diel_freq);
+    let w_nk = screened_elements_timed(m_loc, m_proj, inv_diel_freq)?;
     solve_qp_from_screened(
         &w_nk,
         QpLevel {
@@ -1377,12 +1390,23 @@ pub(crate) fn closed_shell_screening<'a>(
     )?))
 }
 
+/// Scratch one worker of a sweep holds beside the GEMM's: the contour screen's,
+/// and the matrix it reads from disk when it builds its state's elements itself
+/// (`uncached`).
+pub(crate) fn worker_extra_bytes(
+    screen: Option<&ContourScreen<'_>>,
+    uncached: Option<&dyn DielectricNodes>,
+) -> usize {
+    crate::contour::worker_scratch_of(screen)
+        .saturating_add(uncached.map_or(0, |w| w.node_buffer_bytes()))
+}
+
 /// The contour screen of a closed-shell sweep (`None` under Padé), and the
 /// per-worker scratch it adds to the sweep's charge.
 pub(crate) fn closed_shell_screen<'a>(
     gw_cfg: &GwConfig,
     (m_proj, mo_b, eps_w): (&'a ndarray::Array3<f64>, &MoB, &'a [f64]),
-    inv_diel_freq: &[Array2<f64>],
+    inv_diel_freq: &dyn DielectricNodes,
     (quad_freqs, quad_weights): (&[f64], &[f64]),
 ) -> Result<Option<ContourScreen<'a>>, FerricError> {
     ContourScreen::for_config(
@@ -1422,7 +1446,7 @@ pub fn run_g0w0(
     let sigma_x_all = sigma_x_diag(mo_b)?;
 
     // Project B̃ → M[(α,m,n)] (shape M × n_act × n_act).
-    let m_proj = project_b_into_pdep(mo_b, v_dressed, gw_cfg.memory_budget_bytes)?;
+    let m_proj = projection(mo_b, v_dressed, gw_cfg.memory_budget_bytes)?;
 
     // Full per-frequency inverse-dielectric matrices W̃_d(iω_k) in the PDEP basis.
     let inv_diel_freq = pdep.inv_dielectric_freq.as_ref().ok_or_else(|| {
@@ -1512,7 +1536,7 @@ pub fn run_g0w0(
         let w_nk = match cache.as_ref() {
             Some(c) => c.state(idx),
             None => {
-                w_nk_owned = screened_elements_timed(row, &m_proj, inv_diel_freq);
+                w_nk_owned = screened_elements_timed(row, &m_proj, inv_diel_freq)?;
                 &w_nk_owned
             }
         };
@@ -1548,7 +1572,12 @@ pub fn run_g0w0(
         mo_b.n_act,
         quad_freqs.len(),
         1,
-        crate::contour::worker_scratch_of(screen.as_ref()),
+        worker_extra_bytes(
+            screen.as_ref(),
+            cache
+                .is_none()
+                .then_some(inv_diel_freq as &dyn DielectricNodes),
+        ),
         0,
     );
     let qp_rows = run_qp_sweep("gw:qp_sweep(G0W0)", &mo_indices, &gate, solve_one)?;
@@ -1630,7 +1659,7 @@ fn run_evgw0_impl(
         ));
     }
     let sigma_x_all = sigma_x_diag(mo_b)?;
-    let m_proj = project_b_into_pdep(mo_b, v_dressed, gw_cfg.memory_budget_bytes)?;
+    let m_proj = projection(mo_b, v_dressed, gw_cfg.memory_budget_bytes)?;
     let inv_diel_freq = pdep.inv_dielectric_freq.as_ref().ok_or_else(|| {
         FerricError::General(
             "PDEP result missing inv_dielectric_freq (GW requires the dense χ₀ path)".into(),
@@ -1718,7 +1747,7 @@ fn run_evgw0_impl(
             let w_nk = match cache.as_ref() {
                 Some(c) => c.state(idx),
                 None => {
-                    w_nk_owned = screened_elements_timed(state_rows[idx], &m_proj, inv_diel_freq);
+                    w_nk_owned = screened_elements_timed(state_rows[idx], &m_proj, inv_diel_freq)?;
                     &w_nk_owned
                 }
             };
@@ -1758,7 +1787,12 @@ fn run_evgw0_impl(
             mo_b.n_act,
             quad_freqs.len(),
             1,
-            crate::contour::worker_scratch_of(screen.as_ref()),
+            worker_extra_bytes(
+                screen.as_ref(),
+                cache
+                    .is_none()
+                    .then_some(inv_diel_freq as &dyn DielectricNodes),
+            ),
             0,
         );
         let qp_new: Vec<(f64, f64, f64, bool)> = run_qp_sweep(
@@ -1843,7 +1877,7 @@ pub fn run_evgw(
     op: ferric_integrals::operator::Operator,
     rhf: &ScfResult,
     pdep_cfg: &ferric_rpa::config::PdepRpaConfig,
-    mo_b: &MoB,
+    mo_b: &mut MoB,
     (pdep0, stack0): (PdepRpaResult, crate::budget::StackCharge),
     qp_range: std::ops::Range<usize>,
     gw_cfg: &GwConfig,
@@ -1855,6 +1889,7 @@ pub fn run_evgw(
     let mut shifted_rhf = rhf.clone();
     let mut current_pdep = pdep0;
     let mut stack = stack0;
+    // Each iteration's modes; at full rank `mo_b` is rotated to them in place.
     let mut current_v_dressed =
         w_pdep::redress_eigenpotentials(&mo_b.v_inv_sqrt, &current_pdep.eigenpotentials)?;
 
@@ -1910,13 +1945,24 @@ pub fn run_evgw(
             let t = crate::timing::Stage::start("gw:evGW:pdep_rebuild");
             current_pdep = ferric_rpa::run_pdep_rpa(mol, obs, dfbs, op, &shifted_rhf, pdep_cfg)?;
             t.end();
+            let m_modes = current_pdep.eigenpotentials.ncols();
+            crate::budget::make_room(
+                &mut current_pdep,
+                (
+                    crate::budget::mo_b_bytes(mo_b),
+                    crate::budget::projection_bytes(mo_b, m_modes),
+                ),
+                gw_cfg.memory_budget_bytes,
+            )?;
             stack = crate::budget::StackCharge::of(&current_pdep)?;
             let t = crate::timing::Stage::start("gw:redress");
             current_v_dressed =
                 w_pdep::redress_eigenpotentials(&mo_b.v_inv_sqrt, &current_pdep.eigenpotentials)?;
             t.end();
         }
-        let m_proj = project_b_into_pdep(
+        mo_b.rotate_to(&current_v_dressed)?;
+        let mo_b = &*mo_b;
+        let m_proj = projection(
             mo_b,
             &current_v_dressed,
             stack.beside(gw_cfg.memory_budget_bytes),
@@ -1964,7 +2010,7 @@ pub fn run_evgw(
             let w_nk = match cache.as_ref() {
                 Some(c) => c.state(idx),
                 None => {
-                    w_nk_owned = screened_elements_timed(state_rows[idx], &m_proj, inv_diel_freq);
+                    w_nk_owned = screened_elements_timed(state_rows[idx], &m_proj, inv_diel_freq)?;
                     &w_nk_owned
                 }
             };
@@ -1994,7 +2040,12 @@ pub fn run_evgw(
             mo_b.n_act,
             current_pdep.quad_freqs.len(),
             1,
-            crate::contour::worker_scratch_of(screen.as_ref()),
+            worker_extra_bytes(
+                screen.as_ref(),
+                cache
+                    .is_none()
+                    .then_some(inv_diel_freq as &dyn DielectricNodes),
+            ),
             0,
         );
         let qp_new: Vec<(f64, f64, f64, bool)> =
@@ -2094,7 +2145,7 @@ mod tests {
         );
         let mut worst = 0.0_f64;
         for (b, &r) in batched.iter().zip(&rows) {
-            let one = screened_elements(r, &m_proj, &w_tilde);
+            let one = screened_elements(r, &m_proj, &w_tilde).unwrap();
             assert_eq!(b.dim(), (n_act, n_quad));
             for n in 0..n_act {
                 for (k, w) in w_tilde.iter().enumerate() {

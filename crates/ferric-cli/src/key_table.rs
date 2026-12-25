@@ -22,7 +22,7 @@
 
 use crate::config::{
     is_gradient_task, re_solves_reference, Config, ExternalPotentialCfg, FrequenciesCfg, GwCfg,
-    Mp2Cfg, OptimizeCfg, QmmmCfg, RpaCfg, ScfCfg, TddftCfg, DEFAULT_CORRELATION_AUX,
+    Mp2Cfg, OptimizeCfg, QmmmCfg, RpaCfg, ScfCfg, TddftCfg,
 };
 use crate::methods::{self, GradientReference, MethodEntry};
 use ferric_cc::linlccd::LinLccdIntegrals;
@@ -472,7 +472,8 @@ fn shown<T: Debug, E>(resolved: Result<T, E>) -> Option<String> {
 /// Whether `[section] key = value`, which the run of `cfg` does not read, is
 /// the default. A key whose default depends on the kind (`[rpa] n_quad` and
 /// `trunc_thresh`, `[mp2] c_os` and `c_ss`) has none here: a run of another kind that writes it
-/// asked for something.
+/// asked for something. `[rpa] quadrature` and `u0` pass at the values full
+/// example files have written out for kinds that do not read them.
 fn is_default(cfg: &Config, run: &Run<'_>, section: &str, key: &str, value: &toml::Value) -> bool {
     match section {
         "scf" => same_as_omitted::<ScfCfg>(key, value, |s| match key {
@@ -499,10 +500,20 @@ fn is_default(cfg: &Config, run: &Run<'_>, section: &str, key: &str, value: &tom
         }),
         // Has no effect on any run, whatever its value.
         "rpa" if key == "eigensolver_conv_thresh" => true,
+        "rpa" if key == "quadrature" => {
+            use ferric_rpa::config::QuadratureScheme::{self, Elliptic, GaussLegendre};
+            value.as_str().is_some_and(|v| {
+                matches!(
+                    QuadratureScheme::parse_config_str(v),
+                    Ok(Elliptic | GaussLegendre)
+                )
+            })
+        }
+        "rpa" if key == "u0" => value
+            .as_float()
+            .is_some_and(|v| v == 0.5 || v == ferric_gw::DEFAULT_QUAD_U0),
         "rpa" => same_as_omitted::<RpaCfg>(key, value, |s| match key {
-            "quadrature" => shown(s.parse_quadrature()),
             "chi0_sparsity" => shown(s.parse_chi0_sparsity()),
-            "u0" => Some(s.quadrature_scale().to_string()),
             "allow_partial_npz" => Some(s.allows_partial_npz().to_string()),
             "cube_spacing" | "cube_margin" | "export_eigpot_count" => {
                 Some(format!("{:?}", crate::eigpot_cube_spec(s)))
@@ -550,15 +561,26 @@ fn is_default(cfg: &Config, run: &Run<'_>, section: &str, key: &str, value: &tom
 }
 
 /// Whether the correlation fitting basis `name`, written in the section the
-/// run does not read, is the one it fits with: the other section's, or the
-/// default.
+/// run does not read, is the one it fits with: the other section's, or where
+/// that is omitted the default (`ferric_scf::scf_jk::defaults::matched_ri_aux`).
+/// `cc-pvdz-ri`, the default of every orbital basis before the matched sets,
+/// counts as the default too: inputs that copied it still run, with the
+/// warning.
 fn same_aux_as_run(cfg: &Config, run: &Run<'_>, name: &str) -> bool {
+    use ferric_scf::scf_jk::defaults;
     let own = [("mp2", &cfg.mp2.auxbasis), ("rpa", &cfg.rpa.auxbasis)]
         .into_iter()
         .find(|(s, _)| run.reads(s).has("auxbasis"))
         .and_then(|(_, aux)| aux.as_deref());
     let stem = ferric_core::basis::bundled_stem;
-    stem(name).is_some() && stem(name) == stem(own.unwrap_or(DEFAULT_CORRELATION_AUX))
+    let orbital = cfg.basis.name.as_deref().unwrap_or_default();
+    let same = |other: &str| stem(name).is_some() && stem(name) == stem(other);
+    match own {
+        Some(own) => same(own),
+        None => {
+            same(defaults::UNMATCHED_RI_AUX) || defaults::matched_ri_aux(orbital).is_some_and(same)
+        }
+    }
 }
 
 /// The keys `cfg` writes in `section` that its run does not read: those at
@@ -1110,6 +1132,16 @@ mod tests {
         // basis than the one asked for.
         let rest = "[mp2]\nauxbasis = \"cc-pvdz-ri\"\n[rpa]\nauxbasis = \"cc-pvtz-ri\"\n";
         assert!(check(&config("pdep-rpa", "energy", 1, rest)).is_err());
+        // With [rpa] auxbasis omitted the run fits with the set matched to the
+        // orbital basis; the old default still passes, with the warning.
+        for basis in ["cc-pvdz", "aug-cc-pvtz", "def2-svp"] {
+            let rest = "[mp2]\nauxbasis = \"cc-pvdz-ri\"\n";
+            let mut cfg = config("pdep-rpa", "energy", 1, rest);
+            cfg.basis.name = Some(basis.into());
+            assert_eq!(check(&cfg), Ok(()), "{basis}");
+            let w = unused_defaults_warning(&cfg).expect(basis);
+            assert!(w.contains("[mp2] auxbasis"), "{basis}: {w}");
+        }
         // A read key is not reported.
         let read = config("rhf", "energy", 1, "[scf]\nmom_after_iter = 0\n");
         assert_eq!(unused_defaults_warning(&read), None);

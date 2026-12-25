@@ -1307,7 +1307,7 @@ fn hybrid_stress_matches_fd_all_nine_every_route() {
 /// Monkhorst-Pack 2x2x2 (shifted, even: no supercell anchor exists, FD is the
 /// only one). Three components, dense Ewald and RS-GDF none.
 #[test]
-#[ignore = "8-point shifted mesh, 3 components x 2 routes x 2 SCFs; needs a quiet box"]
+#[ignore = "correctness: asserts the PBE0 stress matches finite differences on the shifted mesh; was: 8-point shifted mesh, 3 components x 2 routes x 2 SCFs; needs a quiet box"]
 fn pbe0_stress_matches_fd_on_the_monkhorst_pack_mesh() {
     let m = Mesh {
         n: [2, 2, 2],

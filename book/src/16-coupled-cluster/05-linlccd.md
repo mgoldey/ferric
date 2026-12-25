@@ -76,7 +76,7 @@ size-consistent, size-extensive and orbital-invariant.
   documentation of `LadderVariant::Full`).
 
 The first limit and the size of the other two variants on water in
-cc-pVDZ, from the `589b50832` build. `drivers-only` matches RI-MP2 to every
+cc-pVDZ, from the `4cd32d995` build. `drivers-only` matches RI-MP2 to every
 printed digit, and each ladder makes the correlation energy less negative:
 
 ```python
@@ -95,10 +95,10 @@ for v in ("drivers-only", "hh", "full"):
 ```
 
 ```text
-RI-MP2            -0.204033456682
-LinLCCD drivers-only -0.204033456682
-LinLCCD hh           -0.174085347014
-LinLCCD full         -0.151102449778
+RI-MP2            -0.204033457073
+LinLCCD drivers-only -0.204033457073
+LinLCCD hh           -0.174085345751
+LinLCCD full         -0.151102450394
 ```
 
 **Spin-orbital solver** (`ferric-cc/src/linlccd.rs::linlccd_spin_orbital` and

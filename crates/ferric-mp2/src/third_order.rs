@@ -495,9 +495,9 @@ pub struct Decided {
 /// under `on` (the policy and the free scratch bytes). Where they fit on no
 /// tier, first the panels of `B_vv` and `T1` shrink to a block or two, which
 /// moves no bits (a store whose one panel is all of it gains nothing from
-/// disk); only then the widths are those of `live`. Recorded either way, as a
-/// change where a summation block is cut
-/// ([`ferric_core::memory::choices`]).
+/// disk); only then the widths are those of `live`. Recorded either way
+/// ([`ferric_core::memory::choices`]); where a summation block is cut, with what
+/// was short: the rest of the set budget, or live memory.
 fn placed_widths<J: ThirdOrderJob>(
     job: &J,
     what: &str,
@@ -541,14 +541,12 @@ fn placed_widths<J: ThirdOrderJob>(
         return Ok(run);
     }
     let run = decide(third_order_widths(job, live))?;
-    let free = live as f64 / 1e9;
-    match run.widths.not_whole(e) {
-        None => choices::record(SITE, text(run.widths), numeric),
-        Some(cut) => {
-            let why = format!("{free:.3} GB free do not hold {}: {cut}", text(widths));
-            choices::record_changed(SITE, text(run.widths), numeric, why);
-        }
-    }
+    let Some(cut) = run.widths.not_whole(e) else {
+        choices::record(SITE, text(run.widths), numeric);
+        return Ok(run);
+    };
+    let what = format!("the arrays of {} ({cut})", text(widths));
+    choices::record_short(SITE, text(run.widths), numeric, &what);
     Ok(run)
 }
 
@@ -823,6 +821,19 @@ mod tests {
         assert!(cut.not_whole(job.extents()).is_some(), "vacuous: {cut:?}");
         assert_eq!(cut, third_order_widths(&job, live));
         assert!(site.changed.is_some(), "{site:?}");
+        // 4 GB left of a set 24 GB budget are left at every run of it.
+        let set = BudgetResolution {
+            source: BudgetSource::Explicit,
+            ..numeric
+        };
+        pool::install_global(pool::MemoryPool::with_capacity_bytes(set.bytes));
+        placed_widths(&job, "test", set, live, auto).expect("runs");
+        let site = choices::snapshot().pop().expect("recorded");
+        pool::clear_global();
+        assert!(
+            site.changed.is_none() && site.narrowed.is_some(),
+            "{site:?}"
+        );
     }
 
     /// Fifteen occupied orbitals are one ring block. A budget that holds no plan

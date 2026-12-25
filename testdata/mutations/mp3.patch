@@ -1,13 +1,13 @@
-diff --git a/crates/ferric-mp2/src/mp3.rs b/crates/ferric-mp2/src/mp3.rs
-index 6a313a72a..877d6bd16 100644
---- a/crates/ferric-mp2/src/mp3.rs
-+++ b/crates/ferric-mp2/src/mp3.rs
-@@ -297,7 +297,7 @@ pub fn mp3_energy(
-         let oooo_t = Tensor::new(v_oooo, [Axis::O, Axis::O, Axis::O, Axis::O]);
-         let y: ArrayD<f64> = einsum!("klij,ijab->klab", &oooo_t, &t_t);
-         let y_t = Tensor::new(y, [Axis::O, Axis::O, Axis::V, Axis::V]);
--        0.125 * einsum!("klab,klab->", &y_t, &t_t)
-+        0.25 * einsum!("klab,klab->", &y_t, &t_t)
-     };
+diff --git a/crates/ferric-mp2/src/opmp3_closed_shell.rs b/crates/ferric-mp2/src/opmp3_closed_shell.rs
+index 4272bda24..5cbc4e402 100644
+--- a/crates/ferric-mp2/src/opmp3_closed_shell.rs
++++ b/crates/ferric-mp2/src/opmp3_closed_shell.rs
+@@ -843,7 +843,7 @@ fn hole_ladder(
+     r: &mut SlabPanel<'_>,
+ ) -> Result<(), FerricError> {
+     let (no, nv) = ints.dims(0);
+-    let v = hole_matrix(SpinPair::whole(no, nv), ints.oo_oo(0, 0).view());
++    let v = 2.0 * hole_matrix(SpinPair::whole(no, nv), ints.oo_oo(0, 0).view());
+     hole_ladder_panel_into(v.view(), t1, r.range.0 * no, r.data)
+ }
  
-     // e_ph = sum_{ijabkc} t[i,j,a,b] ovvo[k,b,c,j] t[i,k,a,c]; v_ovvo moved in.

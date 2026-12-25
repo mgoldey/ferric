@@ -91,7 +91,7 @@ See [SCF and DFT](../methods/scf.md).
 | `water-qmmm-thole.toml` | H2O + 3 polarizable MM sites (PQR) / STO-3G | `rhf` + `[qmmm]` with `polarizabilities_angstrom3` | "E = -75.02570291 Ha, E_pol = -0.06596986 Ha" (the PySCF-based prototype, `testdata/reference/water_sto-3g_pe_three_sites.json`) | Thole-damped induced dipoles, `thole_a = 2.1304`. The CLI energy equals `run_qmmm` bit for bit (`test_cli_cdft_thole.py`). |
 | `lih-cdft-charge.toml` | LiH / def2-SVP | `uhf` + `[cdft]` | — | Li population held at 2.2 electrons (`kind = "charge"`). The `cdft_uhf.rs` configuration. |
 | `lih-plus-cdft-spin.toml` | LiH⁺ doublet / def2-SVP | `uhf` + `[cdft]` | — | N<sub>α</sub> − N<sub>β</sub> on Li held at 0.45 (`kind = "spin"`). |
-| `henep-cdft.toml` | HeNe⁺ doublet / def2-SVP | `uhf` + `[cdft]` | "E = -130.4021906 Ha, lambda = -2.754 Ha per electron" | The state pinned by `cdft_outer_loop.rs`: h-core start, level shift 0.5, descent off, 99 × 302 grid. |
+| `henep-cdft.toml` | HeNe⁺ doublet / def2-SVP | `uhf` + `[cdft]` | "E = -130.4021906 Ha, lambda = -2.754 Ha per electron" | The state pinned by `cdft_outer_loop.rs`: h-core start, level shift 0.5, descent off, flat 99 × 302 Becke grid. |
 | `water-pcm.toml` | H2O / STO-3G | `rhf` + `[pcm]` | — | IEF-PCM water (`solvent = "water"`, ε = 78.4). |
 | `water-rhf-smeared-charge.toml` | H2O / STO-3G | `rhf` + `[external_potential]` | — | One Gaussian-smeared charge (`width`, Bohr) and one point charge. |
 | `hbr-x2c-rhf.toml` | HBr / cc-pVDZ | `rhf` + `[scf] relativistic = "x2c1e"` | — | Spin-free X2C-1e core Hamiltonian; energy only, Ungraded. PySCF `sfx2c1e()` gives −2597.626993 Ha (testdata/reference/x2c_scf_sfx2c1e.json; the agreement is asserted in crates/ferric-scf/tests/x2c_scf.rs). |
@@ -156,7 +156,7 @@ See [Coupled cluster](../methods/cc.md) and
 | `water-dsd-pbep86.toml` | H2O / cc-pVDZ | `dsd-pbep86` | — | Proven grade (Kozuch and Martin 2013, no dispersion); same notice as `water-b2plyp.toml`. |
 | `nh2-b2plyp.toml` | NH2 doublet / cc-pVDZ | `b2plyp` | — | UKS reference with unrestricted RI-MP2 spin components (energy only). |
 | `nh2-dsd-pbep86-d3bj.toml` | NH2 doublet / cc-pVDZ | `dsd-pbep86` + `[dft] dispersion = "d3bj"` | — | The DSD-PBEP86-D3(BJ) refit set on a UKS reference. |
-| `water-b2plyp.toml` | H2O / cc-pVDZ | `b2plyp` | — | Proven grade; prints a notice that the default grid and RI-J storage are outside the evidence. Aux `cc-pvdz-rifit` (an alias of `cc-pvdz-ri`). |
+| `water-b2plyp.toml` | H2O / cc-pVDZ | `b2plyp` | — | Proven grade; prints a notice that the default grid is outside the evidence. Aux `cc-pvdz-rifit` (an alias of `cc-pvdz-ri`). |
 
 ## Multireference
 
@@ -190,7 +190,7 @@ See [RPA and GW](../methods/rpa-gw.md).
 | `water-g0w0-pbe.toml` | H2O / cc-pVDZ | `gw` G0W0@PBE | "HOMO IP should match … PySCF gw_ac reference (11.1714 eV) to <0.1 eV" (`crates/ferric-gw/tests/g0w0_pbe_h2o.rs`) | |
 | `oh-ugw.toml` | OH doublet / cc-pVDZ | `gw` U-G0W0@UHF | "alpha-HOMO IP in the ~13-14 eV window, bracketing experiment 13.02 eV" (`crates/ferric-gw/tests/oh_u_g0w0.rs`) | |
 | `oh-ugw-rohf.toml` | OH doublet / cc-pVDZ | `gw` U-G0W0@ROHF | — | `[gw] reference = "rohf"`. |
-| `water-bse-tda.toml` | H2O / cc-pVDZ | `bse-tda` | "Measured via this exact TOML (2026-07-18): 8.4572 eV", against a PySCF-integral cross-check of 8.46 eV and a sanity window of [5, 12] eV | |
+| `water-bse-tda.toml` | H2O / cc-pVDZ | `bse-tda` | "Measured via this exact TOML (2026-12-24): 8.4574 eV", against a PySCF-integral cross-check of 8.46 eV and a sanity window of [5, 12] eV | |
 | `water-augccpvdz-bse-tda.toml` | H2O / aug-cc-pVDZ | `bse-tda` | Literature: "aug-cc-pVDZ CCSDT Delta_Evert = 9.279 eV, f = 0.058; CBS TBE = 7.71+-0.02 eV, f = 0.052+-0.001" | No ferric number is recorded. |
 | `h2co-bse-tda.toml` | H2CO / cc-pVDZ | `bse-tda` | — | Pilot run. The lowest state is dark (f ≈ 0). |
 | `c2h4-bse-tda.toml` | C2H4 / cc-pVDZ | `bse-tda` | — | Pilot run. |

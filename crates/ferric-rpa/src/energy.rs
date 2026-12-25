@@ -3,11 +3,13 @@
 //! E_c^RPA = (1/2π) Σ_k w_k Σ_α [ln(λ_α(iω_k)) + (1 − λ_α(iω_k))].
 
 use crate::channel::RpaChannel;
+use crate::inverse_dielectric::InverseDielectric;
 use crate::sternheimer::SYRK_SUM_BLOCK;
 use ferric_core::memory::pool;
 use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_tensors::grid::Grid;
+use ferric_tensors::store::Tier;
 use ndarray::Array2;
 
 /// Map an eigh/inv failure on the (projected) dielectric to a clean error.
@@ -45,17 +47,34 @@ pub(crate) fn per_frequency<S: Send, T: Send>(
     init: impl Fn() -> S + Sync + Send,
     f: impl Fn(&mut S, f64) -> Result<T, FerricError> + Sync + Send,
 ) -> Result<Vec<T>, FerricError> {
+    per_node(
+        quad_freqs,
+        (per_worker_bytes, allowance),
+        init,
+        |scratch, _, omega| f(scratch, omega),
+    )
+}
+
+/// [`per_frequency`] with `f` also given the index `k` of its frequency.
+fn per_node<S: Send, T: Send>(
+    quad_freqs: &[f64],
+    (per_worker_bytes, allowance): (usize, PanelAllowance),
+    init: impl Fn() -> S + Sync + Send,
+    f: impl Fn(&mut S, usize, f64) -> Result<T, FerricError> + Sync + Send,
+) -> Result<Vec<T>, FerricError> {
     use ferric_integrals::blas_threads::with_blas_threads;
     use rayon::prelude::*;
     let (group, _scratch) = frequency_groups(quad_freqs.len(), per_worker_bytes, allowance);
     with_blas_threads(1, || {
         let groups = quad_freqs
             .par_chunks(group)
-            .map(|freqs| {
+            .enumerate()
+            .map(|(g, freqs)| {
                 let mut scratch = init();
                 freqs
                     .iter()
-                    .map(|&omega| f(&mut scratch, omega))
+                    .enumerate()
+                    .map(|(i, &omega)| f(&mut scratch, g * group + i, omega))
                     .collect::<Result<Vec<T>, FerricError>>()
             })
             .collect::<Result<Vec<Vec<T>>, FerricError>>()?;
@@ -276,7 +295,7 @@ pub(crate) fn eval_eigenvalues_unrestricted_panelled(
         (chan_a, chan_b),
         quad_freqs,
         allowance,
-        |eps_proj| {
+        |_, eps_proj| {
             ferric_core::linalg::eigvalsh_dc(eps_proj, ferric_core::linalg::Uplo::Upper)
                 .map_err(|e| dielectric_lapack_err("unrestricted dielectric eigh failed", e))
         },
@@ -288,7 +307,7 @@ pub(crate) fn eval_eigenvalues_unrestricted_panelled(
     ))
 }
 
-/// The open-shell frequency loop: per ω, `finish(ε̃_U(iω))` with
+/// The open-shell frequency loop: per ω_k, `finish(k, ε̃_U(iω_k))` with
 /// `ε̃_U = I + Π_α + Π_β` projected on `eigenvectors`.
 ///
 /// The projections `y_σ = Vᵀ B_σ` are frequency-independent: formed ONCE here
@@ -304,7 +323,7 @@ pub(crate) fn unrestricted_frequency_loop<T: Send>(
     (chan_a, chan_b): (&RpaChannel, &RpaChannel),
     quad_freqs: &[f64],
     allowance: PanelAllowance,
-    finish: impl Fn(&Array2<f64>) -> Result<T, FerricError> + Sync + Send,
+    finish: impl Fn(usize, &Array2<f64>) -> Result<T, FerricError> + Sync + Send,
 ) -> Result<Vec<T>, FerricError> {
     use crate::sternheimer::{
         dielectric_matrix_unrestricted_from_projections_into, unrestricted_projections,
@@ -319,7 +338,7 @@ pub(crate) fn unrestricted_frequency_loop<T: Send>(
     let width = unrestricted_panel_width(m, nov, panel_sizing_workers(), allowance);
     warn_if_panel_collapsed(width, nov, allowance);
 
-    per_frequency(
+    per_node(
         quad_freqs,
         (scratch_bytes(m, width, 2), allowance),
         || {
@@ -329,7 +348,7 @@ pub(crate) fn unrestricted_frequency_loop<T: Send>(
                 Array2::<f64>::zeros((m, m)),
             )
         },
-        |(rhs, chi, out), omega| {
+        |(rhs, chi, out), k, omega| {
             let (s_a, s_b) = unrestricted_scales(chan_a, chan_b, omega);
             dielectric_matrix_unrestricted_from_projections_into(
                 (&y_a, &s_a),
@@ -338,7 +357,7 @@ pub(crate) fn unrestricted_frequency_loop<T: Send>(
                 chi,
                 out,
             );
-            finish(out)
+            finish(k, out)
         },
     )
 }
@@ -1066,9 +1085,13 @@ pub(crate) fn signed_drpa_energy_panelled(
     quadrature: &crate::config::QuadratureConfig,
     allowance: PanelAllowance,
 ) -> Result<f64, FerricError> {
-    let (freqs, weights) = crate::quadrature::build_quadrature(quadrature);
-    let summands = eval_signed_summands_panelled(channels, &freqs, allowance)?;
-    Ok(rpa_correlation_energy_from_summands(&weights, &summands))
+    let spins: Vec<_> = channels.iter().map(|c| (c.eps_occ, c.eps_vir)).collect();
+    let grid = crate::quadrature::build_quadrature(quadrature, &spins)?;
+    let summands = eval_signed_summands_panelled(channels, &grid.freqs, allowance)?;
+    Ok(rpa_correlation_energy_from_summands(
+        &grid.weights,
+        &summands,
+    ))
 }
 
 /// The frequency loop both log-det entries share: per worker, scale the
@@ -1152,71 +1175,79 @@ fn assemble_projected_dielectric(
 /// and eigenvectors paired consistently — i.e. the full matrix in the fixed PDEP
 /// basis, not diagonal weights computed in a per-ω rotated basis.
 ///
-/// `allowance` bounds how many frequencies run at once (each holds a scaled copy
-/// of the projection); the matrices do not depend on it.
+/// The matrices go to `tier` ([`InverseDielectric`]), each as soon as it is
+/// formed, so off memory the loop holds one per running frequency. `allowance`
+/// sizes the occupied-virtual panel and how many frequencies run at once, as in
+/// the energy loop; the matrices do not depend on `tier`.
 pub fn eval_inv_dielectric_matrices(
     eigenvectors: &Array2<f64>,
     b_ov: &Array2<f64>,
     eps_occ: &[f64],
     eps_vir: &[f64],
     quad_freqs: &[f64],
-    allowance: PanelAllowance,
-) -> Result<Vec<Array2<f64>>, FerricError> {
-    use crate::sternheimer::{build_scale_factors, dielectric_matrix_from_projection};
-    use ndarray_linalg::Inverse;
-
+    (allowance, tier): (PanelAllowance, Tier),
+) -> Result<InverseDielectric, FerricError> {
     let m = eigenvectors.ncols();
     let y = project_onto_modes(eigenvectors, b_ov);
+    let nov = y.ncols();
     let allowance = allowance.beside(y.len().saturating_mul(8));
+    let width = panel_width(m, nov, panel_sizing_workers(), allowance);
+    warn_if_panel_collapsed(width, nov, allowance);
 
-    per_frequency(
-        quad_freqs,
-        (scratch_bytes(m, y.ncols(), 1), allowance),
-        || (),
-        |(), omega| {
-            let scale = build_scale_factors(eps_occ, eps_vir, omega);
-            let eps_proj = dielectric_matrix_from_projection(&y, &scale);
-            let mut winv = eps_proj
-                .inv()
-                .map_err(|e| dielectric_lapack_err("PDEP-basis dielectric inversion failed", e))?;
-            // Subtract identity → dynamic part W̃_d = ε̃⁻¹ − I.
-            for d in 0..m {
-                winv[(d, d)] -= 1.0;
-            }
-            Ok(winv)
-        },
-    )
+    InverseDielectric::build((quad_freqs.len(), m), tier, |put| {
+        per_node(
+            quad_freqs,
+            (scratch_bytes(m, width, 2), allowance),
+            || {
+                (
+                    Array2::<f64>::zeros((m, width)),
+                    Array2::<f64>::zeros((m, m)),
+                )
+            },
+            |(rhs_scaled, out), k, omega| {
+                assemble_projected_dielectric(&y, (eps_occ, eps_vir), omega, rhs_scaled, out);
+                put(k, inverse_less_identity(out, "PDEP-basis")?)
+            },
+        )
+        .map(|_| ())
+    })
+}
+
+/// `ε̃⁻¹ − I`, the dynamic part of the screened interaction.
+pub(crate) fn inverse_less_identity(
+    eps: &Array2<f64>,
+    what: &str,
+) -> Result<Array2<f64>, FerricError> {
+    use ndarray_linalg::Inverse;
+    let mut winv = eps
+        .inv()
+        .map_err(|e| dielectric_lapack_err(&format!("{what} dielectric inversion failed"), e))?;
+    for d in 0..winv.nrows() {
+        winv[(d, d)] -= 1.0;
+    }
+    Ok(winv)
 }
 
 /// Unrestricted variant of [`eval_inv_dielectric_matrices`]: full per-frequency
 /// `ε̃_U(iω)⁻¹ − I` (M×M) in the fixed PDEP basis, where ε̃_U = I + Π_α + Π_β.
-/// The panel and the frequencies run at once follow `allowance`, as in the
-/// energy loop.
 pub fn eval_inv_dielectric_matrices_unrestricted(
     eigenvectors: &Array2<f64>,
     chan_a: &RpaChannel,
     chan_b: &RpaChannel,
     quad_freqs: &[f64],
-    allowance: PanelAllowance,
-) -> Result<Vec<Array2<f64>>, FerricError> {
-    use ndarray_linalg::Inverse;
-
-    let m = eigenvectors.ncols();
-    unrestricted_frequency_loop(
-        eigenvectors,
-        (chan_a, chan_b),
-        quad_freqs,
-        allowance,
-        |eps_proj| {
-            let mut winv = eps_proj.inv().map_err(|e| {
-                dielectric_lapack_err("U PDEP-basis dielectric inversion failed", e)
-            })?;
-            for d in 0..m {
-                winv[(d, d)] -= 1.0;
-            }
-            Ok(winv)
-        },
-    )
+    (allowance, tier): (PanelAllowance, Tier),
+) -> Result<InverseDielectric, FerricError> {
+    let shape = (quad_freqs.len(), eigenvectors.ncols());
+    InverseDielectric::build(shape, tier, |put| {
+        unrestricted_frequency_loop(
+            eigenvectors,
+            (chan_a, chan_b),
+            quad_freqs,
+            allowance,
+            |k, eps_proj| put(k, inverse_less_identity(eps_proj, "U PDEP-basis")?),
+        )
+        .map(|_| ())
+    })
 }
 
 #[cfg(test)]
@@ -1265,7 +1296,7 @@ mod tests {
 
     fn quad48() -> crate::config::QuadratureConfig {
         crate::config::QuadratureConfig {
-            n_points: crate::energy_route::EXACT_DRPA_QUAD_POINTS,
+            n_points: 48,
             ..Default::default()
         }
     }
@@ -1359,7 +1390,9 @@ mod tests {
     fn signed_logdet_with_empty_minus_block_is_the_unsigned_route() {
         let (pos, _, eo, ev) = signed_model(7);
         let zero = Array2::<f64>::zeros((5, pos.ncols()));
-        let (freqs, _) = crate::quadrature::build_quadrature(&quad48());
+        let freqs = crate::quadrature::build_quadrature(&quad48(), &[])
+            .unwrap()
+            .freqs;
         let ch = SignedChannel {
             pos: &pos,
             neg: &zero,
@@ -1894,11 +1927,14 @@ mod tests {
         let ca = RpaChannel::new(&ba, &eao, &eav);
         let cb = RpaChannel::new(&bb, &ebo, &ebv);
         let freqs = [0.0, 0.17, 0.9, 3.5, 41.0];
-        let got =
-            unrestricted_frequency_loop(&v, (&ca, &cb), &freqs, PanelAllowance::Unbudgeted, |e| {
-                Ok(e.clone())
-            })
-            .unwrap();
+        let got = unrestricted_frequency_loop(
+            &v,
+            (&ca, &cb),
+            &freqs,
+            PanelAllowance::Unbudgeted,
+            |_, e| Ok(e.clone()),
+        )
+        .unwrap();
         let bits = |x: &Array2<f64>| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
         for (k, &w) in freqs.iter().enumerate() {
             let want = unrestricted_per_omega_reference(&v, [&ca, &cb], w);
@@ -1924,7 +1960,7 @@ mod tests {
         let cb = RpaChannel::new(&bb, &ebo, &ebv);
         let freqs = [0.0, 0.4, 7.0];
         let run = |allowance| {
-            unrestricted_frequency_loop(&v, (&ca, &cb), &freqs, allowance, |e| Ok(e.clone()))
+            unrestricted_frequency_loop(&v, (&ca, &cb), &freqs, allowance, |_, e| Ok(e.clone()))
                 .unwrap()
         };
         let full = run(PanelAllowance::Unbudgeted);

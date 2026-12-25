@@ -157,6 +157,31 @@ fn a_cut_width_is_a_change_only_in_a_pool_that_is_not_the_budget() {
     }
 }
 
+/// Catches: a stage that sizes from the rest of a set budget (what another
+/// tensor left of it) recorded as changed by live memory, though the pool is the
+/// set budget and is as short at every run.
+#[test]
+fn the_rest_of_a_set_budget_is_not_live_memory() {
+    let _s = CleanSlot::acquire();
+    unset_env();
+    for (set, changed) in [(Some(GIB), false), (None, true)] {
+        let pool = match set {
+            Some(_) => install_resolved_global(set).1,
+            None => {
+                let pool = MemoryPool::with_capacity_bytes(GIB);
+                install_global(pool.clone());
+                pool
+            }
+        };
+        let mut rest = resolve_numeric_budget(None);
+        rest.bytes = pool.capacity_bytes() / 2;
+        choices::record_short("rest", "less", rest, "two things");
+        let c = choices::snapshot().pop().expect("recorded");
+        assert_eq!(c.changed.is_some(), changed, "{set:?}: {c:?}");
+        clear_global();
+    }
+}
+
 /// Catches: a pre-stage's choice recorded as the calculation's own (a fitted
 /// guess named as the J/K route of an exact SCF), or one that hides it.
 #[test]

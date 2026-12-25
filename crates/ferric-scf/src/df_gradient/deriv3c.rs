@@ -711,7 +711,7 @@ mod tests {
             basis: "cc-pvdz",
             kind: Kind::Rhf,
             xc: Some("HYB_GGA_XC_CAM_B3LYP"),
-            jk_aux: None,
+            jk_aux: Some(JKFIT),
         });
         use ferric_integrals::operator::OperatorKind;
         let erf = |o: &Operator| matches!(o.kind, OperatorKind::ErfCoulomb);

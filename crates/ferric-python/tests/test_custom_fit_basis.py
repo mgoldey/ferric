@@ -94,7 +94,7 @@ def test_bundled_object_is_the_name(setup, e_named):
 
 def test_bundled_object_in_run_dft_is_the_name(setup):
     aux = ferric.BasisSet.bundled(JK)
-    by_name = ferric.run_dft(*setup, "PBE0")
+    by_name = ferric.run_dft(*setup, "PBE0", df_j_aux=JK, df_k_aux=JK)
     by_object = ferric.run_dft(*setup, "PBE0", df_j_aux=aux, df_k_aux=aux)
     assert by_object.energy == by_name.energy
 

@@ -39,7 +39,7 @@
 //!     `1/λ_α(0)` when the PDEP mode set is complete, and stays correct when it
 //!     is truncated (modes dropped by `trunc_thresh` have `w_α ≈ 0` and `v`
 //!     is not projected onto them), which a bare `Σ 1/λ_α M M` would not.
-//!   * `M[α,p,q] = Σ_P (Ṽ_α)_P b̃^P_{pq}` is `project_b_into_pdep`, identical to
+//!   * `M[α,p,q] = Σ_P (Ṽ_α)_P b̃^P_{pq}` is `cohsex::projection`, identical to
 //!     the GW self-energy projection — reuses the validated dressed-basis path.
 //!
 //! The GW quasiparticle energies are taken from `run_gw` (G0W0@HF for the first
@@ -72,7 +72,7 @@ use ferric_solve::response::davidson_tda;
 use ndarray::{Array1, Array2, Array3, Axis};
 use ndarray_linalg::{Eigh, Solve, UPLO};
 
-use crate::cohsex::project_b_into_pdep;
+use crate::cohsex::projection;
 use crate::method::GwMethod;
 use crate::{mo_b, w_pdep, GwConfig};
 
@@ -171,7 +171,7 @@ impl BseMethod {
     }
 
     /// The label in diagnostics (`BSE-TDA` / `BSE-full`).
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Tda => "BSE-TDA",
             Self::Full => "BSE-full",
@@ -188,6 +188,11 @@ pub struct BseResult {
     pub method: BseMethod,
     /// Singlet excitation energies Ω_n (Hartree), ascending.
     pub omega: Vec<f64>,
+    /// Tamm–Dancoff roots at or below zero (Hartree), ascending. The dense
+    /// solver's `omega` holds them too; the Davidson solver leaves them out of
+    /// it, and these are unconverged upper bounds. Always empty for the full
+    /// problem, where a negative `Ω²` is an error.
+    pub nonpositive_roots: Vec<f64>,
     /// Number of active occupied orbitals in the BSE window (frozen core excluded).
     pub nocc: usize,
     /// Number of virtual orbitals in the BSE window (all virtuals).
@@ -484,6 +489,17 @@ pub(crate) fn bse_gw_config(nmo: usize, frozen_core: usize, pdep_cfg: &PdepRpaCo
     }
 }
 
+/// `pdep`'s modes on `mob`'s dressed functions, with `mob` rotated to them when
+/// they are complete ([`mo_b::MoB::rotate_to`]); [`projection`] then reads them.
+fn modes_in_place(
+    mob: &mut mo_b::MoB,
+    pdep: &ferric_rpa::PdepRpaResult,
+) -> Result<Array2<f64>, FerricError> {
+    let (v_dressed, _dev) = w_pdep::redress_with_check(&mob.v_inv_sqrt, &pdep.eigenpotentials)?;
+    mob.rotate_to(&v_dressed)?;
+    Ok(v_dressed)
+}
+
 /// BSE reads every (p, q) pair of the dressed RI tensor: refuse one that
 /// holds only some rows (its GW window must span every active MO).
 fn full_rows(label: &str, mob: &mo_b::MoB) -> Result<(), FerricError> {
@@ -765,7 +781,7 @@ fn run_bse(
 
     // 1. GW for every active MO, so every (i,a) in the window has a QP energy.
     let gw_cfg = bse_gw_config(nmo, frozen_core, pdep_cfg);
-    let (mut gw, mob) = crate::run_gw_keep_b(
+    let (mut gw, mut mob) = crate::run_gw_keep_b(
         crate::GwSystem::new(mol, obs, dfbs, op),
         rhf,
         pdep_cfg,
@@ -865,10 +881,11 @@ fn run_bse(
     }
 
     // 3. Dressed B̃^P_{pq} over all active MO pairs (the one GW built: its
-    //    window is every active MO) + projection M[α,p,q] = Σ_P Ṽ_α b̃^P_pq.
+    //    window is every active MO) and its projection M[α,p,q] = Σ_P Ṽ_α b̃^P_pq,
+    //    which at full rank is the same tensor rotated in place.
     full_rows(method.label(), &mob)?;
-    let (v_dressed, _dev) = w_pdep::redress_with_check(&mob.v_inv_sqrt, &gw.pdep.eigenpotentials)?;
-    let m_proj = project_b_into_pdep(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?; // (M, n_act, n_act), local MO indices
+    let v_dressed = modes_in_place(&mut mob, &gw.pdep)?;
+    let m_proj = projection(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?; // (M, n_act, n_act), local MO indices
     let m_modes = m_proj.shape()[0];
 
     // Reduced screening weight w_α = 1/λ_α(0) − 1; screened W = bare v + Σ w_α MM
@@ -948,7 +965,7 @@ fn run_bse(
     if let BseSolver::Davidson { n_roots, settings } = &opts.solver {
         let out = bse_davidson(
             method,
-            (&mob.b_full, &m_proj, &w_red),
+            (&mob.b_full, m_proj.beside_b_full(), &w_red),
             &eps_qp_full,
             &space,
             (*n_roots, settings, pdep_cfg.memory_budget_bytes),
@@ -956,6 +973,7 @@ fn run_bse(
         )?;
         let mu_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
         let omega = out.eigenvalues.to_vec();
+        ferric_core::davidson::warn_nonpositive(method.label(), &out.nonpositive, true);
         let oscillator_strength = tda_oscillator_strengths(
             &out.eigenvalues,
             &out.vectors,
@@ -967,6 +985,7 @@ fn run_bse(
         return Ok(BseResult {
             method,
             omega,
+            nonpositive_roots: out.nonpositive,
             nocc,
             nvir,
             eps_qp: eps_qp_act,
@@ -1151,6 +1170,8 @@ fn run_bse(
         "eigh eigenvalues expected ascending"
     );
     let omega: Vec<f64> = evals.to_vec();
+    let nonpositive_roots = nonpositive_of(&omega);
+    ferric_core::davidson::warn_nonpositive(method.label(), &nonpositive_roots, false);
 
     let mu_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
     let oscillator_strength = tda_oscillator_strengths(
@@ -1165,6 +1186,7 @@ fn run_bse(
     Ok(BseResult {
         method,
         omega,
+        nonpositive_roots,
         nocc,
         nvir,
         eps_qp: eps_qp_act,
@@ -1179,10 +1201,18 @@ fn run_bse(
     })
 }
 
+/// The entries of the ascending `omega` at or below zero.
+fn nonpositive_of(omega: &[f64]) -> Vec<f64> {
+    let cut = ferric_core::davidson::POSITIVE_ROOT;
+    omega.iter().copied().take_while(|&w| w <= cut).collect()
+}
+
 /// The RI factors of the BSE kernel, sliced into the blocks the products
 /// contract. Row `Q` of every tensor is one factor: the first `naux` are the
 /// bare Coulomb RI factors (weight 1, the `v` of `W = v + Σ_α w_α M^α M^α`),
-/// the rest the PDEP modes (weight `w_α = 1/λ_α(0) − 1`).
+/// the rest the PDEP modes (weight `w_α = 1/λ_α(0) − 1`). At full rank the bare
+/// factors are rotated to the modes ([`mo_b::MoB::rotate_to`]) and the two sums
+/// are one: `naux` factors of weight `1 + w_α` in the screened exchange.
 struct BseFactors {
     nocc: usize,
     nvir: usize,
@@ -1202,14 +1232,22 @@ struct BseFactors {
 }
 
 impl BseFactors {
-    fn new(b: &Array3<f64>, m: &Array3<f64>, w_red: &[f64], nocc: usize, nvir: usize) -> Self {
+    /// From the bare factors `b` and the modes `m` of weights `w_red`, or `None`
+    /// when `b` is rotated to the modes.
+    fn new(
+        b: &Array3<f64>,
+        m: Option<&Array3<f64>>,
+        w_red: &[f64],
+        nocc: usize,
+        nvir: usize,
+    ) -> Self {
         let naux = b.shape()[0];
-        let nq = naux + m.shape()[0];
+        let nq = naux + m.map_or(0, |m| m.shape()[0]);
         let (o, v) = (0..nocc, nocc..nocc + nvir);
         let mut ov = Array3::<f64>::zeros((nq, nocc, nvir));
         let mut oo = Array3::<f64>::zeros((nq, nocc, nocc));
         let mut vv = Array3::<f64>::zeros((nq, nvir, nvir));
-        for (src, off) in [(b, 0), (m, naux)] {
+        for (src, off) in std::iter::once((b, 0)).chain(m.map(|m| (m, naux))) {
             let n = src.shape()[0];
             ov.slice_mut(ndarray::s![off..off + n, .., ..])
                 .assign(&src.slice(ndarray::s![.., o.clone(), v.clone()]));
@@ -1218,8 +1256,10 @@ impl BseFactors {
             vv.slice_mut(ndarray::s![off..off + n, .., ..])
                 .assign(&src.slice(ndarray::s![.., v.clone(), v.clone()]));
         }
-        let mut w = vec![1.0; naux];
-        w.extend_from_slice(w_red);
+        let w = match m {
+            Some(_) => [vec![1.0; naux], w_red.to_vec()].concat(),
+            None => w_red.iter().map(|w| 1.0 + w).collect(),
+        };
         Self {
             nocc,
             nvir,
@@ -1459,10 +1499,11 @@ fn davidson_bytes(nq: usize, nocc: usize, nvir: usize, max_space: usize, blocks:
 
 /// The lowest `n_roots` BSE roots, matrix-free (see [`BseSolver::Davidson`]).
 /// `eps_qp_full` is indexed by absolute MO; `(b, m, w_red)` are the bare RI
-/// factors, the PDEP-projected modes and their reduced weights.
+/// factors, the PDEP-projected modes (`None` when `b` is rotated to them) and
+/// their reduced weights.
 fn bse_davidson(
     method: BseMethod,
-    (b, m, w_red): (&Array3<f64>, &Array3<f64>, &[f64]),
+    (b, m, w_red): (&Array3<f64>, Option<&Array3<f64>>, &[f64]),
     eps_qp_full: &[f64],
     space: &OrbitalSpace,
     (n_roots, settings, budget): (usize, &DavidsonSettings, Option<usize>),
@@ -1477,12 +1518,13 @@ fn bse_davidson(
         BseMethod::Tda => 4,
         BseMethod::Full => 7,
     };
-    let bytes = davidson_bytes(b.shape()[0] + m.shape()[0], nocc, nvir, max_space, blocks);
+    let own_modes = m.map_or(0, |m| m.shape()[0]);
+    let bytes = davidson_bytes(b.shape()[0] + own_modes, nocc, nvir, max_space, blocks);
     let label = format!(
         "{} matrix-free (nocc={nocc}, nvir={nvir}, {} RI factors + {} PDEP modes)",
         method.label(),
         b.shape()[0],
-        m.shape()[0]
+        own_modes
     );
     // The historical ceiling check first (the only gate on the unbudgeted
     // path), then the shared pool: the sliced factors and the subspace are
@@ -1824,6 +1866,7 @@ pub fn run_cis_tda(
     let eps_act = eps[space.frozen_core()..space.nmo()].to_vec();
     Ok(BseResult {
         method: BseMethod::Tda,
+        nonpositive_roots: nonpositive_of(&omega),
         omega,
         nocc,
         nvir,
@@ -1900,7 +1943,7 @@ pub fn run_bse_c6(
 
     // GW@HF for every active MO.
     let gw_cfg = bse_gw_config(nmo, frozen_core, pdep_cfg);
-    let (mut gw, mob) = crate::run_gw_keep_b(
+    let (mut gw, mut mob) = crate::run_gw_keep_b(
         crate::GwSystem::new(mol, obs, dfbs, op),
         rhf,
         pdep_cfg,
@@ -1932,8 +1975,8 @@ pub fn run_bse_c6(
     // Projected screened modes + bare integrals (same path as run_bse_tda),
     // on the dressed tensor GW built (its window is every active MO).
     full_rows("BSE-C6", &mob)?;
-    let (v_dressed, _dev) = w_pdep::redress_with_check(&mob.v_inv_sqrt, &gw.pdep.eigenpotentials)?;
-    let m_proj = project_b_into_pdep(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?;
+    let v_dressed = modes_in_place(&mut mob, &gw.pdep)?;
+    let m_proj = projection(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?;
     let m_modes = m_proj.shape()[0];
     // Reduced screening weight; screened W = bare v + Σ w_α MM (mode-set-robust,
     // see run_bse_c6_ks).
@@ -2161,7 +2204,7 @@ pub fn run_bse_c6_ks(
     // 3 co-resident n×n f64 buffers).
     check_bse_dense_alloc("BSE-C6 (KS)", n, 3, pdep_cfg.memory_budget_bytes)?;
 
-    let mob = mo_b::build_full_b(
+    let mut mob = mo_b::build_full_b(
         mol,
         obs,
         dfbs,
@@ -2170,8 +2213,8 @@ pub fn run_bse_c6_ks(
         frozen_core,
         pdep_cfg.memory_budget_bytes,
     )?;
-    let (v_dressed, _dev) = w_pdep::redress_with_check(&mob.v_inv_sqrt, &pdep.eigenpotentials)?;
-    let m_proj = project_b_into_pdep(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?;
+    let v_dressed = modes_in_place(&mut mob, &pdep)?;
+    let m_proj = projection(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?;
     let m_modes = m_proj.shape()[0];
     // Screened W = bare v + reduced-screening correction. Using the COMPLETE
     // b_full for the bare part and the reduced weight w_α = 1/λ_α − 1 for the
@@ -2655,7 +2698,7 @@ pub fn rpax_static_polarizability_with_screening(
         pdep_cfg.memory_budget_bytes,
     )?;
 
-    let mob = mo_b::build_full_b(
+    let mut mob = mo_b::build_full_b(
         mol,
         obs,
         dfbs,
@@ -2668,9 +2711,8 @@ pub fn rpax_static_polarizability_with_screening(
     // then the bare integral.
     let screening_modes = match &pdep {
         Some(pdep) => {
-            let (v_dressed, _dev) =
-                w_pdep::redress_with_check(&mob.v_inv_sqrt, &pdep.eigenpotentials)?;
-            let m_proj = project_b_into_pdep(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?;
+            let v_dressed = modes_in_place(&mut mob, pdep)?;
+            let m_proj = projection(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?;
             let w_red: Vec<f64> = pdep
                 .eigenvalues_static
                 .iter()
@@ -2840,7 +2882,7 @@ mod tests {
         let m = Array3::from_shape_fn((nm, nmo, nmo), |(q, r, s)| wave(s, q, r));
         let w_red: Vec<f64> = (0..nm).map(|k| 0.3 + 0.01 * k as f64).collect();
         let xb = Array2::from_shape_fn((nocc * nvir, nvec), |(p, q)| wave(q, p, 1));
-        let mut f = BseFactors::new(&b, &m, &w_red, nocc, nvir);
+        let mut f = BseFactors::new(&b, Some(&m), &w_red, nocc, nvir);
         let (o, v) = (nocc, nvir);
         let per_q = (3 * nvec * o * v + v * v + 2 * nvec * o * o + o * o) * 8;
         // Budgets at which the old chunk was 40, 90 and every factor.
@@ -2858,6 +2900,42 @@ mod tests {
         let narrow = run(budget(7));
         assert_eq!(narrow.0, 7);
         assert_ne!(narrow.1, first.1, "vacuous sums");
+    }
+
+    /// With a complete orthonormal set of modes, one set of factors rotated to
+    /// them gives the products of the two sets (bare functions beside modes).
+    #[test]
+    fn factors_rotated_to_every_mode_give_the_products_of_both_sets() {
+        use ndarray_linalg::{Eigh, UPLO};
+        let (naux, nocc, nvir) = (13, 3, 5);
+        let nmo = nocc + nvir;
+        let wave = |k: usize| ((k * 7919 % 1009) as f64 * 0.37).sin();
+        let b = Array3::from_shape_fn((naux, nmo, nmo), |(q, r, s)| {
+            wave(q * 64 + r.min(s) * 8 + r.max(s))
+        });
+        let a = Array2::from_shape_fn((naux, naux), |(p, q)| wave(2000 + p * naux + q));
+        let (_, v) = (&a + &a.t()).eigh(UPLO::Lower).unwrap();
+        let flat = b.to_shape((naux, nmo * nmo)).unwrap();
+        let m = v
+            .t()
+            .dot(&flat)
+            .into_shape_with_order((naux, nmo, nmo))
+            .unwrap();
+        let w_red: Vec<f64> = (0..naux).map(|k| -0.05 * k as f64).collect();
+        let xb = Array2::from_shape_fn((nocc * nvir, 4), |(p, q)| wave(p * 4 + q));
+        let two = BseFactors::new(&b, Some(&m), &w_red, nocc, nvir);
+        let one = BseFactors::new(&m, None, &w_red, nocc, nvir);
+        assert_eq!((two.w.len(), one.w.len()), (2 * naux, naux));
+        let (want, got) = (two.products_block(&xb, true), one.products_block(&xb, true));
+        for (x, y) in [
+            (&got.0, &want.0),
+            (&got.1, &want.1),
+            (got.2.as_ref().unwrap(), want.2.as_ref().unwrap()),
+        ] {
+            let worst = (x - y).iter().fold(0.0_f64, |m, d| m.max(d.abs()));
+            assert!(worst < 1e-11, "{worst:e}");
+            assert!(y.iter().any(|v| v.abs() > 0.1), "vacuous");
+        }
     }
 
     /// The batched BSE products are within the a-priori rounding bound of a
@@ -2879,7 +2957,7 @@ mod tests {
         let b = Array3::from_shape_fn((naux, nmo, nmo), |_| next());
         let m = Array3::from_shape_fn((nm, nmo, nmo), |_| next());
         let w_red: Vec<f64> = (0..nm).map(|k| 0.3 + 0.05 * k as f64).collect();
-        let f = BseFactors::new(&b, &m, &w_red, nocc, nvir);
+        let f = BseFactors::new(&b, Some(&m), &w_red, nocc, nvir);
         let xb = Array2::from_shape_fn((nocc * nvir, nvec), |_| next());
         let at = |threads: usize| {
             rayon::ThreadPoolBuilder::new()
@@ -3265,8 +3343,8 @@ mod tests {
 
     /// BSE reuses the dressed RI tensor GW built (`run_gw_keep_b`) instead of
     /// building it again. With the all-MO window BSE asks for, that tensor
-    /// must be `build_full_b`'s to the bit (same left orbitals, same GEMM
-    /// shapes) and the GW result must be `run_gw`'s; and a window build is
+    /// must be `build_full_b`'s, rotated to the same modes, to the bit (same
+    /// left orbitals, same GEMM shapes) and the GW result must be `run_gw`'s; and a window build is
     /// refused by `full_rows` rather than read past its rows.
     #[test]
     fn bse_reuses_the_full_b_gw_built_bit_for_bit() {
@@ -3309,7 +3387,10 @@ mod tests {
         )
         .unwrap();
         full_rows("test", &mob).unwrap();
-        let full = mo_b::build_full_b(&mol, &obs, &dfbs, op, &rhf, 0, None).unwrap();
+        let mut full = mo_b::build_full_b(&mol, &obs, &dfbs, op, &rhf, 0, None).unwrap();
+        // GW rotated its tensor to the modes; the same rotation of the other one.
+        let v = modes_in_place(&mut full, &gw.pdep).unwrap();
+        assert!(mob.is_rotated_to(&v) && full.is_rotated_to(&v));
         assert_eq!(mob.b_full.dim(), full.b_full.dim());
         for (x, y) in mob.b_full.iter().zip(full.b_full.iter()) {
             assert_eq!(x.to_bits(), y.to_bits(), "reused b_full vs build_full_b");

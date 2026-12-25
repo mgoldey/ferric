@@ -79,15 +79,12 @@ fn terms(r: &RsMp2RpaResult) -> Vec<(&'static str, f64)> {
 fn eps_zero_is_the_ri_scan_and_the_error_shrinks_with_eps() {
     let (sys, rhf, aux_bs) = setup();
     let aux = sys.prepare_aux(&aux_bs).unwrap();
-    // The local Riccati solve is exact in frequency; the RI scan integrates
-    // it with a quadrature (20 Gauss-Legendre points by default: 3e-6 Ha off
-    // the Riccati energy on this system). Converge the scan's quadrature so
-    // the comparison isolates the local approximation.
-    let mut cfg = RsMp2RpaConfig {
+    // The local Riccati solve is exact in frequency; the RI scan's default
+    // quadrature is converged far below the local approximation measured here.
+    let cfg = RsMp2RpaConfig {
         rings: RingSelection::All,
         ..Default::default()
     };
-    cfg.drpa.quadrature.n_points = 120;
     let exact = rs_mp2_lr_rpa_points_on(&aux, &rhf, &cfg, &points(), &BOTH).unwrap();
     let strict = CgEnergyTarget::Ha(1e-10);
     let run = |eps: f64| {

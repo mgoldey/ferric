@@ -83,10 +83,9 @@ fn rimp2_result_carries_its_certificate() {
     assert_eq!(c["capability"], "rimp2");
     assert_eq!(c["grade"], "proven");
     assert_eq!(c["build"]["commit"], ferric_build_info::COMMIT);
-    // The omitted `[scf] jk` is the RI-JK reference (def2-universal-jkfit
-    // next to STO-3G), carried over from the SCF certificate.
-    assert_eq!(names(c), ["scf ri-j", "scf ri-k", "ri", "frozen-core"]);
-    assert_eq!(c["approximations"][2]["detail"], "aux cc-pvdz-ri");
+    // The omitted `[scf] jk` is the exact reference: no SCF fit is named.
+    assert_eq!(names(c), ["ri", "frozen-core"]);
+    assert_eq!(c["approximations"][0]["detail"], "aux cc-pvdz-ri");
     let back: ferric_core::certificate::Certificate =
         serde_json::from_value(c.clone()).expect("certificate JSON parses");
     assert_eq!(back.grade, ferric_core::certificate::Grade::Proven);
@@ -180,7 +179,7 @@ fn gw_logs_a_certificate_record_with_the_calibrated_envelope_caveat() {
     let warned = c["warnings"].as_array().unwrap().iter().any(|w| {
         w.as_str()
             .unwrap()
-            .contains("u0 = 0.5, n_quad = 16, trunc_thresh = 1e-4")
+            .contains("u0 = 0.5, n_quad = 16, trunc_thresh = 0")
     });
     assert!(warned, "{c}");
 }
@@ -369,7 +368,7 @@ fn tda_and_tddft_log_the_grid_they_ran_on() {
     // RKS anchor).
     assert!(own_warnings(&c).is_empty(), "{c}");
 
-    // A meta-GGA defaults to the finer response grid and says so.
+    // A meta-GGA defaults to the finer grid and says so.
     let (_, records) = run(
         "tda_r2scan",
         &format!("{WATER}[method]\nkind = \"tda\"\n[tddft]\nn_roots = 2\nxc = \"r2SCAN\"\n"),
@@ -383,7 +382,7 @@ fn tda_and_tddft_log_the_grid_they_ran_on() {
         .unwrap_or_else(|| panic!("no response-grid: {c}"));
     let d = g["detail"].as_str().unwrap();
     assert!(
-        d.starts_with("(150, 434)") && d.ends_with("[meta-GGA response default]"),
+        d.starts_with("(150, 434)") && d.ends_with("[meta-GGA default]"),
         "{d}"
     );
     assert_eq!(own_warnings(&c).len(), 1, "{c}");

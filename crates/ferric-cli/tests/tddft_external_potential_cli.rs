@@ -65,7 +65,8 @@ fn input(geometry: &str) -> String {
          xc = \"B3LYP\"\nsolver = \"dense\"\n[mp2]\nauxbasis = \"cc-pvdz-ri\"\n[dft]\n\
          grid_radial = 75\ngrid_angular = 110\ngrid_prune = \"none\"\ngrid_weight_cut = 0\n\
          grid_partition = \"becke\"\n\
-         [scf]\nri_j_precision = \"f64\"\ndensity_conv = 1e-8\n"
+         [scf]\ndf_j_aux = \"def2-universal-jkfit\"\n\
+         df_k_aux = \"def2-universal-jkfit\"\nri_j_precision = \"f64\"\ndensity_conv = 1e-8\n"
     )
 }
 

@@ -145,7 +145,13 @@ fn every_local_kind_is_refused_before_the_scf_and_admitted_at_its_minimum() {
         (
             "rimp2_direct",
             "rimp2",
-            format!("{MP2}{}integral_direct = true\n", local("1e-4")),
+            // Its minimum (kB) is under the reference's exact J/K matrices, so
+            // the reference is fitted: the case is about the local stage.
+            format!(
+                "{MP2}{}integral_direct = true\n\n[scf]\ndf_j_aux = \"def2-universal-jkfit\"\n\
+                 df_k_aux = \"def2-universal-jkfit\"\n",
+                local("1e-4")
+            ),
             direct_gate,
         ),
         (

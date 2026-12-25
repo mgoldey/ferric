@@ -59,6 +59,7 @@
 //! `O(N_det²)` and are reached only from tests and benchmarks.
 
 /// Two-step CASSCF on top of the CAS-CI solver and its RDMs.
+pub mod canonical;
 pub mod casscf;
 pub mod casscf_ints;
 /// Exact fixed-RDM orbital Hessian and the augmented-Hessian CASSCF step.

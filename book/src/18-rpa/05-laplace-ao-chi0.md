@@ -165,8 +165,9 @@ local orbitals), which is not built.
 
 The backend falls back to the dense kernel at any frequency node with
 $u\,t_{\max} > \pi/2$, so the imaginary-frequency grid of section
-@sec:quadratures decides how many nodes take the Laplace path. Only
-$u_0 = 0.5$ has been calibrated on the dense path. A smaller $u_0$ moves nodes to smaller $u$,
+@sec:quadratures decides how many nodes take the Laplace path. The default
+elliptic rule places half of its nodes above $\sqrt{ab}$, so name a mapped grid
+for this backend. A smaller $u_0$ moves nodes to smaller $u$,
 so it keeps more of them on the Laplace path.
 `CHEBYSHEV_TAN_RECOMMENDED_U0 = 0.2` is calibrated for that backend only, and
 costs a coarser high-frequency tail.

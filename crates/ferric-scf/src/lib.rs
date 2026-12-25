@@ -168,6 +168,8 @@ pub mod semicanonical;
 /// The second-order singles energy of a ROHF reference.
 pub mod singles;
 pub use cosmo::{CosmoCavity, CosmoConfig, CosmoResult};
+/// The density threshold the SCF exit gate applies, and its fallback.
+pub mod density_target;
 /// Integral-direct Coulomb (J) matrix builder.
 pub mod direct_j;
 /// Combined integral-direct J+K Fock builder.
@@ -193,7 +195,6 @@ pub mod cosx_schedule;
 /// The aux-major RI-JK tensors of several MPI ranks from one distributed fill.
 pub mod df_aux_dist;
 /// Cost estimate behind the DF-guess pre-stage decision.
-pub mod df_guess_cost;
 /// Density-fitted Coulomb (J) matrix builder (RI-J).
 pub mod df_j;
 #[cfg(feature = "gpu")]

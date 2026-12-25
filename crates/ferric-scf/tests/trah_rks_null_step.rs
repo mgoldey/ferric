@@ -156,7 +156,8 @@ fn closed_shell_trah_declines_null_steps_instead_of_cycling() {
             .with_energy_conv(1e-10)
             .with_density_conv(1e-8)
             .with_max_iter(200)
-            .with_level_shift(0.0),
+            .with_level_shift(0.0)
+            .with_ks_fits(),
     );
     assert_declines_null_steps(
         "RHF/H2O/cc-pVDZ",

@@ -952,6 +952,7 @@ CASES = [
         "nevpt2_sympy.py",
         10,
         [
+            ("qx, qy, _ = axis_charges()", "qx = qy = 1", "FAIL O5"),
             (
                 'a -= perm(x["f3ca"], (1, 4, 0, 2, 5, 3))',
                 'a += perm(x["f3ca"], (1, 4, 0, 2, 5, 3))',
@@ -2968,6 +2969,21 @@ CASES = [
                 "    if n <= 16:\n        return 0.4",
                 "    if n <= 16:\n        return 0.5",
                 "FAIL Q6",
+            ),
+            (
+                "weights[j] = dw * (a / w) * (b / w)",
+                "weights[j] = dw * (b / w)",
+                "FAIL Q8",
+            ),
+            (
+                "return 4.0 / math.expm1(",
+                "return 2.0 / math.expm1(",
+                "FAIL Q8",
+            ),
+            (
+                "(b_mat * (4.0 / d)) @ b_mat.T",
+                "(b_mat * (2.0 / d)) @ b_mat.T",
+                "FAIL Q10",
             ),
         ],
     ),

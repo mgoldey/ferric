@@ -126,7 +126,7 @@ def test_periodic_gamma_rhf_getters(tmp_path):
     )
     a = 4.0 * b
     lattice = [[a, 0.0, 0.0], [0.0, a, 0.0], [0.0, 0.0, a]]
-    r = ferric.run_rhf_gamma(h2, lattice, basis, omega=0.8 / b)
+    r = ferric.run_rhf_gamma(h2, lattice, basis, omega_ang=0.8 / b)
     assert type(r).__name__ == "GammaRhfResult"
     assert r.total_energy == r.energy
     cert = r.certificate

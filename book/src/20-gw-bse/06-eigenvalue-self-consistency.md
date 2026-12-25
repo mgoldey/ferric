@@ -87,7 +87,7 @@ rebuilt $W$ (`it > 0`).
 |---|---|---|
 | set propagator energies to the last QP energies | $O(n_{\rm act})$ | `run_evgw0`, `run_evgw` |
 | evGW only, after sweep 0: PDEP-RPA on the shifted reference | chapter @sec:rpa | `ferric_rpa::run_pdep_rpa` |
-| evGW only: redress and project $B$ | section @sec:screened-interaction | `redress_eigenpotentials`, `project_b_into_pdep` |
+| evGW only: redress and project $B$ | section @sec:screened-interaction | `redress_eigenpotentials`, `MoB::rotate_to`, `projection` |
 | per-state QP solve against the snapshot | section @sec:continuation-and-qp-equation | `solve_qp_from_screened` (evGW$_0$, cached elements), `solve_qp_for_mo` |
 | $\max_p\lvert\Delta\epsilon^{\rm QP}_p\rvert <$ `ev_conv_thresh` | $O(n_{\rm win})$ | the loop test |
 

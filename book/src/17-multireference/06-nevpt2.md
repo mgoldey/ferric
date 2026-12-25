@@ -122,7 +122,7 @@ Labels of two orbitals of the same space are unordered pairs ($r \le s$,
 $i \le j$).
 
 The class energies of N2 in a CAS(6,6) in 6-31G at the equilibrium bond
-length and at 2.2 Å, from the `589b50832` build. `E_ref` is the CASSCF
+length and at 2.2 Å, from the `4cd32d995` build. `E_ref` is the CASSCF
 energy; the eight classes sum to `E_corr`. Stretching the bond moves weight
 from `Sir` to `Srsi`, and `Si` and `Sij`, the classes that put core
 electrons into the active space, both fall about sixfold:
@@ -140,24 +140,24 @@ for r in (1.0977, 2.2):
 ```
 
 ```text
-R=1.0977 A  E_ref=-109.0155467897  E_corr=-0.0677331057  E_total=-109.0832798954
+R=1.0977 A  E_ref=-109.0155467897  E_corr=-0.0677332148  E_total=-109.0832800045
     Sr     -0.0036056773
     Si     -0.0018705679
     Sijrs  -0.0083581900
     Sijr   -0.0018545956
-    Srsi   -0.0161200562
-    Srs    -0.0099970511
-    Sij    -0.0054974237
+    Srsi   -0.0161200561
+    Srs    -0.0099971602
+    Sij    -0.0054974236
     Sir    -0.0204295439
-R=2.2 A  E_ref=-108.7665723034  E_corr=-0.0609713557  E_total=-108.8275436591
+R=2.2 A  E_ref=-108.7665723034  E_corr=-0.0609713685  E_total=-108.8275436719
     Sr     -0.0038105195
     Si     -0.0003100652
     Sijrs  -0.0064997922
     Sijr   -0.0034957496
     Srsi   -0.0247685751
-    Srs    -0.0119003578
+    Srs    -0.0119003706
     Sij    -0.0008708970
-    Sir    -0.0093153993
+    Sir    -0.0093153994
 ```
 
 ### Orbitals
@@ -173,10 +173,52 @@ orbitals instead. With `canonicalize = false` the given core and virtual
 orbitals are used, $\varepsilon = \operatorname{diag}F^T$, and an off-diagonal
 element above $10^{-8}$ Ha (`CANONICAL_TOL`) is an error.
 
+### Degenerate orbitals
+
 Inside a group of degenerate core or virtual orbitals the eigenvectors are
-not unique, and the pair classes are not invariant to rotations in it.
-N2's $\pi$ pairs move
-`Srs` by up to 1.7e-7 Ha.
+not unique, and the energy depends on the choice. A label contracts one orbital
+pair, and $N/(\Delta + K/N)$ is not linear in the perturbers, so turning one
+degenerate group against another mixes labels that the sum treats separately.
+When N2's two virtual $\pi$ pairs turn against each other by an angle
+$\theta$, `Srs` changes smoothly, is even in $\theta$, and moves by up to
+$1.8\times10^{-7}$ Ha at $45^\circ$. `Sir` moves in Cl2, where core and virtual
+$\pi$ pairs turn against each other. `Sijrs` is an MP2 sum and never moves.
+
+The code takes the limit of a molecule whose degeneracy is lifted. Add
+$xW$ to $F^T$ and let $x \to 0$. Degenerate perturbation theory gives the
+eigenvectors: those of $F^T$, turned inside each degenerate group $G$ so that
+
+$$
+\langle g|W|g'\rangle = 0,\qquad g \ne g' \in G .
+$$
+
+$W$ is the attraction by six point charges, a pair at $\pm d$ on each axis of
+the molecule's own frame, with charges $q_x, q_y, q_z = 1, 2, 4$. The axes are
+those of the largest Abelian point group, completed by the directions of atoms
+where the group fixes fewer than three. A molecule can have several kinds of
+such axes: in a square they pass through the atoms or through the bond
+midpoints. `ferric` then takes the kind with the fewest atoms on it, and for
+kinds that are still equal the one with the smallest fourth moment of the
+nuclear charges along the axes. Both are properties of the geometry, so neither
+the orientation of the input nor rounding of the coordinates changes the
+energy. $W$ then has the group's symmetry, so
+the orbitals are symmetry-adapted, which is what a program working in that
+group uses. On the pair $(\cos m\varphi, \sin m\varphi)$ of a linear molecule
+the splitting is proportional to
+
+$$
+2\sum_k q_k\cos 2m\varphi_k = 2\,[q_x + (-1)^m q_y],
+$$
+
+which is nonzero for every $m$ because $q_x \ne q_y$. $W$ enters neither the
+energy nor $\varepsilon$. Neighbouring eigenvalues closer than $10^{-6}$ Ha
+(`DEGENERATE_TOL`) form a group, and all other orbitals are the plain
+eigenvectors. `ferric-ci/src/canonical.rs::BlockCanonicalizer` implements it for
+NEVPT2 and for `run_casscf(canonicalize=True)`.
+
+For a linear molecule this is also the limit of the bent one. HCN bent by
+moving H off the axis keeps `Srs` $= -0.0107947236$ Ha down to and including the
+linear geometry.
 
 ### From the definition to RDM contractions
 
@@ -406,6 +448,25 @@ transpose.
 >
 > <!-- verified: id=ci.nevpt2.classes; script=scripts/nevpt2_sympy.py; claim=C; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-ci/src/nevpt2.rs::{sr,si,sijrs,sijr,srsi,srs,sij,sir,norm_to_energy}; rust_test=ferric-ci/tests/nevpt2.rs::matches_prototype_h2o_cas44; registry=nevpt2 -->
 
+> **Verified equation {#eq:ci-nevpt2-orientation}** · degenerate orbitals
+>
+> For two virtual $\pi$ pairs over an active $\pi$ pair, with the most general
+> axially symmetric amplitudes, the pair-label energy is unchanged when both
+> pairs turn together, changes evenly when one turns against the other, and does
+> not change when the Koopmans matrix is a single number. Diagonalizing $W$ in a
+> pair given at any angle returns the molecule's axes, and the charges of
+> `canonical.rs` split the pairs with $m = 1, 2, 3$.
+>
+> | | |
+> |---|---|
+> | Proof | claim O of `scripts/nevpt2_sympy.py` |
+> | Negative control | the runner's mutation: equal charges on $x$ and $y$ |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-ci/src/canonical.rs::BlockCanonicalizer` |
+> | Code test | `degenerate_orbitals_do_not_change_the_energy` in `crates/ferric-ci/tests/nevpt2.rs` |
+>
+> <!-- verified: id=ci.nevpt2.orientation; script=scripts/nevpt2_sympy.py; claim=O; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-ci/src/canonical.rs::BlockCanonicalizer; rust_test=ferric-ci/tests/nevpt2.rs::degenerate_orbitals_do_not_change_the_energy; registry=nevpt2 -->
+
 > **Verified equation {#eq:ci-nevpt2-rdms}** · the RDM inputs
 >
 > On the same model's CI vector, each input of the class formulas by two
@@ -450,25 +511,39 @@ block is built.
 | vs PySCF `mrpt.NEVPT` on PySCF's own CASSCF | H2O CAS(4,4) / 6-31G | $1.3\times10^{-8}$ Ha | `crates/ferric-ci/tests/nevpt2.rs` |
 | the same | N2 CAS(6,6) / 6-31G | $3.2\times10^{-8}$ Ha | `crates/ferric-ci/tests/nevpt2.rs` |
 | the same | N2 CAS(6,6) at 2.2 Å / 6-31G | $2.1\times10^{-8}$ Ha | `crates/ferric-ci/tests/nevpt2.rs` |
+| vs PySCF `mrpt.NEVPT` with `symmetry=True`, CAS-CI on RHF orbitals | N2 CAS(6,6), NH3 CAS(2,2) / 6-31G | $\le 10^{-12}$ Ha | `crates/ferric-ci/tests/nevpt2.rs` |
+| the same molecule from randomly turned core and virtual orbitals | N2, NH3, CH4, Cl2 / 6-31G | $\le 10^{-15}$ Ha | `crates/ferric-ci/tests/nevpt2.rs` |
+| the same molecule turned, or with one atom moved $10^{-9}$ Å | square C4H4$^{2+}$ CAS(2,3) / 6-31G, benzene CAS(4,4) / STO-3G | $\le 10^{-8}$ Ha | `crates/ferric-ci/tests/nevpt2.rs` |
 | one closed-shell active orbital vs MP2 pair sums | H2O / 6-31G | $8.1\times10^{-15}$ Ha | `crates/ferric-ci/tests/nevpt2.rs` |
 | classes with an empty external space | H2, LiH | exactly 0 | `crates/ferric-ci/tests/nevpt2.rs` |
 
-The third row is the single-determinant limit. With one doubly occupied
+The MP2 row is the single-determinant limit. With one doubly occupied
 active orbital on RHF orbitals the reference is the RHF determinant, and
 the test compares the classes with MP2 pair sums and the closed-form `Srs`
-(`Sijrs` is MP2 by construction, as shown above). The fourth row is the
+(`Sijrs` is MP2 by construction, as shown above). The last row is the
 limit in which a class has no labels: when the core or the virtual space is
 empty, every class that needs a label from it is zero exactly, while the
 others stay nonzero.
 
 The PySCF bar propagates each code's CASSCF convergence into the class
-energies; inside a degenerate group of core or virtual orbitals the pair
-classes depend on the eigenvectors chosen, which moves N2's `Srs` by up to
-$1.7\times10^{-7}$ Ha between codes.
+energies. PySCF without symmetry leaves the orientation of degenerate orbitals
+to LAPACK, which moves N2's `Srs` by up to $1.8\times10^{-7}$ Ha, so that bar
+carries the spread. The comparison with PySCF in its symmetry-adapted orbitals
+needs no such allowance.
+
+Where a distortion lifts a degeneracy, the limit of the energy can depend on
+the direction of the distortion. A square reached from a rectangle keeps the
+axes through the bond midpoints, and one reached from a rhombus the axes through
+the atoms. For the square dication C4H4$^{2+}$ (CAS(2,3) / 6-31G) the limit from
+the rhombus is $1.3\times10^{-6}$ Ha lower, and for the lowest triplet of
+neutral cyclobutadiene (CAS(4,4) / 6-31G) the two frames differ by
+$4.5\times10^{-5}$ Ha. This is a property of strong contraction, and no choice
+of axes removes it. `ferric` uses the rectangle's axes for the square.
 
 ## What is proven and what is not {#nevpt2-proven}
 
-`scripts/nevpt2_sympy.py` proves four things. (D, sympy) the single-perturber energy above. (R) on a
+`scripts/nevpt2_sympy.py` proves five things. (D, sympy) the single-perturber energy above.
+(O, sympy) how the energy depends on the orientation of degenerate orbitals and that $W$ fixes it. (R) on a
 CAS(4,4) model, the normal-ordered and E-product 1- to 3-RDMs and the
 reorder formula, the hole RDMs of `hole_rdms` against
 $\langle aa\,a^\dagger a^\dagger\rangle$ and
@@ -506,7 +581,7 @@ and `Sr` gated on the core space (caught by the zeros anchor).
 
 | Source | What it gives |
 |---|---|
-| `scripts/nevpt2_sympy.py` | claims D, R, T and C |
+| `scripts/nevpt2_sympy.py` | claims D, O, R, T and C |
 | Angeli, Cimiraglia and Malrieu, JCP 117, 9138 (2002) | the method |
 | `scripts/prototypes/nevpt2_proto.py` | the numpy Wick-construction reference of the prototype anchor |
 | PySCF `mrpt/nevpt2.py` | the factorization transcribed |

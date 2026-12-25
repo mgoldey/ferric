@@ -131,7 +131,7 @@ fn outside_envelope(xc: Option<&str>, spin: Option<ResponseSpin>, omega: f64) ->
 
 /// The grid of a KS TDDFT run as text, with why it was chosen: the reference
 /// SCF and the f_xc kernel share it. `explicit` is true when the caller set a
-/// grid; with none set, a meta-GGA `xc` gets the finer response default.
+/// grid; with none set, a meta-GGA `xc` has the finer default.
 pub fn response_grid_label(xc: &str, g: &AtomicGridConfig, explicit: bool) -> String {
     let prune = g
         .prune
@@ -141,8 +141,8 @@ pub fn response_grid_label(xc: &str, g: &AtomicGridConfig, explicit: bool) -> St
         .map_or("no weight cut".to_string(), |w| format!("weight cut {w:e}"));
     let why = if explicit {
         "explicit grid keys"
-    } else if ferric_dft::grid::response_default_grid(Some(xc)).is_some() {
-        "meta-GGA response default"
+    } else if ferric_dft::grid::is_meta_gga(xc) {
+        "meta-GGA default"
     } else {
         "default"
     };
@@ -221,11 +221,10 @@ pub fn tddft_certificate(
         .with_ri(aux)
         .with_approximation("eigensolver", eigensolver_label(result, cfg));
     if let Some(xc) = cfg.xc.as_deref() {
-        c = c.with_approximation(
-            "response-grid",
-            response_grid_label(xc, &cfg.grid, grid_explicit),
-        );
-        if ferric_dft::grid::response_default_grid(Some(xc)).is_some() {
+        if let Some(g) = result.grid.as_ref() {
+            c = c.with_approximation("response-grid", response_grid_label(xc, g, grid_explicit));
+        }
+        if ferric_dft::grid::is_meta_gga(xc) {
             c.push_warning(format!(
                 "{xc} is a meta-GGA: its TDDFT roots depend on the integration grid. The \
                  validated cases are r2SCAN on water/6-31G on the flat (75, 110) grid; SCAN is \
@@ -239,6 +238,10 @@ pub fn tddft_certificate(
         c = c.with_approximation("pcm-response", pcm_label(p));
     }
     c = hartree_kernel_note(c, cfg, result);
+    let roots = &result.nonpositive_roots;
+    if let Some(text) = ferric_core::davidson::nonpositive_text("TDA", roots, true) {
+        c.push_warning(text);
+    }
     if let Some(why) = outside_envelope(cfg.xc.as_deref(), result.spin, result.omega) {
         c = c.cap_grade(Grade::Smoke, why);
     }
@@ -353,6 +356,7 @@ mod tests {
     fn result(solver: TddftSolver) -> TddftResult {
         TddftResult {
             excitation_energies: vec![0.3, 0.4],
+            nonpositive_roots: Vec::new(),
             oscillator_strengths: vec![0.0, 0.1],
             transition_dipoles: vec![[0.0; 3]; 2],
             method: TddftMethod::Tda,
@@ -364,6 +368,7 @@ mod tests {
             s2: vec![0.0; 2],
             s2_reference: 0.0,
             fxc_included: false,
+            grid: None,
             kernel: crate::ResponseKernel::Full,
             solver,
             residuals: vec![2e-7, 5e-7],
@@ -484,7 +489,12 @@ mod tests {
     fn ks_run_records_its_grid_and_the_meta_gga_default() {
         let mut cfg = TddftConfig::new(3, TddftMethod::Tda);
         cfg.xc = Some("PBE".to_string());
-        let c = tddft_certificate(&ks(), "a", &cfg, &result(TddftSolver::Dense), false);
+        let on = |grid| TddftResult {
+            grid: Some(grid),
+            ..result(TddftSolver::Dense)
+        };
+        let pbe = on(AtomicGridConfig::production());
+        let c = tddft_certificate(&ks(), "a", &cfg, &pbe, false);
         let g = c
             .approximations
             .iter()
@@ -492,15 +502,15 @@ mod tests {
             .expect("response-grid");
         assert!(g.detail.ends_with("[default]"), "{}", g.detail);
         assert!(c.warnings.is_empty(), "{:?}", c.warnings);
-        let explicit = tddft_certificate(&ks(), "a", &cfg, &result(TddftSolver::Dense), true);
+        let explicit = tddft_certificate(&ks(), "a", &cfg, &pbe, true);
         assert!(grid_detail(&explicit).ends_with("[explicit grid keys]"));
 
         cfg.xc = Some("r2SCAN".to_string());
-        cfg.grid = ferric_dft::grid::response_default_grid(Some("r2SCAN")).unwrap();
-        let m = tddft_certificate(&ks(), "a", &cfg, &result(TddftSolver::Dense), false);
+        let r2scan = on(AtomicGridConfig::meta_gga());
+        let m = tddft_certificate(&ks(), "a", &cfg, &r2scan, false);
         let d = grid_detail(&m);
         assert!(
-            d.starts_with("(150, 434)") && d.ends_with("[meta-GGA response default]"),
+            d.starts_with("(150, 434)") && d.ends_with("[meta-GGA default]"),
             "{d}"
         );
         assert_eq!(m.warnings.len(), 1);

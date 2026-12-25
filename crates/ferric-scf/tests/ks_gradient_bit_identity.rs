@@ -4,7 +4,7 @@
 //! tiny system and the f64 bit patterns of the result are compared against
 //! values recorded from the implementation before the spin-generic refactor
 //! (ARCHITECTURE.md roadmap item 14). The cases cover each two-electron
-//! branch: density-fitted route (default RI-J / RSH fitted K), exact
+//! branch: density-fitted route (RI-J / RSH fitted K), exact
 //! four-centre scaled-K (B3LYP with fitting off), exact range-separated
 //! erfc/erf (wB97X with the recorded route removed), COSX (RIJCOSX for RKS,
 //! four-centre J for UKS / ROKS), plus the polarizable wrappers, the
@@ -206,7 +206,7 @@ fn all_cases() -> Vec<(&'static str, Array2<f64>)> {
     // ---- closed shell (RKS) on water ------------------------------------
     let w = sys(WATER, 1);
     let (m, p, b, bs) = (&w.mol, &w.prep, &w.bounds, &w.bs);
-    let pbe = scf(&w, Ref::Rks, &cfg("pbe", false, None));
+    let pbe = scf(&w, Ref::Rks, &cfg("pbe", false, None).with_ks_fits());
     out.push((
         "rks_pbe_ri",
         ks_gradient_closed(m, p, bs, op, b, "pbe", &pbe, None).unwrap(),
@@ -293,7 +293,11 @@ fn all_cases() -> Vec<(&'static str, Array2<f64>)> {
         "rks_b3lyp_exact",
         ks_gradient_closed(m, p, bs, op, b, "b3lyp", &b3, None).unwrap(),
     ));
-    let wb = scf(&w, Ref::Rks, &cfg("HYB_GGA_XC_WB97X", false, None));
+    let wb = scf(
+        &w,
+        Ref::Rks,
+        &cfg("HYB_GGA_XC_WB97X", false, None).with_ks_fits(),
+    );
     out.push((
         "rks_wb97x_routed",
         ks_gradient_closed(m, p, bs, op, b, "HYB_GGA_XC_WB97X", &wb, None).unwrap(),
@@ -313,7 +317,11 @@ fn all_cases() -> Vec<(&'static str, Array2<f64>)> {
         .unwrap(),
     ));
     let cx = cosx();
-    let b3c = scf(&w, Ref::Rks, &cfg("b3lyp", false, Some(cx.clone())));
+    let b3c = scf(
+        &w,
+        Ref::Rks,
+        &cfg("b3lyp", false, Some(cx.clone())).with_ks_fits(),
+    );
     out.push((
         "rks_b3lyp_rijcosx",
         ks_gradient_closed_with_exchange(m, p, bs, op, b, "b3lyp", &b3c, None, Some(&cx)).unwrap(),
@@ -333,17 +341,19 @@ fn all_cases() -> Vec<(&'static str, Array2<f64>)> {
         )
         .unwrap(),
     ));
-    let scan = scf(&w, Ref::Rks, &cfg("scan", false, None));
+    // The recorded bits are of the 75 x 302 grid, not the meta-GGA default.
+    let production = cfg("scan", false, None).with_dft_grid(AtomicGridConfig::production());
+    let scan = scf(&w, Ref::Rks, &production.with_ks_fits());
     out.push((
         "rks_scan",
         ks_gradient_closed(m, p, bs, op, b, "scan", &scan, None).unwrap(),
     ));
-    let lda = scf(&w, Ref::Rks, &cfg("lda", false, None));
+    let lda = scf(&w, Ref::Rks, &cfg("lda", false, None).with_ks_fits());
     out.push((
         "rks_lda",
         ks_gradient_closed(m, p, bs, op, b, "lda", &lda, None).unwrap(),
     ));
-    let wbv = scf(&w, Ref::Rks, &cfg("wB97X-V", false, None));
+    let wbv = scf(&w, Ref::Rks, &cfg("wB97X-V", false, None).with_ks_fits());
     out.push((
         "rks_wb97xv_coarse",
         ks_gradient_closed_with_exchange_on_grids(
@@ -408,7 +418,12 @@ fn all_cases() -> Vec<(&'static str, Array2<f64>)> {
         out.push((name("pbe_coarse"), on_grids("pbe", &pbe)));
         let b3 = scf(&o, r, &cfg("b3lyp", true, None));
         out.push((name("b3lyp_exact"), plain("b3lyp", &b3)));
-        let wb = scf(&o, r, &cfg("HYB_GGA_XC_WB97X", false, None));
+        let wb = scf(
+            &o,
+            r,
+            &cfg("HYB_GGA_XC_WB97X", false, None)
+                .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk()),
+        );
         out.push((name("wb97x_routed"), plain("HYB_GGA_XC_WB97X", &wb)));
         out.push((
             name("wb97x_exact_rsh"),
@@ -475,9 +490,16 @@ fn all_cases() -> Vec<(&'static str, Array2<f64>)> {
                 )
                 .unwrap(),
             ));
-            let scan = scf(&o, r, &cfg("scan", false, None));
+            // The recorded grid, as for rks_scan.
+            let grid = AtomicGridConfig::production();
+            let scan = scf(&o, r, &cfg("scan", false, None).with_dft_grid(grid));
             out.push((name("scan"), plain("scan", &scan)));
-            let wbv = scf(&o, r, &cfg("wB97X-V", false, None));
+            let wbv = scf(
+                &o,
+                r,
+                &cfg("wB97X-V", false, None)
+                    .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk()),
+            );
             out.push((name("wb97xv_coarse"), on_grids("wB97X-V", &wbv)));
         }
     }

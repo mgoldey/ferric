@@ -73,7 +73,7 @@ fn shape(nao: usize) -> PeakEstimateShape {
         n_workers: 8,
         n_keep: NAUX,
         grid: None,
-        need_inv_dielectric: false,
+        inv_dielectric: None,
         nao,
     }
 }

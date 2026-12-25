@@ -49,7 +49,9 @@ for bit on these cases (`crates/ferric-python/tests/test_cli_cdft_thole.py`).
 The run log's `result` record (`kind = "cdft"`) carries the multipliers,
 populations, residuals and the certificate, ungraded like `CdftResult.certificate`.
 Every section and `[scf]` key the constrained solve does not read is an error at
-load time, and the grid is `[cdft] grid_radial` / `grid_angular`, not `[dft]`.
+load time. The `[dft]` grid keys set the grid of a constrained run too;
+`[cdft] grid_radial` / `grid_angular` are the same two sizes, so write each size
+in one of the two sections.
 The coupling needs two solves that share one Hamiltonian and has no CLI form.
 
 In Rust the entry points are `ferric_scf::cdft_driver::solve_cdft_uhf` and
@@ -80,6 +82,9 @@ r = ferric.run_cdft(
     stability_descent=False,
     grid_radial=99,
     grid_angular=302,
+    grid_prune="none",
+    grid_weight_cut=0.0,
+    grid_partition="becke",
 )
 print(r.converged)
 print(f"{r.energy:.6f}")
@@ -121,8 +126,11 @@ What to know before using it:
   Its eigensolve has the limits `stability_max_iter` and
   `stability_max_subspace` (CLI: the `[scf]` keys of those names).
 - **The weight grid defaults to 99 × 302.** It must resolve populations below
-  `lambda_tol`; 75 × 110 resolves them only to about 1e-4. Setting
-  `grid_radial` or `grid_angular` uses that grid for the XC quadrature too.
+  `lambda_tol`; 75 × 110 resolves them only to about 1e-4. The XC functional
+  keeps its own default grid. Setting any grid key (`grid_radial`,
+  `grid_angular`, `grid_prune`, `grid_weight_cut`, `grid_partition`) puts both
+  on the grid that key gives a [Kohn–Sham run](scf.md): the default pruning,
+  weight cutoff and partition at the requested size.
 - **The UKS path is the one compared against another code.** Constrained
   UKS/PBE matches NWChem 7.2.2 (see Accuracy). The UHF path
   (`functional=None` or `"HF"`) has no comparison for energies along a target

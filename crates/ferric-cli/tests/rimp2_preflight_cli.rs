@@ -277,6 +277,54 @@ fn oo_rimp2_with_rijk_leaves_its_gradient_room_or_is_refused_before_the_scf() {
     }
 }
 
+/// The check before the SCF is the least budget that runs: just under it the run
+/// is refused before the SCF, at it and just above it finishes with the energy of
+/// an ample budget, on both J/K routes and in both spins. Until the open shell
+/// shared its pool with the AO source, the J/K builders and the in-core ERI store,
+/// it stopped after the SCF from here up to 1.8 times this budget.
+#[test]
+fn oo_rimp2_runs_at_the_least_budget_it_admits() {
+    let (mol, nbas, naux) = shapes();
+    let mut cation = mol.clone();
+    (cation.charge, cation.multiplicity) = (1, 2);
+    let least = [
+        floor(|b| ferric_mp2::oo_rimp2::oo_ri_mp2_preflight(&mol, nbas, naux, 0, b).is_ok()),
+        floor(|b| ferric_mp2::u_oo_rimp2::u_oo_ri_mp2_preflight(&cation, nbas, naux, 0, b).is_ok()),
+    ];
+    let energy = |out: &Output| -> f64 {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let line = text.lines().find(|l| l.trim_start().starts_with("Total "));
+        let value = line.and_then(|l| l.split_whitespace().nth(2));
+        value
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| panic!("{text}"))
+    };
+    for (state, least) in [((0, 1), least[0]), ((1, 2), least[1])] {
+        for jk in ["exact", "rijk"] {
+            let extra = format!("[scf]\njk = \"{jk}\"\n[mp2]\nauxbasis = \"cc-pvdz-ri\"\n");
+            let at = |b: f64| run_in(DZ, "oo_window", "oo-rimp2", state, b / GIB, &extra);
+            let (out, iters) = at((least - 1) as f64);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("refused before the SCF"), "{jk}: {stderr}");
+            assert_eq!(iters, 0, "{jk}: {stderr}");
+            let ample = energy(&at(GIB).0);
+            for scale in [1.0, 1.05, 1.15, 1.3, 1.6, 2.0] {
+                let run = at((least as f64 * scale).ceil() + 1.0);
+                assert_ran(
+                    &format!("oo-rimp2, {jk}, {scale} of the least budget"),
+                    &run,
+                );
+                // Direct J/K screen what the in-core store does not.
+                let e = energy(&run.0);
+                assert!(
+                    (e - ample).abs() < 1e-7,
+                    "{jk} {scale}: {e} against {ample}"
+                );
+            }
+        }
+    }
+}
+
 /// Two copied hydrogen shells, which the SCF drops, take no room in the check:
 /// at a budget that holds the gradient of the 24 orbitals kept but not of 26,
 /// both spins pass the check and reach the SCF, and the closed shell finishes.

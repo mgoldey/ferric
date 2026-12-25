@@ -49,7 +49,8 @@ fn run(xc: &str, storage: JkStorage, budget: usize) -> (f64, usize) {
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
         .with_xc(xc)
         .with_energy_conv(1e-10)
-        .with_density_conv(1e-8);
+        .with_density_conv(1e-8)
+        .with_ks_fits();
     cfg.three_index_budget_bytes = budget;
     set_jk_storage(Some(storage));
     let before = constructed_count();

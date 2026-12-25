@@ -240,10 +240,16 @@ def _water_dft_ref_system(ref):
     )
 
 
+# The fit of scripts/gen_pyscf_qmmm_dft_refs.py.
+JKFIT = "def2-universal-jkfit"
+
+
 def test_run_qmmm_rks_pbe_matches_pyscf():
     ref = _load("water_sto-3g_qmmm_dft_pbe.json")
     sys = _water_dft_ref_system(ref)
-    r = ferric.run_qmmm(sys, "sto-3g", method="rks", xc="PBE", density_conv=1e-8)
+    r = ferric.run_qmmm(
+        sys, "sto-3g", method="rks", xc="PBE", density_conv=1e-8, df_j_aux=JKFIT
+    )
     assert r.converged
     # run_qmmm has no grid keywords, so it runs the default grid (75 x 302,
     # SSF partition), while the stored reference is PySCF on a flat 75 x 110
@@ -259,7 +265,9 @@ def test_run_qmmm_rks_pbe_matches_pyscf():
 def test_run_qmmm_uks_pbe_matches_pyscf():
     ref = _load("oh_sto-3g_uqmmm_dft_pbe.json")
     sys = _water_dft_ref_system(ref)
-    r = ferric.run_qmmm(sys, "sto-3g", method="uks", xc="PBE", density_conv=1e-8)
+    r = ferric.run_qmmm(
+        sys, "sto-3g", method="uks", xc="PBE", density_conv=1e-8, df_j_aux=JKFIT
+    )
     assert r.converged
     assert r.energy == pytest.approx(ref["e_total"], abs=2e-5)
 

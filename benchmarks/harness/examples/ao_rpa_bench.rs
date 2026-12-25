@@ -195,7 +195,8 @@ fn main() {
                 n_points: ocfg.n_points,
                 u0: ocfg.u0,
             };
-            let (quad_freqs, quad_weights) = quadrature::build_quadrature(&quad_cfg);
+            let grid = quadrature::build_quadrature(&quad_cfg, &[(&eps_occ, &eps_vir)]).unwrap();
+            let (quad_freqs, quad_weights) = (grid.freqs, grid.weights);
             let omega_max = quad_freqs.iter().cloned().fold(0.0_f64, f64::max);
 
             // Canonical reference on this same ω-grid.

@@ -206,7 +206,7 @@ of equal and opposite spin amplitudes.
 >
 > <!-- verified: id=td.triplet.blocks; script=scripts/tddft_response_sympy.py; claim=A1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-tddft/src/tddft.rs::coulomb_factor; rust_test=ferric-tddft/tests/validation_tddft_rsh.rs::compare; registry=tddft -->
 
-Singlet and triplet TDA roots of water / 6-31G, from the `589b50832` build.
+Singlet and triplet TDA roots of water / 6-31G, from the `4cd32d995` build.
 Root for root, each triplet lies below the singlet of the same index, and
 every triplet oscillator strength prints as zero. The last two lines are
 RHF ethylene, the triplet instability of section
@@ -247,10 +247,10 @@ HF
   root 3: singlet  11.87564 eV (f 0.12122)  triplet  10.71261 eV (f 0.0)
   root 4: singlet  13.95825 eV (f 0.10455)  triplet  12.06116 eV (f 0.0)
 B3LYP
-  root 1: singlet   7.82610 eV (f 0.01221)  triplet   7.06569 eV (f 0.0)
-  root 2: singlet   9.95555 eV (f 0.00000)  triplet   8.82604 eV (f 0.0)
-  root 3: singlet  10.01225 eV (f 0.10640)  triplet   9.40834 eV (f 0.0)
-  root 4: singlet  12.45036 eV (f 0.09492)  triplet  10.96506 eV (f 0.0)
+  root 1: singlet   7.82601 eV (f 0.01221)  triplet   7.06548 eV (f 0.0)
+  root 2: singlet   9.95585 eV (f 0.00000)  triplet   8.82610 eV (f 0.0)
+  root 3: singlet  10.01243 eV (f 0.10642)  triplet   9.40855 eV (f 0.0)
+  root 4: singlet  12.45094 eV (f 0.09490)  triplet  10.96546 eV (f 0.0)
 C2H4 HF triplet TDA (eV): [3.42642, 8.90421, 9.68615]
 C2H4 HF triplet Casida refused: General error: TDDFT: Casida has an imaginary root (Omega^2 = -3.176238e-3 Ha^2): A+B is not positive definite, so the reference is unstable in this spin channel (for spin = triplet, a triplet instability). Refused rather than dropped from the roots; TDA has no such failure.
 ```

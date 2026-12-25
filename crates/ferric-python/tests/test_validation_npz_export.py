@@ -20,8 +20,8 @@ What this test does, end to end:
    uint8, the UTF-8 bytes of the certificate JSON), and is C-contiguous as
    loaded. The certificate decodes to the pdep-rpa certificate of this build.
 4. VALUES, against the Python bindings on an SCF run with the SAME settings
-   (RI-JK def2-universal-jkfit, which is what the CLI's pdep-rpa HF reference
-   uses by default, and the same convergence thresholds):
+   (exact four-centre J and K, the default of both front ends, and the same
+   convergence thresholds):
    * coords / atomic_numbers: EXACT (both parse the same xyz; a transposed or
      reordered write fails here because coords is not symmetric);
    * density, orbital energies, ESP at nuclei, Loewdin/Mulliken/Hirshfeld/
@@ -76,7 +76,6 @@ ROOT = Path(__file__).resolve().parents[3]
 WATER = ROOT / "testdata" / "molecules" / "water.xyz"
 BASIS = "sto-3g"
 AUX = "cc-pvdz-ri"
-SCF_JK_AUX = "def2-universal-jkfit"  # ferric-cli config::DEFAULT_SCF_JK_AUX
 MAX_ITER = 200
 ENERGY_CONV = 1e-9
 DENSITY_CONV = 1e-8
@@ -217,8 +216,6 @@ def python_side():
         max_iter=MAX_ITER,
         energy_conv=ENERGY_CONV,
         density_conv=DENSITY_CONV,
-        df_j_aux=SCF_JK_AUX,
-        df_k_aux=SCF_JK_AUX,
     )
     assert rhf.converged
     return mol, bs, rhf

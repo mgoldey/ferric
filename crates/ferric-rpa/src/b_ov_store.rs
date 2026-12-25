@@ -552,12 +552,11 @@ fn place_panels(
 }
 
 /// Put the panel width of the store route in the run record. Panels of whole
-/// blocks of the sum over them move no bit; a narrower one is a change where
-/// the budget had chosen `wanted` columns and the free memory did not hold them.
+/// blocks of the sum over them move no bit; a narrower one is recorded with
+/// what was short where the budget had chosen `wanted` columns.
 fn note_store_panels(
     numeric: ferric_core::memory::BudgetResolution,
     (width, wanted, nov): (usize, usize, usize),
-    live: usize,
 ) {
     use ferric_core::memory::choices;
     const SITE: &str = crate::energy::FREQUENCY_PANEL_SITE;
@@ -565,11 +564,8 @@ fn note_store_panels(
     if whole_panels(nov, width) {
         choices::record(SITE, chosen, numeric);
     } else if width < wanted {
-        let why = format!(
-            "the budget's panels of {wanted} columns do not fit in {:.3} GB",
-            live as f64 / 1e9
-        );
-        choices::record_changed(SITE, chosen, numeric, why);
+        let what = format!("the budget's panels of {wanted} columns");
+        choices::record_short(SITE, chosen, numeric, &what);
     } else {
         let why = format!("its panels are not whole blocks of {SYRK_SUM_BLOCK} columns");
         choices::record_narrowed(SITE, chosen, numeric, why);
@@ -590,7 +586,7 @@ fn stored_plan(
     let ((plan, residency, (width, per_pass)), wanted) =
         stored_panels(config, of, (numeric, live))?;
     let _charge = ferric_core::memory::pool::reserve_global(plan.label(), plan.peak_bytes())?;
-    note_store_panels(numeric, (width, wanted, of.0.nocc * of.0.nvir), live);
+    note_store_panels(numeric, (width, wanted, of.0.nocc * of.0.nvir));
     Ok(StoredPlan {
         residency,
         width,
@@ -651,8 +647,8 @@ fn stored_panels(
 /// The closed-shell aux-basis log-det dRPA energy on the store route `plan`:
 /// `B` from the AO source into its panels ([`BOvPanels::build`], with the
 /// operator's [`MetricFactor`] — the dressing `compute_rpa_intermediates`
-/// uses), then the panel-outer frequency loop. Returns the summands and
-/// `naux`.
+/// uses), then the panel-outer frequency loop. Returns the summands,
+/// `naux` and the frequency grid.
 ///
 /// [`MetricFactor`]: ferric_mp2::metric_factor::MetricFactor
 pub(crate) fn stored_aux_summands(
@@ -665,7 +661,7 @@ pub(crate) fn stored_aux_summands(
     ),
     config: &crate::config::PdepRpaConfig,
     plan: &StoredPlan,
-) -> Result<(Vec<f64>, usize), FerricError> {
+) -> Result<(Vec<f64>, usize, crate::quadrature::FrequencyGrid), FerricError> {
     let (mol, obs, dfbs, op, rhf) = sys;
     let fc = config.frozen_core;
     let nocc_total = (mol.nelec() as usize) / 2;
@@ -683,15 +679,12 @@ pub(crate) fn stored_aux_summands(
     let mut b = BOvPanels::build_in_passes(&mut src, &m, coeffs, widths, &plan.residency)?;
     t.end();
     let e = rhf.eps_r();
-    let (quad_freqs, _) = crate::quadrature::build_quadrature(&config.quadrature);
+    let spin = (&e[fc..fc + nocc], &e[nocc_total..nocc_total + nvir]);
+    let grid = crate::quadrature::build_quadrature(&config.quadrature, &[spin])?;
     let t = crate::timing::Stage::start("pdep:freq_quad(aux-basis logdet, stored B)");
-    let summands = b.trace_log_summands(
-        &e[fc..fc + nocc],
-        &e[nocc_total..nocc_total + nvir],
-        &quad_freqs,
-    )?;
+    let summands = b.trace_log_summands(spin.0, spin.1, &grid.freqs)?;
     t.end();
-    Ok((summands, m.nrows()))
+    Ok((summands, m.nrows(), grid))
 }
 
 #[cfg(test)]
@@ -723,7 +716,7 @@ mod tests {
             n_keep: 400,
             grid: None,
             nao: 70,
-            need_inv_dielectric: false,
+            inv_dielectric: None,
         };
         let mut live_differs = false;
         for mb in 1..60usize {
@@ -763,7 +756,7 @@ mod tests {
             n_keep: 3000,
             grid: None,
             nao: 860,
-            need_inv_dielectric: false,
+            inv_dielectric: None,
         };
         let planes = crate::budget::EnergyRoutePlanes::AuxBasisLogDet;
         let nominal = BudgetResolution {

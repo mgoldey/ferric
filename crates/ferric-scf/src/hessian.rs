@@ -913,6 +913,8 @@ pub mod rij_support {
 
     /// Trace labels of the first-order Fock and overlap-derivative stores.
     pub const FIRST_ORDER_LABELS: [&str; 2] = [first_order::F1_LABEL, first_order::S1_LABEL];
+    /// Trace label of the Kohn-Sham response's orbitals on the grid.
+    pub const KS_RESPONSE_LABEL: &str = crate::ks_fixed_grid::MO_TABLE_LABEL;
     pub use crate::hessian_df::{
         auto_conditioning_gate, exchange_metric_conditioning, exchange_spectrum_conditioning,
         probe_exchange_metric, probe_metric, rij_first, rij_terms, rij_terms_with_aux, RijFirst,
@@ -2938,7 +2940,7 @@ struct TwoElectronBuilder<'a> {
     /// Spin-polarized Kohn-Sham in the MO form the CPKS iterates in: the
     /// kernel and the global-hybrid fraction `a`. Its responses are added by
     /// the solver on the MO blocks ([`Self::xc_mo_uhf`]), not to `v_σ`.
-    uks_xc_mo: Option<(&'a crate::ks_fixed_grid::PolarizedXcMoResponse, f64)>,
+    uks_xc_mo: Option<(&'a crate::ks_fixed_grid::PolarizedXcMoResponse<'a>, f64)>,
     /// `FERRIC_TIMING` phase totals of the `G` builds (exact J/K, fitted J,
     /// fitted K, XC kernel); inert when timing is off.
     phases: std::cell::RefCell<ferric_core::timing::PhaseAccumulator>,
@@ -2980,7 +2982,7 @@ struct RhfG<'a> {
     /// Kohn-Sham in the MO form the CPKS iterates in: the kernel whose
     /// projected responses the solver adds ([`TwoElectronBuilder::xc_mo_rhf`]);
     /// `G` itself then carries no XC term.
-    xc_mo: Option<&'a crate::ks_fixed_grid::XcMoResponse>,
+    xc_mo: Option<&'a crate::ks_fixed_grid::XcMoResponse<'a>>,
     /// Kohn-Sham global-hybrid fraction `a` of exact exchange: the Kohn-Sham
     /// `G(D) = J(D) − (a/2)K(D) + V1_xc[D]`. Read only for Kohn-Sham (`xc` or
     /// `xc_mo` set).
@@ -3049,7 +3051,11 @@ impl<'a> TwoElectronBuilder<'a> {
 
     /// Kohn-Sham with the XC kernel in MO form: `G` is Coulomb and
     /// `−(exx/2)·K`; the solver adds the kernel's projected responses.
-    fn with_xc_mo_response(mut self, xc: &'a crate::ks_fixed_grid::XcMoResponse, exx: f64) -> Self {
+    fn with_xc_mo_response(
+        mut self,
+        xc: &'a crate::ks_fixed_grid::XcMoResponse<'a>,
+        exx: f64,
+    ) -> Self {
         self.rhf_g.xc_mo = Some(xc);
         self.rhf_g.exx = exx;
         self
@@ -3059,7 +3065,7 @@ impl<'a> TwoElectronBuilder<'a> {
     /// [`Self::with_xc_mo_response`]).
     fn with_uks_xc_mo_response(
         mut self,
-        xc: &'a crate::ks_fixed_grid::PolarizedXcMoResponse,
+        xc: &'a crate::ks_fixed_grid::PolarizedXcMoResponse<'a>,
         exx: f64,
     ) -> Self {
         self.uks_xc_mo = Some((xc, exx));
@@ -3073,9 +3079,11 @@ impl<'a> TwoElectronBuilder<'a> {
         us: &[&Array2<f64>],
         input: MoRows,
         output: MoRows,
-    ) -> Option<Vec<Array2<f64>>> {
-        let xc = self.rhf_g.xc_mo?;
-        Some(self.timed("XC kernel apply", || xc.apply_many(us, input, output)))
+    ) -> Result<Option<Vec<Array2<f64>>>, FerricError> {
+        self.rhf_g
+            .xc_mo
+            .map(|xc| self.timed("XC kernel apply", || xc.apply_many(us, input, output)))
+            .transpose()
     }
 
     /// [`Self::xc_mo_rhf`] for spin-rotation pairs (UKS).
@@ -3084,9 +3092,10 @@ impl<'a> TwoElectronBuilder<'a> {
         us: &[[&Array2<f64>; 2]],
         input: MoRows,
         output: MoRows,
-    ) -> Option<Vec<[Array2<f64>; 2]>> {
-        let (xc, _) = self.uks_xc_mo?;
-        Some(self.timed("XC kernel apply", || xc.apply_many(us, input, output)))
+    ) -> Result<Option<Vec<[Array2<f64>; 2]>>, FerricError> {
+        self.uks_xc_mo
+            .map(|(xc, _)| self.timed("XC kernel apply", || xc.apply_many(us, input, output)))
+            .transpose()
     }
 
     /// The UKS exchange fraction (1 for Hartree-Fock) and whether the
@@ -3826,6 +3835,47 @@ struct CphfSolution {
     residual: f64,
 }
 
+/// Bytes one coordinate costs in a CPHF lockstep block, and the coordinates the
+/// budget asks for ([`cphf_block`]).
+fn cphf_block_want(
+    nbf: usize,
+    per_coord: usize,
+    ncoord: usize,
+    budget: BlockBudget,
+) -> (usize, usize) {
+    let unit = (2 * per_coord * nbf * nbf * std::mem::size_of::<f64>()).max(1);
+    let most = ncoord.max(1);
+    let full = CPHF_BLOCK_PIN
+        .with(std::cell::Cell::get)
+        .map_or_else(|| (budget.full / unit).clamp(1, most), |w| w.clamp(1, most));
+    (unit, full)
+}
+
+/// How the Kohn-Sham response table is placed for the run `config`: it leaves
+/// room for what the coupled-perturbed solve charges after it, the lockstep
+/// block of `per_coord` matrices for each of `ncoord` coordinates and the
+/// occupied half transform of a fitted K for each spin of `noccs`.
+fn ks_response_budget(
+    config: &RhfConfig,
+    nbf: usize,
+    (per_coord, ncoord): (usize, usize),
+    df_k: Option<&crate::df_k::DfK<'_>>,
+    noccs: &[usize],
+) -> crate::ks_fixed_grid::ResponseBudget {
+    let block = BlockBudget::of_run(config.three_index_budget_bytes);
+    let (unit, full) = cphf_block_want(nbf, per_coord, ncoord, block);
+    let half = |k: &crate::df_k::DfK<'_>| -> usize {
+        noccs
+            .iter()
+            .map(|&o| k.occupied_half_transform_bytes(o))
+            .sum()
+    };
+    crate::ks_fixed_grid::ResponseBudget {
+        explicit: crate::rhf::set_three_index_budget(config.three_index_budget_bytes),
+        beside_bytes: unit * full + df_k.map_or(0, half),
+    }
+}
+
 /// Coordinates per lockstep block of [`solve_cphf_block`] /
 /// [`solve_ucphf_block`] and its pool charge. One block J/K pass returns
 /// `per_coord` `nbf × nbf` matrices per coordinate and accumulates them in a
@@ -3860,11 +3910,8 @@ fn cphf_block(
 ) -> Result<(usize, ferric_core::memory::pool::Reservation), FerricError> {
     use crate::rank_agree::{agree_ok, agree_plan, fault_point, stage::CPHF_BLOCK};
     use ferric_core::memory::pool;
-    let unit = (2 * per_coord * nbf * nbf * std::mem::size_of::<f64>()).max(1);
+    let (unit, full) = cphf_block_want(nbf, per_coord, ncoord, budget);
     let fits = |bytes: usize| (bytes / unit).clamp(1, ncoord.max(1));
-    let full = CPHF_BLOCK_PIN
-        .with(std::cell::Cell::get)
-        .map_or_else(|| fits(budget.full), |w| w.clamp(1, ncoord.max(1)));
     let free = pool::global_available_bytes().or(budget.room);
     let mine = free.map_or(full, |a| full.min(a / unit).max(1));
     // The narrowest rank's width (exact in f64: at most the coordinate count).
@@ -3974,7 +4021,7 @@ fn solve_cphf_blocks_of(
         let occ: Vec<Array2<f64>> = s1_oo.iter().map(|s| frame.occupied_density(s)).collect();
         let occ_x: Vec<Array2<f64>> = s1_oo.iter().map(|s| frame.occupied_factor(s)).collect();
         let g_oo = g.g_rhf_many(&occ, Some((frame.c_occ, &occ_x)))?;
-        let xc_oo = occupied_xc_mo(g, &s1_oo);
+        let xc_oo = rank_local(g.ctx, || occupied_xc_mo(g, &s1_oo))?;
         let rhs: Vec<Array2<f64>> = xs
             .clone()
             .zip(&g_oo)
@@ -3995,7 +4042,7 @@ fn solve_cphf_blocks_of(
                 .zip(us)
                 .map(|(gu, u)| &frame.denom * *u + frame.vo(gu))
                 .collect();
-            if let Some(v) = g.xc_mo_rhf(us, MoRows::Virtual, MoRows::Virtual) {
+            if let Some(v) = g.xc_mo_rhf(us, MoRows::Virtual, MoRows::Virtual)? {
                 av.iter_mut().zip(v).for_each(|(a, v)| *a += &v);
             }
             Ok(av)
@@ -4004,7 +4051,7 @@ fn solve_cphf_blocks_of(
             pcg_block(g.ctx, matvec, &rhs, &precond).map_err(|(i, e)| at_coordinate(x0 + i, e))?;
         let xs_vo: Vec<&Array2<f64>> = solved.iter().map(|s| &s.0).collect();
         let g1 = response(&xs_vo)?;
-        let xc_e1 = rotation_xc_oo(g, &xs_vo, xc_oo.as_deref(), nocc);
+        let xc_e1 = rank_local(g.ctx, || rotation_xc_oo(g, &xs_vo, xc_oo.as_deref(), nocc))?;
         for (k, (((x, (u_vo, it, res)), goo), g1)) in xs.zip(solved).zip(g_oo).zip(g1).enumerate() {
             let mut sol = finish_cphf(
                 frame,
@@ -4026,7 +4073,10 @@ fn solve_cphf_blocks_of(
 /// The MO-form XC response of each coordinate's occupied density
 /// `D_oo = −occ C_o S_oo C_oᵀ` (the rotation `U_oo = −½ S_oo`) on all MO rows,
 /// `(nmo, nocc)`; `None` without an MO kernel.
-fn occupied_xc_mo(g: &TwoElectronBuilder<'_>, s1_oo: &[Array2<f64>]) -> Option<Vec<Array2<f64>>> {
+fn occupied_xc_mo(
+    g: &TwoElectronBuilder<'_>,
+    s1_oo: &[Array2<f64>],
+) -> Result<Option<Vec<Array2<f64>>>, FerricError> {
     let u_oo: Vec<Array2<f64>> = s1_oo.iter().map(|s| -0.5 * s).collect();
     let refs: Vec<&Array2<f64>> = u_oo.iter().collect();
     g.xc_mo_rhf(&refs, MoRows::Occupied, MoRows::All)
@@ -4039,15 +4089,17 @@ fn rotation_xc_oo(
     u_vo: &[&Array2<f64>],
     xc_oo: Option<&[Array2<f64>]>,
     nocc: usize,
-) -> Option<Vec<Array2<f64>>> {
-    let xc_oo = xc_oo?;
+) -> Result<Option<Vec<Array2<f64>>>, FerricError> {
+    let Some(xc_oo) = xc_oo else {
+        return Ok(None);
+    };
     let v1 = g.xc_mo_rhf(u_vo, MoRows::Virtual, MoRows::Occupied)?;
-    Some(
+    Ok(v1.map(|v1| {
         v1.into_iter()
             .zip(xc_oo)
             .map(|(v, o)| v + o.slice(s![..nocc, ..]))
-            .collect(),
-    )
+            .collect()
+    }))
 }
 
 /// PySCF `ucphf.solve_withs1` for every coordinate: per coordinate the α and β
@@ -4100,7 +4152,7 @@ fn solve_ucphf_blocks_of(
                 .collect()
         });
         let g_oo = g.g_uhf_many(&occ, Some(spin_factors(frames, &occ_x)))?;
-        let xc_oo = occupied_xc_mo_uhf(g, &s1_pairs);
+        let xc_oo = rank_local(g.ctx, || occupied_xc_mo_uhf(g, &s1_pairs))?;
         let rhs: Vec<Array2<f64>> = xs
             .clone()
             .zip(&g_oo)
@@ -4130,7 +4182,7 @@ fn solve_ucphf_blocks_of(
         };
         let matvec = |vs: &[&Array2<f64>]| -> Result<Vec<Array2<f64>>, FerricError> {
             let us: Vec<[Array2<f64>; 2]> = vs.iter().map(|v| unpack(v, frames)).collect();
-            let xc = g.xc_mo_uhf(&pair_refs(&us), MoRows::Virtual, MoRows::Virtual);
+            let xc = g.xc_mo_uhf(&pair_refs(&us), MoRows::Virtual, MoRows::Virtual)?;
             Ok(response(&us)?
                 .iter()
                 .zip(&us)
@@ -4150,7 +4202,7 @@ fn solve_ucphf_blocks_of(
             pcg_block(g.ctx, matvec, &rhs, &precond).map_err(|(i, e)| at_coordinate(x0 + i, e))?;
         let us: Vec<[Array2<f64>; 2]> = solved.iter().map(|s| unpack(&s.0, frames)).collect();
         let v1 = response(&us)?;
-        let xc_e1 = rotation_xc_oo_uhf(g, &us, xc_oo.as_deref(), nocc);
+        let xc_e1 = rank_local(g.ctx, || rotation_xc_oo_uhf(g, &us, xc_oo.as_deref(), nocc))?;
         let stats = solved.iter().map(|(_, it, res)| (*it, *res));
         for (k, ((((x, [ua, ub]), stats), [goa, gob]), [va, vb])) in
             xs.zip(us).zip(stats).zip(g_oo).zip(v1).enumerate()
@@ -4187,7 +4239,7 @@ fn pair_refs(ps: &[[Array2<f64>; 2]]) -> Vec<[&Array2<f64>; 2]> {
 fn occupied_xc_mo_uhf(
     g: &TwoElectronBuilder<'_>,
     s1_oo: &[[Array2<f64>; 2]],
-) -> Option<Vec<[Array2<f64>; 2]>> {
+) -> Result<Option<Vec<[Array2<f64>; 2]>>, FerricError> {
     let u_oo: Vec<[Array2<f64>; 2]> = s1_oo.iter().map(|p| p.clone().map(|s| -0.5 * s)).collect();
     g.xc_mo_uhf(&pair_refs(&u_oo), MoRows::Occupied, MoRows::All)
 }
@@ -4198,10 +4250,12 @@ fn rotation_xc_oo_uhf(
     us: &[[Array2<f64>; 2]],
     xc_oo: Option<&[[Array2<f64>; 2]]>,
     nocc: [usize; 2],
-) -> Option<Vec<[Array2<f64>; 2]>> {
-    let xc_oo = xc_oo?;
+) -> Result<Option<Vec<[Array2<f64>; 2]>>, FerricError> {
+    let Some(xc_oo) = xc_oo else {
+        return Ok(None);
+    };
     let v1 = g.xc_mo_uhf(&pair_refs(us), MoRows::Virtual, MoRows::Occupied)?;
-    Some(
+    Ok(v1.map(|v1| {
         v1.into_iter()
             .zip(xc_oo)
             .map(|([va, vb], o)| {
@@ -4210,8 +4264,8 @@ fn rotation_xc_oo_uhf(
                     vb + o[1].slice(s![..nocc[1], ..]),
                 ]
             })
-            .collect(),
-    )
+            .collect()
+    }))
 }
 
 /// [`pcg`] for several independent systems in lockstep: each runs exactly
