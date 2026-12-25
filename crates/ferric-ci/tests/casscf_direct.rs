@@ -417,7 +417,8 @@ fn the_automatic_route_gives_one_energy_at_every_budget() {
     let auto = CasScfIntegrals::Auto;
     let (route, ample) = energy(auto, 16 * block);
     assert_eq!(route, CasScfIntegrals::Dense);
-    let (route, tight) = energy(auto, block + block / 2);
+    // The direct route needs 1.83 blocks here, and `Auto` is dense from 2.15.
+    let (route, tight) = energy(auto, 2 * block);
     assert_eq!(route, CasScfIntegrals::auto_direct());
     let (_, coarse) = energy(CasScfIntegrals::Direct { thresh: 1e-9 }, 16 * block);
     let (de, cut) = ((tight - ample).abs(), (coarse - ample).abs());
