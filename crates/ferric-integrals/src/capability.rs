@@ -22,7 +22,7 @@
 //!
 //! A libint2 can also be generated for spherical auxiliary shells only (the
 //! published wheels' is). It asserts on a Cartesian one with `l > 1`, so every
-//! 2- and 3-centre libint2 engine passes [`require_aux_engine`] first, and
+//! 2- and 3-centre libint2 engine passes `require_aux_engine` first, and
 //! [`generate_auxiliary`] refuses a generated fitting set by name.
 
 use crate::basis_bridge::PreparedBasis;
