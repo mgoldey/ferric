@@ -1,0 +1,66 @@
+name: Wrong number
+description: ferric's result disagrees with another program, a paper or itself
+labels: [bug, validation]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Differences often come from settings: the grid, density fitting, the frozen
+        core, spherical or Cartesian functions, or the version of a functional.
+        List what you matched.
+  - type: input
+    id: method
+    attributes:
+      label: Method
+      placeholder: PBE0, exact J and K
+    validations:
+      required: true
+  - type: input
+    id: basis
+    attributes:
+      label: Basis and auxiliary basis
+      placeholder: def2-SVP, no fitting
+    validations:
+      required: true
+  - type: textarea
+    id: numbers
+    attributes:
+      label: The two numbers
+      description: ferric's value and the reference value, with units and all digits. Say whether an interaction energy is counterpoise corrected.
+      placeholder: |
+        ferric:    -76.33...  Hartree
+        reference: -76.33...  Hartree
+    validations:
+      required: true
+  - type: input
+    id: reference
+    attributes:
+      label: Where the reference comes from
+      description: Program and version, or a citation.
+      placeholder: PySCF 2.13.0
+    validations:
+      required: true
+  - type: textarea
+    id: inputs
+    attributes:
+      label: Both inputs
+      description: The ferric input and the reference input, with the geometry and its units.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: certificate
+    attributes:
+      label: Certificate
+      description: The `certificate` block ferric prints, or `result.certificate` in Python.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: build
+    attributes:
+      label: Build
+      description: Output of `ferric --version`, or of `ferric.build_info()`.
+      render: text
+    validations:
+      required: true

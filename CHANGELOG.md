@@ -4,9 +4,11 @@ Notable changes to ferric, by release. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A release's section
 is headed `## [<version>] - YYYY-MM-DD`, with the version exactly as in its
 tag without the `v` (`0.1.0rc13` for `v0.1.0rc13`). That section becomes the
-"Changes" part of the tag's GitHub release, and the release build refuses a
-tag whose section is missing, empty or undated (`scripts/release_notes.py`),
-so move the Unreleased entries under a dated heading before tagging.
+"Changes" part of the tag's GitHub release (`scripts/release_notes.py`). A tag
+without a section is released with GitHub's list of merged pull requests.
+
+A pull request that changes a result, a default, an input key or the Python API
+adds an entry under Unreleased.
 
 Releases up to 0.1.0rc12 predate this file; their GitHub release pages list
 the files only.

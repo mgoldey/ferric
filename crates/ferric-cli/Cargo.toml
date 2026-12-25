@@ -3,6 +3,13 @@ name = "ferric-cli"
 version = "0.1.0"
 license.workspace = true
 edition = "2021"
+description = "The ferric command line: runs calculations from TOML input files"
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,21 @@
+name: Documentation
+description: A page that is wrong, unclear or missing
+labels: [documentation]
+body:
+  - type: input
+    id: page
+    attributes:
+      label: Page
+      placeholder: https://matthew.thegoldeys.com/ferric/using/quickstart.html
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong or missing
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: What it could say

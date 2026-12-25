@@ -1,5 +1,10 @@
 # ferric
 
+[![CI](https://github.com/mgoldey/ferric/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mgoldey/ferric/actions/workflows/ci.yml)
+[![Cross-code benchmarks](https://github.com/mgoldey/ferric/actions/workflows/crosscode.yml/badge.svg?branch=main)](https://github.com/mgoldey/ferric/actions/workflows/crosscode.yml)
+[![PyPI](https://img.shields.io/pypi/v/ferric?include_prereleases)](https://pypi.org/project/ferric/)
+[![Docs](https://github.com/mgoldey/ferric/actions/workflows/docs.yml/badge.svg?branch=main)](https://matthew.thegoldeys.com/ferric/)
+
 A quantum chemistry engine written in Rust, with Python bindings and a
 TOML-driven command line. libint2 supplies the integrals and libxc the
 functionals.
@@ -10,6 +15,9 @@ ferric is the bottom layer of a three-repository stack: ferric computes,
 [smeltery](https://github.com/mgoldey/smeltery) runs a tiered drug-screening
 funnel on it, and [attestation](https://github.com/mgoldey/attestation) checks
 what was run. ferric imports neither. See the [stack overview](docs/stack.md).
+
+[Design philosophy](site/src/reference/design-philosophy.md) explains how this
+repository is organised and where a new piece belongs.
 
 ## Install
 
@@ -304,8 +312,16 @@ OPENBLAS_NUM_THREADS=1 ./target/release/ferric examples/water-rhf.toml
 OPENBLAS_NUM_THREADS=1 cargo test --workspace
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the development loop, the Python
-binding tests and the push gate.
+## Help and contributing
+
+- **Questions:** [GitHub Discussions](https://github.com/mgoldey/ferric/discussions).
+- **Bugs and wrong numbers:** [open an issue](https://github.com/mgoldey/ferric/issues/new/choose)
+  with the input, `ferric.build_info()` and the result's certificate.
+- **Security problems:** [SECURITY.md](https://github.com/mgoldey/ferric/blob/main/SECURITY.md).
+- **Changes:** [CONTRIBUTING.md](https://github.com/mgoldey/ferric/blob/main/CONTRIBUTING.md)
+  has a setup in a few commands, the fast tests and what review checks.
+  [ARCHITECTURE.md](https://github.com/mgoldey/ferric/blob/main/ARCHITECTURE.md)
+  has the code conventions.
 
 ## Citing
 
@@ -327,6 +343,9 @@ at your option.
 `crates/ferric-integrals/shim/libecpint/` vendors [libecpint](https://github.com/robashaw/libecpint)
 (MIT, Copyright (c) 2021 Robert A. Shaw); its license is retained at
 `crates/ferric-integrals/shim/libecpint/LICENSE`.
+
+`crates/ferric-cc/src/adc3_terms.rs` is derived from
+[PySCF](https://github.com/pyscf/pyscf) and is licensed under Apache-2.0 only.
 
 ferric links against external libraries with their own licenses, notably
 libint2 (LGPL-3.0), libxc (MPL-2.0), OpenBLAS/LAPACK (BSD), and

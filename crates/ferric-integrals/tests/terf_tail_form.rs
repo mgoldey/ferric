@@ -31,7 +31,7 @@
 //! evaluates `F_m(S) - Delta_m(S,s;I)` instead of the full series.
 //!
 //! ## Measured numbers (see `terf-tables/terf_tail_reference.py`, mpmath
-//! 200-bit; run via `/home/matt/qc/ferric/.venv/bin/python
+//! 200-bit; run via `python
 //! terf-tables/terf_tail_reference.py`)
 //!
 //! - PROOF A (exactness anchor): `max |G_m(S,0) - F_m(S)|` over S in

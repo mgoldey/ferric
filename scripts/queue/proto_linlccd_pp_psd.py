@@ -4,7 +4,7 @@
 Vehicle: PySCF + scripts/amplitude_lmp2_proto.py machinery (Boys occupieds +
 VV-HV virtuals, same-kernel RI).
 
-THE QUESTION (WIKI-APPEND-drpa-direct.md, LinLCCD deferral): the ragged-CG
+THE QUESTION: the ragged-CG
 license (`solve_ragged_with`: matvec must be SPD on the pattern) rests on
 notebook 13's "both ladder blocks are RI Grams of ONE consistent whitened B,
 hence PSD". The integral-direct path would naturally build the pp ladder
