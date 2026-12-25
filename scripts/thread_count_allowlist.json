@@ -76,20 +76,10 @@
       "class": "B",
       "reason": "soft charge, cannot refuse"
     },
-    "crates/ferric-pbc/src/ecp.rs": {
-      "count": 2,
-      "class": "C",
-      "reason": "check of a few small blocks per task, kilobytes beside the resident integrals: not worth a width"
-    },
     "crates/ferric-pbc/src/grad.rs": {
       "count": 2,
       "class": "A",
       "reason": "serial or parallel walk with the same bits; live XC chunks on a cloned ledger, folded in order"
-    },
-    "crates/ferric-pbc/src/hcore/kpoint.rs": {
-      "count": 1,
-      "class": "C",
-      "reason": "check of a few small blocks per task, kilobytes beside the resident integrals: not worth a width"
     },
     "crates/ferric-pbc/src/kcorr.rs": {
       "count": 1,
