@@ -3288,10 +3288,13 @@ jobs:
         # completeness for a coverage run that reliably finishes.
         continue-on-error: true
         run: |
+          # A test process that ends while it writes its profile leaves a
+          # corrupt .profraw, and one of them stopped the merge. `all` skips
+          # unreadable profiles and fails only when none can be read.
           cargo llvm-cov --workspace --lib --locked --no-fail-fast \
-            --lcov --output-path lcov.info
+            --failure-mode all --lcov --output-path lcov.info
           echo "## Rust coverage (--lib scope, informational)" >> "$GITHUB_STEP_SUMMARY"
-          cargo llvm-cov report --locked | tail -20 >> "$GITHUB_STEP_SUMMARY" || true
+          cargo llvm-cov report --locked --failure-mode all | tail -20 >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Upload Rust coverage artifact
         if: ${{ !cancelled() }}
