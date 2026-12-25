@@ -61,8 +61,12 @@ def _both(tree, *args):
     return _make(tree, "small", "python", "FERRIC=bash", "PYTHON=bash", *args)
 
 
-def test_small_and_python_run_together_and_leave_the_large_inputs(tree):
-    out = _both(tree)
+PERL_LIMIT = "LIMIT=perl -e 'alarm shift; exec @ARGV' $(TIMEOUT)"
+
+
+@pytest.mark.parametrize("limit", [(), (PERL_LIMIT,)], ids=["default", "perl"])
+def test_small_and_python_run_together_and_leave_the_large_inputs(tree, limit):
+    out = _both(tree, *limit)
     assert out.returncode == 0, out.stdout + out.stderr
     assert out.stdout.count("ok  ") == 3 and "large" not in out.stdout
 
@@ -87,6 +91,14 @@ def test_a_wrong_number_or_a_table_that_does_not_fit_fails(tree, old, new, messa
     assert message in out.stdout, out.stdout + out.stderr
 
 
+@pytest.mark.parametrize("limit", [(), (PERL_LIMIT,)], ids=["default", "perl"])
+def test_a_run_over_its_time_is_stopped_and_named(tree, limit):
+    (tree / "examples" / "methods/rhf/minimal.toml").write_text("sleep 30\n")
+    out = _both(tree, "TIMEOUT=1", *limit)
+    assert out.returncode != 0
+    assert "TIMEOUT" in out.stdout and "not passed: methods/rhf/minimal" in out.stdout
+
+
 def test_the_shards_of_ci_run_each_example_once():
     job = CI.split("\n  python-shard:\n", 1)[1].split("\n  slow-tests:\n", 1)[0]
     assert "SHARD=${{ matrix.shard }}/${{ matrix.of }}" in job
@@ -105,7 +117,7 @@ def test_the_shards_of_ci_run_each_example_once():
         )
         assert out.returncode == 0, out.stderr
         ran += re.findall(
-            r'timeout \d+ "\w+" "\S*?/examples/(\S+)\.(?:toml|py)"', out.stdout
+            r' \d+ "\w+" "\S*?/examples/(\S+)\.(?:toml|py)" >', out.stdout
         )
     assert sorted(ran) == sorted(row[0] for row in ROWS)
 

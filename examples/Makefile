@@ -26,6 +26,8 @@ BUILT   := $(ROOT)/target/release/ferric
 FERRIC  ?= $(BUILT)
 PYTHON  ?= python3
 TIMEOUT ?= 600
+# macOS has no `timeout`: Perl's alarm ends the run there (142 = 128 + SIGALRM).
+LIMIT   ?= $(if $(shell command -v timeout),timeout $(TIMEOUT),perl -e 'alarm shift; exec @ARGV' $(TIMEOUT))
 THREADS ?= 4
 ONLY    ?= %
 SKIP    ?= water-rhf-cuest
@@ -69,11 +71,11 @@ endef
 define run
 @mkdir -p "$(@D)"; cd "$(ROOT)"; start=$$SECONDS; \
 if [ -e "$@" ]; then touch -t 197001020000 "$@"; fi; \
-timeout $(TIMEOUT) $(1) > "$(@:.ok=.log)" 2>&1; rc=$$?; t=$$((SECONDS - start)); \
+$(LIMIT) $(1) > "$(@:.ok=.log)" 2>&1; rc=$$?; t=$$((SECONDS - start)); \
 if [ $$rc -eq 0 ] && ! $(call check,$*,$(@:.ok=.log)) >> "$(@:.ok=.log)"; then \
 echo "WRONG    $$t s  $*  ($$(tail -1 "$(@:.ok=.log)"))"; \
 elif [ $$rc -eq 0 ]; then echo "ok       $$t s  $*"; echo "$$t s" > "$@"; \
-elif [ $$rc -eq 124 ]; then echo "TIMEOUT  $$t s  $*"; \
+elif [ $$rc -eq 124 ] || [ $$rc -eq 142 ]; then echo "TIMEOUT  $$t s  $*"; \
 else echo "FAILED   $$t s  $*  ($(@:.ok=.log))"; fi
 endef
 

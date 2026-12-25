@@ -244,10 +244,17 @@ pub fn frozen_reference(p: &Pt, xc: &str) -> FrozenRef {
 /// harness `ks_moving_grid_common::fd_reference_config`): a displaced SCF that
 /// stops one iteration later than its neighbours breaks the cancellation of
 /// the shared residual.
+///
+/// The density bar decides the stop. An energy bar of 1e-14 lies under one unit
+/// in the last place of a molecule's energy (2.8e-14 Ha at O2's -147), so it
+/// waits for two bit-equal energies and the iteration is chance. At a density
+/// bar of 1e-13, O2/STO-3G/LDA stopped with `err_max` 2.0e-13, over
+/// [`FD_SCF_ERR_MAX`]; at 2e-14 the worst of O2, NH2 and CH3 with LDA, PBE and
+/// B3LYP is 1.7e-14, and the steps differ by at most one iteration.
 pub fn fd_reference_config(cfg: &RhfConfig) -> RhfConfig {
     cfg.clone()
-        .with_density_conv(cfg.density_conv.min(1e-13))
-        .with_energy_conv(cfg.energy_conv.min(1e-14))
+        .with_density_conv(cfg.density_conv.min(2e-14))
+        .with_energy_conv(cfg.energy_conv.min(1e-12))
 }
 
 /// Largest DIIS `err_max` an SCF behind a gradient difference may stop at
