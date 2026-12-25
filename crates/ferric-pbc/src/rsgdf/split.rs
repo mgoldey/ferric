@@ -40,7 +40,7 @@
 //! # G = 0 (grouping A, PySCF `gen_j3c_loader` vbar)
 //!
 //! The moved blocks take the full kernel at G ≠ 0 and NO G = 0 term; the
-//! ONE subtract ([`subtract_g0`]) gets the KEPT inputs:
+//! ONE subtract ([`super::subtract_g0`]) gets the KEPT inputs:
 //! `J3 −= c0 (S − S_ss) q_cᵀ`, `J2 −= c0 q_c q_cᵀ`, with `S_ss` the lattice
 //! overlap of the smooth orbital pieces from libint's 1e overlap (NOT the pair
 //! FT at G = 0) and `q_c` the charges of the compact aux pieces. Nothing
@@ -77,10 +77,10 @@
 //! `Production` only.
 
 use super::{
-    aux_ft_shells, copy_pair_rows_mirrored, dot3, lr_gemms, lr_pair_ft_chunked, pack_pair_ft,
-    pair_bound, segment_distance, subtract_g0, sum_counts_in_pair_order, sum_s2_counts,
-    unordered_pairs, G0Handling, GShell, LrKernel, PackBufs, RsGdfConfig, SrBinning, Stage,
-    ENGINE_PRECISION, LR_GEMM_ROW_BLOCK, SUB_AUX_FT, SUB_P_PACK, SUB_XY_PACK,
+    aux_ft_shells, copy_pair_rows_mirrored, dot3, lr_chunks, lr_gemms, pack_pair_ft, pair_bound,
+    segment_distance, subtract_g0_metric, subtract_g0_three, sum_counts_in_pair_order,
+    sum_s2_counts, unordered_pairs, AuxWindow, G0Handling, GShell, LrKernel, PackBufs, RsGdfConfig,
+    SrBinning, Stage, ENGINE_PRECISION, LR_GEMM_ROW_BLOCK, SUB_AUX_FT, SUB_P_PACK, SUB_XY_PACK,
 };
 use crate::budget::{bytes_of, Ledger};
 use crate::hcore::ONE_E_ENGINE_PRECISION;
@@ -96,7 +96,7 @@ use ferric_integrals::engine::Engine;
 use ferric_integrals::engine_pool::EnginePool;
 use ferric_integrals::ffi;
 use ferric_integrals::operator::Operator;
-use ndarray::{Array2, Array3};
+use ndarray::{s, Array2, Array3};
 use num_complex::Complex64;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -587,18 +587,67 @@ struct Sr2Ctx<'a> {
 impl SplitPlan {
     /// The plan of `cfg.range_split` (`None` without one), with its
     /// resident buffers (`S_ss`, `S − S_ss`, the `(ss pair | X_c)`
-    /// accumulator) reserved on `ledger` and `S_ss` formed over the pair
-    /// `images`.
+    /// accumulator over the stage's window) reserved on `ledger` and `S_ss`
+    /// formed over the pair `images`.
     pub(super) fn maybe(
         st: &Stage<'_>,
         cfg: &RsGdfConfig,
         images: &[[f64; 3]],
         ledger: &mut Ledger,
     ) -> Result<Option<Self>, FerricError> {
-        match cfg.range_split {
-            None => Ok(None),
-            Some(rs) => Self::new(st, rs, images, ledger).map(Some),
+        let plan = Self::for_windows(st, cfg, images, ledger)?;
+        if let Some(p) = &plan {
+            p.reserve_smooth_pairs(st, ledger)?;
         }
+        Ok(plan)
+    }
+
+    /// [`SplitPlan::maybe`] without the accumulator, whose width a caller that
+    /// builds `J3` in windows chooses later ([`SplitPlan::smooth_pairs`]).
+    pub(super) fn for_windows(
+        st: &Stage<'_>,
+        cfg: &RsGdfConfig,
+        images: &[[f64; 3]],
+        ledger: &mut Ledger,
+    ) -> Result<Option<Self>, FerricError> {
+        cfg.range_split
+            .map(|rs| Self::new(st, rs, images, ledger))
+            .transpose()
+    }
+
+    /// Rows of the `(ss pair | X_c)` accumulator: smooth AO pairs, 0 when the
+    /// LR stage has no such block.
+    pub(super) fn smooth_pairs(&self) -> usize {
+        self.smooth_pair_basis()
+            .map_or(0, |sm| sm.prep.nbasis() * sm.prep.nbasis())
+    }
+
+    /// The smooth orbital basis of the moved `(ss | X^c)` block, `None` when
+    /// the partition has no such block.
+    fn smooth_pair_basis(&self) -> Option<&SmoothObs> {
+        self.smooth_obs
+            .as_ref()
+            .filter(|_| !self.aux.c_sh.is_empty())
+    }
+
+    /// Whether the LR sink holds the split's extra aux rows
+    /// ([`moved_aux_extra_bytes_per_g`]).
+    pub(super) fn moves_aux(&self) -> bool {
+        !self.aux.s_sh.is_empty()
+    }
+
+    /// Reserve the `(ss pair | X_c)` accumulator over the stage's window.
+    fn reserve_smooth_pairs(&self, st: &Stage<'_>, ledger: &mut Ledger) -> Result<(), FerricError> {
+        let Some(sm) = &self.smooth_obs else {
+            return Ok(());
+        };
+        let (ns, naux) = (sm.prep.nbasis() as u64, st.win.len() as u64);
+        ledger.reserve(
+            &format!(
+                "RsGdf range split: (ss pair | X_c) accumulator (n_smooth = {ns}, naux = {naux})"
+            ),
+            bytes_of(ns.saturating_mul(ns).saturating_mul(naux), 8),
+        )
     }
 
     /// The plan a DERIVATIVE of `gdf` walks (forces, stress): the build's
@@ -622,7 +671,9 @@ impl SplitPlan {
                 rs.mutant
             )));
         }
-        Self::new(st, rs, images, ledger).map(Some)
+        let plan = Self::new(st, rs, images, ledger)?;
+        plan.reserve_smooth_pairs(st, ledger)?;
+        Ok(Some(plan))
     }
 
     /// The plan of `rs` for the SR 3-centre walk ALONE on `st` — the
@@ -651,7 +702,7 @@ impl SplitPlan {
         Self::sr3_only(st, self.rs)
     }
 
-    /// The plan of `rs` with its resident buffers reserved on `ledger` and
+    /// The plan of `rs` with `S_ss` and `S − S_ss` reserved on `ledger` and
     /// `S_ss` formed over the pair `images`.
     fn new(
         st: &Stage<'_>,
@@ -668,19 +719,6 @@ impl SplitPlan {
             &format!("RsGdf range split: S_ss and S − S_ss (nao = {n})"),
             bytes_of(n.saturating_mul(n), 16),
         )?;
-        if let Some(sm) = &smooth_obs {
-            let ns = sm.prep.nbasis() as u64;
-            ledger.reserve(
-                &format!(
-                    "RsGdf range split: (ss pair | X_c) accumulator (n_smooth = {ns}, naux = {})",
-                    st.aux.nbasis()
-                ),
-                bytes_of(
-                    ns.saturating_mul(ns).saturating_mul(st.aux.nbasis() as u64),
-                    8,
-                ),
-            )?;
-        }
         let s_ss = match &smooth_obs {
             None => None,
             Some(sm) => Some(Self::smooth_overlap(sm, images, st.obs.nbasis())?),
@@ -761,8 +799,8 @@ impl SplitPlan {
         r
     }
 
-    /// One kept call `(x1, x2)` at pair image `l`: every compact aux piece
-    /// in parent order, then every kept `T` in walker order —
+    /// One kept call `(x1, x2)` at pair image `l`: every compact aux piece of
+    /// the stage's window in parent order, then every kept `T` in walker order —
     /// `visit(parent aux shell, compact piece, T)`. The same geometry and
     /// screen as [`Stage::sr3_pair_image`] on the piece data, so an unsplit
     /// shell pair visits exactly today's triplets in today's order.
@@ -794,7 +832,8 @@ impl SplitPlan {
             0.5 * (a.center[2] + bc[2]),
         ];
         let half = 0.5 * r2.sqrt();
-        for (ip, xp) in self.compact_aux() {
+        let in_window = |&(ip, _): &(usize, usize)| st.win.sh.contains(&ip);
+        for (ip, xp) in self.compact_aux().filter(in_window) {
             let p = &self.aux.xsh[xp];
             let rad = if st.sr_screen {
                 match st.radius(qab, p.qbound, (pmin, pmax), (p.amin, p.amax)) {
@@ -869,7 +908,7 @@ impl SplitPlan {
         })?;
         let out = Mutex::new(
             (0..rl * bins.n_t())
-                .map(|_| Array2::<f64>::zeros((n * n, st.aux.nbasis())))
+                .map(|_| Array2::<f64>::zeros((n * n, st.win.len())))
                 .collect::<Vec<_>>(),
         );
         let ctx = Sr3Ctx {
@@ -903,7 +942,7 @@ impl SplitPlan {
         let (acc, count) = self.sr3_acc(st, ctx, r_l, (i1, i2))?;
         if count > 0 {
             let (a, b) = (&st.obs_sh[i1], &st.obs_sh[i2]);
-            let (n, naux) = (st.obs.nbasis(), st.aux.nbasis());
+            let (n, naux) = (st.obs.nbasis(), st.win.len());
             let (na, nb) = (a.nfun, b.nfun);
             let bl = na * nb * naux;
             let rt = ctx.bins.n_t();
@@ -938,7 +977,7 @@ impl SplitPlan {
     ) -> Result<(Vec<f64>, usize), FerricError> {
         let (a, b) = (&st.obs_sh[i1], &st.obs_sh[i2]);
         let (na, nb) = (a.nfun, b.nfun);
-        let naux = st.aux.nbasis();
+        let naux = st.win.len();
         let bl = na * nb * naux;
         // acc[r_T bl + (i nb + j) naux + P]
         //   == bins[r_L R_T + r_T][(a.off+i) n + b.off + j, P]
@@ -964,11 +1003,12 @@ impl SplitPlan {
                                 let r_t = SrBinning::residue(&ctx.recip, &t, ctx.bins.mod_t);
                                 let dst = &mut acc[r_t * bl..(r_t + 1) * bl];
                                 let p = &st.aux_sh[ip];
+                                let col = st.win.col(p.off);
                                 for pp in 0..p.nfun {
                                     for i in 0..na {
                                         let src = (pp * na + i) * nb;
                                         for j in 0..nb {
-                                            dst[(i * nb + j) * naux + p.off + pp] +=
+                                            dst[(i * nb + j) * naux + col + pp] +=
                                                 sc * blk[src + j];
                                         }
                                     }
@@ -1023,7 +1063,7 @@ impl SplitPlan {
                 ENGINE_PRECISION,
             )
         })?;
-        let out = Mutex::new(vec![Array2::<f64>::zeros((n * n, st.aux.nbasis()))]);
+        let out = Mutex::new(vec![Array2::<f64>::zeros((n * n, st.win.len()))]);
         // Gamma: every image is residue 0 (as the single-bin walk has it).
         let l_bin = vec![0usize; images.len()];
         let ctx = Sr3Ctx {
@@ -1202,77 +1242,80 @@ impl SplitPlan {
     // -----------------------------------------------------------------------
 
     /// Moved-aux LR: `J3 += Re[P̄ Y]`, `J2 += Re[Ȳ X] + v_SR Re[X̄_c X_s]`
-    /// with `Y = v_LR X + v_SR X_s` (weights on the AUX side; module doc).
+    /// with `Y = v_LR X + v_SR X_s` (weights on the AUX side; module doc);
+    /// `J2` whole, `J3` the stage's window, either of which may be left out
+    /// ([`Stage::lr_accumulate`]).
     #[allow(clippy::too_many_arguments)]
     fn lr_moved_aux(
         &self,
         st: &Stage<'_>,
         gv: &[[f64; 3]],
-        j2: &mut Array2<f64>,
-        j3: &mut Array2<f64>,
+        mut j2: Option<&mut Array2<f64>>,
+        mut j3: Option<&mut Array2<f64>>,
         chunk_budget: usize,
         kernel: LrKernel,
         sub: &mut PbcTimings,
     ) -> Result<(usize, f64, Option<f64>), FerricError> {
-        let n = st.obs.nbasis();
-        let n2 = n * n;
         let naux = st.aux.nbasis();
+        let cols = st.win.block_cols(&st.aux_sh);
+        let win = st.win.f.clone();
+        let with_pairs = j3.is_some();
         let (vol, omega) = (st.cell.volume(), st.omega);
-        // pr, pi (n² reals each) + X, X_s, X_c (naux complex each) + 8 real
-        // (naux) rows.
-        let extra_per_g = n2
-            .saturating_mul(16)
-            .saturating_add(naux.saturating_mul(112))
-            .saturating_add(64);
+        let extra_per_g = moved_aux_extra_bytes_per_g(st.obs.nbasis(), naux);
         let pair_ft_thresh = (0.01 * st.thresh).min(DEFAULT_PAIR_FT_THRESH);
         let (mut sink_wall, mut sink_cpu) = (0.0_f64, None::<f64>);
         let mut sink_t = PbcTimings::default();
         let mut bufs = PackBufs::default();
-        let sink =
-            |_g0: usize, gs: &[[f64; 3]], pft: &Array3<Complex64>| -> Result<(), FerricError> {
-                let clock = StageClock::start();
-                let ng = gs.len();
-                let c = StageClock::start();
-                let x = aux_ft_shells(&st.aux_sh, naux, gs);
-                let xs = aux_ft_shells(&self.aux.s_sh, naux, gs);
-                let xc = aux_ft_shells(&self.aux.c_sh, naux, gs);
-                sink_t.stop_sub(SUB_AUX_FT, &c);
-                let c = StageClock::start();
-                let (pr, pim) = pack_pair_ft(pft, None, kernel, &mut bufs);
-                sink_t.stop_sub(SUB_P_PACK, &c);
-                let c = StageClock::start();
-                let z = || Array2::<f64>::zeros((naux, ng));
-                let (mut xr, mut xi, mut yr, mut yi) = (z(), z(), z(), z());
-                let (mut xsr, mut xsi, mut xcwr, mut xcwi) = (z(), z(), z(), z());
-                for (g, gvec) in gs.iter().enumerate() {
-                    let (w_lr, w_sr) = kernel_weights(gvec, vol, omega);
-                    for p in 0..naux {
-                        let (v, vs, vc) = (x[(p, g)], xs[(p, g)], xc[(p, g)]);
-                        xr[(p, g)] = v.re;
-                        xi[(p, g)] = v.im;
-                        yr[(p, g)] = w_lr * v.re + w_sr * vs.re;
-                        yi[(p, g)] = w_lr * v.im + w_sr * vs.im;
-                        xsr[(p, g)] = vs.re;
-                        xsi[(p, g)] = vs.im;
-                        xcwr[(p, g)] = w_sr * vc.re;
-                        xcwi[(p, g)] = w_sr * vc.im;
-                    }
+        let sink = |gs: &[[f64; 3]], pft: Option<&Array3<Complex64>>| -> Result<(), FerricError> {
+            let clock = StageClock::start();
+            let ng = gs.len();
+            let c = StageClock::start();
+            let x = aux_ft_shells(&st.aux_sh, naux, gs);
+            let xs = aux_ft_shells(&self.aux.s_sh, naux, gs);
+            let xc = aux_ft_shells(&self.aux.c_sh, naux, gs);
+            sink_t.stop_sub(SUB_AUX_FT, &c);
+            let c = StageClock::start();
+            let packed = pft.map(|p| pack_pair_ft(p, None, kernel, &mut bufs));
+            sink_t.stop_sub(SUB_P_PACK, &c);
+            let c = StageClock::start();
+            let z = || Array2::<f64>::zeros((naux, ng));
+            let (mut xr, mut xi, mut yr, mut yi) = (z(), z(), z(), z());
+            let (mut xsr, mut xsi, mut xcwr, mut xcwi) = (z(), z(), z(), z());
+            for (g, gvec) in gs.iter().enumerate() {
+                let (w_lr, w_sr) = kernel_weights(gvec, vol, omega);
+                for p in 0..naux {
+                    let (v, vs, vc) = (x[(p, g)], xs[(p, g)], xc[(p, g)]);
+                    xr[(p, g)] = v.re;
+                    xi[(p, g)] = v.im;
+                    yr[(p, g)] = w_lr * v.re + w_sr * vs.re;
+                    yi[(p, g)] = w_lr * v.im + w_sr * vs.im;
+                    xsr[(p, g)] = vs.re;
+                    xsi[(p, g)] = vs.im;
+                    xcwr[(p, g)] = w_sr * vc.re;
+                    xcwi[(p, g)] = w_sr * vc.im;
                 }
-                sink_t.stop_sub(SUB_XY_PACK, &c);
-                // Re[conj(A) B] = A.re B.re + A.im B.im
-                let j2_terms: [(&Array2<f64>, &Array2<f64>); 4] =
-                    [(&yr, &xr), (&yi, &xi), (&xcwr, &xsr), (&xcwi, &xsi)];
-                lr_gemms(
-                    j3,
-                    &[(pr, &yr), (pim, &yi)],
-                    Some((&mut *j2, &j2_terms[..])),
-                    kernel,
-                    &mut sink_t,
-                );
-                add_clock(&mut sink_wall, &mut sink_cpu, clock.elapsed());
-                Ok(())
-            };
-        let n_chunks = lr_pair_ft_chunked(
+            }
+            sink_t.stop_sub(SUB_XY_PACK, &c);
+            // Re[conj(A) B] = A.re B.re + A.im B.im
+            let j2_terms: [(&Array2<f64>, &Array2<f64>); 4] =
+                [(&yr, &xr), (&yi, &xi), (&xcwr, &xsr), (&xcwi, &xsi)];
+            let j3_terms = packed.map(|(pr, pim)| {
+                [
+                    (pr, yr.slice(s![win.clone(), ..])),
+                    (pim, yi.slice(s![win.clone(), ..])),
+                ]
+            });
+            lr_gemms(
+                j3.as_deref_mut().zip(j3_terms.as_ref().map(|t| &t[..])),
+                &cols,
+                j2.as_deref_mut().map(|j2| (j2, &j2_terms[..])),
+                kernel,
+                &mut sink_t,
+            );
+            add_clock(&mut sink_wall, &mut sink_cpu, clock.elapsed());
+            Ok(())
+        };
+        let n_chunks = lr_chunks(
             kernel,
             st.cell,
             st.obs,
@@ -1280,6 +1323,7 @@ impl SplitPlan {
             pair_ft_thresh,
             chunk_budget,
             extra_per_g,
+            with_pairs,
             sub,
             sink,
         )?;
@@ -1305,49 +1349,56 @@ impl SplitPlan {
         let ns = sm.prep.nbasis();
         let ns2 = ns * ns;
         let naux = st.aux.nbasis();
+        let cols = st.win.block_cols(&st.aux_sh);
+        let win = st.win.f.clone();
         let (vol, omega) = (st.cell.volume(), st.omega);
         let extra_per_g = ns2
             .saturating_mul(16)
             .saturating_add(naux.saturating_mul(32))
             .saturating_add(64);
         let pair_ft_thresh = (0.01 * st.thresh).min(DEFAULT_PAIR_FT_THRESH);
-        let mut acc = Array2::<f64>::zeros((ns2, naux));
+        let mut acc = Array2::<f64>::zeros((ns2, win.len()));
         let (mut sink_wall, mut sink_cpu) = (0.0_f64, None::<f64>);
         let mut sink_t = PbcTimings::default();
         let mut bufs = PackBufs::default();
-        let sink =
-            |_g0: usize, gs: &[[f64; 3]], pft: &Array3<Complex64>| -> Result<(), FerricError> {
-                let clock = StageClock::start();
-                let ng = gs.len();
-                let c = StageClock::start();
-                let xc = aux_ft_shells(&self.aux.c_sh, naux, gs);
-                sink_t.stop_sub(SUB_AUX_FT, &c);
-                let c = StageClock::start();
-                let (pr, pim) = pack_pair_ft(pft, None, kernel, &mut bufs);
-                sink_t.stop_sub(SUB_P_PACK, &c);
-                let c = StageClock::start();
-                let mut xcwr = Array2::<f64>::zeros((naux, ng));
-                let mut xcwi = Array2::<f64>::zeros((naux, ng));
-                for (g, gvec) in gs.iter().enumerate() {
-                    let (_, w_sr) = kernel_weights(gvec, vol, omega);
-                    for p in 0..naux {
-                        let v = xc[(p, g)];
-                        xcwr[(p, g)] = w_sr * v.re;
-                        xcwi[(p, g)] = w_sr * v.im;
-                    }
+        let sink = |gs: &[[f64; 3]], pft: Option<&Array3<Complex64>>| -> Result<(), FerricError> {
+            let clock = StageClock::start();
+            let ng = gs.len();
+            let c = StageClock::start();
+            let xc = aux_ft_shells(&self.aux.c_sh, naux, gs);
+            sink_t.stop_sub(SUB_AUX_FT, &c);
+            let c = StageClock::start();
+            let packed = pft.map(|p| pack_pair_ft(p, None, kernel, &mut bufs));
+            sink_t.stop_sub(SUB_P_PACK, &c);
+            let c = StageClock::start();
+            let mut xcwr = Array2::<f64>::zeros((naux, ng));
+            let mut xcwi = Array2::<f64>::zeros((naux, ng));
+            for (g, gvec) in gs.iter().enumerate() {
+                let (_, w_sr) = kernel_weights(gvec, vol, omega);
+                for p in 0..naux {
+                    let v = xc[(p, g)];
+                    xcwr[(p, g)] = w_sr * v.re;
+                    xcwi[(p, g)] = w_sr * v.im;
                 }
-                sink_t.stop_sub(SUB_XY_PACK, &c);
-                lr_gemms(
-                    &mut acc,
-                    &[(pr, &xcwr), (pim, &xcwi)],
-                    None,
-                    kernel,
-                    &mut sink_t,
-                );
-                add_clock(&mut sink_wall, &mut sink_cpu, clock.elapsed());
-                Ok(())
-            };
-        let n_chunks = lr_pair_ft_chunked(
+            }
+            sink_t.stop_sub(SUB_XY_PACK, &c);
+            let terms = packed.map(|(pr, pim)| {
+                [
+                    (pr, xcwr.slice(s![win.clone(), ..])),
+                    (pim, xcwi.slice(s![win.clone(), ..])),
+                ]
+            });
+            lr_gemms(
+                terms.as_ref().map(|t| (&mut acc, &t[..])),
+                &cols,
+                None,
+                kernel,
+                &mut sink_t,
+            );
+            add_clock(&mut sink_wall, &mut sink_cpu, clock.elapsed());
+            Ok(())
+        };
+        let n_chunks = lr_chunks(
             kernel,
             st.cell,
             &sm.prep,
@@ -1355,6 +1406,7 @@ impl SplitPlan {
             pair_ft_thresh,
             chunk_budget,
             extra_per_g,
+            true,
             sub,
             sink,
         )?;
@@ -1401,6 +1453,16 @@ impl SplitPlan {
     }
 }
 
+/// Bytes per G vector of the moved-aux sink beyond the pair FT itself:
+/// `pr`, `pi` (`n²` reals each) + X, X_s, X_c (`naux` complex each) + 8 real
+/// `naux` rows. The larger sink of a split's LR stage.
+pub(super) fn moved_aux_extra_bytes_per_g(n: usize, naux: usize) -> usize {
+    n.saturating_mul(n)
+        .saturating_mul(16)
+        .saturating_add(naux.saturating_mul(112))
+        .saturating_add(64)
+}
+
 /// `(2/Ω) v_LR(G)` and `(2/Ω) v_SR(G)` for the half sphere (weight 2).
 fn kernel_weights(g: &[f64; 3], vol: f64, omega: f64) -> (f64, f64) {
     let g2 = dot3(g, g);
@@ -1415,16 +1477,6 @@ fn add_clock(wall: &mut f64, cpu: &mut Option<f64>, (w, c): (f64, Option<f64>)) 
     *wall += w;
     if let Some(c) = c {
         *cpu = Some(cpu.unwrap_or(0.0) + c);
-    }
-}
-
-/// `J3[μν, P] −= c0 s[μν] q[P]` (the three-index half of [`subtract_g0`];
-/// the split mutants only).
-fn subtract_three(j3: &mut Array2<f64>, s_flat: &[f64], q: &[f64], c0: f64) {
-    for (mn, smn) in s_flat.iter().enumerate() {
-        for (p, qp) in q.iter().enumerate() {
-            j3[(mn, p)] -= c0 * smn * qp;
-        }
     }
 }
 
@@ -1479,8 +1531,9 @@ pub(super) fn sr_three_index_s1(
     Ok((j3, count, count))
 }
 
-/// LR (G ≠ 0) terms of the build: [`Stage::lr_accumulate`] when no aux
-/// primitive moved, else the aux-side-weighted form; plus the moved
+/// LR (G ≠ 0) terms of the build, of `j2` (whole) and of `j3` (the stage's
+/// window), either of which may be left out: [`Stage::lr_accumulate`] when no
+/// aux primitive moved, else the aux-side-weighted form; plus the moved
 /// `(ss | X^c)` block when orbital primitives moved. Returns
 /// `(chunks, sink wall, sink CPU)` as [`Stage::lr_accumulate`] does;
 /// sub-stages and counters into `sub`.
@@ -1489,25 +1542,27 @@ pub(super) fn lr_accumulate(
     st: &Stage<'_>,
     plan: Option<&SplitPlan>,
     gv: &[[f64; 3]],
-    j2: &mut Array2<f64>,
-    j3: &mut Array2<f64>,
+    j2: Option<&mut Array2<f64>>,
+    mut j3: Option<&mut Array2<f64>>,
     chunk_budget: usize,
     kernel: LrKernel,
     sub: &mut PbcTimings,
 ) -> Result<(usize, f64, Option<f64>), FerricError> {
-    sub.max_counter(
-        "LR J3 GEMM row blocks per call",
-        j3.nrows().div_ceil(LR_GEMM_ROW_BLOCK) as u64,
-    );
+    if let Some(j3) = &j3 {
+        sub.max_counter(
+            "LR J3 GEMM row blocks per call",
+            j3.nrows().div_ceil(LR_GEMM_ROW_BLOCK) as u64,
+        );
+    }
     let Some(p) = plan else {
         return st.lr_accumulate(gv, j2, j3, chunk_budget, kernel, sub);
     };
-    let (mut chunks, mut wall, mut cpu) = if p.aux.s_sh.is_empty() {
-        st.lr_accumulate(gv, j2, j3, chunk_budget, kernel, sub)?
+    let (mut chunks, mut wall, mut cpu) = if p.moves_aux() {
+        p.lr_moved_aux(st, gv, j2, j3.as_deref_mut(), chunk_budget, kernel, sub)?
     } else {
-        p.lr_moved_aux(st, gv, j2, j3, chunk_budget, kernel, sub)?
+        st.lr_accumulate(gv, j2, j3.as_deref_mut(), chunk_budget, kernel, sub)?
     };
-    if let Some(sm) = p.smooth_obs.as_ref().filter(|_| !p.aux.c_sh.is_empty()) {
+    if let Some((sm, j3)) = p.smooth_pair_basis().zip(j3) {
         let (c, w, u) = p.lr_smooth_pairs(st, sm, gv, j3, chunk_budget, kernel, sub)?;
         chunks += c;
         add_clock(&mut wall, &mut cpu, (w, u));
@@ -1515,37 +1570,65 @@ pub(super) fn lr_accumulate(
     Ok((chunks, wall, cpu))
 }
 
-/// The G = 0 subtract: [`subtract_g0`] with `(S, q)` without a plan, with
-/// the kept inputs `(S − S_ss, q_c)` with one (grouping A; module doc).
-pub(super) fn subtract_g0_build(
-    plan: Option<&SplitPlan>,
-    j2: &mut Array2<f64>,
-    j3: &mut Array2<f64>,
-    s_flat: &[f64],
-    q: &[f64],
+/// What the build subtracts at G = 0: the inputs of [`super::subtract_g0`] with
+/// `(S, q)` without a plan, with the kept `(S − S_ss, q_c)` with one (grouping
+/// A; module doc). The metric's and the three-index part are kept apart: the
+/// metric is subtracted once, `J3` window by window.
+pub(super) struct G0Terms {
     c0: f64,
-    mode: G0Handling,
-) {
-    let Some(p) = plan else {
-        subtract_g0(j2, j3, s_flat, q, c0, mode);
-        return;
-    };
-    // Nothing smooth: S − 0 is S exactly (a copy, no arithmetic).
-    let s_eff: Vec<f64> = match &p.s_ss {
-        None => s_flat.to_vec(),
-        Some(s_ss) => s_flat.iter().zip(s_ss.iter()).map(|(a, b)| a - b).collect(),
-    };
-    let q_c = p.compact_charges(q.len());
-    match p.rs.mutant {
-        RangeSplitMutant::ThreeIndexFullG0 => {
-            subtract_g0(j2, j3, &s_eff, &q_c, c0, G0Handling::MetricOnlyMutant);
-            subtract_three(j3, s_flat, q, c0);
+    /// `q` of `J2 −= c0 q qᵀ`.
+    metric: Option<Vec<f64>>,
+    /// `(S, q)` of `J3[μν, P] −= c0 S_μν q_P`, `q` over the whole aux basis.
+    three: Option<(Vec<f64>, Vec<f64>)>,
+}
+
+impl G0Terms {
+    /// The terms of `mode` for the overlap `s_flat` (raveled `μ·nao+ν`) and
+    /// the aux charges `q`.
+    pub(super) fn new(
+        plan: Option<&SplitPlan>,
+        s_flat: &[f64],
+        q: Vec<f64>,
+        c0: f64,
+        mode: G0Handling,
+    ) -> Self {
+        let production = |s: Vec<f64>, q: Vec<f64>| match mode {
+            G0Handling::Consistent => (Some(q.clone()), Some((s, q))),
+            G0Handling::MetricOnlyMutant => (Some(q), None),
+            G0Handling::NeitherMutant => (None, None),
+        };
+        let (metric, three) = match plan {
+            None => production(s_flat.to_vec(), q),
+            Some(p) => {
+                // Nothing smooth: S − 0 is S exactly (a copy, no arithmetic).
+                let s_eff: Vec<f64> = match &p.s_ss {
+                    None => s_flat.to_vec(),
+                    Some(s_ss) => s_flat.iter().zip(s_ss.iter()).map(|(a, b)| a - b).collect(),
+                };
+                let q_c = p.compact_charges(q.len());
+                match p.rs.mutant {
+                    RangeSplitMutant::ThreeIndexFullG0 => (Some(q_c), Some((s_flat.to_vec(), q))),
+                    RangeSplitMutant::MetricFullG0 => (Some(q), Some((s_eff, q_c))),
+                    _ => production(s_eff, q_c),
+                }
+            }
+        };
+        Self { c0, metric, three }
+    }
+
+    /// `J2 −= c0 q qᵀ`.
+    pub(super) fn subtract_metric(&self, j2: &mut Array2<f64>) {
+        if let Some(q) = &self.metric {
+            subtract_g0_metric(j2, q, self.c0);
         }
-        RangeSplitMutant::MetricFullG0 => {
-            subtract_g0(j2, j3, s_flat, q, c0, G0Handling::MetricOnlyMutant);
-            subtract_three(j3, &s_eff, &q_c, c0);
+    }
+
+    /// `J3[μν, P] −= c0 S_μν q_P` for the aux functions `win` (the columns of
+    /// `j3`).
+    pub(super) fn subtract_three(&self, j3: &mut Array2<f64>, win: &AuxWindow) {
+        if let Some((s, q)) = &self.three {
+            subtract_g0_three(j3, s, &q[win.f.clone()], self.c0);
         }
-        _ => subtract_g0(j2, j3, &s_eff, &q_c, c0, mode),
     }
 }
 

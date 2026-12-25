@@ -70,13 +70,18 @@
 //!
 //! Every buffer that grows with the lattice, the G sphere or `naux·nao²` is
 //! reserved on a [`crate::budget`] ledger before allocation against
-//! [`RsGdfConfig::budget_bytes`] (default: ferric's unified budget). The
-//! resident B is `8 naux nao²` bytes (dense, in core — no spill path yet).
+//! [`RsGdfConfig::budget_bytes`] (default: ferric's unified budget). `B` is
+//! `8 naux nao²` bytes. An energy build keeps it in memory when it fits, else
+//! on scratch disk, else recomputes it a panel at a time from `J3` windows
+//! (`rsgdf::fit`); `[memory] storage` names a tier. All three give the same
+//! bits at the same budget. A build that keeps `J3` whole
+//! ([`RsGdf::build_for_gradient`], [`RsGdf::build_with_fit_parts`]) holds both
+//! in memory.
 //!
 //! # Consumption (J/K)
 //!
 //! [`RsGdfJ`]/[`RsGdfK`] implement `ferric_scf::fock::{JBuilder, KBuilder}`
-//! directly from the in-core B (J = Σ_k B_k (B_k·D), K = Σ_k B_k D B_kᵀ +
+//! directly from B, one aux group at a time (J = Σ_k B_k (B_k·D), K = Σ_k B_k D B_kᵀ +
 //! `v_M S D S` for `exxdiv = ewald`). `DfJ`/`DfK` were NOT reused: both
 //! recompute a molecular Coulomb metric from the aux `PreparedBasis`, and
 //! `DfJ` inverts it with LU (`.inv()`), which the prototype showed is the
@@ -199,7 +204,7 @@ use crate::kpts::lattice_coords;
 use crate::lattice::Cell;
 use crate::ordered::{ordered_units, Stored};
 use crate::pair_ft::residues::residue_index;
-use crate::pair_ft::{pair_ft_chunked_serial_oracle, pair_ft_chunked_timed};
+use crate::pair_ft::{pair_ft_chunk_len, pair_ft_chunked_serial_oracle, pair_ft_chunked_timed};
 use crate::sr_rotation::{ColumnRotation, ColumnRotationMutant, RotatedBasis, SrColumnRotation};
 use crate::timing::{CallClock, PbcTimings, StageClock};
 use ferric_core::worker_width::WorkerWidth;
@@ -211,18 +216,21 @@ use ferric_integrals::engine_pool::EnginePool;
 use ferric_integrals::md3c1e::{cart_components, e_table, ferric_cart2sph, prim_norm, MAX_L};
 use ferric_integrals::operator::Operator;
 use ferric_scf::fock::{JBuilder, KBuilder};
+use ferric_tensors::store::Tier;
 use ndarray::linalg::general_mat_mul;
-use ndarray::{s, Array1, Array2, Array3, ArrayView1, ArrayView2, Axis};
+use ndarray::{s, Array1, Array2, Array3, ArrayView1, ArrayView2, Axis, CowArray, Ix2};
 use ndarray_linalg::{Eigh, UPLO};
 use num_complex::Complex64;
 use rayon::prelude::*;
 use std::f64::consts::PI;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 pub mod auto_omega;
 pub(crate) mod deriv;
+mod fit;
 pub mod kpoint;
 mod split;
 pub mod split_gate;
@@ -234,6 +242,7 @@ pub use split::{
 };
 
 pub use deriv::RsGdfFitDiagnostics;
+use fit::{FitPlan, FitShape, FittedB, J3Counts, J3Source};
 pub(crate) use split::{split_g0, SplitG0};
 
 /// Default Ewald split for the RS-GDF build (Bohr⁻¹; the prototype's `w=1`).
@@ -366,7 +375,8 @@ pub struct RsGdfStats {
     /// Pair images `L` visited.
     pub n_pair_images: usize,
     /// Shifted 3-centre shell triplets computed (SR; each unordered shell
-    /// pair once at Gamma, module doc "Orbital-pair symmetry").
+    /// pair once at Gamma, module doc "Orbital-pair symmetry"). 0 when `B` is
+    /// recomputed: the build then computes none.
     pub n_sr3_triplets: usize,
     /// `n_sr3_triplets` in ordered-pair units: off-diagonal pairs weighted
     /// 2, diagonal 1. Unsplit, this is the pre-s2 ordered-walk count (the
@@ -384,11 +394,12 @@ pub struct RsGdfStats {
     pub asym_j2: f64,
     /// max |J3\[μν\] − J3\[νμ\]| before symmetrisation. The Gamma SR
     /// 3-centre part is exactly symmetric by construction (s2), so this
-    /// measures the LR and G = 0 parts only.
+    /// measures the LR and G = 0 parts only. 0 when `B` is recomputed.
     pub asym_j3: f64,
     /// Resolved memory budget (bytes).
     pub budget_bytes: usize,
-    /// Bytes reserved on the build's ledger before the LR chunks.
+    /// Bytes reserved on the build's ledger before the LR chunks: the lists,
+    /// the metric, `B` at its tier and the widest `J3` window.
     pub resident_bytes: usize,
 }
 
@@ -396,8 +407,9 @@ pub struct RsGdfStats {
 #[derive(Debug, Clone)]
 pub struct RsGdf {
     nao: usize,
-    /// `(naux_kept, nao²)`, row k, column `μ·nao+ν`; each row symmetric in (μ,ν).
-    b: Array2<f64>,
+    /// `(naux_kept, nao²)`, row k, column `μ·nao+ν`; each row symmetric in
+    /// (μ,ν). In memory, on scratch disk or recomputed ([`fit`]).
+    b: FittedB,
     s: Array2<f64>,
     madelung: f64,
     stats: RsGdfStats,
@@ -405,7 +417,7 @@ pub struct RsGdf {
     /// B's rows (B = Wᵀ J3ᵀ). Its TRANSPOSE `Wᵀ` is the dRPA drivers'
     /// `RpaIntermediates::v_inv_sqrt` (eigenpotential back-transform only;
     /// never part of an energy). Counted by the build ledger's metric line.
-    metric_inv_sqrt: Array2<f64>,
+    metric_inv_sqrt: Arc<Array2<f64>>,
     /// Retained only by [`RsGdf::build_for_gradient`] (the forces' metric
     /// eigen-data); `None` on every energy-only build.
     grad: Option<MetricGradParts>,
@@ -692,17 +704,28 @@ pub fn subtract_g0(
         G0Handling::NeitherMutant => (false, false),
     };
     if do_metric {
-        for (p, qp) in q.iter().enumerate() {
-            for (r, qr) in q.iter().enumerate() {
-                j2[(p, r)] -= c0 * qp * qr;
-            }
-        }
+        subtract_g0_metric(j2, q, c0);
     }
     if do_three {
-        for (mn, smn) in s_flat.iter().enumerate() {
-            for (p, qp) in q.iter().enumerate() {
-                j3[(mn, p)] -= c0 * smn * qp;
-            }
+        subtract_g0_three(j3, s_flat, q, c0);
+    }
+}
+
+/// The metric half of [`subtract_g0`]: `J2 −= c0 q qᵀ`.
+fn subtract_g0_metric(j2: &mut Array2<f64>, q: &[f64], c0: f64) {
+    for (p, qp) in q.iter().enumerate() {
+        for (r, qr) in q.iter().enumerate() {
+            j2[(p, r)] -= c0 * qp * qr;
+        }
+    }
+}
+
+/// The three-index half of [`subtract_g0`]: `J3[μν, P] −= c0 S_μν q_P`, `q`
+/// over the columns of `j3`.
+fn subtract_g0_three(j3: &mut Array2<f64>, s_flat: &[f64], q: &[f64], c0: f64) {
+    for (mn, smn) in s_flat.iter().enumerate() {
+        for (p, qp) in q.iter().enumerate() {
+            j3[(mn, p)] -= c0 * smn * qp;
         }
     }
 }
@@ -880,6 +903,79 @@ struct Stage<'a> {
     thresh: f64,
     sr_screen: bool,
     walker: LatticeWalker,
+    /// The aux functions the 3-centre sums run over: the columns of `J3`. The
+    /// metric sums take the whole basis whatever it is.
+    win: AuxWindow,
+}
+
+/// A run of whole aux shells: the columns of `J3` that are built together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AuxWindow {
+    /// Shells.
+    sh: Range<usize>,
+    /// Their functions.
+    f: Range<usize>,
+}
+
+/// Most aux functions of one column block of the `J3` GEMMs (a wider shell is
+/// a block of its own). A constant: every GEMM on `J3` works on one block, so
+/// the bits of a column do not depend on how many are built at once.
+const J3_AUX_BLOCK: usize = 128;
+
+impl AuxWindow {
+    /// Every function of `aux`.
+    pub(crate) fn whole(aux: &PreparedBasis) -> Self {
+        Self {
+            sh: 0..aux.nshells(),
+            f: 0..aux.nbasis(),
+        }
+    }
+
+    /// Functions: the columns of `J3`.
+    fn len(&self) -> usize {
+        self.f.len()
+    }
+
+    /// The column of aux function `p` (one of this window's).
+    fn col(&self, p: usize) -> usize {
+        p - self.f.start
+    }
+
+    /// The window from the first shell of `a` to the last of `b`.
+    fn join(a: &Self, b: &Self) -> Self {
+        Self {
+            sh: a.sh.start..b.sh.end,
+            f: a.f.start..b.f.end,
+        }
+    }
+
+    /// The column blocks of this window, on the shells `aux_sh` of the basis.
+    /// Cut from the window's first shell on, so a window that starts where a
+    /// block of the whole basis starts has that basis's blocks.
+    fn blocks(&self, aux_sh: &[GShell]) -> Vec<AuxWindow> {
+        let mut out: Vec<AuxWindow> = Vec::new();
+        for ip in self.sh.clone() {
+            let (off, nfun) = (aux_sh[ip].off, aux_sh[ip].nfun);
+            let one = AuxWindow {
+                sh: ip..ip + 1,
+                f: off..off + nfun,
+            };
+            match out.last_mut() {
+                Some(b) if b.len() + nfun <= J3_AUX_BLOCK => *b = Self::join(b, &one),
+                _ => out.push(one),
+            }
+        }
+        out
+    }
+
+    /// [`AuxWindow::blocks`] as column ranges of this window.
+    fn block_cols(&self, aux_sh: &[GShell]) -> Vec<Range<usize>> {
+        let blocks = self.blocks(aux_sh);
+        blocks
+            .iter()
+            .map(|b| self.col(b.f.start)..b.f.end - self.f.start)
+            .collect()
+    }
 }
 
 /// What [`WorkerWidth::run_width`] reports a collapse of, for the SR walks.
@@ -1026,6 +1122,31 @@ struct Sr2Ctx<'a> {
 }
 
 impl<'a> Stage<'a> {
+    /// The stage of `(obs, aux)` on `cell` at the split `omega`, the truncation
+    /// `thresh` and the screen mode, over every aux function. `who` names the
+    /// builder in a basis error.
+    fn new(
+        cell: &'a Cell,
+        (obs, aux): (&'a PreparedBasis, &'a PreparedBasis),
+        who: &str,
+        omega: f64,
+        thresh: f64,
+        sr_screen: bool,
+    ) -> Result<Self, FerricError> {
+        Ok(Stage {
+            cell,
+            obs,
+            aux,
+            obs_sh: gshells(obs, &format!("{who} orbital basis"))?,
+            aux_sh: gshells(aux, &format!("{who} aux basis"))?,
+            omega,
+            thresh,
+            sr_screen,
+            walker: LatticeWalker::new(cell),
+            win: AuxWindow::whole(aux),
+        })
+    }
+
     /// The same stage (cell, ω, precision, screen mode) on other orbital and
     /// aux bases with the parent's AO layout (the column-rotated SR walk,
     /// module doc "Column rotation").
@@ -1047,6 +1168,7 @@ impl<'a> Stage<'a> {
             thresh: self.thresh,
             sr_screen: self.sr_screen,
             walker: LatticeWalker::new(self.cell),
+            win: self.win.clone(),
         })
     }
 }
@@ -1153,7 +1275,7 @@ impl Stage<'_> {
         let nq = self.aux_sh.iter().map(|s| s.nfun).max().unwrap_or(0) as u64;
         let j3 = rt
             .saturating_mul(nf.saturating_mul(nf))
-            .saturating_mul(self.aux.nbasis() as u64);
+            .saturating_mul(self.win.len() as u64);
         let j2 = rt.saturating_mul(nq.saturating_mul(nq));
         bytes_of(j3.max(j2), 8)
     }
@@ -1293,7 +1415,7 @@ impl Stage<'_> {
     ) -> Result<(Array2<f64>, usize, usize), FerricError> {
         let n = self.obs.nbasis();
         let pool = self.sr3_engine_pool()?;
-        let out = Mutex::new(vec![Array2::<f64>::zeros((n * n, self.aux.nbasis()))]);
+        let out = Mutex::new(vec![Array2::<f64>::zeros((n * n, self.win.len()))]);
         // Gamma: every image is residue 0, exactly as the single-bin walk
         // computes it (`SrBinning::residue` returns 0 for unit moduli).
         let l_bin = vec![0usize; images.len()];
@@ -1370,7 +1492,7 @@ impl Stage<'_> {
         bins: SrBinning,
     ) -> Result<(Vec<Array2<f64>>, usize), FerricError> {
         let n = self.obs.nbasis();
-        let naux = self.aux.nbasis();
+        let naux = self.win.len();
         let nsh = self.obs_sh.len();
         let rl = bins.n_l();
         let recip = self.cell.reciprocal();
@@ -1446,7 +1568,7 @@ impl Stage<'_> {
     ) -> Result<(Vec<f64>, usize), FerricError> {
         let (a, b) = (&self.obs_sh[i1], &self.obs_sh[i2]);
         let (na, nb) = (a.nfun, b.nfun);
-        let bl = na * nb * self.aux.nbasis();
+        let bl = na * nb * self.win.len();
         // scratch[r_T bl + (i nb + j) naux + P]
         //   == bins[r_L R_T + r_T][(a.off+i) n + b.off + j, P]
         let mut acc = vec![0.0_f64; ctx.bins.n_t() * bl];
@@ -1479,13 +1601,14 @@ impl Stage<'_> {
     /// `ip`'s functions; `blk` has layout `(nP, n1, n2)`, as
     /// [`Stage::sr_three_index_each`]'s sinks.
     fn sr3_accumulate_block(&self, acc: &mut [f64], blk: &[f64], ip: usize, na: usize, nb: usize) {
-        let naux = self.aux.nbasis();
+        let naux = self.win.len();
         let p = &self.aux_sh[ip];
+        let col = self.win.col(p.off);
         for pp in 0..p.nfun {
             for i in 0..na {
                 let src = (pp * na + i) * nb;
                 for j in 0..nb {
-                    acc[(i * nb + j) * naux + p.off + pp] += blk[src + j];
+                    acc[(i * nb + j) * naux + col + pp] += blk[src + j];
                 }
             }
         }
@@ -1503,7 +1626,7 @@ impl Stage<'_> {
         b: &GShell,
     ) {
         let n = self.obs.nbasis();
-        let naux = self.aux.nbasis();
+        let naux = self.win.len();
         let (na, nb) = (a.nfun, b.nfun);
         let rt = ctx.bins.n_t();
         let bl = na * nb * naux;
@@ -1604,7 +1727,8 @@ impl Stage<'_> {
     }
 
     /// One `(pair (i1, i2), image L)` of the SR 3-centre walk: every aux
-    /// shell `P` in order, then every kept `T` in walker order. The single
+    /// shell `P` of the stage's window in order, then every kept `T` in walker
+    /// order. The single
     /// body of both the serial [`Stage::sr_three_index_walk`] and the
     /// parallel [`Stage::sr_three_index_binned`] (so both see the same
     /// triplets in the same per-pair order).
@@ -1636,7 +1760,8 @@ impl Stage<'_> {
             0.5 * (a.center[2] + bc[2]),
         ];
         let half = 0.5 * r2.sqrt();
-        for (ip, p) in self.aux_sh.iter().enumerate() {
+        for ip in self.win.sh.clone() {
+            let p = &self.aux_sh[ip];
             let rad = if self.sr_screen {
                 match self.radius(qab, p.qbound, (pmin, pmax), (p.amin, p.amax)) {
                     Some(r) => r,
@@ -1665,7 +1790,9 @@ impl Stage<'_> {
     }
 
     /// LR `(2/Ω) Σ_{G∈half} 4π/G² e^{−G²/4ω²} Re[conj(A) X]` added into `j2`
-    /// and `j3`; `pair_ft` G-chunked within `chunk_budget`. Returns the chunk
+    /// (the whole metric) and `j3` (the columns of the stage's window), either
+    /// of which may be left out; `pair_ft` G-chunked within `chunk_budget`, and
+    /// the same chunks without a pair FT when `j3` is left out. Returns the chunk
     /// count and the `(wall, CPU)` seconds spent in the per-chunk sink (aux
     /// FT, packing and the four GEMMs); the rest of the call is the pair FT.
     /// `kernel` selects production or the FROZEN serial path ([`LrKernel`]).
@@ -1673,14 +1800,17 @@ impl Stage<'_> {
     fn lr_accumulate(
         &self,
         gv: &[[f64; 3]],
-        j2: &mut Array2<f64>,
-        j3: &mut Array2<f64>,
+        mut j2: Option<&mut Array2<f64>>,
+        mut j3: Option<&mut Array2<f64>>,
         chunk_budget: usize,
         kernel: LrKernel,
         sub: &mut PbcTimings,
     ) -> Result<(usize, f64, Option<f64>), FerricError> {
         let n = self.obs.nbasis();
         let naux = self.aux.nbasis();
+        let cols = self.win.block_cols(&self.aux_sh);
+        let win = self.win.f.clone();
+        let with_pairs = j3.is_some();
         let vol = self.cell.volume();
         let omega = self.omega;
         let extra_per_g = lr_extra_bytes_per_g(n, naux);
@@ -1689,55 +1819,60 @@ impl Stage<'_> {
         let (mut sink_wall, mut sink_cpu) = (0.0_f64, None::<f64>);
         let mut sink_t = PbcTimings::default();
         let mut bufs = PackBufs::default();
-        let sink =
-            |_g0: usize, gs: &[[f64; 3]], pft: &Array3<Complex64>| -> Result<(), FerricError> {
-                let clock = StageClock::start();
-                let ng = gs.len();
-                let c = StageClock::start();
-                let x = aux_ft_shells(aux_sh, naux, gs);
-                sink_t.stop_sub(SUB_AUX_FT, &c);
-                let c = StageClock::start();
-                let w: Vec<f64> = gs
-                    .iter()
-                    .map(|gvec| {
-                        let g2 = dot3(gvec, gvec);
-                        2.0 / vol * 4.0 * PI / g2 * (-g2 / (4.0 * omega * omega)).exp()
-                    })
-                    .collect();
-                let (pr, pim) = pack_pair_ft(pft, Some(w.as_slice()), kernel, &mut bufs);
-                sink_t.stop_sub(SUB_P_PACK, &c);
-                let c = StageClock::start();
-                let mut xr = Array2::<f64>::zeros((naux, ng));
-                let mut xi = Array2::<f64>::zeros((naux, ng));
-                let mut xrw = Array2::<f64>::zeros((naux, ng));
-                let mut xiw = Array2::<f64>::zeros((naux, ng));
-                for (g, &w) in w.iter().enumerate() {
-                    for p in 0..naux {
-                        let z = x[(p, g)];
-                        xr[(p, g)] = z.re;
-                        xi[(p, g)] = z.im;
-                        xrw[(p, g)] = w * z.re;
-                        xiw[(p, g)] = w * z.im;
-                    }
+        let sink = |gs: &[[f64; 3]], pft: Option<&Array3<Complex64>>| -> Result<(), FerricError> {
+            let clock = StageClock::start();
+            let ng = gs.len();
+            let c = StageClock::start();
+            let x = aux_ft_shells(aux_sh, naux, gs);
+            sink_t.stop_sub(SUB_AUX_FT, &c);
+            let c = StageClock::start();
+            let w: Vec<f64> = gs
+                .iter()
+                .map(|gvec| {
+                    let g2 = dot3(gvec, gvec);
+                    2.0 / vol * 4.0 * PI / g2 * (-g2 / (4.0 * omega * omega)).exp()
+                })
+                .collect();
+            let packed = pft.map(|p| pack_pair_ft(p, Some(w.as_slice()), kernel, &mut bufs));
+            sink_t.stop_sub(SUB_P_PACK, &c);
+            let c = StageClock::start();
+            let mut xr = Array2::<f64>::zeros((naux, ng));
+            let mut xi = Array2::<f64>::zeros((naux, ng));
+            let mut xrw = Array2::<f64>::zeros((naux, ng));
+            let mut xiw = Array2::<f64>::zeros((naux, ng));
+            for (g, &w) in w.iter().enumerate() {
+                for p in 0..naux {
+                    let z = x[(p, g)];
+                    xr[(p, g)] = z.re;
+                    xi[(p, g)] = z.im;
+                    xrw[(p, g)] = w * z.re;
+                    xiw[(p, g)] = w * z.im;
                 }
-                sink_t.stop_sub(SUB_XY_PACK, &c);
-                // Re[conj(A) X] = A.re X.re + A.im X.im
-                let j2_terms: [(&Array2<f64>, &Array2<f64>); 2] = [(&xrw, &xr), (&xiw, &xi)];
-                lr_gemms(
-                    j3,
-                    &[(pr, &xr), (pim, &xi)],
-                    Some((&mut *j2, &j2_terms[..])),
-                    kernel,
-                    &mut sink_t,
-                );
-                let (w, c) = clock.elapsed();
-                sink_wall += w;
-                if let Some(c) = c {
-                    sink_cpu = Some(sink_cpu.unwrap_or(0.0) + c);
-                }
-                Ok(())
-            };
-        let n_chunks = lr_pair_ft_chunked(
+            }
+            sink_t.stop_sub(SUB_XY_PACK, &c);
+            // Re[conj(A) X] = A.re X.re + A.im X.im
+            let j2_terms: [(&Array2<f64>, &Array2<f64>); 2] = [(&xrw, &xr), (&xiw, &xi)];
+            let j3_terms = packed.map(|(pr, pim)| {
+                [
+                    (pr, xr.slice(s![win.clone(), ..])),
+                    (pim, xi.slice(s![win.clone(), ..])),
+                ]
+            });
+            lr_gemms(
+                j3.as_deref_mut().zip(j3_terms.as_ref().map(|t| &t[..])),
+                &cols,
+                j2.as_deref_mut().map(|j2| (j2, &j2_terms[..])),
+                kernel,
+                &mut sink_t,
+            );
+            let (w, c) = clock.elapsed();
+            sink_wall += w;
+            if let Some(c) = c {
+                sink_cpu = Some(sink_cpu.unwrap_or(0.0) + c);
+            }
+            Ok(())
+        };
+        let n_chunks = lr_chunks(
             kernel,
             self.cell,
             self.obs,
@@ -1745,6 +1880,7 @@ impl Stage<'_> {
             pair_ft_thresh,
             chunk_budget,
             extra_per_g,
+            with_pairs,
             sub,
             sink,
         )?;
@@ -1794,22 +1930,15 @@ fn lr_extra_bytes_per_g(n: usize, naux: usize) -> usize {
         .saturating_add(64)
 }
 
-/// Chunk budget of the Gamma RS-GDF LR stage: [`G_CHUNK_BYTES`], raised to
-/// [`LR_GEMM_MIN_K`] G vectors' worth when one G vector is larger than
-/// `G_CHUNK_BYTES / LR_GEMM_MIN_K`, and never above `remaining` (the
-/// ledger's unreserved budget). Below that size (every cell up to nao ≈
-/// 170 at cc-pVDZ) it is exactly `remaining.min(G_CHUNK_BYTES)`, so those
-/// builds keep their chunks and their bits. Above it the transient chunk
-/// buffer grows past 64 MiB (about 236 MB on dryice_112); when `remaining`
-/// binds, k drops below `LR_GEMM_MIN_K` again (#507).
-pub(crate) fn lr_chunk_budget(remaining: usize, obs: &PreparedBasis, naux: usize) -> usize {
-    let n = obs.nbasis();
-    let per_g = crate::pair_ft::pair_ft_bytes_per_g(n, crate::pair_ft::basis_lmax(obs))
-        .saturating_add(lr_extra_bytes_per_g(n, naux));
-    lr_chunk_budget_for(remaining, per_g)
-}
-
-/// [`lr_chunk_budget`] for a known per-G byte count.
+/// Chunk budget of the Gamma RS-GDF LR stage at `per_g` bytes per G vector:
+/// [`G_CHUNK_BYTES`], raised to [`LR_GEMM_MIN_K`] G vectors' worth when one G
+/// vector is larger than `G_CHUNK_BYTES / LR_GEMM_MIN_K`, and never above
+/// `remaining` (what the budget leaves beside `B` and all of `J3`). Below that
+/// size (every cell up to nao ≈ 170 at cc-pVDZ) it is exactly
+/// `remaining.min(G_CHUNK_BYTES)`. Above it the transient chunk buffer grows
+/// past 64 MiB (about 236 MB on dryice_112); when `remaining` binds, k drops
+/// below `LR_GEMM_MIN_K` again (#507). [`fit`] keeps `LR_GEMM_MIN_K` vectors
+/// when only a part of `J3` fits.
 fn lr_chunk_budget_for(remaining: usize, per_g: usize) -> usize {
     remaining.min(G_CHUNK_BYTES.max(per_g.saturating_mul(LR_GEMM_MIN_K)))
 }
@@ -1823,24 +1952,29 @@ pub(crate) const SUB_XY_PACK: &str = "LR sink: X/Y pack + weights";
 /// Sub-stage: the J3 (row-blocked, parallel) and J2 GEMMs, run concurrently.
 pub(crate) const SUB_GEMM: &str = "LR sink: J3 + J2 GEMMs";
 
+/// `(a, b)` of a GEMM term `c += a · bᵀ`.
+type GemmTerm<'a> = (ArrayView2<'a, f64>, ArrayView2<'a, f64>);
+
 /// `c += Σ_t a_t · b_tᵀ` in term order (`a_t`: `(m, k)`, `b_t`: `(q, k)`,
 /// `c`: `(m, q)`); returns the summed wall of its GEMM tasks (ns).
 ///
-/// Production: `c`'s and every `a_t`'s rows in fixed blocks of
-/// [`LR_GEMM_ROW_BLOCK`]; ONE rayon task per block runs the single-threaded
-/// BLAS GEMMs of all terms on that block, in term order (so the block stays
-/// in cache between terms). Every element of `c` still gets, per term,
-/// exactly one `+=` of one GEMM's length-`k` dot product over the same k
-/// range (the G chunk) and with the same call shape as the unsplit-by-term
-/// row-blocked loop, in the same term order; only which task runs it
-/// changes. The oracle is one unsplit call per term.
+/// Production: `c`'s rows in fixed blocks of [`LR_GEMM_ROW_BLOCK`] and its
+/// columns in the blocks `cols` ([`AuxWindow::block_cols`]); ONE rayon task
+/// per row block runs the single-threaded BLAS GEMMs of its column blocks, all
+/// terms of one after the other (so the block stays in cache between terms).
+/// Every element of `c` gets, per term, exactly one `+=` of one GEMM's
+/// length-`k` dot product over the same k range (the G chunk), in the same
+/// term order; the shape of that GEMM is a function of the element's row and
+/// aux function alone, so a column has the same bits in any window. The
+/// oracle is one unsplit call per term.
 fn lr_gemm_acc(
-    terms: &[(ArrayView2<'_, f64>, &Array2<f64>)],
+    terms: &[GemmTerm<'_>],
+    cols: &[Range<usize>],
     c: &mut Array2<f64>,
     kernel: LrKernel,
 ) -> u64 {
     let elapsed_ns = |t0: Instant| u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
-    if kernel == LrKernel::SerialOracle || c.nrows() <= LR_GEMM_ROW_BLOCK {
+    if kernel == LrKernel::SerialOracle {
         let t0 = Instant::now();
         for (a, b) in terms {
             general_mat_mul(1.0, a, &b.t(), 1.0, c);
@@ -1853,24 +1987,29 @@ fn lr_gemm_acc(
         let t0 = Instant::now();
         let r0 = blk * LR_GEMM_ROW_BLOCK;
         let r1 = r0 + cb.nrows();
-        for (a, b) in terms {
-            general_mat_mul(1.0, &a.slice(s![r0..r1, ..]), &b.t(), 1.0, &mut cb);
+        for q in cols {
+            let mut cb = cb.slice_mut(s![.., q.clone()]);
+            for (a, b) in terms {
+                let (a, b) = (a.slice(s![r0..r1, ..]), b.slice(s![q.clone(), ..]));
+                general_mat_mul(1.0, &a, &b.t(), 1.0, &mut cb);
+            }
         }
         busy.fetch_add(elapsed_ns(t0), Ordering::Relaxed);
     });
     busy.into_inner()
 }
 
-/// The GEMMs of one LR chunk: `c += Σ a_t b_tᵀ` ([`lr_gemm_acc`]) and, if
-/// given, `j2 += Σ x_t y_tᵀ` (one unsplit GEMM per term, in order).
+/// The GEMMs of one LR chunk, each part if given: `c += Σ a_t b_tᵀ`
+/// ([`lr_gemm_acc`]) and `j2 += Σ x_t y_tᵀ` (one unsplit GEMM per term, in
+/// order).
 /// Production runs the J2 terms CONCURRENTLY with the J3 row blocks
 /// (`rayon::join`: disjoint outputs, each keeps its own call sequence, so
 /// no element changes); the oracle runs them one after the other. Timed
 /// into `t` ([`SUB_GEMM`] wall; busy thread-µs as counters).
 #[allow(clippy::type_complexity)]
 fn lr_gemms(
-    c: &mut Array2<f64>,
-    terms: &[(ArrayView2<'_, f64>, &Array2<f64>)],
+    j3: Option<(&mut Array2<f64>, &[GemmTerm<'_>])>,
+    cols: &[Range<usize>],
     j2: Option<(&mut Array2<f64>, &[(&Array2<f64>, &Array2<f64>)])>,
     kernel: LrKernel,
     t: &mut PbcTimings,
@@ -1885,11 +2024,12 @@ fn lr_gemms(
         }
         u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX)
     };
+    let j3_part = || j3.map_or(0, |(c, terms)| lr_gemm_acc(terms, cols, c, kernel));
     let (j3_ns, j2_ns) = if kernel == LrKernel::SerialOracle {
-        let a = lr_gemm_acc(terms, c, kernel);
+        let a = j3_part();
         (a, j2_part())
     } else {
-        rayon::join(|| lr_gemm_acc(terms, c, kernel), j2_part)
+        rayon::join(j3_part, j2_part)
     };
     t.stop_sub(SUB_GEMM, &clock);
     t.add_counter("LR J3 GEMM busy us (sum of task walls)", j3_ns / 1000);
@@ -1978,10 +2118,12 @@ fn pack_pair_ft<'b>(
     )
 }
 
-/// [`pair_ft_chunked_timed`] (production, sub-stages into `sub`) or its
-/// frozen serial oracle.
+/// `sink(G chunk, its pair FT)` over the chunks of `gvecs`:
+/// [`pair_ft_chunked_timed`] (production, sub-stages into `sub`) or its frozen
+/// serial oracle. Without `with_pairs` the chunks are the same and no pair FT
+/// is evaluated.
 #[allow(clippy::too_many_arguments)]
-fn lr_pair_ft_chunked<F>(
+fn lr_chunks<F>(
     kernel: LrKernel,
     cell: &Cell,
     prep: &PreparedBasis,
@@ -1989,12 +2131,21 @@ fn lr_pair_ft_chunked<F>(
     thresh: f64,
     chunk_budget_bytes: usize,
     extra_bytes_per_g: usize,
+    with_pairs: bool,
     sub: &mut PbcTimings,
-    sink: F,
+    mut sink: F,
 ) -> Result<usize, FerricError>
 where
-    F: FnMut(usize, &[[f64; 3]], &Array3<Complex64>) -> Result<(), FerricError>,
+    F: FnMut(&[[f64; 3]], Option<&Array3<Complex64>>) -> Result<(), FerricError>,
 {
+    if !with_pairs {
+        let chunk = pair_ft_chunk_len(prep, chunk_budget_bytes, extra_bytes_per_g)?;
+        for gs in gvecs.chunks(chunk) {
+            sink(gs, None)?;
+        }
+        return Ok(gvecs.len().div_ceil(chunk));
+    }
+    let sink = |_: usize, gs: &[[f64; 3]], p: &Array3<Complex64>| sink(gs, Some(p));
     match kernel {
         LrKernel::Production => pair_ft_chunked_timed(
             cell,
@@ -2051,8 +2202,8 @@ pub fn lr_sums_parallel_and_serial(
             &st,
             plan.as_ref(),
             &gv,
-            &mut j2,
-            &mut j3,
+            Some(&mut j2),
+            Some(&mut j3),
             chunk_budget,
             kernel,
             &mut PbcTimings::default(),
@@ -2389,7 +2540,7 @@ pub(super) fn sr3_rotation(
     }))
 }
 
-/// The build's SR plans: the range split ([`split::SplitPlan::maybe`]) and
+/// The build's SR plans: the range split ([`split::SplitPlan::for_windows`]) and
 /// the column rotation ([`sr3_rotation`]; `Auto` resolves off on the
 /// frozen s1 oracle, which must walk the parent shells, and an explicit `On`
 /// is refused there; the gradient build rotates like the energy build, the
@@ -2405,7 +2556,7 @@ fn sr_plans(
     pair_sym: PairSym,
     timings: &mut PbcTimings,
 ) -> Result<(Option<split::SplitPlan>, Option<Sr3Rotation>), FerricError> {
-    let plan = split::SplitPlan::maybe(st, cfg, images, ledger)?;
+    let plan = split::SplitPlan::for_windows(st, cfg, images, ledger)?;
     if pair_sym != PairSym::S2 {
         cfg.sr_column_rotation
             .refuse_explicit("RsGdf", "the frozen s1 oracle walks the unrotated shells")?;
@@ -2488,98 +2639,87 @@ pub(crate) struct MetricGradParts {
     pub(crate) lindep: f64,
 }
 
-/// `(s_kept, s_drop, U_d, J_d)` of [`MetricGradParts`].
-type DroppedParts = (Vec<f64>, Vec<f64>, Array2<f64>, Array2<f64>);
-
-/// `(B, eigenvalues ascending, W, gradient parts)` of [`fit_with_metric`].
-type MetricFit = (Array2<f64>, Vec<f64>, Array2<f64>, Option<DroppedParts>);
-
-/// The dropped-subspace pieces of [`MetricGradParts`] from `J2 = U s Uᵀ`
-/// (`evals`, `evecs`) and the kept indices: `(s_kept, s_drop, U_d, J_d)`,
-/// reserved on `ledger` once the dropped count is known. `None` (energy-only
-/// build, no ledger) forms nothing.
-fn dropped_subspace_parts(
-    evals: &Array1<f64>,
-    evecs: &Array2<f64>,
-    keep: &[usize],
-    j3: &Array2<f64>,
+/// The metric solve `J2 = U s Uᵀ`.
+struct MetricSolve {
+    /// Ascending.
+    evals: Array1<f64>,
+    /// `U`.
+    evecs: Array2<f64>,
+    /// `W = U_keep s_keep^{-1/2}`, `(naux, naux_kept)`: the eigenvalues
+    /// `<= lindep` are dropped.
+    w: Arc<Array2<f64>>,
     lindep: f64,
-    ledger: Option<&mut Ledger>,
-) -> Result<Option<DroppedParts>, FerricError> {
-    let Some(ledger) = ledger else {
-        return Ok(None);
-    };
-    let naux = evecs.nrows();
-    let drop_idx: Vec<usize> = (0..naux).filter(|&k| !(evals[k] > lindep)).collect();
-    let nd = drop_idx.len();
-    ledger.reserve(
-        &format!(
-            "RsGdf gradient parts: dropped eigenvectors + projected J3 \
-             (n_dropped = {nd}, naux = {naux}, nao² = {})",
-            j3.nrows()
-        ),
-        bytes_of(
-            (nd as u64).saturating_mul((naux as u64).saturating_add(j3.nrows() as u64)),
-            8,
-        ),
-    )?;
-    let mut u_drop = Array2::<f64>::zeros((naux, nd));
-    for (c, &k) in drop_idx.iter().enumerate() {
-        for r in 0..naux {
-            u_drop[(r, c)] = evecs[(r, k)];
-        }
-    }
-    // J_d = U_dᵀ J3ᵀ = (J3 U_d)ᵀ, (nd, n²)
-    let jd = j3.dot(&u_drop).t().as_standard_layout().into_owned();
-    let s_kept: Vec<f64> = keep.iter().map(|&k| evals[k]).collect();
-    let s_drop: Vec<f64> = drop_idx.iter().map(|&k| evals[k]).collect();
-    Ok(Some((s_kept, s_drop, u_drop, jd)))
 }
 
-/// `B = (J3 W)ᵀ`, `W = U_keep s_keep^{-1/2}` from `J2 = U s Uᵀ` with the
-/// eigenvalues `<= lindep` dropped. Returns `(B, eigenvalues ascending, W,
-/// gradient parts)` (`W` is `(naux, naux_kept)`; B is computed from it
-/// exactly as before). With `grad_ledger = Some(..)` the dropped-subspace
-/// pieces of [`MetricGradParts`] are also formed (reserved on that ledger
-/// once the dropped count is known); B is bitwise the same either way.
-fn fit_with_metric(
-    j2: &Array2<f64>,
-    j3: Array2<f64>,
-    lindep: f64,
-    grad_ledger: Option<&mut Ledger>,
-    timings: &mut PbcTimings,
-) -> Result<MetricFit, FerricError> {
-    let naux = j2.nrows();
-    let clock = StageClock::start();
-    let (evals, evecs) = j2
-        .eigh(UPLO::Upper)
-        .map_err(|e| FerricError::Lapack(format!("RsGdf metric eigh: {e}")))?;
-    timings.stop("rsgdf metric eigh", &clock);
-    let clock = StageClock::start();
-    let keep: Vec<usize> = (0..naux).filter(|&k| evals[k] > lindep).collect();
-    if keep.is_empty() {
-        return Err(FerricError::General(format!(
-            "RsGdf: every metric eigenvalue is <= lindep {lindep:e} (max {:e}); the aux basis \
-             has no fitting power in the G = 0-dropped kernel",
-            evals[naux - 1]
-        )));
-    }
-    let mut w = Array2::<f64>::zeros((naux, keep.len()));
-    for (c, &k) in keep.iter().enumerate() {
-        let sc = 1.0 / evals[k].sqrt();
-        for r in 0..naux {
-            w[(r, c)] = evecs[(r, k)] * sc;
+impl MetricSolve {
+    /// Solves `j2` and cuts it at `lindep`.
+    fn new(j2: &Array2<f64>, lindep: f64, timings: &mut PbcTimings) -> Result<Self, FerricError> {
+        let naux = j2.nrows();
+        let clock = StageClock::start();
+        let (evals, evecs) = j2
+            .eigh(UPLO::Upper)
+            .map_err(|e| FerricError::Lapack(format!("RsGdf metric eigh: {e}")))?;
+        timings.stop("rsgdf metric eigh", &clock);
+        let keep: Vec<usize> = (0..naux).filter(|&k| evals[k] > lindep).collect();
+        if keep.is_empty() {
+            return Err(FerricError::General(format!(
+                "RsGdf: every metric eigenvalue is <= lindep {lindep:e} (max {:e}); the aux basis \
+                 has no fitting power in the G = 0-dropped kernel",
+                evals[naux - 1]
+            )));
         }
+        let mut w = Array2::<f64>::zeros((naux, keep.len()));
+        for (c, &k) in keep.iter().enumerate() {
+            let sc = 1.0 / evals[k].sqrt();
+            for r in 0..naux {
+                w[(r, c)] = evecs[(r, k)] * sc;
+            }
+        }
+        Ok(Self {
+            evals,
+            evecs,
+            w: Arc::new(w),
+            lindep,
+        })
     }
-    // A serial section (the build's caller is the main thread): opt-in BLAS
-    // threads, 1 on a rayon worker. (The metric eigh above gained nothing
-    // measurable from them at naux = 452, so it stays at the baseline.)
-    let bt = with_blas_threads(opt_in_blas_threads(), || j3.dot(&w)); // (n², nkeep)
-    let grad = dropped_subspace_parts(&evals, &evecs, &keep, &j3, lindep, grad_ledger)?;
-    drop(j3);
-    let b = bt.t().as_standard_layout().into_owned(); // (nkeep, n²)
-    timings.stop("rsgdf B = (J3 W)^T", &clock);
-    Ok((b, evals.to_vec(), w, grad))
+
+    /// The pieces of [`MetricGradParts`] the solve and `j3` give, reserved on
+    /// `ledger` now that the dropped count is known.
+    fn gradient_parts(
+        &self,
+        j3: &Array2<f64>,
+        sr_screen: bool,
+        ledger: &mut Ledger,
+    ) -> Result<MetricGradParts, FerricError> {
+        let naux = self.evecs.nrows();
+        let kept = |k: &usize| self.evals[*k] > self.lindep;
+        let (keep, dropped): (Vec<usize>, Vec<usize>) = (0..naux).partition(kept);
+        let nd = dropped.len();
+        ledger.reserve(
+            &format!(
+                "RsGdf gradient parts: dropped eigenvectors + projected J3 \
+                 (n_dropped = {nd}, naux = {naux}, nao² = {})",
+                j3.nrows()
+            ),
+            bytes_of(
+                (nd as u64).saturating_mul((naux as u64).saturating_add(j3.nrows() as u64)),
+                8,
+            ),
+        )?;
+        let u_drop = self.evecs.select(Axis(1), &dropped);
+        let u_drop = u_drop.as_standard_layout().into_owned();
+        // J_d = U_dᵀ J3ᵀ = (J3 U_d)ᵀ, (nd, n²)
+        let jd = j3.dot(&u_drop).t().as_standard_layout().into_owned();
+        let values = |idx: &[usize]| -> Vec<f64> { idx.iter().map(|&k| self.evals[k]).collect() };
+        Ok(MetricGradParts {
+            s_kept: values(&keep),
+            s_drop: values(&dropped),
+            u_drop,
+            jd,
+            sr_screen,
+            lindep: self.lindep,
+        })
+    }
 }
 
 /// libint2 (as built for ferric) assumes solid-harmonic shells for l > 1 in
@@ -2638,18 +2778,19 @@ impl RsGdf {
         Self::build_impl(cell, obs, aux, s, cfg, false, true, PairSym::S2).map(|(gdf, _)| gdf)
     }
 
-    /// Bytes this object keeps resident: `B`, the lattice overlap, `W` and,
+    /// Bytes this object keeps resident: `B` at its tier (all of it in memory,
+    /// two panels of a disk file, one recomputed panel), the lattice overlap, `W` and,
     /// for a [`RsGdf::build_for_gradient`] build, the dropped-subspace
     /// derivative pieces (what the build ledger counted for them). A Gamma
     /// force or stress charges it against its budget
     /// ([`crate::budget::derivative_budget`]).
     pub fn resident_bytes(&self) -> usize {
         let f = std::mem::size_of::<f64>();
-        let mut n = self.b.len() + self.s.len() + self.metric_inv_sqrt.len();
+        let mut n = self.s.len() + self.metric_inv_sqrt.len();
         if let Some(g) = &self.grad {
             n += g.s_kept.len() + g.s_drop.len() + g.u_drop.len() + g.jd.len();
         }
-        n.saturating_mul(f)
+        n.saturating_mul(f).saturating_add(self.b.held_bytes())
     }
 
     /// Whether this B carries the gradient parts
@@ -2752,17 +2893,14 @@ impl RsGdf {
         let total = StageClock::start();
         let mut timings = PbcTimings::default();
         let clock = StageClock::start();
-        let st = Stage {
+        let st = Stage::new(
             cell,
-            obs,
-            aux,
-            obs_sh: gshells(obs, "RsGdf orbital basis")?,
-            aux_sh: gshells(aux, "RsGdf aux basis")?,
-            omega: cfg.omega,
-            thresh: cfg.precision,
-            sr_screen: cfg.sr_screen,
-            walker: LatticeWalker::new(cell),
-        };
+            (obs, aux),
+            "RsGdf",
+            cfg.omega,
+            cfg.precision,
+            cfg.sr_screen,
+        )?;
 
         let mut ledger = Ledger::new(crate::budget::resolve(cfg.budget_bytes));
         ledger.reserve(
@@ -2770,20 +2908,13 @@ impl RsGdf {
             bytes_of(n2 as u64, 8 * 4),
         )?;
         ledger.reserve(
-            &format!("RsGdf 3-index J3 + B + transpose temporary (naux = {naux}, nao = {n})"),
-            bytes_of((n2 as u64).saturating_mul(naux as u64), 8 * 3),
-        )?;
-        ledger.reserve(
             &format!("RsGdf aux metric + eigenvectors + scaled copy (naux = {naux})"),
             bytes_of((naux as u64).saturating_mul(naux as u64), 8 * 4),
         )?;
         if retain_parts {
             ledger.reserve(
-                &format!("RsGdf retained fit parts: J2 + J3 copies (naux = {naux}, nao = {n})"),
-                bytes_of(
-                    (naux as u64).saturating_mul((naux as u64).saturating_add(n2 as u64)),
-                    8,
-                ),
+                &format!("RsGdf retained fit part: J2 copy (naux = {naux})"),
+                bytes_of((naux as u64).saturating_mul(naux as u64), 8),
             )?;
         }
 
@@ -2807,64 +2938,14 @@ impl RsGdf {
         // 3-centre walk (module doc "Column rotation"): `None` leaves every
         // stage below as it was, bit for bit.
         let (plan, rotation) = sr_plans(&st, cfg, &images, &mut ledger, pair_sym, &mut timings)?;
+        // B at its tier, the J3 windows and the LR chunk (`fit` module doc).
+        // The parts of a force or a domain fit hold all of J3, so those builds
+        // keep B in memory.
+        let keeps_j3 = retain_parts || retain_grad;
+        let blocks = st.win.blocks(&st.aux_sh);
+        let shape = FitShape::new(&st, plan.as_ref(), &blocks);
+        let fit_plan = FitPlan::new(&shape, !keeps_j3, &mut ledger)?;
         let resident_bytes = ledger.resident();
-        let chunk_budget = lr_chunk_budget(ledger.remaining(), obs, naux);
-        timings.stop("rsgdf setup (shells, pair images, G list)", &clock);
-
-        // --- SR (real space), LR (G ≠ 0), then the G = 0 term.
-        // Transient per-task scratch of the parallel SR walks: one task is
-        // the floor, and as many run as the ledger has room for. CHECKED, not
-        // reserved, and only after `chunk_budget` is fixed, so no numerical
-        // width ever depends on the thread count.
-        let width = st.admit_sr_scratch(&ledger, "RsGdf", SrBinning::GAMMA)?;
-        let clock = StageClock::start();
-        let (mut j2, n_sr2) =
-            width.install(SR_WALKS, || split::sr_metric(&st, plan.as_ref()))??;
-        timings.stop("rsgdf SR metric (2-centre)", &clock);
-        let clock = StageClock::start();
-        let (mut j3, n_sr3, n_sr3_ordered) = width.install(SR_WALKS, || {
-            gamma_sr_three_index(
-                pair_sym,
-                &st,
-                plan.as_ref(),
-                rotation.as_ref(),
-                cfg.range_split,
-                &images,
-            )
-        })??;
-        timings.stop("rsgdf SR 3-centre", &clock);
-        let clock = StageClock::start();
-        let mut lr_sub = PbcTimings::default();
-        let (n_g_chunks, sink_wall, sink_cpu) = split::lr_accumulate(
-            &st,
-            plan.as_ref(),
-            &gv,
-            &mut j2,
-            &mut j3,
-            chunk_budget,
-            LrKernel::Production,
-            &mut lr_sub,
-        )?;
-        let (lr_wall, lr_cpu) = clock.elapsed();
-        timings.add(
-            "rsgdf LR pair FT",
-            (lr_wall - sink_wall).max(0.0),
-            match (lr_cpu, sink_cpu) {
-                (Some(a), Some(b)) => Some((a - b).max(0.0)),
-                (a, None) => a,
-                (None, Some(_)) => None,
-            },
-            1,
-        );
-        timings.add(
-            "rsgdf LR aux FT + GEMM",
-            sink_wall,
-            sink_cpu.or(lr_cpu.map(|_| 0.0)),
-            n_g_chunks as u64,
-        );
-        // Breakdown of the two LR stages (sub-stages, not leaves) + counters.
-        timings.absorb(&lr_sub);
-        let clock = StageClock::start();
         let q: Vec<f64> = aux_ft_shells(&st.aux_sh, naux, &[[0.0; 3]])
             .column(0)
             .iter()
@@ -2873,39 +2954,89 @@ impl RsGdf {
         let s_std = s.as_standard_layout();
         let s_flat = s_std.as_slice().expect("standard layout");
         let c0 = PI / (cfg.omega * cfg.omega * cell.volume());
-        split::subtract_g0_build(plan.as_ref(), &mut j2, &mut j3, s_flat, &q, c0, cfg.g0);
+        let g0 = split::G0Terms::new(plan.as_ref(), s_flat, q, c0, cfg.g0);
+        timings.stop("rsgdf setup (shells, pair images, G list)", &clock);
 
+        // --- The metric: SR (real space), LR (G ≠ 0), then the G = 0 term.
+        // The tasks of the SR walks run as many at once as the budget has room
+        // for, after every numerical width is fixed.
+        let clock = StageClock::start();
+        let task = st.sr_scratch_bytes_per_task(SrBinning::GAMMA);
+        let width = WorkerWidth::beside(task, 0, fit_plan.sr_spare);
+        let (mut j2, n_sr2) =
+            width.install(SR_WALKS, || split::sr_metric(&st, plan.as_ref()))??;
+        timings.stop("rsgdf SR metric (2-centre)", &clock);
+        let n_pair_images = images.len();
+        let n_g_half = gv.len();
+        let sr_rotation = rotation.as_ref().map(|r| r.rot);
+        drop(st);
+        let source = J3Source {
+            cell: cell.clone(),
+            obs: obs.duplicate()?,
+            aux: aux.duplicate()?,
+            omega: cfg.omega,
+            thresh: cfg.precision,
+            sr_screen: cfg.sr_screen,
+            range_split: cfg.range_split,
+            pair_sym,
+            plan,
+            rotation,
+            images,
+            gv,
+            g0,
+            chunk_budget: fit_plan.chunk_budget,
+            sr_spare: fit_plan.sr_spare,
+        };
+        // One LR pass sums the metric beside the first J3 window; a B that is
+        // recomputed later needs the metric alone.
+        let mut counts = J3Counts::default();
+        let j3 = if fit_plan.tier == Tier::Recompute {
+            counts.g_chunks = source.metric_lr(&mut j2, &mut timings)?;
+            None
+        } else {
+            let first = &fit_plan.windows[0];
+            Some(source.window(first, Some(&mut j2), &mut counts, &mut timings)?)
+        };
+        let clock = StageClock::start();
+        source.g0.subtract_metric(&mut j2);
         let asym_j2 = max_abs_asym(&j2);
         let j2 = 0.5 * (&j2 + &j2.t());
-        let asym_j3 = symmetrize_pairs(&mut j3, n);
         timings.stop("rsgdf G=0 + symmetrise", &clock);
+
+        // --- The metric solve, then B = (J3 W)ᵀ.
+        let metric = MetricSolve::new(&j2, cfg.lindep, &mut timings)?;
+        split::finish(source.plan.as_ref(), metric.evals[0], &mut timings)?;
+        let nkeep = metric.w.ncols();
+        let first = fit::FirstPass {
+            w: Arc::clone(&metric.w),
+            j3,
+        };
+        let (b, j3) = FittedB::build(source, &fit_plan, first, &mut counts, &mut timings)?;
+        ferric_core::memory::choices::record(
+            "pbc-rsgdf-b",
+            fit_plan.describe(nkeep),
+            ferric_core::memory::resolve_budget(cfg.budget_bytes),
+        );
+        let kept_j3 = |j3: Option<Array2<f64>>| {
+            j3.ok_or_else(|| FerricError::General("RsGdf: J3 was not kept whole".into()))
+        };
+        let (grad, j3) = if retain_grad {
+            let j3 = kept_j3(j3)?;
+            let parts = metric.gradient_parts(&j3, cfg.sr_screen, &mut ledger)?;
+            (Some(parts), Some(j3))
+        } else {
+            (None, j3)
+        };
         let parts = if retain_parts {
             Some(PeriodicFitParts {
-                j2: j2.clone(),
-                j3: j3.clone(),
+                j2,
+                j3: kept_j3(j3)?,
                 aux_centers: aux_function_centers(aux),
                 lindep: cfg.lindep,
             })
         } else {
             None
         };
-        let (b, evals, metric_inv_sqrt, grad_eig) = fit_with_metric(
-            &j2,
-            j3,
-            cfg.lindep,
-            retain_grad.then_some(&mut ledger),
-            &mut timings,
-        )?;
-        split::finish(plan.as_ref(), evals[0], &mut timings)?;
-        let nkeep = b.nrows();
-        let grad = grad_eig.map(|(s_kept, s_drop, u_drop, jd)| MetricGradParts {
-            s_kept,
-            s_drop,
-            u_drop,
-            jd,
-            sr_screen: cfg.sr_screen,
-            lindep: cfg.lindep,
-        });
 
         let madelung = match cfg.exxdiv {
             ExxDiv::None => 0.0,
@@ -2916,18 +3047,18 @@ impl RsGdf {
             naux,
             naux_kept: nkeep,
             n_dropped: naux - nkeep,
-            metric_eig_min: evals[0],
-            metric_eig_max: evals[naux - 1],
+            metric_eig_min: metric.evals[0],
+            metric_eig_max: metric.evals[naux - 1],
             omega: cfg.omega,
             precision: cfg.precision,
-            n_pair_images: images.len(),
-            n_sr3_triplets: n_sr3,
-            n_sr3_triplets_ordered: n_sr3_ordered,
+            n_pair_images,
+            n_sr3_triplets: counts.triplets,
+            n_sr3_triplets_ordered: counts.triplets_ordered,
             n_sr2_pairs: n_sr2,
-            n_g_half: gv.len(),
-            n_g_chunks,
+            n_g_half,
+            n_g_chunks: counts.g_chunks,
             asym_j2,
-            asym_j3,
+            asym_j3: counts.asym,
             budget_bytes: ledger.budget(),
             resident_bytes,
         };
@@ -2955,13 +3086,13 @@ impl RsGdf {
                 s: s.clone(),
                 madelung,
                 stats,
-                metric_inv_sqrt,
+                metric_inv_sqrt: metric.w,
                 grad,
                 timings,
                 j_clock: CallClock::default(),
                 k_clock: CallClock::default(),
                 range_split: cfg.range_split,
-                sr_rotation: rotation.as_ref().map(|r| r.rot),
+                sr_rotation,
             },
             parts,
         ))
@@ -2983,9 +3114,55 @@ impl RsGdf {
         Ok(self)
     }
 
-    /// `(naux_kept, nao²)` fitted tensor, row k, column `μ·nao+ν`.
-    pub fn b(&self) -> &Array2<f64> {
-        &self.b
+    /// `(naux_kept, nao²)` fitted tensor, row k, column `μ·nao+ν`, WHOLE:
+    /// borrowed when it is in memory, else gathered from the disk or the
+    /// integrals into an array of its own that no budget counts. For tests and
+    /// for the derivatives, whose builds keep it in memory; the J/K builders
+    /// and [`RsGdf::b_ov`] read it a part at a time.
+    pub fn b(&self) -> Result<CowArray<'_, f64, Ix2>, FerricError> {
+        self.b.dense()
+    }
+
+    /// `(naux_kept, nao²)`, the shape of [`RsGdf::b`].
+    pub fn b_dim(&self) -> (usize, usize) {
+        self.b.dim()
+    }
+
+    /// Where `B` lives: `"memory"`, `"disk"` or `"recompute"`, the values of
+    /// `[memory] storage`.
+    pub fn b_storage(&self) -> &'static str {
+        match self.b.tier() {
+            Tier::Memory => "memory",
+            Tier::Disk => "disk",
+            Tier::Recompute => "recompute",
+        }
+    }
+
+    /// Bytes one exchange group of [`RsGdf::b_ov`] holds beside its result:
+    /// the half-transformed `B[k, μ, a]` and the group's own rows.
+    pub(crate) fn b_ov_group_bytes(&self, nocc: usize, nvir: usize) -> usize {
+        let rows = self.b.dim().0.div_ceil(EXCHANGE_AUX_GROUPS) as u64;
+        let per_row = nvir.saturating_mul(self.nao.saturating_add(nocc)) as u64;
+        bytes_of(rows.saturating_mul(per_row), 8)
+    }
+
+    /// `B[k, i·nvir+a]` in the orbitals `c_occ`, `c_vir`
+    /// ([`crate::mp2::b_ov_from_ao_b`]), one exchange group of `B` at a time
+    /// and as many of them at once as `spare` bytes hold.
+    pub fn b_ov(
+        &self,
+        c_occ: ArrayView2<'_, f64>,
+        c_vir: ArrayView2<'_, f64>,
+        spare: usize,
+    ) -> Result<Array2<f64>, FerricError> {
+        let (nocc, nvir) = (c_occ.ncols(), c_vir.ncols());
+        let mut out = Array2::<f64>::zeros((self.b.dim().0, nocc * nvir));
+        self.b.for_groups(
+            (self.b_ov_group_bytes(nocc, nvir), spare),
+            |b| crate::mp2::b_ov_from_ao_b(&b, self.nao, c_occ, c_vir),
+            |g, ov| out.slice_mut(s![g, ..]).assign(&ov),
+        )?;
+        Ok(out)
     }
 
     /// `U_kept s_kept^{-1/2}`, `(naux, naux_kept)`, from the metric solve
@@ -3027,7 +3204,8 @@ impl RsGdf {
                 self.nao
             )));
         }
-        Ok(self.b.t().dot(&self.b))
+        let b = self.b()?;
+        Ok(b.t().dot(&b))
     }
 
     /// J builder borrowing this B.
@@ -3055,56 +3233,13 @@ impl RsGdf {
         }
     }
 
-    /// Gate the aux-group scratch of [`exchange_aux_grouped`] on the build's
-    /// resolved budget ([`RsGdfStats::budget_bytes`]), after the tensor
-    /// resident during the SCF (B itself; the build's J3 / metric
-    /// temporaries are freed by then). Over budget is the typed
-    /// `check_alloc` refusal. There is deliberately NO fallback to fewer
-    /// groups or to the serial loop: either would make K's bits depend on
-    /// the budget. With the build's own budget this gate cannot refuse: B
-    /// plus `2 min(EXCHANGE_AUX_GROUPS, naux_kept)` scratch matrices is at
-    /// most `3 naux_kept nao²` reals, within the build's J3 + B + transpose
-    /// reservation.
-    /// Whether the factor route's scratch fits beside resident B: the group
-    /// partials (`n²` each) plus, per group, `B_g X` and its permuted copy
-    /// (`2 |g| n r`, summed over the groups: `2 naux n r`). `r` is the widest
-    /// factor; the gate does not read the thread count. `false` sends the
-    /// caller to the density route, which has its own gate.
-    fn factor_scratch_fits(&self, r: usize) -> bool {
-        let n = self.nao;
-        let naux = self.b.nrows();
-        let mut ledger = Ledger::new(self.stats.budget_bytes);
-        ledger
-            .reserve("RsGdfK resident B", bytes_of(self.b.len() as u64, 8))
-            .and_then(|_| {
-                ledger.check(
-                    "RsGdfK exchange factor-route scratch",
-                    exchange_group_scratch_bytes(naux, n, 1, 8).saturating_add(bytes_of(
-                        2u64.saturating_mul(naux as u64)
-                            .saturating_mul(n as u64)
-                            .saturating_mul(r as u64),
-                        8,
-                    )),
-                )
-            })
-            .is_ok()
-    }
-
-    fn check_exchange_scratch(&self) -> Result<(), FerricError> {
-        let n = self.nao;
-        let naux = self.b.nrows();
-        let mut ledger = Ledger::new(self.stats.budget_bytes);
-        ledger.reserve(
-            &format!("RsGdfK resident B (naux_kept = {naux}, nao = {n})"),
-            bytes_of(self.b.len() as u64, 8),
-        )?;
-        ledger.check(
-            &format!(
-                "RsGdfK exchange aux-group scratch ({} groups x 2 nao² matrices, nao = {n})",
-                exchange_aux_groups(naux).len()
-            ),
-            exchange_group_scratch_bytes(naux, n, 2, 8),
-        )
+    /// Bytes left for the aux groups of a J or K build beside what stays
+    /// resident during an SCF ([`RsGdf::resident_bytes`]), of the build's own
+    /// budget. It sets how many groups run at once, never a bit.
+    fn group_spare(&self) -> usize {
+        self.stats
+            .budget_bytes
+            .saturating_sub(self.resident_bytes())
     }
 
     /// Checks that the density `d` and output `out` are both `(nao, nao)`; `who` names the builder
@@ -3151,14 +3286,20 @@ impl RsGdfJ<'_> {
         let n = self.gdf.nao;
         let d_std = d.as_standard_layout();
         let dflat = ArrayView1::from(d_std.as_slice().expect("standard layout"));
-        let c = self.gdf.b.dot(&dflat); // (nkeep)
-        let jflat = self.gdf.b.t().dot(&c); // (n²)
+        // Per exchange group: c_g = B_g · D, J_g = B_gᵀ c_g; summed in order.
+        let mut jflat = Array1::<f64>::zeros(n * n);
+        self.gdf.b.for_groups(
+            (bytes_of((n * n) as u64, 8), self.gdf.group_spare()),
+            |b| Ok(b.t().dot(&b.dot(&dflat))),
+            |_, jg| jflat += &jg,
+        )?;
         for m in 0..n {
             for k in 0..n {
                 j[(m, k)] = jflat[m * n + k];
             }
         }
-        Ok(self.gdf.b.len())
+        let (rows, cols) = self.gdf.b.dim();
+        Ok(rows * cols)
     }
 }
 
@@ -3168,7 +3309,7 @@ impl RsGdfJ<'_> {
 /// The SCF hands [`KBuilder::build`] a density only, so the occupied-orbital
 /// route is taken INSIDE `build`: `D` is factored (`D = X₊X₊ᵀ − X₋X₋ᵀ` by an
 /// `nao³` eigh, `density_factor`) and `Σ_a (B_a X)(B_a X)ᵀ` is formed
-/// (`exchange_aux_grouped_factor`, about `nao / r` cheaper for `r` kept
+/// (`exchange_group_factor`, about `nao / r` cheaper for `r` kept
 /// columns); a density with no cheap factor takes the density route. The
 /// Madelung term is added from `D` on both routes. Does NOT override
 /// [`KBuilder::build_from_occ`] (the trait default rebuilds `D` and calls
@@ -3178,8 +3319,8 @@ impl RsGdfJ<'_> {
 pub struct RsGdfK<'a> {
     gdf: &'a RsGdf,
     madelung: f64,
-    /// Test hook: always take the density route ([`exchange_aux_grouped`]),
-    /// never the factor route ([`exchange_aux_grouped_factor`]).
+    /// Test hook: always take the density route ([`exchange_group`]),
+    /// never the factor route ([`exchange_group_factor`]).
     density_route: bool,
 }
 
@@ -3208,9 +3349,9 @@ impl RsGdfK<'_> {
 
     /// [`KBuilder::build`] without the clock: checks shapes, then forms
     /// `Σ_a B_a D B_aᵀ` over the fixed aux groups through the density factor
-    /// `D = X₊X₊ᵀ − X₋X₋ᵀ` when one exists, is cheaper and its scratch fits
-    /// ([`exchange_aux_grouped_factor`]), else through the density
-    /// ([`exchange_aux_grouped`], gated on the exchange scratch budget); then
+    /// `D = X₊X₊ᵀ − X₋X₋ᵀ` when one exists and is cheaper
+    /// ([`exchange_group_factor`]), else through the density
+    /// ([`exchange_group`]), the partials added in ascending group order; then
     /// adds the Madelung term `madelung · S D S` (from `D`, on both routes)
     /// when nonzero.
     fn build_untimed(
@@ -3224,25 +3365,40 @@ impl RsGdfK<'_> {
             None
         } else {
             density_factor(d)
-                .filter(|(p, m)| self.gdf.factor_scratch_fits(p.ncols().max(m.ncols())))
         };
+        let b = &self.gdf.b;
+        let (rows, cols) = b.dim();
+        let group = rows.div_ceil(EXCHANGE_AUX_GROUPS) as u64;
+        let n2 = (n * n) as u64;
+        let spare = self.gdf.group_spare();
+        k.fill(0.0);
+        let mut add = |_: Range<usize>, kg: Array2<f64>| *k += &kg;
         match factor {
-            Some((xp, xm)) => exchange_aux_grouped_factor(&self.gdf.b, &xp, &xm, n, k)?,
+            Some((xp, xm)) => {
+                // K_g, then B_g X and its permuted copy.
+                let r = xp.ncols().max(xm.ncols()) as u64;
+                let task = bytes_of(n2 + 2 * group * n as u64 * r, 8);
+                b.for_groups(
+                    (task, spare),
+                    |b| exchange_group_factor(&b, &xp, &xm, n),
+                    &mut add,
+                )?;
+            }
             None => {
-                self.gdf.check_exchange_scratch()?;
-                exchange_aux_grouped(&self.gdf.b, d, n, k)?;
+                let task = bytes_of(2 * n2, 8);
+                b.for_groups((task, spare), |b| exchange_group(&b, d, n), &mut add)?;
             }
         }
         if self.madelung != 0.0 {
             let sds = self.gdf.s.dot(d).dot(&self.gdf.s);
             k.scaled_add(self.madelung, &sds);
         }
-        Ok(self.gdf.b.len() * n)
+        Ok(rows * cols * n)
     }
 }
 
 /// Number of fixed aux groups of the RS-GDF exchange builds
-/// (`exchange_aux_grouped`, `kpoint::add_exchange`). A CONSTANT: it never
+/// (`exchange_group`, `kpoint::add_exchange`). A CONSTANT: it never
 /// depends on the thread count or the budget, so the grouping (and hence
 /// every bit of K) is a pure function of `naux`.
 pub const EXCHANGE_AUX_GROUPS: usize = 24;
@@ -3284,49 +3440,54 @@ pub(crate) fn exchange_group_scratch_bytes(
     )
 }
 
-/// `K = Σ_a B_a D B_aᵀ` (`B_a` the `(n, n)` row a of `b`), OVERWRITING `k`.
+/// The partial `K_g = Σ_{a in g} B_a D B_aᵀ` of the aux rows `b` of one group
+/// (`B_a` the `(n, n)` row `a`).
 ///
-/// Production: the aux rows are split into the fixed contiguous groups of
-/// [`exchange_aux_groups`]; one rayon task per group accumulates its own
-/// zeroed `(n, n)` partial `K_g` with exactly the serial loop's full-size
-/// calls (`tmp = B_a · D`, `K_g += tmp · B_aᵀ`, aux ascending within the
-/// group); then `K` is set to zero and the partials are added onto it in
-/// ascending group order. Each aux row's GEMM product is the serial
-/// loop's; only the association of the aux sum changes, from one running
-/// sum to a sum of per-group running sums. The result is therefore NOT
-/// bitwise equal to the serial loop ([`exchange_serial_oracle`]) but
-/// differs from it at rounding level (measured on dry ice, n = 168, naux =
-/// 672: ~25.7k of 28.2k elements differ, max relative 2.9e-15). It is
-/// deterministic and independent of the thread count by construction: the
-/// grouping depends on `naux` alone, each partial is one task's in-order
-/// sum, and the partials are combined in a fixed order.
-/// `tests/pbc_parallel_bitwise.rs` checks bits across thread counts and
-/// the per-element rounding bound against the serial loop.
+/// `K = Σ_a B_a D B_aᵀ` is the sum of these over the fixed contiguous groups of
+/// [`exchange_aux_groups`], added onto zero in ascending group order; one rayon
+/// task per group accumulates its own zeroed partial with exactly the serial
+/// loop's full-size calls (`tmp = B_a · D`, `K_g += tmp · B_aᵀ`, aux ascending
+/// within the group). Each aux row's GEMM product is the serial loop's; only
+/// the association of the aux sum changes, from one running sum to a sum of
+/// per-group running sums. The result is therefore NOT bitwise equal to the
+/// serial loop ([`exchange_serial_oracle`]) but differs from it at rounding
+/// level (measured on dry ice, n = 168, naux = 672: ~25.7k of 28.2k elements
+/// differ, max relative 2.9e-15). It is deterministic and independent of the
+/// thread count and of how many groups run at once: the grouping depends on
+/// `naux` alone, each partial is one task's in-order sum, and the partials are
+/// combined in a fixed order. `tests/pbc_parallel_bitwise.rs` checks bits
+/// across thread counts and the per-element rounding bound against the serial
+/// loop.
 ///
 /// Measured speed-up over the serial loop (dry ice, n = 168, naux = 672,
 /// OPENBLAS_NUM_THREADS=1, 6 physical cores): 1.00x at 1 thread, 5.45x at
-/// 6 threads. Scratch: [`exchange_group_scratch_bytes`] (two `n × n`
-/// matrices per group), gated by the caller.
-fn exchange_aux_grouped(
-    b: &Array2<f64>,
+/// 6 threads. Scratch: two `n × n` matrices per group.
+fn exchange_group(
+    b: &ArrayView2<'_, f64>,
     d: &Array2<f64>,
     n: usize,
+) -> Result<Array2<f64>, FerricError> {
+    let mut kg = Array2::<f64>::zeros((n, n));
+    for row in b.rows() {
+        let bk = row
+            .into_shape_with_order((n, n))
+            .map_err(|e| FerricError::General(format!("RsGdfK: B row reshape: {e}")))?;
+        let tmp = bk.dot(d);
+        general_mat_mul(1.0, &tmp, &bk.t(), 1.0, &mut kg);
+    }
+    Ok(kg)
+}
+
+/// `k = Σ_g partial(B_g)` over the exchange groups of an in-memory `b`, for the
+/// oracles.
+fn sum_exchange_groups(
+    b: &Array2<f64>,
     k: &mut Array2<f64>,
+    partial: impl Fn(&ArrayView2<'_, f64>) -> Result<Array2<f64>, FerricError> + Sync,
 ) -> Result<(), FerricError> {
     let partials = exchange_aux_groups(b.nrows())
         .into_par_iter()
-        .map(|g| {
-            let mut kg = Array2::<f64>::zeros((n, n));
-            for a in g {
-                let bk = b
-                    .row(a)
-                    .into_shape_with_order((n, n))
-                    .map_err(|e| FerricError::General(format!("RsGdfK: B row reshape: {e}")))?;
-                let tmp = bk.dot(d);
-                general_mat_mul(1.0, &tmp, &bk.t(), 1.0, &mut kg);
-            }
-            Ok(kg)
-        })
+        .map(|g| partial(&b.slice(s![g, ..])))
         .collect::<Result<Vec<_>, FerricError>>()?;
     k.fill(0.0);
     for kg in &partials {
@@ -3389,55 +3550,42 @@ fn density_factor(d: &Array2<f64>) -> Option<(Array2<f64>, Array2<f64>)> {
     Some((columns(&pos), columns(&neg)))
 }
 
-/// `K = Σ_a B_a (X₊X₊ᵀ − X₋X₋ᵀ) B_aᵀ`, OVERWRITING `k`: the exchange of
-/// [`exchange_aux_grouped`] through a density factor. Same fixed aux groups
-/// and the same ascending-group combination, so the result is a pure
-/// function of `naux` and the factor (bit-identical at any thread count).
-/// Per group `g`: `Y = B_g X` as ONE GEMM over the group's rows viewed as a
-/// `(|g| n, n)` matrix, then `K_g ± W Wᵀ` with `W[μ, (a, i)] = Y[(a, μ), i]`:
-/// about `4 |g| n² r` flops against the density route's `4 |g| n³`. Agrees
-/// with the density route to rounding (`exchange_factor_and_density`).
-fn exchange_aux_grouped_factor(
-    b: &Array2<f64>,
+/// [`exchange_group`] through a density factor:
+/// `K_g = Σ_{a in g} B_a (X₊X₊ᵀ − X₋X₋ᵀ) B_aᵀ`. `Y = B_g X` as ONE GEMM over
+/// the group's rows viewed as a `(|g| n, n)` matrix, then `K_g ± W Wᵀ` with
+/// `W[μ, (a, i)] = Y[(a, μ), i]`: about `4 |g| n² r` flops against the density
+/// route's `4 |g| n³`. A pure function of the group and the factor; agrees with
+/// the density route to rounding (`exchange_factor_and_density`).
+fn exchange_group_factor(
+    b: &ArrayView2<'_, f64>,
     x_pos: &Array2<f64>,
     x_neg: &Array2<f64>,
     n: usize,
-    k: &mut Array2<f64>,
-) -> Result<(), FerricError> {
+) -> Result<Array2<f64>, FerricError> {
     let reshape = |e: ndarray::ShapeError| FerricError::General(format!("RsGdfK factor: {e}"));
-    let partials = exchange_aux_groups(b.nrows())
-        .into_par_iter()
-        .map(|g| {
-            let len = g.len();
-            let mut kg = Array2::<f64>::zeros((n, n));
-            let bg = b
-                .slice(s![g, ..])
-                .into_shape_with_order((len * n, n))
-                .map_err(reshape)?;
-            for (x, sign) in [(x_pos, 1.0), (x_neg, -1.0)] {
-                let r = x.ncols();
-                if r == 0 {
-                    continue;
-                }
-                let y = bg.dot(x); // ((a, μ), i)
-                let w = y
-                    .into_shape_with_order((len, n, r))
-                    .map_err(reshape)?
-                    .permuted_axes([1, 0, 2])
-                    .as_standard_layout()
-                    .into_owned()
-                    .into_shape_with_order((n, len * r))
-                    .map_err(reshape)?;
-                general_mat_mul(sign, &w, &w.t(), 1.0, &mut kg);
-            }
-            Ok(kg)
-        })
-        .collect::<Result<Vec<_>, FerricError>>()?;
-    k.fill(0.0);
-    for kg in &partials {
-        *k += kg;
+    let len = b.nrows();
+    let mut kg = Array2::<f64>::zeros((n, n));
+    let bg = b
+        .view()
+        .into_shape_with_order((len * n, n))
+        .map_err(reshape)?;
+    for (x, sign) in [(x_pos, 1.0), (x_neg, -1.0)] {
+        let r = x.ncols();
+        if r == 0 {
+            continue;
+        }
+        let y = bg.dot(x); // ((a, μ), i)
+        let w = y
+            .into_shape_with_order((len, n, r))
+            .map_err(reshape)?
+            .permuted_axes([1, 0, 2])
+            .as_standard_layout()
+            .into_owned()
+            .into_shape_with_order((n, len * r))
+            .map_err(reshape)?;
+        general_mat_mul(sign, &w, &w.t(), 1.0, &mut kg);
     }
-    Ok(())
+    Ok(kg)
 }
 
 /// TEST ORACLE for the exchange factor route: `[factor, density]`
@@ -3461,8 +3609,8 @@ pub fn exchange_factor_and_density(
     };
     let mut kf = Array2::<f64>::zeros((n, n));
     let mut kd = Array2::<f64>::zeros((n, n));
-    exchange_aux_grouped_factor(b, &xp, &xm, n, &mut kf)?;
-    exchange_aux_grouped(b, d, n, &mut kd)?;
+    sum_exchange_groups(b, &mut kf, |g| exchange_group_factor(g, &xp, &xm, n))?;
+    sum_exchange_groups(b, &mut kd, |g| exchange_group(g, d, n))?;
     Ok(Some([kf, kd]))
 }
 
@@ -3488,7 +3636,7 @@ fn exchange_serial_oracle(
 /// TEST ORACLE for the aux-grouped exchange: `[grouped, serial]`
 /// `K = Σ_a B_a D B_aᵀ` for `b` `(naux, n²)` and `d` `(n, n)` (no Madelung
 /// term, no budget gate). They agree to rounding, not bit for bit (see
-/// [`exchange_aux_grouped`]).
+/// [`exchange_group`]).
 #[doc(hidden)]
 pub fn exchange_grouped_and_serial(
     b: &Array2<f64>,
@@ -3504,7 +3652,7 @@ pub fn exchange_grouped_and_serial(
     }
     let mut kp = Array2::<f64>::zeros((n, n));
     let mut ks = Array2::<f64>::zeros((n, n));
-    exchange_aux_grouped(b, d, n, &mut kp)?;
+    sum_exchange_groups(b, &mut kp, |g| exchange_group(g, d, n))?;
     exchange_serial_oracle(b, d, n, &mut ks)?;
     Ok([kp, ks])
 }

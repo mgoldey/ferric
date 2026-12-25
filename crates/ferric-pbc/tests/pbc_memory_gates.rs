@@ -27,7 +27,9 @@ mod common;
 
 use common::*;
 use ferric_pbc::dense_aft::{DenseAftEri, ExxDiv, DEFAULT_DENSE_AFT_MAX_BYTES};
+use ferric_pbc::hcore::kpoint::sr_attraction_kpts_parallel_and_serial;
 use ferric_pbc::hcore::{periodic_hcore, PeriodicHcoreConfig};
+use ferric_pbc::kpts::KPointMesh;
 use ferric_pbc::pair_ft::{
     pair_ft_bytes_per_g, pair_ft_chunked, pair_ft_with_thresh, DEFAULT_PAIR_FT_THRESH,
 };
@@ -307,4 +309,32 @@ fn dense_aft_chunking_changes_only_roundoff() {
         e1 - e2
     );
     assert!((e1 - e2).abs() < 1e-12, "{e1} vs {e2}");
+}
+
+/// The least budget of the k-point short-range attraction does not depend on
+/// the core count: what one thread runs, eight run too, to the same bits.
+/// Fails when the walk's scratch is checked once per thread.
+#[test]
+fn kpoint_sr_attraction_runs_on_eight_threads_in_the_budget_of_one() {
+    let cell = triclinic_cell();
+    let prep = prep_for(&cell, &sp_basis_h());
+    let mesh = KPointMesh::gamma_centred(&cell, [3, 1, 1]).unwrap();
+    let run = |threads: usize, budget: usize| {
+        let cfg = PeriodicHcoreConfig {
+            budget_bytes: Some(budget),
+            precision: 1e-6,
+            ..PeriodicHcoreConfig::with_omega(1.3)
+        };
+        on_threads(threads, || {
+            sr_attraction_kpts_parallel_and_serial(&cell, &prep, &mesh, &cfg)
+        })
+    };
+    let least = least_budget((1, AMPLE), |b| run(1, b));
+    let [(one, _), _] = run(1, least).unwrap();
+    let [(eight, _), _] = run(8, least).expect("refused on eight threads only");
+    let bits = |v: &[Array2<Complex64>]| -> Vec<[u64; 2]> {
+        let all = v.iter().flat_map(|m| m.iter());
+        all.map(|z| [z.re.to_bits(), z.im.to_bits()]).collect()
+    };
+    assert_eq!(bits(&one), bits(&eight));
 }

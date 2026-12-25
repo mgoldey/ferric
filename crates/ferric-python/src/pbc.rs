@@ -1981,7 +1981,7 @@ fn run_uhf_gamma(
         omega_ang,
         omega_bohr,
     )?;
-    let _pool = crate::memory_scope::enter_periodic(py, memory_budget_gb);
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_uhf_gamma", kind = PbcKind::Uhf;
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -2056,7 +2056,7 @@ fn run_rohf_gamma(
         omega_ang,
         omega_bohr,
     )?;
-    let _pool = crate::memory_scope::enter_periodic(py, memory_budget_gb);
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_rohf_gamma", kind = PbcKind::Rohf;
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -2184,7 +2184,7 @@ fn run_uks_gamma(
         omega_ang,
         omega_bohr,
     )?;
-    let _pool = crate::memory_scope::enter_periodic(py, memory_budget_gb);
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_uks_gamma", kind = PbcKind::Uks(functional);
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -2289,7 +2289,7 @@ fn run_roks_gamma(
         omega_ang,
         omega_bohr,
     )?;
-    let _pool = crate::memory_scope::enter_periodic(py, memory_budget_gb);
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_roks_gamma", kind = PbcKind::Roks(functional);
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -2558,7 +2558,7 @@ fn run_rks_gamma(
         omega_ang,
         omega_bohr,
     )?;
-    let _pool = crate::memory_scope::enter_periodic(py, memory_budget_gb);
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_rks_gamma";
     let a = pbc_args!(
         fname, kind = PbcKind::Rks(functional);
@@ -2871,7 +2871,7 @@ fn run_mp2_gamma(
     // this call will run on and with its ECP applied.
     let frozen_core =
         crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?.unwrap_or(0);
-    let _pool = crate::memory_scope::enter_periodic(py, memory_budget_gb);
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_mp2_gamma";
     let mut s = pbc_setup(&pbc_args!(
         fname, correlation;
@@ -2939,7 +2939,7 @@ fn run_drpa_gamma(
     // this call will run on and with its ECP applied.
     let frozen_core =
         crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?.unwrap_or(0);
-    let _pool = crate::memory_scope::enter_periodic(py, memory_budget_gb);
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_drpa_gamma";
     let mut s = pbc_setup(&pbc_args!(
         fname, correlation;
@@ -3527,7 +3527,7 @@ fn run_rhf_kpts(
         omega_ang,
         omega_bohr,
     )?;
-    let _pool = crate::memory_scope::enter_periodic(py, memory_budget_gb);
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_rhf_kpts";
     let a = pbc_args!(
         fname, kind = PbcKind::Rhf;
@@ -3637,7 +3637,7 @@ fn run_uhf_kpts(
         omega_ang,
         omega_bohr,
     )?;
-    let _pool = crate::memory_scope::enter_periodic(py, memory_budget_gb);
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_uhf_kpts", kind = PbcKind::Uhf;
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -3956,7 +3956,7 @@ fn run_rks_kpts(
         omega_ang,
         omega_bohr,
     )?;
-    let _pool = crate::memory_scope::enter_periodic(py, memory_budget_gb);
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_rks_kpts";
     let a = pbc_args!(
         fname, kind = PbcKind::Rks(functional);
@@ -4216,7 +4216,7 @@ fn run_uks_kpts(
         omega_ang,
         omega_bohr,
     )?;
-    let _pool = crate::memory_scope::enter_periodic(py, memory_budget_gb);
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_uks_kpts", kind = PbcKind::Uks(functional);
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -4406,7 +4406,7 @@ fn run_roks_kpts(
         omega_ang,
         omega_bohr,
     )?;
-    let _pool = crate::memory_scope::enter_periodic(py, memory_budget_gb);
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_roks_kpts", kind = PbcKind::Roks(functional);
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -4471,7 +4471,7 @@ fn run_rohf_kpts(
         omega_ang,
         omega_bohr,
     )?;
-    let _pool = crate::memory_scope::enter_periodic(py, memory_budget_gb);
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let a = pbc_args!(
         "run_rohf_kpts", kind = PbcKind::Rohf;
         mol, lattice, basis_set, exxdiv, omega, gdf_omega,
@@ -4832,7 +4832,7 @@ fn run_mp2_kpts(
     // this call will run on and with its ECP applied.
     let frozen_core =
         crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?.unwrap_or(0);
-    let _pool = crate::memory_scope::enter_periodic(py, memory_budget_gb);
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_mp2_kpts";
     let s = pbc_setup(&pbc_args!(
         fname, correlation;
@@ -4903,7 +4903,7 @@ fn run_drpa_kpts(
     // this call will run on and with its ECP applied.
     let frozen_core =
         crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?.unwrap_or(0);
-    let _pool = crate::memory_scope::enter_periodic(py, memory_budget_gb);
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fname = "run_drpa_kpts";
     let s = pbc_setup(&pbc_args!(
         fname, correlation;

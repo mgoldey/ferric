@@ -26,7 +26,7 @@ reproducibility, options, anchors and sources.
 
 | Entry point | Location |
 |---|---|
-| Rust, Gamma | `ferric-pbc/src/rsgdf.rs::{subtract_g0,fit_with_metric,j_builder,k_builder}` |
+| Rust, Gamma | `ferric-pbc/src/rsgdf.rs::{subtract_g0,MetricSolve,j_builder,k_builder}` |
 | Rust, $k$-points | `ferric-pbc/src/rsgdf/kpoint.rs::KRsGdf` |
 | Split chooser | `ferric-pbc/src/rsgdf/auto_omega.rs::half_sphere_g_count`; Python `auto_gdf_omega` |
 | CLI | `[cell] jk = "rsgdf"` with `auxbasis` |
@@ -117,7 +117,7 @@ interaction has moved to reciprocal space. The per-triplet screen of
 **The fit.** Diagonalize the metric, $J2 = UsU^{\mathsf T}$. Drop the
 eigenvalues $s_\kappa \le$ `lindep` (default $10^{-10}$, PySCF
 `LINEAR_DEP_THR`) and count them; never invert them
-(`fit_with_metric`):
+(`MetricSolve::new`):
 
 $$
 W = U_\text{kept}\,s_\text{kept}^{-1/2},\qquad B = (J3\,W)^{\mathsf T} .
@@ -160,10 +160,10 @@ tensor of section @sec:exchange-divergence in that limit.
 > | Proof | `scripts/pbc_rsgdf_sympy.py`, claims `fit-psd`, `fit-trivial` |
 > | Negative control | the runner's mutation: eigenvectors scaled by $1/s$ instead of $1/\sqrt s$ |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-pbc/src/rsgdf.rs::fit_with_metric` |
+> | Code | `ferric-pbc/src/rsgdf.rs::MetricSolve::new` |
 > | Code test | `rsgdf_matches_dense_aft_in_the_trivial_limit` in `crates/ferric-pbc/tests/pbc_rsgdf.rs` |
 >
-> <!-- verified: id=pbc.rsgdf.fit; script=scripts/pbc_rsgdf_sympy.py; claim=fit-trivial; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-pbc/src/rsgdf.rs::fit_with_metric; rust_test=ferric-pbc/tests/pbc_rsgdf.rs::rsgdf_matches_dense_aft_in_the_trivial_limit; registry=pbc-hf -->
+> <!-- verified: id=pbc.rsgdf.fit; script=scripts/pbc_rsgdf_sympy.py; claim=fit-trivial; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-pbc/src/rsgdf.rs::MetricSolve::new; rust_test=ferric-pbc/tests/pbc_rsgdf.rs::rsgdf_matches_dense_aft_in_the_trivial_limit; registry=pbc-hf -->
 
 **J and K from one factor.** Insert the fitted ERI into $J$ and $K$ and
 group the sums. With $B_\kappa$ the $(n_\text{ao}, n_\text{ao})$ slice of row $\kappa$:
@@ -454,27 +454,28 @@ $|T_{ks}|$ too large is left alone (`COLUMN_ROTATION_MIN_DIAG`,
 | 2 | SR three-index: $\sum_{\mathbf L,\mathbf T}(\mu_0\nu_{\mathbf L}|P_{\mathbf T})_{\operatorname{erfc}}$, screened per triplet, each unordered shell pair once | $N_\text{pair}N_{\mathbf L}N_\text{aux}N_{\mathbf T}$ | the SR walk in `rsgdf.rs` |
 | 3 | LR on the half $\mathbf G$ sphere, chunked: aux and pair transforms, GEMMs | $n_\text{ao}^2N_\text{aux}N_{\mathbf G}$ | `aux_ft`, `pair_ft_chunked` |
 | 4 | $\mathbf G = 0$: $J2 \mathrel{-}= c_0qq^{\mathsf T}$, $J3 \mathrel{-}= c_0Sq^{\mathsf T}$ | $n_\text{ao}^2N_\text{aux}$ | `subtract_g0` |
-| 5 | $J2 = UsU^{\mathsf T}$, keep $s >$ `lindep`, $B = (J3\,W)^{\mathsf T}$ | $N_\text{aux}^3 + n_\text{ao}^2N_\text{aux}^2$ | `fit_with_metric` |
+| 5 | $J2 = UsU^{\mathsf T}$, keep $s >$ `lindep`, $B = (J3\,W)^{\mathsf T}$ | $N_\text{aux}^3 + n_\text{ao}^2N_\text{aux}^2$ | `MetricSolve::new` |
 | 6 | per SCF iteration: $J$, $K$ from $B$, plus $v_MSDS$ | $n_\text{ao}^2N_\text{aux}r$ through the density factor ($n_\text{ao}^3N_\text{aux}$ on the density route) | `RsGdfJ`, `RsGdfK` |
 
-The $\mathbf G = 0$ bookkeeping is one function:
+The $\mathbf G = 0$ bookkeeping is one function, `subtract_g0`, made of a metric
+half and a three-index half:
 
-<!-- excerpt: ferric-pbc/src/rsgdf.rs::subtract_g0 -->
+<!-- excerpt: ferric-pbc/src/rsgdf.rs::subtract_g0_metric -->
 ```rust
-    if do_metric {
-        for (p, qp) in q.iter().enumerate() {
-            for (r, qr) in q.iter().enumerate() {
-                j2[(p, r)] -= c0 * qp * qr;
-            }
-        }
+for (p, qp) in q.iter().enumerate() {
+    for (r, qr) in q.iter().enumerate() {
+        j2[(p, r)] -= c0 * qp * qr;
     }
-    if do_three {
-        for (mn, smn) in s_flat.iter().enumerate() {
-            for (p, qp) in q.iter().enumerate() {
-                j3[(mn, p)] -= c0 * smn * qp;
-            }
-        }
+}
+```
+
+<!-- excerpt: ferric-pbc/src/rsgdf.rs::subtract_g0_three -->
+```rust
+for (mn, smn) in s_flat.iter().enumerate() {
+    for (p, qp) in q.iter().enumerate() {
+        j3[(mn, p)] -= c0 * smn * qp;
     }
+}
 ```
 
 | Symbol | Code |
@@ -484,38 +485,40 @@ The $\mathbf G = 0$ bookkeeping is one function:
 | $S_{\mu\nu}$ | `s_flat[mn]` |
 | production / mutants | `mode` (`G0Handling::Consistent` in production) |
 
-`do_metric` and `do_three` are both true in production.
+Production runs both.
 `G0Handling::MetricOnlyMutant` skips the three-index subtraction and
 `G0Handling::NeitherMutant` skips both; the anchors of @sec:rsgdf-numerical-anchors detect each.
 
-The fit is this part of `ferric-pbc/src/rsgdf.rs::fit_with_metric`:
+The fit is this part of `ferric-pbc/src/rsgdf.rs::MetricSolve::new`:
 
-<!-- excerpt: ferric-pbc/src/rsgdf.rs::fit_with_metric -->
+<!-- excerpt: ferric-pbc/src/rsgdf.rs::MetricSolve::new -->
 ```rust
-    let keep: Vec<usize> = (0..naux).filter(|&k| evals[k] > lindep).collect();
-    if keep.is_empty() {
-        return Err(FerricError::General(format!(
-            "RsGdf: every metric eigenvalue is <= lindep {lindep:e} (max {:e}); the aux basis \
-             has no fitting power in the G = 0-dropped kernel",
-            evals[naux - 1]
-        )));
+let keep: Vec<usize> = (0..naux).filter(|&k| evals[k] > lindep).collect();
+if keep.is_empty() {
+    return Err(FerricError::General(format!(
+        "RsGdf: every metric eigenvalue is <= lindep {lindep:e} (max {:e}); the aux basis \
+         has no fitting power in the G = 0-dropped kernel",
+        evals[naux - 1]
+    )));
+}
+let mut w = Array2::<f64>::zeros((naux, keep.len()));
+for (c, &k) in keep.iter().enumerate() {
+    let sc = 1.0 / evals[k].sqrt();
+    for r in 0..naux {
+        w[(r, c)] = evecs[(r, k)] * sc;
     }
-    let mut w = Array2::<f64>::zeros((naux, keep.len()));
-    for (c, &k) in keep.iter().enumerate() {
-        let sc = 1.0 / evals[k].sqrt();
-        for r in 0..naux {
-            w[(r, c)] = evecs[(r, k)] * sc;
-        }
-    }
-    let bt = with_blas_threads(opt_in_blas_threads(), || j3.dot(&w)); // (n², nkeep)
+}
 ```
+
+$B$ is then summed over windows of auxiliary functions
+(`ferric-pbc/src/rsgdf/fit.rs::accumulate_b`), so all of $J3$ need not exist at
+once.
 
 | Code | Equation |
 |---|---|
 | `evals`, `evecs` | $s$, $U$ of $J2 = UsU^{\mathsf T}$ |
 | `keep` | the eigenvalues $s_\kappa >$ `lindep` |
 | `w` | $W = U_\text{kept}s_\text{kept}^{-1/2}$ |
-| `bt` | $J3\,W$; its transpose is $B$. The product runs at the serial-section BLAS thread count of section @sec:determinism-and-memory-blas-thread-counts |
 
 An auxiliary basis with no eigenvalue above `lindep` has no fitting power in
 the $\mathbf G = 0$-dropped kernel, and the build stops with that message.
@@ -533,8 +536,10 @@ the $\mathbf G = 0$-dropped kernel, and the build stops with that message.
   so $K$ depends on $N_\text{aux}$ only.
 - Every buffer that grows with the lattice, the $\mathbf G$ sphere or
   $N_\text{aux}n_\text{ao}^2$ is reserved on the memory ledger before it is
-  allocated. The resident $B$ is $8N_\text{aux}n_\text{ao}^2$ bytes, in core;
-  there is no spill path.
+  allocated. $B$ is $8N_\text{aux}n_\text{ao}^2$ bytes. A Gamma-point energy
+  keeps it in memory when it fits, else on scratch disk, else recomputes it a
+  panel at a time (`ferric-pbc/src/rsgdf/fit.rs`), with the same bits. The
+  k-point fit and the fit of a force or stress stay in memory.
 - The metric is never Cholesky- or LU-factored: diffuse auxiliary functions in
   a small cell make it near-singular, and the eigenvalue cut is the stable
   solve. The number of dropped eigenvalues is reported. This is also why the

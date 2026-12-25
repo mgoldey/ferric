@@ -26,18 +26,6 @@ pub(crate) fn enter(memory_budget_gb: Option<f64>) -> PoolScope {
     PoolScope::enter(budget_bytes_from_gb(memory_budget_gb))
 }
 
-/// [`enter`] for a periodic driver, which also warns when
-/// `ferric.set_storage` or its env variables ask for something a periodic run
-/// does not do.
-pub(crate) fn enter_periodic(py: Python<'_>, memory_budget_gb: Option<f64>) -> PoolScope {
-    if let Some(w) =
-        ferric_pbc::budget::storage_ignored_warning(&ferric_tensors::store::named_settings())
-    {
-        crate::scf::emit_runtime_warning(py, w);
-    }
-    enter(memory_budget_gb)
-}
-
 /// Charge `bytes` for `label` against the caller's own budget (`budget`,
 /// resolved like every other gate) and debit them from the process pool.
 /// Hold the returned reservation for as long as the allocation lives.

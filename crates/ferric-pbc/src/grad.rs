@@ -1778,7 +1778,7 @@ pub(crate) fn hcore_rotation_built(
 fn jk_shape(jk: &JkSource<'_>, n: usize) -> (bool, (usize, usize)) {
     match jk {
         JkSource::Dense(eri) => (eri.eri().dim() == (n * n, n * n), eri.eri().dim()),
-        JkSource::Fit(f) => (f.gdf.b().ncols() == n * n, f.gdf.b().dim()),
+        JkSource::Fit(f) => (f.gdf.b_dim().1 == n * n, f.gdf.b_dim()),
     }
 }
 

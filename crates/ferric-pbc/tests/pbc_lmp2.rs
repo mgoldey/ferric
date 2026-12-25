@@ -837,7 +837,7 @@ fn half_unit(x: f64, sig: i32) -> f64 {
 
 fn local_b_ov(sys: &System, sp: &GammaLocalSpaces) -> Array2<f64> {
     b_ov_from_ao_b(
-        sys.gdf.b(),
+        &sys.gdf.b().unwrap().to_owned(),
         sp.c_occ.nrows(),
         sp.c_occ.view(),
         sp.c_vir.view(),

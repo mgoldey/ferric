@@ -1590,38 +1590,53 @@ fn rs_mp2_rpa_both_scan_runs_on_an_open_shell() {
     assert!((erf[0] - terf[0]).abs() > 1e-7, "the splits must differ");
 }
 
-/// `[memory] storage` / `scratch_dir` do nothing on a periodic run: the run
-/// still completes with the same energy, and stderr says so. Without the keys
-/// there is no such line.
+/// `[memory] storage` and `scratch_dir` place the fitted tensor of a periodic
+/// Gamma run: the energy keeps its printed digits, the certificate names the
+/// tier, and nothing warns. The dense integrals have no disk form and say so.
 #[test]
-fn periodic_run_warns_that_storage_has_no_effect() {
-    let run = |tag: &str, memory: &str| {
+fn periodic_run_puts_its_fitted_tensor_where_storage_says() {
+    let run = |tag: &str, jk: &str, memory: &str| {
         let out = run_toml(
             tag,
             &format!(
                 "[molecule]\nxyz = \"testdata/molecules/h2.xyz\"\n[basis]\nname = \"sto-3g\"\n\
                  [method]\nkind = \"rhf\"\n[cell]\nunit = \"bohr\"\n\
                  lattice = [[6.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 6.0]]\n\
-                 jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\n[memory]\nbudget_gb = 1.0\n{memory}"
+                 {jk}[memory]\nbudget_gb = 1.0\n{memory}"
             ),
         );
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(out.status.success(), "{tag} must run:\n{err}");
-        let energy = value(&String::from_utf8_lossy(&out.stdout), "energy ");
-        (energy, err)
+        (String::from_utf8_lossy(&out.stdout).into_owned(), err)
     };
-    let (plain, quiet) = run("pbc_storage_unset", "");
-    assert!(!quiet.contains("no effect on a periodic run"), "{quiet}");
-    let dir = std::env::temp_dir();
-    let (set, warned) = run(
-        "pbc_storage_set",
-        &format!("storage = \"disk\"\nscratch_dir = {dir:?}\n"),
+    let fit = "jk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\n";
+    let (plain, _) = run("pbc_storage_unset", fit, "");
+    assert!(plain.contains("fitted B in memory"), "{plain}");
+    let dir = format!("scratch_dir = {:?}\n", std::env::temp_dir());
+    for (storage, line) in [
+        ("disk", "fitted B on scratch disk"),
+        ("recompute", "fitted B recomputed"),
+    ] {
+        let keys = format!("storage = \"{storage}\"\n{dir}");
+        let (out, err) = run(&format!("pbc_storage_{storage}"), fit, &keys);
+        assert!(out.contains(line), "{storage}: {out}");
+        assert!(
+            !err.contains("no effect") && !err.contains("stay in memory"),
+            "{storage}: {err}"
+        );
+        assert_eq!(
+            value(&out, "energy "),
+            value(&plain, "energy "),
+            "{storage}"
+        );
+    }
+    let (_, err) = run(
+        "pbc_storage_dense",
+        "jk = \"dense\"\n",
+        "storage = \"disk\"\n",
     );
     assert!(
-        warned.contains("no effect on a periodic run")
-            && warned.contains("storage = \"disk\"")
-            && warned.contains("scratch_dir = "),
-        "{warned}"
+        err.contains("dense analytic-FT integral tensor has no disk form"),
+        "{err}"
     );
-    assert_close("energy with storage set", set, plain, 1e-9);
 }
