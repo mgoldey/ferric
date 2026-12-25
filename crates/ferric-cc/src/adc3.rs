@@ -51,9 +51,9 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{transform_3center_oo, transform_3center_ov, transform_3center_vv};
-use ferric_mp2::rimp2::cholesky_inverse_sqrt;
-use ferric_mp2::spinorbital::build_b;
+use ferric_mo::metric::cholesky_inverse_sqrt;
+use ferric_mo::mo_transform::{transform_3center_oo, transform_3center_ov, transform_3center_vv};
+use ferric_mo::spinorbital::build_b;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_solve::{

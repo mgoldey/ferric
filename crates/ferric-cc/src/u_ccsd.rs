@@ -42,8 +42,8 @@ use ferric_core::orbitals::{retained_mo_count, OrbitalSpaces};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_factors::MoPair;
-use ferric_mp2::mo_transform::{AoTier, DressedRi, AO_TENSOR_LABEL};
+use ferric_mo::mo_factors::MoPair;
+use ferric_mo::mo_transform::{AoTier, DressedRi, AO_TENSOR_LABEL};
 use ferric_scf::result::Spin;
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::contract::ladder::npair_strict;
@@ -301,7 +301,7 @@ impl URiBlocks {
     }
 
     /// [`build`](Self::build) with the AO tensor at the tier the method's
-    /// plan chose ([`ferric_mp2::mo_transform::plan_ao_tensor`]).
+    /// plan chose ([`ferric_mo::mo_transform::plan_ao_tensor`]).
     pub fn build_with(
         mol: &Molecule,
         obs: &PreparedBasis,

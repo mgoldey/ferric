@@ -60,8 +60,8 @@ use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{plan_ao_tensor, AoTier, DressedRi};
-use ferric_mp2::spinorbital::ri_ov_oo_vv;
+use ferric_mo::mo_transform::{plan_ao_tensor, AoTier, DressedRi};
+use ferric_mo::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_solve::{
@@ -196,7 +196,7 @@ pub fn eom_memory_plan(shape: EomShape, route: LadderRoute, budget_bytes: usize)
     };
     let mut plan = MemoryPlan::with_budget_bytes(budget_bytes, label);
     plan.reserve(
-        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
+        ferric_mo::mo_transform::AO_TENSOR_LABEL,
         naux.saturating_mul(nbas).saturating_mul(nbas),
         Lifetime::Transient,
     );

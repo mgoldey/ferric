@@ -25,10 +25,10 @@
 use ferric_cc::dlpno_ccsd::pair_mask_retention;
 use ferric_core::{basis, mol::Molecule, parallel::ParallelContext};
 use ferric_integrals::{basis_bridge::PreparedBasis, operator::Operator};
+use ferric_mo::intermediates::compute_rpa_intermediates;
 use ferric_mp2::boys::boys_localize;
 use ferric_mp2::pair_domains::build_pair_domains;
 use ferric_mp2::pair_energy_screen::{build_pair_domains_by_energy, estimate_pair_energies};
-use ferric_mp2::rimp2::compute_rpa_intermediates;
 use ferric_scf::{
     rhf::{solve_rhf, RhfConfig},
     screening::SchwarzBounds,

@@ -404,6 +404,7 @@ dependencies = [
  "ferric-core",
  "ferric-gw",
  "ferric-integrals",
+ "ferric-mo",
  "ferric-mp2",
  "ferric-scf",
  "ferric-solve",

@@ -10,7 +10,7 @@
 //! All four-index contractions go through `einsum!` (one BLAS3 GEMM each). The
 //! 11 antisymmetrized spin-orbital `<pq||rs>` blocks are built from dressed RI
 //! 3-index MO blocks via the general antisymmetrizer
-//! [`ferric_mp2::spinorbital::asym_phys`].
+//! [`ferric_mo::spinorbital::asym_phys`].
 
 use super::{CcConfig, CcResult};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
@@ -18,8 +18,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{plan_ao_tensor, DressedRi};
-use ferric_mp2::spinorbital::{asym_phys, ri_ov_oo_vv, transpose_b};
+use ferric_mo::mo_transform::{plan_ao_tensor, DressedRi};
+use ferric_mo::spinorbital::{asym_phys, ri_ov_oo_vv, transpose_b};
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, permute_to_owned, Axis, Tensor};
 use ndarray::{ArrayD, IxDyn};
@@ -94,7 +94,7 @@ pub fn ccsd_memory_plan(shape: CcsdShape, budget_bytes: Option<usize>) -> Memory
         format!("CCSD (no={no}, nv={nv} spatial; VVVV block over {nv2} spin-orbital virtuals)"),
     );
     plan.reserve(
-        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
+        ferric_mo::mo_transform::AO_TENSOR_LABEL,
         naux.saturating_mul(nbas).saturating_mul(nbas),
         Lifetime::Transient,
     );
@@ -826,7 +826,7 @@ pub fn ccsd_uhf_spin_orbital(
         format!("spin-orbital UHF CCSD (no2={no2}, nv2={nv2})"),
     );
     plan.reserve(
-        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
+        ferric_mo::mo_transform::AO_TENSOR_LABEL,
         dfbs.nbasis()
             .saturating_mul(obs.nbasis())
             .saturating_mul(obs.nbasis()),

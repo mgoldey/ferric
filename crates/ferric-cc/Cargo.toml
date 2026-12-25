@@ -11,6 +11,7 @@ workspace = true
 ferric-core = { path = "../ferric-core" }
 ferric-integrals = { path = "../ferric-integrals" }
 ferric-scf = { path = "../ferric-scf" }
+ferric-mo = { path = "../ferric-mo" }
 ferric-mp2 = { path = "../ferric-mp2" }
 ferric-tensors = { path = "../ferric-tensors" }
 # The symmetric block Davidson, for ADC(2).

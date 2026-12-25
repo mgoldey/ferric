@@ -147,7 +147,7 @@ pub use ferric_mp2::pair_energy_screen;
 pub struct CcConfig {
     /// Number of lowest-energy occupied MOs excluded from the correlation
     /// treatment; more than the occupied count is an error
-    /// (`ferric_mp2::rimp2::active_occ`).
+    /// (`ferric_core::orbitals::active_occ`).
     pub frozen_core: usize,
     /// Maximum amplitude iterations; exhausting them returns
     /// `FerricError::Convergence`.

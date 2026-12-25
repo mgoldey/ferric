@@ -27,7 +27,7 @@
 //! # Memory
 //!
 //! No `o²v²` array exists. The dressed factor `B(P|ia)` is on the tensor store
-//! ([`ferric_mp2::ov_pairs`]); each worker forms the integrals of one `i`
+//! ([`ferric_mo::ov_pairs`]); each worker forms the integrals of one `i`
 //! (`o·v²`), and per pair keeps only the PNO transform (`v·npno`) and the
 //! rotated integrals (`npno²`). The iteration holds three vectors of
 //! `Σ npno²` (integrals, amplitudes, new amplitudes), the DIIS history and the
@@ -53,9 +53,9 @@ use ferric_core::worker_width::{tile_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mo::ov_pairs::{ov_pair_blocks, OvPairBlocks};
 use ferric_mp2::local_memory::decide_local_stores;
 use ferric_mp2::local_pno::{check_t_cut_pno, pno_for_pair};
-use ferric_mp2::ov_pairs::{ov_pair_blocks, OvPairBlocks};
 use ferric_mp2::pair_domains::{complete_pair_domains, PairDomains, PairIndex};
 use ferric_scf::ScfResult;
 use ferric_tensors::store::{Tier, VecHistory};
@@ -680,9 +680,9 @@ mod tests {
     use crate::dlpno_ccsd_virtual::{t2_from_pno, t2_to_pno};
     use ferric_core::basis;
     use ferric_core::parallel::ParallelContext;
+    use ferric_mo::mo_transform::DressedRi;
+    use ferric_mo::spinorbital::ri_b;
     use ferric_mp2::local_memory::with_storage_policy;
-    use ferric_mp2::mo_transform::DressedRi;
-    use ferric_mp2::spinorbital::ri_b;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
     use ferric_tensors::store::StoragePolicy;

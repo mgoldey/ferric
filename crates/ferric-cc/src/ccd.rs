@@ -5,8 +5,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{plan_ao_tensor, DressedRi};
-use ferric_mp2::spinorbital::{asym_oovv, asym_ovvo, asym_same, ri_ov_oo_vv, transpose_b};
+use ferric_mo::mo_transform::{plan_ao_tensor, DressedRi};
+use ferric_mo::spinorbital::{asym_oovv, asym_ovvo, asym_same, ri_ov_oo_vv, transpose_b};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, permute_to_owned, Axis, Tensor};
@@ -153,7 +153,7 @@ pub fn ccd_spinorbital(
         format!("CCD (no={no}, nv={nv} spatial; {no2}o/{nv2}v spin-orbital)"),
     );
     plan.reserve(
-        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
+        ferric_mo::mo_transform::AO_TENSOR_LABEL,
         naux.saturating_mul(nbas).saturating_mul(nbas),
         Lifetime::Transient,
     );

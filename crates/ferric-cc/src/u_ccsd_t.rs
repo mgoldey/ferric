@@ -57,7 +57,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::with_blas_threads;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{plan_ao_tensor, AoTier, AO_TENSOR_LABEL};
+use ferric_mo::mo_transform::{plan_ao_tensor, AoTier, AO_TENSOR_LABEL};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::contract::pair_rows::factor_rows_into;

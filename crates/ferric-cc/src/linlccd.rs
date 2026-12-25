@@ -48,8 +48,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{plan_ao_tensor, DressedRi};
-use ferric_mp2::spinorbital::{asym_oovv, asym_same, ri_bs};
+use ferric_mo::mo_transform::{plan_ao_tensor, DressedRi};
+use ferric_mo::spinorbital::{asym_oovv, asym_same, ri_bs};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, Axis, Tensor};
@@ -255,7 +255,7 @@ pub fn so_linlccd_memory_plan(
         format!("LinLCCD {variant:?} (no={no}, nv={nv} spatial)"),
     );
     plan.reserve(
-        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
+        ferric_mo::mo_transform::AO_TENSOR_LABEL,
         naux.saturating_mul(nbas).saturating_mul(nbas),
         Lifetime::Transient,
     );

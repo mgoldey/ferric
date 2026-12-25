@@ -67,7 +67,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi, AO_TENSOR_LABEL};
+use ferric_mo::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi, AO_TENSOR_LABEL};
 use ferric_scf::result::Spin;
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::contract::ladder::{npair_strict, VvSource};

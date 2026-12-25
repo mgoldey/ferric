@@ -60,6 +60,7 @@ use ferric_integrals::operator::Operator;
 use ferric_scf::ScfResult;
 
 use crate::linlccd::LadderVariant;
+use ferric_mo::mo_transform::{dressed_setup_elems, whitened_oo_vv, AoSetup};
 use ferric_mp2::ladders::{apply_ladders_into, PpSource};
 use ferric_mp2::lmp2_amplitude::{
     assemble_basis, assemble_ragged_direct, checked_vvhv, localized_spaces, AmplitudeLmp2Config,
@@ -70,7 +71,6 @@ use ferric_mp2::lmp2_direct::{
     DirectStats, OoGram, PpFitted,
 };
 use ferric_mp2::local_memory::{local_memory_check, LocalMemoryModel, LocalShapes};
-use ferric_mp2::mo_transform::{dressed_setup_elems, whitened_oo_vv, AoSetup};
 use ferric_mp2::ragged::{
     kept_fraction, matvec_indexed_from, pcg_place, solve_bytes_at, solve_ragged_into, Ragged,
 };
@@ -178,7 +178,7 @@ pub fn amplitude_linlccd(
 /// The ladder planes the in-core local LinLCCD holds beside the localized
 /// basis, declared on `plan`: `oo_g` (no⁴, resident) and `bvv_t` (naux·nv²,
 /// resident, `Full` only), and the whitened OO block beside `oo_g`. What
-/// [`whitened_oo_vv`](ferric_mp2::mo_transform::whitened_oo_vv) holds to build
+/// [`whitened_oo_vv`](ferric_mo::mo_transform::whitened_oo_vv) holds to build
 /// them is [`ladder_setup`], which the caller declares where it puts the AO
 /// tensor.
 fn reserve_ladders(plan: &mut MemoryPlan, s: &LocalShapes, variant: LadderVariant) {

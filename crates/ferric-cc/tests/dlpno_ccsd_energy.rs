@@ -54,7 +54,7 @@ fn water_ccsd() -> Case {
     let nocc = (mol.nelec() / 2) as usize;
     let nvir = obs.nbasis() - nocc;
     let ovov = {
-        let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
+        let inter = ferric_mo::intermediates::compute_rpa_intermediates(
             &obs,
             &dfbs,
             Operator::coulomb(),

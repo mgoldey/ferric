@@ -95,8 +95,8 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::with_blas_threads;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::DressedRi;
-use ferric_mp2::spinorbital::{asym_phys, ri_ov_oo_vv, transpose_b};
+use ferric_mo::mo_transform::DressedRi;
+use ferric_mo::spinorbital::{asym_phys, ri_ov_oo_vv, transpose_b};
 use ferric_scf::ScfResult;
 use ferric_tensors::einsum;
 #[cfg(test)]

@@ -20,7 +20,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::dense_eri::dense_ao_eri;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::spinorbital::{asym_oovv, asym_same};
+use ferric_mo::spinorbital::{asym_oovv, asym_same};
 use ferric_scf::ScfResult;
 use ferric_tensors::{Axis, Tensor};
 use ndarray::{Array2, ArrayD, ArrayView2, IxDyn};

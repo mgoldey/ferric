@@ -55,8 +55,8 @@ use ferric_core::worker_width::{ordered_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{AoSetup, AoTier, DressedRi};
-use ferric_mp2::rimp2::MO_STREAM_CHUNK;
+use ferric_mo::mo_rows::MO_STREAM_CHUNK;
+use ferric_mo::mo_transform::{AoSetup, AoTier, DressedRi};
 use ferric_scf::{PreparedAux, ScfResult};
 use ndarray::{s, Array2, Array3};
 
@@ -675,11 +675,11 @@ mod tests {
         let c_vir = cm.slice(s![.., no_t..no_t + nv]).to_owned();
         let op = Operator::coulomb();
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, &c.dfbs).unwrap();
-        let vis = ferric_mp2::rimp2::cholesky_inverse_sqrt(&v2c).unwrap();
+        let vis = ferric_mo::metric::cholesky_inverse_sqrt(&v2c).unwrap();
         let e3 = ferric_integrals::threeindex::eri3_tensor(op, &c.obs, &c.dfbs).unwrap();
         // The dense transform + GEMM, independent of the production DressedRi.
         let b = {
-            let mo = ferric_mp2::mo_transform::transform_3center_ov(&e3, &c_occ, &c_vir);
+            let mo = ferric_mo::mo_transform::transform_3center_ov(&e3, &c_occ, &c_vir);
             let (naux, d1, d2) = mo.dim();
             vis.dot(&mo.into_shape_with_order((naux, d1 * d2)).unwrap())
                 .into_shape_with_order((naux, d1, d2))

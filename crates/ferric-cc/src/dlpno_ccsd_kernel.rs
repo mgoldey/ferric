@@ -1992,8 +1992,8 @@ mod tests {
         use ferric_core::parallel::ParallelContext;
         use ferric_integrals::basis_bridge::PreparedBasis;
         use ferric_integrals::operator::Operator;
-        use ferric_mp2::mo_transform::DressedRi;
-        use ferric_mp2::spinorbital::ri_b;
+        use ferric_mo::mo_transform::DressedRi;
+        use ferric_mo::spinorbital::ri_b;
         use ferric_scf::rhf::{solve_rhf, RhfConfig};
         use ferric_scf::screening::SchwarzBounds;
         use ferric_tensors::{einsum, Axis};

@@ -49,7 +49,7 @@ use crate::linlccd::{LadderVariant, LinLccdShape};
 use ferric_core::memory::plan::{widest_fitting, Lifetime, MemoryPlan, F64_BYTES};
 use ferric_core::memory::{choices, resolve_numeric_budget};
 use ferric_core::FerricError;
-use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup};
+use ferric_mo::mo_transform::{dressed_setup_elems, AoSetup};
 use ferric_tensors::einsum_dyn_into;
 use ndarray::{s, Array2, Array4, ArrayD, ArrayView3, ArrayViewD, ArrayViewMutD, Axis, Ix3, IxDyn};
 use ndarray_linalg::{Eigh, UPLO};
