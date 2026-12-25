@@ -23,6 +23,7 @@
 
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::{OrbitalSpace, OrbitalSpaces};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::shell_pairs::packed_len;
@@ -68,14 +69,14 @@ impl FittedGradientShape {
         frozen_core: usize,
     ) -> Result<Self, FerricError> {
         let jk = jk_aux.prepare(mol)?;
-        let nocc_total = (mol.nelec() as usize) / 2;
+        let space = OrbitalSpace::of_closed_shell(mol, obs.nbasis(), frozen_core)?;
         Ok(FittedGradientShape {
             nao: obs.nbasis(),
             naux_ri: dfbs.nbasis(),
             naux_jk: jk.nbasis(),
             max_jk_shell: jk.shell_dims().iter().copied().max().unwrap_or(0),
-            nocc: crate::rimp2::active_occ(nocc_total, frozen_core)?,
-            nvir: obs.nbasis().saturating_sub(nocc_total),
+            nocc: space.nocc,
+            nvir: space.nvir,
         })
     }
 }
@@ -245,26 +246,16 @@ impl UnrestrictedFittedGradientShape {
         frozen_core: usize,
     ) -> Result<Self, FerricError> {
         let jk = jk_aux.prepare(mol)?;
-        let nelec = mol.nelec() as usize;
-        let two_s = mol.multiplicity.saturating_sub(1);
-        if two_s > nelec || !(nelec - two_s).is_multiple_of(2) {
-            return Err(FerricError::General(format!(
-                "{nelec} electrons with multiplicity {} is not a spin state",
-                mol.multiplicity
-            )));
-        }
-        let n = [(nelec + two_s) / 2, (nelec - two_s) / 2];
         let nao = obs.nbasis();
+        let spaces = OrbitalSpaces::unrestricted(mol, [nao; 2], frozen_core)?;
+        let spins = spaces.alpha_beta()?;
         Ok(Self {
             nao,
             naux_ri: dfbs.nbasis(),
             naux_jk: jk.nbasis(),
             max_jk_shell: jk.shell_dims().iter().copied().max().unwrap_or(0),
-            nocc: [
-                crate::rimp2::active_occ(n[0], frozen_core)?,
-                crate::rimp2::active_occ(n[1], frozen_core)?,
-            ],
-            nvir: [nao.saturating_sub(n[0]), nao.saturating_sub(n[1])],
+            nocc: spins.map(|s| s.nocc),
+            nvir: spins.map(|s| s.nvir),
         })
     }
 }

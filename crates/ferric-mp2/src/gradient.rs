@@ -636,18 +636,12 @@ fn integral_response_gradient_3c2c_timed(
     let y_ov = acc.time("resp: y_ov = V^-1/2 x_ov", || {
         with_blas_threads(opt_in_blas_threads(), || inter.v_inv_sqrt.t().dot(&*x_ov))
     });
+    let (c_occ, c_vir) = inter.orbital_space().active_blocks(c)?;
     let channel = RiResponseChannel {
         y_ov: &y_ov,
         b_ov: &inter.b_ov,
-        c_occ: c
-            .slice(ndarray::s![.., inter.first_occ..inter.first_occ + nocc])
-            .to_owned(),
-        c_vir: c
-            .slice(ndarray::s![
-                ..,
-                inter.nocc_total..inter.nocc_total + inter.nvir
-            ])
-            .to_owned(),
+        c_occ,
+        c_vir,
         weight: 2.0,
     };
     ri_response_gradient_channels(

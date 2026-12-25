@@ -1106,11 +1106,8 @@ fn response_density_ao(
     inv_scale: f64,
     orb: &OrbitalSpace,
 ) -> Array2<f64> {
-    let OrbitalSpace {
-        nocc, first_occ, ..
-    } = *orb;
     let x = response_factor(c, z, inv_scale, orb);
-    let c_occ = c.slice(ndarray::s![.., first_occ..first_occ + nocc]);
+    let c_occ = orb.active_occupied().columns(c);
     let t = with_blas_threads(opt_in_blas_threads(), || x.dot(&c_occ.t()));
     &t + &t.t()
 }
@@ -1123,12 +1120,8 @@ fn response_factor(
     inv_scale: f64,
     orb: &OrbitalSpace,
 ) -> Array2<f64> {
-    use ndarray::s;
-    let OrbitalSpace {
-        nvir, nocc_total, ..
-    } = *orb;
     let zs = z.mapv(|v| inv_scale * v);
-    let c_vir = c.slice(s![.., nocc_total..nocc_total + nvir]);
+    let c_vir = orb.virtuals().columns(c);
     with_blas_threads(opt_in_blas_threads(), || c_vir.dot(&zs))
 }
 
