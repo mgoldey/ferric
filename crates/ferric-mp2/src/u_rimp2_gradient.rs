@@ -472,7 +472,7 @@ fn solve_u_zvector(
                 .into(),
         ));
     }
-    let pool = jk.engine_pool(1e-14)?;
+    let pool = jk.engine_pool()?;
     let band = ferric_scf::reduce::resolve_band_bytes(budget_bytes);
     // Fitted route: each spin's `K[D^z_σ]` from its `B_P C_o^σ`, transformed
     // once per solve (`ResponseJk::jk_factored`, as the closed-shell

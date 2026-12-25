@@ -117,11 +117,9 @@
 //! (~1e-11 for `lambda <= 1`; `lambda = 2` is ~1e-8, at the Fock-guard bar).
 //! Tested: single-primitive aux shells (a contracted aux shell split partway,
 //! and a split that moves part of a contracted orbital shell, are untested at
-//! k), s/p/d aux, H2 and H3 STO-3G; the pure-d aux supercell anchor carries a
-//! per-part floor of ~1e-10 in the two J2 parts at the default `lindep` (the
-//! fit's sensitivity along one near-null metric mode; it collapses to ~3e-12
-//! when that mode is dropped, see
-//! `d_aux_part_floor_collapses_when_the_near_null_mode_is_dropped`).
+//! k), s/p/d aux, H2 and H3 STO-3G; the pure-d aux supercell anchor
+//! agrees part by part to 1e-11, with its near-null metric mode kept or dropped
+//! (`d_aux_parts_agree_with_the_near_null_mode_kept_or_dropped`).
 //!
 //! # Input guards
 //!

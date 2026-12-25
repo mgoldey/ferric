@@ -560,7 +560,7 @@ impl<'w> FirstOrderWalk<'w> {
             deriv_walk::owned_bytes(ops.iter().flat_map(|o| [&o.dj, &o.dk])),
         )?;
         let pool = (walk.n_groups() > 0)
-            .then(|| EnginePool::from_fn(|| Engine::new_2e_deriv(op, prep, 1e-14)))
+            .then(|| EnginePool::from_fn(|| Engine::new_2e_deriv(op, prep, eri_precision())))
             .transpose()?;
         Ok(FirstOrderWalk {
             prep,

@@ -486,6 +486,9 @@ against the fixed grid grows with $N$. The validation page records 1.07 to
   `ferric-scf/src/hessian/ks.rs::rks_moving_grid_hessian_available` accepts the
   system, and finite differences otherwise. `"analytic"` reaches neither KS
   Hessian.
+- A finite-difference Hessian on the default grid is good to about 1e-7
+  Ha/Bohr² at a step of 5e-4 Bohr: the SSF weights and the weight cut limit it.
+  Larger steps add their $O(h^2)$ truncation, 6e-6 at 4e-3 Bohr on NH$_2$.
 - A failed UKS response solve under `"auto"` runs finite differences with a
   warning. The recorded case is the OH $^2\Pi$ exact $\pi$-hole zero mode.
 

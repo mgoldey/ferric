@@ -41,8 +41,11 @@ use std::sync::Mutex;
 
 /// libint2 engine precision for the four-centre integrals that build energies
 /// and Fock matrices: J, K, LinK, CFMM and Newton/stability response of the
-/// SCF, and the exact tensor of CASSCF, NEVPT2, MP2, MP3, LinLCCD and RPAx
-/// ([`crate::dense_eri`]).
+/// SCF, the exact tensor of CASSCF, NEVPT2, MP2, MP3, LinLCCD and RPAx
+/// ([`crate::dense_eri`]), the four-centre first and second derivatives of the
+/// gradients and Hessians, and the response equations of the MP2 gradients and
+/// polarizabilities. `tests/four_centre_precision_is_shared.rs` refuses a
+/// second value in any crate.
 ///
 /// libint2 drops primitive products whose estimated contribution falls below
 /// this value, and the dropped mass accumulates over contracted core shells.

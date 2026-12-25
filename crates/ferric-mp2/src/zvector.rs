@@ -387,7 +387,7 @@ pub(crate) fn solve_zvector_with_imat(
     // below (up to max_iter calls), instead of build_jk constructing a fresh
     // pool per call. Reduction order is unchanged, so results stay
     // bit-identical across thread counts.
-    let pool = jk.engine_pool(1e-14)?;
+    let pool = jk.engine_pool()?;
     // On the fitted route every `K[D^z]` is built from `L_P = B_P C_o`,
     // transformed once here (`ResponseJk::jk_factored`): `D^z` has rank
     // `nocc`, so each build is `4 naux n² o` flops instead of `4 naux n³`

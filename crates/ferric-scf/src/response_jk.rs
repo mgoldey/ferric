@@ -402,16 +402,15 @@ impl<'a> ResponseJk<'a> {
     }
 
     /// The engine pool a four-centre [`Self::jk_with_pool`] loop reuses, at
-    /// `precision`; `None` on the fitted route, which needs none.
-    pub fn engine_pool(
-        &self,
-        precision: f64,
-    ) -> Result<Option<crate::engine_pool::EnginePool>, FerricError> {
+    /// the SCF's integral precision
+    /// ([`ferric_integrals::engine_pool::eri_precision`]); `None` on the
+    /// fitted route, which needs none.
+    pub fn engine_pool(&self) -> Result<Option<crate::engine_pool::EnginePool>, FerricError> {
         match self.fitted {
             None => Ok(Some(crate::engine_pool::EnginePool::new(
                 self.bounds.op,
                 self.prep,
-                precision,
+                ferric_integrals::engine_pool::eri_precision(),
             )?)),
             Some(_) => Ok(None),
         }
@@ -726,7 +725,7 @@ mod tests {
         assert_eq!(bits(&k), bits(&k2));
 
         let pool = jk
-            .engine_pool(1e-14)
+            .engine_pool()
             .unwrap()
             .expect("four-centre route has a pool");
         let band = crate::reduce::default_band_bytes();
