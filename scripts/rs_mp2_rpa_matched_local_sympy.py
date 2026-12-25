@@ -51,6 +51,18 @@ Checks (each prints "FAIL [<name>]" when it fails; exit status nonzero):
                         R: R^6 times the unmatched direct error tends to a
                         constant; R^6 times the matched one tends to 0, for
                         erfc and for terfc.
+  15 [switch-error]     element weights w in [0, 1], y from (w A w + (1 - w^2) D)
+                        y = w J, t_w = w y: G_w = A^-1 - w (w A w + (1 - w^2)
+                        D)^-1 w commutes with S, has no negative eigenvalue, and
+                        gives the matched error 2 <J_s, G_w (J_C + J_l)> -
+                        <S J_C, G_w J_C>; where w = 0, y = 0.
+  16 [switch-order]     <J, G_w J> = |t - t_w|_A^2 + <t_w, P t_w>, P = (1 - w^2)
+                        w^-2 D: second order in what the weights remove; w in
+                        {0, 1} is the Galerkin inverse of check 1.
+  17 [switch-smooth]    sympy: s(u) = u^3 (10 - 15 u + 6 u^2) meets 0 and 1 with
+                        two zero derivatives; numpy: across the point where one
+                        exchange couple leaves, the hard cutoff jumps by a fixed
+                        amount and the smooth energy changes by O(delta).
 
 Independent routes: canonical closed-form sums (3), dense inverses of A for the
 energies against the error forms (4, 6, 11, 12), rescaled exact solutions (7,
@@ -62,6 +74,8 @@ Mutations (each turns the named check red):
   - the kept set of check 7 is not swap-closed                [second-order]
   - the terfc kernel switches on at -r0 only                  [far-pair]
   - the Schur complement in the jump is replaced by A_ee      [element-jump]
+  - the decoupled part of the switched operator is (1 - w) D  [switch-order]
+  - the switch is u instead of the smoothstep                 [switch-smooth]
 
 Run: OPENBLAS_NUM_THREADS=1 python3 scripts/rs_mp2_rpa_matched_local_sympy.py
 """
@@ -460,6 +474,104 @@ def far_pair():
     )
 
 
+# ------------------------------------------------------- 15, 16, 17 the switch
+def smoothstep(u):
+    return u**3 * (10 - 15 * u + 6 * u**2)
+
+
+def switch_weights(c, eps, ratio):
+    g = np.sqrt(0.5 * (c**2 + swap(c) ** 2))
+    return smoothstep(np.clip(np.log(g / eps) / np.log(ratio), 0.0, 1.0))
+
+
+def switched_inverse(m, w):
+    """w (w A w + (1 - w^2) D)^-1 w, and y -> the solution for each column."""
+    d = np.diag(m.a)
+    pen = (1.0 - w**2) * d
+    inner = np.linalg.inv(w[:, None] * m.a * w + np.diag(pen))
+    return w[:, None] * inner * w, inner * w
+
+
+def switched_matched(m, w, c, lr):
+    b, _ = switched_inverse(m, w)
+    return -w_of(b @ c) @ c + 2.0 * (b @ lr) @ lr
+
+
+def switch_checks(m):
+    x = np.sort(np.maximum(np.abs(m.c), swap(np.abs(m.c))))
+    eps, ratio = x[int(0.35 * x.size)], 4.0
+    w = switch_weights(m.c, eps, ratio)
+    b, y = switched_inverse(m, w)
+    g = m.inv - b
+    everything = np.ones(w.size, bool)
+    got = switched_matched(m, w, m.c, m.l) - m.matched(everything)
+    form = 2.0 * m.s @ g @ (m.c + m.l) - swap(m.c) @ g @ m.c
+    perm = np.array([swap(row) for row in np.eye(w.size)])
+    off, part = w == 0.0, (w > 0.0) & (w < 1.0)
+    check(
+        "switch-error",
+        off.sum() > 5
+        and part.sum() > 5
+        and np.abs(perm @ g - g @ perm).max() < 1e-12
+        and np.linalg.eigvalsh(0.5 * (g + g.T))[0] > -1e-12
+        and abs(got) > 1e-7
+        and close(got, form, 1e-10, abs(got))
+        and not (y @ m.c)[off].any(),
+        f"{off.sum()} off, {part.sum()} partial: {got:+.6e} vs {form:+.6e}",
+    )
+    t, tw, d = m.inv @ m.c, b @ m.c, np.diag(m.a)
+    on = ~off
+    penalty = np.sum((1.0 - w[on] ** 2) / w[on] ** 2 * d[on] * tw[on] ** 2)
+    want = (t - tw) @ m.a @ (t - tw) + penalty
+    keep = truncated(m)[1]
+    plain, _ = switched_inverse(m, keep.astype(float))
+    check(
+        "switch-order",
+        penalty > 1e-9
+        and close(m.c @ g @ m.c, want, 1e-10)
+        and np.abs(plain @ m.c - m.galerkin(m.c, keep)).max() < 1e-12,
+        f"{m.c @ g @ m.c:.10e} vs {want:.10e}",
+    )
+
+    u = sp.symbols("u")
+    ends = [
+        sp.simplify(sp.diff(smoothstep(u), u, k).subs(u, v))
+        for k in (0, 1, 2)
+        for v in (0, 1)
+    ]
+    # scale one exchange couple (and its pair mirror) through the threshold
+    i, j, a, bb = next(
+        q for q in np.argwhere(m.c.reshape(SHAPE)) if q[0] != q[1] and q[2] != q[3]
+    )
+    one = np.zeros(SHAPE, bool)
+    for q in ((i, j, a, bb), (i, j, bb, a), (j, i, bb, a), (j, i, a, bb)):
+        one[q] = True
+    one = one.ravel()
+    level = np.sqrt(0.5 * (m.c**2 + swap(m.c) ** 2))[one][0]
+    assert level > 0.0
+
+    def energies(scale):
+        c = np.where(one, m.c * scale * eps / level, m.c)
+        lr = np.where(one, m.l * scale * eps / level, m.l)
+        whole = m.matched(everything, c, lr)
+        rms = np.sqrt(0.5 * (c**2 + swap(c) ** 2))
+        hard = m.matched(rms > eps, c, lr) - whole
+        return hard, switched_matched(m, switch_weights(c, eps, ratio), c, lr) - whole
+
+    steps = []
+    for h in (1e-3, 1e-4):
+        (h0, s0), (h1, s1) = energies(1.0 - h), energies(1.0 + h)
+        steps.append((abs(h1 - h0), abs(s1 - s0)))
+    check(
+        "switch-smooth",
+        ends == [0, 1, 0, 0, 0, 0]
+        and close(steps[1][0], steps[0][0], 0.1)
+        and steps[1][1] < 0.2 * steps[0][1]
+        and steps[1][1] < 1e-2 * steps[1][0],
+        f"hard {steps[0][0]:.3e} {steps[1][0]:.3e}, smooth {steps[0][1]:.3e} {steps[1][1]:.3e}",
+    )
+
+
 def abs_term(t):
     """|t| of one monomial in R, exp(-R^2) and constants, for R > 0."""
     c, rest = t.as_coeff_Mul()
@@ -470,7 +582,8 @@ symbolic()
 erf_model = model_checks(terf=False)
 order_checks(erf_model)
 response_checks(erf_model)
-model_checks(terf=True)
+switch_checks(erf_model)
+switch_checks(model_checks(terf=True))
 far_pair()
 
 if FAILED:
