@@ -134,6 +134,7 @@ use crate::pair_ft::pair_ft;
 use crate::rsgdf::{PeriodicFitParts, RsGdf};
 use ferric_core::basis::{BasisSet, Shell};
 use ferric_core::linalg::{eigh_dc, Uplo};
+use ferric_core::orbitals::active_occ;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_mp2::lmp2_amplitude::{
@@ -141,7 +142,6 @@ use ferric_mp2::lmp2_amplitude::{
     pivoted_cholesky_order,
 };
 use ferric_mp2::ragged::{pair_block_from_g_cand_gated, solve_ragged, PairBlock, Ragged};
-use ferric_mp2::rimp2::active_occ;
 use ferric_scf::result::{ScfResult, Spin};
 use ndarray::{s, Array1, Array2, Array3, ArrayView1};
 use ndarray_linalg::Solve;

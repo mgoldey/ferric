@@ -487,7 +487,7 @@ def boys_stabilize(mol, c, tol=1e-8, max_sweeps=50):
 # occupied block, ferric's default since e0b5ff1f3). Set from --orbitals /
 # --maps; BOYS_STABLE['on'] is the legacy spelling of 'stable'.
 ORB = {"occ": "pyscf", "lambda": 10.0}
-# ferric-mp2/src/boys.rs LAMBDA_BOYS_GRAD_TOL / LAMBDA_BOYS_MAX_SWEEPS
+# ferric-mo/src/boys.rs LAMBDA_BOYS_GRAD_TOL / LAMBDA_BOYS_MAX_SWEEPS
 LAMBDA_BOYS_GRAD_TOL = 1e-8
 LAMBDA_BOYS_MAX_SWEEPS = 2000
 
@@ -518,7 +518,7 @@ def lambda_boys_rotation(
     max_sweeps=LAMBDA_BOYS_MAX_SWEEPS,
     mutate=None,
 ):
-    """Port of ferric-mp2/src/boys.rs::lambda_boys_rotation: Jacobi
+    """Port of ferric-mo/src/boys.rs::lambda_boys_rotation: Jacobi
     maximization of G, pairs p < q in fixed order, theta = atan2(b, a)/4
     with d = (X_pp - X_qq)/2, c = X_pq, a = sum w (d^2 - c^2),
     b = 2 sum w d c; rotation p' = c p + s q, q' = -s p + c q. Stops when the
@@ -1539,7 +1539,7 @@ def separability_diag(mono, sup, im, isup, eps_list):
 
 
 def rust_boys_probe(xyz, sep=100.0):
-    """Read-only probe of the PRODUCTION VV Boys (crates/ferric-mp2/src/boys.rs
+    """Read-only probe of the PRODUCTION VV Boys (crates/ferric-mo/src/boys.rs
     via ferric.boys_localize: Jacobi pair sweeps, max |theta| < 1e-8 per sweep,
     200 sweeps) on monomer vs dimer, STO-3G only. In STO-3G the projected
     minimal basis is the whole basis (T = S^-1 S_x = I), so production's VV

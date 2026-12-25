@@ -38,12 +38,12 @@ use crate::ccsd_closed_shell::{
 use crate::{u_ladder, CcConfig, CcsdLadder};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::{retained_mo_count, OrbitalSpaces};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_factors::MoPair;
-use ferric_mp2::mo_transform::{AoTier, DressedRi, AO_TENSOR_LABEL};
-use ferric_mp2::rimp2::active_occ;
+use ferric_mo::mo_factors::MoPair;
+use ferric_mo::mo_transform::{AoTier, DressedRi, AO_TENSOR_LABEL};
 use ferric_scf::result::Spin;
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::contract::ladder::npair_strict;
@@ -171,23 +171,24 @@ pub struct URiBlocks {
     pub b_vv: [Array3<f64>; 2],
 }
 
-/// Occupied counts `(nocc_a, nocc_b)` and retained MO counts `(nmo_a, nmo_b)`
-/// of a UHF reference for `mol`.
+/// The orbital spaces of a UHF reference for `mol`, with `frozen_core`
+/// orbitals of each spin frozen.
 ///
-/// `nocc` comes from the electron count and multiplicity, as the UHF solver
-/// filled it. `nmo` drops the trailing all-zero columns the SCF pads in when
-/// it removes near-linear-dependent overlap modes.
+/// The occupied counts come from the electron count and multiplicity, as the
+/// UHF solver filled them. The virtuals drop the trailing all-zero columns the
+/// SCF pads in when it removes near-linear-dependent overlap modes.
 ///
 /// # Errors
 ///
 /// A reference that is not a UHF stationary point: `Spin::Restricted` or
 /// `Spin::RestrictedOpen`, a semicanonicalized ROHF/ROKS result, a Kohn-Sham
-/// result. Also an unconverged SCF, an impossible electron count, or more
-/// occupied orbitals than retained MOs.
-pub fn uhf_counts(
+/// result. Also an unconverged SCF, an impossible electron count, more
+/// occupied orbitals than retained MOs, or more frozen than occupied ones.
+pub fn uhf_spaces(
     mol: &Molecule,
     scf: &ScfResult,
-) -> Result<([usize; 2], [usize; 2]), FerricError> {
+    frozen_core: usize,
+) -> Result<OrbitalSpaces, FerricError> {
     if scf.spin == Spin::Restricted {
         return Err(FerricError::General(
             "UCCSD needs a UHF reference; for a restricted reference use \
@@ -197,15 +198,16 @@ pub fn uhf_counts(
     }
     // No equation here has an occupied-virtual Fock term.
     ferric_scf::semicanonical::require_hf_stationary(scf, "UCCSD (run solve_uhf)")?;
-    spin_counts(mol, scf)
+    converged_spaces(mol, scf, frozen_core)
 }
 
-/// [`uhf_counts`] for any converged result with per-spin orbitals: nothing is
+/// [`uhf_spaces`] for any converged result with per-spin orbitals: nothing is
 /// asked of its occupied-virtual Fock blocks.
-pub(crate) fn spin_counts(
+pub(crate) fn converged_spaces(
     mol: &Molecule,
     scf: &ScfResult,
-) -> Result<([usize; 2], [usize; 2]), FerricError> {
+    frozen_core: usize,
+) -> Result<OrbitalSpaces, FerricError> {
     if !scf.converged {
         return Err(FerricError::ScfConvergence {
             iterations: scf.iterations,
@@ -213,31 +215,11 @@ pub(crate) fn spin_counts(
         });
     }
     ferric_scf::occupations::require_occupied_first(mol, scf, "coupled cluster")?;
-    let nelec = i64::from(mol.nelec());
-    let two_s = mol.multiplicity as i64 - 1;
-    if nelec < two_s || (nelec + two_s) % 2 != 0 {
-        return Err(FerricError::General(format!(
-            "{nelec} electrons cannot have multiplicity {}",
-            mol.multiplicity
-        )));
-    }
-    let nocc = [
-        ((nelec + two_s) / 2) as usize,
-        ((nelec - two_s) / 2) as usize,
+    let nmo = [
+        retained_mo_count(scf.mos_a())?,
+        retained_mo_count(scf.mos_b())?,
     ];
-    let mos = [scf.mos_a(), scf.mos_b()];
-    let mut nmo = [0usize; 2];
-    for s in 0..2 {
-        let c = mos[s];
-        nmo[s] = ferric_core::orbitals::retained_mo_count(c)?;
-        if nocc[s] > nmo[s] {
-            return Err(FerricError::General(format!(
-                "{} occupied orbitals of spin {s} but only {} retained MOs",
-                nocc[s], nmo[s]
-            )));
-        }
-    }
-    Ok((nocc, nmo))
+    OrbitalSpaces::unrestricted(mol, nmo, frozen_core)
 }
 
 /// One kind of dressed RI block.
@@ -259,24 +241,20 @@ pub(crate) struct SpinSpace {
 }
 
 impl SpinSpace {
-    /// From the counts of [`spin_counts`], freezing `frozen` orbitals per spin.
-    pub(crate) fn new(
-        scf: &ScfResult,
-        frozen: usize,
-        nocc: [usize; 2],
-        nmo: [usize; 2],
-    ) -> Result<Self, FerricError> {
-        let mos = [scf.mos_a(), scf.mos_b()];
-        let eps = [scf.eps_a(), scf.eps_b()];
-        let cols =
-            |s: usize, p0: usize, p1: usize| mos[s].slice(ndarray::s![.., p0..p1]).to_owned();
+    /// The orbitals and energies of `scf` in both spins of `spaces`.
+    pub(crate) fn new(scf: &ScfResult, spaces: &OrbitalSpaces) -> Result<Self, FerricError> {
+        let [a, b] = spaces.alpha_beta()?;
+        let (occ_a, vir_a) = a.active_blocks(scf.mos_a())?;
+        let (occ_b, vir_b) = b.active_blocks(scf.mos_b())?;
+        let (eo_a, ev_a) = a.active_energies(scf.eps_a());
+        let (eo_b, ev_b) = b.active_energies(scf.eps_b());
         Ok(Self {
-            no: [active_occ(nocc[0], frozen)?, active_occ(nocc[1], frozen)?],
-            nv: [nmo[0] - nocc[0], nmo[1] - nocc[1]],
-            eo: std::array::from_fn(|s| eps[s][frozen..nocc[s]].to_vec()),
-            ev: std::array::from_fn(|s| eps[s][nocc[s]..nmo[s]].to_vec()),
-            occ: std::array::from_fn(|s| cols(s, frozen, nocc[s])),
-            vir: std::array::from_fn(|s| cols(s, nocc[s], nmo[s])),
+            no: [a.nocc, b.nocc],
+            nv: [a.nvir, b.nvir],
+            eo: [eo_a.to_vec(), eo_b.to_vec()],
+            ev: [ev_a.to_vec(), ev_b.to_vec()],
+            occ: [occ_a, occ_b],
+            vir: [vir_a, vir_b],
         })
     }
 
@@ -309,7 +287,7 @@ impl URiBlocks {
     ///
     /// # Errors
     ///
-    /// See [`uhf_counts`]; also a frozen core larger than either occupied
+    /// See [`uhf_spaces`]; also a frozen core larger than either occupied
     /// count, and integral failures.
     pub fn build(
         mol: &Molecule,
@@ -323,7 +301,7 @@ impl URiBlocks {
     }
 
     /// [`build`](Self::build) with the AO tensor at the tier the method's
-    /// plan chose ([`ferric_mp2::mo_transform::plan_ao_tensor`]).
+    /// plan chose ([`ferric_mo::mo_transform::plan_ao_tensor`]).
     pub fn build_with(
         mol: &Molecule,
         obs: &PreparedBasis,
@@ -333,8 +311,7 @@ impl URiBlocks {
         frozen_core: usize,
         ao: AoTier,
     ) -> Result<Self, FerricError> {
-        let (nocc, nmo) = uhf_counts(mol, scf)?;
-        let space = SpinSpace::new(scf, frozen_core, nocc, nmo)?;
+        let space = SpinSpace::new(scf, &uhf_spaces(mol, scf, frozen_core)?)?;
         let ri = DressedRi::with_tier(op, obs, dfbs, ao)?;
         let mut blocks = space
             .ri_blocks(ri, &[RiBlock::Ov, RiBlock::Oo, RiBlock::Vv])?
@@ -1302,7 +1279,7 @@ pub fn check_ladder_setting(ladder: CcsdLadder) -> Result<(), FerricError> {
 ///
 /// # Errors
 ///
-/// A non-UHF or unconverged reference ([`uhf_counts`]), a ladder setting
+/// A non-UHF or unconverged reference ([`uhf_spaces`]), a ladder setting
 /// ([`check_ladder_setting`]), a memory plan over budget ([`u_ccsd_plan`],
 /// before any integral is built), or `FerricError::Convergence` after
 /// `cfg.max_iter` iterations.
@@ -1316,12 +1293,9 @@ pub fn u_ccsd(
 ) -> Result<UCcsdResult, FerricError> {
     ferric_scf::occupations::check_perturbative_reference(mol, scf, cfg.frozen_core, "UCCSD")?;
     check_ladder_setting(cfg.ladder)?;
-    let (nocc, nmo) = uhf_counts(mol, scf)?;
-    let no = [
-        active_occ(nocc[0], cfg.frozen_core)?,
-        active_occ(nocc[1], cfg.frozen_core)?,
-    ];
-    let nv = [nmo[0] - nocc[0], nmo[1] - nocc[1]];
+    let spaces = uhf_spaces(mol, scf, cfg.frozen_core)?;
+    let [a, b] = spaces.alpha_beta()?;
+    let (no, nv) = ([a.nocc, b.nocc], [a.nvir, b.nvir]);
     let shape = UCcsdShape {
         no,
         nv,

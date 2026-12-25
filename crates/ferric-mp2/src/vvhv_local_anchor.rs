@@ -382,7 +382,7 @@ fn purified_valence_start_reaches_the_same_space_and_boys_maximum() {
 /// coarse screen (1e-2) is seen (functional lower by > 1e-10 relative).
 #[test]
 fn screened_boys_is_boys_in_the_trivial_limit_and_screens_safely() {
-    use crate::boys::boys_localize;
+    use ferric_mo::boys::boys_localize;
     let su = setup("alkane_8.xyz");
     let c = su.rhf.mos_r().slice(ndarray::s![.., ..su.nocc]).to_owned();
     let dip = ferric_integrals::oneelectron::dipole(&su.obs, [0.0; 3]).unwrap();

@@ -92,16 +92,13 @@ impl SpinOrbitals<'_> {
     }
     /// Every occupied orbital, frozen core included.
     fn c_occ_all(&self) -> Array2<f64> {
-        self.c.slice(s![.., ..self.orb.nocc_total]).to_owned()
+        self.orb.all_occupied().columns(self.c).to_owned()
     }
     fn c_occ_active(&self) -> Array2<f64> {
-        let o = self.orb;
-        self.c
-            .slice(s![.., o.first_occ..o.first_occ + o.nocc])
-            .to_owned()
+        self.orb.active_occupied().columns(self.c).to_owned()
     }
     fn c_vir(&self) -> Array2<f64> {
-        self.c.slice(s![.., self.orb.nocc_total..]).to_owned()
+        self.orb.virtuals().columns(self.c).to_owned()
     }
     fn to_ao(&self, m: &Array2<f64>) -> Array2<f64> {
         with_blas_threads(opt_in_blas_threads(), || self.c.dot(m).dot(&self.c.t()))
@@ -874,7 +871,7 @@ fn u_term_parts(
     // The per-spin energy weights, held to the RI response at the end.
     let naux = amps.inter_a.naux;
     let ov = |o: &OrbitalSpace| o.nocc * o.nvir;
-    let _x_charge = crate::rimp2::charge_mo_side(
+    let _x_charge = ferric_mo::ov_store::charge_mo_side(
         "U-RI-MP2 gradient x^α/x^β",
         naux.saturating_mul(ov(&spins[0].orb) + ov(&spins[1].orb))
             .saturating_mul(8),

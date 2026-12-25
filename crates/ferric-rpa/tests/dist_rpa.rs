@@ -13,7 +13,7 @@ use ferric_core::rank_agree::inject_fault_for_test;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::rimp2::compute_rpa_intermediates;
+use ferric_mo::intermediates::compute_rpa_intermediates;
 use ferric_rpa::dist_rpa::{
     ring_drpa_energy, run_pdep_rpa_energy_mpi, DistRpaEnergy, RingRun, BUILD_VOTE, PLAN_VOTE,
 };

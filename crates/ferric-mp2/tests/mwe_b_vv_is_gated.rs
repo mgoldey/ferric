@@ -63,7 +63,7 @@
 //! by reading it, not by test, and that is stated here rather than left for
 //! someone to assume.
 
-use ferric_mp2::rimp2::mo_side_alloc_bytes;
+use ferric_mo::ov_store::mo_side_alloc_bytes;
 
 const NAUX: usize = 1512;
 const NOCC: usize = 21;

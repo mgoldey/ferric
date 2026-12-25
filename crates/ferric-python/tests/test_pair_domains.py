@@ -1,4 +1,4 @@
-"""`PairIndex` and `pair_domains` (`ferric_mp2::pair_domains`) against explicit
+"""`PairIndex` and `pair_domains` (`ferric_mo::pair_domains`) against explicit
 numpy distance tables."""
 
 from __future__ import annotations

@@ -290,6 +290,27 @@ impl OrbitalSpace {
         Ok(Self::new(nocc, nvir, nocc_total, frozen_core))
     }
 
+    /// The space of the closed-shell molecule `mol` with `nmo` orbitals (see
+    /// [`Self::checked`] for what `nmo` must be).
+    ///
+    /// # Errors
+    ///
+    /// An odd electron count, and the errors of [`Self::checked`].
+    pub fn of_closed_shell(
+        mol: &Molecule,
+        nmo: usize,
+        frozen_core: usize,
+    ) -> Result<Self, FerricError> {
+        let nelec = mol.nelec();
+        if nelec < 0 || nelec % 2 != 0 {
+            return Err(FerricError::General(format!(
+                "a closed-shell reference needs an even, non-negative electron count; this \
+                 molecule has {nelec}"
+            )));
+        }
+        Self::checked((nelec / 2) as usize, nmo, frozen_core)
+    }
+
     /// Number of frozen occupied orbitals.
     #[inline]
     pub fn frozen_core(&self) -> usize {
@@ -342,6 +363,15 @@ impl OrbitalSpace {
             self.active_occupied().columns(c).to_owned(),
             self.virtuals().columns(c).to_owned(),
         ))
+    }
+
+    /// The active occupied and the virtual entries of the full
+    /// orbital-energy list `eps`. Panics when `eps` is shorter.
+    pub fn active_energies<'a>(&self, eps: &'a [f64]) -> (&'a [f64], &'a [f64]) {
+        (
+            self.active_occupied().energies(eps),
+            self.virtuals().energies(eps),
+        )
     }
 
     /// Number of occupied-virtual pairs (`nocc * nvir`) — the dimension of the
@@ -404,15 +434,8 @@ impl OrbitalSpaces {
     ///
     /// An odd electron count, and the errors of [`OrbitalSpace::checked`].
     pub fn restricted(mol: &Molecule, nmo: usize, frozen_core: usize) -> Result<Self, FerricError> {
-        let nelec = mol.nelec();
-        if nelec < 0 || nelec % 2 != 0 {
-            return Err(FerricError::General(format!(
-                "a closed-shell reference needs an even, non-negative electron count; this \
-                 molecule has {nelec}"
-            )));
-        }
         Ok(Self {
-            alpha: OrbitalSpace::checked((nelec / 2) as usize, nmo, frozen_core)?,
+            alpha: OrbitalSpace::of_closed_shell(mol, nmo, frozen_core)?,
             beta: None,
         })
     }
@@ -524,6 +547,23 @@ mod tests {
         let mut mismatched = radical;
         mismatched.multiplicity = 1;
         assert!(spin_occupations(&mismatched).is_err());
+    }
+
+    /// The one-space constructor agrees with the closed-shell spaces, and the
+    /// energies follow the windows and stop before the padding.
+    #[test]
+    fn a_closed_shell_space_and_its_energies() {
+        let water = molecule("3\n\nO 0 0 0\nH 0 0 1\nH 0 1 0\n", 0, 1);
+        let space = OrbitalSpace::of_closed_shell(&water, 7, 1).unwrap();
+        let spaces = OrbitalSpaces::restricted(&water, 7, 1).unwrap();
+        assert_eq!(&space, spaces.closed_shell().unwrap());
+        let mut eps: Vec<f64> = (0..7).map(f64::from).collect();
+        eps.push(PADDED_ORBITAL_ENERGY);
+        let (occ, vir) = space.active_energies(&eps);
+        assert_eq!((occ, vir), (&eps[1..5], &eps[5..7]));
+        assert!(OrbitalSpace::of_closed_shell(&water, 7, 6).is_err());
+        let cation = molecule("3\n\nO 0 0 0\nH 0 0 1\nH 0 1 0\n", 1, 2);
+        assert!(OrbitalSpace::of_closed_shell(&cation, 7, 0).is_err());
     }
 
     fn padded_example() -> Array2<f64> {

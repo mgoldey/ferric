@@ -32,11 +32,11 @@ use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mo::metric::metric_inverse_sqrt;
 use ferric_mp2::lmp2_amplitude::{
     assemble_basis, assemble_ragged_direct_aux, build_vvhv, hylleraas_energy, AmplitudeLmp2Config,
 };
 use ferric_mp2::ragged::{solve_ragged, Ragged};
-use ferric_mp2::rimp2::metric_inverse_sqrt;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 

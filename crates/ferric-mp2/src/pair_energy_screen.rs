@@ -2,7 +2,7 @@
 //!
 //! # The problem with the distance criterion
 //!
-//! [`crate::pair_domains::build_pair_domains`] screens on the raw Boys-center
+//! [`ferric_mo::pair_domains::build_pair_domains`] screens on the raw Boys-center
 //! separation, in **Bohr**. That is a length, and a length is not comparable across
 //! systems: a fixed Bohr cutoff is inert until it drops below the molecule's own
 //! extent, at which point it removes a large block of pairs at once. MEASURED on
@@ -40,20 +40,20 @@
 //! # Exactness
 //!
 //! `t_cut_pairs = 0.0` retains every pair (the test is `|e_ij| >= t`, and
-//! `|e_ij| >= 0` always holds), so the resulting [`crate::pair_domains::PairDomains`] is
-//! [`crate::pair_domains::PairDomains::is_complete`] and every downstream consumer — DLPNO-MP2,
+//! `|e_ij| >= 0` always holds), so the resulting [`ferric_mo::pair_domains::PairDomains`] is
+//! [`ferric_mo::pair_domains::PairDomains::is_complete`] and every downstream consumer — DLPNO-MP2,
 //! DLPNO-CCSD, DLPNO-CCSD(T), LinLCCD — is unchanged. That is the load-bearing
 //! guarantee and `zero_threshold_retains_every_pair` tests it first.
 //!
 //! # What this module does NOT claim
 //!
-//! It builds the same [`crate::pair_domains::PairDomains`] type the distance screen builds, so the
+//! It builds the same [`ferric_mo::pair_domains::PairDomains`] type the distance screen builds, so the
 //! *coupling* screen is still geometric (pair-centroid distance). Only the pair
 //! list itself is energy-screened. See `crates/ferric-mp2/tests/pair_screen_criteria.rs`
 //! for the head-to-head measurement of the two pair criteria.
 
-use crate::pair_domains::PairDomains;
 use ferric_core::FerricError;
+use ferric_mo::pair_domains::PairDomains;
 use ndarray::{Array2, ArrayView2};
 
 /// Per-pair estimated correlation energies over the *unique* `i <= j` pair list.
@@ -186,7 +186,7 @@ pub fn estimate_pair_energies(
 /// carry the bulk of the correlation energy, and dropping them is not a locality
 /// approximation but an error.
 ///
-/// The returned value is the same [`crate::pair_domains::PairDomains`] the distance screen produces, so
+/// The returned value is the same [`ferric_mo::pair_domains::PairDomains`] the distance screen produces, so
 /// every existing consumer works unchanged. The `coupling_cutoff_bohr` screen is
 /// still geometric — only the *pair list* criterion is replaced.
 ///
@@ -196,7 +196,7 @@ pub fn estimate_pair_energies(
 /// # Exactness
 ///
 /// `t_cut_pairs = 0.0` (with an infinite coupling cutoff) retains everything and the
-/// result is [`crate::pair_domains::PairDomains::is_complete`], so downstream energies are unchanged.
+/// result is [`ferric_mo::pair_domains::PairDomains::is_complete`], so downstream energies are unchanged.
 ///
 /// # Errors
 ///

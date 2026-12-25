@@ -1,10 +1,10 @@
 //! `ri_ov_pair_blocks(b_left, nvir_left, ...)`: the RI pair blocks
 //! `g_i[a, (j − j₀(i))·nvir_r + b] = Σ_P B_i[P,a] B_j[P,b]` through the
-//! production occupied-panel pair loop ([`ferric_mp2::mo_factors::ov_pair_loop`])
+//! production occupied-panel pair loop ([`ferric_mo::mo_factors::ov_pair_loop`])
 //! at any panel height and storage tier, for prototyping RI pair methods
 //! (MP2 flavors, pair energies, SOS/SCS variants) in numpy on the same loop
 //! the drivers run. `minus_left` / `minus_right` subtract a second factor's
-//! blocks ([`ferric_mp2::mo_factors::ov_pair_loop_signed`]).
+//! blocks ([`ferric_mo::mo_factors::ov_pair_loop_signed`]).
 //!
 //! `u_rpa_trace_log_summands(b, energies, freqs, ...)`: the per-frequency
 //! summands of the open-shell dRPA over the same occupied panels, and
@@ -13,7 +13,7 @@
 
 use super::make_err;
 use super::store::parse_tier;
-use ferric_mp2::mo_factors::{ov_pair_loop_signed, PairFactors};
+use ferric_mo::mo_factors::{ov_pair_loop_signed, PairFactors};
 use ferric_mp2::u_rimp2::SpinPanels;
 use ferric_rpa::u_b_ov_store as ubov;
 use ferric_tensors::store::{Panels, Residency};

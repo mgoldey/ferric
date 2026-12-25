@@ -12,16 +12,13 @@
 //! dense spin-orbital contraction (`tests/common/spin_orbital_mp3.rs`).
 
 use crate::opmp3_closed_shell::cs_mp3_energies;
-use crate::rimp2::active_occ;
 use crate::u_mp3::UMp3SpinReference;
 use ferric_core::mol::Molecule;
-use ferric_core::orbitals::active_vir;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
-use ndarray::s;
 
 /// Energies of a closed-shell MP3 calculation.
 #[derive(Debug, Clone)]
@@ -90,16 +87,13 @@ pub fn mp3_energy(
     memory_budget_bytes: Option<usize>,
 ) -> Result<Mp3Result, FerricError> {
     ferric_scf::occupations::check_perturbative_reference(mol, rhf, frozen_core, "MP3")?;
-    let nocc = mol.nelec() as usize / 2;
-    active_occ(nocc, frozen_core)?;
-    let c = rhf.mos_r();
     // The orbitals the SCF retained (not the lindep-padded zero columns).
-    let nmo = nocc + active_vir(c, nocc)?;
-    let mos = c.slice(s![.., ..nmo]).to_owned();
+    let space = rhf.closed_shell_space(mol, frozen_core)?;
+    let mos = ferric_core::orbitals::leading_columns(rhf.mos_r(), space.nmo());
     let spin = UMp3SpinReference {
         mos: &mos,
         eps: rhf.eps_r(),
-        nocc,
+        nocc: space.nocc_total,
     };
     let r = cs_mp3_energies(obs, dfbs, op, spin, frozen_core, memory_budget_bytes)?;
     let (e_mp2, e_mp3) = (r.e2.total(), r.e3.total());

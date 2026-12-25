@@ -162,14 +162,14 @@ $$ M^{\mathsf T}M = L^{-\mathsf T}L^{-1} = (LL^{\mathsf T})^{-1} = V^{-1}. \chec
 
 One factorization ($N_{\mathrm{aux}}^3/3$ flops) replaces an
 eigendecomposition. In the code it is
-`ferric-mp2/src/rimp2.rs::cholesky_inverse_sqrt`: a LAPACK Cholesky
+`ferric-mo/src/metric.rs::cholesky_inverse_sqrt`: a LAPACK Cholesky
 factorization $V = LL^{\mathsf T}$ (lower triangle), then the LAPACK
 triangular inverse that gives $L^{-1}$
 (`ferric-core/src/linalg.rs::cholesky_inverse_lower`, `dpotrf` then `dtrtri`;
 0.4 s for the 4060-function cc-pVDZ-RI metric of C48H98 at 4 threads). The
 comment says why $L^{-1}$ is enough:
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::cholesky_inverse_sqrt -->
+<!-- excerpt: ferric-mo/src/metric.rs::cholesky_inverse_sqrt -->
 ```rust
 // V^{-1/2} = L^{-1}, so that B = L^{-1} (Q|ia) and B^T B = (ia|P) V^{-1} (Q|jb).
 with_blas_threads(opt_in_blas_threads(), || {
@@ -184,9 +184,9 @@ quietly fitting with a broken metric.
 
 The long-range erf operator (chapter @sec:operators) gives a metric that
 loses rank in a Coulomb-fitted auxiliary basis. For it,
-`ferric-mp2/src/rimp2.rs::metric_inverse_sqrt` switches to an
+`ferric-mo/src/metric.rs::metric_inverse_sqrt` switches to an
 eigendecomposition that drops the tiny eigenvalues
-(`ferric-mp2/src/rimp2.rs::eigh_inverse_sqrt`). Using that path for the
+(`ferric-mo/src/metric.rs::eigh_inverse_sqrt`). Using that path for the
 Coulomb metric would hide exactly the errors the Cholesky check catches.
 A terf metric is refused with an error: the terf kernel is not positive
 definite, so its metric is indefinite and has no inverse square root, and a
@@ -204,9 +204,9 @@ terf interaction is formed instead as Coulomb RI minus terfc RI.
 > | Proof | `scripts/mp2_variant_identities.py`, claim 8 (also: the residual is orthogonal to every $\chi_P$, and the diagonal error is not negative) |
 > | Negative control | a metric in a second operator must break the identity; the runner replaces $V$ by the overlap $\chi^{\mathsf T}\chi$ in the residual and requires the claim to fail |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/rimp2.rs::cholesky_inverse_sqrt` |
+> | Code | `ferric-mo/src/metric.rs::cholesky_inverse_sqrt` |
 >
-> <!-- verified: id=df.quadratic-error; script=scripts/mp2_variant_identities.py; claim=8; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/rimp2.rs::cholesky_inverse_sqrt; registry=ri-mp2 -->
+> <!-- verified: id=df.quadratic-error; script=scripts/mp2_variant_identities.py; claim=8; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/metric.rs::cholesky_inverse_sqrt; registry=ri-mp2 -->
 
 Why is it quadratic? The fitted density is the projection of
 $\phi_i\phi_a$ onto the auxiliary space in the Coulomb inner product
@@ -234,8 +234,8 @@ are called $O$, $V$, $N$ and $X$.
 
 | Step | Quantity | Cost | Function |
 |---|---|---|---|
-| 1 | $V_{PQ} = (P\vert Q)$, then $M$ | $N_{\mathrm{aux}}^3$ | `ferric-integrals/src/threeindex.rs::coulomb_metric_2c`, `ferric-mp2/src/rimp2.rs::metric_inverse_sqrt` |
-| 2 | $(P\vert ia) = \sum_{\mu\nu} C_{\mu i}\,(P\vert \mu\nu)\,C_{\nu a}$ | $N_{\mathrm{aux}} N^2 n_o + N_{\mathrm{aux}} N n_o n_v$ | `ferric-mp2/src/rimp2.rs::stream_dressed_mo_band` |
+| 1 | $V_{PQ} = (P\vert Q)$, then $M$ | $N_{\mathrm{aux}}^3$ | `ferric-integrals/src/threeindex.rs::coulomb_metric_2c`, `ferric-mo/src/metric.rs::metric_inverse_sqrt` |
+| 2 | $(P\vert ia) = \sum_{\mu\nu} C_{\mu i}\,(P\vert \mu\nu)\,C_{\nu a}$ | $N_{\mathrm{aux}} N^2 n_o + N_{\mathrm{aux}} N n_o n_v$ | `ferric-mo/src/mo_stream.rs::stream_dressed_mo_band` |
 | 3 | $B^P_{ia} = \sum_Q M_{PQ}\,(Q\vert ia)$ | $N_{\mathrm{aux}}^2 n_o n_v$ | same function, same pass |
 | 4 | $(ia\vert jb) = \sum_P B^P_{ia}B^P_{jb}$ and the energy | $\tfrac12 n_o(n_o+1)\,n_v^2 N_{\mathrm{aux}}$ | `ferric-mp2/src/rimp2.rs::spin_components_cpu_at_width` (the GEMM), `ferric-mp2/src/rimp2.rs::pair_partial` (the pair loop), `ferric-mp2/src/rimp2.rs::pair_energy` |
 
@@ -432,7 +432,7 @@ bit of the energy (@sec:streaming-transform-reproducibility).
 | $M$, $V$ | $N_{\mathrm{aux}}^2$ each | whole energy evaluation |
 
 The raw AO tensor is the largest entry: $n_o + n_v \le N$, so
-$n_o n_v \le N^2/4$. The budget is resolved once by `ferric-mp2/src/rimp2.rs::eri3_budget_bytes`.
+$n_o n_v \le N^2/4$. The budget is resolved once by `ferric-mo/src/mo_stream.rs::eri3_budget_bytes`.
 `ferric-mp2/src/rimp2.rs::check_mo_side_alloc` refuses a run whose $B_{ov}$
 and one $G^{(i)}$ block cannot fit, before the AO tensor and $B_{ov}$ are
 allocated. What the budget leaves above that floor sets how many $G^{(i)}$

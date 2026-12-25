@@ -56,7 +56,7 @@ use crate::gradient::integral_response_gradient_3c2c;
 use crate::oo_rimp2::{
     build_mp2_density, compute_t2, BFullSource, DensityJk, OoRiMp2Result, JK_THRESH,
 };
-use crate::rimp2::{active_occ, cholesky_inverse_sqrt, Mp2Intermediates};
+use crate::rimp2::Mp2Intermediates;
 use crate::zvector::{
     build_imat_ri_panels, build_x_ov, imat_width, x_ov_width, IMAT_ROW_BLOCK, IMAT_WIDTH,
     X_OV_WIDTH,
@@ -70,6 +70,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex;
+use ferric_mo::metric::cholesky_inverse_sqrt;
 use ferric_scf::gradient::{ecp_gradient, oneelectron_gradient, overlap_deriv_contract};
 use ferric_scf::response_jk::ResponseJk;
 use ferric_scf::screening::SchwarzBounds;
@@ -127,12 +128,14 @@ pub fn oo_ri_mp2_gradient(
     // The retained MOs: a zero column has F_mo = 0, and re-diagonalising the
     // virtual block with it would put a false virtual at 0 Ha in t2.
     let mos = &*retained_mos(&result.mos)?;
-    let nocc_total = (mol.nelec() / 2) as usize;
-    let nocc = active_occ(nocc_total, frozen_core)?;
-    let first_occ = frozen_core;
+    let OrbitalSpace {
+        nocc,
+        nvir,
+        nocc_total,
+        first_occ,
+    } = OrbitalSpace::of_closed_shell(mol, mos.ncols(), frozen_core)?;
     let naux = dfbs.nbasis();
     let nmo = mos.ncols();
-    let nvir = nmo - nocc_total;
     let mut acc = PhaseAccumulator::new().report_on_drop("OO-RI-MP2 gradient");
 
     ferric_scf::incore_jk::lend_store(bounds);
@@ -166,7 +169,8 @@ pub fn oo_ri_mp2_gradient(
         .saturating_mul(nov)
         .saturating_add(naux.saturating_mul(nov).saturating_mul(3))
         .saturating_mul(8);
-    let _planes = crate::rimp2::charge_mo_side("OO-RI-MP2 gradient t2, b_ov and x_ov", beside)?;
+    let _planes =
+        ferric_mo::ov_store::charge_mo_side("OO-RI-MP2 gradient t2, b_ov and x_ov", beside)?;
     let (source, mut placed) = BFullSource::build_with_b_full(
         (obs, dfbs, op),
         None,
@@ -176,7 +180,7 @@ pub fn oo_ri_mp2_gradient(
     )?;
     let mut b_full = source.panels(c, &placed.residency)?;
     source.release_after_build(&mut placed);
-    let b_ov = crate::mo_factors::panel_block(
+    let b_ov = ferric_mo::mo_factors::panel_block(
         &mut b_full,
         nmo,
         (first_occ, nocc_total),

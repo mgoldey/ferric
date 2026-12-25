@@ -95,9 +95,8 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::with_blas_threads;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::DressedRi;
-use ferric_mp2::rimp2::active_occ;
-use ferric_mp2::spinorbital::{asym_phys, ri_ov_oo_vv, transpose_b};
+use ferric_mo::mo_transform::DressedRi;
+use ferric_mo::spinorbital::{asym_phys, ri_ov_oo_vv, transpose_b};
 use ferric_scf::ScfResult;
 use ferric_tensors::einsum;
 #[cfg(test)]
@@ -450,10 +449,8 @@ pub fn ccsd_t(
         .ok_or_else(|| FerricError::General("CCSD(T) requires T1 amplitudes".into()))?;
 
     crate::helpers::require_hf_reference(rhf, "spin-orbital CCSD(T) (run solve_rhf)")?;
-    let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
-    let first_occ = cfg.frozen_core;
-    let no = active_occ(nocc_total, first_occ)?;
-    let nv = nmo - nocc_total; // spatial virtual
+    let space = crate::helpers::closed_shell_space(mol, rhf, cfg.frozen_core)?;
+    let (no, nv) = (space.nocc, space.nvir);
     let (no2, nv2) = (2 * no, 2 * nv);
 
     // No valid i<j<k triple unless there are ≥3 occupied spin-orbitals AND
@@ -510,10 +507,8 @@ pub fn ccsd_t(
         floor,
     )?;
 
-    let eps = rhf.eps_r();
-    let c = rhf.mos_r();
-    let c_occ = c.slice(ndarray::s![.., first_occ..nocc_total]).to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..nmo]).to_owned();
+    let (eps_occ, eps_vir) = space.active_energies(rhf.eps_r());
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
 
     // Dressed RI 3-index MO blocks (same construction as the CCSD driver).
     let ri = DressedRi::new(op, obs, dfbs)?;
@@ -546,12 +541,12 @@ pub fn ccsd_t(
     let mut eo = vec![0.0f64; no2];
     let mut ev = vec![0.0f64; nv2];
     for i in 0..no {
-        eo[2 * i] = eps[first_occ + i];
-        eo[2 * i + 1] = eps[first_occ + i];
+        eo[2 * i] = eps_occ[i];
+        eo[2 * i + 1] = eps_occ[i];
     }
     for a in 0..nv {
-        ev[2 * a] = eps[nocc_total + a];
-        ev[2 * a + 1] = eps[nocc_total + a];
+        ev[2 * a] = eps_vir[a];
+        ev[2 * a + 1] = eps_vir[a];
     }
 
     // --- T1 / T2 as plain ArrayD (dyn-dim) for the slicing helpers above. ---

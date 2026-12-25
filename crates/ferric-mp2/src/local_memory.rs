@@ -34,6 +34,7 @@
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::BudgetResolution;
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::FerricError;
 use ferric_scf::ScfResult;
 
@@ -59,42 +60,31 @@ impl LocalShapes {
         naux: usize,
         frozen_core: usize,
     ) -> Result<Self, FerricError> {
-        let nocc = closed_shell_nocc(mol)?;
+        let space = OrbitalSpace::of_closed_shell(mol, nbas, frozen_core)?;
         Ok(Self {
             nbas,
             naux,
-            no: crate::rimp2::active_occ(nocc, frozen_core)?,
-            nv: nbas.saturating_sub(nocc),
+            no: space.nocc,
+            nv: space.nvir,
         })
     }
 
     /// After the SCF: the virtuals the closed-shell reference `rhf` retains
-    /// ([`ferric_core::orbitals::active_vir`]).
+    /// ([`ScfResult::closed_shell_space`]).
     pub fn of_reference(
         mol: &Molecule,
         rhf: &ScfResult,
         naux: usize,
         frozen_core: usize,
     ) -> Result<Self, FerricError> {
-        let nocc = closed_shell_nocc(mol)?;
+        let space = rhf.closed_shell_space(mol, frozen_core)?;
         Ok(Self {
             nbas: rhf.mos_alpha.nrows(),
             naux,
-            no: crate::rimp2::active_occ(nocc, frozen_core)?,
-            nv: ferric_core::orbitals::active_vir(&rhf.mos_alpha, nocc)?,
+            no: space.nocc,
+            nv: space.nvir,
         })
     }
-}
-
-fn closed_shell_nocc(mol: &Molecule) -> Result<usize, FerricError> {
-    let nelec = mol.nelec();
-    if nelec < 0 || nelec % 2 != 0 {
-        return Err(FerricError::General(format!(
-            "a local correlation method needs a closed-shell molecule; this one has {nelec} \
-             electrons"
-        )));
-    }
-    Ok((nelec / 2) as usize)
 }
 
 /// The integral planes a local route shares with every other method on it.

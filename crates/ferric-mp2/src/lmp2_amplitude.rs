@@ -83,15 +83,15 @@ use ferric_integrals::oneelectron::{dipole, overlap, r2_moment};
 use ferric_integrals::operator::Operator;
 use ferric_scf::result::ScfResult;
 
-use crate::boys::boys_localize_checked;
 use crate::ragged::{
     check_swap_closed, lanczos_kappa, matvec_indexed, matvec_planned, pair_blocks_screened,
     solve_ragged_stored_steered, BudgetedSolve, MatvecPath, PairBlock, Ragged, SolvePlan,
 };
-use crate::rimp2::{
-    active_occ, eri3_budget_bytes, eri3_mo_ov_blocked, metric_inverse_sqrt, ri_mp2, RiMp2Config,
-};
+use crate::rimp2::{ri_mp2, RiMp2Config};
 use ferric_integrals::threeindex::coulomb_metric_2c;
+use ferric_mo::boys::boys_localize_checked;
+use ferric_mo::metric::metric_inverse_sqrt;
+use ferric_mo::mo_stream::{eri3_budget_bytes, eri3_mo_ov_blocked};
 
 /// The default PCG relative-residual target of local MP2. The Hylleraas
 /// energy's solver error is second order in the residual, so this is enough
@@ -265,17 +265,17 @@ pub struct AmplitudeLmp2Config {
     /// user turns it off.
     pub fock_screen: Option<f64>,
     /// λ of the λ-Boys occupied localization (Bohr²/Ha²,
-    /// [`crate::boys::lambda_boys_localize_checked`]): Boys plus
+    /// [`ferric_mo::boys::lambda_boys_localize_checked`]): Boys plus
     /// `λ Σ_i F_ii²`, started from the converged Boys orbitals. `0.0` is
-    /// plain Boys, bit for bit. Default [`crate::boys::LAMBDA_BOYS_DEFAULT`]
+    /// plain Boys, bit for bit. Default [`ferric_mo::boys::LAMBDA_BOYS_DEFAULT`]
     /// for local MP2; the dRPA / LinLCCD / rCCD drivers build this struct
     /// with [`AmplitudeLmp2Config::plain_boys`] (`0.0`). Invisible at ε = 0 (the energy is invariant under
     /// occupied rotations); at finite ε it changes the mask.
     pub lambda_boys: f64,
     /// How the λ-Boys optimiser runs (Jacobi sweeps, then Newton;
-    /// [`crate::boys::LambdaBoysSolver`]). Default and production:
-    /// [`crate::boys::LAMBDA_BOYS_SOLVER`]. Unused at `lambda_boys = 0`.
-    pub lambda_boys_solver: crate::boys::LambdaBoysSolver,
+    /// [`ferric_mo::boys::LambdaBoysSolver`]). Default and production:
+    /// [`ferric_mo::boys::LAMBDA_BOYS_SOLVER`]. Unused at `lambda_boys = 0`.
+    pub lambda_boys_solver: ferric_mo::boys::LambdaBoysSolver,
     /// Compute the Hylleraas mask certificate
     /// ([`crate::lmp2_mask_certificate`]) after the solve: an interval
     /// on the error of the amplitude mask for the integrals solved. In-core
@@ -331,8 +331,8 @@ impl Default for AmplitudeLmp2Config {
             fvv_sparse_rho: 0.0,
             virtual_space: crate::vvhv_local::VirtualSpace::Dense,
             fock_screen: None,
-            lambda_boys: crate::boys::LAMBDA_BOYS_DEFAULT,
-            lambda_boys_solver: crate::boys::LAMBDA_BOYS_SOLVER,
+            lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
+            lambda_boys_solver: ferric_mo::boys::LAMBDA_BOYS_SOLVER,
             mask_certificate: false,
             mask_certificate_tau: None,
         }
@@ -341,8 +341,8 @@ impl Default for AmplitudeLmp2Config {
 
 impl AmplitudeLmp2Config {
     /// [`Self::lambda_boys`] with [`Self::lambda_boys_solver`].
-    pub fn lambda_boys_spec(&self) -> crate::boys::LambdaBoysSpec {
-        crate::boys::LambdaBoysSpec {
+    pub fn lambda_boys_spec(&self) -> ferric_mo::boys::LambdaBoysSpec {
+        ferric_mo::boys::LambdaBoysSpec {
             lambda: self.lambda_boys,
             solver: self.lambda_boys_solver,
         }
@@ -365,7 +365,7 @@ impl AmplitudeLmp2Config {
     /// every benchmark run when no model key is given. `eps`, `frozen_core`
     /// and the 3-index budget come from the caller; the Fock-propagated
     /// screen is on at κ = [`FOCK_SCREEN_KAPPA_DEFAULT`], the occupieds are
-    /// λ-Boys at [`crate::boys::LAMBDA_BOYS_DEFAULT`], the virtual space is
+    /// λ-Boys at [`ferric_mo::boys::LAMBDA_BOYS_DEFAULT`], the virtual space is
     /// the dense VV-HV build, the pair gate is off. ([`Default`] differs: it
     /// has no Fock screen.)
     ///
@@ -381,8 +381,8 @@ impl AmplitudeLmp2Config {
             frozen_core,
             eri3_budget_bytes,
             fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
-            lambda_boys: crate::boys::LAMBDA_BOYS_DEFAULT,
-            lambda_boys_solver: crate::boys::LAMBDA_BOYS_SOLVER,
+            lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
+            lambda_boys_solver: ferric_mo::boys::LAMBDA_BOYS_SOLVER,
             virtual_space: crate::vvhv_local::VirtualSpace::Dense,
             ..Default::default()
         }
@@ -391,14 +391,14 @@ impl AmplitudeLmp2Config {
     /// The assembly configuration of the NON-MP2 members of the family
     /// (dRPA, LinLCCD, rCCD): `eps`, `frozen_core` and the 3-index budget
     /// from the caller, plain Boys occupieds (λ =
-    /// [`crate::boys::LAMBDA_BOYS_PLAIN`]; λ-Boys is the local-MP2 default
+    /// [`ferric_mo::boys::LAMBDA_BOYS_PLAIN`]; λ-Boys is the local-MP2 default
     /// only), every other field at its default.
     pub fn plain_boys(eps: f64, frozen_core: usize, eri3_budget_bytes: Option<usize>) -> Self {
         Self {
             eps,
             frozen_core,
             eri3_budget_bytes,
-            lambda_boys: crate::boys::LAMBDA_BOYS_PLAIN,
+            lambda_boys: ferric_mo::boys::LAMBDA_BOYS_PLAIN,
             ..Default::default()
         }
     }
@@ -496,7 +496,7 @@ pub struct AmplitudeLmp2Result {
     /// Which VV-HV build produced the virtual space, with its counters.
     pub virtual_space: crate::vvhv_local::VirtualSpaceReport,
     /// The occupied localization: λ, sweeps, final gradient, wall time.
-    pub lambda_boys: crate::boys::LambdaBoysReport,
+    pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
     /// The Hylleraas mask certificate, when
     /// [`AmplitudeLmp2Config::mask_certificate`] was set and it fit in memory.
     pub mask_certificate: Option<crate::lmp2_mask_certificate::MaskCertificate>,
@@ -1152,8 +1152,9 @@ fn build_vvhv_traced(
 ) -> Result<(VvHv, Vec<usize>), FerricError> {
     let s = overlap(obs);
     let nao = obs.nbasis();
-    let nocc_total = (mol.nelec() as usize) / 2;
-    let c_occ_all = rhf.mos_r().slice(s![.., ..nocc_total]).to_owned();
+    let space = rhf.closed_shell_space(mol, 0)?;
+    let nocc_total = space.nocc_total;
+    let c_occ_all = space.all_occupied().columns(rhf.mos_r()).to_owned();
 
     // valence virtuals: projected STO-3G minus the occupied span
     // The retained orbital space: with a dropped function its projector C Cᵀ
@@ -1829,7 +1830,7 @@ pub struct LocalizedBasis {
     /// Wall seconds of `localized_spaces` inside [`assemble_basis`].
     pub t_loc_s: f64,
     /// The occupied localization that produced `c_locc`.
-    pub lambda_boys: crate::boys::LambdaBoysReport,
+    pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
 }
 
 /// Everything the correlation stage needs about the LOCALIZED spaces, with
@@ -1857,7 +1858,7 @@ pub struct LocalizedSpaces {
     /// Number of localized virtual orbitals.
     pub nv: usize,
     /// The occupied localization that produced `c_locc`.
-    pub lambda_boys: crate::boys::LambdaBoysReport,
+    pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
 }
 
 /// Localized-space stage shared by all assembly paths: Boys occupieds,
@@ -1874,7 +1875,7 @@ pub fn localized_spaces(
 }
 
 /// [`localized_spaces`] with λ-Boys occupieds
-/// ([`crate::boys::lambda_boys_localize_checked`]); `lambda_boys = 0.0` is
+/// ([`ferric_mo::boys::lambda_boys_localize_checked`]); `lambda_boys = 0.0` is
 /// [`localized_spaces`] bit for bit.
 pub fn localized_spaces_lambda(
     mol: &Molecule,
@@ -1882,7 +1883,7 @@ pub fn localized_spaces_lambda(
     rhf: &ScfResult,
     frozen_core: usize,
     vvhv: &VvHv,
-    lambda_boys: impl Into<crate::boys::LambdaBoysSpec>,
+    lambda_boys: impl Into<ferric_mo::boys::LambdaBoysSpec>,
 ) -> Result<LocalizedSpaces, FerricError> {
     localized_spaces_with_fock(mol, obs, rhf, rhf.fock_r(), frozen_core, vvhv, lambda_boys)
 }
@@ -1899,7 +1900,7 @@ pub fn localized_spaces_with_fock(
     f_ao: &Array2<f64>,
     frozen_core: usize,
     vvhv: &VvHv,
-    lambda_boys: impl Into<crate::boys::LambdaBoysSpec>,
+    lambda_boys: impl Into<ferric_mo::boys::LambdaBoysSpec>,
 ) -> Result<LocalizedSpaces, FerricError> {
     localized_spaces_capped(
         mol,
@@ -1937,16 +1938,15 @@ pub(crate) fn localized_spaces_capped(
     frozen_core: usize,
     vvhv: &VvHv,
     boys_max_sweeps: usize,
-    lambda_boys: crate::boys::LambdaBoysSpec,
+    lambda_boys: ferric_mo::boys::LambdaBoysSpec,
 ) -> Result<LocalizedSpaces, FerricError> {
     // The conjugate-gradient solves need a positive orbital-energy operator.
     ferric_scf::occupations::require_gap(mol, rhf, "local correlation")?;
-    let nocc_total = (mol.nelec() as usize) / 2;
-    let no = active_occ(nocc_total, frozen_core)?;
-    let first_occ = frozen_core;
-    let c_occ_can = rhf.mos_r().slice(s![.., first_occ..nocc_total]).to_owned();
+    let active = rhf.closed_shell_space(mol, frozen_core)?.active_occupied();
+    let no = active.len();
+    let c_occ_can = active.columns(rhf.mos_r()).to_owned();
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
-    let (boys, mut lambda_report) = crate::boys::lambda_boys_localize_checked(
+    let (boys, mut lambda_report) = ferric_mo::boys::lambda_boys_localize_checked(
         &c_occ_can,
         &dip,
         f_ao,
@@ -2092,7 +2092,7 @@ pub fn assemble_localized(
     // function can take. A caller who cannot afford the dense matrix has a
     // real alternative, and refusing here with an occupancy breakdown naming
     // the plane is how they find out, rather than being OOM-killed.
-    let _j_dense_charge = crate::rimp2::charge_mo_side(
+    let _j_dense_charge = ferric_mo::ov_store::charge_mo_side(
         &format!("LMP2 j_dense (no={no}, nv={nv}; dense (no*nv)^2 localized ERI)"),
         no.saturating_mul(nv)
             .saturating_mul(no)
@@ -2678,7 +2678,7 @@ fn incore_candidates(
 
 /// `B̃ = M B` for the metric factor `M` (`MᵀM = V⁻¹`) that
 /// [`metric_inverse_sqrt`] picks for `op`: for the Cholesky operators by one
-/// triangular solve ([`crate::rimp2::cholesky_whiten`], no explicit `L⁻¹`
+/// triangular solve ([`ferric_mo::metric::cholesky_whiten`], no explicit `L⁻¹`
 /// and half the flops of the GEMM), else the symmetric eigh factor (erf).
 pub(crate) fn whiten_b(
     v2c: &Array2<f64>,
@@ -2688,7 +2688,7 @@ pub(crate) fn whiten_b(
     use ferric_integrals::operator::OperatorKind;
     match op.kind {
         OperatorKind::ErfCoulomb | OperatorKind::Terf => Ok(metric_inverse_sqrt(v2c, op)?.dot(b)),
-        _ => crate::rimp2::cholesky_whiten(v2c, b.clone()),
+        _ => ferric_mo::metric::cholesky_whiten(v2c, b.clone()),
     }
 }
 
@@ -3124,7 +3124,7 @@ fn mask_certificate_if_requested(
     }
     let t0 = std::time::Instant::now();
     let factors = 2 * lb.b_flat.len() + lb.v2c.len();
-    let _charge = crate::rimp2::charge_mo_side(
+    let _charge = ferric_mo::ov_store::charge_mo_side(
         "mask certificate inputs (ragged system, amplitudes, RI factor and its whitened copy, metric)",
         rg.heap_bytes()
             + crate::ragged::amplitude_vector_bytes(rg)
@@ -3405,7 +3405,7 @@ fn solve_count_keep(
         matvec_path: plan.path,
         timings: StageTimings::default(),
         virtual_space: crate::vvhv_local::VirtualSpaceReport::CallerSupplied,
-        lambda_boys: crate::boys::LambdaBoysReport::default(),
+        lambda_boys: ferric_mo::boys::LambdaBoysReport::default(),
         mask_certificate: None,
         mask_certificate_not_computed: None,
     };
@@ -3608,11 +3608,11 @@ mod tests {
     fn unconverged_occupied_boys_is_an_error() {
         let (mol, obs, bs, rhf) = c4_631g();
         let vvhv = build_vvhv(&mol, &obs, &bs, &rhf).unwrap();
-        let no_newton = crate::boys::LambdaBoysSpec {
+        let no_newton = ferric_mo::boys::LambdaBoysSpec {
             lambda: 0.0,
-            solver: crate::boys::LambdaBoysSolver {
+            solver: ferric_mo::boys::LambdaBoysSolver {
                 newton_iters: 0,
-                ..crate::boys::LAMBDA_BOYS_SOLVER
+                ..ferric_mo::boys::LAMBDA_BOYS_SOLVER
             },
         };
         let err = localized_spaces_capped(&mol, &obs, &rhf, rhf.fock_r(), 4, &vvhv, 1, no_newton)
@@ -3725,14 +3725,14 @@ H 4.65332561 1.15247121 -2.06186400
         let cfg = RhfConfig::default().with_energy_conv(1e-10);
         let (obs, rhf, s_ao, dip, start) = valence_start_of(&mol, &bs, &cfg);
         assert_eq!(start.ncols(), 13, "10 sigma* and 3 pi* orbitals");
-        let full = crate::boys::boys_localize(&start, &dip, 20_000);
+        let full = ferric_mo::boys::boys_localize(&start, &dip, 20_000);
         assert!(
             full.converged && full.iterations >= 8,
             "{}",
             full.iterations
         );
         let cut = full.iterations - full.iterations / 4;
-        assert!(!crate::boys::boys_localize(&start, &dip, cut).converged);
+        assert!(!ferric_mo::boys::boys_localize(&start, &dip, cut).converged);
         let newton = boys_localize_checked(&start, &dip, cut).unwrap();
         let dev = worst_matched_column(&newton.c_loc, &full.c_loc, &s_ao);
         let rel = boys_functional(&newton.c_loc, &dip) / boys_functional(&full.c_loc, &dip) - 1.0;
@@ -3782,7 +3782,7 @@ H 4.65332561 1.15247121 -2.06186400
             .with_max_iter(400)
             .with_density_conv(1e-9);
         let (_obs, _rhf, s_ao, dip, start) = valence_start_of(&mol, &bs, &cfg);
-        let plain = crate::boys::boys_localize(&start, &dip, LMP2_BOYS_MAX_SWEEPS);
+        let plain = ferric_mo::boys::boys_localize(&start, &dip, LMP2_BOYS_MAX_SWEEPS);
         assert!(!plain.converged, "the sweeps converge: nothing is tested");
         let r = boys_localize_checked(&start, &dip, LMP2_BOYS_MAX_SWEEPS).unwrap();
         let gain = boys_functional(&r.c_loc, &dip) - boys_functional(&plain.c_loc, &dip);
@@ -3798,7 +3798,7 @@ H 4.65332561 1.15247121 -2.06186400
         let again = boys_localize_checked(&start, &dip, LMP2_BOYS_MAX_SWEEPS).unwrap();
         assert_eq!(bits(&r.c_loc), bits(&again.c_loc));
         // a stationary point: more sweeps from it have nothing to do
-        let polish = crate::boys::boys_localize(&r.c_loc, &dip, 1);
+        let polish = ferric_mo::boys::boys_localize(&r.c_loc, &dip, 1);
         let dev = worst_matched_column(&polish.c_loc, &r.c_loc, &s_ao);
         assert!(dev < 1e-7, "one more sweep moves the orbitals by {dev:.2e}");
         // still orthonormal, in the span of the start
@@ -4137,7 +4137,7 @@ H 4.65332561 1.15247121 -2.06186400
         c_occ: &Array2<f64>,
         dip: &[Array2<f64>; 3],
         max_iter: usize,
-    ) -> crate::boys::BoysResult {
+    ) -> ferric_mo::boys::BoysResult {
         let nbas = c_occ.nrows();
         let nocc = c_occ.ncols();
         let mut c = c_occ.to_owned();
@@ -4202,7 +4202,7 @@ H 4.65332561 1.15247121 -2.06186400
                 centers[(i, alpha)] = d[alpha][(i, i)];
             }
         }
-        crate::boys::BoysResult {
+        ferric_mo::boys::BoysResult {
             c_loc: c,
             centers,
             iterations,
@@ -4382,7 +4382,7 @@ H 4.65332561 1.15247121 -2.06186400
             virt_centers,
             no,
             nv,
-            lambda_boys: crate::boys::LambdaBoysReport::default(),
+            lambda_boys: ferric_mo::boys::LambdaBoysReport::default(),
         }
     }
 
@@ -4455,7 +4455,7 @@ H 4.65332561 1.15247121 -2.06186400
         let occ = rhf.mos_r().slice(s![.., ..nocc]).to_owned();
         let virt = rhf.mos_r().slice(s![.., nocc..nocc + 24]).to_owned();
         for c in [occ, virt] {
-            let a = crate::boys::boys_localize(&c, &dip, 200);
+            let a = ferric_mo::boys::boys_localize(&c, &dip, 200);
             let b = boys_column_oracle(&c, &dip, 200);
             assert!(a.iterations > 1, "no rotation happened: vacuous");
             assert_eq!(a.iterations, b.iterations);
@@ -4613,13 +4613,16 @@ H 4.65332561 1.15247121 -2.06186400
     fn plain_boys_config_is_lambda_zero() {
         let c = AmplitudeLmp2Config::plain_boys(3e-5, 2, Some(1 << 20));
         assert_eq!(c.lambda_boys.to_bits(), 0.0f64.to_bits());
-        assert_eq!(crate::boys::LAMBDA_BOYS_PLAIN.to_bits(), 0.0f64.to_bits());
+        assert_eq!(
+            ferric_mo::boys::LAMBDA_BOYS_PLAIN.to_bits(),
+            0.0f64.to_bits()
+        );
         assert_eq!(
             (c.eps, c.frozen_core, c.eri3_budget_bytes),
             (3e-5, 2, Some(1 << 20))
         );
         let d = AmplitudeLmp2Config::default();
-        assert_eq!(d.lambda_boys, crate::boys::LAMBDA_BOYS_DEFAULT);
+        assert_eq!(d.lambda_boys, ferric_mo::boys::LAMBDA_BOYS_DEFAULT);
         assert_ne!(d.lambda_boys, c.lambda_boys);
         assert_eq!(
             (c.cg_max_iter, c.fock_screen, c.pair_gate_cal),

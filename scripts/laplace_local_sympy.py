@@ -4,7 +4,7 @@
 Theory: `book/src/12-oo-laplace/04-local-laplace-sos.md#local-laplace-sos-rotated-energy`
 and the sections after it. Code: crates/ferric-mp2/src/laplace_local.rs
 (rotated_exp, build_local_domains, partners, energy_cut, occ_half_transform,
-point_energy, sos_local_energy) and crates/ferric-mp2/src/boys.rs
+point_energy, sos_local_energy) and crates/ferric-mo/src/boys.rs
 (build_domains, build_pseudo_density_occ_sparse,
 build_pseudo_density_vir_sparse). The functions below keep the Rust names and
 loop structure.

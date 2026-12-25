@@ -81,9 +81,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{AoTier, DressedRi, AO_TENSOR_LABEL};
-use ferric_mp2::rimp2::active_occ;
-use ferric_mp2::spinorbital::ri_ov_oo_vv;
+use ferric_mo::mo_transform::{AoTier, DressedRi, AO_TENSOR_LABEL};
+use ferric_mo::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_solve::response::davidson_tda;
@@ -474,9 +473,8 @@ impl Adc2Operator {
         }
         crate::helpers::require_converged_reference(rhf)?;
         ferric_scf::occupations::check_perturbative_reference(mol, rhf, frozen_core, "ADC(2)")?;
-        let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
-        let no = active_occ(nocc_total, frozen_core)?;
-        let nv = nmo - nocc_total;
+        let space = crate::helpers::closed_shell_space(mol, rhf, frozen_core)?;
+        let (no, nv) = (space.nocc, space.nvir);
         if nv == 0 {
             return Err(FerricError::General(
                 "ADC(2): the basis has no virtual orbitals".into(),
@@ -503,12 +501,8 @@ impl Adc2Operator {
         }
         let charge = plan.commit()?;
 
-        let eps = rhf.eps_r();
-        let c = rhf.mos_r();
-        let c_occ = c.slice(s![.., frozen_core..nocc_total]).to_owned();
-        let c_vir = c.slice(s![.., nocc_total..nmo]).to_owned();
-        let eo: Vec<f64> = (frozen_core..nocc_total).map(|p| eps[p]).collect();
-        let ev: Vec<f64> = (nocc_total..nmo).map(|p| eps[p]).collect();
+        let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
+        let (eo, ev) = space.active_energies(rhf.eps_r());
 
         let ri = DressedRi::with_tier(op, obs, dfbs, ao)?;
         let (b_ov, b_oo, b_vv) = ri_ov_oo_vv(&ri, &c_occ, &c_vir)?;
@@ -516,8 +510,8 @@ impl Adc2Operator {
         let mut opr = Self {
             no,
             nv,
-            eo,
-            ev,
+            eo: eo.to_vec(),
+            ev: ev.to_vec(),
             b_ov: b_ov.into_inner(),
             b_oo: b_oo.into_inner(),
             b_vv: b_vv.into_inner(),

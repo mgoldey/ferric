@@ -47,23 +47,23 @@ equation.
 
 "Active occupied" excludes frozen core orbitals. In code the active occupied
 block starts at `first_occ = frozen_core`, and virtual orbitals start at
-`nocc_total`. `ferric-mp2/src/rimp2.rs::ri_mp2_spin_components_fitted` takes these from
-`ferric-mp2/src/rimp2.rs::active_mo_blocks`, which computes:
+`nocc_total`. The molecular methods take these from `ferric-core/src/orbitals.rs::OrbitalSpaces`,
+one space per spin, whose windows
+`ferric-core/src/orbitals.rs::OrbitalSpace::checked` computes. Its argument
+`nmo` is the number of orbitals the reference retains:
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::active_mo_blocks -->
+<!-- excerpt: ferric-core/src/orbitals.rs::OrbitalSpace::checked -->
 ```rust
-let nocc_total = mol.nelec() as usize / 2;               // all occupied orbitals
 let nocc = active_occ(nocc_total, frozen_core)?;         // n_o, the active ones
-let first_occ = frozen_core;                             // first active occupied
-let c = rhf.mos_r();
-let nvir = active_vir(c, nocc_total)?;                   // n_v, starting at nocc_total
+let nvir = nmo.checked_sub(nocc_total).ok_or_else(|| {   // n_v, starting at nocc_total
+// ...
+Ok(Self::new(nocc, nvir, nocc_total, frozen_core))       // first active occupied: frozen_core
 ```
 
 The count of active occupied orbitals comes from
 `ferric-core/src/orbitals.rs::active_occ`, which returns an error when the freeze
-covers every occupied orbital. The count of virtual orbitals comes from
-`ferric-core/src/orbitals.rs::active_vir`: it is the number of molecular orbitals
-the reference retains, minus `nocc_total`. When the SCF drops linearly
+covers every occupied orbital. The number of retained orbitals comes from
+`ferric-core/src/orbitals.rs::retained_mo_count`. When the SCF drops linearly
 dependent combinations, the MO coefficient matrix keeps $N$ columns and the
 dropped ones are zero. Those columns are not orbitals, so $n_v$ can be smaller
 than $N$ minus `nocc_total`.
@@ -104,7 +104,7 @@ Two spin-orbital orderings exist in the code.
 
 | Ordering | Rule | Used by |
 |---|---|---|
-| Interleaved | spin orbital $2p + s$, $s = 0$ for $\alpha$ and $1$ for $\beta$ | `ferric-mp2/src/spinorbital.rs::{spin,spat}`, `ferric-mp2/src/mp3.rs::mp3_energy`, the spin-orbital coupled-cluster codes (section @sec:ccd-ccsd-spin-orbital) |
+| Interleaved | spin orbital $2p + s$, $s = 0$ for $\alpha$ and $1$ for $\beta$ | `ferric-mo/src/spinorbital.rs::{spin,spat}`, `ferric-mp2/src/mp3.rs::mp3_energy`, the spin-orbital coupled-cluster codes (section @sec:ccd-ccsd-spin-orbital) |
 | Blocked | mode $p$ is $p\alpha$, mode $n + p$ is $p\beta$ | CAS-CI determinants (section @sec:determinants-convention) |
 
 The ordering does not change any energy. It changes determinant phases, so
@@ -270,7 +270,7 @@ $p > q$ (module documentation of `crates/ferric-ci/src/casscf.rs`).
 **Disagreements.**
 
 - The module documentation of
-  `crates/ferric-mp2/src/orbital_rotation.rs` records that the closed-shell
+  `crates/ferric-mo/src/orbital_rotation.rs` records that the closed-shell
   driver once used the reversed Cayley form. Any derivation older than that
   module is suspect for the sign of $\kappa$ and of the gradient.
 - Some derivations write the generator as the operator
@@ -303,10 +303,10 @@ $$ V_{PQ} = (P|\hat w|Q), \qquad B^P_{pq} = \sum_Q M_{PQ}\,(Q|\hat w|pq), \qquad
 - $M$ is any matrix with $M^{\mathsf T} M = V^{-1}$. Only $B^{\mathsf T}B$
   enters an energy, so the choice of $M$ does not change it. The code uses
   $M = L^{-1}$ from the Cholesky factor $V = LL^{\mathsf T}$
-  (`ferric-mp2/src/rimp2.rs::cholesky_inverse_sqrt`) and the
+  (`ferric-mo/src/metric.rs::cholesky_inverse_sqrt`) and the
   symmetric $M = U\lambda^{-1/2}U^{\mathsf T}$ with small eigenvalues dropped
-  for the erf and terf operators (`ferric-mp2/src/rimp2.rs::eigh_inverse_sqrt`;
-  dispatch in `ferric-mp2/src/rimp2.rs::metric_inverse_sqrt`).
+  for the erf and terf operators (`ferric-mo/src/metric.rs::eigh_inverse_sqrt`;
+  dispatch in `ferric-mo/src/metric.rs::metric_inverse_sqrt`).
 - The auxiliary index is the upper index and the first array axis. Blocks are
   named by their orbital spaces: $B_{ov}$, $B_{oo}$, $B_{vv}$. The flattened
   $ov$ block has column index $i\,n_v + a$, so the columns of occupied

@@ -101,7 +101,7 @@ impl Sys {
     }
 }
 
-const COULOMB: ferric_mp2::omega_ri::RiFit = ferric_mp2::omega_ri::RiFit::Coulomb;
+const COULOMB: ferric_mo::omega_ri::RiFit = ferric_mo::omega_ri::RiFit::Coulomb;
 
 /// Exact dRPA, `n_points` Gauss-Legendre points.
 fn cfg(frozen_core: usize, n_points: usize, budget: Option<usize>) -> PdepRpaConfig {

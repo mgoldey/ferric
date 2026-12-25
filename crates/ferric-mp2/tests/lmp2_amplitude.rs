@@ -691,8 +691,8 @@ fn bench_wall_clock_alkane_series_domain_fit() {
 /// elements, proving the check is not vacuous at this eps.
 #[test]
 fn schwarz_candidates_cover_every_retained_element() {
+    use ferric_mo::metric::metric_inverse_sqrt;
     use ferric_mp2::lmp2_amplitude::{assemble_basis, build_vvhv};
-    use ferric_mp2::rimp2::metric_inverse_sqrt;
     let su = setup("alkane_4.xyz");
     let eps = 1e-3;
     let cfg = AmplitudeLmp2Config {

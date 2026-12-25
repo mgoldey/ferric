@@ -43,7 +43,7 @@ orbital is written $p_\sigma$.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-mp2/src/spinorbital.rs::{spin,spat,asym_oovv,asym_same,asym_phys}` |
+| Rust | `ferric-mo/src/spinorbital.rs::{spin,spat,asym_oovv,asym_same,asym_phys}` |
 | CLI, Python | none; this section is background for every chapter |
 
 ## The electronic Hamiltonian {#hamiltonian-electronic-hamiltonian}
@@ -162,21 +162,21 @@ blocks are zero (the table in section @sec:spin-adaptation-integral-selection-ru
 > | Proof | `scripts/casci_slater_condon_phases_sympy.py`, claim 5: both operators as 64 × 64 Jordan–Wigner matrices on 3 spatial orbitals, with random symmetric $h$, a random 8-fold symmetric $(pq\vert rs)$ and a random $E_{\mathrm{nn}}$ |
 > | Negative control | the $\tfrac14$ replaced by $\tfrac12$, and a $+$ sign on the exchange term of (@eq:hamiltonian-3), must each differ |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py`, which also applies the recorded mutation (exchange sign) |
-> | Code | `ferric-mp2/src/spinorbital.rs::asym_phys` builds the tensor (@eq:hamiltonian-3) |
+> | Code | `ferric-mo/src/spinorbital.rs::asym_phys` builds the tensor (@eq:hamiltonian-3) |
 >
-> <!-- verified: id=so.operator-forms; script=scripts/casci_slater_condon_phases_sympy.py; claim=5; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/spinorbital.rs::asym_phys -->
+> <!-- verified: id=so.operator-forms; script=scripts/casci_slater_condon_phases_sympy.py; claim=5; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/spinorbital.rs::asym_phys -->
 
 ### The code that builds (@eq:hamiltonian-3)
 
 The code builds exactly this tensor from spatial chemist integrals:
-`ferric-mp2/src/spinorbital.rs::asym_oovv` for the
+`ferric-mo/src/spinorbital.rs::asym_oovv` for the
 occupied–occupied–virtual–virtual block,
-`ferric-mp2/src/spinorbital.rs::asym_same` for blocks with all four indices
-in one space, and the general `ferric-mp2/src/spinorbital.rs::asym_phys`.
+`ferric-mo/src/spinorbital.rs::asym_same` for blocks with all four indices
+in one space, and the general `ferric-mo/src/spinorbital.rs::asym_phys`.
 The excerpt below is the body of the four nested loops of `asym_phys`, copied unchanged
 (the loops over `p, q, r, s` are omitted):
 
-<!-- excerpt: ferric-mp2/src/spinorbital.rs::asym_phys -->
+<!-- excerpt: ferric-mo/src/spinorbital.rs::asym_phys -->
 ```rust
                     // <pq|rs> = (pr|qs)
                     let dir = if spin(p) == spin(r) && spin(q) == spin(s) {
@@ -400,9 +400,9 @@ and (@eq:so-normal-order-split) is (@eq:so-operator-forms) again.
 > | Proof | `scripts/casci_slater_condon_phases_sympy.py`, claim 6: $\hat H$ and $E_{\mathrm{ref}} + \hat F_{\mathrm N} + \hat V_{\mathrm N}$ as Jordan–Wigner matrices, for a closed-shell and an open-shell reference. The normal-ordered products come from the quasi-particle operators of the reference and the permutation sign alone, so the check does not use Wick's theorem |
 > | Negative control | $\hat F_{\mathrm N}$ and $\hat V_{\mathrm N}$ without normal ordering, and $f_{pq}$ without the sum over $k$, must each differ |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py`, which also applies the recorded mutation (the $k$ sum dropped from $f$) |
-> | Code | `ferric-mp2/src/spinorbital.rs::asym_same` |
+> | Code | `ferric-mo/src/spinorbital.rs::asym_same` |
 >
-> <!-- verified: id=so.normal-order-split; script=scripts/casci_slater_condon_phases_sympy.py; claim=6; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/spinorbital.rs::asym_same -->
+> <!-- verified: id=so.normal-order-split; script=scripts/casci_slater_condon_phases_sympy.py; claim=6; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/spinorbital.rs::asym_same -->
 
 ## What a determinant is, in this code {#hamiltonian-determinant-code}
 
@@ -451,7 +451,7 @@ cancels (section @sec:determinants-convention).
 |---|---|
 | Dissertation, chapter 1, section 1.1, Eqs. 1.3–1.7 and 1.10 | the Born–Oppenheimer separation, the determinant and the Hartree–Fock energy |
 | sections @sec:determinants-convention and @sec:rdms-1-2-rdm | form (@eq:hamiltonian-1) and its density matrices |
-| `crates/ferric-mp2/src/spinorbital.rs` | the construction (@eq:hamiltonian-3) |
+| `crates/ferric-mo/src/spinorbital.rs` | the construction (@eq:hamiltonian-3) |
 | `scripts/oomp2_mp3_identities_sympy.py` | verified equation @eq:so-ref-energy |
 | `scripts/casci_slater_condon_phases_sympy.py` | verified equations @eq:so-operator-forms and @eq:so-normal-order-split |
 

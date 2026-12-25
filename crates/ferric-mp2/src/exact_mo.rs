@@ -1,5 +1,5 @@
 //! Blocks of exact MO integrals from the AO tensor read in panels
-//! ([`crate::ao_eri`]), one orbital index cut into blocks.
+//! ([`ferric_mo::ao_eri`]), one orbital index cut into blocks.
 //!
 //! [`MoPass`] forms `(pq|ra) = Σ C_μp C_νq C_λr C_σa (μν|λσ)` as rows
 //! `[a, (q p r)]` for the orbitals `a` of a range, in four quarter transforms:
@@ -15,13 +15,13 @@
 //! so neither does a range of whole blocks. What a pass holds grows with its
 //! range ([`mo_pass_elems`]): `nbas² · n_a · n_q` between the two halves.
 
-use crate::ao_eri::AoEri;
 use crate::third_order::Widths;
 use crate::u_mp3_eri::{KOfSpin, SpinIdx, SpinOrbitals};
 use ferric_core::linalg::gemm;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mo::ao_eri::AoEri;
 use ferric_tensors::contract::ladder::{VvBlock, VvBlocks, VvSource};
 use ferric_tensors::contract::panels::gemm_acc;
 use ferric_tensors::contract::rings::last_first;

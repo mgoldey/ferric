@@ -36,6 +36,10 @@ the files only.
   energy lives in memory, on disk or recomputed, with the same bits, and the
   certificate names where it went. With too little memory it leaves memory by
   itself. Forces, stress, k-point meshes and `jk = "dense"` keep theirs in memory.
+- **Rust: the orbital transforms, metric and three-index factors, Boys
+  localization, pair domains and pair natural orbitals moved from `ferric-mp2` to
+  the new crate `ferric-mo`.** `ferric-mp2` does not re-export them. The input
+  file and the Python API are unchanged.
 - **The reference SCF of a correlated energy converges its density to 1e-8 (was
   1e-6).** This is the default of every kind but `rhf`, `uhf`, `rohf` and
   `ksdft`, in the CLI and Python. The energies of these methods are of first

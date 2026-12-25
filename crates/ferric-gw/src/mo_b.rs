@@ -21,8 +21,8 @@ use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex;
-use ferric_mp2::metric_factor::MetricFactor;
-use ferric_mp2::mo_factors::{ao_source_budget_beside, dressed_mo_blocks, MoPair};
+use ferric_mo::metric_factor::MetricFactor;
+use ferric_mo::mo_factors::{ao_source_budget_beside, dressed_mo_blocks, MoPair};
 use ferric_scf::{ScfResult, Spin};
 use ndarray::{s, Array1, Array2, Array3, ArrayView2, ArrayViewMut2};
 use std::borrow::Cow;
@@ -761,7 +761,7 @@ fn active_mos(spins: &[SpinOrbitals<'_>]) -> Result<ActiveMos, FerricError> {
 /// and V^{-1/2}, in ONE pass over the source.
 ///
 /// The streamed transform-and-dress is the shared AO→MO streamer
-/// [`ferric_mp2::mo_factors::dressed_mo_blocks`], one `(c_rows, c_act)` pair
+/// [`ferric_mo::mo_factors::dressed_mo_blocks`], one `(c_rows, c_act)` pair
 /// per spin (`c_act` the full active-MO square this function has always
 /// computed, `c_rows` the kept rows of it), in its default aux chunks (the
 /// bits of a separate `stream_dressed_mo_band` per spin). Its peak footprint
@@ -862,7 +862,7 @@ fn dress_b_and_core(
                 v_inv_sqrt,
                 pairs,
                 None,
-                ferric_mp2::rimp2::MO_STREAM_CHUNK,
+                ferric_mo::mo_rows::MO_STREAM_CHUNK,
             )
         })
     };
@@ -1066,7 +1066,7 @@ mod tests {
 
     /// The aux-blocked (spilled, multi-block) AO source must give the bits of
     /// the in-core single-block build: the shared streamer places its dressing
-    /// chunks at global aux multiples (`ferric_mp2::mo_factors`), so the
+    /// chunks at global aux multiples (`ferric_mo::mo_factors`), so the
     /// source's tier never changes the sum order. Both spins of one pass must
     /// equal their one-spin builds. Uses an explicit tiny budget for the AO
     /// source (no env dependence); the MO coefficients are arbitrary — both
@@ -1076,7 +1076,7 @@ mod tests {
         let (obs, dfbs, op) = water_setup();
         let nbas = obs.nbasis();
         let v2c = threeindex::coulomb_metric_2c(op, &dfbs).unwrap();
-        let v_inv_sqrt = ferric_mp2::rimp2::cholesky_inverse_sqrt(&v2c).unwrap();
+        let v_inv_sqrt = ferric_mo::metric::cholesky_inverse_sqrt(&v2c).unwrap();
 
         // Arbitrary well-conditioned C: identity + small off-diagonal ramp.
         let mut c = Array2::<f64>::eye(nbas);
@@ -1148,7 +1148,7 @@ mod tests {
         let (obs, dfbs, op) = water_setup();
         let (nbas, naux) = (obs.nbasis(), dfbs.nbasis());
         let v2c = threeindex::coulomb_metric_2c(op, &dfbs).unwrap();
-        let v_inv_sqrt = ferric_mp2::rimp2::cholesky_inverse_sqrt(&v2c).unwrap();
+        let v_inv_sqrt = ferric_mo::metric::cholesky_inverse_sqrt(&v2c).unwrap();
         let mut c = Array2::<f64>::eye(nbas);
         for ((i, j), x) in c.indexed_iter_mut() {
             *x += 0.01 * ((i + 2 * j) % 7) as f64;

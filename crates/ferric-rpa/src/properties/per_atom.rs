@@ -7,7 +7,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::rimp2::RpaIntermediates;
+use ferric_mo::intermediates::RpaIntermediates;
 use ferric_scf::properties::{hirshfeld_margin, hirshfeld_spacing, ProatomProvider, SlaterProatom};
 use ferric_scf::result::{ScfResult, Spin};
 use ndarray::{Array1, Array2};
@@ -366,7 +366,7 @@ impl ClosedResponse {
         cfg: &PdepRpaConfig,
     ) -> Result<Self, FerricError> {
         ferric_scf::occupations::require_gap(mol, rhf, "per-atom polarizability")?;
-        let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
+        let inter = ferric_mo::intermediates::compute_rpa_intermediates(
             obs,
             dfbs,
             op,
@@ -378,12 +378,7 @@ impl ClosedResponse {
         let (first_occ, nocc_total) = (inter.first_occ, inter.nocc_total);
         let eps = rhf.eps_r();
         let c = rhf.mos_r();
-        let c_occ = c
-            .slice(ndarray::s![.., first_occ..first_occ + nocc])
-            .to_owned();
-        let c_vir = c
-            .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
-            .to_owned();
+        let (c_occ, c_vir) = inter.orbital_space().active_blocks(c)?;
         let mut e_ia = Array1::<f64>::zeros(nocc * nvir);
         for i in 0..nocc {
             for a in 0..nvir {
@@ -857,12 +852,9 @@ impl<'a> SpinChannel<'a> {
                 mu: std::array::from_fn(|_| Array1::zeros(1)),
             };
         }
-        let c_occ = c
-            .slice(ndarray::s![.., inter.first_occ..inter.first_occ + nocc])
-            .to_owned();
-        let c_vir = c
-            .slice(ndarray::s![.., inter.nocc_total..inter.nocc_total + nvir])
-            .to_owned();
+        let space = inter.orbital_space();
+        let c_occ = space.active_occupied().columns(c).to_owned();
+        let c_vir = space.virtuals().columns(c).to_owned();
         let ov = |ao: &Array2<f64>| flatten_ov(&c_occ.t().dot(ao).dot(&c_vir));
         Self {
             b_ov: &inter.b_ov,
@@ -968,7 +960,7 @@ fn becke_dynamic_open_shell(
     cfg: &PdepRpaConfig,
     freqs: &[f64],
 ) -> Result<Vec<Vec<[[f64; 3]; 3]>>, FerricError> {
-    use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
+    use ferric_mo::intermediates::compute_rpa_intermediates_spin;
 
     ferric_scf::occupations::require_gap(mol, rhf, "per-atom polarizability")?;
     let natoms = mol.atoms.len();

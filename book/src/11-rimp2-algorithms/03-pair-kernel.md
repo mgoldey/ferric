@@ -155,7 +155,7 @@ The first block is (@eq:pair-kernel-1) and `fac` is the weight $f_{ij}$ of
 (@eq:rimp2alg-tail-block-pairs). The GEMM is a closure because a second
 caller supplies a different block: `spin_components_from_signed_b_ov`, for the
 terf interaction, forms $G^{(i)}$ from a signed factor as Coulomb RI minus
-terfc RI (`ferric-mp2/src/rimp2.rs::signed_pair_block`), and shares the loop,
+terfc RI (`ferric-mo/src/pair_blocks.rs::signed_pair_block`), and shares the loop,
 its weights and its summation order.
 
 `sum_pair_partials` is a serial `for` that adds the partials in order of $i$.

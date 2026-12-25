@@ -2,13 +2,11 @@ use super::{CcConfig, CcResult};
 use crate::ccsd_closed_shell::{self, expand_amplitudes_to_spin_orbital, LadderKernel, Singles};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
-use ferric_core::orbitals::active_vir;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{plan_ao_tensor, DressedRi};
-use ferric_mp2::rimp2::active_occ;
-use ferric_mp2::spinorbital::{asym_oovv, asym_ovvo, asym_same, ri_ov_oo_vv, transpose_b};
+use ferric_mo::mo_transform::{plan_ao_tensor, DressedRi};
+use ferric_mo::spinorbital::{asym_oovv, asym_ovvo, asym_same, ri_ov_oo_vv, transpose_b};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, permute_to_owned, Axis, Tensor};
@@ -16,7 +14,7 @@ use ndarray::{ArrayD, IxDyn};
 
 // Permutation antisymmetrizers P(ij)/P(ab)/P(ij)P(ab) on the i,j,a,b axes are
 // shared with the CCSD residual builder — see `helpers.rs`.
-use super::helpers::{closed_shell_counts, commit_expansion, expansion_plan, p_ab, p_ij, p_ij_ab};
+use super::helpers::{closed_shell_space, commit_expansion, expansion_plan, p_ab, p_ij, p_ij_ab};
 
 /// [`ccd`] on the system `aux` was prepared on (see [`PreparedAux`]):
 /// `rhf` is checked against that system first
@@ -55,8 +53,8 @@ pub fn ccd(
     cfg: &CcConfig,
 ) -> Result<CcResult, FerricError> {
     crate::helpers::require_hf_reference(rhf, "CCD (run solve_rhf)")?;
-    let (nocc, nmo) = closed_shell_counts(mol, rhf)?;
-    let (no, nv) = (active_occ(nocc, cfg.frozen_core)?, nmo - nocc);
+    let space = closed_shell_space(mol, rhf, cfg.frozen_core)?;
+    let (no, nv) = (space.nocc, space.nvir);
     let plan = expansion_plan("CCD", (no * nv).pow(2), (2 * no, 2 * nv), cfg)?;
     let (r, _) = ccsd_closed_shell::solve(
         (mol, obs, dfbs, op),
@@ -118,21 +116,14 @@ pub fn ccd_spinorbital(
     cfg: &CcConfig,
 ) -> Result<CcResult, FerricError> {
     let nbas = obs.nbasis();
-    let nelec = mol.nelec() as usize;
-    let nocc_total = nelec / 2;
-    let no = active_occ(nocc_total, cfg.frozen_core)?;
-    let first_occ = cfg.frozen_core;
     // Retained MOs only: a lindep-padded virtual column is all zeros, and
     // would only enlarge the amplitudes and ladder blocks.
     let rhf = &*rhf.retained()?;
-    let nv = active_vir(rhf.mos_r(), nocc_total)?;
+    let space = rhf.closed_shell_space(mol, cfg.frozen_core)?;
+    let (no, nv) = (space.nocc, space.nvir);
 
-    let eps = rhf.eps_r();
-    let c = rhf.mos_r();
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + no])
-        .to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
+    let (eps_occ, eps_vir) = space.active_energies(rhf.eps_r());
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
 
     // Fail-fast size guard, expressed as a [`MemoryPlan`].
     //
@@ -162,7 +153,7 @@ pub fn ccd_spinorbital(
         format!("CCD (no={no}, nv={nv} spatial; {no2}o/{nv2}v spin-orbital)"),
     );
     plan.reserve(
-        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
+        ferric_mo::mo_transform::AO_TENSOR_LABEL,
         naux.saturating_mul(nbas).saturating_mul(nbas),
         Lifetime::Transient,
     );
@@ -290,12 +281,12 @@ pub fn ccd_spinorbital(
     let mut eo = vec![0.0f64; no2];
     let mut ev = vec![0.0f64; nv2];
     for i in 0..no {
-        eo[2 * i] = eps[first_occ + i];
-        eo[2 * i + 1] = eps[first_occ + i];
+        eo[2 * i] = eps_occ[i];
+        eo[2 * i + 1] = eps_occ[i];
     }
     for a in 0..nv {
-        ev[2 * a] = eps[nocc_total + a];
-        ev[2 * a + 1] = eps[nocc_total + a];
+        ev[2 * a] = eps_vir[a];
+        ev[2 * a + 1] = eps_vir[a];
     }
     // Denominator D[i,j,a,b].
     let mut d = ArrayD::zeros(IxDyn(&[no2, no2, nv2, nv2]));

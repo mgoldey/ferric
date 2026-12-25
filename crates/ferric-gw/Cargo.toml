@@ -19,7 +19,7 @@ ferric-core = { path = "../ferric-core" }
 ferric-integrals = { path = "../ferric-integrals" }
 ferric-scf = { path = "../ferric-scf" }
 ferric-solve = { path = "../ferric-solve" }
-ferric-mp2 = { path = "../ferric-mp2" }
+ferric-mo = { path = "../ferric-mo" }
 ferric-rpa = { path = "../ferric-rpa" }
 ferric-dft = { path = "../ferric-dft" }
 ferric-pcm = { path = "../ferric-pcm" }
@@ -37,14 +37,15 @@ default = []
 # ferric-rpa/Cargo.toml): ferric-core/mpi alone makes ParallelContext report a
 # real multi-rank world, but does NOT compile in the #[cfg(feature = "mpi")]
 # Allreduce blocks that live INSIDE ferric-scf (DF-J/DF-K), ferric-mp2
-# (RI-MP2 aux-band reduction), or ferric-rpa (RPA frequency-round-robin,
+# (RI-MP2 aux-band reduction, through ferric-rpa/mpi), or ferric-rpa (RPA frequency-round-robin,
 # mpi_rpa.rs) themselves. run_g0w0_mpi's callers build an RHF/UHF reference
-# (ferric-scf) and a PdepRpaResult (ferric-rpa, itself layered on
-# ferric-mp2's RI intermediates) before ever reaching this crate's own MO
-# round-robin, so all three transitive mpi features must be enabled, not
+# (ferric-scf) and a PdepRpaResult (ferric-rpa) before ever reaching this crate's own MO
+# round-robin, so those mpi features must be enabled too, not
 # just ferric-core's.
-mpi = ["dep:mpi", "ferric-core/mpi", "ferric-scf/mpi", "ferric-mp2/mpi", "ferric-rpa/mpi"]
+mpi = ["dep:mpi", "ferric-core/mpi", "ferric-scf/mpi", "ferric-rpa/mpi"]
 
 [dev-dependencies]
+# u_ri_mp2 beside U-GW on the same semicanonical ROHF reference.
+ferric-mp2 = { path = "../ferric-mp2" }
 ferric-testkit = { path = "../ferric-testkit" }
 serde_json = { workspace = true }

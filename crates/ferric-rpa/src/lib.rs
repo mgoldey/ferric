@@ -116,11 +116,12 @@ pub use energy_route::{
     run_pdep_rpa_energy_on, run_u_pdep_rpa_energy, run_u_pdep_rpa_energy_on, RpaEnergyRoute,
 };
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::{OrbitalSpace, OrbitalSpaces};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::omega_ri::RiFit;
-use ferric_mp2::rimp2::compute_rpa_intermediates_fitted;
+use ferric_mo::intermediates::compute_rpa_intermediates_fitted;
+use ferric_mo::omega_ri::RiFit;
 use ferric_scf::occupations::{refuse_ungapped, ungapped};
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::store::Tier;
@@ -591,12 +592,10 @@ pub(crate) fn closed_shell_charge(
     ),
     FerricError,
 > {
-    use ferric_mp2::rimp2::active_occ;
     let naux = dfbs.nbasis();
     let nbas = obs.nbasis();
-    let nocc_total = (mol.nelec() as usize) / 2;
-    let nocc = active_occ(nocc_total, config.frozen_core)?;
-    let nvir = nmo.saturating_sub(nocc_total);
+    let space = OrbitalSpace::of_closed_shell(mol, nmo, config.frozen_core)?;
+    let (nocc, nvir) = (space.nocc, space.nvir);
     let n_keep = naux; // trunc_thresh unknown pre-eigensolver; conservative upper bound
     let shape = budget::PeakEstimateShape {
         naux,
@@ -687,7 +686,7 @@ pub(crate) fn closed_shell_charge_of(
     (budget_bytes, explicit): (usize, Option<usize>),
 ) -> (budget::ScanCharge, energy::PanelAllowance) {
     let nov = shape.nocc.saturating_mul(shape.nvir);
-    let stream = ferric_mp2::rimp2::mo_stream_scratch_bytes(shape.naux, nov);
+    let stream = ferric_mo::mo_rows::mo_stream_scratch_bytes(shape.naux, nov);
     let at = |width: usize| budget::phased_run_charge(shape, planes, (budget_bytes, stream), width);
     let floor = at(1);
     let allowance =
@@ -969,7 +968,7 @@ pub fn run_pdep_rpa_fitted_on(
 /// [`run_pdep_rpa`] with an explicit RI fitting metric. `RiFit::OmegaRi`
 /// is omega-RI RPA (Luenser, Schurkus, Ochsenfeld, JCTC 13, 1647 (2017)):
 /// the 3-index integrals are erfc(omega r)/r-attenuated and the fit is
-/// dressed by `V~^-1 V V~^-1` ([`ferric_mp2::omega_ri::fit_dressing`]), so
+/// dressed by `V~^-1 V V~^-1` ([`ferric_mo::omega_ri::fit_dressing`]), so
 /// everything after `b_ov` is the unchanged full-rank PDEP-RPA. `omega = 0`
 /// is the Coulomb fit.
 #[allow(clippy::too_many_arguments)]
@@ -1053,7 +1052,7 @@ pub(crate) struct EigensolveStage {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_pdep_rpa_eigensolve(
-    inter: &ferric_mp2::rimp2::RpaIntermediates,
+    inter: &ferric_mo::intermediates::RpaIntermediates,
     mol: &Molecule,
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
@@ -1062,15 +1061,10 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     config: &PdepRpaConfig,
 ) -> Result<EigensolveStage, FerricError> {
     let b_ov = &inter.b_ov;
-    let nocc = inter.nocc;
-    let nvir = inter.nvir;
     let naux = inter.naux;
-    let first_occ = inter.first_occ;
-    let nocc_total = inter.nocc_total;
 
     // Step 2: Extract orbital energy slices.
-    let eps_occ: Vec<f64> = rhf.eps_r()[first_occ..first_occ + nocc].to_vec();
-    let eps_vir: Vec<f64> = rhf.eps_r()[nocc_total..nocc_total + nvir].to_vec();
+    let (eps_occ, eps_vir) = inter.orbital_space().active_energies(rhf.eps_r());
 
     // Step 3: the static eigensolve at ω = 0.
     let max_vecs = projected_space(config, naux);
@@ -1195,7 +1189,7 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     let eigenpotentials_aux = inter.v_inv_sqrt.t().dot(&eigenvectors);
 
     // Step 5: Build quadrature grid.
-    let grid = quadrature::build_quadrature(&config.quadrature, &[(&eps_occ, &eps_vir)])?;
+    let grid = quadrature::build_quadrature(&config.quadrature, &[(eps_occ, eps_vir)])?;
     let (quad_freqs, quad_weights) = (grid.freqs, grid.weights);
 
     Ok(EigensolveStage {
@@ -1244,7 +1238,7 @@ pub(crate) fn run_pdep_rpa_eigensolve(
 /// mismatched `op` becomes a live wrong-answer bug rather than a no-op.
 #[allow(clippy::too_many_arguments)]
 pub fn run_pdep_rpa_from_intermediates(
-    inter: &ferric_mp2::rimp2::RpaIntermediates,
+    inter: &ferric_mo::intermediates::RpaIntermediates,
     mol: &Molecule,
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
@@ -1274,7 +1268,7 @@ pub fn run_pdep_rpa_from_intermediates(
 /// after them ([`budget::panel_budget_beside`]); everything else (the
 /// eigensolve, the stage-seam check) still reads `config`.
 pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
-    inter: &ferric_mp2::rimp2::RpaIntermediates,
+    inter: &ferric_mo::intermediates::RpaIntermediates,
     mol: &Molecule,
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
@@ -1284,12 +1278,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
 ) -> Result<PdepRpaResult, FerricError> {
     ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
     let b_ov = &inter.b_ov;
-    let nocc = inter.nocc;
-    let nvir = inter.nvir;
-    let first_occ = inter.first_occ;
-    let nocc_total = inter.nocc_total;
-    let eps_occ: Vec<f64> = rhf.eps_r()[first_occ..first_occ + nocc].to_vec();
-    let eps_vir: Vec<f64> = rhf.eps_r()[nocc_total..nocc_total + nvir].to_vec();
+    let (eps_occ, eps_vir) = inter.orbital_space().active_energies(rhf.eps_r());
 
     if config.need_inv_dielectric_freq && !matches!(config.chi0_backend, Chi0Backend::Dense) {
         return Err(FerricError::General(
@@ -1320,7 +1309,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
         Some(energy::eval_trace_log_summands_panelled(
             &eigenvectors,
             b_ov,
-            (&eps_occ, &eps_vir),
+            (eps_occ, eps_vir),
             &quad_freqs,
             freq,
         )?)
@@ -1337,7 +1326,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
             None => energy::eval_eigenvalues_panelled(
                 &eigenvectors,
                 b_ov,
-                (&eps_occ, &eps_vir),
+                (eps_occ, eps_vir),
                 &quad_freqs,
                 freq,
             )?,
@@ -1346,8 +1335,8 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
             Some(q) => energy::eval_eigenvalues_at_frequencies_laplace(
                 &eigenvectors,
                 b_ov,
-                &eps_occ,
-                &eps_vir,
+                eps_occ,
+                eps_vir,
                 &quad_freqs,
                 q,
                 freq,
@@ -1366,8 +1355,8 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
         (true, None) => Some(energy::eval_inv_dielectric_matrices(
             &eigenvectors,
             b_ov,
-            &eps_occ,
-            &eps_vir,
+            eps_occ,
+            eps_vir,
             &quad_freqs,
             (freq, stack),
         )?),
@@ -1403,8 +1392,8 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
     let e_rpa_dft_diag = if config.run_diagnostics {
         Some(diagnostics::ri_drpa_energy(
             b_ov,
-            &eps_occ,
-            &eps_vir,
+            eps_occ,
+            eps_vir,
             &quad_freqs,
             &quad_weights,
             config.memory_budget_bytes,
@@ -1431,7 +1420,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
 }
 
 /// Shape check for the metric factor `F` of a parts entry: `(naux, naux_src)`
-/// with `naux_src >= naux` (see [`ferric_mp2::rimp2::RpaIntermediates::v_inv_sqrt`]).
+/// with `naux_src >= naux` (see [`ferric_mo::intermediates::RpaIntermediates::v_inv_sqrt`]).
 ///
 /// The rectangular case is exactly the periodic RS-GDF factor after a lindep
 /// cut; handing in its untransposed map `W` `(naux_ao, naux_kept)` instead of
@@ -1476,7 +1465,7 @@ fn check_metric_factor(f: &Array2<f64>, naux: usize) -> Result<(), String> {
 ///
 /// `F = v_inv_sqrt` is `(naux, naux_src)` with `b_ov = F·(Q|ia)`, and the
 /// exported eigenpotentials are the physical aux coefficients `c = Fᵀ·u` —
-/// the ONE convention of [`ferric_mp2::rimp2::RpaIntermediates::v_inv_sqrt`],
+/// the ONE convention of [`ferric_mo::intermediates::RpaIntermediates::v_inv_sqrt`],
 /// identical to the molecular drivers'. A periodic RS-GDF caller therefore
 /// passes `RsGdf::metric_inv_sqrt().t()` (`Wᵀ`, rectangular after a lindep
 /// cut), never `W`; a factor whose row count is not `naux` is refused. Until
@@ -1504,7 +1493,7 @@ fn check_metric_factor(f: &Array2<f64>, naux: usize) -> Result<(), String> {
 /// ([`budget::estimate_peak_bytes`] with no resident AO tensor, `nao = 0`),
 /// without a pool reservation: the caller owns the `b_ov` it passes in.
 pub fn run_pdep_rpa_from_parts(
-    inter: &ferric_mp2::rimp2::RpaIntermediates,
+    inter: &ferric_mo::intermediates::RpaIntermediates,
     eps_occ: &[f64],
     eps_vir: &[f64],
     config: &PdepRpaConfig,
@@ -1787,7 +1776,7 @@ pub fn run_u_pdep_rpa_fitted(
     config: &PdepRpaConfig,
     fit: &RiFit,
 ) -> Result<PdepRpaResult, FerricError> {
-    use ferric_mp2::rimp2::compute_rpa_intermediates_spin_fitted;
+    use ferric_mo::intermediates::compute_rpa_intermediates_spin_fitted;
     use ferric_scf::Spin;
     check_fit_supported(fit, config, "U-PDEP-RPA")?;
 
@@ -1903,20 +1892,14 @@ fn u_pdep_preflight(
     config: &PdepRpaConfig,
 ) -> Result<UPdepPreflight, FerricError> {
     // Pre-flight peak-memory gate (M2-style fail-fast, see budget.rs). Cheap
-    // shape values only. Open-shell replicates compute_rpa_intermediates_spin's
-    // internal nocc_total/nocc/nvir formula for BOTH spins: both spins'
+    // shape values only, for BOTH spins: both spins'
     // planes stay resident through the spin-summed dielectric, while the AO
     // tensor lives through the builds only (`u_pdep_charge`).
     let nbas = obs.nbasis();
     let naux = dfbs.nbasis();
-    let nelec_total = mol.nelec() as usize;
-    let two_s = mol.multiplicity as i32 - 1;
-    let nocc_total_a = ((nelec_total as i32 + two_s) / 2) as usize;
-    let nocc_total_b = ((nelec_total as i32 - two_s) / 2) as usize;
-    let nocc_a = ferric_mp2::rimp2::active_occ(nocc_total_a, config.frozen_core)?;
-    let nocc_b = ferric_mp2::rimp2::active_occ(nocc_total_b, config.frozen_core)?;
-    let nvir_a = nmo[0].saturating_sub(nocc_total_a);
-    let nvir_b = nmo[1].saturating_sub(nocc_total_b);
+    let spaces = OrbitalSpaces::unrestricted(mol, nmo, config.frozen_core)?;
+    let [a, b] = spaces.alpha_beta()?;
+    let (nocc_a, nvir_a, nocc_b, nvir_b) = (a.nocc, a.nvir, b.nocc, b.nvir);
     let n_keep = naux;
     // The retained stack is spin-SUMMED, not per-spin: U-GW builds ONE
     // ε̃_U = I + Π_α + Π_β and inverts it, so there is a single n_quad x m^2
@@ -2038,7 +2021,7 @@ fn u_pdep_charge(
         energy::panel_sizing_workers(),
         allowance,
     );
-    let stream = |s| ferric_mp2::rimp2::mo_stream_scratch_bytes(shape_a.naux, nov(s));
+    let stream = |s| ferric_mo::mo_rows::mo_stream_scratch_bytes(shape_a.naux, nov(s));
     let c = budget::scan_charge_unrestricted(
         (shape_a, shape_b),
         resolved,
@@ -2071,23 +2054,16 @@ fn every_plane_at_once(shapes: [budget::PeakEstimateShape; 2]) -> (usize, usize)
 /// which builds one pair of intermediates per operator and feeds it to both
 /// the U-MP2 components and this dRPA.
 pub(crate) fn u_pdep_rpa_from_intermediates(
-    inter_a: &ferric_mp2::rimp2::RpaIntermediates,
-    inter_b: &ferric_mp2::rimp2::RpaIntermediates,
+    inter_a: &ferric_mo::intermediates::RpaIntermediates,
+    inter_b: &ferric_mo::intermediates::RpaIntermediates,
     rhf: &ScfResult,
     (config, freq, stack): (&PdepRpaConfig, energy::PanelAllowance, Tier),
 ) -> Result<PdepRpaResult, FerricError> {
-    let eps_occ_a: Vec<f64> =
-        rhf.eps_a()[inter_a.first_occ..inter_a.first_occ + inter_a.nocc].to_vec();
-    let eps_vir_a: Vec<f64> =
-        rhf.eps_a()[inter_a.nocc_total..inter_a.nocc_total + inter_a.nvir].to_vec();
     // `rhf` is UHF-shaped here (a ROHF input was semi-canonicalized above).
-    let eps_b_full: &[f64] = rhf.eps_b();
-    let eps_occ_b: Vec<f64> =
-        eps_b_full[inter_b.first_occ..inter_b.first_occ + inter_b.nocc].to_vec();
-    let eps_vir_b: Vec<f64> =
-        eps_b_full[inter_b.nocc_total..inter_b.nocc_total + inter_b.nvir].to_vec();
+    let (eps_occ_a, eps_vir_a) = inter_a.orbital_space().active_energies(rhf.eps_a());
+    let (eps_occ_b, eps_vir_b) = inter_b.orbital_space().active_energies(rhf.eps_b());
 
-    refuse_ungapped_spins([(&eps_occ_a, &eps_vir_a), (&eps_occ_b, &eps_vir_b)])?;
+    refuse_ungapped_spins([(eps_occ_a, eps_vir_a), (eps_occ_b, eps_vir_b)])?;
 
     // Everything below reads only the two intermediates, the four energy
     // slices and `config` (no mol/obs/dfbs/rhf), so it is shared verbatim with
@@ -2095,8 +2071,8 @@ pub(crate) fn u_pdep_rpa_from_intermediates(
     u_pdep_rpa_core(
         inter_a,
         inter_b,
-        (&eps_occ_a, &eps_vir_a),
-        (&eps_occ_b, &eps_vir_b),
+        (eps_occ_a, eps_vir_a),
+        (eps_occ_b, eps_vir_b),
         (config, freq, stack),
     )
 }
@@ -2119,7 +2095,7 @@ pub(crate) fn u_pdep_rpa_from_intermediates(
 ///
 /// `F = v_inv_sqrt` is `(naux, naux_src)` with `b_ov = F·(Q|ia)`, and the
 /// exported eigenpotentials are the physical aux coefficients `c = Fᵀ·u` —
-/// the ONE convention of [`ferric_mp2::rimp2::RpaIntermediates::v_inv_sqrt`],
+/// the ONE convention of [`ferric_mo::intermediates::RpaIntermediates::v_inv_sqrt`],
 /// identical to the molecular drivers'. A periodic RS-GDF caller therefore
 /// passes `RsGdf::metric_inv_sqrt().t()` (`Wᵀ`, rectangular after a lindep
 /// cut), never `W`; a factor whose row count is not `naux` is refused. Until
@@ -2148,8 +2124,8 @@ pub(crate) fn u_pdep_rpa_from_intermediates(
 /// the caller). The memory ceiling check is the molecular one (sum of the
 /// per-spin [`budget::estimate_peak_bytes`], no resident AO tensor).
 pub fn run_u_pdep_rpa_from_parts(
-    inter_a: &ferric_mp2::rimp2::RpaIntermediates,
-    inter_b: &ferric_mp2::rimp2::RpaIntermediates,
+    inter_a: &ferric_mo::intermediates::RpaIntermediates,
+    inter_b: &ferric_mo::intermediates::RpaIntermediates,
     eps_occ_a: &[f64],
     eps_vir_a: &[f64],
     eps_occ_b: &[f64],
@@ -2292,8 +2268,8 @@ pub fn run_u_pdep_rpa_from_parts(
 /// The shared post-intermediate body of [`run_u_pdep_rpa`] and
 /// [`run_u_pdep_rpa_from_parts`] (moved verbatim out of `run_u_pdep_rpa`).
 fn u_pdep_rpa_core(
-    inter_a: &ferric_mp2::rimp2::RpaIntermediates,
-    inter_b: &ferric_mp2::rimp2::RpaIntermediates,
+    inter_a: &ferric_mo::intermediates::RpaIntermediates,
+    inter_b: &ferric_mo::intermediates::RpaIntermediates,
     (eps_occ_a, eps_vir_a): (&[f64], &[f64]),
     (eps_occ_b, eps_vir_b): (&[f64], &[f64]),
     (config, freq, stack): (&PdepRpaConfig, energy::PanelAllowance, Tier),

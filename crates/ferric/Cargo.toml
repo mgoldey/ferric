@@ -21,6 +21,7 @@ ferric-md = { path = "../ferric-md" }
 ferric-integrals = { path = "../ferric-integrals" }
 ferric-scf = { path = "../ferric-scf" }
 ferric-dft = { path = "../ferric-dft" }
+ferric-mo = { path = "../ferric-mo" }
 ferric-mp2 = { path = "../ferric-mp2" }
 ferric-rpa = { path = "../ferric-rpa" }
 ferric-gw = { path = "../ferric-gw" }

@@ -51,9 +51,9 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{transform_3center_oo, transform_3center_ov, transform_3center_vv};
-use ferric_mp2::rimp2::{active_occ, cholesky_inverse_sqrt};
-use ferric_mp2::spinorbital::build_b;
+use ferric_mo::metric::cholesky_inverse_sqrt;
+use ferric_mo::mo_transform::{transform_3center_oo, transform_3center_ov, transform_3center_vv};
+use ferric_mo::spinorbital::build_b;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_solve::{
@@ -559,9 +559,8 @@ impl Adc3Operator {
             ));
         }
         crate::helpers::require_converged_reference(rhf)?;
-        let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
-        let no = active_occ(nocc_total, frozen_core)?;
-        let nv = nmo - nocc_total;
+        let space = crate::helpers::closed_shell_space(mol, rhf, frozen_core)?;
+        let (no, nv) = (space.nocc, space.nvir);
         if nv == 0 {
             return Err(FerricError::General(
                 "ADC(3): the basis has no virtual orbitals".into(),
@@ -594,12 +593,8 @@ impl Adc3Operator {
         let planned_bytes = plan.peak_bytes();
         let charge = plan.commit()?;
 
-        let eps = rhf.eps_r();
-        let c = rhf.mos_r();
-        let c_occ = c.slice(s![.., frozen_core..nocc_total]).to_owned();
-        let c_vir = c.slice(s![.., nocc_total..nmo]).to_owned();
-        let eo: Vec<f64> = (frozen_core..nocc_total).map(|p| eps[p]).collect();
-        let ev: Vec<f64> = (nocc_total..nmo).map(|p| eps[p]).collect();
+        let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
+        let (eo, ev) = space.active_energies(rhf.eps_r());
 
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
         let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
@@ -620,7 +615,7 @@ impl Adc3Operator {
         // t_ijab = (ia|jb) / D; E_MP2 = Σ (2 t − t_ba)(ia|jb).
         let ovov = ein("Pia,Pjb->ijab", &b_ov, &b_ov)?;
         let mut t2_1 = ovov.clone();
-        divide_by_denominator(&mut t2_1, &eo, &ev, 2);
+        divide_by_denominator(&mut t2_1, eo, ev, 2);
         let theta = crate::eom_ccsd::theta_of(&t2_1);
         let e_mp2 = theta
             .iter()
@@ -630,8 +625,8 @@ impl Adc3Operator {
         drop((ovov, theta));
 
         let mut g = Adc3Ints {
-            eo: Array1::from(eo.clone()).into_dyn(),
-            ev: Array1::from(ev.clone()).into_dyn(),
+            eo: Array1::from(eo.to_vec()).into_dyn(),
+            ev: Array1::from(ev.to_vec()).into_dyn(),
             oooo: ein("Pij,Pkl->ijkl", &b_oo, &b_oo)?,
             ovoo: ein("Pia,Pjk->iajk", &b_ov, &b_oo)?,
             oovv: ein("Pij,Pab->ijab", &b_oo, &b_vv)?,
@@ -644,11 +639,11 @@ impl Adc3Operator {
             t1_2: ArrayD::zeros(IxDyn(&[0])),
         };
         drop((b_ov, b_oo, b_vv, b_vo));
-        let (t1_2, t2_2) = second_order_amplitudes(&g, &eo, &ev)?;
+        let (t1_2, t2_2) = second_order_amplitudes(&g, eo, ev)?;
         g.t1_2 = t1_2;
         g.t2_2 = t2_2;
 
-        let mut m = M11Builder::new(&eo, &ev);
+        let mut m = M11Builder::new(eo, ev);
         m11_from_terms(&mut m, &g)?;
         let m11 =
             m.m.into_shape_with_order((nov, nov))

@@ -6,7 +6,7 @@ Output:    testdata/reference/validation/omega_ri/<system>_<basis>.json
 
 WHAT FERRIC COMPUTES (read from the code)
 -----------------------------------------
-`ferric_mp2::omega_ri::fit_dressing` builds, for the erfc-attenuated fitting
+`ferric_mo::omega_ri::fit_dressing` builds, for the erfc-attenuated fitting
 metric (Glasbrenner, Graf, Ochsenfeld JCTC 16, 6856 (2020) eqs 15-18;
 Luenser, Schurkus, Ochsenfeld JCTC 13, 1647 (2017) eq 29),
 

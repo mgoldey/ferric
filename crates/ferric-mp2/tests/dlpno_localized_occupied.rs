@@ -181,8 +181,8 @@ fn anchor_residual_is_the_solve_tolerance() {
 /// the coupling term is exactly zero.
 #[test]
 fn identity_rotation_matches_the_canonical_diagonal_path() {
+    use ferric_mo::pair_domains::complete_pair_domains;
     use ferric_mp2::dlpno_mp2::{dlpno_mp2_from_b_ov, DlpnoConfig};
-    use ferric_mp2::pair_domains::complete_pair_domains;
     let fx = load(WATER, "cc-pvdz", "cc-pvdz-ri", false);
     let f = localized_occupied_fock(&fx.eps_occ, &Array2::eye(fx.nocc));
     let (got, _) =

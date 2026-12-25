@@ -28,7 +28,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex;
-use ferric_mp2::rimp2::compute_rpa_intermediates;
+use ferric_mo::intermediates::compute_rpa_intermediates;
 use ferric_rpa::ao_rpa::{ao_rpa_correlation_energy, build_tau_quadrature};
 use ferric_rpa::config::{QuadratureConfig, QuadratureScheme};
 use ferric_rpa::diagnostics::ri_drpa_energy;

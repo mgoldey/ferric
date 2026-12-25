@@ -23,7 +23,7 @@ The plan:
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-mp2/src/rimp2.rs::{ri_mp2_robust_attenuated_metric,ri_mp2_robust_attenuated_metric_with,robust_fit_coulomb_parts,solve_metric_system,spin_components_from_g}` |
+| Rust | `ferric-mp2/src/rimp2.rs::{ri_mp2_robust_attenuated_metric,ri_mp2_robust_attenuated_metric_with,robust_fit_coulomb_parts,spin_components_from_g}, ferric-mo/src/metric.rs::solve_metric_system` |
 | Fitting kernel | the `metric_op` argument of the two robust functions; `RiMp2Config::metric_op` in `ri_mp2` selects the naive form of section @sec:robust-fit-robust-form instead |
 
 Notation for this section: $\hat C$ is the physical kernel (Coulomb in the
@@ -96,9 +96,9 @@ of applying $M$ twice. The robust form below is such a formula.
 > |---|---|
 > | Proof | `scripts/robust_fit_sympy.py`, claim stationary |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/rimp2.rs::solve_metric_system` |
+> | Code | `ferric-mo/src/metric.rs::solve_metric_system` |
 >
-> <!-- verified: id=df.robust.stationary; script=scripts/robust_fit_sympy.py; claim=stationary; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/rimp2.rs::solve_metric_system -->
+> <!-- verified: id=df.robust.stationary; script=scripts/robust_fit_sympy.py; claim=stationary; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/metric.rs::solve_metric_system -->
 
 The quadratic-error identity (@eq:df-quadratic-error) of section
 @sec:closed-shell-ri-mp2 is the identity of section @sec:robust-fit-robust-form
@@ -192,9 +192,9 @@ Check the limits.
 > | Proof | `scripts/robust_fit_sympy.py`, claims collapse and cholesky |
 > | Negative control | $V^{-1} \to MM$ must fail (recorded mutation) |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/rimp2.rs::solve_metric_system` |
+> | Code | `ferric-mo/src/metric.rs::solve_metric_system` |
 >
-> <!-- verified: id=df.robust.collapse; script=scripts/robust_fit_sympy.py; claim=collapse; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/rimp2.rs::solve_metric_system -->
+> <!-- verified: id=df.robust.collapse; script=scripts/robust_fit_sympy.py; claim=collapse; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/metric.rs::solve_metric_system -->
 
 What does this buy on a model? `scripts/robust_fit_sympy.py` builds $s$
 Gaussians on three centres with twelve auxiliary functions, fits under
@@ -293,7 +293,7 @@ Points about it:
   $i \le j$ pair weighting as the standard path (equation @eq:mp2-cs-spin-adaptation).
 
 **Why solve, and not apply the metric factor.**
-`ferric-mp2/src/rimp2.rs::solve_metric_system` factors $V_w = LL^{\mathsf T}$
+`ferric-mo/src/metric.rs::solve_metric_system` factors $V_w = LL^{\mathsf T}$
 and does two triangular solves:
 
 ```rust
@@ -318,7 +318,7 @@ Coulomb and erfc). `inv()` followed by a matrix product has a forward error of
 about $\epsilon\cdot\mathrm{cond}$ that is not a smooth function of the right-hand
 side, and a quadratic form built from it jitters by $10^{-10}$ to $10^{-8}$
 relative, where the Cholesky solve stays at $10^{-14}$
-(`ferric-mp2/src/rimp2.rs::metric_solve_quadratic_form_is_smooth`).
+(`ferric-mo/src/metric.rs::metric_solve_quadratic_form_is_smooth`).
 
 **A failed factorization stops the run.** A Cholesky failure of $V_w$ means
 the attenuated metric has lost rank in a Coulomb-fitted auxiliary basis, so

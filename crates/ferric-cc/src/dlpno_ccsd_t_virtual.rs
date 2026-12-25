@@ -142,8 +142,8 @@
 
 use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::FerricError;
-use ferric_mp2::local_pno::{build_pno_transforms, subspace_union, PnoTransforms};
-use ferric_mp2::pair_domains::complete_pair_domains;
+use ferric_mo::local_pno::{build_pno_transforms, subspace_union, PnoTransforms};
+use ferric_mo::pair_domains::complete_pair_domains;
 use ndarray::{Array2, Array3};
 
 use crate::dlpno_ccsd_t::TripleDomains;
@@ -695,7 +695,7 @@ mod tests {
     use crate::dlpno_ccsd_t::{
         build_triple_domains, complete_triple_domains, screened_triple_energy,
     };
-    use ferric_mp2::local_pno::UNION_RANK_TOL;
+    use ferric_mo::local_pno::UNION_RANK_TOL;
     use ndarray::Array4;
 
     // ------------------------------------------------------------------

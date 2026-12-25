@@ -484,7 +484,7 @@ fn rccd_channel_weight_is_one_to_one_not_one_to_three() {
 /// fail here.
 #[test]
 fn rccd_localizes_with_plain_boys() {
-    use ferric_mp2::boys::LAMBDA_BOYS_DEFAULT;
+    use ferric_mo::boys::LAMBDA_BOYS_DEFAULT;
     use ferric_mp2::lmp2_amplitude::{build_vvhv, localized_spaces, localized_spaces_lambda};
     let su = setup("water.xyz", "6-31g", "cc-pvdz-ri");
     let (lp, _) = localized_problem_and_denominators(

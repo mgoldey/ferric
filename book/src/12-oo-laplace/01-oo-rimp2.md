@@ -130,7 +130,7 @@ exponential map. Section @sec:second-order-rotation shows why one linear solve i
 To first order $U \approx 1 + \kappa$, so $C \leftarrow C(1 + \kappa)$ and
 the generator is $+\kappa$. With the gradient $g = +\partial E/\partial\kappa$
 the descent step is $\kappa = -g/(\text{gap} + \mu)$ (section @sec:oo-rimp2-algorithm).
-`crates/ferric-mp2/src/orbital_rotation.rs` fixes this convention for both
+`crates/ferric-mo/src/orbital_rotation.rs` fixes this convention for both
 OO drivers.
 
 > **Verified equation @eq:oo-cayley** · Cayley rotation

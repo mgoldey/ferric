@@ -31,7 +31,7 @@ Each identity has a verified box or says it has not.
 
 | Entry point | Location |
 |---|---|
-| Spin-orbital tensors | `ferric-mp2/src/spinorbital.rs::{spin,spat,asym_oovv,asym_phys}` |
+| Spin-orbital tensors | `ferric-mo/src/spinorbital.rs::{spin,spat,asym_oovv,asym_phys}` |
 | Closed-shell to spin-orbital amplitudes | `ferric-cc/src/ccsd_closed_shell.rs::expand_amplitudes_to_spin_orbital` |
 | Closed-shell pair kernel | `ferric-mp2/src/rimp2.rs::pair_energy` |
 | Unrestricted kernels | `ferric-mp2/src/u_rimp2.rs::{same_spin_pair_kernel,opposite_spin_pair_kernel}` |

@@ -42,7 +42,7 @@ machine-checked below. The PNO-truncation error itself has no bound.
 |---|---|
 | Rust, pair-driven | `ferric-mp2/src/dlpno_mp2.rs::dlpno_mp2_from_b_ov` |
 | Rust, dense-$g$ reference | `ferric-mp2/src/dlpno_mp2.rs::dlpno_mp2_spin_components` |
-| Rust, PNOs | `ferric-mp2/src/local_pno.rs::{build_pno_transforms,pno_for_pair}` |
+| Rust, PNOs | `ferric-mo/src/local_pno.rs::{build_pno_transforms,pno_for_pair}` |
 | Rust, localized occupieds | `ferric-mp2/src/dlpno_localized.rs::dlpno_mp2_localized_from_b_ov` |
 | CLI, Python | none: library only |
 
@@ -167,16 +167,16 @@ a square orthogonal matrix, and nothing is lost.
 > | Proof | `scripts/local_mp2_fit_pno_sympy.py`, claim L4 |
 > | Negative control | none for this claim; the energy claim below carries the mutations |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/local_pno.rs::pno_for_pair` |
-> | Code test | `pno_zero_threshold_keeps_everything` in `crates/ferric-mp2/src/local_pno.rs` |
+> | Code | `ferric-mo/src/local_pno.rs::pno_for_pair` |
+> | Code test | `pno_zero_threshold_keeps_everything` in `crates/ferric-mo/src/local_pno.rs` |
 >
-> <!-- verified: id=dlpno.pair-density; script=scripts/local_mp2_fit_pno_sympy.py; claim=L4; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/local_pno.rs::pno_for_pair; rust_test=ferric-mp2/src/local_pno.rs::pno_zero_threshold_keeps_everything -->
+> <!-- verified: id=dlpno.pair-density; script=scripts/local_mp2_fit_pno_sympy.py; claim=L4; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/local_pno.rs::pno_for_pair; rust_test=ferric-mo/src/local_pno.rs::pno_zero_threshold_keeps_everything -->
 
 The script proves symmetry, semidefiniteness and the trace, and claim L5
 proves the discarded-weight identity. The Ky Fan step is a textbook
 theorem and is not in the script.
 
-**The code.** The core of `ferric-mp2/src/local_pno.rs::pno_for_pair`,
+**The code.** The core of `ferric-mo/src/local_pno.rs::pno_for_pair`,
 with the shape check, the eigen-solver error mapping and the assembly of
 the result removed:
 
@@ -306,7 +306,7 @@ measurement.
 |---|---|---|
 | 1 | $e_{ij}$ for every pair from $B$, one $n_v\times n_v$ block at a time | `ferric-mp2/src/dlpno_mp2.rs::estimate_pair_energies_from_b_ov` |
 | 2 | domains: keep pairs with $\lvert e_{ij}\rvert\ge t_{\mathrm{cut,pairs}}$; diagonals always | `ferric-mp2/src/pair_energy_screen.rs::build_pair_domains_by_energy` |
-| 3 | per retained pair: $T$, then the PNOs, built and dropped inside the loop | `ferric-mp2/src/local_pno.rs::pno_for_pair` |
+| 3 | per retained pair: $T$, then the PNOs, built and dropped inside the loop | `ferric-mo/src/local_pno.rs::pno_for_pair` |
 | 4 | per retained pair: $G^{ij} = B_i^{\mathsf T}B_j$, the energy (@eq:dlpno-pno-energy). The same-spin partner $(ib\vert ja)$ is this block's transpose, so no second contraction | `ferric-mp2/src/dlpno_mp2.rs::pair_energy_in_pno_basis` |
 | 5 | sum, and report pair retention, virtual retention and the largest discarded weight | `ferric-mp2/src/dlpno_mp2.rs::DlpnoDiagnostics` |
 

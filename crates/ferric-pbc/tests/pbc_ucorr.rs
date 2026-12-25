@@ -91,7 +91,8 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::dense_eri::dense_ao_eri;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::site_basis::SiteBasis;
-use ferric_mp2::rimp2::{compute_rpa_intermediates_spin, RiMp2Config, RpaIntermediates};
+use ferric_mo::intermediates::{compute_rpa_intermediates_spin, RpaIntermediates};
+use ferric_mp2::rimp2::RiMp2Config;
 use ferric_mp2::u_rimp2::{u_ri_mp2, u_ri_mp2_from_parts};
 use ferric_pbc::dense_aft::{
     DenseAftEri, ExxDiv, DEFAULT_DENSE_AFT_MAX_BYTES, DEFAULT_DENSE_AFT_PRECISION,

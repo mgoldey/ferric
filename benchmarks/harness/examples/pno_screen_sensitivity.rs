@@ -40,7 +40,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::{dipole, overlap};
 use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex;
-use ferric_mp2::boys::boys_localize;
+use ferric_mo::boys::boys_localize;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ndarray::{s, Array2};
@@ -191,9 +191,15 @@ fn main() {
         // eri3-limit fix: blocked AO->MO transform (never materializes the
         // naux*nbas^2 AO tensor — ~13 GB at C32/cc-pVDZ); bit-identical to
         // the dense path, which small systems still take under the budget.
-        let eri3_loc =
-            ferric_mp2::rimp2::eri3_mo_ov_blocked(op, &obs, &dfbs, &c_occ_loc, &c_vir_can, 2 << 30)
-                .unwrap();
+        let eri3_loc = ferric_mo::mo_stream::eri3_mo_ov_blocked(
+            op,
+            &obs,
+            &dfbs,
+            &c_occ_loc,
+            &c_vir_can,
+            2 << 30,
+        )
+        .unwrap();
         let a2 = eri3_loc.to_shape((naux, nov)).unwrap().to_owned();
         drop(eri3_loc);
         let c_glob = v_global_inv.dot(&a2);

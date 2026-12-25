@@ -14,7 +14,7 @@
 //!
 //! Each rank computes its own rows of the dressed `B = F (Q|ia)` with no
 //! message, from the stream of all `(Q|μν)`
-//! ([`ferric_mp2::rimp2::stream_dressed_mo_band`]). One producer serves the
+//! ([`ferric_mo::mo_stream::stream_dressed_mo_band`]). One producer serves the
 //! three storage tiers, so they give the same bits. The price is that the AO
 //! integrals and the half transform are repeated on every rank, as they were
 //! before. The transform is about `2 naux nao² nocc` operations against
@@ -38,9 +38,10 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
-use ferric_mp2::metric_factor::{signed_split, MetricFactor};
+use ferric_mo::metric_factor::{signed_split, MetricFactor};
+use ferric_mo::mo_rows::mo_stream_scratch_bytes;
+use ferric_mo::mo_stream::stream_dressed_mo_band;
 use ferric_mp2::mpi_rimp2::{on_rank_pool, share_reference};
-use ferric_mp2::rimp2::{mo_stream_scratch_bytes, stream_dressed_mo_band};
 use ferric_scf::ScfResult;
 use ferric_tensors::dist::{Comm, Driver};
 use ferric_tensors::store::{decide_all, Tier};
@@ -266,7 +267,7 @@ pub fn ring_drpa_energy(
         .zip(factors)
         .enumerate()
         .map(|(k, (&op, factor))| {
-            let share = ferric_mp2::mo_factors::ao_source_budget(ao_budget, naux, obs.nbasis())?;
+            let share = ferric_mo::mo_factors::ao_source_budget(ao_budget, naux, obs.nbasis())?;
             Ok(OperatorRows {
                 first: k * naux,
                 factor,

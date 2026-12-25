@@ -33,8 +33,6 @@
 //! textbook functional with exact integrals reproduces Psi4 `omp2-1` to
 //! 1.2e-9 Ha (`... psi4`).
 
-use crate::orbital_rotation::cayley_rotation;
-use crate::rimp2::{active_occ, cholesky_inverse_sqrt};
 use ferric_core::exec::width::{ordered_waves, WorkerWidth};
 use ferric_core::external_potential::ExternalPotential;
 use ferric_core::mol::Molecule;
@@ -46,6 +44,8 @@ use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex;
+use ferric_mo::metric::cholesky_inverse_sqrt;
+use ferric_mo::orbital_rotation::cayley_rotation;
 use ferric_scf::engine_pool::EnginePool;
 use ferric_scf::response_jk::ResponseJk;
 use ferric_scf::result::DfJkRoute;
@@ -184,7 +184,7 @@ pub struct OoRiMp2AoTensors {
     /// V^{-1/2}, shape (naux, naux).
     pub v2c_inv_sqrt: Array2<f64>,
     /// Budget-aware raw AO 3-center integral source (P|mu nu), (naux, nao, nao).
-    pub eri3_ao: crate::mo_factors::SharedSource,
+    pub eri3_ao: ferric_mo::mo_factors::SharedSource,
     naux: usize,
     nao: usize,
     /// The most the AO source holds: its budget, or the whole tensor.
@@ -224,7 +224,7 @@ impl OoRiMp2AoTensors {
     ) -> Result<Self, FerricError> {
         let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
         let v2c_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-        let src = crate::mo_factors::ao_source(op, obs, dfbs, budget_bytes)?;
+        let src = ferric_mo::mo_factors::ao_source(op, obs, dfbs, budget_bytes)?;
         let naux = src.naux();
         let nao = src.nao();
         Ok(Self {
@@ -329,7 +329,7 @@ fn b_full_panels_bytes(naux: usize, nmo: usize, block: usize) -> usize {
 /// Record the blocks a placed `b_full` runs in beside `resident` bytes.
 fn note_b_full_blocks(naux: usize, nmo: usize, panel_rows: usize, resident: usize) {
     let block = b_full_row_block(nmo);
-    crate::mo_factors::note_grid_panels(
+    ferric_mo::mo_factors::note_grid_panels(
         "b-full-blocks",
         None,
         (panel_rows, block, nmo),
@@ -339,8 +339,8 @@ fn note_b_full_blocks(naux: usize, nmo: usize, panel_rows: usize, resident: usiz
 
 /// The pair of `b_full` on `c`, on the grid a build in panels of `panel_rows`
 /// runs on.
-fn b_full_pair(c: &Array2<f64>, panel_rows: usize) -> crate::mo_factors::MoPair<'_> {
-    crate::mo_factors::MoPair::on_left_grid(c, c, b_full_block_of(panel_rows, c.ncols()))
+fn b_full_pair(c: &Array2<f64>, panel_rows: usize) -> ferric_mo::mo_factors::MoPair<'_> {
+    ferric_mo::mo_factors::MoPair::on_left_grid(c, c, b_full_block_of(panel_rows, c.ncols()))
 }
 
 /// An error for panels of `rows` MO rows that cut a GEMM block of `b_full`.
@@ -357,7 +357,7 @@ fn check_b_full_panel(rows: usize, nmo: usize) -> Result<(), FerricError> {
 /// `b_full[P, p, q] = Σ_Q m[P,Q] (cᵀ (Q|μν) c)[p,q]` as MO-row panels: row
 /// `p` is `b_full[:, p, :]` (`naux·nmo` f64) and the panel of rows
 /// `[p0, p1)` the aux-major block `b_full[:, p0..p1, :]`
-/// ([`crate::mo_factors::ov_panels`] with `c_left = c_right = c`). One panel
+/// ([`ferric_mo::mo_factors::ov_panels`] with `c_left = c_right = c`). One panel
 /// stored (memory or disk) is one pass with the whole `c`; narrower panels
 /// take one pass each with `c[:, p0..p1]`, and recomputed panels again on
 /// every read. Every build transforms and dresses the same blocks of
@@ -366,17 +366,17 @@ fn check_b_full_panel(rows: usize, nmo: usize) -> Result<(), FerricError> {
 /// `IMAT_ROW_BLOCK` rows, the same bits on every tier. A panel
 /// height that cuts a block is refused.
 pub fn b_full_panels<'p>(
-    src: &'p crate::mo_factors::SharedSource,
+    src: &'p ferric_mo::mo_factors::SharedSource,
     m: &'p Array2<f64>,
     c: &'p Array2<f64>,
     residency: &Residency,
 ) -> Result<Panels<'p>, FerricError> {
     check_b_full_panel(residency.panel_rows, c.ncols())?;
-    Ok(crate::mo_factors::ov_panels(
+    Ok(ferric_mo::mo_factors::ov_panels(
         src,
         m,
         &[b_full_pair(c, residency.panel_rows)],
-        crate::rimp2::MO_STREAM_CHUNK,
+        ferric_mo::mo_rows::MO_STREAM_CHUNK,
         std::slice::from_ref(residency),
         B_FULL_LABEL,
     )?
@@ -390,9 +390,9 @@ fn b_full_whole(
     m: &Array2<f64>,
     c: &Array2<f64>,
 ) -> Result<Array2<f64>, FerricError> {
-    let chunk = crate::rimp2::MO_STREAM_CHUNK;
-    let mut out =
-        crate::mo_factors::dressed_mo_blocks(src, m, &[b_full_pair(c, c.ncols())], None, chunk)?;
+    use ferric_mo::{mo_factors::dressed_mo_blocks, mo_rows::MO_STREAM_CHUNK};
+    let pairs = [b_full_pair(c, c.ncols())];
+    let mut out = dressed_mo_blocks(src, m, &pairs, None, MO_STREAM_CHUNK)?;
     Ok(out.pop().expect("one pair in, one block out"))
 }
 
@@ -468,7 +468,7 @@ pub struct BFullSource<'m> {
     pub v_inv_sqrt: std::borrow::Cow<'m, Array2<f64>>,
     /// The AO source the panels are produced from (and regenerated from,
     /// when recomputed).
-    pub src: crate::mo_factors::SharedSource,
+    pub src: ferric_mo::mo_factors::SharedSource,
 }
 
 impl<'m> BFullSource<'m> {
@@ -491,11 +491,11 @@ impl<'m> BFullSource<'m> {
             None => naux.saturating_mul(naux).saturating_mul(8),
         };
         let both = factor.saturating_mul(2);
-        let metric_charge = crate::rimp2::charge_mo_side("RI b_full metric", both)?;
+        let metric_charge = ferric_mo::ov_store::charge_mo_side("RI b_full metric", both)?;
         let resident = resident.saturating_add(both);
-        let budget = crate::mo_factors::budget_in_pool(budget, resident);
+        let budget = ferric_mo::mo_factors::budget_in_pool(budget, resident);
         let split = split_b_full((naux, obs.nbasis(), nmo), resident, budget);
-        let (residency, held) = crate::mo_factors::rows_placement(
+        let (residency, held) = ferric_mo::mo_factors::rows_placement(
             B_FULL_LABEL,
             b_full_shape(naux, nmo, budget.saturating_sub(split.beside)),
             split.beside,
@@ -503,7 +503,7 @@ impl<'m> BFullSource<'m> {
         )?;
         note_b_full_blocks(naux, nmo, residency.panel_rows, split.beside);
         let chunk = b_full_chunk_bytes(naux, nmo, &residency);
-        let charge = crate::rimp2::charge_mo_side(B_FULL_LABEL, held.saturating_add(chunk))?;
+        let charge = ferric_mo::ov_store::charge_mo_side(B_FULL_LABEL, held.saturating_add(chunk))?;
         let source = Self::build(obs, dfbs, op, metric, split.source_budget)?;
         let placed = PlacedBFull {
             residency,
@@ -557,7 +557,7 @@ impl<'m> BFullSource<'m> {
                 &threeindex::coulomb_metric_2c(op, dfbs)?,
             )?),
         };
-        let src = crate::mo_factors::ao_source(op, obs, dfbs, budget)?;
+        let src = ferric_mo::mo_factors::ao_source(op, obs, dfbs, budget)?;
         Ok(Self {
             v_inv_sqrt,
             src: RefCell::new(Some(src)),
@@ -590,7 +590,7 @@ pub(crate) struct PlacedBFull {
 pub const B_FULL_LABEL: &str = "RI b_full (P|pq) MO rows";
 
 /// Where `b_full` (`nmo` rows of `naux·nmo` f64) lives beside `resident`
-/// bytes under `budget`, through [`crate::mo_factors::rows_residency`]:
+/// bytes under `budget`, through [`ferric_mo::mo_factors::rows_residency`]:
 /// whole when it fits; else panels whose height is a multiple of
 /// `b_full_row_block`, or of the Imat GEMM block where three panels of that
 /// do not fit (so the transform, the dressing and
@@ -604,15 +604,15 @@ pub fn b_full_residency(
     budget: usize,
 ) -> Result<Residency, FerricError> {
     let shape = b_full_shape(naux, nmo, budget.saturating_sub(resident));
-    let r = crate::mo_factors::rows_residency(B_FULL_LABEL, shape, resident, budget)?;
+    let r = ferric_mo::mo_factors::rows_residency(B_FULL_LABEL, shape, resident, budget)?;
     note_b_full_blocks(naux, nmo, r.panel_rows, resident);
     Ok(r)
 }
 
 /// `b_full` in panels of whole blocks, the ones that fit in `avail` bytes. The
 /// height, and with it the block, follows the bytes alone, never the tier.
-fn b_full_shape(naux: usize, nmo: usize, avail: usize) -> crate::mo_factors::RowPanelShape {
-    crate::mo_factors::RowPanelShape {
+fn b_full_shape(naux: usize, nmo: usize, avail: usize) -> ferric_mo::mo_factors::RowPanelShape {
+    ferric_mo::mo_factors::RowPanelShape {
         rows: nmo,
         cols: naux * nmo,
         align: b_full_block_within(naux, nmo, avail),
@@ -628,7 +628,7 @@ fn b_full_chunk_bytes(naux: usize, nmo: usize, at: &Residency) -> usize {
     if at.panel_rows < nmo {
         return 0;
     }
-    crate::rimp2::mo_stream_scratch_bytes(naux, nmo.saturating_mul(nmo))
+    ferric_mo::mo_rows::mo_stream_scratch_bytes(naux, nmo.saturating_mul(nmo))
 }
 
 /// `b_full` panels [`b_full_residency`] sizes for.
@@ -646,25 +646,25 @@ pub(crate) fn b_full_least_bytes(naux: usize, nmo: usize) -> Result<usize, Ferri
 
 /// How `budget` divides between the AO source `(naux, nao²)` and the `b_full`
 /// on `nmo` orbitals streamed out of it, beside `resident` bytes
-/// ([`crate::mo_factors::split_ao_source`]). Every caller that holds both
+/// ([`ferric_mo::mo_factors::split_ao_source`]). Every caller that holds both
 /// builds the source at `source_budget` and passes `beside` to
 /// [`b_full_residency`].
 pub fn split_b_full(
     (naux, nao, nmo): (usize, usize, usize),
     resident: usize,
     budget: usize,
-) -> crate::mo_factors::SourceSplit {
+) -> ferric_mo::mo_factors::SourceSplit {
     let row = naux.saturating_mul(nmo).saturating_mul(8);
     // Whole blocks come before a larger source block.
     let room = budget
         .saturating_sub(resident)
-        .saturating_sub(crate::mo_factors::least_source_bytes(naux, nao));
+        .saturating_sub(ferric_mo::mo_factors::least_source_bytes(naux, nao));
     let block = b_full_block_within(naux, nmo, room);
-    crate::mo_factors::split_ao_source(
+    ferric_mo::mo_factors::split_ao_source(
         (naux, nao),
-        crate::mo_factors::StreamedBytes {
+        ferric_mo::mo_factors::StreamedBytes {
             whole: nmo.saturating_mul(row),
-            chunk: crate::rimp2::mo_stream_scratch_bytes(naux, nmo.saturating_mul(nmo)),
+            chunk: ferric_mo::mo_rows::mo_stream_scratch_bytes(naux, nmo.saturating_mul(nmo)),
             floor: b_full_panels_bytes(naux, nmo, block),
         },
         resident,
@@ -675,7 +675,7 @@ pub fn split_b_full(
 /// Full-MO 3-center B tensor from pre-built AO invariants.
 ///
 /// One pass of the chunked-aux-streaming, rayon-parallel MO transform
-/// ([`crate::mo_factors::dressed_mo_blocks`]) with `c_left = c_right = c`, on
+/// ([`ferric_mo::mo_factors::dressed_mo_blocks`]) with `c_left = c_right = c`, on
 /// the row grid of [`b_full_panels`] (memory: one `(naux, nmo, nmo)` output tensor, transient bounded to one
 /// `(≤256, nmo²)` panel, dressed in place with no second full-size copy).
 ///
@@ -710,16 +710,12 @@ fn compute_rimp2_with_orbitals(
         first_occ,
         nvir,
     } = *orb;
-
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + nocc])
-        .to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
+    let (c_occ, c_vir) = orb.active_blocks(c)?;
 
     // MO transform (P|μν) -> (P|ia) and dress with V^{-1/2} on the fly, via the
     // shared canonical streamer (see `compute_b_full_mo_with`'s doc):
     //   b_flat[P, ia] = Σ_Q V^{-1/2}[P,Q] (C_occ^T (Q|μν) C_vir)[ia]
-    let b_flat = crate::rimp2::stream_dressed_mo_band(
+    let b_flat = ferric_mo::mo_stream::stream_dressed_mo_band(
         &mut ao.source(),
         &ao.v2c_inv_sqrt,
         &c_occ,
@@ -1118,7 +1114,7 @@ fn orbital_gradient_solver_frame(
     // least still runs wherever the budget itself holds it.
     let [b_least, t2_least] = gradient_stage_least_bytes(ao.naux(), point.c_sc.ncols(), orb)?;
     let least = b_least.max(t2_least).saturating_add(ao.source_bytes());
-    let budget_bytes = crate::mo_factors::budget_in_pool(budget_bytes, ao.source_bytes())
+    let budget_bytes = ferric_mo::mo_factors::budget_in_pool(budget_bytes, ao.source_bytes())
         .max(least.min(budget_bytes));
     let b = acc.time("gradient: b_full and its B blocks", || {
         let beside = b_block_stage_bytes(ao.naux(), orb);
@@ -1128,13 +1124,13 @@ fn orbital_gradient_solver_frame(
     // intermediates: whole in memory when it fits (one panel, the bits of
     // `compute_t2`), else on disk or recomputed from `b_ov` per panel.
     let space = OrbitalSpace::new(nocc, nvir, nocc_total, first_occ);
-    let (t2_res, t2_bytes) = crate::mo_factors::rows_placement(
+    let (t2_res, t2_bytes) = ferric_mo::mo_factors::rows_placement(
         "OO-RI-MP2 t2 occupied slabs",
         t2_slab_shape(orb),
         t2_stage_bytes(b.naux, orb).saturating_add(ao.source_bytes()),
         budget_bytes,
     )?;
-    let _t2_charge = crate::rimp2::charge_mo_side_soft(
+    let _t2_charge = ferric_mo::ov_store::charge_mo_side_soft(
         "OO-RI-MP2 t2 (whole, or the panels being read)",
         t2_bytes,
     );
@@ -1153,11 +1149,9 @@ fn orbital_gradient_solver_frame(
         budget_bytes,
         acc,
     )?;
-    let u_o = point.u_sc.slice(ndarray::s![
-        first_occ..first_occ + nocc,
-        first_occ..first_occ + nocc
-    ]);
-    let u_v = point.u_sc.slice(ndarray::s![nocc_total.., nocc_total..]);
+    let (act, vir) = (orb.active_occupied().range(), orb.virtuals().range());
+    let u_o = point.u_sc.slice(ndarray::s![act.clone(), act]);
+    let u_v = point.u_sc.slice(ndarray::s![vir.clone(), vir]);
     Ok((u_v.dot(&g_sc).dot(&u_o.t()), response_jk))
 }
 
@@ -1212,8 +1206,8 @@ pub(crate) fn b_full_floor_bytes(
 }
 
 /// The t2 slabs of the gradient, one occupied row and up.
-fn t2_slab_shape(orb: &OrbitalSpace) -> crate::mo_factors::RowPanelShape {
-    crate::mo_factors::RowPanelShape {
+fn t2_slab_shape(orb: &OrbitalSpace) -> ferric_mo::mo_factors::RowPanelShape {
+    ferric_mo::mo_factors::RowPanelShape {
         rows: orb.nocc,
         cols: orb.nvir * orb.nocc * orb.nvir,
         align: 1,
@@ -1248,12 +1242,9 @@ pub fn oo_ri_mp2_preflight(
     frozen_core: usize,
     budget_bytes: usize,
 ) -> Result<(), FerricError> {
-    let nocc_total = mol.nelec() as usize / 2;
-    let nocc = active_occ(nocc_total, frozen_core)?;
-    let nvir = nmo.saturating_sub(nocc_total);
+    let orb = OrbitalSpace::of_closed_shell(mol, nmo, frozen_core)?;
     let label = "OO-RI-MP2 gradient intermediates";
-    check_gradient_intermediates_alloc(label, nocc, nvir, naux, nmo, budget_bytes)?;
-    let orb = OrbitalSpace::new(nocc, nvir, nocc_total, frozen_core);
+    check_gradient_intermediates_alloc(label, orb.nocc, orb.nvir, naux, nmo, budget_bytes)?;
     let [b_full, t2] = gradient_floor_bytes(naux, nmo, &orb)?;
     let what = "OO-RI-MP2 gradient B blocks and the least panels of b_full";
     ferric_core::memory::check_alloc(what, b_full, budget_bytes)?;
@@ -1290,9 +1281,9 @@ fn oo_source_budget((naux, nao): (usize, usize), orb: &OrbitalSpace, budget: usi
         .saturating_mul(orb.nocc)
         .saturating_mul(orb.nvir)
         .saturating_mul(8);
-    let t2 = crate::mo_factors::split_ao_source(
+    let t2 = ferric_mo::mo_factors::split_ao_source(
         (naux, nao),
-        crate::mo_factors::StreamedBytes {
+        ferric_mo::mo_factors::StreamedBytes {
             whole: slab.saturating_mul(orb.nocc),
             chunk: 0,
             floor: slab.saturating_mul(T2_LIVE_PANELS),
@@ -1330,7 +1321,7 @@ pub(crate) fn gradient_b_blocks(
     let residency = b_full_residency(naux, nmo, resident, budget_bytes)?;
     // Soft: the bytes the store holds in memory (all of `b_full`, or one
     // panel being read or produced), while the blocks are copied out.
-    let _charge = crate::rimp2::charge_mo_side_soft(
+    let _charge = ferric_mo::ov_store::charge_mo_side_soft(
         "OO-RI-MP2 b_full (whole or one panel) while its B blocks are copied",
         residency
             .panel_rows
@@ -2178,7 +2169,7 @@ fn compute_orbital_gradient(
     //
     // HARD: the buffers are allocated unconditionally and the pre-flight
     // immediately above already errors on the same bytes.
-    let _grad_charge = crate::rimp2::charge_mo_side(
+    let _grad_charge = ferric_mo::ov_store::charge_mo_side(
         "OO-RI-MP2 gradient intermediates (b_ov/b_vv/b_oo + ooov + Γ + Fock-response W/J/K)",
         gradient_intermediate_elems(nocc, nvir, naux, nmo).saturating_mul(8),
     )?;
@@ -2313,7 +2304,7 @@ fn integral_response_kernel(
     // panel height and the tier change no bit.
     let tok = acc.begin("  Γ pair GEMMs and (ik|jb) terms");
     let mut gamma = Array2::<f64>::zeros((nocc, naux * nvir));
-    let _oo_charge = crate::rimp2::charge_mo_side_soft(
+    let _oo_charge = ferric_mo::ov_store::charge_mo_side_soft(
         "OO-RI-MP2 gradient oo partials",
         nocc.saturating_mul(nvir)
             .saturating_mul(nocc)
@@ -2415,17 +2406,18 @@ pub fn oo_ri_mp2(
     ferric_scf::occupations::check_perturbative_reference(mol, rhf, config.frozen_core, "OO-MP2")?;
     ferric_scf::incore_jk::lend_store(bounds);
     let nbas = obs.nbasis();
-    let nelec = mol.nelec() as usize;
-    let nocc_total = nelec / 2;
-    let nocc = active_occ(nocc_total, config.frozen_core)?;
-    let first_occ = config.frozen_core;
     // The SCF's retained MOs only: a lindep-filtered reference pads trailing
     // zero columns, and carrying them made the Löwdin step (CᵀSC) singular
     // at the first DIIS extrapolation. The optimisation runs in the
     // `nmo`-column space and the result is padded back to `nbas` columns.
-    let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
-    let nvir = ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
-    let orb = OrbitalSpace::new(nocc, nvir, nocc_total, first_occ);
+    let orb = rhf.closed_shell_space(mol, config.frozen_core)?;
+    let nmo = orb.nmo();
+    let OrbitalSpace {
+        nocc,
+        nvir,
+        nocc_total,
+        first_occ,
+    } = orb;
 
     // Resolved once per call (not per iteration): the AO-tensor budget above
     // and the t2/eri_ov_mat guard below both gate off the same configured
@@ -2492,12 +2484,12 @@ pub fn oo_ri_mp2(
     let kernel = gradient_intermediate_elems(orb.nocc, orb.nvir, naux, nmo).saturating_mul(8);
     let [b_least, t2_least] = gradient_stage_least_bytes(naux, nmo, &orb)?;
     let label = "OO-RI-MP2 gradient intermediates";
-    let kernel_room = crate::rimp2::charge_mo_side(label, kernel)?;
+    let kernel_room = ferric_mo::ov_store::charge_mo_side(label, kernel)?;
     // The rest of the larger stage, or as much of it as is free.
     let rest = b_least.max(t2_least).saturating_sub(kernel);
     let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(rest);
     let label = "OO-RI-MP2 gradient, the rest of its larger stage";
-    let rest_room = crate::rimp2::charge_mo_side_soft(label, rest.min(free));
+    let rest_room = ferric_mo::ov_store::charge_mo_side_soft(label, rest.min(free));
     let jk = OoJk::for_reference(
         &ctx,
         mol,
@@ -2833,7 +2825,7 @@ mod tests {
                 |budget| b_full_residency(naux, nmo, b_block_stage_bytes(naux, &orb), budget);
             let slabs = |budget| {
                 let resident = t2_stage_bytes(naux, &orb);
-                crate::mo_factors::rows_placement("t2", t2_slab_shape(&orb), resident, budget)
+                ferric_mo::mo_factors::rows_placement("t2", t2_slab_shape(&orb), resident, budget)
             };
             assert!(b_full(b).is_ok() && b_full(b - 8).is_err(), "{nmo}");
             assert!(slabs(t2).is_ok() && slabs(t2 - 8).is_err(), "{nmo}");
@@ -4239,11 +4231,11 @@ mod tests {
         // at least one of the two loops, so the test is exercising the branch
         // it claims to.
         let naux = ao.naux();
-        let qc_full = naux.min(crate::rimp2::MO_STREAM_CHUNK);
+        let qc_full = naux.min(ferric_mo::mo_rows::MO_STREAM_CHUNK);
         let nov = nocc_total * nvir;
         assert!(
-            qc_full * nbas * nbas >= crate::rimp2::PAR_MO_TRANSFORM_WORK_THRESHOLD
-                || qc_full * nov >= crate::rimp2::PAR_MO_TRANSFORM_WORK_THRESHOLD,
+            qc_full * nbas * nbas >= ferric_mo::mo_rows::PAR_MO_TRANSFORM_WORK_THRESHOLD
+                || qc_full * nov >= ferric_mo::mo_rows::PAR_MO_TRANSFORM_WORK_THRESHOLD,
             "test fixture too small to exercise Region 2 rayon branch: \
              qc={qc_full} nbas={nbas} nov={nov}"
         );

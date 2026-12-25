@@ -16,7 +16,7 @@ use casscf_common::{molecule_text, setup_text};
 use ferric_ci::casscf::{CasScfConfig, CasScfIntegrals, CasScfOptimizer, CasScfProblem};
 use ferric_core::memory::pool::{clear_global, install_global, MemoryPool};
 use ferric_core::FerricError;
-use ferric_mp2::ao_eri::AO_ERI_LABEL;
+use ferric_mo::ao_eri::AO_ERI_LABEL;
 use ferric_testkit::tiers::{placed_under, policy_lock, StoragePolicy, Tier};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};

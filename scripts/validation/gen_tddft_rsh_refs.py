@@ -21,7 +21,7 @@ def2-universal-jkfit reference SCF, identical libxc identifiers, the response
 * Range-separated response exchange: ferric builds c_sr (pq|rs) over the
   Coulomb-metric tensors and (c_lr - c_sr) (pq|rs)_omega over erf-metric
   tensors B = M (Q|erf|pq), M = U diag(lambda^-1/2) U^T of the erf metric with
-  eigenvalues below 1e-10 dropped (ferric_mp2::rimp2::eigh_inverse_sqrt).
+  eigenvalues below 1e-10 dropped (ferric_mo::metric::eigh_inverse_sqrt).
   `RiAo2mo` returns exactly that factorisation when get_ab enters
   `mol.with_range_coulomb(omega)`, and the Coulomb one otherwise.
 * Triplets: PySCF's RHF get_ab has no triplet path, so the spin blocks come
@@ -71,7 +71,7 @@ NSTATES = 10
 BASIS = "6-31g"
 RESPONSE_AUX = "cc-pvdz-ri"
 MAIN_GRID = (75, 110)
-LINDEP = 1e-10  # ferric_mp2::rimp2::eigh_inverse_sqrt
+LINDEP = 1e-10  # ferric_mo::metric::eigh_inverse_sqrt
 MAX_MEMORY_MB = 1500
 # Grid points per block in get_ab's kernel contraction (a multiple of PySCF's
 # BLKSIZE = 56). get_ab floors its block memory at 2000 MB counted in AO

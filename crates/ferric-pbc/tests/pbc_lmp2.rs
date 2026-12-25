@@ -49,7 +49,7 @@ use common::*;
 use ferric_core::basis::{self, BasisSet};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
-use ferric_mp2::boys::boys_localize;
+use ferric_mo::boys::boys_localize;
 use ferric_pbc::dense_aft::ExxDiv;
 use ferric_pbc::drpa::{gamma_drpa, GammaDrpaConfig, GammaDrpaIntegrals};
 use ferric_pbc::hcore::{periodic_hcore, PeriodicHcoreConfig};

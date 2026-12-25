@@ -35,8 +35,8 @@ The plan:
 | Entry point | Location |
 |---|---|
 | Metric | `ferric-integrals/src/threeindex.rs::coulomb_metric_2c` |
-| Factors | `ferric-mp2/src/rimp2.rs::{cholesky_inverse_sqrt,eigh_inverse_sqrt,metric_inverse_sqrt}` |
-| Signed factor | `ferric-mp2/src/rimp2.rs::{signed_pair_block,spin_components_from_signed_b_ov}`, `ferric-rpa/src/energy.rs::eval_signed_trace_log_summands` |
+| Factors | `ferric-mo/src/metric.rs::{cholesky_inverse_sqrt,eigh_inverse_sqrt,metric_inverse_sqrt}` |
+| Signed factor | `ferric-mo/src/pair_blocks.rs::signed_pair_block, ferric-mp2/src/rimp2.rs::spin_components_from_signed_b_ov`, `ferric-rpa/src/energy.rs::eval_signed_trace_log_summands` |
 | CLI, Python | the auxiliary basis: `[mp2] auxbasis`, `[rpa] auxbasis`; the `auxbasis` argument of the `run_*` functions |
 
 ## The factorization {#factorization-and-metric-factorization}
@@ -148,9 +148,9 @@ through $B^{\mathsf T}B$, because $\det(1 + B G B^{\mathsf T}) =
 > | Proof | `scripts/rpa_drpa_pdep_sympy.py`, checks `ri-factor-freedom` and `sylvester` |
 > | Negative control | the factor applied from the wrong side, $M = L^{-\mathsf T}$ (so $M^{\mathsf T}M = L^{-1}L^{-\mathsf T} \ne V^{-1}$), turns `ri-factor-freedom` red (recorded mutation) |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/rimp2.rs::metric_inverse_sqrt` |
+> | Code | `ferric-mo/src/metric.rs::metric_inverse_sqrt` |
 >
-> <!-- verified: id=df.factor-freedom; script=scripts/rpa_drpa_pdep_sympy.py; claim=ri-factor-freedom; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/rimp2.rs::{metric_inverse_sqrt,cholesky_inverse_sqrt,eigh_inverse_sqrt} -->
+> <!-- verified: id=df.factor-freedom; script=scripts/rpa_drpa_pdep_sympy.py; claim=ri-factor-freedom; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/metric.rs::{metric_inverse_sqrt,cholesky_inverse_sqrt,eigh_inverse_sqrt} -->
 
 The dissertation and most of the literature write $M = V^{-1/2}$, the
 symmetric inverse square root (dissertation chapter 1, section 1.4.1, and
@@ -163,11 +163,11 @@ chapter 4, Eq. 4.5). The code uses two factors and picks one by operator.
 | Cholesky | $L^{-1}$, $V = LL^{\mathsf T}$ | $V^{-1}$ | one factorization and a triangular inverse | `cholesky_inverse_sqrt` |
 | Eigendecomposition | $U_{\mathrm{k}}\lambda_{\mathrm{k}}^{-1/2}U_{\mathrm{k}}^{\mathsf T}$ over eigenvalues $\lambda \ge 10^{-10}$ | $V^{+}$, the pseudo-inverse on the kept modes | one symmetric eigendecomposition | `eigh_inverse_sqrt` |
 
-`ferric-mp2/src/rimp2.rs::metric_inverse_sqrt(v, op)` chooses between them by
+`ferric-mo/src/metric.rs::metric_inverse_sqrt(v, op)` chooses between them by
 operator, and refuses terf, whose metric neither factor can represent
 (section @sec:factorization-and-metric-signed):
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::metric_inverse_sqrt -->
+<!-- excerpt: ferric-mo/src/metric.rs::metric_inverse_sqrt -->
 ```rust
 match op.kind {
     OperatorKind::Terf => Err(FerricError::General(
@@ -192,7 +192,7 @@ metric is positive definite and the factorization exists. A Cholesky failure
 on one of them is an error, and the run stops: it means an integral or
 auxiliary-basis defect, not near-dependence to be regularized away.
 
-After LAPACK returns $L$, `ferric-mp2/src/rimp2.rs::cholesky_inverse_sqrt`
+After LAPACK returns $L$, `ferric-mo/src/metric.rs::cholesky_inverse_sqrt`
 inverts it by forward substitution. Row $i$ of $L L^{-1} = I$ reads
 $\sum_{k \le i} L_{ik}X_{kj} = \delta_{ij}$, and $X_{kj} = 0$ for $k < j$
 because $X = L^{-1}$ is lower triangular. Solve for $X_{ij}$:
@@ -223,7 +223,7 @@ may use threaded BLAS.
 **The eigendecomposition is for erf.** The erf kernel is positive
 definite but smooth, so tight auxiliary functions in a Coulomb-fitted basis
 give near-zero eigenvalues that round to either sign.
-`ferric-mp2/src/rimp2.rs::eigh_inverse_sqrt` diagonalizes
+`ferric-mo/src/metric.rs::eigh_inverse_sqrt` diagonalizes
 $V = U\lambda U^{\mathsf T}$, drops every mode with $\lambda < 10^{-10}$
 (`LINDEP_THRESH`), whatever its sign, and scales the rest by
 $\lambda^{-1/2}$. Here is the loop, unchanged apart from the threading
@@ -345,10 +345,10 @@ $\chi_0$ for it.
 > | Proof | `scripts/rpa_terf_signed_fit_sympy.py`, checks `signed-factor`, `signed-is-exact`, `drop-misses`, `logdet-vs-plasmon`, `u-logdet-vs-plasmon` |
 > | Negative control | the runner gives the terfc block signature $+1$, keeps only positive modes in the signed pseudo-inverse, and halves the closed-shell $\chi_0$ prefactor; each turns its check red |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/rimp2.rs::signed_pair_block`, `ferric-rpa/src/energy.rs::eval_signed_trace_log_summands` |
+> | Code | `ferric-mo/src/pair_blocks.rs::signed_pair_block`, `ferric-rpa/src/energy.rs::eval_signed_trace_log_summands` |
 > | Code test | `terf_lr_matches_independent_constructions_ne2` in `crates/ferric-rpa/tests/terf_signed_fit.rs` (needs the terf tables; skips without them) |
 >
-> <!-- verified: id=df.signed-factor; script=scripts/rpa_terf_signed_fit_sympy.py; claim=signed-is-exact; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/rimp2.rs::{signed_pair_block,spin_components_from_signed_b_ov}; rust_test=ferric-rpa/tests/terf_signed_fit.rs::terf_lr_matches_independent_constructions_ne2 -->
+> <!-- verified: id=df.signed-factor; script=scripts/rpa_terf_signed_fit_sympy.py; claim=signed-is-exact; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/pair_blocks.rs::signed_pair_block, ferric-mp2/src/rimp2.rs::spin_components_from_signed_b_ov; rust_test=ferric-rpa/tests/terf_signed_fit.rs::terf_lr_matches_independent_constructions_ne2 -->
 
 The Rust test builds four fits of the terf interaction on Ne$_2$ from the raw
 integrals: Coulomb RI minus terfc RI, the signed pseudo-inverse of

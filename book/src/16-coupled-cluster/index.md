@@ -34,7 +34,7 @@ The solvers fall into three index conventions:
   `linlccd_exact`): indices run over $2n_o$ occupied and
   $2n_v$ virtual spin orbitals, interleaved (even index α, odd index β), with
   $\langle pq\|rs\rangle = (pr|qs) - (ps|qr)$ built from the dressed RI
-  factors (`ferric_mp2::spinorbital::asym_*`).
+  factors (`ferric_mo::spinorbital::asym_*`).
 - **Spin blocks on a UHF reference** (`u_ccsd`, `u_ccsd_t`): separate α and β
   occupied and virtual spaces (section @sec:uccsd).
 - **Spatial, closed shell** (`dlpno_linlccd`, `ccsd_closed_shell`, `ccsd_t_closed_shell`,

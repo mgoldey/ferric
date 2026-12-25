@@ -166,7 +166,7 @@ impl<'a> AoEriRows<'a> {
 ///
 /// This is O(nbas⁴) memory. Callers must apply their own memory guard; this
 /// function does not (the caller knows what else it holds co-resident).
-/// `ferric_mp2::ao_eri::AoEri` is the same tensor with a place to live.
+/// `ferric_mo::ao_eri::AoEri` is the same tensor with a place to live.
 pub fn dense_ao_eri(prep: &PreparedBasis, op: Operator) -> Result<Vec<f64>, FerricError> {
     let n = prep.nbasis();
     let mut ao = vec![0.0f64; n.pow(4)];

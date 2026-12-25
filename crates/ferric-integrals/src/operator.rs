@@ -267,7 +267,7 @@ impl Operator {
     /// The terf kernel is NOT positive definite: its Fourier transform
     /// cos(k r0) exp(-k^2/4 omega^2)/(2 pi^2 k^2) is negative near k r0 = pi.
     /// Its RI metric is indefinite and has no Cauchy-Schwarz bound, so
-    /// Schwarz screening and `ferric_mp2::rimp2::metric_inverse_sqrt` refuse
+    /// Schwarz screening and `ferric_mo::metric::metric_inverse_sqrt` refuse
     /// it; fitted terf integrals are formed as Coulomb RI minus terfc RI.
     pub fn terf_with_omega(r0: f64, omega: f64) -> Self {
         Self::primitive(OperatorKind::Terf, omega, r0)

@@ -8,7 +8,7 @@
 //! and QRs them into a single shared reduced basis. Only `i = j` amplitude blocks
 //! ever enter.
 //!
-//! This module builds **true PNOs** via [`ferric_mp2::local_pno::build_pno_transforms`]:
+//! This module builds **true PNOs** via [`ferric_mo::local_pno::build_pno_transforms`]:
 //! for every occupied pair `(i, j)` it diagonalizes the *off-diagonal* pair density
 //!
 //! ```text
@@ -83,10 +83,10 @@
 use crate::PdepRpaConfig;
 use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::FerricError;
-use ferric_mp2::local_pno::{build_pno_transforms, subspace_union, PnoTransforms};
+use ferric_mo::intermediates::RpaIntermediates;
+use ferric_mo::local_pno::{build_pno_transforms, subspace_union, PnoTransforms};
+use ferric_mo::pair_domains::{complete_pair_domains, PairDomains};
 use ferric_mp2::oo_rimp2::compute_t2;
-use ferric_mp2::pair_domains::{complete_pair_domains, PairDomains};
-use ferric_mp2::rimp2::RpaIntermediates;
 use ndarray::{s, Array2};
 
 /// Shared reduced virtual basis built from TRUE per-pair PNOs.
@@ -133,7 +133,7 @@ impl DlpnoRpaTransform {
 /// Build true per-pair PNO transforms for an RPA reference.
 ///
 /// `domains` selects which occupied pairs get PNOs; pass
-/// [`ferric_mp2::pair_domains::complete_pair_domains`] to disable occupied-side
+/// [`ferric_mo::pair_domains::complete_pair_domains`] to disable occupied-side
 /// screening and isolate the virtual-side question, which is what the comparison
 /// against OSVs requires.
 ///
@@ -190,7 +190,7 @@ pub fn build_pair_pnos(
 /// `span{ range(P^{ij}) : (i,j) or (j,i) retained }` ([`subspace_union`]).
 ///
 /// An occupied orbital appearing in no retained pair cannot happen through
-/// [`build_pair_domains`][ferric_mp2::pair_domains::build_pair_domains] (diagonal
+/// [`build_pair_domains`][ferric_mo::pair_domains::build_pair_domains] (diagonal
 /// pairs are never screened), but is handled rather than silently producing an empty
 /// basis: it falls back to the full virtual space.
 fn union_subspace_for_orbital(
@@ -354,7 +354,7 @@ pub fn run_pdep_rpa_pno(
     config: &PdepRpaConfig,
     t_cut_pno: f64,
 ) -> Result<(f64, usize, DlpnoRpaTransform), FerricError> {
-    use ferric_mp2::rimp2::compute_rpa_intermediates;
+    use ferric_mo::intermediates::compute_rpa_intermediates;
 
     ferric_scf::occupations::require_gap(mol, rhf, "run_pdep_rpa_pno")?;
     let inter = compute_rpa_intermediates(
@@ -375,8 +375,8 @@ pub fn run_pdep_rpa_pno(
 
     let tr = build_dlpno_rpa_transform(&inter, eps, &domains, t_cut_pno)?;
 
-    let eps_occ: Vec<f64> = eps[inter.first_occ..inter.first_occ + inter.nocc].to_vec();
-    let e_c = rpa_energy_in_reduced_basis(&tr.b_ov_pno, &eps_occ, &tr.eps_vir_reduced, config)?;
+    let (eps_occ, _) = inter.orbital_space().active_energies(eps);
+    let e_c = rpa_energy_in_reduced_basis(&tr.b_ov_pno, eps_occ, &tr.eps_vir_reduced, config)?;
     let n = tr.n_vir_reduced;
     Ok((e_c, n, tr))
 }
@@ -452,7 +452,7 @@ mod tests {
     use ferric_core::parallel::ParallelContext;
     use ferric_integrals::basis_bridge::PreparedBasis;
     use ferric_integrals::operator::Operator;
-    use ferric_mp2::rimp2::compute_rpa_intermediates;
+    use ferric_mo::intermediates::compute_rpa_intermediates;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
     use ferric_scf::ScfResult;

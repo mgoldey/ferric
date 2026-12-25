@@ -3074,7 +3074,7 @@ fn production_schwarz_cut_is_harmless_in_a_diffuse_basis() {
 /// orbitals), and ε = 0 with inert maps must give canonical RI-MP2.
 #[test]
 fn production_lambda_boys_converges_on_the_s22_benzene_dimer() {
-    use ferric_mp2::boys::{LambdaBoysSolver, LAMBDA_BOYS_SOLVER, LAMBDA_BOYS_STEP_TOL};
+    use ferric_mo::boys::{LambdaBoysSolver, LAMBDA_BOYS_SOLVER, LAMBDA_BOYS_STEP_TOL};
     let su = setup("s22/benzene_dimer_T.xyz");
     let fc = su.mol.auto_frozen_core();
     let run = |cfg: &AmplitudeLmp2Config, dcfg: &DirectConfig| {

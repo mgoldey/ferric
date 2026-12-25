@@ -13,7 +13,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::rimp2::compute_rpa_intermediates;
+use ferric_mo::intermediates::compute_rpa_intermediates;
 use ferric_rpa::laplace_chi0::{build_laplace_for_gaps, dielectric_matrix_laplace};
 use ferric_rpa::sternheimer::dielectric_matrix;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};

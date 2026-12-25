@@ -66,7 +66,7 @@ use ferric_core::memory::pool::Reservation;
 
 use crate::lmp2_amplitude::operator_lambda_min_lower_bound;
 use crate::ragged::Ragged;
-use crate::rimp2::charge_mo_side;
+use ferric_mo::ov_store::charge_mo_side;
 
 /// Relative allowance added to the Gram far-set norm against the cancellation
 /// of the three sums it is the difference of. A fixed number, not a derived

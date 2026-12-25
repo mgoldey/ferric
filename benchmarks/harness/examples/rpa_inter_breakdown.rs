@@ -8,7 +8,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex;
-use ferric_mp2::rimp2::compute_rpa_intermediates;
+use ferric_mo::intermediates::compute_rpa_intermediates;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use std::time::Instant;

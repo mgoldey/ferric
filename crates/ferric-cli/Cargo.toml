@@ -48,6 +48,7 @@ ferric-tensors = { path = "../ferric-tensors" }
 ferric-md = { path = "../ferric-md" }
 ferric-integrals = { path = "../ferric-integrals" }
 ferric-scf = { path = "../ferric-scf" }
+ferric-mo = { path = "../ferric-mo" }
 ferric-mp2 = { path = "../ferric-mp2" }
 # Needed by the `mp2-v` config builder: AttVv10Config's `nlc_grid`
 # (ferric_dft::grid::AtomicGridConfig) and `vv10_damping`

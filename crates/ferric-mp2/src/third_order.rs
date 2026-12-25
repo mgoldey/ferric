@@ -9,11 +9,11 @@
 //! from the shape and the budget alone (never the tier or the thread count),
 //! and [`decide_third_order`] places the stores.
 
-use crate::panel_contract::AoRows;
-use crate::rimp2::MO_STREAM_CHUNK;
 use ferric_core::memory::plan::{widest_fitting, MemoryPlan};
 use ferric_core::memory::BudgetResolution;
 use ferric_core::FerricError;
+use ferric_mo::mo_rows::MO_STREAM_CHUNK;
+use ferric_mo::panel_contract::AoRows;
 use ferric_tensors::contract::ladder::{block_rows, PAIR_BLOCK};
 use ferric_tensors::einsum::GEMM_K_BLOCK;
 use ferric_tensors::grid::{Grid, MIN_FREE_EXTENT};

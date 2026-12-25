@@ -17,7 +17,7 @@
 //! the same bits at every width of whole blocks.
 //!
 //! CASSCF and SC-NEVPT2 read the AO tensor many times and keep it as an
-//! [`ferric_mp2::ao_eri::AoEri`]; the transforms here take its panels.
+//! [`ferric_mo::ao_eri::AoEri`]; the transforms here take its panels.
 
 use ferric_core::linalg::gemm;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
@@ -831,7 +831,7 @@ mod tests {
     /// of `c`.
     #[test]
     fn panelled_transforms_match_the_one_panel_transform() {
-        use ferric_mp2::ao_eri::AoEri;
+        use ferric_mo::ao_eri::AoEri;
         use ferric_tensors::store::{Residency, Tier};
         let (_mol, prep, rhf) = water("6-31g");
         let nbas = prep.nbasis();
@@ -874,7 +874,7 @@ mod tests {
     /// Panels of whole `mu_grid` blocks give the bits of one panel.
     #[test]
     fn panels_of_whole_blocks_give_the_one_panel_bits() {
-        use ferric_mp2::ao_eri::AoEri;
+        use ferric_mo::ao_eri::AoEri;
         use ferric_tensors::store::Residency;
         let (_mol, prep, rhf) = water("cc-pvdz");
         let nbas = prep.nbasis();

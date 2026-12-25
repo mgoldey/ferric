@@ -76,7 +76,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::hcore_ecp;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::ao_eri::AoEri;
+use ferric_mo::ao_eri::AoEri;
 use ferric_tensors::store::{Panels, Residency, Tier};
 use ndarray::{s, Array2, ArrayD, ArrayView2, IxDyn};
 use rayon::prelude::*;

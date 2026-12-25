@@ -72,13 +72,14 @@
 //! `A + B = Δ + 2K`, which is stable whenever the orbital gaps are positive.
 
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::shell_pairs::Triangle;
 use ferric_integrals::three_index_source::ThreeIndexSource;
-use ferric_mp2::metric_factor::{signed_split, MetricFactor};
-use ferric_mp2::mo_factors::MoPair;
+use ferric_mo::metric_factor::{signed_split, MetricFactor};
+use ferric_mo::mo_factors::MoPair;
 use ferric_scf::{PreparedAux, ScfResult, Spin};
 use ndarray::{s, Array1, Array2, Axis, Zip};
 
@@ -1262,7 +1263,7 @@ impl RingProblem {
     /// subtracted; the gaps are kept. The blocks are linear in the
     /// interaction, so the problems built from the Coulomb and the terfc RI
     /// factors of the same orbitals give the terf problem as their
-    /// difference (the signed-factor form of [`ferric_mp2::rimp2::SignedBOv`]).
+    /// difference (the signed-factor form of [`ferric_mo::pair_blocks::SignedBOv`]).
     fn subtract_interaction(mut self, other: &RingProblem) -> Self {
         let sub = |c: &mut RingChannel, o: &RingChannel| {
             if let (Some(k), Some(ko)) = (c.k.as_mut(), o.k.as_ref()) {
@@ -1656,7 +1657,7 @@ fn preflight_construction(
 pub enum RingIntegrals<'a> {
     /// Density fitting in this auxiliary basis: `L = V^{-1/2} (P|op|pq)`
     /// (the RI-MP2 factors: [`MetricFactor::for_operator`] and one pass of
-    /// [`ferric_mp2::mo_factors::dressed_mo_blocks`]).
+    /// [`ferric_mo::mo_factors::dressed_mo_blocks`]).
     Ri(&'a PreparedBasis),
     /// Exact four-centre integrals: the dense AO tensor
     /// ([`ferric_integrals::dense_eri::dense_ao_eri`]) factorized exactly by a
@@ -1760,7 +1761,7 @@ fn exact_ao_factors(obs: &PreparedBasis, op: Operator) -> Result<Array2<f64>, Fe
 
 /// The factor source of one [`RingIntegrals`] route, set up once per
 /// problem and asked for MO bands `(naux, n_left · n_right)`, row-major in
-/// `(p, q)` like [`ferric_mp2::mo_factors::dressed_mo_blocks`].
+/// `(p, q)` like [`ferric_mo::mo_factors::dressed_mo_blocks`].
 enum FactorSource {
     Ri {
         src: Box<ThreeIndexSource>,
@@ -1804,12 +1805,12 @@ impl FactorSource {
     /// route makes ONE pass over its AO source for all of them.
     fn bands(&mut self, pairs: &[MoPair<'_>]) -> Result<Vec<Array2<f64>>, FerricError> {
         match self {
-            FactorSource::Ri { src, v_inv_sqrt } => ferric_mp2::mo_factors::dressed_mo_blocks(
+            FactorSource::Ri { src, v_inv_sqrt } => ferric_mo::mo_factors::dressed_mo_blocks(
                 src,
                 v_inv_sqrt,
                 pairs,
                 None,
-                ferric_mp2::rimp2::MO_STREAM_CHUNK,
+                ferric_mo::mo_rows::MO_STREAM_CHUNK,
             ),
             FactorSource::Exact { .. } => pairs
                 .iter()
@@ -1865,20 +1866,6 @@ fn semicanonical(
     Ok((c.dot(&u), w))
 }
 
-fn occupations(mol: &Molecule, scf: &ScfResult) -> (usize, usize) {
-    let nelec = mol.nelec();
-    match scf.spin {
-        Spin::Restricted => ((nelec / 2) as usize, (nelec / 2) as usize),
-        _ => {
-            let two_s = mol.multiplicity as i32 - 1;
-            (
-                ((nelec + two_s) / 2) as usize,
-                ((nelec - two_s) / 2) as usize,
-            )
-        }
-    }
-}
-
 /// Build the ring problem of an SCF reference: spin-adapted for a restricted
 /// closed-shell reference, spin-orbital for UHF/UKS (and ROHF via its
 /// semicanonical per-spin orbitals). Orbital energies are those of each
@@ -1897,27 +1884,17 @@ pub fn build_ring_problem(
     // The retained MOs only: the virtual block is re-diagonalized below, where
     // a padded column would come back as a virtual at 0 Ha.
     let scf = &*scf.retained()?;
-    // Refuse the dense blocks before any integral is formed.
-    {
-        let nmo = scf.mos_a().ncols();
-        let (na, nb) = occupations(mol, scf);
-        let dim = |nocc: usize| -> Result<(usize, usize), FerricError> {
-            Ok((
-                ferric_mp2::rimp2::active_occ(nocc, frozen_core)?,
-                nmo.saturating_sub(nocc),
-            ))
-        };
-        let dims = match scf.spin {
-            Spin::Restricted => vec![dim(na)?],
-            _ => vec![dim(na)?, dim(nb)?],
-        };
-        let factors = (ints.rank_bound(obs), ints.factor_build_bytes(obs));
-        preflight_construction(&dims, factors, op, budget)?;
-    }
     if mol.multiplicity != 1 && scf.spin == Spin::Restricted {
         return Err(FerricError::General(
             "rpa variants: a restricted reference must be closed shell".into(),
         ));
+    }
+    // Refuse the dense blocks before any integral is formed.
+    {
+        let spaces = scf.orbital_spaces(mol, frozen_core)?;
+        let dims: Vec<_> = spaces.spins().map(|s| (s.nocc, s.nvir)).collect();
+        let factors = (ints.rank_bound(obs), ints.factor_build_bytes(obs));
+        preflight_construction(&dims, factors, op, budget)?;
     }
     ferric_scf::occupations::require_gap(mol, scf, "rpa variants")?;
     let one = |op: Operator| ring_problem_for(mol, obs, ints, op, scf, frozen_core, budget);
@@ -1941,15 +1918,15 @@ fn ring_problem_for(
     budget: usize,
 ) -> Result<RingProblem, FerricError> {
     let mut src = FactorSource::new(ints, obs, op, budget)?;
-    let nmo = scf.mos_a().ncols();
+    let spaces = scf.orbital_spaces(mol, frozen_core)?;
     let make = |src: &mut FactorSource,
                 c: &Array2<f64>,
                 f_ao: &Array2<f64>,
-                nocc: usize|
+                space: &OrbitalSpace|
      -> Result<SpinFactors, FerricError> {
-        ferric_mp2::rimp2::active_occ(nocc, frozen_core)?;
-        let (co, eo) = semicanonical(&c.slice(s![.., frozen_core..nocc]).to_owned(), f_ao)?;
-        let (cv, ev) = semicanonical(&c.slice(s![.., nocc..nmo]).to_owned(), f_ao)?;
+        let (c_occ, c_vir) = space.active_blocks(c)?;
+        let (co, eo) = semicanonical(&c_occ, f_ao)?;
+        let (cv, ev) = semicanonical(&c_vir, f_ao)?;
         let [b_ov, b_oo, b_vv]: [Array2<f64>; 3] = src
             .bands(&[
                 MoPair::new(&co, &cv),
@@ -1966,10 +1943,9 @@ fn ring_problem_for(
             eps_v: ev,
         })
     };
-    let (na, nb) = occupations(mol, scf);
     match scf.spin {
         Spin::Restricted => {
-            let f = make(&mut src, scf.mos_r(), scf.fock_r(), na)?;
+            let f = make(&mut src, scf.mos_r(), scf.fock_r(), spaces.closed_shell()?)?;
             Ok(RingProblem::restricted(
                 &f.eps_o, &f.eps_v, &f.b_ov, &f.b_oo, &f.b_vv,
             ))
@@ -1980,8 +1956,9 @@ fn ring_problem_for(
             let fb_ao = u.fock_beta.as_ref().ok_or_else(|| {
                 FerricError::General("rpa variants: unrestricted reference has no beta Fock".into())
             })?;
-            let fa = make(&mut src, u.mos_a(), &u.fock_alpha, na)?;
-            let fb = make(&mut src, u.mos_b(), fb_ao, nb)?;
+            let [a, b] = spaces.alpha_beta()?;
+            let fa = make(&mut src, u.mos_a(), &u.fock_alpha, a)?;
+            let fb = make(&mut src, u.mos_b(), fb_ao, b)?;
             Ok(RingProblem::unrestricted_from(&fa, &fb))
         }
     }

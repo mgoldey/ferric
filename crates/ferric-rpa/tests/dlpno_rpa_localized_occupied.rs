@@ -53,8 +53,8 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::{dipole, overlap};
 use ferric_integrals::operator::Operator;
-use ferric_mp2::pair_domains::complete_pair_domains;
-use ferric_mp2::rimp2::{compute_rpa_intermediates, RpaIntermediates};
+use ferric_mo::intermediates::{compute_rpa_intermediates, RpaIntermediates};
+use ferric_mo::pair_domains::complete_pair_domains;
 use ferric_rpa::dlpno_rpa::build_dlpno_rpa_transform;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -95,7 +95,7 @@ fn setup(path: &str, obs_name: &str, aux_name: &str, label: &str) -> Case {
         .slice(s![.., inter.first_occ..inter.first_occ + inter.nocc])
         .to_owned();
     let dip = dipole(&obs, [0.0, 0.0, 0.0]).unwrap();
-    let boys = ferric_mp2::boys::boys_localize(&c_occ, &dip, 400);
+    let boys = ferric_mo::boys::boys_localize(&c_occ, &dip, 400);
     // C_loc = C_occ U  ⇒  U = C_occᵀ S C_loc. Using the SCF overlap keeps this
     // exact for a non-orthogonal AO basis.
     let s_ao = overlap(&obs);

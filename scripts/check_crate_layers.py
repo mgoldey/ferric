@@ -44,6 +44,7 @@ LAYERS = [
         ],
     ),
     ("mean field", ["ferric-scf"]),
+    ("orbitals", ["ferric-mo"]),
     ("on the mean field", ["ferric-mp2", "ferric-export", "ferric-xtb"]),
     (
         "methods",

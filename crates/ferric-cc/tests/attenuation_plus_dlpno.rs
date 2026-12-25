@@ -30,8 +30,8 @@ use ferric_cc::linlccd::{linlccd, LadderVariant};
 use ferric_cc::CcConfig;
 use ferric_core::{basis, mol::Molecule, parallel::ParallelContext};
 use ferric_integrals::{basis_bridge::PreparedBasis, operator::Operator};
-use ferric_mp2::boys::boys_localize;
-use ferric_mp2::pair_domains::build_pair_domains;
+use ferric_mo::boys::boys_localize;
+use ferric_mo::pair_domains::build_pair_domains;
 use ferric_scf::{
     rhf::{solve_rhf, RhfConfig},
     screening::SchwarzBounds,
@@ -150,7 +150,7 @@ fn attenuation_vs_coulomb_pair_locality() {
 /// than Coulomb's.
 #[test]
 fn pair_resolved_correlation_vs_distance() {
-    use ferric_mp2::rimp2::compute_rpa_intermediates;
+    use ferric_mo::intermediates::compute_rpa_intermediates;
 
     let ctx = ParallelContext::default();
     for path in [

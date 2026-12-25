@@ -5,7 +5,7 @@ PNO pair energy.
 Derivation: `book/src/13-local-mp2/02-integral-direct.md#integral-direct`, `book/src/13-local-mp2/03-pno-dlpno.md#pno-dlpno` (book
 13.2 and 13.3). Code: crates/ferric-mp2/src/lmp2_direct.rs
 (fit_domain_group, whiten, gather_vdd) and crates/ferric-mp2/src/dlpno_mp2.rs
-(pair_energy_in_pno_basis), crates/ferric-mp2/src/local_pno.rs (pno_for_pair).
+(pair_energy_in_pno_basis), crates/ferric-mo/src/local_pno.rs (pno_for_pair).
 
 Checks (each label carries "(claim X)"):
   L1  Whitening by the Cholesky factor of the domain metric, W = L^-1 A with

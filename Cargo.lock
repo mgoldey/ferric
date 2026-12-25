@@ -356,6 +356,7 @@ dependencies = [
  "ferric-integrals",
  "ferric-md",
  "ferric-mm",
+ "ferric-mo",
  "ferric-mp2",
  "ferric-pbc",
  "ferric-pcm",
@@ -376,6 +377,7 @@ dependencies = [
  "ferric-dft",
  "ferric-gw",
  "ferric-integrals",
+ "ferric-mo",
  "ferric-mp2",
  "ferric-quadrature",
  "ferric-rpa",
@@ -403,6 +405,7 @@ dependencies = [
  "ferric-core",
  "ferric-gw",
  "ferric-integrals",
+ "ferric-mo",
  "ferric-mp2",
  "ferric-scf",
  "ferric-solve",
@@ -420,7 +423,7 @@ version = "0.1.0"
 dependencies = [
  "ferric-core",
  "ferric-integrals",
- "ferric-mp2",
+ "ferric-mo",
  "ferric-scf",
  "ferric-solve",
  "ferric-tensors",
@@ -445,6 +448,7 @@ dependencies = [
  "ferric-gw",
  "ferric-integrals",
  "ferric-md",
+ "ferric-mo",
  "ferric-mp2",
  "ferric-pbc",
  "ferric-pcm",
@@ -546,6 +550,7 @@ dependencies = [
  "ferric-core",
  "ferric-dft",
  "ferric-integrals",
+ "ferric-mo",
  "ferric-mp2",
  "ferric-pcm",
  "ferric-rpa",
@@ -602,6 +607,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferric-mo"
+version = "0.1.0"
+dependencies = [
+ "ferric-core",
+ "ferric-integrals",
+ "ferric-scf",
+ "ferric-solve",
+ "ferric-tensors",
+ "ferric-testkit",
+ "ndarray",
+ "ndarray-linalg",
+ "rayon",
+]
+
+[[package]]
 name = "ferric-mp2"
 version = "0.1.0"
 dependencies = [
@@ -609,6 +629,7 @@ dependencies = [
  "ferric-d3",
  "ferric-dft",
  "ferric-integrals",
+ "ferric-mo",
  "ferric-quadrature",
  "ferric-scf",
  "ferric-solve",
@@ -630,6 +651,7 @@ dependencies = [
  "ferric-core",
  "ferric-dft",
  "ferric-integrals",
+ "ferric-mo",
  "ferric-mp2",
  "ferric-rpa",
  "ferric-scf",
@@ -677,6 +699,7 @@ dependencies = [
  "ferric-integrals",
  "ferric-md",
  "ferric-mm",
+ "ferric-mo",
  "ferric-mp2",
  "ferric-pbc",
  "ferric-pcm",
@@ -708,6 +731,7 @@ dependencies = [
  "ferric-core",
  "ferric-dft",
  "ferric-integrals",
+ "ferric-mo",
  "ferric-mp2",
  "ferric-pcm",
  "ferric-quadrature",
@@ -774,7 +798,7 @@ dependencies = [
  "ferric-dft",
  "ferric-gw",
  "ferric-integrals",
- "ferric-mp2",
+ "ferric-mo",
  "ferric-pcm",
  "ferric-scf",
  "ferric-solve",

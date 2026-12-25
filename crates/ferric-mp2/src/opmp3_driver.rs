@@ -20,13 +20,14 @@
 
 use crate::opmp3::{paper_x_ss, Opmp3Models, WMatrices, PAPER_X_SS};
 use crate::opmp3_closed_shell::{cs_opmp3_plan, cs_opmp3_w, CsOpmp3Shape};
-use crate::opmp3_reference::{occupations, opmp3_reference, Opmp3Reference};
+use crate::opmp3_reference::{opmp3_reference, Opmp3Reference};
 use crate::third_order::Output;
 use crate::u_mp3::{
     u_mp3_plan, u_mp3_w, UMp3Channels, UMp3Config, UMp3Dims, UMp3Eri, UMp3EriKind,
     UMp3SpinReference,
 };
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::OrbitalSpaces;
 use ferric_core::FerricError;
 use ferric_integrals::operator::Operator;
 use ferric_scf::rhf::RhfConfig;
@@ -403,12 +404,12 @@ pub fn opmp3_preflight(
     frozen_core: usize,
     budget_bytes: usize,
 ) -> Result<usize, FerricError> {
-    let (na, nb) = occupations(mol)?;
-    let active = |n: usize| crate::rimp2::active_occ(n, frozen_core);
+    let spaces = OrbitalSpaces::unrestricted(mol, [nbas; 2], frozen_core)?;
+    let [a, b] = spaces.alpha_beta()?;
     if Opmp3Route::select_planned(mol, naux.is_some()) == Opmp3Route::ClosedShellRi {
         let shape = CsOpmp3Shape {
-            no: active(na)?,
-            nv: nbas.saturating_sub(na),
+            no: a.nocc,
+            nv: a.nvir,
             nbas,
             naux: naux.unwrap_or(0),
         };
@@ -417,10 +418,10 @@ pub fn opmp3_preflight(
         return Ok(plan.peak_bytes());
     }
     let dims = UMp3Dims {
-        no_a: active(na)?,
-        no_b: active(nb)?,
-        nv_a: nbas.saturating_sub(na),
-        nv_b: nbas.saturating_sub(nb),
+        no_a: a.nocc,
+        no_b: b.nocc,
+        nv_a: a.nvir,
+        nv_b: b.nvir,
         nbas,
         naux: naux.unwrap_or(0),
         frozen_core,

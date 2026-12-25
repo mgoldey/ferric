@@ -2,6 +2,7 @@ use crate::CcConfig;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::pool::{self, Reservation};
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::FerricError;
 use ferric_scf::ScfResult;
 use ferric_tensors::permute_to_owned;
@@ -46,10 +47,26 @@ pub fn closed_shell_counts(mol: &Molecule, rhf: &ScfResult) -> Result<(usize, us
     Ok((nocc, nmo))
 }
 
+/// The closed-shell orbital space of [`closed_shell_counts`] with
+/// `frozen_core` orbitals frozen.
+///
+/// # Errors
+///
+/// Those of [`closed_shell_counts`], and more frozen orbitals than occupied
+/// ones.
+pub fn closed_shell_space(
+    mol: &Molecule,
+    rhf: &ScfResult,
+    frozen_core: usize,
+) -> Result<OrbitalSpace, FerricError> {
+    let (nocc, nmo) = closed_shell_counts(mol, rhf)?;
+    OrbitalSpace::checked(nocc, nmo, frozen_core)
+}
+
 /// Refuse an SCF that stopped at its iteration limit, for `who`: a closed-shell
 /// route that drops the `f_ia` terms (or reads the reference's orbital energies
 /// as a Fock diagonal) is only right on stationary orbitals. The same
-/// `ScfConvergence` error as the UCCSD route's `spin_counts`.
+/// `ScfConvergence` error as the UCCSD route's.
 ///
 /// This is not part of [`closed_shell_counts`]: closed-shell LinLCCD, ADC(2) and
 /// the FNO route share that, and each decides for itself.

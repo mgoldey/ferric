@@ -60,14 +60,14 @@ use crate::linlccd::LadderVariant;
 use crate::linlccd_hh_direct::{
     buffer_elems, choose_panels, panel_rows, solve_spin_block, Extents, PairKind,
 };
-use crate::u_ccsd::{chem, spin_counts, take_stores, tr, RiBlock, SpinSpace};
+use crate::u_ccsd::{chem, converged_spaces, take_stores, tr, RiBlock, SpinSpace};
 use crate::{u_ladder, CcConfig, CcResult};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi, AO_TENSOR_LABEL};
+use ferric_mo::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi, AO_TENSOR_LABEL};
 use ferric_scf::result::Spin;
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::contract::ladder::{npair_strict, VvSource};
@@ -507,8 +507,7 @@ fn open_shell_space(
             ))
         }
     }
-    let (nocc, nmo) = spin_counts(mol, scf)?;
-    SpinSpace::new(scf, cfg.frozen_core, nocc, nmo)
+    SpinSpace::new(scf, &converged_spaces(mol, scf, cfg.frozen_core)?)
 }
 
 fn shape_of(

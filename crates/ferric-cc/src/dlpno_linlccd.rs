@@ -27,7 +27,7 @@
 //! # Memory
 //!
 //! No `o²v²` array exists. The dressed factor `B(P|ia)` is on the tensor store
-//! ([`ferric_mp2::ov_pairs`]); each worker forms the integrals of one `i`
+//! ([`ferric_mo::ov_pairs`]); each worker forms the integrals of one `i`
 //! (`o·v²`), and per pair keeps only the PNO transform (`v·npno`) and the
 //! rotated integrals (`npno²`). The iteration holds three vectors of
 //! `Σ npno²` (integrals, amplitudes, new amplitudes), the DIIS history and the
@@ -38,7 +38,7 @@
 //! # The pair density is the closed-shell one
 //!
 //! PNOs diagonalize `T Tᵀ + Tᵀ T` of the spatial MP2 amplitudes of the pair
-//! ([`ferric_mp2::local_pno::pno_for_pair`]), so `t_cut_pno` means the same as
+//! ([`ferric_mo::local_pno::pno_for_pair`]), so `t_cut_pno` means the same as
 //! in the other local methods of the crate. The Jacobi denominators use the
 //! eigenvalues of `Qᵀ diag(ε_v) Q`; its diagonal alone is a measured 0.117 Ha
 //! error in the DLPNO-MP2 sibling.
@@ -53,10 +53,10 @@ use ferric_core::worker_width::{tile_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mo::local_pno::{check_t_cut_pno, pno_for_pair};
+use ferric_mo::ov_pairs::{ov_pair_blocks, OvPairBlocks};
+use ferric_mo::pair_domains::{complete_pair_domains, PairDomains, PairIndex};
 use ferric_mp2::local_memory::decide_local_stores;
-use ferric_mp2::local_pno::{check_t_cut_pno, pno_for_pair};
-use ferric_mp2::ov_pairs::{ov_pair_blocks, OvPairBlocks};
-use ferric_mp2::pair_domains::{complete_pair_domains, PairDomains, PairIndex};
 use ferric_scf::ScfResult;
 use ferric_tensors::store::{Tier, VecHistory};
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
@@ -368,9 +368,8 @@ pub fn dlpno_linlccd_hh(
 ) -> Result<DlpnoLinlccdResult, FerricError> {
     crate::helpers::require_converged_reference(rhf)?;
     ferric_scf::occupations::require_gap(mol, rhf, "DLPNO-LinLCCD(hh)")?;
-    let nocc_total = mol.nelec() as usize / 2;
-    let no = ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?;
-    let first_occ = cfg.frozen_core;
+    let space = rhf.closed_shell_space(mol, cfg.frozen_core)?;
+    let no = space.nocc;
     let owned_domains;
     let domains: &PairDomains = match domains {
         Some(d) if d.nocc != no => {
@@ -388,12 +387,13 @@ pub fn dlpno_linlccd_hh(
         }
     };
     let rhf = &*rhf.retained()?;
-    let (eps, c) = (rhf.eps_r(), rhf.mos_r());
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
+    let (e_occ, e_vir) = space.active_energies(rhf.eps_r());
     let sp = Spaces {
-        c_occ: c.slice(s![.., first_occ..nocc_total]).to_owned(),
-        c_vir: c.slice(s![.., nocc_total..]).to_owned(),
-        e_occ: (first_occ..nocc_total).map(|i| eps[i]).collect(),
-        e_vir: eps[nocc_total..].to_vec(),
+        c_occ,
+        c_vir,
+        e_occ: e_occ.to_vec(),
+        e_vir: e_vir.to_vec(),
     };
     let resolve = |label: String| {
         let plan = MemoryPlan::resolve(cfg.memory_budget_bytes, label);
@@ -547,7 +547,7 @@ pub fn dense_linlccd_hh(
 ///
 /// The dense column is computed over the SAME pair list, so the ratio isolates
 /// *virtual* truncation and does not silently credit the occupied pair screen —
-/// that is [`ferric_mp2::pair_domains`]'s separate claim.
+/// that is [`ferric_mo::pair_domains`]'s separate claim.
 ///
 /// [`Self::transform_flops`] is reported separately and deliberately: for the
 /// DLPNO-(T) sibling the per-pair transform cost **more** than the kernel it
@@ -680,9 +680,9 @@ mod tests {
     use crate::dlpno_ccsd_virtual::{t2_from_pno, t2_to_pno};
     use ferric_core::basis;
     use ferric_core::parallel::ParallelContext;
+    use ferric_mo::mo_transform::DressedRi;
+    use ferric_mo::spinorbital::ri_b;
     use ferric_mp2::local_memory::with_storage_policy;
-    use ferric_mp2::mo_transform::DressedRi;
-    use ferric_mp2::spinorbital::ri_b;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
     use ferric_tensors::store::StoragePolicy;

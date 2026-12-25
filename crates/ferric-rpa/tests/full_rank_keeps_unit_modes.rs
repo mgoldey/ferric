@@ -6,7 +6,7 @@
 //! vector of Π(iω) at every ω and contributes ln 1 + 1 − 1 = 0), so this test
 //! pins what CAN see it: the returned rank and eigenpotentials.
 
-use ferric_mp2::rimp2::RpaIntermediates;
+use ferric_mo::intermediates::RpaIntermediates;
 use ferric_rpa::{run_pdep_rpa_from_parts, PdepRpaConfig};
 use ndarray::Array2;
 

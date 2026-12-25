@@ -225,7 +225,7 @@ Two notes on the table:
   $N_{\mathrm{aux}}\times\lvert T\rvert\times N_{\mathrm{aux}}$ GEMM for $Z$.
   The whitening $\hat B = L^{-1}H$ is done once, outside the point loop, with
   $H$ the unwhitened localized integrals: one Cholesky of the metric and one
-  triangular solve into $H$ (`ferric-mp2/src/rimp2.rs::cholesky_whiten`), no
+  triangular solve into $H$ (`ferric-mo/src/metric.rs::cholesky_whiten`), no
   explicit inverse. At C48 / 6-31G (cc-pVDZ-RI, 4060 functions, `local` at
   8 Bohr) it takes 1.9 s of a 43 s SOS stage (2026-11-21). Memory is
   $N_{\mathrm{aux}}\lvert T\rvert$. At a fixed radius
@@ -267,7 +267,7 @@ The statistics line the code prints to stderr gives $\lvert T\rvert$ = 613,
 
 - **Domains.** It Boys-localizes the occupied orbitals. Each LMO gets a
   domain: the AO shells whose centre lies within $r$ of its centroid
-  (`ferric-mp2/src/boys.rs::build_domains`).
+  (`ferric-mo/src/boys.rs::build_domains`).
 - **The occupied pseudo-density.** By (@eq:laplace-local-expm), the canonical pseudo-density
   of (@eq:laplace-ao-trace) is, in the Boys orbitals,
 
@@ -288,7 +288,7 @@ paired with canonical coefficients and the domain of the $i$-th Boys
 orbital mixes two index sets and builds a different matrix, not a
 truncated one; exactness would then need every domain to cover the
 molecule. `localized_pseudo_density_matches_canonical_when_full` in
-`crates/ferric-mp2/src/boys.rs` guards the construction with full domains.
+`crates/ferric-mo/src/boys.rs` guards the construction with full domains.
 
 > **Verified equation @eq:laplace-local-pseudo-density** · the masked localized pseudo-density
 >
@@ -303,10 +303,10 @@ molecule. `localized_pseudo_density_matches_canonical_when_full` in
 > | Proof | `scripts/laplace_local_sympy.py`, checks 2 and 9 to 11 |
 > | Negative control | the per-orbital scalar construction (canonical $C$, $e^{t\varepsilon_i}$, domain of Boys orbital $i$) misses the kept elements by 87 % (check 10) |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py`; mutation: $e^{tF_{\mathrm{loc}}} \to \operatorname{diag}(e^{tf_{ii}})$ |
-> | Code | `ferric-mp2/src/boys.rs::build_pseudo_density_occ_sparse`, `ferric-mp2/src/boys.rs::build_pseudo_density_vir_sparse` |
-> | Code test | `localized_pseudo_density_matches_canonical_when_full` in `crates/ferric-mp2/src/boys.rs`; `sos_ao_sparse_infinite_cutoff_reproduces_mo` in `crates/ferric-mp2/src/laplace.rs` |
+> | Code | `ferric-mo/src/boys.rs::build_pseudo_density_occ_sparse`, `ferric-mo/src/boys.rs::build_pseudo_density_vir_sparse` |
+> | Code test | `localized_pseudo_density_matches_canonical_when_full` in `crates/ferric-mo/src/boys.rs`; `sos_ao_sparse_infinite_cutoff_reproduces_mo` in `crates/ferric-mp2/src/laplace.rs` |
 >
-> <!-- verified: id=laplace.local.ao-sparse; script=scripts/laplace_local_sympy.py; claim=ao-sparse-retained-elements-exact; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/boys.rs::build_pseudo_density_occ_sparse, ferric-mp2/src/boys.rs::build_pseudo_density_vir_sparse; rust_test=ferric-mp2/src/boys.rs::localized_pseudo_density_matches_canonical_when_full -->
+> <!-- verified: id=laplace.local.ao-sparse; script=scripts/laplace_local_sympy.py; claim=ao-sparse-retained-elements-exact; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/boys.rs::build_pseudo_density_occ_sparse, ferric-mo/src/boys.rs::build_pseudo_density_vir_sparse; rust_test=ferric-mo/src/boys.rs::localized_pseudo_density_matches_canonical_when_full -->
 
 ## The kernel {#local-laplace-sos-kernel}
 
@@ -393,7 +393,7 @@ formulations to not graded.
 | Source | Used for |
 |---|---|
 | `crates/ferric-mp2/src/laplace_local.rs`, module documentation, `LocalRadii` and `sos_local_energy` | equation @eq:laplace-local-rotated, the truncation table, the failed constructions |
-| `crates/ferric-mp2/src/boys.rs`, `build_pseudo_density_occ_sparse` and `build_pseudo_density_vir_sparse` | the `ao-sparse` construction and its guard |
+| `crates/ferric-mo/src/boys.rs`, `build_pseudo_density_occ_sparse` and `build_pseudo_density_vir_sparse` | the `ao-sparse` construction and its guard |
 | `crates/ferric-mp2/src/laplace.rs`, tests listed above | the anchors |
 | `scripts/laplace_local_sympy.py` | the proofs in the three boxes |
 | `site/src/methods/mp2.md`, "Laplace formulations" | where the sweeps live |

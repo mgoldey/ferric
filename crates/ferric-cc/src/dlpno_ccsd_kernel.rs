@@ -67,7 +67,7 @@
 
 use crate::dlpno_ccsd_virtual::{PairPno, PairPnoBasis};
 use ferric_core::FerricError;
-use ferric_mp2::pair_domains::PairIndex;
+use ferric_mo::pair_domains::PairIndex;
 use ferric_tensors::store::{RaggedStore, StoreWant, Tier};
 use ndarray::{Array2, Array4, ArrayView2, CowArray, Ix2};
 
@@ -777,7 +777,7 @@ pub fn dense_fvv_direct(ovov: &Array4<f64>, t2: &Array4<f64>) -> Result<Array2<f
 /// ```
 ///
 /// This is the contraction the DLPNO literature calls the hh ladder, and it is
-/// the one [`ferric_mp2::pair_domains`] screens: with pair domains the `(i,j)`
+/// the one [`ferric_mo::pair_domains`] screens: with pair domains the `(i,j)`
 /// loop runs only over pairs coupled to `(k,l)` rather than all of them.
 pub fn pno_woooo_amp(
     t2_pno: &[Array2<f64>],
@@ -1123,7 +1123,7 @@ impl FlopCount {
     ///
     /// The dense column is computed for the SAME pair list, so the comparison
     /// isolates *virtual* truncation and does not silently credit the pair
-    /// screen — that is [`ferric_mp2::pair_domains`]'s separate claim.
+    /// screen — that is [`ferric_mo::pair_domains`]'s separate claim.
     ///
     /// # Panics
     /// If the basis holds a pair outside `i <= j < nocc`.
@@ -1235,7 +1235,7 @@ impl FlopCount {
 mod tests {
     use super::*;
     use crate::dlpno_ccsd_virtual::t2_to_pno;
-    use ferric_mp2::pair_domains::{build_pair_domains, complete_pair_domains};
+    use ferric_mo::pair_domains::{build_pair_domains, complete_pair_domains};
 
     // ------------------------------------------------------------------
     // Deterministic toy system, deliberately small: every claim in this
@@ -1805,7 +1805,7 @@ mod tests {
         // Rebuild the RAW (pre-semicanonicalization) transforms to compare
         // against: the shortcut is defined on THOSE, and the point is that
         // f_aa there is not the stored eigenvalue.
-        let raw = ferric_mp2::local_pno::build_pno_transforms(
+        let raw = ferric_mo::local_pno::build_pno_transforms(
             &complete_pair_domains(&line_centers(nocc, 1.5)).unwrap(),
             nvir,
             1e-3,
@@ -1992,8 +1992,8 @@ mod tests {
         use ferric_core::parallel::ParallelContext;
         use ferric_integrals::basis_bridge::PreparedBasis;
         use ferric_integrals::operator::Operator;
-        use ferric_mp2::mo_transform::DressedRi;
-        use ferric_mp2::spinorbital::ri_b;
+        use ferric_mo::mo_transform::DressedRi;
+        use ferric_mo::spinorbital::ri_b;
         use ferric_scf::rhf::{solve_rhf, RhfConfig};
         use ferric_scf::screening::SchwarzBounds;
         use ferric_tensors::{einsum, Axis};

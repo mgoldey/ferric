@@ -311,7 +311,7 @@ fn measure_mask_certificate_octane_naphthalene() {
         ("naphthalene", "scaling/naphthalene.xyz", 10),
     ] {
         let su = setup(xyz, fc);
-        for lambda in [0.0, ferric_mp2::boys::LAMBDA_BOYS_DEFAULT] {
+        for lambda in [0.0, ferric_mo::boys::LAMBDA_BOYS_DEFAULT] {
             let run_l = |eps: f64, fock: Option<f64>| {
                 let cfg = AmplitudeLmp2Config {
                     eps,

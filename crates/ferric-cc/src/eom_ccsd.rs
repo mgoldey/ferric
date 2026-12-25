@@ -60,9 +60,8 @@ use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{plan_ao_tensor, AoTier, DressedRi};
-use ferric_mp2::rimp2::active_occ;
-use ferric_mp2::spinorbital::ri_ov_oo_vv;
+use ferric_mo::mo_transform::{plan_ao_tensor, AoTier, DressedRi};
+use ferric_mo::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_solve::{
@@ -197,7 +196,7 @@ pub fn eom_memory_plan(shape: EomShape, route: LadderRoute, budget_bytes: usize)
     };
     let mut plan = MemoryPlan::with_budget_bytes(budget_bytes, label);
     plan.reserve(
-        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
+        ferric_mo::mo_transform::AO_TENSOR_LABEL,
         naux.saturating_mul(nbas).saturating_mul(nbas),
         Lifetime::Transient,
     );
@@ -773,9 +772,8 @@ impl EomCcsdOperator {
             ));
         }
         crate::helpers::require_hf_reference(rhf, "EOM-CCSD (run solve_rhf)")?;
-        let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
-        let no = active_occ(nocc_total, frozen_core)?;
-        let nv = nmo - nocc_total;
+        let orbitals = crate::helpers::closed_shell_space(mol, rhf, frozen_core)?;
+        let (no, nv) = (orbitals.nocc, orbitals.nvir);
         if t1.dim() != (no, nv) || t2.dim() != (no, no, nv, nv) {
             return Err(FerricError::General(format!(
                 "EOM-CCSD needs spin-adapted amplitudes t1 ({no}, {nv}) and t2 ({no}, {no}, {nv}, \
@@ -819,16 +817,12 @@ impl EomCcsdOperator {
         let workers = admit_ladder_workers(&mut plan, shape, route)?;
         let charge = plan.commit()?;
 
-        let eps = rhf.eps_r();
-        let c = rhf.mos_r();
-        let c_occ = c.slice(s![.., frozen_core..nocc_total]).to_owned();
-        let c_vir = c.slice(s![.., nocc_total..nmo]).to_owned();
-        let eo: Vec<f64> = (frozen_core..nocc_total).map(|p| eps[p]).collect();
-        let ev: Vec<f64> = (nocc_total..nmo).map(|p| eps[p]).collect();
+        let (c_occ, c_vir) = orbitals.active_blocks(rhf.mos_r())?;
+        let (eo, ev) = orbitals.active_energies(rhf.eps_r());
         let blocks = build_blocks(obs, dfbs, op, &c_occ, &c_vir, (route, workers), ao)?;
         let t1 = t1.clone().into_dyn();
         let t2 = t2.clone().into_dyn();
-        let imds = intermediates(&t1, &t2, &blocks, &eo, &ev)?;
+        let imds = intermediates(&t1, &t2, &blocks, eo, ev)?;
         Ok(Self {
             no,
             nv,

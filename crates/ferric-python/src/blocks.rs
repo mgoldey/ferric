@@ -692,10 +692,10 @@ impl PyAoIntegrals {
                     return df_batches::df_mo_band(op, obs, &dfbs, &c1, &c2, band);
                 }
                 let raw = eri3_tensor(op, obs, &dfbs)?;
-                let mo = ferric_mp2::mo_transform::transform_3center_ov(&raw, &c1, &c2);
+                let mo = ferric_mo::mo_transform::transform_3center_ov(&raw, &c1, &c2);
                 let v = coulomb_metric_2c(op, &dfbs)?;
-                let v_is = ferric_mp2::rimp2::metric_inverse_sqrt(&v, op)?;
-                Ok(ferric_mp2::mo_transform::dress_3index(&mo, &v_is))
+                let v_is = ferric_mo::metric::metric_inverse_sqrt(&v, op)?;
+                Ok(ferric_mo::mo_transform::dress_3index(&mo, &v_is))
             })
             .map_err(make_err)?;
         self.log.note(u);

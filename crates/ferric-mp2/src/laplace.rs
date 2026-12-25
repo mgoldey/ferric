@@ -27,6 +27,7 @@
 
 use ferric_core::memory::plan::{sum_blocks, SumBlocks, PAIR_SUM_BLOCK};
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -36,12 +37,11 @@ use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ndarray::{Array2, ArrayView2};
 
-use crate::boys::{
+use crate::laplace_os::opposite_spin_range;
+use ferric_mo::boys::{
     boys_localize_checked, build_domains, build_pseudo_density_occ_sparse,
     build_pseudo_density_vir_sparse,
 };
-use crate::laplace_os::opposite_spin_range;
-use crate::rimp2::active_occ;
 
 /// Effective per-task memory budget for the quadrature-point closures.
 ///
@@ -768,12 +768,15 @@ impl LaplaceMp2 {
         &mut self,
         mol: &Molecule,
         rhf: &ScfResult,
-        nocc_total: usize,
+        space: &OrbitalSpace,
     ) -> Result<(), FerricError> {
         ferric_scf::occupations::require_gap(mol, rhf, "Laplace MP2")?;
         let eps = rhf.eps_r();
-        let nmo = nocc_total + ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
-        let (ymin, ymax) = opposite_spin_range(&[(&eps[..nocc_total], &eps[nocc_total..nmo])])?;
+        let spins = [(
+            space.all_occupied().energies(eps),
+            space.virtuals().energies(eps),
+        )];
+        let (ymin, ymax) = opposite_spin_range(&spins)?;
         let q = LaplaceQuadrature::new(self.n_quad, ymin, ymax)?;
         self.points = q.points;
         self.weights = q.weights;
@@ -805,7 +808,7 @@ impl LaplaceMp2 {
     /// E_OS = -Σ_ijab D (ia|jb)²,   E_SS = -Σ_ijab D (ia|jb) [(ia|jb) - (ib|ja)],
     /// ```
     /// and one pass of the occupied-pair loop
-    /// ([`crate::ov_pairs::ov_pair_blocks_only`]) serves every point: no
+    /// ([`ferric_mo::ov_pairs::ov_pair_blocks_only`]) serves every point: no
     /// weighted copy of `B(P|ia)` per point and no `(naux·nocc)²` exchange
     /// image. `B(P|ia)` lives where `[memory] storage` and the budget put it,
     /// with the same bits in every place.
@@ -818,39 +821,36 @@ impl LaplaceMp2 {
         rhf: &ScfResult,
         frozen_core: usize,
     ) -> Result<(f64, f64), FerricError> {
-        let nocc_total = mol.nelec() as usize / 2;
-        let nocc = active_occ(nocc_total, frozen_core)?;
-
         // The quadrature range below reads the highest orbital energy: a
         // padded orbital (1e6 Ha) would put it off the minimax tables.
         let rhf = &*rhf.retained()?;
         let eps = rhf.eps_r();
-        self.fit_closed_shell(mol, rhf, nocc_total)?;
-        let nvir = eps.len() - nocc_total;
+        let space = rhf.closed_shell_space(mol, frozen_core)?;
+        let OrbitalSpace {
+            nocc,
+            nvir,
+            nocc_total,
+            ..
+        } = space;
+        self.fit_closed_shell(mol, rhf, &space)?;
 
         let c = rhf.mos_r();
-        let c_occ = c.slice(ndarray::s![.., frozen_core..nocc_total]).to_owned();
-        let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
+        let (c_occ, c_vir) = space.active_blocks(c)?;
 
         // The Fermi level shifts out of every exponent (i, j, a, b enter as
         // +, +, -, -), which keeps each factor in range.
         let e_f = 0.5 * (eps[nocc_total] + eps[nocc_total - 1]);
-        let e_occ: Vec<f64> = eps[frozen_core..nocc_total]
-            .iter()
-            .map(|e| e - e_f)
-            .collect();
+        let (occ, vir) = space.active_energies(eps);
+        let e_occ: Vec<f64> = occ.iter().map(|e| e - e_f).collect();
         let vir_e: Vec<Vec<f64>> = self
             .points
             .iter()
             .map(|t| {
                 let decay = |e: &f64| (-t * (e - e_f)).exp();
-                eps[nocc_total..nocc_total + nvir]
-                    .iter()
-                    .map(decay)
-                    .collect()
+                vir.iter().map(decay).collect()
             })
             .collect();
-        let job = crate::ov_pairs::OvPairBlocks {
+        let job = ferric_mo::ov_pairs::OvPairBlocks {
             label: "Laplace-MP2",
             obs,
             dfbs,
@@ -894,7 +894,7 @@ impl LaplaceMp2 {
             (os, ss)
         };
         let (mut e_os, mut e_ss) = (0.0, 0.0);
-        crate::ov_pairs::ov_pair_blocks_only(&job, pair_energies, |_, (os, ss)| {
+        ferric_mo::ov_pairs::ov_pair_blocks_only(&job, pair_energies, |_, (os, ss)| {
             e_os += os;
             e_ss += ss;
         })?;
@@ -923,16 +923,20 @@ impl LaplaceMp2 {
         domain_cutoff_bohr: Option<f64>,
     ) -> Result<(f64, f64, f64), FerricError> {
         let nbas = obs.nbasis();
-        let nocc_total = mol.nelec() as usize / 2;
-        let nocc = active_occ(nocc_total, frozen_core)?;
         let naux = dfbs.nbasis();
 
         // The quadrature range below reads the highest orbital energy: a
         // padded orbital (1e6 Ha) would put it off the minimax tables.
         let rhf = &*rhf.retained()?;
         let eps = rhf.eps_r();
-        self.fit_closed_shell(mol, rhf, nocc_total)?;
-        let nvir = eps.len() - nocc_total;
+        let space = rhf.closed_shell_space(mol, frozen_core)?;
+        let OrbitalSpace {
+            nocc,
+            nvir,
+            nocc_total,
+            ..
+        } = space;
+        self.fit_closed_shell(mol, rhf, &space)?;
 
         // Build RI-fitted 3-center integrals: b_ao[P, μ, ν] = Σ_Q V^{-1/2}_{PQ} (Q|μν)
         //
@@ -996,12 +1000,12 @@ impl LaplaceMp2 {
             "Laplace-MP2 in the AO basis (every point reads all of B(P|mn))",
             laplace_dressing_peak_bytes(naux, nbas),
         )?;
-        let _dressing_charge = crate::rimp2::charge_mo_side(
+        let _dressing_charge = ferric_mo::ov_store::charge_mo_side(
             "Laplace-MP2 AO dressing peak (b_ao + eri3 + metric)",
             laplace_dressing_peak_bytes(naux, nbas),
         )?;
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-        let v_inv_sqrt = crate::rimp2::cholesky_inverse_sqrt(&v2c)?;
+        let v_inv_sqrt = ferric_mo::metric::cholesky_inverse_sqrt(&v2c)?;
         let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
         let eri3_flat = eri3_ao.into_shape_with_order((naux, nbas * nbas)).unwrap();
         let b_flat_ao = dress_with_metric(&v_inv_sqrt, &eri3_flat.view());
@@ -1009,8 +1013,7 @@ impl LaplaceMp2 {
         let b_ao = b_flat_ao.into_shape_with_order((naux, nbas, nbas)).unwrap();
 
         let c = rhf.mos_r();
-        let c_occ = c.slice(ndarray::s![.., frozen_core..nocc_total]).to_owned();
-        let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
+        let (c_occ, c_vir) = space.active_blocks(c)?;
 
         // Boys localization + domain construction (when requested).
         // Boys centers define orbital domains for spatial screening of P(t) and Q(t).
@@ -1023,11 +1026,8 @@ impl LaplaceMp2 {
         // index sets. We therefore carry the localized coefficients together with
         // the occupied-block Fock in that same basis, so the orbital index and the
         // domain index refer to the same orbital.
-        // NOTE: canonical occupied energies are no longer used by the sparse
-        // path — the localized construction carries exp(+t F_loc) instead (see
-        // build_pseudo_density_occ_sparse). Kept only where a dense/canonical
-        // consumer still needs it.
-        let _eps_occ: Vec<f64> = (frozen_core..nocc_total).map(|k| eps[k]).collect();
+        // The localized construction carries exp(+t F_loc), not canonical
+        // occupied energies (see build_pseudo_density_occ_sparse).
         let boys_domains = if let Some(cutoff) = domain_cutoff_bohr {
             let dip = ferric_integrals::oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
             let boys = boys_localize_checked(&c_occ, &dip, 200)?;
@@ -1060,9 +1060,9 @@ impl LaplaceMp2 {
         // across quadrature points; only the diagonal τ-scaling depends on t.
         // The one AO→MO pass, undressed mode (b_ao is already dressed in the AO
         // basis): the same per-row GEMMs as `transform_3center_ov`, same bits.
-        let b_mo_flat = crate::mo_factors::mo_blocks_dense(
+        let b_mo_flat = ferric_mo::mo_factors::mo_blocks_dense(
             b_ao.view(),
-            &[crate::mo_factors::MoPair::new(&c_occ, &c_vir)],
+            &[ferric_mo::mo_factors::MoPair::new(&c_occ, &c_vir)],
         )
         .pop()
         .expect("one pair in, one block out");
@@ -1100,7 +1100,7 @@ impl LaplaceMp2 {
         // The None branch genuinely streams: nothing below reads this guard,
         // and the quadrature loop already makes progress at whatever
         // concurrency rayon supplies.
-        let _panel_charge = crate::rimp2::charge_mo_side_soft(
+        let _panel_charge = ferric_mo::ov_store::charge_mo_side_soft(
             "Laplace-MP2 AO per-worker quadrature panels",
             task_budget.saturating_mul(rayon::current_num_threads().max(1)),
         );
@@ -1317,16 +1317,20 @@ impl LaplaceMp2 {
         domain_cutoff_bohr: Option<f64>,
     ) -> Result<f64, FerricError> {
         let nbas = obs.nbasis();
-        let nocc_total = mol.nelec() as usize / 2;
-        let nocc = active_occ(nocc_total, frozen_core)?;
         let naux = dfbs.nbasis();
 
         // The quadrature range below reads the highest orbital energy: a
         // padded orbital (1e6 Ha) would put it off the minimax tables.
         let rhf = &*rhf.retained()?;
         let eps = rhf.eps_r();
-        self.fit_closed_shell(mol, rhf, nocc_total)?;
-        let nvir = eps.len() - nocc_total;
+        let space = rhf.closed_shell_space(mol, frozen_core)?;
+        let OrbitalSpace {
+            nocc,
+            nvir,
+            nocc_total,
+            ..
+        } = space;
+        self.fit_closed_shell(mol, rhf, &space)?;
 
         // Same resident-tensor pre-flight as compute_ao: charge the larger of
         // the dressing stage (eri3_flat + b_flat_ao + metric) and the
@@ -1357,12 +1361,12 @@ impl LaplaceMp2 {
             "Laplace-SOS-MP2 in the AO basis (every point reads all of B(P|mn))",
             laplace_dressing_peak_bytes(naux, nbas),
         )?;
-        let _dressing_charge = crate::rimp2::charge_mo_side(
+        let _dressing_charge = ferric_mo::ov_store::charge_mo_side(
             "Laplace-SOS-MP2 AO dressing peak (b_ao + eri3 + metric)",
             laplace_dressing_peak_bytes(naux, nbas),
         )?;
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-        let v_inv_sqrt = crate::rimp2::cholesky_inverse_sqrt(&v2c)?;
+        let v_inv_sqrt = ferric_mo::metric::cholesky_inverse_sqrt(&v2c)?;
         let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
         let eri3_flat = eri3_ao.into_shape_with_order((naux, nbas * nbas)).unwrap();
         let b_flat_ao = dress_with_metric(&v_inv_sqrt, &eri3_flat.view());
@@ -1370,13 +1374,9 @@ impl LaplaceMp2 {
         let b_ao = b_flat_ao.into_shape_with_order((naux, nbas, nbas)).unwrap();
 
         let c = rhf.mos_r();
-        let c_occ = c.slice(ndarray::s![.., frozen_core..nocc_total]).to_owned();
-        let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
-        // NOTE: canonical occupied energies are no longer used by the sparse
-        // path — the localized construction carries exp(+t F_loc) instead (see
-        // build_pseudo_density_occ_sparse). Kept only where a dense/canonical
-        // consumer still needs it.
-        let _eps_occ: Vec<f64> = (frozen_core..nocc_total).map(|k| eps[k]).collect();
+        let (c_occ, c_vir) = space.active_blocks(c)?;
+        // The localized construction carries exp(+t F_loc), not canonical
+        // occupied energies (see build_pseudo_density_occ_sparse).
 
         let boys_domains = if let Some(cutoff) = domain_cutoff_bohr {
             let dip = ferric_integrals::oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
@@ -1455,10 +1455,8 @@ impl LaplaceMp2 {
         frozen_core: usize,
         radii: crate::laplace_local::LocalRadii,
     ) -> Result<(f64, crate::laplace_local::LocalStats), FerricError> {
-        let nocc_total = mol.nelec() as usize / 2;
-        active_occ(nocc_total, frozen_core)?;
         let rhf = &*rhf.retained()?;
-        self.fit_closed_shell(mol, rhf, nocc_total)?;
+        self.fit_closed_shell(mol, rhf, &rhf.closed_shell_space(mol, frozen_core)?)?;
         crate::laplace_local::sos_local_energy(
             mol,
             obs,
@@ -3046,14 +3044,14 @@ mod tests {
         let c_occ = c.slice(ndarray::s![.., ..nocc]).to_owned();
         let c_vir = c.slice(ndarray::s![.., nocc..]).to_owned();
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, &dfbs).unwrap();
-        let v_inv_sqrt = crate::rimp2::cholesky_inverse_sqrt(&v2c).unwrap();
-        let eri3_mo = crate::rimp2::eri3_mo_ov_blocked(
+        let v_inv_sqrt = ferric_mo::metric::cholesky_inverse_sqrt(&v2c).unwrap();
+        let eri3_mo = ferric_mo::mo_stream::eri3_mo_ov_blocked(
             op,
             &obs,
             &dfbs,
             &c_occ,
             &c_vir,
-            crate::rimp2::eri3_budget_bytes(None),
+            ferric_mo::mo_stream::eri3_budget_bytes(None),
         )
         .unwrap();
         let eri3_mo_flat = eri3_mo.into_shape_with_order((naux, nocc * nvir)).unwrap();
@@ -3121,14 +3119,14 @@ mod tests {
         let c_occ = c.slice(ndarray::s![.., ..nocc]).to_owned();
         let c_vir = c.slice(ndarray::s![.., nocc..]).to_owned();
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, &dfbs).unwrap();
-        let v_inv_sqrt = crate::rimp2::cholesky_inverse_sqrt(&v2c).unwrap();
-        let eri3_mo = crate::rimp2::eri3_mo_ov_blocked(
+        let v_inv_sqrt = ferric_mo::metric::cholesky_inverse_sqrt(&v2c).unwrap();
+        let eri3_mo = ferric_mo::mo_stream::eri3_mo_ov_blocked(
             op,
             &obs,
             &dfbs,
             &c_occ,
             &c_vir,
-            crate::rimp2::eri3_budget_bytes(None),
+            ferric_mo::mo_stream::eri3_budget_bytes(None),
         )
         .unwrap();
         let eri3_mo_flat = eri3_mo.into_shape_with_order((naux, nocc * nvir)).unwrap();

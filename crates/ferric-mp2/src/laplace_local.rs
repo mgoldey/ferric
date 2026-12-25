@@ -473,20 +473,16 @@ pub fn sos_local_energy(
     weights: &[f64],
     memory_budget_bytes: Option<usize>,
 ) -> Result<(f64, LocalStats), FerricError> {
-    let nocc_total = mol.nelec() as usize / 2;
     let naux = dfbs.nbasis();
     let rhf = &*rhf.retained()?;
-    let eps = rhf.eps_r();
-    let c = rhf.mos_r();
-    let c_occ = c.slice(s![.., frozen_core..nocc_total]).to_owned();
-    let c_vir = c.slice(s![.., nocc_total..]).to_owned();
-    let eps_o: Vec<f64> = eps[frozen_core..nocc_total].to_vec();
-    let eps_v: Vec<f64> = eps[nocc_total..].to_vec();
+    let space = rhf.closed_shell_space(mol, frozen_core)?;
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
+    let (eps_o, eps_v) = space.active_energies(rhf.eps_r());
     let mut st = LocalStats::default();
 
     let t0 = Instant::now();
     let dip = ferric_integrals::oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
-    let boys = crate::boys::boys_localize_checked(&c_occ, &dip, 200)?;
+    let boys = ferric_mo::boys::boys_localize_checked(&c_occ, &dip, 200)?;
     let (vvhv, _) = checked_vvhv(mol, obs, obs_bs, rhf, "laplace-sos-mp2 local")?;
     let c_vl = vvhv.c_vloc;
     let s_ao = ferric_integrals::oneelectron::overlap(obs);
@@ -540,7 +536,7 @@ pub fn sos_local_energy(
 
     let t2 = Instant::now();
     let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let h_hat = crate::rimp2::cholesky_whiten(&v2c, h)?;
+    let h_hat = ferric_mo::metric::cholesky_whiten(&v2c, h)?;
     drop(v2c);
     st.t_whiten = t2.elapsed().as_secs_f64();
 
@@ -570,8 +566,8 @@ pub fn sos_local_energy(
         points.len(),
         width.wave_len("local Laplace points", points.len()),
         |k| {
-            let e = rotated_exp(&u, &eps_o, points[k]);
-            let q = rotated_exp(&r, &eps_v, -points[k]);
+            let e = rotated_exp(&u, eps_o, points[k]);
+            let q = rotated_exp(&r, eps_v, -points[k]);
             -weights[k] * point_energy(&h_hat, &dom, &e, &q)
         },
         // Ascending point order, so the energy's bits do not depend on how

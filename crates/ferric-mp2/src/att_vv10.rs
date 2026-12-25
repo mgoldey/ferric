@@ -419,7 +419,7 @@ impl AttVv10Config {
     ///
     /// `frozen_core` is forwarded verbatim; the downstream
     /// `compute_rpa_intermediates_spin` / `ri_mp2_spin_components` resolve it
-    /// through `rimp2::active_occ`, which errors on `frozen_core > nocc`
+    /// through `ferric_core::orbitals::active_occ`, which errors on `frozen_core > nocc`
     /// instead of underflowing (never `nocc - frozen_core` — see the repo's
     /// reliability conventions). For the unrestricted path the same
     /// `frozen_core` is applied to **each** spin channel independently, which

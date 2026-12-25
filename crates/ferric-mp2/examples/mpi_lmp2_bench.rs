@@ -317,7 +317,7 @@ fn run(ctx: &ParallelContext, args: &Args) -> bool {
 
     // The budget the call resolves (auto: a fraction of available RAM),
     // read just before it.
-    let budget = ferric_mp2::rimp2::eri3_budget_bytes(cfg.eri3_budget_bytes);
+    let budget = ferric_mo::mo_stream::eri3_budget_bytes(cfg.eri3_budget_bytes);
     reset_hwm();
     let t0 = Instant::now();
     let (res, st) = amplitude_lmp2_direct(&mol, &obs, &obs_bs, &dfbs, corr_op, &rhf, &cfg, &maps)
