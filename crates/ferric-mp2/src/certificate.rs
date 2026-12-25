@@ -306,7 +306,7 @@ pub fn with_local_masked_ranges(c: Certificate, eps: f64, masked: &str) -> Certi
 
 /// A finite `eps` is capped to [`Grade::Ungraded`]: the validation rows
 /// anchor the local schemes by their `eps = 0` limit only.
-fn cap_finite_eps(c: Certificate, eps: f64) -> Certificate {
+pub fn cap_finite_eps(c: Certificate, eps: f64) -> Certificate {
     if eps == 0.0 {
         c
     } else {
