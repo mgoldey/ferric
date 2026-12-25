@@ -47,6 +47,7 @@
 //! Fock matrix is `hcore() + J - 0.5 * K`.
 
 mod b_full_panels;
+mod boys_function;
 mod contract_plan;
 mod cosx_builder;
 mod df_batches;
@@ -4311,7 +4312,7 @@ fn einsum(
 }
 
 /// The submodules' registrations, in the order the module adds them.
-const PARTS: [Register; 32] = [
+const PARTS: [Register; 33] = [
     register_classes,
     cosx_builder::register_builders,
     linear_solvers::register,
@@ -4341,6 +4342,7 @@ const PARTS: [Register; 32] = [
     rpa_panels::register,
     quadrature::register,
     quadrature::register_gauss_legendre,
+    boys_function::register,
     partition::register,
     subspace_union::register,
     contract_plan::register,

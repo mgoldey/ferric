@@ -10367,6 +10367,16 @@ def elliptic_quadrature(
     ValueError unless ``n_quad >= 1`` and ``0 < emin <= emax``."""
     ...
 
+def boys_function(
+    t: NDArray[np.float64], nmax: int, reference: bool = False
+) -> NDArray[np.float64]:
+    """The Boys function ``F_n(t) = int_0^1 u^(2n) exp(-t u^2) du`` for
+    ``n = 0..nmax`` (at most 16) at every ``t >= 0``, shape
+    ``(len(t), nmax + 1)``, from the table of the Rust integral kernels: good to
+    a few units in the last place. ``reference=True`` gives the correctly rounded
+    values, slowly and for ``t <= 600``. ValueError outside these ranges."""
+    ...
+
 def gauss_legendre(n: int) -> tuple[list[float], list[float]]:
     """``(points, weights)`` of the ``n``-point Gauss-Legendre rule on
     ``[-1, 1]``, points ascending; exact for polynomials of degree
