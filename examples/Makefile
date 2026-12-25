@@ -90,12 +90,13 @@ elif [ $$rc -eq 124 ] || [ $$rc -eq 142 ]; then echo "TIMEOUT  $$t s  $*"; \
 else echo "FAILED   $$t s  $*  ($(@:.ok=.log))"; fi
 endef
 
-# $(1): names; $(2): source suffix. An example passed if its .ok is newer than its source.
+# $(1): names; $(2): source suffix. An example passed (or was skipped) if its .ok (.skip) exists and its source is not newer.
+# (Not "the .ok is newer": the bash of macOS compares whole seconds, and a quick run takes less.)
 define summary
-@bad=0; skipped=0; for n in $(foreach n,$(1),"$(n)"); do \
-if [ "$(OUT)/$$n.skip" -nt "$(ROOT)/examples/$$n$(2)" ]; then \
+@bad=0; skipped=0; for n in $(foreach n,$(1),"$(n)"); do src="$(ROOT)/examples/$$n$(2)"; \
+if [ -e "$(OUT)/$$n.skip" ] && ! [ "$$src" -nt "$(OUT)/$$n.skip" ]; then \
 echo "skipped, needs Cartesian auxiliary functions in libint2: $$n"; skipped=$$((skipped + 1)); continue; fi; \
-[ "$(OUT)/$$n.ok" -nt "$(ROOT)/examples/$$n$(2)" ] || { echo "not passed: $$n"; bad=$$((bad + 1)); }; done; \
+[ -e "$(OUT)/$$n.ok" ] && ! [ "$$src" -nt "$(OUT)/$$n.ok" ] || { echo "not passed: $$n"; bad=$$((bad + 1)); }; done; \
 echo "$(words $(1)) examples, $$bad not passed, $$skipped skipped"; [ $$bad -eq 0 ]
 endef
 
