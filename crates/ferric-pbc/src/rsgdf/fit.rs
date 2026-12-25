@@ -39,7 +39,7 @@ use ferric_core::worker_width::{try_ordered_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_tensors::store::{
-    decide_all, memory_only_notice, PanelStore, Panels, Residency, StoreWant, Tier,
+    decide_all, no_scratch_notice, PanelStore, Panels, Residency, StoreWant, Tier,
 };
 use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, Axis, CowArray, Ix2};
@@ -410,7 +410,7 @@ impl FitPlan {
             let tier = decide_all(&mut plan, std::slice::from_ref(&want))?[0].tier;
             (tier, steps, bytes_of(want.charged_elems(tier) as u64, 8))
         } else {
-            memory_only_notice(
+            no_scratch_notice(
                 "B of a periodic RS-GDF force or domain fit",
                 shape.b_bytes(naux),
             )?;

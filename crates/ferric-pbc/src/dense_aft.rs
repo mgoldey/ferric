@@ -161,7 +161,7 @@ impl DenseAftEri {
             &format!("DenseAftEri nao^4 tensor + same-size GEMM temporary (nao = {nao})"),
             bytes_of(n2 as u64, n2).saturating_mul(16),
         )?;
-        ferric_tensors::store::memory_only_notice(
+        ferric_tensors::store::no_scratch_notice(
             "The dense analytic-FT integral tensor",
             bytes_of(n2 as u64, n2).saturating_mul(8),
         )?;

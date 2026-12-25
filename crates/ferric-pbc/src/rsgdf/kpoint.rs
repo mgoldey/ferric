@@ -1514,7 +1514,7 @@ impl KRsGdf {
             ),
             b_bytes,
         )?;
-        ferric_tensors::store::memory_only_notice("B of a k-point RS-GDF build", b_bytes)?;
+        ferric_tensors::store::no_scratch_notice("B of a k-point RS-GDF build", b_bytes)?;
         ledger.reserve(
             &format!("KRsGdf per-q working set (metric, eigenvectors, R_L = {rl} LR accumulators)"),
             bytes_of(

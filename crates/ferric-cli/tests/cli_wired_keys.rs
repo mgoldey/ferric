@@ -1637,6 +1637,45 @@ fn periodic_run_puts_its_fitted_tensor_where_storage_says() {
             "{storage}"
         );
     }
+    // Named alone, the directory is used by nothing here and nothing is wrong:
+    // the fit could go there.
+    let (_, err) = run("pbc_scratch_energy", &format!("{fit}{dir}"), &[]);
+    assert!(!err.contains("no effect"), "{err}");
+    // What never leaves memory says that the directory does nothing for it.
+    for (tag, keys, what) in [
+        (
+            "pbc_scratch_stress",
+            format!("stress = true\n{fit}{dir}"),
+            "B of a periodic RS-GDF force or domain fit",
+        ),
+        (
+            "pbc_scratch_kpoint",
+            format!("kmesh = [1, 1, 2]\n{fit}{dir}"),
+            "B of a k-point RS-GDF build",
+        ),
+    ] {
+        let (_, err) = run(tag, &keys, &[]);
+        let warning = format!("has no effect here: {what} stays in memory");
+        assert!(err.contains(&warning), "{tag}: {err}");
+    }
+    let tmp = std::env::temp_dir();
+    let named = [("FERRIC_SCRATCH_DIR", tmp.to_str().unwrap())];
+    for (tag, keys, what) in [
+        (
+            "pbc_scratch_dense",
+            "jk = \"dense\"\n",
+            "The dense analytic-FT",
+        ),
+        (
+            "pbc_scratch_kdense",
+            "jk = \"dense\"\nkmesh = [1, 1, 2]\n",
+            "The dense k-point analytic-FT",
+        ),
+    ] {
+        let (_, err) = run(tag, keys, &named);
+        let warning = format!("has no effect here: {what} integral tensor stays in memory");
+        assert!(err.contains(&warning), "{tag}: {err}");
+    }
     // A dense run refuses `[memory]`, so only the variable can ask it.
     let disk = [("FERRIC_STORAGE", "disk")];
     let (_, err) = run("pbc_storage_dense", "jk = \"dense\"\n", &disk);
