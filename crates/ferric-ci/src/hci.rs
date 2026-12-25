@@ -61,7 +61,7 @@
 //! * Distributed memory. The Hamiltonian is stored sparse in memory
 //!   ([`HciConfig::max_h_nnz`] refuses a build past the cap).
 
-use crate::davidson::davidson_lowest_from;
+use crate::davidson::{davidson_lowest_from, lowest_root, CiDavidsonResult};
 use crate::hamiltonian::diagonal_element;
 use crate::integrals::ActiveSpaceIntegrals;
 use crate::strings::{enumerate_strings, occupied_orbitals, phase_below, MAX_ACTIVE_ORBITALS};
@@ -1046,6 +1046,50 @@ fn pt2(
     Ok((e, n_det, n_small))
 }
 
+/// The root of `h` that `guess` leads to, or the lowest one (`lowest`).
+fn solve_root(
+    h: &SparseH,
+    guess: &[f64],
+    lowest: bool,
+    cfg: &HciConfig,
+    tm: &mut HciTimings,
+) -> Result<CiDavidsonResult, FerricError> {
+    let t = Instant::now();
+    let n = h.diag.len();
+    let matvec = |x: &[f64]| h.matvec(x);
+    let (conv, space, iters) = (cfg.conv_thresh, cfg.max_subspace, cfg.max_davidson_iter);
+    let res = if lowest {
+        lowest_root(n, matvec, &h.diag, Some(guess), conv, space, iters)?
+    } else {
+        davidson_lowest_from(n, matvec, &h.diag, Some(guess), conv, space, iters)?
+    };
+    tm.diag += t.elapsed().as_secs_f64();
+    if !res.converged {
+        return Err(FerricError::General(format!(
+            "HCI: Davidson did not reach {conv:e} at {n} determinants"
+        )));
+    }
+    Ok(res)
+}
+
+/// Compare the state `c` with the lowest root of `h` and take that one if it is
+/// lower; whether it was.
+fn take_lower_root(
+    h: &SparseH,
+    c: &mut Vec<f64>,
+    e_var: &mut f64,
+    cfg: &HciConfig,
+    tm: &mut HciTimings,
+) -> Result<bool, FerricError> {
+    let res = solve_root(h, c, true, cfg, tm)?;
+    let lower = *e_var - res.eigenvalue > cfg.conv_thresh;
+    if lower {
+        *e_var = res.eigenvalue;
+        *c = res.eigenvector;
+    }
+    Ok(lower)
+}
+
 /// Run heat-bath selected CI with the deterministic PT2 on `ints`.
 ///
 /// Errors: invalid configuration, a space past [`HciConfig::max_dets`] or
@@ -1071,12 +1115,20 @@ pub fn run_hci(ints: &ActiveSpaceIntegrals, cfg: &HciConfig) -> Result<HciResult
     let mut e_var = h.diag[0];
     let mut iterations = Vec::new();
     let mut converged = false;
+    // Whether `c` was compared with the lowest root of the present space.
+    let mut checked = true;
 
     for _ in 0..cfg.max_macro_iter {
         let t = Instant::now();
         let new = select(&kernel, &dets, &c, &index, cfg.eps1, cfg.spin_complete);
         tm.select += t.elapsed().as_secs_f64();
         if new.is_empty() {
+            if !checked {
+                checked = true;
+                if take_lower_root(&h, &mut c, &mut e_var, cfg, &mut tm)? {
+                    continue;
+                }
+            }
             converged = true;
             break;
         }
@@ -1119,24 +1171,10 @@ pub fn run_hci(ints: &ActiveSpaceIntegrals, cfg: &HciConfig) -> Result<HciResult
                 guess[k] = num / den;
             }
         }
-        let t = Instant::now();
-        let res = davidson_lowest_from(
-            dets.len(),
-            |x| h.matvec(x),
-            &h.diag,
-            Some(&guess),
-            cfg.conv_thresh,
-            cfg.max_subspace,
-            cfg.max_davidson_iter,
-        )?;
-        tm.diag += t.elapsed().as_secs_f64();
-        if !res.converged {
-            return Err(FerricError::General(format!(
-                "HCI: Davidson did not reach {:e} at {} determinants",
-                cfg.conv_thresh,
-                dets.len()
-            )));
-        }
+        // The first space is checked for a lower root, and so is the last one;
+        // in between the root is followed.
+        checked = iterations.is_empty();
+        let res = solve_root(&h, &guess, checked, cfg, &mut tm)?;
         e_var = res.eigenvalue;
         c = res.eigenvector;
         iterations.push(HciIteration {
@@ -1145,6 +1183,10 @@ pub fn run_hci(ints: &ActiveSpaceIntegrals, cfg: &HciConfig) -> Result<HciResult
             e_var,
             davidson_iters: res.iterations,
         });
+    }
+
+    if !checked {
+        take_lower_root(&h, &mut c, &mut e_var, cfg, &mut tm)?;
     }
 
     let (e_pt2, n_pt2_det, small) = if cfg.pt2 {

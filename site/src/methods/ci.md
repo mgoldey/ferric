@@ -19,7 +19,7 @@ by `scripts/casci_slater_condon_phases_sympy.py`.
 | Space | full CI inside `n_active` spatial orbitals; no RAS1/RAS3 restrictions |
 | Reference | restricted (closed-shell) RHF start; the active-space sector `(n_alpha, n_beta)` may be unequal (see [CASSCF](#casscf)) |
 | Roots | the single lowest root |
-| Solver | CI-native Davidson, diagonal preconditioner `1/(H_ii - λ)` |
+| Solver | Davidson, diagonal preconditioner `1/(H_ii - λ)`, started from the lowest determinant; a second solve, also from a dense vector that reaches every symmetry, checks that no lower root was missed |
 | Entry points | Rust `ferric_ci::run_cas_ci` (re-exported as `ferric::ci`); Python `ferric.run_casci` |
 | Density matrices | spin-summed 1- and 2-RDM of the root, opt-in (`compute_rdms`) |
 | Orbital optimization | two-step CASSCF, single root of any $(n_\alpha, n_\beta)$ sector, optional canonical orbitals (see [CASSCF](#casscf)) |

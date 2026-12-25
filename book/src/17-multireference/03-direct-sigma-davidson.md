@@ -20,7 +20,7 @@ by $N_\text{det}^2$.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-ci/src/sigma.rs::DirectSigma`, `ferric-ci/src/davidson.rs::davidson_lowest`, `ferric-ci/src/lib.rs::{run_cas_ci,run_cas_ci_on_integrals,dense_lowest}` |
+| Rust | `ferric-ci/src/sigma.rs::DirectSigma`, `ferric-ci/src/davidson.rs::lowest_root`, `ferric-ci/src/lib.rs::{run_cas_ci,run_cas_ci_on_integrals,dense_lowest}` |
 | CLI | none: CAS-CI runs inside `casscf` and `nevpt2` |
 | Python | `run_casci` |
 
@@ -212,9 +212,12 @@ string and grouped by pair $rs$ for $\sigma_3$.
 
 ## The Davidson solver {#direct-sigma-davidson-davidson-solver}
 
-`davidson_lowest` runs the workspace's symmetric Davidson
-(`ferric-solve/src/davidson.rs::davidson_symmetric`) with one root and one
-correction per iteration.
+`lowest_root` runs the workspace's symmetric Davidson
+(`ferric-solve/src/davidson.rs::davidson_symmetric`) twice: from the lowest
+determinant, following one root, and from that determinant and a dense vector,
+following two. Each root that has not converged adds one correction per
+iteration. The first solve gives the state; the second shows that no lower root
+was missed, or finds it.
 
 **Where the correction comes from.** Suppose the subspace gives a Ritz pair
 $(\theta, x)$ with residual $r = Hx - \theta x$. We want a correction $t$
@@ -240,16 +243,35 @@ The steps:
 
 | Step | Operation |
 |---|---|
-| 1 | guess: the unit vector on the determinant with the lowest diagonal |
-| 2 | Rayleigh–Ritz on the subspace, Ritz pair $(\theta, x)$, residual $r = Hx - \theta x$ |
-| 3 | stop when $\lVert r\rVert <$ `conv_thresh` |
+| 1 | start: the unit vector on the determinant with the lowest diagonal; in the second solve also a fixed dense vector $d_i/(H_{ii} - \min H + 1)$, $d_i$ pseudo-random in $[-1, 1)$ |
+| 2 | Rayleigh–Ritz on the subspace, the lowest Ritz pair or pairs $(\theta, x)$, residuals $r = Hx - \theta x$ |
+| 3 | stop when $\lVert r\rVert \le$ `conv_thresh` for the lowest pair and $\le 10^{-3}$ Ha (`GUARD_THRESH`) for the followed one |
 | 4 | correction $t_i = r_i/(H_{ii} - \theta)$, denominators kept at least $10^{-8}$ in magnitude |
 | 5 | two Gram–Schmidt passes against the subspace; a correction that shrinks below $10^{-10}$ of its norm is already spanned, and the solve stops unconverged |
-| 6 | at `max_subspace`, collapse to the Ritz vector and the new correction |
+| 6 | at `max_subspace`, collapse to the Ritz vectors and the new corrections |
 
 Step 5 measures the shrinkage relative to the correction's own norm before
 orthogonalization. The correction scales with the residual, so an absolute
 cut would stop the solve as soon as the residual reached it.
+
+**Why a dense start vector.** $H$ and its diagonal keep every symmetry of the
+active space: the point group and, for $N_\alpha = N_\beta$, the exchange of
+the two spins, which separates singlets from triplets. The iteration from one
+vector never leaves that vector's symmetry. In square cyclobutadiene,
+CASSCF(4,4)/6-31G, there are orbitals at which the lowest determinant has an
+overlap of $7\times10^{-8}$ with the lowest root, a singlet. From that
+determinant alone the solve converges to the triplet, $2.0\times10^{-2}$ Ha
+higher, with a residual that shows nothing wrong. The dense vector has weight
+in every symmetry, so the lowest root is always within reach. The second root
+guards against a dense vector that happens to hold little of the lowest one: a
+root missed below it keeps its residual large.
+
+The first solve's state is returned unless the second solve is lower by more
+than `conv_thresh`. A residual within `conv_thresh` puts an eigenvalue that close
+to the first energy, so a larger drop is another root. The returned state keeps
+the symmetry of its start, and in a degenerate lowest level it is the state that
+belongs to the lowest determinant. If the second solve does not converge, the
+lowest root is not confirmed and `converged` is false.
 
 $E_\text{core}$ is folded into the diagonal, so the eigenvalue is the total
 CAS-CI energy.
@@ -268,7 +290,8 @@ recomputed residual below `conv_thresh`.
 **Memory.** The Davidson subspace is the peak:
 $2\cdot\texttt{max\_subspace}\cdot N_\text{det}\cdot 8$ bytes (the basis and its
 products). For N2 in a CAS(6,6) with the default 50 vectors that is 320 kB;
-for a CAS(14,14) singlet it is 9.4 GB. The CAS-CI memory plan charges it,
+for a CAS(14,14) singlet it is 9.4 GB. Nine more vectors hold the diagonal, the
+first solve's state, the two Ritz pairs of the second and the work space. The CAS-CI memory plan charges it,
 and the RDM scratch when `compute_rdms` is set, before anything is
 allocated.
 

@@ -292,7 +292,7 @@ pub(crate) fn ci_storage_notice(config: &CasCiConfig) -> Result<(), FerricError>
     let plan = solve_plan(config, (na_str, nb_str));
     ferric_tensors::store::memory_only_notice(
         "the CI vectors of the Davidson solve (max_subspace sets their number)",
-        ndet.saturating_mul(2 * plan.max_sub + 9)
+        ndet.saturating_mul(2 * plan.max_sub + 13)
             .saturating_mul(F64_BYTES),
     )
 }
@@ -349,7 +349,18 @@ pub fn run_cas_ci_on_integrals(
     ints: integrals::ActiveSpaceIntegrals,
     config: &CasCiConfig,
 ) -> Result<CasCiResult, FerricError> {
-    run_cas_ci_on_integrals_timed(ints, config, &mut PhaseAccumulator::new())
+    let acc = &mut PhaseAccumulator::new();
+    run_cas_ci_on_integrals_timed(ints, config, RootStart::Lowest, acc)
+}
+
+/// Which root a CAS-CI solve returns.
+#[derive(Clone, Copy)]
+pub(crate) enum RootStart<'a> {
+    /// The lowest of the sector, checked ([`davidson::lowest_root`]).
+    Lowest,
+    /// The one this vector leads to, unchecked: the root of a nearby
+    /// Hamiltonian over the same determinants.
+    Follow(&'a [f64]),
 }
 
 /// [`run_cas_ci_on_integrals`], with the eigensolve (`"CI solve"`) and the
@@ -357,6 +368,7 @@ pub fn run_cas_ci_on_integrals(
 pub(crate) fn run_cas_ci_on_integrals_timed(
     ints: integrals::ActiveSpaceIntegrals,
     config: &CasCiConfig,
+    root: RootStart<'_>,
     acc: &mut PhaseAccumulator,
 ) -> Result<CasCiResult, FerricError> {
     let tok = acc.begin("CI solve");
@@ -395,7 +407,7 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
     // row coefficients, the σ3 accumulator), under 0.3 MB per worker even at
     // CAS(14,16) where the subspace above is 105 GB.
     // Held for the whole solve below: both bases and the work vectors are
-    // live for davidson_lowest's entire call, and are dropped when it
+    // live for lowest_root's entire call, and are dropped when it
     // returns, so the guard's scope matches exactly.
     //
     // `_mem` MUST stay a named binding. `let _ = plan.commit()?` drops the
@@ -416,42 +428,28 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
     }
 
     // ---- Determinant space --------------------------------------------
-    let space = hamiltonian::DeterminantSpace {
-        alpha_strings: strings::enumerate_strings(n_active, n_alpha),
-        beta_strings: strings::enumerate_strings(n_active, n_beta),
-    };
+    let space = determinant_space(config);
     debug_assert_eq!(space.n_det(), ndet);
 
     // ---- Diagonal + Davidson solve ------------------------------------
     let diag = hamiltonian::hamiltonian_diagonal(&ints, &space);
     let direct = sigma::DirectSigma::new(&ints, &space);
     let matvec = |c: &[f64]| direct.apply(c);
-    let mut dav = davidson::davidson_lowest(
-        ndet,
-        matvec,
-        &diag,
-        config.conv_thresh,
-        max_sub,
-        config.max_iter,
-    )?;
+    let (conv, max_iter) = (config.conv_thresh, config.max_iter);
+    let mut dav = match root {
+        RootStart::Lowest => {
+            davidson::lowest_root(ndet, matvec, &diag, None, conv, max_sub, max_iter)?
+        }
+        RootStart::Follow(c) => {
+            davidson::davidson_lowest_from(ndet, matvec, &diag, Some(c), conv, max_sub, max_iter)?
+        }
+    };
     let mut residual_norm = eigen_residual(&direct, &dav);
     if !(dav.converged && residual_norm < config.conv_thresh) && ndet <= DENSE_SOLVE_MAX_DETS {
         // Davidson's residual floor is set by its Gram-Schmidt round-off and
         // can sit above a tight threshold; a direct eigensolve reaches the
         // rounding floor of `H` itself.
-        let mut dense_plan = MemoryPlan::from_global_pool(
-            config.ceiling(),
-            format!("CAS-CI dense eigensolve (N_det={ndet})"),
-        );
-        dense_plan.reserve(
-            "dense CI Hamiltonian, eigenvectors and eigenvalues",
-            ndet.saturating_mul(ndet)
-                .saturating_mul(2)
-                .saturating_add(ndet),
-            Lifetime::Transient,
-        );
-        let _dense_mem = dense_plan.commit()?;
-        let dense = dense_lowest(&ints, &space, dav.iterations, config.ceiling())?;
+        let dense = dense_lowest_charged(&ints, &space, dav.iterations, config)?;
         let dense_residual = eigen_residual(&direct, &dense);
         if dense_residual < residual_norm {
             dav = dense;
@@ -484,6 +482,78 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
         rdms,
         integrals: ints,
     })
+}
+
+fn determinant_space(config: &CasCiConfig) -> hamiltonian::DeterminantSpace {
+    let (n_alpha, n_beta) = config.n_elec_active;
+    hamiltonian::DeterminantSpace {
+        alpha_strings: strings::enumerate_strings(config.n_active, n_alpha),
+        beta_strings: strings::enumerate_strings(config.n_active, n_beta),
+    }
+}
+
+/// [`dense_lowest`] with its matrices charged to the pool.
+fn dense_lowest_charged(
+    ints: &integrals::ActiveSpaceIntegrals,
+    space: &hamiltonian::DeterminantSpace,
+    iterations: usize,
+    config: &CasCiConfig,
+) -> Result<davidson::CiDavidsonResult, FerricError> {
+    let ndet = space.n_det();
+    let mut plan = MemoryPlan::from_global_pool(
+        config.ceiling(),
+        format!("CAS-CI dense eigensolve (N_det={ndet})"),
+    );
+    plan.reserve(
+        "dense CI Hamiltonian, eigenvectors and eigenvalues",
+        ndet.saturating_mul(ndet)
+            .saturating_mul(2)
+            .saturating_add(ndet),
+        Lifetime::Transient,
+    );
+    let _mem = plan.commit()?;
+    dense_lowest(ints, space, iterations, config.ceiling())
+}
+
+/// Whether the sector of `ci` has a root lower than the one `ci` holds, by
+/// more than `conv_thresh`: the check of [`RootStart::Lowest`] for a root that
+/// was followed.
+///
+/// # Errors
+///
+/// A memory refusal, and a check that did not converge.
+pub(crate) fn has_lower_root(ci: &CasCiResult, config: &CasCiConfig) -> Result<bool, FerricError> {
+    let space = determinant_space(config);
+    let ndet = space.n_det();
+    if ndet <= 1 {
+        return Ok(false);
+    }
+    let shape = (space.alpha_strings.len(), space.beta_strings.len());
+    let solve = solve_plan(config, shape);
+    let mem = solve.plan.commit()?;
+    let diag = hamiltonian::hamiltonian_diagonal(&ci.integrals, &space);
+    let direct = sigma::DirectSigma::new(&ci.integrals, &space);
+    let mut other = davidson::block_from_every_symmetry(
+        ndet,
+        |c| direct.apply(c),
+        &diag,
+        config.conv_thresh,
+        solve.max_sub,
+        config.max_iter,
+    )?;
+    drop(mem);
+    let lower = |e: f64| ci.e_total - e > config.conv_thresh;
+    if !other.converged && !lower(other.eigenvalue) {
+        if ndet > DENSE_SOLVE_MAX_DETS {
+            return Err(FerricError::General(format!(
+                "CAS-CI: the check for a lower root did not reach conv_thresh {:e} in {} \
+                 iterations (raise ci_max_iter or ci_max_subspace)",
+                config.conv_thresh, other.iterations
+            )));
+        }
+        other = dense_lowest_charged(&ci.integrals, &space, other.iterations, config)?;
+    }
+    Ok(lower(other.eigenvalue))
 }
 
 /// The memory plan of one CAS-CI run and the Davidson subspace it leaves room
@@ -528,13 +598,13 @@ fn solve_plan(config: &CasCiConfig, (na_str, nb_str): (usize, usize)) -> SolvePl
     let (n_alpha, n_beta) = config.n_elec_active;
     let ndet = na_str.saturating_mul(nb_str);
     // Davidson holds TWO bases (V and H V), each up to max_subspace
-    // vectors of ndet doubles, plus five ndet work vectors (counted below).
+    // vectors of ndet doubles, plus nine ndet work vectors (counted below).
     // ndet grows combinatorially with the active space, so at the default
     // max_subspace = 50 this crosses a 23 GB box between CAS(12,14) (7.2 GB)
     // and CAS(14,16) (105 GB). max_subspace is therefore a memory knob: the
     // subspace is sized from what the budget leaves (below), with the
-    // request as its cap, clamped with `.max(2).min(ndet)` exactly as
-    // `davidson_lowest` clamps it.
+    // request as its cap, clamped exactly as `lowest_root`
+    // clamps it.
     //
     // `MemoryPlan::from_global_pool` re-bases the ceiling on what the
     // process-global pool has LEFT (a no-op, resolving exactly as before,
@@ -556,13 +626,14 @@ fn solve_plan(config: &CasCiConfig, (na_str, nb_str): (usize, usize)) -> SolvePl
         Lifetime::Resident,
         1,
     );
-    // Live alongside the bases in `davidson_lowest`: diag, the Ritz vector,
-    // its residual (then the correction), and either the projection of the
-    // correction on the basis or, at a collapse, the vector being moved; one
-    // spare.
+    // Live alongside the bases in the block solve of `lowest_root`: diag; the
+    // first solve's state; the Ritz vector and the residual (then the
+    // correction) of the two roots followed; and either the projection of a
+    // correction on the basis or, at a collapse, the two vectors being moved;
+    // one spare.
     plan.reserve(
-        "Davidson diagonal, Ritz vector, correction and projection",
-        ndet.saturating_mul(5),
+        "Davidson diagonal, Ritz vectors, corrections and projection",
+        ndet.saturating_mul(9),
         Lifetime::Resident,
     );
     // Direct sigma (`sigma::DirectSigma::apply`): the output vector, the
@@ -606,7 +677,7 @@ fn solve_plan(config: &CasCiConfig, (na_str, nb_str): (usize, usize)) -> SolvePl
     // never below `MIN_DAVIDSON_SUBSPACE`: a budget that cannot hold the
     // floor fails the commit below. Reserved last so `fit_width` sees
     // everything else.
-    let requested = config.max_subspace.max(2).min(ndet);
+    let requested = config.max_subspace.max(davidson::LEAST_SUBSPACE).min(ndet);
     let floor = MIN_DAVIDSON_SUBSPACE.min(requested);
     let room = plan.remaining();
     let budget = ferric_core::memory::resolve_numeric_budget(config.memory_budget_bytes);
@@ -643,7 +714,7 @@ fn solve_plan(config: &CasCiConfig, (na_str, nb_str): (usize, usize)) -> SolvePl
 
 /// Smallest Davidson subspace the memory budget may shrink
 /// [`CasCiConfig::max_subspace`] to (a smaller explicit request is kept).
-/// The Ritz vector and one correction are the bare minimum; a few more keep
+/// The two Ritz vectors and one correction are the bare minimum; a few more keep
 /// the collapse from degrading the solve into steepest descent.
 pub const MIN_DAVIDSON_SUBSPACE: usize = 6;
 

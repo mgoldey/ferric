@@ -827,6 +827,18 @@ the files only.
 
 ### Fixed
 
+- **CAS-CI and CASSCF return the lowest root of their `(n_alpha, n_beta)`
+  sector.** The CI solve started from the lowest determinant only and could
+  converge to a higher state of that determinant's symmetry without a sign of
+  it. CASSCF(4,4)/6-31G of square cyclobutadiene gave the triplet,
+  -153.62220796 Ha, or the singlet, -153.64245821 Ha, depending on how the
+  molecule was turned; it now gives the singlet. A second solve that also starts
+  from a dense vector looks for a lower root. CASSCF makes this check at its
+  first and at its converged orbitals and follows the root in between; if the
+  last check finds a lower root, the optimization goes on with it. SC-NEVPT2 and
+  selected CI check in the same way. The CASSCF certificate records how often the
+  state changed, and the warning of an unconverged run says so (Python
+  `CasScfResult.root_changes`).
 - **Open-shell OO-MP2 no longer stops after the SCF at a budget its first check
   admitted.** It runs from the least budget the check accepts, which is smaller
   than the least one that used to finish. `eri = "incore"` can still stop there.

@@ -59,11 +59,30 @@ pub fn casscf_unconverged_warning_prefixed(
     cas: &CasScfConfig,
     prefix: &str,
 ) -> String {
-    format!(
+    let text = format!(
         "CASSCF did not converge in {} macro iterations (|g| = {:.2e}, {prefix}grad_tol {:e}, \
          {prefix}energy_tol {:e})",
         r.iterations, r.grad_norm, cas.grad_tol, cas.energy_tol
-    )
+    );
+    with_root_changes(text, r)
+}
+
+/// `text`, followed by the changes of the CI state if there were any.
+fn with_root_changes(text: String, r: &CasScfResult) -> String {
+    match root_changes_detail(r) {
+        Some(changes) => format!("{text}; {changes}"),
+        None => text,
+    }
+}
+
+/// How often the run changed its CI state, `None` for never.
+fn root_changes_detail(r: &CasScfResult) -> Option<String> {
+    (r.root_changes > 0).then(|| {
+        format!(
+            "the CI state changed {} time(s) on the way to the lowest root",
+            r.root_changes
+        )
+    })
 }
 
 /// Whether `cas` is what the energy anchors' evidence runs: a gradient and
@@ -151,6 +170,10 @@ pub fn casscf_certificate_prefixed(
         r.converged && !is_saddle(st) && in_casscf_anchor_scope(cas) && r.integrals.aux().is_none(),
     );
     let c = with_stability_record(c, st, "CASSCF");
+    let c = match root_changes_detail(r) {
+        Some(changes) => c.with_route("ci-root", changes),
+        None => c,
+    };
     if r.converged {
         c
     } else {
@@ -224,6 +247,7 @@ mod tests {
             grad_norm: 3.0e-5,
             converged,
             ci_residual_norm: 0.0,
+            root_changes: 0,
             integrals: CasScfIntegrals::Dense,
             stability: None,
         }
@@ -450,6 +474,23 @@ mod tests {
         assert!(n.measured_error.is_none(), "exact-integral anchor on RI");
         assert_eq!(n.grade, Grade::ProvenNarrow);
         assert!(n.approximations.iter().any(|a| a.name == "ri"));
+    }
+
+    /// MUTATION: not reading `root_changes` in either place: RED.
+    #[test]
+    fn a_change_of_the_lowest_root_is_recorded() {
+        let changed = |converged| CasScfResult {
+            root_changes: 2,
+            ..result(converged)
+        };
+        let c = casscf_certificate(&changed(true), &cas());
+        let rec = c.routes.iter().find(|a| a.name == "ci-root").unwrap();
+        assert!(rec.detail.contains("changed 2 time"), "{}", rec.detail);
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        let c = casscf_certificate(&changed(false), &cas());
+        assert!(c.warnings[0].contains("CI state changed 2"));
+        let c = casscf_certificate(&result(true), &cas());
+        assert!(c.routes.iter().all(|a| a.name != "ci-root"));
     }
 
     #[test]

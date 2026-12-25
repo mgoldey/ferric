@@ -234,6 +234,10 @@ struct PyCasScfResult {
     converged: bool,
     #[pyo3(get)]
     ci_residual_norm: f64,
+    /// Times the CI state changed during the optimization: at an orbital step,
+    /// or because the check at the converged orbitals found a lower root.
+    #[pyo3(get)]
+    root_changes: usize,
     #[pyo3(get)]
     n_core: usize,
     /// Integral route the run used: "dense", "direct" or "ri".
@@ -477,6 +481,7 @@ fn run_casscf(
         grad_norm: r.grad_norm,
         converged: r.converged,
         ci_residual_norm: r.ci_residual_norm,
+        root_changes: r.root_changes,
         n_core,
         integrals: r.integrals.as_str().to_string(),
         auxbasis: r.integrals.aux().map(str::to_string),

@@ -406,7 +406,19 @@ error of the second solve. `mo_energy` is the diagonal of $F^T$ in $C'$.
 
 ### Limits of the method as built
 
-Lowest root, no state averaging. The direct route recomputes every shell
+Lowest root, no state averaging. The first macro iteration solves for the lowest
+root of the sector, whatever its symmetry
+(section @sec:direct-sigma-davidson-davidson-solver), and each later one starts
+from the CI vector of the last accepted step and follows that root. When the
+orbitals have converged, the root is compared with the lowest one at those
+orbitals. If a lower root exists, the optimization goes on with it, at most
+`MAX_ROOT_SWITCHES` = 5 times; a run that still finds a lower root then is
+returned as not converged. The energy returned is always that of the lowest root
+at the final orbitals. `root_changes` counts these switches and the steps after
+which the CI vectors overlap by less than one half; the certificate records the
+count, and the warning of an unconverged run gives it.
+
+The direct route recomputes every shell
 quartet each macro iteration, in three passes: $J/K[D^c]$, $(pu|vw)$ and
 $J/K[D^a]$. The start is a restricted RHF, so the electron count must be
 even. The active orbitals are the `n_active` RHF orbitals after the first
