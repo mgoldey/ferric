@@ -78,7 +78,6 @@ use crate::ao_eri::AoEri;
 use crate::exact_mo::{mo_pass_elems, mo_setup_elems, mo_store_dims, ExactIntegrals, MO_LABELS};
 use crate::opmp3::{WChannels, WMatrices};
 use crate::opmp3_reference::occupations;
-use crate::rimp2::active_occ;
 use crate::third_order::{
     decide_run_beside, decide_third_order, recompute_elems, ring_batch, setup_elems,
     third_order_widths, Extents, Output, ThirdOrderJob, Widths,
@@ -87,6 +86,7 @@ use crate::u_mp3_eri::{Integrals, Space, SpinIdx, SpinOrbitals, ALPHA, BETA, VV_
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::pool::Reservation;
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -270,20 +270,21 @@ pub(crate) fn spin_orbitals(
     nocc: usize,
     frozen_core: usize,
 ) -> Result<SpinOrbitals, FerricError> {
-    let first = nocc - active_occ(nocc, frozen_core)?;
-    let c = &*ferric_core::orbitals::retained_mos(c)?;
-    let nmo = c.ncols();
-    if eps.len() < nmo || nocc > nmo {
+    let nmo = ferric_core::orbitals::retained_mo_count(c)?;
+    let space = OrbitalSpace::checked(nocc, nmo, frozen_core)?;
+    if eps.len() < nmo {
         return Err(FerricError::General(format!(
             "u_mp3: {} orbital energies and {nmo} MOs for {nocc} occupied",
             eps.len()
         )));
     }
+    let (c_occ, c_vir) = space.active_blocks(c)?;
+    let (e_occ, e_vir) = space.active_energies(eps);
     Ok(SpinOrbitals {
-        c_occ: c.slice(ndarray::s![.., first..nocc]).to_owned(),
-        c_vir: c.slice(ndarray::s![.., nocc..]).to_owned(),
-        e_occ: eps[first..nocc].to_vec(),
-        e_vir: eps[nocc..nmo].to_vec(),
+        c_occ,
+        c_vir,
+        e_occ: e_occ.to_vec(),
+        e_vir: e_vir.to_vec(),
     })
 }
 
