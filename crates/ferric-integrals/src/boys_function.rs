@@ -122,7 +122,7 @@ pub fn boys_reference(nmax: usize, t: f64, out: &mut [f64]) {
 fn exp_minus(t: f64) -> Dd {
     const HALVINGS: usize = 12;
     let r = (-t / (1u64 << HALVINGS) as f64, 0.0);
-    let mut term = (1.0, 0.0);
+    let mut term: Dd = (1.0, 0.0);
     let mut sum = term;
     let mut k = 1.0;
     while term.0.abs() > 1e-34 {
