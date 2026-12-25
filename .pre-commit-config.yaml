@@ -84,7 +84,7 @@ repos:
       - id: crate-layers
         name: crates depend only on crates below them
         language: system
-        entry: python3 scripts/check_crate_layers.py  # Python 3.11 or later (tomllib)
+        entry: python3 scripts/check_crate_layers.py  # Python 3.10 needs the package tomli
         pass_filenames: false
         files: '^(Cargo\.toml|crates/.*Cargo\.toml|benchmarks/harness/Cargo\.toml|crates/ferric/src/lib\.rs|scripts/check_crate_layers\.py)$'
       - id: no-wiki-citations

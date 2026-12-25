@@ -22,8 +22,6 @@ ALLOWED = {
     ".dockerignore": "keeps wiki/ out of the image",
     "CONTRIBUTING.md": "says that a note in wiki/ is not the record",
     "book/PLAN.md": "the list of the book's sources, local ones marked",
-    "WIKI-APPEND-drpa-direct.md": "text written for the wiki",
-    "WIKI-APPEND-linlccd-direct.md": "text written for the wiki",
     "scripts/book_build.py": "refuses such a path in the book",
     "scripts/check_no_wiki_citations.py": "this check",
     "scripts/tests/test_check_no_wiki_citations.py": "its test",
