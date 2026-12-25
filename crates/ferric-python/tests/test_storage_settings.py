@@ -65,4 +65,5 @@ def test_a_periodic_run_warns_that_storage_does_nothing(monkeypatch, tmp_path):
     with pytest.warns(RuntimeWarning, match="no effect on a periodic run") as seen:
         assert _periodic_h2() == pytest.approx(plain, abs=1e-12)
     text = " ".join(str(w.message) for w in seen)
-    assert 'storage = "disk"' in text and str(tmp_path) in text
+    # The message quotes the path as TOML does, with backslashes doubled.
+    assert 'storage = "disk"' in text and str(tmp_path).replace("\\", "\\\\") in text
