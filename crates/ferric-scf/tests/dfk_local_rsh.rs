@@ -369,10 +369,17 @@ fn far_apart_fragments_add_no_error() {
 /// it did until 2026-12-24): RED at every budget.
 #[test]
 fn a_tight_budget_keeps_the_local_route() {
+    if ferric_testkit::pool::rerun_in_own_process() {
+        return;
+    }
+    use ferric_core::memory::{choices, pool};
+    let _slot = ferric_testkit::pool::CleanSlot::acquire();
     const TOL: f64 = 1e-3;
     let (obs, dfbs) = bases(3, "def2-svp");
     let square = obs.nbasis() * obs.nbasis() * dfbs.nbasis() * 8;
     let run = |tol: f64, budget: usize| {
+        // The record of choices lives in the pool: a new one for each run.
+        pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 32));
         wb97x(&chain(3), 0, |c| {
             let mut c = c.with_energy_conv(1e-11).with_density_conv(1e-9);
             c.three_index_budget_bytes = budget;
@@ -380,7 +387,7 @@ fn a_tight_budget_keeps_the_local_route() {
         })
     };
     let banded = || {
-        ferric_core::memory::choices::snapshot()
+        choices::snapshot()
             .iter()
             .any(|c| c.site == "rsh-ri-k-local" && c.chosen.contains("aux rows at a time"))
     };
@@ -389,7 +396,15 @@ fn a_tight_budget_keeps_the_local_route() {
     let (dense, _) = run(1e-9, 8 * square);
     let cut = (ample - dense).abs();
     assert!(cut > 1e-8, "vacuous: the route moves E by {cut:e}");
-    for budget in [square + square / 4, square / 8] {
+    // The first budget holds either tensor, not both.
+    let size = |op| {
+        let t = attenuated(op, (&obs, &dfbs), 1e-12, None).unwrap().unwrap();
+        t.resident_tensor_bytes()
+    };
+    let (sr, lr) = (size(Operator::erfc(OMEGA)), size(Operator::erf(OMEGA)));
+    let one = square + square / 4;
+    assert!(sr.max(lr) < one && one < sr + lr, "vacuous: {sr}, {lr}");
+    for budget in [one, square / 8] {
         let (tight, n) = run(TOL, budget);
         assert_eq!(n, 2, "budget {budget}: the local route was dropped");
         assert!(banded(), "budget {budget}: not recorded");
