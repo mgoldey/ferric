@@ -68,7 +68,7 @@ Two spin-orbital orderings exist in the code.
 
 | Ordering | Rule | Used by |
 |---|---|---|
-| Interleaved | spin orbital $2p + s$, $s = 0$ for $\alpha$ and $1$ for $\beta$ | `crates/ferric-mp2/src/spinorbital.rs:22`, `crates/ferric-mp2/src/mp3.rs:246-253`, the spin-orbital coupled-cluster codes (`book/src/16-coupled-cluster/01-ccd-ccsd-spin-orbital.md`) |
+| Interleaved | spin orbital $2p + s$, $s = 0$ for $\alpha$ and $1$ for $\beta$ | `crates/ferric-mo/src/spinorbital.rs:22`, `crates/ferric-mp2/src/mp3.rs:246-253`, the spin-orbital coupled-cluster codes (`book/src/16-coupled-cluster/01-ccd-ccsd-spin-orbital.md`) |
 | Blocked | mode $p$ is $p\alpha$, mode $n + p$ is $p\beta$ | CAS-CI determinants (`book/src/17-multireference/01-determinants.md`) |
 
 The ordering does not change any energy. It changes determinant phases, so

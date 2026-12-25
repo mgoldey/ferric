@@ -270,7 +270,7 @@ Three points about it:
   by construction.
 - **The metric takes the Cholesky route.** The erfc and terfc kernels have
   positive Fourier transforms (section @sec:erf-terf-properties-decide-integrals-used), so their metrics are positive
-  definite and `ferric-mp2/src/rimp2.rs::metric_inverse_sqrt` factorizes
+  definite and `ferric-mo/src/metric.rs::metric_inverse_sqrt` factorizes
   them by Cholesky, as for Coulomb. The terfc path is `ri_mp2` with the
   operator swapped and goes the same way.
 - **`spin_components` stays unscaled.** Only `mp2_corr` and

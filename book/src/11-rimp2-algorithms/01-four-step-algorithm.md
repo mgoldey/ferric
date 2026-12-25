@@ -71,9 +71,9 @@ survives unchanged.
 
 | Step | Quantity | Cost | Lives in | Function |
 |---|---|---|---|---|
-| 1 | $V$, then $M = L^{-1}$ | $N_{\mathrm{aux}}^3$ | memory, $N_{\mathrm{aux}}^2$ | `ferric-integrals/src/threeindex.rs::coulomb_metric_2c`, `ferric-mp2/src/rimp2.rs::metric_inverse_sqrt` |
+| 1 | $V$, then $M = L^{-1}$ | $N_{\mathrm{aux}}^3$ | memory, $N_{\mathrm{aux}}^2$ | `ferric-integrals/src/threeindex.rs::coulomb_metric_2c`, `ferric-mo/src/metric.rs::metric_inverse_sqrt` |
 | 2a | raw $(P\vert\mu\nu)$ | integrals | memory, packed memory or disk (section @sec:memory-budget) | `ferric-integrals/src/three_index_source.rs::ThreeIndexSource` |
-| 2b, 3 | $(P\vert ia)$ and $B$, one pass | $N^2 n_o N_{\mathrm{aux}} + N n_o n_v N_{\mathrm{aux}} + n_o n_v N_{\mathrm{aux}}^2$ | $B$ in memory, $N_{\mathrm{aux}} n_o n_v$ | `ferric-mp2/src/rimp2.rs::stream_dressed_mo_band` |
+| 2b, 3 | $(P\vert ia)$ and $B$, one pass | $N^2 n_o N_{\mathrm{aux}} + N n_o n_v N_{\mathrm{aux}} + n_o n_v N_{\mathrm{aux}}^2$ | $B$ in memory, $N_{\mathrm{aux}} n_o n_v$ | `ferric-mo/src/mo_stream.rs::stream_dressed_mo_band` |
 | 4 | $G^{(i)}$ blocks and the energy | $\tfrac12 n_o(n_o+1)\,n_v^2 N_{\mathrm{aux}}$ | one block per worker | `ferric-mp2/src/rimp2.rs::spin_components_from_b_ov_kappa_cpu`, `ferric-mp2/src/rimp2.rs::spin_components_from_blocks`, `ferric-mp2/src/rimp2.rs::pair_energy` |
 
 ### Where the time goes
@@ -107,7 +107,7 @@ time, 60% to 95% from 4 to 32 polyglycine subunits (section @sec:parallel-perfor
 The driver runs these steps in this order:
 
 1. The metric $V$ and its factor $M$.
-2. The budget, resolved once: `ferric-mp2/src/rimp2.rs::eri3_budget_bytes`.
+2. The budget, resolved once: `ferric-mo/src/mo_stream.rs::eri3_budget_bytes`.
 3. The admission check on the MO-side blocks:
    `ferric-mp2/src/rimp2.rs::check_mo_side_alloc` (section @sec:memory-budget).
 4. The raw three-index source, optionally screened by distance

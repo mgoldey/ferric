@@ -16,7 +16,7 @@ it.
 
 | Function | Role |
 |---|---|
-| `ferric-mp2/src/rimp2.rs::compute_rpa_intermediates` | builds $\tilde{\mathbf B}[v]$: the aux-blocked $(Q|ia)_v$ transform and the metric factor of section @sec:two-formulations-code |
+| `ferric-mo/src/intermediates.rs::compute_rpa_intermediates` | builds $\tilde{\mathbf B}[v]$: the aux-blocked $(Q|ia)_v$ transform and the metric factor of section @sec:two-formulations-code |
 | `ferric-mp2/src/rimp2.rs::spin_components_from_b_ov` | $E_{\mathrm{OS}}[v]$, $E_{\mathrm{SS}}[v]$ from $(ia|jb)_v = \sum_P\tilde B^P_{ia}\tilde B^P_{jb}$ |
 | `ferric-rpa/src/lib.rs::run_pdep_rpa_from_intermediates` | $E_{\mathrm{dRPA}}[v]$ from the dielectric matrix (@eq:drpa-three-ways-3) built on the same $\tilde{\mathbf B}$ |
 
@@ -178,5 +178,5 @@ stops the run.
 |---|---|
 | `crates/ferric-rpa/src/rs_mp2_rpa.rs::{scan_impl,scan_peak_bytes}`, the comments at the pre-flight gate and at `inter_of` | @sec:shared-intermediates-transform-per-operator-omega, @sec:shared-intermediates-memory |
 | `crates/ferric-rpa/src/budget.rs::scan_charge`, `crates/ferric-integrals/src/three_index_source.rs::planned_residency` | @sec:shared-intermediates-memory |
-| `crates/ferric-mp2/src/rimp2.rs::RpaIntermediates` | the tensor and its metric factor |
+| `crates/ferric-mo/src/intermediates.rs::RpaIntermediates` | the tensor and its metric factor |
 | tests named above | the anchors |

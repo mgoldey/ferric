@@ -84,7 +84,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 |---|---|---|---|---|
 | `hamiltonian` | Hamiltonian, spin orbitals, normal ordering | P derivation §1–3; W §1; D 1.1 | none | edit |
 | `wick` | Wick contractions as the proof scripts run them | S `oomp2_mp3_identities_sympy.py`; W §1–2 | none | edit |
-| `spin-adaptation` | Spin adaptation: from spin orbitals to spatial orbitals | S `mp2_variant_identities.py` claims 1–2 | `ferric-mp2/src/spinorbital.rs::{spin,spat,asym_oovv,asym_phys}`, `ferric-cc/src/ccsd_closed_shell.rs::expand_amplitudes_to_spin_orbital` | edit |
+| `spin-adaptation` | Spin adaptation: from spin orbitals to spatial orbitals | S `mp2_variant_identities.py` claims 1–2 | `ferric-mo/src/spinorbital.rs::{spin,spat,asym_oovv,asym_phys}`, `ferric-cc/src/ccsd_closed_shell.rs::expand_amplitudes_to_spin_orbital` | edit |
 
 **Molecules, basis sets and numerical ground rules** (chapter `molecules-and-numerics`)
 
@@ -129,11 +129,11 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 
 | Label | Section | Sources | Code | Status |
 |---|---|---|---|---|
-| `factorization-and-metric` | The factorization, the metric, Cholesky and eigendecomposition factors | D 1.4.1, D 4.1 Eq. 4.5 | `ferric-integrals/src/threeindex.rs::coulomb_metric_2c`, `ferric-mp2/src/rimp2.rs::{cholesky_inverse_sqrt,eigh_inverse_sqrt,metric_inverse_sqrt}` | edit |
+| `factorization-and-metric` | The factorization, the metric, Cholesky and eigendecomposition factors | D 1.4.1, D 4.1 Eq. 4.5 | `ferric-integrals/src/threeindex.rs::coulomb_metric_2c`, `ferric-mo/src/metric.rs::{cholesky_inverse_sqrt,eigh_inverse_sqrt,metric_inverse_sqrt}` | edit |
 | `three-index-sources` | Three-index sources: in core, packed, spilled, recomputed | none; `site/src/reference/input.md` (`jk_storage`) | `ferric-integrals/src/three_index_source.rs::{ThreeIndexSource,build_band_screened,build_dressed,for_each_block}` | edit |
 | `robust-fit` | Mixed metrics and robust (Dunlap) fitting | none | `ferric-mp2/src/rimp2.rs::{ri_mp2_robust_attenuated_metric,robust_fit_coulomb_parts}` | ready |
 | `cabs` | Complementary auxiliary basis (CABS) | S `mp2_variant_identities.py` claim 7 | `ferric-mp2/src/f12.rs::build_cabs`, `ferric-integrals/src/cabs.rs::cross_overlap` | edit |
-| `omega-ri-fit` | The omega-RI fit: an attenuated metric | S `omega_ri_sympy.py` claims 1, 4, 5 | `ferric-mp2/src/omega_ri.rs::{fit_dressing,omega_ri_dressing_from_metrics}` | verify |
+| `omega-ri-fit` | The omega-RI fit: an attenuated metric | S `omega_ri_sympy.py` claims 1, 4, 5 | `ferric-mo/src/omega_ri.rs::{fit_dressing,omega_ri_dressing_from_metrics}` | verify |
 
 ### Part III. Self-consistent field
 
@@ -198,9 +198,9 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 |---|---|---|---|---|
 | `rimp2-algorithms` | Chapter overview: the RI-MP2 pipeline and where each piece lives | `book/sample-ri-mp2.md` | none | ready |
 | `four-step-algorithm` | The four-step algorithm, 2014 and now | D 4.2 Table 4.1, Functions 1–4; `book/sample-ri-mp2.md` §10.1.3 | `ferric-mp2/src/rimp2.rs::ri_mp2_spin_components` | ready |
-| `streaming-transform` | Streaming the MO transform and the dressing | code comments in `rimp2.rs` | `ferric-mp2/src/rimp2.rs::stream_dressed_mo_band` | ready |
+| `streaming-transform` | Streaming the MO transform and the dressing | code comments in `rimp2.rs` | `ferric-mo/src/mo_stream.rs::stream_dressed_mo_band` | ready |
 | `pair-kernel` | The pair-energy kernel: batching, symmetry, fixed summation order | code comments in `rimp2.rs`; D 4.2 | `ferric-mp2/src/rimp2.rs::{spin_components_from_b_ov_kappa_cpu,pair_energy}` | ready |
-| `memory-budget` | Memory budget, admission checks and the shared pool | code comments; `site/src/reference/input.md` `[memory]` | `ferric-mp2/src/rimp2.rs::{eri3_budget_bytes,mo_side_alloc_bytes,check_mo_side_alloc}` | verify |
+| `memory-budget` | Memory budget, admission checks and the shared pool | code comments; `site/src/reference/input.md` `[memory]` | `ferric-mo/src/mo_stream.rs::eri3_budget_bytes, ferric-mo/src/ov_store.rs::mo_side_alloc_bytes, ferric-mp2/src/rimp2.rs::check_mo_side_alloc` | verify |
 | `parallel-performance` | Parallel performance then and now | D 4.3; `site/src/reference/validation.md` | none | verify |
 | `device-mixed-precision` | Device and mixed-precision kernels | `site/src/reference/validation.md` "Mixed-precision GPU kernels" | `ferric-mp2/src/rimp2_gpu.rs::try_spin_components_on_device`, `ferric-mp2/src/rimp2.rs::mixed_energy_operator` | ready |
 | `distributed-rimp2` | Distributed RI-MP2 by auxiliary bands | none | `ferric-mp2/src/mpi_rimp2.rs::run_mpi_ri_mp2` | verify |
@@ -395,7 +395,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `coloring-the-rings` | Coloring the rings: which diagrams each scheme keeps | P derivation §10–16; P paper "range-coloring classification", Appendix A | none | gap |
 | `two-formulations` | The two formulations in the code | S `rpa_rs_mp2_rpa_sympy.py`†; R rs-mp2-rpa | `ferric-rpa/src/rs_mp2_rpa.rs::{rs_mp2_lr_rpa,RsMp2RpaFormulation}` | ready |
 | `omega-scale-law` | The $\omega$-scale law | P derivation §17; P paper "The $\omega$-scale law" | none | gap |
-| `shared-intermediates` | Shared intermediates across the two kernels | P derivation §19; code comments | `ferric-mp2/src/rimp2.rs::{compute_rpa_intermediates,spin_components_from_b_ov}`, `ferric-rpa/src/rs_mp2_rpa.rs::second_intermediate_bov_bytes` | edit |
+| `shared-intermediates` | Shared intermediates across the two kernels | P derivation §19; code comments | `ferric-mo/src/intermediates.rs::compute_rpa_intermediates, ferric-mp2/src/rimp2.rs::spin_components_from_b_ov`, `ferric-rpa/src/rs_mp2_rpa.rs::second_intermediate_bov_bytes` | edit |
 | `measurements` | What was measured, and what does not work | P paper "Results", P derivation §18, §20; D 7.2 | none | gap |
 | `matched-local` | A local form with matched subtraction | S `rs_mp2_rpa_matched_local_sympy.py`; R rs-mp2-rpa-matched-local | `ferric-mp2/src/local_pairs.rs::{PairSystem,solve}` | edit |
 

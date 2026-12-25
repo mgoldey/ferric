@@ -88,9 +88,9 @@ Every integral is fitted in the Coulomb metric,
 $(pq|rs) \approx \sum_P B^P_{pq}B^P_{rs}$ with
 $B^P_{pq} = \sum_Q M_{PQ}(Q|pq)$, where $M^{\mathsf T}M = V^{-1}$ and
 $V_{PQ} = (P|Q)$ over the auxiliary basis.
-`ferric-mp2/src/rimp2.rs::metric_inverse_sqrt` returns the inverse Cholesky
+`ferric-mo/src/metric.rs::metric_inverse_sqrt` returns the inverse Cholesky
 factor for the Coulomb metric, and
-`ferric-mp2/src/rimp2.rs::stream_dressed_mo_band` forms the MO blocks. The driver builds three of
+`ferric-mo/src/mo_stream.rs::stream_dressed_mo_band` forms the MO blocks. The driver builds three of
 them, $B_{ov}$, $B_{oo}$ and $B_{vv}$. The Coulomb part of both matrices is
 then $2\,B_{ov}^{\mathsf T}B_{ov}$. The exchange in $\mathbf A$ is read from
 $B_{oo}^{\mathsf T}B_{vv}$, and the exchange in $\mathbf B$ is the

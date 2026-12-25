@@ -6,7 +6,7 @@ Output:   testdata/reference/validation/attenuated_rpa/<system>_<basis>.json
 WHAT FERRIC COMPUTES (read from the code, not a doc)
 ----------------------------------------------------
 `run_pdep_rpa(mol, obs, dfbs, op, rhf, cfg)` (crates/ferric-rpa/src/lib.rs)
-calls `ferric_mp2::rimp2::compute_rpa_intermediates(.., op, ..)`, which threads
+calls `ferric_mo::intermediates::compute_rpa_intermediates(.., op, ..)`, which threads
 the SAME `op` into all three RI pieces:
 
   * the 2-centre metric      `threeindex::coulomb_metric_2c(op, dfbs)`

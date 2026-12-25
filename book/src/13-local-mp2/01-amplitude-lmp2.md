@@ -1549,7 +1549,7 @@ four reproduce canonical RI-MP2 to $4\times10^{-12}$ Ha.
   rayon. Each block is computed in the same arithmetic order whatever the
   schedule, so the product is bit-identical across thread counts.
 - The default assembly builds the global three-index tensor
-  $(N_{\mathrm{aux}}, n_on_v)$ once (`ferric-mp2/src/rimp2.rs::eri3_mo_ov_blocked`).
+  $(N_{\mathrm{aux}}, n_on_v)$ once (`ferric-mo/src/mo_stream.rs::eri3_mo_ov_blocked`).
   So amplitude-threshold LMP2 without `integral_direct` is not
   integral-direct and carries no scaling claim. The integral-direct path of
   section @sec:integral-direct removes that tensor.

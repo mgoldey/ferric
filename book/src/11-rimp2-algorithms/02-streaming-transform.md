@@ -4,8 +4,8 @@
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-mp2/src/rimp2.rs::stream_dressed_mo_band` |
-| Other callers | `ferric-mp2/src/rimp2.rs::eri3_mo_block_dressed_band` (MPI, section @sec:distributed-rimp2); the GW $B$ build in `ferric-gw/src/mo_b.rs` |
+| Rust | `ferric-mo/src/mo_stream.rs::stream_dressed_mo_band` |
+| Other callers | `ferric-mo/src/mo_stream.rs::eri3_mo_block_dressed_band` (MPI, section @sec:distributed-rimp2); the GW $B$ build in `ferric-gw/src/mo_b.rs` |
 
 Steps 2 and 3 of section @sec:four-step-algorithm turn the raw AO integrals into $B$. Done
 naively, they hold two full MO tensors at once: the undressed $(P|ia)$ and
@@ -42,13 +42,13 @@ floating-point sum over $Q$.
 > | Proof | `scripts/mp2_variant_identities.py`, claim 9: chunk widths 1, 7, 32 and the full width on a random model, transform and dressing chunk by chunk |
 > | Negative control | one chunk dropped must differ |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/rimp2.rs::stream_dressed_mo_band` |
+> | Code | `ferric-mo/src/mo_stream.rs::stream_dressed_mo_band` |
 > | Code tests | `tests/mwe_mo_stream_chunk_budget.rs` pins the fixed width (@sec:streaming-transform-chunk-width), not the identity |
 >
-> <!-- verified: id=rimp2alg.chunked-dressing; script=scripts/mp2_variant_identities.py; claim=9; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/rimp2.rs::stream_dressed_mo_band -->
+> <!-- verified: id=rimp2alg.chunked-dressing; script=scripts/mp2_variant_identities.py; claim=9; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/mo_stream.rs::stream_dressed_mo_band -->
 
-In outline (`ferric-mp2/src/rimp2.rs::mo_transform_pairs_into` forms the rows
-of a chunk, `ferric-mp2/src/rimp2.rs::DressRows` dresses it):
+In outline (`ferric-mo/src/mo_rows.rs::mo_transform_pairs_into` forms the rows
+of a chunk, `ferric-mo/src/mo_rows.rs::DressRows` dresses it):
 
 ```text
 for each chunk C = [q0, q1) of the auxiliary rows:
@@ -113,7 +113,7 @@ $(P|ia)$ beside $B$, doubling the first row.
 
 ## The chunk width {#streaming-transform-chunk-width}
 
-The width is one constant, `ferric-mp2/src/rimp2.rs::MO_STREAM_CHUNK` $= 256$,
+The width is one constant, `ferric-mo/src/mo_rows.rs::MO_STREAM_CHUNK` $= 256$,
 or $N_{\mathrm{aux}}$ when that is smaller. It does not follow the memory
 budget. The chunk holds $k\,n_o n_v$ doubles beside an output of
 $N_{\mathrm{aux}}\,n_o n_v$, so it never exceeds the output and shrinks

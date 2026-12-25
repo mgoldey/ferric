@@ -242,7 +242,7 @@ negative terf diagonal and a non-negative terfc one on water / cc-pVDZ.
 
 Two consequences follow in the code. Schwarz screening is refused for terf
 (section @sec:schwarz-bound-admitted-kernels). And terf is never fitted in
-its own metric: `ferric-mp2/src/rimp2.rs::metric_inverse_sqrt` returns an
+its own metric: `ferric-mo/src/metric.rs::metric_inverse_sqrt` returns an
 error for it, and the long-range terf interaction is Coulomb RI minus terfc
 RI (section @sec:factorization-and-metric-signed).
 

@@ -199,7 +199,7 @@ closed-shell symmetry $t_{ji}^{ab}=t_{ij}^{ba}$ makes the other orientation
 its transpose.
 
 The integrals $(ia|jb)$ of one pair are formed, compressed to the pair's
-basis and dropped (`ferric_mp2::ov_pairs::ov_pair_blocks`, from $B^P_{ia}$ on
+basis and dropped (`ferric_mo::ov_pairs::ov_pair_blocks`, from $B^P_{ia}$ on
 the tensor store), so no array of size $n_o^2n_v^2$ is formed at any point.
 
 **PNOs.** From the MP2 amplitudes

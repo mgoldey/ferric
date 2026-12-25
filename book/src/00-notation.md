@@ -104,7 +104,7 @@ Two spin-orbital orderings exist in the code.
 
 | Ordering | Rule | Used by |
 |---|---|---|
-| Interleaved | spin orbital $2p + s$, $s = 0$ for $\alpha$ and $1$ for $\beta$ | `ferric-mp2/src/spinorbital.rs::{spin,spat}`, `ferric-mp2/src/mp3.rs::mp3_energy`, the spin-orbital coupled-cluster codes (section @sec:ccd-ccsd-spin-orbital) |
+| Interleaved | spin orbital $2p + s$, $s = 0$ for $\alpha$ and $1$ for $\beta$ | `ferric-mo/src/spinorbital.rs::{spin,spat}`, `ferric-mp2/src/mp3.rs::mp3_energy`, the spin-orbital coupled-cluster codes (section @sec:ccd-ccsd-spin-orbital) |
 | Blocked | mode $p$ is $p\alpha$, mode $n + p$ is $p\beta$ | CAS-CI determinants (section @sec:determinants-convention) |
 
 The ordering does not change any energy. It changes determinant phases, so
@@ -303,10 +303,10 @@ $$ V_{PQ} = (P|\hat w|Q), \qquad B^P_{pq} = \sum_Q M_{PQ}\,(Q|\hat w|pq), \qquad
 - $M$ is any matrix with $M^{\mathsf T} M = V^{-1}$. Only $B^{\mathsf T}B$
   enters an energy, so the choice of $M$ does not change it. The code uses
   $M = L^{-1}$ from the Cholesky factor $V = LL^{\mathsf T}$
-  (`ferric-mp2/src/rimp2.rs::cholesky_inverse_sqrt`) and the
+  (`ferric-mo/src/metric.rs::cholesky_inverse_sqrt`) and the
   symmetric $M = U\lambda^{-1/2}U^{\mathsf T}$ with small eigenvalues dropped
-  for the erf and terf operators (`ferric-mp2/src/rimp2.rs::eigh_inverse_sqrt`;
-  dispatch in `ferric-mp2/src/rimp2.rs::metric_inverse_sqrt`).
+  for the erf and terf operators (`ferric-mo/src/metric.rs::eigh_inverse_sqrt`;
+  dispatch in `ferric-mo/src/metric.rs::metric_inverse_sqrt`).
 - The auxiliary index is the upper index and the first array axis. Blocks are
   named by their orbital spaces: $B_{ov}$, $B_{oo}$, $B_{vv}$. The flattened
   $ov$ block has column index $i\,n_v + a$, so the columns of occupied

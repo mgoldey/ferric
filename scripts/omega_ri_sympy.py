@@ -3,7 +3,7 @@
 
 Derivation: `book/src/06-density-fitting/05-omega-ri.md#omega-ri-fit` and
 `book/src/12-oo-laplace/05-omega-ri-cdd-mp2.md#omega-ri-cdd-mp2`. Code:
-crates/ferric-mp2/src/omega_ri.rs (fit_dressing, omega_ri_dressing_from_metrics),
+crates/ferric-mo/src/omega_ri.rs (fit_dressing, omega_ri_dressing_from_metrics),
 crates/ferric-mp2/src/omega_ri_cdd.rs (pivoted_cholesky_factored, cdd_factors,
 cdd_transform, screened_exchange, omega_ri_cdd_mp2), crates/ferric-rpa/src/lib.rs
 (run_pdep_rpa_fitted). Sources: Glasbrenner, Graf, Ochsenfeld, JCTC 16, 6856

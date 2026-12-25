@@ -53,7 +53,7 @@ factorization and the frequency quadrature.
 
 THE ONE KNOWN DIFFERENCE: THE RI METRIC FACTORIZATION
 -----------------------------------------------------
-ferric (`ferric_mp2::rimp2::metric_inverse_sqrt`): erf -> symmetric eigh,
+ferric (`ferric_mo::metric::metric_inverse_sqrt`): erf -> symmetric eigh,
 eigenvalues below 1e-10 dropped; Coulomb and erfc -> Cholesky.
 PySCF (`df.incore.cholesky_eri`): Cholesky; if that raises, eigh with
 eigenvalues at or below lindep = 1e-7 dropped (`_eig_decompose`). The erf

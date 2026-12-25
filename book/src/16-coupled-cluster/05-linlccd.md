@@ -198,7 +198,7 @@ equations is section @sec:wb97x-l-v.
 solves the spatial equations above on an RHF reference, with every integral
 from the dressed RI factors of `[mp2] auxbasis`,
 $B^P_{pq} = \sum_Q (pq|Q)\,[V^{-1/2}]_{QP}$, so $(pq|rs) = \sum_P B^P_{pq}B^P_{rs}$
-(`ferric_mp2::mo_transform::DressedRi`, the blocks RI-MP2 uses). The code
+(`ferric_mo::mo_transform::DressedRi`, the blocks RI-MP2 uses). The code
 stores the amplitude at $[i,j,a,b]$: $T_{ij}^{ab} = T_{iajb}$. LinLCCD has
 no ring or crossed-ring term, so the driver, the Fock part and the two
 ladders are everything there is to adapt; the ring-retaining closed-shell

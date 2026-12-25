@@ -15,8 +15,9 @@ ferric-core
     -> ferric-solve (iterative solvers), ferric-integrals
       -> ferric-dft, ...
         -> ferric-scf
-          -> correlated methods (ferric-mp2, ferric-cc, ferric-rpa, ferric-gw, ferric-tddft, ...)
-            -> frontends (ferric-cli, ferric-python)
+          -> ferric-mo (metric factors, AO->MO passes, dressed three-index factors)
+            -> correlated methods (ferric-mp2, ferric-cc, ferric-rpa, ferric-gw, ferric-tddft, ...)
+              -> frontends (ferric-cli, ferric-python)
 ```
 
 - **Dependencies point down.** `scripts/check_crate_layers.py` lists the crates of
