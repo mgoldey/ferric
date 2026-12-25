@@ -619,22 +619,28 @@ impl<'a> CasScfProblem<'a> {
         Ok((fi, e_core))
     }
 
-    fn solve_ci(
+    fn active_integrals(
         &self,
         ca: ArrayView2<'_, f64>,
         fi_ao: &Array2<f64>,
-        eri_act: Vec<f64>,
+        eri: Vec<f64>,
         e_core: f64,
+    ) -> ActiveSpaceIntegrals {
+        ActiveSpaceIntegrals {
+            n_active: self.n_active,
+            h: ca.t().dot(fi_ao).dot(&ca),
+            eri,
+            e_core,
+        }
+    }
+
+    fn solve_ci(
+        &self,
+        ints: ActiveSpaceIntegrals,
         compute_rdms: bool,
         root: RootStart<'_>,
         acc: &mut PhaseAccumulator,
     ) -> Result<CasCiResult, FerricError> {
-        let ints = ActiveSpaceIntegrals {
-            n_active: self.n_active,
-            h: ca.t().dot(fi_ao).dot(&ca),
-            eri: eri_act,
-            e_core,
-        };
         let cfg = CasCiConfig {
             compute_rdms,
             ..self.ci_config
@@ -696,10 +702,10 @@ impl<'a> CasScfProblem<'a> {
         let (fi_ao, e_core) = self.inactive(c)?;
         let ca = c.slice(s![.., nc..nc + na]);
         let eri = self.ints.paaa(self.prep, ca, ca)?;
-        let mut acc = PhaseAccumulator::new();
-        Ok(self
-            .solve_ci(ca, &fi_ao, eri, e_core, false, RootStart::Lowest, &mut acc)?
-            .e_total)
+        let ints = self.active_integrals(ca, &fi_ao, eri, e_core);
+        let acc = &mut PhaseAccumulator::new();
+        let ci = self.solve_ci(ints, false, RootStart::Lowest, acc)?;
+        Ok(ci.e_total)
     }
 
     /// Energy, orbital gradient and intermediates at orbitals `c`.
@@ -734,7 +740,8 @@ impl<'a> CasScfProblem<'a> {
             self.ints.paaa(self.prep, c.view(), ca)
         })?;
         let eri_act = paaa[nc * na3..(nc + na) * na3].to_vec();
-        let ci = self.solve_ci(ca, &fi_ao, eri_act, e_core, true, root, acc)?;
+        let ints = self.active_integrals(ca, &fi_ao, eri_act, e_core);
+        let ci = self.solve_ci(ints, true, root, acc)?;
         let rdms = ci
             .rdms
             .as_ref()
@@ -1280,18 +1287,12 @@ pub(crate) struct RootWatch {
     changes: usize,
 }
 
-/// Overlap of the CI vectors of two consecutive points below which the lowest
-/// root is another state. One state followed through an orbital step keeps an
-/// overlap near 1 and two states have one near 0.
-const SAME_ROOT_OVERLAP: f64 = 0.5;
-
 impl RootWatch {
     /// Compare the CI vectors of two consecutive accepted points. The active
     /// orbitals are not mixed among each other by a step, so the determinants
     /// keep their meaning.
     pub(crate) fn step(&mut self, before: &[f64], after: &[f64]) {
-        let overlap: f64 = before.iter().zip(after).map(|(a, b)| a * b).sum();
-        if overlap.abs() < SAME_ROOT_OVERLAP {
+        if !crate::davidson::same_root(before, after) {
             self.changes += 1;
         }
     }
