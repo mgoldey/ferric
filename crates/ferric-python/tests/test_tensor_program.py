@@ -519,6 +519,7 @@ def test_emitted_rust_compiles_and_matches(tmp_path):
     always runs. CI sets the variable.
     """
     import os
+    import re
     import shutil
     import subprocess
 
@@ -530,9 +531,14 @@ def test_emitted_rust_compiles_and_matches(tmp_path):
     crate = tmp_path / "emitted"
     (crate / "src").mkdir(parents=True)
     tensors = ROOT / "crates" / "ferric-tensors"
+    # The emitted code passes its arrays to ferric-tensors, so both must use
+    # one ndarray: the workspace's.
+    ndarray = re.search(
+        r'^ndarray = "([^"]+)"$', (ROOT / "Cargo.toml").read_text(), re.M
+    ).group(1)
     (crate / "Cargo.toml").write_text(
         '[package]\nname = "emitted"\nversion = "0.0.0"\nedition = "2021"\n\n'
-        f'[dependencies]\nferric-tensors = {{ path = "{tensors}" }}\nndarray = "0.16"\n\n'
+        f'[dependencies]\nferric-tensors = {{ path = "{tensors}" }}\nndarray = "{ndarray}"\n\n'
         "[workspace]\n"
     )
     (crate / "src" / "main.rs").write_text(
