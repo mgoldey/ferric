@@ -146,7 +146,7 @@ def _cli_fits(tmp_path, xyz, multiplicity, kind, task, sections):
     """The fits of the last certificate the CLI prints: the method's own."""
     toml = tmp_path / "input.toml"
     toml.write_text(
-        f'[molecule]\nxyz = "{xyz}"\nmultiplicity = {multiplicity}\n'
+        f'[molecule]\nxyz = "{xyz.as_posix()}"\nmultiplicity = {multiplicity}\n'
         f'[basis]\nname = "{BASIS}"\n'
         f'[method]\nkind = "{kind}"\ntask = "{task}"\n{sections}'
     )

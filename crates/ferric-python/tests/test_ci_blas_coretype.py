@@ -27,7 +27,8 @@ def _choice(tmp_path, cpuinfo, before="export OPENBLAS_CORETYPE=Haswell", after=
         vendor, model, flags = cpuinfo
         info.write_text(
             f"processor\t: 0\nvendor_id\t: {vendor}\nmodel name\t: {model}\n"
-            f"flags\t\t: fpu avx2 {flags}\n\nprocessor\t: 1\n"
+            f"flags\t\t: fpu avx2 {flags}\n\nprocessor\t: 1\n",
+            newline="\n",
         )
     # As the steps run it: a child must see the variable gone, not empty.
     code = (
@@ -58,6 +59,7 @@ def test_only_amd_with_avx512_loses_the_forced_kernel(tmp_path, cpuinfo, seen):
     assert printed.startswith(f"CPU: {cpuinfo[1]}; OPENBLAS_CORETYPE={shown},")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="only Ubuntu's OpenBLAS needs it")
 def test_the_system_library_alone_still_gets_the_variable(tmp_path):
     """Zen 5 needs it there. A fake ctypes shows what a library would read when
     Python starts, and in a Python started by that one."""

@@ -185,7 +185,7 @@ def test_memory_budget_refusal_is_a_memory_budget_error(water):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         with pytest.raises(RuntimeError, match="budget is") as exc:
-            ferric.run_ccsd(water, bs, aux, memory_budget_gb=2.25e-3, ladder="dense")
+            ferric.run_ccsd(water, bs, aux, memory_budget_gb=1.85e-3, ladder="dense")
     assert type(exc.value) is ferric.MemoryBudgetError
 
 
