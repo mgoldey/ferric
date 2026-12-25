@@ -142,12 +142,12 @@ fn u_pdep_rpa_oh_matches_pyscf() {
     let cfg = cfg_full_basis();
     let r = run_u_pdep_rpa(&mol, &obs, &dfbs, op, &uhf, &cfg).unwrap();
     assert!(
-        (uhf.energy - (-75.3938389266)).abs() < 1e-4,
+        (uhf.energy - (-75.3938389266)).abs() < 1e-7,
         "UHF E disagree: ferric {}, pyscf -75.39384",
         uhf.energy
     );
     assert!(
-        (r.e_rpa - (-0.1845116418)).abs() < 1e-4,
+        (r.e_rpa - (-0.1845116418)).abs() < 1e-5,
         "U-RPA E_c disagree: ferric {}, pyscf -0.18451",
         r.e_rpa
     );
@@ -178,12 +178,12 @@ fn u_pdep_rpa_ch3_matches_pyscf() {
     let cfg = cfg_full_basis();
     let r = run_u_pdep_rpa(&mol, &obs, &dfbs, op, &uhf, &cfg).unwrap();
     assert!(
-        (uhf.energy - (-39.5638067649)).abs() < 1e-4,
+        (uhf.energy - (-39.5638067649)).abs() < 1e-7,
         "UHF E disagree: ferric {}, pyscf -39.56381",
         uhf.energy
     );
     assert!(
-        (r.e_rpa - (-0.1732762583)).abs() < 1e-4,
+        (r.e_rpa - (-0.1732762583)).abs() < 1e-5,
         "U-RPA E_c disagree: ferric {}, pyscf -0.17328",
         r.e_rpa
     );
@@ -596,8 +596,9 @@ fn u_polarizability_matches_closed_shell_on_h2o() {
 
 #[test]
 fn u_polarizability_oh_matches_pyscf() {
-    // PySCF dRPA reference for OH/cc-pVDZ via the 2×2 spin-block (A+B):
-    //   α_iso = 2.1204
+    // dRPA reference for OH/cc-pVDZ from PySCF 2.13.1 UHF orbitals and fitted
+    // integrals (cc-pVDZ-RI), solving the spin-block (A+B) x = μ:
+    //   α_iso = 2.120719
     use ferric_rpa::properties::pdep_polarizability_static;
     use ferric_rpa::PdepRpaConfig;
     let ctx = ParallelContext::default();
@@ -619,12 +620,10 @@ fn u_polarizability_oh_matches_pyscf() {
     .unwrap();
     let cfg = PdepRpaConfig::default();
     let pol = pdep_polarizability_static(&mol, &obs, &dfbs, &uhf, op, &cfg).unwrap();
-    eprintln!("OH α_iso ferric={:.6}, pyscf=2.1204", pol.iso);
-    // 1e-3 tolerance: SMW via RI vs full MO (A+B); aux-basis truncation
-    // accounts for ~mHa-level drift.
+    eprintln!("OH α_iso ferric={:.6}, pyscf=2.120719", pol.iso);
     assert!(
-        (pol.iso - 2.1204).abs() < 1e-2,
-        "OH U-α: ferric {:.6} vs pyscf 2.1204",
+        (pol.iso - 2.120719).abs() < 1e-3,
+        "OH U-α: ferric {:.6} vs pyscf 2.120719",
         pol.iso
     );
 }
