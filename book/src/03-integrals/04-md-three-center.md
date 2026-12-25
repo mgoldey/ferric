@@ -24,7 +24,7 @@ a time.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-integrals/src/md3c1e.rs::{Md3c1e,e_table,boys}`, `ferric-integrals/src/md3c1e.rs::pair_block` |
+| Rust | `ferric-integrals/src/md3c1e.rs::{Md3c1e,e_table}`, `ferric-integrals/src/boys_function.rs::BoysTable`, `ferric-integrals/src/md3c1e.rs::pair_block` |
 | COSX caller | `ferric-integrals/src/cosx_a.rs::a_matrix_at_point` |
 | single precision | `ferric-integrals/src/md3c1e/f32_block.rs::pair_block_f32` |
 
@@ -107,15 +107,19 @@ defines it and derives the three facts the evaluator uses: the stable
 downward recursion, the Taylor series from $dF_n/dT = -F_{n+1}$, and the
 asymptotic form of $F_0$.
 
-The code (`ferric-integrals/src/md3c1e.rs::boys`, `BOYS_T_SWITCH`) combines
-them. Below $T = 35$ it takes a
-10-term Taylor expansion about the nearest node of a table on
-$T_k = k/8$, giving $F_{n_{\max}}$, then runs the downward recursion for the
+The code (`ferric-integrals/src/boys_function.rs::BoysTable`, one table for
+every Rust kernel) combines them. Below $T = 35$ (`T_UPWARD`) it takes an
+8-term Taylor expansion about the nearest node of a table on
+$T_k = k/16$, giving $F_{n_{\max}}$, then runs the downward recursion for the
 lower orders. At $T \ge 35$ it uses the asymptotic $F_0$ and the upward
-recursion. With nodes $1/8$ apart, $|\delta| \le 1/16$, so the first omitted
-Taylor term is below $(1/16)^{10}/10! \approx 2.5 \times 10^{-19}$ relative.
+recursion. With nodes $1/16$ apart, $|\delta| \le 1/32$, so the first omitted
+Taylor term is below $(1/32)^{8}/8! \approx 2.3 \times 10^{-17}$ relative.
 The switch is at 35 rather than the common 25 because $\operatorname{erfc}(5)$
 is $1.5 \times 10^{-12}$, while $\operatorname{erfc}(\sqrt{35}) \approx 6 \times 10^{-17}$.
+A Taylor step repeats the error of its node, so the nodes are computed in
+double-double arithmetic (`boys_reference`) and are the correctly rounded
+values. The largest relative error for orders up to 8 is $1.3 \times 10^{-15}$,
+from the roundings of the recursion.
 At $T = 0$ (a grid point on the product centre) nothing divides by $T$: the
 table node $k = 0$ holds $F_n(0) = 1/(2n+1)$, and the Taylor sum with
 $\delta = 0$ returns it.
@@ -184,7 +188,7 @@ Four points about it:
 |---|---|---|
 | 1. Primitive pairs: $p$, $\mathbf P$, $E^{00}_0$; pairs with a prefactor below $10^{-30}$ are skipped | no | `prim_pair_setup` |
 | 2. Hermite coefficients $E^{ij}_t$ per Cartesian direction, and the list of nonzero $E_tE_uE_v$ products | no | `e_table`, `prim_pair_setup` |
-| 3. Boys values $F_n(T)$ for each point of a tile | yes | `boys` |
+| 3. Boys values $F_n(T)$ for each point of a tile | yes | `BoysTable::fill` |
 | 4. $R^0_{tuv}$ by the recursion, over the tile | yes | `pair_block` |
 | 5. Contract $E\,E\,E\,R$, transform to pure functions | yes | `pair_block` |
 
