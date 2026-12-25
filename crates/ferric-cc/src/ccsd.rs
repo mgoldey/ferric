@@ -19,7 +19,6 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::mo_transform::{plan_ao_tensor, DressedRi};
-use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::{asym_phys, ri_ov_oo_vv, transpose_b};
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, permute_to_owned, Axis, Tensor};
@@ -27,7 +26,7 @@ use ndarray::{ArrayD, IxDyn};
 
 // Permutation antisymmetrizers P(ij)/P(ab)/P(ij)P(ab) on the i,j,a,b axes are
 // shared with the CCD residual builder — see `helpers.rs`.
-use super::helpers::{closed_shell_counts, p_ab, p_ij, p_ij_ab};
+use super::helpers::{closed_shell_space, p_ab, p_ij, p_ij_ab};
 
 /// Wrap a `<pq||rs>` ArrayD with axis labels (purely descriptive; einsum! only
 /// uses labels for a debug-mode consistency check).
@@ -136,7 +135,7 @@ pub fn ccsd_memory_plan(shape: CcsdShape, budget_bytes: Option<usize>) -> Memory
 /// Spin-orbital RI-CCSD correlation energy on a restricted (RHF) reference.
 ///
 /// The occupied count is half the electron count of `mol` and the virtual
-/// count is the rest of the retained MOs ([`closed_shell_counts`]);
+/// count is the rest of the retained MOs ([`super::helpers::closed_shell_counts`]);
 /// `cfg.frozen_core` occupied orbitals are frozen. Integrals are built
 /// with operator `op` from the auxiliary basis `dfbs`. The returned `t1` is
 /// `(2·no, 2·nv)` and `t2` is `(2·no, 2·no, 2·nv, 2·nv)` in spin orbitals.
@@ -159,15 +158,11 @@ pub fn ccsd(
     ferric_scf::occupations::check_perturbative_reference(mol, rhf, cfg.frozen_core, "CCSD")?;
     let nbas = obs.nbasis();
     crate::helpers::require_hf_reference(rhf, "spin-orbital CCSD (run solve_rhf)")?;
-    let (nocc_total, nmo) = closed_shell_counts(mol, rhf)?;
-    let first_occ = cfg.frozen_core;
-    let no = active_occ(nocc_total, first_occ)?;
-    let nv = nmo - nocc_total; // spatial virtual
+    let space = closed_shell_space(mol, rhf, cfg.frozen_core)?;
+    let (no, nv) = (space.nocc, space.nvir); // spatial
 
-    let eps = rhf.eps_r();
-    let c = rhf.mos_r();
-    let c_occ = c.slice(ndarray::s![.., first_occ..nocc_total]).to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..nmo]).to_owned();
+    let (eps_occ, eps_vir) = space.active_energies(rhf.eps_r());
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
 
     // Fail-fast size guard, expressed as a [`MemoryPlan`].
     //
@@ -327,12 +322,12 @@ pub fn ccsd(
     let mut eo = vec![0.0f64; no2];
     let mut ev = vec![0.0f64; nv2];
     for i in 0..no {
-        eo[2 * i] = eps[first_occ + i];
-        eo[2 * i + 1] = eps[first_occ + i];
+        eo[2 * i] = eps_occ[i];
+        eo[2 * i + 1] = eps_occ[i];
     }
     for a in 0..nv {
-        ev[2 * a] = eps[nocc_total + a];
-        ev[2 * a + 1] = eps[nocc_total + a];
+        ev[2 * a] = eps_vir[a];
+        ev[2 * a + 1] = eps_vir[a];
     }
     let ints = SoIntegrals {
         oooo: g_oooo,
@@ -823,9 +818,9 @@ pub fn ccsd_uhf_spin_orbital(
     cfg: &CcConfig,
 ) -> Result<CcResult, FerricError> {
     ferric_scf::occupations::check_perturbative_reference(mol, scf, cfg.frozen_core, "CCSD")?;
-    let (nocc, nmo) = crate::u_ccsd::uhf_counts(mol, scf)?;
-    let no2 = active_occ(nocc[0], cfg.frozen_core)? + active_occ(nocc[1], cfg.frozen_core)?;
-    let nv2 = (nmo[0] - nocc[0]) + (nmo[1] - nocc[1]);
+    let spaces = crate::u_ccsd::uhf_spaces(mol, scf, cfg.frozen_core)?;
+    let [a, b] = spaces.alpha_beta()?;
+    let (no2, nv2) = (a.nocc + b.nocc, a.nvir + b.nvir);
     let mut plan = MemoryPlan::resolve(
         cfg.memory_budget_bytes,
         format!("spin-orbital UHF CCSD (no2={no2}, nv2={nv2})"),

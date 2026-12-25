@@ -726,12 +726,9 @@ pub fn u_ccsd_t(
     cc: &UCcsdResult,
     cfg: &CcConfig,
 ) -> Result<UTriples, FerricError> {
-    let (nocc, nmo) = crate::u_ccsd::uhf_counts(mol, scf)?;
-    let no = [
-        ferric_mp2::rimp2::active_occ(nocc[0], cfg.frozen_core)?,
-        ferric_mp2::rimp2::active_occ(nocc[1], cfg.frozen_core)?,
-    ];
-    let nv = [nmo[0] - nocc[0], nmo[1] - nocc[1]];
+    let spaces = crate::u_ccsd::uhf_spaces(mol, scf, cfg.frozen_core)?;
+    let [a, b] = spaces.alpha_beta()?;
+    let (no, nv) = ([a.nocc, b.nocc], [a.nvir, b.nvir]);
     let t = &cc.amplitudes;
     if t.t1a.dim() != (no[0], nv[0])
         || t.t1b.dim() != (no[1], nv[1])
