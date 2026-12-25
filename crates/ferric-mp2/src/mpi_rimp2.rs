@@ -85,11 +85,12 @@
 //! others blocking in an exchange.
 
 use crate::rimp2::{
-    active_mo_blocks, eri3_budget_bytes, metric_inverse_sqrt, mo_transform_rows, pair_block,
-    pair_energy_of_block, pair_partials_from_blocks, ri_mp2_energy_fitted,
-    rotated_three_index_basis, sum_pair_partials, RiFit, RiMp2Config, MO_STREAM_CHUNK,
+    eri3_budget_bytes, metric_inverse_sqrt, mo_transform_rows, pair_block, pair_energy_of_block,
+    pair_partials_from_blocks, ri_mp2_energy_fitted, rotated_three_index_basis, sum_pair_partials,
+    RiFit, RiMp2Config, MO_STREAM_CHUNK,
 };
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::worker_width::WorkerWidth;
@@ -401,7 +402,7 @@ pub fn run_mpi_ri_mp2(
                          reference: &ScfResult,
                          budget_bytes: usize|
      -> Result<MpiMp2Result, FerricError> {
-        let nocc = crate::rimp2::active_occ(mol.nelec() as usize / 2, config.frozen_core)?;
+        let space = reference.closed_shell_space(mol, config.frozen_core)?;
         Ok(MpiMp2Result {
             mp2_corr: sc.e_total,
             e_os: sc.e_os,
@@ -412,7 +413,7 @@ pub fn run_mpi_ri_mp2(
             budget_bytes,
             aux_shells: (0, dfbs.nshells()),
             aux_rows: (0, dfbs.nbasis()),
-            occ_rows: (0, nocc),
+            occ_rows: (0, space.nocc),
             bytes_sent: 0,
         })
     };
@@ -462,10 +463,8 @@ pub fn mpi_ri_mp2_memory_figures(
     dfbs: &PreparedBasis,
     config: &RiMp2Config,
 ) -> Result<(usize, usize), FerricError> {
-    let nbas = obs.nbasis();
-    let nocc_total = mol.nelec() as usize / 2;
-    let nocc = crate::rimp2::active_occ(nocc_total, config.frozen_core)?;
-    let shape = (dfbs.nbasis(), nocc, nbas - nocc_total);
+    let space = OrbitalSpace::of_closed_shell(mol, obs.nbasis(), config.frozen_core)?;
+    let shape = (dfbs.nbasis(), space.nocc, space.nvir);
     let mine = world_peaks(dfbs, shape, ctx.size)?[ctx.rank];
     let serial = crate::rimp2::mo_side_need(shape.0, shape.1, shape.2, false).0;
     let (full, _) = ctx.all_reduce_extremes(mine.full as f64);
@@ -973,8 +972,10 @@ fn distributed(
     // `on_rank_pool` may run this as the serial body of an installed pool.
     let driver = Driver::enter_installed(ctx)?;
     let eps = rhf.eps_r();
-    let (dims, c_occ, c_vir) = active_mo_blocks(mol, obs, rhf, config.frozen_core)?;
-    let (nocc, nvir, _, _) = dims;
+    let space = rhf.closed_shell_space(mol, config.frozen_core)?;
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
+    let (nocc, nvir) = (space.nocc, space.nvir);
+    let dims = (nocc, nvir, space.first_occ, space.nocc_total);
     let naux = dfbs.nbasis();
     let width = nocc * nvir;
 

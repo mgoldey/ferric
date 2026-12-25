@@ -94,8 +94,8 @@
 //! indexing in the first quarter transform; it would not reduce libint2 work,
 //! which is the ~71% floor. Not attempted -- see the git history for this note.
 
-use crate::rimp2::active_occ;
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::dense_eri::dense_ao_eri;
@@ -166,13 +166,14 @@ pub fn canonical_mp2(
 ) -> Result<f64, FerricError> {
     ferric_scf::occupations::check_perturbative_reference(mol, rhf, frozen_core, "canonical MP2")?;
     let nbas = prep.nbasis();
-    let nelec = mol.nelec() as usize;
-    let nocc_total = nelec / 2;
-    let nocc = active_occ(nocc_total, frozen_core)?;
-    let first_occ = frozen_core;
-    let nvir = ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
+    let space = rhf.closed_shell_space(mol, frozen_core)?;
+    let OrbitalSpace {
+        nocc,
+        nvir,
+        nocc_total,
+        first_occ,
+    } = space;
     let eps = rhf.eps_r();
-    let c = rhf.mos_r();
 
     let nov = nocc * nvir;
     let nb2 = nbas * nbas;
@@ -205,13 +206,7 @@ pub fn canonical_mp2(
     let ao = dense_ao_eri(prep, op)?;
 
     // ---- Steps 2-5: four quarter transforms, one GEMM each. ----------------
-    // C_occ is columns [first_occ, first_occ+nocc); C_vir is [nocc_total, nbas).
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + nocc])
-        .to_owned();
-    let c_vir = c
-        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
-        .to_owned();
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
 
     // (mu, nu la sg) -> (i, nu la sg):  C_occ^T * ao
     let ao_m = ArrayView2::from_shape((nbas, nb2 * nbas), &ao)

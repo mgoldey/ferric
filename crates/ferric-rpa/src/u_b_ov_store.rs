@@ -49,13 +49,16 @@ use crate::sternheimer::{
 };
 use ferric_core::memory::plan::{widest_fitting, Lifetime, MemoryPlan};
 use ferric_core::memory::pool::{reserve_global, try_reserve_global, Reservation};
+use ferric_core::orbitals::OrbitalSpaces;
 use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::mo_factors::{cut_panel_bytes, gathered_pair_bytes};
 use ferric_mp2::rimp2::{mo_stream_scratch_bytes, u_mo_side_worker_bytes, SpinOv};
-use ferric_mp2::u_rimp2::{u_ov_panels, u_pair_energies_from_panels, SpinPanels, URiMp2Components};
+use ferric_mp2::u_rimp2::{
+    u_ov_panels, u_pair_energies_from_panels, SpinChannel, SpinPanels, URiMp2Components,
+};
 use ferric_tensors::grid::Grid;
 use ferric_tensors::store::{Panels, Residency, StoragePolicy, StoreWant, Tier};
 use ndarray::{s, Array1, Array2, ArrayView2};
@@ -215,17 +218,11 @@ pub fn u_store_shape(
     frozen_core: usize,
     n_freq: usize,
 ) -> Result<UStoreShape, FerricError> {
-    let two_s = mol.multiplicity as i64 - 1;
-    let nelec = mol.nelec() as i64;
-    let spin = |n: i64, nmo: usize| -> Result<(usize, usize), FerricError> {
-        let total = (n / 2) as usize;
-        let act = ferric_mp2::rimp2::active_occ(total, frozen_core)?;
-        Ok((act, nmo.saturating_sub(total)))
-    };
+    let spaces = OrbitalSpaces::unrestricted(mol, nmo, frozen_core)?;
     Ok(UStoreShape {
         naux: dfbs.nbasis(),
         nao: obs.nbasis(),
-        spins: [spin(nelec + two_s, nmo[0])?, spin(nelec - two_s, nmo[1])?],
+        spins: spaces.alpha_beta()?.map(|s| (s.nocc, s.nvir)),
         n_freq,
     })
 }
@@ -776,8 +773,8 @@ impl<'a> UStore<'a> {
             SpinPanels { pos: pa, neg: na },
             SpinPanels { pos: pb, neg: nb },
             (
-                self.spins[0].channel(&self.none, self.eps[0]),
-                self.spins[1].channel(&self.none, self.eps[1]),
+                SpinChannel::of(&self.spins[0], &self.none, self.eps[0]),
+                SpinChannel::of(&self.spins[1], &self.none, self.eps[1]),
             ),
             waves,
             true,

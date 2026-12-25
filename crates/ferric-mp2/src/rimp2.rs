@@ -11,7 +11,7 @@ use crate::mo_factors::MoPair;
 pub use crate::omega_ri::RiFit;
 use ferric_core::mol::Molecule;
 pub use ferric_core::orbitals::active_occ;
-use ferric_core::orbitals::{active_vir, OrbitalSpace, OrbitalSpaces};
+use ferric_core::orbitals::{OrbitalSpace, OrbitalSpaces};
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
@@ -393,28 +393,9 @@ pub fn ri_mp2_preflight(
     frozen_core: usize,
     budget_bytes: usize,
 ) -> Result<ferric_core::worker_width::WorkerWidth, FerricError> {
-    let nocc_total = closed_shell_nocc(mol)?;
-    let nocc = active_occ(nocc_total, frozen_core)?;
     let nmo = nmo.unwrap_or(nbas).min(nbas);
-    let nvir = nmo.checked_sub(nocc_total).ok_or_else(|| {
-        FerricError::General(format!(
-            "RI-MP2: {nocc_total} occupied orbitals but only {nmo} molecular orbitals"
-        ))
-    })?;
-    check_mo_side_alloc("RI-MP2", naux, nocc, nvir, false, budget_bytes)
-}
-
-/// The occupied count `nelec / 2` of a closed-shell molecule, or an error for
-/// an odd or negative electron count.
-fn closed_shell_nocc(mol: &Molecule) -> Result<usize, FerricError> {
-    let nelec = mol.nelec();
-    if nelec < 0 || nelec % 2 != 0 {
-        return Err(FerricError::General(format!(
-            "closed-shell RI-MP2 needs an even, non-negative electron count; this molecule \
-             has {nelec}"
-        )));
-    }
-    Ok((nelec / 2) as usize)
+    let space = OrbitalSpace::of_closed_shell(mol, nmo, frozen_core)?;
+    check_mo_side_alloc("RI-MP2", naux, space.nocc, space.nvir, false, budget_bytes)
 }
 
 /// One open-shell energy-loop worker's largest `g_i` block: the same-spin
@@ -920,20 +901,15 @@ pub fn ri_mp2_robust_attenuated_metric(
     config: &RiMp2Config,
 ) -> Result<SpinComponents, FerricError> {
     ferric_scf::occupations::check_perturbative_reference(mol, rhf, config.frozen_core, "RI-MP2")?;
-    let nelec = mol.nelec() as usize;
-    let nocc_total = nelec / 2;
-    let nocc = active_occ(nocc_total, config.frozen_core)?;
-    let first_occ = config.frozen_core;
-    let nvir = active_vir(rhf.mos_r(), nocc_total)?;
+    let space = rhf.closed_shell_space(mol, config.frozen_core)?;
+    let OrbitalSpace {
+        nocc,
+        nvir,
+        nocc_total,
+        first_occ,
+    } = space;
     let eps = rhf.eps_r();
-    let c = rhf.mos_r();
-
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + nocc])
-        .to_owned();
-    let c_vir = c
-        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
-        .to_owned();
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
 
     let naux = dfbs.nbasis();
     let identity = Array2::<f64>::eye(naux);
@@ -1122,30 +1098,6 @@ pub fn spin_components_from_g(
         e_ss,
         e_total: e_os + e_ss,
     }
-}
-
-/// The closed-shell RI-MP2 dimensions `(nocc, nvir, first_occ, nocc_total)`
-/// (active occupied after `frozen_core`) and the active occupied and virtual
-/// coefficient blocks of `rhf`, shared by the serial and MPI energy paths.
-#[allow(clippy::type_complexity)]
-pub(crate) fn active_mo_blocks(
-    mol: &Molecule,
-    _obs: &PreparedBasis,
-    rhf: &ScfResult,
-    frozen_core: usize,
-) -> Result<((usize, usize, usize, usize), Array2<f64>, Array2<f64>), FerricError> {
-    let nocc_total = mol.nelec() as usize / 2;
-    let nocc = active_occ(nocc_total, frozen_core)?;
-    let first_occ = frozen_core;
-    let c = rhf.mos_r();
-    let nvir = active_vir(c, nocc_total)?;
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + nocc])
-        .to_owned();
-    let c_vir = c
-        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
-        .to_owned();
-    Ok(((nocc, nvir, first_occ, nocc_total), c_occ, c_vir))
 }
 
 /// Compute RI-MP2 opposite-spin and same-spin correlation energies separately, returning `(SpinComponents, B_ov)`.
@@ -1842,8 +1794,10 @@ impl<A> RiMp2Prep<A> {
             config.frozen_core,
             "RI-MP2",
         )?;
-        let (dims, c_occ, c_vir) = active_mo_blocks(mol, obs, rhf, config.frozen_core)?;
-        let (nocc, nvir, _, _) = dims;
+        let space = rhf.closed_shell_space(mol, config.frozen_core)?;
+        let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
+        let (nocc, nvir) = (space.nocc, space.nvir);
+        let dims = (nocc, nvir, space.first_occ, space.nocc_total);
         // `FERRIC_TIMING` phase table of this route, printed when it returns.
         let mut acc = PhaseAccumulator::new().report_on_drop("RI-MP2 energy");
 
@@ -3190,31 +3144,15 @@ pub struct SpinOv {
 }
 
 impl SpinOv {
-    /// This spin's [`crate::u_rimp2::SpinChannel`] over the spin's full
-    /// orbital energies `eps` and a dense factor `b` (empty where only the
-    /// shape and the energies are read).
-    pub fn channel<'a>(
-        &self,
-        b: &'a Array2<f64>,
-        eps: &'a [f64],
-    ) -> crate::u_rimp2::SpinChannel<'a> {
-        crate::u_rimp2::SpinChannel {
-            b,
-            eps,
-            nocc: self.nocc,
-            nvir: self.nvir,
-            first_occ: self.first_occ,
-            nocc_total: self.nocc_total,
-        }
-    }
-
     /// The active occupied and the virtual orbital energies of `eps`, the
     /// spin's full list.
     pub fn energies<'a>(&self, eps: &'a [f64]) -> (&'a [f64], &'a [f64]) {
-        (
-            &eps[self.first_occ..self.first_occ + self.nocc],
-            &eps[self.nocc_total..self.nocc_total + self.nvir],
-        )
+        self.orbital_space().active_energies(eps)
+    }
+
+    /// The active occupied/virtual partition the blocks were cut from.
+    pub fn orbital_space(&self) -> OrbitalSpace {
+        OrbitalSpace::new(self.nocc, self.nvir, self.nocc_total, self.first_occ)
     }
 }
 
@@ -3419,20 +3357,15 @@ fn compute_mp2_intermediates_impl(
     config: &RiMp2Config,
     with_oo_vv: bool,
 ) -> Result<Mp2Intermediates, FerricError> {
-    let nelec = mol.nelec() as usize;
-    let nocc_total = nelec / 2;
-    let nocc = active_occ(nocc_total, config.frozen_core)?;
-    let first_occ = config.frozen_core;
+    let space = rhf.closed_shell_space(mol, config.frozen_core)?;
+    let OrbitalSpace {
+        nocc,
+        nvir,
+        nocc_total,
+        first_occ,
+    } = space;
     let naux = dfbs.nbasis();
-    let c = rhf.mos_r();
-    let nvir = active_vir(c, nocc_total)?;
-
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + nocc])
-        .to_owned();
-    let c_vir = c
-        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
-        .to_owned();
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
 
     // B^P_{ia} = V^{-1/2} (P|ia); optionally B^P_{ij} and B^P_{ab} (on request —
     // the gradient pipeline never reads them, and b_vv is the 13 GB hog).
@@ -3544,7 +3477,6 @@ fn compute_mp2_intermediates_impl(
 
     // The amplitudes as occupied slabs where the plan puts them (in memory as
     // one nov² buffer when it fits: compute_t2's bits).
-    let space = OrbitalSpace::new(nocc, nvir, nocc_total, first_occ);
     let t2 = T2Slabs::build(&b_ov, rhf.eps_r(), space, blocks_bytes, budget)?;
     let mp2 = crate::oo_rimp2::PairDensity::Mp2;
     let (p_oo, p_vv) = t2.densities(&b_ov, mp2, blocks_bytes + t2.memory_elems() * 8, budget)?;
@@ -3746,21 +3678,16 @@ pub fn ri_mp2_einsum(
     use ndarray::IxDyn;
 
     ferric_scf::occupations::check_perturbative_reference(mol, rhf, config.frozen_core, "RI-MP2")?;
-    let nelec = mol.nelec() as usize;
-    let nocc_total = nelec / 2;
-    let nocc = active_occ(nocc_total, config.frozen_core)?;
-    let first_occ = config.frozen_core;
-    let nvir = active_vir(rhf.mos_r(), nocc_total)?;
+    let space = rhf.closed_shell_space(mol, config.frozen_core)?;
+    let OrbitalSpace {
+        nocc,
+        nvir,
+        nocc_total,
+        first_occ,
+    } = space;
     let naux = dfbs.nbasis();
     let eps = rhf.eps_r();
-    let c = rhf.mos_r();
-
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + nocc])
-        .to_owned();
-    let c_vir = c
-        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
-        .to_owned();
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
 
     // V^{-1/2} and AO 3-center integrals — identical to ri_mp2_spin_components
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;

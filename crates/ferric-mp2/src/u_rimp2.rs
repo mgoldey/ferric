@@ -157,12 +157,8 @@ pub struct UMp2Amplitudes {
 /// was meant to refuse, and the error message was an OOM kill rather than the
 /// actionable "raise budget_gb" diagnostic.
 ///
-/// The occupancy arithmetic MIRRORS `compute_rpa_intermediates_spin` exactly
-/// (`nocc_σ = (N ± 2S)/2`, `nvir_σ = nmo_σ − nocc_total_σ`, active occupied via
-/// [`active_occ`]). That is a duplication, but a small, closed-form one over
-/// integer counts — not a second implementation of the ALLOCATION shapes, which
-/// is the drift class this pass is removing. Returning an error for a bad
-/// frozen-core count matches what the builder would have done.
+/// The counts are those of [`OrbitalSpaces::unrestricted`], which the builder
+/// reads too.
 ///
 /// `nmo` is `[α, β]`: the MOs a finished SCF retained, or before one the
 /// basis size, which is their upper bound (a linearly dependent basis loses
@@ -173,19 +169,9 @@ fn u_mo_side_dims(
     naux: usize,
     frozen_core: usize,
 ) -> Result<(usize, usize, usize, usize, usize), FerricError> {
-    let nelec_total = mol.nelec() as usize;
-    let two_s = mol.multiplicity as i32 - 1;
-    let nocc_total_a = ((nelec_total as i32 + two_s) / 2) as usize;
-    let nocc_total_b = ((nelec_total as i32 - two_s) / 2) as usize;
-    let no_a = crate::rimp2::active_occ(nocc_total_a, frozen_core)?;
-    let no_b = crate::rimp2::active_occ(nocc_total_b, frozen_core)?;
-    Ok((
-        naux,
-        no_a,
-        nmo[0] - nocc_total_a,
-        no_b,
-        nmo[1] - nocc_total_b,
-    ))
+    let spaces = OrbitalSpaces::unrestricted(mol, nmo, frozen_core)?;
+    let [a, b] = spaces.alpha_beta()?;
+    Ok((naux, a.nocc, a.nvir, b.nocc, b.nvir))
 }
 
 /// `[α, β]` MO columns of an unrestricted-shaped `scf`.
@@ -464,8 +450,8 @@ fn u_energy_stored(
     )?;
     let none = Array2::zeros((0, 0));
     let chans = (
-        spins[0].channel(&none, scf.eps_a()),
-        spins[1].channel(&none, scf.eps_b()),
+        SpinChannel::of(&spins[0], &none, scf.eps_a()),
+        SpinChannel::of(&spins[1], &none, scf.eps_b()),
     );
     let (wa, wb) = (plan.wave(&b_a, U_G_I_WIDTH), plan.wave(&b_b, U_G_I_WIDTH));
     let (c, _) = u_pair_energies_from_panels(
@@ -1027,6 +1013,21 @@ pub struct SpinChannel<'a> {
     pub nvir: usize,
     pub first_occ: usize,
     pub nocc_total: usize,
+}
+
+impl<'a> SpinChannel<'a> {
+    /// The channel of `spin` over the spin's full orbital energies `eps` and a
+    /// dense factor `b` (empty where only the shape and the energies are read).
+    pub fn of(spin: &SpinOv, b: &'a Array2<f64>, eps: &'a [f64]) -> Self {
+        Self {
+            b,
+            eps,
+            nocc: spin.nocc,
+            nvir: spin.nvir,
+            first_occ: spin.first_occ,
+            nocc_total: spin.nocc_total,
+        }
+    }
 }
 //
 // Both optionally materialize the amplitude tensor `t[i,j,a,b]` (same layout
