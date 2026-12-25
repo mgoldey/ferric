@@ -683,6 +683,19 @@ mod tests {
             .install(f)
     }
 
+    fn serial(terms: &[f64]) -> f64 {
+        terms.iter().fold(0.0, |a, b| a + b)
+    }
+
+    /// Has some split of `terms` into two or three groups other bits than
+    /// their sum in order?
+    fn shows_its_order(terms: &[f64]) -> bool {
+        let (n, want) = (terms.len(), serial(terms));
+        let split =
+            |j: usize, k: usize| serial(&terms[..j]) + (serial(&terms[j..k]) + serial(&terms[k..]));
+        (1..n).any(|j| (j + 1..=n).any(|k| split(j, k).to_bits() != want.to_bits()))
+    }
+
     /// Catches: the quadrature points summed by a rayon reduction, whose
     /// grouping follows the pool size and the timing. Reference: the energies
     /// of the points one at a time, added in point order.
@@ -690,19 +703,8 @@ mod tests {
     fn the_energy_is_the_point_order_sum_at_every_pool_size() {
         let f = water();
         let points: Vec<f64> = (0..11).map(|k| 0.013 * 1.9f64.powi(k)).collect();
-        let serial = |r: &[f64]| r.iter().fold(0.0, |a, b| a + b);
-        // Some split into two or three groups must have other bits, or the
-        // comparison below shows nothing. The last bits of the terms vary with
-        // the CPU, so the weights are the first of 40 sets with such a split.
-        let tells_groupings_apart = |terms: &[f64]| {
-            let (n, want) = (terms.len(), serial(terms));
-            (1..n).any(|j| {
-                (j + 1..=n).any(|k| {
-                    let tail = serial(&terms[j..k]) + serial(&terms[k..]);
-                    (serial(&terms[..j]) + tail).to_bits() != want.to_bits()
-                })
-            })
-        };
+        // The last bits of the terms vary with the CPU, so the weights are the
+        // first of 40 sets whose sum shows its order.
         let (weights, want) = (0..40)
             .find_map(|trial| {
                 let scale = 0.37 + 0.01 * f64::from(trial);
@@ -710,7 +712,7 @@ mod tests {
                 let terms: Vec<f64> = (0..points.len())
                     .map(|k| energy(&f, &points[k..=k], &weights[k..=k], None))
                     .collect();
-                tells_groupings_apart(&terms).then(|| (weights, serial(&terms)))
+                shows_its_order(&terms).then(|| (weights, serial(&terms)))
             })
             .expect("no set of weights tells one grouping from another");
         assert!(want < -1e-3, "vacuous energy {want:e}");
