@@ -32,6 +32,7 @@ pub mod config;
 /// Multi-geometry conformer ensembles and Boltzmann-weighted property averaging.
 pub mod conformers;
 pub mod davidson;
+pub mod double_double;
 /// Effective core potentials (ECPs / pseudopotentials).
 pub mod ecp;
 /// Element symbol/atomic-number/mass lookup tables (Z = 1–118).
