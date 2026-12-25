@@ -9,13 +9,14 @@
 //! - A finite cutoff drops elements, and its error shrinks with `eps`. The
 //!   error of the matched subtraction is smaller than the one of the complete
 //!   subtraction with the same MP2 energy.
+//! - Both second-order terms are solved on one set with one set of weights.
 //! - Along a bond stretch the truncation error has no step. The third
 //!   difference of a function without steps falls by 8 when the step is
 //!   halved; a jump keeps it. A switch of vanishing width is the control: the
 //!   same code with a hard cutoff fails the bar.
 //! - Open shells, formulation T and bad settings are refused.
 //!
-//! System: water, and two H2 molecules 2.6 to 2.9 Å apart, cc-pVDZ with
+//! System: water, H2, and two H2 molecules 2.6 to 2.9 Å apart, cc-pVDZ with
 //! cc-pvdz-rifit; erf 0.673 Å⁻¹, terf r0 = 0.73 Å.
 
 use ferric_core::basis;
@@ -152,6 +153,29 @@ fn the_error_shrinks_with_the_cutoff_erf() {
 #[test]
 fn the_error_shrinks_with_the_cutoff_terf() {
     the_error_shrinks_with_the_cutoff(&terf());
+}
+
+/// For one occupied orbital the exchange energy equals the direct one, so
+/// `E_dMP2 = 2 E_MP2` for the same operator on the same weighted elements. At a
+/// large omega the long range is the Coulomb operator: the identity then holds
+/// at any cutoff if and only if both terms see one set with one set of weights.
+#[test]
+fn both_second_order_terms_see_the_same_weights() {
+    let c = case("2\nH2\nH 0 0 -0.37\nH 0 0 0.37\n");
+    let cfg = RsMp2RpaConfig {
+        omega: 1e5,
+        ..Default::default()
+    };
+    let whole = c.matched(&cfg, MatchedLocal::new(0.0));
+    for eps in [3e-3, 1e-2, 3e-2] {
+        let r = c.matched(&cfg, MatchedLocal::new(eps));
+        let m = r.matched.unwrap();
+        let miss = r.e_dmp2_lr - 2.0 * r.e_mp2_full;
+        let cut = r.e_mp2_full - whole.e_mp2_full;
+        println!("eps {eps:.0e}: miss {miss:+.2e}, cut {cut:+.2e} Ha; {m}");
+        assert!(cut > 1e-5 && r.e_mp2_full < -1e-3, "vacuous: {cut:.2e}");
+        assert!(miss.abs() < 1e-8, "{miss:+.2e}");
+    }
 }
 
 /// `max |third difference|` of `y`, over every `stride`-th value.
