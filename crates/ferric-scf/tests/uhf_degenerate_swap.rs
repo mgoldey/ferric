@@ -49,6 +49,8 @@ const OH: &str = "2\nOH doublet\nO 0.0 0.0 0.0\nH 0.0 0.0 0.98\n";
 /// (−74.0755553219, `uhf_oh_orientation.rs`); a second local minimum at the
 /// grid's other C4 orientation is 1.0e-7 higher. The pre-pin constant
 /// (−74.0755553242) was a swap exit at a rounding-chosen orientation.
+/// PySCF 2.13.1 on the same grid (75x110, NWChem pruning, Becke partition) with
+/// the bundled basis gives −74.0755549, 4e-7 higher.
 const E_GROUND: f64 = -74.0755553211;
 /// The stagnated non-aufbau state the unguarded gate accepted.
 const E_STAGNATED: f64 = -73.4899520144;
