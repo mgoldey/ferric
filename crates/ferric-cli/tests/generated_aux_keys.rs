@@ -1,5 +1,5 @@
 //! Every fitting-basis key that takes `"accd"` runs with it, through the real
-//! binary: H2 / 6-31G (helium for F12), one input per row of
+//! binary: H2 / 6-31G** (helium for F12), one input per row of
 //! `ferric_cli::GENERATED_AUX_KEYS`. A key the list has and its consumer
 //! refuses fails here, and so does a new row without an input.
 //!
@@ -19,7 +19,9 @@ const HE: &str = "1\n\nHe 0 0 0\n";
 
 /// `(basis, method.kind, sections)` of a run that reads `key`.
 fn input(key: &str) -> (&'static str, &'static str, &'static str) {
-    let g = "6-31g";
+    // The p shells give a Cartesian d fitting shell; with s shells alone the
+    // set would run on every libint2.
+    let g = "6-31g**";
     match key {
         "mp2.auxbasis" => (g, "rimp2", "[mp2]\nauxbasis = \"accd\"\n"),
         "rpa.auxbasis" => (g, "pdep-rpa", "[rpa]\nauxbasis = \"accd\"\n"),
