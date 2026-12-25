@@ -62,7 +62,7 @@ dryice's, in line with the 16x model, which supports this reading.
 
 ## Fix
 
-`rsgdf::lr_chunk_budget`: the Gamma RS-GDF LR chunk is sized for at least
+`rsgdf::lr_chunk_budget_for`: the Gamma RS-GDF LR chunk is sized for at least
 `LR_GEMM_MIN_K` = 64 G vectors (`max(G_CHUNK_BYTES, 64 x bytes per G)`, still capped
 by the ledger's unreserved budget; a constant, never thread-derived). When 64 G
 vectors fit in 64 MiB (nao up to about 170 at cc-pVDZ, dryice included) the budget

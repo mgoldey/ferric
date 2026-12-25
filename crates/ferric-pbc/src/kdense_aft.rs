@@ -178,6 +178,10 @@ fn reserve_build_memory(
         &format!("KDenseAftEri J/K kernels (nao = {nao}, N_k = {nk})"),
         usize::try_from(kbytes).unwrap_or(usize::MAX),
     )?;
+    ferric_tensors::store::memory_only_notice(
+        "The dense k-point analytic-FT integral tensor",
+        usize::try_from(kbytes).unwrap_or(usize::MAX),
+    )?;
     ledger.reserve(
         &format!("KDenseAftEri overlap copies + per-block GEMM output (nao = {nao})"),
         bytes_of((nk * n2 + n2 * n2) as u64, 16),

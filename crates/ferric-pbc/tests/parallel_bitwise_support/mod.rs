@@ -323,7 +323,7 @@ pub fn rsgdf_rhf_energy_is_bitwise_across_threads_body() {
                     Box::new(gdf.k_builder()),
                 )
                 .energy;
-                (hc.h.clone(), gdf.b().clone(), e)
+                (hc.h.clone(), gdf.b().unwrap().to_owned(), e)
             })
         })
         .collect();
@@ -2145,7 +2145,12 @@ pub fn rsgdf_b_and_energy_case(
                         Box::new(gdf.k_builder()),
                     )
                     .energy;
-                    (parts.j2, gdf.b().clone(), e, gdf.stats().n_g_chunks)
+                    (
+                        parts.j2,
+                        gdf.b().unwrap().to_owned(),
+                        e,
+                        gdf.stats().n_g_chunks,
+                    )
                 })
             })
             .collect();
@@ -2217,7 +2222,7 @@ pub fn rsgdf_b_and_energy_case(
 //   (wiring, budget gate included), is bit-identical at 1/2/6 threads, and is
 //   within the reassociation bound of the serial loop.
 //
-// Mutants that must fail (in `rsgdf::exchange_aux_grouped` and the k-point
+// Mutants that must fail (in `rsgdf::exchange_group` and the k-point
 // `rsgdf::kpoint::add_exchange` / `exchange_group_partial` unless noted): skip group 0's partial in the
 // final sum (`partials.iter().skip(1)`; bound); size the groups from
 // `rayon::current_num_threads()` instead of `EXCHANGE_AUX_GROUPS` in
@@ -2625,21 +2630,24 @@ pub fn rsgdf_k_builder_is_the_grouped_exchange_on_a_real_b_body() {
         0.0,
         "exxdiv none: K is the B contraction alone"
     );
-    let naux = gdf.b().nrows();
+    let naux = gdf.b_dim().0;
     let groups = exchange_aux_groups(naux).len();
     assert!(
         groups > 1 && groups < naux,
         "naux_kept = {naux}: {groups} groups, need multi-row groups"
     );
     let d = synth_d(n, 0.9);
-    let s = exchange_abs_terms(gdf.b(), &d);
+    let s = exchange_abs_terms(&gdf.b().unwrap().to_owned(), &d);
     let runs: Vec<(Array2<f64>, [Array2<f64>; 2])> = THREADS
         .iter()
         .map(|&nt| {
             in_pool(nt, || {
                 let mut k = Array2::<f64>::zeros((n, n));
                 gdf.k_builder().build(&d, &mut k).expect("RsGdfK");
-                (k, exchange_grouped_and_serial(gdf.b(), &d).expect("K"))
+                (
+                    k,
+                    exchange_grouped_and_serial(&gdf.b().unwrap().to_owned(), &d).expect("K"),
+                )
             })
         })
         .collect();

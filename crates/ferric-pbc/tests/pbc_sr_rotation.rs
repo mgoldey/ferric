@@ -168,7 +168,11 @@ fn identity_rotation_is_bitwise_todays_build() {
             let (g1, j1) = gdf_j3(&cell, &prep, &aux, &hc0.s, &cfg);
             let tag = format!("split {:?}, {m:?}", split.map(|s| s.lambda));
             assert_bitwise(&j1, &j0, &format!("{tag}: identity-rotation J3"));
-            assert_bitwise(g1.b(), g0.b(), &format!("{tag}: identity-rotation B"));
+            assert_bitwise(
+                &g1.b().unwrap().to_owned(),
+                &g0.b().unwrap().to_owned(),
+                &format!("{tag}: identity-rotation B"),
+            );
             let (s1, s0) = (g1.stats(), g0.stats());
             assert_eq!(
                 (s1.n_sr3_triplets, s1.n_sr3_triplets_ordered, s1.n_sr2_pairs),
@@ -367,7 +371,11 @@ fn rotated_builds_are_bitwise_across_thread_counts() {
         assert_bitwise(&hc.v_sr, &hc_ref.v_sr, &format!("V_SR at {t} threads"));
         assert_bitwise(&hc.h, &hc_ref.h, &format!("h at {t} threads"));
         assert_bitwise(j3, j_ref, &format!("J3 at {t} threads"));
-        assert_bitwise(g.b(), g_ref.b(), &format!("B at {t} threads"));
+        assert_bitwise(
+            &g.b().unwrap().to_owned(),
+            &g_ref.b().unwrap().to_owned(),
+            &format!("B at {t} threads"),
+        );
         assert_eq!(hc.n_sr_triplets, hc_ref.n_sr_triplets, "{t} threads");
         assert_eq!(
             g.stats().n_sr3_triplets,
@@ -477,7 +485,11 @@ fn builds_that_must_walk_the_parent_shells_refuse_the_rotation() {
         RsGdf::build_pair_s1_oracle(&cell, &prep, &aux, &hc.s, &auto).expect("s1 oracle, Auto"),
         RsGdf::build_pair_s1_oracle(&cell, &prep, &aux, &hc.s, &off).expect("s1 oracle, Off"),
     );
-    assert_bitwise(ga.b(), go.b(), "s1 oracle B: Auto vs Off");
+    assert_bitwise(
+        &ga.b().unwrap().to_owned(),
+        &go.b().unwrap().to_owned(),
+        "s1 oracle B: Auto vs Off",
+    );
     let (ha, ho) = (
         periodic_hcore_pair_s1_oracle(&cell, &prep, &hcore_cfg(SrColumnRotation::Auto, 1e-14))
             .expect("hcore s1 oracle, Auto"),
@@ -528,9 +540,17 @@ fn default_gamma_energy_build_rotates() {
         Some(5)
     );
     assert_bitwise(&j_def, &j_on, "default J3 vs explicit On");
-    assert_bitwise(g_def.b(), g_on.b(), "default B vs explicit On");
+    assert_bitwise(
+        &g_def.b().unwrap().to_owned(),
+        &g_on.b().unwrap().to_owned(),
+        "default B vs explicit On",
+    );
     let g_plain = RsGdf::build(&cell, &prep, &aux, &hc_def.s, &gdef).expect("rsgdf");
-    assert_bitwise(g_plain.b(), g_def.b(), "build vs build_with_fit_parts B");
+    assert_bitwise(
+        &g_plain.b().unwrap().to_owned(),
+        &g_def.b().unwrap().to_owned(),
+        "build vs build_with_fit_parts B",
+    );
     assert_eq!(
         g_plain.timings().counter("rsgdf SR3 rotated columns"),
         Some(5)

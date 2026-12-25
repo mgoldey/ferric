@@ -35,7 +35,7 @@
 //! * Put the moved-aux weight `v_SR X_s` on X instead of X_s in
 //!   `lr_moved_aux` → the span anchor fails.
 //! * Skip the scatter in `lr_smooth_pairs` → triclinic ΔJ3 fails.
-//! * Replace `S − S_ss` by `S` in `subtract_g0_build` → span anchor fails.
+//! * Replace `S − S_ss` by `S` in `G0Terms::new` → span anchor fails.
 
 mod common;
 
@@ -168,7 +168,10 @@ fn a_split_that_moves_nothing_is_bitwise_todays_build() {
         assert_eq!(g1.range_split(), Some(rs));
         assert!(bitwise_eq(&p1.j2, &p0.j2), "λ = {lam}: J2 not bitwise");
         assert!(bitwise_eq(&p1.j3, &p0.j3), "λ = {lam}: J3 not bitwise");
-        assert!(bitwise_eq(g1.b(), g0.b()), "λ = {lam}: B not bitwise");
+        assert!(
+            bitwise_eq(&g1.b().unwrap().to_owned(), &g0.b().unwrap().to_owned()),
+            "λ = {lam}: B not bitwise"
+        );
         let (s0, s1) = (g0.stats(), g1.stats());
         assert_eq!(s1.n_sr3_triplets, s0.n_sr3_triplets);
         assert_eq!(s1.n_sr2_pairs, s0.n_sr2_pairs);

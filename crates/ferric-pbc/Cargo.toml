@@ -15,6 +15,8 @@ ferric-integrals = { path = "../ferric-integrals" }
 # cycle: ferric-scf does not depend on ferric-pbc.
 ferric-scf = { path = "../ferric-scf" }
 ferric-solve = { path = "../ferric-solve" }
+# The memory, disk and recompute tiers of the fitted B (rsgdf/fit.rs).
+ferric-tensors = { path = "../ferric-tensors" }
 # Stage 2 Gamma KS-DFT: radial/Lebedev rules, the explicit-neighbour
 # partition, libxc and the unchanged semilocal V_xc kernel. No cycle:
 # ferric-dft does not depend on ferric-pbc.

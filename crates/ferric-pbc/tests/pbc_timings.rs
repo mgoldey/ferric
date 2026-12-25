@@ -233,8 +233,9 @@ fn hcore_and_rsgdf_timings_are_populated_and_disjoint() {
     let gdf2 = RsGdf::build(&cell, &prep, &aux, &hc.s, &cfg).expect("rsgdf again");
     assert!(
         gdf.b()
+            .unwrap()
             .iter()
-            .zip(gdf2.b().iter())
+            .zip(gdf2.b().unwrap().iter())
             .all(|(a, b)| a.to_bits() == b.to_bits()),
         "a repeated RS-GDF build changed B"
     );

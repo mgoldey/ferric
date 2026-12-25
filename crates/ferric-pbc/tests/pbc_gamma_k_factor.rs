@@ -73,7 +73,7 @@ fn factor_route_is_the_density_route_to_rounding() {
                     .num_threads(t)
                     .build()
                     .unwrap()
-                    .install(|| exchange_factor_and_density(gdf.b(), &d))
+                    .install(|| exchange_factor_and_density(&gdf.b().unwrap().to_owned(), &d))
                     .unwrap()
                     .expect("rank-3 density has a factor")
             })

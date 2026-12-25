@@ -14,7 +14,7 @@
 //! # Integral sources ([`GammaDrpaIntegrals`])
 //!
 //! * [`GammaDrpaIntegrals::RsGdf`] — production. The SCF's own metric-dressed
-//!   RS-GDF `B[k, μν]` → `B[k, ia]` ([`crate::mp2::b_ov_from_ao_b`], shared
+//!   RS-GDF `B[k, μν]` → `B[k, ia]` ([`RsGdf::b_ov`], shared
 //!   with MP2) → a [`ferric_mp2::rimp2::RpaIntermediates`] → ferric-rpa's
 //!   [`ferric_rpa::run_pdep_rpa_from_parts`]: the molecular PDEP-RPA default
 //!   pipeline (full-rank dense eigensolve of ε̃(0), log-det frequency
@@ -75,7 +75,7 @@ use crate::budget::{bytes_of, Ledger};
 use crate::dense_aft::{DenseAftEri, ExxDiv};
 use crate::ewald::madelung_constant;
 use crate::lattice::Cell;
-use crate::mp2::{b_ov_from_ao_b, occupied_shift, ovov_from_dense, Mp2Denominators};
+use crate::mp2::{occupied_shift, ovov_from_dense, Mp2Denominators};
 use crate::rsgdf::RsGdf;
 use ferric_core::FerricError;
 use ferric_mp2::rimp2::{active_occ, RpaIntermediates};
@@ -425,21 +425,21 @@ pub fn gamma_drpa(
 
     let (drpa_corr, naux, quad_points, eigenvalues_static) = match ints {
         GammaDrpaIntegrals::RsGdf(gdf) => {
-            let b = gdf.b();
-            let naux = b.nrows();
+            let (naux, n2) = gdf.b_dim();
             let w = gdf.metric_inv_sqrt();
-            if b.ncols() != nao * nao || w.ncols() != naux {
+            if n2 != nao * nao || w.ncols() != naux {
                 return Err(FerricError::General(format!(
                     "gamma_drpa: RS-GDF B {:?} / metric map {:?} inconsistent with nao = {nao}",
-                    b.dim(),
+                    gdf.b_dim(),
                     w.dim()
                 )));
             }
             let naux_ao = w.nrows();
             let (nx, na) = (naux as u64, naux_ao as u64);
+            let half = gdf.b_ov_group_bytes(nocc, nvir);
             ledger.reserve(
-                &format!("Gamma dRPA half-transformed B[k,μ,a] (naux = {naux}, nao = {nao}, nvir = {nvir})"),
-                bytes_of(nx.saturating_mul(nao as u64), nvir.saturating_mul(8)),
+                &format!("Gamma dRPA half-transformed B[k,μ,a] of one aux group (naux = {naux}, nao = {nao}, nvir = {nvir})"),
+                half,
             )?;
             ledger.reserve(
                 &format!("Gamma dRPA B[k,ia] (naux = {naux}, nocc·nvir = {nov})"),
@@ -463,7 +463,7 @@ pub fn gamma_drpa(
                 ),
                 bytes_of(nx, nov.saturating_add(naux).saturating_mul(8)),
             )?;
-            let b_ov = b_ov_from_ao_b(b, nao, c_occ, c_vir)?;
+            let b_ov = gdf.b_ov(c_occ, c_vir, half + ledger.remaining())?;
             // F = Wᵀ: the one `RpaIntermediates::v_inv_sqrt` convention (#573).
             let f = w.t().to_owned();
             let inter = intermediates(b_ov, Some(f), nocc, nvir, nocc_total, first_occ)?;

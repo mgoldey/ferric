@@ -174,9 +174,8 @@ use crate::rsgdf::deriv::{sr2_force, sr3_force, Y3};
 use crate::rsgdf::split::SplitPlan;
 use crate::rsgdf::strain::{aux_ft_strain_shells, sr2_strain_with, sr3_strain_with};
 use crate::rsgdf::{
-    aux_ft_shells, check_obs_on_cell, dot3, gshells, pair_image_radius, require_pure_aux,
-    sr3_rotation, subtract_g0, G0Handling, LatticeWalker, RsGdfConfig, SplitG0, Sr3Rotation, Stage,
-    ENGINE_PRECISION,
+    aux_ft_shells, check_obs_on_cell, dot3, pair_image_radius, require_pure_aux, sr3_rotation,
+    subtract_g0, G0Handling, RsGdfConfig, SplitG0, Sr3Rotation, Stage, ENGINE_PRECISION,
 };
 use crate::sr_rotation::{ColumnRotationMutant, DerivRotMutant, RotatedBasis};
 use ferric_core::FerricError;
@@ -631,17 +630,14 @@ fn kpoint_fit_core(
     let n2 = n * n;
     let naux = aux.nbasis();
     let nk = mesh.nk();
-    let st = Stage {
+    let st = Stage::new(
         cell,
-        obs,
-        aux,
-        obs_sh: gshells(obs, "k-point RS-GDF orbital basis")?,
-        aux_sh: gshells(aux, "k-point RS-GDF aux basis")?,
-        omega: g.omega,
-        thresh: g.precision,
-        sr_screen: g.sr_screen,
-        walker: LatticeWalker::new(cell),
-    };
+        (obs, aux),
+        "k-point RS-GDF",
+        g.omega,
+        g.precision,
+        g.sr_screen,
+    )?;
     let mod_l = mesh.residue_moduli();
     let mod_t = mesh.n();
     let rl = mod_l[0] * mod_l[1] * mod_l[2];
@@ -909,17 +905,14 @@ fn attenuated_fit_core(
     }
     let (n, naux, nk) = (obs.nbasis(), aux.nbasis(), mesh.nk());
     let n2 = n * n;
-    let st = Stage {
+    let st = Stage::new(
         cell,
-        obs,
-        aux,
-        obs_sh: gshells(obs, "k-point RS-GDF orbital basis")?,
-        aux_sh: gshells(aux, "k-point RS-GDF aux basis")?,
+        (obs, aux),
+        "k-point RS-GDF",
         omega,
-        thresh: g.precision,
-        sr_screen: g.sr_screen,
-        walker: LatticeWalker::new(cell),
-    };
+        g.precision,
+        g.sr_screen,
+    )?;
     let mod_l = mesh.residue_moduli();
     let rl = mod_l[0] * mod_l[1] * mod_l[2];
     let sat = |xs: &[usize]| xs.iter().fold(1u64, |a, &x| a.saturating_mul(x as u64));
