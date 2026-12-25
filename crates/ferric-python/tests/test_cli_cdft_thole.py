@@ -234,8 +234,12 @@ def test_henep_example_equals_run_cdft_and_the_pinned_state(tmp_path):
         lambda_tol=1e-5,
         max_outer=40,
         stability_descent=False,
+        # The example's grid: a flat 99 x 302 Becke grid with no weight cutoff.
         grid_radial=99,
         grid_angular=302,
+        grid_prune="none",
+        grid_weight_cut=0.0,
+        grid_partition="becke",
     )
     rec = _one(recs, "result", kind="cdft")
     _assert_cdft_equal(rec, py)
