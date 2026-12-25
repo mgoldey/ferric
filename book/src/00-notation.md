@@ -238,7 +238,7 @@ The code uses three forms of $U$, which agree through second order in $\kappa$.
 
 | Form | $U(\kappa)$ | Function |
 |---|---|---|
-| Cayley | $(1 - \tfrac12\kappa)^{-1}(1 + \tfrac12\kappa)$ | `ferric-mp2/src/orbital_rotation.rs::cayley_rotation`; `ferric-scf/src/cayley.rs::cayley_unitary` |
+| Cayley | $(1 - \tfrac12\kappa)^{-1}(1 + \tfrac12\kappa)$ | `ferric-core/src/orbital_rotation.rs::cayley_rotation` |
 | Exponential | $e^{\kappa}$ by scaling and squaring | `ferric-ci/src/casscf.rs::expm_antisymmetric` |
 | Geodesic | $e^{\kappa}$ in closed form from the SVD of the $vo$ block | `ferric-scf/src/aurora.rs::geodesic_rotation` |
 

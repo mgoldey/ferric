@@ -86,7 +86,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ndarray::Array2;
-use ndarray_linalg::{Eigh, Inverse, UPLO};
+use ndarray_linalg::{Eigh, UPLO};
 use std::cell::{Cell, RefCell};
 
 /// Linear response of the spin Focks to a density perturbation, at a fixed
@@ -447,12 +447,7 @@ pub fn rohf_cayley_rotate(
     nocc_open: usize,
 ) -> Result<Array2<f64>, FerricError> {
     let n = c.ncols();
-    let half = 0.5 * &unpack(kappa, n, nocc_double, nocc_open);
-    let eye = Array2::<f64>::eye(n);
-    let inv = (&eye - &half)
-        .inv()
-        .map_err(|e| FerricError::Lapack(format!("ROHF second-order Cayley inverse: {e}")))?;
-    Ok(c.dot(&inv.dot(&(&eye + &half))))
+    crate::cayley::cayley_rotate(c, &unpack(kappa, n, nocc_double, nocc_open))
 }
 
 /// Product cache over one macro iteration (module doc). Keeps an
@@ -1267,9 +1262,7 @@ mod tests {
                 k[(j, i)] = -v;
             }
         }
-        let eye = Array2::<f64>::eye(N);
-        let half = 0.5 * &k;
-        (&eye - &half).inv().unwrap().dot(&(&eye + &half))
+        ferric_core::orbital_rotation::cayley_rotation(&k).unwrap()
     }
 
     fn energy_along(toy: &Toy, c: &Array2<f64>, x: &[f64], t: f64) -> f64 {

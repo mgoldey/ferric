@@ -1104,7 +1104,7 @@ Done:
    exponent), libint-normalised `n_union × m` coefficient matrices, per
    ordered group pair with `l_a + l_b ≤ 1` the primitive-pair data
    (libint's `Original` screen at the walk's engine precision, the
-   same-group s fold), a 7th-order Taylor Boys table, the `(ss|ss)` F0
+   same-group s fold), the shared Boys table (`boys_function`), the `(ss|ss)` F0
    kernel and the `l_ab + l_cd = 1` VRR/HRR kernel; `gather` copies one
    column quartet out in libint's layout and function order. Coulomb only
    (the walk checks the bounds' operator). Wiring
@@ -1449,6 +1449,6 @@ Next, each as its own PR following the patterns above:
     Deferred with it, not blocking: the libint-layout helpers (pure-p
     order, function maps) duplicated between `gc_kernel.rs` and the
     digest's layout code could share one place; and the public surface of
-    `ferric_integrals::gc_kernel` (`KernelGroup` fields, `PairKind`,
-    `boys_for_tests`) can shrink to `pub(crate)` plus what `ferric-scf`
+    `ferric_integrals::gc_kernel` (`KernelGroup` fields, `PairKind`)
+    can shrink to `pub(crate)` plus what `ferric-scf`
     uses.

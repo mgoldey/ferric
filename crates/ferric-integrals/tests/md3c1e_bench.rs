@@ -21,6 +21,7 @@
 use ferric_core::basis::bundled;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::boys_function::BoysTable;
 use ferric_integrals::cosx_a::{a_matrix_at_point_with, CosxScreen};
 use ferric_integrals::engine::Engine;
 use ferric_integrals::ffi;
@@ -333,7 +334,7 @@ fn md3c1e_flop_count_calibration_water_ccpvdz() {
 
 /// Time attribution without `perf` (blocked on this box): the Boys evaluator
 /// costs one `exp` + table Taylor + downward recursion per (primitive pair,
-/// point), which the FLOP count excludes. Times `md3c1e::boys` in isolation
+/// point), which the FLOP count excludes. Times `BoysTable::fill` in isolation
 /// at `n_max = 0, 4, 8` over T drawn from the actual T distribution of the
 /// cell's own sweep is NOT available here, so T is uniform on [0, 60) (both
 /// branches exercised), and multiplies by the cell's surviving primitive
@@ -360,7 +361,7 @@ fn md3c1e_boys_cost_attribution() {
         let (secs, _, acc) = timed(&format!("boys n_max={nmax} x{n_eval}"), || {
             let mut acc = 0.0;
             for &t in &ts {
-                md3c1e::boys(*nmax, t, &mut out);
+                BoysTable::get().fill::<false>(*nmax, t, &mut out, 1);
                 acc += out[*nmax];
             }
             acc

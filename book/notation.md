@@ -176,7 +176,7 @@ The code uses three forms of $U$, which agree through second order in $\kappa$.
 
 | Form | $U(\kappa)$ | Function |
 |---|---|---|
-| Cayley | $(1 - \tfrac12\kappa)^{-1}(1 + \tfrac12\kappa)$ | `cayley_rotation`, `crates/ferric-mp2/src/orbital_rotation.rs:53`; `cayley_unitary`, `crates/ferric-scf/src/cayley.rs:24` |
+| Cayley | $(1 - \tfrac12\kappa)^{-1}(1 + \tfrac12\kappa)$ | `cayley_rotation`, `crates/ferric-core/src/orbital_rotation.rs` |
 | Exponential | $e^{\kappa}$ by scaling and squaring | `expm_antisymmetric`, `crates/ferric-ci/src/casscf.rs:855` |
 | Geodesic | $e^{\kappa}$ in closed form from the SVD of the $vo$ block | `geodesic_rotation`, `crates/ferric-scf/src/aurora.rs:270` |
 
@@ -187,7 +187,7 @@ reversed form $(1 + \tfrac12\kappa)^{-1}(1 - \tfrac12\kappa)$ tracks
 $e^{-\kappa}$.
 
 The index placement is the same in every caller: `kappa[(a, i)] = v`,
-`kappa[(i, a)] = -v` (`crates/ferric-scf/src/cayley.rs:55-61`,
+`kappa[(i, a)] = -v` (`crates/ferric-scf/src/cayley.rs::apply_cayley_ov`,
 `crates/ferric-scf/src/rohf_newton.rs:219-236`,
 `crates/ferric-scf/src/cdft_driver.rs:1371-1380`). CASSCF uses
 $C' = C\,e^{K}$ with $K_{pq} = \kappa_{pq} = -K_{qp}$ for $p > q$

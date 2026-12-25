@@ -58,15 +58,9 @@
 //!
 //! # Boys function
 //!
-//! `F_n(T)` for `n <= 8` (`l_a + l_b <= 8`, i.e. up to g-g). For `T < 35`: a
-//! 10-term Taylor expansion about the nearest node of a table with spacing
-//! `1/8` (node values from the spec's Taylor-series/downward-recursion
-//! evaluator, [`boys_direct`]), then downward recursion; for `T >= 35`: the
-//! asymptotic `F_0 = ½√(π/T)` and upward recursion. The switch is at 35, not
-//! the common 25, because the asymptotic form's neglected `erfc` tail is
-//! `1.5e-12` relative at `T = 25` and `< 1e-16` only from `T ≈ 35` (measured
-//! against mpmath, see the unit tests). `T = 0` (probe on a nucleus) is
-//! exact by construction: there is no division by `T` anywhere.
+//! `F_n(T)` for `n <= 8` (`l_a + l_b <= 8`, i.e. up to g-g) from the shared
+//! table: [`BoysTable::fill`]. At `T = 0` (probe on a nucleus) nothing is
+//! divided by `T`.
 //!
 //! # Range-separated kernels (erf / erfc)
 //!
@@ -106,6 +100,7 @@ use ndarray::{Array2, Array3};
 use std::sync::OnceLock;
 
 use crate::basis_bridge::PreparedBasis;
+use crate::boys_function::{BoysTable, BoysTable32};
 use crate::cosx_a::{CosxPoint, CosxScreen, PairBounds};
 use crate::ecp;
 use crate::shell_pairs::{packed_len, Triangle};
@@ -132,156 +127,6 @@ const NONE: u32 = u32::MAX;
 /// underflow guard (the integrals are bounded by this scale), not an accuracy
 /// knob: `1e-30` is ~18 orders below any tolerance in the tree.
 const PRIM_SCREEN: f64 = 1e-30;
-
-// ---------------------------------------------------------------------------
-// Boys function
-// ---------------------------------------------------------------------------
-
-/// Taylor/downward below this `T`, asymptotic/upward at or above it.
-pub const BOYS_T_SWITCH: f64 = 35.0;
-const BOYS_H: f64 = 0.125;
-const BOYS_INV_H: f64 = 8.0;
-/// Taylor terms about the nearest node: `|δ| <= 1/16`, so the first omitted
-/// term is `< (1/16)^10 / 10! ≈ 2.5e-19` relative.
-const BOYS_TAYLOR_TERMS: usize = 10;
-const BOYS_NMAX_TAB: usize = MAX_LTOT + BOYS_TAYLOR_TERMS;
-const BOYS_STRIDE: usize = BOYS_NMAX_TAB + 1;
-/// Nodes `T_k = k/8`, `k = 0..=281`, covering `T < 35` with `round(T*8) <= 280`.
-const BOYS_NODES: usize = 282;
-
-const INV_FACT: [f64; BOYS_TAYLOR_TERMS] = [
-    1.0,
-    1.0,
-    1.0 / 2.0,
-    1.0 / 6.0,
-    1.0 / 24.0,
-    1.0 / 120.0,
-    1.0 / 720.0,
-    1.0 / 5040.0,
-    1.0 / 40320.0,
-    1.0 / 362880.0,
-];
-
-/// `1/(2n+1)` for `n = 0..=MAX_LTOT`.
-const INV_ODD: [f64; MAX_LTOT + 1] = {
-    let mut a = [0.0_f64; MAX_LTOT + 1];
-    let mut n = 0;
-    while n <= MAX_LTOT {
-        a[n] = 1.0 / (2 * n + 1) as f64;
-        n += 1;
-    }
-    a
-};
-
-/// Direct evaluation of `F_0(T) .. F_nmax(T)` at one `T` — the spec's
-/// algorithm (`scripts/3c1e_reference.py::boys_vec`), scalar.
-///
-/// `T < 35`: Taylor series for the TOP order `F_nmax(T) = e^{-T} Σ_k (2T)^k /
-/// (2 nmax + 2k + 1)!!`, then the stable downward recursion
-/// `F_n = (2T F_{n+1} + e^{-T}) / (2n+1)`. `T >= 35`: `F_0 = ½√(π/T)` and the
-/// upward recursion `F_{n+1} = ((2n+1) F_n - e^{-T}) / (2T)`, stable there.
-///
-/// Exact at `T = 0` (no `0/0`: the series collapses to its first term). This
-/// is the construction the hot path's table is built from, and the
-/// independent reference the table path is tested against.
-pub fn boys_direct(nmax: usize, t: f64, out: &mut [f64]) {
-    debug_assert!(out.len() > nmax);
-    if t < BOYS_T_SWITCH {
-        boys_series(nmax, t, out);
-    } else {
-        let expt = (-t).exp();
-        out[0] = 0.5 * (std::f64::consts::PI / t).sqrt();
-        let inv_2t = 0.5 / t;
-        for n in 0..nmax {
-            out[n + 1] = ((2 * n + 1) as f64 * out[n] - expt) * inv_2t;
-        }
-    }
-}
-
-/// The series branch of [`boys_direct`] with no `T` gate: Taylor series for
-/// `F_nmax(T)` to `1e-18` relative, then downward recursion. Converges for
-/// any finite `T` (slowly for large `T`); used as the branch-independent
-/// reference in the breakpoint guard test.
-pub fn boys_series(nmax: usize, t: f64, out: &mut [f64]) {
-    debug_assert!(out.len() > nmax);
-    let expt = (-t).exp();
-    let two_t = 2.0 * t;
-    let mut term = 1.0 / (2 * nmax + 1) as f64;
-    let mut total = term;
-    let mut k = 0usize;
-    loop {
-        term *= two_t / (2 * nmax + 2 * k + 3) as f64;
-        total += term;
-        k += 1;
-        if term < 1e-18 * total || k > 2000 {
-            break;
-        }
-    }
-    out[nmax] = expt * total;
-    for n in (0..nmax).rev() {
-        out[n] = (two_t * out[n + 1] + expt) / (2 * n + 1) as f64;
-    }
-}
-
-struct BoysTable {
-    /// `[node][n]`, `n = 0..=BOYS_NMAX_TAB`.
-    vals: Vec<f64>,
-}
-
-static BOYS_TABLE: OnceLock<BoysTable> = OnceLock::new();
-
-fn boys_table() -> &'static BoysTable {
-    BOYS_TABLE.get_or_init(|| {
-        let mut vals = vec![0.0_f64; BOYS_NODES * BOYS_STRIDE];
-        for (k, row) in vals.as_chunks_mut::<BOYS_STRIDE>().0.iter_mut().enumerate() {
-            boys_direct(BOYS_NMAX_TAB, k as f64 * BOYS_H, row);
-        }
-        BoysTable { vals }
-    })
-}
-
-/// Table-accelerated `F_0..F_nmax` at one `T` (the hot-path evaluator).
-///
-/// Same branch structure as [`boys_direct`]; below the switch the top order
-/// comes from a [`BOYS_TAYLOR_TERMS`]-term Taylor expansion about the nearest
-/// table node instead of the full series.
-#[inline]
-fn boys_tabulated(tab: &BoysTable, nmax: usize, t: f64, out: &mut [f64], stride: usize) {
-    // `e^{-T}` enters only the recursions to and from `F_0`; at `nmax = 0`
-    // (every s-s primitive pair) neither runs, so it is not evaluated. The
-    // values are unchanged bit for bit.
-    let expt = if nmax > 0 { (-t).exp() } else { 0.0 };
-    if t < BOYS_T_SWITCH {
-        let k = (t * BOYS_INV_H + 0.5) as usize;
-        let neg_delta = k as f64 * BOYS_H - t;
-        let node = &tab.vals[k * BOYS_STRIDE + nmax..k * BOYS_STRIDE + nmax + BOYS_TAYLOR_TERMS];
-        let mut f = node[BOYS_TAYLOR_TERMS - 1] * INV_FACT[BOYS_TAYLOR_TERMS - 1];
-        for j in (0..BOYS_TAYLOR_TERMS - 1).rev() {
-            f = f * neg_delta + node[j] * INV_FACT[j];
-        }
-        out[nmax * stride] = f;
-        let two_t = 2.0 * t;
-        for n in (0..nmax).rev() {
-            f = (two_t * f + expt) * INV_ODD[n];
-            out[n * stride] = f;
-        }
-    } else {
-        let mut f = 0.5 * (std::f64::consts::PI / t).sqrt();
-        out[0] = f;
-        let inv_2t = 0.5 / t;
-        for n in 0..nmax {
-            f = ((2 * n + 1) as f64 * f - expt) * inv_2t;
-            out[(n + 1) * stride] = f;
-        }
-    }
-}
-
-/// Public scalar entry point for the table path (tests, diagnostics).
-pub fn boys(nmax: usize, t: f64, out: &mut [f64]) {
-    assert!(nmax <= MAX_LTOT, "boys: nmax {nmax} > MAX_LTOT {MAX_LTOT}");
-    assert!(out.len() > nmax);
-    boys_tabulated(boys_table(), nmax, t, out, 1);
-}
 
 // ---------------------------------------------------------------------------
 // Hermite indexing and the R-tensor recursion "program"
@@ -599,8 +444,6 @@ pub struct Md3c1e {
     comps: Vec<Vec<[u8; 3]>>,
     c2s: Vec<Vec<f64>>,
     use_fma: bool,
-    /// The Boys node table rounded to f32 once, at construction (f32 block path).
-    boys32: Vec<f32>,
     /// The potential integrated against (default Coulomb).
     point_kernel: PointKernel,
 }
@@ -707,9 +550,9 @@ fn seed_attenuated(
     let tw = t2.sqrt();
     let mut lr = [0.0_f64; MAX_LTOT + 1];
     for g in 0..TILE {
-        boys_tabulated(tab, lt, t[g] * t2, &mut lr, 1);
+        tab.fill::<false>(lt, t[g] * t2, &mut lr, 1);
         if erfc {
-            boys_tabulated(tab, lt, t[g], &mut boys[g..], TILE);
+            tab.fill::<false>(lt, t[g], &mut boys[g..], TILE);
         }
         let mut f = tw;
         for (n, &v) in lr.iter().enumerate().take(lt + 1) {
@@ -901,7 +744,6 @@ impl Md3c1e {
             comps,
             c2s,
             use_fma: detect_fma(),
-            boys32: boys_table().vals.iter().map(|&v| v as f32).collect(),
             point_kernel: PointKernel::Coulomb,
         })
     }
@@ -1048,7 +890,7 @@ impl Md3c1e {
         let gpad = ntile * TILE;
         let lt = sa.l + sb.l;
         let prog = &r_programs()[lt];
-        let tab = boys_table();
+        let tab = BoysTable::get();
         scr.cart.clear();
         scr.cart.resize(sa.ncart * sb.ncart * gpad, 0.0);
         scr.r.resize(prog.nvec * TILE, 0.0);
@@ -1085,7 +927,7 @@ impl Md3c1e {
                     match t2 {
                         None => {
                             for g in 0..TILE {
-                                boys_tabulated(tab, lt, t[g], &mut boys[g..], TILE);
+                                tab.fill::<false>(lt, t[g], &mut boys[g..], TILE);
                             }
                         }
                         Some(s) => seed_attenuated(tab, kern, lt, s, &t, boys),
@@ -1436,354 +1278,6 @@ pub fn a_matrix_at_point(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `F_n(T)`, `n = 0..=8`, from mpmath at 50 decimal digits via the closed
-    /// form `F_n(T) = γ(n+½, T) / (2 T^{n+½})` (cross-checked against 50-dps
-    /// quadrature to 20 digits at `n=7, T=80`). Generated 2026-09-07 with
-    /// mpmath 1.3.0; scipy `quad` is NOT an adequate oracle here (spec §4).
-    const BOYS_ORACLE: &[(f64, [f64; 9])] = &[
-        (
-            0.0,
-            [
-                1.0,
-                0.33333333333333333,
-                0.2,
-                0.14285714285714286,
-                0.11111111111111111,
-                0.090909090909090909,
-                0.076923076923076923,
-                0.066666666666666667,
-                0.058823529411764706,
-            ],
-        ),
-        (
-            1e-14,
-            [
-                0.99999999999999667,
-                0.33333333333333133,
-                0.19999999999999857,
-                0.14285714285714175,
-                0.1111111111111102,
-                0.09090909090909014,
-                0.076923076923076256,
-                0.066666666666666078,
-                0.05882352941176418,
-            ],
-        ),
-        (
-            1e-06,
-            [
-                0.99999966666676667,
-                0.33333313333340476,
-                0.1999998571429127,
-                0.1428570317460772,
-                0.11111102020205866,
-                0.090909013986047319,
-                0.076923010256439668,
-                0.066666607843163571,
-                0.058823476780209568,
-            ],
-        ),
-        (
-            0.001,
-            [
-                0.99966676664286177,
-                0.33313340474339003,
-                0.1998571983975501,
-                0.14274607718775947,
-                0.11102024047063182,
-                0.090832201155699437,
-                0.076856439659405016,
-                0.066607869445109679,
-                0.058770921635096437,
-            ],
-        ),
-        (
-            0.1,
-            [
-                0.96764331263559183,
-                0.31402947299816129,
-                0.18625500479262147,
-                0.13218802963573895,
-                0.10239394707106532,
-                0.083540528018141482,
-                0.070541950817983683,
-                0.061039712989141552,
-                0.053791384005818538,
-            ],
-        ),
-        (
-            0.7,
-            [
-                0.80849580691258348,
-                0.22279321651512426,
-                0.1227102469671166,
-                0.083547093602981055,
-                0.063031679592469896,
-                0.050499866100585381,
-                0.042080873796449753,
-                0.036047182544598041,
-                0.031516024555400769,
-            ],
-        ),
-        (
-            2.5,
-            [
-                0.54629197178514799,
-                0.092841394632249839,
-                0.039287837054570145,
-                0.022870837329790386,
-                0.015602172536926781,
-                0.011666910841688446,
-                0.0092502041269348226,
-                0.0076335310052507798,
-                0.0064835932909725804,
-            ],
-        ),
-        (
-            7.0,
-            [
-                0.33490105817655928,
-                0.023856369729357483,
-                0.0050469448016084238,
-                0.0017373458601776859,
-                0.00080353850397780609,
-                0.00045142604073183847,
-                0.00028955746303540764,
-                0.00020374036099327022,
-                0.00015315881781032408,
-            ],
-        ),
-        (
-            12.0,
-            [
-                0.25583143052938306,
-                0.010659386929876239,
-                0.0013321673573864745,
-                0.00027727885727412685,
-                8.0616991190231656e-5,
-                2.9975362848281529e-5,
-                1.3482699124073692e-5,
-                7.0471198441512411e-6,
-                4.1484410545391836e-6,
-            ],
-        ),
-        (
-            20.0,
-            [
-                0.19816636482997365,
-                0.0049541590692205008,
-                0.000371561878662697,
-                4.6445183303996564e-5,
-                8.1278555493588377e-6,
-                1.8287159697651775e-6,
-                5.0284536284486285e-7,
-                1.6337321408401946e-7,
-                6.1213426440946335e-8,
-            ],
-        ),
-        (
-            29.9,
-            [
-                0.16207250569912541,
-                0.0027102425702177592,
-                0.00013596534633026522,
-                1.136833999243994e-5,
-                1.3307421378538772e-6,
-                2.0027891533891585e-7,
-                3.6840601426594427e-8,
-                8.008824667692306e-9,
-                2.0089007792250321e-9,
-            ],
-        ),
-        (
-            34.99,
-            [
-                0.14982109588297675,
-                0.0021409130592022878,
-                9.1779639577110979e-5,
-                6.5575621303932269e-6,
-                6.5594362549465186e-7,
-                8.4359711757859646e-8,
-                1.3260314785647437e-8,
-                2.4633336892907723e-9,
-                5.2800806948432636e-10,
-            ],
-        ),
-        (
-            35.0,
-            [
-                0.14979969134027405,
-                0.0021399955905753346,
-                9.1714096738933905e-5,
-                6.5510069099148431e-6,
-                6.55100690982477e-7,
-                8.4227231688739733e-8,
-                1.3235707827794648e-8,
-                2.4580600161545536e-9,
-                5.2672713731152326e-10,
-            ],
-        ),
-        (
-            35.01,
-            [
-                0.14977829596898158,
-                0.0021390787770491426,
-                9.164861941083696e-5,
-                6.5444601121616765e-6,
-                6.5425908004152385e-7,
-                8.4094997425728035e-8,
-                1.3211153542684525e-8,
-                2.4527991349708777e-9,
-                5.2544967723971991e-10,
-            ],
-        ),
-        (
-            50.0,
-            [
-                0.12533141373155003,
-                0.0012533141373155003,
-                3.7599424119465008e-5,
-                1.8799712059732504e-6,
-                1.3159798441812752e-7,
-                1.1843818597631475e-8,
-                1.3028200457394603e-9,
-                1.6936660594612792e-10,
-                2.5404990891917259e-11,
-            ],
-        ),
-        (
-            80.0,
-            [
-                0.099083182440150275,
-                0.00061926989025093922,
-                1.161131044220511e-5,
-                3.628534513189097e-7,
-                1.5874838495202299e-8,
-                8.9295966535512934e-10,
-                6.1390976993165142e-11,
-                4.9880168806946678e-12,
-                4.6762658256512511e-13,
-            ],
-        ),
-        (
-            200.0,
-            [
-                0.062665706865775013,
-                0.00015666426716443753,
-                1.1749820037332815e-6,
-                1.4687275046666019e-8,
-                2.5702731331665532e-10,
-                5.7831145496247448e-12,
-                1.5903565011468048e-13,
-                5.1686586287271157e-15,
-                1.9382469857726684e-16,
-            ],
-        ),
-        (
-            10000.0,
-            [
-                0.0088622692545275801,
-                4.4311346272637901e-7,
-                6.6467019408956851e-11,
-                1.6616754852239213e-14,
-                5.8158641982837245e-18,
-                2.617138889227676e-21,
-                1.4394263890752218e-24,
-                9.3562715289889417e-28,
-                7.0172036467417063e-31,
-            ],
-        ),
-    ];
-
-    fn max_rel(a: &[f64], b: &[f64]) -> f64 {
-        a.iter()
-            .zip(b)
-            .map(|(x, y)| ((x - y) / y).abs())
-            .fold(0.0, f64::max)
-    }
-
-    #[test]
-    fn boys_table_path_matches_mpmath_oracle() {
-        let mut worst = 0.0_f64;
-        for &(t, ref want) in BOYS_ORACLE {
-            let mut got = [0.0; 9];
-            boys(MAX_LTOT, t, &mut got);
-            let r = max_rel(&got, want);
-            worst = worst.max(r);
-            assert!(r < 1e-15, "table Boys vs mpmath at T={t}: rel {r:.3e}");
-        }
-        println!("table Boys vs mpmath (n<=8): worst rel {worst:.3e}");
-    }
-
-    #[test]
-    fn boys_direct_matches_mpmath_oracle() {
-        for &(t, ref want) in BOYS_ORACLE {
-            let mut got = [0.0; 9];
-            boys_direct(MAX_LTOT, t, &mut got);
-            let r = max_rel(&got, want);
-            assert!(r < 1e-15, "direct Boys vs mpmath at T={t}: rel {r:.3e}");
-        }
-    }
-
-    /// The table path against the spec's series evaluator on a dense sweep
-    /// (two constructions of the same function), all orders, including
-    /// tiny T and the region just below the switch.
-    #[test]
-    fn boys_table_matches_series_on_dense_sweep() {
-        let mut worst = 0.0_f64;
-        let mut ts: Vec<f64> = (0..2600).map(|i| i as f64 * 0.013457).collect();
-        ts.extend([
-            0.0,
-            1e-300,
-            1e-18,
-            1e-12,
-            1e-9,
-            3e-4,
-            34.999999,
-            34.9375,
-            35.0 - 1e-13,
-        ]);
-        for &t in &ts {
-            let mut a = [0.0; 9];
-            let mut b = [0.0; 9];
-            boys(MAX_LTOT, t, &mut a);
-            boys_direct(MAX_LTOT, t, &mut b);
-            let r = max_rel(&a, &b);
-            worst = worst.max(r);
-            // Both sides are double precision; the SERIES side sums ~100
-            // terms near T=30 and carries a few e-15 of rounding (measured
-            // 2.6e-15 at T=25.9), so this cross-construction bar is 1e-14.
-            // The absolute anchoring at 1e-15 is the mpmath oracle test.
-            assert!(r < 1e-14, "table vs series at T={t}: rel {r:.3e}");
-        }
-        println!("table vs series sweep: worst rel {worst:.3e}");
-    }
-
-    /// Breakpoint guard (spec §4): the asymptotic `F_0` must be exact to
-    /// double precision AT the switch. Uses the gate-free series as the
-    /// reference so this catches a switch moved down to 25 (where the
-    /// neglected erfc tail is 1.5e-12), which the integral anchor's 1e-12
-    /// bar demonstrably cannot.
-    #[test]
-    fn boys_asymptotic_breakpoint_is_exact() {
-        let mut ex = [0.0; 1];
-        boys_series(0, BOYS_T_SWITCH, &mut ex);
-        let asym = 0.5 * (std::f64::consts::PI / BOYS_T_SWITCH).sqrt();
-        let rel = ((asym - ex[0]) / ex[0]).abs();
-        assert!(
-            rel < 1e-15,
-            "asymptotic F_0 at the switch T={BOYS_T_SWITCH}: rel err {rel:.3e}"
-        );
-        // Reachability: the same guard MUST fail at the common choice of 25,
-        // otherwise it is arithmetic, not a measurement.
-        boys_series(0, 25.0, &mut ex);
-        let rel25 = ((0.5 * (std::f64::consts::PI / 25.0).sqrt() - ex[0]) / ex[0]).abs();
-        assert!(
-            rel25 > 1e-13,
-            "guard is not discriminating: rel err at T=25 is only {rel25:.3e}"
-        );
-    }
 
     #[test]
     fn hermite_canonical_index_is_a_prefix_ordering() {

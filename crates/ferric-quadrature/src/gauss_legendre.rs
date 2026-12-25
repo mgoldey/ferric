@@ -8,44 +8,7 @@
 //! the weights are good to a few units in the last place (measured against 40
 //! digits for n up to 256).
 
-/// An unevaluated sum of two `f64`, the second below the rounding of the first.
-type Dd = (f64, f64);
-
-/// `a + b` exactly (Knuth).
-fn two_sum(a: f64, b: f64) -> Dd {
-    let s = a + b;
-    let t = s - a;
-    (s, (a - (s - t)) + (b - t))
-}
-
-/// `a · b` exactly (Dekker). Not `mul_add`, which is a library call where the
-/// target has no such instruction.
-fn two_prod(a: f64, b: f64) -> Dd {
-    let split = |x: f64| {
-        let c = 134_217_729.0 * x; // 2^27 + 1
-        let hi = c - (c - x);
-        (hi, x - hi)
-    };
-    let p = a * b;
-    let ((ah, al), (bh, bl)) = (split(a), split(b));
-    (p, ((ah * bh - p) + ah * bl + al * bh) + al * bl)
-}
-
-fn add(a: Dd, b: Dd) -> Dd {
-    let (s, e) = two_sum(a.0, b.0);
-    two_sum(s, e + (a.1 + b.1))
-}
-
-fn mul(a: Dd, b: Dd) -> Dd {
-    let (p, e) = two_prod(a.0, b.0);
-    two_sum(p, e + (a.0 * b.1 + a.1 * b.0))
-}
-
-fn div(a: Dd, k: f64) -> Dd {
-    let q = a.0 / k;
-    let (p, e) = two_prod(q, k);
-    two_sum(q, ((a.0 - p) - e + a.1) / k)
-}
+use ferric_core::double_double::{add, div, mul, Dd};
 
 /// `(P_n(x), P_n'(x))`, `n >= 2`.
 fn legendre_and_deriv(n: usize, x: f64) -> (f64, f64) {
