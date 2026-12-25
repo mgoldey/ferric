@@ -245,8 +245,10 @@ The text also has 2259 distinct backticked snake_case names that are not in this
 | `ferric-core/src/mol.rs::nuclear_repulsion` | function | [2.1](02-molecules-and-numerics/01-molecule.md) |
 | `ferric-core/src/mol.rs::parse_xyz` | function | [2.1](02-molecules-and-numerics/01-molecule.md) |
 | `ferric-core/src/mol.rs::validate_electron_multiplicity_parity` | function | [2.1](02-molecules-and-numerics/01-molecule.md) |
+| `ferric-core/src/orbitals.rs::OrbitalSpace::checked` | function | [Notation](00-notation.md) |
+| `ferric-core/src/orbitals.rs::OrbitalSpaces` | type | [Notation](00-notation.md) |
 | `ferric-core/src/orbitals.rs::active_occ` | function | [Notation](00-notation.md), [2.1](02-molecules-and-numerics/01-molecule.md), [10.1](10-mp2/01-closed-shell-ri-mp2.md) |
-| `ferric-core/src/orbitals.rs::active_vir` | function | [Notation](00-notation.md) |
+| `ferric-core/src/orbitals.rs::retained_mo_count` | function | [Notation](00-notation.md) |
 | `ferric-core/src/parallel.rs::aux_band` | function | [11.7](11-rimp2-algorithms/07-distributed-rimp2.md) |
 | `ferric-core/src/parallel.rs::aux_band_for` | function | [11.7](11-rimp2-algorithms/07-distributed-rimp2.md) |
 | `ferric-core/src/parallel.rs::threads_per_rank` | function | [11.7](11-rimp2-algorithms/07-distributed-rimp2.md) |
@@ -892,7 +894,6 @@ The text also has 2259 distinct backticked snake_case names that are not in this
 | `ferric-mp2/src/rimp2.rs::RiMp2Config` | type | [Notation](00-notation.md) |
 | `ferric-mp2/src/rimp2.rs::RpaIntermediates` | type | [26.6](26-rs-mp2-rpa/06-shared-intermediates.md) |
 | `ferric-mp2/src/rimp2.rs::SpinComponents` | type | [10.1](10-mp2/01-closed-shell-ri-mp2.md) |
-| `ferric-mp2/src/rimp2.rs::active_mo_blocks` | function | [Notation](00-notation.md) |
 | `ferric-mp2/src/rimp2.rs::apply_spin_scaling` | function | [15.2](15-correlated-gradients/02-rimp2-gradient.md) |
 | `ferric-mp2/src/rimp2.rs::charge_mo_side` | function | [11.4](11-rimp2-algorithms/04-memory-budget.md) |
 | `ferric-mp2/src/rimp2.rs::charge_mo_side_soft` | function | [11.4](11-rimp2-algorithms/04-memory-budget.md) |
@@ -922,7 +923,6 @@ The text also has 2259 distinct backticked snake_case names that are not in this
 | `ferric-mp2/src/rimp2.rs::ri_mp2_robust_attenuated_metric` | function | [6.3](06-density-fitting/03-robust-fit.md) |
 | `ferric-mp2/src/rimp2.rs::ri_mp2_robust_attenuated_metric_with` | function | [6.3](06-density-fitting/03-robust-fit.md) |
 | `ferric-mp2/src/rimp2.rs::ri_mp2_spin_components` | function | [Notation](00-notation.md), [10.1](10-mp2/01-closed-shell-ri-mp2.md), [11.1](11-rimp2-algorithms/01-four-step-algorithm.md) |
-| `ferric-mp2/src/rimp2.rs::ri_mp2_spin_components_fitted` | function | [Notation](00-notation.md) |
 | `ferric-mp2/src/rimp2.rs::robust_fit_coulomb_parts` | function | [6.3](06-density-fitting/03-robust-fit.md) |
 | `ferric-mp2/src/rimp2.rs::signed_pair_block` | function | [6.1](06-density-fitting/01-factorization-and-metric.md), [11.3](11-rimp2-algorithms/03-pair-kernel.md), [26.4](26-rs-mp2-rpa/04-two-formulations.md) |
 | `ferric-mp2/src/rimp2.rs::solve_metric_system` | function | [6.3](06-density-fitting/03-robust-fit.md) |
