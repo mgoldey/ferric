@@ -21,7 +21,7 @@ use ferric_gw::{mo_b, w_pdep};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex::coulomb_metric_2c;
-use ferric_mp2::rimp2::metric_inverse_sqrt;
+use ferric_mo::metric::metric_inverse_sqrt;
 use ferric_rpa::{run_pdep_rpa, PdepRpaConfig};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
