@@ -154,6 +154,10 @@ def test_cayley_rotation_is_its_definition():
     u = ferric.cayley_rotation(k)
     np.testing.assert_allclose(u, np.linalg.solve(one - k / 2, one + k / 2), atol=1e-13)
     np.testing.assert_allclose(u.T @ u, one, atol=1e-13)
+    # A small rotation is the rounded 1 + k + k^2/2 + k^3/4 + ...
+    k *= 1e-4
+    small = k @ k @ k / 4 + k @ k / 2 + k + one
+    np.testing.assert_allclose(ferric.cayley_rotation(k), small, rtol=0, atol=3e-16)
     with pytest.raises(ValueError, match="antisymmetric"):
         ferric.cayley_rotation(np.ones((3, 3)))
 

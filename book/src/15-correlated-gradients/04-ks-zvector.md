@@ -291,7 +291,7 @@ The contraction is $\tfrac12[g(+t) - g(-t)]/(2t)$ of
 `ferric-scf/src/ks_gradient.rs::ks_gradient_roks_for_density` at the
 orbitals $\mathbf C\,(\mathbf 1 - t\kappa/2)^{-1}(\mathbf 1 + t\kappa/2)$, with
 $\kappa$ the antisymmetric generator of the three $Z$ blocks. This Cayley
-rotation (`ferric-scf/src/zvector_ks.rs::cayley`) is exactly orthogonal,
+rotation (`ferric-core/src/orbital_rotation.rs::cayley_rotation`) is exactly orthogonal,
 equals $\mathbf 1 + t\kappa + O(t^2)$, and its inverse is its value at $-t$.
 
 > **Verified equation {#eq:ks-zvector-open-shell}** · the UKS and ROKS blocks of (@eq:ks-zvector-uks), (@eq:ks-zvector-roks) and (@eq:ks-zvector-roks-w)

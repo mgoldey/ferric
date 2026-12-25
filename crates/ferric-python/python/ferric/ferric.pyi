@@ -10447,7 +10447,8 @@ def lowdin_orthonormalize(
 def cayley_rotation(kappa: NDArray[np.float64]) -> NDArray[np.float64]:
     """The orthogonal matrix ``(1 - kappa/2)^(-1) (1 + kappa/2)`` of an
     antisymmetric ``kappa``: ``exp(kappa)`` through second order, the orbital
-    rotation of the orbital-optimized methods. ValueError when ``kappa`` is not
+    rotation of the second-order SCF steps and the orbital-optimized methods.
+    ValueError when ``kappa`` is not
     antisymmetric."""
     ...
 

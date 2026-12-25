@@ -1,6 +1,6 @@
 //! Dense pieces every orbital method shares: Löwdin orthonormalization
 //! ([`ferric_core::lowdin`]), the Cayley orbital rotation
-//! ([`ferric_mp2::orbital_rotation`]), and the parallel sum whose bits do not
+//! ([`ferric_core::orbital_rotation`]), and the parallel sum whose bits do not
 //! depend on the thread count ([`ferric_scf::reduce`]).
 
 use super::make_err;
@@ -62,7 +62,7 @@ fn cayley_rotation<'py>(
     if uneven {
         return Err(input_err("kappa must be antisymmetric"));
     }
-    let u = ferric_mp2::orbital_rotation::cayley_rotation(&k).map_err(make_err)?;
+    let u = ferric_core::orbital_rotation::cayley_rotation(&k).map_err(make_err)?;
     Ok(PyArray2::from_owned_array(py, u))
 }
 

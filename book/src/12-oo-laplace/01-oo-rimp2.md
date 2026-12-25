@@ -125,7 +125,7 @@ Section @sec:second-order-orbital-gradient-hessian derives the two properties th
 parametrization: $U$ is exactly orthogonal for antisymmetric $\kappa$, and
 its expansion agrees with $e^{\kappa}$ through $\kappa^2$. The first and
 second derivatives of $E(CU(t\kappa))$ at $t = 0$ are therefore those of the
-exponential map. Section @sec:second-order-rotation shows why one inverse is enough to form it.
+exponential map. Section @sec:second-order-rotation shows why one linear solve is enough to form it.
 
 To first order $U \approx 1 + \kappa$, so $C \leftarrow C(1 + \kappa)$ and
 the generator is $+\kappa$. With the gradient $g = +\partial E/\partial\kappa$
