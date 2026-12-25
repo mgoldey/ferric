@@ -66,7 +66,7 @@ use crate::ragged::{
     apply_pattern, kept_fraction, matvec_indexed, ring_product, ring_product_planned, Ragged,
     RingPlan,
 };
-use crate::rimp2::{active_occ, eri3_budget_bytes, eri3_mo_ov_blocked, metric_inverse_sqrt};
+use crate::rimp2::{eri3_budget_bytes, eri3_mo_ov_blocked, metric_inverse_sqrt};
 use ferric_integrals::threeindex::coulomb_metric_2c;
 
 /// Configuration for amplitude-threshold dRPA via localized Riccati fixed-point iteration.
@@ -1104,17 +1104,11 @@ pub fn canonical_plasmon_drpa(
     cfg: &AmplitudeDrpaConfig,
 ) -> Result<f64, FerricError> {
     use ndarray_linalg::{Eig, Eigh, UPLO};
-    let nocc_total = (mol.nelec() as usize) / 2;
-    let no = active_occ(nocc_total, cfg.frozen_core)?;
-    let first = cfg.frozen_core;
-    let nvir = ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
+    let space = rhf.closed_shell_space(mol, cfg.frozen_core)?;
+    let (no, nvir) = (space.nocc, space.nvir);
 
     let f_ao = rhf.fock_r();
-    let c_occ = rhf.mos_r().slice(s![.., first..nocc_total]).to_owned();
-    let c_vir = rhf
-        .mos_r()
-        .slice(s![.., nocc_total..nocc_total + nvir])
-        .to_owned();
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
     let semicanon = |c: &Array2<f64>| -> Result<(Array2<f64>, Vec<f64>), FerricError> {
         let f_blk = c.t().dot(&f_ao.dot(c));
         let (w, u) = f_blk

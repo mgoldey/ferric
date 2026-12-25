@@ -93,7 +93,6 @@ use ferric_tensors::store::{
 };
 
 use crate::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi};
-use crate::rimp2::active_occ;
 
 /// Configuration for linearized CCD (LCCD / CEPA(0)) via GMRES.
 #[derive(Debug, Clone)]
@@ -240,19 +239,11 @@ fn build_blocks(
 ) -> Result<(LccdBlocks, PanelStore), FerricError> {
     use ndarray::s;
 
-    let nocc_total = (mol.nelec() as usize) / 2;
-    let no = active_occ(nocc_total, cfg.frozen_core)?;
-    let first = cfg.frozen_core;
-    let nv = ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
-
-    let c_occ = rhf.mos_r().slice(s![.., first..nocc_total]).to_owned();
-    let c_vir = rhf
-        .mos_r()
-        .slice(s![.., nocc_total..nocc_total + nv])
-        .to_owned();
-    let eps = rhf.eps_r();
-    let e_occ: Vec<f64> = (first..nocc_total).map(|i| eps[i]).collect();
-    let e_vir: Vec<f64> = eps[nocc_total..nocc_total + nv].to_vec();
+    let space = rhf.closed_shell_space(mol, cfg.frozen_core)?;
+    let (no, nv) = (space.nocc, space.nvir);
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
+    let (e_occ, e_vir) = space.active_energies(rhf.eps_r());
+    let (e_occ, e_vir) = (e_occ.to_vec(), e_vir.to_vec());
 
     // Dressed B^P_{pq} = Σ_Q V^{-1/2}_{PQ} (Q|pq); the 4-index blocks are
     // then B·B contractions, so every block is symmetric-fitting consistent.
@@ -692,11 +683,8 @@ pub fn lccd(
     // Fail-fast size guard: an over-sized job is refused before the first large
     // allocation. Soft: the plan is the gate, the pool records what this run
     // holds.
-    let nocc_total = (mol.nelec() as usize) / 2;
-    let dims = (
-        active_occ(nocc_total, cfg.frozen_core)?,
-        ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?,
-    );
+    let space = rhf.closed_shell_space(mol, cfg.frozen_core)?;
+    let dims = (space.nocc, space.nvir);
     let at = lccd_plan(dims, (obs.nbasis(), dfbs.nbasis()), cfg)?;
     let _charge =
         ferric_core::memory::pool::try_reserve_global(at.plan.label(), at.plan.peak_bytes());
