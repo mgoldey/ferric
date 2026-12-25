@@ -137,9 +137,9 @@
       "reason": "test"
     },
     "crates/ferric-rpa/src/properties.rs": {
-      "count": 1,
+      "count": 2,
       "class": "A",
-      "reason": "schedule"
+      "reason": "schedule; the count of matrices in flight, charged and never refused"
     },
     "crates/ferric-scf/src/checkpoint.rs": {
       "count": 1,
@@ -285,15 +285,15 @@
       "class": "A",
       "reason": "partials held at a time, folded in group order"
     },
+    "crates/ferric-gw/src/bse_factors.rs": {
+      "count": 1,
+      "class": "B",
+      "reason": "memory or scratch disk for the BSE factors; the panel width is fixed beforehand"
+    },
     "crates/ferric-gw/src/budget.rs": {
       "count": 1,
       "class": "B",
       "reason": "keep or stream one plane"
-    },
-    "crates/ferric-gw/src/mo_b.rs": {
-      "count": 1,
-      "class": "A",
-      "reason": "width of the core exchange panels; each block of the fixed grid is its own GEMM, so no width moves a bit"
     },
     "crates/ferric-gw/src/sigma.rs": {
       "count": 2,
@@ -370,10 +370,20 @@
       "class": "T",
       "reason": "tests"
     },
+    "crates/ferric-python/src/blocks/memory_plan.rs": {
+      "count": 1,
+      "class": "R",
+      "reason": "MemoryPool.reservable_bytes, a figure handed to the caller"
+    },
     "crates/ferric-rpa/src/ao_rpa.rs": {
       "count": 2,
       "class": "H",
       "reason": "admission"
+    },
+    "crates/ferric-rpa/src/diagnostics.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "frequencies in flight; one term per frequency, summed in order"
     },
     "crates/ferric-rpa/src/dispersion/mbd_rsscs.rs": {
       "count": 1,
@@ -386,7 +396,7 @@
       "reason": "frequencies run at a time, each on its own at a panel width fixed beforehand"
     },
     "crates/ferric-rpa/src/lib.rs": {
-      "count": 2,
+      "count": 1,
       "class": "BN",
       "reason": "memory or disk for the inverse-dielectric matrices, which come back bit for bit (both_tiers_give_every_matrix_back_bit_for_bit); panels of the frequency loop when the pool holds no full-width one, recorded"
     },
