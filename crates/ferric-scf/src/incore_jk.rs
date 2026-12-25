@@ -103,9 +103,9 @@ pub const ERI_MODES: &[&str] = &["auto", "direct", "incore"];
 /// budget being the numeric one
 /// ([`ferric_core::memory::resolve_numeric_budget`]: the user's, else a fixed
 /// figure), because the store and the direct builders give energies about
-/// 1e-10 Ha apart. The store stays resident for the SCF and every response
-/// build that follows on the same bounds (a correlated method's own tensors
-/// among them), so it may claim a quarter of the budget, not all of it.
+/// 1e-10 Ha apart. The store is held for the SCF and kept for the response
+/// builds that follow on the same bounds until a later stage needs its memory.
+/// The SCF's own planes share the budget with it, so it may claim a quarter.
 pub const AUTO_BUDGET_DIVISOR: usize = 4;
 
 /// `auto` takes the store only when at least this fraction of the integrals
