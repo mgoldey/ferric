@@ -225,24 +225,25 @@ use crate::kuscf::KUScfResult;
 pub use crate::kuxcgrad::UKS_COMMUTATOR_TOL;
 use crate::kuxcgrad::{
     resolve_open_shell, ro_gate_scratch_bytes, ro_orbital_gradient_k, spin_kernel, tau_force_vtau,
-    Cross, SpinKernel,
+    Cross,
 };
-use crate::kxcgrad::{add_vtau, chunk_density, chunk_tau, chunk_vxc, conj, hermitize};
+use crate::kxcgrad::{add_vtau, chunk_density, chunk_tau, chunk_vxc, hermitize};
 use crate::kxcstress::{
-    finish, resolve_global_mgga_stress, resolve_open_stress, strain_points_for, KRksStress,
-    KRksStressConfig, KXcStressMutation, XcStressOut, AO_PLANES, CHUNK_TARGET_BYTES, KS_REMEDY,
-    MAX_CHUNK, MIN_CHUNK,
+    finish, resolve_global_mgga_stress, resolve_open_stress, strain_opts, strain_points_for,
+    KRksStress, KRksStressConfig, KXcStressMutation, XcStressOut, AO_PLANES, CHUNK_TARGET_BYTES,
+    KS_REMEDY, MAX_CHUNK, MIN_CHUNK,
 };
 use crate::lattice::Cell;
 use crate::rsh::{resolve_periodic_functional_rsh, RshParams};
 use crate::stress::{add_into, Mat3, ZERO3};
+use crate::xc_contract::{ao_strain_pass, SpinKernel};
 use ferric_core::FerricError;
 use ferric_dft::density_on_grid::UksDensityGrid;
 use ferric_dft::grid::GridPoint;
 use ferric_dft::libxc::{xc_def_from_name_nspin, FunctionalFamily, XcDef};
 use ferric_dft::vxc::{polarized_kernel, PolarizedKernel};
 use ferric_integrals::basis_bridge::PreparedBasis;
-use ndarray::{Array1, Array2, Axis};
+use ndarray::{Array1, Array2};
 use num_complex::Complex64 as C64;
 use rayon::prelude::*;
 
@@ -383,87 +384,6 @@ struct ChunkPol {
     weight: Mat3,
 }
 
-/// Switches of the strain contraction (production values unless a mutant).
-struct StrainOpts {
-    use_gga: bool,
-    tau_term: bool,
-    pref: f64,
-    tau_pref: f64,
-    kscale: f64,
-    mutation: Option<KXcStressMutation>,
-}
-
-/// `Σ_g w_g Σ_k Re Σ_μ [..]` of one spin pass (module doc, item 2), added to `ao`.
-fn ao_strain_pass(
-    dm: &[Array2<C64>],
-    sk: &SpinKernel,
-    fb: &BlochAoStrain,
-    w: &[f64],
-    o: &StrainOpts,
-    ao: &mut Mat3,
-) {
-    let nbf = dm[0].nrows();
-    let np = w.len();
-    for (k, dk) in dm.iter().enumerate() {
-        let p = dk.dot(&conj(&fb.chi[k]));
-        let md: Option<[Array2<C64>; 3]> = (o.use_gga || o.tau_term).then(|| {
-            std::array::from_fn(|i| dk.dot(&conj(&fb.dchi[k].index_axis(Axis(0), i).to_owned())))
-        });
-        for g in 0..np {
-            let wg = o.pref * w[g] * o.kscale;
-            // q_μ = v_ρ p_μ + Σ_i c_i md^i_μ  (contracts with m1).
-            let q: Vec<C64> = (0..nbf)
-                .map(|mu| {
-                    let mut t = p[(mu, g)] * sk.vr[g];
-                    if let (Some(md), true) = (md.as_ref(), o.use_gga) {
-                        if o.mutation != Some(KXcStressMutation::NoStrainMoment) {
-                            for i in 0..3 {
-                                t += md[i][(mu, g)] * sk.c[(i, g)];
-                            }
-                        }
-                    }
-                    t
-                })
-                .collect();
-            for a in 0..3 {
-                for b in 0..3 {
-                    let mut t = C64::new(0.0, 0.0);
-                    for mu in 0..nbf {
-                        t += fb.m1[k][(a, b, mu, g)] * q[mu];
-                    }
-                    if o.use_gga && o.mutation != Some(KXcStressMutation::NoHessian) {
-                        for i in 0..3 {
-                            let mut h = C64::new(0.0, 0.0);
-                            for mu in 0..nbf {
-                                h += fb.m2[k][(3 * i + a, b, mu, g)] * p[(mu, g)];
-                            }
-                            t += h * sk.c[(i, g)];
-                        }
-                    }
-                    ao[a][b] += wg * t.re;
-                    // dτ_σ/dε_ab = (1/N_k) Re Σ_{μ,i} m2[3i+a,b]_μ md^{σ,i}_μ (the
-                    // ½ of τ cancels the μ↔ν doubling: prefactor `pref/2`).
-                    if let (Some(md), true) = (md.as_ref(), o.tau_term) {
-                        let transpose = o.mutation == Some(KXcStressMutation::TauTranspose);
-                        let mut tt = C64::new(0.0, 0.0);
-                        for i in 0..3 {
-                            for mu in 0..nbf {
-                                let m2 = if transpose {
-                                    fb.m2[k][(3 * i + b, a, mu, g)]
-                                } else {
-                                    fb.m2[k][(3 * i + a, b, mu, g)]
-                                };
-                                tt += m2 * md[i][(mu, g)];
-                            }
-                        }
-                        ao[a][b] += o.tau_pref * w[g] * o.kscale * sk.vt[g] * tt.re;
-                    }
-                }
-            }
-        }
-    }
-}
-
 impl GridXcPol<'_> {
     /// `V_xc,σ(k)` of spin `s` on a chunk from its TRUE kernel vectors
     /// (`V^τ_σ` included for a meta-GGA unless a tau-Fock defect drops it).
@@ -587,27 +507,7 @@ impl KUXcStressResponse for GridXcPol<'_> {
             per_chunk.saturating_mul(par),
         )?;
         let chunks = LatticeAoHess::chunks(points, chunk_points);
-        let pref = if mutation == Some(KXcStressMutation::WrongFactor) {
-            1.0
-        } else {
-            2.0
-        };
-        let opts = StrainOpts {
-            use_gga: self.gga && mutation != Some(KXcStressMutation::NoGga),
-            tau_term: self.mgga && mutation != Some(KXcStressMutation::NoTauStrain),
-            pref,
-            tau_pref: if mutation == Some(KXcStressMutation::TauDoubled) {
-                pref
-            } else {
-                0.5 * pref
-            },
-            kscale: if mutation == Some(KXcStressMutation::NoInvNk) {
-                1.0
-            } else {
-                1.0 / nk as f64
-            },
-            mutation,
-        };
+        let opts = strain_opts(mutation, self.gga, self.mgga, nk);
         let alt_phase = match mutation {
             Some(KXcStressMutation::NoPhase) => Some(BlochPhase::None),
             Some(KXcStressMutation::ConjPhase) => Some(BlochPhase::Conj),

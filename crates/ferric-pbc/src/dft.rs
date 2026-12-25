@@ -112,6 +112,7 @@ use crate::timing::{CallClock, PbcTimings, StageClock, StageTiming};
 use crate::uhf::{
     nocc_ab, occupation_gaps, spin_square, EwaldStart, GammaUhfIntegrals, SpinGapReport,
 };
+use crate::xc_contract::add_to_column;
 use ferric_core::basis::{num_functions, BasisSet};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
@@ -1444,6 +1445,11 @@ pub(crate) struct LatticeAoHess<'a> {
     trans: Vec<[f64; 3]>,
 }
 
+/// The rows of a freshly allocated plane stack, in memory order.
+fn rows_mut<T, D: ndarray::Dimension>(a: &mut ndarray::Array<T, D>) -> &mut [T] {
+    a.as_slice_mut().expect("standard layout")
+}
+
 impl<'a> LatticeAoHess<'a> {
     /// Image translations covering every point of `pts` (the energy path's
     /// rule).
@@ -1555,14 +1561,17 @@ impl<'a> LatticeAoHess<'a> {
         let mut buf = [0.0_f64; 15];
         let mut gbuf = [[0.0_f64; 15]; 3];
         let mut hbuf = [[0.0_f64; 15]; 9];
-        for (g, p) in pts.iter().enumerate() {
-            for &(s, c) in &live {
+        // Image shell outside, points inside: every row is written along its
+        // points, and each element still sums its images in `live` order.
+        for &(s, c) in &live {
+            let sh = &self.shells[s];
+            let n = num_functions(sh.l, sh.pure);
+            let o = self.offsets[s];
+            for (g, p) in pts.iter().enumerate() {
                 let (dx, dy, dz) = (p[0] - c[0], p[1] - c[1], p[2] - c[2]);
                 if dx * dx + dy * dy + dz * dz > self.ext[s] * self.ext[s] {
                     continue;
                 }
-                let sh = &self.shells[s];
-                let n = num_functions(sh.l, sh.pure);
                 buf.fill(0.0);
                 for row in gbuf.iter_mut() {
                     row.fill(0.0);
@@ -1571,14 +1580,14 @@ impl<'a> LatticeAoHess<'a> {
                     row.fill(0.0);
                 }
                 eval_shell_grad_hess(sh, dx, dy, dz, &mut buf[..n], &mut gbuf, &mut hbuf)?;
-                let o = self.offsets[s];
-                for i in 0..n {
-                    chi[(o + i, g)] += buf[i];
-                    for a in 0..3 {
-                        dchi[(a, o + i, g)] += gbuf[a][i];
-                        for b in 0..3 {
-                            ddchi[(a, b, o + i, g)] += hbuf[a * 3 + b][i];
-                        }
+                add_to_column(rows_mut(&mut chi), np, (o, g), 1.0, 1.0, &buf[..n]);
+                for a in 0..3 {
+                    let first = a * nbf + o;
+                    add_to_column(rows_mut(&mut dchi), np, (first, g), 1.0, 1.0, &gbuf[a][..n]);
+                    for b in 0..3 {
+                        let h = &hbuf[a * 3 + b][..n];
+                        let first = (a * 3 + b) * nbf + o;
+                        add_to_column(rows_mut(&mut ddchi), np, (first, g), 1.0, 1.0, h);
                     }
                 }
             }
@@ -1637,16 +1646,17 @@ impl LatticeAoHess<'_> {
         let mut buf = [0.0_f64; 15];
         let mut gbuf = [[0.0_f64; 15]; 3];
         let mut hbuf = [[0.0_f64; 15]; 9];
-        for (g, p) in pts.iter().enumerate() {
-            let o = anchors[g];
-            for &(s, c) in &live {
+        // Loop order as in `eval`.
+        for &(s, c) in &live {
+            let sh = &self.shells[s];
+            let n = num_functions(sh.l, sh.pure);
+            let off = self.offsets[s];
+            for (g, (p, o)) in pts.iter().zip(anchors).enumerate() {
                 let (dx, dy, dz) = (p[0] - c[0], p[1] - c[1], p[2] - c[2]);
                 if dx * dx + dy * dy + dz * dz > self.ext[s] * self.ext[s] {
                     continue;
                 }
                 let rel = [o[0] - c[0], o[1] - c[1], o[2] - c[2]];
-                let sh = &self.shells[s];
-                let n = num_functions(sh.l, sh.pure);
                 buf.fill(0.0);
                 for row in gbuf.iter_mut() {
                     row.fill(0.0);
@@ -1655,25 +1665,21 @@ impl LatticeAoHess<'_> {
                     row.fill(0.0);
                 }
                 eval_shell_grad_hess(sh, dx, dy, dz, &mut buf[..n], &mut gbuf, &mut hbuf)?;
-                let off = self.offsets[s];
-                for i in 0..n {
-                    let mu = off + i;
-                    chi[(mu, g)] += buf[i];
-                    for a in 0..3 {
-                        let da = gbuf[a][i];
-                        dchi[(a, mu, g)] += da;
-                        for b in 0..3 {
-                            m1[(a, b, mu, g)] += da * rel[b];
-                        }
+                add_to_column(rows_mut(&mut chi), np, (off, g), 1.0, 1.0, &buf[..n]);
+                for a in 0..3 {
+                    let da = &gbuf[a][..n];
+                    let first = a * nbf + off;
+                    add_to_column(rows_mut(&mut dchi), np, (first, g), 1.0, 1.0, da);
+                    for b in 0..3 {
+                        let first = (a * 3 + b) * nbf + off;
+                        add_to_column(rows_mut(&mut m1), np, (first, g), 1.0, rel[b], da);
                     }
-                    if let Some(m2) = m2.as_mut() {
-                        for k in 0..3 {
-                            for a in 0..3 {
-                                let h = hbuf[k * 3 + a][i];
-                                for b in 0..3 {
-                                    m2[(3 * k + a, b, mu, g)] += h * rel[b];
-                                }
-                            }
+                }
+                if let Some(m2) = m2.as_mut() {
+                    for (ka, h) in hbuf.iter().enumerate() {
+                        for b in 0..3 {
+                            let first = (ka * 3 + b) * nbf + off;
+                            add_to_column(rows_mut(m2), np, (first, g), 1.0, rel[b], &h[..n]);
                         }
                     }
                 }
@@ -1773,15 +1779,16 @@ impl LatticeAoHess<'_> {
         let mut buf = [0.0_f64; 15];
         let mut gbuf = [[0.0_f64; 15]; 3];
         let mut hbuf = [[0.0_f64; 15]; 9];
-        for (g, p) in pts.iter().enumerate() {
-            for &(s, c, il) in &live {
-                let ph = &table[il];
+        // Loop order as in `eval`.
+        for &(s, c, il) in &live {
+            let sh = &self.shells[s];
+            let n = num_functions(sh.l, sh.pure);
+            let o = self.offsets[s];
+            for (g, p) in pts.iter().enumerate() {
                 let (dx, dy, dz) = (p[0] - c[0], p[1] - c[1], p[2] - c[2]);
                 if dx * dx + dy * dy + dz * dz > self.ext[s] * self.ext[s] {
                     continue;
                 }
-                let sh = &self.shells[s];
-                let n = num_functions(sh.l, sh.pure);
                 buf.fill(0.0);
                 for row in gbuf.iter_mut() {
                     row.fill(0.0);
@@ -1794,17 +1801,18 @@ impl LatticeAoHess<'_> {
                 } else {
                     eval_shell_and_grad(sh, dx, dy, dz, &mut buf[..n], &mut gbuf)?;
                 }
-                let o = self.offsets[s];
-                for (k, f) in ph.iter().enumerate() {
-                    for i in 0..n {
-                        chi[k][(o + i, g)] += *f * buf[i];
-                        for a in 0..3 {
-                            dchi[k][(a, o + i, g)] += *f * gbuf[a][i];
-                            if hess {
-                                for b in 0..3 {
-                                    ddchi[k][(a, b, o + i, g)] += *f * hbuf[a * 3 + b][i];
-                                }
-                            }
+                for (k, f) in table[il].iter().enumerate() {
+                    add_to_column(rows_mut(&mut chi[k]), np, (o, g), *f, 1.0, &buf[..n]);
+                    for a in 0..3 {
+                        let first = a * nbf + o;
+                        let da = &gbuf[a][..n];
+                        add_to_column(rows_mut(&mut dchi[k]), np, (first, g), *f, 1.0, da);
+                    }
+                    if hess {
+                        for (ab, h) in hbuf.iter().enumerate() {
+                            let first = ab * nbf + o;
+                            let rows = rows_mut(&mut ddchi[k]);
+                            add_to_column(rows, np, (first, g), *f, 1.0, &h[..n]);
                         }
                     }
                 }
@@ -1904,16 +1912,17 @@ impl LatticeAoHess<'_> {
         let mut buf = [0.0_f64; 15];
         let mut gbuf = [[0.0_f64; 15]; 3];
         let mut hbuf = [[0.0_f64; 15]; 9];
-        for (g, p) in pts.iter().enumerate() {
-            let o = anchors[g];
-            for &(s, c, il) in &live {
+        // Loop order as in `eval`.
+        for &(s, c, il) in &live {
+            let sh = &self.shells[s];
+            let n = num_functions(sh.l, sh.pure);
+            let off = self.offsets[s];
+            for (g, (p, o)) in pts.iter().zip(anchors).enumerate() {
                 let (dx, dy, dz) = (p[0] - c[0], p[1] - c[1], p[2] - c[2]);
                 if dx * dx + dy * dy + dz * dz > self.ext[s] * self.ext[s] {
                     continue;
                 }
                 let rel = [o[0] - c[0], o[1] - c[1], o[2] - c[2]];
-                let sh = &self.shells[s];
-                let n = num_functions(sh.l, sh.pure);
                 buf.fill(0.0);
                 for row in gbuf.iter_mut() {
                     row.fill(0.0);
@@ -1922,28 +1931,25 @@ impl LatticeAoHess<'_> {
                     row.fill(0.0);
                 }
                 eval_shell_grad_hess(sh, dx, dy, dz, &mut buf[..n], &mut gbuf, &mut hbuf)?;
-                let off = self.offsets[s];
                 for (k, f) in table[il].iter().enumerate() {
-                    for i in 0..n {
-                        let mu = off + i;
-                        chi[k][(mu, g)] += *f * buf[i];
-                        for a in 0..3 {
-                            let da = gbuf[a][i];
-                            if hess {
-                                dchi[k][(a, mu, g)] += *f * da;
-                            }
-                            for b in 0..3 {
-                                m1[k][(a, b, mu, g)] += *f * (da * rel[b]);
-                            }
-                        }
+                    add_to_column(rows_mut(&mut chi[k]), np, (off, g), *f, 1.0, &buf[..n]);
+                    for a in 0..3 {
+                        let da = &gbuf[a][..n];
                         if hess {
-                            for kk in 0..3 {
-                                for a in 0..3 {
-                                    let h = hbuf[kk * 3 + a][i];
-                                    for b in 0..3 {
-                                        m2[k][(3 * kk + a, b, mu, g)] += *f * (h * rel[b]);
-                                    }
-                                }
+                            let first = a * nbf + off;
+                            add_to_column(rows_mut(&mut dchi[k]), np, (first, g), *f, 1.0, da);
+                        }
+                        for b in 0..3 {
+                            let first = (a * 3 + b) * nbf + off;
+                            add_to_column(rows_mut(&mut m1[k]), np, (first, g), *f, rel[b], da);
+                        }
+                    }
+                    if hess {
+                        for (ka, h) in hbuf.iter().enumerate() {
+                            for b in 0..3 {
+                                let first = (ka * 3 + b) * nbf + off;
+                                let rows = rows_mut(&mut m2[k]);
+                                add_to_column(rows, np, (first, g), *f, rel[b], &h[..n]);
                             }
                         }
                     }

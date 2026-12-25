@@ -239,12 +239,13 @@ use crate::kpts::KPointMesh;
 use crate::kroks::KRoScfResult;
 use crate::kuscf::KUScfResult;
 use crate::kxcgrad::{
-    add_vtau, chunk_density, chunk_tau, chunk_vxc, conj, hermitize, hybrid_madelung,
+    add_vtau, chunk_density, chunk_tau, chunk_vxc, force_opts, hermitize, hybrid_madelung,
     resolve_global_mgga, resolve_global_or_rsh, KRksGradConfig, KRksGradient, KXcGrid, KXcMutation,
     AO_PLANES, CHUNK_TARGET_BYTES, KS_REMEDY, MAX_CHUNK, MIN_CHUNK,
 };
 use crate::lattice::Cell;
 use crate::rsh::RshParams;
+use crate::xc_contract::{ao_force_pass, PointForce, SpinKernel};
 use ferric_core::linalg::max_or_nan;
 use ferric_core::FerricError;
 use ferric_dft::density_on_grid::UksDensityGrid;
@@ -252,7 +253,7 @@ use ferric_dft::grid::GridPoint;
 use ferric_dft::libxc::{xc_def_from_name_nspin, FunctionalFamily, XcDef};
 use ferric_dft::vxc::{above_density_floor, polarized_kernel, PolarizedKernel};
 use ferric_integrals::basis_bridge::PreparedBasis;
-use ndarray::{Array1, Array2, Array3, Axis};
+use ndarray::{Array1, Array2};
 use num_complex::Complex64 as C64;
 use rayon::prelude::*;
 
@@ -650,14 +651,6 @@ struct ChunkPol {
     weight: Array2<f64>,
 }
 
-/// One spin's gated kernel vectors on a chunk: `v_ρσ`, `c^σ_i` and `v_τσ`
-/// (zeros for LDA/GGA). Shared with the open-shell stress.
-pub(crate) struct SpinKernel {
-    pub(crate) vr: Vec<f64>,
-    pub(crate) c: Array2<f64>,
-    pub(crate) vt: Vec<f64>,
-}
-
 /// Which gradient feeds the `v_σαβ` cross term of `c^σ`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cross {
@@ -791,68 +784,6 @@ fn force_passes<'b>(
     }
 }
 
-/// Switches of the force contraction (production values unless a mutant).
-struct ForceOpts {
-    use_gga: bool,
-    tau_term: bool,
-    hessian: bool,
-    pref: f64,
-    tau_pref: f64,
-    kscale: f64,
-}
-
-/// One spin's AO-motion term `a[g, A, j]` (module doc, spin-resolved X1 plus
-/// the tau term), added to `a_pt`.
-fn ao_force_pass(
-    dm: &[Array2<C64>],
-    sk: &SpinKernel,
-    fb: &BlochAoHess,
-    w: &[f64],
-    aoat: &[usize],
-    o: &ForceOpts,
-    a_pt: &mut Array3<f64>,
-) {
-    let nbf = dm[0].nrows();
-    let np = w.len();
-    for (k, dk) in dm.iter().enumerate() {
-        let p = dk.dot(&conj(&fb.chi[k]));
-        let md: Option<[Array2<C64>; 3]> = (o.use_gga || o.tau_term).then(|| {
-            std::array::from_fn(|i| dk.dot(&conj(&fb.dchi[k].index_axis(Axis(0), i).to_owned())))
-        });
-        for g in 0..np {
-            let wg = o.pref * w[g] * o.kscale;
-            let wt = o.tau_pref * w[g] * o.kscale * sk.vt[g];
-            for mu in 0..nbf {
-                let at = aoat[mu];
-                let pm = p[(mu, g)];
-                for j in 0..3 {
-                    let dj = fb.dchi[k][(j, mu, g)];
-                    let mut t = dj * pm * sk.vr[g];
-                    if let (Some(md), true) = (md.as_ref(), o.use_gga) {
-                        for i in 0..3 {
-                            let mut inner = dj * md[i][(mu, g)];
-                            if o.hessian {
-                                inner += fb.ddchi[k][(j, i, mu, g)] * pm;
-                            }
-                            t += inner * sk.c[(i, g)];
-                        }
-                    }
-                    a_pt[(g, at, j)] += wg * t.re;
-                    // dτ_σ/dR_{A,j} = −(1/N_k) Re Σ_{μ∈A,i} ∂_i∂_jφ_μ md^{σ,i}_μ:
-                    // the ½ of τ cancels the μ↔ν doubling (prefactor `pref/2`).
-                    if let (Some(md), true) = (md.as_ref(), o.tau_term) {
-                        let mut tt = C64::new(0.0, 0.0);
-                        for i in 0..3 {
-                            tt += fb.ddchi[k][(j, i, mu, g)] * md[i][(mu, g)];
-                        }
-                        a_pt[(g, at, j)] += wt * tt.re;
-                    }
-                }
-            }
-        }
-    }
-}
-
 impl KUXcResponse for GridXcPol<'_> {
     fn evaluate(
         &self,
@@ -920,27 +851,7 @@ impl KUXcResponse for GridXcPol<'_> {
             per_chunk.saturating_mul(par),
         )?;
         let chunks = LatticeAoHess::chunks(&points, chunk_points);
-        let pref = if mutation == Some(KXcMutation::WrongFactor) {
-            -1.0
-        } else {
-            -2.0
-        };
-        let opts = ForceOpts {
-            use_gga: self.gga && mutation != Some(KXcMutation::NoGga),
-            tau_term: self.mgga && mutation != Some(KXcMutation::TauNoAo),
-            hessian: mutation != Some(KXcMutation::NoHessian),
-            pref,
-            tau_pref: if mutation == Some(KXcMutation::TauDoubled) {
-                pref
-            } else {
-                0.5 * pref
-            },
-            kscale: if mutation == Some(KXcMutation::NoInvNk) {
-                1.0
-            } else {
-                1.0 / nk as f64
-            },
-        };
+        let opts = force_opts(mutation, self.gga, self.mgga, nk);
         let alt_phase = match mutation {
             Some(KXcMutation::NoPhase) => Some(BlochPhase::None),
             Some(KXcMutation::ConjPhase) => Some(BlochPhase::Conj),
@@ -1025,10 +936,10 @@ impl KUXcResponse for GridXcPol<'_> {
                 .map(|ph| ev.eval_bloch(&xyz, &self.kpts, ph, self.gga))
                 .transpose()?;
             let fb: &BlochAoHess = alt.as_ref().unwrap_or(&bl);
-            let mut a_pt = Array3::<f64>::zeros((np, natoms, 3));
+            let mut a_pt = PointForce::zeros(&self.aoat, natoms, np, false);
             if mutation != Some(KXcMutation::NoAo) {
                 for (dm, sk) in &passes {
-                    ao_force_pass(dm, sk, fb, &wts, &self.aoat, &opts, &mut a_pt);
+                    ao_force_pass(dm, sk, fb, &wts, &opts, &mut a_pt);
                 }
             }
             let mut ao = Array2::<f64>::zeros((natoms, 3));
@@ -1039,7 +950,7 @@ impl KUXcResponse for GridXcPol<'_> {
                 let mut tot = [0.0_f64; 3];
                 for at in 0..natoms {
                     for j in 0..3 {
-                        let val = a_pt[(g, at, j)];
+                        let val = a_pt.total[(at, j, g)];
                         ao[(at, j)] += val;
                         tot[j] += val;
                         if let Some(dw) = dweight.as_ref() {
