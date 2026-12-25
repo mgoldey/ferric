@@ -6,7 +6,7 @@
 //! real compression, because the virtual space is the large index.
 //!
 //! Structurally this mirrors [`ferric_mp2::dlpno_mp2`] exactly: build the
-//! per-pair PNO transform from [`ferric_mp2::local_pno::build_pno_transforms`],
+//! per-pair PNO transform from [`ferric_mo::local_pno::build_pno_transforms`],
 //! **semicanonicalize** it, rotate the pair's blocks in, evaluate. MP2 is the
 //! reference implementation for a reason — it validated this whole construction
 //! where the amplitudes needed no prior correlated calculation.
@@ -76,8 +76,8 @@
 
 use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::FerricError;
-use ferric_mp2::local_pno::{build_pno_transforms, PnoPair, PnoTransforms};
-use ferric_mp2::pair_domains::{PairDomains, PairIndex};
+use ferric_mo::local_pno::{build_pno_transforms, PnoPair, PnoTransforms};
+use ferric_mo::pair_domains::{PairDomains, PairIndex};
 use ndarray::{Array2, Array4};
 
 /// The semicanonical PNO virtual basis of a single occupied pair `(i,j)`.
@@ -479,7 +479,7 @@ pub fn dense_ccsd_energy(tau: &Array4<f64>, ovov: &Array4<f64>) -> Result<f64, F
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferric_mp2::pair_domains::{build_pair_domains, complete_pair_domains};
+    use ferric_mo::pair_domains::{build_pair_domains, complete_pair_domains};
     use ndarray::Array2 as Arr2;
 
     // ---------------------------------------------------------------------

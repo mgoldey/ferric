@@ -186,7 +186,7 @@ pub(crate) fn ordered_task_sum(
     dim: (usize, usize),
     task: impl Fn(usize, &mut Array2<f64>) + Sync,
 ) -> Array2<f64> {
-    let _charge = crate::rimp2::charge_mo_side_soft(
+    let _charge = ferric_mo::ov_store::charge_mo_side_soft(
         label,
         n_tasks
             .saturating_mul(dim.0)
@@ -228,7 +228,7 @@ pub(crate) fn charge_pair_scratch(
     label: &str,
     nvir: usize,
 ) -> ferric_core::memory::pool::Reservation {
-    crate::rimp2::charge_mo_side_soft(
+    ferric_mo::ov_store::charge_mo_side_soft(
         label,
         rayon::current_num_threads()
             .saturating_mul(nvir)

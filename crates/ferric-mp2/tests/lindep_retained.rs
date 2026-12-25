@@ -10,6 +10,7 @@ mod lindep_common;
 
 use ferric_core::orbitals::retained_mo_count;
 use ferric_core::parallel::ParallelContext;
+use ferric_mo::intermediates::compute_rpa_intermediates;
 use ferric_mp2::cpks_polar::{
     analytic_alpha_relaxed, dynamic_cphf_alpha_iw, mp2_polarizability_analytic_hf,
 };
@@ -22,7 +23,7 @@ use ferric_mp2::lmp2_amplitude::{amplitude_lmp2, AmplitudeLmp2Config};
 use ferric_mp2::oo_rimp2::{oo_ri_mp2, OoRiMp2Config};
 use ferric_mp2::oo_rimp2_gradient::oo_ri_mp2_gradient;
 use ferric_mp2::opmp3_reference::opmp3_reference;
-use ferric_mp2::rimp2::{compute_rpa_intermediates, ri_mp2, RiMp2Config};
+use ferric_mp2::rimp2::{ri_mp2, RiMp2Config};
 use ferric_mp2::u_oo_rimp2::{u_oo_ri_mp2, UOoRiMp2Config};
 use ferric_mp2::u_rimp2::u_ri_mp2;
 use ferric_mp2::u_rimp2_gradient::u_rimp2_gradient_analytical;

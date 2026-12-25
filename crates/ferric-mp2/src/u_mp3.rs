@@ -74,7 +74,6 @@
 //! large allocation, and the peak it checks is the one it charges to the
 //! shared pool ([`u_mp3_plan`]).
 
-use crate::ao_eri::AoEri;
 use crate::exact_mo::{mo_pass_elems, mo_setup_elems, mo_store_dims, ExactIntegrals, MO_LABELS};
 use crate::opmp3::{WChannels, WMatrices};
 use crate::opmp3_reference::occupations;
@@ -90,6 +89,7 @@ use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mo::ao_eri::AoEri;
 use ferric_scf::{PreparedAux, ScfResult, Spin};
 use ferric_tensors::contract::panels::{form_rows, gemm_acc};
 use ferric_tensors::contract::rings::{last_first, strict_slab, Fixed, SlabPanel, StrictPanel};
@@ -1651,7 +1651,7 @@ impl<'a> Inputs<'a> {
         let job = self.job(output);
         let d = decide_run_beside(&job, job.name(), memory_budget_bytes, held)?;
         let peak = d.plan.peak_bytes();
-        let _charge = crate::rimp2::charge_mo_side(d.plan.label(), peak)?;
+        let _charge = ferric_mo::ov_store::charge_mo_side(d.plan.label(), peak)?;
         let tiers = job.tiers(d.widths, &d.tiers);
         let out = f(&mut self.run_at(job, d.widths, tiers)?)?;
         Ok((out, peak))
@@ -1821,7 +1821,7 @@ pub fn u_mp3_doubles(
         .saturating_mul(3 * 8);
     let budget = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
     ferric_core::memory::check_alloc("U-MP3 dense doubles", held, budget)?;
-    let charge = crate::rimp2::charge_mo_side("U-MP3 dense doubles", held)?;
+    let charge = ferric_mo::ov_store::charge_mo_side("U-MP3 dense doubles", held)?;
     let beside = (config.memory_budget_bytes, held);
     let ((ints, c1, c2), _) = inputs.planned(Output::W, beside, |run| {
         let (t1, _) = run.first_order()?;

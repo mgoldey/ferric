@@ -4,7 +4,7 @@
 //!
 //! This is the pair-screening half of DLPNO-CCSD, not the full method. It
 //! screens which occupied pairs `(i,j)` carry amplitudes, which attacks the same
-//! n_o-order factor that [`ferric_mp2::pair_domains`] attacks for LinLCCD(hh).
+//! n_o-order factor that [`ferric_mo::pair_domains`] attacks for LinLCCD(hh).
 //!
 //! It does not yet rotate the t1/t2 amplitudes and all 59 residual
 //! contractions into a per-pair PNO virtual basis. That is the other half, and it
@@ -29,7 +29,7 @@
 //! `pair_mask_is_identity_when_complete` pins that.
 
 use ferric_core::FerricError;
-use ferric_mp2::pair_domains::PairDomains;
+use ferric_mo::pair_domains::PairDomains;
 use ndarray::Array4;
 
 /// Zero out the amplitude blocks of occupied pairs that `domains` screened away.
@@ -96,7 +96,7 @@ pub fn pair_mask_retention(domains: &PairDomains) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferric_mp2::pair_domains::{build_pair_domains, complete_pair_domains};
+    use ferric_mo::pair_domains::{build_pair_domains, complete_pair_domains};
     use ndarray::{array, Array2};
 
     fn line_centers(nocc: usize, spacing: f64) -> Array2<f64> {

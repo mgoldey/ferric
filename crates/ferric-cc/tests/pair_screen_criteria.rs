@@ -25,9 +25,9 @@
 use ferric_cc::dlpno_ccsd::pair_mask_retention;
 use ferric_core::{basis, mol::Molecule, parallel::ParallelContext};
 use ferric_integrals::{basis_bridge::PreparedBasis, operator::Operator};
+use ferric_mo::boys::boys_localize;
 use ferric_mo::intermediates::compute_rpa_intermediates;
-use ferric_mp2::boys::boys_localize;
-use ferric_mp2::pair_domains::build_pair_domains;
+use ferric_mo::pair_domains::build_pair_domains;
 use ferric_mp2::pair_energy_screen::{build_pair_domains_by_energy, estimate_pair_energies};
 use ferric_scf::{
     rhf::{solve_rhf, RhfConfig},
@@ -118,7 +118,7 @@ fn try_prepare(label: &str, path: &str, bas: &str) -> Result<System, String> {
 
 /// Correlation energy from only the retained pairs — the quantity screening
 /// actually costs you.
-fn energy_from_retained(sys: &System, domains: &ferric_mp2::pair_domains::PairDomains) -> f64 {
+fn energy_from_retained(sys: &System, domains: &ferric_mo::pair_domains::PairDomains) -> f64 {
     let pe = estimate_pair_energies(
         sys.g.view(),
         &sys.eps,

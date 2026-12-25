@@ -38,7 +38,7 @@
 //! # The pair density is the closed-shell one
 //!
 //! PNOs diagonalize `T Tᵀ + Tᵀ T` of the spatial MP2 amplitudes of the pair
-//! ([`ferric_mp2::local_pno::pno_for_pair`]), so `t_cut_pno` means the same as
+//! ([`ferric_mo::local_pno::pno_for_pair`]), so `t_cut_pno` means the same as
 //! in the other local methods of the crate. The Jacobi denominators use the
 //! eigenvalues of `Qᵀ diag(ε_v) Q`; its diagonal alone is a measured 0.117 Ha
 //! error in the DLPNO-MP2 sibling.
@@ -53,10 +53,10 @@ use ferric_core::worker_width::{tile_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mo::local_pno::{check_t_cut_pno, pno_for_pair};
 use ferric_mo::ov_pairs::{ov_pair_blocks, OvPairBlocks};
+use ferric_mo::pair_domains::{complete_pair_domains, PairDomains, PairIndex};
 use ferric_mp2::local_memory::decide_local_stores;
-use ferric_mp2::local_pno::{check_t_cut_pno, pno_for_pair};
-use ferric_mp2::pair_domains::{complete_pair_domains, PairDomains, PairIndex};
 use ferric_scf::ScfResult;
 use ferric_tensors::store::{Tier, VecHistory};
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
@@ -547,7 +547,7 @@ pub fn dense_linlccd_hh(
 ///
 /// The dense column is computed over the SAME pair list, so the ratio isolates
 /// *virtual* truncation and does not silently credit the occupied pair screen —
-/// that is [`ferric_mp2::pair_domains`]'s separate claim.
+/// that is [`ferric_mo::pair_domains`]'s separate claim.
 ///
 /// [`Self::transform_flops`] is reported separately and deliberately: for the
 /// DLPNO-(T) sibling the per-pair transform cost **more** than the kernel it

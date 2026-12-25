@@ -37,11 +37,11 @@ use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ndarray::{Array2, ArrayView2};
 
-use crate::boys::{
+use crate::laplace_os::opposite_spin_range;
+use ferric_mo::boys::{
     boys_localize_checked, build_domains, build_pseudo_density_occ_sparse,
     build_pseudo_density_vir_sparse,
 };
-use crate::laplace_os::opposite_spin_range;
 
 /// Effective per-task memory budget for the quadrature-point closures.
 ///
@@ -808,7 +808,7 @@ impl LaplaceMp2 {
     /// E_OS = -Σ_ijab D (ia|jb)²,   E_SS = -Σ_ijab D (ia|jb) [(ia|jb) - (ib|ja)],
     /// ```
     /// and one pass of the occupied-pair loop
-    /// ([`crate::ov_pairs::ov_pair_blocks_only`]) serves every point: no
+    /// ([`ferric_mo::ov_pairs::ov_pair_blocks_only`]) serves every point: no
     /// weighted copy of `B(P|ia)` per point and no `(naux·nocc)²` exchange
     /// image. `B(P|ia)` lives where `[memory] storage` and the budget put it,
     /// with the same bits in every place.
@@ -850,7 +850,7 @@ impl LaplaceMp2 {
                 vir.iter().map(decay).collect()
             })
             .collect();
-        let job = crate::ov_pairs::OvPairBlocks {
+        let job = ferric_mo::ov_pairs::OvPairBlocks {
             label: "Laplace-MP2",
             obs,
             dfbs,
@@ -894,7 +894,7 @@ impl LaplaceMp2 {
             (os, ss)
         };
         let (mut e_os, mut e_ss) = (0.0, 0.0);
-        crate::ov_pairs::ov_pair_blocks_only(&job, pair_energies, |_, (os, ss)| {
+        ferric_mo::ov_pairs::ov_pair_blocks_only(&job, pair_energies, |_, (os, ss)| {
             e_os += os;
             e_ss += ss;
         })?;
@@ -1000,12 +1000,12 @@ impl LaplaceMp2 {
             "Laplace-MP2 in the AO basis (every point reads all of B(P|mn))",
             laplace_dressing_peak_bytes(naux, nbas),
         )?;
-        let _dressing_charge = crate::rimp2::charge_mo_side(
+        let _dressing_charge = ferric_mo::ov_store::charge_mo_side(
             "Laplace-MP2 AO dressing peak (b_ao + eri3 + metric)",
             laplace_dressing_peak_bytes(naux, nbas),
         )?;
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-        let v_inv_sqrt = crate::rimp2::cholesky_inverse_sqrt(&v2c)?;
+        let v_inv_sqrt = ferric_mo::metric::cholesky_inverse_sqrt(&v2c)?;
         let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
         let eri3_flat = eri3_ao.into_shape_with_order((naux, nbas * nbas)).unwrap();
         let b_flat_ao = dress_with_metric(&v_inv_sqrt, &eri3_flat.view());
@@ -1060,9 +1060,9 @@ impl LaplaceMp2 {
         // across quadrature points; only the diagonal τ-scaling depends on t.
         // The one AO→MO pass, undressed mode (b_ao is already dressed in the AO
         // basis): the same per-row GEMMs as `transform_3center_ov`, same bits.
-        let b_mo_flat = crate::mo_factors::mo_blocks_dense(
+        let b_mo_flat = ferric_mo::mo_factors::mo_blocks_dense(
             b_ao.view(),
-            &[crate::mo_factors::MoPair::new(&c_occ, &c_vir)],
+            &[ferric_mo::mo_factors::MoPair::new(&c_occ, &c_vir)],
         )
         .pop()
         .expect("one pair in, one block out");
@@ -1100,7 +1100,7 @@ impl LaplaceMp2 {
         // The None branch genuinely streams: nothing below reads this guard,
         // and the quadrature loop already makes progress at whatever
         // concurrency rayon supplies.
-        let _panel_charge = crate::rimp2::charge_mo_side_soft(
+        let _panel_charge = ferric_mo::ov_store::charge_mo_side_soft(
             "Laplace-MP2 AO per-worker quadrature panels",
             task_budget.saturating_mul(rayon::current_num_threads().max(1)),
         );
@@ -1361,12 +1361,12 @@ impl LaplaceMp2 {
             "Laplace-SOS-MP2 in the AO basis (every point reads all of B(P|mn))",
             laplace_dressing_peak_bytes(naux, nbas),
         )?;
-        let _dressing_charge = crate::rimp2::charge_mo_side(
+        let _dressing_charge = ferric_mo::ov_store::charge_mo_side(
             "Laplace-SOS-MP2 AO dressing peak (b_ao + eri3 + metric)",
             laplace_dressing_peak_bytes(naux, nbas),
         )?;
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-        let v_inv_sqrt = crate::rimp2::cholesky_inverse_sqrt(&v2c)?;
+        let v_inv_sqrt = ferric_mo::metric::cholesky_inverse_sqrt(&v2c)?;
         let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
         let eri3_flat = eri3_ao.into_shape_with_order((naux, nbas * nbas)).unwrap();
         let b_flat_ao = dress_with_metric(&v_inv_sqrt, &eri3_flat.view());
@@ -3044,14 +3044,14 @@ mod tests {
         let c_occ = c.slice(ndarray::s![.., ..nocc]).to_owned();
         let c_vir = c.slice(ndarray::s![.., nocc..]).to_owned();
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, &dfbs).unwrap();
-        let v_inv_sqrt = crate::rimp2::cholesky_inverse_sqrt(&v2c).unwrap();
-        let eri3_mo = crate::rimp2::eri3_mo_ov_blocked(
+        let v_inv_sqrt = ferric_mo::metric::cholesky_inverse_sqrt(&v2c).unwrap();
+        let eri3_mo = ferric_mo::mo_stream::eri3_mo_ov_blocked(
             op,
             &obs,
             &dfbs,
             &c_occ,
             &c_vir,
-            crate::rimp2::eri3_budget_bytes(None),
+            ferric_mo::mo_stream::eri3_budget_bytes(None),
         )
         .unwrap();
         let eri3_mo_flat = eri3_mo.into_shape_with_order((naux, nocc * nvir)).unwrap();
@@ -3119,14 +3119,14 @@ mod tests {
         let c_occ = c.slice(ndarray::s![.., ..nocc]).to_owned();
         let c_vir = c.slice(ndarray::s![.., nocc..]).to_owned();
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, &dfbs).unwrap();
-        let v_inv_sqrt = crate::rimp2::cholesky_inverse_sqrt(&v2c).unwrap();
-        let eri3_mo = crate::rimp2::eri3_mo_ov_blocked(
+        let v_inv_sqrt = ferric_mo::metric::cholesky_inverse_sqrt(&v2c).unwrap();
+        let eri3_mo = ferric_mo::mo_stream::eri3_mo_ov_blocked(
             op,
             &obs,
             &dfbs,
             &c_occ,
             &c_vir,
-            crate::rimp2::eri3_budget_bytes(None),
+            ferric_mo::mo_stream::eri3_budget_bytes(None),
         )
         .unwrap();
         let eri3_mo_flat = eri3_mo.into_shape_with_order((naux, nocc * nvir)).unwrap();

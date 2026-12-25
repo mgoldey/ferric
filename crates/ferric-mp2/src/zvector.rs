@@ -285,8 +285,8 @@ pub(crate) fn lagrangian_imat_timed(
     // worker of the loops below leave: those have no smaller tier, so they are
     // charged first, and the worker's room is handed to the loops in turn.
     let (x_bytes, one_worker) = lagrangian_floor_bytes(inter, &orb);
-    let _x_charge = crate::rimp2::charge_mo_side("MP2 Lagrangian x_ov", x_bytes)?;
-    let worker_room = crate::rimp2::charge_mo_side("MP2 Lagrangian worker", one_worker)?;
+    let _x_charge = ferric_mo::ov_store::charge_mo_side("MP2 Lagrangian x_ov", x_bytes)?;
+    let worker_room = ferric_mo::ov_store::charge_mo_side("MP2 Lagrangian worker", one_worker)?;
     let (source, mut placed) = crate::oo_rimp2::BFullSource::build_with_b_full(
         (prep, dfbs, op),
         metric,

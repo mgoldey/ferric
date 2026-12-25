@@ -871,7 +871,7 @@ fn u_term_parts(
     // The per-spin energy weights, held to the RI response at the end.
     let naux = amps.inter_a.naux;
     let ov = |o: &OrbitalSpace| o.nocc * o.nvir;
-    let _x_charge = crate::rimp2::charge_mo_side(
+    let _x_charge = ferric_mo::ov_store::charge_mo_side(
         "U-RI-MP2 gradient x^α/x^β",
         naux.saturating_mul(ov(&spins[0].orb) + ov(&spins[1].orb))
             .saturating_mul(8),

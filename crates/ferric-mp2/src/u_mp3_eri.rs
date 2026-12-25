@@ -9,17 +9,17 @@
 //! - **RI**: `(pq|rs) = Σ_P B^P_pq B^P_rs` with `B = L⁻¹ (P|pq)`: `B_oo` and
 //!   `B_ov` in memory, `B_vv` as [`Panels`] of aux rows (in memory, on disk,
 //!   or recomputed from the AO integrals on every read).
-//! - **Exact**: the AO tensor as a store ([`crate::ao_eri`]), transformed one
+//! - **Exact**: the AO tensor as a store ([`ferric_mo::ao_eri`]), transformed one
 //!   index at a time ([`crate::exact_mo`]). The blocks with at most two virtuals
 //!   are stores of their own, and `(ac|bd)` is formed in panels of `a`.
 
 use crate::exact_mo::ExactIntegrals;
-use crate::mo_factors::MoPair;
-use crate::panel_contract::{dressed_blocks_from, dressed_factor_panels_built, AoRows};
 use crate::third_order::{ring_grid, Widths};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mo::mo_factors::MoPair;
+use ferric_mo::panel_contract::{dressed_blocks_from, dressed_factor_panels_built, AoRows};
 use ferric_tensors::contract::ladder::VvSource;
 use ferric_tensors::contract::panels::gemm_acc;
 use ferric_tensors::grid::{Grid, MIN_FREE_EXTENT};
@@ -112,7 +112,7 @@ impl<'a> Integrals<'a> {
         vv: &[Residency],
     ) -> Result<Self, FerricError> {
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, aux)?;
-        let m = Rc::new(crate::rimp2::cholesky_inverse_sqrt(&v2c)?);
+        let m = Rc::new(ferric_mo::metric::cholesky_inverse_sqrt(&v2c)?);
         drop(v2c);
         // One set of AO rows feeds every factor: a recomputed one keeps it.
         let recompute = vv.iter().any(|r| r.tier == Tier::Recompute);

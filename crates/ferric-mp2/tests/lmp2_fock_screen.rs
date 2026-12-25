@@ -183,9 +183,9 @@ fn pattern_energy(rg: &ferric_mp2::ragged::Ragged, f_oo: &ndarray::Array2<f64>) 
 /// restricted to the candidates.
 #[test]
 fn fock_screen_pattern_is_independent_of_the_schwarz_prefilter() {
+    use ferric_mo::metric::metric_inverse_sqrt;
     use ferric_mp2::lmp2_amplitude::{assemble_basis, assemble_ragged_direct_aux, build_vvhv};
     use ferric_mp2::ragged::{pair_blocks_screened, Ragged};
-    use ferric_mp2::rimp2::metric_inverse_sqrt;
     let su = setup("alkane_8.xyz");
     let op = Operator::coulomb();
     let kappa = 1.0;

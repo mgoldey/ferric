@@ -146,8 +146,8 @@ pub(crate) struct PyBoysResult {
     pub(crate) newton_iters: usize,
 }
 
-impl From<ferric_mp2::boys::BoysResult> for PyBoysResult {
-    fn from(res: ferric_mp2::boys::BoysResult) -> Self {
+impl From<ferric_mo::boys::BoysResult> for PyBoysResult {
+    fn from(res: ferric_mo::boys::BoysResult) -> Self {
         Self {
             c_loc_data: res.c_loc,
             centers_data: res.centers,
@@ -219,7 +219,7 @@ pub(crate) fn boys_localize(
     max_iter: usize,
 ) -> PyResult<PyBoysResult> {
     let (c, dip) = boys_inputs(mol, basis_set, &c_orbs)?;
-    Ok(ferric_mp2::boys::boys_localize(&c, &dip, max_iter).into())
+    Ok(ferric_mo::boys::boys_localize(&c, &dip, max_iter).into())
 }
 
 /// `boys_localize` that finishes stalled sweeps and never returns
@@ -245,8 +245,8 @@ pub(crate) fn boys_localize_with(
     step_tol: Option<f64>,
     newton_iters: Option<usize>,
 ) -> PyResult<PyBoysResult> {
-    let production = ferric_mp2::boys::LAMBDA_BOYS_SOLVER;
-    let solver = ferric_mp2::boys::LambdaBoysSolver {
+    let production = ferric_mo::boys::LAMBDA_BOYS_SOLVER;
+    let solver = ferric_mo::boys::LambdaBoysSolver {
         grad_tol: grad_tol.unwrap_or(production.grad_tol),
         step_tol: step_tol.unwrap_or(production.step_tol),
         newton_iters: newton_iters.unwrap_or(production.newton_iters),
@@ -260,8 +260,7 @@ pub(crate) fn boys_localize_with(
         }
     }
     let (c, dip) = boys_inputs(mol, basis_set, &c_orbs)?;
-    let res =
-        ferric_mp2::boys::boys_localize_with(&c, &dip, max_iter, &solver).map_err(make_err)?;
+    let res = ferric_mo::boys::boys_localize_with(&c, &dip, max_iter, &solver).map_err(make_err)?;
     Ok(res.into())
 }
 

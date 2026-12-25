@@ -31,7 +31,6 @@ use crate::oo_rimp2::{
     semicanonical_rotation, split_b_full, OoRiMp2AoTensors,
 };
 use crate::orbital_gradient_gemm::GradientB;
-use crate::orbital_rotation::cayley_rotation;
 use crate::u_rimp2::{
     build_u_mp2_density, compute_u_mp2_amplitudes, compute_u_mp2_orbital_gradient_timed,
     UMp2Amplitudes, URiMp2Components,
@@ -45,6 +44,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
+use ferric_mo::orbital_rotation::cayley_rotation;
 use ferric_scf::direct_j::DirectJ;
 use ferric_scf::direct_k::DirectK;
 use ferric_scf::fock::{JBuilder, KBuilder};
@@ -440,11 +440,11 @@ fn u_oo_source_budget(
     )
     .saturating_mul(8);
     let beside = point.saturating_add(kernel.max(point));
-    let left = crate::mo_factors::ao_source_budget_beside(budget, beside, naux, ov);
+    let left = ferric_mo::mo_factors::ao_source_budget_beside(budget, beside, naux, ov);
     let nmo = sp.nocc_total_a + sp.nvir_a;
     let b_stage = point.saturating_add(u_gradient_b_bytes(naux, sp));
     let b_full = split_b_full((naux, nao, nmo), b_stage, budget).source_budget;
-    let usable = crate::mo_factors::usable_source_budget(left.min(b_full), (naux, nao), budget);
+    let usable = ferric_mo::mo_factors::usable_source_budget(left.min(b_full), (naux, nao), budget);
     Ok(match ferric_core::memory::pool::global_available_bytes() {
         Some(free) => usable.min(free.saturating_sub(u_oo_beside_bytes(naux, sp)?)),
         None => usable,
@@ -809,12 +809,13 @@ fn u_gradient_solver_frame(
             crate::u_rimp2::u_gradient_intermediate_elems(naux, nocc_a, nvir_a, nocc_b, nvir_b)
                 .saturating_mul(8);
         jk.make_room(kernel);
-        let _b_charge = crate::rimp2::charge_mo_side("U-OO-RI-MP2 gradient B blocks", b_bytes)?;
+        let _b_charge =
+            ferric_mo::ov_store::charge_mo_side("U-OO-RI-MP2 gradient B blocks", b_bytes)?;
         // The J/K builders are live too.
         let charged = u_point_bytes(naux, sp)
             .saturating_add(b_bytes)
             .saturating_add(ao.source_bytes());
-        let budget_bytes = crate::mo_factors::budget_in_pool(budget_bytes, charged);
+        let budget_bytes = ferric_mo::mo_factors::budget_in_pool(budget_bytes, charged);
         // One spin's `b_full` at a time, placed beside the point and both
         // spins' blocks. The amplitudes and the blocks passed their own
         // checks: `b_full` takes its smallest form, not a refusal, when they
@@ -831,7 +832,7 @@ fn u_gradient_solver_frame(
         let ba = spin_b(&p.c_a_sc, nocc_a, nvir_a, nocc_total_a)?;
         let bb = spin_b(&p.c_b_sc, nocc_b, nvir_b, nocc_total_b)?;
         acc.stop(tok);
-        let _grad_charge = crate::rimp2::charge_mo_side(
+        let _grad_charge = ferric_mo::ov_store::charge_mo_side(
             "U-OO-RI-MP2 gradient intermediates (ooov + Γ)",
             kernel.saturating_sub(b_bytes),
         )?;
@@ -1077,7 +1078,7 @@ pub fn u_oo_ri_mp2(
     let beside = u_oo_beside_bytes(naux, &sp)?;
     ferric_scf::incore_jk::make_room(bounds, u_oo_least_bytes(naux, nbas, &sp)?);
     let source_budget = u_oo_source_budget((naux, nbas), &sp, budget_bytes)?;
-    let room = crate::rimp2::charge_mo_side("U-OO-RI-MP2 amplitudes and gradient", beside)?;
+    let room = ferric_mo::ov_store::charge_mo_side("U-OO-RI-MP2 amplitudes and gradient", beside)?;
     let ao = OoRiMp2AoTensors::build_with_budget(obs, dfbs, op, source_budget)?;
     let jk = UOoJk::for_reference(&ctx, mol, obs, bounds, uhf, budget_bytes)?;
     drop(room);

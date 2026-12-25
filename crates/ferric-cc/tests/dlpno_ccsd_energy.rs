@@ -13,8 +13,8 @@ use ferric_cc::dlpno_ccsd::{apply_pair_mask, pair_mask_retention};
 use ferric_cc::{ccsd_closed_shell::ccsd_closed_shell, CcConfig};
 use ferric_core::{basis, mol::Molecule, parallel::ParallelContext};
 use ferric_integrals::{basis_bridge::PreparedBasis, operator::Operator};
-use ferric_mp2::boys::boys_localize;
-use ferric_mp2::pair_domains::{build_pair_domains, complete_pair_domains, PairDomains};
+use ferric_mo::boys::boys_localize;
+use ferric_mo::pair_domains::{build_pair_domains, complete_pair_domains, PairDomains};
 use ferric_scf::{
     rhf::{solve_rhf, RhfConfig},
     screening::SchwarzBounds,

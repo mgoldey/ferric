@@ -21,7 +21,7 @@
 //! [`ri_mp2_spin_components_any`] are doubles only. A UHF reference has no such
 //! term, and a Kohn-Sham one (UKS, ROKS) gets none.
 
-use crate::rimp2::{compute_rpa_intermediates_spin, RiMp2Config, RpaIntermediates, SpinOv};
+use crate::rimp2::RiMp2Config;
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::OrbitalSpaces;
 use ferric_core::timing::PhaseAccumulator;
@@ -29,6 +29,7 @@ use ferric_core::worker_width::{ordered_waves, slab_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mo::intermediates::{compute_rpa_intermediates_spin, RpaIntermediates, SpinOv};
 use ferric_scf::singles::{rohf_singles_energy, SinglesEnergy};
 use ferric_scf::{PreparedAux, ScfResult, Spin};
 use ferric_tensors::store::{Panels, Residency};
@@ -298,7 +299,7 @@ fn u_energy_aux_major(
         no_b,
         nv_b,
         0,
-        crate::rimp2::eri3_budget_bytes(config.memory_budget_bytes),
+        ferric_mo::mo_stream::eri3_budget_bytes(config.memory_budget_bytes),
     )?;
 
     let spaces = scf.orbital_spaces(mol, config.frozen_core)?;
@@ -362,7 +363,7 @@ fn u_energy_aux_major(
     // current tree completes.
     let b_ov_bytes =
         |no: usize, nv: usize| naux.saturating_mul(no).saturating_mul(nv).saturating_mul(8);
-    let _both_spins_charge = crate::rimp2::charge_mo_side_soft(
+    let _both_spins_charge = ferric_mo::ov_store::charge_mo_side_soft(
         "U-RI-MP2 b_ov (alpha + beta)",
         b_ov_bytes(no_a, nv_a).saturating_add(b_ov_bytes(no_b, nv_b)),
     );
@@ -371,9 +372,9 @@ fn u_energy_aux_major(
     // for the largest block only (the spin loops run one after another, so the
     // fan-outs do not coexist), at the width the loops run at: never more than
     // the admitted width, which the budget holds. SOFT, as before.
-    let _g_i_charge = crate::rimp2::charge_mo_side_soft(
+    let _g_i_charge = ferric_mo::ov_store::charge_mo_side_soft(
         "U-RI-MP2 g_i per-worker energy transient",
-        crate::rimp2::u_mo_side_worker_bytes(no_a, nv_a, no_b, nv_b)
+        ferric_mo::ov_store::u_mo_side_worker_bytes(no_a, nv_a, no_b, nv_b)
             .saturating_mul(width.run_width(U_G_I_WIDTH)),
     );
 
@@ -382,7 +383,7 @@ fn u_energy_aux_major(
     // compared against reality. Observational only, never an error.
     ferric_core::memory::warn_if_rss_over(
         "U-RI-MP2 spin intermediates built",
-        crate::rimp2::eri3_budget_bytes(config.memory_budget_bytes),
+        ferric_mo::mo_stream::eri3_budget_bytes(config.memory_budget_bytes),
         1.1,
     );
 
@@ -402,8 +403,8 @@ fn u_energy_aux_major(
 }
 
 /// The U-RI-MP2 `(e_aa, e_bb, e_ab)` from both spins' occupied-panel
-/// factors `B_σ(P|ia)` ([`crate::mo_factors::ov_panels`]), held where the
-/// memory plan puts them ([`crate::rimp2::OvStorePlan`]: memory, disk, or
+/// factors `B_σ(P|ia)` ([`ferric_mo::mo_factors::ov_panels`]), held where the
+/// memory plan puts them ([`ferric_mo::ov_store::OvStorePlan`]: memory, disk, or
 /// recomputed per panel). Where both fit beside one worker they come from ONE
 /// AO pass over ONE source (the aux-major route built a source and made a
 /// pass per spin), and the pair loop runs the aux-major GEMMs on them, so the
@@ -417,12 +418,13 @@ fn u_energy_stored(
     config: &RiMp2Config,
     (naux, no_a, nv_a, no_b, nv_b): (usize, usize, usize, usize, usize),
 ) -> Result<(f64, f64, f64), FerricError> {
-    use crate::rimp2::{OvSource, OvStorePlan, MO_STREAM_CHUNK};
-    let budget = crate::rimp2::eri3_budget_bytes(config.memory_budget_bytes);
+    use ferric_mo::mo_rows::MO_STREAM_CHUNK;
+    use ferric_mo::ov_store::{OvSource, OvStorePlan};
+    let budget = ferric_mo::mo_stream::eri3_budget_bytes(config.memory_budget_bytes);
     let (plan, source_budget) = OvStorePlan::decide_with(
         "U-RI-MP2",
         &[(naux, no_a, nv_a), (naux, no_b, nv_b)],
-        crate::rimp2::u_mo_side_worker_bytes(no_a, nv_a, no_b, nv_b),
+        ferric_mo::ov_store::u_mo_side_worker_bytes(no_a, nv_a, no_b, nv_b),
         budget,
     )?
     .beside_source(
@@ -476,15 +478,15 @@ pub fn both_spin_ov_blocks(
     spaces: &OrbitalSpaces,
 ) -> Result<[SpinOv; 2], FerricError> {
     Ok([
-        crate::rimp2::spin_ov_blocks(scf, spaces, true)?,
-        crate::rimp2::spin_ov_blocks(scf, spaces, false)?,
+        ferric_mo::intermediates::spin_ov_blocks(scf, spaces, true)?,
+        ferric_mo::intermediates::spin_ov_blocks(scf, spaces, false)?,
     ])
 }
 
 /// `B_σ(P|ia)` of both spins under `op` in occupied panels
-/// ([`crate::mo_factors::ov_panels`]), Coulomb-fitted: one metric
+/// ([`ferric_mo::mo_factors::ov_panels`]), Coulomb-fitted: one metric
 /// factorization (at `metric_budget` bytes) and one AO source (built at
-/// `source_budget` under the storage policy, [`crate::mo_factors::ao_source`]) for the two spins, and one AO pass where both are stored
+/// `source_budget` under the storage policy, [`ferric_mo::mo_factors::ao_source`]) for the two spins, and one AO pass where both are stored
 /// whole. The source and the metric factor are freed on return unless a factor
 /// is recomputed, which keeps them for its producer.
 pub fn u_ov_panels<'p>(
@@ -495,17 +497,21 @@ pub fn u_ov_panels<'p>(
     metric_budget: usize,
     what: &str,
 ) -> Result<[Panels<'p>; 2], FerricError> {
-    use crate::mo_factors::{dressed_mo_blocks_into, ov_panels_by, MoPair};
-    let (src_op, m) =
-        crate::omega_ri::fit_dressing(&crate::rimp2::RiFit::Coulomb, op, dfbs, metric_budget)?;
-    let src = crate::mo_factors::ao_source(src_op, obs, dfbs, source_budget)?;
+    use ferric_mo::mo_factors::{dressed_mo_blocks_into, ov_panels_by, MoPair};
+    let (src_op, m) = ferric_mo::omega_ri::fit_dressing(
+        &ferric_mo::omega_ri::RiFit::Coulomb,
+        op,
+        dfbs,
+        metric_budget,
+    )?;
+    let src = ferric_mo::mo_factors::ao_source(src_op, obs, dfbs, source_budget)?;
     let naux = m.nrows();
     let held = std::rc::Rc::new((std::cell::RefCell::new(src), m));
     let both = ov_panels_by(
         move |pairs: &[MoPair<'_>], out: Vec<ndarray::ArrayViewMut2<'_, f64>>| {
             let (src, m) = &*held;
             let mut src = src.borrow_mut();
-            dressed_mo_blocks_into(&mut src, m, pairs, crate::rimp2::MO_STREAM_CHUNK, out)
+            dressed_mo_blocks_into(&mut src, m, pairs, ferric_mo::mo_rows::MO_STREAM_CHUNK, out)
         },
         naux,
         &[
@@ -521,7 +527,7 @@ pub fn u_ov_panels<'p>(
 }
 
 /// One spin's `B(P|ia)` in occupied panels, and the factor entering with `−1`
-/// when the interaction is signed ([`crate::rimp2::SignedBOv`]).
+/// when the interaction is signed ([`ferric_mo::pair_blocks::SignedBOv`]).
 pub struct SpinPanels<'b, 'p> {
     /// Factor entering with `+1`.
     pub pos: &'b mut Panels<'p>,
@@ -536,7 +542,7 @@ pub struct SpinPanels<'b, 'p> {
 /// `chans` give each spin's shape and energies; their `b` is not read.
 ///
 /// The pair arithmetic is [`u_ri_mp2_from_parts`]' on the blocks of
-/// [`crate::mo_factors::ov_pair_loop_signed`].
+/// [`ferric_mo::mo_factors::ov_pair_loop_signed`].
 pub fn u_pair_energies_from_panels<'p>(
     mut a: SpinPanels<'_, 'p>,
     mut b: SpinPanels<'_, 'p>,
@@ -563,7 +569,7 @@ fn same_spin_from_panels(
     wave: usize,
     direct: bool,
 ) -> Result<(f64, f64), FerricError> {
-    use crate::mo_factors::{ov_pair_loop_signed, PairFactors};
+    use ferric_mo::mo_factors::{ov_pair_loop_signed, PairFactors};
     let dims = (c.nocc, c.nvir, c.first_occ, c.nocc_total);
     let mut parts: Vec<f64> = Vec::with_capacity(c.nocc);
     let mut partials = Vec::new();
@@ -601,7 +607,7 @@ fn opposite_spin_from_panels<'p>(
     (ch_a, ch_b): (SpinChannel, SpinChannel),
     wave: usize,
 ) -> Result<f64, FerricError> {
-    use crate::mo_factors::{ov_pair_loop_signed, PairFactors};
+    use ferric_mo::mo_factors::{ov_pair_loop_signed, PairFactors};
     let neg = match (a.neg, b.neg) {
         (Some(na), Some(nb)) => Some(PairFactors {
             left: na,
@@ -696,7 +702,7 @@ pub fn ri_mp2_spin_components_any(
             op,
             scf,
             config,
-            &crate::rimp2::RiFit::Coulomb,
+            &ferric_mo::omega_ri::RiFit::Coulomb,
         );
     }
     if config.kappa.is_some() {
@@ -843,7 +849,7 @@ pub fn compute_u_mp2_amplitudes(
         no_b,
         nv_b,
         3,
-        crate::rimp2::eri3_budget_bytes(config.memory_budget_bytes),
+        ferric_mo::mo_stream::eri3_budget_bytes(config.memory_budget_bytes),
     )?;
 
     // DEBIT the shared pool for everything this function's RESULT will hold:
@@ -914,7 +920,7 @@ pub fn compute_u_mp2_amplitudes(
     // not yet built. Observational only, never an error.
     ferric_core::memory::warn_if_rss_over(
         "U-MP2 spin intermediates built",
-        crate::rimp2::eri3_budget_bytes(config.memory_budget_bytes),
+        ferric_mo::mo_stream::eri3_budget_bytes(config.memory_budget_bytes),
         1.1,
     );
 
@@ -928,7 +934,7 @@ pub fn compute_u_mp2_amplitudes(
     // amplitude byte is allocated. Both halves of that placement matter: any
     // earlier and it would refuse the AO tensor it does not overlap with; any
     // later and it would be observing an OOM rather than preventing one.
-    let amplitudes_charge = crate::rimp2::charge_mo_side(
+    let amplitudes_charge = ferric_mo::ov_store::charge_mo_side(
         "U-MP2 amplitudes t_aa + t_bb + t_ab",
         t_bytes(no_a, no_a, nv_a, nv_a)
             .saturating_add(t_bytes(no_b, no_b, nv_b, nv_b))
@@ -937,7 +943,7 @@ pub fn compute_u_mp2_amplitudes(
     // Soft, after the two builds for the reason spelled out in `u_ri_mp2` (their
     // AO source is gone by now), and after the hard charge, which it must not
     // refuse.
-    let b_ov_charge = crate::rimp2::charge_mo_side_soft(
+    let b_ov_charge = ferric_mo::ov_store::charge_mo_side_soft(
         "U-MP2 amplitudes b_ov (alpha + beta)",
         b_ov_bytes(no_a, nv_a).saturating_add(b_ov_bytes(no_b, nv_b)),
     );
@@ -1146,7 +1152,7 @@ fn same_spin_energy_only(ch: SpinChannel, mixed_ok: bool, width: WorkerWidth) ->
             let b_i = b.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);
             // (nvir, (nocc-i)*nvir); g_i[a, (j-i)*nvir+b] = (ia|jb), j >= i
             let b_tail = b.slice(ndarray::s![.., i * nvir..]);
-            let g_i = crate::rimp2::pair_block(&b_i, &b_tail, (i, nvir));
+            let g_i = ferric_mo::pair_blocks::pair_block(&b_i, &b_tail, (i, nvir));
             same_spin_block_energy(&g_i.view(), i, ch)
         },
         |_, e| partials.push(e),
@@ -1154,13 +1160,13 @@ fn same_spin_energy_only(ch: SpinChannel, mixed_ok: bool, width: WorkerWidth) ->
     partials.into_iter().sum()
 }
 
-/// U-MP2 components of signed factors (see [`crate::rimp2::SignedBOv`]):
+/// U-MP2 components of signed factors (see [`ferric_mo::pair_blocks::SignedBOv`]):
 /// `(ia|jb) = (B₊ᵀ B₊ − B₋ᵀ B₋)_{ia,jb}` per spin pair, with `pos_σ` the
 /// Coulomb and `neg_σ` the terfc intermediates of spin σ.
 ///
 /// The same pair arithmetic as [`u_ri_mp2_from_parts`]
 /// (`same_spin_block_energy`, `opposite_spin_block_energy`) on blocks from
-/// [`crate::rimp2::signed_pair_block`]; CPU only, per-i partials summed in
+/// [`ferric_mo::pair_blocks::signed_pair_block`]; CPU only, per-i partials summed in
 /// ascending i, at most `width` blocks live at once (the bits do not depend on
 /// it). The `+` factors of the two spins must share one aux basis, and so must
 /// the `−` factors.
@@ -1171,7 +1177,7 @@ pub fn u_ri_mp2_signed_from_parts(
     eps_b: &[f64],
     width: WorkerWidth,
 ) -> Result<URiMp2Components, FerricError> {
-    use crate::rimp2::{signed_pair_block, SignedBOv};
+    use ferric_mo::pair_blocks::{signed_pair_block, SignedBOv};
     if pos_a.naux != pos_b.naux || neg_a.naux != neg_b.naux {
         return Err(FerricError::General(format!(
             "u_ri_mp2_signed_from_parts: the + factors ({} vs {}) or the - factors ({} vs {}) \
@@ -1321,7 +1327,7 @@ pub fn same_spin_pair_kernel_at_width(
             let b_i = b.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);
             // (nvir, (nocc-i)*nvir); g_i[a, (j-i)*nvir+b] = (ia|jb), j >= i
             let b_tail = b.slice(ndarray::s![.., i * nvir..]);
-            let g_i = crate::rimp2::pair_block(&b_i, &b_tail, (i, nvir));
+            let g_i = ferric_mo::pair_blocks::pair_block(&b_i, &b_tail, (i, nvir));
             let eps_i = eps[first_occ + i];
             for j in i..nocc {
                 let jcol = (j - i) * nvir;
@@ -1380,7 +1386,7 @@ fn opposite_spin_energy_only(
         |i| {
             let bi = b_a.slice(ndarray::s![.., i * nvir_a..(i + 1) * nvir_a]);
             // (nvir_a, nocc_b*nvir_b); g_i[a, J*nvir_b+B] = (ia|JB)
-            let g_i = crate::rimp2::pair_block(&bi, &b_b.view(), (0, ch_b.nvir));
+            let g_i = ferric_mo::pair_blocks::pair_block(&bi, &b_b.view(), (0, ch_b.nvir));
             opposite_spin_block_energy(&g_i.view(), i, ch_a, ch_b)
         },
         |_, e| partials.push(e),
@@ -1448,7 +1454,7 @@ pub fn opposite_spin_pair_kernel_at_width(
         |i, mut t_i, energy_i_slot| {
             let bi = b_a.slice(ndarray::s![.., i * nvir_a..(i + 1) * nvir_a]);
             // (nvir_a, nocc_b*nvir_b); g_i[a, J*nvir_b+B] = (ia|JB)
-            let g_i = crate::rimp2::pair_block(&bi, &b_b.view(), (0, ch_b.nvir));
+            let g_i = ferric_mo::pair_blocks::pair_block(&bi, &b_b.view(), (0, ch_b.nvir));
             let eps_i = eps_a[first_occ_a + i];
             let mut energy_i = 0.0;
             for a in 0..nvir_a {
@@ -2037,8 +2043,8 @@ pub(crate) fn u_mp2_energy_fixed_eps(
     nocc_b: usize,
     which: &str,
 ) -> Result<f64, FerricError> {
-    use crate::rimp2::cholesky_inverse_sqrt;
     use ferric_integrals::threeindex;
+    use ferric_mo::metric::cholesky_inverse_sqrt;
 
     use ferric_core::orbitals::retained_mos;
     let (c_a, c_b) = (retained_mos(c_a)?, retained_mos(c_b)?);
@@ -2059,14 +2065,14 @@ pub(crate) fn u_mp2_energy_fixed_eps(
 
     // Both spins in one pass over the AO rows.
     let pairs = [
-        crate::mo_factors::MoPair::new(&c_a_occ, &c_a_vir),
-        crate::mo_factors::MoPair::new(&c_b_occ, &c_b_vir),
+        ferric_mo::mo_factors::MoPair::new(&c_a_occ, &c_a_vir),
+        ferric_mo::mo_factors::MoPair::new(&c_b_occ, &c_b_vir),
     ];
-    let mut blocks = crate::mo_factors::dressed_mo_blocks_dense(
+    let mut blocks = ferric_mo::mo_factors::dressed_mo_blocks_dense(
         eri3_ao.view(),
         &v_inv_sqrt,
         &pairs,
-        crate::rimp2::MO_STREAM_CHUNK,
+        ferric_mo::mo_rows::MO_STREAM_CHUNK,
     );
     let b_b_ov = blocks.pop().unwrap();
     let b_a_ov = blocks.pop().unwrap();

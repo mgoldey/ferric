@@ -3,7 +3,7 @@
 //! Glasbrenner, Graf, Ochsenfeld, JCTC 16, 6856 (2020): Laplace-transformed
 //! RI-MP2 in the basis of Cholesky-decomposed pseudo-densities (CDD, Maurer,
 //! Clin, Ochsenfeld, JCP 140, 224112 (2014)), with the erfc-attenuated fitting
-//! metric of [`crate::omega_ri`]. Book: `book/src/12-oo-laplace/05-omega-ri-cdd-mp2.md`.
+//! metric of [`ferric_mo::omega_ri`]. Book: `book/src/12-oo-laplace/05-omega-ri-cdd-mp2.md`.
 //!
 //! # Energy
 //!
@@ -29,7 +29,7 @@
 //!
 //! # What is and is not implemented
 //!
-//! `B(P|ia)` and `B(t)` are occupied panels ([`crate::mo_factors::ov_panels`]) in
+//! `B(P|ia)` and `B(t)` are occupied panels ([`ferric_mo::mo_factors::ov_panels`]) in
 //! memory, on scratch disk or recomputed, as `[memory] storage` and the budget
 //! say, with the same bits. The algebra here is DENSE. The paper's cost advantage comes from natural
 //! blocking and aIPB screening of the sparse erfc 3-index integrals in the AO
@@ -59,13 +59,14 @@
 //! `cdd_tol` drops and which entries the Schwarz screens drop.
 
 use crate::laplace_os::{add_gram_lower, lower_dot};
-use crate::mo_factors::{ao_source, for_each_panel_pair, ov_panels, MoPair};
-use crate::omega_ri::RiFit;
-use crate::rimp2::{OvSource, OvStorePlan, MO_STREAM_CHUNK};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mo::mo_factors::{ao_source, for_each_panel_pair, ov_panels, MoPair};
+use ferric_mo::mo_rows::MO_STREAM_CHUNK;
+use ferric_mo::omega_ri::RiFit;
+use ferric_mo::ov_store::{OvSource, OvStorePlan};
 use ferric_quadrature::LaplaceQuadrature;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
@@ -681,14 +682,16 @@ pub fn omega_ri_cdd_mp2(
         OvStorePlan::decide_with("omega-RI-CDD", &[shape, shape], per_worker, tensors)?
             .without_pair_loop()
             .beside_source(source, tensors)?;
-    let _charge =
-        crate::rimp2::charge_mo_side_soft("omega-RI-CDD", plan.held_bytes().saturating_add(beside));
+    let _charge = ferric_mo::ov_store::charge_mo_side_soft(
+        "omega-RI-CDD",
+        plan.held_bytes().saturating_add(beside),
+    );
 
     // Fitted MO tensor, built once: B = D (P|ia)_w.
     let mut tm = CddTimings::default();
     let clock = std::time::Instant::now;
     let t0 = clock();
-    let (src_op, dress) = crate::omega_ri::fit_dressing(&config.fit, op, dfbs, budget)?;
+    let (src_op, dress) = ferric_mo::omega_ri::fit_dressing(&config.fit, op, dfbs, budget)?;
     tm.dress = t0.elapsed().as_secs_f64();
     let t0 = clock();
     let src = RefCell::new(Some(ao_source(src_op, obs, dfbs, source_budget)?));

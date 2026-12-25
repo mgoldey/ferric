@@ -1,6 +1,6 @@
 //! Boys-localized occupied orbital wrapper for PDEP-RPA screening.
 //!
-//! Thin convenience layer on top of `ferric_mp2::boys::boys_localize_checked`:
+//! Thin convenience layer on top of `ferric_mo::boys::boys_localize_checked`:
 //! computes Foster-Boys localized occupied MOs and Boys centroids for the
 //! active-occupied block of an RHF result.
 //!
@@ -10,7 +10,7 @@ use ferric_core::layout::rows_as_points;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::dipole;
-use ferric_mp2::boys::boys_localize_checked;
+use ferric_mo::boys::boys_localize_checked;
 use ferric_scf::ScfResult;
 use ndarray::{s, Array2};
 

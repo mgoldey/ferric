@@ -117,7 +117,7 @@ fn run_scf(path: &str, basis_name: &str, label: &str) -> Sys {
 
 fn boys_occ(sys: &Sys) -> (Array2<f64>, Array2<f64>, f64, f64, f64) {
     let dip = dipole(&sys.prep, [0.0, 0.0, 0.0]).unwrap();
-    let res = ferric_mp2::boys::boys_localize(&sys.c_occ, &dip, 400);
+    let res = ferric_mo::boys::boys_localize(&sys.c_occ, &dip, 400);
     let c_loc = res.c_loc;
     let f_loc = c_loc.t().dot(&sys.f_ao).dot(&c_loc);
     let boys_f = |c: &Array2<f64>| -> f64 {
@@ -390,7 +390,7 @@ fn chi0_from_fully_localized_orbitals_is_identical_to_canonical() {
     let (c_occ_loc, f_occ_loc, b0, b1, dcoef) = boys_occ(&sys);
     assert!(b1 > b0 && dcoef > 0.1, "occ localizer no-oped");
     let dip = dipole(&sys.prep, [0.0, 0.0, 0.0]).unwrap();
-    let c_vir_loc = ferric_mp2::boys::boys_localize(&sys.c_vir, &dip, 400).c_loc;
+    let c_vir_loc = ferric_mo::boys::boys_localize(&sys.c_vir, &dip, 400).c_loc;
     let f_vir_loc = c_vir_loc.t().dot(&sys.f_ao).dot(&c_vir_loc);
 
     let centers = ao_centers(&sys.prep);

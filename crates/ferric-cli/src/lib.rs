@@ -2994,7 +2994,7 @@ fn lmp2_local_json_with_vs(
 /// The printout's occupied-localization line: plain Boys at λ = 0, else λ,
 /// Jacobi sweeps, Newton iterations, final gradient, last Newton step and
 /// wall time of the λ-Boys stage.
-fn lambda_boys_line(lb: &ferric_mp2::boys::LambdaBoysReport) -> String {
+fn lambda_boys_line(lb: &ferric_mo::boys::LambdaBoysReport) -> String {
     if lb.lambda == 0.0 {
         "Boys (lambda_boys = 0)".to_string()
     } else {

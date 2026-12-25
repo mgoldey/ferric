@@ -1769,7 +1769,7 @@ pub struct LocalCfg {
     pub virtual_boys_tau: Option<f64>,
     /// `kind = "rimp2"` / `"att-rimp2"` / `"opmp3"` only: λ (Bohr²/Ha²) of the λ-Boys
     /// occupied localization (finite, >= 0). Default
-    /// [`ferric_mp2::boys::LAMBDA_BOYS_DEFAULT`]; 0 = plain Boys.
+    /// [`ferric_mo::boys::LAMBDA_BOYS_DEFAULT`]; 0 = plain Boys.
     pub lambda_boys: Option<f64>,
     /// `kind = "rimp2"` / `"att-rimp2"` only: the stopping rule of the
     /// local-MP2 PCG
@@ -2212,7 +2212,7 @@ impl LocalCfg {
         let direct = self.direct_knobs()?;
         let virtual_space = self.virtual_space()?;
         let (lambda_boys, fock_screen) = self.model_defaults(eps[0]);
-        ferric_mp2::boys::check_lambda_boys(lambda_boys).map_err(|e| format!("[local] {e}"))?;
+        ferric_mo::boys::check_lambda_boys(lambda_boys).map_err(|e| format!("[local] {e}"))?;
         let fock_on = fock_screen.is_some();
         refuse_kappa_under_fock_screen(fock_on, direct.as_ref())?;
         let cg_energy_target = self
@@ -8285,7 +8285,7 @@ mod compat_guard_tests {
         assert_eq!(l.frozen_core, 3);
         assert_eq!(l.eri3_budget_bytes, Some(123));
         assert_eq!(l.fock_screen, Some(DIRECT_FOCK_SCREEN_KAPPA));
-        assert_eq!(l.lambda_boys, ferric_mp2::boys::LAMBDA_BOYS_DEFAULT);
+        assert_eq!(l.lambda_boys, ferric_mo::boys::LAMBDA_BOYS_DEFAULT);
         assert_eq!(l.pair_gate_cal, None);
         assert!(!l.compute_reference);
         // In-core: no maps, the same Fock screen (a model knob, not a map).
@@ -8300,7 +8300,7 @@ mod compat_guard_tests {
         let (l, d) = m.rimp2_configs(0, None);
         assert!(d.is_none());
         assert_eq!(l.fock_screen, Some(DIRECT_FOCK_SCREEN_KAPPA));
-        assert_eq!(l.lambda_boys, ferric_mp2::boys::LAMBDA_BOYS_DEFAULT);
+        assert_eq!(l.lambda_boys, ferric_mo::boys::LAMBDA_BOYS_DEFAULT);
     }
 
     #[test]
@@ -8678,7 +8678,7 @@ mod compat_guard_tests {
         let lam = |m: Result<Option<LocalModel>, String>| m.unwrap().unwrap().lambda_boys;
         assert_eq!(
             lam(model("rimp2", "")),
-            ferric_mp2::boys::LAMBDA_BOYS_DEFAULT
+            ferric_mo::boys::LAMBDA_BOYS_DEFAULT
         );
         assert_eq!(lam(model("rimp2", "lambda_boys = 0.0\n")), 0.0);
         assert_eq!(lam(model("rimp2", "lambda_boys = 3.5\n")), 3.5);

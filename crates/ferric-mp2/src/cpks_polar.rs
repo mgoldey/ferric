@@ -790,7 +790,7 @@ fn guard_full_mo_eri(
         ferric_core::memory::resolve_budget_bytes(explicit_budget),
     )?;
     ferric_tensors::store::memory_only_notice(&label, peak)?;
-    crate::rimp2::charge_mo_side(&label, peak)
+    ferric_mo::ov_store::charge_mo_side(&label, peak)
 }
 
 /// Full-MO ERI (pq|rs) from the dressed B tensor. (nmo^4 — small systems only.)

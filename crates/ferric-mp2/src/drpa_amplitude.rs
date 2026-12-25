@@ -66,8 +66,9 @@ use crate::ragged::{
     apply_pattern, kept_fraction, matvec_indexed, ring_product, ring_product_planned, Ragged,
     RingPlan,
 };
-use crate::rimp2::{eri3_budget_bytes, eri3_mo_ov_blocked, metric_inverse_sqrt};
 use ferric_integrals::threeindex::coulomb_metric_2c;
+use ferric_mo::metric::metric_inverse_sqrt;
+use ferric_mo::mo_stream::{eri3_budget_bytes, eri3_mo_ov_blocked};
 
 /// Configuration for amplitude-threshold dRPA via localized Riccati fixed-point iteration.
 #[derive(Debug, Clone)]
@@ -720,7 +721,7 @@ fn riccati_masked_solve(
     // it exists: the working sets, DIIS history and the ring plan were
     // visible to no budget before, and at ε = 0 the plan alone is `no`
     // times B (the measured C12 OOM). Inert without an installed pool.
-    let _solve_charge = crate::rimp2::charge_mo_side(
+    let _solve_charge = ferric_mo::ov_store::charge_mo_side(
         &format!(
             "dRPA Riccati solve ({} pairs, {} amplitudes; working sets, DIIS history, \
              ring-product plan)",
@@ -968,7 +969,7 @@ pub fn amplitude_drpa_dense(
     // function the caller chooses, not a fallback available here. Refusing
     // with a breakdown naming the plane is how a caller learns to use it.
     let nn_bytes = n.saturating_mul(n).saturating_mul(8);
-    let _dense_charge = crate::rimp2::charge_mo_side(
+    let _dense_charge = ferric_mo::ov_store::charge_mo_side(
         &format!(
             "dRPA dense fixed point (no={no}, nv={nv}, n={n}; 10 co-resident n^2 matrices \
              + mask, j_dense charged by assemble_localized)"

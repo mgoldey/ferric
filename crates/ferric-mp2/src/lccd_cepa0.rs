@@ -92,7 +92,7 @@ use ferric_tensors::store::{
     StoragePolicy, StoreWant, Tier, VecHistory,
 };
 
-use crate::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi};
+use ferric_mo::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi};
 
 /// Configuration for linearized CCD (LCCD / CEPA(0)) via GMRES.
 #[derive(Debug, Clone)]
@@ -251,9 +251,9 @@ fn build_blocks(
     // (naux, no*nv), (naux, no*no), (naux, nv*nv) in one pass.
     let [b_ov, b_oo, b_vv]: [Array2<f64>; 3] = ri
         .flats(&[
-            crate::mo_factors::MoPair::new(&c_occ, &c_vir),
-            crate::mo_factors::MoPair::new(&c_occ, &c_occ),
-            crate::mo_factors::MoPair::new(&c_vir, &c_vir),
+            ferric_mo::mo_factors::MoPair::new(&c_occ, &c_vir),
+            ferric_mo::mo_factors::MoPair::new(&c_occ, &c_occ),
+            ferric_mo::mo_factors::MoPair::new(&c_vir, &c_vir),
         ])?
         .try_into()
         .expect("three pairs in, three blocks out");

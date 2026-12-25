@@ -13,7 +13,7 @@
 //! `book/src/12-oo-laplace/03-laplace-mp2.md`; checks:
 //! `scripts/laplace_open_shell_sos_sympy.py`.
 //!
-//! The factors `B_σ` are occupied panels ([`crate::mo_factors::ov_panels`]) in
+//! The factors `B_σ` are occupied panels ([`ferric_mo::mo_factors::ov_panels`]) in
 //! memory, on disk or recomputed. Each panel adds its share to the lower
 //! triangle of every `J^σ(t)`, so nothing of size `naux·nocc·nvir` is copied.
 //! `B` is built and `J` summed in blocks of occupied orbitals fixed by the
@@ -32,8 +32,8 @@ use ndarray::{s, Array2, ArrayView2, Axis};
 use rayon::prelude::*;
 
 use crate::laplace::LaplaceMp2;
-use crate::mo_factors::{note_grid_panels, ov_panels, MoPair, ROW_GRID};
-use crate::rimp2::{OvSource, OvStorePlan};
+use ferric_mo::mo_factors::{note_grid_panels, ov_panels, MoPair, ROW_GRID};
+use ferric_mo::ov_store::{OvSource, OvStorePlan};
 
 /// Column-block width of the `J` lower triangle. Fixed (not derived from the
 /// thread count) so the blocking, and hence every bit of the trace, is the
@@ -219,7 +219,7 @@ fn accumulate_j(b: &ArrayView2<'_, f64>, occ: &[f64], vir: &[f64], j: &mut Array
 
 /// `E_OS = -Σ_k w_k Σ_PQ J^first_PQ(t_k) J^last_PQ(t_k)` from the dressed
 /// factors `b` as occupied panels (one row per occupied orbital, each panel
-/// the aux-major block `(naux, n·nvir)`, as [`crate::mo_factors::ov_panels`]
+/// the aux-major block `(naux, n·nvir)`, as [`ferric_mo::mo_factors::ov_panels`]
 /// builds them) and the matching `(occupied, virtual)` orbital energies: one
 /// entry for a closed shell, two (alpha, beta) for an open one.
 ///
@@ -343,7 +343,7 @@ fn spin_list(
         .map(|alpha| {
             // The retained virtuals only, and as many energies: the padded ones
             // (1e6) would stretch the quadrature range.
-            let ov = crate::rimp2::spin_ov_blocks(scf, &spaces, alpha)?;
+            let ov = ferric_mo::intermediates::spin_ov_blocks(scf, &spaces, alpha)?;
             let space = ov.orbital_space();
             let eps = if alpha { scf.eps_a() } else { scf.eps_b() };
             Ok(OsSpin {
@@ -513,9 +513,9 @@ pub(crate) fn reference_energy(
     let quad = LaplaceQuadrature::new(settings.n_quad, ymin, ymax)?;
 
     let naux = dfbs.nbasis();
-    let budget = crate::rimp2::eri3_budget_bytes(settings.memory_budget_bytes);
+    let budget = ferric_mo::mo_stream::eri3_budget_bytes(settings.memory_budget_bytes);
     let shapes: Vec<_> = spins.iter().map(|s| s.shape(naux)).collect();
-    let chunk = crate::rimp2::MO_STREAM_CHUNK;
+    let chunk = ferric_mo::mo_rows::MO_STREAM_CHUNK;
     let src = OvSource {
         naux,
         nao: obs.nbasis(),
@@ -526,14 +526,14 @@ pub(crate) fn reference_energy(
     let _charge = plan
         .ov
         .charge("Laplace SOS-MP2 B(P|ia), J(t) of one read's points");
-    let _more_points = crate::rimp2::charge_mo_side_soft(
+    let _more_points = ferric_mo::ov_store::charge_mo_side_soft(
         "Laplace SOS-MP2 J(t) of the further points",
         point_bytes(&shapes).saturating_mul(plan.wave.saturating_sub(plan.group)),
     );
 
     let (src_op, dress) =
-        crate::omega_ri::fit_dressing(&crate::rimp2::RiFit::Coulomb, op, dfbs, budget)?;
-    let source = std::cell::RefCell::new(Some(crate::mo_factors::ao_source(
+        ferric_mo::omega_ri::fit_dressing(&ferric_mo::omega_ri::RiFit::Coulomb, op, dfbs, budget)?;
+    let source = std::cell::RefCell::new(Some(ferric_mo::mo_factors::ao_source(
         src_op,
         obs,
         dfbs,
@@ -1003,7 +1003,7 @@ mod tests {
         let src = OvSource {
             naux,
             nao,
-            chunk: crate::rimp2::MO_STREAM_CHUNK,
+            chunk: ferric_mo::mo_rows::MO_STREAM_CHUNK,
         };
         let plan = SosPlan::decide(&shapes, 7, src, budget).unwrap();
         assert!(plan.ov.residency[0].panel_rows < 5);

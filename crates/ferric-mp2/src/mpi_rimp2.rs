@@ -85,9 +85,8 @@
 //! others blocking in an exchange.
 
 use crate::rimp2::{
-    eri3_budget_bytes, metric_inverse_sqrt, mo_transform_rows, pair_block, pair_energy_of_block,
-    pair_partials_from_blocks, ri_mp2_energy_fitted, rotated_three_index_basis, sum_pair_partials,
-    RiFit, RiMp2Config, MO_STREAM_CHUNK,
+    pair_energy_of_block, pair_partials_from_blocks, ri_mp2_energy_fitted, sum_pair_partials,
+    RiMp2Config,
 };
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::OrbitalSpace;
@@ -99,6 +98,11 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex::coulomb_metric_2c;
+use ferric_mo::metric::metric_inverse_sqrt;
+use ferric_mo::mo_rows::{mo_transform_rows, MO_STREAM_CHUNK};
+use ferric_mo::mo_stream::{eri3_budget_bytes, rotated_three_index_basis};
+use ferric_mo::omega_ri::RiFit;
+use ferric_mo::pair_blocks::pair_block;
 use ferric_scf::ScfResult;
 use ferric_tensors::dist::{
     redistribute, ring, DistPanels, Distribution, Driver, ExchangePlan, Layout, Section,
@@ -293,7 +297,7 @@ pub(crate) fn agree_as<T>(
 /// therefore call this at the same point.
 ///
 /// Where `f` runs moves the last bits of RI-MP2: the metric factor
-/// ([`crate::rimp2::cholesky_inverse_sqrt`]) runs LAPACK at
+/// ([`ferric_mo::metric::cholesky_inverse_sqrt`]) runs LAPACK at
 /// [`opt_in_blas_threads`](ferric_core::blas_threads::opt_in_blas_threads),
 /// which is 1 on a rayon worker (inside the rank pool) and the pool width (or
 /// `FERRIC_BLAS_THREADS`) on a thread outside any pool. A caller comparing
@@ -778,7 +782,7 @@ impl Tail<'_, '_> {
 /// the pair energies, with the exchange buffers live beside it. The AO band
 /// is not here: its source keeps it under the band budget or spills it, as
 /// the serial path's does. Panels are sized with
-/// [`mo_side_alloc_bytes`](crate::rimp2::mo_side_alloc_bytes) and ONE pair
+/// [`mo_side_alloc_bytes`](ferric_mo::ov_store::mo_side_alloc_bytes) and ONE pair
 /// worker's `g` is counted, as in the serial `check_mo_side_alloc`: the peaks
 /// pick the route (all-to-all, ring, serial), the routes differ in the last
 /// bits, so no core count may enter. The pair loop then runs as many workers as
@@ -811,7 +815,7 @@ fn panel_peaks(
     rank: usize,
 ) -> PanelPeaks {
     // `r x c` doubles.
-    let p = |r: usize, c: usize| crate::rimp2::mo_side_alloc_bytes(r, 1, c, false);
+    let p = |r: usize, c: usize| ferric_mo::ov_store::mo_side_alloc_bytes(r, 1, c, false);
     let width = nocc * nvir;
     let sent: usize = dcols.iter().map(|c| c.1 - c.0).sum();
     let w = dcols[rank].1 - dcols[rank].0;
@@ -873,7 +877,7 @@ fn rank_peaks(
     let (naux, nocc, nvir) = dims;
     let width = nocc * nvir;
     let rows = bands[rank].1 - bands[rank].0;
-    let p = |r: usize, c: usize| crate::rimp2::mo_side_alloc_bytes(r, 1, c, false);
+    let p = |r: usize, c: usize| ferric_mo::ov_store::mo_side_alloc_bytes(r, 1, c, false);
     let mut peaks = panel_peaks(dims, rows, (dcols, owners), rank);
     let dressed = p(naux, dcols[rank].1 - dcols[rank].0);
     let transpose = transpose_plan((naux, width), bands, dcols)?;
@@ -913,9 +917,9 @@ fn world_peaks(
 }
 
 /// Columns of one dressing GEMM, as on the serial path
-/// ([`crate::mo_factors::dress_grid`]).
+/// ([`ferric_mo::mo_factors::dress_grid`]).
 fn dressing_tile(nocc: usize, nvir: usize) -> usize {
-    (crate::mo_factors::dress_grid(nocc, nvir).block() * nvir).max(1)
+    (ferric_mo::mo_factors::dress_grid(nocc, nvir).block() * nvir).max(1)
 }
 
 /// [`dressing_columns`] of every owner, on the dressing GEMM's column blocks.
@@ -1057,7 +1061,7 @@ fn distributed(
         }
         let tok = acc.begin("3c AO (P|mn)");
         let source_budget =
-            crate::mo_factors::ao_source_budget(budget_bytes, rows, obs_r.nbasis())?;
+            ferric_mo::mo_factors::ao_source_budget(budget_bytes, rows, obs_r.nbasis())?;
         let mut src =
             ThreeIndexSource::build_band(op, obs_r, dfbs, source_budget, aux_rows.0, aux_rows.1)?;
         acc.stop(tok);
@@ -1089,7 +1093,7 @@ fn distributed(
     let grid = (MO_STREAM_CHUNK, dressing_tile(nocc, nvir));
     let wloc = dcols[rank].1 - dcols[rank].0;
     let b_loc: Array2<f64> = if wloc > 0 {
-        crate::mo_factors::dress_mo_rows(&linv, in_memory(raw.as_memory())?, grid)
+        ferric_mo::mo_factors::dress_mo_rows(&linv, in_memory(raw.as_memory())?, grid)
     } else {
         ferric_core::memory::zeros_huge_paged((naux, wloc))
     };

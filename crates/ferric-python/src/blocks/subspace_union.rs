@@ -1,5 +1,5 @@
 //! `subspace_union(spaces)`: orthonormal basis of the span of several
-//! orthonormal subspaces (`ferric_mp2::local_pno::subspace_union`), the step
+//! orthonormal subspaces (`ferric_mo::local_pno::subspace_union`), the step
 //! that turns pair-specific virtuals (PNOs) into one basis for an orbital, a
 //! triple or the whole molecule.
 
@@ -29,7 +29,7 @@ fn subspace_union<'py>(
         )));
     }
     let q = py
-        .detach(|| ferric_mp2::local_pno::subspace_union("subspace_union", n, &spaces))
+        .detach(|| ferric_mo::local_pno::subspace_union("subspace_union", n, &spaces))
         .map_err(make_err)?;
     Ok(PyArray2::from_owned_array(py, q))
 }

@@ -1,9 +1,9 @@
 //! `PairIndex` and `pair_domains`: the occupied pair list, its slot table and
-//! its coupling rows (`ferric_mp2::pair_domains`), for prototyping local
+//! its coupling rows (`ferric_mo::pair_domains`), for prototyping local
 //! correlation in Python.
 
 use crate::errors::input_err;
-use ferric_mp2::pair_domains::{build_pair_domains, PairIndex};
+use ferric_mo::pair_domains::{build_pair_domains, PairIndex};
 use numpy::PyReadonlyArray2;
 use pyo3::prelude::*;
 

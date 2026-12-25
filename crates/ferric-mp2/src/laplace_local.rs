@@ -482,7 +482,7 @@ pub fn sos_local_energy(
 
     let t0 = Instant::now();
     let dip = ferric_integrals::oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
-    let boys = crate::boys::boys_localize_checked(&c_occ, &dip, 200)?;
+    let boys = ferric_mo::boys::boys_localize_checked(&c_occ, &dip, 200)?;
     let (vvhv, _) = checked_vvhv(mol, obs, obs_bs, rhf, "laplace-sos-mp2 local")?;
     let c_vl = vvhv.c_vloc;
     let s_ao = ferric_integrals::oneelectron::overlap(obs);
@@ -536,7 +536,7 @@ pub fn sos_local_energy(
 
     let t2 = Instant::now();
     let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let h_hat = crate::rimp2::cholesky_whiten(&v2c, h)?;
+    let h_hat = ferric_mo::metric::cholesky_whiten(&v2c, h)?;
     drop(v2c);
     st.t_whiten = t2.elapsed().as_secs_f64();
 

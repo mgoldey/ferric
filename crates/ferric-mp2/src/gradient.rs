@@ -1776,8 +1776,9 @@ mod tests {
     fn test_3c_density_numerical() {
         // Numerically verify dE/d(P|mu,nu) for a single element.
         // Perturb one raw 3-center integral and see how E_corr changes.
-        use crate::rimp2::{cholesky_inverse_sqrt, compute_mp2_intermediates, RiMp2Config};
+        use crate::rimp2::{compute_mp2_intermediates, RiMp2Config};
         use ferric_integrals::threeindex;
+        use ferric_mo::metric::cholesky_inverse_sqrt;
 
         let mol = Molecule::parse_xyz("2\nH2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
         let obs_bs = basis::bundled("cc-pvdz").unwrap();
@@ -1816,12 +1817,12 @@ mod tests {
 
         let compute_ecorr_from_3c = |eri3: &ndarray::Array3<f64>| -> f64 {
             let v_inv_sqrt = cholesky_inverse_sqrt(&v2c).unwrap();
-            let pair = [crate::mo_factors::MoPair::new(&c_occ, &c_vir)];
-            let b_ov = crate::mo_factors::dressed_mo_blocks_dense(
+            let pair = [ferric_mo::mo_factors::MoPair::new(&c_occ, &c_vir)];
+            let b_ov = ferric_mo::mo_factors::dressed_mo_blocks_dense(
                 eri3.view(),
                 &v_inv_sqrt,
                 &pair,
-                crate::rimp2::MO_STREAM_CHUNK,
+                ferric_mo::mo_rows::MO_STREAM_CHUNK,
             )
             .pop()
             .unwrap();

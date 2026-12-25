@@ -31,8 +31,8 @@
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::dipole;
+use ferric_mo::boys::boys_localize;
 use ferric_mo::intermediates::RpaIntermediates;
-use ferric_mp2::boys::boys_localize;
 use ferric_scf::ScfResult;
 use ndarray::{s, Array1, Array2};
 use ndarray_linalg::QR;
@@ -280,7 +280,7 @@ fn build_seed_inner(
 /// Build a PDEP eigensolver seed from Boys-localized occupied orbitals,
 /// projected onto the auxiliary basis via the b_ov tensor.
 ///
-/// Closed-shell only. Reuses `ferric_mp2::boys::boys_localize` for the
+/// Closed-shell only. Reuses `ferric_mo::boys::boys_localize` for the
 /// occupied-side localization (Foster-Boys via 2×2 Jacobi sweeps).
 pub fn build_boys_seed(
     obs: &PreparedBasis,

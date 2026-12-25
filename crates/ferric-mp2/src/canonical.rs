@@ -195,7 +195,7 @@ pub fn canonical_mp2(
         peak,
         ferric_core::memory::resolve_budget_bytes(None),
     )?;
-    let _canonical_charge = crate::rimp2::charge_mo_side(&label, peak)?;
+    let _canonical_charge = ferric_mo::ov_store::charge_mo_side(&label, peak)?;
 
     // ---- Step 1: dense AO ERI (mu nu|la sg), 8-fold permutational symmetry. ----
     // Shared with the exact-integral reference paths via `dense_ao_eri` so there is

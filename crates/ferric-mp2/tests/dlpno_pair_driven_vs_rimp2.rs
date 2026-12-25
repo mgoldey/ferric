@@ -34,11 +34,11 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mo::pair_domains::complete_pair_domains;
 use ferric_mp2::dlpno_mp2::{
     dense_g_bytes, dlpno_mp2_from_b_ov, dlpno_mp2_spin_components,
     estimate_pair_energies_from_b_ov, pair_driven_working_bytes, DlpnoConfig,
 };
-use ferric_mp2::pair_domains::complete_pair_domains;
 use ferric_mp2::pair_energy_screen::estimate_pair_energies;
 use ferric_mp2::rimp2::{ri_mp2_spin_components, RiMp2Config};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};

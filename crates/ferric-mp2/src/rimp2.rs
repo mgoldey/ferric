@@ -7,30 +7,7 @@
 //! a controllable RI approximation error that is negligible for matched
 //! auxiliary basis sets.
 
-pub use crate::intermediates::{
-    compute_rpa_intermediates, compute_rpa_intermediates_fitted, compute_rpa_intermediates_spin,
-    compute_rpa_intermediates_spin_fitted, spin_ov_blocks, RpaIntermediates, SpinOv,
-};
-pub(crate) use crate::metric::solve_metric_system;
-pub use crate::metric::{
-    cholesky_inverse_sqrt, cholesky_whiten, eigh_inverse_sqrt, metric_inverse_sqrt,
-};
-use crate::mo_factors::MoPair;
-pub(crate) use crate::mo_rows::mo_transform_rows;
-#[cfg(test)]
-pub(crate) use crate::mo_rows::PAR_MO_TRANSFORM_WORK_THRESHOLD;
-pub use crate::mo_rows::{mo_stream_scratch_bytes, MO_STREAM_CHUNK};
-use crate::mo_stream::eri3_mo_block_dressed;
-pub use crate::mo_stream::{
-    eri3_budget_bytes, eri3_mo_ov_blocked, rotated_three_index_basis, stream_dressed_mo_band,
-};
-pub use crate::omega_ri::RiFit;
-pub(crate) use crate::ov_store::{charge_mo_side, charge_mo_side_soft, OvSource, OvStorePlan};
-pub use crate::ov_store::{mo_side_alloc_bytes, mo_side_worker_bytes, u_mo_side_worker_bytes};
-pub(crate) use crate::pair_blocks::pair_block;
-pub use crate::pair_blocks::{signed_pair_block, SignedBOv};
 use ferric_core::mol::Molecule;
-pub use ferric_core::orbitals::active_occ;
 use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::worker_width::WorkerWidth;
@@ -40,6 +17,20 @@ use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex;
+use ferric_mo::intermediates::RpaIntermediates;
+use ferric_mo::metric::{cholesky_inverse_sqrt, metric_inverse_sqrt, solve_metric_system};
+use ferric_mo::mo_factors::MoPair;
+use ferric_mo::mo_rows::{mo_stream_scratch_bytes, MO_STREAM_CHUNK};
+use ferric_mo::mo_stream::{
+    eri3_budget_bytes, eri3_mo_block_dressed, eri3_mo_ov_blocked, rotated_three_index_basis,
+    stream_dressed_mo_band,
+};
+use ferric_mo::omega_ri::RiFit;
+use ferric_mo::ov_store::{
+    charge_mo_side, charge_mo_side_soft, mo_side_alloc_bytes, mo_side_worker_bytes,
+    u_mo_side_worker_bytes, OvSource, OvStorePlan,
+};
+use ferric_mo::pair_blocks::{pair_block, signed_pair_block, SignedBOv};
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::store::{Panels, Residency, Tier};
 use ndarray::Array2;
@@ -379,11 +370,11 @@ pub fn ri_mp2_robust_attenuated_metric(
     // build them once and call
     // [`ri_mp2_robust_attenuated_metric_with`] instead of paying for them per
     // point (8x redundant on the gate's omega_m grid).
-    let mut src_c = crate::mo_factors::ao_source(op, obs, dfbs, budget_bytes)?;
+    let mut src_c = ferric_mo::mo_factors::ao_source(op, obs, dfbs, budget_bytes)?;
     let j_ov = stream_dressed_mo_band(&mut src_c, &identity, &c_occ, &c_vir, None)?;
     let v_c = threeindex::coulomb_metric_2c(op, dfbs)?;
 
-    let mut src_a = crate::mo_factors::ao_source(metric_op, obs, dfbs, budget_bytes)?;
+    let mut src_a = ferric_mo::mo_factors::ao_source(metric_op, obs, dfbs, budget_bytes)?;
     let a_ov = stream_dressed_mo_band(&mut src_a, &identity, &c_occ, &c_vir, None)?;
 
     // Fit coefficients c = V_w^{-1} A.
@@ -440,7 +431,7 @@ pub fn ri_mp2_robust_attenuated_metric_with(
     let identity = Array2::<f64>::eye(naux);
     let budget_bytes = eri3_budget_bytes(config.memory_budget_bytes);
 
-    let mut src_a = crate::mo_factors::ao_source(metric_op, obs, dfbs, budget_bytes)?;
+    let mut src_a = ferric_mo::mo_factors::ao_source(metric_op, obs, dfbs, budget_bytes)?;
     let a_ov = stream_dressed_mo_band(&mut src_a, &identity, c_occ, c_vir, None)?;
 
     let v_w = threeindex::coulomb_metric_2c(metric_op, dfbs)?;
@@ -469,7 +460,7 @@ pub fn robust_fit_coulomb_parts(
     let naux = dfbs.nbasis();
     let identity = Array2::<f64>::eye(naux);
     let budget_bytes = eri3_budget_bytes(config.memory_budget_bytes);
-    let mut src_c = crate::mo_factors::ao_source(op, obs, dfbs, budget_bytes)?;
+    let mut src_c = ferric_mo::mo_factors::ao_source(op, obs, dfbs, budget_bytes)?;
     let j_ov = stream_dressed_mo_band(&mut src_c, &identity, c_occ, c_vir, None)?;
     let v_c = threeindex::coulomb_metric_2c(op, dfbs)?;
     Ok((j_ov, v_c))
@@ -558,7 +549,7 @@ pub fn ri_mp2_spin_components_fitted_on(
 /// `RiFit::Coulomb` is byte-identical to [`ri_mp2_spin_components`].
 /// `RiFit::OmegaRi { omega }` is canonical omega-RI-MP2: the 3-index integrals
 /// are `(P|ia)_w` under erfc(ω r)/r and the dressing is `Lᵀ V~^-1`
-/// ([`crate::omega_ri::fit_dressing`]), so `(ia|jb) ~ (ia|P)_w C~ (Q|jb)_w`
+/// ([`ferric_mo::omega_ri::fit_dressing`]), so `(ia|jb) ~ (ia|P)_w C~ (Q|jb)_w`
 /// with `C~ = V~^-1 V V~^-1`. Requires `op` = Coulomb and
 /// `config.metric_op = None` (the older naive decoupled-metric knob is a
 /// different, non-PSD approximation and the two are not combined).
@@ -603,14 +594,14 @@ fn ri_mp2_spin_components_within(
         let width = check_mo_side_alloc("RI-MP2", naux, nocc, nvir, false, budget)?;
         // `b_flat` is filled out of the source; the `g_i` workers start
         // after it is dropped.
-        let left = crate::mo_factors::ao_source_budget_beside(
+        let left = ferric_mo::mo_factors::ao_source_budget_beside(
             budget,
             mo_side_alloc_bytes(naux, nocc, nvir, false),
             naux,
             nocc * nvir,
         );
         let shape = (naux, obs.nbasis());
-        let source = crate::mo_factors::usable_source_budget(left, shape, budget);
+        let source = ferric_mo::mo_factors::usable_source_budget(left, shape, budget);
         Ok((width, source))
     })?;
     let width = prep.admitted;
@@ -652,7 +643,7 @@ fn ri_mp2_spin_components_within(
 
 /// The closed-shell RI-MP2 energy without the dressed factor: [`ri_mp2_spin_components_fitted`]'s
 /// spin components, with `B(P|ia)` held as occupied panels
-/// ([`crate::mo_factors::ov_panels`]) that the memory plan keeps in memory when
+/// ([`ferric_mo::mo_factors::ov_panels`]) that the memory plan keeps in memory when
 /// they fit, else on scratch disk, else recomputes from the AO source panel
 /// by panel.
 ///
@@ -738,7 +729,7 @@ pub(crate) fn ri_mp2_energy_within(
     let _charge = plan.charge("RI-MP2 B(P|ia), g_i");
     let src = std::cell::RefCell::new(Some(src));
     let tok = acc.begin("MO transform B(P|ia)");
-    let mut b = crate::mo_factors::ov_panels(
+    let mut b = ferric_mo::mo_factors::ov_panels(
         &src,
         &dress,
         &[MoPair::new(&c_occ, &c_vir)],
@@ -859,7 +850,7 @@ impl<A> RiMp2Prep<A> {
                 let v2c = threeindex::coulomb_metric_2c(met_op, dfbs)?;
                 (op, metric_inverse_sqrt(&v2c, met_op)?)
             }
-            RiFit::OmegaRi { .. } => crate::omega_ri::fit_dressing(
+            RiFit::OmegaRi { .. } => ferric_mo::omega_ri::fit_dressing(
                 fit,
                 op,
                 dfbs,
@@ -901,7 +892,7 @@ impl<A> RiMp2Prep<A> {
             src_op,
             obs,
             dfbs,
-            crate::mo_factors::ao_source_budget(source_budget, naux, obs.nbasis())?,
+            ferric_mo::mo_factors::ao_source_budget(source_budget, naux, obs.nbasis())?,
             0,
             naux,
             screen,
@@ -921,8 +912,8 @@ impl<A> RiMp2Prep<A> {
 }
 
 /// The closed-shell spin components from occupied panels of `B(P|ia)`
-/// ([`crate::mo_factors::ov_panels`]): [`spin_components_from_b_ov_kappa_cpu`]'s
-/// pair arithmetic through [`crate::mo_factors::ov_pair_loop`], `wave`
+/// ([`ferric_mo::mo_factors::ov_panels`]): [`spin_components_from_b_ov_kappa_cpu`]'s
+/// pair arithmetic through [`ferric_mo::mo_factors::ov_pair_loop`], `wave`
 /// occupied orbitals at a time.
 pub(crate) fn spin_components_from_store(
     b: &mut Panels<'_>,
@@ -933,7 +924,7 @@ pub(crate) fn spin_components_from_store(
 ) -> Result<SpinComponents, FerricError> {
     let (nocc, nvir, _, _) = dims;
     let mut partials = Vec::with_capacity(nocc);
-    crate::mo_factors::ov_pair_loop(
+    ferric_mo::mo_factors::ov_pair_loop(
         b,
         None,
         (nvir, nvir),
@@ -1755,8 +1746,8 @@ pub struct T2Slabs {
 }
 
 /// The amplitudes as rows of one occupied orbital each.
-fn t2_shape(space: &OrbitalSpace) -> crate::mo_factors::RowPanelShape {
-    crate::mo_factors::RowPanelShape {
+fn t2_shape(space: &OrbitalSpace) -> ferric_mo::mo_factors::RowPanelShape {
+    ferric_mo::mo_factors::RowPanelShape {
         rows: space.nocc,
         cols: space.nvir * space.nocc * space.nvir,
         align: 1,
@@ -1789,10 +1780,10 @@ impl T2Slabs {
         budget: usize,
     ) -> Result<Self, FerricError> {
         let label = "RI-MP2 t2 occupied slabs";
-        let budget = crate::mo_factors::budget_in_pool(budget, resident);
+        let budget = ferric_mo::mo_factors::budget_in_pool(budget, resident);
         let beside = resident.saturating_add(density_floor_bytes(&space));
         let shape = t2_shape(&space);
-        let (residency, _) = crate::mo_factors::rows_placement(label, shape, beside, budget)?;
+        let (residency, _) = ferric_mo::mo_factors::rows_placement(label, shape, beside, budget)?;
         let held = Self::held_bytes(&residency, &space);
         let _charge = ferric_core::memory::pool::reserve_global(label, held)?;
         let store = crate::oo_rimp2::t2_panels(b_ov, eps, space, &residency)?.into_store();
@@ -2105,11 +2096,11 @@ fn compute_mp2_intermediates_impl(
         "RI-MP2 intermediates MO chunk",
         mo_stream_scratch_bytes(naux, widest),
     )?;
-    let mut src = crate::mo_factors::ao_source(
+    let mut src = ferric_mo::mo_factors::ao_source(
         op,
         obs,
         dfbs,
-        crate::mo_factors::ao_source_budget_beside(budget, blocks_bytes, naux, widest),
+        ferric_mo::mo_factors::ao_source_budget_beside(budget, blocks_bytes, naux, widest),
     )?;
     let b_ov = eri3_mo_block_dressed(&mut src, &v_inv_sqrt, &c_occ, &c_vir)?;
     let (b_oo, b_vv) = if with_oo_vv {
