@@ -1519,8 +1519,8 @@ fn each_identity_mismatch_is_one_named_error_or_the_documented_guess_outcome() {
 }
 
 /// Water with the fields written only off their default set off it: the
-/// range-separated routes (COSX, anchored, short-range ACE) and the local
-/// RI-K tolerance.
+/// range-separated routes (COSX, anchored, short-range ACE), the local RI-K
+/// tolerance and a named integral threshold.
 fn off_default_lr_route() -> Scenario {
     let mut s = Scenario::water(Spin::Restricted);
     s.config.ri_k_local = Some(1e-6);
@@ -1528,13 +1528,13 @@ fn off_default_lr_route() -> Scenario {
     s.config.rsh_lr_exchange = crate::RshLrExchange::Cosx;
     s.config.rsh_lr_anchor = Some(crate::RshLrAnchor::default());
     s.config.rsh_sr_ace = Some(3);
+    s.config.integral_thresh_named = true;
     s
 }
 
 #[test]
 fn every_identity_field_has_a_row() {
-    // The long-range route's and the local RI-K fields are written only off
-    // their default.
+    // The fields it sets are written only off their default.
     let fields: BTreeSet<String> = off_default_lr_route()
         .identity()
         .fields
