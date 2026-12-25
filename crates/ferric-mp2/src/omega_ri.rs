@@ -196,7 +196,7 @@ pub fn fit_dressing(
     match fit {
         RiFit::Coulomb => {
             let v = threeindex::coulomb_metric_2c(phys, dfbs)?;
-            Ok((op3, crate::rimp2::metric_inverse_sqrt(&v, phys)?))
+            Ok((op3, crate::metric::metric_inverse_sqrt(&v, phys)?))
         }
         RiFit::OmegaRi { .. } => {
             let naux = dfbs.nbasis();
@@ -227,7 +227,7 @@ pub fn omega_ri_dressing_from_metrics(
         ))
     })?;
     // W = V~^-1 L  (naux x naux), then D = Wᵀ.
-    let w = crate::rimp2::solve_metric_system(v_w, &l)?;
+    let w = crate::metric::solve_metric_system(v_w, &l)?;
     Ok(w.t().as_standard_layout().into_owned())
 }
 

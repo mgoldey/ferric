@@ -8,7 +8,9 @@
 //! storage policy put it, and one worker holds the blocks of one `i`.
 
 use crate::mo_factors::{ao_source, ov_pair_loop, ov_panels, MoPair};
-use crate::rimp2::{OvSource, OvStorePlan, RiFit, MO_STREAM_CHUNK};
+use crate::mo_rows::MO_STREAM_CHUNK;
+use crate::omega_ri::RiFit;
+use crate::ov_store::{OvSource, OvStorePlan};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -104,7 +106,8 @@ fn pair_blocks<T: Send>(
         .width
         .bytes_at(plan.width.run_width(WIDTH))
         .max(plan.held_bytes());
-    let _charge = crate::rimp2::charge_mo_side_soft(job.label, wave_bytes.saturating_add(beside));
+    let _charge =
+        crate::ov_store::charge_mo_side_soft(job.label, wave_bytes.saturating_add(beside));
 
     let (src_op, dress) =
         crate::omega_ri::fit_dressing(&RiFit::Coulomb, job.op, job.dfbs, job.budget_bytes)?;

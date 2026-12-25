@@ -12,7 +12,7 @@
 //! source's block size, nor a panel height, nor a tier changes a bit:
 //!
 //! - the MO transform of an aux row reads only that row
-//!   (`crate::rimp2::mo_transform_rows`), its left orbitals in blocks of
+//!   (`crate::mo_rows::mo_transform_rows`), its left orbitals in blocks of
 //!   `HALF_BLOCK`;
 //! - the dressing sums over `Q` in chunks at multiples of `chunk` in the
 //!   GLOBAL aux index (`DressStream` buffers a chunk that straddles two source
@@ -25,7 +25,8 @@
 //! rest of its block and keeps its own part, unless the pair has blocks of its
 //! own ([`MoPair::on_left_grid`]).
 
-use crate::rimp2::{mo_transform_pairs_into, pair_gemm, pair_grid, DressRows};
+use crate::mo_rows::{mo_transform_pairs_into, DressRows};
+use crate::pair_blocks::{pair_gemm, pair_grid};
 use ferric_core::FerricError;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_tensors::grid::{Grid, MIN_FREE_EXTENT};
@@ -177,7 +178,7 @@ pub fn gathered_pair_bytes(naux: usize, (nocc, nvir): (usize, usize), rows: usiz
 /// For each pair, the first pair with the same (one and the same array) left
 /// coefficients, the same rows of them and the same blocks: pairs that share
 /// them (`ov` and `oo` share `c_occ`) share the first half-transform `c_leftᵀ (Q|μν)` of each row
-/// ([`crate::rimp2::mo_transform_pairs_into`]).
+/// ([`crate::mo_rows::mo_transform_pairs_into`]).
 pub(crate) fn shared_left(pairs: &[MoPair<'_>]) -> Vec<usize> {
     (0..pairs.len())
         .map(|k| {
@@ -412,7 +413,7 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
 
 /// The budget to build an AO `(P|μν)` source at when `beside` bytes stay
 /// allocated next to it and its stream fills MO chunks of `width` pairs
-/// ([`crate::rimp2::mo_stream_scratch_bytes`]): what the two leave of
+/// ([`crate::mo_rows::mo_stream_scratch_bytes`]): what the two leave of
 /// `budget`.
 ///
 /// The source takes the largest tier its budget admits, so one built at the
@@ -423,7 +424,7 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
 pub fn ao_source_budget_beside(budget: usize, beside: usize, naux: usize, width: usize) -> usize {
     budget
         .saturating_sub(beside)
-        .saturating_sub(crate::rimp2::mo_stream_scratch_bytes(naux, width))
+        .saturating_sub(crate::mo_rows::mo_stream_scratch_bytes(naux, width))
 }
 
 /// `source_budget` raised to two blocks of `MIN_SPLIT_SOURCE_ROWS` aux rows
@@ -1082,10 +1083,10 @@ pub struct PairFactors<'b, 'p> {
 }
 
 /// [`ov_pair_loop`] over a signed interaction,
-/// `g_i = B₊ᵢᵀ B₊ − B₋ᵢᵀ B₋` ([`crate::rimp2::SignedBOv`]); `neg: None` is the
+/// `g_i = B₊ᵢᵀ B₊ − B₋ᵢᵀ B₋` ([`crate::pair_blocks::SignedBOv`]); `neg: None` is the
 /// one-factor loop. `pos` and `neg` must have the same occupied orbitals and
 /// panel heights; their aux dimensions may differ. Two GEMMs per block where
-/// one factor needs one, in the order of [`crate::rimp2::signed_pair_block`].
+/// one factor needs one, in the order of [`crate::pair_blocks::signed_pair_block`].
 pub fn ov_pair_loop_signed<'p, T: Send>(
     pos: PairFactors<'_, 'p>,
     neg: Option<PairFactors<'_, 'p>>,
@@ -1462,7 +1463,7 @@ pub fn mo_blocks_dense(eri3_ao: ArrayView3<'_, f64>, pairs: &[MoPair<'_>]) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rimp2::mo_transform_rows;
+    use crate::mo_rows::mo_transform_rows;
     use ndarray::Array3;
 
     /// The source and the streamed tensor fit the budget together at every
@@ -1741,7 +1742,7 @@ mod tests {
         let want: Vec<Array2<f64>> = (0..nl)
             .map(|i| {
                 let b_i = whole.slice(s![.., i * nr..(i + 1) * nr]);
-                crate::rimp2::pair_block(&b_i, &whole.slice(s![.., i * nr..]), (i, nr))
+                crate::pair_blocks::pair_block(&b_i, &whole.slice(s![.., i * nr..]), (i, nr))
             })
             .collect();
         for panel_rows in [nl, 1, 5, dress, pairs, pairs + 3] {

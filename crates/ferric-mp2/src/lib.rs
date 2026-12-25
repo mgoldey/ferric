@@ -66,6 +66,7 @@ pub mod ff_polar;
 pub mod gradient;
 /// Memory pre-flight of the MP2 gradients on an RI-JK reference.
 pub mod gradient_memory;
+pub mod intermediates;
 /// hh / pp ladder application on the ragged pair-block pattern (LinLCCD).
 pub mod ladders;
 /// Laplace-transform SOS-MP2 (MO, AO, and AO-sparse formulations).
@@ -79,9 +80,12 @@ pub mod lmp2_direct;
 pub mod lmp2_pair_skip;
 /// Pair natural orbital (PNO) construction and truncation.
 pub mod local_pno;
+pub mod metric;
 pub mod metric_factor;
 /// One AO-to-MO pass for every dressed RI factor a method needs.
 pub mod mo_factors;
+pub mod mo_rows;
+pub mod mo_stream;
 /// AO-to-MO integral transformation utilities.
 pub mod mo_transform;
 /// Third-order Moller-Plesset perturbation theory (MP3).
@@ -110,6 +114,8 @@ pub(crate) mod orbital_gradient_gemm;
 pub mod orbital_rotation;
 /// Occupied-pair integral blocks `(ia|jb)` one pair at a time, from store panels.
 pub mod ov_pairs;
+pub mod ov_store;
+pub mod pair_blocks;
 /// Projected atomic orbital (PAO) domain construction for local correlation.
 pub mod pair_domains;
 /// Energy-based pair screening for local correlation methods.

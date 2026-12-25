@@ -6,7 +6,7 @@
 //! read such panels are [`ferric_tensors::contract`]'s.
 
 use crate::mo_factors::{DressStream, MoPair};
-use crate::rimp2::{mo_transform_rows, DressRows, MO_STREAM_CHUNK};
+use crate::mo_rows::{mo_transform_rows, DressRows, MO_STREAM_CHUNK};
 use ferric_core::memory::zeros_huge_paged;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;

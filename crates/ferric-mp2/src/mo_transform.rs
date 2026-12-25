@@ -32,7 +32,7 @@
 //! as panels of aux rows from scratch disk, or regenerates each panel from the
 //! integrals on every pass, with the same bits as the dense tensor.
 
-use crate::rimp2::{DressRows, MO_STREAM_CHUNK};
+use crate::mo_rows::{DressRows, MO_STREAM_CHUNK};
 use ferric_core::error::FerricError;
 use ferric_core::memory::plan::MemoryPlan;
 use ferric_tensors::grid::MIN_FREE_EXTENT;
@@ -123,7 +123,7 @@ pub fn whitened_oo_vv(
     c_vir: Option<&Array2<f64>>,
     ao: AoTier,
 ) -> Result<(Array2<f64>, Option<Array2<f64>>), FerricError> {
-    let vis = crate::rimp2::metric_inverse_sqrt(v2c, op)?;
+    let vis = crate::metric::metric_inverse_sqrt(v2c, op)?;
     let ri = DressedRi::with_factor((op, obs, dfbs), ao, vis)?;
     match c_vir {
         Some(c_vir) => {
@@ -160,7 +160,7 @@ pub fn dress_3index(eri3_mo: &Array3<f64>, v_inv_sqrt: &Array2<f64>) -> Array3<f
 /// `[q0, q1)` of `X`, `width` columns).
 ///
 /// This is the dressing half of the canonical MO stream
-/// ([`crate::rimp2::stream_dressed_mo_band`]), on an input that is
+/// ([`crate::mo_stream::stream_dressed_mo_band`]), on an input that is
 /// already in memory: the same [`MO_STREAM_CHUNK`] k-blocking and the same
 /// [`DressRows`] product, so for the Cholesky factor `L⁻¹` each chunk skips the
 /// output rows above it (half the dense GEMM's flops) and the product runs
@@ -364,7 +364,7 @@ enum AoBacking<'a> {
 ///
 /// Each block is MO-transformed and dressed one `MO_STREAM_CHUNK`-row aux
 /// chunk at a time (the canonical streamer's kernels,
-/// `crate::rimp2::mo_transform_rows` and `DressRows`), so building a block
+/// `crate::mo_rows::mo_transform_rows` and `DressRows`), so building a block
 /// holds the output plus one chunk, never a second full-size copy, and the
 /// dressing skips the zero triangle of `L⁻¹`. Ask for every block a method
 /// needs in one [`blocks`](Self::blocks) call: one pass over the AO tensor.
@@ -407,7 +407,7 @@ impl<'a> DressedRi<'a> {
         tier: AoTier,
     ) -> Result<Self, FerricError> {
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-        let m = crate::rimp2::cholesky_inverse_sqrt(&v2c)?;
+        let m = crate::metric::cholesky_inverse_sqrt(&v2c)?;
         Self::with_factor((op, obs, dfbs), tier, m)
     }
 

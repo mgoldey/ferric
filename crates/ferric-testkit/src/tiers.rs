@@ -35,6 +35,11 @@ pub fn placed_under<T>(p: StoragePolicy, f: impl FnOnce() -> T) -> (T, Vec<Place
     record(f)
 }
 
+/// [`placed_under`] without the record of the stores.
+pub fn with_policy<T>(p: StoragePolicy, f: impl FnOnce() -> T) -> T {
+    placed_under(p, f).0
+}
+
 /// A store a family must move: its label (or a part of it) and the tier it
 /// takes under `storage = "recompute"`: [`Tier::Recompute`], or
 /// [`Tier::Disk`] for values that cannot be recomputed (a DIIS history).
