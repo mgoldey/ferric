@@ -1,7 +1,8 @@
 //! UKS regression suite — open-shell DFT for radicals.
 //!
-//! PySCF references generated with `dft.UKS(mol, xc=...); grids.level = 5`,
-//! see commit message for the exact harness.
+//! References: PySCF 2.13.1 `dft.UKS` with ferric's bundled basis, exact Coulomb
+//! and exchange and a 150x590 unpruned grid (100x194 for VV10), converged by the
+//! second-order solver from two starting guesses.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -34,37 +35,37 @@ fn run(xc: &str, xyz: &str, mult: usize, basis_name: &str) -> f64 {
 #[test]
 fn uks_h_atom_sto3g_lda() {
     let e = run("LDA", "1\nH\nH 0 0 0\n", 2, "sto-3g");
-    // PySCF UKS LDA H/sto-3g: -0.43567
-    assert!((e - (-0.43567)).abs() < 5e-4, "got E = {e}");
+    // PySCF UKS LDA H/sto-3g: -0.435670234
+    assert!((e - (-0.435670234)).abs() < 1e-6, "got E = {e}");
 }
 
 #[test]
 fn uks_h_atom_ccpvdz_lda() {
     let e = run("LDA", "1\nH\nH 0 0 0\n", 2, "cc-pvdz");
-    // PySCF UKS LDA H/cc-pvdz: -0.47747
-    assert!((e - (-0.47747)).abs() < 5e-4, "got E = {e}");
+    // PySCF UKS LDA H/cc-pvdz: -0.477466856
+    assert!((e - (-0.477466856)).abs() < 1e-6, "got E = {e}");
 }
 
 #[test]
 fn uks_h_atom_ccpvdz_pbe() {
     let e = run("PBE", "1\nH\nH 0 0 0\n", 2, "cc-pvdz");
-    // PySCF UKS PBE H/cc-pvdz: -0.49863
-    assert!((e - (-0.49863)).abs() < 5e-4, "got E = {e}");
+    // PySCF UKS PBE H/cc-pvdz: -0.498628118
+    assert!((e - (-0.498628118)).abs() < 1e-6, "got E = {e}");
 }
 
 #[test]
 fn uks_h_atom_ccpvdz_b3lyp() {
     let e = run("B3LYP", "1\nH\nH 0 0 0\n", 2, "cc-pvdz");
-    // PySCF UKS B3LYP H/cc-pvdz: -0.50126
-    assert!((e - (-0.50126)).abs() < 5e-4, "got E = {e}");
+    // PySCF UKS B3LYP H/cc-pvdz: -0.501257937
+    assert!((e - (-0.501257937)).abs() < 1e-6, "got E = {e}");
 }
 
 #[test]
 fn uks_oh_doublet_ccpvdz_pbe() {
     // OH (²Π) bond length ≈ 0.97 Å
     let e = run("PBE", "2\nOH\nO 0 0 0\nH 0 0 0.97\n", 2, "cc-pvdz");
-    // PySCF UKS PBE OH/cc-pvdz: -75.6449
-    assert!((e - (-75.6449)).abs() < 1e-3, "got E = {e}");
+    // PySCF UKS PBE OH/cc-pvdz: -75.644906033
+    assert!((e - (-75.644906033)).abs() < 1e-6, "got E = {e}");
 }
 
 #[test]
@@ -86,9 +87,9 @@ fn uks_h_atom_ccpvdz_wb97x_v() {
         "UKS wB97X-V H/cc-pVDZ: E = {:.8} ({} iter)",
         res.energy, res.iterations
     );
-    // PySCF UKS wB97X-V H/cc-pvdz: -0.49962
+    // PySCF UKS wB97X-V H/cc-pvdz: -0.499621017. RI-K moves ferric by 9e-6.
     assert!(
-        (res.energy - (-0.49962)).abs() < 5e-4,
+        (res.energy - (-0.499621017)).abs() < 2e-5,
         "got E = {}",
         res.energy
     );
@@ -112,9 +113,9 @@ fn uks_oh_doublet_ccpvdz_wb97x_v() {
         "UKS wB97X-V OH/cc-pVDZ: E = {:.8} ({} iter)",
         res.energy, res.iterations
     );
-    // PySCF UKS wB97X-V OH/cc-pvdz: -75.70361
+    // PySCF UKS wB97X-V OH/cc-pvdz: -75.703612162. RI-K moves ferric by 1e-5.
     assert!(
-        (res.energy - (-75.70361)).abs() < 2e-3,
+        (res.energy - (-75.703612162)).abs() < 2e-5,
         "got E = {}",
         res.energy
     );
@@ -141,8 +142,9 @@ fn uks_oh_doublet_ccpvdz_b3lyp() {
         "UKS B3LYP OH/cc-pvdz: E = {:.8} ({} iter)",
         res.energy, res.iterations
     );
+    // PySCF UKS B3LYP OH/cc-pvdz: -75.731933686
     assert!(
-        (res.energy - (-75.7319)).abs() < 1e-3,
+        (res.energy - (-75.731933686)).abs() < 1e-6,
         "got E = {}",
         res.energy
     );
