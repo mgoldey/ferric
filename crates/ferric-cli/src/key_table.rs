@@ -22,7 +22,7 @@
 
 use crate::config::{
     is_gradient_task, re_solves_reference, Config, ExternalPotentialCfg, FrequenciesCfg, GwCfg,
-    Mp2Cfg, OptimizeCfg, QmmmCfg, RpaCfg, ScfCfg, TddftCfg,
+    LocalModel, Mp2Cfg, OptimizeCfg, QmmmCfg, RpaCfg, ScfCfg, TddftCfg,
 };
 use crate::methods::{self, GradientReference, MethodEntry};
 use ferric_cc::linlccd::LinLccdIntegrals;
@@ -160,6 +160,8 @@ pub(crate) struct Run<'a> {
     pub local: bool,
     /// `[mp2] linlccd_integrals = "exact"`, which fits no auxiliary basis.
     pub exact_linlccd: bool,
+    /// `[local] subtraction = "matched"` (rs-mp2-rpa).
+    pub matched: bool,
     /// `[rpa] export_eigpot_prefix` / `export_npz` are set.
     pub export_eigpot: bool,
     pub export_npz: bool,
@@ -240,10 +242,11 @@ pub(crate) fn pdep_rpa_keys(run: &Run<'_>) -> Vec<&'static str> {
     keys
 }
 
-/// `[rpa]` of `rs-mp2-rpa`. The local rings come from a Riccati solve: no
-/// frequency grid and no PDEP truncation.
+/// `[rpa]` of `rs-mp2-rpa`. The masked rings come from a Riccati solve: no
+/// frequency grid and no PDEP truncation. The matched subtraction keeps the
+/// exact ring.
 pub(crate) fn rs_mp2_rpa_ring_keys(run: &Run<'_>) -> Vec<&'static str> {
-    if run.local {
+    if run.local && !run.matched {
         Vec::new()
     } else {
         vec!["n_quad", "quadrature", "trunc_thresh", "u0"]
@@ -257,11 +260,19 @@ impl<'a> Run<'a> {
         if cfg.cell.is_some() || cfg.cdft.is_some() || methods::entry(kind).keys.is_none() {
             return None;
         }
+        let local = cfg.local_model();
         Some(Run {
             kind,
             task: cfg.method.task.as_str(),
             open_shell: cfg.molecule.multiplicity > 1,
-            local: matches!(cfg.local_model(), Ok(Some(_))),
+            local: matches!(local, Ok(Some(_))),
+            matched: matches!(
+                local,
+                Ok(Some(LocalModel {
+                    matched: Some(_),
+                    ..
+                }))
+            ),
             exact_linlccd: cfg.mp2.linlccd_integrals() == Ok(LinLccdIntegrals::Exact),
             export_eigpot: cfg.rpa.export_eigpot_prefix.is_some(),
             export_npz: cfg.rpa.export_npz.is_some(),
@@ -339,6 +350,7 @@ impl<'a> Run<'a> {
         let plain = Run {
             local: false,
             exact_linlccd: false,
+            matched: false,
             ..*self
         };
         let energy = Run {

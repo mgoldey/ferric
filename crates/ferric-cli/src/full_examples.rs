@@ -484,6 +484,8 @@ fn keys() -> Vec<Key> {
         key!("local", "lambda_boys", "", |_| Off("only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2, opmp3)")),
         key!("local", "cg_energy_target", "stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or \"strict\" (relres 1e-6 tightened to a 1e-10 Ha bound)", |_| Off("only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2)")),
         key!("local", "mask_certificate", "", |_| Off("only with scheme = \"amplitude-threshold\" in core (rimp2, att-rimp2)")),
+        key!("local", "subtraction", "", |_| Off("rs-mp2-rpa only, with scheme = \"amplitude-threshold\"")),
+        key!("local", "switch_ratio", "", |_| Off("only with subtraction = \"matched\" (rs-mp2-rpa)")),
         // ---- [cc] / [eom]
         key!("cc", "ladder", "particle-particle ladder: auto | dense | ri", |_| s("auto")),
         key!("cc", "fno_threshold", "frozen natural orbitals: keep MP2 natural virtuals with occupation >= this, add DeltaMP2 (0 = all)", |c| if c.is(&["eom-ccsd"]) { Off("ccsd and ccsd(t) only") } else { Unset("the canonical virtual space; exclusive with fno_retained") }),

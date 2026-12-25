@@ -430,13 +430,16 @@ scheme, `eps` and kept fraction. See
 | `lambda_boys` | float | `10.0` | Bohr²/Ha², finite, ≥ 0 | `rimp2` / `att-rimp2` / `opmp3` only (an error on `drpa` / `linlccd`, which localize with plain Boys). Weight λ of Σᵢ Fᵢᵢ² in the λ-Boys occupied localization, started from the converged Boys orbitals; `0` is plain Boys. The ε = 0 energy does not depend on it. The printout's `occupied localization` line and the run log's `local.lambda_boys*` fields record it. |
 | `cg_energy_target` | float or `"strict"` | `1e-7` | Ha, finite, > 0; or `"strict"` | `rimp2` / `att-rimp2` only (an error on the other kinds). Stop of the amplitude PCG: the relative residual that puts the solver-error bound `3‖PJ‖²·relres²/λ_min` at a quarter of this energy, never above relres 1e-4. `"strict"` is the earlier rule (relres 1e-6, tightened while the bound exceeds 1e-10 Ha), bit-identical to it ([MP2: local](../methods/mp2.md)). Python `cg_energy_target=`. |
 | `mask_certificate` | bool | `false` | | `rimp2` / `att-rimp2` in core only (an error with `integral_direct = true` and on any other kind). Also compute the Hylleraas mask certificate: a lower and an upper bound on the error the amplitude mask makes, a point estimate of it, and the corrected energy. It bounds the mask error for the RI integrals the run solves, so its interval is on the canonical RI-MP2 energy, not on the exact-integral MP2 energy. Printed as `mask certificate` lines and logged as `local.mask_certificate`; if it does not fit in memory after the solve, the energy is kept and `local.mask_certificate_not_computed` gives the reason. See [the mask certificate](../methods/mp2.md#the-mask-certificate). |
+| `subtraction` | string | `"per-range"` | `per-range` `matched` | `rs-mp2-rpa` only (an error on any other kind). `per-range`: every operator has its own mask and the dRPA is masked too (erf only). `matched`: the MP2 energy and the long-range second-order term subtracted from it are solved on one set of kept elements with a smooth cutoff, and the long-range dRPA is exact; `attenuator` `erf` or `terf`, `formulation = "delta-lr"`, one point, closed shell. `eps` then acts on the Coulomb integrals. Python `local_matched_eps=`. See [SR-MP2 + LR-RPA](../methods/mp2.md). |
+| `switch_ratio` | float | `3.0` | finite, > 1 | `subtraction = "matched"` only. Integrals between `eps` and `switch_ratio * eps` get a weight between 0 and 1, so the energy has no step where an element leaves. Python `local_switch_ratio=`. |
 
 ## `[rpa]`
 
 Read by `pdep-rpa`, `gw`, `bse-tda`, `tdhf-static-polarizability` and
 `rs-mp2-rpa`. The last reads `n_quad`, `quadrature`, `u0` and `trunc_thresh`
 on every route, refuses any other `[rpa]` key, and with `[local]` refuses
-them all (its rings have no frequency grid).
+them all (its rings have no frequency grid) unless `subtraction = "matched"`,
+which keeps the exact ring.
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|

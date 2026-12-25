@@ -387,6 +387,16 @@ points. Python takes lists: `run_rs_mp2_rpa(..., omega_ang=[0.2, 0.42, 0.673],
 formulation=["delta-lr", "coupled-rings"])` returns a list of results,
 ω-major.
 
+**Local second order.** `[local] scheme = "amplitude-threshold"` with `eps`
+and `subtraction = "matched"` (Python `local_matched_eps=`) solves the MP2
+energy and the subtracted long-range second-order term in localized orbitals,
+on one set of kept elements. A dropped distant pair then loses only its
+short-range and exchange energy, because its long-range energy is missing from
+both terms and the dRPA is not truncated. The cutoff is smooth, so the energy
+has no step along a geometry path. `eps = 0` is the exact `delta-lr` energy.
+Closed shell only, erf or terf. The error has no sign, and a finite `eps` is
+ungraded on the certificate.
+
 **Accuracy.** Smoke. The ω→0 and ω→∞ limits reduce exactly to MP2 and to
 MP2 + dRPA; numbers at production ω are not established on new systems.
 

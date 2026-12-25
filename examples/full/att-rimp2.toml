@@ -165,6 +165,8 @@ scheme = "none"  # none | amplitude-threshold
 # lambda_boys: not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
 # cg_energy_target: stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or "strict" (relres 1e-6 tightened to a 1e-10 Ha bound); not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2)
 # mask_certificate: not read here: only with scheme = "amplitude-threshold" in core (rimp2, att-rimp2)
+# subtraction: not read here: rs-mp2-rpa only, with scheme = "amplitude-threshold"
+# switch_ratio: not read here: only with subtraction = "matched" (rs-mp2-rpa)
 
 [memory]
 storage = "auto"  # tensor storage: auto | memory | disk | recompute
