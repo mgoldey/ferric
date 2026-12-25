@@ -1,12 +1,14 @@
-# The number each small example must print, checked by examples/Makefile after the run.
+# The number each small example and each Python script must print, checked by
+# examples/Makefile after the run. A file without a row, or a row without a file, fails.
 #
 #   name   value   tolerance   label
 #
 # The label is the start of an output line, runs of spaces counted as one; the value is the
-# first number after it, on the last line that matches. Hartree unless the printed line names
-# another unit. Tables have the row number as label: root 1 of tda and tddft, mode 1 (cm^-1)
-# of a frequency run. These are regression values from ferric itself, not references: the
-# error against other programs is in site/src/reference/validation.md.
+# first number after it (an opening bracket is skipped), on the last line that matches.
+# Hartree unless the printed line names another unit. Tables have the row number as label:
+# root 1 of tda and tddft, mode 1 (cm^-1) of a frequency run; "[[" is the first element of a
+# matrix. These are regression values from ferric itself, not references: the error against
+# other programs is in site/src/reference/validation.md.
 
 methods/att-rimp2/frequencies                                        4690.87  0.5  1
 methods/att-rimp2/minimal                                     -76.2254162468  1e-07  Total =
@@ -197,3 +199,16 @@ approximations/storage/memory                                 -76.2308014530  1e
 approximations/storage/recompute                              -76.2308014530  1e-07  Total =
 approximations/x2c/approximate                               -100.1002025410  1e-07  energy =
 approximations/x2c/exact                                     -100.0194112692  1e-07  energy =
+
+python/adc2_from_blocks                                         0.3058976073  2e-06  ADC(2)
+python/ccd_from_blocks                                       -0.212771578774  1e-06  CCD
+python/cis_from_blocks                                          0.3380131382  2e-06  numpy CIS (DF)
+python/cphf_polarizability_from_blocks                              3.040353  1e-05  [[
+python/delta_scf_from_blocks                                   19.9003243561  1e-06  O 1s IP, ferric
+python/drpa_from_blocks                                        -0.2312195467  1e-06  numpy dRPA (120 nodes)
+python/embedding_from_blocks                                  -76.1371925232  1e-06  HF-in-PBE, mu=1e6
+python/fno_mp2_from_blocks                                   -0.183116139884  1e-06  half the NOs
+python/rhf_from_blocks                                        -76.0267679974  1e-06  numpy RHF
+python/rimp2_from_blocks                                       -0.2040334571  1e-06  numpy RI-MP2
+python/streamed_mp2_from_blocks                              -0.775764461390  1e-06  benzene SCS-MP2
+python/tdhf_from_blocks                                             0.335863  2e-06  singlet

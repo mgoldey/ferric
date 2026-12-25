@@ -29,11 +29,15 @@ make -C examples python    # the Python scripts; needs `import ferric`
 `examples/Makefile` lists its options at the top. An example passes when ferric
 exits without an error and, if `examples/expected.txt` has a row for it, prints
 that number within the row's tolerance. Every file in `methods/` and
-`approximations/` has a row. The rows are ferric's own regression values; for
+`approximations/` and every Python script has a row. The rows are ferric's own regression values; for
 the error against other programs see
 [Capabilities and validation](./validation.md).
 
 ## What CI checks
+
+Every pull request that touches more than documentation runs all inputs in
+`methods/` and `approximations/` and all Python scripts, and compares each with
+its row. The larger inputs run once a week, without a comparison.
 
 These tests run in `crates/ferric-cli`:
 

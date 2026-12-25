@@ -433,6 +433,10 @@ decisions, including optimizations that were tried and rejected.
   `scripts/ci-pytest-durations.tsv` needs regenerating from the
   `python-tests-*` artifacts of recent green runs, with
   `scripts/ci_pytest_shards.py durations`.
+- The same shards run every input in `examples/methods/` and
+  `examples/approximations/` and every Python script of `examples/`, a third
+  each, and compare the printed number with `examples/expected.txt`. A new
+  example needs a row there.
 - `ci-scripts` runs the Python tests that need no build (the stub against the
   bindings, error types, book appendices, CI's own scripts) in a few minutes.
 

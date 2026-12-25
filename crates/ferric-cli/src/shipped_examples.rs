@@ -13,12 +13,16 @@ use ferric_core::capability::OPEN_SHELL_ENERGY_KINDS;
 
 /// Every TOML file below `dir`, at any depth.
 pub(super) fn tomls_below(dir: &Path) -> Vec<PathBuf> {
+    files_below(dir, "toml")
+}
+
+fn files_below(dir: &Path, ext: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            out.extend(tomls_below(&path));
-        } else if path.extension().is_some_and(|e| e == "toml") {
+            out.extend(files_below(&path, ext));
+        } else if path.extension().is_some_and(|e| e == ext) {
             out.push(path);
         }
     }
@@ -82,13 +86,19 @@ fn every_method_kind_has_its_small_examples() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-/// `examples/expected.txt` has one row for each small input, and no other.
+/// `examples/expected.txt` has one row for each small input and each Python
+/// script, and no other.
 #[test]
 fn every_small_example_has_an_expected_energy() {
     let dir = repo_root().join("examples");
-    let inputs: BTreeSet<String> = ["methods", "approximations"]
-        .iter()
-        .flat_map(|d| tomls_below(&dir.join(d)))
+    let below = |ext, dirs: &[&str]| -> Vec<PathBuf> {
+        let files = dirs.iter().flat_map(|d| files_below(&dir.join(d), ext));
+        files.collect()
+    };
+    let mut files = below("toml", &["methods", "approximations"]);
+    files.extend(below("py", &["methods", "python"]));
+    let inputs: BTreeSet<String> = files
+        .into_iter()
         .map(|p| {
             let name = p.strip_prefix(&dir).unwrap().with_extension("");
             name.to_str().unwrap().to_string()
@@ -106,13 +116,10 @@ fn every_small_example_has_an_expected_energy() {
             number(1).is_some() && number(2).is_some_and(|t| t > 0.0) && words.len() > 3,
             "expected.txt: not `name value tolerance label`: {line}"
         );
-        // Rows of the Python scripts are checked by `make python`.
-        if !words[0].ends_with("/python") {
-            assert!(rows.insert(words[0].to_string()), "two rows: {line}");
-        }
+        assert!(rows.insert(words[0].to_string()), "two rows: {line}");
     }
     assert_eq!(
         inputs, rows,
-        "small inputs, against the rows of expected.txt"
+        "small inputs and scripts, against the rows of expected.txt"
     );
 }
