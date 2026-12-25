@@ -672,7 +672,11 @@ mod tests {
         let nsh = prep.nshells();
         let dims = prep.shell_dims();
         let offs = prep.shell_offsets();
-        let mut eng = Engine::new_2e(Operator::coulomb(), prep, 1e-14)?;
+        let mut eng = Engine::new_2e(
+            Operator::coulomb(),
+            prep,
+            ferric_integrals::engine_pool::eri_precision(),
+        )?;
         let mut ao_eri = vec![0.0f64; nbas * nbas * nbas * nbas];
         let idx4 = |mu: usize, nu: usize, la: usize, sg: usize| -> usize {
             ((mu * nbas + nu) * nbas + la) * nbas + sg

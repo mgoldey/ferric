@@ -15,6 +15,14 @@ the files only.
 
 ### Changed
 
+- **The exact four-centre tensor uses the SCF's integral precision, 1e-20 (was
+  1e-14).** This moves CASSCF, NEVPT2, exact-integral MP2, MP3 and LinLCCD, and
+  RPAx on exact integrals. The dense CASSCF energy of octane/STO-3G was
+  5.7e-10 Ha off the unscreened one and is now 6e-14 Ha off; the correlation
+  energies measured move by at most 6e-12 Ha. Forming the tensor takes 16 to
+  27% more CPU time. `[scf] eri_precision` (`FERRIC_ERI_PRECISION`) sets it for
+  these methods too. MP2-F12 takes the same default and moves by at most
+  8e-12 Ha.
 - **The reference SCF of a correlated energy converges its density to 1e-8 (was
   1e-6).** This is the default of every kind but `rhf`, `uhf`, `rohf` and
   `ksdft`, in the CLI and Python. The energies of these methods are of first

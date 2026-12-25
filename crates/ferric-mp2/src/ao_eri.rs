@@ -126,8 +126,8 @@ mod tests {
     use super::*;
     use ferric_core::basis;
     use ferric_core::mol::Molecule;
-    use ferric_integrals::dense_eri::PRECISION;
     use ferric_integrals::engine::Engine;
+    use ferric_integrals::engine_pool::eri_precision;
 
     const WATER: &str = "3\nH2O\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n";
 
@@ -141,8 +141,8 @@ mod tests {
     }
 
     /// Every tier at widths that split shells gives the elements of the
-    /// tensor filled from all `nsh⁴` quartets, no symmetry used. Bar 1e-14:
-    /// the engine precision of both.
+    /// tensor filled from all `nsh⁴` quartets, no symmetry used, both at the same
+    /// engine precision.
     #[test]
     fn every_tier_and_width_is_the_all_quartet_tensor() {
         // cc-pVDZ: p and d shells, so a 5-row panel starts inside a shell.
@@ -150,7 +150,7 @@ mod tests {
         let (n, nsh) = (prep.nbasis(), prep.nshells());
         let (dims, offs) = (prep.shell_dims(), prep.shell_offsets());
         let op = Operator::coulomb();
-        let mut eng = Engine::new_2e(op, &prep, PRECISION).unwrap();
+        let mut eng = Engine::new_2e(op, &prep, eri_precision()).unwrap();
         let mut want = vec![0.0f64; n.pow(4)];
         for s in 0..nsh.pow(4) {
             let (s1, s2) = (s / nsh.pow(3), s / nsh.pow(2) % nsh);

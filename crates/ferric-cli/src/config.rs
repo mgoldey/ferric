@@ -3901,8 +3901,8 @@ pub struct ScfCfg {
     pub trah_trigger: Option<f64>,
     #[serde(default = "default_integral_thresh")]
     pub integral_thresh: f64,
-    /// libint primitive-screening precision for the SCF J/K two-electron
-    /// integrals. Omitted = `FERRIC_ERI_PRECISION` if set, else 1e-20 (the
+    /// libint primitive-screening precision for the four-centre integrals:
+    /// the SCF J/K and the exact tensor of the correlated methods. Omitted = `FERRIC_ERI_PRECISION` if set, else 1e-20 (the
     /// loosest value measured to reach double precision; 1e-14 left up to
     /// 6e-9 Ha in E_J). `0 ≤ p ≤ 1e-8`; 0 disables primitive screening.
     pub eri_precision: Option<f64>,

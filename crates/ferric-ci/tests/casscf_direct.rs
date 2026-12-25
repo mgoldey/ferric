@@ -395,7 +395,11 @@ fn a_negative_or_nan_integral_threshold_is_refused() {
 /// A budget that does not hold the dense block makes `Auto` direct, and the
 /// energy at one set of orbitals stays the dense route's to rounding.
 ///
-/// MUTATION: `AUTO_INTEGRAL_THRESH = 1e-9`: RED.
+/// Both routes are compared at the same engine precision, whose value is
+/// exact to rounding here (against no primitive screening: 6e-14 Ha).
+///
+/// MUTATION: `AUTO_INTEGRAL_THRESH = 1e-9`: RED. `AoEriRows::new` at a
+/// precision of 1e-14: RED (5.7e-10 Ha).
 #[test]
 fn the_automatic_route_gives_one_energy_at_every_budget() {
     let (mol, prep, rhf) = setup_text(&molecule_text("alkane_8.xyz"), "sto-3g");

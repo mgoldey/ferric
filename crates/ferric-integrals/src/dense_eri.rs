@@ -3,16 +3,13 @@
 
 use crate::basis_bridge::PreparedBasis;
 use crate::engine::Engine;
-use crate::engine_pool::EnginePool;
+use crate::engine_pool::{eri_precision, EnginePool};
 use crate::operator::Operator;
 use ferric_core::FerricError;
 use ndarray::ArrayViewMut2;
 use rayon::prelude::*;
 
-/// libint precision of the quartets.
-pub const PRECISION: f64 = 1e-14;
-
-/// Computes rows of `(μν|λσ)`.
+/// Computes rows of `(μν|λσ)`, at the precision of the SCF's J/K ([`eri_precision`]).
 pub struct AoEriRows<'a> {
     prep: &'a PreparedBasis,
     pool: EnginePool,
@@ -34,7 +31,7 @@ impl<'a> AoEriRows<'a> {
         let nsh = prep.nshells();
         Ok(Self {
             prep,
-            pool: EnginePool::new(op, prep, PRECISION)?,
+            pool: EnginePool::new(op, prep, eri_precision())?,
             pairs: (0..nsh)
                 .flat_map(|s1| (0..=s1).map(move |s2| (s1, s2)))
                 .collect(),

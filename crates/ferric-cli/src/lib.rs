@@ -436,8 +436,8 @@ fn install_gpu(
 /// job, so these are globals; validated here so a bad value fails before any
 /// work.
 ///
-/// * `eri_precision`: libint primitive-screening precision for every SCF J/K
-///   engine.
+/// * `eri_precision`: libint primitive-screening precision for every
+///   four-centre energy engine.
 /// * `jk_storage`: where the raw RI-J/K three-index tensor lives.
 fn install_integral_settings(scf: &config::ScfCfg) -> Result<(), String> {
     ferric_integrals::engine_pool::set_eri_precision(scf.eri_precision)
