@@ -672,6 +672,19 @@ impl ScfResult {
         OrbitalSpaces::unrestricted(mol, [kept_a, kept_b], frozen_core)
     }
 
+    /// The one space of [`Self::orbital_spaces`] for a closed-shell reference.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::orbital_spaces`], and an open-shell reference.
+    pub fn closed_shell_space(
+        &self,
+        mol: &ferric_core::mol::Molecule,
+        frozen_core: usize,
+    ) -> Result<ferric_core::orbitals::OrbitalSpace, ferric_core::FerricError> {
+        Ok(*self.orbital_spaces(mol, frozen_core)?.closed_shell()?)
+    }
+
     /// Storage precision of the RI-K dressed tensor(s) this SCF's exchange was
     /// built from, or `None` when K was not density-fitted.
     pub fn ri_k_precision(&self) -> Option<crate::df_k::RiKPrecision> {
