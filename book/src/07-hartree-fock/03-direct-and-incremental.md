@@ -492,9 +492,9 @@ $F_0(\rho R_{PQ}^2)$ each, contracted into every ket column pair and then
 every bra column pair; for one p, the Obara–Saika recursion for $[e0|f0]$
 with $|e| + |f| = 1$, the same contraction, and the horizontal recursion
 $(a|b + 1_i) = (a + 1_i|b) + (A - B)_i (a|b)$ once per contracted column
-quartet. $F_m$ comes from a seventh-order Taylor table on a 0.1 grid
-($|{\rm error}| \le 6 \times 10^{-17}$) and the asymptotic form from
-$T = 40$.
+quartet. $F_m$ comes from the shared Boys table
+(section @sec:md-three-center), one Taylor sum per order, and from the
+asymptotic form from $T = 44$.
 
 The walk keeps everything per column quartet
 (`ferric-scf/src/direct_jk/gc_kernel.rs::group_first`). The bra-pair list is
