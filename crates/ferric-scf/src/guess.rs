@@ -1504,6 +1504,10 @@ mod tests {
         );
     }
 
+    /// PySCF 2.13.1 RKS PBE of water/STO-3G, ferric's bundled basis, Coulomb fit
+    /// and default grid settings.
+    const WATER_PBE_PYSCF: f64 = -75.2262102234;
+
     /// MINAO must converge a light closed-shell DFT case (water/STO-3G/PBE) at the
     /// production density_conv (1e-6) to the PySCF energy, from the default guess.
     /// Water's O/H are light (Z ≤ 20) so this exercises the free-atom-SCF block
@@ -1543,14 +1547,7 @@ mod tests {
                     "MINAO water/STO-3G PBE did not converge (exit={:?})",
                     r.exit
                 );
-                // PySCF 2.13.1 RKS PBE, ferric's bundled basis, the same
-                // Coulomb fit and default grid settings.
-                const PYSCF: f64 = -75.2262102234;
-                assert!(
-                    (r.energy - PYSCF).abs() < 1e-6,
-                    "water/STO-3G PBE E={:.10}, PySCF {PYSCF:.10}",
-                    r.energy
-                );
+                assert!((r.energy - WATER_PBE_PYSCF).abs() < 1e-6, "{}", r.energy);
             })
             .unwrap()
             .join()

@@ -1528,6 +1528,11 @@ mod tests {
         assert!(l[0].config.df_k_aux.is_none(), "bare HF keeps direct K");
     }
 
+    /// PySCF 2.13.1 RHF of CCuN, ferric's bundled aug-cc-pVTZ, J and K fitted in
+    /// def2-universal-jkfit; the same internally stable state from the minao and
+    /// atom guesses.
+    const CCUN_ATZ_PYSCF: f64 = -1731.3136754780;
+
     /// CCuN/aug-cc-pVTZ RHF with fitted J and K converges on the first rung of
     /// the default ladder, to PySCF's energy.
     #[test]
@@ -1541,23 +1546,14 @@ mod tests {
         let op = Operator::coulomb();
         let bounds = SchwarzBounds::compute(op, &prep).unwrap();
         let ctx = ParallelContext::default();
-        let base = RhfConfig {
-            df_j_aux: Some(AuxBasis::default_jk()),
-            df_k_aux: Some(AuxBasis::default_jk()),
-            ..RhfConfig::default()
-        };
+        let base = RhfConfig::default()
+            .with_df_j_aux(AuxBasis::default_jk())
+            .with_df_k_aux(AuxBasis::default_jk());
         let ladder = default_ladder_from(&base);
         let lr = solve_rhf_ladder(&ctx, &mol, &prep, op, &bounds, &ladder).unwrap();
         assert!(lr.converged, "CCuN/aTZ must converge via default ladder");
-        // PySCF 2.13.1 RHF, ferric's bundled aug-cc-pVTZ, J and K fitted in
-        // def2-universal-jkfit; the same internally stable state from the minao
-        // and atom guesses.
-        const PYSCF: f64 = -1731.3136754780;
-        assert!(
-            (lr.result.energy - PYSCF).abs() < 1e-5,
-            "CCuN/aTZ E={:.10}, PySCF {PYSCF:.10}",
-            lr.result.energy
-        );
+        let e = lr.result.energy;
+        assert!((e - CCUN_ATZ_PYSCF).abs() < 1e-5, "CCuN/aTZ E={e:.10}");
         assert_eq!(lr.rung_reached, 0, "the first rung should suffice for CCuN");
     }
 }
