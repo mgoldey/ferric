@@ -100,16 +100,16 @@ check_stability = false                # diagnostic orbital-Hessian check of the
 # ladder: [[scf.ladder]] convergence-ladder rungs; not read here: rhf and ksdft only
 
 [rpa]
-auxbasis = "cc-pvdz-ri"         # RI auxiliary basis
-frozen_core = 0                 # as [mp2] frozen_core
-n_quad = 48                     # frequency quadrature points
-quadrature = "gauss-legendre"   # elliptic (RPA energies and gradients) | gauss-legendre | minimax | chebyshev-tan
-u0 = 1.0                        # scale of the gauss-legendre and chebyshev-tan maps (Hartree)
-trunc_thresh = 0.0              # PDEP truncation; 0 = full rank
-eigensolver_conv_thresh = 1e-6  # no effect: the static eigensolve does not iterate (alias davidson_conv_thresh)
-chi0_sparsity = "dense"         # dense | boys[:thresh][@radius]
-run_diagnostics = false         # print PDEP diagnostics
+auxbasis = "cc-pvdz-ri"        # RI auxiliary basis
+frozen_core = 0                # as [mp2] frozen_core
+n_quad = 48                    # frequency quadrature points
+quadrature = "gauss-legendre"  # elliptic (RPA energies and gradients) | gauss-legendre | minimax | chebyshev-tan
+u0 = 1.0                       # scale of the gauss-legendre and chebyshev-tan maps (Hartree)
+trunc_thresh = 0.0             # PDEP truncation; 0 = full rank
+chi0_sparsity = "dense"        # dense | boys[:thresh][@radius]
+run_diagnostics = false        # print PDEP diagnostics
 # gradient: fd | analytic; not read here: pdep-rpa with task = "optimize" or "frequencies" only
+# eigensolver_conv_thresh: deprecated (alias davidson_conv_thresh); not read here: has no effect and warns: the static eigensolve does not iterate
 # export_eigpot_prefix: write <prefix>_eigpot_NNN.cube; not read here: pdep-rpa only
 # export_eigpot_count: not read here: only with export_eigpot_prefix (default 10)
 # cube_spacing: not read here: only with export_eigpot_prefix (default 0.2 Bohr)
