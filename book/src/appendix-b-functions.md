@@ -1368,7 +1368,7 @@ The text also has 2259 distinct backticked snake_case names that are not in this
 | `ferric-rpa/src/property_bundle.rs::compute_pdep_properties` | function | [21.3](21-polarizabilities/03-export-schemas.md), [27.1](27-ml/01-npz-bundle.md) |
 | `ferric-rpa/src/quadrature.rs::build_quadrature` | function | [18.2](18-rpa/02-quadratures.md) |
 | `ferric-rpa/src/quadrature.rs::excitation_range` | function | [18.2](18-rpa/02-quadratures.md) |
-| `ferric-rpa/src/quadrature.rs::optimized_u0` | function | [18.2](18-rpa/02-quadratures.md) |
+| `ferric-rpa/src/quadrature.rs::tabulated_u0` | function | [18.2](18-rpa/02-quadratures.md) |
 | `ferric-rpa/src/response_modes.rs::polarizability_from_modes` | function | [21.1](21-polarizabilities/01-polarizabilities-from-dielectric-modes.md) |
 | `ferric-rpa/src/response_modes.rs::response_modes` | function | [21.1](21-polarizabilities/01-polarizabilities-from-dielectric-modes.md) |
 | `ferric-rpa/src/rs_mp2_rpa.rs::RsMp2RpaConfig` | type | [26.4](26-rs-mp2-rpa/04-two-formulations.md) |

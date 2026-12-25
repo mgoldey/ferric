@@ -352,8 +352,8 @@ what the first left.
 
 The reservation is one atomic compare-and-swap loop, in
 `ferric-core/src/memory/pool.rs::MemoryPool::reserve`. The excerpt is the core of the
-private `reserve_once` it calls, with the source comments, a lint attribute,
-the bookkeeping of the success branch and the error text removed:
+private `reserve_once` it calls, with the source comments, a lint attribute
+and the error text removed:
 
 <!-- excerpt: ferric-core/src/memory/pool.rs::MemoryPool::reserve_once -->
 ```rust
@@ -365,9 +365,7 @@ let outcome =
             (next <= cap).then_some(next)              // commit only if it fits
         });
 match outcome {
-    Ok(prev) => {
-        // ... record the peak and the label, return a Reservation guard
-    }
+    Ok(prev) => Ok(self.debited(label, bytes, prev, false)), // peak, label, guard
     Err(cur) => Err(FerricError::MemoryExhausted(format!(
         // ... label, request, free bytes, shortfall, occupancy
     ))),

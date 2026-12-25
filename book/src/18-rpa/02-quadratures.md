@@ -51,7 +51,7 @@ falling back to Gauss–Legendre.
 | Scheme (`[rpa] quadrature`) | Nodes | Weights | Function |
 |---|---|---|---|
 | Gauss–Legendre (`gauss-legendre`, `gl`) | $u_k = u_0\,\dfrac{1 + x_k}{1 - x_k}$, $x_k$ Gauss–Legendre on $(-1, 1)$ | $w_k^{\mathrm{GL}}\,\dfrac{2u_0}{(1 - x_k)^2}$ | `gauss_legendre_nodes` |
-| MiniMax (`minimax`, `mm`) | Gauss–Legendre map with $u_0 = 0.3$ ($n \le 8$), 0.4 ($9 \le n \le 16$), 0.5 ($n > 16$); the user $u_0$ is ignored | as Gauss–Legendre | `build_quadrature`, `optimized_u0` |
+| MiniMax (`minimax`, `mm`) | Gauss–Legendre map with $u_0 = 0.3$ ($n \le 8$), 0.4 ($9 \le n \le 16$), 0.5 ($n > 16$); the user $u_0$ is ignored | as Gauss–Legendre | `build_quadrature`, `tabulated_u0` |
 | Chebyshev–Tan (`chebyshev-tan`, `chebyshev`, `ct`) | $u_k = u_0\tan\big(\pi(1 + x_k)/4\big)$, $x_k = \cos\theta_k$, $\theta_k = \pi k/(n+1)$ | $\dfrac{\pi}{n+1}\sin\theta_k\,\dfrac{u_0\pi}{4}\sec^2\!\Big(\dfrac{\pi(1 + x_k)}{4}\Big)$ | `chebyshev_tan_nodes` |
 
 **The Gauss–Legendre map.** Differentiate $u = u_0(1 + x)/(1 - x)$ by the
@@ -81,7 +81,7 @@ singularity at $x = 1$.
 
 **MiniMax** is not a minimax grid. It is the Gauss–Legendre map with $u_0$
 taken from the three values of
-`ferric-rpa/src/quadrature.rs::optimized_u0`; their origin is not
+`ferric-rpa/src/quadrature.rs::tabulated_u0`; their origin is not
 documented. The name is kept because it is the configuration string. The
 minimax grids ferric does have are the Laplace grids of section
 @sec:laplace-mp2-quadrature, which the Laplace $\chi_0$ backend of section
