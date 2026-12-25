@@ -145,6 +145,50 @@ impl InverseDielectric {
         PanelStore::new(n_nodes, m * m, WHAT, &r)
     }
 
+    /// Every node on every rank of `ctx`, where node `k` was formed by rank
+    /// `k % size` alone: one node at a time through one buffer, so a rank holds
+    /// its store and `m²` numbers more. Each rank's store may be on its own tier.
+    ///
+    /// # Errors
+    ///
+    /// On every rank together: a read or write of some rank's scratch disk
+    /// failed.
+    #[cfg(feature = "mpi")]
+    pub(crate) fn share_over(
+        mut self,
+        ctx: &ferric_core::parallel::ParallelContext,
+    ) -> Result<Self, FerricError> {
+        if !ctx.reduces() {
+            return Ok(self);
+        }
+        let (n_nodes, m) = (self.n_nodes(), self.m);
+        let store = Arc::get_mut(&mut self.store)
+            .ok_or_else(|| FerricError::General(format!("{WHAT}: shared before it is whole")))?;
+        let _charge = ferric_core::memory::pool::try_reserve_global(
+            "RPA inverse-dielectric node in transit",
+            m * m * 8,
+        );
+        let mut buf = vec![0.0; m * m];
+        // A rank whose disk failed still takes part in every sum.
+        let mut outcome = Ok(());
+        for k in 0..n_nodes {
+            let own = k % ctx.size == ctx.rank;
+            if own && outcome.is_ok() {
+                outcome = store.read_rows(k, &mut buf);
+            }
+            if !own || outcome.is_err() {
+                buf.fill(0.0);
+            }
+            ctx.all_reduce_sum(&mut buf);
+            if !own && outcome.is_ok() {
+                outcome = store.write_rows(k, &buf);
+            }
+        }
+        let outcome = outcome.and_then(|()| store.finish_writes());
+        ferric_core::rank_agree::agree_ok(ctx, outcome, "RPA inverse-dielectric stack")?;
+        Ok(self)
+    }
+
     /// The matrices in `data`, `n_nodes · m²` f64 node after node (no copy).
     pub fn from_vec(n_nodes: usize, m: usize, data: Vec<f64>) -> Result<Self, FerricError> {
         Ok(Self {

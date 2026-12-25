@@ -4206,6 +4206,23 @@
    "constructor": null,
    "members": {}
   },
+  "MemoryCharge": {
+   "constructor": null,
+   "members": {
+    "bytes": {
+     "kind": "attribute"
+    },
+    "release": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    }
+   }
+  },
   "MemoryPlan": {
    "constructor": [
     {
@@ -4327,6 +4344,88 @@
        "default": "1",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "workers"
+      }
+     ]
+    }
+   }
+  },
+  "MemoryPool": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "capacity_bytes"
+    }
+   ],
+   "members": {
+    "available_bytes": {
+     "kind": "attribute"
+    },
+    "capacity_bytes": {
+     "kind": "attribute"
+    },
+    "count": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "label"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "bytes"
+      }
+     ]
+    },
+    "counted_bytes": {
+     "kind": "attribute"
+    },
+    "outstanding_bytes": {
+     "kind": "attribute"
+    },
+    "over_budget_bytes": {
+     "kind": "attribute"
+    },
+    "peak_bytes": {
+     "kind": "attribute"
+    },
+    "reservable_bytes": {
+     "kind": "attribute"
+    },
+    "reserve": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "label"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "bytes"
+      }
+     ]
+    },
+    "try_reserve": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "label"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "bytes"
       }
      ]
     }

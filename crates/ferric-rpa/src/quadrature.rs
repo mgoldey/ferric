@@ -89,7 +89,17 @@ impl FrequencyGrid {
             (None, QuadratureScheme::GaussLegendre) => {
                 format!("Gauss-Legendre {n} points, u0 = {}", cfg.u0)
             }
-            (None, other) => format!("{other:?} {n} points"),
+            (None, QuadratureScheme::ChebyshevTan) => format!(
+                "Chebyshev-tan {n} points, u0 = {}, not placed on the excitation energies; \
+                 its error falls as 1/n^2",
+                cfg.u0
+            ),
+            (None, QuadratureScheme::MiniMax) => format!(
+                "Gauss-Legendre {n} points at the tabulated scale u0 = {} (\"minimax\"), not \
+                 placed on the excitation energies",
+                tabulated_u0(n)
+            ),
+            (None, QuadratureScheme::Elliptic) => format!("elliptic {n} points"),
         }
     }
 }
@@ -173,7 +183,7 @@ pub fn build_quadrature(
             });
         }
         QuadratureScheme::GaussLegendre => gauss_legendre_nodes(n, cfg.u0),
-        QuadratureScheme::MiniMax => gauss_legendre_nodes(n, optimized_u0(n)),
+        QuadratureScheme::MiniMax => gauss_legendre_nodes(n, tabulated_u0(n)),
         QuadratureScheme::ChebyshevTan => chebyshev_tan_nodes(n, cfg.u0),
     };
     Ok(FrequencyGrid {
@@ -218,8 +228,9 @@ pub fn grid_of_reference(
 }
 
 /// u₀ for the `MiniMax` scheme: a three-entry step table in `n` (0.3 for n ≤ 8,
-/// 0.4 for n ≤ 16, 0.5 above) feeding the mapped Gauss-Legendre nodes.
-fn optimized_u0(n: usize) -> f64 {
+/// 0.4 for n ≤ 16, 0.5 above) feeding the mapped Gauss-Legendre nodes. It reads
+/// no excitation energy, and nothing in it is a minimax fit.
+pub(crate) fn tabulated_u0(n: usize) -> f64 {
     match n {
         1..=8 => 0.3,
         9..=16 => 0.4,
@@ -286,5 +297,137 @@ mod tests {
             gl_worst = gl_worst.max((energy(&gl, d, b) - exact).abs());
         }
         assert!(gl_worst > 1e-7, "{gl_worst:e}");
+    }
+
+    /// `rule` on `∫₀^∞ e/(ω² + e²) dω`, less the exact π/2.
+    fn lorentzian_error(rule: &FrequencyGrid, e: f64) -> f64 {
+        let sum: f64 = std::iter::zip(&rule.freqs, &rule.weights)
+            .map(|(w, dw)| dw * e / (w * w + e * e))
+            .sum();
+        sum - std::f64::consts::FRAC_PI_2
+    }
+
+    /// `rule` on the one-excitation dRPA energy
+    /// `(1/2π)∫[ln(1 + x) − x]dω`, `x = 2bd/(ω² + d²)`, less its closed form
+    /// `½(√(d(d + 2b)) − d − b)`.
+    fn plasmon_error(rule: &FrequencyGrid, d: f64, b: f64) -> f64 {
+        let sum: f64 = std::iter::zip(&rule.freqs, &rule.weights)
+            .map(|(w, dw)| {
+                let x = 2.0 * b * d / (w * w + d * d);
+                dw * (x.ln_1p() - x) / (2.0 * std::f64::consts::PI)
+            })
+            .sum();
+        sum - 0.5 * ((d * (d + 2.0 * b)).sqrt() - d - b)
+    }
+
+    fn scheme_grid(scheme: QuadratureScheme, n_points: usize, u0: f64) -> FrequencyGrid {
+        let cfg = QuadratureConfig {
+            scheme,
+            n_points,
+            u0,
+        };
+        build_quadrature(&cfg, &[]).unwrap()
+    }
+
+    /// Both maps send `x` and `−x` to frequencies whose product is `u0²`, so
+    /// the geometric mean of the nodes is the scale the rule really used.
+    fn scale_of(grid: &FrequencyGrid) -> f64 {
+        let logs: f64 = grid.freqs.iter().map(|w| w.ln()).sum();
+        (logs / grid.freqs.len() as f64).exp()
+    }
+
+    /// `minimax` against two closed forms.
+    ///
+    /// In the Gauss-Legendre variable the Lorentzian is two simple poles at
+    /// `z = (±ie − u0)/(±ie + u0)`, on the unit circle, with residues of
+    /// magnitude ½. The remainder of the n-point rule on `1/(z − x)` is
+    /// `2Q_n(z)/P_n(z) → 2π ρ^−(2n+1)`, `ρ = |z + √(z² − 1)| > 1`, so the error
+    /// is at most `2π ρ^−(2n+1)` (10 % is left for the 1/n correction). The
+    /// plasmon integrand is a superposition of Lorentzians of width d to
+    /// `√(d(d + 2b))`, less one of width d, which gives its bound.
+    ///
+    /// Planted mistakes: the Jacobian `2u0/(1 − x)` in place of
+    /// `2u0/(1 − x)²` breaks the bounds; `cfg.u0` in place of the table breaks
+    /// the scale.
+    #[test]
+    fn minimax_integrates_closed_forms_to_its_pole_bound() {
+        use std::f64::consts::PI;
+        let mut tightest = 0.0f64;
+        for (n, u0) in [(8, 0.3), (12, 0.4), (16, 0.4), (20, 0.5), (48, 0.5)] {
+            let grid = scheme_grid(QuadratureScheme::MiniMax, n, 7.0);
+            let scale = scale_of(&grid);
+            assert!((scale / u0 - 1.0).abs() < 1e-10, "n = {n}: {scale}");
+            let bound = |e: f64| {
+                // z = exp(i phi), so |z + sqrt(z^2 - 1)| depends on sin(phi) only.
+                let sin = 2.0 * u0 * e / (u0 * u0 + e * e);
+                let rho = (1.0 + sin).sqrt() + sin.sqrt();
+                1.1 * 2.0 * PI * rho.powi(-(2 * n as i32 + 1))
+            };
+            for e in [0.1, 0.3, 1.0, 3.0, 10.0, 45.0] {
+                let err = lorentzian_error(&grid, e).abs();
+                assert!(err <= bound(e) + 1e-13, "n = {n}, e = {e}: {err:e}");
+                if bound(e) > 1e-10 {
+                    tightest = tightest.max(err / bound(e));
+                }
+                let b = 0.5;
+                let top = (e * (e + 2.0 * b)).sqrt();
+                let bar = ((top - e) * bound(e).max(bound(top)) + b * bound(e)) / PI;
+                let err = plasmon_error(&grid, e, b).abs();
+                assert!(err <= bar + 1e-13, "n = {n}, d = {e}: {err:e} > {bar:e}");
+            }
+        }
+        // The bound is reached, so it is not a loose one.
+        assert!(tightest > 0.5, "{tightest}");
+    }
+
+    /// `chebyshev-tan` against two closed forms.
+    ///
+    /// The rule is the trapezoid rule in θ with step `h = π/(n + 1)`, and the
+    /// integrand does not vanish smoothly at the ends, so by Euler-Maclaurin
+    /// its error is `−(h²/12)(f(1) + f(−1))` with `f = g(ω)dω/dx`:
+    /// `−(πh²/48)(u0/e + e/u0)` for the Lorentzian and `−(πh²/48) u0 g(0)` for
+    /// the plasmon integrand, which falls off as ω⁻⁴. The next order is h²
+    /// smaller; at n = 96 that is 1e-3, and the test allows 1 %.
+    ///
+    /// Planted mistakes: weights `π/n`, a lost `sin θ`, or a fixed `u0` all
+    /// move the error away from this value.
+    #[test]
+    fn chebyshev_tan_misses_closed_forms_by_its_end_terms() {
+        use std::f64::consts::PI;
+        let n = 96;
+        let h = PI / (n as f64 + 1.0);
+        let unit = -PI * h * h / 48.0;
+        for u0 in [0.5, 1.0] {
+            let grid = scheme_grid(QuadratureScheme::ChebyshevTan, n, u0);
+            assert!((scale_of(&grid) / u0 - 1.0).abs() < 1e-10);
+            for e in [0.2, 0.5, 1.0, 3.0] {
+                let ratio = lorentzian_error(&grid, e) / (unit * (u0 / e + e / u0));
+                assert!((ratio - 1.0).abs() < 0.01, "u0 = {u0}, e = {e}: {ratio}");
+                let b = 0.5;
+                let x = 2.0 * b / e;
+                let expected = unit * u0 * (x.ln_1p() - x) / (2.0 * PI);
+                let ratio = plasmon_error(&grid, e, b) / expected;
+                assert!((ratio - 1.0).abs() < 0.01, "u0 = {u0}, d = {e}: {ratio}");
+            }
+        }
+    }
+
+    /// The log names what each fixed rule is. Planted mistake: print the
+    /// scheme's name alone.
+    #[test]
+    fn the_printed_line_says_what_the_fixed_rules_are() {
+        let line = |scheme: QuadratureScheme, n_points| {
+            let cfg = QuadratureConfig {
+                scheme,
+                n_points,
+                u0: 1.0,
+            };
+            build_quadrature(&cfg, &[]).unwrap().describe(&cfg)
+        };
+        let mm = line(QuadratureScheme::MiniMax, 16);
+        assert!(mm.starts_with("Gauss-Legendre 16 points"), "{mm}");
+        assert!(mm.contains("tabulated scale u0 = 0.4"), "{mm}");
+        let ct = line(QuadratureScheme::ChebyshevTan, 48);
+        assert!(ct.contains("u0 = 1") && ct.contains("1/n^2"), "{ct}");
     }
 }

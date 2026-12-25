@@ -428,6 +428,11 @@ approximation on top of G0W0@HF quasiparticle energies, closed shell.
 of `*-bse-tda-augdz.toml` examples for small organics); Python
 `ferric.run_bse_tda`.
 
+**Memory.** The GW step holds one tensor of naux·nmo² numbers. With Python's
+`solver="davidson"` the excitation step reads that same tensor beside a small
+subspace, and moves it to scratch disk when the two do not fit the budget or
+`[memory] storage` says so. The tier changes no digit of the result.
+
 **Accuracy.** Smoke. Given the same quasiparticle energies, the lowest five
 singlet excitation energies match an independent numpy BSE-TDA (PySCF
 density-fitted integrals, static RPA W) to 1.8e-10 Ha and their oscillator

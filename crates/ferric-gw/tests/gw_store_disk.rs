@@ -4,7 +4,8 @@
 //! spill tier, and the shared streamer chunks the dressing at global aux
 //! multiples, so neither the quasiparticle nor the excitation energies move in
 //! the last bit. The inverse dielectric matrices `ε̃(iω_k)⁻¹ − I` go to disk
-//! with it, one node per panel. (`b_full` itself is one dense array.)
+//! with it, one node per panel, and so do the factors of the matrix-free BSE
+//! solver. (`b_full` itself is one dense array while GW builds and reads it.)
 //!
 //! `ferric_testkit::tiers` checks that each run spilled both; the QP
 //! correction and the BSE energies are checked to be non-trivial.
@@ -14,7 +15,9 @@
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
-use ferric_gw::bse::{run_bse_full, run_bse_tda};
+use ferric_gw::bse::{
+    run_bse_full, run_bse_solver_on, run_bse_tda, BseMethod, BseOptions, BseSolver,
+};
 use ferric_gw::{run_gw, run_u_gw, GwConfig, GwMethod};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -24,7 +27,7 @@ use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::rohf::solve_rohf;
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::uhf::solve_uhf;
-use ferric_scf::ScfResult;
+use ferric_scf::{PreparedSystem, ScfResult};
 use ferric_testkit::tiers::{assert_tiers_agree, Moves, Tier};
 
 const WATER: &str = "3\nH2O\nO 0 0 0.117790\nH 0 0.755453 -0.471161\nH 0 -0.755453 -0.471161\n";
@@ -209,3 +212,35 @@ type BseDriver = fn(
     &PdepRpaConfig,
     usize,
 ) -> Result<ferric_gw::bse::BseResult, ferric_core::FerricError>;
+
+/// The matrix-free solver reads `b_full` from scratch disk in the chunks it
+/// contracts, so the roots of TDA and of the full problem are the same bits.
+/// Keeping `b_full` in memory whatever `storage` says fails the store check.
+#[test]
+fn matrix_free_bse_is_the_same_bits_with_its_factors_out_of_memory() {
+    let s = system(Ref::Rhf, "cc-pvdz");
+    let psys = PreparedSystem::new(s.mol.clone(), &basis::bundled("cc-pvdz").unwrap()).unwrap();
+    let aux = psys
+        .prepare_aux(&basis::bundled("cc-pvdz-ri").unwrap())
+        .unwrap();
+    let moved: Vec<Moves<'static>> = MOVED
+        .iter()
+        .copied()
+        .chain([("the BSE factors", Tier::Disk)])
+        .collect();
+    let opts = BseOptions {
+        solver: BseSolver::Davidson {
+            n_roots: 3,
+            settings: Default::default(),
+        },
+        pcm: None,
+    };
+    for method in [BseMethod::Tda, BseMethod::Full] {
+        let omega = assert_tiers_agree("matrix-free BSE", &moved, || {
+            let r = run_bse_solver_on(&aux, &s.scf, None, method, &opts, &pdep_cfg(), 0);
+            let r = r.unwrap();
+            [r.omega, r.oscillator_strength].concat()
+        });
+        assert!(omega[0] > 0.1, "{method:?}: {}", omega[0]);
+    }
+}

@@ -47,10 +47,7 @@ fn screening(c: Certificate, aux: &str, rpa: &PdepRpaConfig, env: Envelope) -> C
     let mut c = c
         .with_ri(aux)
         .with_frozen_core(rpa.frozen_core)
-        .with_approximation(
-            "frequency-quadrature",
-            format!("{:?}, {} points", q.scheme, q.n_points).to_lowercase(),
-        );
+        .with_approximation("frequency-quadrature", q.label());
     if rpa.trunc_thresh > 0.0 {
         c = c.with_approximation(
             "pdep-truncation",

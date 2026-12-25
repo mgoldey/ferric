@@ -577,6 +577,7 @@ pub fn run_u_evgw(
     let mut stack = stack0;
     let mut current_v_dressed =
         w_pdep::redress_eigenpotentials(&mo_b_a.v_inv_sqrt, &current_pdep.eigenpotentials)?;
+    let mut count = crate::budget::count_modes(&current_v_dressed);
 
     let first_act_a = mo_b_a.first_act;
     let first_act_b = mo_b_b.first_act;
@@ -648,22 +649,27 @@ pub fn run_u_evgw(
         if it > 0 {
             // Free the old stack and its charge BEFORE the rebuild allocates
             // the new one (see `sigma::run_evgw`).
-            current_pdep.inv_dielectric_freq = None;
-            drop(stack);
+            crate::budget::free_screening(&mut current_pdep, stack);
+            drop(std::mem::take(&mut current_v_dressed));
+            count.release_now();
             let t = crate::timing::Stage::start("ugw:U-evGW:pdep_rebuild");
             current_pdep = ferric_rpa::run_u_pdep_rpa(mol, obs, dfbs, op, &shifted_scf, pdep_cfg)?;
             t.end();
             let modes = current_pdep.eigenpotentials.ncols();
             let sum = |f: &dyn Fn(&MoB) -> usize| f(&*mo_b_a).saturating_add(f(&*mo_b_b));
             let beside = (
-                sum(&crate::budget::mo_b_bytes),
-                sum(&|b| crate::budget::projection_bytes(b, modes)),
+                sum(&|b| {
+                    crate::budget::mo_b_bytes(b).saturating_add(crate::budget::factor_bytes(b.naux))
+                }),
+                sum(&|b| crate::budget::projection_bytes(b, modes))
+                    .saturating_add(crate::budget::mode_bytes(mo_b_a.naux, modes)),
             );
             crate::budget::make_room(&mut current_pdep, beside, gw_cfg.memory_budget_bytes)?;
             stack = crate::budget::StackCharge::of(&current_pdep)?;
             let t = crate::timing::Stage::start("gw:redress");
             current_v_dressed =
                 w_pdep::redress_eigenpotentials(&mo_b_a.v_inv_sqrt, &current_pdep.eigenpotentials)?;
+            count = crate::budget::count_modes(&current_v_dressed);
             t.end();
         }
         // At full rank both tensors are rotated to this iteration's modes.

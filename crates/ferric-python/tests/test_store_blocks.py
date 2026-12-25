@@ -72,6 +72,23 @@ def test_width_rule_and_widest_fitting():
         ferric.widest_fitting(10, boom)
 
 
+def test_pool_counts_what_it_does_not_refuse(capfd):
+    """Planted mistake: a ``count`` that reserves refuses ``firm``."""
+    pool = ferric.MemoryPool(1000)
+    held = pool.count("vectors", 400)
+    assert (pool.available_bytes, pool.reservable_bytes) == (600, 1000)
+    assert pool.try_reserve("soft", 700) is None
+    firm = pool.reserve("firm", 900)
+    assert pool.peak_bytes == pool.over_budget_bytes == 1300
+    assert "[memory-budget]" in capfd.readouterr().err
+    with pytest.raises(ferric.MemoryBudgetError):
+        pool.reserve("more", 200)
+    firm.release()
+    assert (firm.bytes, pool.outstanding_bytes, pool.counted_bytes) == (0, 400, 400)
+    held.release()
+    assert pool.available_bytes == pool.capacity_bytes == 1000
+
+
 def test_sum_blocks_keep_their_block_at_every_budget_that_holds_one():
     cuts = [ferric.SumBlocks(1000, a, 8, block=64) for a in (64 * 8, 200 * 8, 10**9)]
     assert [c.block for c in cuts] == [64, 64, 64]
