@@ -831,8 +831,16 @@ if [[ "${CI_GATE_SKIP_RATCHET:-0}" != "1" ]]; then
             FAILED=1
             STEP_CHECK_FAILED=1
         fi
+        echo "-- stored energies fit their molecules (scripts/check_reference_energies.py) --"
+        if python3 "$REPO_ROOT/scripts/check_reference_energies.py"; then
+            echo "-- reference energies: PASS --"
+        else
+            echo "-- reference energies: FAIL --"
+            FAILED=1
+            STEP_CHECK_FAILED=1
+        fi
     else
-        echo "-- too_many_arguments and thread-count ratchets, testkit dev-only: SKIPPED (python3 not installed) --"
+        echo "-- too_many_arguments and thread-count ratchets, testkit dev-only, reference energies: SKIPPED (python3 not installed) --"
     fi
 else
     echo "-- too_many_arguments and thread-count ratchets, testkit dev-only: SKIPPED (CI_GATE_SKIP_RATCHET=1) --"

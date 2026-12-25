@@ -421,6 +421,11 @@ jobs:
       - name: terf tests never skip
         run: python3 scripts/check_terf_tests_never_skip.py
 
+      # A total energy stored in a test must fit the test's molecule: within a
+      # few percent of the sum of its atoms' Hartree-Fock energies.
+      - name: reference energies fit their molecules
+        run: python3 scripts/check_reference_energies.py
+
       - name: Check (all targets)
         timeout-minutes: 60
         # --locked from here on every cargo invocation in this workflow.
