@@ -6751,15 +6751,13 @@ mod tests {
         );
     }
 
-    /// Na4 at aug-cc-pVTZ has a near-degenerate occupied manifold (four overlap
-    /// eigenvalues ≈ 3e-5): bare DIIS reaches the correct ground-state energy but
-    /// the orbital gradient parks on a noise floor (err_max ≈ 3e-5) it can never
-    /// drain, so a stopping test on the commutator spins to max_iter (the "stuck
-    /// job" in the GW100 aTZ sweep). The density-change test (`scf_converged`)
-    /// accepts it once ΔD settles. This is the regression: it must converge
-    /// to the CORRECT ground state −774.894064, NOT the ~−771.5/−771.7 excited
-    /// states that MOM or a raised lindep threshold converge to. Slow (~5-7 min
-    /// release): run with --ignored.
+    /// Na4 at aug-cc-pVTZ: four overlap eigenvalues lie between 2e-5 and 8e-5,
+    /// so bare DIIS may park the commutator above any tight threshold; the
+    /// density-change test (`scf_converged`) ends the solve. It must end at the
+    /// ground state. Reference: PySCF 2.13.1 RHF with the bundled basis
+    /// (`conv_tol` 1e-11, internally stable). PySCF's own aug-cc-pVTZ for Na has
+    /// other diffuse and polarization exponents and gives -647.4350126853.
+    /// Slow (minutes in release): run with --ignored.
     #[test]
     #[ignore]
     fn rhf_na4_atz_near_degeneracy_plateau_converges() {
@@ -6785,10 +6783,8 @@ mod tests {
             result.iterations
         );
         assert!(
-            (result.energy - (-774.894064)).abs() < 1e-4,
-            "Na4/aTZ converged to the WRONG state: got {:.6}, expected ground state \
-             -774.894064 (a value near -771.5/-771.7 means the plateau ceiling let an \
-             excited state through)",
+            (result.energy - (-647.435_025_606_0)).abs() < 1e-7,
+            "Na4/aTZ: got {:.10}, expected the ground state -647.4350256060",
             result.energy
         );
     }
