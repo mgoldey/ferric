@@ -75,12 +75,13 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
-use ferric_mp2::metric_factor::MetricFactor;
-use ferric_mp2::mo_factors::{
+use ferric_mo::metric_factor::MetricFactor;
+use ferric_mo::mo_factors::{
     ao_source_budget, ao_source_budget_beside, dressed_mo_blocks, note_grid_panels,
     usable_source_budget, MoPair, ROW_GRID,
 };
-use ferric_mp2::rimp2::{eri3_budget_bytes, mo_stream_scratch_bytes, MO_STREAM_CHUNK};
+use ferric_mo::mo_rows::{mo_stream_scratch_bytes, MO_STREAM_CHUNK};
+use ferric_mo::mo_stream::eri3_budget_bytes;
 use ferric_scf::ks_gradient::KsGradGrids;
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_solve::casida::davidson_casida;
