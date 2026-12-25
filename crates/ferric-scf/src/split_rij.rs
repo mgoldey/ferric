@@ -57,9 +57,9 @@
 //! blocks, and the split cannot be applied to those. This module is therefore
 //! its own McMurchie-Davidson Coulomb 3-centre kernel. It reuses the public,
 //! tested pieces of [`ferric_integrals::md3c1e`] (Cartesian order, the
-//! cart→sph tables for l ≤ 4, the Boys reference evaluator) and adds a
-//! Boys table up to order [`MAX_LTOT`], an R recursion of arbitrary order,
-//! and a solid-harmonic generator for aux shells with l = 5, 6.
+//! cart→sph tables for l ≤ 4) and the shared Boys table
+//! ([`ferric_integrals::boys_function`]), and adds an R recursion of arbitrary
+//! order and a solid-harmonic generator for aux shells with l = 5, 6.
 //!
 //! # Screening (the stored RI-J's)
 //!
@@ -123,6 +123,7 @@
 use crate::fock::JBuilder;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::boys_function::{boys, BoysTable, MAX_ORDER};
 use ferric_integrals::md3c1e;
 use ferric_integrals::operator::{Operator, OperatorKind};
 use ferric_integrals::shell_pairs::{packed_len, PairCut, PairOrder, ShellPairSet, Triangle};
@@ -141,6 +142,7 @@ pub const MAX_L_AUX: usize = 6;
 const MAX_LAB: usize = 2 * MAX_L_OBS;
 /// Highest total Hermite order `l_a + l_b + l_K`.
 pub const MAX_LTOT: usize = MAX_LAB + MAX_L_AUX;
+const _: () = assert!(MAX_LTOT <= MAX_ORDER, "the Boys table ends below MAX_LTOT");
 /// Extent of each axis of the Hermite index table.
 const HX: usize = MAX_LTOT + 1;
 const NONE: u32 = u32::MAX;
@@ -176,146 +178,6 @@ const TWO_PI_52: f64 = 34.986_836_655_249_725;
 #[inline]
 fn n_herm(s: usize) -> usize {
     (s + 1) * (s + 2) * (s + 3) / 6
-}
-
-// ---------------------------------------------------------------------------
-// Boys function, orders 0..=MAX_LTOT
-// ---------------------------------------------------------------------------
-
-const BOYS_T_SWITCH: f64 = 35.0;
-const BOYS_TAYLOR: usize = 10;
-const BOYS_NTAB: usize = MAX_LTOT + BOYS_TAYLOR;
-const BOYS_STRIDE: usize = BOYS_NTAB + 1;
-/// Nodes `k/8`, `k = 0..=281`: covers `round(8T) <= 280` for `T < 35`.
-const BOYS_NODES: usize = 282;
-const INV_FACT: [f64; BOYS_TAYLOR] = [
-    1.0,
-    1.0,
-    1.0 / 2.0,
-    1.0 / 6.0,
-    1.0 / 24.0,
-    1.0 / 120.0,
-    1.0 / 720.0,
-    1.0 / 5040.0,
-    1.0 / 40320.0,
-    1.0 / 362880.0,
-];
-
-fn boys_table() -> &'static [f64] {
-    static TAB: OnceLock<Vec<f64>> = OnceLock::new();
-    TAB.get_or_init(|| {
-        let mut vals = vec![0.0_f64; BOYS_NODES * BOYS_STRIDE];
-        for (k, row) in vals.chunks_mut(BOYS_STRIDE).enumerate() {
-            md3c1e::boys_direct(BOYS_NTAB, k as f64 * 0.125, row);
-        }
-        vals
-    })
-}
-
-/// `F_0(T)..F_nmax(T)` into `out[0..=nmax]`, `nmax <= MAX_LTOT`.
-///
-/// The structure of `md3c1e`'s evaluator: below `T = 35` a 10-term Taylor
-/// expansion of the top order about the nearest `1/8` node (first omitted
-/// term `< (1/16)^10/10! ≈ 2.5e-19` relative), then the stable downward
-/// recursion; at and above 35 the asymptotic `F_0` (neglected tail `< 1e-16`
-/// relative there) and upward recursion, stable while `2n+1 < 2T`, i.e. for
-/// every `n <= MAX_LTOT = 14` at `T >= 35`.
-pub fn boys(nmax: usize, t: f64, out: &mut [f64]) {
-    debug_assert!(nmax <= MAX_LTOT && out.len() > nmax);
-    let expt = exp_neg(t);
-    if t < BOYS_T_SWITCH {
-        let tab = boys_table();
-        let k = (t * 8.0 + 0.5) as usize;
-        let nd = k as f64 * 0.125 - t;
-        let node = &tab[k * BOYS_STRIDE + nmax..k * BOYS_STRIDE + nmax + BOYS_TAYLOR];
-        let mut f = node[BOYS_TAYLOR - 1] * INV_FACT[BOYS_TAYLOR - 1];
-        for j in (0..BOYS_TAYLOR - 1).rev() {
-            f = f * nd + node[j] * INV_FACT[j];
-        }
-        out[nmax] = f;
-        let two_t = 2.0 * t;
-        for n in (0..nmax).rev() {
-            f = (two_t * f + expt) / (2 * n + 1) as f64;
-            out[n] = f;
-        }
-    } else {
-        let mut f = 0.5 * (std::f64::consts::PI / t).sqrt();
-        out[0] = f;
-        let inv_2t = 0.5 / t;
-        for n in 0..nmax {
-            f = ((2 * n + 1) as f64 * f - expt) * inv_2t;
-            out[n + 1] = f;
-        }
-    }
-}
-
-/// `e^{-t}`, skipping the call where it is exactly zero: `exp` underflows
-/// to `+0.0` for every argument below about `-745.13`, so `t >= 746` gives
-/// the same bits without the call (16% of the Boys calls on n-C20H42).
-#[inline]
-fn exp_neg(t: f64) -> f64 {
-    if t >= 746.0 {
-        0.0
-    } else {
-        (-t).exp()
-    }
-}
-
-/// [`boys`] for `LANES` arguments, into `out[n][lane]`. When every lane takes
-/// the same branch the lanes run in lockstep (their division chains overlap);
-/// otherwise each lane calls [`boys`]. Either way every lane performs
-/// [`boys`]'s operations in its order, so the bits are the same.
-#[inline]
-fn boys_lanes(nmax: usize, t: &Lane, out: &mut [Lane]) {
-    let small = t.map(|x| x < BOYS_T_SWITCH);
-    let expt = t.map(exp_neg);
-    if small.iter().all(|&b| b) {
-        let tab = boys_table();
-        let mut nd = [0.0; LANES];
-        let mut base = [0usize; LANES];
-        for i in 0..LANES {
-            let k = (t[i] * 8.0 + 0.5) as usize;
-            nd[i] = k as f64 * 0.125 - t[i];
-            base[i] = k * BOYS_STRIDE + nmax;
-        }
-        let mut f = [0.0; LANES];
-        for i in 0..LANES {
-            f[i] = tab[base[i] + BOYS_TAYLOR - 1] * INV_FACT[BOYS_TAYLOR - 1];
-        }
-        for j in (0..BOYS_TAYLOR - 1).rev() {
-            for i in 0..LANES {
-                f[i] = f[i] * nd[i] + tab[base[i] + j] * INV_FACT[j];
-            }
-        }
-        out[nmax] = f;
-        let two_t = t.map(|x| 2.0 * x);
-        for n in (0..nmax).rev() {
-            let d = (2 * n + 1) as f64;
-            for i in 0..LANES {
-                f[i] = (two_t[i] * f[i] + expt[i]) / d;
-            }
-            out[n] = f;
-        }
-    } else if small.iter().all(|&b| !b) {
-        let mut f = t.map(|x| 0.5 * (std::f64::consts::PI / x).sqrt());
-        out[0] = f;
-        let inv_2t = t.map(|x| 0.5 / x);
-        for n in 0..nmax {
-            let c = (2 * n + 1) as f64;
-            for i in 0..LANES {
-                f[i] = (c * f[i] - expt[i]) * inv_2t[i];
-            }
-            out[n + 1] = f;
-        }
-    } else {
-        let mut fb = [0.0; MAX_LTOT + 1];
-        for i in 0..LANES {
-            boys(nmax, t[i], &mut fb);
-            for n in 0..=nmax {
-                out[n][i] = fb[n];
-            }
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -509,7 +371,7 @@ fn r_eval_lanes<const ABS: bool>(
     for i in 0..LANES {
         t[i] = alpha[i] * (x[0][i] * x[0][i] + x[1][i] * x[1][i] + x[2][i] * x[2][i]);
     }
-    boys_lanes(l, &t, fb);
+    BoysTable::get().fill_lanes(l, &t, fb);
     for i in 0..LANES {
         let m = if ABS { 2.0 * alpha[i] } else { -2.0 * alpha[i] };
         let mut pw = 1.0;
@@ -2219,6 +2081,7 @@ impl JBuilder for RiJ<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferric_integrals::boys_function::boys_reference;
 
     /// The generator reproduces md3c1e's libint2-validated tables for l = 2..4.
     #[test]
@@ -2270,30 +2133,6 @@ mod tests {
         }
     }
 
-    /// The table path against the direct series/asymptotic reference. Bar:
-    /// each side is ≤ ~20 roundings deep (10-term Horner or the series, then
-    /// ≤ 14 downward steps, each with a contraction factor ≤ 1), so their
-    /// difference is ≤ 2·20·u ≈ 4.4e-15 relative; 2e-14 leaves 4.5x headroom.
-    /// A wrong node, a wrong Taylor sign or an off-by-one order is O(1e-3+).
-    #[test]
-    fn boys_table_matches_direct_evaluation() {
-        let mut a = [0.0; MAX_LTOT + 1];
-        let mut b = [0.0; MAX_LTOT + 1];
-        for i in 0..2000 {
-            let t = i as f64 * 0.0371;
-            boys(MAX_LTOT, t, &mut a);
-            md3c1e::boys_direct(MAX_LTOT, t, &mut b);
-            for n in 0..=MAX_LTOT {
-                assert!(
-                    (a[n] - b[n]).abs() <= 2e-14 * b[n],
-                    "n={n} T={t}: {} vs {}",
-                    a[n],
-                    b[n]
-                );
-            }
-        }
-    }
-
     /// `(s s | s)` primitive in closed form: `2π^{5/2}/(pq√(p+q)) e^{-μR²} F_0(αR²)`.
     #[test]
     fn r0_and_e0_give_the_ssss_closed_form() {
@@ -2310,9 +2149,9 @@ mod tests {
         r_eval::<false>(0, alpha, [px - qx, 0.0, 0.0], &mut fb, &mut r);
         let got = TWO_PI_52 / (p * q * (p + q).sqrt()) * e[0] * r[0];
         let mut f0 = [0.0; 1];
-        md3c1e::boys_direct(0, alpha * (px - qx) * (px - qx), &mut f0);
+        boys_reference(0, alpha * (px - qx) * (px - qx), &mut f0);
         let want = TWO_PI_52 / (p * q * (p + q).sqrt()) * (-a * b / p * 1.21).exp() * f0[0];
-        // Table vs direct Boys (bar above) dominates; the rest is a few ulp.
+        // The table is within two roundings of the reference; the rest is a few ulp.
         assert!((got - want).abs() <= 2e-14 * want, "{got} vs {want}");
     }
 }
