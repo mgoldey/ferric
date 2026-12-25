@@ -1,42 +1,29 @@
 # Architecture and code conventions
 
-This page describes how the crates fit together and the patterns new code
-should follow. It exists because most repetition in ferric is not in the
-numerical kernels. It is in the plumbing around them: the Python bindings and
-the CLI each rebuild the same configs, defaults and error handling by hand.
-The rules below keep that from growing, and the roadmap at the end lists the
-follow-up refactors that remove what is already there.
+The patterns new code follows, and the refactors that are done or still open.
+[Design philosophy](site/src/reference/design-philosophy.md) describes the
+repository itself: what each crate owns, how the crates depend on each other,
+and where a new piece belongs. Read that page first.
 
-## Layering
+Most repetition in ferric is in the plumbing around the numerical kernels: the
+Python bindings and the CLI each rebuild configs, defaults and error handling
+by hand. The rules below keep that from growing.
 
-```
-ferric-core
-  -> ferric-tensors, ferric-solve (iterative solvers), ferric-quadrature
-    -> ferric-integrals, ferric-dft, ...
-      -> ferric-scf
-        -> correlated methods (ferric-mp2, ferric-cc, ferric-rpa, ferric-gw, ferric-tddft, ...)
-          -> frontends (ferric-cli, ferric-python)
-```
+## Front ends
 
-- **Method crates own policy.** Every default (convergence thresholds, auxiliary
-  basis names, cross-option rules such as "no RI-K default under COSX") lives
-  in the method crate as a named `const` or in a `Default` impl. Frontends do
-  not hard-code defaults.
-- **Frontends are thin adapters.** The CLI turns TOML into the method crate's
-  options type; the Python bindings turn keyword arguments into the same type.
-  Neither is a second source of truth. `ferric_scf::options` is the first such
-  lowering; new SCF entry points go through it.
-- **Python does not reach into ferric-cli** except through
-  `ferric_cli::try_run` (the bundled `ferric` console script, `_cli_main`),
-  which turns a returned `CliError` into the CLI's stderr text and
-  `SystemExit(status)`, as a command should. Nothing in ferric-cli exits
-  below `ferric_cli::run`, the native binaries' entry point.
-  Existing uses (`LocalCfg`, `LocalModel`, `LocalScheme`, `Mp2Cfg`) are slated
-  to move into ferric-mp2.
-- **Python imports nothing above it.** The package under
-  `crates/ferric-python/python/ferric/` never imports `smeltery` or
-  `attestation`; both depend on ferric, not the other way round.
-  `tests/test_python_does_not_import_above.py` scans the package's imports.
+- Every default (convergence thresholds, auxiliary basis names, rules that link
+  two options) is a named `const` or a `Default` impl in the method crate.
+- The CLI turns TOML into the method crate's options type, and the bindings turn
+  keyword arguments into the same type. New SCF entry points go through
+  `ferric_scf::options`.
+- `ferric._cli_main`, the bundled `ferric` command, calls
+  `ferric_cli::try_run` and turns a returned `CliError` into the CLI's stderr
+  text and `SystemExit(status)`. Nothing in ferric-cli exits below
+  `ferric_cli::run`, the native binaries' entry point.
+- Other uses of ferric-cli from ferric-python (`LocalCfg`, `LocalModel`,
+  `LocalScheme`, `CgEnergyTargetSpec`, `config::FrozenCore`, `reference_io`,
+  `geom_resume`, `parse_storage_policy`, `check_scratch_dir`) belong in the
+  crates below both front ends. Add no new ones.
 
 ## Options and configs
 
@@ -77,7 +64,7 @@ ferric-core
   offender carries an item-level allow, and
   `scripts/too_many_arguments_ratchet.py` only lets that count go down.
 - Test helpers copied into three or more test files go in `ferric-testkit`
-  (a dev-dependency only; see roadmap 14a for what cannot use it).
+  (a dev-dependency only; see roadmap 14a for which crates cannot use it).
 - No public function takes two bools, and no bool whose `false` selects a
   different algorithm. Use an enum (for example a three-state
   `Stability { Off, Check, Descend }`).
@@ -380,7 +367,7 @@ Done:
       whose `energy` is the embedded QM energy; `SymmetricRhfResult`, which
       has no certificate. These read a stored certificate field.
       `timings` is not in the trait: only periodic results carry it.
-    - Not a generating macro: pyo3 0.23 rejects a macro item inside a
+    - Not a generating macro: pyo3 rejects a macro item inside a
       `#[pymethods]` impl, so a macro could only emit a second
       `#[pymethods]` block, which needs pyo3's `multiple-pymethods` feature
       (the `inventory` crate). That was tried and dropped: inventory's
@@ -1214,9 +1201,9 @@ Next, each as its own PR following the patterns above:
       integrals.rs's shell info, properties.rs's orbital and second
       moments and one lib.rs helper prepare on the raw molecule on purpose:
       they are purely geometric.
-    - ~20 copies in ferric-cli of "section `auxbasis` or
-      `DEFAULT_CORRELATION_AUX`, `bundled`, `sys.prepare_aux`":
-      `correlation_aux` could take the section's `Option<&str>`.
+    - Several ferric-cli arms still pair `correlation_aux_name` with their own
+      `bundled` and `sys.prepare_aux` calls; `correlation_aux` could take the
+      section's `auxbasis` and serve them all.
     - Pre-existing panics (same on main), to be filed separately:
       `density_second_moment` / `orbital_moments` given a result from
       another molecule raise `PanicException` (ndarray shape);
@@ -1237,99 +1224,40 @@ Next, each as its own PR following the patterns above:
     `&RhfConfig`) into `ScfResult`, so the config can derive `PartialEq`;
     (e) one `RhfConfig::validate` called at solver entry. Cross-field rules
     then return a typed `OptionError`.
-14a. `ferric-testkit` and a clippy ratchet on `too_many_arguments` (the file
-    splits of 14 are NOT done; see 14b below).
-    - `crates/ferric-testkit` (`publish = false`, dev-dependency only;
-      `scripts/check_testkit_dev_only.py` fails CI if any manifest names it
-      under `[dependencies]` or `[build-dependencies]`). It depends on
-      `ferric-core` only, so `ferric-core` and the crates below it
-      (`ferric-tensors`, `ferric-build-info`, ...) cannot use it (a
-      dev-dependency back onto a crate's own dependency would give its unit
-      tests two copies of `ferric-core`); everything above can. Helpers that
-      need `ferric-integrals` or `ferric-scf` types therefore stay local.
-      Contents, each one a helper that was copied verbatim into three or
-      more test files: `pool::{pool_lock, CleanSlot}` (the process-global
-      memory-pool test slot: binary-wide lock, pool cleared on entry and
-      exit), `compare::{max_abs, max_abs_diff}` over `Array2<f64>` (return
-      the number; every call site keeps its own tolerance),
-      `reference::{num, num_ctx}` (JSON reference-field accessors that name
-      the missing field), `molecules::water_xyz` and `paths::{workspace_root, testdata}`
-      (the latter two are used by `water_xyz`; ferric-cli's 18 local
-      `workspace_root` copies have three different bodies and were not
-      migrated) (`testdata/molecules/water.xyz`).
-    - Migrated (dev-dependency added, local copies deleted) in ferric-scf,
-      ferric-mp2, ferric-rpa, ferric-cc, ferric-gw, ferric-pbc,
-      ferric-integrals, ferric-dft, ferric-pcm, ferric-cli, ferric-ci and
-      ferric-mm: 226 files. Copies removed: 72 `num`, 51 `max_abs`, 24
-      `max_abs_diff`, 22 `global_lock` (now `pool_lock`), 20 `CleanSlot` (struct, `acquire`,
-      `Drop`), 15 `water` (the `testdata/molecules/water.xyz` loader). Only semantically
-      identical copies, never weaker ones, were replaced (compared after
-      comment and whitespace normalisation). Two `max_abs_diff` variants
-      were merged: the `assert_eq!(a.dim(), b.dim())` plus zip-fold form
-      (ferric-scf) and the `(a - b).iter()` form (ferric-mp2, ferric-scf);
-      the testkit asserts dims, so it can only fail louder. The testkit
-      norms also return NaN when any entry is NaN (`f64::max` would drop it
-      and an all-NaN result would read as 0.0); a `< tol` check on a NaN
-      now fails, as does a `> tol` "must matter" check. `pub fn max_abs` in the
-      `*_support/mod.rs` and `*_common/mod.rs` test modules became
-      `pub use` re-exports so the including binaries are unchanged.
-    - Deliberately left: the many `water()` / `h2o()` fixtures with
-      inline coordinates (different geometries per test, not copies), the
-      `vec_f64` readers (three different bodies), the xorshift `Rng`
-      structs (3 crates, method-bearing, different state types),
-      `has_deriv2` (needs `ferric-integrals`), `parts_diff` (ferric-pbc
-      `kxcgrad_hybrid_support` and `kuxcgrad_support`: a max over
-      per-part differences, not a copy of `max_abs_diff`), and in-`src` unit-test
-      modules whose helper is also used by non-test code.
-    - `too_many_arguments` ratchet. Before: the lint was
-      `allow` in `[workspace.lints.clippy]`, so the 594 item-level
-      `#[allow(clippy::too_many_arguments)]` were decoration and a new
-      9-argument function passed silently; `ferric-gw` carried a
-      crate-level `#![allow]` hiding its offenders. Now: the workspace
-      entry is gone (lint is warn, so `clippy -D warnings` rejects a new
-      offender), the crate-level allow became item-level allows, 77 offenders
-      that the old config hid (60 found workspace-wide, 12 in ferric-gw,
-      5 under the gpu feature set) got an explicit item-level allow, and
-      `scripts/too_many_arguments_ratchet.py` compares the per-crate count of
-      those allows to `scripts/too_many_arguments_baseline.json` (670 in
-      16 crates: ferric-pbc 172, mp2 132, scf 126, python 90, dft 39, rpa 31,
-      cli 22, gw 20, integrals 14, cc 11, benchmarks 3, core 3, mm 2,
-      tddft 2, tensors 2, pcm 1). A crate over its baseline fails; a crate
-      under it also fails until `--update-baseline` records the gain, and
-      `--update-baseline` refuses to raise any number. A crate-level allow
-      or an `allow` in a manifest is always an error. Wired into the `lint`
-      job in `ci.yml` and into `scripts/ci-gate.sh` (step 3a, never
-      soft-skips); tested by
-      `crates/ferric-python/tests/test_too_many_arguments_ratchet.py`.
-      `ferric-core` appears at 3 because the gpu-feature code was only
-      visible under `--features ferric-core/gpu`.
-    - Follow-ups: use `#[expect(clippy::too_many_arguments)]` instead of
-      `#[allow]` so a fixed offender's attribute becomes a warning (stable
-      since Rust 1.81; the manifests declare no `rust-version` and CI uses
-      stable, but check any pinned toolchain before the sweep, and the
-      ratchet already counts `expect`); shared `vec_f64` / `matrix` reference
-      readers (their bodies differ today, so unify them with a decision on
-      the panic text); and a `max_abs_diff_at` returning the location of the
-      worst entry, for the tests that print it.
-14b. (Open) File splits. Files over 3000 lines today (generated tables
-    excluded: `ferric-d3/src/tables.rs`, `ferric-quadrature/.../tables.rs`,
-    `ferric-integrals/tests/data/yukawa_urr_ref.rs`): ferric-cli
-    `config.rs` 14662, `lib.rs` 9824; ferric-scf `rhf.rs` 6726, `uhf.rs`
-    4588, `hessian.rs` 4808, `gradient.rs` 3171, `qmmm.rs` 3077,
-    `optimize.rs` 3047; ferric-mp2 `lmp2_direct.rs` 5029, `rimp2.rs` 3535,
-    `lmp2_amplitude.rs` 3513, `oo_rimp2.rs` 3400, `laplace.rs` 3147;
-    ferric-python `pbc.rs` 4597, `blocks.rs` 3292, `geometry.rs` 3176,
-    `mp2.rs` 3087; ferric-integrals `three_index_source.rs` 4344,
-    `engine.rs` 3882; ferric-pbc `dft.rs` 3615, `rsgdf.rs` 3488, `grad.rs`
-    3043; ferric-dft `xc_batch.rs` 3207. Not split here: every one is hot in
-    in-flight branches, and a split is move-only with `pub use`
-    re-exports, so it goes one file per PR, when nothing else is open
-    against that file. Plan for `ferric-cli/src/lib.rs` (`try_run`'s ~700-line dispatch stays in `lib.rs`
-    and only calls into these):
+14a. `ferric-testkit` and the `too_many_arguments` ratchet.
+    - `crates/ferric-testkit` depends on `ferric-core` and `ferric-tensors`, so
+      those two crates and the ones below them cannot use it (their unit tests
+      would link two copies of themselves); every other crate can. Helpers that need
+      `ferric-integrals` or `ferric-scf` types stay local. The testkit's
+      `max_abs` and `max_abs_diff` return the number, so each call site keeps
+      its own tolerance; they assert equal shapes and return NaN when any entry
+      is NaN.
+    - Merge a helper into the testkit only when the copies mean the same thing.
+      The many `water()` / `h2o()` fixtures with inline coordinates are
+      different geometries, and the `vec_f64` readers differ in what they
+      accept.
+    - `scripts/too_many_arguments_ratchet.py` compares the count of item-level
+      `#[allow(clippy::too_many_arguments)]` per crate with
+      `scripts/too_many_arguments_baseline.json`. A crate over its baseline
+      fails; a crate under it also fails until `--update-baseline` records the
+      gain, and `--update-baseline` refuses to raise a number. An allow at crate
+      level or in a manifest is always an error. It runs in the `lint` job of
+      `ci.yml` and in `scripts/ci-gate.sh`.
+    - Open: `#[expect]` in place of `#[allow]`, so that a fixed offender's
+      attribute becomes a warning (the ratchet already counts `expect`); shared
+      `vec_f64` / `matrix` reference readers; a `max_abs_diff_at` that returns
+      the location of the worst entry.
+14b. (Open) File splits. About 38 hand-written Rust files are over 3000 lines.
+    The longest: ferric-cli `config.rs` (17 000) and `lib.rs` (12 000),
+    ferric-mp2 `lmp2_direct.rs` (8900), ferric-scf `rhf.rs` (8300) and
+    `hessian.rs` (5500), ferric-mp2 `rimp2.rs` (5400), ferric-python `pbc.rs`
+    (5000). A split is move-only with `pub use` re-exports, one file per PR,
+    when nothing else is open against that file. The method table is already
+    in `methods.rs`. Plan for the rest of `ferric-cli/src/lib.rs` (`try_run`
+    stays and only calls into these):
     - `args.rs`: `usage_text`, `USAGE_SYNOPSIS`, `version_text`,
-      `libint_summary`, `CliArgs`, `parse_args`, `run`, `main`, the
-      `SUPPORTED_*` / `EPISTEMIC_WARNINGS` tables and the unsupported-*
-      messages.
+      `libint_summary`, `CliArgs`, `parse_args`, `run`, `main` and the
+      unsupported-* messages.
     - `install.rs`: `load_and_install`, `install_gpu`,
       `install_integral_settings`.
     - `scf_setup.rs`: `apply_scf_jk`, `scf_jk_route_line`,
@@ -1350,13 +1278,13 @@ Next, each as its own PR following the patterns above:
       `run_mp2_v`, `run_laplace_*`, `run_omega_ri_cdd`, the double-hybrid
       arms (`run_wb97x_l_v_arm`, `run_mp2_double_hybrid_arm`,
       `DhPrint`, `double_hybrid_*`) and the MP2-variant notices, with
-      `local_printout_tests`, `mp2v_notice_tests`.
+      `local_printout_tests`, MP2-V notice tests.
     - `cc_arms.rs`: `closed_shell_cc_config`, `ladder_label`, `run_ccsd`,
       `run_linlccd`, `correlation_aux`, `require_restricted`, `run_ccd`,
       `run_ccsd_t`, `run_u_ccsd`, `run_eom_ccsd`.
     - `rpa_gw_arms.rs`: `run_rs_mp2_rpa*`, `RsScanCtx`,
       `rs_mp2_rpa_notices`, `run_drpa`, `run_exact_drpa`,
-      `preflight_exact_drpa`, `run_pdep_rpa_arm`, the PDEP export helpers,
+      `preflight_exact_drpa`, the PDEP export helpers,
       `run_gw`, `gw_open_shell_reference*`, `run_bse_tda`,
       `run_tdhf_static_polarizability`, `run_tddft_arm`,
       `refuse_tddft_xc_without_kernel`, `tddft_*`, with `rs_mp2_rpa_notice_tests`.

@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question about using ferric
+    url: https://github.com/mgoldey/ferric/discussions
+    about: Ask in Discussions. Answers stay findable there.
+  - name: Security problem
+    url: https://github.com/mgoldey/ferric/security/policy
+    about: Report it privately. Do not open a public issue with the details.
+  - name: Documentation
+    url: https://matthew.thegoldeys.com/ferric/
+    about: Installation, input reference, methods and known sharp bits.

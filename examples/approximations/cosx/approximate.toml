@@ -1,0 +1,13 @@
+# Exchange on a grid (COSX); the Coulomb part stays exact.
+# Measured: E(approximate) - E(exact) = -1.2e-08 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "rhf"
+
+[scf]
+k_builder = "cosx"

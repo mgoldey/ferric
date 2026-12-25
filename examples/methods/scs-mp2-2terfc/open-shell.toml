@@ -1,0 +1,17 @@
+# The same method for the OH doublet, on UHF, with the aug-cc-pVTZ parameters
+# written out. Needs the terf tables.
+[molecule]
+xyz = "testdata/molecules/oh.xyz"
+multiplicity = 2
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "scs-mp2-2terfc"
+
+[mp2]
+r0_bonded = 0.75
+r0_nonbonded = 1.05
+c_os = 1.27
+c_ss = 4.05

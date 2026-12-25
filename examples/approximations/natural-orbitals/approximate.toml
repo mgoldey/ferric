@@ -1,0 +1,14 @@
+# CCSD without the least occupied MP2 natural virtuals (FNO), plus the MP2 energy
+# of what was dropped.
+# Measured: E(approximate) - E(exact) = 2.2e-03 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "ccsd"
+
+[cc]
+fno_threshold = 1e-3

@@ -1,0 +1,9 @@
+# Direct RPA correlation energy on Hartree-Fock.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "drpa"

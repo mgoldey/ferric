@@ -1,0 +1,13 @@
+# Truncated RPA with the eigenmodes of the dense static response.
+[molecule]
+xyz = "testdata/molecules/alkane_4.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "pdep-rpa"
+
+[rpa]
+auxbasis = "cc-pvdz-ri"
+trunc_thresh = 1e-3

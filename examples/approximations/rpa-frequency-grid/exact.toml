@@ -1,0 +1,9 @@
+# RPA frequency integral on 20 points, the default: converged.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "pdep-rpa"

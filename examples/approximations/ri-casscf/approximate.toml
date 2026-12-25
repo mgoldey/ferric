@@ -1,0 +1,16 @@
+# CASSCF with the active-orbital integrals fitted on an auxiliary basis.
+# Measured: E(approximate) - E(exact) = 3.7e-05 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "casscf"
+
+[cas]
+n_active = 4
+n_elec_active = [2, 2]
+integrals = "ri"
+auxbasis = "def2-universal-jkfit"

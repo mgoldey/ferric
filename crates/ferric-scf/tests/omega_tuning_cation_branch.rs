@@ -22,13 +22,26 @@
 //! tier). Their measured outcome, and the reason `DEFAULT_BRANCH_TOL` is 1e-7 —
 //! the branch switch moves the spin asymmetry by 2.7e-7, while ⟨S²⟩'s smooth
 //! ω-drift (1.06e-4 per 0.01 Bohr⁻¹) is three decades ABOVE the signal and so
-//! is reported but gated on by nothing — are recorded in REPORT-288.md; the
+//! is reported but gated on by nothing. On the symmetric branch the asymmetry
+//! stays at or below 3.5e-8 over the whole window, so 1e-7 lies between the two
+//! branches, with about 1.5 decades between them on this one system. The
 //! numbers the ASSERTING tests depend on are restated at each assertion.
 //!
 //! # Mutations (run, with the observed failure)
 //!
-//! Recorded in REPORT-288.md's mutation ledger. Every mutation listed there
-//! was run against a test in this file and observed to FAIL.
+//! Each mutation of `src/omega_tuning.rs` failed the named test:
+//!
+//! | mutation | test that failed |
+//! |---|---|
+//! | `nearest_evaluated` takes the farthest ω (`max_by`) | `nearest_evaluated_is_not_the_previous_evaluation` (unit test in `omega_tuning.rs`) |
+//! | `cfg.continuation` read as false | `the_first_evaluation_has_no_seed` |
+//! | the cation seed is discarded | `the_continuation_seed_reaches_the_cation_through_eval_j_seeded` (cation 7 iterations against 7; 7 against 6 unmutated) |
+//! | the neutral `init_guess_density` is not set | the same test (neutral 6 against 6; 6 against 5 unmutated) |
+//! | the branch gate never fires | `an_impossibly_tight_branch_tolerance_fires` and `branch_tol_none_disables_the_check_entirely` |
+//! | `spin_population_asymmetry` returns 0 | `spin_asymmetry_sees_a_lopsided_spin_density` |
+//!
+//! A discarded seed does not change a converged energy, so the seed tests
+//! assert iteration counts.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;

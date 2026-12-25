@@ -207,8 +207,8 @@ pub struct DirectConfig {
     /// slab). Default
     /// [`DIRECT_DEFAULT_SLAB_BUDGET_BYTES`].
     pub slab_budget_bytes: usize,
-    /// ε-linked Schwarz virtual-candidate screen (prototype-validated GO,
-    /// WIKI-APPEND-eps-linked-maps.md): with `Some(kappa)` and ε > 0, the
+    /// ε-linked Schwarz virtual-candidate screen (prototype and rows:
+    /// `scripts/queue/proto_eps_linked_maps.py`): with `Some(kappa)` and ε > 0, the
     /// pair candidate set C_ij = V_i ∪ V_j keeps virtual `a` iff
     /// scale·q_ia·qmax_j ≥ kappa·ε or scale·q_ja·qmax_i ≥ kappa·ε, with
     /// q_ia = √(b_ia^T V_{D_i D_i}⁻¹ b_ia) the strip-local fitted
@@ -4517,8 +4517,8 @@ impl FitPath {
     }
 }
 
-/// Stage 5a, the ε-linked Schwarz virtual-candidate screen
-/// (WIKI-APPEND-eps-linked-maps.md). `q_ia = √(b_iaᵀ V_{D_i D_i}⁻¹ b_ia)`
+/// Stage 5a, the ε-linked Schwarz virtual-candidate screen.
+/// `q_ia = √(b_iaᵀ V_{D_i D_i}⁻¹ b_ia)`
 /// from the strip rows over i's OWN distance domain D_i (inside the strip's
 /// extended rows, since i is its own partner); `a` stays in C_ij iff
 /// `scale·q_ia·qmax_j ≥ κε` or `scale·q_ja·qmax_i ≥ κε` — both Eq-8
@@ -5328,8 +5328,8 @@ fn ragged_from_slots(
 }
 
 /// Compact whitened occ-occ Gram `(ik|jl)` for the LinLCCD hh ladder —
-/// the occ-occ strip extension of the integral-direct path (the deferral
-/// note's PSD-safe block: WIKI-APPEND-drpa-direct.md).
+/// the occ-occ strip extension of the integral-direct path (full
+/// auxiliary rows, one global whitening).
 ///
 /// Storage is over the gate-surviving unordered `(i,k)` columns only
 /// (`col_of` maps `i*no+k` to a compact column, `usize::MAX` = gated).
@@ -5535,12 +5535,15 @@ pub fn assemble_boo_direct(
 /// one V_DD per pair domain means these blocks are NOT submatrices of one
 /// consistent whitened Gram; the ragged-CG SPD contract for them was
 /// MEASURED, not derived — `scripts/queue/proto_linlccd_pp_psd.py`
-/// (anchors A1-A4, mutation arms M1-M2, radius/eps/system sweeps recorded
-/// in WIKI-APPEND-linlccd-direct.md / wiki amplitude-threshold-drpa).
+/// (anchors A1-A4, mutation arms M1-M2, radius/eps/system sweeps).
 /// The measurement also showed the LICENSED (global whitened Gram) block
 /// is itself slightly indefinite under erfc — the operative license for
 /// both constructions is bounded indefiniteness ≪ the Fock denominator
-/// floor (per-arm margins in the note). Do not extend this construction
+/// floor. In 6-31G the lowest eigenvalue found over all arms was −5.9e-3
+/// (C4H10, erfc ω = 1, ε = 1e-4, radius 4 Bohr) against a floor of 2.38 Ha; at
+/// radii of 6 Bohr and more the pattern-restricted value moves by ≤ 2e-6 at
+/// ε = 1e-3 from the global-fit one. The rows are in
+/// `scripts/queue/out/linlccd_pp_psd.txt`. Do not extend this construction
 /// to new operators or regimes without re-running that measurement.
 #[derive(Debug, Clone)]
 pub struct PpFitted {

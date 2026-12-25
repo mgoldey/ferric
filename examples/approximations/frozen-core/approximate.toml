@@ -1,0 +1,13 @@
+# The oxygen 1s orbital left out of the correlation.
+# Measured: E(approximate) - E(exact) = 2.3e-03 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "rimp2"
+
+[mp2]
+frozen_core = "auto"

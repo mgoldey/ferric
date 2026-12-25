@@ -1,0 +1,13 @@
+# The denominators from a five-point Laplace quadrature (the default is seven).
+# Measured: E(approximate) - E(exact) = -1.0e-05 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "laplace-mp2"
+
+[mp2]
+n_quad = 5

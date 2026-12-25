@@ -1,0 +1,17 @@
+# Harmonic frequency and thermochemistry of H2.
+# Needs the terf tables; the parameters are the aug-cc-pVTZ fit.
+[molecule]
+xyz = "testdata/molecules/h2.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "scs-mp2-2terfc"
+task = "frequencies"
+
+[mp2]
+r0_bonded = 0.75
+r0_nonbonded = 1.05
+c_os = 1.27
+c_ss = 4.05

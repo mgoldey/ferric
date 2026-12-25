@@ -1,0 +1,13 @@
+# Relax the H2 bond length on this method's analytic gradient.
+[molecule]
+xyz = "testdata/molecules/h2.xyz"
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "ksdft"
+task = "optimize"
+
+[dft]
+functional = "PBE"

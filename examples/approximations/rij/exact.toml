@@ -1,0 +1,12 @@
+# Exact four-centre Coulomb, the default of every energy.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "PBE"

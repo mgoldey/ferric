@@ -1,0 +1,16 @@
+# Both ranges of the exchange fitted on an auxiliary basis.
+# Measured: E(fitted) - E(exact) = 1.1e-05 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "wB97X-V"
+
+[scf]
+rsh_lr_exchange = "fitted"

@@ -3,6 +3,13 @@ name = "ferric-mm"
 version = "0.1.0"
 license.workspace = true
 edition = "2021"
+description = "AMBER-form molecular mechanics with explicit parameters, for QM/MM in ferric"
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [lints]
 workspace = true

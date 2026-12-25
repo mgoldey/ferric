@@ -1,0 +1,14 @@
+# The same method for the OH doublet, on UHF. Its parameters are fitted for
+# aug-cc-pVTZ; the smaller basis keeps this quick. Needs the terf tables.
+[molecule]
+xyz = "testdata/molecules/oh.xyz"
+multiplicity = 2
+
+[basis]
+name = "aug-cc-pvdz"
+
+[method]
+kind = "mp2-v"
+
+[mp2]
+frozen_core = 1

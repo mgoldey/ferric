@@ -1,0 +1,9 @@
+# Size-consistent resummed MP3 (SSD-OPMP3, Smoke grade) on Hartree-Fock.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "opmp3"

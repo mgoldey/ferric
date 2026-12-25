@@ -1,0 +1,9 @@
+# CCSD energy and the perturbative triples correction.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "ccsd(t)"

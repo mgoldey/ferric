@@ -1,0 +1,18 @@
+# Long-range exchange on a grid, corrected to the exact one near convergence; the
+# short range is fitted.
+# Measured: E(anchored-cosx) - E(exact) = 1.1e-05 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "wB97X-V"
+
+[scf]
+rsh_lr_exchange = "cosx"
+rsh_lr_anchor = "link"

@@ -1,0 +1,17 @@
+# Local MP2: pair amplitudes in localized orbitals below eps are dropped.
+# Measured: E(approximate) - E(exact) = 1.8e-04 Hartree.
+[molecule]
+xyz = "testdata/molecules/alkane_4.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "rimp2"
+
+[mp2]
+auxbasis = "cc-pvdz-ri"
+
+[local]
+scheme = "amplitude-threshold"
+eps = 1e-4

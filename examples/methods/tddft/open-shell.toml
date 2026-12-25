@@ -1,0 +1,13 @@
+# The same method for the NH2 doublet, on an unrestricted Kohn-Sham reference.
+[molecule]
+xyz = "testdata/molecules/nh2.xyz"
+multiplicity = 2
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "tddft"
+
+[tddft]
+xc = "PBE"

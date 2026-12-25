@@ -1,0 +1,12 @@
+# PBE, which has no long-range dispersion.
+[molecule]
+xyz = "testdata/molecules/alkane_4.xyz"
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "PBE"

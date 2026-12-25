@@ -1,0 +1,12 @@
+# Opposite-spin MP2 with full pseudo-densities.
+[molecule]
+xyz = "testdata/molecules/alkane_4.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "laplace-sos-mp2"
+
+[mp2]
+auxbasis = "cc-pvdz-ri"

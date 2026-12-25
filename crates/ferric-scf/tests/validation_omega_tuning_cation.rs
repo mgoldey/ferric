@@ -131,7 +131,7 @@ fn h2o_tuning_raises_no_branch_flag() {
 /// MEASUREMENT (not a pass/fail bar): N2/def2-SVP ωB97X-V across the cation
 /// instability onset, with and without continuation, printing per ω the cation
 /// energy, ⟨S²⟩, spin asymmetry, J and the seed used. The table it prints is
-/// the evidence in REPORT-288.md; run it with `--nocapture`.
+/// the evidence for issue #288; run it with `--nocapture`.
 ///
 /// Cost: 2 SCFs per ω per arm; ~22 SCF pairs.
 #[test]

@@ -1,0 +1,14 @@
+# Coulomb and exchange fitted on an auxiliary basis (RI-JK).
+# Measured: E(approximate) - E(exact) = 3.3e-05 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "rhf"
+
+[scf]
+df_j_aux = "def2-universal-jkfit"
+df_k_aux = "def2-universal-jkfit"

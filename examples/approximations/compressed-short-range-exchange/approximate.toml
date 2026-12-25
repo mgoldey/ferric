@@ -1,0 +1,17 @@
+# Short-range exchange compressed (ACE) and rebuilt every third iteration, which
+# leaves the converged energy where it was.
+# Measured: the energy of exact.toml to 1e-9 Hartree.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "HYB_GGA_XC_WB97X"
+
+[scf]
+rsh_sr_ace = 3

@@ -1,0 +1,10 @@
+# Restricted open-shell Hartree-Fock energy of the OH doublet.
+[molecule]
+xyz = "testdata/molecules/oh.xyz"
+multiplicity = 2
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "rohf"
