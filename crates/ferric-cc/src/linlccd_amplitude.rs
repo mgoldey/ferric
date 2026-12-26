@@ -556,7 +556,7 @@ pub fn amplitude_linlccd_direct_with_virtuals(
             &spaces,
             cfg.eps,
             cfg.pair_gate_cal,
-            dcfg,
+            &dcfg.under(cut),
         )?)
     };
     // Full tier: per-pair domain-FITTED pp factors — ported on the
@@ -564,7 +564,13 @@ pub fn amplitude_linlccd_direct_with_virtuals(
     // (scripts/queue/proto_linlccd_pp_psd.py); see PpFitted's doc for the license.
     let pp_factors: Option<Vec<PpFitted>> = if variant.needs_vvvv_pub() {
         Some(assemble_pp_fitted_direct(
-            mol, obs, dfbs, op, &spaces, &rg, dcfg,
+            mol,
+            obs,
+            dfbs,
+            op,
+            &spaces,
+            &rg,
+            &dcfg.under(cut),
         )?)
     } else {
         None

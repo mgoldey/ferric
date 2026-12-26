@@ -267,6 +267,38 @@ uses the symmetric $\mathcal A + \mathcal C$ of the first. Neither needs more.
 >
 > <!-- verified: id=lmp2.smooth-cutoff.ring; script=scripts/lmp2_smooth_cutoff_sympy.py; claim=ring-step; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/drpa_amplitude.rs::residual; registry=local-mp2; rust_test=ferric-mp2/tests/smooth_cutoff.rs::local_drpa_does_not_step -->
 
+## The maps of the integral-direct path {#lmp2-smooth-cutoff-maps}
+
+The integral-direct path (section @sec:integral-direct) drops whole pieces before
+any amplitude is known. Each of these maps gets a window at a fixed ratio of its
+key. $s$ is the function of the weight, and a sharp mask ($\rho = 1$) has sharp
+maps.
+
+**Orbital tails** (`ao_tail`, $\tau$). The coefficients of an orbital on one atom
+are multiplied by a weight that reads their norm:
+
+$$ \tilde C_{\mu p} = w_{Ap}\,C_{\mu p}, \quad \mu \in A, \qquad w_{Ap} = s\!\left(\frac{\ln(n_{Ap}/\tau)}{\ln 3}\right), \qquad n_{Ap}^2 = \sum_{\mu\in A} C_{\mu p}^2 . \label{eq:smooth-cutoff-tail} $$
+
+The integrals are those of the orbitals $\tilde C$ in every place where the path
+transforms them, the dressed occupieds included. The norm runs over the whole
+atom and not over a shell, so it does not change when the functions of the atom
+turn with the frame or mix between shells of one angular momentum.
+
+> **Verified equation @eq:smooth-cutoff-tail** · a weight that does not see the frame of the atom
+>
+> In symbols, $n_{Ap}$ does not change under an orthogonal mixing of the atom's
+> functions; the largest coefficient, which the sharp map reads, does.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_smooth_cutoff_sympy.py`, check `tail-norm` |
+> | Negative control | the runner reads the largest coefficient |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/lmp2_direct/smooth_maps.rs::without_tails` |
+> | Rust test | `ferric-mp2/tests/smooth_cutoff.rs::the_orbital_tails_do_not_step` |
+>
+> <!-- verified: id=lmp2.smooth-cutoff.tail; script=scripts/lmp2_smooth_cutoff_sympy.py; claim=tail-norm; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct/smooth_maps.rs::without_tails; registry=local-mp2; rust_test=ferric-mp2/tests/smooth_cutoff.rs::the_orbital_tails_do_not_step -->
+
 ## Measured {#lmp2-smooth-cutoff-measured}
 
 **Steps.** The water dimer of S22, 6-31G with cc-pvdz-ri, $\varepsilon = 10^{-3}$
@@ -361,8 +393,8 @@ For n-butane and n-octane in cc-pVDZ see the recovery table of section
 ## What can still step {#lmp2-smooth-cutoff-scope}
 
 - **The maps of the integral-direct path** (section @sec:integral-direct): the
-  fitting radius, the virtual radius and the orbital tail cutoff are sharp and on
-  by default there.
+  fitting radius, the virtual radius and the integral skip are sharp and on by
+  default there.
 - **The optional pair gate** (@eq:amplitude-lmp2-4) and the optional local fits.
   They are off unless named.
 - **The hard virtuals where they are picked by rank**: after the SCF dropped

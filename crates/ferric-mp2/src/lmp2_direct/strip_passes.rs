@@ -23,7 +23,7 @@ struct StripOrbitals {
     of: Vec<usize>,
     /// Their coefficients, one column each.
     c: Array2<f64>,
-    /// Their AO shells.
+    /// The AO shells they are read on.
     supp: Vec<Vec<usize>>,
 }
 
@@ -69,11 +69,8 @@ impl StripPasses<'_> {
                 col.scaled_add(self.spaces.f_oo[(i, k)], &c_occ.column(k));
             }
         }
-        let supp = c
-            .columns()
-            .into_iter()
-            .map(|x| supp_shells(self.obs, x, self.dcfg.ao_tail))
-            .collect();
+        let (c, supp) = without_tails(self.obs, &c, self.dcfg);
+        let c = c.into_owned();
         StripOrbitals { of, c, supp }
     }
 
@@ -108,6 +105,7 @@ impl StripPasses<'_> {
             dfbs: self.dfbs,
             spaces: self.spaces,
             c_occ: &orb.c,
+            c_virt: maps.c_virt.as_ref().unwrap_or(&self.spaces.c_vloc),
             aux_ext: &aux_ext,
             virt_ext: &virt_ext,
             occ_supp: &orb.supp,
@@ -168,7 +166,11 @@ impl StripPasses<'_> {
     ) -> Result<Vec<Strip>, FerricError> {
         let no = self.spaces.no;
         if !dressed {
-            let mut strips = self.run(&self.orbitals(0..no, 0..0), stats)?;
+            let mut strips = Vec::with_capacity(no);
+            self.in_pieces(false, stats, |_, run| {
+                strips.append(run);
+                Ok(())
+            })?;
             strip_shapes(&strips, self.maps.stripe.as_ref(), stats);
             store_strips(&mut strips, est, self.budget)?;
             return Ok(strips);
@@ -214,9 +216,37 @@ impl StripPasses<'_> {
         }
     }
 
-    /// The plain strips, moved to scratch disk, then the dressed ones, in as few
-    /// passes as the budget admits (the strip owners refuse a pass that is too
-    /// large, on every rank alike).
+    /// The plain or the dressed strips in as few passes as the budget admits (the
+    /// strip owners refuse a pass that is too large, on every rank alike), each
+    /// given to `take` with the number of its first occupied.
+    fn in_pieces(
+        &self,
+        dressed: bool,
+        stats: &mut DirectStats,
+        mut take: impl FnMut(usize, &mut Vec<Strip>) -> Result<(), FerricError>,
+    ) -> Result<(), FerricError> {
+        let no = self.spaces.no;
+        let (mut start, mut n) = (0, no);
+        while start < no {
+            let end = (start + n).min(no);
+            let orb = match dressed {
+                true => self.orbitals(0..0, start..end),
+                false => self.orbitals(start..end, 0..0),
+            };
+            match self.run(&orb, stats) {
+                Ok(mut run) => take(start, &mut run)?,
+                Err(FerricError::MemoryExhausted(_)) if end - start > 1 => {
+                    n = (end - start).div_ceil(2);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+            start = end;
+        }
+        Ok(())
+    }
+
+    /// The plain strips, moved to scratch disk, then the dressed ones.
     fn one_after_the_other(&self, stats: &mut DirectStats) -> Result<Vec<Strip>, FerricError> {
         let no = self.spaces.no;
         if crate::local_memory::local_storage_policy()? == StoragePolicy::Memory {
@@ -226,7 +256,11 @@ impl StripPasses<'_> {
                  (same energy)"
             );
         }
-        let mut strips = self.run(&self.orbitals(0..no, 0..0), stats)?;
+        let mut strips = Vec::with_capacity(2 * no);
+        self.in_pieces(false, stats, |_, run| {
+            strips.append(run);
+            Ok(())
+        })?;
         strip_shapes(&strips, self.maps.stripe.as_ref(), stats);
         let lens: Vec<usize> = strips.iter().map(|st| st.b.len()).collect();
         let made = StripStore::new(&[lens.as_slice(), &lens].concat(), Tier::Disk).and_then(
@@ -236,22 +270,12 @@ impl StripPasses<'_> {
             },
         );
         let mut store = agree_on_stripe(self.dcfg, "the store of the strips", made)?;
-        let (mut start, mut n) = (0, no);
-        while start < no {
-            let end = (start + n).min(no);
-            let mut run = match self.run(&self.orbitals(0..0, start..end), stats) {
-                Ok(run) => run,
-                Err(FerricError::MemoryExhausted(_)) if end - start > 1 => {
-                    n = (end - start).div_ceil(2);
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
-            let wrote = store.write(no + start, &mut run);
+        self.in_pieces(true, stats, |start, run| {
+            let wrote = store.write(no + start, run);
             agree_on_stripe(self.dcfg, "the store of the dressed strips", wrote)?;
-            strips.append(&mut run);
-            start = end;
-        }
+            strips.append(run);
+            Ok(())
+        })?;
         agree_on_stripe(self.dcfg, "the strip store", store.attach(&mut strips))?;
         Ok(strips)
     }

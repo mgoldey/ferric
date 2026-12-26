@@ -26,6 +26,12 @@ the files only.
   does not hold it, it is built in pieces, or goes to scratch disk under
   `integral_direct`. `switch_ratio = 1`, `fock_screen = false` and `eps = 0` give the
   same energies as before. Python: `occupied_couplings`.
+- **`ao_tail` of the integral-direct local methods is a smooth cutoff.** A shell left
+  an orbital when its largest coefficient passed `ao_tail`, and the energy stepped:
+  by up to 3.3e-7 Ha along the C-C stretch of n-butane in aug-cc-pVDZ. Now the part of
+  an orbital on one atom fades out between `3 * ao_tail` and `ao_tail`, read from the
+  norm of its coefficients there. `switch_ratio = 1` gives the sharp maps. Rust:
+  `DirectConfig::smooth_maps`. Python: `switch_weight`.
 - **Local MP2 stores one block per orbital pair.** The integrals and amplitudes of
   the pairs (i, j) and (j, i) are transposes, so one block serves both. The level
   shift of the smooth cutoff is stored once for (a, b) and (b, a), and the memory

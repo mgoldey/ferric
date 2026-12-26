@@ -67,6 +67,32 @@ fn mp2_config(eps: f64, switch_ratio: f64) -> AmplitudeLmp2Config {
     }
 }
 
+/// Integral-direct maps that drop nothing.
+fn open_maps() -> DirectConfig {
+    DirectConfig {
+        aux_radius_bohr: 1e3,
+        virt_radius_bohr: None,
+        ao_tail: 0.0,
+        schwarz_skip: 0.0,
+        ..DirectConfig::production()
+    }
+}
+
+/// One map of the integral-direct path alone along the water scan, smooth and,
+/// as the control, sharp.
+fn map_does_not_step(what: &str, maps: &DirectConfig) {
+    let cfg = mp2_config(1e-5, SWITCH_RATIO_DEFAULT);
+    let along = |smooth_maps: bool| -> Vec<f64> {
+        let maps = DirectConfig {
+            smooth_maps,
+            ..maps.clone()
+        };
+        let e = |p: &Point| p.direct_with(&cfg, &maps);
+        scan().iter().map(e).collect()
+    };
+    assert_smooth(what, &along(true), &along(false), FLOOR);
+}
+
 impl Point {
     fn new(mol: Molecule, basis: &str) -> Self {
         let obs_bs = basis::bundled(basis).unwrap();
@@ -97,13 +123,10 @@ impl Point {
 
     /// Integral-direct, with maps that drop nothing.
     fn direct(&self, cfg: &AmplitudeLmp2Config) -> f64 {
-        let maps = DirectConfig {
-            aux_radius_bohr: 1e3,
-            virt_radius_bohr: None,
-            ao_tail: 1e-14,
-            schwarz_skip: 0.0,
-            ..DirectConfig::production()
-        };
+        self.direct_with(cfg, &open_maps())
+    }
+
+    fn direct_with(&self, cfg: &AmplitudeLmp2Config, maps: &DirectConfig) -> f64 {
         let aux = self.sys.prepare_aux(&self.aux_bs).unwrap();
         let (mol, obs) = (self.sys.mol(), self.sys.basis());
         let op = Operator::coulomb();
@@ -115,7 +138,7 @@ impl Point {
             op,
             &self.scf,
             cfg,
-            &maps,
+            maps,
         );
         run.unwrap().0.e_corr
     }
@@ -639,4 +662,14 @@ fn amplitudes_of_the_occupied_couplings_do_not_leave_with_a_step() {
     for (a, b) in in_core.iter().zip(&direct) {
         assert!((a - b).abs() < 1e-9, "{a} in core, {b} direct");
     }
+}
+
+/// Tails of the orbitals, at a cutoff that this small basis reaches.
+#[test]
+fn the_orbital_tails_do_not_step() {
+    let maps = DirectConfig {
+        ao_tail: 1e-3,
+        ..open_maps()
+    };
+    map_does_not_step("ao_tail", &maps);
 }

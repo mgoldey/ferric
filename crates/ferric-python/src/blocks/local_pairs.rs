@@ -16,6 +16,7 @@ use crate::frozen_core::FrozenCoreArg;
 use crate::{PyBasisSet, PyRhfResult};
 use ferric_core::FerricError;
 use ferric_integrals::oneelectron;
+use ferric_mp2::cutoff::Cutoff;
 use ferric_mp2::lmp2_amplitude::{checked_vvhv, localized_spaces_lambda, LocalizedSpaces};
 use ferric_mp2::local_memory::LocalShapes;
 use ferric_mp2::local_pairs::{
@@ -24,7 +25,10 @@ use ferric_mp2::local_pairs::{
 use ferric_mp2::ragged;
 use ferric_tensors::store::Tier;
 use ndarray::{s, Array2, Array4};
-use numpy::{PyArray1, PyArray2, PyArray4, PyReadonlyArray2, PyReadonlyArray4};
+use numpy::{
+    PyArray1, PyArray2, PyArray4, PyArrayDyn, PyReadonlyArray2, PyReadonlyArray4,
+    PyReadonlyArrayDyn,
+};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::sync::Arc;
@@ -621,11 +625,32 @@ fn occupied_couplings<'py>(
     Ok(PyArray4::from_owned_array(py, n))
 }
 
-/// Register `LocalizedSpaces`, `LocalPairs`, `PairBlocks` and
-/// `occupied_couplings`.
+/// The switch of every smooth cutoff of the local methods, for each `x >= 0`:
+/// `s(ln(x/at)/ln(ratio))`, `s(u) = u^3 (10 - 15 u + 6 u^2)` on `[0, 1]`. 0 up to
+/// `at`, 1 from `ratio * at` on, two continuous derivatives.
+#[pyfunction]
+fn switch_weight<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArrayDyn<'py, f64>,
+    at: f64,
+    ratio: f64,
+) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+    if !(at > 0.0 && at.is_finite() && ratio > 1.0 && ratio.is_finite()) {
+        return Err(input_err(format!(
+            "want finite at > 0 and ratio > 1, got {at} and {ratio}"
+        )));
+    }
+    let cut = Cutoff { eps: at, ratio };
+    let w = x.as_array().mapv(|x| cut.weight(x, x));
+    Ok(PyArrayDyn::from_owned_array(py, w))
+}
+
+/// Register `LocalizedSpaces`, `LocalPairs`, `PairBlocks`,
+/// `occupied_couplings` and `switch_weight`.
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLocalizedSpaces>()?;
     m.add_class::<PyLocalPairs>()?;
     m.add_function(wrap_pyfunction!(occupied_couplings, m)?)?;
+    m.add_function(wrap_pyfunction!(switch_weight, m)?)?;
     m.add_class::<PyPairBlocks>()
 }

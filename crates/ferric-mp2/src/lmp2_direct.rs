@@ -9,9 +9,9 @@
 //!    pairs and per-occupied partner lists.
 //! 2. Distance/magnitude-linked maps: i → aux-shell fit domain `D_i`
 //!    (`aux_radius_bohr`, the SAME rule as `domain_fit_pair`), i → virtual
-//!    domain `V_i` (`virt_radius_bohr` on dipole centroids), and AO-shell
-//!    supports for occupied and virtual columns (`ao_tail` on per-shell
-//!    max |C| — truncation ≡ zeroing small coefficients).
+//!    domain `V_i` (`virt_radius_bohr` on dipole centroids), and AO
+//!    supports for occupied and virtual columns (`ao_tail` on the norm per
+//!    atom, a smooth cutoff: [`smooth_maps`]).
 //! 3. Per-atom batches (occupieds grouped by nearest atom to their Boys
 //!    centroid): evaluate only the (μν|P) shell triples the batch needs,
 //!    half-transform into per-occupied sparse strips
@@ -75,9 +75,13 @@ use crate::ragged::{occupied_kappa, pair_blocks_screened, PairBlock, Ragged};
 use crate::rimp2::{ri_mp2, RiMp2Config};
 
 mod factor_reuse;
+mod smooth_maps;
 mod strip_owner;
 mod strip_passes;
+
 use factor_reuse::{run_stage5, stage5_forest, GroupForest, Stage5Plan};
+use smooth_maps::without_tails;
+pub use smooth_maps::AO_TAIL_SWITCH;
 #[doc(hidden)]
 pub use strip_owner::override_strip_exchange_budget;
 
@@ -162,11 +166,16 @@ pub struct DirectConfig {
     /// candidate virtuals are those within this radius of either occupied
     /// centroid. `None` = all virtuals (trivial limit).
     pub virt_radius_bohr: Option<f64>,
-    /// AO-support threshold: an obs shell enters an orbital's support iff
-    /// its max |C| entry is ≥ this. 0.0 keeps every shell (trivial limit).
-    /// Truncation is exactly "zero the small coefficients", applied
-    /// symmetrically to both strips of a pair.
+    /// AO-support threshold: an orbital has no part on an atom where the norm
+    /// of its coefficients is below this, and the whole part from
+    /// [`AO_TAIL_SWITCH`] times this on. With sharp maps
+    /// ([`Self::smooth_maps`]) a shell is read iff its largest `|C|` is at
+    /// least this. 0.0 keeps everything (trivial limit). The same coefficients
+    /// enter both strips of a pair.
     pub ao_tail: f64,
+    /// The maps fade out over a window instead of keeping or dropping (default).
+    /// A sharp amplitude mask turns it off ([`Self::under`]).
+    pub smooth_maps: bool,
     /// Shell-pair Schwarz skip: batch triples whose Cauchy–Schwarz bound
     /// √max(P|P) · Q(μν) (with Q(μν) = √(μν|μν), both under the same
     /// operator) falls below this are never evaluated (their T entries
@@ -358,6 +367,7 @@ impl Default for DirectConfig {
         Self {
             aux_radius_bohr: 10.0,
             virt_radius_bohr: None,
+            smooth_maps: true,
             ao_tail: 0.0,
             schwarz_skip: 0.0,
             batch_merge: 1,
@@ -3023,6 +3033,8 @@ struct BatchCtx<'a> {
     /// their dressed copies ([`strip_passes`]) or both. The maps below have one
     /// entry per column.
     c_occ: &'a Array2<f64>,
+    /// Coefficients of the virtuals.
+    c_virt: &'a Array2<f64>,
     aux_ext: &'a [Vec<usize>],
     virt_ext: &'a [Vec<usize>],
     occ_supp: &'a [Vec<usize>],
@@ -3120,7 +3132,7 @@ fn batch_coefficients(
                 for &sh in &ctx.virt_supp[a] {
                     for f in 0..dims_obs[sh] {
                         let g = offs_obs[sh] + f;
-                        cv[(ax.n_pos[g], k)] = ctx.spaces.c_vloc[(g, a)];
+                        cv[(ax.n_pos[g], k)] = ctx.c_virt[(g, a)];
                     }
                 }
             }
@@ -3616,7 +3628,7 @@ fn own_coeffs(ctx: &BatchCtx<'_>, i: usize) -> OwnCoeffs {
         for &sh in &ctx.virt_supp[a] {
             for f in 0..dims[sh] {
                 let g = offs[sh] + f;
-                c_virt[(pos[g], k)] = ctx.spaces.c_vloc[(g, a)];
+                c_virt[(pos[g], k)] = ctx.c_virt[(g, a)];
             }
         }
     }
@@ -4039,6 +4051,9 @@ struct LocalityMaps {
     virt_dom: Vec<Vec<usize>>,
     occ_supp: Vec<Vec<usize>>,
     virt_supp: Vec<Vec<usize>>,
+    /// The virtuals' coefficients without their tails, `None` where they are
+    /// read as they are.
+    c_virt: Option<Array2<f64>>,
     aux_ext: Vec<Vec<usize>>,
     virt_ext: Vec<Vec<usize>>,
     batches: Vec<(usize, Vec<usize>)>,
@@ -4352,12 +4367,12 @@ fn build_locality_maps(
         None => (0..no).map(|_| (0..nv).collect()).collect(),
         Some(rv) => domains_within(&occ_xyz, &rows_as_points(spaces.virt_centers.view()), rv),
     };
-    let occ_supp = (0..no)
-        .map(|i| supp_shells(obs, spaces.c_locc.column(i), dcfg.ao_tail))
-        .collect();
-    let virt_supp = (0..nv)
-        .map(|a| supp_shells(obs, spaces.c_vloc.column(a), dcfg.ao_tail))
-        .collect();
+    let (_, occ_supp) = without_tails(obs, &spaces.c_locc, dcfg);
+    let (c_virt, virt_supp) = without_tails(obs, &spaces.c_vloc, dcfg);
+    let c_virt = match c_virt {
+        std::borrow::Cow::Owned(c) => Some(c),
+        std::borrow::Cow::Borrowed(_) => None,
+    };
     let (stripe, partners) = stripe_and_partners(dcfg, &keep, &aux_dom, &virt_dom, &occ_xyz, dfbs);
     // extended per-occupied unions over surviving partners (pair sets are
     // D_ij = D_i ∪ D_j and C_ij = V_i ∪ V_j, both ⊆ the extended sets)
@@ -4378,6 +4393,7 @@ fn build_locality_maps(
         virt_dom,
         occ_supp,
         virt_supp,
+        c_virt,
         aux_ext,
         virt_ext,
         batches,
@@ -4466,6 +4482,7 @@ fn assemble_gated(
     gate: Option<SolveGate>,
     fock_screen: Option<f64>,
 ) -> Result<(Ragged, usize, DirectStats), FerricError> {
+    let dcfg = &dcfg.under(cut);
     let mut stats = DirectStats::default();
     let mut t0 = Instant::now();
     // Everything from the strips to the fits, then ONE vote before the
@@ -5839,11 +5856,8 @@ pub fn assemble_boo_direct(
             }
         }
     }
-    // occupied AO supports (ao_tail ≡ zeroing small coefficients, the same
-    // rule and trivial limit as the ov strips)
-    let occ_supp: Vec<Vec<usize>> = (0..no)
-        .map(|i| supp_shells(obs, spaces.c_locc.column(i), dcfg.ao_tail))
-        .collect();
+    // the occupieds without their tails, as in the ov strips
+    let (c_occ, occ_supp) = without_tails(obs, &spaces.c_locc, dcfg);
     let u_shells = sorted_union(occ_supp.iter().map(|s| s.iter().copied()));
     let u_funcs = shell_funcs(obs, &u_shells);
     let nuf = u_funcs.len();
@@ -5861,7 +5875,7 @@ pub fn assemble_boo_direct(
         for &sh in supp {
             for f in 0..dims_obs[sh] {
                 let g = offs_obs[sh] + f;
-                c_m[(u_pos[g], i)] = spaces.c_locc[(g, i)];
+                c_m[(u_pos[g], i)] = c_occ[(g, i)];
             }
         }
     }
@@ -5996,7 +6010,7 @@ fn avv_for_group(
     spaces: &LocalizedSpaces,
     dsh: &[usize],
     uvirt: &[usize],
-    ao_tail: f64,
+    dcfg: &DirectConfig,
     budget_bytes: usize,
 ) -> Result<Array3<f64>, FerricError> {
     let nao = obs.nbasis();
@@ -6006,11 +6020,9 @@ fn avv_for_group(
     let dims_df = dfbs.shell_dims();
     let offs_df = dfbs.shell_offsets();
     let nu = uvirt.len();
-    // AO supports of the union virtuals (same ao_tail rule as the strips)
-    let v_supp: Vec<Vec<usize>> = uvirt
-        .iter()
-        .map(|&a| supp_shells(obs, spaces.c_vloc.column(a), ao_tail))
-        .collect();
+    // the union virtuals without their tails, as in the strips
+    let c_union = spaces.c_vloc.select(Axis(1), uvirt);
+    let (c_union, v_supp) = without_tails(obs, &c_union, dcfg);
     let v_shells = sorted_union(v_supp.iter().map(|s| s.iter().copied()));
     let v_funcs = shell_funcs(obs, &v_shells);
     let nvf = v_funcs.len();
@@ -6019,11 +6031,11 @@ fn avv_for_group(
         v_pos[f] = k;
     }
     let mut c_v = Array2::<f64>::zeros((nvf, nu));
-    for (ux, (&a, supp)) in uvirt.iter().zip(&v_supp).enumerate() {
+    for (ux, supp) in v_supp.iter().enumerate() {
         for &sh in supp {
             for f in 0..dims_obs[sh] {
                 let g = offs_obs[sh] + f;
-                c_v[(v_pos[g], ux)] = spaces.c_vloc[(g, a)];
+                c_v[(v_pos[g], ux)] = c_union[(g, ux)];
             }
         }
     }
@@ -6145,16 +6157,7 @@ pub fn assemble_pp_fitted_direct(
             for (k, &a) in uvirt.iter().enumerate() {
                 u_pos[a] = k;
             }
-            let avv = avv_for_group(
-                obs,
-                dfbs,
-                op,
-                spaces,
-                dsh,
-                &uvirt,
-                dcfg.ao_tail,
-                budget_share,
-            )?;
+            let avv = avv_for_group(obs, dfbs, op, spaces, dsh, &uvirt, dcfg, budget_share)?;
             let mut out = Vec::with_capacity(pxs.len());
             for &px in pxs {
                 let pb = &rg.pairs[px];
@@ -6623,6 +6626,7 @@ mod stage_b_tests {
             schwarz_skip: 1e-5,
             batch_merge,
             eri3_pass: pass,
+            smooth_maps: false,
             ..Default::default()
         }
     }
@@ -6986,6 +6990,7 @@ mod stage_b_tests {
                 ao_tail: 1e-3,
                 schwarz_skip: 1e-5,
                 batch_merge: 4,
+                smooth_maps: false,
                 ..Default::default()
             };
             for (name, op, cal) in [
@@ -7289,6 +7294,7 @@ mod stage_b_tests {
                 ao_tail: 1e-3,
                 schwarz_skip: 1e-5,
                 batch_merge: 2,
+                smooth_maps: false,
                 ..Default::default()
             };
             let maps =
@@ -7311,6 +7317,7 @@ mod stage_b_tests {
                 dfbs: &self.c.dfbs,
                 spaces: &self.c.spaces,
                 c_occ: &self.c.spaces.c_locc,
+                c_virt: &self.c.spaces.c_vloc,
                 aux_ext: &self.maps.aux_ext,
                 virt_ext: &self.maps.virt_ext,
                 occ_supp: &self.maps.occ_supp,
@@ -7656,6 +7663,7 @@ mod stage_c_tests {
             schwarz_skip: 1e-5,
             batch_merge: 4,
             virt_schwarz_kappa: kappa,
+            smooth_maps: false,
             ..Default::default()
         }
     }

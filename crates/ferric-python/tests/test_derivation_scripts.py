@@ -1983,6 +1983,11 @@ CASES = [
                 "return 2 * left",
                 "FAIL [occupied-swap]",
             ),
+            (
+                "return sp.sqrt(sum(x_**2 for x_ in c_))",
+                "return tail_max(c_)",
+                "FAIL [tail-norm]",
+            ),
         ],
     ),
     (

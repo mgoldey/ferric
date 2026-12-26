@@ -50,6 +50,9 @@ Checks (each prints "FAIL [<name>]" when it fails; exit status nonzero):
                      swap, gives one level shift for (ij, ab) and (ji, ba).
  14  [occupied-bound] |o_ab| <= u_ia q_jb + q_ia u_jb with q_ia = |B_ia| and
                      u_ia = |U_ia| / min_{jb} D.
+ 15  [tail-norm]     sympy: the norm of an orbital's coefficients on one atom does
+                     not change when the atom's functions mix orthogonally, and
+                     its largest coefficient does.
 
 Independent routes: dense linear algebra on the flattened operator (3-5), limits
 and identities in symbols (1, 2, 6, 9), a fixed-point solve compared across the threshold (7).
@@ -64,6 +67,7 @@ Mutations (each turns the named check red):
   - every orbital has a gate of its own                       [near-lift]
   - the occupied couplings have the wrong sign                [occupied-gate]
   - only the couplings of the first occupied are read         [occupied-swap]
+  - the tail weight reads the largest coefficient             [tail-norm]
 
 Run: OPENBLAS_NUM_THREADS=1 python3 scripts/lmp2_smooth_cutoff_sympy.py
 """
@@ -371,6 +375,26 @@ q_o, u_o = norm(B_S), norm(U) / d_low
 bound = np.einsum("ia,jb->ijab", u_o, q_o) + np.einsum("ia,jb->ijab", q_o, u_o)
 slack = bound - np.abs(n_occ / DIAG)
 check("occupied-bound", slack.min() > 0, f"smallest slack {slack.min():.1e}")
+
+# ---------------------------------------------------------------- 15
+c_atom = sp.Matrix(3, 1, [sp.Rational(3, 5), sp.Rational(1, 3), sp.Rational(1, 7)])
+
+
+def tail_norm(c_):
+    return sp.sqrt(sum(x_**2 for x_ in c_))
+
+
+def tail_max(c_):
+    return sp.Max(*[sp.Abs(x_) for x_ in c_])
+
+
+turned_c = rot * c_atom
+at_quarter = turned_c.subs(th, sp.pi / 4)
+check(
+    "tail-norm",
+    sp.simplify(tail_norm(turned_c) ** 2 - tail_norm(c_atom) ** 2) == 0
+    and sp.simplify(tail_max(at_quarter) - tail_max(c_atom)) != 0,
+)
 
 if FAILED:
     sys.exit("failed: " + ", ".join(FAILED))

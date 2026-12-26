@@ -1840,7 +1840,8 @@ pub struct LocalDirectKnobs {
     /// `[local] virt_radius`: virtual domain radius on dipole centroids
     /// (Bohr), > 0. Default 20.0.
     pub virt_radius: f64,
-    /// `[local] ao_tail`: AO-support shell threshold on max |C|, >= 0.
+    /// `[local] ao_tail`: threshold on the norm of an orbital's coefficients on
+    /// one atom, >= 0.
     /// Default 1e-4.
     pub ao_tail: f64,
     /// `[local] schwarz_skip`: Cauchy–Schwarz triple cut on the batch

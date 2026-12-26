@@ -11116,6 +11116,15 @@ class LocalPairs:
         check ``info["converged"]``."""
         ...
 
+def switch_weight(
+    x: NDArray[np.float64], at: float, ratio: float
+) -> NDArray[np.float64]:
+    """The switch of every smooth cutoff of the local methods, for each ``x >= 0``:
+    ``s(ln(x/at)/ln(ratio))`` with ``s(u) = u^3 (10 - 15 u + 6 u^2)`` on [0, 1]. It
+    is 0 up to ``at`` and 1 from ``ratio * at`` on. Raises InputError unless
+    ``at > 0`` and ``ratio > 1`` are finite."""
+    ...
+
 def occupied_couplings(
     f_oo: NDArray[np.float64], x: NDArray[np.float64]
 ) -> NDArray[np.float64]:

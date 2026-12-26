@@ -226,7 +226,7 @@ time on C32 and 2.77 times on C20.
 | Stage | Work | Function |
 |---|---|---|
 | 1 | the pair gate of section @sec:amplitude-lmp2-algorithm (off by default), giving surviving pairs and per-occupied partner lists | `ferric-mp2/src/lmp2_amplitude.rs::pair_gate_keep` |
-| 2 | the maps: $D_i$, $V_i$ and each orbital's AO-shell support (`ao_tail`, on the per-shell maximum $\lvert C\rvert$; truncation is exactly zeroing small coefficients) | `ferric-mp2/src/lmp2_direct.rs::build_locality_maps` |
+| 2 | the maps: $D_i$, $V_i$ and each orbital's AO-shell support (`ao_tail`, on the norm of the coefficients per atom) | `ferric-mp2/src/lmp2_direct.rs::build_locality_maps` |
 | 3 | occupieds grouped by nearest atom to their Boys centroid; per batch, evaluate only the $(\mu\nu\vert P)$ shell triples needed and half-transform into per-occupied strips $A_i$ over $\tilde D_i\times\tilde V_i$ | `ferric-mp2/src/lmp2_direct.rs::collect_strips`, `ferric-mp2/src/lmp2_direct.rs::eval_batch` |
 | 4 | the metric, only for $(P\vert Q)$ shell pairs inside some $\tilde D_i^2$. This is exact for the domain-local fit, which never reads a metric element outside a pair domain | `ferric-mp2/src/lmp2_direct.rs::strips_and_metric` |
 | 5 | per pair-domain group: Cholesky once (extended from the parent group's factor when the domains nest), whiten each distinct occupied once, $J_{ij} = W_i^{\mathsf T}W_j$, the Eq-8 mask and the Fock-propagated screen, the `PairBlock` | `ferric-mp2/src/lmp2_direct.rs::fit_pairs` |
@@ -266,11 +266,12 @@ leaves every kept $J$ value alone, or it changes the $J$ values.
 - *Value maps* change the integrals, and their energy error has no proven
   sign.
   - The auxiliary domains (`aux_radius`), @sec:integral-direct-domain-local-fit.
-  - The AO support (`ao_tail`). An AO shell enters an orbital's support
-    when its largest $\lvert C\rvert$ is at least the threshold. Leaving a
-    shell out is the same as setting those coefficients to zero in the half
-    transform, applied alike to both strips of a pair. The Fock blocks are
-    untouched.
+  - The AO support (`ao_tail`). The part of an orbital on one atom fades out
+    as the norm of its coefficients there falls from 3 times the threshold to
+    the threshold (section @sec:lmp2-smooth-cutoff-maps). The half transform
+    uses the reduced coefficients, alike in both strips of a pair. The Fock
+    blocks are untouched. With `switch_ratio = 1` a shell is read if its
+    largest $\lvert C\rvert$ is at least the threshold, and left out if not.
   - The triple cut (`schwarz_skip`). A batch triple is skipped when
     $\sqrt{\max(P\vert P)}\,Q(\mu\nu)\,w(\mu\nu)$ falls below the
     threshold, with $Q(\mu\nu) = \sqrt{(\mu\nu\vert\mu\nu)}$, both
@@ -375,7 +376,7 @@ amplitudes. Check the limit: with nothing dropped, $D$ is empty and the error
 is zero.
 
 **A value map.** `aux_radius`, `ao_tail` and `schwarz_skip` replace $J$ by
-$J + \delta J$ and leave the pattern and $\mathcal A$ alone. `ao_tail` zeroes
+$J + \delta J$ and leave the pattern and $\mathcal A$ alone. `ao_tail` reduces
 coefficients only inside the strip transform; the Fock blocks use the full
 orbitals. Expand $E^\star(J+\delta J) = -\langle J+\delta J, \mathcal A^{-1}(J+\delta J)\rangle$
 and use $t^\star = -\mathcal A^{-1}J$:
@@ -881,7 +882,7 @@ with diffuse functions is not measured.
 |---|---|---|---|
 | `aux_radius` | at least $10^5$ Bohr (global fit) | 10.0 Bohr | auxiliary fit domain |
 | `virt_radius` | all virtuals | 20.0 Bohr | virtual domain on dipole centroids |
-| `ao_tail` | 0.0 keeps every shell | 1e-4 | AO-shell support threshold |
+| `ao_tail` | 0.0 keeps every shell | 1e-4 | the part of an orbital on an atom is gone below this norm of its coefficients and whole from 3 times it |
 | `schwarz_skip` | 0.0 evaluates every triple (bit-identical to a run without the cut) | 1e-5 | Cauchy–Schwarz cut on batch triples, $\sqrt{\max(P\vert P)}\,Q(\mu\nu)\,w(\mu\nu) <$ the threshold, with both factors from the run's operator and $w$ the orbital-coefficient weight above |
 | `gate_cal` | none (gate off) | none | the pair gate of equation @eq:amplitude-lmp2-4 |
 | `virt_schwarz_kappa` | none (off) | none | $\varepsilon$-linked virtual-candidate screen: keep $a$ if $q_{ia}q^{\max}_j \ge \kappa\varepsilon$ or the mirror |
