@@ -11116,6 +11116,16 @@ class LocalPairs:
         check ``info["converged"]``."""
         ...
 
+def occupied_couplings(
+    f_oo: NDArray[np.float64], x: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """What the occupied off-diagonal Fock couplings add to integrals
+    ``x[i, j, a, b]`` over localized orbitals:
+    ``n_ij = sum_{k != i} F_ik x_kj + sum_{k != j} F_kj x_ik``. Over the
+    denominators it is the occupied gate of the smooth cutoff. Raises InputError
+    unless ``f_oo`` is ``(no, no)`` and ``x`` ``(no, no, na, nb)``."""
+    ...
+
 class PairBlocks:
     """One value per kept ``(i, j, a, b)`` of a ``LocalPairs``: integrals or
     amplitudes, in memory or on scratch disk. ``x + y``, ``x - y`` and ``c * x``

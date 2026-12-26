@@ -21,8 +21,9 @@ use ferric_mp2::local_memory::LocalShapes;
 use ferric_mp2::local_pairs::{
     canonical_rotations, dressed_local_factor, PairSystem, PairValues, Place,
 };
+use ferric_mp2::ragged;
 use ferric_tensors::store::Tier;
-use ndarray::{s, Array2};
+use ndarray::{s, Array2, Array4};
 use numpy::{PyArray1, PyArray2, PyArray4, PyReadonlyArray2, PyReadonlyArray4};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -589,9 +590,42 @@ impl PyPairBlocks {
     }
 }
 
-/// Register `LocalizedSpaces`, `LocalPairs` and `PairBlocks`.
+/// What the occupied off-diagonal Fock couplings add to integrals `x[i, j, a, b]`
+/// over localized orbitals: `n_ij = sum_{k != i} F_ik x_kj + sum_{k != j} F_kj
+/// x_ik`. Over the denominators it is the occupied gate of the smooth cutoff.
+#[pyfunction]
+fn occupied_couplings<'py>(
+    py: Python<'py>,
+    f_oo: PyReadonlyArray2<'py, f64>,
+    x: PyReadonlyArray4<'py, f64>,
+) -> PyResult<Bound<'py, PyArray4<f64>>> {
+    let (f_oo, x) = (matrix(&f_oo), x.as_array());
+    let (no, nj, nv, nb) = x.dim();
+    if f_oo.dim() != (no, no) || nj != no {
+        return Err(input_err(format!(
+            "f_oo is {:?} and x {:?}: want (no, no) and (no, no, na, nb)",
+            f_oo.dim(),
+            x.dim()
+        )));
+    }
+    let mut n = Array4::<f64>::zeros((no, no, nv, nb));
+    py.detach(|| {
+        for i in 0..no {
+            for j in 0..no {
+                let block = |k: usize, l: usize| x.slice_move(s![k, l, .., ..]);
+                n.slice_mut(s![i, j, .., ..])
+                    .assign(&ragged::occupied_couplings(&f_oo, (i, j), block));
+            }
+        }
+    });
+    Ok(PyArray4::from_owned_array(py, n))
+}
+
+/// Register `LocalizedSpaces`, `LocalPairs`, `PairBlocks` and
+/// `occupied_couplings`.
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLocalizedSpaces>()?;
     m.add_class::<PyLocalPairs>()?;
+    m.add_function(wrap_pyfunction!(occupied_couplings, m)?)?;
     m.add_class::<PyPairBlocks>()
 }

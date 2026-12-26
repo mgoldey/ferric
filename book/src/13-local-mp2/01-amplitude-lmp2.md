@@ -854,8 +854,8 @@ Points about the screen:
   @sec:amplitude-lmp2-fock-screen-candidates. An element outside $C_{ij}$
   is not considered, the same scope as the per-pair embedding of
   WLLH25 (section @sec:amplitude-lmp2-fock-screen-prior-work).
-- **The occupied off-diagonal coupling is left out.** It would need other
-  pairs' integrals. On the systems measured it ranks the dropped amplitudes
+- **The occupied off-diagonal coupling is left out.** It has a gate of its own
+  under the smooth cutoff (section @sec:lmp2-smooth-cutoff-occupied). On the systems measured it ranks the dropped amplitudes
   worse than the virtual part. Section @sec:amplitude-lmp2-combined-truncation
   states what that omission costs.
 - **The limits.** `None`, the library default of `AmplitudeLmp2Config`, is

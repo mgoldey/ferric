@@ -17,6 +17,15 @@ the files only.
 
 ### Changed
 
+- **The smooth cutoff of the local methods also reads the occupied Fock couplings.**
+  Localized occupied orbitals have Fock elements between them, and some amplitudes
+  come from those alone. The cutoff did not see them, and they left within a few
+  thousandths of an Angstrom: the local MP2 energy of ethane rose and fell by 4e-7 Ha
+  around a C-C bond of 1.49 Angstrom (cc-pVDZ, `eps = 1e-5`). A third gate, part of
+  `fock_screen`, now keeps them. It needs a second three-index factor. Where memory
+  does not hold it, it is built in pieces, or goes to scratch disk under
+  `integral_direct`. `switch_ratio = 1`, `fock_screen = false` and `eps = 0` give the
+  same energies as before. Python: `occupied_couplings`.
 - **Local MP2 stores one block per orbital pair.** The integrals and amplitudes of
   the pairs (i, j) and (j, i) are transposes, so one block serves both. The level
   shift of the smooth cutoff is stored once for (a, b) and (b, a), and the memory

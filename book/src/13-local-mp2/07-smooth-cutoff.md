@@ -44,13 +44,53 @@ $g = 0.92\,\varepsilon$. At $\varepsilon = 0$ every weight is 1.
 The Fock-propagated screen (section @sec:amplitude-lmp2-fock-screen), on by
 default in all of these methods, keeps an
 element also for the size of its dressed integral over $\kappa$. Each of the two
-quantities gives a weight, $w_1$ and $w_2$, and the element gets
+quantities gives a weight, $w_1$ and $w_2$. The occupied Fock couplings (next
+section) give a third, $w_3$. The element gets
 
-$$ w = 1 - (1 - w_1)(1 - w_2) . \label{eq:smooth-cutoff-union} $$
+$$ w = 1 - \prod_k (1 - w_k) . \label{eq:smooth-cutoff-union} $$
 
-It is 0 where both screens drop the element and 1 where either keeps it whole.
-The larger of $w_1$ and $w_2$ would do the same at the ends, but it has a kink
-where the two are equal.
+It is 0 where all screens drop the element and 1 where one of them keeps it whole.
+The largest $w_k$ would do the same at the ends, but it has a kink
+where two are equal.
+
+## The occupied couplings {#lmp2-smooth-cutoff-occupied}
+
+Localized occupied orbitals have Fock elements $F_{ik}$ between them. They drive
+amplitudes whose own integral and whose integral dressed with the virtual
+couplings both pass 0 at about the same geometry. Such an element would leave
+and come back within a few thousandths of an Å. The third gate sees it:
+
+$$ o^{ij}_{ab} = \frac{n^{ij}_{ab}}{\kappa\,\mathcal D^{ij}_{ab}}, \qquad n^{ij} = \sum_{k\ne i} F_{ik}J^{kj} + \sum_{k\ne j}F_{kj}J^{ik} = U_i^{\mathsf T}B_j + B_i^{\mathsf T}U_j, \qquad U_i = \sum_{k\ne i}F_{ik}B_k . \label{eq:smooth-cutoff-occupied} $$
+
+$n/\mathcal D$ is what these couplings add to the residual at the first
+amplitudes $-J/\mathcal D$, with the denominator of $(i,j)$ for all the pairs in
+the sum. That makes $n$ a product of three-index columns: $U_i$ is the factor of
+the orbital $\sum_{k\ne i}F_{ik}\phi_k$, so the integral-direct path forms it as
+one more occupied orbital, with the fitting domain of $i$. The gate comes with
+the Fock screen and uses its $\kappa$. A sharp mask ($\rho = 1$) does not use it.
+
+$o^{ij}_{ab} = o^{ji}_{ba}$, and $g$ is an rms over the virtual swap, so the
+weight and the level shift are the same for $(ij,ab)$ and $(ji,ba)$. The solver
+that stores one half of the pairs relies on that. Before any integral is formed,
+$|o_{ab}| \le u_{ia}q_{jb} + q_{ia}u_{jb}$ finds the candidates, with $q$ the
+norms of the columns of $B$ and $u$ those of $U$ over the least denominator.
+
+> **Verified equation @eq:smooth-cutoff-occupied** · the gate on the occupied couplings
+>
+> On the model of the certificate below, with a common occupied energy: the gate
+> is the occupied off-diagonal part of $\mathcal A$ applied to $-J/\mathcal D$,
+> over $-\mathcal D$; the factor form gives the same $n$; $n$ has the pair
+> symmetry and not the virtual one; and the bound holds on every element.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_smooth_cutoff_sympy.py`, checks `occupied-gate`, `occupied-swap`, `occupied-bound` |
+> | Negative control | the runner flips the sign of the couplings, and reads those of the first occupied only |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/ragged.rs::occupied_gate` |
+> | Rust test | `ferric-mp2/tests/smooth_cutoff.rs::amplitudes_of_the_occupied_couplings_do_not_leave_with_a_step` |
+>
+> <!-- verified: id=lmp2.smooth-cutoff.occupied; script=scripts/lmp2_smooth_cutoff_sympy.py; claim=occupied-gate; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/ragged.rs::occupied_gate; registry=local-mp2; rust_test=ferric-mp2/tests/smooth_cutoff.rs::amplitudes_of_the_occupied_couplings_do_not_leave_with_a_step -->
 
 ## Hard virtuals of nearly equal energy {#lmp2-smooth-cutoff-near-levels}
 
@@ -329,15 +369,6 @@ For n-butane and n-octane in cc-pVDZ see the recovery table of section
   linearly dependent functions, and in the periodic code (section
   @sec:amplitude-lmp2-hard-virtuals).
 - **The localized occupied orbitals**, if two localizations are equally good.
-- **Amplitudes driven by the occupied couplings, an open defect.** The screen reads
-  the couplings between virtual orbitals only. λ-Boys orbitals make the occupied
-  ones smaller, not zero. On the C-C stretch of ethane (cc-pVDZ) at
-  $\varepsilon = 10^{-5}$ the local MP2 energy rises by $4\times10^{-7}$ Ha at 1.49 Å
-  and falls back within 0.012 Å. It is continuous, but too fast for a geometry
-  optimizer that works at that size. Torsions of n-butane and butadiene (6-31G,
-  $\varepsilon = 10^{-4}$) have features of 0.05 to 0.4 μHa over about a degree,
-  whose cause was not traced. In a prototype a dressed integral that also
-  reads the occupied couplings removes the ethane feature.
 - **The PNO methods** (section @sec:pno-dlpno), which have their own thresholds.
 
 ## Sources

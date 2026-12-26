@@ -205,7 +205,11 @@ so the blocks agree to rounding. At $\varepsilon = 0$ the pre-flight knows
 every size and chooses. At $\varepsilon > 0$ the size of the pair blocks is
 known only once they are built: if the first pass exceeds the budget through
 the scratch of the fits and not through the solve, all groups are fitted again
-this way. The choice follows from the pattern and the budget alone. The run
+this way. The occupied gate of the smooth cutoff (section
+@sec:lmp2-smooth-cutoff-occupied) doubles the strips of a group. With it, a tree
+whose bounds do not fit beside the blocks built so far goes pair by pair at
+once: the strips are whitened in the order $W_j$, $W_{i'}$, $W_i$, $W_{j'}$, and
+two are held at a time. The choice follows from the pattern and the budget alone. The run
 prints it, and the results record it as `n_groups_by_pair`.
 
 A tree is one serial task, because a child needs its parent's factor. Trees

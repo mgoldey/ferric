@@ -1771,7 +1771,7 @@ pub fn gamma_lmp2_with_spaces(
             let gate = cfg.eps_gate.gate_quantity(i, j, &g);
             let fock = (fo.as_slice(), fv.as_slice());
             let blocks =
-                pair_blocks_gated((i, j), &g, &gate, None, &cand, fock, (cut, &spaces.near));
+                pair_blocks_gated((i, j), &g, &gate, &[], &cand, fock, (cut, &spaces.near));
             if !blocks.is_empty() {
                 aux_sizes.push(naux_used);
             }

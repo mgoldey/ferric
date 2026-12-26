@@ -1973,6 +1973,16 @@ CASES = [
                 "return np.abs(g_) + 0 * k",
                 "FAIL [near-lift]",
             ),
+            (
+                "return left + right",
+                "return -left - right",
+                "FAIL [occupied-gate]",
+            ),
+            (
+                "return left + right",
+                "return 2 * left",
+                "FAIL [occupied-swap]",
+            ),
         ],
     ),
     (

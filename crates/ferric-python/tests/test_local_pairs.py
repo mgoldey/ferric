@@ -274,3 +274,15 @@ def test_bad_input_is_refused(sys):
         sys.sp.factor(sys.aux, "terf", r0=1.0)
     with pytest.raises(ValueError, match="out of range"):
         c.block(16)
+
+
+def test_occupied_couplings_against_einsum():
+    rng = np.random.default_rng(3)
+    f = rng.standard_normal((3, 3))
+    f += f.T
+    x = rng.standard_normal((3, 3, 4, 4))
+    off = f - np.diag(np.diag(f))
+    want = np.einsum("ik,kjab->ijab", off, x) + np.einsum("kj,ikab->ijab", off, x)
+    assert np.allclose(ferric.occupied_couplings(f, x), want, rtol=0, atol=1e-13)
+    with pytest.raises(ferric.InputError):
+        ferric.occupied_couplings(f[:2, :2], x)

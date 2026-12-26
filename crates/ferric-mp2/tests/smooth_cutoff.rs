@@ -95,6 +95,31 @@ impl Point {
         amplitude_lmp2(mol, obs, &self.obs_bs, aux.basis(), op, &self.scf, cfg).unwrap()
     }
 
+    /// Integral-direct, with maps that drop nothing.
+    fn direct(&self, cfg: &AmplitudeLmp2Config) -> f64 {
+        let maps = DirectConfig {
+            aux_radius_bohr: 1e3,
+            virt_radius_bohr: None,
+            ao_tail: 1e-14,
+            schwarz_skip: 0.0,
+            ..DirectConfig::production()
+        };
+        let aux = self.sys.prepare_aux(&self.aux_bs).unwrap();
+        let (mol, obs) = (self.sys.mol(), self.sys.basis());
+        let op = Operator::coulomb();
+        let run = amplitude_lmp2_direct(
+            mol,
+            obs,
+            &self.obs_bs,
+            aux.basis(),
+            op,
+            &self.scf,
+            cfg,
+            &maps,
+        );
+        run.unwrap().0.e_corr
+    }
+
     fn drpa(&self, eps: f64, switch_ratio: f64) -> f64 {
         self.drpa_with(eps, switch_ratio, Some(1.0), LAMBDA_BOYS_DEFAULT)
     }
@@ -154,19 +179,8 @@ fn local_mp2_without_the_fock_screen_does_not_step() {
 /// sharp cutoffs of their own).
 #[test]
 fn integral_direct_local_mp2_does_not_step() {
-    let maps = DirectConfig {
-        aux_radius_bohr: 1e3,
-        virt_radius_bohr: None,
-        ao_tail: 1e-14,
-        schwarz_skip: 0.0,
-        ..DirectConfig::production()
-    };
     no_step("integral-direct local MP2", |p, ratio| {
-        let aux = p.sys.prepare_aux(&p.aux_bs).unwrap();
-        let (mol, obs) = (p.sys.mol(), p.sys.basis());
-        let (op, cfg) = (Operator::coulomb(), mp2_config(EPS, ratio));
-        let run = amplitude_lmp2_direct(mol, obs, &p.obs_bs, aux.basis(), op, &p.scf, &cfg, &maps);
-        run.unwrap().0.e_corr
+        p.direct(&mp2_config(EPS, ratio))
     });
 }
 
@@ -604,4 +618,25 @@ fn local_drpa_is_smooth_along_the_ethane_stretch() {
     let boys = largest(SWITCH_RATIO_DEFAULT, 0.0);
     println!("largest fourth difference: default {smooth:.2e}, plain Boys {boys:.2e} Ha");
     assert!(smooth < 1e-9 && 1000.0 * smooth < boys);
+}
+
+/// Amplitudes that only the occupied Fock couplings drive: their integral and
+/// their dressed integral pass 0 together near 1.49 Angstrom of the ethane C-C
+/// bond. With a gate on the occupied couplings the energy has no feature there,
+/// in core and integral-direct. Without it the fourth difference is 5e-8 Ha.
+#[test]
+fn amplitudes_of_the_occupied_couplings_do_not_leave_with_a_step() {
+    let points: Vec<Point> = ethane_stretch(1.480, 13, 0.001)
+        .into_iter()
+        .map(|mol| Point::new(mol, "cc-pvdz"))
+        .collect();
+    let cfg = mp2_config(1e-5, SWITCH_RATIO_DEFAULT);
+    let in_core: Vec<f64> = points.iter().map(|p| p.mp2(&cfg).e_corr).collect();
+    let direct: Vec<f64> = points.iter().map(|p| p.direct(&cfg)).collect();
+    let (d4, d4_direct) = (fourth_difference(&in_core), fourth_difference(&direct));
+    println!("largest fourth difference: in core {d4:.2e}, direct {d4_direct:.2e} Ha");
+    assert!(d4 < 5e-9 && d4_direct < 5e-9);
+    for (a, b) in in_core.iter().zip(&direct) {
+        assert!((a - b).abs() < 1e-9, "{a} in core, {b} direct");
+    }
 }

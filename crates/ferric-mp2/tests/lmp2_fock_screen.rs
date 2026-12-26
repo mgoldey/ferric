@@ -186,7 +186,7 @@ fn fock_screen_pattern_is_independent_of_the_schwarz_prefilter() {
     use ferric_mo::metric::metric_inverse_sqrt;
     use ferric_mp2::cutoff::Cutoff;
     use ferric_mp2::lmp2_amplitude::{assemble_basis, assemble_ragged_direct_aux, build_vvhv};
-    use ferric_mp2::ragged::{pair_blocks_screened, Ragged};
+    use ferric_mp2::ragged::{occupied_couplings, pair_blocks_screened, Ragged};
     let su = setup("alkane_8.xyz");
     let op = Operator::coulomb();
     let kappa = 1.0;
@@ -212,6 +212,10 @@ fn fock_screen_pattern_is_independent_of_the_schwarz_prefilter() {
         let bt = metric_inverse_sqrt(&lb.v2c, op).unwrap().dot(&lb.b_flat);
         let all: Vec<usize> = (0..nv).collect();
         let mut blocks = Vec::new();
+        let gram = bt.t().dot(&bt);
+        let block = |k: usize, l: usize| {
+            gram.slice(ndarray::s![k * nv..(k + 1) * nv, l * nv..(l + 1) * nv])
+        };
         for i in 0..no {
             for j in i..no {
                 let bi = bt.slice(ndarray::s![.., i * nv..(i + 1) * nv]);
@@ -229,6 +233,7 @@ fn fock_screen_pattern_is_independent_of_the_schwarz_prefilter() {
                     cut,
                     Some(kappa),
                     &lb.near,
+                    Some(occupied_couplings(&lb.f_oo, (i, j), block)),
                 ));
             }
         }

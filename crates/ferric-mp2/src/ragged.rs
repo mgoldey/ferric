@@ -1187,9 +1187,9 @@ pub fn pair_block_from_g_cand_gated(
 /// Fock products swap), and the retained values still come from `g`.
 ///
 /// Pair-local by construction: it reads only this pair's candidate square
-/// and the virtual Fock block on it (two `|C|³` GEMMs); the occupied
-/// off-diagonal coupling, which would need other pairs' integrals, is left
-/// out (measured to be the minor driver, theory.md §12.6).
+/// and the virtual Fock block on it (two `|C|³` GEMMs). The occupied
+/// off-diagonal couplings need other pairs' integrals: a smooth cutoff reads
+/// them as a gate of their own ([`occupied_gate`]), the sharp mask does not.
 pub fn fock_dressed_gate(
     g: &Array2<f64>,
     cand: &[usize],
@@ -1320,6 +1320,102 @@ pub(crate) fn fock_dressed_rect(
     gt
 }
 
+/// The numerator of the occupied gate for pair `(i, j)` from the integral blocks
+/// `block(k, l) = J_kl` (any number of virtual rows and columns),
+///
+/// `n = Σ_{k ≠ i} F_ik J_kj + Σ_{k ≠ j} F_kj J_ik`.
+///
+/// With `n_ij[a, b] = n_ji[b, a]`, like `J`. See [`occupied_gate`].
+pub fn occupied_couplings<'a>(
+    f_oo: &Array2<f64>,
+    (i, j): (usize, usize),
+    block: impl Fn(usize, usize) -> ArrayView2<'a, f64>,
+) -> Array2<f64> {
+    let mut n = Array2::<f64>::zeros(block(i, j).dim());
+    for k in (0..f_oo.nrows()).filter(|&k| k != i) {
+        n.scaled_add(f_oo[(i, k)], &block(k, j));
+    }
+    for k in (0..f_oo.nrows()).filter(|&k| k != j) {
+        n.scaled_add(f_oo[(k, j)], &block(i, k));
+    }
+    n
+}
+
+/// `o/κ` from the numerator `n` of [`occupied_couplings`] on the candidate
+/// square,
+///
+/// `o_ij[a, b] = n_ij[a, b] / Δ_ab`,  `Δ_ab = f_aa + f_bb − f_ii − f_jj`:
+///
+/// what the OCCUPIED off-diagonal Fock couplings add to the residual of the
+/// element at `t⁰ = −J/Δ`, with the `Δ` of this pair in the place of those of
+/// `(k, j)` and `(i, k)`, so that `n` is a product of factor columns.
+/// [`fock_dressed_gate`] has the virtual couplings. An element whose integral and
+/// dressed integral are both small can still get its amplitude from the pairs
+/// `(k, j)` and `(i, k)`. The smooth cutoff reads `o/κ` as a third gate, so
+/// such an element does not leave the pattern while its amplitude is large.
+pub fn occupied_gate(
+    mut n: Array2<f64>,
+    cand: &[usize],
+    (fo_i, fo_j): (f64, f64),
+    fv: &[f64],
+    kappa: f64,
+) -> Array2<f64> {
+    assert_eq!(
+        n.dim(),
+        (cand.len(), cand.len()),
+        "occupied_gate: not |cand|²"
+    );
+    assert!(kappa > 0.0, "occupied_gate: kappa must be positive");
+    n.indexed_iter_mut().for_each(|((r, c), x)| {
+        *x /= (fv[cand[r]] + fv[cand[c]] - fo_i - fo_j) * kappa;
+    });
+    n
+}
+
+/// The floor `D_c` of every denominator with virtual `c`
+/// ([`gate_denominator_floor`]), or `None` when some `D_c ≤ 0`.
+fn gate_denominators(fo: &[f64], fv: &[f64]) -> Option<Vec<f64>> {
+    let fv_min = fv.iter().cloned().fold(f64::INFINITY, f64::min);
+    let fo_max = fo.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    fv.iter()
+        .map(|&f| gate_denominator_floor(f, fv_min, fo_max))
+        .map(|x| (x > 0.0 && x.is_finite()).then_some(x))
+        .collect()
+}
+
+/// The least denominator of any element, or `None` when it is not positive.
+pub(crate) fn least_gate_denominator(fo: &[f64], fv: &[f64]) -> Option<f64> {
+    let d = gate_denominators(fo, fv)?;
+    Some(d.into_iter().fold(f64::INFINITY, f64::min))
+}
+
+/// The factors of the bound on the occupied gate,
+///
+/// `|o_ab| ≤ u_ia q_jb + q_ia u_jb`,  `u_ia = ‖Σ_{k ≠ i} F_ik B_ka‖ / D_a`,
+///
+/// from the norms `q_dressed` (`no × nv`, row-major) of the dressed factor
+/// columns: Cauchy-Schwarz on both products, and `Δ_ab ≥ D_a, D_b`. `None` when
+/// some `D_a ≤ 0` (no bound: the caller keeps every virtual).
+pub fn occupied_bound_weights(q_dressed: &[f64], fo: &[f64], fv: &[f64]) -> Option<Vec<f64>> {
+    let d = gate_denominators(fo, fv)?;
+    let over = |row: &[f64]| row.iter().zip(&d).map(|(q, d)| q / d).collect::<Vec<_>>();
+    Some(q_dressed.chunks(fv.len()).flat_map(over).collect())
+}
+
+/// Whether virtual `a` can index an element of pair `(i, j)`, in either order,
+/// that the occupied gate keeps at `eps`: [`fock_bound_keeps`] for the bound of
+/// [`occupied_bound_weights`]. `q` and `u` are `(values, largest per occupied)`.
+pub fn occupied_bound_keeps(
+    (q, qmax): (&[f64], &[f64]),
+    (u, umax): (&[f64], &[f64]),
+    nv: usize,
+    (i, j, a): (usize, usize, usize),
+    (eps, kappa): (f64, f64),
+) -> bool {
+    let most = |i: usize, j: usize| u[i * nv + a] * qmax[j] + q[i * nv + a] * umax[j];
+    most(i, j).max(most(j, i)) / kappa >= eps
+}
+
 /// Per-occupied weights of the Fock-aware Schwarz bound on the dressed gate
 /// (book ch. 13, §amplitude-lmp2-fock-screen-candidates). With `q` the
 /// (no × nv, row-major) Schwarz factors, `|g_ab| ≤ q_ia q_jb`, and
@@ -1340,15 +1436,7 @@ pub fn fock_bound_weights(
 ) -> Option<(Vec<f64>, Vec<f64>)> {
     let nv = fv.len();
     assert_eq!(q.len(), no * nv, "fock_bound_weights: q is not no·nv");
-    let fv_min = fv.iter().cloned().fold(f64::INFINITY, f64::min);
-    let fo_max = fo.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let d: Vec<f64> = fv
-        .iter()
-        .map(|&f| gate_denominator_floor(f, fv_min, fo_max))
-        .collect();
-    if d.iter().any(|&x| !(x > 0.0 && x.is_finite())) {
-        return None;
-    }
+    let d = gate_denominators(fo, fv)?;
     let fabs = Array2::from_shape_fn((nv, nv), |(a, c)| {
         if a == c {
             0.0
@@ -1417,7 +1505,9 @@ pub fn fock_bound_keeps(
 /// ([`fock_dressed_gate`], `fock_screen = Some(κ)`). `None` is exactly the
 /// two plain calls. Inert at `eps == 0`, where the mask already keeps
 /// everything. `eps` is a [`Cutoff`]; a bare number is the sharp mask at that
-/// threshold.
+/// threshold. `occupied` is the numerator of the occupied gate on the candidate
+/// square ([`occupied_couplings`] of the scaled integrals); it is read only where
+/// [`occupied_kappa`] gives a κ.
 #[allow(clippy::too_many_arguments)]
 pub fn pair_blocks_screened(
     i: usize,
@@ -1431,34 +1521,51 @@ pub fn pair_blocks_screened(
     eps: impl Into<Cutoff>,
     fock_screen: Option<f64>,
     near: &NearLevels,
+    occupied: Option<Array2<f64>>,
 ) -> Vec<PairBlock> {
     let _ = nv_full;
     let cut = eps.into();
-    let dressed = fock_screen
-        .filter(|_| cut.eps > 0.0)
-        .map(|kappa| fock_dressed(g, cand, f_vv, (fo[i], fo[j]), fv, kappa));
-    pair_blocks_gated((i, j), g, g, dressed.as_ref(), cand, (fo, fv), (cut, near))
+    let e_occ = (fo[i], fo[j]);
+    let mut dressed = Vec::with_capacity(2);
+    if let Some(kappa) = fock_screen.filter(|_| cut.eps > 0.0) {
+        dressed.push(fock_dressed(g, cand, f_vv, e_occ, fv, kappa));
+    }
+    if let (Some(n), Some(kappa)) = (occupied, occupied_kappa(cut, fock_screen)) {
+        dressed.push(occupied_gate(n, cand, e_occ, fv, kappa));
+    }
+    pair_blocks_gated((i, j), g, g, &dressed, cand, (fo, fv), (cut, near))
+}
+
+/// κ of the occupied gate ([`occupied_gate`]): the Fock screen's under a smooth
+/// cutoff. `None` for the sharp mask, at ε = 0 and without the Fock screen.
+pub fn occupied_kappa(cut: Cutoff, fock_screen: Option<f64>) -> Option<f64> {
+    fock_screen.filter(|_| cut.is_smooth())
 }
 
 /// The weights of a smooth cutoff for one pair's candidate square, from the
-/// integrals `gate` and, with the Fock screen, the `dressed` ones, each averaged
-/// over the hard virtuals close in energy.
+/// integrals `gate` and, with the Fock screen, the `dressed` ones (the virtual and
+/// the occupied gate), each averaged over the hard virtuals close in energy.
+///
+/// `w` is the same for `(a, b)` and `(b, a)`, and transposing every gate (the
+/// mirror pair) leaves it alone, so the level shift is symmetric under
+/// `i ↔ j, a ↔ b`.
 pub(crate) fn smooth_weights(
     gate: &Array2<f64>,
-    dressed: Option<&Array2<f64>>,
+    dressed: &[Array2<f64>],
     cand: &[usize],
     (cut, near): (Cutoff, &NearLevels),
 ) -> Array2<f64> {
-    let gate = near.average(gate, cand);
-    match dressed {
-        None => cut.weights(&[&gate]),
-        Some(d) => cut.weights(&[&gate, &near.average(d, cand)]),
-    }
+    let gates: Vec<Array2<f64>> = std::iter::once(gate)
+        .chain(dressed)
+        .map(|g| near.average(g, cand))
+        .collect();
+    cut.weights(&gates.iter().collect::<Vec<_>>())
 }
 
 /// The block of pair `(i, j)` under `cut` (none where nothing is kept), which
-/// stands for `(j, i)` too: the integrals `g` on `cand × cand`, kept by the values `gate` or, with the Fock screen, by
-/// the dressed ones ([`fock_dressed_gate`], its `g̃/κ`). A sharp cutoff keeps an
+/// stands for `(j, i)` too: the integrals `g` on `cand × cand`, kept by the values
+/// `gate` or, with the Fock screen, by the `dressed` ones ([`fock_dressed_gate`],
+/// its `g̃/κ`, and [`occupied_gate`]). A sharp cutoff keeps an
 /// element with `|gate|` or `|dressed|` above ε in either order of the
 /// virtuals. A smooth one keeps those with a weight ([`Cutoff::weight`]) and
 /// gives them the level shift of [`crate::cutoff`]; it reads the gates averaged
@@ -1467,7 +1574,7 @@ pub fn pair_blocks_gated(
     (i, j): (usize, usize),
     g: &Array2<f64>,
     gate: &Array2<f64>,
-    dressed: Option<&Array2<f64>>,
+    dressed: &[Array2<f64>],
     cand: &[usize],
     (fo, fv): (&[f64], &[f64]),
     (cut, near): (Cutoff, &NearLevels),
@@ -1476,8 +1583,10 @@ pub fn pair_blocks_gated(
         pair_blocks_with_gate(i, j, g, gate, cand, fv.len(), fo, fv, eps)
     };
     if !cut.is_smooth() {
-        let both = dressed.map(|d| larger(gate, d));
-        return sharp(Some(both.as_ref().unwrap_or(gate)), cut.eps);
+        let any = dressed.iter().fold(None, |m: Option<Array2<f64>>, d| {
+            Some(larger(m.as_ref().unwrap_or(gate), d))
+        });
+        return sharp(Some(any.as_ref().unwrap_or(gate)), cut.eps);
     }
     let w = smooth_weights(gate, dressed, cand, (cut, near));
     let mut blocks = sharp(Some(&w), WEIGHT_FLOOR);
@@ -2813,7 +2922,28 @@ pub(crate) mod tests {
         coupled_system_under(fo, 1e-3.into())
     }
 
-    /// [`coupled_system_of`] masked by `cut`, with its level shifts if smooth.
+    /// The integrals of pair `(i, j)` of [`coupled_system_of`], `J_ij = J_jiᵀ`.
+    fn coupled_integrals(i: usize, j: usize, nv: usize) -> Array2<f64> {
+        if i > j {
+            return coupled_integrals(j, i, nv).reversed_axes();
+        }
+        Array2::from_shape_fn((nv, nv), |(a, b)| {
+            let x = (1 + a * (i + 1)) as f64 * 0.7 + (1 + b * (j + 1)) as f64 * 0.7;
+            0.1 * x.sin() * (-0.3 * (a + b) as f64 - 0.8 * i.abs_diff(j) as f64).exp()
+        })
+    }
+
+    /// The numerator of the occupied gate of pair `(i, j)` of these integrals.
+    fn coupled_numerator(f_oo: &Array2<f64>, (i, j): (usize, usize), nv: usize) -> Array2<f64> {
+        let no = f_oo.nrows();
+        let all: Vec<Vec<Array2<f64>>> = (0..no)
+            .map(|k| (0..no).map(|l| coupled_integrals(k, l, nv)).collect())
+            .collect();
+        occupied_couplings(f_oo, (i, j), |k, l| all[k][l].view())
+    }
+
+    /// [`coupled_system_of`] masked by `cut`; if smooth, with the level shifts of
+    /// all three gates.
     pub(crate) fn coupled_system_under(fo: &[f64], cut: Cutoff) -> (Ragged, Array2<f64>) {
         let (no, nv) = (fo.len(), 12);
         let (fo, fv): (Vec<f64>, Vec<f64>) = (
@@ -2834,17 +2964,100 @@ pub(crate) mod tests {
         let mut pairs = Vec::new();
         for i in 0..no {
             for j in i..no {
-                let g = Array2::from_shape_fn((nv, nv), |(a, b)| {
-                    let x = (1 + a * (i + 1)) as f64 * 0.7 + (1 + b * (j + 1)) as f64 * 0.7;
-                    0.1 * x.sin() * (-0.3 * (a + b) as f64 - 0.8 * i.abs_diff(j) as f64).exp()
-                });
+                let g = coupled_integrals(i, j, nv);
                 let near = &NearLevels::default();
-                let of = pair_blocks_gated((i, j), &g, &g, None, &cand, (&fo, &fv), (cut, near));
+                let mut dressed = Vec::new();
+                if cut.is_smooth() {
+                    let e_occ = (fo[i], fo[j]);
+                    dressed.push(fock_dressed(&g, &cand, &f_vv, e_occ, &fv, 1.0));
+                    let n = coupled_numerator(&f_oo, (i, j), nv);
+                    dressed.push(occupied_gate(n, &cand, e_occ, &fv, 1.0));
+                }
+                let fock = (fo.as_slice(), fv.as_slice());
+                let of = pair_blocks_gated((i, j), &g, &g, &dressed, &cand, fock, (cut, near));
                 assert!(!of.is_empty(), "a retained element");
                 pairs.extend(of);
             }
         }
         (Ragged::from_pairs(pairs, f_vv), f_oo)
+    }
+
+    /// The halved solve stores one half of `(i, j)` and `(j, i)` and mirrors it:
+    /// the level shift must be the same for `(ij, ab)` and `(ji, ba)`, and for
+    /// `ab` and `ba`, with the occupied gate too. The blocks of `(j, i)` are built
+    /// here from its own integrals, not from the mirror. Without the swap in the
+    /// weight, or with one of the two sums of the numerator only, this fails.
+    #[test]
+    fn the_level_shift_of_the_occupied_gate_is_symmetric_in_the_pair() {
+        let cut = Cutoff {
+            eps: 1e-3,
+            ratio: 2.0,
+        };
+        let (rg, f_oo) = coupled_system_under(&[-1.2, -0.9, -0.6], cut);
+        check_swap_closed(&rg).unwrap();
+        let nv = 12;
+        let fo: Vec<f64> = f_oo.diag().to_vec();
+        let fv: Vec<f64> = (0..nv).map(|a| 0.2 + 0.25 * a as f64).collect();
+        let f_vv = Array2::from_shape_fn((nv, nv), |(p, q)| match p == q {
+            true => fv[p],
+            false => 0.1 / (1.0 + p.abs_diff(q) as f64),
+        });
+        let cand: Vec<usize> = (0..nv).collect();
+        let near = NearLevels::default();
+        let of = |i: usize, j: usize, occupied: bool| {
+            let g = coupled_integrals(i, j, nv);
+            let n = occupied.then(|| coupled_numerator(&f_oo, (i, j), nv));
+            pair_blocks_screened(
+                i,
+                j,
+                &g,
+                &cand,
+                nv,
+                &f_vv,
+                &fo,
+                &fv,
+                cut,
+                Some(1.0),
+                &near,
+                n,
+            )
+        };
+        // the shift of a block on the whole square, NaN where nothing is kept
+        let shift = |pb: &PairBlock| {
+            let mut out = Array2::from_elem((nv, nv), f64::NAN);
+            for (r, &a) in pb.da.iter().enumerate() {
+                for (c, &b) in pb.db.iter().enumerate() {
+                    if pb.pat[r * pb.db.len() + c] {
+                        out[(a, b)] = 0.0;
+                    }
+                }
+            }
+            for &(at, x) in pb.denom.shift.iter() {
+                let at = at as usize;
+                out[(pb.da[at / pb.db.len()], pb.db[at % pb.db.len()])] = x;
+            }
+            out
+        };
+        let same = |x: &Array2<f64>, y: &Array2<f64>| {
+            x.iter().zip(y).all(|(x, y)| {
+                x.is_nan() == y.is_nan() && (x.is_nan() || (x - y).abs() <= 1e-10 * x.abs())
+            })
+        };
+        let (mut partial, mut moved) = (0, 0);
+        for i in 0..3 {
+            for j in i..3 {
+                let (ij, ji) = (of(i, j, true), of(j, i, true));
+                let s = shift(&ij[0]);
+                assert!(same(&s, &s.t().to_owned()), "({i},{j}) under a <-> b");
+                assert!(same(&s, &shift(&ji[0])), "({i},{j}) against ({j},{i})");
+                partial += s.iter().filter(|&&x| x > 0.0).count();
+                moved += usize::from(!same(&s, &shift(&of(i, j, false)[0])));
+            }
+        }
+        assert!(
+            partial > 0 && moved > 0,
+            "{partial} partial, {moved} pairs moved by the gate"
+        );
     }
 
     /// The loop [`pcg_steered`] ran before it moved to [`pcg_with`], in memory
@@ -3377,6 +3590,7 @@ pub(crate) mod tests {
             eps,
             None,
             &NearLevels::default(),
+            None,
         );
         assert_eq!(none.len(), 1);
         for (x, y) in none.iter().zip([&plain_ij]) {
@@ -3418,6 +3632,7 @@ pub(crate) mod tests {
             eps,
             Some(1.0),
             &NearLevels::default(),
+            None,
         );
         let count = |pb: &PairBlock| pb.pat.iter().filter(|&&k| k).count();
         let mut grew = false;
@@ -3456,6 +3671,7 @@ pub(crate) mod tests {
             eps,
             Some(1e-300),
             &NearLevels::default(),
+            None,
         );
         assert!(vac
             .iter()
@@ -3472,6 +3688,7 @@ pub(crate) mod tests {
             0.0,
             Some(1.0),
             &NearLevels::default(),
+            None,
         );
         let plain0 = pair_block_from_g_cand(i, j, &g, &cand, nv, &fo, &fv, 0.0).unwrap();
         assert_eq!(at0[0].pat, plain0.pat);
@@ -3490,6 +3707,7 @@ pub(crate) mod tests {
             eps,
             Some(1e12),
             &NearLevels::default(),
+            None,
         );
         assert_eq!(big.len(), 1, "the union must keep the plain block");
         for (x, y) in big.iter().zip([&plain_ij]) {

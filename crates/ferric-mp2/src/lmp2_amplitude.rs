@@ -68,6 +68,7 @@ use ferric_core::layout::{
     rows_as_points, spatial_order, submatrix, CurveFrame, IndexRuns, Permutation, DEFAULT_CELL_BOHR,
 };
 use ferric_scf::PreparedAux;
+use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, Axis};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -88,8 +89,9 @@ use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
 use crate::near_levels::NearLevels;
 use crate::pair_product::{PairPlan, PairProduct, Parity};
 use crate::ragged::{
-    check_swap_closed, lanczos_kappa, pair_blocks_gated, pair_blocks_screened,
-    solve_ragged_stored_steered, BudgetedSolve, MatvecPath, PairBlock, Ragged,
+    check_swap_closed, lanczos_kappa, occupied_gate, occupied_kappa, pair_blocks_gated,
+    pair_blocks_screened, solve_ragged_stored_steered, BudgetedSolve, MatvecPath, PairBlock,
+    Ragged,
 };
 use crate::rimp2::{ri_mp2, RiMp2Config};
 use ferric_integrals::threeindex::coulomb_metric_2c;
@@ -2417,6 +2419,17 @@ impl<'a> DomainFit<'a> {
 
     /// One pair's fit block J_ij (nv, nv).
     fn pair(&self, i: usize, j: usize) -> Result<Array2<f64>, FerricError> {
+        self.pair_with(i, j, None).map(|(g, _)| g)
+    }
+
+    /// J_ij and, from the `dressed` factor, the numerator of the occupied gate
+    /// with every J in it fitted on the domain of this pair.
+    fn pair_with(
+        &self,
+        i: usize,
+        j: usize,
+        dressed: Option<&DressedFactor<'_>>,
+    ) -> Result<(Array2<f64>, Option<Array2<f64>>), FerricError> {
         use ndarray_linalg::InverseC;
         let dom = self.aux_of[i].union(&self.aux_of[j]);
         if dom.is_empty() {
@@ -2434,7 +2447,15 @@ impl<'a> DomainFit<'a> {
             let bk = self.b_flat.slice(s![.., k * nv..(k + 1) * nv]);
             submatrix(bk, &dom, &IndexRuns::full(nv))
         };
-        Ok(rows_of(i).t().dot(&vdd_inv.dot(&rows_of(j))))
+        let (b_i, b_j) = (rows_of(i), rows_of(j));
+        let g = b_i.t().dot(&vdd_inv.dot(&b_j));
+        let n = dressed.map(|d| {
+            let rows = |k| submatrix(d.columns(k).view(), &dom, &IndexRuns::full(nv));
+            let mut n = rows(i).t().dot(&vdd_inv.dot(&b_j));
+            n += &b_i.t().dot(&vdd_inv.dot(&rows(j)));
+            n
+        });
+        Ok((g, n))
     }
 
     /// Every pair's block, as the dense (no*nv, no*nv) matrix.
@@ -2902,24 +2923,35 @@ pub fn assemble_ragged_direct(
 /// Fock screen off (`fock_kappa = None`): the plain Eq-8 Schwarz pre-filter
 /// `q_ia·max_b q_jb ≥ ε` (either orientation). With it on and the bound
 /// weights `fock_w = (w, wmax)`: the Fock-aware bound
-/// [`crate::ragged::fock_bound_keeps`]. No Schwarz factors, ε = 0, or the
+/// [`crate::ragged::fock_bound_keeps`], or that of the occupied gate with
+/// `occ_w`. No Schwarz factors, ε = 0, or the
 /// screen on with no valid bound (`fock_w = None`): every virtual.
 fn incore_candidates(
     q: Option<&(Vec<f64>, Vec<f64>)>,
     fock_kappa: Option<f64>,
     fock_w: Option<&(Vec<f64>, Vec<f64>)>,
+    occ_w: Option<&(Vec<f64>, Vec<f64>)>,
     nv: usize,
     i: usize,
     j: usize,
     eps: f64,
 ) -> Vec<usize> {
-    use crate::ragged::fock_bound_keeps;
+    use crate::ragged::{fock_bound_keeps, occupied_bound_keeps};
     match (q, eps > 0.0, fock_kappa, fock_w) {
         (Some((qv, qmax)), true, None, _) => (0..nv)
             .filter(|&a| qv[i * nv + a] * qmax[j] >= eps || qv[j * nv + a] * qmax[i] >= eps)
             .collect(),
         (Some((qv, qmax)), true, Some(kappa), Some((w, wmax))) => (0..nv)
-            .filter(|&a| fock_bound_keeps(qv, qmax, w, wmax, nv, i, j, a, eps, kappa))
+            .filter(|&a| {
+                fock_bound_keeps(qv, qmax, w, wmax, nv, i, j, a, eps, kappa)
+                    || occ_w.is_some_and(|(u, umax)| {
+                        let (q, u) = (
+                            (qv.as_slice(), qmax.as_slice()),
+                            (u.as_slice(), umax.as_slice()),
+                        );
+                        occupied_bound_keeps(q, u, nv, (i, j, a), (eps, kappa))
+                    })
+            })
             .collect(),
         _ => (0..nv).collect(),
     }
@@ -2986,17 +3018,106 @@ fn scaled_tdot(a: ArrayView2<'_, f64>, b: ArrayView2<'_, f64>, scale: f64) -> Ar
     g
 }
 
+/// The factor columns dressed with the occupied Fock couplings,
+///
+/// `U_i = Σ_{k ≠ i} F_ik B_k`,
+///
+/// so that the numerator of the occupied gate
+/// ([`crate::ragged::occupied_couplings`]) is `U_iᵀ B_j + B_iᵀ U_j` in the
+/// metric of `B`. All of them are held when the memory pool grants their bytes
+/// (as many as `B`); otherwise each is formed when it is read, by the same sums
+/// in the same order, so the values do not depend on the memory.
+pub(crate) struct DressedFactor<'a> {
+    b: ArrayView2<'a, f64>,
+    f_oo: &'a Array2<f64>,
+    nv: usize,
+    held: Option<(Array2<f64>, ferric_core::memory::pool::Reservation)>,
+}
+
+impl<'a> DressedFactor<'a> {
+    /// From the factor `b` `(rows, no·nv)`.
+    pub(crate) fn new(b: ArrayView2<'a, f64>, f_oo: &'a Array2<f64>) -> Self {
+        use rayon::prelude::*;
+        let nv = b.ncols() / f_oo.nrows().max(1);
+        let charge = ferric_mo::ov_store::charge_mo_side(
+            "local MP2 factor dressed with the occupied Fock couplings",
+            8 * b.len(),
+        );
+        let mut out = Self {
+            b,
+            f_oo,
+            nv,
+            held: None,
+        };
+        if let Ok(charge) = charge {
+            let mut u = Array2::<f64>::zeros(b.dim());
+            u.axis_chunks_iter_mut(Axis(1), nv.max(1))
+                .into_par_iter()
+                .enumerate()
+                .for_each(|(i, u_i)| out.form(i, u_i));
+            out.held = Some((u, charge));
+        }
+        out
+    }
+
+    /// `U_i` into the zeroed `out`.
+    fn form(&self, i: usize, mut out: ndarray::ArrayViewMut2<'_, f64>) {
+        let nv = self.nv;
+        for (mut u, b) in out.rows_mut().into_iter().zip(self.b.rows()) {
+            for k in (0..self.f_oo.nrows()).filter(|&k| k != i) {
+                u.scaled_add(self.f_oo[(i, k)], &b.slice(s![k * nv..(k + 1) * nv]));
+            }
+        }
+    }
+
+    /// `U_i`, `(rows, nv)`.
+    pub(crate) fn columns(&self, i: usize) -> ndarray::CowArray<'_, f64, ndarray::Ix2> {
+        match &self.held {
+            Some((u, _)) => u.slice(s![.., i * self.nv..(i + 1) * self.nv]).into(),
+            None => {
+                let mut u = Array2::<f64>::zeros((self.b.nrows(), self.nv));
+                self.form(i, u.view_mut());
+                u.into()
+            }
+        }
+    }
+
+    /// `‖U_i[:, a]‖` as `no × nv`, row-major.
+    fn norms(&self) -> Vec<f64> {
+        let of = |i| {
+            let u = self.columns(i);
+            let norm = |c: ndarray::ArrayView1<'_, f64>| c.dot(&c).sqrt();
+            u.columns().into_iter().map(norm).collect::<Vec<_>>()
+        };
+        (0..self.f_oo.nrows()).flat_map(of).collect()
+    }
+}
+
+/// `scale · (U_iᵀ B_j + B_iᵀ U_j)` over the virtuals `cand`.
+fn occupied_numerator(
+    (b_i, u_i): (ArrayView2<'_, f64>, ArrayView2<'_, f64>),
+    (b_j, u_j): (ArrayView2<'_, f64>, ArrayView2<'_, f64>),
+    cand: &[usize],
+    scale: f64,
+) -> Array2<f64> {
+    let on = |x: ArrayView2<'_, f64>| x.select(Axis(1), cand);
+    let mut n = scaled_tdot(on(u_i).view(), on(b_j).view(), scale);
+    n += &scaled_tdot(on(b_i).view(), on(u_j).view(), scale);
+    n
+}
+
 /// The block of the pair (i, j) on the candidate virtuals `cand` (non-empty).
 /// Every candidate: the square and the gate over it. A proper subset under
 /// the Fock screen: `g[cand, :]` and `g[:, cand]`, the dressed gate with its
 /// Fock sums over every virtual ([`crate::ragged::fock_dressed_gate_rect`]),
 /// and the kept values from `g[cand, cand]`. A proper subset without it:
-/// `g[cand, cand]` and the plain Eq-8 mask.
+/// `g[cand, cand]` and the plain Eq-8 mask. `occupied` is the numerator of the
+/// occupied gate on `cand × cand`; its sums run over every occupied.
 fn pair_blocks_of(
-    i: usize,
-    j: usize,
+    (i, j): (usize, usize),
     cand: &[usize],
     gram: PairGram<'_>,
+    occupied: Option<Array2<f64>>,
     c: &PairMaskCtx<'_>,
 ) -> Vec<PairBlock> {
     let nv = c.fv.len();
@@ -3018,6 +3139,7 @@ fn pair_blocks_of(
             c.cut,
             c.fock_screen,
             c.near,
+            occupied,
         );
     }
     if let Some(kappa) = c.fock_kappa {
@@ -3030,10 +3152,17 @@ fn pair_blocks_of(
         };
         let g = g_cf.select(Axis(1), cand);
         let e_occ = (c.fo[i], c.fo[j]);
-        let dressed =
-            crate::ragged::fock_dressed_rect((&g_cf, &g_fc), cand, c.f_vv, e_occ, c.fv, kappa);
+        let mut dressed = vec![crate::ragged::fock_dressed_rect(
+            (&g_cf, &g_fc),
+            cand,
+            c.f_vv,
+            e_occ,
+            c.fv,
+            kappa,
+        )];
+        dressed.extend(occupied.map(|n| occupied_gate(n, cand, e_occ, c.fv, kappa)));
         let (e, cut) = ((c.fo, c.fv), (c.cut, c.near));
-        return pair_blocks_gated((i, j), &g, &g, Some(&dressed), cand, e, cut);
+        return pair_blocks_gated((i, j), &g, &g, &dressed, cand, e, cut);
     }
     let g = gram.on_candidates(cand, sc);
     pair_blocks_screened(
@@ -3048,6 +3177,7 @@ fn pair_blocks_of(
         c.cut,
         c.fock_screen,
         c.near,
+        occupied,
     )
 }
 
@@ -3075,8 +3205,10 @@ pub(crate) fn gram_tasks(unique: &[(usize, usize)], nv: usize) -> Vec<&[(usize, 
     tasks
 }
 
-/// `f((i, j), candidates, gram)` for every pair of one [`gram_tasks`] task, in
-/// order, with the integrals of the dressed factor `bt` `(naux, no·nv)`.
+/// `f((i, j), candidates, gram, occupied)` for every pair of one [`gram_tasks`]
+/// task, in order, with the integrals of the factor `bt` `(naux, no·nv)`.
+/// `occupied` is the scaled numerator of the occupied gate on the candidates,
+/// with the `dressed` factor of `bt`.
 ///
 /// The square blocks of the task's occupied `i` are formed by ONE wide
 /// product `B̃_iᵀ [B̃_j …]` over its partners and sliced per pair, instead of a
@@ -3088,7 +3220,8 @@ pub(crate) fn with_pair_grams<C: AsRef<[usize]>, T>(
     cands: &[C],
     nv: usize,
     scale: f64,
-    mut f: impl FnMut((usize, usize), &[usize], PairGram<'_>) -> T,
+    dressed: Option<&DressedFactor<'_>>,
+    mut f: impl FnMut((usize, usize), &[usize], PairGram<'_>, Option<Array2<f64>>) -> T,
 ) -> Vec<T> {
     let cols = |k: usize| s![.., k * nv..(k + 1) * nv];
     let b_i = bt.slice(cols(blk[0].0));
@@ -3103,17 +3236,42 @@ pub(crate) fn with_pair_grams<C: AsRef<[usize]>, T>(
         }
     }
     let g_sq = scaled_tdot(b_i, rhs.view(), scale);
+    let u_i = dressed.map(|d| d.columns(blk[0].0));
+    // U_iᵀ [B_j …] + B_iᵀ [U_j …], through the same right-hand sides
+    let occ_sq = dressed.zip(u_i.as_ref()).map(|(d, u_i)| {
+        let mut n = Array2::<f64>::zeros((nv, rhs.ncols()));
+        general_mat_mul(scale, &u_i.t(), &rhs, 0.0, &mut n);
+        let mut w = 0;
+        for (&(_, j), c) in blk.iter().zip(cands) {
+            if square(c) {
+                rhs.slice_mut(cols(w)).assign(&d.columns(j));
+                w += 1;
+            }
+        }
+        general_mat_mul(scale, &b_i.t(), &rhs, 1.0, &mut n);
+        n
+    });
+    drop(rhs);
     let mut w = 0;
     blk.iter()
         .zip(cands)
         .map(|(&(i, j), c)| {
-            let gram = if square(c) {
+            let cand = c.as_ref();
+            if square(c) {
                 w += 1;
-                PairGram::Square(g_sq.slice(cols(w - 1)))
-            } else {
-                PairGram::Factors(b_i, bt.slice(cols(j)))
-            };
-            f((i, j), c.as_ref(), gram)
+                let on = |x: &Array2<f64>| {
+                    let x = x.slice(cols(w - 1));
+                    x.select(Axis(0), cand).select(Axis(1), cand)
+                };
+                let gram = PairGram::Square(g_sq.slice(cols(w - 1)));
+                return f((i, j), cand, gram, occ_sq.as_ref().map(on));
+            }
+            let b_j = bt.slice(cols(j));
+            let occupied = dressed.zip(u_i.as_ref()).map(|(d, u_i)| {
+                let u_j = d.columns(j);
+                occupied_numerator((b_i, u_i.view()), (b_j, u_j.view()), cand, scale)
+            });
+            f((i, j), cand, PairGram::Factors(b_i, b_j), occupied)
         })
         .collect()
 }
@@ -3269,7 +3427,23 @@ fn assemble_pairs(
         let most = row_max(&x, nv);
         (x, most)
     };
+    // The third gate of a smooth cutoff: the occupied Fock couplings.
+    let raw = match (&btilde, &domain_fit) {
+        (Some(bt), _) => bt.view(),
+        (None, Some(fit)) => fit.b_flat.view(),
+        (None, None) => unreachable!("exactly one of btilde and domain_fit is Some"),
+    };
+    let dressed = occupied_kappa(cut, fock_screen).map(|_| DressedFactor::new(raw, f_oo));
+    let dressed = dressed.as_ref();
+    let occ_w = match (dressed, &q) {
+        (Some(d), Some(_)) => {
+            let q: Vec<f64> = d.norms().iter().map(|x| sq * x).collect();
+            crate::ragged::occupied_bound_weights(&q, &fo, &fv).map(|u| (u, Vec::new()))
+        }
+        _ => None,
+    };
     let (q, fock_w) = (q.map(averaged), fock_w.map(averaged));
+    let occ_w = occ_w.map(averaged);
     // per-(P, i) row weights for the aux tail bound: n[P, i] = max_a |B̃_Pia|
     let n_block: Option<Array2<f64>> = match (&btilde, aux_tail_frac, eps > 0.0) {
         (Some(bt), Some(f), true) if f > 0.0 => {
@@ -3308,6 +3482,7 @@ fn assemble_pairs(
             q.as_ref(),
             fock_kappa,
             fock_w.as_ref(),
+            occ_w.as_ref(),
             nv,
             i,
             j,
@@ -3326,11 +3501,12 @@ fn assemble_pairs(
                 .par_iter()
                 .map(|blk| {
                     let cands: Vec<Vec<usize>> = blk.iter().map(|&(i, j)| cands_of(i, j)).collect();
-                    with_pair_grams(bt.view(), blk, &cands, nv, scale, |(i, j), cand, gram| {
+                    let b = bt.view();
+                    with_pair_grams(b, blk, &cands, nv, scale, dressed, |ij, cand, gram, occ| {
                         if cand.is_empty() {
                             return (Vec::new(), 0);
                         }
-                        (pair_blocks_of(i, j, cand, gram, &ctx), bt.nrows())
+                        (pair_blocks_of(ij, cand, gram, occ, &ctx), bt.nrows())
                     })
                 })
                 .collect();
@@ -3351,8 +3527,16 @@ fn assemble_pairs(
                 let bj = bt
                     .slice(s![.., j * nv..(j + 1) * nv])
                     .select(Axis(0), &rows);
+                let occupied = dressed.map(|d| {
+                    let u = |k| d.columns(k).select(Axis(0), &rows);
+                    let (ui, uj) = (u(i), u(j));
+                    occupied_numerator((bi.view(), ui.view()), (bj.view(), uj.view()), &cand, scale)
+                });
                 let gram = PairGram::Factors(bi.view(), bj.view());
-                (pair_blocks_of(i, j, &cand, gram, &ctx), rows.len())
+                (
+                    pair_blocks_of((i, j), &cand, gram, occupied, &ctx),
+                    rows.len(),
+                )
             })
             .collect(),
         // per-pair domain-local fit: every virtual is a candidate
@@ -3364,14 +3548,14 @@ fn assemble_pairs(
                 .par_iter()
                 .map(|&(i, j)| {
                     let cand = cands_of(i, j);
-                    let mut g = fit.pair(i, j)?;
+                    let (mut g, mut occupied) = fit.pair_with(i, j, dressed)?;
                     if scale != 1.0 {
-                        g.mapv_inplace(|x| scale * x);
+                        for x in std::iter::once(&mut g).chain(&mut occupied) {
+                            x.mapv_inplace(|x| scale * x);
+                        }
                     }
-                    Ok((
-                        pair_blocks_of(i, j, &cand, PairGram::Square(g.view()), &ctx),
-                        0,
-                    ))
+                    let gram = PairGram::Square(g.view());
+                    Ok((pair_blocks_of((i, j), &cand, gram, occupied, &ctx), 0))
                 })
                 .collect();
             fitted.into_iter().collect::<Result<_, _>>()?
@@ -3839,6 +4023,57 @@ pub(crate) fn compare_vvhv_spaces(obs: &PreparedBasis, a: &VvHv, b: &VvHv) -> Vv
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The dressed factor held in memory and the one formed column block by column
+    /// block give the same bits, on the wide and on the narrow products, and the
+    /// numerator is the sum over the integrals.
+    #[test]
+    fn the_occupied_numerator_does_not_depend_on_what_is_held() {
+        let (no, nv, naux) = (4, 9, 13);
+        let b = Array2::from_shape_fn((naux, no * nv), |(p, x)| ((7 * p + 3 * x) as f64).sin());
+        let f_oo = Array2::from_shape_fn((no, no), |(i, k)| -1.0 / (1 + i + k) as f64);
+        let held = DressedFactor::new(b.view(), &f_oo);
+        let formed = DressedFactor {
+            b: b.view(),
+            f_oo: &f_oo,
+            nv,
+            held: None,
+        };
+        assert!(held.held.is_some());
+        let unique: Vec<(usize, usize)> =
+            (0..no).flat_map(|i| (i..no).map(move |j| (i, j))).collect();
+        let j_all = b.t().dot(&b);
+        let block =
+            |k: usize, l: usize| j_all.slice(s![k * nv..(k + 1) * nv, l * nv..(l + 1) * nv]);
+        for blk in gram_tasks(&unique, nv) {
+            // whole squares, and few candidates in every other pair
+            let few = [1usize, 4];
+            let every: Vec<usize> = (0..nv).collect();
+            let cands: Vec<&[usize]> = (0..blk.len())
+                .map(|k| {
+                    if k % 2 == 0 {
+                        every.as_slice()
+                    } else {
+                        few.as_slice()
+                    }
+                })
+                .collect();
+            let of = |d: &DressedFactor<'_>| {
+                with_pair_grams(b.view(), blk, &cands, nv, 2.0, Some(d), |ij, cand, _, n| {
+                    (ij, cand.to_vec(), n.unwrap())
+                })
+            };
+            for ((ij, cand, x), (_, _, y)) in of(&held).into_iter().zip(of(&formed)) {
+                assert_eq!(x, y, "{ij:?}");
+                let want = crate::ragged::occupied_couplings(&f_oo, ij, block)
+                    .select(Axis(0), &cand)
+                    .select(Axis(1), &cand)
+                    * 2.0;
+                let off = (&x - &want).iter().fold(0.0f64, |m, d| m.max(d.abs()));
+                assert!(off < 1e-12, "{ij:?}: {off:.1e}");
+            }
+        }
+    }
 
     /// `strict_cg()` is `Default` with only the PCG stop changed.
     #[test]

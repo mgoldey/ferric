@@ -47,8 +47,8 @@ use crate::opmp3_closed_shell::{dense_energy, dense_peak_bytes, CsOpmp3Shape, De
 use crate::opmp3_driver::{Opmp3Config, Opmp3Result, OPMP3_FOCK_THRESH};
 use crate::opmp3_reference::opmp3_reference;
 use crate::ragged::{
-    check_swap_closed, kept_fraction, pair_blocks_screened, solve_ragged_rhs, PairBlock, Ragged,
-    RaggedSolve,
+    check_swap_closed, kept_fraction, occupied_couplings, occupied_kappa, pair_blocks_screened,
+    solve_ragged_rhs, PairBlock, Ragged, RaggedSolve,
 };
 use crate::u_mp3::UMp3Dims;
 use crate::u_mp3_eri::SpinOrbitals;
@@ -246,7 +246,10 @@ fn pattern(
     let mut pairs: Vec<PairBlock> = Vec::new();
     for i in 0..no {
         for j in i..no {
-            let g = g_ab.slice(s![i, j, .., ..]).to_owned();
+            let block = |k: usize, l: usize| g_ab.slice(s![k, l, .., ..]);
+            let g = block(i, j).to_owned();
+            let occupied =
+                occupied_kappa(cut, fock_screen).map(|_| occupied_couplings(f_oo, (i, j), block));
             pairs.extend(pair_blocks_screened(
                 i,
                 j,
@@ -259,6 +262,7 @@ fn pattern(
                 cut,
                 fock_screen,
                 near,
+                occupied,
             ));
         }
     }

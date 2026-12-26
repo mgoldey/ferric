@@ -41,6 +41,15 @@ Checks (each prints "FAIL [<name>]" when it fails; exit status nonzero):
  11  [near-bound]    |g_ab| <= q_a p_b and |h_ab| <= u_a v_b give
                      gbar_ab <= qbar_a pbar_b + ubar_a vbar_b for g + h, with
                      qbar = sqrt(K q^2).
+ 12  [occupied-gate] numpy: with every F_ii equal, D o of the occupied gate
+                     o = n/D, n_ij = sum_{k!=i} f_ik J_kj + sum_{k!=j} f_kj J_ik,
+                     is what the occupied off-diagonal part of A adds to the
+                     residual, over the common denominator, at t0 = -J/D; and n
+                     is U_i^T B_j + B_i^T U_j with U_i = sum_{k!=i} f_ik B_k.
+ 13  [occupied-swap] n_ij(ab) = n_ji(ba), so the weight, an rms over the virtual
+                     swap, gives one level shift for (ij, ab) and (ji, ba).
+ 14  [occupied-bound] |o_ab| <= u_ia q_jb + q_ia u_jb with q_ia = |B_ia| and
+                     u_ia = |U_ia| / min_{jb} D.
 
 Independent routes: dense linear algebra on the flattened operator (3-5), limits
 and identities in symbols (1, 2, 6, 9), a fixed-point solve compared across the threshold (7).
@@ -53,6 +62,8 @@ Mutations (each turns the named check red):
   - the ring products read the undamped integrals             [ring-step]
   - the average runs over one virtual of the element only     [near-rotation]
   - every orbital has a gate of its own                       [near-lift]
+  - the occupied couplings have the wrong sign                [occupied-gate]
+  - only the couplings of the first occupied are read         [occupied-swap]
 
 Run: OPENBLAS_NUM_THREADS=1 python3 scripts/lmp2_smooth_cutoff_sympy.py
 """
@@ -321,6 +332,45 @@ total = sign[0] * np.outer(q, p_) + sign[1] * np.outer(u1, v1)
 root = lambda x_: np.sqrt(k_matrix(ev) @ x_**2)  # noqa: E731
 slack = np.outer(root(q), root(p_)) + np.outer(root(u1), root(v1)) - gbar(total, ev)
 check("near-bound", slack.min() > 0, f"smallest slack {slack.min():.1e}")
+
+# ---------------------------------------------------------------- 12, 13, 14
+F_OFF = F_OO - np.diag(np.diag(F_OO))
+B_S = np.sqrt(0.03) * B3  # J = B_S^T B_S
+U = np.einsum("ik,pka->pia", F_OFF, B_S)
+
+
+def occupied(j_):
+    left = np.einsum("ik,kjab->ijab", F_OFF, j_)
+    right = np.einsum("kj,ikab->ijab", F_OFF, j_)
+    return left + right
+
+
+# one common occupied energy, so that D has no occupied index
+e_o = -0.8
+d_v = np.add.outer(np.diag(F_VV), np.diag(F_VV)) - 2 * e_o
+t0 = -J / d_v
+of_a = -np.einsum("ik,kjab->ijab", F_OFF, t0) - np.einsum("kj,ikab->ijab", F_OFF, t0)
+n_occ = occupied(J)
+from_factors = np.einsum("pia,pjb->ijab", U, B_S) + np.einsum("pia,pjb->ijab", B_S, U)
+check(
+    "occupied-gate",
+    np.abs(n_occ / d_v - of_a).max() < 1e-13
+    and np.abs(n_occ - from_factors).max() < 1e-13
+    and np.abs(n_occ).max() > 1e-3,
+)
+mirror = np.abs(n_occ - n_occ.transpose(1, 0, 3, 2)).max()
+no_swap = np.abs(n_occ - swap(n_occ)).max()
+check(
+    "occupied-swap",
+    mirror < 1e-13 < 1e-4 < no_swap,
+    f"{mirror:.1e}, ab alone {no_swap:.1e}",
+)
+norm = lambda x_: np.sqrt(np.sum(x_**2, axis=0))  # noqa: E731
+d_low = np.diag(F_VV) + np.diag(F_VV).min() - 2 * np.diag(F_OO).max()
+q_o, u_o = norm(B_S), norm(U) / d_low
+bound = np.einsum("ia,jb->ijab", u_o, q_o) + np.einsum("ia,jb->ijab", q_o, u_o)
+slack = bound - np.abs(n_occ / DIAG)
+check("occupied-bound", slack.min() > 0, f"smallest slack {slack.min():.1e}")
 
 if FAILED:
     sys.exit("failed: " + ", ".join(FAILED))

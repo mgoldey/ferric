@@ -66,8 +66,9 @@ use crate::lmp2_amplitude::{
 use crate::lmp2_direct::{assemble_ragged_direct_local_screened, DirectConfig, DirectStats};
 use crate::pair_product::ordered_product;
 use crate::ragged::{
-    apply_pattern, fock_dressed, kept_fraction, larger, ring_product, ring_product_planned,
-    smooth_weights, PairBlock, Ragged, RingPlan,
+    apply_pattern, fock_dressed, kept_fraction, larger, occupied_couplings, occupied_gate,
+    occupied_kappa, ring_product, ring_product_planned, smooth_weights, PairBlock, Ragged,
+    RingPlan,
 };
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ferric_mo::metric::metric_inverse_sqrt;
@@ -1127,16 +1128,23 @@ fn dense_gate(
     let mut gate = b2.clone();
     let all: Vec<usize> = (0..nv).collect();
     let fv = lp.f_vv.diag().to_vec();
+    let of_pair = |k: usize, l: usize| b2.slice(s![k * nv..(k + 1) * nv, l * nv..(l + 1) * nv]);
+    let occupied = occupied_kappa(cut, cfg.fock_screen);
     for ((i, j), mut block) in ndarray::indices((no, no))
         .into_iter()
         .zip(gate.exact_chunks_mut((nv, nv)))
     {
         let g = block.to_owned();
         let fo = (lp.f_oo[(i, i)], lp.f_oo[(j, j)]);
-        let dressed = kappa.map(|kappa| fock_dressed(&g, &all, &lp.f_vv, fo, &fv, kappa));
+        let mut dressed: Vec<Array2<f64>> = Vec::with_capacity(2);
+        dressed.extend(kappa.map(|kappa| fock_dressed(&g, &all, &lp.f_vv, fo, &fv, kappa)));
+        dressed.extend(occupied.map(|kappa| {
+            let n = occupied_couplings(&lp.f_oo, (i, j), of_pair);
+            occupied_gate(n, &all, fo, &fv, kappa)
+        }));
         block.assign(&match cut.is_smooth() {
-            true => smooth_weights(&g, dressed.as_ref(), &all, (cut, &lp.near)),
-            false => dressed.map_or(g.clone(), |d| larger(&g, &d)),
+            true => smooth_weights(&g, &dressed, &all, (cut, &lp.near)),
+            false => dressed.first().map_or(g.clone(), |d| larger(&g, d)),
         });
     }
     gate

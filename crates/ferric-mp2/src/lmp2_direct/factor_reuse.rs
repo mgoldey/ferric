@@ -279,12 +279,13 @@ impl GroupForest {
         group_list: &[(Vec<usize>, Vec<usize>)],
         unique: &[(usize, usize)],
         pair_cands: &[Vec<usize>],
+        dressed: Option<usize>,
     ) -> Self {
         let g = group_list.len();
         Self {
             parent: vec![None; g],
             children: vec![Vec::new(); g],
-            want: cand_unions(group_list, unique, pair_cands),
+            want: cand_unions(group_list, unique, pair_cands, dressed),
             anc_bytes: vec![0; g],
             n_cut: 0,
         }
@@ -329,16 +330,18 @@ impl GroupForest {
     }
 }
 
-/// Each group's distinct occupieds → the union of its pairs' candidate sets.
+/// Each group's distinct occupieds (with `dressed`, their dressed copies too:
+/// [`group_cand_unions`]) → the union of its pairs' candidate sets.
 pub(super) fn cand_unions(
     group_list: &[(Vec<usize>, Vec<usize>)],
     unique: &[(usize, usize)],
     pair_cands: &[Vec<usize>],
+    dressed: Option<usize>,
 ) -> Vec<BTreeMap<usize, Vec<usize>>> {
     group_list
         .iter()
         .map(|(_, pxs)| {
-            group_cand_unions(pxs, unique, pair_cands)
+            group_cand_unions(pxs, unique, pair_cands, dressed)
                 .into_iter()
                 .map(|(k, c)| (k, c.into_iter().collect()))
                 .collect()
@@ -357,6 +360,8 @@ fn retained_bytes(d: usize, want: &BTreeMap<usize, Vec<usize>>) -> usize {
 pub(super) struct ForestInput<'a> {
     pub(super) unique: &'a [(usize, usize)],
     pub(super) pair_cands: &'a [Vec<usize>],
+    /// [`PairFitCtx::dressed`].
+    pub(super) dressed: Option<usize>,
     /// Aux functions per group domain.
     pub(super) dfuncs: &'a [usize],
     pub(super) nsh: usize,
@@ -405,7 +410,7 @@ pub(super) fn build_forest(
             .filter(|&y| inp.dfuncs[y] < inp.dfuncs[x])
             .find(|&y| inp.can_parent[y] && subset(y, x));
     }
-    let base = cand_unions(group_list, inp.unique, inp.pair_cands);
+    let base = cand_unions(group_list, inp.unique, inp.pair_cands, inp.dressed);
     split_trees(&mut parent, &base, inp.dfuncs, &by_size);
     let mut want = fold_columns(&base, &parent, &by_size);
     // the cut: parents before children (ascending size)
@@ -530,7 +535,7 @@ pub(super) fn stage5_forest(
     est: &DirectMemoryEstimate,
 ) -> GroupForest {
     if path != FitPath::Cholesky {
-        return GroupForest::roots_only(group_list, ctx.unique, ctx.pair_cands);
+        return GroupForest::roots_only(group_list, ctx.unique, ctx.pair_cands, ctx.dressed);
     }
     let dfuncs: Vec<usize> = group_list
         .iter()
@@ -578,6 +583,7 @@ pub(super) fn stage5_forest(
         &ForestInput {
             unique: ctx.unique,
             pair_cands: ctx.pair_cands,
+            dressed: ctx.dressed,
             dfuncs: &dfuncs,
             nsh: ctx.dfbs.nshells(),
             can_parent: &can_parent,
@@ -630,7 +636,8 @@ pub(super) struct Stage5Sched {
     pub(super) concurrent: usize,
     pub(super) n_waves: usize,
     pub(super) in_flight_peak: usize,
-    pub(super) by_pair: bool,
+    /// Groups whitened one pair at a time.
+    pub(super) n_by_pair: usize,
     /// The refusal of the memory gate ([`BlockCharge`]).
     pub(super) tripped: Option<(String, bool)>,
 }
@@ -660,19 +667,24 @@ pub(super) fn run_stage5(
         est,
     } = plan;
     let workers = rayon::current_num_threads().max(1);
+    let pair_scratch = |x: usize| {
+        let (dsh, pxs) = &group_list[x];
+        let group = (dsh.as_slice(), pxs.as_slice());
+        by_pair_scratch_bound(
+            ctx.dfbs,
+            group,
+            ctx.unique,
+            ctx.pair_cands,
+            (screen_on, ctx.dressed.is_some()),
+        )
+    };
     let scratch: Vec<usize> = (0..group_list.len())
         .map(|x| {
             let (dsh, pxs) = &group_list[x];
             let ext = forest.parent[x].is_some();
             let group = (dsh.as_slice(), pxs.as_slice());
             if by_pair {
-                return by_pair_scratch_bound(
-                    ctx.dfbs,
-                    group,
-                    ctx.unique,
-                    ctx.pair_cands,
-                    screen_on,
-                );
+                return pair_scratch(x);
             }
             group_scratch_bound(
                 ctx.dfbs,
@@ -730,12 +742,15 @@ pub(super) fn run_stage5(
     if trace_groups {
         trace_forest(ctx, forest);
     }
-    let run_node = |x: usize, parent: Option<&NodeFactor>| -> (GroupResult, Option<NodeFactor>) {
+    let run_node = |x: usize,
+                    parent: Option<&NodeFactor>,
+                    by_pair: bool|
+     -> (GroupResult, Option<NodeFactor>) {
         let (dsh, pxs) = &group_list[x];
         if charge.as_ref().is_some_and(BlockCharge::is_tripped) {
             return (Ok((Vec::new(), GroupCounts::default())), None);
         }
-        let keep = !forest.children[x].is_empty();
+        let keep = !by_pair && !forest.children[x].is_empty();
         if !keep && ctx.skip.is_some_and(|sk| pxs.iter().all(|&px| sk[px])) {
             // every pair proved empty and no child needs the factor: no
             // Cholesky, no whitening, no fit
@@ -774,7 +789,13 @@ pub(super) fn run_stage5(
     };
     let run_tree = |root: usize| -> Vec<(usize, GroupResult)> {
         let mut out = Vec::new();
-        visit(root, None, &forest.children, &run_node, &mut out);
+        visit(
+            root,
+            None,
+            &forest.children,
+            &|x, p| run_node(x, p, by_pair),
+            &mut out,
+        );
         out
     };
     // Trees in dispatch order, pulled one at a time by `workers` loops:
@@ -806,6 +827,24 @@ pub(super) fn run_stage5(
             while start < roots.len() && !c.is_tripped() {
                 let held = base_bytes + c.ragged.load(Ordering::Relaxed);
                 let avail = c.budget_bytes.saturating_sub(held);
+                // The dressed occupieds double a group's strips. A tree that may
+                // not fit with them is whitened a pair at a time, in less scratch
+                // than its plain strips take. A tree that shares a wave fits by
+                // its bounds, so the choice does not depend on the threads.
+                let bound = tree_scratch[start] + tree_blocks[start];
+                if ctx.dressed.is_some() && !by_pair && path.triangular() && bound > avail {
+                    let tree = &trees[start];
+                    let of = tree.iter().map(|&x| pair_scratch(x)).max().unwrap_or(0);
+                    c.scratch.store(of, Ordering::Relaxed);
+                    out.push(
+                        tree.iter()
+                            .map(|&x| (x, run_node(x, None, true).0))
+                            .collect(),
+                    );
+                    (concurrent, n_waves) = (concurrent.max(1), n_waves + 1);
+                    start += 1;
+                    continue;
+                }
                 let wave = plan_group_wave(start, &tree_scratch, &tree_blocks, workers, avail);
                 concurrent = concurrent.max((wave.end - start).min(workers));
                 limited |= wave.budget_limited;
@@ -831,12 +870,14 @@ pub(super) fn run_stage5(
     }
     let mut flat: Vec<(usize, GroupResult)> = results.drain(..).flatten().collect();
     flat.sort_by_key(|(x, _)| *x);
+    let fitted_by_pair = |r: &&(usize, GroupResult)| matches!(&r.1, Ok((_, c)) if c.by_pair);
+    let n_by_pair = flat.iter().filter(fitted_by_pair).count();
     let sched = Stage5Sched {
         scratch_bound: tree_scratch.iter().copied().max().unwrap_or(0),
         concurrent,
         n_waves,
         in_flight_peak: in_flight_peak.into_inner(),
-        by_pair,
+        n_by_pair,
         tripped: charge.and_then(|c| c.tripped.into_inner().ok().flatten()),
     };
     (flat.into_iter().map(|(_, r)| r).collect(), sched)
