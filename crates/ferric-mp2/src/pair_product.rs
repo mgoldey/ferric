@@ -1,0 +1,619 @@
+//! The local MP2 operator on vectors that hold each pair once.
+//!
+//! The amplitudes of the pairs `(i, j)` and `(j, i)` are one matrix and its
+//! transpose, so a system stores the block of `i ≤ j` and [`crate::ragged::PairRef`]
+//! gives the other. This is the product on such a vector, for either parity
+//! `s = ±1` of `t_ji = s t_ijᵀ`. With symmetric Fock blocks `F` (virtual) and `f`
+//! (occupied), and one stored block `X = t_ij`,
+//!
+//! `(A t)_ij = X F + F X − Σ_k t_ik f_kj − Σ_k f_ik t_kj`,  `t_ik = s t_kiᵀ` for `k < i`.
+//!
+//! The operator keeps the parity, so the stored blocks of `A t` are the whole
+//! result. The block of a pair `(i, i)` is its own partner and needs one half:
+//!
+//! `(A t)_ii = Z + s Zᵀ`,  `Z = X F − Σ_k t_ik f_ki`.
+//!
+//! The level shift `C` of a smooth cutoff ([`crate::cutoff`]) is on the diagonal
+//! and is added last, before the block is cut to its pattern.
+//!
+//! A vector without a parity is the sum of an even and an odd part ([`split`]),
+//! and each has its own product.
+//!
+//! # The sum over `k`
+//!
+//! As one gather per `(i, k, j)` the sum is short axpys, at a tenth of the speed
+//! of the virtual products. Row `a` of `Σ_k t_ik f_kj` has the same operand for
+//! every `j`: the rows `a` of the `t_ik`. So they are copied once per `(i, a)`
+//! into a panel over the union of the virtuals of the pairs of `i`, and each `j`
+//! is one matrix-vector product with column `j` of `f`. Only the column index
+//! is padded: a row holds the `k` that have `a`. The second sum is the first one
+//! of the pair `(j, i)`, transposed, so the panel of `j` gives it. One product per
+//! output row (and no GEMM over all `j`) keeps a block's bits free of which other
+//! blocks are made with it.
+
+use crate::ragged::{apply_pattern, PairBlock, PairRef, Ragged};
+use ferric_core::exec::WorkerWidth;
+use ndarray::linalg::{general_mat_mul, general_mat_vec_mul};
+use ndarray::{Array2, ArrayView1, ArrayView2, ArrayViewMut1};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// How the block of `(j, i)` follows from that of `(i, j)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Parity {
+    /// `t_ji = t_ijᵀ`: amplitudes, integrals and the residual of a solve.
+    Even,
+    /// `t_ji = −t_ijᵀ`: the rest of a vector without the symmetry.
+    Odd,
+}
+
+impl Parity {
+    /// `+1` or `−1`.
+    pub fn sign(self) -> f64 {
+        match self {
+            Parity::Even => 1.0,
+            Parity::Odd => -1.0,
+        }
+    }
+
+    /// The factor of the block `of` where a stored block is read for it.
+    fn of(self, of: &PairRef) -> f64 {
+        match of.transposed {
+            true => self.sign(),
+            false => 1.0,
+        }
+    }
+}
+
+/// `P A t` on vectors with one block per stored pair.
+#[derive(Debug, Clone, Copy)]
+pub struct PairProduct<'a> {
+    rg: &'a Ragged,
+    f_oo: &'a Array2<f64>,
+    /// The blocks on the sparse virtual product; empty: none.
+    sparse: &'a [bool],
+    parity: Parity,
+}
+
+impl<'a> PairProduct<'a> {
+    /// The product on `rg`, which holds each pair in one order. The blocks
+    /// flagged in `sparse` take the sparse virtual product (empty: none).
+    ///
+    /// # Panics
+    ///
+    /// If `rg` has a block of its own for both orders of a pair.
+    pub fn new(rg: &'a Ragged, f_oo: &'a Array2<f64>, sparse: &'a [bool], parity: Parity) -> Self {
+        assert!(rg.holds_pairs_once(), "a pair with two stored blocks");
+        Self {
+            rg,
+            f_oo,
+            sparse,
+            parity,
+        }
+    }
+
+    /// Every block of `P A t`.
+    pub fn apply(&self, t: &[Array2<f64>], flops: &mut u64) -> Vec<Array2<f64>> {
+        let mut out = vec![Array2::zeros((0, 0)); self.rg.pairs.len()];
+        self.apply_from(t, 0, &mut out, flops);
+        out
+    }
+
+    /// The blocks `first..first + out.len()` of `P A t`; those of another rank
+    /// are left empty. `t` is whole on every rank. The bits of a block do not
+    /// depend on the range or the number of threads.
+    pub fn apply_from(
+        &self,
+        t: &[Array2<f64>],
+        first: usize,
+        out: &mut [Array2<f64>],
+        flops: &mut u64,
+    ) {
+        let rg = self.rg;
+        let done = AtomicU64::new(0);
+        let count = |fl: u64| {
+            done.fetch_add(fl, Ordering::Relaxed);
+        };
+        let mut blocks: Vec<(usize, &mut Array2<f64>)> = Vec::with_capacity(out.len());
+        for (p, z) in (first..).zip(out.iter_mut()) {
+            match rg.owns(p) {
+                true => blocks.push((p, z)),
+                false => *z = Array2::zeros((0, 0)),
+            }
+        }
+        let one = blocks.iter().map(|(p, _)| rg.fock_copy_bytes(*p)).max();
+        let jobs: Vec<_> = blocks.iter_mut().map(|(p, z)| (*p, &mut **z)).collect();
+        run(one.unwrap_or(0), jobs, |(p, z)| {
+            count(self.virtuals(p, &t[p], z));
+        });
+        // first the panel of i for (i, j), then that of j for its mirror
+        for mirror in [false, true] {
+            let mut of: BTreeMap<usize, Vec<Target<'_>>> = BTreeMap::new();
+            for (p, z) in blocks.iter_mut() {
+                let own = rg.stored(*p);
+                let to = if mirror { own.mirror() } else { own };
+                if !mirror || own.i != own.j {
+                    of.entry(to.i).or_default().push((to, &mut **z));
+                }
+            }
+            let jobs: Vec<_> = of.into_iter().collect();
+            let one = jobs.iter().map(|&(i, _)| occupied_bytes(rg, i)).max();
+            run(one.unwrap_or(0), jobs, |(i, mut z)| {
+                count(self.occupied(i, t, &mut z));
+            });
+        }
+        run(0, blocks, |(p, z)| {
+            let pb = &rg.pairs[p];
+            if pb.i == pb.j {
+                add_partner(z, self.parity.sign());
+            }
+            pb.denom.add_shift(&t[p], z);
+            apply_pattern(z, &pb.pat, pb.db.len());
+        });
+        *flops += done.into_inner();
+    }
+
+    /// `z = X F + F X` of block `p`, or `X F` where the pair is `(i, i)`. Returns
+    /// the multiply-adds.
+    fn virtuals(&self, p: usize, x: &Array2<f64>, z: &mut Array2<f64>) -> u64 {
+        let (rg, pb) = (self.rg, &self.rg.pairs[p]);
+        let both = pb.i != pb.j;
+        let (na, nb) = (pb.da.len(), pb.db.len());
+        if z.dim() != (na, nb) || !z.is_standard_layout() {
+            *z = Array2::zeros((na, nb));
+        }
+        let f = rg.fock_on(&pb.db);
+        if self.sparse.get(p).is_some_and(|&on| on) {
+            z.fill(0.0);
+            let kept = add_row_products(pb, x, &f, z);
+            if both {
+                add_column_products(pb, x, &self.fock_of_rows(pb, f), z);
+            }
+            return (kept * (nb + if both { na } else { 0 })) as u64;
+        }
+        general_mat_mul(1.0, x, &*f, 0.0, z);
+        if !both {
+            return (na * nb * nb) as u64;
+        }
+        general_mat_mul(1.0, &*self.fock_of_rows(pb, f), x, 1.0, z);
+        (na * nb * nb + na * na * nb) as u64
+    }
+
+    /// `F` on the rows of `pb`, from `f`, that on its columns: one copy at a time.
+    fn fock_of_rows<'b>(&'b self, pb: &PairBlock, f: Cow<'b, Array2<f64>>) -> Cow<'b, Array2<f64>> {
+        if pb.da == pb.db {
+            return f;
+        }
+        drop(f);
+        self.rg.fock_on(&pb.da)
+    }
+
+    /// `z −= Σ_k t_ik f_kj` for the blocks `out` of pairs `(i, j)` of one `i`,
+    /// stored or not (see the module docs). Returns the multiply-adds.
+    fn occupied(&self, i: usize, t: &[Array2<f64>], out: &mut [Target<'_>]) -> u64 {
+        let (rg, f_oo) = (self.rg, self.f_oo);
+        let sources = rg.with_first(i);
+        let (at, n) = union(rg, sources);
+        let mut panel = vec![0.0; sources.len() * n];
+        let mut row = vec![0.0; n];
+        let mut coeff = vec![0.0; sources.len()];
+        let mut with_a = Vec::with_capacity(sources.len());
+        let has = |of: &PairRef, a: usize| of.row_at(rg)[a] != usize::MAX;
+        let mut fl = 0;
+        for a in 0..at.len() {
+            if !out.iter().any(|(to, _)| has(to, a)) {
+                continue;
+            }
+            with_a.clear();
+            with_a.extend(sources.iter().filter(|of| has(of, a)));
+            let nk = with_a.len();
+            if nk == 0 {
+                continue;
+            }
+            panel[..nk * n].fill(0.0);
+            for (of, to) in with_a.iter().zip(panel.chunks_exact_mut(n)) {
+                let x = of.of(t);
+                for (&b, &x) in of.cols(rg).iter().zip(x.row(of.row_at(rg)[a])) {
+                    to[at[b]] = x;
+                }
+            }
+            let panel = ArrayView2::from_shape((nk, n), &panel[..nk * n]).expect("the panel");
+            for (to, z) in out.iter_mut().filter(|(to, _)| has(to, a)) {
+                let sign = -self.parity.of(to);
+                for (c, of) in coeff.iter_mut().zip(&with_a) {
+                    *c = sign * self.parity.of(of) * f_oo[(of.j, to.j)];
+                }
+                let coeff = ArrayView1::from(&coeff[..nk]);
+                let mut sum = ArrayViewMut1::from(&mut row[..]);
+                general_mat_vec_mul(1.0, &panel.t(), &coeff, 0.0, &mut sum);
+                let mut z = match to.transposed {
+                    true => z.view_mut().reversed_axes(),
+                    false => z.view_mut(),
+                };
+                for (&b, z) in to.cols(rg).iter().zip(z.row_mut(to.row_at(rg)[a])) {
+                    if at[b] != usize::MAX {
+                        *z += row[at[b]];
+                    }
+                }
+                fl += (nk * n) as u64;
+            }
+        }
+        fl
+    }
+}
+
+/// An output block, for the pair it is written as.
+type Target<'a> = (PairRef, &'a mut Array2<f64>);
+
+/// Bytes one worker of a product on `rg` holds at most: the copy of a Fock block
+/// or the panel of one occupied orbital.
+pub(crate) fn worker_bytes(rg: &Ragged) -> usize {
+    let fock = (0..rg.pairs.len()).map(|p| rg.fock_copy_bytes(p)).max();
+    let panel = rg.occupied().map(|i| occupied_bytes(rg, i)).max();
+    fock.max(panel).unwrap_or(0)
+}
+
+/// Bytes [`PairProduct::occupied`] allocates for `i`.
+fn occupied_bytes(rg: &Ragged, i: usize) -> usize {
+    let sources = rg.with_first(i);
+    let (at, n) = union(rg, sources);
+    panel_bytes(at.len(), sources.len(), n)
+}
+
+/// Bytes of the panel of one occupied orbital with `k` pairs over `n` of `nv`
+/// virtuals, and of what goes with it.
+pub(crate) fn panel_bytes(nv: usize, k: usize, n: usize) -> usize {
+    let refs = std::mem::size_of::<&PairRef>();
+    8 * (nv + (k + 1) * n + k) + refs * k
+}
+
+/// The place of each virtual in the union of the columns of `sources`,
+/// `usize::MAX` outside it, and the size of the union.
+fn union(rg: &Ragged, sources: &[PairRef]) -> (Vec<usize>, usize) {
+    let mut at = vec![usize::MAX; rg.f_vv.nrows()];
+    for of in sources {
+        for &b in of.cols(rg) {
+            at[b] = 0;
+        }
+    }
+    let mut n = 0;
+    for x in at.iter_mut().filter(|x| **x == 0) {
+        *x = n;
+        n += 1;
+    }
+    (at, n)
+}
+
+/// Run `body` over `jobs` whose workers each hold `scratch` bytes: charged, and
+/// on no more workers than the budget holds. Every job owns its output.
+pub(crate) fn run<J: Send>(scratch: usize, jobs: Vec<J>, body: impl Fn(J) + Sync + Send) {
+    const WHAT: &str = "scratch of a pair product";
+    let width = WorkerWidth::beside_live(scratch, 0, None);
+    let _charge = width.charge_soft(WHAT, jobs.len());
+    width.for_each_tile(WHAT, jobs, body);
+}
+
+/// `z += x f` by one row of `f` per retained element of `x`. Returns how many
+/// there are.
+pub(crate) fn add_row_products(
+    pb: &PairBlock,
+    x: &Array2<f64>,
+    f: &Array2<f64>,
+    z: &mut Array2<f64>,
+) -> usize {
+    let nb = pb.db.len();
+    let mut kept = 0;
+    for ((k, _), v) in pb.pat.iter().enumerate().zip(x).filter(|((_, &on), _)| on) {
+        z.row_mut(k / nb).scaled_add(*v, &f.row(k % nb));
+        kept += 1;
+    }
+    kept
+}
+
+/// `z += f x`, as [`add_row_products`]: one row of `f` goes to a column of `z`.
+fn add_column_products(pb: &PairBlock, x: &Array2<f64>, f: &Array2<f64>, z: &mut Array2<f64>) {
+    let nb = pb.db.len();
+    for ((k, _), v) in pb.pat.iter().enumerate().zip(x).filter(|((_, &on), _)| on) {
+        z.column_mut(k % nb).scaled_add(*v, &f.row(k / nb));
+    }
+}
+
+/// `z += s zᵀ` in place, `s = ±1`.
+fn add_partner(z: &mut Array2<f64>, s: f64) {
+    for r in 0..z.nrows() {
+        for c in 0..=r {
+            let sum = z[(r, c)] + s * z[(c, r)];
+            z[(r, c)] = sum;
+            z[(c, r)] = s * sum;
+        }
+    }
+}
+
+/// The even and the odd part of a vector with one block per ordered pair
+/// ([`Ragged::ordered`]), each on the stored blocks: `x_ij = e_ij + o_ij`,
+/// `x_ji = (e_ij − o_ij)ᵀ`. The odd part is `None` when it is zero, as for every
+/// vector with `x_ji = x_ijᵀ`.
+pub fn split(rg: &Ragged, x: &[Array2<f64>]) -> (Vec<Array2<f64>>, Option<Vec<Array2<f64>>>) {
+    assert!(rg.holds_pairs_once(), "a pair with two stored blocks");
+    assert_eq!(x.len(), rg.ordered().len(), "one block per ordered pair");
+    let parts = |sign: f64| -> Vec<Array2<f64>> {
+        let mut blocks = x.iter();
+        let mut of = |pb: &PairBlock| {
+            let x = blocks.next().expect("a block per ordered pair");
+            let other = match pb.i == pb.j {
+                true => x,
+                false => blocks.next().expect("its mirror"),
+            };
+            let mut half = x.as_standard_layout().into_owned();
+            half.zip_mut_with(&other.t(), |x, y| *x = 0.5 * (*x + sign * y));
+            half
+        };
+        rg.pairs.iter().map(&mut of).collect()
+    };
+    let odd = parts(-1.0);
+    let zero = odd.iter().flatten().all(|x| *x == 0.0);
+    (parts(1.0), (!zero).then_some(odd))
+}
+
+/// The vector over the ordered pairs whose parts are `even` and `odd`: the
+/// inverse of [`split`].
+pub fn join(rg: &Ragged, even: &[Array2<f64>], odd: Option<&[Array2<f64>]>) -> Vec<Array2<f64>> {
+    let block = |of: PairRef| {
+        let mut x = of.owned(&even[of.p]);
+        if let Some(odd) = odd {
+            x.scaled_add(Parity::Odd.of(&of), &of.of(odd));
+        }
+        x
+    };
+    rg.ordered().into_iter().map(block).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
+    use crate::ragged::tests::coupled_system_under;
+    use crate::ragged::{HalvedPlan, RaggedShare};
+    use crate::ragged_transport::position_map;
+    use ferric_core::parallel::ParallelContext;
+    use ndarray::{s, Array4};
+
+    const FO: [f64; 5] = [-1.4, -1.2, -1.0, -0.8, -0.6];
+
+    /// The stored block without its last column: a pair whose two orders have
+    /// different virtuals.
+    fn narrower(pb: &PairBlock) -> PairBlock {
+        let (na, nb) = (pb.da.len(), pb.db.len());
+        let mut pb = pb.clone();
+        pb.db.pop();
+        pb.denom.col.pop();
+        pb.pos_db = position_map(&pb.db, pb.pos_db.len()).unwrap();
+        pb.pat = (0..na * nb)
+            .filter(|k| k % nb != nb - 1)
+            .map(|k| pb.pat[k])
+            .collect();
+        pb.j_blk = pb.j_blk.slice(s![.., ..nb - 1]).to_owned();
+        let keep = |&(k, c): &(u32, f64)| {
+            let (r, c0) = (k as usize / nb, k as usize % nb);
+            (c0 != nb - 1).then_some(((r * (nb - 1) + c0) as u32, c))
+        };
+        pb.denom.shift = pb.denom.shift.iter().filter_map(keep).collect();
+        pb
+    }
+
+    /// Fifteen pairs `i ≤ j` over twelve virtuals, some with a level shift under
+    /// a smooth cutoff, and with `uneven` one whose rows and columns differ.
+    fn system(ratio: f64, uneven: bool) -> (Ragged, Array2<f64>) {
+        let cut = Cutoff { eps: 1e-3, ratio };
+        let (rg, f_oo) = coupled_system_under(&FO, cut);
+        let mut pairs: Vec<PairBlock> = rg.pairs.iter().filter(|p| p.i <= p.j).cloned().collect();
+        if uneven {
+            let at = pairs.iter().position(|pb| (pb.i, pb.j) == (1, 2)).unwrap();
+            pairs[at] = narrower(&pairs[at]);
+        }
+        (Ragged::from_pairs(pairs, rg.f_vv.clone()), f_oo)
+    }
+
+    /// Numbers in `-1..1` on the pattern, one block per ordered pair, of the
+    /// parity `parity` or, for `None`, of none.
+    fn vector(rg: &Ragged, parity: Option<Parity>) -> Vec<Array2<f64>> {
+        let mut seed = 5u64;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
+        };
+        let block = |of: PairRef| {
+            let pb = &rg.pairs[of.p];
+            let mut x = Array2::from_shape_simple_fn((pb.da.len(), pb.db.len()), &mut next);
+            apply_pattern(&mut x, &pb.pat, pb.db.len());
+            of.owned(&x)
+        };
+        let x: Vec<_> = rg.ordered().into_iter().map(block).collect();
+        let (even, odd) = split(rg, &x);
+        match parity {
+            None => x,
+            Some(Parity::Even) => join(rg, &even, None),
+            Some(Parity::Odd) => {
+                let zero: Vec<_> = even.iter().map(|x| x * 0.0).collect();
+                join(rg, &zero, odd.as_deref())
+            }
+        }
+    }
+
+    /// `P A x` over the ordered pairs by the four sums of the definition, every
+    /// amplitude in one dense array.
+    fn dense(rg: &Ragged, f_oo: &Array2<f64>, x: &[Array2<f64>]) -> Vec<Array2<f64>> {
+        let (no, nv) = (f_oo.nrows(), rg.f_vv.nrows());
+        let mut t = Array4::<f64>::zeros((no, no, nv, nv));
+        for (of, x) in rg.ordered().iter().zip(x) {
+            for (r, &a) in of.rows(rg).iter().enumerate() {
+                for (c, &b) in of.cols(rg).iter().enumerate() {
+                    t[(of.i, of.j, a, b)] = x[(r, c)];
+                }
+            }
+        }
+        let element = |of: &PairRef, r: usize, c: usize| {
+            let (i, j, a, b) = (of.i, of.j, of.rows(rg)[r], of.cols(rg)[c]);
+            let vv =
+                |d: usize| rg.f_vv[(a, d)] * t[(i, j, d, b)] + t[(i, j, a, d)] * rg.f_vv[(d, b)];
+            let oo = |k: usize| f_oo[(i, k)] * t[(k, j, a, b)] + t[(i, k, a, b)] * f_oo[(k, j)];
+            let pb = &rg.pairs[of.p];
+            let (r, c) = if of.transposed { (c, r) } else { (r, c) };
+            let sum = (0..nv).map(vv).sum::<f64>() - (0..no).map(oo).sum::<f64>();
+            let shifted = sum + pb.denom.shift_at(r, c) * t[(i, j, a, b)];
+            if pb.pat[r * pb.db.len() + c] {
+                shifted
+            } else {
+                0.0
+            }
+        };
+        let block = |of: PairRef| {
+            let n = (of.rows(rg).len(), of.cols(rg).len());
+            Array2::from_shape_fn(n, |(r, c)| element(&of, r, c))
+        };
+        rg.ordered().into_iter().map(block).collect()
+    }
+
+    /// The product of the ordered vector `x` through its even and odd parts.
+    fn through_parts(
+        (rg, f_oo, sparse): (&Ragged, &Array2<f64>, &[bool]),
+        x: &[Array2<f64>],
+    ) -> Vec<Array2<f64>> {
+        let (even, odd) = split(rg, x);
+        let of = |x: &[_], p| PairProduct::new(rg, f_oo, sparse, p).apply(x, &mut 0);
+        let odd = odd.map(|x| of(&x, Parity::Odd));
+        join(rg, &of(&even, Parity::Even), odd.as_deref())
+    }
+
+    fn worst(x: &[Array2<f64>], y: &[Array2<f64>]) -> f64 {
+        assert!(x.len() == y.len() && x.iter().zip(y).all(|(x, y)| x.dim() == y.dim()));
+        let d = x.iter().flatten().zip(y.iter().flatten());
+        d.fold(0.0, |m, (x, y)| m.max((x - y).abs()))
+    }
+
+    fn bits(x: &[Array2<f64>]) -> Vec<u64> {
+        x.iter().flatten().map(|v| v.to_bits()).collect()
+    }
+
+    /// The product is the dense operator for a vector of either parity and of
+    /// none, with a sharp and a smooth cutoff, dense and sparse virtual
+    /// products, and a pair whose rows and columns have different virtuals.
+    #[test]
+    fn the_product_is_the_dense_operator() {
+        for (ratio, uneven) in [(1.0, false), (SWITCH_RATIO_DEFAULT, false), (3.0, true)] {
+            let (rg, f_oo) = system(ratio, uneven);
+            assert_eq!(rg.shift_bytes() > 0, ratio > 1.0);
+            let off_pattern = |pb: &PairBlock| pb.pat.contains(&false);
+            assert!(rg.pairs.iter().any(off_pattern), "vacuous: full patterns");
+            assert_eq!(rg.pairs.iter().any(|pb| pb.da != pb.db), uneven);
+            let every = vec![true; rg.pairs.len()];
+            for parity in [Some(Parity::Even), Some(Parity::Odd), None] {
+                let x = vector(&rg, parity);
+                let want = dense(&rg, &f_oo, &x);
+                let size = want.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+                assert!(size > 1.0, "vacuous");
+                for sparse in [&[][..], &every] {
+                    let got = through_parts((&rg, &f_oo, sparse), &x);
+                    let off = worst(&got, &want);
+                    println!("ratio {ratio}, {parity:?}: {off:.1e} of {size:.1e}");
+                    assert!(off < 1e-14 * size, "{off:.2e} of {size:.2e}");
+                }
+            }
+        }
+    }
+
+    /// The parity decides the product: an odd vector through the even product is
+    /// wrong, so [`split`] may not drop a part.
+    #[test]
+    fn the_parity_decides_the_product() {
+        let (rg, f_oo) = system(3.0, false);
+        let x = vector(&rg, Some(Parity::Odd));
+        let (_, odd) = split(&rg, &x);
+        let odd = odd.expect("an odd vector");
+        let of = |p| PairProduct::new(&rg, &f_oo, &[], p).apply(&odd, &mut 0);
+        assert!(worst(&of(Parity::Even), &of(Parity::Odd)) > 0.1);
+    }
+
+    /// [`join`] undoes [`split`], and a symmetric vector has no odd part.
+    #[test]
+    fn a_vector_is_the_sum_of_its_parts() {
+        let (rg, _) = system(3.0, true);
+        let x = vector(&rg, None);
+        let (even, odd) = split(&rg, &x);
+        assert!(worst(&join(&rg, &even, odd.as_deref()), &x) < 1e-15);
+        assert!(split(&rg, &vector(&rg, Some(Parity::Even))).1.is_none());
+    }
+
+    /// No range moves a bit, and a pair whose mirror is stored has the block of
+    /// each order from one product.
+    #[test]
+    fn no_range_moves_a_bit() {
+        let (rg, f_oo) = system(3.0, true);
+        let n = rg.pairs.len();
+        let some = HalvedPlan::sparse_flags(&rg, 0.9);
+        let on = some.iter().filter(|&&on| on).count();
+        assert!(0 < on && on < n, "vacuous: {on} of {n} blocks sparse");
+        let (x, _) = split(&rg, &vector(&rg, None));
+        let product = PairProduct::new(&rg, &f_oo, &some, Parity::Even);
+        let run = |width: usize| {
+            let (mut out, mut fl) = (vec![Array2::zeros((0, 0)); n], 0);
+            for first in (0..n).step_by(width) {
+                let end = (first + width).min(n);
+                product.apply_from(&x, first, &mut out[first..end], &mut fl);
+            }
+            (bits(&out), fl)
+        };
+        for width in [1, 2, 7] {
+            assert_eq!(run(width), run(n), "{width} blocks at a time");
+        }
+    }
+
+    /// Each rank gives its own blocks the bits of the whole system and leaves
+    /// the others empty.
+    #[test]
+    fn ranks_share_the_blocks() {
+        let (rg, f_oo) = system(3.0, true);
+        let (x, _) = split(&rg, &vector(&rg, None));
+        let want = PairProduct::new(&rg, &f_oo, &[], Parity::Even).apply(&x, &mut 0);
+        let mut seen = 0;
+        for rank in 0..2 {
+            let mut part = rg.clone();
+            let owned: Vec<bool> = (0..rg.pairs.len()).map(|p| p % 2 == rank).collect();
+            for (pb, _) in part.pairs.iter_mut().zip(&owned).filter(|(_, &own)| !own) {
+                pb.j_blk = Array2::zeros((0, 0));
+                pb.denom = Default::default();
+            }
+            let ctx = ParallelContext::for_rank(rank, 2);
+            part.share = Some(RaggedShare { ctx, owned });
+            let got = PairProduct::new(&part, &f_oo, &[], Parity::Even).apply(&x, &mut 0);
+            for (p, got) in got.iter().enumerate() {
+                match part.owns(p) {
+                    true => assert_eq!(got, &want[p]),
+                    false => assert!(got.is_empty()),
+                }
+                seen += usize::from(part.owns(p));
+            }
+        }
+        assert_eq!(seen, rg.pairs.len());
+    }
+
+    /// The charge of a worker is what a product allocates: at a full pattern no
+    /// Fock block is copied, else the widest one is.
+    #[test]
+    fn a_worker_holds_a_fock_block_or_a_panel() {
+        let (rg, _) = system(3.0, false);
+        let nv = rg.f_vv.nrows();
+        let widest = rg.pairs.iter().map(|pb| pb.da.len()).max().unwrap();
+        let panel = |n| panel_bytes(nv, FO.len(), n);
+        assert!(worker_bytes(&rg) >= panel(widest));
+        assert!(worker_bytes(&rg) <= panel(nv).max(8 * nv * nv));
+        let of = |p: usize| rg.fock_copy_bytes(p);
+        for (p, pb) in rg.pairs.iter().enumerate() {
+            let n = pb.da.len();
+            assert_eq!(of(p), if n == nv { 0 } else { 8 * n * n });
+        }
+    }
+}

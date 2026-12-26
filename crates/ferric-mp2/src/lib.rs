@@ -103,6 +103,7 @@ pub mod optimize;
 pub(crate) mod orbital_gradient_gemm;
 /// Energy-based pair screening for local correlation methods.
 pub mod pair_energy_screen;
+pub mod pair_product;
 /// Where the attenuated methods' parameters were fitted, and the notices of a
 /// run outside that setting.
 pub mod parameter_fit;

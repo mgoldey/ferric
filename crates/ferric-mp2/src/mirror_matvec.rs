@@ -32,8 +32,9 @@
 //! (and no GEMM over all `j`) keeps a block's bits free of which other blocks
 //! are made with it.
 
+use crate::pair_product::{add_row_products, run};
 use crate::ragged::{apply_pattern, matvec_indexed, pair_index_of, PairBlock, Ragged};
-use ferric_core::exec::{Exec, WorkerWidth};
+use ferric_core::exec::Exec;
 use ndarray::linalg::{general_mat_mul, general_mat_vec_mul};
 use ndarray::{s, Array2, ArrayView1, ArrayView2, ArrayViewMut1};
 use rayon::prelude::*;
@@ -248,15 +249,6 @@ pub(crate) fn matvec_of_any(
     }
 }
 
-/// Run `body` over `jobs` whose workers each hold `scratch` bytes: charged, and
-/// on no more workers than the budget holds. Every job owns its output.
-fn run<J: Send>(scratch: usize, jobs: Vec<J>, body: impl Fn(J) + Sync + Send) {
-    const WHAT: &str = "scratch of a pair product";
-    let width = WorkerWidth::beside_live(scratch, 0, None);
-    let _charge = width.charge_soft(WHAT, jobs.len());
-    width.for_each_tile(WHAT, jobs, body);
-}
-
 /// Block `p`, its half product and that of its mirror where it has a slot.
 type Job<'a> = (usize, &'a mut Array2<f64>, Option<&'a mut Array2<f64>>);
 
@@ -410,12 +402,7 @@ fn times_fvv(
         return (na * nb * nb) as u64;
     }
     z.fill(0.0);
-    let mut kept = 0;
-    for ((k, _), v) in pb.pat.iter().enumerate().zip(t).filter(|((_, &on), _)| on) {
-        z.row_mut(k / nb).scaled_add(*v, &f_vv.row(k % nb));
-        kept += 1;
-    }
-    (kept * nb) as u64
+    (add_row_products(pb, t, f_vv, z) * nb) as u64
 }
 
 #[cfg(test)]

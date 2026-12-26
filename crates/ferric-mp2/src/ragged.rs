@@ -374,6 +374,36 @@ impl Ragged {
         self.second.get(&j).map_or(&[], Vec::as_slice)
     }
 
+    /// The occupied orbitals with a pair.
+    pub(crate) fn occupied(&self) -> impl Iterator<Item = usize> + '_ {
+        self.first.keys().copied()
+    }
+
+    /// Stored block `p`, for the pair it is stored as.
+    pub(crate) fn stored(&self, p: usize) -> PairRef {
+        PairRef {
+            i: self.pairs[p].i,
+            j: self.pairs[p].j,
+            p,
+            transposed: false,
+        }
+    }
+
+    /// Whether no pair has a block of its own for both orders.
+    pub fn holds_pairs_once(&self) -> bool {
+        let once = |p| self.orders(p) == 2 || self.pairs[p].i == self.pairs[p].j;
+        (0..self.pairs.len()).all(once)
+    }
+
+    /// Bytes of the largest copy [`Self::fock_on`] makes for block `p`.
+    pub(crate) fn fock_copy_bytes(&self, p: usize) -> usize {
+        let copy = |dom: &[usize]| match dom.len() == self.f_vv.nrows() {
+            true => 0,
+            false => 8 * dom.len() * dom.len(),
+        };
+        copy(&self.pairs[p].da).max(copy(&self.pairs[p].db))
+    }
+
     /// The block of the ordered pair `(i, j)`.
     pub fn find(&self, i: usize, j: usize) -> Option<PairRef> {
         self.with_first(i).iter().copied().find(|r| r.j == j)
@@ -396,13 +426,8 @@ impl Ragged {
     /// mirror where that has no block of its own.
     pub fn ordered(&self) -> Vec<PairRef> {
         let mut out = Vec::with_capacity(2 * self.pairs.len());
-        for (p, pb) in self.pairs.iter().enumerate() {
-            let own = PairRef {
-                i: pb.i,
-                j: pb.j,
-                p,
-                transposed: false,
-            };
+        for p in 0..self.pairs.len() {
+            let own = self.stored(p);
             out.push(own);
             if self.orders(p) == 2 {
                 out.push(own.mirror());
@@ -2542,9 +2567,14 @@ impl HalvedPlan {
     /// blocks below `rho_star` take the sparse Fvv product, as in
     /// [`SolvePlan::with_fvv_threshold`].
     pub fn new(rg: &Ragged, half: MirrorPairs, rho_star: f64) -> Self {
-        let sparse = |p| fvv_sparse_kept(rg, p, rho_star).is_some();
-        let sparse = (0..rg.pairs.len()).into_par_iter().map(sparse).collect();
+        let sparse = Self::sparse_flags(rg, rho_star).into();
         Self { half, sparse }
+    }
+
+    /// Whether each block takes the sparse Fvv product at threshold `rho_star`.
+    pub(crate) fn sparse_flags(rg: &Ragged, rho_star: f64) -> Vec<bool> {
+        let sparse = |p| fvv_sparse_kept(rg, p, rho_star).is_some();
+        (0..rg.pairs.len()).into_par_iter().map(sparse).collect()
     }
 
     /// Heap bytes the plan of a system of `n` pairs holds.
