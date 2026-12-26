@@ -157,24 +157,38 @@ fn the_error_shrinks_with_the_cutoff_terf() {
 
 /// For one occupied orbital the exchange energy equals the direct one, so
 /// `E_dMP2 = 2 E_MP2` for the same operator on the same weighted elements. At a
-/// large omega the long range is the Coulomb operator: the identity then holds
-/// at any cutoff if and only if both terms see one set with one set of weights.
+/// large omega the long range is the Coulomb operator but for `erfc(omega r)/r`,
+/// whose integral over space is `pi/omega^2`: the identity then holds at any
+/// cutoff, to that difference, if and only if both terms see one set with one set
+/// of weights.
+///
+/// The tolerance is that difference, measured where no element is dropped and
+/// every weight is 1. It is checked to be the operator's by its `omega^-2`, and
+/// doubled because a cutoff changes which elements carry it.
 #[test]
 fn both_second_order_terms_see_the_same_weights() {
     let c = case("2\nH2\nH 0 0 -0.37\nH 0 0 0.37\n");
-    let cfg = RsMp2RpaConfig {
-        omega: 1e5,
-        ..Default::default()
-    };
-    let whole = c.matched(&cfg, MatchedLocal::new(0.0));
-    for eps in [3e-3, 1e-2, 3e-2] {
+    let at = |omega: f64, eps: f64| {
+        let cfg = RsMp2RpaConfig {
+            omega,
+            ..Default::default()
+        };
         let r = c.matched(&cfg, MatchedLocal::new(eps));
-        let m = r.matched.unwrap();
         let miss = r.e_dmp2_lr - 2.0 * r.e_mp2_full;
+        (miss, r)
+    };
+    const OMEGA: f64 = 1e5;
+    let (miss_whole, whole) = at(OMEGA, 0.0);
+    let falls = at(OMEGA / 10.0, 0.0).0 / miss_whole;
+    assert!((falls - 100.0).abs() < 1.0, "not the operator's: {falls}");
+    let tol = 2.0 * miss_whole.abs();
+    for eps in [3e-3, 1e-2, 3e-2] {
+        let (miss, r) = at(OMEGA, eps);
+        let m = r.matched.unwrap();
         let cut = r.e_mp2_full - whole.e_mp2_full;
-        println!("eps {eps:.0e}: miss {miss:+.2e}, cut {cut:+.2e} Ha; {m}");
+        println!("eps {eps:.0e}: miss {miss:+.2e} of {tol:.2e}, cut {cut:+.2e} Ha; {m}");
         assert!(cut > 1e-5 && r.e_mp2_full < -1e-3, "vacuous: {cut:.2e}");
-        assert!(miss.abs() < 1e-8, "{miss:+.2e}");
+        assert!(miss.abs() < tol, "{miss:+.2e} over {tol:.2e}");
     }
 }
 
