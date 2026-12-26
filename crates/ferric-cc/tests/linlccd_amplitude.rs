@@ -15,7 +15,7 @@ use ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT;
 use ferric_mp2::lmp2_amplitude::{build_vvhv, VvHv};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
-use ferric_testkit::scan::{assert_smooth, water_dimer};
+use ferric_testkit::scan::{assert_smooth, ethane_stretch, fourth_difference, water_dimer};
 use ndarray::s;
 
 struct Setup {
@@ -323,4 +323,35 @@ fn the_energy_does_not_step_along_a_scan() {
         let (smooth, sharp) = (along(SWITCH_RATIO_DEFAULT), along(1.0));
         assert_smooth(&format!("local LinLCCD {variant:?}"), &smooth, &sharp, 1e-9);
     }
+}
+
+/// Along the C-C stretch of ethane the couplings between plain Boys orbitals
+/// drive amplitudes that both gates miss near ε, and the energy rises and falls
+/// back within 0.01 Angstrom. λ-Boys orbitals have smaller couplings.
+#[test]
+fn lambda_boys_orbitals_smooth_the_ethane_stretch() {
+    let points: Vec<Setup> = ethane_stretch(1.46, 17, 0.01)
+        .into_iter()
+        .map(setup_mol)
+        .collect();
+    let largest = |switch_ratio: f64, lambda_boys: f64| {
+        let cfg = AmplitudeLinLccdConfig {
+            eps: 1e-4,
+            switch_ratio,
+            lambda_boys,
+            ..Default::default()
+        };
+        let (op, hh) = (Operator::coulomb(), LadderVariant::Hh);
+        let run = |s: &Setup| {
+            amplitude_linlccd(&s.mol, &s.obs, &s.obs_bs, &s.dfbs, op, &s.rhf, &cfg, hh)
+                .unwrap()
+                .e_corr
+        };
+        fourth_difference(&points.iter().map(run).collect::<Vec<f64>>())
+    };
+    let default = AmplitudeLinLccdConfig::default().lambda_boys;
+    let [smooth, boys] = [default, 0.0].map(|l| largest(SWITCH_RATIO_DEFAULT, l));
+    let sharp = largest(1.0, default);
+    println!("largest fourth difference: default {smooth:.2e}, plain Boys {boys:.2e}, sharp {sharp:.2e} Ha");
+    assert!(10.0 * smooth < boys && smooth < sharp);
 }

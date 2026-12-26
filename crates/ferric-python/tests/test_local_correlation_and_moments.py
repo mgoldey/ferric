@@ -68,7 +68,7 @@ def test_switch_ratio_is_local_only_and_at_least_one(h2_sto, fn):
 
 
 @pytest.mark.parametrize("fn", ["run_rimp2", "run_drpa", "run_linlccd"])
-def test_the_default_cutoff_is_smooth_with_ratio_three(water_631g, fn):
+def test_the_defaults_are_a_smooth_cutoff_and_lambda_boys_orbitals(water_631g, fn):
     mol, obs, aux = water_631g
 
     def run(**kw):
@@ -79,9 +79,11 @@ def test_the_default_cutoff_is_smooth_with_ratio_three(water_631g, fn):
             return r.mp2_corr, r.local["switch_ratio"]
         return r["e_corr"], r["local"]["switch_ratio"]
 
-    default, three, sharp = run(), run(switch_ratio=3.0), run(switch_ratio=1.0)
-    assert (default[1], three[1], sharp[1]) == (3.0, 3.0, 1.0)
-    assert abs(default[0] - three[0]) < 1e-10
+    default, sharp = run(), run(switch_ratio=1.0)
+    named, boys = run(switch_ratio=2.0, lambda_boys=10.0), run(lambda_boys=0.0)
+    assert (default[1], named[1], sharp[1]) == (2.0, 2.0, 1.0)
+    assert abs(default[0] - named[0]) < 1e-10
+    assert abs(default[0] - boys[0]) > 1e-7
     assert sharp[0] < default[0] - 1e-5
 
 
@@ -324,7 +326,7 @@ def test_drpa_exact_refuses_a_budget_it_cannot_fit(h2_sto):
 
 def test_drpa_diis_defaults_on_and_disableable(water_631g):
     """diis/eps_rtol_factor default ON at the binding level (diis=8,
-    eps_rtol_factor=0.01); diis=0 / eps_rtol_factor=0.0 map back to the
+    eps_rtol_factor=0.003); diis=0 / eps_rtol_factor=0.0 map back to the
     unaccelerated solve. All land on the same root."""
     mol, obs, aux = water_631g
     kw = dict(frozen_core=1, local="amplitude-threshold", eps=1e-3)

@@ -32,6 +32,99 @@ pub fn water_dimer(points: usize, step: f64) -> Vec<Molecule> {
         .collect()
 }
 
+/// Ethane with its C-C bond at `points` lengths from `from` Angstrom, `step` apart.
+pub fn ethane_stretch(from: f64, points: usize, step: f64) -> Vec<Molecule> {
+    (0..points)
+        .map(|k| {
+            let z = 0.5 * (from + step * k as f64);
+            let mut xyz = format!("8\nethane\nC 0 0 {z}\nC 0 0 {}\n", -z);
+            for h in 0..6 {
+                let (side, turn) = (
+                    if h < 3 { 1.0 } else { -1.0 },
+                    f64::from(h) * std::f64::consts::TAU / 3.0,
+                );
+                let turn = turn
+                    + if h < 3 {
+                        0.0
+                    } else {
+                        std::f64::consts::TAU / 6.0
+                    };
+                let (x, y) = (1.0186 * turn.cos(), 1.0186 * turn.sin());
+                xyz += &format!("H {x:.10} {y:.10} {:.10}\n", side * (z + 0.3925));
+            }
+            Molecule::parse_xyz(&xyz, 0, 1).expect("scan geometry")
+        })
+        .collect()
+}
+
+/// A four-carbon chain (`butane` or `butadiene`) at `points` turns of its
+/// central bond, `step` degrees apart from `from`; 0 is the planar anti chain.
+pub fn torsion(chain: &str, from: f64, points: usize, step: f64) -> Vec<Molecule> {
+    // atoms on the second carbon's side stay, those on the third's turn
+    let text = match chain {
+        "butane" => {
+            let path = crate::paths::testdata("molecules/alkane_4.xyz");
+            std::fs::read_to_string(&path).expect("read butane")
+        }
+        "butadiene" => BUTADIENE.to_string(),
+        other => panic!("no chain {other}"),
+    };
+    let atoms: Vec<(&str, [f64; 3])> = text
+        .lines()
+        .skip(2)
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let mut f = l.split_whitespace();
+            let symbol = f.next().expect("symbol");
+            (symbol, [0; 3].map(|_| f.next().unwrap().parse().unwrap()))
+        })
+        .collect();
+    let [a, b] = [atoms[1].1, atoms[2].1];
+    let axis: [f64; 3] = std::array::from_fn(|k| b[k] - a[k]);
+    let length = axis.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let u = axis.map(|x| x / length);
+    let along = |x: &[f64; 3]| (0..3).map(|k| u[k] * (x[k] - b[k])).sum::<f64>();
+    let middle = -0.5 * length;
+    (0..points)
+        .map(|p| {
+            let (sin, cos) = (from + step * p as f64).to_radians().sin_cos();
+            let mut xyz = format!("{}\n{chain}, point {p}\n", atoms.len());
+            for (symbol, at) in &atoms {
+                let mut to = *at;
+                if along(at) > middle {
+                    // Rodrigues' formula about the axis through b
+                    let v: [f64; 3] = std::array::from_fn(|k| at[k] - b[k]);
+                    let cross = [
+                        u[1] * v[2] - u[2] * v[1],
+                        u[2] * v[0] - u[0] * v[2],
+                        u[0] * v[1] - u[1] * v[0],
+                    ];
+                    to = std::array::from_fn(|k| {
+                        b[k] + v[k] * cos + cross[k] * sin + u[k] * along(at) * (1.0 - cos)
+                    });
+                }
+                xyz += &format!("{symbol} {:.12} {:.12} {:.12}\n", to[0], to[1], to[2]);
+            }
+            Molecule::parse_xyz(&xyz, 0, 1).expect("scan geometry")
+        })
+        .collect()
+}
+
+/// Planar trans butadiene (C=C 1.34, C-C 1.46, C-H 1.09 Angstrom, 120 degrees).
+const BUTADIENE: &str = "10
+trans-1,3-butadiene
+C -1.160477 1.434315 0
+C 0.000000 0.764315 0
+C 0.000000 -0.695685 0
+C 1.160477 -1.365685 0
+H -2.104445 0.889315 0
+H -1.160477 2.524315 0
+H 0.943968 1.309315 0
+H 2.104445 -0.820685 0
+H 1.160477 -2.455685 0
+H -0.943968 -1.240685 0
+";
+
 /// The largest distance of `y`, sampled at even steps, from its least-squares
 /// polynomial of the given degree.
 pub fn polynomial_residual(y: &[f64], degree: usize) -> f64 {
@@ -92,6 +185,23 @@ mod tests {
         assert!(polynomial_residual(&smooth, 4) < 1e-12);
         let step: Vec<f64> = (0..21).map(|k| f(k) + f64::from(u8::from(k > 9))).collect();
         assert!(polynomial_residual(&step, 4) > 0.2);
+    }
+
+    /// The turn keeps the bonds of the third carbon and makes the chain planar
+    /// again, now syn, at 180 degrees.
+    #[test]
+    fn a_torsion_turns_one_end() {
+        for chain in ["butane", "butadiene"] {
+            let m = torsion(chain, 0.0, 3, 90.0);
+            let d = |p: usize, a: usize, b: usize| {
+                let [a, b] = [&m[p].atoms[a], &m[p].atoms[b]];
+                ((a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.zpos - b.zpos).powi(2)).sqrt()
+            };
+            for (a, b) in [(0, 1), (1, 2), (2, 3), (1, 3)] {
+                assert!((d(0, a, b) - d(2, a, b)).abs() < 1e-9, "{chain} {a} {b}");
+            }
+            assert!(d(0, 0, 3) > d(1, 0, 3) + 0.5 && d(1, 0, 3) > d(2, 0, 3) + 0.5);
+        }
     }
 
     #[test]

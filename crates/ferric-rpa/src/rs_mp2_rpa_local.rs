@@ -15,7 +15,7 @@
 //! RI (global fit, the same aux basis and per-operator metric as the exact
 //! scan; the local fitting-domain knobs `fit_radius_bohr` / `aux_tail_frac` of
 //! the amplitude assembly are NOT enabled); ε-threshold amplitude masks on
-//! `|(ia|jb)|` in the plain-Boys localized basis, per range (each operator has
+//! `|(ia|jb)|` in the λ-Boys localized basis, per range (each operator has
 //! its own pattern); dense VV-HV virtuals. Nothing else is truncated.
 //!
 //! ## Error behaviour (measured, `tests/rs_mp2_rpa_local.rs`)

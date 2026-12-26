@@ -73,6 +73,9 @@ pub struct LocalEps {
     /// κ of the Fock-propagated screen ([`AmplitudeLmp2Config::fock_screen`]) in
     /// the MP2 and dRPA terms; `None` reads the integrals alone.
     pub fock_screen: Option<f64>,
+    /// λ of the λ-Boys occupied orbitals ([`AmplitudeLmp2Config::lambda_boys`]);
+    /// 0 is plain Boys.
+    pub lambda_boys: f64,
     /// Stop of the local-MP2 PCG (its own tolerance, independent of ε).
     pub cg_energy_target: CgEnergyTarget,
 }
@@ -84,6 +87,7 @@ impl LocalEps {
             eps,
             switch_ratio: SWITCH_RATIO_DEFAULT,
             fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
+            lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
             cg_energy_target: CgEnergyTarget::default(),
         }
     }
@@ -150,6 +154,7 @@ impl<'a> LocalOperatorSession<'a> {
             eps: local.eps,
             switch_ratio: local.switch_ratio,
             fock_screen: local.fock_screen,
+            lambda_boys: local.lambda_boys,
             frozen_core,
             eri3_budget_bytes: budget,
             diis: Some(DRPA_DIIS_SUBSPACE),

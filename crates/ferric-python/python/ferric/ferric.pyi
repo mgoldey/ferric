@@ -7290,7 +7290,7 @@ def run_rimp2(
     operators (`schwarz_skip=0.0` evaluates every triple). These four are a ValueError on the exact
     method (use `run_terfc_rimp2` / `run_attenuated_rimp2` there).
 
-    ``switch_ratio`` (default 3.0, local runs only) is the width of the
+    ``switch_ratio`` (default 2.0, local runs only) is the width of the
     smooth cutoff: elements up to ``eps`` are dropped, those from
     ``switch_ratio * eps`` on are whole. 1.0 is the sharp mask, whose
     energy steps as the atoms move.
@@ -9938,6 +9938,7 @@ def run_drpa(
     scf_ri_k_local: float | None = None,
     switch_ratio: float | None = None,
     fock_screen: bool | None = None,
+    lambda_boys: float | None = None,
 ) -> dict[str, object]:
     """Direct RPA (dRPA@HF) by the drCCD Riccati solve, closed-shell.
 
@@ -9955,7 +9956,7 @@ def run_drpa(
     dict (capability "drpa"; schema of ``RhfResult.certificate``; a finite eps
     or an unconverged fixed point is not graded).
 
-    ``switch_ratio`` (default 3.0, local runs only) is the width of the
+    ``switch_ratio`` (default 2.0, local runs only) is the width of the
     smooth cutoff: elements up to ``eps`` are dropped, those from
     ``switch_ratio * eps`` on are whole. 1.0 is the sharp mask, whose
     energy steps as the atoms move.
@@ -9963,6 +9964,10 @@ def run_drpa(
     ``fock_screen`` (default True, local runs only) also keeps an element
     whose integral is small and whose amplitude is large through the Fock
     matrix, as in ``run_rimp2``. False reads the integrals alone.
+
+    ``lambda_boys`` (Bohr^2/Ha^2, default 10, local runs only) is the weight
+    of the orbital energies in the occupied localization, as in
+    ``run_rimp2``. 0 is plain Boys.
 
     With an ECP basis set the ECP is applied to the molecule; the amplitude solver
     leaves the core it replaces out of the minimal basis that defines its valence
@@ -10027,12 +10032,13 @@ def run_drpa_scan(
     scf_ri_k_local: float | None = None,
     switch_ratio: float | None = None,
     fock_screen: bool | None = None,
+    lambda_boys: float | None = None,
 ) -> list[dict[str, object]]:
     """The LOCAL (amplitude-threshold) dRPA over a list of eps values, one
     SCF and one localized assembly. Each dict carries "local" and the
     "certificate" `run_drpa(local=..., eps=...)` returns at that point.
 
-    ``switch_ratio``, ``fock_screen``: as in ``run_drpa``.
+    ``switch_ratio``, ``fock_screen``, ``lambda_boys``: as in ``run_drpa``.
 
     With an ECP basis set the ECP is applied to the molecule; the amplitude solver
     leaves the core it replaces out of the minimal basis that defines its valence
@@ -10144,6 +10150,7 @@ def run_linlccd(
     scf_ri_k_local: float | None = None,
     switch_ratio: float | None = None,
     fock_screen: bool | None = None,
+    lambda_boys: float | None = None,
 ) -> dict[str, object]:
     """Linearized ladder CCD, closed-shell RHF or open-shell UHF. variant: "hh" (default),
 
@@ -10156,7 +10163,7 @@ def run_linlccd(
     the exact energy as local["e_corr_exact"]). The dict carries "local" and
     "certificate" (capability "linlccd"; schema of ``RhfResult.certificate``).
 
-    ``switch_ratio``, ``fock_screen``: as in ``run_drpa``.
+    ``switch_ratio``, ``fock_screen``, ``lambda_boys``: as in ``run_drpa``.
 
     An open-shell molecule (multiplicity > 1) runs the spin-blocked RI solver on a UHF
     reference: variant "hh" or "drivers-only" (the two with an independent reference

@@ -59,8 +59,9 @@ use ferric_solve::diis::Diis;
 
 use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT, WEIGHT_FLOOR};
 use crate::lmp2_amplitude::{
-    assemble_basis, assemble_localized, assemble_ragged_direct_aux, checked_vvhv, localized_spaces,
-    AmplitudeLmp2Config, LocalizedProblem, VvHv, FOCK_SCREEN_KAPPA_DEFAULT,
+    assemble_basis, assemble_localized, assemble_ragged_direct_aux, checked_vvhv,
+    localized_spaces_lambda, AmplitudeLmp2Config, LocalizedProblem, VvHv,
+    FOCK_SCREEN_KAPPA_DEFAULT,
 };
 use crate::lmp2_direct::{assemble_ragged_direct_local_screened, DirectConfig, DirectStats};
 use crate::ragged::{
@@ -88,6 +89,10 @@ pub struct AmplitudeDrpaConfig {
     /// with a small integral and a large amplitude stays. `None` reads the
     /// integrals alone. No effect at ε = 0.
     pub fock_screen: Option<f64>,
+    /// λ of the λ-Boys occupied orbitals, as in the local MP2
+    /// ([`AmplitudeLmp2Config::lambda_boys`]) and with its default; 0 is plain
+    /// Boys. No effect at ε = 0.
+    pub lambda_boys: f64,
     /// Number of lowest occupied orbitals excluded from correlation.
     pub frozen_core: usize,
     /// Fixed-point stopping tolerance on ‖R‖/‖B‖ (pattern-projected Riccati
@@ -151,16 +156,18 @@ impl AmplitudeDrpaConfig {
     }
 
     /// The localized-basis assembly configuration of this dRPA run
-    /// ([`AmplitudeLmp2Config::plain_boys`]: plain-Boys occupieds, `eps`,
-    /// `frozen_core` and the 3-index budget from this config, every other
-    /// field at its default). The one derivation every dRPA entry point and
+    /// ([`AmplitudeLmp2Config::family`]: the maps, `eps`, `frozen_core` and the
+    /// 3-index budget from this config, every other field at its default). The one derivation every dRPA entry point and
     /// [`crate::local_operators::LocalOperatorSession`] share. Its
     /// [`AmplitudeLmp2Config::cutoff`] is this run's.
     pub fn assembly_config(&self) -> AmplitudeLmp2Config {
         AmplitudeLmp2Config {
             switch_ratio: self.switch_ratio,
-            fock_screen: self.fock_screen,
-            ..AmplitudeLmp2Config::plain_boys(self.eps, self.frozen_core, self.eri3_budget_bytes)
+            ..AmplitudeLmp2Config::family(
+                (self.eps, self.fock_screen, self.lambda_boys),
+                self.frozen_core,
+                self.eri3_budget_bytes,
+            )
         }
     }
 }
@@ -171,6 +178,7 @@ impl Default for AmplitudeDrpaConfig {
             eps: 1e-4,
             switch_ratio: SWITCH_RATIO_DEFAULT,
             fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
+            lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
             frozen_core: 0,
             fp_rtol: 1e-12,
             fp_max_iter: 500,
@@ -932,7 +940,7 @@ fn riccati_masked_solve(
 
 /// Integral-direct amplitude-threshold dRPA — the direct-path sibling of
 /// [`amplitude_drpa`]: the global (naux, no·nv) B tensor and the N⁵
-/// whitening GEMM are never formed. Builds the shared [`localized_spaces`]
+/// whitening GEMM are never formed. Builds the shared [`localized_spaces_lambda`]
 /// front end, assembles B = 2 (ia|jb) via per-occupied sparse strips
 /// ([`assemble_ragged_direct_local`], scale = 2.0 — the Eq-8 mask acts on
 /// the SCALED integrals exactly as the global-B path), then runs the
@@ -974,9 +982,11 @@ pub fn amplitude_drpa_direct_with_virtuals(
     dcfg: &DirectConfig,
     vvhv: &VvHv,
 ) -> Result<(AmplitudeDrpaResult, DirectStats), FerricError> {
-    let cut = cfg.assembly_config().cutoff();
+    let lcfg = cfg.assembly_config();
+    let cut = lcfg.cutoff();
     cut.validate("amplitude dRPA")?;
-    let spaces = localized_spaces(mol, obs, rhf, cfg.frozen_core, vvhv)?;
+    let lambda = lcfg.lambda_boys_spec();
+    let spaces = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, lambda)?;
     // B = 2 (ia|jb) on per-occupied sparse strips; the eps mask acts on
     // the scaled integrals inside the assembly, exactly as the global path
     let (rg, _n_gated, dstats) = assemble_ragged_direct_local_screened(

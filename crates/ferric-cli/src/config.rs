@@ -1770,7 +1770,7 @@ pub struct LocalCfg {
     /// `virtual_space = "local"` only: Boys pair-screen threshold. Default
     /// 1e-8; 0 rotates every pair.
     pub virtual_boys_tau: Option<f64>,
-    /// `kind = "rimp2"` / `"att-rimp2"` / `"opmp3"` only: λ (Bohr²/Ha²) of the λ-Boys
+    /// Every local kind: λ (Bohr²/Ha²) of the λ-Boys
     /// occupied localization (finite, >= 0). Default
     /// [`ferric_mo::boys::LAMBDA_BOYS_DEFAULT`]; 0 = plain Boys.
     pub lambda_boys: Option<f64>,
@@ -1897,8 +1897,7 @@ pub struct LocalModel {
     pub direct: Option<LocalDirectKnobs>,
     /// `[local] virtual_space` with its thresholds (default dense).
     pub virtual_space: ferric_mp2::vvhv_local::VirtualSpace,
-    /// `[local] lambda_boys`, default applied (local MP2 only; the dRPA and
-    /// LinLCCD paths refuse the key and localize with plain Boys).
+    /// `[local] lambda_boys`, default applied. Every local kind reads it.
     pub lambda_boys: f64,
     /// `[local] fock_screen`: the Fock-propagated mask screen's κ, on both
     /// the in-core and the integral-direct path. `Some(
@@ -5991,7 +5990,7 @@ impl Config {
     /// refused by the key that asks for it (`ferric_rpa::rs_mp2_rpa_local`):
     /// the terf split (the signed long-range factor has no path under
     /// masking), so `attenuator`, `r0`, `r0_sweep` and `terf_omega`, and a
-    /// canonical reference. `integral_direct`, `virtual_space`, `lambda_boys`
+    /// canonical reference. `integral_direct`, `virtual_space`
     /// and `eps_sweep` are refused by the shared rules above
     /// and below; open shell by the closed-shell rule at the end of
     /// [`Config::validate_local`].
@@ -6052,7 +6051,7 @@ impl Config {
                 const MAPS: &str = "\"rimp2\", \"att-rimp2\" or \"opmp3\"";
                 // (key set?, key, what it selects, what the other kinds do
                 // instead, the kinds it applies to)
-                let mp2_only: [(bool, &str, &str, &str, &str); 5] = [
+                let mp2_only: [(bool, &str, &str, &str, &str); 4] = [
                     (
                         l.integral_direct.is_some(),
                         "integral_direct",
@@ -6080,13 +6079,6 @@ impl Config {
                         "virtual_space",
                         "selects the VV-HV build of the local MP2",
                         ", which always uses the dense build",
-                        MAPS,
-                    ),
-                    (
-                        l.lambda_boys.is_some() && !maps_kind,
-                        "lambda_boys",
-                        "sets the λ-Boys occupied localization of the local MP2",
-                        ", which localizes with plain Boys",
                         MAPS,
                     ),
                 ];
@@ -8608,6 +8600,7 @@ mod compat_guard_tests {
         )
         .unwrap();
         run("", "eps = 1e-4\ncg_energy_target = \"strict\"\n").unwrap();
+        run("", "eps = 1e-4\nlambda_boys = 0.5\n").unwrap();
         let e = run("", "").unwrap_err();
         assert!(e.contains("requires eps"), "{e}");
         for (mp2, local, key) in [
@@ -8621,7 +8614,6 @@ mod compat_guard_tests {
                 "eps = 1e-4\nvirtual_space = \"local\"\n",
                 "virtual_space",
             ),
-            ("", "eps = 1e-4\nlambda_boys = 0.5\n", "lambda_boys"),
             ("", "eps_sweep = [1e-3, 1e-4]\n", "eps_sweep"),
             ("", "eps = 1e-4\nreference = true\n", "reference"),
             (
@@ -8701,11 +8693,10 @@ mod compat_guard_tests {
         assert!(cfg("drpa", "energy", "").mp2.set_keys().is_empty());
     }
 
-    /// `[local] lambda_boys`: default 10 for local MP2, 0 accepted (plain
-    /// Boys), negative / non-finite refused, refused under scheme = "none"
-    /// and on the kinds that localize with plain Boys (drpa, linlccd).
+    /// `[local] lambda_boys`: default 10 on every local kind, 0 accepted (plain
+    /// Boys), negative / non-finite refused, refused under scheme = "none".
     #[test]
-    fn local_lambda_boys_is_strict_and_mp2_only() {
+    fn local_lambda_boys_is_strict_and_read_by_every_local_kind() {
         let at = "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n";
         let model =
             |kind: &str, extra: &str| cfg(kind, "energy", &format!("{at}{extra}")).local_model();
@@ -8737,10 +8728,11 @@ mod compat_guard_tests {
         let ok = |kind: &str| {
             cfg(kind, "energy", &format!("{at}lambda_boys = 10.0\n")).validate_task_compat()
         };
-        assert_eq!(ok("rimp2"), Ok(()));
-        for kind in ["drpa", "linlccd"] {
-            let e = ok(kind).expect_err(kind);
-            assert!(e.contains("lambda_boys") && e.contains("plain Boys"), "{e}");
+        for kind in ["rimp2", "opmp3", "drpa", "linlccd", "rs-mp2-rpa"] {
+            assert_eq!(ok(kind), Ok(()), "{kind}");
+            let default = lam(model(kind, ""));
+            assert_eq!(default, ferric_mo::boys::LAMBDA_BOYS_DEFAULT, "{kind}");
+            assert_eq!(lam(model(kind, "lambda_boys = 0.0\n")), 0.0, "{kind}");
         }
     }
 

@@ -277,8 +277,8 @@ pub struct AmplitudeLmp2Config {
     /// [`ferric_mo::boys::lambda_boys_localize_checked`]): Boys plus
     /// `λ Σ_i F_ii²`, started from the converged Boys orbitals. `0.0` is
     /// plain Boys, bit for bit. Default [`ferric_mo::boys::LAMBDA_BOYS_DEFAULT`]
-    /// for local MP2; the dRPA / LinLCCD / rCCD drivers build this struct
-    /// with [`AmplitudeLmp2Config::plain_boys`] (`0.0`). Invisible at ε = 0 (the energy is invariant under
+    /// for local MP2, dRPA and LinLCCD; the rCCD family, which runs at ε = 0,
+    /// uses `0.0` ([`AmplitudeLmp2Config::plain_boys`]). Invisible at ε = 0 (the energy is invariant under
     /// occupied rotations); at finite ε it changes the mask.
     pub lambda_boys: f64,
     /// How the λ-Boys optimiser runs (Jacobi sweeps, then Newton;
@@ -406,19 +406,30 @@ impl AmplitudeLmp2Config {
         }
     }
 
-    /// The assembly configuration of the NON-MP2 members of the family
-    /// (dRPA, LinLCCD, rCCD): `eps`, `frozen_core` and the 3-index budget
-    /// from the caller, plain Boys occupieds (λ =
-    /// [`ferric_mo::boys::LAMBDA_BOYS_PLAIN`]; λ-Boys is the local-MP2 default
-    /// only), every other field at its default.
-    pub fn plain_boys(eps: f64, frozen_core: usize, eri3_budget_bytes: Option<usize>) -> Self {
+    /// The assembly configuration of the local dRPA and LinLCCD: threshold,
+    /// Fock-screen κ and λ-Boys weight, the frozen core and the 3-index budget
+    /// from the caller, every other field at its default.
+    pub fn family(
+        (eps, fock_screen, lambda_boys): (f64, Option<f64>, f64),
+        frozen_core: usize,
+        eri3_budget_bytes: Option<usize>,
+    ) -> Self {
         Self {
             eps,
             frozen_core,
             eri3_budget_bytes,
-            lambda_boys: ferric_mo::boys::LAMBDA_BOYS_PLAIN,
+            fock_screen,
+            lambda_boys,
             ..Default::default()
         }
+    }
+
+    /// [`Self::family`] for the rCCD family, which runs at ε = 0 only: plain
+    /// Boys occupieds (λ = [`ferric_mo::boys::LAMBDA_BOYS_PLAIN`]) and no
+    /// screen.
+    pub fn plain_boys(eps: f64, frozen_core: usize, eri3_budget_bytes: Option<usize>) -> Self {
+        let maps = (eps, None, ferric_mo::boys::LAMBDA_BOYS_PLAIN);
+        Self::family(maps, frozen_core, eri3_budget_bytes)
     }
 }
 

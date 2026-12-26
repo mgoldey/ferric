@@ -4384,6 +4384,7 @@ fn run_rs_mp2_rpa(
                 eps: m.eps[0],
                 switch_ratio: m.switch_ratio,
                 fock_screen: m.fock_screen,
+                lambda_boys: m.lambda_boys,
                 cg_energy_target: m.cg_energy_target,
             };
             let mut rs = ferric_rpa::rs_mp2_rpa_local::rs_mp2_lr_rpa_local_on(
@@ -5571,6 +5572,7 @@ fn local_linlccd(
             eps,
             switch_ratio: m.switch_ratio,
             fock_screen: m.fock_screen,
+            lambda_boys: m.lambda_boys,
             frozen_core: cc.frozen_core,
             eri3_budget_bytes: cc.memory_budget_bytes,
             ..Default::default()
@@ -5980,6 +5982,7 @@ fn run_drpa(
         eps: points[0],
         switch_ratio: model.switch_ratio,
         fock_screen: model.fock_screen,
+        lambda_boys: model.lambda_boys,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         eri3_budget_bytes: budget_bytes,
         compute_reference: model.reference,
@@ -10538,7 +10541,7 @@ mod local_printout_tests {
         assert_eq!(model_label("dRPA", None), "dRPA (exact)");
         let l = LocalPrint {
             eps: 1e-4,
-            switch_ratio: 3.0,
+            switch_ratio: ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT,
             keep_fraction: 0.023,
             integral_direct: false,
         };

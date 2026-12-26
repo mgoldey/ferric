@@ -55,15 +55,17 @@ fn local_family_energies_are_bit_identical_to_the_recorded_base() {
         &RhfConfig::default().with_energy_conv(1e-10),
     )
     .unwrap();
-    // recorded with the sharp mask on the integrals alone
+    // recorded with the sharp mask on the integrals alone and plain Boys orbitals
     let lcfg = AmplitudeLinLccdConfig {
         switch_ratio: 1.0,
         fock_screen: None,
+        lambda_boys: 0.0,
         ..Default::default()
     };
     let rcfg = AmplitudeDrpaConfig {
         switch_ratio: 1.0,
         fock_screen: None,
+        lambda_boys: 0.0,
         ..Default::default()
     };
     let dcfg = DirectConfig::default();

@@ -12877,6 +12877,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "fock_screen"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "lambda_boys"
    }
   ],
   "run_drpa_distributed": [
@@ -13203,6 +13208,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "fock_screen"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "lambda_boys"
    }
   ],
   "run_eom_ccsd": [
@@ -14335,6 +14345,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "fock_screen"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "lambda_boys"
    }
   ],
   "run_mp2_gamma": [
