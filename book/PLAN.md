@@ -399,6 +399,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `shared-intermediates` | Shared intermediates across the two kernels | P derivation §19; code comments | `ferric-mo/src/intermediates.rs::compute_rpa_intermediates, ferric-mp2/src/rimp2.rs::spin_components_from_b_ov`, `ferric-rpa/src/rs_mp2_rpa.rs::second_intermediate_bov_bytes` | edit |
 | `measurements` | What was measured, and what does not work | P paper "Results", P derivation §18, §20; D 7.2 | none | gap |
 | `matched-local` | A local form with matched subtraction | S `rs_mp2_rpa_matched_local_sympy.py`; R rs-mp2-rpa-matched-local | `ferric-mp2/src/local_pairs.rs::{PairSystem,solve}` | edit |
+| `small-set` | A smaller fitting set for the long range | S `rs_mp2_rpa_small_set_sympy.py`; R rs-mp2-rpa-small-set | `ferric-core/src/basis/shell_choice.rs::choose`, `ferric-integrals/src/long_range_aux.rs::long_range_auxiliary`, `ferric-mo/src/metric_factor.rs::CrossDressing` | edit |
 
 ### Part XV. Interfaces
 
@@ -474,13 +475,13 @@ registry row and are the largest block of `gap` sections.
 | XI. Environment | 5 | 4 | 0 | 0 | 9 |
 | XII. Periodic systems | 6 | 4 | 0 | 0 | 10 |
 | XIII. Dispersion | 2 | 1 | 0 | 0 | 3 |
-| XIV. Capstone | 1 | 3 | 4 | 0 | 8 |
+| XIV. Capstone | 1 | 4 | 4 | 0 | 9 |
 | XV. Interfaces | 1 | 5 | 1 | 0 | 7 |
 | XVI. Dynamics | 0 | 1 | 0 | 0 | 1 |
 | Appendices | 4 | 0 | 0 | 0 | 4 |
-| **Total** | **104** | **60** | **7** | **9** | **180** |
+| **Total** | **104** | **61** | **7** | **9** | **181** |
 
-180 sections: 58% `ready`, 33% `edit`, 4% `gap` and 5% `verify`.
+181 sections: 57% `ready`, 34% `edit`, 4% `gap` and 5% `verify`.
 <!-- status-table:end -->
 
 ## 5. Gaps, ranked by how much rests on them

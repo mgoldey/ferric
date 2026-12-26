@@ -387,6 +387,66 @@ points. Python takes lists: `run_rs_mp2_rpa(..., omega_ang=[0.2, 0.42, 0.673],
 formulation=["delta-lr", "coupled-rings"])` returns a list of results,
 ω-major.
 
+**Fewer fitting functions for the long range.** `[mp2] lr_aux_threshold = 1e-2`
+(Python `lr_aux_threshold=1e-2`) computes the long-range dRPA and the
+second-order term subtracted from it in part of the fitting set. The long-range
+interaction is smooth, so it hardly acts on tight functions and on high angular
+momenta. The Coulomb and short-range MP2 keep the full set. The key is off unless set.
+It works with the lr-rings form (`formulation = "delta-lr"`), closed and open
+shell, erf and terf, and in scans. The mixed-rings form (`"coupled-rings"`) and
+`[local]` refuse it.
+
+Functions kept per atom, and the errors against the full set (24.7 functions per
+atom), for dodecane, C₁₂H₂₆, in def2-SVP with def2-svp-rifit and a frozen core.
+These are total energies of one molecule, without counterpoise correction:
+
+| Split | `lr_aux_threshold` | Functions per atom | Error of the energy, µEh | Error of the long-range dRPA alone, µEh |
+|---|---|---|---|---|
+| erf, ω = 0.42 Å⁻¹ (default) | 1e-2 | 5.6 | −0.01 | +0.20 |
+| erf, ω = 0.42 Å⁻¹ (default) | 1e-3 | 6.6 | −0.01 | +0.09 |
+| terf, r0 = 1.6828 Å (default) | 1e-2 | 5.6 | +0.01 | −0.33 |
+| terf, r0 = 1.6828 Å (default) | 1e-3 | 6.6 | +0.02 | −0.36 |
+| erf, ω = 0.673 Å⁻¹ | 3e-2 | 5.6 | −9.96 | +85.45 |
+| erf, ω = 0.673 Å⁻¹ | 1e-2 | 6.6 | −2.75 | +26.68 |
+| erf, ω = 0.673 Å⁻¹ | 3e-3 | 12.5 | −0.02 | +0.30 |
+| terf, r0 = 0.73 Å | 3e-2 | 10.9 | +7.11 | −43.09 |
+| terf, r0 = 0.73 Å | 1e-2 | 14.7 | +0.47 | −1.01 |
+| terf, r0 = 0.73 Å | 3e-3 | 16.8 | +0.24 | −1.11 |
+
+The last column is the error of a number that has nothing to cancel it: the
+printed long-range dRPA, and the split form (SR-MP2 plus long-range dRPA), which
+the output prints as `E_corr naive (A)`. Use a smaller threshold if you read those.
+
+For the counterpoise-corrected interaction energies of the ammonia, water,
+methane and ethene dimers (aug-cc-pVDZ with aug-cc-pvdz-rifit, 33 to 39
+functions per atom in the full set) the errors at 1e-2 are:
+
+| Split | Functions per atom | Largest error of the energy, kcal/mol | Largest error of the long-range dRPA alone, kcal/mol |
+|---|---|---|---|
+| the default erf or terf split | about 10 | below 0.00001 | 0.00002 |
+| erf, ω = 0.673 Å⁻¹ | 13 to 15 | 0.00001 | 0.00004 |
+| terf, r0 = 0.73 Å | 19 to 20 | 0.00002 | 0.00007 |
+
+So 1e-2 serves the default splits and the shorter ones above. The work of the
+frequency loop falls with the square of the number of functions.
+
+The two long-range terms are wrong in nearly the same way, so most of the error
+cancels in the energy. The output, the run log and the certificate say how many
+functions were kept; `result.long_range_ri` does in Python, and
+`BasisSet.long_range_aux` returns the set. The set is chosen per element from
+the fitting set, ω (or r0) and the threshold, never from the geometry. So the
+energy does not depend on the orientation, and the set makes no step along a
+path. The fit drops near-null combinations of functions, with or without this
+key; where one enters or leaves along a path the energy steps, by at most
+2e-12 Eh in the cases measured (H₂, a row of eight H₂, water dimer, benzene;
+aug-cc-pVDZ). The set does change with ω or r0, and a fine scan over them can
+have a small step where a shell enters.
+With terf the long range is fitted in the erf metric of the same ω. As the
+threshold falls the energy then approaches that fit, not the Coulomb-minus-terfc
+fit of a run without the key; the two differ by the incompleteness of the
+fitting set. The derivation is in
+`book/src/26-rs-mp2-rpa/09-small-set.md`.
+
 **Accuracy.** Smoke. The ω→0 and ω→∞ limits reduce exactly to MP2 and to
 MP2 + dRPA; numbers at production ω are not established on new systems.
 

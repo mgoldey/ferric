@@ -25,4 +25,5 @@ The derivations, proofs and measurements for `ferric-mo` are in the ferric book 
 | Range-separated hybrids | `rsh` | [`book/src/19-tddft/04-rsh.md`](../../book/src/19-tddft/04-rsh.md) | — | — |
 | The two formulations in the code | `two-formulations` | [`book/src/26-rs-mp2-rpa/04-two-formulations.md`](../../book/src/26-rs-mp2-rpa/04-two-formulations.md) | — | — |
 | Shared intermediates across the two kernels | `shared-intermediates` | [`book/src/26-rs-mp2-rpa/06-shared-intermediates.md`](../../book/src/26-rs-mp2-rpa/06-shared-intermediates.md) | — | — |
+| A smaller fitting set for the long range | `small-set` | [`book/src/26-rs-mp2-rpa/09-small-set.md`](../../book/src/26-rs-mp2-rpa/09-small-set.md) | `scripts/rs_mp2_rpa_small_set_sympy.py` | `rsrpa.small-set.terf-fit` |
 | Notation and conventions | `notation` | [`book/src/00-notation.md`](../../book/src/00-notation.md) | — | — |
