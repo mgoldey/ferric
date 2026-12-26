@@ -238,7 +238,7 @@ for (p, pb) in rg.pairs.iter().enumerate() {
 The loop stops at
 $\lVert\mathbf R\rVert/\lVert\mathbf K\rVert < \max(10^{-12}, c\,\varepsilon)$,
 with $\varepsilon$ the amplitude threshold of section @sec:local-drpa and
-$c$ = `eps_rtol_factor` (0.1 from the CLI and Python, off in the library).
+$c$ = `eps_rtol_factor` (0.03 from the CLI and Python, off in the library).
 At $\varepsilon = 0$, the exact method, that is $10^{-12}$. The loop
 returns an error after 500 iterations. The energy is invariant under
 orthogonal rotations within the occupied and within the virtual space, which

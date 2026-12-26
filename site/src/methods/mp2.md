@@ -761,7 +761,7 @@ Atom-group block-sparse products replace each dense global step:
 - domain-local solves for the projected minimal functions;
 - the occupied projector from the block-sparse density;
 - a purified spectral projector for the valence space;
-- heap-ordered pivoted Cholesky and Newton-Schulz Löwdin;
+- Newton-Schulz Löwdin, and a heap-ordered pivoted Cholesky for the valence start;
 - per-atom Fock blocks and screened Boys;
 - a final re-projection and re-orthonormalization.
 
@@ -784,7 +784,7 @@ basis, the local build reproduces the dense build. The dense valence start is
 a library-only option; the CLI and Python always use the local start. Measured on
 water, C4 and C8 (6-31G):
 
-- the same hard-virtual pivot sequence;
+- the same hard virtuals;
 - columns within 1e-12;
 - energies within 1e-14 at `eps` 0 and 1e-4.
 

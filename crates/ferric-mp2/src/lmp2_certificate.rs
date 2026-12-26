@@ -43,24 +43,24 @@ pub const DIFFUSE_EXPONENT_MIN: f64 = 0.08;
 /// The measured C4/cc-pVDZ recovery of the canonical DF-MP2 correlation
 /// energy (all electrons, in core, the defaults: λ-Boys λ = 10 and the
 /// Fock-propagated screen κ = 1), as (ε, percent as recorded; measured
-/// 2026-11-18). The integral-direct path at its default maps agrees to
-/// 0.0007 points. Without the screen the in-core path recorded 99.992 /
+/// 2026-12-25). The integral-direct path at its default maps agrees to
+/// 0.0002 points. Without the screen (2026-11-18) the in-core path recorded 99.992 /
 /// 99.735 / 95.20, and with plain Boys too 99.980 / 99.671 / 94.99.
 pub const MEASURED_RECOVERY_C4: [(f64, &str); 3] =
-    [(1e-5, "99.99903"), (1e-4, "99.8930"), (1e-3, "96.5805")];
+    [(1e-5, "99.99896"), (1e-4, "99.8919"), (1e-3, "96.6138")];
 
 /// The measured C8 recovery at ε = 1e-3 (the size trend: it LOSES more
 /// than C4 at the same ε), as (ε, percent as recorded). In core, λ = 10,
 /// Fock screen κ = 1; without the screen 94.00, with plain Boys too 93.81.
-pub const MEASURED_RECOVERY_C8: (f64, &str) = (1e-3, "95.57");
+pub const MEASURED_RECOVERY_C8: (f64, &str) = (1e-3, "95.60");
 
 /// Log-log slope of the C4 lost fraction per decade of ε, from
-/// [`MEASURED_RECOVERY_C4`]: 0.00097% -> 0.1070% -> 3.4195% lost gives
-/// 2.04 and 1.50, i.e. ~1.8 (superlinear; without the Fock screen 1.52 and
+/// [`MEASURED_RECOVERY_C4`]: 0.00104% -> 0.1081% -> 3.3862% lost gives
+/// 2.02 and 1.50, i.e. ~1.8 (superlinear; without the Fock screen 1.52 and
 /// 1.26, with plain Boys too 1.22 and 1.18). The screen removes more of the
 /// small-ε error, so the slope steepens. The 1.2-1.8 range sometimes quoted
 /// is the octane local-dRPA record, not MP2.
-pub const MEASURED_SLOPE_C4: &str = "~1.8 (2.04, 1.50)";
+pub const MEASURED_SLOPE_C4: &str = "~1.8 (2.02, 1.50)";
 
 /// The integral-direct locality maps of a run.
 #[derive(Debug, Clone, PartialEq)]
@@ -645,11 +645,11 @@ mod tests {
         assert!(eps_trust(0.0, true).contains("exact"));
         let t = eps_trust(1e-4, true);
         assert!(
-            t.contains("99.8930% at 1e-4") && t.contains("inside"),
+            t.contains("99.8919% at 1e-4") && t.contains("inside"),
             "{t}"
         );
         assert!(
-            t.contains("slope ~1.8") && t.contains("95.57% at 1e-3"),
+            t.contains("slope ~1.8") && t.contains("95.60% at 1e-3"),
             "{t}"
         );
         assert!(!t.contains("1.2-1.8") && !t.contains("CAVEAT"), "{t}");
@@ -669,10 +669,10 @@ mod tests {
         let s1 = (lost[1] / lost[0]).log10();
         let s2 = (lost[2] / lost[1]).log10();
         assert!(
-            (s1 - 2.04).abs() < 0.01 && (s2 - 1.50).abs() < 0.01,
+            (s1 - 2.02).abs() < 0.01 && (s2 - 1.50).abs() < 0.01,
             "{s1} {s2}"
         );
-        assert!(MEASURED_SLOPE_C4.contains("2.04") && MEASURED_SLOPE_C4.contains("1.50"));
+        assert!(MEASURED_SLOPE_C4.contains("2.02") && MEASURED_SLOPE_C4.contains("1.50"));
     }
 
     fn cert(eps: f64) -> Lmp2Certificate {

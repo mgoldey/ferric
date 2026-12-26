@@ -256,7 +256,7 @@ fn drpa_lib_cfg(
         frozen_core: 1,
         compute_reference,
         diis: Some(8),
-        eps_rtol_factor: Some(0.1),
+        eps_rtol_factor: Some(ferric_mp2::drpa_amplitude::ACCELERATED_EPS_RTOL_FACTOR),
         ..Default::default()
     }
 }

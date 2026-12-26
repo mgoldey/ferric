@@ -1857,6 +1857,7 @@
         "scripts/lmp2_attenuated_pair_skip_sympy.py",
         "scripts/lmp2_lambda_boys_sympy.py",
         "scripts/lmp2_mask_certificate_sympy.py",
+        "scripts/lmp2_hard_virtuals_sympy.py",
         "scripts/lmp2_fock_screen_sympy.py",
         "scripts/lmp2_hylleraas_vs_wshg23_sympy.py",
         "scripts/local_mp2_fit_pno_sympy.py",

@@ -375,41 +375,95 @@ closed subshells are left out of the minimal basis of that element
 28-electron ECP then has $14 - 13 = 1$ valence virtual, the σ*, where the
 all-electron minimal basis would give $28 - 13 = 15$.
 
-**Hard virtuals.** The remaining
-$n_{\mathrm{AO}} - n_{\mathrm{occ}} - n_{\mathrm{val}}$ virtuals carry
-polarization and diffuse character. Each one is grown from one atomic
-orbital, so it starts on one atom:
+### The hard virtuals {#amplitude-lmp2-hard-virtuals}
 
-1. Take every unit AO vector and project out the occupied and valence
-   parts, $X = 1 - P_{\mathrm{occ+val}}$. Drop the columns whose squared
-   norm in the $S$ metric is at most $10^{-8}$, and normalize the rest.
-2. Weight each candidate $k$ by $w_k = 1/\sigma_k^2$, where
-   $\sigma_k^2 = \langle r^2\rangle_k - \lvert\langle\mathbf r\rangle_k\rvert^2$
-   is its spatial variance (floored at $10^{-6}$), and form the weighted
-   overlap $w_rw_c\,S^X_{rc}/w_{\max}^2$.
-3. Choose $n_{\mathrm{h}}$ candidates by pivoted Cholesky on that matrix.
-   The first pivot is the largest diagonal, which is the most compact
-   candidate. Each later pivot is the candidate with the largest weighted
-   norm left after the chosen ones are projected out, so the selection
-   favours compact functions that add a new direction.
-4. Löwdin-orthonormalize the chosen candidates.
-5. Pseudo-canonicalize per atom: for each atom $A$, diagonalize the Fock
-   block $C_{h,A}^{\mathsf T}FC_{h,A}$ of the hard virtuals grown from $A$'s
-   AOs and rotate them among themselves. A rotation inside one atom's set
+The remaining
+$n_{\mathrm{AO}} - n_{\mathrm{occ}} - n_{\mathrm{val}}$ virtuals carry
+polarization and diffuse character. Each one starts on one atom:
+
+1. For each atom $A$, take the part of its own basis orthogonal to its own
+   minimal functions. With $S_{AA}$ and $S_{x,AA}$ the blocks of $S$ and $S_x$
+   on that atom, it is
+
+   $$ Z_A = S_{AA}^{-1/2}\,U_A, \qquad U_A^{\mathsf T}\,S_{AA}^{-1/2}S_{x,AA} = 0, \qquad U_A^{\mathsf T}U_A = 1 . \label{eq:amplitude-lmp2-hard} $$
+
+   It has $n_{\mathrm{AO},A} - n_{\mathrm{min},A}$ columns, so the atoms
+   together give exactly $n_{\mathrm h}$
+   (`ferric-mp2/src/lmp2_amplitude.rs::atom_complement`).
+2. Project out the occupied and valence parts: $Y = (1 - P_{\mathrm{occ+val}})Z$.
+3. Löwdin-orthonormalize: $C_h = Y(Y^{\mathsf T}SY)^{-1/2}$.
+4. Pseudo-canonicalize per atom: for each atom $A$, diagonalize the Fock
+   block $C_{h,A}^{\mathsf T}FC_{h,A}$ of the hard virtuals that started on $A$
+   and rotate them among themselves. A rotation inside one atom's set
    cannot move a function onto another atom, which a full
    semicanonicalization would do.
 
-This selection differs from the paper, which orthogonalizes the full
+Nothing is ranked, so the hard virtuals follow the atoms continuously. $U_A$ is
+fixed only up to a rotation of its columns. Steps 3 and 4 do not see it: if $Y$
+becomes $YQ$ with $Q$ orthogonal and block-diagonal by atom, $C_h$ becomes
+$C_hQ$, and the diagonalization returns the same orbitals. That holds only
+without a normalization of the columns of $Y$ between steps 2 and 3. It also
+makes the truncated energy independent of the axes.
+
+An atom whose Fock block has two equal eigenvalues, such as the nitrogen of
+ammonia at its symmetric geometry, leaves the rotation of that pair open, and
+the energy at $\varepsilon > 0$ depends on it.
+
+> **Verified equation @eq:amplitude-lmp2-hard** · hard virtuals without a ranking
+>
+> On a model of three atoms: the projected complements and the occupied and
+> valence orbitals span the whole space; another basis of each complement gives
+> the same hard virtuals; and across a geometry where a pivoted choice of basis
+> functions changes, the locality of these hard virtuals does not step while that
+> of the pivoted ones does. The rotation property of the Löwdin step is checked
+> in symbols.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_hard_virtuals_sympy.py`, claims 1 to 4 |
+> | Negative control | the runner leaves out one function (claim 2), normalizes the projected columns (claim 3) and puts the pivoted choice in place of the complement (claim 4) |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/lmp2_amplitude.rs::{atom_complement,build_vvhv}` |
+> | Code test | `hard_virtuals_do_not_jump_as_a_bond_stretches` in `crates/ferric-mp2/src/hard_set_tests.rs` |
+>
+> <!-- verified: id=lmp2.hard-virtuals; script=scripts/lmp2_hard_virtuals_sympy.py; claim=4; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_amplitude.rs::{atom_complement,build_vvhv}; rust_test=ferric-mp2/src/hard_set_tests.rs::hard_virtuals_do_not_jump_as_a_bond_stretches; registry=local-mp2 -->
+
+Two cases take a pivoted choice of AOs instead, which can change along a path:
+a molecule whose SCF dropped linearly dependent functions, where the count of
+hard virtuals itself depends on the geometry, and an element whose basis does not
+represent its STO-3G functions (smallest singular value of
+$S_{AA}^{-1/2}S_{x,AA}$ under $10^{-3}$). The candidates are the AOs with the
+occupied and valence parts projected out, normalized, without those whose squared
+norm is at most $10^{-8}$. Each is weighted by the inverse of its spatial
+variance, and a pivoted Cholesky decomposition of the weighted overlap picks
+$n_{\mathrm h}$ of them. The periodic Gamma-point code
+(`ferric-pbc/src/lmp2.rs`) always works this way.
+
+Measured with both sets (2026-12-25, sharp mask, all electrons, mean spread
+$\langle r^2\rangle - \lvert\langle\mathbf r\rangle\rvert^2$ of the hard
+virtuals, error against $\varepsilon = 0$):
+
+| System | Mean spread (Bohr²), pivoted / complement | Error at $10^{-4}$ (Ha) | Kept at $10^{-4}$ |
+|---|---|---|---|
+| n-butane, 6-31G | 7.17 / 7.07 | $1.79$ / $1.84\times10^{-4}$ | 38.5% / 37.9% |
+| n-butane, cc-pVDZ | 5.09 / 4.94 | $6.42$ / $6.48\times10^{-4}$ | 25.1% / 24.5% |
+| n-octane, cc-pVDZ | 5.26 / 5.09 | $2.71$ / $2.69\times10^{-3}$ | 5.08% / 4.97% |
+| water, aug-cc-pVDZ | 10.55 / 10.53 | $2.5$ / $7.4\times10^{-7}$ | 72.3% / 72.5% |
+| n-butane, aug-cc-pVDZ | 17.43 / 15.68 | $2.02$ / $2.09\times10^{-3}$ | 17.2% / 16.9% |
+
+The construction differs from the paper, which orthogonalizes the full
 redundant candidate set with a weighted symmetric orthogonalization. The
 $n_{\mathrm{val}} + n_{\mathrm{h}}$ functions are orthonormal, orthogonal to
 the occupied space and $n_{\mathrm{AO}} - n_{\mathrm{occ}}$ in number, so
-they span the whole virtual space whichever candidates are chosen. The
-$\varepsilon = 0$ energy is therefore invariant to the selection, and only
+they span the whole virtual space whichever hard set is used. The
+$\varepsilon = 0$ energy is therefore invariant to the choice, and only
 the compactness of the pair domains depends on it. The anchor test of
 @sec:amplitude-lmp2-numerical-anchors checks the spanning: dropping one hard virtual breaks the
 $\varepsilon = 0$ agreement (`mutated_virtual_space_fails_the_anchor`).
 
-**The opt-in local build.** `ferric-mp2/src/lmp2_amplitude.rs::build_vvhv`
+### The opt-in local build
+
+`ferric-mp2/src/lmp2_amplitude.rs::build_vvhv`
 is $O(N^3)$: a global solve for $T$, a dense occupied projector, global
 eigensolves and an all-pairs Boys sweep. `[local] virtual_space = "local"`
 (Python `virtual_space="local"`; kinds `rimp2`, `att-rimp2` and `opmp3`)
@@ -420,13 +474,13 @@ atom-group block-sparse one. Four thresholds control it:
 | Key | Default | Trivial limit | Steps it truncates |
 |---|---|---|---|
 | `virtual_tau` | $10^{-9}$ | 0 | span-critical blocks: the occupied projector, the Newton–Schulz Löwdin steps, the final guard |
-| `virtual_tau_loose` | $10^{-6}$ | 0 | basis-choice blocks: the projected minimal functions, the valence projector, the pivot Gram and Cholesky rows |
+| `virtual_tau_loose` | $10^{-6}$ | 0 | basis-choice blocks: the projected minimal functions, the valence projector, and the pivot Gram and Cholesky rows where the hard set is pivoted |
 | `virtual_solve_radius` | 30 Bohr | larger than the molecule (one global solve) | the domain-local solves for $T$ |
 | `virtual_boys_tau` | $10^{-8}$ | 0 | Boys rotations of pairs whose dipole coupling is below the threshold times their distance |
 
 With every threshold at its trivial limit and the dense build's valence
 starting basis (`ferric-mp2/src/vvhv_local.rs::LocalVvhvConfig`, `trivial`),
-the local build reproduces the dense one: the same hard-virtual pivots,
+the local build reproduces the dense one: the same
 hard columns and valence span to $10^{-10}$, and the energy to $10^{-10}$
 Ha at $\varepsilon = 0$ and $10^{-4}$ on water, n-butane and n-octane
 (`ferric-mp2/src/vvhv_local_anchor.rs::local_vvhv_trivial_limit_reproduces_build_vvhv_columns_and_energies`,

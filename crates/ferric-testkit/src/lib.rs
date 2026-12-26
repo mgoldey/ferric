@@ -33,6 +33,7 @@
 //!   are used on.
 //! * [`mpi_budget`]: the budgets the MPI ranks of a node plan with add up to
 //!   the node's.
+//! * [`scan`]: fine distance scans that show whether an energy steps.
 //! * [`tiers`]: a result is bitwise the same with its tensors in memory, on
 //!   scratch disk and recomputed, and the stores really moved.
 
@@ -46,4 +47,5 @@ pub mod paths;
 pub mod pool;
 pub mod reference;
 pub mod rounding;
+pub mod scan;
 pub mod tiers;

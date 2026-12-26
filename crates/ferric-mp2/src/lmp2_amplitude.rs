@@ -964,6 +964,7 @@ fn check_ecp_applied(mol: &Molecule, obs_bs: &BasisSet) -> Result<(), FerricErro
 /// overlap — ferric has no cross-basis 1e path, and per-atom shell order
 /// follows the merged `Vec<Shell>` order (basis_bridge walks
 /// `bs.for_element` per atom), so membership is reconstructible exactly.
+#[cfg(test)]
 fn cross_overlap_with_minimal(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -1087,12 +1088,78 @@ fn build_vvhv_with(
     f_ao: &Array2<f64>,
     solve: SpdSolve,
 ) -> Result<VvHv, FerricError> {
-    build_vvhv_traced(mol, obs, obs_bs, rhf, f_ao, solve).map(|(v, _)| v)
+    build_vvhv_traced(mol, obs, obs_bs, rhf, f_ao, solve, HardSet::AtomComplement).map(|(v, _)| v)
 }
 
-/// [`build_vvhv_with`] that also returns the AO index of every selected
-/// hard-virtual candidate, in pivot order (the hard-virtual SUBSET, which
-/// tests compare across solvers).
+/// Which vectors, projected out of the occupied and valence virtual space and
+/// orthonormalized, become the hard virtuals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HardSet {
+    /// [`atom_complement`]: fixed per element and basis, so the hard virtuals
+    /// follow the atoms without a step.
+    AtomComplement,
+    /// Projected AOs picked by a spread-weighted pivoted Cholesky. Two of them
+    /// can change rank along a path, and the hard virtuals then jump. Used
+    /// where the complement does not exist: the SCF dropped linearly dependent
+    /// functions, or [`atom_complement`] returned `None`.
+    PivotedAos,
+}
+
+/// Smallest singular value of an atom's minimal functions in its own basis
+/// (1 = represented exactly) at which [`atom_complement`] removes them.
+const ATOM_MINIMAL_MIN: f64 = 1e-3;
+
+/// For every atom, the part of its own basis orthogonal to its own minimal
+/// functions, as columns in the AO basis (orthonormal within the atom), with
+/// the atom of every column.
+///
+/// `s` is the AO overlap, `s_x` its overlap with the minimal functions and
+/// `min_atom` their atoms. Only the one-centre blocks are read, so the space of
+/// an atom depends on its element and basis alone. The columns inside that
+/// space are arbitrary; a symmetric orthonormalization followed by a
+/// diagonalization within each atom does not see the choice.
+///
+/// `None` when the basis of some atom does not represent its minimal functions
+/// (singular value under [`ATOM_MINIMAL_MIN`]), again a property of the
+/// element and basis.
+pub(crate) fn atom_complement(
+    ao_atom: &[usize],
+    s: &Array2<f64>,
+    s_x: &Array2<f64>,
+    min_atom: &[usize],
+) -> Result<Option<(Array2<f64>, Vec<usize>)>, FerricError> {
+    let nao = ao_atom.len();
+    let n_atoms = ao_atom.iter().max().map_or(0, |a| a + 1);
+    let of = |atoms: &[usize], a: usize| -> Vec<usize> {
+        (0..atoms.len()).filter(|&k| atoms[k] == a).collect()
+    };
+    let mut z = Array2::<f64>::zeros((nao, nao.saturating_sub(min_atom.len())));
+    let mut parents = Vec::with_capacity(z.ncols());
+    for a in 0..n_atoms {
+        let (ao, mi) = (of(ao_atom, a), of(min_atom, a));
+        if ao.len() < mi.len() {
+            return Ok(None);
+        }
+        let block = s.select(Axis(0), &ao).select(Axis(1), &ao);
+        let (half, _) = ferric_core::lowdin::symmetric_inverse_sqrt(&block)?;
+        let m = half.dot(&s_x.select(Axis(0), &ao).select(Axis(1), &mi));
+        // ascending: the complement first, then the minimal functions
+        let (w, u) = eigh_dc(&m.dot(&m.t()), Uplo::Lower)?;
+        let n_c = ao.len() - mi.len();
+        if w[n_c..].iter().any(|x| *x < ATOM_MINIMAL_MIN.powi(2)) {
+            return Ok(None);
+        }
+        let own = half.dot(&u.slice(s![.., ..n_c]));
+        for k in 0..n_c {
+            for (r, &mu) in ao.iter().enumerate() {
+                z[(mu, parents.len())] = own[(r, k)];
+            }
+            parents.push(a);
+        }
+    }
+    Ok(Some((z, parents)))
+}
+
 /// The dense build with its hard-virtual trace: the oracle of the local
 /// build's anchor tests, and what the local build runs when the SCF dropped
 /// linearly dependent functions ([`crate::vvhv_local`]).
@@ -1102,8 +1169,9 @@ pub(crate) fn build_vvhv_traced_dense(
     obs_bs: &BasisSet,
     rhf: &ScfResult,
     f_ao: &Array2<f64>,
+    hard: HardSet,
 ) -> Result<(VvHv, Vec<usize>), FerricError> {
-    build_vvhv_traced(mol, obs, obs_bs, rhf, f_ao, solve_spd)
+    build_vvhv_traced(mol, obs, obs_bs, rhf, f_ao, solve_spd, hard)
 }
 
 /// The orthonormal valence virtuals before their Boys localization,
@@ -1120,9 +1188,9 @@ fn valence_virtual_start(
     nocc_total: usize,
     s: &Array2<f64>,
     solve: SpdSolve,
-) -> Result<Array2<f64>, FerricError> {
+) -> Result<ValenceSeed, FerricError> {
     let c_occ = c_all.slice(s![.., ..nocc_total]);
-    let (s_x, nmin) = cross_overlap_with_minimal(mol, obs, obs_bs)?;
+    let (s_x, nmin, min_atom) = cross_overlap_with_minimal_atoms(mol, obs, obs_bs)?;
     // S⁻¹ S_x : projected minimal in obs AO space
     let t = if c_all.ncols() < s.nrows() {
         c_all.dot(&c_all.t().dot(&s_x))
@@ -1136,12 +1204,29 @@ fn valence_virtual_start(
             "lmp2_amplitude: minimal basis ({nmin}) smaller than nocc ({nocc_total})"
         ))
     })?;
-    if n_l == 0 {
-        return Ok(Array2::<f64>::zeros((s.nrows(), 0)));
-    }
-    canonical_orth(&tv, s, n_l)
+    let orbitals = if n_l == 0 {
+        Array2::<f64>::zeros((s.nrows(), 0))
+    } else {
+        canonical_orth(&tv, s, n_l)?
+    };
+    Ok(ValenceSeed {
+        orbitals,
+        s_x,
+        min_atom,
+    })
 }
 
+/// [`valence_virtual_start`], with the overlap ⟨AO | minimal⟩ it projected
+/// from and the atom of every minimal function.
+struct ValenceSeed {
+    orbitals: Array2<f64>,
+    s_x: Array2<f64>,
+    min_atom: Vec<usize>,
+}
+
+/// [`build_vvhv_with`] with the hard set named. Also returns one label per hard
+/// virtual, which tests compare across solvers: the AO picked at each pivot,
+/// or the atom for [`HardSet::AtomComplement`].
 fn build_vvhv_traced(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -1149,6 +1234,7 @@ fn build_vvhv_traced(
     rhf: &ScfResult,
     f_ao: &Array2<f64>,
     solve: SpdSolve,
+    hard: HardSet,
 ) -> Result<(VvHv, Vec<usize>), FerricError> {
     let s = overlap(obs);
     let nao = obs.nbasis();
@@ -1162,7 +1248,8 @@ fn build_vvhv_traced(
     let c_all = retained_mos(rhf.mos_r())?;
     let nmo = c_all.ncols();
     let dropped = nmo < nao;
-    let cl = valence_virtual_start((mol, obs, obs_bs), &c_all, nocc_total, &s, solve)?;
+    let start = valence_virtual_start((mol, obs, obs_bs), &c_all, nocc_total, &s, solve)?;
+    let cl = start.orbitals;
     let n_l = cl.ncols();
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
     let (c_l, maximum_unconfirmed) = if n_l > 0 {
@@ -1173,74 +1260,40 @@ fn build_vvhv_traced(
         (Array2::<f64>::zeros((nao, 0)), false)
     };
 
-    // hard virtuals: project occ+valence out of each AO, select by pivoted
-    // Cholesky, Löwdin, per-atom pseudo-canonicalize
+    // hard virtuals: project occ+valence out of the hard set, Löwdin, per-atom
+    // pseudo-canonicalize
     let n_h = nmo.checked_sub(nocc_total + n_l).ok_or_else(|| {
         FerricError::General(format!(
             "lmp2_amplitude: {nmo} retained orbitals do not hold the {nocc_total} occupied and \
              {n_l} valence virtual ones"
         ))
     })?;
-    let mut hard_aos = Vec::with_capacity(n_h);
+    let mut labels = Vec::new();
     let c_h = if n_h > 0 {
         let mut c_e = Array2::<f64>::zeros((nao, nocc_total + n_l));
         c_e.slice_mut(s![.., ..nocc_total]).assign(&c_occ_all);
         c_e.slice_mut(s![.., nocc_total..]).assign(&c_l);
-        let proj = c_e.dot(&c_e.t().dot(&s));
-        // candidates: unit vectors minus their occ+valence projection
-        let mut x = if dropped {
-            c_all.dot(&c_all.t().dot(&s))
+        let fixed = if dropped || hard == HardSet::PivotedAos {
+            None
         } else {
-            Array2::<f64>::eye(nao)
+            atom_complement(&obs.ao_to_atom(), &s, &start.s_x, &start.min_atom)?
         };
-        x -= &proj; // columns are the projected AOs
-        let sx = s.dot(&x);
-        let mut keep_cols = Vec::new();
-        for c in 0..nao {
-            let nrm2 = x.column(c).dot(&sx.column(c));
-            if nrm2 > 1e-8 {
-                keep_cols.push((c, nrm2.sqrt()));
-            }
-        }
-        let mut xn = Array2::<f64>::zeros((nao, keep_cols.len()));
-        let mut parents = Vec::with_capacity(keep_cols.len());
-        let a2a = obs.ao_to_atom();
-        for (k, &(c, nrm)) in keep_cols.iter().enumerate() {
-            xn.column_mut(k).assign(&(x.column(c).mapv(|v| v / nrm)));
-            parents.push(a2a[c]);
-        }
-        // spread-weighted pivots (matches the Python rig): compact candidates
-        // first, via w = 1/spread with spread = ⟨r²⟩ − |⟨r⟩|² per candidate.
-        // One GEMM per moment operator (column_expectations), not four nao²
-        // matvecs per candidate.
-        let r2 = r2_moment(obs, [0.0; 3])?;
-        let ncand = xn.ncols();
-        let r2v = column_expectations(&r2, &xn);
-        let dv: Vec<Vec<f64>> = dip.iter().map(|dm| column_expectations(dm, &xn)).collect();
-        let w: Vec<f64> = (0..ncand)
-            .map(|k| {
-                let mut c2 = 0.0;
-                for d in &dv {
-                    c2 += d[k] * d[k];
-                }
-                1.0 / (r2v[k] - c2).max(1e-6)
-            })
-            .collect();
-        let wmax2 = w.iter().fold(0.0f64, |m, &x| m.max(x)).powi(2);
-        let mut ov = xn.t().dot(&s.dot(&xn));
-        for r in 0..ncand {
-            for c in 0..ncand {
-                ov[(r, c)] *= w[r] * w[c] / wmax2;
-            }
-        }
-        let piv = pivoted_cholesky_order(&ov, n_h)?;
-        let mut sel = Array2::<f64>::zeros((nao, n_h));
-        let mut sel_parents = Vec::with_capacity(n_h);
-        for (k, &p) in piv.iter().enumerate() {
-            sel.column_mut(k).assign(&xn.column(p));
-            sel_parents.push(parents[p]);
-            hard_aos.push(keep_cols[p].0);
-        }
+        let (sel, sel_parents) = if let Some((z, parents)) = fixed {
+            let y = &z - &c_e.dot(&c_e.t().dot(&s.dot(&z)));
+            labels.clone_from(&parents);
+            (y, parents)
+        } else {
+            // the projector onto the retained space without occ+valence
+            let mut x = if dropped {
+                c_all.dot(&c_all.t().dot(&s))
+            } else {
+                Array2::<f64>::eye(nao)
+            };
+            x -= &c_e.dot(&c_e.t().dot(&s)); // columns are the projected AOs
+            let picked = pivoted_hard_set(obs, &s, &dip, &x, n_h)?;
+            labels = picked.aos;
+            (picked.vectors, picked.parents)
+        };
         let mut ch = orthonormal_hard_virtuals(&sel, &s)?;
         // per-atom pseudo-canonicalization (block-diagonal — cannot
         // delocalize, unlike full semicanonicalization)
@@ -1280,7 +1333,79 @@ fn build_vvhv_traced(
         n_hard: n_h,
         maximum_unconfirmed,
     };
-    Ok((v, hard_aos))
+    Ok((v, labels))
+}
+
+/// The hard set of [`HardSet::PivotedAos`].
+struct PivotedHardSet {
+    vectors: Array2<f64>,
+    parents: Vec<usize>,
+    aos: Vec<usize>,
+}
+
+/// Picks `n_h` columns of `x`, the AOs projected out of the occupied and
+/// valence virtual space, by a pivoted Cholesky that prefers compact ones.
+fn pivoted_hard_set(
+    obs: &PreparedBasis,
+    s: &Array2<f64>,
+    dip: &[Array2<f64>; 3],
+    x: &Array2<f64>,
+    n_h: usize,
+) -> Result<PivotedHardSet, FerricError> {
+    let nao = x.nrows();
+    let sx = s.dot(x);
+    let mut keep_cols = Vec::new();
+    for c in 0..nao {
+        let nrm2 = x.column(c).dot(&sx.column(c));
+        if nrm2 > 1e-8 {
+            keep_cols.push((c, nrm2.sqrt()));
+        }
+    }
+    let mut xn = Array2::<f64>::zeros((nao, keep_cols.len()));
+    let mut parents = Vec::with_capacity(keep_cols.len());
+    let a2a = obs.ao_to_atom();
+    for (k, &(c, nrm)) in keep_cols.iter().enumerate() {
+        xn.column_mut(k).assign(&(x.column(c).mapv(|v| v / nrm)));
+        parents.push(a2a[c]);
+    }
+    // spread-weighted pivots (matches the Python rig): compact candidates
+    // first, via w = 1/spread with spread = ⟨r²⟩ − |⟨r⟩|² per candidate.
+    // One GEMM per moment operator (column_expectations), not four nao²
+    // matvecs per candidate.
+    let r2 = r2_moment(obs, [0.0; 3])?;
+    let ncand = xn.ncols();
+    let r2v = column_expectations(&r2, &xn);
+    let dv: Vec<Vec<f64>> = dip.iter().map(|dm| column_expectations(dm, &xn)).collect();
+    let w: Vec<f64> = (0..ncand)
+        .map(|k| {
+            let mut c2 = 0.0;
+            for d in &dv {
+                c2 += d[k] * d[k];
+            }
+            1.0 / (r2v[k] - c2).max(1e-6)
+        })
+        .collect();
+    let wmax2 = w.iter().fold(0.0f64, |m, &x| m.max(x)).powi(2);
+    let mut ov = xn.t().dot(&s.dot(&xn));
+    for r in 0..ncand {
+        for c in 0..ncand {
+            ov[(r, c)] *= w[r] * w[c] / wmax2;
+        }
+    }
+    let piv = pivoted_cholesky_order(&ov, n_h)?;
+    let mut sel = Array2::<f64>::zeros((nao, n_h));
+    let mut sel_parents = Vec::with_capacity(n_h);
+    let mut aos = Vec::with_capacity(n_h);
+    for (k, &p) in piv.iter().enumerate() {
+        sel.column_mut(k).assign(&xn.column(p));
+        sel_parents.push(parents[p]);
+        aos.push(keep_cols[p].0);
+    }
+    Ok(PivotedHardSet {
+        vectors: sel,
+        parents: sel_parents,
+        aos,
+    })
 }
 
 /// `S⁻¹·B` for SPD `S`: ONE Cholesky factorization `S = L Lᵀ`, then two
@@ -3680,7 +3805,7 @@ H 4.65332561 1.15247121 -2.06186400
         let c_all = retained_mos(rhf.mos_r()).unwrap();
         let start = valence_virtual_start((mol, &obs, bs), &c_all, nocc, &s_ao, solve_spd).unwrap();
         let dip = dipole(&obs, [0.0; 3]).unwrap();
-        (obs, rhf, s_ao, dip, start)
+        (obs, rhf, s_ao, dip, start.orbitals)
     }
 
     /// Largest coefficient difference between two sets of localized orbitals,
@@ -3757,8 +3882,9 @@ H 4.65332561 1.15247121 -2.06186400
         let nocc = (mol.nelec() as usize) / 2;
         let c_all = retained_mos(rhf.mos_r()).unwrap();
         let s_ao = overlap(&obs);
-        let start =
-            valence_virtual_start((&mol, &obs, &bs), &c_all, nocc, &s_ao, solve_spd).unwrap();
+        let start = valence_virtual_start((&mol, &obs, &bs), &c_all, nocc, &s_ao, solve_spd)
+            .unwrap()
+            .orbitals;
         let dip = dipole(&obs, [0.0; 3]).unwrap();
         let plain = boys_column_oracle(&start, &dip, LMP2_BOYS_MAX_SWEEPS);
         assert!(plain.converged && plain.iterations > 1);
@@ -4036,16 +4162,20 @@ H 4.65332561 1.15247121 -2.06186400
         bs: &BasisSet,
         rhf: &ScfResult,
     ) {
-        let (v_new, h_new) = build_vvhv_traced(mol, obs, bs, rhf, rhf.fock_r(), solve_spd).unwrap();
-        let (v_old, h_old) =
-            build_vvhv_traced(mol, obs, bs, rhf, rhf.fock_r(), solve_spd_lu_oracle).unwrap();
-        assert_vvhv_spaces_match(obs, (&v_new, &h_new), (&v_old, &h_old), "LU oracle");
-        let nocc = (mol.nelec() as usize) / 2;
-        let (o, sp) = check_vvhv(obs, rhf, nocc, &v_new.c_vloc);
-        assert!(
-            o <= 1e-8 && sp <= 1e-8,
-            "VV-HV check: orth {o:.2e} span {sp:.2e}"
-        );
+        for hard in [HardSet::AtomComplement, HardSet::PivotedAos] {
+            let build =
+                |solve| build_vvhv_traced(mol, obs, bs, rhf, rhf.fock_r(), solve, hard).unwrap();
+            let (v_new, h_new) = build(solve_spd as SpdSolve);
+            let (v_old, h_old) = build(solve_spd_lu_oracle);
+            let what = format!("LU oracle, {hard:?}");
+            assert_vvhv_spaces_match(obs, (&v_new, &h_new), (&v_old, &h_old), &what);
+            let nocc = (mol.nelec() as usize) / 2;
+            let (o, sp) = check_vvhv(obs, rhf, nocc, &v_new.c_vloc);
+            assert!(
+                o <= 1e-8 && sp <= 1e-8,
+                "VV-HV check, {hard:?}: orth {o:.2e} span {sp:.2e}"
+            );
+        }
     }
 
     /// B1 oracle on symmetric non-alkanes, where symmetry-equivalent hard
@@ -4399,7 +4529,7 @@ H 4.65332561 1.15247121 -2.06186400
 
     /// Fixes (a) spread-weight GEMMs + multi-RHS `solve_spd` and (c) the
     /// atom-diagonal hard-virtual Fock blocks reproduce the frozen pre-fix
-    /// VV-HV space ([`assert_vvhv_spaces_match`]: the SAME hard-virtual
+    /// VV-HV space with its pivoted hard set ([`assert_vvhv_spaces_match`]: the SAME hard-virtual
     /// subset in the same pivot order, the same hard columns to ≤ 1e-10, and
     /// the same valence span and Boys functional), on an alkane (C8) and on
     /// molecules with exact symmetry ties (water, benzene).
@@ -4407,8 +4537,16 @@ H 4.65332561 1.15247121 -2.06186400
     fn vvhv_matches_the_pre_cubic_fix_oracle() {
         for xyz in ["alkane_8.xyz", "water.xyz", "benzene.xyz"] {
             let (mol, obs, bs, rhf) = rhf_631g(xyz);
-            let (v_new, h_new) =
-                build_vvhv_traced(&mol, &obs, &bs, &rhf, rhf.fock_r(), solve_spd).unwrap();
+            let (v_new, h_new) = build_vvhv_traced(
+                &mol,
+                &obs,
+                &bs,
+                &rhf,
+                rhf.fock_r(),
+                solve_spd,
+                HardSet::PivotedAos,
+            )
+            .unwrap();
             let (v_old, h_old) = build_vvhv_pre_fix_oracle(&mol, &obs, &bs, &rhf).unwrap();
             assert_vvhv_spaces_match(&obs, (&v_new, &h_new), (&v_old, &h_old), xyz);
         }
@@ -4545,9 +4683,7 @@ H 4.65332561 1.15247121 -2.06186400
     /// at production maps, Coulomb, eps = 1e-3.
     #[test]
     fn direct_lmp2_energy_matches_the_pre_cubic_fix_pipeline() {
-        use crate::lmp2_direct::{
-            amplitude_lmp2_direct, assemble_ragged_direct_local, DirectConfig,
-        };
+        use crate::lmp2_direct::{assemble_ragged_direct_local, DirectConfig};
         let (mol, obs, bs, rhf) = rhf_631g("alkane_8.xyz");
         let aux_bs = ferric_core::basis::bundled("cc-pvdz-ri").unwrap();
         let dfbs = PreparedBasis::new(&mol, &aux_bs).unwrap();
@@ -4568,8 +4704,14 @@ H 4.65332561 1.15247121 -2.06186400
             batch_merge: 4,
             ..Default::default()
         };
-        let (r_new, _) =
-            amplitude_lmp2_direct(&mol, &obs, &bs, &dfbs, op, &rhf, &cfg, &dcfg).unwrap();
+        // the frozen oracle picks its hard virtuals by rank
+        let f = rhf.fock_r();
+        let (v_new, _) =
+            build_vvhv_traced_dense(&mol, &obs, &bs, &rhf, f, HardSet::PivotedAos).unwrap();
+        let (r_new, _) = crate::lmp2_direct::amplitude_lmp2_direct_with_virtuals(
+            &mol, &obs, &dfbs, op, &rhf, &cfg, &dcfg, &v_new,
+        )
+        .unwrap();
         let (v_old, _) = build_vvhv_pre_fix_oracle(&mol, &obs, &bs, &rhf).unwrap();
         let sp_old = localized_spaces_pre_fix_oracle(&mol, &obs, &rhf, 8, &v_old);
         let (rg, _, _) = assemble_ragged_direct_local(

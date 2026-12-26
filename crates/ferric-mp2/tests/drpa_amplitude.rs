@@ -9,6 +9,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::drpa_amplitude::{
     amplitude_drpa, amplitude_drpa_scan, amplitude_drpa_with_virtuals, AmplitudeDrpaConfig,
+    ACCELERATED_EPS_RTOL_FACTOR,
 };
 use ferric_mp2::lmp2_amplitude::{build_vvhv, verify_vvhv, VvHv};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
@@ -440,15 +441,10 @@ fn eps_linked_rtol_is_subdominant_to_truncation() {
     // (r_tight.e_corr_plasmon_canonical is the eps=0-class continuum
     // limit); the truncation error is what tightening rtol can never fix.
     let trunc = (r_tight.e_corr - r_tight.e_corr_plasmon_canonical).abs();
-    // calibrated c: c=1.0 looked
-    // safe on alkane_8/alkane_12 (1.5-2.5% of truncation) but FAILS on
-    // water at eps=1e-3 (86% of a much smaller truncation error, 4.2e-5
-    // vs the alkanes' ~1e-2) — a genuine per-system truncation-scale
-    // effect (per the reliability conventions: measure per-system, don't
-    // trust a single-molecule sweep). c=0.1 stays under the 10% bar on
-    // ALL three systems measured (water/alkane_8/alkane_12), worst case
-    // 8.2% on water/eps=1e-3.
-    let c = 0.1;
+    // The factor is set by water, whose truncation error at eps = 1e-3 is
+    // small (1.5e-5 Ha against ~1e-2 for the alkanes): c = 0.1 adds 4.1e-6
+    // Ha, 27% of it.
+    let c = ACCELERATED_EPS_RTOL_FACTOR;
     let loose = AmplitudeDrpaConfig {
         eps_rtol_factor: Some(c),
         ..tight.clone()

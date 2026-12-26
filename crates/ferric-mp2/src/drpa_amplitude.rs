@@ -123,7 +123,7 @@ pub struct AmplitudeDrpaConfig {
 /// DIIS subspace of [`AmplitudeDrpaConfig::accelerated`].
 pub const ACCELERATED_DIIS_SUBSPACE: usize = 8;
 /// `eps_rtol_factor` of [`AmplitudeDrpaConfig::accelerated`].
-pub const ACCELERATED_EPS_RTOL_FACTOR: f64 = 0.1;
+pub const ACCELERATED_EPS_RTOL_FACTOR: f64 = 0.03;
 
 impl AmplitudeDrpaConfig {
     /// The solver settings of the front ends: DIIS over

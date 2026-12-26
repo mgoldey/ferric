@@ -60,20 +60,20 @@
 //! ε = 0 on the reference; for ε > 0 the error is positive (less
 //! correlation) and grows monotonically with ε, and the kept fraction falls.
 //!
-//! MEASUREMENT (2026-10-02, this file's sweep; err = E(ε) − E_ref, Eh):
+//! MEASUREMENT (2026-12-25, this file's sweep; err = E(ε) − E_ref, Eh):
 //!
 //! ```text
 //! eps     err (Eh)       keep      pairs   iters
-//! 0       -3.04e-11      1.000000  1.0000  29
-//! 1e-6    +6.679e-7      0.824492  1.0000  28
-//! 1e-5    +3.873e-5      0.502643  1.0000  28
-//! 1e-4    +5.464e-4      0.176051  1.0000  26
-//! 1e-3    +1.0106e-2     0.028275  0.8016  24
+//! 0       -9.18e-13      1.000000  1.0000  28
+//! 1e-6    +7.182e-7      0.813063  1.0000  28
+//! 1e-5    +2.172e-5      0.492060  1.0000  28
+//! 1e-4    +5.227e-4      0.173301  1.0000  26
+//! 1e-3    +9.836e-3      0.028133  0.8016  23
 //! ```
 //!
 //! Interpretation (provisional, one molecule, one basis): the error is
 //! positive at every ε > 0 and grows FASTER than linearly over this range
-//! (local log-log slopes 1.76, 1.15, 1.27 per decade).
+//! (local log-log slopes 1.48, 1.38, 1.27 per decade).
 //!
 //! # TOLERANCES
 //!

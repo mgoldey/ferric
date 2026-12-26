@@ -1,0 +1,237 @@
+//! The hard virtuals follow the atoms: [`HardSet::AtomComplement`] against the
+//! pivoted choice of AOs, along bond stretches and under rotations. Test-only.
+
+use crate::lmp2_amplitude::*;
+use crate::lmp2_direct::{amplitude_lmp2_direct_with_virtuals, DirectConfig};
+use ferric_core::basis::BasisSet;
+use ferric_core::mol::Molecule;
+use ferric_core::parallel::ParallelContext;
+use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::oneelectron::{dipole, r2_moment};
+use ferric_integrals::operator::Operator;
+use ferric_scf::rhf::{solve_rhf, RhfConfig};
+use ferric_scf::screening::SchwarzBounds;
+use ferric_scf::ScfResult;
+use ndarray::s;
+
+struct Run {
+    mol: Molecule,
+    obs: PreparedBasis,
+    obs_bs: BasisSet,
+    aux: PreparedBasis,
+    rhf: ScfResult,
+}
+
+impl Run {
+    fn new(mol: Molecule, basis: &str, auxbasis: &str) -> Self {
+        let obs_bs = ferric_core::basis::bundled(basis).unwrap();
+        let obs = PreparedBasis::new(&mol, &obs_bs).unwrap();
+        let aux_bs = ferric_core::basis::bundled(auxbasis).unwrap();
+        let aux = PreparedBasis::new(&mol, &aux_bs).unwrap();
+        let bounds = SchwarzBounds::compute(Operator::coulomb(), &obs).unwrap();
+        let cfg = RhfConfig::default()
+            .with_max_iter(200)
+            .with_energy_conv(1e-12)
+            .with_density_conv(1e-10);
+        let ctx = ParallelContext::default();
+        let rhf = solve_rhf(&ctx, &mol, &obs, Operator::coulomb(), &bounds, &cfg).unwrap();
+        assert!(rhf.converged);
+        Self {
+            mol,
+            obs,
+            obs_bs,
+            aux,
+            rhf,
+        }
+    }
+
+    fn virtuals(&self, hard: HardSet) -> (VvHv, Vec<usize>) {
+        let f = self.rhf.fock_r();
+        build_vvhv_traced_dense(&self.mol, &self.obs, &self.obs_bs, &self.rhf, f, hard).unwrap()
+    }
+
+    /// Spreads ⟨r²⟩ − |⟨r⟩|² of the hard virtuals, Bohr².
+    fn hard_spreads(&self, v: &VvHv) -> Vec<f64> {
+        let c = v.c_vloc.slice(s![.., v.n_valence..]).to_owned();
+        let r2 = column_expectations(&r2_moment(&self.obs, [0.0; 3]).unwrap(), &c);
+        let r = dipole(&self.obs, [0.0; 3]).unwrap();
+        let r = r.map(|m| column_expectations(&m, &c));
+        let centre = |k: usize| r.iter().map(|x| x[k] * x[k]).sum::<f64>();
+        r2.iter().enumerate().map(|(k, x)| x - centre(k)).collect()
+    }
+
+    /// Local MP2 with maps that drop nothing: (energy, kept fraction).
+    fn energy(&self, v: &VvHv, eps: f64) -> (f64, f64) {
+        let cfg = AmplitudeLmp2Config {
+            cg_energy_target: CgEnergyTarget::Ha(1e-11),
+            ..AmplitudeLmp2Config::production(eps, 0, None)
+        };
+        let maps = DirectConfig {
+            aux_radius_bohr: 1e3,
+            virt_radius_bohr: None,
+            ao_tail: 1e-14,
+            schwarz_skip: 0.0,
+            ..DirectConfig::production()
+        };
+        let op = Operator::coulomb();
+        let run = amplitude_lmp2_direct_with_virtuals(
+            &self.mol, &self.obs, &self.aux, op, &self.rhf, &cfg, &maps, v,
+        );
+        let r = run.unwrap().0;
+        (r.e_corr, r.keep_fraction)
+    }
+}
+
+/// Water with one O-H bond of length `r` (Angstrom).
+fn water(r: f64) -> Molecule {
+    let xyz =
+        format!("3\nwater\nO 0.0 0.0 0.0\nH 0.0 0.0 {r:.12}\nH 0.0 0.926627213 -0.239987296\n");
+    Molecule::parse_xyz(&xyz, 0, 1).unwrap()
+}
+
+/// `mol` in another frame: a rotation about (1, 2, 3) by `angle`.
+fn turned(mol: &Molecule, angle: f64) -> Molecule {
+    let n = [1.0, 2.0, 3.0].map(|x: f64| x / 14.0_f64.sqrt());
+    let (sin, cos) = angle.sin_cos();
+    let mut out = mol.clone();
+    for a in &mut out.atoms {
+        let r = [a.x, a.y, a.zpos];
+        let along: f64 = (0..3).map(|k| n[k] * r[k]).sum();
+        let across = |k: usize| {
+            let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+            n[i] * r[j] - n[j] * r[i]
+        };
+        let at = [0, 1, 2].map(|k| cos * r[k] + sin * across(k) + (1.0 - cos) * along * n[k]);
+        [a.x, a.y, a.zpos] = at;
+    }
+    out
+}
+
+/// One O-H bond of water stretched from 0.94 to 0.98 Angstrom, cc-pVDZ. Two
+/// AOs change rank near 0.96 and again near 0.97, and the summed spread of the
+/// pivoted hard virtuals jumps there. The atoms' own complement does not.
+#[test]
+fn hard_virtuals_do_not_jump_as_a_bond_stretches() {
+    let runs: Vec<Run> = (0..21)
+        .map(|k| Run::new(water(0.94 + 0.002 * f64::from(k)), "cc-pvdz", "cc-pvdz-ri"))
+        .collect();
+    let along = |hard: HardSet| -> Vec<f64> {
+        let total = |r: &Run| r.hard_spreads(&r.virtuals(hard).0).iter().sum();
+        runs.iter().map(total).collect()
+    };
+    let picks = |k: usize| {
+        let mut aos = runs[k].virtuals(HardSet::PivotedAos).1;
+        aos.sort_unstable();
+        aos
+    };
+    assert_ne!(picks(0), picks(20), "the scan crosses no swap");
+    let [fixed, picked] = [HardSet::AtomComplement, HardSet::PivotedAos].map(along);
+    let [f, p] = [&fixed, &picked].map(|y| ferric_testkit::scan::polynomial_residual(y, 4));
+    println!("hard spreads: residual from a quartic {f:.2e} against {p:.2e} Bohr^2");
+    assert!(p > 1e-2 && 1000.0 * f < p, "{f:.2e} against {p:.2e}");
+}
+
+/// The space of the atoms' own complement does not see the axes, so neither
+/// does a truncated energy. The pivoted choice is one of AOs along the axes.
+#[test]
+fn a_truncated_energy_does_not_depend_on_the_axes() {
+    let energy = |hard: HardSet| {
+        [0.0, 0.7].map(|angle| {
+            let run = Run::new(turned(&water(0.97), angle), "cc-pvdz", "cc-pvdz-ri");
+            run.energy(&run.virtuals(hard).0, 1e-3).0
+        })
+    };
+    let [a, b] = energy(HardSet::AtomComplement);
+    let [c, d] = energy(HardSet::PivotedAos);
+    println!("turned: {:.1e} against {:.1e} Ha", a - b, c - d);
+    assert!((a - b).abs() < 1e-8, "{:e}", a - b);
+    assert!((c - d).abs() > 1e-6, "the control does not see the axes");
+}
+
+/// The complement spans the same virtual space (same energy at eps = 0), holds
+/// one vector per hard virtual, and does not exist for an atom whose basis
+/// lacks its minimal functions.
+#[test]
+fn the_atom_complement_is_exact_and_says_when_it_does_not_exist() {
+    let run = Run::new(water(0.97), "aug-cc-pvdz", "aug-cc-pvdz-ri");
+    let (fixed, atoms) = run.virtuals(HardSet::AtomComplement);
+    let (picked, _) = run.virtuals(HardSet::PivotedAos);
+    assert_eq!(atoms.len(), fixed.n_hard);
+    assert_eq!(
+        [0, 1, 2].map(|a| atoms.iter().filter(|x| **x == a).count()),
+        [18, 8, 8]
+    );
+    let (orth, span) = check_vvhv(&run.obs, &run.rhf, 5, &fixed.c_vloc);
+    assert!(orth < 1e-10 && span < 1e-10, "{orth:e} {span:e}");
+    let de = run.energy(&fixed, 0.0).0 - run.energy(&picked, 0.0).0;
+    assert!(de.abs() < 1e-9, "{de:e}");
+
+    let one = ndarray::Array2::<f64>::eye(3);
+    let atoms = [0, 0, 1];
+    // atom 1 has one function, orthogonal to its minimal one
+    let blind = ndarray::array![[1.0, 0.0], [0.0, 0.0], [0.0, 0.0]];
+    assert!(atom_complement(&atoms, &one, &blind, &[0, 1])
+        .unwrap()
+        .is_none());
+    let seen = ndarray::array![[1.0, 0.0], [0.0, 0.0], [0.0, 1.0]];
+    let (z, parents) = atom_complement(&atoms, &one, &seen, &[0, 1])
+        .unwrap()
+        .unwrap();
+    assert_eq!((parents, z[(1, 0)].abs()), (vec![0], 1.0));
+}
+
+/// Locality of the two hard sets, measured (`--ignored --nocapture`).
+/// `FERRIC_HARD_CASES` lists `molecule:basis`.
+#[test]
+#[ignore]
+fn locality_of_the_hard_sets() {
+    let set = std::env::var("FERRIC_HARD_CASES").unwrap_or("alkane_4:cc-pvdz".into());
+    for case in set.split(',') {
+        let (n, basis) = case.split_once(':').unwrap();
+        let path = ferric_testkit::paths::testdata(&format!("molecules/{n}.xyz"));
+        let mol = Molecule::load_xyz(path.to_str().unwrap()).unwrap();
+        let aux = if basis.starts_with("aug") {
+            "aug-cc-pvdz-ri"
+        } else {
+            "cc-pvdz-ri"
+        };
+        let run = Run::new(mol, basis, aux);
+        for hard in [HardSet::PivotedAos, HardSet::AtomComplement] {
+            let (v, _) = run.virtuals(hard);
+            let sp = run.hard_spreads(&v);
+            let mean = sp.iter().sum::<f64>() / sp.len() as f64;
+            let max = sp.iter().fold(0.0, |m, x| f64::max(m, *x));
+            let e0 = run.energy(&v, 0.0).0;
+            print!("{case} {hard:?}: spread mean {mean:.2} max {max:.1} Bohr^2, E {e0:.10}");
+            for eps in [1e-3, 1e-4, 1e-5] {
+                let (e, k) = run.energy(&v, eps);
+                print!(
+                    "; eps {eps:.0e} error {:.3e} kept {:.2}%",
+                    e - e0,
+                    100.0 * k
+                );
+            }
+            println!();
+        }
+    }
+}
+
+/// Ammonia at its threefold geometry, where the Fock block of nitrogen has
+/// degenerate pairs whose rotation nothing fixes: the range of the truncated
+/// energy over eight frames, measured (`--ignored --nocapture`).
+#[test]
+#[ignore]
+fn a_degenerate_pair_leaves_the_truncated_energy_open() {
+    let (y, z) = (0.465 * 3.0_f64.sqrt(), 0.38);
+    let xyz = format!("4\nNH3\nN 0 0 0\nH 0.93 0 {z}\nH -0.465 {y} {z}\nH -0.465 -{y} {z}\n");
+    let mol = Molecule::parse_xyz(&xyz, 0, 1).unwrap();
+    let runs: Vec<Run> = (0..8)
+        .map(|k| Run::new(turned(&mol, 0.31 * f64::from(k)), "cc-pvdz", "cc-pvdz-ri"))
+        .collect();
+    for eps in [1e-3, 1e-4, 1e-5] {
+        let of = |r: &Run| r.energy(&r.virtuals(HardSet::AtomComplement).0, eps).0;
+        let e: Vec<f64> = runs.iter().map(of).collect();
+        let [lo, hi] = [f64::min, f64::max].map(|f| e.iter().copied().reduce(f).unwrap());
+        println!("eps {eps:.0e}: range {:.1e} Ha", hi - lo);
+    }
+}

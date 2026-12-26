@@ -17,6 +17,16 @@ the files only.
 
 ### Changed
 
+- **The hard virtuals of the local methods no longer jump between geometries.** They
+  were atomic orbitals picked by rank, and when two changed places along a path the
+  energy at `eps > 0` stepped: water in cc-pVDZ does so at O-H bonds of 0.96 and
+  0.97 Angstrom. Now each atom gives the part of its own basis outside its minimal
+  functions, a fixed set. Energies at `eps > 0` change by a few percent of the
+  truncation error, in either direction, and no longer depend on the orientation of
+  the molecule. Energies at `eps = 0` do not change. The ranked choice remains where
+  the SCF dropped linearly dependent functions, and in the periodic code.
+  The local dRPA solve now stops at 0.03 `eps` instead of 0.1 `eps`, because its
+  solver error had become a larger share of the smaller truncation error.
 - **The exact four-centre tensor uses the SCF's integral precision, 1e-20 (was
   1e-14).** This moves CASSCF, NEVPT2, exact-integral MP2, MP3 and LinLCCD, and
   RPAx on exact integrals. The dense CASSCF energy of octane/STO-3G was

@@ -21,6 +21,8 @@ pub mod dlpno_localized;
 pub mod dlpno_mp2;
 /// Direct RPA amplitude doubles (ring-CCD) from RI intermediates.
 pub mod drpa_amplitude;
+#[cfg(test)]
+mod hard_set_tests;
 /// LCCD and CEPA(0) from RI intermediates.
 pub mod lccd_cepa0;
 /// Amplitude-threshold local MP2 (WSHG23 single-threshold scheme).

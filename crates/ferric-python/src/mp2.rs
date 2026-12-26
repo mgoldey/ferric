@@ -1679,7 +1679,7 @@ pub(crate) fn drpa_result_to_dict(
 ///
 /// `diis` (default 8): Pulay/DIIS subspace size accelerating the Riccati
 /// fixed point; `diis=0` disables it. `eps_rtol_factor` (local only, default
-/// 0.1) links the stopping tolerance to eps (effective rtol =
+/// 0.03) links the stopping tolerance to eps (effective rtol =
 /// max(1e-12, eps_rtol_factor*eps)); `0.0` disables it. It is a no-op at
 /// eps = 0, so it is a ValueError on the exact method. Both knobs change
 /// which point on the same truncated-equation solution manifold is returned,
