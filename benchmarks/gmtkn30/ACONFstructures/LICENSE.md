@@ -21,7 +21,8 @@ that the authors publish them under CC BY 4.0.
 ## If you redistribute them
 
 CC BY 4.0 asks for the credit above, a link to the licence, and a note of any changes. Nothing in this directory
-has been changed: the files are as they were obtained.
+has been changed: the files are as they were obtained. The authors also ask that the GMTKN55 paper be cited
+(Goerigk et al. 2017, first entry below), so keep that reference with the files.
 
 ## Citations
 
@@ -30,5 +31,5 @@ If you publish results computed from these geometries, cite the database and the
 - L. Goerigk, A. Hansen, C. Bauer, S. Ehrlich, A. Najibi, S. Grimme, *Phys. Chem. Chem. Phys.* **19**, 32184
   (2017), doi:10.1039/C7CP04913G.
 - L. Goerigk, S. Grimme, *J. Chem. Theory Comput.* **7**, 291 (2011), doi:10.1021/ct100466k.
-- Y. Gruzman, A. Karton, J. M. L. Martin, *J. Phys. Chem. A* **113**, 11974 (2009), doi:10.1021/jp903640h, for the
+- D. Gruzman, A. Karton, J. M. L. Martin, *J. Phys. Chem. A* **113**, 11974 (2009), doi:10.1021/jp903640h, for the
   W1h-val CCSD(T)/CBS conformer energies that `../ACONFref.html` holds.
