@@ -280,13 +280,11 @@ fn gather(rg: &Ragged, x: &Array4<f64>, scale: f64) -> Vec<Array2<f64>> {
 /// pattern).
 fn scatter(rg: &Ragged, t: &[Array2<f64>], no: usize, nv: usize) -> Array4<f64> {
     let mut out = Array4::<f64>::zeros((no, no, nv, nv));
-    for (pb, blk) in rg.pairs.iter().zip(t) {
-        let nb = pb.db.len();
-        for (r, &a) in pb.da.iter().enumerate() {
-            for (c, &b) in pb.db.iter().enumerate() {
-                if pb.pat[r * nb + c] {
-                    out[(pb.i, pb.j, a, b)] = blk[(r, c)];
-                }
+    for of in rg.ordered() {
+        let blk = of.of(t); // 0 off the pattern
+        for (r, &a) in of.rows(rg).iter().enumerate() {
+            for (c, &b) in of.cols(rg).iter().enumerate() {
+                out[(of.i, of.j, a, b)] = blk[(r, c)];
             }
         }
     }
@@ -463,7 +461,7 @@ pub fn local_opmp3_on(
         eps: local.eps,
         switch_ratio: local.switch_ratio,
         keep_fraction: kept_fraction(&rg, no, nv),
-        n_pairs: rg.pairs.len(),
+        n_pairs: rg.ordered().len(),
         cg_iterations: [s1.iterations, s2.iterations],
         cg_relres: [s1.relres, s2.relres],
         lambda_boys: sp.lambda_boys,

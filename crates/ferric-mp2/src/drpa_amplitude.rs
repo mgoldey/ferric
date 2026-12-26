@@ -67,7 +67,7 @@ use crate::lmp2_direct::{assemble_ragged_direct_local_screened, DirectConfig, Di
 use crate::mirror_matvec::{matvec_of_any, MirrorPairs};
 use crate::ragged::{
     apply_pattern, fock_dressed, kept_fraction, larger, ring_product, ring_product_planned,
-    smooth_weights, Ragged, RingPlan,
+    smooth_weights, PairBlock, Ragged, RingPlan,
 };
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ferric_mo::metric::metric_inverse_sqrt;
@@ -597,7 +597,7 @@ pub fn amplitude_drpa_on_basis(
             e_total: rhf.energy + e_corr,
             e_corr_plasmon_canonical: e_ref,
             keep_fraction,
-            pair_fraction: rg.pairs.len() as f64 / (lb.no * lb.no) as f64,
+            pair_fraction: rg.ordered().len() as f64 / (lb.no * lb.no) as f64,
             iterations: it,
             relres,
             converged: true,
@@ -664,7 +664,9 @@ fn riccati_gathered_bytes(rg: &Ragged, diis: Option<usize>) -> usize {
 }
 
 fn riccati_copies_bytes(rg: &Ragged, copies: usize) -> usize {
-    let n_blk: usize = rg.pairs.iter().map(|pb| pb.j_blk.len()).sum();
+    // the vectors of the solve hold both orders of a pair
+    let both = rg.pairs.iter().enumerate();
+    let n_blk: usize = both.map(|(p, pb)| rg.orders(p) * pb.j_blk.len()).sum();
     8usize.saturating_mul(n_blk).saturating_mul(copies)
 }
 
@@ -828,10 +830,22 @@ fn residual(
             *r += &tu;
         }
     }
-    for (r, pb) in r.iter_mut().zip(&rg.pairs) {
-        apply_pattern(r, &pb.pat, pb.db.len());
-    }
+    project(rg, &mut r);
     r
+}
+
+/// The stored block of each ordered pair ([`Ragged::ordered`]). Masks, level
+/// shifts and orbital energies of a pair are symmetric in its virtuals, so the
+/// block serves both orders as it is.
+fn blocks_in_order(rg: &Ragged) -> impl Iterator<Item = &PairBlock> {
+    rg.ordered().into_iter().map(move |r| &rg.pairs[r.p])
+}
+
+/// Zero the elements of `x`, one block per ordered pair, off the pattern.
+fn project(rg: &Ragged, x: &mut [Array2<f64>]) {
+    for (x, pb) in x.iter_mut().zip(blocks_in_order(rg)) {
+        apply_pattern(x, &pb.pat, pb.db.len());
+    }
 }
 
 /// What a ring product reads of the blocks `x`: them times the weights of the
@@ -839,10 +853,10 @@ fn residual(
 /// off the pattern but inside a pair's domain.
 fn ring_factor(rg: &Ragged, mut x: Vec<Array2<f64>>, smooth: bool) -> Vec<Array2<f64>> {
     if smooth {
-        for (x, pb) in x.iter_mut().zip(&rg.pairs) {
+        for (x, pb) in x.iter_mut().zip(blocks_in_order(rg)) {
             pb.denom.damp(x);
-            apply_pattern(x, &pb.pat, pb.db.len());
         }
+        project(rg, &mut x);
     }
     x
 }
@@ -877,8 +891,8 @@ fn riccati_masked_solve(
     let _solve_charge = ferric_mo::ov_store::charge_mo_side(
         &format!(
             "dRPA Riccati solve ({} pairs, {} amplitudes; working sets, DIIS history)",
-            rg.pairs.len(),
-            rg.pairs.iter().map(|pb| pb.j_blk.len()).sum::<usize>()
+            rg.ordered().len(),
+            blocks_in_order(rg).map(|pb| pb.j_blk.len()).sum::<usize>()
         ),
         least,
     )?;
@@ -888,7 +902,8 @@ fn riccati_masked_solve(
         "dRPA level shifts",
         if plan_in_least { rg.shift_bytes() } else { 0 },
     );
-    let b_blocks: Vec<Array2<f64>> = rg.pairs.iter().map(|pb| pb.j_blk.clone()).collect();
+    // The vectors hold one block per ordered pair: T is not symmetric at ε > 0.
+    let b_blocks = rg.ordered_blocks(|pb| &pb.j_blk);
     let bnorm = b_blocks
         .iter()
         .map(|b| b.iter().map(|x| x * x).sum::<f64>())
@@ -907,16 +922,8 @@ fn riccati_masked_solve(
     });
 
     // damped fixed point T <- T - R(T)/D on the pattern, all ragged
-    let shapes: Vec<(usize, usize)> = rg
-        .pairs
-        .iter()
-        .map(|pb| (pb.da.len(), pb.db.len()))
-        .collect();
-    let mut t: Vec<Array2<f64>> = rg
-        .pairs
-        .iter()
-        .map(|pb| Array2::<f64>::zeros((pb.da.len(), pb.db.len())))
-        .collect();
+    let shapes: Vec<(usize, usize)> = b_blocks.iter().map(Array2::dim).collect();
+    let mut t: Vec<Array2<f64>> = shapes.iter().map(|&n| Array2::zeros(n)).collect();
     let mut relres = 1.0;
     let mut it = 0;
     let mut converged = bnorm == 0.0;
@@ -952,14 +959,12 @@ fn riccati_masked_solve(
             &mut flops,
         );
         let mut r2 = 0.0f64;
-        let mut new_t = Vec::with_capacity(rg.pairs.len());
-        for ((p, pb), r) in rg.pairs.iter().enumerate().zip(&res) {
+        let mut new_t = Vec::with_capacity(t.len());
+        for ((t, pb), r) in t.iter().zip(blocks_in_order(rg)).zip(&res) {
             r2 += r.iter().map(|x| x * x).sum::<f64>();
-            let mut tn = t[p].clone();
-            tn -= &pb.denom.divide(r);
-            apply_pattern(&mut tn, &pb.pat, pb.db.len());
-            new_t.push(tn);
+            new_t.push(t - &pb.denom.divide(r));
         }
+        project(rg, &mut new_t);
         relres = r2.sqrt() / bnorm.max(1e-300);
         if let Some(d) = diis.as_mut() {
             // error vector = iterate increment (ferric-cc convention:
@@ -970,9 +975,7 @@ fn riccati_masked_solve(
             let err = &flat_new - &flat_prev;
             let flat_ext = d.step(&flat_new, &err);
             new_t = unflatten_blocks(&flat_ext, &shapes);
-            for (tn, pb) in new_t.iter_mut().zip(&rg.pairs) {
-                apply_pattern(tn, &pb.pat, pb.db.len());
-            }
+            project(rg, &mut new_t);
         }
         t = new_t;
         if relres < fp_rtol_eff {
@@ -1013,7 +1016,7 @@ fn riccati_masked_solve(
     }
     // E = 1/2 Σ B ∘ T on the pattern
     let mut e_corr = 0.0;
-    for (p, pb) in rg.pairs.iter().enumerate() {
+    for (p, pb) in blocks_in_order(rg).enumerate() {
         let nbb = pb.db.len();
         for r in 0..pb.da.len() {
             for c in 0..nbb {
@@ -1102,7 +1105,7 @@ pub fn amplitude_drpa_direct_with_virtuals(
             e_total: rhf.energy + e_corr,
             e_corr_plasmon_canonical: e_ref,
             keep_fraction,
-            pair_fraction: rg.pairs.len() as f64 / (spaces.no * spaces.no) as f64,
+            pair_fraction: rg.ordered().len() as f64 / (spaces.no * spaces.no) as f64,
             iterations: it,
             relres,
             converged: true,

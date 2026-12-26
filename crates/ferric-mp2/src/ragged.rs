@@ -14,7 +14,7 @@ use ferric_tensors::store::stream::STREAM_BUFFER_BYTES;
 use ferric_tensors::store::{row_panels, stream_panels, RaggedStore, StoreWant, Tier};
 use ndarray::{Array2, ArrayBase, ArrayView2, ArrayViewMut2, Data, Ix2};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -189,15 +189,89 @@ pub struct PairBlock {
     pub pos_db: Vec<usize>,
 }
 
-/// Collection of ragged pair blocks with bidirectional index maps.
+/// The block of an ordered pair `(i, j)`: a stored one as it is, or that of
+/// `(j, i)` transposed. Whoever needs a pair in a given order asks the system
+/// for this ([`Ragged::find`], [`Ragged::with_first`], [`Ragged::ordered`]) and
+/// does not look at which order is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairRef {
+    /// Occupied index i.
+    pub i: usize,
+    /// Occupied index j.
+    pub j: usize,
+    /// Position of the stored block in [`Ragged::pairs`].
+    pub p: usize,
+    /// The stored block is that of `(j, i)`.
+    pub transposed: bool,
+}
+
+impl PairRef {
+    /// The block of `(i, j)` in the vector `x` over the stored blocks.
+    pub fn of<'a>(&self, x: &'a [Array2<f64>]) -> ArrayView2<'a, f64> {
+        self.oriented(&x[self.p])
+    }
+
+    /// The stored block `x` in the order `(i, j)`.
+    pub fn oriented<'a>(&self, x: &'a Array2<f64>) -> ArrayView2<'a, f64> {
+        match self.transposed {
+            true => x.t(),
+            false => x.view(),
+        }
+    }
+
+    /// [`Self::oriented`], copied row-major.
+    pub fn owned(&self, x: &Array2<f64>) -> Array2<f64> {
+        self.oriented(x).as_standard_layout().into_owned()
+    }
+
+    /// The virtuals of the rows.
+    pub fn rows<'a>(&self, rg: &'a Ragged) -> &'a [usize] {
+        let pb = &rg.pairs[self.p];
+        match self.transposed {
+            true => &pb.db,
+            false => &pb.da,
+        }
+    }
+
+    /// The virtuals of the columns.
+    pub fn cols<'a>(&self, rg: &'a Ragged) -> &'a [usize] {
+        self.mirror().rows(rg)
+    }
+
+    /// The row of each virtual, `usize::MAX` where it has none.
+    pub fn row_at<'a>(&self, rg: &'a Ragged) -> &'a [usize] {
+        let pb = &rg.pairs[self.p];
+        match self.transposed {
+            true => &pb.pos_db,
+            false => &pb.pos_da,
+        }
+    }
+
+    /// The column of each virtual, `usize::MAX` where it has none.
+    pub fn col_at<'a>(&self, rg: &'a Ragged) -> &'a [usize] {
+        self.mirror().row_at(rg)
+    }
+
+    /// The same block for `(j, i)`.
+    pub fn mirror(&self) -> Self {
+        Self {
+            i: self.j,
+            j: self.i,
+            p: self.p,
+            transposed: !self.transposed,
+        }
+    }
+}
+
+/// Collection of ragged pair blocks with index maps over both orders of a pair.
 #[derive(Debug, Clone)]
 pub struct Ragged {
     /// All pair blocks, in construction order.
     pub pairs: Vec<PairBlock>,
-    /// Pairs that share occupied index i → indices into `pairs`.
-    pub by_i: HashMap<usize, Vec<usize>>,
-    /// Pairs that share occupied index j → indices into `pairs`.
-    pub by_j: HashMap<usize, Vec<usize>>,
+    /// The pairs `(i, k)` of each occupied `i`, in the order of `pairs`.
+    first: HashMap<usize, Vec<PairRef>>,
+    /// The pairs `(k, j)` of each occupied `j`, in the order of `pairs`.
+    second: HashMap<usize, Vec<PairRef>>,
     /// `Some` when the system is split over MPI ranks. `None` is the whole
     /// system on this process.
     pub share: Option<RaggedShare>,
@@ -258,21 +332,86 @@ impl PairBlock {
 }
 
 impl Ragged {
-    /// The ragged system of `pairs`, in that order, with the `by_i` / `by_j`
-    /// maps listing each occupied index's pairs in ascending position.
+    /// The ragged system of `pairs`, in that order. A pair listed in one order
+    /// only stands for both: the block of `(j, i)` is that of `(i, j)`
+    /// transposed.
     pub fn from_pairs(pairs: Vec<PairBlock>) -> Self {
-        let mut by_i: HashMap<usize, Vec<usize>> = HashMap::new();
-        let mut by_j: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut first: HashMap<usize, Vec<PairRef>> = HashMap::new();
+        let mut second: HashMap<usize, Vec<PairRef>> = HashMap::new();
+        let stored: HashSet<(usize, usize)> = pairs.iter().map(|pb| (pb.i, pb.j)).collect();
         for (p, pb) in pairs.iter().enumerate() {
-            by_i.entry(pb.i).or_default().push(p);
-            by_j.entry(pb.j).or_default().push(p);
+            let own = PairRef {
+                i: pb.i,
+                j: pb.j,
+                p,
+                transposed: false,
+            };
+            let other = (!stored.contains(&(pb.j, pb.i))).then_some(own.mirror());
+            for r in std::iter::once(own).chain(other) {
+                first.entry(r.i).or_default().push(r);
+                second.entry(r.j).or_default().push(r);
+            }
         }
         Ragged {
             pairs,
-            by_i,
-            by_j,
+            first,
+            second,
             share: None,
         }
+    }
+
+    /// The pairs `(i, k)`, in the order of `pairs`.
+    pub fn with_first(&self, i: usize) -> &[PairRef] {
+        self.first.get(&i).map_or(&[], Vec::as_slice)
+    }
+
+    /// The pairs `(k, j)`, in the order of `pairs`.
+    fn with_second(&self, j: usize) -> &[PairRef] {
+        self.second.get(&j).map_or(&[], Vec::as_slice)
+    }
+
+    /// The block of the ordered pair `(i, j)`.
+    pub fn find(&self, i: usize, j: usize) -> Option<PairRef> {
+        self.with_first(i).iter().copied().find(|r| r.j == j)
+    }
+
+    /// The ordered pairs block `p` stands for: 2, or 1 for a pair `(i, i)` and
+    /// where the mirror has a block of its own.
+    pub fn orders(&self, p: usize) -> usize {
+        let pb = &self.pairs[p];
+        let other = self.find(pb.j, pb.i);
+        1 + usize::from(other.is_some_and(|r| r.transposed))
+    }
+
+    /// The weight of block `p` in a sum over ordered pairs.
+    pub fn weight(&self, p: usize) -> f64 {
+        self.orders(p) as f64
+    }
+
+    /// Every ordered pair: the stored blocks in order, each followed by its
+    /// mirror where that has no block of its own.
+    pub fn ordered(&self) -> Vec<PairRef> {
+        let mut out = Vec::with_capacity(2 * self.pairs.len());
+        for (p, pb) in self.pairs.iter().enumerate() {
+            let own = PairRef {
+                i: pb.i,
+                j: pb.j,
+                p,
+                transposed: false,
+            };
+            out.push(own);
+            if self.orders(p) == 2 {
+                out.push(own.mirror());
+            }
+        }
+        out
+    }
+
+    /// The blocks `of` of every ordered pair ([`Self::ordered`]), row-major: the
+    /// vectors [`ring_product`] works on.
+    pub fn ordered_blocks(&self, of: impl Fn(&PairBlock) -> &Array2<f64>) -> Vec<Array2<f64>> {
+        let block = |r: &PairRef| r.owned(of(&self.pairs[r.p]));
+        self.ordered().iter().map(block).collect()
     }
 
     /// Whether this rank holds block `p`'s integrals (always, without a
@@ -303,24 +442,33 @@ impl Ragged {
         }
     }
 
-    /// [`dot_blocks`] over the whole system: over the owned blocks, summed
-    /// over the ranks.
+    /// `Σ x_ij[a, b] y_ij[a, b]` over the ordered pairs of the whole system: over
+    /// the owned blocks, summed over the ranks.
     pub fn dot(&self, x: &[Array2<f64>], y: &[Array2<f64>]) -> f64 {
         match &self.share {
-            None => dot_blocks(x, y),
+            None => self.weighted(x, y, |_| true).into_iter().sum(),
             Some(s) => {
-                // per-block products in parallel, summed in block order:
-                // bitwise the serial sum over the owned blocks
-                let per_block: Vec<f64> = x
-                    .par_iter()
-                    .zip(y.par_iter())
-                    .zip(s.owned.par_iter())
-                    .filter(|(_, &own)| own)
-                    .map(|((a, b), _)| (a * b).sum())
-                    .collect();
+                let per_block = self.weighted(x, y, |p| s.owned[p]);
                 self.sum_over_ranks(per_block.into_iter().sum())
             }
         }
+    }
+
+    /// The products of the blocks of `x` and `y` that `mine` names, each with
+    /// its [`Self::weight`]: in parallel, returned in block order, so that their
+    /// sum is bitwise the serial one.
+    fn weighted(
+        &self,
+        x: &[Array2<f64>],
+        y: &[Array2<f64>],
+        mine: impl Fn(usize) -> bool + Sync + Send,
+    ) -> Vec<f64> {
+        x.par_iter()
+            .zip(y.par_iter())
+            .enumerate()
+            .filter(|(p, _)| mine(*p))
+            .map(|(p, (a, b))| (a * b).sum() * self.weight(p))
+            .collect()
     }
 
     /// A zero amplitude vector over the owned blocks (hollow elsewhere).
@@ -362,17 +510,17 @@ impl Ragged {
     /// one byte per bucket). The level shifts are counted apart
     /// ([`Self::shift_bytes`]).
     pub fn heap_bytes(&self) -> usize {
-        let map_bytes = |m: &HashMap<usize, Vec<usize>>| {
-            let entry = std::mem::size_of::<(usize, Vec<usize>)>() + 1;
+        let map_bytes = |m: &HashMap<usize, Vec<PairRef>>| {
+            let entry = std::mem::size_of::<(usize, Vec<PairRef>)>() + 1;
             m.capacity() * entry
                 + m.values()
-                    .map(|v| v.capacity() * std::mem::size_of::<usize>())
+                    .map(|v| v.capacity() * std::mem::size_of::<PairRef>())
                     .sum::<usize>()
         };
         self.pairs.capacity() * std::mem::size_of::<PairBlock>()
             + self.pairs.iter().map(PairBlock::heap_bytes).sum::<usize>()
-            + map_bytes(&self.by_i)
-            + map_bytes(&self.by_j)
+            + map_bytes(&self.first)
+            + map_bytes(&self.second)
     }
 }
 
@@ -1392,7 +1540,8 @@ pub fn kept_fraction(rg: &Ragged, no: usize, nv: usize) -> f64 {
     let kept: u64 = rg
         .pairs
         .iter()
-        .map(|pb| pb.pat.iter().filter(|&&x| x).count() as u64)
+        .enumerate()
+        .map(|(p, pb)| (rg.orders(p) * pb.pat.iter().filter(|&&x| x).count()) as u64)
         .sum();
     let total = (no * nv) as u64 * (no * nv) as u64;
     kept as f64 / total as f64
@@ -2008,7 +2157,9 @@ where
         let (matvec_into, flops) = (&mut self.matvec_into, &mut self.flops);
         self.ap.write(&self.passes, |pan, ab| {
             matvec_into(p, pan.0, ab, flops);
-            dots.extend(owned_blocks(rg, pan, |k| (&p[k] * &ab[k - pan.0]).sum()));
+            dots.extend(owned_blocks(rg, pan, |k| {
+                (&p[k] * &ab[k - pan.0]).sum() * rg.weight(k)
+            }));
         })?;
         Ok(self.sum(&dots))
     }
@@ -2036,7 +2187,7 @@ where
                 .for_each(|(_, (rk, apk))| rk.scaled_add(-alpha, apk));
             for (x, y) in owned_blocks(rg, pan, |k| {
                 let rk = &rb[k - pan.0];
-                ((rk * rk).sum(), over_denominator(rg, k, rk))
+                ((rk * rk).sum() * rg.weight(k), over_denominator(rg, k, rk))
             }) {
                 rr.push(x);
                 rz.push(y);
@@ -2077,9 +2228,9 @@ where
     }
 }
 
-/// `Σ r²/denom` over block `k`, whose residual is `rk`.
+/// `Σ r²/denom` over the ordered pairs of block `k`, whose residual is `rk`.
 fn over_denominator<S: Data<Elem = f64>>(rg: &Ragged, k: usize, rk: &ArrayBase<S, Ix2>) -> f64 {
-    (rk * &rg.pairs[k].denom.divide(rk)).sum()
+    (rk * &rg.pairs[k].denom.divide(rk)).sum() * rg.weight(k)
 }
 
 /// The solve behind every ragged one, with a continuation rule: on reaching
@@ -2221,21 +2372,8 @@ pub fn matvec_indexed_from(
             let mut fl = (na * na * nb + na * nb * nb) as u64;
             let mut r = pb.fvv_aa.dot(&t[p_idx]);
             r += &t[p_idx].dot(&*pb.fvv_bb);
-            for &q in &rg.by_j[&pb.j] {
-                let qb = &rg.pairs[q];
-                let f = f_oo[(pb.i, qb.i)];
-                if f == 0.0 {
-                    continue;
-                }
-                gather_into(&mut r, qb, pb, -f, &t[q], &mut fl);
-            }
-            for &q in &rg.by_i[&pb.i] {
-                let qb = &rg.pairs[q];
-                let f = f_oo[(qb.j, pb.j)];
-                if f == 0.0 {
-                    continue;
-                }
-                gather_into(&mut r, qb, pb, -f, &t[q], &mut fl);
+            for (q, f) in partners(rg, f_oo, pb) {
+                gather_into(&mut r, &rg.pairs[q], pb, -f, &t[q], &mut fl);
             }
             pb.denom.add_shift(&t[p_idx], &mut r);
             apply_pattern(&mut r, &pb.pat, nb);
@@ -2318,24 +2456,27 @@ fn n_owned(rg: &Ragged) -> usize {
 /// order (by_j then by_i), zero couplings dropped: `(q, f_oo coefficient)`.
 /// None for a block this rank does not own (the plan's ownership filter).
 fn plan_partners(rg: &Ragged, f_oo: &Array2<f64>, p: usize) -> Vec<(usize, f64)> {
-    let mut out = Vec::new();
-    if !rg.owns(p) {
-        return out;
+    match rg.owns(p) {
+        true => partners(rg, f_oo, &rg.pairs[p]).collect(),
+        false => Vec::new(),
     }
-    let pb = &rg.pairs[p];
-    for &q in &rg.by_j[&pb.j] {
-        let f = f_oo[(pb.i, rg.pairs[q].i)];
-        if f != 0.0 {
-            out.push((q, f));
-        }
-    }
-    for &q in &rg.by_i[&pb.i] {
-        let f = f_oo[(rg.pairs[q].j, pb.j)];
-        if f != 0.0 {
-            out.push((q, f));
-        }
-    }
-    out
+}
+
+/// The blocks `(k, j)` and `(i, k)` the Fock matrix couples to `pb`, with their
+/// coefficients; none of them 0. Every ordered pair must have its own block.
+fn partners<'a>(
+    rg: &'a Ragged,
+    f_oo: &'a Array2<f64>,
+    pb: &'a PairBlock,
+) -> impl Iterator<Item = (usize, f64)> + 'a {
+    let of_j = rg.with_second(pb.j).iter();
+    let of_j = of_j.map(move |r| (r, f_oo[(pb.i, r.i)]));
+    let of_i = rg.with_first(pb.i).iter();
+    let of_i = of_i.map(move |r| (r, f_oo[(r.j, pb.j)]));
+    of_j.chain(of_i).filter(|(_, f)| *f != 0.0).map(|(r, f)| {
+        assert!(!r.transposed, "the general product needs both orders");
+        (r.p, f)
+    })
 }
 
 /// `Some(kept)` when block `p` takes the sparse Fvv product at threshold
@@ -2696,13 +2837,29 @@ struct RingTriple {
 /// side's gather and the index bookkeeping are hoisted out of the loop.
 #[derive(Debug)]
 pub struct RingPlan {
-    /// same length/order as `rg.pairs`; `dims[out_p]` is that output
+    /// same length/order as `rg.ordered()`; `dims[out_p]` is that output
     /// pair's `(na, nb)` block shape (needed to emit the right-shaped
     /// zero block even when `triples[out_p]` is empty).
     dims: Vec<(usize, usize)>,
     /// `triples[out_p]` are the (i,k,j) contributions to output pair
     /// `out_p`.
     triples: Vec<Vec<RingTriple>>,
+}
+
+/// Both orders of every pair, the blocks of the vectors of a ring product.
+struct OrderedPairs {
+    refs: Vec<PairRef>,
+    /// Position of `(i, j)` in `refs`.
+    at: HashMap<(usize, usize), usize>,
+}
+
+impl OrderedPairs {
+    fn of(rg: &Ragged) -> Self {
+        let refs = rg.ordered();
+        let at = refs.iter().enumerate().map(|(o, r)| ((r.i, r.j), o));
+        let at = at.collect();
+        Self { refs, at }
+    }
 }
 
 /// The pattern-only index sets of one (i,k,j) ring-product triple:
@@ -2715,64 +2872,36 @@ type TripleIndex = (
     Vec<(usize, usize)>,
 );
 
-/// Every contributing triple of output pair `out_pb`, resolved from the
+/// Every contributing triple of the output pair `out`, resolved from the
 /// pattern alone. Shared by [`RingPlan::new`] (which then gathers the
 /// constant operand's panels) and [`RingPlan::bytes_for`] (which only sizes
 /// them), so the size a caller budgets for and the plan that is built cannot
 /// disagree.
-fn triple_index_sets(
-    rg: &Ragged,
-    pair_index: &HashMap<(usize, usize), usize>,
-    out_pb: &PairBlock,
-) -> Vec<TripleIndex> {
-    let (i, j) = (out_pb.i, out_pb.j);
-    let mut out = Vec::new();
-    let Some(iks) = rg.by_i.get(&i) else {
-        return out;
+fn triple_index_sets(rg: &Ragged, order: &OrderedPairs, out: PairRef) -> Vec<TripleIndex> {
+    // the places in `at` of the virtuals `dom`
+    let common = |dom: &[usize], at: &[usize]| -> Vec<(usize, usize)> {
+        let hit = dom.iter().enumerate().map(|(k, &a)| (k, at[a]));
+        hit.filter(|&(_, x)| x != usize::MAX).collect()
     };
-    for &p_ik in iks {
-        let ik = &rg.pairs[p_ik];
-        let k = ik.j;
-        let Some(&p_kj) = pair_index.get(&(k, j)) else {
+    let mut sets = Vec::new();
+    for ik in rg.with_first(out.i) {
+        let (o_ik, o_kj) = (order.at[&(ik.i, ik.j)], order.at.get(&(ik.j, out.j)));
+        let Some(&o_kj) = o_kj else {
             continue;
         };
-        let kj = &rg.pairs[p_kj];
-        let cset: Vec<(usize, usize)> = ik
-            .db
-            .iter()
-            .enumerate()
-            .filter_map(|(cx, &c)| {
-                let ry = kj.pos_da[c];
-                (ry != usize::MAX).then_some((cx, ry))
-            })
-            .collect();
+        let kj = order.refs[o_kj];
+        let cset = common(ik.cols(rg), kj.row_at(rg));
         if cset.is_empty() {
             continue;
         }
-        let rows: Vec<(usize, usize)> = out_pb
-            .da
-            .iter()
-            .enumerate()
-            .filter_map(|(r, &a)| {
-                let rx = ik.pos_da[a];
-                (rx != usize::MAX).then_some((r, rx))
-            })
-            .collect();
-        let cols: Vec<(usize, usize)> = out_pb
-            .db
-            .iter()
-            .enumerate()
-            .filter_map(|(c, &b)| {
-                let cy = kj.pos_db[b];
-                (cy != usize::MAX).then_some((c, cy))
-            })
-            .collect();
+        let rows = common(out.rows(rg), ik.row_at(rg));
+        let cols = common(out.cols(rg), kj.col_at(rg));
         if rows.is_empty() || cols.is_empty() {
             continue;
         }
-        out.push((p_ik, p_kj, cset, rows, cols));
+        sets.push((o_ik, o_kj, cset, rows, cols));
     }
-    out
+    sets
 }
 
 /// Position of each ordered pair `(i, j)` in `rg.pairs`.
@@ -2814,12 +2943,13 @@ impl RingPlan {
     /// the same index sets [`RingPlan::new`] uses, without gathering
     /// anything.
     pub fn bytes_for(rg: &Ragged) -> usize {
-        let pair_index = pair_index_of(rg);
+        let order = OrderedPairs::of(rg);
         let idx = std::mem::size_of::<(usize, usize)>();
-        rg.pairs
+        order
+            .refs
             .iter()
-            .map(|out_pb| {
-                triple_index_sets(rg, &pair_index, out_pb)
+            .map(|&out| {
+                triple_index_sets(rg, &order, out)
                     .iter()
                     .map(|(_, _, cset, rows, cols)| {
                         rows.len() * cset.len() * 8 + (cset.len() + rows.len() + cols.len()) * idx
@@ -2834,17 +2964,17 @@ impl RingPlan {
     /// this plan — the dRPA solver holds `x = b_blocks`, assembled once
     /// before the fixed-point loop starts).
     pub fn new(rg: &Ragged, x: &[Array2<f64>]) -> RingPlan {
-        let pair_index = pair_index_of(rg);
-        let dims: Vec<(usize, usize)> = rg
-            .pairs
+        let order = OrderedPairs::of(rg);
+        let dims: Vec<(usize, usize)> = order
+            .refs
             .iter()
-            .map(|pb| (pb.da.len(), pb.db.len()))
+            .map(|out| (out.rows(rg).len(), out.cols(rg).len()))
             .collect();
-        let triples: Vec<Vec<RingTriple>> = rg
-            .pairs
+        let triples: Vec<Vec<RingTriple>> = order
+            .refs
             .iter()
-            .map(|out_pb| {
-                triple_index_sets(rg, &pair_index, out_pb)
+            .map(|&out| {
+                triple_index_sets(rg, &order, out)
                     .into_iter()
                     .map(|idx| RingTriple::gather(idx, x))
                     .collect()
@@ -2895,6 +3025,9 @@ fn accumulate_triple(acc: &mut Array2<f64>, t: &RingTriple, y: &[Array2<f64>]) {
 /// onto the OUTPUT pair's pattern — the contraction the drCCD ring terms
 /// (BT, TB, TBT) need, with every factor living on the SAME ragged
 /// structure `rg` (dRPA's B and T share the Eq-8 pattern by construction).
+/// The vectors `x`, `y` and the result hold one block per ordered pair
+/// ([`Ragged::ordered`], [`Ragged::ordered_blocks`]): neither factor needs
+/// `x_ji = x_ijᵀ`.
 ///
 /// Per output pair (i, j) and middle occupied k with both (i,k) and (k,j)
 /// blocks present: the contraction index runs over Db_ik ∩ Da_kj, output
@@ -2908,13 +3041,14 @@ fn accumulate_triple(acc: &mut Array2<f64>, t: &RingTriple, y: &[Array2<f64>]) {
 /// callers project with [`apply_pattern`] when required.
 pub fn ring_product(rg: &Ragged, x: &[Array2<f64>], y: &[Array2<f64>]) -> Vec<Array2<f64>> {
     use rayon::prelude::*;
-    let pair_index = pair_index_of(rg);
-    rg.pairs
+    let order = OrderedPairs::of(rg);
+    order
+        .refs
         .par_iter()
-        .map(|out_pb| {
-            let mut acc = Array2::<f64>::zeros((out_pb.da.len(), out_pb.db.len()));
+        .map(|&out| {
+            let mut acc = Array2::<f64>::zeros((out.rows(rg).len(), out.cols(rg).len()));
             // One gathered panel at a time; [`RingPlan`] keeps them all.
-            for idx in triple_index_sets(rg, &pair_index, out_pb) {
+            for idx in triple_index_sets(rg, &order, out) {
                 accumulate_triple(&mut acc, &RingTriple::gather(idx, x), y);
             }
             acc
@@ -2950,12 +3084,7 @@ pub(crate) mod tests {
             pos_da: vec![0],
             pos_db: (0..m).collect(),
         };
-        Ragged {
-            pairs: vec![pb],
-            by_i: HashMap::from([(0, vec![0])]),
-            by_j: HashMap::from([(0, vec![0])]),
-            share: None,
-        }
+        Ragged::from_pairs(vec![pb])
     }
 
     /// A block on global domains `da` × `db` of an `nv`-virtual space (only
@@ -3387,12 +3516,7 @@ pub(crate) mod tests {
         let cand: Vec<usize> = (0..nv).collect();
         let pb = pair_block_from_g_cand(0, 1, &g, &cand, nv, &f_vv, &fo, &fv, 1.5e-3).unwrap();
         let n = pb.da.len();
-        let rg = |pb: PairBlock| Ragged {
-            pairs: vec![pb],
-            by_i: HashMap::from([(0, vec![0])]),
-            by_j: HashMap::from([(1, vec![0])]),
-            share: None,
-        };
+        let rg = |pb: PairBlock| Ragged::from_pairs(vec![pb]);
         assert!(check_swap_closed(&rg(pb.clone())).is_ok());
         let off = (0..n * n)
             .find(|&k| k / n != k % n && pb.pat[k])
@@ -3797,12 +3921,7 @@ pub(crate) mod tests {
             grew,
             "test data must exercise the screen (no element added)"
         );
-        let rg = Ragged {
-            pairs: some,
-            by_i: HashMap::from([(0, vec![0]), (1, vec![1])]),
-            by_j: HashMap::from([(1, vec![0]), (0, vec![1])]),
-            share: None,
-        };
+        let rg = Ragged::from_pairs(some);
         check_swap_closed(&rg).unwrap();
         // vacuous κ: every element with a nonzero dressed integral is kept
         // (shifted g so that no element is an exact structural zero)

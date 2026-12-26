@@ -1822,7 +1822,11 @@ pub fn gamma_lmp2_with_spaces(
                 }
             }
         }
+        // an off-diagonal pair may be stored once for both orders
         pair_energies[(pb.i, pb.j)] += 2.0 * e_dir - e_exx;
+        if rg.orders(p) == 2 {
+            pair_energies[(pb.j, pb.i)] += 2.0 * e_dir - e_exx;
+        }
     }
     let t_solve_s = t0.elapsed().as_secs_f64();
 
@@ -1875,17 +1879,17 @@ pub fn gamma_lmp2_with_spaces(
     };
 
     let total_el = (no * nv) as u64 * (no * nv) as u64;
-    let kept: u64 = rg
-        .pairs
+    let order = rg.ordered();
+    let kept: u64 = order
         .iter()
-        .map(|pb| pb.pat.iter().filter(|&&x| x).count() as u64)
+        .map(|r| rg.pairs[r.p].pat.iter().filter(|&&x| x).count() as u64)
         .sum();
     let mut partners = vec![0usize; no];
     let mut per_i: Vec<Vec<bool>> = vec![vec![false; nv]; no];
-    for pb in &rg.pairs {
-        partners[pb.i] += 1;
-        for &a in &pb.da {
-            per_i[pb.i][a] = true;
+    for r in &order {
+        partners[r.i] += 1;
+        for &a in r.rows(&rg) {
+            per_i[r.i][a] = true;
         }
     }
     let dom: Vec<usize> = per_i
@@ -1923,9 +1927,9 @@ pub fn gamma_lmp2_with_spaces(
         e_corr_target: e_target,
         uniform_head: uniform_head_info,
         pair_energies,
-        pairs_kept: rg.pairs.len(),
+        pairs_kept: order.len(),
         partners,
-        pair_fraction: rg.pairs.len() as f64 / (no * no) as f64,
+        pair_fraction: order.len() as f64 / (no * no) as f64,
         keep_fraction: kept as f64 / total_el as f64,
         n_pairs_gated,
         n_pairs_cut,

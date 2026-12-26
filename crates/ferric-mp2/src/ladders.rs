@@ -84,6 +84,7 @@ pub fn apply_ladders_into(
     r: &mut [Array2<f64>],
     flops: &mut u64,
 ) {
+    let sources = rg.ordered();
     *flops += r
         .par_iter_mut()
         .enumerate()
@@ -93,17 +94,19 @@ pub fn apply_ladders_into(
             let mut rp = Array2::<f64>::zeros((pb.da.len(), pb.db.len()));
             let mut fl = 0u64;
             // hh: out_ij += Σ_(k,l) (ik|jl) · gather(T_kl). For a FIXED
-            // output (i,j), sum over source pairs (k,l) = (p_src.i,
-            // p_src.j) with a nonzero OOOO coefficient. Iterate the
-            // source pairs (same set the serial loop scanned) but write
-            // only into THIS output's rp.
+            // output (i,j), sum over the ordered source pairs (k,l) with a
+            // nonzero OOOO coefficient. Every output scans the same sources
+            // but writes only into ITS rp. The virtuals of a pair's rows and
+            // columns are the same (swap-closed masks), so the stored block
+            // places the transposed amplitudes too.
             if let Some(oo) = oo {
-                for (p_src, pb_src) in rg.pairs.iter().enumerate() {
-                    let coeff = oo.coeff(pb.i, pb_src.i, pb.j, pb_src.j);
+                for src in &sources {
+                    let coeff = oo.coeff(pb.i, src.i, pb.j, src.j);
                     if coeff == 0.0 {
                         continue;
                     }
-                    gather_into(&mut rp, pb_src, pb, coeff, &t[p_src], &mut fl);
+                    let from = &rg.pairs[src.p];
+                    gather_into(&mut rp, from, pb, coeff, &src.of(t), &mut fl);
                 }
             }
             match pp {

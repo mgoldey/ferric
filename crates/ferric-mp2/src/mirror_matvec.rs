@@ -308,7 +308,7 @@ impl Half<'_> {
     /// `(i, k)`, `usize::MAX` outside it, and the size of the union.
     fn union(&self, i: usize) -> (Vec<usize>, usize) {
         let mut at = vec![usize::MAX; self.f_vv_len(i)];
-        for &q in self.sources(i) {
+        for q in self.sources(i) {
             for &b in &self.rg.pairs[q].db {
                 at[b] = 0;
             }
@@ -322,14 +322,14 @@ impl Half<'_> {
     }
 
     /// The pairs `(i, k)`.
-    fn sources(&self, i: usize) -> &[usize] {
-        self.rg.by_i.get(&i).map_or(&[], Vec::as_slice)
+    fn sources(&self, i: usize) -> impl ExactSizeIterator<Item = usize> + '_ {
+        self.rg.with_first(i).iter().map(|r| r.p)
     }
 
     /// Virtual orbitals (0 when `i` has no pair).
     fn f_vv_len(&self, i: usize) -> usize {
-        let first = self.sources(i).first();
-        first.map_or(0, |&q| self.rg.pairs[q].pos_da.len())
+        let first = self.sources(i).next();
+        first.map_or(0, |q| self.rg.pairs[q].pos_da.len())
     }
 
     /// Bytes [`Self::occupied`] allocates for `i`.
@@ -344,7 +344,7 @@ impl Half<'_> {
     /// holds. Returns the multiply-adds.
     fn occupied(&self, i: usize, out: &mut [(usize, &mut Array2<f64>)]) -> u64 {
         let (at, n) = self.union(i);
-        let sources = self.sources(i);
+        let sources: Vec<usize> = self.sources(i).collect();
         let mut panel = vec![0.0; sources.len() * n];
         let mut row = vec![0.0; n];
         let mut coeff = vec![0.0; sources.len()];

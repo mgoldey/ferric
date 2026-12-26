@@ -465,13 +465,13 @@ fn linlccd_masked_solve(
     // stationary Hylleraas form is an open decision (see the module doc).
     let mut e_corr = 0.0;
     for (p, pb) in rg.pairs.iter().enumerate() {
-        let nbb = pb.db.len();
+        let (nbb, both) = (pb.db.len(), rg.weight(p));
         for (r_, &a) in pb.da.iter().enumerate() {
             for (c_, &b) in pb.db.iter().enumerate() {
                 if !pb.pat[r_ * nbb + c_] {
                     continue;
                 }
-                let jv = pb.j_blk[(r_, c_)];
+                let jv = both * pb.j_blk[(r_, c_)];
                 let sr = pb.pos_da[b];
                 let sc = pb.pos_db[a];
                 let t_swap = if sr != usize::MAX && sc != usize::MAX {

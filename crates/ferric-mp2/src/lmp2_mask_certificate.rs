@@ -78,7 +78,7 @@ use ferric_core::error::FerricError;
 use ferric_core::memory::pool::Reservation;
 
 use crate::lmp2_amplitude::operator_lambda_min_lower_bound;
-use crate::ragged::Ragged;
+use crate::ragged::{PairRef, Ragged};
 use ferric_mo::ov_store::charge_mo_side;
 
 /// Relative allowance added to the Gram far-set norm against the cancellation
@@ -231,19 +231,17 @@ const NEAR: u8 = 2;
 /// Kept with a level shift.
 const SHIFTED: u8 = 3;
 
-/// `pair_index[i·no + j]` = position of block (i, j) in `rg.pairs`, or
-/// `usize::MAX`. Errors on a duplicated block.
-fn pair_index(rg: &Ragged, no: usize) -> Result<Vec<usize>, FerricError> {
-    let mut idx = vec![usize::MAX; no * no];
-    for (p, pb) in rg.pairs.iter().enumerate() {
-        let slot = &mut idx[pb.i * no + pb.j];
-        if *slot != usize::MAX {
+/// `pair_index[i·no + j]` = the block of (i, j), or `None`. Errors on a
+/// duplicated block.
+fn pair_index(rg: &Ragged, no: usize) -> Result<Vec<Option<PairRef>>, FerricError> {
+    let mut idx = vec![None; no * no];
+    for r in rg.ordered() {
+        if idx[r.i * no + r.j].replace(r).is_some() {
             return Err(FerricError::General(format!(
                 "mask_certificate: pair ({}, {}) carries two blocks",
-                pb.i, pb.j
+                r.i, r.j
             )));
         }
-        *slot = p;
     }
     Ok(idx)
 }
@@ -254,26 +252,24 @@ fn pair_index(rg: &Ragged, no: usize) -> Result<Vec<usize>, FerricError> {
 /// Same sign convention as [`crate::ragged::matvec_indexed`].
 fn full_fock_product(
     inp: &MaskCertificateInputs<'_>,
-    idx: &[usize],
+    idx: &[Option<PairRef>],
     no: usize,
     i: usize,
     j: usize,
     h: &mut Array2<f64>,
 ) {
     let (rg, t, f_oo, f_vv) = (inp.rg, inp.t, inp.f_oo, inp.f_vv);
-    let p = idx[i * no + j];
-    if p != usize::MAX {
-        let pb = &rg.pairs[p];
-        let tp = &t[p];
+    if let Some(r) = idx[i * no + j] {
+        let tp = r.of(t);
         // (F T)[c, b] for every c, and (T F)[a, c] for every c
-        let x = f_vv.select(Axis(1), &pb.da).dot(tp);
-        for (cb, &b) in pb.db.iter().enumerate() {
+        let x = f_vv.select(Axis(1), r.rows(rg)).dot(&tp);
+        for (cb, &b) in r.cols(rg).iter().enumerate() {
             for c in 0..h.nrows() {
                 h[(c, b)] += x[(c, cb)];
             }
         }
-        let y = tp.dot(&f_vv.select(Axis(0), &pb.db));
-        for (ra, &a) in pb.da.iter().enumerate() {
+        let y = tp.dot(&f_vv.select(Axis(0), r.cols(rg)));
+        for (ra, &a) in r.rows(rg).iter().enumerate() {
             for c in 0..h.ncols() {
                 h[(a, c)] += y[(ra, c)];
             }
@@ -284,13 +280,12 @@ fn full_fock_product(
             (idx[k * no + j], f_oo[(i, k)]),
             (idx[i * no + k], f_oo[(k, j)]),
         ] {
-            if q == usize::MAX || f == 0.0 {
+            let Some(q) = q.filter(|_| f != 0.0) else {
                 continue;
-            }
-            let qb = &rg.pairs[q];
-            let tq = &t[q];
-            for (r, &a) in qb.da.iter().enumerate() {
-                for (c, &b) in qb.db.iter().enumerate() {
+            };
+            let tq = q.of(t);
+            for (r, &a) in q.rows(rg).iter().enumerate() {
+                for (c, &b) in q.cols(rg).iter().enumerate() {
                     h[(a, b)] -= f * tq[(r, c)];
                 }
             }
@@ -305,7 +300,7 @@ fn full_fock_product(
 /// is hard: they have no smaller form.
 fn pass_one(
     inp: &MaskCertificateInputs<'_>,
-    idx: &[usize],
+    idx: &[Option<PairRef>],
     no: usize,
     nv: usize,
     i: usize,
@@ -317,24 +312,26 @@ fn pass_one(
     let mut cls = vec![FAR; nv * nv];
     let mut rbuf = Array2::<f64>::zeros((nv, nv));
     let mut s = Sums::default();
-    let p = idx[i * no + j];
-    if p != usize::MAX {
-        let pb = &rg.pairs[p];
+    if let Some(own) = idx[i * no + j] {
+        let pb = &rg.pairs[own.p];
+        let (g_own, t_own) = (own.oriented(&pb.j_blk), own.of(inp.t));
         let nb = pb.db.len();
-        for (r, &a) in pb.da.iter().enumerate() {
-            for (c, &b) in pb.db.iter().enumerate() {
-                if pb.pat[r * nb + c] {
-                    let g = pb.j_blk[(r, c)];
+        for (r, &a) in own.rows(rg).iter().enumerate() {
+            for (c, &b) in own.cols(rg).iter().enumerate() {
+                // the place in the stored block
+                let (sr, sc) = if own.transposed { (c, r) } else { (r, c) };
+                if pb.pat[sr * nb + sc] {
+                    let g = g_own[(r, c)];
                     cls[a * nv + b] = KEPT;
                     rbuf[(a, b)] = g + h[(a, b)];
                     s.g_p2 += g * g;
                     s.n_kept += 1;
-                    let shift = pb.denom.shift_at(r, c);
+                    let shift = pb.denom.shift_at(sr, sc);
                     if shift > 0.0 {
                         cls[a * nv + b] = SHIFTED;
-                        let t = &inp.t[p];
-                        let swapped = t[(pb.pos_da[b], pb.pos_db[a])];
-                        s.sigma += (2.0 * t[(r, c)] - swapped) * shift * t[(r, c)];
+                        let swapped = t_own[(own.row_at(rg)[b], own.col_at(rg)[a])];
+                        let t = t_own[(r, c)];
+                        s.sigma += (2.0 * t - swapped) * shift * t;
                     }
                 }
             }

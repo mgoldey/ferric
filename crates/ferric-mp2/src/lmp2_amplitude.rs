@@ -672,20 +672,22 @@ impl RaggedCounters {
     pub(crate) fn new(rg: &Ragged, no: usize, nv: usize) -> Self {
         let (mut dens_sum, mut dens_min) = (0.0f64, f64::INFINITY);
         let mut per_i: Vec<Vec<bool>> = vec![vec![false; nv]; no];
-        for pb in &rg.pairs {
+        let order = rg.ordered();
+        for r in &order {
+            let pb = &rg.pairs[r.p];
             let k = pb.pat.iter().filter(|&&x| x).count();
             let dens = k as f64 / pb.pat.len().max(1) as f64;
             dens_sum += dens;
             dens_min = dens_min.min(dens);
-            for &a in &pb.da {
-                per_i[pb.i][a] = true;
+            for &a in r.rows(rg) {
+                per_i[r.i][a] = true;
             }
         }
         let dom: Vec<usize> = per_i
             .iter()
             .map(|v| v.iter().filter(|&&x| x).count())
             .collect();
-        let npb = rg.pairs.len();
+        let npb = order.len();
         Self {
             keep_fraction: crate::ragged::kept_fraction(rg, no, nv),
             pair_fraction: npb as f64 / (no * no) as f64,
@@ -699,7 +701,7 @@ impl RaggedCounters {
                 * ((no * no) as u64 * (nv as u64).pow(3) + (no as u64).pow(3) * (nv * nv) as u64),
             block_density_mean: if npb > 0 { dens_sum / npb as f64 } else { 0.0 },
             block_density_min: if npb > 0 { dens_min } else { 0.0 },
-            n_pairs_unique: rg.pairs.iter().filter(|pb| pb.i <= pb.j).count(),
+            n_pairs_unique: order.iter().filter(|r| r.i <= r.j).count(),
         }
     }
 }
@@ -2544,13 +2546,13 @@ where
         if !rg.owns(p) {
             continue;
         }
-        let nb = pb.db.len();
+        let (nb, both) = (pb.db.len(), rg.weight(p));
         for (r, &a) in pb.da.iter().enumerate() {
             for (c, &b) in pb.db.iter().enumerate() {
                 if !pb.pat[r * nb + c] {
                     continue;
                 }
-                let jv = w(p, r, c);
+                let jv = both * w(p, r, c);
                 e_dir += t[p][(r, c)] * jv;
                 let sr = pb.pos_da[b];
                 let sc = pb.pos_db[a];
@@ -2620,7 +2622,8 @@ pub fn hylleraas_energy_and_residual(
         .pairs
         .iter()
         .zip(&at)
-        .map(|(pb, a)| {
+        .enumerate()
+        .map(|(p, (pb, a))| {
             pb.j_blk
                 .iter()
                 .zip(a.iter())
@@ -2628,6 +2631,7 @@ pub fn hylleraas_energy_and_residual(
                 .filter(|(_, &k)| k)
                 .map(|((j, av), _)| (j + av) * (j + av))
                 .sum::<f64>()
+                * rg.weight(p)
         })
         .sum();
     Ok((energy, rg.sum_over_ranks(r2).sqrt()))
@@ -2640,13 +2644,15 @@ pub fn pattern_rhs_norm(rg: &Ragged) -> f64 {
     let local = rg
         .pairs
         .iter()
-        .map(|pb| {
+        .enumerate()
+        .map(|(p, pb)| {
             pb.j_blk
                 .iter()
                 .zip(&pb.pat)
                 .filter(|(_, &k)| k)
                 .map(|(j, _)| j * j)
                 .sum::<f64>()
+                * rg.weight(p)
         })
         .sum::<f64>();
     rg.sum_over_ranks(local).sqrt()
