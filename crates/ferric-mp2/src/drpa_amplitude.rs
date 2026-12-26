@@ -882,6 +882,7 @@ fn riccati_masked_solve(
     cfg: &AmplitudeDrpaConfig,
     ring_terms: bool,
 ) -> Result<(f64, usize, f64, u64), FerricError> {
+    crate::pair_product::check_fock(rg, f_oo)?;
     // HARD charge for the least this solve allocates, before the first of it
     // exists: the working sets, DIIS history and, unless the ring plan is
     // smaller, B with its weights and the level shifts. A larger plan, at ε = 0

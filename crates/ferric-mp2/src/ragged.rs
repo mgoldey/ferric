@@ -1573,7 +1573,7 @@ pub fn solve_ragged(
 ///
 /// # Errors
 ///
-/// IO errors of the disk tier.
+/// Fock blocks that are not symmetric, and IO errors of the disk tier.
 pub fn solve_ragged_into<F>(
     rg: &Ragged,
     rtol: f64,
@@ -1730,7 +1730,7 @@ where
         fvv_rho_star,
         steer,
     )
-    .expect("a solve in memory does no IO")
+    .expect("symmetric Fock blocks; a solve in memory does no IO")
 }
 
 /// [`solve_ragged_budgeted_steered`] with the PCG vectors where
@@ -1740,7 +1740,7 @@ where
 ///
 /// # Errors
 ///
-/// IO errors of the disk tier.
+/// Fock blocks that are not symmetric, and IO errors of the disk tier.
 pub fn solve_ragged_stored_steered<S>(
     rg: &Ragged,
     f_oo: &Array2<f64>,
@@ -1784,7 +1784,7 @@ pub fn solve_ragged_rhs(
     let at = (budget, Tier::Memory.into());
     let rhs = (rhs.to_vec(), Parity::Even);
     budgeted_steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, 0.0, |_| None)
-        .expect("a solve in memory does no IO")
+        .expect("symmetric Fock blocks; a solve in memory does no IO")
         .solve
 }
 
@@ -1800,7 +1800,7 @@ pub fn solve_ragged_rhs(
 ///
 /// # Errors
 ///
-/// IO errors of the disk tier.
+/// Fock blocks that are not symmetric, and IO errors of the disk tier.
 pub fn solve_ragged_rhs_stored(
     rg: &Ragged,
     f_oo: &Array2<f64>,
@@ -1837,6 +1837,7 @@ fn budgeted_steered_rhs<S>(
 where
     S: FnMut(f64) -> Option<f64>,
 {
+    crate::pair_product::check_fock(rg, f_oo)?;
     let resident_bytes = solve_bytes_at(rg, max_iter, place.tier);
     let plan = PairPlan::new(rg, fvv_rho_star);
     let decision = PlanDecision {
@@ -1970,7 +1971,7 @@ where
         matvec_into,
         |_| None,
     )
-    .expect("a solve in memory does no IO")
+    .expect("symmetric Fock blocks; a solve in memory does no IO")
 }
 
 /// The amplitude equations' right-hand side `−J`, one block per pair (not

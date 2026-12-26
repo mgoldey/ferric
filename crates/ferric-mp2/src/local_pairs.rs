@@ -149,17 +149,7 @@ fn check_fock(f_oo: &Array2<f64>, f_vv: &Array2<f64>) -> Result<(), FerricError>
         if !f.iter().all(|x| x.is_finite()) {
             return Err(err(format!("{what} contains NaN or inf")));
         }
-        let scale = f.iter().fold(1.0f64, |s, x| s.max(x.abs()));
-        let asym = f
-            .iter()
-            .zip(f.t().iter())
-            .fold(0.0f64, |s, (x, y)| s.max((x - y).abs()));
-        if asym > 1e-8 * scale {
-            return Err(err(format!(
-                "{what} is not symmetric (max |F - F^T| = {asym:.2e}); the solver needs a \
-                 symmetric positive definite operator"
-            )));
-        }
+        crate::pair_product::check_symmetric(f, what, 1e-8)?;
     }
     if operator_lambda_min_lower_bound(f_oo, f_vv)?.is_nan() {
         return Err(err(

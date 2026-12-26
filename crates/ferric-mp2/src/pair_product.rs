@@ -33,6 +33,7 @@
 
 use crate::ragged::{apply_pattern, fvv_sparse_kept, PairBlock, PairRef, Ragged};
 use ferric_core::exec::WorkerWidth;
+use ferric_core::FerricError;
 use ndarray::linalg::{general_mat_mul, general_mat_vec_mul};
 use ndarray::{Array2, ArrayView1, ArrayView2, ArrayViewMut1, Zip};
 use rayon::prelude::*;
@@ -127,13 +128,10 @@ impl<'a> PairProduct<'a> {
     ///
     /// # Panics
     ///
-    /// If `rg` has a block of its own for both orders of a pair. In a debug build
-    /// also if a Fock block is not symmetric to 1e-12 of its largest element: the
-    /// product reads `F` as symmetric, and an antisymmetric part `D` moves it by
-    /// up to `2 (|D_vv| + |D_oo|) |t|`.
+    /// If `rg` has a block of its own for both orders of a pair. The Fock blocks
+    /// must be symmetric: a solve calls [`check_fock`] once, before its products.
     pub fn new(rg: &'a Ragged, f_oo: &'a Array2<f64>, sparse: &'a [bool], parity: Parity) -> Self {
         assert!(rg.holds_pairs_once(), "a pair with two stored blocks");
-        debug_assert!(symmetric(f_oo) && symmetric(&rg.f_vv), "the Fock blocks");
         Self {
             rg,
             f_oo,
@@ -292,11 +290,50 @@ impl<'a> PairProduct<'a> {
     }
 }
 
-/// Whether `f` is symmetric to the rounding of the products that made it.
-fn symmetric(f: &Array2<f64>) -> bool {
-    let scale = f.iter().fold(0.0f64, |m, x| m.max(x.abs()));
-    let ok = |(x, y): (&f64, &f64)| (x - y).abs() <= 1e-12 * scale;
-    f.is_square() && f.iter().zip(f.t().iter()).all(ok)
+/// The largest `|F − Fᵀ|` a solve accepts, relative to the largest element (or
+/// to 1 Hartree, where that is more). The products that make `F` leave less.
+const FOCK_ASYMMETRY: f64 = 1e-9;
+
+/// An error if the square `f` differs from its transpose by more than `most`
+/// times its largest element (times 1 where all are smaller), or has a NaN.
+pub(crate) fn check_symmetric(f: &Array2<f64>, what: &str, most: f64) -> Result<(), FerricError> {
+    let scale = f.iter().fold(1.0f64, |s, x| s.max(x.abs()));
+    let pairs = f.iter().zip(f.t());
+    let asym = pairs.fold(0.0f64, |s, (x, y)| match (x - y).abs() {
+        d if d.is_nan() => f64::INFINITY,
+        d => s.max(d),
+    });
+    if f.is_square() && asym <= most * scale {
+        return Ok(());
+    }
+    Err(FerricError::General(format!(
+        "{what} is not symmetric (max |F - F^T| = {asym:.2e}); the solver needs a symmetric \
+         positive definite operator"
+    )))
+}
+
+/// The Fock blocks of a solve on `rg` are symmetric. [`PairProduct`] reads them
+/// so: an antisymmetric part `D` moves its result by up to
+/// `2 (|D_vv| + |D_oo|) |t|`. Call it once before a solve. Under a
+/// [`crate::ragged::RaggedShare`] every rank must call it, and all get an error
+/// if one does.
+pub fn check_fock(rg: &Ragged, f_oo: &Array2<f64>) -> Result<(), FerricError> {
+    let here = check_symmetric(f_oo, "the occupied Fock block", FOCK_ASYMMETRY)
+        .and_then(|()| check_symmetric(&rg.f_vv, "the virtual Fock block", FOCK_ASYMMETRY));
+    match &rg.share {
+        Some(s)
+            if !s
+                .ctx
+                .all_true(here.is_ok(), "the Fock blocks of the pair solve") =>
+        {
+            here.and_then(|()| {
+                Err(FerricError::General(
+                    "another rank's Fock blocks are not symmetric".into(),
+                ))
+            })
+        }
+        _ => here,
+    }
 }
 
 /// An output block, for the pair it is written as.
@@ -609,6 +646,38 @@ mod tests {
         let odd = odd.expect("an odd vector");
         let of = |p| PairProduct::new(&rg, &f_oo, &[], p).apply(&odd, &mut 0);
         assert!(worst(&of(Parity::Even), &of(Parity::Odd)) > 0.1);
+    }
+
+    /// A solve refuses a Fock block that is not symmetric, in every build: the
+    /// product would read one triangle or the other. Rounding is accepted.
+    #[test]
+    fn an_unsymmetric_fock_block_is_an_error() {
+        let (rg, f_oo) = system(3.0, false);
+        let solve = |rg: &Ragged, f_oo: &Array2<f64>| {
+            let rhs = rg.pairs.iter().map(|pb| -&pb.j_blk).collect();
+            let place = Some(ferric_tensors::store::Tier::Memory);
+            crate::ragged::solve_ragged_rhs_stored(
+                rg,
+                f_oo,
+                rhs,
+                1e-8,
+                200,
+                usize::MAX,
+                place,
+                Parity::Even,
+            )
+            .map(|s| s.solve.converged)
+        };
+        for (by, fine) in [(1e-13, true), (1e-6, false), (f64::NAN, false)] {
+            let mut bent = f_oo.clone();
+            bent[(0, 1)] += by;
+            assert_eq!(solve(&rg, &bent).is_ok(), fine, "f_oo by {by}");
+            let mut rg = rg.clone();
+            let mut f_vv = (*rg.f_vv).clone();
+            f_vv[(2, 5)] += by;
+            rg.f_vv = std::sync::Arc::new(f_vv);
+            assert_eq!(solve(&rg, &f_oo).is_ok(), fine, "f_vv by {by}");
+        }
     }
 
     /// [`join`] undoes [`split`], and a symmetric vector has no odd part.

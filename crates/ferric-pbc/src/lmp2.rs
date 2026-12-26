@@ -1793,6 +1793,7 @@ pub fn gamma_lmp2_with_spaces(
     )?;
 
     let t0 = std::time::Instant::now();
+    ferric_mp2::pair_product::check_fock(&rg, &spaces.f_oo)?;
     let (t, iters, relres, converged, flops_mv) =
         solve_ragged(&rg, &spaces.f_oo, cfg.cg_rtol, cfg.cg_max_iter);
     if !converged {
