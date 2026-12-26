@@ -28,7 +28,8 @@ use std::ops::Range;
 /// self-repulsion that may be missed.
 ///
 /// # Errors
-/// Shapes that do not match, or a self-repulsion that is not positive.
+/// Shapes that do not match, a shell that ends before it starts, or a
+/// self-repulsion that is not positive.
 pub fn choose(
     metric: ArrayView2<'_, f64>,
     self_energy: &[f64],
@@ -36,11 +37,10 @@ pub fn choose(
     threshold: f64,
 ) -> Result<Vec<usize>, FerricError> {
     let n = self_energy.len();
-    if metric.dim() != (n, n) || shells.iter().any(|s| s.end > n) {
+    if metric.dim() != (n, n) || shells.iter().any(|s| s.start > s.end || s.end > n) {
         return Err(FerricError::Basis(format!(
-            "shell choice: a {:?} metric and shells up to function {} for {n} functions",
-            metric.dim(),
-            shells.iter().map(|s| s.end).max().unwrap_or(0)
+            "shell choice: a {:?} metric and shells {shells:?} for {n} functions",
+            metric.dim()
         )));
     }
     if let Some(v) = self_energy.iter().find(|v| !(v.is_finite() && **v > 0.0)) {
@@ -144,6 +144,8 @@ mod tests {
         let (m, d, shells) = block();
         assert!(choose(m.view(), &d[..4], &shells, 0.1).is_err());
         assert!(choose(m.view(), &d, std::slice::from_ref(&(0..6)), 0.1).is_err());
+        let reversed = Range { start: 1, end: 0 };
+        assert!(choose(m.view(), &d, &[reversed], 0.1).is_err());
         let err = choose(
             array![[1.0]].view(),
             &[0.0],

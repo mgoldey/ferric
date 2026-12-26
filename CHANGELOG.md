@@ -417,7 +417,9 @@ the files only.
   interaction needs. The Coulomb and short-range MP2 keep the full set. It takes
   erf and terf, closed and open shell, and scans. The set is chosen per element,
   never per geometry, and near-null modes of the fit
-  fade out, so the energy has no step as atoms move. In a scan over omega or r0 it
+  fade out, so the smaller set makes no step in the energy as atoms move.
+  (`[rpa] trunc_thresh` above its default 0 drops response modes at a limit and
+  can make one, with either set.) In a scan over omega or r0 the energy
   jumps where a shell enters. The output, the run log and the certificate record the
   threshold and the number of functions. Off unless named; a run
   without the key gives the same numbers as before. In Python,

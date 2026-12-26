@@ -116,10 +116,12 @@ scan finer than that, use the full set.
 
 ## The error {#small-set-error}
 
-Take the erf long range first. The fit in the kept functions is the best one in
-the norm of $\mathbf V$. Write an orbital product as its fit in the full set,
-with coefficients $c$. The fit in the smaller set replaces the dropped functions
-by their projections on the kept ones, and
+Take the erf long range first, and a fit that keeps every mode of the kept
+functions whole. (The fade of near-null modes adds an error of its own; see
+section @sec:small-set-proven.) That fit is the best one in the norm of
+$\mathbf V$. Write an orbital product as its fit in the full set, with
+coefficients $c$. The fit in the smaller set replaces the dropped functions by
+their projections on the kept ones, and
 
 $$ (ia|jb)_{\text{full}} - (ia|jb)_{\text{small}} = \sum_{P,Q \in \text{dropped}} c^{ia}_P\,S_{PQ}\,c^{jb}_Q , \label{eq:small-set-projection} $$
 
@@ -247,7 +249,7 @@ Coulomb-minus-terfc fit by the incompleteness of the full set.
 ## What is proven and what is not {#small-set-proven}
 
 The identities hold for every fitting set, $\omega$, $r_0$ and $\tau$, as long as
-$\mathbf V$ can be inverted. The choice on one centre does not bound the
+$\mathbf V$ can be inverted and no mode is faded. The choice on one centre does not bound the
 eigenvalues of many centres. Where many atoms are close, or $\omega$ is small,
 some come near zero. Dropping them below a limit, as ferric does for erf in the
 full set at $10^{-10}$, makes the energy step where one crosses it. So in the
@@ -257,8 +259,12 @@ $$ s = t^3(10 - 15t + 6t^2), \qquad t = \log_{10}\frac{v}{10^{-10}} \ \text{ hel
 
 It is whole from $10^{-9}$, gone at $10^{-10}$, and $s$ has two continuous
 derivatives. $\mathbf W^{\mathsf T}\mathbf W$ is then a function of $\mathbf V$
-without a step, also where eigenvalues meet, and so are the energies. The code
-is `ferric-mo/src/metric.rs::faded_inverse_sqrt`.
+without a step, also where eigenvalues meet, and so are the energies. A faded
+mode gives $s^2$ of its part of the fitted repulsion, so
+@eq:small-set-projection does not count what the fade removes. For a density
+$\mathbf b$ whose part along the mode is $b_v$ that is $(1 - s^2)\,b_v^2/v$, and
+it too lowers the repulsion. The code is
+`ferric-mo/src/metric.rs::faded_inverse_sqrt`.
 
 > **Verified equation @eq:small-set-fade** · a near-null mode leaves without a step
 >
