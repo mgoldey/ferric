@@ -480,15 +480,17 @@ smooth cutoff does not see it (section @sec:lmp2-smooth-cutoff-near-levels).
 >
 > <!-- verified: id=lmp2.hard-virtuals; script=scripts/lmp2_hard_virtuals_sympy.py; claim=4; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_amplitude.rs::{atom_complement,build_vvhv}; rust_test=ferric-mp2/src/hard_set_tests.rs::hard_virtuals_do_not_jump_as_a_bond_stretches; registry=local-mp2 -->
 
-Two cases take a pivoted choice of AOs instead, which can change along a path:
+Three cases take a pivoted choice of AOs instead, which can change along a path:
 a molecule whose SCF dropped linearly dependent functions, where the count of
-hard virtuals itself depends on the geometry, and an element whose basis does not
+hard virtuals itself depends on the geometry; atoms whose hard functions are
+linearly dependent in the molecule in double precision; and an element whose basis does not
 represent its STO-3G functions (smallest singular value of
 $S_{AA}^{-1/2}S_{x,AA}$ under $10^{-3}$). The candidates are the AOs with the
 occupied and valence parts projected out, normalized, without those whose squared
 norm is at most $10^{-8}$. Each is weighted by the inverse of its spatial
 variance, and a pivoted Cholesky decomposition of the weighted overlap picks
-$n_{\mathrm h}$ of them. The periodic Gamma-point code
+$n_{\mathrm h}$ of them. Such a run prints a warning that its energy at
+$\varepsilon > 0$ can step, and records it in the certificate. The periodic Gamma-point code
 (`ferric-pbc/src/lmp2.rs`) always works this way.
 
 Measured with both sets (2026-12-25, sharp mask, all electrons, mean spread

@@ -29,8 +29,11 @@ the files only.
   0.97 Angstrom. Now each atom gives the part of its own basis outside its minimal
   functions, a fixed set. Energies at `eps > 0` change by a few percent of the
   truncation error, in either direction, and no longer depend on the orientation of
-  the molecule. Energies at `eps = 0` do not change. The ranked choice remains where
-  the SCF dropped linearly dependent functions, and in the periodic code.
+  the molecule. Energies at `eps = 0` do not change without distance maps; with
+  those of `integral_direct` n-octane / 6-31G moves by 8.6e-8 Ha. No key selects the
+  old hard virtuals. The ranked choice remains in the periodic code, and where the SCF
+  dropped linearly dependent functions or the fixed set is linearly dependent; such a
+  run warns that its energy at `eps > 0` can step.
   The local dRPA solve now stops at 0.003 `eps` instead of 0.1 `eps`, because its
   solver error had become a larger share of the smaller truncation error.
 - **The local methods with an amplitude threshold use a smooth cutoff.** Local MP2,
@@ -38,9 +41,14 @@ the files only.
   amplitude at `eps`, and the energy stepped when an amplitude passed it as the
   atoms moved. Now an amplitude is damped to zero between `switch_ratio * eps` and
   `eps`, with `switch_ratio = 2` by default. At the same `eps` fewer amplitudes
-  count in full, so the truncation error is larger: use a smaller `eps`
-  for the old accuracy, or `switch_ratio = 1` (`[local]`, Python `switch_ratio=`,
-  Rust `switch_ratio`) for the old sharp mask. `eps = 0` is exact as before. The local
+  count in full, so the truncation error is typically 2 to 4 times larger: use an
+  `eps` 1.7 to 2 times smaller for the old accuracy. For NH3 in LinLCCD (cc-pVDZ,
+  `eps = 1e-5`) all changes together raise it from 2.7e-9 to 9.1e-8 Ha.
+  `switch_ratio = 1` (`[local]`, Python `switch_ratio=`, Rust `switch_ratio`) is the
+  sharp mask. The other old settings are `fock_screen = false` and `lambda_boys = 0`
+  for dRPA, LinLCCD and `rs-mp2-rpa`, and Python `eps_rtol_factor=0.1` for dRPA; the
+  old hard virtuals have no key, so old energies are not restored. The periodic
+  gamma-point LMP2 (Rust only) has the same new default. `eps = 0` is exact as before. The local
   MP2 energy is still an upper bound of RI-MP2, and the mask certificate includes the
   damping. The distance cutoffs of `integral_direct` are still sharp.
   Local dRPA, LinLCCD and the local runs of `rs-mp2-rpa` now also keep an amplitude
@@ -58,6 +66,11 @@ the files only.
   the cutoff reads. Where two have equal energies their rotation is arbitrary, and the
   energy of ammonia at its threefold geometry (cc-pVDZ, `eps = 1e-3`) would depend on
   the orientation of the molecule by 1e-5 Ha without this; it agrees to 1e-14 Ha.
+- **Local dRPA, LinLCCD, OP-MP3 and `rs-mp2-rpa` results record `switch_ratio`,
+  `fock_screen` and `lambda_boys`** in the `local` record of the run log, in the
+  Python results and in the certificate.
+- **The early memory check of local dRPA at `eps = 0` no longer asks for the ring
+  plan**, which the solve can do without.
 - **The exact four-centre tensor uses the SCF's integral precision, 1e-20 (was
   1e-14).** This moves CASSCF, NEVPT2, exact-integral MP2, MP3 and LinLCCD, and
   RPAx on exact integrals. The dense CASSCF energy of octane/STO-3G was

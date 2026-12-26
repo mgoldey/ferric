@@ -36,7 +36,10 @@ $$ w = s\!\left(\frac{\ln(g/\varepsilon)}{\ln\rho}\right), \qquad g^2 = \tfrac12
 with $u$ clamped to $[0,1]$. An element is gone for $g \le \varepsilon$ and
 whole for $g \ge \rho\,\varepsilon$. The default is $\rho = 2$. $\rho = 1$ is
 the sharp mask of section @sec:amplitude-lmp2, which tests the larger of the
-two integrals in the place of $g$. At $\varepsilon = 0$ every weight is 1.
+two integrals in the place of $g$. So the kept set is the same for every
+$\rho > 1$, and another one for $\rho = 1$: an element with
+$|(ia|jb)| = 1.3\,\varepsilon$ and $(ib|ja) = 0$ passes the sharp test and has
+$g = 0.92\,\varepsilon$. At $\varepsilon = 0$ every weight is 1.
 
 The Fock-propagated screen (section @sec:amplitude-lmp2-fock-screen), on by
 default in all of these methods, keeps an
@@ -288,7 +291,21 @@ decades (2026-12-26):
 | 8 waters | local MP2 | $10^{-4}$ | $8.0\times10^{-4}$ | 1.8% | 2.7% | 1.51 |
 | 8 waters | local dRPA | $10^{-3}$ | $4.9\times10^{-3}$ | 0.43% | 0.69% | 1.62 |
 
-The smooth $\varepsilon$ that matches is 1.8 to 2.0 times smaller.
+The smooth $\varepsilon$ that matches is 1.7 to 2.0 times smaller. At the same
+$\varepsilon$ the error is 2 to 4 times larger in most cases. LinLCCD (hh) of
+ammonia, cc-pVDZ, at $10^{-5}$ is worse: $9.1\times10^{-8}$ Ha against
+$2.7\times10^{-9}$ with the sharp mask, no Fock screen, plain Boys orbitals and
+hard virtuals picked by rank, 34 times.
+
+**The sharp settings.** $\rho = 1$ (`switch_ratio = 1`) is only the mask. dRPA,
+LinLCCD and rs-mp2-rpa used it with `fock_screen = false` and `lambda_boys = 0`, and
+dRPA stopped at $0.1\,\varepsilon$ (Python `eps_rtol_factor=0.1`). The hard
+virtuals of section @sec:amplitude-lmp2-hard-virtuals have no key, so older
+energies at $\varepsilon > 0$ are not restored. At $\varepsilon = 0$ the choice
+does not matter, unless the distance maps of the integral-direct path cut the hard
+virtuals: n-octane, 6-31G, moved by $8.6\times10^{-8}$ Ha
+(`ferric-mp2/tests/lmp2_assembly_pin.rs`). The periodic gamma-point LMP2 has
+$\rho = 2$ as its default too.
 
 **Equal energies.** Ammonia with three N-H bonds of 1 Å, cc-pVDZ, in four
 orientations: the energies agree to $3\times10^{-15}$ Ha. With a weight for each
