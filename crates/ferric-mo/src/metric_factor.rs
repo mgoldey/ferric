@@ -323,7 +323,9 @@ mod tests {
     /// terf against erf and lie in [-1, 1].
     #[test]
     fn a_cross_dressing_gives_the_kernel_back_and_is_bounded() {
-        ferric_testkit::paths::use_terf_tables();
+        // Not `use_terf_tables`: it sets the environment, beside other threads.
+        let tables = ferric_testkit::paths::workspace_root().join("terf-tables");
+        ferric_integrals::terf_tables::set_default_table_dir(Some(tables));
         for (r0, omega) in [(1.38, 1.0 / (1.38 * 2f64.sqrt())), (3.0, 0.9)] {
             let (op, fit) = (Operator::terf_with_omega(r0, omega), Operator::erf(omega));
             let aux = water_aux(fit);
