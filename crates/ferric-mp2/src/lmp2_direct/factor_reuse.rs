@@ -658,6 +658,8 @@ struct Waves {
     results: Vec<Vec<(usize, GroupResult)>>,
     concurrent: usize,
     n_waves: usize,
+    /// The largest scratch bound of a tree, as it was fitted.
+    scratch: usize,
     /// A wave stopped at the budget, not at the end of the list.
     limited: bool,
 }
@@ -815,10 +817,16 @@ impl Stage5Run<'_> {
             && bound > avail
     }
 
+    /// The largest [`Self::pair_scratch`] of the groups of `tree`.
+    fn tree_pair_scratch(&self, tree: &[usize]) -> usize {
+        let of = tree.iter().map(|&x| self.pair_scratch(x));
+        of.max().unwrap_or(0)
+    }
+
     /// Fit the groups of `tree`, one after the other, a pair at a time.
     fn tree_by_pair(&self, tree: &[usize], c: &BlockCharge) -> Vec<(usize, GroupResult)> {
-        let most = tree.iter().map(|&x| self.pair_scratch(x)).max();
-        c.scratch.store(most.unwrap_or(0), Ordering::Relaxed);
+        c.scratch
+            .store(self.tree_pair_scratch(tree), Ordering::Relaxed);
         tree.iter()
             .map(|&x| (x, self.fit_group(x, None, true).0))
             .collect()
@@ -831,6 +839,7 @@ impl Stage5Run<'_> {
             results: Vec::with_capacity(n),
             concurrent: 0,
             n_waves: 0,
+            scratch: 0,
             limited: false,
         };
         let mut start = 0;
@@ -841,12 +850,15 @@ impl Stage5Run<'_> {
             if self.too_wide(list, start, avail) {
                 done.results.push(self.tree_by_pair(&list.trees[start], c));
                 done.concurrent = done.concurrent.max(1);
+                done.scratch = done.scratch.max(self.tree_pair_scratch(&list.trees[start]));
                 start += 1;
                 continue;
             }
             let wave = plan_group_wave(start, &list.scratch, &list.blocks, self.workers, avail);
             done.concurrent = done.concurrent.max((wave.end - start).min(self.workers));
             done.limited |= wave.budget_limited;
+            let widest = list.scratch[start..wave.end].iter().copied().max();
+            done.scratch = done.scratch.max(widest.unwrap_or(0));
             c.scratch.store(wave.scratch, Ordering::Relaxed);
             done.results.extend(self.pull(&list.roots[start..wave.end]));
             start = wave.end;
@@ -856,7 +868,7 @@ impl Stage5Run<'_> {
 
     /// The results in group order and the counters of the schedule. Warns when the
     /// budget let only one tree run at a time.
-    fn report(self, list: &TreeList, done: Waves) -> (Vec<GroupResult>, Stage5Sched) {
+    fn report(self, done: Waves) -> (Vec<GroupResult>, Stage5Sched) {
         if let Some(c) = &self.charge {
             if done.limited && done.concurrent == 1 && self.workers > 1 {
                 ferric_core::memory::warn_width_collapsed(
@@ -873,7 +885,7 @@ impl Stage5Run<'_> {
         flat.sort_by_key(|(x, _)| *x);
         let fitted_by_pair = |r: &&(usize, GroupResult)| matches!(&r.1, Ok((_, c)) if c.by_pair);
         let sched = Stage5Sched {
-            scratch_bound: list.scratch.iter().copied().max().unwrap_or(0),
+            scratch_bound: done.scratch,
             concurrent: done.concurrent,
             n_waves: done.n_waves,
             in_flight_peak: self.in_flight_peak.into_inner(),
@@ -924,11 +936,12 @@ pub(super) fn run_stage5(
             results: run.pull(&list.roots),
             concurrent: run.workers,
             n_waves: 1,
+            scratch: list.scratch.iter().copied().max().unwrap_or(0),
             limited: false,
         },
         Some(c) => run.in_waves(&list, c),
     };
-    run.report(&list, done)
+    run.report(done)
 }
 
 /// Fit `x` (from `parent`), then its children from its retained factor,

@@ -9418,7 +9418,11 @@ mod memory_gate_tests {
             run_under(StoragePolicy::Memory, c, eps, budget, d)
         };
         let c = case(6);
-        let (r0, st) = run(&c, 1e-3, AMPLE, &fixed_slab_maps()).unwrap();
+        // Without the factors a group keeps for others: an ample budget holds
+        // more of them than the candidate bound of the pair blocks, and a tight
+        // one drops them, so they are not part of the true footprint.
+        let maps = no_reuse_maps();
+        let (r0, st) = run(&c, 1e-3, AMPLE, &maps).unwrap();
         let est = st.memory;
         assert!(!est.exact);
         let base = est.strips_bytes + est.metric_bytes + st.own_w_bytes_held;
@@ -9431,7 +9435,7 @@ mod memory_gate_tests {
              to reach the charge gate",
             est.resident_peak()
         );
-        let (r1, s1) = run(&c, 1e-3, truth, &fixed_slab_maps()).unwrap();
+        let (r1, s1) = run(&c, 1e-3, truth, &maps).unwrap();
         assert_eq!(r1.e_corr.to_bits(), r0.e_corr.to_bits());
         // The candidate bound does not fit beside two groups' scratch: stage
         // 5 ran in budget-sized waves, with the same blocks.
@@ -9443,7 +9447,7 @@ mod memory_gate_tests {
         );
         let solve_only = r0.solve_resident_bytes;
         let tight = base.max(solve_only / 2);
-        let msg = exhausted(run(&c, 1e-3, tight, &fixed_slab_maps()));
+        let msg = exhausted(run(&c, 1e-3, tight, &maps));
         assert!(msg.contains("during the pair fits"), "{msg}");
     }
 

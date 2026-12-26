@@ -377,7 +377,8 @@ impl Ragged {
     /// The ragged system of `pairs`, in that order, with the Fock matrix `f_vv`
     /// of the whole virtual space. A pair listed in one order only stands for
     /// both: the block of `(j, i)` is that of `(i, j)` transposed.
-    pub fn from_pairs(pairs: Vec<PairBlock>, f_vv: impl Into<Arc<Array2<f64>>>) -> Self {
+    pub fn from_pairs(mut pairs: Vec<PairBlock>, f_vv: impl Into<Arc<Array2<f64>>>) -> Self {
+        pairs.shrink_to_fit();
         let mut first: HashMap<usize, Vec<PairRef>> = HashMap::new();
         let stored: HashSet<(usize, usize)> = pairs.iter().map(|pb| (pb.i, pb.j)).collect();
         for (p, pb) in pairs.iter().enumerate() {
@@ -392,6 +393,7 @@ impl Ragged {
                 first.entry(r.i).or_default().push(r);
             }
         }
+        first.values_mut().for_each(Vec::shrink_to_fit);
         Ragged {
             pairs,
             f_vv: f_vv.into(),
@@ -670,13 +672,15 @@ fn pcg_vector_bytes(rg: &Ragged) -> usize {
     let Some(s) = &rg.share else {
         return PCG_RESIDENT_VECTORS * whole;
     };
-    let own: usize = rg
+    // a block of another rank is empty, but has its header in every vector
+    let elements: usize = rg
         .pairs
         .iter()
         .zip(&s.owned)
         .filter(|(_, &o)| o)
         .map(|(pb, _)| pb.da.len() * pb.db.len() * std::mem::size_of::<f64>())
         .sum();
+    let own = elements + rg.pairs.len() * std::mem::size_of::<Array2<f64>>();
     PCG_RESIDENT_VECTORS * own + 2 * whole.saturating_sub(own)
 }
 
@@ -3156,23 +3160,14 @@ pub(crate) mod tests {
         });
         let cand: Vec<usize> = (0..nv).collect();
         let near = NearLevels::default();
+        // strong couplings, so that the occupied gate decides some of the weights:
+        // it reads the elements off the diagonal only
+        let strong = f_oo.mapv(|x| 10.0 * x);
+        let kappa = Some(1.0);
         let of = |i: usize, j: usize, occupied: bool| {
             let g = coupled_integrals(i, j, nv);
-            let n = occupied.then(|| coupled_numerator(&f_oo, (i, j), nv));
-            pair_blocks_screened(
-                i,
-                j,
-                &g,
-                &cand,
-                nv,
-                &f_vv,
-                &fo,
-                &fv,
-                cut,
-                Some(1.0),
-                &near,
-                n,
-            )
+            let n = occupied.then(|| coupled_numerator(&strong, (i, j), nv));
+            pair_blocks_screened(i, j, &g, &cand, nv, &f_vv, &fo, &fv, cut, kappa, &near, n)
         };
         // the shift of a block on the whole square, NaN where nothing is kept.
         // Of (a, b) and (b, a) the block stores the row ≤ column one for both
