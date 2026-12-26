@@ -412,12 +412,12 @@ the files only.
   about an orbital basis without a matched fitting set now mentions it.
 - **Fewer fitting functions for the long range of `rs-mp2-rpa`.**
   `[mp2] lr_aux_threshold` (Python `lr_aux_threshold=`) computes the long-range
-  dRPA of lr-rings (`formulation = "delta-lr"`) and the second-order term subtracted from it in
-  the shells of the fitting set that the long-range interaction needs. The
-  Coulomb and short-range MP2 keep the full set. It takes erf and terf, closed
-  and open shell, and scans. The set is chosen per
-  element, never per geometry. The output, the run log and the certificate
-  record the threshold and the number of functions. Off unless named; a run
+  dRPA of lr-rings (`formulation = "delta-lr"`) and the second-order term
+  subtracted from it in the shells of the fitting set that the long-range
+  interaction needs. The Coulomb and short-range MP2 keep the full set. It takes
+  erf and terf, closed and open shell, and scans. The set is chosen per element,
+  never per geometry. The output, the run log and the certificate record the
+  threshold and the number of functions. Off unless named; a run
   without the key gives the same numbers as before. In Python,
   `BasisSet.long_range_aux` returns the set, `MetricFactor.through_erf` the terf
   factor in it, and `result.long_range_ri` what a run kept.
