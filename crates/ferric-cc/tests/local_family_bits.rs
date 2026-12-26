@@ -1,10 +1,9 @@
 //! Exact-bits refactor pin for the amplitude-threshold local family
 //! (LinLCCD global + direct, Full tier; dRPA global + direct; LMP2 global):
 //! water/6-31G, cc-pVDZ-RI, ε = 1e-4. Each correlation energy must equal,
-//! `to_bits`, the value recorded on bff7369c5 before the shared-seams
-//! refactor (ragged rhs seam, Fock injection, `ferric_mp2::ladders`,
-//! `whitened_oo_vv`, the plain-Boys config constructor). A refactor that
-//! claims "bit-identical" runs this before and after.
+//! `to_bits`, the value recorded on 2026-12-26, when the integrals of a pair
+//! (i, i) became symmetric to the last bit. A refactor that claims
+//! "bit-identical" runs this before and after.
 //!
 //! Ignored by default: the recorded bits are those of ONE machine and BLAS
 //! build (this box, OpenBLAS, single-threaded); another CPU or OpenBLAS
@@ -25,13 +24,13 @@ use ferric_mp2::lmp2_direct::DirectConfig;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 
-/// (name, recorded `f64::to_bits` of e_corr) on bff7369c5.
+/// (name, recorded `f64::to_bits` of e_corr) on 2026-12-26.
 const RECORDED: &[(&str, u64)] = &[
-    ("linlccd_full_global", 0xbfb7a654d8e216d1),
-    ("linlccd_full_direct", 0xbfb7a654d8e217d2),
-    ("drpa_global", 0xbfc1b883d8a37379),
-    ("drpa_direct", 0xbfc1b883d8a37381),
-    ("lmp2_global", 0xbfc07edf9fc536e2),
+    ("linlccd_full_global", 0xbfb7a654d8e216cf),
+    ("linlccd_full_direct", 0xbfb7a654d8e21794),
+    ("drpa_global", 0xbfc1b883d8a37376),
+    ("drpa_direct", 0xbfc1b883d8a3737c),
+    ("lmp2_global", 0xbfc07edf9fc536e4),
 ];
 
 #[test]
