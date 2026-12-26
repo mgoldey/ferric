@@ -325,8 +325,16 @@ fn local_drpa_solves_the_weighted_equation() {
         };
         b[(r, c)] + (0..nv).map(one).sum::<f64>()
     });
+    // the amplitudes the occupied Fock couplings drive, times D
+    let coupled = Array2::from_shape_fn((n, n), |(r, c)| {
+        let (i, a, j, d) = (r / nv, r % nv, c / nv, c % nv);
+        let left = |k: usize| lp.f_oo[(i, k)] * b[(k * nv + a, c)];
+        let right = |k: usize| b[(r, k * nv + d)] * lp.f_oo[(k, j)];
+        let of = |skip: usize| (0..no).filter(move |&k| k != skip);
+        (of(i).map(left).sum::<f64>() + of(j).map(right).sum::<f64>()) / (e_ov(r) + e_ov(c))
+    });
     let share = |g: &Array2<f64>| shared_gate(g, &lp.f_vv.diag().to_vec(), &vvhv.hard_atom);
-    let (gate, dressed) = (share(&b), share(&dressed));
+    let gates = [&b, &dressed, &coupled].map(share);
     let swap = |r: usize, c: usize| (r / nv * nv + c % nv, c / nv * nv + r % nv);
     for eps in [1e-2, 1e-3] {
         let w = Array2::from_shape_fn((n, n), |(r, c)| {
@@ -336,7 +344,7 @@ fn local_drpa_solves_the_weighted_equation() {
                 let u = ((2.0 * g / eps).log2() / 0.875).clamp(0.0, 1.0);
                 u.powi(3) * (10.0 - 15.0 * u + 6.0 * u * u)
             };
-            1.0 - (1.0 - one(&gate)) * (1.0 - one(&dressed))
+            1.0 - gates.iter().map(|g| 1.0 - one(g)).product::<f64>()
         });
         let on = w.mapv(|w| f64::from(u8::from(w > 1e-12)));
         let d = Array2::from_shape_fn((n, n), |(r, c)| {
@@ -627,23 +635,28 @@ fn energies_along_paths() {
 }
 
 /// Along the C-C stretch of ethane (cc-pVDZ, ε = 2e-4) the couplings between
-/// plain Boys orbitals drive amplitudes that both gates miss near ε / 2, and the
-/// dRPA energy rises and falls back by 4e-5 Ha within 0.01 Angstrom. λ-Boys
-/// orbitals have smaller couplings. In steps of 0.001 Angstrom nothing steps.
+/// plain Boys orbitals drive amplitudes whose integrals are small, and with the
+/// integral as the only gate the dRPA energy rises and falls back within
+/// 0.01 Angstrom. With the gates on the Fock couplings nothing steps, for plain
+/// Boys orbitals as for the default ones.
 #[test]
 fn local_drpa_is_smooth_along_the_ethane_stretch() {
     let points: Vec<Point> = ethane_stretch(1.520, 13, 0.001)
         .into_iter()
         .map(|mol| Point::new(mol, "cc-pvdz"))
         .collect();
-    let largest = |ratio: f64, lambda: f64| {
-        let e = |p: &Point| p.drpa_with(2e-4, ratio, Some(1.0), lambda);
+    let largest = |fock_screen: Option<f64>, lambda: f64| {
+        let e = |p: &Point| p.drpa_with(2e-4, SWITCH_RATIO_DEFAULT, fock_screen, lambda);
         fourth_difference(&points.iter().map(e).collect::<Vec<f64>>())
     };
-    let smooth = largest(SWITCH_RATIO_DEFAULT, LAMBDA_BOYS_DEFAULT);
-    let boys = largest(SWITCH_RATIO_DEFAULT, 0.0);
-    println!("largest fourth difference: default {smooth:.2e}, plain Boys {boys:.2e} Ha");
-    assert!(smooth < 1e-9 && 1000.0 * smooth < boys);
+    let smooth = largest(Some(1.0), LAMBDA_BOYS_DEFAULT);
+    let [boys, no_gates] = [Some(1.0), None].map(|screen| largest(screen, 0.0));
+    println!(
+        "largest fourth difference: default {smooth:.2e}, plain Boys {boys:.2e}, \
+         and without the Fock gates {no_gates:.2e} Ha"
+    );
+    assert!(smooth < 1e-9 && boys < 1e-9);
+    assert!(1000.0 * smooth.max(boys) < no_gates);
 }
 
 /// Amplitudes that only the occupied Fock couplings drive: their integral and
@@ -665,6 +678,29 @@ fn amplitudes_of_the_occupied_couplings_do_not_leave_with_a_step() {
     for (a, b) in in_core.iter().zip(&direct) {
         assert!((a - b).abs() < 1e-9, "{a} in core, {b} direct");
     }
+}
+
+/// The truncation error of local MP2 on both sides of that geometry and at it,
+/// where the integral and the dressed integral of 24 equivalent amplitudes pass
+/// 0 at 1.481 and 1.497 Angstrom. With the gate on the occupied couplings the
+/// error is flat, 125 to 132 nHa. Without it the amplitudes leave and come back,
+/// and the errors run from 140 to 548 nHa.
+#[test]
+fn the_error_is_flat_where_occupied_couplings_drive_the_amplitudes() {
+    let error = |mol: Molecule| {
+        let p = Point::new(mol, "cc-pvdz");
+        let e = |eps: f64| p.mp2(&mp2_config(eps, SWITCH_RATIO_DEFAULT)).e_corr;
+        e(2e-5) - e(0.0)
+    };
+    let errors: Vec<f64> = ethane_stretch(1.481, 3, 0.008)
+        .into_iter()
+        .map(error)
+        .collect();
+    println!("errors {errors:?} Ha");
+    assert!(
+        errors.iter().all(|e| (1.2e-7..1.37e-7).contains(e)),
+        "{errors:?}"
+    );
 }
 
 /// Tails of the orbitals, at a cutoff that this small basis reaches.

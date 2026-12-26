@@ -349,13 +349,13 @@ fn drpa_eps_sweep_matches_separate_library_calls() {
         "drpa_sweep",
         "6-31g",
         "drpa",
-        "frozen_core = 1\n\n[local]\nscheme = \"amplitude-threshold\"\neps_sweep = [1e-3, 0.0, 1e-3]",
+        "frozen_core = 1\n\n[local]\nscheme = \"amplitude-threshold\"\neps_sweep = [1e-2, 0.0, 1e-2]",
     );
     assert_eq!(res.len(), 2, "sweep must yield one record per distinct eps");
     assert!(stdout.contains("not computed"), "{stdout}");
     let lib = library_setup("6-31g");
     let mut corrs = Vec::new();
-    for (rec, eps) in res.iter().zip([0.0, 1e-3]) {
+    for (rec, eps) in res.iter().zip([0.0, 1e-2]) {
         let r = ferric_mp2::drpa_amplitude::amplitude_drpa(
             &lib.mol,
             &lib.obs,

@@ -327,19 +327,21 @@ fn the_energy_does_not_step_along_a_scan() {
 }
 
 /// Along the C-C stretch of ethane the couplings between plain Boys orbitals
-/// drive amplitudes that both gates miss near ε, and the energy rises and falls
-/// back within 0.01 Angstrom. λ-Boys orbitals have smaller couplings.
+/// drive amplitudes whose integrals are small, and with the integral as the only
+/// gate the energy rises and falls back within 0.01 Angstrom. With the gates on
+/// the Fock couplings it does not.
 #[test]
-fn lambda_boys_orbitals_smooth_the_ethane_stretch() {
+fn the_fock_gates_smooth_the_ethane_stretch() {
     let points: Vec<Setup> = ethane_stretch(1.46, 17, 0.01)
         .into_iter()
         .map(setup_mol)
         .collect();
-    let largest = |switch_ratio: f64, lambda_boys: f64| {
+    let largest = |switch_ratio: f64, lambda_boys: f64, fock_screen: Option<f64>| {
         let cfg = AmplitudeLinLccdConfig {
             eps: 1e-4,
             switch_ratio,
             lambda_boys,
+            fock_screen,
             ..Default::default()
         };
         let (op, hh) = (Operator::coulomb(), LadderVariant::Hh);
@@ -350,11 +352,19 @@ fn lambda_boys_orbitals_smooth_the_ethane_stretch() {
         };
         fourth_difference(&points.iter().map(run).collect::<Vec<f64>>())
     };
-    let default = AmplitudeLinLccdConfig::default().lambda_boys;
-    let [smooth, boys] = [default, 0.0].map(|l| largest(SWITCH_RATIO_DEFAULT, l));
-    let sharp = largest(1.0, default);
-    println!("largest fourth difference: default {smooth:.2e}, plain Boys {boys:.2e}, sharp {sharp:.2e} Ha");
-    assert!(10.0 * smooth < boys && smooth < sharp);
+    let AmplitudeLinLccdConfig {
+        lambda_boys: default,
+        fock_screen: gates,
+        ..
+    } = AmplitudeLinLccdConfig::default();
+    let [smooth, boys] = [default, 0.0].map(|l| largest(SWITCH_RATIO_DEFAULT, l, gates));
+    let no_gates = largest(SWITCH_RATIO_DEFAULT, 0.0, None);
+    let sharp = largest(1.0, default, gates);
+    println!(
+        "largest fourth difference: default {smooth:.2e}, plain Boys {boys:.2e}, \
+         and without the Fock gates {no_gates:.2e}, sharp {sharp:.2e} Ha"
+    );
+    assert!(10.0 * smooth.max(boys) < no_gates && smooth < sharp);
 }
 
 /// A λ-Boys optimiser stopped after one sweep does not stop the run, on the
