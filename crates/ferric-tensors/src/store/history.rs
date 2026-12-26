@@ -243,7 +243,9 @@ impl VecHistory {
             if r.len() == self.chunk {
                 self.store.write_rows(row, &v[r])?;
             } else {
+                // one chunk: growing it would double it
                 padded.clear();
+                padded.reserve_exact(self.chunk);
                 padded.extend_from_slice(&v[r]);
                 padded.resize(self.chunk, 0.0);
                 self.store.write_rows(row, &padded)?;
