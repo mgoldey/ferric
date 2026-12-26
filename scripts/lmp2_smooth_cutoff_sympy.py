@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Sympy/numpy checks of the smooth cutoff of the amplitude-threshold methods.
+
+Book: `book/src/13-local-mp2/07-smooth-cutoff.md#lmp2-smooth-cutoff`.
+
+Conventions (book section `amplitude-lmp2`). A is the local MP2 operator
+(A t)_ij = F t_ij + t_ij F - sum_k (f_ik t_kj + f_kj t_ik), D its diagonal, S
+swaps a<->b, W = 2 - S, J[i,j,a,b] = (ia|jb), and t = -A^-1 J. A weight w in
+[0, 1] per element, equal for ab and ba, gives the level shift
+C = D (1/w^2 - 1) on the elements with w > 0; those with w = 0 are dropped.
+
+Checks (each prints "FAIL [<name>]" when it fails; exit status nonzero):
+  1  [shift-form]    sympy, one element and its neighbour: with t = w y,
+                     (w A w + (1 - w^2) D) y = -w J is (A + C) t = -J.
+  2  [shift-limit]   sympy: as w -> 0 the amplitude -J/(D + C) of one element
+                     is -w^2 J/D, and its energy w^2 times the full one.
+  3  [upper-bound]   numpy, 3 occupied, 4 virtuals, generic Fock and integrals:
+                     E* <= E_sharp(w > 0) <= E_w <= E_sharp(w = 1) <= 0.
+  4  [certificate]   E_w - E* = sigma + <W r, A^-1 r>, sigma = <W t, C t> >= 0,
+                     with the UNSHIFTED residual r = J + A t; and
+                     r = -C t on the kept elements.
+  5  [line-search]   sigma + x^2/y with x = <W d, r>, y = <W d, A d> is a lower
+                     bound for d = -r/D on the shifted and some dropped
+                     elements.
+  6  [union]         sympy: w = 1 - (1 - w1)(1 - w2) is 0 only where both are, 1
+                     where either is, and has the two continuous derivatives of
+                     w1 and w2.
+  7  [ring-step]     numpy, the projected Riccati equation of local dRPA with B
+                     and B + BT multiplied by w in the ring products: across
+                     the point where one couple leaves, the energy changes
+                     by O(delta).
+  8  [ring-exact]    w = 1 everywhere is the untruncated Riccati solution: the
+                     residual B + F(T) + BT + TB + TBT vanishes.
+
+Independent routes: dense linear algebra on the flattened operator (3-5), limits
+in symbols (1, 2, 6), a fixed-point solve compared across the threshold (7).
+
+Mutations (each turns the named check red):
+  - the shift is D (1/w - 1)                                  [shift-form]
+  - sigma is left out of the certificate                      [certificate]
+  - sigma is counted twice in the lower bound                 [line-search]
+  - the union is the larger of the two weights                [union]
+  - the ring products read the undamped integrals             [ring-step]
+
+Run: OPENBLAS_NUM_THREADS=1 python3 scripts/lmp2_smooth_cutoff_sympy.py
+"""
+
+import sys
+
+import numpy as np
+import sympy as sp
+
+NO, NV = 3, 4
+FAILED = []
+
+
+def check(name, ok, detail=""):
+    print(f"{'ok  ' if ok else 'FAIL'} [{name}] {detail}")
+    if not ok:
+        FAILED.append(name)
+
+
+def s(u):
+    u = np.clip(u, 0.0, 1.0)
+    return u**3 * (10 - 15 * u + 6 * u**2)
+
+
+# ---------------------------------------------------------------- 1, 2
+w, w2, d, d2, h, j, j2, t, t2 = sp.symbols("w w2 d d2 h j j2 t t2", positive=True)
+shift = d * (1 / w**2 - 1)
+# row of element 1, coupled to element 2 by the off-diagonal h of A
+y, y2 = t / w, t2 / w2
+switched = w * (d * w * y + h * w2 * y2) + (1 - w**2) * d * y + w * j
+shifted = (d + shift) * t + h * t2 + j
+check("shift-form", sp.simplify(switched - w * shifted) == 0)
+
+amp = -j / (d + shift)
+check(
+    "shift-limit",
+    sp.simplify(amp + w**2 * j / d) == 0
+    and sp.simplify(amp * j / (-(j**2) / d) - w**2) == 0
+    and sp.limit(amp, w, 0) == 0,
+)
+
+# ---------------------------------------------------------------- model
+rng = np.random.default_rng(7)
+
+
+def sym(n, lo, hi, off):
+    m = off * rng.standard_normal((n, n))
+    return (m + m.T) / 2 + np.diag(np.linspace(lo, hi, n))
+
+
+F_OO = sym(NO, -1.0, -0.6, 0.05)
+F_VV = sym(NV, 0.4, 1.2, 0.08)
+B3 = rng.standard_normal((9, NO, NV)) * np.exp(-1.5 * rng.random((1, NO, NV)))
+J = 0.03 * np.einsum("pia,pjb->ijab", B3, B3)
+N = NO * NO * NV * NV
+
+
+def a_op(t):
+    return (
+        np.einsum("ac,ijcb->ijab", F_VV, t)
+        + np.einsum("ijac,cb->ijab", t, F_VV)
+        - np.einsum("ik,kjab->ijab", F_OO, t)
+        - np.einsum("kj,ikab->ijab", F_OO, t)
+    )
+
+
+def swap(t):
+    return t.transpose(0, 1, 3, 2)
+
+
+def wdot(x, y):
+    return float(np.sum((2 * x - swap(x)) * y))
+
+
+eye = np.eye(N).reshape(N, NO, NO, NV, NV)
+A = np.array([a_op(e).ravel() for e in eye]).T
+DIAG = np.diag(A).reshape(J.shape)
+G = np.sqrt(0.5 * (J**2 + swap(J) ** 2))
+
+
+def solve(weight):
+    """t of (A + C) t = -J on w > 0, and C."""
+    keep = weight.ravel() > 0
+    c = np.zeros(N)
+    c[keep] = DIAG.ravel()[keep] * (1 / weight.ravel()[keep] ** 2 - 1)
+    m = (A + np.diag(c))[np.ix_(keep, keep)]
+    t = np.zeros(N)
+    t[keep] = -np.linalg.solve(m, J.ravel()[keep])
+    return t.reshape(J.shape), c.reshape(J.shape)
+
+
+eps = np.quantile(G, 0.35)
+WT = s(np.log(G / eps) / np.log(3.0))
+assert 0.2 < np.mean(WT == 0) < 0.5 and 0.2 < np.mean((WT > 0) & (WT < 1))
+
+t_full, _ = solve(np.ones_like(J))
+t_sharp, _ = solve((WT > 0).astype(float))
+t_core, _ = solve((WT == 1).astype(float))
+t_w, c_w = solve(WT)
+e_full, e_sharp, e_w, e_core = (wdot(x, J) for x in (t_full, t_sharp, t_w, t_core))
+check(
+    "upper-bound",
+    e_full < e_sharp < e_w < e_core < 0,
+    f"{e_full:.6f} < {e_sharp:.6f} < {e_w:.6f} < {e_core:.6f}",
+)
+
+# ---------------------------------------------------------------- 4, 5
+r = J + a_op(t_w)
+sigma = wdot(t_w, c_w * t_w)
+quad = wdot(r, np.linalg.solve(A, r.ravel()).reshape(J.shape))
+kept = WT > 0
+check(
+    "certificate",
+    sigma > 0
+    and abs((e_w - e_full) - (sigma + quad)) < 1e-12
+    and np.abs(r + c_w * t_w)[kept].max() < 1e-12,
+    f"{e_w - e_full:.3e} = {sigma:.3e} + {quad:.3e}",
+)
+cut = np.quantile(np.abs(r)[~kept], 0.5)
+near = ((WT > 0) & (WT < 1)) | (~kept & ((np.abs(r) > cut) | (np.abs(swap(r)) > cut)))
+dirn = np.where(near, -r / DIAG, 0.0)
+x, yq = -wdot(dirn, r), wdot(dirn, a_op(dirn))
+lower = sigma + x**2 / yq
+check(
+    "line-search",
+    0.7 * (e_w - e_full) < lower <= e_w - e_full,
+    f"{lower:.3e} <= {e_w - e_full:.3e}",
+)
+
+# ---------------------------------------------------------------- 6
+g, k = sp.symbols("g k", real=True)
+S = lambda u: u**3 * (10 - 15 * u + 6 * u**2)  # noqa: E731
+wa, wb = sp.symbols("w_a w_b", nonnegative=True)
+union = 1 - (1 - wa) * (1 - wb)
+corner = union.subs({wa: 0, wb: 0}) == 0 and all(
+    sp.simplify(union.subs(v, 1) - 1) == 0 for v in (wa, wb)
+)
+# w1 = s(u), w2 = s(1 - u): no kink where they cross
+u = sp.symbols("u", real=True)
+path = union.subs({wa: S(u), wb: S(1 - u)})
+half = sp.Rational(1, 2)
+smooth = all(
+    sp.limit(sp.diff(path, u, n), u, half, "-") == sp.limit(sp.diff(path, u, n), u, half, "+")
+    for n in (1, 2)
+)
+check("union", bool(corner and smooth))
+
+# ---------------------------------------------------------------- 7, 8
+NN = NO * NV
+
+
+def mat(x):
+    return x.transpose(0, 2, 1, 3).reshape(NN, NN)
+
+
+def tens(x):
+    return x.reshape(NO, NV, NO, NV).transpose(0, 2, 1, 3)
+
+
+def riccati(b, weight):
+    keep = weight > 0
+    c = np.where(keep, DIAG * (1 / np.where(keep, weight, 1.0) ** 2 - 1), 0.0)
+    t = np.zeros_like(b)
+    for _ in range(4000):
+        bt = tens(mat(weight * b) @ mat(t))
+        u_ = b + bt
+        ring = tens(mat(t) @ mat(weight * u_))
+        res = np.where(keep, a_op(t) + c * t + u_ + ring, 0.0)
+        t = t - 0.7 * res / (DIAG + c)
+        if np.abs(res).max() < 1e-15:
+            break
+    assert np.abs(res).max() < 1e-14, np.abs(res).max()
+    return t, 0.5 * float(np.sum(t * b))
+
+
+BR = 2 * J
+t_r, _ = riccati(BR, np.ones_like(J))
+bm, tm = mat(BR), mat(t_r)
+full = bm + mat(a_op(t_r)) + bm @ tm + tm @ bm + tm @ bm @ tm
+check("ring-exact", np.abs(full).max() < 1e-13)
+
+# one couple of one pair and its mirror sit at the threshold: eps (1 + delta)
+gr = 2 * G
+at = (0, 1, 2, 3)
+orbit = [(0, 1, 2, 3), (0, 1, 3, 2), (1, 0, 2, 3), (1, 0, 3, 2)]
+eps_r = gr[at]
+
+
+def across(delta, switch):
+    g_ = gr.copy()
+    for e in orbit:
+        g_[e] = eps_r * (1 + delta)
+    u_ = np.log(g_ / eps_r) / np.log(3.0)
+    weight = switch(u_)
+    return riccati(BR, weight)[1]
+
+
+hard = lambda u_: (u_ > 0).astype(float)  # noqa: E731
+
+
+def step(delta, switch):
+    return abs(across(delta, switch) - across(-delta, switch))
+
+
+s2, s3 = step(1e-2, s), step(1e-3, s)
+h2, h3 = step(1e-2, hard), step(1e-3, hard)
+check(
+    "ring-step",
+    s3 < 0.2 * s2 + 1e-13 and s3 < 1e-3 * h3 and h3 > 0.9 * h2 > 1e-9,
+    f"smooth {s2:.1e} -> {s3:.1e}, sharp {h2:.1e} -> {h3:.1e}",
+)
+
+if FAILED:
+    sys.exit("failed: " + ", ".join(FAILED))
+print("all checks passed")

@@ -1886,6 +1886,37 @@ CASES = [
         ],
     ),
     (
+        "lmp2_smooth_cutoff_sympy.py",
+        5,
+        [
+            (
+                "shift = d * (1 / w**2 - 1)",
+                "shift = d * (1 / w - 1)",
+                "FAIL [shift-form]",
+            ),
+            (
+                "sigma = wdot(t_w, c_w * t_w)",
+                "sigma = 1e-30 * wdot(t_w, c_w * t_w)",
+                "FAIL [certificate]",
+            ),
+            (
+                "lower = sigma + x**2 / yq",
+                "lower = 2 * sigma + x**2 / yq",
+                "FAIL [line-search]",
+            ),
+            (
+                "union = 1 - (1 - wa) * (1 - wb)",
+                "union = sp.Max(wa, wb)",
+                "FAIL [union]",
+            ),
+            (
+                "bt = tens(mat(weight * b) @ mat(t))",
+                "bt = tens(mat(keep * b) @ mat(t))",
+                "FAIL [ring-step]",
+            ),
+        ],
+    ),
+    (
         "lmp2_mask_certificate_sympy.py",
         10,
         [

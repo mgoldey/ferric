@@ -4,7 +4,7 @@
 //!
 //! The solver half is ferric-mp2's molecular amplitude-threshold machinery,
 //! reused unchanged: the swap-closed Eq-8 pair blocks
-//! ([`ferric_mp2::ragged::pair_block_from_g_cand_gated`]), the ragged
+//! ([`ferric_mp2::ragged::pair_blocks_gated`]), the ragged
 //! per-pair PCG ([`ferric_mp2::ragged::solve_ragged`]), the pair energy
 //! (the LINEAR, non-stationary form [`ferric_mp2::lmp2_amplitude::linear_energy`];
 //! switching to the stationary Hylleraas form is an open decision), the R⁻⁶ pair gate
@@ -137,11 +137,12 @@ use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::orbitals::active_occ;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_mp2::cutoff::{check_switch_ratio, Cutoff, SWITCH_RATIO_DEFAULT};
 use ferric_mp2::lmp2_amplitude::{
     canonical_orth, linear_energy, orthonormal_hard_virtuals, pair_gate_keep_with,
     pivoted_cholesky_order,
 };
-use ferric_mp2::ragged::{pair_block_from_g_cand_gated, solve_ragged, PairBlock, Ragged};
+use ferric_mp2::ragged::{pair_blocks_gated, solve_ragged, PairBlock, Ragged};
 use ferric_scf::result::{ScfResult, Spin};
 use ndarray::{s, Array1, Array2, Array3, ArrayView1};
 use ndarray_linalg::Solve;
@@ -234,6 +235,10 @@ impl Default for LocalizationConfig {
 pub struct GammaLmp2Config {
     /// Single amplitude threshold ε (Eq-8). 0 = full mask (anchor limit).
     pub eps: f64,
+    /// Width of the smooth cutoff ([`ferric_mp2::cutoff`]): elements between
+    /// `eps` and `switch_ratio · eps` are weighted down to 0. 1 is the sharp
+    /// mask, whose energy jumps where an element crosses `eps`.
+    pub switch_ratio: f64,
     /// Core orbitals excluded from correlation (validated by `active_occ`).
     pub frozen_core: usize,
     /// The exxdiv the RHF reference was converged with.
@@ -280,6 +285,7 @@ impl GammaLmp2Config {
     pub fn shifted(reference_exxdiv: ExxDiv, eps: f64) -> Self {
         Self {
             eps,
+            switch_ratio: SWITCH_RATIO_DEFAULT,
             frozen_core: 0,
             reference_exxdiv,
             denominators: Mp2Denominators::MadelungShifted,
@@ -303,6 +309,9 @@ impl GammaLmp2Config {
             Err(FerricError::General(format!("gamma_lmp2: {what}")))
         };
         if let Err(msg) = ferric_mp2::lmp2_amplitude::check_eps("eps", self.eps) {
+            return bad(msg);
+        }
+        if let Err(msg) = check_switch_ratio("switch_ratio", self.switch_ratio) {
             return bad(msg);
         }
         if !(self.cg_rtol > 0.0) || self.cg_max_iter == 0 {
@@ -1725,6 +1734,10 @@ pub fn gamma_lmp2_with_spaces(
     let fo: Vec<f64> = (0..no).map(|i| spaces.f_oo[(i, i)]).collect();
     let fv: Vec<f64> = (0..nv).map(|a| spaces.f_vv[(a, a)]).collect();
     let cand: Vec<usize> = (0..nv).collect();
+    let cut = Cutoff {
+        eps: cfg.eps,
+        ratio: cfg.switch_ratio,
+    };
     let mut pairs: Vec<PairBlock> = Vec::new();
     let mut aux_sizes: Vec<usize> = Vec::new();
     for i in 0..no {
@@ -1740,44 +1753,12 @@ pub fn gamma_lmp2_with_spaces(
             }
             let (g, naux_used) = src.block(i, j)?;
             let gate = cfg.eps_gate.gate_quantity(i, j, &g);
-            let mut any = false;
-            if let Some(pb) = pair_block_from_g_cand_gated(
-                i,
-                j,
-                &g,
-                &gate,
-                &cand,
-                nv,
-                &spaces.f_vv,
-                &fo,
-                &fv,
-                cfg.eps,
-            ) {
-                pairs.push(pb);
-                any = true;
-            }
-            if i != j {
-                let gt = g.t().to_owned();
-                let gate_t = gate.t().to_owned();
-                if let Some(pb) = pair_block_from_g_cand_gated(
-                    j,
-                    i,
-                    &gt,
-                    &gate_t,
-                    &cand,
-                    nv,
-                    &spaces.f_vv,
-                    &fo,
-                    &fv,
-                    cfg.eps,
-                ) {
-                    pairs.push(pb);
-                    any = true;
-                }
-            }
-            if any {
+            let fock = (&spaces.f_vv, fo.as_slice(), fv.as_slice());
+            let blocks = pair_blocks_gated((i, j), &g, &gate, None, &cand, fock, cut);
+            if !blocks.is_empty() {
                 aux_sizes.push(naux_used);
             }
+            pairs.extend(blocks);
         }
     }
     let rg = Ragged::from_pairs(pairs);

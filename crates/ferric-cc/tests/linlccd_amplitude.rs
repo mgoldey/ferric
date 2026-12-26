@@ -11,9 +11,11 @@ use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT;
 use ferric_mp2::lmp2_amplitude::{build_vvhv, VvHv};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_testkit::scan::{assert_smooth, water_dimer};
 use ndarray::s;
 
 struct Setup {
@@ -289,4 +291,35 @@ fn linear_energy_keeps_the_strict_cg_tolerance() {
     .unwrap();
     assert!(r.cg_converged);
     assert!(r.cg_relres < 1e-11, "relres {:.3e}", r.cg_relres);
+}
+
+/// Every ladder variant along the water dimer in steps of 0.002 Angstrom: no
+/// step with the default smooth cutoff, steps with the sharp mask.
+#[test]
+fn the_energy_does_not_step_along_a_scan() {
+    let points: Vec<Setup> = water_dimer(21, 0.002).into_iter().map(setup_mol).collect();
+    for variant in [
+        LadderVariant::DriversOnly,
+        LadderVariant::Hh,
+        LadderVariant::Full,
+    ] {
+        let along = |switch_ratio: f64| -> Vec<f64> {
+            let cfg = AmplitudeLinLccdConfig {
+                eps: 1e-3,
+                switch_ratio,
+                ..Default::default()
+            };
+            let run = |su: &Setup| {
+                let op = Operator::coulomb();
+                amplitude_linlccd(
+                    &su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, &cfg, variant,
+                )
+                .unwrap()
+                .e_corr
+            };
+            points.iter().map(run).collect()
+        };
+        let (smooth, sharp) = (along(SWITCH_RATIO_DEFAULT), along(1.0));
+        assert_smooth(&format!("local LinLCCD {variant:?}"), &smooth, &sharp, 1e-9);
+    }
 }

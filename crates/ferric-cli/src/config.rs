@@ -1788,6 +1788,11 @@ pub struct LocalCfg {
     /// interval on the amplitude-mask error for the integrals solved.
     /// Default false; an error with `integral_direct = true`.
     pub mask_certificate: Option<bool>,
+    /// Every local kind: integrals between `eps` and `switch_ratio * eps` are
+    /// weighted smoothly between 0 and 1 (`ferric_mp2::cutoff`). Finite and
+    /// >= 1; 1 is the sharp mask. Default
+    /// `ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT`.
+    pub switch_ratio: Option<f64>,
 }
 
 /// The `[local] cg_energy_target` key (and Python's `cg_energy_target=`): an
@@ -1882,6 +1887,9 @@ pub struct LocalModel {
     /// The ε points: one for `eps`, the sorted de-duplicated sweep for
     /// `eps_sweep`.
     pub eps: Vec<f64>,
+    /// `[local] switch_ratio`: the width of the smooth cutoff, default
+    /// applied.
+    pub switch_ratio: f64,
     /// Whether the points came from `eps_sweep`.
     pub is_sweep: bool,
     /// `[local] reference`.
@@ -1924,6 +1932,7 @@ impl LocalModel {
         eri3_budget_bytes: Option<usize>,
     ) -> ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config {
         ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config {
+            switch_ratio: self.switch_ratio,
             fock_screen: self.fock_screen,
             virtual_space: self.virtual_space.clone(),
             lambda_boys: self.lambda_boys,
@@ -2225,8 +2234,13 @@ impl LocalCfg {
             .map_or(Ok(Default::default()), CgEnergyTargetSpec::resolve)
             .map_err(|e| format!("[local] {e}"))?;
         let mask_certificate = mask_certificate_in_core(self.mask_certificate, direct.as_ref())?;
+        let switch_ratio = self
+            .switch_ratio
+            .unwrap_or(ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT);
+        ferric_mp2::cutoff::check_switch_ratio("[local] switch_ratio", switch_ratio)?;
         Ok(Some(LocalModel {
             eps,
+            switch_ratio,
             is_sweep,
             reference: self.reference.unwrap_or(false),
             direct,
@@ -8653,6 +8667,27 @@ mod compat_guard_tests {
             .validate_local()
             .unwrap_err();
         assert!(e.contains("closed-shell only"), "{e}");
+    }
+
+    /// Every local kind reads `[local] switch_ratio`: 3 by default, 1 is the
+    /// sharp mask, and a width below 1 or not finite is refused.
+    #[test]
+    fn switch_ratio_is_the_width_of_every_local_kind() {
+        let at = "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n";
+        for kind in ["rimp2", "drpa", "rs-mp2-rpa"] {
+            let ratio = |l: &str| {
+                let c = cfg(kind, "energy", &format!("{at}{l}"));
+                c.validate_local()?;
+                Ok::<_, String>(c.local_model()?.unwrap().switch_ratio)
+            };
+            let default = ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT;
+            assert_eq!(ratio("").unwrap(), default, "{kind}");
+            assert_eq!(ratio("switch_ratio = 1.0\n").unwrap(), 1.0, "{kind}");
+            for bad in ["0.9", "nan", "inf"] {
+                let e = ratio(&format!("switch_ratio = {bad}\n")).unwrap_err();
+                assert!(e.contains("switch_ratio"), "{kind} {bad}: {e}");
+            }
+        }
     }
 
     /// `[local]` rules that depend on the kind/task/molecule, and the `[mp2]`

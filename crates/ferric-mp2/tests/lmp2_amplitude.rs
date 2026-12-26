@@ -217,10 +217,17 @@ fn eps_zero_anchor_holds_for_erfc_with_no_frozen_core() {
 /// which must break it.
 #[test]
 fn ragged_masked_solve_matches_naive_dense_reference() {
+    ragged_vs_naive(1e-4, 1.0);
+    // nothing lies in the switch region of water at 1e-4
+    ragged_vs_naive(1e-2, 3.0);
+}
+
+fn ragged_vs_naive(eps: f64, switch_ratio: f64) {
     use ferric_mp2::lmp2_amplitude::assemble_localized;
     let su = setup("water.xyz");
     let cfg = AmplitudeLmp2Config {
-        eps: 1e-4,
+        eps,
+        switch_ratio,
         frozen_core: 1,
         ..AmplitudeLmp2Config::strict_cg()
     };
@@ -246,21 +253,28 @@ fn ragged_masked_solve_matches_naive_dense_reference() {
     )
     .unwrap();
 
-    let e_naive = naive_masked_mp2(&lp.j_dense, &lp.f_oo, &lp.f_vv, lp.no, lp.nv, cfg.eps, 0.0);
+    let naive = |cut: (f64, f64), bump: f64| {
+        naive_masked_mp2(&lp.j_dense, &lp.f_oo, &lp.f_vv, lp.no, lp.nv, cut, bump)
+    };
+    let e_naive = naive((cfg.eps, switch_ratio), 0.0);
     let dx = (r.e_corr - e_naive).abs();
-    eprintln!("XCHECK ragged vs naive-dense (eps=1e-4): |dE|={dx:.3e}");
+    eprintln!("XCHECK ragged vs naive-dense (eps={eps}, ratio {switch_ratio}): |dE|={dx:.3e}");
     assert!(dx < 1e-10, "ragged/naive cross-check FAILED: |dE|={dx:.3e}");
 
     // non-vacuousness: corrupt the naive path's Fvv; it must now disagree.
     // Sized per the measured quadratic insensitivity of the Hylleraas energy
     // (Python rig: 1e-3 moved E by only 1.8e-7).
-    let e_broken = naive_masked_mp2(&lp.j_dense, &lp.f_oo, &lp.f_vv, lp.no, lp.nv, cfg.eps, 5e-2);
+    let e_broken = naive((cfg.eps, switch_ratio), 5e-2);
     let dxb = (r.e_corr - e_broken).abs();
     eprintln!("XCHECK mutation: |dE|={dxb:.3e} (must exceed 1e-10)");
     assert!(
         dxb > 1e-10,
         "xcheck comparison is vacuous: mutation not detected"
     );
+    if switch_ratio > 1.0 {
+        let e_sharp = naive((cfg.eps, 1.0), 0.0);
+        assert!((r.e_corr - e_sharp).abs() > 1e-6, "the switch does nothing");
+    }
 }
 
 /// Naive dense masked preconditioned CG — deliberately simple flat-matrix
@@ -272,7 +286,7 @@ fn naive_masked_mp2(
     fvv: &ndarray::Array2<f64>,
     no: usize,
     nv: usize,
-    eps: f64,
+    (eps, ratio): (f64, f64),
     fvv_bump: f64,
 ) -> f64 {
     let n = no * nv;
@@ -281,14 +295,25 @@ fn naive_masked_mp2(
     fvv[(1, 0)] += fvv_bump;
     let idx = |i: usize, a: usize| i * nv + a;
     let mut mask = vec![false; n * n];
+    let mut damp = vec![0.0; n * n];
     for i in 0..no {
         for a in 0..nv {
             for jj in 0..no {
                 for b in 0..nv {
                     let jd = j[(idx(i, a), idx(jj, b))].abs();
                     let kd = j[(idx(i, b), idx(jj, a))].abs();
-                    if eps == 0.0 || jd > eps || kd > eps {
-                        mask[idx(i, a) * n + idx(jj, b)] = true;
+                    let row = idx(i, a) * n + idx(jj, b);
+                    if ratio == 1.0 {
+                        mask[row] = eps == 0.0 || jd > eps || kd > eps;
+                        continue;
+                    }
+                    let g = (0.5 * (jd * jd + kd * kd)).sqrt();
+                    let u = ((g / eps).ln() / ratio.ln()).clamp(0.0, 1.0);
+                    let w = 6.0 * u.powi(5) - 15.0 * u.powi(4) + 10.0 * u.powi(3);
+                    if w > 1e-12 {
+                        let d = fvv[(a, a)] + fvv[(b, b)] - f_oo[(i, i)] - f_oo[(jj, jj)];
+                        mask[row] = true;
+                        damp[row] = d * (1.0 / (w * w) - 1.0);
                     }
                 }
             }
@@ -313,7 +338,7 @@ fn naive_masked_mp2(
                             v -= f_oo[(i, k)] * t[idx(k, a) * n + idx(jj, b)];
                             v -= t[idx(i, a) * n + idx(k, b)] * f_oo[(k, jj)];
                         }
-                        r[row] = v;
+                        r[row] = v + damp[row] * t[row];
                     }
                 }
             }
@@ -326,7 +351,8 @@ fn naive_masked_mp2(
             for jj in 0..no {
                 for b in 0..nv {
                     d[idx(i, a) * n + idx(jj, b)] =
-                        fvv[(a, a)] + fvv[(b, b)] - f_oo[(i, i)] - f_oo[(jj, jj)];
+                        fvv[(a, a)] + fvv[(b, b)] - f_oo[(i, i)] - f_oo[(jj, jj)]
+                            + damp[idx(i, a) * n + idx(jj, b)];
                 }
             }
         }
@@ -388,6 +414,8 @@ fn c8_counters_land_in_the_python_measured_band() {
         compute_reference: true,
         eps: 1e-3,
         frozen_core: 8,
+        // the rig's mask is the sharp one
+        switch_ratio: 1.0,
         ..Default::default()
     };
     let r = amplitude_lmp2(

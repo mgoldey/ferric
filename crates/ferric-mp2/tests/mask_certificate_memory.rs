@@ -31,6 +31,7 @@ fn one_kept_of_four() -> Result<MaskCertificate, FerricError> {
         fvv_of_mirror: false,
         j_blk: one(1.0),
         denom: Denominators {
+            shift: Default::default(),
             row: vec![1.5],
             col: vec![1.5],
             occ: [-0.5, -0.5],

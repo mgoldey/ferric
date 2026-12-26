@@ -2893,6 +2893,7 @@ fn converged_reference(
 /// record of `rimp2`/`drpa`/`linlccd` states it.
 struct LocalPrint {
     eps: f64,
+    switch_ratio: f64,
     keep_fraction: f64,
     integral_direct: bool,
 }
@@ -2900,18 +2901,24 @@ struct LocalPrint {
 /// The first line of a `rimp2`/`drpa`/`linlccd` result block: the method
 /// and its model, `"<method> (exact)"` or `"<method> (local: amplitude
 /// threshold, eps = <eps>; kept <x>% of amplitudes)"`. The threshold is part
-/// of the model, so a local number never prints without it.
+/// of the model, so a local number never prints without it. A `switch_ratio`
+/// other than the default follows it.
 fn model_label(method: &str, local: Option<&LocalPrint>) -> String {
     match local {
         None => format!("{method} (exact)"),
         Some(l) => format!(
-            "{method} (local: amplitude threshold{}, eps = {:.1e}; kept {:.2}% of amplitudes)",
+            "{method} (local: amplitude threshold{}, eps = {:.1e}{}; kept {:.2}% of amplitudes)",
             if l.integral_direct {
                 ", integral-direct"
             } else {
                 ""
             },
             l.eps,
+            if l.switch_ratio == ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT {
+                String::new()
+            } else {
+                format!(", switch_ratio = {}", l.switch_ratio)
+            },
             100.0 * l.keep_fraction
         ),
     }
@@ -2926,6 +2933,7 @@ fn local_json(local: Option<&LocalPrint>) -> serde_json::Value {
         Some(l) => serde_json::json!({
             "scheme": config::LocalScheme::AmplitudeThreshold.as_str(),
             "eps": l.eps,
+            "switch_ratio": l.switch_ratio,
             "keep_fraction": l.keep_fraction,
             "integral_direct": l.integral_direct,
         }),
@@ -3411,6 +3419,7 @@ fn run_rimp2_local(
     let cert = lmp2_certificate(&lcfg, dcfg.as_ref(), &r, &maps, mol, bs, &op);
     let local = LocalPrint {
         eps,
+        switch_ratio: model.switch_ratio,
         keep_fraction: r.keep_fraction,
         integral_direct: model.direct.is_some(),
     };
@@ -4373,6 +4382,7 @@ fn run_rs_mp2_rpa(
             // library route refuses what it cannot mask (terf, open shell).
             let l = ferric_mp2::local_operators::LocalEps {
                 eps: m.eps[0],
+                switch_ratio: m.switch_ratio,
                 cg_energy_target: m.cg_energy_target,
             };
             let mut rs = ferric_rpa::rs_mp2_rpa_local::rs_mp2_lr_rpa_local_on(
@@ -5558,6 +5568,7 @@ fn local_linlccd(
         result,
         &AmplitudeLinLccdConfig {
             eps,
+            switch_ratio: m.switch_ratio,
             frozen_core: cc.frozen_core,
             eri3_budget_bytes: cc.memory_budget_bytes,
             ..Default::default()
@@ -5566,6 +5577,7 @@ fn local_linlccd(
     )?;
     let local = LocalPrint {
         eps,
+        switch_ratio: m.switch_ratio,
         keep_fraction: r.keep_fraction,
         integral_direct: false,
     };
@@ -5964,6 +5976,7 @@ fn run_drpa(
     let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
     let base = AmplitudeDrpaConfig {
         eps: points[0],
+        switch_ratio: model.switch_ratio,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         eri3_budget_bytes: budget_bytes,
         compute_reference: model.reference,
@@ -5991,6 +6004,7 @@ fn run_drpa(
         }
         let local = LocalPrint {
             eps: *eps,
+            switch_ratio: model.switch_ratio,
             keep_fraction: r.keep_fraction,
             integral_direct: model.direct.is_some(),
         };
@@ -10521,6 +10535,7 @@ mod local_printout_tests {
         assert_eq!(model_label("dRPA", None), "dRPA (exact)");
         let l = LocalPrint {
             eps: 1e-4,
+            switch_ratio: 3.0,
             keep_fraction: 0.023,
             integral_direct: false,
         };
@@ -10533,6 +10548,11 @@ mod local_printout_tests {
             ..l
         };
         assert!(model_label("MP2", Some(&d)).contains("integral-direct, eps = 1.0e-4"));
+        let sharp = LocalPrint {
+            switch_ratio: 1.0,
+            ..d
+        };
+        assert!(model_label("MP2", Some(&sharp)).contains("eps = 1.0e-4, switch_ratio = 1; "));
         assert!(local_json(None).is_null());
         let j = local_json(Some(&d));
         assert_eq!(j["scheme"], "amplitude-threshold");
@@ -10750,6 +10770,7 @@ mod local_printout_tests {
         let cert = Lmp2Certificate {
             scheme: "amplitude-threshold",
             eps: 1e-4,
+            switch_ratio: 2.5,
             keep_fraction: 0.1234567890123,
             pair_fraction: 0.75,
             n_pairs_gated: 7,
@@ -10795,6 +10816,7 @@ mod local_printout_tests {
         };
         let local = LocalPrint {
             eps: 1e-4,
+            switch_ratio: cert.switch_ratio,
             keep_fraction: cert.keep_fraction,
             integral_direct: true,
         };
@@ -10820,7 +10842,7 @@ mod local_printout_tests {
             }
         }
         let fields = cert.fields();
-        assert_eq!(fields.len(), 31);
+        assert_eq!(fields.len(), 32);
         for (k, v) in &fields {
             assert!(same(&back[*k], v), "field {k}: {} vs {v:?}", back[*k]);
         }

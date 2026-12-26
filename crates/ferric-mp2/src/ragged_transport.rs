@@ -424,6 +424,7 @@ mod tests {
             fvv_of_mirror: false,
             j_blk,
             denom: Denominators {
+                shift: Default::default(),
                 row: vec![seed; na],
                 col: vec![4.0; nb],
                 occ: [0.0; 2],

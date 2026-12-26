@@ -34,7 +34,11 @@ $(ia) \leftrightarrow (jb)$. The kept pattern is
 
 $$ \mathcal M = \{(ia, jb) : |K_{ia,jb}| > \varepsilon\}, $$
 
-closed under the swap because $\mathbf K$ is symmetric. The amplitudes are
+closed under the swap because $\mathbf K$ is symmetric. This is the sharp mask,
+`switch_ratio = 1`. By default the elements between $\varepsilon$ and
+$3\varepsilon$ carry a level shift, and the factors of the ring products carry
+the same weights: the equation is (@eq:smooth-cutoff-ring) of section
+@sec:lmp2-smooth-cutoff, and the rest of this section holds with it. The amplitudes are
 restricted to $\mathcal M$, and the diagonally preconditioned fixed point of
 section @sec:drpa-three-ways is projected onto $\mathcal M$ after each step:
 
@@ -219,7 +223,7 @@ n-octane; frozen cores 0, 1 and 4).
 
 **Finite threshold.** n-octane / 6-31G (cc-pVDZ-RI), carbon cores frozen,
 against the external $\varepsilon = 0$ reference, with the stopping
-tolerance fixed at $10^{-12}$ (no link to $\varepsilon$), so the differences
+tolerance fixed at $10^{-12}$ (no link to $\varepsilon$) and the sharp mask (`switch_ratio = 1`), so the differences
 are truncation error alone. There is no external finite-$\varepsilon$
 reference.
 
@@ -235,7 +239,9 @@ grows faster than linearly in $\varepsilon$ over this range: each tenfold
 step in $\varepsilon$ multiplies it by 19 to 30. The kept fraction falls
 quickly over the same range, so each step drops more amplitudes as well as
 larger ones. That is one molecule in one basis; the test asserts only the
-sign and the monotonic growth. The positive sign is what the
+sign and the monotonic growth. With the default smooth cutoff the errors are
+$2.1\times10^{-6}$, $7.0\times10^{-5}$, $1.8\times10^{-3}$ and
+$2.6\times10^{-2}$ Ha at the same thresholds. The positive sign is what the
 leading term of (@eq:rpa-drpa-local-error) gives; the identity allows either.
 
 A smaller case you can run in seconds (output of 2026-12-25):
@@ -252,7 +258,8 @@ bs = ferric.BasisSet.bundled("6-31g")
 aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 
 eps_list = [0.0, 1e-5, 1e-4, 2e-4, 3e-4, 1e-3]
-rows = ferric.run_drpa_scan(mol, bs, aux, eps_list=eps_list, frozen_core=1, eps_rtol_factor=0.0)
+rows = ferric.run_drpa_scan(mol, bs, aux, eps_list=eps_list, frozen_core=1, eps_rtol_factor=0.0,
+                             switch_ratio=1.0)
 e0 = rows[0]["e_corr"]
 for eps, r in zip(eps_list, rows):
     print(f"eps={eps:.0e}  E_c - E_c(0)={r['e_corr'] - e0:+.2e}  kept={r['keep_fraction']:.4f}  relres={r['relres']:.1e}")
@@ -272,7 +279,9 @@ pattern. At $10^{-5}$ the mask drops 80 of 1024 amplitudes, whose coupling
 elements vanish, and the energy is exact to rounding. The first threshold
 in the list that drops a nonzero amplitude is $10^{-4}$, with an error of
 $+1.2\times10^{-8}$ Ha; at $10^{-3}$ it is $+4.6\times10^{-6}$ Ha, positive
-as on n-octane. With the default
+as on n-octane. With the default smooth cutoff (`switch_ratio=3.0`) the
+errors at $10^{-5}$, $10^{-4}$ and $10^{-3}$ are $+3.0\times10^{-9}$,
+$+2.3\times10^{-7}$ and $+1.5\times10^{-5}$ Ha. With the default
 `eps_rtol_factor=0.03` the same scan stops at relative residual
 $\max(10^{-12}, 0.03\,\varepsilon)$, and with the sharp mask the solver
 error ($-8.4\times10^{-10}$ Ha at $10^{-5}$, $-3.5\times10^{-8}$ Ha at

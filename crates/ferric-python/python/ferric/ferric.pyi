@@ -2825,7 +2825,7 @@ class RiMp2Result:
     @property
     def local(self) -> dict[str, object] | None:
         """The local model: None for the exact RI-MP2, else a dict with
-        scheme, eps, keep_fraction, pair_fraction, integral_direct,
+        scheme, eps, switch_ratio, keep_fraction, pair_fraction, integral_direct,
         e_corr_canonical_ri (None unless compute_reference=True) and the
         solver counters."""
         ...
@@ -2943,7 +2943,8 @@ class Opmp3Result:
     @property
     def local(self) -> dict[str, Any] | None:
         """``None`` for the exact method. For ``local="amplitude-threshold"``:
-        ``scheme``, ``eps``, ``keep_fraction``, ``integral_direct`` (False),
+        ``scheme``, ``eps``, ``switch_ratio``, ``keep_fraction``,
+        ``integral_direct`` (False),
         ``n_pairs``, ``cg_iterations``, ``cg_relres``, ``lambda_boys``, the
         third-order energy of both routes (``e3`` = c2.K, ``e3_2n1`` =
         c1.R(c1), equal on one pattern) and, with ``compute_reference=True``,
@@ -7203,6 +7204,7 @@ def run_rimp2(
     reference: str | None = None,
     omega_ang: float | None = None,
     omega_bohr: float | None = None,
+    switch_ratio: float | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
     `f12_cabs` (a BasisSet, e.g. ``ferric.basis("cc-pvdz-f12-optri")``) adds the
@@ -7287,6 +7289,11 @@ def run_rimp2(
     `integral_direct=True` it takes the same `schwarz_skip` cut as the other
     operators (`schwarz_skip=0.0` evaluates every triple). These four are a ValueError on the exact
     method (use `run_terfc_rimp2` / `run_attenuated_rimp2` there).
+
+    ``switch_ratio`` (default 3.0, local runs only) is the width of the
+    smooth cutoff: elements up to ``eps`` are dropped, those from
+    ``switch_ratio * eps`` on are whole. 1.0 is the sharp mask, whose
+    energy steps as the atoms move.
 
     Local runs only: `virtual_space="dense"` (default) or `"local"` selects
     the VV-HV localized-virtual build. `"local"` is the opt-in
@@ -7520,6 +7527,7 @@ def run_opmp3(
     virtual_tau_loose: float | None = None,
     virtual_solve_radius: float | None = None,
     virtual_boys_tau: float | None = None,
+    switch_ratio: float | None = None,
 ) -> Opmp3Result:
     """OP-MP3, SOP-MP3, SSD-OPMP3 (and MP2, MP3, scalar Pade) on an RHF/ROHF
     (``reference="hf"``) or RKS/ROKS (``reference=<functional>``) reference,
@@ -7534,6 +7542,8 @@ def run_opmp3(
     (``fock_screen``, ``lambda_boys``, ``virtual_space`` and its
     thresholds); ``compute_reference=True`` also runs the canonical OP-MP3
     into ``result.local["canonical"]``.
+
+    ``switch_ratio``: as in ``run_rimp2``.
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` / `run_rohf` (`run_dft` / `run_roks` for a functional reference)
@@ -9926,6 +9936,7 @@ def run_drpa(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     scf_ri_k_local: float | None = None,
+    switch_ratio: float | None = None,
 ) -> dict[str, object]:
     """Direct RPA (dRPA@HF) by the drCCD Riccati solve, closed-shell.
 
@@ -9942,6 +9953,11 @@ def run_drpa(
     or the local model dict, and "certificate": the validation certificate
     dict (capability "drpa"; schema of ``RhfResult.certificate``; a finite eps
     or an unconverged fixed point is not graded).
+
+    ``switch_ratio`` (default 3.0, local runs only) is the width of the
+    smooth cutoff: elements up to ``eps`` are dropped, those from
+    ``switch_ratio * eps`` on are whole. 1.0 is the sharp mask, whose
+    energy steps as the atoms move.
 
     With an ECP basis set the ECP is applied to the molecule; the amplitude solver
     leaves the core it replaces out of the minimal basis that defines its valence
@@ -10004,10 +10020,13 @@ def run_drpa_scan(
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
     scf_ri_k_local: float | None = None,
+    switch_ratio: float | None = None,
 ) -> list[dict[str, object]]:
     """The LOCAL (amplitude-threshold) dRPA over a list of eps values, one
     SCF and one localized assembly. Each dict carries "local" and the
     "certificate" `run_drpa(local=..., eps=...)` returns at that point.
+
+    ``switch_ratio``: as in ``run_drpa``.
 
     With an ECP basis set the ECP is applied to the molecule; the amplitude solver
     leaves the core it replaces out of the minimal basis that defines its valence
@@ -10117,6 +10136,7 @@ def run_linlccd(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     scf_ri_k_local: float | None = None,
+    switch_ratio: float | None = None,
 ) -> dict[str, object]:
     """Linearized ladder CCD, closed-shell RHF or open-shell UHF. variant: "hh" (default),
 
@@ -10128,6 +10148,8 @@ def run_linlccd(
     with eps (required) runs the local approximation (compute_reference adds
     the exact energy as local["e_corr_exact"]). The dict carries "local" and
     "certificate" (capability "linlccd"; schema of ``RhfResult.certificate``).
+
+    ``switch_ratio``: as in ``run_drpa``.
 
     An open-shell molecule (multiplicity > 1) runs the spin-blocked RI solver on a UHF
     reference: variant "hh" or "drivers-only" (the two with an independent reference

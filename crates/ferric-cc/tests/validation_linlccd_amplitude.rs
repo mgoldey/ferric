@@ -495,28 +495,29 @@ fn dropped_hard_virtual_misses_every_tier() {
 }
 
 /// MEASUREMENT (NH3/cc-pVDZ, Hh): the amplitude-threshold error against the
-/// numpy ε = 0 value. ε = 1e-6 drops only symmetry-zero integrals (keep
-/// 0.950), so its error must sit at the ε = 0 floor (< [`TOL_HH`]); above
+/// numpy ε = 0 value. The error at ε = 1e-8 must sit at the ε = 0 floor
+/// (< [`TOL_HH`]; what it drops is zero by symmetry or tiny, and the error is
+/// of second order in that); above
 /// the floor the error must be one-sided (under-correlation, E(ε) > E(0))
 /// and grow with ε. The sizes are recorded, not asserted.
-// Measured (2026-10-02): ε = 1e-6 +1.6e-13 (keep 0.9500, the same offset as
-// ε = 0 itself), 1e-5 +2.68e-9 (keep 0.9493), 1e-4 +1.07e-5 (keep 0.9281).
+// Measured (2026-12-25, smooth cutoff): ε = 1e-8 +1.6e-13 (the same offset as
+// ε = 0 itself), 1e-6 +6.4e-10, 1e-5 +7.0e-7, 1e-4 +9.7e-5.
 #[test]
 #[ignore = "validation: Amplitude-threshold LinLCCD"]
 fn finite_eps_error_is_one_sided_and_monotone_nh3_ccpvdz() {
     let c = Case::new("nh3", "cc-pvdz");
     let e0 = c.reference_e(LadderVariant::Hh);
-    let de_floor = c.global(LadderVariant::Hh, 1e-6) - e0;
+    let de_floor = c.global(LadderVariant::Hh, 1e-8) - e0;
     eprintln!(
-        "{}: Hh eps=1e-6 E(eps) - E_numpy(0) = {de_floor:+.3e}",
+        "{}: Hh eps=1e-8 E(eps) - E_numpy(0) = {de_floor:+.3e}",
         c.ctx
     );
     assert!(
         de_floor.abs() < TOL_HH,
-        "eps=1e-6 drops only symmetry zeros, yet |dE| {de_floor:.2e} >= {TOL_HH:.0e}"
+        "eps=1e-8 is at the floor, yet |dE| {de_floor:.2e} >= {TOL_HH:.0e}"
     );
     let mut prev = de_floor;
-    for eps in [1e-5, 1e-4] {
+    for eps in [1e-6, 1e-5, 1e-4] {
         let de = c.global(LadderVariant::Hh, eps) - e0;
         eprintln!(
             "{}: Hh eps={eps:.0e} E(eps) - E_numpy(0) = {de:+.3e}",

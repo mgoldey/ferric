@@ -61,6 +61,7 @@ use ferric_scf::ScfResult;
 
 use crate::linlccd::LadderVariant;
 use ferric_mo::mo_transform::{dressed_setup_elems, whitened_oo_vv, AoSetup};
+use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
 use ferric_mp2::ladders::{apply_ladders_into, PpSource};
 use ferric_mp2::lmp2_amplitude::{
     assemble_basis, assemble_ragged_direct, checked_vvhv, localized_spaces, AmplitudeLmp2Config,
@@ -81,6 +82,11 @@ pub struct AmplitudeLinLccdConfig {
     /// Threshold ε on |(ia|jb)| (Eq-8 symmetric test, swap-closed); 0 keeps
     /// everything (the exactness-anchor limit).
     pub eps: f64,
+    /// Width of the smooth cutoff ([`ferric_mp2::cutoff`]): elements between
+    /// `eps` and `switch_ratio · eps` are weighted down to 0. Default
+    /// [`SWITCH_RATIO_DEFAULT`]; 1 is the sharp mask, whose energy jumps where
+    /// an element crosses `eps`. Unused at `eps = 0`.
+    pub switch_ratio: f64,
     /// Number of lowest occupied MOs excluded from the localized occupied
     /// space.
     pub frozen_core: usize,
@@ -100,10 +106,22 @@ pub struct AmplitudeLinLccdConfig {
     pub pair_gate_cal: Option<f64>,
 }
 
+impl AmplitudeLinLccdConfig {
+    /// `eps` with `switch_ratio`, validated.
+    fn cutoff(&self) -> Result<Cutoff, FerricError> {
+        let cut = Cutoff {
+            eps: self.eps,
+            ratio: self.switch_ratio,
+        };
+        cut.validate("amplitude LinLCCD").map(|()| cut)
+    }
+}
+
 impl Default for AmplitudeLinLccdConfig {
     fn default() -> Self {
         Self {
             eps: 1e-4,
+            switch_ratio: SWITCH_RATIO_DEFAULT,
             frozen_core: 0,
             cg_rtol: 1e-11,
             cg_max_iter: 600,
@@ -275,12 +293,13 @@ pub fn amplitude_linlccd_with_virtuals(
     variant: LadderVariant,
     vvhv: &VvHv,
 ) -> Result<AmplitudeLinLccdResult, FerricError> {
+    let cut = cfg.cutoff()?;
     let lcfg = AmplitudeLmp2Config::plain_boys(cfg.eps, cfg.frozen_core, cfg.eri3_budget_bytes);
     let lb = assemble_basis(mol, obs, dfbs, op, rhf, &lcfg, vvhv)?;
     let (no, nv) = (lb.no, lb.nv);
     // (ia|jb) directly onto ragged blocks — the dense (no·nv)² tensor is
     // never formed (the lmp2 direct-assembly path, scale 1.0)
-    let (rg, _gated) = assemble_ragged_direct(mol, dfbs, op, &lb, cfg.eps, 1.0, None, None)?;
+    let (rg, _gated) = assemble_ragged_direct(mol, dfbs, op, &lb, cut, 1.0, None, None)?;
 
     // The ladder planes THIS function allocates beyond the localized basis
     // ([`reserve_ladders`], the planes the early check charged at entry),
@@ -475,6 +494,7 @@ pub fn amplitude_linlccd_direct_with_virtuals(
     variant: LadderVariant,
     vvhv: &VvHv,
 ) -> Result<(AmplitudeLinLccdResult, DirectStats), FerricError> {
+    let cut = cfg.cutoff()?;
     let spaces = localized_spaces(mol, obs, rhf, cfg.frozen_core, vvhv)?;
     let (rg, _n_gated, dstats) = assemble_ragged_direct_local(
         mol,
@@ -482,7 +502,7 @@ pub fn amplitude_linlccd_direct_with_virtuals(
         dfbs,
         op,
         &spaces,
-        cfg.eps,
+        cut,
         1.0,
         cfg.pair_gate_cal,
         dcfg,

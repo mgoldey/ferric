@@ -108,6 +108,7 @@ for &q in &rg.by_i[&pb.i] {
     }
     gather_into(&mut r, qb, pb, -f, &t[q], &mut fl);
 }
+pb.denom.add_shift(&t[p_idx], &mut r);
 apply_pattern(&mut r, &pb.pat, nb);
 ```
 
@@ -117,6 +118,7 @@ apply_pattern(&mut r, &pb.pat, nb);
 | `t[p_idx].dot(&*pb.fvv_bb)` | $t_{ij}\,F$, the particle $b$ |
 | the loop over `rg.by_j[&pb.j]`, `f_oo[(pb.i, qb.i)]` | $-\sum_k f_{ik}\,t_{kj}$: pairs $(k,j)$ with the same $j$ |
 | the loop over `rg.by_i[&pb.i]`, `f_oo[(qb.j, pb.j)]` | $-\sum_k f_{kj}\,t_{ik}$: pairs $(i,k)$ with the same $i$ |
+| `pb.denom.add_shift` | the level shift of the smooth cutoff (section @sec:lmp2-smooth-cutoff); nothing with a sharp mask |
 | `apply_pattern` | zero the dropped amplitudes |
 | `fl` | the flop counter |
 
@@ -406,8 +408,8 @@ without a normalization of the columns of $Y$ between steps 2 and 3. It also
 makes the truncated energy independent of the axes.
 
 An atom whose Fock block has two equal eigenvalues, such as the nitrogen of
-ammonia at its symmetric geometry, leaves the rotation of that pair open, and
-the energy at $\varepsilon > 0$ depends on it.
+ammonia at its symmetric geometry, leaves the rotation of that pair open
+(section @sec:lmp2-smooth-cutoff-scope).
 
 > **Verified equation @eq:amplitude-lmp2-hard** · hard virtuals without a ranking
 >
@@ -667,7 +669,9 @@ the domain-local fit (`fit_radius_bohr`, section @sec:integral-direct) forms eve
 **The Eq-8 mask.** The rest of the chapter calls the retention rule of
 Eq. 8 of WSHG23 the "Eq-8 mask". Element $(a,b)$ of pair $(i,j)$ is kept when
 $\lvert J_{ia,jb}\rvert > \varepsilon$ or $\lvert J_{ib,ja}\rvert > \varepsilon$,
-or when $\varepsilon = 0$. The second integral is the exchange partner of
+or when $\varepsilon = 0$. This is the sharp form of the rule, which
+`switch_ratio = 1` selects. By default the elements just above $\varepsilon$ get a
+weight between 0 and 1 (section @sec:lmp2-smooth-cutoff). The second integral is the exchange partner of
 the first, the one the same-spin energy pairs it with. Testing both makes
 the rule symmetric in $(a,b)$, so the kept set is closed under the swap
 $\mathcal S$ by construction, which is what the stationarity of @sec:amplitude-lmp2-amplitude-equations-energy
@@ -778,10 +782,10 @@ coupling. Element $(a,b)$ is kept when the Eq-8 mask keeps it, or when
 $\lvert\tilde g_{ab}\rvert > \kappa\varepsilon$ or $\lvert\tilde g_{ba}\rvert > \kappa\varepsilon$.
 The kept values are still $g$.
 
-The core of `fock_dressed_gate`, after the diagonal of $F'$ has been
-removed, copied unchanged:
+The core of `fock_dressed`, which `fock_dressed_gate` calls, after the
+diagonal of $F'$ has been removed, copied unchanged:
 
-<!-- excerpt: ferric-mp2/src/ragged.rs::fock_dressed_gate -->
+<!-- excerpt: ferric-mp2/src/ragged.rs::fock_dressed -->
 ```rust
 let t0 = Array2::from_shape_fn((nc, nc), |(r, c)| {
     -g[(r, c)] / (fv[cand[r]] + fv[cand[c]] - fo_i - fo_j)
@@ -790,9 +794,8 @@ let mut gt = fsub.dot(&t0);
 gt += &t0.dot(&fsub);
 gt += g;
 let inv = 1.0 / kappa;
-Array2::from_shape_fn((nc, nc), |(r, c)| {
-    g[(r, c)].abs().max(gt[(r, c)].abs() * inv)
-})
+gt.mapv_inplace(|x| x * inv);
+gt
 ```
 
 | Code | Equation |
@@ -800,7 +803,7 @@ Array2::from_shape_fn((nc, nc), |(r, c)| {
 | `fsub` | $F'$, the virtual Fock block on $C_{ij}$ with its diagonal removed |
 | `t0` | $t^0 = -g/\Delta$ |
 | `gt` | $\tilde g = g + F't^0 + t^0F'$ |
-| the returned array | $\max(\lvert g\rvert, \lvert\tilde g\rvert/\kappa)$, thresholded at $\varepsilon$ by `ferric-mp2/src/ragged.rs::pair_block_from_g_cand_gated` |
+| the returned array | $\tilde g/\kappa$; the sharp mask reads $\max(\lvert g\rvert, \lvert\tilde g\rvert/\kappa)$, thresholded at $\varepsilon$ by `ferric-mp2/src/ragged.rs::pair_block_from_g_cand_gated` |
 
 Points about the screen:
 
@@ -1418,15 +1421,18 @@ difference of a few percent in $t_{\mathrm{corr}}$ is noise:
 | n-C20H42, integral-direct | 7 | 17.9 ms | 8.53 / 8.87 s | 0.20% | $6.434 / 6.466\times10^{-3}$ |
 
 In-core recoveries of the canonical RI-MP2 correlation energy,
-cc-pVDZ, all electrons (2026-11-18):
+cc-pVDZ, all electrons (2026-11-18; the two rows with the smooth cutoff of
+section @sec:lmp2-smooth-cutoff 2026-12-25):
 
 | System | Mask | λ | $\varepsilon = 10^{-5}$ | $10^{-4}$ | $10^{-3}$ |
 |---|---|---|---|---|---|
 | n-butane | plain | 0 | 99.980% | 99.671% | 94.99% |
 | n-butane | plain | 10 | 99.992% | 99.735% | 95.20% |
 | n-butane | Fock screen κ = 1 | 10 | 99.999% | 99.893% | 96.58% |
+| n-butane | Fock screen κ = 1, smooth cutoff (the default) | 10 | 99.993% | 99.531% | 91.29% |
 | n-octane | plain | 0 | | | 93.81% |
 | n-octane | plain | 10 | | | 94.00% |
+| n-octane | Fock screen κ = 1, smooth cutoff (the default) | 10 | 99.972% | 99.221% | 89.50% |
 
 With frozen core the n-butane errors move by 2 to 3% in either direction
 between λ = 0 and 10, and the frozen-core alkane errors grow by 0.05 to
@@ -1732,11 +1738,11 @@ $10^{-7}$, the floor of section @sec:amplitude-lmp2-fock-screen. There is
 no tolerance on the error. To reach a target accuracy, run a series of
 $\varepsilon$ values and choose from it.
 
-n-Butane in cc-pVDZ, all electrons, re-run 2026-11-18 at the current defaults (λ-Boys λ = 10, Fock screen κ = 1). Each line
+n-Butane in cc-pVDZ, all electrons, run 2026-12-25 with the sharp mask, otherwise at the defaults (λ-Boys λ = 10, Fock screen κ = 1). Each line
 of the output is cut after `keep_fraction`; the full `local` dict also
 carries the solver statistics, the timings and the trust text. The
 $\varepsilon = 0$ run reproduces the exact RI-MP2 energy to
-$2.726\times10^{-13}$ Ha, and the recovery falls as stated above:
+$1.5\times10^{-9}$ Ha (the default solver tolerance), and the recovery falls as stated above:
 
 ```python
 import ferric
@@ -1748,17 +1754,18 @@ aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 exact = ferric.run_rimp2(mol, bs, aux, frozen_core=0).mp2_corr
 print(f"exact RI-MP2 E_corr = {exact:.10f} Ha")
 for eps in (0.0, 1e-5, 1e-4, 1e-3):
-    r = ferric.run_rimp2(mol, bs, aux, frozen_core=0, local="amplitude-threshold", eps=eps)
+    r = ferric.run_rimp2(mol, bs, aux, frozen_core=0, local="amplitude-threshold", eps=eps,
+                         switch_ratio=1.0)
     print(f"eps={eps:7.0e}  E_corr={r.mp2_corr:.10f}  recovery={100 * r.mp2_corr / exact:8.4f}%  "
           f"E-E*={r.mp2_corr - exact:+.3e} Ha  local={r.local}")
 ```
 
 ```text
 exact RI-MP2 E_corr = -0.5996452281 Ha
-eps=  0e+00  E_corr=-0.5996452264  recovery=100.0000%  E-E*=+1.711e-09 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.0, 'keep_fraction': 1.0, ...}
-eps=  1e-05  E_corr=-0.5996394014  recovery= 99.9990%  E-E*=+5.827e-06 Ha  local={'scheme': 'amplitude-threshold', 'eps': 1e-05, 'keep_fraction': 0.6214949617088122, ...}
-eps=  1e-04  E_corr=-0.5990032844  recovery= 99.8929%  E-E*=+6.419e-04 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.0001, 'keep_fraction': 0.25059967175861636, ...}
-eps=  1e-03  E_corr=-0.5791405467  recovery= 96.5805%  E-E*=+2.050e-02 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.001, 'keep_fraction': 0.03658314436374073, ...}
+eps=  0e+00  E_corr=-0.5996452266  recovery=100.0000%  E-E*=+1.509e-09 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.0, 'switch_ratio': 1.0, 'keep_fraction': 1.0, ...}
+eps=  1e-05  E_corr=-0.5996390085  recovery= 99.9990%  E-E*=+6.220e-06 Ha  local={'scheme': 'amplitude-threshold', 'eps': 1e-05, 'switch_ratio': 1.0, 'keep_fraction': 0.6135270047777163, ...}
+eps=  1e-04  E_corr=-0.5989970118  recovery= 99.8919%  E-E*=+6.482e-04 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.0001, 'switch_ratio': 1.0, 'keep_fraction': 0.24473204031681364, ...}
+eps=  1e-03  E_corr=-0.5793399753  recovery= 96.6138%  E-E*=+2.031e-02 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.001, 'switch_ratio': 1.0, 'keep_fraction': 0.03627910390189628, ...}
 ```
 
 ## Sources

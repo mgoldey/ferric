@@ -1,0 +1,236 @@
+# The threshold as a smooth cutoff {#lmp2-smooth-cutoff}
+
+<!-- status: edit; registry: local-mp2 -->
+
+*Notation follows section @sec:amplitude-lmp2: $J$ is the integral vector
+$(ia|jb)$, $\mathcal A$ the Fock superoperator, $\mathcal S$ the swap
+$a\leftrightarrow b$ within a pair, $\mathcal W = 2 - \mathcal S$, and
+$\langle\cdot,\cdot\rangle$ the sum over all amplitudes. $\mathcal D$ is the
+diagonal of $\mathcal A$, $K$ the set of kept amplitudes.*
+
+A threshold $\varepsilon$ that keeps or drops each amplitude gives an energy
+with steps. When the atoms move and one integral passes $\varepsilon$, one
+amplitude enters or leaves, and the energy changes by its share at once. A
+geometry optimization, a force from energy differences and a potential curve
+all see that step. This section replaces the yes or no by a weight. It covers
+local MP2, local OP-MP3, local LinLCCD and local dRPA, which share the pattern
+and the solver.
+
+The plan is: the weight, the equations with it, the energy bound, what changes
+in the mask certificate, and the products of amplitudes in dRPA.
+
+| Symbol | Meaning | In the code |
+|---|---|---|
+| $\varepsilon$, $\rho$ | the threshold and the switch ratio | `ferric-mp2/src/cutoff.rs::Cutoff` |
+| $w$ | the weight of an element, 0 to 1 | `ferric-mp2/src/cutoff.rs::Cutoff` |
+| $\mathcal C$ | the level shift, diagonal | `ferric-mp2/src/ragged.rs::Denominators` |
+
+## The weight {#lmp2-smooth-cutoff-weight}
+
+Every element gets a weight between 0 and 1:
+
+$$ w = s\!\left(\frac{\ln(g/\varepsilon)}{\ln\rho}\right), \qquad g^2 = \tfrac12\big[(ia|jb)^2 + (ib|ja)^2\big], \qquad s(u) = u^3(10 - 15u + 6u^2), $$
+
+with $u$ clamped to $[0,1]$. An element is gone for $g \le \varepsilon$ and
+whole for $g \ge \rho\,\varepsilon$. The default is $\rho = 3$. $\rho = 1$ is
+the sharp mask of section @sec:amplitude-lmp2, which tests the larger of the
+two integrals in the place of $g$. At $\varepsilon = 0$ every weight is 1.
+
+The Fock-propagated screen (section @sec:amplitude-lmp2-fock-screen) keeps an
+element also for the size of its dressed integral over $\kappa$. Each of the two
+quantities gives a weight, $w_1$ and $w_2$, and the element gets
+
+$$ w = 1 - (1 - w_1)(1 - w_2) . \label{eq:smooth-cutoff-union} $$
+
+It is 0 where both screens drop the element and 1 where either keeps it whole.
+The larger of $w_1$ and $w_2$ would do the same at the ends, but it has a kink
+where the two are equal.
+
+## The equations {#lmp2-smooth-cutoff-equations}
+
+Let $W$ be the diagonal matrix of the weights, and put $t = Wy$ with
+
+$$ \big[W\mathcal A W + (1 - W^2)\,\mathcal D\big]\,y = -WJ . $$
+
+An element with $w = 0$ has its own equation $\mathcal D y = 0$, so it is gone.
+With all weights 1 this is the equation of section @sec:amplitude-lmp2. The
+matrix is positive definite and its elements are polynomials in $w$, so $y$ and
+the energy are as smooth as the weights. $s$ has two zero derivatives at both
+ends, so these have two continuous derivatives. On the elements with $w > 0$,
+multiply by $W^{-1}$ from the left and write $t$:
+
+$$ (\mathcal A + \mathcal C)\,t = -J, \qquad \mathcal C = \mathcal D\,\frac{1 - w^2}{w^2} \ge 0 . \label{eq:smooth-cutoff-shift} $$
+
+This is the equation of section @sec:amplitude-lmp2 with a level shift on the
+diagonal. Elements with $w = 1$ have none. For an element about to leave, take
+its row alone: $t \to -w^2J/\mathcal D$, and its energy is $w^2$ times that of
+the free amplitude. Both go to 0, and so does what the element contributes to
+the rows of its neighbours. It leaves without a step.
+
+The code stores the shift of the elements with $0 < w < 1$ and adds it to the
+matrix-vector product and to the denominators. The rest of the solver does not
+change. The diagonal of the operator is $\mathcal D/w^2$, so the preconditioned
+system stays as well conditioned as before.
+
+> **Verified equation @eq:smooth-cutoff-shift** · the switched equations as a level shift
+>
+> In symbols, for one element coupled to another: the row of the switched
+> system is $w$ times the row of (@eq:smooth-cutoff-shift), the amplitude of a
+> lone element is $-w^2J/\mathcal D$, and its limit at $w = 0$ is 0. The weight
+> (@eq:smooth-cutoff-union) has the stated end values and no kink where
+> $w_1 = w_2$.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_smooth_cutoff_sympy.py`, checks `shift-form`, `shift-limit`, `union` |
+> | Negative control | the runner uses the shift $\mathcal D(1/w - 1)$, and the larger weight in the place of the union |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/ragged.rs::pair_blocks_gated`, `ferric-mp2/src/cutoff.rs::level_shift` |
+>
+> <!-- verified: id=lmp2.smooth-cutoff.shift; script=scripts/lmp2_smooth_cutoff_sympy.py; claim=shift-form; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/ragged.rs::pair_blocks_gated,ferric-mp2/src/cutoff.rs::level_shift; registry=local-mp2 -->
+
+## The energy is still an upper bound {#lmp2-smooth-cutoff-bound}
+
+$t$ minimizes the Hylleraas functional with $\mathcal A + \mathcal C$ in the
+place of $\mathcal A$ over the amplitudes on $K = \{w > 0\}$. The weights are
+equal for $(a,b)$ and $(b,a)$, so $\mathcal C$ commutes with $\mathcal S$, and
+$\langle\mathcal Wx, \mathcal Cx\rangle \ge 0$ for every $x$ because the
+eigenvalues of $\mathcal W$ are 1 and 3. The functional is therefore nowhere
+below the unshifted one, and equal to it on the elements with $w = 1$:
+
+$$ E^{*} \;\le\; E_{\mathrm{sharp}}(\{w > 0\}) \;\le\; E_w \;\le\; E_{\mathrm{sharp}}(\{w = 1\}) \;\le\; 0 . $$
+
+The error is larger than with a sharp mask at the same $\varepsilon$. It
+is the price of the smoothness: the elements between $\varepsilon$ and
+$\rho\,\varepsilon$ count in part. The number of kept amplitudes does not grow,
+because $g$ is at most the larger of the two integrals. For the accuracy of a
+sharp mask at $\varepsilon$, use a smaller $\varepsilon$ here, down to
+$\varepsilon/\rho$.
+
+$\mathcal A + \mathcal C \ge \mathcal A$ also keeps the lower bound on the
+smallest eigenvalue, so the bound (@eq:lmp2-cg-bound) on the solver error holds.
+
+## The mask certificate {#lmp2-smooth-cutoff-certificate}
+
+The certificate of section @sec:lmp2-mask-certificate needs only a vector $t$ of
+the whole space and its residual $R = J + \mathcal At$, without the shift. On a
+kept element the solution has $R = -\mathcal Ct$, not 0. The reported energy is
+the unshifted functional at $t$ plus the energy of the shift:
+
+$$ E_w - E^{*} = \sigma + \langle\mathcal W R, \mathcal A^{-1}R\rangle, \qquad \sigma = \langle\mathcal Wt, \mathcal Ct\rangle \ge 0 . \label{eq:smooth-cutoff-certificate} $$
+
+$\sigma$ is known exactly. It is added to the upper bound, the lower bound and
+the estimate. The second term is bounded as before. Its lower bound comes from a
+line search along $-R/\mathcal D$, which now includes the shifted elements.
+
+> **Verified equation @eq:smooth-cutoff-certificate** · the bound and the certificate with a level shift
+>
+> On a model with 3 occupied and 4 virtual orbitals, generic Fock matrices, and
+> more than a fifth of the elements each off and partial: the energies are in the
+> stated order, $R = -\mathcal Ct$ on the kept elements, the error equals the
+> right-hand side, and $\sigma$ plus the line search is below it.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_smooth_cutoff_sympy.py`, checks `upper-bound`, `certificate`, `line-search` |
+> | Negative control | the runner leaves $\sigma$ out of the error, and counts it twice in the lower bound |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/lmp2_mask_certificate.rs::mask_certificate` |
+> | Rust test | `ferric-mp2/tests/smooth_cutoff.rs::the_mask_certificate_brackets_a_smooth_run` |
+>
+> <!-- verified: id=lmp2.smooth-cutoff.certificate; script=scripts/lmp2_smooth_cutoff_sympy.py; claim=certificate; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_mask_certificate.rs::mask_certificate; registry=local-mp2; rust_test=ferric-mp2/tests/smooth_cutoff.rs::the_mask_certificate_brackets_a_smooth_run -->
+
+## Products of amplitudes: dRPA {#lmp2-smooth-cutoff-ring}
+
+The Riccati equation of local dRPA (section @sec:local-drpa) has terms that
+are products over a shared occupied-virtual pair. They read $B = 2J$ and the
+intermediate $B + B\mathbf T$ on the pattern, and those do not go to 0 when an
+element leaves: a factor of size $\varepsilon$ would vanish from every product
+it enters. So the factors carry the weight too, and with $\circ$ the element-wise
+product the residual on the pattern is
+
+$$ \mathbf R = B + F(\mathbf T) + \mathcal C\circ\mathbf T + (w\circ B)\,\mathbf T + \mathbf T\,\big[w\circ(B + (w\circ B)\,\mathbf T)\big] . \label{eq:smooth-cutoff-ring} $$
+
+$F$ is the Fock part. The first $B$ is the driver of the element itself. Its
+effect goes to 0 through $\mathcal C$, and it stays whole. The energy
+$\tfrac12\langle\mathbf T, B\rangle$ is smooth because $\mathbf T$ is. With all
+weights 1 this is the exact equation. dRPA has no upper bound to lose.
+
+The ladder products of LinLCCD read only $t$, and the second solve of OP-MP3
+uses the symmetric $\mathcal A + \mathcal C$ of the first. Neither needs more.
+
+> **Verified equation @eq:smooth-cutoff-ring** · the ring products without a step
+>
+> On the same model, one couple of elements and its mirror pass the threshold at
+> a distance $\pm\delta$. The energy of the sharp mask changes by an amount that
+> does not depend on $\delta$, and that of (@eq:smooth-cutoff-ring) goes to 0
+> with $\delta$. With all weights 1 the solution satisfies the untruncated
+> Riccati equation.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_smooth_cutoff_sympy.py`, checks `ring-step`, `ring-exact` |
+> | Negative control | the runner leaves the weight off the first ring product |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/drpa_amplitude.rs::residual` |
+> | Rust test | `ferric-mp2/tests/smooth_cutoff.rs::local_drpa_does_not_step` |
+>
+> <!-- verified: id=lmp2.smooth-cutoff.ring; script=scripts/lmp2_smooth_cutoff_sympy.py; claim=ring-step; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/drpa_amplitude.rs::residual; registry=local-mp2; rust_test=ferric-mp2/tests/smooth_cutoff.rs::local_drpa_does_not_step -->
+
+## Measured {#lmp2-smooth-cutoff-measured}
+
+**Steps.** The water dimer of S22, 6-31G with cc-pvdz-ri, $\varepsilon = 10^{-3}$
+Ha, all electrons. One molecule moves in 21 steps of 0.002 Å. The table gives
+the largest distance of the energies from a fitted quartic (2026-12-25; the
+tests in the last column print it):
+
+| Method | sharp mask (Ha) | smooth, $\rho = 3$ (Ha) | Test |
+|---|---|---|---|
+| local MP2, in core and integral-direct | $2.1\times10^{-6}$ | $1.2\times10^{-10}$ | `ferric-mp2/tests/smooth_cutoff.rs` |
+| local MP2, plain mask | $5.5\times10^{-6}$ | $5.6\times10^{-11}$ | same |
+| local dRPA | $8.4\times10^{-7}$ | $4.5\times10^{-10}$ | same |
+| local OP-MP3 | $2.0\times10^{-6}$ | $1.6\times10^{-10}$ | same |
+| local LinLCCD (full) | $3.4\times10^{-6}$ | $6.5\times10^{-11}$ | `ferric-cc/tests/linlccd_amplitude.rs` |
+| rs-mp2-rpa, separate operators, `coupled-rings` | $5.6\times10^{-6}$ | $7.9\times10^{-10}$ | `ferric-rpa/tests/rs_mp2_rpa_local.rs` |
+
+The integral-direct run has its maps opened so far that they drop nothing.
+
+**The price.** The error of the default local MP2 for the first geometry of that
+scan, against $\varepsilon = 0$:
+
+| $\varepsilon$ | sharp (Ha) | smooth (Ha) | kept, sharp | kept, smooth |
+|---|---|---|---|---|
+| $10^{-3}$ | $4.3\times10^{-4}$ | $1.3\times10^{-3}$ | 17.1% | 15.4% |
+| $10^{-4}$ | $5.0\times10^{-6}$ | $3.2\times10^{-5}$ | 50.8% | 46.9% |
+| $10^{-5}$ | $2.1\times10^{-8}$ | $1.5\times10^{-7}$ | 75.6% | 74.2% |
+
+For n-butane and n-octane in cc-pVDZ see the recovery table of section
+@sec:amplitude-lmp2-lambda-boys.
+
+## What can still step {#lmp2-smooth-cutoff-scope}
+
+- **The maps of the integral-direct path** (section @sec:integral-direct): the
+  fitting radius, the virtual radius and the orbital tail cutoff are sharp and on
+  by default there.
+- **The optional pair gate** (@eq:amplitude-lmp2-4) and the optional local fits.
+  They are off unless named.
+- **Degenerate pairs of hard virtuals.** Where the Fock block of an atom has two
+  equal eigenvalues, nothing fixes the rotation of the pair, and the energy at
+  $\varepsilon > 0$ depends on it. This happens at isolated symmetric geometries.
+  For ammonia with its threefold axis (cc-pVDZ) the energy varies over
+  eight orientations by $6.5\times10^{-5}$ Ha at $\varepsilon = 10^{-3}$,
+  $1.7\times10^{-6}$ at $10^{-4}$ and $3\times10^{-10}$ at $10^{-5}$
+  (`a_degenerate_pair_leaves_the_truncated_energy_open`). Two eigenvalues of
+  different symmetry that cross only swap places, which changes nothing.
+- **The hard virtuals where they are picked by rank**: after the SCF dropped
+  linearly dependent functions, and in the periodic code (section
+  @sec:amplitude-lmp2-hard-virtuals).
+- **The localized occupied orbitals**, if two localizations are equally good.
+- **The PNO methods** (section @sec:pno-dlpno), which have their own thresholds.
+
+## Sources
+
+| Source | Used for |
+|---|---|
+| section @sec:lmp2-mask-certificate | the error as a quadratic form |
+| `scripts/lmp2_smooth_cutoff_sympy.py` | the verified boxes |

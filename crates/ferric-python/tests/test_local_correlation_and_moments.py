@@ -56,6 +56,35 @@ def test_local_needs_eps_and_exact_refuses_local_kwargs(h2_sto, fn):
             f(mol, obs, obs, local="amplitude-threshold", eps=bad)
 
 
+@pytest.mark.parametrize("fn", ["run_rimp2", "run_drpa", "run_linlccd"])
+def test_switch_ratio_is_local_only_and_at_least_one(h2_sto, fn):
+    mol, obs = h2_sto
+    f = getattr(ferric, fn)
+    with pytest.raises(ValueError, match="switch_ratio"):
+        f(mol, obs, obs, switch_ratio=2.0)
+    for bad in (0.5, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="switch_ratio"):
+            f(mol, obs, obs, local="amplitude-threshold", eps=1e-4, switch_ratio=bad)
+
+
+@pytest.mark.parametrize("fn", ["run_rimp2", "run_drpa", "run_linlccd"])
+def test_the_default_cutoff_is_smooth_with_ratio_three(water_631g, fn):
+    mol, obs, aux = water_631g
+
+    def run(**kw):
+        r = getattr(ferric, fn)(
+            mol, obs, aux, local="amplitude-threshold", eps=1e-2, **kw
+        )
+        if fn == "run_rimp2":
+            return r.mp2_corr, r.local["switch_ratio"]
+        return r["e_corr"], r["local"]["switch_ratio"]
+
+    default, three, sharp = run(), run(switch_ratio=3.0), run(switch_ratio=1.0)
+    assert (default[1], three[1], sharp[1]) == (3.0, 3.0, 1.0)
+    assert abs(default[0] - three[0]) < 1e-10
+    assert sharp[0] < default[0] - 1e-5
+
+
 def test_rimp2_direct_knobs_need_integral_direct(h2_sto):
     mol, obs = h2_sto
     with pytest.raises(ValueError, match="integral_direct = true"):

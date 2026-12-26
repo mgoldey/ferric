@@ -83,9 +83,11 @@ use ferric_integrals::oneelectron::{dipole, overlap, r2_moment};
 use ferric_integrals::operator::Operator;
 use ferric_scf::result::ScfResult;
 
+use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
 use crate::ragged::{
-    check_swap_closed, lanczos_kappa, matvec_indexed, matvec_planned, pair_blocks_screened,
-    solve_ragged_stored_steered, BudgetedSolve, MatvecPath, PairBlock, Ragged, SolvePlan,
+    check_swap_closed, lanczos_kappa, matvec_indexed, matvec_planned, pair_blocks_gated,
+    pair_blocks_screened, solve_ragged_stored_steered, BudgetedSolve, MatvecPath, PairBlock,
+    Ragged, SolvePlan,
 };
 use crate::rimp2::{ri_mp2, RiMp2Config};
 use ferric_integrals::threeindex::coulomb_metric_2c;
@@ -187,6 +189,11 @@ pub struct AmplitudeLmp2Config {
     /// The single threshold ε on |(ia|jb)| in the localized basis (Eq. 8).
     /// ε = 0 keeps everything (the exactness-anchor limit).
     pub eps: f64,
+    /// Width of the smooth cutoff: elements between `eps` and
+    /// `switch_ratio · eps` are weighted down to 0 ([`crate::cutoff`]).
+    /// Default [`SWITCH_RATIO_DEFAULT`]; 1 is the sharp mask of the paper,
+    /// whose energy jumps where an element crosses `eps`. Unused at `eps = 0`.
+    pub switch_ratio: f64,
     /// Number of lowest occupied orbitals excluded from correlation.
     pub frozen_core: usize,
     /// PCG relative-residual target. `None` (the default) is the adaptive
@@ -319,6 +326,7 @@ impl Default for AmplitudeLmp2Config {
     fn default() -> Self {
         Self {
             eps: 1e-4,
+            switch_ratio: SWITCH_RATIO_DEFAULT,
             frozen_core: 0,
             cg_rtol: None,
             cg_energy_target: CgEnergyTarget::default(),
@@ -340,6 +348,14 @@ impl Default for AmplitudeLmp2Config {
 }
 
 impl AmplitudeLmp2Config {
+    /// `eps` with `switch_ratio`.
+    pub fn cutoff(&self) -> Cutoff {
+        Cutoff {
+            eps: self.eps,
+            ratio: self.switch_ratio,
+        }
+    }
+
     /// [`Self::lambda_boys`] with [`Self::lambda_boys_solver`].
     pub fn lambda_boys_spec(&self) -> ferric_mo::boys::LambdaBoysSpec {
         ferric_mo::boys::LambdaBoysSpec {
@@ -2754,7 +2770,7 @@ pub fn assemble_ragged_direct(
     dfbs: &PreparedBasis,
     op: Operator,
     lb: &LocalizedBasis,
-    eps: f64,
+    eps: impl Into<Cutoff>,
     scale: f64,
     pair_gate_cal: Option<f64>,
     fit_radius_bohr: Option<f64>,
@@ -2822,7 +2838,7 @@ struct PairMaskCtx<'a> {
     f_vv: &'a Array2<f64>,
     fo: &'a [f64],
     fv: &'a [f64],
-    eps: f64,
+    cut: Cutoff,
     /// The Fock screen's κ, only at ε > 0.
     fock_kappa: Option<f64>,
     fock_screen: Option<f64>,
@@ -2881,7 +2897,7 @@ fn pair_blocks_of(
             PairGram::Square(g) => g.to_owned(),
             PairGram::Factors(bi, bj) => scaled_tdot(bi, bj, sc),
         };
-        return pair_blocks_screened(i, j, &g, cand, nv, c.f_vv, c.fo, c.fv, c.eps, c.fock_screen);
+        return pair_blocks_screened(i, j, &g, cand, nv, c.f_vv, c.fo, c.fv, c.cut, c.fock_screen);
     }
     if let Some(kappa) = c.fock_kappa {
         let (g_cf, g_fc) = match gram {
@@ -2892,24 +2908,14 @@ fn pair_blocks_of(
             ),
         };
         let g = g_cf.select(Axis(1), cand);
-        let gate = crate::ragged::fock_dressed_gate_rect(
-            &g_cf, &g_fc, cand, c.f_vv, c.fo[i], c.fo[j], c.fv, kappa,
-        );
-        return crate::ragged::pair_blocks_with_gate(
-            i,
-            j,
-            &g,
-            Some(&gate),
-            cand,
-            nv,
-            c.f_vv,
-            c.fo,
-            c.fv,
-            c.eps,
-        );
+        let e_occ = (c.fo[i], c.fo[j]);
+        let dressed =
+            crate::ragged::fock_dressed_rect((&g_cf, &g_fc), cand, c.f_vv, e_occ, c.fv, kappa);
+        let fock = (c.f_vv, c.fo, c.fv);
+        return pair_blocks_gated((i, j), &g, &g, Some(&dressed), cand, fock, c.cut);
     }
     let g = gram.on_candidates(cand, sc);
-    pair_blocks_screened(i, j, &g, cand, nv, c.f_vv, c.fo, c.fv, c.eps, c.fock_screen)
+    pair_blocks_screened(i, j, &g, cand, nv, c.f_vv, c.fo, c.fv, c.cut, c.fock_screen)
 }
 
 /// Partners of one occupied whose square Gram blocks are formed in one
@@ -3013,13 +3019,15 @@ pub fn assemble_ragged_direct_aux(
     dfbs: &PreparedBasis,
     op: Operator,
     lb: &LocalizedBasis,
-    eps: f64,
+    eps: impl Into<Cutoff>,
     scale: f64,
     pair_gate_cal: Option<f64>,
     fit_radius_bohr: Option<f64>,
     aux_tail_frac: Option<f64>,
     fock_screen: Option<f64>,
 ) -> Result<(Ragged, usize, f64, usize), FerricError> {
+    let cut: Cutoff = eps.into();
+    let eps = cut.eps;
     let no = lb.no;
     let (f_oo, f_vv) = (&lb.f_oo, &lb.f_vv);
     let mut n_pairs_gated = 0usize;
@@ -3042,7 +3050,7 @@ pub fn assemble_ragged_direct_aux(
         (btilde.as_ref().map(|b| b.view()), domain_fit.as_ref()),
         (f_oo, f_vv),
         keep_pair.as_deref(),
-        (eps, scale),
+        (cut, scale),
         aux_tail_frac,
         fock_screen,
     )?;
@@ -3065,7 +3073,15 @@ pub fn assemble_ragged_on_factor(
             b.ncols()
         )));
     }
-    assemble_pairs((Some(b), None), (f_oo, f_vv), None, (eps, 1.0), None, None).map(|r| r.0)
+    assemble_pairs(
+        (Some(b), None),
+        (f_oo, f_vv),
+        None,
+        (eps.into(), 1.0),
+        None,
+        None,
+    )
+    .map(|r| r.0)
 }
 
 /// The pair stage of [`assemble_ragged_direct_aux`], from the whitened factor
@@ -3076,11 +3092,12 @@ fn assemble_pairs(
     source: (Option<ArrayView2<'_, f64>>, Option<&DomainFit<'_>>),
     (f_oo, f_vv): (&Array2<f64>, &Array2<f64>),
     keep_pair: Option<&[bool]>,
-    (eps, scale): (f64, f64),
+    (cut, scale): (Cutoff, f64),
     aux_tail_frac: Option<f64>,
     fock_screen: Option<f64>,
 ) -> Result<(Ragged, f64, usize), FerricError> {
     let (btilde, domain_fit) = source;
+    let eps = cut.eps;
     let (no, nv) = (f_oo.nrows(), f_vv.nrows());
     let fo: Vec<f64> = (0..no).map(|i| f_oo[(i, i)]).collect();
     let fv: Vec<f64> = (0..nv).map(|a| f_vv[(a, a)]).collect();
@@ -3136,7 +3153,7 @@ fn assemble_pairs(
         f_vv,
         fo: &fo,
         fv: &fv,
-        eps,
+        cut,
         fock_kappa,
         fock_screen,
         scale,
@@ -3350,7 +3367,7 @@ pub fn amplitude_lmp2_from_basis(
     lb: &LocalizedBasis,
     t_start: std::time::Instant,
 ) -> Result<AmplitudeLmp2Result, FerricError> {
-    check_eps("amplitude LMP2: eps", cfg.eps).map_err(FerricError::General)?;
+    cfg.cutoff().validate("amplitude LMP2")?;
     refuse_certificate_with_local_fit(cfg)?;
     let t0 = t_start;
     let (no, nv) = (lb.no, lb.nv);
@@ -3361,7 +3378,7 @@ pub fn amplitude_lmp2_from_basis(
         dfbs,
         op,
         lb,
-        cfg.eps,
+        cfg.cutoff(),
         1.0,
         cfg.pair_gate_cal,
         cfg.fit_radius_bohr,
@@ -4666,9 +4683,18 @@ H 4.65332561 1.15247121 -2.06186400
             assert!(r.cg_converged);
             let sp = localized_spaces(&mol, &obs, &rhf, 8, v).unwrap();
             let gate = cfg.pair_gate_cal;
-            let (rg, _, _) =
-                assemble_ragged_direct_local(&mol, &obs, &dfbs, op, &sp, cfg.eps, 1.0, gate, &dcfg)
-                    .unwrap();
+            let (rg, _, _) = assemble_ragged_direct_local(
+                &mol,
+                &obs,
+                &dfbs,
+                op,
+                &sp,
+                cfg.cutoff(),
+                1.0,
+                gate,
+                &dcfg,
+            )
+            .unwrap();
             (r.e_corr, crate::ragged::mean_gather_run(&rg))
         };
         let ((e0, run0), (e1, run1)) = (run(&plain), run(&sorted));
@@ -4720,7 +4746,7 @@ H 4.65332561 1.15247121 -2.06186400
             &dfbs,
             op,
             &sp_old,
-            cfg.eps,
+            cfg.cutoff(),
             1.0,
             cfg.pair_gate_cal,
             &dcfg,

@@ -263,12 +263,19 @@ fn cli_local_equals_the_driver_bit_for_bit() {
         .num_threads(CLI_THREADS)
         .build()
         .unwrap();
-    for (tag, reference, kind) in [
-        ("local_hf", "hf", Opmp3RefKind::Hf),
-        ("local_pbe0", "pbe0", Opmp3RefKind::Dft("pbe0".into())),
+    let default = AmplitudeLmp2Config::default().switch_ratio;
+    for (tag, reference, kind, switch_ratio, extra) in [
+        ("local_hf", "hf", Opmp3RefKind::Hf, default, ""),
+        (
+            "local_pbe0",
+            "pbe0",
+            Opmp3RefKind::Dft("pbe0".into()),
+            1.0,
+            "switch_ratio = 1.0\n",
+        ),
     ] {
         let body = format!("reference = \"{reference}\"\n{RI}");
-        let run = run_cli(tag, &local_toml(&body, "", 1));
+        let run = run_cli(tag, &local_toml(&body, extra, 1));
         assert!(run.ok, "{tag}:\n{}\n{}", run.stdout, run.stderr);
         let hits: Vec<&Value> = run.log.iter().filter(|r| r["record"] == "result").collect();
         assert_eq!(hits.len(), 1, "{tag}: {}", run.stderr);
@@ -276,6 +283,7 @@ fn cli_local_equals_the_driver_bit_for_bit() {
         let cfg = Opmp3Config::new(kind);
         let local = AmplitudeLmp2Config {
             eps: 1e-4,
+            switch_ratio,
             fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
             ..Default::default()
         };
@@ -297,6 +305,8 @@ fn cli_local_equals_the_driver_bit_for_bit() {
             assert_eq!(comps["correlation"][k].as_f64(), Some(e), "{tag} {k}");
         }
         assert_eq!(comps["local"]["eps"].as_f64(), Some(1e-4), "{tag}");
+        let ratio = comps["local"]["switch_ratio"].as_f64();
+        assert_eq!(ratio, Some(switch_ratio), "{tag}");
         assert_eq!(
             comps["local"]["keep_fraction"].as_f64(),
             Some(lib.keep_fraction),

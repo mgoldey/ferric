@@ -444,12 +444,12 @@ to the CG tolerance. The test has one mutation arm per map, so each map is
 shown to change the energy when it is broken.
 
 n-Butane in cc-pVDZ shows the trivial limit and then the default maps
-(re-run 2026-11-18 at the current defaults: λ-Boys λ = 10, Fock screen κ = 1 on both paths). Python has no way to pass `virt_radius = None`, so
+(run 2026-12-25 with the sharp mask, otherwise at the defaults: λ-Boys λ = 10, Fock screen κ = 1 on both paths). Python has no way to pass `virt_radius = None`, so
 the first run keeps the 20 Bohr default; butane is 10.5 Bohr between its
 farthest atoms, so that radius drops nothing. The trivial run matches exact
-RI-MP2 to $2.71\times10^{-13}$ Ha. With the default maps (`virt_radius` 20,
+RI-MP2 to $1.5\times10^{-9}$ Ha, the default solver tolerance. With the default maps (`virt_radius` 20,
 `ao_tail` $10^{-4}$) the direct recovery agrees with the in-core one to
-$7\times10^{-4}$ percentage points at each $\varepsilon$:
+$2\times10^{-4}$ percentage points at each $\varepsilon$:
 
 ```python
 import ferric
@@ -464,17 +464,18 @@ trivial = ferric.run_rimp2(mol, bs, aux, frozen_core=0, local="amplitude-thresho
                            batch_merge=1).mp2_corr
 print(f"exact {exact:.12f}  direct trivial maps {trivial:.12f}  diff {trivial - exact:+.2e} Ha")
 for eps in (1e-5, 1e-4, 1e-3):
-    incore = ferric.run_rimp2(mol, bs, aux, frozen_core=0, local="amplitude-threshold", eps=eps).mp2_corr
+    incore = ferric.run_rimp2(mol, bs, aux, frozen_core=0, local="amplitude-threshold", eps=eps,
+                              switch_ratio=1.0).mp2_corr
     direct = ferric.run_rimp2(mol, bs, aux, frozen_core=0, local="amplitude-threshold", eps=eps,
-                              integral_direct=True).mp2_corr
+                              switch_ratio=1.0, integral_direct=True).mp2_corr
     print(f"eps={eps:7.0e}  in-core {100 * incore / exact:8.4f}%  direct (default maps) {100 * direct / exact:8.4f}%")
 ```
 
 ```text
-exact -0.599645228144  direct trivial maps -0.599645226433  diff +1.71e-09 Ha
+exact -0.599645228144  direct trivial maps -0.599645226635  diff +1.51e-09 Ha
 eps=  1e-05  in-core  99.9990%  direct (default maps)  99.9991%
-eps=  1e-04  in-core  99.8929%  direct (default maps)  99.8931%
-eps=  1e-03  in-core  96.5805%  direct (default maps)  96.5812%
+eps=  1e-04  in-core  99.8919%  direct (default maps)  99.8920%
+eps=  1e-03  in-core  96.6138%  direct (default maps)  96.6138%
 ```
 
 **Artifact hypothesis.** The two outcomes of a size sweep are predicted in
