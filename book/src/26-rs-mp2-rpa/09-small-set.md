@@ -2,8 +2,8 @@
 
 <!-- status: edit; registry: rs-mp2-rpa-small-set -->
 
-The dRPA of the lr-rings form (formulation B of section @sec:two-formulations,
-`formulation = "delta-lr"`) sees the long-range interaction only. That
+Formulation B of section @sec:two-formulations (`formulation = "delta-lr"`) is MP2
+plus the long-range dRPA less its second order. That dRPA sees the long-range interaction only. That
 interaction is smooth, so it hardly acts on the tight functions of the fitting
 set and on those of high angular momentum. The cost of a dRPA grows with the
 square and the cube of the number of fitting functions. This section says which
@@ -17,7 +17,7 @@ The setting is `[mp2] lr_aux_threshold` (Python `lr_aux_threshold=`). The
 choice is in `ferric-core/src/basis/shell_choice.rs::choose` and
 `ferric-integrals/src/long_range_aux.rs::long_range_auxiliary` (Python
 `BasisSet.long_range_aux`), the terf fit in
-`ferric-mo/src/metric_factor.rs::CrossDressing`. Both long-range terms of lr-rings,
+`ferric-mo/src/metric_factor.rs::CrossDressing`. Both long-range terms of `delta-lr`,
 $E_{\mathrm{dRPA}}[\mathrm{lr}]$ and the $2E_{\mathrm{OS}}[\mathrm{lr}]$ that is
 subtracted from it (@eq:two-formulations-1), use the smaller set. Every
 Coulomb and short-range number keeps the full one.
@@ -27,7 +27,7 @@ Coulomb and short-range number keeps the full one.
 | $\tau$ | the threshold | `lr_aux_threshold` |
 | $\mathbf V$ | $(P\vert\operatorname{erf}(\omega r)/r\vert Q)$ | the metric of `fit_operator` |
 | $\mathbf V_{\mathrm t}$ | $(P\vert\operatorname{terf}\vert Q)$ | |
-| $\mathbf W$ | a matrix with $\mathbf W\mathbf V\mathbf W^{\mathsf T} = \mathbf 1$ | |
+| $\mathbf W$ | a matrix with $\mathbf W\mathbf V\mathbf W^{\mathsf T} = \mathbf 1$ | `ferric-mo/src/metric.rs::faded_inverse_sqrt` |
 | $\mathbf M$ | $\mathbf W\mathbf V_{\mathrm t}\mathbf W^{\mathsf T}$ | `ferric-mo/src/metric_factor.rs::CrossDressing` |
 
 ## The repulsion of one function {#small-set-damping}
@@ -81,9 +81,23 @@ shell also holds an $s$ function and couples to the $s$ shells. It is still
 kept or dropped whole, and the choice is still made in one fixed frame.
 
 The choice reads the element, the fitting set, $\omega$ and $\tau$. It does not
-read the geometry. So the set does not change along a path. (The inversion of
-$\mathbf V$ has a cut of its own, section @sec:small-set-proven.) It does change with $\omega$, and with $r_0$
-through $\omega$: a scan over $\omega$ may step where a shell enters.
+read the geometry. So the set does not change along a path. It does change with $\omega$, and with $r_0$
+through $\omega$. Where a shell enters, a scan over $\omega$ or $r_0$ jumps by the
+error that the shell removes. For dodecane, C₁₂H₂₆, def2-SVP with def2-svp-rifit,
+frozen core, $\tau = 10^{-2}$, both sets at the same $\omega$ or $r_0$:
+
+| Scan | Where | Functions | Jump of the energy, µ$E_h$ | Jump of the long-range dRPA, µ$E_h$ |
+|---|---|---|---|---|
+| erf | $\omega = 0.5626$ Å⁻¹ | 212 to 224 | 0.4 | 4.3 |
+| erf | $\omega = 0.6380$ Å⁻¹ | 224 to 250 | 1.1 | 11 |
+| erf | $\omega = 0.7132$ Å⁻¹ | 250 to 286 | 4.0 | 38 |
+| erf | $\omega = 0.7358$ Å⁻¹ | 286 to 416 | 1.3 | 14 |
+| terf | $r_0 = 0.6254$ Å | 560 to 638 | 2.4 | 19 |
+| terf | $r_0 = 0.8051$ Å | 476 to 560 | 0.4 | 1.8 |
+| terf | $r_0 = 0.8491$ Å | 416 to 476 | 1.2 | 8.1 |
+
+A smaller $\tau$ makes the jumps smaller. For a derivative in $\omega$ or $r_0$, or a
+scan finer than that, use the full set.
 
 > **Verified equation @eq:small-set-residual** · whole shells and the one-centre blocks
 >
@@ -116,7 +130,7 @@ functions on other atoms can only lower a residual. The integral error is
 quadratic in the residuals.
 
 The dRPA energy falls when its interaction grows, so with erf the smaller set
-gives a dRPA energy that is not negative enough. In lr-rings part of that error
+gives a dRPA energy that is not negative enough. In `delta-lr` part of that error
 cancels. The correction is
 $\Delta E_{\mathrm{dRPA}}[\mathrm{lr}] = E_{\mathrm{dRPA}}[\mathrm{lr}] - 2E_{\mathrm{OS}}[\mathrm{lr}]\,$,
 with $2E_{\mathrm{OS}}$ negative, and it starts at third order in the
@@ -145,7 +159,7 @@ would stay.
 >
 > <!-- verified: id=rsrpa.small-set.projection; script=scripts/rs_mp2_rpa_small_set_sympy.py; claim=projection; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-rpa/src/rs_mp2_rpa.rs::rs_mp2_lr_rpa; rust_test=ferric-rpa/tests/rs_mp2_rpa_small_set.rs::errors_and_sizes_are_those_of_the_reference; registry=rs-mp2-rpa-small-set -->
 
-> **Verified equation @eq:small-set-order** · the order of the error in the dRPA and in the lr-rings correction
+> **Verified equation @eq:small-set-order** · the order of the error in the dRPA and in the `delta-lr` correction
 >
 > The one-mode expansions are symbolic. On a model with eight excitations, an
 > interaction and its error scaled together by $\lambda$ change the dRPA energy
@@ -233,30 +247,51 @@ Coulomb-minus-terfc fit by the incompleteness of the full set.
 ## What is proven and what is not {#small-set-proven}
 
 The identities hold for every fitting set, $\omega$, $r_0$ and $\tau$, as long as
-$\mathbf V$ can be inverted. The code drops the eigenvectors of $\mathbf V$ with
-eigenvalues below $10^{-10}$, as it does for erf in the full set. The choice on
-one centre does not bound the eigenvalues of many centres, so eigenvalues cross
-that limit as atoms move, in the full set and also in the smaller sets where
-many atoms are close or $\omega$ is small. The energy then has a step. It was
-measured in aug-cc-pVDZ with aug-cc-pvdz-rifit, at geometries where one
-eigenvalue crosses, as the difference across the crossing less the slope:
+$\mathbf V$ can be inverted. The choice on one centre does not bound the
+eigenvalues of many centres. Where many atoms are close, or $\omega$ is small,
+some come near zero. Dropping them below a limit, as ferric does for erf in the
+full set at $10^{-10}$, makes the energy step where one crosses it. So in the
+smaller set a mode with eigenvalue $v$ enters $\mathbf W$ with $s(v)\,v^{-1/2}$:
 
-| System | $\omega$, Å⁻¹ | $\tau$ | Step of the long-range dRPA, $E_h$ | Step of the lr-rings energy, $E_h$ |
-|---|---|---|---|---|
-| H₂ | 0.2, 0.42 | full set | below $10^{-14}$ | below $10^{-13}$ |
-| water dimer | 0.42, 0.673 | full set | $3\cdot10^{-13}$ | below $10^{-13}$ |
-| eight H₂ in a row, erf | 0.2, 0.42 | $10^{-2}$ | $3\cdot10^{-12}$ | $3\cdot10^{-13}$ |
-| the same, terf | 0.2, 0.42 | $10^{-2}$ | $3\cdot10^{-11}$ | $2\cdot10^{-12}$ |
-| benzene, erf | 0.42 | $3\cdot10^{-3}$ | below $10^{-13}$ | below $10^{-12}$ |
+$$ s = t^3(10 - 15t + 6t^2), \qquad t = \log_{10}\frac{v}{10^{-10}} \ \text{ held between 0 and 1} . \label{eq:small-set-fade} $$
 
-These steps are far below the convergence of an SCF. They are measurements on
-small systems, not a bound. The
-diagonal of $\mathbf S$ is at most $\tau$, but the derivation does not turn that
+It is whole from $10^{-9}$, gone at $10^{-10}$, and $s$ has two continuous
+derivatives. $\mathbf W^{\mathsf T}\mathbf W$ is then a function of $\mathbf V$
+without a step, also where eigenvalues meet, and so are the energies. The code
+is `ferric-mo/src/metric.rs::faded_inverse_sqrt`.
+
+> **Verified equation @eq:small-set-fade** · a near-null mode leaves without a step
+>
+> $s$ is 0 and 1 at its ends and its first two derivatives vanish there,
+> symbolically. On a metric whose smallest eigenvalue falls through the window
+> the fitted repulsion of a density moves evenly, where a hard limit steps.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/rs_mp2_rpa_small_set_sympy.py`, check `fade` |
+> | Negative control | the runner changes one coefficient of the polynomial |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mo/src/metric.rs::faded_inverse_sqrt` |
+> | Code test | `a_faded_metric_has_no_step_at_a_small_eigenvalue` in `crates/ferric-mo/src/metric.rs` |
+>
+> <!-- verified: id=rsrpa.small-set.fade; script=scripts/rs_mp2_rpa_small_set_sympy.py; claim=fade; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/metric.rs::faded_inverse_sqrt; rust_test=ferric-mo/src/metric.rs::a_faded_metric_has_no_step_at_a_small_eigenvalue; registry=rs-mp2-rpa-small-set -->
+
+How much this matters was measured at fixed orbitals, by moving $\omega$ until an
+eigenvalue passes $10^{-10}$. For eight H₂ in a row, 1 Å apart, aug-cc-pVDZ with
+aug-cc-pvdz-rifit, $\tau = 10^{-2}$, 64 functions and $\omega = 0.2134$ Å⁻¹, a hard
+limit steps the terf dRPA by $1.7\cdot10^{-10}\,E_h$ and the energy by
+$5\cdot10^{-12}\,E_h$. With the fade no step is left
+(`a_metric_eigenvalue_that_vanishes_leaves_no_step` in
+`crates/ferric-rpa/tests/rs_mp2_rpa_small_set.rs`). At $\tau = 10^{-2}$ and
+$\omega \ge 0.42$ Å⁻¹ the smallest eigenvalue is above $10^{-9}$ for the alkanes up
+to C₁₂H₂₆ (def2-SVP) and five S22 dimers (aug-cc-pVDZ), so nothing is faded there.
+
+The diagonal of $\mathbf S$ is at most $\tau$, but the derivation does not turn that
 into a bound on an energy, because the coefficients $c$ in
 (@eq:small-set-projection) are not known beforehand. Which $\tau$ is small
 enough is measured. The user guide has the numbers.
 
-The mixed-rings form (formulation T, `formulation = "coupled-rings"`) has no
+Formulation T (`formulation = "coupled-rings"`) has no
 long-range term. Its two rings are Coulomb and short-range,
 and both need the full set, so the setting is refused there.
 
@@ -264,6 +299,6 @@ and both need the full set, so the setting is refused there.
 
 | Source | Used for |
 |---|---|
-| section @sec:two-formulations | the lr-rings form and the signed long range |
+| section @sec:two-formulations | formulation B and the signed long range |
 | section @sec:atomic-cholesky | pivoted Cholesky choices on one centre |
 | `scripts/rs_mp2_rpa_small_set_sympy.py` | the verified boxes |

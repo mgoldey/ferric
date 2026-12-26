@@ -392,9 +392,9 @@ formulation=["delta-lr", "coupled-rings"])` returns a list of results,
 second-order term subtracted from it in part of the fitting set. The long-range
 interaction is smooth, so it hardly acts on tight functions and on high angular
 momenta. The Coulomb and short-range MP2 keep the full set. The key is off unless set.
-It works with the lr-rings form (`formulation = "delta-lr"`), closed and open
-shell, erf and terf, and in scans. The mixed-rings form (`"coupled-rings"`) and
-`[local]` refuse it.
+It works with `formulation = "delta-lr"` (MP2 plus the long-range dRPA less its
+second order), closed and open shell, erf and terf, and in scans.
+`"coupled-rings"` and `[local]` refuse it.
 
 Functions kept per atom, and the errors against the full set (24.7 functions per
 atom), for dodecane, C₁₂H₂₆, in def2-SVP with def2-svp-rifit and a frozen core.
@@ -417,15 +417,20 @@ The last column is the error of a number that has nothing to cancel it: the
 printed long-range dRPA, and the split form (SR-MP2 plus long-range dRPA), which
 the output prints as `E_corr naive (A)`. Use a smaller threshold if you read those.
 
-For the counterpoise-corrected interaction energies of the ammonia, water,
-methane and ethene dimers (aug-cc-pVDZ with aug-cc-pvdz-rifit, 33 to 39
-functions per atom in the full set) the errors at 1e-2 are:
+For counterpoise-corrected interaction energies of S22 dimers in aug-cc-pVDZ with
+aug-cc-pvdz-rifit the errors at 1e-2 are below. "Four small dimers" are ammonia,
+water, methane and ethene, with 33 to 39 functions per atom in the full set, and
+the errors are the largest of the four. The parallel-displaced benzene dimer has
+47.5 functions per atom in the full set.
 
-| Split | Functions per atom | Largest error of the energy, kcal/mol | Largest error of the long-range dRPA alone, kcal/mol |
-|---|---|---|---|
-| the default erf or terf split | about 10 | below 0.00001 | 0.00002 |
-| erf, ω = 0.673 Å⁻¹ | 13 to 15 | 0.00001 | 0.00004 |
-| terf, r0 = 0.73 Å | 19 to 20 | 0.00002 | 0.00007 |
+| Dimers | Split | Functions per atom | Error of the energy, kcal/mol | Error of the long-range dRPA alone, kcal/mol |
+|---|---|---|---|---|
+| four small dimers | the default erf or terf split | about 10 | below 0.00001 | 0.00002 |
+| four small dimers | erf, ω = 0.673 Å⁻¹ | 13 to 15 | 0.00001 | 0.00004 |
+| four small dimers | terf, r0 = 0.73 Å | 19 to 20 | 0.00002 | 0.00007 |
+| benzene dimer | the default erf or terf split | 10.0 | below 0.00001 | 0.00001 |
+| benzene dimer | erf, ω = 0.673 Å⁻¹ | 17.5 | below 0.00001 | below 0.00001 |
+| benzene dimer | terf, r0 = 0.73 Å | 21.5 | 0.00001 | 0.00013 |
 
 So 1e-2 serves the default splits and the shorter ones above. The work of the
 frequency loop falls with the square of the number of functions.
@@ -436,11 +441,15 @@ functions were kept; `result.long_range_ri` does in Python, and
 `BasisSet.long_range_aux` returns the set. The set is chosen per element from
 the fitting set, ω (or r0) and the threshold, never from the geometry. So the
 energy does not depend on the orientation, and the set makes no step along a
-path. The fit drops near-null combinations of functions, with or without this
-key; where one enters or leaves along a path the energy steps, by at most
-2e-12 Eh in the cases measured (H₂, a row of eight H₂, water dimer, benzene;
-aug-cc-pVDZ). The set does change with ω or r0, and a fine scan over them can
-have a small step where a shell enters.
+path of geometries. Near-null combinations of functions fade out of the fit
+smoothly, so they make none either.
+
+The set does change with ω or r0. In a scan over them the energy jumps where a
+shell enters. For dodecane as above at 1e-2, erf scans from 0.55 to 0.75 Å⁻¹ and
+terf scans from 0.6 to 0.95 Å jump by 0.4 to 4 µEh in the energy, and by 2 to
+38 µEh in the long-range dRPA alone. A smaller threshold makes the jumps smaller.
+For derivatives in ω or r0 use the full set.
+
 With terf the long range is fitted in the erf metric of the same ω. As the
 threshold falls the energy then approaches that fit, not the Coulomb-minus-terfc
 fit of a run without the key; the two differ by the incompleteness of the
