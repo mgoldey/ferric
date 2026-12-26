@@ -9,7 +9,7 @@ use ferric_core::FerricError;
 use ferric_solve::{pcg_with, CgTrace, CgVectors, LinearOutcome, Residual, Solution};
 use ferric_tensors::store::stream::STREAM_BUFFER_BYTES;
 use ferric_tensors::store::{row_panels, stream_panels, RaggedStore, StoreWant, Tier};
-use ndarray::{Array2, ArrayBase, ArrayView2, ArrayViewMut2, Data, Ix2};
+use ndarray::{Array2, ArrayBase, ArrayView2, ArrayViewMut2, Data, Ix2, Zip};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -363,6 +363,62 @@ pub fn solve_bytes_at(rg: &Ragged, max_iter: usize, tier: Tier) -> usize {
                 + 2 * std::mem::size_of::<f64>() * max_iter
         }
     }
+}
+
+/// Refuse a solve over `rg` whose smallest tier does not fit `budget_bytes`,
+/// before its vectors exist: `rg`, and the vectors of [`solve_least_bytes`]
+/// (the coefficient trace grows with the iterations and is left out). `who`
+/// names the method.
+///
+/// # Errors
+///
+/// [`FerricError::MemoryExhausted`] with the need and the budget.
+pub fn check_solve_fits(who: &str, rg: &Ragged, budget_bytes: usize) -> Result<(), FerricError> {
+    let need = solve_least_bytes(rg, 0);
+    if need <= budget_bytes {
+        return Ok(());
+    }
+    let gb = |b: usize| b as f64 / 1e9;
+    Err(FerricError::MemoryExhausted(format!(
+        "{who}: no tier of the pair solve fits the memory budget: the smallest needs {:.3} GB \
+         ({need} bytes: {:.3} GB of pair blocks for {} ordered pairs, and {} vectors of {:.3} GB), \
+         the budget is {:.3} GB; refused before the solve. A larger [local] eps, more frozen \
+         core or a larger budget reduce or cover it.",
+        gb(need),
+        gb(rg.heap_bytes()),
+        rg.pairs.len(),
+        pcg_least_vectors(rg.share.is_some()),
+        gb(amplitude_vector_bytes(rg)),
+        gb(budget_bytes),
+    )))
+}
+
+/// Elements of the largest block.
+pub fn largest_block_elems(rg: &Ragged) -> usize {
+    block_lens(&rg.pairs).into_iter().max().unwrap_or(0)
+}
+
+/// For a product that holds `whole` vectors over `rg` and makes its output a
+/// panel at a time: its charge to the memory pool, and the panels
+/// `budget_bytes` has room for (as [`pcg_place`] narrows them). The output is
+/// the same bits for every width.
+pub(crate) fn product_room(
+    rg: &Ragged,
+    whole: usize,
+    budget_bytes: usize,
+) -> (ferric_core::memory::pool::Reservation, Vec<(usize, usize)>) {
+    let vectors = whole * amplitude_vector_bytes(rg);
+    let elems = budget_bytes.saturating_sub(rg.heap_bytes() + vectors) / 16;
+    let place = PcgPlace {
+        tier: Tier::Disk,
+        panel_elems: elems,
+    };
+    let panels = pcg_panels_within(rg, elems);
+    let charge = ferric_core::memory::pool::count_global(
+        "local pairs: vectors of a product",
+        vectors + 16 * widest_panel(rg, place),
+    );
+    (charge, panels)
 }
 
 /// Where a solve keeps its vectors `t`, `r`, `ap`, and the elements one panel of
@@ -737,9 +793,12 @@ fn apart() -> FerricError {
 /// so they cannot disagree about what the solve holds. `None` means "take
 /// the plan-free indexed matvec". Inert reservation when no pool is
 /// installed.
+///
+/// `charged_bytes` of the resident footprint are already in the pool, under the
+/// caller's name.
 fn admit_plan(
     plan_bytes: usize,
-    resident_bytes: usize,
+    (resident_bytes, charged_bytes): (usize, usize),
     budget_bytes: usize,
 ) -> Option<ferric_core::memory::pool::Reservation> {
     if plan_bytes > budget_bytes.saturating_sub(resident_bytes) {
@@ -747,7 +806,7 @@ fn admit_plan(
     }
     ferric_core::memory::pool::try_reserve_global(
         "ragged PCG gather plan + resident solve",
-        plan_bytes.saturating_add(resident_bytes),
+        plan_bytes.saturating_add(resident_bytes.saturating_sub(charged_bytes)),
     )
 }
 
@@ -1320,15 +1379,15 @@ pub fn solve_ragged_budgeted(
 
 /// A budgeted ragged solve together with the operator it ran on, kept so a
 /// caller can apply the SAME `A` after the solve (the stationary Hylleraas
-/// energy needs one more matvec). Holds the plan's pool reservation for as
-/// long as the plan lives.
+/// energy needs one more matvec). Holds the pool charge of the solve, with that
+/// of the plan if there is one, for as long as it lives.
 pub struct BudgetedSolve {
     /// The PCG result.
     pub solve: RaggedSolve,
     /// Which matvec ran and the byte counts behind that choice.
     pub decision: PlanDecision,
     plan: Option<SolvePlan>,
-    _charge: Option<ferric_core::memory::pool::Reservation>,
+    _charge: ferric_core::memory::pool::Reservation,
 }
 
 impl BudgetedSolve {
@@ -1386,6 +1445,7 @@ where
         rtol,
         max_iter,
         (budget_bytes, Tier::Memory.into()),
+        (solve_resident_bytes(rg, max_iter), 0),
         fvv_rho_star,
         steer,
     )
@@ -1413,6 +1473,7 @@ where
     S: FnMut(f64) -> Option<f64>,
 {
     let place = pcg_place(rg, budget_bytes);
+    let resident = solve_bytes_at(rg, max_iter, place.tier);
     budgeted_steered_rhs(
         rg,
         f_oo,
@@ -1420,6 +1481,7 @@ where
         rtol,
         max_iter,
         (budget_bytes, place),
+        (resident, 0),
         fvv_rho_star,
         steer,
     )
@@ -1440,8 +1502,9 @@ pub fn solve_ragged_rhs(
 ) -> RaggedSolve {
     let budget = ferric_core::memory::resolve_budget_bytes(None);
     let at = (budget, Tier::Memory.into());
+    let held = (solve_resident_bytes(rg, max_iter), 0);
     let rhs = (rhs.to_vec(), None);
-    budgeted_steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, 0.0, |_| None)
+    budgeted_steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, held, 0.0, |_| None)
         .expect("a solve in memory does no IO")
         .solve
 }
@@ -1466,6 +1529,9 @@ pub fn solve_ragged_rhs(
 /// that of the plain operator. The weights and the scaled search direction are
 /// two more vectors in memory, taken off `budget_bytes`.
 ///
+/// `rg` itself is charged to the memory pool by its owner, a
+/// [`crate::local_pairs::PairSystem`]; the solve charges the rest.
+///
 /// # Errors
 ///
 /// IO errors of the disk tier.
@@ -1479,15 +1545,28 @@ pub fn solve_ragged_switched_stored(
     tier: Option<Tier>,
 ) -> Result<BudgetedSolve, FerricError> {
     let extra = weights.map_or(0, |_| 2 * amplitude_vector_bytes(rg));
-    let budget_bytes = budget_bytes.saturating_sub(extra);
-    let at = (
-        budget_bytes,
-        PcgPlace {
-            tier: tier.unwrap_or_else(|| pcg_tier(rg, budget_bytes)),
-            panel_elems: pcg_panel_elems(rg, budget_bytes),
-        },
-    );
-    budgeted_steered_rhs(rg, f_oo, (rhs, weights), rtol, max_iter, at, 0.0, |_| None)
+    let left = budget_bytes.saturating_sub(extra);
+    let place = PcgPlace {
+        tier: tier.unwrap_or_else(|| pcg_tier(rg, left)),
+        panel_elems: pcg_panel_elems(rg, left),
+    };
+    let resident = match place.tier {
+        Tier::Memory => solve_resident_bytes(rg, max_iter),
+        // The direction, then the solution; no energy follows in this solve.
+        _ => rg.heap_bytes() + amplitude_vector_bytes(rg) + 16 * widest_panel(rg, place),
+    };
+    let held = (resident + extra, rg.heap_bytes());
+    let (at, rhs) = ((budget_bytes, place), (rhs, weights));
+    budgeted_steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, held, 0.0, |_| None)
+}
+
+/// Elements of the widest panel of a vector at `at`.
+fn widest_panel(rg: &Ragged, at: PcgPlace) -> usize {
+    pcg_panels_within(rg, at.panel_elems)
+        .iter()
+        .map(|&(p0, p1)| block_lens(&rg.pairs[p0..p1]).iter().sum::<usize>())
+        .max()
+        .unwrap_or(0)
 }
 
 /// `x` times `w`, element by element, for every block this rank owns or reads.
@@ -1517,19 +1596,25 @@ pub(crate) fn close_switched(
 
 /// The matvec of the solve: `matvec` itself, or with `weights` the switched
 /// operator of [`solve_ragged_switched_stored`] made from it. A product asks for
-/// its panels in block order, so the scaled direction is formed at block 0.
+/// its panels in block order, so the scaled direction is formed at block 0, in
+/// the place of the last one.
 fn switched<'a>(
     rg: &'a Ragged,
     weights: Option<&'a [Array2<f64>]>,
     matvec: impl Fn(&[Array2<f64>], usize, &mut [Array2<f64>], &mut u64) + 'a,
 ) -> impl FnMut(&[Array2<f64>], usize, &mut [Array2<f64>], &mut u64) + 'a {
-    let mut scaled = Vec::new();
+    let mut scaled: Vec<Array2<f64>> = Vec::new();
     move |x: &[Array2<f64>], first: usize, out: &mut [Array2<f64>], flops: &mut u64| {
         let Some(w) = weights else {
             return matvec(x, first, out, flops);
         };
-        if first == 0 {
+        if first == 0 && scaled.is_empty() {
             scaled = weighted(w, x);
+        } else if first == 0 {
+            scaled
+                .par_iter_mut()
+                .zip(w.par_iter().zip(x))
+                .for_each(|(s, (w, x))| Zip::from(s).and(w).and(x).for_each(|s, w, x| *s = w * x));
         }
         matvec(&scaled, first, out, flops);
         close_switched(rg, w, x, first, out);
@@ -1555,8 +1640,10 @@ where
 }
 
 /// [`solve_ragged_budgeted_steered`] with an explicit right-hand side, the
-/// element weights of a smooth cutoff (`None`: the plain operator), and the
-/// place of the PCG vectors.
+/// element weights of a smooth cutoff (`None`: the plain operator), the place
+/// of the PCG vectors, and the bytes of the resident footprint with those of it
+/// the caller has charged to the memory pool. The rest of the footprint is
+/// charged on both matvec paths.
 #[allow(clippy::too_many_arguments)]
 fn budgeted_steered_rhs<S>(
     rg: &Ragged,
@@ -1565,16 +1652,20 @@ fn budgeted_steered_rhs<S>(
     rtol: f64,
     max_iter: usize,
     (budget_bytes, place): (usize, PcgPlace),
+    (resident_bytes, charged_bytes): (usize, usize),
     fvv_rho_star: f64,
     steer: S,
 ) -> Result<BudgetedSolve, FerricError>
 where
     S: FnMut(f64) -> Option<f64>,
 {
-    let resident_bytes = solve_bytes_at(rg, max_iter, place.tier);
     // Under a share both sizes cover this rank's owned blocks.
     let plan_bytes = SolvePlan::bytes_for_with_threshold(rg, f_oo, fvv_rho_star);
-    let Some(charge) = admit_plan(plan_bytes, resident_bytes, budget_bytes) else {
+    let Some(charge) = admit_plan(plan_bytes, (resident_bytes, charged_bytes), budget_bytes) else {
+        let charge = ferric_core::memory::pool::count_global(
+            "ragged PCG resident solve",
+            resident_bytes.saturating_sub(charged_bytes),
+        );
         eprintln!(
             "  ragged PCG: gather plan ({:.3} GB) + resident solve ({:.3} GB) over the \
              memory budget ({:.3} GB) or the pool; using the plan-free indexed matvec \
@@ -1600,7 +1691,7 @@ where
                 resident_bytes,
             },
             plan: None,
-            _charge: None,
+            _charge: charge,
         });
     };
     let plan = SolvePlan::with_fvv_threshold(rg, f_oo, fvv_rho_star);
@@ -1625,7 +1716,7 @@ where
             resident_bytes,
         },
         plan: Some(plan),
-        _charge: Some(charge),
+        _charge: charge,
     })
 }
 

@@ -2791,7 +2791,7 @@ fn pair_blocks_of(
 /// wide product (`nv × width·nv`): at most 32 partners (task balance) and
 /// ~32 MB. A function of `nv` only, so the task list never depends on the
 /// thread count.
-fn gram_partner_block(nv: usize) -> usize {
+pub fn gram_partner_block(nv: usize) -> usize {
     const WIDE_GRAM_BYTES: usize = 32 << 20;
     (WIDE_GRAM_BYTES / (8 * nv * nv).max(1)).clamp(1, 32)
 }
@@ -3243,6 +3243,8 @@ pub fn amplitude_lmp2_from_basis(
         cfg.aux_tail_frac,
         cfg.fock_screen,
     )?;
+    let budget = eri3_budget_bytes(cfg.eri3_budget_bytes);
+    crate::ragged::check_solve_fits("lmp2_amplitude", &rg, budget)?;
     let t_assembly_s = t0.elapsed().as_secs_f64();
 
     // canonical reference on the same (mol, basis, aux, op, frozen core) —

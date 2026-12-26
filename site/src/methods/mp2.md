@@ -397,6 +397,12 @@ has no step along a geometry path. `eps = 0` is the exact `delta-lr` energy.
 Closed shell only, erf or terf. The error has no sign, and a finite `eps` is
 ungraded on the certificate.
 
+The memory need at `eps > 0` depends on how many amplitudes are kept, so it is
+checked once more when they are known. The pair integrals and the solver's
+vectors go to scratch disk when the budget asks, with the same bits in the
+result; three whole amplitude vectors and the pair Fock blocks stay in memory,
+and a budget that does not hold those is refused before the solve.
+
 **Accuracy.** Smoke. The ω→0 and ω→∞ limits reduce exactly to MP2 and to
 MP2 + dRPA; numbers at production ω are not established on new systems.
 

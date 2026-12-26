@@ -150,6 +150,31 @@ pub fn exact_ragged_bytes(no: usize, nv: usize) -> usize {
         .saturating_add(unique.saturating_mul(nv2).saturating_mul(8))
 }
 
+/// f64 of the localized spaces: the occupied and two copies of the virtual
+/// coefficients, and the Fock blocks.
+pub fn spaces_elems(s: &LocalShapes) -> usize {
+    let LocalShapes { nbas, no, nv, .. } = *s;
+    nbas.saturating_mul(no.saturating_add(nv.saturating_mul(2)))
+        .saturating_add(no.saturating_mul(no))
+        .saturating_add(nv.saturating_mul(nv))
+}
+
+/// f64 the build of one dressed factor ([`crate::local_pairs::dressed_local_factor`])
+/// holds at the least: `(P|ia)`, its whitened copy and the metric, for `ov`
+/// occupied-virtual products.
+pub fn dressed_factor_elems(naux: usize, ov: usize) -> usize {
+    naux.saturating_mul(ov.saturating_mul(2).saturating_add(naux))
+}
+
+/// Charge [`dressed_factor_elems`] to the memory pool. Held for as long as the
+/// factor, whose metric and first copy are gone by then.
+pub fn count_dressed_factor(naux: usize, ov: usize) -> ferric_core::memory::pool::Reservation {
+    ferric_core::memory::pool::count_global(
+        "dressed RI factor of the local pairs",
+        dressed_factor_elems(naux, ov).saturating_mul(8),
+    )
+}
+
 /// The plan of `model`'s smallest tier on `s`, against `budget_bytes`: the
 /// shared planes of its route, then the method's own.
 pub fn local_memory_plan(
@@ -168,9 +193,7 @@ pub fn local_memory_plan(
     );
     plan.reserve(
         "localized spaces (occupied and two virtual coefficient copies, Fock blocks)",
-        nbas.saturating_mul(no.saturating_add(nv.saturating_mul(2)))
-            .saturating_add(no.saturating_mul(no))
-            .saturating_add(nv.saturating_mul(nv)),
+        spaces_elems(s),
         Lifetime::Resident,
     );
     let ov = naux.saturating_mul(no).saturating_mul(nv);

@@ -54,15 +54,17 @@ use crate::lmp2_amplitude::{
     with_pair_grams, LocalizedSpaces,
 };
 use crate::local_memory::{
-    check_basis_planes, decide_local_stores, exact_ragged_bytes, local_storage_policy, LocalShapes,
+    check_basis_planes, count_dressed_factor, decide_local_stores, exact_ragged_bytes,
+    local_storage_policy, LocalShapes,
 };
 use crate::ragged::{
     apply_pattern, block_lens, block_views, check_swap_closed, close_switched, gather_into,
     kept_fraction, lanczos_kappa, matvec_indexed_from, pair_block_from_g_cand,
-    pair_blocks_with_gate, pair_index_of, pcg_panels, read_all_blocks,
+    pair_blocks_with_gate, pair_index_of, pcg_panels, product_room, read_all_blocks,
     solve_ragged_switched_stored, write_blocks, MatvecPath, PairBlock, Passes, Ragged,
 };
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::pool::{count_global, Reservation};
 use ferric_core::memory::resolve_budget_bytes;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -115,6 +117,8 @@ pub struct PairSystem {
     mirror: Vec<usize>,
     /// Bytes of the values of this system held in memory.
     live: Arc<AtomicUsize>,
+    /// The pool charge of `rg`.
+    _charge: Reservation,
 }
 
 /// What a [`PairSystem::solve`] did.
@@ -205,9 +209,11 @@ impl PairSystem {
             Ok(q)
         };
         let mirror: Vec<usize> = rg.pairs.iter().map(mirror_of).collect::<Result<_, _>>()?;
+        let mut _charge = count_global("pair pattern and Fock blocks", rg.heap_bytes());
         for pb in &mut rg.pairs {
             pb.j_blk = Array2::zeros((0, 0));
         }
+        _charge.shrink_to(rg.heap_bytes());
         Ok(Arc::new(Self {
             rg,
             f_oo,
@@ -215,6 +221,7 @@ impl PairSystem {
             index,
             mirror,
             live: Arc::new(AtomicUsize::new(0)),
+            _charge,
         }))
     }
 
@@ -346,6 +353,12 @@ impl PairSystem {
         u
     }
 
+    /// The pattern as the solver takes it, without integrals: for the byte
+    /// counts of [`crate::ragged`].
+    pub fn ragged(&self) -> &Ragged {
+        &self.rg
+    }
+
     /// Occupied orbitals.
     pub fn n_occ(&self) -> usize {
         self.f_oo.nrows()
@@ -440,6 +453,7 @@ impl PairSystem {
             sys: Arc::clone(self),
             store,
             bytes,
+            _charge: count_global("pair values", bytes),
         })
     }
 
@@ -557,6 +571,7 @@ impl PairSystem {
         at: Place,
     ) -> Result<PairValues, FerricError> {
         let of = |op: Operator| {
+            let _charge = count_dressed_factor(basis.1.nbasis(), self.n_occ() * self.n_vir());
             let b = dressed_local_factor(basis, op, coeffs, at.budget_bytes)?;
             self.values_from_factor(b.view(), at)
         };
@@ -695,6 +710,9 @@ impl PairSystem {
         at: Place,
     ) -> Result<PairValues, FerricError> {
         self.check_own(x)?;
+        let left =
+            resolve_budget_bytes(at.budget_bytes).saturating_sub(self.live.load(Ordering::Relaxed));
+        let (_charge, panels) = product_room(&self.rg, 1 + 2 * w.iter().len(), left);
         let x = x.blocks()?;
         let w = self.weight_blocks(w)?;
         let scaled: Option<Vec<Array2<f64>>> = w
@@ -703,7 +721,7 @@ impl PairSystem {
         let t = scaled.as_ref().unwrap_or(&x);
         let mut out = self.blank("A x", at)?;
         let mut buf = Vec::new();
-        for (p0, p1) in pcg_panels(&self.rg) {
+        for (p0, p1) in panels {
             let mut ax = vec![Array2::zeros((0, 0)); p1 - p0];
             matvec_indexed_from(&self.rg, &self.f_oo, t, p0, &mut ax, &mut 0);
             if let Some(w) = &w {
@@ -831,6 +849,8 @@ pub struct PairValues {
     store: RaggedStore<'static>,
     /// Bytes counted in the system's `live`.
     bytes: usize,
+    /// Their pool charge.
+    _charge: Reservation,
 }
 
 impl Drop for PairValues {

@@ -419,6 +419,10 @@ the files only.
   the width of the smooth cutoff, which leaves no step along a geometry path;
   `eps = 0` is the exact energy. Off unless named. In Python,
   `LocalPairs.switch_weights` gives the element weights.
+- **The solve of in-core local MP2 is refused when its pair blocks and vectors do
+  not fit the memory budget** at the smallest tier, before the vectors exist, and
+  is charged to the memory pool also when it runs without a gather plan. It used
+  to run over the budget and say nothing.
 - **A Cartesian fitting set no longer aborts the process** where libint2 has
   only spherical auxiliary functions, as in the published wheels, and neither
   does an auxiliary shell above the library's angular-momentum limit: both are
