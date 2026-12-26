@@ -1030,12 +1030,15 @@ the same rules, raised as `ValueError` before any SCF:
 - `eps=` is required with `local="amplitude-threshold"`: the threshold is
   part of the model and has no default. `eps=0` reproduces the exact method.
   `eps=` without `local=` is an error, not ignored.
-- `switch_ratio=` (local only, default 3.0, at least 1) is the width of the smooth
+- `switch_ratio=` (local only, default 2.0, at least 1) is the width of the smooth
   cutoff: elements up to `eps` are dropped and those from `switch_ratio * eps` on
   are whole. `1.0` is the sharp mask, whose energy steps as the atoms move.
 - `fock_screen=` (local only, default `True`) also keeps the amplitudes whose
   integral is small but whose one-step Fock-dressed integral exceeds `eps`;
   `False` reads the integrals alone. In core and integral-direct.
+- `lambda_boys=` (local only, default 10 Bohr²/Ha²) is the weight of the orbital
+  energies in the occupied localization. It makes the Fock matrix between
+  neighbouring occupied orbitals smaller. `0` is plain Boys.
 - `compute_reference=True` (local only) also computes the exact method and
   reports it: `local["e_corr_canonical_ri"]` (MP2),
   `e_corr_plasmon_canonical` (dRPA), `local["e_corr_exact"]` (LinLCCD).

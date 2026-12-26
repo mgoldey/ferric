@@ -575,11 +575,11 @@ finite `eps` carries a one-sided truncation error that grows faster than
 linearly in `eps`.
 
 The cutoff is smooth. Integrals up to `eps` are dropped, those from
-`switch_ratio * eps` on (default 3) are whole, and in between the amplitude is
+`switch_ratio * eps` on (default 2) are whole, and in between the amplitude is
 damped by a level shift that grows without limit towards `eps`, so an amplitude
 leaves without a step in the energy as the atoms move. The energy stays an upper
 bound of RI-MP2, and at the same `eps` its error is larger than that of the sharp
-mask: on n-butane / cc-pVDZ it recovers 99.993%, 99.53% and 91.3% of the
+mask: on n-butane / cc-pVDZ it recovers 99.996%, 99.66% and 92.8% of the
 correlation energy at `eps` = 1e-5, 1e-4 and 1e-3, where the sharp mask recovers
 99.999%, 99.89% and 96.6%. `switch_ratio = 1` is the sharp mask of the paper; numbers in this section
 that name no switch ratio were measured with it. The maps of the

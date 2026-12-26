@@ -375,9 +375,10 @@ for the RI error; it is for small systems only.
 `run_linlccd(..., local="amplitude-threshold", eps=1e-4)`) the same variant
 is solved in the Boys-localized basis with pair amplitudes at or below `eps`
 dropped (see [Exact and local correlation](./index.md#exact-and-local-correlation)).
-The cutoff is smooth up to `switch_ratio * eps` (default 3; 1 is a sharp mask).
+The cutoff is smooth up to `switch_ratio * eps` (default 2; 1 is a sharp mask).
 An amplitude whose integral is small stays if its Fock-dressed integral exceeds
-`eps` (`fock_screen`, default `true`, as in [local MP2](./mp2.md)).
+`eps` (`fock_screen`, default `true`), and the occupied orbitals are λ-Boys orbitals
+(`lambda_boys`, default 10), both as in [local MP2](./mp2.md).
 `eps` has no default and is printed and logged with the kept fraction;
 `eps = 0` reproduces the exact LinLCCD of the same variant and the numpy
 reference (≤ 4.4e-13 Ha, every variant), which is how the local path is

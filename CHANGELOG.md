@@ -25,13 +25,13 @@ the files only.
   truncation error, in either direction, and no longer depend on the orientation of
   the molecule. Energies at `eps = 0` do not change. The ranked choice remains where
   the SCF dropped linearly dependent functions, and in the periodic code.
-  The local dRPA solve now stops at 0.01 `eps` instead of 0.1 `eps`, because its
+  The local dRPA solve now stops at 0.003 `eps` instead of 0.1 `eps`, because its
   solver error had become a larger share of the smaller truncation error.
 - **The local methods with an amplitude threshold use a smooth cutoff.** Local MP2,
   dRPA, LinLCCD, OP-MP3 and the local runs of `rs-mp2-rpa` used to keep or drop each
   amplitude at `eps`, and the energy stepped when an amplitude passed it as the
   atoms moved. Now an amplitude is damped to zero between `switch_ratio * eps` and
-  `eps`, with `switch_ratio = 3` by default. At the same `eps` fewer amplitudes
+  `eps`, with `switch_ratio = 2` by default. At the same `eps` fewer amplitudes
   count in full, so the truncation error is larger: use a smaller `eps`
   for the old accuracy, or `switch_ratio = 1` (`[local]`, Python `switch_ratio=`,
   Rust `switch_ratio`) for the old sharp mask. `eps = 0` is exact as before. The local
@@ -39,13 +39,17 @@ the files only.
   damping. The distance cutoffs of `integral_direct` are still sharp.
   Local dRPA, LinLCCD and the local runs of `rs-mp2-rpa` now also keep an amplitude
   whose integral is small and whose Fock-dressed integral is not, as local MP2 does
-  (`fock_screen`, default on; `false` for the integrals alone). On n-butane / cc-pVDZ
-  at `eps = 1e-4` that halves the dRPA error, 1.66e-3 to 8.2e-4 Ha, for 13% more kept
-  amplitudes.
+  (`fock_screen`, default on; `false` for the integrals alone).
+  These methods now also use the λ-Boys occupied orbitals of local MP2 (`lambda_boys`,
+  default 10; 0 gives the plain Boys orbitals used before). With plain Boys orbitals
+  the dRPA energy of ethane (cc-pVDZ, `eps = 1e-4`) rose and fell back by 4e-5 Ha
+  within 0.01 Angstrom of the C-C bond. On n-octane / 6-31G the dRPA error at the
+  new defaults is 1.2e-5, 5.8e-4 and 1.4e-2 Ha at `eps` = 1e-5, 1e-4 and 1e-3
+  (3.9e-5, 5.5e-4 and 1.0e-2 Ha before).
   Hard virtuals of one atom within 0.1 Ha of each other share the integral size that
   the cutoff reads. Where two have equal energies their rotation is arbitrary, and the
-  energy of ammonia at its threefold geometry (cc-pVDZ, `eps = 1e-3`) used to depend on
-  the orientation of the molecule by 1.1e-5 Ha; it now agrees to 1e-14 Ha.
+  energy of ammonia at its threefold geometry (cc-pVDZ, `eps = 1e-3`) would depend on
+  the orientation of the molecule by 1e-5 Ha without this; it agrees to 1e-14 Ha.
 - **The exact four-centre tensor uses the SCF's integral precision, 1e-20 (was
   1e-14).** This moves CASSCF, NEVPT2, exact-integral MP2, MP3 and LinLCCD, and
   RPAx on exact integrals. The dense CASSCF energy of octane/STO-3G was

@@ -30,7 +30,7 @@ order:
 
 ## Amplitude-threshold LinLCCD {#local-cc-amplitude-threshold-linlccd}
 
-`linlccd_amplitude.rs` works closed shell, in Boys-localized occupied
+`linlccd_amplitude.rs` works closed shell, in λ-Boys-localized occupied
 orbitals and VV-HV localized virtuals (`ferric_mp2::lmp2_amplitude`, section
 @sec:amplitude-lmp2). The amplitude pattern keeps $(i,a,j,b)$ if and only if
 

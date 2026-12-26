@@ -1303,10 +1303,12 @@ sections @sec:amplitude-lmp2-combined-p2 and
 @sec:amplitude-lmp2-combined-p4). λ-Boys adds a penalty on that coupling to the Boys
 objective and keeps the rest of the method unchanged.
 
-The local MP2 drivers localize the active occupieds with λ-Boys at
-$\lambda = 10$ $\text{Bohr}^2/\text{Ha}^2$. `lambda_boys = 0` gives plain
-Boys. The dRPA, LinLCCD and rCCD drivers that share the localized spaces
-keep plain Boys, because the measurements below were made on MP2 only.
+Local MP2, OP-MP3, dRPA, LinLCCD and the local runs of rs-mp2-rpa localize the
+active occupieds with λ-Boys at $\lambda = 10$ $\text{Bohr}^2/\text{Ha}^2$.
+`lambda_boys = 0` gives plain Boys. In the methods other than MP2 it also removes
+fast changes of the energy along a path (section
+@sec:lmp2-smooth-cutoff-measured). The rCCD family runs at $\varepsilon = 0$ only,
+where the choice has no effect, and keeps plain Boys.
 
 **The objective and its stationarity condition.** $G$ is the function of
 section @sec:amplitude-lmp2-combined-p4. The code rotates orbitals $p<q$ as
@@ -1422,17 +1424,17 @@ difference of a few percent in $t_{\mathrm{corr}}$ is noise:
 
 In-core recoveries of the canonical RI-MP2 correlation energy,
 cc-pVDZ, all electrons (2026-11-18; the two rows with the smooth cutoff of
-section @sec:lmp2-smooth-cutoff 2026-12-25):
+section @sec:lmp2-smooth-cutoff 2026-12-26):
 
 | System | Mask | λ | $\varepsilon = 10^{-5}$ | $10^{-4}$ | $10^{-3}$ |
 |---|---|---|---|---|---|
 | n-butane | plain | 0 | 99.980% | 99.671% | 94.99% |
 | n-butane | plain | 10 | 99.992% | 99.735% | 95.20% |
 | n-butane | Fock screen κ = 1 | 10 | 99.999% | 99.893% | 96.58% |
-| n-butane | Fock screen κ = 1, smooth cutoff (the default) | 10 | 99.993% | 99.531% | 91.29% |
+| n-butane | Fock screen κ = 1, smooth cutoff (the default) | 10 | 99.996% | 99.662% | 92.78% |
 | n-octane | plain | 0 | | | 93.81% |
 | n-octane | plain | 10 | | | 94.00% |
-| n-octane | Fock screen κ = 1, smooth cutoff (the default) | 10 | 99.972% | 99.221% | 89.50% |
+| n-octane | Fock screen κ = 1, smooth cutoff (the default) | 10 | 99.980% | 99.396% | 91.00% |
 
 With frozen core the n-butane errors move by 2 to 3% in either direction
 between λ = 0 and 10, and the frozen-core alkane errors grow by 0.05 to
@@ -1720,7 +1722,7 @@ mutation, dropping one hard virtual, breaks the agreement
 | Check | Reference | Agreement | Test |
 |---|---|---|---|
 | $\varepsilon = 0$, every locality map at its no-op limit, in-core (global and per-pair domain fit) and integral-direct: H2O, n-butane / cc-pVDZ, 6-31G (cc-pvdz-ri), frozen core 0 and one per heavy atom | PySCF `DFMP2` with the same auxiliary basis, checked against a dense numpy sum to $10^{-12}$ | $E_{\mathrm{corr}}$ at most $1.38\times10^{-11}$ Ha over 24 comparisons, at the default PCG stop; bar $10^{-10}$ Ha | `crates/ferric-mp2/tests/validation_lmp2_amplitude.rs`, `eps_zero_matches_canonical_ri_mp2` in `crates/ferric-mp2/tests/lmp2_amplitude.rs` |
-| finite $\varepsilon$ on n-butane / cc-pVDZ, all electrons | PySCF `DFMP2` (canonical) | recovers 99.999%, 99.89%, 96.6% of the DF-MP2 correlation energy in core (λ-Boys, λ = 10, Fock screen κ = 1) at $\varepsilon = 10^{-5}$, $10^{-4}$, $10^{-3}$; the in-core error is one-sided and has no tolerance | same |
+| finite $\varepsilon$ on n-butane / cc-pVDZ, all electrons | PySCF `DFMP2` (canonical) | recovers 99.996%, 99.66%, 92.8% of the DF-MP2 correlation energy in core (λ-Boys, λ = 10, Fock screen κ = 1, smooth cutoff) at $\varepsilon = 10^{-5}$, $10^{-4}$, $10^{-3}$; 99.999%, 99.89%, 96.6% with the sharp mask; the in-core error is one-sided and has no tolerance | same |
 
 <!-- figures: site/src/reference/validation.md "Local RI-MP2 (`rimp2` with `[local] scheme = \"amplitude-threshold\"`)" -->
 
@@ -1729,7 +1731,7 @@ a ballpark only. It truncates by pair-natural-orbital occupation, not by an
 amplitude threshold, so the two recoveries are not compared.
 
 **How the error grows with $\varepsilon$.** On n-butane with the default
-screen the recovery falls from 99.999% to 99.89% to 96.6% as $\varepsilon$
+screen and the sharp mask the recovery falls from 99.999% to 99.89% to 96.6% as $\varepsilon$
 grows from $10^{-5}$ to $10^{-3}$: the missing energy grows about as
 $\varepsilon^{2}$ and then $\varepsilon^{1.5}$ (from $5.8\times10^{-6}$ to
 $6.4\times10^{-4}$ to $2.05\times10^{-2}$ Ha). That is a measurement on one

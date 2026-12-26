@@ -34,7 +34,7 @@ Every element gets a weight between 0 and 1:
 $$ w = s\!\left(\frac{\ln(g/\varepsilon)}{\ln\rho}\right), \qquad g^2 = \tfrac12\big[(ia|jb)^2 + (ib|ja)^2\big], \qquad s(u) = u^3(10 - 15u + 6u^2), $$
 
 with $u$ clamped to $[0,1]$. An element is gone for $g \le \varepsilon$ and
-whole for $g \ge \rho\,\varepsilon$. The default is $\rho = 3$. $\rho = 1$ is
+whole for $g \ge \rho\,\varepsilon$. The default is $\rho = 2$. $\rho = 1$ is
 the sharp mask of section @sec:amplitude-lmp2, which tests the larger of the
 two integrals in the place of $g$. At $\varepsilon = 0$ every weight is 1.
 
@@ -231,30 +231,69 @@ Ha, all electrons. One molecule moves in 21 steps of 0.002 Å. The table gives
 the largest distance of the energies from a fitted quartic (2026-12-26; the
 tests in the last column print it):
 
-| Method | sharp mask (Ha) | smooth, $\rho = 3$ (Ha) | Test |
+| Method | sharp mask (Ha) | smooth, $\rho = 2$ (Ha) | Test |
 |---|---|---|---|
-| local MP2, in core and integral-direct | $2.1\times10^{-6}$ | $1.0\times10^{-10}$ | `ferric-mp2/tests/smooth_cutoff.rs` |
-| local MP2, plain mask | $5.5\times10^{-6}$ | $7.4\times10^{-10}$ | same |
-| local dRPA | $1.8\times10^{-6}$ | $1.6\times10^{-10}$ | same |
-| local OP-MP3 | $2.0\times10^{-6}$ | $4.5\times10^{-10}$ | same |
-| local LinLCCD (full) | $1.8\times10^{-6}$ | $1.7\times10^{-10}$ | `ferric-cc/tests/linlccd_amplitude.rs` |
-| rs-mp2-rpa, separate operators, `coupled-rings` | $3.7\times10^{-6}$ | $5.0\times10^{-10}$ | `ferric-rpa/tests/rs_mp2_rpa_local.rs` |
+| local MP2, in core and integral-direct | $2.1\times10^{-6}$ | $9.8\times10^{-10}$ | `ferric-mp2/tests/smooth_cutoff.rs` |
+| local MP2, plain mask | $5.5\times10^{-6}$ | $3.2\times10^{-9}$ | same |
+| local dRPA | $3.7\times10^{-7}$ | $3.3\times10^{-9}$ | same |
+| local OP-MP3 | $2.0\times10^{-6}$ | $2.9\times10^{-10}$ | same |
+| local LinLCCD (full) | $1.6\times10^{-6}$ | $9.5\times10^{-10}$ | `ferric-cc/tests/linlccd_amplitude.rs` |
+| rs-mp2-rpa, separate operators, `coupled-rings` | $2.4\times10^{-6}$ | $1.8\times10^{-9}$ | `ferric-rpa/tests/rs_mp2_rpa_local.rs` |
 
 The integral-direct run has its maps opened so far that they drop nothing.
 
-**The price.** The error of the default local MP2 for the first geometry of that
-scan, against $\varepsilon = 0$:
+**The occupied orbitals.** Two neighbouring plain Boys orbitals can have a large
+Fock element, 0.30 Ha in ethane. It drives amplitudes whose integral and
+Fock-dressed integral are both near $\varepsilon$, and such an amplitude can enter and
+leave within 0.01 Å. The λ-Boys orbitals of section
+@sec:amplitude-lmp2-lambda-boys reduce that element to 0.10 Ha. Largest fourth
+difference of the energy along the C-C stretch of ethane, cc-pVDZ,
+$\varepsilon = 10^{-4}$, $\rho = 2$ (2026-12-26). A smooth curve loses a factor
+$10^4$ from the first step to the second:
+
+| Method | step | plain Boys (Ha) | λ-Boys (Ha) |
+|---|---|---|---|
+| local dRPA | 0.01 Å, 1.46 to 1.62 Å | $9.8\times10^{-5}$ | $9.8\times10^{-7}$ |
+| local dRPA | 0.001 Å, 1.515 to 1.545 Å | $1.3\times10^{-5}$ | $1.2\times10^{-10}$ |
+| local MP2 | 0.01 Å, 1.46 to 1.62 Å | $1.3\times10^{-4}$ | $2.0\times10^{-6}$ |
+| local MP2 | 0.001 Å, 1.515 to 1.545 Å | $1.1\times10^{-6}$ | $1.7\times10^{-10}$ |
+| local LinLCCD (hh), 6-31G | 0.01 Å, 1.46 to 1.62 Å | $1.0\times10^{-4}$ | $8.3\times10^{-7}$ |
+
+**Torsions.** The central bond turns by 41 steps of 0.05° around 153° (n-butane,
+6-31G, $\varepsilon = 10^{-4}$). The largest fourth difference is $4.5\times10^{-6}$ Ha
+with the sharp mask and $2.1\times10^{-9}$ with the defaults in local MP2, and
+$2.1\times10^{-6}$ and $3.1\times10^{-8}$ Ha in local dRPA (2026-12-26).
+
+**The price.** The error of the default local MP2 for the first geometry of the
+water scan, against $\varepsilon = 0$:
 
 | $\varepsilon$ | sharp (Ha) | smooth (Ha) | kept, sharp | kept, smooth |
 |---|---|---|---|---|
-| $10^{-3}$ | $4.3\times10^{-4}$ | $1.3\times10^{-3}$ | 17.1% | 16.6% |
-| $10^{-4}$ | $5.0\times10^{-6}$ | $3.3\times10^{-5}$ | 50.8% | 52.4% |
-| $10^{-5}$ | $2.1\times10^{-8}$ | $1.3\times10^{-7}$ | 75.6% | 83.5% |
+| $10^{-3}$ | $4.3\times10^{-4}$ | $9.6\times10^{-4}$ | 17.1% | 16.6% |
+| $10^{-4}$ | $5.0\times10^{-6}$ | $2.0\times10^{-5}$ | 50.8% | 52.4% |
+| $10^{-5}$ | $2.1\times10^{-8}$ | $8.7\times10^{-8}$ | 75.6% | 83.5% |
+
+At equal error the smooth cutoff keeps more elements than the sharp mask. All
+electrons, def2-SVP, both with the Fock screen and λ-Boys orbitals; the errors are
+against $\varepsilon = 0$ and the smooth values are interpolated between half
+decades (2026-12-26):
+
+| System | Method | sharp $\varepsilon$ | error (Ha) | kept, sharp | kept, smooth | ratio |
+|---|---|---|---|---|---|---|
+| n-butane | local MP2 | $10^{-3}$ | $2.0\times10^{-2}$ | 3.5% | 5.9% | 1.68 |
+| n-butane | local MP2 | $10^{-4}$ | $6.3\times10^{-4}$ | 24.3% | 32.1% | 1.32 |
+| n-butane | local dRPA | $10^{-3}$ | $5.2\times10^{-3}$ | 7.2% | 10.8% | 1.51 |
+| n-butane | local dRPA | $10^{-4}$ | $1.1\times10^{-4}$ | 35.0% | 43.3% | 1.24 |
+| 8 waters | local MP2 | $10^{-3}$ | $1.5\times10^{-2}$ | 0.23% | 0.37% | 1.63 |
+| 8 waters | local MP2 | $10^{-4}$ | $8.0\times10^{-4}$ | 1.8% | 2.7% | 1.51 |
+| 8 waters | local dRPA | $10^{-3}$ | $4.9\times10^{-3}$ | 0.43% | 0.69% | 1.62 |
+
+The smooth $\varepsilon$ that matches is 1.8 to 2.0 times smaller.
 
 **Equal energies.** Ammonia with three N-H bonds of 1 Å, cc-pVDZ, in four
 orientations: the energies agree to $3\times10^{-15}$ Ha. With a weight for each
 orbital alone they differ by $1.1\times10^{-5}$ Ha at $\varepsilon = 10^{-3}$ and
-$4.4\times10^{-7}$ at $10^{-4}$. Along a path that passes this geometry at 0.0005 Å
+$4.4\times10^{-7}$ at $10^{-4}$ with $\rho = 3$. Along a path that passes this geometry at 0.0005 Å
 in steps of 0.002 Å, the distance from a quartic is $2.2\times10^{-7}$ Ha with
 the average and $3.1\times10^{-5}$ without (2026-12-26,
 `ferric-mp2/src/hard_set_tests.rs`).
@@ -273,13 +312,15 @@ For n-butane and n-octane in cc-pVDZ see the recovery table of section
   linearly dependent functions, and in the periodic code (section
   @sec:amplitude-lmp2-hard-virtuals).
 - **The localized occupied orbitals**, if two localizations are equally good.
-- **Narrow features in local dRPA.** An amplitude can be large although its
-  integral and its dressed integral are both near $\varepsilon$, because the
-  couplings between occupied orbitals drive it, which the screen does not read. The
-  energy is then continuous but changes within 0.01 Å: on the C-C stretch of ethane
-  (cc-pVDZ, $\varepsilon = 10^{-4}$) it rises by $4\times10^{-5}$ Ha at 1.53 Å and
-  falls back. Local MP2, whose $\lambda$-Boys orbitals have smaller couplings, has
-  no such feature there.
+- **Amplitudes driven by the occupied couplings, an open defect.** The screen reads
+  the couplings between virtual orbitals only. λ-Boys orbitals make the occupied
+  ones smaller, not zero. On the C-C stretch of ethane (cc-pVDZ) at
+  $\varepsilon = 10^{-5}$ the local MP2 energy rises by $4\times10^{-7}$ Ha at 1.49 Å
+  and falls back within 0.012 Å. It is continuous, but too fast for a geometry
+  optimizer that works at that size. Torsions of n-butane and butadiene (6-31G,
+  $\varepsilon = 10^{-4}$) have features of 0.05 to 0.4 μHa over about a degree,
+  whose cause was not traced. In a prototype a dressed integral that also
+  reads the occupied couplings removes the ethane feature.
 - **The PNO methods** (section @sec:pno-dlpno), which have their own thresholds.
 
 ## Sources
