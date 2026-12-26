@@ -17,11 +17,16 @@ Checks (each prints "FAIL [<name>]" when it fails; exit status nonzero):
                       the symmetry of t. Dense A by Kronecker products.
   3 [needs-symmetry]  for t without the symmetry the two products differ, so the
                       code may use the half only after testing for it.
+  4 [fock-asymmetry]  F + G/2 and f + g/2 with antisymmetric G, g: the half
+                      differs from A t by sum_k g_ik t_kj - G t_ij, and
+                      the difference has no overlap with t or its exchange
+                      partner, so the energy does not move to first order.
 
 Mutations (each turns the named check red):
   - the occupied term of the half has the other sign      [half-product]
   - the mirror is added without its transpose             [masked]
   - the unsymmetric amplitudes are symmetrised            [needs-symmetry]
+  - the asymmetry G is taken as symmetric                 [fock-asymmetry]
 
 Run: OPENBLAS_NUM_THREADS=1 python3 scripts/lmp2_half_product_sympy.py
 """
@@ -107,6 +112,23 @@ def numeric():
     bare = x * keep
     off = np.abs(halved(bare) - full(bare)).max()
     check("needs-symmetry", off > 0.1, f"deviation {off:.1e} without the symmetry")
+
+    big = rng.normal(size=(nv, nv))
+    skew = big - big.T
+    small = rng.normal(size=(no, no))
+    skew_oo = small - small.T
+    fv, fo = g + skew / 2, f + skew_oo / 2
+    t = x + mirror(x)
+    z = t @ fv - np.einsum("ikab,kj->ijab", t, fo)
+    general = fv @ t + t @ fv
+    general -= np.einsum("ik,kjab->ijab", fo, t) + np.einsum("ikab,kj->ijab", t, fo)
+    moved = z + mirror(z) - general
+    want = np.einsum("ik,kjab->ijab", skew_oo, t) - skew @ t
+    off = np.abs(moved - want).max()
+    exchange = t.transpose(0, 1, 3, 2)
+    energy = max(abs((moved * t).sum()), abs((moved * exchange).sum()))
+    ok = off < 1e-12 and energy < 1e-11 and np.abs(moved).max() > 1
+    check("fock-asymmetry", ok, f"deviation {off:.1e}, energy {energy:.1e}")
 
 
 in_symbols()

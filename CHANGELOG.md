@@ -17,6 +17,12 @@ the files only.
 
 ### Changed
 
+- **The amplitude solve of local MP2 takes about 40% fewer operations.** It uses
+  that the amplitudes of the pairs (i, j) and (j, i) are transposes. Any
+  right-hand side without that symmetry runs the previous product. Results report
+  the new one as `matvec_path = "halved"`; it needs no gather plan and runs at any
+  memory budget. The second-order solve of local dRPA is halved too. Energies move
+  in the last bits (at most 7e-16 Ha in the runs compared).
 - **The exact four-centre tensor uses the SCF's integral precision, 1e-20 (was
   1e-14).** This moves CASSCF, NEVPT2, exact-integral MP2, MP3 and LinLCCD, and
   RPAx on exact integrals. The dense CASSCF energy of octane/STO-3G was

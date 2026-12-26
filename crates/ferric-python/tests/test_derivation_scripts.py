@@ -1853,6 +1853,7 @@ CASES = [
                 "bare = (x + mirror(x)) * keep",
                 "FAIL [needs-symmetry]",
             ),
+            ("skew = big - big.T", "skew = big + big.T", "FAIL [fock-asymmetry]"),
         ],
     ),
     (

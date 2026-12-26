@@ -147,8 +147,16 @@ $$ (\mathcal A\,t)_{ij} = Z_{ij} + (Z_{ji})^{\mathsf T} . \label{eq:lmp2-half-pr
 
 One virtual product and one sum over $k$ per ordered pair replace two of each
 (`ferric-mp2/src/mirror_matvec.rs::MirrorPairs`). The code does not assume the
-symmetry. It tests the right-hand side to the last bit, and the Fock blocks and
-kept sets too. A solve without the symmetry takes the product above.
+symmetry. The right-hand side and the kept sets must have it to the last bit.
+The Fock blocks are products of rounded matrices, so they must have it to
+$10^{-12}$ of their largest element. A solve that fails either test takes the
+product above.
+
+What can an asymmetry $D = F - F^{\mathsf T}$ do? The half reads $F$ where the
+product above also reads $F^{\mathsf T}$, so the operator moves by $D\,t$, at
+most $\lVert D\rVert\,\lVert t\rVert$, and the same holds for $f$. The energy
+does not move to first order, because $\operatorname{tr}(t^{\mathsf T} D\,t)$
+summed over a pair and its mirror is zero for an antisymmetric $D$.
 
 The sum over $k$ goes one row $a$ at a time. The rows $a$ of the $t_{ik}$ are
 copied into one matrix over $k$ and $b$, and each $j$ is then a
@@ -159,12 +167,13 @@ matrix–vector product with column $j$ of $f$.
 > In symbols for two occupied and two virtual orbitals (check 1), and against a
 > dense matrix of $\mathcal A$ with a kept set whose mirror is the transposed set
 > (check 2). Without $t_{ji} = t_{ij}^{\mathsf T}$ the two products differ
-> (check 3).
+> (check 3). With Fock blocks that are not symmetric they differ by the terms
+> in $D$, which do not reach the energy to first order (check 4).
 >
 > | | |
 > |---|---|
-> | Proof | `scripts/lmp2_half_product_sympy.py`, checks `half-product`, `masked`, `needs-symmetry` |
-> | Negative control | the runner flips the occupied term of $Z$, adds the mirror untransposed, and symmetrizes the unsymmetric amplitudes; each turns its check red |
+> | Proof | `scripts/lmp2_half_product_sympy.py`, checks `half-product`, `masked`, `needs-symmetry`, `fock-asymmetry` |
+> | Negative control | the runner flips the occupied term of $Z$, adds the mirror untransposed, symmetrizes the unsymmetric amplitudes, and makes $D$ symmetric; each turns its check red |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
 > | Code | `ferric-mp2/src/mirror_matvec.rs::MirrorPairs` |
 > | Code test | `half_and_mirror_is_the_general_product_in_any_range` in `crates/ferric-mp2/src/mirror_matvec.rs` |

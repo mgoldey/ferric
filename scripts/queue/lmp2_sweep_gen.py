@@ -346,7 +346,7 @@ def parse_stdout(text):
     m = re.search(r"locality maps\s+= (.*)", text)
     if m:
         out["locality_maps_line"] = m.group(1).strip()
-    m = re.search(r"PCG gather plan\s+= (.*)", text)
+    m = re.search(r"PCG (?:matvec|gather) plan\s+= (.*)", text)
     if m:
         out["pcg_gather_plan_line"] = m.group(1).strip()
     m = re.search(r"E_corr\(local MP2\)\s+= %s" % FLOAT, text) or re.search(
