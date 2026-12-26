@@ -135,10 +135,7 @@ impl AmplitudeLinLccdConfig {
             (
                 self.eps,
                 self.fock_screen,
-                ferric_mo::boys::LambdaBoysSpec {
-                    lambda: self.lambda_boys,
-                    solver: self.lambda_boys_solver,
-                },
+                (self.lambda_boys, self.lambda_boys_solver),
             ),
             self.frozen_core,
             self.eri3_budget_bytes,
@@ -180,8 +177,8 @@ pub struct AmplitudeLinLccdResult {
     pub cg_relres: f64,
     /// Always `true`: a solve that does not converge returns an error instead.
     pub cg_converged: bool,
-    /// What the occupied localization did; its
-    /// [`warning`](ferric_mo::boys::LambdaBoysReport::warning) belongs in the
+    /// What the localization did; its
+    /// [`warnings`](ferric_mo::boys::LambdaBoysReport::warnings) belong in the
     /// certificate ([`ferric_mp2::certificate::with_localization`]).
     pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
 }

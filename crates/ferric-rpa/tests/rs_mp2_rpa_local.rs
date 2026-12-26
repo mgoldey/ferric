@@ -225,7 +225,11 @@ fn an_unconverged_lambda_boys_step_goes_on_with_a_warning() {
         newton_iters: 0,
         ..LAMBDA_BOYS_SOLVER
     };
-    let warning = |r: &RsMp2RpaResult| r.lambda_boys.as_ref().and_then(|l| l.warning());
+    let warning = |r: &RsMp2RpaResult| {
+        r.lambda_boys
+            .as_ref()
+            .and_then(|l| l.stopped_short_warning())
+    };
     let (full, stopped) = (run(0.0, LAMBDA_BOYS_SOLVER), run(0.0, short));
     for (a, b) in full.iter().zip(&stopped) {
         assert_eq!(warning(a), None);

@@ -35,8 +35,9 @@ use rayon::prelude::*;
 use ferric_integrals::oneelectron::{dipole, overlap, r2_moment};
 
 use crate::lmp2_amplitude::{
-    atom_complement, boys_error, build_vvhv_traced_dense, canonical_orth,
-    cross_overlap_with_minimal_atoms, solve_spd, HardSet, StageTimings, VvHv, LMP2_BOYS_MAX_SWEEPS,
+    boys_error, build_vvhv_traced_dense, canonical_orth, cross_overlap_with_minimal_atoms,
+    hard_complement, solve_spd, warn_ranked_hard, HardSet, StageTimings, VvHv,
+    LMP2_BOYS_MAX_SWEEPS, RANKED_DEPENDENT,
 };
 use crate::lmp2_certificate::CertValue;
 use crate::vvhv_bsr::{
@@ -938,6 +939,7 @@ pub(crate) fn build_vvhv_local_with(
     let n_h = nao - nocc_total - n_l;
     let mut hard_labels = Vec::new();
     let mut hard_atom = Vec::new();
+    let mut ranked_hard = None;
     let c_h = if n_h > 0 {
         // A4 (span-critical): the projector X = 1 − D S − C_l C_lᵀ S.
         let cl_b = Bsr::from_dense(
@@ -955,11 +957,19 @@ pub(crate) fn build_vvhv_local_with(
         let x_b = Bsr::identity(aop.clone())
             .axpby(1.0, &ds_b, -1.0, cfg.tau, &mut cnt)
             .axpby(1.0, &cls, -1.0, cfg.tau, &mut cnt);
-        let fixed = match knobs.hard {
-            HardSet::AtomComplement => atom_complement(&a2a, &s, &s_x, &min_atom)?,
-            HardSet::PivotedAos => None,
+        // A7 (span-critical): Löwdin of the selected set, by Newton-Schulz
+        // on its exact Gram (tau): C_h⁰ = Sel (Selᵀ S Sel)^{-1/2}.
+        let lowdin = |gram: &Bsr, cnt: &mut BlockCount| {
+            newton_schulz_inv_sqrt(
+                gram,
+                cfg.tau,
+                knobs.ns_stop_early,
+                cnt,
+                "hard-virtual Löwdin",
+            )
         };
-        let (hardp, sel_b, sel_parents, o_sel) = if let Some((z, parents)) = fixed {
+        let fixed = hard_complement(knobs.hard, &a2a, &s, &s_x, &min_atom);
+        let fixed = fixed.and_then(|(z, parents)| {
             // A5, A6: the hard set is the atoms' own complement, projected.
             let hardp = Partition::from_labels(
                 &parents.iter().map(|&a| atom_group[a]).collect::<Vec<_>>(),
@@ -969,8 +979,14 @@ pub(crate) fn build_vvhv_local_with(
             let y_b = x_b.mul(&z_b, cfg.tau, &mut cnt);
             let sy = s_b.mul(&y_b, cfg.tau, &mut cnt);
             let o = y_b.transpose().mul(&sy, cfg.tau, &mut cnt);
-            hard_labels.clone_from(&parents);
-            (hardp, y_b, parents, o)
+            let (z, nit) = lowdin(&o, &mut cnt).map_err(|_| Some(RANKED_DEPENDENT))?;
+            Ok((hardp, y_b, parents, z, nit))
+        });
+        ranked_hard = fixed.as_ref().err().copied().flatten();
+        warn_ranked_hard(ranked_hard);
+        let (hardp, sel_b, sel_parents, z, nit) = if let Ok(fixed) = fixed {
+            hard_labels.clone_from(&fixed.2);
+            fixed
         } else {
             // The dense build's pivoted choice: AOs with ‖x_μ‖²_S > 1e-8,
             // normalized; parent = the AO's atom.
@@ -1031,17 +1047,9 @@ pub(crate) fn build_vvhv_local_with(
             let sel_b = xn.select_cols(&piv, hardp.clone());
             let sel_parents: Vec<usize> = piv.iter().map(|&p| a2a[keep[p]]).collect();
             let o_sel = gx.select(&piv, hardp.clone(), &piv, hardp.clone());
-            (hardp, sel_b, sel_parents, o_sel)
+            let (z, nit) = lowdin(&o_sel, &mut cnt)?;
+            (hardp, sel_b, sel_parents, z, nit)
         };
-        // A7 (span-critical): Löwdin of the selected set, by Newton-Schulz
-        // on its exact Gram (tau): C_h⁰ = Sel (Selᵀ S Sel)^{-1/2}.
-        let (z, nit) = newton_schulz_inv_sqrt(
-            &o_sel,
-            cfg.tau,
-            knobs.ns_stop_early,
-            &mut cnt,
-            "hard-virtual Löwdin",
-        )?;
         stats.ns_iterations_hard = nit;
         let mut ch_b = sel_b.mul(&z, cfg.tau, &mut cnt);
         // A8 (basis choice): per-atom pseudo-canonicalization from the
@@ -1102,6 +1110,7 @@ pub(crate) fn build_vvhv_local_with(
             n_hard: n_h,
             maximum_unconfirmed,
             hard_atom,
+            ranked_hard,
         },
         hard_labels,
         stats,

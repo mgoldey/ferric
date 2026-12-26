@@ -755,6 +755,10 @@ pub struct VvHv {
     pub maximum_unconfirmed: bool,
     /// The atom of each hard virtual, in their order ([`NearLevels::new`]).
     pub hard_atom: Vec<usize>,
+    /// Why the hard virtuals are AOs picked by rank instead of the atoms' own
+    /// complement; `None` where they are the complement. Such a run warns
+    /// ([`ferric_mo::boys::LambdaBoysReport::warnings`]).
+    pub ranked_hard: Option<&'static str>,
 }
 
 impl VvHv {
@@ -800,6 +804,7 @@ impl VvHv {
             n_hard: self.n_hard,
             maximum_unconfirmed: self.maximum_unconfirmed,
             hard_atom,
+            ranked_hard: self.ranked_hard,
         })
     }
 }
@@ -1148,8 +1153,56 @@ pub(crate) enum HardSet {
     /// Projected AOs picked by a spread-weighted pivoted Cholesky. Two of them
     /// can change rank along a path, and the hard virtuals then jump. Used
     /// where the complement does not exist: the SCF dropped linearly dependent
-    /// functions, or [`atom_complement`] returned `None`.
+    /// functions, [`atom_complement`] returned `None`, or its vectors are
+    /// linearly dependent in the molecule.
     PivotedAos,
+    /// The complement with one column set to another, to force the dependence.
+    #[cfg(test)]
+    DependentComplement,
+}
+
+/// [`VvHv::ranked_hard`]: the SCF dropped functions.
+const RANKED_DROPPED: &str = "the SCF dropped linearly dependent functions";
+/// [`VvHv::ranked_hard`]: [`atom_complement`] returned `None`.
+const RANKED_NO_COMPLEMENT: &str = "the basis of an atom does not hold its minimal functions";
+/// [`VvHv::ranked_hard`]: the complement cannot be orthonormalized.
+pub(crate) const RANKED_DEPENDENT: &str =
+    "the hard functions of the atoms are linearly dependent in this molecule";
+
+/// The vectors of [`atom_complement`] with their atoms, or why the build takes
+/// the ranked AOs instead (`Err(None)`: the caller asked for them).
+pub(crate) type ComplementOrRanked = Result<(Array2<f64>, Vec<usize>), Option<&'static str>>;
+
+/// The hard set `hard` asks for, from the arguments of [`atom_complement`].
+pub(crate) fn hard_complement(
+    hard: HardSet,
+    ao_atom: &[usize],
+    s: &Array2<f64>,
+    s_x: &Array2<f64>,
+    min_atom: &[usize],
+) -> ComplementOrRanked {
+    if hard == HardSet::PivotedAos {
+        return Err(None);
+    }
+    #[allow(unused_mut)] // for the test's set
+    let mut set = match atom_complement(ao_atom, s, s_x, min_atom) {
+        Ok(set) => set.ok_or(Some(RANKED_NO_COMPLEMENT))?,
+        // an atom whose own functions are dependent in double precision
+        Err(_) => return Err(Some(RANKED_DEPENDENT)),
+    };
+    #[cfg(test)]
+    if hard == HardSet::DependentComplement {
+        let first = set.0.column(0).to_owned();
+        set.0.column_mut(1).assign(&first);
+    }
+    Ok(set)
+}
+
+/// Print the warning of a build that took the ranked AOs.
+pub(crate) fn warn_ranked_hard(why: Option<&'static str>) {
+    if let Some(why) = why {
+        eprintln!("WARNING: {}", ferric_mo::boys::ranked_hard_warning(why));
+    }
 }
 
 /// Smallest singular value of an atom's minimal functions in its own basis
@@ -1317,19 +1370,26 @@ fn build_vvhv_traced(
     })?;
     let mut labels = Vec::new();
     let mut hard_atom = Vec::new();
+    let mut ranked_hard = None;
     let c_h = if n_h > 0 {
         let mut c_e = Array2::<f64>::zeros((nao, nocc_total + n_l));
         c_e.slice_mut(s![.., ..nocc_total]).assign(&c_occ_all);
         c_e.slice_mut(s![.., nocc_total..]).assign(&c_l);
-        let fixed = if dropped || hard == HardSet::PivotedAos {
-            None
+        let fixed = if dropped {
+            Err((hard != HardSet::PivotedAos).then_some(RANKED_DROPPED))
         } else {
-            atom_complement(&obs.ao_to_atom(), &s, &start.s_x, &start.min_atom)?
-        };
-        let (sel, sel_parents) = if let Some((z, parents)) = fixed {
+            hard_complement(hard, &obs.ao_to_atom(), &s, &start.s_x, &start.min_atom)
+        }
+        .and_then(|(z, parents)| {
             let y = &z - &c_e.dot(&c_e.t().dot(&s.dot(&z)));
+            let ch = orthonormal_hard_virtuals(&y, &s).map_err(|_| Some(RANKED_DEPENDENT))?;
+            Ok((ch, parents))
+        });
+        ranked_hard = fixed.as_ref().err().copied().flatten();
+        warn_ranked_hard(ranked_hard);
+        let (mut ch, sel_parents) = if let Ok((ch, parents)) = fixed {
             labels.clone_from(&parents);
-            (y, parents)
+            (ch, parents)
         } else {
             // the projector onto the retained space without occ+valence
             let mut x = if dropped {
@@ -1340,9 +1400,11 @@ fn build_vvhv_traced(
             x -= &c_e.dot(&c_e.t().dot(&s)); // columns are the projected AOs
             let picked = pivoted_hard_set(obs, &s, &dip, &x, n_h)?;
             labels = picked.aos;
-            (picked.vectors, picked.parents)
+            (
+                orthonormal_hard_virtuals(&picked.vectors, &s)?,
+                picked.parents,
+            )
         };
-        let mut ch = orthonormal_hard_virtuals(&sel, &s)?;
         // per-atom pseudo-canonicalization (block-diagonal — cannot
         // delocalize, unlike full semicanonicalization)
         // Only the ATOM-DIAGONAL blocks F^h_AA = C_{h,A}ᵀ F C_{h,A} are read
@@ -1382,6 +1444,7 @@ fn build_vvhv_traced(
         n_hard: n_h,
         maximum_unconfirmed,
         hard_atom,
+        ranked_hard,
     };
     Ok((v, labels))
 }
@@ -2139,6 +2202,7 @@ pub(crate) fn localized_spaces_capped(
     )
     .map_err(|e| boys_error("occupieds", e))?;
     lambda_report.maximum_unconfirmed |= vvhv.maximum_unconfirmed;
+    lambda_report.ranked_hard = vvhv.ranked_hard;
     let c_locc = boys.c_loc;
     let occ_centers = boys.centers;
     // ⟨i|r²|i⟩ and the virtual dipole centroids: one GEMM per operator
@@ -4589,6 +4653,7 @@ H 4.65332561 1.15247121 -2.06186400
                 n_valence: n_l,
                 n_hard: n_h,
                 maximum_unconfirmed: false,
+                ranked_hard: None,
                 hard_atom: Vec::new(),
             },
             hard_aos,

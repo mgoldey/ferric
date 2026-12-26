@@ -276,7 +276,7 @@ pub struct Lmp2Certificate {
     /// note at ε = 0.
     pub eps_trust: String,
     /// Ways the run sits outside the measured record (ε, gate, shape,
-    /// diffuse basis, operator).
+    /// diffuse basis, operator, ranked hard virtuals).
     pub warnings: Vec<String>,
     /// Where the solve's tolerance leaves the energy error above, or without,
     /// its bound. Separate from `warnings`, which describe the measured record.
@@ -331,7 +331,11 @@ impl Lmp2Certificate {
             matvec_path: r.matvec_path.as_str(),
             validation_grade: validation_grade(cfg.eps),
             eps_trust: eps_trust(cfg.eps, cfg.switch_ratio, coulomb),
-            warnings: warnings(cfg.eps, cfg.pair_gate_cal, shape, coulomb),
+            warnings: {
+                let mut w = warnings(cfg.eps, cfg.pair_gate_cal, shape, coulomb);
+                w.extend(r.lambda_boys.warnings());
+                w
+            },
             solver_warnings: solver_warnings(
                 &r.cg_rtol_outcome,
                 r.cg_energy_error_bound,

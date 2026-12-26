@@ -195,6 +195,7 @@ fn mutated_virtual_space_fails_the_anchor() {
         n_valence: vvhv.n_valence,
         n_hard: vvhv.n_hard - 1,
         maximum_unconfirmed: vvhv.maximum_unconfirmed,
+        ranked_hard: vvhv.ranked_hard,
         hard_atom: vvhv.hard_atom[..vvhv.n_hard - 1].to_vec(),
     };
     let cfg = AmplitudeLinLccdConfig {
@@ -379,7 +380,7 @@ fn an_unconverged_lambda_boys_step_goes_on_with_a_warning() {
         amplitude_linlccd(&su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, cfg, v).unwrap()
     };
     let (full, stopped) = (run(&config(0.0, 100, 30)), run(&config(0.0, 1, 0)));
-    assert_eq!(full.lambda_boys.warning(), None);
+    assert_eq!(full.lambda_boys.stopped_short_warning(), None);
     let d = (full.e_corr - stopped.e_corr).abs();
     assert!(d < 1e-10, "eps = 0: {d:e} Ha apart");
     let masked = run(&config(1e-3, 1, 0));
@@ -398,7 +399,7 @@ fn an_unconverged_lambda_boys_step_goes_on_with_a_warning() {
     .0;
     for r in [&stopped, &masked, &direct] {
         assert!(r.e_corr.is_finite() && r.e_corr < 0.0);
-        let w = r.lambda_boys.warning().expect("a warning");
+        let w = r.lambda_boys.stopped_short_warning().expect("a warning");
         assert!(w.contains("lambda_boys = 10"), "{w}");
     }
 }

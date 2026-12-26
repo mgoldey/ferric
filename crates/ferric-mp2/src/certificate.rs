@@ -296,7 +296,7 @@ pub fn with_localization(
     mut c: Certificate,
     lb: &ferric_mo::boys::LambdaBoysReport,
 ) -> Certificate {
-    c.extend_warnings(lb.warning());
+    c.extend_warnings(lb.warnings());
     c
 }
 

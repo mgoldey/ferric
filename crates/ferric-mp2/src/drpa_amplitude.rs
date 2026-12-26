@@ -240,8 +240,8 @@ pub struct AmplitudeDrpaResult {
     pub relres: f64,
     /// Always `true` on `Ok`: a run that misses `fp_rtol` returns an error.
     pub converged: bool,
-    /// What the occupied localization did; its
-    /// [`warning`](ferric_mo::boys::LambdaBoysReport::warning) belongs in the
+    /// What the localization did; its
+    /// [`warnings`](ferric_mo::boys::LambdaBoysReport::warnings) belong in the
     /// certificate ([`crate::certificate::with_localization`]).
     pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
 }

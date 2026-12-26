@@ -135,6 +135,7 @@ fn mutated_virtual_space_fails_the_anchor() {
         n_valence: vvhv.n_valence,
         n_hard: vvhv.n_hard - 1,
         maximum_unconfirmed: vvhv.maximum_unconfirmed,
+        ranked_hard: vvhv.ranked_hard,
         hard_atom: vvhv.hard_atom[..vvhv.n_hard - 1].to_vec(),
     };
     let cfg = AmplitudeDrpaConfig {
@@ -647,7 +648,7 @@ fn an_unconverged_lambda_boys_step_goes_on_with_a_warning() {
         amplitude_drpa(&su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, &cfg).unwrap()
     };
     let (full, stopped) = (run(0.0, LAMBDA_BOYS_SOLVER), run(0.0, short));
-    assert_eq!(full.lambda_boys.warning(), None);
+    assert_eq!(full.lambda_boys.stopped_short_warning(), None);
     let d = (full.e_corr - stopped.e_corr).abs();
     assert!(d < 1e-10, "eps = 0: {d:e} Ha apart");
 

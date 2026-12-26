@@ -305,3 +305,57 @@ fn the_rest_on_that_path_is_curvature() {
     println!("NH3 past C3v, largest fourth difference at 2, 1, 0.5 mA: {a:.2e} {b:.2e} {c:.2e} Ha");
     assert!(a > 10.0 * b && b > 10.0 * c, "{a:e} {b:e} {c:e}");
 }
+
+/// Hard functions of the atoms that are linearly dependent in the molecule do
+/// not stop a run: both builds take the ranked AOs instead, bit for bit those
+/// of the ranked build, and the results and the certificate carry a warning.
+#[test]
+fn a_dependent_complement_falls_back_to_the_ranked_set_with_a_warning() {
+    use crate::vvhv_local::{build_vvhv_local_with, Knobs, LocalVvhvConfig};
+    let run = Run::new(water(0.96), "6-31g", "cc-pvdz-ri");
+    let forced = run.virtuals(HardSet::DependentComplement).0;
+    let ranked = run.virtuals(HardSet::PivotedAos).0;
+    assert_eq!(forced.c_vloc, ranked.c_vloc);
+    assert_eq!(forced.ranked_hard, Some(RANKED_DEPENDENT));
+    // asked for: nothing to warn about
+    assert_eq!(ranked.ranked_hard, None);
+    assert_eq!(run.virtuals(HardSet::AtomComplement).0.ranked_hard, None);
+
+    let local = |hard: HardSet| {
+        let knobs = Knobs {
+            hard,
+            ..Knobs::default()
+        };
+        let (f, cfg) = (run.rhf.fock_r(), LocalVvhvConfig::trivial());
+        build_vvhv_local_with(&run.mol, &run.obs, &run.obs_bs, &run.rhf, f, &cfg, knobs)
+            .unwrap()
+            .vv
+    };
+    let forced_local = local(HardSet::DependentComplement);
+    assert_eq!(forced_local.c_vloc, local(HardSet::PivotedAos).c_vloc);
+    assert_eq!(forced_local.ranked_hard, Some(RANKED_DEPENDENT));
+
+    let cfg = AmplitudeLmp2Config::production(1e-3, 0, None);
+    let sorted = forced.sorted(&run.mol, &run.obs).unwrap();
+    let (r, _) = amplitude_lmp2_direct_with_virtuals(
+        &run.mol,
+        &run.obs,
+        &run.aux,
+        Operator::coulomb(),
+        &run.rhf,
+        &cfg,
+        &DirectConfig::production(),
+        &sorted,
+    )
+    .unwrap();
+    assert!(r.e_corr.is_finite() && r.e_corr < 0.0);
+    let cert = crate::lmp2_certificate::Lmp2Certificate::new(
+        &cfg,
+        None,
+        &r,
+        &crate::lmp2_certificate::SystemShape::new(&run.mol, &run.obs_bs),
+        &Operator::coulomb(),
+    );
+    let said = |w: &String| w.contains("picked by rank") && w.contains("eps > 0 can step");
+    assert!(cert.warnings.iter().any(said), "{:?}", cert.warnings);
+}
