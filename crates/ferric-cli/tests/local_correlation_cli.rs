@@ -222,6 +222,17 @@ fn rs_mp2_rpa_local_matches_the_ri_scan_and_states_eps() {
         (e1 - e0).abs() > 1e-6,
         "eps = 1e-4 must move the energy: {e1:e} vs {e0:e}"
     );
+    // the run log records the approximation, not only its eps
+    let local = |r: &Run| r.results[0]["components"]["local"].clone();
+    let maps = |eps: f64, ratio: f64, screen: Option<f64>, lambda: f64| {
+        serde_json::json!({
+            "scheme": "amplitude-threshold", "eps": eps, "switch_ratio": ratio,
+            "fock_screen": screen, "lambda_boys": lambda,
+        })
+    };
+    assert_eq!(local(&default), maps(1e-3, 2.0, Some(1.0), 10.0));
+    assert_eq!(local(&fin), maps(1e-4, 1.0, None, 0.0));
+    assert!(local(&exact).is_null(), "{}", local(&exact));
     for needle in [
         "amplitude-threshold eps = 1e-4",
         "anchored at eps = 0 only",
