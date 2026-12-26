@@ -91,6 +91,10 @@ fn eps_zero_matches_canonical_ri_mp2() {
     assert!(r.cg_converged);
     assert!(r.keep_fraction == 1.0 && r.pair_fraction == 1.0);
     assert!(de.abs() < 1e-9, "eps=0 anchor FAILED: dE={de:+.3e}");
+    // its integrals are mirror symmetric to the bit, so the solve forms half of
+    // the operator
+    let (all, half) = (r.dense_flops_per_matvec, r.ragged_flops_per_matvec);
+    assert!(2 * half <= all, "{half} of {all} operations an iteration");
 }
 
 /// A TEST YOU HAVE NEVER SEEN FAIL IS AN ASSUMPTION: breaking the virtual

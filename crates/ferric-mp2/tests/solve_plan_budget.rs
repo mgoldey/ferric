@@ -21,6 +21,7 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::lmp2_amplitude::{checked_vvhv, hylleraas_energy, linear_energy, localized_spaces};
 use ferric_mp2::lmp2_direct::{assemble_ragged_direct_local, DirectConfig};
 use ferric_mp2::local_memory::with_storage_policy;
+use ferric_mp2::mirror_matvec::MirrorPairs;
 use ferric_mp2::ragged::{
     amplitude_vector_bytes, matvec_indexed_from, pcg_tier, solve_bytes_at, solve_least_bytes,
     solve_ragged_budgeted, solve_ragged_budgeted_with, solve_ragged_into, solve_resident_bytes,
@@ -156,6 +157,44 @@ fn case_with(xyz: &str, fc: usize, eps: f64, gate: Option<f64>, dcfg: &DirectCon
     }
 }
 
+/// `rg` with one integral of a pair (i, j), i != j, moved in its last bit: its
+/// solve has no mirror symmetry and takes the general product.
+fn unsymmetric(mut rg: Ragged) -> Ragged {
+    let pb = rg.pairs.iter_mut().find(|pb| pb.i != pb.j).unwrap();
+    let k = pb.pat.iter().position(|&on| on).unwrap();
+    let nb = pb.db.len();
+    let x = &mut pb.j_blk[(k / nb, k % nb)];
+    *x = f64::from_bits(x.to_bits() + 1);
+    rg
+}
+
+/// The plan of a halved solve holds what it is charged, without the edges of
+/// the general product, and a solve is given it at any budget: the bits of a
+/// halved solve do not depend on the memory there is.
+#[test]
+fn a_halved_solve_holds_no_gather_edges_at_any_budget() {
+    let c = case("alkane_4.xyz", 4, 1e-4, None);
+    let bytes = SolvePlan::halved_bytes(c.rg.pairs.len());
+    for rho in [0.0, 1.5] {
+        let (plan, held) = build_counted(|| {
+            SolvePlan::halved(&c.rg, MirrorPairs::of(&c.rg, &c.f_oo).unwrap(), rho)
+        });
+        assert_eq!(held, bytes as isize);
+        let want = if rho > 1.0 { c.rg.pairs.len() } else { 0 };
+        assert_eq!(plan.n_fvv_sparse(), want);
+        let general = SolvePlan::bytes_for_with_threshold(&c.rg, &c.f_oo, rho);
+        assert!(10 * bytes < general, "{bytes} B of {general} B");
+        let run = |budget| solve_ragged_budgeted_with(&c.rg, &c.f_oo, 1e-11, 400, budget, rho);
+        let (ample, none) = (run(usize::MAX), run(1));
+        for b in [&ample, &none] {
+            assert_eq!(b.decision.path, MatvecPath::Halved);
+            assert_eq!(b.decision.plan_bytes, bytes);
+            assert_eq!(b.plan().unwrap().n_fvv_sparse(), want);
+        }
+        assert_bitwise(&c.rg, &ample.solve, &none.solve);
+    }
+}
+
 /// The estimate equals the heap the plan holds. `SolvePlan::new` sizes
 /// every vector exactly, so the stated factor is 1 (asserted to 1%); the
 /// counting allocator is the independent measurement. Gate off and on.
@@ -200,7 +239,8 @@ fn solve_plan_bytes_for_matches_the_measured_allocation() {
 /// iterations, final residual, every amplitude and the energy.
 #[test]
 fn tiny_budget_falls_back_to_indexed_and_is_bitwise() {
-    let c = case("alkane_4.xyz", 4, 1e-4, None);
+    let mut c = case("alkane_4.xyz", 4, 1e-4, None);
+    c.rg = unsymmetric(c.rg);
     let (planned, pp) = solve_ragged_budgeted(&c.rg, &c.f_oo, 1e-11, 400, usize::MAX);
     let (indexed, pi) = solve_ragged_budgeted(&c.rg, &c.f_oo, 1e-11, 400, 1);
     assert_eq!(pp.path, MatvecPath::Planned, "ample budget did not plan");
@@ -268,7 +308,8 @@ fn assert_bitwise(c_rg: &Ragged, a: &RaggedSolve, b: &RaggedSolve) {
 #[test]
 fn plan_is_admitted_against_budget_minus_resident() {
     const MAX_IT: usize = 400;
-    let c = case("alkane_4.xyz", 4, 1e-4, None);
+    let mut c = case("alkane_4.xyz", 4, 1e-4, None);
+    c.rg = unsymmetric(c.rg);
     let plan = SolvePlan::bytes_for(&c.rg, &c.f_oo);
     let resident = solve_resident_bytes(&c.rg, MAX_IT);
     let amps: usize = c.rg.pairs.iter().map(|pb| pb.j_blk.len()).sum();

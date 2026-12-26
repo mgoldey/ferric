@@ -25,7 +25,7 @@
 //! (and no GEMM over all `j`) keeps a block's bits free of which other blocks
 //! are made with it.
 
-use crate::ragged::{apply_pattern, pair_index_of, PairBlock, Ragged, SolvePlan};
+use crate::ragged::{apply_pattern, matvec_indexed, pair_index_of, PairBlock, Ragged};
 use ferric_core::exec::{Exec, WorkerWidth};
 use ndarray::linalg::{general_mat_mul, general_mat_vec_mul};
 use ndarray::{s, Array2, ArrayView1, ArrayView2, ArrayViewMut1};
@@ -36,10 +36,10 @@ use std::sync::Arc;
 
 /// A ragged system whose operator keeps mirror symmetry, and where each pair's
 /// mirror is.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct MirrorPairs {
     /// Position of the pair `(j, i)` of each pair `(i, j)`.
-    mirror: Vec<usize>,
+    mirror: Box<[usize]>,
 }
 
 /// Whether `f` is symmetric to the rounding of the products that made it.
@@ -75,7 +75,7 @@ impl MirrorPairs {
         }
         let index = pair_index_of(rg);
         let at = |pb: &PairBlock| index.get(&(pb.j, pb.i)).copied();
-        let mirror: Vec<usize> = rg.pairs.iter().map(at).collect::<Option<_>>()?;
+        let mirror: Box<[usize]> = rg.pairs.iter().map(at).collect::<Option<_>>()?;
         let ok = |p: usize| {
             let (q, pb) = (mirror[p], &rg.pairs[p]);
             if !rg.owns(p) || !rg.owns(q) {
@@ -100,8 +100,8 @@ impl MirrorPairs {
     }
 
     /// The blocks `first..first + out.len()` of `P A t` for a mirror-symmetric
-    /// `t`, equal to [`crate::ragged::matvec_indexed_from`] to rounding. `plan`
-    /// says which blocks take the sparse virtual product (`None`: none).
+    /// `t`, equal to [`crate::ragged::matvec_indexed_from`] to rounding. The
+    /// blocks flagged in `sparse` take the sparse virtual product (empty: none).
     ///
     /// A pair whose mirror is outside the range makes the half product of the
     /// mirror too, in one block of scratch, so the bits do not depend on the
@@ -109,13 +109,18 @@ impl MirrorPairs {
     pub fn matvec_from(
         &self,
         rg: &Ragged,
-        (f_oo, plan): (&Array2<f64>, Option<&SolvePlan>),
+        (f_oo, sparse): (&Array2<f64>, &[bool]),
         t: &[Array2<f64>],
         first: usize,
         out: &mut [Array2<f64>],
         flops: &mut u64,
     ) {
-        let half = Half { rg, f_oo, plan, t };
+        let half = Half {
+            rg,
+            f_oo,
+            sparse,
+            t,
+        };
         let done = AtomicU64::new(0);
         let count = |fl: u64| {
             done.fetch_add(fl, Ordering::Relaxed);
@@ -170,6 +175,11 @@ impl MirrorPairs {
         *flops += done.into_inner();
     }
 
+    /// Heap bytes this holds.
+    pub fn bytes(&self) -> usize {
+        std::mem::size_of_val(&*self.mirror)
+    }
+
     /// The owned blocks of the range from `first` on, a pair with its mirror
     /// where the range holds both.
     fn jobs<'a>(&self, rg: &Ragged, first: usize, out: &'a mut [Array2<f64>]) -> Vec<Job<'a>> {
@@ -189,6 +199,24 @@ impl MirrorPairs {
         }
         jobs
     }
+}
+
+/// `P A t`: the halved product where the system has one (`half`, with the blocks
+/// of the sparse virtual product) and `t` is mirror symmetric to the last bit,
+/// else [`matvec_indexed`].
+pub(crate) fn matvec_of_any(
+    rg: &Ragged,
+    f_oo: &Array2<f64>,
+    half: Option<(&MirrorPairs, &[bool])>,
+    t: &[Array2<f64>],
+    flops: &mut u64,
+) -> Vec<Array2<f64>> {
+    let Some((half, sparse)) = half.filter(|(m, _)| m.holds(rg, t)) else {
+        return matvec_indexed(rg, f_oo, t, flops);
+    };
+    let mut out = vec![Array2::zeros((0, 0)); rg.pairs.len()];
+    half.matvec_from(rg, (f_oo, sparse), t, 0, &mut out, flops);
+    out
 }
 
 /// Run `body` over `jobs` whose workers each hold `scratch` bytes: charged, and
@@ -231,14 +259,15 @@ fn add_own_mirror(z: &mut Array2<f64>) {
 struct Half<'a> {
     rg: &'a Ragged,
     f_oo: &'a Array2<f64>,
-    plan: Option<&'a SolvePlan>,
+    /// The blocks on the sparse virtual product; empty: none.
+    sparse: &'a [bool],
     t: &'a [Array2<f64>],
 }
 
 impl Half<'_> {
     /// `z = T_ij F_vv` of block `p`. Returns the multiply-adds.
     fn virtuals(&self, p: usize, z: &mut Array2<f64>) -> u64 {
-        let sparse = self.plan.is_some_and(|plan| plan.is_fvv_sparse(p));
+        let sparse = self.sparse.get(p).is_some_and(|&on| on);
         times_fvv(&self.rg.pairs[p], &self.t[p], sparse, z)
     }
 
@@ -358,8 +387,8 @@ mod tests {
     use super::*;
     use crate::ragged::tests::coupled_system_of;
     use crate::ragged::{
-        matvec_indexed, matvec_indexed_from, solve_ragged_into, solve_ragged_rhs,
-        solve_ragged_stored_steered, RaggedShare,
+        matvec_indexed_from, solve_ragged_into, solve_ragged_rhs, solve_ragged_stored_steered,
+        RaggedShare, SolvePlan,
     };
     use ferric_core::parallel::ParallelContext;
     use ferric_tensors::store::Tier;
@@ -384,7 +413,7 @@ mod tests {
     fn cost(rg: &Ragged, f_oo: &Array2<f64>, t: &[Array2<f64>]) -> u64 {
         let m = halved(rg, f_oo, &[t]).expect("symmetric amplitudes");
         let mut fl = 0;
-        m.matvec_from(rg, (f_oo, None), t, 0, &mut blank(rg.pairs.len()), &mut fl);
+        m.matvec_from(rg, (f_oo, &[]), t, 0, &mut blank(rg.pairs.len()), &mut fl);
         fl
     }
 
@@ -421,15 +450,23 @@ mod tests {
             .map(|pb| kept(pb) as f64 / pb.pat.len() as f64)
             .collect();
         rho.sort_by(f64::total_cmp);
-        let sparse = SolvePlan::with_fvv_threshold(&rg, &f_oo, rho[n / 2]);
-        let ns = sparse.n_fvv_sparse();
+        let flags = SolvePlan::halved(&rg, m.clone(), rho[n / 2]);
+        let sparse = flags.fvv_sparse();
+        let ns = flags.n_fvv_sparse();
         assert!(0 < ns && ns < n, "vacuous: {ns} of {n} blocks sparse");
-        for plan in [None, Some(&sparse)] {
+        for flags in [&[][..], &sparse] {
             let run = |width: usize| {
                 let (mut out, mut fl) = (blank(n), 0);
                 for first in (0..n).step_by(width) {
                     let end = (first + width).min(n);
-                    m.matvec_from(&rg, (&f_oo, plan), &t, first, &mut out[first..end], &mut fl);
+                    m.matvec_from(
+                        &rg,
+                        (&f_oo, flags),
+                        &t,
+                        first,
+                        &mut out[first..end],
+                        &mut fl,
+                    );
                 }
                 (out, fl)
             };
@@ -442,7 +479,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .all(|(p, &q)| whole[p] == whole[q].t()));
-            if plan.is_none() {
+            if flags.is_empty() {
                 // half, but for the padding of the sum over k
                 assert!(10 * fl < 6 * all, "{fl} of {all} operations");
             }
@@ -515,6 +552,37 @@ mod tests {
         assert_eq!(bits(&got.t), bits(&want.unwrap().t));
     }
 
+    /// One product after a halved solve (the Hylleraas energy's, and the Fock
+    /// term of dRPA) is halved for symmetric amplitudes, on the blocks' own Fvv
+    /// mode, and the general one, bit for bit, for any others.
+    #[test]
+    fn a_product_after_the_solve_is_halved_for_symmetric_amplitudes_only() {
+        let (rg, f_oo, mut t) = system();
+        let general = SolvePlan::with_fvv_threshold(&rg, &f_oo, 1.5);
+        for rho in [0.0, 1.5] {
+            let m = MirrorPairs::of(&rg, &f_oo).unwrap();
+            let plan = SolvePlan::halved(&rg, m, rho);
+            let (mut half, mut all) = (0, 0);
+            let got = plan.apply(&rg, &f_oo, &t, &mut half);
+            let want = match rho > 1.0 {
+                true => general.apply(&rg, &f_oo, &t, &mut all),
+                false => matvec_indexed(&rg, &f_oo, &t, &mut all),
+            };
+            assert!(10 * half < 7 * all, "{half} of {all} operations");
+            let off = worst(&got, &want);
+            println!("Fvv threshold {rho}: {off:.1e}");
+            assert!(off < 1e-14, "{off:.2e}");
+        }
+        let m = MirrorPairs::of(&rg, &f_oo).unwrap();
+        let x = t[1].iter_mut().find(|x| **x != 0.0).unwrap();
+        *x = f64::from_bits(x.to_bits() + 1);
+        let want = matvec_indexed(&rg, &f_oo, &t, &mut 0);
+        for half in [Some((&m, &[][..])), None] {
+            let got = matvec_of_any(&rg, &f_oo, half, &t, &mut 0);
+            assert_eq!(bits(&got), bits(&want));
+        }
+    }
+
     /// A system the symmetry does not hold on: an unsymmetric `f_oo`, a pair
     /// without its mirror, a mask that is not the mirror's.
     #[test]
@@ -543,7 +611,7 @@ mod tests {
         let n = rg.pairs.len();
         let whole = halved(&rg, &f_oo, &[&t]).unwrap();
         let mut want = blank(n);
-        whole.matvec_from(&rg, (&f_oo, None), &t, 0, &mut want, &mut 0);
+        whole.matvec_from(&rg, (&f_oo, &[]), &t, 0, &mut want, &mut 0);
         let share = |rank: usize, mine: &dyn Fn(&PairBlock) -> bool| {
             let mut part = rg.clone();
             let owned: Vec<bool> = part.pairs.iter().map(mine).collect();
@@ -561,7 +629,7 @@ mod tests {
             let part = share(rank, &|pb| (pb.i.min(pb.j) + pb.i.max(pb.j)) % 2 == rank);
             let m = halved(&part, &f_oo, &[&t]).expect("mirrors together");
             let mut got = blank(n);
-            m.matvec_from(&part, (&f_oo, None), &t, 0, &mut got, &mut 0);
+            m.matvec_from(&part, (&f_oo, &[]), &t, 0, &mut got, &mut 0);
             for (p, b) in got.iter().enumerate() {
                 if part.owns(p) {
                     assert_eq!(b, &want[p]);

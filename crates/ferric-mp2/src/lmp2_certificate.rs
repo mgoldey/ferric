@@ -258,14 +258,15 @@ pub struct Lmp2Certificate {
     pub frozen_core: usize,
     /// [`operator_label`] of the run's operator; the ε record is Coulomb.
     pub operator: String,
-    /// Size of the PCG gather plan (bytes), reported whether or not it was
+    /// Size of the PCG matvec's plan (bytes), reported whether or not it was
     /// built.
     pub solve_plan_bytes: usize,
     /// Bytes resident beside the plan for the whole solve (ragged system +
     /// PCG vectors); the plan was admitted against the budget minus this.
     pub solve_resident_bytes: usize,
-    /// The matvec path the solve ran: `"planned"`, or `"indexed"` (the
-    /// plan-free fallback when the plan did not fit the memory budget).
+    /// The matvec path the solve ran: `"halved"`, or without mirror-symmetric
+    /// integrals `"planned"`, or `"indexed"` (the plan-free fallback when the
+    /// plan did not fit the memory budget).
     pub matvec_path: &'static str,
     /// Validation statement: `Proven (narrow)` at ε = 0 (the exactness
     /// anchor), otherwise "measured error map, not validated".

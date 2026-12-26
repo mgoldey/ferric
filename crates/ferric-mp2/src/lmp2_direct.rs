@@ -7490,6 +7490,15 @@ mod stage_c_tests {
         assert!(format!("{err}").contains("never filled"), "{err}");
     }
 
+    /// `rg` with one integral of a pair (i, j), i != j, moved in its last bit, so
+    /// that its solve takes the general product.
+    fn unsymmetric(mut rg: Ragged) -> Ragged {
+        let pb = rg.pairs.iter_mut().find(|pb| pb.i != pb.j).unwrap();
+        let x = pb.j_blk.iter_mut().find(|x| **x != 0.0).unwrap();
+        *x = f64::from_bits(x.to_bits() + 1);
+        rg
+    }
+
     /// The trivial limit of the split solve: a share that owns every block
     /// (one rank, no MPI world) runs the same PCG as no share at all, so the
     /// amplitudes, the energy and the true residual are bit for bit the
@@ -7504,6 +7513,7 @@ mod stage_c_tests {
         let pre = pre_of(&su, Operator::coulomb(), eps, 0.7);
         let dcfg = production_maps(None);
         let (plain, _) = fit(&su, &pre, eps, &dcfg, FitPath::Cholesky);
+        let plain = unsymmetric(plain);
         let mut shared = plain.clone();
         shared.share = Some(RaggedShare {
             ctx: ParallelContext::for_rank(0, 1),
@@ -7527,29 +7537,34 @@ mod stage_c_tests {
         assert!(ea.0 < -0.1, "a real correlation energy, got {}", ea.0);
     }
 
-    /// The planned counterpart: with an ample budget a share owning every
-    /// block builds the plan (of the same size) and solves bit for bit as
-    /// the plain system, Hylleraas energy and true residual included.
+    /// The planned and the halved counterpart: with an ample budget a share
+    /// owning every block builds the plan (of the same size) and solves bit for
+    /// bit as the plain system, Hylleraas energy and true residual included.
     #[test]
     fn a_share_owning_every_block_is_the_plain_planned_solve() {
-        use crate::lmp2_amplitude::hylleraas_energy_and_residual;
-        use crate::ragged::{solve_ragged_budgeted_with, MatvecPath, RaggedShare};
-        use ferric_core::parallel::ParallelContext;
+        use crate::ragged::MatvecPath;
         let su = setup("alkane_4.xyz", 4);
-        let eps = 1e-4;
-        let pre = pre_of(&su, Operator::coulomb(), eps, 0.7);
-        let dcfg = production_maps(None);
-        let (plain, _) = fit(&su, &pre, eps, &dcfg, FitPath::Cholesky);
+        let pre = pre_of(&su, Operator::coulomb(), 1e-4, 0.7);
+        let (plain, _) = fit(&su, &pre, 1e-4, &production_maps(None), FitPath::Cholesky);
+        solves_as_a_share(&plain, &su.spaces.f_oo, MatvecPath::Halved);
+        solves_as_a_share(&unsymmetric(plain), &su.spaces.f_oo, MatvecPath::Planned);
+    }
+
+    /// `plain` and a share of it that owns every block solve bit for bit alike
+    /// on the path `want`.
+    fn solves_as_a_share(plain: &Ragged, f_oo: &Array2<f64>, want: crate::ragged::MatvecPath) {
+        use crate::lmp2_amplitude::hylleraas_energy_and_residual;
+        use crate::ragged::{solve_ragged_budgeted_with, RaggedShare};
+        use ferric_core::parallel::ParallelContext;
         let mut shared = plain.clone();
         shared.share = Some(RaggedShare {
             ctx: ParallelContext::for_rank(0, 1),
             owned: vec![true; shared.pairs.len()],
         });
-        let f_oo = &su.spaces.f_oo;
-        let a = solve_ragged_budgeted_with(&plain, f_oo, 1e-9, 200, usize::MAX, 0.0);
+        let a = solve_ragged_budgeted_with(plain, f_oo, 1e-9, 200, usize::MAX, 0.0);
         let b = solve_ragged_budgeted_with(&shared, f_oo, 1e-9, 200, usize::MAX, 0.0);
-        assert_eq!(a.decision.path, MatvecPath::Planned);
-        assert_eq!(b.decision.path, MatvecPath::Planned);
+        assert_eq!(a.decision.path, want);
+        assert_eq!(b.decision.path, want);
         assert_eq!(a.decision.plan_bytes, b.decision.plan_bytes);
         assert!(a.solve.converged && a.solve.iterations > 3);
         assert_eq!(a.solve.iterations, b.solve.iterations);
@@ -7557,7 +7572,7 @@ mod stage_c_tests {
         for (x, y) in a.solve.t.iter().zip(&b.solve.t) {
             assert!(x.iter().zip(y).all(|(u, v)| u.to_bits() == v.to_bits()));
         }
-        let ea = hylleraas_energy_and_residual(&plain, f_oo, a.plan(), &a.solve.t).unwrap();
+        let ea = hylleraas_energy_and_residual(plain, f_oo, a.plan(), &a.solve.t).unwrap();
         let eb = hylleraas_energy_and_residual(&shared, f_oo, b.plan(), &b.solve.t).unwrap();
         assert_eq!(ea.0.to_bits(), eb.0.to_bits());
         assert_eq!(ea.1.to_bits(), eb.1.to_bits());

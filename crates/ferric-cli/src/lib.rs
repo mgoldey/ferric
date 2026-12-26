@@ -3253,7 +3253,7 @@ fn print_lmp2_certificate(cert: &ferric_mp2::lmp2_certificate::Lmp2Certificate) 
     println!("  validation            = {}", cert.validation_grade);
     println!("  eps trust             = {}", cert.eps_trust);
     println!(
-        "  PCG gather plan       = {:.3} GB ({} matvec; {:.3} GB resident beside it)",
+        "  PCG matvec plan       = {:.3} GB ({} matvec; {:.3} GB resident beside it)",
         cert.solve_plan_bytes as f64 / 1e9,
         cert.matvec_path,
         cert.solve_resident_bytes as f64 / 1e9

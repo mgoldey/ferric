@@ -1657,7 +1657,7 @@ fn stage_timers_are_live() {
             res.cg_lanczos_kappa_est
         );
         assert!(res.solve_plan_bytes > 0);
-        assert_eq!(res.matvec_path, ferric_mp2::ragged::MatvecPath::Planned);
+        assert_eq!(res.matvec_path, ferric_mp2::ragged::MatvecPath::Halved);
     }
 }
 
@@ -1918,10 +1918,10 @@ fn stationarity_case(xyz: &str, fc: usize, opn: &str, op: Operator, cal: f64) {
     let lam = operator_lambda_min_lower_bound(&f_oo, &f_vv).unwrap();
     let bnorm = pattern_rhs_norm(&rg);
     assert!(lam > 0.0, "{xyz}: no positive gap");
-    // the production (budgeted) solve, ample budget: planned, all dense
+    // the production (budgeted) solve: halved, all dense
     let solve = |rtol: f64| {
         let b = solve_ragged_budgeted_with(&rg, &f_oo, rtol, 400, usize::MAX, 0.0);
-        assert_eq!(b.decision.path, MatvecPath::Planned);
+        assert_eq!(b.decision.path, MatvecPath::Halved);
         let e_h = hylleraas_energy(&rg, &f_oo, b.plan(), &b.solve.t).unwrap();
         (b.solve, e_h)
     };
@@ -2818,18 +2818,45 @@ fn explicit_rtol_is_literal() {
 /// independent matvec reproduces, and the true residual is what the helper
 /// reads even when `t` is not the PCG's own iterate. Mutants seen to fail: the
 /// bound fed a scaled-down residual; the bound on the recursive residual; the
-/// helper's residual dropping `J`.
+/// helper's residual dropping `J`. On the halved product, and with one integral
+/// moved in its last bit on the general one; the independent matvec is the same
+/// product, because at 1e-6 of the integrals the residual resolves the rounding
+/// between the two.
 #[test]
 fn reported_bound_uses_the_true_residual() {
+    use ferric_mp2::ragged::MatvecPath;
+    let (mut rg, f_oo, f_vv) =
+        production_ragged_op("alkane_4.xyz", 4, 1e-4, Operator::coulomb(), 0.7);
+    true_residual_case(&rg, (&f_oo, &f_vv), MatvecPath::Halved);
+    let pb = rg.pairs.iter_mut().find(|pb| pb.i != pb.j).unwrap();
+    let x = pb.j_blk.iter_mut().find(|x| **x != 0.0).unwrap();
+    *x = f64::from_bits(x.to_bits() + 1);
+    true_residual_case(&rg, (&f_oo, &f_vv), MatvecPath::Planned);
+}
+
+/// One [`reported_bound_uses_the_true_residual`] system, solved on `path`.
+fn true_residual_case(
+    rg: &ferric_mp2::ragged::Ragged,
+    (f_oo, f_vv): (&ndarray::Array2<f64>, &ndarray::Array2<f64>),
+    path: ferric_mp2::ragged::MatvecPath,
+) {
     use ferric_mp2::lmp2_amplitude::{
         cg_energy_error_bound, hylleraas_energy_and_residual, operator_lambda_min_lower_bound,
         pattern_rhs_norm, solve_under_rtol_policy, CgRtolPolicy,
     };
-    use ferric_mp2::ragged::matvec_indexed;
-    let (rg, f_oo, f_vv) = production_ragged_op("alkane_4.xyz", 4, 1e-4, Operator::coulomb(), 0.7);
+    use ferric_mp2::mirror_matvec::MirrorPairs;
+    use ferric_mp2::ragged::{matvec_indexed, MatvecPath};
     let oracle = |t: &[ndarray::Array2<f64>]| {
         let mut fl = 0u64;
-        let at = matvec_indexed(&rg, &f_oo, t, &mut fl);
+        let at = if path == MatvecPath::Halved {
+            let half = MirrorPairs::of(rg, f_oo).unwrap();
+            assert!(half.holds(rg, t));
+            let mut at = vec![ndarray::Array2::zeros((0, 0)); rg.pairs.len()];
+            half.matvec_from(rg, (f_oo, &[]), t, 0, &mut at, &mut fl);
+            at
+        } else {
+            matvec_indexed(rg, f_oo, t, &mut fl)
+        };
         let mut r2 = 0.0;
         for (pb, a) in rg.pairs.iter().zip(&at) {
             let n = pb.db.len();
@@ -2844,19 +2871,20 @@ fn reported_bound_uses_the_true_residual() {
         r2.sqrt()
     };
     let (bnorm, lam) = (
-        pattern_rhs_norm(&rg),
-        operator_lambda_min_lower_bound(&f_oo, &f_vv).unwrap(),
+        pattern_rhs_norm(rg),
+        operator_lambda_min_lower_bound(f_oo, f_vv).unwrap(),
     );
     let p = solve_under_rtol_policy(
-        &rg,
-        &f_oo,
-        &f_vv,
+        rg,
+        f_oo,
+        f_vv,
         CgRtolPolicy::from_config(None),
         400,
         usize::MAX,
         0.0,
     )
     .unwrap();
+    assert_eq!(p.budgeted.decision.path, path);
     let true_r = oracle(&p.budgeted.solve.t) / bnorm;
     assert!(
         (p.true_relres / true_r - 1.0).abs() < 1e-13,
@@ -2874,7 +2902,7 @@ fn reported_bound_uses_the_true_residual() {
 
     // a t the recursion knows nothing about: the helper must see its residual
     let t: Vec<_> = p.budgeted.solve.t.iter().map(|b| b * 1.01).collect();
-    let (_, r) = hylleraas_energy_and_residual(&rg, &f_oo, None, &t).unwrap();
+    let (_, r) = hylleraas_energy_and_residual(rg, f_oo, None, &t).unwrap();
     assert!((r / oracle(&t) - 1.0).abs() < 1e-12);
     assert!(r / bnorm > 1e-3, "perturbation not visible: {}", r / bnorm);
 
@@ -2882,9 +2910,9 @@ fn reported_bound_uses_the_true_residual() {
     // verdict follows the true residual
     let target = cg_energy_error_bound(bnorm, p.budgeted.solve.relres, lam);
     let q = solve_under_rtol_policy(
-        &rg,
-        &f_oo,
-        &f_vv,
+        rg,
+        f_oo,
+        f_vv,
         adaptive(1e-6, 1e-11, target),
         400,
         usize::MAX,

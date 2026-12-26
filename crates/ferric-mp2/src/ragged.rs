@@ -4,7 +4,7 @@
 //! assembly path — the block layout, Eq-8 pattern conventions, and the
 //! solver are documented there and in `book/src/13-local-mp2/01-amplitude-lmp2.md`.
 
-use crate::mirror_matvec::MirrorPairs;
+use crate::mirror_matvec::{matvec_of_any, MirrorPairs};
 use crate::ragged_transport::position_map;
 use ferric_core::FerricError;
 use ferric_solve::{pcg_with, CgTrace, CgVectors, LinearOutcome, Residual, Solution};
@@ -1250,11 +1250,14 @@ pub struct RaggedSolve {
     pub trace: CgTrace,
 }
 
-/// Which matvec a ragged PCG solve ran: through a [`SolvePlan`] (the
-/// gather intersections resolved once) or [`matvec_indexed`] (recomputed
-/// every matvec, no extra memory). Bitwise the same result either way.
+/// Which matvec a ragged PCG solve ran. The mirror symmetry of the system and
+/// the right-hand side alone decide on [`MatvecPath::Halved`]; between the other
+/// two, bitwise the same with every Fvv product dense, the budget decides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatvecPath {
+    /// The halved product of mirror-symmetric amplitudes
+    /// ([`MirrorPairs::matvec_from`]), at any budget.
+    Halved,
     /// Through a prebuilt [`SolvePlan`].
     Planned,
     /// Through [`matvec_indexed`], with no plan.
@@ -1262,19 +1265,19 @@ pub enum MatvecPath {
 }
 
 impl MatvecPath {
-    /// Lower-case label for printouts (`"planned"` / `"indexed"`).
+    /// Lower-case label for printouts (`"halved"` / `"planned"` / `"indexed"`).
     pub fn as_str(self) -> &'static str {
         match self {
+            MatvecPath::Halved => "halved",
             MatvecPath::Planned => "planned",
             MatvecPath::Indexed => "indexed",
         }
     }
 }
 
-/// The plan decision of one solve: the path taken, the plan's size
-/// ([`SolvePlan::bytes_for`]; reported even when the plan was not built)
-/// and the footprint resident beside it for the whole solve
-/// ([`solve_resident_bytes`]).
+/// The plan decision of one solve: the path taken, the plan's size (that of the
+/// general product is reported even when the plan was not built) and the
+/// footprint resident beside it for the whole solve ([`solve_resident_bytes`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlanDecision {
     /// The matvec the solve ran.
@@ -1344,6 +1347,10 @@ impl BudgetedSolve {
 /// runs on the plan-free [`matvec_indexed`] instead (logged on stderr; every
 /// Fvv product is then dense). With ρ* = 0 both paths give
 /// bitwise-identical iterates, so the fallback costs time, never accuracy.
+///
+/// A system and right-hand side with the mirror symmetry `T_ji = T_ijᵀ` take the
+/// halved product instead, which has no gather edges and no such choice: its few
+/// bytes per pair are charged with the footprint, whatever the budget.
 pub fn solve_ragged_budgeted_with(
     rg: &Ragged,
     f_oo: &Array2<f64>,
@@ -1477,18 +1484,67 @@ fn half_of_solve(rg: &Ragged, f_oo: &Array2<f64>, given: &[&[Array2<f64>]]) -> O
     MirrorPairs::of(rg, f_oo).filter(|m| given.iter().all(|x| m.holds(rg, x)))
 }
 
-/// The matvec of a solve: `half` where there is one, else the general product
-/// of `plan`, or without a plan.
+/// The matvec of a solve through `plan`, or without one.
 fn solve_product<'a>(
     (rg, f_oo): (&'a Ragged, &'a Array2<f64>),
-    half: Option<&'a MirrorPairs>,
     plan: Option<&'a SolvePlan>,
 ) -> impl Fn(&[Array2<f64>], usize, &mut [Array2<f64>], &mut u64) + 'a {
-    move |p, first, ap, flops| match (half, plan) {
-        (Some(half), plan) => half.matvec_from(rg, (f_oo, plan), p, first, ap, flops),
-        (None, Some(plan)) => matvec_planned_from(rg, plan, p, first, ap, flops),
-        (None, None) => matvec_indexed_from(rg, f_oo, p, first, ap, flops),
+    move |p, first, ap, flops| match plan.map(|plan| (plan, &plan.0)) {
+        Some((_, Plan::Halved(half, sparse))) => {
+            half.matvec_from(rg, (f_oo, sparse), p, first, ap, flops)
+        }
+        Some((plan, Plan::General(_))) => matvec_planned_from(rg, plan, p, first, ap, flops),
+        None => matvec_indexed_from(rg, f_oo, p, first, ap, flops),
     }
+}
+
+/// The plan of a solve, what was decided, and the charge of the resident
+/// footprint with the plan (`None` where the pool does not hold it: no solve is
+/// refused).
+fn plan_of_solve(
+    (rg, f_oo): (&Ragged, &Array2<f64>),
+    half: Option<MirrorPairs>,
+    fvv_rho_star: f64,
+    resident_bytes: usize,
+    budget_bytes: usize,
+) -> (
+    Option<SolvePlan>,
+    PlanDecision,
+    Option<ferric_core::memory::pool::Reservation>,
+) {
+    let decided = |path, plan_bytes| PlanDecision {
+        path,
+        plan_bytes,
+        resident_bytes,
+    };
+    if let Some(half) = half {
+        let bytes = SolvePlan::halved_bytes(rg.pairs.len());
+        let charge = ferric_core::memory::pool::try_reserve_global(
+            "ragged PCG halved solve",
+            bytes.saturating_add(resident_bytes),
+        );
+        let plan = SolvePlan::halved(rg, half, fvv_rho_star);
+        return (Some(plan), decided(MatvecPath::Halved, bytes), charge);
+    }
+    // Under a share both sizes cover this rank's owned blocks.
+    let bytes = SolvePlan::bytes_for_with_threshold(rg, f_oo, fvv_rho_star);
+    if let Some(charge) = admit_plan(bytes, resident_bytes, budget_bytes) {
+        let plan = SolvePlan::with_fvv_threshold(rg, f_oo, fvv_rho_star);
+        return (
+            Some(plan),
+            decided(MatvecPath::Planned, bytes),
+            Some(charge),
+        );
+    }
+    eprintln!(
+        "  ragged PCG: gather plan ({:.3} GB) + resident solve ({:.3} GB) over the \
+         memory budget ({:.3} GB) or the pool; using the plan-free indexed matvec \
+         (same result, slower)",
+        bytes as f64 / 1e9,
+        resident_bytes as f64 / 1e9,
+        budget_bytes as f64 / 1e9
+    );
+    (None, decided(MatvecPath::Indexed, bytes), None)
 }
 
 /// [`solve_ragged_budgeted_steered`] with an explicit right-hand side,
@@ -1510,41 +1566,11 @@ where
     // The iterates of a symmetric system keep the symmetry of what it is given.
     let half = half_of_solve(rg, f_oo, &[&rhs]);
     let resident_bytes = solve_bytes_at(rg, max_iter, place.tier);
-    // Under a share both sizes cover this rank's owned blocks.
-    let plan_bytes = SolvePlan::bytes_for_with_threshold(rg, f_oo, fvv_rho_star);
-    let Some(charge) = admit_plan(plan_bytes, resident_bytes, budget_bytes) else {
-        eprintln!(
-            "  ragged PCG: gather plan ({:.3} GB) + resident solve ({:.3} GB) over the \
-             memory budget ({:.3} GB) or the pool; using the plan-free indexed matvec \
-             (same result, slower)",
-            plan_bytes as f64 / 1e9,
-            resident_bytes as f64 / 1e9,
-            budget_bytes as f64 / 1e9
-        );
-        let solve = pcg_steered(
-            rg,
-            rhs,
-            rtol,
-            max_iter,
-            place,
-            solve_product((rg, f_oo), half.as_ref(), None),
-            steer,
-        )?;
-        return Ok(BudgetedSolve {
-            solve,
-            decision: PlanDecision {
-                path: MatvecPath::Indexed,
-                plan_bytes,
-                resident_bytes,
-            },
-            plan: None,
-            _charge: None,
-        });
-    };
-    let plan = SolvePlan::with_fvv_threshold(rg, f_oo, fvv_rho_star);
+    let (plan, decision, charge) =
+        plan_of_solve((rg, f_oo), half, fvv_rho_star, resident_bytes, budget_bytes);
     crate::lmp2_direct::mem_trace(
         "solve-plan",
-        &[("plan", plan_bytes), ("resident", resident_bytes)],
+        &[("plan", decision.plan_bytes), ("resident", resident_bytes)],
     );
     let solve = pcg_steered(
         rg,
@@ -1552,18 +1578,14 @@ where
         rtol,
         max_iter,
         place,
-        solve_product((rg, f_oo), half.as_ref(), Some(&plan)),
+        solve_product((rg, f_oo), plan.as_ref()),
         steer,
     )?;
     Ok(BudgetedSolve {
         solve,
-        decision: PlanDecision {
-            path: MatvecPath::Planned,
-            plan_bytes,
-            resident_bytes,
-        },
-        plan: Some(plan),
-        _charge: Some(charge),
+        decision,
+        plan,
+        _charge: charge,
     })
 }
 
@@ -2048,8 +2070,22 @@ fn flat_u32(k: usize) -> u32 {
 /// block's edges still point at any source block, owned or not (the search
 /// direction is whole on every rank), and are the same edges the plan of the
 /// unshared system gives that block.
+///
+/// The plan of a halved solve ([`SolvePlan::halved`]) has neither edges nor
+/// lists: the place of each pair's mirror and the mode of its Fvv product.
 #[derive(Debug, Clone)]
-pub struct SolvePlan {
+pub struct SolvePlan(Plan);
+
+#[derive(Debug, Clone)]
+enum Plan {
+    General(GeneralPlan),
+    /// The mirrors and, per block, whether its Fvv product is the sparse one.
+    Halved(MirrorPairs, Box<[bool]>),
+}
+
+/// The plan of the general product.
+#[derive(Debug, Clone)]
+struct GeneralPlan {
     edges: Vec<Vec<PlanEdge>>,
     /// Per block: `None` → the two dense Fvv GEMMs; `Some(nz)` → the sparse
     /// scatter over the block's retained `(row, col)` elements.
@@ -2156,21 +2192,58 @@ impl SolvePlan {
                 })
             })
             .collect();
-        Self {
+        Self(Plan::General(GeneralPlan {
             edges: Self::build_edges(rg, f_oo),
             fvv_sparse,
             n_owned: n_owned(rg),
+        }))
+    }
+
+    /// The plan of the halved product on `rg`, whose mirrors are `half`; the
+    /// blocks below `rho_star` take the sparse Fvv product, as in
+    /// [`SolvePlan::with_fvv_threshold`].
+    pub fn halved(rg: &Ragged, half: MirrorPairs, rho_star: f64) -> Self {
+        let sparse = |p| fvv_sparse_kept(rg, p, rho_star).is_some();
+        let sparse = (0..rg.pairs.len()).into_par_iter().map(sparse).collect();
+        Self(Plan::Halved(half, sparse))
+    }
+
+    /// Heap bytes [`SolvePlan::halved`] on a system of `n` pairs holds.
+    pub fn halved_bytes(n: usize) -> usize {
+        n * (std::mem::size_of::<usize>() + std::mem::size_of::<bool>())
+    }
+
+    /// `P A t` for whole amplitudes `t` on the system this plan was built on: by
+    /// [`matvec_planned`], or from a halved plan by the halved product if `t` is
+    /// mirror symmetric to the last bit and by [`matvec_indexed`] if not.
+    pub fn apply(
+        &self,
+        rg: &Ragged,
+        f_oo: &Array2<f64>,
+        t: &[Array2<f64>],
+        flops: &mut u64,
+    ) -> Vec<Array2<f64>> {
+        match &self.0 {
+            Plan::General(_) => {
+                let mut out = vec![Array2::zeros((0, 0)); rg.pairs.len()];
+                matvec_planned(rg, self, t, &mut out, flops);
+                out
+            }
+            Plan::Halved(half, sparse) => matvec_of_any(rg, f_oo, Some((half, sparse)), t, flops),
         }
     }
 
-    /// Whether block `p` takes the sparse Fvv product.
-    pub(crate) fn is_fvv_sparse(&self, p: usize) -> bool {
-        self.fvv_sparse[p].is_some()
+    /// Whether each block takes the sparse Fvv product.
+    pub(crate) fn fvv_sparse(&self) -> Vec<bool> {
+        match &self.0 {
+            Plan::General(plan) => plan.fvv_sparse.iter().map(Option::is_some).collect(),
+            Plan::Halved(_, sparse) => sparse.to_vec(),
+        }
     }
 
     /// Number of blocks on the sparse Fvv product.
     pub fn n_fvv_sparse(&self) -> usize {
-        self.fvv_sparse.iter().filter(|s| s.is_some()).count()
+        self.fvv_sparse().iter().filter(|&&on| on).count()
     }
 
     fn build_edges(rg: &Ragged, f_oo: &Array2<f64>) -> Vec<Vec<PlanEdge>> {
@@ -2216,6 +2289,9 @@ fn matvec_planned_from(
     out: &mut [Array2<f64>],
     flops: &mut u64,
 ) {
+    let Plan::General(plan) = &plan.0 else {
+        panic!("matvec_planned: the plan of a halved solve goes through SolvePlan::apply");
+    };
     assert!(
         plan.edges.len() == rg.pairs.len() && plan.n_owned == n_owned(rg),
         "matvec_planned: the plan was built on another system or another share"

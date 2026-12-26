@@ -133,7 +133,7 @@ def test_certificate_fields_round_trip_direct(water):
     assert "99.8930% at 1e-4" in loc["eps_trust"]
     assert "slope ~1.8" in loc["eps_trust"] and "95.57% at 1e-3" in loc["eps_trust"]
     assert loc["operator"] == "coulomb" and "CAVEAT" not in loc["eps_trust"]
-    assert loc["solve_plan_bytes"] > 0 and loc["matvec_path"] == "planned"
+    assert loc["solve_plan_bytes"] > 0 and loc["matvec_path"] == "halved"
     assert loc["cg_lanczos_kappa_lower"] >= 1.0
     assert loc["t_eri3_fill_thread_s"] > 0.0
     # eps 1e-4 > 1e-5 and the gate is on: both out-of-range warnings fire
