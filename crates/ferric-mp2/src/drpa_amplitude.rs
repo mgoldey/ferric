@@ -599,19 +599,70 @@ pub fn ragged_bytes(rg: &Ragged) -> usize {
         .sum()
 }
 
-/// Bytes the masked Riccati solve allocates on top of the assembled `rg`:
-/// `RICCATI_WORK_COPIES` ragged working sets, the DIIS history at
-/// subspace `diis`, and the ring-product plan ([`RingPlan::bytes_for`]).
+/// Bytes the masked Riccati solve allocates on top of the assembled `rg` when
+/// its ring plan is in memory: `RICCATI_WORK_COPIES` ragged working sets, the
+/// DIIS history at subspace `diis`, and the ring-product plan
+/// ([`RingPlan::bytes_for`]). A pool that does not hold the plan gives
+/// [`riccati_least_bytes`].
 ///
 /// The plan dominates when the pattern is full: at ε = 0 it is `no` times
 /// the size of B, which is what made the exact (ε = 0) path the memory
 /// ceiling of this solver (C12 thrashed, then was OOM-killed).
 pub fn riccati_solve_bytes(rg: &Ragged, diis: Option<usize>) -> usize {
-    let n_blk: usize = rg.pairs.iter().map(|pb| pb.j_blk.len()).sum();
-    8usize
-        .saturating_mul(n_blk)
-        .saturating_mul(RICCATI_WORK_COPIES + diis_copies(diis))
+    riccati_copies_bytes(rg, RICCATI_WORK_COPIES + diis_copies(diis))
         .saturating_add(RingPlan::bytes_for(rg))
+}
+
+/// [`riccati_solve_bytes`] without the plan: the ring products then gather the
+/// panels of their constant factor in every iteration, from one more ragged set.
+/// The energy has the same bits.
+pub fn riccati_least_bytes(rg: &Ragged, diis: Option<usize>) -> usize {
+    riccati_copies_bytes(rg, RICCATI_WORK_COPIES + diis_copies(diis) + 1)
+}
+
+fn riccati_copies_bytes(rg: &Ragged, copies: usize) -> usize {
+    let n_blk: usize = rg.pairs.iter().map(|pb| pb.j_blk.len()).sum();
+    8usize.saturating_mul(n_blk).saturating_mul(copies)
+}
+
+/// The constant first factor `w∘B` of the ring product `(w∘B) T`.
+enum RingFactor {
+    /// Its panels, gathered once.
+    Planned {
+        plan: RingPlan,
+        _charge: ferric_core::memory::pool::Reservation,
+    },
+    /// Itself: the panels are gathered in every product.
+    Gathered(Vec<Array2<f64>>),
+}
+
+impl RingFactor {
+    /// Planned if the pool holds the plan beside what the solve has charged.
+    fn new(rg: &Ragged, x: Vec<Array2<f64>>) -> Self {
+        let bytes = RingPlan::bytes_for(rg);
+        match ferric_core::memory::pool::try_reserve_global("dRPA ring-product plan", bytes) {
+            Some(charge) => Self::Planned {
+                plan: RingPlan::new(rg, &x),
+                _charge: charge,
+            },
+            None => {
+                eprintln!(
+                    "[ferric] local dRPA: the ring-product plan ({:.2} GB) does not fit the \
+                     memory budget; its panels are gathered in every iteration (same energy)",
+                    bytes as f64 / 1e9
+                );
+                Self::Gathered(x)
+            }
+        }
+    }
+
+    /// `(w∘B) t`.
+    fn product(&self, rg: &Ragged, t: &[Array2<f64>]) -> Vec<Array2<f64>> {
+        match self {
+            Self::Planned { plan, .. } => ring_product_planned(plan, t),
+            Self::Gathered(x) => ring_product(rg, x, t),
+        }
+    }
 }
 
 /// Peak bytes of EXACT dRPA through this solver — ε = 0, no pair gate — for
@@ -690,14 +741,14 @@ impl crate::local_memory::LocalMemoryModel for LocalDrpaMemory {
 /// The Riccati residual at `t`, projected on the pattern: `F(T) + B + BT +
 /// T*(B + BT)`, two ring products instead of three (exact by linearity of the
 /// contraction in its second operand; fp summation order shifts within anchor
-/// bars). Without a plan (the ring-free second-order solve) it is `F(T) + B`.
+/// bars). Without a ring factor (the ring-free second-order solve) it is `F(T) + B`.
 /// Under a smooth cutoff `F` carries its level shift, and what the ring
 /// products read, the `B` of the plan and the intermediate `B + BT`, is
 /// multiplied by the weights, so nothing enters the pattern with a step.
 fn residual(
     rg: &Ragged,
     f_oo: &Array2<f64>,
-    plan: &Option<RingPlan>,
+    ring: &Option<RingFactor>,
     b_blocks: &[Array2<f64>],
     t: &[Array2<f64>],
     smooth: bool,
@@ -757,18 +808,17 @@ fn riccati_masked_solve(
     cfg: &AmplitudeDrpaConfig,
     ring_terms: bool,
 ) -> Result<(f64, usize, f64), FerricError> {
-    // HARD charge for everything this solve allocates, before the first of
-    // it exists: the working sets, DIIS history and the ring plan were
-    // visible to no budget before, and at ε = 0 the plan alone is `no`
-    // times B (the measured C12 OOM). Inert without an installed pool.
+    // HARD charge for the least this solve allocates, before the first of it
+    // exists: the working sets, DIIS history and B with its weights. The ring
+    // plan, at ε = 0 `no` times B, is charged where it is built and left out if
+    // it does not fit. Inert without an installed pool.
     let _solve_charge = ferric_mo::ov_store::charge_mo_side(
         &format!(
-            "dRPA Riccati solve ({} pairs, {} amplitudes; working sets, DIIS history, \
-             ring-product plan)",
+            "dRPA Riccati solve ({} pairs, {} amplitudes; working sets, DIIS history)",
             rg.pairs.len(),
             rg.pairs.iter().map(|pb| pb.j_blk.len()).sum::<usize>()
         ),
-        riccati_solve_bytes(rg, cfg.diis),
+        riccati_least_bytes(rg, cfg.diis),
     )?;
     let b_blocks: Vec<Array2<f64>> = rg.pairs.iter().map(|pb| pb.j_blk.clone()).collect();
     let bnorm = b_blocks
@@ -783,8 +833,7 @@ fn riccati_masked_solve(
     // instead of every iteration (see RingPlan's doc for the measured
     // breakdown this amortizes).
     let smooth = cfg.assembly_config().cutoff().is_smooth();
-    let b_ring_plan =
-        ring_terms.then(|| RingPlan::new(rg, &ring_factor(rg, b_blocks.clone(), smooth)));
+    let b_ring = ring_terms.then(|| RingFactor::new(rg, ring_factor(rg, b_blocks.clone(), smooth)));
 
     // damped fixed point T <- T - R(T)/D on the pattern, all ragged
     let shapes: Vec<(usize, usize)> = rg
@@ -805,7 +854,7 @@ fn riccati_masked_solve(
     let mut diis = cfg.diis.map(Diis::new);
     while it < cfg.fp_max_iter && !converged {
         it += 1;
-        let res = residual(rg, f_oo, &b_ring_plan, &b_blocks, &t, smooth, &mut flops);
+        let res = residual(rg, f_oo, &b_ring, &b_blocks, &t, smooth, &mut flops);
         let mut r2 = 0.0f64;
         let mut new_t = Vec::with_capacity(rg.pairs.len());
         for ((p, pb), r) in rg.pairs.iter().enumerate().zip(&res) {
@@ -846,7 +895,7 @@ fn riccati_masked_solve(
         // point relres describes). Re-measure the actual returned `t` so
         // the convergence claim is honest about what's returned, not what
         // was about to be replaced.
-        let res = residual(rg, f_oo, &b_ring_plan, &b_blocks, &t, smooth, &mut flops);
+        let res = residual(rg, f_oo, &b_ring, &b_blocks, &t, smooth, &mut flops);
         let mut r2 = 0.0f64;
         for r in &res {
             r2 += r.iter().map(|x| x * x).sum::<f64>();
