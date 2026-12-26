@@ -302,7 +302,9 @@ def fade():
     t = sp.symbols("t")
     s = share(t)
     ok = all(
-        sp.diff(s, t, n).subs(t, end) == (n == 0) * end for n in range(3) for end in (0, 1)
+        sp.diff(s, t, n).subs(t, end) == (n == 0) * end
+        for n in range(3)
+        for end in (0, 1)
     )
     # A density along two modes; the smaller eigenvalue v falls through 1e-10.
     u, _ = np.linalg.qr(np.random.default_rng(2).normal(size=(4, 4)))
