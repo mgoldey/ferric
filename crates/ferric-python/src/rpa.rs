@@ -330,20 +330,9 @@ pub(crate) fn run_rs_mp2_rpa(
     if n_quad == Some(0) {
         return Err(crate::errors::input_err("n_quad must be at least 1"));
     }
-    let matched = matched_local(local_matched_eps, local_switch_ratio, mol, rings)?;
-    if let Some(line) = matched.and_then(|m| m.unread_switch(local_switch_ratio.is_some())) {
-        crate::scf::emit_runtime_warning(py, format!("local_switch_ratio: {line}"));
-    }
+    let matched = matched_local(py, local_matched_eps, local_switch_ratio, mol, rings)?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
-    let rings = match rings.unwrap_or("needed") {
-        "needed" => ferric_rpa::RingSelection::Needed,
-        "all" => ferric_rpa::RingSelection::All,
-        other => {
-            return Err(crate::errors::input_err(format!(
-                "unknown rings \"{other}\"; expected \"needed\" or \"all\""
-            )))
-        }
-    };
+    let rings = ring_selection(rings)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
     let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
@@ -629,9 +618,21 @@ fn refuse_matched(
     Ok(())
 }
 
+/// The rings keyword; omitted is "needed".
+fn ring_selection(rings: Option<&str>) -> PyResult<ferric_rpa::RingSelection> {
+    match rings.unwrap_or("needed") {
+        "needed" => Ok(ferric_rpa::RingSelection::Needed),
+        "all" => Ok(ferric_rpa::RingSelection::All),
+        other => Err(crate::errors::input_err(format!(
+            "unknown rings \"{other}\"; expected \"needed\" or \"all\""
+        ))),
+    }
+}
+
 /// `local_matched_eps` and `local_switch_ratio`, validated; `None` is the
-/// exact run.
+/// exact run. Warns when the ratio has no effect.
 fn matched_local(
+    py: Python<'_>,
     eps: Option<f64>,
     ratio: Option<f64>,
     mol: &PyMolecule,
@@ -649,6 +650,9 @@ fn matched_local(
     m.switch_ratio = ratio.unwrap_or(m.switch_ratio);
     m.validate()
         .map_err(|e| crate::errors::input_err(e.to_string()))?;
+    if let Some(line) = m.unread_switch(ratio.is_some()) {
+        crate::scf::emit_runtime_warning(py, format!("local_switch_ratio: {line}"));
+    }
     let m = Some(m);
     refuse_matched(
         &m,

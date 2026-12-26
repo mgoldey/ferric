@@ -4368,35 +4368,7 @@ fn run_rs_mp2_rpa(
             ferric_rpa::rs_mp2_rpa::rs_mp2_lr_rpa_on(&dfbs, result, &rs_cfg)
                 .map_err(CliError::msg)?
         }
-        Some(LocalModel {
-            matched: Some(m), ..
-        }) => {
-            let named = cfg.local.as_ref().is_some_and(|l| l.switch_ratio.is_some());
-            if let Some(line) = m.unread_switch(named) {
-                eprintln!("[warning] [local] switch_ratio: {line}");
-            }
-            print_rs_frequency_grid(&rs_cfg, mol, result)?;
-            ferric_rpa::rs_mp2_rpa_matched::rs_mp2_lr_rpa_matched_on(&dfbs, result, &rs_cfg, m)
-                .map_err(CliError::msg)?
-        }
-        Some(m) => {
-            // eps and the PCG stop come from the shared `[local]` model; the
-            // library route refuses what it cannot mask (terf, open shell).
-            let l = ferric_mp2::local_operators::LocalEps {
-                eps: m.eps[0],
-                cg_energy_target: m.cg_energy_target,
-            };
-            let mut rs = ferric_rpa::rs_mp2_rpa_local::rs_mp2_lr_rpa_local_on(
-                &dfbs,
-                result,
-                &rs_cfg,
-                &l,
-                &[ferric_rpa::ScanPoint::erf(rs_cfg.omega)],
-                &[rs_cfg.formulation],
-            )
-            .map_err(CliError::msg)?;
-            rs.remove(0)
-        }
+        Some(m) => run_local_rs_mp2_rpa(cfg, mol, &dfbs, result, &rs_cfg, m)?,
     };
     print_rs_mp2_rpa_block(
         cfg,
@@ -4412,6 +4384,43 @@ fn run_rs_mp2_rpa(
         false,
     );
     Ok(())
+}
+
+/// `rs-mp2-rpa` under `[local]`: the matched second order beside an exact
+/// long-range dRPA, or the rings of each range on a mask.
+fn run_local_rs_mp2_rpa(
+    cfg: &Config,
+    mol: &ferric_core::mol::Molecule,
+    dfbs: &ferric_scf::PreparedAux<'_>,
+    result: &ferric_scf::result::ScfResult,
+    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
+    model: &LocalModel,
+) -> Result<ferric_rpa::RsMp2RpaResult, CliError> {
+    if let Some(m) = &model.matched {
+        let named = cfg.local.as_ref().is_some_and(|l| l.switch_ratio.is_some());
+        if let Some(line) = m.unread_switch(named) {
+            eprintln!("[warning] [local] switch_ratio: {line}");
+        }
+        print_rs_frequency_grid(rs_cfg, mol, result)?;
+        return ferric_rpa::rs_mp2_rpa_matched::rs_mp2_lr_rpa_matched_on(dfbs, result, rs_cfg, m)
+            .map_err(CliError::msg);
+    }
+    // eps and the PCG stop come from the shared `[local]` model; the
+    // library route refuses what it cannot mask (terf, open shell).
+    let l = ferric_mp2::local_operators::LocalEps {
+        eps: model.eps[0],
+        cg_energy_target: model.cg_energy_target,
+    };
+    let mut rs = ferric_rpa::rs_mp2_rpa_local::rs_mp2_lr_rpa_local_on(
+        dfbs,
+        result,
+        rs_cfg,
+        &l,
+        &[ferric_rpa::ScanPoint::erf(rs_cfg.omega)],
+        &[rs_cfg.formulation],
+    )
+    .map_err(CliError::msg)?;
+    Ok(rs.remove(0))
 }
 
 /// The frequency-grid line of an `rs-mp2-rpa` run, shared by all its dRPA terms.

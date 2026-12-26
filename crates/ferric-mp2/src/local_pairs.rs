@@ -570,15 +570,24 @@ impl PairSystem {
         coeffs: (&Array2<f64>, &Array2<f64>),
         at: Place,
     ) -> Result<PairValues, FerricError> {
-        let of = |op: Operator| {
-            let _charge = count_dressed_factor(basis.1.nbasis(), self.n_occ() * self.n_vir());
-            let b = dressed_local_factor(basis, op, coeffs, at.budget_bytes)?;
-            self.values_from_factor(b.view(), at)
-        };
+        let of = |op: Operator| self.values_in_own_metric(basis, op, coeffs, at);
         match ferric_mo::metric_factor::signed_split(op) {
             None => of(op),
             Some((pos, neg)) => self.combine(&[(1.0, &of(pos)?), (-1.0, &of(neg)?)], at),
         }
+    }
+
+    /// [`Self::values_of_operator`] for an `op` with a positive metric.
+    fn values_in_own_metric(
+        self: &Arc<Self>,
+        basis: (&PreparedBasis, &PreparedBasis),
+        op: Operator,
+        coeffs: (&Array2<f64>, &Array2<f64>),
+        at: Place,
+    ) -> Result<PairValues, FerricError> {
+        let _charge = count_dressed_factor(basis.1.nbasis(), self.n_occ() * self.n_vir());
+        let b = dressed_local_factor(basis, op, coeffs, at.budget_bytes)?;
+        self.values_from_factor(b.view(), at)
     }
 
     /// The values `x[i, j, a, b]` of a dense `(no, no, nv, nv)` array.
