@@ -648,9 +648,18 @@ fn switch_weight<'py>(
 /// Register `LocalizedSpaces`, `LocalPairs`, `PairBlocks`,
 /// `occupied_couplings` and `switch_weight`.
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    register_classes(m)?;
+    register_cutoff_functions(m)
+}
+
+fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLocalizedSpaces>()?;
     m.add_class::<PyLocalPairs>()?;
-    m.add_function(wrap_pyfunction!(occupied_couplings, m)?)?;
-    m.add_function(wrap_pyfunction!(switch_weight, m)?)?;
     m.add_class::<PyPairBlocks>()
+}
+
+/// What a caller needs to form the gates and weights of the smooth cutoff.
+fn register_cutoff_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(occupied_couplings, m)?)?;
+    m.add_function(wrap_pyfunction!(switch_weight, m)?)
 }
