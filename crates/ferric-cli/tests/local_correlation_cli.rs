@@ -238,6 +238,18 @@ fn rs_mp2_rpa_matched_local_is_formulation_b_at_eps_zero_and_states_itself() {
     let exact = go("rs_matched_exact", "");
     let zero = go("rs_matched_eps0", &at("0.0"));
     let fin = go("rs_matched_eps1e3", &at("1e-3"));
+    // a named width does nothing without a cutoff, and the run says so
+    let unread = go(
+        "rs_matched_eps0_ratio",
+        &format!("{}switch_ratio = 5.0\n", at("0.0")),
+    );
+    assert!((tot(&unread) - tot(&zero)).abs() < 1e-12);
+    let warns = |r: &Run| {
+        r.stderr
+            .contains("switch_ratio: it has no effect at eps = 0")
+    };
+    assert!(warns(&unread) && !warns(&zero) && !warns(&fin));
+    assert!(!unread.stdout.contains("switch_ratio = 5"));
     assert!((tot(&zero) - tot(&exact)).abs() < 1e-10);
     assert!((tot(&fin) - tot(&exact)).abs() > 1e-6, "eps is ignored");
     for needle in [

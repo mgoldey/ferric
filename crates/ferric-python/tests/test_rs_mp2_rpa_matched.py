@@ -7,6 +7,7 @@ terms are rebuilt here from the Python building blocks `LocalPairs`.
 """
 
 import math
+import warnings
 
 import ferric
 import pytest
@@ -75,6 +76,19 @@ def test_finite_cutoff_matches_the_building_blocks():
     assert got.e_corr == pytest.approx(
         got.e_mp2_full - got.e_dmp2_lr + exact.e_drpa_lr, abs=1e-10
     )
+
+
+def test_a_switch_ratio_without_a_cutoff_warns():
+    with pytest.warns(RuntimeWarning, match="no effect at eps = 0"):
+        named = _run(omega_ang=0.673, local_matched_eps=0.0, local_switch_ratio=5.0)
+    assert named.e_corr == pytest.approx(
+        _run(omega_ang=0.673, local_matched_eps=0.0).e_corr, abs=1e-12
+    )
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        _run(omega_ang=0.673, local_matched_eps=0.0)
+        _run(omega_ang=0.673, local_matched_eps=1e-3, local_switch_ratio=5.0)
+    assert not [w for w in seen if "no effect" in str(w.message)]
 
 
 def test_the_certificate_names_the_approximation():

@@ -4371,6 +4371,10 @@ fn run_rs_mp2_rpa(
         Some(LocalModel {
             matched: Some(m), ..
         }) => {
+            let named = cfg.local.as_ref().is_some_and(|l| l.switch_ratio.is_some());
+            if let Some(line) = m.unread_switch(named) {
+                eprintln!("[warning] [local] switch_ratio: {line}");
+            }
             print_rs_frequency_grid(&rs_cfg, mol, result)?;
             ferric_rpa::rs_mp2_rpa_matched::rs_mp2_lr_rpa_matched_on(&dfbs, result, &rs_cfg, m)
                 .map_err(CliError::msg)?

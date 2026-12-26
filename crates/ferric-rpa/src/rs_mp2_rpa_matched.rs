@@ -104,6 +104,13 @@ impl MatchedLocal {
         MatchedMemory { eps: self.eps }
     }
 
+    /// What to tell a user who named the switch ratio (`named`) for a run that
+    /// does not read it: `eps = 0` has no cutoff to smooth.
+    pub fn unread_switch(&self, named: bool) -> Option<&'static str> {
+        (named && self.eps == 0.0)
+            .then_some("it has no effect at eps = 0, which keeps every element whole")
+    }
+
     /// `eps` finite and ≥ 0, the ratio finite and > 1.
     pub fn validate(&self) -> Result<(), FerricError> {
         check_eps("rs-mp2-rpa matched local: eps", self.eps).map_err(FerricError::General)?;
@@ -351,17 +358,15 @@ pub struct MatchedStats {
 
 impl std::fmt::Display for MatchedStats {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "eps = {:e}, ", self.local.eps)?;
+        if self.local.eps > 0.0 {
+            write!(f, "switch_ratio = {}, ", self.local.switch_ratio)?;
+        }
         write!(
             f,
-            "eps = {:e}, switch_ratio = {}, {} of {} pairs, {:.1} of {} virtuals per pair, kept \
+            "{} of {} pairs, {:.1} of {} virtuals per pair, kept \
              fraction {:.4}",
-            self.local.eps,
-            self.local.switch_ratio,
-            self.pairs,
-            self.pairs_total,
-            self.mean_domain,
-            self.n_vir,
-            self.kept_fraction
+            self.pairs, self.pairs_total, self.mean_domain, self.n_vir, self.kept_fraction
         )
     }
 }

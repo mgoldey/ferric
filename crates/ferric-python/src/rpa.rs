@@ -331,6 +331,9 @@ pub(crate) fn run_rs_mp2_rpa(
         return Err(crate::errors::input_err("n_quad must be at least 1"));
     }
     let matched = matched_local(local_matched_eps, local_switch_ratio, mol, rings)?;
+    if let Some(line) = matched.and_then(|m| m.unread_switch(local_switch_ratio.is_some())) {
+        crate::scf::emit_runtime_warning(py, format!("local_switch_ratio: {line}"));
+    }
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     let rings = match rings.unwrap_or("needed") {
         "needed" => ferric_rpa::RingSelection::Needed,
