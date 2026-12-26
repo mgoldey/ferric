@@ -1,4 +1,4 @@
-"""`run_rs_mp2_rpa(lr_aux_threshold=)`: the long-range numbers of lr-rings (`delta-lr`)
+"""`run_rs_mp2_rpa(lr_aux_threshold=)`: the long-range numbers of `delta-lr`
 in the shells the long-range interaction needs.
 
 Anchors:

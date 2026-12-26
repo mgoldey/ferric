@@ -850,7 +850,7 @@ impl<A> RiMp2Prep<A> {
                 let v2c = threeindex::coulomb_metric_2c(met_op, dfbs)?;
                 (op, metric_inverse_sqrt(&v2c, met_op)?)
             }
-            RiFit::OmegaRi { .. } => ferric_mo::omega_ri::fit_dressing(
+            RiFit::OmegaRi { .. } | RiFit::Faded => ferric_mo::omega_ri::fit_dressing(
                 fit,
                 op,
                 dfbs,

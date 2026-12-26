@@ -127,9 +127,12 @@ pub(super) struct PyMetricFactor {
 impl PyMetricFactor {
     /// Build `(P|op|Q)` in `aux` (both metrics for terf) and factor it as
     /// the operator requires. `operator` as `eri3`, plus `"terfc"` /
-    /// `"terf"` with `r0` (Bohr) and optional `omega`.
+    /// `"terf"` with `r0` (Bohr) and optional `omega`. `fade`: from the
+    /// eigenvalues, with modes fading out from 1e-9 to 1e-10 in place of any
+    /// cut, so that the fit has no step along a path of geometries; one row
+    /// per mode (`ferric_mo::metric::faded_inverse_sqrt`; not for terf).
     #[staticmethod]
-    #[pyo3(signature = (ints, aux, operator="coulomb", omega=None, r0=None))]
+    #[pyo3(signature = (ints, aux, operator="coulomb", omega=None, r0=None, fade=false))]
     fn for_operator(
         py: Python<'_>,
         ints: &Bound<'_, PyAoIntegrals>,
@@ -137,12 +140,16 @@ impl PyMetricFactor {
         operator: &str,
         omega: Option<f64>,
         r0: Option<f64>,
+        fade: bool,
     ) -> PyResult<Self> {
         let this = ints.get();
         let op = parse_op(operator, omega, r0)?;
         let dfbs = this.aux_prep(aux)?;
         let inner = py
-            .detach(|| MetricFactor::for_operator(op, &dfbs))
+            .detach(|| match fade {
+                true => MetricFactor::faded(op, &dfbs),
+                false => MetricFactor::for_operator(op, &dfbs),
+            })
             .map_err(make_err)?;
         this.log
             .note(this.op_use("metric_factor", operator, omega, Some(aux)));

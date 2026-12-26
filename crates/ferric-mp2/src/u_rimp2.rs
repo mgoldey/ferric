@@ -30,6 +30,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mo::intermediates::{compute_rpa_intermediates_spin, RpaIntermediates, SpinOv};
+use ferric_mo::omega_ri::RiFit;
 use ferric_scf::singles::{rohf_singles_energy, SinglesEnergy};
 use ferric_scf::{PreparedAux, ScfResult, Spin};
 use ferric_tensors::store::{Panels, Residency};
@@ -443,7 +444,7 @@ fn u_energy_stored(
     }
     let spins = both_spin_ov_blocks(scf, &scf.orbital_spaces(mol, config.frozen_core)?)?;
     let [mut b_a, mut b_b] = u_ov_panels(
-        (obs, dfbs, op),
+        (obs, dfbs, op, &RiFit::Coulomb),
         &spins,
         &plan.residency,
         source_budget,
@@ -484,25 +485,20 @@ pub fn both_spin_ov_blocks(
 }
 
 /// `B_σ(P|ia)` of both spins under `op` in occupied panels
-/// ([`ferric_mo::mo_factors::ov_panels`]), Coulomb-fitted: one metric
+/// ([`ferric_mo::mo_factors::ov_panels`]), fitted as `fit` says: one metric
 /// factorization (at `metric_budget` bytes) and one AO source (built at
 /// `source_budget` under the storage policy, [`ferric_mo::mo_factors::ao_source`]) for the two spins, and one AO pass where both are stored
 /// whole. The source and the metric factor are freed on return unless a factor
 /// is recomputed, which keeps them for its producer.
 pub fn u_ov_panels<'p>(
-    (obs, dfbs, op): (&PreparedBasis, &PreparedBasis, Operator),
+    (obs, dfbs, op, fit): (&PreparedBasis, &PreparedBasis, Operator, &RiFit),
     spins: &'p [SpinOv; 2],
     residency: &[Residency],
     source_budget: usize,
     metric_budget: usize,
     what: &str,
 ) -> Result<[Panels<'p>; 2], FerricError> {
-    let (src_op, m) = ferric_mo::omega_ri::fit_dressing(
-        &ferric_mo::omega_ri::RiFit::Coulomb,
-        op,
-        dfbs,
-        metric_budget,
-    )?;
+    let (src_op, m) = ferric_mo::omega_ri::fit_dressing(fit, op, dfbs, metric_budget)?;
     let src = ferric_mo::mo_factors::ao_source(src_op, obs, dfbs, source_budget)?;
     let src = std::rc::Rc::new(std::cell::RefCell::new(src));
     u_ov_panels_dressed(src, m, spins, residency, what)
@@ -735,7 +731,7 @@ pub fn ri_mp2_spin_components_any(
             op,
             scf,
             config,
-            &ferric_mo::omega_ri::RiFit::Coulomb,
+            &RiFit::Coulomb,
         );
     }
     if config.kappa.is_some() {

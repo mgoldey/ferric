@@ -12,9 +12,10 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::long_range_aux;
 use ferric_integrals::operator::Operator;
 use ferric_mo::intermediates::{
-    compute_rpa_intermediates, compute_signed_intermediates, RpaIntermediates,
+    compute_rpa_intermediates_fitted, compute_signed_intermediates, RpaIntermediates,
 };
 use ferric_mo::metric_factor::CrossDressing;
+use ferric_mo::omega_ri::RiFit;
 use ferric_mo::pair_blocks::SignedBOv;
 use ferric_mp2::rimp2::{spin_components_from_b_ov_at_width, spin_components_from_signed_b_ov};
 use ferric_scf::PreparedAux;
@@ -222,7 +223,7 @@ pub struct RsMp2RpaConfig {
     /// long-range interaction needs, to this threshold
     /// ([`ferric_integrals::long_range_aux::long_range_auxiliary`]); one
     /// choice per operator pair. `None` (default) uses the full set. For
-    /// lr-rings (`DeltaLr`) only. The terf long range is then fitted in the erf
+    /// [`RsMp2RpaFormulation::DeltaLr`] only. The terf long range is then fitted in the erf
     /// metric of the same omega ([`ferric_mo::metric_factor::CrossDressing`]).
     pub lr_aux_threshold: Option<f64>,
 }
@@ -1229,7 +1230,7 @@ fn scan_impl(
         .collect())
 }
 
-/// Refuse `lr_aux_threshold` for anything but lr-rings (`DeltaLr`).
+/// Refuse `lr_aux_threshold` for anything but `DeltaLr`.
 fn refuse_small_set_of_rings(
     cfg: &RsMp2RpaConfig,
     formulations: &[RsMp2RpaFormulation],
@@ -1237,7 +1238,7 @@ fn refuse_small_set_of_rings(
     if cfg.lr_aux_threshold.is_some() && formulations != [RsMp2RpaFormulation::DeltaLr] {
         return Err(FerricError::unsupported(
             "rs-mp2-rpa lr_aux_threshold with coupled rings".to_string(),
-            "a smaller fitting set serves the long-range correction of lr-rings (delta-lr); \
+            "a smaller fitting set serves the long-range correction of delta-lr; \
              the coupled rings are dRPAs of the Coulomb and the short-range interaction, which \
              need the full set",
         ));
@@ -1487,7 +1488,7 @@ trait SpinCase {
     /// One operator's factors (one set, or one per spin).
     type Inter;
     /// `V^{-1/2}(P|op|ia)`; `held` for the Coulomb set a terf scan keeps.
-    fn build(&self, op: Operator, held: bool) -> Result<Self::Inter, FerricError>;
+    fn build(&self, op: Operator, held: bool, fit: &RiFit) -> Result<Self::Inter, FerricError>;
     /// The `(pos, neg)` factors of the terf operator `op` fitted in the erf
     /// metric of the same omega, for the set the long range has of its own.
     fn build_signed(&self, op: Operator) -> Result<(Self::Inter, Self::Inter), FerricError>;
@@ -1509,18 +1510,20 @@ trait SpinCase {
 /// intermediate set that is dropped on return.
 fn range_numbers<S: SpinCase>(
     s: &S,
-    op: Operator,
+    (op, fit): (Operator, &RiFit),
     range: Range,
     need: &BTreeSet<Range>,
 ) -> Result<(RangeTerms, Option<f64>), FerricError> {
-    let mut it = s.build(op, false)?;
+    let mut it = s.build(op, false, fit)?;
     let parts = s.parts(&mut it)?;
     let ring = ring_if_needed(need, range, || s.ring(&mut it, op))?;
     Ok((parts, ring))
 }
 
 /// The long-range numbers of one point alone, without a Coulomb set: a terf
-/// long range is fitted in the erf metric ([`SpinCase::build_signed`]).
+/// long range is fitted in the erf metric ([`SpinCase::build_signed`]). Near-null
+/// modes of the metric fade out ([`RiFit::Faded`]), so nothing here steps as the
+/// atoms move.
 fn long_range_numbers<S: SpinCase>(
     s: &S,
     lr: Operator,
@@ -1533,7 +1536,7 @@ fn long_range_numbers<S: SpinCase>(
         let ring = ring_if_needed(need, Range::Lr, || s.signed_ring(&mut pos, &mut neg))?;
         (parts, ring)
     } else {
-        range_numbers(s, lr, Range::Lr, need)?
+        range_numbers(s, (lr, &RiFit::Faded), Range::Lr, need)?
     };
     let lr = RangeTerms { ring, ..parts };
     Ok(Rings {
@@ -1548,7 +1551,7 @@ fn rest_numbers<S: SpinCase>(
     sr: Operator,
     need: &BTreeSet<Range>,
 ) -> Result<Rings, FerricError> {
-    let (parts, ring) = range_numbers(s, sr, Range::Sr, need)?;
+    let (parts, ring) = range_numbers(s, (sr, &RiFit::Coulomb), Range::Sr, need)?;
     Ok(Rings {
         terms: [full, RangeTerms::ABSENT, RangeTerms { ring, ..parts }],
     })
@@ -1592,7 +1595,7 @@ fn scan_points<S: SpinCase>(s: &S, pass: &Pass<'_>) -> Result<Vec<Rings>, Ferric
     } = pass;
     let signed = pass.part == Part::Whole && terf_flags.iter().any(|&t| t);
     let (full, mut held_full) = {
-        let mut it = s.build(Operator::coulomb(), signed)?;
+        let mut it = s.build(Operator::coulomb(), signed, &RiFit::Coulomb)?;
         let parts = s.parts(&mut it)?;
         let ring = ring_if_needed(need, Range::Full, || s.ring(&mut it, Operator::coulomb()))?;
         (RangeTerms { ring, ..parts }, signed.then_some(it))
@@ -1614,7 +1617,7 @@ fn scan_points<S: SpinCase>(s: &S, pass: &Pass<'_>) -> Result<Vec<Rings>, Ferric
             }
             let ((lr, ring_lr), (sr, ring_sr)) = match held_full.as_mut() {
                 Some(held) => {
-                    let mut it_sr = s.build(op_sr, false)?;
+                    let mut it_sr = s.build(op_sr, false, &RiFit::Coulomb)?;
                     let lr = s.signed_parts(held, &mut it_sr)?;
                     let ring_lr =
                         ring_if_needed(need, Range::Lr, || s.signed_ring(held, &mut it_sr))?;
@@ -1625,8 +1628,8 @@ fn scan_points<S: SpinCase>(s: &S, pass: &Pass<'_>) -> Result<Vec<Rings>, Ferric
                 // op_lr is erf(ω) for Erf, and the LR dRPA must use that same
                 // operator.
                 None => (
-                    range_numbers(s, op_lr, Range::Lr, need)?,
-                    range_numbers(s, op_sr, Range::Sr, need)?,
+                    range_numbers(s, (op_lr, &RiFit::Coulomb), Range::Lr, need)?,
+                    range_numbers(s, (op_sr, &RiFit::Coulomb), Range::Sr, need)?,
                 ),
             };
             points[k] = Some([
@@ -1660,9 +1663,17 @@ struct ClosedCase<'a> {
 impl SpinCase for ClosedCase<'_> {
     type Inter = ferric_mo::intermediates::RpaIntermediates;
 
-    fn build(&self, op: Operator, _held: bool) -> Result<Self::Inter, FerricError> {
+    fn build(&self, op: Operator, _held: bool, fit: &RiFit) -> Result<Self::Inter, FerricError> {
         let c = &self.ctx;
-        let it = compute_rpa_intermediates(c.obs, c.dfbs, op, self.rhf, &c.spaces, c.ao_budget()?)?;
+        let it = compute_rpa_intermediates_fitted(
+            c.obs,
+            c.dfbs,
+            op,
+            self.rhf,
+            &c.spaces,
+            c.ao_budget()?,
+            fit,
+        )?;
         c.warn_rss("RS-MP2-RPA RpaIntermediates build", op);
         Ok(it)
     }
@@ -2318,8 +2329,8 @@ impl<'s> StoredOpenCase<'s, '_> {
 impl<'s> SpinCase for StoredOpenCase<'s, '_> {
     type Inter = SpinFactors<'s>;
 
-    fn build(&self, op: Operator, held: bool) -> Result<Self::Inter, FerricError> {
-        self.store.build(op, held)
+    fn build(&self, op: Operator, held: bool, fit: &RiFit) -> Result<Self::Inter, FerricError> {
+        self.store.build(op, held, fit)
     }
 
     fn build_signed(&self, op: Operator) -> Result<(Self::Inter, Self::Inter), FerricError> {
@@ -2370,10 +2381,10 @@ type SpinPair = (
 impl SpinCase for OpenCase<'_> {
     type Inter = SpinPair;
 
-    fn build(&self, op: Operator, _held: bool) -> Result<SpinPair, FerricError> {
-        use ferric_mo::intermediates::compute_rpa_intermediates_spin;
+    fn build(&self, op: Operator, _held: bool, fit: &RiFit) -> Result<SpinPair, FerricError> {
+        use ferric_mo::intermediates::compute_rpa_intermediates_spin_fitted;
         let c = &self.ctx;
-        let a = compute_rpa_intermediates_spin(
+        let a = compute_rpa_intermediates_spin_fitted(
             c.obs,
             c.dfbs,
             op,
@@ -2381,8 +2392,9 @@ impl SpinCase for OpenCase<'_> {
             &c.spaces,
             c.ao_budget()?,
             true,
+            fit,
         )?;
-        let b = compute_rpa_intermediates_spin(
+        let b = compute_rpa_intermediates_spin_fitted(
             c.obs,
             c.dfbs,
             op,
@@ -2390,6 +2402,7 @@ impl SpinCase for OpenCase<'_> {
             &c.spaces,
             c.ao_budget()?,
             false,
+            fit,
         )?;
         c.warn_rss("U-RS-MP2-RPA spin intermediates", op);
         Ok((a, b))

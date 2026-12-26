@@ -156,6 +156,7 @@ CASES = [
                 "second(gaps, s * k) - second",
                 "FAIL [delta-order]",
             ),
+            ("(10 - 15 * t", "(10 - 14 * t", "FAIL [fade]"),
         ],
     ),
     (

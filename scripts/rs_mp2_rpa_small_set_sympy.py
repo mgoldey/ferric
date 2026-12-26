@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The small fitting set of the long-range numbers of lr-rings (`delta-lr`).
+"""The small fitting set of the long-range numbers of `delta-lr`.
 
 Theory: book/src/26-rs-mp2-rpa/09-small-set.md; code:
 crates/ferric-core/src/basis/shell_choice.rs,
@@ -26,11 +26,14 @@ Checks
                    a fit in it has a pole; the erf-metric fit stays bounded by
                    the erf repulsion
   delta-order      an error in the integrals enters the long-range dRPA in
-                   second order and the lr-rings correction in third order of the
+                   second order and the delta-lr correction in third order of the
                    interaction strength
   ring-sign        a smaller positive interaction makes the dRPA energy less
                    negative
   one-mode         the leading errors of one mode (symbolic)
+  fade             the share of a near-null mode joins 0 and 1 with two
+                   continuous derivatives (symbolic), and a fit through it has
+                   no step where a hard limit has one
 
 Run: OPENBLAS_NUM_THREADS=1 python3 scripts/rs_mp2_rpa_small_set_sympy.py
 """
@@ -290,6 +293,35 @@ def one_mode():
     check("one-mode", ok)
 
 
+def share(t):
+    """The kept share of a mode, t = log10(eigenvalue / limit) in [0, 1]."""
+    return t**3 * (10 - 15 * t + 6 * t**2)
+
+
+def fade():
+    t = sp.symbols("t")
+    s = share(t)
+    ok = all(
+        sp.diff(s, t, n).subs(t, end) == (n == 0) * end for n in range(3) for end in (0, 1)
+    )
+    # A density along two modes; the smaller eigenvalue v falls through 1e-10.
+    u, _ = np.linalg.qr(np.random.default_rng(2).normal(size=(4, 4)))
+    v = 1e-10 * 10 ** np.linspace(-0.5, 1.5, 401)
+
+    def energies(kept):
+        out = []
+        for small in v:
+            b = u @ np.array([math.sqrt(small), 1.0, 1.0, 1.0])
+            e, m = np.linalg.eigh(u @ np.diag([small, 1.0, 2.0, 3.0]) @ u.T)
+            w = kept(np.clip(np.log10(np.maximum(e, 1e-14) / 1e-10), 0, 1), e)
+            out.append(((w * (m.T @ b)) ** 2 / np.maximum(e, 1e-14)).sum())
+        return np.abs(np.diff(out)).max()
+
+    smooth, hard = energies(lambda t, e: share(t)), energies(lambda t, e: e > 1e-10)
+    ok &= smooth < 0.03 and hard > 0.99
+    check("fade", ok, f"largest change {smooth:.3f}, with a hard limit {hard:.3f}")
+
+
 if __name__ == "__main__":
     for claim in (
         damping,
@@ -303,6 +335,7 @@ if __name__ == "__main__":
         delta_order,
         ring_sign,
         one_mode,
+        fade,
     ):
         claim()
     print(f"\n{len(FAILED)} failed")

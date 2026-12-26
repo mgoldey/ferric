@@ -1,6 +1,7 @@
 //! The memory of [`CrossDressing::from_matrices`], on the heap: beside its two
-//! arguments one more square plane, also when the rows are laid out anew and a
-//! zero row is added for a sign that does not occur.
+//! arguments a strip of columns, until one of the two is given back; so never
+//! three square planes, also when the rows are laid out anew and a zero row is
+//! added for a sign that does not occur.
 //!
 //! The count is process-wide: one test in this binary.
 
@@ -13,7 +14,7 @@ use ndarray::Array2;
 static HEAP: Counting = Counting;
 
 #[test]
-fn a_fourth_square_plane_is_never_held() {
+fn a_third_square_plane_is_never_held() {
     const N: usize = 400;
     let plane = 8 * N * N;
     // A whitening and a kernel metric with positive eigenvalues only.
@@ -28,7 +29,7 @@ fn a_fourth_square_plane_is_never_held() {
     );
     assert_eq!((made.n_pos(), made.matrix().nrows()), (N, N + 1));
     assert!(
-        peak < plane + plane / 2,
+        2 * plane + peak <= CrossDressing::build_bytes(N) + plane / 20,
         "{peak} B beside the two arguments"
     );
 }

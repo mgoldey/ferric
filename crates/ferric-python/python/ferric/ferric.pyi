@@ -12713,7 +12713,12 @@ class MetricFactor:
         operator: str = "coulomb",
         omega: float | None = None,
         r0: float | None = None,
-    ) -> MetricFactor: ...
+        fade: bool = False,
+    ) -> MetricFactor:
+        """``fade``: one row per eigenvector, the near-null ones fading out
+        between eigenvalues 1e-9 and 1e-10 instead of being cut at 1e-10, so a
+        fit has no step along a path of geometries. Not for terf."""
+        ...
     @staticmethod
     def of_metric(
         metric: NDArray[np.float64],

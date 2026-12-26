@@ -4561,6 +4561,11 @@
        "default": "None",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "r0"
+      },
+      {
+       "default": "False",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "fade"
       }
      ]
     },

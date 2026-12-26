@@ -1,5 +1,4 @@
-//! `RsMp2RpaConfig::lr_aux_threshold`: the long-range numbers of lr-rings (`DeltaLr`)
-//! in the part of the fitting set the long-range interaction needs.
+//! `RsMp2RpaConfig::lr_aux_threshold`: the long-range numbers of `DeltaLr` in the part of the fitting set the long-range interaction needs.
 //!
 //! # What is claimed
 //!
@@ -15,29 +14,42 @@
 //! - Rotating the molecule changes no energy by more than 1e-10 Ha.
 //! - Along a fine path of a stretched bond the set stays the same and its error
 //!   moves without a step: no choice in it reads the geometry.
+//! - Nothing steps where an eigenvalue of the set's metric passes the threshold
+//!   of a linear dependence: such modes fade out.
+//! - The energies are the same bits with the tensors in memory, on disk and
+//!   recomputed.
+//! - An element that keeps no function beside one that does is served.
 //! - An open-shell run on a closed-shell reference gives the closed-shell
 //!   energies.
 //! - A scan gives every point the set and the numbers of a run of its own.
 //! - No budget that admits a run without the setting refuses it with it.
-//! - Mixed-rings (`CoupledRings`) and unusable thresholds are refused by name.
+//! - `CoupledRings` and unusable thresholds are refused by name.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::units::{ANGSTROM_TO_BOHR, BOHR_INV_PER_ANG_INV};
 use ferric_integrals::capability::{spherical_aux_only, SPHERICAL_AUX_ONLY};
+use ferric_integrals::long_range_aux::long_range_auxiliary;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::three_index_source::AO_SPILL_LABEL;
+use ferric_mo::omega_ri::RiFit;
 use ferric_rpa::rs_mp2_rpa::{
-    open_scan_plan, rs_mp2_lr_rpa_erf_terf_scan_on, rs_mp2_lr_rpa_on, scan_charge_for, Attenuator,
-    ErfTerfGrid, RingSelection, RsMp2RpaConfig, RsMp2RpaFormulation, RsMp2RpaResult,
+    open_scan_plan, rs_mp2_lr_rpa_erf_terf_scan_on, rs_mp2_lr_rpa_on, rs_mp2_lr_rpa_r0_scan_on,
+    scan_charge_for, Attenuator, ErfTerfGrid, RingSelection, RsMp2RpaConfig, RsMp2RpaFormulation,
+    RsMp2RpaResult,
 };
+use ferric_rpa::run_pdep_rpa_fitted;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::uhf::solve_uhf;
 use ferric_scf::{PreparedSystem, ScfResult};
+use ferric_tensors::store::Tier;
 use ferric_testkit::paths::use_terf_tables;
+use ferric_testkit::tiers::{assert_tiers_agree, policy_lock, Moves};
 
 const WATER: &str = "3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n";
+const HI: &str = "2\nHI\nI 0.0 0.0 0.0\nH 0.0 0.0 1.609\n";
 /// [`WATER`] turned by an arbitrary rotation and moved, set by [`turned`].
 const AXES: [[f64; 3]; 3] = [[0.36, 0.48, -0.80], [-0.80, 0.60, 0.00], [0.48, 0.64, 0.60]];
 const FORMS: [Attenuator; 2] = [Attenuator::Erf, Attenuator::Terf];
@@ -49,12 +61,16 @@ struct Case {
 }
 
 fn case_of(mol: Molecule, open: bool) -> Case {
-    let sys = PreparedSystem::new(mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+    case_in("def2-svp", mol, open, 1e-10)
+}
+
+fn case_in(orbital: &str, mol: Molecule, open: bool, density_conv: f64) -> Case {
+    let sys = PreparedSystem::new(mol, &basis::bundled(orbital).unwrap()).unwrap();
     let bounds = SchwarzBounds::compute(Operator::coulomb(), sys.basis()).unwrap();
     let cfg = RhfConfig::default()
         .with_max_iter(400)
-        .with_energy_conv(1e-11)
-        .with_density_conv(1e-10);
+        .with_energy_conv(0.1 * density_conv)
+        .with_density_conv(density_conv);
     let ctx = ParallelContext::default();
     let scf = if open {
         solve_uhf(&ctx, sys.mol(), sys.basis(), &bounds, &cfg)
@@ -64,7 +80,7 @@ fn case_of(mol: Molecule, open: bool) -> Case {
     }
     .unwrap();
     assert!(scf.converged);
-    let aux = basis::bundled("def2-svp-rifit").unwrap();
+    let aux = basis::bundled(&format!("{orbital}-rifit")).unwrap();
     Case { sys, scf, aux }
 }
 
@@ -207,8 +223,7 @@ fn a_ghost_atom_keeps_the_functions_of_its_element() {
 
 #[test]
 fn an_element_with_a_core_potential() {
-    let hi = Molecule::parse_xyz("2\nHI\nI 0.0 0.0 0.0\nH 0.0 0.0 1.609\n", 0, 1).unwrap();
-    let c = case_of(hi, false);
+    let c = case_of(Molecule::parse_xyz(HI, 0, 1).unwrap(), false);
     assert!(c.sys.mol().nelec() < 54, "iodine has a core potential");
     falls_to_the_full_set(&c);
 }
@@ -309,6 +324,97 @@ fn a_path_of_geometries_has_no_step() {
     }
 }
 
+/// Eight H2 1 Å apart in aug-cc-pVDZ at fixed orbitals, with omega moved instead
+/// of the atoms: at 0.2134 1/Å two eigenvalues of the metric of the 64 kept
+/// functions pass 1e-10. Dropped there at once they step the terf dRPA by
+/// 1.7e-10 Ha. The erf one steps by 2e-12 Ha, too
+/// little for this scan; [`the_erf_fit_fades`] checks its fit.
+#[test]
+fn a_metric_eigenvalue_that_vanishes_leaves_no_step() {
+    let mut xyz = String::from("16\nchain\n");
+    for k in 0..8 {
+        xyz += &format!("H 0.0 0.0 {k}.0\nH 0.74 0.0 {k}.0\n");
+    }
+    let mol = Molecule::parse_xyz(&xyz, 0, 1).unwrap();
+    let c = case_in("aug-cc-pvdz", mol, false, 1e-7);
+    let aux = c.sys.prepare_aux(&c.aux).unwrap();
+    let r0s: Vec<f64> = (0..7)
+        .map(|k| (0.21311 + 1e-4 * f64::from(k)) * BOHR_INV_PER_ANG_INV)
+        .map(|omega| 1.0 / (omega * 2f64.sqrt()))
+        .collect();
+    let forms = [RsMp2RpaFormulation::DeltaLr];
+    let at = cfg(Attenuator::Terf, Some(1e-2));
+    let runs = rs_mp2_lr_rpa_r0_scan_on(&aux, &c.scf, &at, &r0s, &forms).unwrap();
+    assert!(runs.iter().all(|r| r.lr_aux.unwrap().functions == 64));
+    let e: Vec<f64> = runs.iter().map(ring).collect();
+    let third = |e: &[f64]| (e[3] - 3.0 * e[2] + 3.0 * e[1] - e[0]).abs();
+    let rough = e.windows(4).map(third).fold(0.0, f64::max);
+    println!("chain dRPA {:.3e}, roughness {rough:.1e}", e[0]);
+    assert!(rough < 2e-11, "{e:?}");
+}
+
+/// HI in a set whose erf metric has near-null modes: the long-range
+/// dRPA is the one fitted with [`RiFit::Faded`], not the one with a hard limit.
+#[test]
+fn the_erf_fit_fades() {
+    let c = case_of(Molecule::parse_xyz(HI, 0, 1).unwrap(), false);
+    let at = cfg(Attenuator::Erf, Some(1e-12));
+    let got = c.run(&at);
+    let (mol, obs, op) = (c.sys.mol(), c.sys.basis(), Operator::erf(at.omega));
+    let kept = long_range_auxiliary(&c.aux, &[53, 1], op, 1e-12).unwrap();
+    let aux = c.sys.prepare_aux(&kept).unwrap();
+    let of = |fit| {
+        run_pdep_rpa_fitted(mol, obs, aux.basis(), op, &c.scf, &at.drpa, &fit)
+            .unwrap()
+            .e_rpa
+    };
+    close("dRPA", ring(&got), of(RiFit::Faded), 1e-12);
+    let hard = (ring(&got) - of(RiFit::Coulomb)).abs();
+    println!("against a hard limit: {hard:.1e}");
+    assert!(hard > 1e-11);
+}
+
+/// Closed shell: the three-index integrals leave memory. Open shell: both
+/// spins' factors too, those of either sign for terf.
+#[test]
+fn memory_disk_and_recompute_give_the_same_bits() {
+    let mol = || Molecule::parse_xyz(WATER, 0, 1).unwrap();
+    let ao: Moves<'static> = (AO_SPILL_LABEL, Tier::Disk);
+    let factors: Moves<'static> = (ferric_rpa::u_b_ov_store::U_B_OV_LABEL, Tier::Recompute);
+    for (open, moves) in [(false, vec![ao]), (true, vec![ao, factors])] {
+        let c = case_of(mol(), open);
+        for form in FORMS {
+            let e = assert_tiers_agree(&format!("open {open}, {form:?}"), &moves, || {
+                let r = c.run(&cfg(form, Some(1e-2)));
+                vec![ring(&r), r.e_dmp2_lr, r.e_lr_mp2, r.total_energy]
+            });
+            assert!(e[0] < 0.0);
+        }
+    }
+}
+
+/// LiH with a soft split and a loose threshold: lithium keeps one function,
+/// hydrogen none. The run is that of the one function; only a threshold that
+/// leaves every element empty is refused.
+#[test]
+fn an_element_may_keep_nothing_beside_one_that_does() {
+    let mol = Molecule::parse_xyz("2\nLiH\nLi 0.0 0.0 0.0\nH 0.0 0.0 1.6\n", 0, 1).unwrap();
+    let c = case_of(mol, false);
+    let soft = |t| RsMp2RpaConfig {
+        omega: 0.1,
+        ..cfg(Attenuator::Erf, t)
+    };
+    let set = |t| long_range_auxiliary(&c.aux, &[3, 1], Operator::erf(0.1), t);
+    let kept = set(0.3).unwrap();
+    assert_eq!(kept.for_element(1).unwrap(), []);
+    let full = c.run(&soft(None));
+    let [loose, tight] = [0.3, 1e-4].map(|t| c.run(&soft(Some(t))));
+    assert_eq!(loose.lr_aux.unwrap().functions, 1);
+    assert!(0.0 > ring(&loose) && ring(&loose) > ring(&tight));
+    close("dRPA", ring(&tight), ring(&full), 1e-7);
+    assert!(c.error(&soft(Some(0.99))).contains("keeps no function"));
+}
+
 #[test]
 fn an_open_shell_run_gives_the_closed_shell_energies() {
     let (r, u) = (
@@ -392,6 +498,7 @@ fn every_point_of_a_scan_is_a_run_of_its_own() {
 /// the energies do not depend on the budget.
 #[test]
 fn no_budget_is_refused_because_of_the_setting() {
+    let _tiers_as_planned = policy_lock();
     const AMPLE: usize = 1 << 34;
     // The least budget `admitted` takes, to 64 bytes, not above `yes`.
     let least = |admitted: &dyn Fn(usize) -> bool, mut yes: usize| {

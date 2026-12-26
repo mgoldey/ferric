@@ -55,8 +55,10 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mo::intermediates::SpinOv;
+use ferric_mo::metric_factor::CrossDressing;
 use ferric_mo::mo_factors::{cut_panel_bytes, gathered_pair_bytes};
 use ferric_mo::mo_rows::mo_stream_scratch_bytes;
+use ferric_mo::omega_ri::RiFit;
 use ferric_mo::ov_store::u_mo_side_worker_bytes;
 use ferric_mp2::u_rimp2::{
     u_ov_panels, u_ov_panels_signed, u_pair_energies_from_panels, SpinChannel, SpinPanels,
@@ -727,10 +729,15 @@ impl<'a> UStore<'a> {
         ]
     }
 
-    /// Both spins' factors under `op`; `held` for the pair that stays through
+    /// Both spins' factors under `op`, fitted as `fit` says; `held` for the pair that stays through
     /// a signed scan. The AO source leaves memory under the `disk` and
     /// `recompute` storage policies, as the closed-shell store route's does.
-    pub(crate) fn build(&self, op: Operator, held: bool) -> Result<SpinFactors<'_>, FerricError> {
+    pub(crate) fn build(
+        &self,
+        op: Operator,
+        held: bool,
+        fit: &RiFit,
+    ) -> Result<SpinFactors<'_>, FerricError> {
         let _fill = self.phase("fill", self.plan.fill_bytes);
         let residency = if held {
             &self.plan.held
@@ -740,7 +747,7 @@ impl<'a> UStore<'a> {
         let source = self.source_budget()?;
         let t = crate::timing::Stage::start("updep:b_ov_store(ERI3+metric+MOtransform)");
         let b = u_ov_panels(
-            (self.obs, self.dfbs, op),
+            (self.obs, self.dfbs, op, fit),
             &self.spins,
             residency,
             source,
@@ -752,16 +759,19 @@ impl<'a> UStore<'a> {
     }
 
     /// Both spins' factors of `op` fitted in the metric of `fit`
-    /// ([`ferric_mo::metric_factor::CrossDressing`]): those entering with `+1`
+    /// ([`CrossDressing`]): those entering with `+1`
     /// where a held pair would be, then those entering with `-1`.
     pub(crate) fn build_signed(
         &self,
         op: Operator,
         fit: Operator,
     ) -> Result<(SpinFactors<'_>, SpinFactors<'_>), FerricError> {
-        let _fill = self.phase("fill", self.plan.fill_bytes);
+        // The dressing is made before the first integral and is small beside a
+        // fill, unless there are fewer orbital pairs than fitting functions.
+        let dressing = CrossDressing::build_bytes(self.dfbs.nbasis());
+        let _fill = self.phase("fill", self.plan.fill_bytes.max(dressing));
         let t = crate::timing::Stage::start("updep:b_ov_store(ERI3+metric+MOtransform)");
-        let dressing = ferric_mo::metric_factor::CrossDressing::new(op, fit, self.dfbs)?;
+        let dressing = CrossDressing::new(op, fit, self.dfbs)?;
         let [pos, neg] = u_ov_panels_signed(
             (self.obs, self.dfbs),
             &dressing,

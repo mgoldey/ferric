@@ -16,11 +16,15 @@
 //! identity of the kernels), each part fitted in its own positive definite
 //! metric, and enters a method as a signed factor ([`crate::pair_blocks::SignedBOv`]).
 //!
+//! A fit that must have no step along a path of geometries takes
+//! [`MetricFactor::faded`] instead of the erf row: the same modes, faded out
+//! between 1e-9 and 1e-10 instead of cut at 1e-10.
+//!
 //! The factorizations themselves are [`crate::metric::cholesky_inverse_sqrt`]
 //! and [`crate::metric::eigh_inverse_sqrt`]; this module only chooses between
 //! them, so a factor built here has the bits those functions give.
 
-use crate::metric::{cholesky_inverse_sqrt, eigh_inverse_sqrt};
+use crate::metric::{cholesky_inverse_sqrt, eigh_inverse_sqrt, faded_inverse_sqrt};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::{Operator, OperatorKind};
@@ -43,7 +47,8 @@ pub enum MetricFactor {
     /// `F = L⁻¹` with `V = L Lᵀ`: square and lower triangular, its upper
     /// triangle exact zeros (the MO stream skips them).
     Cholesky(Array2<f64>),
-    /// The symmetric regularized `V^{-1/2}`: square, near-null modes dropped.
+    /// From the eigenvalues, near-null modes dropped (the symmetric `V^{-1/2}`)
+    /// or faded out ([`MetricFactor::faded`], one row per mode); square.
     Eigh(Array2<f64>),
     /// terf as Coulomb RI (`pos`, sign +1) minus terfc RI (`neg`, sign −1).
     Signed {
@@ -104,6 +109,17 @@ impl MetricFactor {
         }
     }
 
+    /// The factor of a positive definite metric whose near-null modes fade out
+    /// smoothly instead of being cut ([`faded_inverse_sqrt`]): for a fit that
+    /// must have no step along a path of geometries.
+    pub fn faded(op: Operator, dfbs: &PreparedBasis) -> Result<Self, FerricError> {
+        if signed_split(op).is_some() {
+            return Err(signed_refusal());
+        }
+        let v = threeindex::coulomb_metric_2c(op, dfbs)?;
+        Ok(MetricFactor::Eigh(faded_inverse_sqrt(v)?))
+    }
+
     /// The Cholesky factor `L⁻¹` of `v`, whatever the operator: for a caller
     /// whose downstream reads the triangular structure (GW's
     /// `redress_eigenpotentials` back-substitution, the localized screen).
@@ -161,7 +177,6 @@ impl CrossDressing {
     /// metric of a kernel with no positive one is the difference of its two
     /// parts ([`signed_split`]).
     pub fn new(op: Operator, fit: Operator, dfbs: &PreparedBasis) -> Result<Self, FerricError> {
-        let w = MetricFactor::for_operator(fit, dfbs)?.into_matrix()?;
         let v = match signed_split(op) {
             None => threeindex::coulomb_metric_2c(op, dfbs)?,
             Some((pos, neg)) => {
@@ -169,37 +184,47 @@ impl CrossDressing {
                     - threeindex::coulomb_metric_2c(neg, dfbs)?
             }
         };
+        let w = MetricFactor::faded(fit, dfbs)?.into_matrix()?;
         Self::from_matrices(fit, w, v)
     }
 
+    /// The most memory [`CrossDressing::new`] holds for `naux` functions.
+    pub fn build_bytes(naux: usize) -> usize {
+        let strip = naux.min(STRIP);
+        (2 * naux + strip)
+            .saturating_mul(naux)
+            .saturating_mul(size_of::<f64>())
+    }
+
     /// [`CrossDressing::new`] from `w`, the whitening of the metric of `fit`,
-    /// and `v`, the metric of the kernel. Holds one square plane beside its two
-    /// arguments. Public for the test of that.
+    /// and `v`, the metric of the kernel. Works in the memory of its arguments.
+    /// Public for the test of that.
     #[doc(hidden)]
     pub fn from_matrices(
         fit: Operator,
-        w: Array2<f64>,
-        v: Array2<f64>,
+        mut w: Array2<f64>,
+        mut v: Array2<f64>,
     ) -> Result<Self, FerricError> {
         use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
-        use ndarray_linalg::{Eigh, UPLO};
+        use ndarray_linalg::{EighInto, UPLO};
         with_blas_threads(opt_in_blas_threads(), || {
-            let half = w.dot(&v);
-            drop(v);
-            let m = half.dot(&w.t());
-            drop(half);
-            let (lambda, mut u) = m
-                .eigh(UPLO::Upper)
+            for mut rows in v.axis_chunks_iter_mut(Axis(0), STRIP) {
+                let product = rows.dot(&w.t());
+                rows.assign(&product);
+            }
+            left_multiply(&w, &mut v);
+            let (lambda, mut u) = v
+                .eigh_into(UPLO::Upper)
                 .map_err(|e| FerricError::Lapack(format!("eigh of a cross metric: {e}")))?;
-            drop(m);
             for (mut column, l) in u.columns_mut().into_iter().zip(&lambda) {
                 column *= l.abs().sqrt();
             }
-            let mut product = u.t().dot(&w);
-            drop((u, w));
+            left_multiply(&u.t(), &mut w);
+            drop(u);
             // Eigenvalues ascend: the negative ones come first, reversed here
             // so that the rows with sign +1 do. Not before the product, which
             // BLAS takes with positive strides only.
+            let mut product = w;
             product.invert_axis(Axis(0));
             let mut rows = if product.is_standard_layout() {
                 product
@@ -236,6 +261,21 @@ impl CrossDressing {
             self.rows.slice(s![..self.n_pos, ..]),
             self.rows.slice(s![self.n_pos.., ..]),
         )
+    }
+}
+
+/// Columns or rows of a square matrix replaced at once by their product with
+/// another one.
+const STRIP: usize = 128;
+
+/// `m = a m` in the memory of `m`, for a square `a`.
+fn left_multiply<S: ndarray::Data<Elem = f64>>(
+    a: &ndarray::ArrayBase<S, ndarray::Ix2>,
+    m: &mut Array2<f64>,
+) {
+    for mut columns in m.axis_chunks_iter_mut(Axis(1), STRIP) {
+        let product = a.dot(&columns);
+        columns.assign(&product);
     }
 }
 
