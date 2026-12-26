@@ -74,6 +74,7 @@ pub mod laplace_local;
 pub mod laplace_os;
 pub mod lmp2_direct;
 pub mod lmp2_pair_skip;
+pub mod mirror_matvec;
 /// Third-order Moller-Plesset perturbation theory (MP3).
 pub mod mp3;
 /// MPI-distributed RI-MP2 (aux-band striping across ranks).

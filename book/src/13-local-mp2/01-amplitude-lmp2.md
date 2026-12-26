@@ -132,6 +132,45 @@ blocks as a new vector. Two details are not in the equation:
   onto the kept amplitudes. Dropped amplitudes are not approximated; they
   are zero, and the equations hold exactly on what remains.
 
+### Half of the operator is enough {#amplitude-lmp2-half-product}
+
+MP2 integrals obey $J_{ji} = J_{ij}^{\mathsf T}$, and so do the amplitudes:
+$t_{ji} = t_{ij}^{\mathsf T}$. Then two of the four terms carry no new
+information. Keep the other two,
+
+$$ Z_{ij} = t_{ij}\,F - \sum_k t_{ik}\,f_{kj} . $$
+
+Transpose $Z_{ji}$ and use the symmetry of $F$, $f$ and $t$:
+$(Z_{ji})^{\mathsf T} = F\,t_{ij} - \sum_k f_{ik}\,t_{kj}$, the other two terms. So
+
+$$ (\mathcal A\,t)_{ij} = Z_{ij} + (Z_{ji})^{\mathsf T} . \label{eq:lmp2-half-product} $$
+
+One virtual product and one sum over $k$ per ordered pair replace two of each
+(`ferric-mp2/src/mirror_matvec.rs::MirrorPairs`). The code does not assume the
+symmetry. It tests the right-hand side to the last bit, and the Fock blocks and
+kept sets too. A solve without the symmetry takes the product above.
+
+The sum over $k$ goes one row $a$ at a time. The rows $a$ of the $t_{ik}$ are
+copied into one matrix over $k$ and $b$, and each $j$ is then a
+matrix–vector product with column $j$ of $f$.
+
+> **Verified equation @eq:lmp2-half-product** · the operator from its half
+>
+> In symbols for two occupied and two virtual orbitals (check 1), and against a
+> dense matrix of $\mathcal A$ with a kept set whose mirror is the transposed set
+> (check 2). Without $t_{ji} = t_{ij}^{\mathsf T}$ the two products differ
+> (check 3).
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_half_product_sympy.py`, checks `half-product`, `masked`, `needs-symmetry` |
+> | Negative control | the runner flips the occupied term of $Z$, adds the mirror untransposed, and symmetrizes the unsymmetric amplitudes; each turns its check red |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/mirror_matvec.rs::MirrorPairs` |
+> | Code test | `half_and_mirror_is_the_general_product_in_any_range` in `crates/ferric-mp2/src/mirror_matvec.rs` |
+>
+> <!-- verified: id=lmp2.half-product; script=scripts/lmp2_half_product_sympy.py; claim=half-product; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/mirror_matvec.rs::MirrorPairs; rust_test=ferric-mp2/src/mirror_matvec.rs::half_and_mirror_is_the_general_product_in_any_range; registry=local-mp2 -->
+
 ### Two energy formulas, and why the code uses the longer one
 
 With $\tilde t = (2-\mathcal S)\,t$, where $\mathcal S$ swaps

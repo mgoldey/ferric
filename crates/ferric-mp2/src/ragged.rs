@@ -4,6 +4,7 @@
 //! assembly path — the block layout, Eq-8 pattern conventions, and the
 //! solver are documented there and in `book/src/13-local-mp2/01-amplitude-lmp2.md`.
 
+use crate::mirror_matvec::MirrorPairs;
 use crate::ragged_transport::position_map;
 use ferric_core::FerricError;
 use ferric_solve::{pcg_with, CgTrace, CgVectors, LinearOutcome, Residual, Solution};
@@ -53,7 +54,8 @@ impl Denominators {
         f: impl Fn(&mut f64, f64),
     ) {
         let col = ndarray::ArrayView1::from(&self.col);
-        let [ei, ej] = self.occ;
+        // In ascending order, so that the pair (j, i) rounds as (i, j) does.
+        let [ei, ej] = [self.occ[0].min(self.occ[1]), self.occ[0].max(self.occ[1])];
         for ((o, r), &ea) in out.rows_mut().into_iter().zip(r.rows()).zip(&self.row) {
             ndarray::Zip::from(o)
                 .and(r)
@@ -833,7 +835,11 @@ fn masked_pair_block(
     let mut j_blk = Array2::<f64>::zeros((na, nb));
     for (r, &al) in da_loc.iter().enumerate() {
         for (c, &bl) in db_loc.iter().enumerate() {
-            let jd = g[(al, bl)];
+            // (ia|ib) is symmetric, the product that made it to rounding only
+            let jd = match i == j {
+                true => 0.5 * (g[(al, bl)] + g[(bl, al)]),
+                false => g[(al, bl)],
+            };
             let (gj, gk) = (gate[(al, bl)], gate[(bl, al)]);
             if eps == 0.0 || gj.abs() > eps || gk.abs() > eps {
                 pat[r * nb + c] = true;
@@ -1465,6 +1471,26 @@ pub fn solve_ragged_rhs_stored(
     budgeted_steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, 0.0, |_| None)
 }
 
+/// The half product of a solve, when the system keeps mirror symmetry and every
+/// vector of `given` has it to the last bit: then so do all its iterates.
+fn half_of_solve(rg: &Ragged, f_oo: &Array2<f64>, given: &[&[Array2<f64>]]) -> Option<MirrorPairs> {
+    MirrorPairs::of(rg, f_oo).filter(|m| given.iter().all(|x| m.holds(rg, x)))
+}
+
+/// The matvec of a solve: `half` where there is one, else the general product
+/// of `plan`, or without a plan.
+fn solve_product<'a>(
+    (rg, f_oo): (&'a Ragged, &'a Array2<f64>),
+    half: Option<&'a MirrorPairs>,
+    plan: Option<&'a SolvePlan>,
+) -> impl Fn(&[Array2<f64>], usize, &mut [Array2<f64>], &mut u64) + 'a {
+    move |p, first, ap, flops| match (half, plan) {
+        (Some(half), plan) => half.matvec_from(rg, (f_oo, plan), p, first, ap, flops),
+        (None, Some(plan)) => matvec_planned_from(rg, plan, p, first, ap, flops),
+        (None, None) => matvec_indexed_from(rg, f_oo, p, first, ap, flops),
+    }
+}
+
 /// [`solve_ragged_budgeted_steered`] with an explicit right-hand side,
 /// and the place of the PCG vectors.
 #[allow(clippy::too_many_arguments)]
@@ -1481,6 +1507,8 @@ fn budgeted_steered_rhs<S>(
 where
     S: FnMut(f64) -> Option<f64>,
 {
+    // The iterates of a symmetric system keep the symmetry of what it is given.
+    let half = half_of_solve(rg, f_oo, &[&rhs]);
     let resident_bytes = solve_bytes_at(rg, max_iter, place.tier);
     // Under a share both sizes cover this rank's owned blocks.
     let plan_bytes = SolvePlan::bytes_for_with_threshold(rg, f_oo, fvv_rho_star);
@@ -1499,7 +1527,7 @@ where
             rtol,
             max_iter,
             place,
-            |p, first, ap, flops| matvec_indexed_from(rg, f_oo, p, first, ap, flops),
+            solve_product((rg, f_oo), half.as_ref(), None),
             steer,
         )?;
         return Ok(BudgetedSolve {
@@ -1524,7 +1552,7 @@ where
         rtol,
         max_iter,
         place,
-        |p, first, ap, flops| matvec_planned_from(rg, &plan, p, first, ap, flops),
+        solve_product((rg, f_oo), half.as_ref(), Some(&plan)),
         steer,
     )?;
     Ok(BudgetedSolve {
@@ -2135,6 +2163,11 @@ impl SolvePlan {
         }
     }
 
+    /// Whether block `p` takes the sparse Fvv product.
+    pub(crate) fn is_fvv_sparse(&self, p: usize) -> bool {
+        self.fvv_sparse[p].is_some()
+    }
+
     /// Number of blocks on the sparse Fvv product.
     pub fn n_fvv_sparse(&self) -> usize {
         self.fvv_sparse.iter().filter(|s| s.is_some()).count()
@@ -2590,7 +2623,7 @@ pub fn ring_product(rg: &Ragged, x: &[Array2<f64>], y: &[Array2<f64>]) -> Vec<Ar
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ndarray::{s, Axis};
 
@@ -2805,7 +2838,7 @@ mod tests {
         coupled_system_of(&[-1.2, -0.9, -0.6])
     }
 
-    fn coupled_system_of(fo: &[f64]) -> (Ragged, Array2<f64>) {
+    pub(crate) fn coupled_system_of(fo: &[f64]) -> (Ragged, Array2<f64>) {
         let (no, nv) = (fo.len(), 12);
         let (fo, fv): (Vec<f64>, Vec<f64>) = (
             fo.to_vec(),
@@ -3355,6 +3388,22 @@ mod tests {
         ));
     }
 
+    /// The integrals of a pair (i, i) are their own transpose to the bit, whatever
+    /// the rounding of the product that made them: without it no solve would
+    /// have a mirror-symmetric right-hand side.
+    #[test]
+    fn a_pair_of_one_orbital_has_symmetric_integrals() {
+        let (g, f_vv, fo, fv, cand) = fock_gate_data();
+        let nv = f_vv.nrows();
+        let mut g = 0.5 * (&g + &g.t());
+        g[(1, 2)] = f64::from_bits(g[(1, 2)].to_bits() + 1);
+        assert_ne!(g[(1, 2)], g[(2, 1)]);
+        let of = |j| pair_block_from_g_cand(0, j, &g, &cand, nv, &f_vv, &fo, &fv, 0.0).unwrap();
+        let own = of(0).j_blk;
+        assert_eq!(own, own.t());
+        assert_eq!(of(1).j_blk, g);
+    }
+
     /// `fock_screen = None` is the two plain builder calls, bitwise; `Some`
     /// keeps a superset of the Eq-8 pattern, keeps the retained values from
     /// `g`, stays swap-closed, and is inert at eps = 0. A vacuous κ keeps the
@@ -3395,7 +3444,8 @@ mod tests {
             for (r, &a) in x.da.iter().enumerate() {
                 for (c, &b) in x.db.iter().enumerate() {
                     assert_eq!(x.fvv_aa[(r, c)], f_vv[(a, b)]);
-                    let d = fv[a] + fv[b] - fo[x.i] - fo[x.j];
+                    let (lo, hi) = (fo[x.i].min(fo[x.j]), fo[x.i].max(fo[x.j]));
+                    let d = fv[a] + fv[b] - lo - hi;
                     assert_eq!(q[(r, c)], x.j_blk[(r, c)] / d);
                 }
             }

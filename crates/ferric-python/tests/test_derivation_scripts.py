@@ -1839,6 +1839,23 @@ CASES = [
         ],
     ),
     (
+        "lmp2_half_product_sympy.py",
+        10,
+        [
+            ("HALF_OCC = -1  #", "HALF_OCC = 1  #", "FAIL [half-product]"),
+            (
+                "return z + mirror(z)",
+                "return z + z.transpose(1, 0, 2, 3)",
+                "FAIL [masked]",
+            ),
+            (
+                "bare = x * keep",
+                "bare = (x + mirror(x)) * keep",
+                "FAIL [needs-symmetry]",
+            ),
+        ],
+    ),
+    (
         "lmp2_fock_screen_sympy.py",
         10,
         [

@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Sympy/numpy checks of the halved local MP2 operator.
+
+Book: `book/src/13-local-mp2/01-amplitude-lmp2.md#amplitude-lmp2-half-product`.
+
+Conventions. F and f are the virtual and occupied Fock blocks in localized
+orbitals, both symmetric. t[i, j] is the virtual matrix of the ordered pair
+(i, j), with t[j, i] = t[i, j]^T. The operator and its half are
+    (A t)_ij = F t_ij + t_ij F - sum_k (f_ik t_kj + f_kj t_ik),
+    Z_ij     = t_ij F - sum_k t_ik f_kj.
+
+Checks (each prints "FAIL [<name>]" when it fails; exit status nonzero):
+  1 [half-product]    sympy, 2 occupied, 2 virtuals, generic symmetric Fock
+                      blocks: Z_ij + (Z_ji)^T = (A t)_ij.
+  2 [masked]          with a pattern whose mirror is the transposed pattern, the
+                      projection of A t is the projection of the sum, and it has
+                      the symmetry of t. Dense A by Kronecker products.
+  3 [needs-symmetry]  for t without the symmetry the two products differ, so the
+                      code may use the half only after testing for it.
+
+Mutations (each turns the named check red):
+  - the occupied term of the half has the other sign      [half-product]
+  - the mirror is added without its transpose             [masked]
+  - the unsymmetric amplitudes are symmetrised            [needs-symmetry]
+
+Run: OPENBLAS_NUM_THREADS=1 python3 scripts/lmp2_half_product_sympy.py
+"""
+
+import sys
+
+import numpy as np
+import sympy as sp
+
+FAILED = []
+HALF_OCC = -1  # sign of the occupied term of the half
+
+
+def check(name, ok, note=""):
+    print(f"{'ok  ' if ok else 'FAIL'} [{name}] {note}")
+    if not ok:
+        FAILED.append(name)
+
+
+def in_symbols():
+    n = 2
+    f = sp.Matrix(n, n, lambda i, k: sp.Symbol(f"f{min(i, k)}{max(i, k)}"))
+    g = sp.Matrix(n, n, lambda a, c: sp.Symbol(f"g{min(a, c)}{max(a, c)}"))
+    t = {}
+    for i in range(n):
+        for j in range(i, n):
+            x = sp.Matrix(n, n, sp.symbols(f"t{i}{j}_:{n * n}"))
+            t[i, j] = (x + x.T) / 2 if i == j else x
+            t[j, i] = t[i, j].T
+    zero = sp.zeros(n)
+
+    def z(i, j):
+        occ = sum((t[i, k] * f[k, j] for k in range(n)), zero)
+        return t[i, j] * g + HALF_OCC * occ
+
+    ok = True
+    for i in range(n):
+        for j in range(n):
+            occ = sum((f[i, k] * t[k, j] + t[i, k] * f[k, j] for k in range(n)), zero)
+            full = g * t[i, j] + t[i, j] * g - occ
+            ok &= sp.expand(z(i, j) + z(j, i).T - full) == zero
+    check("half-product", ok, "Z_ij + (Z_ji)^T = (A t)_ij")
+
+
+def mirror(x):
+    """x_ji^T of a tensor [i, j, a, b]."""
+    return x.transpose(1, 0, 3, 2)
+
+
+def numeric():
+    rng = np.random.default_rng(20261226)
+    no, nv = 3, 4
+    f, g = (x + x.T for x in (rng.normal(size=(no, no)), rng.normal(size=(nv, nv))))
+    # A on the vector t[i, j, a, b]
+    eo, ev = np.eye(no), np.eye(nv)
+
+    def kron(a, b, c, d):
+        return np.kron(np.kron(np.kron(a, b), c), d)
+
+    dense = kron(eo, eo, g, ev) + kron(eo, eo, ev, g)
+    dense -= kron(f, eo, ev, ev) + kron(eo, f, ev, ev)
+
+    def full(t):
+        return (dense @ t.ravel()).reshape(t.shape)
+
+    def halved(t):
+        z = t @ g - np.einsum("ikab,kj->ijab", t, f)
+        return z + mirror(z)
+
+    x = rng.normal(size=(no, no, nv, nv))
+    keep = rng.random(x.shape) < 0.6
+    keep = keep & mirror(keep)
+    t = (x + mirror(x)) * keep
+    got, want = halved(t) * keep, full(t) * keep
+    off = np.abs(got - want).max()
+    assert np.abs(want).max() > 1, "vacuous"
+    check(
+        "masked",
+        off < 1e-13 and np.array_equal(got, mirror(got)),
+        f"deviation {off:.1e}",
+    )
+
+    bare = x * keep
+    off = np.abs(halved(bare) - full(bare)).max()
+    check("needs-symmetry", off > 0.1, f"deviation {off:.1e} without the symmetry")
+
+
+in_symbols()
+numeric()
+if FAILED:
+    sys.exit(f"failed: {FAILED}")
+print("all checks passed")
