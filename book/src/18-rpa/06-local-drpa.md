@@ -35,8 +35,8 @@ $(ia) \leftrightarrow (jb)$. The kept pattern is
 $$ \mathcal M = \{(ia, jb) : |K_{ia,jb}| > \varepsilon\}, $$
 
 closed under the swap because $\mathbf K$ is symmetric. This is the sharp mask,
-`switch_ratio = 1`. By default the elements between $\varepsilon$ and
-$2\varepsilon$ carry a level shift, and the factors of the ring products carry
+`switch_ratio = 1`. By default the elements between $\varepsilon/2$ and
+$\varepsilon$ stay too, with a level shift, and the factors of the ring products carry
 the same weights: the equation is (@eq:smooth-cutoff-ring) of section
 @sec:lmp2-smooth-cutoff, and the rest of this section holds with it. Also by
 default an element with $\lvert K_{ia,jb}\rvert \le \varepsilon$ stays when its
@@ -207,7 +207,7 @@ tolerance that the pre-extrapolation iterate passed.
 | `[local] eps_sweep`, `run_drpa_scan(eps_list=)` | list | | several thresholds on one SCF |
 | `[local] reference`, `compute_reference=` | bool | false | also compute the canonical plasmon energy and print the error |
 | `diis=` | integer, 0 off | 8 (Python, CLI) | DIIS subspace |
-| `eps_rtol_factor=` | float | 0.003 (Python, and fixed in the CLI, which has no key for it); off in the library | stop at relative residual $\max(10^{-12}, c\,\varepsilon)$; 0 disables the link, leaving $10^{-12}$ |
+| `eps_rtol_factor=` | float | 0.003 (Python, and fixed in the CLI, which has no key for it); off in the library | stop at relative residual $\max(10^{-12}, c\,\varepsilon/\rho)$, $\rho$ the `switch_ratio`; 0 disables the link, leaving $10^{-12}$ |
 
 `[local]` on a kind other than `rimp2`, `drpa` and `linlccd`, or a stray key,
 is an error. `eps` has no default because it is part of the model, like the
@@ -245,8 +245,8 @@ step in $\varepsilon$ multiplies it by 19 to 30. The kept fraction falls
 quickly over the same range, so each step drops more amplitudes as well as
 larger ones. That is one molecule in one basis; the test asserts only the
 sign and the monotonic growth. With the default smooth cutoff the errors are
-$2.1\times10^{-6}$, $7.0\times10^{-5}$, $1.8\times10^{-3}$ and
-$2.6\times10^{-2}$ Ha at the same thresholds. The positive sign is what the
+$2.0\times10^{-8}$, $2.1\times10^{-6}$, $1.3\times10^{-4}$ and
+$4.6\times10^{-3}$ Ha at the same thresholds. The positive sign is what the
 leading term of (@eq:rpa-drpa-local-error) gives; the identity allows either.
 
 A smaller case you can run in seconds (output of 2026-12-26):
@@ -285,12 +285,11 @@ elements vanish, and the energy is exact to rounding. The first threshold
 in the list that drops a nonzero amplitude is $10^{-4}$, with an error of
 $+1.2\times10^{-8}$ Ha; at $10^{-3}$ it is $+4.6\times10^{-6}$ Ha, positive
 as on n-octane. These rows are the plain sharp mask. With the defaults (smooth
-cutoff, Fock screen, λ-Boys orbitals) the pattern keeps 97.7% down to
-$\varepsilon = 10^{-3}$. The error is zero to rounding up to
-$3\times10^{-4}$ and $+3.5\times10^{-6}$ Ha at $10^{-3}$. With the default
+cutoff, Fock screen, λ-Boys orbitals) the pattern keeps 97.7% and the error is zero
+to rounding at every $\varepsilon$ of the list. With the default
 `eps_rtol_factor=0.003` that scan stops at relative residual
-$\max(10^{-12}, 0.003\,\varepsilon)$, and the solver error
-($1.8\times10^{-9}$ Ha at $10^{-4}$) is larger than the truncation error there. Compare a local
+$\max(10^{-12}, 0.003\,\varepsilon/2)$, and the solver error
+($1.8\times10^{-9}$ Ha at $10^{-4}$) is all of the error there. Compare a local
 run with its exact limit only at a tolerance tight enough that the
 difference stops moving.
 

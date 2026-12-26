@@ -1031,8 +1031,8 @@ the same rules, raised as `ValueError` before any SCF:
   part of the model and has no default. `eps=0` reproduces the exact method.
   `eps=` without `local=` is an error, not ignored.
 - `switch_ratio=` (local only, default 2.0, at least 1) is the width of the smooth
-  cutoff: elements up to `eps` are dropped and those from `switch_ratio * eps` on
-  are whole. `1.0` is the sharp mask, whose energy steps as the atoms move.
+  cutoff: elements from `eps` on are whole and those up to `eps / switch_ratio` are
+  dropped. `1.0` is the sharp mask, whose energy steps as the atoms move.
 - `fock_screen=` (local only, default `True`) also keeps the amplitudes whose
   integral is small but whose one-step Fock-dressed integral exceeds `eps`;
   `False` reads the integrals alone. In core and integral-direct.

@@ -191,7 +191,7 @@ pub struct AmplitudeLmp2Config {
     /// ε = 0 keeps everything (the exactness-anchor limit).
     pub eps: f64,
     /// Width of the smooth cutoff: elements between `eps` and
-    /// `switch_ratio · eps` are weighted down to 0 ([`crate::cutoff`]).
+    /// `eps / switch_ratio` are weighted down to 0 ([`crate::cutoff`]).
     /// Default [`SWITCH_RATIO_DEFAULT`]; 1 is the sharp mask of the paper,
     /// whose energy jumps where an element crosses `eps`. Unused at `eps = 0`.
     pub switch_ratio: f64,
@@ -291,7 +291,7 @@ pub struct AmplitudeLmp2Config {
     /// the integral-direct driver refuses it. Default false.
     pub mask_certificate: bool,
     /// Near-set threshold τ of the mask certificate (library only; the CLI
-    /// and Python use the default). `None` (default) is τ = `eps`. The
+    /// and Python use the default). `None` (default) is τ = `eps / switch_ratio`. The
     /// bounds hold for every τ ≥ 0: a larger τ moves dropped
     /// amplitudes from the near set into the far term (cheaper, looser);
     /// `f64::INFINITY` leaves the near set empty and the far term alone.
@@ -3165,7 +3165,7 @@ pub fn assemble_ragged_direct_aux(
     fock_screen: Option<f64>,
 ) -> Result<(Ragged, usize, f64, usize), FerricError> {
     let cut: Cutoff = eps.into();
-    let eps = cut.eps;
+    let eps = cut.floor();
     let no = lb.no;
     let (f_oo, f_vv) = (&lb.f_oo, &lb.f_vv);
     let mut n_pairs_gated = 0usize;
@@ -3242,7 +3242,7 @@ fn assemble_pairs(
     fock_screen: Option<f64>,
 ) -> Result<(Ragged, f64, usize), FerricError> {
     let (btilde, domain_fit) = source;
-    let eps = cut.eps;
+    let eps = cut.floor();
     let (no, nv) = (f_oo.nrows(), f_vv.nrows());
     // a sharp mask reads each element alone
     let alone = NearLevels::default();
@@ -3403,7 +3403,7 @@ fn assemble_pairs(
 
 /// The Hylleraas mask certificate of the in-core solve when
 /// [`AmplitudeLmp2Config::mask_certificate`] is set (τ =
-/// `mask_certificate_tau`, default `eps`), else `None`. Its `t_s` counts the
+/// `mask_certificate_tau`, default [`Cutoff::floor`]), else `None`. Its `t_s` counts the
 /// whitening.
 ///
 /// Everything the stage reads is charged to the pool while it runs: `rg`, the
@@ -3438,7 +3438,9 @@ fn mask_certificate_if_requested(
             f_oo: &lb.f_oo,
             f_vv: &lb.f_vv,
             btilde: &btilde,
-            tau: cfg.mask_certificate_tau.unwrap_or(cfg.eps),
+            tau: cfg
+                .mask_certificate_tau
+                .unwrap_or_else(|| cfg.cutoff().floor()),
             e_corr,
         },
     )?;

@@ -226,7 +226,7 @@ fn eps_zero_anchor_holds_for_erfc_with_no_frozen_core() {
 fn ragged_masked_solve_matches_naive_dense_reference() {
     ragged_vs_naive(1e-4, 1.0);
     // nothing lies in the switch region of water at 1e-4
-    ragged_vs_naive(1e-2, 3.0);
+    ragged_vs_naive(3e-2, 3.0);
 }
 
 fn ragged_vs_naive(eps: f64, switch_ratio: f64) {
@@ -325,8 +325,9 @@ fn naive_masked_mp2(
                     }
                     let ab = gate[(idx(i, a), idx(jj, b))];
                     let ba = gate[(idx(i, b), idx(jj, a))];
-                    let g = (0.5 * (ab * ab + ba * ba)).sqrt();
-                    let u = ((g / eps).ln() / ratio.ln()).clamp(0.0, 1.0);
+                    // 0 at eps / ratio, 1 at eps / 2^(1/8), for a ratio from 2 on
+                    let g = (0.5 * (ab.powi(8) + ba.powi(8))).powf(0.125);
+                    let u = ((ratio * g / eps).log2() / (ratio.log2() - 0.125)).clamp(0.0, 1.0);
                     let w = 6.0 * u.powi(5) - 15.0 * u.powi(4) + 10.0 * u.powi(3);
                     if w > 1e-12 {
                         let d = fvv[(a, a)] + fvv[(b, b)] - f_oo[(i, i)] - f_oo[(jj, jj)];

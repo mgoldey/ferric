@@ -722,8 +722,9 @@ the domain-local fit (`fit_radius_bohr`, section @sec:integral-direct) forms eve
 Eq. 8 of WSHG23 the "Eq-8 mask". Element $(a,b)$ of pair $(i,j)$ is kept when
 $\lvert J_{ia,jb}\rvert > \varepsilon$ or $\lvert J_{ib,ja}\rvert > \varepsilon$,
 or when $\varepsilon = 0$. This is the sharp form of the rule, which
-`switch_ratio = 1` selects. By default the elements just above $\varepsilon$ get a
-weight between 0 and 1 (section @sec:lmp2-smooth-cutoff). The second integral is the exchange partner of
+`switch_ratio = 1` selects. By default the kept set reaches down to $\varepsilon/2$, and
+the elements below $\varepsilon$ get a weight between 0 and 1 (section
+@sec:lmp2-smooth-cutoff). The second integral is the exchange partner of
 the first, the one the same-spin energy pairs it with. Testing both makes
 the rule symmetric in $(a,b)$, so the kept set is closed under the swap
 $\mathcal S$ by construction, which is what the stationarity of @sec:amplitude-lmp2-amplitude-equations-energy
@@ -1487,10 +1488,10 @@ section @sec:lmp2-smooth-cutoff 2026-12-26):
 | n-butane | plain | 0 | 99.980% | 99.671% | 94.99% |
 | n-butane | plain | 10 | 99.992% | 99.735% | 95.20% |
 | n-butane | Fock screen κ = 1 | 10 | 99.999% | 99.893% | 96.58% |
-| n-butane | Fock screen κ = 1, smooth cutoff (the default) | 10 | 99.996% | 99.662% | 92.78% |
+| n-butane | Fock screen κ = 1, smooth cutoff (the default) | 10 | 99.9995% | 99.930% | 97.40% |
 | n-octane | plain | 0 | | | 93.81% |
 | n-octane | plain | 10 | | | 94.00% |
-| n-octane | Fock screen κ = 1, smooth cutoff (the default) | 10 | 99.980% | 99.396% | 91.00% |
+| n-octane | Fock screen κ = 1, smooth cutoff (the default) | 10 | 99.996% | 99.834% | 96.45% |
 
 With frozen core the n-butane errors move by 2 to 3% in either direction
 between λ = 0 and 10, and the frozen-core alkane errors grow by 0.05 to
@@ -1778,7 +1779,7 @@ mutation, dropping one hard virtual, breaks the agreement
 | Check | Reference | Agreement | Test |
 |---|---|---|---|
 | $\varepsilon = 0$, every locality map at its no-op limit, in-core (global and per-pair domain fit) and integral-direct: H2O, n-butane / cc-pVDZ, 6-31G (cc-pvdz-ri), frozen core 0 and one per heavy atom | PySCF `DFMP2` with the same auxiliary basis, checked against a dense numpy sum to $10^{-12}$ | $E_{\mathrm{corr}}$ at most $1.38\times10^{-11}$ Ha over 24 comparisons, at the default PCG stop; bar $10^{-10}$ Ha | `crates/ferric-mp2/tests/validation_lmp2_amplitude.rs`, `eps_zero_matches_canonical_ri_mp2` in `crates/ferric-mp2/tests/lmp2_amplitude.rs` |
-| finite $\varepsilon$ on n-butane / cc-pVDZ, all electrons | PySCF `DFMP2` (canonical) | recovers 99.996%, 99.66%, 92.8% of the DF-MP2 correlation energy in core (λ-Boys, λ = 10, Fock screen κ = 1, smooth cutoff) at $\varepsilon = 10^{-5}$, $10^{-4}$, $10^{-3}$; 99.999%, 99.89%, 96.6% with the sharp mask; the in-core error is one-sided and has no tolerance | same |
+| finite $\varepsilon$ on n-butane / cc-pVDZ, all electrons | PySCF `DFMP2` (canonical) | recovers 99.9995%, 99.93%, 97.4% of the DF-MP2 correlation energy in core (λ-Boys, λ = 10, Fock screen κ = 1, smooth cutoff) at $\varepsilon = 10^{-5}$, $10^{-4}$, $10^{-3}$; 99.999%, 99.89%, 96.6% with the sharp mask; the in-core error is one-sided and has no tolerance | same |
 
 <!-- figures: site/src/reference/validation.md "Local RI-MP2 (`rimp2` with `[local] scheme = \"amplitude-threshold\"`)" -->
 

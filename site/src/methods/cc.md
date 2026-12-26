@@ -373,9 +373,10 @@ for the RI error; it is for small systems only.
 **Local LinLCCD.** With `[local] scheme = "amplitude-threshold"` and `eps`
 (`examples/water-linlccd-local.toml`; Python
 `run_linlccd(..., local="amplitude-threshold", eps=1e-4)`) the same variant
-is solved in the Boys-localized basis with pair amplitudes at or below `eps`
+is solved in the Boys-localized basis with the pair amplitudes of small integrals
 dropped (see [Exact and local correlation](./index.md#exact-and-local-correlation)).
-The cutoff is smooth up to `switch_ratio * eps` (default 2; 1 is a sharp mask).
+Those from `eps` on count in full, and the cutoff is smooth down to
+`eps / switch_ratio` (default 2; 1 is a sharp mask at `eps`).
 An amplitude whose integral is small stays if its Fock-dressed integral exceeds
 `eps` (`fock_screen`, default `true`), and the occupied orbitals are λ-Boys orbitals
 (`lambda_boys`, default 10), both as in [local MP2](./mp2.md).

@@ -4119,7 +4119,7 @@ fn assemble_gated(
         dfbs,
         op,
         spaces,
-        cut.eps,
+        cut.floor(),
         pair_gate_cal,
         dcfg,
         gate,
@@ -4835,7 +4835,7 @@ fn fit_pair_slots(
         gate,
         fock_screen,
     } = input;
-    let eps = cut.eps;
+    let eps = cut.floor();
     let (no, nv) = (spaces.no, spaces.nv);
     let fo: Vec<f64> = (0..no).map(|i| spaces.f_oo[(i, i)]).collect();
     let fv: Vec<f64> = (0..nv).map(|a| spaces.f_vv[(a, a)]).collect();

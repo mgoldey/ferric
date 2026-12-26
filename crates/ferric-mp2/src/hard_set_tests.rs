@@ -243,9 +243,9 @@ fn shared_and_alone(run: &Run) -> [VvHv; 2] {
     [shared, alone]
 }
 
-/// The window of the two tests below. It holds elements of the degenerate pairs at
-/// both thresholds; the default window does not at ε = 1e-4, and the control
-/// would show nothing.
+/// The width of the window of the two tests below, from `x` to `WIDE · x`. It holds
+/// elements of the degenerate pairs at both `x`; the default width does not at
+/// `x` = 1e-4, and the control would show nothing.
 const WIDE: f64 = 3.0;
 
 /// With the threefold axis the Fock block of nitrogen has degenerate pairs, and
@@ -255,7 +255,7 @@ const WIDE: f64 = 3.0;
 fn a_degenerate_pair_does_not_open_the_truncated_energy() {
     let mol = ammonia([1.0; 3]);
     let runs = [0.0, 0.31, 0.93, 1.55].map(|x| Run::new(turned(&mol, x), "cc-pvdz", "cc-pvdz-ri"));
-    for (eps, open) in [(1e-3, 1e-5), (1e-4, 1e-7)] {
+    for (eps, open) in [(WIDE * 1e-3, 1e-5), (WIDE * 1e-4, 1e-7)] {
         let e = runs
             .each_ref()
             .map(|r| shared_and_alone(r).map(|v| r.energy_at(&v, eps, WIDE).0));
@@ -278,7 +278,7 @@ fn the_truncated_energy_does_not_step_where_a_degeneracy_is_lifted() {
     for k in 0..21 {
         let r = 0.98 + 0.002 * f64::from(k);
         let run = Run::new(ammonia([r, 1.0005, 1.0]), "cc-pvdz", "cc-pvdz-ri");
-        let [s, a] = shared_and_alone(&run).map(|v| run.energy_at(&v, 1e-3, WIDE).0);
+        let [s, a] = shared_and_alone(&run).map(|v| run.energy_at(&v, WIDE * 1e-3, WIDE).0);
         shared.push(s);
         alone.push(a);
     }
@@ -286,23 +286,27 @@ fn the_truncated_energy_does_not_step_where_a_degeneracy_is_lifted() {
 }
 
 /// What is left on that path is a curve and no step: the largest fourth
-/// difference falls with the fourth power of the spacing.
+/// difference falls with the fourth power of the spacing. A step gives a factor
+/// near 1 for half the spacing, a jump in the third derivative 8, a curve 16. The
+/// amplitudes that fade on this path do so within a few thousandths of an
+/// Angstrom, so 2 mÅ is too coarse to tell (8.3 down to 1 mÅ, then 14.6 and
+/// 15.9; 2026-12-26). The rounding noise is 8e-13 Ha, below the last difference.
 #[test]
 fn the_rest_on_that_path_is_curvature() {
-    let largest = |h: f64| {
-        let points = (0.03 / h).round() as i32;
-        let e: Vec<f64> = (0..=points)
-            .map(|k| {
-                let r = 0.985 + h * f64::from(k);
-                let run = Run::new(ammonia([r, 1.0005, 1.0]), "cc-pvdz", "cc-pvdz-ri");
-                run.energy(&run.virtuals(HardSet::AtomComplement).0, 1e-3).0
-            })
-            .collect();
-        ferric_testkit::scan::fourth_difference(&e)
-    };
-    let d = [2e-3, 1e-3, 5e-4].map(largest);
-    let [a, b, c] = d;
-    println!("NH3 past C3v, largest fourth difference at 2, 1, 0.5 mA: {a:.2e} {b:.2e} {c:.2e} Ha");
+    let e: Vec<f64> = (0..=120)
+        .map(|k| {
+            let r = 0.985 + 2.5e-4 * f64::from(k);
+            let run = Run::new(ammonia([r, 1.0005, 1.0]), "cc-pvdz", "cc-pvdz-ri");
+            run.energy(&run.virtuals(HardSet::AtomComplement).0, 1e-3).0
+        })
+        .collect();
+    let [a, b, c] = [4, 2, 1].map(|s| {
+        let coarse: Vec<f64> = e.iter().copied().step_by(s).collect();
+        ferric_testkit::scan::fourth_difference(&coarse)
+    });
+    println!(
+        "NH3 past C3v, largest fourth difference at 1, 0.5, 0.25 mA: {a:.2e} {b:.2e} {c:.2e} Ha"
+    );
     assert!(a > 10.0 * b && b > 10.0 * c, "{a:e} {b:e} {c:e}");
 }
 

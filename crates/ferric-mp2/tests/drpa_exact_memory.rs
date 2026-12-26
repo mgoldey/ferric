@@ -249,7 +249,7 @@ fn the_least_charge_counts_the_shifts_and_never_exceeds_the_planned_solve() {
             .unwrap()
             .0
     };
-    let water = smooth(&water_631g(), 1e-3);
+    let water = smooth(&water_631g(), 2e-3);
     assert!(water.shift_bytes() > 0);
     // 7 working sets and B with its weights
     let gathered = 8 * set_bytes(&water) + water.shift_bytes();
@@ -257,7 +257,7 @@ fn the_least_charge_counts_the_shifts_and_never_exceeds_the_planned_solve() {
     assert!(gathered < riccati_solve_bytes(&water, None));
 
     let h2 = system("h2.xyz", "cc-pvtz", "cc-pvtz-rifit");
-    let capped = [1e-2, 3e-3, 1e-3, 3e-4, 1e-4].map(|eps| {
+    let capped = [2e-2, 6e-3, 2e-3, 6e-4, 2e-4].map(|eps| {
         let rg = smooth(&h2, eps);
         let gathered = 8 * set_bytes(&rg) + rg.shift_bytes();
         let planned = riccati_solve_bytes(&rg, None);
@@ -268,7 +268,7 @@ fn the_least_charge_counts_the_shifts_and_never_exceeds_the_planned_solve() {
     assert!(capped.contains(&true), "no case reaches the cap");
     // such a solve runs, and counts all it holds back in
     let cfg = AmplitudeDrpaConfig {
-        eps: 1e-2,
+        eps: 2e-2,
         ..Default::default()
     };
     let run = || {

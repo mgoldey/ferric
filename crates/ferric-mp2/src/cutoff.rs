@@ -2,7 +2,7 @@
 //!
 //! A sharp mask keeps an element `(i, j, a, b)` or drops it, so the energy
 //! jumps where an integral crosses ε as the atoms move. Here an element has a
-//! weight `w` that falls smoothly from 1 at `ratio · ε` to 0 at ε
+//! weight `w` that falls smoothly from 1 at ε to 0 at `ε / ratio`
 //! ([`Cutoff::weight`]), and the amplitude equations carry it as a level shift
 //! on the diagonal,
 //!
@@ -44,9 +44,10 @@ pub fn check_switch_ratio(what: &str, ratio: f64) -> Result<(), String> {
 /// mask at that threshold.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cutoff {
-    /// ε: an element whose gates are all `≤ eps` is dropped. 0 keeps all.
+    /// ε: an element with a gate `≥ eps` is whole. 0 keeps all.
     pub eps: f64,
-    /// Elements are whole from `ratio · eps` on. 1 is the sharp mask.
+    /// An element whose gates are all `≤ eps / ratio` ([`Self::floor`]) is
+    /// dropped. 1 is the sharp mask.
     pub ratio: f64,
 }
 
@@ -70,6 +71,15 @@ impl Cutoff {
         self.eps > 0.0 && self.ratio > 1.0
     }
 
+    /// `eps / ratio`: elements at or below it are dropped. Whatever finds, skips or
+    /// fits elements, and whatever must stay small beside the truncation error
+    /// (the auxiliary tail, the dRPA stop, the certificate's near set), is
+    /// measured against this and not against `eps`. Equal to `eps` for a sharp
+    /// mask.
+    pub fn floor(&self) -> f64 {
+        self.eps / self.ratio
+    }
+
     /// Finite `eps ≥ 0` and a finite `ratio ≥ 1`. `who` names the method.
     pub fn validate(&self, who: &str) -> Result<(), FerricError> {
         crate::lmp2_amplitude::check_eps(&format!("{who}: eps"), self.eps)
@@ -77,13 +87,27 @@ impl Cutoff {
             .map_err(FerricError::General)
     }
 
-    /// `s(ln(g/eps) / ln(ratio))` for a smooth cutoff, `g` the root mean square
-    /// of an element `x` and its virtual swap `y`, `s` the smoothstep
-    /// `u³(10 − 15u + 6u²)` on `[0, 1]`: 0 where `g ≤ eps`, 1 where
-    /// `g ≥ ratio · eps`, two continuous derivatives.
+    /// The weight of an element `x` whose virtual swap is `y`: 1 where either is
+    /// `≥ eps` in size, 0 where both are `≤ eps / ratio`, and the smoothstep
+    /// `u³(10 − 15u + 6u²)` between, with two continuous derivatives. So every
+    /// element the sharp mask at `eps` keeps is whole.
+    ///
+    /// `u` is linear in the logarithm of the power mean `m = [(|x|ᵖ + |y|ᵖ)/2]^(1/p)`,
+    /// a larger-of-two without a kink: `max/2^(1/p) ≤ m ≤ max`. It runs from
+    /// `m = eps / ratio` to `m = eps / 2^(1/p)`. `p` is 8, and grows for a ratio
+    /// below 2 so that the correction stays an eighth of the window.
     pub fn weight(&self, x: f64, y: f64) -> f64 {
-        let g = (0.5 * (x * x + y * y)).sqrt();
-        smoothstep((g / self.eps).ln() / self.ratio.ln())
+        let (x, y) = (x.abs(), y.abs());
+        let larger = x.max(y);
+        if larger <= self.floor() {
+            return 0.0;
+        }
+        let width = self.ratio.ln();
+        let p = 8.0 * (std::f64::consts::LN_2 / width).max(1.0);
+        let below_larger = (0.5 * (1.0 + (x.min(y) / larger).powf(p))).ln() / p;
+        let u =
+            ((larger / self.floor()).ln() + below_larger) / (width - std::f64::consts::LN_2 / p);
+        smoothstep(u)
     }
 
     /// The weights of a square block under several gates, `1 − Π_k (1 − w_k)`:
@@ -115,4 +139,54 @@ pub(crate) fn level_shift(w: &Array2<f64>, d: &Denominators) -> LevelShift {
         .filter(|(_, &w)| w > WEIGHT_FLOOR && w < 1.0)
         .map(|((r, c), &w)| (index(r, c), d.at(r, c) * ((1.0 - w) * (1.0 + w) / (w * w))))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every element the sharp mask at ε keeps is whole, and none is left at
+    /// `ε / ratio`, whichever of the two integrals is the large one.
+    #[test]
+    fn the_window_lies_below_eps() {
+        for ratio in [1.0001, 1.05, 1.5, 2.0, 3.0, 20.0] {
+            let cut = Cutoff { eps: 1e-4, ratio };
+            for share in [0.0, 1e-30, 0.3, 0.999, 1.0] {
+                for (x, y) in [(1.0, share), (-share, 1.0)] {
+                    let at = |g: f64| cut.weight(g * x, g * y);
+                    assert_eq!(at(1e-4), 1.0, "{ratio} {share}");
+                    assert_eq!(at(1.0), 1.0);
+                    assert_eq!(at(1e-4 / ratio), 0.0, "{ratio} {share}");
+                    let inside = at(1e-4 * ratio.powf(-0.5));
+                    assert!(inside > 0.0 && inside < 1.0, "{ratio} {share} {inside}");
+                }
+            }
+            assert_eq!(cut.weight(0.0, 0.0), 0.0);
+        }
+    }
+
+    /// The weight has no kink where the two integrals are equal in size, nor at
+    /// the ends of the window: third differences fall with the step.
+    #[test]
+    fn the_weight_is_smooth_in_both_integrals() {
+        let cut = Cutoff {
+            eps: 1.0,
+            ratio: SWITCH_RATIO_DEFAULT,
+        };
+        let largest = |h: f64| {
+            let jump = |f: &dyn Fn(f64) -> f64| {
+                let n = (1.0 / h) as usize;
+                (0..n)
+                    .map(|k| {
+                        let e = [0, 1, 2, 3].map(|m| f(0.2 + h * (k + m) as f64));
+                        (e[3] - 3.0 * e[2] + 3.0 * e[1] - e[0]).abs()
+                    })
+                    .fold(0.0, f64::max)
+            };
+            let y = 0.7;
+            jump(&|x| cut.weight(x, y)).max(jump(&|x| cut.weight(x, 0.0)))
+        };
+        let (a, b) = (largest(1e-2), largest(1e-3));
+        assert!(b < 2e-3 * a, "{a:e} {b:e}");
+    }
 }

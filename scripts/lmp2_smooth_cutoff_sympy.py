@@ -9,13 +9,20 @@ swaps a<->b, W = 2 - S, J[i,j,a,b] = (ia|jb), and t = -A^-1 J. A weight w in
 [0, 1] per element, equal for ab and ba, gives the level shift
 C = D (1/w^2 - 1) on the elements with w > 0; those with w = 0 are dropped.
 
+The weight of an element with integrals x and y (its swap), threshold eps and
+switch ratio rho: with m = ((|x|^p + |y|^p)/2)^(1/p), w = s(u),
+u = ln(rho m/eps) / (ln rho - ln 2/p), p = 8 max(1, ln 2/ln rho).
+
 Checks (each prints "FAIL [<name>]" when it fails; exit status nonzero):
+  0  [weight-window] w = 1 where max(|x|, |y|) >= eps and w = 0 where it is
+                     <= eps/rho, for ratios 1.01 to 20; and the second derivative
+                     of w along a line through |x| = |y| has no jump there.
   1  [shift-form]    sympy, one element and its neighbour: with t = w y,
                      (w A w + (1 - w^2) D) y = -w J is (A + C) t = -J.
   2  [shift-limit]   sympy: as w -> 0 the amplitude -J/(D + C) of one element
                      is -w^2 J/D, and its energy w^2 times the full one.
   3  [upper-bound]   numpy, 3 occupied, 4 virtuals, generic Fock and integrals:
-                     E* <= E_sharp(w > 0) <= E_w <= E_sharp(w = 1) <= 0.
+                     E* <= E_sharp(w > 0) <= E_w <= E_sharp(max >= eps) <= 0.
   4  [certificate]   E_w - E* = sigma + <W r, A^-1 r>, sigma = <W t, C t> >= 0,
                      with the UNSHIFTED residual r = J + A t; and
                      r = -C t on the kept elements.
@@ -46,6 +53,8 @@ Independent routes: dense linear algebra on the flattened operator (3-5), limits
 and identities in symbols (1, 2, 6, 9), a fixed-point solve compared across the threshold (7).
 
 Mutations (each turns the named check red):
+  - the root mean square (p = 2) with u = ln(rho m/eps)/ln rho [weight-window]
+  - the larger of |x|, |y| in the place of m                  [weight-window]
   - the shift is D (1/w - 1)                                  [shift-form]
   - sigma is left out of the certificate                      [certificate]
   - sigma is counted twice in the lower bound                 [line-search]
@@ -76,6 +85,31 @@ def s(u):
     u = np.clip(u, 0.0, 1.0)
     return u**3 * (10 - 15 * u + 6 * u**2)
 
+
+# ---------------------------------------------------------------- 0
+def weight(x, y, eps, rho):
+    x, y = np.abs(x), np.abs(y)
+    p = 8 * max(1.0, np.log(2) / np.log(rho))
+    big = np.maximum(np.maximum(x, y), 1e-300)
+    ln_m = np.log(big) + np.log(0.5 * (1 + (np.minimum(x, y) / big) ** p)) / p
+    return s((ln_m - np.log(eps / rho)) / (np.log(rho) - np.log(2) / p))
+
+
+share = np.linspace(0, 1, 101)
+window = all(
+    np.all(weight(g, g * share, 1.0, rho) == 1)
+    and np.all(weight(share / (g * rho), 1 / (g * rho), 1.0, rho) == 0)
+    for rho in (1.01, 1.5, 2.0, 3.0, 20.0)
+    for g in (1 + 1e-9, 1.7)
+)
+H = 1e-3
+line = weight(0.7 + H * np.arange(-3, 4), 0.7, 1.0, 2.0)
+bend = np.diff(line, 2) / H**2
+check(
+    "weight-window",
+    window and np.abs(np.diff(bend)).max() < 0.02 * np.abs(bend).max(),
+    f"second derivative at |x| = |y|: {bend.min():.2f} to {bend.max():.2f}",
+)
 
 # ---------------------------------------------------------------- 1, 2
 w, w2, d, d2, h, j, j2, t, t2 = sp.symbols("w w2 d d2 h j j2 t t2", positive=True)
@@ -144,13 +178,14 @@ def solve(weight):
     return t.reshape(J.shape), c.reshape(J.shape)
 
 
-eps = np.quantile(G, 0.35)
-WT = s(np.log(G / eps) / np.log(3.0))
+LARGER = np.maximum(np.abs(J), np.abs(swap(J)))
+eps = 3 * np.quantile(LARGER, 0.35)
+WT = weight(J, swap(J), eps, 3.0)
 assert 0.2 < np.mean(WT == 0) < 0.5 and 0.2 < np.mean((WT > 0) & (WT < 1))
 
 t_full, _ = solve(np.ones_like(J))
 t_sharp, _ = solve((WT > 0).astype(float))
-t_core, _ = solve((WT == 1).astype(float))
+t_core, _ = solve((LARGER >= eps).astype(float))
 t_w, c_w = solve(WT)
 e_full, e_sharp, e_w, e_core = (wdot(x, J) for x in (t_full, t_sharp, t_w, t_core))
 check(

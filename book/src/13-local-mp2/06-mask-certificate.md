@@ -239,7 +239,8 @@ all of it.
 
 Split $R_D = J_D + H_D$, with $H = \mathcal A t$ the Fock product of the
 kept amplitudes. $H$ is cheap: the code forms it once per pair. Define the
-near set from $H$ with a threshold $\tau$ ($= \varepsilon$ by default),
+near set from $H$ with a threshold $\tau$ (by default $\varepsilon$, and with the
+smooth cutoff its lower edge $\varepsilon/\rho$),
 
 $$ N = \{ e \in D : \lvert H_e\rvert > \tau \ \text{or}\ \lvert H_{\mathcal S e}\rvert > \tau \}, \qquad F = D \setminus N . $$
 
@@ -505,8 +506,8 @@ the computed one.
 
 ## With the smooth cutoff {#lmp2-mask-certificate-smooth}
 
-The derivation above is for the sharp mask. By default the elements near
-$\varepsilon$ carry a level shift (section @sec:lmp2-smooth-cutoff), and the
+The derivation above is for the sharp mask. By default the elements between
+$\varepsilon/2$ and $\varepsilon$ carry a level shift (section @sec:lmp2-smooth-cutoff), and the
 reported energy contains the energy $\sigma$ of that shift. (@eq:smooth-cutoff-certificate)
 adds $\sigma$ to both bounds and to the estimate. The output lists it as
 `shift_energy`. It is 0 for `switch_ratio = 1`.

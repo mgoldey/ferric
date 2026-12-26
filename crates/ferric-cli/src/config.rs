@@ -1787,7 +1787,7 @@ pub struct LocalCfg {
     /// interval on the amplitude-mask error for the integrals solved.
     /// Default false; an error with `integral_direct = true`.
     pub mask_certificate: Option<bool>,
-    /// Every local kind: integrals between `eps` and `switch_ratio * eps` are
+    /// Every local kind: integrals between `eps` and `eps / switch_ratio` are
     /// weighted smoothly between 0 and 1 (`ferric_mp2::cutoff`). Finite and
     /// >= 1; 1 is the sharp mask. Default
     /// `ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT`.
