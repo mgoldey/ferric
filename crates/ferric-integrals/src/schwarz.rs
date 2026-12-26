@@ -393,6 +393,12 @@ pub fn schwarz(op: Operator, prep: &PreparedBasis) -> Result<Array2<f64>, Ferric
     pair_table(op, prep, BoundFlavor::Schwarz)
 }
 
+/// The table of [`BoundFlavor::Trace`], for the operators of [`schwarz`].
+fn trace_table(op: Operator, prep: &PreparedBasis) -> Result<Array2<f64>, FerricError> {
+    check_operator_supported(op, prep)?;
+    pair_table(op, prep, BoundFlavor::Trace)
+}
+
 /// The shell-pair factor table of `flavor` (no operator gate: [`schwarz`]
 /// applies it for [`BoundFlavor::Schwarz`]). See [`schwarz`] for the parallel
 /// layout; every `(i, j)` is written once, so the table is bit-identical to
@@ -582,10 +588,7 @@ impl ShellBounds {
     ) -> Result<Self, FerricError> {
         let q = match flavor {
             BoundFlavor::Schwarz => schwarz(op, prep)?,
-            BoundFlavor::Trace => {
-                check_operator_supported(op, prep)?;
-                pair_table(op, prep, flavor)?
-            }
+            BoundFlavor::Trace => trace_table(op, prep)?,
             BoundFlavor::Tight => pair_table(op, prep, flavor)?,
         };
         Ok(Self::from_table(q))
