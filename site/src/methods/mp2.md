@@ -395,6 +395,9 @@ short-range and exchange energy, because its long-range energy is missing from
 both terms and the dRPA is not truncated. The cutoff is smooth, so an amplitude
 that leaves the kept set makes no step in the energy. `eps = 0` is the exact
 `delta-lr` energy.
+The localized virtual orbitals are chosen by a ranking at each geometry. Where two
+candidates change places along a path, a run with `eps > 0` can still make a small
+step; it shrinks with `eps` and is absent at `eps = 0`.
 Closed shell only, erf or terf. The error has no sign, and a finite `eps` is
 ungraded on the certificate.
 
