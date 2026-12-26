@@ -48,6 +48,7 @@
 
 use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_scf::PreparedAux;
+use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, Array3, ArrayView2, Axis, CowArray, Ix2, ShapeBuilder};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1757,6 +1758,26 @@ fn col_positions(cols: &[usize], cij: &[usize], off: usize) -> Vec<usize> {
         .collect()
 }
 
+/// Fit functions of one panel of copied columns in [`GroupWs::gram`]. Fixed, so
+/// that the integrals have the same bits at any budget.
+const SELECT_ROWS: usize = 256;
+
+/// Whether the ascending positions `at` follow each other.
+fn is_run(at: &[usize]) -> bool {
+    match (at.first(), at.last()) {
+        (Some(&p0), Some(&p1)) => p1 + 1 - p0 == at.len(),
+        _ => true,
+    }
+}
+
+/// The columns `at` of `w`: a view of a contiguous run, else a copy.
+fn select_cols<'a>(w: ArrayView2<'a, f64>, at: &[usize]) -> CowArray<'a, f64, Ix2> {
+    match (is_run(at), at.first()) {
+        (true, Some(&p0)) => CowArray::from(w.slice_move(s![.., p0..p0 + at.len()])),
+        _ => CowArray::from(w.select(Axis(1), at)),
+    }
+}
+
 /// Where one whitened occupied of a group lives.
 enum WSrc {
     /// Columns `off..off + |cols|` of [`GroupWs::solved`].
@@ -1786,13 +1807,38 @@ impl GroupWs {
             WSrc::Solved(off) => (&self.solved, *off),
             WSrc::Reused(w) => (w, 0),
         };
-        let pos = col_positions(cols, cij, off);
-        match (pos.first(), pos.last()) {
-            (Some(&p0), Some(&p1)) if p1 + 1 - p0 == pos.len() => {
-                CowArray::from(w.slice(s![.., p0..=p1]))
+        select_cols(w.view(), &col_positions(cols, cij, off))
+    }
+
+    /// `W_iᵀ W_j` over `cij`. Where the columns of one of them are not a
+    /// contiguous run, they are copied for [`SELECT_ROWS`] fit functions at a
+    /// time. Adds the seconds of the copies and of the products to `t`.
+    fn gram(&self, (i, j): (usize, usize), cij: &[usize], t: &mut [f64]) -> Array2<f64> {
+        let mut clock = Instant::now();
+        let columns = |k: usize| {
+            let (cols, src) = &self.at[&k];
+            match src {
+                WSrc::Solved(off) => (self.solved.view(), col_positions(cols, cij, *off)),
+                WSrc::Reused(w) => (w.view(), col_positions(cols, cij, 0)),
             }
-            _ => CowArray::from(w.select(Axis(1), &pos)),
+        };
+        let (wi, wj) = (columns(i), (i != j).then(|| columns(j)));
+        let both = std::iter::once(&wi).chain(&wj);
+        let copies = both.filter(|(_, at)| !is_run(at)).count();
+        let d = wi.0.nrows();
+        let height = if copies == 0 { d } else { SELECT_ROWS };
+        let mut g = Array2::zeros((cij.len(), cij.len()));
+        for r0 in (0..d).step_by(height.max(1)) {
+            let rows = s![r0..d.min(r0 + height), ..];
+            let a = select_cols(wi.0.slice(rows), &wi.1);
+            let b = wj.as_ref().map(|(w, at)| select_cols(w.slice(rows), at));
+            t[0] += lap(&mut clock);
+            let b = b.as_ref().unwrap_or(&a);
+            let beta = if r0 == 0 { 0.0 } else { 1.0 };
+            general_mat_mul(1.0, &a.t(), b, beta, &mut g);
+            t[1] += lap(&mut clock);
         }
+        g
     }
 
     /// Bytes held: the solved matrix and every reused `W_k`.
@@ -2038,12 +2084,8 @@ fn fit_group_pairs(
             out_group.push((px, Vec::new()));
             continue;
         }
+        let g = ws.gram((i, j), cij, &mut counts.t_pair_split);
         let mut split = Instant::now();
-        let w_i = ws.select(i, cij);
-        let w_j = (i != j).then(|| ws.select(j, cij));
-        counts.t_pair_split[0] += lap(&mut split);
-        let g = w_i.t().dot(w_j.as_ref().unwrap_or(&w_i));
-        counts.t_pair_split[1] += lap(&mut split);
         if let Some(audit) = ctx.audit {
             record_audit(ctx, audit, px, &g, cij);
         }
@@ -4639,8 +4681,8 @@ fn pair_candidates(
 /// whitening has no transient: every `A_k` is gathered straight into its
 /// column range of one column-major right-hand side, which the triangular
 /// solve overwrites with the `W_k` ([`whiten_group_occupieds`]). On top of
-/// that, the pair fits' transient: the widest pair's two column selections,
-/// `J_ij` and its transpose (`2·d·n + 2·n²`), and with the Fock-propagated
+/// that, the pair fits' transient: one panel of the widest pair's two column
+/// selections and `J_ij` (`2·min(d, `[`SELECT_ROWS`]`)·n + n²`), and with the Fock-propagated
 /// screen on
 ///   (`screen_on`) the gate scratch of
 ///   [`crate::ragged::pair_blocks_screened`] (`F'`, `t⁰`, `F't⁰`, the `t⁰F'`
@@ -4671,7 +4713,7 @@ fn group_scratch_bound(
     } else {
         0
     };
-    let fits = 2 * d * n_max + 2 * n_max * n_max + screen;
+    let fits = 2 * d.min(SELECT_ROWS) * n_max + n_max * n_max + screen;
     // fitted from a parent ([`factor_reuse`]): the gathered V columns, `Y`
     // and the Schur complement (≤ 2·d² together), the assembled factor kept
     // for children (d²), and the top and bottom right-hand sides beside
@@ -7181,6 +7223,36 @@ mod inverse_oracle {
 #[cfg(test)]
 mod stage_c_tests {
     use super::*;
+
+    /// The products over panels of fit functions add up to `W_iᵀ W_j`, for
+    /// runs of columns, scattered ones, and more functions than one panel.
+    #[test]
+    fn gram_is_the_product_of_the_selected_columns() {
+        for d in [7, SELECT_ROWS, 2 * SELECT_ROWS + 5] {
+            let of =
+                |s: f64| Array2::from_shape_fn((d, 9).f(), |(r, c)| ((r * 9 + c) as f64 * s).sin());
+            let (solved, reused) = (of(0.37), of(0.61));
+            let cols: Vec<usize> = (0..9).map(|c| 2 * c).collect();
+            let ws = GroupWs {
+                solved: solved.clone(),
+                at: HashMap::from([
+                    (0, (cols.clone(), WSrc::Solved(0))),
+                    (1, (cols.clone(), WSrc::Reused(reused.clone()))),
+                ]),
+            };
+            for pos in [vec![2, 3, 4], vec![0, 3, 4, 8]] {
+                let cij: Vec<usize> = pos.iter().map(|&p| cols[p]).collect();
+                for (j, wj) in [(0, &solved), (1, &reused)] {
+                    let g = ws.gram((0, j), &cij, &mut [0.0; 2]);
+                    for ((a, b), g) in g.indexed_iter() {
+                        let want = solved.column(pos[a]).dot(&wj.column(pos[b]));
+                        assert!((g - want).abs() < 1e-11, "d {d}, j {j}: {g} vs {want}");
+                    }
+                }
+            }
+        }
+    }
+
     use crate::lmp2_amplitude::localized_spaces;
     use crate::lmp2_amplitude::{checked_vvhv, solve_and_count};
     use ferric_core::parallel::ParallelContext;
