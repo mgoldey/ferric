@@ -1130,10 +1130,6 @@ impl PyPdepRpaResult {
     }
 }
 
-/// `local_matched_eps`: the local second order of `ferric_rpa::rs_mp2_rpa_matched`
-/// (Hartree, 0 keeps everything); off unless given. `local_switch_ratio` is the
-/// width of its smooth cutoff.
-///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
