@@ -60,6 +60,13 @@ pub fn polynomial_residual(y: &[f64], degree: usize) -> f64 {
     rest.iter().fold(0.0, |m, r| m.max(r.abs()))
 }
 
+/// The largest fourth difference of `y`, sampled at even steps `h`. For a smooth
+/// `y` it falls 16-fold when `h` is halved, for one with a step not at all.
+pub fn fourth_difference(y: &[f64]) -> f64 {
+    let d = |w: &[f64]| (w[0] - 4.0 * w[1] + 6.0 * w[2] - 4.0 * w[3] + w[4]).abs();
+    y.windows(5).map(d).fold(0.0, f64::max)
+}
+
 /// Asserts that a `smooth` energy scan follows a quartic at least 100 times
 /// closer than the `sharp` one, which must step or the scan shows nothing.
 /// Prints both residuals. `floor` is the noise of one energy: a sharp residual

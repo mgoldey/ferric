@@ -273,3 +273,24 @@ fn the_truncated_energy_does_not_step_where_a_degeneracy_is_lifted() {
     }
     ferric_testkit::scan::assert_smooth("NH3 past C3v", &shared, &alone, 1e-9);
 }
+
+/// What is left on that path is a curve and no step: the largest fourth
+/// difference falls with the fourth power of the spacing.
+#[test]
+fn the_rest_on_that_path_is_curvature() {
+    let largest = |h: f64| {
+        let points = (0.03 / h).round() as i32;
+        let e: Vec<f64> = (0..=points)
+            .map(|k| {
+                let r = 0.985 + h * f64::from(k);
+                let run = Run::new(ammonia([r, 1.0005, 1.0]), "cc-pvdz", "cc-pvdz-ri");
+                run.energy(&run.virtuals(HardSet::AtomComplement).0, 1e-3).0
+            })
+            .collect();
+        ferric_testkit::scan::fourth_difference(&e)
+    };
+    let d = [2e-3, 1e-3, 5e-4].map(largest);
+    let [a, b, c] = d;
+    println!("NH3 past C3v, largest fourth difference at 2, 1, 0.5 mA: {a:.2e} {b:.2e} {c:.2e} Ha");
+    assert!(a > 10.0 * b && b > 10.0 * c, "{a:e} {b:e} {c:e}");
+}
