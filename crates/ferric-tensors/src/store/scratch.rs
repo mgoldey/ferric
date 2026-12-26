@@ -86,18 +86,39 @@ pub fn disk_fits(needed: u64, free: u64) -> bool {
     needed.saturating_add(headroom_bytes(free)) <= free
 }
 
+/// What [`free_bytes`] answers in place of the disk.
+#[derive(Clone, Copy, PartialEq)]
+enum Assumed {
+    /// Room for everything ([`with_ample_disk`]).
+    Ample,
+    /// This many bytes ([`with_free_bytes`]).
+    Free(u64),
+}
+
 thread_local! {
-    /// Set inside [`with_ample_disk`].
-    static AMPLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ASSUMED: std::cell::Cell<Option<Assumed>> = const { std::cell::Cell::new(None) };
+}
+
+/// `run` with `assumed` in place of the disk, on this thread.
+fn assuming<R>(assumed: Assumed, run: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Assumed>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ASSUMED.set(self.0);
+        }
+    }
+    let _restore = Restore(ASSUMED.replace(Some(assumed)));
+    run()
 }
 
 /// Free bytes in `dir`, or `None` when it cannot be measured (and inside
 /// [`with_ample_disk`]).
 pub fn free_bytes(dir: &std::path::Path) -> Option<u64> {
-    if asks_only() {
-        return None;
+    match ASSUMED.get() {
+        Some(Assumed::Ample) => None,
+        Some(Assumed::Free(free)) => Some(free),
+        None => free_bytes_at(dir),
     }
-    free_bytes_at(dir)
 }
 
 /// What the planner `plan` answers if the scratch disk had room for every
@@ -105,19 +126,18 @@ pub fn free_bytes(dir: &std::path::Path) -> Option<u64> {
 /// disk from one that failed for want of memory. Nothing it decides may be run,
 /// so [`super::move_notice`] prints nothing in it.
 pub fn with_ample_disk<R>(plan: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            AMPLE.set(self.0);
-        }
-    }
-    let _restore = Restore(AMPLE.replace(true));
-    plan()
+    assuming(Assumed::Ample, plan)
+}
+
+/// `run` as if the scratch disk had `free` bytes, on this thread: how a test
+/// meets a full disk.
+pub fn with_free_bytes<R>(free: u64, run: impl FnOnce() -> R) -> R {
+    assuming(Assumed::Free(free), run)
 }
 
 /// Whether this thread is inside [`with_ample_disk`].
 pub(super) fn asks_only() -> bool {
-    AMPLE.get()
+    ASSUMED.get() == Some(Assumed::Ample)
 }
 
 /// Refuse a scratch write of `needed` bytes for `what` that the scratch directory
@@ -187,7 +207,8 @@ mod tests {
             with_ample_disk(|| ());
             assert_eq!(free_bytes(&dir), None);
         });
-        assert!(free_bytes(&dir).is_some());
+        with_free_bytes(7, || assert_eq!(free_bytes(&dir), Some(7)));
+        assert!(free_bytes(&dir).is_some_and(|free| free != 7));
     }
 
     /// Catches: a run told to raise a budget that would not keep the tensor in

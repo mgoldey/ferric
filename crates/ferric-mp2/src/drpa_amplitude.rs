@@ -725,33 +725,35 @@ impl RiccatiSize {
     /// Where the DIIS history of a solve goes: in memory when `budget_bytes` holds
     /// it beside the least of the solve, else on scratch disk if that has room;
     /// or as `[memory] storage` says. Follows from the shapes and the budget. A
-    /// move is printed.
+    /// move is printed. The flag says that neither has room: the history stays in
+    /// memory, over the budget.
     fn place_history(
         &self,
         diis: Option<usize>,
         budget_bytes: usize,
-    ) -> Result<Option<Tier>, FerricError> {
+    ) -> Result<(Option<Tier>, bool), FerricError> {
         let Some(s) = diis else {
-            return Ok(None);
+            return Ok((None, false));
         };
         let whole = self.history(diis, Tier::Memory);
         let room = || {
             let free = scratch::free_bytes(&scratch::scratch_dir());
             free.is_none_or(|free| scratch::disk_fits(whole as u64, free))
         };
-        Ok(Some(match local_storage_policy()? {
-            StoragePolicy::Memory => Tier::Memory,
-            StoragePolicy::Disk | StoragePolicy::Recompute => Tier::Disk,
+        let (tier, over) = match local_storage_policy()? {
+            StoragePolicy::Memory => (Tier::Memory, false),
+            StoragePolicy::Disk | StoragePolicy::Recompute => (Tier::Disk, false),
             StoragePolicy::Auto if self.least().saturating_add(whole) <= budget_bytes => {
-                Tier::Memory
+                (Tier::Memory, false)
             }
             StoragePolicy::Auto if room() => {
                 let want = VecHistory::want(DIIS_LABEL, s, self.elems, 2);
                 move_notice("local dRPA", &want, Tier::Disk);
-                Tier::Disk
+                (Tier::Disk, false)
             }
-            StoragePolicy::Auto => Tier::Memory,
-        }))
+            StoragePolicy::Auto => (Tier::Memory, true),
+        };
+        Ok((Some(tier), over))
     }
 }
 
@@ -1015,21 +1017,23 @@ fn riccati_masked_solve(
     // exists: the working sets, DIIS history, level shifts and, unless the ring
     // plan is smaller, B with its weights. A larger plan, at ε = 0 `no` times B,
     // is charged where it is built and left out if it does not fit. The DIIS
-    // history goes to scratch disk where memory does not hold it. Inert
-    // without an installed pool or a budget of the caller's.
+    // history goes to scratch disk where memory does not hold it. If the disk
+    // does not either, the solve goes on over the budget, with a warning and an
+    // entry in the record. Inert without an installed pool or a budget of the
+    // caller's.
     let size = RiccatiSize::of(rg);
     let plan_in_least = size.planned() < size.gathered();
     let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
     let beside = |b: usize| b.saturating_sub(rg.heap_bytes()).min(free);
     let budget = cfg.eri3_budget_bytes.map_or(free, beside);
-    let diis_tier = size.place_history(cfg.diis, budget)?;
+    let (diis_tier, over) = size.place_history(cfg.diis, budget)?;
     let history = size.history(cfg.diis, diis_tier.unwrap_or(Tier::Memory));
     let _solve_charge = ferric_mo::ov_store::charge_mo_side(
         &format!(
             "dRPA Riccati solve ({} pairs, {} amplitudes; working sets, DIIS history)",
             size.blocks, size.elems
         ),
-        size.least().saturating_add(history),
+        size.least().saturating_add(if over { 0 } else { history }),
     )
     .map_err(|e| match local_storage_policy() {
         Ok(StoragePolicy::Memory) if history > 0 => FerricError::MemoryExhausted(format!(
@@ -1040,6 +1044,16 @@ fn riccati_masked_solve(
         )),
         _ => e,
     })?;
+    let _history_charge = over.then(|| {
+        let label = format!(
+            "local dRPA with its {DIIS_LABEL} in memory, because {} has no room for its {:.3} GB,",
+            scratch::scratch_dir().display(),
+            history as f64 / 1e9
+        );
+        let need = size.least().saturating_add(history);
+        ferric_core::memory::choices::go_on_over_budget(&label, need, budget);
+        ferric_core::memory::pool::count_global(DIIS_LABEL, history)
+    });
     // The vectors hold one block per ordered pair: T is not symmetric at ε > 0.
     // B is, so it stays in the stored blocks and is read in either order.
     let pairs = rg.ordered();

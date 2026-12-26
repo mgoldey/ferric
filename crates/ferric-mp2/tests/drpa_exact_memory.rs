@@ -281,6 +281,55 @@ fn the_storage_key_places_the_diis_history() {
     assert!(msg.contains("[memory] storage = \"memory\""), "{msg}");
 }
 
+/// Where neither the budget nor the scratch disk holds the DIIS history, the run
+/// goes on in memory with the same bits, counts it, and the record says so, whether
+/// the pool or the caller's budget is short. The rest of the solve is still refused.
+#[test]
+fn a_full_scratch_disk_puts_the_diis_history_over_the_budget_and_says_so() {
+    use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
+    use ferric_tensors::store::scratch::with_free_bytes;
+    let _g = pool_lock();
+    clear_global();
+    let mut sys = OnBasis::new(1e-3);
+    let ample = 64 * riccati_solve_bytes(&sys.rg, Some(8));
+    let bare = riccati_least_bytes(&sys.rg, None);
+    let least = riccati_least_bytes(&sys.rg, Some(8));
+    let in_memory = with_storage_policy(StoragePolicy::Memory, || {
+        riccati_least_bytes(&sys.rg, Some(8))
+    });
+    let free = sys.run().unwrap();
+    // The result, the record of going over and the peak, on a full disk.
+    let run = |sys: &OnBasis, bytes: usize| {
+        let pool = MemoryPool::with_capacity_bytes(bytes);
+        install_global(pool.clone());
+        let r = with_free_bytes(0, || sys.run());
+        let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
+        assert_eq!(pool.outstanding_bytes(), 0, "a charge is left");
+        clear_global();
+        (r, said.and_then(|c| c.fitted), pool.peak_bytes())
+    };
+    let check = |sys: &OnBasis, bytes: usize, over: bool| {
+        let (r, said, peak) = run(sys, bytes);
+        let r = r.unwrap();
+        assert_eq!(r.diis_tier, Some(Tier::Memory));
+        assert_eq!(r.e_corr.to_bits(), free.e_corr.to_bits());
+        assert_eq!(said.is_some(), over, "{said:?}");
+        if let Some(said) = said {
+            assert!(said.contains("DIIS history"), "{said}");
+            assert!(said.contains("has no room"), "{said}");
+            assert!(peak >= in_memory, "the history is not counted");
+        }
+    };
+    check(&sys, ample, false);
+    check(&sys, least, true);
+    let (r, ..) = run(&sys, bare - 1);
+    let msg = r.unwrap_err().to_string();
+    assert!(msg.contains("dRPA Riccati solve"), "{msg}");
+    // An ample pool, and a budget of the caller's that is short.
+    sys.cfg.eri3_budget_bytes = Some(sys.rg.heap_bytes() + least);
+    check(&sys, ample, true);
+}
+
 /// The bytes of one amplitude set: a block for both orders of a pair.
 fn set_bytes(rg: &ferric_mp2::ragged::Ragged) -> usize {
     let blocks = rg.ordered_blocks(|pb| &pb.j_blk);

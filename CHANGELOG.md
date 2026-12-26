@@ -59,8 +59,13 @@ the files only.
 - **The DIIS history of the local dRPA can go to scratch disk.** It holds 16 copies of
   the amplitudes. Where the memory budget does not hold them, they are kept on disk
   and the energy has the same bits. The run prints it and results have it as
-  `diis_storage`. `[memory] storage = "memory"` forbids it: such a run is refused when
-  the copies do not fit, and the message names the key.
+  `diis_storage`. Where the disk has no room either, the history stays in memory and
+  the run goes on over the budget, with a warning in the output and in the certificate.
+  `[memory] storage = "memory"` forbids the disk: such a run is refused when the copies
+  do not fit, and the message names the key. One case needs more memory than before:
+  three waters 21 Bohr apart (6-31G) at `eps = 0` with `storage = "memory"` need 13.15 MB
+  instead of 8.80, by count, so a budget between the two is now refused. With the
+  default `storage = "auto"` they need less than before.
 - **The pair fits of `integral_direct` run in less memory.** Where the budget does
   not hold the whitened strips of a whole group of pairs, the strips of one pair
   are made at a time. The energy is the same to rounding, and there are more
