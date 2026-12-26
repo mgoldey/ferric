@@ -1863,6 +1863,7 @@ pub(crate) fn run_drpa(
         r.iterations,
         r.relres,
     );
+    let certificate = ferric_mp2::certificate::with_localization(certificate, &r.lambda_boys);
     d.bind(py).set_item("local", local_v)?;
     d.bind(py)
         .set_item("certificate", certificate_dict(py, &certificate)?)?;
@@ -1997,6 +1998,7 @@ pub(crate) fn run_drpa_scan(
             r.iterations,
             r.relres,
         );
+        let certificate = ferric_mp2::certificate::with_localization(certificate, &r.lambda_boys);
         d_ref.set_item("certificate", certificate_dict(py, &certificate)?)?;
         d_ref.set_item("wall_s", *wall_s)?;
         d_ref.set_item("prefix_wall_s", prefix_wall_s)?;
@@ -2169,6 +2171,7 @@ pub(crate) fn run_linlccd(
     let d = pyo3::types::PyDict::new(py);
     let mut local_cert = None;
     let mut cg_converged = true;
+    let mut lambda_boys = Default::default();
     let e_corr = match &model {
         None => {
             let e = exact(var)?;
@@ -2197,6 +2200,7 @@ pub(crate) fn run_linlccd(
             l.set_item("converged", r.cg_converged)?;
             local_cert = Some((eps, r.keep_fraction));
             cg_converged = r.cg_converged;
+            lambda_boys = r.lambda_boys;
             let e_ref = if m.reference { Some(exact(var)?) } else { None };
             l.set_item("e_corr_exact", e_ref)?;
             d.set_item("local", l)?;
@@ -2229,6 +2233,7 @@ pub(crate) fn run_linlccd(
         local_cert,
         cg_converged,
     );
+    let certificate = ferric_mp2::certificate::with_localization(certificate, &lambda_boys);
     d.set_item("certificate", certificate_dict(py, &certificate)?)?;
     Ok(d.into())
 }

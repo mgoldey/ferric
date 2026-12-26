@@ -4386,6 +4386,7 @@ fn run_rs_mp2_rpa(
                 fock_screen: m.fock_screen,
                 lambda_boys: m.lambda_boys,
                 cg_energy_target: m.cg_energy_target,
+                ..ferric_mp2::local_operators::LocalEps::new(m.eps[0])
             };
             let mut rs = ferric_rpa::rs_mp2_rpa_local::rs_mp2_lr_rpa_local_on(
                 &dfbs,
@@ -4538,6 +4539,9 @@ fn print_rs_mp2_rpa_block(
     let mut cert = ferric_rpa::certificate::rs_mp2_rpa_certificate(scf_cert, aux_name, rs_cfg);
     if let Some(eps) = r.local_eps {
         cert = ferric_rpa::certificate::with_rs_mp2_rpa_local(cert, eps);
+    }
+    if let Some(lb) = &r.lambda_boys {
+        cert = ferric_mp2::certificate::with_localization(cert, lb);
     }
     let cert = print_certificate(&cert);
     print_range_terms(r, [lr_name, sr_name]);
@@ -5381,11 +5385,11 @@ fn run_linlccd(
         ..Default::default()
     };
     let canonical = || linlccd_canonical(sys, result, dfbs, &cc_config, variant);
-    let (e_corr, local, cg_converged) = match &model {
+    let (e_corr, local, cg_converged, lambda_boys) = match &model {
         None => {
             let e = canonical()?;
             println!("{}", model_label(&method, None));
-            (e, None, true)
+            (e, None, true, Default::default())
         }
         Some(m) => local_linlccd(m, dfbs, result, &cc_config, variant, &method)?,
     };
@@ -5419,13 +5423,17 @@ fn run_linlccd(
     println!("  RHF energy = {:.10} Hartree", result.energy);
     println!("  LinLCCD corr = {e_corr:.10} Hartree");
     println!("  Total      = {:.10} Hartree", result.energy + e_corr);
-    let cert = print_certificate(&ferric_cc::certificate::linlccd_certificate(
+    let cert = ferric_cc::certificate::linlccd_certificate(
         scf_cert,
         aux_name,
         cc_config.frozen_core,
         variant,
         local.as_ref().map(|l| (l.eps, l.keep_fraction)),
         cg_converged,
+    );
+    let cert = print_certificate(&ferric_mp2::certificate::with_localization(
+        cert,
+        &lambda_boys,
     ));
     if let Some(rl) = ferric_scf::runlog::log() {
         rl.result(
@@ -5555,7 +5563,15 @@ fn local_linlccd(
     cc: &CcConfig,
     variant: ferric_cc::linlccd::LadderVariant,
     method: &str,
-) -> Result<(f64, Option<LocalPrint>, bool), CliError> {
+) -> Result<
+    (
+        f64,
+        Option<LocalPrint>,
+        bool,
+        ferric_mo::boys::LambdaBoysReport,
+    ),
+    CliError,
+> {
     use ferric_cc::linlccd_amplitude::{amplitude_linlccd_on, AmplitudeLinLccdConfig};
     let dfbs = dfbs.ok_or_else(|| {
         CliError::msg(
@@ -5596,7 +5612,7 @@ fn local_linlccd(
             r.cg_relres, r.cg_iterations
         );
     }
-    Ok((r.e_corr, Some(local), r.cg_converged))
+    Ok((r.e_corr, Some(local), r.cg_converged, r.lambda_boys))
 }
 
 /// The `[mp2] auxbasis` (default [`correlation_aux_name`]) name and
@@ -6040,7 +6056,7 @@ fn run_drpa(
                 r.relres, r.iterations
             );
         }
-        let cert = print_certificate(&ferric_mp2::certificate::drpa_certificate(
+        let cert = ferric_mp2::certificate::drpa_certificate(
             scf_cert,
             &aux_name,
             base.frozen_core,
@@ -6049,6 +6065,10 @@ fn run_drpa(
             r.converged,
             r.iterations,
             r.relres,
+        );
+        let cert = print_certificate(&ferric_mp2::certificate::with_localization(
+            cert,
+            &r.lambda_boys,
         ));
         if let Some(rl) = ferric_scf::runlog::log() {
             rl.result(

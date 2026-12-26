@@ -96,6 +96,9 @@ pub struct AmplitudeLinLccdConfig {
     /// ([`AmplitudeLmp2Config::lambda_boys`]) and with its default; 0 is plain
     /// Boys. No effect at ε = 0.
     pub lambda_boys: f64,
+    /// [`AmplitudeLmp2Config::lambda_boys_solver`]. A run that misses its
+    /// targets goes on with a warning ([`AmplitudeLmp2Config::family`]).
+    pub lambda_boys_solver: ferric_mo::boys::LambdaBoysSolver,
     /// Number of lowest occupied MOs excluded from the localized occupied
     /// space.
     pub frozen_core: usize,
@@ -129,7 +132,14 @@ impl AmplitudeLinLccdConfig {
     /// and the integral-direct path.
     fn assembly_config(&self) -> AmplitudeLmp2Config {
         AmplitudeLmp2Config::family(
-            (self.eps, self.fock_screen, self.lambda_boys),
+            (
+                self.eps,
+                self.fock_screen,
+                ferric_mo::boys::LambdaBoysSpec {
+                    lambda: self.lambda_boys,
+                    solver: self.lambda_boys_solver,
+                },
+            ),
             self.frozen_core,
             self.eri3_budget_bytes,
         )
@@ -143,6 +153,7 @@ impl Default for AmplitudeLinLccdConfig {
             switch_ratio: SWITCH_RATIO_DEFAULT,
             fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
             lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
+            lambda_boys_solver: ferric_mo::boys::LAMBDA_BOYS_SOLVER,
             frozen_core: 0,
             cg_rtol: 1e-11,
             cg_max_iter: 600,
@@ -169,6 +180,10 @@ pub struct AmplitudeLinLccdResult {
     pub cg_relres: f64,
     /// Always `true`: a solve that does not converge returns an error instead.
     pub cg_converged: bool,
+    /// What the occupied localization did; its
+    /// [`warning`](ferric_mo::boys::LambdaBoysReport::warning) belongs in the
+    /// certificate ([`ferric_mp2::certificate::with_localization`]).
+    pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
 }
 
 /// [`amplitude_linlccd`] on the system `aux` was prepared on (see [`PreparedAux`]):
@@ -394,6 +409,7 @@ pub fn amplitude_linlccd_with_virtuals(
         cg_iterations: it,
         cg_relres: relres,
         cg_converged: true,
+        lambda_boys: lb.lambda_boys,
     })
 }
 
@@ -569,6 +585,7 @@ pub fn amplitude_linlccd_direct_with_virtuals(
             cg_iterations: it,
             cg_relres: relres,
             cg_converged: true,
+            lambda_boys: spaces.lambda_boys,
         },
         dstats,
     ))

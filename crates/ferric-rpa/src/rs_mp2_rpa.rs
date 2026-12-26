@@ -302,6 +302,9 @@ pub struct RsMp2RpaResult {
     /// The amplitude threshold ε when the result is from the local route
     /// (`rs_mp2_rpa_local`), `None` for the RI scan.
     pub local_eps: Option<f64>,
+    /// What the occupied localization of the local route did, `None` for the RI
+    /// scan.
+    pub lambda_boys: Option<ferric_mo::boys::LambdaBoysReport>,
 }
 
 impl RsMp2RpaResult {
@@ -1525,6 +1528,7 @@ impl Rings {
             lr,
             sr,
             local_eps: None,
+            lambda_boys: None,
         }
     }
 }

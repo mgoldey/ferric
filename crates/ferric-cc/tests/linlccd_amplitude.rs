@@ -355,3 +355,50 @@ fn lambda_boys_orbitals_smooth_the_ethane_stretch() {
     println!("largest fourth difference: default {smooth:.2e}, plain Boys {boys:.2e}, sharp {sharp:.2e} Ha");
     assert!(10.0 * smooth < boys && smooth < sharp);
 }
+
+/// A λ-Boys optimiser stopped after one sweep does not stop the run, on the
+/// global and the integral-direct path: it goes on with a warning, and at
+/// ε = 0 the energy is the converged one.
+#[test]
+fn an_unconverged_lambda_boys_step_goes_on_with_a_warning() {
+    use ferric_cc::linlccd_amplitude::amplitude_linlccd_direct;
+    use ferric_mo::boys::{LambdaBoysSolver, LAMBDA_BOYS_SOLVER};
+    let su = setup("water.xyz");
+    let op = Operator::coulomb();
+    let config = |eps: f64, sweeps: usize, newton: usize| AmplitudeLinLccdConfig {
+        eps,
+        lambda_boys_solver: LambdaBoysSolver {
+            jacobi_sweeps: sweeps,
+            newton_iters: newton,
+            ..LAMBDA_BOYS_SOLVER
+        },
+        ..Default::default()
+    };
+    let run = |cfg: &AmplitudeLinLccdConfig| {
+        let v = LadderVariant::Hh;
+        amplitude_linlccd(&su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, cfg, v).unwrap()
+    };
+    let (full, stopped) = (run(&config(0.0, 100, 30)), run(&config(0.0, 1, 0)));
+    assert_eq!(full.lambda_boys.warning(), None);
+    let d = (full.e_corr - stopped.e_corr).abs();
+    assert!(d < 1e-10, "eps = 0: {d:e} Ha apart");
+    let masked = run(&config(1e-3, 1, 0));
+    let direct = amplitude_linlccd_direct(
+        &su.mol,
+        &su.obs,
+        &su.obs_bs,
+        &su.dfbs,
+        op,
+        &su.rhf,
+        &config(1e-3, 1, 0),
+        &Default::default(),
+        LadderVariant::Hh,
+    )
+    .unwrap()
+    .0;
+    for r in [&stopped, &masked, &direct] {
+        assert!(r.e_corr.is_finite() && r.e_corr < 0.0);
+        let w = r.lambda_boys.warning().expect("a warning");
+        assert!(w.contains("lambda_boys = 10"), "{w}");
+    }
+}

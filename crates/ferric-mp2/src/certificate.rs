@@ -289,6 +289,17 @@ pub fn with_amplitude_threshold(c: Certificate, eps: f64, keep_fraction: f64) ->
     )
 }
 
+/// Add the warning of an occupied localization that stopped short, if it did
+/// ([`ferric_mo::boys::LambdaBoysReport::warning`]). For the methods that go on
+/// with such orbitals: local dRPA, LinLCCD and RS-MP2-RPA.
+pub fn with_localization(
+    mut c: Certificate,
+    lb: &ferric_mo::boys::LambdaBoysReport,
+) -> Certificate {
+    c.extend_warnings(lb.warning());
+    c
+}
+
 /// Record the amplitude-threshold scheme of a run that masks SEVERAL operator
 /// ranges ([`crate::local_operators`]), with `masked` naming which ranges and
 /// what is masked in each. The grade cap is [`with_amplitude_threshold`]'s:

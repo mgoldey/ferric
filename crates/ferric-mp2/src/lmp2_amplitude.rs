@@ -93,7 +93,7 @@ use crate::ragged::{
 };
 use crate::rimp2::{ri_mp2, RiMp2Config};
 use ferric_integrals::threeindex::coulomb_metric_2c;
-use ferric_mo::boys::boys_localize_checked;
+use ferric_mo::boys::{boys_localize_checked, LambdaBoysSpec};
 use ferric_mo::metric::metric_inverse_sqrt;
 use ferric_mo::mo_stream::{eri3_budget_bytes, eri3_mo_ov_blocked};
 
@@ -409,17 +409,27 @@ impl AmplitudeLmp2Config {
     /// The assembly configuration of the local dRPA and LinLCCD: threshold,
     /// Fock-screen κ and λ-Boys weight, the frozen core and the 3-index budget
     /// from the caller, every other field at its default.
+    ///
+    /// A λ-Boys optimiser that misses its targets does not stop these methods
+    /// ([`ferric_mo::boys::LambdaBoysSolver::use_unconverged`]): they go on with
+    /// the orbitals it reached and report a warning. An unconverged plain Boys
+    /// localization is an error, as in local MP2.
     pub fn family(
-        (eps, fock_screen, lambda_boys): (f64, Option<f64>, f64),
+        (eps, fock_screen, lambda_boys): (f64, Option<f64>, impl Into<LambdaBoysSpec>),
         frozen_core: usize,
         eri3_budget_bytes: Option<usize>,
     ) -> Self {
+        let LambdaBoysSpec { lambda, solver } = lambda_boys.into();
         Self {
             eps,
             frozen_core,
             eri3_budget_bytes,
             fock_screen,
-            lambda_boys,
+            lambda_boys: lambda,
+            lambda_boys_solver: ferric_mo::boys::LambdaBoysSolver {
+                use_unconverged: true,
+                ..solver
+            },
             ..Default::default()
         }
     }
@@ -1953,6 +1963,8 @@ pub struct LocalizedProblem {
     pub occ_spreads: Vec<f64>,
     /// The hard virtuals that share their cutoff.
     pub near: Arc<NearLevels>,
+    /// What the occupied localization did.
+    pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
     /// RAII charge against the shared memory pool for `j_dense`, held for as
     /// long as this struct is.
     ///
@@ -2293,6 +2305,7 @@ pub fn assemble_localized(
         occ_centers: lb.occ_centers,
         occ_spreads: lb.occ_spreads,
         near: lb.near,
+        lambda_boys: lb.lambda_boys,
         _charge: _j_dense_charge,
     })
 }

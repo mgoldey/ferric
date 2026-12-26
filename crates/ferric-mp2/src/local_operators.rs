@@ -76,6 +76,9 @@ pub struct LocalEps {
     /// λ of the λ-Boys occupied orbitals ([`AmplitudeLmp2Config::lambda_boys`]);
     /// 0 is plain Boys.
     pub lambda_boys: f64,
+    /// [`AmplitudeLmp2Config::lambda_boys_solver`]. A run that misses its
+    /// targets goes on with a warning ([`AmplitudeLmp2Config::family`]).
+    pub lambda_boys_solver: ferric_mo::boys::LambdaBoysSolver,
     /// Stop of the local-MP2 PCG (its own tolerance, independent of ε).
     pub cg_energy_target: CgEnergyTarget,
 }
@@ -88,6 +91,7 @@ impl LocalEps {
             switch_ratio: SWITCH_RATIO_DEFAULT,
             fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
             lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
+            lambda_boys_solver: ferric_mo::boys::LAMBDA_BOYS_SOLVER,
             cg_energy_target: CgEnergyTarget::default(),
         }
     }
@@ -155,6 +159,7 @@ impl<'a> LocalOperatorSession<'a> {
             switch_ratio: local.switch_ratio,
             fock_screen: local.fock_screen,
             lambda_boys: local.lambda_boys,
+            lambda_boys_solver: local.lambda_boys_solver,
             frozen_core,
             eri3_budget_bytes: budget,
             diis: Some(DRPA_DIIS_SUBSPACE),
@@ -190,6 +195,11 @@ impl<'a> LocalOperatorSession<'a> {
             budget,
             t_loc_s: t_loc.elapsed().as_secs_f64(),
         })
+    }
+
+    /// What the occupied localization did.
+    pub fn lambda_boys(&self) -> ferric_mo::boys::LambdaBoysReport {
+        self.spaces.lambda_boys
     }
 
     /// The local MP2, the masked second-order term and the masked dRPA ring of

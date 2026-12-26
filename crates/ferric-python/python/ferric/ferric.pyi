@@ -9967,7 +9967,9 @@ def run_drpa(
 
     ``lambda_boys`` (Bohr^2/Ha^2, default 10, local runs only) is the weight
     of the orbital energies in the occupied localization, as in
-    ``run_rimp2``. 0 is plain Boys.
+    ``run_rimp2``. 0 is plain Boys. If its optimiser misses its target, the
+    run goes on with the orbitals reached and adds a warning to
+    ``certificate["warnings"]``.
 
     With an ECP basis set the ECP is applied to the molecule; the amplitude solver
     leaves the core it replaces out of the minimal basis that defines its valence

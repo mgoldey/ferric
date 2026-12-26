@@ -1429,10 +1429,14 @@ max_grad = lambda_boys_max_grad(&x, &f, lambda);
   $\text{Bohr}^2$ (`LAMBDA_BOYS_GRAD_TOL`), evaluated after a whole sweep,
   or after 100 sweeps (`LAMBDA_BOYS_SOLVER`). A Newton stage follows
   (section @sec:amplitude-lmp2-lambda-boys-newton) and adds a second
-  target on the Newton step. A run that does not reach both targets is a
-  `Convergence` error, the same rule as for Boys: the orbitals would still
-  span the occupied space, but the pair gate, the domains and the mask are
-  built from them.
+  target on the Newton step. In local MP2 a run that does not reach both
+  targets is a `Convergence` error, the same rule as for Boys: the orbitals
+  would still span the occupied space, but the pair gate, the domains and the
+  mask are built from them. Local dRPA, LinLCCD and rs-mp2-rpa go on with the
+  orbitals reached (`LambdaBoysSolver::use_unconverged`), after a check that
+  $U$ is orthogonal. They print a warning with the gradient left and record it
+  in the certificate: at $\varepsilon > 0$ the energy can depend on where the
+  optimiser stopped. The Boys start must converge in every method.
 - At $\lambda = 0$ the optimiser is not called and the Boys orbitals are
   returned bit for bit.
 
@@ -1600,8 +1604,8 @@ if g_max < solver.grad_tol && step < solver.step_tol {
 - Negative curvature along a PCG direction (a saddle region far from the
   maximum) ends the solve with a step to the cap, 0.3 rad, along it. The
   move is accepted only if $G$ rises, or stays level within rounding while
-  the gradient falls; after 30 halvings without that, the run is a
-  `Convergence` error.
+  the gradient falls; after 30 halvings without that, the run has not
+  converged (section @sec:amplitude-lmp2-lambda-boys).
 - The gradient's rounding noise, measured as the difference of $\gamma$
   formed in two association orders, sets the floor of every PCG residual.
 

@@ -44,8 +44,7 @@
 //! The terf long range (signed factor `[B_C; B_terfc]`: the amplitude solvers
 //! whiten with one positive-definite metric and have no signed-factor path);
 //! open-shell references (the amplitude solvers are closed shell); the other
-//! `[local]` knobs of the CLI local MP2 (λ-Boys, Fock screen, integral-direct,
-//! virtual-space build), which stay at the plain-mask defaults here.
+//! `[local]` knobs of the CLI local MP2 (integral-direct, virtual-space build).
 
 use ferric_core::FerricError;
 use ferric_integrals::operator::{Operator, OperatorKind};
@@ -113,6 +112,7 @@ pub fn rs_mp2_lr_rpa_local_on(
         for &f in formulations {
             out.push(RsMp2RpaResult {
                 local_eps: Some(local.eps),
+                lambda_boys: Some(session.lambda_boys()),
                 ..rings.assemble(f, (rhf.energy, None))
             });
         }

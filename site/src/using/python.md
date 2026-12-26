@@ -1038,7 +1038,9 @@ the same rules, raised as `ValueError` before any SCF:
   `False` reads the integrals alone. In core and integral-direct.
 - `lambda_boys=` (local only, default 10 Bohr²/Ha²) is the weight of the orbital
   energies in the occupied localization. It makes the Fock matrix between
-  neighbouring occupied orbitals smaller. `0` is plain Boys.
+  neighbouring occupied orbitals smaller. `0` is plain Boys. If its optimiser misses
+  its target, `run_rimp2` raises, and `run_drpa` and `run_linlccd` go on with the
+  orbitals reached and add a warning to `certificate["warnings"]`.
 - `compute_reference=True` (local only) also computes the exact method and
   reports it: `local["e_corr_canonical_ri"]` (MP2),
   `e_corr_plasmon_canonical` (dRPA), `local["e_corr_exact"]` (LinLCCD).

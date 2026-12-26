@@ -94,6 +94,9 @@ pub struct AmplitudeDrpaConfig {
     /// ([`AmplitudeLmp2Config::lambda_boys`]) and with its default; 0 is plain
     /// Boys. No effect at ε = 0.
     pub lambda_boys: f64,
+    /// [`AmplitudeLmp2Config::lambda_boys_solver`]. A run that misses its
+    /// targets goes on with a warning ([`AmplitudeLmp2Config::family`]).
+    pub lambda_boys_solver: ferric_mo::boys::LambdaBoysSolver,
     /// Number of lowest occupied orbitals excluded from correlation.
     pub frozen_core: usize,
     /// Fixed-point stopping tolerance on ‖R‖/‖B‖ (pattern-projected Riccati
@@ -165,7 +168,14 @@ impl AmplitudeDrpaConfig {
         AmplitudeLmp2Config {
             switch_ratio: self.switch_ratio,
             ..AmplitudeLmp2Config::family(
-                (self.eps, self.fock_screen, self.lambda_boys),
+                (
+                    self.eps,
+                    self.fock_screen,
+                    ferric_mo::boys::LambdaBoysSpec {
+                        lambda: self.lambda_boys,
+                        solver: self.lambda_boys_solver,
+                    },
+                ),
                 self.frozen_core,
                 self.eri3_budget_bytes,
             )
@@ -180,6 +190,7 @@ impl Default for AmplitudeDrpaConfig {
             switch_ratio: SWITCH_RATIO_DEFAULT,
             fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
             lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
+            lambda_boys_solver: ferric_mo::boys::LAMBDA_BOYS_SOLVER,
             frozen_core: 0,
             fp_rtol: 1e-12,
             fp_max_iter: 500,
@@ -229,6 +240,10 @@ pub struct AmplitudeDrpaResult {
     pub relres: f64,
     /// Always `true` on `Ok`: a run that misses `fp_rtol` returns an error.
     pub converged: bool,
+    /// What the occupied localization did; its
+    /// [`warning`](ferric_mo::boys::LambdaBoysReport::warning) belongs in the
+    /// certificate ([`crate::certificate::with_localization`]).
+    pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
 }
 
 impl std::fmt::Display for AmplitudeDrpaResult {
@@ -585,6 +600,7 @@ pub fn amplitude_drpa_on_basis(
             iterations: it,
             relres,
             converged: true,
+            lambda_boys: lb.lambda_boys,
         },
         e_second,
     ))
@@ -1048,6 +1064,7 @@ pub fn amplitude_drpa_direct_with_virtuals(
             iterations: it,
             relres,
             converged: true,
+            lambda_boys: spaces.lambda_boys,
         },
         dstats,
     ))
@@ -1270,6 +1287,7 @@ pub fn amplitude_drpa_dense(
         iterations: it,
         relres,
         converged,
+        lambda_boys: lp.lambda_boys,
     })
 }
 

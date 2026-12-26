@@ -47,7 +47,9 @@ the files only.
   whose integral is small and whose Fock-dressed integral is not, as local MP2 does
   (`fock_screen`, default on; `false` for the integrals alone).
   These methods now also use the λ-Boys occupied orbitals of local MP2 (`lambda_boys`,
-  default 10; 0 gives the plain Boys orbitals used before). With plain Boys orbitals
+  default 10; 0 gives the plain Boys orbitals used before). If that optimiser misses
+  its target, these three methods go on with the orbitals it reached and print a
+  warning, which is also in the certificate. With plain Boys orbitals
   the dRPA energy of ethane (cc-pVDZ, `eps = 1e-4`) rose and fell back by 4e-5 Ha
   within 0.01 Angstrom of the C-C bond. On n-octane / 6-31G the dRPA error at the
   new defaults is 1.2e-5, 5.8e-4 and 1.4e-2 Ha at `eps` = 1e-5, 1e-4 and 1e-3

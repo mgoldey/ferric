@@ -202,3 +202,39 @@ fn refusals() {
         .to_string();
     assert!(e.contains("formulation"), "{e}");
 }
+
+/// A λ-Boys optimiser stopped after one sweep does not stop the run: it goes on
+/// with a warning, and at ε = 0 the energy is the converged one.
+#[test]
+fn an_unconverged_lambda_boys_step_goes_on_with_a_warning() {
+    use ferric_mo::boys::{LambdaBoysSolver, LAMBDA_BOYS_SOLVER};
+    let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+    let (sys, rhf, aux_bs) = setup_of(mol, "6-31g", "cc-pvdz-ri");
+    let aux = sys.prepare_aux(&aux_bs).unwrap();
+    let run = |eps: f64, solver| {
+        let local = RsMp2RpaLocal {
+            lambda_boys_solver: solver,
+            cg_energy_target: CgEnergyTarget::Ha(1e-10),
+            ..RsMp2RpaLocal::new(eps)
+        };
+        let cfg = RsMp2RpaConfig::default();
+        rs_mp2_lr_rpa_local_on(&aux, &rhf, &cfg, &local, &points(), &BOTH).unwrap()
+    };
+    let short = LambdaBoysSolver {
+        jacobi_sweeps: 1,
+        newton_iters: 0,
+        ..LAMBDA_BOYS_SOLVER
+    };
+    let warning = |r: &RsMp2RpaResult| r.lambda_boys.as_ref().and_then(|l| l.warning());
+    let (full, stopped) = (run(0.0, LAMBDA_BOYS_SOLVER), run(0.0, short));
+    for (a, b) in full.iter().zip(&stopped) {
+        assert_eq!(warning(a), None);
+        let d = (a.e_corr - b.e_corr).abs();
+        assert!(d < 1e-9, "eps = 0: {d:e} Ha apart");
+    }
+    for r in stopped.iter().chain(&run(1e-3, short)) {
+        assert!(r.e_corr.is_finite() && r.e_corr < 0.0);
+        let w = warning(r).expect("a warning");
+        assert!(w.contains("lambda_boys = 10"), "{w}");
+    }
+}

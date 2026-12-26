@@ -623,3 +623,61 @@ fn nan_vvhv_deviation_is_rejected() {
         Ok(r) => panic!("NaN VV-HV deviation accepted (e_corr {})", r.e_corr),
     }
 }
+
+/// A λ-Boys optimiser stopped after one sweep does not stop the run, on the
+/// global and the integral-direct path: it goes on with a warning, which the
+/// certificate carries, and at ε = 0 the energy is the converged one.
+#[test]
+fn an_unconverged_lambda_boys_step_goes_on_with_a_warning() {
+    use ferric_mo::boys::{LambdaBoysSolver, LAMBDA_BOYS_SOLVER};
+    use ferric_mp2::drpa_amplitude::amplitude_drpa_direct;
+    let su = setup("water.xyz", "6-31g", "cc-pvdz-ri");
+    let op = Operator::coulomb();
+    let short = LambdaBoysSolver {
+        jacobi_sweeps: 1,
+        newton_iters: 0,
+        ..LAMBDA_BOYS_SOLVER
+    };
+    let run = |eps: f64, solver| {
+        let cfg = AmplitudeDrpaConfig {
+            eps,
+            lambda_boys_solver: solver,
+            ..Default::default()
+        };
+        amplitude_drpa(&su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, &cfg).unwrap()
+    };
+    let (full, stopped) = (run(0.0, LAMBDA_BOYS_SOLVER), run(0.0, short));
+    assert_eq!(full.lambda_boys.warning(), None);
+    let d = (full.e_corr - stopped.e_corr).abs();
+    assert!(d < 1e-10, "eps = 0: {d:e} Ha apart");
+
+    let masked = run(1e-3, short);
+    let direct = amplitude_drpa_direct(
+        &su.mol,
+        &su.obs,
+        &su.obs_bs,
+        &su.dfbs,
+        op,
+        &su.rhf,
+        &AmplitudeDrpaConfig {
+            eps: 1e-3,
+            lambda_boys_solver: short,
+            ..Default::default()
+        },
+        &Default::default(),
+    )
+    .unwrap()
+    .0;
+    for r in [&stopped, &masked, &direct] {
+        assert!(r.e_corr.is_finite() && r.e_corr < 0.0);
+        let cert = ferric_mp2::certificate::with_localization(
+            ferric_core::certificate::Certificate::ungraded("drpa"),
+            &r.lambda_boys,
+        );
+        assert!(
+            cert.warnings.iter().any(|w| w.contains("lambda_boys = 10")),
+            "{:?}",
+            cert.warnings
+        );
+    }
+}
