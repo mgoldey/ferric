@@ -702,5 +702,17 @@ fn the_virtual_radius_does_not_step() {
         let e = |p: &Point| p.direct_with(&cfg, &maps);
         scan().iter().map(e).collect()
     };
-    assert_smooth("virt_radius at eps = 0", &along(true), &along(false), FLOOR);
+    let (smooth, sharp) = (along(true), along(false));
+    assert_smooth("virt_radius at eps = 0", &smooth, &sharp, FLOOR);
+    // the switch starts at the radius: what the sharp radius keeps is whole,
+    // so the variational energy is lower, and nearer to the one without a radius
+    let cfg = mp2_config(0.0, SWITCH_RATIO_DEFAULT);
+    let whole = |p: &Point| p.direct_with(&cfg, &open_maps());
+    for ((p, &soft), &hard) in scan().iter().zip(&smooth).zip(&sharp) {
+        let exact = whole(p);
+        assert!(
+            exact - 1e-9 <= soft && soft < hard - 1e-9,
+            "exact {exact}, smooth {soft}, sharp {hard}"
+        );
+    }
 }

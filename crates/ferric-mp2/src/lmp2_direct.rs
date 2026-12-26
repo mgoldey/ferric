@@ -165,7 +165,7 @@ pub struct DirectConfig {
     /// Virtual domain radius (Bohr) on dipole centroids: pair (i,j)'s
     /// candidate virtuals are those within this radius of either occupied
     /// centroid. With [`Self::smooth_maps`] an element fades out as one of its
-    /// virtuals goes from [`VIRT_RADIUS_SWITCH`] times this to this distance, at
+    /// virtuals goes from this distance to this over [`VIRT_RADIUS_SWITCH`], at
     /// ε = 0 too. `None` = all virtuals (trivial limit).
     pub virt_radius_bohr: Option<f64>,
     /// AO-support threshold: an orbital has no part on an atom where the norm
@@ -4384,7 +4384,7 @@ fn build_locality_maps(
     let atom_xyz: Vec<[f64; 3]> = mol.atoms.iter().map(|a| [a.x, a.y, a.zpos]).collect();
     let occ_xyz = rows_as_points(spaces.occ_centers.view());
     let aux_dom = aux_shell_domains(mol, dfbs, &occ_xyz, dcfg.aux_radius_bohr);
-    let virt_dom: Vec<Vec<usize>> = match dcfg.virt_radius_bohr {
+    let virt_dom: Vec<Vec<usize>> = match dcfg.virt_extent() {
         None => (0..no).map(|_| (0..nv).collect()).collect(),
         Some(rv) => domains_within(&occ_xyz, &rows_as_points(spaces.virt_centers.view()), rv),
     };

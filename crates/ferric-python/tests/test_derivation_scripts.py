@@ -1998,6 +1998,11 @@ CASES = [
                 "return p * q_",
                 "FAIL [reach]",
             ),
+            (
+                "s_ia = np.where(kept, 1.0, draw.random((NV,)))",
+                "s_ia = np.where(kept, 0.5, draw.random((NV,)))",
+                "FAIL [reach-below]",
+            ),
         ],
     ),
     (

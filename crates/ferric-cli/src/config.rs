@@ -1838,7 +1838,7 @@ pub struct LocalDirectKnobs {
     /// `[local] aux_radius`: aux fit-domain radius (Bohr), > 0. Default 10.0.
     pub aux_radius: f64,
     /// `[local] virt_radius`: virtual domain radius on dipole centroids
-    /// (Bohr), > 0. Default 20.0.
+    /// (Bohr), > 0, where the smooth cutoff starts. Default 20.0.
     pub virt_radius: f64,
     /// `[local] ao_tail`: threshold on the norm of an orbital's coefficients on
     /// one atom, >= 0.

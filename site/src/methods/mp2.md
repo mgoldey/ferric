@@ -651,8 +651,9 @@ bound of RI-MP2, and at the same `eps` its error is larger than that of the shar
 mask: on n-butane / cc-pVDZ it recovers 99.996%, 99.66% and 92.8% of the
 correlation energy at `eps` = 1e-5, 1e-4 and 1e-3, where the sharp mask recovers
 99.999%, 99.89% and 96.6%. `switch_ratio = 1` is the sharp mask of the paper; numbers in this section
-that name no switch ratio were measured with it. The maps of the
-integral-direct path (`aux_radius`, `virt_radius`, `ao_tail`) are still sharp.
+that name no switch ratio were measured with it. On the integral-direct path
+`virt_radius`, `ao_tail` and `schwarz_skip` are smooth cutoffs too; `aux_radius` is
+still sharp.
 Book section 13.7 has the derivation.
 
 The error need not reach zero as `eps` shrinks: the

@@ -11,7 +11,8 @@ use std::borrow::Cow;
 pub const AO_TAIL_SWITCH: f64 = 3.0;
 /// A shell triple is whole from this many [`DirectConfig::schwarz_skip`] on.
 pub const SCHWARZ_SKIP_SWITCH: f64 = 2.0;
-/// A virtual is whole up to this fraction of [`DirectConfig::virt_radius_bohr`].
+/// A virtual is whole up to [`DirectConfig::virt_radius_bohr`] and gone from that
+/// radius over this fraction on.
 pub const VIRT_RADIUS_SWITCH: f64 = 0.9;
 
 impl DirectConfig {
@@ -35,14 +36,26 @@ impl DirectConfig {
         self.window(self.schwarz_skip, SCHWARZ_SKIP_SWITCH)
     }
 
-    /// `s_ia` of every occupied and virtual: 1 up to [`VIRT_RADIUS_SWITCH`] of
-    /// the virtual radius `R` between their centroids, 0 from `R` on, and
-    /// `s((R − r)/(R − 0.9 R))` between. `None` where the map is sharp or off.
-    /// The window lies inside `R`, so the domains and what they cost stay those
-    /// of the sharp map.
+    /// The distance from an occupied from which on a virtual has no part in its
+    /// domain: `R/0.9` ([`VIRT_RADIUS_SWITCH`]) for the virtual radius `R`, `R`
+    /// where the map is sharp. `None` keeps every virtual.
+    pub(super) fn virt_extent(&self) -> Option<f64> {
+        let near = self.virt_radius_bohr?;
+        Some(match self.smooth_maps {
+            true => near / VIRT_RADIUS_SWITCH,
+            false => near,
+        })
+    }
+
+    /// `s_ia` of every occupied and virtual: 1 up to the virtual radius `R`
+    /// between their centroids, 0 from [`Self::virt_extent`] on, and
+    /// `s((R/0.9 − r)/(R/0.9 − R))` between. `None` where the map is sharp or
+    /// off. The window lies outside `R`: every element the sharp map keeps is
+    /// whole, so the energy is not further from the exact one.
     pub(super) fn virt_reach(&self, spaces: &LocalizedSpaces) -> Option<Array2<f64>> {
-        let far = self.virt_radius_bohr.filter(|_| self.smooth_maps)?;
-        let width = far * (1.0 - VIRT_RADIUS_SWITCH);
+        let near = self.virt_radius_bohr.filter(|_| self.smooth_maps)?;
+        let far = self.virt_extent()?;
+        let width = far - near;
         let occ = rows_as_points(spaces.occ_centers.view());
         let vir = rows_as_points(spaces.virt_centers.view());
         Some(Array2::from_shape_fn((occ.len(), vir.len()), |(i, a)| {

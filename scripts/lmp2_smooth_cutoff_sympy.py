@@ -61,9 +61,12 @@ Checks (each prints "FAIL [<name>]" when it fails; exit status nonzero):
  17  [reach]         sympy: h = 1 - (1 - s1)(1 - s2) of two distances is 1 where
                      either is inside the window, 0 where both are outside, and
                      s has two zero derivatives at both ends.
- 18  [reach-step]    numpy, eps = 0: the energy as one virtual passes the radius
+ 18  [reach-step]    numpy, eps = 0: the energy as one virtual passes the far end
                      changes by O(delta) with the factors h_a h_b on the weight,
                      and by a constant when it is dropped sharply.
+ 19  [reach-below]   numpy: with weight 1 where a sharp mask keeps an element and
+                     any weight elsewhere, the energy is not above that of the
+                     mask, nor below the one without a cutoff.
 
 Independent routes: dense linear algebra on the flattened operator (3-5), limits
 and identities in symbols (1, 2, 6, 9), a fixed-point solve compared across the threshold (7).
@@ -466,7 +469,7 @@ def energy_of(weight):
 
 
 def at_distance(gap, smooth):
-    """Virtual 3 at R - gap from every occupied, the others inside."""
+    """Virtual 3 at R' - gap from every occupied, the others whole."""
     s_ia = np.ones((NO, NV))
     s_ia[:, 3] = s(gap / 0.1) if smooth else float(gap > 0)
     h_a = 1 - (1 - s_ia[:, None]) * (1 - s_ia[None, :])  # [i, j, a]
@@ -482,6 +485,21 @@ check(
     jump[1][1] < 1e-3 * jump[1][0]
     and abs(jump[0][1] - jump[0][0]) < 1e-15 < jump[0][0],
     f"smooth {jump[1][0]:.1e} -> {jump[1][1]:.1e}, sharp {jump[0][0]:.1e}",
+)
+
+draw = np.random.default_rng(7)
+below = []
+for _ in range(20):
+    kept = draw.random((NV,)) < 0.6
+    s_ia = np.where(kept, 1.0, draw.random((NV,)))
+    outer = energy_of(np.broadcast_to(np.outer(s_ia, s_ia), J.shape))
+    mask = energy_of(np.broadcast_to(np.outer(kept, kept) * 1.0, J.shape))
+    below.append((mask - outer, outer - energy_of(np.ones(J.shape))))
+below = np.array(below)
+check(
+    "reach-below",
+    below.min() > -1e-14 and below.max(axis=0).min() > 1e-9,
+    f"least gain {below[:, 0].min():.1e}, least error left {below[:, 1].min():.1e}",
 )
 
 if FAILED:

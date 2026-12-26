@@ -329,27 +329,32 @@ never below it.
 > <!-- verified: id=lmp2.smooth-cutoff.skip; script=scripts/lmp2_smooth_cutoff_sympy.py; claim=skip-bound; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct/smooth_maps.rs::smooth_triple_factors; registry=local-mp2; rust_test=ferric-mp2/tests/smooth_cutoff.rs::the_shell_triple_skip_does_not_step -->
 
 **The virtual radius** (`virt_radius`, $R$). A virtual $a$ belongs to the pair
-$(i,j)$ if its centroid is within $R$ of that of $i$ or of $j$. With the distance
+$(i,j)$ if its centroid is within $R' = R/0.9$ of that of $i$ or of $j$. With the distance
 $r_{ia}$, the weight of the element gets two more factors:
 
-$$ w \to w\,h_a h_b, \qquad h_a = 1 - (1 - s_{ia})(1 - s_{ja}), \qquad s_{ia} = s\!\left(\frac{R - r_{ia}}{0.1\,R}\right) . \label{eq:smooth-cutoff-radius} $$
+$$ w \to w\,h_a h_b, \qquad h_a = 1 - (1 - s_{ia})(1 - s_{ja}), \qquad s_{ia} = s\!\left(\frac{R' - r_{ia}}{R' - R}\right) . \label{eq:smooth-cutoff-radius} $$
 
-$h_a$ is 1 up to $0.9\,R$ from either centroid and 0 outside the domain. The domain
-is that of the sharp radius, so it needs no more memory. $h_ah_b$ is the same for
+$h_a$ is 1 up to $R$ from either centroid and 0 from $R'$ on. The window lies outside
+$R$, so every element of the sharp radius is whole: the space of the sharp radius is
+part of the smooth one, and since the energy is variational it is not higher. In
+n-decane (6-31G, all amplitudes, default $R$) the error is $3.7\times10^{-8}$ Ha
+against $8.7\times10^{-8}$ Ha for the sharp radius. A window inside $R$, from $0.9\,R$
+to $R$, gives $1.9\times10^{-7}$ Ha. $h_ah_b$ is the same for
 $(b,a)$, and for $(j,i)$, so the level shift stays symmetric and the
 energy an upper bound. This also holds at $\varepsilon = 0$, where the other weight
 is 1: with a radius set, that limit is not the full amplitude space.
 
 > **Verified equation @eq:smooth-cutoff-radius** · the factor of a distance domain
 >
-> In symbols, $h_a$ is 0 where both distances are $R$ or more and 1 where one is
-> $0.9\,R$ or less, and it has two continuous derivatives at both ends. On the
+> In symbols, $h_a$ is 0 where both distances are $R'$ or more and 1 where one is
+> $R$ or less, and it has two continuous derivatives at both ends. On the
 > model of the certificate, one couple of elements leaves without a step as a
-> virtual passes $R$.
+> virtual passes $R'$. An energy with weight 1 on a set of elements is not above that of
+> the sharp mask on that set, whatever the other weights.
 >
 > | | |
 > |---|---|
-> | Proof | `scripts/lmp2_smooth_cutoff_sympy.py`, checks `reach`, `reach-step` |
+> | Proof | `scripts/lmp2_smooth_cutoff_sympy.py`, checks `reach`, `reach-step`, `reach-below` |
 > | Negative control | the runner takes $s_{ia}s_{ja}$ in the place of $h_a$ |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
 > | Code | `ferric-mp2/src/lmp2_direct/smooth_maps.rs::pair_reach` |
