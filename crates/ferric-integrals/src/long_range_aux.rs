@@ -130,8 +130,7 @@ fn atom(z: i32) -> Molecule {
 mod tests {
     use super::*;
     use ferric_core::basis::bundled;
-
-    const A0: f64 = 0.529_177_210_92;
+    use ferric_core::units::BOHR_TO_ANGSTROM as A0;
 
     /// `[s, p, d, f, g]` shells kept on `z`.
     fn counts(set: &BasisSet, z: i32) -> [usize; 5] {
