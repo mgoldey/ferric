@@ -320,7 +320,9 @@ PCG figures are exact at `eps = 0` and candidate bounds otherwise),
 once; 1 with several groups means the budget serialised the pair fits),
 `group_scratch_bound_bytes`, `group_in_flight_peak` (groups measured in
 flight at once) and `n_group_waves` (waves the budget split the groups
-into; 1 when they all fit at once)). The
+into; 1 when they all fit at once) and `n_groups_by_pair` (domain groups
+whitened one pair at a time because the budget does not hold a whole
+group's whitened strips; 0 or all of them)). The
 `*_thread_s` fields are summed over batch workers (thread-seconds), the
 eval/scatter split is `null` unless it was measured, and `t_reference_s` is
 `0` when the opt-in reference was off. `t_loc_s` is counted inside

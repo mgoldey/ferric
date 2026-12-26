@@ -614,6 +614,8 @@ pub(super) struct Stage5Plan<'a> {
     pub(super) group_list: &'a [(Vec<usize>, Vec<usize>)],
     pub(super) forest: &'a GroupForest,
     pub(super) path: FitPath,
+    /// Whiten one pair at a time ([`fit_group_by_pair`]); every group is a root.
+    pub(super) by_pair: bool,
     pub(super) virt_dom: &'a [Vec<usize>],
     /// The Fock-propagated screen is live (inert at ε = 0).
     pub(super) screen_on: bool,
@@ -628,7 +630,9 @@ pub(super) struct Stage5Sched {
     pub(super) concurrent: usize,
     pub(super) n_waves: usize,
     pub(super) in_flight_peak: usize,
-    pub(super) tripped: Option<String>,
+    pub(super) by_pair: bool,
+    /// The refusal of the memory gate ([`BlockCharge`]).
+    pub(super) tripped: Option<(String, bool)>,
 }
 
 /// Fit every group of the forest: one task per tree (roots dispatched
@@ -648,6 +652,7 @@ pub(super) fn run_stage5(
         group_list,
         forest,
         path,
+        by_pair,
         virt_dom,
         screen_on,
         gate,
@@ -659,9 +664,19 @@ pub(super) fn run_stage5(
         .map(|x| {
             let (dsh, pxs) = &group_list[x];
             let ext = forest.parent[x].is_some();
+            let group = (dsh.as_slice(), pxs.as_slice());
+            if by_pair {
+                return by_pair_scratch_bound(
+                    ctx.dfbs,
+                    group,
+                    ctx.unique,
+                    ctx.pair_cands,
+                    screen_on,
+                );
+            }
             group_scratch_bound(
                 ctx.dfbs,
-                (dsh.as_slice(), pxs.as_slice()),
+                group,
                 &forest.want[x],
                 ctx.pair_cands,
                 screen_on,
@@ -740,6 +755,8 @@ pub(super) fn run_stage5(
                 inverse_oracle::fit_domain_group_inverse_oracle(ctx, dsh, pxs)
                     .map(|s| (s, GroupCounts::default(), None))
             }
+            _ if by_pair => fit_group_by_pair(ctx, (dsh.as_slice(), pxs.as_slice()))
+                .map(|(s, counts)| (s, counts, None)),
             _ => fit_domain_group(ctx, (dsh.as_slice(), pxs.as_slice()), want, parent, keep),
         };
         in_flight.fetch_sub(1, Ordering::Relaxed);
@@ -819,6 +836,7 @@ pub(super) fn run_stage5(
         concurrent,
         n_waves,
         in_flight_peak: in_flight_peak.into_inner(),
+        by_pair,
         tripped: charge.and_then(|c| c.tripped.into_inner().ok().flatten()),
     };
     (flat.into_iter().map(|(_, r)| r).collect(), sched)

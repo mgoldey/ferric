@@ -26,6 +26,11 @@ the files only.
   integrals only. Energies move in the last bits. Results report `matvec_path = "halved"` always: the gather
   plan and the paths `"planned"` and `"indexed"` are gone. `LocalPairs.solve` solves
   a right-hand side without the symmetry in two parts.
+- **The pair fits of `integral_direct` run in less memory.** Where the budget does
+  not hold the whitened strips of a whole group of pairs, the strips of one pair
+  are made at a time. The energy is the same to rounding, and there are more
+  triangular solves. Such runs were refused before. The run prints the choice, and
+  results have it as `n_groups_by_pair`.
 - **The hard virtuals of the local methods no longer jump between geometries.** They
   were atomic orbitals picked by rank, and when two changed places along a path the
   energy at `eps > 0` stepped: water in cc-pVDZ does so at O-H bonds of 0.96 and

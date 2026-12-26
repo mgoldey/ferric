@@ -70,7 +70,13 @@ MAP_KEYS = [
     "batch_merge",
     "virt_schwarz_kappa",
 ]
-PAIR_FIT_KEYS = ["n_pair_groups", "n_distinct_occ_per_group", "n_trsm", "n_w_reused"]
+PAIR_FIT_KEYS = [
+    "n_pair_groups",
+    "n_distinct_occ_per_group",
+    "n_trsm",
+    "n_w_reused",
+    "n_groups_by_pair",
+]
 
 
 @pytest.fixture(scope="module")

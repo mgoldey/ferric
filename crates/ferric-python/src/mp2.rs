@@ -264,6 +264,7 @@ pub(crate) fn set_direct_stats(
     d.set_item("n_distinct_occ_per_group", st.n_distinct_occ_per_group)?;
     d.set_item("n_trsm", st.n_trsm)?;
     d.set_item("n_w_reused", st.n_w_reused)?;
+    d.set_item("n_groups_by_pair", st.n_groups_by_pair)?;
     d.set_item("pair_skip", st.pair_skip.as_config_str())?;
     d.set_item("n_pairs_proved_empty", st.n_pairs_proved_empty)?;
     d.set_item("n_pairs_empty", st.n_pairs_empty)?;

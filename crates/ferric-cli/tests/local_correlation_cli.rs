@@ -431,6 +431,7 @@ const DIRECT_KEYS: &[&str] = &[
     "group_scratch_bound_bytes",
     "group_in_flight_peak",
     "n_group_waves",
+    "n_groups_by_pair",
     "group_concurrency",
     "memory_exact",
     "memory_metric_bytes",

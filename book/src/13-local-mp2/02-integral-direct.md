@@ -196,6 +196,18 @@ largest difference in a $J$ element is $1.5\times10^{-14}$ of the largest
 $\lvert J\rvert$ on C20, and the energies agree to $4\times10^{-15}$ Ha
 (`factor_reuse_matches_the_per_group_oracle_c20`).
 
+**One pair at a time.** A group holds the whitened strips of all its
+occupieds. Where the memory budget does not hold them, every group is a root
+and whitens the two strips of one pair at a time
+(`ferric-mp2/src/lmp2_direct.rs::fit_group_by_pair`). An occupied is then
+solved for once per pair instead of once per group. The equation is the same,
+so the blocks agree to rounding. At $\varepsilon = 0$ the pre-flight knows
+every size and chooses. At $\varepsilon > 0$ the size of the pair blocks is
+known only once they are built: if the first pass exceeds the budget through
+the scratch of the fits and not through the solve, all groups are fitted again
+this way. The choice follows from the pattern and the budget alone. The run
+prints it, and the results record it as `n_groups_by_pair`.
+
 A tree is one serial task, because a child needs its parent's factor. Trees
 are split until none holds more than a fixed fraction of the estimated
 work, and workers take the largest tree first. On C32, 979 of the 1031
