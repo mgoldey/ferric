@@ -776,13 +776,13 @@ fn strip_heap_bytes(rows: usize, cols: usize, naux: usize, nv: usize) -> usize {
 }
 
 /// [`group_scratch_bound`] and [`by_pair_scratch_bound`] of the largest group this
-/// process fits, every candidate kept and no factor reused. `screen_on`: count
-/// the Fock screen's scratch (it is inert at ε = 0).
+/// process fits, every candidate kept and no factor reused. `squares`:
+/// [`gate_squares`].
 fn preflight_group_scratch(
     maps: &LocalityMaps,
     dfbs: &PreparedBasis,
     no: usize,
-    screen_on: bool,
+    squares: usize,
 ) -> [usize; 2] {
     let unique = kept_pairs(&maps.keep, no);
     let mine = maps.stripe.as_ref().map(|s| s.mine.as_slice());
@@ -803,8 +803,8 @@ fn preflight_group_scratch(
         .map(|((dsh, pxs), want)| {
             let group = (dsh.as_slice(), pxs.as_slice());
             [
-                group_scratch_bound(dfbs, group, want, &cands, screen_on, false),
-                by_pair_scratch_bound(dfbs, group, &unique, &cands, (screen_on, false)),
+                group_scratch_bound(dfbs, group, want, &cands, squares, false),
+                by_pair_scratch_bound(dfbs, group, &unique, &cands, (squares, false)),
             ]
         })
         .fold([0; 2], |m, s| [m[0].max(s[0]), m[1].max(s[1])])
@@ -865,7 +865,7 @@ fn preflight_memory(
     };
     let panels = of_occ.iter().map(panel).max();
     let [group_scratch_bytes, least_scratch_bytes] =
-        preflight_group_scratch(maps, dfbs, no, eps > 0.0);
+        preflight_group_scratch(maps, dfbs, no, gate_squares(eps, true));
     DirectMemoryEstimate {
         strips_bytes,
         metric_bytes,
@@ -4995,16 +4995,8 @@ fn pair_candidates(
 /// column range of one column-major right-hand side, which the triangular
 /// solve overwrites with the `W_k` ([`whiten_group_occupieds`]). On top of
 /// that, the pair fits' transient: one panel of the widest pair's two column
-/// selections and `J_ij` (`2·min(d, `[`SELECT_ROWS`]`)·n + n²`), and with the Fock-propagated
-/// screen on
-///   (`screen_on`) the gate scratch of
-///   [`crate::ragged::pair_blocks_screened`] (`F'`, `t⁰`, `F't⁰`, the `t⁰F'`
-///   temporary, the gate and its transpose,
-///   [`FOCK_SCREEN_SCRATCH_MATRICES`]` · n²`, all six counted although at
-///   most four are live at once). The occupied gate of a smooth cutoff fits in
-///   the same count: its numerator is formed before `J_ij` from two column
-///   selections at a time, and at most `J`, the numerator, `g̃` and their
-///   averages are live beside the gate's own temporaries.
+/// selections and `J_ij` (`2·min(d, `[`SELECT_ROWS`]`)·n + n²`), and the `squares`
+/// of [`gate_squares`].
 ///
 /// The pair blocks a group builds are not scratch: they are bounded by
 /// [`group_block_bound`] and charged at their exact bytes once built.
@@ -5013,7 +5005,7 @@ fn group_scratch_bound(
     (dsh, pxs): (&[usize], &[usize]),
     want: &BTreeMap<usize, Vec<usize>>,
     pair_cands: &[Vec<usize>],
-    screen_on: bool,
+    squares: usize,
     extended: bool,
 ) -> usize {
     let dims = dfbs.shell_dims();
@@ -5024,12 +5016,7 @@ fn group_scratch_bound(
         .max()
         .unwrap_or(0);
     let w: usize = want.values().map(|c| d * c.len()).sum();
-    let screen = if screen_on {
-        FOCK_SCREEN_SCRATCH_MATRICES * n_max * n_max
-    } else {
-        0
-    };
-    let fits = 2 * d.min(SELECT_ROWS) * n_max + n_max * n_max + screen;
+    let fits = 2 * d.min(SELECT_ROWS) * n_max + (1 + squares) * n_max * n_max;
     // fitted from a parent ([`factor_reuse`]): the gathered V columns, `Y`
     // and the Schur complement (≤ 2·d² together), the assembled factor kept
     // for children (d²), and the top and bottom right-hand sides beside
@@ -5040,7 +5027,7 @@ fn group_scratch_bound(
 
 /// [`group_scratch_bound`] of a group whitened one pair at a time
 /// ([`fit_group_by_pair`]): the factor, and for the widest pair its two whitened
-/// strips, `J_ij` and the Fock screen. The strips hold the pair's own columns, so
+/// strips, `J_ij` and the `squares` of [`gate_squares`]. The strips hold the pair's own columns, so
 /// none are copied. `dressed`: with the occupied gate, where a pair `(i, i)` has two
 /// strips as well. Never above the whole group's.
 fn by_pair_scratch_bound(
@@ -5048,19 +5035,14 @@ fn by_pair_scratch_bound(
     (dsh, pxs): (&[usize], &[usize]),
     unique: &[(usize, usize)],
     pair_cands: &[Vec<usize>],
-    (screen_on, dressed): (bool, bool),
+    (squares, dressed): (usize, bool),
 ) -> usize {
     let dims = dfbs.shell_dims();
     let d: usize = dsh.iter().map(|&sh| dims[sh]).sum();
-    let squares = 1 + if screen_on {
-        FOCK_SCREEN_SCRATCH_MATRICES
-    } else {
-        0
-    };
     let pair = |&px: &usize| {
         let ((i, j), n) = (unique[px], pair_cands[px].len());
         let strips = if i == j && !dressed { 1 } else { 2 };
-        n * (strips * d + squares * n)
+        n * (strips * d + (1 + squares) * n)
     };
     8 * (d * d + pxs.iter().map(pair).max().unwrap_or(0))
 }
@@ -5131,9 +5113,22 @@ fn plan_group_wave(
     }
 }
 
-/// Candidate-square matrices the Fock-propagated gate holds per pair
-/// (see [`group_scratch_bound`]).
-const FOCK_SCREEN_SCRATCH_MATRICES: usize = 6;
+/// The matrices of a pair's candidate square held beside `J_ij` while its
+/// elements are chosen (see [`crate::ragged::pair_blocks_screened`]).
+///
+/// * ε = 0: the weights of a smooth distance map.
+/// * No Fock screen: one gate, averaged over the hard virtuals close in energy
+///   ([`crate::near_levels`]), and the weights or the average's temporary.
+/// * Fock screen: `g̃`, the occupied gate, the average of each of the three
+///   gates and the weights. The last average has two of the others and its own
+///   temporary beside it. `g̃` alone takes less: `F'`, `t⁰`, the sum, a product.
+pub fn gate_squares(eps: f64, fock_screen: bool) -> usize {
+    match (eps > 0.0, fock_screen) {
+        (false, _) => 1,
+        (true, false) => 2,
+        (true, true) => 6,
+    }
+}
 
 /// Stage-5 charge-as-built gate: every group's blocks are charged at their
 /// EXACT bytes (pair block + PCG vectors) the moment they exist, so at ε > 0,
@@ -5411,7 +5406,7 @@ fn fit_pair_slots(
                 path,
                 by_pair,
                 virt_dom: &pre.virt_dom,
-                screen_on: fock_screen.is_some() && eps > 0.0,
+                squares: gate_squares(eps, fock_screen.is_some()),
                 gate,
                 base_bytes,
                 est: stats.memory,

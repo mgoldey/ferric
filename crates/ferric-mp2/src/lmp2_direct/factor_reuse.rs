@@ -623,8 +623,8 @@ pub(super) struct Stage5Plan<'a> {
     /// Whiten one pair at a time ([`fit_group_by_pair`]); every group is a root.
     pub(super) by_pair: bool,
     pub(super) virt_dom: &'a [Vec<usize>],
-    /// The Fock-propagated screen is live (inert at ε = 0).
-    pub(super) screen_on: bool,
+    /// [`gate_squares`] of the run.
+    pub(super) squares: usize,
     pub(super) gate: Option<SolveGate>,
     pub(super) base_bytes: usize,
     pub(super) est: DirectMemoryEstimate,
@@ -661,7 +661,7 @@ pub(super) fn run_stage5(
         path,
         by_pair,
         virt_dom,
-        screen_on,
+        squares,
         gate,
         base_bytes,
         est,
@@ -675,7 +675,7 @@ pub(super) fn run_stage5(
             group,
             ctx.unique,
             ctx.pair_cands,
-            (screen_on, ctx.dressed.is_some()),
+            (squares, ctx.dressed.is_some()),
         )
     };
     let scratch: Vec<usize> = (0..group_list.len())
@@ -691,7 +691,7 @@ pub(super) fn run_stage5(
                 group,
                 &forest.want[x],
                 ctx.pair_cands,
-                screen_on,
+                squares,
                 ext,
             )
         })

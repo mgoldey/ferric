@@ -130,8 +130,9 @@ impl NearLevels {
                     .collect(),
             })
             .collect();
-        let half = |x: &Array2<f64>| {
-            // K x, transposed: applied twice it is K x Kᵀ
+        // K x, transposed: applied twice it is K x Kᵀ. At most two squares are
+        // held beside `g`.
+        let half = |x: Array2<f64>| {
             let mut out = Array2::<f64>::zeros((x.ncols(), x.nrows()));
             for (r, row) in rows.iter().enumerate() {
                 let mut col = out.column_mut(r);
@@ -141,7 +142,10 @@ impl NearLevels {
             }
             out
         };
-        half(&half(&g.mapv(|x| x * x))).mapv(f64::sqrt)
+        let square = half(g.mapv(|x| x * x));
+        let mut mean = half(square);
+        mean.mapv_inplace(f64::sqrt);
+        mean
     }
 }
 
