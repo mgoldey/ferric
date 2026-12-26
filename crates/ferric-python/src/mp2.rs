@@ -1678,6 +1678,7 @@ pub(crate) fn drpa_result_to_dict(
     d.set_item("iterations", r.iterations)?;
     d.set_item("relres", r.relres)?;
     d.set_item("converged", r.converged)?;
+    d.set_item("diis_storage", r.diis_tier.map(|t| t.as_str()))?;
     Ok(d.into())
 }
 
@@ -1707,7 +1708,7 @@ pub(crate) fn drpa_result_to_dict(
 ///
 /// Returns a dict: e_corr, e_corr_plasmon_canonical, total_energy,
 /// rhf_energy, keep_fraction, pair_fraction, iterations, relres, converged,
-/// and `local` (None for the exact method, else scheme/eps/switch_ratio/
+/// diis_storage ("memory" or "disk", None without DIIS) and `local` (None for the exact method, else scheme/eps/switch_ratio/
 /// keep_fraction/integral_direct).
 ///
 /// `switch_ratio` (local only, default 2): the cutoff is smooth. Integrals up

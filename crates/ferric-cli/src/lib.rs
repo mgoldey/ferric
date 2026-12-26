@@ -6119,6 +6119,8 @@ fn run_drpa(
                     // null when the opt-in reference was not computed
                     "e_corr_plasmon_canonical": e_ref,
                     "converged": r.converged,
+                    // null without DIIS
+                    "diis_storage": r.diis_tier.map(|t| t.as_str()),
                     "e_scf_reference": result.energy,
                     "scf_converged": result.converged,
                     "local": local_json(Some(&local)),

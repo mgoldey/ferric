@@ -16,6 +16,8 @@
 //! 3. The least charge counts the level shifts of a smooth cutoff, is never above
 //!    that of the solve with its ring plan, and is what the early check of an
 //!    exact run asks for.
+//! 4. A pool that does not hold the DIIS history sends it to scratch disk, and the
+//!    energy has the same bits.
 //!
 //! Artifact hypothesis, stated before measuring: if the charge were not
 //! wired (or charged some other plane), the tight pool below — sized from
@@ -25,17 +27,21 @@
 use ferric_core::basis;
 use ferric_core::memory::pool::{clear_global, global, install_global, MemoryPool};
 use ferric_core::mol::Molecule;
+use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::drpa_amplitude::{
-    amplitude_drpa, exact_drpa_peak_bytes, exact_riccati_least_bytes, exact_riccati_work_bytes,
-    ragged_bytes, riccati_least_bytes, riccati_solve_bytes, AmplitudeDrpaConfig, LocalDrpaMemory,
+    amplitude_drpa, amplitude_drpa_on_basis, exact_drpa_peak_bytes, exact_riccati_least_bytes,
+    exact_riccati_work_bytes, ragged_bytes, riccati_least_bytes, riccati_solve_bytes,
+    AmplitudeDrpaConfig, AmplitudeDrpaResult, LocalDrpaMemory,
 };
 use ferric_mp2::lmp2_amplitude::{
     assemble_basis, assemble_ragged_direct, build_vvhv, AmplitudeLmp2Config,
 };
+use ferric_mp2::local_memory::with_storage_policy;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_tensors::store::{StoragePolicy, Tier};
 use ferric_testkit::pool::pool_lock;
 
 struct Setup {
@@ -167,65 +173,112 @@ fn exact_peak_grows_faster_than_the_amplitudes() {
     );
 }
 
-/// The solve's charges: an ample pool admits and drains to zero; one too small
-/// for the ring plan runs without it, with the same bits; one too small for
-/// `riccati_least_bytes` (but large enough for everything else this path
-/// charges) refuses with the solve's own label.
+/// A run of the local dRPA on a localized basis made beforehand, so that a pool
+/// installed later has the charges of the pair blocks and the solve alone.
+struct OnBasis {
+    su: Setup,
+    lb: ferric_mp2::lmp2_amplitude::LocalizedBasis,
+    cfg: AmplitudeDrpaConfig,
+    rg: ferric_mp2::ragged::Ragged,
+}
+
+impl OnBasis {
+    fn new(eps: f64) -> Self {
+        let su = water_631g();
+        let vvhv = build_vvhv(&su.mol, &su.obs, &su.obs_bs, &su.rhf).unwrap();
+        let lcfg = AmplitudeLmp2Config {
+            frozen_core: 1,
+            lambda_boys: 0.0,
+            ..Default::default()
+        };
+        let op = Operator::coulomb();
+        let lb = assemble_basis(&su.mol, &su.obs, &su.dfbs, op, &su.rhf, &lcfg, &vvhv).unwrap();
+        let (rg, _) =
+            assemble_ragged_direct(&su.mol, &su.dfbs, op, &lb, eps, 2.0, None, None).unwrap();
+        let cfg = AmplitudeDrpaConfig {
+            eps,
+            switch_ratio: 1.0,
+            fock_screen: None,
+            lambda_boys: 0.0,
+            frozen_core: 1,
+            diis: Some(8),
+            eps_rtol_factor: Some(0.1),
+            ..Default::default()
+        };
+        Self { su, lb, cfg, rg }
+    }
+
+    fn run(&self) -> Result<AmplitudeDrpaResult, FerricError> {
+        let su = &self.su;
+        let sys = (&su.mol, &su.obs, &su.dfbs);
+        let op = Operator::coulomb();
+        amplitude_drpa_on_basis(sys, op, &su.rhf, &self.cfg, &self.lb, false).map(|r| r.0)
+    }
+
+    /// [`Self::run`] under a pool of `bytes`, which must be empty again after it.
+    fn within(&self, bytes: usize) -> Result<AmplitudeDrpaResult, FerricError> {
+        install_global(MemoryPool::with_capacity_bytes(bytes));
+        let r = self.run();
+        assert_eq!(global().unwrap().outstanding_bytes(), 0, "a charge is left");
+        clear_global();
+        r
+    }
+}
+
+/// The solve's charges: an ample pool holds the ring plan and the DIIS history; a
+/// smaller one leaves the plan out, then puts the history on scratch disk, with the
+/// same bits; one below `riccati_least_bytes` refuses with the solve's own label.
 #[test]
 fn the_riccati_solve_charges_the_pool() {
-    let su = water_631g();
-    let (rg, _, _) = ragged_at(&su, 0.0, 1);
-    let solve = riccati_solve_bytes(&rg, Some(8));
-    let cfg = AmplitudeDrpaConfig {
-        eps: 0.0,
-        frozen_core: 1,
-        diis: Some(8),
-        eps_rtol_factor: Some(0.1),
-        ..Default::default()
-    };
-    let run = || {
-        amplitude_drpa(
-            &su.mol,
-            &su.obs,
-            &su.obs_bs,
-            &su.dfbs,
-            Operator::coulomb(),
-            &su.rhf,
-            &cfg,
-        )
-    };
     let _g = pool_lock();
-
     clear_global();
-    let reference = run().expect("no pool: the solve runs");
+    for eps in [0.0, 1e-3] {
+        let sys = OnBasis::new(eps);
+        let of = |policy| with_storage_policy(policy, || riccati_least_bytes(&sys.rg, Some(8)));
+        let (least, in_memory) = (of(StoragePolicy::Auto), of(StoragePolicy::Memory));
+        let solve = riccati_solve_bytes(&sys.rg, Some(8));
+        assert!(least < in_memory && in_memory < solve);
+        let free = sys.run().unwrap();
+        for (bytes, tier) in [
+            (64 * solve, Tier::Memory),
+            (solve - 1, Tier::Memory),
+            (in_memory, Tier::Memory),
+            (in_memory - 1, Tier::Disk),
+            (least, Tier::Disk),
+        ] {
+            let r = sys.within(bytes).unwrap();
+            assert_eq!(r.diis_tier, Some(tier), "eps {eps:e}, {bytes} B");
+            assert_eq!(r.e_corr.to_bits(), free.e_corr.to_bits());
+            assert_eq!(r.iterations, free.iterations);
+        }
+        let msg = sys.within(least - 1).unwrap_err().to_string();
+        assert!(msg.contains("dRPA Riccati solve"), "{msg}");
+    }
+}
 
-    // Ample: admitted, same energy, ledger drained.
-    install_global(MemoryPool::with_capacity_bytes(64 * solve + (1 << 30)));
-    let admitted = run().expect("ample pool admits");
-    assert_eq!(admitted.e_corr, reference.e_corr);
-    assert_eq!(
-        global().unwrap().outstanding_bytes(),
-        0,
-        "ledger must drain"
-    );
-
-    // The plan does not fit.
-    let least = riccati_least_bytes(&rg, Some(8));
-    assert!(least < solve, "{least} {solve}");
-    install_global(MemoryPool::with_capacity_bytes(solve - 1));
-    let gathered = run().expect("the solve runs without its ring plan");
-    assert_eq!(gathered.e_corr.to_bits(), reference.e_corr.to_bits());
-    assert_eq!(global().unwrap().outstanding_bytes(), 0);
-
-    // Tight: big enough for the upstream 3-index planes, not for the solve.
-    install_global(MemoryPool::with_capacity_bytes(least - 1));
-    let err = run().expect_err("a pool below the solve's own size must refuse");
+/// `[memory] storage` decides where the DIIS history goes. A run that forbids the
+/// disk is refused below what memory needs, and the message names the key.
+#[test]
+fn the_storage_key_places_the_diis_history() {
+    let _g = pool_lock();
     clear_global();
-    let msg = err.to_string();
-    assert!(
-        msg.contains("dRPA Riccati solve"),
-        "refusal must name the solve's plane: {msg}"
-    );
+    let sys = OnBasis::new(1e-3);
+    let under = |policy, bytes| with_storage_policy(policy, || sys.within(bytes));
+    let ample = 64 * riccati_solve_bytes(&sys.rg, Some(8));
+    let memory = under(StoragePolicy::Memory, ample).unwrap();
+    assert_eq!(memory.diis_tier, Some(Tier::Memory));
+    for policy in [StoragePolicy::Disk, StoragePolicy::Recompute] {
+        let r = under(policy, ample).unwrap();
+        assert_eq!(r.diis_tier, Some(Tier::Disk));
+        assert_eq!(r.e_corr.to_bits(), memory.e_corr.to_bits());
+    }
+    let least = with_storage_policy(StoragePolicy::Memory, || {
+        riccati_least_bytes(&sys.rg, Some(8))
+    });
+    under(StoragePolicy::Memory, least).unwrap();
+    let msg = under(StoragePolicy::Memory, least - 1).unwrap_err();
+    let msg = msg.to_string();
+    assert!(msg.contains("[memory] storage = \"memory\""), "{msg}");
 }
 
 /// The bytes of one amplitude set: a block for both orders of a pair.

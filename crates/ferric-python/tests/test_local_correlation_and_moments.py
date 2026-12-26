@@ -343,6 +343,14 @@ def test_drpa_diis_defaults_on_and_disableable(water_631g):
     d_default = ferric.run_drpa(mol, obs, aux, **kw)
     d_legacy = ferric.run_drpa(mol, obs, aux, diis=0, eps_rtol_factor=0.0, **kw)
     assert d_default["converged"] and d_legacy["converged"]
+    assert d_default["diis_storage"] == "memory" and d_legacy["diis_storage"] is None
+    ferric.set_storage(storage="disk")
+    try:
+        on_disk = ferric.run_drpa(mol, obs, aux, **kw)
+    finally:
+        ferric.set_storage(storage=None)
+    assert on_disk["diis_storage"] == "disk"
+    assert on_disk["e_corr"] == d_default["e_corr"]
     assert d_default["iterations"] < d_legacy["iterations"]
     assert abs(d_default["e_corr"] - d_legacy["e_corr"]) < 1e-5
     assert d_default["local"]["eps"] == 1e-3

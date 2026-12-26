@@ -161,6 +161,12 @@ impl VecHistory {
         StoreWant::new(label, rows, chunk, 1)
     }
 
+    /// The most f64 a history of vectors of length `dim` holds in memory at a time
+    /// on disk: two stored chunks.
+    pub fn buffer_elems(dim: usize) -> usize {
+        2 * chunk_len(dim)
+    }
+
     /// Vector length.
     pub fn dim(&self) -> usize {
         self.dim

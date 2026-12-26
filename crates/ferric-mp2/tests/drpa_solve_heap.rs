@@ -1,6 +1,6 @@
 //! What the local dRPA holds against what its solve is charged for
-//! (`riccati_solve_bytes`), at ε = 0 and under a smooth cutoff, with and without
-//! DIIS.
+//! (`riccati_solve_bytes`), at ε = 0 and under a smooth cutoff, without DIIS and with
+//! its history in memory and on scratch disk.
 //!
 //! Keep this file to ONE test: the counting allocator sees every thread.
 
@@ -11,13 +11,15 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
 use ferric_mp2::drpa_amplitude::{
-    amplitude_drpa_on_basis, riccati_solve_bytes, AmplitudeDrpaConfig,
+    amplitude_drpa_on_basis, riccati_least_bytes, riccati_solve_bytes, AmplitudeDrpaConfig,
 };
 use ferric_mp2::lmp2_amplitude::{
     assemble_basis, assemble_ragged_direct_aux, build_vvhv, AmplitudeLmp2Config,
 };
+use ferric_mp2::local_memory::with_storage_policy;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_tensors::store::StoragePolicy;
 use ferric_testkit::heap::{peak_of, Counting};
 
 #[global_allocator]
@@ -40,7 +42,9 @@ fn the_solve_holds_what_it_is_charged_for() {
         .num_threads(1)
         .build()
         .unwrap();
-    for (eps, diis) in [(0.0, None), (0.0, Some(8)), (1e-2, None), (1e-2, Some(8))] {
+    let (memory, disk) = (StoragePolicy::Memory, StoragePolicy::Disk);
+    let kinds = [(None, memory), (Some(8), memory), (Some(8), disk)];
+    for (eps, (diis, policy)) in [0.0, 1e-2].into_iter().flat_map(|e| kinds.map(|k| (e, k))) {
         let cfg = AmplitudeDrpaConfig {
             eps,
             diis,
@@ -57,13 +61,16 @@ fn the_solve_holds_what_it_is_charged_for() {
                 .unwrap();
         let blocks = rg.ordered_blocks(|pb| &pb.j_blk);
         let set: usize = blocks.iter().map(|b| 8 * b.len()).sum();
-        // the level shifts are in both
-        let counted = rg.heap_bytes() - rg.shift_bytes() + riccati_solve_bytes(&rg, diis);
+        // with the ring plan: no pool is installed. The level shifts are in both
+        let least = |policy| with_storage_policy(policy, || riccati_least_bytes(&rg, diis));
+        let on_disk = least(memory) - least(policy);
+        let solve = riccati_solve_bytes(&rg, diis) - on_disk;
+        let counted = rg.heap_bytes() - rg.shift_bytes() + solve;
         drop((rg, blocks));
         let sys = (&mol, &obs, &aux);
         let run = || amplitude_drpa_on_basis(sys, op, &rhf, &cfg, &lb, false).unwrap();
-        let (peak, _) = one.install(|| peak_of(run));
-        eprintln!("eps {eps:.0e} diis {diis:?}: held {peak} B, counted {counted} B, set {set} B");
+        let (peak, _) = one.install(|| with_storage_policy(policy, || peak_of(run)));
+        eprintln!("eps {eps:.0e} diis {diis:?} {policy:?}: held {peak} B, counted {counted} B, set {set} B");
         assert!(peak <= counted, "{peak} B over {counted} B");
         assert!(peak + 2 * set > counted, "the count is not tight");
     }

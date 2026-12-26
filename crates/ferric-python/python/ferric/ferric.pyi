@@ -9996,7 +9996,10 @@ def run_drpa(
     eps_rtol_factor are local-only. The dict carries "local": None (exact)
     or the local model dict, and "certificate": the validation certificate
     dict (capability "drpa"; schema of ``RhfResult.certificate``; a finite eps
-    or an unconverged fixed point is not graded).
+    or an unconverged fixed point is not graded). "diis_storage" says where the
+    DIIS history was: "memory", or "disk" when the memory budget did not hold it
+    or ``ferric.set_storage`` asked for it (the same energy, bit for bit); None
+    with ``diis=0``.
 
     ``switch_ratio`` (default 2.0, local runs only) is the width of the
     smooth cutoff: elements up to ``eps`` are dropped, those from

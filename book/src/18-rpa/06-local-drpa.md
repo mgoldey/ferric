@@ -187,10 +187,20 @@ Before step 1's localization (and, from the CLI and `run_drpa`, before the
 SCF) the run takes the early memory check of every local method
 (section @sec:amplitude-lmp2-reproducibility-memory). At $\varepsilon = 0$,
 the smallest $\varepsilon$ of a sweep, it charges the full pair space and the
-Riccati working sets and DIIS history (`exact_riccati_least_bytes`), without the
-ring-product plan, which the solve leaves out when it does not fit. That
+Riccati working sets (`exact_riccati_least_bytes`), without the
+ring-product plan, which the solve leaves out when it does not fit, and with the
+DIIS history on scratch disk. That
 is how an exact solve that cannot fit is refused before any integral; at $\varepsilon > 0$ those scale with the
 pattern and the solve charges them itself (`LocalDrpaMemory`).
+
+The solve holds four copies of the amplitudes at a time, plus the ring-product
+plan, or one copy of $\mathbf K$ in its place. A DIIS subspace of $s$ steps adds
+$2s$ copies, the past amplitudes and their increments. Where the memory budget
+does not hold them, they go to scratch disk (`ferric-solve/src/diis.rs::Diis`),
+are read and written as whole vectors or in chunks of 8 MB, and give the same
+energy bit for bit. The choice follows from the sizes and the budget, the run
+prints it, and the results record it as `diis_storage`. `[memory] storage`
+overrides it.
 
 With DIIS on, the solver checks the residual a second time on the
 extrapolated amplitudes it returns, and stops with an error if they fail the

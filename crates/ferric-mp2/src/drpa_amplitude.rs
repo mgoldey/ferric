@@ -64,6 +64,7 @@ use crate::lmp2_amplitude::{
     FOCK_SCREEN_KAPPA_DEFAULT,
 };
 use crate::lmp2_direct::{assemble_ragged_direct_local_screened, DirectConfig, DirectStats};
+use crate::local_memory::local_storage_policy;
 use crate::pair_product::{ordered_product, panel_bytes, worker_bytes};
 use crate::ragged::{
     apply_pattern, fock_dressed, kept_fraction, larger, occupied_couplings, occupied_gate,
@@ -73,7 +74,8 @@ use crate::ragged::{
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ferric_mo::metric::metric_inverse_sqrt;
 use ferric_mo::mo_stream::{eri3_budget_bytes, eri3_mo_ov_blocked};
-use ferric_tensors::store::VecHistory;
+use ferric_tensors::store::residency::move_notice;
+use ferric_tensors::store::{scratch, StoragePolicy, Tier, VecHistory};
 
 /// Configuration for amplitude-threshold dRPA via localized Riccati fixed-point iteration.
 #[derive(Debug, Clone)]
@@ -243,6 +245,9 @@ pub struct AmplitudeDrpaResult {
     pub relres: f64,
     /// Always `true` on `Ok`: a run that misses `fp_rtol` returns an error.
     pub converged: bool,
+    /// Where the DIIS history was: in memory, or on scratch disk where the memory
+    /// budget did not hold it (the same energy, bit for bit). `None` without DIIS.
+    pub diis_tier: Option<Tier>,
     /// What the localization did; its
     /// [`warnings`](ferric_mo::boys::LambdaBoysReport::warnings) belong in the
     /// certificate ([`crate::certificate::with_localization`]).
@@ -586,9 +591,10 @@ pub fn amplitude_drpa_on_basis(
     let (gate, screen) = (cfg.pair_gate_cal, cfg.fock_screen);
     let (rg, ..) =
         assemble_ragged_direct_aux(mol, dfbs, op, lb, cut, 2.0, gate, None, None, screen)?;
-    let (e_corr, it, relres, _) = riccati_masked_solve(&rg, &lb.f_oo, cfg, true)?;
+    let solve = riccati_masked_solve(&rg, &lb.f_oo, cfg, true)?;
+    let e_corr = solve.e_corr;
     let e_second = if second_order {
-        Some(riccati_masked_solve(&rg, &lb.f_oo, cfg, false)?.0)
+        Some(riccati_masked_solve(&rg, &lb.f_oo, cfg, false)?.e_corr)
     } else {
         None
     };
@@ -605,9 +611,10 @@ pub fn amplitude_drpa_on_basis(
             e_corr_plasmon_canonical: e_ref,
             keep_fraction,
             pair_fraction: rg.ordered().len() as f64 / (lb.no * lb.no) as f64,
-            iterations: it,
-            relres,
+            iterations: solve.iterations,
+            relres: solve.relres,
             converged: true,
+            diis_tier: solve.diis_tier,
             lambda_boys: lb.lambda_boys,
         },
         e_second,
@@ -700,11 +707,63 @@ impl RiccatiSize {
         self.beside_ring(RICCATI_WORK_COPIES + 1)
     }
 
-    /// The values and errors of a DIIS history of `subspace` steps.
-    fn history(&self, diis: Option<usize>) -> usize {
-        diis.map_or(0, |s| {
-            VecHistory::capacity_elems(s, self.elems).saturating_mul(2 * 8)
+    /// Without the plan where that is less.
+    fn least(&self) -> usize {
+        self.planned().min(self.gathered())
+    }
+
+    /// The values and errors of a DIIS history of `diis` steps at `tier`, beyond
+    /// the two vectors of buffers [`RICCATI_WORK_COPIES`] has: a stored chunk is
+    /// up to 8 elements longer than its part of a vector.
+    fn history(&self, diis: Option<usize>, tier: Tier) -> usize {
+        diis.map_or(0, |s| match tier {
+            Tier::Memory => VecHistory::capacity_elems(s, self.elems).saturating_mul(2 * 8),
+            _ => 8 * VecHistory::buffer_elems(self.elems).saturating_sub(2 * self.elems),
         })
+    }
+
+    /// Where the DIIS history of a solve goes: in memory when `budget_bytes` holds
+    /// it beside the least of the solve, else on scratch disk if that has room;
+    /// or as `[memory] storage` says. Follows from the shapes and the budget. A
+    /// move is printed.
+    fn place_history(
+        &self,
+        diis: Option<usize>,
+        budget_bytes: usize,
+    ) -> Result<Option<Tier>, FerricError> {
+        let Some(s) = diis else {
+            return Ok(None);
+        };
+        let whole = self.history(diis, Tier::Memory);
+        let room = || {
+            let free = scratch::free_bytes(&scratch::scratch_dir());
+            free.is_none_or(|free| scratch::disk_fits(whole as u64, free))
+        };
+        Ok(Some(match local_storage_policy()? {
+            StoragePolicy::Memory => Tier::Memory,
+            StoragePolicy::Disk | StoragePolicy::Recompute => Tier::Disk,
+            StoragePolicy::Auto if self.least().saturating_add(whole) <= budget_bytes => {
+                Tier::Memory
+            }
+            StoragePolicy::Auto if room() => {
+                let want = VecHistory::want(DIIS_LABEL, s, self.elems, 2);
+                move_notice("local dRPA", &want, Tier::Disk);
+                Tier::Disk
+            }
+            StoragePolicy::Auto => Tier::Memory,
+        }))
+    }
+}
+
+/// The DIIS history of the solve in its messages.
+const DIIS_LABEL: &str = "DIIS history (amplitudes and errors)";
+
+/// Where the smallest solve has its DIIS history: on scratch disk, unless
+/// `[memory] storage` keeps everything in memory.
+fn least_history_tier() -> Tier {
+    match local_storage_policy() {
+        Ok(StoragePolicy::Memory) => Tier::Memory,
+        _ => Tier::Disk,
     }
 }
 
@@ -717,8 +776,8 @@ fn order_bytes(pairs: usize) -> usize {
 }
 
 /// Bytes the masked Riccati solve allocates on top of the assembled `rg` when
-/// its ring plan is in memory: `RICCATI_WORK_COPIES` amplitude sets, the level
-/// shifts of a smooth cutoff, one worker of a product, the DIIS history at
+/// its ring plan and its DIIS history are in memory: `RICCATI_WORK_COPIES`
+/// amplitude sets, the level shifts of a smooth cutoff, one worker of a product, the DIIS history at
 /// subspace `diis`, and the ring-product plan ([`RingPlan::bytes_for`]). A pool
 /// that does not hold the plan gives [`riccati_least_bytes`].
 ///
@@ -726,18 +785,19 @@ fn order_bytes(pairs: usize) -> usize {
 /// the size of B.
 pub fn riccati_solve_bytes(rg: &Ragged, diis: Option<usize>) -> usize {
     let size = RiccatiSize::of(rg);
-    size.planned().saturating_add(size.history(diis))
+    size.planned()
+        .saturating_add(size.history(diis, Tier::Memory))
 }
 
 /// The least the solve charges and is refused over: the smaller of
 /// [`riccati_solve_bytes`] and the solve without a ring plan, whose ring
 /// products gather the panels of their constant factor in every iteration from
-/// one more amplitude set. The energy has the same bits.
+/// one more amplitude set. The DIIS history is on scratch disk, unless
+/// `[memory] storage` keeps it in memory. The energy has the same bits.
 pub fn riccati_least_bytes(rg: &Ragged, diis: Option<usize>) -> usize {
     let size = RiccatiSize::of(rg);
-    size.planned()
-        .min(size.gathered())
-        .saturating_add(size.history(diis))
+    size.least()
+        .saturating_add(size.history(diis, least_history_tier()))
 }
 
 /// The constant first factor `w∘B` of the ring product `(w∘B) T`.
@@ -810,15 +870,15 @@ pub fn exact_drpa_peak_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize
 /// history at subspace `diis` and the ring-product plan.
 pub fn exact_riccati_work_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize {
     let size = RiccatiSize::exact(no, nv);
-    size.planned().saturating_add(size.history(diis))
+    size.planned()
+        .saturating_add(size.history(diis, Tier::Memory))
 }
 
 /// The closed form of [`riccati_least_bytes`] at ε = 0.
 pub fn exact_riccati_least_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize {
     let size = RiccatiSize::exact(no, nv);
-    size.planned()
-        .min(size.gathered())
-        .saturating_add(size.history(diis))
+    size.least()
+        .saturating_add(size.history(diis, least_history_tier()))
 }
 
 /// The local dRPA's part of the early memory check
@@ -920,15 +980,25 @@ fn ring_factor(rg: &Ragged, mut x: Vec<Array2<f64>>, smooth: bool) -> Vec<Array2
     x
 }
 
+/// A converged [`riccati_masked_solve`].
+struct RiccatiSolve {
+    e_corr: f64,
+    iterations: usize,
+    relres: f64,
+    /// Multiply-adds of the Fock terms.
+    #[cfg_attr(not(test), allow(dead_code))]
+    flops: u64,
+    diis_tier: Option<Tier>,
+}
+
 /// Masked Riccati fixed-point solve on an already-assembled ragged
 /// B = 2(ia|jb): the solver shared by the global-B path
 /// ([`amplitude_drpa_from_basis`]) and the integral-direct path
 /// ([`amplitude_drpa_direct_with_virtuals`]): pattern-projected damped
 /// fixed point, optional DIIS (with the post-hoc residual honesty check on
 /// the extrapolated iterate), optional ε-linked rtol, then
-/// E = ½ Σ B ∘ T on the pattern. Returns `(e_corr, iterations, relres,
-/// multiply-adds of the Fock terms)`;
-/// non-convergence is a hard error, so an `Ok` implies convergence.
+/// E = ½ Σ B ∘ T on the pattern. Non-convergence is a hard error, so an `Ok`
+/// implies convergence.
 ///
 /// `ring_terms = false` drops `BT + TB + TBT` from the residual: the solve is
 /// then the linear `F(T) + B = 0` on the same pattern and the energy is the
@@ -939,23 +1009,37 @@ fn riccati_masked_solve(
     f_oo: &Array2<f64>,
     cfg: &AmplitudeDrpaConfig,
     ring_terms: bool,
-) -> Result<(f64, usize, f64, u64), FerricError> {
+) -> Result<RiccatiSolve, FerricError> {
     crate::pair_product::check_fock(rg, f_oo)?;
     // HARD charge for the least this solve allocates, before the first of it
     // exists: the working sets, DIIS history, level shifts and, unless the ring
     // plan is smaller, B with its weights. A larger plan, at ε = 0 `no` times B,
-    // is charged where it is built and left out if it does not fit. Inert
-    // without an installed pool.
+    // is charged where it is built and left out if it does not fit. The DIIS
+    // history goes to scratch disk where memory does not hold it. Inert
+    // without an installed pool or a budget of the caller's.
     let size = RiccatiSize::of(rg);
     let plan_in_least = size.planned() < size.gathered();
-    let least = size.planned().min(size.gathered());
+    let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
+    let beside = |b: usize| b.saturating_sub(rg.heap_bytes()).min(free);
+    let budget = cfg.eri3_budget_bytes.map_or(free, beside);
+    let diis_tier = size.place_history(cfg.diis, budget)?;
+    let history = size.history(cfg.diis, diis_tier.unwrap_or(Tier::Memory));
     let _solve_charge = ferric_mo::ov_store::charge_mo_side(
         &format!(
             "dRPA Riccati solve ({} pairs, {} amplitudes; working sets, DIIS history)",
             size.blocks, size.elems
         ),
-        least.saturating_add(size.history(cfg.diis)),
-    )?;
+        size.least().saturating_add(history),
+    )
+    .map_err(|e| match local_storage_policy() {
+        Ok(StoragePolicy::Memory) if history > 0 => FerricError::MemoryExhausted(format!(
+            "{e}\n[memory] storage = \"memory\" keeps the DIIS history ({:.3} GB) in memory; \
+             with storage = \"auto\" it goes to scratch disk and the solve needs {:.3} GB",
+            history as f64 / 1e9,
+            (size.least() + size.history(cfg.diis, Tier::Disk)) as f64 / 1e9
+        )),
+        _ => e,
+    })?;
     // The vectors hold one block per ordered pair: T is not symmetric at ε > 0.
     // B is, so it stays in the stored blocks and is read in either order.
     let pairs = rg.ordered();
@@ -999,7 +1083,9 @@ fn riccati_masked_solve(
     let fock_product =
         |t: &[Array2<f64>], flops: &mut u64| ordered_product(rg, f_oo, t.to_vec(), flops);
     let fp_rtol_eff = effective_fp_rtol(cfg);
-    let mut diis = cfg.diis.map(Diis::new);
+    let mut diis = cfg
+        .diis
+        .map(|s| Diis::with_tier(s, diis_tier.unwrap_or(Tier::Memory)));
     while it < cfg.fp_max_iter && !converged {
         it += 1;
         let res = residual(rg, &fock_product, &b_ring, &t, smooth, &mut flops);
@@ -1062,7 +1148,13 @@ fn riccati_masked_solve(
             }
         }
     }
-    Ok((e_corr, it, relres, flops))
+    Ok(RiccatiSolve {
+        e_corr,
+        iterations: it,
+        relres,
+        flops,
+        diis_tier,
+    })
 }
 
 /// Integral-direct amplitude-threshold dRPA — the direct-path sibling of
@@ -1128,7 +1220,8 @@ pub fn amplitude_drpa_direct_with_virtuals(
         dcfg,
         cfg.fock_screen,
     )?;
-    let (e_corr, it, relres, _) = riccati_masked_solve(&rg, &spaces.f_oo, cfg, true)?;
+    let solve = riccati_masked_solve(&rg, &spaces.f_oo, cfg, true)?;
+    let e_corr = solve.e_corr;
     let e_ref = if cfg.compute_reference {
         canonical_plasmon_drpa(mol, obs, dfbs, op, rhf, cfg)?
     } else {
@@ -1142,9 +1235,10 @@ pub fn amplitude_drpa_direct_with_virtuals(
             e_corr_plasmon_canonical: e_ref,
             keep_fraction,
             pair_fraction: rg.ordered().len() as f64 / (spaces.no * spaces.no) as f64,
-            iterations: it,
-            relres,
+            iterations: solve.iterations,
+            relres: solve.relres,
             converged: true,
+            diis_tier: solve.diis_tier,
             lambda_boys: spaces.lambda_boys,
         },
         dstats,
@@ -1375,6 +1469,7 @@ pub fn amplitude_drpa_dense(
         iterations: it,
         relres,
         converged,
+        diis_tier: cfg.diis.map(|_| Tier::Memory),
         lambda_boys: lp.lambda_boys,
     })
 }
@@ -1479,10 +1574,18 @@ mod tests {
                 ..AmplitudeDrpaConfig::default()
             };
             let of = |rings| riccati_masked_solve(&rg, &f_oo, &cfg, rings).unwrap();
-            let (_, it, _, flops) = of(false);
+            let RiccatiSolve {
+                iterations: it,
+                flops,
+                ..
+            } = of(false);
             assert!(it > 2);
             assert_eq!(flops, (it as u64 + after) * one);
-            let (_, it, _, flops) = of(true);
+            let RiccatiSolve {
+                iterations: it,
+                flops,
+                ..
+            } = of(true);
             assert!(it > 2);
             assert_eq!(flops, 2 * one + (it as u64 - 2 + after) * 2 * one);
         }

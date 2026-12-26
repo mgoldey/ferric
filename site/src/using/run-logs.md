@@ -293,7 +293,9 @@ naming the `kind`. The methods that do write `result` are `rimp2`,
 carry `"local"`: `null` for the exact method, else `{"scheme", "eps",
 "switch_ratio", "fock_screen", "lambda_boys", "keep_fraction",
 "integral_direct"}` (`fock_screen` is its kappa, `null` when off). A local
-`rs-mp2-rpa` record has the same key with the first five entries. A `rimp2` record also carries
+`rs-mp2-rpa` record has the same key with the first five entries. A local `drpa`
+record has `"diis_storage"`: where the DIIS history was, `"memory"` or `"disk"`
+(`null` without DIIS). A `rimp2` record also carries
 `"timings"`. A local `att-rimp2` record carries both keys under
 `kind: "att-rimp2"`, and an exact `att-rimp2` record has neither key, so read
 them with a default. `"timings"` is `null` for the exact method; for a local run, the per-stage

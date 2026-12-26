@@ -56,6 +56,11 @@ the files only.
   step. The products run on as many threads as the memory budget has room for. The
   memory check counts the level shifts and the work space of one thread. The energy
   does not change.
+- **The DIIS history of the local dRPA can go to scratch disk.** It holds 16 copies of
+  the amplitudes. Where the memory budget does not hold them, they are kept on disk
+  and the energy has the same bits. The run prints it and results have it as
+  `diis_storage`. `[memory] storage = "memory"` forbids it: such a run is refused when
+  the copies do not fit, and the message names the key.
 - **The pair fits of `integral_direct` run in less memory.** Where the budget does
   not hold the whitened strips of a whole group of pairs, the strips of one pair
   are made at a time. The energy is the same to rounding, and there are more

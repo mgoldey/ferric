@@ -53,11 +53,7 @@ pub(super) fn parse_tier(s: &str) -> PyResult<Tier> {
 
 /// The Python spelling of a tier.
 pub(crate) fn tier_name(t: Tier) -> &'static str {
-    match t {
-        Tier::Memory => "memory",
-        Tier::Disk => "disk",
-        Tier::Recompute => "recompute",
-    }
+    t.as_str()
 }
 
 /// A value whose heap address never changes, so a borrow of it can be held
