@@ -47,6 +47,7 @@ use crate::lmp2_amplitude::{
 use crate::local_memory::{
     check_basis_planes, decide_local_stores, exact_ragged_bytes, local_storage_policy, LocalShapes,
 };
+use crate::mirror_matvec::MirrorPairs;
 use crate::ragged::{
     apply_pattern, block_lens, block_views, check_swap_closed, gather_into, kept_fraction,
     lanczos_kappa, matvec_indexed_from, pair_block_from_g_cand, pair_blocks_with_gate,
@@ -517,8 +518,12 @@ impl PairSystem {
         let mut made: Vec<(usize, Array2<f64>)> = made
             .into_par_iter()
             .flatten()
-            .flat_map_iter(|(p, g)| {
+            .flat_map_iter(|(p, mut g)| {
                 let q = self.mirror[p];
+                if q == p {
+                    // (ia|ib) is symmetric, the product that made it to rounding
+                    g = 0.5 * (&g + &g.t());
+                }
                 let mirrored = (q != p).then(|| (q, g.t().to_owned()));
                 std::iter::once((p, g)).chain(mirrored)
             })
@@ -636,11 +641,17 @@ impl PairSystem {
     pub fn matvec(self: &Arc<Self>, x: &PairValues, at: Place) -> Result<PairValues, FerricError> {
         self.check_own(x)?;
         let t = x.blocks()?;
+        let half = MirrorPairs::of(&self.rg, &self.f_oo, &[&t]);
         let mut out = self.blank("A x", at)?;
         let mut buf = Vec::new();
         for (p0, p1) in pcg_panels(&self.rg) {
             let mut ax = vec![Array2::zeros((0, 0)); p1 - p0];
-            matvec_indexed_from(&self.rg, &self.f_oo, &t, p0, &mut ax, &mut 0);
+            match &half {
+                Some(half) => {
+                    half.matvec_from(&self.rg, (&self.f_oo, &[]), &t, p0, &mut ax, &mut 0);
+                }
+                None => matvec_indexed_from(&self.rg, &self.f_oo, &t, p0, &mut ax, &mut 0),
+            }
             write_blocks(&mut out.store, p0, &ax, &mut buf)?;
         }
         out.store.finish_writes()?;
@@ -1181,6 +1192,42 @@ mod tests {
         // values of one system are refused by another
         assert!(cut.solve(&j, 1e-8, 10, MEM).is_err());
         assert!(direct.dot(&j).is_err());
+    }
+
+    /// Integrals and what is made of them are mirror symmetric to the bit, so
+    /// their products and solves are halved; other values take the general
+    /// product, bit for bit.
+    #[test]
+    fn products_of_mirror_symmetric_values_are_halved() {
+        let (_, _, b) = system_data();
+        let s = truncated();
+        let general = |x: &PairValues| {
+            let mut out = vec![Array2::zeros((0, 0)); s.rg.pairs.len()];
+            matvec_indexed_from(&s.rg, &s.f_oo, &x.blocks().unwrap(), 0, &mut out, &mut 0);
+            out
+        };
+        let halved =
+            |x: &PairValues| MirrorPairs::of(&s.rg, &s.f_oo, &[&x.blocks().unwrap()]).is_some();
+        let got = |x: &PairValues| s.matvec(x, MEM).unwrap().blocks().unwrap();
+        let j = s.values_from_factor(b.view(), MEM).unwrap();
+        let (y, info) = s.solve(&j, 1e-12, 100, MEM).unwrap();
+        assert_eq!(info.path, MatvecPath::Halved);
+        for x in [&j, &j.swap(MEM).unwrap(), &y] {
+            assert!(halved(x));
+            let want = general(x);
+            assert_ne!(got(x), want, "vacuous: the general product");
+            let far = |(x, y): (&Array2<f64>, Array2<f64>)| {
+                (x - y).iter().fold(0.0f64, |m, x| m.max(x.abs()))
+            };
+            let off = want.iter().zip(got(x)).map(far).fold(0.0, f64::max);
+            assert!(off < 1e-14, "{off:.1e}");
+        }
+        let raw = Array4::from_shape_fn((NO, NO, NV, NV), |(i, j, a, b)| {
+            wave(i * 101 + j * 37 + a * 11 + b * 3)
+        });
+        let raw = s.values_from_dense(raw.view(), MEM).unwrap();
+        assert!(!halved(&raw));
+        assert_eq!(got(&raw), general(&raw));
     }
 
     #[test]

@@ -218,6 +218,7 @@ def test_memory_and_disk_tiers_agree_bitwise(sys):
         pairs = _truncated(sys).with_storage(tier)
         c, lr = sys.blocks(pairs)
         t, info = pairs.solve(c + lr, rtol=1e-11)
+        assert info["matvec"] == "halved"
         ax = pairs.matvec(t)
         assert {x.tier for x in (c, lr, t, ax, t.swap())} == {tier}
         return (
