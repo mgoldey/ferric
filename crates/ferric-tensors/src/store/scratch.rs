@@ -95,6 +95,15 @@ enum Assumed {
     Free(u64),
 }
 
+impl Assumed {
+    fn free_bytes(self) -> Option<u64> {
+        match self {
+            Self::Ample => None,
+            Self::Free(free) => Some(free),
+        }
+    }
+}
+
 thread_local! {
     static ASSUMED: std::cell::Cell<Option<Assumed>> = const { std::cell::Cell::new(None) };
 }
@@ -114,11 +123,9 @@ fn assuming<R>(assumed: Assumed, run: impl FnOnce() -> R) -> R {
 /// Free bytes in `dir`, or `None` when it cannot be measured (and inside
 /// [`with_ample_disk`]).
 pub fn free_bytes(dir: &std::path::Path) -> Option<u64> {
-    match ASSUMED.get() {
-        Some(Assumed::Ample) => None,
-        Some(Assumed::Free(free)) => Some(free),
-        None => free_bytes_at(dir),
-    }
+    ASSUMED
+        .get()
+        .map_or_else(|| free_bytes_at(dir), Assumed::free_bytes)
 }
 
 /// What the planner `plan` answers if the scratch disk had room for every
