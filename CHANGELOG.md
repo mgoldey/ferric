@@ -17,12 +17,14 @@ the files only.
 
 ### Changed
 
-- **The amplitude solve of local MP2 takes about 40% fewer operations.** It uses
-  that the amplitudes of the pairs (i, j) and (j, i) are transposes. Any
-  right-hand side without that symmetry runs the previous product. Results report
-  the new one as `matvec_path = "halved"`; it needs no gather plan and runs at any
-  memory budget. The second-order solve of local dRPA is halved too. Energies move
-  in the last bits (at most 7e-16 Ha in the runs compared).
+- **Local MP2 stores one block per orbital pair.** The integrals and amplitudes of
+  the pairs (i, j) and (j, i) are transposes, so one block serves both. The pair
+  blocks and the solver's vectors take about half the memory, and the solve takes
+  about 40% fewer operations. Local LinLCCD, OP-MP3 and the periodic gamma-point
+  LMP2 use the same storage; local dRPA uses it for the integrals only. Energies
+  move in the last bits. Results report `matvec_path = "halved"` always: the gather
+  plan and the paths `"planned"` and `"indexed"` are gone. `LocalPairs.solve` solves
+  a right-hand side without the symmetry in two parts.
 - **The hard virtuals of the local methods no longer jump between geometries.** They
   were atomic orbitals picked by rank, and when two changed places along a path the
   energy at `eps > 0` stepped: water in cc-pVDZ does so at O-H bonds of 0.96 and

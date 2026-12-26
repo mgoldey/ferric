@@ -249,7 +249,7 @@ fn pair_index(rg: &Ragged, no: usize) -> Result<Vec<Option<PairRef>>, FerricErro
 /// `h_ij = (A t_P)_ij` on the whole nv × nv square of output pair (i, j),
 /// accumulated into `h` (zeroed by the caller): the virtual Fock products of
 /// block (i, j) and the occupied couplings from blocks (k, j) and (i, k).
-/// Same sign convention as [`crate::ragged::matvec_indexed`].
+/// Same sign convention as [`crate::pair_product`].
 fn full_fock_product(
     inp: &MaskCertificateInputs<'_>,
     idx: &[Option<PairRef>],

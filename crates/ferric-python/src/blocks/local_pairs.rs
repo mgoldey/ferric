@@ -476,9 +476,9 @@ impl PyLocalPairs {
     /// rtol |rhs|`; the right-hand side may have any symmetry or none. Returns
     /// `(t, info)`, `info` with `converged`, `iterations`, `relres`, `kappa`
     /// (a lower bound on the preconditioned condition number) and `matvec`
-    /// (`"halved"`: half the operations, taken when `rhs` has `x_ji = x_ij^T` to
-    /// the last bit; otherwise `"planned"` or `"indexed"`, whose bits are the
-    /// same). Running out of `max_iter` does not raise: check
+    /// (`"halved"`: one block per pair). A `rhs` without `x_ji = x_ij^T` takes
+    /// two solves, for its even and its odd part, each to its share of the
+    /// tolerance; `iterations` is that of the longer one. Running out of `max_iter` does not raise: check
     /// `info["converged"]`.
     #[pyo3(signature = (rhs, rtol=1e-10, max_iter=200))]
     fn solve<'py>(

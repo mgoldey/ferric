@@ -22,9 +22,7 @@
 //! its [`Lifetime`] says, so the charge is a lower bound on the run's peak:
 //! the check refuses only a run that cannot fit. Planes whose size depends
 //! on the ε pattern at ε > 0 (the ragged pairs, the solver working sets) are
-//! NOT charged here; the solvers charge them when the pattern exists, and
-//! the PCG gather plan has a plan-free fallback, so they are not part of
-//! the smallest tier. A tight budget therefore means the cheapest tier, not
+//! NOT charged here; the solvers charge them when the pattern exists. A tight budget therefore means the cheapest tier, not
 //! a refusal.
 //!
 //! Before the SCF the virtual count is `nbas - nocc`; a linearly dependent

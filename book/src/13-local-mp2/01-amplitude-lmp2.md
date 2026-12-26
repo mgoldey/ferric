@@ -37,7 +37,7 @@ Notation:
 |---|---|---|
 | $i, j, k$ | active occupied orbitals, λ-Boys-localized (plain Boys at λ = 0) | `no` of them; field `c_locc` of `ferric-mp2/src/lmp2_amplitude.rs::LocalizedSpaces` |
 | $a, b$ | virtual orbitals of the VV-HV localized space | `nv` of them; field `c_vloc` of `ferric-mp2/src/lmp2_amplitude.rs::VvHv` |
-| $t_{ij}^{ab}$ | first-order amplitudes | one `Array2` block per ordered pair, `ferric-mp2/src/ragged.rs::PairBlock` |
+| $t_{ij}^{ab}$ | first-order amplitudes | one `Array2` block per pair $i \le j$, `ferric-mp2/src/ragged.rs::PairBlock` |
 | $J_{ia,jb}$ | $(ia\vert jb)$ in the localized basis | field `j_blk` of `PairBlock` |
 | $f_{ik}$, $F_{ab}$ | occupied and virtual blocks of the Fock matrix in the localized bases; **not diagonal** | `f_oo`, `f_vv` |
 | $\Delta_{ij}^{ab}$ | $F_{aa}+F_{bb}-f_{ii}-f_{jj}$, positive | `PairBlock::denom` |
@@ -82,107 +82,88 @@ multiplies each amplitude by
 $F_{aa} + F_{bb} - f_{ii} - f_{jj} = \Delta_{ij}^{ab}$, and $R = 0$ gives back
 $t = -J/\Delta$ and the energy of equation (@eq:closed-shell-ri-mp2-3).
 
-The code applies $\mathcal A$ without ever forming it.
-`ferric-mp2/src/ragged.rs::matvec_indexed_from` runs a closure in parallel
-over output pairs $p = (i,j)$. The closure body, copied unchanged,
-with the flop-count setup before it and the write into the output slot
-after it removed:
-
-<!-- excerpt: ferric-mp2/src/ragged.rs::matvec_indexed_from -->
-```rust
-let mut r = pb.fvv_aa.dot(&t[p_idx]);
-r += &t[p_idx].dot(&*pb.fvv_bb);
-for &q in &rg.by_j[&pb.j] {
-    let qb = &rg.pairs[q];
-    let f = f_oo[(pb.i, qb.i)];
-    if f == 0.0 {
-        continue;
-    }
-    gather_into(&mut r, qb, pb, -f, &t[q], &mut fl);
-}
-for &q in &rg.by_i[&pb.i] {
-    let qb = &rg.pairs[q];
-    let f = f_oo[(qb.j, pb.j)];
-    if f == 0.0 {
-        continue;
-    }
-    gather_into(&mut r, qb, pb, -f, &t[q], &mut fl);
-}
-pb.denom.add_shift(&t[p_idx], &mut r);
-apply_pattern(&mut r, &pb.pat, nb);
-```
-
-| Code | Equation |
-|---|---|
-| `pb.fvv_aa.dot(&t[p_idx])` | $F\,t_{ij}$, the particle $a$ |
-| `t[p_idx].dot(&*pb.fvv_bb)` | $t_{ij}\,F$, the particle $b$ |
-| the loop over `rg.by_j[&pb.j]`, `f_oo[(pb.i, qb.i)]` | $-\sum_k f_{ik}\,t_{kj}$: pairs $(k,j)$ with the same $j$ |
-| the loop over `rg.by_i[&pb.i]`, `f_oo[(qb.j, pb.j)]` | $-\sum_k f_{kj}\,t_{ik}$: pairs $(i,k)$ with the same $i$ |
-| `pb.denom.add_shift` | the level shift of the smooth cutoff (section @sec:lmp2-smooth-cutoff); nothing with a sharp mask |
-| `apply_pattern` | zero the dropped amplitudes |
-| `fl` | the flop counter |
-
-The four lines of (@eq:amplitude-lmp2-1) map onto these lines one for one.
-`ferric-mp2/src/ragged.rs::matvec_indexed` is a wrapper that returns the
-blocks as a new vector. Two details are not in the equation:
+The code applies $\mathcal A$ without ever forming it. Two details are not in
+the equation:
 
 - **Pair blocks have different shapes.** Pair $(i,j)$ only stores the
-  virtuals in its own domain, `da` × `db`. `gather_into` moves amplitudes
-  between two blocks whose virtual lists overlap only in part, matching
-  them by index. "Ragged" in the file name refers to these unequal blocks.
-- **`apply_pattern` makes the truncation exact.** The operator is projected
-  onto the kept amplitudes. Dropped amplitudes are not approximated; they
-  are zero, and the equations hold exactly on what remains.
+  virtuals in its own domain, `da` × `db`, and the products match the
+  virtuals of two blocks by index. "Ragged" in the file name
+  `ferric-mp2/src/ragged.rs` refers to these unequal blocks.
+- **The mask makes the truncation exact.** The operator is projected
+  onto the kept amplitudes (`apply_pattern`). Dropped amplitudes are not
+  approximated; they are zero, and the equations hold exactly on what remains.
 
-### Half of the operator is enough {#amplitude-lmp2-half-product}
+### One block for both orders of a pair {#amplitude-lmp2-half-product}
 
-MP2 integrals obey $J_{ji} = J_{ij}^{\mathsf T}$, and so do the amplitudes:
-$t_{ji} = t_{ij}^{\mathsf T}$. Then two of the four terms carry no new
-information. Keep the other two,
+MP2 integrals obey $J_{ji} = J_{ij}^{\mathsf T}$, and so do the amplitudes. The
+code therefore stores one block per pair, that of $i \le j$, and reads the other
+order as its transpose (`ferric-mp2/src/ragged.rs::PairRef`). To allow vectors
+of the opposite symmetry too, let $t_{ji} = s\,t_{ij}^{\mathsf T}$ with $s = 1$
+or $s = -1$. With
 
-$$ Z_{ij} = t_{ij}\,F - \sum_k t_{ik}\,f_{kj} . $$
+$$ Z_{ij} = t_{ij}\,F - \sum_k t_{ik}\,f_{kj} $$
 
-Transpose $Z_{ji}$ and use the symmetry of $F$, $f$ and $t$:
-$(Z_{ji})^{\mathsf T} = F\,t_{ij} - \sum_k f_{ik}\,t_{kj}$, the other two terms. So
+and symmetric $F$ and $f$, the transpose of $Z_{ji}$ is
+$s\,(F\,t_{ij} - \sum_k f_{ik}\,t_{kj})$, which holds the other two terms. So
 
-$$ (\mathcal A\,t)_{ij} = Z_{ij} + (Z_{ji})^{\mathsf T} . \label{eq:lmp2-half-product} $$
+$$ (\mathcal A\,t)_{ij} = Z_{ij} + s\,(Z_{ji})^{\mathsf T} . \label{eq:lmp2-half-product} $$
 
-One virtual product and one sum over $k$ per ordered pair replace two of each
-(`ferric-mp2/src/mirror_matvec.rs::MirrorPairs`). The code does not assume the
-symmetry. The right-hand side, the kept sets and the level shifts of the smooth
-cutoff must have it to the last bit. The shift is diagonal, so each block adds
-its own once, after the two halves.
-The Fock blocks are products of rounded matrices, so they must have it to
-$10^{-12}$ of their largest element. A solve that fails either test takes the
-product above.
+The result has the symmetry $s$ of $t$, so the stored blocks are all of it. For
+$i < j$ the two parts of the virtual term come from the one stored block:
 
-What can an asymmetry $D = F - F^{\mathsf T}$ do? The half reads $F$ where the
-product above also reads $F^{\mathsf T}$, so the operator moves by $D\,t$, at
-most $\lVert D\rVert\,\lVert t\rVert$, and the same holds for $f$. The energy
-does not move to first order, because $\operatorname{tr}(t^{\mathsf T} D\,t)$
-summed over a pair and its mirror is zero for an antisymmetric $D$.
+<!-- excerpt: ferric-mp2/src/pair_product.rs::PairProduct::virtuals -->
+```rust
+general_mat_mul(1.0, x, &*f, 0.0, z); // t_ij F
+if !both {
+    return (na * nb * nb) as u64;
+}
+general_mat_mul(1.0, &*self.fock_of_rows(pb, f), x, 1.0, z); // F t_ij
+```
 
-The sum over $k$ goes one row $a$ at a time. The rows $a$ of the $t_{ik}$ are
-copied into one matrix over $k$ and $b$, and each $j$ is then a
-matrix–vector product with column $j$ of $f$.
+A pair $(i,i)$ is its own mirror: the code forms $Z_{ii}$ (`both` is false) and
+adds $s Z_{ii}^{\mathsf T}$ at the end. The level shift of a smooth cutoff
+(section @sec:lmp2-smooth-cutoff) is diagonal and is added once, after both parts.
 
-> **Verified equation @eq:lmp2-half-product** · the operator from its half
+The sum over $k$ goes one row $a$ at a time
+(`ferric-mp2/src/pair_product.rs::PairProduct`). The rows $a$ of the $t_{ik}$ are
+copied into one matrix over $k$ and $b$, and each $j$ is then a matrix–vector
+product with column $j$ of $f$. The sum over $f_{ik}\,t_{kj}$ is the same sum for
+the pair $(j,i)$, transposed.
+
+A vector without either symmetry is the sum of an even and an odd part,
+
+$$ x^{\pm}_{ij} = \tfrac12\big(x_{ij} \pm x_{ji}^{\mathsf T}\big), \qquad
+\mathcal A\,x = \mathcal A\,x^{+} + \mathcal A\,x^{-}, \label{eq:lmp2-pair-parts} $$
+
+and each has its own product (`ferric-mp2/src/pair_product.rs::split`). The local
+dRPA needs this at $\varepsilon > 0$, where the masked ring terms are not
+symmetric. An odd part that is zero to the last bit costs nothing.
+
+The Fock blocks are products of rounded matrices. What can an asymmetry
+$D = F - F^{\mathsf T}$ do? The code reads $F$ where the operator has
+$F^{\mathsf T}$, so the result moves by $D\,t$, at most
+$\lVert D\rVert\,\lVert t\rVert$, and the same holds for $f$. The energy does not
+move to first order, because $\operatorname{tr}(t^{\mathsf T} D\,t)$ summed over
+a pair and its mirror is zero for an antisymmetric $D$.
+
+> **Verified equation @eq:lmp2-half-product** · the operator from one block per pair
 >
-> In symbols for two occupied and two virtual orbitals (check 1), and against a
-> dense matrix of $\mathcal A$ with a kept set whose mirror is the transposed set
-> (check 2). Without $t_{ji} = t_{ij}^{\mathsf T}$ the two products differ
-> (check 3). With Fock blocks that are not symmetric they differ by the terms
-> in $D$, which do not reach the energy to first order (check 4).
+> In symbols for two occupied and two virtual orbitals and both signs $s$
+> (check 1), and against a dense matrix of $\mathcal A$ with a kept set whose
+> mirror is the transposed set (check 2). Without a symmetry of $t$ the products
+> differ (check 3), and the sum over the two parts is right (check 5). With Fock
+> blocks that are not symmetric they differ by the terms in $D$, which do not reach
+> the energy to first order (check 4).
 >
 > | | |
 > |---|---|
-> | Proof | `scripts/lmp2_half_product_sympy.py`, checks `half-product`, `masked`, `needs-symmetry`, `fock-asymmetry` |
-> | Negative control | the runner flips the occupied term of $Z$, adds the mirror untransposed, symmetrizes the unsymmetric amplitudes, and makes $D$ symmetric; each turns its check red |
+> | Proof | `scripts/lmp2_half_product_sympy.py`, checks `half-product`, `masked`, `needs-symmetry`, `fock-asymmetry`, `parts` |
+> | Negative control | the runner flips the occupied term of $Z$, adds the mirror untransposed, symmetrizes the unsymmetric amplitudes, makes $D$ symmetric, and gives the odd part the even product; each turns its check red |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/mirror_matvec.rs::MirrorPairs` |
-> | Code test | `half_and_mirror_is_the_general_product_in_any_range` in `crates/ferric-mp2/src/mirror_matvec.rs` |
+> | Code | `ferric-mp2/src/pair_product.rs::PairProduct` |
+> | Code test | `the_product_is_the_dense_operator` in `crates/ferric-mp2/src/pair_product.rs` |
 >
-> <!-- verified: id=lmp2.half-product; script=scripts/lmp2_half_product_sympy.py; claim=half-product; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/mirror_matvec.rs::MirrorPairs; rust_test=ferric-mp2/src/mirror_matvec.rs::half_and_mirror_is_the_general_product_in_any_range; registry=local-mp2 -->
+> <!-- verified: id=lmp2.half-product; script=scripts/lmp2_half_product_sympy.py; claim=half-product; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/pair_product.rs::PairProduct; rust_test=ferric-mp2/src/pair_product.rs::the_product_is_the_dense_operator; registry=local-mp2 -->
 
 ### Two energy formulas, and why the code uses the longer one
 
@@ -736,7 +717,7 @@ block.
 The mask is the first loop of the block construction. The excerpt is
 copied unchanged:
 
-<!-- excerpt: ferric-mp2/src/ragged.rs::masked_pair_block -->
+<!-- excerpt: ferric-mp2/src/ragged.rs::pair_block_from_g_cand_gated -->
 ```rust
 if eps == 0.0 || jd > eps || kd > eps {
     any_a[a] = true;
@@ -755,13 +736,13 @@ if eps == 0.0 || jd > eps || kd > eps {
 Points about the construction:
 
 - **One integral block serves two pairs.** $J_{ji} = J_{ij}^{\mathsf T}$,
-  so the code computes each unique pair $i \le j$ once and builds the
-  $(j,i)$ block from the transpose.
-- **The Fock blocks follow the domain.** The block also stores the
-  restrictions of $F$ to its row and column domains (`fvv_aa`, `fvv_bb`;
-  one matrix when the domains are equal, shared with the $(j,i)$ block)
-  and the orbital energies of the diagonal denominators $F_{aa}+F_{bb}-f_{ii}-f_{jj}$ that
-  precondition the solve of @sec:amplitude-lmp2-accurate-solve.
+  so the code computes and stores the block of each pair $i \le j$ once
+  (section @sec:amplitude-lmp2-half-product).
+- **The Fock blocks follow the domain.** $F$ is held once for all pairs, and
+  its restriction to a pair's domain is copied where a product needs it. The
+  block stores the orbital energies of the diagonal denominators
+  $F_{aa}+F_{bb}-f_{ii}-f_{jj}$ that precondition the solve of
+  @sec:amplitude-lmp2-accurate-solve.
 - **An empty pattern returns no block.** A pair with no kept element
   disappears from the ragged list, and the occupied coupling of @sec:amplitude-lmp2-amplitude-equations-energy
   never visits it.
@@ -1683,8 +1664,7 @@ four reproduce canonical RI-MP2 to $4\times10^{-12}$ Ha.
   its smallest tier: the localized spaces, the global three-index tensor,
   its metric and (during the pair assembly) its whitened copy, the full
   pair space at $\varepsilon = 0$, and the method's own planes (local MP2
-  at $\varepsilon = 0$: the PCG vectors; the plan-free matvec is the
-  smallest tier). Planes whose size depends on the pattern at
+  at $\varepsilon = 0$: the PCG vectors). Planes whose size depends on the pattern at
   $\varepsilon > 0$ are charged by the solvers when the pattern exists, so
   a tight budget runs the cheaper tier and is not refused for them. The
   PCG holds four amplitude-shaped vectors beside the pair blocks ($T$, the

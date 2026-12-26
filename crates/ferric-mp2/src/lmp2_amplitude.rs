@@ -3405,8 +3405,7 @@ fn assemble_pairs(
 /// Everything the stage reads is charged to the pool while it runs: `rg`, the
 /// amplitudes `t`, the RI factor with its whitened copy, and the metric. The
 /// certificate charges its own arrays. This is a new charge and not the
-/// solve's: that one also holds the gather plan and four more PCG vectors,
-/// which are freed by now, and there is none after a plan-free solve.
+/// solve's: that one also holds the other PCG vectors, which are freed by now.
 fn mask_certificate_if_requested(
     cfg: &AmplitudeLmp2Config,
     lb: &LocalizedBasis,

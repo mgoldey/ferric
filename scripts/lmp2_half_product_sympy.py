@@ -1,32 +1,35 @@
 #!/usr/bin/env python3
-"""Sympy/numpy checks of the halved local MP2 operator.
+"""Sympy/numpy checks of the local MP2 operator on one block per pair.
 
 Book: `book/src/13-local-mp2/01-amplitude-lmp2.md#amplitude-lmp2-half-product`.
 
 Conventions. F and f are the virtual and occupied Fock blocks in localized
 orbitals, both symmetric. t[i, j] is the virtual matrix of the ordered pair
-(i, j), with t[j, i] = t[i, j]^T. The operator and its half are
+(i, j), with t[j, i] = s t[i, j]^T, s = 1 or -1. The operator and its half are
     (A t)_ij = F t_ij + t_ij F - sum_k (f_ik t_kj + f_kj t_ik),
     Z_ij     = t_ij F - sum_k t_ik f_kj.
 
 Checks (each prints "FAIL [<name>]" when it fails; exit status nonzero):
   1 [half-product]    sympy, 2 occupied, 2 virtuals, generic symmetric Fock
-                      blocks: Z_ij + (Z_ji)^T = (A t)_ij.
+                      blocks, both s: Z_ij + s (Z_ji)^T = (A t)_ij.
   2 [masked]          with a pattern whose mirror is the transposed pattern, the
                       projection of A t is the projection of the sum, and it has
-                      the symmetry of t. Dense A by Kronecker products.
+                      the symmetry of t, for both s. Dense A by Kronecker products.
   3 [needs-symmetry]  for t without the symmetry the two products differ, so the
-                      code may use the half only after testing for it.
+                      code may not store one block of such a vector.
   4 [fock-asymmetry]  F + G/2 and f + g/2 with antisymmetric G, g: the half
                       differs from A t by sum_k g_ik t_kj - G t_ij, and
                       the difference has no overlap with t or its exchange
                       partner, so the energy does not move to first order.
+  5 [parts]           any t: the products of its even part (s = 1) and its odd
+                      part (s = -1) add up to A t.
 
 Mutations (each turns the named check red):
   - the occupied term of the half has the other sign      [half-product]
   - the mirror is added without its transpose             [masked]
   - the unsymmetric amplitudes are symmetrised            [needs-symmetry]
   - the asymmetry G is taken as symmetric                 [fock-asymmetry]
+  - the odd part gets the product of an even one          [parts]
 
 Run: OPENBLAS_NUM_THREADS=1 python3 scripts/lmp2_half_product_sympy.py
 """
@@ -50,25 +53,26 @@ def in_symbols():
     n = 2
     f = sp.Matrix(n, n, lambda i, k: sp.Symbol(f"f{min(i, k)}{max(i, k)}"))
     g = sp.Matrix(n, n, lambda a, c: sp.Symbol(f"g{min(a, c)}{max(a, c)}"))
-    t = {}
-    for i in range(n):
-        for j in range(i, n):
-            x = sp.Matrix(n, n, sp.symbols(f"t{i}{j}_:{n * n}"))
-            t[i, j] = (x + x.T) / 2 if i == j else x
-            t[j, i] = t[i, j].T
     zero = sp.zeros(n)
 
-    def z(i, j):
+    def z(t, i, j):
         occ = sum((t[i, k] * f[k, j] for k in range(n)), zero)
         return t[i, j] * g + HALF_OCC * occ
 
     ok = True
-    for i in range(n):
-        for j in range(n):
-            occ = sum((f[i, k] * t[k, j] + t[i, k] * f[k, j] for k in range(n)), zero)
-            full = g * t[i, j] + t[i, j] * g - occ
-            ok &= sp.expand(z(i, j) + z(j, i).T - full) == zero
-    check("half-product", ok, "Z_ij + (Z_ji)^T = (A t)_ij")
+    for s in (1, -1):
+        t = {}
+        for i in range(n):
+            for j in range(i, n):
+                x = sp.Matrix(n, n, sp.symbols(f"t{i}{j}_:{n * n}"))
+                t[i, j] = (x + s * x.T) / 2 if i == j else x
+                t[j, i] = s * t[i, j].T
+        for i in range(n):
+            for j in range(n):
+                occ = (f[i, k] * t[k, j] + t[i, k] * f[k, j] for k in range(n))
+                full = g * t[i, j] + t[i, j] * g - sum(occ, zero)
+                ok &= sp.expand(z(t, i, j) + s * z(t, j, i).T - full) == zero
+    check("half-product", ok, "Z_ij + s (Z_ji)^T = (A t)_ij, s = 1 and -1")
 
 
 def mirror(x):
@@ -92,26 +96,29 @@ def numeric():
     def full(t):
         return (dense @ t.ravel()).reshape(t.shape)
 
-    def halved(t):
+    def halved(t, s=1):
         z = t @ g - np.einsum("ikab,kj->ijab", t, f)
-        return z + mirror(z)
+        return z + s * mirror(z)
 
     x = rng.normal(size=(no, no, nv, nv))
     keep = rng.random(x.shape) < 0.6
     keep = keep & mirror(keep)
-    t = (x + mirror(x)) * keep
-    got, want = halved(t) * keep, full(t) * keep
-    off = np.abs(got - want).max()
-    assert np.abs(want).max() > 1, "vacuous"
-    check(
-        "masked",
-        off < 1e-13 and np.array_equal(got, mirror(got)),
-        f"deviation {off:.1e}",
-    )
+    for s in (1, -1):
+        t = (x + s * mirror(x)) * keep
+        got, want = halved(t, s) * keep, full(t) * keep
+        off = np.abs(got - want).max()
+        assert np.abs(want).max() > 1, "vacuous"
+        same = np.array_equal(got, s * mirror(got))
+        check("masked", off < 1e-13 and same, f"s = {s}, deviation {off:.1e}")
 
     bare = x * keep
     off = np.abs(halved(bare) - full(bare)).max()
     check("needs-symmetry", off > 0.1, f"deviation {off:.1e} without the symmetry")
+
+    any_t = x * keep
+    even, odd = (any_t + mirror(any_t)) / 2, (any_t - mirror(any_t)) / 2
+    off = np.abs(halved(even) + halved(odd, -1) - full(any_t)).max()
+    check("parts", off < 1e-13, f"deviation {off:.1e}")
 
     big = rng.normal(size=(nv, nv))
     skew = big - big.T

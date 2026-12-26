@@ -268,8 +268,6 @@ pub struct Ragged {
     pub f_vv: Arc<Array2<f64>>,
     /// The pairs `(i, k)` of each occupied `i`, in the order of `pairs`.
     first: HashMap<usize, Vec<PairRef>>,
-    /// The pairs `(k, j)` of each occupied `j`, in the order of `pairs`.
-    second: HashMap<usize, Vec<PairRef>>,
     /// `Some` when the system is split over MPI ranks. `None` is the whole
     /// system on this process.
     pub share: Option<RaggedShare>,
@@ -328,7 +326,6 @@ impl Ragged {
     /// both: the block of `(j, i)` is that of `(i, j)` transposed.
     pub fn from_pairs(pairs: Vec<PairBlock>, f_vv: impl Into<Arc<Array2<f64>>>) -> Self {
         let mut first: HashMap<usize, Vec<PairRef>> = HashMap::new();
-        let mut second: HashMap<usize, Vec<PairRef>> = HashMap::new();
         let stored: HashSet<(usize, usize)> = pairs.iter().map(|pb| (pb.i, pb.j)).collect();
         for (p, pb) in pairs.iter().enumerate() {
             let own = PairRef {
@@ -340,14 +337,12 @@ impl Ragged {
             let other = (!stored.contains(&(pb.j, pb.i))).then_some(own.mirror());
             for r in std::iter::once(own).chain(other) {
                 first.entry(r.i).or_default().push(r);
-                second.entry(r.j).or_default().push(r);
             }
         }
         Ragged {
             pairs,
             f_vv: f_vv.into(),
             first,
-            second,
             share: None,
         }
     }
@@ -366,11 +361,6 @@ impl Ragged {
     /// The pairs `(i, k)`, in the order of `pairs`.
     pub fn with_first(&self, i: usize) -> &[PairRef] {
         self.first.get(&i).map_or(&[], Vec::as_slice)
-    }
-
-    /// The pairs `(k, j)`, in the order of `pairs`.
-    fn with_second(&self, j: usize) -> &[PairRef] {
-        self.second.get(&j).map_or(&[], Vec::as_slice)
     }
 
     /// The occupied orbitals with a pair.
@@ -461,15 +451,6 @@ impl Ragged {
         }
     }
 
-    /// Whether `here` holds on every rank of the share (itself without one).
-    /// Every rank must call it, in the same order, with or without blocks.
-    pub(crate) fn on_all_ranks(&self, here: bool, stage: &str) -> bool {
-        match &self.share {
-            None => here,
-            Some(s) => s.ctx.all_true(here, stage),
-        }
-    }
-
     /// `Σ x_ij[a, b] y_ij[a, b]` over the ordered pairs of the whole system: over
     /// the owned blocks, summed over the ranks.
     pub fn dot(&self, x: &[Array2<f64>], y: &[Array2<f64>]) -> f64 {
@@ -549,7 +530,6 @@ impl Ragged {
         self.pairs.capacity() * std::mem::size_of::<PairBlock>()
             + self.pairs.iter().map(PairBlock::heap_bytes).sum::<usize>()
             + map_bytes(&self.first)
-            + map_bytes(&self.second)
     }
 }
 
@@ -1594,19 +1574,13 @@ pub struct RaggedSolve {
 pub enum MatvecPath {
     /// The product on one block per pair ([`crate::pair_product`]).
     Halved,
-    /// Through a prebuilt [`SolvePlan`].
-    Planned,
-    /// Through [`matvec_indexed`], with no plan.
-    Indexed,
 }
 
 impl MatvecPath {
-    /// Lower-case label for printouts (`"halved"` / `"planned"` / `"indexed"`).
+    /// Lower-case label for printouts (`"halved"`).
     pub fn as_str(self) -> &'static str {
         match self {
             MatvecPath::Halved => "halved",
-            MatvecPath::Planned => "planned",
-            MatvecPath::Indexed => "indexed",
         }
     }
 }
@@ -1860,21 +1834,6 @@ where
         decision,
         plan,
         _charge: charge,
-    })
-}
-
-/// The ragged PCG solve through a caller-built [`SolvePlan`] (UNBUDGETED:
-/// the caller owns the plan's memory). Tests use it to pick the Fvv product
-/// mode ([`SolvePlan::with_fvv_threshold`]) and to reuse the plan after the
-/// solve.
-pub fn solve_ragged_planned(
-    rg: &Ragged,
-    plan: &SolvePlan,
-    rtol: f64,
-    max_iter: usize,
-) -> RaggedSolve {
-    pcg_core(rg, rtol, max_iter, |p, first, ap, flops| {
-        matvec_planned_from(rg, plan, p, first, ap, flops)
     })
 }
 
@@ -2229,153 +2188,6 @@ where
     })
 }
 
-/// Index-passing form of the ragged matvec (the one actually used).
-///
-/// Rayon-parallel over output pairs (2026-08-17: the serial version was
-/// the measured dominant solver cost — 62 of 108 s on alkane_12/eps=1e-4
-/// while the rayon ring product took 29 s). Each block is computed wholly
-/// inside one task with the SAME per-block arithmetic order as the serial
-/// version (fvv GEMMs, by_j edges, by_i edges, pattern projection), so
-/// the output is bit-identical and deterministic under any schedule.
-pub fn matvec_indexed(
-    rg: &Ragged,
-    f_oo: &Array2<f64>,
-    t: &[Array2<f64>],
-    flops: &mut u64,
-) -> Vec<Array2<f64>> {
-    let mut out: Vec<Array2<f64>> = rg.pairs.iter().map(|_| Array2::zeros((0, 0))).collect();
-    matvec_indexed_into(rg, f_oo, t, &mut out, flops);
-    out
-}
-
-/// [`matvec_indexed`] writing each block into its slot of `out` (prior
-/// contents replaced) as soon as it is computed, so the matvec holds one
-/// block per rayon worker beside `out` instead of a second full
-/// amplitude-shaped vector. Same per-block arithmetic: bitwise
-/// [`matvec_indexed`].
-pub fn matvec_indexed_into(
-    rg: &Ragged,
-    f_oo: &Array2<f64>,
-    t: &[Array2<f64>],
-    out: &mut [Array2<f64>],
-    flops: &mut u64,
-) {
-    matvec_indexed_from(rg, f_oo, t, 0, out, flops);
-}
-
-/// The blocks `first..first + out.len()` of [`matvec_indexed_into`]'s output.
-pub fn matvec_indexed_from(
-    rg: &Ragged,
-    f_oo: &Array2<f64>,
-    t: &[Array2<f64>],
-    first: usize,
-    out: &mut [Array2<f64>],
-    flops: &mut u64,
-) {
-    let fl: u64 = out
-        .par_iter_mut()
-        .zip(rg.pairs[first..].par_iter())
-        .enumerate()
-        .map(|(k, (slot, pb))| {
-            let p_idx = first + k;
-            if !rg.owns(p_idx) {
-                // another rank's output block
-                *slot = Array2::zeros((0, 0));
-                return 0;
-            }
-            let (na, nb) = (pb.da.len(), pb.db.len());
-            let mut fl = (na * na * nb + na * nb * nb) as u64;
-            let mut r = rg.fock_on(&pb.da).dot(&t[p_idx]);
-            r += &t[p_idx].dot(&*rg.fock_on(&pb.db));
-            for (q, f) in partners(rg, f_oo, pb) {
-                gather_into(&mut r, &rg.pairs[q], pb, -f, &t[q], &mut fl);
-            }
-            pb.denom.add_shift(&t[p_idx], &mut r);
-            apply_pattern(&mut r, &pb.pat, nb);
-            *slot = r;
-            fl
-        })
-        .sum();
-    *flops += fl;
-}
-
-/// One Fock-coupling edge of an output pair's matvec: source pair `q` and
-/// coefficient `-f_oo[..]`. The index intersection is resolved by
-/// [`gather_into`] on each call (as contiguous column runs, a cost linear in
-/// the domain sizes), so the plan holds no per-element indices.
-#[derive(Debug, Clone)]
-struct PlanEdge {
-    q: usize,
-    coeff: f64,
-}
-
-fn flat_u32(k: usize) -> u32 {
-    u32::try_from(k).expect("pair block larger than 2^32 elements")
-}
-
-/// The hoisted plan of [`matvec_indexed`] for a FIXED pattern and `f_oo`:
-/// every output block's Fock-coupled partners and their coefficients,
-/// resolved once. Edges with a zero Fock coupling are dropped at build time,
-/// exactly as the indexed matvec skips them; the edge order is by_j then
-/// by_i, as there. Each edge's gather runs through the same [`gather_into`]
-/// as the indexed matvec, so with every Fvv product dense the two are
-/// bitwise the same.
-///
-/// (Until 2026-11 the plan also stored one `(u32, u32)` index pair per
-/// gathered element: 9.0 GB at C16H34/cc-pVDZ, ε = 3·10⁻⁵, which pushed
-/// such solves onto the indexed fallback. [`gather_into`] now resolves the
-/// intersection per call as contiguous column runs, faster than streaming
-/// those indices.)
-///
-/// It also fixes each block's Fvv product mode ([`SolvePlan::with_fvv_threshold`]).
-///
-/// Under a [`RaggedShare`] the plan covers this rank's owned OUTPUT blocks
-/// only: a block it does not own gets no edges and no Fvv list. An owned
-/// block's edges still point at any source block, owned or not (the search
-/// direction is whole on every rank), and are the same edges the plan of the
-/// unshared system gives that block.
-#[derive(Debug, Clone)]
-pub struct SolvePlan {
-    edges: Vec<Vec<PlanEdge>>,
-    /// Per block: `None` → the two dense Fvv GEMMs; `Some(nz)` → the sparse
-    /// scatter over the block's retained `(row, col)` elements.
-    fvv_sparse: Vec<Option<Vec<(u32, u32)>>>,
-    /// Owned blocks of the system the plan was built on ([`n_owned`]).
-    n_owned: usize,
-}
-
-/// Blocks this rank owns (every block without a share).
-fn n_owned(rg: &Ragged) -> usize {
-    (0..rg.pairs.len()).filter(|&p| rg.owns(p)).count()
-}
-
-/// The Fock-coupled source pairs of output pair `p` in [`matvec_indexed`]'s
-/// order (by_j then by_i), zero couplings dropped: `(q, f_oo coefficient)`.
-/// None for a block this rank does not own (the plan's ownership filter).
-fn plan_partners(rg: &Ragged, f_oo: &Array2<f64>, p: usize) -> Vec<(usize, f64)> {
-    match rg.owns(p) {
-        true => partners(rg, f_oo, &rg.pairs[p]).collect(),
-        false => Vec::new(),
-    }
-}
-
-/// The blocks `(k, j)` and `(i, k)` the Fock matrix couples to `pb`, with their
-/// coefficients; none of them 0. Every ordered pair must have its own block.
-fn partners<'a>(
-    rg: &'a Ragged,
-    f_oo: &'a Array2<f64>,
-    pb: &'a PairBlock,
-) -> impl Iterator<Item = (usize, f64)> + 'a {
-    let of_j = rg.with_second(pb.j).iter();
-    let of_j = of_j.map(move |r| (r, f_oo[(pb.i, r.i)]));
-    let of_i = rg.with_first(pb.i).iter();
-    let of_i = of_i.map(move |r| (r, f_oo[(r.j, pb.j)]));
-    of_j.chain(of_i).filter(|(_, f)| *f != 0.0).map(|(r, f)| {
-        assert!(!r.transposed, "the general product needs both orders");
-        (r.p, f)
-    })
-}
-
 /// `Some(kept)` when block `p` takes the sparse Fvv product at threshold
 /// `rho_star` (retained density `kept / (|Da|·|Db|)` strictly below it);
 /// `None` for a block this rank does not own.
@@ -2384,188 +2196,6 @@ pub(crate) fn fvv_sparse_kept(rg: &Ragged, p: usize, rho_star: f64) -> Option<us
     let kept = pat.iter().filter(|&&x| x).count();
     let rho = kept as f64 / pat.len().max(1) as f64;
     (rg.owns(p) && rho < rho_star).then_some(kept)
-}
-
-impl SolvePlan {
-    /// Heap bytes a [`SolvePlan`] built on `(rg, f_oo)` with every Fvv
-    /// product dense holds; [`SolvePlan::bytes_for_with_threshold`] at ρ* = 0.
-    pub fn bytes_for(rg: &Ragged, f_oo: &Array2<f64>) -> usize {
-        Self::bytes_for_with_threshold(rg, f_oo, 0.0)
-    }
-
-    /// Heap bytes [`SolvePlan::with_fvv_threshold`] on `(rg, f_oo, rho_star)`
-    /// holds, computed WITHOUT building it: one `(q, coeff)` edge per
-    /// nonzero-coupled edge, plus the per-pair edge-vector header, plus the
-    /// per-pair Fvv-mode slot and one `(u32, u32)` per retained element of
-    /// every sparse-Fvv block. The plan sizes every vector exactly, so this
-    /// is its allocation, not a bound (pinned by `tests/solve_plan_budget.rs`
-    /// against a counting allocator). Under a [`RaggedShare`] the edges and
-    /// Fvv lists are those of the owned blocks only; the per-pair headers
-    /// cover every block.
-    pub fn bytes_for_with_threshold(rg: &Ragged, f_oo: &Array2<f64>, rho_star: f64) -> usize {
-        let idx = std::mem::size_of::<(u32, u32)>();
-        let edge = std::mem::size_of::<PlanEdge>();
-        let outer = std::mem::size_of::<Vec<PlanEdge>>();
-        let slot = std::mem::size_of::<Option<Vec<(u32, u32)>>>();
-        (0..rg.pairs.len())
-            .into_par_iter()
-            .map(|p| {
-                let sparse = fvv_sparse_kept(rg, p, rho_star).map_or(0, |kept| idx * kept);
-                outer + slot + sparse + edge * plan_partners(rg, f_oo, p).len()
-            })
-            .sum()
-    }
-
-    /// The plan with every Fvv product dense (ρ* = 0): bitwise
-    /// [`matvec_indexed`].
-    pub fn new(rg: &Ragged, f_oo: &Array2<f64>) -> Self {
-        Self::with_fvv_threshold(rg, f_oo, 0.0)
-    }
-
-    /// Blocks whose retained-pattern density `kept / (|Da|·|Db|)` is
-    /// strictly below `rho_star` take the sparse Fvv product (cost ∝ kept
-    /// elements × (|Da| + |Db|) instead of |Da|·|Db|·(|Da| + |Db|)); the
-    /// rest stay dense. `rho_star = 0` → every block dense; `rho_star > 1`
-    /// → every block sparse (the forced setting the tests use). The sparse
-    /// product equals the dense one up to rounding ONLY for pattern-projected
-    /// operands, which is what the PCG feeds it.
-    pub fn with_fvv_threshold(rg: &Ragged, f_oo: &Array2<f64>, rho_star: f64) -> Self {
-        let fvv_sparse = rg
-            .pairs
-            .par_iter()
-            .enumerate()
-            .map(|(p, pb)| {
-                fvv_sparse_kept(rg, p, rho_star).map(|kept| {
-                    let nb = pb.db.len();
-                    let mut nz = Vec::with_capacity(kept);
-                    for (k, _) in pb.pat.iter().enumerate().filter(|(_, &x)| x) {
-                        nz.push((flat_u32(k / nb), flat_u32(k % nb)));
-                    }
-                    nz
-                })
-            })
-            .collect();
-        Self {
-            edges: Self::build_edges(rg, f_oo),
-            fvv_sparse,
-            n_owned: n_owned(rg),
-        }
-    }
-
-    /// Number of blocks on the sparse Fvv product.
-    pub fn n_fvv_sparse(&self) -> usize {
-        self.fvv_sparse.iter().flatten().count()
-    }
-
-    fn build_edges(rg: &Ragged, f_oo: &Array2<f64>) -> Vec<Vec<PlanEdge>> {
-        (0..rg.pairs.len())
-            .into_par_iter()
-            .map(|p| {
-                plan_partners(rg, f_oo, p)
-                    .iter()
-                    .map(|&(q, f)| PlanEdge { q, coeff: -f })
-                    .collect()
-            })
-            .collect()
-    }
-}
-
-/// [`matvec_indexed`] through a [`SolvePlan`], writing into `out` (one
-/// block per pair, any prior contents replaced). Per dense block: the same
-/// two Fvv GEMMs, the same edge order and per-element `+= coeff·t`, the
-/// same pattern projection — so with every block dense ([`SolvePlan::new`])
-/// the result is bitwise [`matvec_indexed`]'s. A block the plan put on the
-/// sparse Fvv product agrees with it to rounding (`t` pattern-projected).
-///
-/// Under a [`RaggedShare`] it computes the owned output blocks (reading any
-/// block of `t`, which must be whole) and leaves the others empty, as
-/// [`matvec_indexed_into`] does. `plan` must have been built on `rg` with
-/// the same share.
-pub fn matvec_planned(
-    rg: &Ragged,
-    plan: &SolvePlan,
-    t: &[Array2<f64>],
-    out: &mut [Array2<f64>],
-    flops: &mut u64,
-) {
-    matvec_planned_from(rg, plan, t, 0, out, flops);
-}
-
-/// The blocks `first..first + out.len()` of [`matvec_planned`]'s output.
-fn matvec_planned_from(
-    rg: &Ragged,
-    plan: &SolvePlan,
-    t: &[Array2<f64>],
-    first: usize,
-    out: &mut [Array2<f64>],
-    flops: &mut u64,
-) {
-    assert!(
-        plan.edges.len() == rg.pairs.len() && plan.n_owned == n_owned(rg),
-        "matvec_planned: the plan was built on another system or another share"
-    );
-    let fl: u64 = out
-        .par_iter_mut()
-        .enumerate()
-        .map(|(k, slot)| {
-            let p_idx = first + k;
-            if !rg.owns(p_idx) {
-                // another rank's output block
-                *slot = Array2::zeros((0, 0));
-                return 0;
-            }
-            let pb = &rg.pairs[p_idx];
-            let (na, nb) = (pb.da.len(), pb.db.len());
-            let (mut r, mut fl) = match &plan.fvv_sparse[p_idx] {
-                None => {
-                    let mut r = rg.fock_on(&pb.da).dot(&t[p_idx]);
-                    r += &t[p_idx].dot(&*rg.fock_on(&pb.db));
-                    (r, (na * na * nb + na * nb * nb) as u64)
-                }
-                Some(nz) => (
-                    fvv_product_sparse(rg, pb, &t[p_idx], nz),
-                    (nz.len() * (na + nb)) as u64,
-                ),
-            };
-            for e in &plan.edges[p_idx] {
-                gather_into(&mut r, &rg.pairs[e.q], pb, e.coeff, &t[e.q], &mut fl);
-            }
-            pb.denom.add_shift(&t[p_idx], &mut r);
-            apply_pattern(&mut r, &pb.pat, nb);
-            *slot = r;
-            fl
-        })
-        .sum();
-    *flops += fl;
-}
-
-/// `Fvv_aa · t + t · Fvv_bb` of one block as a scatter over the retained
-/// `(row, col)` elements `nz` of `t` (column `k` of Fvv_aa into output
-/// column `c`, row `c` of Fvv_bb into output row `k`). Equal to the dense
-/// product up to rounding when `t` vanishes off the pattern. Fvv is
-/// symmetric (a principal block of `Cᵀ F C`, symmetric to rounding — the
-/// `fvv_sparse_branch_matches_dense` test asserts it), so column `k` of
-/// Fvv_aa is read as the contiguous ROW `k`: the same values to rounding.
-fn fvv_product_sparse(
-    rg: &Ragged,
-    pb: &PairBlock,
-    t: &Array2<f64>,
-    nz: &[(u32, u32)],
-) -> Array2<f64> {
-    let (na, nb) = (pb.da.len(), pb.db.len());
-    let (f_aa, f_bb) = (rg.fock_on(&pb.da), rg.fock_on(&pb.db));
-    let mut r = Array2::<f64>::zeros((na, nb));
-    for &(k, c) in nz {
-        let (k, c) = (k as usize, c as usize);
-        let v = t[(k, c)];
-        for (a, &f) in f_aa.row(k).iter().enumerate() {
-            r[(a, c)] += f * v;
-        }
-        for (b, &f) in f_bb.row(c).iter().enumerate() {
-            r[(k, b)] += v * f;
-        }
-    }
-    r
 }
 
 /// The columns of `dst` that `src` also holds, as maximal runs
@@ -2587,7 +2217,7 @@ fn column_runs(dst: &PairBlock, src: &PairBlock) -> Vec<(usize, usize, usize)> {
 }
 
 /// Mean length of the [`column_runs`] between blocks that share an occupied,
-/// i.e. of the axpys in the PCG's `f_ik t_kj` gathers.
+/// i.e. of the axpys of a gather.
 #[cfg(test)]
 pub(crate) fn mean_gather_run(rg: &Ragged) -> f64 {
     let (mut cols, mut runs) = (0usize, 0usize);
@@ -2752,15 +2382,6 @@ fn triple_index_sets(rg: &Ragged, order: &OrderedPairs, out: PairRef) -> Vec<Tri
         sets.push((o_ik, o_kj, cset, rows, cols));
     }
     sets
-}
-
-/// Position of each ordered pair `(i, j)` in `rg.pairs`.
-pub(crate) fn pair_index_of(rg: &Ragged) -> HashMap<(usize, usize), usize> {
-    rg.pairs
-        .iter()
-        .enumerate()
-        .map(|(p, pb)| ((pb.i, pb.j), p))
-        .collect()
 }
 
 impl RingTriple {
@@ -3149,23 +2770,6 @@ pub(crate) mod tests {
             }
         }
         (Ragged::from_pairs(pairs, f_vv), f_oo)
-    }
-
-    /// `rg` with a block of its own for each order of a pair.
-    pub(crate) fn in_both_orders(rg: &Ragged) -> Ragged {
-        let block = |r: PairRef| {
-            let mut pb = rg.pairs[r.p].clone();
-            if r.transposed {
-                assert_eq!(pb.da, pb.db, "the masks and level shifts are symmetric");
-                pb.j_blk = r.owned(&pb.j_blk);
-                pb.denom.occ.reverse();
-                (pb.i, pb.j) = (r.i, r.j);
-            }
-            pb
-        };
-        let mut pairs: Vec<PairBlock> = rg.ordered().into_iter().map(block).collect();
-        pairs.sort_by_key(|pb| (pb.i, pb.j));
-        Ragged::from_pairs(pairs, Arc::clone(&rg.f_vv))
     }
 
     /// The loop [`pcg_steered`] ran before it moved to [`pcg_with`], in memory

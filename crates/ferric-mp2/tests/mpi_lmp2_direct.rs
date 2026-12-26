@@ -56,8 +56,7 @@ fn vm_hwm() -> usize {
 
 /// Resets the high-water mark to the current resident set and returns it.
 /// The two runs share a process, so the second starts on whatever the
-/// allocator kept from the first (measured: ~1.7 GB after a one-rank run
-/// whose solve built the gather plan); its peak is only comparable as a
+/// allocator kept from the first; its peak is only comparable as a
 /// rise above this start.
 fn reset_hwm() -> usize {
     std::fs::write("/proc/self/clear_refs", "5").expect("clear_refs");

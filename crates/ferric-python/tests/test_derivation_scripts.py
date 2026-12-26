@@ -1874,8 +1874,8 @@ CASES = [
         [
             ("HALF_OCC = -1  #", "HALF_OCC = 1  #", "FAIL [half-product]"),
             (
-                "return z + mirror(z)",
-                "return z + z.transpose(1, 0, 2, 3)",
+                "return z + s * mirror(z)",
+                "return z + s * z.transpose(1, 0, 2, 3)",
                 "FAIL [masked]",
             ),
             (
@@ -1884,6 +1884,7 @@ CASES = [
                 "FAIL [needs-symmetry]",
             ),
             ("skew = big - big.T", "skew = big + big.T", "FAIL [fock-asymmetry]"),
+            ("halved(odd, -1)", "halved(odd, 1)", "FAIL [parts]"),
         ],
     ),
     (

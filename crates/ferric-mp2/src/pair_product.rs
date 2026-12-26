@@ -127,9 +127,13 @@ impl<'a> PairProduct<'a> {
     ///
     /// # Panics
     ///
-    /// If `rg` has a block of its own for both orders of a pair.
+    /// If `rg` has a block of its own for both orders of a pair. In a debug build
+    /// also if a Fock block is not symmetric to 1e-12 of its largest element: the
+    /// product reads `F` as symmetric, and an antisymmetric part `D` moves it by
+    /// up to `2 (|D_vv| + |D_oo|) |t|`.
     pub fn new(rg: &'a Ragged, f_oo: &'a Array2<f64>, sparse: &'a [bool], parity: Parity) -> Self {
         assert!(rg.holds_pairs_once(), "a pair with two stored blocks");
+        debug_assert!(symmetric(f_oo) && symmetric(&rg.f_vv), "the Fock blocks");
         Self {
             rg,
             f_oo,
@@ -288,6 +292,13 @@ impl<'a> PairProduct<'a> {
     }
 }
 
+/// Whether `f` is symmetric to the rounding of the products that made it.
+fn symmetric(f: &Array2<f64>) -> bool {
+    let scale = f.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    let ok = |(x, y): (&f64, &f64)| (x - y).abs() <= 1e-12 * scale;
+    f.is_square() && f.iter().zip(f.t().iter()).all(ok)
+}
+
 /// An output block, for the pair it is written as.
 type Target<'a> = (PairRef, &'a mut Array2<f64>);
 
@@ -332,7 +343,7 @@ fn union(rg: &Ragged, sources: &[PairRef]) -> (Vec<usize>, usize) {
 
 /// Run `body` over `jobs` whose workers each hold `scratch` bytes: charged, and
 /// on no more workers than the budget holds. Every job owns its output.
-pub(crate) fn run<J: Send>(scratch: usize, jobs: Vec<J>, body: impl Fn(J) + Sync + Send) {
+fn run<J: Send>(scratch: usize, jobs: Vec<J>, body: impl Fn(J) + Sync + Send) {
     const WHAT: &str = "scratch of a pair product";
     let width = WorkerWidth::beside_live(scratch, 0, None);
     let _charge = width.charge_soft(WHAT, jobs.len());
@@ -341,7 +352,7 @@ pub(crate) fn run<J: Send>(scratch: usize, jobs: Vec<J>, body: impl Fn(J) + Sync
 
 /// `z += x f` by one row of `f` per retained element of `x`. Returns how many
 /// there are.
-pub(crate) fn add_row_products(
+fn add_row_products(
     pb: &PairBlock,
     x: &Array2<f64>,
     f: &Array2<f64>,
@@ -436,8 +447,8 @@ pub fn ordered_product(
 mod tests {
     use super::*;
     use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
-    use crate::ragged::tests::{coupled_system_under, in_both_orders};
-    use crate::ragged::{matvec_indexed, RaggedShare};
+    use crate::ragged::tests::coupled_system_under;
+    use crate::ragged::RaggedShare;
     use crate::ragged_transport::position_map;
     use ferric_core::parallel::ParallelContext;
     use ndarray::{s, Array4};
@@ -584,34 +595,6 @@ mod tests {
                     println!("ratio {ratio}, {parity:?}: {off:.1e} of {size:.1e}");
                     assert!(off < 1e-14 * size, "{off:.2e} of {size:.2e}");
                 }
-            }
-        }
-    }
-
-    /// The general product on a block for each order of a pair gives the same
-    /// vector, whatever its symmetry.
-    #[test]
-    fn the_general_product_agrees() {
-        for ratio in [1.0, SWITCH_RATIO_DEFAULT] {
-            let (rg, f_oo) = system(ratio, false);
-            let every = in_both_orders(&rg);
-            assert_eq!(every.pairs.len(), FO.len().pow(2));
-            let order = rg.ordered();
-            let place = |pb: &PairBlock| {
-                let at = order.iter().position(|r| (r.i, r.j) == (pb.i, pb.j));
-                at.expect("the pair")
-            };
-            for parity in [Some(Parity::Even), None] {
-                let x = vector(&rg, parity);
-                let sorted: Vec<_> = every.pairs.iter().map(|pb| x[place(pb)].clone()).collect();
-                let want = matvec_indexed(&every, &f_oo, &sorted, &mut 0);
-                let got = ordered_product(&rg, &f_oo, x, &mut 0);
-                let got: Vec<_> = every
-                    .pairs
-                    .iter()
-                    .map(|pb| got[place(pb)].clone())
-                    .collect();
-                assert!(worst(&got, &want) < 1e-13, "{:.1e}", worst(&got, &want));
             }
         }
     }

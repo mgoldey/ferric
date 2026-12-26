@@ -67,7 +67,7 @@ The energy sum of the code runs over the pattern only. From
 <!-- excerpt: ferric-mp2/src/drpa_amplitude.rs::riccati_masked_solve -->
 ```rust
 let mut e_corr = 0.0;
-for (p, pb) in rg.pairs.iter().enumerate() {
+for (p, pb) in blocks_in_order(rg).enumerate() {
     let nbb = pb.db.len();
     for r in 0..pb.da.len() {
         for c in 0..nbb {
@@ -81,7 +81,7 @@ for (p, pb) in rg.pairs.iter().enumerate() {
 
 | Code | Equation |
 |---|---|
-| `p`, `pb` | occupied pair $(i, j)$ and its block |
+| `p`, `pb` | ordered occupied pair $(i, j)$ and its block |
 | `r`, `c` | $a$ and $b$ in the pair's virtual domains `pb.da`, `pb.db` |
 | `pb.pat[r * nbb + c]` | $(ia, jb) \in \mathcal M$ |
 | `b_blocks[p]`, `t[p]` | $K_{ia,jb}$, $T_{ia,jb}$ |

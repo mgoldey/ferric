@@ -11109,10 +11109,10 @@ class LocalPairs:
         sign is added), by the local drivers' preconditioned CG to ``|r| < rtol
         |rhs|``; ``rhs`` may have any symmetry or none. Returns ``(t, info)``:
         ``converged``, ``iterations``, ``relres``, ``kappa`` (a lower bound on
-        the preconditioned condition number) and ``matvec``. That is
-        ``"halved"``, at half the operations, when ``rhs`` has ``x_ji =
-        x_ij^T`` to the last bit; otherwise ``"planned"`` or ``"indexed"``,
-        whose bits are the same. Running out of ``max_iter`` does not raise:
+        the preconditioned condition number) and ``matvec``
+        (``"halved"``: one block per pair). A ``rhs`` without ``x_ji = x_ij^T``
+        takes two solves, for its even and its odd part, each to its share of
+        the tolerance; ``iterations`` is that of the longer one. Running out of ``max_iter`` does not raise:
         check ``info["converged"]``."""
         ...
 
