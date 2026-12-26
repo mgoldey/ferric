@@ -146,10 +146,7 @@ impl PyMetricFactor {
         let op = parse_op(operator, omega, r0)?;
         let dfbs = this.aux_prep(aux)?;
         let inner = py
-            .detach(|| match fade {
-                true => MetricFactor::faded(op, &dfbs),
-                false => MetricFactor::for_operator(op, &dfbs),
-            })
+            .detach(|| MetricFactor::for_operator_or_faded(op, &dfbs, fade))
             .map_err(make_err)?;
         this.log
             .note(this.op_use("metric_factor", operator, omega, Some(aux)));

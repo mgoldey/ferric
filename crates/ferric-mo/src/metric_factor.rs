@@ -73,6 +73,18 @@ pub fn signed_split(op: Operator) -> Option<(Operator, Operator)> {
 }
 
 impl MetricFactor {
+    /// [`MetricFactor::faded`] if `fade`, else [`MetricFactor::for_operator`].
+    pub fn for_operator_or_faded(
+        op: Operator,
+        dfbs: &PreparedBasis,
+        fade: bool,
+    ) -> Result<Self, FerricError> {
+        if fade {
+            return Self::faded(op, dfbs);
+        }
+        Self::for_operator(op, dfbs)
+    }
+
     /// Build the metric `(P|op|Q)` in `dfbs` (both metrics for terf) and
     /// factor it as `op` requires.
     pub fn for_operator(op: Operator, dfbs: &PreparedBasis) -> Result<Self, FerricError> {
@@ -224,13 +236,8 @@ impl CrossDressing {
             // Eigenvalues ascend: the negative ones come first, reversed here
             // so that the rows with sign +1 do. Not before the product, which
             // BLAS takes with positive strides only.
-            let mut product = w;
-            product.invert_axis(Axis(0));
-            let mut rows = if product.is_standard_layout() {
-                product
-            } else {
-                product.as_standard_layout().into_owned()
-            };
+            w.invert_axis(Axis(0));
+            let mut rows = in_standard_layout(w);
             let mut n_pos = lambda.iter().filter(|l| **l >= 0.0).count();
             // A part without rows is a zero row, so that no consumer meets an
             // empty factor.
@@ -267,6 +274,14 @@ impl CrossDressing {
 /// Columns or rows of a square matrix replaced at once by their product with
 /// another one.
 const STRIP: usize = 128;
+
+/// `a` with its rows contiguous and in order; `a` is freed on return.
+fn in_standard_layout(a: Array2<f64>) -> Array2<f64> {
+    if a.is_standard_layout() {
+        return a;
+    }
+    a.as_standard_layout().into_owned()
+}
 
 /// `m = a m` in the memory of `m`, for a square `a`.
 fn left_multiply<S: ndarray::Data<Elem = f64>>(

@@ -1660,20 +1660,24 @@ struct ClosedCase<'a> {
     eps: &'a [f64],
 }
 
+/// The closed-shell factor of `op`, fitted as `fit` says.
+fn closed_intermediates(
+    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+    (op, fit): (Operator, &RiFit),
+    rhf: &ScfResult,
+    spaces: &OrbitalSpaces,
+    budget: Option<usize>,
+) -> Result<RpaIntermediates, FerricError> {
+    compute_rpa_intermediates_fitted(obs, dfbs, op, rhf, spaces, budget, fit)
+}
+
 impl SpinCase for ClosedCase<'_> {
     type Inter = ferric_mo::intermediates::RpaIntermediates;
 
     fn build(&self, op: Operator, _held: bool, fit: &RiFit) -> Result<Self::Inter, FerricError> {
         let c = &self.ctx;
-        let it = compute_rpa_intermediates_fitted(
-            c.obs,
-            c.dfbs,
-            op,
-            self.rhf,
-            &c.spaces,
-            c.ao_budget()?,
-            fit,
-        )?;
+        let (basis, budget) = ((c.obs, c.dfbs), c.ao_budget()?);
+        let it = closed_intermediates(basis, (op, fit), self.rhf, &c.spaces, budget)?;
         c.warn_rss("RS-MP2-RPA RpaIntermediates build", op);
         Ok(it)
     }
