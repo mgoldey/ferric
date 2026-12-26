@@ -24,6 +24,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::units::{ANGSTROM_TO_BOHR, BOHR_INV_PER_ANG_INV};
 use ferric_integrals::operator::Operator;
+use ferric_mp2::lmp2_amplitude::{checked_vvhv, localized_spaces};
+use ferric_mp2::local_pairs::{dressed_local_factor, PairSystem, PairValues, Place};
 use ferric_rpa::rs_mp2_rpa::{
     rs_mp2_lr_rpa_on, Attenuator, RsMp2RpaConfig, RsMp2RpaFormulation, RsMp2RpaResult,
 };
@@ -32,6 +34,7 @@ use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::{PreparedSystem, ScfResult};
 use ferric_testkit::paths::use_terf_tables;
+use ndarray::Array4;
 
 const WATER: &str = "3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n";
 
@@ -200,22 +203,83 @@ fn third_difference(y: &[f64], stride: usize) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// The switch as a function of `u = ln(g/eps) / ln(ratio)`.
+type Switch = fn(f64) -> f64;
+
+/// The run's smoothstep.
+const SMOOTHSTEP: Switch = |u| u * u * u * (10.0 + u * (6.0 * u - 15.0));
+/// Continuous, with a kink at each end.
+const LINEAR: Switch = |u| u;
+
+impl Case {
+    /// `E_MP2[C] - E_dMP2[lr]` with the weights `switch`, from the public pair
+    /// pieces: the driver's pair energies, but for the choice of the switch.
+    fn pair_energy(&self, cfg: &RsMp2RpaConfig, local: MatchedLocal, switch: Switch) -> f64 {
+        let aux = self.sys.prepare_aux(&self.aux).unwrap();
+        let (mol, obs, bs) = (self.sys.mol(), self.sys.basis(), self.sys.basis_set());
+        let (vvhv, _) = checked_vvhv(mol, obs, bs, &self.rhf, "t").unwrap();
+        let sp = localized_spaces(mol, obs, &self.rhf, 0, &vvhv).unwrap();
+        let (basis, orbitals) = ((obs, aux.basis()), (&sp.c_locc, &sp.c_vloc));
+        let at = Place::default();
+        let b = dressed_local_factor(basis, Operator::coulomb(), orbitals, None).unwrap();
+        let (f_oo, f_vv) = (sp.f_oo.clone(), sp.f_vv.clone());
+        let pairs = PairSystem::from_factor(b.view(), f_oo, f_vv, local.eps, None).unwrap();
+        let j_c = pairs.values_from_factor(b.view(), at).unwrap();
+        let lr = match cfg.attenuator {
+            Attenuator::Terf => Operator::terf(cfg.r0),
+            _ => Operator::erf(cfg.omega),
+        };
+        let j_l = pairs.values_of_operator(basis, lr, orbitals, at).unwrap();
+        let x = j_c.to_dense(None).unwrap();
+        let w = Array4::from_shape_fn(x.dim(), |(i, j, a, b)| {
+            let g = (0.5 * (x[[i, j, a, b]].powi(2) + x[[i, j, b, a]].powi(2))).sqrt();
+            let u = (g / local.eps).ln() / local.switch_ratio.ln();
+            switch(u.clamp(0.0, 1.0)).min(1.0)
+        });
+        let w = pairs.values_from_dense(w.view(), at).unwrap();
+        let terms = |j: &PairValues| {
+            let rhs = j.times(&w, at).unwrap();
+            let (y, info) = pairs
+                .solve_switched(&rhs, Some(&w), (1e-9, 200), at)
+                .unwrap();
+            assert!(info.converged);
+            let y_a = pairs.matvec_switched(&y, Some(&w), at).unwrap();
+            let v = pairs.combine(&[(2.0, &rhs), (-1.0, &y_a)], at).unwrap();
+            (y.dot(&v).unwrap(), y.swap(at).unwrap().dot(&v).unwrap())
+        };
+        let ((direct, exchange), (ring, _)) = (terms(&j_c), terms(&j_l));
+        exchange - 2.0 * direct + 2.0 * ring
+    }
+}
+
+const POINTS: usize = 21;
+const STRETCH_EPS: f64 = 1e-3;
+
+/// Two H2, the second at `r`.
+fn h2_dimer(r: f64) -> Case {
+    case(&format!(
+        "4\nH2 dimer\nH 0 0 -0.37\nH 0 0 0.37\nH {r:.10} 0.10 -0.30\nH {r:.10} 0.35 0.40\n"
+    ))
+}
+
+/// The largest third difference along a path at the step, over that at twice
+/// the step. For a step in the `n`-th derivative it tends to `2^-n`, and for a
+/// function without one up to the third to 1/8.
+fn halving(y: &[f64]) -> f64 {
+    third_difference(y, 1) / third_difference(y, 2)
+}
+
 fn no_step_along_a_stretch(cfg: &RsMp2RpaConfig) {
-    const POINTS: usize = 21;
-    let eps = 1e-3;
-    let smooth = MatchedLocal::new(eps);
+    let smooth = MatchedLocal::new(STRETCH_EPS);
     // the same cutoff without a width: the control
     let hard = MatchedLocal {
-        eps,
+        eps: STRETCH_EPS,
         switch_ratio: 1.0 + 1e-9,
     };
     let (mut soft_err, mut hard_err) = (Vec::new(), Vec::new());
     let mut fractions = Vec::new();
     for k in 0..POINTS {
-        let r = 2.6 + 0.3 * k as f64 / (POINTS - 1) as f64;
-        let c = case(&format!(
-            "4\nH2 dimer\nH 0 0 -0.37\nH 0 0 0.37\nH {r:.10} 0.10 -0.30\nH {r:.10} 0.35 0.40\n"
-        ));
+        let c = h2_dimer(2.6 + 0.3 * k as f64 / (POINTS - 1) as f64);
         let whole = c.matched(cfg, MatchedLocal::new(0.0)).e_corr;
         let s = c.matched(cfg, smooth);
         soft_err.push(s.e_corr - whole);
@@ -224,8 +288,7 @@ fn no_step_along_a_stretch(cfg: &RsMp2RpaConfig) {
     }
     // elements leave during the scan, or it shows nothing
     assert!(fractions[0] > 1.2 * fractions[POINTS - 1], "{fractions:?}");
-    let ratio = |y: &[f64]| third_difference(y, 1) / third_difference(y, 2);
-    let (s, h) = (ratio(&soft_err), ratio(&hard_err));
+    let (s, h) = (halving(&soft_err), halving(&hard_err));
     println!(
         "third difference at half the step over the full step: smooth {s:.3}, hard {h:.3}; \
          smooth {:.2e}, hard {:.2e} Ha",
@@ -237,6 +300,44 @@ fn no_step_along_a_stretch(cfg: &RsMp2RpaConfig) {
     assert!(s < bar, "the energy steps: {s}");
     assert!(h > bar, "the control does not step: {h}");
     assert!(third_difference(&hard_err, 1) > 10.0 * third_difference(&soft_err, 1));
+}
+
+/// The pair energy is quadratic in the weights at 0 and stationary at 1, so a
+/// linear switch, with its kink at each end, leaves a step in the second
+/// derivative of the energy (1/4) and a C2 one leaves none (1/8). The step is
+/// small beside the curvature of the energy: only a fine scan shows it.
+fn the_switch_is_smoother_than_a_linear_one(cfg: &RsMp2RpaConfig) {
+    let smooth = MatchedLocal::new(STRETCH_EPS);
+    let (mut run, mut linear) = (Vec::new(), Vec::new());
+    for k in 0..POINTS {
+        let c = h2_dimer(2.7 + 0.02 * k as f64 / (POINTS - 1) as f64);
+        let pairs = |r: &RsMp2RpaResult| r.e_mp2_full - r.e_dmp2_lr;
+        let whole = pairs(&c.matched(cfg, MatchedLocal::new(0.0)));
+        let e = pairs(&c.matched(cfg, smooth));
+        if k == 0 {
+            // the control differs from the run by its switch alone
+            let same = c.pair_energy(cfg, smooth, SMOOTHSTEP) - e;
+            assert!(same.abs() < 1e-12, "not the run's energy: {same:.2e}");
+        }
+        run.push(e - whole);
+        linear.push(c.pair_energy(cfg, smooth, LINEAR) - whole);
+    }
+    let (s, l) = (halving(&run), halving(&linear));
+    println!("fine scan: the run's switch {s:.3}, a linear one {l:.3}");
+    // the geometric mean of 1/8 and 1/4
+    let bar = (1.0f64 / 32.0).sqrt();
+    assert!(s < bar, "a step in the second derivative: {s}");
+    assert!(l > bar, "the linear control shows none: {l}");
+}
+
+#[test]
+fn the_switch_is_smoother_than_a_linear_one_erf() {
+    the_switch_is_smoother_than_a_linear_one(&erf());
+}
+
+#[test]
+fn the_switch_is_smoother_than_a_linear_one_terf() {
+    the_switch_is_smoother_than_a_linear_one(&terf());
 }
 
 #[test]
