@@ -1749,8 +1749,7 @@ pub struct LocalCfg {
     /// `"audit"` (evaluate the bound on every pair, skip nothing, record
     /// the bound/actual ratios).
     pub pair_skip: Option<String>,
-    /// `kind = "rimp2"` / `"att-rimp2"` (in-core and integral-direct) and
-    /// `"opmp3"` only: the Fock-propagated screen of the amplitude mask (book
+    /// Every local kind: the Fock-propagated screen of the amplitude mask (book
     /// §amplitude-lmp2-fock-screen), κ =
     /// `ferric_mp2::lmp2_amplitude::FOCK_SCREEN_KAPPA_DEFAULT`. Default true;
     /// `false` keeps the plain Eq-8 mask.
@@ -1904,8 +1903,7 @@ pub struct LocalModel {
     /// `[local] fock_screen`: the Fock-propagated mask screen's κ, on both
     /// the in-core and the integral-direct path. `Some(
     /// ferric_mp2::lmp2_amplitude::FOCK_SCREEN_KAPPA_DEFAULT)` by default,
-    /// `None` with `fock_screen = false` (local MP2 only; the dRPA and
-    /// LinLCCD paths refuse the key and run the plain mask).
+    /// `None` with `fock_screen = false`. Every local kind reads it.
     pub fock_screen: Option<f64>,
     /// `[local] cg_energy_target`, resolved: the 1e-7 Ha energy target when
     /// omitted (local MP2 only; the other kinds refuse the key).
@@ -5993,8 +5991,8 @@ impl Config {
     /// refused by the key that asks for it (`ferric_rpa::rs_mp2_rpa_local`):
     /// the terf split (the signed long-range factor has no path under
     /// masking), so `attenuator`, `r0`, `r0_sweep` and `terf_omega`, and a
-    /// canonical reference. `integral_direct`, `virtual_space`, `lambda_boys`,
-    /// `fock_screen` and `eps_sweep` are refused by the shared rules above
+    /// canonical reference. `integral_direct`, `virtual_space`, `lambda_boys`
+    /// and `eps_sweep` are refused by the shared rules above
     /// and below; open shell by the closed-shell rule at the end of
     /// [`Config::validate_local`].
     fn validate_local_rs_mp2_rpa(&self, model: &LocalModel) -> Result<(), String> {
@@ -6054,7 +6052,7 @@ impl Config {
                 const MAPS: &str = "\"rimp2\", \"att-rimp2\" or \"opmp3\"";
                 // (key set?, key, what it selects, what the other kinds do
                 // instead, the kinds it applies to)
-                let mp2_only: [(bool, &str, &str, &str, &str); 6] = [
+                let mp2_only: [(bool, &str, &str, &str, &str); 5] = [
                     (
                         l.integral_direct.is_some(),
                         "integral_direct",
@@ -6082,13 +6080,6 @@ impl Config {
                         "virtual_space",
                         "selects the VV-HV build of the local MP2",
                         ", which always uses the dense build",
-                        MAPS,
-                    ),
-                    (
-                        l.fock_screen.is_some() && !maps_kind,
-                        "fock_screen",
-                        "sets the Fock-propagated mask screen of the local MP2",
-                        ", which runs the plain amplitude mask",
                         MAPS,
                     ),
                     (
@@ -8631,7 +8622,6 @@ mod compat_guard_tests {
                 "virtual_space",
             ),
             ("", "eps = 1e-4\nlambda_boys = 0.5\n", "lambda_boys"),
-            ("", "eps = 1e-4\nfock_screen = true\n", "fock_screen"),
             ("", "eps_sweep = [1e-3, 1e-4]\n", "eps_sweep"),
             ("", "eps = 1e-4\nreference = true\n", "reference"),
             (
@@ -8832,23 +8822,17 @@ mod compat_guard_tests {
         }
     }
 
-    /// `[local] fock_screen` is a local-MP2 model knob: accepted in-core and
-    /// integral-direct for rimp2, refused for dRPA and LinLCCD (which run the
-    /// plain mask and would silently ignore it).
+    /// `[local] fock_screen` is read by every local kind, and by rimp2 also with
+    /// integral_direct.
     #[test]
-    fn local_fock_screen_is_mp2_only_on_both_paths() {
+    fn local_fock_screen_applies_to_every_local_kind() {
         let at = "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n";
         let ok = |kind: &str, extra: &str| {
             cfg(kind, "energy", &format!("{at}{extra}fock_screen = false\n")).validate_task_compat()
         };
-        assert_eq!(ok("rimp2", ""), Ok(()));
         assert_eq!(ok("rimp2", "integral_direct = true\n"), Ok(()));
-        for kind in ["drpa", "linlccd"] {
-            let e = ok(kind, "").expect_err(kind);
-            assert!(
-                e.contains("fock_screen") && e.contains("plain amplitude mask"),
-                "{e}"
-            );
+        for kind in ["rimp2", "opmp3", "drpa", "linlccd", "rs-mp2-rpa"] {
+            assert_eq!(ok(kind, ""), Ok(()), "{kind}");
         }
     }
 

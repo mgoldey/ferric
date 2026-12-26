@@ -12872,6 +12872,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "switch_ratio"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fock_screen"
    }
   ],
   "run_drpa_distributed": [
@@ -13193,6 +13198,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "switch_ratio"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fock_screen"
    }
   ],
   "run_eom_ccsd": [
@@ -14320,6 +14330,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "switch_ratio"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fock_screen"
    }
   ],
   "run_mp2_gamma": [

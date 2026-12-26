@@ -38,7 +38,10 @@ closed under the swap because $\mathbf K$ is symmetric. This is the sharp mask,
 `switch_ratio = 1`. By default the elements between $\varepsilon$ and
 $3\varepsilon$ carry a level shift, and the factors of the ring products carry
 the same weights: the equation is (@eq:smooth-cutoff-ring) of section
-@sec:lmp2-smooth-cutoff, and the rest of this section holds with it. The amplitudes are
+@sec:lmp2-smooth-cutoff, and the rest of this section holds with it. Also by
+default an element with $\lvert K_{ia,jb}\rvert \le \varepsilon$ stays when its
+Fock-dressed value exceeds $\varepsilon$, the screen of section
+@sec:amplitude-lmp2-fock-screen (`fock_screen`). The amplitudes are
 restricted to $\mathcal M$, and the diagonally preconditioned fixed point of
 section @sec:drpa-three-ways is projected onto $\mathcal M$ after each step:
 
@@ -259,7 +262,7 @@ aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 
 eps_list = [0.0, 1e-5, 1e-4, 2e-4, 3e-4, 1e-3]
 rows = ferric.run_drpa_scan(mol, bs, aux, eps_list=eps_list, frozen_core=1, eps_rtol_factor=0.0,
-                             switch_ratio=1.0)
+                             switch_ratio=1.0, fock_screen=False)
 e0 = rows[0]["e_corr"]
 for eps, r in zip(eps_list, rows):
     print(f"eps={eps:.0e}  E_c - E_c(0)={r['e_corr'] - e0:+.2e}  kept={r['keep_fraction']:.4f}  relres={r['relres']:.1e}")

@@ -64,12 +64,12 @@ use ferric_mo::mo_transform::{dressed_setup_elems, whitened_oo_vv, AoSetup};
 use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
 use ferric_mp2::ladders::{apply_ladders_into, PpSource};
 use ferric_mp2::lmp2_amplitude::{
-    assemble_basis, assemble_ragged_direct, checked_vvhv, localized_spaces, AmplitudeLmp2Config,
-    VvHv,
+    assemble_basis, assemble_ragged_direct_aux, checked_vvhv, localized_spaces,
+    AmplitudeLmp2Config, VvHv, FOCK_SCREEN_KAPPA_DEFAULT,
 };
 use ferric_mp2::lmp2_direct::{
-    assemble_boo_direct, assemble_pp_fitted_direct, assemble_ragged_direct_local, DirectConfig,
-    DirectStats, OoGram, PpFitted,
+    assemble_boo_direct, assemble_pp_fitted_direct, assemble_ragged_direct_local_screened,
+    DirectConfig, DirectStats, OoGram, PpFitted,
 };
 use ferric_mp2::local_memory::{local_memory_check, LocalMemoryModel, LocalShapes};
 use ferric_mp2::ragged::{
@@ -87,6 +87,11 @@ pub struct AmplitudeLinLccdConfig {
     /// [`SWITCH_RATIO_DEFAULT`]; 1 is the sharp mask, whose energy jumps where
     /// an element crosses `eps`. Unused at `eps = 0`.
     pub switch_ratio: f64,
+    /// The Fock-propagated screen of the local MP2
+    /// ([`AmplitudeLmp2Config::fock_screen`]) at this κ, on by default: an element
+    /// with a small integral and a large amplitude stays. `None` reads the
+    /// integrals alone. No effect at ε = 0.
+    pub fock_screen: Option<f64>,
     /// Number of lowest occupied MOs excluded from the localized occupied
     /// space.
     pub frozen_core: usize,
@@ -122,6 +127,7 @@ impl Default for AmplitudeLinLccdConfig {
         Self {
             eps: 1e-4,
             switch_ratio: SWITCH_RATIO_DEFAULT,
+            fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
             frozen_core: 0,
             cg_rtol: 1e-11,
             cg_max_iter: 600,
@@ -299,7 +305,9 @@ pub fn amplitude_linlccd_with_virtuals(
     let (no, nv) = (lb.no, lb.nv);
     // (ia|jb) directly onto ragged blocks — the dense (no·nv)² tensor is
     // never formed (the lmp2 direct-assembly path, scale 1.0)
-    let (rg, _gated) = assemble_ragged_direct(mol, dfbs, op, &lb, cut, 1.0, None, None)?;
+    let screen = cfg.fock_screen;
+    let (rg, ..) =
+        assemble_ragged_direct_aux(mol, dfbs, op, &lb, cut, 1.0, None, None, None, screen)?;
 
     // The ladder planes THIS function allocates beyond the localized basis
     // ([`reserve_ladders`], the planes the early check charged at entry),
@@ -496,7 +504,7 @@ pub fn amplitude_linlccd_direct_with_virtuals(
 ) -> Result<(AmplitudeLinLccdResult, DirectStats), FerricError> {
     let cut = cfg.cutoff()?;
     let spaces = localized_spaces(mol, obs, rhf, cfg.frozen_core, vvhv)?;
-    let (rg, _n_gated, dstats) = assemble_ragged_direct_local(
+    let (rg, _n_gated, dstats) = assemble_ragged_direct_local_screened(
         mol,
         obs,
         dfbs,
@@ -506,6 +514,7 @@ pub fn amplitude_linlccd_direct_with_virtuals(
         1.0,
         cfg.pair_gate_cal,
         dcfg,
+        cfg.fock_screen,
     )?;
     let oo = if matches!(variant, LadderVariant::DriversOnly) {
         None

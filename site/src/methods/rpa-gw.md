@@ -184,7 +184,11 @@ before the SCF.
 `run_drpa(..., local="amplitude-threshold", eps=1e-4)`) drops pair amplitudes
 whose localized `|2(ia|jb)|` is at or below `eps`. The cutoff is smooth up to
 `switch_ratio * eps` (default 3), in the amplitudes and in the ring products, so
-the energy has no steps as the atoms move; `switch_ratio = 1` is the sharp mask. `eps` has no default and
+the energy is continuous as the atoms move; `switch_ratio = 1` is the sharp mask.
+It can still change quickly where an amplitude is large and its integrals are near
+`eps`: 4e-5 Ha within 0.01 Angstrom on the C-C stretch of ethane at `eps = 1e-4`.
+An element whose integral is small stays if its Fock-dressed integral exceeds `eps`
+(`fock_screen`, default `true`, as in [local MP2](./mp2.md)). `eps` has no default and
 is printed and logged with the kept fraction; `eps = 0` is the exact method.
 The error is second order in what is dropped, but dRPA is not variational and
 its sign is not proven. It is positive (less correlation) at every point measured, which is a
@@ -193,7 +197,7 @@ n-octane / 6-31G it is 2.1e-6, 7.0e-5, 1.8e-3 and 2.6e-2 Ha at `eps` = 1e-6,
 1e-5, 1e-4 and 1e-3, keeping 79%, 45%, 15% and 2% of the amplitudes; with the
 sharp mask it is 7.2e-7, 2.2e-5, 5.2e-4 and 9.8e-3 Ha
 (measured with the solver stopped at relative residual 1e-12). By default the
-CLI and Python stop the local solve at relative residual max(1e-12, 0.02·`eps`)
+CLI and Python stop the local solve at relative residual max(1e-12, 0.01·`eps`)
 (Python `eps_rtol_factor=`, 0 to disable the link; the CLI has no key for it); on water / 6-31G
 that solver error is 3.7e-8 Ha at `eps` = 1e-4, against a truncation error of
 2.3e-7 Ha, so compare with the exact limit at `eps_rtol_factor=0`. `[local] reference = true`

@@ -38,7 +38,8 @@ whole for $g \ge \rho\,\varepsilon$. The default is $\rho = 3$. $\rho = 1$ is
 the sharp mask of section @sec:amplitude-lmp2, which tests the larger of the
 two integrals in the place of $g$. At $\varepsilon = 0$ every weight is 1.
 
-The Fock-propagated screen (section @sec:amplitude-lmp2-fock-screen) keeps an
+The Fock-propagated screen (section @sec:amplitude-lmp2-fock-screen), on by
+default in all of these methods, keeps an
 element also for the size of its dressed integral over $\kappa$. Each of the two
 quantities gives a weight, $w_1$ and $w_2$, and the element gets
 
@@ -234,10 +235,10 @@ tests in the last column print it):
 |---|---|---|---|
 | local MP2, in core and integral-direct | $2.1\times10^{-6}$ | $1.0\times10^{-10}$ | `ferric-mp2/tests/smooth_cutoff.rs` |
 | local MP2, plain mask | $5.5\times10^{-6}$ | $7.4\times10^{-10}$ | same |
-| local dRPA | $8.4\times10^{-7}$ | $7.7\times10^{-11}$ | same |
+| local dRPA | $1.8\times10^{-6}$ | $1.6\times10^{-10}$ | same |
 | local OP-MP3 | $2.0\times10^{-6}$ | $4.5\times10^{-10}$ | same |
-| local LinLCCD (full) | $3.4\times10^{-6}$ | $5.8\times10^{-10}$ | `ferric-cc/tests/linlccd_amplitude.rs` |
-| rs-mp2-rpa, separate operators, `coupled-rings` | $5.6\times10^{-6}$ | $1.6\times10^{-9}$ | `ferric-rpa/tests/rs_mp2_rpa_local.rs` |
+| local LinLCCD (full) | $1.8\times10^{-6}$ | $1.7\times10^{-10}$ | `ferric-cc/tests/linlccd_amplitude.rs` |
+| rs-mp2-rpa, separate operators, `coupled-rings` | $3.7\times10^{-6}$ | $5.0\times10^{-10}$ | `ferric-rpa/tests/rs_mp2_rpa_local.rs` |
 
 The integral-direct run has its maps opened so far that they drop nothing.
 
@@ -272,6 +273,13 @@ For n-butane and n-octane in cc-pVDZ see the recovery table of section
   linearly dependent functions, and in the periodic code (section
   @sec:amplitude-lmp2-hard-virtuals).
 - **The localized occupied orbitals**, if two localizations are equally good.
+- **Narrow features in local dRPA.** An amplitude can be large although its
+  integral and its dressed integral are both near $\varepsilon$, because the
+  couplings between occupied orbitals drive it, which the screen does not read. The
+  energy is then continuous but changes within 0.01 Å: on the C-C stretch of ethane
+  (cc-pVDZ, $\varepsilon = 10^{-4}$) it rises by $4\times10^{-5}$ Ha at 1.53 Å and
+  falls back. Local MP2, whose $\lambda$-Boys orbitals have smaller couplings, has
+  no such feature there.
 - **The PNO methods** (section @sec:pno-dlpno), which have their own thresholds.
 
 ## Sources

@@ -324,7 +324,7 @@ def test_drpa_exact_refuses_a_budget_it_cannot_fit(h2_sto):
 
 def test_drpa_diis_defaults_on_and_disableable(water_631g):
     """diis/eps_rtol_factor default ON at the binding level (diis=8,
-    eps_rtol_factor=0.02); diis=0 / eps_rtol_factor=0.0 map back to the
+    eps_rtol_factor=0.01); diis=0 / eps_rtol_factor=0.0 map back to the
     unaccelerated solve. All land on the same root."""
     mol, obs, aux = water_631g
     kw = dict(frozen_core=1, local="amplitude-threshold", eps=1e-3)

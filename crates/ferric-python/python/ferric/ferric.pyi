@@ -9937,6 +9937,7 @@ def run_drpa(
     read_reference_other_build: bool = False,
     scf_ri_k_local: float | None = None,
     switch_ratio: float | None = None,
+    fock_screen: bool | None = None,
 ) -> dict[str, object]:
     """Direct RPA (dRPA@HF) by the drCCD Riccati solve, closed-shell.
 
@@ -9958,6 +9959,10 @@ def run_drpa(
     smooth cutoff: elements up to ``eps`` are dropped, those from
     ``switch_ratio * eps`` on are whole. 1.0 is the sharp mask, whose
     energy steps as the atoms move.
+
+    ``fock_screen`` (default True, local runs only) also keeps an element
+    whose integral is small and whose amplitude is large through the Fock
+    matrix, as in ``run_rimp2``. False reads the integrals alone.
 
     With an ECP basis set the ECP is applied to the molecule; the amplitude solver
     leaves the core it replaces out of the minimal basis that defines its valence
@@ -10021,12 +10026,13 @@ def run_drpa_scan(
     scf_df_guess: bool | None = None,
     scf_ri_k_local: float | None = None,
     switch_ratio: float | None = None,
+    fock_screen: bool | None = None,
 ) -> list[dict[str, object]]:
     """The LOCAL (amplitude-threshold) dRPA over a list of eps values, one
     SCF and one localized assembly. Each dict carries "local" and the
     "certificate" `run_drpa(local=..., eps=...)` returns at that point.
 
-    ``switch_ratio``: as in ``run_drpa``.
+    ``switch_ratio``, ``fock_screen``: as in ``run_drpa``.
 
     With an ECP basis set the ECP is applied to the molecule; the amplitude solver
     leaves the core it replaces out of the minimal basis that defines its valence
@@ -10137,6 +10143,7 @@ def run_linlccd(
     read_reference_other_build: bool = False,
     scf_ri_k_local: float | None = None,
     switch_ratio: float | None = None,
+    fock_screen: bool | None = None,
 ) -> dict[str, object]:
     """Linearized ladder CCD, closed-shell RHF or open-shell UHF. variant: "hh" (default),
 
@@ -10149,7 +10156,7 @@ def run_linlccd(
     the exact energy as local["e_corr_exact"]). The dict carries "local" and
     "certificate" (capability "linlccd"; schema of ``RhfResult.certificate``).
 
-    ``switch_ratio``: as in ``run_drpa``.
+    ``switch_ratio``, ``fock_screen``: as in ``run_drpa``.
 
     An open-shell molecule (multiplicity > 1) runs the spin-blocked RI solver on a UHF
     reference: variant "hh" or "drivers-only" (the two with an independent reference

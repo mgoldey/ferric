@@ -4383,6 +4383,7 @@ fn run_rs_mp2_rpa(
             let l = ferric_mp2::local_operators::LocalEps {
                 eps: m.eps[0],
                 switch_ratio: m.switch_ratio,
+                fock_screen: m.fock_screen,
                 cg_energy_target: m.cg_energy_target,
             };
             let mut rs = ferric_rpa::rs_mp2_rpa_local::rs_mp2_lr_rpa_local_on(
@@ -5569,6 +5570,7 @@ fn local_linlccd(
         &AmplitudeLinLccdConfig {
             eps,
             switch_ratio: m.switch_ratio,
+            fock_screen: m.fock_screen,
             frozen_core: cc.frozen_core,
             eri3_budget_bytes: cc.memory_budget_bytes,
             ..Default::default()
@@ -5977,6 +5979,7 @@ fn run_drpa(
     let base = AmplitudeDrpaConfig {
         eps: points[0],
         switch_ratio: model.switch_ratio,
+        fock_screen: model.fock_screen,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         eri3_budget_bytes: budget_bytes,
         compute_reference: model.reference,

@@ -1617,7 +1617,7 @@ pub(crate) fn run_rimp2_local(
 /// which is also the eps=0 behavior regardless — see the Rust doc).
 pub(crate) fn drpa_config(
     eps: Option<f64>,
-    switch_ratio: Option<f64>,
+    (switch_ratio, fock_screen): (Option<f64>, Option<bool>),
     frozen_core: Option<usize>,
     memory_budget_gb: Option<f64>,
     compute_reference: bool,
@@ -1626,11 +1626,13 @@ pub(crate) fn drpa_config(
 ) -> ferric_mp2::drpa_amplitude::AmplitudeDrpaConfig {
     use ferric_mp2::drpa_amplitude::AmplitudeDrpaConfig;
     let d = AmplitudeDrpaConfig::accelerated();
+    let kappa = ferric_mp2::lmp2_amplitude::FOCK_SCREEN_KAPPA_DEFAULT;
     AmplitudeDrpaConfig {
         // The caller always resolves eps (0.0 for the exact method): there is
         // no default threshold.
         eps: eps.unwrap_or(0.0),
         switch_ratio: switch_ratio.unwrap_or(d.switch_ratio),
+        fock_screen: fock_screen.map_or(d.fock_screen, |on| on.then_some(kappa)),
         frozen_core: frozen_core.unwrap_or(0),
         eri3_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         compute_reference,
@@ -1690,7 +1692,7 @@ pub(crate) fn drpa_result_to_dict(
 ///
 /// `diis` (default 8): Pulay/DIIS subspace size accelerating the Riccati
 /// fixed point; `diis=0` disables it. `eps_rtol_factor` (local only, default
-/// 0.02) links the stopping tolerance to eps (effective rtol =
+/// 0.01) links the stopping tolerance to eps (effective rtol =
 /// max(1e-12, eps_rtol_factor*eps)); `0.0` disables it. It is a no-op at
 /// eps = 0, so it is a ValueError on the exact method. Both knobs change
 /// which point on the same truncated-equation solution manifold is returned,
@@ -1705,6 +1707,8 @@ pub(crate) fn drpa_result_to_dict(
 /// to `eps` are dropped, those from `switch_ratio * eps` on are whole, and in
 /// between the weight rises smoothly, so the energy has no steps as atoms move.
 /// 1 is the sharp mask.
+/// `fock_screen` (local only, default true) also keeps an element whose integral
+/// is small and whose amplitude is large through the Fock matrix, as in `run_rimp2`.
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
@@ -1716,7 +1720,7 @@ pub(crate) fn drpa_result_to_dict(
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, local=None, eps=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None, switch_ratio=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, local=None, eps=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None, switch_ratio=None, fock_screen=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_drpa(
     py: Python<'_>,
@@ -1741,6 +1745,7 @@ pub(crate) fn run_drpa(
     read_reference_other_build: bool,
     scf_ri_k_local: Option<f64>,
     switch_ratio: Option<f64>,
+    fock_screen: Option<bool>,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
     let mut omitted_aux = None;
     let auxbasis =
@@ -1765,6 +1770,7 @@ pub(crate) fn run_drpa(
             scheme: local,
             eps,
             switch_ratio,
+            fock_screen,
             reference: compute_reference,
             ..Default::default()
         },
@@ -1784,7 +1790,7 @@ pub(crate) fn run_drpa(
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let cfg = drpa_config(
         Some(eps),
-        switch_ratio,
+        (switch_ratio, fock_screen),
         frozen_core,
         memory_budget_gb,
         compute_reference,
@@ -1867,7 +1873,7 @@ pub(crate) fn run_drpa(
 /// wall time, repeated on every dict for convenience — it is not
 /// re-paid per point). Per-point energies are byte-identical (<1e-12) to
 /// calling `run_drpa` separately at each eps with the same kwargs.
-/// `switch_ratio` is that of `run_drpa`, the same for every point.
+/// `switch_ratio` and `fock_screen` are those of `run_drpa`, the same for every point.
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
@@ -1879,7 +1885,7 @@ pub(crate) fn run_drpa(
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, eps_list, frozen_core=None, k_builder=None, memory_budget_gb=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, scf_ri_k_local=None, switch_ratio=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, eps_list, frozen_core=None, k_builder=None, memory_budget_gb=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, scf_ri_k_local=None, switch_ratio=None, fock_screen=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_drpa_scan(
     py: Python<'_>,
@@ -1899,6 +1905,7 @@ pub(crate) fn run_drpa_scan(
     scf_df_guess: Option<bool>,
     scf_ri_k_local: Option<f64>,
     switch_ratio: Option<f64>,
+    fock_screen: Option<bool>,
 ) -> PyResult<Py<pyo3::types::PyList>> {
     let mut omitted_aux = None;
     let auxbasis = crate::system::correlation_aux_set(
@@ -1943,7 +1950,7 @@ pub(crate) fn run_drpa_scan(
     let mol = sys.mol();
     let base_cfg = drpa_config(
         None,
-        switch_ratio,
+        (switch_ratio, fock_screen),
         frozen_core,
         memory_budget_gb,
         compute_reference,
@@ -2023,8 +2030,9 @@ pub(crate) fn run_drpa_scan(
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 /// `switch_ratio` (local only, default 3) is the width of the smooth cutoff, as in `run_drpa`.
+/// `fock_screen` (local only, default true) as in `run_drpa`.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, variant=None, local=None, eps=None, compute_reference=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None, switch_ratio=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, variant=None, local=None, eps=None, compute_reference=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None, switch_ratio=None, fock_screen=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_linlccd(
     py: Python<'_>,
@@ -2048,6 +2056,7 @@ pub(crate) fn run_linlccd(
     read_reference_other_build: bool,
     scf_ri_k_local: Option<f64>,
     switch_ratio: Option<f64>,
+    fock_screen: Option<bool>,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
     let mut omitted_aux = None;
     let auxbasis = crate::system::correlation_aux_set(
@@ -2082,6 +2091,7 @@ pub(crate) fn run_linlccd(
             scheme: local,
             eps,
             switch_ratio,
+            fock_screen,
             reference: compute_reference,
             ..Default::default()
         },
@@ -2159,6 +2169,7 @@ pub(crate) fn run_linlccd(
                 &AmplitudeLinLccdConfig {
                     eps,
                     switch_ratio: m.switch_ratio,
+                    fock_screen: m.fock_screen,
                     frozen_core: fc,
                     eri3_budget_bytes: budget,
                     ..Default::default()

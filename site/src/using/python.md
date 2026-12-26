@@ -1033,6 +1033,9 @@ the same rules, raised as `ValueError` before any SCF:
 - `switch_ratio=` (local only, default 3.0, at least 1) is the width of the smooth
   cutoff: elements up to `eps` are dropped and those from `switch_ratio * eps` on
   are whole. `1.0` is the sharp mask, whose energy steps as the atoms move.
+- `fock_screen=` (local only, default `True`) also keeps the amplitudes whose
+  integral is small but whose one-step Fock-dressed integral exceeds `eps`;
+  `False` reads the integrals alone. In core and integral-direct.
 - `compute_reference=True` (local only) also computes the exact method and
   reports it: `local["e_corr_canonical_ri"]` (MP2),
   `e_corr_plasmon_canonical` (dRPA), `local["e_corr_exact"]` (LinLCCD).
@@ -1042,9 +1045,6 @@ the same rules, raised as `ValueError` before any SCF:
   MP2, with its locality maps `aux_radius`, `virt_radius` (Bohr), `ao_tail`,
   `schwarz_skip`, `eri3_pass` (`"aux-major"`, the default, or `"batches"`), `batch_merge` (only with `eri3_pass="batches"`, default 4 there), `gate_cal`, `virt_schwarz_kappa` and `pair_skip` (`"auto"`, `"on"`, `"off"`, `"audit"`), with
   the CLI names and defaults. They are errors without `integral_direct=True`.
-  `fock_screen` (default `True`, the Fock-propagated mask screen; `False` keeps
-  the plain integral mask) applies to the local MP2 on both paths, in core and
-  integral-direct.
   `kappa` is an error on the local MP2.
 - `run_rimp2(local="amplitude-threshold", orbitals=(C, e), reference_energy=E)`
   runs the local MP2 on orbitals you supply instead of solving an SCF (for

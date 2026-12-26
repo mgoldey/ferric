@@ -25,7 +25,7 @@ the files only.
   truncation error, in either direction, and no longer depend on the orientation of
   the molecule. Energies at `eps = 0` do not change. The ranked choice remains where
   the SCF dropped linearly dependent functions, and in the periodic code.
-  The local dRPA solve now stops at 0.02 `eps` instead of 0.1 `eps`, because its
+  The local dRPA solve now stops at 0.01 `eps` instead of 0.1 `eps`, because its
   solver error had become a larger share of the smaller truncation error.
 - **The local methods with an amplitude threshold use a smooth cutoff.** Local MP2,
   dRPA, LinLCCD, OP-MP3 and the local runs of `rs-mp2-rpa` used to keep or drop each
@@ -37,6 +37,11 @@ the files only.
   Rust `switch_ratio`) for the old sharp mask. `eps = 0` is exact as before. The local
   MP2 energy is still an upper bound of RI-MP2, and the mask certificate includes the
   damping. The distance cutoffs of `integral_direct` are still sharp.
+  Local dRPA, LinLCCD and the local runs of `rs-mp2-rpa` now also keep an amplitude
+  whose integral is small and whose Fock-dressed integral is not, as local MP2 does
+  (`fock_screen`, default on; `false` for the integrals alone). On n-butane / cc-pVDZ
+  at `eps = 1e-4` that halves the dRPA error, 1.66e-3 to 8.2e-4 Ha, for 13% more kept
+  amplitudes.
   Hard virtuals of one atom within 0.1 Ha of each other share the integral size that
   the cutoff reads. Where two have equal energies their rotation is arbitrary, and the
   energy of ammonia at its threefold geometry (cc-pVDZ, `eps = 1e-3`) used to depend on

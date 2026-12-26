@@ -10,6 +10,7 @@
 //! changes, so the scan also fails unless the hard virtuals are the atoms' own
 //! complement.
 
+use std::f64::consts::TAU;
 use std::sync::OnceLock;
 
 use ferric_core::basis;
@@ -47,25 +48,7 @@ fn scan() -> &'static [Point] {
     SCAN.get_or_init(|| {
         water_dimer(21, 0.002)
             .into_iter()
-            .map(|mol| {
-                let obs_bs = basis::bundled("6-31g").unwrap();
-                let sys = PreparedSystem::new(mol, &obs_bs).unwrap();
-                let op = Operator::coulomb();
-                let bounds = SchwarzBounds::compute(op, sys.basis()).unwrap();
-                let conv = RhfConfig::default()
-                    .with_max_iter(400)
-                    .with_energy_conv(1e-12)
-                    .with_density_conv(1e-10);
-                let ctx = ParallelContext::default();
-                let scf = solve_rhf(&ctx, sys.mol(), sys.basis(), op, &bounds, &conv).unwrap();
-                assert!(scf.converged);
-                Point {
-                    sys,
-                    obs_bs,
-                    aux_bs: basis::bundled("cc-pvdz-ri").unwrap(),
-                    scf,
-                }
-            })
+            .map(|mol| Point::new(mol, "6-31g"))
             .collect()
     })
 }
@@ -80,6 +63,26 @@ fn mp2_config(eps: f64, switch_ratio: f64) -> AmplitudeLmp2Config {
 }
 
 impl Point {
+    fn new(mol: ferric_core::mol::Molecule, basis: &str) -> Self {
+        let obs_bs = basis::bundled(basis).unwrap();
+        let sys = PreparedSystem::new(mol, &obs_bs).unwrap();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, sys.basis()).unwrap();
+        let conv = RhfConfig::default()
+            .with_max_iter(400)
+            .with_energy_conv(1e-12)
+            .with_density_conv(1e-10);
+        let ctx = ParallelContext::default();
+        let scf = solve_rhf(&ctx, sys.mol(), sys.basis(), op, &bounds, &conv).unwrap();
+        assert!(scf.converged);
+        Self {
+            sys,
+            obs_bs,
+            aux_bs: basis::bundled("cc-pvdz-ri").unwrap(),
+            scf,
+        }
+    }
+
     fn mp2(&self, cfg: &AmplitudeLmp2Config) -> AmplitudeLmp2Result {
         let aux = self.sys.prepare_aux(&self.aux_bs).unwrap();
         let (mol, obs) = (self.sys.mol(), self.sys.basis());
@@ -88,12 +91,17 @@ impl Point {
     }
 
     fn drpa(&self, eps: f64, switch_ratio: f64) -> f64 {
+        self.drpa_with(eps, switch_ratio, Some(1.0))
+    }
+
+    fn drpa_with(&self, eps: f64, switch_ratio: f64, fock_screen: Option<f64>) -> f64 {
         let aux = self.sys.prepare_aux(&self.aux_bs).unwrap();
         let (mol, obs) = (self.sys.mol(), self.sys.basis());
         let op = Operator::coulomb();
         let cfg = AmplitudeDrpaConfig {
             eps,
             switch_ratio,
+            fock_screen,
             eps_rtol_factor: None,
             ..AmplitudeDrpaConfig::accelerated()
         };
@@ -158,6 +166,30 @@ fn local_drpa_does_not_step() {
     no_step("local dRPA", |p, ratio| p.drpa(EPS, ratio));
 }
 
+/// Farther out on the path, at ε = 1e-4, an element with a large amplitude has
+/// an integral that passes through zero. A gate on the integrals alone lets it
+/// through its window within a few steps. The Fock screen keeps it whole.
+#[test]
+fn local_drpa_needs_the_fock_screen_to_be_smooth() {
+    let points: Vec<Point> = water_dimer(84, 0.002)
+        .into_iter()
+        .skip(63)
+        .map(|mol| Point::new(mol, "6-31g"))
+        .collect();
+    let along = |screen: Option<f64>| -> Vec<f64> {
+        let e = |p: &Point| p.drpa_with(1e-4, SWITCH_RATIO_DEFAULT, screen);
+        points.iter().map(e).collect()
+    };
+    let (with, without) = (along(Some(1.0)), along(None));
+    assert_smooth(
+        "local dRPA, eps 1e-4, control without screen",
+        &with,
+        &without,
+        // the run with the screen has a residual of 1.1e-11 Ha: the noise is below it
+        1e-11,
+    );
+}
+
 #[test]
 fn local_opmp3_does_not_step() {
     no_step("local OP-MP3", |p, ratio| {
@@ -217,13 +249,37 @@ fn local_drpa_solves_the_weighted_equation() {
     let (no, nv) = (lp.no, lp.nv);
     let n = no * nv;
     let b = &lp.j_dense * 2.0;
-    let gate = shared_gate(&b, &lp.f_vv.diag().to_vec(), &vvhv.hard_atom);
+    // the integrals after one step through the virtual Fock couplings
+    let e_ov = |r: usize| lp.f_vv[(r % nv, r % nv)] - lp.f_oo[(r / nv, r / nv)];
+    let t0 = Array2::from_shape_fn((n, n), |(r, c)| -b[(r, c)] / (e_ov(r) + e_ov(c)));
+    let dressed = Array2::from_shape_fn((n, n), |(r, c)| {
+        let (i, a, j, d) = (r / nv, r % nv, c / nv, c % nv);
+        let one = |v: usize| {
+            let left = if v == a {
+                0.0
+            } else {
+                lp.f_vv[(a, v)] * t0[(i * nv + v, c)]
+            };
+            let right = if v == d {
+                0.0
+            } else {
+                t0[(r, j * nv + v)] * lp.f_vv[(v, d)]
+            };
+            left + right
+        };
+        b[(r, c)] + (0..nv).map(one).sum::<f64>()
+    });
+    let share = |g: &Array2<f64>| shared_gate(g, &lp.f_vv.diag().to_vec(), &vvhv.hard_atom);
+    let (gate, dressed) = (share(&b), share(&dressed));
     let swap = |r: usize, c: usize| (r / nv * nv + c % nv, c / nv * nv + r % nv);
     for eps in [1e-2, 1e-3] {
         let w = Array2::from_shape_fn((n, n), |(r, c)| {
-            let g = (0.5 * (gate[(r, c)].powi(2) + gate[swap(r, c)].powi(2))).sqrt();
-            let u = ((g / eps).ln() / 3f64.ln()).clamp(0.0, 1.0);
-            u.powi(3) * (10.0 - 15.0 * u + 6.0 * u * u)
+            let one = |gate: &Array2<f64>| {
+                let g = (0.5 * (gate[(r, c)].powi(2) + gate[swap(r, c)].powi(2))).sqrt();
+                let u = ((g / eps).ln() / 3f64.ln()).clamp(0.0, 1.0);
+                u.powi(3) * (10.0 - 15.0 * u + 6.0 * u * u)
+            };
+            1.0 - (1.0 - one(&gate)) * (1.0 - one(&dressed))
         });
         let on = w.mapv(|w| f64::from(u8::from(w > 1e-12)));
         let d = Array2::from_shape_fn((n, n), |(r, c)| {
@@ -287,5 +343,205 @@ fn the_mask_certificate_brackets_a_smooth_run() {
         assert!(c.lower_bound <= err && err <= c.upper_bound, "{c:?}");
         assert_eq!(c.shift_energy > 0.0, ratio > 1.0);
         assert!(c.lower_bound >= c.shift_energy);
+    }
+}
+
+/// Error, kept elements and memory of the cutoffs, measured (`--ignored
+/// --nocapture`): the sharp mask, and the smooth cutoff with and without the
+/// Fock screen. `FERRIC_CUTOFF_CASES` lists `molecule:basis:frozen`, a name in
+/// testdata/molecules or a path.
+#[test]
+#[ignore]
+fn error_and_memory_of_the_cutoffs() {
+    use ferric_mp2::drpa_amplitude::{riccati_least_bytes, riccati_solve_bytes};
+    use ferric_mp2::lmp2_amplitude::{assemble_basis, assemble_ragged_direct_aux};
+    use ferric_mp2::ragged::{kept_fraction, solve_bytes_at, solve_least_bytes};
+    use ferric_tensors::store::Tier;
+    let set = std::env::var("FERRIC_CUTOFF_CASES").unwrap_or("alkane_4:cc-pvdz:4".into());
+    for case in set.split(',') {
+        let f: Vec<&str> = case.split(':').collect();
+        let fc: usize = f[2].parse().unwrap();
+        let path = match f[0].contains('/') {
+            true => std::path::PathBuf::from(f[0]),
+            false => ferric_testkit::paths::testdata(&format!("molecules/{}.xyz", f[0])),
+        };
+        let mol = ferric_core::mol::Molecule::load_xyz(path.to_str().unwrap()).unwrap();
+        let p = Point::new(mol, f[1]);
+        let aux = p.sys.prepare_aux(&p.aux_bs).unwrap();
+        let (mol, obs, op) = (p.sys.mol(), p.sys.basis(), Operator::coulomb());
+        let vvhv = build_vvhv(mol, obs, &p.obs_bs, &p.scf).unwrap();
+        let drpa = |eps: f64, ratio: f64, screen: Option<f64>| {
+            let cfg = AmplitudeDrpaConfig {
+                eps,
+                switch_ratio: ratio,
+                fock_screen: screen,
+                frozen_core: fc,
+                ..AmplitudeDrpaConfig::accelerated()
+            };
+            amplitude_drpa(mol, obs, &p.obs_bs, aux.basis(), op, &p.scf, &cfg).unwrap()
+        };
+        let mp2 = |eps: f64, ratio: f64| {
+            let cfg = AmplitudeLmp2Config {
+                frozen_core: fc,
+                ..mp2_config(eps, ratio)
+            };
+            p.mp2(&cfg)
+        };
+        let boys = AmplitudeLmp2Config::plain_boys(1e-4, fc, None);
+        let lb = assemble_basis(mol, obs, aux.basis(), op, &p.scf, &boys, &vvhv).unwrap();
+        let exact = std::env::var("FERRIC_CUTOFF_EXACT").is_ok();
+        let e0 = exact.then(|| (mp2(0.0, 1.0).e_corr, drpa(0.0, 1.0, None).e_corr));
+        for eps in [1e-3, 1e-4, 1e-5] {
+            for (what, ratio, screen) in [
+                ("sharp plain", 1.0, None),
+                ("sharp fock", 1.0, Some(1.0)),
+                ("smooth plain", SWITCH_RATIO_DEFAULT, None),
+                ("smooth fock", SWITCH_RATIO_DEFAULT, Some(1.0)),
+            ] {
+                let cut = ferric_mp2::cutoff::Cutoff { eps, ratio };
+                for scale in [1.0, 2.0] {
+                    let (rg, ..) = assemble_ragged_direct_aux(
+                        mol,
+                        aux.basis(),
+                        op,
+                        &lb,
+                        cut,
+                        scale,
+                        None,
+                        None,
+                        None,
+                        screen,
+                    )
+                    .unwrap();
+                    let elems: usize = rg.pairs.iter().map(|b| b.j_blk.len()).sum();
+                    println!(
+                        "CUT {} eps {eps:.0e} {what} scale {scale}: kept {:.4} block elements \
+                         {elems} blocks {} PCG memory {} PCG least {} Riccati {} least {}",
+                        f[0],
+                        kept_fraction(&rg, lb.no, lb.nv),
+                        rg.heap_bytes(),
+                        solve_bytes_at(&rg, 400, Tier::Memory),
+                        solve_least_bytes(&rg, 400),
+                        riccati_solve_bytes(&rg, Some(8)),
+                        riccati_least_bytes(&rg, Some(8)),
+                    );
+                }
+                if let Some((m0, d0)) = e0 {
+                    let d = drpa(eps, ratio, screen);
+                    println!(
+                        "ERR {} eps {eps:.0e} {what}: dRPA {:.4e}",
+                        f[0],
+                        d.e_corr - d0
+                    );
+                    if screen.is_some() {
+                        println!(
+                            "ERR {} eps {eps:.0e} {what}: MP2 {:.4e}",
+                            f[0],
+                            mp2(eps, ratio).e_corr - m0
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Error against kept elements for several widths of the window, on the
+/// production gates, measured (`--ignored --nocapture`). `FERRIC_WINDOW_CASES`
+/// lists `file.xyz:basis:frozen`.
+#[test]
+#[ignore]
+fn error_against_kept_elements_of_the_window() {
+    let set = std::env::var("FERRIC_WINDOW_CASES").expect("FERRIC_WINDOW_CASES");
+    for case in set.split(',') {
+        let f: Vec<&str> = case.split(':').collect();
+        let p = Point::new(ferric_core::mol::Molecule::load_xyz(f[0]).unwrap(), f[1]);
+        let fc: usize = f[2].parse().unwrap();
+        let aux = p.sys.prepare_aux(&p.aux_bs).unwrap();
+        let (mol, obs, op) = (p.sys.mol(), p.sys.basis(), Operator::coulomb());
+        let (mut m0, mut d0) = (f64::NAN, f64::NAN);
+        for ratio in [1.0, 1.5, 2.0, 3.0, 5.0] {
+            for k in 0..7 {
+                let eps = 10f64.powf(-3.0 - 0.5 * f64::from(k));
+                let cfg = AmplitudeLmp2Config {
+                    frozen_core: fc,
+                    compute_reference: m0.is_nan(),
+                    ..mp2_config(eps, ratio)
+                };
+                let r = p.mp2(&cfg);
+                if m0.is_nan() {
+                    m0 = r.e_corr_canonical_ri;
+                }
+                println!(
+                    "WIN {} mp2 {ratio} {eps:.4e} {:.6e} {:.6} {}",
+                    f[0],
+                    r.e_corr - m0,
+                    r.keep_fraction,
+                    r.ragged_flops_per_matvec
+                );
+                let cfg = AmplitudeDrpaConfig {
+                    eps,
+                    switch_ratio: ratio,
+                    frozen_core: fc,
+                    compute_reference: d0.is_nan(),
+                    ..AmplitudeDrpaConfig::accelerated()
+                };
+                let r = amplitude_drpa(mol, obs, &p.obs_bs, aux.basis(), op, &p.scf, &cfg).unwrap();
+                if d0.is_nan() {
+                    d0 = r.e_corr_plasmon_canonical;
+                }
+                println!(
+                    "WIN {} drpa {ratio} {eps:.4e} {:.6e} {:.6} 0",
+                    f[0],
+                    r.e_corr - d0,
+                    r.keep_fraction
+                );
+            }
+        }
+    }
+}
+
+/// Ethane with its C-C bond at `points` lengths from 1.46 Angstrom, `step` apart.
+fn ethane_stretch(points: usize, step: f64) -> Vec<Point> {
+    (0..points)
+        .map(|k| {
+            let z = 0.5 * (1.46 + step * k as f64);
+            let mut xyz = format!("8\nethane\nC 0 0 {z}\nC 0 0 {}\n", -z);
+            for h in 0..6 {
+                let (side, turn) = (if h < 3 { 1.0 } else { -1.0 }, f64::from(h) * TAU / 3.0);
+                let turn = turn + if h < 3 { 0.0 } else { TAU / 6.0 };
+                let (x, y) = (1.0186 * turn.cos(), 1.0186 * turn.sin());
+                xyz += &format!("H {x:.10} {y:.10} {:.10}\n", side * (z + 0.3925));
+            }
+            let mol = ferric_core::mol::Molecule::parse_xyz(&xyz, 0, 1).unwrap();
+            Point::new(mol, "cc-pvdz")
+        })
+        .collect()
+}
+
+/// The largest fourth difference at 0.01 Angstrom along the C-C stretch of
+/// ethane (cc-pVDZ) for several widths of the window, measured (`--ignored
+/// --nocapture`). The exact energy's own curvature is the row at ε = 0.
+#[test]
+#[ignore]
+fn smoothness_of_the_window() {
+    let points = ethane_stretch(17, 0.01);
+    let largest = |e: &dyn Fn(&Point) -> f64| {
+        let e: Vec<f64> = points.iter().map(e).collect();
+        ferric_testkit::scan::fourth_difference(&e)
+    };
+    println!(
+        "SCAN exact: MP2 {:.2e}, dRPA {:.2e}",
+        largest(&|p| p.mp2(&mp2_config(0.0, 1.0)).e_corr),
+        largest(&|p| p.drpa(0.0, 1.0))
+    );
+    for eps in [1e-3, 1e-4, 1e-5] {
+        for ratio in [1.0, 1.5, 2.0, 3.0, 5.0] {
+            println!(
+                "SCAN eps {eps:.0e} ratio {ratio}: MP2 {:.2e}, dRPA {:.2e}",
+                largest(&|p| p.mp2(&mp2_config(eps, ratio)).e_corr),
+                largest(&|p| p.drpa(eps, ratio))
+            );
+        }
     }
 }

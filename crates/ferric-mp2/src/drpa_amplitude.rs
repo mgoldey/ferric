@@ -59,13 +59,13 @@ use ferric_solve::diis::Diis;
 
 use crate::cutoff::{SWITCH_RATIO_DEFAULT, WEIGHT_FLOOR};
 use crate::lmp2_amplitude::{
-    assemble_basis, assemble_localized, assemble_ragged_direct, checked_vvhv, localized_spaces,
-    AmplitudeLmp2Config, VvHv,
+    assemble_basis, assemble_localized, assemble_ragged_direct_aux, checked_vvhv, localized_spaces,
+    AmplitudeLmp2Config, VvHv, FOCK_SCREEN_KAPPA_DEFAULT,
 };
-use crate::lmp2_direct::{assemble_ragged_direct_local, DirectConfig, DirectStats};
+use crate::lmp2_direct::{assemble_ragged_direct_local_screened, DirectConfig, DirectStats};
 use crate::ragged::{
-    apply_pattern, kept_fraction, matvec_indexed, ring_product, ring_product_planned, Ragged,
-    RingPlan,
+    apply_pattern, fock_dressed, kept_fraction, larger, matvec_indexed, ring_product,
+    ring_product_planned, smooth_weights, Ragged, RingPlan,
 };
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ferric_mo::metric::metric_inverse_sqrt;
@@ -83,6 +83,11 @@ pub struct AmplitudeDrpaConfig {
     /// mask, whose energy jumps where an element crosses `eps`. Unused at
     /// `eps = 0`.
     pub switch_ratio: f64,
+    /// The Fock-propagated screen of the local MP2
+    /// ([`AmplitudeLmp2Config::fock_screen`]) at this κ, on by default: an element
+    /// with a small integral and a large amplitude stays. `None` reads the
+    /// integrals alone. No effect at ε = 0.
+    pub fock_screen: Option<f64>,
     /// Number of lowest occupied orbitals excluded from correlation.
     pub frozen_core: usize,
     /// Fixed-point stopping tolerance on ‖R‖/‖B‖ (pattern-projected Riccati
@@ -130,7 +135,7 @@ pub struct AmplitudeDrpaConfig {
 /// DIIS subspace of [`AmplitudeDrpaConfig::accelerated`].
 pub const ACCELERATED_DIIS_SUBSPACE: usize = 8;
 /// `eps_rtol_factor` of [`AmplitudeDrpaConfig::accelerated`].
-pub const ACCELERATED_EPS_RTOL_FACTOR: f64 = 0.02;
+pub const ACCELERATED_EPS_RTOL_FACTOR: f64 = 0.01;
 
 impl AmplitudeDrpaConfig {
     /// The solver settings of the front ends: DIIS over
@@ -154,6 +159,7 @@ impl AmplitudeDrpaConfig {
     pub fn assembly_config(&self) -> AmplitudeLmp2Config {
         AmplitudeLmp2Config {
             switch_ratio: self.switch_ratio,
+            fock_screen: self.fock_screen,
             ..AmplitudeLmp2Config::plain_boys(self.eps, self.frozen_core, self.eri3_budget_bytes)
         }
     }
@@ -164,6 +170,7 @@ impl Default for AmplitudeDrpaConfig {
         Self {
             eps: 1e-4,
             switch_ratio: SWITCH_RATIO_DEFAULT,
+            fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
             frozen_core: 0,
             fp_rtol: 1e-12,
             fp_max_iter: 500,
@@ -544,8 +551,9 @@ pub fn amplitude_drpa_on_basis(
     cut.validate("amplitude dRPA")?;
     // B = 2 (ia|jb), assembled directly onto ragged blocks (scale = 2.0;
     // the eps mask therefore acts on |B| exactly as the dense V1 did)
-    let (rg, _gated) =
-        assemble_ragged_direct(mol, dfbs, op, lb, cut, 2.0, cfg.pair_gate_cal, None)?;
+    let (gate, screen) = (cfg.pair_gate_cal, cfg.fock_screen);
+    let (rg, ..) =
+        assemble_ragged_direct_aux(mol, dfbs, op, lb, cut, 2.0, gate, None, None, screen)?;
     let (e_corr, it, relres) = riccati_masked_solve(&rg, &lb.f_oo, cfg, true)?;
     let e_second = if second_order {
         Some(riccati_masked_solve(&rg, &lb.f_oo, cfg, false)?.0)
@@ -756,15 +764,15 @@ fn residual(
 ) -> Vec<Array2<f64>> {
     let mut r = matvec_indexed(rg, f_oo, t, flops);
     let mut u = b_blocks.to_vec();
-    if let Some(plan) = plan {
-        for (u, bt) in u.iter_mut().zip(ring_product_planned(plan, t)) {
+    if let Some(ring) = ring {
+        for (u, bt) in u.iter_mut().zip(ring.product(rg, t)) {
             *u += &bt;
         }
     }
     for (r, u) in r.iter_mut().zip(&u) {
         *r += u;
     }
-    if plan.is_some() {
+    if ring.is_some() {
         let u = ring_factor(rg, u, smooth);
         for (r, tu) in r.iter_mut().zip(ring_product(rg, t, &u)) {
             *r += &tu;
@@ -971,7 +979,7 @@ pub fn amplitude_drpa_direct_with_virtuals(
     let spaces = localized_spaces(mol, obs, rhf, cfg.frozen_core, vvhv)?;
     // B = 2 (ia|jb) on per-occupied sparse strips; the eps mask acts on
     // the scaled integrals inside the assembly, exactly as the global path
-    let (rg, _n_gated, dstats) = assemble_ragged_direct_local(
+    let (rg, _n_gated, dstats) = assemble_ragged_direct_local_screened(
         mol,
         obs,
         dfbs,
@@ -981,6 +989,7 @@ pub fn amplitude_drpa_direct_with_virtuals(
         2.0,
         cfg.pair_gate_cal,
         dcfg,
+        cfg.fock_screen,
     )?;
     let (e_corr, it, relres) = riccati_masked_solve(&rg, &spaces.f_oo, cfg, true)?;
     let e_ref = if cfg.compute_reference {
@@ -1064,22 +1073,29 @@ pub fn amplitude_drpa_dense(
     cut.validate("amplitude dRPA")?;
     // the weight of the ragged path: g over the element and its virtual swap,
     // averaged over the hard virtuals close in energy
+    // `gate` holds that weight, or for a sharp mask the value compared with ε
     let mut gate = b2.clone();
     let all: Vec<usize> = (0..nv).collect();
-    if cut.is_smooth() {
-        for mut block in gate.exact_chunks_mut((nv, nv)) {
-            let mean = lp.near.average(&block.to_owned(), &all);
-            block.assign(&mean);
-        }
+    let fv = lp.f_vv.diag().to_vec();
+    for ((i, j), mut block) in ndarray::indices((no, no))
+        .into_iter()
+        .zip(gate.exact_chunks_mut((nv, nv)))
+    {
+        let g = block.to_owned();
+        let fo = (lp.f_oo[(i, i)], lp.f_oo[(j, j)]);
+        let dressed = cfg
+            .fock_screen
+            .filter(|_| cfg.eps > 0.0)
+            .map(|kappa| fock_dressed(&g, &all, &lp.f_vv, fo, &fv, kappa));
+        block.assign(&match cut.is_smooth() {
+            true => smooth_weights(&g, dressed.as_ref(), &all, (cut, &lp.near)),
+            false => dressed.map_or(g.clone(), |d| larger(&g, &d)),
+        });
     }
-    let weight = |row: usize, col: usize| {
-        let (i, a, j, b) = (row / nv, row % nv, col / nv, col % nv);
-        cut.weight(gate[(row, col)], gate[(i * nv + b, j * nv + a)])
-    };
-    let mask: Vec<bool> = b2
-        .indexed_iter()
-        .map(|((row, col), &x)| match cut.is_smooth() {
-            true => weight(row, col) > WEIGHT_FLOOR,
+    let mask: Vec<bool> = gate
+        .iter()
+        .map(|&x| match cut.is_smooth() {
+            true => x > WEIGHT_FLOOR,
             false => cfg.eps == 0.0 || x.abs() > cfg.eps,
         })
         .collect();
@@ -1098,7 +1114,7 @@ pub fn amplitude_drpa_dense(
                     let at = (i * nv + a, j * nv + b);
                     // D / w²: the level shift of a smooth cutoff included
                     let w = match cut.is_smooth() && mask[at.0 * n + at.1] {
-                        true => weight(at.0, at.1),
+                        true => gate[at],
                         false => 1.0,
                     };
                     d2[at] = bare(at.0, at.1) / (w * w);

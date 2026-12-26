@@ -1010,14 +1010,14 @@ pub fn fock_dressed_gate(
 }
 
 /// `max(|g|, |d|)`, element by element.
-fn larger(g: &Array2<f64>, d: &Array2<f64>) -> Array2<f64> {
+pub(crate) fn larger(g: &Array2<f64>, d: &Array2<f64>) -> Array2<f64> {
     ndarray::Zip::from(g)
         .and(d)
         .map_collect(|g, d| g.abs().max(d.abs()))
 }
 
 /// `g̃/κ` of [`fock_dressed_gate`], with its sign.
-fn fock_dressed(
+pub(crate) fn fock_dressed(
     g: &Array2<f64>,
     cand: &[usize],
     f_vv: &Array2<f64>,
@@ -1248,6 +1248,22 @@ pub fn pair_blocks_screened(
     pair_blocks_gated((i, j), g, g, dressed.as_ref(), cand, fock, (cut, near))
 }
 
+/// The weights of a smooth cutoff for one pair's candidate square, from the
+/// integrals `gate` and, with the Fock screen, the `dressed` ones, each averaged
+/// over the hard virtuals close in energy.
+pub(crate) fn smooth_weights(
+    gate: &Array2<f64>,
+    dressed: Option<&Array2<f64>>,
+    cand: &[usize],
+    (cut, near): (Cutoff, &NearLevels),
+) -> Array2<f64> {
+    let gate = near.average(gate, cand);
+    match dressed {
+        None => cut.weights(&[&gate]),
+        Some(d) => cut.weights(&[&gate, &near.average(d, cand)]),
+    }
+}
+
 /// The blocks of pair `(i, j)` and of its mirror under `cut`: the integrals
 /// `g` on `cand × cand`, kept by the values `gate` or, with the Fock screen, by
 /// the dressed ones ([`fock_dressed_gate`], its `g̃/κ`). A sharp cutoff keeps an
@@ -1272,11 +1288,7 @@ pub fn pair_blocks_gated(
         let both = dressed.map(|d| larger(gate, d));
         return sharp(Some(both.as_ref().unwrap_or(gate)), cut.eps);
     }
-    let gate = near.average(gate, cand);
-    let w = match dressed {
-        None => cut.weights(&[&gate]),
-        Some(d) => cut.weights(&[&gate, &near.average(d, cand)]),
-    };
+    let w = smooth_weights(gate, dressed, cand, (cut, near));
     let mut blocks = sharp(Some(&w), WEIGHT_FLOOR);
     let Some(pb) = blocks.first() else {
         return blocks;

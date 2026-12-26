@@ -706,7 +706,7 @@ fn keys() -> Vec<Key> {
         key!("local", "gate_cal", "calibration constant of the R^-6 pair gate", |c| c.when(c.local_direct(), Unset("1.0", "every pair is kept"), "only with integral_direct = true")),
         key!("local", "virt_schwarz_kappa", "Schwarz screen on the virtual candidates", |c| c.when(c.local_direct(), Unset("1.0", "no candidate screen; needs fock_screen = false"), "only with integral_direct = true")),
         key!("local", "pair_skip", "skip pairs proven empty: auto | off", |c| c.when(c.local_direct(), s("auto"), "only with integral_direct = true")),
-        key!("local", "fock_screen", "keep amplitudes coupled through the Fock matrix", |c| c.when(c.local() && c.is(&["rimp2", "att-rimp2", "opmp3"]), n("true"), "only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2, opmp3)")),
+        key!("local", "fock_screen", "keep amplitudes coupled through the Fock matrix", |c| c.when(c.local(), n("true"), LOCAL)),
         key!("local", "virtual_space", "virtual orbital build: dense | local", |c| c.when(c.local() && c.is(&["rimp2", "att-rimp2", "opmp3"]), s("dense"), "only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2, opmp3)")),
         key!("local", "virtual_tau", "sparsity threshold of the local build", |c| c.when(c.local_virtuals(), v(vvhv0().tau), "only with virtual_space = \"local\"")),
         key!("local", "virtual_tau_loose", "sparsity threshold of its intermediates", |c| c.when(c.local_virtuals(), v(vvhv0().tau_loose), "only with virtual_space = \"local\"")),

@@ -594,8 +594,9 @@ amplitudes kept. The Fock-propagated screen also keeps the amplitudes whose
 one-step Fock-dressed integral exceeds `eps`, which removes this floor. It is on by
 default in the CLI and Python, in core and integral-direct (`[local] fock_screen`,
 default `true`; Python `fock_screen=`), and `false` keeps the plain integral mask.
-The Rust library default (`AmplitudeLmp2Config::fock_screen = None`) uses the
-plain mask. Measured on 6-31G n-alkanes C12–C32, naphthalene, adamantane and the
+Local dRPA, LinLCCD, OP-MP3 and the local runs of `rs-mp2-rpa` use it too.
+The Rust library default of local MP2 (`AmplitudeLmp2Config::fock_screen = None`)
+uses the plain mask. Measured on 6-31G n-alkanes C12–C32, naphthalene, adamantane and the
 ACONF20 conformers, the screen lowers the truncation error at every `eps` tried on
 both paths (by 34–49% at `1e-4`, by 62–99.6% at `1e-6` and below). Integral-direct it
 costs 6–9% more wall time on C24 and C32 and 0.3–0.7 GB more peak memory; in core
