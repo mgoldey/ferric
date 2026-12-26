@@ -25,7 +25,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::{Operator, OperatorKind};
 use ferric_integrals::threeindex;
-use ndarray::Array2;
+use ndarray::{concatenate, s, Array2, ArrayView2, Axis};
 
 /// One positive definite part of a [`MetricFactor::Signed`]: the operator of
 /// its 3-index integrals and its Cholesky factor `L⁻¹`.
@@ -139,6 +139,106 @@ impl MetricFactor {
     }
 }
 
+/// The dressing of a kernel fitted in the metric of another one:
+/// `(ia|op|jb) ≈ cᵀ V_op c` with the fit `c = V_fit⁻¹ (P|fit|ia)`.
+///
+/// With `W V_fit Wᵀ = 1` and `W V_op Wᵀ = U diag(λ) Uᵀ` the rows
+/// `|λ|^{1/2} Uᵀ W` map `(P|fit|ia)` to a signed factor whose sign is that of
+/// `λ`. The kernel's own metric is never inverted, so a zero of `λ` is a zero
+/// of the energy and not a pole. For `op = terf` and `fit = erf` of the same
+/// omega every `λ` lies in [-1, 1]
+/// (`book/src/26-rs-mp2-rpa/09-small-set.md`).
+#[derive(Debug, Clone)]
+pub struct CrossDressing {
+    /// The operator the 3-index integrals are built with.
+    pub fit: Operator,
+    rows: Array2<f64>,
+    n_pos: usize,
+}
+
+impl CrossDressing {
+    /// The dressing of `op` through the metric of `fit`, both in `dfbs`. The
+    /// metric of a kernel with no positive one is the difference of its two
+    /// parts ([`signed_split`]).
+    pub fn new(op: Operator, fit: Operator, dfbs: &PreparedBasis) -> Result<Self, FerricError> {
+        let w = MetricFactor::for_operator(fit, dfbs)?.into_matrix()?;
+        let v = match signed_split(op) {
+            None => threeindex::coulomb_metric_2c(op, dfbs)?,
+            Some((pos, neg)) => {
+                threeindex::coulomb_metric_2c(pos, dfbs)?
+                    - threeindex::coulomb_metric_2c(neg, dfbs)?
+            }
+        };
+        Self::from_matrices(fit, w, v)
+    }
+
+    /// [`CrossDressing::new`] from `w`, the whitening of the metric of `fit`,
+    /// and `v`, the metric of the kernel. Holds one square plane beside its two
+    /// arguments. Public for the test of that.
+    #[doc(hidden)]
+    pub fn from_matrices(
+        fit: Operator,
+        w: Array2<f64>,
+        v: Array2<f64>,
+    ) -> Result<Self, FerricError> {
+        use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
+        use ndarray_linalg::{Eigh, UPLO};
+        with_blas_threads(opt_in_blas_threads(), || {
+            let half = w.dot(&v);
+            drop(v);
+            let m = half.dot(&w.t());
+            drop(half);
+            let (lambda, mut u) = m
+                .eigh(UPLO::Upper)
+                .map_err(|e| FerricError::Lapack(format!("eigh of a cross metric: {e}")))?;
+            drop(m);
+            for (mut column, l) in u.columns_mut().into_iter().zip(&lambda) {
+                column *= l.abs().sqrt();
+            }
+            let mut product = u.t().dot(&w);
+            drop((u, w));
+            // Eigenvalues ascend: the negative ones come first, reversed here
+            // so that the rows with sign +1 do. Not before the product, which
+            // BLAS takes with positive strides only.
+            product.invert_axis(Axis(0));
+            let mut rows = if product.is_standard_layout() {
+                product
+            } else {
+                product.as_standard_layout().into_owned()
+            };
+            let mut n_pos = lambda.iter().filter(|l| **l >= 0.0).count();
+            // A part without rows is a zero row, so that no consumer meets an
+            // empty factor.
+            let zero = Array2::zeros((1, rows.ncols()));
+            if n_pos == rows.nrows() {
+                rows = concatenate![Axis(0), rows, zero];
+            } else if n_pos == 0 {
+                rows = concatenate![Axis(0), zero, rows];
+                n_pos = 1;
+            }
+            Ok(Self { fit, rows, n_pos })
+        })
+    }
+
+    /// All rows, those with sign +1 first.
+    pub fn matrix(&self) -> &Array2<f64> {
+        &self.rows
+    }
+
+    /// The number of rows with sign +1.
+    pub fn n_pos(&self) -> usize {
+        self.n_pos
+    }
+
+    /// The rows with sign +1 and those with sign -1.
+    pub fn split(&self) -> (ArrayView2<'_, f64>, ArrayView2<'_, f64>) {
+        (
+            self.rows.slice(s![..self.n_pos, ..]),
+            self.rows.slice(s![self.n_pos.., ..]),
+        )
+    }
+}
+
 fn signed_refusal() -> FerricError {
     FerricError::General(
         "MetricFactor: this is the signed (terf) factor, Coulomb RI minus terfc RI; it has no \
@@ -150,6 +250,60 @@ fn signed_refusal() -> FerricError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferric_core::{basis, mol::Molecule};
+
+    /// The shells of a fitting set that `lr` needs on water. The full set is
+    /// nearly singular in an erf metric, whose factor drops the modes below
+    /// 1e-10.
+    fn water_aux(lr: Operator) -> PreparedBasis {
+        let xyz = "3\n\nO 0 0 0.117\nH 0 0.757 -0.47\nH 0 -0.757 -0.47\n";
+        let mol = Molecule::parse_xyz(xyz, 0, 1).unwrap();
+        let full = basis::bundled("def2-svp-rifit").unwrap();
+        let set = ferric_integrals::long_range_aux::long_range_auxiliary(&full, &[8, 1], lr, 1e-2);
+        PreparedBasis::new(&mol, &set.unwrap()).unwrap()
+    }
+
+    /// `D+ᵀ D+ - D-ᵀ D- = V_erf⁻¹ V_terf V_erf⁻¹`, checked where no inverse is
+    /// needed: `V_erf (·) V_erf = V_terf`. The rows' eigenvalues are those of
+    /// terf against erf and lie in [-1, 1].
+    #[test]
+    fn a_cross_dressing_gives_the_kernel_back_and_is_bounded() {
+        for (r0, omega) in [(1.38, 1.0 / (1.38 * 2f64.sqrt())), (3.0, 0.9)] {
+            let (op, fit) = (Operator::terf_with_omega(r0, omega), Operator::erf(omega));
+            let aux = water_aux(fit);
+            let d = CrossDressing::new(op, fit, &aux).unwrap();
+            let (pos, neg) = d.split();
+            assert!(pos.nrows() > 0 && neg.nrows() > 0);
+            assert_eq!(pos.nrows(), d.n_pos());
+            let v = threeindex::coulomb_metric_2c(fit, &aux).unwrap();
+            let terfc = Operator::terfc_with_omega(r0, omega);
+            let want = threeindex::coulomb_metric_2c(Operator::coulomb(), &aux).unwrap()
+                - threeindex::coulomb_metric_2c(terfc, &aux).unwrap();
+            let (p, n) = (pos.dot(&v), neg.dot(&v));
+            let got = p.t().dot(&p) - n.t().dot(&n);
+            let off = (&got - &want).iter().fold(0.0f64, |m, x| m.max(x.abs()));
+            assert!(off < 1e-9, "r0 = {r0}, omega = {omega}: {off:e}");
+            // |λ| is the squared length of a row in the fit's norm.
+            for part in [&pos, &neg] {
+                let lengths = (&part.dot(&v) * part).sum_axis(Axis(1));
+                assert!(lengths.iter().all(|l| *l < 1.0 + 1e-8), "{lengths}");
+            }
+        }
+    }
+
+    /// A positive kernel has no negative part, and gets a zero row for it.
+    #[test]
+    fn a_positive_kernel_has_an_empty_negative_part() {
+        let aux = water_aux(Operator::erf(0.9));
+        let d = CrossDressing::new(Operator::erf(0.2), Operator::erf(0.9), &aux).unwrap();
+        let (_, neg) = d.split();
+        assert!(neg.nrows() >= 1);
+        assert!(neg.iter().all(|x| x.abs() < 1e-3));
+        let same = CrossDressing::new(Operator::coulomb(), Operator::coulomb(), &aux).unwrap();
+        assert_eq!(same.n_pos(), aux.nbasis());
+        assert_eq!(same.matrix().nrows(), aux.nbasis() + 1);
+        assert!(same.split().1.iter().all(|x| *x == 0.0));
+    }
 
     fn spd(n: usize) -> Array2<f64> {
         let a = Array2::from_shape_fn((n, n), |(i, j)| ((i * 7 + j * 3) as f64 * 0.37).sin());
