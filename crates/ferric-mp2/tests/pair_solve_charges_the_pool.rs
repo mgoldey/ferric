@@ -1,10 +1,11 @@
 //! The pair solve of in-core local MP2 and of `PairSystem` is charged to the
-//! memory pool on the plan-free matvec too, and a budget below its smallest tier
-//! is refused before the solver's vectors exist.
+//! memory pool on the plan-free matvec too. The charge refuses nothing: a solve
+//! over the budget warns, runs on and gives the same bits.
 //!
 //! The pool is process-wide: one test in this binary.
 
 use ferric_core::basis;
+use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
 use ferric_core::memory::pool::{clear_global, install_global, MemoryPool};
 use ferric_core::mol::Molecule;
 use ferric_integrals::operator::Operator;
@@ -15,8 +16,8 @@ use ferric_mp2::local_memory::{local_memory_minimum, LocalShapes};
 use ferric_mp2::local_pairs::{dressed_local_factor, PairSystem, Place};
 use ferric_mp2::opmp3_driver::{opmp3_scf, Opmp3Config, Opmp3RefKind};
 use ferric_mp2::ragged::{
-    amplitude_vector_bytes, solve_least_bytes, solve_ragged_budgeted, solve_resident_bytes,
-    MatvecPath,
+    amplitude_vector_bytes, solve_least_bytes, solve_ragged_budgeted, solve_ragged_rhs,
+    solve_resident_bytes, MatvecPath, RaggedSolve,
 };
 use ferric_scf::PreparedSystem;
 use ferric_tensors::store::Tier;
@@ -34,7 +35,7 @@ fn charged<T>(capacity: usize, f: impl FnOnce() -> T) -> (usize, T) {
 }
 
 #[test]
-fn the_solve_is_charged_on_both_paths_and_refused_below_its_least() {
+fn the_solve_is_charged_on_both_paths_and_refuses_nothing() {
     let xyz = format!(
         "{}/../../testdata/molecules/alkane_4.xyz",
         env!("CARGO_MANIFEST_DIR")
@@ -68,6 +69,21 @@ fn the_solve_is_charged_on_both_paths_and_refused_below_its_least() {
         );
     }
 
+    // The entries every local method solves through, in a pool that holds nothing.
+    let bits = |s: RaggedSolve| -> Vec<u64> {
+        let t = s.t.iter().flatten();
+        t.map(|x| x.to_bits()).collect()
+    };
+    let minus_j: Vec<_> = rg.pairs.iter().map(|pb| -&pb.j_blk).collect();
+    let solves = || {
+        (
+            bits(solve_ragged_budgeted(&rg, &f_oo, 1e-8, 200, 1).0),
+            bits(solve_ragged_rhs(&rg, &f_oo, &minus_j, 1e-8, 200)),
+        )
+    };
+    let (free, tight) = (charged(AMPLE, solves).1, charged(1, solves).1);
+    assert!(free == tight, "a full pool moved the solution");
+
     // The same through the pattern's own handle, whose product holds the
     // weights, the direction and the scaled direction.
     let at = Place {
@@ -84,7 +100,8 @@ fn the_solve_is_charged_on_both_paths_and_refused_below_its_least() {
     let pattern = rg.heap_bytes() - vector;
     assert!(peak >= pattern + 3 * vector, "{peak} B charged");
 
-    // In-core local MP2: the early check passes, the pattern does not fit.
+    // In-core local MP2: the early check passes, the pattern does not fit, and
+    // the run warns and goes on.
     let run = |budget| {
         let cfg = AmplitudeLmp2Config {
             fock_screen: None,
@@ -97,8 +114,31 @@ fn the_solve_is_charged_on_both_paths_and_refused_below_its_least() {
     let early = local_memory_minimum("t", &model, &shapes);
     let least = solve_least_bytes(&rg, 0);
     assert!(early < least, "vacuous: {early} B and {least} B");
-    let e = run(early).unwrap_err().to_string();
-    assert!(e.contains("refused before the solve"), "{e}");
-    let (free, at_most) = (run(AMPLE).unwrap(), run(2 * least).unwrap());
-    assert_eq!(free.to_bits(), at_most.to_bits());
+    // `run` in a pool of its budget, as a driver installs it, and the warning.
+    let warned = |budget| {
+        let (_, (e, record)) = charged(budget, || (run(budget).unwrap(), snapshot()));
+        let over = record.into_iter().find(|c| c.site == OVER_BUDGET_SITE);
+        (e, over.and_then(|c| c.fitted))
+    };
+    let (free, none) = warned(AMPLE);
+    assert!(none.is_none(), "{none:?}");
+    let (tight, why) = warned(early);
+    assert_eq!(free.to_bits(), tight.to_bits(), "{free} and {tight}");
+    // the need names the RI factor and metric held beside the solve
+    let beside = 8 * (b.len() + df.nbasis() * df.nbasis());
+    let gb = |b: usize| format!("{:.3} GB", b as f64 / 1e9);
+    let why = why.expect("no warning");
+    println!("{why}; {beside} B beside, {least} B without");
+    for part in [
+        "lmp2_amplitude pair solve".to_string(),
+        format!("needs {}", gb(beside + least)),
+        format!("budget is {}", gb(early)),
+    ] {
+        assert!(why.contains(&part), "no {part:?} in {why:?}");
+    }
+    assert_eq!(
+        free.to_bits(),
+        run(early).unwrap().to_bits(),
+        "without a pool"
+    );
 }

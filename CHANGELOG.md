@@ -423,10 +423,10 @@ the files only.
   with an error of 25.7 mEh at 1e-4, 302 s with 1.28 mEh at 1e-5, exact 59 s), and
   less at C20H42 and C24H50 only at `eps = 1e-4`, with errors of 33 and 40 mEh. In
   Python, `LocalPairs.switch_weights` gives the element weights.
-- **The solve of in-core local MP2 is refused when its pair blocks and vectors do
-  not fit the memory budget** at the smallest tier, before the vectors exist, and
-  is charged to the memory pool also when it runs without a gather plan. It used
-  to run over the budget and say nothing.
+- **In-core local MP2 whose pair solve goes over the memory budget says so**: a
+  warning before the solve gives the need, with the RI factor held beside it, and
+  the budget. The run goes on and gives the same energy. The solve is now counted
+  in the memory pool also when it runs without a gather plan.
 - **The message for a missing `[local] eps`** no longer names 1e-4, which gives
   errors of tens of mEh on chains of 16 carbons and more.
 - **A Cartesian fitting set no longer aborts the process** where libint2 has

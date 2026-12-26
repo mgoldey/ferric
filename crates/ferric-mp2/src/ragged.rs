@@ -365,32 +365,35 @@ pub fn solve_bytes_at(rg: &Ragged, max_iter: usize, tier: Tier) -> usize {
     }
 }
 
-/// Refuse a solve over `rg` whose smallest tier does not fit `budget_bytes`,
-/// before its vectors exist: `rg`, and the vectors of [`solve_least_bytes`]
-/// (the coefficient trace grows with the iterations and is left out). `who`
-/// names the method.
+/// Warn, and record, that a solve over `rg` goes on over `budget_bytes`
+/// ([`go_on_over_budget`]). Call it before the solve; it refuses nothing. The
+/// need is what the run holds: `beside_bytes` of the caller (its RI factor),
+/// `rg`, and the solver's vectors at the tier [`pcg_place`] takes. The
+/// coefficient trace grows with the iterations and is left out. `who` names the
+/// method. Returns the need.
 ///
-/// # Errors
-///
-/// [`FerricError::MemoryExhausted`] with the need and the budget.
-pub fn check_solve_fits(who: &str, rg: &Ragged, budget_bytes: usize) -> Result<(), FerricError> {
-    let need = solve_least_bytes(rg, 0);
-    if need <= budget_bytes {
-        return Ok(());
+/// [`go_on_over_budget`]: ferric_core::memory::choices::go_on_over_budget
+pub fn note_solve_over_budget(
+    who: &str,
+    rg: &Ragged,
+    beside_bytes: usize,
+    budget_bytes: usize,
+) -> usize {
+    let tier = pcg_place(rg, budget_bytes).tier;
+    let need = beside_bytes.saturating_add(solve_bytes_at(rg, 0, tier));
+    if need > budget_bytes {
+        let gb = |b: usize| b as f64 / 1e9;
+        let what = format!(
+            "{who} pair solve (RI factor and metric {:.3} GB, {} ordered pair blocks {:.3} GB, \
+             solver vectors of {:.3} GB each)",
+            gb(beside_bytes),
+            rg.pairs.len(),
+            gb(rg.heap_bytes()),
+            gb(amplitude_vector_bytes(rg)),
+        );
+        ferric_core::memory::choices::go_on_over_budget(&what, need, budget_bytes);
     }
-    let gb = |b: usize| b as f64 / 1e9;
-    Err(FerricError::MemoryExhausted(format!(
-        "{who}: no tier of the pair solve fits the memory budget: the smallest needs {:.3} GB \
-         ({need} bytes: {:.3} GB of pair blocks for {} ordered pairs, and {} vectors of {:.3} GB), \
-         the budget is {:.3} GB; refused before the solve. A larger [local] eps, more frozen \
-         core or a larger budget reduce or cover it.",
-        gb(need),
-        gb(rg.heap_bytes()),
-        rg.pairs.len(),
-        pcg_least_vectors(rg.share.is_some()),
-        gb(amplitude_vector_bytes(rg)),
-        gb(budget_bytes),
-    )))
+    need
 }
 
 /// Elements of the largest block.
