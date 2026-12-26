@@ -619,6 +619,19 @@ fn shared(rg: &Ragged, ctx: ParallelContext, owner: impl Fn(usize) -> usize) -> 
     rg
 }
 
+/// The pair system of n-butane at ε = 1e-4 and its occupied Fock block, whole on
+/// every rank.
+fn butane_system() -> (Ragged, ndarray::Array2<f64>) {
+    let a = alkane(4);
+    let (vvhv, _) = checked_vvhv(&a.mol, &a.obs, &a.obs_bs, &a.rhf, "test").unwrap();
+    let spaces = localized_spaces(&a.mol, &a.obs, &a.rhf, 4, &vvhv).unwrap();
+    let (op, maps) = (Operator::coulomb(), production_maps());
+    let (rg, _, _) =
+        assemble_ragged_direct_local(&a.mol, &a.obs, &a.dfbs, op, &spaces, 1e-4, 1.0, None, &maps)
+            .unwrap();
+    (rg, spaces.f_oo.clone())
+}
+
 /// The ranks agree on the halved matvec. With the integrals of ONE rank's pair
 /// far from the mirror symmetry, a rank that sees only its own symmetric blocks
 /// must take the general product too: its blocks couple to that pair. Also with
@@ -627,13 +640,7 @@ fn shared(rg: &Ragged, ctx: ParallelContext, owner: impl Fn(usize) -> usize) -> 
 fn mpi_lmp2_direct_ranks_agree_on_the_halved_matvec_butane() {
     let _serial = one_at_a_time();
     let ctx = ParallelContext::default();
-    let a = alkane(4);
-    let (vvhv, _) = checked_vvhv(&a.mol, &a.obs, &a.obs_bs, &a.rhf, "test").unwrap();
-    let spaces = localized_spaces(&a.mol, &a.obs, &a.rhf, 4, &vvhv).unwrap();
-    let (op, maps) = (Operator::coulomb(), production_maps());
-    let (rg, _, _) =
-        assemble_ragged_direct_local(&a.mol, &a.obs, &a.dfbs, op, &spaces, 1e-4, 1.0, None, &maps)
-            .unwrap();
+    let (rg, f_oo) = butane_system();
     let mut skewed = rg.clone();
     let last = ctx.size - 1;
     let far = |i: usize, j: usize| i != j && (i + j) % ctx.size == last;
@@ -645,7 +652,7 @@ fn mpi_lmp2_direct_ranks_agree_on_the_halved_matvec_butane() {
     let largest = elements.max_by(|x, y| x.abs().total_cmp(&y.abs())).unwrap();
     assert!(largest.abs() > 1e-4, "vacuous: {largest:.1e}");
     *largest *= 1.5;
-    let f_oo = &spaces.f_oo;
+    let f_oo = &f_oo;
     let solve = |rg: &Ragged| {
         let b = solve_ragged_budgeted_with(rg, f_oo, 1e-11, 200, usize::MAX, 0.0);
         assert!(b.solve.converged && b.solve.iterations > 3);
@@ -677,4 +684,35 @@ fn mpi_lmp2_direct_ranks_agree_on_the_halved_matvec_butane() {
             assert!((e_got - e).abs() < 1e-11);
         }
     }
+}
+
+/// The energy after a solve makes the same collective calls on a rank that has
+/// a gather plan and on one whose budget has no room for it. `f_oo` is off
+/// symmetry by more than the halved product accepts, so each rank decides on
+/// its own plan. An energy that asked for the symmetry again where there is no
+/// plan would call a vote that the other rank does not, and hang.
+#[test]
+fn mpi_lmp2_direct_ranks_with_and_without_a_plan_agree_butane() {
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let dog = Watchdog::arm(120, "energy with a plan on one rank only");
+    let (rg, mut f_oo) = butane_system();
+    let scale = f_oo.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    f_oo[(0, 1)] += 1e-10 * scale;
+    let solve = |rg: &Ragged, budget: usize| {
+        let b = solve_ragged_budgeted_with(rg, &f_oo, 1e-9, 200, budget, 0.0);
+        assert!(b.solve.converged);
+        let e = hylleraas_energy(rg, &f_oo, b.plan(), &b.solve.t).unwrap();
+        (b.decision.path, e)
+    };
+    let (_, want) = solve(&rg, usize::MAX);
+    let mine = shared(&rg, ctx, |ij| ij % ctx.size);
+    let (budget, path) = match ctx.rank {
+        0 => (usize::MAX, MatvecPath::Planned),
+        _ => (0, MatvecPath::Indexed),
+    };
+    let (got, e) = solve(&mine, budget);
+    dog.disarm();
+    assert_eq!(got, path, "rank {}", ctx.rank);
+    assert!((e - want).abs() < 1e-11, "rank {}: {e} {want}", ctx.rank);
 }

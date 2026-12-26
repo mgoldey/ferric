@@ -85,7 +85,6 @@ use ferric_integrals::operator::Operator;
 use ferric_scf::result::ScfResult;
 
 use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
-use crate::mirror_matvec::MirrorPairs;
 use crate::near_levels::NearLevels;
 use crate::ragged::{
     check_swap_closed, lanczos_kappa, matvec_indexed, pair_blocks_gated, pair_blocks_screened,
@@ -2511,8 +2510,12 @@ where
 ///
 /// `plan`: the [`MatvecPlan`] the solve ran through, or `None` when it ran on
 /// the plan-free indexed matvec (the budgeted solve's fallback) — the same
-/// operator either way. Amplitudes with `t_ji = t_ijᵀ` to the last bit take the
-/// halved product, as the solve that made them did.
+/// operator either way.
+///
+/// Under a [`crate::ragged::RaggedShare`] the choice of the halved product was
+/// made once, by a vote of the ranks in the solve, and `plan` carries it: every
+/// rank has a halved plan or none has. Whether the general product has a plan
+/// is each rank's own matter (its budget), so nothing here may vote on it.
 ///
 /// Stationarity needs a swap-closed pattern, so this function CHECKS it
 /// ([`check_swap_closed`], O(Σ|D|²) comparisons, small beside the matvec)
@@ -2544,10 +2547,7 @@ pub fn hylleraas_energy_and_residual(
     let mut flops = 0u64;
     let at = match plan {
         Some(plan) => plan.apply(rg, f_oo, t, &mut flops),
-        None => match MirrorPairs::of(rg, f_oo, &[t]) {
-            Some(half) => half.matvec(rg, (f_oo, &[]), t, &mut flops),
-            None => matvec_indexed(rg, f_oo, t, &mut flops),
-        },
+        None => matvec_indexed(rg, f_oo, t, &mut flops),
     };
     let energy = swap_contract(rg, t, |p, r, c| {
         2.0 * rg.pairs[p].j_blk[(r, c)] + at[p][(r, c)]
