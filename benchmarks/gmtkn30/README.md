@@ -5,6 +5,12 @@ reactions with W1h-val **CCSD(T)/CBS** references (Gruzman, Karton, Martin,
 *J. Phys. Chem. A* 2009, 113, 11974). Geometries from the GMTKN30 database
 (Goerigk & Grimme, *JCTC* 2011, 7, 291), Bonn mirror.
 
+The geometries in `ACONFstructures/` are not ferric's work and are not under
+ferric's licence: they are the Grimme group's, published under CC BY 4.0, and
+redistributing them asks for that credit. See
+[`ACONFstructures/LICENSE.md`](ACONFstructures/LICENSE.md), which also records
+how they were matched against the published set.
+
 ## Run
 
 ```
