@@ -62,9 +62,9 @@ use crate::lmp2_amplitude::{
     AmplitudeLmp2Config, VvHv,
 };
 use crate::lmp2_direct::{assemble_ragged_direct_local, DirectConfig, DirectStats};
+use crate::mirror_matvec::{matvec_of_any, MirrorPairs};
 use crate::ragged::{
-    apply_pattern, kept_fraction, matvec_indexed, ring_product, ring_product_planned, Ragged,
-    RingPlan,
+    apply_pattern, kept_fraction, ring_product, ring_product_planned, Ragged, RingPlan,
 };
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ferric_mo::metric::metric_inverse_sqrt;
@@ -534,7 +534,7 @@ pub fn amplitude_drpa_on_basis(
     // the eps mask therefore acts on |B| exactly as the dense V1 did)
     let (rg, _gated) =
         assemble_ragged_direct(mol, dfbs, op, lb, cfg.eps, 2.0, cfg.pair_gate_cal, None)?;
-    let (e_corr, it, relres) = riccati_masked_solve(&rg, &lb.f_oo, cfg, true)?;
+    let (e_corr, it, relres, _) = riccati_masked_solve(&rg, &lb.f_oo, cfg, true)?;
     let e_second = if second_order {
         Some(riccati_masked_solve(&rg, &lb.f_oo, cfg, false)?.0)
     } else {
@@ -704,7 +704,8 @@ fn ring_operands(
 /// ([`amplitude_drpa_direct_with_virtuals`]): pattern-projected damped
 /// fixed point, optional DIIS (with the post-hoc residual honesty check on
 /// the extrapolated iterate), optional ε-linked rtol, then
-/// E = ½ Σ B ∘ T on the pattern. Returns `(e_corr, iterations, relres)`;
+/// E = ½ Σ B ∘ T on the pattern. Returns `(e_corr, iterations, relres,
+/// multiply-adds of the Fock terms)`;
 /// non-convergence is a hard error, so an `Ok` implies convergence.
 ///
 /// `ring_terms = false` drops `BT + TB + TBT` from the residual: the solve is
@@ -716,7 +717,7 @@ fn riccati_masked_solve(
     f_oo: &Array2<f64>,
     cfg: &AmplitudeDrpaConfig,
     ring_terms: bool,
-) -> Result<(f64, usize, f64), FerricError> {
+) -> Result<(f64, usize, f64, u64), FerricError> {
     // HARD charge for everything this solve allocates, before the first of
     // it exists: the working sets, DIIS history and the ring plan were
     // visible to no budget before, and at ε = 0 the plan alone is `no`
@@ -759,11 +760,23 @@ fn riccati_masked_solve(
     let mut it = 0;
     let mut converged = bnorm == 0.0;
     let mut flops = 0u64;
+    // Halved while T is mirror symmetric to the last bit: in every iteration of
+    // the ring-free solve, whose residual is a sum of symmetric terms. The ring
+    // terms BT and TB + TBT are mirrors of one another made by different GEMMs,
+    // so from the third iteration on T is symmetric to rounding only.
+    let half = MirrorPairs::of(rg, f_oo);
+    let _half_charge = ferric_core::memory::pool::count_global(
+        "dRPA mirror pairs",
+        half.as_ref().map_or(0, MirrorPairs::bytes),
+    );
+    let fock_product = |t: &[Array2<f64>], flops: &mut u64| {
+        matvec_of_any(rg, f_oo, half.as_ref().map(|m| (m, &[][..])), t, flops)
+    };
     let fp_rtol_eff = effective_fp_rtol(cfg);
     let mut diis = cfg.diis.map(Diis::new);
     while it < cfg.fp_max_iter && !converged {
         it += 1;
-        let f_t = matvec_indexed(rg, f_oo, &t, &mut flops); // pattern-projected
+        let f_t = fock_product(&t, &mut flops); // pattern-projected
         let (u, tu) = ring_operands(rg, &b_ring_plan, &b_blocks, &t);
         let mut r2 = 0.0f64;
         let mut new_t = Vec::with_capacity(rg.pairs.len());
@@ -810,7 +823,7 @@ fn riccati_masked_solve(
         // point relres describes). Re-measure the actual returned `t` so
         // the convergence claim is honest about what's returned, not what
         // was about to be replaced.
-        let f_t = matvec_indexed(rg, f_oo, &t, &mut flops);
+        let f_t = fock_product(&t, &mut flops);
         let (u, tu) = ring_operands(rg, &b_ring_plan, &b_blocks, &t);
         let mut r2 = 0.0f64;
         for (p, pb) in rg.pairs.iter().enumerate() {
@@ -840,7 +853,7 @@ fn riccati_masked_solve(
             }
         }
     }
-    Ok((e_corr, it, relres))
+    Ok((e_corr, it, relres, flops))
 }
 
 /// Integral-direct amplitude-threshold dRPA — the direct-path sibling of
@@ -901,7 +914,7 @@ pub fn amplitude_drpa_direct_with_virtuals(
         cfg.pair_gate_cal,
         dcfg,
     )?;
-    let (e_corr, it, relres) = riccati_masked_solve(&rg, &spaces.f_oo, cfg, true)?;
+    let (e_corr, it, relres, _) = riccati_masked_solve(&rg, &spaces.f_oo, cfg, true)?;
     let e_ref = if cfg.compute_reference {
         canonical_plasmon_drpa(mol, obs, dfbs, op, rhf, cfg)?
     } else {
@@ -1154,4 +1167,37 @@ pub fn canonical_plasmon_drpa(
     }
     let tr_a: f64 = (0..n).map(|k| a_mat[(k, k)]).sum();
     Ok(0.5 * (sum_omega - tr_a))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ragged::matvec_indexed;
+    use crate::ragged::tests::coupled_system_of;
+
+    /// The ring-free solve takes the halved Fock product in every iteration and
+    /// in the check after DIIS; the ring terms leave it the first two.
+    #[test]
+    fn the_fock_term_is_halved_while_the_amplitudes_are_symmetric() {
+        let (rg, f_oo) = coupled_system_of(&[-1.4, -1.2, -1.0, -0.8, -0.6]);
+        let zero: Vec<_> = rg.pairs.iter().map(|pb| &pb.j_blk * 0.0).collect();
+        let (mut half, mut all) = (0, 0);
+        let m = MirrorPairs::of(&rg, &f_oo).unwrap();
+        matvec_of_any(&rg, &f_oo, Some((&m, &[])), &zero, &mut half);
+        matvec_indexed(&rg, &f_oo, &zero, &mut all);
+        assert!(10 * half < 7 * all, "{half} of {all} operations");
+        for (diis, after) in [(None, 0), (Some(6), 1)] {
+            let cfg = AmplitudeDrpaConfig {
+                diis,
+                ..AmplitudeDrpaConfig::default()
+            };
+            let of = |rings| riccati_masked_solve(&rg, &f_oo, &cfg, rings).unwrap();
+            let (_, it, _, flops) = of(false);
+            assert!(it > 2);
+            assert_eq!(flops, (it as u64 + after) * half);
+            let (_, it, _, flops) = of(true);
+            assert!(it > 2);
+            assert_eq!(flops, 2 * half + (it as u64 - 2 + after) * all);
+        }
+    }
 }
