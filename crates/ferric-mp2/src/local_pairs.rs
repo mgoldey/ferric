@@ -163,6 +163,20 @@ fn diagonal(f: &Array2<f64>) -> Vec<f64> {
     f.diag().to_vec()
 }
 
+/// The block `g` of pair `p` and, transposed, that of its mirror `q`. The
+/// integrals `(ia|ib)` of `q = p` are symmetric, the product that made them only
+/// to rounding.
+fn with_mirror(p: usize, q: usize, g: Array2<f64>) -> impl Iterator<Item = (usize, Array2<f64>)> {
+    let (g, other) = match q == p {
+        true => (0.5 * (&g + &g.t()), None),
+        false => {
+            let other = g.t().to_owned();
+            (g, Some((q, other)))
+        }
+    };
+    std::iter::once((p, g)).chain(other)
+}
+
 impl PairSystem {
     /// Check the closures of the pattern and take it, dropping its integrals.
     fn from_ragged(
@@ -518,15 +532,7 @@ impl PairSystem {
         let mut made: Vec<(usize, Array2<f64>)> = made
             .into_par_iter()
             .flatten()
-            .flat_map_iter(|(p, mut g)| {
-                let q = self.mirror[p];
-                if q == p {
-                    // (ia|ib) is symmetric, the product that made it to rounding
-                    g = 0.5 * (&g + &g.t());
-                }
-                let mirrored = (q != p).then(|| (q, g.t().to_owned()));
-                std::iter::once((p, g)).chain(mirrored)
-            })
+            .flat_map_iter(|(p, g)| with_mirror(p, self.mirror[p], g))
             .collect();
         made.sort_unstable_by_key(|&(p, _)| p);
         let (at, blocks): (Vec<usize>, Vec<Array2<f64>>) = made.into_iter().unzip();
@@ -637,6 +643,21 @@ impl PairSystem {
         })
     }
 
+    /// The blocks from `first` on of `P A t`, halved with the mirrors `half`.
+    fn product(
+        &self,
+        half: Option<&MirrorPairs>,
+        t: &[Array2<f64>],
+        first: usize,
+        out: &mut [Array2<f64>],
+    ) {
+        let (rg, f_oo) = (&self.rg, &self.f_oo);
+        match half {
+            Some(half) => half.matvec_from(rg, (f_oo, &[]), t, first, out, &mut 0),
+            None => matvec_indexed_from(rg, f_oo, t, first, out, &mut 0),
+        }
+    }
+
     /// `P A x` (the module docs' operator).
     pub fn matvec(self: &Arc<Self>, x: &PairValues, at: Place) -> Result<PairValues, FerricError> {
         self.check_own(x)?;
@@ -646,12 +667,7 @@ impl PairSystem {
         let mut buf = Vec::new();
         for (p0, p1) in pcg_panels(&self.rg) {
             let mut ax = vec![Array2::zeros((0, 0)); p1 - p0];
-            match &half {
-                Some(half) => {
-                    half.matvec_from(&self.rg, (&self.f_oo, &[]), &t, p0, &mut ax, &mut 0);
-                }
-                None => matvec_indexed_from(&self.rg, &self.f_oo, &t, p0, &mut ax, &mut 0),
-            }
+            self.product(half.as_ref(), &t, p0, &mut ax);
             write_blocks(&mut out.store, p0, &ax, &mut buf)?;
         }
         out.store.finish_writes()?;
