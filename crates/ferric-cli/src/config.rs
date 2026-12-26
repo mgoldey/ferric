@@ -2144,6 +2144,7 @@ impl LocalCfg {
             let stray: Vec<&str> = [
                 ("eps", self.eps.is_some()),
                 ("eps_sweep", self.eps_sweep.is_some()),
+                ("switch_ratio", self.switch_ratio.is_some()),
                 ("reference", self.reference.is_some()),
                 ("integral_direct", self.integral_direct.is_some()),
                 ("aux_radius", self.aux_radius.is_some()),
@@ -8651,8 +8652,9 @@ mod compat_guard_tests {
         assert!(e.contains("closed-shell only"), "{e}");
     }
 
-    /// Every local kind reads `[local] switch_ratio`: 3 by default, 1 is the
-    /// sharp mask, and a width below 1 or not finite is refused.
+    /// Every local kind reads `[local] switch_ratio`: 2 by default, 1 is the
+    /// sharp mask. A width below 1 or not finite is refused, and so is the key
+    /// without a scheme.
     #[test]
     fn switch_ratio_is_the_width_of_every_local_kind() {
         let at = "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n";
@@ -8669,6 +8671,9 @@ mod compat_guard_tests {
                 let e = ratio(&format!("switch_ratio = {bad}\n")).unwrap_err();
                 assert!(e.contains("switch_ratio"), "{kind} {bad}: {e}");
             }
+            let c = cfg(kind, "energy", "[local]\nswitch_ratio = 2.0\n");
+            let e = c.validate_local().unwrap_err();
+            assert!(e.contains("switch_ratio"), "{kind}: {e}");
         }
     }
 
