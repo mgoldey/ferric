@@ -20,10 +20,10 @@ the files only.
 - **Local MP2 stores one block per orbital pair.** The integrals and amplitudes of
   the pairs (i, j) and (j, i) are transposes, so one block serves both. The level
   shift of the smooth cutoff is stored once for (a, b) and (b, a), and the memory
-  check counts it. The pair blocks and the solver's vectors take about half the memory, and the solve takes
-  about 40% fewer operations. Local LinLCCD, OP-MP3 and the periodic gamma-point
-  LMP2 use the same storage; local dRPA uses it for the integrals only. Energies
-  move in the last bits. Results report `matvec_path = "halved"` always: the gather
+  check counts it. The pair blocks and the solver's vectors take about half the
+  memory, and the solve takes about 40% fewer operations. Local LinLCCD, OP-MP3 and
+  the periodic gamma-point LMP2 use the same storage; local dRPA uses it for the
+  integrals only. Energies move in the last bits. Results report `matvec_path = "halved"` always: the gather
   plan and the paths `"planned"` and `"indexed"` are gone. `LocalPairs.solve` solves
   a right-hand side without the symmetry in two parts.
 - **The hard virtuals of the local methods no longer jump between geometries.** They

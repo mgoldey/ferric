@@ -119,22 +119,26 @@ pairs that share one domain $D_{ij}$. It factors $V_{DD}$ once and whitens
 every distinct occupied of the group with one triangular solve (their
 strips side by side as the right-hand sides): `factor_root` for a group
 fitted from scratch, `factor_reuse::factor_from_parent` for a group whose
-domain extends another group's (below). `fit_group_pairs` then
+domain extends another group's (below). `GroupWs::gram` then
 forms one product per pair, with no explicit inverse. The product is the
-whole of the pair step. The excerpt has the stage timers removed:
+whole of the pair step. Where the columns $C_{ij}$ are scattered in a strip they
+are copied, for 256 auxiliary functions at a time, and the products of these
+panels are summed. The excerpt has the stage timers removed:
 
-<!-- excerpt: ferric-mp2/src/lmp2_direct.rs::fit_group_pairs -->
+<!-- excerpt: ferric-mp2/src/lmp2_direct.rs::gram -->
 ```rust
-let w_i = ws.select(i, cij);
-let w_j = (i != j).then(|| ws.select(j, cij));   // no second copy for i == j
+let a = select_cols(wi.0.slice(rows), &wi.1);
+let b = wj.as_ref().map(|(w, at)| select_cols(w.slice(rows), at));   // none for i == j
 // ...
-let g = w_i.t().dot(w_j.as_ref().unwrap_or(&w_i));
+let b = b.as_ref().unwrap_or(&a);
+let beta = if r0 == 0 { 0.0 } else { 1.0 };
+general_mat_mul(1.0, &a.t(), b, beta, &mut g);
 ```
 
 | Code | Equation |
 |---|---|
-| `w_i` | $W_i$ restricted to the candidate columns $C_{ij}$ |
-| `w_j` | $W_j$ on the same columns; for $i = j$ the product reuses `w_i` |
+| `a` | the rows `rows` of $W_i$ on the candidate columns $C_{ij}$ |
+| `b` | the same rows and columns of $W_j$; for $i = j$ the product reuses `a` |
 | `g` | $J_{ia,jb}$ over $a,b\in C_{ij}$, passed to the $\varepsilon$ mask of section @sec:amplitude-lmp2 (`mask_pair`) |
 
 Grouping by domain pays because pairs repeat domains, so one Cholesky
