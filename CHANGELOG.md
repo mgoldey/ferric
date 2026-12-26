@@ -57,7 +57,7 @@ the files only.
   memory check counts the level shifts and the work space of one thread. The energy
   does not change.
 - **The DIIS history of the local dRPA can go to scratch disk.** It holds 16 copies of
-  the amplitudes. Where the memory budget does not hold them, they are kept on disk
+  the amplitudes, now of the kept ones only and not of the zeros around them. Where the memory budget does not hold them, they are kept on disk
   and the energy has the same bits. The run prints it and results have it as
   `diis_storage`. Where the disk has no room either, the history stays in memory and
   the run goes on over the budget, with a warning in the output and in the certificate.

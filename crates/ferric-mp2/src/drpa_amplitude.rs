@@ -318,44 +318,54 @@ fn to2(m: &Array4<f64>) -> Array2<f64> {
         .expect("compound reshape")
 }
 
-/// Flatten a ragged block collection into one row vector (shape (1, total)),
-/// in the SAME deterministic pair order every call — required for DIIS,
-/// which needs a fixed-length iterate/error representation. Block shapes
-/// are fixed by the pattern (constant across fixed-point iterations), so
-/// the total length and layout never change within one solve.
-fn flatten_blocks(t: Vec<Array2<f64>>) -> Array2<f64> {
-    let total: usize = t.iter().map(|b| b.len()).sum();
-    let mut out = Array2::<f64>::zeros((1, total));
-    for (o, x) in out.iter_mut().zip(t.iter().flatten()) {
+/// The kept elements of the blocks `x`, one per ordered pair, in the order of the
+/// blocks: what the DIIS history stores. The rest of a block is 0 in every
+/// iterate and error.
+fn kept<'a>(
+    rg: &'a Ragged,
+    x: impl IntoIterator<Item = &'a Array2<f64>> + 'a,
+) -> impl Iterator<Item = &'a f64> + 'a {
+    let on = |(x, pb): (&'a Array2<f64>, &'a PairBlock)| x.iter().zip(&pb.pat);
+    let elements = x.into_iter().zip(blocks_in_order(rg)).flat_map(on);
+    elements.filter_map(|(x, &on)| on.then_some(x))
+}
+
+/// Elements of [`kept`].
+fn n_kept(rg: &Ragged) -> usize {
+    let of = |pb: &PairBlock| pb.pat.iter().filter(|&&on| on).count();
+    let both = rg.pairs.iter().enumerate();
+    both.map(|(p, pb)| rg.orders(p) * of(pb)).sum()
+}
+
+/// [`kept`] as one row vector of `n` elements ([`n_kept`]).
+fn flatten_kept(rg: &Ragged, n: usize, t: Vec<Array2<f64>>) -> Array2<f64> {
+    let mut out = Array2::<f64>::zeros((1, n));
+    for (o, x) in out.iter_mut().zip(kept(rg, &t)) {
         *o = *x;
     }
     out
 }
 
-/// `next − t` for a flat `next` ([`flatten_blocks`]).
-fn increment(next: &Array2<f64>, t: Vec<Array2<f64>>) -> Array2<f64> {
+/// `next − t` for a flat `next` ([`flatten_kept`]).
+fn increment(rg: &Ragged, next: &Array2<f64>, t: Vec<Array2<f64>>) -> Array2<f64> {
     let mut out = next.clone();
-    for (o, x) in out.iter_mut().zip(t.iter().flatten()) {
+    for (o, x) in out.iter_mut().zip(kept(rg, &t)) {
         *o -= *x;
     }
     out
 }
 
-/// Inverse of [`flatten_blocks`]: unpack a flat row vector back into ragged
-/// blocks whose shapes are taken from `shapes` (must match the layout used
-/// to produce `flat`).
-fn unflatten_blocks(flat: &Array2<f64>, shapes: &[(usize, usize)]) -> Vec<Array2<f64>> {
-    let mut out = Vec::with_capacity(shapes.len());
-    let mut off = 0;
-    for &(na, nb) in shapes {
-        let mut b = Array2::<f64>::zeros((na, nb));
-        for k in 0..na * nb {
-            b[(k / nb, k % nb)] = flat[(0, off + k)];
+/// Inverse of [`flatten_kept`]: the blocks, 0 off the pattern.
+fn unflatten_kept(rg: &Ragged, flat: &Array2<f64>) -> Vec<Array2<f64>> {
+    let mut next = flat.iter();
+    let mut block = |pb: &PairBlock| {
+        let mut b = Array2::<f64>::zeros(pb.j_blk.dim());
+        for (x, _) in b.iter_mut().zip(&pb.pat).filter(|(_, &on)| on) {
+            *x = *next.next().expect("one value per kept element");
         }
-        off += na * nb;
-        out.push(b);
-    }
-    out
+        b
+    };
+    blocks_in_order(rg).map(&mut block).collect()
 }
 
 /// [`amplitude_drpa`] on the system `aux` was prepared on (see [`PreparedAux`]):
@@ -650,6 +660,8 @@ pub fn ragged_bytes(rg: &Ragged) -> usize {
 struct RiccatiSize {
     /// Elements of an amplitude set, over both orders of every pair.
     elems: usize,
+    /// Those the pattern keeps: a vector of the DIIS history.
+    kept: usize,
     /// Its blocks.
     blocks: usize,
     /// One worker of a product and the list of ordered pairs.
@@ -666,6 +678,7 @@ impl RiccatiSize {
         let ring = ring_worker_bytes(rg.widest(), rg.occupied().count());
         Self {
             elems: both.map(|(p, pb)| rg.orders(p) * pb.j_blk.len()).sum(),
+            kept: n_kept(rg),
             blocks: rg.ordered().len(),
             worker: ring.max(worker_bytes(rg)) + order_bytes(rg.pairs.len()),
             plan: RingPlan::bytes_for(rg),
@@ -680,8 +693,10 @@ impl RiccatiSize {
         let idx = std::mem::size_of::<(usize, usize)>();
         let panel = nv.saturating_mul(nv).saturating_mul(8);
         let triple = panel.saturating_add(3 * nv * idx + RING_TRIPLE_BYTES);
+        let elems = blocks.saturating_mul(nv).saturating_mul(nv);
         Self {
-            elems: blocks.saturating_mul(nv).saturating_mul(nv),
+            elems,
+            kept: elems,
             blocks,
             worker: ring_worker_bytes(nv, no).max(panel_bytes(nv, no, nv))
                 + order_bytes(no * (no + 1) / 2),
@@ -715,13 +730,13 @@ impl RiccatiSize {
         self.planned().min(self.gathered())
     }
 
-    /// The values and errors of a DIIS history of `diis` steps at `tier`, beyond
-    /// the two vectors of buffers [`RICCATI_WORK_COPIES`] has: a stored chunk is
+    /// The values and errors of a DIIS history of `diis` steps at `tier`, kept
+    /// elements only, beyond the two vectors of buffers [`RICCATI_WORK_COPIES`] has: a stored chunk is
     /// up to 8 elements longer than its part of a vector.
     fn history(&self, diis: Option<usize>, tier: Tier) -> usize {
         diis.map_or(0, |s| match tier {
-            Tier::Memory => VecHistory::capacity_elems(s, self.elems).saturating_mul(2 * 8),
-            _ => 8 * VecHistory::buffer_elems(self.elems).saturating_sub(2 * self.elems),
+            Tier::Memory => VecHistory::capacity_elems(s, self.kept).saturating_mul(2 * 8),
+            _ => 8 * VecHistory::buffer_elems(self.kept).saturating_sub(2 * self.elems),
         })
     }
 
@@ -750,7 +765,7 @@ impl RiccatiSize {
                 (Tier::Memory, false)
             }
             StoragePolicy::Auto if room() => {
-                let want = VecHistory::want(DIIS_LABEL, s, self.elems, 2);
+                let want = VecHistory::want(DIIS_LABEL, s, self.kept, 2);
                 move_notice("local dRPA", &want, Tier::Disk);
                 (Tier::Disk, false)
             }
@@ -761,7 +776,7 @@ impl RiccatiSize {
 }
 
 /// The DIIS history of the solve in its messages.
-const DIIS_LABEL: &str = "DIIS history (amplitudes and errors)";
+const DIIS_LABEL: &str = "DIIS history (kept amplitudes and errors)";
 
 /// Where the smallest solve has its DIIS history: on scratch disk, unless
 /// `[memory] storage` keeps everything in memory.
@@ -1111,14 +1126,17 @@ fn riccati_masked_solve(
     // ring-free solve, whose residual is a sum of symmetric terms, and in the
     // first iterations with ring terms. After those T is not symmetric. At
     // ε = 0 it is symmetric to rounding, since BT and TB are made by different
-    // GEMMs. At ε > 0 it is off by an amount of the order of the truncation:
-    // the intermediate B + BT is masked and weighted before T multiplies it
-    // from the left, and nothing masks TB the same way. So a small odd part must
-    // stay: a tolerance on it, or a T made symmetric, would change the energy.
+    // GEMMs. At ε > 0 the mask P and the weights W act on the intermediate
+    // B + (WB)T before T multiplies it from the left. For a symmetric T the rest
+    // cancels and R − Rᵀ = P[T·W((WB)T) − W(T(WB))·T], which is 0 where W is 1
+    // throughout: the mask makes the triple product depend on its order. So a
+    // small odd part must stay: a tolerance on it, or a T made symmetric, would
+    // change the energy (n-octane, 6-31G, ε = 3e-3: max |T − Tᵀ| 1.6e-5, 1.8e-7 Ha).
     // Only T is held at this point, so the copy, the products and the joined
     // result fit in the counted working sets.
     let fock_product =
         |t: &[Array2<f64>], flops: &mut u64| ordered_product(rg, f_oo, t.to_vec(), flops);
+    let n_history = n_kept(rg);
     let fp_rtol_eff = effective_fp_rtol(cfg);
     let mut diis = cfg
         .diis
@@ -1139,12 +1157,11 @@ fn riccati_masked_solve(
             // error vector = iterate increment (ferric-cc convention:
             // ccsd.rs/ccd.rs/linlccd*.rs all DIIS on (amplitude, increment)
             // pairs, not the raw residual R)
-            let mut next = flatten_blocks(new_t);
-            let err = increment(&next, t);
+            let mut next = flatten_kept(rg, n_history, new_t);
+            let err = increment(rg, &next, t);
             d.try_step_in_place(&mut next, &err)?;
             drop(err);
-            new_t = unflatten_blocks(&next, &shapes);
-            project(rg, &mut new_t);
+            new_t = unflatten_kept(rg, &next);
         }
         t = new_t;
         if relres < fp_rtol_eff {
@@ -1587,6 +1604,32 @@ pub fn canonical_plasmon_drpa(
 mod tests {
     use super::*;
     use crate::ragged::tests::coupled_system_under;
+
+    /// The history stores the kept elements, in both orders of each pair, and
+    /// gives them back bit for bit: also for amplitudes without `T_ji = T_ijᵀ`.
+    #[test]
+    fn the_diis_history_stores_the_kept_elements_only() {
+        let cut = Cutoff {
+            eps: 1e-3,
+            ratio: crate::cutoff::SWITCH_RATIO_DEFAULT,
+        };
+        let (rg, _) = coupled_system_under(&[-1.4, -1.2, -1.0, -0.8, -0.6], cut);
+        let mut x = rg.ordered_blocks(|pb| &pb.j_blk);
+        for (k, v) in x.iter_mut().flatten().enumerate() {
+            *v += 1.0 + (k as f64).sin();
+        }
+        project(&rg, &mut x);
+        let (n, all) = (n_kept(&rg), x.iter().map(|b| b.len()).sum::<usize>());
+        assert_eq!(n, x.iter().flatten().filter(|&&v| v != 0.0).count());
+        assert!(n < all, "vacuous: every element is kept");
+        let flat = flatten_kept(&rg, n, x.clone());
+        assert_eq!(unflatten_kept(&rg, &flat), x);
+        assert!(increment(&rg, &flat, x).iter().all(|&d| d == 0.0));
+        let size = RiccatiSize::of(&rg);
+        let history = |n| VecHistory::capacity_elems(8, n) * 16;
+        assert_eq!(size.history(Some(8), Tier::Memory), history(n));
+        assert!(history(n) < history(all));
+    }
 
     /// The ring-free solve takes one Fock product, on one block per pair, in every
     /// iteration and in the check after DIIS. With ring terms the amplitudes lose

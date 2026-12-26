@@ -195,7 +195,7 @@ pattern and the solve charges them itself (`LocalDrpaMemory`).
 
 The solve holds four copies of the amplitudes at a time, plus the ring-product
 plan, or one copy of $\mathbf K$ in its place. A DIIS subspace of $s$ steps adds
-$2s$ copies, the past amplitudes and their increments. Where the memory budget
+$2s$ copies of the kept amplitudes, those of past steps and their increments. Where the memory budget
 does not hold them, they go to scratch disk (`ferric-solve/src/diis.rs::Diis`),
 are read and written as whole vectors or in chunks of 8 MB, and give the same
 energy bit for bit. The choice follows from the sizes and the budget, the run
