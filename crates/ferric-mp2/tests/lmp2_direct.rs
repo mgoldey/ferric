@@ -2052,12 +2052,9 @@ fn fvv_sparse_branch_matches_dense() {
     // the sparse branch reads Fvv_aa's column k as row k: Fvv must be
     // symmetric (to rounding — it is a block of Cᵀ F C)
     let (mut asym, mut fmax) = (0.0f64, 0.0f64);
-    for pb in &rg.pairs {
-        for m in [&*pb.fvv_aa, &*pb.fvv_bb] {
-            asym = asym.max((m - &m.t()).iter().fold(0.0f64, |a, x| a.max(x.abs())));
-            fmax = fmax.max(m.iter().fold(0.0f64, |a, x| a.max(x.abs())));
-        }
-    }
+    let m = &*rg.f_vv;
+    asym = asym.max((m - &m.t()).iter().fold(0.0f64, |a, x| a.max(x.abs())));
+    fmax = fmax.max(m.iter().fold(0.0f64, |a, x| a.max(x.abs())));
     eprintln!("Fvv block asymmetry {asym:.3e} (max |Fvv| {fmax:.3e})");
     assert!(
         asym <= 1e-13 * fmax,

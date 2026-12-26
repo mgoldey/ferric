@@ -668,16 +668,12 @@ mod tests {
     /// 2·f_oo`, `g = 1`.
     fn one_amplitude(f_oo: f64, f_vv: f64, t: f64) -> Result<MaskCertificate, FerricError> {
         let m = |x: f64| Array2::from_elem((1, 1), x);
-        let fvv = std::sync::Arc::new(m(f_vv));
-        let rg = Ragged::from_pairs(vec![PairBlock {
+        let block = PairBlock {
             i: 0,
             j: 0,
             da: vec![0],
             db: vec![0],
             pat: vec![true],
-            fvv_aa: std::sync::Arc::clone(&fvv),
-            fvv_bb: fvv,
-            fvv_of_mirror: false,
             j_blk: m(1.0),
             denom: crate::ragged::Denominators {
                 shift: Default::default(),
@@ -687,7 +683,8 @@ mod tests {
             },
             pos_da: vec![0],
             pos_db: vec![0],
-        }]);
+        };
+        let rg = Ragged::from_pairs(vec![block], m(f_vv));
         mask_certificate(&MaskCertificateInputs {
             rg: &rg,
             t: &[m(t)],

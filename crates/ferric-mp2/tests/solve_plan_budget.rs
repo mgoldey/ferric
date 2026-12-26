@@ -103,7 +103,7 @@ fn peak_counted<T: Send>(f: impl FnOnce() -> T + Send) -> (T, usize) {
 struct Case {
     rg: Ragged,
     f_oo: ndarray::Array2<f64>,
-    f_vv: ndarray::Array2<f64>,
+    f_vv: std::sync::Arc<ndarray::Array2<f64>>,
     no: usize,
     nv: usize,
 }
@@ -407,8 +407,6 @@ fn plan_over_owned_blocks_is_bitwise_on_those_blocks() {
     let mut shared = c.rg.clone();
     for (pb, &own) in shared.pairs.iter_mut().zip(&owned) {
         if !own {
-            pb.fvv_aa = std::sync::Arc::new(ndarray::Array2::zeros((0, 0)));
-            pb.fvv_bb = pb.fvv_aa.clone();
             pb.j_blk = ndarray::Array2::zeros((0, 0));
             pb.denom = Default::default();
         }

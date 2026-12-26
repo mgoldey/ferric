@@ -322,7 +322,7 @@ impl PyLocalPairs {
         let _pool = crate::memory_scope::enter(None);
         let sp = spaces.get();
         let b = sp.dressed(py, aux, (operator, omega, r0), None)?;
-        let (f_oo, f_vv) = (sp.sp.f_oo.clone(), sp.sp.f_vv.clone());
+        let (f_oo, f_vv) = (sp.sp.f_oo.clone(), (*sp.sp.f_vv).clone());
         py.detach(|| PairSystem::from_factor(b.view(), f_oo, f_vv, eps, None))
             .map(Self::wrap)
             .map_err(pair_err)

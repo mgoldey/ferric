@@ -51,7 +51,7 @@ use ferric_scf::PreparedAux;
 use ndarray::{s, Array2, Array3, ArrayView2, Axis, CowArray, Ix2, ShapeBuilder};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ferric_core::error::FerricError;
@@ -656,12 +656,11 @@ impl DirectMemoryEstimate {
 /// Bytes the blocks of one unique pair (its [`PairBlock`], and the mirror
 /// (j, i) unless `diagonal`) of shape `n × n` over `nv` virtuals hold: their
 /// [`PairBlock::heap_bytes`] at exact capacities plus their slots in
-/// `Ragged::pairs`. They share one virtual Fock block.
+/// `Ragged::pairs`.
 fn pair_bytes(n: usize, nv: usize, diagonal: bool) -> usize {
     let (us, f) = (std::mem::size_of::<usize>(), std::mem::size_of::<f64>());
     let blocks = if diagonal { 1 } else { 2 };
     blocks * (std::mem::size_of::<PairBlock>() + us * 2 * (n + nv) + n * n + f * (n * n + 2 * n))
-        + f * n * n
 }
 
 /// Bytes of one amplitude-shaped block (as [`crate::ragged::amplitude_vector_bytes`]).
@@ -5106,7 +5105,8 @@ fn gather_ragged(
         });
         crate::ragged_transport::gather_slots(&c, &mut slots, avail)?;
     }
-    let ragged = ragged_from_slots(slots, stripe.map(|c| (c, owned_slots.as_slice())))?;
+    let share = stripe.map(|c| (c, owned_slots.as_slice()));
+    let ragged = ragged_from_slots(slots, &spaces.f_vv, share)?;
     stats.t_pairs_s = t0.elapsed().as_secs_f64();
     mem_trace(
         "pairs",
@@ -5317,6 +5317,7 @@ fn slots_from_groups(
 /// that rank's share.
 fn ragged_from_slots(
     slots: Vec<crate::ragged_transport::Slot>,
+    f_vv: &Arc<Array2<f64>>,
     share: Option<(ferric_core::parallel::ParallelContext, &[bool])>,
 ) -> Result<Ragged, FerricError> {
     let mut pairs: Vec<PairBlock> = Vec::new();
@@ -5331,7 +5332,7 @@ fn ragged_from_slots(
         owned.resize(owned.len() + blocks.len(), share.is_none_or(|(_, o)| o[px]));
         pairs.extend(blocks);
     }
-    let mut ragged = Ragged::from_pairs(pairs);
+    let mut ragged = Ragged::from_pairs(pairs, Arc::clone(f_vv));
     ragged.share = share.map(|(ctx, _)| crate::ragged::RaggedShare { ctx, owned });
     Ok(ragged)
 }
@@ -7163,16 +7164,15 @@ mod inverse_oracle {
                 g.mapv_inplace(|x| ctx.scale * x);
             }
             let mut out = Vec::with_capacity(2);
-            if let Some(pb) =
-                pair_block_from_g_cand(i, j, &g, cij, ctx.nv, ctx.f_vv, ctx.fo, ctx.fv, ctx.eps)
+            if let Some(pb) = pair_block_from_g_cand(i, j, &g, cij, ctx.nv, ctx.fo, ctx.fv, ctx.eps)
             {
                 out.push(pb);
             }
             if i != j {
                 let gt = g.t().to_owned();
-                if let Some(pb) = pair_block_from_g_cand(
-                    j, i, &gt, cij, ctx.nv, ctx.f_vv, ctx.fo, ctx.fv, ctx.eps,
-                ) {
+                if let Some(pb) =
+                    pair_block_from_g_cand(j, i, &gt, cij, ctx.nv, ctx.fo, ctx.fv, ctx.eps)
+                {
                     out.push(pb);
                 }
             }
@@ -7362,15 +7362,10 @@ mod stage_c_tests {
             Array2::from_shape_vec((1, d.row.len() + d.col.len() + 2), all.copied().collect())
                 .unwrap()
         };
-        [
-            (&*a.fvv_aa, &*b.fvv_aa),
-            (&*a.fvv_bb, &*b.fvv_bb),
-            (&a.j_blk, &b.j_blk),
-            (&energies(a), &energies(b)),
-        ]
-        .iter()
-        .flat_map(|(x, y)| x.iter().zip(y.iter()).map(|(p, q)| (p - q).abs()))
-        .fold(0.0, f64::max)
+        [(&a.j_blk, &b.j_blk), (&energies(a), &energies(b))]
+            .iter()
+            .flat_map(|(x, y)| x.iter().zip(y.iter()).map(|(p, q)| (p - q).abs()))
+            .fold(0.0, f64::max)
     }
 
     /// The rank stripe partitions the assembly. For 2, 3 and 5 simulated
@@ -8166,8 +8161,6 @@ mod stage_c_tests {
             && a.pairs.iter().zip(&b.pairs).all(|(x, y)| {
                 (x.i, x.j, &x.da, &x.db, &x.pos_da, &x.pos_db, &x.pat)
                     == (y.i, y.j, &y.da, &y.db, &y.pos_da, &y.pos_db, &y.pat)
-                    && same_bits(&x.fvv_aa, &y.fvv_aa)
-                    && same_bits(&x.fvv_bb, &y.fvv_bb)
                     && same_bits(&x.j_blk, &y.j_blk)
                     && x.denom == y.denom
             })

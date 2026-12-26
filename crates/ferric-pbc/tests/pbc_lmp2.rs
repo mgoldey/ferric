@@ -302,7 +302,7 @@ fn eps0_matches_canonical_gamma_mp2_and_detects_construction_and_min_image_mutan
     let mut m1 = sp.clone();
     let nv = sp.nv();
     m1.c_vir = sp.c_vir.slice(s![.., ..nv - 1]).to_owned();
-    m1.f_vv = sp.f_vv.slice(s![..nv - 1, ..nv - 1]).to_owned();
+    m1.f_vv = sp.f_vv.slice(s![..nv - 1, ..nv - 1]).to_owned().into();
     m1.vir_centers.pop();
     m1.n_hard -= 1;
     let dm1 = sys.run(&c0, &m1).e_corr - e_can;

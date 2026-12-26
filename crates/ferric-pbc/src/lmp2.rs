@@ -151,6 +151,7 @@ use num_complex::Complex64;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 /// How distances between centroids / aux centres are measured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1155,7 +1156,7 @@ pub struct GammaLocalSpaces {
     /// `C_oᵀ F C_o + occ_shift·1` (shifted per the denominator table).
     pub f_oo: Array2<f64>,
     /// `C_vᵀ F C_v`.
-    pub f_vv: Array2<f64>,
+    pub f_vv: Arc<Array2<f64>>,
     /// The hard virtuals that share their cutoff.
     pub near: NearLevels,
     /// Periodic centroids of the occupied / virtual orbitals (Bohr, in the
@@ -1299,7 +1300,7 @@ pub fn gamma_localized_spaces(
         n_valence: vv.n_l,
         n_hard: vv.n_h,
         f_oo,
-        f_vv,
+        f_vv: Arc::new(f_vv),
         near,
         occ_centers,
         vir_centers,
@@ -1768,7 +1769,7 @@ pub fn gamma_lmp2_with_spaces(
             }
             let (g, naux_used) = src.block(i, j)?;
             let gate = cfg.eps_gate.gate_quantity(i, j, &g);
-            let fock = (&spaces.f_vv, fo.as_slice(), fv.as_slice());
+            let fock = (fo.as_slice(), fv.as_slice());
             let blocks =
                 pair_blocks_gated((i, j), &g, &gate, None, &cand, fock, (cut, &spaces.near));
             if !blocks.is_empty() {
@@ -1777,7 +1778,7 @@ pub fn gamma_lmp2_with_spaces(
             pairs.extend(blocks);
         }
     }
-    let rg = Ragged::from_pairs(pairs);
+    let rg = Ragged::from_pairs(pairs, Arc::clone(&spaces.f_vv));
     let t_assembly_s = t0.elapsed().as_secs_f64();
 
     // CG working set: t, r, z, p, A·p per retained block.

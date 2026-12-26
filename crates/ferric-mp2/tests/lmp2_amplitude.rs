@@ -1114,5 +1114,5 @@ fn injected_fock_drives_the_localized_fock_blocks() {
     let f2 = su.rhf.fock_r() * 2.0;
     let twice = localized_spaces_with_fock(&su.mol, &su.obs, &su.rhf, &f2, 0, &vvhv, 0.0).unwrap();
     assert_eq!(bits(&twice.f_oo), bits(&(&base.f_oo * 2.0)));
-    assert_eq!(bits(&twice.f_vv), bits(&(&base.f_vv * 2.0)));
+    assert_eq!(bits(&twice.f_vv), bits(&(&*base.f_vv * 2.0)));
 }

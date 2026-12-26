@@ -137,13 +137,13 @@ fn ragged_from_mask(dn: &Dense, m: &[bool]) -> Ragged {
                 }
             }
             if let Some(pb) =
-                pair_block_from_g_cand_gated(i, j, &g, &gate, &cand, nv, &dn.fvv, &fo, &fv, 0.5)
+                pair_block_from_g_cand_gated(i, j, &g, &gate, &cand, nv, &fo, &fv, 0.5)
             {
                 pairs.push(pb);
             }
         }
     }
-    Ragged::from_pairs(pairs)
+    Ragged::from_pairs(pairs, dn.fvv.clone())
 }
 
 /// Solve on a mask: (E_hylleraas, dense amplitudes, kept fraction, iters).
@@ -352,7 +352,7 @@ fn probe_fock_floor() {
         nv,
         j: lp.j_dense.clone(),
         foo: lp.f_oo.clone(),
-        fvv: lp.f_vv.clone(),
+        fvv: (*lp.f_vv).clone(),
         d,
     };
     let nvv = vvhv.n_valence;

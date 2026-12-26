@@ -97,10 +97,10 @@ pub struct Place {
 /// A ragged pair pattern with its localized Fock data (see the module docs).
 #[derive(Debug)]
 pub struct PairSystem {
-    /// The pattern, `fvv` blocks and denominators; every `j_blk` is empty.
+    /// The pattern, its virtual Fock matrix and denominators; every `j_blk` is
+    /// empty.
     rg: Ragged,
     f_oo: Array2<f64>,
-    f_vv: Array2<f64>,
     /// Position of each ordered pair.
     index: HashMap<(usize, usize), usize>,
     /// Position of each pair's mirror `(j, i)` (itself for `i = j`).
@@ -179,11 +179,7 @@ fn with_mirror(p: usize, q: usize, g: Array2<f64>) -> impl Iterator<Item = (usiz
 
 impl PairSystem {
     /// Check the closures of the pattern and take it, dropping its integrals.
-    fn from_ragged(
-        mut rg: Ragged,
-        f_oo: Array2<f64>,
-        f_vv: Array2<f64>,
-    ) -> Result<Arc<Self>, FerricError> {
+    fn from_ragged(mut rg: Ragged, f_oo: Array2<f64>) -> Result<Arc<Self>, FerricError> {
         if rg.pairs.is_empty() {
             return Err(err("the pattern keeps no pair"));
         }
@@ -215,7 +211,6 @@ impl PairSystem {
         Ok(Arc::new(Self {
             rg,
             f_oo,
-            f_vv,
             index,
             mirror,
             live: Arc::new(AtomicUsize::new(0)),
@@ -238,8 +233,8 @@ impl PairSystem {
             let need = exact_ragged_bytes(f_oo.nrows(), f_vv.nrows());
             within_budget("the complete pair pattern (eps = 0)", need, budget)?;
         }
-        let rg = assemble_ragged_on_factor(b, (&f_oo, &f_vv), eps)?;
-        Self::from_ragged(rg, f_oo, f_vv)
+        let rg = assemble_ragged_on_factor(b, (&f_oo, &Arc::new(f_vv)), eps)?;
+        Self::from_ragged(rg, f_oo)
     }
 
     /// An explicit pattern: the ordered `pairs` (`None`: all), pair `k` with
@@ -288,10 +283,10 @@ impl PairSystem {
                 domains.entry((j, i)).or_insert(dom);
             }
         }
-        // three |D|² f64 planes, the mask and the four index vectors
-        let bytes = |d: &[usize]| 25 * d.len() * d.len() + 16 * (d.len() + nv);
+        // one |D|² f64 plane, the mask and the four index vectors
+        let bytes = |d: &[usize]| 9 * d.len() * d.len() + 16 * (d.len() + nv);
         let need: usize = domains.values().map(|d| bytes(d)).sum();
-        within_budget("the pair pattern and its Fock blocks", need, budget)?;
+        within_budget("the pair pattern", need, budget)?;
         let mut order: Vec<((usize, usize), &[usize])> = domains.into_iter().collect();
         order.sort_by_key(|&((i, j), _)| (i.min(j), i.max(j), i > j));
         let (fo, fv) = (diagonal(&f_oo), diagonal(&f_vv));
@@ -300,13 +295,13 @@ impl PairSystem {
             .map(|&((i, j), dom)| {
                 // eps = 0 keeps the whole square whatever the values
                 let none = Array2::zeros((dom.len(), dom.len()));
-                let mut pb = pair_block_from_g_cand(i, j, &none, dom, nv, &f_vv, &fo, &fv, 0.0)?;
+                let mut pb = pair_block_from_g_cand(i, j, &none, dom, nv, &fo, &fv, 0.0)?;
                 pb.j_blk = Array2::zeros((0, 0));
                 Some(pb)
             })
             .collect();
-        let rg = Ragged::from_pairs(blocks.into_iter().flatten().collect());
-        Self::from_ragged(rg, f_oo, f_vv)
+        let rg = Ragged::from_pairs(blocks.into_iter().flatten().collect(), f_vv);
+        Self::from_ragged(rg, f_oo)
     }
 
     /// The part of this pattern the Eq-8 test keeps for the values `x` at
@@ -321,26 +316,16 @@ impl PairSystem {
     ) -> Result<Arc<Self>, FerricError> {
         check_eps("local pairs: eps", eps).map_err(err)?;
         self.check_own(x)?;
-        let (fo, fv) = (diagonal(&self.f_oo), diagonal(&self.f_vv));
+        let (fo, fv) = (diagonal(&self.f_oo), diagonal(&self.rg.f_vv));
         let unique = self.unique();
         let at: Vec<usize> = unique.iter().map(|k| self.index[k]).collect();
         let blocks: Vec<Vec<PairBlock>> = x.map_blocks(&at, |k, g| {
             let ((i, j), dom) = (unique[k], &self.rg.pairs[at[k]].da);
-            pair_blocks_with_gate(
-                i,
-                j,
-                &g.to_owned(),
-                None,
-                dom,
-                fv.len(),
-                &self.f_vv,
-                &fo,
-                &fv,
-                eps,
-            )
+            pair_blocks_with_gate(i, j, &g.to_owned(), None, dom, fv.len(), &fo, &fv, eps)
         })?;
-        let rg = Ragged::from_pairs(blocks.into_iter().flatten().collect());
-        Self::from_ragged(rg, self.f_oo.clone(), self.f_vv.clone())
+        let f_vv = Arc::clone(&self.rg.f_vv);
+        let rg = Ragged::from_pairs(blocks.into_iter().flatten().collect(), f_vv);
+        Self::from_ragged(rg, self.f_oo.clone())
     }
 
     /// The kept pairs `i ≤ j`, ascending.
@@ -357,7 +342,7 @@ impl PairSystem {
 
     /// Virtual orbitals.
     pub fn n_vir(&self) -> usize {
-        self.f_vv.nrows()
+        self.rg.f_vv.nrows()
     }
 
     /// The ordered pairs, in block order.
@@ -415,11 +400,7 @@ impl PairSystem {
         let budget = resolve_budget_bytes(at.budget_bytes);
         let mut plan = MemoryPlan::with_budget_bytes(budget, "local pair values");
         let held = self.live.load(Ordering::Relaxed);
-        plan.reserve(
-            "pair pattern and Fock blocks",
-            self.rg.heap_bytes() / 8,
-            Lifetime::Resident,
-        );
+        plan.reserve("pair pattern", self.rg.heap_bytes() / 8, Lifetime::Resident);
         plan.reserve("pair values in memory", held / 8, Lifetime::Resident);
         let want = StoreWant::new("pair values", lens.iter().sum(), 1, panel);
         Ok(match decide_local_stores(&mut plan, &[want]) {
@@ -1056,7 +1037,7 @@ mod tests {
         let d = |x: usize, y: usize| f64::from(u8::from(x == y));
         let a = Array2::from_shape_fn((idx.len(), idx.len()), |(x, y)| {
             let ([i, j, a, b], [k, l, c, e]) = (idx[x], idx[y]);
-            d(i, k) * d(j, l) * (s.f_vv[(a, c)] * d(b, e) + s.f_vv[(b, e)] * d(a, c))
+            d(i, k) * d(j, l) * (s.rg.f_vv[(a, c)] * d(b, e) + s.rg.f_vv[(b, e)] * d(a, c))
                 - d(a, c) * d(b, e) * (s.f_oo[(i, k)] * d(j, l) + s.f_oo[(j, l)] * d(i, k))
         });
         let b: Array1<f64> = idx.iter().map(|&x| rhs[x]).collect();

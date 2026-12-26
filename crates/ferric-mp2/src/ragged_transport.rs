@@ -8,9 +8,8 @@
 //! - **Skeletons, once.** The occupied Fock couples a rank's blocks to every
 //!   other pair's amplitudes, so the matvec needs each remote block's index
 //!   lists (to place its amplitudes) and the counters need its mask. A
-//!   skeleton is a block without its four `f64` arrays; the receiver holds
-//!   it as a hollow [`PairBlock`] (empty `fvv_aa`, `fvv_bb`, `j_blk`,
-//!   `denom`). [`gather_slots`] carries them with two sum-reductions: a
+//!   skeleton is a block without its integrals and denominators; the receiver
+//!   holds it as a hollow [`PairBlock`] (empty `j_blk`, `denom`). [`gather_slots`] carries them with two sum-reductions: a
 //!   per-slot length table (each slot has one owner, the others add zero),
 //!   then flat `f64` buffers each rank fills at its own slots' offsets.
 //! - **Amplitude-shaped vectors, every PCG iteration.**
@@ -33,7 +32,6 @@ use crate::ragged::{Denominators, PairBlock};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ndarray::Array2;
-use std::sync::Arc;
 
 /// The blocks of one unique-pair slot, `None` until some rank has fitted it.
 pub(crate) type Slot = Option<Vec<PairBlock>>;
@@ -144,17 +142,13 @@ fn decode_block(r: &mut Reader<'_>) -> Result<PairBlock, FerricError> {
     let pos_da = position_map(&da, npa).ok_or_else(out_of_range)?;
     let pos_db = position_map(&db, npb).ok_or_else(out_of_range)?;
     let pat = r.take(na * nb)?.iter().map(|&v| v != 0.0).collect();
-    let hollow = || Array2::zeros((0, 0));
     Ok(PairBlock {
         i,
         j,
         da,
         db,
         pat,
-        fvv_aa: Arc::new(hollow()),
-        fvv_bb: Arc::new(hollow()),
-        fvv_of_mirror: false,
-        j_blk: hollow(),
+        j_blk: Array2::zeros((0, 0)),
         denom: Denominators::default(),
         pos_da,
         pos_db,
@@ -419,9 +413,6 @@ mod tests {
             i,
             j,
             pat: (0..na * nb).map(|k| k % 3 != 1).collect(),
-            fvv_aa: Arc::new(fill(na, na, 1.0)),
-            fvv_bb: Arc::new(fill(nb, nb, 2.0)),
-            fvv_of_mirror: false,
             j_blk,
             denom: Denominators {
                 shift: Default::default(),

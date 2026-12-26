@@ -232,7 +232,7 @@ fn fock_screen_pattern_is_independent_of_the_schwarz_prefilter() {
                 ));
             }
         }
-        let full = Ragged::from_pairs(blocks);
+        let full = Ragged::from_pairs(blocks, lb.f_vv.clone());
         let (pre, _, _, _) = assemble_ragged_direct_aux(
             &su.mol,
             &su.dfbs,

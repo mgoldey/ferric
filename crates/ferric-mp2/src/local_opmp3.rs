@@ -34,6 +34,8 @@
 //! or scaling claim attaches to this module; it is the correctness
 //! reference a ragged residual must reproduce. Closed shell only.
 
+use std::sync::Arc;
+
 use crate::cutoff::Cutoff;
 use crate::lmp2_amplitude::{
     checked_vvhv_with_fock, localized_spaces_with_fock, AmplitudeLmp2Config,
@@ -233,7 +235,7 @@ fn check_local_config(
 fn pattern(
     g_ab: &Array4<f64>,
     f_oo: &Array2<f64>,
-    f_vv: &Array2<f64>,
+    f_vv: &Arc<Array2<f64>>,
     near: &NearLevels,
     cut: Cutoff,
     fock_screen: Option<f64>,
@@ -261,7 +263,7 @@ fn pattern(
             ));
         }
     }
-    Ragged::from_pairs(pairs)
+    Ragged::from_pairs(pairs, Arc::clone(f_vv))
 }
 
 /// Ragged blocks `x[i, j, da, db]` of a dense `[i, j, a, b]` tensor, scaled.

@@ -15,7 +15,7 @@
 //! Nothing is assumed: [`MirrorPairs::of`] tests the system and the vectors a
 //! solve starts from. The vectors, the pairs, their masks and their level shifts
 //! must be symmetric to the last bit. The Fock blocks, products of rounded matrices, must be to 1e-12
-//! of their largest element: this product reads `F_vv` and `F_oo` where the
+//! of the largest element: this product reads `F_vv` and `F_oo` where the
 //! general one also reads their transposes, so an asymmetry `D` moves `A T` by at
 //! most `2 (|D_vv| + |D_oo|) |T|` and the energy only in second order. A pair and its mirror add the same
 //! two numbers, so `A T` is mirror symmetric to the last bit, and with it the
@@ -39,7 +39,6 @@ use ndarray::{s, Array2, ArrayView1, ArrayView2, ArrayViewMut1};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
 /// A ragged system whose operator keeps mirror symmetry, and where each pair's
 /// mirror is.
@@ -87,7 +86,7 @@ impl MirrorPairs {
 
     /// The mirrors of `rg`, if this rank's blocks have the symmetry.
     fn of_system(rg: &Ragged, f_oo: &Array2<f64>) -> Option<Self> {
-        if !symmetric(f_oo) {
+        if !symmetric(f_oo) || !symmetric(&rg.f_vv) {
             return None;
         }
         let index = pair_index_of(rg);
@@ -98,10 +97,7 @@ impl MirrorPairs {
             if !rg.owns(p) || !rg.owns(q) {
                 return rg.owns(p) == rg.owns(q);
             }
-            q < p
-                || mirrored(pb, &rg.pairs[q])
-                    && symmetric(&pb.fvv_aa)
-                    && (Arc::ptr_eq(&pb.fvv_aa, &pb.fvv_bb) || symmetric(&pb.fvv_bb))
+            q < p || mirrored(pb, &rg.pairs[q])
         };
         let all = (0..mirror.len()).into_par_iter().all(ok);
         all.then_some(Self { mirror })
@@ -301,7 +297,8 @@ impl Half<'_> {
     /// `z = T_ij F_vv` of block `p`. Returns the multiply-adds.
     fn virtuals(&self, p: usize, z: &mut Array2<f64>) -> u64 {
         let sparse = self.sparse.get(p).is_some_and(|&on| on);
-        times_fvv(&self.rg.pairs[p], &self.t[p], sparse, z)
+        let pb = &self.rg.pairs[p];
+        times_fvv(pb, &self.rg.fock_on(&pb.db), &self.t[p], sparse, z)
     }
 
     /// The place of each virtual in the union of the domains of the pairs
@@ -395,21 +392,27 @@ impl Half<'_> {
     }
 }
 
-/// `z = t F_vv` of block `pb`: one GEMM, or for a `sparse` block a row of `F_vv`
+/// `z = t F_vv` of block `pb`, whose columns `f_vv` is on: one GEMM, or for a `sparse` block a row of `F_vv`
 /// per retained element of `t`. Returns the multiply-adds.
-fn times_fvv(pb: &PairBlock, t: &Array2<f64>, sparse: bool, z: &mut Array2<f64>) -> u64 {
+fn times_fvv(
+    pb: &PairBlock,
+    f_vv: &Array2<f64>,
+    t: &Array2<f64>,
+    sparse: bool,
+    z: &mut Array2<f64>,
+) -> u64 {
     let (na, nb) = (pb.da.len(), pb.db.len());
     if z.dim() != (na, nb) {
         *z = Array2::zeros((na, nb));
     }
     if !sparse {
-        general_mat_mul(1.0, t, &*pb.fvv_bb, 0.0, z);
+        general_mat_mul(1.0, t, f_vv, 0.0, z);
         return (na * nb * nb) as u64;
     }
     z.fill(0.0);
     let mut kept = 0;
     for ((k, _), v) in pb.pat.iter().enumerate().zip(t).filter(|((_, &on), _)| on) {
-        z.row_mut(k / nb).scaled_add(*v, &pb.fvv_bb.row(k % nb));
+        z.row_mut(k / nb).scaled_add(*v, &f_vv.row(k % nb));
         kept += 1;
     }
     (kept * nb) as u64
@@ -650,14 +653,7 @@ mod tests {
                 .for_each(|((r, c), x)| *x += d * f64::from(sign(r, c)));
             2.0 * d * f.nrows() as f64 // |D| of f - f^T is below this
         };
-        let mut bound = skew(&mut f_oo);
-        let mut worst_vv = 0.0f64;
-        for pb in &mut rg.pairs {
-            for f in [&mut pb.fvv_aa, &mut pb.fvv_bb] {
-                worst_vv = worst_vv.max(skew(Arc::make_mut(f)));
-            }
-        }
-        bound = 2.0 * (bound + worst_vv);
+        let bound = 2.0 * (skew(&mut f_oo) + skew(std::sync::Arc::make_mut(&mut rg.f_vv)));
         let m = MirrorPairs::of(&rg, &f_oo, &[&t]).expect("within the test");
         let half = m.matvec(&rg, (&f_oo, &[]), &t, &mut 0);
         let all = matvec_indexed(&rg, &f_oo, &t, &mut 0);
@@ -685,7 +681,7 @@ mod tests {
         assert!(refused(&rg, &skew));
         let mut fewer = rg.pairs.clone();
         fewer.retain(|pb| (pb.i, pb.j) != (3, 1));
-        assert!(refused(&Ragged::from_pairs(fewer), &f_oo));
+        assert!(refused(&Ragged::from_pairs(fewer, rg.f_vv.clone()), &f_oo));
         let mut other = rg.clone();
         let hit = other.pairs[1].pat.iter().position(|&k| k).unwrap();
         other.pairs[1].pat[hit] = false;
@@ -739,8 +735,6 @@ mod tests {
             let mut part = rg.clone();
             let owned: Vec<bool> = part.pairs.iter().map(mine).collect();
             for (pb, _) in part.pairs.iter_mut().zip(&owned).filter(|(_, &own)| !own) {
-                pb.fvv_aa = std::sync::Arc::new(Array2::zeros((0, 0)));
-                pb.fvv_bb = pb.fvv_aa.clone();
                 pb.j_blk = Array2::zeros((0, 0));
             }
             let ctx = ParallelContext::for_rank(rank, 2);

@@ -14,6 +14,7 @@ use ferric_tensors::store::stream::STREAM_BUFFER_BYTES;
 use ferric_tensors::store::{row_panels, stream_panels, RaggedStore, StoreWant, Tier};
 use ndarray::{Array2, ArrayBase, ArrayView2, ArrayViewMut2, Data, Ix2};
 use rayon::prelude::*;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -172,13 +173,6 @@ pub struct PairBlock {
     pub db: Vec<usize>,
     /// row-major (da.len() × db.len()) pattern
     pub pat: Vec<bool>,
-    /// Virtual-virtual Fock block for domain A (da × da).
-    pub fvv_aa: Arc<Array2<f64>>,
-    /// Virtual-virtual Fock block for domain B (db × db): the allocation of
-    /// `fvv_aa` when the domains are equal, as the Eq-8 mask makes them.
-    pub fvv_bb: Arc<Array2<f64>>,
-    /// The Fock blocks are those of the mirror pair (j, i), which holds them.
-    pub fvv_of_mirror: bool,
     /// Domain-local exchange integrals (da × db).
     pub j_blk: Array2<f64>,
     /// Orbital-energy denominators (da × db).
@@ -268,6 +262,10 @@ impl PairRef {
 pub struct Ragged {
     /// All pair blocks, in construction order.
     pub pairs: Vec<PairBlock>,
+    /// The Fock matrix of the whole virtual space, once for every pair and
+    /// shared with the localized spaces it comes from. The blocks on the
+    /// virtuals of a pair are copied from it where a product needs them.
+    pub f_vv: Arc<Array2<f64>>,
     /// The pairs `(i, k)` of each occupied `i`, in the order of `pairs`.
     first: HashMap<usize, Vec<PairRef>>,
     /// The pairs `(k, j)` of each occupied `j`, in the order of `pairs`.
@@ -280,8 +278,8 @@ pub struct Ragged {
 /// One rank's share of a ragged system split over MPI ranks.
 ///
 /// Every rank lists every block, so the index maps and the masks are whole,
-/// but a block this rank does not own is hollow: its `fvv_aa`, `fvv_bb`,
-/// `j_blk` and `denom` are empty. The PCG ([`solve_ragged_budgeted_steered`]
+/// but a block this rank does not own is hollow: its `j_blk` and `denom` are
+/// empty. The PCG ([`solve_ragged_budgeted_steered`]
 /// and its callers) then keeps its vectors over the owned blocks only,
 /// exchanges the search direction each iteration, and sums its dot products
 /// over the ranks. Both matvecs compute the owned output blocks only and read
@@ -296,16 +294,10 @@ pub struct RaggedShare {
 }
 
 impl PairBlock {
-    /// f64 values this block holds: its integrals, the energies of its
-    /// denominators, and its Fock blocks, once each and not those of the
-    /// mirror pair.
+    /// f64 values this block holds: its integrals and the energies of its
+    /// denominators.
     pub fn held_elems(&self) -> usize {
-        let fock = match (self.fvv_of_mirror, Arc::ptr_eq(&self.fvv_aa, &self.fvv_bb)) {
-            (true, _) => 0,
-            (false, true) => self.fvv_aa.len(),
-            (false, false) => self.fvv_aa.len() + self.fvv_bb.len(),
-        };
-        self.j_blk.len() + fock + self.denom.row.len() + self.denom.col.len()
+        self.j_blk.len() + self.denom.row.len() + self.denom.col.len()
     }
 
     /// Bytes of the level shift, which the block shares with its mirror.
@@ -332,10 +324,10 @@ impl PairBlock {
 }
 
 impl Ragged {
-    /// The ragged system of `pairs`, in that order. A pair listed in one order
-    /// only stands for both: the block of `(j, i)` is that of `(i, j)`
-    /// transposed.
-    pub fn from_pairs(pairs: Vec<PairBlock>) -> Self {
+    /// The ragged system of `pairs`, in that order, with the Fock matrix `f_vv`
+    /// of the whole virtual space. A pair listed in one order only stands for
+    /// both: the block of `(j, i)` is that of `(i, j)` transposed.
+    pub fn from_pairs(pairs: Vec<PairBlock>, f_vv: impl Into<Arc<Array2<f64>>>) -> Self {
         let mut first: HashMap<usize, Vec<PairRef>> = HashMap::new();
         let mut second: HashMap<usize, Vec<PairRef>> = HashMap::new();
         let stored: HashSet<(usize, usize)> = pairs.iter().map(|pb| (pb.i, pb.j)).collect();
@@ -354,9 +346,21 @@ impl Ragged {
         }
         Ragged {
             pairs,
+            f_vv: f_vv.into(),
             first,
             second,
             share: None,
+        }
+    }
+
+    /// The virtual Fock matrix on the virtuals `dom`: a copy, or the matrix
+    /// itself where `dom` is all of them.
+    pub(crate) fn fock_on(&self, dom: &[usize]) -> Cow<'_, Array2<f64>> {
+        match dom.len() == self.f_vv.nrows() {
+            true => Cow::Borrowed(&*self.f_vv),
+            false => Cow::Owned(Array2::from_shape_fn((dom.len(), dom.len()), |(r, c)| {
+                self.f_vv[(dom[r], dom[c])]
+            })),
         }
     }
 
@@ -508,7 +512,8 @@ impl Ragged {
     /// `pairs` vector, and the two index maps (bucket entries plus their
     /// index vectors; the hash table's control bytes are approximated as
     /// one byte per bucket). The level shifts are counted apart
-    /// ([`Self::shift_bytes`]).
+    /// ([`Self::shift_bytes`]); the virtual Fock matrix is that of the
+    /// localized spaces and is not counted again.
     pub fn heap_bytes(&self) -> usize {
         let map_bytes = |m: &HashMap<usize, Vec<PairRef>>| {
             let entry = std::mem::size_of::<(usize, Vec<PairRef>)>() + 1;
@@ -1026,12 +1031,11 @@ pub fn pair_block_from_g_cand(
     g: &Array2<f64>,
     cand: &[usize],
     nv_full: usize,
-    f_vv: &Array2<f64>,
     fo: &[f64],
     fv: &[f64],
     eps: f64,
 ) -> Option<PairBlock> {
-    pair_block_from_g_cand_gated(i, j, g, g, cand, nv_full, f_vv, fo, fv, eps)
+    pair_block_from_g_cand_gated(i, j, g, g, cand, nv_full, fo, fv, eps)
 }
 
 /// [`pair_block_from_g_cand`] with the Eq-8 test applied to a SEPARATE
@@ -1054,25 +1058,11 @@ pub fn pair_block_from_g_cand_gated(
     gate: &Array2<f64>,
     cand: &[usize],
     nv_full: usize,
-    f_vv: &Array2<f64>,
     fo: &[f64],
     fv: &[f64],
     eps: f64,
 ) -> Option<PairBlock> {
     let _ = nv_full;
-    masked_pair_block((i, j), (g, gate), cand, (f_vv, fo, fv), eps, None)
-}
-
-/// The block of [`pair_block_from_g_cand_gated`]; its Fock blocks are those
-/// of `mirror` (the block of the pair (j, i)) when the domains are the same.
-fn masked_pair_block(
-    (i, j): (usize, usize),
-    (g, gate): (&Array2<f64>, &Array2<f64>),
-    cand: &[usize],
-    (f_vv, fo, fv): (&Array2<f64>, &[f64], &[f64]),
-    eps: f64,
-    mirror: Option<&PairBlock>,
-) -> Option<PairBlock> {
     assert_eq!(
         g.dim(),
         gate.dim(),
@@ -1124,24 +1114,6 @@ fn masked_pair_block(
         occ: [fo[i], fo[j]],
         shift: LevelShift::default(),
     };
-    let fock_block = |dom: &[usize]| {
-        Arc::new(Array2::from_shape_fn((dom.len(), dom.len()), |(r, c)| {
-            f_vv[(dom[r], dom[c])]
-        }))
-    };
-    let mirror = mirror.filter(|m| m.da == db && m.db == da);
-    let (fvv_aa, fvv_bb) = match mirror {
-        Some(m) => (Arc::clone(&m.fvv_bb), Arc::clone(&m.fvv_aa)),
-        None => {
-            let aa = fock_block(&da);
-            let bb = if da == db {
-                Arc::clone(&aa)
-            } else {
-                fock_block(&db)
-            };
-            (aa, bb)
-        }
-    };
     let nv_glob = fv.len();
     let position = |dom: &[usize]| position_map(dom, nv_glob).expect("domain within the virtuals");
     let (pos_da, pos_db) = (position(&da), position(&db));
@@ -1151,9 +1123,6 @@ fn masked_pair_block(
         da,
         db,
         pat,
-        fvv_aa,
-        fvv_bb,
-        fvv_of_mirror: mirror.is_some(),
         j_blk,
         denom,
         pos_da,
@@ -1427,8 +1396,7 @@ pub fn pair_blocks_screened(
     let dressed = fock_screen
         .filter(|_| cut.eps > 0.0)
         .map(|kappa| fock_dressed(g, cand, f_vv, (fo[i], fo[j]), fv, kappa));
-    let fock = (f_vv, fo, fv);
-    pair_blocks_gated((i, j), g, g, dressed.as_ref(), cand, fock, (cut, near))
+    pair_blocks_gated((i, j), g, g, dressed.as_ref(), cand, (fo, fv), (cut, near))
 }
 
 /// The weights of a smooth cutoff for one pair's candidate square, from the
@@ -1460,12 +1428,11 @@ pub fn pair_blocks_gated(
     gate: &Array2<f64>,
     dressed: Option<&Array2<f64>>,
     cand: &[usize],
-    fock: (&Array2<f64>, &[f64], &[f64]),
+    (fo, fv): (&[f64], &[f64]),
     (cut, near): (Cutoff, &NearLevels),
 ) -> Vec<PairBlock> {
-    let nv = fock.2.len();
     let sharp = |gate: Option<&Array2<f64>>, eps: f64| {
-        pair_blocks_with_gate(i, j, g, gate, cand, nv, fock.0, fock.1, fock.2, eps)
+        pair_blocks_with_gate(i, j, g, gate, cand, fv.len(), fo, fv, eps)
     };
     if !cut.is_smooth() {
         let both = dressed.map(|d| larger(gate, d));
@@ -1500,25 +1467,22 @@ pub fn pair_blocks_with_gate(
     gate: Option<&Array2<f64>>,
     cand: &[usize],
     nv_full: usize,
-    f_vv: &Array2<f64>,
     fo: &[f64],
     fv: &[f64],
     eps: f64,
 ) -> Vec<PairBlock> {
     let mut out = Vec::with_capacity(if i == j { 1 } else { 2 });
     let gate_ij = gate.unwrap_or(g);
-    if let Some(pb) =
-        pair_block_from_g_cand_gated(i, j, g, gate_ij, cand, nv_full, f_vv, fo, fv, eps)
-    {
-        out.push(pb);
-    }
+    out.extend(pair_block_from_g_cand_gated(
+        i, j, g, gate_ij, cand, nv_full, fo, fv, eps,
+    ));
     if i != j {
         let gt = g.t().to_owned();
         let gate_t = gate.map(|x| x.t().to_owned());
         let gate_ji = gate_t.as_ref().unwrap_or(&gt);
-        let fock = (f_vv, fo, fv);
-        let pb = masked_pair_block((j, i), (&gt, gate_ji), cand, fock, eps, out.first());
-        out.extend(pb);
+        out.extend(pair_block_from_g_cand_gated(
+            j, i, &gt, gate_ji, cand, nv_full, fo, fv, eps,
+        ));
     }
     out
 }
@@ -2370,8 +2334,8 @@ pub fn matvec_indexed_from(
             }
             let (na, nb) = (pb.da.len(), pb.db.len());
             let mut fl = (na * na * nb + na * nb * nb) as u64;
-            let mut r = pb.fvv_aa.dot(&t[p_idx]);
-            r += &t[p_idx].dot(&*pb.fvv_bb);
+            let mut r = rg.fock_on(&pb.da).dot(&t[p_idx]);
+            r += &t[p_idx].dot(&*rg.fock_on(&pb.db));
             for (q, f) in partners(rg, f_oo, pb) {
                 gather_into(&mut r, &rg.pairs[q], pb, -f, &t[q], &mut fl);
             }
@@ -2674,12 +2638,12 @@ fn matvec_planned_from(
             let (na, nb) = (pb.da.len(), pb.db.len());
             let (mut r, mut fl) = match &plan.fvv_sparse[p_idx] {
                 None => {
-                    let mut r = pb.fvv_aa.dot(&t[p_idx]);
-                    r += &t[p_idx].dot(&*pb.fvv_bb);
+                    let mut r = rg.fock_on(&pb.da).dot(&t[p_idx]);
+                    r += &t[p_idx].dot(&*rg.fock_on(&pb.db));
                     (r, (na * na * nb + na * nb * nb) as u64)
                 }
                 Some(nz) => (
-                    fvv_product_sparse(pb, &t[p_idx], nz),
+                    fvv_product_sparse(rg, pb, &t[p_idx], nz),
                     (nz.len() * (na + nb)) as u64,
                 ),
             };
@@ -2702,16 +2666,22 @@ fn matvec_planned_from(
 /// symmetric (a principal block of `Cᵀ F C`, symmetric to rounding — the
 /// `fvv_sparse_branch_matches_dense` test asserts it), so column `k` of
 /// Fvv_aa is read as the contiguous ROW `k`: the same values to rounding.
-fn fvv_product_sparse(pb: &PairBlock, t: &Array2<f64>, nz: &[(u32, u32)]) -> Array2<f64> {
+fn fvv_product_sparse(
+    rg: &Ragged,
+    pb: &PairBlock,
+    t: &Array2<f64>,
+    nz: &[(u32, u32)],
+) -> Array2<f64> {
     let (na, nb) = (pb.da.len(), pb.db.len());
+    let (f_aa, f_bb) = (rg.fock_on(&pb.da), rg.fock_on(&pb.db));
     let mut r = Array2::<f64>::zeros((na, nb));
     for &(k, c) in nz {
         let (k, c) = (k as usize, c as usize);
         let v = t[(k, c)];
-        for (a, &f) in pb.fvv_aa.row(k).iter().enumerate() {
+        for (a, &f) in f_aa.row(k).iter().enumerate() {
             r[(a, c)] += f * v;
         }
-        for (b, &f) in pb.fvv_bb.row(c).iter().enumerate() {
+        for (b, &f) in f_bb.row(c).iter().enumerate() {
             r[(k, b)] += v * f;
         }
     }
@@ -3071,9 +3041,6 @@ pub(crate) mod tests {
             da: vec![0],
             db: (0..m).collect(),
             pat: vec![true; m],
-            fvv_aa: Arc::new(Array2::zeros((1, 1))),
-            fvv_bb: Arc::new(Array2::zeros((m, m))),
-            fvv_of_mirror: false,
             j_blk,
             denom: Denominators {
                 shift: Default::default(),
@@ -3084,7 +3051,7 @@ pub(crate) mod tests {
             pos_da: vec![0],
             pos_db: (0..m).collect(),
         };
-        Ragged::from_pairs(vec![pb])
+        Ragged::from_pairs(vec![pb], Array2::zeros((m, m)))
     }
 
     /// A block on global domains `da` × `db` of an `nv`-virtual space (only
@@ -3097,9 +3064,6 @@ pub(crate) mod tests {
             i: 0,
             j: 0,
             pat: vec![true; na * nb],
-            fvv_aa: Arc::new(Array2::zeros((na, na))),
-            fvv_bb: Arc::new(Array2::zeros((nb, nb))),
-            fvv_of_mirror: false,
             j_blk: Array2::zeros((na, nb)),
             denom: Denominators {
                 shift: Default::default(),
@@ -3236,9 +3200,7 @@ pub(crate) mod tests {
     fn explicit_rhs_matches_the_amplitude_solve_and_is_linear() {
         let m = 5;
         let mut rg = diag_block(&[1.5, 1.8, 2.1, 2.6, 3.0]);
-        let pb = &mut rg.pairs[0];
-        pb.fvv_aa = Arc::new(Array2::from_elem((1, 1), 0.5));
-        pb.fvv_bb = Arc::new(Array2::from_shape_fn((m, m), |(a, b)| {
+        rg.f_vv = Arc::new(Array2::from_shape_fn((m, m), |(a, b)| {
             if a == b {
                 1.0 + 0.3 * a as f64
             } else {
@@ -3299,14 +3261,13 @@ pub(crate) mod tests {
                     0.1 * x.sin() * (-0.3 * (a + b) as f64 - 0.8 * i.abs_diff(j) as f64).exp()
                 });
                 let near = &NearLevels::default();
-                let of =
-                    pair_blocks_gated((i, j), &g, &g, None, &cand, (&f_vv, &fo, &fv), (cut, near));
+                let of = pair_blocks_gated((i, j), &g, &g, None, &cand, (&fo, &fv), (cut, near));
                 assert!(!of.is_empty(), "a retained element");
                 pairs.extend(of);
             }
         }
         pairs.sort_by_key(|pb| (pb.i, pb.j));
-        (Ragged::from_pairs(pairs), f_oo)
+        (Ragged::from_pairs(pairs, f_vv), f_oo)
     }
 
     /// The loop [`pcg_steered`] ran before it moved to [`pcg_with`], in memory
@@ -3510,13 +3471,12 @@ pub(crate) mod tests {
         let g = Array2::from_shape_fn((nv, nv), |(a, b)| {
             1e-3 * (((a * 7 + b * 3) % 5) as f64 - 2.0)
         });
-        let f_vv = Array2::from_shape_fn((nv, nv), |(a, b)| if a == b { 1.0 } else { 0.0 });
         let fo = vec![-1.0, -0.8];
         let fv = vec![1.0; nv];
         let cand: Vec<usize> = (0..nv).collect();
-        let pb = pair_block_from_g_cand(0, 1, &g, &cand, nv, &f_vv, &fo, &fv, 1.5e-3).unwrap();
+        let pb = pair_block_from_g_cand(0, 1, &g, &cand, nv, &fo, &fv, 1.5e-3).unwrap();
         let n = pb.da.len();
-        let rg = |pb: PairBlock| Ragged::from_pairs(vec![pb]);
+        let rg = |pb: PairBlock| Ragged::from_pairs(vec![pb], Array2::zeros((nv, nv)));
         assert!(check_swap_closed(&rg(pb.clone())).is_ok());
         let off = (0..n * n)
             .find(|&k| k / n != k % n && pb.pat[k])
@@ -3543,16 +3503,12 @@ pub(crate) mod tests {
             ((seed >> 11) as f64 / (1u64 << 53) as f64) - 0.5
         };
         let g = Array2::from_shape_fn((nv, nv), |_| 1e-3 * rnd());
-        let f_vv = Array2::from_shape_fn(
-            (nv, nv),
-            |(a, b)| if a == b { 1.0 + a as f64 } else { 0.01 },
-        );
         let fo = vec![-1.0, -0.7];
         let fv: Vec<f64> = (0..nv).map(|a| 1.0 + a as f64).collect();
         let cand: Vec<usize> = (0..nv).collect();
         for eps in [0.0, 1e-4, 2e-4, 1.0] {
-            let a = pair_block_from_g_cand(0, 1, &g, &cand, nv, &f_vv, &fo, &fv, eps);
-            let b = pair_block_from_g_cand_gated(0, 1, &g, &g, &cand, nv, &f_vv, &fo, &fv, eps);
+            let a = pair_block_from_g_cand(0, 1, &g, &cand, nv, &fo, &fv, eps);
+            let b = pair_block_from_g_cand_gated(0, 1, &g, &g, &cand, nv, &fo, &fv, eps);
             match (a, b) {
                 (None, None) => assert_eq!(eps, 1.0),
                 (Some(a), Some(b)) => {
@@ -3562,16 +3518,8 @@ pub(crate) mod tests {
                     );
                     assert_eq!((&a.pos_da, &a.pos_db), (&b.pos_da, &b.pos_db));
                     assert_eq!(a.denom, b.denom);
-                    for (x, y) in [
-                        (&a.j_blk, &b.j_blk),
-                        (&*a.fvv_aa, &*b.fvv_aa),
-                        (&*a.fvv_bb, &*b.fvv_bb),
-                    ] {
-                        assert!(x
-                            .iter()
-                            .zip(y.iter())
-                            .all(|(p, q)| p.to_bits() == q.to_bits()));
-                    }
+                    let same = |(p, q): (&f64, &f64)| p.to_bits() == q.to_bits();
+                    assert!(a.j_blk.iter().zip(&b.j_blk).all(same));
                 }
                 _ => panic!("gated and original disagree on emptiness at eps {eps}"),
             }
@@ -3579,10 +3527,7 @@ pub(crate) mod tests {
         // And the gate is really consulted: an all-zero gate at eps > 0
         // retains nothing although g has elements above eps.
         let zero = Array2::<f64>::zeros((nv, nv));
-        assert!(
-            pair_block_from_g_cand_gated(0, 1, &g, &zero, &cand, nv, &f_vv, &fo, &fv, 1e-4)
-                .is_none()
-        );
+        assert!(pair_block_from_g_cand_gated(0, 1, &g, &zero, &cand, nv, &fo, &fv, 1e-4).is_none());
     }
 
     /// Random pair data for the Fock-gate tests: (g, f_vv, fo, fv, cand) on
@@ -3824,7 +3769,7 @@ pub(crate) mod tests {
         let mut g = 0.5 * (&g + &g.t());
         g[(1, 2)] = f64::from_bits(g[(1, 2)].to_bits() + 1);
         assert_ne!(g[(1, 2)], g[(2, 1)]);
-        let of = |j| pair_block_from_g_cand(0, j, &g, &cand, nv, &f_vv, &fo, &fv, 0.0).unwrap();
+        let of = |j| pair_block_from_g_cand(0, j, &g, &cand, nv, &fo, &fv, 0.0).unwrap();
         let own = of(0).j_blk;
         assert_eq!(own, own.t());
         assert_eq!(of(1).j_blk, g);
@@ -3840,9 +3785,9 @@ pub(crate) mod tests {
         let nv = f_vv.nrows();
         let (i, j) = (0usize, 1usize);
         let eps = 5e-6;
-        let plain_ij = pair_block_from_g_cand(i, j, &g, &cand, nv, &f_vv, &fo, &fv, eps).unwrap();
+        let plain_ij = pair_block_from_g_cand(i, j, &g, &cand, nv, &fo, &fv, eps).unwrap();
         let gt = g.t().to_owned();
-        let plain_ji = pair_block_from_g_cand(j, i, &gt, &cand, nv, &f_vv, &fo, &fv, eps).unwrap();
+        let plain_ji = pair_block_from_g_cand(j, i, &gt, &cand, nv, &fo, &fv, eps).unwrap();
         let none = pair_blocks_screened(
             i,
             j,
@@ -3868,20 +3813,18 @@ pub(crate) mod tests {
                 .zip(y.j_blk.iter())
                 .all(|(p, q)| p.to_bits() == q.to_bits()));
         }
-        // The pair and its mirror hold one Fock block between them, with the
-        // values of F, and their denominators as energies.
+        // The pair and its mirror hold no Fock block, and their denominators as
+        // energies. The blocks a product copies have the values of F.
         let n = none[0].da.len();
-        assert!(none
-            .iter()
-            .flat_map(|x| [&x.fvv_aa, &x.fvv_bb])
-            .all(|f| Arc::ptr_eq(f, &none[0].fvv_aa)));
         let held: usize = none.iter().map(PairBlock::held_elems).sum();
-        assert_eq!(held, 2 * (n * n + 2 * n) + n * n);
+        assert_eq!(held, 2 * (n * n + 2 * n));
+        let rg = Ragged::from_pairs(none.clone(), f_vv.clone());
         for x in &none {
+            let f = rg.fock_on(&x.da);
             let q = x.denom.divide(&x.j_blk);
             for (r, &a) in x.da.iter().enumerate() {
                 for (c, &b) in x.db.iter().enumerate() {
-                    assert_eq!(x.fvv_aa[(r, c)], f_vv[(a, b)]);
+                    assert_eq!(f[(r, c)], f_vv[(a, b)]);
                     let (lo, hi) = (fo[x.i].min(fo[x.j]), fo[x.i].max(fo[x.j]));
                     let d = fv[a] + fv[b] - lo - hi;
                     assert_eq!(q[(r, c)], x.j_blk[(r, c)] / d);
@@ -3921,7 +3864,7 @@ pub(crate) mod tests {
             grew,
             "test data must exercise the screen (no element added)"
         );
-        let rg = Ragged::from_pairs(some);
+        let rg = Ragged::from_pairs(some, f_vv.clone());
         check_swap_closed(&rg).unwrap();
         // vacuous κ: every element with a nonzero dressed integral is kept
         // (shifted g so that no element is an exact structural zero)
@@ -3955,7 +3898,7 @@ pub(crate) mod tests {
             Some(1.0),
             &NearLevels::default(),
         );
-        let plain0 = pair_block_from_g_cand(i, j, &g, &cand, nv, &f_vv, &fo, &fv, 0.0).unwrap();
+        let plain0 = pair_block_from_g_cand(i, j, &g, &cand, nv, &fo, &fv, 0.0).unwrap();
         assert_eq!(at0[0].pat, plain0.pat);
         // a huge κ silences the dressed term: the union must then be exactly
         // the plain pattern (mutation seen to fail 2026-11-16: a gate of

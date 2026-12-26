@@ -2012,7 +2012,7 @@ pub struct LocalizedProblem {
     /// Fock matrix in the localized active occupieds, `C_loccᵀ F C_locc`, (no, no).
     pub f_oo: Array2<f64>,
     /// Fock matrix in the localized virtuals, `C_vlocᵀ F C_vloc`, (nv, nv).
-    pub f_vv: Array2<f64>,
+    pub f_vv: Arc<Array2<f64>>,
     /// Number of active (non-frozen) occupied orbitals.
     pub no: usize,
     /// Number of localized virtual orbitals.
@@ -2058,7 +2058,7 @@ pub struct LocalizedBasis {
     /// Fock matrix in the localized active occupieds, `C_loccᵀ F C_locc`, (no, no).
     pub f_oo: Array2<f64>,
     /// Fock matrix in the localized virtuals, `C_vlocᵀ F C_vloc`, (nv, nv).
-    pub f_vv: Array2<f64>,
+    pub f_vv: Arc<Array2<f64>>,
     /// Boys centroids of the active localized occupieds, (no, 3) Bohr.
     pub occ_centers: Array2<f64>,
     /// Orbital spreads σᵢ = sqrt(⟨r²⟩ − |⟨r⟩|²), Bohr.
@@ -2091,7 +2091,7 @@ pub struct LocalizedSpaces {
     /// Fock matrix in the localized active occupieds, `C_loccᵀ F C_locc`, (no, no).
     pub f_oo: Array2<f64>,
     /// Fock matrix in the localized virtuals, `C_vlocᵀ F C_vloc`, (nv, nv).
-    pub f_vv: Array2<f64>,
+    pub f_vv: Arc<Array2<f64>>,
     /// Boys centroids of the active localized occupieds, (no, 3) Bohr.
     pub occ_centers: Array2<f64>,
     /// Orbital spreads σᵢ = sqrt(⟨r²⟩ − |⟨r⟩|²), Bohr.
@@ -2232,7 +2232,7 @@ pub(crate) fn localized_spaces_capped(
         c_locc,
         c_vloc,
         f_oo,
-        f_vv,
+        f_vv: Arc::new(f_vv),
         occ_centers,
         occ_spreads,
         virt_centers,
@@ -3043,8 +3043,8 @@ fn pair_blocks_of(
         let e_occ = (c.fo[i], c.fo[j]);
         let dressed =
             crate::ragged::fock_dressed_rect((&g_cf, &g_fc), cand, c.f_vv, e_occ, c.fv, kappa);
-        let fock = (c.f_vv, c.fo, c.fv);
-        return pair_blocks_gated((i, j), &g, &g, Some(&dressed), cand, fock, (c.cut, c.near));
+        let (e, cut) = ((c.fo, c.fv), (c.cut, c.near));
+        return pair_blocks_gated((i, j), &g, &g, Some(&dressed), cand, e, cut);
     }
     let g = gram.on_candidates(cand, sc);
     pair_blocks_screened(
@@ -3207,7 +3207,7 @@ pub fn assemble_ragged_direct_aux(
 /// whitening, with every pair a candidate.
 pub fn assemble_ragged_on_factor(
     b: ArrayView2<'_, f64>,
-    (f_oo, f_vv): (&Array2<f64>, &Array2<f64>),
+    (f_oo, f_vv): (&Array2<f64>, &Arc<Array2<f64>>),
     eps: f64,
 ) -> Result<Ragged, FerricError> {
     let ov = f_oo.nrows() * f_vv.nrows();
@@ -3241,7 +3241,7 @@ fn row_max(x: &[f64], nv: usize) -> Vec<f64> {
 /// largest number of aux functions used per pair)`.
 fn assemble_pairs(
     source: (Option<ArrayView2<'_, f64>>, Option<&DomainFit<'_>>),
-    (f_oo, f_vv, near): (&Array2<f64>, &Array2<f64>, &NearLevels),
+    (f_oo, f_vv, near): (&Array2<f64>, &Arc<Array2<f64>>, &NearLevels),
     keep_pair: Option<&[bool]>,
     (cut, scale): (Cutoff, f64),
     aux_tail_frac: Option<f64>,
@@ -3404,7 +3404,8 @@ fn assemble_pairs(
         aux_sizes.iter().sum::<usize>() as f64 / aux_sizes.len() as f64
     };
     let aux_dom_max = aux_sizes.iter().copied().max().unwrap_or(0);
-    Ok((Ragged::from_pairs(pairs), aux_dom_mean, aux_dom_max))
+    let rg = Ragged::from_pairs(pairs, Arc::clone(f_vv));
+    Ok((rg, aux_dom_mean, aux_dom_max))
 }
 
 /// The Hylleraas mask certificate of the in-core solve when

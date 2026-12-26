@@ -611,8 +611,6 @@ fn shared(rg: &Ragged, ctx: ParallelContext, owner: impl Fn(usize) -> usize) -> 
     let mine = |i: usize, j: usize| owner(i + j) == ctx.rank;
     let owned: Vec<bool> = rg.pairs.iter().map(|pb| mine(pb.i, pb.j)).collect();
     for (pb, _) in rg.pairs.iter_mut().zip(&owned).filter(|(_, &own)| !own) {
-        pb.fvv_aa = std::sync::Arc::new(ndarray::Array2::zeros((0, 0)));
-        pb.fvv_bb = pb.fvv_aa.clone();
         pb.j_blk = ndarray::Array2::zeros((0, 0));
     }
     rg.share = Some(RaggedShare { ctx, owned });

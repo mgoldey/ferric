@@ -139,15 +139,11 @@ pub struct LocalAdmission {
 /// Bytes of the full ε = 0 ragged pair space for `no` occupied and `nv`
 /// virtual orbitals: every ordered pair `(i, j)` holds the whole virtual
 /// space (its integral block in f64, the pattern in bytes, four `nv`-long
-/// index vectors and the two energy vectors of its denominators), every
-/// unique pair one virtual Fock block.
+/// index vectors and the two energy vectors of its denominators).
 pub fn exact_ragged_bytes(no: usize, nv: usize) -> usize {
     let pairs = no.saturating_mul(no);
     let nv2 = nv.saturating_mul(nv);
-    let unique = no.saturating_mul(no + 1) / 2;
-    pairs
-        .saturating_mul(nv2.saturating_mul(8 + 1).saturating_add(6 * 8 * nv))
-        .saturating_add(unique.saturating_mul(nv2).saturating_mul(8))
+    pairs.saturating_mul(nv2.saturating_mul(8 + 1).saturating_add(6 * 8 * nv))
 }
 
 /// The plan of `model`'s smallest tier on `s`, against `budget_bytes`: the
