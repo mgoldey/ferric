@@ -51,6 +51,7 @@ use ndarray::{s, Array2, Array4};
 
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
+use ferric_core::memory::pool::Reservation;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -67,9 +68,9 @@ use crate::lmp2_direct::{assemble_ragged_direct_local_screened, DirectConfig, Di
 use crate::local_memory::local_storage_policy;
 use crate::pair_product::{ordered_product, panel_bytes, worker_bytes};
 use crate::ragged::{
-    apply_pattern, fock_dressed, kept_fraction, larger, occupied_couplings, occupied_gate,
-    occupied_kappa, ring_product, ring_product_planned, ring_worker_bytes, smooth_weights,
-    PairBlock, PairRef, Ragged, RingPlan, RING_TRIPLE_BYTES,
+    fock_dressed, kept_fraction, larger, occupied_couplings, occupied_gate, occupied_kappa,
+    ring_product, ring_product_planned, ring_worker_bytes, smooth_weights, PairBlock, PairRef,
+    Ragged, RingPlan, RING_TRIPLE_BYTES,
 };
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ferric_mo::metric::metric_inverse_sqrt;
@@ -807,7 +808,7 @@ enum RingFactor {
     /// Its panels, gathered once.
     Planned {
         plan: RingPlan,
-        _charge: Option<ferric_core::memory::pool::Reservation>,
+        _charge: Option<Reservation>,
     },
     /// Itself: the panels are gathered in every product.
     Gathered(Vec<Array2<f64>>),
@@ -965,7 +966,7 @@ fn blocks_in_order(rg: &Ragged) -> impl Iterator<Item = &PairBlock> {
 /// Zero the elements of `x`, one block per ordered pair, off the pattern.
 fn project(rg: &Ragged, x: &mut [Array2<f64>]) {
     for (x, pb) in x.iter_mut().zip(blocks_in_order(rg)) {
-        apply_pattern(x, &pb.pat, pb.db.len());
+        pb.project(x);
     }
 }
 
@@ -993,6 +994,66 @@ struct RiccatiSolve {
     diis_tier: Option<Tier>,
 }
 
+/// The memory a [`riccati_masked_solve`] holds while it runs.
+struct RiccatiRoom {
+    /// Where the DIIS history goes; `None` without DIIS.
+    diis_tier: Option<Tier>,
+    /// Whether the least charge has the ring plan in it, not `B` with its weights.
+    plan_in_least: bool,
+    _solve: Reservation,
+    /// The history that went over the budget.
+    _history: Option<Reservation>,
+}
+
+/// HARD charge for the least the solve allocates, before the first of it
+/// exists: the working sets, DIIS history, level shifts and, unless the ring
+/// plan is smaller, B with its weights. A larger plan, at ε = 0 `no` times B,
+/// is charged where it is built and left out if it does not fit. The DIIS
+/// history goes to scratch disk where memory does not hold it. If the disk
+/// does not either, the solve goes on over the budget, with a warning and an
+/// entry in the record. Inert without an installed pool or a budget of the
+/// caller's.
+fn charge_riccati(rg: &Ragged, cfg: &AmplitudeDrpaConfig) -> Result<RiccatiRoom, FerricError> {
+    let size = RiccatiSize::of(rg);
+    let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
+    let beside = |b: usize| b.saturating_sub(rg.heap_bytes()).min(free);
+    let budget = cfg.eri3_budget_bytes.map_or(free, beside);
+    let (diis_tier, over) = size.place_history(cfg.diis, budget)?;
+    let history = size.history(cfg.diis, diis_tier.unwrap_or(Tier::Memory));
+    let solve = ferric_mo::ov_store::charge_mo_side(
+        &format!(
+            "dRPA Riccati solve ({} pairs, {} amplitudes; working sets, DIIS history)",
+            size.blocks, size.elems
+        ),
+        size.least().saturating_add(if over { 0 } else { history }),
+    )
+    .map_err(|e| match local_storage_policy() {
+        Ok(StoragePolicy::Memory) if history > 0 => FerricError::MemoryExhausted(format!(
+            "{e}\n[memory] storage = \"memory\" keeps the DIIS history ({:.3} GB) in memory; \
+             with storage = \"auto\" it goes to scratch disk and the solve needs {:.3} GB",
+            history as f64 / 1e9,
+            (size.least() + size.history(cfg.diis, Tier::Disk)) as f64 / 1e9
+        )),
+        _ => e,
+    })?;
+    let history = over.then(|| {
+        let label = format!(
+            "local dRPA with its {DIIS_LABEL} in memory, because {} has no room for its {:.3} GB,",
+            scratch::scratch_dir().display(),
+            history as f64 / 1e9
+        );
+        let need = size.least().saturating_add(history);
+        ferric_core::memory::choices::go_on_over_budget(&label, need, budget);
+        ferric_core::memory::pool::count_global(DIIS_LABEL, history)
+    });
+    Ok(RiccatiRoom {
+        diis_tier,
+        plan_in_least: size.planned() < size.gathered(),
+        _solve: solve,
+        _history: history,
+    })
+}
+
 /// Masked Riccati fixed-point solve on an already-assembled ragged
 /// B = 2(ia|jb): the solver shared by the global-B path
 /// ([`amplitude_drpa_from_basis`]) and the integral-direct path
@@ -1013,47 +1074,7 @@ fn riccati_masked_solve(
     ring_terms: bool,
 ) -> Result<RiccatiSolve, FerricError> {
     crate::pair_product::check_fock(rg, f_oo)?;
-    // HARD charge for the least this solve allocates, before the first of it
-    // exists: the working sets, DIIS history, level shifts and, unless the ring
-    // plan is smaller, B with its weights. A larger plan, at ε = 0 `no` times B,
-    // is charged where it is built and left out if it does not fit. The DIIS
-    // history goes to scratch disk where memory does not hold it. If the disk
-    // does not either, the solve goes on over the budget, with a warning and an
-    // entry in the record. Inert without an installed pool or a budget of the
-    // caller's.
-    let size = RiccatiSize::of(rg);
-    let plan_in_least = size.planned() < size.gathered();
-    let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
-    let beside = |b: usize| b.saturating_sub(rg.heap_bytes()).min(free);
-    let budget = cfg.eri3_budget_bytes.map_or(free, beside);
-    let (diis_tier, over) = size.place_history(cfg.diis, budget)?;
-    let history = size.history(cfg.diis, diis_tier.unwrap_or(Tier::Memory));
-    let _solve_charge = ferric_mo::ov_store::charge_mo_side(
-        &format!(
-            "dRPA Riccati solve ({} pairs, {} amplitudes; working sets, DIIS history)",
-            size.blocks, size.elems
-        ),
-        size.least().saturating_add(if over { 0 } else { history }),
-    )
-    .map_err(|e| match local_storage_policy() {
-        Ok(StoragePolicy::Memory) if history > 0 => FerricError::MemoryExhausted(format!(
-            "{e}\n[memory] storage = \"memory\" keeps the DIIS history ({:.3} GB) in memory; \
-             with storage = \"auto\" it goes to scratch disk and the solve needs {:.3} GB",
-            history as f64 / 1e9,
-            (size.least() + size.history(cfg.diis, Tier::Disk)) as f64 / 1e9
-        )),
-        _ => e,
-    })?;
-    let _history_charge = over.then(|| {
-        let label = format!(
-            "local dRPA with its {DIIS_LABEL} in memory, because {} has no room for its {:.3} GB,",
-            scratch::scratch_dir().display(),
-            history as f64 / 1e9
-        );
-        let need = size.least().saturating_add(history);
-        ferric_core::memory::choices::go_on_over_budget(&label, need, budget);
-        ferric_core::memory::pool::count_global(DIIS_LABEL, history)
-    });
+    let room = charge_riccati(rg, cfg)?;
     // The vectors hold one block per ordered pair: T is not symmetric at ε > 0.
     // B is, so it stays in the stored blocks and is read in either order.
     let pairs = rg.ordered();
@@ -1072,7 +1093,7 @@ fn riccati_masked_solve(
     let smooth = cfg.assembly_config().cutoff().is_smooth() || rg.shift_bytes() > 0;
     let b_ring = ring_terms.then(|| {
         let factor = ring_factor(rg, rg.ordered_blocks(|pb| &pb.j_blk), smooth);
-        RingFactor::new(rg, factor, plan_in_least)
+        RingFactor::new(rg, factor, room.plan_in_least)
     });
 
     // damped fixed point T <- T - R(T)/D on the pattern, all ragged
@@ -1099,7 +1120,7 @@ fn riccati_masked_solve(
     let fp_rtol_eff = effective_fp_rtol(cfg);
     let mut diis = cfg
         .diis
-        .map(|s| Diis::with_tier(s, diis_tier.unwrap_or(Tier::Memory)));
+        .map(|s| Diis::with_tier(s, room.diis_tier.unwrap_or(Tier::Memory)));
     while it < cfg.fp_max_iter && !converged {
         it += 1;
         let res = residual(rg, &fock_product, &b_ring, &t, smooth, &mut flops);
@@ -1152,9 +1173,19 @@ fn riccati_masked_solve(
             )));
         }
     }
-    // E = 1/2 Σ B ∘ T on the pattern
+    Ok(RiccatiSolve {
+        e_corr: masked_energy(rg, &pairs, &t),
+        iterations: it,
+        relres,
+        flops,
+        diis_tier: room.diis_tier,
+    })
+}
+
+/// `E = ½ Σ B ∘ T` on the pattern, `t` with one block per ordered pair of `pairs`.
+fn masked_energy(rg: &Ragged, pairs: &[PairRef], t: &[Array2<f64>]) -> f64 {
     let mut e_corr = 0.0;
-    for (of, t) in pairs.iter().zip(&t) {
+    for (of, t) in pairs.iter().zip(t) {
         let pat = rg.pairs[of.p].pat.iter();
         for ((&on, b), t) in pat.zip(of.of_pairs(rg)).zip(t) {
             if on {
@@ -1162,13 +1193,7 @@ fn riccati_masked_solve(
             }
         }
     }
-    Ok(RiccatiSolve {
-        e_corr,
-        iterations: it,
-        relres,
-        flops,
-        diis_tier,
-    })
+    e_corr
 }
 
 /// Integral-direct amplitude-threshold dRPA — the direct-path sibling of

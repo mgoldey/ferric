@@ -62,12 +62,12 @@ zeros included (it tests `cfg.eps == 0.0 || x.abs() > cfg.eps`), so $P_{\mathcal
 does nothing and (@eq:rpa-drpa-local-mask) is the unmasked iteration of (@eq:drpa-three-ways-2).
 
 The energy sum of the code runs over the pattern only. From
-`ferric-mp2/src/drpa_amplitude.rs::riccati_masked_solve`, unchanged:
+`ferric-mp2/src/drpa_amplitude.rs::masked_energy`, unchanged:
 
-<!-- excerpt: ferric-mp2/src/drpa_amplitude.rs::riccati_masked_solve -->
+<!-- excerpt: ferric-mp2/src/drpa_amplitude.rs::masked_energy -->
 ```rust
 let mut e_corr = 0.0;
-for (of, t) in pairs.iter().zip(&t) {
+for (of, t) in pairs.iter().zip(t) {
     let pat = rg.pairs[of.p].pat.iter();
     for ((&on, b), t) in pat.zip(of.of_pairs(rg)).zip(t) {
         if on {
