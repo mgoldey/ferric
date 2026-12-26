@@ -922,9 +922,14 @@ fn riccati_masked_solve(
     let mut converged = bnorm == 0.0;
     let mut flops = 0u64;
     // Halved while T is mirror symmetric to the last bit: in every iteration of
-    // the ring-free solve, whose residual is a sum of symmetric terms. The ring
-    // terms BT and TB + TBT are mirrors of one another made by different GEMMs,
-    // so from the third iteration on T is symmetric to rounding only.
+    // the ring-free solve, whose residual is a sum of symmetric terms, and in
+    // the first iterations with ring terms. After those T is not symmetric. At
+    // ε = 0 it is symmetric to rounding, since BT and TB are made by different
+    // GEMMs. At ε > 0 it is off by an amount of the order of the truncation:
+    // the intermediate B + BT is masked and weighted before T multiplies it
+    // from the left, and nothing masks TB the same way. So the test on T must
+    // stay a test of bits. A tolerance, or a T made symmetric, would change the
+    // energy.
     let half = MirrorPairs::of(rg, f_oo, &[]);
     let _half_charge = ferric_core::memory::pool::count_global(
         "dRPA mirror pairs",
