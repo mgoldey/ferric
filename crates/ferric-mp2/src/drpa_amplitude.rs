@@ -646,11 +646,20 @@ pub fn riccati_solve_bytes(rg: &Ragged, diis: Option<usize>) -> usize {
         .saturating_add(RingPlan::bytes_for(rg))
 }
 
-/// [`riccati_solve_bytes`] without the plan: the ring products then gather the
-/// panels of their constant factor in every iteration, from one more ragged set.
-/// The energy has the same bits.
+/// The least the solve charges and is refused over: the smaller of
+/// [`riccati_solve_bytes`] and the solve without a ring plan, whose ring
+/// products gather the panels of their constant factor in every iteration from
+/// one more ragged set. The energy has the same bits. The second counts the
+/// level shifts of a smooth cutoff ([`Ragged::shift_bytes`]), so a smooth run is
+/// refused no earlier than a sharp one with its plan.
 pub fn riccati_least_bytes(rg: &Ragged, diis: Option<usize>) -> usize {
+    riccati_solve_bytes(rg, diis).min(riccati_gathered_bytes(rg, diis))
+}
+
+/// The solve without a ring plan, with the level shifts.
+fn riccati_gathered_bytes(rg: &Ragged, diis: Option<usize>) -> usize {
     riccati_copies_bytes(rg, RICCATI_WORK_COPIES + diis_copies(diis) + 1)
+        .saturating_add(rg.shift_bytes())
 }
 
 fn riccati_copies_bytes(rg: &Ragged, copies: usize) -> usize {
@@ -663,20 +672,27 @@ enum RingFactor {
     /// Its panels, gathered once.
     Planned {
         plan: RingPlan,
-        _charge: ferric_core::memory::pool::Reservation,
+        _charge: Option<ferric_core::memory::pool::Reservation>,
     },
     /// Itself: the panels are gathered in every product.
     Gathered(Vec<Array2<f64>>),
 }
 
 impl RingFactor {
-    /// Planned if the pool holds the plan beside what the solve has charged.
-    fn new(rg: &Ragged, x: Vec<Array2<f64>>) -> Self {
+    /// Planned if the solve's own charge holds the plan (`charged`), or the
+    /// pool does beside that charge.
+    fn new(rg: &Ragged, x: Vec<Array2<f64>>, charged: bool) -> Self {
+        if charged {
+            return Self::Planned {
+                plan: RingPlan::new(rg, &x),
+                _charge: None,
+            };
+        }
         let bytes = RingPlan::bytes_for(rg);
         match ferric_core::memory::pool::try_reserve_global("dRPA ring-product plan", bytes) {
             Some(charge) => Self::Planned {
                 plan: RingPlan::new(rg, &x),
-                _charge: charge,
+                _charge: Some(charge),
             },
             None => {
                 eprintln!(
@@ -708,7 +724,7 @@ impl RingFactor {
 /// `naux·no·nv` (a factor `no·nv/naux` smaller than one ragged set) and are
 /// charged by their own path. The early check of a local run
 /// ([`LocalDrpaMemory`] in [`crate::local_memory::local_memory_check`])
-/// charges its two halves beside those tensors.
+/// charges the least of the solve ([`exact_riccati_least_bytes`]) instead.
 pub fn exact_drpa_peak_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize {
     crate::local_memory::exact_ragged_bytes(no, nv)
         .saturating_add(exact_riccati_work_bytes(no, nv, diis))
@@ -733,11 +749,19 @@ pub fn exact_riccati_work_bytes(no: usize, nv: usize, diis: Option<usize>) -> us
     work.saturating_add(plan)
 }
 
+/// The closed form of [`riccati_least_bytes`] at ε = 0, where no level shift
+/// exists: [`exact_riccati_work_bytes`], or the working sets and one more
+/// ragged set in place of the ring plan.
+pub fn exact_riccati_least_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize {
+    let set = no.saturating_mul(nv).saturating_pow(2).saturating_mul(8);
+    let gathered = set.saturating_mul(RICCATI_WORK_COPIES + diis_copies(diis) + 1);
+    exact_riccati_work_bytes(no, nv, diis).min(gathered)
+}
+
 /// The local dRPA's part of the early memory check
 /// ([`crate::local_memory::local_memory_check`]): on the global RI factor; at
-/// ε = 0 the Riccati solve's working sets, DIIS history and ring plan
-/// ([`exact_riccati_work_bytes`]) beside the full pair space the shared
-/// check charges. At ε > 0 they scale with the pattern and are charged by
+/// ε = 0 the least the Riccati solve needs ([`exact_riccati_least_bytes`]:
+/// without its ring plan) beside the full pair space the shared check charges. At ε > 0 they scale with the pattern and are charged by
 /// the solve itself, so the smallest tier adds nothing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LocalDrpaMemory {
@@ -761,8 +785,8 @@ impl crate::local_memory::LocalMemoryModel for LocalDrpaMemory {
             return "eps-pattern Riccati solve (charged by the solve)".into();
         }
         plan.reserve_sized(
-            "exact Riccati working sets, DIIS history and ring plan",
-            exact_riccati_work_bytes(s.no, s.nv, self.diis),
+            "exact Riccati working sets and DIIS history",
+            exact_riccati_least_bytes(s.no, s.nv, self.diis),
             1,
             ferric_core::memory::plan::Lifetime::Transient,
             1,
@@ -843,17 +867,26 @@ fn riccati_masked_solve(
     ring_terms: bool,
 ) -> Result<(f64, usize, f64, u64), FerricError> {
     // HARD charge for the least this solve allocates, before the first of it
-    // exists: the working sets, DIIS history and B with its weights. The ring
-    // plan, at ε = 0 `no` times B, is charged where it is built and left out if
-    // it does not fit. Inert without an installed pool.
+    // exists: the working sets, DIIS history and, unless the ring plan is
+    // smaller, B with its weights and the level shifts. A larger plan, at ε = 0
+    // `no` times B, is charged where it is built and left out if it does not
+    // fit. Inert without an installed pool.
+    let least = riccati_least_bytes(rg, cfg.diis);
+    let plan_in_least = least < riccati_gathered_bytes(rg, cfg.diis);
     let _solve_charge = ferric_mo::ov_store::charge_mo_side(
         &format!(
             "dRPA Riccati solve ({} pairs, {} amplitudes; working sets, DIIS history)",
             rg.pairs.len(),
             rg.pairs.iter().map(|pb| pb.j_blk.len()).sum::<usize>()
         ),
-        riccati_least_bytes(rg, cfg.diis),
+        least,
     )?;
+    // With the plan the least is what a sharp mask needs: the shifts beside it
+    // are counted and refuse nothing.
+    let _shift_charge = ferric_core::memory::pool::count_global(
+        "dRPA level shifts",
+        if plan_in_least { rg.shift_bytes() } else { 0 },
+    );
     let b_blocks: Vec<Array2<f64>> = rg.pairs.iter().map(|pb| pb.j_blk.clone()).collect();
     let bnorm = b_blocks
         .iter()
@@ -867,7 +900,10 @@ fn riccati_masked_solve(
     // instead of every iteration (see RingPlan's doc for the measured
     // breakdown this amortizes).
     let smooth = cfg.assembly_config().cutoff().is_smooth();
-    let b_ring = ring_terms.then(|| RingFactor::new(rg, ring_factor(rg, b_blocks.clone(), smooth)));
+    let b_ring = ring_terms.then(|| {
+        let factor = ring_factor(rg, b_blocks.clone(), smooth);
+        RingFactor::new(rg, factor, plan_in_least)
+    });
 
     // damped fixed point T <- T - R(T)/D on the pattern, all ragged
     let shapes: Vec<(usize, usize)> = rg

@@ -379,8 +379,10 @@ impl Ragged {
 impl Ragged {
     /// Bytes of the level shifts of a smooth cutoff: 16 per element in the
     /// switch, once per pair and its mirror. The solve counts them where it
-    /// picks a tier. No refusal reads them, so a run that fits with a sharp
-    /// mask is not refused with a smooth one.
+    /// picks a tier. No refusal of the pair solve reads them, and that of dRPA
+    /// never asks for more than a sharp mask needs
+    /// ([`crate::drpa_amplitude::riccati_least_bytes`]), so a run that fits
+    /// with a sharp mask is not refused with a smooth one.
     pub fn shift_bytes(&self) -> usize {
         self.pairs.iter().map(PairBlock::shift_bytes).sum()
     }

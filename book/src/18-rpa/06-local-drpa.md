@@ -190,9 +190,9 @@ Before step 1's localization (and, from the CLI and `run_drpa`, before the
 SCF) the run takes the early memory check of every local method
 (section @sec:amplitude-lmp2-reproducibility-memory). At $\varepsilon = 0$,
 the smallest $\varepsilon$ of a sweep, it charges the full pair space and the
-Riccati working sets, DIIS history and ring-product plan
-(`exact_riccati_work_bytes`), which is how an exact solve that cannot fit
-is refused before any integral; at $\varepsilon > 0$ those scale with the
+Riccati working sets and DIIS history (`exact_riccati_least_bytes`), without the
+ring-product plan, which the solve leaves out when it does not fit. That
+is how an exact solve that cannot fit is refused before any integral; at $\varepsilon > 0$ those scale with the
 pattern and the solve charges them itself (`LocalDrpaMemory`).
 
 With DIIS on, the solver checks the residual a second time on the

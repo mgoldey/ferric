@@ -13,6 +13,9 @@
 //! 2. The solve's HARD pool charge is real: a pool smaller than the solve's
 //!    own allocation refuses with this solve's label, and an ample pool
 //!    admits and returns to a zero ledger.
+//! 3. The least charge counts the level shifts of a smooth cutoff, is never above
+//!    that of the solve with its ring plan, and is what the early check of an
+//!    exact run asks for.
 //!
 //! Artifact hypothesis, stated before measuring: if the charge were not
 //! wired (or charged some other plane), the tight pool below — sized from
@@ -25,8 +28,8 @@ use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::drpa_amplitude::{
-    amplitude_drpa, exact_drpa_peak_bytes, ragged_bytes, riccati_least_bytes, riccati_solve_bytes,
-    AmplitudeDrpaConfig,
+    amplitude_drpa, exact_drpa_peak_bytes, exact_riccati_least_bytes, exact_riccati_work_bytes,
+    ragged_bytes, riccati_least_bytes, riccati_solve_bytes, AmplitudeDrpaConfig, LocalDrpaMemory,
 };
 use ferric_mp2::lmp2_amplitude::{
     assemble_basis, assemble_ragged_direct, build_vvhv, AmplitudeLmp2Config,
@@ -44,14 +47,18 @@ struct Setup {
 }
 
 fn water_631g() -> Setup {
+    system("water.xyz", "6-31g", "cc-pvdz-ri")
+}
+
+fn system(xyz: &str, obs: &str, aux: &str) -> Setup {
     let mol = Molecule::load_xyz(&format!(
-        "{}/../../testdata/molecules/water.xyz",
+        "{}/../../testdata/molecules/{xyz}",
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap();
-    let obs_bs = basis::bundled("6-31g").unwrap();
+    let obs_bs = basis::bundled(obs).unwrap();
     let obs = PreparedBasis::new(&mol, &obs_bs).unwrap();
-    let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled(aux).unwrap()).unwrap();
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     let rhf = solve_rhf(
@@ -128,6 +135,10 @@ fn exact_closed_form_equals_the_counted_assembly_and_solve() {
             assert_eq!(
                 counted, closed,
                 "fc={frozen_core} diis={diis:?}: counted {counted} vs closed form {closed}"
+            );
+            assert_eq!(
+                riccati_least_bytes(&rg, diis),
+                exact_riccati_least_bytes(no, nv, diis)
             );
         }
         let (rg_loose, _, _) = ragged_at(&su, 1e-2, frozen_core);
@@ -211,4 +222,119 @@ fn the_riccati_solve_charges_the_pool() {
         msg.contains("dRPA Riccati solve"),
         "refusal must name the solve's plane: {msg}"
     );
+}
+
+/// The bytes of one amplitude set.
+fn set_bytes(rg: &ferric_mp2::ragged::Ragged) -> usize {
+    8 * rg.pairs.iter().map(|pb| pb.j_blk.len()).sum::<usize>()
+}
+
+/// With a smooth cutoff the least charge holds the level shifts. It is never
+/// above the solve with its ring plan, which is what the sharp solve charged
+/// when the plan was not optional: in H2, with one pair, the plan is as large
+/// as one amplitude set, and the shifts would lift the charge above it.
+#[test]
+fn the_least_charge_counts_the_shifts_and_never_exceeds_the_planned_solve() {
+    use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
+    use ferric_mp2::lmp2_amplitude::assemble_ragged_direct_aux;
+    let smooth = |su: &Setup, eps: f64| {
+        let vvhv = build_vvhv(&su.mol, &su.obs, &su.obs_bs, &su.rhf).unwrap();
+        let (op, cfg) = (Operator::coulomb(), AmplitudeLmp2Config::default());
+        let lb = assemble_basis(&su.mol, &su.obs, &su.dfbs, op, &su.rhf, &cfg, &vvhv).unwrap();
+        let cut = Cutoff {
+            eps,
+            ratio: SWITCH_RATIO_DEFAULT,
+        };
+        assemble_ragged_direct_aux(&su.mol, &su.dfbs, op, &lb, cut, 2.0, None, None, None, None)
+            .unwrap()
+            .0
+    };
+    let water = smooth(&water_631g(), 1e-3);
+    assert!(water.shift_bytes() > 0);
+    // 7 working sets and B with its weights
+    let gathered = 8 * set_bytes(&water) + water.shift_bytes();
+    assert_eq!(riccati_least_bytes(&water, None), gathered);
+    assert!(gathered < riccati_solve_bytes(&water, None));
+
+    let h2 = system("h2.xyz", "cc-pvtz", "cc-pvtz-rifit");
+    let capped = [1e-2, 3e-3, 1e-3, 3e-4, 1e-4].map(|eps| {
+        let rg = smooth(&h2, eps);
+        let gathered = 8 * set_bytes(&rg) + rg.shift_bytes();
+        let planned = riccati_solve_bytes(&rg, None);
+        assert_eq!(riccati_least_bytes(&rg, None), gathered.min(planned));
+        eprintln!("H2 eps {eps:.0e}: gathered {gathered}, planned {planned}");
+        gathered > planned
+    });
+    assert!(capped.contains(&true), "no case reaches the cap");
+    // such a solve runs, and counts all it holds back in
+    let cfg = AmplitudeDrpaConfig {
+        eps: 1e-2,
+        ..Default::default()
+    };
+    let run = || {
+        amplitude_drpa(
+            &h2.mol,
+            &h2.obs,
+            &h2.obs_bs,
+            &h2.dfbs,
+            Operator::coulomb(),
+            &h2.rhf,
+            &cfg,
+        )
+        .unwrap()
+        .e_corr
+    };
+    let _g = pool_lock();
+    clear_global();
+    let free = run();
+    install_global(MemoryPool::with_capacity_bytes(1 << 30));
+    let pooled = run();
+    assert_eq!(global().unwrap().outstanding_bytes(), 0);
+    clear_global();
+    assert_eq!(free.to_bits(), pooled.to_bits());
+}
+
+/// The early check of an exact run (eps = 0) asks for what the solve can do
+/// without its ring plan: a budget too small for the plan is accepted, and the
+/// run gives the same bits.
+#[test]
+fn an_exact_run_below_the_ring_plan_is_accepted() {
+    use ferric_mp2::local_memory::{local_memory_check, LocalShapes};
+    let su = water_631g();
+    let eps0 = |budget: Option<usize>| AmplitudeDrpaConfig {
+        eps: 0.0,
+        eri3_budget_bytes: budget,
+        ..Default::default()
+    };
+    let run = |budget: Option<usize>| {
+        amplitude_drpa(
+            &su.mol,
+            &su.obs,
+            &su.obs_bs,
+            &su.dfbs,
+            Operator::coulomb(),
+            &su.rhf,
+            &eps0(budget),
+        )
+    };
+    let shapes = LocalShapes::of_reference(&su.mol, &su.rhf, su.dfbs.nbasis(), 0).unwrap();
+    let model = LocalDrpaMemory {
+        eps: 0.0,
+        diis: None,
+    };
+    let need = local_memory_check("test", &model, &shapes, None)
+        .unwrap()
+        .need_bytes;
+    let plan_saved = exact_riccati_work_bytes(shapes.no, shapes.nv, None)
+        - exact_riccati_least_bytes(shapes.no, shapes.nv, None);
+    assert!(plan_saved > need / 10, "vacuous: {plan_saved} of {need}");
+    let _g = pool_lock();
+    clear_global();
+    let reference = run(None).unwrap().e_corr;
+    install_global(MemoryPool::with_capacity_bytes(need));
+    let tight = run(Some(need));
+    clear_global();
+    assert_eq!(tight.unwrap().e_corr.to_bits(), reference.to_bits());
+    let refused = run(Some(need - 1)).unwrap_err().to_string();
+    assert!(refused.contains("no tier fits"), "{refused}");
 }
