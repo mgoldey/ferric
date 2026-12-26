@@ -4349,6 +4349,7 @@ fn run_rs_mp2_rpa(
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         formulation,
         rings: cfg.mp2.rs_rings(),
+        lr_aux_threshold: cfg.mp2.lr_aux_threshold,
         // [rpa] n_quad, quadrature, u0 and trunc_thresh.
         drpa: cfg
             .rpa
@@ -4475,6 +4476,7 @@ fn print_rs_mp2_rpa_block(
         ferric_rpa::rs_mp2_rpa::Attenuator::Erf => ("erfc", "erf"),
         ferric_rpa::rs_mp2_rpa::Attenuator::Terf => ("terfc", "terf"),
     };
+    print_long_range_ri(r);
     println!("  E(MP2, Coulomb)      = {:>16.10} Hartree", r.e_mp2_full);
     println!(
         "  {:<20} = {:>16.10} Hartree",
@@ -4523,10 +4525,10 @@ fn print_rs_mp2_rpa_block(
         );
     }
     println!("  Total energy         = {:>16.10} Hartree", r.total_energy);
-    let mut cert = ferric_rpa::certificate::rs_mp2_rpa_certificate(scf_cert, aux_name, rs_cfg);
-    if let Some(eps) = r.local_eps {
-        cert = ferric_rpa::certificate::with_rs_mp2_rpa_local(cert, eps);
-    }
+    let cert = ferric_rpa::certificate::with_rs_mp2_rpa_result(
+        ferric_rpa::certificate::rs_mp2_rpa_certificate(scf_cert, aux_name, rs_cfg),
+        r,
+    );
     let cert = print_certificate(&cert);
     print_range_terms(r, [lr_name, sr_name]);
     if let Some(rl) = ferric_scf::runlog::log() {
@@ -4545,6 +4547,7 @@ fn print_rs_mp2_rpa_block(
             "scf_converged": result.converged,
             "certificate": cert,
         });
+        add_long_range_ri_json(&mut detail, r);
         if scan {
             detail["omega_ang_inv"] = serde_json::json!(omega_ang_inv);
             if rs_cfg.attenuator == ferric_rpa::rs_mp2_rpa::Attenuator::Terf {
@@ -4558,6 +4561,23 @@ fn print_rs_mp2_rpa_block(
         }
         rl.result("rs-mp2-rpa", r.total_energy, detail);
     }
+}
+
+/// The smaller fitting set of the long-range numbers, if the run had one.
+fn print_long_range_ri(r: &ferric_rpa::RsMp2RpaResult) {
+    if let Some(aux) = &r.lr_aux {
+        println!("  long-range fitting set: {aux}");
+    }
+}
+
+/// [`print_long_range_ri`] for the run-log entry of `r`.
+fn add_long_range_ri_json(detail: &mut serde_json::Value, r: &ferric_rpa::RsMp2RpaResult) {
+    let Some(aux) = &r.lr_aux else { return };
+    detail["long_range_ri"] = serde_json::json!({
+        "lr_aux_threshold": aux.threshold,
+        "functions": aux.functions,
+        "functions_full": aux.functions_full,
+    });
 }
 
 /// One range's terms as run-log JSON (`null` for a ring that was not run).
@@ -4853,6 +4873,7 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
         r0: r0_ang * ferric_core::units::ANGSTROM_TO_BOHR,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         rings: cfg.mp2.rs_rings(),
+        lr_aux_threshold: cfg.mp2.lr_aux_threshold,
         drpa: cfg
             .rpa
             .rs_mp2_rpa_drpa(ctx.budget_bytes)

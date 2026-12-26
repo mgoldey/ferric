@@ -1,0 +1,16 @@
+# MP2 plus long-range dRPA, with the long-range numbers in the shells that the long range needs.
+# Measured: E(approximate) - E(exact) = -1.1e-06 Hartree.
+[molecule]
+xyz = "testdata/molecules/alkane_4.xyz"
+
+[basis]
+name = "def2-svp"
+
+[method]
+kind = "rs-mp2-rpa"
+
+[mp2]
+auxbasis = "def2-svp-rifit"
+frozen_core = "auto"
+omega = 0.673
+lr_aux_threshold = 1e-2

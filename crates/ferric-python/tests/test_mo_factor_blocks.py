@@ -81,6 +81,34 @@ def test_metric_factor_signed_terf(sys):
         _ = terf.matrix
 
 
+@pytest.mark.needs_terf
+def test_terf_through_the_erf_metric(sys):
+    ints, full, _, _, cl, cr = sys
+    mol = ferric.Molecule.from_xyz_string(WATER)
+    r0 = 1.4
+    aux = ferric.BasisSet.long_range_aux(full, mol, 1e-2, "terf", r0=r0)
+    op = dict(operator="erf", omega=1 / (2**0.5 * r0))
+    pos, neg = ferric.MetricFactor.through_erf(ints, aux, r0=r0)
+    orbital = ferric.BasisSet.bundled("sto-3g")
+    terfc = ferric.compute_metric_2c(mol, orbital, aux, "terfc", r0=r0)
+    terf = ints.eri2(aux) - np.asarray(terfc)
+    v = ints.eri2(aux, **op)
+    np.testing.assert_allclose(v @ (pos.T @ pos - neg.T @ neg) @ v, terf, atol=1e-9)
+    assert len(pos) + len(neg) == len(v) and len(neg) > 1
+    # Through the shared transform, the fitted integrals.
+    parts = [
+        ferric.dressed_mo_blocks(ints, aux, f, [(cl, cr)], **op)[0] for f in (pos, neg)
+    ]
+    d = np.linalg.solve(
+        v, ferric.dressed_mo_blocks(ints, aux, np.eye(len(v)), [(cl, cr)], **op)[0]
+    )
+    np.testing.assert_allclose(
+        parts[0].T @ parts[0] - parts[1].T @ parts[1], d.T @ terf @ d, atol=1e-9
+    )
+    with pytest.raises(ferric.FerricError, match="erf or a terf"):
+        ferric.MetricFactor.through_erf(ints, aux, "coulomb")
+
+
 def test_dressed_mo_blocks_match_numpy_on_every_source_tier(sys):
     ints, aux, eri3, _, cl, cr = sys
     mf = ferric.MetricFactor.for_operator(ints, aux)

@@ -751,6 +751,30 @@ class BasisSet:
         lacks."""
         ...
 
+    @staticmethod
+    def long_range_aux(
+        aux: BasisSet,
+        mol: Molecule,
+        lr_aux_threshold: float,
+        operator: str = "erf",
+        omega: float | None = None,
+        r0: float | None = None,
+    ) -> BasisSet:
+        """The shells of the fitting basis `aux` that a long-range interaction
+        needs on the elements of `mol`, the set
+        run_rs_mp2_rpa(lr_aux_threshold=) uses.
+
+        operator: 'erf' (omega, Bohr^-1) or 'terf' (r0, Bohr; omega too if it
+        is not 1/(r0 sqrt 2)). Whole shells are kept, the same on every atom
+        of an element, until no function keeps more than lr_aux_threshold of
+        its Coulomb self-repulsion outside the set in the one-centre block of
+        erf(omega r)/r. Independent of the geometry; it may change with omega
+        or r0. terf has no positive definite metric: fit it with the erf
+        integrals of the set, then contract with the terf metric. ValueError
+        for another operator, a threshold outside (0, 1), a missing element,
+        or a threshold that keeps nothing."""
+        ...
+
     @property
     def name(self) -> str:
         """Name of the set. That of a generated set ends in a fingerprint of
@@ -3298,6 +3322,13 @@ class RsMp2RpaResult:
         ``capability`` (``"rs-mp2-rpa"``), its grade from the validation page capped
         by the reference SCF's, the method's settings in ``approximations``
         and the reference's as ``"scf <name>"``, and ``warnings``."""
+        ...
+
+    @property
+    def long_range_ri(self) -> dict[str, Any] | None:
+        """None in the full fitting set. With ``lr_aux_threshold``:
+        ``lr_aux_threshold``, ``functions`` (kept for the long-range numbers)
+        and ``functions_full``."""
         ...
 
     @property
@@ -8030,6 +8061,7 @@ def run_rs_mp2_rpa(
     n_quad: int | None = None,
     omega_ang: float | Sequence[float] | None = None,
     omega_bohr: float | Sequence[float] | None = None,
+    lr_aux_threshold: float | None = None,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
     """SR-MP2 + LR-dRPA. omega/terf_omega in Angstrom^-1, r0 in Angstrom.
 
@@ -8079,6 +8111,14 @@ def run_rs_mp2_rpa(
     to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    `lr_aux_threshold` (between 0 and 1; off unless given): the long-range
+    dRPA and the second order subtracted from it are computed in the shells of
+    the fitting set that the long-range interaction needs
+    (`BasisSet.long_range_aux`); the Coulomb and short-range MP2 keep the full
+    set. A smaller value keeps more functions; 1e-2 is a good first choice.
+    The set is chosen per element and per omega (or r0), never per geometry.
+    `formulation="delta-lr"` only. `result.long_range_ri` says what was kept.
 
     `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
     A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
@@ -12681,6 +12721,18 @@ class MetricFactor:
         omega: float | None = None,
         r0: float | None = None,
     ) -> MetricFactor: ...
+    @staticmethod
+    def through_erf(
+        ints: AoIntegrals,
+        aux: BasisSet,
+        operator: str = "terf",
+        omega: float | None = None,
+        r0: float | None = None,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """``(F+, F-)``: terf between densities fitted in the metric of
+        erf(omega r)/r. With ``B = F (Q|erf|pq)`` the integrals are
+        ``B+^T B+ - B-^T B-``. For a `BasisSet.long_range_aux` set."""
+        ...
     @property
     def kind(self) -> str: ...
     @property

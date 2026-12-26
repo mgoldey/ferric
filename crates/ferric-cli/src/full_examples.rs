@@ -645,6 +645,7 @@ fn keys() -> Vec<Key> {
         key!("mp2", "linlccd_variant", "hh | drivers-only | full", |c| c.only(&["linlccd"], s("hh"), "linlccd only")),
         key!("mp2", "linlccd_integrals", "ri | exact", |c| c.only(&["linlccd"], s("ri"), "linlccd only")),
         key!("mp2", "rings", "needed | all", |c| c.only(&["rs-mp2-rpa"], s("needed"), "rs-mp2-rpa only")),
+        key!("mp2", "lr_aux_threshold", "smaller fitting set of the long-range numbers", |c| c.only(&["rs-mp2-rpa"], Unset("1e-2", "the full set"), "rs-mp2-rpa with formulation = \"delta-lr\" only")),
         key!("mp2", "kappa", "kappa-regularized MP2, Hartree^-1", |c| if c.is(&["rimp2"]) && c.energy() { Unset("1.45", "plain MP2") } else { Off("exact rimp2 energies only") }),
         key!("mp2", "reference", "uhf | rohf", |c| c.when(c.is(&["rimp2"]) && c.energy() && c.mult > 1, s("uhf"), "open-shell rimp2 energies only")),
         key!("mp2", "c_os", "opposite-spin scale", |c| match c.kind.as_str() {

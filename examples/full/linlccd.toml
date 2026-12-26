@@ -107,6 +107,7 @@ linlccd_variant = "hh"    # hh | drivers-only | full
 linlccd_integrals = "ri"  # ri | exact
 # omega: erf/erfc range-separation omega, Angstrom^-1; not read here: att-rimp2 (erfc) and rs-mp2-rpa only
 # rings: needed | all; not read here: rs-mp2-rpa only
+# lr_aux_threshold: smaller fitting set of the long-range numbers; not read here: rs-mp2-rpa with formulation = "delta-lr" only
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: exact rimp2 energies only
 # reference: uhf | rohf; not read here: open-shell rimp2 energies only
 # c_os: opposite-spin scale; not read here: scs-mp2, scs-mp2-2terfc and laplace-sos-mp2 only
