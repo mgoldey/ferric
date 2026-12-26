@@ -57,10 +57,10 @@ use ferric_integrals::operator::Operator;
 use ferric_scf::result::ScfResult;
 use ferric_solve::diis::Diis;
 
-use crate::cutoff::{SWITCH_RATIO_DEFAULT, WEIGHT_FLOOR};
+use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT, WEIGHT_FLOOR};
 use crate::lmp2_amplitude::{
     assemble_basis, assemble_localized, assemble_ragged_direct_aux, checked_vvhv, localized_spaces,
-    AmplitudeLmp2Config, VvHv, FOCK_SCREEN_KAPPA_DEFAULT,
+    AmplitudeLmp2Config, LocalizedProblem, VvHv, FOCK_SCREEN_KAPPA_DEFAULT,
 };
 use crate::lmp2_direct::{assemble_ragged_direct_local_screened, DirectConfig, DirectStats};
 use crate::ragged::{
@@ -1013,6 +1013,60 @@ pub fn amplitude_drpa_direct_with_virtuals(
     ))
 }
 
+/// The weight of every element of `b2` as the ragged path gives it (`g` over the
+/// element and its virtual swap, averaged over the hard virtuals close in
+/// energy), or for a sharp mask the value to compare with ε.
+fn dense_gate(
+    b2: &Array2<f64>,
+    lp: &LocalizedProblem,
+    cut: Cutoff,
+    cfg: &AmplitudeDrpaConfig,
+) -> Array2<f64> {
+    let (no, nv) = (lp.no, lp.nv);
+    let kappa = cfg.fock_screen.filter(|_| cfg.eps > 0.0);
+    let mut gate = b2.clone();
+    let all: Vec<usize> = (0..nv).collect();
+    let fv = lp.f_vv.diag().to_vec();
+    for ((i, j), mut block) in ndarray::indices((no, no))
+        .into_iter()
+        .zip(gate.exact_chunks_mut((nv, nv)))
+    {
+        let g = block.to_owned();
+        let fo = (lp.f_oo[(i, i)], lp.f_oo[(j, j)]);
+        let dressed = kappa.map(|kappa| fock_dressed(&g, &all, &lp.f_vv, fo, &fv, kappa));
+        block.assign(&match cut.is_smooth() {
+            true => smooth_weights(&g, dressed.as_ref(), &all, (cut, &lp.near)),
+            false => dressed.map_or(g.clone(), |d| larger(&g, &d)),
+        });
+    }
+    gate
+}
+
+/// `F_aa + F_bb − F_ii − F_jj` of the element at (row ia, column jb), from the
+/// localized Fock diagonals (positive for gapped).
+fn bare_denominator(lp: &LocalizedProblem, (row, col): (usize, usize)) -> f64 {
+    let (i, a, j, b) = (row / lp.nv, row % lp.nv, col / lp.nv, col % lp.nv);
+    lp.f_vv[(a, a)] + lp.f_vv[(b, b)] - lp.f_oo[(i, i)] - lp.f_oo[(j, j)]
+}
+
+/// `D / w²` of every element: the denominator with the level shift of a smooth
+/// cutoff. Dropped elements and those of a sharp mask have their plain `D`.
+fn dense_denominators(
+    lp: &LocalizedProblem,
+    gate: &Array2<f64>,
+    mask: &[bool],
+    cut: Cutoff,
+) -> Array2<f64> {
+    let n = gate.ncols();
+    Array2::from_shape_fn((n, n), |at| {
+        let w = match cut.is_smooth() && mask[at.0 * n + at.1] {
+            true => gate[at],
+            false => 1.0,
+        };
+        bare_denominator(lp, at) / (w * w)
+    })
+}
+
 /// DENSE V1 solver (compound-matrix fixed point with FULL intermediates) —
 /// retained as the independent cross-check for the ragged path below. The
 /// two differ at finite ε: the ragged variant projects the ring
@@ -1071,27 +1125,7 @@ pub fn amplitude_drpa_dense(
     let b2 = lp.j_dense.mapv(|x| 2.0 * x); // B = 2 (ia|jb)
     let cut = lcfg.cutoff();
     cut.validate("amplitude dRPA")?;
-    // the weight of the ragged path: g over the element and its virtual swap,
-    // averaged over the hard virtuals close in energy
-    // `gate` holds that weight, or for a sharp mask the value compared with ε
-    let mut gate = b2.clone();
-    let all: Vec<usize> = (0..nv).collect();
-    let fv = lp.f_vv.diag().to_vec();
-    for ((i, j), mut block) in ndarray::indices((no, no))
-        .into_iter()
-        .zip(gate.exact_chunks_mut((nv, nv)))
-    {
-        let g = block.to_owned();
-        let fo = (lp.f_oo[(i, i)], lp.f_oo[(j, j)]);
-        let dressed = cfg
-            .fock_screen
-            .filter(|_| cfg.eps > 0.0)
-            .map(|kappa| fock_dressed(&g, &all, &lp.f_vv, fo, &fv, kappa));
-        block.assign(&match cut.is_smooth() {
-            true => smooth_weights(&g, dressed.as_ref(), &all, (cut, &lp.near)),
-            false => dressed.map_or(g.clone(), |d| larger(&g, &d)),
-        });
-    }
+    let gate = dense_gate(&b2, &lp, cut, cfg);
     let mask: Vec<bool> = gate
         .iter()
         .map(|&x| match cut.is_smooth() {
@@ -1101,27 +1135,7 @@ pub fn amplitude_drpa_dense(
         .collect();
     let kept = mask.iter().filter(|&&m| m).count();
 
-    // denominators from the localized Fock diagonals (positive for gapped)
-    let bare = |row: usize, col: usize| {
-        let (i, a, j, b) = (row / nv, row % nv, col / nv, col % nv);
-        lp.f_vv[(a, a)] + lp.f_vv[(b, b)] - lp.f_oo[(i, i)] - lp.f_oo[(j, j)]
-    };
-    let mut d2 = Array2::<f64>::zeros((n, n));
-    for i in 0..no {
-        for a in 0..nv {
-            for j in 0..no {
-                for b in 0..nv {
-                    let at = (i * nv + a, j * nv + b);
-                    // D / w²: the level shift of a smooth cutoff included
-                    let w = match cut.is_smooth() && mask[at.0 * n + at.1] {
-                        true => gate[at],
-                        false => 1.0,
-                    };
-                    d2[at] = bare(at.0, at.1) / (w * w);
-                }
-            }
-        }
-    }
+    let d2 = dense_denominators(&lp, &gate, &mask, cut);
     drop(gate);
     if d2.iter().any(|&x| x <= 0.0) {
         return Err(FerricError::General(
@@ -1159,7 +1173,7 @@ pub fn amplitude_drpa_dense(
         r += &tbt;
         if cut.is_smooth() {
             for ((at, r), t) in r.indexed_iter_mut().zip(&t2) {
-                *r += (d2[at] - bare(at.0, at.1)) * t;
+                *r += (d2[at] - bare_denominator(&lp, at)) * t;
             }
         }
         apply_mask(&mut r);

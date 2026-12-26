@@ -707,6 +707,48 @@ pub fn build_vvhv_local_with_fock(
     build_vvhv_local_with(mol, obs, obs_bs, rhf, f_ao, cfg, Knobs::default())
 }
 
+/// Rotate the columns of each atom in `c` to the eigenvectors of their block
+/// `cᵀ F c` (`fc` = F c; `parents` gives the atom of each column). Returns the
+/// number of blocks.
+fn canonicalize_by_atom(
+    c: &mut Bsr,
+    fc: &Bsr,
+    columns: &Partition,
+    parents: &[usize],
+) -> Result<usize, FerricError> {
+    let ng = columns.groups.len();
+    let mut n_blocks = 0;
+    for (g, cols) in columns.groups.iter().enumerate() {
+        if cols.is_empty() {
+            continue;
+        }
+        let mut fgg = Array2::<f64>::zeros((cols.len(), cols.len()));
+        for gi in 0..ng {
+            if let (Some(a), Some(b)) = (c.get(gi, g), fc.get(gi, g)) {
+                ndarray::linalg::general_mat_mul(1.0, &a.t(), b, 1.0, &mut fgg);
+            }
+        }
+        let mut by_atom: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+        for (q, &k) in cols.iter().enumerate() {
+            by_atom.entry(parents[k]).or_default().push(q);
+        }
+        for pos in by_atom.values() {
+            let blk = Array2::from_shape_fn((pos.len(), pos.len()), |(r, c)| fgg[(pos[r], pos[c])]);
+            let (_, u) = eigh_dc(&blk, Uplo::Lower)?;
+            n_blocks += 1;
+            for gi in 0..ng {
+                if let Some(b) = c.get_mut(gi, g) {
+                    let rot = b.select(ndarray::Axis(1), pos).dot(&u);
+                    for (k, &q) in pos.iter().enumerate() {
+                        b.column_mut(q).assign(&rot.column(k));
+                    }
+                }
+            }
+        }
+    }
+    Ok(n_blocks)
+}
+
 /// [`build_vvhv_local`] with the mutation knobs.
 pub(crate) fn build_vvhv_local_with(
     mol: &Molecule,
@@ -1008,35 +1050,7 @@ pub(crate) fn build_vvhv_local_with(
         // columns of one atom are a subset of one atom-group column block.
         let f_b = Bsr::from_dense(f_ao, aop.clone(), aop.clone(), cfg.tau, &mut cnt);
         let fc = f_b.mul(&ch_b, cfg.tau, &mut cnt);
-        for (g, cols) in hardp.groups.iter().enumerate() {
-            if cols.is_empty() {
-                continue;
-            }
-            let mut fgg = Array2::<f64>::zeros((cols.len(), cols.len()));
-            for gi in 0..ng {
-                if let (Some(a), Some(b)) = (ch_b.get(gi, g), fc.get(gi, g)) {
-                    ndarray::linalg::general_mat_mul(1.0, &a.t(), b, 1.0, &mut fgg);
-                }
-            }
-            let mut by_atom: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
-            for (q, &k) in cols.iter().enumerate() {
-                by_atom.entry(sel_parents[k]).or_default().push(q);
-            }
-            for pos in by_atom.values() {
-                let blk =
-                    Array2::from_shape_fn((pos.len(), pos.len()), |(r, c)| fgg[(pos[r], pos[c])]);
-                let (_, u) = eigh_dc(&blk, Uplo::Lower)?;
-                stats.n_fock_atom_blocks += 1;
-                for gi in 0..ng {
-                    if let Some(b) = ch_b.get_mut(gi, g) {
-                        let rot = b.select(ndarray::Axis(1), pos).dot(&u);
-                        for (c, &q) in pos.iter().enumerate() {
-                            b.column_mut(q).assign(&rot.column(c));
-                        }
-                    }
-                }
-            }
-        }
+        stats.n_fock_atom_blocks += canonicalize_by_atom(&mut ch_b, &fc, &hardp, &sel_parents)?;
         hard_atom = sel_parents;
         ch_b.to_dense()
     } else {
