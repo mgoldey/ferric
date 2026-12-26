@@ -44,9 +44,9 @@ use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::uhf::solve_uhf;
 use ferric_scf::{PreparedSystem, ScfResult};
-use ferric_tensors::store::Tier;
+use ferric_tensors::store::{StoragePolicy, Tier};
 use ferric_testkit::paths::use_terf_tables;
-use ferric_testkit::tiers::{assert_tiers_agree, policy_lock, Moves};
+use ferric_testkit::tiers::{assert_tiers_agree, placed_under, policy_lock, Moves};
 
 const WATER: &str = "3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n";
 const HI: &str = "2\nHI\nI 0.0 0.0 0.0\nH 0.0 0.0 1.609\n";
@@ -389,6 +389,19 @@ fn memory_disk_and_recompute_give_the_same_bits() {
                 vec![ring(&r), r.e_dmp2_lr, r.e_lr_mp2, r.total_energy]
             });
             assert!(e[0] < 0.0);
+            // The three stages use the same labels, so count: one AO source per
+            // stage (Coulomb, short range, long range), and per stage both
+            // spins' factors, twice for the two signs of the terf long range.
+            let _g = policy_lock();
+            let spins = if open { 2 } else { 0 };
+            let signs = if form == Attenuator::Terf { 2 } else { 1 };
+            let want = [3, spins * (2 + signs)];
+            for policy in [StoragePolicy::Disk, StoragePolicy::Recompute] {
+                let (_, placed) = placed_under(policy, || c.run(&cfg(form, Some(1e-2))));
+                let count = |label| placed.iter().filter(|s| s.what.contains(label)).count();
+                let got = [ao.0, factors.0].map(count);
+                assert_eq!(got, want, "open {open}, {form:?}, {policy:?}: {placed:?}");
+            }
         }
     }
 }
