@@ -139,6 +139,11 @@ fn case(xyz: &str, fc: usize, eps: impl Into<Cutoff>) -> Case {
     }
 }
 
+/// A sharp mask and the default smooth cutoff, with its level shifts.
+fn cutoffs() -> [Cutoff; 2] {
+    [1.0, SWITCH_RATIO_DEFAULT].map(|ratio| Cutoff { eps: 1e-4, ratio })
+}
+
 /// A solve has the same bits at any budget, and its plan holds one flag per
 /// pair. The assembly stores each pair once.
 #[test]

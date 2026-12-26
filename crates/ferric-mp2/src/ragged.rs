@@ -2886,7 +2886,7 @@ pub(crate) mod tests {
                 col: denom.to_vec(),
                 occ: [0.0; 2],
             },
-            pos_da: vec![0],
+            pos_da: position_map(&[0], m).unwrap(),
             pos_db: (0..m).collect(),
         };
         Ragged::from_pairs(vec![pb], Array2::zeros((m, m)))
@@ -3174,7 +3174,8 @@ pub(crate) mod tests {
                 n,
             )
         };
-        // the shift of a block on the whole square, NaN where nothing is kept
+        // the shift of a block on the whole square, NaN where nothing is kept.
+        // Of (a, b) and (b, a) the block stores the row ≤ column one for both
         let shift = |pb: &PairBlock| {
             let mut out = Array2::from_elem((nv, nv), f64::NAN);
             for (r, &a) in pb.da.iter().enumerate() {
@@ -3186,7 +3187,9 @@ pub(crate) mod tests {
             }
             for &(at, x) in pb.denom.shift.iter() {
                 let at = at as usize;
-                out[(pb.da[at / pb.db.len()], pb.db[at % pb.db.len()])] = x;
+                let (a, b) = (pb.da[at / pb.db.len()], pb.db[at % pb.db.len()]);
+                assert!(a <= b && !out[(a, b)].is_nan() && !out[(b, a)].is_nan());
+                (out[(a, b)], out[(b, a)]) = (x, x);
             }
             out
         };

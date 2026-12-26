@@ -4568,7 +4568,7 @@ fn assemble_gated(
         dfbs,
         op,
         spaces,
-        cut.floor(),
+        cut,
         pair_gate_cal,
         dcfg,
         gate,
@@ -4612,7 +4612,7 @@ fn assemble_gated(
     // beside the whole ragged system.
     let (n_gated, ctx) = (pre.n_gated, pre.stripe.as_ref().map(|s| s.ctx));
     drop(pre);
-    let ragged = gather_ragged(slots, ctx, gate, 0, t0, &mut stats);
+    let ragged = gather_ragged(slots, &spaces.f_vv, ctx, gate, 0, t0, &mut stats);
     let ragged = agree_on_stripe(dcfg, "the pair-block gather", ragged)?;
     Ok((ragged, n_gated, stats))
 }
@@ -4702,7 +4702,7 @@ fn strips_and_metric(
     dfbs: &PreparedBasis,
     op: Operator,
     spaces: &LocalizedSpaces,
-    eps: f64,
+    cut: Cutoff,
     pair_gate_cal: Option<f64>,
     dcfg: &DirectConfig,
     gate: Option<SolveGate>,
@@ -4715,7 +4715,7 @@ fn strips_and_metric(
         .resolve(&op)
         .map_err(|e| FerricError::General(format!("lmp2_direct: {e}")))?;
     let t0 = Instant::now();
-    let maps = build_locality_maps(mol, obs, dfbs, spaces, eps, pair_gate_cal, dcfg);
+    let maps = build_locality_maps(mol, obs, dfbs, spaces, cut.floor(), pair_gate_cal, dcfg);
     let need = metric_need_pairs(&maps.aux_ext, dfbs.nshells());
     let mut est = preflight_memory(&maps, &need, dfbs, no, spaces.nv, cut);
     let mut scratch_budget_bytes = dcfg.scratch_budget_bytes;
@@ -5593,6 +5593,7 @@ fn audit_pair_skip(
 /// left.
 fn gather_ragged(
     mut slots: Vec<crate::ragged_transport::Slot>,
+    f_vv: &Arc<Array2<f64>>,
     stripe: Option<ferric_core::parallel::ParallelContext>,
     gate: Option<SolveGate>,
     beside_bytes: usize,
@@ -5613,7 +5614,7 @@ fn gather_ragged(
         crate::ragged_transport::gather_slots(&c, &mut slots, avail)?;
     }
     let share = stripe.map(|c| (c, owned_slots.as_slice()));
-    let ragged = ragged_from_slots(slots, &spaces.f_vv, share)?;
+    let ragged = ragged_from_slots(slots, f_vv, share)?;
     stats.t_pairs_s = t0.elapsed().as_secs_f64();
     mem_trace(
         "pairs",
@@ -5659,7 +5660,7 @@ fn fit_pairs(
     };
     let (slots, base_bytes) = fit_pair_slots(input, stats)?;
     let ctx = pre.stripe.as_ref().map(|s| s.ctx);
-    gather_ragged(slots, ctx, gate, base_bytes, t0, stats)
+    gather_ragged(slots, &spaces.f_vv, ctx, gate, base_bytes, t0, stats)
 }
 
 /// Set (non-empty) to print one `[lmp2-group]` line per fitted domain group
@@ -6708,7 +6709,7 @@ mod stage_b_tests {
             &c.dfbs,
             op,
             &c.spaces,
-            1e-4,
+            Cutoff::from(1e-4),
             Some(cal),
             dcfg,
             None,
@@ -7041,7 +7042,7 @@ mod stage_b_tests {
             &c.dfbs,
             Operator::coulomb(),
             &c.spaces,
-            1e-4,
+            Cutoff::from(1e-4),
             Some(0.7),
             &production(Eri3Pass::AuxMajor, 2),
             None,
@@ -7711,7 +7712,7 @@ mod stage_c_tests {
     }
 
     use crate::lmp2_amplitude::localized_spaces;
-    use crate::lmp2_amplitude::{checked_vvhv, solve_and_count, CgEnergyTarget};
+    use crate::lmp2_amplitude::{checked_vvhv, solve_and_count};
     use ferric_core::parallel::ParallelContext;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
@@ -7790,7 +7791,17 @@ mod stage_c_tests {
     ) -> (StripsAndMetric, DirectStats) {
         let mut st = DirectStats::default();
         let pre = strips_and_metric(
-            &su.mol, &su.obs, &su.dfbs, op, &su.spaces, eps, cal, dcfg, None, false, &mut st,
+            &su.mol,
+            &su.obs,
+            &su.dfbs,
+            op,
+            &su.spaces,
+            eps.into(),
+            cal,
+            dcfg,
+            None,
+            false,
+            &mut st,
         )
         .unwrap();
         (pre, st)

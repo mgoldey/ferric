@@ -903,6 +903,7 @@ fn bench_direct_alkane_series() {
         virt_radius_bohr: Some(20.0),
         ao_tail: 1e-4,
         schwarz_skip: 1e-5, // calibrated: 66-69% triples cut for ~1e-8 Ha at C16
+        smooth_maps: true,
         // merged batches (2026-09-05b): rows recorded before this date used
         // batch_merge=1 — expect ~0.4× the eri3 evaluations vs those rows
         batch_merge,
@@ -1819,7 +1820,7 @@ fn production_ragged_op(
         &dcfg,
     )
     .unwrap();
-    (rg, spaces.f_oo, spaces.f_vv)
+    (rg, spaces.f_oo, spaces.f_vv.as_ref().clone())
 }
 
 /// Least-squares slope of log10|y| against log10 x.

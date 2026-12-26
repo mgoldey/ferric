@@ -275,7 +275,7 @@ fn the_storage_key_places_the_diis_history() {
     let least = with_storage_policy(StoragePolicy::Memory, || {
         riccati_least_bytes(&sys.rg, Some(8))
     });
-    under(StoragePolicy::Memory, least).unwrap();
+    let _ = under(StoragePolicy::Memory, least).unwrap();
     let msg = under(StoragePolicy::Memory, least - 1).unwrap_err();
     let msg = msg.to_string();
     assert!(msg.contains("[memory] storage = \"memory\""), "{msg}");

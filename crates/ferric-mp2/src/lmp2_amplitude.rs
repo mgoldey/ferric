@@ -3311,13 +3311,13 @@ fn gather_partners<'a>(
 }
 
 /// A dressed factor with its columns `U_i` of one occupied.
-struct DressedRow<'a> {
-    factor: &'a DressedFactor<'a>,
+struct DressedRow<'a, 'b> {
+    factor: &'a DressedFactor<'b>,
     u_i: ndarray::CowArray<'a, f64, ndarray::Ix2>,
 }
 
-impl<'a> DressedRow<'a> {
-    fn new(factor: &'a DressedFactor<'a>, i: usize) -> Self {
+impl<'a, 'b> DressedRow<'a, 'b> {
+    fn new(factor: &'a DressedFactor<'b>, i: usize) -> Self {
         Self {
             factor,
             u_i: factor.columns(i),
@@ -3354,7 +3354,7 @@ impl SquareGrams {
     fn form(
         bt: ArrayView2<'_, f64>,
         b_i: ArrayView2<'_, f64>,
-        dressed: Option<&DressedRow<'_>>,
+        dressed: Option<&DressedRow<'_, '_>>,
         partners: &[usize],
         scale: f64,
     ) -> Self {
@@ -5067,7 +5067,7 @@ H 4.65332561 1.15247121 -2.06186400
             c_locc,
             c_vloc,
             f_oo,
-            f_vv,
+            f_vv: f_vv.into(),
             occ_centers,
             occ_spreads,
             virt_centers,

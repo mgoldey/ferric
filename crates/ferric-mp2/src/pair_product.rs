@@ -245,7 +245,7 @@ impl<'a> PairProduct<'a> {
         let mut panel = vec![0.0; sources.len() * n];
         let mut row = vec![0.0; n];
         let mut coeff = vec![0.0; sources.len()];
-        let mut with_a = Vec::with_capacity(sources.len());
+        let mut with_a: Vec<&PairRef> = Vec::with_capacity(sources.len());
         let has = |of: &PairRef, a: usize| of.row_at(rg)[a] != usize::MAX;
         let mut fl = 0;
         for a in 0..at.len() {
