@@ -443,7 +443,8 @@ compared with the paper's Q-Chem values (see the
 `scheme = "amplitude-threshold"`, `examples/butane-local-opmp3-pbe0.toml`,
 `run_opmp3(local="amplitude-threshold", eps=...)`): both amplitude orders
 are solved on one amplitude pattern, the local MP2 pattern of the same `eps`
-(λ-Boys occupied orbitals, VV-HV virtuals and the Fock-propagated screen, all
+(λ-Boys occupied orbitals, VV-HV virtuals, the Fock-propagated screen and the
+smooth cutoff `switch_ratio`, all
 built against the HF Fock of the reference density), so W⁽²⁾ and W⁽³⁾ come from
 the same truncation and E⁽³⁾ obeys the 2n+1 identity on it. Closed shell,
 RI integrals, energy only. With `eps = 0` it reproduces the canonical OP-MP3
@@ -571,7 +572,21 @@ single-threshold local MP2 of Wang, Aldossary, Shi, Liu, Li & Head-Gordon
 (2023), with localized virtuals and per-pair domain-local RI fits. `eps` has
 no default: it is part of the model. `eps = 0` reproduces RI-MP2 exactly; a
 finite `eps` carries a one-sided truncation error that grows faster than
-linearly in `eps`. That error need not reach zero as `eps` shrinks: the
+linearly in `eps`.
+
+The cutoff is smooth. Integrals up to `eps` are dropped, those from
+`switch_ratio * eps` on (default 3) are whole, and in between the amplitude is
+damped by a level shift that grows without limit towards `eps`, so an amplitude
+leaves without a step in the energy as the atoms move. The energy stays an upper
+bound of RI-MP2, and at the same `eps` its error is larger than that of the sharp
+mask: on n-butane / cc-pVDZ it recovers 99.993%, 99.53% and 91.3% of the
+correlation energy at `eps` = 1e-5, 1e-4 and 1e-3, where the sharp mask recovers
+99.999%, 99.89% and 96.6%. `switch_ratio = 1` is the sharp mask of the paper; numbers in this section
+that name no switch ratio were measured with it. The maps of the
+integral-direct path (`aux_radius`, `virt_radius`, `ao_tail`) are still sharp.
+Book section 13.7 has the derivation.
+
+The error need not reach zero as `eps` shrinks: the
 retention test reads integrals only, and an amplitude driven by the Fock
 coupling to kept ones but sitting on a zero integral is never kept. On
 adamantane/6-31G the error stays at 2.4e-7 Ha at `eps = 1e-8` with 99.998% of

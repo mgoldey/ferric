@@ -1030,6 +1030,9 @@ the same rules, raised as `ValueError` before any SCF:
 - `eps=` is required with `local="amplitude-threshold"`: the threshold is
   part of the model and has no default. `eps=0` reproduces the exact method.
   `eps=` without `local=` is an error, not ignored.
+- `switch_ratio=` (local only, default 3.0, at least 1) is the width of the smooth
+  cutoff: elements up to `eps` are dropped and those from `switch_ratio * eps` on
+  are whole. `1.0` is the sharp mask, whose energy steps as the atoms move.
 - `compute_reference=True` (local only) also computes the exact method and
   reports it: `local["e_corr_canonical_ri"]` (MP2),
   `e_corr_plasmon_canonical` (dRPA), `local["e_corr_exact"]` (LinLCCD).
@@ -1054,7 +1057,7 @@ the same rules, raised as `ValueError` before any SCF:
 
 Every result says which model it is: `RiMp2Result.local` and the dicts'
 `"local"` key are `None` for the exact method, else a dict with `scheme`,
-`eps`, `keep_fraction` and `integral_direct` plus solver counters. All local
+`eps`, `switch_ratio`, `keep_fraction` and `integral_direct` plus solver counters. All local
 paths are closed shell.
 
 | Name | Purpose | CLI |

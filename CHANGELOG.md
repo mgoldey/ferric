@@ -27,6 +27,16 @@ the files only.
   the SCF dropped linearly dependent functions, and in the periodic code.
   The local dRPA solve now stops at 0.03 `eps` instead of 0.1 `eps`, because its
   solver error had become a larger share of the smaller truncation error.
+- **The local methods with an amplitude threshold use a smooth cutoff.** Local MP2,
+  dRPA, LinLCCD, OP-MP3 and the local runs of `rs-mp2-rpa` used to keep or drop each
+  amplitude at `eps`, and the energy stepped when an amplitude passed it as the
+  atoms moved. Now an amplitude is damped to zero between `switch_ratio * eps` and
+  `eps`, with `switch_ratio = 3` by default. At the same `eps` fewer amplitudes
+  count in full, so the truncation error is larger: use a smaller `eps`
+  for the old accuracy, or `switch_ratio = 1` (`[local]`, Python `switch_ratio=`,
+  Rust `switch_ratio`) for the old sharp mask. `eps = 0` is exact as before. The local
+  MP2 energy is still an upper bound of RI-MP2, and the mask certificate includes the
+  damping. The distance cutoffs of `integral_direct` are still sharp.
 - **The exact four-centre tensor uses the SCF's integral precision, 1e-20 (was
   1e-14).** This moves CASSCF, NEVPT2, exact-integral MP2, MP3 and LinLCCD, and
   RPAx on exact integrals. The dense CASSCF energy of octane/STO-3G was
