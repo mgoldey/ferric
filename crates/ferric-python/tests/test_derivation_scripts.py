@@ -1988,6 +1988,11 @@ CASES = [
                 "return tail_max(c_)",
                 "FAIL [tail-norm]",
             ),
+            (
+                "cross = fro(co_m) * fro(cv_n) + fro(cv_m) * fro(co_n)",
+                "cross = 0.1 * fro(co_m) * fro(cv_n)",
+                "FAIL [skip-bound]",
+            ),
         ],
     ),
     (

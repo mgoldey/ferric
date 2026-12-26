@@ -112,6 +112,7 @@ impl StripPasses<'_> {
             virt_supp: &maps.virt_supp,
             qpair: self.qpair,
             schwarz_skip: dcfg.schwarz_skip,
+            skip_window: dcfg.skip_window(),
             worker_budget,
             split_timers: dcfg.split_eri3_timers,
         };

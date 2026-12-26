@@ -53,6 +53,11 @@ Checks (each prints "FAIL [<name>]" when it fails; exit status nonzero):
  15  [tail-norm]     sympy: the norm of an orbital's coefficients on one atom does
                      not change when the atom's functions mix orthogonally, and
                      its largest coefficient does.
+ 16  [skip-bound]    numpy: beta = |P| |mu nu| sqrt(1 + (ro_m rv_n + rv_m ro_n)^2)
+                     with norms over shells and orbitals is above every
+                     |(C_mi C_na + C_ni C_ma) (P|mn)| and above the bound from
+                     largest elements; sympy: a trace does not change when the
+                     functions of a shell mix.
 
 Independent routes: dense linear algebra on the flattened operator (3-5), limits
 and identities in symbols (1, 2, 6, 9), a fixed-point solve compared across the threshold (7).
@@ -68,6 +73,7 @@ Mutations (each turns the named check red):
   - the occupied couplings have the wrong sign                [occupied-gate]
   - only the couplings of the first occupied are read         [occupied-swap]
   - the tail weight reads the largest coefficient             [tail-norm]
+  - one of the two orientations is left out of the bound      [skip-bound]
 
 Run: OPENBLAS_NUM_THREADS=1 python3 scripts/lmp2_smooth_cutoff_sympy.py
 """
@@ -394,6 +400,37 @@ check(
     "tail-norm",
     sp.simplify(tail_norm(turned_c) ** 2 - tail_norm(c_atom) ** 2) == 0
     and sp.simplify(tail_max(at_quarter) - tail_max(c_atom)) != 0,
+)
+
+# ---------------------------------------------------------------- 16
+slack = []
+for _ in range(300):
+    # one function in the first shell, so that the bound is nearly reached
+    np_, nm, nn, no_, nv_ = 2, 1, 3, 1, 2
+    aux, pair = rng.standard_normal((6, np_)), rng.standard_normal((6, nm, nn))
+    x3 = np.einsum("xp,xmn->pmn", aux, pair)  # (P|mn), |.| <= |P| |mn|
+    co_m, co_n = rng.standard_normal((nm, no_)), rng.standard_normal((nn, no_))
+    cv_m, cv_n = rng.standard_normal((nm, nv_)), rng.standard_normal((nn, nv_))
+    direct = np.einsum("mi,na,pmn->pmnia", co_m, cv_n, x3)
+    exchange = np.einsum("ni,ma,pmn->pmnia", co_n, cv_m, x3)
+    fro = np.linalg.norm
+    cross = fro(co_m) * fro(cv_n) + fro(cv_m) * fro(co_n)
+    beta = fro(aux) * fro(pair) * np.sqrt(1 + cross**2)
+    big = lambda x_: np.abs(x_).max()  # noqa: E731
+    top = np.sqrt((aux**2).sum(0).max() * (pair**2).sum(0).max())
+    sharp_bound = top * max(1.0, big(co_m) * big(cv_n) + big(cv_m) * big(co_n))
+    slack.append(beta / max(np.abs(direct + exchange).max(), sharp_bound) - 1)
+rot3 = rot  # an orthogonal mixing of three functions
+diag = sp.Matrix(3, 3, sp.symbols("m0:9", real=True))
+trace_kept = sp.simplify((rot3.T * diag * rot3).trace() - diag.trace()) == 0
+# aligned vectors reach the bound up to the 1 under the root
+one = np.full((1, 1), 30.0)
+aligned = 2 * 30.0 * 30.0
+tight = aligned / np.sqrt(1 + (fro(one) * fro(one) + fro(one) * fro(one)) ** 2)
+check(
+    "skip-bound",
+    min(slack) >= 0 and trace_kept and 0.99 < tight <= 1,
+    f"smallest slack {min(slack):.1e}, aligned {tight:.4f}",
 )
 
 if FAILED:

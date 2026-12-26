@@ -299,6 +299,35 @@ turn with the frame or mix between shells of one angular momentum.
 >
 > <!-- verified: id=lmp2.smooth-cutoff.tail; script=scripts/lmp2_smooth_cutoff_sympy.py; claim=tail-norm; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct/smooth_maps.rs::without_tails; registry=local-mp2; rust_test=ferric-mp2/tests/smooth_cutoff.rs::the_orbital_tails_do_not_step -->
 
+**The skip of shell triples** (`schwarz_skip`, $\sigma$). The integrals
+$(P\vert\mu\nu)$ of a shell triple are multiplied by
+$s(\ln(\beta/\sigma)/\ln 2)$, and not evaluated where that is 0. $\beta$ bounds
+what one of them adds to a transformed integral:
+
+$$ \beta = \Big[\sum_{P}(P\vert P)\Big]^{1/2} \Big[\sum_{\mu\nu}(\mu\nu\vert\mu\nu)\Big]^{1/2} \Big[1 + (r^o_\mu r^v_\nu + r^v_\mu r^o_\nu)^2\Big]^{1/2}, \qquad (r^o_\mu)^2 = \sum_{\mu,i} C_{\mu i}^2 . \label{eq:smooth-cutoff-skip} $$
+
+The sums run over the functions of the shells, $r^v$ is $r^o$ for the virtuals.
+The bound of the sharp map takes the largest element of each set and
+$\max(1, \cdot)$. Those have kinks, and they turn with the frame. $\beta$ is
+never below it.
+
+> **Verified equation @eq:smooth-cutoff-skip** · a smooth bound of a shell triple
+>
+> On random factors: every transformed contribution
+> $|(C_{\mu i}C_{\nu a} + C_{\nu i}C_{\mu a})(P\vert\mu\nu)|$ is at most $\beta$, and
+> so is the sharp bound. In symbols, the sum of a diagonal does not change under an
+> orthogonal mixing of the functions of a shell.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_smooth_cutoff_sympy.py`, check `skip-bound` |
+> | Negative control | the runner leaves out one of the two orientations |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/lmp2_direct/smooth_maps.rs::smooth_triple_factors` |
+> | Rust test | `ferric-mp2/tests/smooth_cutoff.rs::the_shell_triple_skip_does_not_step` |
+>
+> <!-- verified: id=lmp2.smooth-cutoff.skip; script=scripts/lmp2_smooth_cutoff_sympy.py; claim=skip-bound; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct/smooth_maps.rs::smooth_triple_factors; registry=local-mp2; rust_test=ferric-mp2/tests/smooth_cutoff.rs::the_shell_triple_skip_does_not_step -->
+
 ## Measured {#lmp2-smooth-cutoff-measured}
 
 **Steps.** The water dimer of S22, 6-31G with cc-pvdz-ri, $\varepsilon = 10^{-3}$
@@ -393,8 +422,7 @@ For n-butane and n-octane in cc-pVDZ see the recovery table of section
 ## What can still step {#lmp2-smooth-cutoff-scope}
 
 - **The maps of the integral-direct path** (section @sec:integral-direct): the
-  fitting radius, the virtual radius and the integral skip are sharp and on by
-  default there.
+  fitting radius and the virtual radius are sharp and on by default there.
 - **The optional pair gate** (@eq:amplitude-lmp2-4) and the optional local fits.
   They are off unless named.
 - **The hard virtuals where they are picked by rank**: after the SCF dropped

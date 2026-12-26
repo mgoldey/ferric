@@ -80,8 +80,8 @@ mod strip_owner;
 mod strip_passes;
 
 use factor_reuse::{run_stage5, stage5_forest, GroupForest, Stage5Plan};
-use smooth_maps::without_tails;
-pub use smooth_maps::AO_TAIL_SWITCH;
+use smooth_maps::{smooth_triple_factors, without_tails};
+pub use smooth_maps::{AO_TAIL_SWITCH, SCHWARZ_SKIP_SWITCH};
 #[doc(hidden)]
 pub use strip_owner::override_strip_exchange_budget;
 
@@ -180,7 +180,10 @@ pub struct DirectConfig {
     /// √max(P|P) · Q(μν) (with Q(μν) = √(μν|μν), both under the same
     /// operator) falls below this are never evaluated (their T entries
     /// stay zero) — a rigorous upper-bound cut on the raw 3-index entries
-    /// feeding the strips, anchored by the conservativeness test. 0.0
+    /// feeding the strips, anchored by the conservativeness test. With
+    /// [`Self::smooth_maps`] the bound is a smooth one (sums in the place of
+    /// largest elements), and a triple whose bound is below
+    /// [`SCHWARZ_SKIP_SWITCH`] times this enters with a weight. 0.0
     /// evaluates everything (trivial limit).
     pub schwarz_skip: f64,
     /// Nearest-atom batches merged per integral pass. 1 = one batch per
@@ -2966,23 +2969,31 @@ fn schwarz_triple_factors(
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
     spaces: &LocalizedSpaces,
-    schwarz_skip: f64,
+    dcfg: &DirectConfig,
 ) -> Result<Option<(Array2<f64>, Vec<f64>)>, FerricError> {
+    let schwarz_skip = dcfg.schwarz_skip;
     if schwarz_skip <= 0.0 {
         return Ok(None);
     }
-    let sb = ferric_scf::screening::SchwarzBounds::compute(op, obs).map_err(|e| {
-        FerricError::General(format!(
-            "lmp2_direct: schwarz_skip = {schwarz_skip} requires shell-pair Schwarz bounds, \
-             unavailable for operator {:?} ({e}); set schwarz_skip = 0.0 for this operator",
-            op.kind
-        ))
-    })?;
+    if dcfg.skip_window().is_some() {
+        return smooth_triple_factors(op, obs, dfbs, spaces, schwarz_skip).map(Some);
+    }
+    let sb = ferric_scf::screening::SchwarzBounds::compute(op, obs)
+        .map_err(|e| no_schwarz_bounds(op, schwarz_skip, e))?;
     // The aux factor is the library's validated per-shell table (floored,
     // terfc-inflated), not a private copy.
     let qp_shell = ferric_integrals::schwarz::schwarz3_aux(op, dfbs)?;
     let w = coefficient_pair_weights(obs, &spaces.c_locc, &spaces.c_vloc);
     Ok(Some((sb.q * w, qp_shell)))
+}
+
+/// The error of a triple cut asked for an operator without Schwarz bounds.
+fn no_schwarz_bounds(op: Operator, schwarz_skip: f64, e: FerricError) -> FerricError {
+    FerricError::General(format!(
+        "lmp2_direct: schwarz_skip = {schwarz_skip} requires shell-pair Schwarz bounds, \
+         unavailable for operator {:?} ({e}); set schwarz_skip = 0.0 for this operator",
+        op.kind
+    ))
 }
 
 /// Largest |C_μk| over the functions μ of each obs shell and every column k.
@@ -3043,6 +3054,8 @@ struct BatchCtx<'a> {
     /// triple cut is on.
     qpair: Option<&'a (Array2<f64>, Vec<f64>)>,
     schwarz_skip: f64,
+    /// The switch of the triple cut ([`DirectConfig::skip_window`]).
+    skip_window: Option<Cutoff>,
     /// Per-worker share of the process's batch-pass slab cap
     /// ([`batch_slab_cap`]), bytes.
     worker_budget: usize,
@@ -3243,6 +3256,7 @@ fn scatter_block(
     p_local: &[usize],
     t_slab: &mut Array3<f64>,
 ) {
+    let weight = ctx.triple_weight(sp, pr);
     let dims_obs = ctx.obs.shell_dims();
     let offs_obs = ctx.obs.shell_offsets();
     let n_p = ctx.dfbs.shell_dims()[sp];
@@ -3254,7 +3268,7 @@ fn scatter_block(
             let ga = offs_obs[pr.ua] + fa;
             for fb in 0..n2 {
                 let gb = offs_obs[pr.ub] + fb;
-                let val = block[(p * n1 + fa) * n2 + fb];
+                let val = weight * block[(p * n1 + fa) * n2 + fb];
                 if pr.need_ab {
                     t_slab[(pl, ax.s_pos[ga], ax.n_pos[gb])] = val;
                 }
@@ -3697,15 +3711,15 @@ fn clear_starts(start: &mut [usize], shells: &[usize]) {
     }
 }
 
-/// Write one (P|μν) block into the slab, laid out `[s, (p, n)]`, both
-/// orientations the pair needs.
+/// Write `weight` times one (P|μν) block into the slab, laid out `[s, (p, n)]`,
+/// both orientations the pair needs.
 fn scatter_aux_block(
     slab: &mut [f64],
     nnf: usize,
     np: usize,
     (n1, n2): (usize, usize),
     (ab, ba): (Option<(usize, usize)>, Option<(usize, usize)>),
-    block: &[f64],
+    (block, weight): (&[f64], f64),
 ) {
     let s_stride = np * nnf;
     for p in 0..np {
@@ -3713,14 +3727,16 @@ fn scatter_aux_block(
         if let Some((s0, n0)) = ab {
             for (fa, row) in plane.chunks_exact(n2).enumerate() {
                 let d = (s0 + fa) * s_stride + p * nnf + n0;
-                slab[d..d + n2].copy_from_slice(row);
+                for (x, v) in slab[d..d + n2].iter_mut().zip(row) {
+                    *x = weight * v;
+                }
             }
         }
         if let Some((s0, n0)) = ba {
             for fb in 0..n2 {
                 let d = (s0 + fb) * s_stride + p * nnf + n0;
                 for fa in 0..n1 {
-                    slab[d + fa] = plane[fa * n2 + fb];
+                    slab[d + fa] = weight * plane[fa * n2 + fb];
                 }
             }
         }
@@ -3783,6 +3799,7 @@ fn fill_aux_slab(
             for pr in chunk {
                 if let Some(block) = eng.compute_eri3(obs, dfbs, sp, pr.ua, pr.ub) {
                     let shape = (dims[pr.ua], dims[pr.ub]);
+                    let block = (block, ctx.triple_weight(sp, pr));
                     scatter_aux_block(slab, ax.nnf, np, shape, place(pr), block);
                 }
             }
@@ -3802,7 +3819,8 @@ fn fill_aux_slab(
         let ts = Instant::now();
         for (pr, off) in meta.iter() {
             let shape = (dims[pr.ua], dims[pr.ub]);
-            scatter_aux_block(slab, ax.nnf, np, shape, place(pr), &buf[*off..]);
+            let block = (&buf[*off..], ctx.triple_weight(sp, pr));
+            scatter_aux_block(slab, ax.nnf, np, shape, place(pr), block);
         }
         let tf = Instant::now();
         tm.n_integrals += buf.len() as u64;
@@ -4699,7 +4717,7 @@ fn strips_and_metric(
             )));
         }
         Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION)?; // surface construction errors serially
-        schwarz_triple_factors(op, obs, dfbs, spaces, dcfg.schwarz_skip)
+        schwarz_triple_factors(op, obs, dfbs, spaces, dcfg)
     });
     let qpair = agree_on_stripe(dcfg, "the pre-flight and the 3-index set-up", qpair)?;
     stats.t_eri3_setup_s = t0.elapsed().as_secs_f64();
@@ -6997,7 +7015,7 @@ mod stage_b_tests {
                 ("coul", Operator::coulomb(), 0.7),
                 ("erfc1", Operator::erfc(1.0), 0.02),
             ] {
-                let qpair = schwarz_triple_factors(op, &obs, &dfbs, &spaces, dcfg.schwarz_skip)
+                let qpair = schwarz_triple_factors(op, &obs, &dfbs, &spaces, &dcfg)
                     .unwrap()
                     .unwrap();
                 for eps in [1e-3, 1e-4] {
@@ -7173,7 +7191,12 @@ mod stage_b_tests {
         // raw-value cut passes there; it broke at C10-C12, where the large
         // coefficients sit on distant diffuse shells).
         for skip in [DIRECT_DEFAULT_SCHWARZ_SKIP, 1e-3] {
-            let (q, qp) = schwarz_triple_factors(op, &obs, &dfbs, &spaces, skip)
+            let dcfg = DirectConfig {
+                schwarz_skip: skip,
+                smooth_maps: false,
+                ..Default::default()
+            };
+            let (q, qp) = schwarz_triple_factors(op, &obs, &dfbs, &spaces, &dcfg)
                 .unwrap()
                 .unwrap();
             let (n_dropped, n_looser, worst) = dropped_transformed_worst(
@@ -7300,8 +7323,7 @@ mod stage_b_tests {
             let maps =
                 build_locality_maps(&c.mol, &c.obs, &c.dfbs, &c.spaces, 1e-4, Some(0.7), &dcfg);
             let op = Operator::coulomb();
-            let qpair =
-                schwarz_triple_factors(op, &c.obs, &c.dfbs, &c.spaces, dcfg.schwarz_skip).unwrap();
+            let qpair = schwarz_triple_factors(op, &c.obs, &c.dfbs, &c.spaces, &dcfg).unwrap();
             Self {
                 c,
                 maps,
@@ -7324,6 +7346,7 @@ mod stage_b_tests {
                 virt_supp: &self.maps.virt_supp,
                 qpair: self.qpair.as_ref(),
                 schwarz_skip: self.schwarz_skip,
+                skip_window: None,
                 worker_budget,
                 split_timers: false,
             }

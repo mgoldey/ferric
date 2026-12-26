@@ -272,7 +272,10 @@ leaves every kept $J$ value alone, or it changes the $J$ values.
     uses the reduced coefficients, alike in both strips of a pair. The Fock
     blocks are untouched. With `switch_ratio = 1` a shell is read if its
     largest $\lvert C\rvert$ is at least the threshold, and left out if not.
-  - The triple cut (`schwarz_skip`). A batch triple is skipped when
+  - The triple cut (`schwarz_skip`). By default it is a smooth cutoff on the
+    bound of (@eq:smooth-cutoff-skip): a triple whose bound is between the
+    threshold and twice the threshold enters with a weight. With
+    `switch_ratio = 1` a batch triple is skipped when
     $\sqrt{\max(P\vert P)}\,Q(\mu\nu)\,w(\mu\nu)$ falls below the
     threshold, with $Q(\mu\nu) = \sqrt{(\mu\nu\vert\mu\nu)}$, both
     factors from the run's operator, and

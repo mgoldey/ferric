@@ -1649,7 +1649,8 @@ class ShellBounds:
     """Schwarz-type shell-pair bounds of one operator over an AoIntegrals
     basis: q[i, j] = sqrt(max |(mu nu|mu nu)|), row_max[i] = max_j q[i, j].
     flavor="schwarz" is the table every direct/DF/LinK screen uses
-    (prescreening off, floored at 1e-100, terfc inflated); "tight" is the
+    (prescreening off, floored at 1e-100, terfc inflated); "trace" sums the diagonal where
+    "schwarz" takes its largest element; "tight" is the
     QQR-3 seed (engine precision 1e-30, no floor)."""
 
     def __init__(
@@ -1657,7 +1658,7 @@ class ShellBounds:
         ints: AoIntegrals,
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
-        flavor: Literal["schwarz", "tight"] = "schwarz",
+        flavor: Literal["schwarz", "trace", "tight"] = "schwarz",
     ) -> None: ...
     @staticmethod
     def from_table(q: NDArray[np.float64]) -> ShellBounds:
@@ -1669,7 +1670,7 @@ class ShellBounds:
         aux: BasisSet,
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
-        flavor: Literal["schwarz", "tight"] = "schwarz",
+        flavor: Literal["schwarz", "trace", "tight"] = "schwarz",
     ) -> NDArray[np.float64]:
         """Per-aux-shell factors sqrt(max_a |(P_a|P_a)|), shape (naux_shell,)."""
         ...

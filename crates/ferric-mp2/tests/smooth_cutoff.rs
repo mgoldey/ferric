@@ -673,3 +673,13 @@ fn the_orbital_tails_do_not_step() {
     };
     map_does_not_step("ao_tail", &maps);
 }
+
+/// The skip of shell triples, at a cutoff that drops enough of them.
+#[test]
+fn the_shell_triple_skip_does_not_step() {
+    let maps = DirectConfig {
+        schwarz_skip: 1e-3,
+        ..open_maps()
+    };
+    map_does_not_step("schwarz_skip", &maps);
+}
