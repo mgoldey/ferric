@@ -113,6 +113,7 @@ pub fn rs_mp2_lr_rpa_local_on(
             out.push(RsMp2RpaResult {
                 local_eps: Some(local.eps),
                 lambda_boys: Some(session.lambda_boys()),
+                local_maps: Some(local.maps()),
                 ..rings.assemble(f, (rhf.energy, None))
             });
         }

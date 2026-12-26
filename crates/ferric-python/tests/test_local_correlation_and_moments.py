@@ -76,12 +76,22 @@ def test_the_defaults_are_a_smooth_cutoff_and_lambda_boys_orbitals(water_631g, f
             mol, obs, aux, local="amplitude-threshold", eps=1e-2, **kw
         )
         if fn == "run_rimp2":
-            return r.mp2_corr, r.local["switch_ratio"]
-        return r["e_corr"], r["local"]["switch_ratio"]
+            return r.mp2_corr, maps(r.local)
+        # the settings that define the energy are in the certificate too
+        said = {a["name"]: a["detail"] for a in r["certificate"]["approximations"]}
+        said = said["local-maps"]
+        assert f"lambda_boys = {r['local']['lambda_boys']:g}" in said
+        return r["e_corr"], maps(r["local"])
+
+    def maps(local):
+        return tuple(local[k] for k in ("switch_ratio", "fock_screen", "lambda_boys"))
 
     default, sharp = run(), run(switch_ratio=1.0)
     named, boys = run(switch_ratio=2.0, lambda_boys=10.0), run(lambda_boys=0.0)
-    assert (default[1], named[1], sharp[1]) == (2.0, 2.0, 1.0)
+    assert default[1] == named[1] == (2.0, 1.0, 10.0)
+    assert sharp[1] == (1.0, 1.0, 10.0)
+    assert boys[1] == (2.0, 1.0, 0.0)
+    assert run(fock_screen=False)[1] == (2.0, None, 10.0)
     assert abs(default[0] - named[0]) < 1e-10
     assert abs(default[0] - boys[0]) > 1e-7
     assert sharp[0] < default[0] - 1e-5

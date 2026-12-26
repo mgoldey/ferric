@@ -1062,7 +1062,8 @@ the same rules, raised as `ValueError` before any SCF:
 
 Every result says which model it is: `RiMp2Result.local` and the dicts'
 `"local"` key are `None` for the exact method, else a dict with `scheme`,
-`eps`, `switch_ratio`, `keep_fraction` and `integral_direct` plus solver counters. All local
+`eps`, `switch_ratio`, `fock_screen` (its kappa, `None` when off), `lambda_boys`,
+`keep_fraction` and `integral_direct` plus solver counters. All local
 paths are closed shell.
 
 | Name | Purpose | CLI |

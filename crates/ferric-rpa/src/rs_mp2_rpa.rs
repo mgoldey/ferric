@@ -305,6 +305,8 @@ pub struct RsMp2RpaResult {
     /// What the occupied localization of the local route did, `None` for the RI
     /// scan.
     pub lambda_boys: Option<ferric_mo::boys::LambdaBoysReport>,
+    /// The maps of the local route beside `local_eps`, `None` for the RI scan.
+    pub local_maps: Option<ferric_mp2::certificate::LocalMaps>,
 }
 
 impl RsMp2RpaResult {
@@ -1529,6 +1531,7 @@ impl Rings {
             sr,
             local_eps: None,
             lambda_boys: None,
+            local_maps: None,
         }
     }
 }

@@ -2825,7 +2825,8 @@ class RiMp2Result:
     @property
     def local(self) -> dict[str, object] | None:
         """The local model: None for the exact RI-MP2, else a dict with
-        scheme, eps, switch_ratio, keep_fraction, pair_fraction, integral_direct,
+        scheme, eps, switch_ratio, fock_screen, lambda_boys, keep_fraction,
+        pair_fraction, integral_direct,
         e_corr_canonical_ri (None unless compute_reference=True) and the
         solver counters."""
         ...
@@ -2943,9 +2944,9 @@ class Opmp3Result:
     @property
     def local(self) -> dict[str, Any] | None:
         """``None`` for the exact method. For ``local="amplitude-threshold"``:
-        ``scheme``, ``eps``, ``switch_ratio``, ``keep_fraction``,
-        ``integral_direct`` (False),
-        ``n_pairs``, ``cg_iterations``, ``cg_relres``, ``lambda_boys``, the
+        ``scheme``, ``eps``, ``switch_ratio``, ``fock_screen`` (kappa, or
+        None), ``lambda_boys``, ``keep_fraction``, ``integral_direct`` (False),
+        ``n_pairs``, ``cg_iterations``, ``cg_relres``, the
         third-order energy of both routes (``e3`` = c2.K, ``e3_2n1`` =
         c1.R(c1), equal on one pattern) and, with ``compute_reference=True``,
         ``canonical`` (canonical correlation energies keyed like

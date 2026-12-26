@@ -673,6 +673,7 @@ fn an_unconverged_lambda_boys_step_goes_on_with_a_warning() {
         assert!(r.e_corr.is_finite() && r.e_corr < 0.0);
         let cert = ferric_mp2::certificate::with_localization(
             ferric_core::certificate::Certificate::ungraded("drpa"),
+            &AmplitudeDrpaConfig::default().maps(),
             &r.lambda_boys,
         );
         assert!(

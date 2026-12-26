@@ -1918,6 +1918,15 @@ impl LocalModel {
         self.eps.iter().copied().fold(f64::INFINITY, f64::min)
     }
 
+    /// The settings beside ε that define the energy, as results record them.
+    pub fn maps(&self) -> ferric_mp2::certificate::LocalMaps {
+        ferric_mp2::certificate::LocalMaps {
+            switch_ratio: self.switch_ratio,
+            fock_screen: self.fock_screen,
+            lambda_boys: self.lambda_boys,
+        }
+    }
+
     /// The amplitude-pattern config shared by the local MP2 and local OP-MP3
     /// runs (CLI and Python): the first ε, the frozen core, the 3-index
     /// budget, and the maps (`fock_screen`, `lambda_boys`, `virtual_space`)

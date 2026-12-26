@@ -2893,7 +2893,7 @@ fn converged_reference(
 /// record of `rimp2`/`drpa`/`linlccd` states it.
 struct LocalPrint {
     eps: f64,
-    switch_ratio: f64,
+    maps: ferric_mp2::certificate::LocalMaps,
     keep_fraction: f64,
     integral_direct: bool,
 }
@@ -2914,10 +2914,10 @@ fn model_label(method: &str, local: Option<&LocalPrint>) -> String {
                 ""
             },
             l.eps,
-            if l.switch_ratio == ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT {
+            if l.maps.switch_ratio == ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT {
                 String::new()
             } else {
-                format!(", switch_ratio = {}", l.switch_ratio)
+                format!(", switch_ratio = {}", l.maps.switch_ratio)
             },
             100.0 * l.keep_fraction
         ),
@@ -2925,19 +2925,30 @@ fn model_label(method: &str, local: Option<&LocalPrint>) -> String {
 }
 
 /// The run-log `local` component of a `rimp2`/`drpa`/`linlccd` result:
-/// `null` for the exact method, else the scheme, threshold, kept fraction and
-/// whether the integral-direct path ran.
+/// `null` for the exact method, else the scheme, threshold, the maps beside it
+/// (`LocalMaps::fields`), kept fraction and whether the integral-direct path ran.
 fn local_json(local: Option<&LocalPrint>) -> serde_json::Value {
     match local {
         None => serde_json::Value::Null,
-        Some(l) => serde_json::json!({
-            "scheme": config::LocalScheme::AmplitudeThreshold.as_str(),
-            "eps": l.eps,
-            "switch_ratio": l.switch_ratio,
-            "keep_fraction": l.keep_fraction,
-            "integral_direct": l.integral_direct,
-        }),
+        Some(l) => {
+            let mut j = local_maps_json(l.eps, &l.maps);
+            j["keep_fraction"] = serde_json::json!(l.keep_fraction);
+            j["integral_direct"] = serde_json::json!(l.integral_direct);
+            j
+        }
     }
+}
+
+/// The scheme, `eps` and the maps of a local run.
+fn local_maps_json(eps: f64, maps: &ferric_mp2::certificate::LocalMaps) -> serde_json::Value {
+    let mut j = serde_json::json!({
+        "scheme": config::LocalScheme::AmplitudeThreshold.as_str(),
+        "eps": eps,
+    });
+    for (k, v) in maps.fields() {
+        j[k] = serde_json::json!(v);
+    }
+    j
 }
 
 /// A certificate value as JSON (non-finite floats become `null`, as
@@ -3419,7 +3430,7 @@ fn run_rimp2_local(
     let cert = lmp2_certificate(&lcfg, dcfg.as_ref(), &r, &maps, mol, bs, &op);
     let local = LocalPrint {
         eps,
-        switch_ratio: model.switch_ratio,
+        maps: model.maps(),
         keep_fraction: r.keep_fraction,
         integral_direct: model.direct.is_some(),
     };
@@ -4540,8 +4551,8 @@ fn print_rs_mp2_rpa_block(
     if let Some(eps) = r.local_eps {
         cert = ferric_rpa::certificate::with_rs_mp2_rpa_local(cert, eps);
     }
-    if let Some(lb) = &r.lambda_boys {
-        cert = ferric_mp2::certificate::with_localization(cert, lb);
+    if let (Some(maps), Some(lb)) = (&r.local_maps, &r.lambda_boys) {
+        cert = ferric_mp2::certificate::with_localization(cert, maps, lb);
     }
     let cert = print_certificate(&cert);
     print_range_terms(r, [lr_name, sr_name]);
@@ -4561,6 +4572,9 @@ fn print_rs_mp2_rpa_block(
             "scf_converged": result.converged,
             "certificate": cert,
         });
+        if let (Some(eps), Some(maps)) = (r.local_eps, &r.local_maps) {
+            detail["local"] = local_maps_json(eps, maps);
+        }
         if scan {
             detail["omega_ang_inv"] = serde_json::json!(omega_ang_inv);
             if rs_cfg.attenuator == ferric_rpa::rs_mp2_rpa::Attenuator::Terf {
@@ -5431,10 +5445,11 @@ fn run_linlccd(
         local.as_ref().map(|l| (l.eps, l.keep_fraction)),
         cg_converged,
     );
-    let cert = print_certificate(&ferric_mp2::certificate::with_localization(
-        cert,
-        &lambda_boys,
-    ));
+    let cert = match &local {
+        Some(l) => ferric_mp2::certificate::with_localization(cert, &l.maps, &lambda_boys),
+        None => cert,
+    };
+    let cert = print_certificate(&cert);
     if let Some(rl) = ferric_scf::runlog::log() {
         rl.result(
             "linlccd",
@@ -5597,7 +5612,7 @@ fn local_linlccd(
     )?;
     let local = LocalPrint {
         eps,
-        switch_ratio: m.switch_ratio,
+        maps: m.maps(),
         keep_fraction: r.keep_fraction,
         integral_direct: false,
     };
@@ -6026,7 +6041,7 @@ fn run_drpa(
         }
         let local = LocalPrint {
             eps: *eps,
-            switch_ratio: model.switch_ratio,
+            maps: model.maps(),
             keep_fraction: r.keep_fraction,
             integral_direct: model.direct.is_some(),
         };
@@ -6068,6 +6083,7 @@ fn run_drpa(
         );
         let cert = print_certificate(&ferric_mp2::certificate::with_localization(
             cert,
+            &local.maps,
             &r.lambda_boys,
         ));
         if let Some(rl) = ferric_scf::runlog::log() {
@@ -10561,7 +10577,7 @@ mod local_printout_tests {
         assert_eq!(model_label("dRPA", None), "dRPA (exact)");
         let l = LocalPrint {
             eps: 1e-4,
-            switch_ratio: ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT,
+            maps: ferric_mp2::local_operators::LocalEps::new(1e-4).maps(),
             keep_fraction: 0.023,
             integral_direct: false,
         };
@@ -10575,7 +10591,10 @@ mod local_printout_tests {
         };
         assert!(model_label("MP2", Some(&d)).contains("integral-direct, eps = 1.0e-4"));
         let sharp = LocalPrint {
-            switch_ratio: 1.0,
+            maps: ferric_mp2::certificate::LocalMaps {
+                switch_ratio: 1.0,
+                ..d.maps
+            },
             ..d
         };
         assert!(model_label("MP2", Some(&sharp)).contains("eps = 1.0e-4, switch_ratio = 1; "));
@@ -10585,6 +10604,10 @@ mod local_printout_tests {
         assert_eq!(j["eps"], 1e-4);
         assert_eq!(j["keep_fraction"], 0.023);
         assert_eq!(j["integral_direct"], true);
+        assert_eq!(
+            [&j["switch_ratio"], &j["fock_screen"], &j["lambda_boys"]],
+            [2.0, 1.0, 10.0]
+        );
     }
     /// Every `DirectStats` field set to a distinct value, for the JSON
     /// round-trip test.
@@ -10842,7 +10865,11 @@ mod local_printout_tests {
         };
         let local = LocalPrint {
             eps: 1e-4,
-            switch_ratio: cert.switch_ratio,
+            maps: ferric_mp2::certificate::LocalMaps {
+                switch_ratio: cert.switch_ratio,
+                fock_screen: cert.fock_screen,
+                lambda_boys: 10.0,
+            },
             keep_fraction: cert.keep_fraction,
             integral_direct: true,
         };

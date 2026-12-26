@@ -159,26 +159,27 @@ impl AmplitudeDrpaConfig {
         }
     }
 
+    /// The settings beside ε that define the energy.
+    pub fn maps(&self) -> crate::certificate::LocalMaps {
+        crate::certificate::LocalMaps {
+            switch_ratio: self.switch_ratio,
+            fock_screen: self.fock_screen,
+            lambda_boys: self.lambda_boys,
+        }
+    }
+
     /// The localized-basis assembly configuration of this dRPA run
     /// ([`AmplitudeLmp2Config::family`]: the maps, `eps`, `frozen_core` and the
-    /// 3-index budget from this config, every other field at its default). The one derivation every dRPA entry point and
+    /// 3-index budget from this config, every other field at its default). The one
+    /// derivation every dRPA entry point and
     /// [`crate::local_operators::LocalOperatorSession`] share. Its
     /// [`AmplitudeLmp2Config::cutoff`] is this run's.
     pub fn assembly_config(&self) -> AmplitudeLmp2Config {
+        let spec = (self.lambda_boys, self.lambda_boys_solver);
+        let maps = (self.eps, self.fock_screen, spec);
         AmplitudeLmp2Config {
             switch_ratio: self.switch_ratio,
-            ..AmplitudeLmp2Config::family(
-                (
-                    self.eps,
-                    self.fock_screen,
-                    ferric_mo::boys::LambdaBoysSpec {
-                        lambda: self.lambda_boys,
-                        solver: self.lambda_boys_solver,
-                    },
-                ),
-                self.frozen_core,
-                self.eri3_budget_bytes,
-            )
+            ..AmplitudeLmp2Config::family(maps, self.frozen_core, self.eri3_budget_bytes)
         }
     }
 }

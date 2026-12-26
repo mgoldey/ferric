@@ -188,11 +188,11 @@ pub(crate) fn local_model_from_kwargs(
     })
 }
 
-/// The `local` dict every local result carries: scheme, threshold, kept
-/// fraction, whether the integral-direct path ran.
+/// The `local` dict every local result carries: scheme, threshold, the maps
+/// beside it (`LocalMaps::fields`), kept fraction, whether the integral-direct path ran.
 pub(crate) fn local_dict<'py>(
     py: Python<'py>,
-    (eps, switch_ratio): (f64, f64),
+    (eps, maps): (f64, ferric_mp2::certificate::LocalMaps),
     keep_fraction: f64,
     integral_direct: bool,
 ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
@@ -202,7 +202,9 @@ pub(crate) fn local_dict<'py>(
         ferric_cli::LocalScheme::AmplitudeThreshold.as_str(),
     )?;
     d.set_item("eps", eps)?;
-    d.set_item("switch_ratio", switch_ratio)?;
+    for (k, v) in maps.fields() {
+        d.set_item(k, v)?;
+    }
     d.set_item("keep_fraction", keep_fraction)?;
     d.set_item("integral_direct", integral_direct)?;
     Ok(d)
@@ -1562,7 +1564,7 @@ pub(crate) fn run_rimp2_local(
     }
     let d = local_dict(
         py,
-        (eps, model.switch_ratio),
+        (eps, model.maps()),
         r.keep_fraction,
         model.direct.is_some(),
     )?;
@@ -1571,7 +1573,6 @@ pub(crate) fn run_rimp2_local(
     for (k, v) in r.virtual_space.fields(&r.timings) {
         set_cert_item(py, &d, k, &v)?;
     }
-    d.set_item("lambda_boys", r.lambda_boys.lambda)?;
     d.set_item("lambda_boys_sweeps", r.lambda_boys.sweeps)?;
     d.set_item("lambda_boys_max_grad", r.lambda_boys.max_grad)?;
     d.set_item("lambda_boys_newton_iters", r.lambda_boys.newton_iters)?;
@@ -1833,12 +1834,7 @@ pub(crate) fn run_drpa(
     let d = drpa_result_to_dict(py, &r, rhf.energy, compute_reference)?;
     let local_v = match &model {
         None => None,
-        Some(m) => Some(local_dict(
-            py,
-            (eps, m.switch_ratio),
-            r.keep_fraction,
-            false,
-        )?),
+        Some(m) => Some(local_dict(py, (eps, m.maps()), r.keep_fraction, false)?),
     };
     let certificate = ferric_mp2::certificate::drpa_certificate(
         &with_read_route(
@@ -1863,7 +1859,12 @@ pub(crate) fn run_drpa(
         r.iterations,
         r.relres,
     );
-    let certificate = ferric_mp2::certificate::with_localization(certificate, &r.lambda_boys);
+    let certificate = match &model {
+        Some(m) => {
+            ferric_mp2::certificate::with_localization(certificate, &m.maps(), &r.lambda_boys)
+        }
+        None => certificate,
+    };
     d.bind(py).set_item("local", local_v)?;
     d.bind(py)
         .set_item("certificate", certificate_dict(py, &certificate)?)?;
@@ -1979,13 +1980,14 @@ pub(crate) fn run_drpa_scan(
         &rhf_config_budgeted(k_builder, budget_bytes_from_gb(memory_budget_gb))?,
         &basis_set.inner,
     );
+    let maps = base_cfg.maps();
     for ((r, eps), wall_s) in results.iter().zip(&eps_list).zip(&per_point_walls) {
         let d = drpa_result_to_dict(py, r, rhf.energy, compute_reference)?;
         let d_ref = d.bind(py);
         d_ref.set_item("eps", *eps)?;
         d_ref.set_item(
             "local",
-            local_dict(py, (*eps, base_cfg.switch_ratio), r.keep_fraction, false)?,
+            local_dict(py, (*eps, maps), r.keep_fraction, false)?,
         )?;
         // Same builder as `run_drpa(local=..., eps=...)` at this point.
         let certificate = ferric_mp2::certificate::drpa_certificate(
@@ -1998,7 +2000,8 @@ pub(crate) fn run_drpa_scan(
             r.iterations,
             r.relres,
         );
-        let certificate = ferric_mp2::certificate::with_localization(certificate, &r.lambda_boys);
+        let certificate =
+            ferric_mp2::certificate::with_localization(certificate, &maps, &r.lambda_boys);
         d_ref.set_item("certificate", certificate_dict(py, &certificate)?)?;
         d_ref.set_item("wall_s", *wall_s)?;
         d_ref.set_item("prefix_wall_s", prefix_wall_s)?;
@@ -2195,7 +2198,7 @@ pub(crate) fn run_linlccd(
                 var,
             )
             .map_err(make_err)?;
-            let l = local_dict(py, (eps, m.switch_ratio), r.keep_fraction, false)?;
+            let l = local_dict(py, (eps, m.maps()), r.keep_fraction, false)?;
             l.set_item("cg_iterations", r.cg_iterations)?;
             l.set_item("converged", r.cg_converged)?;
             local_cert = Some((eps, r.keep_fraction));
@@ -2233,7 +2236,10 @@ pub(crate) fn run_linlccd(
         local_cert,
         cg_converged,
     );
-    let certificate = ferric_mp2::certificate::with_localization(certificate, &lambda_boys);
+    let certificate = match &model {
+        Some(m) => ferric_mp2::certificate::with_localization(certificate, &m.maps(), &lambda_boys),
+        None => certificate,
+    };
     d.set_item("certificate", certificate_dict(py, &certificate)?)?;
     Ok(d.into())
 }

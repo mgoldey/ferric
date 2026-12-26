@@ -271,13 +271,17 @@ pub fn run_opmp3(cfg: &Config, gpu_flag: bool) -> Result<(), CliError> {
         &bs,
     );
     let cert = match (&local, plan.auxbasis.as_deref()) {
-        (Some((lr, _)), Some(a)) => ferric_mp2::certificate::local_opmp3_certificate(
-            &reference,
-            a,
-            config.frozen_core,
-            x_ss,
-            lr.eps,
-            lr.keep_fraction,
+        (Some((lr, _)), Some(a)) => ferric_mp2::certificate::with_localization(
+            ferric_mp2::certificate::local_opmp3_certificate(
+                &reference,
+                a,
+                config.frozen_core,
+                x_ss,
+                lr.eps,
+                lr.keep_fraction,
+            ),
+            &lr.maps(),
+            &lr.lambda_boys,
         ),
         _ => ferric_mp2::certificate::opmp3_certificate(
             &reference,
@@ -362,8 +366,9 @@ fn print_local(lr: &LocalOpmp3Result, reference: Option<&Opmp3Result>) {
         lr.eps, lr.switch_ratio, lr.keep_fraction, lr.n_pairs
     );
     println!(
-        "  local maps    = lambda_boys {}, virtual space {:?}",
-        lr.lambda_boys.lambda, lr.virtual_space
+        "  local maps    = {}, virtual space {:?}",
+        lr.maps(),
+        lr.virtual_space
     );
     println!(
         "  local solves  = c1 {} iters (relres {:.1e}), c2 {} iters (relres {:.1e}); \
@@ -397,6 +402,7 @@ fn local_json(lr: &LocalOpmp3Result, reference: Option<&Opmp3Result>) -> serde_j
         "switch_ratio": lr.switch_ratio,
         "keep_fraction": lr.keep_fraction,
         "n_pairs": lr.n_pairs,
+        "fock_screen": lr.fock_screen,
         "lambda_boys": lr.lambda_boys.lambda,
         "cg_iterations": lr.cg_iterations,
         "cg_relres": lr.cg_relres,

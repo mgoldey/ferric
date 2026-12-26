@@ -85,8 +85,21 @@ pub struct LocalOpmp3Result {
     pub cg_relres: [f64; 2],
     /// The occupied localization.
     pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
+    /// κ of the Fock-propagated screen; `None`: off.
+    pub fock_screen: Option<f64>,
     /// The virtual-space build.
     pub virtual_space: crate::vvhv_local::VirtualSpaceReport,
+}
+
+impl LocalOpmp3Result {
+    /// The settings beside ε that define the energy.
+    pub fn maps(&self) -> crate::certificate::LocalMaps {
+        crate::certificate::LocalMaps {
+            switch_ratio: self.switch_ratio,
+            fock_screen: self.fock_screen,
+            lambda_boys: self.lambda_boys.lambda,
+        }
+    }
 }
 
 impl LocalOpmp3Result {
@@ -454,6 +467,7 @@ pub fn local_opmp3_on(
         cg_iterations: [s1.iterations, s2.iterations],
         cg_relres: [s1.relres, s2.relres],
         lambda_boys: sp.lambda_boys,
+        fock_screen: local.fock_screen,
         virtual_space,
     })
 }

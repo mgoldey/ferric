@@ -8,7 +8,7 @@
 //! live here once:
 //!
 //! 1. [`LocalOperatorSession::new`] builds the operator- and
-//!    point-independent part ONCE: the plain-Boys occupied localization, the
+//!    point-independent part ONCE: the λ-Boys occupied localization, the
 //!    VV-HV virtual space and the localized Fock blocks
 //!    ([`localized_spaces_lambda`]), after the shared early memory check
 //!    ([`crate::local_memory::local_memory_check`]);
@@ -34,7 +34,7 @@
 //!
 //! RI with the global fit (the local fitting-domain knobs `fit_radius_bohr` /
 //! `aux_tail_frac` are NOT enabled); ε cutoffs on `(ia|jb)` and its Fock-dressed
-//! value in the plain-Boys localized basis, one pattern per operator; dense VV-HV virtuals. The
+//! value in the λ-Boys localized basis, one pattern per operator; dense VV-HV virtuals. The
 //! amplitude solvers are closed shell, so an open-shell reference is refused
 //! by the checks of the callers' `PreparedAux`.
 //!
@@ -84,6 +84,15 @@ pub struct LocalEps {
 }
 
 impl LocalEps {
+    /// The settings beside ε that define the energy.
+    pub fn maps(&self) -> crate::certificate::LocalMaps {
+        crate::certificate::LocalMaps {
+            switch_ratio: self.switch_ratio,
+            fock_screen: self.fock_screen,
+            lambda_boys: self.lambda_boys,
+        }
+    }
+
     /// Local at threshold `eps`, the default switch and Fock screen, and the PCG at the library's default energy target.
     pub fn new(eps: f64) -> Self {
         Self {
