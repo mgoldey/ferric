@@ -70,6 +70,7 @@ use ferric_core::layout::{
 use ferric_scf::PreparedAux;
 use ndarray::{s, Array2, ArrayView2, Axis};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
@@ -83,9 +84,11 @@ use ferric_integrals::oneelectron::{dipole, overlap, r2_moment};
 use ferric_integrals::operator::Operator;
 use ferric_scf::result::ScfResult;
 
+use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
 use crate::mirror_matvec::MirrorPairs;
+use crate::near_levels::NearLevels;
 use crate::ragged::{
-    check_swap_closed, lanczos_kappa, matvec_indexed, pair_blocks_screened,
+    check_swap_closed, lanczos_kappa, matvec_indexed, pair_blocks_gated, pair_blocks_screened,
     solve_ragged_stored_steered, BudgetedSolve, MatvecPath, MatvecPlan, PairBlock, Ragged,
 };
 use crate::rimp2::{ri_mp2, RiMp2Config};
@@ -188,6 +191,11 @@ pub struct AmplitudeLmp2Config {
     /// The single threshold ε on |(ia|jb)| in the localized basis (Eq. 8).
     /// ε = 0 keeps everything (the exactness-anchor limit).
     pub eps: f64,
+    /// Width of the smooth cutoff: elements between `eps` and
+    /// `switch_ratio · eps` are weighted down to 0 ([`crate::cutoff`]).
+    /// Default [`SWITCH_RATIO_DEFAULT`]; 1 is the sharp mask of the paper,
+    /// whose energy jumps where an element crosses `eps`. Unused at `eps = 0`.
+    pub switch_ratio: f64,
     /// Number of lowest occupied orbitals excluded from correlation.
     pub frozen_core: usize,
     /// PCG relative-residual target. `None` (the default) is the adaptive
@@ -269,8 +277,8 @@ pub struct AmplitudeLmp2Config {
     /// [`ferric_mo::boys::lambda_boys_localize_checked`]): Boys plus
     /// `λ Σ_i F_ii²`, started from the converged Boys orbitals. `0.0` is
     /// plain Boys, bit for bit. Default [`ferric_mo::boys::LAMBDA_BOYS_DEFAULT`]
-    /// for local MP2; the dRPA / LinLCCD / rCCD drivers build this struct
-    /// with [`AmplitudeLmp2Config::plain_boys`] (`0.0`). Invisible at ε = 0 (the energy is invariant under
+    /// for local MP2, dRPA and LinLCCD; the rCCD family, which runs at ε = 0,
+    /// uses `0.0` ([`AmplitudeLmp2Config::plain_boys`]). Invisible at ε = 0 (the energy is invariant under
     /// occupied rotations); at finite ε it changes the mask.
     pub lambda_boys: f64,
     /// How the λ-Boys optimiser runs (Jacobi sweeps, then Newton;
@@ -320,6 +328,7 @@ impl Default for AmplitudeLmp2Config {
     fn default() -> Self {
         Self {
             eps: 1e-4,
+            switch_ratio: SWITCH_RATIO_DEFAULT,
             frozen_core: 0,
             cg_rtol: None,
             cg_energy_target: CgEnergyTarget::default(),
@@ -341,6 +350,14 @@ impl Default for AmplitudeLmp2Config {
 }
 
 impl AmplitudeLmp2Config {
+    /// `eps` with `switch_ratio`.
+    pub fn cutoff(&self) -> Cutoff {
+        Cutoff {
+            eps: self.eps,
+            ratio: self.switch_ratio,
+        }
+    }
+
     /// [`Self::lambda_boys`] with [`Self::lambda_boys_solver`].
     pub fn lambda_boys_spec(&self) -> ferric_mo::boys::LambdaBoysSpec {
         ferric_mo::boys::LambdaBoysSpec {
@@ -389,19 +406,30 @@ impl AmplitudeLmp2Config {
         }
     }
 
-    /// The assembly configuration of the NON-MP2 members of the family
-    /// (dRPA, LinLCCD, rCCD): `eps`, `frozen_core` and the 3-index budget
-    /// from the caller, plain Boys occupieds (λ =
-    /// [`ferric_mo::boys::LAMBDA_BOYS_PLAIN`]; λ-Boys is the local-MP2 default
-    /// only), every other field at its default.
-    pub fn plain_boys(eps: f64, frozen_core: usize, eri3_budget_bytes: Option<usize>) -> Self {
+    /// The assembly configuration of the local dRPA and LinLCCD: threshold,
+    /// Fock-screen κ and λ-Boys weight, the frozen core and the 3-index budget
+    /// from the caller, every other field at its default.
+    pub fn family(
+        (eps, fock_screen, lambda_boys): (f64, Option<f64>, f64),
+        frozen_core: usize,
+        eri3_budget_bytes: Option<usize>,
+    ) -> Self {
         Self {
             eps,
             frozen_core,
             eri3_budget_bytes,
-            lambda_boys: ferric_mo::boys::LAMBDA_BOYS_PLAIN,
+            fock_screen,
+            lambda_boys,
             ..Default::default()
         }
+    }
+
+    /// [`Self::family`] for the rCCD family, which runs at ε = 0 only: plain
+    /// Boys occupieds (λ = [`ferric_mo::boys::LAMBDA_BOYS_PLAIN`]) and no
+    /// screen.
+    pub fn plain_boys(eps: f64, frozen_core: usize, eri3_budget_bytes: Option<usize>) -> Self {
+        let maps = (eps, None, ferric_mo::boys::LAMBDA_BOYS_PLAIN);
+        Self::family(maps, frozen_core, eri3_budget_bytes)
     }
 }
 
@@ -716,6 +744,8 @@ pub struct VvHv {
     /// was not confirmed as a maximum (a warning gave the reason): the
     /// orbitals span the right space but may be less local than they could be.
     pub maximum_unconfirmed: bool,
+    /// The atom of each hard virtual, in their order ([`NearLevels::new`]).
+    pub hard_atom: Vec<usize>,
 }
 
 impl VvHv {
@@ -750,12 +780,17 @@ impl VvHv {
                 .into_iter()
                 .map(|k| self.n_valence + k),
         );
+        let hard_atom = order[self.n_valence..]
+            .iter()
+            .filter_map(|&k| self.hard_atom.get(k - self.n_valence).copied())
+            .collect();
         let sorted = Permutation::from_order(order)?.gather_axis(self.c_vloc.view(), Axis(1));
         Ok(Self {
             c_vloc: sorted.as_standard_layout().into_owned(),
             n_valence: self.n_valence,
             n_hard: self.n_hard,
             maximum_unconfirmed: self.maximum_unconfirmed,
+            hard_atom,
         })
     }
 }
@@ -967,6 +1002,7 @@ fn check_ecp_applied(mol: &Molecule, obs_bs: &BasisSet) -> Result<(), FerricErro
 /// overlap — ferric has no cross-basis 1e path, and per-atom shell order
 /// follows the merged `Vec<Shell>` order (basis_bridge walks
 /// `bs.for_element` per atom), so membership is reconstructible exactly.
+#[cfg(test)]
 fn cross_overlap_with_minimal(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -1090,12 +1126,78 @@ fn build_vvhv_with(
     f_ao: &Array2<f64>,
     solve: SpdSolve,
 ) -> Result<VvHv, FerricError> {
-    build_vvhv_traced(mol, obs, obs_bs, rhf, f_ao, solve).map(|(v, _)| v)
+    build_vvhv_traced(mol, obs, obs_bs, rhf, f_ao, solve, HardSet::AtomComplement).map(|(v, _)| v)
 }
 
-/// [`build_vvhv_with`] that also returns the AO index of every selected
-/// hard-virtual candidate, in pivot order (the hard-virtual SUBSET, which
-/// tests compare across solvers).
+/// Which vectors, projected out of the occupied and valence virtual space and
+/// orthonormalized, become the hard virtuals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HardSet {
+    /// [`atom_complement`]: fixed per element and basis, so the hard virtuals
+    /// follow the atoms without a step.
+    AtomComplement,
+    /// Projected AOs picked by a spread-weighted pivoted Cholesky. Two of them
+    /// can change rank along a path, and the hard virtuals then jump. Used
+    /// where the complement does not exist: the SCF dropped linearly dependent
+    /// functions, or [`atom_complement`] returned `None`.
+    PivotedAos,
+}
+
+/// Smallest singular value of an atom's minimal functions in its own basis
+/// (1 = represented exactly) at which [`atom_complement`] removes them.
+const ATOM_MINIMAL_MIN: f64 = 1e-3;
+
+/// For every atom, the part of its own basis orthogonal to its own minimal
+/// functions, as columns in the AO basis (orthonormal within the atom), with
+/// the atom of every column.
+///
+/// `s` is the AO overlap, `s_x` its overlap with the minimal functions and
+/// `min_atom` their atoms. Only the one-centre blocks are read, so the space of
+/// an atom depends on its element and basis alone. The columns inside that
+/// space are arbitrary; a symmetric orthonormalization followed by a
+/// diagonalization within each atom does not see the choice.
+///
+/// `None` when the basis of some atom does not represent its minimal functions
+/// (singular value under [`ATOM_MINIMAL_MIN`]), again a property of the
+/// element and basis.
+pub(crate) fn atom_complement(
+    ao_atom: &[usize],
+    s: &Array2<f64>,
+    s_x: &Array2<f64>,
+    min_atom: &[usize],
+) -> Result<Option<(Array2<f64>, Vec<usize>)>, FerricError> {
+    let nao = ao_atom.len();
+    let n_atoms = ao_atom.iter().max().map_or(0, |a| a + 1);
+    let of = |atoms: &[usize], a: usize| -> Vec<usize> {
+        (0..atoms.len()).filter(|&k| atoms[k] == a).collect()
+    };
+    let mut z = Array2::<f64>::zeros((nao, nao.saturating_sub(min_atom.len())));
+    let mut parents = Vec::with_capacity(z.ncols());
+    for a in 0..n_atoms {
+        let (ao, mi) = (of(ao_atom, a), of(min_atom, a));
+        if ao.len() < mi.len() {
+            return Ok(None);
+        }
+        let block = s.select(Axis(0), &ao).select(Axis(1), &ao);
+        let (half, _) = ferric_core::lowdin::symmetric_inverse_sqrt(&block)?;
+        let m = half.dot(&s_x.select(Axis(0), &ao).select(Axis(1), &mi));
+        // ascending: the complement first, then the minimal functions
+        let (w, u) = eigh_dc(&m.dot(&m.t()), Uplo::Lower)?;
+        let n_c = ao.len() - mi.len();
+        if w[n_c..].iter().any(|x| *x < ATOM_MINIMAL_MIN.powi(2)) {
+            return Ok(None);
+        }
+        let own = half.dot(&u.slice(s![.., ..n_c]));
+        for k in 0..n_c {
+            for (r, &mu) in ao.iter().enumerate() {
+                z[(mu, parents.len())] = own[(r, k)];
+            }
+            parents.push(a);
+        }
+    }
+    Ok(Some((z, parents)))
+}
+
 /// The dense build with its hard-virtual trace: the oracle of the local
 /// build's anchor tests, and what the local build runs when the SCF dropped
 /// linearly dependent functions ([`crate::vvhv_local`]).
@@ -1105,8 +1207,9 @@ pub(crate) fn build_vvhv_traced_dense(
     obs_bs: &BasisSet,
     rhf: &ScfResult,
     f_ao: &Array2<f64>,
+    hard: HardSet,
 ) -> Result<(VvHv, Vec<usize>), FerricError> {
-    build_vvhv_traced(mol, obs, obs_bs, rhf, f_ao, solve_spd)
+    build_vvhv_traced(mol, obs, obs_bs, rhf, f_ao, solve_spd, hard)
 }
 
 /// The orthonormal valence virtuals before their Boys localization,
@@ -1123,9 +1226,9 @@ fn valence_virtual_start(
     nocc_total: usize,
     s: &Array2<f64>,
     solve: SpdSolve,
-) -> Result<Array2<f64>, FerricError> {
+) -> Result<ValenceSeed, FerricError> {
     let c_occ = c_all.slice(s![.., ..nocc_total]);
-    let (s_x, nmin) = cross_overlap_with_minimal(mol, obs, obs_bs)?;
+    let (s_x, nmin, min_atom) = cross_overlap_with_minimal_atoms(mol, obs, obs_bs)?;
     // S⁻¹ S_x : projected minimal in obs AO space
     let t = if c_all.ncols() < s.nrows() {
         c_all.dot(&c_all.t().dot(&s_x))
@@ -1139,12 +1242,29 @@ fn valence_virtual_start(
             "lmp2_amplitude: minimal basis ({nmin}) smaller than nocc ({nocc_total})"
         ))
     })?;
-    if n_l == 0 {
-        return Ok(Array2::<f64>::zeros((s.nrows(), 0)));
-    }
-    canonical_orth(&tv, s, n_l)
+    let orbitals = if n_l == 0 {
+        Array2::<f64>::zeros((s.nrows(), 0))
+    } else {
+        canonical_orth(&tv, s, n_l)?
+    };
+    Ok(ValenceSeed {
+        orbitals,
+        s_x,
+        min_atom,
+    })
 }
 
+/// [`valence_virtual_start`], with the overlap ⟨AO | minimal⟩ it projected
+/// from and the atom of every minimal function.
+struct ValenceSeed {
+    orbitals: Array2<f64>,
+    s_x: Array2<f64>,
+    min_atom: Vec<usize>,
+}
+
+/// [`build_vvhv_with`] with the hard set named. Also returns one label per hard
+/// virtual, which tests compare across solvers: the AO picked at each pivot,
+/// or the atom for [`HardSet::AtomComplement`].
 fn build_vvhv_traced(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -1152,6 +1272,7 @@ fn build_vvhv_traced(
     rhf: &ScfResult,
     f_ao: &Array2<f64>,
     solve: SpdSolve,
+    hard: HardSet,
 ) -> Result<(VvHv, Vec<usize>), FerricError> {
     let s = overlap(obs);
     let nao = obs.nbasis();
@@ -1165,7 +1286,8 @@ fn build_vvhv_traced(
     let c_all = retained_mos(rhf.mos_r())?;
     let nmo = c_all.ncols();
     let dropped = nmo < nao;
-    let cl = valence_virtual_start((mol, obs, obs_bs), &c_all, nocc_total, &s, solve)?;
+    let start = valence_virtual_start((mol, obs, obs_bs), &c_all, nocc_total, &s, solve)?;
+    let cl = start.orbitals;
     let n_l = cl.ncols();
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
     let (c_l, maximum_unconfirmed) = if n_l > 0 {
@@ -1176,74 +1298,41 @@ fn build_vvhv_traced(
         (Array2::<f64>::zeros((nao, 0)), false)
     };
 
-    // hard virtuals: project occ+valence out of each AO, select by pivoted
-    // Cholesky, Löwdin, per-atom pseudo-canonicalize
+    // hard virtuals: project occ+valence out of the hard set, Löwdin, per-atom
+    // pseudo-canonicalize
     let n_h = nmo.checked_sub(nocc_total + n_l).ok_or_else(|| {
         FerricError::General(format!(
             "lmp2_amplitude: {nmo} retained orbitals do not hold the {nocc_total} occupied and \
              {n_l} valence virtual ones"
         ))
     })?;
-    let mut hard_aos = Vec::with_capacity(n_h);
+    let mut labels = Vec::new();
+    let mut hard_atom = Vec::new();
     let c_h = if n_h > 0 {
         let mut c_e = Array2::<f64>::zeros((nao, nocc_total + n_l));
         c_e.slice_mut(s![.., ..nocc_total]).assign(&c_occ_all);
         c_e.slice_mut(s![.., nocc_total..]).assign(&c_l);
-        let proj = c_e.dot(&c_e.t().dot(&s));
-        // candidates: unit vectors minus their occ+valence projection
-        let mut x = if dropped {
-            c_all.dot(&c_all.t().dot(&s))
+        let fixed = if dropped || hard == HardSet::PivotedAos {
+            None
         } else {
-            Array2::<f64>::eye(nao)
+            atom_complement(&obs.ao_to_atom(), &s, &start.s_x, &start.min_atom)?
         };
-        x -= &proj; // columns are the projected AOs
-        let sx = s.dot(&x);
-        let mut keep_cols = Vec::new();
-        for c in 0..nao {
-            let nrm2 = x.column(c).dot(&sx.column(c));
-            if nrm2 > 1e-8 {
-                keep_cols.push((c, nrm2.sqrt()));
-            }
-        }
-        let mut xn = Array2::<f64>::zeros((nao, keep_cols.len()));
-        let mut parents = Vec::with_capacity(keep_cols.len());
-        let a2a = obs.ao_to_atom();
-        for (k, &(c, nrm)) in keep_cols.iter().enumerate() {
-            xn.column_mut(k).assign(&(x.column(c).mapv(|v| v / nrm)));
-            parents.push(a2a[c]);
-        }
-        // spread-weighted pivots (matches the Python rig): compact candidates
-        // first, via w = 1/spread with spread = ⟨r²⟩ − |⟨r⟩|² per candidate.
-        // One GEMM per moment operator (column_expectations), not four nao²
-        // matvecs per candidate.
-        let r2 = r2_moment(obs, [0.0; 3])?;
-        let ncand = xn.ncols();
-        let r2v = column_expectations(&r2, &xn);
-        let dv: Vec<Vec<f64>> = dip.iter().map(|dm| column_expectations(dm, &xn)).collect();
-        let w: Vec<f64> = (0..ncand)
-            .map(|k| {
-                let mut c2 = 0.0;
-                for d in &dv {
-                    c2 += d[k] * d[k];
-                }
-                1.0 / (r2v[k] - c2).max(1e-6)
-            })
-            .collect();
-        let wmax2 = w.iter().fold(0.0f64, |m, &x| m.max(x)).powi(2);
-        let mut ov = xn.t().dot(&s.dot(&xn));
-        for r in 0..ncand {
-            for c in 0..ncand {
-                ov[(r, c)] *= w[r] * w[c] / wmax2;
-            }
-        }
-        let piv = pivoted_cholesky_order(&ov, n_h)?;
-        let mut sel = Array2::<f64>::zeros((nao, n_h));
-        let mut sel_parents = Vec::with_capacity(n_h);
-        for (k, &p) in piv.iter().enumerate() {
-            sel.column_mut(k).assign(&xn.column(p));
-            sel_parents.push(parents[p]);
-            hard_aos.push(keep_cols[p].0);
-        }
+        let (sel, sel_parents) = if let Some((z, parents)) = fixed {
+            let y = &z - &c_e.dot(&c_e.t().dot(&s.dot(&z)));
+            labels.clone_from(&parents);
+            (y, parents)
+        } else {
+            // the projector onto the retained space without occ+valence
+            let mut x = if dropped {
+                c_all.dot(&c_all.t().dot(&s))
+            } else {
+                Array2::<f64>::eye(nao)
+            };
+            x -= &c_e.dot(&c_e.t().dot(&s)); // columns are the projected AOs
+            let picked = pivoted_hard_set(obs, &s, &dip, &x, n_h)?;
+            labels = picked.aos;
+            (picked.vectors, picked.parents)
+        };
         let mut ch = orthonormal_hard_virtuals(&sel, &s)?;
         // per-atom pseudo-canonicalization (block-diagonal — cannot
         // delocalize, unlike full semicanonicalization)
@@ -1256,6 +1345,7 @@ fn build_vvhv_traced(
         for (k, &a) in sel_parents.iter().enumerate() {
             by_atom.entry(a).or_default().push(k);
         }
+        hard_atom = sel_parents;
         for idx in by_atom.values() {
             let blk = ch.select(Axis(1), idx).t().dot(&fch.select(Axis(1), idx));
             let (_, u) = eigh_dc(&blk, Uplo::Lower)?;
@@ -1282,8 +1372,81 @@ fn build_vvhv_traced(
         n_valence: n_l,
         n_hard: n_h,
         maximum_unconfirmed,
+        hard_atom,
     };
-    Ok((v, hard_aos))
+    Ok((v, labels))
+}
+
+/// The hard set of [`HardSet::PivotedAos`].
+struct PivotedHardSet {
+    vectors: Array2<f64>,
+    parents: Vec<usize>,
+    aos: Vec<usize>,
+}
+
+/// Picks `n_h` columns of `x`, the AOs projected out of the occupied and
+/// valence virtual space, by a pivoted Cholesky that prefers compact ones.
+fn pivoted_hard_set(
+    obs: &PreparedBasis,
+    s: &Array2<f64>,
+    dip: &[Array2<f64>; 3],
+    x: &Array2<f64>,
+    n_h: usize,
+) -> Result<PivotedHardSet, FerricError> {
+    let nao = x.nrows();
+    let sx = s.dot(x);
+    let mut keep_cols = Vec::new();
+    for c in 0..nao {
+        let nrm2 = x.column(c).dot(&sx.column(c));
+        if nrm2 > 1e-8 {
+            keep_cols.push((c, nrm2.sqrt()));
+        }
+    }
+    let mut xn = Array2::<f64>::zeros((nao, keep_cols.len()));
+    let mut parents = Vec::with_capacity(keep_cols.len());
+    let a2a = obs.ao_to_atom();
+    for (k, &(c, nrm)) in keep_cols.iter().enumerate() {
+        xn.column_mut(k).assign(&(x.column(c).mapv(|v| v / nrm)));
+        parents.push(a2a[c]);
+    }
+    // spread-weighted pivots (matches the Python rig): compact candidates
+    // first, via w = 1/spread with spread = ⟨r²⟩ − |⟨r⟩|² per candidate.
+    // One GEMM per moment operator (column_expectations), not four nao²
+    // matvecs per candidate.
+    let r2 = r2_moment(obs, [0.0; 3])?;
+    let ncand = xn.ncols();
+    let r2v = column_expectations(&r2, &xn);
+    let dv: Vec<Vec<f64>> = dip.iter().map(|dm| column_expectations(dm, &xn)).collect();
+    let w: Vec<f64> = (0..ncand)
+        .map(|k| {
+            let mut c2 = 0.0;
+            for d in &dv {
+                c2 += d[k] * d[k];
+            }
+            1.0 / (r2v[k] - c2).max(1e-6)
+        })
+        .collect();
+    let wmax2 = w.iter().fold(0.0f64, |m, &x| m.max(x)).powi(2);
+    let mut ov = xn.t().dot(&s.dot(&xn));
+    for r in 0..ncand {
+        for c in 0..ncand {
+            ov[(r, c)] *= w[r] * w[c] / wmax2;
+        }
+    }
+    let piv = pivoted_cholesky_order(&ov, n_h)?;
+    let mut sel = Array2::<f64>::zeros((nao, n_h));
+    let mut sel_parents = Vec::with_capacity(n_h);
+    let mut aos = Vec::with_capacity(n_h);
+    for (k, &p) in piv.iter().enumerate() {
+        sel.column_mut(k).assign(&xn.column(p));
+        sel_parents.push(parents[p]);
+        aos.push(keep_cols[p].0);
+    }
+    Ok(PivotedHardSet {
+        vectors: sel,
+        parents: sel_parents,
+        aos,
+    })
 }
 
 /// `S⁻¹·B` for SPD `S`: ONE Cholesky factorization `S = L Lᵀ`, then two
@@ -1788,6 +1951,8 @@ pub struct LocalizedProblem {
     pub occ_centers: Array2<f64>,
     /// Orbital spreads σᵢ = sqrt(⟨r²⟩ − |⟨r⟩|²), Bohr.
     pub occ_spreads: Vec<f64>,
+    /// The hard virtuals that share their cutoff.
+    pub near: Arc<NearLevels>,
     /// RAII charge against the shared memory pool for `j_dense`, held for as
     /// long as this struct is.
     ///
@@ -1834,6 +1999,8 @@ pub struct LocalizedBasis {
     pub t_loc_s: f64,
     /// The occupied localization that produced `c_locc`.
     pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
+    /// The hard virtuals that share their cutoff.
+    pub near: Arc<NearLevels>,
 }
 
 /// Everything the correlation stage needs about the LOCALIZED spaces, with
@@ -1862,6 +2029,8 @@ pub struct LocalizedSpaces {
     pub nv: usize,
     /// The occupied localization that produced `c_locc`.
     pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
+    /// The hard virtuals that share their cutoff.
+    pub near: Arc<NearLevels>,
 }
 
 /// Localized-space stage shared by all assembly paths: Boys occupieds,
@@ -1981,6 +2150,7 @@ pub(crate) fn localized_spaces_capped(
     }
     let f_oo = c_locc.t().dot(&f_ao.dot(&c_locc));
     let f_vv = c_vloc.t().dot(&f_ao.dot(&c_vloc));
+    let near = Arc::new(NearLevels::new(&vvhv.hard_atom, &f_vv.diag().to_vec()));
     Ok(LocalizedSpaces {
         c_locc,
         c_vloc,
@@ -1992,6 +2162,7 @@ pub(crate) fn localized_spaces_capped(
         no,
         nv,
         lambda_boys: lambda_report,
+        near,
     })
 }
 
@@ -2035,6 +2206,7 @@ pub fn assemble_basis_on_spaces(
         no,
         nv,
         lambda_boys,
+        near,
         ..
     } = sp.clone();
     let c_vloc = &vvhv.c_vloc;
@@ -2064,6 +2236,7 @@ pub fn assemble_basis_on_spaces(
         v2c,
         t_loc_s,
         lambda_boys,
+        near,
     })
 }
 
@@ -2119,6 +2292,7 @@ pub fn assemble_localized(
         c_locc: lb.c_locc,
         occ_centers: lb.occ_centers,
         occ_spreads: lb.occ_spreads,
+        near: lb.near,
         _charge: _j_dense_charge,
     })
 }
@@ -2632,7 +2806,7 @@ pub fn assemble_ragged_direct(
     dfbs: &PreparedBasis,
     op: Operator,
     lb: &LocalizedBasis,
-    eps: f64,
+    eps: impl Into<Cutoff>,
     scale: f64,
     pair_gate_cal: Option<f64>,
     fit_radius_bohr: Option<f64>,
@@ -2700,7 +2874,8 @@ struct PairMaskCtx<'a> {
     f_vv: &'a Array2<f64>,
     fo: &'a [f64],
     fv: &'a [f64],
-    eps: f64,
+    cut: Cutoff,
+    near: &'a NearLevels,
     /// The Fock screen's κ, only at ε > 0.
     fock_kappa: Option<f64>,
     fock_screen: Option<f64>,
@@ -2759,7 +2934,19 @@ fn pair_blocks_of(
             PairGram::Square(g) => g.to_owned(),
             PairGram::Factors(bi, bj) => scaled_tdot(bi, bj, sc),
         };
-        return pair_blocks_screened(i, j, &g, cand, nv, c.f_vv, c.fo, c.fv, c.eps, c.fock_screen);
+        return pair_blocks_screened(
+            i,
+            j,
+            &g,
+            cand,
+            nv,
+            c.f_vv,
+            c.fo,
+            c.fv,
+            c.cut,
+            c.fock_screen,
+            c.near,
+        );
     }
     if let Some(kappa) = c.fock_kappa {
         let (g_cf, g_fc) = match gram {
@@ -2770,24 +2957,26 @@ fn pair_blocks_of(
             ),
         };
         let g = g_cf.select(Axis(1), cand);
-        let gate = crate::ragged::fock_dressed_gate_rect(
-            &g_cf, &g_fc, cand, c.f_vv, c.fo[i], c.fo[j], c.fv, kappa,
-        );
-        return crate::ragged::pair_blocks_with_gate(
-            i,
-            j,
-            &g,
-            Some(&gate),
-            cand,
-            nv,
-            c.f_vv,
-            c.fo,
-            c.fv,
-            c.eps,
-        );
+        let e_occ = (c.fo[i], c.fo[j]);
+        let dressed =
+            crate::ragged::fock_dressed_rect((&g_cf, &g_fc), cand, c.f_vv, e_occ, c.fv, kappa);
+        let fock = (c.f_vv, c.fo, c.fv);
+        return pair_blocks_gated((i, j), &g, &g, Some(&dressed), cand, fock, (c.cut, c.near));
     }
     let g = gram.on_candidates(cand, sc);
-    pair_blocks_screened(i, j, &g, cand, nv, c.f_vv, c.fo, c.fv, c.eps, c.fock_screen)
+    pair_blocks_screened(
+        i,
+        j,
+        &g,
+        cand,
+        nv,
+        c.f_vv,
+        c.fo,
+        c.fv,
+        c.cut,
+        c.fock_screen,
+        c.near,
+    )
 }
 
 /// Partners of one occupied whose square Gram blocks are formed in one
@@ -2891,13 +3080,15 @@ pub fn assemble_ragged_direct_aux(
     dfbs: &PreparedBasis,
     op: Operator,
     lb: &LocalizedBasis,
-    eps: f64,
+    eps: impl Into<Cutoff>,
     scale: f64,
     pair_gate_cal: Option<f64>,
     fit_radius_bohr: Option<f64>,
     aux_tail_frac: Option<f64>,
     fock_screen: Option<f64>,
 ) -> Result<(Ragged, usize, f64, usize), FerricError> {
+    let cut: Cutoff = eps.into();
+    let eps = cut.eps;
     let no = lb.no;
     let (f_oo, f_vv) = (&lb.f_oo, &lb.f_vv);
     let mut n_pairs_gated = 0usize;
@@ -2918,9 +3109,9 @@ pub fn assemble_ragged_direct_aux(
     };
     let (rg, aux_dom_mean, aux_dom_max) = assemble_pairs(
         (btilde.as_ref().map(|b| b.view()), domain_fit.as_ref()),
-        (f_oo, f_vv),
+        (f_oo, f_vv, &lb.near),
         keep_pair.as_deref(),
-        (eps, scale),
+        (cut, scale),
         aux_tail_frac,
         fock_screen,
     )?;
@@ -2943,7 +3134,22 @@ pub fn assemble_ragged_on_factor(
             b.ncols()
         )));
     }
-    assemble_pairs((Some(b), None), (f_oo, f_vv), None, (eps, 1.0), None, None).map(|r| r.0)
+    assemble_pairs(
+        (Some(b), None),
+        (f_oo, f_vv, &NearLevels::default()),
+        None,
+        (eps.into(), 1.0),
+        None,
+        None,
+    )
+    .map(|r| r.0)
+}
+
+/// The largest element of each row of `x` (rows of `nv`).
+fn row_max(x: &[f64], nv: usize) -> Vec<f64> {
+    x.chunks(nv)
+        .map(|row| row.iter().copied().fold(0.0f64, f64::max))
+        .collect()
 }
 
 /// The pair stage of [`assemble_ragged_direct_aux`], from the whitened factor
@@ -2952,14 +3158,18 @@ pub fn assemble_ragged_on_factor(
 /// largest number of aux functions used per pair)`.
 fn assemble_pairs(
     source: (Option<ArrayView2<'_, f64>>, Option<&DomainFit<'_>>),
-    (f_oo, f_vv): (&Array2<f64>, &Array2<f64>),
+    (f_oo, f_vv, near): (&Array2<f64>, &Array2<f64>, &NearLevels),
     keep_pair: Option<&[bool]>,
-    (eps, scale): (f64, f64),
+    (cut, scale): (Cutoff, f64),
     aux_tail_frac: Option<f64>,
     fock_screen: Option<f64>,
 ) -> Result<(Ragged, f64, usize), FerricError> {
     let (btilde, domain_fit) = source;
+    let eps = cut.eps;
     let (no, nv) = (f_oo.nrows(), f_vv.nrows());
+    // a sharp mask reads each element alone
+    let alone = NearLevels::default();
+    let near = if cut.is_smooth() { near } else { &alone };
     let fo: Vec<f64> = (0..no).map(|i| f_oo[(i, i)]).collect();
     let fv: Vec<f64> = (0..nv).map(|a| f_vv[(a, a)]).collect();
     // Schwarz on the SCALED integrals: |scale·J| <= (√s·q)_ia (√s·q)_jb
@@ -2969,14 +3179,7 @@ fn assemble_pairs(
         for (col, qslot) in qv.iter_mut().enumerate() {
             *qslot = sq * bt.column(col).dot(&bt.column(col)).sqrt();
         }
-        let qmax: Vec<f64> = (0..no)
-            .map(|i| {
-                qv[i * nv..(i + 1) * nv]
-                    .iter()
-                    .cloned()
-                    .fold(0.0f64, f64::max)
-            })
-            .collect();
+        let qmax = row_max(&qv, nv);
         (qv, qmax)
     });
     // Fock-aware candidate bound (only with the screen on): the plain
@@ -2987,6 +3190,14 @@ fn assemble_pairs(
         (Some((qv, _)), Some(_)) => crate::ragged::fock_bound_weights(qv, no, f_vv, &fo, &fv),
         _ => None,
     };
+    // The bounds of the averaged gates. The Fock one is a sum of products, and
+    // the average of a sum is at most the sum of the averages.
+    let averaged = |(x, _): (Vec<f64>, Vec<f64>)| {
+        let x = near.bound(&x, nv);
+        let most = row_max(&x, nv);
+        (x, most)
+    };
+    let (q, fock_w) = (q.map(averaged), fock_w.map(averaged));
     // per-(P, i) row weights for the aux tail bound: n[P, i] = max_a |B̃_Pia|
     let n_block: Option<Array2<f64>> = match (&btilde, aux_tail_frac, eps > 0.0) {
         (Some(bt), Some(f), true) if f > 0.0 => {
@@ -3014,13 +3225,22 @@ fn assemble_pairs(
         f_vv,
         fo: &fo,
         fv: &fv,
-        eps,
+        cut,
+        near,
         fock_kappa,
         fock_screen,
         scale,
     };
     let cands_of = |i: usize, j: usize| {
-        incore_candidates(q.as_ref(), fock_kappa, fock_w.as_ref(), nv, i, j, eps)
+        near.close(incore_candidates(
+            q.as_ref(),
+            fock_kappa,
+            fock_w.as_ref(),
+            nv,
+            i,
+            j,
+            eps,
+        ))
     };
     use rayon::prelude::*;
     // (blocks, aux functions used); the aux count is 0 on the fit path.
@@ -3228,7 +3448,7 @@ pub fn amplitude_lmp2_from_basis(
     lb: &LocalizedBasis,
     t_start: std::time::Instant,
 ) -> Result<AmplitudeLmp2Result, FerricError> {
-    check_eps("amplitude LMP2: eps", cfg.eps).map_err(FerricError::General)?;
+    cfg.cutoff().validate("amplitude LMP2")?;
     refuse_certificate_with_local_fit(cfg)?;
     let t0 = t_start;
     let (no, nv) = (lb.no, lb.nv);
@@ -3239,7 +3459,7 @@ pub fn amplitude_lmp2_from_basis(
         dfbs,
         op,
         lb,
-        cfg.eps,
+        cfg.cutoff(),
         1.0,
         cfg.pair_gate_cal,
         cfg.fit_radius_bohr,
@@ -3638,6 +3858,26 @@ mod tests {
         .is_ok());
     }
 
+    /// λ-Boys starts from converged Boys orbitals. When only its own optimiser
+    /// stops short, the error names the key that avoids it.
+    #[test]
+    fn unconverged_lambda_boys_is_an_error_that_names_its_key() {
+        let (mol, obs, bs, rhf) = c4_631g();
+        let vvhv = build_vvhv(&mol, &obs, &bs, &rhf).unwrap();
+        let short = ferric_mo::boys::LambdaBoysSpec {
+            lambda: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
+            solver: ferric_mo::boys::LambdaBoysSolver {
+                jacobi_sweeps: 1,
+                newton_iters: 0,
+                ..ferric_mo::boys::LAMBDA_BOYS_SOLVER
+            },
+        };
+        let cap = LMP2_BOYS_MAX_SWEEPS;
+        let err = localized_spaces_capped(&mol, &obs, &rhf, rhf.fock_r(), 4, &vvhv, cap, short)
+            .expect_err("an unconverged lambda-Boys localization must be refused");
+        assert!(err.to_string().contains("lambda_boys = 0"), "{err}");
+    }
+
     /// The second pyrazine of the S22x5 pyrazine dimer at 1.2 times the
     /// equilibrium distance, with the first as ghosts (Å).
     const PYRAZINE_B_GHOST_A: &str = "20
@@ -3683,7 +3923,7 @@ H 4.65332561 1.15247121 -2.06186400
         let c_all = retained_mos(rhf.mos_r()).unwrap();
         let start = valence_virtual_start((mol, &obs, bs), &c_all, nocc, &s_ao, solve_spd).unwrap();
         let dip = dipole(&obs, [0.0; 3]).unwrap();
-        (obs, rhf, s_ao, dip, start)
+        (obs, rhf, s_ao, dip, start.orbitals)
     }
 
     /// Largest coefficient difference between two sets of localized orbitals,
@@ -3760,8 +4000,9 @@ H 4.65332561 1.15247121 -2.06186400
         let nocc = (mol.nelec() as usize) / 2;
         let c_all = retained_mos(rhf.mos_r()).unwrap();
         let s_ao = overlap(&obs);
-        let start =
-            valence_virtual_start((&mol, &obs, &bs), &c_all, nocc, &s_ao, solve_spd).unwrap();
+        let start = valence_virtual_start((&mol, &obs, &bs), &c_all, nocc, &s_ao, solve_spd)
+            .unwrap()
+            .orbitals;
         let dip = dipole(&obs, [0.0; 3]).unwrap();
         let plain = boys_column_oracle(&start, &dip, LMP2_BOYS_MAX_SWEEPS);
         assert!(plain.converged && plain.iterations > 1);
@@ -4039,16 +4280,20 @@ H 4.65332561 1.15247121 -2.06186400
         bs: &BasisSet,
         rhf: &ScfResult,
     ) {
-        let (v_new, h_new) = build_vvhv_traced(mol, obs, bs, rhf, rhf.fock_r(), solve_spd).unwrap();
-        let (v_old, h_old) =
-            build_vvhv_traced(mol, obs, bs, rhf, rhf.fock_r(), solve_spd_lu_oracle).unwrap();
-        assert_vvhv_spaces_match(obs, (&v_new, &h_new), (&v_old, &h_old), "LU oracle");
-        let nocc = (mol.nelec() as usize) / 2;
-        let (o, sp) = check_vvhv(obs, rhf, nocc, &v_new.c_vloc);
-        assert!(
-            o <= 1e-8 && sp <= 1e-8,
-            "VV-HV check: orth {o:.2e} span {sp:.2e}"
-        );
+        for hard in [HardSet::AtomComplement, HardSet::PivotedAos] {
+            let build =
+                |solve| build_vvhv_traced(mol, obs, bs, rhf, rhf.fock_r(), solve, hard).unwrap();
+            let (v_new, h_new) = build(solve_spd as SpdSolve);
+            let (v_old, h_old) = build(solve_spd_lu_oracle);
+            let what = format!("LU oracle, {hard:?}");
+            assert_vvhv_spaces_match(obs, (&v_new, &h_new), (&v_old, &h_old), &what);
+            let nocc = (mol.nelec() as usize) / 2;
+            let (o, sp) = check_vvhv(obs, rhf, nocc, &v_new.c_vloc);
+            assert!(
+                o <= 1e-8 && sp <= 1e-8,
+                "VV-HV check, {hard:?}: orth {o:.2e} span {sp:.2e}"
+            );
+        }
     }
 
     /// B1 oracle on symmetric non-alkanes, where symmetry-equivalent hard
@@ -4331,6 +4576,7 @@ H 4.65332561 1.15247121 -2.06186400
                 n_valence: n_l,
                 n_hard: n_h,
                 maximum_unconfirmed: false,
+                hard_atom: Vec::new(),
             },
             hard_aos,
         ))
@@ -4386,6 +4632,7 @@ H 4.65332561 1.15247121 -2.06186400
             no,
             nv,
             lambda_boys: ferric_mo::boys::LambdaBoysReport::default(),
+            near: Default::default(),
         }
     }
 
@@ -4402,7 +4649,7 @@ H 4.65332561 1.15247121 -2.06186400
 
     /// Fixes (a) spread-weight GEMMs + multi-RHS `solve_spd` and (c) the
     /// atom-diagonal hard-virtual Fock blocks reproduce the frozen pre-fix
-    /// VV-HV space ([`assert_vvhv_spaces_match`]: the SAME hard-virtual
+    /// VV-HV space with its pivoted hard set ([`assert_vvhv_spaces_match`]: the SAME hard-virtual
     /// subset in the same pivot order, the same hard columns to ≤ 1e-10, and
     /// the same valence span and Boys functional), on an alkane (C8) and on
     /// molecules with exact symmetry ties (water, benzene).
@@ -4410,8 +4657,16 @@ H 4.65332561 1.15247121 -2.06186400
     fn vvhv_matches_the_pre_cubic_fix_oracle() {
         for xyz in ["alkane_8.xyz", "water.xyz", "benzene.xyz"] {
             let (mol, obs, bs, rhf) = rhf_631g(xyz);
-            let (v_new, h_new) =
-                build_vvhv_traced(&mol, &obs, &bs, &rhf, rhf.fock_r(), solve_spd).unwrap();
+            let (v_new, h_new) = build_vvhv_traced(
+                &mol,
+                &obs,
+                &bs,
+                &rhf,
+                rhf.fock_r(),
+                solve_spd,
+                HardSet::PivotedAos,
+            )
+            .unwrap();
             let (v_old, h_old) = build_vvhv_pre_fix_oracle(&mol, &obs, &bs, &rhf).unwrap();
             assert_vvhv_spaces_match(&obs, (&v_new, &h_new), (&v_old, &h_old), xyz);
         }
@@ -4531,9 +4786,18 @@ H 4.65332561 1.15247121 -2.06186400
             assert!(r.cg_converged);
             let sp = localized_spaces(&mol, &obs, &rhf, 8, v).unwrap();
             let gate = cfg.pair_gate_cal;
-            let (rg, _, _) =
-                assemble_ragged_direct_local(&mol, &obs, &dfbs, op, &sp, cfg.eps, 1.0, gate, &dcfg)
-                    .unwrap();
+            let (rg, _, _) = assemble_ragged_direct_local(
+                &mol,
+                &obs,
+                &dfbs,
+                op,
+                &sp,
+                cfg.cutoff(),
+                1.0,
+                gate,
+                &dcfg,
+            )
+            .unwrap();
             (r.e_corr, crate::ragged::mean_gather_run(&rg))
         };
         let ((e0, run0), (e1, run1)) = (run(&plain), run(&sorted));
@@ -4548,9 +4812,7 @@ H 4.65332561 1.15247121 -2.06186400
     /// at production maps, Coulomb, eps = 1e-3.
     #[test]
     fn direct_lmp2_energy_matches_the_pre_cubic_fix_pipeline() {
-        use crate::lmp2_direct::{
-            amplitude_lmp2_direct, assemble_ragged_direct_local, DirectConfig,
-        };
+        use crate::lmp2_direct::{assemble_ragged_direct_local, DirectConfig};
         let (mol, obs, bs, rhf) = rhf_631g("alkane_8.xyz");
         let aux_bs = ferric_core::basis::bundled("cc-pvdz-ri").unwrap();
         let dfbs = PreparedBasis::new(&mol, &aux_bs).unwrap();
@@ -4571,8 +4833,16 @@ H 4.65332561 1.15247121 -2.06186400
             batch_merge: 4,
             ..Default::default()
         };
-        let (r_new, _) =
-            amplitude_lmp2_direct(&mol, &obs, &bs, &dfbs, op, &rhf, &cfg, &dcfg).unwrap();
+        // the frozen oracle picks its hard virtuals by rank
+        let f = rhf.fock_r();
+        let (mut v_new, _) =
+            build_vvhv_traced_dense(&mol, &obs, &bs, &rhf, f, HardSet::PivotedAos).unwrap();
+        // and gives each its own cutoff
+        v_new.hard_atom.clear();
+        let (r_new, _) = crate::lmp2_direct::amplitude_lmp2_direct_with_virtuals(
+            &mol, &obs, &dfbs, op, &rhf, &cfg, &dcfg, &v_new,
+        )
+        .unwrap();
         let (v_old, _) = build_vvhv_pre_fix_oracle(&mol, &obs, &bs, &rhf).unwrap();
         let sp_old = localized_spaces_pre_fix_oracle(&mol, &obs, &rhf, 8, &v_old);
         let (rg, _, _) = assemble_ragged_direct_local(
@@ -4581,7 +4851,7 @@ H 4.65332561 1.15247121 -2.06186400
             &dfbs,
             op,
             &sp_old,
-            cfg.eps,
+            cfg.cutoff(),
             1.0,
             cfg.pair_gate_cal,
             &dcfg,

@@ -25,7 +25,8 @@ use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::drpa_amplitude::{
-    amplitude_drpa, exact_drpa_peak_bytes, ragged_bytes, riccati_solve_bytes, AmplitudeDrpaConfig,
+    amplitude_drpa, exact_drpa_peak_bytes, ragged_bytes, riccati_least_bytes, riccati_solve_bytes,
+    AmplitudeDrpaConfig,
 };
 use ferric_mp2::lmp2_amplitude::{
     assemble_basis, assemble_ragged_direct, build_vvhv, AmplitudeLmp2Config,
@@ -151,9 +152,10 @@ fn exact_peak_grows_faster_than_the_amplitudes() {
     );
 }
 
-/// The solve's hard charge: a pool too small for `riccati_solve_bytes` (but
-/// large enough for everything else this path charges) refuses with the
-/// solve's own label; an ample pool admits and drains to zero.
+/// The solve's charges: an ample pool admits and drains to zero; one too small
+/// for the ring plan runs without it, with the same bits; one too small for
+/// `riccati_least_bytes` (but large enough for everything else this path
+/// charges) refuses with the solve's own label.
 #[test]
 fn the_riccati_solve_charges_the_pool() {
     let su = water_631g();
@@ -192,8 +194,16 @@ fn the_riccati_solve_charges_the_pool() {
         "ledger must drain"
     );
 
-    // Tight: big enough for the upstream 3-index planes, not for the solve.
+    // The plan does not fit.
+    let least = riccati_least_bytes(&rg, Some(8));
+    assert!(least < solve, "{least} {solve}");
     install_global(MemoryPool::with_capacity_bytes(solve - 1));
+    let gathered = run().expect("the solve runs without its ring plan");
+    assert_eq!(gathered.e_corr.to_bits(), reference.e_corr.to_bits());
+    assert_eq!(global().unwrap().outstanding_bytes(), 0);
+
+    // Tight: big enough for the upstream 3-index planes, not for the solve.
+    install_global(MemoryPool::with_capacity_bytes(least - 1));
     let err = run().expect_err("a pool below the solve's own size must refuse");
     clear_global();
     let msg = err.to_string();

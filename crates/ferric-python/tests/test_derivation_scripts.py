@@ -1883,6 +1883,68 @@ CASES = [
         ],
     ),
     (
+        "lmp2_hard_virtuals_sympy.py",
+        3,
+        [
+            (
+                "kept = h @ u[:, first:]",
+                "kept = h @ u[:, first + (k == 0) :]",
+                "FAIL [span]",
+            ),
+            (
+                "    y = y - e @ (e.T @ s @ y)\n",
+                "    y = y - e @ (e.T @ s @ y)\n    y = y / np.sqrt(np.diag(y.T @ s @ y))\n",
+                "FAIL [choice]",
+            ),
+            (
+                "finish(*complement(s, m), s, e)",
+                "finish(*pivoted(s, e)[:2], s, e)",
+                "FAIL [no-step]",
+            ),
+        ],
+    ),
+    (
+        "lmp2_smooth_cutoff_sympy.py",
+        7,
+        [
+            (
+                "shift = d * (1 / w**2 - 1)",
+                "shift = d * (1 / w - 1)",
+                "FAIL [shift-form]",
+            ),
+            (
+                "sigma = wdot(t_w, c_w * t_w)",
+                "sigma = 1e-30 * wdot(t_w, c_w * t_w)",
+                "FAIL [certificate]",
+            ),
+            (
+                "lower = sigma + x**2 / yq",
+                "lower = 2 * sigma + x**2 / yq",
+                "FAIL [line-search]",
+            ),
+            (
+                "union = 1 - (1 - wa) * (1 - wb)",
+                "union = sp.Max(wa, wb)",
+                "FAIL [union]",
+            ),
+            (
+                "bt = tens(mat(weight * b) @ mat(t))",
+                "bt = tens(mat(keep * b) @ mat(t))",
+                "FAIL [ring-step]",
+            ),
+            (
+                "return KP * g_.multiply_elementwise(g_) * KP.T",
+                "return KP * g_.multiply_elementwise(g_)",
+                "FAIL [near-rotation]",
+            ),
+            (
+                "return np.sqrt(k @ g_**2 @ k.T)",
+                "return np.abs(g_) + 0 * k",
+                "FAIL [near-lift]",
+            ),
+        ],
+    ),
+    (
         "lmp2_mask_certificate_sympy.py",
         10,
         [

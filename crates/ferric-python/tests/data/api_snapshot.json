@@ -12867,6 +12867,21 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "switch_ratio"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fock_screen"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "lambda_boys"
    }
   ],
   "run_drpa_distributed": [
@@ -13183,6 +13198,21 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "switch_ratio"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fock_screen"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "lambda_boys"
    }
   ],
   "run_eom_ccsd": [
@@ -14305,6 +14335,21 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "switch_ratio"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fock_screen"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "lambda_boys"
    }
   ],
   "run_mp2_gamma": [
@@ -15206,6 +15251,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "virtual_boys_tau"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "switch_ratio"
    }
   ],
   "run_optimize": [
@@ -16708,6 +16758,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "omega_bohr"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "switch_ratio"
    }
   ],
   "run_rks_gamma": [

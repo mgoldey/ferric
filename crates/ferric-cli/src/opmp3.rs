@@ -358,8 +358,8 @@ pub fn run_opmp3(cfg: &Config, gpu_flag: bool) -> Result<(), CliError> {
 /// error of every model against the canonical OP-MP3.
 fn print_local(lr: &LocalOpmp3Result, reference: Option<&Opmp3Result>) {
     println!(
-        "  local         = amplitude-threshold eps = {:e} (kept {:.6} of the amplitudes, {} pairs)",
-        lr.eps, lr.keep_fraction, lr.n_pairs
+        "  local         = amplitude-threshold eps = {:e}, switch_ratio = {} (kept {:.6} of the amplitudes, {} pairs)",
+        lr.eps, lr.switch_ratio, lr.keep_fraction, lr.n_pairs
     );
     println!(
         "  local maps    = lambda_boys {}, virtual space {:?}",
@@ -394,6 +394,7 @@ fn local_json(lr: &LocalOpmp3Result, reference: Option<&Opmp3Result>) -> serde_j
     serde_json::json!({
         "scheme": "amplitude-threshold",
         "eps": lr.eps,
+        "switch_ratio": lr.switch_ratio,
         "keep_fraction": lr.keep_fraction,
         "n_pairs": lr.n_pairs,
         "lambda_boys": lr.lambda_boys.lambda,

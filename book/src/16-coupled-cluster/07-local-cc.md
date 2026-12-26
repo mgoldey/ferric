@@ -30,14 +30,17 @@ order:
 
 ## Amplitude-threshold LinLCCD {#local-cc-amplitude-threshold-linlccd}
 
-`linlccd_amplitude.rs` works closed shell, in Boys-localized occupied
+`linlccd_amplitude.rs` works closed shell, in λ-Boys-localized occupied
 orbitals and VV-HV localized virtuals (`ferric_mp2::lmp2_amplitude`, section
 @sec:amplitude-lmp2). The amplitude pattern keeps $(i,a,j,b)$ if and only if
 
 $$|(ia|jb)| > \epsilon \quad\text{or}\quad |(ib|ja)| > \epsilon .$$
 
 The test is the swap-closed one of `ferric_mp2::lmp2_amplitude`: the energy
-pairs $T_{iajb}$ with $T_{ibja}$, so the pattern keeps both or neither.
+pairs $T_{iajb}$ with $T_{ibja}$, so the pattern keeps both or neither. By
+default the elements just above $\epsilon$ also carry the level shift of section
+@sec:lmp2-smooth-cutoff, so that none leaves with a step in the energy;
+`switch_ratio = 1` is the sharp test alone.
 
 **The masked solve.** The spatial equations of section @sec:linlccd are solved on
 the pattern by pattern-projected conjugate gradient on the ragged per-pair

@@ -291,7 +291,7 @@ let (g_far_sq, far_upper) = if s.n_far == 0 {
     let far = (3f64.sqrt() * g_far_sq.sqrt() + h_far).powi(2) / lmin;
     (g_far_sq, far)
 };
-let upper = (near_upper.sqrt() + far_upper.sqrt()).powi(2);
+let upper = s.sigma + (near_upper.sqrt() + far_upper.sqrt()).powi(2);
 ```
 
 | Code | Equation |
@@ -301,6 +301,7 @@ let upper = (near_upper.sqrt() + far_upper.sqrt()).powi(2);
 | `s.g_p2`, `s.g_n2` | $\lVert J_K\rVert^2$, $\lVert J_N\rVert^2$ |
 | `h_far` | $\lVert H_F\rVert_{\mathcal W}$ |
 | `far_upper`, `upper` | $U_F$ and $U$ of (@eq:lmp2-mask-certificate-split) |
+| `s.sigma` | the energy of the level shift of a smooth cutoff (section @sec:lmp2-smooth-cutoff-certificate), 0 with a sharp mask |
 
 Points about the construction:
 
@@ -501,6 +502,14 @@ energies, and none at $\varepsilon = 0$ with a converged solve.
 
 The CLI prints both ends rounded outward, so the printed interval contains
 the computed one.
+
+## With the smooth cutoff {#lmp2-mask-certificate-smooth}
+
+The derivation above is for the sharp mask. By default the elements near
+$\varepsilon$ carry a level shift (section @sec:lmp2-smooth-cutoff), and the
+reported energy contains the energy $\sigma$ of that shift. (@eq:smooth-cutoff-certificate)
+adds $\sigma$ to both bounds and to the estimate. The output lists it as
+`shift_energy`. It is 0 for `switch_ratio = 1`.
 
 ## What it does not cover {#lmp2-mask-certificate-scope}
 

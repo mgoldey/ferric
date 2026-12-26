@@ -4,7 +4,9 @@
 //! assembly path — the block layout, Eq-8 pattern conventions, and the
 //! solver are documented there and in `book/src/13-local-mp2/01-amplitude-lmp2.md`.
 
+use crate::cutoff::{level_shift, Cutoff, LevelShift, WEIGHT_FLOOR};
 use crate::mirror_matvec::{matvec_of_any, MirrorPairs};
+use crate::near_levels::NearLevels;
 use crate::ragged_transport::position_map;
 use ferric_core::FerricError;
 use ferric_solve::{pcg_with, CgTrace, CgVectors, LinearOutcome, Residual, Solution};
@@ -33,8 +35,9 @@ pub fn spread_totals() -> (u64, u64, f64) {
     )
 }
 
-/// The orbital-energy denominators `ε_a + ε_b − ε_i − ε_j` of one pair block,
-/// kept as the energies they are made of and evaluated where they are read.
+/// The denominators of one pair block: `ε_a + ε_b − ε_i − ε_j`, kept as the
+/// energies they are made of and evaluated where they are read, plus the level
+/// shift of a smooth cutoff on the elements that have one.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Denominators {
     /// `ε_a` of each row.
@@ -43,28 +46,112 @@ pub struct Denominators {
     pub col: Vec<f64>,
     /// `ε_i`, `ε_j`.
     pub occ: [f64; 2],
+    /// The level shift of the elements in the switch of a smooth cutoff
+    /// ([`crate::cutoff`]); empty for a sharp mask.
+    pub shift: LevelShift,
 }
 
 impl Denominators {
-    /// `f(out[a, b], r[a, b] / (ε_a + ε_b − ε_i − ε_j))` for every element.
+    /// `ε_a + ε_b − ε_i − ε_j` of row `r` and column `c`, without the shift.
+    pub(crate) fn at(&self, r: usize, c: usize) -> f64 {
+        let [ei, ej] = self.occ_ascending();
+        self.row[r] + self.col[c] - ei - ej
+    }
+
+    /// `ε_i`, `ε_j` in ascending order: subtracted so, the pair (j, i) rounds as
+    /// (i, j) does.
+    fn occ_ascending(&self) -> [f64; 2] {
+        let [ei, ej] = self.occ;
+        [ei.min(ej), ei.max(ej)]
+    }
+
+    /// `f(out[a, b], r[a, b], d)` for every element, `d` its shifted
+    /// denominator.
+    pub fn zip_with<S: Data<Elem = f64>>(
+        &self,
+        out: &mut Array2<f64>,
+        r: &ArrayBase<S, Ix2>,
+        f: impl Fn(&mut f64, f64, f64),
+    ) {
+        let col = ndarray::ArrayView1::from(&self.col);
+        let [ei, ej] = self.occ_ascending();
+        let nb = self.col.len();
+        let mut shift = &self.shift[..];
+        for (k, ((mut o, r), &ea)) in out
+            .rows_mut()
+            .into_iter()
+            .zip(r.rows())
+            .zip(&self.row)
+            .enumerate()
+        {
+            let of_row = shift.partition_point(|&(at, _)| (at as usize) < (k + 1) * nb);
+            let (here, later) = shift.split_at(of_row);
+            shift = later;
+            if here.is_empty() {
+                ndarray::Zip::from(o)
+                    .and(r)
+                    .and(&col)
+                    .for_each(|o, &r, &eb| f(o, r, ea + eb - ei - ej));
+                continue;
+            }
+            let mut here = here.iter().peekable();
+            for (c, &eb) in self.col.iter().enumerate() {
+                let c_shift = here.next_if(|s| s.0 as usize == k * nb + c);
+                let d = ea + eb - ei - ej + c_shift.map_or(0.0, |s| s.1);
+                f(&mut o[c], r[c], d);
+            }
+        }
+    }
+
+    /// The level shift of row `r` and column `c`, 0 where there is none.
+    pub(crate) fn shift_at(&self, r: usize, c: usize) -> f64 {
+        let at = r * self.col.len() + c;
+        self.shift
+            .binary_search_by_key(&at, |s| s.0 as usize)
+            .map_or(0.0, |k| self.shift[k].1)
+    }
+
+    /// Whether the level shift is, bit for bit, that of `other` with rows and
+    /// columns exchanged.
+    pub(crate) fn shift_is_transpose_of(&self, other: &Self) -> bool {
+        let nb = self.col.len();
+        let swapped = |&(at, c): &(u32, f64)| {
+            let at = at as usize;
+            other.shift_at(at % nb, at / nb).to_bits() == c.to_bits()
+        };
+        self.shift.len() == other.shift.len() && self.shift.iter().all(swapped)
+    }
+
+    /// `out += C t`, the level shift on `t`.
+    pub(crate) fn add_shift(&self, t: &Array2<f64>, out: &mut Array2<f64>) {
+        let nb = self.col.len();
+        for &(at, c) in self.shift.iter() {
+            let at = (at as usize / nb, at as usize % nb);
+            out[at] += c * t[at];
+        }
+    }
+
+    /// `x` times the weights of the smooth cutoff, `w = (1 + C/D)^(-1/2)`.
+    pub(crate) fn damp(&self, x: &mut Array2<f64>) {
+        let nb = self.col.len();
+        for &(at, c) in self.shift.iter() {
+            let (r, k) = (at as usize / nb, at as usize % nb);
+            x[(r, k)] /= (1.0 + c / self.at(r, k)).sqrt();
+        }
+    }
+
+    /// `f(out[a, b], r[a, b] / d)` for every element, `d` as in
+    /// [`Self::zip_with`].
     pub fn zip_quotient<S: Data<Elem = f64>>(
         &self,
         out: &mut Array2<f64>,
         r: &ArrayBase<S, Ix2>,
         f: impl Fn(&mut f64, f64),
     ) {
-        let col = ndarray::ArrayView1::from(&self.col);
-        // In ascending order, so that the pair (j, i) rounds as (i, j) does.
-        let [ei, ej] = [self.occ[0].min(self.occ[1]), self.occ[0].max(self.occ[1])];
-        for ((o, r), &ea) in out.rows_mut().into_iter().zip(r.rows()).zip(&self.row) {
-            ndarray::Zip::from(o)
-                .and(r)
-                .and(&col)
-                .for_each(|o, &r, &eb| f(o, r / (ea + eb - ei - ej)));
-        }
+        self.zip_with(out, r, |o, r, d| f(o, r / d));
     }
 
-    /// `r / D`.
+    /// `r / d`, `d` as in [`Self::zip_with`].
     pub fn divide<S: Data<Elem = f64>>(&self, r: &ArrayBase<S, Ix2>) -> Array2<f64> {
         let mut z = r.to_owned();
         self.zip_quotient(&mut z, r, |z, q| *z = q);
@@ -147,8 +234,17 @@ impl PairBlock {
         self.j_blk.len() + fock + self.denom.row.len() + self.denom.col.len()
     }
 
+    /// Bytes of the level shift, which the block shares with its mirror.
+    fn shift_bytes(&self) -> usize {
+        match self.i <= self.j {
+            true => std::mem::size_of_val(&self.denom.shift[..]),
+            false => 0,
+        }
+    }
+
     /// Heap bytes this block holds (Vec capacities, array lengths); the
-    /// struct itself is counted by its owner's `Vec<PairBlock>`.
+    /// struct itself is counted by its owner's `Vec<PairBlock>`. The level
+    /// shift is not in it ([`Ragged::shift_bytes`]).
     pub fn heap_bytes(&self) -> usize {
         let us = std::mem::size_of::<usize>();
         let f = std::mem::size_of::<f64>();
@@ -263,7 +359,8 @@ impl Ragged {
     /// Heap bytes the ragged system holds: every block's storage, the
     /// `pairs` vector, and the two index maps (bucket entries plus their
     /// index vectors; the hash table's control bytes are approximated as
-    /// one byte per bucket).
+    /// one byte per bucket). The level shifts are counted apart
+    /// ([`Self::shift_bytes`]).
     pub fn heap_bytes(&self) -> usize {
         let map_bytes = |m: &HashMap<usize, Vec<usize>>| {
             let entry = std::mem::size_of::<(usize, Vec<usize>)>() + 1;
@@ -276,6 +373,16 @@ impl Ragged {
             + self.pairs.iter().map(PairBlock::heap_bytes).sum::<usize>()
             + map_bytes(&self.by_i)
             + map_bytes(&self.by_j)
+    }
+}
+
+impl Ragged {
+    /// Bytes of the level shifts of a smooth cutoff: 16 per element in the
+    /// switch, once per pair and its mirror. The solve counts them where it
+    /// picks a tier. No refusal reads them, so a run that fits with a sharp
+    /// mask is not refused with a smooth one.
+    pub fn shift_bytes(&self) -> usize {
+        self.pairs.iter().map(PairBlock::shift_bytes).sum()
     }
 }
 
@@ -323,7 +430,10 @@ pub fn pcg_least_vectors(shared: bool) -> usize {
 /// them (the search direction during the solve, the amplitudes at its end)
 /// also the blocks of the other ranks.
 pub fn solve_resident_bytes(rg: &Ragged, max_iter: usize) -> usize {
-    rg.heap_bytes() + pcg_vector_bytes(rg) + 2 * std::mem::size_of::<f64>() * max_iter
+    rg.heap_bytes()
+        + rg.shift_bytes()
+        + pcg_vector_bytes(rg)
+        + 2 * std::mem::size_of::<f64>() * max_iter
 }
 
 /// Bytes of the PCG iteration vectors: [`PCG_RESIDENT_VECTORS`] whole ones,
@@ -345,13 +455,13 @@ fn pcg_vector_bytes(rg: &Ragged) -> usize {
 }
 
 /// [`solve_resident_bytes`] of the smallest tier the storage policy allows
-/// ([`pcg_least_vectors`]).
+/// ([`pcg_least_vectors`]), without the level shifts ([`Ragged::shift_bytes`]).
 pub fn solve_least_bytes(rg: &Ragged, max_iter: usize) -> usize {
     let tier = match pcg_least_vectors(rg.share.is_some()) {
         PCG_RESIDENT_VECTORS => Tier::Memory,
         _ => Tier::Disk,
     };
-    solve_bytes_at(rg, max_iter, tier)
+    solve_bytes_at(rg, max_iter, tier) - rg.shift_bytes()
 }
 
 /// [`solve_resident_bytes`] with the vectors `t`, `r`, `ap` at `tier`.
@@ -360,6 +470,7 @@ pub fn solve_bytes_at(rg: &Ragged, max_iter: usize, tier: Tier) -> usize {
         Tier::Memory => solve_resident_bytes(rg, max_iter),
         _ => {
             rg.heap_bytes()
+                + rg.shift_bytes()
                 + PCG_OFF_MEMORY_VECTORS * amplitude_vector_bytes(rg)
                 + 2 * std::mem::size_of::<f64>() * max_iter
         }
@@ -400,7 +511,7 @@ pub fn pcg_place(rg: &Ragged, budget_bytes: usize) -> PcgPlace {
 }
 
 fn pcg_panel_elems(rg: &Ragged, budget_bytes: usize) -> usize {
-    let held = rg.heap_bytes() + amplitude_vector_bytes(rg);
+    let held = rg.heap_bytes() + rg.shift_bytes() + amplitude_vector_bytes(rg);
     budget_bytes.saturating_sub(held) / (2 * std::mem::size_of::<f64>())
 }
 
@@ -471,7 +582,8 @@ pub fn pcg_tier(rg: &Ragged, budget_bytes: usize) -> Tier {
         .max()
         .unwrap_or(0);
     let mut plan = MemoryPlan::with_budget_bytes(budget_bytes, "ragged PCG");
-    plan.reserve("pair blocks", rg.heap_bytes() / 8, Lifetime::Resident);
+    let blocks = rg.heap_bytes() + rg.shift_bytes();
+    plan.reserve("pair blocks", blocks / 8, Lifetime::Resident);
     plan.reserve("search direction", vector, Lifetime::Resident);
     // On disk at most two of them have a panel in memory at a time.
     let want = StoreWant::new("PCG vectors t, r, ap", 3 * vector, 1, panel);
@@ -860,6 +972,7 @@ fn masked_pair_block(
         row: da.iter().map(|&a| fv[a]).collect(),
         col: db.iter().map(|&b| fv[b]).collect(),
         occ: [fo[i], fo[j]],
+        shift: LevelShift::default(),
     };
     let fock_block = |dom: &[usize]| {
         Arc::new(Array2::from_shape_fn((dom.len(), dom.len()), |(r, c)| {
@@ -926,6 +1039,25 @@ pub fn fock_dressed_gate(
     fv: &[f64],
     kappa: f64,
 ) -> Array2<f64> {
+    larger(g, &fock_dressed(g, cand, f_vv, (fo_i, fo_j), fv, kappa))
+}
+
+/// `max(|g|, |d|)`, element by element.
+pub(crate) fn larger(g: &Array2<f64>, d: &Array2<f64>) -> Array2<f64> {
+    ndarray::Zip::from(g)
+        .and(d)
+        .map_collect(|g, d| g.abs().max(d.abs()))
+}
+
+/// `g̃/κ` of [`fock_dressed_gate`], with its sign.
+pub(crate) fn fock_dressed(
+    g: &Array2<f64>,
+    cand: &[usize],
+    f_vv: &Array2<f64>,
+    (fo_i, fo_j): (f64, f64),
+    fv: &[f64],
+    kappa: f64,
+) -> Array2<f64> {
     let nc = cand.len();
     assert_eq!(g.dim(), (nc, nc), "fock_dressed_gate: g is not |cand|²");
     assert!(kappa > 0.0, "fock_dressed_gate: kappa must be positive");
@@ -944,9 +1076,8 @@ pub fn fock_dressed_gate(
     gt += &t0.dot(&fsub);
     gt += g;
     let inv = 1.0 / kappa;
-    Array2::from_shape_fn((nc, nc), |(r, c)| {
-        g[(r, c)].abs().max(gt[(r, c)].abs() * inv)
-    })
+    gt.mapv_inplace(|x| x * inv);
+    gt
 }
 
 /// [`fock_dressed_gate`] on the candidate square with the Fock sums over
@@ -968,6 +1099,19 @@ pub fn fock_dressed_gate_rect(
     f_vv: &Array2<f64>,
     fo_i: f64,
     fo_j: f64,
+    fv: &[f64],
+    kappa: f64,
+) -> Array2<f64> {
+    let d = fock_dressed_rect((g_cf, g_fc), cand, f_vv, (fo_i, fo_j), fv, kappa);
+    larger(&g_cf.select(ndarray::Axis(1), cand), &d)
+}
+
+/// `g̃/κ` of [`fock_dressed_gate_rect`], with its sign.
+pub(crate) fn fock_dressed_rect(
+    (g_cf, g_fc): (&Array2<f64>, &Array2<f64>),
+    cand: &[usize],
+    f_vv: &Array2<f64>,
+    (fo_i, fo_j): (f64, f64),
     fv: &[f64],
     kappa: f64,
 ) -> Array2<f64> {
@@ -1012,9 +1156,8 @@ pub fn fock_dressed_gate_rect(
     gt += &t_cf.dot(&f_fc);
     gt += &g_cc;
     let inv = 1.0 / kappa;
-    Array2::from_shape_fn((nc, nc), |(r, s)| {
-        g_cc[(r, s)].abs().max(gt[(r, s)].abs() * inv)
-    })
+    gt.mapv_inplace(|x| x * inv);
+    gt
 }
 
 /// Per-occupied weights of the Fock-aware Schwarz bound on the dressed gate
@@ -1112,8 +1255,9 @@ pub fn fock_bound_keeps(
 /// [`pair_block_from_g_cand`] for pair (i, j) AND, when `i ≠ j`, its mirror
 /// (j, i) from `gᵀ`, with the optional Fock-propagated gate
 /// ([`fock_dressed_gate`], `fock_screen = Some(κ)`). `None` is exactly the
-/// two plain calls (the production default). Inert at `eps == 0`, where the
-/// mask already keeps everything.
+/// two plain calls. Inert at `eps == 0`, where the mask already keeps
+/// everything. `eps` is a [`Cutoff`]; a bare number is the sharp mask at that
+/// threshold.
 #[allow(clippy::too_many_arguments)]
 pub fn pair_blocks_screened(
     i: usize,
@@ -1124,20 +1268,80 @@ pub fn pair_blocks_screened(
     f_vv: &Array2<f64>,
     fo: &[f64],
     fv: &[f64],
-    eps: f64,
+    eps: impl Into<Cutoff>,
     fock_screen: Option<f64>,
+    near: &NearLevels,
 ) -> Vec<PairBlock> {
-    let gate = match fock_screen {
-        Some(kappa) if eps > 0.0 => Some(fock_dressed_gate(g, cand, f_vv, fo[i], fo[j], fv, kappa)),
-        _ => None,
-    };
-    pair_blocks_with_gate(i, j, g, gate.as_ref(), cand, nv_full, f_vv, fo, fv, eps)
+    let _ = nv_full;
+    let cut = eps.into();
+    let dressed = fock_screen
+        .filter(|_| cut.eps > 0.0)
+        .map(|kappa| fock_dressed(g, cand, f_vv, (fo[i], fo[j]), fv, kappa));
+    let fock = (f_vv, fo, fv);
+    pair_blocks_gated((i, j), g, g, dressed.as_ref(), cand, fock, (cut, near))
 }
 
-/// [`pair_blocks_screened`] with the gate already evaluated (`None`: the
-/// plain Eq-8 mask on `g`). The caller that pre-filters the candidate set
-/// forms the dressed gate with the full-space intermediate sums
-/// ([`fock_dressed_gate_rect`]) and hands it in here.
+/// The weights of a smooth cutoff for one pair's candidate square, from the
+/// integrals `gate` and, with the Fock screen, the `dressed` ones, each averaged
+/// over the hard virtuals close in energy.
+pub(crate) fn smooth_weights(
+    gate: &Array2<f64>,
+    dressed: Option<&Array2<f64>>,
+    cand: &[usize],
+    (cut, near): (Cutoff, &NearLevels),
+) -> Array2<f64> {
+    let gate = near.average(gate, cand);
+    match dressed {
+        None => cut.weights(&[&gate]),
+        Some(d) => cut.weights(&[&gate, &near.average(d, cand)]),
+    }
+}
+
+/// The blocks of pair `(i, j)` and of its mirror under `cut`: the integrals
+/// `g` on `cand × cand`, kept by the values `gate` or, with the Fock screen, by
+/// the dressed ones ([`fock_dressed_gate`], its `g̃/κ`). A sharp cutoff keeps an
+/// element with `|gate|` or `|dressed|` above ε in either order of the
+/// virtuals. A smooth one keeps those with a weight ([`Cutoff::weight`]) and
+/// gives them the level shift of [`crate::cutoff`]; it reads the gates averaged
+/// over the hard virtuals close in energy (`near`).
+pub fn pair_blocks_gated(
+    (i, j): (usize, usize),
+    g: &Array2<f64>,
+    gate: &Array2<f64>,
+    dressed: Option<&Array2<f64>>,
+    cand: &[usize],
+    fock: (&Array2<f64>, &[f64], &[f64]),
+    (cut, near): (Cutoff, &NearLevels),
+) -> Vec<PairBlock> {
+    let nv = fock.2.len();
+    let sharp = |gate: Option<&Array2<f64>>, eps: f64| {
+        pair_blocks_with_gate(i, j, g, gate, cand, nv, fock.0, fock.1, fock.2, eps)
+    };
+    if !cut.is_smooth() {
+        let both = dressed.map(|d| larger(gate, d));
+        return sharp(Some(both.as_ref().unwrap_or(gate)), cut.eps);
+    }
+    let w = smooth_weights(gate, dressed, cand, (cut, near));
+    let mut blocks = sharp(Some(&w), WEIGHT_FLOOR);
+    let Some(pb) = blocks.first() else {
+        return blocks;
+    };
+    // `w` is symmetric, so the mirror has the same domain and the same shift
+    let kept: Vec<usize> = (0..cand.len())
+        .filter(|&k| pb.pos_da[cand[k]] != usize::MAX)
+        .collect();
+    let w = w
+        .select(ndarray::Axis(0), &kept)
+        .select(ndarray::Axis(1), &kept);
+    let shift = level_shift(&w, &pb.denom);
+    for pb in &mut blocks {
+        pb.denom.shift = Arc::clone(&shift);
+    }
+    blocks
+}
+
+/// [`pair_blocks_screened`] of a sharp mask with the gate already evaluated
+/// (`None`: the plain Eq-8 mask on `g`).
 #[allow(clippy::too_many_arguments)]
 pub fn pair_blocks_with_gate(
     i: usize,
@@ -2031,6 +2235,7 @@ pub fn matvec_indexed_from(
                 }
                 gather_into(&mut r, qb, pb, -f, &t[q], &mut fl);
             }
+            pb.denom.add_shift(&t[p_idx], &mut r);
             apply_pattern(&mut r, &pb.pat, nb);
             *slot = r;
             fl
@@ -2338,6 +2543,7 @@ fn matvec_planned_from(
             for e in &plan.edges[p_idx] {
                 gather_into(&mut r, &rg.pairs[e.q], pb, e.coeff, &t[e.q], &mut fl);
             }
+            pb.denom.add_shift(&t[p_idx], &mut r);
             apply_pattern(&mut r, &pb.pat, nb);
             *slot = r;
             fl
@@ -2734,6 +2940,7 @@ pub(crate) mod tests {
             fvv_of_mirror: false,
             j_blk,
             denom: Denominators {
+                shift: Default::default(),
                 row: vec![0.0],
                 col: denom.to_vec(),
                 occ: [0.0; 2],
@@ -2764,6 +2971,7 @@ pub(crate) mod tests {
             fvv_of_mirror: false,
             j_blk: Array2::zeros((na, nb)),
             denom: Denominators {
+                shift: Default::default(),
                 row: vec![0.0; na],
                 col: vec![1.0; nb],
                 occ: [0.0; 2],
@@ -2931,6 +3139,11 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn coupled_system_of(fo: &[f64]) -> (Ragged, Array2<f64>) {
+        coupled_system_under(fo, 1e-3.into())
+    }
+
+    /// [`coupled_system_of`] masked by `cut`, with its level shifts if smooth.
+    pub(crate) fn coupled_system_under(fo: &[f64], cut: Cutoff) -> (Ragged, Array2<f64>) {
         let (no, nv) = (fo.len(), 12);
         let (fo, fv): (Vec<f64>, Vec<f64>) = (
             fo.to_vec(),
@@ -2947,27 +3160,22 @@ pub(crate) mod tests {
         };
         let (f_oo, f_vv) = (fock(&fo, 0.12), fock(&fv, 0.1));
         let cand: Vec<usize> = (0..nv).collect();
-        let (mut pairs, mut by_i, mut by_j) = (Vec::new(), HashMap::new(), HashMap::new());
+        let mut pairs = Vec::new();
         for i in 0..no {
-            for j in 0..no {
+            for j in i..no {
                 let g = Array2::from_shape_fn((nv, nv), |(a, b)| {
                     let x = (1 + a * (i + 1)) as f64 * 0.7 + (1 + b * (j + 1)) as f64 * 0.7;
                     0.1 * x.sin() * (-0.3 * (a + b) as f64 - 0.8 * i.abs_diff(j) as f64).exp()
                 });
-                let pb = pair_block_from_g_cand(i, j, &g, &cand, nv, &f_vv, &fo, &fv, 1e-3);
-                let k = pairs.len();
-                pairs.push(pb.expect("a retained element"));
-                by_i.entry(i).or_insert_with(Vec::new).push(k);
-                by_j.entry(j).or_insert_with(Vec::new).push(k);
+                let near = &NearLevels::default();
+                let of =
+                    pair_blocks_gated((i, j), &g, &g, None, &cand, (&f_vv, &fo, &fv), (cut, near));
+                assert!(!of.is_empty(), "a retained element");
+                pairs.extend(of);
             }
         }
-        let rg = Ragged {
-            pairs,
-            by_i,
-            by_j,
-            share: None,
-        };
-        (rg, f_oo)
+        pairs.sort_by_key(|pb| (pb.i, pb.j));
+        (Ragged::from_pairs(pairs), f_oo)
     }
 
     /// The loop [`pcg_steered`] ran before it moved to [`pcg_with`], in memory
@@ -3509,7 +3717,19 @@ pub(crate) mod tests {
         let plain_ij = pair_block_from_g_cand(i, j, &g, &cand, nv, &f_vv, &fo, &fv, eps).unwrap();
         let gt = g.t().to_owned();
         let plain_ji = pair_block_from_g_cand(j, i, &gt, &cand, nv, &f_vv, &fo, &fv, eps).unwrap();
-        let none = pair_blocks_screened(i, j, &g, &cand, nv, &f_vv, &fo, &fv, eps, None);
+        let none = pair_blocks_screened(
+            i,
+            j,
+            &g,
+            &cand,
+            nv,
+            &f_vv,
+            &fo,
+            &fv,
+            eps,
+            None,
+            &NearLevels::default(),
+        );
         assert_eq!(none.len(), 2);
         for (x, y) in none.iter().zip([&plain_ij, &plain_ji]) {
             assert_eq!(
@@ -3542,7 +3762,19 @@ pub(crate) mod tests {
                 }
             }
         }
-        let some = pair_blocks_screened(i, j, &g, &cand, nv, &f_vv, &fo, &fv, eps, Some(1.0));
+        let some = pair_blocks_screened(
+            i,
+            j,
+            &g,
+            &cand,
+            nv,
+            &f_vv,
+            &fo,
+            &fv,
+            eps,
+            Some(1.0),
+            &NearLevels::default(),
+        );
         let count = |pb: &PairBlock| pb.pat.iter().filter(|&&k| k).count();
         let mut grew = false;
         for (x, y) in some.iter().zip([&plain_ij, &plain_ji]) {
@@ -3573,17 +3805,53 @@ pub(crate) mod tests {
         // vacuous κ: every element with a nonzero dressed integral is kept
         // (shifted g so that no element is an exact structural zero)
         let g_nz = g.mapv(|x| x + 1e-9);
-        let vac = pair_blocks_screened(i, j, &g_nz, &cand, nv, &f_vv, &fo, &fv, eps, Some(1e-300));
+        let vac = pair_blocks_screened(
+            i,
+            j,
+            &g_nz,
+            &cand,
+            nv,
+            &f_vv,
+            &fo,
+            &fv,
+            eps,
+            Some(1e-300),
+            &NearLevels::default(),
+        );
         assert!(vac
             .iter()
             .all(|pb| pb.pat.iter().all(|&k| k) && pb.da == cand));
-        let at0 = pair_blocks_screened(i, j, &g, &cand, nv, &f_vv, &fo, &fv, 0.0, Some(1.0));
+        let at0 = pair_blocks_screened(
+            i,
+            j,
+            &g,
+            &cand,
+            nv,
+            &f_vv,
+            &fo,
+            &fv,
+            0.0,
+            Some(1.0),
+            &NearLevels::default(),
+        );
         let plain0 = pair_block_from_g_cand(i, j, &g, &cand, nv, &f_vv, &fo, &fv, 0.0).unwrap();
         assert_eq!(at0[0].pat, plain0.pat);
         // a huge κ silences the dressed term: the union must then be exactly
         // the plain pattern (mutation seen to fail 2026-11-16: a gate of
         // |g~|/κ alone, without the |g| arm, drops the plain elements)
-        let big = pair_blocks_screened(i, j, &g, &cand, nv, &f_vv, &fo, &fv, eps, Some(1e12));
+        let big = pair_blocks_screened(
+            i,
+            j,
+            &g,
+            &cand,
+            nv,
+            &f_vv,
+            &fo,
+            &fv,
+            eps,
+            Some(1e12),
+            &NearLevels::default(),
+        );
         assert_eq!(big.len(), 2, "the union must keep the plain blocks");
         for (x, y) in big.iter().zip([&plain_ij, &plain_ji]) {
             assert_eq!((&x.da, &x.db, &x.pat), (&y.da, &y.db, &y.pat));

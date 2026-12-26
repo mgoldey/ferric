@@ -33,8 +33,8 @@
 //! ## Approximations (what a caller inherits)
 //!
 //! RI with the global fit (the local fitting-domain knobs `fit_radius_bohr` /
-//! `aux_tail_frac` are NOT enabled); ε masks on `|(ia|jb)|` in the plain-Boys
-//! localized basis, one pattern per operator; dense VV-HV virtuals. The
+//! `aux_tail_frac` are NOT enabled); ε cutoffs on `(ia|jb)` and its Fock-dressed
+//! value in the plain-Boys localized basis, one pattern per operator; dense VV-HV virtuals. The
 //! amplitude solvers are closed shell, so an open-shell reference is refused
 //! by the checks of the callers' `PreparedAux`.
 //!
@@ -47,10 +47,11 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::ScfResult;
 
+use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
 use crate::drpa_amplitude::{amplitude_drpa_on_basis, AmplitudeDrpaConfig, LocalDrpaMemory};
 use crate::lmp2_amplitude::{
     amplitude_lmp2_from_basis, assemble_basis_on_spaces, checked_vvhv, localized_spaces_lambda,
-    AmplitudeLmp2Config, CgEnergyTarget, LocalizedSpaces, VvHv,
+    AmplitudeLmp2Config, CgEnergyTarget, LocalizedSpaces, VvHv, FOCK_SCREEN_KAPPA_DEFAULT,
 };
 use crate::local_memory::{local_memory_check, LocalShapes};
 
@@ -66,23 +67,38 @@ pub struct LocalEps {
     /// Amplitude threshold ε on `|(ia|jb)|` (finite, ≥ 0); 0 keeps every
     /// amplitude and reproduces the RI number.
     pub eps: f64,
+    /// Width of the smooth cutoff ([`crate::cutoff`]), finite and ≥ 1: 1 is the
+    /// sharp mask. Default [`SWITCH_RATIO_DEFAULT`].
+    pub switch_ratio: f64,
+    /// κ of the Fock-propagated screen ([`AmplitudeLmp2Config::fock_screen`]) in
+    /// the MP2 and dRPA terms; `None` reads the integrals alone.
+    pub fock_screen: Option<f64>,
+    /// λ of the λ-Boys occupied orbitals ([`AmplitudeLmp2Config::lambda_boys`]);
+    /// 0 is plain Boys.
+    pub lambda_boys: f64,
     /// Stop of the local-MP2 PCG (its own tolerance, independent of ε).
     pub cg_energy_target: CgEnergyTarget,
 }
 
 impl LocalEps {
-    /// Local at threshold `eps`, the PCG at the library's default energy target.
+    /// Local at threshold `eps`, the default switch and Fock screen, and the PCG at the library's default energy target.
     pub fn new(eps: f64) -> Self {
         Self {
             eps,
+            switch_ratio: SWITCH_RATIO_DEFAULT,
+            fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
+            lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
             cg_energy_target: CgEnergyTarget::default(),
         }
     }
 
-    /// ε must be finite and ≥ 0. `who` names the method in the error.
+    /// ε must be finite and ≥ 0, the ratio finite and ≥ 1. `who` names the method in the error.
     pub fn validate(&self, who: &str) -> Result<(), FerricError> {
-        crate::lmp2_amplitude::check_eps(&format!("{who} local: eps"), self.eps)
-            .map_err(FerricError::General)
+        Cutoff {
+            eps: self.eps,
+            ratio: self.switch_ratio,
+        }
+        .validate(&format!("{who} local"))
     }
 }
 
@@ -136,6 +152,9 @@ impl<'a> LocalOperatorSession<'a> {
         local.validate(who)?;
         let dcfg = AmplitudeDrpaConfig {
             eps: local.eps,
+            switch_ratio: local.switch_ratio,
+            fock_screen: local.fock_screen,
+            lambda_boys: local.lambda_boys,
             frozen_core,
             eri3_budget_bytes: budget,
             diis: Some(DRPA_DIIS_SUBSPACE),

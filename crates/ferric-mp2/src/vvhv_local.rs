@@ -35,8 +35,8 @@ use rayon::prelude::*;
 use ferric_integrals::oneelectron::{dipole, overlap, r2_moment};
 
 use crate::lmp2_amplitude::{
-    boys_error, build_vvhv_traced_dense, canonical_orth, cross_overlap_with_minimal_atoms,
-    solve_spd, StageTimings, VvHv, LMP2_BOYS_MAX_SWEEPS,
+    atom_complement, boys_error, build_vvhv_traced_dense, canonical_orth,
+    cross_overlap_with_minimal_atoms, solve_spd, HardSet, StageTimings, VvHv, LMP2_BOYS_MAX_SWEEPS,
 };
 use crate::lmp2_certificate::CertValue;
 use crate::vvhv_bsr::{
@@ -387,14 +387,15 @@ impl VirtualSpaceReport {
 }
 
 /// One local VV-HV build: the space, the AO index of every selected
-/// hard-virtual candidate in pivot order (the dense build's trace), and the
+/// hard virtual's label (the dense build's trace), and the
 /// counters.
 #[derive(Debug, Clone)]
 pub struct LocalVvhv {
     /// The localized virtual space.
     pub vv: VvHv,
-    /// AO index of each selected hard-virtual candidate, in pivot order.
-    pub hard_aos: Vec<usize>,
+    /// One label per hard virtual: its atom, or the AO picked at each pivot
+    /// (`HardSet`).
+    pub hard_labels: Vec<usize>,
     /// Counters and timers of the build.
     pub stats: LocalVvhvStats,
 }
@@ -409,6 +410,8 @@ pub(crate) struct Knobs {
     pub ns_stop_early: bool,
     /// The pivot tie rule.
     pub tie: TieRule,
+    /// The hard set.
+    pub hard: HardSet,
     /// Skip the final re-projection / re-orthonormalization guard.
     pub skip_guard: bool,
     /// Add `δ · c_occ[:, j mod nocc]` to every virtual column j before the
@@ -422,6 +425,7 @@ impl Default for Knobs {
             density_tau: None,
             ns_stop_early: false,
             tie: TieRule::Lowest,
+            hard: HardSet::AtomComplement,
             skip_guard: false,
             occ_leak: None,
         }
@@ -703,6 +707,48 @@ pub fn build_vvhv_local_with_fock(
     build_vvhv_local_with(mol, obs, obs_bs, rhf, f_ao, cfg, Knobs::default())
 }
 
+/// Rotate the columns of each atom in `c` to the eigenvectors of their block
+/// `cᵀ F c` (`fc` = F c; `parents` gives the atom of each column). Returns the
+/// number of blocks.
+fn canonicalize_by_atom(
+    c: &mut Bsr,
+    fc: &Bsr,
+    columns: &Partition,
+    parents: &[usize],
+) -> Result<usize, FerricError> {
+    let ng = columns.groups.len();
+    let mut n_blocks = 0;
+    for (g, cols) in columns.groups.iter().enumerate() {
+        if cols.is_empty() {
+            continue;
+        }
+        let mut fgg = Array2::<f64>::zeros((cols.len(), cols.len()));
+        for gi in 0..ng {
+            if let (Some(a), Some(b)) = (c.get(gi, g), fc.get(gi, g)) {
+                ndarray::linalg::general_mat_mul(1.0, &a.t(), b, 1.0, &mut fgg);
+            }
+        }
+        let mut by_atom: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+        for (q, &k) in cols.iter().enumerate() {
+            by_atom.entry(parents[k]).or_default().push(q);
+        }
+        for pos in by_atom.values() {
+            let blk = Array2::from_shape_fn((pos.len(), pos.len()), |(r, c)| fgg[(pos[r], pos[c])]);
+            let (_, u) = eigh_dc(&blk, Uplo::Lower)?;
+            n_blocks += 1;
+            for gi in 0..ng {
+                if let Some(b) = c.get_mut(gi, g) {
+                    let rot = b.select(ndarray::Axis(1), pos).dot(&u);
+                    for (k, &q) in pos.iter().enumerate() {
+                        b.column_mut(q).assign(&rot.column(k));
+                    }
+                }
+            }
+        }
+    }
+    Ok(n_blocks)
+}
+
 /// [`build_vvhv_local`] with the mutation knobs.
 pub(crate) fn build_vvhv_local_with(
     mol: &Molecule,
@@ -730,10 +776,10 @@ pub(crate) fn build_vvhv_local_with(
              dense build",
             nao - nmo
         );
-        let (vv, hard_aos) = build_vvhv_traced_dense(mol, obs, obs_bs, rhf, f_ao)?;
+        let (vv, hard_labels) = build_vvhv_traced_dense(mol, obs, obs_bs, rhf, f_ao, knobs.hard)?;
         return Ok(LocalVvhv {
             vv,
-            hard_aos,
+            hard_labels,
             stats,
         });
     }
@@ -890,11 +936,10 @@ pub(crate) fn build_vvhv_local_with(
         None => Array2::<f64>::zeros((nao, 0)),
     };
     let n_h = nao - nocc_total - n_l;
-    let mut hard_aos = Vec::with_capacity(n_h);
+    let mut hard_labels = Vec::new();
+    let mut hard_atom = Vec::new();
     let c_h = if n_h > 0 {
-        // A4 (span-critical): one candidate per AO,
-        // x_μ = e_μ − D S e_μ − C_l (C_lᵀ S e_μ), kept when ‖x_μ‖²_S > 1e-8
-        // (the dense build's rule), normalized; parent = the AO's atom.
+        // A4 (span-critical): the projector X = 1 − D S − C_l C_lᵀ S.
         let cl_b = Bsr::from_dense(
             &c_l,
             aop.clone(),
@@ -910,65 +955,86 @@ pub(crate) fn build_vvhv_local_with(
         let x_b = Bsr::identity(aop.clone())
             .axpby(1.0, &ds_b, -1.0, cfg.tau, &mut cnt)
             .axpby(1.0, &cls, -1.0, cfg.tau, &mut cnt);
-        let sx_b = s_b.mul(&x_b, cfg.tau, &mut cnt);
-        let nrm2 = x_b.col_dots(&sx_b);
-        let keep: Vec<usize> = (0..nao).filter(|&c| nrm2[c] > 1e-8).collect();
-        let candp = Partition::from_labels(
-            &keep.iter().map(|&c| aop.place[c].0).collect::<Vec<_>>(),
-            ng,
-        );
-        let inv: Vec<f64> = keep.iter().map(|&c| 1.0 / nrm2[c].sqrt()).collect();
-        let mut xn = x_b.select_cols(&keep, candp.clone());
-        xn.scale_cols(&inv);
-        let mut sxn = sx_b.select_cols(&keep, candp.clone());
-        sxn.scale_cols(&inv);
-        // A5 (basis choice): spread weights w = 1/max(⟨r²⟩ − |⟨r⟩|², 1e-6)
-        // about the ORIGIN, as the dense build (a different origin would move
-        // near-tied pivots for an arithmetic reason), and the weighted Gram
-        // M = W X̂ᵀ S X̂ W / w_max² truncated at tau_loose. The exact Gram
-        // X̂ᵀ S X̂ (tau) is kept for the Löwdin step.
-        let r2_b = Bsr::from_dense(
-            &r2_moment(obs, [0.0; 3])?,
-            aop.clone(),
-            aop.clone(),
-            cfg.tau,
-            &mut cnt,
-        );
-        let r2v = xn.col_dots(&r2_b.mul(&xn, cfg.tau, &mut cnt));
-        let dv: Vec<Vec<f64>> = dip_b
-            .iter()
-            .map(|m| xn.col_dots(&m.mul(&xn, cfg.tau, &mut cnt)))
-            .collect();
-        let w: Vec<f64> = (0..keep.len())
-            .map(|k| {
-                let mut c2 = 0.0;
-                for d in &dv {
-                    c2 += d[k] * d[k];
-                }
-                1.0 / (r2v[k] - c2).max(1e-6)
-            })
-            .collect();
-        let wmax = w.iter().fold(0.0f64, |m, &x| m.max(x));
-        let wr: Vec<f64> = w.iter().map(|x| x / wmax).collect();
-        let gx = xn.transpose().mul(&sxn, cfg.tau, &mut cnt);
-        let mut m = gx.clone();
-        m.scale_rows(&wr);
-        m.scale_cols(&wr);
-        let m = m.drop_below(cfg.tau_loose, &mut cnt);
-        // A6 (basis choice, reproduced exactly at tau_loose = 0): greedy
-        // pivoted Cholesky by max-heap, the dense build's tie rule.
-        let (piv, pops) = heap_pivoted_cholesky(&m, n_h, cfg.tau_loose, knobs.tie)?;
-        stats.heap_pops += pops;
-        hard_aos = piv.iter().map(|&p| keep[p]).collect();
-        let hardp = Partition::from_labels(
-            &piv.iter().map(|&p| candp.place[p].0).collect::<Vec<_>>(),
-            ng,
-        );
-        let sel_b = xn.select_cols(&piv, hardp.clone());
-        let sel_parents: Vec<usize> = piv.iter().map(|&p| a2a[keep[p]]).collect();
+        let fixed = match knobs.hard {
+            HardSet::AtomComplement => atom_complement(&a2a, &s, &s_x, &min_atom)?,
+            HardSet::PivotedAos => None,
+        };
+        let (hardp, sel_b, sel_parents, o_sel) = if let Some((z, parents)) = fixed {
+            // A5, A6: the hard set is the atoms' own complement, projected.
+            let hardp = Partition::from_labels(
+                &parents.iter().map(|&a| atom_group[a]).collect::<Vec<_>>(),
+                ng,
+            );
+            let z_b = Bsr::from_dense(&z, aop.clone(), hardp.clone(), cfg.tau, &mut cnt);
+            let y_b = x_b.mul(&z_b, cfg.tau, &mut cnt);
+            let sy = s_b.mul(&y_b, cfg.tau, &mut cnt);
+            let o = y_b.transpose().mul(&sy, cfg.tau, &mut cnt);
+            hard_labels.clone_from(&parents);
+            (hardp, y_b, parents, o)
+        } else {
+            // The dense build's pivoted choice: AOs with ‖x_μ‖²_S > 1e-8,
+            // normalized; parent = the AO's atom.
+            let sx_b = s_b.mul(&x_b, cfg.tau, &mut cnt);
+            let nrm2 = x_b.col_dots(&sx_b);
+            let keep: Vec<usize> = (0..nao).filter(|&c| nrm2[c] > 1e-8).collect();
+            let candp = Partition::from_labels(
+                &keep.iter().map(|&c| aop.place[c].0).collect::<Vec<_>>(),
+                ng,
+            );
+            let inv: Vec<f64> = keep.iter().map(|&c| 1.0 / nrm2[c].sqrt()).collect();
+            let mut xn = x_b.select_cols(&keep, candp.clone());
+            xn.scale_cols(&inv);
+            let mut sxn = sx_b.select_cols(&keep, candp.clone());
+            sxn.scale_cols(&inv);
+            // A5 (basis choice): spread weights w = 1/max(⟨r²⟩ − |⟨r⟩|², 1e-6)
+            // about the ORIGIN, as the dense build (a different origin would move
+            // near-tied pivots for an arithmetic reason), and the weighted Gram
+            // M = W X̂ᵀ S X̂ W / w_max² truncated at tau_loose. The exact Gram
+            // X̂ᵀ S X̂ (tau) is kept for the Löwdin step.
+            let r2_b = Bsr::from_dense(
+                &r2_moment(obs, [0.0; 3])?,
+                aop.clone(),
+                aop.clone(),
+                cfg.tau,
+                &mut cnt,
+            );
+            let r2v = xn.col_dots(&r2_b.mul(&xn, cfg.tau, &mut cnt));
+            let dv: Vec<Vec<f64>> = dip_b
+                .iter()
+                .map(|m| xn.col_dots(&m.mul(&xn, cfg.tau, &mut cnt)))
+                .collect();
+            let w: Vec<f64> = (0..keep.len())
+                .map(|k| {
+                    let mut c2 = 0.0;
+                    for d in &dv {
+                        c2 += d[k] * d[k];
+                    }
+                    1.0 / (r2v[k] - c2).max(1e-6)
+                })
+                .collect();
+            let wmax = w.iter().fold(0.0f64, |m, &x| m.max(x));
+            let wr: Vec<f64> = w.iter().map(|x| x / wmax).collect();
+            let gx = xn.transpose().mul(&sxn, cfg.tau, &mut cnt);
+            let mut m = gx.clone();
+            m.scale_rows(&wr);
+            m.scale_cols(&wr);
+            let m = m.drop_below(cfg.tau_loose, &mut cnt);
+            // A6 (basis choice, reproduced exactly at tau_loose = 0): greedy
+            // pivoted Cholesky by max-heap, the dense build's tie rule.
+            let (piv, pops) = heap_pivoted_cholesky(&m, n_h, cfg.tau_loose, knobs.tie)?;
+            stats.heap_pops += pops;
+            hard_labels = piv.iter().map(|&p| keep[p]).collect();
+            let hardp = Partition::from_labels(
+                &piv.iter().map(|&p| candp.place[p].0).collect::<Vec<_>>(),
+                ng,
+            );
+            let sel_b = xn.select_cols(&piv, hardp.clone());
+            let sel_parents: Vec<usize> = piv.iter().map(|&p| a2a[keep[p]]).collect();
+            let o_sel = gx.select(&piv, hardp.clone(), &piv, hardp.clone());
+            (hardp, sel_b, sel_parents, o_sel)
+        };
         // A7 (span-critical): Löwdin of the selected set, by Newton-Schulz
         // on its exact Gram (tau): C_h⁰ = Sel (Selᵀ S Sel)^{-1/2}.
-        let o_sel = gx.select(&piv, hardp.clone(), &piv, hardp.clone());
         let (z, nit) = newton_schulz_inv_sqrt(
             &o_sel,
             cfg.tau,
@@ -984,35 +1050,8 @@ pub(crate) fn build_vvhv_local_with(
         // columns of one atom are a subset of one atom-group column block.
         let f_b = Bsr::from_dense(f_ao, aop.clone(), aop.clone(), cfg.tau, &mut cnt);
         let fc = f_b.mul(&ch_b, cfg.tau, &mut cnt);
-        for (g, cols) in hardp.groups.iter().enumerate() {
-            if cols.is_empty() {
-                continue;
-            }
-            let mut fgg = Array2::<f64>::zeros((cols.len(), cols.len()));
-            for gi in 0..ng {
-                if let (Some(a), Some(b)) = (ch_b.get(gi, g), fc.get(gi, g)) {
-                    ndarray::linalg::general_mat_mul(1.0, &a.t(), b, 1.0, &mut fgg);
-                }
-            }
-            let mut by_atom: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
-            for (q, &k) in cols.iter().enumerate() {
-                by_atom.entry(sel_parents[k]).or_default().push(q);
-            }
-            for pos in by_atom.values() {
-                let blk =
-                    Array2::from_shape_fn((pos.len(), pos.len()), |(r, c)| fgg[(pos[r], pos[c])]);
-                let (_, u) = eigh_dc(&blk, Uplo::Lower)?;
-                stats.n_fock_atom_blocks += 1;
-                for gi in 0..ng {
-                    if let Some(b) = ch_b.get_mut(gi, g) {
-                        let rot = b.select(ndarray::Axis(1), pos).dot(&u);
-                        for (c, &q) in pos.iter().enumerate() {
-                            b.column_mut(q).assign(&rot.column(c));
-                        }
-                    }
-                }
-            }
-        }
+        stats.n_fock_atom_blocks += canonicalize_by_atom(&mut ch_b, &fc, &hardp, &sel_parents)?;
+        hard_atom = sel_parents;
         ch_b.to_dense()
     } else {
         Array2::<f64>::zeros((nao, 0))
@@ -1062,8 +1101,9 @@ pub(crate) fn build_vvhv_local_with(
             n_valence: n_l,
             n_hard: n_h,
             maximum_unconfirmed,
+            hard_atom,
         },
-        hard_aos,
+        hard_labels,
         stats,
     })
 }

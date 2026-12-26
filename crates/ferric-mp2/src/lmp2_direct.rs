@@ -64,6 +64,7 @@ use ferric_integrals::operator::Operator;
 use ferric_integrals::shell_pairs::{PairCut, PairOrder, ShellPairSet, Triangle};
 use ferric_scf::result::ScfResult;
 
+use crate::cutoff::Cutoff;
 use crate::lmp2_amplitude::{
     checked_vvhv_with, localized_spaces_lambda, pair_gate_keep, solve_and_count,
     AmplitudeLmp2Config, AmplitudeLmp2Result, LocalizedSpaces, StageTimings, VvHv,
@@ -1686,6 +1687,11 @@ struct PairFitCtx<'a> {
     fo: &'a [f64],
     fv: &'a [f64],
     eps: f64,
+    /// The cutoff whose threshold is `eps`.
+    cut: Cutoff,
+    /// The hard virtuals that share their cutoff. A partner outside the pair's
+    /// domain counts as zero.
+    near: &'a crate::near_levels::NearLevels,
     scale: f64,
     /// The optional Fock-propagated gate (`AmplitudeLmp2Config::fock_screen`).
     fock_screen: Option<f64>,
@@ -1809,8 +1815,9 @@ fn mask_pair(
         ctx.f_vv,
         ctx.fo,
         ctx.fv,
-        ctx.eps,
+        ctx.cut,
         ctx.fock_screen,
+        ctx.near,
     )
 }
 
@@ -4030,7 +4037,7 @@ pub fn assemble_ragged_direct_local(
     dfbs: &PreparedBasis,
     op: Operator,
     spaces: &LocalizedSpaces,
-    eps: f64,
+    eps: impl Into<Cutoff>,
     scale: f64,
     pair_gate_cal: Option<f64>,
     dcfg: &DirectConfig,
@@ -4041,7 +4048,7 @@ pub fn assemble_ragged_direct_local(
         dfbs,
         op,
         spaces,
-        eps,
+        eps.into(),
         scale,
         pair_gate_cal,
         dcfg,
@@ -4062,7 +4069,7 @@ pub fn assemble_ragged_direct_local_screened(
     dfbs: &PreparedBasis,
     op: Operator,
     spaces: &LocalizedSpaces,
-    eps: f64,
+    eps: impl Into<Cutoff>,
     scale: f64,
     pair_gate_cal: Option<f64>,
     dcfg: &DirectConfig,
@@ -4074,7 +4081,7 @@ pub fn assemble_ragged_direct_local_screened(
         dfbs,
         op,
         spaces,
-        eps,
+        eps.into(),
         scale,
         pair_gate_cal,
         dcfg,
@@ -4093,7 +4100,7 @@ fn assemble_gated(
     dfbs: &PreparedBasis,
     op: Operator,
     spaces: &LocalizedSpaces,
-    eps: f64,
+    cut: Cutoff,
     scale: f64,
     pair_gate_cal: Option<f64>,
     dcfg: &DirectConfig,
@@ -4112,7 +4119,7 @@ fn assemble_gated(
         dfbs,
         op,
         spaces,
-        eps,
+        cut.eps,
         pair_gate_cal,
         dcfg,
         gate,
@@ -4124,7 +4131,7 @@ fn assemble_gated(
             pre: &pre,
             dfbs,
             spaces,
-            eps,
+            cut,
             scale,
             dcfg,
             path: FitPath::Cholesky,
@@ -4482,7 +4489,7 @@ struct PairFitInput<'a> {
     pre: &'a StripsAndMetric,
     dfbs: &'a PreparedBasis,
     spaces: &'a LocalizedSpaces,
-    eps: f64,
+    cut: Cutoff,
     scale: f64,
     dcfg: &'a DirectConfig,
     path: FitPath,
@@ -4821,13 +4828,14 @@ fn fit_pair_slots(
         pre,
         dfbs,
         spaces,
-        eps,
+        cut,
         scale,
         dcfg,
         path,
         gate,
         fock_screen,
     } = input;
+    let eps = cut.eps;
     let (no, nv) = (spaces.no, spaces.nv);
     let fo: Vec<f64> = (0..no).map(|i| spaces.f_oo[(i, i)]).collect();
     let fv: Vec<f64> = (0..nv).map(|a| spaces.f_vv[(a, a)]).collect();
@@ -4964,6 +4972,8 @@ fn fit_pair_slots(
         fo: &fo,
         fv: &fv,
         eps,
+        cut,
+        near: &spaces.near,
         scale,
         fock_screen,
         nv,
@@ -5133,7 +5143,7 @@ fn fit_pairs(
         pre,
         dfbs,
         spaces,
-        eps,
+        cut: eps.into(),
         scale,
         dcfg,
         path,
@@ -5893,6 +5903,7 @@ pub fn amplitude_lmp2_direct(
 /// locality maps make in the integrals.
 fn check_direct_request(rhf: &ScfResult, cfg: &AmplitudeLmp2Config) -> Result<(), FerricError> {
     crate::lmp2_amplitude::require_hf_reference(rhf, "lmp2_direct")?;
+    cfg.cutoff().validate("amplitude LMP2")?;
     if cfg.mask_certificate {
         return Err(FerricError::General(
             "lmp2_direct: mask_certificate is available on the in-core local MP2 only: it \
@@ -5936,7 +5947,7 @@ pub fn amplitude_lmp2_direct_with_virtuals(
         dfbs,
         op,
         &spaces,
-        cfg.eps,
+        cfg.cutoff(),
         1.0,
         cfg.pair_gate_cal,
         dcfg,
@@ -7328,7 +7339,7 @@ mod stage_c_tests {
             pre,
             dfbs: &su.dfbs,
             spaces: &su.spaces,
-            eps,
+            cut: eps.into(),
             scale: 1.0,
             dcfg,
             path: FitPath::Cholesky,
@@ -8625,7 +8636,7 @@ mod memory_gate_tests {
                 &c.dfbs,
                 Operator::coulomb(),
                 &spaces,
-                eps,
+                lcfg(c, eps, AMPLE).cutoff(),
                 1.0,
                 None,
                 &maps(),

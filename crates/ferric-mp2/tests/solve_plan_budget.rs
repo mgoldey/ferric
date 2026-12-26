@@ -18,6 +18,7 @@ use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
 use ferric_mp2::lmp2_amplitude::{checked_vvhv, hylleraas_energy, linear_energy, localized_spaces};
 use ferric_mp2::lmp2_direct::{assemble_ragged_direct_local, DirectConfig};
 use ferric_mp2::local_memory::with_storage_policy;
@@ -25,7 +26,7 @@ use ferric_mp2::mirror_matvec::MirrorPairs;
 use ferric_mp2::ragged::{
     amplitude_vector_bytes, matvec_indexed_from, pcg_tier, solve_bytes_at, solve_least_bytes,
     solve_ragged_budgeted, solve_ragged_budgeted_with, solve_ragged_into, solve_resident_bytes,
-    HalvedPlan, MatvecPath, MatvecPlan, Ragged, RaggedSolve, SolvePlan,
+    BudgetedSolve, HalvedPlan, MatvecPath, MatvecPlan, Ragged, RaggedSolve, SolvePlan,
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -110,7 +111,7 @@ struct Case {
 /// C_n/6-31G, cc-pvdz-ri aux, Coulomb, frozen core = n carbons, assembled
 /// on the integral-direct path with the narrow maps of the original
 /// measurements here (aux 10, virt 12 Bohr, ao_tail 1e-3).
-fn case(xyz: &str, fc: usize, eps: f64, gate: Option<f64>) -> Case {
+fn case(xyz: &str, fc: usize, eps: impl Into<Cutoff>, gate: Option<f64>) -> Case {
     let dcfg = DirectConfig {
         aux_radius_bohr: 10.0,
         virt_radius_bohr: Some(12.0),
@@ -121,8 +122,20 @@ fn case(xyz: &str, fc: usize, eps: f64, gate: Option<f64>) -> Case {
     case_with(xyz, fc, eps, gate, &dcfg)
 }
 
+/// The sharp mask and the default smooth cutoff at ε = 1e-4: the level shift of
+/// the second is on both matvecs and on every storage tier.
+fn cutoffs() -> [Cutoff; 2] {
+    [1.0, SWITCH_RATIO_DEFAULT].map(|ratio| Cutoff { eps: 1e-4, ratio })
+}
+
 /// [`case`] on the maps `dcfg`.
-fn case_with(xyz: &str, fc: usize, eps: f64, gate: Option<f64>, dcfg: &DirectConfig) -> Case {
+fn case_with(
+    xyz: &str,
+    fc: usize,
+    eps: impl Into<Cutoff>,
+    gate: Option<f64>,
+    dcfg: &DirectConfig,
+) -> Case {
     let mol = Molecule::load_xyz(&format!(
         "{}/../../testdata/molecules/{xyz}",
         env!("CARGO_MANIFEST_DIR")
@@ -173,7 +186,7 @@ fn unsymmetric(mut rg: Ragged) -> Ragged {
 /// halved solve do not depend on the memory there is.
 #[test]
 fn a_halved_solve_holds_no_gather_edges_at_any_budget() {
-    let c = case("alkane_4.xyz", 4, 1e-4, None);
+    let c = case("alkane_4.xyz", 4, cutoffs()[1], None);
     let bytes = HalvedPlan::bytes_for(c.rg.pairs.len());
     for rho in [0.0, 1.5] {
         let (plan, held) = build_counted(|| {
@@ -193,6 +206,31 @@ fn a_halved_solve_holds_no_gather_edges_at_any_budget() {
             assert_eq!(b.plan().unwrap().n_fvv_sparse(), want);
         }
         assert_bitwise(&c.rg, &ample.solve, &none.solve);
+    }
+}
+
+/// At the default smooth cutoff the halved, the gather and the plan-free product
+/// solve the same shifted equations: the same amplitudes and energy to rounding.
+#[test]
+fn the_three_products_solve_the_same_shifted_system() {
+    let c = case("alkane_4.xyz", 4, cutoffs()[1], None);
+    let window: usize = c.rg.pairs.iter().map(|pb| pb.denom.shift.len()).sum();
+    assert!(window > 1000, "vacuous: {window} elements in the window");
+    let general = unsymmetric(c.rg.clone());
+    let run = |rg, budget| solve_ragged_budgeted_with(rg, &c.f_oo, 1e-12, 400, budget, 0.0);
+    let energy = |b: &BudgetedSolve| hylleraas_energy(&c.rg, &c.f_oo, b.plan(), &b.solve.t);
+    let half = run(&c.rg, usize::MAX);
+    assert_eq!(half.decision.path, MatvecPath::Halved);
+    let e = energy(&half).unwrap();
+    for (budget, path) in [(usize::MAX, MatvecPath::Planned), (1, MatvecPath::Indexed)] {
+        let other = run(&general, budget);
+        assert_eq!(other.decision.path, path);
+        let pairs = half.solve.t.iter().flatten();
+        let pairs = pairs.zip(other.solve.t.iter().flatten());
+        let off = pairs.fold(0.0f64, |m, (x, y)| m.max((x - y).abs()));
+        let de = energy(&other).unwrap() - e;
+        println!("{path:?}, {window} elements in the window: {off:.1e}, energy {de:.1e}");
+        assert!(off < 1e-12 && de.abs() < 1e-13, "{off:.1e} {de:.1e}");
     }
 }
 
@@ -240,8 +278,15 @@ fn solve_plan_bytes_for_matches_the_measured_allocation() {
 /// iterations, final residual, every amplitude and the energy.
 #[test]
 fn tiny_budget_falls_back_to_indexed_and_is_bitwise() {
-    let mut c = case("alkane_4.xyz", 4, 1e-4, None);
+    for cut in cutoffs() {
+        tiny_budget_falls_back_to_indexed_and_is_bitwise_at(cut);
+    }
+}
+
+fn tiny_budget_falls_back_to_indexed_and_is_bitwise_at(cut: Cutoff) {
+    let mut c = case("alkane_4.xyz", 4, cut, None);
     c.rg = unsymmetric(c.rg);
+    assert_eq!(c.rg.shift_bytes() > 0, cut.is_smooth());
     let (planned, pp) = solve_ragged_budgeted(&c.rg, &c.f_oo, 1e-11, 400, usize::MAX);
     let (indexed, pi) = solve_ragged_budgeted(&c.rg, &c.f_oo, 1e-11, 400, 1);
     assert_eq!(pp.path, MatvecPath::Planned, "ample budget did not plan");
@@ -559,7 +604,14 @@ fn planned_vs_indexed_solve_timing_report() {
 /// are the same bits on both.
 #[test]
 fn the_pcg_vectors_charge_covers_the_heap_and_disk_keeps_the_bits() {
-    let c = case("alkane_4.xyz", 4, 1e-4, None);
+    for cut in cutoffs() {
+        the_pcg_vectors_charge_covers_the_heap_and_disk_keeps_the_bits_at(cut);
+    }
+}
+
+fn the_pcg_vectors_charge_covers_the_heap_and_disk_keeps_the_bits_at(cut: Cutoff) {
+    let c = case("alkane_4.xyz", 4, cut, None);
+    assert_eq!(c.rg.shift_bytes() > 0, cut.is_smooth());
     let (rg, f_oo) = (&c.rg, &c.f_oo);
     let vector = amplitude_vector_bytes(rg);
     let run = |tier| {

@@ -1849,7 +1849,8 @@
         "book/src/13-local-mp2/02-integral-direct.md#integral-direct-map-errors-eps0",
         "book/src/13-local-mp2/02-integral-direct.md#integral-direct-domain-local-fit",
         "book/src/13-local-mp2/02-integral-direct.md#integral-direct-pair-skip",
-        "book/src/13-local-mp2/06-mask-certificate.md#lmp2-mask-certificate"
+        "book/src/13-local-mp2/06-mask-certificate.md#lmp2-mask-certificate",
+        "book/src/13-local-mp2/07-smooth-cutoff.md#lmp2-smooth-cutoff"
       ],
       "scripts": [
         "scripts/lmp2_combined_sympy.py",
@@ -1858,6 +1859,8 @@
         "scripts/lmp2_lambda_boys_sympy.py",
         "scripts/lmp2_mask_certificate_sympy.py",
         "scripts/lmp2_half_product_sympy.py",
+        "scripts/lmp2_hard_virtuals_sympy.py",
+        "scripts/lmp2_smooth_cutoff_sympy.py",
         "scripts/lmp2_fock_screen_sympy.py",
         "scripts/lmp2_hylleraas_vs_wshg23_sympy.py",
         "scripts/local_mp2_fit_pno_sympy.py",

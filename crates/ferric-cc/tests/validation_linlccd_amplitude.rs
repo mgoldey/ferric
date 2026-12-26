@@ -471,6 +471,7 @@ fn dropped_hard_virtual_misses_every_tier() {
         n_valence: vvhv.n_valence,
         n_hard: vvhv.n_hard - 1,
         maximum_unconfirmed: vvhv.maximum_unconfirmed,
+        hard_atom: vvhv.hard_atom[..vvhv.n_hard - 1].to_vec(),
     };
     for variant in TIERS {
         let e = amplitude_linlccd_with_virtuals(
@@ -496,11 +497,11 @@ fn dropped_hard_virtual_misses_every_tier() {
 
 /// MEASUREMENT (NH3/cc-pVDZ, Hh): the amplitude-threshold error against the
 /// numpy ε = 0 value. ε = 1e-6 drops only symmetry-zero integrals (keep
-/// 0.950), so its error must sit at the ε = 0 floor (< [`TOL_HH`]); above
+/// 0.999), so its error must sit at the ε = 0 floor (< [`TOL_HH`]); above
 /// the floor the error must be one-sided (under-correlation, E(ε) > E(0))
 /// and grow with ε. The sizes are recorded, not asserted.
-// Measured (2026-10-02): ε = 1e-6 +1.6e-13 (keep 0.9500, the same offset as
-// ε = 0 itself), 1e-5 +2.68e-9 (keep 0.9493), 1e-4 +1.07e-5 (keep 0.9281).
+// Measured (2026-12-26): ε = 1e-6 +1.6e-13 (the same offset as ε = 0 itself),
+// 1e-5 +9.1e-8, 1e-4 +1.03e-6.
 #[test]
 #[ignore = "validation: Amplitude-threshold LinLCCD"]
 fn finite_eps_error_is_one_sided_and_monotone_nh3_ccpvdz() {

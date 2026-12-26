@@ -108,7 +108,7 @@ pub(crate) fn max_column_distance(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
 #[derive(Debug)]
 pub(crate) struct AnchorReport {
     pub same_counts: bool,
-    pub same_pivots: bool,
+    pub same_labels: bool,
     /// Hard columns strict, valence span and Boys functional
     /// ([`compare_vvhv_spaces`]; valence COLUMNS are fixed only to Boys's
     /// 1e-8 stopping angle, so they are not compared at 1e-10).
@@ -129,7 +129,7 @@ impl AnchorReport {
     /// Every T-A condition at the 1e-10 bars (Boys functional 1e-12 rel).
     pub fn passes(&self) -> bool {
         self.same_counts
-            && self.same_pivots
+            && self.same_labels
             && self.space.matches()
             && self.dev_orth <= 1e-10
             && self.dev_span <= 1e-10
@@ -148,9 +148,14 @@ pub(crate) fn occupied_leak(su: &Su, c_v: &Array2<f64>) -> f64 {
         .fold(0.0f64, |m, x| m.max(x.abs()))
 }
 
-/// The dense build of `su` with its hard-virtual trace.
+/// The dense build of `su` with the labels of its hard virtuals.
 pub(crate) fn dense(su: &Su) -> (VvHv, Vec<usize>) {
-    build_vvhv_traced_dense(&su.mol, &su.obs, &su.obs_bs, &su.rhf, su.rhf.fock_r()).unwrap()
+    dense_with(su, HardSet::AtomComplement)
+}
+
+fn dense_with(su: &Su, hard: HardSet) -> (VvHv, Vec<usize>) {
+    let f = su.rhf.fock_r();
+    build_vvhv_traced_dense(&su.mol, &su.obs, &su.obs_bs, &su.rhf, f, hard).unwrap()
 }
 
 /// Compare a local build against the dense build on `su`; energies at each
@@ -177,7 +182,7 @@ pub(crate) fn compare_built(
         .collect();
     AnchorReport {
         same_counts,
-        same_pivots: loc.hard_aos == dense_hard,
+        same_labels: loc.hard_labels == dense_hard,
         space,
         max_col_dist,
         dev_orth,
@@ -202,7 +207,6 @@ pub(crate) fn assert_reached(st: &LocalVvhvStats) {
     assert_eq!(st.blocks_dropped, 0, "trivial limit dropped blocks: {st:?}");
     assert!(st.solve_domain_aos_max > 0, "A1 not reached: {st:?}");
     assert!(st.n_products >= 3, "A2 products not reached: {st:?}");
-    assert!(st.heap_pops > 0, "A6 heap pivots not reached: {st:?}");
     assert!(
         st.ns_iterations_hard > 0,
         "A7 hard Löwdin not reached: {st:?}"
@@ -252,6 +256,22 @@ fn local_vvhv_trivial_limit_reproduces_build_vvhv_columns_and_energies() {
         );
         assert!(r.passes(), "{xyz}: {r:?}");
         assert_reached(&r.stats);
+        assert_eq!(r.stats.heap_pops, 0, "{xyz}: nothing is ranked");
+
+        // the pivoted hard set, which some bases still need
+        let hard = HardSet::PivotedAos;
+        let (d, dh) = dense_with(&su, hard);
+        let loc = mutated(
+            &su,
+            Knobs {
+                hard,
+                ..Knobs::default()
+            },
+        );
+        let r = compare_built(&su, &d, &dh, &loc, &[0.0, 1e-4]);
+        assert!(r.passes(), "{xyz}, pivoted: {r:?}");
+        assert_reached(&r.stats);
+        assert!(r.stats.heap_pops > 0, "A6 heap pivots not reached");
     }
 }
 
@@ -357,7 +377,7 @@ fn purified_valence_start_reaches_the_same_space_and_boys_maximum() {
             r.max_col_dist,
             ((fl - fd) / fd).abs()
         );
-        assert!(r.same_counts && r.same_pivots, "{xyz}: {r:?}");
+        assert!(r.same_counts && r.same_labels, "{xyz}: {r:?}");
         assert!(r.dev_orth <= 1e-10 && r.dev_span <= 1e-10, "{xyz}: {r:?}");
         assert!(
             ((fl - fd) / fd).abs() <= 1e-12,
@@ -494,10 +514,12 @@ fn mutation_newton_schulz_stopped_early_fails_the_anchor() {
 #[test]
 fn mutation_reversed_tie_rule_fails_the_anchor() {
     let su = setup("water.xyz");
-    let (d, dh) = dense(&su);
+    let hard = HardSet::PivotedAos;
+    let (d, dh) = dense_with(&su, hard);
     let loc = mutated(
         &su,
         Knobs {
+            hard,
             tie: TieRule::Highest,
             ..Knobs::default()
         },
@@ -505,9 +527,9 @@ fn mutation_reversed_tie_rule_fails_the_anchor() {
     let r = compare_built(&su, &d, &dh, &loc, &[]);
     eprintln!(
         "MUT tie water: pivots dense {dh:?} local {:?}; same {}",
-        loc.hard_aos, r.same_pivots
+        loc.hard_labels, r.same_labels
     );
-    assert!(!r.same_pivots && !r.passes(), "{r:?}");
+    assert!(!r.same_labels && !r.passes(), "{r:?}");
 }
 
 /// (d) production thresholds, MEASURED (not a pass/fail gate; `--ignored

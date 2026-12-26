@@ -33,6 +33,7 @@ Notation follows section @sec:opmp3 and the chapter table of section
 | $\mathcal A$ | the Fock superoperator in the localized orbitals |
 | $W^{(2)}$, $W^{(3)}$ | the occupied matrices built from $c^{(1)}$ and $c^{(2)}$ |
 | $K$, $P$ | the kept set of section @sec:amplitude-lmp2 and the projector onto it |
+| $\mathcal C$ | the level shift of a smooth cutoff (section @sec:lmp2-smooth-cutoff), on by default: it is added to $\mathcal A$ in both solves and in the $2n+1$ form, where only its symmetry and $[\mathcal C, \mathcal S] = 0$ matter |
 | $G$ | the closed-shell energy weight $2 - \mathcal S$ (written $\mathcal W$ in section @sec:amplitude-lmp2) |
 | $\epsilon_p$ | orbital energies; $\varepsilon$ is the amplitude threshold |
 

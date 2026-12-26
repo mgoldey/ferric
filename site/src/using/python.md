@@ -1030,6 +1030,15 @@ the same rules, raised as `ValueError` before any SCF:
 - `eps=` is required with `local="amplitude-threshold"`: the threshold is
   part of the model and has no default. `eps=0` reproduces the exact method.
   `eps=` without `local=` is an error, not ignored.
+- `switch_ratio=` (local only, default 2.0, at least 1) is the width of the smooth
+  cutoff: elements up to `eps` are dropped and those from `switch_ratio * eps` on
+  are whole. `1.0` is the sharp mask, whose energy steps as the atoms move.
+- `fock_screen=` (local only, default `True`) also keeps the amplitudes whose
+  integral is small but whose one-step Fock-dressed integral exceeds `eps`;
+  `False` reads the integrals alone. In core and integral-direct.
+- `lambda_boys=` (local only, default 10 Bohr²/Ha²) is the weight of the orbital
+  energies in the occupied localization. It makes the Fock matrix between
+  neighbouring occupied orbitals smaller. `0` is plain Boys.
 - `compute_reference=True` (local only) also computes the exact method and
   reports it: `local["e_corr_canonical_ri"]` (MP2),
   `e_corr_plasmon_canonical` (dRPA), `local["e_corr_exact"]` (LinLCCD).
@@ -1039,9 +1048,6 @@ the same rules, raised as `ValueError` before any SCF:
   MP2, with its locality maps `aux_radius`, `virt_radius` (Bohr), `ao_tail`,
   `schwarz_skip`, `eri3_pass` (`"aux-major"`, the default, or `"batches"`), `batch_merge` (only with `eri3_pass="batches"`, default 4 there), `gate_cal`, `virt_schwarz_kappa` and `pair_skip` (`"auto"`, `"on"`, `"off"`, `"audit"`), with
   the CLI names and defaults. They are errors without `integral_direct=True`.
-  `fock_screen` (default `True`, the Fock-propagated mask screen; `False` keeps
-  the plain integral mask) applies to the local MP2 on both paths, in core and
-  integral-direct.
   `kappa` is an error on the local MP2.
 - `run_rimp2(local="amplitude-threshold", orbitals=(C, e), reference_energy=E)`
   runs the local MP2 on orbitals you supply instead of solving an SCF (for
@@ -1054,7 +1060,7 @@ the same rules, raised as `ValueError` before any SCF:
 
 Every result says which model it is: `RiMp2Result.local` and the dicts'
 `"local"` key are `None` for the exact method, else a dict with `scheme`,
-`eps`, `keep_fraction` and `integral_direct` plus solver counters. All local
+`eps`, `switch_ratio`, `keep_fraction` and `integral_direct` plus solver counters. All local
 paths are closed shell.
 
 | Name | Purpose | CLI |

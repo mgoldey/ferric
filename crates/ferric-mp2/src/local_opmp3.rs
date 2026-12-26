@@ -34,10 +34,12 @@
 //! or scaling claim attaches to this module; it is the correctness
 //! reference a ragged residual must reproduce. Closed shell only.
 
+use crate::cutoff::Cutoff;
 use crate::lmp2_amplitude::{
     checked_vvhv_with_fock, localized_spaces_with_fock, AmplitudeLmp2Config,
 };
 use crate::local_memory::{local_memory_check, LocalMemoryModel, LocalRoute, LocalShapes};
+use crate::near_levels::NearLevels;
 use crate::opmp3::{Opmp3Models, WMatrices};
 use crate::opmp3_closed_shell::{dense_energy, dense_peak_bytes, CsOpmp3Shape, DenseClosedShell};
 use crate::opmp3_driver::{Opmp3Config, Opmp3Result, OPMP3_FOCK_THRESH};
@@ -71,6 +73,8 @@ pub struct LocalOpmp3Result {
     pub e3_2n1: f64,
     /// Threshold ε of the pattern.
     pub eps: f64,
+    /// Width of its smooth cutoff ([`crate::cutoff`]); 1 is the sharp mask.
+    pub switch_ratio: f64,
     /// Retained fraction of the `(no·nv)²` amplitude space.
     pub keep_fraction: f64,
     /// Ordered occupied pairs with a retained block.
@@ -171,7 +175,7 @@ pub fn local_opmp3_memory_check(
 }
 
 /// The [`AmplitudeLmp2Config`] fields local OP-MP3 reads are `eps`,
-/// `fock_screen`, `lambda_boys`, `virtual_space`, `cg_rtol`, `cg_max_iter`
+/// `switch_ratio`, `fock_screen`, `lambda_boys`, `virtual_space`, `cg_rtol`, `cg_max_iter`
 /// and `frozen_core` (which must equal the OP-MP3 one). The others select
 /// LMP2 assembly paths this driver does not have; setting one is an error.
 fn check_local_config(
@@ -186,8 +190,7 @@ fn check_local_config(
                 .to_string(),
         })
     };
-    crate::lmp2_amplitude::check_eps("local OP-MP3: eps", local.eps)
-        .map_err(FerricError::General)?;
+    local.cutoff().validate("local OP-MP3")?;
     if local.frozen_core != config.frozen_core {
         return Err(FerricError::General(format!(
             "local OP-MP3: the local frozen_core ({}) differs from the OP-MP3 one ({})",
@@ -218,7 +221,8 @@ fn pattern(
     g_ab: &Array4<f64>,
     f_oo: &Array2<f64>,
     f_vv: &Array2<f64>,
-    eps: f64,
+    near: &NearLevels,
+    cut: Cutoff,
     fock_screen: Option<f64>,
 ) -> Ragged {
     let (no, _, nv, _) = g_ab.dim();
@@ -238,8 +242,9 @@ fn pattern(
                 f_vv,
                 &fo,
                 &fv,
-                eps,
+                cut,
                 fock_screen,
+                near,
             ));
         }
     }
@@ -386,7 +391,14 @@ pub fn local_opmp3_on(
     let op = Operator::coulomb();
     let mut run = DenseClosedShell::new((obs, aux, op), &orbs)?;
     let k = run.pair_integrals()?;
-    let rg = pattern(&k, &sp.f_oo, &sp.f_vv, local.eps, local.fock_screen);
+    let rg = pattern(
+        &k,
+        &sp.f_oo,
+        &sp.f_vv,
+        &sp.near,
+        local.cutoff(),
+        local.fock_screen,
+    );
     check_swap_closed(&rg).map_err(|e| {
         FerricError::General(format!("local OP-MP3: pattern is not swap-closed ({e})"))
     })?;
@@ -436,6 +448,7 @@ pub fn local_opmp3_on(
         },
         e3_2n1,
         eps: local.eps,
+        switch_ratio: local.switch_ratio,
         keep_fraction: kept_fraction(&rg, no, nv),
         n_pairs: rg.pairs.len(),
         cg_iterations: [s1.iterations, s2.iterations],

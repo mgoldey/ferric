@@ -9,6 +9,8 @@
 //! - For ε > 0 the error against that RI scan shrinks as ε shrinks; the test
 //!   prints the measured errors and the log-log slope of each, and asserts
 //!   only monotone shrinkage (the slope is a measurement, not a bound).
+//! - Along a fine distance scan the energy does not step (the sharp mask,
+//!   `switch_ratio = 1`, does).
 //! - The terf split, a negative ε and a non-finite ε are refused.
 //!
 //! System: water, cc-pVDZ / cc-pvdz-rifit, ω = 0.42 Å⁻¹ (erf).
@@ -17,6 +19,7 @@ use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::operator::Operator;
+use ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT;
 use ferric_mp2::lmp2_amplitude::CgEnergyTarget;
 use ferric_rpa::rs_mp2_rpa::{
     rs_mp2_lr_rpa_points_on, Attenuator, RingSelection, RsMp2RpaConfig, RsMp2RpaFormulation,
@@ -26,6 +29,7 @@ use ferric_rpa::rs_mp2_rpa_local::{rs_mp2_lr_rpa_local_on, RsMp2RpaLocal};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::{PreparedSystem, ScfResult};
+use ferric_testkit::scan::{assert_smooth, water_dimer};
 
 const WATER: &str = "3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n";
 const BOTH: [RsMp2RpaFormulation; 2] = [
@@ -35,7 +39,11 @@ const BOTH: [RsMp2RpaFormulation; 2] = [
 
 fn setup() -> (PreparedSystem, ScfResult, basis::BasisSet) {
     let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
-    let obs_bs = basis::bundled("cc-pvdz").unwrap();
+    setup_of(mol, "cc-pvdz", "cc-pvdz-rifit")
+}
+
+fn setup_of(mol: Molecule, obs: &str, aux: &str) -> (PreparedSystem, ScfResult, basis::BasisSet) {
+    let obs_bs = basis::bundled(obs).unwrap();
     let sys = PreparedSystem::new(mol, &obs_bs).unwrap();
     let bounds = SchwarzBounds::compute(Operator::coulomb(), sys.basis()).unwrap();
     let rhf = solve_rhf(
@@ -51,7 +59,7 @@ fn setup() -> (PreparedSystem, ScfResult, basis::BasisSet) {
     )
     .unwrap();
     assert!(rhf.converged);
-    (sys, rhf, basis::bundled("cc-pvdz-rifit").unwrap())
+    (sys, rhf, basis::bundled(aux).unwrap())
 }
 
 fn points() -> Vec<ScanPoint> {
@@ -91,6 +99,7 @@ fn eps_zero_is_the_ri_scan_and_the_error_shrinks_with_eps() {
         let local = RsMp2RpaLocal {
             eps,
             cg_energy_target: strict,
+            ..RsMp2RpaLocal::new(eps)
         };
         rs_mp2_lr_rpa_local_on(&aux, &rhf, &cfg, &local, &points(), &BOTH).unwrap()
     };
@@ -140,6 +149,33 @@ fn eps_zero_is_the_ri_scan_and_the_error_shrinks_with_eps() {
         slope(&err_b),
         slope(&err_t)
     );
+}
+
+/// The water dimer in steps of 0.002 Angstrom, both formulations.
+#[test]
+fn the_energy_does_not_step_along_a_scan() {
+    let cfg = RsMp2RpaConfig {
+        rings: RingSelection::All,
+        ..Default::default()
+    };
+    let mut curves = [(); 4].map(|_| Vec::new());
+    for mol in water_dimer(21, 0.002) {
+        let (sys, rhf, aux_bs) = setup_of(mol, "6-31g", "cc-pvdz-ri");
+        let aux = sys.prepare_aux(&aux_bs).unwrap();
+        for (k, switch_ratio) in [SWITCH_RATIO_DEFAULT, 1.0].into_iter().enumerate() {
+            let local = RsMp2RpaLocal {
+                switch_ratio,
+                cg_energy_target: CgEnergyTarget::Ha(1e-11),
+                ..RsMp2RpaLocal::new(1e-3)
+            };
+            let r = rs_mp2_lr_rpa_local_on(&aux, &rhf, &cfg, &local, &points(), &BOTH).unwrap();
+            curves[k].push(r[0].e_corr);
+            curves[2 + k].push(r[1].e_corr);
+        }
+    }
+    let [smooth_b, sharp_b, smooth_t, sharp_t] = &curves;
+    assert_smooth("rs-mp2-rpa local, delta-lr", smooth_b, sharp_b, 1e-9);
+    assert_smooth("rs-mp2-rpa local, coupled-rings", smooth_t, sharp_t, 1e-9);
 }
 
 #[test]

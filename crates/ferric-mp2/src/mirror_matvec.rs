@@ -9,9 +9,12 @@
 //! uses `T_jiᵀ = T_ij`. One virtual product and one sum over `k` per ordered
 //! pair, instead of two of each.
 //!
+//! The level shift `C` of a smooth cutoff ([`crate::cutoff`]) is on the diagonal:
+//! each block adds its `C_ij ∘ T_ij` once, after the two halves.
+//!
 //! Nothing is assumed: [`MirrorPairs::of`] tests the system and the vectors a
-//! solve starts from. The vectors, the pairs and their masks must be symmetric to
-//! the last bit. The Fock blocks, products of rounded matrices, must be to 1e-12
+//! solve starts from. The vectors, the pairs, their masks and their level shifts
+//! must be symmetric to the last bit. The Fock blocks, products of rounded matrices, must be to 1e-12
 //! of their largest element: this product reads `F_vv` and `F_oo` where the
 //! general one also reads their transposes, so an asymmetry `D` moves `A T` by at
 //! most `2 (|D_vv| + |D_oo|) |T|` and the energy only in second order. A pair and its mirror add the same
@@ -58,17 +61,18 @@ fn is_transpose(x: &Array2<f64>, y: &Array2<f64>) -> bool {
     x.dim() == (y.ncols(), y.nrows()) && x.iter().zip(y.t().iter()).all(|(x, y)| x == y)
 }
 
-/// Whether the blocks `p` and `q` keep the same elements, transposed.
+/// Whether the blocks `p` and `q` keep the same elements with the same level
+/// shifts, transposed.
 fn mirrored(p: &PairBlock, q: &PairBlock) -> bool {
     let (na, nb) = (p.da.len(), p.db.len());
     let pat = || (0..na * nb).all(|k| p.pat[k] == q.pat[(k % nb) * na + k / nb]);
-    p.da == q.db && p.db == q.da && pat()
+    p.da == q.db && p.db == q.da && pat() && p.denom.shift_is_transpose_of(&q.denom)
 }
 
 impl MirrorPairs {
     /// `Some` when the operator on `rg` keeps mirror symmetry and each vector of
     /// `given` has it to the last bit: every pair has its mirror with the
-    /// transposed mask, on the same rank under a share, and `f_oo` and the
+    /// transposed mask and level shift, on the same rank under a share, and `f_oo` and the
     /// virtual Fock blocks are symmetric to rounding.
     ///
     /// Under a share the ranks vote, and all get the same answer: a rank that
@@ -174,6 +178,7 @@ impl MirrorPairs {
         });
         let close = |p: usize, z: &mut Array2<f64>| {
             let pb = &rg.pairs[p];
+            pb.denom.add_shift(&t[p], z);
             apply_pattern(z, &pb.pat, pb.db.len());
         };
         // a mirror outside the range is one more block for its worker
@@ -413,7 +418,8 @@ fn times_fvv(pb: &PairBlock, t: &Array2<f64>, sparse: bool, z: &mut Array2<f64>)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ragged::tests::coupled_system_of;
+    use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
+    use crate::ragged::tests::coupled_system_under;
     use crate::ragged::{
         matvec_indexed_from, solve_ragged_into, solve_ragged_rhs, solve_ragged_stored_steered,
         HalvedPlan, MatvecPlan, RaggedShare, SolvePlan,
@@ -423,14 +429,26 @@ mod tests {
 
     /// 25 pairs in the order (i, j) of two nested loops, so a pair and its
     /// mirror are up to 16 blocks apart, and mirror-symmetric amplitudes.
+    /// Under a smooth cutoff some of its elements have a level shift.
     fn system() -> (Ragged, Array2<f64>, Vec<Array2<f64>>) {
-        let (rg, f_oo) = coupled_system_of(&[-1.4, -1.2, -1.0, -0.8, -0.6]);
+        system_under(SWITCH_RATIO_DEFAULT)
+    }
+
+    fn system_under(ratio: f64) -> (Ragged, Array2<f64>, Vec<Array2<f64>>) {
+        let cut = Cutoff { eps: 1e-3, ratio };
+        let (rg, f_oo) = coupled_system_under(&[-1.4, -1.2, -1.0, -0.8, -0.6], cut);
+        assert_eq!(in_window(&rg) > 0, cut.is_smooth());
         let t = rg
             .pairs
             .iter()
             .map(|pb| pb.denom.divide(&pb.j_blk))
             .collect();
         (rg, f_oo, t)
+    }
+
+    /// Elements with a level shift.
+    fn in_window(rg: &Ragged) -> usize {
+        rg.pairs.iter().map(|pb| pb.denom.shift.len()).sum()
     }
 
     fn halved(rg: &Ragged, f_oo: &Array2<f64>, x: &[&[Array2<f64>]]) -> Option<MirrorPairs> {
@@ -465,7 +483,14 @@ mod tests {
     /// what they give together.
     #[test]
     fn half_and_mirror_is_the_general_product_in_any_range() {
-        let (rg, f_oo, t) = system();
+        for ratio in [1.0, SWITCH_RATIO_DEFAULT] {
+            half_and_mirror_is_the_general_product_under(ratio);
+        }
+    }
+
+    fn half_and_mirror_is_the_general_product_under(ratio: f64) {
+        let (rg, f_oo, t) = system_under(ratio);
+        println!("ratio {ratio}: {} elements in the window", in_window(&rg));
         let n = rg.pairs.len();
         let m = halved(&rg, &f_oo, &[&t]).expect("a symmetric system");
         let mut all = 0;
@@ -665,6 +690,39 @@ mod tests {
         let hit = other.pairs[1].pat.iter().position(|&k| k).unwrap();
         other.pairs[1].pat[hit] = false;
         assert!(refused(&other, &f_oo));
+    }
+
+    /// The level shift must be the mirror's, transposed, to the last bit: one bit
+    /// more in one value, or a value the mirror lacks, keeps the general product.
+    #[test]
+    fn an_unsymmetric_level_shift_is_not_halved() {
+        let (rg, f_oo, _) = system();
+        let changed = |p: usize, change: &dyn Fn(&mut Vec<(u32, f64)>)| {
+            let mut other = rg.clone();
+            let mut shift = other.pairs[p].denom.shift.to_vec();
+            assert!(!shift.is_empty(), "vacuous: no level shift in block {p}");
+            change(&mut shift);
+            other.pairs[p].denom.shift = shift.into();
+            halved(&other, &f_oo, &[]).is_none()
+        };
+        let shifted = |diagonal: bool| {
+            let mut of = rg.pairs.iter().enumerate();
+            of.position(|(_, pb)| (pb.i == pb.j) == diagonal && !pb.denom.shift.is_empty())
+                .expect("a block with a level shift")
+        };
+        let nb = |p: usize| rg.pairs[p].db.len() as u32;
+        for p in [shifted(false), shifted(true)] {
+            let off = |&(at, _): &(u32, f64)| at / nb(p) != at % nb(p);
+            assert!(!changed(p, &|_| ()), "the shift of the system is symmetric");
+            assert!(changed(p, &|s| {
+                let x = s.iter_mut().find(|x| off(x)).unwrap();
+                x.1 = f64::from_bits(x.1.to_bits() + 1);
+            }));
+            assert!(changed(p, &|s| {
+                let at = s.iter().position(off).unwrap();
+                s.remove(at);
+            }));
+        }
     }
 
     /// Under a share each rank gives its own blocks the bits of the whole

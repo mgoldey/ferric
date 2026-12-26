@@ -192,7 +192,7 @@ pub(crate) fn local_model_from_kwargs(
 /// fraction, whether the integral-direct path ran.
 pub(crate) fn local_dict<'py>(
     py: Python<'py>,
-    eps: f64,
+    (eps, switch_ratio): (f64, f64),
     keep_fraction: f64,
     integral_direct: bool,
 ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
@@ -202,6 +202,7 @@ pub(crate) fn local_dict<'py>(
         ferric_cli::LocalScheme::AmplitudeThreshold.as_str(),
     )?;
     d.set_item("eps", eps)?;
+    d.set_item("switch_ratio", switch_ratio)?;
     d.set_item("keep_fraction", keep_fraction)?;
     d.set_item("integral_direct", integral_direct)?;
     Ok(d)
@@ -664,7 +665,8 @@ pub(crate) fn local_correlation_operator(
 ///
 /// EXACT by default. `local="amplitude-threshold"` with `eps=` (required: the
 /// threshold is part of the model and has no default) runs the
-/// amplitude-threshold local MP2 instead (WSHG23 single threshold,
+/// amplitude-threshold local MP2, whose cutoff is smooth over the width
+/// `switch_ratio` (default 2; 1 is the sharp mask), instead (WSHG23 single threshold,
 /// closed-shell, `task` energy only); `eps=0` reproduces the exact RI-MP2.
 /// `compute_reference=True` also computes the exact RI-MP2 and puts it in
 /// `result.local["e_corr_canonical_ri"]`. `integral_direct=True` selects the
@@ -774,7 +776,7 @@ pub(crate) fn local_correlation_operator(
 /// `[scf] relativistic` for this kind). Energies only (`with_gradient=True`
 /// raises); an ECP atom raises.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None, reference_file=None, orbitals=None, reference_energy=None, scf_ri_k_local=None, mask_certificate=None, f12_cabs=None, f12_gamma=None, f12_df_aux=None, f12_geminal=None, reference=None, omega_ang=None, omega_bohr=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None, reference_file=None, orbitals=None, reference_energy=None, scf_ri_k_local=None, mask_certificate=None, f12_cabs=None, f12_gamma=None, f12_df_aux=None, f12_geminal=None, reference=None, omega_ang=None, omega_bohr=None, switch_ratio=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rimp2(
     py: Python<'_>,
@@ -838,6 +840,7 @@ pub(crate) fn run_rimp2(
     reference: Option<&str>,
     omega_ang: Option<f64>,
     omega_bohr: Option<f64>,
+    switch_ratio: Option<f64>,
 ) -> PyResult<PyRiMp2Result> {
     let omega = crate::omega_unit::resolve(
         py,
@@ -936,6 +939,7 @@ pub(crate) fn run_rimp2(
             lambda_boys,
             cg_energy_target,
             mask_certificate,
+            switch_ratio,
         },
     )?;
     if with_gradient {
@@ -1556,7 +1560,12 @@ pub(crate) fn run_rimp2_local(
         certificate_data = certificate_data
             .with_approximation("operator", ferric_scf::certificate::operator_label(&op));
     }
-    let d = local_dict(py, eps, r.keep_fraction, model.direct.is_some())?;
+    let d = local_dict(
+        py,
+        (eps, model.switch_ratio),
+        r.keep_fraction,
+        model.direct.is_some(),
+    )?;
     set_lmp2_counters(&d, &r, model.reference)?;
     set_certificate(py, &d, &cert)?;
     for (k, v) in r.virtual_space.fields(&r.timings) {
@@ -1608,6 +1617,7 @@ pub(crate) fn run_rimp2_local(
 /// which is also the eps=0 behavior regardless — see the Rust doc).
 pub(crate) fn drpa_config(
     eps: Option<f64>,
+    maps: Option<&ferric_cli::LocalModel>,
     frozen_core: Option<usize>,
     memory_budget_gb: Option<f64>,
     compute_reference: bool,
@@ -1616,10 +1626,18 @@ pub(crate) fn drpa_config(
 ) -> ferric_mp2::drpa_amplitude::AmplitudeDrpaConfig {
     use ferric_mp2::drpa_amplitude::AmplitudeDrpaConfig;
     let d = AmplitudeDrpaConfig::accelerated();
+    // The exact method (eps = 0) drops nothing, so its orbitals are plain Boys.
+    let (switch_ratio, fock_screen, lambda_boys) = maps
+        .map_or((1.0, None, ferric_mo::boys::LAMBDA_BOYS_PLAIN), |m| {
+            (m.switch_ratio, m.fock_screen, m.lambda_boys)
+        });
     AmplitudeDrpaConfig {
         // The caller always resolves eps (0.0 for the exact method): there is
         // no default threshold.
         eps: eps.unwrap_or(0.0),
+        switch_ratio,
+        fock_screen,
+        lambda_boys,
         frozen_core: frozen_core.unwrap_or(0),
         eri3_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         compute_reference,
@@ -1679,7 +1697,7 @@ pub(crate) fn drpa_result_to_dict(
 ///
 /// `diis` (default 8): Pulay/DIIS subspace size accelerating the Riccati
 /// fixed point; `diis=0` disables it. `eps_rtol_factor` (local only, default
-/// 0.1) links the stopping tolerance to eps (effective rtol =
+/// 0.003) links the stopping tolerance to eps (effective rtol =
 /// max(1e-12, eps_rtol_factor*eps)); `0.0` disables it. It is a no-op at
 /// eps = 0, so it is a ValueError on the exact method. Both knobs change
 /// which point on the same truncated-equation solution manifold is returned,
@@ -1687,8 +1705,17 @@ pub(crate) fn drpa_result_to_dict(
 ///
 /// Returns a dict: e_corr, e_corr_plasmon_canonical, total_energy,
 /// rhf_energy, keep_fraction, pair_fraction, iterations, relres, converged,
-/// and `local` (None for the exact method, else scheme/eps/keep_fraction/
-/// integral_direct).
+/// and `local` (None for the exact method, else scheme/eps/switch_ratio/
+/// keep_fraction/integral_direct).
+///
+/// `switch_ratio` (local only, default 2): the cutoff is smooth. Integrals up
+/// to `eps` are dropped, those from `switch_ratio * eps` on are whole, and in
+/// between the weight rises smoothly, so the energy has no steps as atoms move.
+/// 1 is the sharp mask.
+/// `fock_screen` (local only, default true) also keeps an element whose integral
+/// is small and whose amplitude is large through the Fock matrix, as in `run_rimp2`.
+/// `lambda_boys` (Bohr^2/Ha^2, local only, default 10) is the weight of the orbital
+/// energies in the occupied localization, as in `run_rimp2`; 0 is plain Boys.
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
@@ -1700,7 +1727,7 @@ pub(crate) fn drpa_result_to_dict(
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, local=None, eps=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, local=None, eps=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None, switch_ratio=None, fock_screen=None, lambda_boys=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_drpa(
     py: Python<'_>,
@@ -1724,6 +1751,9 @@ pub(crate) fn run_drpa(
     reference_file: Option<String>,
     read_reference_other_build: bool,
     scf_ri_k_local: Option<f64>,
+    switch_ratio: Option<f64>,
+    fock_screen: Option<bool>,
+    lambda_boys: Option<f64>,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
     let mut omitted_aux = None;
     let auxbasis =
@@ -1747,6 +1777,9 @@ pub(crate) fn run_drpa(
         ferric_cli::LocalCfg {
             scheme: local,
             eps,
+            switch_ratio,
+            fock_screen,
+            lambda_boys,
             reference: compute_reference,
             ..Default::default()
         },
@@ -1766,6 +1799,7 @@ pub(crate) fn run_drpa(
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let cfg = drpa_config(
         Some(eps),
+        model.as_ref(),
         frozen_core,
         memory_budget_gb,
         compute_reference,
@@ -1799,7 +1833,12 @@ pub(crate) fn run_drpa(
     let d = drpa_result_to_dict(py, &r, rhf.energy, compute_reference)?;
     let local_v = match &model {
         None => None,
-        Some(_) => Some(local_dict(py, eps, r.keep_fraction, false)?),
+        Some(m) => Some(local_dict(
+            py,
+            (eps, m.switch_ratio),
+            r.keep_fraction,
+            false,
+        )?),
     };
     let certificate = ferric_mp2::certificate::drpa_certificate(
         &with_read_route(
@@ -1843,6 +1882,7 @@ pub(crate) fn run_drpa(
 /// wall time, repeated on every dict for convenience — it is not
 /// re-paid per point). Per-point energies are byte-identical (<1e-12) to
 /// calling `run_drpa` separately at each eps with the same kwargs.
+/// `switch_ratio`, `fock_screen` and `lambda_boys` are those of `run_drpa`, the same for every point.
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
@@ -1854,7 +1894,7 @@ pub(crate) fn run_drpa(
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, eps_list, frozen_core=None, k_builder=None, memory_budget_gb=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, scf_ri_k_local=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, eps_list, frozen_core=None, k_builder=None, memory_budget_gb=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, scf_ri_k_local=None, switch_ratio=None, fock_screen=None, lambda_boys=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_drpa_scan(
     py: Python<'_>,
@@ -1873,6 +1913,9 @@ pub(crate) fn run_drpa_scan(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
     scf_ri_k_local: Option<f64>,
+    switch_ratio: Option<f64>,
+    fock_screen: Option<bool>,
+    lambda_boys: Option<f64>,
 ) -> PyResult<Py<pyo3::types::PyList>> {
     let mut omitted_aux = None;
     let auxbasis = crate::system::correlation_aux_set(
@@ -1890,11 +1933,14 @@ pub(crate) fn run_drpa_scan(
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     // The same eps_sweep rules as the CLI's [local] eps_sweep (non-empty,
     // finite, >= 0); the points are evaluated in the order given.
-    local_model_from_kwargs(
+    let model = local_model_from_kwargs(
         "run_drpa_scan",
         ferric_cli::LocalCfg {
             scheme: Some("amplitude-threshold".to_string()),
             eps_sweep: Some(eps_list.clone()),
+            switch_ratio,
+            fock_screen,
+            lambda_boys,
             ..Default::default()
         },
     )?;
@@ -1916,6 +1962,7 @@ pub(crate) fn run_drpa_scan(
     let mol = sys.mol();
     let base_cfg = drpa_config(
         None,
+        model.as_ref(),
         frozen_core,
         memory_budget_gb,
         compute_reference,
@@ -1935,7 +1982,10 @@ pub(crate) fn run_drpa_scan(
         let d = drpa_result_to_dict(py, r, rhf.energy, compute_reference)?;
         let d_ref = d.bind(py);
         d_ref.set_item("eps", *eps)?;
-        d_ref.set_item("local", local_dict(py, *eps, r.keep_fraction, false)?)?;
+        d_ref.set_item(
+            "local",
+            local_dict(py, (*eps, base_cfg.switch_ratio), r.keep_fraction, false)?,
+        )?;
         // Same builder as `run_drpa(local=..., eps=...)` at this point.
         let certificate = ferric_mp2::certificate::drpa_certificate(
             &scf_certificate,
@@ -1977,7 +2027,7 @@ pub(crate) fn run_drpa_scan(
 /// then the UHF energy.
 ///
 /// Returns a dict: e_corr, total_energy, rhf_energy, reference ("rhf" or "uhf"), variant, and
-/// `local` (None for the exact method, else scheme/eps/keep_fraction/integral_direct
+/// `local` (None for the exact method, else scheme/eps/switch_ratio/keep_fraction/integral_direct
 /// plus cg_iterations, converged and e_corr_exact).
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
@@ -1991,8 +2041,10 @@ pub(crate) fn run_drpa_scan(
 /// Pass `"auto"` for the standard small-core count of this molecule (what
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
+/// `switch_ratio` (local only, default 2) is the width of the smooth cutoff, as in `run_drpa`.
+/// `fock_screen` (local only, default true) and `lambda_boys` (local only, default 10) as in `run_drpa`.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, variant=None, local=None, eps=None, compute_reference=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, variant=None, local=None, eps=None, compute_reference=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None, switch_ratio=None, fock_screen=None, lambda_boys=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_linlccd(
     py: Python<'_>,
@@ -2015,6 +2067,9 @@ pub(crate) fn run_linlccd(
     reference_file: Option<String>,
     read_reference_other_build: bool,
     scf_ri_k_local: Option<f64>,
+    switch_ratio: Option<f64>,
+    fock_screen: Option<bool>,
+    lambda_boys: Option<f64>,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
     let mut omitted_aux = None;
     let auxbasis = crate::system::correlation_aux_set(
@@ -2048,6 +2103,9 @@ pub(crate) fn run_linlccd(
         ferric_cli::LocalCfg {
             scheme: local,
             eps,
+            switch_ratio,
+            fock_screen,
+            lambda_boys,
             reference: compute_reference,
             ..Default::default()
         },
@@ -2124,6 +2182,9 @@ pub(crate) fn run_linlccd(
                 &rhf,
                 &AmplitudeLinLccdConfig {
                     eps,
+                    switch_ratio: m.switch_ratio,
+                    fock_screen: m.fock_screen,
+                    lambda_boys: m.lambda_boys,
                     frozen_core: fc,
                     eri3_budget_bytes: budget,
                     ..Default::default()
@@ -2131,7 +2192,7 @@ pub(crate) fn run_linlccd(
                 var,
             )
             .map_err(make_err)?;
-            let l = local_dict(py, eps, r.keep_fraction, false)?;
+            let l = local_dict(py, (eps, m.switch_ratio), r.keep_fraction, false)?;
             l.set_item("cg_iterations", r.cg_iterations)?;
             l.set_item("converged", r.cg_converged)?;
             local_cert = Some((eps, r.keep_fraction));

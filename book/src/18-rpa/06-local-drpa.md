@@ -17,7 +17,7 @@ algorithm (@sec:local-drpa-algorithm), then options and the measured error map.
 
 | Index | Range | Code name |
 |---|---|---|
-| $i, j$ | Boys-localized active occupied orbitals | |
+| $i, j$ | λ-Boys-localized active occupied orbitals | |
 | $a, b$ | localized virtuals (projected valence virtuals and hard virtuals, as in local MP2) | |
 | $\varepsilon$ | amplitude threshold, Hartree | `eps` |
 
@@ -34,7 +34,16 @@ $(ia) \leftrightarrow (jb)$. The kept pattern is
 
 $$ \mathcal M = \{(ia, jb) : |K_{ia,jb}| > \varepsilon\}, $$
 
-closed under the swap because $\mathbf K$ is symmetric. The amplitudes are
+closed under the swap because $\mathbf K$ is symmetric. This is the sharp mask,
+`switch_ratio = 1`. By default the elements between $\varepsilon$ and
+$2\varepsilon$ carry a level shift, and the factors of the ring products carry
+the same weights: the equation is (@eq:smooth-cutoff-ring) of section
+@sec:lmp2-smooth-cutoff, and the rest of this section holds with it. Also by
+default an element with $\lvert K_{ia,jb}\rvert \le \varepsilon$ stays when its
+Fock-dressed value exceeds $\varepsilon$, the screen of section
+@sec:amplitude-lmp2-fock-screen (`fock_screen`). The occupied orbitals are the
+λ-Boys orbitals of section @sec:amplitude-lmp2-lambda-boys (`lambda_boys`, default
+10). The amplitudes are
 restricted to $\mathcal M$, and the diagonally preconditioned fixed point of
 section @sec:drpa-three-ways is projected onto $\mathcal M$ after each step:
 
@@ -166,7 +175,7 @@ solver error is first order.
 
 | Step | Quantity | Function |
 |---|---|---|
-| 1 | RHF; Boys-localized occupied orbitals; projected valence virtuals and hard virtuals | shared with local MP2 (`ferric-mp2/src/lmp2_amplitude.rs::build_vvhv`) |
+| 1 | RHF; λ-Boys-localized occupied orbitals; projected valence virtuals and hard virtuals | shared with local MP2 (`ferric-mp2/src/lmp2_amplitude.rs::build_vvhv`) |
 | 2 | $K$ blocks in the localized basis, assembled from the global three-index tensor (`amplitude_drpa`) or integral-direct (`amplitude_drpa_direct`) | `assemble_ragged_direct`, `assemble_ragged_direct_local` |
 | 3 | the pattern $\mathcal M$ | in `riccati_masked_solve` |
 | 4 | preconditioned fixed point, optional DIIS on the increment, stop at $\lVert\mathbf R\rVert/\lVert\mathbf K\rVert < \max(10^{-12}, c\,\varepsilon)$ with $c$ = `eps_rtol_factor`, error after 500 iterations | `riccati_masked_solve` |
@@ -198,7 +207,7 @@ tolerance that the pre-extrapolation iterate passed.
 | `[local] eps_sweep`, `run_drpa_scan(eps_list=)` | list | | several thresholds on one SCF |
 | `[local] reference`, `compute_reference=` | bool | false | also compute the canonical plasmon energy and print the error |
 | `diis=` | integer, 0 off | 8 (Python, CLI) | DIIS subspace |
-| `eps_rtol_factor=` | float | 0.1 (Python, and fixed in the CLI, which has no key for it); off in the library | stop at relative residual $\max(10^{-12}, c\,\varepsilon)$; 0 disables the link, leaving $10^{-12}$ |
+| `eps_rtol_factor=` | float | 0.003 (Python, and fixed in the CLI, which has no key for it); off in the library | stop at relative residual $\max(10^{-12}, c\,\varepsilon)$; 0 disables the link, leaving $10^{-12}$ |
 
 `[local]` on a kind other than `rimp2`, `drpa` and `linlccd`, or a stray key,
 is an error. `eps` has no default because it is part of the model, like the
@@ -219,26 +228,28 @@ n-octane; frozen cores 0, 1 and 4).
 
 **Finite threshold.** n-octane / 6-31G (cc-pVDZ-RI), carbon cores frozen,
 against the external $\varepsilon = 0$ reference, with the stopping
-tolerance fixed at $10^{-12}$ (no link to $\varepsilon$), so the differences
+tolerance fixed at $10^{-12}$ (no link to $\varepsilon$) and the sharp mask (`switch_ratio = 1`), so the differences
 are truncation error alone. There is no external finite-$\varepsilon$
 reference.
 
 | $\varepsilon$ | $E_c(\varepsilon) - E_{\mathrm{ref}}$ (Ha) | amplitudes kept |
 |---|---|---|
-| $10^{-6}$ | $+6.7\times10^{-7}$ | 82% |
-| $10^{-5}$ | $+3.9\times10^{-5}$ | 50% |
-| $10^{-4}$ | $+5.5\times10^{-4}$ | 18% |
-| $10^{-3}$ | $+1.0\times10^{-2}$ | 2.8% |
+| $10^{-6}$ | $+7.2\times10^{-7}$ | 81% |
+| $10^{-5}$ | $+2.2\times10^{-5}$ | 49% |
+| $10^{-4}$ | $+5.2\times10^{-4}$ | 17% |
+| $10^{-3}$ | $+9.8\times10^{-3}$ | 2.8% |
 
 The error is positive (less correlation) at every threshold measured and
 grows faster than linearly in $\varepsilon$ over this range: each tenfold
-step in $\varepsilon$ multiplies it by 14 to 58. The kept fraction falls
+step in $\varepsilon$ multiplies it by 19 to 30. The kept fraction falls
 quickly over the same range, so each step drops more amplitudes as well as
 larger ones. That is one molecule in one basis; the test asserts only the
-sign and the monotonic growth. The positive sign is what the
+sign and the monotonic growth. With the default smooth cutoff the errors are
+$2.1\times10^{-6}$, $7.0\times10^{-5}$, $1.8\times10^{-3}$ and
+$2.6\times10^{-2}$ Ha at the same thresholds. The positive sign is what the
 leading term of (@eq:rpa-drpa-local-error) gives; the identity allows either.
 
-A smaller case you can run in seconds, from the `3f612e0b3` build:
+A smaller case you can run in seconds (output of 2026-12-26):
 `run_drpa_scan` sweeps $\varepsilon$ on one SCF of water / 6-31G (oxygen
 core frozen), with the stopping tolerance fixed at $10^{-12}$
 (`eps_rtol_factor=0.0`) so that the difference is the truncation error
@@ -252,7 +263,8 @@ bs = ferric.BasisSet.bundled("6-31g")
 aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 
 eps_list = [0.0, 1e-5, 1e-4, 2e-4, 3e-4, 1e-3]
-rows = ferric.run_drpa_scan(mol, bs, aux, eps_list=eps_list, frozen_core=1, eps_rtol_factor=0.0)
+rows = ferric.run_drpa_scan(mol, bs, aux, eps_list=eps_list, frozen_core=1, eps_rtol_factor=0.0,
+                             switch_ratio=1.0, fock_screen=False, lambda_boys=0.0)
 e0 = rows[0]["e_corr"]
 for eps, r in zip(eps_list, rows):
     print(f"eps={eps:.0e}  E_c - E_c(0)={r['e_corr'] - e0:+.2e}  kept={r['keep_fraction']:.4f}  relres={r['relres']:.1e}")
@@ -260,23 +272,25 @@ for eps, r in zip(eps_list, rows):
 
 ```text
 eps=0e+00  E_c - E_c(0)=+0.00e+00  kept=1.0000  relres=1.5e-13
-eps=1e-05  E_c - E_c(0)=+0.00e+00  kept=0.9219  relres=1.5e-13
-eps=1e-04  E_c - E_c(0)=+0.00e+00  kept=0.9219  relres=1.5e-13
-eps=2e-04  E_c - E_c(0)=+0.00e+00  kept=0.9219  relres=1.5e-13
-eps=3e-04  E_c - E_c(0)=+6.55e-07  kept=0.9141  relres=1.5e-13
-eps=1e-03  E_c - E_c(0)=+4.22e-05  kept=0.8848  relres=1.4e-13
+eps=1e-05  E_c - E_c(0)=-2.78e-17  kept=0.9219  relres=1.5e-13
+eps=1e-04  E_c - E_c(0)=+1.20e-08  kept=0.9141  relres=1.7e-13
+eps=2e-04  E_c - E_c(0)=+2.42e-07  kept=0.9062  relres=1.7e-13
+eps=3e-04  E_c - E_c(0)=+2.42e-07  kept=0.9062  relres=1.7e-13
+eps=1e-03  E_c - E_c(0)=+4.59e-06  kept=0.8594  relres=1.9e-13
 ```
 
-A threshold mask is nested, so an equal kept fraction means the same
-pattern. From $10^{-5}$ to $2\times10^{-4}$ the mask drops the same 80 of
-1024 amplitudes, whose coupling elements vanish, and the energy is exact
-(the difference prints as zero). The first threshold that drops a nonzero
-amplitude is $3\times10^{-4}$; the error there is $+6.6\times10^{-7}$ Ha,
-and at $10^{-3}$ it is $+4.2\times10^{-5}$ Ha, positive as on n-octane.
-With the default `eps_rtol_factor=0.1` the same scan stops at relative
-residual $\max(10^{-12}, 0.1\,\varepsilon)$, and the solver error
-($+1.6\times10^{-8}$ Ha at $10^{-5}$, $-3.5\times10^{-8}$ Ha at $10^{-4}$)
-is larger than the truncation error below $3\times10^{-4}$. Compare a local
+The kept patterns are nested, so an equal kept fraction means the same
+pattern. At $10^{-5}$ the mask drops 80 of 1024 amplitudes, whose coupling
+elements vanish, and the energy is exact to rounding. The first threshold
+in the list that drops a nonzero amplitude is $10^{-4}$, with an error of
+$+1.2\times10^{-8}$ Ha; at $10^{-3}$ it is $+4.6\times10^{-6}$ Ha, positive
+as on n-octane. These rows are the plain sharp mask. With the defaults (smooth
+cutoff, Fock screen, λ-Boys orbitals) the pattern keeps 97.7% down to
+$\varepsilon = 10^{-3}$. The error is zero to rounding up to
+$3\times10^{-4}$ and $+3.5\times10^{-6}$ Ha at $10^{-3}$. With the default
+`eps_rtol_factor=0.003` that scan stops at relative residual
+$\max(10^{-12}, 0.003\,\varepsilon)$, and the solver error
+($1.8\times10^{-9}$ Ha at $10^{-4}$) is larger than the truncation error there. Compare a local
 run with its exact limit only at a tolerance tight enough that the
 difference stops moving.
 

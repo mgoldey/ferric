@@ -57,14 +57,17 @@ use ferric_integrals::operator::Operator;
 use ferric_scf::result::ScfResult;
 use ferric_solve::diis::Diis;
 
+use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT, WEIGHT_FLOOR};
 use crate::lmp2_amplitude::{
-    assemble_basis, assemble_localized, assemble_ragged_direct, checked_vvhv, localized_spaces,
-    AmplitudeLmp2Config, VvHv,
+    assemble_basis, assemble_localized, assemble_ragged_direct_aux, checked_vvhv,
+    localized_spaces_lambda, AmplitudeLmp2Config, LocalizedProblem, VvHv,
+    FOCK_SCREEN_KAPPA_DEFAULT,
 };
-use crate::lmp2_direct::{assemble_ragged_direct_local, DirectConfig, DirectStats};
+use crate::lmp2_direct::{assemble_ragged_direct_local_screened, DirectConfig, DirectStats};
 use crate::mirror_matvec::{matvec_of_any, MirrorPairs};
 use crate::ragged::{
-    apply_pattern, kept_fraction, ring_product, ring_product_planned, Ragged, RingPlan,
+    apply_pattern, fock_dressed, kept_fraction, larger, ring_product, ring_product_planned,
+    smooth_weights, Ragged, RingPlan,
 };
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ferric_mo::metric::metric_inverse_sqrt;
@@ -76,6 +79,21 @@ pub struct AmplitudeDrpaConfig {
     /// Threshold ε on |B_iajb| = |2(ia|jb)| in the localized basis; 0 keeps
     /// everything (the exactness-anchor limit).
     pub eps: f64,
+    /// Width of the smooth cutoff ([`crate::cutoff`]): elements between `eps`
+    /// and `switch_ratio · eps` are weighted down to 0, in the amplitudes and
+    /// in the ring products. Default [`SWITCH_RATIO_DEFAULT`]; 1 is the sharp
+    /// mask, whose energy jumps where an element crosses `eps`. Unused at
+    /// `eps = 0`.
+    pub switch_ratio: f64,
+    /// The Fock-propagated screen of the local MP2
+    /// ([`AmplitudeLmp2Config::fock_screen`]) at this κ, on by default: an element
+    /// with a small integral and a large amplitude stays. `None` reads the
+    /// integrals alone. No effect at ε = 0.
+    pub fock_screen: Option<f64>,
+    /// λ of the λ-Boys occupied orbitals, as in the local MP2
+    /// ([`AmplitudeLmp2Config::lambda_boys`]) and with its default; 0 is plain
+    /// Boys. No effect at ε = 0.
+    pub lambda_boys: f64,
     /// Number of lowest occupied orbitals excluded from correlation.
     pub frozen_core: usize,
     /// Fixed-point stopping tolerance on ‖R‖/‖B‖ (pattern-projected Riccati
@@ -123,7 +141,7 @@ pub struct AmplitudeDrpaConfig {
 /// DIIS subspace of [`AmplitudeDrpaConfig::accelerated`].
 pub const ACCELERATED_DIIS_SUBSPACE: usize = 8;
 /// `eps_rtol_factor` of [`AmplitudeDrpaConfig::accelerated`].
-pub const ACCELERATED_EPS_RTOL_FACTOR: f64 = 0.1;
+pub const ACCELERATED_EPS_RTOL_FACTOR: f64 = 0.003;
 
 impl AmplitudeDrpaConfig {
     /// The solver settings of the front ends: DIIS over
@@ -139,12 +157,19 @@ impl AmplitudeDrpaConfig {
     }
 
     /// The localized-basis assembly configuration of this dRPA run
-    /// ([`AmplitudeLmp2Config::plain_boys`]: plain-Boys occupieds, `eps`,
-    /// `frozen_core` and the 3-index budget from this config, every other
-    /// field at its default). The one derivation every dRPA entry point and
-    /// [`crate::local_operators::LocalOperatorSession`] share.
+    /// ([`AmplitudeLmp2Config::family`]: the maps, `eps`, `frozen_core` and the
+    /// 3-index budget from this config, every other field at its default). The one derivation every dRPA entry point and
+    /// [`crate::local_operators::LocalOperatorSession`] share. Its
+    /// [`AmplitudeLmp2Config::cutoff`] is this run's.
     pub fn assembly_config(&self) -> AmplitudeLmp2Config {
-        AmplitudeLmp2Config::plain_boys(self.eps, self.frozen_core, self.eri3_budget_bytes)
+        AmplitudeLmp2Config {
+            switch_ratio: self.switch_ratio,
+            ..AmplitudeLmp2Config::family(
+                (self.eps, self.fock_screen, self.lambda_boys),
+                self.frozen_core,
+                self.eri3_budget_bytes,
+            )
+        }
     }
 }
 
@@ -152,6 +177,9 @@ impl Default for AmplitudeDrpaConfig {
     fn default() -> Self {
         Self {
             eps: 1e-4,
+            switch_ratio: SWITCH_RATIO_DEFAULT,
+            fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
+            lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
             frozen_core: 0,
             fp_rtol: 1e-12,
             fp_max_iter: 500,
@@ -528,12 +556,13 @@ pub fn amplitude_drpa_on_basis(
     lb: &crate::lmp2_amplitude::LocalizedBasis,
     second_order: bool,
 ) -> Result<(AmplitudeDrpaResult, Option<f64>), FerricError> {
-    crate::lmp2_amplitude::check_eps("amplitude dRPA: eps", cfg.eps)
-        .map_err(FerricError::General)?;
+    let cut = cfg.assembly_config().cutoff();
+    cut.validate("amplitude dRPA")?;
     // B = 2 (ia|jb), assembled directly onto ragged blocks (scale = 2.0;
     // the eps mask therefore acts on |B| exactly as the dense V1 did)
-    let (rg, _gated) =
-        assemble_ragged_direct(mol, dfbs, op, lb, cfg.eps, 2.0, cfg.pair_gate_cal, None)?;
+    let (gate, screen) = (cfg.pair_gate_cal, cfg.fock_screen);
+    let (rg, ..) =
+        assemble_ragged_direct_aux(mol, dfbs, op, lb, cut, 2.0, gate, None, None, screen)?;
     let (e_corr, it, relres, _) = riccati_masked_solve(&rg, &lb.f_oo, cfg, true)?;
     let e_second = if second_order {
         Some(riccati_masked_solve(&rg, &lb.f_oo, cfg, false)?.0)
@@ -587,19 +616,70 @@ pub fn ragged_bytes(rg: &Ragged) -> usize {
         .sum()
 }
 
-/// Bytes the masked Riccati solve allocates on top of the assembled `rg`:
-/// `RICCATI_WORK_COPIES` ragged working sets, the DIIS history at
-/// subspace `diis`, and the ring-product plan ([`RingPlan::bytes_for`]).
+/// Bytes the masked Riccati solve allocates on top of the assembled `rg` when
+/// its ring plan is in memory: `RICCATI_WORK_COPIES` ragged working sets, the
+/// DIIS history at subspace `diis`, and the ring-product plan
+/// ([`RingPlan::bytes_for`]). A pool that does not hold the plan gives
+/// [`riccati_least_bytes`].
 ///
 /// The plan dominates when the pattern is full: at ε = 0 it is `no` times
 /// the size of B, which is what made the exact (ε = 0) path the memory
 /// ceiling of this solver (C12 thrashed, then was OOM-killed).
 pub fn riccati_solve_bytes(rg: &Ragged, diis: Option<usize>) -> usize {
-    let n_blk: usize = rg.pairs.iter().map(|pb| pb.j_blk.len()).sum();
-    8usize
-        .saturating_mul(n_blk)
-        .saturating_mul(RICCATI_WORK_COPIES + diis_copies(diis))
+    riccati_copies_bytes(rg, RICCATI_WORK_COPIES + diis_copies(diis))
         .saturating_add(RingPlan::bytes_for(rg))
+}
+
+/// [`riccati_solve_bytes`] without the plan: the ring products then gather the
+/// panels of their constant factor in every iteration, from one more ragged set.
+/// The energy has the same bits.
+pub fn riccati_least_bytes(rg: &Ragged, diis: Option<usize>) -> usize {
+    riccati_copies_bytes(rg, RICCATI_WORK_COPIES + diis_copies(diis) + 1)
+}
+
+fn riccati_copies_bytes(rg: &Ragged, copies: usize) -> usize {
+    let n_blk: usize = rg.pairs.iter().map(|pb| pb.j_blk.len()).sum();
+    8usize.saturating_mul(n_blk).saturating_mul(copies)
+}
+
+/// The constant first factor `w∘B` of the ring product `(w∘B) T`.
+enum RingFactor {
+    /// Its panels, gathered once.
+    Planned {
+        plan: RingPlan,
+        _charge: ferric_core::memory::pool::Reservation,
+    },
+    /// Itself: the panels are gathered in every product.
+    Gathered(Vec<Array2<f64>>),
+}
+
+impl RingFactor {
+    /// Planned if the pool holds the plan beside what the solve has charged.
+    fn new(rg: &Ragged, x: Vec<Array2<f64>>) -> Self {
+        let bytes = RingPlan::bytes_for(rg);
+        match ferric_core::memory::pool::try_reserve_global("dRPA ring-product plan", bytes) {
+            Some(charge) => Self::Planned {
+                plan: RingPlan::new(rg, &x),
+                _charge: charge,
+            },
+            None => {
+                eprintln!(
+                    "[ferric] local dRPA: the ring-product plan ({:.2} GB) does not fit the \
+                     memory budget; its panels are gathered in every iteration (same energy)",
+                    bytes as f64 / 1e9
+                );
+                Self::Gathered(x)
+            }
+        }
+    }
+
+    /// `(w∘B) t`.
+    fn product(&self, rg: &Ragged, t: &[Array2<f64>]) -> Vec<Array2<f64>> {
+        match self {
+            Self::Planned { plan, .. } => ring_product_planned(plan, t),
+            Self::Gathered(x) => ring_product(rg, x, t),
+        }
+    }
 }
 
 /// Peak bytes of EXACT dRPA through this solver — ε = 0, no pair gate — for
@@ -675,27 +755,55 @@ impl crate::local_memory::LocalMemoryModel for LocalDrpaMemory {
     }
 }
 
-/// The ring operands of the Riccati residual at `t`: `u = B + BT` and
-/// `T·u`, so `BT + TB + TBT = BT + T*(B + BT)` costs two ring products per
-/// iteration instead of three (exact by linearity of the contraction in its
-/// second operand; fp summation order shifts within anchor bars). Without a
-/// plan (the ring-free second-order solve) the operands are `u = B` and no
-/// `T·u`.
-fn ring_operands(
+/// The Riccati residual at `t`, projected on the pattern: `F(T) + B + BT +
+/// T*(B + BT)`, two ring products instead of three (exact by linearity of the
+/// contraction in its second operand; fp summation order shifts within anchor
+/// bars). Without a ring factor (the ring-free second-order solve) it is `F(T) + B`.
+/// Under a smooth cutoff `F` carries its level shift, and what the ring
+/// products read, the `B` of the plan and the intermediate `B + BT`, is
+/// multiplied by the weights, so nothing enters the pattern with a step.
+fn residual(
     rg: &Ragged,
-    plan: &Option<RingPlan>,
+    fock_product: &impl Fn(&[Array2<f64>], &mut u64) -> Vec<Array2<f64>>,
+    ring: &Option<RingFactor>,
     b_blocks: &[Array2<f64>],
     t: &[Array2<f64>],
-) -> (Vec<Array2<f64>>, Option<Vec<Array2<f64>>>) {
-    match plan {
-        Some(plan) => {
-            let bt = ring_product_planned(plan, t);
-            let u: Vec<Array2<f64>> = b_blocks.iter().zip(&bt).map(|(b, c)| b + c).collect();
-            let tu = ring_product(rg, t, &u);
-            (u, Some(tu))
+    smooth: bool,
+    flops: &mut u64,
+) -> Vec<Array2<f64>> {
+    let mut r = fock_product(t, flops);
+    let mut u = b_blocks.to_vec();
+    if let Some(ring) = ring {
+        for (u, bt) in u.iter_mut().zip(ring.product(rg, t)) {
+            *u += &bt;
         }
-        None => (b_blocks.to_vec(), None),
     }
+    for (r, u) in r.iter_mut().zip(&u) {
+        *r += u;
+    }
+    if ring.is_some() {
+        let u = ring_factor(rg, u, smooth);
+        for (r, tu) in r.iter_mut().zip(ring_product(rg, t, &u)) {
+            *r += &tu;
+        }
+    }
+    for (r, pb) in r.iter_mut().zip(&rg.pairs) {
+        apply_pattern(r, &pb.pat, pb.db.len());
+    }
+    r
+}
+
+/// What a ring product reads of the blocks `x`: them times the weights of the
+/// smooth cutoff, 0 off the pattern. A sharp mask keeps the elements that lie
+/// off the pattern but inside a pair's domain.
+fn ring_factor(rg: &Ragged, mut x: Vec<Array2<f64>>, smooth: bool) -> Vec<Array2<f64>> {
+    if smooth {
+        for (x, pb) in x.iter_mut().zip(&rg.pairs) {
+            pb.denom.damp(x);
+            apply_pattern(x, &pb.pat, pb.db.len());
+        }
+    }
+    x
 }
 
 /// Masked Riccati fixed-point solve on an already-assembled ragged
@@ -718,18 +826,17 @@ fn riccati_masked_solve(
     cfg: &AmplitudeDrpaConfig,
     ring_terms: bool,
 ) -> Result<(f64, usize, f64, u64), FerricError> {
-    // HARD charge for everything this solve allocates, before the first of
-    // it exists: the working sets, DIIS history and the ring plan were
-    // visible to no budget before, and at ε = 0 the plan alone is `no`
-    // times B (the measured C12 OOM). Inert without an installed pool.
+    // HARD charge for the least this solve allocates, before the first of it
+    // exists: the working sets, DIIS history and B with its weights. The ring
+    // plan, at ε = 0 `no` times B, is charged where it is built and left out if
+    // it does not fit. Inert without an installed pool.
     let _solve_charge = ferric_mo::ov_store::charge_mo_side(
         &format!(
-            "dRPA Riccati solve ({} pairs, {} amplitudes; working sets, DIIS history, \
-             ring-product plan)",
+            "dRPA Riccati solve ({} pairs, {} amplitudes; working sets, DIIS history)",
             rg.pairs.len(),
             rg.pairs.iter().map(|pb| pb.j_blk.len()).sum::<usize>()
         ),
-        riccati_solve_bytes(rg, cfg.diis),
+        riccati_least_bytes(rg, cfg.diis),
     )?;
     let b_blocks: Vec<Array2<f64>> = rg.pairs.iter().map(|pb| pb.j_blk.clone()).collect();
     let bnorm = b_blocks
@@ -743,7 +850,8 @@ fn riccati_masked_solve(
     // and intersection bookkeeping are paid a single time per solve
     // instead of every iteration (see RingPlan's doc for the measured
     // breakdown this amortizes).
-    let b_ring_plan = ring_terms.then(|| RingPlan::new(rg, &b_blocks));
+    let smooth = cfg.assembly_config().cutoff().is_smooth();
+    let b_ring = ring_terms.then(|| RingFactor::new(rg, ring_factor(rg, b_blocks.clone(), smooth)));
 
     // damped fixed point T <- T - R(T)/D on the pattern, all ragged
     let shapes: Vec<(usize, usize)> = rg
@@ -776,19 +884,21 @@ fn riccati_masked_solve(
     let mut diis = cfg.diis.map(Diis::new);
     while it < cfg.fp_max_iter && !converged {
         it += 1;
-        let f_t = fock_product(&t, &mut flops); // pattern-projected
-        let (u, tu) = ring_operands(rg, &b_ring_plan, &b_blocks, &t);
+        let res = residual(
+            rg,
+            &fock_product,
+            &b_ring,
+            &b_blocks,
+            &t,
+            smooth,
+            &mut flops,
+        );
         let mut r2 = 0.0f64;
         let mut new_t = Vec::with_capacity(rg.pairs.len());
-        for (p, pb) in rg.pairs.iter().enumerate() {
-            let mut r = &f_t[p] + &u[p];
-            if let Some(tu) = &tu {
-                r += &tu[p];
-            }
-            apply_pattern(&mut r, &pb.pat, pb.db.len());
+        for ((p, pb), r) in rg.pairs.iter().enumerate().zip(&res) {
             r2 += r.iter().map(|x| x * x).sum::<f64>();
             let mut tn = t[p].clone();
-            tn -= &pb.denom.divide(&r);
+            tn -= &pb.denom.divide(r);
             apply_pattern(&mut tn, &pb.pat, pb.db.len());
             new_t.push(tn);
         }
@@ -823,15 +933,17 @@ fn riccati_masked_solve(
         // point relres describes). Re-measure the actual returned `t` so
         // the convergence claim is honest about what's returned, not what
         // was about to be replaced.
-        let f_t = fock_product(&t, &mut flops);
-        let (u, tu) = ring_operands(rg, &b_ring_plan, &b_blocks, &t);
+        let res = residual(
+            rg,
+            &fock_product,
+            &b_ring,
+            &b_blocks,
+            &t,
+            smooth,
+            &mut flops,
+        );
         let mut r2 = 0.0f64;
-        for (p, pb) in rg.pairs.iter().enumerate() {
-            let mut r = &f_t[p] + &u[p];
-            if let Some(tu) = &tu {
-                r += &tu[p];
-            }
-            apply_pattern(&mut r, &pb.pat, pb.db.len());
+        for r in &res {
             r2 += r.iter().map(|x| x * x).sum::<f64>();
         }
         relres = r2.sqrt() / bnorm.max(1e-300);
@@ -858,9 +970,9 @@ fn riccati_masked_solve(
 
 /// Integral-direct amplitude-threshold dRPA — the direct-path sibling of
 /// [`amplitude_drpa`]: the global (naux, no·nv) B tensor and the N⁵
-/// whitening GEMM are never formed. Builds the shared [`localized_spaces`]
+/// whitening GEMM are never formed. Builds the shared [`localized_spaces_lambda`]
 /// front end, assembles B = 2 (ia|jb) via per-occupied sparse strips
-/// ([`assemble_ragged_direct_local`], scale = 2.0 — the Eq-8 mask acts on
+/// ([`assemble_ragged_direct_local_screened`], scale = 2.0 — the Eq-8 mask acts on
 /// the SCALED integrals exactly as the global-B path), then runs the
 /// UNCHANGED masked Riccati fixed point (`riccati_masked_solve` — private,
 /// so a code span, not a doc link; shared
@@ -900,19 +1012,24 @@ pub fn amplitude_drpa_direct_with_virtuals(
     dcfg: &DirectConfig,
     vvhv: &VvHv,
 ) -> Result<(AmplitudeDrpaResult, DirectStats), FerricError> {
-    let spaces = localized_spaces(mol, obs, rhf, cfg.frozen_core, vvhv)?;
+    let lcfg = cfg.assembly_config();
+    let cut = lcfg.cutoff();
+    cut.validate("amplitude dRPA")?;
+    let lambda = lcfg.lambda_boys_spec();
+    let spaces = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, lambda)?;
     // B = 2 (ia|jb) on per-occupied sparse strips; the eps mask acts on
     // the scaled integrals inside the assembly, exactly as the global path
-    let (rg, _n_gated, dstats) = assemble_ragged_direct_local(
+    let (rg, _n_gated, dstats) = assemble_ragged_direct_local_screened(
         mol,
         obs,
         dfbs,
         op,
         &spaces,
-        cfg.eps,
+        cut,
         2.0,
         cfg.pair_gate_cal,
         dcfg,
+        cfg.fock_screen,
     )?;
     let (e_corr, it, relres, _) = riccati_masked_solve(&rg, &spaces.f_oo, cfg, true)?;
     let e_ref = if cfg.compute_reference {
@@ -936,6 +1053,60 @@ pub fn amplitude_drpa_direct_with_virtuals(
     ))
 }
 
+/// The weight of every element of `b2` as the ragged path gives it (`g` over the
+/// element and its virtual swap, averaged over the hard virtuals close in
+/// energy), or for a sharp mask the value to compare with ε.
+fn dense_gate(
+    b2: &Array2<f64>,
+    lp: &LocalizedProblem,
+    cut: Cutoff,
+    cfg: &AmplitudeDrpaConfig,
+) -> Array2<f64> {
+    let (no, nv) = (lp.no, lp.nv);
+    let kappa = cfg.fock_screen.filter(|_| cfg.eps > 0.0);
+    let mut gate = b2.clone();
+    let all: Vec<usize> = (0..nv).collect();
+    let fv = lp.f_vv.diag().to_vec();
+    for ((i, j), mut block) in ndarray::indices((no, no))
+        .into_iter()
+        .zip(gate.exact_chunks_mut((nv, nv)))
+    {
+        let g = block.to_owned();
+        let fo = (lp.f_oo[(i, i)], lp.f_oo[(j, j)]);
+        let dressed = kappa.map(|kappa| fock_dressed(&g, &all, &lp.f_vv, fo, &fv, kappa));
+        block.assign(&match cut.is_smooth() {
+            true => smooth_weights(&g, dressed.as_ref(), &all, (cut, &lp.near)),
+            false => dressed.map_or(g.clone(), |d| larger(&g, &d)),
+        });
+    }
+    gate
+}
+
+/// `F_aa + F_bb − F_ii − F_jj` of the element at (row ia, column jb), from the
+/// localized Fock diagonals (positive for gapped).
+fn bare_denominator(lp: &LocalizedProblem, (row, col): (usize, usize)) -> f64 {
+    let (i, a, j, b) = (row / lp.nv, row % lp.nv, col / lp.nv, col % lp.nv);
+    lp.f_vv[(a, a)] + lp.f_vv[(b, b)] - lp.f_oo[(i, i)] - lp.f_oo[(j, j)]
+}
+
+/// `D / w²` of every element: the denominator with the level shift of a smooth
+/// cutoff. Dropped elements and those of a sharp mask have their plain `D`.
+fn dense_denominators(
+    lp: &LocalizedProblem,
+    gate: &Array2<f64>,
+    mask: &[bool],
+    cut: Cutoff,
+) -> Array2<f64> {
+    let n = gate.ncols();
+    Array2::from_shape_fn((n, n), |at| {
+        let w = match cut.is_smooth() && mask[at.0 * n + at.1] {
+            true => gate[at],
+            false => 1.0,
+        };
+        bare_denominator(lp, at) / (w * w)
+    })
+}
+
 /// DENSE V1 solver (compound-matrix fixed point with FULL intermediates) —
 /// retained as the independent cross-check for the ragged path below. The
 /// two differ at finite ε: the ragged variant projects the ring
@@ -952,7 +1123,7 @@ pub fn amplitude_drpa_dense(
     vvhv: &VvHv,
 ) -> Result<AmplitudeDrpaResult, FerricError> {
     // reuse the LMP2 assembly (Boys occupieds, localized Fock blocks, RI J)
-    let lcfg = AmplitudeLmp2Config::plain_boys(cfg.eps, cfg.frozen_core, cfg.eri3_budget_bytes);
+    let lcfg = cfg.assembly_config();
     let lp = assemble_localized(mol, obs, dfbs, op, rhf, &lcfg, vvhv)?;
     let (no, nv) = (lp.no, lp.nv);
     let n = no * nv;
@@ -992,24 +1163,20 @@ pub fn amplitude_drpa_dense(
             .saturating_add(n.saturating_mul(n)),
     )?;
     let b2 = lp.j_dense.mapv(|x| 2.0 * x); // B = 2 (ia|jb)
-    let mask: Vec<bool> = b2
+    let cut = lcfg.cutoff();
+    cut.validate("amplitude dRPA")?;
+    let gate = dense_gate(&b2, &lp, cut, cfg);
+    let mask: Vec<bool> = gate
         .iter()
-        .map(|&x| cfg.eps == 0.0 || x.abs() > cfg.eps)
+        .map(|&x| match cut.is_smooth() {
+            true => x > WEIGHT_FLOOR,
+            false => cfg.eps == 0.0 || x.abs() > cfg.eps,
+        })
         .collect();
     let kept = mask.iter().filter(|&&m| m).count();
 
-    // denominators from the localized Fock diagonals (positive for gapped)
-    let mut d2 = Array2::<f64>::zeros((n, n));
-    for i in 0..no {
-        for a in 0..nv {
-            for j in 0..no {
-                for b in 0..nv {
-                    let v = lp.f_vv[(a, a)] + lp.f_vv[(b, b)] - lp.f_oo[(i, i)] - lp.f_oo[(j, j)];
-                    d2[(i * nv + a, j * nv + b)] = v;
-                }
-            }
-        }
-    }
+    let d2 = dense_denominators(&lp, &gate, &mask, cut);
+    drop(gate);
     if d2.iter().any(|&x| x <= 0.0) {
         return Err(FerricError::General(
             "drpa_amplitude: non-positive denominator (not a gapped system?)".into(),
@@ -1044,6 +1211,11 @@ pub fn amplitude_drpa_dense(
         r += &bt;
         r += &t2.dot(&b2);
         r += &tbt;
+        if cut.is_smooth() {
+            for ((at, r), t) in r.indexed_iter_mut().zip(&t2) {
+                *r += (d2[at] - bare_denominator(&lp, at)) * t;
+            }
+        }
         apply_mask(&mut r);
         relres = r.iter().map(|x| x * x).sum::<f64>().sqrt() / bnorm.max(1e-300);
         if relres < fp_rtol_eff {
@@ -1173,13 +1345,24 @@ pub fn canonical_plasmon_drpa(
 mod tests {
     use super::*;
     use crate::ragged::matvec_indexed;
-    use crate::ragged::tests::coupled_system_of;
+    use crate::ragged::tests::coupled_system_under;
 
     /// The ring-free solve takes the halved Fock product in every iteration and
     /// in the check after DIIS; the ring terms leave it the first two.
     #[test]
     fn the_fock_term_is_halved_while_the_amplitudes_are_symmetric() {
-        let (rg, f_oo) = coupled_system_of(&[-1.4, -1.2, -1.0, -0.8, -0.6]);
+        for switch_ratio in [1.0, crate::cutoff::SWITCH_RATIO_DEFAULT] {
+            the_fock_term_is_halved_under(switch_ratio);
+        }
+    }
+
+    fn the_fock_term_is_halved_under(switch_ratio: f64) {
+        let cut = Cutoff {
+            eps: 1e-3,
+            ratio: switch_ratio,
+        };
+        let (rg, f_oo) = coupled_system_under(&[-1.4, -1.2, -1.0, -0.8, -0.6], cut);
+        assert_eq!(rg.shift_bytes() > 0, cut.is_smooth());
         let zero: Vec<_> = rg.pairs.iter().map(|pb| &pb.j_blk * 0.0).collect();
         let (mut half, mut all) = (0, 0);
         let m = MirrorPairs::of(&rg, &f_oo, &[]).unwrap();
@@ -1189,6 +1372,8 @@ mod tests {
         for (diis, after) in [(None, 0), (Some(6), 1)] {
             let cfg = AmplitudeDrpaConfig {
                 diis,
+                eps: cut.eps,
+                switch_ratio,
                 ..AmplitudeDrpaConfig::default()
             };
             let of = |rings| riccati_masked_solve(&rg, &f_oo, &cfg, rings).unwrap();

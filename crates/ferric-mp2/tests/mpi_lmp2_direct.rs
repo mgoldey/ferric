@@ -544,7 +544,7 @@ fn mpi_lmp2_direct_exchange_floor_over_scratch_octane() {
             &a.dfbs,
             Operator::coulomb(),
             &spaces,
-            cfg.eps,
+            cfg.cutoff(),
             1.0,
             cfg.pair_gate_cal,
             d,

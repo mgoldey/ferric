@@ -11,9 +11,11 @@ use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT;
 use ferric_mp2::lmp2_amplitude::{build_vvhv, VvHv};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_testkit::scan::{assert_smooth, ethane_stretch, fourth_difference, water_dimer};
 use ndarray::s;
 
 struct Setup {
@@ -193,6 +195,7 @@ fn mutated_virtual_space_fails_the_anchor() {
         n_valence: vvhv.n_valence,
         n_hard: vvhv.n_hard - 1,
         maximum_unconfirmed: vvhv.maximum_unconfirmed,
+        hard_atom: vvhv.hard_atom[..vvhv.n_hard - 1].to_vec(),
     };
     let cfg = AmplitudeLinLccdConfig {
         eps: 0.0,
@@ -289,4 +292,66 @@ fn linear_energy_keeps_the_strict_cg_tolerance() {
     .unwrap();
     assert!(r.cg_converged);
     assert!(r.cg_relres < 1e-11, "relres {:.3e}", r.cg_relres);
+}
+
+/// Every ladder variant along the water dimer in steps of 0.002 Angstrom: no
+/// step with the default smooth cutoff, steps with the sharp mask.
+#[test]
+fn the_energy_does_not_step_along_a_scan() {
+    let points: Vec<Setup> = water_dimer(21, 0.002).into_iter().map(setup_mol).collect();
+    for variant in [
+        LadderVariant::DriversOnly,
+        LadderVariant::Hh,
+        LadderVariant::Full,
+    ] {
+        let along = |switch_ratio: f64| -> Vec<f64> {
+            let cfg = AmplitudeLinLccdConfig {
+                eps: 1e-3,
+                switch_ratio,
+                ..Default::default()
+            };
+            let run = |su: &Setup| {
+                let op = Operator::coulomb();
+                amplitude_linlccd(
+                    &su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, &cfg, variant,
+                )
+                .unwrap()
+                .e_corr
+            };
+            points.iter().map(run).collect()
+        };
+        let (smooth, sharp) = (along(SWITCH_RATIO_DEFAULT), along(1.0));
+        assert_smooth(&format!("local LinLCCD {variant:?}"), &smooth, &sharp, 1e-9);
+    }
+}
+
+/// Along the C-C stretch of ethane the couplings between plain Boys orbitals
+/// drive amplitudes that both gates miss near ε, and the energy rises and falls
+/// back within 0.01 Angstrom. λ-Boys orbitals have smaller couplings.
+#[test]
+fn lambda_boys_orbitals_smooth_the_ethane_stretch() {
+    let points: Vec<Setup> = ethane_stretch(1.46, 17, 0.01)
+        .into_iter()
+        .map(setup_mol)
+        .collect();
+    let largest = |switch_ratio: f64, lambda_boys: f64| {
+        let cfg = AmplitudeLinLccdConfig {
+            eps: 1e-4,
+            switch_ratio,
+            lambda_boys,
+            ..Default::default()
+        };
+        let (op, hh) = (Operator::coulomb(), LadderVariant::Hh);
+        let run = |s: &Setup| {
+            amplitude_linlccd(&s.mol, &s.obs, &s.obs_bs, &s.dfbs, op, &s.rhf, &cfg, hh)
+                .unwrap()
+                .e_corr
+        };
+        fourth_difference(&points.iter().map(run).collect::<Vec<f64>>())
+    };
+    let default = AmplitudeLinLccdConfig::default().lambda_boys;
+    let [smooth, boys] = [default, 0.0].map(|l| largest(SWITCH_RATIO_DEFAULT, l));
+    let sharp = largest(1.0, default);
+    println!("largest fourth difference: default {smooth:.2e}, plain Boys {boys:.2e}, sharp {sharp:.2e} Ha");
+    assert!(10.0 * smooth < boys && smooth < sharp);
 }
