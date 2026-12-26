@@ -1701,7 +1701,7 @@ pub(crate) fn drpa_result_to_dict(
 /// `diis` (default 8): Pulay/DIIS subspace size accelerating the Riccati
 /// fixed point; `diis=0` disables it. `eps_rtol_factor` (local only, default
 /// 0.003) links the stopping tolerance to eps (effective rtol =
-/// max(1e-12, eps_rtol_factor*eps)); `0.0` disables it. It is a no-op at
+/// max(1e-12, eps_rtol_factor*eps/switch_ratio)); `0.0` disables it. It is a no-op at
 /// eps = 0, so it is a ValueError on the exact method. Both knobs change
 /// which point on the same truncated-equation solution manifold is returned,
 /// calibrated to stay within ~10% of eps's own truncation error.
@@ -1711,8 +1711,8 @@ pub(crate) fn drpa_result_to_dict(
 /// diis_storage ("memory" or "disk", None without DIIS) and `local` (None for the exact method, else scheme/eps/switch_ratio/
 /// keep_fraction/integral_direct).
 ///
-/// `switch_ratio` (local only, default 2): the cutoff is smooth. Integrals up
-/// to `eps` are dropped, those from `switch_ratio * eps` on are whole, and in
+/// `switch_ratio` (local only, default 2): the cutoff is smooth. Integrals from
+/// `eps` on are whole, those up to `eps / switch_ratio` are dropped, and in
 /// between the weight rises smoothly, so the energy has no steps as atoms move.
 /// 1 is the sharp mask.
 /// `fock_screen` (local only, default true) also keeps an element whose integral

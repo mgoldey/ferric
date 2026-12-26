@@ -368,13 +368,13 @@ fn the_least_charge_counts_the_shifts_and_takes_the_smaller_ring_factor() {
         assert_eq!(riccati_solve_bytes(&rg, None), planned - shift);
         shift
     };
-    assert!(check(smooth(&water_631g(), 1e-3)) > 0);
+    assert!(check(smooth(&water_631g(), 2e-3)) > 0);
     let h2 = system("h2.xyz", "cc-pvtz", "cc-pvtz-rifit");
-    let shifts = [1e-2, 3e-3, 1e-3, 3e-4, 1e-4].map(|eps| check(smooth(&h2, eps)));
+    let shifts = [2e-2, 6e-3, 2e-3, 6e-4, 2e-4].map(|eps| check(smooth(&h2, eps)));
     assert!(shifts.iter().any(|&n| n > 0), "no element in the switch");
     // such a solve runs, and counts all it holds back in
     let cfg = AmplitudeDrpaConfig {
-        eps: 1e-2,
+        eps: 2e-2,
         ..Default::default()
     };
     let run = || {

@@ -7324,8 +7324,8 @@ def run_rimp2(
     method (use `run_terfc_rimp2` / `run_attenuated_rimp2` there).
 
     ``switch_ratio`` (default 2.0, local runs only) is the width of the
-    smooth cutoff: elements up to ``eps`` are dropped, those from
-    ``switch_ratio * eps`` on are whole. 1.0 is the sharp mask, whose
+    smooth cutoff: elements from ``eps`` on are whole, those up to
+    ``eps / switch_ratio`` are dropped. 1.0 is the sharp mask, whose
     energy steps as the atoms move.
 
     Local runs only: `virtual_space="dense"` (default) or `"local"` selects
@@ -10002,8 +10002,8 @@ def run_drpa(
     with ``diis=0``.
 
     ``switch_ratio`` (default 2.0, local runs only) is the width of the
-    smooth cutoff: elements up to ``eps`` are dropped, those from
-    ``switch_ratio * eps`` on are whole. 1.0 is the sharp mask, whose
+    smooth cutoff: elements from ``eps`` on are whole, those up to
+    ``eps / switch_ratio`` are dropped. 1.0 is the sharp mask, whose
     energy steps as the atoms move.
 
     ``fock_screen`` (default True, local runs only) also keeps an element
@@ -11123,7 +11123,7 @@ class LocalPairs:
 def switch_weight(
     x: NDArray[np.float64], at: float, ratio: float
 ) -> NDArray[np.float64]:
-    """The switch of every smooth cutoff of the local methods, for each ``x >= 0``:
+    """The switch of the smooth locality maps, for each ``x >= 0``:
     ``s(ln(x/at)/ln(ratio))`` with ``s(u) = u^3 (10 - 15 u + 6 u^2)`` on [0, 1]. It
     is 0 up to ``at`` and 1 from ``ratio * at`` on. Raises InputError unless
     ``at > 0`` and ``ratio > 1`` are finite."""

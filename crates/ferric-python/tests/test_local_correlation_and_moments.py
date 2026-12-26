@@ -94,7 +94,8 @@ def test_the_defaults_are_a_smooth_cutoff_and_lambda_boys_orbitals(water_631g, f
     assert run(fock_screen=False)[1] == (2.0, None, 10.0)
     assert abs(default[0] - named[0]) < 1e-10
     assert abs(default[0] - boys[0]) > 1e-7
-    assert sharp[0] < default[0] - 1e-5
+    # the default keeps the elements of the sharp mask and more
+    assert default[0] < sharp[0] - 1e-5
 
 
 def test_rimp2_direct_knobs_need_integral_direct(h2_sto):

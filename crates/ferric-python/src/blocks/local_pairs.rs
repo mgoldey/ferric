@@ -16,7 +16,7 @@ use crate::frozen_core::FrozenCoreArg;
 use crate::{PyBasisSet, PyRhfResult};
 use ferric_core::FerricError;
 use ferric_integrals::oneelectron;
-use ferric_mp2::cutoff::Cutoff;
+use ferric_mp2::cutoff::Switch;
 use ferric_mp2::lmp2_amplitude::{checked_vvhv, localized_spaces_lambda, LocalizedSpaces};
 use ferric_mp2::local_memory::LocalShapes;
 use ferric_mp2::local_pairs::{
@@ -625,7 +625,7 @@ fn occupied_couplings<'py>(
     Ok(PyArray4::from_owned_array(py, n))
 }
 
-/// The switch of every smooth cutoff of the local methods, for each `x >= 0`:
+/// The switch of the smooth locality maps, for each `x >= 0`:
 /// `s(ln(x/at)/ln(ratio))`, `s(u) = u^3 (10 - 15 u + 6 u^2)` on `[0, 1]`. 0 up to
 /// `at`, 1 from `ratio * at` on, two continuous derivatives.
 #[pyfunction]
@@ -640,8 +640,7 @@ fn switch_weight<'py>(
             "want finite at > 0 and ratio > 1, got {at} and {ratio}"
         )));
     }
-    let cut = Cutoff { eps: at, ratio };
-    let w = x.as_array().mapv(|x| cut.weight(x, x));
+    let w = x.as_array().mapv(|x| Switch { at, ratio }.weight(x));
     Ok(PyArrayDyn::from_owned_array(py, w))
 }
 

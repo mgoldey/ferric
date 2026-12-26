@@ -25,7 +25,7 @@ use crate::lmp2_amplitude::{
 use crate::lmp2_direct::{DirectConfig, DirectStats};
 
 /// Largest ε whose MEASURED recovery is comparable to ORCA DLPNO-MP2
-/// NormalPNO (C4/cc-pVDZ: 99.996% at 1e-5 vs NormalPNO's 99.96-99.98%).
+/// NormalPNO (C4/cc-pVDZ: 99.9995% at 1e-5 vs NormalPNO's 99.96-99.98%).
 /// One system, one basis, no independent finite-ε reference: a comparison
 /// point, NOT a validated range (the name is kept for API stability).
 pub const VALIDATED_EPS_MAX: f64 = 1e-5;
@@ -48,17 +48,17 @@ pub const DIFFUSE_EXPONENT_MIN: f64 = 0.08;
 /// `tests/validation_lmp2_amplitude.rs`). The sharp mask (`switch_ratio` 1)
 /// recovers 99.99896 / 99.8919 / 96.6138.
 pub const MEASURED_RECOVERY_C4: [(f64, &str); 3] =
-    [(1e-5, "99.99598"), (1e-4, "99.6616"), (1e-3, "92.7839")];
+    [(1e-5, "99.99952"), (1e-4, "99.9304"), (1e-3, "97.4001")];
 
 /// The measured C8 recovery at ε = 1e-3 (the size trend: it LOSES more
 /// than C4 at the same ε), as (ε, percent as recorded). In core, the
 /// defaults of [`MEASURED_RECOVERY_C4`]; the sharp mask recovers 95.60.
-pub const MEASURED_RECOVERY_C8: (f64, &str) = (1e-3, "91.00");
+pub const MEASURED_RECOVERY_C8: (f64, &str) = (1e-3, "96.45");
 
 /// Log-log slope of the C4 lost fraction per decade of ε, from
-/// [`MEASURED_RECOVERY_C4`]: 0.00402% -> 0.3384% -> 7.2161% lost gives
-/// 1.93 and 1.33, i.e. ~1.6 (superlinear; 2.02 and 1.50 with the sharp mask).
-pub const MEASURED_SLOPE_C4: &str = "~1.6 (1.93, 1.33)";
+/// [`MEASURED_RECOVERY_C4`]: 0.00048% -> 0.0696% -> 2.5999% lost gives
+/// 2.16 and 1.57, i.e. ~1.9 (superlinear; 2.02 and 1.50 with the sharp mask).
+pub const MEASURED_SLOPE_C4: &str = "~1.9 (2.16, 1.57)";
 
 /// The integral-direct locality maps of a run.
 #[derive(Debug, Clone, PartialEq)]
@@ -674,7 +674,7 @@ mod tests {
     #[test]
     fn the_loose_eps_warning_quotes_the_table() {
         let w = warnings(1e-4, None, &shape(0.3, 0.12), true);
-        for ((eps, pct), said) in MEASURED_RECOVERY_C4[1..].iter().zip(["0.34%", "7.2%"]) {
+        for ((eps, pct), said) in MEASURED_RECOVERY_C4[1..].iter().zip(["0.070%", "2.6%"]) {
             let lost = 100.0 - pct.parse::<f64>().unwrap();
             assert!((lost - said[..said.len() - 1].parse::<f64>().unwrap()).abs() < 0.02);
             let text = format!("{said} of the correlation energy at {eps:.0e}");
@@ -690,11 +690,11 @@ mod tests {
         assert!(eps_trust(0.0, SWITCH_RATIO_DEFAULT, true).contains("exact"));
         let t = eps_trust(1e-4, SWITCH_RATIO_DEFAULT, true);
         assert!(
-            t.contains("99.6616% at 1e-4") && t.contains("inside"),
+            t.contains("99.9304% at 1e-4") && t.contains("inside"),
             "{t}"
         );
         assert!(
-            t.contains("slope ~1.6") && t.contains("91.00% at 1e-3"),
+            t.contains("slope ~1.9") && t.contains("96.45% at 1e-3"),
             "{t}"
         );
         assert!(!t.contains("1.2-1.8") && !t.contains("CAVEAT"), "{t}");
@@ -715,10 +715,10 @@ mod tests {
         let s1 = (lost[1] / lost[0]).log10();
         let s2 = (lost[2] / lost[1]).log10();
         assert!(
-            (s1 - 1.93).abs() < 0.01 && (s2 - 1.33).abs() < 0.01,
+            (s1 - 2.16).abs() < 0.01 && (s2 - 1.57).abs() < 0.01,
             "{s1} {s2}"
         );
-        assert!(MEASURED_SLOPE_C4.contains("1.93") && MEASURED_SLOPE_C4.contains("1.33"));
+        assert!(MEASURED_SLOPE_C4.contains("2.16") && MEASURED_SLOPE_C4.contains("1.57"));
     }
 
     fn cert(eps: f64) -> Lmp2Certificate {

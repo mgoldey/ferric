@@ -38,8 +38,8 @@ $$|(ia|jb)| > \epsilon \quad\text{or}\quad |(ib|ja)| > \epsilon .$$
 
 The test is the swap-closed one of `ferric_mp2::lmp2_amplitude`: the energy
 pairs $T_{iajb}$ with $T_{ibja}$, so the pattern keeps both or neither. By
-default the elements just above $\epsilon$ also carry the level shift of section
-@sec:lmp2-smooth-cutoff, so that none leaves with a step in the energy;
+default the elements between $\epsilon/2$ and $\epsilon$ also stay, with the level
+shift of section @sec:lmp2-smooth-cutoff, so that none leaves with a step in the energy;
 `switch_ratio = 1` is the sharp test alone.
 
 **The masked solve.** The spatial equations of section @sec:linlccd are solved on

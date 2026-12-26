@@ -643,12 +643,12 @@ no default: it is part of the model. `eps = 0` reproduces RI-MP2 exactly; a
 finite `eps` carries a one-sided truncation error that grows faster than
 linearly in `eps`.
 
-The cutoff is smooth. Integrals up to `eps` are dropped, those from
-`switch_ratio * eps` on (default 2) are whole, and in between the amplitude is
-damped by a level shift that grows without limit towards `eps`, so an amplitude
+The cutoff is smooth. Integrals from `eps` on are whole, those up to
+`eps / switch_ratio` (default 2) are dropped, and in between the amplitude is
+damped by a level shift that grows without limit towards the lower end, so an amplitude
 leaves without a step in the energy as the atoms move. The energy stays an upper
-bound of RI-MP2, and at the same `eps` its error is larger than that of the sharp
-mask: on n-butane / cc-pVDZ it recovers 99.996%, 99.66% and 92.8% of the
+bound of RI-MP2, and at the same `eps` its error is no larger than that of the sharp
+mask: on n-butane / cc-pVDZ it recovers 99.9995%, 99.93% and 97.4% of the
 correlation energy at `eps` = 1e-5, 1e-4 and 1e-3, where the sharp mask recovers
 99.999%, 99.89% and 96.6%. `switch_ratio = 1` is the sharp mask of the paper; numbers in this section
 that name no switch ratio were measured with it. On the integral-direct path

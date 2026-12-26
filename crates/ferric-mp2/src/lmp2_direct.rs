@@ -1761,8 +1761,8 @@ struct PairFitCtx<'a> {
     f_vv: &'a Array2<f64>,
     fo: &'a [f64],
     fv: &'a [f64],
+    /// The lower edge of `cut` ([`Cutoff::floor`]).
     eps: f64,
-    /// The cutoff whose threshold is `eps`.
     cut: Cutoff,
     /// The hard virtuals that share their cutoff. A partner outside the pair's
     /// domain counts as zero.
@@ -3107,7 +3107,7 @@ struct BatchCtx<'a> {
     qpair: Option<&'a (Array2<f64>, Vec<f64>)>,
     schwarz_skip: f64,
     /// The switch of the triple cut ([`DirectConfig::skip_window`]).
-    skip_window: Option<Cutoff>,
+    skip_window: Option<crate::cutoff::Switch>,
     /// Per-worker share of the process's batch-pass slab cap
     /// ([`batch_slab_cap`]), bytes.
     worker_budget: usize,
@@ -4568,7 +4568,7 @@ fn assemble_gated(
         dfbs,
         op,
         spaces,
-        cut.eps,
+        cut.floor(),
         pair_gate_cal,
         dcfg,
         gate,
@@ -5333,7 +5333,7 @@ fn fit_pair_slots(
         gate,
         fock_screen,
     } = input;
-    let eps = cut.eps;
+    let eps = cut.floor();
     let (no, nv) = (spaces.no, spaces.nv);
     let fo: Vec<f64> = (0..no).map(|i| spaces.f_oo[(i, i)]).collect();
     let fv: Vec<f64> = (0..nv).map(|a| spaces.f_vv[(a, a)]).collect();

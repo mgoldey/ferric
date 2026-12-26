@@ -716,7 +716,7 @@ fn keys() -> Vec<Key> {
         key!("local", "lambda_boys", "weight of the energy term in the occupied localization", |c| c.when(c.local(), v(ferric_mo::boys::LAMBDA_BOYS_DEFAULT), LOCAL)),
         key!("local", "cg_energy_target", "stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or \"strict\" (relres 1e-6 tightened to a 1e-10 Ha bound)", |c| c.when(c.local_mp2(), v(ferric_mp2::lmp2_amplitude::LMP2_CG_ENERGY_TARGET_DEFAULT), "only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2)")),
         key!("local", "mask_certificate", "bound the energy of the dropped amplitudes", |c| c.when(c.local_mp2() && !c.local_direct(), n("false"), "only with scheme = \"amplitude-threshold\" in core (rimp2, att-rimp2)")),
-        key!("local", "switch_ratio", "width of the smooth cutoff, as a multiple of eps", |c| c.when(c.local(), v(ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT), LOCAL)),
+        key!("local", "switch_ratio", "the smooth cutoff ends at eps / switch_ratio", |c| c.when(c.local(), v(ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT), LOCAL)),
         // ---- [cc] / [eom]
         key!("cc", "ladder", "particle-particle ladder: auto | dense | ri", |_| s("auto")),
         key!("cc", "fno_threshold", "frozen natural orbitals: keep MP2 natural virtuals with occupation >= this, add DeltaMP2 (0 = all)", |c| if c.is(&["eom-ccsd"]) { Off("ccsd and ccsd(t) only") } else { Unset("1e-5", "the canonical virtual space; exclusive with fno_retained") }),

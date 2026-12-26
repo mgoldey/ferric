@@ -1939,6 +1939,11 @@ CASES = [
         7,
         [
             (
+                "    p = 8 * max(1.0, np.log(2) / np.log(rho))",
+                "    p = 2",
+                "FAIL [weight-window]",
+            ),
+            (
                 "shift = d * (1 / w**2 - 1)",
                 "shift = d * (1 / w - 1)",
                 "FAIL [shift-form]",

@@ -3,7 +3,7 @@
 //! a window at a fixed ratio of the map's key, by the one switch function of
 //! [`crate::cutoff`]. Derivation: `book/src/13-local-mp2/07-smooth-cutoff.md`.
 use super::*;
-use crate::cutoff::smoothstep;
+use crate::cutoff::{smoothstep, Switch};
 use std::borrow::Cow;
 
 /// An atom's part of an orbital is whole from this many
@@ -27,12 +27,12 @@ impl DirectConfig {
 
     /// The switch of a map with threshold `at`, `None` where the map is sharp or
     /// off.
-    fn window(&self, at: f64, ratio: f64) -> Option<Cutoff> {
-        (self.smooth_maps && at > 0.0).then_some(Cutoff { eps: at, ratio })
+    fn window(&self, at: f64, ratio: f64) -> Option<Switch> {
+        (self.smooth_maps && at > 0.0).then_some(Switch { at, ratio })
     }
 
     /// The switch of the shell-triple cut.
-    pub(super) fn skip_window(&self) -> Option<Cutoff> {
+    pub(super) fn skip_window(&self) -> Option<Switch> {
         self.window(self.schwarz_skip, SCHWARZ_SKIP_SWITCH)
     }
 
@@ -94,10 +94,7 @@ impl BatchCtx<'_> {
     /// multiplied by: the switch of the triple's bound, 1 for a sharp cut.
     pub(super) fn triple_weight(&self, sp: usize, pr: &NeedPair) -> f64 {
         match (self.skip_window, self.qpair) {
-            (Some(cut), Some((q, qp))) => {
-                let bound = qp[sp] * q[(pr.ua, pr.ub)];
-                cut.weight(bound, bound)
-            }
+            (Some(cut), Some((q, qp))) => cut.weight(qp[sp] * q[(pr.ua, pr.ub)]),
             _ => 1.0,
         }
     }
@@ -168,10 +165,7 @@ pub(super) fn without_tails<'a>(
         for (sh, &a) in atom.iter().enumerate() {
             norm2[a] += funcs(sh).map(|f| col[f] * col[f]).sum::<f64>();
         }
-        let w: Vec<f64> = norm2
-            .iter()
-            .map(|n| cut.weight(n.sqrt(), n.sqrt()))
-            .collect();
+        let w: Vec<f64> = norm2.iter().map(|n| cut.weight(n.sqrt())).collect();
         for (sh, &a) in atom.iter().enumerate() {
             funcs(sh).for_each(|f| col[f] *= w[a]);
         }

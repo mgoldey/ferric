@@ -214,7 +214,7 @@ fn local_drpa_does_not_step() {
     no_step("local dRPA", |p, ratio| p.drpa(EPS, ratio));
 }
 
-/// Farther out on the path, at ε = 1e-4, an element with a large amplitude has
+/// Farther out on the path, near 1e-4, an element with a large amplitude has
 /// an integral that passes through zero. A gate on the integrals alone lets it
 /// through its window within a few steps. The Fock screen keeps it whole. Plain
 /// Boys orbitals and the ratio 3 show the screen's part alone; the defaults do
@@ -226,13 +226,14 @@ fn local_drpa_needs_the_fock_screen_to_be_smooth() {
         .skip(63)
         .map(|mol| Point::new(mol, "6-31g"))
         .collect();
+    // the window [1e-4, ratio · 1e-4]
     let along = |ratio: f64, screen: Option<f64>, lambda: f64| -> Vec<f64> {
-        let e = |p: &Point| p.drpa_with(1e-4, ratio, screen, lambda);
+        let e = |p: &Point| p.drpa_with(1e-4 * ratio, ratio, screen, lambda);
         points.iter().map(e).collect()
     };
     let (with, without) = (along(3.0, Some(1.0), 0.0), along(3.0, None, 0.0));
     assert_smooth(
-        "local dRPA, eps 1e-4, control without screen",
+        "local dRPA, eps 3e-4, control without screen",
         &with,
         &without,
         // the run with the screen has a residual of 1.1e-11 Ha: the noise is below it
@@ -240,7 +241,7 @@ fn local_drpa_needs_the_fock_screen_to_be_smooth() {
     );
     let default = along(SWITCH_RATIO_DEFAULT, Some(1.0), LAMBDA_BOYS_DEFAULT);
     let rest = polynomial_residual(&default, 4);
-    println!("local dRPA at the defaults, eps 1e-4: {rest:.2e} Ha");
+    println!("local dRPA at the defaults, eps 2e-4: {rest:.2e} Ha");
     assert!(rest < 1e-9, "{rest:.2e}");
 }
 
@@ -257,8 +258,8 @@ fn local_opmp3_does_not_step() {
 }
 
 /// ε → 0: the error falls with ε and is gone at ε = 0, whatever the ratio.
-/// At every ε the smooth energy is an upper bound of the full one, and here it
-/// lies above the sharp mask's.
+/// At every ε the smooth energy is an upper bound of the full one. The cutoff
+/// fades below ε, so its error is not above that of the sharp mask at ε.
 #[test]
 fn the_error_vanishes_with_eps_from_above() {
     let p = &scan()[0];
@@ -280,7 +281,8 @@ fn the_error_vanishes_with_eps_from_above() {
             smooth.0, sharp.0, smooth.1, sharp.1
         );
         assert!(sharp.0 > -1e-10, "{sharp:?}");
-        assert!(smooth.0 > sharp.0 - 1e-10, "{smooth:?} {sharp:?}");
+        assert!(smooth.0 > -1e-10, "{smooth:?}");
+        assert!(smooth.0 < sharp.0 + 1e-10, "{smooth:?} {sharp:?}");
         assert!(smooth.0 < last[0] && drpa < last[1], "eps {eps}");
         last = [smooth.0, drpa];
     }
@@ -329,8 +331,9 @@ fn local_drpa_solves_the_weighted_equation() {
     for eps in [1e-2, 1e-3] {
         let w = Array2::from_shape_fn((n, n), |(r, c)| {
             let one = |gate: &Array2<f64>| {
-                let g = (0.5 * (gate[(r, c)].powi(2) + gate[swap(r, c)].powi(2))).sqrt();
-                let u = ((g / eps).ln() / SWITCH_RATIO_DEFAULT.ln()).clamp(0.0, 1.0);
+                // 0 at eps / 2, 1 at eps / 2^(1/8)
+                let g = (0.5 * (gate[(r, c)].powi(8) + gate[swap(r, c)].powi(8))).powf(0.125);
+                let u = ((2.0 * g / eps).log2() / 0.875).clamp(0.0, 1.0);
                 u.powi(3) * (10.0 - 15.0 * u + 6.0 * u * u)
             };
             1.0 - (1.0 - one(&gate)) * (1.0 - one(&dressed))
@@ -623,8 +626,8 @@ fn energies_along_paths() {
     }
 }
 
-/// Along the C-C stretch of ethane (cc-pVDZ, ε = 1e-4) the couplings between
-/// plain Boys orbitals drive amplitudes that both gates miss near ε, and the
+/// Along the C-C stretch of ethane (cc-pVDZ, ε = 2e-4) the couplings between
+/// plain Boys orbitals drive amplitudes that both gates miss near ε / 2, and the
 /// dRPA energy rises and falls back by 4e-5 Ha within 0.01 Angstrom. λ-Boys
 /// orbitals have smaller couplings. In steps of 0.001 Angstrom nothing steps.
 #[test]
@@ -634,7 +637,7 @@ fn local_drpa_is_smooth_along_the_ethane_stretch() {
         .map(|mol| Point::new(mol, "cc-pvdz"))
         .collect();
     let largest = |ratio: f64, lambda: f64| {
-        let e = |p: &Point| p.drpa_with(1e-4, ratio, Some(1.0), lambda);
+        let e = |p: &Point| p.drpa_with(2e-4, ratio, Some(1.0), lambda);
         fourth_difference(&points.iter().map(e).collect::<Vec<f64>>())
     };
     let smooth = largest(SWITCH_RATIO_DEFAULT, LAMBDA_BOYS_DEFAULT);
@@ -653,7 +656,7 @@ fn amplitudes_of_the_occupied_couplings_do_not_leave_with_a_step() {
         .into_iter()
         .map(|mol| Point::new(mol, "cc-pvdz"))
         .collect();
-    let cfg = mp2_config(1e-5, SWITCH_RATIO_DEFAULT);
+    let cfg = mp2_config(2e-5, SWITCH_RATIO_DEFAULT);
     let in_core: Vec<f64> = points.iter().map(|p| p.mp2(&cfg).e_corr).collect();
     let direct: Vec<f64> = points.iter().map(|p| p.direct(&cfg)).collect();
     let (d4, d4_direct) = (fourth_difference(&in_core), fourth_difference(&direct));

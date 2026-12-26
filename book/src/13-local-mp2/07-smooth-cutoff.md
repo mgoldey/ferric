@@ -31,15 +31,40 @@ products of amplitudes in dRPA.
 
 Every element gets a weight between 0 and 1:
 
-$$ w = s\!\left(\frac{\ln(g/\varepsilon)}{\ln\rho}\right), \qquad g^2 = \tfrac12\big[(ia|jb)^2 + (ib|ja)^2\big], \qquad s(u) = u^3(10 - 15u + 6u^2), $$
+$$ w = s\!\left(\frac{\ln(\rho\, m/\varepsilon)}{\ln\rho - \tfrac1p\ln 2}\right), \qquad m = \big[\tfrac12(|x|^p + |y|^p)\big]^{1/p}, \qquad s(u) = u^3(10 - 15u + 6u^2), \label{eq:smooth-cutoff-weight} $$
 
-with $u$ clamped to $[0,1]$. An element is gone for $g \le \varepsilon$ and
-whole for $g \ge \rho\,\varepsilon$. The default is $\rho = 2$. $\rho = 1$ is
-the sharp mask of section @sec:amplitude-lmp2, which tests the larger of the
-two integrals in the place of $g$. So the kept set is the same for every
-$\rho > 1$, and another one for $\rho = 1$: an element with
-$|(ia|jb)| = 1.3\,\varepsilon$ and $(ib|ja) = 0$ passes the sharp test and has
-$g = 0.92\,\varepsilon$. At $\varepsilon = 0$ every weight is 1.
+with $x = (ia|jb)$, $y = (ib|ja)$, $u$ clamped to $[0,1]$ and $p = 8$ (for
+$\rho < 2$, $p = 8\ln 2/\ln\rho$). The sharp mask of section
+@sec:amplitude-lmp2 tests the larger of $|x|$ and $|y|$. $m$ is a stand-in for it
+without a kink at $|x| = |y|$, and $\max(|x|,|y|)/2^{1/p} \le m \le \max(|x|,|y|)$.
+So the two ends are those of the larger integral:
+
+- $\max(|x|,|y|) \ge \varepsilon$: the element is whole. Every element that
+  the sharp mask at $\varepsilon$ keeps counts in full.
+- $\max(|x|,|y|) \le \varepsilon/\rho$: the element is gone.
+
+The cutoff thus fades below $\varepsilon$ and takes nothing from the elements above
+it. The default is $\rho = 2$, and $\rho = 1$ is the sharp mask at $\varepsilon$. At
+$\varepsilon = 0$ every weight is 1. What has to find the elements or be small
+beside the truncation error reads the lower edge $\varepsilon/\rho$
+(`Cutoff::floor`): the bounds that skip pairs and virtuals, the Fock-propagated
+screen, the pair-local fits, the near set of the mask certificate and the stop of the dRPA solver.
+
+> **Verified equation @eq:smooth-cutoff-weight** · a window below the threshold
+>
+> For $\rho$ from 1.01 to 20 and any ratio of the two integrals, the weight is 1
+> where the larger is at or above $\varepsilon$ and 0 where it is at or below
+> $\varepsilon/\rho$. Its second derivative has no jump at $|x| = |y|$.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_smooth_cutoff_sympy.py`, check `weight-window` |
+> | Negative control | the runner uses $p = 2$, the root mean square, whose window is wrong |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/cutoff.rs::Cutoff` |
+> | Rust test | `ferric-mp2/src/cutoff.rs::the_window_lies_below_eps` |
+>
+> <!-- verified: id=lmp2.smooth-cutoff.weight; script=scripts/lmp2_smooth_cutoff_sympy.py; claim=weight-window; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/cutoff.rs::Cutoff; registry=local-mp2; rust_test=ferric-mp2/src/cutoff.rs::the_window_lies_below_eps -->
 
 The Fock-propagated screen (section @sec:amplitude-lmp2-fock-screen), on by
 default in all of these methods, keeps an
@@ -69,7 +94,7 @@ the orbital $\sum_{k\ne i}F_{ik}\phi_k$, so the integral-direct path forms it as
 one more occupied orbital, with the fitting domain of $i$. The gate comes with
 the Fock screen and uses its $\kappa$. A sharp mask ($\rho = 1$) does not use it.
 
-$o^{ij}_{ab} = o^{ji}_{ba}$, and $g$ is an rms over the virtual swap, so the
+$o^{ij}_{ab} = o^{ji}_{ba}$, and $m$ does not change when $x$ and $y$ swap, so the
 weight and the level shift are the same for $(ij,ab)$ and $(ji,ba)$. The solver
 that stores one half of the pairs relies on that. Before any integral is formed,
 $|o_{ab}| \le u_{ia}q_{jb} + q_{ia}u_{jb}$ finds the candidates, with $q$ the
@@ -187,15 +212,17 @@ place of $\mathcal A$ over the amplitudes on $K = \{w > 0\}$. The weights are
 equal for $(a,b)$ and $(b,a)$, so $\mathcal C$ commutes with $\mathcal S$, and
 $\langle\mathcal Wx, \mathcal Cx\rangle \ge 0$ for every $x$ because the
 eigenvalues of $\mathcal W$ are 1 and 3. The functional is therefore nowhere
-below the unshifted one, and equal to it on the elements with $w = 1$:
+below the unshifted one, and equal to it on the elements with $w = 1$. Those
+contain every element with an integral of size $\varepsilon$ or more:
 
-$$ E^{*} \;\le\; E_{\mathrm{sharp}}(\{w > 0\}) \;\le\; E_w \;\le\; E_{\mathrm{sharp}}(\{w = 1\}) \;\le\; 0 . $$
+$$ E^{*} \;\le\; E_{\mathrm{sharp}}(\{w > 0\}) \;\le\; E_w \;\le\; E_{\mathrm{sharp}}(\varepsilon) \;\le\; 0 . $$
 
-The error is larger than with a sharp mask at the same $\varepsilon$. It
-is the price of the smoothness: the elements between $\varepsilon$ and
-$\rho\,\varepsilon$ count in part. For the accuracy of a
-sharp mask at $\varepsilon$, use a smaller $\varepsilon$ here, down to
-$\varepsilon/\rho$.
+So in the same orbitals the error is never larger than with the sharp mask at the
+same $\varepsilon$. The average of @eq:smooth-cutoff-near is the one exception: an
+element of an averaged group can count in part although its own integral is above
+$\varepsilon$. The price of the smoothness is the work on the elements between
+$\varepsilon/\rho$ and $\varepsilon$. dRPA and LinLCCD have no such bound; their
+errors are measured below.
 
 $\mathcal A + \mathcal C \ge \mathcal A$ also keeps the lower bound on the
 smallest eigenvalue, so the bound (@eq:lmp2-cg-bound) on the solver error holds.
@@ -371,70 +398,63 @@ tests in the last column print it):
 
 | Method | sharp mask (Ha) | smooth, $\rho = 2$ (Ha) | Test |
 |---|---|---|---|
-| local MP2, in core and integral-direct | $2.1\times10^{-6}$ | $9.8\times10^{-10}$ | `ferric-mp2/tests/smooth_cutoff.rs` |
-| local MP2, plain mask | $5.5\times10^{-6}$ | $3.2\times10^{-9}$ | same |
-| local dRPA | $3.7\times10^{-7}$ | $3.3\times10^{-9}$ | same |
-| local OP-MP3 | $2.0\times10^{-6}$ | $2.9\times10^{-10}$ | same |
-| local LinLCCD (full) | $1.6\times10^{-6}$ | $9.5\times10^{-10}$ | `ferric-cc/tests/linlccd_amplitude.rs` |
-| rs-mp2-rpa, separate operators, `coupled-rings` | $2.4\times10^{-6}$ | $1.8\times10^{-9}$ | `ferric-rpa/tests/rs_mp2_rpa_local.rs` |
+| local MP2, in core and integral-direct | $2.1\times10^{-6}$ | $6.6\times10^{-10}$ | `ferric-mp2/tests/smooth_cutoff.rs` |
+| local MP2, plain mask | $5.5\times10^{-6}$ | $3.3\times10^{-8}$ | same |
+| local dRPA | $3.7\times10^{-7}$ | $3.2\times10^{-9}$ | same |
+| local OP-MP3 | $2.0\times10^{-6}$ | $2.4\times10^{-9}$ | same |
+| local LinLCCD (full) | $1.6\times10^{-6}$ | $1.6\times10^{-9}$ | `ferric-cc/tests/linlccd_amplitude.rs` |
+| rs-mp2-rpa, separate operators, `coupled-rings` | $2.4\times10^{-6}$ | $1.7\times10^{-9}$ | `ferric-rpa/tests/rs_mp2_rpa_local.rs` |
 
 The integral-direct run has its maps opened so far that they drop nothing.
 
 **The occupied orbitals.** Two neighbouring plain Boys orbitals can have a large
 Fock element, 0.30 Ha in ethane. It drives amplitudes whose integral and
-Fock-dressed integral are both near $\varepsilon$, and such an amplitude can enter and
+Fock-dressed integral are both near $\varepsilon/2$, and such an amplitude can enter and
 leave within 0.01 Å. The λ-Boys orbitals of section
 @sec:amplitude-lmp2-lambda-boys reduce that element to 0.10 Ha. Largest fourth
 difference of the energy along the C-C stretch of ethane, cc-pVDZ,
-$\varepsilon = 10^{-4}$, $\rho = 2$ (2026-12-26). A smooth curve loses a factor
-$10^4$ from the first step to the second:
+$\varepsilon = 10^{-4}$, $\rho = 2$ (2026-12-26). A smooth curve loses up to a factor
+$10^4$ from the first step to the second, less where a feature is narrower than the
+first step:
 
 | Method | step | plain Boys (Ha) | λ-Boys (Ha) |
 |---|---|---|---|
-| local dRPA | 0.01 Å, 1.46 to 1.62 Å | $9.8\times10^{-5}$ | $9.8\times10^{-7}$ |
-| local dRPA | 0.001 Å, 1.515 to 1.545 Å | $1.3\times10^{-5}$ | $1.2\times10^{-10}$ |
-| local MP2 | 0.01 Å, 1.46 to 1.62 Å | $1.3\times10^{-4}$ | $2.0\times10^{-6}$ |
-| local MP2 | 0.001 Å, 1.515 to 1.545 Å | $1.1\times10^{-6}$ | $1.7\times10^{-10}$ |
-| local LinLCCD (hh), 6-31G | 0.01 Å, 1.46 to 1.62 Å | $1.0\times10^{-4}$ | $8.3\times10^{-7}$ |
+| local dRPA | 0.01 Å, 1.46 to 1.62 Å | $1.1\times10^{-6}$ | $3.9\times10^{-7}$ |
+| local dRPA | 0.001 Å, 1.515 to 1.545 Å | $6.2\times10^{-10}$ | $2.7\times10^{-9}$ |
+| local MP2 | 0.01 Å, 1.46 to 1.62 Å | $4.7\times10^{-5}$ | $9.6\times10^{-7}$ |
+| local MP2 | 0.001 Å, 1.515 to 1.545 Å | $2.2\times10^{-5}$ | $3.8\times10^{-10}$ |
+| local LinLCCD (hh), 6-31G | 0.01 Å, 1.46 to 1.62 Å | $2.0\times10^{-4}$ | $1.2\times10^{-7}$ |
+
+The dRPA value with λ-Boys orbitals in the fine step is a curve: one amplitude fades
+over 0.01 Å. At $\varepsilon = 2\times10^{-4}$, whose window ends at $10^{-4}$, plain Boys
+orbitals give dRPA $2.1\times10^{-5}$ Ha in the fine step and λ-Boys orbitals
+$1.4\times10^{-10}$ (`local_drpa_is_smooth_along_the_ethane_stretch`).
 
 **Torsions.** The central bond turns by 41 steps of 0.05° around 153° (n-butane,
 6-31G, $\varepsilon = 10^{-4}$). The largest fourth difference is $4.5\times10^{-6}$ Ha
-with the sharp mask and $2.1\times10^{-9}$ with the defaults in local MP2, and
-$2.1\times10^{-6}$ and $3.1\times10^{-8}$ Ha in local dRPA (2026-12-26).
+with the sharp mask and $3.8\times10^{-9}$ with the defaults in local MP2, and
+$2.1\times10^{-6}$ and $5.3\times10^{-8}$ Ha in local dRPA (2026-12-26).
 
-**The price.** The error of the default local MP2 for the first geometry of the
-water scan, against $\varepsilon = 0$:
+**The error and the kept set at the same threshold.** Local MP2, all electrons,
+both with the Fock screen and λ-Boys orbitals, errors against $\varepsilon = 0$
+(2026-12-26). The water dimer is the first geometry of the scan above, the alkanes
+are cc-pVDZ:
 
-| $\varepsilon$ | sharp (Ha) | smooth (Ha) | kept, sharp | kept, smooth |
-|---|---|---|---|---|
-| $10^{-3}$ | $4.3\times10^{-4}$ | $9.6\times10^{-4}$ | 17.1% | 16.6% |
-| $10^{-4}$ | $5.0\times10^{-6}$ | $2.0\times10^{-5}$ | 50.8% | 52.4% |
-| $10^{-5}$ | $2.1\times10^{-8}$ | $8.7\times10^{-8}$ | 75.6% | 83.5% |
+| System | $\varepsilon$ | error, sharp (Ha) | error, smooth (Ha) | kept, sharp | kept, smooth |
+|---|---|---|---|---|---|
+| water dimer | $10^{-3}$ | $4.3\times10^{-4}$ | $2.8\times10^{-4}$ | 17.1% | 26.1% |
+| water dimer | $10^{-4}$ | $5.0\times10^{-6}$ | $2.8\times10^{-6}$ | 50.8% | 67.6% |
+| water dimer | $10^{-5}$ | $2.1\times10^{-8}$ | $4.9\times10^{-9}$ | 75.6% | 88.1% |
+| n-butane | $10^{-3}$ | $2.0\times10^{-2}$ | $1.6\times10^{-2}$ | 3.6% | 7.4% |
+| n-butane | $10^{-4}$ | $6.5\times10^{-4}$ | $4.2\times10^{-4}$ | 24.5% | 36.7% |
+| n-octane | $10^{-3}$ | $5.2\times10^{-2}$ | $4.2\times10^{-2}$ | 0.6% | 1.3% |
+| n-octane | $10^{-4}$ | $2.7\times10^{-3}$ | $2.0\times10^{-3}$ | 5.0% | 8.4% |
 
-At equal error the smooth cutoff keeps more elements than the sharp mask. All
-electrons, def2-SVP, both with the Fock screen and λ-Boys orbitals; the errors are
-against $\varepsilon = 0$ and the smooth values are interpolated between half
-decades (2026-12-26):
-
-| System | Method | sharp $\varepsilon$ | error (Ha) | kept, sharp | kept, smooth | ratio |
-|---|---|---|---|---|---|---|
-| n-butane | local MP2 | $10^{-3}$ | $2.0\times10^{-2}$ | 3.5% | 5.9% | 1.68 |
-| n-butane | local MP2 | $10^{-4}$ | $6.3\times10^{-4}$ | 24.3% | 32.1% | 1.32 |
-| n-butane | local dRPA | $10^{-3}$ | $5.2\times10^{-3}$ | 7.2% | 10.8% | 1.51 |
-| n-butane | local dRPA | $10^{-4}$ | $1.1\times10^{-4}$ | 35.0% | 43.3% | 1.24 |
-| 8 waters | local MP2 | $10^{-3}$ | $1.5\times10^{-2}$ | 0.23% | 0.37% | 1.63 |
-| 8 waters | local MP2 | $10^{-4}$ | $8.0\times10^{-4}$ | 1.8% | 2.7% | 1.51 |
-| 8 waters | local dRPA | $10^{-3}$ | $4.9\times10^{-3}$ | 0.43% | 0.69% | 1.62 |
-
-The smooth $\varepsilon$ that matches is 1.7 to 2.0 times smaller. At the same
-$\varepsilon$ the error is 2 to 4 times larger in most cases. LinLCCD (hh) of
-ammonia, cc-pVDZ, at $10^{-5}$ is worse: $9.1\times10^{-8}$ Ha against
-$2.7\times10^{-9}$ with the sharp mask, no Fock screen, plain Boys orbitals and
-hard virtuals picked by rank, 34 times.
+The larger kept set is the price: its work, and in local dRPA also its memory.
 
 **The sharp settings.** $\rho = 1$ (`switch_ratio = 1`) is only the mask. dRPA,
 LinLCCD and rs-mp2-rpa used it with `fock_screen = false` and `lambda_boys = 0`, and
-dRPA stopped at $0.1\,\varepsilon$ (Python `eps_rtol_factor=0.1`). The hard
+dRPA then stopped at $0.1\,\varepsilon$ (Python `eps_rtol_factor=0.1`). The hard
 virtuals of section @sec:amplitude-lmp2-hard-virtuals have no key, so older
 energies at $\varepsilon > 0$ are not restored. At $\varepsilon = 0$ the choice
 does not matter, unless the distance maps of the integral-direct path cut the hard
@@ -444,10 +464,10 @@ $\rho = 2$ as its default too.
 
 **Equal energies.** Ammonia with three N-H bonds of 1 Å, cc-pVDZ, in four
 orientations: the energies agree to $3\times10^{-15}$ Ha. With a weight for each
-orbital alone they differ by $1.1\times10^{-5}$ Ha at $\varepsilon = 10^{-3}$ and
-$4.4\times10^{-7}$ at $10^{-4}$ with $\rho = 3$. Along a path that passes this geometry at 0.0005 Å
-in steps of 0.002 Å, the distance from a quartic is $2.2\times10^{-7}$ Ha with
-the average and $3.1\times10^{-5}$ without (2026-12-26,
+orbital alone they differ by $1.2\times10^{-5}$ Ha at $\varepsilon = 3\times10^{-3}$ and
+$3.3\times10^{-7}$ at $3\times10^{-4}$, both with $\rho = 3$. Along a path that passes this geometry at 0.0005 Å
+in steps of 0.002 Å, the distance from a quartic is $2.6\times10^{-7}$ Ha with
+the average and $3.5\times10^{-5}$ without (2026-12-26,
 `ferric-mp2/src/hard_set_tests.rs`).
 
 For n-butane and n-octane in cc-pVDZ see the recovery table of section

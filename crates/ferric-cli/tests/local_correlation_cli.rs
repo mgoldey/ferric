@@ -173,9 +173,8 @@ fn exact_drpa_equals_local_eps_zero_and_says_exact() {
 /// below 1e-13 Ha) and the local solve is exact in frequency, so eps = 0
 /// differs by the Riccati solve's stop alone; the bar is 1e-6. At eps = 1e-4
 /// with plain Boys orbitals, no Fock screen and the sharp mask (`switch_ratio = 1`) the measured local error against
-/// the converged scan is 1.6e-5 (B); the bar is 5e-5. The smooth cutoff drops
-/// more at the same eps, so its error must be the larger
-/// one, and the energy must lie above the sharp one's. With the screen and
+/// the converged scan is 1.6e-5 (B); the bar is 5e-5. The smooth cutoff fades
+/// below eps, so its error must be the smaller one. With the screen and
 /// λ-Boys orbitals the sharp error at eps = 1e-4 is 3e-9, so the defaults are
 /// checked at 1e-3. The finite-eps run must also differ
 /// from the eps = 0 one by more than 1e-6 (reachability: a route that ignored
@@ -204,21 +203,36 @@ fn rs_mp2_rpa_local_matches_the_ri_scan_and_states_eps() {
     let fin = go("rs_eps1e4", &at(&format!("{boys}\nswitch_ratio = 1.0")));
     let smooth = go("rs_eps1e4_smooth", &at(boys));
     let default = go("rs_eps1e3", &at("1e-3"));
-    assert!(tot(&smooth) > tot(&fin), "the smooth cutoff drops more");
     let (e0, e1) = (tot(&zero) - tot(&exact), tot(&fin) - tot(&exact));
     assert!(e0.abs() < 1e-6, "eps = 0 vs scan {e0:e}");
     assert!(e1.abs() < 5e-5, "eps = 1e-4 vs scan {e1:e}");
+    let e_smooth = tot(&smooth) - tot(&zero);
+    assert!(
+        e_smooth.abs() < (e1 - e0).abs(),
+        "smooth {e_smooth:e}, sharp {e1:e}"
+    );
     let e_default = tot(&default) - tot(&zero);
     eprintln!("defaults at eps = 1e-3: {e_default:.3e} Ha above eps = 0");
-    // 2.07e-4 Ha measured on 2026-12-26, and half as much again
+    // 7.21e-6 Ha measured on 2026-12-26, and half as much again
     assert!(
-        e_default > 1e-6 && e_default < 3.1e-4,
+        e_default > 1e-6 && e_default < 1.1e-5,
         "the defaults at eps = 1e-3 are {e_default:.3e} Ha off eps = 0"
     );
     assert!(
         (e1 - e0).abs() > 1e-6,
         "eps = 1e-4 must move the energy: {e1:e} vs {e0:e}"
     );
+    // the run log records the approximation, not only its eps
+    let local = |r: &Run| r.results[0]["components"]["local"].clone();
+    let maps = |eps: f64, ratio: f64, screen: Option<f64>, lambda: f64| {
+        serde_json::json!({
+            "scheme": "amplitude-threshold", "eps": eps, "switch_ratio": ratio,
+            "fock_screen": screen, "lambda_boys": lambda,
+        })
+    };
+    assert_eq!(local(&default), maps(1e-3, 2.0, Some(1.0), 10.0));
+    assert_eq!(local(&fin), maps(1e-4, 1.0, None, 0.0));
+    assert!(local(&exact).is_null(), "{}", local(&exact));
     for needle in [
         "amplitude-threshold eps = 1e-4",
         "anchored at eps = 0 only",
@@ -283,7 +297,8 @@ fn switch_ratio_reaches_every_local_kind() {
             (boys.0 - default.0).abs() > 1e-7,
             "{kind}: lambda_boys is ignored"
         );
-        assert!(sharp.0 < default.0 - 1e-5, "{kind}: the ratio is ignored");
+        // the default keeps the elements of the sharp mask and more
+        assert!(default.0 < sharp.0 - 1e-5, "{kind}: the ratio is ignored");
         assert_eq!((default.1, sharp.1), (2.0.into(), 1.0.into()), "{kind}");
         assert!(sharp.2.contains("switch_ratio = 1"), "{}", sharp.2);
     }

@@ -85,7 +85,7 @@ pub struct AmplitudeDrpaConfig {
     /// everything (the exactness-anchor limit).
     pub eps: f64,
     /// Width of the smooth cutoff ([`crate::cutoff`]): elements between `eps`
-    /// and `switch_ratio · eps` are weighted down to 0, in the amplitudes and
+    /// and `eps / switch_ratio` are weighted down to 0, in the amplitudes and
     /// in the ring products. Default [`SWITCH_RATIO_DEFAULT`]; 1 is the sharp
     /// mask, whose energy jumps where an element crosses `eps`. Unused at
     /// `eps = 0`.
@@ -135,9 +135,9 @@ pub struct AmplitudeDrpaConfig {
     /// fixed point).
     pub diis: Option<usize>,
     /// ε-linked stopping tolerance: effective rtol = max(fp_rtol,
-    /// eps_rtol_factor * eps). `None` (default) preserves the current
-    /// behavior EXACTLY (always fp_rtol, independent of eps — including at
-    /// eps = 0, where eps_rtol_factor * eps = 0 regardless of the factor,
+    /// eps_rtol_factor * eps / switch_ratio), the lower edge of the cutoff
+    /// ([`Cutoff::floor`]). `None` (default) is always fp_rtol. At eps = 0 the
+    /// linked part is 0 whatever the factor,
     /// so the eps=0 exactness anchors are unaffected either way). `Some(c)`
     /// activates the link. The front ends' value is
     /// [`ACCELERATED_EPS_RTOL_FACTOR`]; `eps_linked_rtol_is_subdominant_to_truncation`
@@ -209,13 +209,15 @@ impl Default for AmplitudeDrpaConfig {
     }
 }
 
-/// Effective fixed-point rtol: `max(fp_rtol, eps_rtol_factor * eps)` when
-/// `eps_rtol_factor` is set, else exactly `fp_rtol` (no behavioral change).
+/// Effective fixed-point rtol: `max(fp_rtol, eps_rtol_factor * eps / switch_ratio)`
+/// when `eps_rtol_factor` is set, else exactly `fp_rtol`. The solver error must stay
+/// small beside the truncation error, and that is set by the lower edge of the
+/// cutoff ([`Cutoff::floor`]).
 /// `eps = 0` always reduces to `fp_rtol` regardless of the factor, so the
 /// eps=0 exactness anchors stay meaningful under either setting.
 fn effective_fp_rtol(cfg: &AmplitudeDrpaConfig) -> f64 {
     match cfg.eps_rtol_factor {
-        Some(c) => cfg.fp_rtol.max(c * cfg.eps),
+        Some(c) => cfg.fp_rtol.max(c * cfg.assembly_config().cutoff().floor()),
         None => cfg.fp_rtol,
     }
 }

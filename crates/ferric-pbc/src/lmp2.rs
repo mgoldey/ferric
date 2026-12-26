@@ -238,7 +238,7 @@ pub struct GammaLmp2Config {
     /// Single amplitude threshold ε (Eq-8). 0 = full mask (anchor limit).
     pub eps: f64,
     /// Width of the smooth cutoff ([`ferric_mp2::cutoff`]): elements between
-    /// `eps` and `switch_ratio · eps` are weighted down to 0. 1 is the sharp
+    /// `eps` and `eps / switch_ratio` are weighted down to 0. 1 is the sharp
     /// mask, whose energy jumps where an element crosses `eps`.
     pub switch_ratio: f64,
     /// Core orbitals excluded from correlation (validated by `active_occ`).
@@ -1731,6 +1731,12 @@ pub fn gamma_lmp2_with_spaces(
         None => src,
     };
 
+    let cut = Cutoff {
+        eps: cfg.eps,
+        ratio: cfg.switch_ratio,
+    };
+    let floor = cut.floor();
+
     // Pair-level screens: both on MINIMUM-IMAGE centroid distances.
     let dist = centroid_distances(cell, &spaces.occ_centers, cfg.distance);
     let mut n_pairs_gated = 0usize;
@@ -1741,7 +1747,7 @@ pub fn gamma_lmp2_with_spaces(
             .map(|w| w.max(0.0).sqrt())
             .collect();
         let (keep, gated) =
-            pair_gate_keep_with(|i, j| dist[(i, j)] * dist[(i, j)], &sigma, no, cfg.eps, cal);
+            pair_gate_keep_with(|i, j| dist[(i, j)] * dist[(i, j)], &sigma, no, floor, cal);
         n_pairs_gated = gated;
         keep
     });
@@ -1750,10 +1756,6 @@ pub fn gamma_lmp2_with_spaces(
     let fo: Vec<f64> = (0..no).map(|i| spaces.f_oo[(i, i)]).collect();
     let fv: Vec<f64> = (0..nv).map(|a| spaces.f_vv[(a, a)]).collect();
     let cand: Vec<usize> = (0..nv).collect();
-    let cut = Cutoff {
-        eps: cfg.eps,
-        ratio: cfg.switch_ratio,
-    };
     let mut pairs: Vec<PairBlock> = Vec::new();
     let mut aux_sizes: Vec<usize> = Vec::new();
     for i in 0..no {

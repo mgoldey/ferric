@@ -21,7 +21,7 @@ the files only.
   Localized occupied orbitals have Fock elements between them, and some amplitudes
   come from those alone. The cutoff did not see them, and they left within a few
   thousandths of an Angstrom: the local MP2 energy of ethane rose and fell by 4e-7 Ha
-  around a C-C bond of 1.49 Angstrom (cc-pVDZ, `eps = 1e-5`). A third gate, part of
+  around a C-C bond of 1.49 Angstrom (cc-pVDZ, `eps = 2e-5`). A third gate, part of
   `fock_screen`, now keeps them. It needs a second three-index factor. Where memory
   does not hold it, it is built in pieces, or goes to scratch disk under
   `integral_direct`. `switch_ratio = 1`, `fock_screen = false` and `eps = 0` give the
@@ -82,16 +82,18 @@ the files only.
   old hard virtuals. The ranked choice remains in the periodic code, and where the SCF
   dropped linearly dependent functions or the fixed set is linearly dependent; such a
   run warns that its energy at `eps > 0` can step.
-  The local dRPA solve now stops at 0.003 `eps` instead of 0.1 `eps`, because its
+  The local dRPA solve now stops at 0.003 `eps / switch_ratio` instead of 0.1 `eps`, because its
   solver error had become a larger share of the smaller truncation error.
 - **The local methods with an amplitude threshold use a smooth cutoff.** Local MP2,
   dRPA, LinLCCD, OP-MP3 and the local runs of `rs-mp2-rpa` used to keep or drop each
   amplitude at `eps`, and the energy stepped when an amplitude passed it as the
-  atoms moved. Now an amplitude is damped to zero between `switch_ratio * eps` and
-  `eps`, with `switch_ratio = 2` by default. At the same `eps` fewer amplitudes
-  count in full, so the truncation error is typically 2 to 4 times larger: use an
-  `eps` 1.7 to 2 times smaller for the old accuracy. For NH3 in LinLCCD (cc-pVDZ,
-  `eps = 1e-5`) all changes together raise it from 2.7e-9 to 9.1e-8 Ha.
+  atoms moved. Now an amplitude at or above `eps` counts in full, as before, and
+  below it is damped to zero at `eps / switch_ratio`, with `switch_ratio = 2` by
+  default. So more amplitudes are kept at the same `eps` and the truncation error is
+  smaller: on n-butane / 6-31G at `eps = 1e-4`, 1.8e-4 to 1.0e-4 Ha in local MP2 and
+  1.6e-4 to 1.6e-5 Ha in dRPA. In local MP2 the old error is an upper limit of the
+  new one in the same orbitals. The one row measured that got worse is NH3 (cc-pVDZ)
+  in local MP2 at `eps = 1e-5`, from 4e-12 to 3e-9 Ha, through the new hard virtuals.
   `switch_ratio = 1` (`[local]`, Python `switch_ratio=`, Rust `switch_ratio`) is the
   sharp mask. The other old settings are `fock_screen = false` and `lambda_boys = 0`
   for dRPA, LinLCCD and `rs-mp2-rpa`, and Python `eps_rtol_factor=0.1` for dRPA; the
@@ -108,7 +110,7 @@ the files only.
   warning, which is also in the certificate. With plain Boys orbitals
   the dRPA energy of ethane (cc-pVDZ, `eps = 1e-4`) rose and fell back by 4e-5 Ha
   within 0.01 Angstrom of the C-C bond. On n-octane / 6-31G the dRPA error at the
-  new defaults is 1.2e-5, 5.8e-4 and 1.4e-2 Ha at `eps` = 1e-5, 1e-4 and 1e-3
+  new defaults is 2.1e-6, 1.3e-4 and 4.6e-3 Ha at `eps` = 1e-5, 1e-4 and 1e-3
   (3.9e-5, 5.5e-4 and 1.0e-2 Ha before).
   Hard virtuals of one atom within 0.1 Ha of each other share the integral size that
   the cutoff reads. Where two have equal energies their rotation is arbitrary, and the

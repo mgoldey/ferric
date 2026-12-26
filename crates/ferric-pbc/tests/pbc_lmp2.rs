@@ -580,9 +580,8 @@ fn half_unit_3sig(x: f64) -> f64 {
 }
 
 /// The default cutoff is smooth. Its elements of weight 1 contain the sharp
-/// pattern of `2√2·ε` (the ratio times √2, for the root mean square of the two
-/// integrals the weight reads), and its whole pattern lies in that of ε, so the energy
-/// lies between those two.
+/// pattern of ε, and its whole pattern lies in that of `ε/ratio`, so the energy lies
+/// between those two: the default is nowhere less exact than the sharp mask.
 #[test]
 fn the_default_smooth_cutoff_lies_between_two_sharp_ones() {
     let sys = straight4();
@@ -595,13 +594,10 @@ fn the_default_smooth_cutoff_lies_between_two_sharp_ones() {
     assert_eq!(default.switch_ratio, smooth(1e-3).switch_ratio);
     for eps in [1e-3, 3e-3] {
         let e = sys.run(&smooth(eps), &sp).e_corr;
-        let low = sys.run(&cfg(eps), &sp).e_corr;
-        let high = sys
-            .run(
-                &cfg(eps * ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT * 2f64.sqrt()),
-                &sp,
-            )
+        let low = sys
+            .run(&cfg(eps / ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT), &sp)
             .e_corr;
+        let high = sys.run(&cfg(eps), &sp).e_corr;
         eprintln!("eps {eps:.0e}: {low:.8} < {e:.8} < {high:.8}");
         assert!(low < e - 1e-8 && e < high, "{low} {e} {high}");
     }

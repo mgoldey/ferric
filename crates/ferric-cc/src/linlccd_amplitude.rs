@@ -82,7 +82,7 @@ pub struct AmplitudeLinLccdConfig {
     /// everything (the exactness-anchor limit).
     pub eps: f64,
     /// Width of the smooth cutoff ([`ferric_mp2::cutoff`]): elements between
-    /// `eps` and `switch_ratio · eps` are weighted down to 0. Default
+    /// `eps` and `eps / switch_ratio` are weighted down to 0. Default
     /// [`SWITCH_RATIO_DEFAULT`]; 1 is the sharp mask, whose energy jumps where
     /// an element crosses `eps`. Unused at `eps = 0`.
     pub switch_ratio: f64,
@@ -554,7 +554,7 @@ pub fn amplitude_linlccd_direct_with_virtuals(
             dfbs,
             op,
             &spaces,
-            cfg.eps,
+            cut.floor(),
             cfg.pair_gate_cal,
             &dcfg.under(cut),
         )?)

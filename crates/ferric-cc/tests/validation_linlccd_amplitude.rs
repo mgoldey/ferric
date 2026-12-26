@@ -502,7 +502,7 @@ fn dropped_hard_virtual_misses_every_tier() {
 /// the floor the error must be one-sided (under-correlation, E(ε) > E(0))
 /// and grow with ε. The sizes are recorded, not asserted.
 // Measured (2026-12-26): ε = 1e-6 +1.6e-13 (the same offset as ε = 0 itself),
-// 1e-5 +9.1e-8, 1e-4 +1.03e-6.
+// 1e-5 +1.8e-9, 1e-4 +3.3e-7.
 #[test]
 #[ignore = "validation: Amplitude-threshold LinLCCD"]
 fn finite_eps_error_is_one_sided_and_monotone_nh3_ccpvdz() {
