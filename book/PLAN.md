@@ -134,6 +134,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `robust-fit` | Mixed metrics and robust (Dunlap) fitting | none | `ferric-mp2/src/rimp2.rs::{ri_mp2_robust_attenuated_metric,robust_fit_coulomb_parts}` | ready |
 | `cabs` | Complementary auxiliary basis (CABS) | S `mp2_variant_identities.py` claim 7 | `ferric-mp2/src/f12.rs::build_cabs`, `ferric-integrals/src/cabs.rs::cross_overlap` | edit |
 | `omega-ri-fit` | The omega-RI fit: an attenuated metric | S `omega_ri_sympy.py` claims 1, 4, 5 | `ferric-mo/src/omega_ri.rs::{fit_dressing,omega_ri_dressing_from_metrics}` | verify |
+| `atomic-cholesky` | Auxiliary sets from the orbital basis (aCD, acCD) | S `acd_auxiliary_sympy.py` | `ferric-core/src/basis/acd.rs::generate` | edit |
 
 ### Part III. Self-consistent field
 
@@ -461,7 +462,7 @@ registry row and are the largest block of `gap` sections.
 |---|---|---|---|---|---|
 | 0. Front matter | 1 | 1 | 0 | 0 | 2 |
 | I. Foundations | 0 | 7 | 0 | 0 | 7 |
-| II. Integrals, screening and density fitting | 1 | 15 | 1 | 1 | 18 |
+| II. Integrals, screening and density fitting | 1 | 16 | 1 | 1 | 19 |
 | III. Self-consistent field | 8 | 4 | 0 | 0 | 12 |
 | IV. Density functional theory | 7 | 0 | 0 | 0 | 7 |
 | V. The MP2 family | 20 | 5 | 1 | 6 | 32 |
@@ -477,9 +478,9 @@ registry row and are the largest block of `gap` sections.
 | XV. Interfaces | 1 | 5 | 1 | 0 | 7 |
 | XVI. Dynamics | 0 | 1 | 0 | 0 | 1 |
 | Appendices | 4 | 0 | 0 | 0 | 4 |
-| **Total** | **104** | **59** | **7** | **9** | **179** |
+| **Total** | **104** | **60** | **7** | **9** | **180** |
 
-179 sections: 58% `ready`, 33% `edit`, 4% `gap` and 5% `verify`.
+180 sections: 58% `ready`, 33% `edit`, 4% `gap` and 5% `verify`.
 <!-- status-table:end -->
 
 ## 5. Gaps, ranked by how much rests on them

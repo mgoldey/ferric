@@ -102,6 +102,8 @@ Local RI-K (`[scf] ri_k_local`) and the work it builds on or sits beside:
 ### MP2 family
 
 - Weigend, Häser, Patzelt & Ahlrichs, *Chem. Phys. Lett.* **294**, 143 (1998): RI-MP2 auxiliary basis sets
+- Aquilante, Lindh & Pedersen, *J. Chem. Phys.* **127**, 114107 (2007): auxiliary basis sets from atomic Cholesky decomposition (aCD)
+- Aquilante, Gagliardi, Pedersen & Lindh, *J. Chem. Phys.* **130**, 154107 (2009): atomic compact Cholesky sets (acCD)
 - Grimme, *J. Chem. Phys.* **118**, 9095 (2003): SCS-MP2
 - Jung, Lochan, Dutoi & Head-Gordon, *J. Chem. Phys.* **121**, 9793 (2004): SOS-MP2
 - Häser & Almlöf, *J. Chem. Phys.* **96**, 489 (1992): Laplace-transform MP2

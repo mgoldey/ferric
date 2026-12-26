@@ -472,6 +472,11 @@ impl PreparedBasis {
     pub fn max_l(&self) -> i32 {
         self.max_l
     }
+    /// The angular momentum of the first Cartesian shell with l > 1, if any.
+    pub fn cartesian_l(&self) -> Option<i32> {
+        let mut shells = self.shell_l.iter().zip(&self.shell_pure);
+        shells.find(|&(&l, &pure)| l > 1 && !pure).map(|(&l, _)| l)
+    }
     /// Cartesian center of each shell (from its atom).
     pub fn shell_centers(&self) -> Vec<[f64; 3]> {
         self.shell_to_atom

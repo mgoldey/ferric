@@ -17,3 +17,4 @@ ones. This chapter defines the fit once for the rest of the book.
   CABS resolves a one-particle identity rather than fitting product
   densities; it sits here because it is the other construction built from
   an auxiliary basis.
+- @sec:atomic-cholesky generates an auxiliary set from the orbital basis, to a threshold.

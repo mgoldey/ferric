@@ -83,6 +83,7 @@ def case_variant():
             "eri2": [6, 6],
             "onebody": [6, 6, 6],
         },
+        "libint_spherical_aux_only": {"eri3": True, "eri2": True},
         "libint_g12_max_am": None,
     }
     info = ferric.build_info()

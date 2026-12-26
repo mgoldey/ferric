@@ -1,10 +1,12 @@
 {
  "basis_set/arrays=False": [
   "type",
+  "name",
   "ferric_build"
  ],
  "basis_set/arrays=True": [
   "type",
+  "name",
   "ferric_build"
  ],
  "casci/arrays=False": [

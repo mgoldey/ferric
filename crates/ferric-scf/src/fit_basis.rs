@@ -20,7 +20,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use ferric_core::basis::BasisSet;
+use ferric_core::basis::{bundled_stem, BasisSet};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -36,8 +36,13 @@ pub struct FitBasis {
 
 impl FitBasis {
     /// The bundled set `name` (case-insensitive, aliases included; see
-    /// `ferric_core::basis::bundled`). Errors on an unknown name.
+    /// `ferric_core::basis::bundled`), or the generated set registered under
+    /// `name`, which a checkpoint stores in full like any other caller-built
+    /// set. Errors on an unknown name.
     pub fn bundled(name: &str) -> Result<Self, FerricError> {
+        if let Some(set) = ferric_core::basis::generated(name) {
+            return Ok(Self::new(set));
+        }
         let set = ferric_core::basis::bundled(name)?;
         let fingerprint = set.content_fingerprint();
         Ok(Self {
@@ -59,15 +64,22 @@ impl FitBasis {
     /// matches the bundled set is that bundled set (same label).
     pub fn new(set: BasisSet) -> Self {
         let fingerprint = set.content_fingerprint();
-        let bundled = ferric_core::basis::bundled(&set.name)
-            .is_ok_and(|b| b.content_fingerprint() == fingerprint);
+        let bundled = bundled_stem(&set.name).is_some()
+            && ferric_core::basis::bundled(&set.name)
+                .is_ok_and(|b| b.content_fingerprint() == fingerprint);
         if bundled {
             if let Ok(b) = Self::bundled(&set.name) {
                 return b;
             }
         }
+        // A generated set carries its fingerprint in its name.
+        let label = if set.name.ends_with(&format!("#{fingerprint}")) {
+            set.name.clone()
+        } else {
+            format!("{}#{fingerprint}", set.name)
+        };
         Self {
-            label: format!("{}#{fingerprint}", set.name).into(),
+            label: label.into(),
             fingerprint: fingerprint.into(),
             set: Arc::new(set),
             bundled: false,
@@ -122,6 +134,17 @@ impl fmt::Display for FitBasis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_generated_set_is_one_fit_by_name_and_by_value_and_not_bundled() {
+        use ferric_core::basis::{acd, bundled, register_generated};
+        let orbital = bundled("6-31g").unwrap();
+        let set = acd::generate(&orbital, &[1], acd::Kind::Accd, 1e-5, 7).unwrap();
+        let name = register_generated(set.clone());
+        let (named, given) = (FitBasis::bundled(&name).unwrap(), FitBasis::new(set));
+        assert!(named == given && !named.is_bundled());
+        assert_eq!((named.label(), given.label()), (&*name, &*name));
+    }
 
     #[test]
     fn a_copy_of_a_bundled_set_is_that_bundled_set() {

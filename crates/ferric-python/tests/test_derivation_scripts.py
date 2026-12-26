@@ -3169,6 +3169,14 @@ CASES = [
         ],
     ),
     (
+        "acd_auxiliary_sympy.py",
+        180,
+        [
+            ("s + t + sp.Rational(1, 2))", "s + t + sp.Rational(3, 2))", "FAIL L = 0"),
+            ("/ (4 * sp.pi) * cg**2", "/ (2 * sp.pi) * cg**2", "FAIL a, b = 1, 1"),
+        ],
+    ),
+    (
         "scf_jk_builders_sympy.py",
         10,
         [

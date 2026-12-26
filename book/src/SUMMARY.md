@@ -34,6 +34,7 @@
   - [6.3 Mixed metrics and robust (Dunlap) fitting](06-density-fitting/03-robust-fit.md)
   - [6.4 Complementary auxiliary basis (CABS)](06-density-fitting/04-cabs.md)
   - [6.5 The omega-RI fit: an attenuated metric](06-density-fitting/05-omega-ri.md)
+  - [6.6 Auxiliary sets from the orbital basis (aCD, acCD)](06-density-fitting/06-atomic-cholesky.md)
 - [7. Hartree–Fock](07-hartree-fock/index.md)
   - [7.1 RHF, UHF and ROHF energy functionals](07-hartree-fock/01-energy-functionals.md)
   - [7.2 Orthogonalization and starting guesses](07-hartree-fock/02-orthogonalization-and-guesses.md)

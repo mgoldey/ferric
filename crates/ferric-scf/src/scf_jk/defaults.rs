@@ -289,7 +289,8 @@ pub fn omitted_ri_aux(orbital: &str, atoms: &[Atom]) -> OmittedRiAux {
             "auxbasis is omitted and {gap}: the correlation energy is fitted on {name}. The \
              larger the orbital basis, the larger its error (water / aug-cc-pVTZ: 1.2 mHa). \
              Name a set as large as the orbital basis or larger, for example def2-svp-rifit, \
-             def2-tzvp-rifit, cc-pvtz-rifit or def2-qzvp-rifit"
+             def2-tzvp-rifit, cc-pvtz-rifit or def2-qzvp-rifit, or generate one from the \
+             orbital basis: auxbasis = \"accd\" in an input file, BasisSet.generate_aux in Python"
         )),
     }
 }
@@ -467,7 +468,9 @@ mod tests {
         assert_eq!((got.name, got.warning), ("def2-tzvp-rifit", None));
         let got = omitted_ri_aux("6-31g", &water);
         assert_eq!(got.name, UNMATCHED_RI_AUX);
-        assert!(got.warning.unwrap().contains("6-31g"));
+        let warning = got.warning.unwrap();
+        // A generated set is offered, never taken by itself.
+        assert!(warning.contains("6-31g") && warning.contains("\"accd\""));
         // aug-cc-pvqz-rifit has no Na; the old set has.
         let got = omitted_ri_aux("aug-cc-pvqz", &atoms("Na"));
         assert_eq!(got.name, UNMATCHED_RI_AUX);

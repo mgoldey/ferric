@@ -323,6 +323,7 @@ momentum for energy / 1st / 2nd derivatives (– = not generated):
 | One-electron (overlap, kinetic, nuclear) | 7 / 6 / 3 | 6 / 6 / 6 | the same |
 | 3- and 2-centre ERI (auxiliary shell) | 7 / 7 / 4 | 6 / 6 / – | RI-MP2, RPA, GW and their gradients |
 | G12 geminal | 4 / – / – | – | F12 / geminal integrals |
+| Cartesian auxiliary functions (l > 1) | yes | no | fitting sets generated from the orbital basis (`"accd"`, `"acd"`), a Cartesian fitting set of your own |
 
 The 3-centre limit is for the auxiliary shell; libint caps the two orbital
 shells of a 3-centre integral at its default limit for that derivative order

@@ -19,8 +19,15 @@
 //! and the libint2 build otherwise.
 //! Every derivative [`crate::engine::Engine`] constructor calls it before
 //! touching libint2, so no derivative engine that could assert is ever built.
+//!
+//! A libint2 can also be generated for spherical auxiliary shells only (the
+//! published wheels' is). It asserts on a Cartesian one with `l > 1`, so every
+//! 2- and 3-centre libint2 engine passes `require_aux_engine` first, and
+//! [`generate_auxiliary`] refuses a generated fitting set by name.
 
+use crate::basis_bridge::PreparedBasis;
 use crate::ffi;
+use ferric_core::basis::{acd, BasisSet};
 use ferric_core::FerricError;
 use std::sync::RwLock;
 
@@ -37,7 +44,11 @@ pub type LibintAmTable = [[i32; 3]; N_ROWS];
 /// [`is_libint_class_unavailable`].
 pub const LIBINT_CLASS_UNAVAILABLE: &str = "libint2 integral class unavailable";
 
+/// Substring every refusal of a Cartesian auxiliary shell carries.
+pub const SPHERICAL_AUX_ONLY: &str = "has only spherical auxiliary functions";
+
 static AM_OVERRIDE: RwLock<Option<LibintAmTable>> = RwLock::new(None);
+static SPHERICAL_OVERRIDE: RwLock<Option<bool>> = RwLock::new(None);
 
 /// An integral class libint2 generates on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +112,92 @@ pub fn set_libint_max_am_for_test(table: Option<LibintAmTable>) {
     *AM_OVERRIDE.write().unwrap_or_else(|p| p.into_inner()) = table;
 }
 
+/// Test hook: stand in for a libint2 with (`true`) or without (`false`)
+/// spherical auxiliary shells only; `None` restores the linked library's
+/// answer. Process-wide, as [`set_libint_max_am_for_test`]. `false` on a
+/// library that does have the limit lets it assert.
+#[doc(hidden)]
+pub fn set_spherical_aux_only_for_test(only: Option<bool>) {
+    *SPHERICAL_OVERRIDE
+        .write()
+        .unwrap_or_else(|p| p.into_inner()) = only;
+}
+
+/// Whether a Cartesian auxiliary shell with `l > 1` is refused in the 3- or
+/// the 2-centre integrals ([`crate::libint_spherical_aux_only`]).
+pub fn spherical_aux_only() -> bool {
+    let guard = SPHERICAL_OVERRIDE.read().unwrap_or_else(|p| p.into_inner());
+    guard.unwrap_or_else(|| {
+        crate::libint_spherical_aux_only()
+            .into_values()
+            .any(|only| only)
+    })
+}
+
+fn cartesian_aux_error(name: &str, l: i32) -> FerricError {
+    let name = if name.is_empty() { "unnamed" } else { name };
+    FerricError::Libint(format!(
+        "fitting basis {name:?} has a Cartesian shell with l = {l}, and the linked libint2 {} \
+         ({} library) {SPHERICAL_AUX_ONLY}. The published ferric wheels are built this way. Name \
+         a bundled fitting basis instead, or build ferric against a libint2 generated without \
+         --enable-eri3-pure-sh and --enable-eri2-pure-sh, such as conda-forge's; see \
+         ferric.build_info()['libint_spherical_aux_only']",
+        crate::libint_version(),
+        crate::libint_linkage(),
+    ))
+}
+
+/// Refuse the auxiliary basis `aux` when it has a Cartesian shell with
+/// `l > 1` and the linked libint2 takes spherical ones only: libint2 would
+/// abort the process.
+pub fn require_spherical_aux(aux: &BasisSet) -> Result<(), FerricError> {
+    if !spherical_aux_only() {
+        return Ok(());
+    }
+    let shells = aux.elements().into_iter().flat_map(|z| &aux.shells[&z]);
+    match shells.into_iter().find(|s| s.l > 1 && !s.pure) {
+        Some(s) => Err(cartesian_aux_error(&aux.name, s.l)),
+        None => Ok(()),
+    }
+}
+
+/// What a 3- or 2-centre libint2 engine of derivative order `deriv` needs: the
+/// class up to the angular momenta of `aux` and of the ket shells `ket`
+/// ([`require_libint_class`]), and spherical auxiliary shells where the
+/// library takes no others.
+pub(crate) fn require_aux_engine(
+    class: LibintClass,
+    deriv: usize,
+    aux: &PreparedBasis,
+    ket: &PreparedBasis,
+) -> Result<(), FerricError> {
+    require_libint_class(class, deriv, aux.max_l(), ket.max_l())?;
+    match aux.cartesian_l() {
+        Some(l) if spherical_aux_only() => Err(cartesian_aux_error(&aux.basis_set().name, l)),
+        _ => Ok(()),
+    }
+}
+
+/// [`acd::generate`] for the integrals of the linked libint2: a set it cannot
+/// take is refused by name, before any integral.
+pub fn generate_auxiliary(
+    orbital: &BasisSet,
+    zs: &[i32],
+    kind: acd::Kind,
+    threshold: f64,
+) -> Result<BasisSet, FerricError> {
+    // Where Cartesian shells are refused, that is the reason to state: it
+    // holds for every l > 1, not only above the library's limit.
+    let max_l = if spherical_aux_only() {
+        i32::MAX
+    } else {
+        max_auxiliary_l()
+    };
+    let set = acd::generate(orbital, zs, kind, threshold, max_l)?;
+    require_spherical_aux(&set)?;
+    Ok(set)
+}
+
 fn overridden() -> bool {
     AM_OVERRIDE
         .read()
@@ -160,6 +257,18 @@ pub fn require_libint_class(
         crate::libint_linkage(),
         limit_text(lim),
     )))
+}
+
+/// The largest auxiliary angular momentum with underived 3-centre and 2-centre
+/// integrals in the linked libint2: the `max_l` of
+/// `ferric_core::basis::acd::generate`. A derivative with a lower limit is
+/// refused by [`require_libint_class`] when it is asked for.
+pub fn max_auxiliary_l() -> i32 {
+    let table = libint_am_table();
+    [LibintClass::ThreeCentre, LibintClass::TwoCentre]
+        .map(|c| table[c.rows().0][0])
+        .into_iter()
+        .fold(i32::MAX, i32::min)
 }
 
 /// Whether `e` (possibly wrapped in another error's message) is a refusal of

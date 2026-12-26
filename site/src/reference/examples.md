@@ -33,6 +33,11 @@ that number within the row's tolerance. Every file in `methods/` and
 the error against other programs see
 [Capabilities and validation](./validation.md).
 
+`approximations/generated-fit/approximate` and `full/rimp2+accd` use a fitting
+basis generated from the orbital basis. The published wheels cannot run them
+yet, because their libint2 has only spherical auxiliary functions. ferric
+refuses the two inputs there, and `make` reports them as skipped.
+
 ## What CI checks
 
 Every pull request that touches more than documentation runs all inputs in

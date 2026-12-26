@@ -306,6 +306,13 @@ int scf_libint_max_deriv_order(void);
  * Compile-time constants: cannot fail, needs no libint init. */
 int scf_libint_max_am(int cls, int deriv);
 
+/* 1 when the libint2 this shim was compiled against was generated for
+ * solid-harmonic auxiliary shells only (--enable-eri3-pure-sh for cls 1 = the
+ * 3-centre ERI, --enable-eri2-pure-sh for cls 2 = the 2-centre ERI, at every
+ * derivative order), else 0. Such a build ASSERTS on a Cartesian auxiliary
+ * shell with l > 1. Compile-time constant. */
+int scf_libint_spherical_aux_only(int cls);
+
 /* LIBINT2_MAX_AM_R12kG12 (geminal / F12 integrals), or -1 when the build
  * lacks LIBINT2_SUPPORT_G12 or that macro. */
 int scf_libint_g12_max_am(void);

@@ -28,6 +28,7 @@ multiplicity = 1                      # 2S + 1
 [basis]
 name = "sto-3g"  # bundled basis name, case-insensitive (required unless path is set) [minimal input]
 # path = "my-basis.gbs"  # Gaussian-94 basis file; unset: name selects a bundled basis; read only without name
+# aux_threshold: Hartree; accuracy of a fitting basis spelled "acd" or "accd", generated from the orbital basis; not read here: only with a fitting basis spelled "acd" or "accd" (default 1e-5)
 
 [method]
 kind = "rhf"     # the method (required) [minimal input]

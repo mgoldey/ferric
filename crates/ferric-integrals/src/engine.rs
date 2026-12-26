@@ -5,7 +5,7 @@
 //! and reused across shell loops.
 
 use crate::basis_bridge::PreparedBasis;
-use crate::capability::{require_libint_class, LibintClass};
+use crate::capability::{require_aux_engine, require_libint_class, LibintClass};
 use crate::ffi;
 use crate::ffi::CAtom;
 use crate::operator::{Operator, OperatorKind};
@@ -19,6 +19,22 @@ use std::os::raw::{c_int, c_void};
 /// total angular momentum `L` reads `m = 0..=L`, its first derivative
 /// `m = 0..=L+1`. Pinned to the shim by a unit test.
 const TERF_TABLE_DEPTH: i32 = 24;
+
+/// The contraction length a 3-centre libint2 engine is sized for.
+///
+/// libint2 allocates `n^3` primitive records (about 1 kB each) for a stated
+/// length `n`, and one `(P|mu nu)` uses at most `n_P n_obs^2` of them. So `n`
+/// is the smallest number whose cube holds that product, which keeps an
+/// engine small next to a long auxiliary contraction (45 primitives for
+/// `auxbasis = "acd"` on cc-pVDZ).
+fn three_center_nprim(obs: &PreparedBasis, dfbs: &PreparedBasis) -> c_int {
+    let (n_obs, n_aux) = (i64::from(obs.max_nprim()), i64::from(dfbs.max_nprim()));
+    let needed = n_aux * n_obs * n_obs;
+    let longest = obs.max_nprim().max(dfbs.max_nprim());
+    (1..longest)
+        .find(|&n| i64::from(n).pow(3) >= needed)
+        .unwrap_or(longest)
+}
 
 fn operator_kind_to_ffi(kind: OperatorKind) -> Result<c_int, FerricError> {
     match kind {
@@ -943,6 +959,8 @@ impl Engine {
             });
         }
 
+        require_aux_engine(LibintClass::ThreeCentre, 0, dfbs, obs)?;
+        let nprim = three_center_nprim(obs, dfbs);
         let mut handles = Vec::new();
 
         let n_comp = if op.is_composite {
@@ -958,9 +976,8 @@ impl Engine {
             };
             let op_kind = operator_kind_to_ffi(kind)?;
             // SAFETY: FFI call with valid metadata. Null-checked below.
-            let h = unsafe {
-                ffi::scf_engine_create_3center(op_kind, omega, max_nprim, max_l, precision)
-            };
+            let h =
+                unsafe { ffi::scf_engine_create_3center(op_kind, omega, nprim, max_l, precision) };
             if h.is_null() {
                 return Err(FerricError::Libint("3-center engine not available".into()));
             }
@@ -999,6 +1016,7 @@ impl Engine {
             });
         }
 
+        require_aux_engine(LibintClass::TwoCentre, 0, dfbs, dfbs)?;
         let mut handles = Vec::new();
 
         let n_comp = if op.is_composite {
@@ -1691,8 +1709,8 @@ impl Engine {
                 "3-center",
             );
         }
-        require_libint_class(LibintClass::ThreeCentre, 1, dfbs.max_l(), obs.max_l())?;
-        let max_nprim = obs.max_nprim().max(dfbs.max_nprim());
+        require_aux_engine(LibintClass::ThreeCentre, 1, dfbs, obs)?;
+        let nprim = three_center_nprim(obs, dfbs);
         let max_l = obs.max_l().max(dfbs.max_l());
         let max_fn_obs = obs.shell_dims().iter().copied().max().unwrap_or(1);
         let max_fn_df = dfbs.shell_dims().iter().copied().max().unwrap_or(1);
@@ -1703,9 +1721,7 @@ impl Engine {
             |op_kind, omega| {
                 // SAFETY: FFI call with valid metadata; the caller null-checks.
                 unsafe {
-                    ffi::scf_engine_create_3center_deriv(
-                        op_kind, omega, max_nprim, max_l, precision,
-                    )
+                    ffi::scf_engine_create_3center_deriv(op_kind, omega, nprim, max_l, precision)
                 }
             },
         )
@@ -1767,7 +1783,7 @@ impl Engine {
                 "2-center",
             );
         }
-        require_libint_class(LibintClass::TwoCentre, 1, dfbs.max_l(), dfbs.max_l())?;
+        require_aux_engine(LibintClass::TwoCentre, 1, dfbs, dfbs)?;
         let max_fn = dfbs.shell_dims().iter().copied().max().unwrap_or(1);
         let (max_nprim, max_l) = (dfbs.max_nprim(), dfbs.max_l());
         Self::libint_deriv_engine(&op, 6 * max_fn * max_fn, "2-center", |op_kind, omega| {

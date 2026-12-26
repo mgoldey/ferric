@@ -22,6 +22,7 @@ The derivations, proofs and measurements for `ferric-integrals` are in the ferri
 | The factorization, the metric, Cholesky and eigendecomposition factors | `factorization-and-metric` | [`book/src/06-density-fitting/01-factorization-and-metric.md`](../../book/src/06-density-fitting/01-factorization-and-metric.md) | — | — |
 | Three-index sources: in core, packed, spilled, recomputed | `three-index-sources` | [`book/src/06-density-fitting/02-three-index-sources.md`](../../book/src/06-density-fitting/02-three-index-sources.md) | — | — |
 | Complementary auxiliary basis (CABS) | `cabs` | [`book/src/06-density-fitting/04-cabs.md`](../../book/src/06-density-fitting/04-cabs.md) | — | — |
+| Auxiliary sets from the orbital basis (aCD, acCD) | `atomic-cholesky` | [`book/src/06-density-fitting/06-atomic-cholesky.md`](../../book/src/06-density-fitting/06-atomic-cholesky.md) | — | — |
 | Direct and incremental J/K builds | `direct-and-incremental` | [`book/src/07-hartree-fock/03-direct-and-incremental.md`](../../book/src/07-hartree-fock/03-direct-and-incremental.md) | — | — |
 | Closed-shell RI-MP2 energy | `closed-shell-ri-mp2` | [`book/src/10-mp2/01-closed-shell-ri-mp2.md`](../../book/src/10-mp2/01-closed-shell-ri-mp2.md) | — | — |
 | Attenuated MP2: erfc and terfc | `attenuated-mp2` | [`book/src/10-mp2/04-attenuated-mp2.md`](../../book/src/10-mp2/04-attenuated-mp2.md) | `scripts/mp2_family_sympy.py` | `mp2.att.terfc-kernel` |

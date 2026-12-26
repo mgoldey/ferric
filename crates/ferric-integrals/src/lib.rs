@@ -159,6 +159,17 @@ pub fn libint_g12_max_am() -> Option<i32> {
     (am >= 0).then_some(am)
 }
 
+/// Whether the linked libint2 was generated for spherical (solid-harmonic)
+/// auxiliary shells only, for its `"eri3"` and `"eri2"` integrals
+/// (`--enable-eri3-pure-sh`, `--enable-eri2-pure-sh`; each holds for every
+/// derivative order). The published wheels' libint2 is. A Cartesian auxiliary
+/// shell with l > 1 is refused there ([`capability::require_spherical_aux`]).
+pub fn libint_spherical_aux_only() -> std::collections::BTreeMap<&'static str, bool> {
+    // SAFETY: returns a compile-time constant; any argument is valid.
+    let only = |cls| unsafe { ffi::scf_libint_spherical_aux_only(cls) != 0 };
+    [("eri3", only(1)), ("eri2", only(2))].into_iter().collect()
+}
+
 /// How the integral shim links libint2: `"static"` (a prefix with
 /// `libint2.a`) or `"shared"` (`libint2.so`, e.g. conda-forge 2.13.1).
 pub fn libint_linkage() -> &'static str {

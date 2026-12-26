@@ -44,7 +44,7 @@
 //!   re-solves; an empty request reports nothing and a repeat is ignored.
 //!
 //! Mutation checks (applied and reverted, 2026-11-27), each failing
-//! `pair_b3lyp`:
+//! the pair's case (then one test, `pair_b3lyp`, now three):
 //!
 //! * the hole and particle weights swapped: root 1's hole comes out 0.627 on
 //!   the carbonyl carbon against PySCF's 0.015, a deviation of 0.61 (the
@@ -115,7 +115,15 @@ fn fragments(refj: &Value) -> Option<Vec<Vec<usize>>> {
     })
 }
 
-fn check_case(mol: &str, key: &str, xc: Option<&str>) {
+/// Every `(method, solver)` of a case.
+const ALL_RUNS: [(TddftMethod, TddftSolver); 4] = [
+    (TddftMethod::Tda, TddftSolver::Dense),
+    (TddftMethod::Tda, TddftSolver::Davidson),
+    (TddftMethod::Casida, TddftSolver::Dense),
+    (TddftMethod::Casida, TddftSolver::Davidson),
+];
+
+fn check_case(mol: &str, key: &str, xc: Option<&str>, runs: &[(TddftMethod, TddftSolver)]) {
     let refj = load_ref(mol);
     let n_states = refj["n_states"].as_u64().unwrap() as usize;
     let xyz = format!(
@@ -149,6 +157,9 @@ fn check_case(mol: &str, key: &str, xc: Option<&str>) {
         };
         let rec = &refj["cases"][key][mkey];
         for solver in [TddftSolver::Dense, TddftSolver::Davidson] {
+            if !runs.contains(&(method, solver)) {
+                continue;
+            }
             let run = |schemes: Vec<AtomPartition>| {
                 let tcfg = TddftConfig {
                     n_roots: n_states,
@@ -227,7 +238,10 @@ fn check_case(mol: &str, key: &str, xc: Option<&str>) {
             }
         }
     }
-    // Asking for nothing reports nothing.
+    // Asking for nothing reports nothing. Checked beside the dense TDA run.
+    if !runs.contains(&(TddftMethod::Tda, TddftSolver::Dense)) {
+        return;
+    }
     let off = TddftConfig {
         n_roots: n_states,
         method: TddftMethod::Tda,
@@ -313,10 +327,13 @@ fn compare(
 
 macro_rules! case {
     ($name:ident, $mol:literal, $key:literal, $xc:expr) => {
+        case!($name, $mol, $key, $xc, &ALL_RUNS);
+    };
+    ($name:ident, $mol:literal, $key:literal, $xc:expr, $runs:expr) => {
         #[test]
         #[ignore = "validation: TDDFT atom-resolved state character vs PySCF"]
         fn $name() {
-            check_case($mol, $key, $xc);
+            check_case($mol, $key, $xc, $runs);
         }
     };
 }
@@ -329,4 +346,25 @@ case!(
     "HYB_GGA_XC_CAM_B3LYP",
     Some("HYB_GGA_XC_CAM_B3LYP")
 );
-case!(pair_b3lyp, "h2co_c2h4_8ang", "B3LYP", Some("B3LYP"));
+// The pair is by far the longest case, so its four runs are three tests.
+case!(
+    pair_b3lyp_tda_dense,
+    "h2co_c2h4_8ang",
+    "B3LYP",
+    Some("B3LYP"),
+    &ALL_RUNS[..1]
+);
+case!(
+    pair_b3lyp_tda_davidson,
+    "h2co_c2h4_8ang",
+    "B3LYP",
+    Some("B3LYP"),
+    &ALL_RUNS[1..2]
+);
+case!(
+    pair_b3lyp_casida,
+    "h2co_c2h4_8ang",
+    "B3LYP",
+    Some("B3LYP"),
+    &ALL_RUNS[2..]
+);

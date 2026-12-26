@@ -279,6 +279,9 @@ extern "C" {
     /// derivative order `deriv` (0..=2); -1 when the build does not define
     /// it, did not generate the class, or the arguments are out of range.
     pub fn scf_libint_max_am(cls: c_int, deriv: c_int) -> c_int;
+    /// 1 when the linked libint2 takes only solid-harmonic auxiliary shells
+    /// above l = 1 in class `cls` (1 eri3, 2 eri2), else 0.
+    pub fn scf_libint_spherical_aux_only(cls: c_int) -> c_int;
     /// `LIBINT2_MAX_AM_R12kG12` of the linked libint2, or -1.
     pub fn scf_libint_g12_max_am() -> c_int;
     /// deriv_order=2 engine; NULL without second-derivative support or when

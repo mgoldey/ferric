@@ -9,6 +9,9 @@
 //! `ferric-python`'s console-script entry point calls [`try_run`] with
 //! Python's `sys.argv`.
 
+mod acd_aux;
+#[doc(hidden)]
+pub use acd_aux::GENERATED_AUX_KEYS;
 mod cas;
 mod cdft;
 mod config;
@@ -126,7 +129,9 @@ pub fn version_text() -> String {
 /// The `libint:` value of `ferric --version`: the libint2 version followed by
 /// the build's max angular momentum per integral class (one entry per
 /// derivative order) and its G12 limit, e.g.
-/// `2.13.1 (eri 7,6,3; eri3 7,7,4; eri2 7,7,4; onebody 7,6,3; g12 4)`.
+/// `2.13.1 (eri 7,6,3; eri3 7,7,4; eri2 7,7,4; onebody 7,6,3; g12 4)`, and
+/// `spherical auxiliary only: eri3,eri2` when the build takes no Cartesian
+/// auxiliary shells there.
 /// Two wheels with the same version and commit can differ only here.
 pub fn libint_summary() -> String {
     let max_am = ferric_integrals::libint_max_am();
@@ -144,6 +149,13 @@ pub fn libint_summary() -> String {
         .collect();
     let g12 = ferric_integrals::libint_g12_max_am().map_or("none".to_string(), |l| l.to_string());
     parts.push(format!("g12 {g12}"));
+    let spherical: Vec<&str> = ["eri3", "eri2"]
+        .into_iter()
+        .filter(|class| ferric_integrals::libint_spherical_aux_only()[class])
+        .collect();
+    if !spherical.is_empty() {
+        parts.push(format!("spherical auxiliary only: {}", spherical.join(",")));
+    }
     format!(
         "{} ({})",
         ferric_integrals::libint_version(),
@@ -1009,6 +1021,9 @@ fn load_and_install(cli: &CliArgs) -> Result<Config, CliError> {
             return Err(CliError::msg(e));
         }
     };
+    for line in &cfg.generated_aux {
+        eprintln!("[ferric] {line}");
+    }
     cfg.scf.verbose = cfg.scf.verbose || cli.verbose;
     // Only a written key overrides: an absent `[parallel]` keeps whatever the
     // host process set (`ferric.set_blas_threads` before the `ferric` console script, `_cli_main`).
@@ -1058,6 +1073,11 @@ fn load_and_install(cli: &CliArgs) -> Result<Config, CliError> {
         Some(p) => {
             if ferric_scf::runlog::init(&p) {
                 eprintln!("[ferric] JSON run log: {}", p.display());
+                if let Some(rl) = ferric_scf::runlog::log() {
+                    for text in &cfg.generated_aux {
+                        rl.note("generated_aux", serde_json::json!({ "text": text }));
+                    }
+                }
             }
         }
         // Explicitly poison the sink so a later library call cannot install

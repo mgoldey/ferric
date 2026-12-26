@@ -1279,6 +1279,20 @@ int scf_libint_max_am(int cls, int deriv) {
     return table[cls][deriv];
 }
 
+/* The very macros engine.impl.h asserts under (2.7.2: ERI3_PURE_SH; 2.13:
+ * LIBINT_ERI3_PURE_SH), and the generator's own record in libint2_params.h. */
+int scf_libint_spherical_aux_only(int cls) {
+    switch (cls) {
+#if defined(ERI3_PURE_SH) || defined(LIBINT_ERI3_PURE_SH) || defined(LIBINT2_ERI3_PURE_SH)
+        case 1: return 1;
+#endif
+#if defined(ERI2_PURE_SH) || defined(LIBINT_ERI2_PURE_SH) || defined(LIBINT2_ERI2_PURE_SH)
+        case 2: return 1;
+#endif
+        default: return 0;
+    }
+}
+
 int scf_libint_g12_max_am(void) {
 #if defined(LIBINT2_SUPPORT_G12) && defined(LIBINT2_MAX_AM_R12kG12)
     return LIBINT2_MAX_AM_R12kG12;
@@ -1494,6 +1508,9 @@ int scf_compute_second_moment(const scf_basis *bs, const double *origin,
 
 /* --- 3-center and 2-center ERI engines for density fitting / RI --- */
 
+// The contraction length is set after the bra-ket: libint2 allocates
+// max_nprim^rank primitive records, the constructor does so for rank 4, and
+// `set` does not give them back.
 scf_engine *scf_engine_create_3center(int op_kind, double omega,
                                           int max_nprim, int max_L, double precision) {
 #if LIBINT2_SUPPORT_ERI3
@@ -1502,8 +1519,8 @@ scf_engine *scf_engine_create_3center(int op_kind, double omega,
     if (!ok) return nullptr;
     std::lock_guard<std::mutex> lock(libint_ctor_mutex);
     try {
-        Engine eng(op, max_nprim, max_L, 0, precision);
-        eng.set(libint2::BraKet::xs_xx);
+        Engine eng(op, 1, max_L, 0, precision);
+        eng.set(libint2::BraKet::xs_xx).set_max_nprim(max_nprim);
         if (op_needs_scalar_param(op_kind)) eng.set_params(omega);
         return new (std::nothrow) scf_engine{std::move(eng)};
     } catch (...) {
@@ -1523,8 +1540,8 @@ scf_engine *scf_engine_create_2center(int op_kind, double omega,
     if (!ok) return nullptr;
     std::lock_guard<std::mutex> lock(libint_ctor_mutex);
     try {
-        Engine eng(op, max_nprim, max_L, 0, precision);
-        eng.set(libint2::BraKet::xs_xs);
+        Engine eng(op, 1, max_L, 0, precision);
+        eng.set(libint2::BraKet::xs_xs).set_max_nprim(max_nprim);
         if (op_needs_scalar_param(op_kind)) eng.set_params(omega);
         return new (std::nothrow) scf_engine{std::move(eng)};
     } catch (...) {
@@ -1704,8 +1721,8 @@ scf_engine *scf_engine_create_3center_deriv(int op_kind, double omega,
     if (!ok) return nullptr;
     std::lock_guard<std::mutex> lock(libint_ctor_mutex);
     try {
-        Engine eng(op, max_nprim, max_L, 1, precision);
-        eng.set(libint2::BraKet::xs_xx);
+        Engine eng(op, 1, max_L, 1, precision);
+        eng.set(libint2::BraKet::xs_xx).set_max_nprim(max_nprim);
         if (op_needs_scalar_param(op_kind)) eng.set_params(omega);
         return new (std::nothrow) scf_engine{std::move(eng)};
     } catch (...) {
@@ -1725,8 +1742,8 @@ scf_engine *scf_engine_create_2center_deriv(int op_kind, double omega,
     if (!ok) return nullptr;
     std::lock_guard<std::mutex> lock(libint_ctor_mutex);
     try {
-        Engine eng(op, max_nprim, max_L, 1, precision);
-        eng.set(libint2::BraKet::xs_xs);
+        Engine eng(op, 1, max_L, 1, precision);
+        eng.set(libint2::BraKet::xs_xs).set_max_nprim(max_nprim);
         if (op_needs_scalar_param(op_kind)) eng.set_params(omega);
         return new (std::nothrow) scf_engine{std::move(eng)};
     } catch (...) {

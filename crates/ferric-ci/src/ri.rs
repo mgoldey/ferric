@@ -67,20 +67,15 @@ const DRESS_BLOCK: usize = 128;
 /// Plan and trace label of the fitted tensor.
 pub const RI_LABEL: &str = "RI tensor B(P|mn) [P][mn]";
 
-/// The registry's primary name of the bundled basis `name` resolves to
-/// (case-insensitive, aliases included). Any other name is an error: the
-/// auxiliary basis of the RI route is always a bundled set.
+/// The primary name of the set `name` loads ([`basis::primary_name`]): a
+/// bundled one, or one generated in this process. Any other name is an error.
 pub fn resolve_aux_name(name: &str) -> Result<&'static str, String> {
-    let stem = basis::bundled_stem(name).ok_or_else(|| {
+    basis::primary_name(name).ok_or_else(|| {
         format!(
             "auxbasis {name:?} is not a bundled basis set (known: {})",
             basis::bundled_names().join(", ")
         )
-    })?;
-    basis::bundled_names()
-        .into_iter()
-        .find(|n| basis::bundled_stem(n) == Some(stem))
-        .ok_or_else(|| format!("auxbasis {name:?}: no primary registry name for {stem}"))
+    })
 }
 
 /// The auxiliary basis `aux` prepared on `mol`.
@@ -112,8 +107,8 @@ impl RiTensor {
             .saturating_add(naux.saturating_mul(naux).saturating_mul(3))
     }
 
-    /// `B = L⁻¹ (Q|mn)` for the orbital basis `prep` and the bundled
-    /// auxiliary basis `aux` on `mol`, in memory in one panel.
+    /// `B = L⁻¹ (Q|mn)` for the orbital basis `prep` and the auxiliary basis
+    /// named `aux` on `mol`, in memory in one panel.
     pub fn build(mol: &Molecule, prep: &PreparedBasis, aux: &str) -> Result<Self, FerricError> {
         Self::build_at(mol, prep, aux, &Residency::memory(usize::MAX))
     }
@@ -648,6 +643,11 @@ mod tests {
             resolve_aux_name("DEF2-UNIVERSAL-JKFIT"),
             Ok("def2-universal-jkfit")
         );
+        let orbital = basis::bundled("6-31g").unwrap();
+        let kind = basis::acd::Kind::Accd;
+        let set = basis::acd::generate(&orbital, &[1], kind, 1e-3, 7).unwrap();
+        let name = basis::register_generated(set);
+        assert_eq!(resolve_aux_name(&name), Ok(name.as_str()));
         let e = resolve_aux_name("no-such-aux").unwrap_err();
         assert!(e.contains("not a bundled basis set"), "{e}");
     }

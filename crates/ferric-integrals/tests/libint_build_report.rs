@@ -2,7 +2,10 @@
 //! `libint2_params.h` the shim was compiled against says, for whichever
 //! libint2 this build uses (no hard-coded version numbers).
 
-use ferric_integrals::{libint_g12_max_am, libint_linkage, libint_max_am, libint_max_deriv_order};
+use ferric_integrals::{
+    libint_g12_max_am, libint_linkage, libint_max_am, libint_max_deriv_order,
+    libint_spherical_aux_only,
+};
 
 #[allow(dead_code)]
 mod cxx {
@@ -48,6 +51,23 @@ fn max_am_matches_the_compiled_against_header() {
             !expected.is_empty(),
             "header defines no LIBINT2_MAX_AM_{stem}"
         );
+        assert_eq!(report[key], expected, "{key}");
+    }
+}
+
+/// The macros under which `engine.impl.h` asserts on a Cartesian auxiliary
+/// shell, as `config.h` defines them (2.7.2: `ERI3_PURE_SH`; 2.13:
+/// `LIBINT_ERI3_PURE_SH`).
+#[test]
+fn spherical_aux_only_matches_the_compiled_against_header() {
+    let path = concat!(env!("FERRIC_LIBINT_ROOT"), "/include/libint2/config.h");
+    let header = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    let report = libint_spherical_aux_only();
+    assert_eq!(report.len(), 2);
+    for (key, stem) in [("eri3", "ERI3_PURE_SH"), ("eri2", "ERI2_PURE_SH")] {
+        let expected = [stem.to_string(), format!("LIBINT_{stem}")]
+            .iter()
+            .any(|name| header_macro(&header, name).is_some());
         assert_eq!(report[key], expected, "{key}");
     }
 }

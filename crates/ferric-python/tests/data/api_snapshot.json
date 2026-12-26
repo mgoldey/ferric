@@ -1481,6 +1481,29 @@
       }
      ]
     },
+    "generate_aux": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "basis_set"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "mol"
+      },
+      {
+       "default": "'accd'",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "kind"
+      },
+      {
+       "default": "Ellipsis",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux_threshold"
+      }
+     ]
+    },
     "n_functions": {
      "kind": "method",
      "signature": [
@@ -1493,6 +1516,9 @@
        "name": "mol"
       }
      ]
+    },
+    "name": {
+     "kind": "attribute"
     },
     "shells": {
      "kind": "method",

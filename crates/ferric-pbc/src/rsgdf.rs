@@ -2790,16 +2790,24 @@ impl MetricSolve {
     }
 }
 
-/// libint2 (as built for ferric) assumes solid-harmonic shells for l > 1 in
-/// 2- and 3-centre two-body integrals and ABORTS the process on a Cartesian
-/// one (`engine.impl.h`, `ERI2_PURE_SH`). Refuse such an aux basis up front
-/// with a typed error instead.
+/// The periodic fits take spherical auxiliary shells above `l = 1` only: no
+/// other set is tested against the periodic sums, whatever the linked libint2
+/// takes (its own limit is refused where an engine is built,
+/// `ferric_integrals::capability`). Generated sets are for molecules, with or
+/// without a Cartesian shell.
 pub(crate) fn require_pure_aux(aux: &PreparedBasis, who: &str) -> Result<(), FerricError> {
+    let name = &aux.basis_set().name;
+    if ferric_core::basis::acd::kind_of_name(name).is_some() {
+        return Err(FerricError::Basis(format!(
+            "{who}: generated fitting sets are for molecules; name a bundled set for a periodic \
+             run instead of {name:?}"
+        )));
+    }
     for (i, sh) in aux.located_shells().iter().enumerate() {
         if sh.l > 1 && !sh.pure {
             return Err(FerricError::Basis(format!(
-                "{who}: aux shell {i} has l = {} and is Cartesian; libint2's 2/3-centre \
-                 integrals require solid-harmonic (pure) shells above l = 1",
+                "{who}: aux shell {i} has l = {} and is Cartesian; periodic fits take spherical \
+                 (pure) auxiliary shells above l = 1 only",
                 sh.l
             )));
         }

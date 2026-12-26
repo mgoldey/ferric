@@ -138,6 +138,8 @@ approximations/f32-rik/approximate                            -76.0267355059  1e
 approximations/f32-rik/exact                                  -76.0267354428  1e-06  energy =
 approximations/frozen-core/approximate                        -76.2284642566  1e-07  Total =
 approximations/frozen-core/exact                              -76.2308014530  1e-07  Total =
+approximations/generated-fit/approximate                      -76.0103663991  1e-07  energy =
+approximations/generated-fit/exact                            -76.0104815706  1e-07  energy =
 approximations/gw-pade/approximate                                   12.1600  0.0002  HOMO IP =
 approximations/gw-pade/exact                                         12.1600  0.0002  HOMO IP =
 approximations/laplace-cdd/approximate                        -76.2308024954  1e-07  omega-RI-CDD total:

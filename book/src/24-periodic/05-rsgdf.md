@@ -545,9 +545,9 @@ the $\mathbf G = 0$-dropped kernel, and the build stops with that message.
   solve. The number of dropped eigenvalues is reported. This is also why the
   molecular `DfJ`/`DfK` builders are not reused: both recompute a molecular
   metric, and `DfJ` inverts it with LU.
-- The auxiliary basis must have pure (solid-harmonic) shells above $l = 1$:
-  libint2's two- and three-centre integrals abort on a Cartesian one, so the
-  build refuses such a basis with a typed error first.
+- The auxiliary basis must have pure (solid-harmonic) shells above $l = 1$;
+  a Cartesian one is refused. Fitting sets generated from the orbital basis
+  (@sec:atomic-cholesky) are for molecules and are refused too.
 
 ## Options {#rsgdf-options}
 

@@ -476,8 +476,10 @@ impl Certificate {
         self.cap_grade(reference.grade, why)
     }
 
-    /// Record density fitting with auxiliary basis `aux` (approximation `ri`).
+    /// Record density fitting with auxiliary basis `aux` (approximation `ri`);
+    /// a generated set also with its size ([`crate::basis::acd::describe`]).
     pub fn with_ri(self, aux: &str) -> Self {
+        let aux = crate::basis::acd::describe(aux);
         self.with_approximation("ri", format!("aux {aux}"))
     }
 
