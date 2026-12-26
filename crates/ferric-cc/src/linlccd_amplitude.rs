@@ -477,7 +477,7 @@ fn linlccd_masked_solve(
 /// of [`amplitude_linlccd`] (the `amplitude_drpa_direct` pattern): the
 /// global (naux, no·nv) B, the (naux, nao²) AO `eri3_tensor`, and the N⁵
 /// whitening GEMM are never formed. RHS (ia|jb) via per-occupied sparse
-/// strips ([`assemble_ragged_direct_local`], scale = 1.0); the hh OOOO
+/// strips ([`assemble_ragged_direct_local_screened`], scale = 1.0); the hh OOOO
 /// block via the occ-occ direct pass ([`assemble_boo_direct`] — full aux
 /// rows + GLOBAL whitening, so the hh matvec stays the exact Gram the
 /// proof-notebook license requires). `Full` adds the pp ladder as
