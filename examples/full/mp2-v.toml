@@ -114,6 +114,7 @@ mp2v_nlc_n_angular = 50      # MP2-V VV10 angular points
 # linlccd_variant: hh | drivers-only | full; not read here: linlccd only
 # linlccd_integrals: ri | exact; not read here: linlccd only
 # rings: needed | all; not read here: rs-mp2-rpa only
+# lr_aux_threshold: smaller fitting set of the long-range numbers; not read here: rs-mp2-rpa with formulation = "delta-lr" only
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: exact rimp2 energies only
 # reference: uhf | rohf; not read here: open-shell rimp2 energies only
 # c_os: opposite-spin scale; not read here: scs-mp2, scs-mp2-2terfc and laplace-sos-mp2 only

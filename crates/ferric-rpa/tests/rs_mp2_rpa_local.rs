@@ -161,6 +161,12 @@ fn refusals() {
     };
     let e = go(&terf, 1e-3).unwrap_err().to_string();
     assert!(e.contains("signed"), "{e}");
+    let small = RsMp2RpaConfig {
+        lr_aux_threshold: Some(1e-2),
+        ..Default::default()
+    };
+    let e = go(&small, 1e-3).unwrap_err().to_string();
+    assert!(e.contains("lr_aux_threshold"), "{e}");
     let e = rs_mp2_lr_rpa_local_on(&aux, &rhf, &cfg, &RsMp2RpaLocal::new(1e-3), &points(), &[])
         .unwrap_err()
         .to_string();

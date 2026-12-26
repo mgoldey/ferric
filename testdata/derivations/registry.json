@@ -1569,6 +1569,16 @@
         "scripts/rs_mp2_rpa_matched_local_sympy.py"
       ]
     },
+    "rs-mp2-rpa-small-set": {
+      "book": [
+        "book/src/26-rs-mp2-rpa/09-small-set.md#small-set-choice",
+        "book/src/26-rs-mp2-rpa/09-small-set.md#small-set-error",
+        "book/src/26-rs-mp2-rpa/09-small-set.md#small-set-terf"
+      ],
+      "scripts": [
+        "scripts/rs_mp2_rpa_small_set_sympy.py"
+      ]
+    },
     "scs-mp2": {
       "book": [
         "book/src/10-mp2/03-scs-and-kappa.md#scs-and-kappa-scs-mp2"

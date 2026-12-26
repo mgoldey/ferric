@@ -410,6 +410,21 @@ the files only.
   `BasisSet.generate_aux(basis_set, mol, kind="accd", aux_threshold=1e-5)`, and
   `BasisSet.name`. No run uses a generated set unless it is named; the warning
   about an orbital basis without a matched fitting set now mentions it.
+- **Fewer fitting functions for the long range of `rs-mp2-rpa`.**
+  `[mp2] lr_aux_threshold` (Python `lr_aux_threshold=`) computes the long-range
+  dRPA of `formulation = "delta-lr"` and the second-order term
+  subtracted from it in the shells of the fitting set that the long-range
+  interaction needs. The Coulomb and short-range MP2 keep the full set. It takes
+  erf and terf, closed and open shell, and scans. The set is chosen per element,
+  never per geometry, and near-null modes of the fit
+  fade out, so the smaller set makes no step in the energy as atoms move.
+  (`[rpa] trunc_thresh` above its default 0 drops response modes at a limit and
+  can make one, with either set.) In a scan over omega or r0 the energy
+  jumps where a shell enters. The output, the run log and the certificate record the
+  threshold and the number of functions. Off unless named; a run
+  without the key gives the same numbers as before. In Python,
+  `BasisSet.long_range_aux` returns the set, `MetricFactor.through_erf` the terf
+  factor in it, and `result.long_range_ri` what a run kept.
 - **A Cartesian fitting set no longer aborts the process** where libint2 has
   only spherical auxiliary functions, as in the published wheels, and neither
   does an auxiliary shell above the library's angular-momentum limit: both are

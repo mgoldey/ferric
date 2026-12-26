@@ -8,7 +8,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::ScfResult;
-use ndarray::Array2;
+use ndarray::{Array2, ArrayView2};
 
 /// Compact RI-MO intermediates needed for RPA-family methods.
 ///
@@ -220,6 +220,51 @@ fn intermediates_of_space(
         first_occ: space.first_occ,
         naux: dfbs.nbasis(),
     })
+}
+
+/// The signed factor `(pos, neg)` of a kernel fitted through `dressing`
+/// ([`crate::metric_factor::CrossDressing`]), from one pass over the 3-index
+/// integrals: `(ia|op|jb) = pos.b_ovᵀ pos.b_ov - neg.b_ovᵀ neg.b_ov`. Each part's
+/// `naux` is its own row count and its `v_inv_sqrt` its rows of the dressing.
+/// `spin` is `None` for a closed shell, else whether to take alpha.
+pub fn compute_signed_intermediates(
+    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+    dressing: &crate::metric_factor::CrossDressing,
+    scf: &ScfResult,
+    spaces: &OrbitalSpaces,
+    memory_budget_bytes: Option<usize>,
+    spin: Option<bool>,
+) -> Result<(RpaIntermediates, RpaIntermediates), FerricError> {
+    let (c, space) = match spin {
+        None => (scf.mos_r(), *spaces.closed_shell()?),
+        Some(is_alpha) => spin_orbitals(scf, spaces, is_alpha)?,
+    };
+    let (c_occ, c_vir) = space.active_blocks(c)?;
+    let budget = eri3_budget_bytes(memory_budget_bytes);
+    let pos = {
+        let mut src = crate::mo_factors::ao_source(dressing.fit, obs, dfbs, budget)?;
+        stream_dressed_mo_band(&mut src, dressing.matrix(), &c_occ, &c_vir, None)?
+    };
+    let nov = pos.ncols();
+    // The rows are in order in memory, so the tail is the negative part.
+    let (mut values, offset) = pos.into_raw_vec_and_offset();
+    debug_assert_eq!(offset.unwrap_or(0), 0);
+    let tail = values.split_off(dressing.n_pos() * nov);
+    let part = |values: Vec<f64>, rows: ArrayView2<'_, f64>| {
+        let naux = rows.nrows();
+        Ok::<_, FerricError>(RpaIntermediates {
+            b_ov: Array2::from_shape_vec((naux, nov), values)
+                .map_err(|e| FerricError::General(format!("signed factor: {e}")))?,
+            v_inv_sqrt: rows.to_owned(),
+            nocc: space.nocc,
+            nvir: space.nvir,
+            nocc_total: space.nocc_total,
+            first_occ: space.first_occ,
+            naux,
+        })
+    };
+    let (rows_pos, rows_neg) = dressing.split();
+    Ok((part(values, rows_pos)?, part(tail, rows_neg)?))
 }
 
 /// Build B^P_{ia} = V^{-1/2} (P|ia) plus V^{-1/2} for RPA. Skips the MP2

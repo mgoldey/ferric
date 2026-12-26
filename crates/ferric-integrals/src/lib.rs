@@ -65,6 +65,8 @@ pub mod gaussian_geminal;
 /// Shared-primitive Coulomb kernel for the `(ss|ss)` and `(ss|sp)` classes of
 /// generally contracted groups (the direct J/K builder's `[scf] gc_kernel`).
 pub mod gc_kernel;
+/// The shells of a fitting set that a long-range interaction needs.
+pub mod long_range_aux;
 /// From-scratch McMurchie-Davidson 3-center-1-electron kernel producing the
 /// same `A^g` blocks as `cosx_a` for a BATCH of grid points, grid axis innermost.
 pub mod md3c1e;

@@ -9,8 +9,13 @@ use ferric_core::orbitals::{OrbitalSpace, OrbitalSpaces};
 use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::long_range_aux;
 use ferric_integrals::operator::Operator;
-use ferric_mo::intermediates::{compute_rpa_intermediates, RpaIntermediates};
+use ferric_mo::intermediates::{
+    compute_rpa_intermediates_fitted, compute_signed_intermediates, RpaIntermediates,
+};
+use ferric_mo::metric_factor::CrossDressing;
+use ferric_mo::omega_ri::RiFit;
 use ferric_mo::pair_blocks::SignedBOv;
 use ferric_mp2::rimp2::{spin_components_from_b_ov_at_width, spin_components_from_signed_b_ov};
 use ferric_scf::PreparedAux;
@@ -18,7 +23,7 @@ use ferric_scf::ScfResult;
 use ferric_tensors::store::Tier;
 
 use crate::energy::PanelAllowance;
-use crate::u_b_ov_store::{SpinFactors, UStore, UStoreLoad, UStorePlan};
+use crate::u_b_ov_store::{u_store_shape, SpinFactors, UStore, UStoreLoad, UStorePlan};
 use crate::PdepRpaConfig;
 
 /// Which algebraic form of the range-separated MP2 + RPA functional to use.
@@ -214,6 +219,13 @@ pub struct RsMp2RpaConfig {
     /// Which dRPA rings to compute beyond the formulation's own. Default
     /// [`RingSelection::Needed`].
     pub rings: RingSelection,
+    /// Compute every long-range number in the part of the fitting set the
+    /// long-range interaction needs, to this threshold
+    /// ([`ferric_integrals::long_range_aux::long_range_auxiliary`]); one
+    /// choice per operator pair. `None` (default) uses the full set. For
+    /// [`RsMp2RpaFormulation::DeltaLr`] only. The terf long range is then fitted in the erf
+    /// metric of the same omega ([`ferric_mo::metric_factor::CrossDressing`]).
+    pub lr_aux_threshold: Option<f64>,
 }
 
 /// The terf radius `r0` (Bohr) unless one is named: by `omega = 1/(r0 √2)` the
@@ -232,7 +244,30 @@ impl Default for RsMp2RpaConfig {
             drpa: PdepRpaConfig::default(),
             formulation: RsMp2RpaFormulation::DeltaLr,
             rings: RingSelection::Needed,
+            lr_aux_threshold: None,
         }
+    }
+}
+
+/// The fitting set the long-range numbers of a result were computed in, when
+/// it is a part of the full one ([`RsMp2RpaConfig::lr_aux_threshold`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LrAuxStats {
+    /// The threshold of the choice.
+    pub threshold: f64,
+    /// Auxiliary functions kept on the molecule.
+    pub functions: usize,
+    /// Auxiliary functions of the full set.
+    pub functions_full: usize,
+}
+
+impl std::fmt::Display for LrAuxStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} of {} auxiliary functions (lr_aux_threshold = {:e})",
+            self.functions, self.functions_full, self.threshold
+        )
     }
 }
 
@@ -302,6 +337,9 @@ pub struct RsMp2RpaResult {
     /// The amplitude threshold ε when the result is from the local route
     /// (`rs_mp2_rpa_local`), `None` for the RI scan.
     pub local_eps: Option<f64>,
+    /// The set of the long-range numbers (`lr` and what is derived from it)
+    /// when it is not the full fitting set, `None` otherwise.
+    pub lr_aux: Option<LrAuxStats>,
 }
 
 impl RsMp2RpaResult {
@@ -378,16 +416,75 @@ fn charged_on_route(
 ///
 /// The packed-tier test reads the shared pool, and the driver plans after it
 /// has reserved the persistent planes; with no pool installed the two agree.
+///
+/// With `cfg.lr_aux_threshold` the run has two stages, the full set without
+/// its long-range numbers and the small set with them; the larger charge is
+/// returned, with its stage's shape.
 pub fn scan_charge_for(
     mol: &Molecule,
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
     cfg: &RsMp2RpaConfig,
 ) -> Result<(crate::budget::PeakEstimateShape, crate::budget::ScanCharge), FerricError> {
-    let shape = scan_shape(mol, obs, obs.nbasis(), dfbs, cfg)?;
+    match small_set(mol, dfbs, cfg, operators_from_cfg(cfg).lr)? {
+        None => stage_charge((mol, obs, dfbs), cfg, true),
+        Some((small, _)) => two_stage_charge((mol, obs, dfbs), &small, cfg),
+    }
+}
+
+/// The larger charge of the two stages of a run with `cfg.lr_aux_threshold`.
+fn two_stage_charge(
+    (mol, obs, dfbs): (&Molecule, &PreparedBasis, &PreparedBasis),
+    small: &PreparedBasis,
+    cfg: &RsMp2RpaConfig,
+) -> Result<(crate::budget::PeakEstimateShape, crate::budget::ScanCharge), FerricError> {
+    let need = ranges_needed(&[cfg.formulation], cfg.rings);
+    let rings = Part::Rest.has_rings(&need);
+    let rest = stage_charge((mol, obs, dfbs), &without_terf(cfg), rings)?;
+    let lr = stage_charge((mol, obs, small), cfg, true)?;
+    Ok(if lr.1.total > rest.1.total { lr } else { rest })
+}
+
+/// Shape and charge of one stage over `dfbs`.
+fn stage_charge(
+    (mol, obs, dfbs): (&Molecule, &PreparedBasis, &PreparedBasis),
+    cfg: &RsMp2RpaConfig,
+    rings: bool,
+) -> Result<(crate::budget::PeakEstimateShape, crate::budget::ScanCharge), FerricError> {
     let budget = ferric_core::memory::resolve_budget_bytes(cfg.drpa.memory_budget_bytes);
-    let planes = scan_drpa_planes(cfg);
-    Ok((shape, charge_of(shape, cfg, budget, planes)))
+    let shape = scan_shape(mol, obs, obs.nbasis(), dfbs, cfg)?;
+    let charge = charge_of(shape, cfg, budget, scan_drpa_planes(cfg), rings);
+    Ok((shape, charge))
+}
+
+/// The part of the fitting set `dfbs` that `cfg.lr_aux_threshold` keeps for
+/// the long-range operator `lr`, and its size; `None` without the setting.
+pub(crate) fn small_set(
+    mol: &Molecule,
+    dfbs: &PreparedBasis,
+    cfg: &RsMp2RpaConfig,
+    lr: Operator,
+) -> Result<Option<(PreparedBasis, LrAuxStats)>, FerricError> {
+    let Some(threshold) = cfg.lr_aux_threshold else {
+        return Ok(None);
+    };
+    let zs: Vec<i32> = mol.atoms.iter().map(|a| a.z).collect();
+    let set = long_range_aux::long_range_auxiliary(dfbs.basis_set(), &zs, lr, threshold)?;
+    let small = PreparedBasis::new(mol, &set)?;
+    let stats = LrAuxStats {
+        threshold,
+        functions: small.nbasis(),
+        functions_full: dfbs.nbasis(),
+    };
+    Ok(Some((small, stats)))
+}
+
+/// `cfg` for a stage that holds no terf factor.
+fn without_terf(cfg: &RsMp2RpaConfig) -> RsMp2RpaConfig {
+    RsMp2RpaConfig {
+        attenuator: Attenuator::Erf,
+        ..cfg.clone()
+    }
 }
 
 /// The closed-shell preflight shape. `nmo` is the orbitals the reference
@@ -520,11 +617,15 @@ fn panel_budgets(
 /// With `cfg.attenuator == Terf` the charge is
 /// [`crate::budget::with_signed_lr`]: the Coulomb `b_ov` stays resident and
 /// the long-range dRPA is the signed log-det.
+///
+/// Without `rings` the stage computes second-order energies only and has no
+/// dRPA phase.
 fn charge_of(
     shape: crate::budget::PeakEstimateShape,
     cfg: &RsMp2RpaConfig,
     budget_bytes: usize,
     planes: crate::budget::EnergyRoutePlanes,
+    rings: bool,
 ) -> crate::budget::ScanCharge {
     let nov = shape.nocc.saturating_mul(shape.nvir);
     let panels = panel_budgets(shape, cfg, panel_budget_of(cfg), planes);
@@ -551,6 +652,9 @@ fn charge_of(
             crate::budget::laplace_kernel_extra_bytes(shape),
         );
     }
+    if !rings {
+        return without_drpa(base);
+    }
     if cfg.attenuator != Attenuator::Terf {
         return base;
     }
@@ -561,6 +665,16 @@ fn charge_of(
         held_b_ov_bytes(&[shape]),
         signed_drpa_bytes(&[shape], panels.signed),
     )
+}
+
+/// `base` of a stage that runs no dRPA.
+fn without_drpa(base: crate::budget::ScanCharge) -> crate::budget::ScanCharge {
+    let base = crate::budget::ScanCharge {
+        drpa_hard: 0,
+        drpa_soft: 0,
+        ..base
+    };
+    crate::budget::with_drpa_scratch(base, 0)
 }
 
 /// The Coulomb `b_ov` planes a terf scan keeps resident, one per shape.
@@ -1010,6 +1124,42 @@ pub fn rs_mp2_lr_rpa_erf_terf_scan(
     Ok((out, terf))
 }
 
+/// Which numbers of a scan one pass over a fitting set computes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// All of them, in the full set.
+    Whole,
+    /// Those of the long range, in its own set.
+    LongRange,
+    /// Those of the Coulomb and the short-range operator.
+    Rest,
+}
+
+impl Part {
+    /// Whether the part computes a ring energy of `need`.
+    fn has_rings(self, need: &BTreeSet<Range>) -> bool {
+        match self {
+            Part::Whole => true,
+            Part::LongRange => need.contains(&Range::Lr),
+            Part::Rest => need.contains(&Range::Full) || need.contains(&Range::Sr),
+        }
+    }
+}
+
+/// One pass of a scan: what it computes, at which points.
+#[derive(Clone, Copy)]
+struct Pass<'a> {
+    part: Part,
+    cfg: &'a RsMp2RpaConfig,
+    ops: &'a [(Operator, Operator)],
+    /// Per point, whether its long range is terf ([`lr_terf_flags`]).
+    terf: &'a [bool],
+    need: &'a BTreeSet<Range>,
+    formulations: &'a [RsMp2RpaFormulation],
+    /// Stop after the memory checks, before any integral.
+    check_only: bool,
+}
+
 /// Shared driver: one result per (operator pair, formulation), pair-major.
 fn scan_impl(
     mol: &Molecule,
@@ -1032,17 +1182,159 @@ fn scan_impl(
             )));
         }
     }
+    refuse_small_set_of_rings(cfg, formulations)?;
     ferric_scf::occupations::require_gap(mol, rhf, "rs-mp2-rpa")?;
-    if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
-        return scan_impl_unrestricted(mol, obs, dfbs, rhf, cfg, ops, formulations);
-    }
-    let need = ranges_needed(formulations, cfg.rings);
-    let terf_flags = lr_terf_flags(ops, cfg)?;
-    let signed = terf_flags.iter().any(|&t| t);
-    if signed && need.contains(&Range::Lr) {
+    let need = &ranges_needed(formulations, cfg.rings);
+    let terf = &lr_terf_flags(ops, cfg)?;
+    if terf.iter().any(|&t| t) && need.contains(&Range::Lr) {
         refuse_unsupported_signed_drpa(cfg)?;
     }
+    let pass = Pass {
+        part: Part::Whole,
+        cfg,
+        ops,
+        terf,
+        need,
+        formulations,
+        check_only: false,
+    };
+    let (rings, reference) = if matches!(rhf.spin, ferric_scf::Spin::Restricted) {
+        let rings = in_its_sets(mol, dfbs, &pass, |dfbs, pass| {
+            closed_pass((mol, obs, dfbs), rhf, pass)
+        })?;
+        (rings, (rhf.energy, None))
+    } else {
+        // The screened chi0 is closed-shell only (run_u_pdep_rpa refuses it too).
+        if let crate::Chi0Sparsity::BoysScreened { .. } = cfg.drpa.chi0_sparsity {
+            return Err(FerricError::General(format!(
+                "rs-mp2-rpa: chi0_sparsity {:?} is the Boys-screened chi0, which has no \
+                 open-shell version; use chi0_sparsity = \"dense\"",
+                cfg.drpa.chi0_sparsity
+            )));
+        }
+        let singles = crate::reference_singles(mol, rhf, cfg.frozen_core)?;
+        let uhf = ferric_scf::semicanonical::unrestricted_reference(mol, rhf)?;
+        let rings = in_its_sets(mol, dfbs, &pass, |dfbs, pass| {
+            open_pass((mol, obs, dfbs), &uhf, pass)
+        })?;
+        (rings, (rhf.energy, singles))
+    };
+    Ok(rings
+        .into_iter()
+        .flat_map(|(rings, lr_aux)| {
+            formulations.iter().map(move |&f| RsMp2RpaResult {
+                lr_aux,
+                ..rings.assemble(f, reference)
+            })
+        })
+        .collect())
+}
 
+/// Refuse `lr_aux_threshold` for anything but `DeltaLr`.
+fn refuse_small_set_of_rings(
+    cfg: &RsMp2RpaConfig,
+    formulations: &[RsMp2RpaFormulation],
+) -> Result<(), FerricError> {
+    if cfg.lr_aux_threshold.is_some() && formulations != [RsMp2RpaFormulation::DeltaLr] {
+        return Err(FerricError::unsupported(
+            "rs-mp2-rpa lr_aux_threshold with coupled rings".to_string(),
+            "a smaller fitting set serves the long-range correction of delta-lr; \
+             the coupled rings are dRPAs of the Coulomb and the short-range interaction, which \
+             need the full set",
+        ));
+    }
+    Ok(())
+}
+
+/// The numbers of every point of `pass`: all from `run(dfbs)`, or with
+/// `lr_aux_threshold` those of each point's long range from its own part of
+/// `dfbs` and the rest from `dfbs`. Both stages are checked against the memory
+/// budget before the first integral of either; each releases its memory before
+/// the next starts.
+fn in_its_sets(
+    mol: &Molecule,
+    dfbs: &PreparedBasis,
+    pass: &Pass<'_>,
+    run: impl Fn(&PreparedBasis, &Pass<'_>) -> Result<Vec<Rings>, FerricError>,
+) -> Result<Vec<(Rings, Option<LrAuxStats>)>, FerricError> {
+    if pass.cfg.lr_aux_threshold.is_none() {
+        return Ok(run(dfbs, pass)?.into_iter().map(|r| (r, None)).collect());
+    }
+    let no_terf = without_terf(pass.cfg);
+    let mut small = Vec::with_capacity(pass.ops.len());
+    for (lr, _) in pass.ops {
+        small.extend(small_set(mol, dfbs, pass.cfg, *lr)?);
+    }
+    let long_range = |k: usize, check_only: bool| {
+        run(
+            &small[k].0,
+            &Pass {
+                part: Part::LongRange,
+                cfg: if pass.terf[k] { pass.cfg } else { &no_terf },
+                ops: &pass.ops[k..=k],
+                terf: &pass.terf[k..=k],
+                check_only,
+                ..*pass
+            },
+        )
+    };
+    let rest = |check_only: bool| {
+        run(
+            dfbs,
+            &Pass {
+                part: Part::Rest,
+                cfg: &no_terf,
+                check_only,
+                ..*pass
+            },
+        )
+    };
+    rest(true)?;
+    for k in 0..small.len() {
+        long_range(k, true)?;
+    }
+    let mut out = rest(false)?;
+    for (k, rings) in out.iter_mut().enumerate() {
+        rings.terms[Range::Lr as usize] = long_range(k, false)?[0].terms[Range::Lr as usize];
+    }
+    Ok(out
+        .into_iter()
+        .zip(small)
+        .map(|(r, (_, stats))| (r, Some(stats)))
+        .collect())
+}
+
+/// The closed-shell `pass` over `dfbs`.
+fn closed_pass(
+    (mol, obs, dfbs): (&Molecule, &PreparedBasis, &PreparedBasis),
+    rhf: &ScfResult,
+    pass: &Pass<'_>,
+) -> Result<Vec<Rings>, FerricError> {
+    let run = format!(
+        "points={}, formulations={:?}",
+        pass.ops.len(),
+        pass.formulations
+    );
+    let rings = pass.part.has_rings(pass.need);
+    let (case, _persistent) = closed_case((mol, obs, dfbs), rhf, pass.cfg, rings, &run)?;
+    if pass.check_only {
+        return Ok(Vec::new());
+    }
+    pass_points(&case, pass)
+}
+
+/// The closed-shell [`SpinCase`] of a run after its memory checks, with the
+/// reservation of the planes held for the whole run. With
+/// `cfg.attenuator = Terf` two factors are held at once: some point's long
+/// range is terf. `rings`: the run computes a dRPA. `run` describes the run in
+/// the messages.
+fn closed_case<'a>(
+    (mol, obs, dfbs): (&'a Molecule, &'a PreparedBasis, &'a PreparedBasis),
+    rhf: &'a ScfResult,
+    cfg: &'a RsMp2RpaConfig,
+    rings: bool,
+    run: &str,
+) -> Result<(ClosedCase<'a>, Reservation), FerricError> {
     // Resolved ONCE: the preflight budget check and the stage-seam RSS
     // checks compare against the same configured ceiling.
     let resolved_budget_bytes =
@@ -1067,14 +1359,14 @@ fn scan_impl(
     let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
     let shape = scan_shape(mol, obs, nmo, dfbs, cfg)?;
     let label = format!(
-        "RS-MP2-RPA preflight (naux={}, nocc={}, nvir={}, points={}, \
-         formulations={formulations:?})",
-        shape.naux,
-        shape.nocc,
-        shape.nvir,
-        ops.len()
+        "RS-MP2-RPA preflight (naux={}, nocc={}, nvir={}, {run})",
+        shape.naux, shape.nocc, shape.nvir
     );
-    let held = if signed { held_b_ov_bytes(&[shape]) } else { 0 };
+    let held = if cfg.attenuator == Attenuator::Terf {
+        held_b_ov_bytes(&[shape])
+    } else {
+        0
+    };
     let planes = scan_drpa_planes(cfg);
     // Refuses every case `panel_budgets` would size as `NoRoom`, so no loop
     // below runs on that sentinel.
@@ -1083,16 +1375,20 @@ fn scan_impl(
         crate::budget::ScanResident {
             persistent: crate::budget::scan_persistent_bytes(shape),
             held_coulomb: held,
-            eigensolve: drpa_eigensolve_bytes(shape, planes),
+            eigensolve: if rings {
+                drpa_eigensolve_bytes(shape, planes)
+            } else {
+                0
+            },
         },
         resolved_budget_bytes,
     )?;
     let panels = panel_budgets(shape, cfg, panel_budget_of(cfg), planes);
-    let _persistent = ferric_core::memory::pool::reserve_global(
+    let persistent = ferric_core::memory::pool::reserve_global(
         &format!("{label} [metric + b_ov]"),
         crate::budget::scan_persistent_bytes(shape).saturating_add(held),
     )?;
-    let charge = charge_of(shape, cfg, resolved_budget_bytes, planes);
+    let charge = charge_of(shape, cfg, resolved_budget_bytes, planes, rings);
     // Decides admissibility on the unbudgeted path too, where the pool is
     // inert.
     ferric_core::memory::check_alloc(
@@ -1117,14 +1413,7 @@ fn scan_impl(
         rhf,
         eps: rhf.eps_r(),
     };
-    scan_points(
-        &case,
-        ops,
-        &terf_flags,
-        &need,
-        formulations,
-        (rhf.energy, None),
-    )
+    Ok((case, persistent))
 }
 
 /// Everything the closed- and open-shell scans share: the system, the
@@ -1199,7 +1488,10 @@ trait SpinCase {
     /// One operator's factors (one set, or one per spin).
     type Inter;
     /// `V^{-1/2}(P|op|ia)`; `held` for the Coulomb set a terf scan keeps.
-    fn build(&self, op: Operator, held: bool) -> Result<Self::Inter, FerricError>;
+    fn build(&self, op: Operator, held: bool, fit: &RiFit) -> Result<Self::Inter, FerricError>;
+    /// The `(pos, neg)` factors of the terf operator `op` fitted in the erf
+    /// metric of the same omega, for the set the long range has of its own.
+    fn build_signed(&self, op: Operator) -> Result<(Self::Inter, Self::Inter), FerricError>;
     fn parts(&self, it: &mut Self::Inter) -> Result<RangeTerms, FerricError>;
     /// [`SpinCase::parts`] of the signed factor of `(pos, neg)`.
     fn signed_parts(
@@ -1218,18 +1510,65 @@ trait SpinCase {
 /// intermediate set that is dropped on return.
 fn range_numbers<S: SpinCase>(
     s: &S,
-    op: Operator,
+    (op, fit): (Operator, &RiFit),
     range: Range,
     need: &BTreeSet<Range>,
 ) -> Result<(RangeTerms, Option<f64>), FerricError> {
-    let mut it = s.build(op, false)?;
+    let mut it = s.build(op, false, fit)?;
     let parts = s.parts(&mut it)?;
     let ring = ring_if_needed(need, range, || s.ring(&mut it, op))?;
     Ok((parts, ring))
 }
 
-/// The scan loop of both spin cases: one result per (point, formulation),
-/// point-major.
+/// The long-range numbers of one point alone, without a Coulomb set: a terf
+/// long range is fitted in the erf metric ([`SpinCase::build_signed`]). Near-null
+/// modes of the metric fade out ([`RiFit::Faded`]), so nothing here steps as the
+/// atoms move.
+fn long_range_numbers<S: SpinCase>(
+    s: &S,
+    lr: Operator,
+    terf: bool,
+    need: &BTreeSet<Range>,
+) -> Result<Rings, FerricError> {
+    let (parts, ring) = if terf {
+        let (mut pos, mut neg) = s.build_signed(lr)?;
+        let parts = s.signed_parts(&mut pos, &mut neg)?;
+        let ring = ring_if_needed(need, Range::Lr, || s.signed_ring(&mut pos, &mut neg))?;
+        (parts, ring)
+    } else {
+        range_numbers(s, (lr, &RiFit::Faded), Range::Lr, need)?
+    };
+    let lr = RangeTerms { ring, ..parts };
+    Ok(Rings {
+        terms: [RangeTerms::ABSENT, lr, RangeTerms::ABSENT],
+    })
+}
+
+/// The numbers of one point without its long range; `full` are the Coulomb ones.
+fn rest_numbers<S: SpinCase>(
+    s: &S,
+    full: RangeTerms,
+    sr: Operator,
+    need: &BTreeSet<Range>,
+) -> Result<Rings, FerricError> {
+    let (parts, ring) = range_numbers(s, (sr, &RiFit::Coulomb), Range::Sr, need)?;
+    Ok(Rings {
+        terms: [full, RangeTerms::ABSENT, RangeTerms { ring, ..parts }],
+    })
+}
+
+/// The numbers of every point of `pass`, those of its part.
+fn pass_points<S: SpinCase>(s: &S, pass: &Pass<'_>) -> Result<Vec<Rings>, FerricError> {
+    if pass.part != Part::LongRange {
+        return scan_points(s, pass);
+    }
+    let points = pass.ops.iter().zip(pass.terf);
+    points
+        .map(|(&(lr, _), &terf)| long_range_numbers(s, lr, terf, pass.need))
+        .collect()
+}
+
+/// The scan loop of both spin cases: the numbers of every point.
 ///
 /// SHARED-INTERMEDIATE FUSION. The MP2 spin components and the dRPA solves
 /// both need the dressed `b_ov = V^{-1/2}(P|op|ia)` for the SAME operator;
@@ -1242,23 +1581,31 @@ fn range_numbers<S: SpinCase>(
 /// one terfc set that feeds the signed long range and the short-range
 /// numbers; any other point builds its long- and short-range sets in turn.
 /// The terf points run first, so the Coulomb set is dropped before the others.
-/// `reference` is the SCF energy and the singles energy of a ROHF one. A
-/// range's ring energy is computed only if `need` has it.
-fn scan_points<S: SpinCase>(
-    s: &S,
-    ops: &[(Operator, Operator)],
-    terf_flags: &[bool],
-    need: &BTreeSet<Range>,
-    formulations: &[RsMp2RpaFormulation],
-    reference: (f64, Option<f64>),
-) -> Result<Vec<RsMp2RpaResult>, FerricError> {
-    let signed = terf_flags.iter().any(|&t| t);
+/// A range's ring energy is computed only if `need` has it.
+///
+/// A pass without the long range ([`rest_numbers`]) leaves it
+/// [`RangeTerms::ABSENT`]; one for the long range alone is
+/// [`long_range_numbers`].
+fn scan_points<S: SpinCase>(s: &S, pass: &Pass<'_>) -> Result<Vec<Rings>, FerricError> {
+    let &Pass {
+        ops,
+        terf: terf_flags,
+        need,
+        ..
+    } = pass;
+    let signed = pass.part == Part::Whole && terf_flags.iter().any(|&t| t);
     let (full, mut held_full) = {
-        let mut it = s.build(Operator::coulomb(), signed)?;
+        let mut it = s.build(Operator::coulomb(), signed, &RiFit::Coulomb)?;
         let parts = s.parts(&mut it)?;
         let ring = ring_if_needed(need, Range::Full, || s.ring(&mut it, Operator::coulomb()))?;
         (RangeTerms { ring, ..parts }, signed.then_some(it))
     };
+    if pass.part == Part::Rest {
+        return ops
+            .iter()
+            .map(|&(_, sr)| rest_numbers(s, full, sr, need))
+            .collect();
+    }
     let mut points: Vec<Option<[RangeTerms; 2]>> = vec![None; ops.len()];
     for terf in [true, false] {
         if !terf {
@@ -1270,7 +1617,7 @@ fn scan_points<S: SpinCase>(
             }
             let ((lr, ring_lr), (sr, ring_sr)) = match held_full.as_mut() {
                 Some(held) => {
-                    let mut it_sr = s.build(op_sr, false)?;
+                    let mut it_sr = s.build(op_sr, false, &RiFit::Coulomb)?;
                     let lr = s.signed_parts(held, &mut it_sr)?;
                     let ring_lr =
                         ring_if_needed(need, Range::Lr, || s.signed_ring(held, &mut it_sr))?;
@@ -1281,8 +1628,8 @@ fn scan_points<S: SpinCase>(
                 // op_lr is erf(ω) for Erf, and the LR dRPA must use that same
                 // operator.
                 None => (
-                    range_numbers(s, op_lr, Range::Lr, need)?,
-                    range_numbers(s, op_sr, Range::Sr, need)?,
+                    range_numbers(s, (op_lr, &RiFit::Coulomb), Range::Lr, need)?,
+                    range_numbers(s, (op_sr, &RiFit::Coulomb), Range::Sr, need)?,
                 ),
             };
             points[k] = Some([
@@ -1300,13 +1647,8 @@ fn scan_points<S: SpinCase>(
     Ok(points
         .into_iter()
         .flatten()
-        .flat_map(|[lr, sr]| {
-            let rings = Rings {
-                terms: [full, lr, sr],
-            };
-            formulations
-                .iter()
-                .map(move |&f| rings.assemble(f, reference))
+        .map(|[lr, sr]| Rings {
+            terms: [full, lr, sr],
         })
         .collect())
 }
@@ -1318,14 +1660,41 @@ struct ClosedCase<'a> {
     eps: &'a [f64],
 }
 
+/// The closed-shell factor of `op`, fitted as `fit` says.
+fn closed_intermediates(
+    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+    (op, fit): (Operator, &RiFit),
+    rhf: &ScfResult,
+    spaces: &OrbitalSpaces,
+    budget: Option<usize>,
+) -> Result<RpaIntermediates, FerricError> {
+    compute_rpa_intermediates_fitted(obs, dfbs, op, rhf, spaces, budget, fit)
+}
+
 impl SpinCase for ClosedCase<'_> {
     type Inter = ferric_mo::intermediates::RpaIntermediates;
 
-    fn build(&self, op: Operator, _held: bool) -> Result<Self::Inter, FerricError> {
+    fn build(&self, op: Operator, _held: bool, fit: &RiFit) -> Result<Self::Inter, FerricError> {
         let c = &self.ctx;
-        let it = compute_rpa_intermediates(c.obs, c.dfbs, op, self.rhf, &c.spaces, c.ao_budget()?)?;
+        let (basis, budget) = ((c.obs, c.dfbs), c.ao_budget()?);
+        let it = closed_intermediates(basis, (op, fit), self.rhf, &c.spaces, budget)?;
         c.warn_rss("RS-MP2-RPA RpaIntermediates build", op);
         Ok(it)
+    }
+
+    fn build_signed(&self, op: Operator) -> Result<(Self::Inter, Self::Inter), FerricError> {
+        let c = &self.ctx;
+        let dressing = CrossDressing::new(op, long_range_aux::fit_operator(op)?, c.dfbs)?;
+        let both = compute_signed_intermediates(
+            (c.obs, c.dfbs),
+            &dressing,
+            self.rhf,
+            &c.spaces,
+            c.ao_budget()?,
+            None,
+        )?;
+        c.warn_rss("RS-MP2-RPA signed RpaIntermediates build", op);
+        Ok(both)
     }
 
     fn parts(&self, it: &mut Self::Inter) -> Result<RangeTerms, FerricError> {
@@ -1464,6 +1833,18 @@ pub struct RangeTerms {
     pub ring: Option<f64>,
 }
 
+impl RangeTerms {
+    /// The numbers of a range that was not computed: NaN, no ring.
+    pub(crate) const ABSENT: Self = Self {
+        e_mp2: f64::NAN,
+        e_os: f64::NAN,
+        e_ss: f64::NAN,
+        e_ss_split: None,
+        dmp2: f64::NAN,
+        ring: None,
+    };
+}
+
 /// Every number one (ω, formulation) result is assembled from, per `Range`
 /// (indexed by `range as usize`).
 #[derive(Debug, Clone, Copy)]
@@ -1525,6 +1906,7 @@ impl Rings {
             lr,
             sr,
             local_eps: None,
+            lr_aux: None,
         }
     }
 }
@@ -1729,8 +2111,16 @@ fn signed_allowance_unrestricted(
     crate::budget::panel_budget_beside(budget, persistent.saturating_add(held))
 }
 
-/// Open-shell (UHF, or ROHF semi-canonicalized per spin) driver of
-/// [`scan_impl`].
+/// The orbitals the open-shell reference retained, alpha first.
+fn nmo_of(uhf: &ScfResult) -> Result<[usize; 2], FerricError> {
+    Ok([
+        ferric_core::orbitals::retained_mo_count(uhf.mos_a())?,
+        ferric_core::orbitals::retained_mo_count(uhf.mos_b())?,
+    ])
+}
+
+/// The open-shell `pass` over `dfbs` (`uhf`: a UHF reference, or a ROHF one
+/// semi-canonicalized per spin).
 ///
 /// Per operator one pair of spin intermediates `B_σ = V^{-1/2}(P|op|ia)_σ`
 /// feeds the U-MP2 blocks (`u_ri_mp2_from_parts`: `E_αα`, `E_ββ`, `E_αβ`),
@@ -1744,49 +2134,44 @@ fn signed_allowance_unrestricted(
 /// static eigenbasis, or a GPU, takes dense factors ([`OpenCase`]) and the
 /// closed-shell charge model extended to two co-resident spin sets
 /// ([`crate::budget::scan_charge_unrestricted`]).
-fn scan_impl_unrestricted(
-    mol: &Molecule,
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    rhf: &ScfResult,
-    cfg: &RsMp2RpaConfig,
-    ops: &[(Operator, Operator)],
-    formulations: &[RsMp2RpaFormulation],
-) -> Result<Vec<RsMp2RpaResult>, FerricError> {
-    let need = ranges_needed(formulations, cfg.rings);
-    let terf_flags = lr_terf_flags(ops, cfg)?;
-    let signed = terf_flags.iter().any(|&t| t);
-    if signed && need.contains(&Range::Lr) {
-        refuse_unsupported_signed_drpa(cfg)?;
-    }
-    // The screened chi0 is closed-shell only (run_u_pdep_rpa refuses it too).
-    if let crate::Chi0Sparsity::BoysScreened { .. } = cfg.drpa.chi0_sparsity {
-        return Err(FerricError::General(format!(
-            "rs-mp2-rpa: chi0_sparsity {:?} is the Boys-screened chi0, which has no open-shell \
-             version; use chi0_sparsity = \"dense\"",
-            cfg.drpa.chi0_sparsity
-        )));
-    }
-    let reference = (
-        rhf.energy,
-        crate::reference_singles(mol, rhf, cfg.frozen_core)?,
-    );
-    let view = ferric_scf::semicanonical::unrestricted_reference(mol, rhf)?;
-    let uhf: &ScfResult = &view;
+fn open_pass(
+    (mol, obs, dfbs): (&Molecule, &PreparedBasis, &PreparedBasis),
+    uhf: &ScfResult,
+    pass: &Pass<'_>,
+) -> Result<Vec<Rings>, FerricError> {
+    let &Pass {
+        cfg,
+        ops,
+        formulations,
+        ..
+    } = pass;
+    let rings = pass.part.has_rings(pass.need);
     let (eps_a, eps_b) = (uhf.eps_a(), uhf.eps_b());
 
     let resolved_budget_bytes =
         ferric_core::memory::resolve_budget_bytes(cfg.drpa.memory_budget_bytes);
     if open_scan_is_stored(cfg) {
+        let label = format!(
+            "U-RS-MP2-RPA (naux={}, points={}, formulations={formulations:?})",
+            dfbs.nbasis(),
+            ops.len()
+        );
+        let n_freq = if rings {
+            cfg.drpa.quadrature.n_points
+        } else {
+            0
+        };
+        let load = open_scan_load(cfg);
+        if pass.check_only {
+            let shape = u_store_shape((mol, obs, dfbs), nmo_of(uhf)?, cfg.frozen_core, n_freq)?;
+            UStorePlan::check(&label, shape, load, resolved_budget_bytes)?;
+            return Ok(Vec::new());
+        }
         let store = UStore::new(
-            format!(
-                "U-RS-MP2-RPA (naux={}, points={}, formulations={formulations:?})",
-                dfbs.nbasis(),
-                ops.len()
-            ),
+            label,
             (mol, obs, dfbs, uhf),
             cfg.frozen_core,
-            (open_scan_load(cfg), cfg.drpa.quadrature.n_points),
+            (load, n_freq),
             resolved_budget_bytes,
         )?;
         crate::refuse_ungapped_spins(store.energies())?;
@@ -1796,13 +2181,9 @@ fn scan_impl_unrestricted(
             freqs: grid.freqs,
             weights: grid.weights,
         };
-        return scan_points(&case, ops, &terf_flags, &need, formulations, reference);
+        return pass_points(&case, pass);
     }
-    let nmo = [
-        ferric_core::orbitals::retained_mo_count(uhf.mos_a())?,
-        ferric_core::orbitals::retained_mo_count(uhf.mos_b())?,
-    ];
-    let shapes = scan_shapes_unrestricted(mol, obs, nmo, dfbs, cfg)?;
+    let shapes = scan_shapes_unrestricted(mol, obs, nmo_of(uhf)?, dfbs, cfg)?;
     let label = format!(
         "U-RS-MP2-RPA preflight (naux={}, nocc_a={}, nvir_a={}, nocc_b={}, nvir_b={}, \
          points={}, formulations={formulations:?})",
@@ -1814,7 +2195,7 @@ fn scan_impl_unrestricted(
         ops.len()
     );
     let (sa, sb) = shapes;
-    let held = if signed {
+    let held = if cfg.attenuator == Attenuator::Terf {
         held_b_ov_bytes(&[sa, sb])
     } else {
         0
@@ -1826,7 +2207,11 @@ fn scan_impl_unrestricted(
             persistent: crate::budget::scan_persistent_bytes(sa)
                 .saturating_add(crate::budget::scan_persistent_bytes(sb)),
             held_coulomb: held,
-            eigensolve: crate::budget::unrestricted_static_eigensolve_bytes((sa, sb)),
+            eigensolve: if rings {
+                crate::budget::unrestricted_static_eigensolve_bytes((sa, sb))
+            } else {
+                0
+            },
         },
         resolved_budget_bytes,
     )?;
@@ -1834,7 +2219,10 @@ fn scan_impl_unrestricted(
         drpa: drpa_allowance_unrestricted(shapes, cfg, panel_budget_of(cfg)),
         signed: signed_allowance_unrestricted(shapes, cfg, panel_budget_of(cfg)),
     };
-    let charge = charge_of_unrestricted(shapes, cfg, resolved_budget_bytes);
+    let mut charge = charge_of_unrestricted(shapes, cfg, resolved_budget_bytes);
+    if !rings {
+        charge = without_drpa(charge);
+    }
     let _persistent = ferric_core::memory::pool::reserve_global(
         &format!("{label} [metric + b_ov, both spins]"),
         charge.persistent,
@@ -1862,7 +2250,10 @@ fn scan_impl_unrestricted(
         eps_a,
         eps_b,
     };
-    scan_points(&case, ops, &terf_flags, &need, formulations, reference)
+    if pass.check_only {
+        return Ok(Vec::new());
+    }
+    pass_points(&case, pass)
 }
 
 /// Whether the open-shell scan keeps its factors on the tensor store: the
@@ -1885,6 +2276,8 @@ fn open_scan_load(cfg: &RsMp2RpaConfig) -> UStoreLoad {
 
 /// The [`UStorePlan`] an open-shell scan of `cfg` makes for this system, or
 /// `None` when it takes the in-core route (a truncated or Laplace dRPA, a GPU).
+/// `cfg.lr_aux_threshold` is not read: this is the plan of the full set, which
+/// the smaller plans of its two stages never exceed.
 /// `cfg.attenuator` is `Terf` for a combined erf+terf scan.
 pub fn open_scan_plan(
     mol: &Molecule,
@@ -1895,7 +2288,7 @@ pub fn open_scan_plan(
     if !open_scan_is_stored(cfg) {
         return Ok(None);
     }
-    let shape = crate::u_b_ov_store::u_store_shape(
+    let shape = u_store_shape(
         (mol, obs, dfbs),
         [obs.nbasis(); 2],
         cfg.frozen_core,
@@ -1940,8 +2333,13 @@ impl<'s> StoredOpenCase<'s, '_> {
 impl<'s> SpinCase for StoredOpenCase<'s, '_> {
     type Inter = SpinFactors<'s>;
 
-    fn build(&self, op: Operator, held: bool) -> Result<Self::Inter, FerricError> {
-        self.store.build(op, held)
+    fn build(&self, op: Operator, held: bool, fit: &RiFit) -> Result<Self::Inter, FerricError> {
+        self.store.build(op, held, fit)
+    }
+
+    fn build_signed(&self, op: Operator) -> Result<(Self::Inter, Self::Inter), FerricError> {
+        self.store
+            .build_signed(op, long_range_aux::fit_operator(op)?)
     }
 
     fn parts(&self, it: &mut Self::Inter) -> Result<RangeTerms, FerricError> {
@@ -1987,10 +2385,10 @@ type SpinPair = (
 impl SpinCase for OpenCase<'_> {
     type Inter = SpinPair;
 
-    fn build(&self, op: Operator, _held: bool) -> Result<SpinPair, FerricError> {
-        use ferric_mo::intermediates::compute_rpa_intermediates_spin;
+    fn build(&self, op: Operator, _held: bool, fit: &RiFit) -> Result<SpinPair, FerricError> {
+        use ferric_mo::intermediates::compute_rpa_intermediates_spin_fitted;
         let c = &self.ctx;
-        let a = compute_rpa_intermediates_spin(
+        let a = compute_rpa_intermediates_spin_fitted(
             c.obs,
             c.dfbs,
             op,
@@ -1998,8 +2396,9 @@ impl SpinCase for OpenCase<'_> {
             &c.spaces,
             c.ao_budget()?,
             true,
+            fit,
         )?;
-        let b = compute_rpa_intermediates_spin(
+        let b = compute_rpa_intermediates_spin_fitted(
             c.obs,
             c.dfbs,
             op,
@@ -2007,9 +2406,23 @@ impl SpinCase for OpenCase<'_> {
             &c.spaces,
             c.ao_budget()?,
             false,
+            fit,
         )?;
         c.warn_rss("U-RS-MP2-RPA spin intermediates", op);
         Ok((a, b))
+    }
+
+    fn build_signed(&self, op: Operator) -> Result<(SpinPair, SpinPair), FerricError> {
+        let c = &self.ctx;
+        let dressing = CrossDressing::new(op, long_range_aux::fit_operator(op)?, c.dfbs)?;
+        let of = |alpha: bool| {
+            let basis = (c.obs, c.dfbs);
+            let budget = c.ao_budget()?;
+            compute_signed_intermediates(basis, &dressing, self.uhf, &c.spaces, budget, Some(alpha))
+        };
+        let ((pos_a, neg_a), (pos_b, neg_b)) = (of(true)?, of(false)?);
+        c.warn_rss("U-RS-MP2-RPA signed spin intermediates", op);
+        Ok(((pos_a, pos_b), (neg_a, neg_b)))
     }
 
     fn parts(&self, (a, b): &mut SpinPair) -> Result<RangeTerms, FerricError> {
@@ -2133,7 +2546,7 @@ mod tests {
         );
 
         let st = crate::budget::EnergyRoutePlanes::StaticEigenbasis;
-        let new = charge_of(shape, &cfg, budget, st);
+        let new = charge_of(shape, &cfg, budget, st, true);
         assert!(new.total <= budget, "{} > {budget}", new.total);
         let panels = panel_budgets(shape, &cfg, Some(budget), st);
         assert_eq!(
@@ -2146,7 +2559,7 @@ mod tests {
         assert!(width < old_width);
 
         let terf = cfg_with_budget(budget + held_b_ov_bytes(&[shape]), Attenuator::Terf);
-        let t = charge_of(shape, &terf, budget + held_b_ov_bytes(&[shape]), st);
+        let t = charge_of(shape, &terf, budget + held_b_ov_bytes(&[shape]), st, true);
         assert!(
             t.total <= budget + held_b_ov_bytes(&[shape]),
             "terf: {}",
@@ -2154,7 +2567,13 @@ mod tests {
         );
 
         let ample = 1usize << 40;
-        let wide = charge_of(shape, &cfg_with_budget(ample, Attenuator::Erf), ample, st);
+        let wide = charge_of(
+            shape,
+            &cfg_with_budget(ample, Attenuator::Erf),
+            ample,
+            st,
+            true,
+        );
         assert_eq!(wide, scan_charge(shape, ample, nov, stream));
     }
 
@@ -2210,8 +2629,8 @@ mod tests {
         let shape = panelled_shape();
         let budget = 1usize << 40;
         let cfg = cfg_with_budget(budget, Attenuator::Erf);
-        let ld = charge_of(shape, &cfg, budget, AuxBasisLogDet);
-        let st = charge_of(shape, &cfg, budget, StaticEigenbasis);
+        let ld = charge_of(shape, &cfg, budget, AuxBasisLogDet, true);
+        let st = charge_of(shape, &cfg, budget, StaticEigenbasis, true);
         assert_eq!(ld.drpa_hard, 0);
         assert_eq!(st.drpa_hard, static_eigensolve_bytes(shape));
         assert_eq!(ld.drpa_soft, st.drpa_soft, "full width either way");
@@ -2272,7 +2691,7 @@ mod tests {
             let b_min = hi;
             let (shape, _) = scan_charge_for(&mol, &obs, &dfbs, &at(b_min)).unwrap();
             assert_eq!(shape.n_workers, 1);
-            let static_total = charge_of(shape, &at(b_min), b_min, StaticEigenbasis).total;
+            let static_total = charge_of(shape, &at(b_min), b_min, StaticEigenbasis, true).total;
             assert!(
                 static_total > b_min,
                 "vacuous: the static charge {static_total} also admits {b_min}"
@@ -2377,6 +2796,7 @@ mod tests {
             &cfg,
             budget,
             crate::budget::EnergyRoutePlanes::StaticEigenbasis,
+            true,
         );
         assert!(dense.drpa_soft < quad_scratch_bytes_at_width(shape, nov));
         cfg.drpa.chi0_backend = crate::config::Chi0Backend::Laplace { n_quad: 5 };
@@ -2386,7 +2806,7 @@ mod tests {
             crate::budget::EnergyRoutePlanes::StaticEigenbasis,
             "the Laplace backend keeps the static route"
         );
-        let laplace = charge_of(shape, &cfg, budget, planes);
+        let laplace = charge_of(shape, &cfg, budget, planes, true);
         // Full width, plus the kernel's projection copies (the Laplace
         // branch's unscaled copy, the dense fallback's projection, scaled
         // copy and fresh m² matrix), per worker.

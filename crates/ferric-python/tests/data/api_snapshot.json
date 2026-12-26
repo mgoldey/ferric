@@ -1504,6 +1504,38 @@
       }
      ]
     },
+    "long_range_aux": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "mol"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "lr_aux_threshold"
+      },
+      {
+       "default": "'erf'",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "operator"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "omega"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "r0"
+      }
+     ]
+    },
     "n_functions": {
      "kind": "method",
      "signature": [
@@ -4529,6 +4561,11 @@
        "default": "None",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "r0"
+      },
+      {
+       "default": "False",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "fade"
       }
      ]
     },
@@ -4571,6 +4608,34 @@
       {
        "kind": "POSITIONAL_ONLY",
        "name": "self"
+      }
+     ]
+    },
+    "through_erf": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "ints"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux"
+      },
+      {
+       "default": "'terf'",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "operator"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "omega"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "r0"
       }
      ]
     }
@@ -6732,6 +6797,9 @@
      "kind": "attribute"
     },
     "jk_label": {
+     "kind": "attribute"
+    },
+    "long_range_ri": {
      "kind": "attribute"
     },
     "lr": {
@@ -17962,6 +18030,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "omega_bohr"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "lr_aux_threshold"
    }
   ],
   "run_saddle": [

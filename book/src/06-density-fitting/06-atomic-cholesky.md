@@ -105,7 +105,7 @@ $\tau$.
             Some((k, largest)) if largest > threshold => {
                 for c in products.list[k].channels() {
                     // R_L -= v^2 in every channel the new shell holds
-                    channels[c as usize].eliminate(products, k);
+                    channels[c as usize].eliminate(k, || products.column(k, c));
                 }
                 kept.push(k);
             }

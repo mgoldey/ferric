@@ -130,6 +130,36 @@ CASES = [
         ],
     ),
     (
+        "rs_mp2_rpa_small_set_sympy.py",
+        60,
+        [
+            (
+                "sp.exp(-a * k**2), (k, 0",
+                "sp.exp(-2 * a**2 * k**2), (k, 0",
+                "FAIL [damping]",
+            ),
+            ("return 1 + 0 * sp.cos", "return 1 + 1 * sp.cos", "FAIL [angular-blocks]"),
+            (
+                "    schur = v[np.ix_(drop, drop)] - v[",
+                "    schur = v[np.ix_(drop, drop)] - 0 * v[",
+                "FAIL [projection]",
+            ),
+            ("* sp.cos(k * r0)\n", "* sp.cos(2 * k * r0)\n", "FAIL [terf-transform]"),
+            ("neg.T @ neg, want", "-neg.T @ neg, want", "FAIL [signed-split]"),
+            (
+                "w @ metric(x, p, omega, r0) @ w.T",
+                "2 * w @ metric(x, p, omega, r0) @ w.T",
+                "FAIL [terf-bounded]",
+            ),
+            (
+                "second(gaps, s * (k - x)) - second",
+                "second(gaps, s * k) - second",
+                "FAIL [delta-order]",
+            ),
+            ("(10 - 15 * t", "(10 - 14 * t", "FAIL [fade]"),
+        ],
+    ),
+    (
         "rs_mp2_rpa_matched_local_sympy.py",
         10,
         [

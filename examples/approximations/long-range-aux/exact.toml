@@ -1,0 +1,14 @@
+# MP2 plus long-range dRPA in the full fitting set.
+[molecule]
+xyz = "testdata/molecules/alkane_4.xyz"
+
+[basis]
+name = "def2-svp"
+
+[method]
+kind = "rs-mp2-rpa"
+
+[mp2]
+auxbasis = "def2-svp-rifit"
+frozen_core = "auto"
+omega = 0.673

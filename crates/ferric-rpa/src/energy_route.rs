@@ -288,7 +288,7 @@ pub fn run_u_pdep_rpa_energy(
     )?;
     crate::refuse_ungapped_spins(store.energies())?;
     let grid = quadrature::build_quadrature(&config.quadrature, &store.energies())?;
-    let mut b = store.build(op, false)?;
+    let mut b = store.build(op, false, &RiFit::Coulomb)?;
     let t = crate::timing::Stage::start("updep:freq_quad(aux-basis logdet, stored B)");
     let summands = store.trace_log_summands(&mut b, None, &grid.freqs)?;
     t.end();
