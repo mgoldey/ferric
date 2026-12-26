@@ -75,6 +75,8 @@ def repo(tmp_path):
 
 def run(repo, *args):
     log = repo.parent / "cargo.log"
+    # The caller's own target directory must not look like one the script chose.
+    env = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
     proc = subprocess.run(
         [
             sys.executable,
@@ -87,7 +89,7 @@ def run(repo, *args):
         ],
         capture_output=True,
         text=True,
-        env={**os.environ, "FAKE_LOG": str(log)},
+        env={**env, "FAKE_LOG": str(log)},
     )
     reports = [json.loads(x) for x in proc.stdout.splitlines() if x.startswith("{")]
     calls = (
