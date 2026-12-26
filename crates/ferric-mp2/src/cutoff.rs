@@ -21,7 +21,7 @@ use ndarray::Array2;
 use std::sync::Arc;
 
 /// The default of [`Cutoff::ratio`] in every local method.
-pub const SWITCH_RATIO_DEFAULT: f64 = 3.0;
+pub const SWITCH_RATIO_DEFAULT: f64 = 2.0;
 
 /// An element whose weight is not above this is dropped. Its energy is below
 /// `w² J²/D`, 24 orders below that of a kept element, so dropping it is no step

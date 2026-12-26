@@ -443,8 +443,8 @@ fn eps_linked_rtol_is_subdominant_to_truncation() {
     // limit); the truncation error is what tightening rtol can never fix.
     let trunc = (r_tight.e_corr - r_tight.e_corr_plasmon_canonical).abs();
     // The factor is set by water, whose truncation error at eps = 1e-3 is
-    // small (1.5e-5 Ha against ~1e-2 for the alkanes): c = 0.1 adds 4.1e-6
-    // Ha, 27% of it.
+    // small (3.5e-6 Ha against ~1e-2 for the alkanes): c = 0.01 adds 4.9e-7
+    // Ha, 14% of it.
     let c = ACCELERATED_EPS_RTOL_FACTOR;
     let loose = AmplitudeDrpaConfig {
         eps_rtol_factor: Some(c),

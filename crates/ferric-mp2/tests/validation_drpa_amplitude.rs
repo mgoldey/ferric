@@ -60,22 +60,23 @@
 //! ε = 0 on the reference; for ε > 0 the error is positive (less
 //! correlation) and grows monotonically with ε, and the kept fraction falls.
 //!
-//! MEASUREMENT (2026-12-25, this file's sweep with the default smooth cutoff;
+//! MEASUREMENT (2026-12-26, this file's sweep with the default smooth cutoff;
 //! err = E(ε) − E_ref, Eh):
 //!
 //! ```text
 //! eps     err (Eh)       keep      pairs   iters
-//! 0       -9.18e-13      1.000000  1.0000  28
-//! 1e-6    +2.072e-6      0.785949  1.0000  28
-//! 1e-5    +6.952e-5      0.448340  1.0000  27
-//! 1e-4    +1.752e-3      0.146959  1.0000  25
-//! 1e-3    +2.589e-2      0.021832  0.7504  22
+//! 0       -8.40e-13      1.000000  1.0000  28
+//! 1e-6    +1.262e-7      0.846714  1.0000  28
+//! 1e-5    +1.210e-5      0.516420  1.0000  28
+//! 1e-4    +5.827e-4      0.178345  1.0000  26
+//! 1e-3    +1.441e-2      0.027661  0.7504  23
 //! ```
 //!
 //! Interpretation (provisional, one molecule, one basis): the error is
 //! positive at every ε > 0 and grows FASTER than linearly over this range
-//! (local log-log slopes 1.53, 1.40, 1.17 per decade). The sharp mask
-//! (`switch_ratio = 1`, 2026-12-25) gave 7.182e-7, 2.172e-5, 5.227e-4 and
+//! (local log-log slopes 1.98, 1.68, 1.39 per decade). The sharp mask on
+//! the integrals alone with plain Boys orbitals (`switch_ratio = 1`,
+//! `fock_screen` and `lambda_boys` off, 2026-12-25) gave 7.182e-7, 2.172e-5, 5.227e-4 and
 //! 9.836e-3.
 //!
 //! # TOLERANCES

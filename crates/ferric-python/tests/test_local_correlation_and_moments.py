@@ -61,7 +61,7 @@ def test_switch_ratio_is_local_only_and_at_least_one(h2_sto, fn):
     mol, obs = h2_sto
     f = getattr(ferric, fn)
     with pytest.raises(ValueError, match="switch_ratio"):
-        f(mol, obs, obs, switch_ratio=2.0)
+        f(mol, obs, obs, switch_ratio=3.0)
     for bad in (0.5, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="switch_ratio"):
             f(mol, obs, obs, local="amplitude-threshold", eps=1e-4, switch_ratio=bad)

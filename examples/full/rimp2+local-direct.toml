@@ -167,7 +167,7 @@ virtual_solve_radius = 30.0     # radius of its local solves, Bohr
 virtual_boys_tau = 1e-8         # threshold of its Boys step
 lambda_boys = 10.0              # weight of the energy term in the occupied localization
 cg_energy_target = 1e-7         # stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or "strict" (relres 1e-6 tightened to a 1e-10 Ha bound)
-switch_ratio = 3.0              # width of the smooth cutoff, as a multiple of eps
+switch_ratio = 2.0              # width of the smooth cutoff, as a multiple of eps
 # eps_sweep: several eps on one SCF (drpa); not read here: drpa with scheme = "amplitude-threshold" only
 # gate_cal = 1.0  # calibration constant of the R^-6 pair gate; unset: every pair is kept
 # virt_schwarz_kappa = 1.0  # Schwarz screen on the virtual candidates; unset: no candidate screen; needs fock_screen = false

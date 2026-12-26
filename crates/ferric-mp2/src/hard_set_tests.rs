@@ -1,6 +1,7 @@
 //! The hard virtuals follow the atoms: [`HardSet::AtomComplement`] against the
 //! pivoted choice of AOs, along bond stretches and under rotations. Test-only.
 
+use crate::cutoff::SWITCH_RATIO_DEFAULT;
 use crate::lmp2_amplitude::*;
 use crate::lmp2_direct::{amplitude_lmp2_direct_with_virtuals, DirectConfig};
 use ferric_core::basis::BasisSet;
@@ -62,7 +63,12 @@ impl Run {
 
     /// Local MP2 with maps that drop nothing: (energy, kept fraction).
     fn energy(&self, v: &VvHv, eps: f64) -> (f64, f64) {
+        self.energy_at(v, eps, SWITCH_RATIO_DEFAULT)
+    }
+
+    fn energy_at(&self, v: &VvHv, eps: f64, switch_ratio: f64) -> (f64, f64) {
         let cfg = AmplitudeLmp2Config {
+            switch_ratio,
             cg_energy_target: CgEnergyTarget::Ha(1e-11),
             ..AmplitudeLmp2Config::production(eps, 0, None)
         };
@@ -237,6 +243,11 @@ fn shared_and_alone(run: &Run) -> [VvHv; 2] {
     [shared, alone]
 }
 
+/// The window of the two tests below. It holds elements of the degenerate pairs at
+/// both thresholds; the default window does not at ε = 1e-4, and the control
+/// would show nothing.
+const WIDE: f64 = 3.0;
+
 /// With the threefold axis the Fock block of nitrogen has degenerate pairs, and
 /// nothing fixes their rotation: turning the molecule picks another one. The
 /// truncated energy must not see it.
@@ -247,7 +258,7 @@ fn a_degenerate_pair_does_not_open_the_truncated_energy() {
     for (eps, open) in [(1e-3, 1e-5), (1e-4, 1e-7)] {
         let e = runs
             .each_ref()
-            .map(|r| shared_and_alone(r).map(|v| r.energy(&v, eps).0));
+            .map(|r| shared_and_alone(r).map(|v| r.energy_at(&v, eps, WIDE).0));
         let [shared, alone] = [0, 1].map(|k| {
             let of = |f: fn(f64, f64) -> f64| e.iter().map(|x| x[k]).reduce(f).unwrap();
             of(f64::max) - of(f64::min)
@@ -267,7 +278,7 @@ fn the_truncated_energy_does_not_step_where_a_degeneracy_is_lifted() {
     for k in 0..21 {
         let r = 0.98 + 0.002 * f64::from(k);
         let run = Run::new(ammonia([r, 1.0005, 1.0]), "cc-pvdz", "cc-pvdz-ri");
-        let [s, a] = shared_and_alone(&run).map(|v| run.energy(&v, 1e-3).0);
+        let [s, a] = shared_and_alone(&run).map(|v| run.energy_at(&v, 1e-3, WIDE).0);
         shared.push(s);
         alone.push(a);
     }
