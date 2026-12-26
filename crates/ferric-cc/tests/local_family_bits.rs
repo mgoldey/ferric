@@ -4,6 +4,13 @@
 //! `to_bits`, the value recorded on 2026-12-26. A refactor that claims
 //! "bit-identical" runs this before and after.
 //!
+//! The values were recorded again on 2026-12-26 because the hard virtuals became
+//! the atoms' own complement (`lmp2_amplitude::HardSet`): another basis of the same
+//! space, so another pattern at ε > 0. The energies moved by 8e-10 (LinLCCD),
+//! 2.5e-7 (dRPA) and 1.4e-14 Ha (LMP2). Of that, LMP2 moved by one unit in the
+//! last place when its solve began to compute one half of the product and add the
+//! mirror. The earlier values had already been up to 63 units off on this machine.
+//!
 //! Ignored by default: the recorded bits are those of ONE machine and BLAS
 //! build (this box, OpenBLAS, single-threaded); another CPU or OpenBLAS
 //! kernel may differ in the last bits with no defect. Run with

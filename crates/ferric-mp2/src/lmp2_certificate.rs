@@ -724,7 +724,7 @@ mod tests {
         Lmp2Certificate {
             scheme: "amplitude-threshold",
             eps,
-            switch_ratio: 2.0,
+            switch_ratio: SWITCH_RATIO_DEFAULT,
             keep_fraction: 0.5,
             pair_fraction: 0.75,
             n_pairs_gated: 0,
@@ -749,7 +749,7 @@ mod tests {
             solve_resident_bytes: 0,
             matvec_path: "planned",
             validation_grade: validation_grade(eps),
-            eps_trust: eps_trust(eps, 3.0, true),
+            eps_trust: eps_trust(eps, SWITCH_RATIO_DEFAULT, true),
             warnings: vec!["w-record".into()],
             solver_warnings: vec!["w-solver".into(), "w-record".into()],
             mask_certificate: None,

@@ -208,7 +208,13 @@ fn rs_mp2_rpa_local_matches_the_ri_scan_and_states_eps() {
     let (e0, e1) = (tot(&zero) - tot(&exact), tot(&fin) - tot(&exact));
     assert!(e0.abs() < 1e-6, "eps = 0 vs scan {e0:e}");
     assert!(e1.abs() < 5e-5, "eps = 1e-4 vs scan {e1:e}");
-    assert!(tot(&default) - tot(&zero) > 1e-6, "the defaults ignore eps");
+    let e_default = tot(&default) - tot(&zero);
+    eprintln!("defaults at eps = 1e-3: {e_default:.3e} Ha above eps = 0");
+    // 2.07e-4 Ha measured on 2026-12-26, and half as much again
+    assert!(
+        e_default > 1e-6 && e_default < 3.1e-4,
+        "the defaults at eps = 1e-3 are {e_default:.3e} Ha off eps = 0"
+    );
     assert!(
         (e1 - e0).abs() > 1e-6,
         "eps = 1e-4 must move the energy: {e1:e} vs {e0:e}"
