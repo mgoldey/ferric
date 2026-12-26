@@ -423,6 +423,8 @@ the files only.
   not fit the memory budget** at the smallest tier, before the vectors exist, and
   is charged to the memory pool also when it runs without a gather plan. It used
   to run over the budget and say nothing.
+- **The message for a missing `[local] eps`** no longer names 1e-4, which gives
+  errors of tens of mEh on chains of 16 carbons and more.
 - **A Cartesian fitting set no longer aborts the process** where libint2 has
   only spherical auxiliary functions, as in the published wheels, and neither
   does an auxiliary shell above the library's angular-momentum limit: both are

@@ -471,7 +471,7 @@ scheme, `eps` and kept fraction. See
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|
 | `scheme` | string | `"none"` | `none` `amplitude-threshold` | `amplitude-threshold`: drop pair amplitudes whose localized integral is at or below `eps` (single threshold). Any other value is an error. |
-| `eps` | float | **required** with `amplitude-threshold` | ≥ 0, finite | The threshold is part of the model and has no default. `0` keeps every amplitude and reproduces the exact method. An error with `scheme = "none"`. |
+| `eps` | float | **required** with `amplitude-threshold` | ≥ 0, finite | The threshold is part of the model and has no default. The error grows with the molecule: compare two values, such as 1e-5 and 1e-6. `0` keeps every amplitude and reproduces the exact method. An error with `scheme = "none"`. |
 | `eps_sweep` | array of floats | none | each ≥ 0 | `drpa` only. Several ε on one SCF and one localized assembly; sorted and de-duplicated, one result block per point. Instead of `eps`, not with it. |
 | `reference` | bool | `false` | | Also compute the exact method (canonical RI-MP2, canonical plasmon dRPA, exact LinLCCD, canonical OP-MP3) and print the local error against it. Costs the full exact calculation. An error with `scheme = "none"`. |
 | `integral_direct` | bool | `false` | | `rimp2` / `att-rimp2` only. The integral-direct local MP2: never forms the global 3-index tensor. |

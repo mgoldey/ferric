@@ -2206,7 +2206,8 @@ impl LocalCfg {
                     "[local] scheme = \"amplitude-threshold\" requires eps (or, for \
                             kind = \"drpa\", eps_sweep): the threshold is part of the model \
                             and has no default. eps = 0 keeps every amplitude (the exact \
-                            method); 1e-4 is the value the measured error maps use."
+                            method). The error grows with the molecule: run two values, \
+                            such as 1e-5 and 1e-6, and compare the energies."
                         .to_string(),
                 )
             }
@@ -8440,6 +8441,8 @@ mod compat_guard_tests {
             e.contains("requires eps") && e.contains("no default"),
             "{e}"
         );
+        // 1e-4 loses tens of mEh on a chain of 16 carbons: not a value to name
+        assert!(!e.contains("1e-4") && e.contains("compare"), "{e}");
         // eps = 0 is allowed (the exactness anchor)
         let m = model("scheme = \"amplitude-threshold\"\neps = 0.0")
             .unwrap()
