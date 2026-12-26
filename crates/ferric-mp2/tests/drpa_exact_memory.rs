@@ -128,7 +128,11 @@ fn exact_closed_form_equals_the_counted_assembly_and_solve() {
     let su = water_631g();
     for frozen_core in [0usize, 1] {
         let (rg, no, nv) = ragged_at(&su, 0.0, frozen_core);
-        assert_eq!(rg.pairs.len(), no * no, "eps = 0 keeps every ordered pair");
+        assert_eq!(
+            rg.pairs.len(),
+            no * (no + 1) / 2,
+            "eps = 0 keeps every pair"
+        );
         for diis in [None, Some(8)] {
             let counted = ragged_bytes(&rg) + riccati_solve_bytes(&rg, diis);
             let closed = exact_drpa_peak_bytes(no, nv, diis);
@@ -224,9 +228,13 @@ fn the_riccati_solve_charges_the_pool() {
     );
 }
 
-/// The bytes of one amplitude set.
+/// The bytes of one amplitude set, which holds both orders of a pair.
 fn set_bytes(rg: &ferric_mp2::ragged::Ragged) -> usize {
-    8 * rg.pairs.iter().map(|pb| pb.j_blk.len()).sum::<usize>()
+    8 * rg
+        .ordered_blocks(|pb| &pb.j_blk)
+        .iter()
+        .map(|b| b.len())
+        .sum::<usize>()
 }
 
 /// With a smooth cutoff the least charge holds the level shifts. It is never

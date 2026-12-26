@@ -1661,24 +1661,25 @@ fn stage_timers_are_live() {
     }
 }
 
-/// The pre-Stage-B PCG loop (fresh `z`/`p`/`ap` every iteration, indexed
-/// matvec), frozen as the oracle of the planned solve (CG vectors preallocated;
-/// the matvec still allocates one output block per pair per call).
+/// The PCG written out (fresh `z`/`p`/`ap` every iteration), the oracle of the
+/// solver's preallocated and streamed vectors.
 fn pcg_oracle(
     rg: &ferric_mp2::ragged::Ragged,
     f_oo: &ndarray::Array2<f64>,
     rtol: f64,
     max_iter: usize,
 ) -> (Vec<ndarray::Array2<f64>>, usize, f64) {
-    use ferric_mp2::ragged::{apply_pattern, dot_blocks, matvec_indexed};
+    use ferric_mp2::pair_product::{PairProduct, Parity};
+    use ferric_mp2::ragged::apply_pattern;
     use ndarray::Array2;
+    let product = PairProduct::new(rg, f_oo, &[], Parity::Even);
     let mut rhs: Vec<Array2<f64>> = Vec::new();
     for pb in &rg.pairs {
         let mut b = -pb.j_blk.clone();
         apply_pattern(&mut b, &pb.pat, pb.db.len());
         rhs.push(b);
     }
-    let bnorm = dot_blocks(&rhs, &rhs).sqrt();
+    let bnorm = rg.dot(&rhs, &rhs).sqrt();
     let precond = |r: &[Array2<f64>]| -> Vec<Array2<f64>> {
         r.iter()
             .zip(&rg.pairs)
@@ -1690,22 +1691,22 @@ fn pcg_oracle(
     let mut r = rhs.clone();
     let mut z = precond(&r);
     let mut p = z.clone();
-    let mut rz = dot_blocks(&r, &z);
+    let mut rz = rg.dot(&r, &z);
     let (mut it, mut relres) = (0, 1.0);
     while it < max_iter {
         it += 1;
-        let ap = matvec_indexed(rg, f_oo, &p, &mut fl);
-        let alpha = rz / dot_blocks(&p, &ap);
+        let ap = product.apply(&p, &mut fl);
+        let alpha = rz / rg.dot(&p, &ap);
         for k in 0..p.len() {
             t[k].scaled_add(alpha, &p[k]);
             r[k].scaled_add(-alpha, &ap[k]);
         }
-        relres = dot_blocks(&r, &r).sqrt() / bnorm;
+        relres = rg.dot(&r, &r).sqrt() / bnorm;
         if relres < rtol {
             break;
         }
         z = precond(&r);
-        let rz_new = dot_blocks(&r, &z);
+        let rz_new = rg.dot(&r, &z);
         let beta = rz_new / rz;
         for k in 0..p.len() {
             let mut pk = z[k].clone();
@@ -1727,83 +1728,44 @@ fn bits_equal(a: &[ndarray::Array2<f64>], b: &[ndarray::Array2<f64>]) -> bool {
         })
 }
 
-/// B3 anchor: on C8 at ε = 1e-4 (production maps, gate on) the planned
-/// matvec is BITWISE the indexed one (and counts the same flops), and the
-/// planned PCG (preallocated CG vectors, not allocation-free) reproduces
-/// the frozen pre-change loop bit for bit: same iteration count, same
-/// amplitudes, same Hylleraas energy.
-#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
-#[test]
-fn matvec_planned_is_bitwise_matvec_indexed() {
-    use ferric_mp2::lmp2_amplitude::{checked_vvhv, linear_energy, localized_spaces};
-    use ferric_mp2::lmp2_direct::assemble_ragged_direct_local;
-    use ferric_mp2::ragged::{
-        apply_pattern, matvec_indexed, matvec_planned, solve_ragged, SolvePlan,
-    };
-    let su = setup("alkane_8.xyz");
-    let op = Operator::coulomb();
-    let (vvhv, _) = checked_vvhv(&su.mol, &su.obs, &su.obs_bs, &su.rhf, "test").unwrap();
-    let spaces = localized_spaces(&su.mol, &su.obs, &su.rhf, 8, &vvhv).unwrap();
-    let dcfg = DirectConfig {
-        aux_radius_bohr: 10.0,
-        virt_radius_bohr: Some(12.0),
-        ao_tail: 1e-3,
-        schwarz_skip: 1e-5,
-        batch_merge: 4,
-        ..Default::default()
-    };
-    let (rg, _, _) = assemble_ragged_direct_local(
-        &su.mol,
-        &su.obs,
-        &su.dfbs,
-        op,
-        &spaces,
-        1e-4,
-        1.0,
-        Some(0.7),
-        &dcfg,
-    )
-    .unwrap();
-    assert!(rg.pairs.len() > 20, "too few pairs to exercise the plan");
-    let mut seed = 7u64;
+/// Random amplitudes on the pattern of `rg`, one block per pair, with
+/// t_ii = t_iiᵀ.
+fn random_amplitudes(rg: &ferric_mp2::ragged::Ragged, mut seed: u64) -> Vec<ndarray::Array2<f64>> {
     let mut rnd = || {
         seed = seed
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
         ((seed >> 11) as f64 / (1u64 << 53) as f64) - 0.5
     };
-    let t: Vec<ndarray::Array2<f64>> = rg
-        .pairs
-        .iter()
-        .map(|pb| {
-            let mut x = ndarray::Array2::from_shape_fn((pb.da.len(), pb.db.len()), |_| rnd());
-            apply_pattern(&mut x, &pb.pat, pb.db.len());
-            x
-        })
-        .collect();
-    let (mut f1, mut f2) = (0u64, 0u64);
-    let want = matvec_indexed(&rg, &spaces.f_oo, &t, &mut f1);
-    let plan = SolvePlan::new(&rg, &spaces.f_oo);
-    let mut got: Vec<ndarray::Array2<f64>> = rg
-        .pairs
-        .iter()
-        .map(|_| ndarray::Array2::zeros((0, 0)))
-        .collect();
-    matvec_planned(&rg, &plan, &t, &mut got, &mut f2);
-    assert!(
-        bits_equal(&want, &got),
-        "planned matvec differs from indexed"
-    );
-    assert_eq!(f1, f2, "flop counters differ");
+    let block = |pb: &ferric_mp2::ragged::PairBlock| {
+        let mut x = ndarray::Array2::from_shape_fn((pb.da.len(), pb.db.len()), |_| rnd());
+        if pb.i == pb.j {
+            x = &x + &x.t();
+        }
+        ferric_mp2::ragged::apply_pattern(&mut x, &pb.pat, pb.db.len());
+        x
+    };
+    rg.pairs.iter().map(block).collect()
+}
 
-    let (t_old, it_old, rel_old) = pcg_oracle(&rg, &spaces.f_oo, 1e-11, 400);
-    let (t_new, it_new, rel_new, conv, _) = solve_ragged(&rg, &spaces.f_oo, 1e-11, 400);
+/// On C8 at ε = 1e-4 (production maps, gate on) the solver, with its
+/// preallocated CG vectors, reproduces the PCG written out bit for bit: same
+/// iteration count, same amplitudes, same energy.
+#[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn the_solve_is_bitwise_a_plain_pcg() {
+    use ferric_mp2::lmp2_amplitude::linear_energy;
+    use ferric_mp2::ragged::solve_ragged;
+    let (rg, f_oo) = production_ragged("alkane_8.xyz", 8, 1e-4);
+    assert!(rg.pairs.len() > 20, "too few pairs to exercise the solve");
+    let (t_old, it_old, rel_old) = pcg_oracle(&rg, &f_oo, 1e-11, 400);
+    let (t_new, it_new, rel_new, conv, _) = solve_ragged(&rg, &f_oo, 1e-11, 400);
     assert!(conv);
     assert_eq!(it_old, it_new, "CG iteration count changed");
     assert_eq!(rel_old.to_bits(), rel_new.to_bits(), "final relres changed");
     assert!(bits_equal(&t_old, &t_new), "amplitudes changed");
     let (e_old, e_new) = (linear_energy(&rg, &t_old), linear_energy(&rg, &t_new));
-    eprintln!("planned PCG: {it_new} iters, E {e_new:.12} (oracle {e_old:.12})");
+    eprintln!("PCG: {it_new} iters, E {e_new:.12} (oracle {e_old:.12})");
     assert_eq!(e_old.to_bits(), e_new.to_bits(), "energy changed");
 }
 
@@ -1999,8 +1961,8 @@ fn stationarity_case(xyz: &str, fc: usize, opn: &str, op: Operator, cal: f64) {
 }
 
 /// D2 (perf plan #3e): the adaptive Fvv product. On C8 at ε = 1e-4
-/// (production maps, gate on): ρ* = 0 puts NO block on the sparse branch and
-/// is bitwise the indexed matvec; a forced ρ* > 1 puts EVERY block on it and
+/// (production maps, gate on): ρ* = 0 puts NO block on the sparse branch; a
+/// forced ρ* > 1 puts EVERY block on it and
 /// agrees with the dense matvec to ≤ 1e-13·max|out| on a pattern-projected
 /// random operand, and the two full PCG solves agree (same iteration count,
 /// energies ≤ 1e-13); an intermediate ρ* (the median block density) splits
@@ -2010,43 +1972,16 @@ fn stationarity_case(xyz: &str, fc: usize, opn: &str, op: Operator, cal: f64) {
 #[test]
 fn fvv_sparse_branch_matches_dense() {
     use ferric_mp2::lmp2_amplitude::hylleraas_energy;
-    use ferric_mp2::ragged::{
-        apply_pattern, matvec_indexed, matvec_planned, solve_ragged_budgeted_with, MatvecPlan,
-        SolvePlan,
-    };
-    use ndarray::Array2;
+    use ferric_mp2::pair_product::{PairPlan, PairProduct, Parity};
+    use ferric_mp2::ragged::solve_ragged_budgeted_with;
     let (rg, f_oo) = production_ragged("alkane_8.xyz", 8, 1e-4);
-    let mut seed = 11u64;
-    let mut rnd = || {
-        seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        ((seed >> 11) as f64 / (1u64 << 53) as f64) - 0.5
-    };
-    let t: Vec<Array2<f64>> = rg
-        .pairs
-        .iter()
-        .map(|pb| {
-            let mut x = Array2::from_shape_fn((pb.da.len(), pb.db.len()), |_| rnd());
-            apply_pattern(&mut x, &pb.pat, pb.db.len());
-            x
-        })
-        .collect();
-    let empty = || -> Vec<Array2<f64>> { rg.pairs.iter().map(|_| Array2::zeros((0, 0))).collect() };
+    let t = random_amplitudes(&rg, 11);
     let mut fl = 0u64;
-    let want = matvec_indexed(&rg, &f_oo, &t, &mut fl);
-
-    let dense = SolvePlan::with_fvv_threshold(&rg, &f_oo, 0.0);
+    let want = PairProduct::new(&rg, &f_oo, &[], Parity::Even).apply(&t, &mut fl);
     assert_eq!(
-        dense.n_fvv_sparse(),
+        PairPlan::new(&rg, 0.0).n_fvv_sparse(),
         0,
         "rho* = 0 must keep every block dense"
-    );
-    let mut got = empty();
-    matvec_planned(&rg, &dense, &t, &mut got, &mut fl);
-    assert!(
-        bits_equal(&want, &got),
-        "rho* = 0 is not bitwise the indexed matvec"
     );
 
     // the sparse branch reads Fvv_aa's column k as row k: Fvv must be
@@ -2078,7 +2013,7 @@ fn fvv_sparse_branch_matches_dense() {
         .flat_map(|b| b.iter())
         .fold(0.0f64, |m, x| m.max(x.abs()));
     for (label, rho) in [("forced", 1.5), ("median", median)] {
-        let plan = SolvePlan::with_fvv_threshold(&rg, &f_oo, rho);
+        let plan = PairPlan::new(&rg, rho);
         let ns = plan.n_fvv_sparse();
         if label == "forced" {
             assert_eq!(
@@ -2092,8 +2027,7 @@ fn fvv_sparse_branch_matches_dense() {
                 "median rho* did not split the blocks ({ns})"
             );
         }
-        let mut got = empty();
-        matvec_planned(&rg, &plan, &t, &mut got, &mut fl);
+        let got = plan.product(&rg, &f_oo, Parity::Even).apply(&t, &mut fl);
         let dev = want
             .iter()
             .zip(&got)
@@ -2109,7 +2043,7 @@ fn fvv_sparse_branch_matches_dense() {
         // the production (budgeted) solve at rho* = 0 and at this rho*
         let bd = solve_ragged_budgeted_with(&rg, &f_oo, 1e-11, 400, usize::MAX, 0.0);
         let bs = solve_ragged_budgeted_with(&rg, &f_oo, 1e-11, 400, usize::MAX, rho);
-        assert_eq!(bs.plan().map(MatvecPlan::n_fvv_sparse), Some(ns));
+        assert_eq!(bs.plan().map(PairPlan::n_fvv_sparse), Some(ns));
         let (sd, ss) = (&bd.solve, &bs.solve);
         assert!(sd.converged && ss.converged);
         assert_eq!(
@@ -2816,52 +2750,25 @@ fn explicit_rtol_is_literal() {
 /// independent matvec reproduces, and the true residual is what the helper
 /// reads even when `t` is not the PCG's own iterate. Mutants seen to fail: the
 /// bound fed a scaled-down residual; the bound on the recursive residual; the
-/// helper's residual dropping `J`. On the halved product, and with one integral
-/// moved in its last bit on the general one; the independent matvec is the same
-/// product, because at 1e-6 of the integrals the residual resolves the rounding
-/// between the two.
+/// helper's residual dropping `J`.
 #[test]
 fn reported_bound_uses_the_true_residual() {
-    use ferric_mp2::ragged::MatvecPath;
-    let (mut rg, f_oo, f_vv) =
-        production_ragged_op("alkane_4.xyz", 4, 1e-4, Operator::coulomb(), 0.7);
-    true_residual_case(&rg, (&f_oo, &f_vv), MatvecPath::Halved);
-    let pb = rg.pairs.iter_mut().find(|pb| pb.i != pb.j).unwrap();
-    let x = pb.j_blk.iter_mut().find(|x| **x != 0.0).unwrap();
-    *x = f64::from_bits(x.to_bits() + 1);
-    true_residual_case(&rg, (&f_oo, &f_vv), MatvecPath::Planned);
-}
-
-/// One [`reported_bound_uses_the_true_residual`] system, solved on `path`.
-fn true_residual_case(
-    rg: &ferric_mp2::ragged::Ragged,
-    (f_oo, f_vv): (&ndarray::Array2<f64>, &ndarray::Array2<f64>),
-    path: ferric_mp2::ragged::MatvecPath,
-) {
     use ferric_mp2::lmp2_amplitude::{
         cg_energy_error_bound, hylleraas_energy_and_residual, operator_lambda_min_lower_bound,
         pattern_rhs_norm, solve_under_rtol_policy, CgRtolPolicy,
     };
-    use ferric_mp2::mirror_matvec::MirrorPairs;
-    use ferric_mp2::ragged::{matvec_indexed, MatvecPath};
+    use ferric_mp2::pair_product::{PairProduct, Parity};
+    let (rg, f_oo, f_vv) = production_ragged_op("alkane_4.xyz", 4, 1e-4, Operator::coulomb(), 0.7);
+    let (rg, f_oo, f_vv) = (&rg, &f_oo, &f_vv);
     let oracle = |t: &[ndarray::Array2<f64>]| {
-        let mut fl = 0u64;
-        let at = if path == MatvecPath::Halved {
-            let half = MirrorPairs::of(rg, f_oo, &[]).unwrap();
-            assert!(half.holds(rg, t));
-            let mut at = vec![ndarray::Array2::zeros((0, 0)); rg.pairs.len()];
-            half.matvec_from(rg, (f_oo, &[]), t, 0, &mut at, &mut fl);
-            at
-        } else {
-            matvec_indexed(rg, f_oo, t, &mut fl)
-        };
+        let at = PairProduct::new(rg, f_oo, &[], Parity::Even).apply(t, &mut 0);
         let mut r2 = 0.0;
-        for (pb, a) in rg.pairs.iter().zip(&at) {
+        for (p, (pb, a)) in rg.pairs.iter().zip(&at).enumerate() {
             let n = pb.db.len();
             for r in 0..pb.da.len() {
                 for c in 0..n {
                     if pb.pat[r * n + c] {
-                        r2 += (pb.j_blk[(r, c)] + a[(r, c)]).powi(2);
+                        r2 += rg.orders(p) as f64 * (pb.j_blk[(r, c)] + a[(r, c)]).powi(2);
                     }
                 }
             }
@@ -2882,7 +2789,6 @@ fn true_residual_case(
         0.0,
     )
     .unwrap();
-    assert_eq!(p.budgeted.decision.path, path);
     let true_r = oracle(&p.budgeted.solve.t) / bnorm;
     assert!(
         (p.true_relres / true_r - 1.0).abs() < 1e-13,
@@ -2930,7 +2836,8 @@ fn true_residual_case(
 /// below the lower bound, and on the full pattern equals it, so a wrong factor
 /// of 2 fails either way. The 3: a perturbation along the lowest swap-ANTISYMMETRIC
 /// eigenvector, where 2 − S = 3, gives an actual energy error above what a bound
-/// without the 3 would allow. Mutants seen to fail: the factor 3 replaced by 1;
+/// without the 3 would allow. The operator acts on the amplitudes with
+/// t_ji = t_ijᵀ, in the orthonormal basis of (e_ij,ab + e_ji,ba)/√2. Mutants seen to fail: the factor 3 replaced by 1;
 /// the gap's factor 2 replaced by 1 and by 4.
 #[test]
 fn bound_constants_are_pinned_on_a_dense_system() {
@@ -2938,7 +2845,8 @@ fn bound_constants_are_pinned_on_a_dense_system() {
         cg_energy_error_bound, hylleraas_energy_and_residual, operator_lambda_min_lower_bound,
         pattern_rhs_norm,
     };
-    use ferric_mp2::ragged::{matvec_indexed, solve_ragged_budgeted_with};
+    use ferric_mp2::pair_product::{PairProduct, Parity};
+    use ferric_mp2::ragged::solve_ragged_budgeted_with;
     use ndarray::{Array1, Array2};
     use ndarray_linalg::{Eigh, UPLO};
     for (eps, full) in [(0.0, true), (1e-4, false)] {
@@ -2952,6 +2860,8 @@ fn bound_constants_are_pinned_on_a_dense_system() {
                 (0..pb.da.len()).flat_map(move |r| (0..n).map(move |c| (p, r, c)))
             })
             .filter(|&(p, r, c)| rg.pairs[p].pat[r * rg.pairs[p].db.len() + c])
+            // of a diagonal pair, (a, b) and (b, a) are one amplitude
+            .filter(|&(p, r, c)| rg.pairs[p].i != rg.pairs[p].j || r <= c)
             .collect();
         let dim = idx.len();
         let zeros: Vec<Array2<f64>> = rg
@@ -2959,14 +2869,29 @@ fn bound_constants_are_pinned_on_a_dense_system() {
             .iter()
             .map(|pb| Array2::zeros((pb.da.len(), pb.db.len())))
             .collect();
+        let is_diagonal = |p: usize| rg.pairs[p].i == rg.pairs[p].j;
+        // the number of elements t_ij,ab that one amplitude stands for
+        let copies = |(p, r, c): (usize, usize, usize)| match is_diagonal(p) && r == c {
+            true => 1.0f64,
+            false => 2.0,
+        };
+        // x times the basis vector k, added to the stored blocks
+        let add = |t: &mut Vec<Array2<f64>>, k: (usize, usize, usize), x: f64| {
+            let (p, r, c) = k;
+            let x = x / copies(k).sqrt();
+            t[p][(r, c)] += x;
+            if is_diagonal(p) && r != c {
+                t[p][(c, r)] += x;
+            }
+        };
+        let product = PairProduct::new(&rg, &f_oo, &[], Parity::Even);
         let mut a = Array2::<f64>::zeros((dim, dim));
-        for (col, &(p, r, c)) in idx.iter().enumerate() {
+        for (col, &k) in idx.iter().enumerate() {
             let mut e = zeros.clone();
-            e[p][(r, c)] = 1.0;
-            let mut fl = 0u64;
-            let ae = matvec_indexed(&rg, &f_oo, &e, &mut fl);
+            add(&mut e, k, 1.0);
+            let ae = product.apply(&e, &mut 0);
             for (row, &(q, s, d)) in idx.iter().enumerate() {
-                a[(row, col)] = ae[q][(s, d)];
+                a[(row, col)] = copies((q, s, d)).sqrt() * ae[q][(s, d)];
             }
         }
         let asym = (&a - &a.t()).iter().fold(0.0f64, |m, x| m.max(x.abs()));
@@ -2981,13 +2906,23 @@ fn bound_constants_are_pinned_on_a_dense_system() {
         if !full {
             continue;
         }
-        assert_eq!(dim, rg.pairs.iter().map(|p| p.pat.len()).sum::<usize>());
+        let square = |p: usize| rg.pairs[p].da.len() * rg.pairs[p].db.len();
+        let whole = |p: usize| match is_diagonal(p) {
+            true => (square(p) + rg.pairs[p].da.len()) / 2,
+            false => square(p),
+        };
+        assert_eq!(dim, (0..rg.pairs.len()).map(whole).sum::<usize>());
         assert!((w[0] - lb).abs() < 1e-9, "full pattern: {} vs {lb}", w[0]);
 
         // lowest eigenvector with S = -1: lift the S = +1 sector out of the way
         let pos: std::collections::HashMap<_, _> =
             idx.iter().enumerate().map(|(i, &k)| (k, i)).collect();
-        let swap: Vec<usize> = idx.iter().map(|&(p, r, c)| pos[&(p, c, r)]).collect();
+        // on a diagonal pair the swap changes nothing
+        let swapped = |(p, r, c): (usize, usize, usize)| match is_diagonal(p) {
+            true => (p, r, c),
+            false => (p, c, r),
+        };
+        let swap: Vec<usize> = idx.iter().map(|&k| pos[&swapped(k)]).collect();
         let mut lifted = a.clone();
         for (i, &si) in swap.iter().enumerate() {
             lifted[(i, i)] += 50.0;
@@ -3008,8 +2943,8 @@ fn bound_constants_are_pinned_on_a_dense_system() {
             hylleraas_energy_and_residual(&rg, &f_oo, star.plan(), &star.solve.t).unwrap();
         let c = 1e-3;
         let mut t = star.solve.t.clone();
-        for (i, &(p, r, d)) in idx.iter().enumerate() {
-            t[p][(r, d)] += c * v[i];
+        for (i, &k) in idx.iter().enumerate() {
+            add(&mut t, k, c * v[i]);
         }
         let (e, r) = hylleraas_energy_and_residual(&rg, &f_oo, None, &t).unwrap();
         let de = e - e_star;

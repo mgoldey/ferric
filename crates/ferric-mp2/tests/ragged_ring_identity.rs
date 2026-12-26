@@ -49,7 +49,10 @@ fn two_call_ring_algebra_matches_three_call_form() {
     };
     let lb = assemble_basis(&mol, &obs, &dfbs, op, &rhf, &lcfg, &vvhv).unwrap();
     let (rg, _) = assemble_ragged_direct(&mol, &dfbs, op, &lb, 1e-3, 2.0, None, None).unwrap();
-    assert!(rg.pairs.len() > 50, "pattern too small to be a real test");
+    assert!(
+        rg.ordered().len() > 50,
+        "pattern too small to be a real test"
+    );
 
     let b = rg.ordered_blocks(|pb| &pb.j_blk);
     // an MP1-like amplitude as T so X != Y and both operand slots carry
@@ -175,7 +178,10 @@ fn ring_product_planned_matches_ring_product_oracle() {
     };
     let lb = assemble_basis(&mol, &obs, &dfbs, op, &rhf, &lcfg, &vvhv).unwrap();
     let (rg, _) = assemble_ragged_direct(&mol, &dfbs, op, &lb, 1e-3, 2.0, None, None).unwrap();
-    assert!(rg.pairs.len() > 50, "pattern too small to be a real test");
+    assert!(
+        rg.ordered().len() > 50,
+        "pattern too small to be a real test"
+    );
 
     let b = rg.ordered_blocks(|pb| &pb.j_blk);
     let shapes: Vec<(usize, usize)> = b.iter().map(Array2::dim).collect();

@@ -64,7 +64,7 @@ use crate::lmp2_amplitude::{
     FOCK_SCREEN_KAPPA_DEFAULT,
 };
 use crate::lmp2_direct::{assemble_ragged_direct_local_screened, DirectConfig, DirectStats};
-use crate::mirror_matvec::{matvec_of_any, MirrorPairs};
+use crate::pair_product::ordered_product;
 use crate::ragged::{
     apply_pattern, fock_dressed, kept_fraction, larger, ring_product, ring_product_planned,
     smooth_weights, PairBlock, Ragged, RingPlan,
@@ -720,8 +720,9 @@ impl RingFactor {
 /// Peak bytes of EXACT dRPA through this solver — ε = 0, no pair gate — for
 /// `no` active occupied and `nv` virtual orbitals, before anything is
 /// assembled: the closed form of [`ragged_bytes`] + [`riccati_solve_bytes`]
-/// when every ordered pair `(i, j)` holds the full virtual space (pinned
-/// against the counted sizes by `tests/drpa_exact_memory.rs`).
+/// when every pair holds the full virtual space (pinned against the counted
+/// sizes by `tests/drpa_exact_memory.rs`). The pair space holds one block a
+/// pair, the vectors of the solve one for each order.
 ///
 /// Excludes the 3-index RI tensors of the localized basis, which are
 /// `naux·no·nv` (a factor `no·nv/naux` smaller than one ragged set) and are
@@ -928,23 +929,19 @@ fn riccati_masked_solve(
     let mut it = 0;
     let mut converged = bnorm == 0.0;
     let mut flops = 0u64;
-    // Halved while T is mirror symmetric to the last bit: in every iteration of
-    // the ring-free solve, whose residual is a sum of symmetric terms, and in
-    // the first iterations with ring terms. After those T is not symmetric. At
+    // T is split into an even and an odd part under T_ji = T_ijᵀ, with one
+    // product each. The odd part is exactly zero in every iteration of the
+    // ring-free solve, whose residual is a sum of symmetric terms, and in the
+    // first iterations with ring terms. After those T is not symmetric. At
     // ε = 0 it is symmetric to rounding, since BT and TB are made by different
     // GEMMs. At ε > 0 it is off by an amount of the order of the truncation:
     // the intermediate B + BT is masked and weighted before T multiplies it
-    // from the left, and nothing masks TB the same way. So the test on T must
-    // stay a test of bits. A tolerance, or a T made symmetric, would change the
-    // energy.
-    let half = MirrorPairs::of(rg, f_oo, &[]);
-    let _half_charge = ferric_core::memory::pool::count_global(
-        "dRPA mirror pairs",
-        half.as_ref().map_or(0, MirrorPairs::bytes),
-    );
-    let fock_product = |t: &[Array2<f64>], flops: &mut u64| {
-        matvec_of_any(rg, f_oo, half.as_ref().map(|m| (m, &[][..])), t, flops)
-    };
+    // from the left, and nothing masks TB the same way. So a small odd part must
+    // stay: a tolerance on it, or a T made symmetric, would change the energy.
+    // Only B and T are held at this point, so the copy, the products and the
+    // joined result fit in the counted working sets.
+    let fock_product =
+        |t: &[Array2<f64>], flops: &mut u64| ordered_product(rg, f_oo, t.to_vec(), flops);
     let fp_rtol_eff = effective_fp_rtol(cfg);
     let mut diis = cfg.diis.map(Diis::new);
     while it < cfg.fp_max_iter && !converged {
@@ -1407,11 +1404,11 @@ pub fn canonical_plasmon_drpa(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ragged::matvec_indexed;
     use crate::ragged::tests::coupled_system_under;
 
-    /// The ring-free solve takes the halved Fock product in every iteration and
-    /// in the check after DIIS; the ring terms leave it the first two.
+    /// The ring-free solve takes one Fock product, on one block per pair, in every
+    /// iteration and in the check after DIIS. With ring terms the amplitudes lose
+    /// their symmetry after two iterations, and the odd part has a product too.
     #[test]
     fn the_fock_term_is_halved_while_the_amplitudes_are_symmetric() {
         for switch_ratio in [1.0, crate::cutoff::SWITCH_RATIO_DEFAULT] {
@@ -1426,12 +1423,8 @@ mod tests {
         };
         let (rg, f_oo) = coupled_system_under(&[-1.4, -1.2, -1.0, -0.8, -0.6], cut);
         assert_eq!(rg.shift_bytes() > 0, cut.is_smooth());
-        let zero: Vec<_> = rg.pairs.iter().map(|pb| &pb.j_blk * 0.0).collect();
-        let (mut half, mut all) = (0, 0);
-        let m = MirrorPairs::of(&rg, &f_oo, &[]).unwrap();
-        matvec_of_any(&rg, &f_oo, Some((&m, &[])), &zero, &mut half);
-        matvec_indexed(&rg, &f_oo, &zero, &mut all);
-        assert!(10 * half < 7 * all, "{half} of {all} operations");
+        let mut one = 0;
+        ordered_product(&rg, &f_oo, rg.ordered_blocks(|pb| &pb.j_blk), &mut one);
         for (diis, after) in [(None, 0), (Some(6), 1)] {
             let cfg = AmplitudeDrpaConfig {
                 diis,
@@ -1442,10 +1435,10 @@ mod tests {
             let of = |rings| riccati_masked_solve(&rg, &f_oo, &cfg, rings).unwrap();
             let (_, it, _, flops) = of(false);
             assert!(it > 2);
-            assert_eq!(flops, (it as u64 + after) * half);
+            assert_eq!(flops, (it as u64 + after) * one);
             let (_, it, _, flops) = of(true);
             assert!(it > 2);
-            assert_eq!(flops, 2 * half + (it as u64 - 2 + after) * all);
+            assert_eq!(flops, 2 * one + (it as u64 - 2 + after) * 2 * one);
         }
     }
 }

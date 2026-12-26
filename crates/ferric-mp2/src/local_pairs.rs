@@ -30,8 +30,17 @@
 //! and under the pair mirror (kept iff `(j,i,b,a)` is). The first makes
 //! `(ib|ja)` a transposed block of the same pattern and the swap commute with
 //! the projection; the second makes an ordered-pair sum the whole energy. Both
-//! are checked when the system is built. The solve itself needs neither: it
-//! needs `F` symmetric with a gap, which is checked too.
+//! are checked when the system is built. The solve needs `F` symmetric with a gap,
+//! which is checked too; an asymmetry of up to 1e-8 of the largest element is
+//! averaged away.
+//!
+//! ## One block per pair
+//!
+//! The system stores the pattern of `i ≤ j` once for both orders. Values are
+//! listed and stored for the ordered pairs, since they may have no symmetry
+//! between `x_ij` and `x_ji`. A product or a solve splits them into an even and
+//! an odd part ([`crate::pair_product`]), each with one block per pair; the odd
+//! part of integrals and amplitudes is zero and costs nothing.
 //!
 //! ## Storage
 //!
@@ -47,12 +56,12 @@ use crate::lmp2_amplitude::{
 use crate::local_memory::{
     check_basis_planes, decide_local_stores, exact_ragged_bytes, local_storage_policy, LocalShapes,
 };
-use crate::mirror_matvec::MirrorPairs;
+use crate::pair_product::{joined, split, PairProduct, Parity};
 use crate::ragged::{
-    apply_pattern, block_lens, block_views, check_swap_closed, gather_into, kept_fraction,
-    lanczos_kappa, matvec_indexed_from, pair_block_from_g_cand, pair_blocks_with_gate,
-    pair_index_of, pcg_panels, read_all_blocks, solve_ragged_rhs_stored, write_blocks, MatvecPath,
-    PairBlock, Passes, Ragged,
+    amplitude_vector_bytes, apply_pattern, block_views, check_swap_closed, gather_into,
+    kept_fraction, lanczos_kappa, pair_block_from_g_cand, pair_blocks_with_gate, panels_within,
+    read_all_blocks, solve_ragged_rhs_stored, write_blocks, MatvecPath, PairBlock, PairRef, Passes,
+    Ragged, RaggedSolve,
 };
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::resolve_budget_bytes;
@@ -101,10 +110,11 @@ pub struct PairSystem {
     /// empty.
     rg: Ragged,
     f_oo: Array2<f64>,
-    /// Position of each ordered pair.
+    /// The ordered pairs, whose blocks the values list: each stored one,
+    /// followed by its mirror.
+    order: Vec<PairRef>,
+    /// Position in `order` of each ordered pair.
     index: HashMap<(usize, usize), usize>,
-    /// Position of each pair's mirror `(j, i)` (itself for `i = j`).
-    mirror: Vec<usize>,
     /// Bytes of the values of this system held in memory.
     live: Arc<AtomicUsize>,
 }
@@ -114,14 +124,15 @@ pub struct PairSystem {
 pub struct PairSolveInfo {
     /// Whether `relres < rtol` was reached.
     pub converged: bool,
-    /// PCG iterations (one matvec each).
+    /// PCG iterations; of the longer solve where `rhs` has an even and an odd
+    /// part.
     pub iterations: usize,
     /// Recursive relative residual `‖r‖ / ‖P b‖`.
     pub relres: f64,
     /// Lanczos lower bound on the preconditioned condition number (NaN when
     /// no iteration ran).
     pub kappa: f64,
-    /// The matvec the budget admitted (the same result either way).
+    /// The matvec of the solve.
     pub path: MatvecPath,
 }
 
@@ -163,6 +174,11 @@ fn diagonal(f: &Array2<f64>) -> Vec<f64> {
     f.diag().to_vec()
 }
 
+/// `½ (f + fᵀ)`: `f` itself where it is symmetric to the bit.
+fn symmetrized(f: Array2<f64>) -> Array2<f64> {
+    0.5 * (&f + &f.t())
+}
+
 /// The block `g` of pair `p` and, transposed, that of its mirror `q`. The
 /// integrals `(ia|ib)` of `q = p` are symmetric, the product that made them only
 /// to rounding.
@@ -184,37 +200,41 @@ impl PairSystem {
             return Err(err("the pattern keeps no pair"));
         }
         check_swap_closed(&rg).map_err(err)?;
-        let index = pair_index_of(&rg);
-        let mirror_of = |pb: &PairBlock| {
-            let Some(&q) = index.get(&(pb.j, pb.i)) else {
-                return Err(err(format!(
-                    "the pattern is not closed: pair ({}, {}) is kept but its mirror ({}, {}) \
-                     is not",
-                    pb.i, pb.j, pb.j, pb.i
-                )));
-            };
-            let m = &rg.pairs[q];
-            // each mask is symmetric, so the mirror's transpose is itself
-            if m.da != pb.da || m.pat != pb.pat {
-                return Err(err(format!(
-                    "the pattern is not closed: pairs ({}, {}) and ({}, {}) keep different \
-                     virtuals",
-                    pb.i, pb.j, pb.j, pb.i
-                )));
-            }
-            Ok(q)
-        };
-        let mirror: Vec<usize> = rg.pairs.iter().map(mirror_of).collect::<Result<_, _>>()?;
+        rg.f_vv = Arc::new(symmetrized((*rg.f_vv).clone()));
         for pb in &mut rg.pairs {
             pb.j_blk = Array2::zeros((0, 0));
         }
+        let order = rg.ordered();
+        let index = order.iter().enumerate().map(|(p, r)| ((r.i, r.j), p));
         Ok(Arc::new(Self {
+            index: index.collect(),
             rg,
-            f_oo,
-            index,
-            mirror,
+            f_oo: symmetrized(f_oo),
+            order,
             live: Arc::new(AtomicUsize::new(0)),
         }))
+    }
+
+    /// The stored block of the ordered pair at `p`. Masks and domains are
+    /// symmetric, so it serves both orders as it is.
+    fn at(&self, p: usize) -> &PairBlock {
+        &self.rg.pairs[self.order[p].p]
+    }
+
+    /// Rows and columns of the blocks of a value set.
+    fn dims(&self) -> Vec<(usize, usize)> {
+        let of = |p| (self.at(p).da.len(), self.at(p).db.len());
+        (0..self.order.len()).map(of).collect()
+    }
+
+    /// Elements of each block of a value set.
+    fn lens(&self) -> Vec<usize> {
+        self.dims().iter().map(|(na, nb)| na * nb).collect()
+    }
+
+    /// The blocks of a value set in panels, one read or write each.
+    fn panels(&self) -> Vec<(usize, usize)> {
+        panels_within(self.lens(), usize::MAX)
     }
 
     /// The pattern the local drivers use at threshold `eps`: `(i, j, a, b)` is
@@ -283,12 +303,29 @@ impl PairSystem {
                 domains.entry((j, i)).or_insert(dom);
             }
         }
+        for (&(i, j), dom) in &domains {
+            match domains.get(&(j, i)) {
+                None => {
+                    return Err(err(format!(
+                        "the pattern is not closed: pair ({i}, {j}) is kept but its mirror \
+                         ({j}, {i}) is not"
+                    )));
+                }
+                Some(other) if other != dom => {
+                    return Err(err(format!(
+                        "the pattern is not closed: pairs ({i}, {j}) and ({j}, {i}) keep \
+                         different virtuals"
+                    )));
+                }
+                Some(_) => {}
+            }
+        }
+        domains.retain(|&(i, j), _| i <= j);
         // one |D|² f64 plane, the mask and the four index vectors
         let bytes = |d: &[usize]| 9 * d.len() * d.len() + 16 * (d.len() + nv);
         let need: usize = domains.values().map(|d| bytes(d)).sum();
         within_budget("the pair pattern", need, budget)?;
-        let mut order: Vec<((usize, usize), &[usize])> = domains.into_iter().collect();
-        order.sort_by_key(|&((i, j), _)| (i.min(j), i.max(j), i > j));
+        let order: Vec<((usize, usize), &[usize])> = domains.into_iter().collect();
         let (fo, fv) = (diagonal(&f_oo), diagonal(&f_vv));
         let blocks: Vec<Option<PairBlock>> = order
             .par_iter()
@@ -320,7 +357,7 @@ impl PairSystem {
         let unique = self.unique();
         let at: Vec<usize> = unique.iter().map(|k| self.index[k]).collect();
         let blocks: Vec<Vec<PairBlock>> = x.map_blocks(&at, |k, g| {
-            let ((i, j), dom) = (unique[k], &self.rg.pairs[at[k]].da);
+            let ((i, j), dom) = (unique[k], &self.at(at[k]).da);
             pair_blocks_with_gate(i, j, &g.to_owned(), None, dom, fv.len(), &fo, &fv, eps)
         })?;
         let f_vv = Arc::clone(&self.rg.f_vv);
@@ -347,24 +384,24 @@ impl PairSystem {
 
     /// The ordered pairs, in block order.
     pub fn pairs(&self) -> Vec<(usize, usize)> {
-        self.rg.pairs.iter().map(|pb| (pb.i, pb.j)).collect()
+        self.order.iter().map(|r| (r.i, r.j)).collect()
     }
 
     /// The virtuals of block `p`, or `None` past the last block.
     pub fn virtuals(&self, p: usize) -> Option<&[usize]> {
-        self.rg.pairs.get(p).map(|pb| pb.da.as_slice())
+        (p < self.order.len()).then(|| self.at(p).da.as_slice())
     }
 
     /// The element mask of block `p` (`n × n` over [`Self::virtuals`]).
     pub fn mask(&self, p: usize) -> Option<Array2<bool>> {
-        let pb = self.rg.pairs.get(p)?;
+        let pb = &self.rg.pairs[self.order.get(p)?.p];
         Array2::from_shape_vec((pb.da.len(), pb.db.len()), pb.pat.clone()).ok()
     }
 
     /// Retained elements over all blocks.
     pub fn n_kept(&self) -> usize {
-        let kept = |pb: &PairBlock| pb.pat.iter().filter(|&&k| k).count();
-        self.rg.pairs.iter().map(kept).sum()
+        let kept = |p| self.at(p).pat.iter().filter(|&&k| k).count();
+        (0..self.order.len()).map(kept).sum()
     }
 
     /// [`Self::n_kept`] over `(no·nv)²`.
@@ -391,8 +428,9 @@ impl PairSystem {
             None => {}
         }
         let policy = local_storage_policy()?;
-        let lens = block_lens(&self.rg.pairs);
-        let panel = pcg_panels(&self.rg)
+        let lens = self.lens();
+        let panel = self
+            .panels()
             .iter()
             .map(|&(p0, p1)| lens[p0..p1].iter().sum::<usize>())
             .max()
@@ -414,7 +452,7 @@ impl PairSystem {
     /// An unwritten value set.
     fn blank(self: &Arc<Self>, what: &str, at: Place) -> Result<PairValues, FerricError> {
         let tier = self.tier(at)?;
-        let lens = block_lens(&self.rg.pairs);
+        let lens = self.lens();
         let store = RaggedStore::new(&lens, 1, what, tier)?;
         let bytes = match tier {
             Tier::Memory => 8 * store.total(),
@@ -439,12 +477,12 @@ impl PairSystem {
     ) -> Result<PairValues, FerricError> {
         let mut out = self.blank(what, at)?;
         let mut buf = Vec::new();
-        for (p0, p1) in pcg_panels(&self.rg) {
+        for (p0, p1) in self.panels() {
             let mut blocks = make((p0, p1), &mut buf)?;
-            blocks
-                .par_iter_mut()
-                .zip(&self.rg.pairs[p0..p1])
-                .for_each(|(x, pb)| apply_pattern(x, &pb.pat, pb.db.len()));
+            blocks.par_iter_mut().enumerate().for_each(|(k, x)| {
+                let pb = self.at(p0 + k);
+                apply_pattern(x, &pb.pat, pb.db.len());
+            });
             write_blocks(&mut out.store, p0, &blocks, &mut buf)?;
         }
         out.store.finish_writes()?;
@@ -469,7 +507,7 @@ impl PairSystem {
         }
         let unique = self.unique();
         let tasks = gram_tasks(&unique, nv);
-        let dom = |k: &(usize, usize)| self.rg.pairs[self.index[k]].da.as_slice();
+        let dom = |k: &(usize, usize)| self.at(self.index[k]).da.as_slice();
         let elems = |blk: &[(usize, usize)]| -> usize {
             blk.iter().map(|k| 2 * dom(k).len() * dom(k).len()).sum()
         };
@@ -490,7 +528,7 @@ impl PairSystem {
                     with_pair_grams(b, blk, &cands, nv, 1.0, |k, cand, gram| {
                         let p = self.index[&k];
                         let mut g = gram.on_candidates(cand, 1.0);
-                        apply_pattern(&mut g, &self.rg.pairs[p].pat, cand.len());
+                        apply_pattern(&mut g, &self.at(p).pat, cand.len());
                         (p, g)
                     })
                 })
@@ -513,7 +551,10 @@ impl PairSystem {
         let mut made: Vec<(usize, Array2<f64>)> = made
             .into_par_iter()
             .flatten()
-            .flat_map_iter(|(p, g)| with_mirror(p, self.mirror[p], g))
+            .flat_map_iter(|(p, g)| {
+                let mirror = self.order[p].mirror();
+                with_mirror(p, self.index[&(mirror.i, mirror.j)], g)
+            })
             .collect();
         made.sort_unstable_by_key(|&(p, _)| p);
         let (at, blocks): (Vec<usize>, Vec<Array2<f64>>) = made.into_iter().unzip();
@@ -562,12 +603,13 @@ impl PairSystem {
             )));
         }
         self.fill("pair values", at, |(p0, p1), _| {
-            let of = |pb: &PairBlock| {
-                Array2::from_shape_fn((pb.da.len(), pb.db.len()), |(r, c)| {
-                    x[[pb.i, pb.j, pb.da[r], pb.db[c]]]
+            let of = |r: &PairRef| {
+                let (rows, cols) = (r.rows(&self.rg), r.cols(&self.rg));
+                Array2::from_shape_fn((rows.len(), cols.len()), |(a, b)| {
+                    x[[r.i, r.j, rows[a], cols[b]]]
                 })
             };
-            Ok(self.rg.pairs[p0..p1].par_iter().map(of).collect())
+            Ok(self.order[p0..p1].par_iter().map(of).collect())
         })
     }
 
@@ -620,35 +662,33 @@ impl PairSystem {
             )));
         }
         self.fill("pair values", at, |(p0, p1), buf| {
-            project_panel(x, &self.rg.pairs[p0..p1], buf)
+            project_panel(x, (self, &self.order[p0..p1]), buf)
         })
-    }
-
-    /// The blocks from `first` on of `P A t`, halved with the mirrors `half`.
-    fn product(
-        &self,
-        half: Option<&MirrorPairs>,
-        t: &[Array2<f64>],
-        first: usize,
-        out: &mut [Array2<f64>],
-    ) {
-        let (rg, f_oo) = (&self.rg, &self.f_oo);
-        match half {
-            Some(half) => half.matvec_from(rg, (f_oo, &[]), t, first, out, &mut 0),
-            None => matvec_indexed_from(rg, f_oo, t, first, out, &mut 0),
-        }
     }
 
     /// `P A x` (the module docs' operator).
     pub fn matvec(self: &Arc<Self>, x: &PairValues, at: Place) -> Result<PairValues, FerricError> {
         self.check_own(x)?;
-        let t = x.blocks()?;
-        let half = MirrorPairs::of(&self.rg, &self.f_oo, &[&t]);
+        let (even, odd) = split(&self.rg, x.blocks()?);
         let mut out = self.blank("A x", at)?;
         let mut buf = Vec::new();
-        for (p0, p1) in pcg_panels(&self.rg) {
-            let mut ax = vec![Array2::zeros((0, 0)); p1 - p0];
-            self.product(half.as_ref(), &t, p0, &mut ax);
+        for (p0, p1) in self.panels() {
+            // the stored blocks of the panel
+            let of = &self.order[p0..p1];
+            let (q0, q1) = (of[0].p, of[of.len() - 1].p + 1);
+            let product = |x: &[Array2<f64>], parity| {
+                let mut ax = vec![Array2::zeros((0, 0)); q1 - q0];
+                let of = PairProduct::new(&self.rg, &self.f_oo, &[], parity);
+                of.apply_from(x, q0, &mut ax, &mut 0);
+                ax
+            };
+            let even = product(&even, Parity::Even);
+            let odd = odd.as_ref().map(|x| product(x, Parity::Odd));
+            let one = |r: &PairRef| {
+                let k = r.p - q0;
+                joined(r, &even[k], odd.as_ref().map(|odd| &odd[k]))
+            };
+            let ax: Vec<Array2<f64>> = of.iter().map(one).collect();
             write_blocks(&mut out.store, p0, &ax, &mut buf)?;
         }
         out.store.finish_writes()?;
@@ -656,8 +696,10 @@ impl PairSystem {
     }
 
     /// `t` with `P A P t = rhs`, by the drivers' denominator-preconditioned CG
-    /// to `‖r‖ < rtol ‖rhs‖`. `rhs` may have any symmetry or none. Running out
-    /// of `max_iter` is not an error: read [`PairSolveInfo::converged`].
+    /// to `‖r‖ < rtol ‖rhs‖`. `rhs` may have any symmetry or none: its even and
+    /// its odd part are solved one after the other, each to its share of the
+    /// tolerance ([`part_tolerances`]). Running out of `max_iter` is not an error:
+    /// read [`PairSolveInfo::converged`].
     pub fn solve(
         self: &Arc<Self>,
         rhs: &PairValues,
@@ -677,32 +719,78 @@ impl PairSystem {
         }
         let budget =
             resolve_budget_bytes(at.budget_bytes).saturating_sub(self.live.load(Ordering::Relaxed));
-        let (s, path) = {
-            let b = solve_ragged_rhs_stored(
-                &self.rg,
-                &self.f_oo,
-                rhs.blocks()?,
-                rtol,
-                max_iter,
-                budget,
-                at.tier,
-            )?;
-            (b.solve, b.decision.path)
+        let (even, odd) = split(&self.rg, rhs.blocks()?);
+        let norm = |x: &[Array2<f64>]| self.rg.dot(x, x).sqrt();
+        let norms = [norm(&even), odd.as_deref().map_or(0.0, norm)];
+        let targets = part_tolerances(norms, rtol);
+        let waiting = odd.as_ref().map_or(0, |_| amplitude_vector_bytes(&self.rg));
+        let solve = |rhs, target: Option<f64>, parity| -> Result<RaggedSolve, FerricError> {
+            let Some(target) = target else {
+                return Ok(left_at_zero(&self.rg));
+            };
+            let budget = budget.saturating_sub(waiting);
+            let (rg, f_oo) = (&self.rg, &self.f_oo);
+            solve_ragged_rhs_stored(rg, f_oo, rhs, target, max_iter, budget, at.tier, parity)
+                .map(|b| b.solve)
         };
+        let even = solve(even, targets[0], Parity::Even)?;
+        let odd = match odd {
+            Some(rhs) => Some(solve(rhs, targets[1], Parity::Odd)?),
+            None => None,
+        };
+        let parts: Vec<&RaggedSolve> = std::iter::once(&even).chain(&odd).collect();
+        let left = parts.iter().zip(norms).map(|(s, n)| (s.relres * n).powi(2));
+        let whole = norms[0].hypot(norms[1]);
+        // the longer solve has seen more of the spectrum
+        let longest = parts.iter().max_by_key(|s| s.iterations).expect("a part");
         let info = PairSolveInfo {
-            converged: s.converged,
-            iterations: s.iterations,
-            relres: s.relres,
-            kappa: lanczos_kappa(&s.trace),
-            path,
+            converged: parts.iter().all(|s| s.converged),
+            iterations: longest.iterations,
+            relres: match whole > 0.0 {
+                true => left.sum::<f64>().sqrt() / whole,
+                false => 0.0,
+            },
+            kappa: lanczos_kappa(&longest.trace),
+            path: MatvecPath::Halved,
         };
         let mut out = self.blank("pair amplitudes", at)?;
         let mut buf = Vec::new();
-        for (p0, p1) in pcg_panels(&self.rg) {
-            write_blocks(&mut out.store, p0, &s.t[p0..p1], &mut buf)?;
+        for (p0, p1) in self.panels() {
+            let one = |r: &PairRef| joined(r, &even.t[r.p], odd.as_ref().map(|s| &s.t[r.p]));
+            let blocks: Vec<Array2<f64>> = self.order[p0..p1].iter().map(one).collect();
+            write_blocks(&mut out.store, p0, &blocks, &mut buf)?;
         }
         out.store.finish_writes()?;
         Ok((out, info))
+    }
+}
+
+/// The relative tolerances of the solves for the even and the odd part, of norms
+/// `n`, that leave a residual below `rtol` of the whole right-hand side:
+/// `r² = r_e² + r_o²`. A part below half of that residual stays at zero (`None`)
+/// and the other one takes what it leaves; else each takes half of `r²`.
+fn part_tolerances(n: [f64; 2], rtol: f64) -> [Option<f64>; 2] {
+    let most = rtol * n[0].hypot(n[1]);
+    let small = n.map(|n| n <= 0.5 * most);
+    let left = |k: usize| (most * most - n[1 - k] * n[1 - k]).sqrt() / n[k];
+    [0, 1].map(|k| match (small[k], small[1 - k]) {
+        (true, _) => None,
+        (false, true) if n[1 - k] == 0.0 => Some(rtol),
+        (false, true) => Some(left(k)),
+        (false, false) => Some(most / (2.0f64.sqrt() * n[k])),
+    })
+}
+
+/// The solve of a part whose right-hand side is below its tolerance.
+fn left_at_zero(rg: &Ragged) -> RaggedSolve {
+    let zeros = |pb: &PairBlock| Array2::zeros((pb.da.len(), pb.db.len()));
+    RaggedSolve {
+        t: rg.pairs.iter().map(zeros).collect(),
+        iterations: 0,
+        relres: 1.0,
+        converged: true,
+        flops_per_matvec: 0,
+        trace: Default::default(),
     }
 }
 
@@ -766,7 +854,7 @@ impl PairValues {
         f: impl FnOnce(&[ArrayView2<'_, f64>]) -> R,
     ) -> Result<R, FerricError> {
         self.store.with_rows(p0, p1 - p0, buf, |v| {
-            f(&block_views(v, &self.sys.rg.pairs[p0..p1]))
+            f(&block_views(v, &self.sys.dims()[p0..p1]))
         })
     }
 
@@ -816,8 +904,8 @@ impl PairValues {
     }
 
     fn blocks(&self) -> Result<Vec<Array2<f64>>, FerricError> {
-        let rg = &self.sys.rg;
-        read_all_blocks(&self.store, rg, &Passes::at(rg, Tier::Disk.into()))
+        let passes = Passes::over(self.sys.lens(), Tier::Disk.into());
+        read_all_blocks(&self.store, &self.sys.dims(), &passes)
     }
 
     /// `y_ij[a, b] = x_ij[b, a]`: the exchange integrals `(ib|ja)` of `(ia|jb)`.
@@ -835,7 +923,7 @@ impl PairValues {
         self.sys.check_own(other)?;
         let mut per_block: Vec<f64> = Vec::with_capacity(self.store.rows());
         let (mut bx, mut by) = (Vec::new(), Vec::new());
-        for panel in pcg_panels(&self.sys.rg) {
+        for panel in self.sys.panels() {
             self.with_blocks(panel, &mut bx, |x| {
                 other.with_blocks(panel, &mut by, |y| {
                     per_block.par_extend(x.par_iter().zip(y).map(|(x, y)| (x * y).sum()));
@@ -854,11 +942,12 @@ impl PairValues {
         within_budget("the dense (no, no, nv, nv) array", elems, budget)?;
         let mut out = Array4::zeros((no, no, nv, nv));
         let mut buf = Vec::new();
-        for (p0, p1) in pcg_panels(&self.sys.rg) {
+        for (p0, p1) in self.sys.panels() {
             self.with_blocks((p0, p1), &mut buf, |blocks| {
-                for (x, pb) in blocks.iter().zip(&self.sys.rg.pairs[p0..p1]) {
-                    for ((r, c), &v) in x.indexed_iter() {
-                        out[[pb.i, pb.j, pb.da[r], pb.db[c]]] = v;
+                for (x, r) in blocks.iter().zip(&self.sys.order[p0..p1]) {
+                    let (rows, cols) = (r.rows(&self.sys.rg), r.cols(&self.sys.rg));
+                    for ((a, b), &v) in x.indexed_iter() {
+                        out[[r.i, r.j, rows[a], cols[b]]] = v;
                     }
                 }
             })?;
@@ -867,23 +956,23 @@ impl PairValues {
     }
 }
 
-/// The values `x` on the blocks `dst` of another system: zero where `x` keeps
-/// nothing.
+/// The values `x` on the ordered pairs `dst` of another system: zero where `x`
+/// keeps nothing.
 fn project_panel(
     x: &PairValues,
-    dst: &[PairBlock],
+    (sys, dst): (&PairSystem, &[PairRef]),
     buf: &mut Vec<f64>,
 ) -> Result<Vec<Array2<f64>>, FerricError> {
     let from = &x.sys;
     let zeros = |pb: &PairBlock| Array2::zeros((pb.da.len(), pb.db.len()));
-    let mut out: Vec<Array2<f64>> = dst.iter().map(zeros).collect();
+    let mut out: Vec<Array2<f64>> = dst.iter().map(|r| zeros(&sys.rg.pairs[r.p])).collect();
     let (to, of): (Vec<usize>, Vec<usize>) = dst
         .iter()
         .enumerate()
-        .filter_map(|(k, pb)| Some((k, *from.index.get(&(pb.i, pb.j))?)))
+        .filter_map(|(k, r)| Some((k, *from.index.get(&(r.i, r.j))?)))
         .unzip();
     let moved = x.map_blocks_into(&of, buf, |n, b| {
-        let (dst, src) = (&dst[to[n]], &from.rg.pairs[of[n]]);
+        let (dst, src) = (&sys.rg.pairs[dst[to[n]].p], from.at(of[n]));
         let mut block = zeros(dst);
         gather_into(&mut block, src, dst, 1.0, &b, &mut 0);
         block
@@ -1131,7 +1220,7 @@ mod tests {
         use ferric_tensors::store::trace::record_io;
         let (f_oo, f_vv, b) = system_data();
         let s = PairSystem::from_pattern(f_oo, f_vv, None, None, false, None).unwrap();
-        let (np, blocks) = (pcg_panels(&s.rg).len() as u64, s.rg.pairs.len() as u64);
+        let (np, blocks) = (s.panels().len() as u64, s.pairs().len() as u64);
         assert!(np < blocks, "vacuous: {np} panels of {blocks} blocks");
         let calls = |f: &dyn Fn() -> PairValues| {
             let ((), files) = record_io(|| drop(f()));
@@ -1155,7 +1244,7 @@ mod tests {
             s.with_threshold(&j, 1e-3).unwrap();
             x
         };
-        let whole = Passes::at(&s.rg, Tier::Disk.into()).panels.len() as u64;
+        let whole = Passes::over(s.lens(), Tier::Disk.into()).panels.len() as u64;
         assert_eq!(calls(&read), (2 * np + whole, np));
         let j_io = || {
             let x = s.values_from_factor(b.view(), DISK).unwrap();
@@ -1191,40 +1280,59 @@ mod tests {
         assert!(direct.dot(&j).is_err());
     }
 
-    /// Integrals and what is made of them are mirror symmetric to the bit, so
-    /// their products and solves are halved; other values take the general
-    /// product, bit for bit.
+    /// Integrals and what is made of them have no odd part, to the bit, so each
+    /// product and solve takes one block per pair. Values without the symmetry
+    /// have one, and the product is still the operator.
     #[test]
-    fn products_of_mirror_symmetric_values_are_halved() {
+    fn only_values_without_the_symmetry_have_an_odd_part() {
         let (_, _, b) = system_data();
         let s = truncated();
-        let general = |x: &PairValues| {
-            let mut out = vec![Array2::zeros((0, 0)); s.rg.pairs.len()];
-            matvec_indexed_from(&s.rg, &s.f_oo, &x.blocks().unwrap(), 0, &mut out, &mut 0);
-            out
-        };
-        let halved =
-            |x: &PairValues| MirrorPairs::of(&s.rg, &s.f_oo, &[&x.blocks().unwrap()]).is_some();
-        let got = |x: &PairValues| s.matvec(x, MEM).unwrap().blocks().unwrap();
+        let odd = |x: &PairValues| split(&s.rg, x.blocks().unwrap()).1.is_some();
         let j = s.values_from_factor(b.view(), MEM).unwrap();
         let (y, info) = s.solve(&j, 1e-12, 100, MEM).unwrap();
         assert_eq!(info.path, MatvecPath::Halved);
-        for x in [&j, &j.swap(MEM).unwrap(), &y] {
-            assert!(halved(x));
-            let want = general(x);
-            assert_ne!(got(x), want, "vacuous: the general product");
-            let far = |(x, y): (&Array2<f64>, Array2<f64>)| {
-                (x - y).iter().fold(0.0f64, |m, x| m.max(x.abs()))
-            };
-            let off = want.iter().zip(got(x)).map(far).fold(0.0, f64::max);
-            assert!(off < 1e-14, "{off:.1e}");
+        for x in [&j, &j.swap(MEM).unwrap(), &y, &s.matvec(&y, MEM).unwrap()] {
+            assert!(!odd(x));
         }
         let raw = Array4::from_shape_fn((NO, NO, NV, NV), |(i, j, a, b)| {
             wave(i * 101 + j * 37 + a * 11 + b * 3)
         });
         let raw = s.values_from_dense(raw.view(), MEM).unwrap();
-        assert!(!halved(&raw));
-        assert_eq!(got(&raw), general(&raw));
+        assert!(odd(&raw));
+        // A (A^-1 raw) = raw, with A^-1 from the dense operator
+        let x = dense_solve(&s, &raw.to_dense(None).unwrap());
+        let x = s.values_from_dense(x.view(), MEM).unwrap();
+        let back = s.matvec(&x, MEM).unwrap().to_dense(None).unwrap();
+        assert!(worst(&back, &raw.to_dense(None).unwrap()) < 1e-12);
+    }
+
+    /// The two parts together stay below the tolerance of the whole, whichever is
+    /// solved. Catches: a part dropped without tightening the other, and both
+    /// solved to the full tolerance.
+    #[test]
+    fn the_parts_share_the_tolerance() {
+        let rtol = 1e-3;
+        for n in [
+            [1.0, 0.0],
+            [1.0, 4e-4],
+            [1.0, 0.3],
+            [2e-4, 1.0],
+            [0.0, 1.0],
+            [0.0, 0.0],
+        ] {
+            let of = part_tolerances(n, rtol);
+            let left = |k: usize| n[k] * of[k].unwrap_or(1.0);
+            assert!(
+                left(0).hypot(left(1)) <= rtol * n[0].hypot(n[1]) * (1.0 + 1e-12),
+                "{n:?}"
+            );
+            assert!(of.iter().flatten().all(|x| *x <= 1.0), "{n:?}: {of:?}");
+        }
+        assert_eq!(part_tolerances([1.0, 0.0], rtol), [Some(rtol), None]);
+        assert!(part_tolerances([1.0, 4e-4], rtol)[0].unwrap() < rtol);
+        assert!(part_tolerances([1.0, 0.3], rtol)
+            .iter()
+            .all(Option::is_some));
     }
 
     #[test]

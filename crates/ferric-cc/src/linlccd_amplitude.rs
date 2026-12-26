@@ -72,9 +72,8 @@ use ferric_mp2::lmp2_direct::{
     DirectConfig, DirectStats, OoGram, PpFitted,
 };
 use ferric_mp2::local_memory::{local_memory_check, LocalMemoryModel, LocalShapes};
-use ferric_mp2::ragged::{
-    kept_fraction, matvec_indexed_from, pcg_place, solve_bytes_at, solve_ragged_into, Ragged,
-};
+use ferric_mp2::pair_product::{PairProduct, Parity};
+use ferric_mp2::ragged::{kept_fraction, pcg_place, solve_bytes_at, solve_ragged_into, Ragged};
 
 /// Configuration for amplitude-threshold LinLCCD.
 #[derive(Debug, Clone)]
@@ -442,13 +441,14 @@ fn linlccd_masked_solve(
     );
     // F(t) (rayon-parallel, deterministic), then the hh/pp ladders
     // (ferric_mp2::ladders: per-output-pair tasks, pattern-projected).
+    let fock = PairProduct::new(rg, f_oo, &[], Parity::Even);
     let solve = solve_ragged_into(
         rg,
         cfg.cg_rtol,
         cfg.cg_max_iter,
         place,
         |t, first, out, flops| {
-            matvec_indexed_from(rg, f_oo, t, first, out, flops);
+            fock.apply_from(t, first, out, flops);
             apply_ladders_into(rg, t, oo, &pp, first, out, flops);
         },
     )?;

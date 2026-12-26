@@ -31,10 +31,11 @@
 //! output row (and no GEMM over all `j`) keeps a block's bits free of which other
 //! blocks are made with it.
 
-use crate::ragged::{apply_pattern, PairBlock, PairRef, Ragged};
+use crate::ragged::{apply_pattern, fvv_sparse_kept, PairBlock, PairRef, Ragged};
 use ferric_core::exec::WorkerWidth;
 use ndarray::linalg::{general_mat_mul, general_mat_vec_mul};
-use ndarray::{Array2, ArrayView1, ArrayView2, ArrayViewMut1};
+use ndarray::{Array2, ArrayView1, ArrayView2, ArrayViewMut1, Zip};
+use rayon::prelude::*;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -63,6 +64,50 @@ impl Parity {
             true => self.sign(),
             false => 1.0,
         }
+    }
+}
+
+/// The virtual product of each block of a solve: sparse where few of its elements
+/// are retained, dense elsewhere.
+#[derive(Debug, Clone)]
+pub struct PairPlan {
+    sparse: Box<[bool]>,
+}
+
+impl PairPlan {
+    /// The blocks of `rg` whose retained density is below `rho_star` (0: none)
+    /// take the sparse product.
+    pub fn new(rg: &Ragged, rho_star: f64) -> Self {
+        let sparse = |p| fvv_sparse_kept(rg, p, rho_star).is_some();
+        let sparse: Vec<bool> = (0..rg.pairs.len()).into_par_iter().map(sparse).collect();
+        Self {
+            sparse: sparse.into(),
+        }
+    }
+
+    /// Bytes the plan holds.
+    pub fn heap_bytes(&self) -> usize {
+        std::mem::size_of_val(&self.sparse[..])
+    }
+
+    /// Whether each block takes the sparse product.
+    pub fn fvv_sparse(&self) -> &[bool] {
+        &self.sparse
+    }
+
+    /// Number of blocks on the sparse product.
+    pub fn n_fvv_sparse(&self) -> usize {
+        self.sparse.iter().filter(|&&on| on).count()
+    }
+
+    /// The product through this plan on `rg`, the system it was made for.
+    pub fn product<'a>(
+        &'a self,
+        rg: &'a Ragged,
+        f_oo: &'a Array2<f64>,
+        parity: Parity,
+    ) -> PairProduct<'a> {
+        PairProduct::new(rg, f_oo, &self.sparse, parity)
     }
 }
 
@@ -334,47 +379,65 @@ fn add_partner(z: &mut Array2<f64>, s: f64) {
 /// ([`Ragged::ordered`]), each on the stored blocks: `x_ij = e_ij + o_ij`,
 /// `x_ji = (e_ij − o_ij)ᵀ`. The odd part is `None` when it is zero, as for every
 /// vector with `x_ji = x_ijᵀ`.
-pub fn split(rg: &Ragged, x: &[Array2<f64>]) -> (Vec<Array2<f64>>, Option<Vec<Array2<f64>>>) {
+pub fn split(rg: &Ragged, x: Vec<Array2<f64>>) -> (Vec<Array2<f64>>, Option<Vec<Array2<f64>>>) {
     assert!(rg.holds_pairs_once(), "a pair with two stored blocks");
     assert_eq!(x.len(), rg.ordered().len(), "one block per ordered pair");
-    let parts = |sign: f64| -> Vec<Array2<f64>> {
-        let mut blocks = x.iter();
-        let mut of = |pb: &PairBlock| {
-            let x = blocks.next().expect("a block per ordered pair");
-            let other = match pb.i == pb.j {
-                true => x,
-                false => blocks.next().expect("its mirror"),
-            };
-            let mut half = x.as_standard_layout().into_owned();
-            half.zip_mut_with(&other.t(), |x, y| *x = 0.5 * (*x + sign * y));
-            half
+    let mut x = x.into_iter();
+    let (mut evens, mut odds) = (Vec::new(), Vec::new());
+    for pb in &rg.pairs {
+        let mut even = x.next().expect("a block per ordered pair");
+        let mut odd = match pb.i == pb.j {
+            true => even.t().to_owned(),
+            false => x.next().expect("its mirror").reversed_axes(),
         };
-        rg.pairs.iter().map(&mut of).collect()
-    };
-    let odd = parts(-1.0);
-    let zero = odd.iter().flatten().all(|x| *x == 0.0);
-    (parts(1.0), (!zero).then_some(odd))
+        Zip::from(&mut even).and(&mut odd).for_each(|e, o| {
+            (*e, *o) = (0.5 * (*e + *o), 0.5 * (*e - *o));
+        });
+        evens.push(even.as_standard_layout().into_owned());
+        odds.push(odd.as_standard_layout().into_owned());
+    }
+    let zero = odds.iter().flatten().all(|x| *x == 0.0);
+    (evens, (!zero).then_some(odds))
 }
 
 /// The vector over the ordered pairs whose parts are `even` and `odd`: the
 /// inverse of [`split`].
 pub fn join(rg: &Ragged, even: &[Array2<f64>], odd: Option<&[Array2<f64>]>) -> Vec<Array2<f64>> {
-    let block = |of: PairRef| {
-        let mut x = of.owned(&even[of.p]);
-        if let Some(odd) = odd {
-            x.scaled_add(Parity::Odd.of(&of), &of.of(odd));
-        }
-        x
-    };
+    let block = |of: PairRef| joined(&of, &even[of.p], odd.map(|odd| &odd[of.p]));
     rg.ordered().into_iter().map(block).collect()
+}
+
+/// The block of the pair `of`, from the two parts of its stored block.
+pub(crate) fn joined(of: &PairRef, even: &Array2<f64>, odd: Option<&Array2<f64>>) -> Array2<f64> {
+    let mut x = of.owned(even);
+    if let Some(odd) = odd {
+        x.scaled_add(Parity::Odd.of(of), &of.oriented(odd));
+    }
+    x
+}
+
+/// `P A x` for a vector `x` with one block per ordered pair ([`Ragged::ordered`]),
+/// with or without a parity: one product, or one per part.
+pub fn ordered_product(
+    rg: &Ragged,
+    f_oo: &Array2<f64>,
+    x: Vec<Array2<f64>>,
+    flops: &mut u64,
+) -> Vec<Array2<f64>> {
+    let (even, odd) = split(rg, x);
+    let mut of =
+        |x: Vec<Array2<f64>>, parity| PairProduct::new(rg, f_oo, &[], parity).apply(&x, flops);
+    let even = of(even, Parity::Even);
+    let odd = odd.map(|x| of(x, Parity::Odd));
+    join(rg, &even, odd.as_deref())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
-    use crate::ragged::tests::coupled_system_under;
-    use crate::ragged::{HalvedPlan, RaggedShare};
+    use crate::ragged::tests::{coupled_system_under, in_both_orders};
+    use crate::ragged::{matvec_indexed, RaggedShare};
     use crate::ragged_transport::position_map;
     use ferric_core::parallel::ParallelContext;
     use ndarray::{s, Array4};
@@ -407,12 +470,12 @@ mod tests {
     fn system(ratio: f64, uneven: bool) -> (Ragged, Array2<f64>) {
         let cut = Cutoff { eps: 1e-3, ratio };
         let (rg, f_oo) = coupled_system_under(&FO, cut);
-        let mut pairs: Vec<PairBlock> = rg.pairs.iter().filter(|p| p.i <= p.j).cloned().collect();
+        let mut pairs = rg.pairs;
         if uneven {
             let at = pairs.iter().position(|pb| (pb.i, pb.j) == (1, 2)).unwrap();
             pairs[at] = narrower(&pairs[at]);
         }
-        (Ragged::from_pairs(pairs, rg.f_vv.clone()), f_oo)
+        (Ragged::from_pairs(pairs, rg.f_vv), f_oo)
     }
 
     /// Numbers in `-1..1` on the pattern, one block per ordered pair, of the
@@ -432,7 +495,7 @@ mod tests {
             of.owned(&x)
         };
         let x: Vec<_> = rg.ordered().into_iter().map(block).collect();
-        let (even, odd) = split(rg, &x);
+        let (even, odd) = split(rg, x.clone());
         match parity {
             None => x,
             Some(Parity::Even) => join(rg, &even, None),
@@ -482,7 +545,7 @@ mod tests {
         (rg, f_oo, sparse): (&Ragged, &Array2<f64>, &[bool]),
         x: &[Array2<f64>],
     ) -> Vec<Array2<f64>> {
-        let (even, odd) = split(rg, x);
+        let (even, odd) = split(rg, x.to_vec());
         let of = |x: &[_], p| PairProduct::new(rg, f_oo, sparse, p).apply(x, &mut 0);
         let odd = odd.map(|x| of(&x, Parity::Odd));
         join(rg, &of(&even, Parity::Even), odd.as_deref())
@@ -525,13 +588,41 @@ mod tests {
         }
     }
 
+    /// The general product on a block for each order of a pair gives the same
+    /// vector, whatever its symmetry.
+    #[test]
+    fn the_general_product_agrees() {
+        for ratio in [1.0, SWITCH_RATIO_DEFAULT] {
+            let (rg, f_oo) = system(ratio, false);
+            let every = in_both_orders(&rg);
+            assert_eq!(every.pairs.len(), FO.len().pow(2));
+            let order = rg.ordered();
+            let place = |pb: &PairBlock| {
+                let at = order.iter().position(|r| (r.i, r.j) == (pb.i, pb.j));
+                at.expect("the pair")
+            };
+            for parity in [Some(Parity::Even), None] {
+                let x = vector(&rg, parity);
+                let sorted: Vec<_> = every.pairs.iter().map(|pb| x[place(pb)].clone()).collect();
+                let want = matvec_indexed(&every, &f_oo, &sorted, &mut 0);
+                let got = ordered_product(&rg, &f_oo, x, &mut 0);
+                let got: Vec<_> = every
+                    .pairs
+                    .iter()
+                    .map(|pb| got[place(pb)].clone())
+                    .collect();
+                assert!(worst(&got, &want) < 1e-13, "{:.1e}", worst(&got, &want));
+            }
+        }
+    }
+
     /// The parity decides the product: an odd vector through the even product is
     /// wrong, so [`split`] may not drop a part.
     #[test]
     fn the_parity_decides_the_product() {
         let (rg, f_oo) = system(3.0, false);
         let x = vector(&rg, Some(Parity::Odd));
-        let (_, odd) = split(&rg, &x);
+        let (_, odd) = split(&rg, x);
         let odd = odd.expect("an odd vector");
         let of = |p| PairProduct::new(&rg, &f_oo, &[], p).apply(&odd, &mut 0);
         assert!(worst(&of(Parity::Even), &of(Parity::Odd)) > 0.1);
@@ -542,9 +633,9 @@ mod tests {
     fn a_vector_is_the_sum_of_its_parts() {
         let (rg, _) = system(3.0, true);
         let x = vector(&rg, None);
-        let (even, odd) = split(&rg, &x);
+        let (even, odd) = split(&rg, x.clone());
         assert!(worst(&join(&rg, &even, odd.as_deref()), &x) < 1e-15);
-        assert!(split(&rg, &vector(&rg, Some(Parity::Even))).1.is_none());
+        assert!(split(&rg, vector(&rg, Some(Parity::Even))).1.is_none());
     }
 
     /// No range moves a bit, and a pair whose mirror is stored has the block of
@@ -553,11 +644,11 @@ mod tests {
     fn no_range_moves_a_bit() {
         let (rg, f_oo) = system(3.0, true);
         let n = rg.pairs.len();
-        let some = HalvedPlan::sparse_flags(&rg, 0.9);
-        let on = some.iter().filter(|&&on| on).count();
+        let some = PairPlan::new(&rg, 0.9);
+        let on = some.n_fvv_sparse();
         assert!(0 < on && on < n, "vacuous: {on} of {n} blocks sparse");
-        let (x, _) = split(&rg, &vector(&rg, None));
-        let product = PairProduct::new(&rg, &f_oo, &some, Parity::Even);
+        let (x, _) = split(&rg, vector(&rg, None));
+        let product = some.product(&rg, &f_oo, Parity::Even);
         let run = |width: usize| {
             let (mut out, mut fl) = (vec![Array2::zeros((0, 0)); n], 0);
             for first in (0..n).step_by(width) {
@@ -576,7 +667,7 @@ mod tests {
     #[test]
     fn ranks_share_the_blocks() {
         let (rg, f_oo) = system(3.0, true);
-        let (x, _) = split(&rg, &vector(&rg, None));
+        let (x, _) = split(&rg, vector(&rg, None));
         let want = PairProduct::new(&rg, &f_oo, &[], Parity::Even).apply(&x, &mut 0);
         let mut seen = 0;
         for rank in 0..2 {

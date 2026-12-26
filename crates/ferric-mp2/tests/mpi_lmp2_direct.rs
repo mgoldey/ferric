@@ -39,7 +39,7 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config;
 use ferric_mp2::lmp2_amplitude::{checked_vvhv, hylleraas_energy, localized_spaces};
 use ferric_mp2::lmp2_direct::{amplitude_lmp2_direct, assemble_ragged_direct_local, DirectConfig};
-use ferric_mp2::ragged::{solve_ragged_budgeted_with, MatvecPath, Ragged, RaggedShare};
+use ferric_mp2::ragged::{solve_ragged_budgeted_with, Ragged, RaggedShare};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 
@@ -604,7 +604,7 @@ fn mpi_lmp2_direct_exchange_floor_over_scratch_octane() {
     );
 }
 
-/// `rg` with every pair (i, j) and its mirror on the rank `owner(i, j)`, the
+/// `rg` with every pair (i, j) on the rank `owner(i + j)`, the
 /// other blocks hollow, as the striped assembly leaves them.
 fn shared(rg: &Ragged, ctx: ParallelContext, owner: impl Fn(usize) -> usize) -> Ragged {
     let mut rg = rg.clone();
@@ -630,87 +630,47 @@ fn butane_system() -> (Ragged, ndarray::Array2<f64>) {
     (rg, spaces.f_oo.clone())
 }
 
-/// The ranks agree on the halved matvec. With the integrals of ONE rank's pair
-/// far from the mirror symmetry, a rank that sees only its own symmetric blocks
-/// must take the general product too: its blocks couple to that pair. Also with
-/// every pair on rank 0, so that the others vote without a block.
+/// The ranks agree with the solve of one rank, at 1e-11: with the pairs spread
+/// over the ranks, with every pair on rank 0, so that the others hold no block,
+/// and with a budget that differs between the ranks, which may move no
+/// collective call.
 #[test]
-fn mpi_lmp2_direct_ranks_agree_on_the_halved_matvec_butane() {
+fn mpi_lmp2_direct_ranks_agree_on_the_solve_butane() {
     let _serial = one_at_a_time();
     let ctx = ParallelContext::default();
+    let dog = Watchdog::arm(240, "solves over pairs of several ranks");
     let (rg, f_oo) = butane_system();
-    let mut skewed = rg.clone();
-    let last = ctx.size - 1;
-    let far = |i: usize, j: usize| i != j && (i + j) % ctx.size == last;
-    let elements = skewed
-        .pairs
-        .iter_mut()
-        .filter(|pb| far(pb.i, pb.j))
-        .flat_map(|pb| pb.j_blk.iter_mut());
-    let largest = elements.max_by(|x, y| x.abs().total_cmp(&y.abs())).unwrap();
-    assert!(largest.abs() > 1e-4, "vacuous: {largest:.1e}");
-    *largest *= 1.5;
-    let f_oo = &f_oo;
-    let solve = |rg: &Ragged| {
-        let b = solve_ragged_budgeted_with(rg, f_oo, 1e-11, 200, usize::MAX, 0.0);
-        assert!(b.solve.converged && b.solve.iterations > 3);
-        let e = hylleraas_energy(rg, f_oo, b.plan(), &b.solve.t).unwrap();
-        let unplanned = hylleraas_energy(rg, f_oo, None, &b.solve.t).unwrap();
-        assert!((e - unplanned).abs() < 1e-12);
-        (b.decision.path, b.solve.t, e)
-    };
-    for (rg, want) in [(&rg, MatvecPath::Halved), (&skewed, MatvecPath::Planned)] {
-        let (path, t, e) = solve(rg);
-        assert_eq!(path, want);
-        for spread in [true, false] {
-            let owner = |ij: usize| if spread { ij % ctx.size } else { 0 };
-            let (path, got, e_got) = solve(&shared(rg, ctx, owner));
-            assert_eq!(path, want, "rank {}", ctx.rank);
-            let off = got
-                .iter()
-                .zip(&t)
-                .map(|(x, y)| (x - y).iter().fold(0.0f64, |m, d| m.max(d.abs())));
-            let off = off.fold(0.0f64, f64::max);
-            eprintln!(
-                "[agree] rank {}/{} {} matvec, amplitudes off by {off:.1e}, energy by {:.1e}",
-                ctx.rank,
-                ctx.size,
-                path.as_str(),
-                (e_got - e).abs()
-            );
-            assert!(off < 1e-11, "rank {}: {off:.1e}", ctx.rank);
-            assert!((e_got - e).abs() < 1e-11);
-        }
-    }
-}
-
-/// The energy after a solve makes the same collective calls on a rank that has
-/// a gather plan and on one whose budget has no room for it. `f_oo` is off
-/// symmetry by more than the halved product accepts, so each rank decides on
-/// its own plan. An energy that asked for the symmetry again where there is no
-/// plan would call a vote that the other rank does not, and hang.
-#[test]
-fn mpi_lmp2_direct_ranks_with_and_without_a_plan_agree_butane() {
-    let _serial = one_at_a_time();
-    let ctx = ParallelContext::default();
-    let dog = Watchdog::arm(120, "energy with a plan on one rank only");
-    let (rg, mut f_oo) = butane_system();
-    let scale = f_oo.iter().fold(0.0f64, |m, x| m.max(x.abs()));
-    f_oo[(0, 1)] += 1e-10 * scale;
     let solve = |rg: &Ragged, budget: usize| {
-        let b = solve_ragged_budgeted_with(rg, &f_oo, 1e-9, 200, budget, 0.0);
-        assert!(b.solve.converged);
+        let b = solve_ragged_budgeted_with(rg, &f_oo, 1e-11, 200, budget, 0.0);
+        assert!(b.solve.converged && b.solve.iterations > 3);
         let e = hylleraas_energy(rg, &f_oo, b.plan(), &b.solve.t).unwrap();
-        (b.decision.path, e)
+        let unplanned = hylleraas_energy(rg, &f_oo, None, &b.solve.t).unwrap();
+        assert!((e - unplanned).abs() < 1e-12);
+        (b.solve.t, e)
     };
-    let (_, want) = solve(&rg, usize::MAX);
-    let mine = shared(&rg, ctx, |ij| ij % ctx.size);
-    let (budget, path) = match ctx.rank {
-        0 => (usize::MAX, MatvecPath::Planned),
-        _ => (0, MatvecPath::Indexed),
-    };
-    let (got, e) = solve(&mine, budget);
+    let (t, e) = solve(&rg, usize::MAX);
+    let own_budget = if ctx.rank == 0 { usize::MAX } else { 0 };
+    for (spread, budget) in [
+        (true, usize::MAX),
+        (false, usize::MAX),
+        (true, own_budget),
+        (false, own_budget),
+    ] {
+        let owner = |ij: usize| if spread { ij % ctx.size } else { 0 };
+        let (got, e_got) = solve(&shared(&rg, ctx, owner), budget);
+        let off = got
+            .iter()
+            .zip(&t)
+            .map(|(x, y)| (x - y).iter().fold(0.0f64, |m, d| m.max(d.abs())));
+        let off = off.fold(0.0f64, f64::max);
+        eprintln!(
+            "[agree] rank {}/{} spread {spread}: amplitudes off by {off:.1e}, energy by {:.1e}",
+            ctx.rank,
+            ctx.size,
+            (e_got - e).abs()
+        );
+        assert!(off < 1e-11, "rank {}: {off:.1e}", ctx.rank);
+        assert!((e_got - e).abs() < 1e-11);
+    }
     dog.disarm();
-    assert_eq!(got, path, "rank {}", ctx.rank);
-    assert!((e - want).abs() < 1e-11, "rank {}: {e} {want}", ctx.rank);
 }

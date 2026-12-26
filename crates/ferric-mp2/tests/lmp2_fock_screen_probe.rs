@@ -124,7 +124,7 @@ fn ragged_from_mask(dn: &Dense, m: &[bool]) -> Ragged {
     let cand: Vec<usize> = (0..nv).collect();
     let mut pairs: Vec<PairBlock> = Vec::new();
     for i in 0..no {
-        for j in 0..no {
+        for j in i..no {
             let g =
                 dn.j.slice(s![i * nv..(i + 1) * nv, j * nv..(j + 1) * nv])
                     .to_owned();
@@ -161,19 +161,10 @@ fn solve(dn: &Dense, m: &[bool], rtol: f64) -> (f64, Array2<f64>, f64, usize) {
         0.0,
     )
     .unwrap();
-    let mut t = Array2::<f64>::zeros((n, n));
-    let mut kept = 0usize;
-    for (p, pb) in rg.pairs.iter().enumerate() {
-        let nb = pb.db.len();
-        for (r, &a) in pb.da.iter().enumerate() {
-            for (c, &b) in pb.db.iter().enumerate() {
-                if pb.pat[r * nb + c] {
-                    kept += 1;
-                    t[(pb.i * nv + a, pb.j * nv + b)] = ps.budgeted.solve.t[p][(r, c)];
-                }
-            }
-        }
-    }
+    let t = dense_amplitudes(&rg, &ps.budgeted.solve.t, (no, nv));
+    let of = |pb: &PairBlock| pb.pat.iter().filter(|&&k| k).count();
+    let blocks = rg.pairs.iter().enumerate();
+    let kept: usize = blocks.map(|(p, pb)| rg.orders(p) * of(pb)).sum();
     (
         ps.e_hylleraas,
         t,
@@ -206,10 +197,10 @@ fn e_h_full(dn: &Dense, t: &Array2<f64>) -> f64 {
     (&tt * &(2.0 * &dn.j + &at)).sum()
 }
 
-/// Kept-space solve with a caller RHS (dense, read on the pattern only).
+/// Kept-space solve with a caller RHS (dense, symmetric under (ia) ↔ (jb), read
+/// on the pattern only).
 fn solve_rhs(dn: &Dense, m: &[bool], rhs: &Array2<f64>, rtol: f64) -> Array2<f64> {
     let (no, nv) = (dn.no, dn.nv);
-    let n = no * nv;
     let mut rg = ragged_from_mask(dn, m);
     for pb in rg.pairs.iter_mut() {
         let nb = pb.db.len();
@@ -231,18 +222,21 @@ fn solve_rhs(dn: &Dense, m: &[bool], rhs: &Array2<f64>, rtol: f64) -> Array2<f64
         0.0,
     )
     .unwrap();
-    let mut t = Array2::<f64>::zeros((n, n));
-    for (p, pb) in rg.pairs.iter().enumerate() {
-        let nb = pb.db.len();
-        for (r, &a) in pb.da.iter().enumerate() {
-            for (c, &b) in pb.db.iter().enumerate() {
-                if pb.pat[r * nb + c] {
-                    t[(pb.i * nv + a, pb.j * nv + b)] = ps.budgeted.solve.t[p][(r, c)];
-                }
+    dense_amplitudes(&rg, &ps.budgeted.solve.t, (no, nv))
+}
+
+/// The kept amplitudes `t` of both orders of each pair as one matrix.
+fn dense_amplitudes(rg: &Ragged, t: &[Array2<f64>], (no, nv): (usize, usize)) -> Array2<f64> {
+    let mut out = Array2::<f64>::zeros((no * nv, no * nv));
+    for (pb, t) in rg.pairs.iter().zip(t) {
+        for ((r, c), &v) in t.indexed_iter() {
+            if pb.pat[r * pb.db.len() + c] {
+                let (ia, jb) = (pb.i * nv + pb.da[r], pb.j * nv + pb.db[c]);
+                (out[(ia, jb)], out[(jb, ia)]) = (v, v);
             }
         }
     }
-    t
+    out
 }
 
 /// Linear (non-variational) energy Σ (2t − t_swap) J over the full space.

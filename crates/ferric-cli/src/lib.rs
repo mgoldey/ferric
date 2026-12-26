@@ -3267,7 +3267,7 @@ fn local_reference_lines(
 }
 
 /// The local-MP2 certificate lines of the CLI printout: validation grade,
-/// ε trust, the PCG gather-plan decision, and every out-of-range warning.
+/// ε trust, the memory of the PCG, and every out-of-range warning.
 fn print_lmp2_certificate(cert: &ferric_mp2::lmp2_certificate::Lmp2Certificate) {
     println!("  validation            = {}", cert.validation_grade);
     println!("  eps trust             = {}", cert.eps_trust);
@@ -10876,7 +10876,7 @@ mod local_printout_tests {
             operator: "coulomb".into(),
             solve_plan_bytes: 123_456_789,
             solve_resident_bytes: 987_654_321,
-            matvec_path: "planned",
+            matvec_path: "halved",
             validation_grade: "finite eps: measured error map, not validated".into(),
             eps_trust: "measured ...".into(),
             warnings: vec!["w1".into(), "w2".into()],

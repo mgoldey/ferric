@@ -86,9 +86,10 @@ use ferric_scf::result::ScfResult;
 
 use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
 use crate::near_levels::NearLevels;
+use crate::pair_product::{PairPlan, PairProduct, Parity};
 use crate::ragged::{
-    check_swap_closed, lanczos_kappa, matvec_indexed, pair_blocks_gated, pair_blocks_screened,
-    solve_ragged_stored_steered, BudgetedSolve, MatvecPath, MatvecPlan, PairBlock, Ragged,
+    check_swap_closed, lanczos_kappa, pair_blocks_gated, pair_blocks_screened,
+    solve_ragged_stored_steered, BudgetedSolve, MatvecPath, PairBlock, Ragged,
 };
 use crate::rimp2::{ri_mp2, RiMp2Config};
 use ferric_integrals::threeindex::coulomb_metric_2c;
@@ -514,12 +515,11 @@ pub struct AmplitudeLmp2Result {
     /// (`pair_gate_cal.is_some()`; inert at ε = 0).
     pub gate_on: bool,
     /// Size of the plan of the PCG's matvec
-    /// ([`crate::ragged::PlanDecision::plan_bytes`]), computed before deciding
-    /// whether to build it; reported either way.
+    /// ([`crate::ragged::PlanDecision::plan_bytes`]).
     pub solve_plan_bytes: usize,
-    /// Bytes resident beside the plan for the whole solve (the ragged
-    /// system + the PCG vectors, [`crate::ragged::solve_resident_bytes`]);
-    /// the plan is admitted against the budget minus this.
+    /// Bytes resident beside the plan for the whole solve: the ragged system,
+    /// the PCG vectors and one worker of the matvec
+    /// ([`crate::ragged::solve_resident_bytes`]).
     pub solve_resident_bytes: usize,
     /// Bound (Ha) on the Hylleraas energy's CG solver error at the final TRUE
     /// residual, `3·‖PJ‖²·relres²/λ_min` with λ_min ≥ 2(ε_LUMO −
@@ -527,9 +527,7 @@ pub struct AmplitudeLmp2Result {
     pub cg_energy_error_bound: f64,
     /// Which tolerance the solve ran to, and why.
     pub cg_rtol_outcome: CgRtolOutcome,
-    /// The matvec the PCG ran: halved for mirror-symmetric integrals, at any
-    /// budget; without the symmetry planned when the plan fit the memory
-    /// budget, otherwise the plan-free indexed one (bitwise the same result).
+    /// The matvec the PCG ran.
     pub matvec_path: MatvecPath,
     /// Per-stage wall-clock seconds.
     pub timings: StageTimings,
@@ -1677,8 +1675,7 @@ pub fn amplitude_lmp2(
 /// global RI factor (with per-pair domain fits when `fit_radius_bohr` is
 /// set, which form no global whitened copy); at ε = 0 the PCG holds its
 /// [`crate::ragged::pcg_least_vectors`] amplitude vectors beside the full
-/// pair space, while the gather plan is optional (the plan-free matvec is
-/// the smallest tier). At ε > 0 the ragged sets scale with the pattern and
+/// pair space. At ε > 0 the ragged sets scale with the pattern and
 /// the integral-direct strips with the locality maps; both are charged when
 /// they exist, so the smallest tier adds nothing here except, with
 /// `mask_certificate`, the certificate's pattern-independent floor.
@@ -1752,9 +1749,10 @@ impl crate::local_memory::LocalMemoryModel for LocalMp2Memory {
             if self.mask_certificate {
                 reserve_masked_certificate(s, plan);
             }
-            return "eps-pattern plan-free PCG (charged by the solver)".into();
+            return "eps-pattern PCG (charged by the solver)".into();
         }
-        let amplitudes = (s.no * s.no).saturating_mul(s.nv * s.nv);
+        let pairs = s.no * (s.no + 1) / 2;
+        let amplitudes = pairs.saturating_mul(s.nv * s.nv);
         plan.reserve(
             "exact PCG amplitude vectors",
             crate::ragged::pcg_least_vectors(false).saturating_mul(amplitudes),
@@ -1763,7 +1761,7 @@ impl crate::local_memory::LocalMemoryModel for LocalMp2Memory {
         if self.mask_certificate {
             reserve_exact_certificate(s, plan);
         }
-        "exact (eps = 0) plan-free PCG".into()
+        "exact (eps = 0) PCG".into()
     }
 }
 
@@ -2574,14 +2572,8 @@ where
 /// 2(2 − S)R, so the error is second order in the residual and
 /// E_H(t) − E* = ⟨(2 − S)δ, Aδ⟩ ≥ 0 (an upper bound).
 ///
-/// `plan`: the [`MatvecPlan`] the solve ran through, or `None` when it ran on
-/// the plan-free indexed matvec (the budgeted solve's fallback) — the same
-/// operator either way.
-///
-/// Under a [`crate::ragged::RaggedShare`] the choice of the halved product was
-/// made once, by a vote of the ranks in the solve, and `plan` carries it: every
-/// rank has a halved plan or none has. Whether the general product has a plan
-/// is each rank's own matter (its budget), so nothing here may vote on it.
+/// `plan`: the [`PairPlan`] the solve ran through; `None` makes every virtual
+/// product dense. The same operator either way.
 ///
 /// Stationarity needs a swap-closed pattern, so this function CHECKS it
 /// ([`check_swap_closed`], O(Σ|D|²) comparisons, small beside the matvec)
@@ -2589,7 +2581,7 @@ where
 pub fn hylleraas_energy(
     rg: &Ragged,
     f_oo: &Array2<f64>,
-    plan: Option<&MatvecPlan>,
+    plan: Option<&PairPlan>,
     t: &[Array2<f64>],
 ) -> Result<f64, FerricError> {
     hylleraas_energy_and_residual(rg, f_oo, plan, t).map(|(e, _)| e)
@@ -2601,7 +2593,7 @@ pub fn hylleraas_energy(
 pub fn hylleraas_energy_and_residual(
     rg: &Ragged,
     f_oo: &Array2<f64>,
-    plan: Option<&MatvecPlan>,
+    plan: Option<&PairPlan>,
     t: &[Array2<f64>],
 ) -> Result<(f64, f64), FerricError> {
     check_swap_closed(rg).map_err(|e| {
@@ -2610,11 +2602,8 @@ pub fn hylleraas_energy_and_residual(
              energy would not be stationary"
         ))
     })?;
-    let mut flops = 0u64;
-    let at = match plan {
-        Some(plan) => plan.apply(rg, f_oo, t, &mut flops),
-        None => matvec_indexed(rg, f_oo, t, &mut flops),
-    };
+    let sparse = plan.map_or(&[][..], PairPlan::fvv_sparse);
+    let at = PairProduct::new(rg, f_oo, sparse, Parity::Even).apply(t, &mut 0);
     let energy = swap_contract(rg, t, |p, r, c| {
         2.0 * rg.pairs[p].j_blk[(r, c)] + at[p][(r, c)]
     });
@@ -2878,7 +2867,7 @@ pub fn validate_fvv_sparse_rho(rho: f64) -> Result<(), FerricError> {
 /// Direct (never-dense) ragged assembly shared by the amplitude-threshold
 /// family: integral-free pair gate BEFORE any GEMM/fit, per-unique-pair
 /// whitened Gram GEMMs over exact-Schwarz candidate subsets (or per-pair
-/// domain-local fits), transposes for the mirror pairs, rayon-parallel
+/// domain-local fits), one block for both orders of a pair, rayon-parallel
 /// with deterministic (i, j)-ordered collection. `scale` multiplies every
 /// block (dRPA uses 2.0 for B = 2(ia|jb)); the Eq-8 threshold and the
 /// Schwarz bound both act on the SCALED integrals, so eps means the same
@@ -2997,7 +2986,7 @@ fn scaled_tdot(a: ArrayView2<'_, f64>, b: ArrayView2<'_, f64>, scale: f64) -> Ar
     g
 }
 
-/// Pair blocks of (i, j) on the candidate virtuals `cand` (non-empty).
+/// The block of the pair (i, j) on the candidate virtuals `cand` (non-empty).
 /// Every candidate: the square and the gate over it. A proper subset under
 /// the Fock screen: `g[cand, :]` and `g[:, cand]`, the dressed gate with its
 /// Fock sums over every virtual ([`crate::ragged::fock_dressed_gate_rect`]),

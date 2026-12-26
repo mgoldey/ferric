@@ -136,13 +136,13 @@ fn incore_assembly_matches_the_dense_gram_and_the_recorded_values() {
                 .unwrap();
         let mut worst = 0.0f64;
         let mut kept = 0usize;
-        for pb in &rg.pairs {
+        for (p, pb) in rg.pairs.iter().enumerate() {
             for (r, &a) in pb.da.iter().enumerate() {
                 for (c, &b) in pb.db.iter().enumerate() {
                     if !pb.pat[r * pb.db.len() + c] {
                         continue;
                     }
-                    kept += 1;
+                    kept += rg.orders(p);
                     // the aux tail drops rows by design; only the full-aux
                     // configurations are compared element by element
                     if tail.is_none() {
@@ -332,12 +332,13 @@ fn direct_assembly_matches_the_recorded_values() {
         )
         .unwrap();
         let (mut kept, mut s1, mut s2) = (0usize, 0.0f64, 0.0f64);
-        for pb in &rg.pairs {
+        for (p, pb) in rg.pairs.iter().enumerate() {
+            let orders = rg.orders(p);
             for (x, &on) in pb.j_blk.iter().zip(&pb.pat) {
                 if on {
-                    kept += 1;
-                    s1 += x.abs();
-                    s2 += x * x;
+                    kept += orders;
+                    s1 += orders as f64 * x.abs();
+                    s2 += orders as f64 * x * x;
                 }
             }
         }

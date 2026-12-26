@@ -228,8 +228,7 @@ fn check_local_config(
 }
 
 /// The ragged pattern over the dense localized `(ia|jb)` block `g_ab`
-/// (`[i, j, a, b]`): every pair `i ≤ j` and its mirror through the shared
-/// LMP2 pair builder, so the mask is the local MP2 one bit for bit (the
+/// (`[i, j, a, b]`): every pair `i ≤ j` through the shared LMP2 pair builder, so the mask is the local MP2 one bit for bit (the
 /// Schwarz candidate prefilter of the RI assembly never drops a retained
 /// element, so it is left out here).
 fn pattern(
@@ -266,13 +265,16 @@ fn pattern(
     Ragged::from_pairs(pairs, Arc::clone(f_vv))
 }
 
-/// Ragged blocks `x[i, j, da, db]` of a dense `[i, j, a, b]` tensor, scaled.
+/// Ragged blocks `x[i, j, da, db]` of a dense `[i, j, a, b]` tensor, scaled. `x`
+/// has the pair symmetry `x_ijab = x_jiba` to rounding, and a stored block is the
+/// mean of the two orders.
 fn gather(rg: &Ragged, x: &Array4<f64>, scale: f64) -> Vec<Array2<f64>> {
     rg.pairs
         .iter()
         .map(|pb| {
             Array2::from_shape_fn((pb.da.len(), pb.db.len()), |(r, c)| {
-                scale * x[(pb.i, pb.j, pb.da[r], pb.db[c])]
+                let (a, b) = (pb.da[r], pb.db[c]);
+                scale * 0.5 * (x[(pb.i, pb.j, a, b)] + x[(pb.j, pb.i, b, a)])
             })
         })
         .collect()

@@ -690,7 +690,7 @@ pub(super) fn run_stage5(
         .iter()
         .map(|t| {
             t.iter()
-                .map(|&x| group_block_bound(&group_list[x].1, ctx.unique, ctx.pair_cands, ctx.nv))
+                .map(|&x| group_block_bound(&group_list[x].1, ctx.pair_cands, ctx.nv))
                 .sum()
         })
         .collect();

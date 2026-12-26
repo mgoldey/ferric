@@ -33,7 +33,7 @@
 //! are made with it.
 
 use crate::pair_product::{add_row_products, run};
-use crate::ragged::{apply_pattern, matvec_indexed, pair_index_of, PairBlock, Ragged};
+use crate::ragged::{apply_pattern, pair_index_of, PairBlock, Ragged};
 use ferric_core::exec::Exec;
 use ndarray::linalg::{general_mat_mul, general_mat_vec_mul};
 use ndarray::{s, Array2, ArrayView1, ArrayView2, ArrayViewMut1};
@@ -233,22 +233,6 @@ impl MirrorPairs {
     }
 }
 
-/// `P A t`: the halved product where the system has one (`half`, with the blocks
-/// of the sparse virtual product) and `t` is mirror symmetric to the last bit,
-/// else [`matvec_indexed`].
-pub(crate) fn matvec_of_any(
-    rg: &Ragged,
-    f_oo: &Array2<f64>,
-    half: Option<(&MirrorPairs, &[bool])>,
-    t: &[Array2<f64>],
-    flops: &mut u64,
-) -> Vec<Array2<f64>> {
-    match half.filter(|(m, _)| m.holds(rg, t)) {
-        Some((half, sparse)) => half.matvec(rg, (f_oo, sparse), t, flops),
-        None => matvec_indexed(rg, f_oo, t, flops),
-    }
-}
-
 /// Block `p`, its half product and that of its mirror where it has a slot.
 type Job<'a> = (usize, &'a mut Array2<f64>, Option<&'a mut Array2<f64>>);
 
@@ -409,13 +393,10 @@ fn times_fvv(
 mod tests {
     use super::*;
     use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
-    use crate::ragged::tests::coupled_system_under;
-    use crate::ragged::{
-        matvec_indexed_from, solve_ragged_into, solve_ragged_rhs, solve_ragged_stored_steered,
-        HalvedPlan, MatvecPlan, RaggedShare, SolvePlan,
-    };
+    use crate::pair_product::PairPlan;
+    use crate::ragged::tests::{coupled_system_under, in_both_orders};
+    use crate::ragged::{matvec_indexed, RaggedShare};
     use ferric_core::parallel::ParallelContext;
-    use ferric_tensors::store::Tier;
 
     /// 25 pairs in the order (i, j) of two nested loops, so a pair and its
     /// mirror are up to 16 blocks apart, and mirror-symmetric amplitudes.
@@ -427,6 +408,7 @@ mod tests {
     fn system_under(ratio: f64) -> (Ragged, Array2<f64>, Vec<Array2<f64>>) {
         let cut = Cutoff { eps: 1e-3, ratio };
         let (rg, f_oo) = coupled_system_under(&[-1.4, -1.2, -1.0, -0.8, -0.6], cut);
+        let rg = in_both_orders(&rg);
         assert_eq!(in_window(&rg) > 0, cut.is_smooth());
         let t = rg
             .pairs
@@ -443,14 +425,6 @@ mod tests {
 
     fn halved(rg: &Ragged, f_oo: &Array2<f64>, x: &[&[Array2<f64>]]) -> Option<MirrorPairs> {
         MirrorPairs::of(rg, f_oo, x)
-    }
-
-    /// Operations of one halved product of `t`.
-    fn cost(rg: &Ragged, f_oo: &Array2<f64>, t: &[Array2<f64>]) -> u64 {
-        let m = halved(rg, f_oo, &[t]).expect("symmetric amplitudes");
-        let mut fl = 0;
-        m.matvec_from(rg, (f_oo, &[]), t, 0, &mut blank(rg.pairs.len()), &mut fl);
-        fl
     }
 
     fn bits(x: &[Array2<f64>]) -> Vec<u64> {
@@ -493,7 +467,7 @@ mod tests {
             .map(|pb| kept(pb) as f64 / pb.pat.len() as f64)
             .collect();
         rho.sort_by(f64::total_cmp);
-        let flags = HalvedPlan::new(&rg, m.clone(), rho[n / 2]);
+        let flags = PairPlan::new(&rg, rho[n / 2]);
         let sparse = flags.fvv_sparse();
         let ns = sparse.iter().filter(|&&on| on).count();
         assert!(0 < ns && ns < n, "vacuous: {ns} of {n} blocks sparse");
@@ -533,96 +507,6 @@ mod tests {
                     "{width} blocks at a time"
                 );
             }
-        }
-    }
-
-    /// The solve takes the halved product, and vectors on disk in panels of one
-    /// block, which part every pair from its mirror, give the bits of vectors in
-    /// memory. The solution is that of the general product.
-    #[test]
-    fn the_solve_halves_its_product_and_keeps_its_bits_on_disk() {
-        let (rg, f_oo, _) = system();
-        let run = |budget| {
-            let run = solve_ragged_stored_steered(&rg, &f_oo, 1e-12, 200, budget, 0.0, |_| None);
-            run.unwrap().solve
-        };
-        let held = run(usize::MAX);
-        assert_eq!(held.flops_per_matvec, cost(&rg, &f_oo, &held.t));
-        let moved = run(0);
-        assert!(
-            moved.flops_per_matvec > held.flops_per_matvec,
-            "vacuous: no pair parted"
-        );
-        assert_eq!(bits(&moved.t), bits(&held.t));
-        assert_eq!(moved.trace.alphas, held.trace.alphas);
-        let old = solve_ragged_into(&rg, 1e-12, 200, Tier::Memory, |p, k, out, fl| {
-            matvec_indexed_from(&rg, &f_oo, p, k, out, fl)
-        });
-        let off = worst(&old.unwrap().t, &held.t);
-        println!("solutions of the two products: {off:.1e}");
-        assert!(off < 1e-13, "{off:.2e}");
-    }
-
-    /// Without the symmetry the solve is the general one, bit for bit: a
-    /// right-hand side that differs from its mirror in the last bit of one
-    /// element, or weights that do.
-    #[test]
-    fn one_unsymmetric_bit_keeps_the_general_product() {
-        let (rg, f_oo, _) = system();
-        let mut rhs: Vec<_> = rg.pairs.iter().map(|pb| -&pb.j_blk).collect();
-        assert!(halved(&rg, &f_oo, &[&rhs]).is_some());
-        let p = rg
-            .pairs
-            .iter()
-            .position(|pb| (pb.i, pb.j) == (1, 3))
-            .unwrap();
-        let x = &mut rhs[p][(0, 1)];
-        assert!(*x != 0.0);
-        *x = f64::from_bits(x.to_bits() + 1);
-        assert!(halved(&rg, &f_oo, &[&rhs]).is_none());
-        let one: Vec<_> = rg.pairs.iter().map(|pb| -&pb.j_blk).collect();
-        assert!(halved(&rg, &f_oo, &[&one, &rhs]).is_none());
-        // far from symmetric: the halved product would be another operator
-        rhs[p] *= 3.0;
-        let got = solve_ragged_rhs(&rg, &f_oo, &rhs, 1e-12, 200);
-        let mut shifted = rg.clone();
-        for (pb, b) in shifted.pairs.iter_mut().zip(&rhs) {
-            pb.j_blk = -b;
-        }
-        let want = solve_ragged_into(&shifted, 1e-12, 200, Tier::Memory, |t, k, out, fl| {
-            matvec_indexed_from(&shifted, &f_oo, t, k, out, fl)
-        });
-        assert_eq!(bits(&got.t), bits(&want.unwrap().t));
-    }
-
-    /// One product after a halved solve (the Hylleraas energy's, and the Fock
-    /// term of dRPA) is halved for symmetric amplitudes, on the blocks' own Fvv
-    /// mode, and the general one, bit for bit, for any others.
-    #[test]
-    fn a_product_after_the_solve_is_halved_for_symmetric_amplitudes_only() {
-        let (rg, f_oo, mut t) = system();
-        let general = MatvecPlan::General(SolvePlan::with_fvv_threshold(&rg, &f_oo, 1.5));
-        for rho in [0.0, 1.5] {
-            let m = MirrorPairs::of(&rg, &f_oo, &[]).unwrap();
-            let plan = MatvecPlan::Halved(HalvedPlan::new(&rg, m, rho));
-            let (mut half, mut all) = (0, 0);
-            let got = plan.apply(&rg, &f_oo, &t, &mut half);
-            let want = match rho > 1.0 {
-                true => general.apply(&rg, &f_oo, &t, &mut all),
-                false => matvec_indexed(&rg, &f_oo, &t, &mut all),
-            };
-            assert!(10 * half < 7 * all, "{half} of {all} operations");
-            let off = worst(&got, &want);
-            println!("Fvv threshold {rho}: {off:.1e}");
-            assert!(off < 1e-14, "{off:.2e}");
-        }
-        let m = MirrorPairs::of(&rg, &f_oo, &[]).unwrap();
-        let x = t[1].iter_mut().find(|x| **x != 0.0).unwrap();
-        *x = f64::from_bits(x.to_bits() + 1);
-        let want = matvec_indexed(&rg, &f_oo, &t, &mut 0);
-        for half in [Some((&m, &[][..])), None] {
-            let got = matvec_of_any(&rg, &f_oo, half, &t, &mut 0);
-            assert_eq!(bits(&got), bits(&want));
         }
     }
 

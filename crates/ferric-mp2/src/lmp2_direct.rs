@@ -580,16 +580,17 @@ pub struct DirectStats {
 /// BEFORE any integral is evaluated.
 ///
 /// With `n_ij = |V_i ∪ V_j|` the candidate width of surviving pair `(i,j)`
-/// (each `i ≠ j` pair stores two blocks, `(i,j)` and `(j,i)`), `nv` the
-/// virtual count and `S` the strips:
+/// (`i ≤ j`: one block serves `(j,i)` too), `nv` the virtual count and `S` the
+/// strips:
 ///
 /// ```text
-/// R  = Σ_blocks [ 8·(4 n²) + n² + 8·(2n + 2nv) + sizeof(PairBlock) ]   pair blocks
-/// V  = Σ_blocks [ 8·n² + sizeof(Array2) ]                              one PCG vector
+/// R  = Σ_pairs [ 8·(n² + 2n) + n² + 8·(2n + 2nv) + sizeof(PairBlock) ] pair blocks
+/// V  = Σ_pairs [  8·n² + sizeof(Array2) ]                              one PCG vector
 /// S  = Σ_i [ 8·rows_i·cols_i + 8·(rows_i + naux + cols_i + nv) ]       strips
 /// G  = the largest domain group's scratch, one group at a time          fits
 /// assembly peak = max(S + scratch, S + metric + R + G)
-/// solve peak    = R + pcg_vectors · V                                    (gather plan: only
+/// M  = one matvec worker: a Fock block on n_ij, or the panel of one occupied
+/// solve peak    = R + pcg_vectors · V + M                                (more workers: only
 ///                                                                        what the budget has left)
 /// ```
 ///
@@ -619,6 +620,8 @@ pub struct DirectMemoryEstimate {
     /// PCG vectors the solve holds at least: all of them in memory, or what is
     /// left with the rest on scratch disk ([`crate::ragged::pcg_least_vectors`]).
     pub pcg_vectors: usize,
+    /// What one worker of the solve's matvec holds, `M`.
+    pub matvec_worker_bytes: usize,
     /// Whether `R` and `V` are exact (ε = 0) rather than candidate bounds.
     pub exact: bool,
 }
@@ -635,9 +638,9 @@ impl DirectMemoryEstimate {
         self.strips_bytes + self.metric_bytes + self.pair_block_bytes + self.group_scratch_bytes
     }
 
-    /// The ragged system plus the PCG iteration vectors.
+    /// The ragged system, the PCG iteration vectors and one matvec worker.
     pub fn solve_peak(&self) -> usize {
-        self.pair_block_bytes + self.pcg_vectors * self.pcg_vector_bytes
+        self.pair_block_bytes + self.pcg_vectors * self.pcg_vector_bytes + self.matvec_worker_bytes
     }
 
     /// The larger of the assembly and solve peaks.
@@ -653,14 +656,12 @@ impl DirectMemoryEstimate {
     }
 }
 
-/// Bytes the blocks of one unique pair (its [`PairBlock`], and the mirror
-/// (j, i) unless `diagonal`) of shape `n × n` over `nv` virtuals hold: their
-/// [`PairBlock::heap_bytes`] at exact capacities plus their slots in
-/// `Ragged::pairs`.
-fn pair_bytes(n: usize, nv: usize, diagonal: bool) -> usize {
+/// Bytes the [`PairBlock`] of one pair `i ≤ j`, of shape `n × n` over `nv`
+/// virtuals, holds: its [`PairBlock::heap_bytes`] at exact capacities plus its
+/// slot in `Ragged::pairs`.
+fn pair_bytes(n: usize, nv: usize) -> usize {
     let (us, f) = (std::mem::size_of::<usize>(), std::mem::size_of::<f64>());
-    let blocks = if diagonal { 1 } else { 2 };
-    blocks * (std::mem::size_of::<PairBlock>() + us * 2 * (n + nv) + n * n + f * (n * n + 2 * n))
+    std::mem::size_of::<PairBlock>() + us * 2 * (n + nv) + n * n + f * (n * n + 2 * n)
 }
 
 /// Bytes of one amplitude-shaped block (as [`crate::ragged::amplitude_vector_bytes`]).
@@ -714,13 +715,14 @@ fn memory_refusal(est: &DirectMemoryEstimate, budget: usize, lead: &str) -> Ferr
     let gb = |b: usize| b as f64 / 1e9;
     FerricError::MemoryExhausted(format!(
         "lmp2_direct: {lead}: resident peak {:.2} GB (pair blocks {:.2} GB + {} PCG amplitude vectors \
-         {:.2} GB; strips {:.2} GB, metric {:.2} GB, pair-fit scratch {:.2} GB) is over the memory budget of {:.2} GB. \
+         {:.2} GB + matvec scratch {:.2} GB; strips {:.2} GB, metric {:.2} GB, pair-fit scratch {:.2} GB) is over the memory budget of {:.2} GB. \
          The pair blocks and these PCG vectors stay resident for the whole solve. Raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB, or shrink the pair blocks: \
          a larger [local] eps, a smaller virt_radius, or the pair gate (gate_cal)",
         gb(est.resident_peak()),
         gb(est.pair_block_bytes),
         est.pcg_vectors,
         gb(est.pcg_vectors * est.pcg_vector_bytes),
+        gb(est.matvec_worker_bytes),
         gb(est.strips_bytes),
         gb(est.metric_bytes),
         gb(est.group_scratch_bytes),
@@ -793,24 +795,37 @@ fn preflight_memory(
         .sum::<usize>()
         + 4 * dfbs.nshells() * dfbs.nshells();
     let (mut pair_block_bytes, mut pcg_vector_bytes) = (0usize, 0usize);
+    // the pairs of each occupied orbital with the union of their virtuals, and
+    // the largest Fock block that is copied: what a matvec worker holds
+    let mut of_occ: Vec<(usize, BTreeSet<usize>)> = vec![Default::default(); no];
+    let mut fock_copy = 0;
     for i in 0..no {
         for j in i..no {
             if !maps.keep[i * no + j] {
                 continue;
             }
-            let n = sorted_union([
+            let dom = sorted_union([
                 maps.virt_dom[i].iter().copied(),
                 maps.virt_dom[j].iter().copied(),
-            ])
-            .len();
+            ]);
+            let n = dom.len();
             if n == 0 {
                 continue;
             }
-            let blocks = if i == j { 1 } else { 2 };
-            pair_block_bytes += pair_bytes(n, nv, i == j);
-            pcg_vector_bytes += blocks * amp_block_bytes(n, n);
+            pair_block_bytes += pair_bytes(n, nv);
+            pcg_vector_bytes += amp_block_bytes(n, n);
+            fock_copy = fock_copy.max(if n < nv { 8 * n * n } else { 0 });
+            for k in if i == j { vec![i] } else { vec![i, j] } {
+                of_occ[k].0 += 1;
+                of_occ[k].1.extend(&dom);
+            }
         }
     }
+    let panel = |(pairs, dom): &(usize, BTreeSet<usize>)| match pairs {
+        0 => 0,
+        _ => crate::pair_product::panel_bytes(nv, *pairs, dom.len()),
+    };
+    let panels = of_occ.iter().map(panel).max();
     DirectMemoryEstimate {
         strips_bytes,
         metric_bytes,
@@ -819,6 +834,7 @@ fn preflight_memory(
         group_scratch_bytes: preflight_group_scratch(maps, dfbs, no, eps > 0.0),
         pcg_vector_bytes,
         pcg_vectors: crate::ragged::pcg_least_vectors(maps.stripe.is_some()),
+        matvec_worker_bytes: fock_copy.max(panels.unwrap_or(0)),
         exact: eps == 0.0,
     }
 }
@@ -1793,7 +1809,7 @@ impl GroupWs {
     }
 }
 
-/// The Eq-8-masked blocks of pair (i,j) — and of (j,i) when i ≠ j — from
+/// The Eq-8-masked block of pair (i,j), i ≤ j (none where nothing is kept), from
 /// the fitted `g = J_ij` over the candidate set `cij`.
 fn mask_pair(
     ctx: &PairFitCtx<'_>,
@@ -4665,23 +4681,14 @@ fn group_scratch_bound(
 }
 
 /// Upper bound on the pair blocks one domain group builds: each pair's
-/// block (and its mirror when `i ≠ j`) at the full candidate width
+/// block at the full candidate width
 /// `n = |C_ij|` ([`pair_bytes`]) — the Eq-8 mask only drops rows and
 /// columns, so the built blocks are never larger.
-fn group_block_bound(
-    pxs: &[usize],
-    unique: &[(usize, usize)],
-    pair_cands: &[Vec<usize>],
-    nv: usize,
-) -> usize {
+fn group_block_bound(pxs: &[usize], pair_cands: &[Vec<usize>], nv: usize) -> usize {
     pxs.iter()
-        .map(|&px| {
-            let n = pair_cands[px].len();
-            let (i, j) = unique[px];
-            match n {
-                0 => 0,
-                _ => pair_bytes(n, nv, i == j),
-            }
+        .map(|&px| match pair_cands[px].len() {
+            0 => 0,
+            n => pair_bytes(n, nv),
         })
         .sum()
 }
@@ -5967,6 +5974,7 @@ pub fn amplitude_lmp2_direct_with_virtuals(
             pair_block_bytes: rg.heap_bytes(),
             pcg_vector_bytes: crate::ragged::amplitude_vector_bytes(&rg),
             pcg_vectors: crate::ragged::pcg_least_vectors(rg.share.is_some()),
+            matvec_worker_bytes: crate::pair_product::worker_bytes(&rg),
             exact: true,
             ..dstats.memory
         };
@@ -7163,20 +7171,8 @@ mod inverse_oracle {
             if ctx.scale != 1.0 {
                 g.mapv_inplace(|x| ctx.scale * x);
             }
-            let mut out = Vec::with_capacity(2);
-            if let Some(pb) = pair_block_from_g_cand(i, j, &g, cij, ctx.nv, ctx.fo, ctx.fv, ctx.eps)
-            {
-                out.push(pb);
-            }
-            if i != j {
-                let gt = g.t().to_owned();
-                if let Some(pb) =
-                    pair_block_from_g_cand(j, i, &gt, cij, ctx.nv, ctx.fo, ctx.fv, ctx.eps)
-                {
-                    out.push(pb);
-                }
-            }
-            out_group.push((px, out));
+            let pb = pair_block_from_g_cand(i, j, &g, cij, ctx.nv, ctx.fo, ctx.fv, ctx.eps);
+            out_group.push((px, Vec::from_iter(pb)));
         }
         Ok(out_group)
     }
@@ -7496,69 +7492,22 @@ mod stage_c_tests {
         assert!(format!("{err}").contains("never filled"), "{err}");
     }
 
-    /// `rg` with one integral of a pair (i, j), i != j, moved in its last bit, so
-    /// that its solve takes the general product.
-    fn unsymmetric(mut rg: Ragged) -> Ragged {
-        let pb = rg.pairs.iter_mut().find(|pb| pb.i != pb.j).unwrap();
-        let x = pb.j_blk.iter_mut().find(|x| **x != 0.0).unwrap();
-        *x = f64::from_bits(x.to_bits() + 1);
-        rg
-    }
-
-    /// The trivial limit of the split solve: a share that owns every block
-    /// (one rank, no MPI world) runs the same PCG as no share at all, so the
-    /// amplitudes, the energy and the true residual are bit for bit the
-    /// plain indexed solve's.
+    /// The trivial limit of the split solve: a share that owns every block (one
+    /// rank, no MPI world) runs the same PCG as no share at all, so the
+    /// amplitudes, the energy and the true residual are bit for bit the plain
+    /// solve's, at any budget.
     #[test]
     fn a_share_owning_every_block_is_the_plain_solve() {
-        use crate::lmp2_amplitude::hylleraas_energy_and_residual;
-        use crate::ragged::{solve_ragged_budgeted_with, MatvecPath, RaggedShare};
-        use ferric_core::parallel::ParallelContext;
-        let su = setup("alkane_4.xyz", 4);
-        let eps = 1e-4;
-        let pre = pre_of(&su, Operator::coulomb(), eps, 0.7);
-        let dcfg = production_maps(None);
-        let (plain, _) = fit(&su, &pre, eps, &dcfg, FitPath::Cholesky);
-        let plain = unsymmetric(plain);
-        let mut shared = plain.clone();
-        shared.share = Some(RaggedShare {
-            ctx: ParallelContext::for_rank(0, 1),
-            owned: vec![true; shared.pairs.len()],
-        });
-        let f_oo = &su.spaces.f_oo;
-        // budget 0: no gather plan, so both run the indexed matvec
-        let a = solve_ragged_budgeted_with(&plain, f_oo, 1e-9, 200, 0, 0.0);
-        let b = solve_ragged_budgeted_with(&shared, f_oo, 1e-9, 200, 0, 0.0);
-        assert_eq!(a.decision.path, MatvecPath::Indexed);
-        assert_eq!(b.decision.path, MatvecPath::Indexed);
-        assert!(a.solve.converged && a.solve.iterations > 3);
-        assert_eq!(a.solve.iterations, b.solve.iterations);
-        for (x, y) in a.solve.t.iter().zip(&b.solve.t) {
-            assert_eq!(x, y);
-        }
-        let ea = hylleraas_energy_and_residual(&plain, f_oo, None, &a.solve.t).unwrap();
-        let eb = hylleraas_energy_and_residual(&shared, f_oo, None, &b.solve.t).unwrap();
-        assert_eq!(ea.0.to_bits(), eb.0.to_bits());
-        assert_eq!(ea.1.to_bits(), eb.1.to_bits());
-        assert!(ea.0 < -0.1, "a real correlation energy, got {}", ea.0);
-    }
-
-    /// The planned and the halved counterpart: with an ample budget a share
-    /// owning every block builds the plan (of the same size) and solves bit for
-    /// bit as the plain system, Hylleraas energy and true residual included.
-    #[test]
-    fn a_share_owning_every_block_is_the_plain_planned_solve() {
-        use crate::ragged::MatvecPath;
         let su = setup("alkane_4.xyz", 4);
         let pre = pre_of(&su, Operator::coulomb(), 1e-4, 0.7);
         let (plain, _) = fit(&su, &pre, 1e-4, &production_maps(None), FitPath::Cholesky);
-        solves_as_a_share(&plain, &su.spaces.f_oo, MatvecPath::Halved);
-        solves_as_a_share(&unsymmetric(plain), &su.spaces.f_oo, MatvecPath::Planned);
+        for budget in [0, usize::MAX] {
+            solves_as_a_share(&plain, &su.spaces.f_oo, budget);
+        }
     }
 
-    /// `plain` and a share of it that owns every block solve bit for bit alike
-    /// on the path `want`.
-    fn solves_as_a_share(plain: &Ragged, f_oo: &Array2<f64>, want: crate::ragged::MatvecPath) {
+    /// `plain` and a share of it that owns every block solve bit for bit alike.
+    fn solves_as_a_share(plain: &Ragged, f_oo: &Array2<f64>, budget: usize) {
         use crate::lmp2_amplitude::hylleraas_energy_and_residual;
         use crate::ragged::{solve_ragged_budgeted_with, RaggedShare};
         use ferric_core::parallel::ParallelContext;
@@ -7567,11 +7516,9 @@ mod stage_c_tests {
             ctx: ParallelContext::for_rank(0, 1),
             owned: vec![true; shared.pairs.len()],
         });
-        let a = solve_ragged_budgeted_with(plain, f_oo, 1e-9, 200, usize::MAX, 0.0);
-        let b = solve_ragged_budgeted_with(&shared, f_oo, 1e-9, 200, usize::MAX, 0.0);
-        assert_eq!(a.decision.path, want);
-        assert_eq!(b.decision.path, want);
-        assert_eq!(a.decision.plan_bytes, b.decision.plan_bytes);
+        let a = solve_ragged_budgeted_with(plain, f_oo, 1e-9, 200, budget, 0.0);
+        let b = solve_ragged_budgeted_with(&shared, f_oo, 1e-9, 200, budget, 0.0);
+        assert_eq!(a.decision, b.decision);
         assert!(a.solve.converged && a.solve.iterations > 3);
         assert_eq!(a.solve.iterations, b.solve.iterations);
         assert_eq!(a.solve.relres.to_bits(), b.solve.relres.to_bits());
@@ -8673,6 +8620,8 @@ mod memory_gate_tests {
         let est = st.memory;
         assert!(est.exact);
         assert_eq!(est.pcg_vector_bytes, amplitude_vector_bytes(&rg));
+        let worker = crate::pair_product::worker_bytes(&rg);
+        assert_eq!(est.matvec_worker_bytes, worker);
         let heap = rg.heap_bytes();
         let rel = (heap as f64 - est.pair_block_bytes as f64).abs() / heap as f64;
         eprintln!(
