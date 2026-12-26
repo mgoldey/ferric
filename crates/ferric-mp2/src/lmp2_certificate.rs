@@ -521,12 +521,27 @@ fn eps_trust(eps: f64, switch_ratio: f64, coulomb: bool) -> String {
     )
 }
 
+/// The losses of [`MEASURED_RECOVERY_C4`] above [`VALIDATED_EPS_MAX`], in percent
+/// to two digits.
+fn lost_c4() -> String {
+    let lost = |(e, pct): &(f64, &str)| {
+        let x = 100.0 - pct.parse::<f64>().expect("a recorded percentage");
+        let decimals = (1 - x.log10().floor() as i32).max(0) as usize;
+        format!("{x:.decimals$}% of the correlation energy at {e:.0e}")
+    };
+    let loose = MEASURED_RECOVERY_C4
+        .iter()
+        .filter(|(e, _)| *e > VALIDATED_EPS_MAX);
+    loose.map(lost).collect::<Vec<_>>().join(", ")
+}
+
 fn warnings(eps: f64, gate_cal: Option<f64>, shape: &SystemShape, coulomb: bool) -> Vec<String> {
     let mut w = Vec::new();
     if eps > VALIDATED_EPS_MAX {
         w.push(format!(
             "eps = {eps:.1e} > {VALIDATED_EPS_MAX:.0e}: looser than the DLPNO-NormalPNO-comparable \
-             range (C4/cc-pVDZ loses 0.47% of the correlation energy at 1e-4, 8.7% at 1e-3)"
+             range (C4/cc-pVDZ at switch_ratio = {SWITCH_RATIO_DEFAULT} loses {})",
+            lost_c4()
         ));
     }
     if !coulomb && eps > 0.0 {
@@ -647,6 +662,20 @@ mod tests {
         assert_eq!(warnings(1e-6, None, &shape(0.51, 0.12), true).len(), 1);
         assert_eq!(warnings(1e-6, None, &shape(0.3, 0.079), true).len(), 1);
         assert_eq!(warnings(1e-6, None, &shape(0.3, 0.12), false).len(), 1);
+    }
+
+    /// The losses in the warning are those of the table, and the text names the
+    /// switch_ratio they were measured with.
+    #[test]
+    fn the_loose_eps_warning_quotes_the_table() {
+        let w = warnings(1e-4, None, &shape(0.3, 0.12), true);
+        for ((eps, pct), said) in MEASURED_RECOVERY_C4[1..].iter().zip(["0.34%", "7.2%"]) {
+            let lost = 100.0 - pct.parse::<f64>().unwrap();
+            assert!((lost - said[..said.len() - 1].parse::<f64>().unwrap()).abs() < 0.02);
+            let text = format!("{said} of the correlation energy at {eps:.0e}");
+            assert!(w[0].contains(&text), "{}", w[0]);
+        }
+        assert!(w[0].contains("switch_ratio = 2 loses"), "{}", w[0]);
     }
 
     #[test]
