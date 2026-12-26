@@ -58,10 +58,10 @@ use crate::local_memory::{
 };
 use crate::pair_product::{joined, split, PairProduct, Parity};
 use crate::ragged::{
-    amplitude_vector_bytes, apply_pattern, block_views, check_swap_closed, gather_into,
-    kept_fraction, lanczos_kappa, pair_block_from_g_cand, pair_blocks_with_gate, panels_within,
-    read_all_blocks, solve_ragged_rhs_stored, write_blocks, MatvecPath, PairBlock, PairRef, Passes,
-    Ragged, RaggedSolve,
+    amplitude_vector_bytes, block_views, check_swap_closed, gather_into, kept_fraction,
+    lanczos_kappa, pair_block_from_g_cand, pair_blocks_with_gate, panels_within, read_all_blocks,
+    solve_ragged_rhs_stored, write_blocks, MatvecPath, PairBlock, PairRef, Passes, Ragged,
+    RaggedSolve,
 };
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::resolve_budget_bytes;
@@ -279,37 +279,9 @@ impl PairSystem {
             )));
         }
         let all: Vec<usize> = (0..nv).collect();
-        let mut domains: BTreeMap<(usize, usize), &[usize]> = BTreeMap::new();
-        for (k, &(i, j)) in pairs.iter().enumerate() {
-            let dom = virtuals.map_or(all.as_slice(), |v| v[k].as_slice());
-            check_pair((i, j), dom, (no, nv))?;
-            if domains.insert((i, j), dom).is_some() {
-                return Err(err(format!("pair ({i}, {j}) is listed twice")));
-            }
-        }
-        if add_mirrors {
-            for (k, &(i, j)) in pairs.iter().enumerate() {
-                let dom = virtuals.map_or(all.as_slice(), |v| v[k].as_slice());
-                domains.entry((j, i)).or_insert(dom);
-            }
-        }
-        for (&(i, j), dom) in &domains {
-            match domains.get(&(j, i)) {
-                None => {
-                    return Err(err(format!(
-                        "the pattern is not closed: pair ({i}, {j}) is kept but its mirror \
-                         ({j}, {i}) is not"
-                    )));
-                }
-                Some(other) if other != dom => {
-                    return Err(err(format!(
-                        "the pattern is not closed: pairs ({i}, {j}) and ({j}, {i}) keep \
-                         different virtuals"
-                    )));
-                }
-                Some(_) => {}
-            }
-        }
+        let dom_of = |k: usize| virtuals.map_or(all.as_slice(), |v| v[k].as_slice());
+        let mut domains = listed_domains(pairs, dom_of, add_mirrors, (no, nv))?;
+        check_closed(&domains)?;
         domains.retain(|&(i, j), _| i <= j);
         // one |D|² f64 plane, the mask and the four index vectors
         let bytes = |d: &[usize]| 9 * d.len() * d.len() + 16 * (d.len() + nv);
@@ -469,10 +441,10 @@ impl PairSystem {
         let mut buf = Vec::new();
         for (p0, p1) in self.panels() {
             let mut blocks = make((p0, p1), &mut buf)?;
-            blocks.par_iter_mut().enumerate().for_each(|(k, x)| {
-                let pb = self.at(p0 + k);
-                apply_pattern(x, &pb.pat, pb.db.len());
-            });
+            blocks
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(k, x)| self.at(p0 + k).project(x));
             write_blocks(&mut out.store, p0, &blocks, &mut buf)?;
         }
         out.store.finish_writes()?;
@@ -518,7 +490,7 @@ impl PairSystem {
                     with_pair_grams(b, blk, &cands, nv, 1.0, None, |k, cand, gram, _| {
                         let p = self.index[&k];
                         let mut g = gram.on_candidates(cand, 1.0);
-                        apply_pattern(&mut g, &self.at(p).pat, cand.len());
+                        self.at(p).project(&mut g);
                         (p, g)
                     })
                 })
@@ -593,13 +565,16 @@ impl PairSystem {
             )));
         }
         self.fill("pair values", at, |(p0, p1), _| {
-            let of = |r: &PairRef| {
-                let (rows, cols) = (r.rows(&self.rg), r.cols(&self.rg));
-                Array2::from_shape_fn((rows.len(), cols.len()), |(a, b)| {
-                    x[[r.i, r.j, rows[a], cols[b]]]
-                })
-            };
+            let of = |r: &PairRef| self.block_of_dense(r, &x);
             Ok(self.order[p0..p1].par_iter().map(of).collect())
+        })
+    }
+
+    /// The elements of a dense `[i, j, a, b]` array on the virtuals of the pair `r`.
+    fn block_of_dense(&self, r: &PairRef, x: &ArrayView4<'_, f64>) -> Array2<f64> {
+        let (rows, cols) = (r.rows(&self.rg), r.cols(&self.rg));
+        Array2::from_shape_fn((rows.len(), cols.len()), |(a, b)| {
+            x[[r.i, r.j, rows[a], cols[b]]]
         })
     }
 
@@ -659,30 +634,41 @@ impl PairSystem {
     /// `P A x` (the module docs' operator).
     pub fn matvec(self: &Arc<Self>, x: &PairValues, at: Place) -> Result<PairValues, FerricError> {
         self.check_own(x)?;
-        let (even, odd) = split(&self.rg, x.blocks()?);
-        let mut out = self.blank("A x", at)?;
-        let mut buf = Vec::new();
-        for (p0, p1) in self.panels() {
-            // the stored blocks of the panel
-            let of = &self.order[p0..p1];
-            let (q0, q1) = (of[0].p, of[of.len() - 1].p + 1);
-            let product = |x: &[Array2<f64>], parity| {
-                let mut ax = vec![Array2::zeros((0, 0)); q1 - q0];
-                let of = PairProduct::new(&self.rg, &self.f_oo, &[], parity);
-                of.apply_from(x, q0, &mut ax, &mut 0);
-                ax
-            };
-            let even = product(&even, Parity::Even);
-            let odd = odd.as_ref().map(|x| product(x, Parity::Odd));
-            let one = |r: &PairRef| {
-                let k = r.p - q0;
-                joined(r, &even[k], odd.as_ref().map(|odd| &odd[k]))
-            };
-            let ax: Vec<Array2<f64>> = of.iter().map(one).collect();
-            write_blocks(&mut out.store, p0, &ax, &mut buf)?;
-        }
-        out.store.finish_writes()?;
-        Ok(out)
+        let parts = split(&self.rg, x.blocks()?);
+        self.fill("A x", at, |panel, _| Ok(self.product_panel(&parts, panel)))
+    }
+
+    /// The blocks `p0..p1` of `P A x`, from the even and the odd part of `x`.
+    fn product_panel(
+        &self,
+        (even, odd): &(Vec<Array2<f64>>, Option<Vec<Array2<f64>>>),
+        (p0, p1): (usize, usize),
+    ) -> Vec<Array2<f64>> {
+        // the stored blocks of the panel
+        let of = &self.order[p0..p1];
+        let (q0, q1) = (of[0].p, of[of.len() - 1].p + 1);
+        let product = |x: &[Array2<f64>], parity| {
+            let mut ax = vec![Array2::zeros((0, 0)); q1 - q0];
+            let of = PairProduct::new(&self.rg, &self.f_oo, &[], parity);
+            of.apply_from(x, q0, &mut ax, &mut 0);
+            ax
+        };
+        let even = product(even, Parity::Even);
+        let odd = odd.as_ref().map(|x| product(x, Parity::Odd));
+        self.join_panel((p0, p1), q0, &even, odd.as_deref())
+    }
+
+    /// The blocks `p0..p1` of the vector with the parts `even` and `odd`, which list
+    /// the stored blocks from `q0` on.
+    fn join_panel(
+        &self,
+        (p0, p1): (usize, usize),
+        q0: usize,
+        even: &[Array2<f64>],
+        odd: Option<&[Array2<f64>]>,
+    ) -> Vec<Array2<f64>> {
+        let one = |r: &PairRef| joined(r, &even[r.p - q0], odd.map(|odd| &odd[r.p - q0]));
+        self.order[p0..p1].iter().map(one).collect()
     }
 
     /// `t` with `P A P t = rhs`, by the drivers' denominator-preconditioned CG
@@ -698,60 +684,78 @@ impl PairSystem {
         at: Place,
     ) -> Result<(PairValues, PairSolveInfo), FerricError> {
         self.check_own(rhs)?;
-        if !(rtol > 0.0 && rtol.is_finite()) || max_iter == 0 {
-            return Err(err(format!(
-                "rtol must be positive and finite and max_iter at least 1, got {rtol} and \
-                 {max_iter}"
-            )));
-        }
-        if at.tier == Some(Tier::Recompute) {
-            return Err(err("the solver keeps its vectors in memory or on disk"));
-        }
-        let budget =
-            resolve_budget_bytes(at.budget_bytes).saturating_sub(self.live.load(Ordering::Relaxed));
+        check_solve(rtol, max_iter, at)?;
         let (even, odd) = split(&self.rg, rhs.blocks()?);
         let norm = |x: &[Array2<f64>]| self.rg.dot(x, x).sqrt();
         let norms = [norm(&even), odd.as_deref().map_or(0.0, norm)];
         let targets = part_tolerances(norms, rtol);
+        // the odd part waits while the even one is solved, and the reverse
         let waiting = odd.as_ref().map_or(0, |_| amplitude_vector_bytes(&self.rg));
-        let solve = |rhs, target: Option<f64>, parity| -> Result<RaggedSolve, FerricError> {
-            let Some(target) = target else {
-                return Ok(left_at_zero(&self.rg));
-            };
-            let budget = budget.saturating_sub(waiting);
-            let (rg, f_oo) = (&self.rg, &self.f_oo);
-            solve_ragged_rhs_stored(rg, f_oo, rhs, target, max_iter, budget, at.tier, parity)
-                .map(|b| b.solve)
-        };
-        let even = solve(even, targets[0], Parity::Even)?;
-        let odd = match odd {
-            Some(rhs) => Some(solve(rhs, targets[1], Parity::Odd)?),
-            None => None,
-        };
+        let budget = resolve_budget_bytes(at.budget_bytes)
+            .saturating_sub(self.live.load(Ordering::Relaxed))
+            .saturating_sub(waiting);
+        let limits = (max_iter, budget, at.tier);
+        let even = self.solve_part(even, targets[0], Parity::Even, limits)?;
+        let odd = odd
+            .map(|rhs| self.solve_part(rhs, targets[1], Parity::Odd, limits))
+            .transpose()?;
         let parts: Vec<&RaggedSolve> = std::iter::once(&even).chain(&odd).collect();
-        let left = parts.iter().zip(norms).map(|(s, n)| (s.relres * n).powi(2));
-        let whole = norms[0].hypot(norms[1]);
-        // the longer solve has seen more of the spectrum
-        let longest = parts.iter().max_by_key(|s| s.iterations).expect("a part");
-        let info = PairSolveInfo {
-            converged: parts.iter().all(|s| s.converged),
-            iterations: longest.iterations,
-            relres: match whole > 0.0 {
-                true => left.sum::<f64>().sqrt() / whole,
-                false => 0.0,
-            },
-            kappa: lanczos_kappa(&longest.trace),
-            path: MatvecPath::Halved,
+        let info = joint_info(&parts, norms);
+        let odd = odd.as_ref().map(|s| s.t.as_slice());
+        let t = self.fill("pair amplitudes", at, |panel, _| {
+            Ok(self.join_panel(panel, 0, &even.t, odd))
+        })?;
+        Ok((t, info))
+    }
+
+    /// The solve for one part of a right-hand side to the relative residual
+    /// `target`; without one the part stays at zero.
+    fn solve_part(
+        &self,
+        rhs: Vec<Array2<f64>>,
+        target: Option<f64>,
+        parity: Parity,
+        (max_iter, budget, tier): (usize, usize, Option<Tier>),
+    ) -> Result<RaggedSolve, FerricError> {
+        let Some(target) = target else {
+            return Ok(left_at_zero(&self.rg));
         };
-        let mut out = self.blank("pair amplitudes", at)?;
-        let mut buf = Vec::new();
-        for (p0, p1) in self.panels() {
-            let one = |r: &PairRef| joined(r, &even.t[r.p], odd.as_ref().map(|s| &s.t[r.p]));
-            let blocks: Vec<Array2<f64>> = self.order[p0..p1].iter().map(one).collect();
-            write_blocks(&mut out.store, p0, &blocks, &mut buf)?;
-        }
-        out.store.finish_writes()?;
-        Ok((out, info))
+        let (rg, f_oo) = (&self.rg, &self.f_oo);
+        solve_ragged_rhs_stored(rg, f_oo, rhs, target, max_iter, budget, tier, parity)
+            .map(|b| b.solve)
+    }
+}
+
+/// The settings [`PairSystem::solve`] accepts.
+fn check_solve(rtol: f64, max_iter: usize, at: Place) -> Result<(), FerricError> {
+    if !(rtol > 0.0 && rtol.is_finite()) || max_iter == 0 {
+        return Err(err(format!(
+            "rtol must be positive and finite and max_iter at least 1, got {rtol} and \
+             {max_iter}"
+        )));
+    }
+    if at.tier == Some(Tier::Recompute) {
+        return Err(err("the solver keeps its vectors in memory or on disk"));
+    }
+    Ok(())
+}
+
+/// What the solves of the parts of a right-hand side, of norms `norms`, say
+/// together.
+fn joint_info(parts: &[&RaggedSolve], norms: [f64; 2]) -> PairSolveInfo {
+    let left = parts.iter().zip(norms).map(|(s, n)| (s.relres * n).powi(2));
+    let whole = norms[0].hypot(norms[1]);
+    // the longer solve has seen more of the spectrum
+    let longest = parts.iter().max_by_key(|s| s.iterations).expect("a part");
+    PairSolveInfo {
+        converged: parts.iter().all(|s| s.converged),
+        iterations: longest.iterations,
+        relres: match whole > 0.0 {
+            true => left.sum::<f64>().sqrt() / whole,
+            false => 0.0,
+        },
+        kappa: lanczos_kappa(&longest.trace),
+        path: MatvecPath::Halved,
     }
 }
 
@@ -782,6 +786,51 @@ fn left_at_zero(rg: &Ragged) -> RaggedSolve {
         flops_per_matvec: 0,
         trace: Default::default(),
     }
+}
+
+/// The virtuals of each pair of an explicit pattern: those `dom_of(k)` of pair `k`,
+/// and with `add_mirrors` the same for a mirror that is not listed.
+fn listed_domains<'a>(
+    pairs: &[(usize, usize)],
+    dom_of: impl Fn(usize) -> &'a [usize],
+    add_mirrors: bool,
+    sizes: (usize, usize),
+) -> Result<BTreeMap<(usize, usize), &'a [usize]>, FerricError> {
+    let mut domains: BTreeMap<(usize, usize), &'a [usize]> = BTreeMap::new();
+    for (k, &(i, j)) in pairs.iter().enumerate() {
+        check_pair((i, j), dom_of(k), sizes)?;
+        if domains.insert((i, j), dom_of(k)).is_some() {
+            return Err(err(format!("pair ({i}, {j}) is listed twice")));
+        }
+    }
+    if add_mirrors {
+        for (k, &(i, j)) in pairs.iter().enumerate() {
+            domains.entry((j, i)).or_insert(dom_of(k));
+        }
+    }
+    Ok(domains)
+}
+
+/// Every pair of an explicit pattern has its mirror, with the same virtuals.
+fn check_closed(domains: &BTreeMap<(usize, usize), &[usize]>) -> Result<(), FerricError> {
+    for (&(i, j), dom) in domains {
+        match domains.get(&(j, i)) {
+            None => {
+                return Err(err(format!(
+                    "the pattern is not closed: pair ({i}, {j}) is kept but its mirror \
+                     ({j}, {i}) is not"
+                )));
+            }
+            Some(other) if other != dom => {
+                return Err(err(format!(
+                    "the pattern is not closed: pairs ({i}, {j}) and ({j}, {i}) keep \
+                     different virtuals"
+                )));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// Pair and virtual list of an explicit pattern.
