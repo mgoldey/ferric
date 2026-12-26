@@ -4119,6 +4119,8 @@ struct LocalityMaps {
     n_gated: usize,
     aux_dom: Vec<Vec<usize>>,
     virt_dom: Vec<Vec<usize>>,
+    /// The passes take the support of their own orbitals.
+    #[cfg(test)]
     occ_supp: Vec<Vec<usize>>,
     virt_supp: Vec<Vec<usize>>,
     /// [`DirectConfig::virt_reach`].
@@ -4439,7 +4441,6 @@ fn build_locality_maps(
         None => (0..no).map(|_| (0..nv).collect()).collect(),
         Some(rv) => domains_within(&occ_xyz, &rows_as_points(spaces.virt_centers.view()), rv),
     };
-    let (_, occ_supp) = without_tails(obs, &spaces.c_locc, dcfg);
     let (c_virt, virt_supp) = without_tails(obs, &spaces.c_vloc, dcfg);
     let c_virt = match c_virt {
         std::borrow::Cow::Owned(c) => Some(c),
@@ -4464,7 +4465,8 @@ fn build_locality_maps(
         aux_dom,
         reach: dcfg.virt_reach(spaces),
         virt_dom,
-        occ_supp,
+        #[cfg(test)]
+        occ_supp: without_tails(obs, &spaces.c_locc, dcfg).1,
         virt_supp,
         c_virt,
         aux_ext,
