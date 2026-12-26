@@ -25,7 +25,7 @@ use ferric_mp2::mirror_matvec::MirrorPairs;
 use ferric_mp2::ragged::{
     amplitude_vector_bytes, matvec_indexed_from, pcg_tier, solve_bytes_at, solve_least_bytes,
     solve_ragged_budgeted, solve_ragged_budgeted_with, solve_ragged_into, solve_resident_bytes,
-    MatvecPath, Ragged, RaggedSolve, SolvePlan,
+    HalvedPlan, MatvecPath, MatvecPlan, Ragged, RaggedSolve, SolvePlan,
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -174,10 +174,11 @@ fn unsymmetric(mut rg: Ragged) -> Ragged {
 #[test]
 fn a_halved_solve_holds_no_gather_edges_at_any_budget() {
     let c = case("alkane_4.xyz", 4, 1e-4, None);
-    let bytes = SolvePlan::halved_bytes(c.rg.pairs.len());
+    let bytes = HalvedPlan::bytes_for(c.rg.pairs.len());
     for rho in [0.0, 1.5] {
         let (plan, held) = build_counted(|| {
-            SolvePlan::halved(&c.rg, MirrorPairs::of(&c.rg, &c.f_oo).unwrap(), rho)
+            let half = MirrorPairs::of(&c.rg, &c.f_oo, &[]).unwrap();
+            MatvecPlan::Halved(HalvedPlan::new(&c.rg, half, rho))
         });
         assert_eq!(held, bytes as isize);
         let want = if rho > 1.0 { c.rg.pairs.len() } else { 0 };

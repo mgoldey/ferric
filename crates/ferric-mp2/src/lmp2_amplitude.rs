@@ -83,10 +83,10 @@ use ferric_integrals::oneelectron::{dipole, overlap, r2_moment};
 use ferric_integrals::operator::Operator;
 use ferric_scf::result::ScfResult;
 
-use crate::mirror_matvec::{matvec_of_any, MirrorPairs};
+use crate::mirror_matvec::MirrorPairs;
 use crate::ragged::{
-    check_swap_closed, lanczos_kappa, pair_blocks_screened, solve_ragged_stored_steered,
-    BudgetedSolve, MatvecPath, PairBlock, Ragged, SolvePlan,
+    check_swap_closed, lanczos_kappa, matvec_indexed, pair_blocks_screened,
+    solve_ragged_stored_steered, BudgetedSolve, MatvecPath, MatvecPlan, PairBlock, Ragged,
 };
 use crate::rimp2::{ri_mp2, RiMp2Config};
 use ferric_integrals::threeindex::coulomb_metric_2c;
@@ -2322,7 +2322,7 @@ where
 /// 2(2 − S)R, so the error is second order in the residual and
 /// E_H(t) − E* = ⟨(2 − S)δ, Aδ⟩ ≥ 0 (an upper bound).
 ///
-/// `plan`: the [`SolvePlan`] the solve ran through, or `None` when it ran on
+/// `plan`: the [`MatvecPlan`] the solve ran through, or `None` when it ran on
 /// the plan-free indexed matvec (the budgeted solve's fallback) — the same
 /// operator either way. Amplitudes with `t_ji = t_ijᵀ` to the last bit take the
 /// halved product, as the solve that made them did.
@@ -2333,7 +2333,7 @@ where
 pub fn hylleraas_energy(
     rg: &Ragged,
     f_oo: &Array2<f64>,
-    plan: Option<&SolvePlan>,
+    plan: Option<&MatvecPlan>,
     t: &[Array2<f64>],
 ) -> Result<f64, FerricError> {
     hylleraas_energy_and_residual(rg, f_oo, plan, t).map(|(e, _)| e)
@@ -2345,7 +2345,7 @@ pub fn hylleraas_energy(
 pub fn hylleraas_energy_and_residual(
     rg: &Ragged,
     f_oo: &Array2<f64>,
-    plan: Option<&SolvePlan>,
+    plan: Option<&MatvecPlan>,
     t: &[Array2<f64>],
 ) -> Result<(f64, f64), FerricError> {
     check_swap_closed(rg).map_err(|e| {
@@ -2357,10 +2357,10 @@ pub fn hylleraas_energy_and_residual(
     let mut flops = 0u64;
     let at = match plan {
         Some(plan) => plan.apply(rg, f_oo, t, &mut flops),
-        None => {
-            let half = MirrorPairs::of(rg, f_oo);
-            matvec_of_any(rg, f_oo, half.as_ref().map(|m| (m, &[][..])), t, &mut flops)
-        }
+        None => match MirrorPairs::of(rg, f_oo, &[t]) {
+            Some(half) => half.matvec(rg, (f_oo, &[]), t, &mut flops),
+            None => matvec_indexed(rg, f_oo, t, &mut flops),
+        },
     };
     let energy = swap_contract(rg, t, |p, r, c| {
         2.0 * rg.pairs[p].j_blk[(r, c)] + at[p][(r, c)]

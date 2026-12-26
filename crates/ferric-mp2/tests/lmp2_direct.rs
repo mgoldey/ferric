@@ -2011,7 +2011,8 @@ fn stationarity_case(xyz: &str, fc: usize, opn: &str, op: Operator, cal: f64) {
 fn fvv_sparse_branch_matches_dense() {
     use ferric_mp2::lmp2_amplitude::hylleraas_energy;
     use ferric_mp2::ragged::{
-        apply_pattern, matvec_indexed, matvec_planned, solve_ragged_budgeted_with, SolvePlan,
+        apply_pattern, matvec_indexed, matvec_planned, solve_ragged_budgeted_with, MatvecPlan,
+        SolvePlan,
     };
     use ndarray::Array2;
     let (rg, f_oo) = production_ragged("alkane_8.xyz", 8, 1e-4);
@@ -2111,7 +2112,7 @@ fn fvv_sparse_branch_matches_dense() {
         // the production (budgeted) solve at rho* = 0 and at this rho*
         let bd = solve_ragged_budgeted_with(&rg, &f_oo, 1e-11, 400, usize::MAX, 0.0);
         let bs = solve_ragged_budgeted_with(&rg, &f_oo, 1e-11, 400, usize::MAX, rho);
-        assert_eq!(bs.plan().map(SolvePlan::n_fvv_sparse), Some(ns));
+        assert_eq!(bs.plan().map(MatvecPlan::n_fvv_sparse), Some(ns));
         let (sd, ss) = (&bd.solve, &bs.solve);
         assert!(sd.converged && ss.converged);
         assert_eq!(
@@ -2849,7 +2850,7 @@ fn true_residual_case(
     let oracle = |t: &[ndarray::Array2<f64>]| {
         let mut fl = 0u64;
         let at = if path == MatvecPath::Halved {
-            let half = MirrorPairs::of(rg, f_oo).unwrap();
+            let half = MirrorPairs::of(rg, f_oo, &[]).unwrap();
             assert!(half.holds(rg, t));
             let mut at = vec![ndarray::Array2::zeros((0, 0)); rg.pairs.len()];
             half.matvec_from(rg, (f_oo, &[]), t, 0, &mut at, &mut fl);

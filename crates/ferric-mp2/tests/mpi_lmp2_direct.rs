@@ -37,7 +37,9 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config;
-use ferric_mp2::lmp2_direct::{amplitude_lmp2_direct, DirectConfig};
+use ferric_mp2::lmp2_amplitude::{checked_vvhv, hylleraas_energy, localized_spaces};
+use ferric_mp2::lmp2_direct::{amplitude_lmp2_direct, assemble_ragged_direct_local, DirectConfig};
+use ferric_mp2::ragged::{solve_ragged_budgeted_with, MatvecPath, Ragged, RaggedShare};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 
@@ -600,4 +602,79 @@ fn mpi_lmp2_direct_exchange_floor_over_scratch_octane() {
         all_gated,
         "the memory budget admits one aux shell's block over the scratch cap"
     );
+}
+
+/// `rg` with every pair (i, j) and its mirror on the rank `owner(i, j)`, the
+/// other blocks hollow, as the striped assembly leaves them.
+fn shared(rg: &Ragged, ctx: ParallelContext, owner: impl Fn(usize) -> usize) -> Ragged {
+    let mut rg = rg.clone();
+    let mine = |i: usize, j: usize| owner(i + j) == ctx.rank;
+    let owned: Vec<bool> = rg.pairs.iter().map(|pb| mine(pb.i, pb.j)).collect();
+    for (pb, _) in rg.pairs.iter_mut().zip(&owned).filter(|(_, &own)| !own) {
+        pb.fvv_aa = std::sync::Arc::new(ndarray::Array2::zeros((0, 0)));
+        pb.fvv_bb = pb.fvv_aa.clone();
+        pb.j_blk = ndarray::Array2::zeros((0, 0));
+    }
+    rg.share = Some(RaggedShare { ctx, owned });
+    rg
+}
+
+/// The ranks agree on the halved matvec. With the integrals of ONE rank's pair
+/// far from the mirror symmetry, a rank that sees only its own symmetric blocks
+/// must take the general product too: its blocks couple to that pair. Also with
+/// every pair on rank 0, so that the others vote without a block.
+#[test]
+fn mpi_lmp2_direct_ranks_agree_on_the_halved_matvec_butane() {
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let a = alkane(4);
+    let (vvhv, _) = checked_vvhv(&a.mol, &a.obs, &a.obs_bs, &a.rhf, "test").unwrap();
+    let spaces = localized_spaces(&a.mol, &a.obs, &a.rhf, 4, &vvhv).unwrap();
+    let (op, maps) = (Operator::coulomb(), production_maps());
+    let (rg, _, _) =
+        assemble_ragged_direct_local(&a.mol, &a.obs, &a.dfbs, op, &spaces, 1e-4, 1.0, None, &maps)
+            .unwrap();
+    let mut skewed = rg.clone();
+    let last = ctx.size - 1;
+    let far = |i: usize, j: usize| i != j && (i + j) % ctx.size == last;
+    let elements = skewed
+        .pairs
+        .iter_mut()
+        .filter(|pb| far(pb.i, pb.j))
+        .flat_map(|pb| pb.j_blk.iter_mut());
+    let largest = elements.max_by(|x, y| x.abs().total_cmp(&y.abs())).unwrap();
+    assert!(largest.abs() > 1e-4, "vacuous: {largest:.1e}");
+    *largest *= 1.5;
+    let f_oo = &spaces.f_oo;
+    let solve = |rg: &Ragged| {
+        let b = solve_ragged_budgeted_with(rg, f_oo, 1e-11, 200, usize::MAX, 0.0);
+        assert!(b.solve.converged && b.solve.iterations > 3);
+        let e = hylleraas_energy(rg, f_oo, b.plan(), &b.solve.t).unwrap();
+        let unplanned = hylleraas_energy(rg, f_oo, None, &b.solve.t).unwrap();
+        assert!((e - unplanned).abs() < 1e-12);
+        (b.decision.path, b.solve.t, e)
+    };
+    for (rg, want) in [(&rg, MatvecPath::Halved), (&skewed, MatvecPath::Planned)] {
+        let (path, t, e) = solve(rg);
+        assert_eq!(path, want);
+        for spread in [true, false] {
+            let owner = |ij: usize| if spread { ij % ctx.size } else { 0 };
+            let (path, got, e_got) = solve(&shared(rg, ctx, owner));
+            assert_eq!(path, want, "rank {}", ctx.rank);
+            let off = got
+                .iter()
+                .zip(&t)
+                .map(|(x, y)| (x - y).iter().fold(0.0f64, |m, d| m.max(d.abs())));
+            let off = off.fold(0.0f64, f64::max);
+            eprintln!(
+                "[agree] rank {}/{} {} matvec, amplitudes off by {off:.1e}, energy by {:.1e}",
+                ctx.rank,
+                ctx.size,
+                path.as_str(),
+                (e_got - e).abs()
+            );
+            assert!(off < 1e-11, "rank {}: {off:.1e}", ctx.rank);
+            assert!((e_got - e).abs() < 1e-11);
+        }
+    }
 }

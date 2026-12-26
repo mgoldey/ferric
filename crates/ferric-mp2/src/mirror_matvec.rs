@@ -9,8 +9,12 @@
 //! uses `T_jiᵀ = T_ij`. One virtual product and one sum over `k` per ordered
 //! pair, instead of two of each.
 //!
-//! Nothing is assumed: [`MirrorPairs::of`] tests the system and
-//! [`MirrorPairs::holds`] a vector, exactly. A pair and its mirror add the same
+//! Nothing is assumed: [`MirrorPairs::of`] tests the system and the vectors a
+//! solve starts from. The vectors, the pairs and their masks must be symmetric to
+//! the last bit. The Fock blocks, products of rounded matrices, must be to 1e-12
+//! of their largest element: this product reads `F_vv` and `F_oo` where the
+//! general one also reads their transposes, so an asymmetry `D` moves `A T` by at
+//! most `2 (|D_vv| + |D_oo|) |T|` and the energy only in second order. A pair and its mirror add the same
 //! two numbers, so `A T` is mirror symmetric to the last bit, and with it the
 //! iterates of a CG that starts from a symmetric right-hand side.
 //!
@@ -62,14 +66,23 @@ fn mirrored(p: &PairBlock, q: &PairBlock) -> bool {
 }
 
 impl MirrorPairs {
-    /// `Some` when the operator on `rg` keeps mirror symmetry: every pair has its
-    /// mirror with the transposed mask, on the same rank under a share, and
-    /// `f_oo` and the virtual Fock blocks are symmetric to rounding (the general
-    /// product reads both halves of them, this one half).
+    /// `Some` when the operator on `rg` keeps mirror symmetry and each vector of
+    /// `given` has it to the last bit: every pair has its mirror with the
+    /// transposed mask, on the same rank under a share, and `f_oo` and the
+    /// virtual Fock blocks are symmetric to rounding.
     ///
-    /// The ranks of a share need not agree: each computes its own blocks, and
-    /// the two products are the same operator.
-    pub fn of(rg: &Ragged, f_oo: &Array2<f64>) -> Option<Self> {
+    /// Under a share the ranks vote, and all get the same answer: a rank that
+    /// halves reads `T_ki` of another rank's pair as `T_ikᵀ`, which only a
+    /// symmetric product on that rank keeps true. Every rank must call this, in
+    /// the same order, also one that owns no pair.
+    pub fn of(rg: &Ragged, f_oo: &Array2<f64>, given: &[&[Array2<f64>]]) -> Option<Self> {
+        let here = Self::of_system(rg, f_oo).filter(|m| given.iter().all(|x| m.holds_here(rg, x)));
+        let all = rg.on_all_ranks(here.is_some(), "mirror symmetry of a pair solve");
+        here.filter(|_| all)
+    }
+
+    /// The mirrors of `rg`, if this rank's blocks have the symmetry.
+    fn of_system(rg: &Ragged, f_oo: &Array2<f64>) -> Option<Self> {
         if !symmetric(f_oo) {
             return None;
         }
@@ -91,12 +104,29 @@ impl MirrorPairs {
     }
 
     /// Whether the vector `x` over `rg` is mirror symmetric: `x_ji = x_ijᵀ` bit
-    /// for bit, in the blocks this rank owns.
+    /// for bit, in the owned blocks of every rank (a vote, as in [`Self::of`]).
     pub fn holds(&self, rg: &Ragged, x: &[Array2<f64>]) -> bool {
+        rg.on_all_ranks(self.holds_here(rg, x), "mirror symmetry of a pair vector")
+    }
+
+    fn holds_here(&self, rg: &Ragged, x: &[Array2<f64>]) -> bool {
         (0..self.mirror.len()).into_par_iter().all(|p| {
             let q = self.mirror[p];
             q < p || !rg.owns(p) || is_transpose(&x[p], &x[q])
         })
+    }
+
+    /// [`Self::matvec_from`] over every pair.
+    pub fn matvec(
+        &self,
+        rg: &Ragged,
+        product: (&Array2<f64>, &[bool]),
+        t: &[Array2<f64>],
+        flops: &mut u64,
+    ) -> Vec<Array2<f64>> {
+        let mut out = vec![Array2::zeros((0, 0)); rg.pairs.len()];
+        self.matvec_from(rg, product, t, 0, &mut out, flops);
+        out
     }
 
     /// The blocks `first..first + out.len()` of `P A t` for a mirror-symmetric
@@ -211,12 +241,10 @@ pub(crate) fn matvec_of_any(
     t: &[Array2<f64>],
     flops: &mut u64,
 ) -> Vec<Array2<f64>> {
-    let Some((half, sparse)) = half.filter(|(m, _)| m.holds(rg, t)) else {
-        return matvec_indexed(rg, f_oo, t, flops);
-    };
-    let mut out = vec![Array2::zeros((0, 0)); rg.pairs.len()];
-    half.matvec_from(rg, (f_oo, sparse), t, 0, &mut out, flops);
-    out
+    match half.filter(|(m, _)| m.holds(rg, t)) {
+        Some((half, sparse)) => half.matvec(rg, (f_oo, sparse), t, flops),
+        None => matvec_indexed(rg, f_oo, t, flops),
+    }
 }
 
 /// Run `body` over `jobs` whose workers each hold `scratch` bytes: charged, and
@@ -388,7 +416,7 @@ mod tests {
     use crate::ragged::tests::coupled_system_of;
     use crate::ragged::{
         matvec_indexed_from, solve_ragged_into, solve_ragged_rhs, solve_ragged_stored_steered,
-        RaggedShare, SolvePlan,
+        HalvedPlan, MatvecPlan, RaggedShare, SolvePlan,
     };
     use ferric_core::parallel::ParallelContext;
     use ferric_tensors::store::Tier;
@@ -406,7 +434,7 @@ mod tests {
     }
 
     fn halved(rg: &Ragged, f_oo: &Array2<f64>, x: &[&[Array2<f64>]]) -> Option<MirrorPairs> {
-        MirrorPairs::of(rg, f_oo).filter(|m| x.iter().all(|x| m.holds(rg, x)))
+        MirrorPairs::of(rg, f_oo, x)
     }
 
     /// Operations of one halved product of `t`.
@@ -450,11 +478,11 @@ mod tests {
             .map(|pb| kept(pb) as f64 / pb.pat.len() as f64)
             .collect();
         rho.sort_by(f64::total_cmp);
-        let flags = SolvePlan::halved(&rg, m.clone(), rho[n / 2]);
+        let flags = HalvedPlan::new(&rg, m.clone(), rho[n / 2]);
         let sparse = flags.fvv_sparse();
-        let ns = flags.n_fvv_sparse();
+        let ns = sparse.iter().filter(|&&on| on).count();
         assert!(0 < ns && ns < n, "vacuous: {ns} of {n} blocks sparse");
-        for flags in [&[][..], &sparse] {
+        for flags in [&[][..], sparse] {
             let run = |width: usize| {
                 let (mut out, mut fl) = (blank(n), 0);
                 for first in (0..n).step_by(width) {
@@ -558,10 +586,10 @@ mod tests {
     #[test]
     fn a_product_after_the_solve_is_halved_for_symmetric_amplitudes_only() {
         let (rg, f_oo, mut t) = system();
-        let general = SolvePlan::with_fvv_threshold(&rg, &f_oo, 1.5);
+        let general = MatvecPlan::General(SolvePlan::with_fvv_threshold(&rg, &f_oo, 1.5));
         for rho in [0.0, 1.5] {
-            let m = MirrorPairs::of(&rg, &f_oo).unwrap();
-            let plan = SolvePlan::halved(&rg, m, rho);
+            let m = MirrorPairs::of(&rg, &f_oo, &[]).unwrap();
+            let plan = MatvecPlan::Halved(HalvedPlan::new(&rg, m, rho));
             let (mut half, mut all) = (0, 0);
             let got = plan.apply(&rg, &f_oo, &t, &mut half);
             let want = match rho > 1.0 {
@@ -573,7 +601,7 @@ mod tests {
             println!("Fvv threshold {rho}: {off:.1e}");
             assert!(off < 1e-14, "{off:.2e}");
         }
-        let m = MirrorPairs::of(&rg, &f_oo).unwrap();
+        let m = MirrorPairs::of(&rg, &f_oo, &[]).unwrap();
         let x = t[1].iter_mut().find(|x| **x != 0.0).unwrap();
         *x = f64::from_bits(x.to_bits() + 1);
         let want = matvec_indexed(&rg, &f_oo, &t, &mut 0);
@@ -581,6 +609,43 @@ mod tests {
             let got = matvec_of_any(&rg, &f_oo, half, &t, &mut 0);
             assert_eq!(bits(&got), bits(&want));
         }
+    }
+
+    /// The most the test of the Fock blocks lets through: antisymmetric parts of
+    /// 1e-12 of the largest element move the halved product by no more than
+    /// `2 (|D_vv| + |D_oo|) |T|`, and the energy at rounding level.
+    #[test]
+    fn an_admitted_fock_asymmetry_stays_within_its_bound() {
+        let (mut rg, mut f_oo, t) = system();
+        // an antisymmetric part whose two halves differ by 0.9e-12 of the largest
+        let skew = |f: &mut Array2<f64>| -> f64 {
+            let d = 0.45e-12 * f.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+            let sign = |r: usize, c: usize| (r < c) as i32 - (r > c) as i32;
+            f.indexed_iter_mut()
+                .for_each(|((r, c), x)| *x += d * f64::from(sign(r, c)));
+            2.0 * d * f.nrows() as f64 // |D| of f - f^T is below this
+        };
+        let mut bound = skew(&mut f_oo);
+        let mut worst_vv = 0.0f64;
+        for pb in &mut rg.pairs {
+            for f in [&mut pb.fvv_aa, &mut pb.fvv_bb] {
+                worst_vv = worst_vv.max(skew(Arc::make_mut(f)));
+            }
+        }
+        bound = 2.0 * (bound + worst_vv);
+        let m = MirrorPairs::of(&rg, &f_oo, &[&t]).expect("within the test");
+        let half = m.matvec(&rg, (&f_oo, &[]), &t, &mut 0);
+        let all = matvec_indexed(&rg, &f_oo, &t, &mut 0);
+        let diff: Vec<_> = half.iter().zip(&all).map(|(a, b)| a - b).collect();
+        let (off, size) = (rg.dot(&diff, &diff).sqrt(), rg.dot(&t, &t).sqrt());
+        let energy = rg.dot(&t, &diff);
+        println!(
+            "product {:.1e} of {:.1e}, energy {energy:.1e}",
+            off / size,
+            bound
+        );
+        assert!(1e-14 * size < off && off < bound * size, "{off:.1e}");
+        assert!(energy.abs() < 1e-3 * off * size, "{energy:.1e}");
     }
 
     /// A system the symmetry does not hold on: an unsymmetric `f_oo`, a pair

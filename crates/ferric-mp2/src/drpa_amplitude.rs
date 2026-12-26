@@ -764,7 +764,7 @@ fn riccati_masked_solve(
     // the ring-free solve, whose residual is a sum of symmetric terms. The ring
     // terms BT and TB + TBT are mirrors of one another made by different GEMMs,
     // so from the third iteration on T is symmetric to rounding only.
-    let half = MirrorPairs::of(rg, f_oo);
+    let half = MirrorPairs::of(rg, f_oo, &[]);
     let _half_charge = ferric_core::memory::pool::count_global(
         "dRPA mirror pairs",
         half.as_ref().map_or(0, MirrorPairs::bytes),
@@ -1182,7 +1182,7 @@ mod tests {
         let (rg, f_oo) = coupled_system_of(&[-1.4, -1.2, -1.0, -0.8, -0.6]);
         let zero: Vec<_> = rg.pairs.iter().map(|pb| &pb.j_blk * 0.0).collect();
         let (mut half, mut all) = (0, 0);
-        let m = MirrorPairs::of(&rg, &f_oo).unwrap();
+        let m = MirrorPairs::of(&rg, &f_oo, &[]).unwrap();
         matvec_of_any(&rg, &f_oo, Some((&m, &[])), &zero, &mut half);
         matvec_indexed(&rg, &f_oo, &zero, &mut all);
         assert!(10 * half < 7 * all, "{half} of {all} operations");
