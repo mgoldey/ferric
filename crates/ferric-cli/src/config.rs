@@ -2562,6 +2562,12 @@ pub struct Mp2Cfg {
     /// both formulations come from ONE run (one SCF, one Coulomb stage). The
     /// per-range block printed after the usual lines carries every ring.
     pub rings: Option<String>,
+    /// `rs-mp2-rpa`, formulation `"delta-lr"`: compute the long-range numbers
+    /// (its dRPA and the second order subtracted from it) in the shells of the
+    /// RI set that the long-range interaction needs, to this threshold
+    /// (between 0 and 1; a smaller value keeps more). The Coulomb and
+    /// short-range MP2 keep the full set. Omitted: the full set everywhere.
+    pub lr_aux_threshold: Option<f64>,
     /// Bonded (shorter-range) terfc cutoff **r0(1)** in **Å**, used ONLY by
     /// `method.kind = "scs-mp2-2terfc"`. Omitted: 0.75 Å for aug-cc-pVTZ (the
     /// SCS-MP2(2terfc, aTZ) fit, J. Phys. Chem. B 118, 6519 (2014)); any other
@@ -2838,6 +2844,31 @@ impl Mp2Cfg {
                 "[mp2] rings: unknown \"{other}\"; expected \"needed\" or \"all\""
             )),
         }
+    }
+
+    /// `[mp2] lr_aux_threshold`: read by `method.kind = "rs-mp2-rpa"` with
+    /// formulation `"delta-lr"` alone, and a usable threshold.
+    pub fn validate_lr_aux(&self, kind: &str) -> Result<(), String> {
+        let Some(threshold) = self.lr_aux_threshold else {
+            return Ok(());
+        };
+        if kind != "rs-mp2-rpa" {
+            return Err(format!(
+                "[mp2] lr_aux_threshold is read by method.kind = \"rs-mp2-rpa\" only; \
+                 kind = \"{kind}\" would silently ignore it"
+            ));
+        }
+        let single = [self.formulation_name().to_string()];
+        let forms = self.formulations.as_deref().unwrap_or(&single);
+        if forms.iter().any(|f| f != "delta-lr") {
+            return Err(
+                "[mp2] lr_aux_threshold belongs to formulation \"delta-lr\": \"coupled-rings\" \
+                 has no long-range ring to compute in a smaller set"
+                    .to_string(),
+            );
+        }
+        ferric_integrals::long_range_aux::check_threshold(threshold)
+            .map_err(|e| format!("[mp2] {e}"))
     }
 
     /// The parsed `[mp2] rings` (validated by [`Mp2Cfg::validate_rs_rings`]).
@@ -6028,6 +6059,13 @@ impl Config {
                  separate inputs, or remove [local] to scan exactly"
             ));
         }
+        if m.lr_aux_threshold.is_some() {
+            return Err(
+                "[mp2] lr_aux_threshold is not read under [local], whose masks fit every range in \
+                 the full set: remove one of the two"
+                    .to_string(),
+            );
+        }
         if let Some((_, key)) = terf_keys.iter().find(|(set, _)| *set) {
             return Err(format!(
                 "[local] with method.kind = \"rs-mp2-rpa\" supports the erf split only: \
@@ -6477,6 +6515,7 @@ impl Config {
         }
         self.mp2.validate_rs_scan_keys(kind)?;
         self.mp2.validate_rs_rings(kind)?;
+        self.mp2.validate_lr_aux(kind)?;
 
         if let Some(w) = self.mp2.terf_omega {
             if kind != "rs-mp2-rpa" || self.mp2.attenuator.as_deref() != Some("terf") {
@@ -8633,6 +8672,11 @@ mod compat_guard_tests {
             ),
             ("[mp2]\nr0 = 1.6\n", "eps = 1e-4\n", "r0"),
             ("[mp2]\nterf_omega = 0.4\n", "eps = 1e-4\n", "terf_omega"),
+            (
+                "[mp2]\nlr_aux_threshold = 1e-2\n",
+                "eps = 1e-4\n",
+                "lr_aux_threshold",
+            ),
             (
                 "[mp2]\nomega_scan = [0.3, 0.4]\n",
                 "eps = 1e-4\n",
@@ -16928,6 +16972,41 @@ mod cli_wired_keys_tests {
             &cfg("att-rimp2", "energy", 1, "[mp2]\nrings = \"all\"\n"),
             "rs-mp2-rpa\" only",
         );
+    }
+
+    #[test]
+    fn lr_aux_threshold_is_read_by_delta_lr_only_and_must_be_usable() {
+        let run = |kind: &str, body: &str| {
+            let body = format!("[mp2]\nlr_aux_threshold = {body}\n");
+            cfg(kind, "energy", 1, &body)
+        };
+        for body in [
+            "1e-2",
+            "1e-2\nformulation = \"delta-lr\"",
+            "1e-2\nformulations = [\"delta-lr\"]",
+            "1e-2\nattenuator = \"both\"\nomega_scan = [0.4]\nr0_sweep = [1.0]",
+        ] {
+            run("rs-mp2-rpa", body).validate_cli_wired_keys().unwrap();
+        }
+        for (kind, body, want) in [
+            ("drpa", "1e-2", "lr_aux_threshold"),
+            ("att-rimp2", "1e-2", "lr_aux_threshold"),
+            (
+                "rs-mp2-rpa",
+                "1e-2\nformulation = \"coupled-rings\"",
+                "belongs to formulation",
+            ),
+            (
+                "rs-mp2-rpa",
+                "1e-2\nformulations = [\"delta-lr\", \"coupled-rings\"]",
+                "belongs to formulation",
+            ),
+            ("rs-mp2-rpa", "0.0", "between 0 and 1"),
+            ("rs-mp2-rpa", "1.0", "between 0 and 1"),
+            ("rs-mp2-rpa", "nan", "between 0 and 1"),
+        ] {
+            refused(&run(kind, body), want);
+        }
     }
 
     /// The terfc att-rimp2 gradient runs closed and open shell: both

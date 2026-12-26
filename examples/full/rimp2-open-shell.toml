@@ -109,6 +109,7 @@ reference = "uhf"        # uhf | rohf
 # linlccd_variant: hh | drivers-only | full; not read here: linlccd only
 # linlccd_integrals: ri | exact; not read here: linlccd only
 # rings: needed | all; not read here: rs-mp2-rpa only
+# lr_aux_threshold: smaller fitting set of the long-range numbers; not read here: rs-mp2-rpa with formulation = "delta-lr" only
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: refused: this run does not read it
 # c_os: opposite-spin scale; not read here: scs-mp2, scs-mp2-2terfc and laplace-sos-mp2 only
 # c_ss: same-spin scale; not read here: scs-mp2 and scs-mp2-2terfc only

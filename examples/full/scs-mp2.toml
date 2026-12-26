@@ -109,6 +109,7 @@ c_ss = 0.3333333333333333  # same-spin scale
 # linlccd_variant: hh | drivers-only | full; not read here: linlccd only
 # linlccd_integrals: ri | exact; not read here: linlccd only
 # rings: needed | all; not read here: rs-mp2-rpa only
+# lr_aux_threshold: smaller fitting set of the long-range numbers; not read here: rs-mp2-rpa with formulation = "delta-lr" only
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: exact rimp2 energies only
 # reference: uhf | rohf; not read here: open-shell rimp2 energies only
 # n_quad: Laplace quadrature points: 3 | 5 | 7; not read here: laplace-mp2 and laplace-sos-mp2 only

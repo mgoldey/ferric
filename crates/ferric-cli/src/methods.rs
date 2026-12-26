@@ -610,6 +610,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
                     "omega_scan",
                     "formulations",
                     "rings",
+                    "lr_aux_threshold",
                 ],
             ]),
             rpa: KeySet::By(key_table::rs_mp2_rpa_ring_keys),

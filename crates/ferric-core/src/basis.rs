@@ -14,6 +14,8 @@ use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
 
 pub mod acd;
+mod pivoted;
+pub mod shell_choice;
 
 /// A single contracted Gaussian shell.
 ///

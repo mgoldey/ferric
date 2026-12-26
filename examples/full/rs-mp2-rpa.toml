@@ -109,6 +109,7 @@ formulation = "delta-lr"  # delta-lr | coupled-rings
 attenuator = "erf"        # erf | terf
 # linlccd_variant: hh | drivers-only | full; not read here: linlccd only
 # linlccd_integrals: ri | exact; not read here: linlccd only
+# lr_aux_threshold = 1e-2  # smaller fitting set of the long-range numbers; unset: the full set
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: exact rimp2 energies only
 # reference: uhf | rohf; not read here: open-shell rimp2 energies only
 # c_os: opposite-spin scale; not read here: scs-mp2, scs-mp2-2terfc and laplace-sos-mp2 only

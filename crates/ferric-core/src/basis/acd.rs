@@ -24,6 +24,7 @@
 //! summed residual (an upper bound of each component's), not the largest
 //! single component.
 
+use super::pivoted::{first_largest, Residual, DEPENDENT};
 use super::{canonical_name, num_functions, renormalize_contraction, BasisSet, Shell};
 use crate::FerricError;
 use std::collections::HashMap;
@@ -41,14 +42,6 @@ pub const THRESHOLD_RANGE: (f64, f64) = (1e-10, 1e-2);
 /// acCD refits a picked product in fewer primitives, to this fraction of the
 /// threshold.
 const REFIT_FRACTION: f64 = 0.2;
-
-/// Pivots within this relative distance of the largest are ties; the first
-/// product wins, so rounding does not choose.
-const TIE: f64 = 1e-10;
-
-/// A residual below this fraction of its starting value is rounding: the
-/// function is already in the space.
-const DEPENDENT: f64 = 1e-13;
 
 /// Which generated set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -404,64 +397,20 @@ impl RadialCoulomb {
     }
 }
 
-/// The first index whose value is the largest up to [`TIE`], and that value.
-fn first_largest(values: impl Iterator<Item = f64> + Clone) -> Option<(usize, f64)> {
-    let max = values.clone().fold(0.0, f64::max);
-    values
-        .enumerate()
-        .find(|&(_, v)| max > 0.0 && v >= max * (1.0 - TIE))
-}
-
-/// One angular channel of the decomposition of the products.
-struct Channel {
-    big_l: i32,
-    initial: Vec<f64>,
-    residual: Vec<f64>,
-    vectors: Vec<Vec<f64>>,
-}
-
-impl Channel {
-    /// Take product `k` into the space of this channel.
-    fn eliminate(&mut self, products: &Products, k: usize) {
-        if self.residual[k] <= DEPENDENT * self.initial[k] {
-            return;
-        }
-        let mut v = products.column(k, self.big_l);
-        for u in &self.vectors {
-            let f = u[k];
-            v.iter_mut().zip(u).for_each(|(x, y)| *x -= f * y);
-        }
-        let scale = 1.0 / self.residual[k].sqrt();
-        for (x, d) in v.iter_mut().zip(&mut self.residual) {
-            *x *= scale;
-            *d = (*d - *x * *x).max(0.0);
-        }
-        self.vectors.push(v);
-    }
-}
-
 /// The products kept at `threshold`, in pivot order.
 fn select(products: &Products, threshold: f64) -> Vec<usize> {
-    let mut channels: Vec<Channel> = (0i32..)
+    // One decomposition per angular channel.
+    let mut channels: Vec<Residual> = (0i32..)
         .take(products.exponents.len())
         .map(|big_l| {
-            let initial: Vec<f64> = products
-                .list
-                .iter()
-                .map(|q| {
-                    if q.channels().any(|c| c == big_l) {
-                        products.self_energy(q, big_l)
-                    } else {
-                        0.0
-                    }
-                })
-                .collect();
-            Channel {
-                big_l,
-                residual: initial.clone(),
-                initial,
-                vectors: Vec::new(),
-            }
+            let self_energies = products.list.iter().map(|q| {
+                if q.channels().any(|c| c == big_l) {
+                    products.self_energy(q, big_l)
+                } else {
+                    0.0
+                }
+            });
+            Residual::new(self_energies.collect())
         })
         .collect();
     let mut kept: Vec<usize> = Vec::new();
@@ -476,14 +425,14 @@ fn select(products: &Products, threshold: f64) -> Vec<usize> {
                 }
                 q.weights
                     .iter()
-                    .map(|&(c, w)| w * channels[c as usize].residual[k])
+                    .map(|&(c, w)| w * channels[c as usize].diagonal[k])
                     .sum()
             })
             .collect();
         match first_largest(summed.iter().copied()) {
             Some((k, largest)) if largest > threshold => {
                 for c in products.list[k].channels() {
-                    channels[c as usize].eliminate(products, k);
+                    channels[c as usize].eliminate(k, || products.column(k, c));
                 }
                 kept.push(k);
             }

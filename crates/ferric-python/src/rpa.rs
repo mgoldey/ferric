@@ -109,6 +109,7 @@ pub(crate) struct PyRsMp2RpaResult {
     /// The SCF's JK-fitting basis (`None` for "exact").
     #[pyo3(get)]
     pub(crate) jk_auxbasis: Option<String>,
+    pub(crate) lr_aux: Option<ferric_rpa::LrAuxStats>,
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
 }
 
@@ -120,6 +121,23 @@ impl PyRsMp2RpaResult {
     #[getter]
     fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
+    }
+    /// None in the full fitting set. With `lr_aux_threshold`: a dict with
+    /// `lr_aux_threshold`, `functions` (kept for the long-range numbers) and
+    /// `functions_full`.
+    #[getter]
+    fn long_range_ri<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, pyo3::types::PyDict>>> {
+        let Some(s) = &self.lr_aux else {
+            return Ok(None);
+        };
+        let d = pyo3::types::PyDict::new(py);
+        d.set_item("lr_aux_threshold", s.threshold)?;
+        d.set_item("functions", s.functions)?;
+        d.set_item("functions_full", s.functions_full)?;
+        Ok(Some(d))
     }
     fn __repr__(&self) -> String {
         format!(
@@ -248,6 +266,9 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
     Ok(())
 }
 
+/// `lr_aux_threshold`: the long-range numbers of formulation "delta-lr" in the part of
+/// the fitting set the long-range interaction needs (`BasisSet.long_range_aux`).
+///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
@@ -258,7 +279,7 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None, omega_ang=None, omega_bohr=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None, omega_ang=None, omega_bohr=None, lr_aux_threshold=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rs_mp2_rpa(
     py: Python<'_>,
@@ -289,6 +310,7 @@ pub(crate) fn run_rs_mp2_rpa(
     n_quad: Option<usize>,
     omega_ang: Option<&Bound<'_, PyAny>>,
     omega_bohr: Option<&Bound<'_, PyAny>>,
+    lr_aux_threshold: Option<f64>,
 ) -> PyResult<Py<PyAny>> {
     let mut omitted_aux = None;
     let auxbasis = crate::system::correlation_aux_set(
@@ -301,6 +323,7 @@ pub(crate) fn run_rs_mp2_rpa(
     if n_quad == Some(0) {
         return Err(crate::errors::input_err("n_quad must be at least 1"));
     }
+    check_lr_aux_threshold(lr_aux_threshold)?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     let rings = match rings.unwrap_or("needed") {
         "needed" => ferric_rpa::RingSelection::Needed,
@@ -413,20 +436,12 @@ pub(crate) fn run_rs_mp2_rpa(
         ));
     }
     let is_scan = forms_seq || omega_seq || terf_seq || r0_seq || both;
-    for (name, v) in [
+    check_axes([
         ("omega", &omegas),
         ("terf_omega", &terf_omegas),
         ("r0", &r0s),
-    ] {
-        if let Some(w) = v
-            .as_ref()
-            .and_then(|v| v.iter().find(|w| !(w.is_finite() && **w > 0.0)))
-        {
-            return Err(crate::errors::input_err(format!(
-                "{name} must be finite and > 0 (got {w})"
-            )));
-        }
-    }
+    ])?;
+    refuse_small_set_of_rings(lr_aux_threshold, &forms)?;
     if forms
         .iter()
         .enumerate()
@@ -452,6 +467,7 @@ pub(crate) fn run_rs_mp2_rpa(
         frozen_core: frozen_core.unwrap_or(0),
         formulation: forms[0],
         rings,
+        lr_aux_threshold,
         ..Default::default()
     };
     cfg.drpa.memory_budget_bytes = budget_bytes_from_gb(memory_budget_gb);
@@ -531,8 +547,10 @@ pub(crate) fn run_rs_mp2_rpa(
     );
     let mut out = Vec::with_capacity(points.len());
     for (c, r) in points {
-        let certificate_data =
-            ferric_rpa::certificate::rs_mp2_rpa_certificate(&base_cert, &auxbasis.inner.name, &c);
+        let certificate_data = ferric_rpa::certificate::with_rs_mp2_rpa_result(
+            ferric_rpa::certificate::rs_mp2_rpa_certificate(&base_cert, &auxbasis.inner.name, &c),
+            &r,
+        );
         out.push(PyRsMp2RpaResult {
             total_energy: r.total_energy,
             reference: crate::mp2::reference_name(&rhf),
@@ -553,6 +571,7 @@ pub(crate) fn run_rs_mp2_rpa(
             scf_jk: jk.mode.as_str().to_string(),
             jk_label: jk.label(cfg_rhf.k_builder),
             jk_auxbasis: jk.aux.as_ref().map(|a| a.label().to_string()),
+            lr_aux: r.lr_aux,
             certificate_data,
         });
     }
@@ -568,6 +587,43 @@ pub(crate) fn run_rs_mp2_rpa(
         let r = out.pop().expect("one result");
         Ok(Py::new(py, r)?.into_any())
     }
+}
+
+/// Every given value of a split's parameters is finite and positive.
+fn check_axes(axes: [(&str, &Option<Vec<f64>>); 3]) -> PyResult<()> {
+    for (name, values) in axes {
+        let bad = |w: &&f64| !(w.is_finite() && **w > 0.0);
+        if let Some(w) = values.iter().flatten().find(bad) {
+            return Err(crate::errors::input_err(format!(
+                "{name} must be finite and > 0 (got {w})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A given `lr_aux_threshold` must be usable.
+fn check_lr_aux_threshold(threshold: Option<f64>) -> PyResult<()> {
+    threshold.map_or(Ok(()), |t| {
+        ferric_integrals::long_range_aux::check_threshold(t)
+            .map_err(|e| crate::errors::input_err(e.to_string()))
+    })
+}
+
+/// `lr_aux_threshold` serves formulation "delta-lr" only.
+fn refuse_small_set_of_rings(
+    threshold: Option<f64>,
+    forms: &[ferric_rpa::RsMp2RpaFormulation],
+) -> PyResult<()> {
+    let other =
+        |f: &ferric_rpa::RsMp2RpaFormulation| *f != ferric_rpa::RsMp2RpaFormulation::DeltaLr;
+    if threshold.is_some() && forms.iter().any(other) {
+        return Err(crate::errors::input_err(
+            "lr_aux_threshold belongs to formulation \"delta-lr\": \"coupled-rings\" has no \
+             long-range ring to compute in a smaller set",
+        ));
+    }
+    Ok(())
 }
 
 /// A scalar-or-sequence keyword: `(values, was_sequence)`; `None` is absent.

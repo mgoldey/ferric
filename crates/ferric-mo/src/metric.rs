@@ -4,7 +4,7 @@
 use ferric_core::FerricError;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ndarray::Array2;
-use ndarray_linalg::{Cholesky, Eigh, UPLO};
+use ndarray_linalg::{Cholesky, Eigh, EighInto, UPLO};
 
 /// Fit coefficients `C = V⁻¹ R` for a 2-center metric `V` and a block of
 /// right-hand sides `R` (naux × ncol). Shared by both robust-attenuated-metric
@@ -75,6 +75,43 @@ pub fn cholesky_whiten(v: &Array2<f64>, h: Array2<f64>) -> Result<Array2<f64>, F
     })
 }
 
+/// The eigenvalue below which a mode of a metric is linearly dependent.
+const LINDEP_THRESH: f64 = 1e-10;
+
+/// The share of a mode of eigenvalue `lambda` that [`faded_inverse_sqrt`]
+/// keeps: 0 up to [`LINDEP_THRESH`], 1 from ten times that, and between them
+/// the quintic `t^3 (10 - 15 t + 6 t^2)` of `t = log10(lambda / threshold)`,
+/// whose first two derivatives vanish at both ends.
+fn kept_share(lambda: f64) -> f64 {
+    if lambda <= LINDEP_THRESH {
+        return 0.0;
+    }
+    let t = (lambda / LINDEP_THRESH).log10().min(1.0);
+    t * t * t * (10.0 + t * (-15.0 + 6.0 * t))
+}
+
+/// An inverse square root `F` of a positive definite metric without a cut in
+/// its eigenvalues: `F = diag(s(λ) λ^{-1/2}) Uᵀ`, `V = U diag(λ) Uᵀ`, `s` the
+/// share of a mode that is kept, which falls smoothly from 1 to 0 as `λ` falls
+/// from 1e-9 to 1e-10. A mode with less is a zero row.
+///
+/// `Fᵀ F` is a smooth function of `V`, so an energy fitted with it has no step
+/// where an eigenvalue passes a threshold, which it has with
+/// [`eigh_inverse_sqrt`]. `F` is not symmetric. It is built in the memory of
+/// `v`.
+pub fn faded_inverse_sqrt(v: Array2<f64>) -> Result<Array2<f64>, FerricError> {
+    let (evals, mut evecs) = with_blas_threads(opt_in_blas_threads(), || v.eigh_into(UPLO::Upper))
+        .map_err(|e| FerricError::Lapack(format!("eigh on (P|Q): {e}")))?;
+    for (mut mode, &l) in evecs.columns_mut().into_iter().zip(&evals) {
+        let scale = match kept_share(l) {
+            0.0 => 0.0,
+            share => share / l.sqrt(),
+        };
+        mode *= scale;
+    }
+    Ok(evecs.reversed_axes())
+}
+
 /// Compute a SYMMETRIC V^{-1/2} via regularized eigendecomposition with canonical
 /// orthogonalization (drop modes with λ < `LINDEP_THRESH`).
 ///
@@ -102,7 +139,6 @@ pub fn eigh_inverse_sqrt(v: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
     // above.
     let (evals, evecs) = with_blas_threads(opt_in_blas_threads(), || v.eigh(UPLO::Upper))
         .map_err(|e| FerricError::Lapack(format!("eigh on (P|Q): {e}")))?;
-    const LINDEP_THRESH: f64 = 1e-10;
     // The RI metric of a positive definite kernel (Coulomb, erf, erfc, terfc,
     // Yukawa) is a Gram matrix and positive semidefinite. erf, smooth and long
     // range, has a near-null tail in a Coulomb-optimized aux basis, and its
@@ -191,6 +227,47 @@ pub fn metric_inverse_sqrt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A metric whose smallest eigenvalue is `l`, the others 1 and 2, with
+    /// eigenvectors off the axes.
+    fn with_smallest(l: f64) -> (Array2<f64>, Array2<f64>) {
+        let (c, s) = (0.8, 0.6);
+        let u = ndarray::array![[c, -s, 0.0], [s * c, c * c, -s], [s * s, c * s, c]];
+        let d = Array2::from_diag(&ndarray::array![l, 1.0, 2.0]);
+        (u.dot(&d).dot(&u.t()), u)
+    }
+
+    /// The fitted integral `b² s²/λ` of a density along the small mode with
+    /// `b = λ`, relative to its value without a cut: one value per eigenvalue.
+    fn fitted_share(l: f64, f: &Array2<f64>, u: &Array2<f64>) -> f64 {
+        let g = f.dot(&u.column(0));
+        g.dot(&g) * l
+    }
+
+    /// Across both ends of the fade nothing jumps, where the hard cut goes from
+    /// 0 to 1 at once; above it the factor is an inverse square root.
+    #[test]
+    fn a_faded_metric_has_no_step_at_a_small_eigenvalue() {
+        let faded = |l: f64| {
+            let (v, u) = with_smallest(l);
+            fitted_share(l, &faded_inverse_sqrt(v).unwrap(), &u)
+        };
+        let cut = |l: f64| {
+            let (v, u) = with_smallest(l);
+            fitted_share(l, &eigh_inverse_sqrt(&v).unwrap(), &u)
+        };
+        assert!(faded(0.5e-10) < 1e-30);
+        assert!((faded(1e-8) - 1.0).abs() < 1e-6);
+        assert!((cut(1.01e-10) - cut(0.99e-10)).abs() > 0.99);
+        // 1% apart in the eigenvalue: at most 1% of a decade (0.0043) times the
+        // steepest slope of the share (15/8), squared.
+        let path: Vec<f64> = (0..300).map(|k| 0.8e-10 * 1.01f64.powi(k)).collect();
+        let shares: Vec<f64> = path.iter().map(|&l| faded(l)).collect();
+        assert!(shares[0] < 1e-30 && (shares[299] - 1.0).abs() < 1e-5);
+        for w in shares.windows(2) {
+            assert!((w[1] - w[0]).abs() < 2.0 * 0.0044 * 1.875, "{w:?}");
+        }
+    }
     use ferric_core::basis;
     use ferric_core::mol::Molecule;
     use ferric_integrals::basis_bridge::PreparedBasis;

@@ -27,4 +27,5 @@ The derivations, proofs and measurements for `ferric-core` are in the ferric boo
 | Response matrices, TDA and the Casida equations | `response` | [`book/src/19-tddft/01-response.md`](../../book/src/19-tddft/01-response.md) | — | — |
 | Point charges, smeared charges and uniform fields | `external-potentials` | [`book/src/23-embedding/01-external-potentials.md`](../../book/src/23-embedding/01-external-potentials.md) | `scripts/external_potential_sympy.py` | `ext.smeared.classical` |
 | Many-body dispersion | `mbd` | [`book/src/25-dispersion/03-mbd.md`](../../book/src/25-dispersion/03-mbd.md) | — | — |
+| A smaller fitting set for the long range | `small-set` | [`book/src/26-rs-mp2-rpa/09-small-set.md`](../../book/src/26-rs-mp2-rpa/09-small-set.md) | `scripts/rs_mp2_rpa_small_set_sympy.py` | `rsrpa.small-set.choice`, `rsrpa.small-set.damping` |
 | Notation and conventions | `notation` | [`book/src/00-notation.md`](../../book/src/00-notation.md) | — | — |

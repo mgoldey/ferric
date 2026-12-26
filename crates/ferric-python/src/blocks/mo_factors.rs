@@ -15,7 +15,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
-use ferric_mo::metric_factor::MetricFactor;
+use ferric_mo::metric_factor::{CrossDressing, MetricFactor};
 use ferric_mo::mo_factors::{self as mf, MoPair};
 use ferric_mo::mo_rows::MO_STREAM_CHUNK;
 use ferric_mo::panel_contract::{self as pc, AoRows};
@@ -127,9 +127,12 @@ pub(super) struct PyMetricFactor {
 impl PyMetricFactor {
     /// Build `(P|op|Q)` in `aux` (both metrics for terf) and factor it as
     /// the operator requires. `operator` as `eri3`, plus `"terfc"` /
-    /// `"terf"` with `r0` (Bohr) and optional `omega`.
+    /// `"terf"` with `r0` (Bohr) and optional `omega`. `fade`: from the
+    /// eigenvalues, with modes fading out from 1e-9 to 1e-10 in place of any
+    /// cut, so that the fit has no step along a path of geometries; one row
+    /// per mode (`ferric_mo::metric::faded_inverse_sqrt`; not for terf).
     #[staticmethod]
-    #[pyo3(signature = (ints, aux, operator="coulomb", omega=None, r0=None))]
+    #[pyo3(signature = (ints, aux, operator="coulomb", omega=None, r0=None, fade=false))]
     fn for_operator(
         py: Python<'_>,
         ints: &Bound<'_, PyAoIntegrals>,
@@ -137,12 +140,13 @@ impl PyMetricFactor {
         operator: &str,
         omega: Option<f64>,
         r0: Option<f64>,
+        fade: bool,
     ) -> PyResult<Self> {
         let this = ints.get();
         let op = parse_op(operator, omega, r0)?;
         let dfbs = this.aux_prep(aux)?;
         let inner = py
-            .detach(|| MetricFactor::for_operator(op, &dfbs))
+            .detach(|| MetricFactor::for_operator_or_faded(op, &dfbs, fade))
             .map_err(make_err)?;
         this.log
             .note(this.op_use("metric_factor", operator, omega, Some(aux)));
@@ -163,6 +167,37 @@ impl PyMetricFactor {
         Ok(Self {
             inner: MetricFactor::of_metric(op, &v).map_err(make_err)?,
         })
+    }
+    /// The kernel `operator` acting between densities fitted in the metric of
+    /// `erf(omega r)/r`, in `aux` (`ferric_mo::metric_factor::CrossDressing`):
+    /// `(F+, F-)` for which `B+^T B+ - B-^T B-`, `B = F (Q|erf|pq)`, are the
+    /// fitted integrals. `F-` is one zero row for a kernel with no negative
+    /// part. For terf in a `BasisSet.long_range_aux` set.
+    #[staticmethod]
+    #[pyo3(signature = (ints, aux, operator="terf", omega=None, r0=None))]
+    #[allow(clippy::type_complexity)]
+    fn through_erf<'py>(
+        py: Python<'py>,
+        ints: &Bound<'py, PyAoIntegrals>,
+        aux: &PyBasisSet,
+        operator: &str,
+        omega: Option<f64>,
+        r0: Option<f64>,
+    ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
+        let this = ints.get();
+        let op = parse_op(operator, omega, r0)?;
+        let fit = ferric_integrals::long_range_aux::fit_operator(op).map_err(make_err)?;
+        let dfbs = this.aux_prep(aux)?;
+        let d = py
+            .detach(|| CrossDressing::new(op, fit, &dfbs))
+            .map_err(make_err)?;
+        this.log
+            .note(this.op_use("metric_factor", operator, omega, Some(aux)));
+        let (pos, neg) = d.split();
+        Ok((
+            PyArray2::from_array(py, &pos),
+            PyArray2::from_array(py, &neg),
+        ))
     }
     /// `"cholesky"`, `"eigh"` or `"signed"`.
     #[getter]
