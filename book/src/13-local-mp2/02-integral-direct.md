@@ -884,7 +884,7 @@ with diffuse functions is not measured.
 | Option | Trivial limit | CLI default | Effect |
 |---|---|---|---|
 | `aux_radius` | at least $10^5$ Bohr (global fit) | 10.0 Bohr | auxiliary fit domain |
-| `virt_radius` | all virtuals | 20.0 Bohr | virtual domain on dipole centroids |
+| `virt_radius` | all virtuals | 20.0 Bohr | virtual domain on dipole centroids: gone from this distance, whole up to 0.9 of it (section @sec:lmp2-smooth-cutoff-maps) |
 | `ao_tail` | 0.0 keeps every shell | 1e-4 | the part of an orbital on an atom is gone below this norm of its coefficients and whole from 3 times it |
 | `schwarz_skip` | 0.0 evaluates every triple (bit-identical to a run without the cut) | 1e-5 | Cauchy–Schwarz cut on batch triples, $\sqrt{\max(P\vert P)}\,Q(\mu\nu)\,w(\mu\nu) <$ the threshold, with both factors from the run's operator and $w$ the orbital-coefficient weight above |
 | `gate_cal` | none (gate off) | none | the pair gate of equation @eq:amplitude-lmp2-4 |

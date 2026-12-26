@@ -683,3 +683,24 @@ fn the_shell_triple_skip_does_not_step() {
     };
     map_does_not_step("schwarz_skip", &maps);
 }
+
+/// The virtual radius, at one inside this small system: at the default the
+/// dimer has no virtual so far out. Without an amplitude threshold too.
+#[test]
+fn the_virtual_radius_does_not_step() {
+    let maps = DirectConfig {
+        virt_radius_bohr: Some(6.0),
+        ..open_maps()
+    };
+    map_does_not_step("virt_radius", &maps);
+    let along = |smooth_maps: bool| -> Vec<f64> {
+        let maps = DirectConfig {
+            smooth_maps,
+            ..maps.clone()
+        };
+        let cfg = mp2_config(0.0, SWITCH_RATIO_DEFAULT);
+        let e = |p: &Point| p.direct_with(&cfg, &maps);
+        scan().iter().map(e).collect()
+    };
+    assert_smooth("virt_radius at eps = 0", &along(true), &along(false), FLOOR);
+}

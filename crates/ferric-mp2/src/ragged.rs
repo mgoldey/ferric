@@ -1524,7 +1524,27 @@ pub fn pair_blocks_screened(
     occupied: Option<Array2<f64>>,
 ) -> Vec<PairBlock> {
     let _ = nv_full;
-    let cut = eps.into();
+    let fock = (f_vv, fo, fv);
+    let cut = (eps.into(), near);
+    pair_blocks_in_reach((i, j), g, cand, fock, cut, fock_screen, occupied, &[])
+}
+
+/// [`pair_blocks_screened`] with the weight of an element multiplied by
+/// `reach[r] · reach[c]`, one factor in `[0, 1]` per candidate virtual (empty:
+/// all 1). It works at ε = 0 and under any [`Cutoff`]; elements the product
+/// switches carry a level shift.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pair_blocks_in_reach(
+    (i, j): (usize, usize),
+    g: &Array2<f64>,
+    cand: &[usize],
+    fock: (&Array2<f64>, &[f64], &[f64]),
+    (cut, near): (Cutoff, &NearLevels),
+    fock_screen: Option<f64>,
+    occupied: Option<Array2<f64>>,
+    reach: &[f64],
+) -> Vec<PairBlock> {
+    let (f_vv, fo, fv) = fock;
     let e_occ = (fo[i], fo[j]);
     let mut dressed = Vec::with_capacity(2);
     if let Some(kappa) = fock_screen.filter(|_| cut.eps > 0.0) {
@@ -1533,7 +1553,7 @@ pub fn pair_blocks_screened(
     if let (Some(n), Some(kappa)) = (occupied, occupied_kappa(cut, fock_screen)) {
         dressed.push(occupied_gate(n, cand, e_occ, fv, kappa));
     }
-    pair_blocks_gated((i, j), g, g, &dressed, cand, (fo, fv), (cut, near))
+    gated_blocks((i, j), (g, g), &dressed, cand, (fo, fv), (cut, near), reach)
 }
 
 /// κ of the occupied gate ([`occupied_gate`]): the Fock screen's under a smooth
@@ -1576,19 +1596,50 @@ pub fn pair_blocks_gated(
     gate: &Array2<f64>,
     dressed: &[Array2<f64>],
     cand: &[usize],
+    e: (&[f64], &[f64]),
+    cut: (Cutoff, &NearLevels),
+) -> Vec<PairBlock> {
+    gated_blocks((i, j), (g, gate), dressed, cand, e, cut, &[])
+}
+
+/// [`pair_blocks_gated`] with the factors of [`pair_blocks_in_reach`].
+fn gated_blocks(
+    (i, j): (usize, usize),
+    (g, gate): (&Array2<f64>, &Array2<f64>),
+    dressed: &[Array2<f64>],
+    cand: &[usize],
     (fo, fv): (&[f64], &[f64]),
     (cut, near): (Cutoff, &NearLevels),
+    reach: &[f64],
 ) -> Vec<PairBlock> {
     let sharp = |gate: Option<&Array2<f64>>, eps: f64| {
         pair_blocks_with_gate(i, j, g, gate, cand, fv.len(), fo, fv, eps)
     };
-    if !cut.is_smooth() {
+    let any = || {
         let any = dressed.iter().fold(None, |m: Option<Array2<f64>>, d| {
             Some(larger(m.as_ref().unwrap_or(gate), d))
         });
-        return sharp(Some(any.as_ref().unwrap_or(gate)), cut.eps);
+        any.unwrap_or_else(|| gate.clone())
+    };
+    let whole = reach.iter().all(|&h| h == 1.0);
+    if !cut.is_smooth() && whole {
+        return sharp(Some(&any()), cut.eps);
     }
-    let w = smooth_weights(gate, dressed, cand, (cut, near));
+    let mut w = match (cut.is_smooth(), cut.eps > 0.0) {
+        (true, _) => smooth_weights(gate, dressed, cand, (cut, near)),
+        (false, true) => {
+            let any = any();
+            let kept = |x: f64, y: f64| f64::from(x.abs().max(y.abs()) > cut.eps);
+            Array2::from_shape_fn(any.dim(), |(r, c)| kept(any[(r, c)], any[(c, r)]))
+        }
+        (false, false) => Array2::ones(gate.dim()),
+    };
+    if !whole {
+        assert_eq!(reach.len(), cand.len(), "one factor per candidate");
+        for ((r, c), w) in w.indexed_iter_mut() {
+            *w *= reach[r] * reach[c];
+        }
+    }
     let mut blocks = sharp(Some(&w), WEIGHT_FLOOR);
     let Some(pb) = blocks.first() else {
         return blocks;

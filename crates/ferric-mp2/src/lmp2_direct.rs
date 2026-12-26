@@ -71,7 +71,7 @@ use crate::lmp2_amplitude::{
     AmplitudeLmp2Config, AmplitudeLmp2Result, LocalizedSpaces, StageTimings, VvHv,
 };
 pub use crate::lmp2_pair_skip::PairSkip;
-use crate::ragged::{occupied_kappa, pair_blocks_screened, PairBlock, Ragged};
+use crate::ragged::{occupied_kappa, pair_blocks_in_reach, PairBlock, Ragged};
 use crate::rimp2::{ri_mp2, RiMp2Config};
 
 mod factor_reuse;
@@ -80,8 +80,8 @@ mod strip_owner;
 mod strip_passes;
 
 use factor_reuse::{run_stage5, stage5_forest, GroupForest, Stage5Plan};
-use smooth_maps::{smooth_triple_factors, without_tails};
-pub use smooth_maps::{AO_TAIL_SWITCH, SCHWARZ_SKIP_SWITCH};
+use smooth_maps::{n_shifts, pair_reach, smooth_triple_factors, without_tails};
+pub use smooth_maps::{AO_TAIL_SWITCH, SCHWARZ_SKIP_SWITCH, VIRT_RADIUS_SWITCH};
 #[doc(hidden)]
 pub use strip_owner::override_strip_exchange_budget;
 
@@ -164,7 +164,9 @@ pub struct DirectConfig {
     pub aux_radius_bohr: f64,
     /// Virtual domain radius (Bohr) on dipole centroids: pair (i,j)'s
     /// candidate virtuals are those within this radius of either occupied
-    /// centroid. `None` = all virtuals (trivial limit).
+    /// centroid. With [`Self::smooth_maps`] an element fades out as one of its
+    /// virtuals goes from [`VIRT_RADIUS_SWITCH`] times this to this distance, at
+    /// ε = 0 too. `None` = all virtuals (trivial limit).
     pub virt_radius_bohr: Option<f64>,
     /// AO-support threshold: an orbital has no part on an atom where the norm
     /// of its coefficients is below this, and the whole part from
@@ -692,11 +694,11 @@ impl DirectMemoryEstimate {
 
 /// Bytes the [`PairBlock`] of one pair `i ≤ j`, of shape `n × n` over `nv`
 /// virtuals, holds: its [`PairBlock::heap_bytes`] at exact capacities plus its
-/// slot in `Ragged::pairs`. Under a smooth cutoff with a level shift on every
-/// element.
-fn pair_bytes(n: usize, nv: usize, smooth: bool) -> usize {
+/// slot in `Ragged::pairs`, with `n_shift` listed level shifts
+/// ([`smooth_maps::n_shifts`]).
+fn pair_bytes(n: usize, nv: usize, n_shift: usize) -> usize {
     let (us, f) = (std::mem::size_of::<usize>(), std::mem::size_of::<f64>());
-    let shift = if smooth { f * n * (n + 1) } else { 0 };
+    let shift = std::mem::size_of::<(u32, f64)>() * n_shift;
     std::mem::size_of::<PairBlock>() + us * 2 * (n + nv) + n * n + f * (n * n + 2 * n) + shift
 }
 
@@ -847,7 +849,8 @@ fn preflight_memory(
             if n == 0 {
                 continue;
             }
-            pair_block_bytes += pair_bytes(n, nv, cut.is_smooth());
+            let n_shift = n_shifts(cut, n, &pair_reach(maps.reach.as_ref(), (i, j), &dom));
+            pair_block_bytes += pair_bytes(n, nv, n_shift);
             pcg_vector_bytes += amp_block_bytes(n, n);
             fock_copy = fock_copy.max(if n < nv { 8 * n * n } else { 0 });
             for k in if i == j { vec![i] } else { vec![i, j] } {
@@ -1738,6 +1741,8 @@ struct PairFitCtx<'a> {
     /// The hard virtuals that share their cutoff. A partner outside the pair's
     /// domain counts as zero.
     near: &'a crate::near_levels::NearLevels,
+    /// [`DirectConfig::virt_reach`].
+    reach: Option<&'a Array2<f64>>,
     scale: f64,
     /// The optional Fock-propagated gate (`AmplitudeLmp2Config::fock_screen`).
     fock_screen: Option<f64>,
@@ -1933,19 +1938,15 @@ fn mask_pair(
             x.mapv_inplace(|x| ctx.scale * x);
         }
     }
-    pair_blocks_screened(
-        i,
-        j,
+    pair_blocks_in_reach(
+        (i, j),
         &g,
         cij,
-        ctx.nv,
-        ctx.f_vv,
-        ctx.fo,
-        ctx.fv,
-        ctx.cut,
+        (ctx.f_vv, ctx.fo, ctx.fv),
+        (ctx.cut, ctx.near),
         ctx.fock_screen,
-        ctx.near,
         occupied,
+        &pair_reach(ctx.reach, (i, j), cij),
     )
 }
 
@@ -4069,6 +4070,8 @@ struct LocalityMaps {
     virt_dom: Vec<Vec<usize>>,
     occ_supp: Vec<Vec<usize>>,
     virt_supp: Vec<Vec<usize>>,
+    /// [`DirectConfig::virt_reach`].
+    reach: Option<Array2<f64>>,
     /// The virtuals' coefficients without their tails, `None` where they are
     /// read as they are.
     c_virt: Option<Array2<f64>>,
@@ -4408,6 +4411,7 @@ fn build_locality_maps(
         keep,
         n_gated,
         aux_dom,
+        reach: dcfg.virt_reach(spaces),
         virt_dom,
         occ_supp,
         virt_supp,
@@ -4583,6 +4587,8 @@ struct StripsAndMetric {
     keep: Vec<bool>,
     n_gated: usize,
     aux_dom: Vec<Vec<usize>>,
+    /// [`DirectConfig::virt_reach`].
+    reach: Option<Array2<f64>>,
     virt_dom: Vec<Vec<usize>>,
     /// One per occupied, then with the occupied gate one per dressed occupied
     /// ([`Self::dressed`]).
@@ -4758,6 +4764,7 @@ fn strips_and_metric(
         keep,
         n_gated,
         aux_dom,
+        reach,
         virt_dom,
         stripe,
         ..
@@ -4766,6 +4773,7 @@ fn strips_and_metric(
         keep,
         n_gated,
         aux_dom,
+        reach,
         virt_dom,
         strips,
         metric_blocks,
@@ -5061,13 +5069,15 @@ fn by_pair_scratch_bound(
 /// block at the full candidate width
 /// `n = |C_ij|` ([`pair_bytes`]) — the Eq-8 mask only drops rows and
 /// columns, so the built blocks are never larger.
-fn group_block_bound(pxs: &[usize], pair_cands: &[Vec<usize>], nv: usize, smooth: bool) -> usize {
-    pxs.iter()
-        .map(|&px| match pair_cands[px].len() {
-            0 => 0,
-            n => pair_bytes(n, nv, smooth),
-        })
-        .sum()
+fn group_block_bound(ctx: &PairFitCtx<'_>, pxs: &[usize]) -> usize {
+    let of = |&px: &usize| match ctx.pair_cands[px].as_slice() {
+        [] => 0,
+        cand => {
+            let reach = pair_reach(ctx.reach, ctx.unique[px], cand);
+            pair_bytes(cand.len(), ctx.nv, n_shifts(ctx.cut, cand.len(), &reach))
+        }
+    };
+    pxs.iter().map(of).sum()
 }
 
 /// One stage-5 wave: groups `start..end` of the group list, run together
@@ -5362,6 +5372,7 @@ fn fit_pair_slots(
         eps,
         cut,
         near: &spaces.near,
+        reach: pre.reach.as_ref(),
         scale,
         fock_screen,
         nv,
@@ -9160,7 +9171,7 @@ mod memory_gate_tests {
         for pb in &smooth.pairs {
             let held = std::mem::size_of::<PairBlock>() + pb.heap_bytes();
             let n = pb.da.len();
-            assert!(held <= pair_bytes(n, smooth.f_vv.nrows(), true));
+            assert!(held <= pair_bytes(n, smooth.f_vv.nrows(), n * (n + 1) / 2));
             assert!(pb.denom.shift.len() <= n * (n + 1) / 2);
         }
         assert_eq!(r.e_corr.to_bits(), e_ungated.to_bits());

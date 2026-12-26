@@ -717,14 +717,7 @@ pub(super) fn run_stage5(
         .iter()
         .map(|t| {
             t.iter()
-                .map(|&x| {
-                    group_block_bound(
-                        &group_list[x].1,
-                        ctx.pair_cands,
-                        ctx.nv,
-                        ctx.cut.is_smooth(),
-                    )
-                })
+                .map(|&x| group_block_bound(ctx, &group_list[x].1))
                 .sum()
         })
         .collect();

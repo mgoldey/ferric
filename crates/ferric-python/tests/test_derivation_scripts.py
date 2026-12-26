@@ -1993,6 +1993,11 @@ CASES = [
                 "cross = 0.1 * fro(co_m) * fro(cv_n)",
                 "FAIL [skip-bound]",
             ),
+            (
+                "return 1 - (1 - p) * (1 - q_)",
+                "return p * q_",
+                "FAIL [reach]",
+            ),
         ],
     ),
     (

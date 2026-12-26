@@ -26,6 +26,11 @@ the files only.
   does not hold it, it is built in pieces, or goes to scratch disk under
   `integral_direct`. `switch_ratio = 1`, `fock_screen = false` and `eps = 0` give the
   same energies as before. Python: `occupied_couplings`.
+- **`virt_radius` of the integral-direct local methods is a smooth cutoff.** A
+  virtual that left the domain of a pair took its amplitudes along at once (7e-9 Ha
+  in n-decane at the default 20 Bohr). Now they fade out between `0.9 * virt_radius`
+  and `virt_radius`, at `eps = 0` too. `switch_ratio = 1` gives the sharp radius.
+  `aux_radius` is still sharp.
 - **`schwarz_skip` of the integral-direct local methods is a smooth cutoff.** A shell
   triple whose bound lies between `schwarz_skip` and twice that enters with a weight,
   and the bound has no kinks. The steps were 6e-9 Ha in n-butane at 1e-5.
@@ -77,7 +82,7 @@ the files only.
   old hard virtuals have no key, so old energies are not restored. The periodic
   gamma-point LMP2 (Rust only) has the same new default. `eps = 0` is exact as before. The local
   MP2 energy is still an upper bound of RI-MP2, and the mask certificate includes the
-  damping. The distance cutoffs of `integral_direct` are still sharp.
+  damping.
   Local dRPA, LinLCCD and the local runs of `rs-mp2-rpa` now also keep an amplitude
   whose integral is small and whose Fock-dressed integral is not, as local MP2 does
   (`fock_screen`, default on; `false` for the integrals alone).

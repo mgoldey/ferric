@@ -3,6 +3,7 @@
 //! a window at a fixed ratio of the map's key, by the one switch function of
 //! [`crate::cutoff`]. Derivation: `book/src/13-local-mp2/07-smooth-cutoff.md`.
 use super::*;
+use crate::cutoff::smoothstep;
 use std::borrow::Cow;
 
 /// An atom's part of an orbital is whole from this many
@@ -10,6 +11,8 @@ use std::borrow::Cow;
 pub const AO_TAIL_SWITCH: f64 = 3.0;
 /// A shell triple is whole from this many [`DirectConfig::schwarz_skip`] on.
 pub const SCHWARZ_SKIP_SWITCH: f64 = 2.0;
+/// A virtual is whole up to this fraction of [`DirectConfig::virt_radius_bohr`].
+pub const VIRT_RADIUS_SWITCH: f64 = 0.9;
 
 impl DirectConfig {
     /// These maps under the amplitude cutoff `cut`: a sharp mask
@@ -31,6 +34,46 @@ impl DirectConfig {
     pub(super) fn skip_window(&self) -> Option<Cutoff> {
         self.window(self.schwarz_skip, SCHWARZ_SKIP_SWITCH)
     }
+
+    /// `s_ia` of every occupied and virtual: 1 up to [`VIRT_RADIUS_SWITCH`] of
+    /// the virtual radius `R` between their centroids, 0 from `R` on, and
+    /// `s((R − r)/(R − 0.9 R))` between. `None` where the map is sharp or off.
+    /// The window lies inside `R`, so the domains and what they cost stay those
+    /// of the sharp map.
+    pub(super) fn virt_reach(&self, spaces: &LocalizedSpaces) -> Option<Array2<f64>> {
+        let far = self.virt_radius_bohr.filter(|_| self.smooth_maps)?;
+        let width = far * (1.0 - VIRT_RADIUS_SWITCH);
+        let occ = rows_as_points(spaces.occ_centers.view());
+        let vir = rows_as_points(spaces.virt_centers.view());
+        Some(Array2::from_shape_fn((occ.len(), vir.len()), |(i, a)| {
+            smoothstep((far - dist2(occ[i], vir[a]).sqrt()) / width)
+        }))
+    }
+}
+
+/// The factor of each candidate virtual of pair `(i, j)`,
+/// `h_a = 1 − (1 − s_ia)(1 − s_ja)`: whole where it is whole for either occupied.
+pub(super) fn pair_reach(
+    s: Option<&Array2<f64>>,
+    (i, j): (usize, usize),
+    cand: &[usize],
+) -> Vec<f64> {
+    let h = |s: &Array2<f64>, a: usize| match (s[(i, a)], s[(j, a)]) {
+        (x, y) if x == 1.0 || y == 1.0 => 1.0,
+        (x, y) => 1.0 - (1.0 - x) * (1.0 - y),
+    };
+    s.map_or(Vec::new(), |s| cand.iter().map(|&a| h(s, a)).collect())
+}
+
+/// The elements `r ≤ c` of a pair of `n` candidates that can have a level shift:
+/// all under a smooth amplitude cutoff, else those with a virtual that the factors
+/// `reach` ([`pair_reach`]) do not leave whole.
+pub(super) fn n_shifts(cut: Cutoff, n: usize, reach: &[f64]) -> usize {
+    let whole = match cut.is_smooth() {
+        true => 0,
+        false => n - reach.iter().filter(|&&h| h < 1.0).count(),
+    };
+    (n * (n + 1) - whole * (whole + 1)) / 2
 }
 
 impl BatchCtx<'_> {

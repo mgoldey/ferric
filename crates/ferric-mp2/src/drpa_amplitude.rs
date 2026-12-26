@@ -918,7 +918,8 @@ fn riccati_masked_solve(
     // and intersection bookkeeping are paid a single time per solve
     // instead of every iteration (see RingPlan's doc for the measured
     // breakdown this amortizes).
-    let smooth = cfg.assembly_config().cutoff().is_smooth();
+    // a smooth distance map weights elements at ε = 0 too
+    let smooth = cfg.assembly_config().cutoff().is_smooth() || rg.shift_bytes() > 0;
     let b_ring = ring_terms.then(|| {
         let factor = ring_factor(rg, b_blocks.clone(), smooth);
         RingFactor::new(rg, factor, plan_in_least)

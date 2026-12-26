@@ -58,6 +58,12 @@ Checks (each prints "FAIL [<name>]" when it fails; exit status nonzero):
                      |(C_mi C_na + C_ni C_ma) (P|mn)| and above the bound from
                      largest elements; sympy: a trace does not change when the
                      functions of a shell mix.
+ 17  [reach]         sympy: h = 1 - (1 - s1)(1 - s2) of two distances is 1 where
+                     either is inside the window, 0 where both are outside, and
+                     s has two zero derivatives at both ends.
+ 18  [reach-step]    numpy, eps = 0: the energy as one virtual passes the radius
+                     changes by O(delta) with the factors h_a h_b on the weight,
+                     and by a constant when it is dropped sharply.
 
 Independent routes: dense linear algebra on the flattened operator (3-5), limits
 and identities in symbols (1, 2, 6, 9), a fixed-point solve compared across the threshold (7).
@@ -74,6 +80,7 @@ Mutations (each turns the named check red):
   - only the couplings of the first occupied are read         [occupied-swap]
   - the tail weight reads the largest coefficient             [tail-norm]
   - one of the two orientations is left out of the bound      [skip-bound]
+  - a virtual must be near both occupieds                     [reach]
 
 Run: OPENBLAS_NUM_THREADS=1 python3 scripts/lmp2_smooth_cutoff_sympy.py
 """
@@ -431,6 +438,50 @@ check(
     "skip-bound",
     min(slack) >= 0 and trace_kept and 0.99 < tight <= 1,
     f"smallest slack {min(slack):.1e}, aligned {tight:.4f}",
+)
+
+# ---------------------------------------------------------------- 17, 18
+s1, s2, x_ = sp.symbols("s1 s2 x", real=True)
+
+
+def reach_of(p, q_):
+    return 1 - (1 - p) * (1 - q_)
+
+
+step = x_**3 * (10 - 15 * x_ + 6 * x_**2)
+ends = [sp.diff(step, x_, k).subs(x_, at) for k in (1, 2) for at in (0, 1)]
+check(
+    "reach",
+    sp.expand(reach_of(1, s2)) == 1
+    and sp.expand(reach_of(s1, 1)) == 1
+    and reach_of(0, 0) == 0
+    and sp.expand(reach_of(s1, s2) - reach_of(s2, s1)) == 0
+    and ends == [0, 0, 0, 0],
+)
+
+
+def energy_of(weight):
+    t_, _ = solve(weight)
+    return wdot(t_, J)
+
+
+def at_distance(gap, smooth):
+    """Virtual 3 at R - gap from every occupied, the others inside."""
+    s_ia = np.ones((NO, NV))
+    s_ia[:, 3] = s(gap / 0.1) if smooth else float(gap > 0)
+    h_a = 1 - (1 - s_ia[:, None]) * (1 - s_ia[None, :])  # [i, j, a]
+    return energy_of(h_a[..., :, None] * h_a[..., None, :])
+
+
+jump = {
+    k: [abs(at_distance(g, k) - at_distance(-g, k)) for g in (1e-2, 1e-3)]
+    for k in (1, 0)
+}
+check(
+    "reach-step",
+    jump[1][1] < 1e-3 * jump[1][0]
+    and abs(jump[0][1] - jump[0][0]) < 1e-15 < jump[0][0],
+    f"smooth {jump[1][0]:.1e} -> {jump[1][1]:.1e}, sharp {jump[0][0]:.1e}",
 )
 
 if FAILED:
