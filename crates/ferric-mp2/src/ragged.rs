@@ -47,8 +47,8 @@ pub struct Denominators {
     pub col: Vec<f64>,
     /// `ε_i`, `ε_j`.
     pub occ: [f64; 2],
-    /// The level shift of the elements in the switch of a smooth cutoff
-    /// ([`crate::cutoff`]); empty for a sharp mask.
+    /// The level shift of the elements in the switch of a smooth cutoff, listed
+    /// for row ≤ column ([`crate::cutoff::LevelShift`]); empty for a sharp mask.
     pub shift: LevelShift,
 }
 
@@ -76,8 +76,7 @@ impl Denominators {
     ) {
         let col = ndarray::ArrayView1::from(&self.col);
         let [ei, ej] = self.occ_ascending();
-        let nb = self.col.len();
-        let mut shift = &self.shift[..];
+        let mut shift = ShiftRows::new(self);
         for (k, ((mut o, r), &ea)) in out
             .rows_mut()
             .into_iter()
@@ -85,59 +84,52 @@ impl Denominators {
             .zip(&self.row)
             .enumerate()
         {
-            let of_row = shift.partition_point(|&(at, _)| (at as usize) < (k + 1) * nb);
-            let (here, later) = shift.split_at(of_row);
-            shift = later;
-            if here.is_empty() {
+            if self.shift.is_empty() {
                 ndarray::Zip::from(o)
                     .and(r)
                     .and(&col)
                     .for_each(|o, &r, &eb| f(o, r, ea + eb - ei - ej));
                 continue;
             }
-            let mut here = here.iter().peekable();
+            let shift = shift.row(k);
             for (c, &eb) in self.col.iter().enumerate() {
-                let c_shift = here.next_if(|s| s.0 as usize == k * nb + c);
-                let d = ea + eb - ei - ej + c_shift.map_or(0.0, |s| s.1);
-                f(&mut o[c], r[c], d);
+                f(&mut o[c], r[c], ea + eb - ei - ej + shift[c]);
             }
         }
     }
 
     /// The level shift of row `r` and column `c`, 0 where there is none.
     pub(crate) fn shift_at(&self, r: usize, c: usize) -> f64 {
+        let (r, c) = (r.min(c), r.max(c));
+        if c >= self.col.len() {
+            return 0.0;
+        }
         let at = r * self.col.len() + c;
         self.shift
             .binary_search_by_key(&at, |s| s.0 as usize)
             .map_or(0.0, |k| self.shift[k].1)
     }
 
-    /// Whether the level shift is, bit for bit, that of `other` with rows and
-    /// columns exchanged.
-    pub(crate) fn shift_is_transpose_of(&self, other: &Self) -> bool {
+    /// Row, column and level shift of every element that has one.
+    fn shifted(&self) -> impl Iterator<Item = (usize, usize, f64)> + '_ {
         let nb = self.col.len();
-        let swapped = |&(at, c): &(u32, f64)| {
-            let at = at as usize;
-            other.shift_at(at % nb, at / nb).to_bits() == c.to_bits()
-        };
-        self.shift.len() == other.shift.len() && self.shift.iter().all(swapped)
+        self.shift.iter().flat_map(move |&(at, s)| {
+            let (r, c) = (at as usize / nb, at as usize % nb);
+            std::iter::once((r, c, s)).chain((r != c).then_some((c, r, s)))
+        })
     }
 
     /// `out += C t`, the level shift on `t`.
     pub(crate) fn add_shift(&self, t: &Array2<f64>, out: &mut Array2<f64>) {
-        let nb = self.col.len();
-        for &(at, c) in self.shift.iter() {
-            let at = (at as usize / nb, at as usize % nb);
-            out[at] += c * t[at];
+        for (r, c, s) in self.shifted() {
+            out[(r, c)] += s * t[(r, c)];
         }
     }
 
     /// `x` times the weights of the smooth cutoff, `w = (1 + C/D)^(-1/2)`.
     pub(crate) fn damp(&self, x: &mut Array2<f64>) {
-        let nb = self.col.len();
-        for &(at, c) in self.shift.iter() {
-            let (r, k) = (at as usize / nb, at as usize % nb);
-            x[(r, k)] /= (1.0 + c / self.at(r, k)).sqrt();
+        for (r, c, s) in self.shifted() {
+            x[(r, c)] /= (1.0 + s / self.at(r, c)).sqrt();
         }
     }
 
@@ -157,6 +149,59 @@ impl Denominators {
         let mut z = r.to_owned();
         self.zip_quotient(&mut z, r, |z, q| *z = q);
         z
+    }
+}
+
+/// The level shift of a block one row after the other, from the elements with
+/// row ≤ column.
+struct ShiftRows<'a> {
+    of: &'a Denominators,
+    /// For each row passed, its next listed element right of the current column.
+    next: Vec<usize>,
+    /// The first listed element of the rows not passed.
+    rest: usize,
+    row: Vec<f64>,
+}
+
+impl<'a> ShiftRows<'a> {
+    fn new(of: &'a Denominators) -> Self {
+        let n = if of.shift.is_empty() { 0 } else { of.col.len() };
+        Self {
+            of,
+            next: Vec::with_capacity(n),
+            rest: 0,
+            row: vec![0.0; n],
+        }
+    }
+
+    /// The shifts of row `k`. Call it for the rows in order.
+    fn row(&mut self, k: usize) -> &[f64] {
+        let (shift, nb) = (&self.of.shift, self.of.col.len());
+        self.row.fill(0.0);
+        if k >= nb {
+            return &self.row;
+        }
+        // the elements left of the diagonal, listed in the rows above
+        for (r, next) in self.next.iter_mut().enumerate() {
+            if let Some(&(at, s)) = shift.get(*next) {
+                if at as usize == r * nb + k {
+                    self.row[r] = s;
+                    *next += 1;
+                }
+            }
+        }
+        let first = self.rest;
+        while let Some(&(at, s)) = shift.get(self.rest) {
+            if at as usize >= (k + 1) * nb {
+                break;
+            }
+            self.row[at as usize - k * nb] = s;
+            self.rest += 1;
+        }
+        // the diagonal element has no partner in a later row
+        let diagonal = shift.get(first).is_some_and(|s| s.0 as usize == k * nb + k);
+        self.next.push(first + usize::from(diagonal));
+        &self.row
     }
 }
 
@@ -297,17 +342,14 @@ impl PairBlock {
         self.j_blk.len() + self.denom.row.len() + self.denom.col.len()
     }
 
-    /// Bytes of the level shift, which the block shares with its mirror.
+    /// Bytes of the level shift.
     fn shift_bytes(&self) -> usize {
-        match self.i <= self.j {
-            true => std::mem::size_of_val(&self.denom.shift[..]),
-            false => 0,
-        }
+        std::mem::size_of_val(&self.denom.shift[..])
     }
 
-    /// Heap bytes this block holds (Vec capacities, array lengths); the
-    /// struct itself is counted by its owner's `Vec<PairBlock>`. The level
-    /// shift is not in it ([`Ragged::shift_bytes`]).
+    /// Heap bytes this block holds (Vec capacities, array lengths), the level
+    /// shift included; the struct itself is counted by its owner's
+    /// `Vec<PairBlock>`.
     pub fn heap_bytes(&self) -> usize {
         let us = std::mem::size_of::<usize>();
         let f = std::mem::size_of::<f64>();
@@ -317,6 +359,7 @@ impl PairBlock {
             + self.pos_db.capacity())
             + self.pat.capacity()
             + f * self.held_elems()
+            + self.shift_bytes()
     }
 }
 
@@ -516,9 +559,8 @@ impl Ragged {
     /// Heap bytes the ragged system holds: every block's storage, the
     /// `pairs` vector, and the two index maps (bucket entries plus their
     /// index vectors; the hash table's control bytes are approximated as
-    /// one byte per bucket). The level shifts are counted apart
-    /// ([`Self::shift_bytes`]); the virtual Fock matrix is that of the
-    /// localized spaces and is not counted again.
+    /// one byte per bucket). The virtual Fock matrix is that of the localized
+    /// spaces and is not counted again.
     pub fn heap_bytes(&self) -> usize {
         let map_bytes = |m: &HashMap<usize, Vec<PairRef>>| {
             let entry = std::mem::size_of::<(usize, Vec<PairRef>)>() + 1;
@@ -534,12 +576,9 @@ impl Ragged {
 }
 
 impl Ragged {
-    /// Bytes of the level shifts of a smooth cutoff: 16 per element in the
-    /// switch, once per pair and its mirror. The solve counts them where it
-    /// picks a tier. No refusal of the pair solve reads them, and that of dRPA
-    /// never asks for more than a sharp mask needs
-    /// ([`crate::drpa_amplitude::riccati_least_bytes`]), so a run that fits
-    /// with a sharp mask is not refused with a smooth one.
+    /// Bytes of the level shifts of a smooth cutoff, part of
+    /// [`Self::heap_bytes`]: 16 for two elements `(a, b)` and `(b, a)` in the
+    /// switch.
     pub fn shift_bytes(&self) -> usize {
         self.pairs.iter().map(PairBlock::shift_bytes).sum()
     }
@@ -591,10 +630,10 @@ pub fn solve_resident_bytes(rg: &Ragged, max_iter: usize) -> usize {
     beside_vectors(rg) + pcg_vector_bytes(rg) + 2 * std::mem::size_of::<f64>() * max_iter
 }
 
-/// What a solve holds beside its vectors: the pair blocks, the level shifts and
-/// one worker of the matvec.
+/// What a solve holds beside its vectors: the pair blocks and one worker of the
+/// matvec.
 fn beside_vectors(rg: &Ragged) -> usize {
-    rg.heap_bytes() + rg.shift_bytes() + worker_bytes(rg)
+    rg.heap_bytes() + worker_bytes(rg)
 }
 
 /// Bytes of the PCG iteration vectors: [`PCG_RESIDENT_VECTORS`] whole ones,
@@ -616,13 +655,13 @@ fn pcg_vector_bytes(rg: &Ragged) -> usize {
 }
 
 /// [`solve_resident_bytes`] of the smallest tier the storage policy allows
-/// ([`pcg_least_vectors`]), without the level shifts ([`Ragged::shift_bytes`]).
+/// ([`pcg_least_vectors`]).
 pub fn solve_least_bytes(rg: &Ragged, max_iter: usize) -> usize {
     let tier = match pcg_least_vectors(rg.share.is_some()) {
         PCG_RESIDENT_VECTORS => Tier::Memory,
         _ => Tier::Disk,
     };
-    solve_bytes_at(rg, max_iter, tier) - rg.shift_bytes()
+    solve_bytes_at(rg, max_iter, tier)
 }
 
 /// [`solve_resident_bytes`] with the vectors `t`, `r`, `ap` at `tier`.
@@ -2530,6 +2569,41 @@ pub fn ring_product(rg: &Ragged, x: &[Array2<f64>], y: &[Array2<f64>]) -> Vec<Ar
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A level shift listed for row ≤ column acts on both elements of a pair,
+    /// in every function that reads it, on a square block and on one with a row
+    /// more than columns. A shift on the diagonal is applied once.
+    #[test]
+    fn a_shift_listed_once_acts_on_both_elements() {
+        const N: usize = 5;
+        for rows in [N, N + 1] {
+            let at = |r: usize, c: usize| (r * N + c) as u32;
+            let listed = [(0, 0), (0, 3), (1, 2), (1, 4), (2, 2), (2, 4), (3, 4)];
+            let of = |(k, &(r, c)): (usize, &(usize, usize))| (at(r, c), 0.5 + k as f64);
+            let d = Denominators {
+                row: (0..rows).map(|a| 0.3 * a as f64).collect(),
+                col: (0..N).map(|a| 0.3 * a as f64).collect(),
+                occ: [-1.0, -0.7],
+                shift: listed.iter().enumerate().map(of).collect(),
+            };
+            let want = |r: usize, c: usize| {
+                let k = listed.iter().position(|&l| l == (r.min(c), r.max(c)));
+                k.map_or(0.0, |k| 0.5 + k as f64)
+            };
+            let t = Array2::from_shape_fn((rows, N), |(r, c)| 1.0 + (r * 7 + c) as f64);
+            let (mut sum, mut damped) = (Array2::zeros(t.dim()), t.clone());
+            d.add_shift(&t, &mut sum);
+            d.damp(&mut damped);
+            let quotient = d.divide(&t);
+            for ((r, c), &x) in t.indexed_iter() {
+                let (s, plain) = (want(r, c), d.at(r, c));
+                assert_eq!(d.shift_at(r, c), s, "({r}, {c})");
+                assert_eq!(sum[(r, c)], s * x, "({r}, {c})");
+                assert_eq!(quotient[(r, c)], x / (plain + s), "({r}, {c})");
+                assert_eq!(damped[(r, c)], x / (1.0 + s / plain).sqrt(), "({r}, {c})");
+            }
+        }
+    }
     use crate::pair_product::PairProduct;
     use ndarray::{s, Axis};
 

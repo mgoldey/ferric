@@ -456,7 +456,7 @@ mod tests {
     const FO: [f64; 5] = [-1.4, -1.2, -1.0, -0.8, -0.6];
 
     /// The stored block without its last column: a pair whose two orders have
-    /// different virtuals.
+    /// different virtuals. Its level shift has none in the last row.
     fn narrower(pb: &PairBlock) -> PairBlock {
         let (na, nb) = (pb.da.len(), pb.db.len());
         let mut pb = pb.clone();

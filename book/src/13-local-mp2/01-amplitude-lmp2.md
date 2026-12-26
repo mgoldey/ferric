@@ -123,6 +123,7 @@ general_mat_mul(1.0, &*self.fock_of_rows(pb, f), x, 1.0, z); // F t_ij
 A pair $(i,i)$ is its own mirror: the code forms $Z_{ii}$ (`both` is false) and
 adds $s Z_{ii}^{\mathsf T}$ at the end. The level shift of a smooth cutoff
 (section @sec:lmp2-smooth-cutoff) is diagonal and is added once, after both parts.
+It has the same value for $(a,b)$ and $(b,a)$, so the block lists it for $a \le b$.
 
 The sum over $k$ goes one row $a$ at a time
 (`ferric-mp2/src/pair_product.rs::PairProduct`). The rows $a$ of the $t_{ik}$ are

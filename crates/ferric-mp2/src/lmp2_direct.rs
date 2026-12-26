@@ -585,7 +585,8 @@ pub struct DirectStats {
 /// strips:
 ///
 /// ```text
-/// R  = Σ_pairs [ 8·(n² + 2n) + n² + 8·(2n + 2nv) + sizeof(PairBlock) ] pair blocks
+/// R  = Σ_pairs [ 8·(n² + 2n) + n² + 8·(2n + 2nv) + sizeof(PairBlock) ] pair blocks,
+///                                      + 8·n(n + 1) with a smooth cutoff
 /// V  = Σ_pairs [  8·n² + sizeof(Array2) ]                              one PCG vector
 /// S  = Σ_i [ 8·rows_i·cols_i + 8·(rows_i + naux + cols_i + nv) ]       strips
 /// G  = the largest domain group's scratch, one group at a time          fits
@@ -659,10 +660,12 @@ impl DirectMemoryEstimate {
 
 /// Bytes the [`PairBlock`] of one pair `i ≤ j`, of shape `n × n` over `nv`
 /// virtuals, holds: its [`PairBlock::heap_bytes`] at exact capacities plus its
-/// slot in `Ragged::pairs`.
-fn pair_bytes(n: usize, nv: usize) -> usize {
+/// slot in `Ragged::pairs`. Under a smooth cutoff with a level shift on every
+/// element.
+fn pair_bytes(n: usize, nv: usize, smooth: bool) -> usize {
     let (us, f) = (std::mem::size_of::<usize>(), std::mem::size_of::<f64>());
-    std::mem::size_of::<PairBlock>() + us * 2 * (n + nv) + n * n + f * (n * n + 2 * n)
+    let shift = if smooth { f * n * (n + 1) } else { 0 };
+    std::mem::size_of::<PairBlock>() + us * 2 * (n + nv) + n * n + f * (n * n + 2 * n) + shift
 }
 
 /// Bytes of one amplitude-shaped block (as [`crate::ragged::amplitude_vector_bytes`]).
@@ -779,8 +782,9 @@ fn preflight_memory(
     dfbs: &PreparedBasis,
     no: usize,
     nv: usize,
-    eps: f64,
+    cut: Cutoff,
 ) -> DirectMemoryEstimate {
+    let eps = cut.eps;
     let dims_df = dfbs.shell_dims();
     let naux = dfbs.nbasis();
     let strips_bytes = (0..no)
@@ -813,7 +817,7 @@ fn preflight_memory(
             if n == 0 {
                 continue;
             }
-            pair_block_bytes += pair_bytes(n, nv);
+            pair_block_bytes += pair_bytes(n, nv, cut.is_smooth());
             pcg_vector_bytes += amp_block_bytes(n, n);
             fock_copy = fock_copy.max(if n < nv { 8 * n * n } else { 0 });
             for k in if i == j { vec![i] } else { vec![i, j] } {
@@ -4303,7 +4307,7 @@ fn strips_and_metric(
     let t0 = Instant::now();
     let maps = build_locality_maps(mol, obs, dfbs, spaces, eps, pair_gate_cal, dcfg);
     let need = metric_need_pairs(&maps.aux_ext, dfbs.nshells());
-    let mut est = preflight_memory(&maps, &need, dfbs, no, spaces.nv, eps);
+    let mut est = preflight_memory(&maps, &need, dfbs, no, spaces.nv, cut);
     let mut scratch_budget_bytes = dcfg.scratch_budget_bytes;
     if let Some(g) = gate {
         // Stage 3 holds the strips beside the slab scratch: the scratch gets
@@ -4726,11 +4730,11 @@ fn group_scratch_bound(
 /// block at the full candidate width
 /// `n = |C_ij|` ([`pair_bytes`]) — the Eq-8 mask only drops rows and
 /// columns, so the built blocks are never larger.
-fn group_block_bound(pxs: &[usize], pair_cands: &[Vec<usize>], nv: usize) -> usize {
+fn group_block_bound(pxs: &[usize], pair_cands: &[Vec<usize>], nv: usize, smooth: bool) -> usize {
     pxs.iter()
         .map(|&px| match pair_cands[px].len() {
             0 => 0,
-            n => pair_bytes(n, nv),
+            n => pair_bytes(n, nv, smooth),
         })
         .sum()
 }
@@ -8703,6 +8707,15 @@ mod memory_gate_tests {
             est.resident_peak()
         );
         assert!(rel < 0.02, "pair-block estimate off by {rel:.3e}");
+        // a level shift is part of the blocks and of their bound
+        let (smooth, _) = ungated(&c, 1e-4);
+        assert!(smooth.shift_bytes() > 0);
+        for pb in &smooth.pairs {
+            let held = std::mem::size_of::<PairBlock>() + pb.heap_bytes();
+            let n = pb.da.len();
+            assert!(held <= pair_bytes(n, smooth.f_vv.nrows(), true));
+            assert!(pb.denom.shift.len() <= n * (n + 1) / 2);
+        }
         assert_eq!(r.e_corr.to_bits(), e_ungated.to_bits());
     }
 
