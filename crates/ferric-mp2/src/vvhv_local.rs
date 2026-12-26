@@ -394,7 +394,7 @@ pub struct LocalVvhv {
     /// The localized virtual space.
     pub vv: VvHv,
     /// One label per hard virtual: its atom, or the AO picked at each pivot
-    /// ([`HardSet`]).
+    /// (`HardSet`).
     pub hard_labels: Vec<usize>,
     /// Counters and timers of the build.
     pub stats: LocalVvhvStats,
