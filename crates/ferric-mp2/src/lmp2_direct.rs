@@ -810,6 +810,44 @@ fn preflight_group_scratch(
         .fold([0; 2], |m, s| [m[0].max(s[0]), m[1].max(s[1])])
 }
 
+/// What one worker of the solve's products holds, from the virtuals of the pairs.
+struct MatvecWorker {
+    nv: usize,
+    /// The pairs of each occupied orbital and the union of their virtuals.
+    of_occ: Vec<(usize, BTreeSet<usize>)>,
+    /// The largest Fock block that is copied.
+    fock_copy: usize,
+}
+
+impl MatvecWorker {
+    fn new(no: usize, nv: usize) -> Self {
+        Self {
+            nv,
+            of_occ: vec![Default::default(); no],
+            fock_copy: 0,
+        }
+    }
+
+    fn add_pair(&mut self, (i, j): (usize, usize), dom: &[usize]) {
+        let n = dom.len();
+        let copy = if n < self.nv { 8 * n * n } else { 0 };
+        self.fock_copy = self.fock_copy.max(copy);
+        for k in if i == j { vec![i] } else { vec![i, j] } {
+            self.of_occ[k].0 += 1;
+            self.of_occ[k].1.extend(dom);
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        let panel = |(pairs, dom): &(usize, BTreeSet<usize>)| match pairs {
+            0 => 0,
+            _ => crate::pair_product::panel_bytes(self.nv, *pairs, dom.len()),
+        };
+        let panels = self.of_occ.iter().map(panel).max();
+        self.fock_copy.max(panels.unwrap_or(0))
+    }
+}
+
 /// The integral-free pre-flight (see [`DirectMemoryEstimate`]); the stage-3
 /// scratch is left at 0 for the caller to fill.
 fn preflight_memory(
@@ -832,10 +870,7 @@ fn preflight_memory(
         .sum::<usize>()
         + 4 * dfbs.nshells() * dfbs.nshells();
     let (mut pair_block_bytes, mut pcg_vector_bytes) = (0usize, 0usize);
-    // the pairs of each occupied orbital with the union of their virtuals, and
-    // the largest Fock block that is copied: what a matvec worker holds
-    let mut of_occ: Vec<(usize, BTreeSet<usize>)> = vec![Default::default(); no];
-    let mut fock_copy = 0;
+    let mut worker = MatvecWorker::new(no, nv);
     for i in 0..no {
         for j in i..no {
             if !maps.keep[i * no + j] {
@@ -852,18 +887,9 @@ fn preflight_memory(
             let n_shift = n_shifts(cut, n, &pair_reach(maps.reach.as_ref(), (i, j), &dom));
             pair_block_bytes += pair_bytes(n, nv, n_shift);
             pcg_vector_bytes += amp_block_bytes(n, n);
-            fock_copy = fock_copy.max(if n < nv { 8 * n * n } else { 0 });
-            for k in if i == j { vec![i] } else { vec![i, j] } {
-                of_occ[k].0 += 1;
-                of_occ[k].1.extend(&dom);
-            }
+            worker.add_pair((i, j), &dom);
         }
     }
-    let panel = |(pairs, dom): &(usize, BTreeSet<usize>)| match pairs {
-        0 => 0,
-        _ => crate::pair_product::panel_bytes(nv, *pairs, dom.len()),
-    };
-    let panels = of_occ.iter().map(panel).max();
     let [group_scratch_bytes, least_scratch_bytes] =
         preflight_group_scratch(maps, dfbs, no, gate_squares(eps, true));
     DirectMemoryEstimate {
@@ -876,7 +902,7 @@ fn preflight_memory(
         by_pair: false,
         pcg_vector_bytes,
         pcg_vectors: crate::ragged::pcg_least_vectors(maps.stripe.is_some()),
-        matvec_worker_bytes: fock_copy.max(panels.unwrap_or(0)),
+        matvec_worker_bytes: worker.bytes(),
         exact: eps == 0.0,
     }
 }
@@ -2008,6 +2034,15 @@ fn group_cand_unions(
                 .extend(pair_cands[px].iter().copied());
         }
     }
+    with_dressed_copies(want, dressed)
+}
+
+/// `want` and, with `dressed = Some(no)`, for each of its occupieds `k` the dressed
+/// copy `no + k` with the same virtuals.
+fn with_dressed_copies(
+    mut want: BTreeMap<usize, BTreeSet<usize>>,
+    dressed: Option<usize>,
+) -> BTreeMap<usize, BTreeSet<usize>> {
     if let Some(no) = dressed {
         let copies: Vec<_> = want.iter().map(|(k, c)| (no + k, c.clone())).collect();
         want.extend(copies);
@@ -2724,6 +2759,48 @@ fn proof_whitening_bytes(no: usize, nsh: usize) -> usize {
     3 * no * (8 + size_of::<Vec<f64>>() + size_of::<Option<OwnFloor>>()) + 8 * no * nsh
 }
 
+/// [`row_shell_maxsq`] of every strip that `need` flags (`None`: all of them);
+/// empty for the others.
+fn strip_norm_tables(
+    strips: &[Strip],
+    need: Option<&[bool]>,
+    (func_shell, nsh): (&[usize], usize),
+) -> Result<Vec<Vec<f64>>, FerricError> {
+    use rayon::prelude::*;
+    strips
+        .par_iter()
+        .enumerate()
+        .map(|(i, strip)| match need {
+            Some(n) if !n[i] => Ok(Vec::new()),
+            _ => row_shell_maxsq(strip, func_shell, nsh),
+        })
+        .collect()
+}
+
+/// The own-domain norms of the unscaled `strips`, one per occupied, that a pair
+/// bound reads: no `q` and no `W` kept.
+fn whiten_for_proof(
+    pre: &StripsAndMetric,
+    (dfbs, aux_radius_bohr): (&PreparedBasis, f64),
+    strips: &[Strip],
+    need: Option<&[bool]>,
+    floor: FloorMode,
+) -> Result<OwnWhitened, FerricError> {
+    whiten_own_domains(
+        pre.aux_dom.len(),
+        1.0,
+        &pre.aux_dom,
+        strips,
+        dfbs.shell_dims(),
+        &pre.metric_blocks,
+        dfbs,
+        aux_radius_bohr,
+        OwnKeep { q: false, w: false },
+        need,
+        floor,
+    )
+}
+
 /// Stage 5b, the provable-empty pair skip ([`crate::lmp2_pair_skip`]): the
 /// own-domain fitted norms and eigenvalue floors (one Cholesky, one inverse
 /// and one whitening per occupied), the per-shell strip and metric norm
@@ -2765,13 +2842,9 @@ fn prove_empty_pairs(
     for (sh, (&off, &dim)) in dfbs.shell_offsets().iter().zip(dims_df).enumerate() {
         func_shell[off..off + dim].fill(sh);
     }
-    let t: Vec<Vec<f64>> = (0..no)
-        .into_par_iter()
-        .map(|i| match needed {
-            Some(n) if !n[i] => Ok(Vec::new()),
-            _ => row_shell_maxsq(&pre.strips[i], &func_shell, nsh),
-        })
-        .collect::<Result<_, _>>()?;
+    let basis = (dfbs, aux_radius_bohr);
+    let strips = &pre.strips[..no];
+    let t = strip_norm_tables(strips, needed, (&func_shell, nsh))?;
     // Under `On`, a pair whose γ-free terms already reach ε through the
     // dressing cannot be proved empty: stop before the metric sum.
     let cutoff = (pre.pair_skip == PairSkip::On).then(|| eps / gate_bound(1.0, fock));
@@ -2781,21 +2854,6 @@ fn prove_empty_pairs(
     // pairs are fitted as before). Stage 1 uses norm tables only; stage 2
     // adds the computed own-domain norms of the occupieds stage 1 keeps.
     let fro2 = MetricFro2::new(&pre.metric_blocks);
-    let whiten_for = |need: Option<&[bool]>, floor: FloorMode| {
-        whiten_own_domains(
-            no,
-            1.0,
-            &pre.aux_dom,
-            &pre.strips,
-            dims_df,
-            &pre.metric_blocks,
-            dfbs,
-            aux_radius_bohr,
-            OwnKeep { q: false, w: false },
-            need,
-            floor,
-        )
-    };
     let attempt: Option<(Vec<bool>, Vec<bool>, OwnWhitened)> = match cutoff {
         None => None,
         Some(c) => {
@@ -2808,7 +2866,7 @@ fn prove_empty_pairs(
             };
             let a1 = skip_prefilter(&pf, unique, mine, c, None);
             let had_q = occupieds_of(no, unique, &a1);
-            let q = whiten_for(Some(&had_q), FloorMode::No)?;
+            let q = whiten_for_proof(pre, basis, strips, Some(&had_q), FloorMode::No)?;
             let a2 = skip_prefilter(&pf, unique, mine, c, Some((&a1, &q.qmax)));
             #[cfg(test)]
             let a2 = prefilter_mutate(a2, unique, mine, pre.prefilter_mutant);
@@ -2820,7 +2878,7 @@ fn prove_empty_pairs(
     let whitening_bytes;
     let own = match &attempt {
         None => {
-            let own = whiten_for(needed, FloorMode::Also)?;
+            let own = whiten_for_proof(pre, basis, strips, needed, FloorMode::Also)?;
             #[cfg(test)]
             {
                 whitening_bytes = own.heap_bytes();
@@ -2834,8 +2892,8 @@ fn prove_empty_pairs(
             let want = occupieds_of(no, unique, a);
             let only: Vec<bool> = want.iter().zip(had_q).map(|(&w, &h)| w && h).collect();
             let rest: Vec<bool> = want.iter().zip(had_q).map(|(&w, &h)| w && !h).collect();
-            let mut own = whiten_for(Some(&only), FloorMode::Only)?;
-            let mut fresh = whiten_for(Some(&rest), FloorMode::Also)?;
+            let mut own = whiten_for_proof(pre, basis, strips, Some(&only), FloorMode::Only)?;
+            let mut fresh = whiten_for_proof(pre, basis, strips, Some(&rest), FloorMode::Also)?;
             #[cfg(test)]
             {
                 whitening_bytes = q.heap_bytes() + own.heap_bytes() + fresh.heap_bytes();
@@ -2872,59 +2930,13 @@ fn prove_empty_pairs(
             pair_g_bound(&tb, plain(i), plain(j), scale, cutoff).unwrap_or(f64::NAN)
         })
         .collect();
-    let mut empty: Vec<bool> = g_bound
+    let empty: Vec<bool> = g_bound
         .iter()
         .map(|&g| proved_empty(g, eps, fock))
         .collect();
-    // The occupied gate must be proved below ε too, for the pairs that are left:
-    // |n/(κΔ)| ≤ (|W_i'ᵀW_j| + |W_iᵀW_j'|)/(κ min Δ).
-    if let (Some(no), Some(kappa)) = (pre.dressed(), fock_screen) {
-        let need = occupieds_of(no, unique, &empty);
-        let t_dressed: Vec<Vec<f64>> = (0..no)
-            .into_par_iter()
-            .map(|i| match need[i] {
-                false => Ok(Vec::new()),
-                true => row_shell_maxsq(&pre.strips[no + i], &func_shell, nsh),
-            })
-            .collect::<Result<_, _>>()?;
-        let q = whiten_own_domains(
-            no,
-            1.0,
-            &pre.aux_dom,
-            &pre.strips[no..],
-            dims_df,
-            &pre.metric_blocks,
-            dfbs,
-            aux_radius_bohr,
-            OwnKeep { q: false, w: false },
-            Some(&need),
-            FloorMode::No,
-        )?;
-        let tb = SkipTables {
-            dressed: (&t_dressed, &q.qmax),
-            ..tb
-        };
-        let least = crate::ragged::least_gate_denominator(fo, fv).unwrap_or(f64::NAN);
-        let half = |i, j| {
-            let i = PairSide { i, dressed: true };
-            pair_g_bound(&tb, i, plain(j), scale, None).unwrap_or(f64::NAN)
-        };
-        let half_t = |i, j| {
-            let j = PairSide {
-                i: j,
-                dressed: true,
-            };
-            pair_g_bound(&tb, plain(i), j, scale, None).unwrap_or(f64::NAN)
-        };
-        empty = unique
-            .par_iter()
-            .zip(&empty)
-            .map(|(&(i, j), &e)| {
-                // a NaN is no proof
-                e && (half(i, j) + half_t(i, j)) / (kappa * least) * (1.0 + 1e-9) < eps
-            })
-            .collect();
-    }
+    // The occupied gate must be proved below ε too, for the pairs that are left.
+    let pairs = (unique, empty);
+    let empty = prove_occupied_gate(pre, basis, pairs, gate, tb, &func_shell)?;
     Ok(Some(SkipProof {
         empty,
         g_bound,
@@ -2932,6 +2944,46 @@ fn prove_empty_pairs(
         #[cfg(test)]
         whitening_bytes,
     }))
+}
+
+/// The pairs of `empty` whose occupied gate is proved below ε too:
+/// `|n/(κΔ)| ≤ (|W_i'ᵀW_j| + |W_iᵀW_j'|)/(κ min Δ)`. All of them without that gate.
+fn prove_occupied_gate(
+    pre: &StripsAndMetric,
+    basis: (&PreparedBasis, f64),
+    (unique, empty): (&[(usize, usize)], Vec<bool>),
+    gate: SkipGate<'_>,
+    tb: SkipTables<'_>,
+    func_shell: &[usize],
+) -> Result<Vec<bool>, FerricError> {
+    use rayon::prelude::*;
+    let (Some(no), Some(kappa)) = (pre.dressed(), gate.fock_screen) else {
+        return Ok(empty);
+    };
+    let need = occupieds_of(no, unique, &empty);
+    let shells = (func_shell, basis.0.nshells());
+    let t_dressed = strip_norm_tables(&pre.strips[no..], Some(&need), shells)?;
+    let q = whiten_for_proof(pre, basis, &pre.strips[no..], Some(&need), FloorMode::No)?;
+    let tb = SkipTables {
+        dressed: (&t_dressed, &q.qmax),
+        ..tb
+    };
+    let least = crate::ragged::least_gate_denominator(gate.fo, gate.fv).unwrap_or(f64::NAN);
+    let half = |(i, i_dressed), (j, j_dressed)| {
+        let side = |i, dressed| PairSide { i, dressed };
+        let (i, j) = (side(i, i_dressed), side(j, j_dressed));
+        pair_g_bound(&tb, i, j, gate.scale, None).unwrap_or(f64::NAN)
+    };
+    Ok(unique
+        .par_iter()
+        .zip(&empty)
+        .map(|(&(i, j), &e)| {
+            // a NaN is no proof
+            e && (half((i, true), (j, false)) + half((i, false), (j, true))) / (kappa * least)
+                * (1.0 + 1e-9)
+                < gate.eps
+        })
+        .collect())
 }
 
 /// Seconds since `clock`, which restarts.
@@ -5199,6 +5251,62 @@ impl BlockCharge {
     }
 }
 
+/// Bytes resident beside the pair-skip proof: strips, metric, held `W`, every
+/// pair's candidate list and (κ screen) the per-occupied `q` vectors.
+fn held_beside_proof(
+    pre: &StripsAndMetric,
+    memory: &DirectMemoryEstimate,
+    qvirt: Option<&(Vec<Vec<f64>>, Vec<f64>)>,
+    own_w: &[Array2<f64>],
+    pair_cands: &[Vec<usize>],
+) -> usize {
+    let qvirt_bytes = qvirt.map_or(0, |(q, qmax)| {
+        8 * (q.iter().map(Vec::len).sum::<usize>() + qmax.len())
+    });
+    memory.strips_bytes
+        + pre.dressed_bytes()
+        + memory.metric_bytes
+        + own_w.iter().map(|w| 8 * w.len()).sum::<usize>()
+        + pair_cands
+            .iter()
+            .map(|c| std::mem::size_of::<usize>() * c.len())
+            .sum::<usize>()
+        + qvirt_bytes
+}
+
+/// [`prove_empty_pairs`] where its tables and workers fit in `room`, the bytes the
+/// budget leaves beside the resident set (`None`: no budget). If they do not, or
+/// the proof fails, every pair is fitted (the result of `Off`): the skip is
+/// optional and rank-local, so this rank still reaches the gather collectives the
+/// other ranks wait in.
+fn pair_skip_proof(
+    pre: &StripsAndMetric,
+    (dfbs, aux_radius_bohr): (&PreparedBasis, f64),
+    spaces: &LocalizedSpaces,
+    (unique, mine): (&[(usize, usize)], Option<&[bool]>),
+    gate: SkipGate<'_>,
+    path: FitPath,
+    room: Option<usize>,
+) -> Option<SkipProof> {
+    let fits = room.is_none_or(|r| pair_proof_bytes(pre, dfbs.shell_dims(), unique.len()) <= r);
+    if !fits {
+        if pre.pair_skip.evaluates() && gate.eps > 0.0 {
+            eprintln!(
+                "lmp2_direct: pair-skip proof does not fit the memory budget beside the strips; \
+                 fitting every pair"
+            );
+        }
+        return None;
+    }
+    if !path.triangular() {
+        return None;
+    }
+    prove_empty_pairs(pre, dfbs, spaces, unique, mine, gate, aux_radius_bohr).unwrap_or_else(|e| {
+        eprintln!("lmp2_direct: pair-skip proof inconclusive ({e}); fitting every pair");
+        None
+    })
+}
+
 /// Stage 5 of [`assemble_ragged_direct_local`]: per-pair domain fits + the
 /// Eq-8 mask, GROUPED BY PAIR DOMAIN. The C20–C48 maps put 6–9× more
 /// surviving pairs than distinct pair domains
@@ -5273,56 +5381,26 @@ fn fit_pair_slots(
 
     let t_skip = Instant::now();
     stats.pair_skip = pre.pair_skip;
-    // The proof's tables and workers must fit what the budget leaves beside
-    // the resident set; if not, every pair is fitted (the result of `Off`).
-    // Resident beside the proof: strips, metric, held `W`, every pair's
-    // candidate list and (κ screen) the per-occupied `q` vectors.
-    let proof_fits = gate.is_none_or(|g| {
-        let qvirt_bytes = qvirt.as_ref().map_or(0, |(q, qmax)| {
-            8 * (q.iter().map(Vec::len).sum::<usize>() + qmax.len())
-        });
-        let held = stats.memory.strips_bytes
-            + pre.dressed_bytes()
-            + stats.memory.metric_bytes
-            + own_w.iter().flatten().map(|w| 8 * w.len()).sum::<usize>()
-            + pair_cands
-                .iter()
-                .map(|c| std::mem::size_of::<usize>() * c.len())
-                .sum::<usize>()
-            + qvirt_bytes;
-        held + pair_proof_bytes(pre, dfbs.shell_dims(), unique.len()) <= g.budget_bytes
+    let room = gate.map(|g| {
+        let (q, w) = (qvirt.as_ref(), own_w.as_deref().unwrap_or_default());
+        let held = held_beside_proof(pre, &stats.memory, q, w, &pair_cands);
+        g.budget_bytes.saturating_sub(held)
     });
-    if !proof_fits && pre.pair_skip.evaluates() && eps > 0.0 {
-        eprintln!(
-            "lmp2_direct: pair-skip proof does not fit the memory budget beside the strips; \
-             fitting every pair"
-        );
-    }
-    let proof = match path.triangular() && proof_fits {
-        true => prove_empty_pairs(
-            pre,
-            dfbs,
-            spaces,
-            &unique,
-            mine,
-            SkipGate {
-                scale,
-                eps,
-                fock_screen,
-                fo: &fo,
-                fv: &fv,
-            },
-            dcfg.aux_radius_bohr,
-        )
-        .unwrap_or_else(|e| {
-            // The skip is optional and rank-local: an inconclusive proof
-            // fits every pair (the result `Off` gives), so this rank still
-            // reaches the gather collectives the other ranks wait in.
-            eprintln!("lmp2_direct: pair-skip proof inconclusive ({e}); fitting every pair");
-            None
-        }),
-        false => None,
-    };
+    let proof = pair_skip_proof(
+        pre,
+        (dfbs, dcfg.aux_radius_bohr),
+        spaces,
+        (&unique, mine),
+        SkipGate {
+            scale,
+            eps,
+            fock_screen,
+            fo: &fo,
+            fv: &fv,
+        },
+        path,
+        room,
+    );
     if let Some(p) = &proof {
         stats.n_pair_skip_bounded = p.g_bound.iter().filter(|g| g.is_finite()).count();
         stats.n_pairs_proved_empty = p.empty.iter().filter(|&&e| e).count();
@@ -9159,8 +9237,13 @@ mod memory_gate_tests {
             est.resident_peak()
         );
         assert!(rel < 0.02, "pair-block estimate off by {rel:.3e}");
-        // a level shift is part of the blocks and of their bound
-        let (smooth, _) = ungated(&c, 1e-4);
+        assert_eq!(r.e_corr.to_bits(), e_ungated.to_bits());
+    }
+
+    /// The level shift of a smooth cutoff is part of the blocks and of their bound.
+    #[test]
+    fn a_level_shift_is_part_of_the_pair_block_bound() {
+        let (smooth, _) = ungated(&case(6), 1e-4);
         assert!(smooth.shift_bytes() > 0);
         for pb in &smooth.pairs {
             let held = std::mem::size_of::<PairBlock>() + pb.heap_bytes();
@@ -9168,7 +9251,6 @@ mod memory_gate_tests {
             assert!(held <= pair_bytes(n, smooth.f_vv.nrows(), n * (n + 1) / 2));
             assert!(pb.denom.shift.len() <= n * (n + 1) / 2);
         }
-        assert_eq!(r.e_corr.to_bits(), e_ungated.to_bits());
     }
 
     /// The stage-5 strips on scratch disk (storage policy `disk`, and
