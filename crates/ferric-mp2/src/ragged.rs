@@ -347,6 +347,11 @@ impl PairBlock {
         self.j_blk.len() + self.denom.row.len() + self.denom.col.len()
     }
 
+    /// Zero the elements of `x` off the pattern of this block.
+    pub(crate) fn project(&self, x: &mut Array2<f64>) {
+        apply_pattern(x, &self.pat, self.db.len());
+    }
+
     /// Bytes of the level shift.
     fn shift_bytes(&self) -> usize {
         std::mem::size_of_val(&self.denom.shift[..])
@@ -465,6 +470,16 @@ impl Ragged {
         self.orders(p) as f64
     }
 
+    /// The part of block `p` in the inner product of two vectors over ordered
+    /// pairs, from its blocks `a` and `b` in them.
+    fn weighted_dot<S, T>(&self, p: usize, a: &ArrayBase<S, Ix2>, b: &ArrayBase<T, Ix2>) -> f64
+    where
+        S: Data<Elem = f64>,
+        T: Data<Elem = f64>,
+    {
+        (a * b).sum() * self.weight(p)
+    }
+
     /// Every ordered pair: the stored blocks in order, each followed by its
     /// mirror where that has no block of its own.
     pub fn ordered(&self) -> Vec<PairRef> {
@@ -530,7 +545,7 @@ impl Ragged {
             .zip(y.par_iter())
             .enumerate()
             .filter(|(p, _)| mine(*p))
-            .map(|(p, (a, b))| (a * b).sum() * self.weight(p))
+            .map(|(p, (a, b))| self.weighted_dot(p, a, b))
             .collect()
     }
 
@@ -847,6 +862,15 @@ pub(crate) fn block_views<'a>(
     out
 }
 
+/// The blocks of the panel `(p0, p1)`, packed in `flat`.
+fn panel_views<'f>(
+    rg: &Ragged,
+    (p0, p1): (usize, usize),
+    flat: &'f [f64],
+) -> Vec<ArrayView2<'f, f64>> {
+    block_views(flat, &block_dims(&rg.pairs[p0..p1]))
+}
+
 /// [`block_views`], to write through.
 fn block_views_mut<'a>(
     mut flat: &'a mut [f64],
@@ -976,11 +1000,8 @@ impl<'a> PanelVector<'a> {
             Self::Stored(rg, st) => {
                 let lanes = vec![st.read_lane(&passes.panels)?];
                 stream_panels(lanes, passes.ahead, |k, flat, _| {
-                    let (p0, p1) = passes.panels[k];
-                    f(
-                        (p0, p1),
-                        &block_views(flat[0], &block_dims(&rg.pairs[p0..p1])),
-                    );
+                    let pan = passes.panels[k];
+                    f(pan, &panel_views(rg, pan, flat[0]));
                     Ok(())
                 })
             }
@@ -1120,27 +1141,53 @@ pub fn pair_block_from_g_cand_gated(
         gate.dim(),
         "pair_block_from_g_cand_gated: gate shape differs from g"
     );
-    let nv = cand.len();
-    let mut any_a = vec![false; nv];
-    let mut any_b = vec![false; nv];
-    let mut any = false;
-    for a in 0..nv {
-        for b in 0..nv {
-            let jd = gate[(a, b)].abs();
-            let kd = gate[(b, a)].abs();
-            if eps == 0.0 || jd > eps || kd > eps {
-                any_a[a] = true;
-                any_b[b] = true;
-                any = true;
+    pack_kept((i, j), g, &ElementGate { gate, eps }, cand, (fo, fv))
+}
+
+/// Which elements of a candidate square stay: those with `|gate| > eps` in either
+/// order of the virtuals, all of them at `eps == 0`.
+struct ElementGate<'a> {
+    gate: &'a Array2<f64>,
+    eps: f64,
+}
+
+impl ElementGate<'_> {
+    fn keeps(&self, a: usize, b: usize) -> bool {
+        self.eps == 0.0 || self.gate[(a, b)].abs() > self.eps || self.gate[(b, a)].abs() > self.eps
+    }
+
+    /// The rows and the columns of the square with a kept element.
+    fn kept_axes(&self) -> (Vec<usize>, Vec<usize>) {
+        let nv = self.gate.nrows();
+        let mut any_a = vec![false; nv];
+        let mut any_b = vec![false; nv];
+        for a in 0..nv {
+            for b in 0..nv {
+                if self.keeps(a, b) {
+                    any_a[a] = true;
+                    any_b[b] = true;
+                }
             }
         }
+        let axis = |any: Vec<bool>| -> Vec<usize> { (0..nv).filter(|&k| any[k]).collect() };
+        (axis(any_a), axis(any_b))
     }
-    if !any {
+}
+
+/// The block of pair `(i, j)` with the elements of `g` that `kept` keeps, on the
+/// rows and columns that hold one. `None` when nothing is kept.
+fn pack_kept(
+    (i, j): (usize, usize),
+    g: &Array2<f64>,
+    kept: &ElementGate<'_>,
+    cand: &[usize],
+    (fo, fv): (&[f64], &[f64]),
+) -> Option<PairBlock> {
+    // local (candidate-space) retained axes -> GLOBAL virtual indices
+    let (da_loc, db_loc) = kept.kept_axes();
+    if da_loc.is_empty() {
         return None;
     }
-    // local (candidate-space) retained axes -> GLOBAL virtual indices
-    let da_loc: Vec<usize> = (0..nv).filter(|&a| any_a[a]).collect();
-    let db_loc: Vec<usize> = (0..nv).filter(|&b| any_b[b]).collect();
     let da: Vec<usize> = da_loc.iter().map(|&a| cand[a]).collect();
     let db: Vec<usize> = db_loc.iter().map(|&b| cand[b]).collect();
     let (na, nb) = (da.len(), db.len());
@@ -1148,15 +1195,13 @@ pub fn pair_block_from_g_cand_gated(
     let mut j_blk = Array2::<f64>::zeros((na, nb));
     for (r, &al) in da_loc.iter().enumerate() {
         for (c, &bl) in db_loc.iter().enumerate() {
-            // (ia|ib) is symmetric, the product that made it to rounding only
-            let jd = match i == j {
-                true => 0.5 * (g[(al, bl)] + g[(bl, al)]),
-                false => g[(al, bl)],
-            };
-            let (gj, gk) = (gate[(al, bl)], gate[(bl, al)]);
-            if eps == 0.0 || gj.abs() > eps || gk.abs() > eps {
+            if kept.keeps(al, bl) {
                 pat[r * nb + c] = true;
-                j_blk[(r, c)] = jd;
+                // (ia|ib) is symmetric, the product that made it to rounding only
+                j_blk[(r, c)] = match i == j {
+                    true => 0.5 * (g[(al, bl)] + g[(bl, al)]),
+                    false => g[(al, bl)],
+                };
             }
         }
     }
@@ -1650,8 +1695,15 @@ fn gated_blocks(
         }
     }
     let mut blocks = sharp(Some(&w), WEIGHT_FLOOR);
+    fade(&mut blocks, &w, cand);
+    blocks
+}
+
+/// Give the kept elements of a pair's block (none: nothing to do) the level shift
+/// of their weights `w`, on the candidate square.
+fn fade(blocks: &mut [PairBlock], w: &Array2<f64>, cand: &[usize]) {
     let Some(pb) = blocks.first() else {
-        return blocks;
+        return;
     };
     // `w` is symmetric, so the block serves both orders of the pair
     let kept: Vec<usize> = (0..cand.len())
@@ -1661,10 +1713,9 @@ fn gated_blocks(
         .select(ndarray::Axis(0), &kept)
         .select(ndarray::Axis(1), &kept);
     let shift = level_shift(&w, &pb.denom);
-    for pb in &mut blocks {
+    for pb in blocks {
         pb.denom.shift = Arc::clone(&shift);
     }
-    blocks
 }
 
 /// [`pair_blocks_screened`] of a sharp mask with the gate already evaluated
@@ -2162,6 +2213,17 @@ fn owned_blocks<R: Send>(
         .collect()
 }
 
+/// The parts of the owned blocks of `panel` in the inner product of `x`, every
+/// block, and `y`, those of the panel.
+fn panel_dots(
+    rg: &Ragged,
+    panel: (usize, usize),
+    x: &[Array2<f64>],
+    y: &[Array2<f64>],
+) -> Vec<f64> {
+    owned_blocks(rg, panel, |k| rg.weighted_dot(k, &x[k], &y[k - panel.0]))
+}
+
 /// The solve of a zero right-hand side.
 fn zero_solve(rg: &Ragged) -> RaggedSolve {
     let mut t = rg.owned_zeros();
@@ -2187,7 +2249,7 @@ fn project_blocks(rg: &Ragged, b: &mut [Array2<f64>]) {
             (pb.da.len(), pb.db.len()),
             "ragged PCG: rhs block shape"
         );
-        apply_pattern(b, &pb.pat, pb.db.len());
+        pb.project(b);
     }
 }
 
@@ -2240,9 +2302,7 @@ where
         let (matvec_into, flops) = (&mut self.matvec_into, &mut self.flops);
         self.ap.write(&self.passes, |pan, ab| {
             matvec_into(p, pan.0, ab, flops);
-            dots.extend(owned_blocks(rg, pan, |k| {
-                (&p[k] * &ab[k - pan.0]).sum() * rg.weight(k)
-            }));
+            dots.extend(panel_dots(rg, pan, p, ab));
         })?;
         Ok(self.sum(&dots))
     }
@@ -2270,7 +2330,7 @@ where
                 .for_each(|(_, (rk, apk))| rk.scaled_add(-alpha, apk));
             for (x, y) in owned_blocks(rg, pan, |k| {
                 let rk = &rb[k - pan.0];
-                ((rk * rk).sum() * rg.weight(k), over_denominator(rg, k, rk))
+                (rg.weighted_dot(k, rk, rk), over_denominator(rg, k, rk))
             }) {
                 rr.push(x);
                 rz.push(y);
@@ -2507,6 +2567,13 @@ struct RingTriple {
 /// Bytes a triple of a [`RingPlan`] holds beside its panel and index lists.
 pub(crate) const RING_TRIPLE_BYTES: usize = std::mem::size_of::<RingTriple>();
 
+/// Bytes of a triple with index lists of these lengths: its panel, the lists and
+/// [`RING_TRIPLE_BYTES`].
+fn ring_triple_bytes(cset: usize, rows: usize, cols: usize) -> usize {
+    let idx = std::mem::size_of::<(usize, usize)>();
+    rows * cset * 8 + (cset + rows + cols) * idx + RING_TRIPLE_BYTES
+}
+
 /// Bytes one worker of a ring product holds beside its output block, for pairs of
 /// at most `n` virtuals and `no` occupied orbitals: the panels of the two factors
 /// and their product, and the index lists of one output pair (a list grows by
@@ -2655,7 +2722,6 @@ impl RingPlan {
     /// anything.
     pub fn bytes_for(rg: &Ragged) -> usize {
         let order = OrderedPairs::of(rg);
-        let idx = std::mem::size_of::<(usize, usize)>();
         order
             .refs
             .iter()
@@ -2663,9 +2729,7 @@ impl RingPlan {
                 triple_index_sets(rg, &order, out)
                     .iter()
                     .map(|(_, _, cset, rows, cols)| {
-                        rows.len() * cset.len() * 8
-                            + (cset.len() + rows.len() + cols.len()) * idx
-                            + RING_TRIPLE_BYTES
+                        ring_triple_bytes(cset.len(), rows.len(), cols.len())
                     })
                     .sum::<usize>()
             })
@@ -3158,7 +3222,7 @@ pub(crate) mod tests {
     ) -> (Vec<Array2<f64>>, usize, f64, bool, CgTrace) {
         let mut r = neg_j_rhs(rg);
         for (b, pb) in r.iter_mut().zip(&rg.pairs) {
-            apply_pattern(b, &pb.pat, pb.db.len());
+            pb.project(b);
         }
         let bnorm = rg.dot(&r, &r).sqrt();
         let quotient = |r: &[Array2<f64>]| -> Vec<Array2<f64>> {
@@ -3398,8 +3462,11 @@ pub(crate) mod tests {
                     );
                     assert_eq!((&a.pos_da, &a.pos_db), (&b.pos_da, &b.pos_db));
                     assert_eq!(a.denom, b.denom);
-                    let same = |(p, q): (&f64, &f64)| p.to_bits() == q.to_bits();
-                    assert!(a.j_blk.iter().zip(&b.j_blk).all(same));
+                    assert!(a
+                        .j_blk
+                        .iter()
+                        .zip(b.j_blk.iter())
+                        .all(|(p, q)| p.to_bits() == q.to_bits()));
                 }
                 _ => panic!("gated and original disagree on emptiness at eps {eps}"),
             }

@@ -21,7 +21,7 @@ use ndarray::Array2;
 use rayon::prelude::*;
 
 use crate::lmp2_direct::{OoGram, PpFitted};
-use crate::ragged::{apply_pattern, gather_into, Ragged};
+use crate::ragged::{gather_into, Ragged};
 
 /// pp-ladder source.
 pub enum PpSource<'a> {
@@ -141,7 +141,7 @@ pub fn apply_ladders_into(
                 }
             }
             *out += &rp;
-            apply_pattern(out, &pb.pat, pb.db.len());
+            pb.project(out);
             fl
         })
         .sum::<u64>();

@@ -31,7 +31,7 @@
 //! output row (and no GEMM over all `j`) keeps a block's bits free of which other
 //! blocks are made with it.
 
-use crate::ragged::{apply_pattern, fvv_sparse_kept, PairBlock, PairRef, Ragged};
+use crate::ragged::{fvv_sparse_kept, PairBlock, PairRef, Ragged};
 use ferric_core::exec::WorkerWidth;
 use ferric_core::FerricError;
 use ndarray::linalg::{general_mat_mul, general_mat_vec_mul};
@@ -196,7 +196,7 @@ impl<'a> PairProduct<'a> {
                 add_partner(z, self.parity.sign());
             }
             pb.denom.add_shift(&t[p], z);
-            apply_pattern(z, &pb.pat, pb.db.len());
+            pb.project(z);
         });
         *flops += done.into_inner();
     }
@@ -539,7 +539,7 @@ mod tests {
         let block = |of: PairRef| {
             let pb = &rg.pairs[of.p];
             let mut x = Array2::from_shape_simple_fn((pb.da.len(), pb.db.len()), &mut next);
-            apply_pattern(&mut x, &pb.pat, pb.db.len());
+            pb.project(&mut x);
             of.owned(&x)
         };
         let x: Vec<_> = rg.ordered().into_iter().map(block).collect();
