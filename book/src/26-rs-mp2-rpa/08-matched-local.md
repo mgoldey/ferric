@@ -322,9 +322,13 @@ $$ E^{\mathrm B}_c(W) - E^{\mathrm B}_c = 2\,\langle J_s, \mathcal G_W J_s\rangl
 
 $$ \langle J_x, \mathcal G_W J_x\rangle = \lVert t_x - t_x(W)\rVert_{\mathcal A}^2 + \langle t_x(W), \Pi\,t_x(W)\rangle . $$
 
-The second term is new. It is the price of the partial weights: the error is
-larger than with a hard cutoff at the same $\epsilon$, and it grows with
-$\rho$.
+The second term is new. It is the price of the partial weights. For each
+operator $x$ alone the left side is larger than with a hard cutoff at the same
+$\epsilon$, and it grows with $\rho$, because $\Pi$ does. The matched error
+(@eq:matched-local-switch-error) is a combination of such terms with both signs,
+so the same does not follow for it. It was measured: for butane in 6-31G the
+error is 0.75 mEh with $\rho = 1.001$ and 1.86 mEh with $\rho = 3$ at
+$\epsilon = 10^{-4}$, and 0.022 and 0.051 mEh at $\epsilon = 10^{-5}$.
 
 Both energies are evaluated in the Hylleraas form
 $\langle y, 2WJ_x - [\ldots]\,y\rangle$ with the bracket of
