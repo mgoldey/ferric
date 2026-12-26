@@ -228,23 +228,21 @@ fn the_riccati_solve_charges_the_pool() {
     );
 }
 
-/// The bytes of one amplitude set, which holds both orders of a pair.
+/// The bytes of one amplitude set: a block for both orders of a pair.
 fn set_bytes(rg: &ferric_mp2::ragged::Ragged) -> usize {
-    8 * rg
-        .ordered_blocks(|pb| &pb.j_blk)
-        .iter()
-        .map(|b| b.len())
-        .sum::<usize>()
+    let blocks = rg.ordered_blocks(|pb| &pb.j_blk);
+    let of = |b: &ndarray::Array2<f64>| 8 * b.len() + std::mem::size_of_val(b);
+    blocks.iter().map(of).sum()
 }
 
-/// With a smooth cutoff the least charge holds the level shifts. It is never
-/// above the solve with its ring plan, which is what the sharp solve charged
-/// when the plan was not optional: in H2, with one pair, the plan is as large
-/// as one amplitude set, and the shifts would lift the charge above it.
+/// The solve counts the level shifts of a smooth cutoff, and its least charge is
+/// the smaller of the solve with its ring plan and the one with B in its place.
+/// In H2, with one pair, the two are nearly the same.
 #[test]
-fn the_least_charge_counts_the_shifts_and_never_exceeds_the_planned_solve() {
+fn the_least_charge_counts_the_shifts_and_takes_the_smaller_ring_factor() {
     use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
     use ferric_mp2::lmp2_amplitude::assemble_ragged_direct_aux;
+    use ferric_mp2::ragged::RingPlan;
     let smooth = |su: &Setup, eps: f64| {
         let vvhv = build_vvhv(&su.mol, &su.obs, &su.obs_bs, &su.rhf).unwrap();
         let (op, cfg) = (Operator::coulomb(), AmplitudeLmp2Config::default());
@@ -257,23 +255,21 @@ fn the_least_charge_counts_the_shifts_and_never_exceeds_the_planned_solve() {
             .unwrap()
             .0
     };
-    let water = smooth(&water_631g(), 1e-3);
-    assert!(water.shift_bytes() > 0);
-    // 7 working sets and B with its weights
-    let gathered = 8 * set_bytes(&water) + water.shift_bytes();
-    assert_eq!(riccati_least_bytes(&water, None), gathered);
-    assert!(gathered < riccati_solve_bytes(&water, None));
-
-    let h2 = system("h2.xyz", "cc-pvtz", "cc-pvtz-rifit");
-    let capped = [1e-2, 3e-3, 1e-3, 3e-4, 1e-4].map(|eps| {
-        let rg = smooth(&h2, eps);
-        let gathered = 8 * set_bytes(&rg) + rg.shift_bytes();
+    let check = |mut rg: ferric_mp2::ragged::Ragged| {
         let planned = riccati_solve_bytes(&rg, None);
-        assert_eq!(riccati_least_bytes(&rg, None), gathered.min(planned));
-        eprintln!("H2 eps {eps:.0e}: gathered {gathered}, planned {planned}");
-        gathered > planned
-    });
-    assert!(capped.contains(&true), "no case reaches the cap");
+        let gathered = planned - RingPlan::bytes_for(&rg) + set_bytes(&rg);
+        assert_eq!(riccati_least_bytes(&rg, None), planned.min(gathered));
+        let shift = rg.shift_bytes();
+        for pb in &mut rg.pairs {
+            pb.denom.shift = Default::default();
+        }
+        assert_eq!(riccati_solve_bytes(&rg, None), planned - shift);
+        shift
+    };
+    assert!(check(smooth(&water_631g(), 1e-3)) > 0);
+    let h2 = system("h2.xyz", "cc-pvtz", "cc-pvtz-rifit");
+    let shifts = [1e-2, 3e-3, 1e-3, 3e-4, 1e-4].map(|eps| check(smooth(&h2, eps)));
+    assert!(shifts.iter().any(|&n| n > 0), "no element in the switch");
     // such a solve runs, and counts all it holds back in
     let cfg = AmplitudeDrpaConfig {
         eps: 1e-2,

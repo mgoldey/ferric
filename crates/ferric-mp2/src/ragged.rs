@@ -258,6 +258,11 @@ impl PairRef {
         }
     }
 
+    /// The integrals of `(i, j)`.
+    pub(crate) fn of_pairs<'a>(&self, rg: &'a Ragged) -> ArrayView2<'a, f64> {
+        self.oriented(&rg.pairs[self.p].j_blk)
+    }
+
     /// [`Self::oriented`], copied row-major.
     pub fn owned(&self, x: &Array2<f64>) -> Array2<f64> {
         self.oriented(x).as_standard_layout().into_owned()
@@ -404,6 +409,12 @@ impl Ragged {
     /// The pairs `(i, k)`, in the order of `pairs`.
     pub fn with_first(&self, i: usize) -> &[PairRef] {
         self.first.get(&i).map_or(&[], Vec::as_slice)
+    }
+
+    /// The most virtuals a pair has.
+    pub(crate) fn widest(&self) -> usize {
+        let of = |pb: &PairBlock| pb.da.len().max(pb.db.len());
+        self.pairs.iter().map(of).max().unwrap_or(0)
     }
 
     /// The occupied orbitals with a pair.
@@ -2495,6 +2506,34 @@ struct RingTriple {
     panel_x: Array2<f64>,
 }
 
+/// Bytes a triple of a [`RingPlan`] holds beside its panel and index lists.
+pub(crate) const RING_TRIPLE_BYTES: usize = std::mem::size_of::<RingTriple>();
+
+/// Bytes one worker of a ring product holds beside its output block, for pairs of
+/// at most `n` virtuals and `no` occupied orbitals: the panels of the two factors
+/// and their product, and the index lists of one output pair (a list grows by
+/// doubling).
+pub(crate) fn ring_worker_bytes(n: usize, no: usize) -> usize {
+    let idx = std::mem::size_of::<(usize, usize)>();
+    let lists = std::mem::size_of::<TripleIndex>() + 6 * n * idx;
+    3 * 8 * n * n + 2 * no * lists
+}
+
+/// The blocks `each(o)`, `o < n`, of a ring product, on as many workers as the
+/// budget holds at `scratch` bytes each.
+fn ring_blocks(
+    n: usize,
+    scratch: usize,
+    each: impl Fn(usize) -> Array2<f64> + Sync + Send,
+) -> Vec<Array2<f64>> {
+    let mut out = vec![Array2::zeros((0, 0)); n];
+    let jobs = out.iter_mut().enumerate().collect();
+    crate::pair_product::run(scratch, jobs, |(o, z): (usize, &mut Array2<f64>)| {
+        *z = each(o);
+    });
+    out
+}
+
 /// Pre-resolved ring-product plan for a FIXED pattern (`rg`) and a FIXED
 /// first operand `x` — built once per solve, reused every fixed-point
 /// iteration. Amortizes two things that [`ring_product`] recomputes on
@@ -2561,7 +2600,9 @@ fn triple_index_sets(rg: &Ragged, order: &OrderedPairs, out: PairRef) -> Vec<Tri
     // the places in `at` of the virtuals `dom`
     let common = |dom: &[usize], at: &[usize]| -> Vec<(usize, usize)> {
         let hit = dom.iter().enumerate().map(|(k, &a)| (k, at[a]));
-        hit.filter(|&(_, x)| x != usize::MAX).collect()
+        let mut hit: Vec<_> = hit.filter(|&(_, x)| x != usize::MAX).collect();
+        hit.shrink_to_fit();
+        hit
     };
     let mut sets = Vec::new();
     for ik in rg.with_first(out.i) {
@@ -2606,7 +2647,8 @@ impl RingTriple {
 
 impl RingPlan {
     /// Bytes a [`RingPlan`] built on `rg` holds: every gathered `panel_x`
-    /// (`rows × cset` f64) plus its three `(usize, usize)` index lists.
+    /// (`rows × cset` f64), its three `(usize, usize)` index lists and the
+    /// triple itself.
     ///
     /// This is the dominant allocation of the dRPA Riccati solve when the
     /// pattern is full: at ε = 0 every output pair has `no` triples of
@@ -2623,7 +2665,9 @@ impl RingPlan {
                 triple_index_sets(rg, &order, out)
                     .iter()
                     .map(|(_, _, cset, rows, cols)| {
-                        rows.len() * cset.len() * 8 + (cset.len() + rows.len() + cols.len()) * idx
+                        rows.len() * cset.len() * 8
+                            + (cset.len() + rows.len() + cols.len()) * idx
+                            + RING_TRIPLE_BYTES
                     })
                     .sum::<usize>()
             })
@@ -2632,7 +2676,7 @@ impl RingPlan {
 
     /// Build the plan for ring products with a CONSTANT first operand `x`
     /// (caller's responsibility: `x` must not change for the lifetime of
-    /// this plan — the dRPA solver holds `x = b_blocks`, assembled once
+    /// this plan — the dRPA solver forms `x`, B with its weights, once
     /// before the fixed-point loop starts).
     pub fn new(rg: &Ragged, x: &[Array2<f64>]) -> RingPlan {
         let order = OrderedPairs::of(rg);
@@ -2661,18 +2705,16 @@ impl RingPlan {
 /// every call) and must be indexed identically to the `rg` the plan was
 /// built from (same pair order/count) — same contract as [`ring_product`].
 pub fn ring_product_planned(plan: &RingPlan, y: &[Array2<f64>]) -> Vec<Array2<f64>> {
-    use rayon::prelude::*;
-    plan.triples
-        .par_iter()
-        .zip(&plan.dims)
-        .map(|(triples, &(na, nb))| {
-            let mut acc = Array2::<f64>::zeros((na, nb));
-            for t in triples {
-                accumulate_triple(&mut acc, t, y);
-            }
-            acc
-        })
-        .collect()
+    // the panel of `y` and the product
+    let scratch = plan.triples.iter().flatten();
+    let scratch = scratch.map(|t| 8 * (t.cset.len() + t.rows.len()) * t.cols.len());
+    ring_blocks(plan.dims.len(), scratch.max().unwrap_or(0), |o| {
+        let mut acc = Array2::<f64>::zeros(plan.dims[o]);
+        for t in &plan.triples[o] {
+            accumulate_triple(&mut acc, t, y);
+        }
+        acc
+    })
 }
 
 #[inline]
@@ -2711,20 +2753,17 @@ fn accumulate_triple(acc: &mut Array2<f64>, t: &RingTriple, y: &[Array2<f64>]) {
 /// deterministic by construction). The result is NOT pattern-masked here;
 /// callers project with [`apply_pattern`] when required.
 pub fn ring_product(rg: &Ragged, x: &[Array2<f64>], y: &[Array2<f64>]) -> Vec<Array2<f64>> {
-    use rayon::prelude::*;
     let order = OrderedPairs::of(rg);
-    order
-        .refs
-        .par_iter()
-        .map(|&out| {
-            let mut acc = Array2::<f64>::zeros((out.rows(rg).len(), out.cols(rg).len()));
-            // One gathered panel at a time; [`RingPlan`] keeps them all.
-            for idx in triple_index_sets(rg, &order, out) {
-                accumulate_triple(&mut acc, &RingTriple::gather(idx, x), y);
-            }
-            acc
-        })
-        .collect()
+    let scratch = ring_worker_bytes(rg.widest(), rg.occupied().count());
+    ring_blocks(order.refs.len(), scratch, |o| {
+        let out = order.refs[o];
+        let mut acc = Array2::<f64>::zeros((out.rows(rg).len(), out.cols(rg).len()));
+        // One gathered panel at a time; [`RingPlan`] keeps them all.
+        for idx in triple_index_sets(rg, &order, out) {
+            accumulate_triple(&mut acc, &RingTriple::gather(idx, x), y);
+        }
+        acc
+    })
 }
 
 #[cfg(test)]

@@ -380,7 +380,7 @@ fn union(rg: &Ragged, sources: &[PairRef]) -> (Vec<usize>, usize) {
 
 /// Run `body` over `jobs` whose workers each hold `scratch` bytes: charged, and
 /// on no more workers than the budget holds. Every job owns its output.
-fn run<J: Send>(scratch: usize, jobs: Vec<J>, body: impl Fn(J) + Sync + Send) {
+pub(crate) fn run<J: Send>(scratch: usize, jobs: Vec<J>, body: impl Fn(J) + Sync + Send) {
     const WHAT: &str = "scratch of a pair product";
     let width = WorkerWidth::beside_live(scratch, 0, None);
     let _charge = width.charge_soft(WHAT, jobs.len());

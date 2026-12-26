@@ -64,15 +64,16 @@ use crate::lmp2_amplitude::{
     FOCK_SCREEN_KAPPA_DEFAULT,
 };
 use crate::lmp2_direct::{assemble_ragged_direct_local_screened, DirectConfig, DirectStats};
-use crate::pair_product::ordered_product;
+use crate::pair_product::{ordered_product, panel_bytes, worker_bytes};
 use crate::ragged::{
     apply_pattern, fock_dressed, kept_fraction, larger, occupied_couplings, occupied_gate,
-    occupied_kappa, ring_product, ring_product_planned, smooth_weights, PairBlock, Ragged,
-    RingPlan,
+    occupied_kappa, ring_product, ring_product_planned, ring_worker_bytes, smooth_weights,
+    PairBlock, PairRef, Ragged, RingPlan, RING_TRIPLE_BYTES,
 };
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ferric_mo::metric::metric_inverse_sqrt;
 use ferric_mo::mo_stream::{eri3_budget_bytes, eri3_mo_ov_blocked};
+use ferric_tensors::store::VecHistory;
 
 /// Configuration for amplitude-threshold dRPA via localized Riccati fixed-point iteration.
 #[derive(Debug, Clone)]
@@ -314,15 +315,20 @@ fn to2(m: &Array4<f64>) -> Array2<f64> {
 /// which needs a fixed-length iterate/error representation. Block shapes
 /// are fixed by the pattern (constant across fixed-point iterations), so
 /// the total length and layout never change within one solve.
-fn flatten_blocks(t: &[Array2<f64>]) -> Array2<f64> {
+fn flatten_blocks(t: Vec<Array2<f64>>) -> Array2<f64> {
     let total: usize = t.iter().map(|b| b.len()).sum();
     let mut out = Array2::<f64>::zeros((1, total));
-    let mut off = 0;
-    for b in t {
-        for (k, &v) in b.iter().enumerate() {
-            out[(0, off + k)] = v;
-        }
-        off += b.len();
+    for (o, x) in out.iter_mut().zip(t.iter().flatten()) {
+        *o = *x;
+    }
+    out
+}
+
+/// `next − t` for a flat `next` ([`flatten_blocks`]).
+fn increment(next: &Array2<f64>, t: Vec<Array2<f64>>) -> Array2<f64> {
+    let mut out = next.clone();
+    for (o, x) in out.iter_mut().zip(t.iter().flatten()) {
+        *o -= *x;
     }
     out
 }
@@ -608,17 +614,13 @@ pub fn amplitude_drpa_on_basis(
     ))
 }
 
-/// Ragged sets of `Σ_p da·db` f64 entries the Riccati solve holds at its
-/// peak WITHOUT DIIS: `b_blocks`, `t`, `new_t`, `f_t`, `bt`, `u`, `tu`.
-/// Read off [`riccati_masked_solve`]; keep the two in step.
-const RICCATI_WORK_COPIES: usize = 7;
-
-/// Extra ragged-sized copies DIIS adds at subspace `s`: `s` stored iterates,
-/// `s` stored error vectors, the extrapolated output, and the four flat
-/// row vectors of one step (`flat_new`, `flat_prev`, `err`, `flat_ext`).
-fn diis_copies(diis: Option<usize>) -> usize {
-    diis.map_or(0, |s| 2 * s + 5)
-}
+/// Amplitude sets (one block per ordered pair) the Riccati solve holds at its
+/// peak beside the ring factor and the DIIS history. In the residual: `t`, the
+/// residual, the intermediate `B + BT` and a ring product. In a DIIS step: the
+/// iterate and its error, each as one column, and at most two vectors' worth of
+/// buffers of the history. Read off [`riccati_masked_solve`]; keep the two in
+/// step.
+const RICCATI_WORK_COPIES: usize = 4;
 
 /// Bytes an assembled ragged pair space holds: per pair, the f64 it
 /// holds ([`PairBlock::held_elems`](crate::ragged::PairBlock::held_elems)), the pattern
@@ -634,41 +636,108 @@ pub fn ragged_bytes(rg: &Ragged) -> usize {
         .sum()
 }
 
+/// What the memory of a Riccati solve follows from.
+struct RiccatiSize {
+    /// Elements of an amplitude set, over both orders of every pair.
+    elems: usize,
+    /// Its blocks.
+    blocks: usize,
+    /// One worker of a product and the list of ordered pairs.
+    worker: usize,
+    /// The ring-product plan ([`RingPlan::bytes_for`]).
+    plan: usize,
+    /// The level shifts ([`Ragged::shift_bytes`]).
+    shift: usize,
+}
+
+impl RiccatiSize {
+    fn of(rg: &Ragged) -> Self {
+        let both = rg.pairs.iter().enumerate();
+        let ring = ring_worker_bytes(rg.widest(), rg.occupied().count());
+        Self {
+            elems: both.map(|(p, pb)| rg.orders(p) * pb.j_blk.len()).sum(),
+            blocks: rg.ordered().len(),
+            worker: ring.max(worker_bytes(rg)) + order_bytes(rg.pairs.len()),
+            plan: RingPlan::bytes_for(rg),
+            shift: rg.shift_bytes(),
+        }
+    }
+
+    /// At ε = 0 without distance maps, where every pair holds all virtuals and
+    /// no level shift exists.
+    fn exact(no: usize, nv: usize) -> Self {
+        let blocks = no.saturating_mul(no);
+        let idx = std::mem::size_of::<(usize, usize)>();
+        let panel = nv.saturating_mul(nv).saturating_mul(8);
+        let triple = panel.saturating_add(3 * nv * idx + RING_TRIPLE_BYTES);
+        Self {
+            elems: blocks.saturating_mul(nv).saturating_mul(nv),
+            blocks,
+            worker: ring_worker_bytes(nv, no).max(panel_bytes(nv, no, nv))
+                + order_bytes(no * (no + 1) / 2),
+            plan: blocks.saturating_mul(no).saturating_mul(triple),
+            shift: 0,
+        }
+    }
+
+    /// `sets` amplitude sets, a worker and the level shifts.
+    fn beside_ring(&self, sets: usize) -> usize {
+        let headers = self.blocks * std::mem::size_of::<Array2<f64>>();
+        let set = self.elems.saturating_mul(8).saturating_add(headers);
+        set.saturating_mul(sets)
+            .saturating_add(self.worker)
+            .saturating_add(self.shift)
+    }
+
+    /// With the ring plan.
+    fn planned(&self) -> usize {
+        self.beside_ring(RICCATI_WORK_COPIES)
+            .saturating_add(self.plan)
+    }
+
+    /// Without it: `B` with its weights is one more set.
+    fn gathered(&self) -> usize {
+        self.beside_ring(RICCATI_WORK_COPIES + 1)
+    }
+
+    /// The values and errors of a DIIS history of `subspace` steps.
+    fn history(&self, diis: Option<usize>) -> usize {
+        diis.map_or(0, |s| {
+            VecHistory::capacity_elems(s, self.elems).saturating_mul(2 * 8)
+        })
+    }
+}
+
+/// Bytes of the ordered pairs of `pairs` stored ones, as a ring product lists
+/// them: a [`PairRef`] and a map entry for each (a hash
+/// table has up to 16/7 slots an entry).
+fn order_bytes(pairs: usize) -> usize {
+    let entry = std::mem::size_of::<((usize, usize), usize)>() + 1;
+    2 * pairs * (std::mem::size_of::<PairRef>() + 3 * entry)
+}
+
 /// Bytes the masked Riccati solve allocates on top of the assembled `rg` when
-/// its ring plan is in memory: `RICCATI_WORK_COPIES` ragged working sets, the
-/// DIIS history at subspace `diis`, and the ring-product plan
-/// ([`RingPlan::bytes_for`]). A pool that does not hold the plan gives
-/// [`riccati_least_bytes`].
+/// its ring plan is in memory: `RICCATI_WORK_COPIES` amplitude sets, the level
+/// shifts of a smooth cutoff, one worker of a product, the DIIS history at
+/// subspace `diis`, and the ring-product plan ([`RingPlan::bytes_for`]). A pool
+/// that does not hold the plan gives [`riccati_least_bytes`].
 ///
 /// The plan dominates when the pattern is full: at ε = 0 it is `no` times
-/// the size of B, which is what made the exact (ε = 0) path the memory
-/// ceiling of this solver (C12 thrashed, then was OOM-killed).
+/// the size of B.
 pub fn riccati_solve_bytes(rg: &Ragged, diis: Option<usize>) -> usize {
-    riccati_copies_bytes(rg, RICCATI_WORK_COPIES + diis_copies(diis))
-        .saturating_add(RingPlan::bytes_for(rg))
+    let size = RiccatiSize::of(rg);
+    size.planned().saturating_add(size.history(diis))
 }
 
 /// The least the solve charges and is refused over: the smaller of
 /// [`riccati_solve_bytes`] and the solve without a ring plan, whose ring
 /// products gather the panels of their constant factor in every iteration from
-/// one more ragged set. The energy has the same bits. The second counts the
-/// level shifts of a smooth cutoff ([`Ragged::shift_bytes`]), so a smooth run is
-/// refused no earlier than a sharp one with its plan.
+/// one more amplitude set. The energy has the same bits.
 pub fn riccati_least_bytes(rg: &Ragged, diis: Option<usize>) -> usize {
-    riccati_solve_bytes(rg, diis).min(riccati_gathered_bytes(rg, diis))
-}
-
-/// The solve without a ring plan, with the level shifts.
-fn riccati_gathered_bytes(rg: &Ragged, diis: Option<usize>) -> usize {
-    riccati_copies_bytes(rg, RICCATI_WORK_COPIES + diis_copies(diis) + 1)
-        .saturating_add(rg.shift_bytes())
-}
-
-fn riccati_copies_bytes(rg: &Ragged, copies: usize) -> usize {
-    // the vectors of the solve hold both orders of a pair
-    let both = rg.pairs.iter().enumerate();
-    let n_blk: usize = both.map(|(p, pb)| rg.orders(p) * pb.j_blk.len()).sum();
-    8usize.saturating_mul(n_blk).saturating_mul(copies)
+    let size = RiccatiSize::of(rg);
+    size.planned()
+        .min(size.gathered())
+        .saturating_add(size.history(diis))
 }
 
 /// The constant first factor `w∘B` of the ring product `(w∘B) T`.
@@ -740,27 +809,16 @@ pub fn exact_drpa_peak_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize
 /// ([`crate::local_memory::exact_ragged_bytes`]): the working sets, the DIIS
 /// history at subspace `diis` and the ring-product plan.
 pub fn exact_riccati_work_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize {
-    let pairs = no.saturating_mul(no);
-    let nv2 = nv.saturating_mul(nv);
-    let idx = std::mem::size_of::<(usize, usize)>();
-    let work = pairs
-        .saturating_mul(nv2)
-        .saturating_mul(8 * (RICCATI_WORK_COPIES + diis_copies(diis)));
-    // ring plan: per output pair, `no` triples of an nv × nv panel plus three
-    // nv-long index lists
-    let plan = pairs
-        .saturating_mul(no)
-        .saturating_mul(nv2.saturating_mul(8).saturating_add(3 * nv * idx));
-    work.saturating_add(plan)
+    let size = RiccatiSize::exact(no, nv);
+    size.planned().saturating_add(size.history(diis))
 }
 
-/// The closed form of [`riccati_least_bytes`] at ε = 0, where no level shift
-/// exists: [`exact_riccati_work_bytes`], or the working sets and one more
-/// ragged set in place of the ring plan.
+/// The closed form of [`riccati_least_bytes`] at ε = 0.
 pub fn exact_riccati_least_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize {
-    let set = no.saturating_mul(nv).saturating_pow(2).saturating_mul(8);
-    let gathered = set.saturating_mul(RICCATI_WORK_COPIES + diis_copies(diis) + 1);
-    exact_riccati_work_bytes(no, nv, diis).min(gathered)
+    let size = RiccatiSize::exact(no, nv);
+    size.planned()
+        .min(size.gathered())
+        .saturating_add(size.history(diis))
 }
 
 /// The local dRPA's part of the early memory check
@@ -811,13 +869,12 @@ fn residual(
     rg: &Ragged,
     fock_product: &impl Fn(&[Array2<f64>], &mut u64) -> Vec<Array2<f64>>,
     ring: &Option<RingFactor>,
-    b_blocks: &[Array2<f64>],
     t: &[Array2<f64>],
     smooth: bool,
     flops: &mut u64,
 ) -> Vec<Array2<f64>> {
     let mut r = fock_product(t, flops);
-    let mut u = b_blocks.to_vec();
+    let mut u = rg.ordered_blocks(|pb| &pb.j_blk);
     if let Some(ring) = ring {
         for (u, bt) in u.iter_mut().zip(ring.product(rg, t)) {
             *u += &bt;
@@ -885,34 +942,29 @@ fn riccati_masked_solve(
 ) -> Result<(f64, usize, f64, u64), FerricError> {
     crate::pair_product::check_fock(rg, f_oo)?;
     // HARD charge for the least this solve allocates, before the first of it
-    // exists: the working sets, DIIS history and, unless the ring plan is
-    // smaller, B with its weights and the level shifts. A larger plan, at ε = 0
-    // `no` times B, is charged where it is built and left out if it does not
-    // fit. Inert without an installed pool.
-    let least = riccati_least_bytes(rg, cfg.diis);
-    let plan_in_least = least < riccati_gathered_bytes(rg, cfg.diis);
+    // exists: the working sets, DIIS history, level shifts and, unless the ring
+    // plan is smaller, B with its weights. A larger plan, at ε = 0 `no` times B,
+    // is charged where it is built and left out if it does not fit. Inert
+    // without an installed pool.
+    let size = RiccatiSize::of(rg);
+    let plan_in_least = size.planned() < size.gathered();
+    let least = size.planned().min(size.gathered());
     let _solve_charge = ferric_mo::ov_store::charge_mo_side(
         &format!(
             "dRPA Riccati solve ({} pairs, {} amplitudes; working sets, DIIS history)",
-            rg.ordered().len(),
-            blocks_in_order(rg).map(|pb| pb.j_blk.len()).sum::<usize>()
+            size.blocks, size.elems
         ),
-        least,
+        least.saturating_add(size.history(cfg.diis)),
     )?;
-    // With the plan the least is what a sharp mask needs: the shifts beside it
-    // are counted and refuse nothing.
-    let _shift_charge = ferric_core::memory::pool::count_global(
-        "dRPA level shifts",
-        if plan_in_least { rg.shift_bytes() } else { 0 },
-    );
     // The vectors hold one block per ordered pair: T is not symmetric at ε > 0.
-    let b_blocks = rg.ordered_blocks(|pb| &pb.j_blk);
-    let bnorm = b_blocks
+    // B is, so it stays in the stored blocks and is read in either order.
+    let pairs = rg.ordered();
+    let bnorm = pairs
         .iter()
-        .map(|b| b.iter().map(|x| x * x).sum::<f64>())
+        .map(|r| r.of_pairs(rg).iter().map(|x| x * x).sum::<f64>())
         .sum::<f64>()
         .sqrt();
-    // B is the CONSTANT first operand of `ring_product(rg, b_blocks, ·)`
+    // B is the CONSTANT first operand of the ring product `B T`
     // across every fixed-point iteration (it's the integral block, never
     // reassigned below) — build the plan once so its sub-block gathers
     // and intersection bookkeeping are paid a single time per solve
@@ -921,12 +973,13 @@ fn riccati_masked_solve(
     // a smooth distance map weights elements at ε = 0 too
     let smooth = cfg.assembly_config().cutoff().is_smooth() || rg.shift_bytes() > 0;
     let b_ring = ring_terms.then(|| {
-        let factor = ring_factor(rg, b_blocks.clone(), smooth);
+        let factor = ring_factor(rg, rg.ordered_blocks(|pb| &pb.j_blk), smooth);
         RingFactor::new(rg, factor, plan_in_least)
     });
 
     // damped fixed point T <- T - R(T)/D on the pattern, all ragged
-    let shapes: Vec<(usize, usize)> = b_blocks.iter().map(Array2::dim).collect();
+    let dim = |r: &PairRef| r.of_pairs(rg).dim();
+    let shapes: Vec<(usize, usize)> = pairs.iter().map(dim).collect();
     let mut t: Vec<Array2<f64>> = shapes.iter().map(|&n| Array2::zeros(n)).collect();
     let mut relres = 1.0;
     let mut it = 0;
@@ -941,40 +994,33 @@ fn riccati_masked_solve(
     // the intermediate B + BT is masked and weighted before T multiplies it
     // from the left, and nothing masks TB the same way. So a small odd part must
     // stay: a tolerance on it, or a T made symmetric, would change the energy.
-    // Only B and T are held at this point, so the copy, the products and the
-    // joined result fit in the counted working sets.
+    // Only T is held at this point, so the copy, the products and the joined
+    // result fit in the counted working sets.
     let fock_product =
         |t: &[Array2<f64>], flops: &mut u64| ordered_product(rg, f_oo, t.to_vec(), flops);
     let fp_rtol_eff = effective_fp_rtol(cfg);
     let mut diis = cfg.diis.map(Diis::new);
     while it < cfg.fp_max_iter && !converged {
         it += 1;
-        let res = residual(
-            rg,
-            &fock_product,
-            &b_ring,
-            &b_blocks,
-            &t,
-            smooth,
-            &mut flops,
-        );
+        let res = residual(rg, &fock_product, &b_ring, &t, smooth, &mut flops);
         let mut r2 = 0.0f64;
         let mut new_t = Vec::with_capacity(t.len());
         for ((t, pb), r) in t.iter().zip(blocks_in_order(rg)).zip(&res) {
             r2 += r.iter().map(|x| x * x).sum::<f64>();
             new_t.push(t - &pb.denom.divide(r));
         }
+        drop(res);
         project(rg, &mut new_t);
         relres = r2.sqrt() / bnorm.max(1e-300);
         if let Some(d) = diis.as_mut() {
             // error vector = iterate increment (ferric-cc convention:
             // ccsd.rs/ccd.rs/linlccd*.rs all DIIS on (amplitude, increment)
             // pairs, not the raw residual R)
-            let flat_new = flatten_blocks(&new_t);
-            let flat_prev = flatten_blocks(&t);
-            let err = &flat_new - &flat_prev;
-            let flat_ext = d.step(&flat_new, &err);
-            new_t = unflatten_blocks(&flat_ext, &shapes);
+            let mut next = flatten_blocks(new_t);
+            let err = increment(&next, t);
+            d.try_step_in_place(&mut next, &err)?;
+            drop(err);
+            new_t = unflatten_blocks(&next, &shapes);
             project(rg, &mut new_t);
         }
         t = new_t;
@@ -994,15 +1040,7 @@ fn riccati_masked_solve(
         // point relres describes). Re-measure the actual returned `t` so
         // the convergence claim is honest about what's returned, not what
         // was about to be replaced.
-        let res = residual(
-            rg,
-            &fock_product,
-            &b_ring,
-            &b_blocks,
-            &t,
-            smooth,
-            &mut flops,
-        );
+        let res = residual(rg, &fock_product, &b_ring, &t, smooth, &mut flops);
         let mut r2 = 0.0f64;
         for r in &res {
             r2 += r.iter().map(|x| x * x).sum::<f64>();
@@ -1016,13 +1054,11 @@ fn riccati_masked_solve(
     }
     // E = 1/2 Σ B ∘ T on the pattern
     let mut e_corr = 0.0;
-    for (p, pb) in blocks_in_order(rg).enumerate() {
-        let nbb = pb.db.len();
-        for r in 0..pb.da.len() {
-            for c in 0..nbb {
-                if pb.pat[r * nbb + c] {
-                    e_corr += 0.5 * b_blocks[p][(r, c)] * t[p][(r, c)];
-                }
+    for (of, t) in pairs.iter().zip(&t) {
+        let pat = rg.pairs[of.p].pat.iter();
+        for ((&on, b), t) in pat.zip(of.of_pairs(rg)).zip(t) {
+            if on {
+                e_corr += 0.5 * b * t;
             }
         }
     }

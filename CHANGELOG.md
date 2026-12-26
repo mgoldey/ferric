@@ -51,6 +51,11 @@ the files only.
   integrals only. Energies move in the last bits. Results report `matvec_path = "halved"` always: the gather
   plan and the paths `"planned"` and `"indexed"` are gone. `LocalPairs.solve` solves
   a right-hand side without the symmetry in two parts.
+- **Local dRPA needs less memory.** Beside the DIIS history the solve holds four
+  copies of the amplitudes at a time. It counted seven, and five more for a DIIS
+  step. The products run on as many threads as the memory budget has room for. The
+  memory check counts the level shifts and the work space of one thread. The energy
+  does not change.
 - **The pair fits of `integral_direct` run in less memory.** Where the budget does
   not hold the whitened strips of a whole group of pairs, the strips of one pair
   are made at a time. The energy is the same to rounding, and there are more
