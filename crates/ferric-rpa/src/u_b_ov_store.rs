@@ -59,7 +59,8 @@ use ferric_mo::mo_factors::{cut_panel_bytes, gathered_pair_bytes};
 use ferric_mo::mo_rows::mo_stream_scratch_bytes;
 use ferric_mo::ov_store::u_mo_side_worker_bytes;
 use ferric_mp2::u_rimp2::{
-    u_ov_panels, u_pair_energies_from_panels, SpinChannel, SpinPanels, URiMp2Components,
+    u_ov_panels, u_ov_panels_signed, u_pair_energies_from_panels, SpinChannel, SpinPanels,
+    URiMp2Components,
 };
 use ferric_tensors::grid::Grid;
 use ferric_tensors::store::{Panels, Residency, StoragePolicy, StoreWant, Tier};
@@ -464,6 +465,20 @@ impl UStorePlan {
         )
     }
 
+    /// The errors of [`decide`](Self::decide) for a stage that runs later,
+    /// without its notices.
+    pub(crate) fn check(
+        label: &str,
+        shape: UStoreShape,
+        load: UStoreLoad,
+        budget: usize,
+    ) -> Result<(), FerricError> {
+        use ferric_tensors::store::{scratch, storage_policy};
+        let free = scratch::free_bytes(&scratch::scratch_dir());
+        let storage = (storage_policy()?, free);
+        Self::decide_with(label, (shape, load), budget, storage, &mut |_, _| ()).map(|_| ())
+    }
+
     /// [`decide`](Self::decide) with the policy, the free scratch bytes
     /// (`None`: ample) and the move notice injected.
     pub fn decide_with(
@@ -722,11 +737,7 @@ impl<'a> UStore<'a> {
         } else {
             &self.plan.residency
         };
-        let source = crate::b_ov_store::ao_source_budget(
-            self.plan.ao_budget,
-            self.dfbs.nbasis(),
-            self.obs.nbasis(),
-        )?;
+        let source = self.source_budget()?;
         let t = crate::timing::Stage::start("updep:b_ov_store(ERI3+metric+MOtransform)");
         let b = u_ov_panels(
             (self.obs, self.dfbs, op),
@@ -738,6 +749,38 @@ impl<'a> UStore<'a> {
         )?;
         t.end();
         Ok(b)
+    }
+
+    /// Both spins' factors of `op` fitted in the metric of `fit`
+    /// ([`ferric_mo::metric_factor::CrossDressing`]): those entering with `+1`
+    /// where a held pair would be, then those entering with `-1`.
+    pub(crate) fn build_signed(
+        &self,
+        op: Operator,
+        fit: Operator,
+    ) -> Result<(SpinFactors<'_>, SpinFactors<'_>), FerricError> {
+        let _fill = self.phase("fill", self.plan.fill_bytes);
+        let t = crate::timing::Stage::start("updep:b_ov_store(ERI3+metric+MOtransform)");
+        let dressing = ferric_mo::metric_factor::CrossDressing::new(op, fit, self.dfbs)?;
+        let [pos, neg] = u_ov_panels_signed(
+            (self.obs, self.dfbs),
+            &dressing,
+            &self.spins,
+            [&self.plan.held, &self.plan.residency],
+            self.source_budget()?,
+            U_B_OV_LABEL,
+        )?;
+        t.end();
+        Ok((pos, neg))
+    }
+
+    /// The budget the AO source is built at, under the storage policy.
+    fn source_budget(&self) -> Result<usize, FerricError> {
+        crate::b_ov_store::ao_source_budget(
+            self.plan.ao_budget,
+            self.dfbs.nbasis(),
+            self.obs.nbasis(),
+        )
     }
 
     /// Soft pool charge of one stage beside the factors.

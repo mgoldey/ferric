@@ -497,7 +497,6 @@ pub fn u_ov_panels<'p>(
     metric_budget: usize,
     what: &str,
 ) -> Result<[Panels<'p>; 2], FerricError> {
-    use ferric_mo::mo_factors::{dressed_mo_blocks_into, ov_panels_by, MoPair};
     let (src_op, m) = ferric_mo::omega_ri::fit_dressing(
         &ferric_mo::omega_ri::RiFit::Coulomb,
         op,
@@ -505,8 +504,42 @@ pub fn u_ov_panels<'p>(
         metric_budget,
     )?;
     let src = ferric_mo::mo_factors::ao_source(src_op, obs, dfbs, source_budget)?;
+    let src = std::rc::Rc::new(std::cell::RefCell::new(src));
+    u_ov_panels_dressed(src, m, spins, residency, what)
+}
+
+/// [`u_ov_panels`] of a kernel fitted through another one's metric
+/// ([`ferric_mo::metric_factor::CrossDressing`]): the factor entering with
+/// `+1`, then the one entering with `-1`, each at its `residency`, from one AO
+/// source.
+pub fn u_ov_panels_signed<'p>(
+    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+    dressing: &ferric_mo::metric_factor::CrossDressing,
+    spins: &'p [SpinOv; 2],
+    [pos, neg]: [&[Residency]; 2],
+    source_budget: usize,
+    what: &str,
+) -> Result<[[Panels<'p>; 2]; 2], FerricError> {
+    let src = ferric_mo::mo_factors::ao_source(dressing.fit, obs, dfbs, source_budget)?;
+    let src = std::rc::Rc::new(std::cell::RefCell::new(src));
+    let (plus, minus) = dressing.split();
+    let of = |rows: ndarray::ArrayView2<'_, f64>, residency: &[Residency]| {
+        u_ov_panels_dressed(src.clone(), rows.to_owned(), spins, residency, what)
+    };
+    Ok([of(plus, pos)?, of(minus, neg)?])
+}
+
+/// Both spins' panels of the rows `m (P|ia)` of `src`.
+fn u_ov_panels_dressed<'p>(
+    src: std::rc::Rc<std::cell::RefCell<ferric_integrals::three_index_source::ThreeIndexSource>>,
+    m: Array2<f64>,
+    spins: &'p [SpinOv; 2],
+    residency: &[Residency],
+    what: &str,
+) -> Result<[Panels<'p>; 2], FerricError> {
+    use ferric_mo::mo_factors::{dressed_mo_blocks_into, ov_panels_by, MoPair};
     let naux = m.nrows();
-    let held = std::rc::Rc::new((std::cell::RefCell::new(src), m));
+    let held = std::rc::Rc::new((src, m));
     let both = ov_panels_by(
         move |pairs: &[MoPair<'_>], out: Vec<ndarray::ArrayViewMut2<'_, f64>>| {
             let (src, m) = &*held;

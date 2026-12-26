@@ -115,7 +115,7 @@ pub fn exact_drpa_certificate(
 /// (`validation_rs_mp2_rpa_pyscf.rs`) runs: an RHF reference with exact J and
 /// K (no approximation on the reference certificate), the erf/erfc split at
 /// the default omega (0.420 Angstrom^-1), all electrons correlated, either
-/// formulation, and the dRPA settings of [`in_pdep_anchor_scope`] on the
+/// formulation in the full fitting set, and the dRPA settings of [`in_pdep_anchor_scope`] on the
 /// grids that test runs (`in_evidence_grids`).
 fn in_rs_mp2_rpa_anchor_scope(reference: &Certificate, cfg: &RsMp2RpaConfig) -> bool {
     let d = &cfg.drpa;
@@ -124,6 +124,7 @@ fn in_rs_mp2_rpa_anchor_scope(reference: &Certificate, cfg: &RsMp2RpaConfig) -> 
         && cfg.attenuator == Attenuator::Erf
         && cfg.omega == RsMp2RpaConfig::default().omega
         && cfg.frozen_core == 0
+        && cfg.lr_aux_threshold.is_none()
         && d.trunc_thresh <= 0.0
         && d.eigensolver == Eigensolver::Dense
         && d.chi0_backend == Chi0Backend::Dense
@@ -168,6 +169,19 @@ pub fn with_rs_mp2_rpa_local(c: Certificate, eps: f64) -> Certificate {
         eps,
         "Coulomb, erf, erfc (MP2 and dRPA ring; RI fit unchanged)",
     )
+}
+
+/// Record the smaller fitting set of the long-range numbers and the local
+/// approximation the result `r` was computed with, if any.
+pub fn with_rs_mp2_rpa_result(c: Certificate, r: &crate::RsMp2RpaResult) -> Certificate {
+    let c = match &r.lr_aux {
+        Some(s) => c.with_approximation("long-range-ri", s.to_string()),
+        None => c,
+    };
+    match r.local_eps {
+        Some(eps) => with_rs_mp2_rpa_local(c, eps),
+        None => c,
+    }
 }
 
 #[cfg(test)]
@@ -325,6 +339,7 @@ mod tests {
             drpa: PdepRpaConfig::default(),
             formulation: crate::RsMp2RpaFormulation::DeltaLr,
             rings: crate::RingSelection::Needed,
+            lr_aux_threshold: None,
         };
         let c = rs_mp2_rpa_certificate(&Certificate::for_method_kind("rhf"), "a", &cfg);
         assert_eq!(c.grade, Grade::Proven);
@@ -380,6 +395,10 @@ mod tests {
             );
         }
         let outside = [
+            (
+                "a smaller long-range set",
+                with(&|c| c.lr_aux_threshold = Some(1e-2)),
+            ),
             (
                 "elliptic, 12 points",
                 with(&|c| {
