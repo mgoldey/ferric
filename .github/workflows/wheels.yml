@@ -1621,6 +1621,7 @@ jobs:
                   "libint_max_deriv_order": 2,
                   "libint_max_am": {"eri": [6, 6, 3], "eri3": [6, 6], "eri2": [6, 6], "onebody": [6, 6, 6]},
                   "libint_g12_max_am": None,
+                  "libint_spherical_aux_only": {"eri3": True, "eri2": True},
               },
               "largeam": {
                   "libint_version": "2.13.1",
@@ -1628,6 +1629,7 @@ jobs:
                   "libint_max_deriv_order": 2,
                   "libint_max_am": {"eri": [7, 6, 3], "eri3": [7, 7, 4], "eri2": [7, 7, 4], "onebody": [7, 6, 3]},
                   "libint_g12_max_am": 4,
+                  "libint_spherical_aux_only": {"eri3": False, "eri2": False},
               },
           }[variant]
           info = ferric.build_info()
@@ -1643,7 +1645,7 @@ jobs:
           ferric --version | tee /tmp/version.txt
           case "$VARIANT" in
             largeam) want="libint: 2.13.1 (eri 7,6,3; eri3 7,7,4; eri2 7,7,4; onebody 7,6,3; g12 4)" ;;
-            *) want="libint: 2.7.2 (eri 6,6,3; eri3 6,6; eri2 6,6; onebody 6,6,6; g12 none)" ;;
+            *) want="libint: 2.7.2 (eri 6,6,3; eri3 6,6; eri2 6,6; onebody 6,6,6; g12 none; spherical auxiliary only: eri3,eri2)" ;;
           esac
           grep -qxF "$want" /tmp/version.txt || { echo "::error::ferric --version lacks the line: $want"; exit 1; }
 

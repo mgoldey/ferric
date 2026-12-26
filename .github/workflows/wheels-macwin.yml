@@ -339,7 +339,7 @@ jobs:
           # The CLI reports the libint2 limits on its `libint:` line
           # (wheels.yml smoke-test asserts the same line for its pypi wheels).
           ferric --version | tr -d '\r' | tee version.txt
-          want="libint: 2.7.2 (eri 6,6,3; eri3 6,6; eri2 6,6; onebody 6,6,6; g12 none)"
+          want="libint: 2.7.2 (eri 6,6,3; eri3 6,6; eri2 6,6; onebody 6,6,6; g12 none; spherical auxiliary only: eri3,eri2)"
           grep -qxF "$want" version.txt || { echo "::error::ferric --version lacks the line: $want"; exit 1; }
           python smoke.py --all 2>&1 | tee smoke.log
           grep -E '^CASE |^SMOKE ' smoke.log >> "$GITHUB_STEP_SUMMARY"
