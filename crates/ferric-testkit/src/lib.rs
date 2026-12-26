@@ -31,6 +31,7 @@
 //! * [`molecules`]: the standard molecules loaded from `testdata/molecules`.
 //! * [`lindep`]: exactly linearly dependent basis sets and the molecules they
 //!   are used on.
+//! * [`near`]: the cutoff gate shared by virtuals close in energy, written out.
 //! * [`mpi_budget`]: the budgets the MPI ranks of a node plan with add up to
 //!   the node's.
 //! * [`scan`]: fine distance scans that show whether an energy steps.
@@ -43,6 +44,7 @@ pub mod lindep;
 pub mod matrices;
 pub mod molecules;
 pub mod mpi_budget;
+pub mod near;
 pub mod paths;
 pub mod pool;
 pub mod reference;

@@ -39,6 +39,7 @@ use crate::lmp2_amplitude::{
     checked_vvhv_with_fock, localized_spaces_with_fock, AmplitudeLmp2Config,
 };
 use crate::local_memory::{local_memory_check, LocalMemoryModel, LocalRoute, LocalShapes};
+use crate::near_levels::NearLevels;
 use crate::opmp3::{Opmp3Models, WMatrices};
 use crate::opmp3_closed_shell::{dense_energy, dense_peak_bytes, CsOpmp3Shape, DenseClosedShell};
 use crate::opmp3_driver::{Opmp3Config, Opmp3Result, OPMP3_FOCK_THRESH};
@@ -220,6 +221,7 @@ fn pattern(
     g_ab: &Array4<f64>,
     f_oo: &Array2<f64>,
     f_vv: &Array2<f64>,
+    near: &NearLevels,
     cut: Cutoff,
     fock_screen: Option<f64>,
 ) -> Ragged {
@@ -242,6 +244,7 @@ fn pattern(
                 &fv,
                 cut,
                 fock_screen,
+                near,
             ));
         }
     }
@@ -388,7 +391,14 @@ pub fn local_opmp3_on(
     let op = Operator::coulomb();
     let mut run = DenseClosedShell::new((obs, aux, op), &orbs)?;
     let k = run.pair_integrals()?;
-    let rg = pattern(&k, &sp.f_oo, &sp.f_vv, local.cutoff(), local.fock_screen);
+    let rg = pattern(
+        &k,
+        &sp.f_oo,
+        &sp.f_vv,
+        &sp.near,
+        local.cutoff(),
+        local.fock_screen,
+    );
     check_swap_closed(&rg).map_err(|e| {
         FerricError::General(format!("local OP-MP3: pattern is not swap-closed ({e})"))
     })?;

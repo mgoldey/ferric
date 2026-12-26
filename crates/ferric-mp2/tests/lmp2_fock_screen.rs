@@ -184,12 +184,20 @@ fn pattern_energy(rg: &ferric_mp2::ragged::Ragged, f_oo: &ndarray::Array2<f64>) 
 #[test]
 fn fock_screen_pattern_is_independent_of_the_schwarz_prefilter() {
     use ferric_mo::metric::metric_inverse_sqrt;
+    use ferric_mp2::cutoff::Cutoff;
     use ferric_mp2::lmp2_amplitude::{assemble_basis, assemble_ragged_direct_aux, build_vvhv};
     use ferric_mp2::ragged::{pair_blocks_screened, Ragged};
     let su = setup("alkane_8.xyz");
     let op = Operator::coulomb();
     let kappa = 1.0;
-    for eps in [1e-3, 3e-3, 1e-2] {
+    for (eps, ratio) in [
+        (1e-3, 1.0),
+        (3e-3, 1.0),
+        (1e-2, 1.0),
+        (1e-3, 3.0),
+        (3e-3, 3.0),
+    ] {
+        let cut = Cutoff { eps, ratio };
         let cfg = AmplitudeLmp2Config {
             eps,
             frozen_core: 8,
@@ -218,8 +226,9 @@ fn fock_screen_pattern_is_independent_of_the_schwarz_prefilter() {
                     &lb.f_vv,
                     &fo,
                     &fv,
-                    eps,
+                    cut,
                     Some(kappa),
+                    &lb.near,
                 ));
             }
         }
@@ -229,7 +238,7 @@ fn fock_screen_pattern_is_independent_of_the_schwarz_prefilter() {
             &su.dfbs,
             op,
             &lb,
-            eps,
+            cut,
             1.0,
             None,
             None,
@@ -245,7 +254,7 @@ fn fock_screen_pattern_is_independent_of_the_schwarz_prefilter() {
             pattern_energy(&pre, &lb.f_oo),
         );
         eprintln!(
-            "eps={eps:.0e}: full keeps {}, pre-filtered keeps {}, lost {lost}, extra {extra}, \
+            "eps={eps:.0e} ratio={ratio}: full keeps {}, pre-filtered keeps {}, lost {lost}, extra {extra}, \
              dE={:.3e}",
             rf.len(),
             rp.len(),

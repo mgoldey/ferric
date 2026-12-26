@@ -56,6 +56,14 @@ impl From<f64> for Cutoff {
     }
 }
 
+/// `u³(10 − 15u + 6u²)` with `u` clamped to `[0, 1]`: 0, 1 and two zero
+/// derivatives at the ends.
+pub(crate) fn smoothstep(u: f64) -> f64 {
+    let u = u.clamp(0.0, 1.0);
+    // rounding must not carry it past 1
+    (u * u * u * (10.0 + u * (6.0 * u - 15.0))).min(1.0)
+}
+
 impl Cutoff {
     /// Whether elements are weighted (never at ε = 0, which keeps all whole).
     pub fn is_smooth(&self) -> bool {
@@ -75,9 +83,7 @@ impl Cutoff {
     /// `g ≥ ratio · eps`, two continuous derivatives.
     pub fn weight(&self, x: f64, y: f64) -> f64 {
         let g = (0.5 * (x * x + y * y)).sqrt();
-        let u = ((g / self.eps).ln() / self.ratio.ln()).clamp(0.0, 1.0);
-        // rounding must not carry a weight past 1
-        (u * u * u * (10.0 + u * (6.0 * u - 15.0))).min(1.0)
+        smoothstep((g / self.eps).ln() / self.ratio.ln())
     }
 
     /// The weights of a square block under several gates, `1 − Π_k (1 − w_k)`:

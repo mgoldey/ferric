@@ -5,6 +5,7 @@
 //! solver are documented there and in `book/src/13-local-mp2/01-amplitude-lmp2.md`.
 
 use crate::cutoff::{level_shift, Cutoff, LevelShift, WEIGHT_FLOOR};
+use crate::near_levels::NearLevels;
 use crate::ragged_transport::position_map;
 use ferric_core::FerricError;
 use ferric_solve::{pcg_with, CgTrace, CgVectors, LinearOutcome, Residual, Solution};
@@ -1236,13 +1237,15 @@ pub fn pair_blocks_screened(
     fv: &[f64],
     eps: impl Into<Cutoff>,
     fock_screen: Option<f64>,
+    near: &NearLevels,
 ) -> Vec<PairBlock> {
     let _ = nv_full;
     let cut = eps.into();
     let dressed = fock_screen
         .filter(|_| cut.eps > 0.0)
         .map(|kappa| fock_dressed(g, cand, f_vv, (fo[i], fo[j]), fv, kappa));
-    pair_blocks_gated((i, j), g, g, dressed.as_ref(), cand, (f_vv, fo, fv), cut)
+    let fock = (f_vv, fo, fv);
+    pair_blocks_gated((i, j), g, g, dressed.as_ref(), cand, fock, (cut, near))
 }
 
 /// The blocks of pair `(i, j)` and of its mirror under `cut`: the integrals
@@ -1250,7 +1253,8 @@ pub fn pair_blocks_screened(
 /// the dressed ones ([`fock_dressed_gate`], its `g̃/κ`). A sharp cutoff keeps an
 /// element with `|gate|` or `|dressed|` above ε in either order of the
 /// virtuals. A smooth one keeps those with a weight ([`Cutoff::weight`]) and
-/// gives them the level shift of [`crate::cutoff`].
+/// gives them the level shift of [`crate::cutoff`]; it reads the gates averaged
+/// over the hard virtuals close in energy (`near`).
 pub fn pair_blocks_gated(
     (i, j): (usize, usize),
     g: &Array2<f64>,
@@ -1258,7 +1262,7 @@ pub fn pair_blocks_gated(
     dressed: Option<&Array2<f64>>,
     cand: &[usize],
     fock: (&Array2<f64>, &[f64], &[f64]),
-    cut: Cutoff,
+    (cut, near): (Cutoff, &NearLevels),
 ) -> Vec<PairBlock> {
     let nv = fock.2.len();
     let sharp = |gate: Option<&Array2<f64>>, eps: f64| {
@@ -1268,9 +1272,10 @@ pub fn pair_blocks_gated(
         let both = dressed.map(|d| larger(gate, d));
         return sharp(Some(both.as_ref().unwrap_or(gate)), cut.eps);
     }
+    let gate = near.average(gate, cand);
     let w = match dressed {
-        None => cut.weights(&[gate]),
-        Some(d) => cut.weights(&[gate, d]),
+        None => cut.weights(&[&gate]),
+        Some(d) => cut.weights(&[&gate, &near.average(d, cand)]),
     };
     let mut blocks = sharp(Some(&w), WEIGHT_FLOOR);
     let Some(pb) = blocks.first() else {
@@ -3541,7 +3546,19 @@ mod tests {
         let plain_ij = pair_block_from_g_cand(i, j, &g, &cand, nv, &f_vv, &fo, &fv, eps).unwrap();
         let gt = g.t().to_owned();
         let plain_ji = pair_block_from_g_cand(j, i, &gt, &cand, nv, &f_vv, &fo, &fv, eps).unwrap();
-        let none = pair_blocks_screened(i, j, &g, &cand, nv, &f_vv, &fo, &fv, eps, None);
+        let none = pair_blocks_screened(
+            i,
+            j,
+            &g,
+            &cand,
+            nv,
+            &f_vv,
+            &fo,
+            &fv,
+            eps,
+            None,
+            &NearLevels::default(),
+        );
         assert_eq!(none.len(), 2);
         for (x, y) in none.iter().zip([&plain_ij, &plain_ji]) {
             assert_eq!(
@@ -3573,7 +3590,19 @@ mod tests {
                 }
             }
         }
-        let some = pair_blocks_screened(i, j, &g, &cand, nv, &f_vv, &fo, &fv, eps, Some(1.0));
+        let some = pair_blocks_screened(
+            i,
+            j,
+            &g,
+            &cand,
+            nv,
+            &f_vv,
+            &fo,
+            &fv,
+            eps,
+            Some(1.0),
+            &NearLevels::default(),
+        );
         let count = |pb: &PairBlock| pb.pat.iter().filter(|&&k| k).count();
         let mut grew = false;
         for (x, y) in some.iter().zip([&plain_ij, &plain_ji]) {
@@ -3604,17 +3633,53 @@ mod tests {
         // vacuous κ: every element with a nonzero dressed integral is kept
         // (shifted g so that no element is an exact structural zero)
         let g_nz = g.mapv(|x| x + 1e-9);
-        let vac = pair_blocks_screened(i, j, &g_nz, &cand, nv, &f_vv, &fo, &fv, eps, Some(1e-300));
+        let vac = pair_blocks_screened(
+            i,
+            j,
+            &g_nz,
+            &cand,
+            nv,
+            &f_vv,
+            &fo,
+            &fv,
+            eps,
+            Some(1e-300),
+            &NearLevels::default(),
+        );
         assert!(vac
             .iter()
             .all(|pb| pb.pat.iter().all(|&k| k) && pb.da == cand));
-        let at0 = pair_blocks_screened(i, j, &g, &cand, nv, &f_vv, &fo, &fv, 0.0, Some(1.0));
+        let at0 = pair_blocks_screened(
+            i,
+            j,
+            &g,
+            &cand,
+            nv,
+            &f_vv,
+            &fo,
+            &fv,
+            0.0,
+            Some(1.0),
+            &NearLevels::default(),
+        );
         let plain0 = pair_block_from_g_cand(i, j, &g, &cand, nv, &f_vv, &fo, &fv, 0.0).unwrap();
         assert_eq!(at0[0].pat, plain0.pat);
         // a huge κ silences the dressed term: the union must then be exactly
         // the plain pattern (mutation seen to fail 2026-11-16: a gate of
         // |g~|/κ alone, without the |g| arm, drops the plain elements)
-        let big = pair_blocks_screened(i, j, &g, &cand, nv, &f_vv, &fo, &fv, eps, Some(1e12));
+        let big = pair_blocks_screened(
+            i,
+            j,
+            &g,
+            &cand,
+            nv,
+            &f_vv,
+            &fo,
+            &fv,
+            eps,
+            Some(1e12),
+            &NearLevels::default(),
+        );
         assert_eq!(big.len(), 2, "the union must keep the plain blocks");
         for (x, y) in big.iter().zip([&plain_ij, &plain_ji]) {
             assert_eq!((&x.da, &x.db, &x.pat), (&y.da, &y.db, &y.pat));

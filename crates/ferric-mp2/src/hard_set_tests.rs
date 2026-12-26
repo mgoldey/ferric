@@ -216,22 +216,60 @@ fn locality_of_the_hard_sets() {
     }
 }
 
-/// Ammonia at its threefold geometry, where the Fock block of nitrogen has
-/// degenerate pairs whose rotation nothing fixes: the range of the truncated
-/// energy over eight frames, measured (`--ignored --nocapture`).
-#[test]
-#[ignore]
-fn a_degenerate_pair_leaves_the_truncated_energy_open() {
-    let (y, z) = (0.465 * 3.0_f64.sqrt(), 0.38);
-    let xyz = format!("4\nNH3\nN 0 0 0\nH 0.93 0 {z}\nH -0.465 {y} {z}\nH -0.465 -{y} {z}\n");
-    let mol = Molecule::parse_xyz(&xyz, 0, 1).unwrap();
-    let runs: Vec<Run> = (0..8)
-        .map(|k| Run::new(turned(&mol, 0.31 * f64::from(k)), "cc-pvdz", "cc-pvdz-ri"))
-        .collect();
-    for eps in [1e-3, 1e-4, 1e-5] {
-        let of = |r: &Run| r.energy(&r.virtuals(HardSet::AtomComplement).0, eps).0;
-        let e: Vec<f64> = runs.iter().map(of).collect();
-        let [lo, hi] = [f64::min, f64::max].map(|f| e.iter().copied().reduce(f).unwrap());
-        println!("eps {eps:.0e}: range {:.1e} Ha", hi - lo);
+/// Ammonia with the given N-H bonds (Angstrom), threefold when they are equal.
+fn ammonia(bonds: [f64; 3]) -> Molecule {
+    let y = 0.465 * 3.0_f64.sqrt();
+    let at = [[0.93, 0.0], [-0.465, y], [-0.465, -y]];
+    let mut xyz = String::from("4\nNH3\nN 0 0 0\n");
+    for ([x, y], r) in at.into_iter().zip(bonds) {
+        let k = r / (x * x + y * y + 0.38 * 0.38).sqrt();
+        xyz += &format!("H {:.12} {:.12} {:.12}\n", k * x, k * y, k * 0.38);
     }
+    Molecule::parse_xyz(&xyz, 0, 1).unwrap()
+}
+
+/// The hard virtuals of `run`, and the same without their atoms: each then has
+/// a cutoff of its own ([`crate::near_levels`]).
+fn shared_and_alone(run: &Run) -> [VvHv; 2] {
+    let (shared, _) = run.virtuals(HardSet::AtomComplement);
+    let mut alone = run.virtuals(HardSet::AtomComplement).0;
+    alone.hard_atom.clear();
+    [shared, alone]
+}
+
+/// With the threefold axis the Fock block of nitrogen has degenerate pairs, and
+/// nothing fixes their rotation: turning the molecule picks another one. The
+/// truncated energy must not see it.
+#[test]
+fn a_degenerate_pair_does_not_open_the_truncated_energy() {
+    let mol = ammonia([1.0; 3]);
+    let runs = [0.0, 0.31, 0.93, 1.55].map(|x| Run::new(turned(&mol, x), "cc-pvdz", "cc-pvdz-ri"));
+    for (eps, open) in [(1e-3, 1e-5), (1e-4, 1e-7)] {
+        let e = runs
+            .each_ref()
+            .map(|r| shared_and_alone(r).map(|v| r.energy(&v, eps).0));
+        let [shared, alone] = [0, 1].map(|k| {
+            let of = |f: fn(f64, f64) -> f64| e.iter().map(|x| x[k]).reduce(f).unwrap();
+            of(f64::max) - of(f64::min)
+        });
+        println!("eps {eps:.0e}: range {shared:.1e} Ha, each on its own {alone:.1e} Ha");
+        assert!(alone > open, "the control does not see the rotation");
+        assert!(shared < 1e-9, "{shared:.1e}");
+    }
+}
+
+/// One N-H bond goes from 0.98 to 1.02 Angstrom, another stays at 1.0005: the
+/// path passes the threefold geometry at a small distance, and there the
+/// orbitals of each nearly degenerate pair turn within a few steps.
+#[test]
+fn the_truncated_energy_does_not_step_where_a_degeneracy_is_lifted() {
+    let (mut shared, mut alone) = (Vec::new(), Vec::new());
+    for k in 0..21 {
+        let r = 0.98 + 0.002 * f64::from(k);
+        let run = Run::new(ammonia([r, 1.0005, 1.0]), "cc-pvdz", "cc-pvdz-ri");
+        let [s, a] = shared_and_alone(&run).map(|v| run.energy(&v, 1e-3).0);
+        shared.push(s);
+        alone.push(a);
+    }
+    ferric_testkit::scan::assert_smooth("NH3 past C3v", &shared, &alone, 1e-9);
 }

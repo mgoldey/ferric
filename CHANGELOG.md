@@ -25,7 +25,7 @@ the files only.
   truncation error, in either direction, and no longer depend on the orientation of
   the molecule. Energies at `eps = 0` do not change. The ranked choice remains where
   the SCF dropped linearly dependent functions, and in the periodic code.
-  The local dRPA solve now stops at 0.03 `eps` instead of 0.1 `eps`, because its
+  The local dRPA solve now stops at 0.02 `eps` instead of 0.1 `eps`, because its
   solver error had become a larger share of the smaller truncation error.
 - **The local methods with an amplitude threshold use a smooth cutoff.** Local MP2,
   dRPA, LinLCCD, OP-MP3 and the local runs of `rs-mp2-rpa` used to keep or drop each
@@ -37,6 +37,10 @@ the files only.
   Rust `switch_ratio`) for the old sharp mask. `eps = 0` is exact as before. The local
   MP2 energy is still an upper bound of RI-MP2, and the mask certificate includes the
   damping. The distance cutoffs of `integral_direct` are still sharp.
+  Hard virtuals of one atom within 0.1 Ha of each other share the integral size that
+  the cutoff reads. Where two have equal energies their rotation is arbitrary, and the
+  energy of ammonia at its threefold geometry (cc-pVDZ, `eps = 1e-3`) used to depend on
+  the orientation of the molecule by 1.1e-5 Ha; it now agrees to 1e-14 Ha.
 - **The exact four-centre tensor uses the SCF's integral precision, 1e-20 (was
   1e-14).** This moves CASSCF, NEVPT2, exact-integral MP2, MP3 and LinLCCD, and
   RPAx on exact integrals. The dense CASSCF energy of octane/STO-3G was

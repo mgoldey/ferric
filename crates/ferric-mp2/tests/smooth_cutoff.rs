@@ -27,6 +27,7 @@ use ferric_mp2::opmp3_driver::{Opmp3Config, Opmp3RefKind};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::{PreparedSystem, ScfResult};
+use ferric_testkit::near::shared_gate;
 use ferric_testkit::scan::{assert_smooth, water_dimer};
 use ndarray::{Array2, Zip};
 
@@ -170,8 +171,8 @@ fn local_opmp3_does_not_step() {
 }
 
 /// ε → 0: the error falls with ε and is gone at ε = 0, whatever the ratio.
-/// At every ε the smooth energy is an upper bound of the full one, and lies
-/// above the sharp mask's, whose pattern contains the smooth one.
+/// At every ε the smooth energy is an upper bound of the full one, and here it
+/// lies above the sharp mask's.
 #[test]
 fn the_error_vanishes_with_eps_from_above() {
     let p = &scan()[0];
@@ -194,7 +195,6 @@ fn the_error_vanishes_with_eps_from_above() {
         );
         assert!(sharp.0 > -1e-10, "{sharp:?}");
         assert!(smooth.0 > sharp.0 - 1e-10, "{smooth:?} {sharp:?}");
-        assert!(smooth.1 <= sharp.1, "the smooth pattern is not larger");
         assert!(smooth.0 < last[0] && drpa < last[1], "eps {eps}");
         last = [smooth.0, drpa];
     }
@@ -217,10 +217,11 @@ fn local_drpa_solves_the_weighted_equation() {
     let (no, nv) = (lp.no, lp.nv);
     let n = no * nv;
     let b = &lp.j_dense * 2.0;
+    let gate = shared_gate(&b, &lp.f_vv.diag().to_vec(), &vvhv.hard_atom);
     let swap = |r: usize, c: usize| (r / nv * nv + c % nv, c / nv * nv + r % nv);
     for eps in [1e-2, 1e-3] {
         let w = Array2::from_shape_fn((n, n), |(r, c)| {
-            let g = (0.5 * (b[(r, c)].powi(2) + b[swap(r, c)].powi(2))).sqrt();
+            let g = (0.5 * (gate[(r, c)].powi(2) + gate[swap(r, c)].powi(2))).sqrt();
             let u = ((g / eps).ln() / 3f64.ln()).clamp(0.0, 1.0);
             u.powi(3) * (10.0 - 15.0 * u + 6.0 * u * u)
         });

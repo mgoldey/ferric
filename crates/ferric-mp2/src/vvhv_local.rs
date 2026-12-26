@@ -895,6 +895,7 @@ pub(crate) fn build_vvhv_local_with(
     };
     let n_h = nao - nocc_total - n_l;
     let mut hard_labels = Vec::new();
+    let mut hard_atom = Vec::new();
     let c_h = if n_h > 0 {
         // A4 (span-critical): the projector X = 1 − D S − C_l C_lᵀ S.
         let cl_b = Bsr::from_dense(
@@ -1036,6 +1037,7 @@ pub(crate) fn build_vvhv_local_with(
                 }
             }
         }
+        hard_atom = sel_parents;
         ch_b.to_dense()
     } else {
         Array2::<f64>::zeros((nao, 0))
@@ -1085,6 +1087,7 @@ pub(crate) fn build_vvhv_local_with(
             n_valence: n_l,
             n_hard: n_h,
             maximum_unconfirmed,
+            hard_atom,
         },
         hard_labels,
         stats,

@@ -1887,7 +1887,7 @@ CASES = [
     ),
     (
         "lmp2_smooth_cutoff_sympy.py",
-        5,
+        7,
         [
             (
                 "shift = d * (1 / w**2 - 1)",
@@ -1913,6 +1913,16 @@ CASES = [
                 "bt = tens(mat(weight * b) @ mat(t))",
                 "bt = tens(mat(keep * b) @ mat(t))",
                 "FAIL [ring-step]",
+            ),
+            (
+                "return KP * g_.multiply_elementwise(g_) * KP.T",
+                "return KP * g_.multiply_elementwise(g_)",
+                "FAIL [near-rotation]",
+            ),
+            (
+                "return np.sqrt(k @ g_**2 @ k.T)",
+                "return np.abs(g_) + 0 * k",
+                "FAIL [near-lift]",
             ),
         ],
     ),

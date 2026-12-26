@@ -135,6 +135,7 @@ fn mutated_virtual_space_fails_the_anchor() {
         n_valence: vvhv.n_valence,
         n_hard: vvhv.n_hard - 1,
         maximum_unconfirmed: vvhv.maximum_unconfirmed,
+        hard_atom: vvhv.hard_atom[..vvhv.n_hard - 1].to_vec(),
     };
     let cfg = AmplitudeDrpaConfig {
         compute_reference: true,

@@ -130,7 +130,7 @@ pub struct AmplitudeDrpaConfig {
 /// DIIS subspace of [`AmplitudeDrpaConfig::accelerated`].
 pub const ACCELERATED_DIIS_SUBSPACE: usize = 8;
 /// `eps_rtol_factor` of [`AmplitudeDrpaConfig::accelerated`].
-pub const ACCELERATED_EPS_RTOL_FACTOR: f64 = 0.03;
+pub const ACCELERATED_EPS_RTOL_FACTOR: f64 = 0.02;
 
 impl AmplitudeDrpaConfig {
     /// The solver settings of the front ends: DIIS over
@@ -1013,10 +1013,19 @@ pub fn amplitude_drpa_dense(
     let b2 = lp.j_dense.mapv(|x| 2.0 * x); // B = 2 (ia|jb)
     let cut = lcfg.cutoff();
     cut.validate("amplitude dRPA")?;
-    // the weight of the ragged path: g over the element and its virtual swap
+    // the weight of the ragged path: g over the element and its virtual swap,
+    // averaged over the hard virtuals close in energy
+    let mut gate = b2.clone();
+    let all: Vec<usize> = (0..nv).collect();
+    if cut.is_smooth() {
+        for mut block in gate.exact_chunks_mut((nv, nv)) {
+            let mean = lp.near.average(&block.to_owned(), &all);
+            block.assign(&mean);
+        }
+    }
     let weight = |row: usize, col: usize| {
         let (i, a, j, b) = (row / nv, row % nv, col / nv, col % nv);
-        cut.weight(b2[(row, col)], b2[(i * nv + b, j * nv + a)])
+        cut.weight(gate[(row, col)], gate[(i * nv + b, j * nv + a)])
     };
     let mask: Vec<bool> = b2
         .indexed_iter()
@@ -1048,6 +1057,7 @@ pub fn amplitude_drpa_dense(
             }
         }
     }
+    drop(gate);
     if d2.iter().any(|&x| x <= 0.0) {
         return Err(FerricError::General(
             "drpa_amplitude: non-positive denominator (not a gapped system?)".into(),

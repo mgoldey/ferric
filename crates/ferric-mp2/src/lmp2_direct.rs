@@ -1689,6 +1689,9 @@ struct PairFitCtx<'a> {
     eps: f64,
     /// The cutoff whose threshold is `eps`.
     cut: Cutoff,
+    /// The hard virtuals that share their cutoff. A partner outside the pair's
+    /// domain counts as zero.
+    near: &'a crate::near_levels::NearLevels,
     scale: f64,
     /// The optional Fock-propagated gate (`AmplitudeLmp2Config::fock_screen`).
     fock_screen: Option<f64>,
@@ -1814,6 +1817,7 @@ fn mask_pair(
         ctx.fv,
         ctx.cut,
         ctx.fock_screen,
+        ctx.near,
     )
 }
 
@@ -4969,6 +4973,7 @@ fn fit_pair_slots(
         fv: &fv,
         eps,
         cut,
+        near: &spaces.near,
         scale,
         fock_screen,
         nv,

@@ -14,6 +14,7 @@ use ferric_mp2::lmp2_amplitude::{
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_testkit::near::shared_gate;
 use ndarray::s;
 
 struct Setup {
@@ -106,6 +107,7 @@ fn mutated_virtual_space_fails_the_anchor() {
         n_valence: vvhv.n_valence,
         n_hard: vvhv.n_hard - 1,
         maximum_unconfirmed: vvhv.maximum_unconfirmed,
+        hard_atom: vvhv.hard_atom[..vvhv.n_hard - 1].to_vec(),
     };
     let cfg = AmplitudeLmp2Config {
         compute_reference: true,
@@ -253,8 +255,17 @@ fn ragged_vs_naive(eps: f64, switch_ratio: f64) {
     )
     .unwrap();
 
+    let gate = shared_gate(&lp.j_dense, &lp.f_vv.diag().to_vec(), &vvhv.hard_atom);
     let naive = |cut: (f64, f64), bump: f64| {
-        naive_masked_mp2(&lp.j_dense, &lp.f_oo, &lp.f_vv, lp.no, lp.nv, cut, bump)
+        naive_masked_mp2(
+            (&lp.j_dense, &gate),
+            &lp.f_oo,
+            &lp.f_vv,
+            lp.no,
+            lp.nv,
+            cut,
+            bump,
+        )
     };
     let e_naive = naive((cfg.eps, switch_ratio), 0.0);
     let dx = (r.e_corr - e_naive).abs();
@@ -281,7 +292,7 @@ fn ragged_vs_naive(eps: f64, switch_ratio: f64) {
 /// loops, sharing NOTHING with the ragged solver. `fvv_bump` perturbs
 /// Fvv[0,1]/[1,0] for the non-vacuousness arm.
 fn naive_masked_mp2(
-    j: &ndarray::Array2<f64>,
+    (j, gate): (&ndarray::Array2<f64>, &ndarray::Array2<f64>),
     f_oo: &ndarray::Array2<f64>,
     fvv: &ndarray::Array2<f64>,
     no: usize,
@@ -307,7 +318,9 @@ fn naive_masked_mp2(
                         mask[row] = eps == 0.0 || jd > eps || kd > eps;
                         continue;
                     }
-                    let g = (0.5 * (jd * jd + kd * kd)).sqrt();
+                    let ab = gate[(idx(i, a), idx(jj, b))];
+                    let ba = gate[(idx(i, b), idx(jj, a))];
+                    let g = (0.5 * (ab * ab + ba * ba)).sqrt();
                     let u = ((g / eps).ln() / ratio.ln()).clamp(0.0, 1.0);
                     let w = 6.0 * u.powi(5) - 15.0 * u.powi(4) + 10.0 * u.powi(3);
                     if w > 1e-12 {

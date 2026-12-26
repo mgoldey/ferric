@@ -408,8 +408,8 @@ without a normalization of the columns of $Y$ between steps 2 and 3. It also
 makes the truncated energy independent of the axes.
 
 An atom whose Fock block has two equal eigenvalues, such as the nitrogen of
-ammonia at its symmetric geometry, leaves the rotation of that pair open
-(section @sec:lmp2-smooth-cutoff-scope).
+ammonia at its symmetric geometry, leaves the rotation of that pair open. The
+smooth cutoff does not see it (section @sec:lmp2-smooth-cutoff-near-levels).
 
 > **Verified equation @eq:amplitude-lmp2-hard** · hard virtuals without a ranking
 >

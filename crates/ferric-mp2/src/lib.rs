@@ -82,6 +82,7 @@ pub mod lmp2_pair_skip;
 pub mod mp3;
 /// MPI-distributed RI-MP2 (aux-band striping across ranks).
 pub mod mpi_rimp2;
+pub mod near_levels;
 pub mod omega_ri_cdd;
 /// Orbital-optimized RI-MP2 with analytic gradients and Cayley rotations.
 pub mod oo_rimp2;

@@ -31,9 +31,19 @@ Checks (each prints "FAIL [<name>]" when it fails; exit status nonzero):
                      by O(delta).
   8  [ring-exact]    w = 1 everywhere is the untruncated Riccati solution: the
                      residual B + F(T) + BT + TB + TBT vanishes.
+  9  [near-rotation] sympy: the mean square of g over a pair of equal energies
+                     does not change when the pair turns, with one or both
+                     virtuals of the element in the pair.
+ 10  [near-lift]     numpy, two orbitals of a 2x2 Fock block that nearly cross
+                     and turn by 90 degrees within a path length c: over that
+                     length the averaged gate changes by O(c), that of the
+                     single orbital by O(1).
+ 11  [near-bound]    |g_ab| <= q_a p_b and |h_ab| <= u_a v_b give
+                     gbar_ab <= qbar_a pbar_b + ubar_a vbar_b for g + h, with
+                     qbar = sqrt(K q^2).
 
 Independent routes: dense linear algebra on the flattened operator (3-5), limits
-in symbols (1, 2, 6), a fixed-point solve compared across the threshold (7).
+and identities in symbols (1, 2, 6, 9), a fixed-point solve compared across the threshold (7).
 
 Mutations (each turns the named check red):
   - the shift is D (1/w - 1)                                  [shift-form]
@@ -41,6 +51,8 @@ Mutations (each turns the named check red):
   - sigma is counted twice in the lower bound                 [line-search]
   - the union is the larger of the two weights                [union]
   - the ring products read the undamped integrals             [ring-step]
+  - the average runs over one virtual of the element only     [near-rotation]
+  - every orbital has a gate of its own                       [near-lift]
 
 Run: OPENBLAS_NUM_THREADS=1 python3 scripts/lmp2_smooth_cutoff_sympy.py
 """
@@ -252,6 +264,62 @@ check(
     s3 < 0.2 * s2 + 1e-13 and s3 < 1e-3 * h3 and h3 > 0.9 * h2 > 1e-9,
     f"smooth {s2:.1e} -> {s3:.1e}, sharp {h2:.1e} -> {h3:.1e}",
 )
+
+# ---------------------------------------------------------------- 9
+th = sp.symbols("theta", real=True)
+gs = sp.Matrix(3, 3, sp.symbols("g0:9", real=True))  # orbitals 0, 1 the pair, 2 alone
+rot = sp.Matrix([[sp.cos(th), sp.sin(th), 0], [-sp.sin(th), sp.cos(th), 0], [0, 0, 1]])
+KP = sp.Matrix([[1, 1, 0], [1, 1, 0], [0, 0, 2]]) / 2
+turned = rot.T * gs * rot
+
+
+def mean_square(g_):
+    return KP * g_.multiply_elementwise(g_) * KP.T
+
+
+moved = (mean_square(turned) - mean_square(gs)).applyfunc(sp.simplify)
+single = sp.simplify(turned[0, 0] ** 2 - gs[0, 0] ** 2)
+check("near-rotation", moved == sp.zeros(3, 3) and single != 0)
+
+# ---------------------------------------------------------------- 10, 11
+WINDOW = 0.1
+
+
+def k_matrix(e):
+    k = 1 - s(np.abs(e[:, None] - e[None, :]) / WINDOW)
+    return k / k.sum(axis=1, keepdims=True)
+
+
+def gbar(g_, e):
+    k = k_matrix(e)
+    return np.sqrt(k @ g_**2 @ k.T)
+
+
+G2 = np.array([[1.0, 0.3], [0.3, -0.2]])
+
+
+def gate_change(c, gate_of):
+    vals = []
+    for z in (-5 * c, 5 * c):
+        e, v = np.linalg.eigh(np.array([[z, c], [c, -z]]))
+        vals.append(gate_of(v.T @ G2 @ v, e))
+    return np.abs(vals[1] - vals[0]).max()
+
+
+m3, m4 = gate_change(1e-3, gbar), gate_change(1e-4, gbar)
+o3, o4 = (gate_change(c, lambda g_, e: np.abs(g_)) for c in (1e-3, 1e-4))
+check(
+    "near-lift",
+    m4 < 0.2 * m3 + 1e-13 and m4 < 1e-3 * o4 and o4 > 0.9 * o3 > 0.1,
+    f"averaged {m3:.1e} -> {m4:.1e}, single {o3:.1e} -> {o4:.1e}",
+)
+ev = np.array([0.0, 0.03, 0.05, 0.4, 0.45])
+q, p_, u1, v1 = rng.random((4, 5))
+sign = rng.choice([-1.0, 1.0], (2, 5, 5)) * rng.random((2, 5, 5))
+total = sign[0] * np.outer(q, p_) + sign[1] * np.outer(u1, v1)
+root = lambda x_: np.sqrt(k_matrix(ev) @ x_**2)  # noqa: E731
+slack = np.outer(root(q), root(p_)) + np.outer(root(u1), root(v1)) - gbar(total, ev)
+check("near-bound", slack.min() > 0, f"smallest slack {slack.min():.1e}")
 
 if FAILED:
     sys.exit("failed: " + ", ".join(FAILED))

@@ -70,6 +70,7 @@ use ferric_core::layout::{
 use ferric_scf::PreparedAux;
 use ndarray::{s, Array2, ArrayView2, Axis};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
@@ -84,6 +85,7 @@ use ferric_integrals::operator::Operator;
 use ferric_scf::result::ScfResult;
 
 use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
+use crate::near_levels::NearLevels;
 use crate::ragged::{
     check_swap_closed, lanczos_kappa, matvec_indexed, matvec_planned, pair_blocks_gated,
     pair_blocks_screened, solve_ragged_stored_steered, BudgetedSolve, MatvecPath, PairBlock,
@@ -729,6 +731,8 @@ pub struct VvHv {
     /// was not confirmed as a maximum (a warning gave the reason): the
     /// orbitals span the right space but may be less local than they could be.
     pub maximum_unconfirmed: bool,
+    /// The atom of each hard virtual, in their order ([`NearLevels::new`]).
+    pub hard_atom: Vec<usize>,
 }
 
 impl VvHv {
@@ -763,12 +767,17 @@ impl VvHv {
                 .into_iter()
                 .map(|k| self.n_valence + k),
         );
+        let hard_atom = order[self.n_valence..]
+            .iter()
+            .filter_map(|&k| self.hard_atom.get(k - self.n_valence).copied())
+            .collect();
         let sorted = Permutation::from_order(order)?.gather_axis(self.c_vloc.view(), Axis(1));
         Ok(Self {
             c_vloc: sorted.as_standard_layout().into_owned(),
             n_valence: self.n_valence,
             n_hard: self.n_hard,
             maximum_unconfirmed: self.maximum_unconfirmed,
+            hard_atom,
         })
     }
 }
@@ -1285,6 +1294,7 @@ fn build_vvhv_traced(
         ))
     })?;
     let mut labels = Vec::new();
+    let mut hard_atom = Vec::new();
     let c_h = if n_h > 0 {
         let mut c_e = Array2::<f64>::zeros((nao, nocc_total + n_l));
         c_e.slice_mut(s![.., ..nocc_total]).assign(&c_occ_all);
@@ -1322,6 +1332,7 @@ fn build_vvhv_traced(
         for (k, &a) in sel_parents.iter().enumerate() {
             by_atom.entry(a).or_default().push(k);
         }
+        hard_atom = sel_parents;
         for idx in by_atom.values() {
             let blk = ch.select(Axis(1), idx).t().dot(&fch.select(Axis(1), idx));
             let (_, u) = eigh_dc(&blk, Uplo::Lower)?;
@@ -1348,6 +1359,7 @@ fn build_vvhv_traced(
         n_valence: n_l,
         n_hard: n_h,
         maximum_unconfirmed,
+        hard_atom,
     };
     Ok((v, labels))
 }
@@ -1926,6 +1938,8 @@ pub struct LocalizedProblem {
     pub occ_centers: Array2<f64>,
     /// Orbital spreads σᵢ = sqrt(⟨r²⟩ − |⟨r⟩|²), Bohr.
     pub occ_spreads: Vec<f64>,
+    /// The hard virtuals that share their cutoff.
+    pub near: Arc<NearLevels>,
     /// RAII charge against the shared memory pool for `j_dense`, held for as
     /// long as this struct is.
     ///
@@ -1972,6 +1986,8 @@ pub struct LocalizedBasis {
     pub t_loc_s: f64,
     /// The occupied localization that produced `c_locc`.
     pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
+    /// The hard virtuals that share their cutoff.
+    pub near: Arc<NearLevels>,
 }
 
 /// Everything the correlation stage needs about the LOCALIZED spaces, with
@@ -2000,6 +2016,8 @@ pub struct LocalizedSpaces {
     pub nv: usize,
     /// The occupied localization that produced `c_locc`.
     pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
+    /// The hard virtuals that share their cutoff.
+    pub near: Arc<NearLevels>,
 }
 
 /// Localized-space stage shared by all assembly paths: Boys occupieds,
@@ -2119,6 +2137,7 @@ pub(crate) fn localized_spaces_capped(
     }
     let f_oo = c_locc.t().dot(&f_ao.dot(&c_locc));
     let f_vv = c_vloc.t().dot(&f_ao.dot(&c_vloc));
+    let near = Arc::new(NearLevels::new(&vvhv.hard_atom, &f_vv.diag().to_vec()));
     Ok(LocalizedSpaces {
         c_locc,
         c_vloc,
@@ -2130,6 +2149,7 @@ pub(crate) fn localized_spaces_capped(
         no,
         nv,
         lambda_boys: lambda_report,
+        near,
     })
 }
 
@@ -2173,6 +2193,7 @@ pub fn assemble_basis_on_spaces(
         no,
         nv,
         lambda_boys,
+        near,
         ..
     } = sp.clone();
     let c_vloc = &vvhv.c_vloc;
@@ -2202,6 +2223,7 @@ pub fn assemble_basis_on_spaces(
         v2c,
         t_loc_s,
         lambda_boys,
+        near,
     })
 }
 
@@ -2257,6 +2279,7 @@ pub fn assemble_localized(
         c_locc: lb.c_locc,
         occ_centers: lb.occ_centers,
         occ_spreads: lb.occ_spreads,
+        near: lb.near,
         _charge: _j_dense_charge,
     })
 }
@@ -2839,6 +2862,7 @@ struct PairMaskCtx<'a> {
     fo: &'a [f64],
     fv: &'a [f64],
     cut: Cutoff,
+    near: &'a NearLevels,
     /// The Fock screen's κ, only at ε > 0.
     fock_kappa: Option<f64>,
     fock_screen: Option<f64>,
@@ -2897,7 +2921,19 @@ fn pair_blocks_of(
             PairGram::Square(g) => g.to_owned(),
             PairGram::Factors(bi, bj) => scaled_tdot(bi, bj, sc),
         };
-        return pair_blocks_screened(i, j, &g, cand, nv, c.f_vv, c.fo, c.fv, c.cut, c.fock_screen);
+        return pair_blocks_screened(
+            i,
+            j,
+            &g,
+            cand,
+            nv,
+            c.f_vv,
+            c.fo,
+            c.fv,
+            c.cut,
+            c.fock_screen,
+            c.near,
+        );
     }
     if let Some(kappa) = c.fock_kappa {
         let (g_cf, g_fc) = match gram {
@@ -2912,10 +2948,22 @@ fn pair_blocks_of(
         let dressed =
             crate::ragged::fock_dressed_rect((&g_cf, &g_fc), cand, c.f_vv, e_occ, c.fv, kappa);
         let fock = (c.f_vv, c.fo, c.fv);
-        return pair_blocks_gated((i, j), &g, &g, Some(&dressed), cand, fock, c.cut);
+        return pair_blocks_gated((i, j), &g, &g, Some(&dressed), cand, fock, (c.cut, c.near));
     }
     let g = gram.on_candidates(cand, sc);
-    pair_blocks_screened(i, j, &g, cand, nv, c.f_vv, c.fo, c.fv, c.cut, c.fock_screen)
+    pair_blocks_screened(
+        i,
+        j,
+        &g,
+        cand,
+        nv,
+        c.f_vv,
+        c.fo,
+        c.fv,
+        c.cut,
+        c.fock_screen,
+        c.near,
+    )
 }
 
 /// Partners of one occupied whose square Gram blocks are formed in one
@@ -3048,7 +3096,7 @@ pub fn assemble_ragged_direct_aux(
     };
     let (rg, aux_dom_mean, aux_dom_max) = assemble_pairs(
         (btilde.as_ref().map(|b| b.view()), domain_fit.as_ref()),
-        (f_oo, f_vv),
+        (f_oo, f_vv, &lb.near),
         keep_pair.as_deref(),
         (cut, scale),
         aux_tail_frac,
@@ -3075,7 +3123,7 @@ pub fn assemble_ragged_on_factor(
     }
     assemble_pairs(
         (Some(b), None),
-        (f_oo, f_vv),
+        (f_oo, f_vv, &NearLevels::default()),
         None,
         (eps.into(), 1.0),
         None,
@@ -3084,13 +3132,20 @@ pub fn assemble_ragged_on_factor(
     .map(|r| r.0)
 }
 
+/// The largest element of each row of `x` (rows of `nv`).
+fn row_max(x: &[f64], nv: usize) -> Vec<f64> {
+    x.chunks(nv)
+        .map(|row| row.iter().copied().fold(0.0f64, f64::max))
+        .collect()
+}
+
 /// The pair stage of [`assemble_ragged_direct_aux`], from the whitened factor
 /// or the per-pair domain fits (exactly one of `source` is `Some`), over the
 /// pairs `keep_pair` (`no × no`; `None`: all) keeps. Returns `(ragged, mean and
 /// largest number of aux functions used per pair)`.
 fn assemble_pairs(
     source: (Option<ArrayView2<'_, f64>>, Option<&DomainFit<'_>>),
-    (f_oo, f_vv): (&Array2<f64>, &Array2<f64>),
+    (f_oo, f_vv, near): (&Array2<f64>, &Array2<f64>, &NearLevels),
     keep_pair: Option<&[bool]>,
     (cut, scale): (Cutoff, f64),
     aux_tail_frac: Option<f64>,
@@ -3099,6 +3154,9 @@ fn assemble_pairs(
     let (btilde, domain_fit) = source;
     let eps = cut.eps;
     let (no, nv) = (f_oo.nrows(), f_vv.nrows());
+    // a sharp mask reads each element alone
+    let alone = NearLevels::default();
+    let near = if cut.is_smooth() { near } else { &alone };
     let fo: Vec<f64> = (0..no).map(|i| f_oo[(i, i)]).collect();
     let fv: Vec<f64> = (0..nv).map(|a| f_vv[(a, a)]).collect();
     // Schwarz on the SCALED integrals: |scale·J| <= (√s·q)_ia (√s·q)_jb
@@ -3108,14 +3166,7 @@ fn assemble_pairs(
         for (col, qslot) in qv.iter_mut().enumerate() {
             *qslot = sq * bt.column(col).dot(&bt.column(col)).sqrt();
         }
-        let qmax: Vec<f64> = (0..no)
-            .map(|i| {
-                qv[i * nv..(i + 1) * nv]
-                    .iter()
-                    .cloned()
-                    .fold(0.0f64, f64::max)
-            })
-            .collect();
+        let qmax = row_max(&qv, nv);
         (qv, qmax)
     });
     // Fock-aware candidate bound (only with the screen on): the plain
@@ -3126,6 +3177,14 @@ fn assemble_pairs(
         (Some((qv, _)), Some(_)) => crate::ragged::fock_bound_weights(qv, no, f_vv, &fo, &fv),
         _ => None,
     };
+    // The bounds of the averaged gates. The Fock one is a sum of products, and
+    // the average of a sum is at most the sum of the averages.
+    let averaged = |(x, _): (Vec<f64>, Vec<f64>)| {
+        let x = near.bound(&x, nv);
+        let most = row_max(&x, nv);
+        (x, most)
+    };
+    let (q, fock_w) = (q.map(averaged), fock_w.map(averaged));
     // per-(P, i) row weights for the aux tail bound: n[P, i] = max_a |B̃_Pia|
     let n_block: Option<Array2<f64>> = match (&btilde, aux_tail_frac, eps > 0.0) {
         (Some(bt), Some(f), true) if f > 0.0 => {
@@ -3154,12 +3213,21 @@ fn assemble_pairs(
         fo: &fo,
         fv: &fv,
         cut,
+        near,
         fock_kappa,
         fock_screen,
         scale,
     };
     let cands_of = |i: usize, j: usize| {
-        incore_candidates(q.as_ref(), fock_kappa, fock_w.as_ref(), nv, i, j, eps)
+        near.close(incore_candidates(
+            q.as_ref(),
+            fock_kappa,
+            fock_w.as_ref(),
+            nv,
+            i,
+            j,
+            eps,
+        ))
     };
     use rayon::prelude::*;
     // (blocks, aux functions used); the aux count is 0 on the fit path.
@@ -4475,6 +4543,7 @@ H 4.65332561 1.15247121 -2.06186400
                 n_valence: n_l,
                 n_hard: n_h,
                 maximum_unconfirmed: false,
+                hard_atom: Vec::new(),
             },
             hard_aos,
         ))
@@ -4530,6 +4599,7 @@ H 4.65332561 1.15247121 -2.06186400
             no,
             nv,
             lambda_boys: ferric_mo::boys::LambdaBoysReport::default(),
+            near: Default::default(),
         }
     }
 
@@ -4732,8 +4802,10 @@ H 4.65332561 1.15247121 -2.06186400
         };
         // the frozen oracle picks its hard virtuals by rank
         let f = rhf.fock_r();
-        let (v_new, _) =
+        let (mut v_new, _) =
             build_vvhv_traced_dense(&mol, &obs, &bs, &rhf, f, HardSet::PivotedAos).unwrap();
+        // and gives each its own cutoff
+        v_new.hard_atom.clear();
         let (r_new, _) = crate::lmp2_direct::amplitude_lmp2_direct_with_virtuals(
             &mol, &obs, &dfbs, op, &rhf, &cfg, &dcfg, &v_new,
         )

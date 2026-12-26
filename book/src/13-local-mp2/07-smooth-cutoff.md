@@ -16,13 +16,15 @@ all see that step. This section replaces the yes or no by a weight. It covers
 local MP2, local OP-MP3, local LinLCCD and local dRPA, which share the pattern
 and the solver.
 
-The plan is: the weight, the equations with it, the energy bound, what changes
-in the mask certificate, and the products of amplitudes in dRPA.
+The plan is: the weight, hard virtuals of nearly equal energy, the equations
+with the weight, the energy bound, what changes in the mask certificate, and the
+products of amplitudes in dRPA.
 
 | Symbol | Meaning | In the code |
 |---|---|---|
 | $\varepsilon$, $\rho$ | the threshold and the switch ratio | `ferric-mp2/src/cutoff.rs::Cutoff` |
 | $w$ | the weight of an element, 0 to 1 | `ferric-mp2/src/cutoff.rs::Cutoff` |
+| $K$ | the averages over hard virtuals close in energy | `ferric-mp2/src/near_levels.rs::NearLevels` |
 | $\mathcal C$ | the level shift, diagonal | `ferric-mp2/src/ragged.rs::Denominators` |
 
 ## The weight {#lmp2-smooth-cutoff-weight}
@@ -45,6 +47,51 @@ $$ w = 1 - (1 - w_1)(1 - w_2) . \label{eq:smooth-cutoff-union} $$
 It is 0 where both screens drop the element and 1 where either keeps it whole.
 The larger of $w_1$ and $w_2$ would do the same at the ends, but it has a kink
 where the two are equal.
+
+## Hard virtuals of nearly equal energy {#lmp2-smooth-cutoff-near-levels}
+
+The hard virtuals of an atom are the eigenvectors of its Fock block (section
+@sec:amplitude-lmp2-hard-virtuals). Where two eigenvalues are equal, nothing
+fixes the rotation of the two orbitals: turning the molecule picks another pair.
+Next to such a geometry the eigenvectors are fixed, but they turn by up to 90
+degrees while the atoms move by almost nothing. The integrals of each orbital turn
+along, so weights read from single elements would step there. The space of
+the pair does not move, and a mean square over the pair is the same for every
+rotation. So the weights read, in the place of $(ia|jb)^2$ and of the squared
+dressed integral, the average
+
+$$ \bar g_{ab}^2 = \sum_{a'b'} K_{aa'}K_{bb'}\,g_{a'b'}^2, \qquad K_{aa'} = \frac{k_{aa'}}{\sum_c k_{ac}}, \qquad k_{aa'} = 1 - s\!\left(\frac{|\epsilon_a-\epsilon_{a'}|}{\delta}\right), \label{eq:smooth-cutoff-near} $$
+
+with the $s$ of the weight, $\epsilon_a = F_{aa}$ and $\delta = 0.1$ Ha. $k$ is 0
+between hard virtuals of different atoms and between a hard and a valence
+virtual, and $K$ is the identity for the valence virtuals. Equal energies give
+constant $K$ inside the set, so $\bar g$ does not see a rotation of it. Orbitals
+further apart than $\delta$ have weights of their own, and in between $K$ is as
+smooth as the energies. The rows of $K$ sum to 1, so $\varepsilon$ keeps its
+meaning. A sharp mask ($\rho = 1$) does not use $K$.
+
+The assembly finds candidates from the bound $|g_{ab}| \le q_a p_b$ before it
+forms the integrals. $\bar g$ has the same bound with $\bar q_a = (\sum_{a'}
+K_{aa'}q_{a'}^2)^{1/2}$ in the place of $q$, and the bound of the dressed integral,
+a sum of such products, becomes the sum of their averages. The virtuals that
+$\bar g$ of a candidate reads are added to the candidates.
+
+> **Verified equation @eq:smooth-cutoff-near** · weights that do not see a rotation of equal energies
+>
+> In symbols, the average does not change when a pair of equal energies turns,
+> with one or both virtuals of the element in the pair. For two orbitals that
+> nearly cross over a path length $c$, the averaged gate changes by $O(c)$ and
+> that of a single orbital by $O(1)$. The bounds hold on random factors.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_smooth_cutoff_sympy.py`, checks `near-rotation`, `near-lift`, `near-bound` |
+> | Negative control | the runner averages over one of the two virtuals only, and over none |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/near_levels.rs::NearLevels` |
+> | Rust test | `ferric-mp2/src/hard_set_tests.rs::a_degenerate_pair_does_not_open_the_truncated_energy` |
+>
+> <!-- verified: id=lmp2.smooth-cutoff.near; script=scripts/lmp2_smooth_cutoff_sympy.py; claim=near-rotation; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/near_levels.rs::NearLevels; registry=local-mp2; rust_test=ferric-mp2/src/hard_set_tests.rs::a_degenerate_pair_does_not_open_the_truncated_energy -->
 
 ## The equations {#lmp2-smooth-cutoff-equations}
 
@@ -102,8 +149,7 @@ $$ E^{*} \;\le\; E_{\mathrm{sharp}}(\{w > 0\}) \;\le\; E_w \;\le\; E_{\mathrm{sh
 
 The error is larger than with a sharp mask at the same $\varepsilon$. It
 is the price of the smoothness: the elements between $\varepsilon$ and
-$\rho\,\varepsilon$ count in part. The number of kept amplitudes does not grow,
-because $g$ is at most the larger of the two integrals. For the accuracy of a
+$\rho\,\varepsilon$ count in part. For the accuracy of a
 sharp mask at $\varepsilon$, use a smaller $\varepsilon$ here, down to
 $\varepsilon/\rho$.
 
@@ -181,17 +227,17 @@ uses the symmetric $\mathcal A + \mathcal C$ of the first. Neither needs more.
 
 **Steps.** The water dimer of S22, 6-31G with cc-pvdz-ri, $\varepsilon = 10^{-3}$
 Ha, all electrons. One molecule moves in 21 steps of 0.002 Å. The table gives
-the largest distance of the energies from a fitted quartic (2026-12-25; the
+the largest distance of the energies from a fitted quartic (2026-12-26; the
 tests in the last column print it):
 
 | Method | sharp mask (Ha) | smooth, $\rho = 3$ (Ha) | Test |
 |---|---|---|---|
-| local MP2, in core and integral-direct | $2.1\times10^{-6}$ | $1.2\times10^{-10}$ | `ferric-mp2/tests/smooth_cutoff.rs` |
-| local MP2, plain mask | $5.5\times10^{-6}$ | $5.6\times10^{-11}$ | same |
-| local dRPA | $8.4\times10^{-7}$ | $4.5\times10^{-10}$ | same |
-| local OP-MP3 | $2.0\times10^{-6}$ | $1.6\times10^{-10}$ | same |
-| local LinLCCD (full) | $3.4\times10^{-6}$ | $6.5\times10^{-11}$ | `ferric-cc/tests/linlccd_amplitude.rs` |
-| rs-mp2-rpa, separate operators, `coupled-rings` | $5.6\times10^{-6}$ | $7.9\times10^{-10}$ | `ferric-rpa/tests/rs_mp2_rpa_local.rs` |
+| local MP2, in core and integral-direct | $2.1\times10^{-6}$ | $1.0\times10^{-10}$ | `ferric-mp2/tests/smooth_cutoff.rs` |
+| local MP2, plain mask | $5.5\times10^{-6}$ | $7.4\times10^{-10}$ | same |
+| local dRPA | $8.4\times10^{-7}$ | $7.7\times10^{-11}$ | same |
+| local OP-MP3 | $2.0\times10^{-6}$ | $4.5\times10^{-10}$ | same |
+| local LinLCCD (full) | $3.4\times10^{-6}$ | $5.8\times10^{-10}$ | `ferric-cc/tests/linlccd_amplitude.rs` |
+| rs-mp2-rpa, separate operators, `coupled-rings` | $5.6\times10^{-6}$ | $1.6\times10^{-9}$ | `ferric-rpa/tests/rs_mp2_rpa_local.rs` |
 
 The integral-direct run has its maps opened so far that they drop nothing.
 
@@ -200,9 +246,17 @@ scan, against $\varepsilon = 0$:
 
 | $\varepsilon$ | sharp (Ha) | smooth (Ha) | kept, sharp | kept, smooth |
 |---|---|---|---|---|
-| $10^{-3}$ | $4.3\times10^{-4}$ | $1.3\times10^{-3}$ | 17.1% | 15.4% |
-| $10^{-4}$ | $5.0\times10^{-6}$ | $3.2\times10^{-5}$ | 50.8% | 46.9% |
-| $10^{-5}$ | $2.1\times10^{-8}$ | $1.5\times10^{-7}$ | 75.6% | 74.2% |
+| $10^{-3}$ | $4.3\times10^{-4}$ | $1.3\times10^{-3}$ | 17.1% | 16.6% |
+| $10^{-4}$ | $5.0\times10^{-6}$ | $3.3\times10^{-5}$ | 50.8% | 52.4% |
+| $10^{-5}$ | $2.1\times10^{-8}$ | $1.3\times10^{-7}$ | 75.6% | 83.5% |
+
+**Equal energies.** Ammonia with three N-H bonds of 1 Å, cc-pVDZ, in four
+orientations: the energies agree to $3\times10^{-15}$ Ha. With a weight for each
+orbital alone they differ by $1.1\times10^{-5}$ Ha at $\varepsilon = 10^{-3}$ and
+$4.4\times10^{-7}$ at $10^{-4}$. Along a path that passes this geometry at 0.0005 Å
+in steps of 0.002 Å, the distance from a quartic is $2.2\times10^{-7}$ Ha with
+the average and $3.1\times10^{-5}$ without (2026-12-26,
+`ferric-mp2/src/hard_set_tests.rs`).
 
 For n-butane and n-octane in cc-pVDZ see the recovery table of section
 @sec:amplitude-lmp2-lambda-boys.
@@ -214,14 +268,6 @@ For n-butane and n-octane in cc-pVDZ see the recovery table of section
   by default there.
 - **The optional pair gate** (@eq:amplitude-lmp2-4) and the optional local fits.
   They are off unless named.
-- **Degenerate pairs of hard virtuals.** Where the Fock block of an atom has two
-  equal eigenvalues, nothing fixes the rotation of the pair, and the energy at
-  $\varepsilon > 0$ depends on it. This happens at isolated symmetric geometries.
-  For ammonia with its threefold axis (cc-pVDZ) the energy varies over
-  eight orientations by $6.5\times10^{-5}$ Ha at $\varepsilon = 10^{-3}$,
-  $1.7\times10^{-6}$ at $10^{-4}$ and $3\times10^{-10}$ at $10^{-5}$
-  (`a_degenerate_pair_leaves_the_truncated_energy_open`). Two eigenvalues of
-  different symmetry that cross only swap places, which changes nothing.
 - **The hard virtuals where they are picked by rank**: after the SCF dropped
   linearly dependent functions, and in the periodic code (section
   @sec:amplitude-lmp2-hard-virtuals).

@@ -193,7 +193,7 @@ n-octane / 6-31G it is 2.1e-6, 7.0e-5, 1.8e-3 and 2.6e-2 Ha at `eps` = 1e-6,
 1e-5, 1e-4 and 1e-3, keeping 79%, 45%, 15% and 2% of the amplitudes; with the
 sharp mask it is 7.2e-7, 2.2e-5, 5.2e-4 and 9.8e-3 Ha
 (measured with the solver stopped at relative residual 1e-12). By default the
-CLI and Python stop the local solve at relative residual max(1e-12, 0.03·`eps`)
+CLI and Python stop the local solve at relative residual max(1e-12, 0.02·`eps`)
 (Python `eps_rtol_factor=`, 0 to disable the link; the CLI has no key for it); on water / 6-31G
 that solver error is 3.7e-8 Ha at `eps` = 1e-4, against a truncation error of
 2.3e-7 Ha, so compare with the exact limit at `eps_rtol_factor=0`. `[local] reference = true`

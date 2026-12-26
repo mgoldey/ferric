@@ -142,6 +142,7 @@ use ferric_mp2::lmp2_amplitude::{
     canonical_orth, linear_energy, orthonormal_hard_virtuals, pair_gate_keep_with,
     pivoted_cholesky_order,
 };
+use ferric_mp2::near_levels::NearLevels;
 use ferric_mp2::ragged::{pair_blocks_gated, solve_ragged, PairBlock, Ragged};
 use ferric_scf::result::{ScfResult, Spin};
 use ndarray::{s, Array1, Array2, Array3, ArrayView1};
@@ -966,6 +967,8 @@ struct Vvhv {
     n_l: usize,
     n_h: usize,
     loc: Option<LocalizationInfo>,
+    /// The atom of each hard virtual.
+    hard_atom: Vec<usize>,
 }
 
 /// Periodic VV-HV ([WSHG23] §2.1 with the molecular rig's documented
@@ -1031,6 +1034,7 @@ fn periodic_vvhv(
         (Array2::<f64>::zeros((nao, 0)), None)
     };
     let n_h = nvir_can - n_l;
+    let mut hard_atom = Vec::new();
     let c_h = if n_h > 0 {
         let mut c_e = Array2::<f64>::zeros((nao, nocc + n_l));
         c_e.slice_mut(s![.., ..nocc]).assign(c_occ_all);
@@ -1084,6 +1088,7 @@ fn periodic_vvhv(
         for (k, &a) in sel_parents.iter().enumerate() {
             by_atom.entry(a).or_default().push(k);
         }
+        hard_atom = sel_parents;
         for idx in by_atom.values() {
             let m = idx.len();
             let blk = Array2::from_shape_fn((m, m), |(r, c)| fh[(idx[r], idx[c])]);
@@ -1104,7 +1109,13 @@ fn periodic_vvhv(
     let mut c = Array2::<f64>::zeros((nao, n_l + n_h));
     c.slice_mut(s![.., ..n_l]).assign(&c_l);
     c.slice_mut(s![.., n_l..]).assign(&c_h);
-    Ok(Vvhv { c, n_l, n_h, loc })
+    Ok(Vvhv {
+        c,
+        n_l,
+        n_h,
+        loc,
+        hard_atom,
+    })
 }
 
 /// (max |C_vᵀ S C_v − 1|, max deviation of the canonical-virtual overlap
@@ -1145,6 +1156,8 @@ pub struct GammaLocalSpaces {
     pub f_oo: Array2<f64>,
     /// `C_vᵀ F C_v`.
     pub f_vv: Array2<f64>,
+    /// The hard virtuals that share their cutoff.
+    pub near: NearLevels,
     /// Periodic centroids of the occupied / virtual orbitals (Bohr, in the
     /// cell's parallelepiped; compare only via minimum image).
     pub occ_centers: Vec<[f64; 3]>,
@@ -1274,6 +1287,7 @@ pub fn gamma_localized_spaces(
         f_oo[(i, i)] += occ_shift;
     }
     let f_vv = vv.c.t().dot(&fock.dot(&vv.c));
+    let near = NearLevels::new(&vv.hard_atom, &f_vv.diag().to_vec());
     let occ_centers = (0..no).map(|i| op.centroid(c_occ.column(i))).collect();
     let occ_spreads = (0..no).map(|i| op.spread(c_occ.column(i))).collect();
     let vir_centers = (0..vv.c.ncols())
@@ -1286,6 +1300,7 @@ pub fn gamma_localized_spaces(
         n_hard: vv.n_h,
         f_oo,
         f_vv,
+        near,
         occ_centers,
         vir_centers,
         occ_spreads,
@@ -1754,7 +1769,8 @@ pub fn gamma_lmp2_with_spaces(
             let (g, naux_used) = src.block(i, j)?;
             let gate = cfg.eps_gate.gate_quantity(i, j, &g);
             let fock = (&spaces.f_vv, fo.as_slice(), fv.as_slice());
-            let blocks = pair_blocks_gated((i, j), &g, &gate, None, &cand, fock, cut);
+            let blocks =
+                pair_blocks_gated((i, j), &g, &gate, None, &cand, fock, (cut, &spaces.near));
             if !blocks.is_empty() {
                 aux_sizes.push(naux_used);
             }
