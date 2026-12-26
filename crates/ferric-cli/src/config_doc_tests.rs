@@ -506,6 +506,7 @@ fn every_key_is_read_by_some_run() {
                     open_shell,
                     local: false,
                     exact_linlccd: false,
+                    matched: false,
                     export_eigpot: true,
                     export_npz: true,
                 });

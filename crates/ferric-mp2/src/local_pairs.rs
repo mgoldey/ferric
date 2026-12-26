@@ -33,6 +33,15 @@
 //! are checked when the system is built. The solve itself needs neither: it
 //! needs `F` symmetric with a gap, which is checked too.
 //!
+//! ## A cutoff without a jump
+//!
+//! A pattern decided by a threshold changes discontinuously along a geometry
+//! path, and so does the energy. [`PairSystem::switch_weights`] gives each
+//! element a weight `w` that falls smoothly to 0 at the threshold, and
+//! [`PairSystem::solve_switched`] solves `(w A w + (1 − w²) D) y = w b`. An
+//! element with `w = 0` is decoupled there, so it leaves the pattern without a
+//! step. `w y` are the amplitudes.
+//!
 //! ## Storage
 //!
 //! Tier, panels and batches depend on the pattern and the budget only, and
@@ -45,15 +54,17 @@ use crate::lmp2_amplitude::{
     with_pair_grams, LocalizedSpaces,
 };
 use crate::local_memory::{
-    check_basis_planes, decide_local_stores, exact_ragged_bytes, local_storage_policy, LocalShapes,
+    check_basis_planes, count_dressed_factor, decide_local_stores, exact_ragged_bytes,
+    local_storage_policy, LocalShapes,
 };
 use crate::ragged::{
-    apply_pattern, block_lens, block_views, check_swap_closed, gather_into, kept_fraction,
-    lanczos_kappa, matvec_indexed_from, pair_block_from_g_cand, pair_blocks_with_gate,
-    pair_index_of, pcg_panels, read_all_blocks, solve_ragged_rhs_stored, write_blocks, MatvecPath,
-    PairBlock, Passes, Ragged,
+    apply_pattern, block_lens, block_views, check_swap_closed, close_switched, gather_into,
+    kept_fraction, lanczos_kappa, matvec_indexed_from, pair_block_from_g_cand,
+    pair_blocks_with_gate, pair_index_of, pcg_panels, product_room, read_all_blocks,
+    solve_ragged_switched_stored, write_blocks, MatvecPath, PairBlock, Passes, Ragged,
 };
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::pool::{count_global, Reservation};
 use ferric_core::memory::resolve_budget_bytes;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -106,6 +117,8 @@ pub struct PairSystem {
     mirror: Vec<usize>,
     /// Bytes of the values of this system held in memory.
     live: Arc<AtomicUsize>,
+    /// The pool charge of `rg`.
+    _charge: Reservation,
 }
 
 /// What a [`PairSystem::solve`] did.
@@ -120,6 +133,8 @@ pub struct PairSolveInfo {
     /// Lanczos lower bound on the preconditioned condition number (NaN when
     /// no iteration ran).
     pub kappa: f64,
+    /// Multiply-adds of one matvec, averaged over the iterations.
+    pub flops_per_matvec: u64,
     /// The matvec the budget admitted (the same result either way).
     pub path: MatvecPath,
 }
@@ -194,9 +209,11 @@ impl PairSystem {
             Ok(q)
         };
         let mirror: Vec<usize> = rg.pairs.iter().map(mirror_of).collect::<Result<_, _>>()?;
+        let mut _charge = count_global("pair pattern and Fock blocks", rg.heap_bytes());
         for pb in &mut rg.pairs {
             pb.j_blk = Array2::zeros((0, 0));
         }
+        _charge.shrink_to(rg.heap_bytes());
         Ok(Arc::new(Self {
             rg,
             f_oo,
@@ -204,6 +221,7 @@ impl PairSystem {
             index,
             mirror,
             live: Arc::new(AtomicUsize::new(0)),
+            _charge,
         }))
     }
 
@@ -335,6 +353,12 @@ impl PairSystem {
         u
     }
 
+    /// The pattern as the solver takes it, without integrals: for the byte
+    /// counts of [`crate::ragged`].
+    pub fn ragged(&self) -> &Ragged {
+        &self.rg
+    }
+
     /// Occupied orbitals.
     pub fn n_occ(&self) -> usize {
         self.f_oo.nrows()
@@ -429,6 +453,7 @@ impl PairSystem {
             sys: Arc::clone(self),
             store,
             bytes,
+            _charge: count_global("pair values", bytes),
         })
     }
 
@@ -545,14 +570,24 @@ impl PairSystem {
         coeffs: (&Array2<f64>, &Array2<f64>),
         at: Place,
     ) -> Result<PairValues, FerricError> {
-        let of = |op: Operator| {
-            let b = dressed_local_factor(basis, op, coeffs, at.budget_bytes)?;
-            self.values_from_factor(b.view(), at)
-        };
+        let of = |op: Operator| self.values_in_own_metric(basis, op, coeffs, at);
         match ferric_mo::metric_factor::signed_split(op) {
             None => of(op),
             Some((pos, neg)) => self.combine(&[(1.0, &of(pos)?), (-1.0, &of(neg)?)], at),
         }
+    }
+
+    /// [`Self::values_of_operator`] for an `op` with a positive metric.
+    fn values_in_own_metric(
+        self: &Arc<Self>,
+        basis: (&PreparedBasis, &PreparedBasis),
+        op: Operator,
+        coeffs: (&Array2<f64>, &Array2<f64>),
+        at: Place,
+    ) -> Result<PairValues, FerricError> {
+        let _charge = count_dressed_factor(basis.1.nbasis(), self.n_occ() * self.n_vir());
+        let b = dressed_local_factor(basis, op, coeffs, at.budget_bytes)?;
+        self.values_from_factor(b.view(), at)
     }
 
     /// The values `x[i, j, a, b]` of a dense `(no, no, nv, nv)` array.
@@ -632,19 +667,94 @@ impl PairSystem {
         })
     }
 
+    /// The weights `w = s(ln(g/eps) / ln(ratio))` of a smooth cutoff on the
+    /// values `x`: `g` the root mean square of `x_ij[a,b]` and `x_ij[b,a]`, `s`
+    /// the smoothstep `u³(10 − 15u + 6u²)` clamped to `[0, 1]`. So `w = 0` where
+    /// `g ≤ eps`, `w = 1` where `g ≥ ratio·eps`, and `w` has two continuous
+    /// derivatives in between. The Eq-8 pattern of `x` at the same `eps` holds
+    /// every element with `w > 0`. `w` is closed under the swap; it is closed
+    /// under the pair mirror when `x` is.
+    pub fn switch_weights(
+        self: &Arc<Self>,
+        x: &PairValues,
+        eps: f64,
+        ratio: f64,
+        at: Place,
+    ) -> Result<PairValues, FerricError> {
+        self.check_own(x)?;
+        check_eps("local pairs: eps", eps).map_err(err)?;
+        if eps == 0.0 || !(ratio > 1.0 && ratio.is_finite()) {
+            return Err(err(format!(
+                "a smooth cutoff needs eps > 0 and a finite ratio > 1, got {eps} and {ratio}"
+            )));
+        }
+        let width = ratio.ln();
+        let weight = |x: f64, y: f64| {
+            let g = (0.5 * (x * x + y * y)).sqrt();
+            let u = ((g / eps).ln() / width).clamp(0.0, 1.0);
+            // rounding must not carry a weight past 1
+            (u * u * u * (10.0 + u * (6.0 * u - 15.0))).min(1.0)
+        };
+        self.fill("switch weights", at, |panel, buf| {
+            x.with_blocks(panel, buf, |b| {
+                let of = |b: &ArrayView2<'_, f64>| {
+                    Array2::from_shape_fn(b.dim(), |(r, c)| weight(b[(r, c)], b[(c, r)]))
+                };
+                b.par_iter().map(of).collect()
+            })
+        })
+    }
+
     /// `P A x` (the module docs' operator).
     pub fn matvec(self: &Arc<Self>, x: &PairValues, at: Place) -> Result<PairValues, FerricError> {
+        self.matvec_switched(x, None, at)
+    }
+
+    /// `(w A w + (1 − w²) D) x`, the operator of [`Self::solve_switched`];
+    /// without weights [`Self::matvec`].
+    pub fn matvec_switched(
+        self: &Arc<Self>,
+        x: &PairValues,
+        w: Option<&PairValues>,
+        at: Place,
+    ) -> Result<PairValues, FerricError> {
         self.check_own(x)?;
-        let t = x.blocks()?;
+        let left =
+            resolve_budget_bytes(at.budget_bytes).saturating_sub(self.live.load(Ordering::Relaxed));
+        let (_charge, panels) = product_room(&self.rg, 1 + 2 * w.iter().len(), left);
+        let x = x.blocks()?;
+        let w = self.weight_blocks(w)?;
+        let scaled: Option<Vec<Array2<f64>>> = w
+            .as_ref()
+            .map(|w| w.par_iter().zip(&x).map(|(w, x)| w * x).collect());
+        let t = scaled.as_ref().unwrap_or(&x);
         let mut out = self.blank("A x", at)?;
         let mut buf = Vec::new();
-        for (p0, p1) in pcg_panels(&self.rg) {
+        for (p0, p1) in panels {
             let mut ax = vec![Array2::zeros((0, 0)); p1 - p0];
-            matvec_indexed_from(&self.rg, &self.f_oo, &t, p0, &mut ax, &mut 0);
+            matvec_indexed_from(&self.rg, &self.f_oo, t, p0, &mut ax, &mut 0);
+            if let Some(w) = &w {
+                close_switched(&self.rg, w, &x, p0, &mut ax);
+            }
             write_blocks(&mut out.store, p0, &ax, &mut buf)?;
         }
         out.store.finish_writes()?;
         Ok(out)
+    }
+
+    /// The blocks of the weights `w`, checked to be weights.
+    fn weight_blocks(
+        &self,
+        w: Option<&PairValues>,
+    ) -> Result<Option<Vec<Array2<f64>>>, FerricError> {
+        let Some(w) = w else { return Ok(None) };
+        self.check_own(w)?;
+        let blocks = w.blocks()?;
+        let ok = |b: &Array2<f64>| b.iter().all(|x| (0.0..=1.0).contains(x));
+        if !blocks.par_iter().all(ok) {
+            return Err(err("switch weights must lie in [0, 1]"));
+        }
+        Ok(Some(blocks))
     }
 
     /// `t` with `P A P t = rhs`, by the drivers' denominator-preconditioned CG
@@ -657,7 +767,23 @@ impl PairSystem {
         max_iter: usize,
         at: Place,
     ) -> Result<(PairValues, PairSolveInfo), FerricError> {
+        self.solve_switched(rhs, None, (rtol, max_iter), at)
+    }
+
+    /// `y` with `(w A w + (1 − w²) D) y = rhs`, `D` the denominators and `w` the
+    /// element weights of a smooth cutoff ([`Self::switch_weights`]), by the CG
+    /// of [`Self::solve`]. With `rhs = w b` the amplitudes are `w y`, and
+    /// `⟨w y, b⟩ = ⟨y, rhs⟩`. No weights is [`Self::solve`], and `w = 1`
+    /// everywhere gives it bit for bit.
+    pub fn solve_switched(
+        self: &Arc<Self>,
+        rhs: &PairValues,
+        w: Option<&PairValues>,
+        (rtol, max_iter): (f64, usize),
+        at: Place,
+    ) -> Result<(PairValues, PairSolveInfo), FerricError> {
         self.check_own(rhs)?;
+        let w = self.weight_blocks(w)?;
         if !(rtol > 0.0 && rtol.is_finite()) || max_iter == 0 {
             return Err(err(format!(
                 "rtol must be positive and finite and max_iter at least 1, got {rtol} and \
@@ -670,10 +796,10 @@ impl PairSystem {
         let budget =
             resolve_budget_bytes(at.budget_bytes).saturating_sub(self.live.load(Ordering::Relaxed));
         let (s, path) = {
-            let b = solve_ragged_rhs_stored(
+            let b = solve_ragged_switched_stored(
                 &self.rg,
                 &self.f_oo,
-                rhs.blocks()?,
+                (rhs.blocks()?, w.as_deref()),
                 rtol,
                 max_iter,
                 budget,
@@ -686,6 +812,7 @@ impl PairSystem {
             iterations: s.iterations,
             relres: s.relres,
             kappa: lanczos_kappa(&s.trace),
+            flops_per_matvec: s.flops_per_matvec,
             path,
         };
         let mut out = self.blank("pair amplitudes", at)?;
@@ -731,6 +858,8 @@ pub struct PairValues {
     store: RaggedStore<'static>,
     /// Bytes counted in the system's `live`.
     bytes: usize,
+    /// Their pool charge.
+    _charge: Reservation,
 }
 
 impl Drop for PairValues {
@@ -818,6 +947,19 @@ impl PairValues {
             self.with_blocks(panel, buf, |b| {
                 b.par_iter().map(|b| b.t().to_owned()).collect()
             })
+        })
+    }
+
+    /// `x_ij[a,b] w_ij[a,b]`, element by element.
+    pub fn times(&self, w: &PairValues, at: Place) -> Result<PairValues, FerricError> {
+        self.sys.check_own(w)?;
+        self.sys.fill("weighted pair values", at, |panel, buf| {
+            let mut out: Vec<Array2<f64>> =
+                self.with_blocks(panel, buf, |b| b.par_iter().map(|b| b.to_owned()).collect())?;
+            w.with_blocks(panel, buf, |w| {
+                out.par_iter_mut().zip(w).for_each(|(x, w)| *x *= w);
+            })?;
+            Ok(out)
         })
     }
 
@@ -1114,6 +1256,117 @@ mod tests {
         assert_eq!(run(MEM), run(DISK));
         // nothing is counted as held once the values are gone
         assert_eq!(s.live.load(Ordering::Relaxed), 0);
+    }
+
+    /// The switched solve is the LU solution of `w A w + (1 − w²) D`, on both
+    /// tiers with the same bits, and `w = 1` is the plain solve bit for bit.
+    #[test]
+    fn switched_solve_is_the_dense_solution_of_the_weighted_operator() {
+        let (_, _, b) = system_data();
+        let s = truncated();
+        let j = s.values_from_factor(b.view(), MEM).unwrap();
+        let jd = j.to_dense(None).unwrap();
+        let top = jd.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        let w = s.switch_weights(&j, 0.02 * top, 8.0, MEM).unwrap();
+        let wd = w.to_dense(None).unwrap();
+        let partial = wd.iter().filter(|&&w| w > 0.0 && w < 1.0).count();
+        assert!(partial > 3, "vacuous: {partial} switched elements");
+
+        // y column by column: the dense operator applied to unit vectors
+        let kept: Vec<[usize; 4]> = (0..s.pairs().len())
+            .flat_map(|p| {
+                let ((i, j), v) = (s.pairs()[p], s.virtuals(p).unwrap().to_vec());
+                let vals = v.clone();
+                v.into_iter()
+                    .flat_map(move |a| vals.clone().into_iter().map(move |c| [i, j, a, c]))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let d = |x: usize, y: usize| f64::from(u8::from(x == y));
+        let op = Array2::from_shape_fn((kept.len(), kept.len()), |(x, y)| {
+            let ([i, j, a, b], [k, l, c, e]) = (kept[x], kept[y]);
+            let bare = d(i, k) * d(j, l) * (s.f_vv[(a, c)] * d(b, e) + s.f_vv[(b, e)] * d(a, c))
+                - d(a, c) * d(b, e) * (s.f_oo[(i, k)] * d(j, l) + s.f_oo[(j, l)] * d(i, k));
+            let den = s.f_vv[(a, a)] + s.f_vv[(b, b)] - s.f_oo[(i, i)] - s.f_oo[(j, j)];
+            let (wx, wy) = (wd[kept[x]], wd[kept[y]]);
+            wx * bare * wy + if x == y { (1.0 - wx * wx) * den } else { 0.0 }
+        });
+        let rhs = j.times(&w, MEM).unwrap();
+        let rd = rhs.to_dense(None).unwrap();
+        let want = op
+            .solve(&kept.iter().map(|&x| rd[x]).collect::<Array1<f64>>())
+            .unwrap();
+        let bits = |at: Place, w: &PairValues| {
+            let (y, info) = s.solve_switched(&rhs, Some(w), (1e-13, 200), at).unwrap();
+            assert!(info.converged, "{info:?}");
+            let back = s.matvec_switched(&y, Some(w), at).unwrap();
+            let left = s.combine(&[(1.0, &back), (-1.0, &rhs)], at).unwrap();
+            assert!(left.dot(&left).unwrap() < 1e-22 * rhs.dot(&rhs).unwrap());
+            y.to_dense(None).unwrap()
+        };
+        let y = bits(MEM, &w);
+        for (&x, &v) in kept.iter().zip(&want) {
+            assert!((y[x] - v).abs() < 1e-11, "{x:?}: {} against {v}", y[x]);
+        }
+        assert_eq!(y, bits(DISK, &w));
+        let one = Array4::from_elem((NO, NO, NV, NV), 1.0);
+        let one = s.values_from_dense(one.view(), MEM).unwrap();
+        let (plain, _) = s.solve(&rhs, 1e-13, 200, MEM).unwrap();
+        assert_eq!(bits(MEM, &one), plain.to_dense(None).unwrap());
+        assert!(worst(&y, &plain.to_dense(None).unwrap()) > 1e-6);
+    }
+
+    /// Elements with weight 0 are as good as absent: the full pattern with the
+    /// weights of [`truncated`]'s pattern (1 inside, 0 outside) gives its
+    /// solution. This is what makes leaving the pattern free of a step.
+    #[test]
+    fn a_zero_weight_removes_the_element() {
+        let (f_oo, f_vv, b) = system_data();
+        let full = PairSystem::from_pattern(f_oo, f_vv, None, None, false, None).unwrap();
+        let cut = truncated();
+        let inside = Array4::from_elem((NO, NO, NV, NV), 1.0);
+        let inside = cut.values_from_dense(inside.view(), MEM).unwrap();
+        let w = full.project(&inside, MEM).unwrap();
+        let j = full.values_from_factor(b.view(), MEM).unwrap();
+        let rhs = j.times(&w, MEM).unwrap();
+        let (y, _) = full
+            .solve_switched(&rhs, Some(&w), (1e-13, 200), MEM)
+            .unwrap();
+        let small = cut.values_from_factor(b.view(), MEM).unwrap();
+        let (t, _) = cut.solve(&small, 1e-13, 200, MEM).unwrap();
+        let (y, t) = (y.to_dense(None).unwrap(), t.to_dense(None).unwrap());
+        assert!(worst(&y, &t) < 1e-12, "{:.2e}", worst(&y, &t));
+        // and it differs from the solution without weights
+        let (all, _) = full.solve(&j, 1e-13, 200, MEM).unwrap();
+        assert!(worst(&all.to_dense(None).unwrap(), &t) > 1e-4);
+    }
+
+    #[test]
+    fn switch_weights_fall_from_one_to_zero_at_the_threshold() {
+        let (f_oo, f_vv, _) = system_data();
+        let s = PairSystem::from_pattern(f_oo, f_vv, None, None, false, None).unwrap();
+        let (eps, ratio) = (1e-3, 4.0);
+        // one magnitude for all of a pair's elements, so g is the value
+        let mags = [0.0, 0.999, 1.0, 1.001, 2.0, 3.999, 4.0, 50.0, 0.5];
+        let x = Array4::from_shape_fn((NO, NO, NV, NV), |(i, j, _, _)| {
+            -eps * mags[i.min(j) * NO + i.max(j)]
+        });
+        let x = s.values_from_dense(x.view(), MEM).unwrap();
+        let w = s.switch_weights(&x, eps, ratio, MEM).unwrap();
+        let w = w.to_dense(None).unwrap();
+        let at = |i: usize, j: usize| w[[i, j, 1, 2]];
+        assert_eq!((at(0, 0), at(0, 1)), (0.0, 0.0));
+        // at the threshold g may round to either side of it
+        assert!(at(0, 2) < 1e-30, "{}", at(0, 2));
+        // halfway in the logarithm
+        assert!((at(1, 1) - 0.5).abs() < 1e-14, "{}", at(1, 1));
+        assert!(1.0 - at(1, 2) < 1e-8 && at(1, 2) <= 1.0);
+        assert_eq!(at(2, 2), 0.0);
+        for bad in [(0.0, 4.0), (1e-3, 1.0), (1e-3, f64::NAN), (-1.0, 4.0)] {
+            assert!(s.switch_weights(&x, bad.0, bad.1, MEM).is_err(), "{bad:?}");
+        }
+        // weights outside [0, 1] are refused
+        assert!(s.solve_switched(&x, Some(&x), (1e-8, 9), MEM).is_err());
     }
 
     /// On disk each operation reads and writes whole panels. Catches: a read or

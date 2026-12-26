@@ -158,6 +158,16 @@ CASES = [
                 "schur = aee",
                 "FAIL [element-jump]",
             ),
+            (
+                "pen = (1.0 - w**2) * d",
+                "pen = (1.0 - w) * d",
+                "FAIL [switch-order]",
+            ),
+            (
+                "return u**3 * (10 - 15 * u + 6 * u**2)",
+                "return u",
+                "FAIL [switch-smooth]",
+            ),
         ],
     ),
     (

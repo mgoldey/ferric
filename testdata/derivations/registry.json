@@ -1563,7 +1563,8 @@
     "rs-mp2-rpa-matched-local": {
       "book": [
         "book/src/26-rs-mp2-rpa/08-matched-local.md#matched-local-energy",
-        "book/src/26-rs-mp2-rpa/08-matched-local.md#matched-local-error"
+        "book/src/26-rs-mp2-rpa/08-matched-local.md#matched-local-error",
+        "book/src/26-rs-mp2-rpa/08-matched-local.md#matched-local-switch"
       ],
       "scripts": [
         "scripts/rs_mp2_rpa_matched_local_sympy.py"

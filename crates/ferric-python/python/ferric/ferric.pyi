@@ -3301,6 +3301,15 @@ class RsMp2RpaResult:
         ...
 
     @property
+    def local(self) -> dict[str, Any] | None:
+        """None for the exact run. With ``local_matched_eps``: ``subtraction``
+        ("matched"), ``eps``, ``switch_ratio``, ``pairs``, ``pairs_total``,
+        ``mean_domain`` (virtuals per kept pair), ``n_vir``, ``kept_fraction``
+        and ``iterations``. The MP2 energies of the two ranges and every spin
+        part are then NaN: that run does not compute them."""
+        ...
+
+    @property
     def total_energy(self) -> float: ...
     @property
     def reference(self) -> str:
@@ -8030,6 +8039,8 @@ def run_rs_mp2_rpa(
     n_quad: int | None = None,
     omega_ang: float | Sequence[float] | None = None,
     omega_bohr: float | Sequence[float] | None = None,
+    local_matched_eps: float | None = None,
+    local_switch_ratio: float | None = None,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
     """SR-MP2 + LR-dRPA. omega/terf_omega in Angstrom^-1, r0 in Angstrom.
 
@@ -8079,6 +8090,18 @@ def run_rs_mp2_rpa(
     to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    `local_matched_eps` (Hartree, >= 0; off unless given): the MP2 energy and
+    the long-range second-order term subtracted from it are solved in localized
+    orbitals on one set of kept elements, `(ia|jb)` above the cutoff, and the
+    long-range dRPA is not truncated. 0 keeps everything and gives the exact
+    formulation B. Integrals between the cutoff and `local_switch_ratio`
+    (default 3) times it are weighted smoothly, so an element that leaves makes
+    no step in the energy; with cutoff 0 the ratio has no effect and warns. Closed
+    shell, `formulation="delta-lr"`, one point, erf or terf; ValueError
+    otherwise. `result.local` says what was kept. Measured on linear alkanes in
+    def2-SVP it is slower than the exact run up to C16H34 at every cutoff tried,
+    and faster at C20H42 and C24H50 only at 1e-4, with errors of 33 and 40 mEh.
 
     `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
     A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
@@ -11020,18 +11043,38 @@ class LocalPairs:
         """The blocks ``x`` of another pattern of the same orbitals on this
         one: elements both keep are copied, the rest are zero."""
         ...
+    def switch_weights(self, x: PairBlocks, eps: float, ratio: float) -> PairBlocks:
+        """The weights of a smooth cutoff on the values ``x``: 0 where the root
+        mean square of ``x_ij[a,b]`` and ``x_ij[b,a]`` is at most ``eps``, 1 from
+        ``ratio * eps`` on, a smoothstep in the logarithm in between."""
+        ...
     def matvec(self, x: PairBlocks) -> PairBlocks:
         """``A x`` on the pattern."""
         ...
+    def matvec_switched(self, x: PairBlocks, weights: PairBlocks) -> PairBlocks:
+        """``(w A w + (1 - w^2) D) x``, ``w`` the ``weights`` and ``D`` the
+        diagonal orbital-energy differences."""
+        ...
     def solve(
-        self, rhs: PairBlocks, rtol: float = 1e-10, max_iter: int = 200
+        self,
+        rhs: PairBlocks,
+        rtol: float = 1e-10,
+        max_iter: int = 200,
+        weights: PairBlocks | None = None,
     ) -> tuple[PairBlocks, dict[str, Any]]:
         """``t`` with ``A t = rhs`` on the pattern (the Galerkin solution; no
         sign is added), by the local drivers' preconditioned CG to ``|r| < rtol
         |rhs|``; ``rhs`` may have any symmetry or none. Returns ``(t, info)``:
         ``converged``, ``iterations``, ``relres``, ``kappa`` (a lower bound on
-        the preconditioned condition number) and ``matvec``. Running out of
-        ``max_iter`` does not raise: check ``info["converged"]``."""
+        the preconditioned condition number), ``flops_per_matvec``
+        (multiply-adds of one iteration) and ``matvec``. Running out of
+        ``max_iter`` does not raise: check ``info["converged"]``.
+
+        With ``weights`` ``w`` (``switch_weights``; values in [0, 1]) the
+        operator is that of ``matvec_switched``: for integrals ``j``,
+        ``y = solve(j.times(w), weights=w)`` gives the amplitudes
+        ``y.times(w)``. An element with ``w = 0`` is decoupled, so it leaves the
+        pattern without a step in the energy."""
         ...
 
 class PairBlocks:
@@ -11048,6 +11091,9 @@ class PairBlocks:
         ...
     def swap(self) -> PairBlocks:
         """``y_ij[a, b] = x_ij[b, a]``: ``(ib|ja)`` from ``(ia|jb)``."""
+        ...
+    def times(self, w: PairBlocks) -> PairBlocks:
+        """``x_ij[a, b] w_ij[a, b]``, element by element."""
         ...
     def dot(self, other: PairBlocks) -> float:
         """``sum x_ij[a,b] y_ij[a,b]`` over the ordered pairs."""

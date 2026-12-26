@@ -302,6 +302,9 @@ pub struct RsMp2RpaResult {
     /// The amplitude threshold ε when the result is from the local route
     /// (`rs_mp2_rpa_local`), `None` for the RI scan.
     pub local_eps: Option<f64>,
+    /// What the matched local second order kept, when the result is from
+    /// [`crate::rs_mp2_rpa_matched`]; `None` for every other route.
+    pub matched: Option<crate::rs_mp2_rpa_matched::MatchedStats>,
 }
 
 impl RsMp2RpaResult {
@@ -789,7 +792,7 @@ pub fn rs_mp2_lr_rpa(
 /// `Erf` uses erf(ω)/erfc(ω); `Terf` uses the tempered terf(r0)/terfc(r0)
 /// (ω derived from r0 unless `terf_omega` overrides it). terf + terfc =
 /// Coulomb exactly, so the telescoping and exact limits are unchanged.
-fn operators_from_cfg(cfg: &RsMp2RpaConfig) -> ScanPoint {
+pub(crate) fn operators_from_cfg(cfg: &RsMp2RpaConfig) -> ScanPoint {
     match cfg.attenuator {
         Attenuator::Erf => ScanPoint::erf(cfg.omega),
         Attenuator::Terf => match cfg.terf_omega {
@@ -1043,6 +1046,54 @@ fn scan_impl(
         refuse_unsupported_signed_drpa(cfg)?;
     }
 
+    let run = format!("points={}, formulations={formulations:?}", ops.len());
+    let (case, _persistent) = closed_case((mol, obs, dfbs), rhf, cfg, signed, &run)?;
+    scan_points(
+        &case,
+        ops,
+        &terf_flags,
+        &need,
+        formulations,
+        (rhf.energy, None),
+    )
+}
+
+/// The dRPA correlation energy of `point`'s long-range operator alone: the
+/// ring term of formulation B, from the scan's own memory plan, factors and
+/// solver, without the canonical MP2 of any range. A local second order
+/// ([`crate::rs_mp2_rpa_matched`]) adds it untruncated.
+pub(crate) fn long_range_ring(
+    (mol, obs, dfbs): (&Molecule, &PreparedBasis, &PreparedBasis),
+    rhf: &ScfResult,
+    cfg: &RsMp2RpaConfig,
+    point: &ScanPoint,
+) -> Result<f64, FerricError> {
+    let signed = lr_terf_flags(&[(point.lr, point.sr)], cfg)?[0];
+    if signed {
+        refuse_unsupported_signed_drpa(cfg)?;
+    }
+    let run = "long-range ring only";
+    let (case, _persistent) = closed_case((mol, obs, dfbs), rhf, cfg, signed, run)?;
+    if signed {
+        let mut pos = case.build(Operator::coulomb(), true)?;
+        let mut neg = case.build(point.sr, false)?;
+        return case.signed_ring(&mut pos, &mut neg);
+    }
+    let mut it = case.build(point.lr, false)?;
+    case.ring(&mut it, point.lr)
+}
+
+/// The closed-shell [`SpinCase`] of a run after its memory checks, with the
+/// reservation of the planes held for the whole run. `signed`: some point's
+/// long range is terf, so a Coulomb factor is held beside the others. `run`
+/// describes the run in the messages.
+fn closed_case<'a>(
+    (mol, obs, dfbs): (&'a Molecule, &'a PreparedBasis, &'a PreparedBasis),
+    rhf: &'a ScfResult,
+    cfg: &'a RsMp2RpaConfig,
+    signed: bool,
+    run: &str,
+) -> Result<(ClosedCase<'a>, Reservation), FerricError> {
     // Resolved ONCE: the preflight budget check and the stage-seam RSS
     // checks compare against the same configured ceiling.
     let resolved_budget_bytes =
@@ -1067,12 +1118,8 @@ fn scan_impl(
     let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
     let shape = scan_shape(mol, obs, nmo, dfbs, cfg)?;
     let label = format!(
-        "RS-MP2-RPA preflight (naux={}, nocc={}, nvir={}, points={}, \
-         formulations={formulations:?})",
-        shape.naux,
-        shape.nocc,
-        shape.nvir,
-        ops.len()
+        "RS-MP2-RPA preflight (naux={}, nocc={}, nvir={}, {run})",
+        shape.naux, shape.nocc, shape.nvir
     );
     let held = if signed { held_b_ov_bytes(&[shape]) } else { 0 };
     let planes = scan_drpa_planes(cfg);
@@ -1088,7 +1135,7 @@ fn scan_impl(
         resolved_budget_bytes,
     )?;
     let panels = panel_budgets(shape, cfg, panel_budget_of(cfg), planes);
-    let _persistent = ferric_core::memory::pool::reserve_global(
+    let persistent = ferric_core::memory::pool::reserve_global(
         &format!("{label} [metric + b_ov]"),
         crate::budget::scan_persistent_bytes(shape).saturating_add(held),
     )?;
@@ -1117,14 +1164,7 @@ fn scan_impl(
         rhf,
         eps: rhf.eps_r(),
     };
-    scan_points(
-        &case,
-        ops,
-        &terf_flags,
-        &need,
-        formulations,
-        (rhf.energy, None),
-    )
+    Ok((case, persistent))
 }
 
 /// Everything the closed- and open-shell scans share: the system, the
@@ -1525,6 +1565,7 @@ impl Rings {
             lr,
             sr,
             local_eps: None,
+            matched: None,
         }
     }
 }

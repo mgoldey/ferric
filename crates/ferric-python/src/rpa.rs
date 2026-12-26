@@ -109,6 +109,7 @@ pub(crate) struct PyRsMp2RpaResult {
     /// The SCF's JK-fitting basis (`None` for "exact").
     #[pyo3(get)]
     pub(crate) jk_auxbasis: Option<String>,
+    pub(crate) matched: Option<ferric_rpa::rs_mp2_rpa_matched::MatchedStats>,
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
 }
 
@@ -120,6 +121,28 @@ impl PyRsMp2RpaResult {
     #[getter]
     fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
+    }
+    /// None for the exact run. With `local_matched_eps`: a dict with
+    /// `subtraction` ("matched"), `eps`, `switch_ratio`, `pairs`,
+    /// `pairs_total`, `mean_domain`, `n_vir`, `kept_fraction` and
+    /// `iterations`. The MP2 energies of the two ranges and every spin part
+    /// are then NaN: that run does not compute them.
+    #[getter]
+    fn local<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, pyo3::types::PyDict>>> {
+        let Some(m) = &self.matched else {
+            return Ok(None);
+        };
+        let d = pyo3::types::PyDict::new(py);
+        d.set_item("subtraction", "matched")?;
+        d.set_item("eps", m.local.eps)?;
+        d.set_item("switch_ratio", m.local.switch_ratio)?;
+        d.set_item("pairs", m.pairs)?;
+        d.set_item("pairs_total", m.pairs_total)?;
+        d.set_item("mean_domain", m.mean_domain)?;
+        d.set_item("n_vir", m.n_vir)?;
+        d.set_item("kept_fraction", m.kept_fraction)?;
+        d.set_item("iterations", (m.iterations[0], m.iterations[1]))?;
+        Ok(Some(d))
     }
     fn __repr__(&self) -> String {
         format!(
@@ -248,6 +271,10 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
     Ok(())
 }
 
+/// `local_matched_eps`: the local second order of `ferric_rpa::rs_mp2_rpa_matched`
+/// (Hartree, 0 keeps everything); off unless given. `local_switch_ratio` is the
+/// width of its smooth cutoff.
+///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
@@ -258,7 +285,7 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None, omega_ang=None, omega_bohr=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None, omega_ang=None, omega_bohr=None, local_matched_eps=None, local_switch_ratio=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rs_mp2_rpa(
     py: Python<'_>,
@@ -289,6 +316,8 @@ pub(crate) fn run_rs_mp2_rpa(
     n_quad: Option<usize>,
     omega_ang: Option<&Bound<'_, PyAny>>,
     omega_bohr: Option<&Bound<'_, PyAny>>,
+    local_matched_eps: Option<f64>,
+    local_switch_ratio: Option<f64>,
 ) -> PyResult<Py<PyAny>> {
     let mut omitted_aux = None;
     let auxbasis = crate::system::correlation_aux_set(
@@ -301,16 +330,9 @@ pub(crate) fn run_rs_mp2_rpa(
     if n_quad == Some(0) {
         return Err(crate::errors::input_err("n_quad must be at least 1"));
     }
+    let matched = matched_local(py, local_matched_eps, local_switch_ratio, mol, rings)?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
-    let rings = match rings.unwrap_or("needed") {
-        "needed" => ferric_rpa::RingSelection::Needed,
-        "all" => ferric_rpa::RingSelection::All,
-        other => {
-            return Err(crate::errors::input_err(format!(
-                "unknown rings \"{other}\"; expected \"needed\" or \"all\""
-            )))
-        }
-    };
+    let rings = ring_selection(rings)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
     let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
@@ -413,6 +435,11 @@ pub(crate) fn run_rs_mp2_rpa(
         ));
     }
     let is_scan = forms_seq || omega_seq || terf_seq || r0_seq || both;
+    refuse_matched(
+        &matched,
+        is_scan || forms[0] != ferric_rpa::RsMp2RpaFormulation::DeltaLr,
+        "local_matched_eps runs one point of formulation \"delta-lr\": pass scalars",
+    )?;
     for (name, v) in [
         ("omega", &omegas),
         ("terf_omega", &terf_omegas),
@@ -522,7 +549,13 @@ pub(crate) fn run_rs_mp2_rpa(
             points.push((c, r));
         }
     } else {
-        let r = ferric_rpa::rs_mp2_lr_rpa_on(&dfbs, &rhf, &cfg).map_err(crate::make_err)?;
+        let r = ferric_rpa::rs_mp2_rpa_matched::rs_mp2_lr_rpa_point_on(
+            &dfbs,
+            &rhf,
+            &cfg,
+            matched.as_ref(),
+        )
+        .map_err(crate::make_err)?;
         points.push((cfg.clone(), r));
     }
     let base_cert = with_read_route(
@@ -531,8 +564,10 @@ pub(crate) fn run_rs_mp2_rpa(
     );
     let mut out = Vec::with_capacity(points.len());
     for (c, r) in points {
-        let certificate_data =
-            ferric_rpa::certificate::rs_mp2_rpa_certificate(&base_cert, &auxbasis.inner.name, &c);
+        let certificate_data = ferric_rpa::certificate::with_rs_mp2_rpa_result(
+            ferric_rpa::certificate::rs_mp2_rpa_certificate(&base_cert, &auxbasis.inner.name, &c),
+            &r,
+        );
         out.push(PyRsMp2RpaResult {
             total_energy: r.total_energy,
             reference: crate::mp2::reference_name(&rhf),
@@ -553,6 +588,7 @@ pub(crate) fn run_rs_mp2_rpa(
             scf_jk: jk.mode.as_str().to_string(),
             jk_label: jk.label(cfg_rhf.k_builder),
             jk_auxbasis: jk.aux.as_ref().map(|a| a.label().to_string()),
+            matched: r.matched,
             certificate_data,
         });
     }
@@ -568,6 +604,63 @@ pub(crate) fn run_rs_mp2_rpa(
         let r = out.pop().expect("one result");
         Ok(Py::new(py, r)?.into_any())
     }
+}
+
+/// The input error `why` when a matched run meets something it does not do.
+fn refuse_matched(
+    matched: &Option<ferric_rpa::rs_mp2_rpa_matched::MatchedLocal>,
+    unsupported: bool,
+    why: &str,
+) -> PyResult<()> {
+    if matched.is_some() && unsupported {
+        return Err(crate::errors::input_err(why.to_string()));
+    }
+    Ok(())
+}
+
+/// The rings keyword; omitted is "needed".
+fn ring_selection(rings: Option<&str>) -> PyResult<ferric_rpa::RingSelection> {
+    match rings.unwrap_or("needed") {
+        "needed" => Ok(ferric_rpa::RingSelection::Needed),
+        "all" => Ok(ferric_rpa::RingSelection::All),
+        other => Err(crate::errors::input_err(format!(
+            "unknown rings \"{other}\"; expected \"needed\" or \"all\""
+        ))),
+    }
+}
+
+/// `local_matched_eps` and `local_switch_ratio`, validated; `None` is the
+/// exact run. Warns when the ratio has no effect.
+fn matched_local(
+    py: Python<'_>,
+    eps: Option<f64>,
+    ratio: Option<f64>,
+    mol: &PyMolecule,
+    rings: Option<&str>,
+) -> PyResult<Option<ferric_rpa::rs_mp2_rpa_matched::MatchedLocal>> {
+    let Some(eps) = eps else {
+        return match ratio {
+            None => Ok(None),
+            Some(_) => Err(crate::errors::input_err(
+                "local_switch_ratio is read only with local_matched_eps",
+            )),
+        };
+    };
+    let mut m = ferric_rpa::rs_mp2_rpa_matched::MatchedLocal::new(eps);
+    m.switch_ratio = ratio.unwrap_or(m.switch_ratio);
+    m.validate()
+        .map_err(|e| crate::errors::input_err(e.to_string()))?;
+    if let Some(line) = m.unread_switch(ratio.is_some()) {
+        crate::scf::emit_runtime_warning(py, format!("local_switch_ratio: {line}"));
+    }
+    let m = Some(m);
+    refuse_matched(
+        &m,
+        mol.inner.multiplicity != 1 || rings == Some("all"),
+        "local_matched_eps needs a closed-shell molecule and computes the long-range ring only: \
+         drop rings=\"all\", or drop local_matched_eps",
+    )?;
+    Ok(m)
 }
 
 /// A scalar-or-sequence keyword: `(values, was_sequence)`; `None` is absent.

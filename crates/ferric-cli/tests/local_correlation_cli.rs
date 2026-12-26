@@ -218,6 +218,54 @@ fn rs_mp2_rpa_local_matches_the_ri_scan_and_states_eps() {
     );
 }
 
+/// `[local] subtraction = "matched"`: at eps = 0 the exact scan's formulation
+/// B, at a finite eps another energy whose printout, certificate and log state
+/// the cutoff and what was kept, with no NaN on screen.
+#[test]
+fn rs_mp2_rpa_matched_local_is_formulation_b_at_eps_zero_and_states_itself() {
+    let go = |tag: &str, extra: &str| {
+        let body = format!("[mp2]\nauxbasis = \"cc-pvdz-ri\"\n{extra}");
+        let r = ok_run(tag, "rs-mp2-rpa", &body);
+        assert!(!r.stdout.contains("NaN"), "{}", r.stdout);
+        r
+    };
+    let tot = |r: &Run| r.results[0]["total"].as_f64().expect("total");
+    let at = |eps: &str| {
+        format!(
+            "[local]\nscheme = \"amplitude-threshold\"\neps = {eps}\nsubtraction = \"matched\"\n"
+        )
+    };
+    let exact = go("rs_matched_exact", "");
+    let zero = go("rs_matched_eps0", &at("0.0"));
+    let fin = go("rs_matched_eps1e3", &at("1e-3"));
+    // a named width does nothing without a cutoff, and the run says so
+    let unread = go(
+        "rs_matched_eps0_ratio",
+        &format!("{}switch_ratio = 5.0\n", at("0.0")),
+    );
+    assert!((tot(&unread) - tot(&zero)).abs() < 1e-12);
+    let warns = |r: &Run| {
+        r.stderr
+            .contains("switch_ratio: it has no effect at eps = 0")
+    };
+    assert!(warns(&unread) && !warns(&zero) && !warns(&fin));
+    assert!(!unread.stdout.contains("switch_ratio = 5"));
+    assert!((tot(&zero) - tot(&exact)).abs() < 1e-10);
+    assert!((tot(&fin) - tot(&exact)).abs() > 1e-6, "eps is ignored");
+    for needle in [
+        "matched subtraction",
+        "eps = 1e-3, switch_ratio = 3",
+        "pairs",
+    ] {
+        assert!(fin.stdout.contains(needle), "{needle}:\n{}", fin.stdout);
+    }
+    let l = &fin.results[0]["components"]["local"];
+    assert_eq!(l["subtraction"], "matched");
+    let kept = l["kept_fraction"].as_f64().unwrap();
+    assert!(0.0 < kept && kept < 1.0, "{l}");
+    assert!(exact.results[0]["components"]["local"].is_null());
+}
+
 /// A finite ε prints the threshold and the kept fraction, and moves the
 /// energy (reachability: a run that ignored eps would print 100%).
 #[test]

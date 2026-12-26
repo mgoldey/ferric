@@ -171,6 +171,8 @@ cg_energy_target = 1e-7         # stop of the amplitude PCG: energy-error target
 # gate_cal = 1.0  # calibration constant of the R^-6 pair gate; unset: every pair is kept
 # virt_schwarz_kappa = 1.0  # Schwarz screen on the virtual candidates; unset: no candidate screen; needs fock_screen = false
 # mask_certificate: bound the energy of the dropped amplitudes; not read here: only with scheme = "amplitude-threshold" in core (rimp2, att-rimp2)
+# subtraction: per-range | matched: the long-range second order of rs-mp2-rpa; not read here: rs-mp2-rpa with scheme = "amplitude-threshold" only
+# switch_ratio: width of the smooth cutoff, as a multiple of eps; not read here: only with subtraction = "matched" (rs-mp2-rpa)
 
 [ri]
 metric = "coulomb"  # coulomb | erfc

@@ -170,10 +170,55 @@ pub fn with_rs_mp2_rpa_local(c: Certificate, eps: f64) -> Certificate {
     )
 }
 
+/// Record the local approximation the result `r` was computed with, if any.
+pub fn with_rs_mp2_rpa_result(c: Certificate, r: &crate::RsMp2RpaResult) -> Certificate {
+    match (&r.matched, r.local_eps) {
+        (Some(m), _) => with_rs_mp2_rpa_matched(c, m),
+        (None, Some(eps)) => with_rs_mp2_rpa_local(c, eps),
+        (None, None) => c,
+    }
+}
+
+/// Record the matched local second order of `rs_mp2_rpa_matched`: the cutoff,
+/// the switch and what was kept. A finite cutoff is capped to
+/// [`ferric_core::certificate::Grade::Ungraded`].
+pub fn with_rs_mp2_rpa_matched(
+    c: Certificate,
+    m: &crate::rs_mp2_rpa_matched::MatchedStats,
+) -> Certificate {
+    let text = format!("matched subtraction, dRPA not masked: {m}");
+    ferric_mp2::certificate::cap_finite_eps(c.with_approximation("local", text), m.local.eps)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ferric_core::certificate::Grade;
+
+    /// The dRPA beside a matched second order has no mask, but may have a PDEP
+    /// truncation, which the certificate then lists: it must not deny it.
+    #[test]
+    fn the_matched_entry_does_not_deny_a_pdep_truncation() {
+        use crate::rs_mp2_rpa_matched::{MatchedLocal, MatchedStats};
+        let stats = |eps| MatchedStats {
+            local: MatchedLocal::new(eps),
+            pairs: 1,
+            pairs_total: 1,
+            mean_domain: 2.0,
+            n_vir: 2,
+            kept_fraction: 1.0,
+            iterations: [1, 1],
+        };
+        let text = |eps| {
+            let c = Certificate::for_method_kind("rs-mp2-rpa");
+            with_rs_mp2_rpa_matched(c, &stats(eps)).to_string()
+        };
+        let finite = text(1e-4);
+        assert!(finite.contains("dRPA not masked"), "{finite}");
+        assert!(!finite.contains("not truncated"), "{finite}");
+        // the switch is stated where it acts
+        assert!(finite.contains("switch_ratio") && !text(0.0).contains("switch_ratio"));
+    }
 
     fn result(converged: bool) -> PdepRpaResult {
         PdepRpaResult {

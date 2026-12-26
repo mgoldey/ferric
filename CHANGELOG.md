@@ -410,6 +410,25 @@ the files only.
   `BasisSet.generate_aux(basis_set, mol, kind="accd", aux_threshold=1e-5)`, and
   `BasisSet.name`. No run uses a generated set unless it is named; the warning
   about an orbital basis without a matched fitting set now mentions it.
+- **Local second order for `rs-mp2-rpa` with an exact long-range dRPA.**
+  `[local] subtraction = "matched"` (Python `local_matched_eps=`) solves the MP2
+  energy and the subtracted long-range second-order term in localized orbitals
+  on one set of kept amplitudes, so a dropped distant pair loses only its
+  short-range and exchange energy. It takes the erf and the terf split, closed
+  shell and formulation `delta-lr`. `switch_ratio` (`local_switch_ratio=`) sets
+  the width of the smooth cutoff, so an amplitude that leaves the kept set makes
+  no step in the energy; `eps = 0` is the exact energy. Off unless named. **It is
+  not a speed-up at the sizes measured**: for linear alkanes in def2-SVP it takes
+  more CPU time than the exact run up to C16H34 at every `eps` tried (C16H34: 71 s
+  with an error of 25.7 mEh at 1e-4, 302 s with 1.28 mEh at 1e-5, exact 59 s), and
+  less at C20H42 and C24H50 only at `eps = 1e-4`, with errors of 33 and 40 mEh. In
+  Python, `LocalPairs.switch_weights` gives the element weights.
+- **In-core local MP2 whose pair solve goes over the memory budget says so**: a
+  warning before the solve gives the need, with the RI factor held beside it, and
+  the budget. The run goes on and gives the same energy. The solve is now counted
+  in the memory pool also when it runs without a gather plan.
+- **The message for a missing `[local] eps`** no longer names 1e-4, which gives
+  errors of tens of mEh on chains of 16 carbons and more.
 - **A Cartesian fitting set no longer aborts the process** where libint2 has
   only spherical auxiliary functions, as in the published wheels, and neither
   does an auxiliary shell above the library's angular-momentum limit: both are

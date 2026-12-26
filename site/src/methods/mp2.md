@@ -387,6 +387,49 @@ points. Python takes lists: `run_rs_mp2_rpa(..., omega_ang=[0.2, 0.42, 0.673],
 formulation=["delta-lr", "coupled-rings"])` returns a list of results,
 ω-major.
 
+**Local second order.** `[local] scheme = "amplitude-threshold"` with `eps`
+and `subtraction = "matched"` (Python `local_matched_eps=`) solves the MP2
+energy and the subtracted long-range second-order term in localized orbitals,
+on one set of kept elements. A dropped distant pair then loses only its
+short-range and exchange energy, because its long-range energy is missing from
+both terms and the dRPA is not truncated. The cutoff is smooth, so an amplitude
+that leaves the kept set makes no step in the energy. `eps = 0` is the exact
+`delta-lr` energy.
+The localized virtual orbitals are chosen by a ranking at each geometry. Where two
+candidates change places along a path, a run with `eps > 0` can still make a small
+step; it shrinks with `eps` and is absent at `eps = 0`.
+Closed shell only, erf or terf. The error has no sign, and a finite `eps` is
+ungraded on the certificate.
+
+This is not a faster way to the same energy at the sizes measured. Up to C16H34
+it takes more CPU time than the exact run at every `eps` tried, and at C20H42 and
+C24H50 it takes less only at `eps = 1e-4`, where the error is 33 and 40 mEh.
+Linear alkanes, def2-SVP, erf at 0.673 Å⁻¹, `switch_ratio = 3`, frozen core;
+total CPU seconds of the correlation step on one shared machine, and the error
+of the correlation energy against the exact run (no counterpoise correction):
+
+| System | exact run | `eps = 1e-4` | `eps = 1e-5` | `eps = 1e-6` |
+|---|---|---|---|---|
+| C6H14 | 4.3 s | 10 s, 7.7 mEh | 18 s, 0.29 mEh | 22 s, 0.021 mEh |
+| C10H22 | 11 s | 24 s, 14.9 mEh | 92 s, 0.67 mEh | 206 s, 0.036 mEh |
+| C16H34 | 59 s | 71 s, 25.7 mEh | 302 s, 1.28 mEh | not run |
+| C20H42 | 150 s | 142 s, 33.0 mEh | not run | not run |
+| C24H50 | 334 s | 262 s, 40.2 mEh | not run | not run |
+
+The error grows with the length of the chain. At the same `eps` it is also
+larger than that of the default `subtraction = "per-range"`: 1.86 against
+0.61 mEh at 1e-4 and 0.051 against 0.020 mEh at 1e-5 for butane in 6-31G
+(default ω).
+
+The memory need at `eps > 0` depends on how many amplitudes are kept, so it is
+checked once more when they are known. The pair integrals and the solver's
+vectors go to scratch disk when the budget asks, with the same bits in the
+result; three whole amplitude vectors and the pair Fock blocks stay in memory,
+and a budget that does not hold those is refused before the solve. This refusal
+is of `subtraction = "matched"` only: in-core local MP2 (`[local]` with
+`rimp2`, `att-rimp2`, and the per-range subtraction here) warns when its solve
+goes over the budget, and runs on with the same energy.
+
 **Accuracy.** Smoke. The ω→0 and ω→∞ limits reduce exactly to MP2 and to
 MP2 + dRPA; numbers at production ω are not established on new systems.
 

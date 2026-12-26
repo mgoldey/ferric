@@ -80,6 +80,17 @@ Pople sets and the pcseg family have no matching RI set (the CLI falls back to
 through `[basis] path` as a Gaussian-94 file (orbital basis only).
 `def2-universal-jkfit` is the JK set of KS-DFT optimizations and frequencies.
 
+**No published set for your basis or element?** Name `"accd"` as the fitting
+basis and ferric generates one from the orbital basis (`[mp2] auxbasis =
+"accd"`; in Python, `BasisSet.generate_aux`). The names are short for atomic
+Cholesky decomposition (`acd`) and its compact form (`accd`). Both keep the
+products of orbital functions on each atom that the fit needs, down to
+`[basis] aux_threshold`, and one set serves J, K and correlation. Use `accd`:
+it has the same functions in shorter contractions. The published wheels cannot
+run generated sets yet, minimal bases such as STO-3G fit poorly, and elements
+with g functions are refused.
+[Measured errors and limits](../reference/input.md#basis-required).
+
 ## When nothing here fits
 
 - **Analytic Hessians** cover RHF, UHF and ROHF (exact J/K, or RI-J / RI-K with no

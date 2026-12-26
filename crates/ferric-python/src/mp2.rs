@@ -936,6 +936,8 @@ pub(crate) fn run_rimp2(
             lambda_boys,
             cg_energy_target,
             mask_certificate,
+            subtraction: None,
+            switch_ratio: None,
         },
     )?;
     if with_gradient {

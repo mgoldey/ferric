@@ -1,0 +1,12 @@
+# MP2 plus long-range dRPA with every second-order amplitude.
+[molecule]
+xyz = "testdata/molecules/alkane_4.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "rs-mp2-rpa"
+
+[mp2]
+auxbasis = "cc-pvdz-ri"

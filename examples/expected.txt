@@ -162,6 +162,8 @@ approximations/local-opmp3/approximate                        -76.1197199978  1e
 approximations/local-opmp3/exact                              -76.1197226668  1e-06  SSD-OPMP3 =
 approximations/local-rik/approximate                         -157.3070529378  1e-06  energy =
 approximations/local-rik/exact                               -157.3070528819  1e-06  energy =
+approximations/local-rs-mp2-rpa/approximate                  -157.6064830554  1e-06  Total energy =
+approximations/local-rs-mp2-rpa/exact                        -157.6065340428  1e-06  Total energy =
 approximations/long-range-exchange/anchored-cosx              -76.3916075700  1e-07  energy =
 approximations/long-range-exchange/cosx                       -76.3916074604  1e-07  energy =
 approximations/long-range-exchange/exact                      -76.3916184915  1e-07  energy =
