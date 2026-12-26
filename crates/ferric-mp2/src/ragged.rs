@@ -1537,23 +1537,21 @@ pub fn pair_blocks_screened(
     let _ = nv_full;
     let fock = (f_vv, fo, fv);
     let cut = (eps.into(), near);
-    pair_blocks_in_reach((i, j), g, cand, fock, cut, fock_screen, occupied, &[])
+    pair_blocks_in_reach((i, j), g, (cand, &[]), fock, cut, fock_screen, occupied)
 }
 
 /// [`pair_blocks_screened`] with the weight of an element multiplied by
 /// `reach[r] · reach[c]`, one factor in `[0, 1]` per candidate virtual (empty:
 /// all 1). It works at ε = 0 and under any [`Cutoff`]; elements the product
 /// switches carry a level shift.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn pair_blocks_in_reach(
     (i, j): (usize, usize),
     g: &Array2<f64>,
-    cand: &[usize],
+    (cand, reach): (&[usize], &[f64]),
     fock: (&Array2<f64>, &[f64], &[f64]),
     (cut, near): (Cutoff, &NearLevels),
     fock_screen: Option<f64>,
     occupied: Option<Array2<f64>>,
-    reach: &[f64],
 ) -> Vec<PairBlock> {
     let (f_vv, fo, fv) = fock;
     let e_occ = (fo[i], fo[j]);

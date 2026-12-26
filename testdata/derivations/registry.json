@@ -262,6 +262,9 @@
     "py:laplace_opposite_spin_energy": [
       "laplace-sos-mp2"
     ],
+    "py:occupied_couplings": [
+      "local-mp2"
+    ],
     "py:run_attenuated_rimp2": [
       "attenuated-mp2",
       "u-attenuated-mp2"

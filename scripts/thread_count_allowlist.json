@@ -203,11 +203,6 @@
       "class": "A",
       "reason": "integer sum"
     },
-    "crates/ferric-mp2/src/ragged.rs": {
-      "count": 3,
-      "class": "A",
-      "reason": "integer sums"
-    },
     "crates/ferric-pbc/src/dft.rs": {
       "count": 1,
       "class": "A",
@@ -315,6 +310,11 @@
       "class": "B",
       "reason": "storage tier of one tensor"
     },
+    "crates/ferric-mo/src/mo_factors.rs": {
+      "count": 1,
+      "class": "BHN",
+      "reason": "storage tier, panel height and admission of b_full and the t2 slabs, which run on fixed GEMM blocks (heights and tiers bitwise equal down to one block); below one block of b_full in a short pool the last digits can move, printed and recorded as b-full-blocks"
+    },
     "crates/ferric-mp2/src/canonical.rs": {
       "count": 1,
       "class": "H",
@@ -325,10 +325,10 @@
       "class": "AT",
       "reason": "partials held at a time by the response J/K, folded in group order; tests"
     },
-    "crates/ferric-mo/src/mo_factors.rs": {
+    "crates/ferric-mp2/src/drpa_amplitude.rs": {
       "count": 1,
-      "class": "BHN",
-      "reason": "storage tier, panel height and admission of b_full and the t2 slabs, which run on fixed GEMM blocks (heights and tiers bitwise equal down to one block); below one block of b_full in a short pool the last digits can move, printed and recorded as b-full-blocks"
+      "class": "B",
+      "reason": "storage tier of the DIIS history of the Riccati solve (memory or scratch disk, bitwise equal); where neither has room the run goes on over the budget, printed and recorded"
     },
     "crates/ferric-mp2/src/oo_rimp2.rs": {
       "count": 3,

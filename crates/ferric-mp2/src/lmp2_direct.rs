@@ -1941,12 +1941,11 @@ fn mask_pair(
     pair_blocks_in_reach(
         (i, j),
         &g,
-        cij,
+        (cij, &pair_reach(ctx.reach, (i, j), cij)),
         (ctx.f_vv, ctx.fo, ctx.fv),
         (ctx.cut, ctx.near),
         ctx.fock_screen,
         occupied,
-        &pair_reach(ctx.reach, (i, j), cij),
     )
 }
 
