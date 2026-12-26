@@ -715,24 +715,22 @@ swap-closed pattern, and `check_swap_closed` requires it. The kept values
 are the exact $J$ values, so there is no second approximation inside the
 block.
 
-The mask is the first loop of the block construction. The excerpt is
+The mask is the test of one element of the pair's square. The excerpt is
 copied unchanged:
 
-<!-- excerpt: ferric-mp2/src/ragged.rs::pair_block_from_g_cand_gated -->
+<!-- excerpt: ferric-mp2/src/ragged.rs::keeps -->
 ```rust
-if eps == 0.0 || jd > eps || kd > eps {
-    any_a[a] = true;
-    any_b[b] = true;
-    any = true;
-}
+self.eps == 0.0 || self.gate[(a, b)].abs() > self.eps || self.gate[(b, a)].abs() > self.eps
 ```
 
 | Code | Equation |
 |---|---|
-| `jd` | $\lvert J_{ia,jb}\rvert$, from the gate quantity `gate[(a, b)]` |
-| `kd` | $\lvert J_{ib,ja}\rvert$, the same block transposed, `gate[(b, a)]` |
+| `gate[(a, b)].abs()` | $\lvert J_{ia,jb}\rvert$ |
+| `gate[(b, a)].abs()` | $\lvert J_{ib,ja}\rvert$, the same block transposed |
 | `eps` | $\varepsilon$ |
-| `any_a`, `any_b` | rows and columns that enter the pair domain |
+
+A row or column of the square with a kept element enters the pair domain
+(`ferric-mp2/src/ragged.rs::kept_axes`).
 
 Points about the construction:
 
