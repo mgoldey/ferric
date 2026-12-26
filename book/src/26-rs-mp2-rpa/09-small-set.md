@@ -259,12 +259,16 @@ $$ s = t^3(10 - 15t + 6t^2), \qquad t = \log_{10}\frac{v}{10^{-10}} \ \text{ hel
 
 It is whole from $10^{-9}$, gone at $10^{-10}$, and $s$ has two continuous
 derivatives. $\mathbf W^{\mathsf T}\mathbf W$ is then a function of $\mathbf V$
-without a step, also where eigenvalues meet, and so are the energies. A faded
-mode gives $s^2$ of its part of the fitted repulsion, so
-@eq:small-set-projection does not count what the fade removes. For a density
-$\mathbf b$ whose part along the mode is $b_v$ that is $(1 - s^2)\,b_v^2/v$, and
-it too lowers the repulsion. The code is
-`ferric-mo/src/metric.rs::faded_inverse_sqrt`.
+without a step, also where eigenvalues meet, and so are the energies. The code
+is `ferric-mo/src/metric.rs::faded_inverse_sqrt`.
+
+@eq:small-set-projection does not count what the fade removes. With erf a faded
+mode gives $s^2$ of its part of the fitted repulsion. For a density $\mathbf b$
+whose part along the mode is $b_v$ the loss is $(1 - s^2)\,b_v^2/v$, and it too
+lowers the repulsion. With terf, $\mathbf W^{\mathsf T}\mathbf W$ stands on both
+sides of the kernel, so the term between two modes $u$ and $w$ enters with
+$s_u^2 s_w^2$. Such terms can have either sign, and the fade can move the terf
+repulsion either way.
 
 > **Verified equation @eq:small-set-fade** · a near-null mode leaves without a step
 >
