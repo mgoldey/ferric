@@ -416,9 +416,13 @@ the files only.
   on one set of kept amplitudes, so a dropped distant pair loses only its
   short-range and exchange energy. It takes the erf and the terf split, closed
   shell and formulation `delta-lr`. `switch_ratio` (`local_switch_ratio=`) sets
-  the width of the smooth cutoff, which leaves no step along a geometry path;
-  `eps = 0` is the exact energy. Off unless named. In Python,
-  `LocalPairs.switch_weights` gives the element weights.
+  the width of the smooth cutoff, so an amplitude that leaves the kept set makes
+  no step in the energy; `eps = 0` is the exact energy. Off unless named. **It is
+  not a speed-up at the sizes measured**: for linear alkanes in def2-SVP it takes
+  more CPU time than the exact run up to C16H34 at every `eps` tried (C16H34: 71 s
+  with an error of 25.7 mEh at 1e-4, 302 s with 1.28 mEh at 1e-5, exact 59 s), and
+  less at C20H42 and C24H50 only at `eps = 1e-4`, with errors of 33 and 40 mEh. In
+  Python, `LocalPairs.switch_weights` gives the element weights.
 - **The solve of in-core local MP2 is refused when its pair blocks and vectors do
   not fit the memory budget** at the smallest tier, before the vectors exist, and
   is charged to the memory pool also when it runs without a gather plan. It used

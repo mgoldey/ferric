@@ -371,6 +371,13 @@ fitting errors.
 The derivation gives no threshold. It bounds the error through missing
 amplitudes, which a calculation does not know.
 
+Nor does it promise a gain. Measured on linear alkanes in def2-SVP with erf at
+$0.673\,\text{Å}^{-1}$ and $\rho = 3$, the local run takes more CPU time than the exact one up
+to C16H34 at every $\epsilon$ tried. At C16H34 the exact run takes 59 s; the
+local one takes 71 s with an error of 25.7 mEh at $\epsilon = 10^{-4}$, and 302 s
+with 1.28 mEh at $10^{-5}$. At C20H42 and C24H50 it is faster at $10^{-4}$ only,
+and the errors are 33 and 40 mEh.
+
 ## Sources
 
 | Source | Used for |

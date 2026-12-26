@@ -8096,9 +8096,12 @@ def run_rs_mp2_rpa(
     orbitals on one set of kept elements, `(ia|jb)` above the cutoff, and the
     long-range dRPA is not truncated. 0 keeps everything and gives the exact
     formulation B. Integrals between the cutoff and `local_switch_ratio`
-    (default 3) times it are weighted smoothly, so the energy has no step along
-    a geometry path. Closed shell, `formulation="delta-lr"`, one point, erf or
-    terf; ValueError otherwise. `result.local` says what was kept.
+    (default 3) times it are weighted smoothly, so an element that leaves makes
+    no step in the energy; with cutoff 0 the ratio has no effect and warns. Closed
+    shell, `formulation="delta-lr"`, one point, erf or terf; ValueError
+    otherwise. `result.local` says what was kept. Measured on linear alkanes in
+    def2-SVP it is slower than the exact run up to C16H34 at every cutoff tried,
+    and faster at C20H42 and C24H50 only at 1e-4, with errors of 33 and 40 mEh.
 
     `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
     A bare `omega` is read in 1/Angstrom and raises a FutureWarning.

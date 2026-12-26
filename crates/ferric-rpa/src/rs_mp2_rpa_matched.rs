@@ -32,6 +32,11 @@
 //! Coulomb minus terfc), and the cutoff. The error has no sign: the matched
 //! subtraction gives up the upper bound of local MP2.
 //!
+//! Measured on linear alkanes in def2-SVP (erf 0.673 Å⁻¹), it takes more CPU
+//! time than the exact run up to C16H34 at every cutoff tried, and less at
+//! C20H42 and C24H50 only at `eps = 1e-4`, with errors of 33 and 40 mEh
+//! (`site/src/methods/mp2.md`).
+//!
 //! ## Memory
 //!
 //! The pair integrals, the weights and the solver's vectors go to scratch disk
