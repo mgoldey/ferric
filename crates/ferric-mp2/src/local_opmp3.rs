@@ -269,6 +269,12 @@ fn pattern(
     Ragged::from_pairs(pairs, Arc::clone(f_vv))
 }
 
+/// The element `(i, j, a, b)` of a dense tensor with the pair symmetry: the mean
+/// of its two orders.
+fn mean_of_orders(x: &Array4<f64>, (i, j): (usize, usize), (a, b): (usize, usize)) -> f64 {
+    0.5 * (x[(i, j, a, b)] + x[(j, i, b, a)])
+}
+
 /// Ragged blocks `x[i, j, da, db]` of a dense `[i, j, a, b]` tensor, scaled. `x`
 /// has the pair symmetry `x_ijab = x_jiba` to rounding, and a stored block is the
 /// mean of the two orders.
@@ -277,8 +283,7 @@ fn gather(rg: &Ragged, x: &Array4<f64>, scale: f64) -> Vec<Array2<f64>> {
         .iter()
         .map(|pb| {
             Array2::from_shape_fn((pb.da.len(), pb.db.len()), |(r, c)| {
-                let (a, b) = (pb.da[r], pb.db[c]);
-                scale * 0.5 * (x[(pb.i, pb.j, a, b)] + x[(pb.j, pb.i, b, a)])
+                scale * mean_of_orders(x, (pb.i, pb.j), (pb.da[r], pb.db[c]))
             })
         })
         .collect()
