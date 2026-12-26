@@ -3244,7 +3244,8 @@ pub fn amplitude_lmp2_from_basis(
         cfg.fock_screen,
     )?;
     let budget = eri3_budget_bytes(cfg.eri3_budget_bytes);
-    crate::ragged::check_solve_fits("lmp2_amplitude", &rg, budget)?;
+    let beside = std::mem::size_of::<f64>() * (lb.b_flat.len() + lb.v2c.len());
+    crate::ragged::note_solve_over_budget("lmp2_amplitude", &rg, beside, budget);
     let t_assembly_s = t0.elapsed().as_secs_f64();
 
     // canonical reference on the same (mol, basis, aux, op, frozen core) —
