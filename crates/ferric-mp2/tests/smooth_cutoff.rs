@@ -448,7 +448,7 @@ fn error_and_memory_of_the_cutoffs() {
 
 /// Error against kept elements for several widths of the window, on the
 /// production gates, measured (`--ignored --nocapture`). `FERRIC_WINDOW_CASES`
-/// lists `file.xyz:basis:frozen`.
+/// lists `file.xyz:basis:frozen[:MP2 points:dRPA points]`.
 #[test]
 #[ignore]
 fn error_against_kept_elements_of_the_window() {
@@ -460,8 +460,11 @@ fn error_against_kept_elements_of_the_window() {
         let aux = p.sys.prepare_aux(&p.aux_bs).unwrap();
         let (mol, obs, op) = (p.sys.mol(), p.sys.basis(), Operator::coulomb());
         let (mut m0, mut d0) = (f64::NAN, f64::NAN);
+        // half decades from 1e-3 down; the dRPA solve of a cluster outgrows a small machine
+        let points = |k: usize| f.get(k).map_or(7, |n| n.parse().unwrap());
+        let (mp2_points, drpa_points): (i32, i32) = (points(3), points(4));
         for ratio in [1.0, 1.5, 2.0, 3.0, 5.0] {
-            for k in 0..7 {
+            for k in 0..mp2_points {
                 let eps = 10f64.powf(-3.0 - 0.5 * f64::from(k));
                 let cfg = AmplitudeLmp2Config {
                     frozen_core: fc,
@@ -479,6 +482,9 @@ fn error_against_kept_elements_of_the_window() {
                     r.keep_fraction,
                     r.ragged_flops_per_matvec
                 );
+                if k >= drpa_points {
+                    continue;
+                }
                 let cfg = AmplitudeDrpaConfig {
                     eps,
                     switch_ratio: ratio,
