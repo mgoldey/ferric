@@ -38,9 +38,11 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config;
 use ferric_mp2::lmp2_amplitude::{checked_vvhv, hylleraas_energy, localized_spaces};
-use ferric_mp2::lmp2_direct::{amplitude_lmp2_direct, assemble_ragged_direct_local, DirectConfig};
+use ferric_mp2::lmp2_amplitude::{AmplitudeLmp2Config, AmplitudeLmp2Result};
+use ferric_mp2::lmp2_direct::{
+    amplitude_lmp2_direct, assemble_ragged_direct_local, DirectConfig, DirectStats,
+};
 use ferric_mp2::local_memory::with_storage_policy;
 use ferric_mp2::ragged::{solve_ragged_with, Ragged, RaggedShare};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
@@ -512,57 +514,67 @@ fn mpi_lmp2_direct_rank_dependent_exchange_budget_octane() {
     }
 }
 
+/// `alkane_<n>` at a loose eps, with the maps `base`, on every rank of the world.
+fn loose_run(
+    (a, n): (&Alkane, usize),
+    base: DirectConfig,
+    (policy, budget): (StoragePolicy, usize),
+) -> (AmplitudeLmp2Result, DirectStats) {
+    let maps = DirectConfig {
+        mpi: Some(ParallelContext::default()),
+        ..base
+    };
+    let cfg = AmplitudeLmp2Config::production(3e-2, n, Some(budget));
+    let op = Operator::coulomb();
+    let go = || amplitude_lmp2_direct(&a.mol, &a.obs, &a.obs_bs, &a.dfbs, op, &a.rhf, &cfg, &maps);
+    with_storage_policy(policy, go).unwrap()
+}
+
 /// The ranks may keep the strips of the occupied gate in different places: here
 /// the last rank has an ample budget and the others one that sends them to disk
 /// in parts, each of a pass of its own. All vote for these passes, make the same collective
 /// calls and agree with the run whose ranks all have the ample budget. Each rank's
 /// stores say where its strips were, so the test fails if they did not differ; the
-/// results say on every rank that some were on disk.
+/// results say on every rank that some were on disk. In octane both of two ranks have
+/// strips to divide, so without the vote they make different calls; in butane the first
+/// has hardly any.
 #[test]
-fn mpi_lmp2_direct_ranks_place_their_strips_differently_butane() {
+fn mpi_lmp2_direct_ranks_place_their_strips_differently() {
     let _serial = one_at_a_time();
     let ctx = ParallelContext::default();
-    let dog = Watchdog::arm(300, "rank-dependent place of the strips");
-    let a = alkane(4);
-    let maps = DirectConfig {
-        mpi: Some(ctx),
-        ..DirectConfig::production()
-    };
-    let run = |budget: usize| {
-        let cfg = AmplitudeLmp2Config::production(3e-2, 4, Some(budget));
-        let op = Operator::coulomb();
-        let go =
-            || amplitude_lmp2_direct(&a.mol, &a.obs, &a.obs_bs, &a.dfbs, op, &a.rhf, &cfg, &maps);
-        with_storage_policy(StoragePolicy::Auto, go).unwrap()
-    };
-    let ample = 1usize << 40;
-    let (base, st) = run(ample);
     let last = ctx.rank + 1 == ctx.size;
-    let m = st.memory;
-    // Of two ranks the first has few strips; those of all are over this budget.
-    let tight = match ctx.size {
-        1 => m.strips_bytes / 4 * 3,
-        _ => 2 * (m.strips_bytes + m.metric_bytes) + m.strips_bytes / 4 * 3,
-    };
-    let budget = if last && ctx.size > 1 { ample } else { tight };
-    let ((got, st_got), stores) = ferric_tensors::store::trace::record(|| run(budget));
-    let here = stores.iter().any(|p| p.what.contains("RI strips"));
-    eprintln!(
-        "[place] rank {}/{}: passes {} -> {}, on disk {} -> {}, energy off by {:.1e}",
-        ctx.rank,
-        ctx.size,
-        st.n_strip_passes,
-        st_got.n_strip_passes,
-        st.strips_on_disk,
-        st_got.strips_on_disk,
-        (got.e_corr - base.e_corr).abs()
-    );
-    dog.disarm();
-    assert_eq!((st.n_strip_passes, st.strips_on_disk), (1, false));
-    assert!(st_got.n_strip_passes > 1, "one rank's no is every rank's");
-    assert_eq!(here, !last || ctx.size == 1, "{stores:?}");
-    assert!(st_got.strips_on_disk, "one rank's disk is in every result");
-    assert!((got.e_corr - base.e_corr).abs() < 1e-10);
+    for (n, base) in [(4, DirectConfig::production()), (8, local_maps())] {
+        let dog = Watchdog::arm(240, "rank-dependent place of the strips");
+        let a = alkane(n);
+        let run = |budget| loose_run((&a, n), base.clone(), (StoragePolicy::Auto, budget));
+        let ample = 1usize << 40;
+        let (want, st) = run(ample);
+        let m = st.memory;
+        let part = m.strips_bytes / 4 * 3;
+        let tight = match ctx.size > 1 && n == 4 {
+            true => 2 * (m.strips_bytes + m.metric_bytes) + part,
+            false => part,
+        };
+        let budget = if last && ctx.size > 1 { ample } else { tight };
+        let ((got, st_got), stores) = ferric_tensors::store::trace::record(|| run(budget));
+        let here = stores.iter().any(|p| p.what.contains("RI strips"));
+        eprintln!(
+            "[place] C{n} rank {}/{}: passes {} -> {}, on disk {} -> {}, energy off by {:.1e}",
+            ctx.rank,
+            ctx.size,
+            st.n_strip_passes,
+            st_got.n_strip_passes,
+            st.strips_on_disk,
+            st_got.strips_on_disk,
+            (got.e_corr - want.e_corr).abs()
+        );
+        dog.disarm();
+        assert_eq!((st.n_strip_passes, st.strips_on_disk), (1, false));
+        assert!(st_got.n_strip_passes > 1, "one rank's no is every rank's");
+        assert_eq!(here, !last || ctx.size == 1, "{stores:?}");
+        assert!(st_got.strips_on_disk, "one rank's disk is in every result");
+        assert!((got.e_corr - want.e_corr).abs() < 1e-10);
+    }
 }
 
 /// The last rank keeps its strips in memory and the others may use the disk. Main's
@@ -578,17 +590,7 @@ fn mpi_lmp2_direct_one_rank_over_its_budget_is_in_every_record() {
     let ctx = ParallelContext::default();
     let dog = Watchdog::arm(300, "one rank over its budget");
     let last = ctx.rank + 1 == ctx.size;
-    let run = |a: &Alkane, n: usize, base: DirectConfig, policy, budget: usize| {
-        let maps = DirectConfig {
-            mpi: Some(ctx),
-            ..base
-        };
-        let cfg = AmplitudeLmp2Config::production(3e-2, n, Some(budget));
-        let op = Operator::coulomb();
-        let go =
-            || amplitude_lmp2_direct(&a.mol, &a.obs, &a.obs_bs, &a.dfbs, op, &a.rhf, &cfg, &maps);
-        with_storage_policy(policy, go).unwrap()
-    };
+    let run = |a: &Alkane, n, base, policy, budget| loose_run((a, n), base, (policy, budget));
     let a = alkane(4);
     let (base, st) = run(
         &a,
