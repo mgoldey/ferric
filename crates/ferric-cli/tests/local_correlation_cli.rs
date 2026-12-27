@@ -442,6 +442,7 @@ const DIRECT_KEYS: &[&str] = &[
     "fits_kept",
     "pair_scratch_bytes_max",
     "n_pair_waves",
+    "pair_products_at_once",
     "n_strip_passes",
     "strips_on_disk",
     "memory_exact",

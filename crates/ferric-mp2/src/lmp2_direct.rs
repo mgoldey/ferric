@@ -522,6 +522,9 @@ pub struct DirectStats {
     pub pair_scratch_bytes_max: usize,
     /// How often the kept tiles of the occupied gate are weighed against the blocks.
     pub n_pair_waves: usize,
+    /// The fewest products of pairs that the memory budget let run at once, over the
+    /// parts of [`Self::n_pair_waves`]; the threads may be fewer. 0 without a pair.
+    pub pair_products_at_once: usize,
     /// The pair-skip mode this run used ([`PairSkip::resolve`]d for the
     /// operator: `Off`, `On` or `Audit`).
     pub pair_skip: PairSkip,
@@ -6277,6 +6280,8 @@ mod memory_gate_tests {
         };
         let (bits, st, said) = go(StoragePolicy::Auto);
         assert_eq!((st.n_fit_solves, st.fits_kept, said), (once, true, false));
+        // the strips on disk leave room for more than one product of pairs at a time
+        assert!(st.strips_on_disk && st.pair_products_at_once > 1);
         let (again, st, said) = go(StoragePolicy::Memory);
         assert!(!st.fits_kept && st.n_fit_solves > once && said);
         assert_eq!(again, bits);

@@ -314,7 +314,8 @@ wall-clock seconds `{"t_spaces_s", "t_assembly_s", "t_solve_s",
 `batch_work_mean_s`, `t_metric_s`, `t_pairs_s`, `n_fit_solves` (local fits
 made, again for each reader where they are not kept), `fit_bytes` and `fits_kept` (their size, and whether they were kept in
 memory or on disk and not made again for each reader), `pair_scratch_bytes_max`,
-`n_pair_waves` (parts the pairs were made in), `n_pairs_here` (pairs this rank
+`n_pair_waves` (parts the pairs were made in), `pair_products_at_once` (the fewest
+products of pairs the memory budget let run side by side), `n_pairs_here` (pairs this rank
 made), `pair_fit_s` (seconds of the fits, of the occupied gate and of the pairs),
 `t_loc_s`, and the pre-flight: `memory_strips_bytes`,
 `memory_metric_bytes`, `memory_stage3_scratch_bytes`,

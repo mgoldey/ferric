@@ -1064,6 +1064,11 @@ fn all_pairs(
         let kept = gate.as_ref().map_or(0, |(tiles, _)| tiles.kept_bytes());
         let width = WorkerWidth::beside(one, held + kept + blocks, budget);
         stats.pair_scratch_bytes_max = stats.pair_scratch_bytes_max.max(one);
+        let at_once = width.width.min(RUNS_AT_ONCE);
+        stats.pair_products_at_once = match stats.pair_products_at_once {
+            0 => at_once,
+            fewest => fewest.min(at_once),
+        };
         charge.scratch.store(one, Ordering::Relaxed);
         Exec::kernel().try_tiles(
             "lmp2_direct pairs at once",
