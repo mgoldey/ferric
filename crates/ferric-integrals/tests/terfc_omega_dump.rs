@@ -2,13 +2,13 @@
 //! water/cc-pVDZ + cc-pVDZ-RI at several (r0, r0*omega) as raw little-endian
 //! f64 files, for the independent Fourier-space comparison in
 //! `scripts/validation/terfc_omega_fourier_check.py` (ordering-invariant
-//! singular-value comparison). Ignored: needs FERRIC_TERF_TABLE_DIR and
-//! FERRIC_DUMP_DIR.
+//! singular-value comparison). Ignored: needs FERRIC_DUMP_DIR.
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex::{coulomb_metric_2c, eri3_tensor};
+use ferric_testkit::paths::use_terf_tables;
 use std::io::Write;
 
 fn dump(path: &str, it: impl Iterator<Item = f64>) {
@@ -21,6 +21,7 @@ fn dump(path: &str, it: impl Iterator<Item = f64>) {
 #[test]
 #[ignore]
 fn dump_terfc_omega_tensors() {
+    use_terf_tables();
     let dir = std::env::var("FERRIC_DUMP_DIR").expect("FERRIC_DUMP_DIR");
     let xyz = format!(
         "{}/../../testdata/molecules/water.xyz",

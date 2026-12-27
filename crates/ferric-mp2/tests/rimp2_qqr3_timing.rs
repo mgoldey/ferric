@@ -48,11 +48,8 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::rimp2::{ri_mp2, RiMp2Config};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_testkit::paths::use_terf_tables;
 use std::time::Instant;
-
-fn tables_available() -> bool {
-    std::env::var("FERRIC_TERF_TABLE_DIR").is_ok()
-}
 
 #[test]
 #[ignore = "timing harness; run with --ignored --nocapture"]
@@ -83,10 +80,11 @@ fn qqr3_screening_wall_time() {
         dfbs.nbasis()
     );
 
-    let mut ops: Vec<(&str, Operator)> = vec![("coulomb", Operator::coulomb())];
-    if tables_available() {
-        ops.push(("terfc(r0=2)", Operator::terfc(2.0)));
-    }
+    use_terf_tables();
+    let ops = [
+        ("coulomb", Operator::coulomb()),
+        ("terfc(r0=2)", Operator::terfc(2.0)),
+    ];
 
     for (label, op) in ops {
         let run = |thresh: Option<f64>| -> (f64, f64) {

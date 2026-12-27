@@ -10,12 +10,12 @@
 //!
 //! Env: MOL (xyz file name under testdata/molecules), FC (frozen core count),
 //! OPS ("coul;terfc:r0_ang:r0w;erfc:omega_inv_ang;..."), EPS (comma list),
-//! MAPS ("trivial" | "prod"), ANCHOR ("1"), FERRIC_TERF_TABLE_DIR, PATHM
+//! MAPS ("trivial" | "prod"), ANCHOR ("1"), PATHM
 //! ("dense" = amplitude_lmp2, global 3-index, ~40x cheaper for terfc and
 //! identical to the direct path with trivial maps to every printed digit on
 //! C8; "direct" = amplitude_lmp2_direct), REPS (eri3 timing repeats, min),
 //! SKIP_RI ("1" skips the eps=0 ri_mp2 reference: timing-only runs).
-//!   FERRIC_TERF_TABLE_DIR=$PWD/terf-tables OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=3 \
+//!   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=3 \
 //!   MOL=alkane_8.xyz FC=8 OPS="coul;terfc:1.0:0.7071" EPS=1e-3,1e-4 ANCHOR=1 \
 //!   cargo test -p ferric-mp2 --release --test terfc_locality_map -- --ignored --nocapture
 
@@ -28,6 +28,7 @@ use ferric_mp2::lmp2_direct::{amplitude_lmp2_direct, DirectConfig};
 use ferric_mp2::rimp2::{ri_mp2, RiMp2Config};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_testkit::paths::use_terf_tables;
 use std::time::Instant;
 
 const ANG: f64 = ferric_core::units::ANGSTROM_TO_BOHR;
@@ -71,9 +72,9 @@ fn maps(kind: &str) -> DirectConfig {
 }
 
 #[test]
-#[ignore = "measurement: a research sweep that needs FERRIC_TERF_TABLE_DIR, FC, OPS and EPS"]
+#[ignore = "measurement: a research sweep that needs FC, OPS and EPS"]
 fn terfc_locality_map() {
-    let unset: Vec<&str> = ["FERRIC_TERF_TABLE_DIR", "FC", "OPS", "EPS"]
+    let unset: Vec<&str> = ["FC", "OPS", "EPS"]
         .into_iter()
         .filter(|k| std::env::var_os(k).is_none())
         .collect();
@@ -81,6 +82,7 @@ fn terfc_locality_map() {
         eprintln!("terfc_locality_map: nothing measured, unset: {unset:?} (see the file header)");
         return;
     }
+    use_terf_tables();
     let molf = std::env::var("MOL").unwrap_or("alkane_8.xyz".into());
     let fc: usize = std::env::var("FC").unwrap().parse().unwrap();
     let ops = std::env::var("OPS").unwrap();
