@@ -674,7 +674,7 @@ impl PairSystem {
     /// `t` with `P A P t = rhs`, by the drivers' denominator-preconditioned CG
     /// to `‖r‖ < rtol ‖rhs‖`. `rhs` may have any symmetry or none: its even and
     /// its odd part are solved one after the other, each to its share of the
-    /// tolerance ([`part_tolerances`]). Running out of `max_iter` is not an error:
+    /// tolerance (`part_tolerances`). Running out of `max_iter` is not an error:
     /// read [`PairSolveInfo::converged`].
     pub fn solve(
         self: &Arc<Self>,

@@ -11,7 +11,7 @@
 //!    (`aux_radius_bohr`, the SAME rule as `domain_fit_pair`), i → virtual
 //!    domain `V_i` (`virt_radius_bohr` on dipole centroids), and AO
 //!    supports for occupied and virtual columns (`ao_tail` on the norm per
-//!    atom, a smooth cutoff: [`smooth_maps`]).
+//!    atom, a smooth cutoff: `smooth_maps`).
 //! 3. Per-atom batches (occupieds grouped by nearest atom to their Boys
 //!    centroid): evaluate only the (μν|P) shell triples the batch needs,
 //!    half-transform into per-occupied sparse strips
