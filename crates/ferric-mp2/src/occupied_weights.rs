@@ -16,7 +16,7 @@
 //! pairs `(i, j)`, and the second one is in panel `i`.
 //!
 //! The blocks of virtuals hold whole sets of near levels
-//! ([`NearLevels::groups`]), because the gate is averaged over them. Their width
+//! (`NearLevels::groups`), because the gate is averaged over them. Their width
 //! follows from the shape alone, so the weights do not depend on the memory or on
 //! the threads.
 //!
