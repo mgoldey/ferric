@@ -25,8 +25,8 @@
 //!    `(naux, nocc, nvir)` output with the dressed `b_ov` GEMM output of the
 //!    SAME shape (`rimp2.rs` lines ~499-504) — i.e. **two** `naux·nocc·nvir`
 //!    buffers alive simultaneously, not one.
-//! 2. Formulation B (`RsMp2RpaFormulation::DeltaLr`) and T (`CoupledRings`)
-//!    both build 2-3 *separate* `RpaIntermediates` (Coulomb/erf/erfc), each
+//! 2. Both formulations (`RsMp2RpaFormulation::{LrRings, MixedRings}`)
+//!    build 2-3 *separate* `RpaIntermediates` (Coulomb/erf/erfc), each
 //!    with its own `b_ov`; while the fused driver builds them sequentially
 //!    (not all three alive at peak — see `rs_mp2_rpa.rs`'s "SHARED-INTERMEDIATE
 //!    FUSION" comment), the retained `sc_full`/`sc_sr`/`sc_lr` spin-component

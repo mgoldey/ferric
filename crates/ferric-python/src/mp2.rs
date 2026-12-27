@@ -264,8 +264,6 @@ pub(crate) fn set_direct_stats(
     let counts = [
         ("strip_rows_max", st.strip_rows_max),
         ("strip_cols_max", st.strip_cols_max),
-        ("n_eri3_shell_triples", st.n_eri3_shell_triples),
-        ("n_eri3_skipped", st.n_eri3_skipped),
         ("virt_cand_max", st.virt_cand_max),
         ("n_batches", st.n_batches),
         ("n_pairs_here", st.n_pairs_here),
@@ -280,6 +278,8 @@ pub(crate) fn set_direct_stats(
     for (key, n) in counts {
         d.set_item(key, n)?;
     }
+    d.set_item("n_eri3_shell_triples", st.n_eri3_shell_triples)?;
+    d.set_item("n_eri3_skipped", st.n_eri3_skipped)?;
     d.set_item("pair_fit_s", st.pair_fit_s.to_vec())?;
     d.set_item("fits_kept", st.fits_kept)?;
     d.set_item("strips_on_disk", st.strips_on_disk)?;

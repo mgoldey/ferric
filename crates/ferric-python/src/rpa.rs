@@ -7,7 +7,7 @@ use crate::pdep_properties::{
 };
 use crate::reference_file::{solve_reference, solve_rhf_reference, with_read_route, ReferenceFile};
 
-// ── RS-MP2-RPA (SR-MP2 + LR-dRPA, Δ-form B or coupled-rings T) ──
+// ── RS-MP2-RPA (MP2 + LR rings, or MP2 + LR + mixed rings) ──
 
 /// What one operator contributes to an RS-MP2-RPA point: the RI-MP2
 /// correlation energy under it with its opposite-/same-spin parts, the
@@ -69,10 +69,13 @@ pub(crate) struct PyRsMp2RpaResult {
     /// None for RHF and UHF.
     #[pyo3(get)]
     pub(crate) e_singles: Option<f64>,
-    /// Diagnostic naive sum E_MP2[erfc] + E_dRPA[erf] (formulation A).
-    /// Only available when `formulation="delta-lr"`; None for coupled-rings.
+    /// SR-MP2 + LR-dRPA: E_MP2[erfc] + E_dRPA[erf], a diagnostic that misses the
+    /// cross terms of the two ranges. None for `formulation="mixed-rings"`.
     #[pyo3(get)]
-    pub(crate) e_corr_naive: Option<f64>,
+    pub(crate) e_corr_split: Option<f64>,
+    /// The formulation of `e_corr`: "lr-rings" or "mixed-rings".
+    #[pyo3(get)]
+    pub(crate) formulation: String,
     #[pyo3(get)]
     pub(crate) e_mp2_full: f64,
     #[pyo3(get)]
@@ -81,13 +84,13 @@ pub(crate) struct PyRsMp2RpaResult {
     pub(crate) e_lr_mp2: f64,
     #[pyo3(get)]
     pub(crate) e_dmp2_lr: f64,
-    /// E_dRPA[erf] (DeltaLr only; None for CoupledRings).
+    /// E_dRPA[erf] ("lr-rings" only; None for "mixed-rings").
     #[pyo3(get)]
     pub(crate) e_drpa_lr: Option<f64>,
-    /// ΔdRPA[Coulomb] = E_dRPA[Coulomb] − 2·E_OS[Coulomb] (CoupledRings only).
+    /// ΔdRPA[Coulomb] = E_dRPA[Coulomb] − 2·E_OS[Coulomb] ("mixed-rings" only).
     #[pyo3(get)]
     pub(crate) e_delta_drpa_full: Option<f64>,
-    /// ΔdRPA[erfc] = E_dRPA[erfc] − 2·E_OS[erfc] (CoupledRings only).
+    /// ΔdRPA[erfc] = E_dRPA[erfc] − 2·E_OS[erfc] ("mixed-rings" only).
     #[pyo3(get)]
     pub(crate) e_delta_drpa_sr: Option<f64>,
     /// The Coulomb operator's terms (MP2, spin parts, dMP2, dRPA if computed).
@@ -117,6 +120,11 @@ stored_method_result!(PyRsMp2RpaResult, total_energy: total_energy, certificate:
 
 #[pymethods]
 impl PyRsMp2RpaResult {
+    /// The earlier name of `e_corr_split`.
+    #[getter]
+    fn e_corr_naive(&self) -> Option<f64> {
+        self.e_corr_split
+    }
     #[doc = method_certificate_doc!()]
     #[getter]
     fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -155,8 +163,8 @@ impl PyRsMp2RpaResult {
 }
 
 /// SR-MP2 + LR-dRPA on an RHF reference, or a UHF one for multiplicity > 1
-/// (spin-summed U-MP2 and U-dRPA) (`formulation` "delta-lr" or
-/// "coupled-rings"; `attenuator` "erf" with `omega` in A^-1, "terf" with
+/// (spin-summed U-MP2 and U-dRPA) (`formulation` "lr-rings" or
+/// "mixed-rings"; `attenuator` "erf" with `omega` in A^-1, "terf" with
 /// `r0` in A, or "both": the erf points of `omega`, then the terf points of
 /// `r0`, from one SCF and one Coulomb stage). `n_quad`: frequency points of
 /// every dRPA (default 20, elliptic rule).
@@ -266,7 +274,7 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
     Ok(())
 }
 
-/// `lr_aux_threshold`: the long-range numbers of formulation "delta-lr" in the part of
+/// `lr_aux_threshold`: the long-range numbers of formulation "lr-rings" in the part of
 /// the fitting set the long-range interaction needs (`BasisSet.long_range_aux`).
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
@@ -363,17 +371,14 @@ pub(crate) fn run_rs_mp2_rpa(
     let (rhf, read_from) = solve_reference(reference_file.as_ref(), &sys, &cfg_rhf, &df_guess)?;
     let mol = sys.mol();
     let (forms, forms_seq) = rs_scan_axis::<String>(formulation, "formulation")?;
-    let forms = forms
-        .unwrap_or_else(|| vec!["delta-lr".to_string()])
-        .iter()
-        .map(|f| match f.as_str() {
-            "delta-lr" => Ok(ferric_rpa::RsMp2RpaFormulation::DeltaLr),
-            "coupled-rings" => Ok(ferric_rpa::RsMp2RpaFormulation::CoupledRings),
-            other => Err(crate::errors::input_err(format!(
-                "unknown formulation \"{other}\"; expected \"delta-lr\" or \"coupled-rings\""
-            ))),
-        })
-        .collect::<PyResult<Vec<_>>>()?;
+    let forms = match forms {
+        None => vec![ferric_rpa::RsMp2RpaFormulation::default()],
+        Some(names) => names
+            .iter()
+            .map(|f| ferric_rpa::RsMp2RpaFormulation::parse(f))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(crate::errors::input_err)?,
+    };
     // attenuator: "erf" (default, ω in Å⁻¹), "terf" (r0 in Å, ω derived), or
     // "both": the erf points of `omega` and the terf points of `r0` in one run,
     // configured as terf.
@@ -557,7 +562,8 @@ pub(crate) fn run_rs_mp2_rpa(
             rhf_energy: rhf.energy,
             e_corr: r.e_corr,
             e_singles: r.e_singles,
-            e_corr_naive: r.e_corr_naive,
+            e_corr_split: r.e_corr_split,
+            formulation: c.formulation.name().to_string(),
             e_mp2_full: r.e_mp2_full,
             e_sr_mp2: r.e_sr_mp2,
             e_lr_mp2: r.e_lr_mp2,
@@ -610,16 +616,16 @@ fn check_lr_aux_threshold(threshold: Option<f64>) -> PyResult<()> {
     })
 }
 
-/// `lr_aux_threshold` serves formulation "delta-lr" only.
+/// `lr_aux_threshold` serves formulation "lr-rings" only.
 fn refuse_small_set_of_rings(
     threshold: Option<f64>,
     forms: &[ferric_rpa::RsMp2RpaFormulation],
 ) -> PyResult<()> {
     let other =
-        |f: &ferric_rpa::RsMp2RpaFormulation| *f != ferric_rpa::RsMp2RpaFormulation::DeltaLr;
+        |f: &ferric_rpa::RsMp2RpaFormulation| *f != ferric_rpa::RsMp2RpaFormulation::LrRings;
     if threshold.is_some() && forms.iter().any(other) {
         return Err(crate::errors::input_err(
-            "lr_aux_threshold belongs to formulation \"delta-lr\": \"coupled-rings\" has no \
+            "lr_aux_threshold belongs to formulation \"lr-rings\": \"mixed-rings\" has no \
              long-range ring to compute in a smaller set",
         ));
     }

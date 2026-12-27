@@ -6,7 +6,7 @@ run_rs_mp2_rpa), and the June-10 README numbers came from a pre-fix build that
 is no longer reproducible (65 µHa total-energy offset on B_T@0.42 vs the
 current binary, quadrature- and JK-independent). So the scan is RE-RUN in full
 with the current target/release/ferric-cli, both formulations
-(B = delta-lr, T = coupled-rings), on the SAME ω grid as the S22 stack sweeps
+(B in a file name is lr-rings, T is mixed-rings), on the SAME ω grid as the S22 stack sweeps
 {0.2, 0.3, 0.42, 0.55, 0.673, 0.8} for direct comparison. The RI-MP2 baseline
 is derived from each B output (Total − E_corr(B) + E(MP2,Coulomb)), so no
 separate MP2 runs are needed.
@@ -24,10 +24,14 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+import rs_mp2_rpa_names as names  # noqa: E402
+
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 BIN = os.path.join(ROOT, "target", "release", "ferric-cli")
 ENV = dict(
@@ -64,7 +68,7 @@ MEM_GATE_GB = float(os.environ.get("ACONF_MEM_GB", "4"))
 
 TOTAL_PAT = r"Total energy\s*=\s*(-?[0-9.]+)"
 MP2_PAT = r"E\(MP2, Coulomb\)\s*=\s*(-?[0-9.]+)"
-BCORR_PAT = r"E_corr Δ-form \(B\)\s*=\s*(-?[0-9.]+)"
+BCORR_PAT = names.corr_pattern("lr-rings")
 BCORR_PAT_ASCII = r"E_corr .-form \(B\)\s*=\s*(-?[0-9.]+)"
 
 

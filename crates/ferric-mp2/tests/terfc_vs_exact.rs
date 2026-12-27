@@ -10,16 +10,14 @@ use ferric_mp2::canonical::canonical_mp2;
 use ferric_mp2::rimp2::{ri_mp2_spin_components, RiMp2Config};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_testkit::paths::use_terf_tables;
 
 const A2B: f64 = ferric_core::units::ANGSTROM_TO_BOHR;
 
 #[test]
 #[ignore = "diagnostic: SCRATCH terfc-vs-exact-Coulomb reference probe, no assertions; --release --ignored --nocapture"]
 fn probe_terfc_vs_exact_coulomb() {
-    if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-        eprintln!("skip: no tables");
-        return;
-    }
+    use_terf_tables();
     let mol = Molecule::load_xyz(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../testdata/molecules/alkane_4.xyz"

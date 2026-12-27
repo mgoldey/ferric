@@ -2,9 +2,9 @@
 """RE-SCOPED aTZ CP benzene tail (v2) — supersedes derisk_atz_cp_par.py's plan.
 
 Scope change vs v1 (evidence-driven, see DERISK_ATZ_CP.md interim + aDZ report):
-  * B  (delta-lr):      full grid  ω ∈ {0.30, 0.42, 0.55, 0.673, 0.80} — benzene only
+  * B  (lr-rings):      full grid  ω ∈ {0.30, 0.42, 0.55, 0.673, 0.80} — benzene only
                         (light anchors already complete at these ω).
-  * T  (coupled-rings): ω ∈ {0.20, 0.30, 0.42} ONLY.
+  * T  (mixed-rings): ω ∈ {0.20, 0.30, 0.42} ONLY.
       - {0.20, 0.30}: T's aDZ-CP MAE minimum sits AT the old grid edge (0.30,
         still falling) — its optimum is likely ~0.2, which v1 never sampled.
       - 0.42: one mid point so the paper can show the B-vs-T head-to-head on the
@@ -56,8 +56,8 @@ LIGHT_ANCHORS = [
     ("09", "ethene_D"),
 ]
 BZ = ("11", "benzene_PD")
-B_OMEGAS = [0.30, 0.42, 0.55, 0.673, 0.80]  # benzene, delta-lr
-T_OMEGAS = [0.20, 0.30, 0.42]  # benzene, coupled-rings
+B_OMEGAS = [0.30, 0.42, 0.55, 0.673, 0.80]  # benzene, lr-rings
+T_OMEGAS = [0.20, 0.30, 0.42]  # benzene, mixed-rings
 T_LIGHT_OMEGAS = [0.20]  # new grid point for the anchors
 BASIS, AUX, BT = "aug-cc-pvtz", "aug-cc-pvtz-rifit", "atz"
 

@@ -2,7 +2,7 @@
 
 <!-- status: edit; registry: rs-mp2-rpa-small-set -->
 
-Formulation B of section @sec:two-formulations (`formulation = "delta-lr"`) is MP2
+MP2 + LR rings of section @sec:two-formulations (`formulation = "lr-rings"`) is MP2
 plus the long-range dRPA less its second order. That dRPA sees the long-range interaction only. That
 interaction is smooth, so it hardly acts on the tight functions of the fitting
 set and on those of high angular momentum. The cost of a dRPA grows with the
@@ -17,7 +17,7 @@ The setting is `[mp2] lr_aux_threshold` (Python `lr_aux_threshold=`). The
 choice is in `ferric-core/src/basis/shell_choice.rs::choose` and
 `ferric-integrals/src/long_range_aux.rs::long_range_auxiliary` (Python
 `BasisSet.long_range_aux`), the terf fit in
-`ferric-mo/src/metric_factor.rs::CrossDressing`. Both long-range terms of `delta-lr`,
+`ferric-mo/src/metric_factor.rs::CrossDressing`. Both long-range terms of `lr-rings`,
 $E_{\mathrm{dRPA}}[\mathrm{lr}]$ and the $2E_{\mathrm{OS}}[\mathrm{lr}]$ that is
 subtracted from it (@eq:two-formulations-1), use the smaller set. Every
 Coulomb and short-range number keeps the full one.
@@ -132,7 +132,7 @@ functions on other atoms can only lower a residual. The integral error is
 quadratic in the residuals.
 
 The dRPA energy falls when its interaction grows, so with erf the smaller set
-gives a dRPA energy that is not negative enough. In `delta-lr` part of that error
+gives a dRPA energy that is not negative enough. In `lr-rings` part of that error
 cancels. The correction is
 $\Delta E_{\mathrm{dRPA}}[\mathrm{lr}] = E_{\mathrm{dRPA}}[\mathrm{lr}] - 2E_{\mathrm{OS}}[\mathrm{lr}]\,$,
 with $2E_{\mathrm{OS}}$ negative, and it starts at third order in the
@@ -161,7 +161,7 @@ would stay.
 >
 > <!-- verified: id=rsrpa.small-set.projection; script=scripts/rs_mp2_rpa_small_set_sympy.py; claim=projection; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-rpa/src/rs_mp2_rpa.rs::rs_mp2_lr_rpa; rust_test=ferric-rpa/tests/rs_mp2_rpa_small_set.rs::errors_and_sizes_are_those_of_the_reference; registry=rs-mp2-rpa-small-set -->
 
-> **Verified equation @eq:small-set-order** · the order of the error in the dRPA and in the `delta-lr` correction
+> **Verified equation @eq:small-set-order** · the order of the error in the dRPA and in the `lr-rings` correction
 >
 > The one-mode expansions are symbolic. On a model with eight excitations, an
 > interaction and its error scaled together by $\lambda$ change the dRPA energy
@@ -301,7 +301,7 @@ into a bound on an energy, because the coefficients $c$ in
 (@eq:small-set-projection) are not known beforehand. Which $\tau$ is small
 enough is measured. The user guide has the numbers.
 
-Formulation T (`formulation = "coupled-rings"`) has no
+MP2 + LR + mixed rings (`formulation = "mixed-rings"`) has no
 long-range term. Its two rings are Coulomb and short-range,
 and both need the full set, so the setting is refused there.
 
@@ -309,6 +309,6 @@ and both need the full set, so the setting is refused there.
 
 | Source | Used for |
 |---|---|
-| section @sec:two-formulations | formulation B and the signed long range |
+| section @sec:two-formulations | the formulation `lr-rings` and the signed long range |
 | section @sec:atomic-cholesky | pivoted Cholesky choices on one centre |
 | `scripts/rs_mp2_rpa_small_set_sympy.py` | the verified boxes |

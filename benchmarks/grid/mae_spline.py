@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Locate the MAE-vs-r0 minimum of a range-separated formulation by cubic spline.
 
-Generalizes `r0_spline.py`: works for either formulation (B = delta-lr,
-T = coupled-rings), any A24 system subset, and any basis tag.
+Generalizes `r0_spline.py`: works for either formulation (B in a file
+name and in `--form` is lr-rings, T is mixed-rings), any A24 system subset, and any basis tag.
 
     # B over the 4-system r0-scan subset at aQZ
     python3 benchmarks/grid/mae_spline.py --form B
@@ -33,16 +33,16 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import rs_mp2_rpa_names as names  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "out"
 K = 627.509474  # Hartree -> kcal/mol
 FRAGS = ("dimer", "mA_cp", "mB_cp")
 
-# The energy label differs per formulation.
-FORM_LABEL = {
-    "B": "E_corr Δ-form (B)",
-    "T": "E_corr coupled (T)",
-}
+# The formulation of each letter of the file names.
+FORMULATION = {"B": "lr-rings", "T": "mixed-rings"}
 
 
 def load_bind():
@@ -67,7 +67,7 @@ def grab(text, label):
     return float(m.group(1)) if m else None
 
 
-def parse_multi_r0(path, label):
+def parse_multi_r0(path):
     """{r0: E_total} from a `rs-mp2-rpa-sweep` output.
 
     That method (`kind = "rs-mp2-rpa-sweep"`, `[mp2] r0_sweep = [...]`) solves
@@ -94,7 +94,7 @@ def collect(basis, form):
     Reads BOTH layouts: single-r0 files (`..._terfr0_0p7000_B.out`) and
     multi-r0 sweep files (`..._terfr0sweep_*.out`).
     """
-    label = FORM_LABEL[form]
+    want_form = FORMULATION[form]
     data = defaultdict(lambda: defaultdict(dict))
 
     single = re.compile(
@@ -106,7 +106,7 @@ def collect(basis, form):
             continue
         idx, frag, r0s = int(m.group(1)), m.group(2), m.group(3)
         t = p.read_text()
-        tot, corr = grab(t, "Total energy"), grab(t, label)
+        tot, corr = grab(t, "Total energy"), names.corr_energy(t, want_form)
         if tot is None or corr is None:
             continue  # failed / killed / still running
         data[float(r0s.replace("p", "."))][idx][frag] = tot
@@ -127,7 +127,6 @@ def collect(basis, form):
         rf"^a24-(\d+)_(dimer|mA_cp|mB_cp)_{re.escape(basis)}"
         rf"_([A-Za-z0-9]+)_(.+)\.out$"
     )
-    want_form = {"B": "delta-lr", "T": "coupled-rings"}[form]
     for p in sorted(OUT.glob(f"a24-*_{basis}_*_*.out")):
         m = multi.match(p.name)
         if not m:
@@ -135,13 +134,12 @@ def collect(basis, form):
         idx, frag = int(m.group(1)), m.group(2)
         toml = ROOT / "toml" / (p.stem + ".toml")
         if toml.exists():
-            tt = toml.read_text()
-            fm = re.search(r'formulation\s*=\s*"([a-z-]+)"', tt)
-            if fm and fm.group(1) != want_form:
+            found = names.input_formulation(toml.read_text())
+            if found and found != want_form:
                 continue
         elif form != "B":  # unlabelled legacy sweeps were the B production run
             continue
-        for r0, tot in parse_multi_r0(p, label).items():
+        for r0, tot in parse_multi_r0(p).items():
             data[r0][idx][frag] = tot
     return data
 
@@ -449,7 +447,7 @@ def dump_per_r0(basis, form, want, path):
     doc = {
         "basis": basis,
         "formulation": form,
-        "formulation_label": FORM_LABEL[form],
+        "formulation_label": names.LABELS[FORMULATION[form]][0],
         "units": "kcal/mol",
         "note": (
             "MAE is over the systems listed per point. Compare MAEs "

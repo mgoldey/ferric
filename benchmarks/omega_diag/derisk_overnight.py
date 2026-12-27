@@ -16,6 +16,9 @@ Single-thread (OPENBLAS=1, RAYON=1) so it coexists with the production grid.
 from pathlib import Path
 import os, sys, time, subprocess, re, json, glob
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import rs_mp2_rpa_names as names  # noqa: E402
+
 ROOT = str(Path(__file__).resolve().parents[2])
 os.chdir(ROOT)
 OUT = "benchmarks/omega_diag/derisk"
@@ -174,13 +177,13 @@ def grab(key, pat):
 
 
 # Per-method total-energy extractor. For a given (sid,basis,omega) we need:
-#  MP2(full): E(MP2,Coulomb)+RHF ; SR-MP2: E(SR-MP2,erfc)+RHF ; naive-A: E_corr naive(A)+RHF ;
-#  B: Total energy (delta-lr) ; T: Total energy (coupled-rings).
+#  MP2(full): E(MP2,Coulomb)+RHF ; SR-MP2: E(SR-MP2,erfc)+RHF ; naive-A: E_corr (split)+RHF ;
+#  B: Total energy (lr-rings) ; T: Total energy (mixed-rings).
 # RHF isn't printed by rs-mp2-rpa; reconstruct RHF = Total(B) - E_corr(B). We have B's
 # Total and B's corr = (we can get B e_corr as Total - RHF... circular). Instead: for the
 # correlation-difference methods, bind via TOTAL energies directly where printed (B,T),
 # and for MP2/SR-MP2/naive reconstruct total = RHF + corr where RHF = Total_B - corr_B.
-# corr_B = E_corr Δ-form: not printed as a single line, but Total_B - RHF. We DO have
+# corr_B = E_corr (lr-rings): not printed as a single line, but Total_B - RHF. We DO have
 # E(MP2,Coulomb), E(SR-MP2,erfc), naive(A) as correlation lines, plus Total_B.
 # => RHF = Total_B - corr_B, and corr_B is NOT directly available. Simplest robust path:
 # get RHF from a one-shot scs run per fragment (omega-independent). Do that here.
@@ -245,14 +248,14 @@ for basis, aux, btag in ADZ + ATZ:
             def corr(frag_key, pat):
                 return grab(frag_key, pat)
 
-            # correlation pieces from the B (delta-lr) run of each fragment
+            # correlation pieces from the B (lr-rings) run of each fragment
             def piece(fr, pat):
                 return grab(f"{kB}_{fr}", pat)
 
             pats = {
                 "MP2": r"E\(MP2, Coulomb\)\s*=\s*(-?[0-9.]+)",
                 "SRMP2": r"E\(SR-MP2, erfc\)\s*=\s*(-?[0-9.]+)",
-                "naiveA": r"E_corr naive \(A\)\s*=\s*(-?[0-9.]+)",
+                "naiveA": names.corr_pattern("split"),
             }
 
             def bind(method, arm):

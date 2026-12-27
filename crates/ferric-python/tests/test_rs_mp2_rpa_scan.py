@@ -5,7 +5,7 @@ import ferric
 import pytest
 
 _WATER = "3\n\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n"
-_FORMS = ["delta-lr", "coupled-rings"]
+_FORMS = ["lr-rings", "mixed-rings"]
 _OMEGAS = [0.2, 0.42]
 _FIELDS = (
     "total_energy",
@@ -15,6 +15,7 @@ _FIELDS = (
     "e_lr_mp2",
     "e_dmp2_lr",
     "e_drpa_lr",
+    "e_corr_split",
     "e_corr_naive",
     "e_delta_drpa_full",
     "e_delta_drpa_sr",
@@ -44,6 +45,25 @@ def test_scan_matches_scalar_calls_bitwise():
             k += 1
 
 
+def test_earlier_formulation_names_select_the_same_runs():
+    mol, bs, aux = _args()
+    new = ferric.run_rs_mp2_rpa(mol, bs, aux, omega_ang=0.42, formulation=_FORMS)
+    old = ferric.run_rs_mp2_rpa(
+        mol, bs, aux, omega_ang=0.42, formulation=["delta-lr", "coupled-rings"]
+    )
+    assert [r.formulation for r in new] == _FORMS
+    assert [r.formulation for r in old] == _FORMS
+    for a, b in zip(new, old, strict=True):
+        for name in _FIELDS:
+            assert getattr(a, name) == getattr(b, name), name
+        assert a.e_corr_naive == a.e_corr_split
+        detail = [x["detail"] for x in b.certificate["approximations"]]
+        assert any(d.endswith(f", {b.formulation}") for d in detail), detail
+    split = new[0].e_corr_split
+    assert split == new[0].e_sr_mp2 + new[0].e_drpa_lr
+    assert new[1].e_corr_split is None
+
+
 def test_scalar_calls_return_one_result():
     mol, bs, aux = _args()
     assert not isinstance(ferric.run_rs_mp2_rpa(mol, bs, aux), list)
@@ -57,7 +77,9 @@ def test_scalar_calls_return_one_result():
     [
         ({"omega": []}, "empty"),
         ({"formulation": []}, "empty"),
-        ({"formulation": ["delta-lr", "nope"]}, "unknown formulation"),
+        ({"formulation": ["lr-rings", "nope"]}, "unknown formulation"),
+        ({"formulation": "split"}, '"lr-rings" or "mixed-rings"'),
+        ({"formulation": ["lr-rings", "delta-lr"]}, "twice"),
         ({"omega": [0.2], "attenuator": "terf"}, "terf_omega"),
         ({"terf_omega": [0.2, 0.4]}, "attenuator"),
         ({"omega": [0.2, -1.0]}, "omega"),
@@ -68,7 +90,7 @@ def test_scalar_calls_return_one_result():
         ({"r0": [1.0, 2.0]}, "r0"),
         ({"attenuator": "both", "omega": 0.42}, "r0"),
         ({"n_quad": 0}, "n_quad"),
-        ({"formulation": ["delta-lr", "delta-lr"]}, "twice"),
+        ({"formulation": ["lr-rings", "lr-rings"]}, "twice"),
     ],
 )
 def test_scan_misuse_is_a_value_error(kwargs, needle):

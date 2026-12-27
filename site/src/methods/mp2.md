@@ -370,21 +370,27 @@ the difference is the short-range × long-range cross term. RS-MP2 + LR-RPA
 idea with the missing long-range correlation supplied by response rather than
 by a fitted dispersion term. Two formulations:
 
-- `delta-lr` (default): \\( E_{MP2}[\text{Coulomb}] + (E_{dRPA}[\text{erf}] - 2E_{OS}[\text{erf}]) \\), one dRPA call.
-- `coupled-rings`: \\( E_{MP2}[\text{Coulomb}] + \Delta dRPA[\text{Coulomb}] - \Delta dRPA[\text{erfc}] \\), two dRPA calls; includes the mixed short/long-range ring diagrams.
+- MP2 + LR rings, `lr-rings` (default): \\( E_{MP2}[\text{Coulomb}] + (E_{dRPA}[\text{erf}] - 2E_{OS}[\text{erf}]) \\), one dRPA call.
+- MP2 + LR + mixed rings, `mixed-rings`: \\( E_{MP2}[\text{Coulomb}] + \Delta dRPA[\text{Coulomb}] - \Delta dRPA[\text{erfc}] \\), two dRPA calls; includes the mixed short/long-range ring diagrams.
+
+The plain sum of the two parts, SR-MP2 + LR-dRPA (`split`), misses the second-order
+terms that mix the two ranges. An `lr-rings` run prints it as a diagnostic, and
+Python returns it as `result.e_corr_split`; it cannot be selected.
+`result.formulation` is the name of the formulation. The earlier names `delta-lr`,
+`coupled-rings` and `e_corr_naive` keep working.
 
 **Run it.** `method.kind = "rs-mp2-rpa"` (`examples/water-rs-mp2-rpa.toml`,
-`[mp2] formulation`); Python `run_rs_mp2_rpa(..., omega_ang=0.420, formulation="delta-lr")`.
+`[mp2] formulation`); Python `run_rs_mp2_rpa(..., omega_ang=0.420, formulation="lr-rings")`.
 `attenuator = "terf"` needs the [terf tables](../using/installation.md#the-terf-and-terfc-tables).
 
 **Scanning ω.** `omega_scan` and `formulations` run several points in one job
 (`examples/water-rs-mp2-rpa-scan.toml`): the SCF and the ω-independent
-Coulomb stage (MP2 spin components, and for `coupled-rings` the Coulomb dRPA)
+Coulomb stage (MP2 spin components, and for `mixed-rings` the Coulomb dRPA)
 run once, and each ω adds only its erf and erfc intermediates, shared between
 the two formulations. Each (ω, formulation) result equals a separate
 single-ω run bit for bit, and peak memory does not grow with the number of
 points. Python takes lists: `run_rs_mp2_rpa(..., omega_ang=[0.2, 0.42, 0.673],
-formulation=["delta-lr", "coupled-rings"])` returns a list of results,
+formulation=["lr-rings", "mixed-rings"])` returns a list of results,
 ω-major.
 
 **Fewer fitting functions for the long range.** `[mp2] lr_aux_threshold = 1e-2`
@@ -392,9 +398,9 @@ formulation=["delta-lr", "coupled-rings"])` returns a list of results,
 second-order term subtracted from it in part of the fitting set. The long-range
 interaction is smooth, so it hardly acts on tight functions and on high angular
 momenta. The Coulomb and short-range MP2 keep the full set. The key is off unless set.
-It works with `formulation = "delta-lr"` (MP2 plus the long-range dRPA less its
+It works with `formulation = "lr-rings"` (MP2 plus the long-range dRPA less its
 second order), closed and open shell, erf and terf, and in scans.
-`"coupled-rings"` and `[local]` refuse it.
+`"mixed-rings"` and `[local]` refuse it.
 
 Functions kept per atom, and the errors against the full set (24.7 functions per
 atom), for dodecane, C₁₂H₂₆, in def2-SVP with def2-svp-rifit and a frozen core.
@@ -415,7 +421,7 @@ These are total energies of one molecule, without counterpoise correction:
 
 The last column is the error of a number that has nothing to cancel it: the
 printed long-range dRPA, and the split form (SR-MP2 plus long-range dRPA), which
-the output prints as `E_corr naive (A)`. Use a smaller threshold if you read those.
+the output prints as `E_corr (split)`. Use a smaller threshold if you read those.
 
 For counterpoise-corrected interaction energies of S22 dimers in aug-cc-pVDZ with
 aug-cc-pvdz-rifit the errors at 1e-2 are below. "Four small dimers" are ammonia,
@@ -457,7 +463,7 @@ fitting set. The derivation is in
 `book/src/26-rs-mp2-rpa/09-small-set.md`.
 
 **Accuracy.** Smoke. The ω→0 and ω→∞ limits reduce exactly to MP2 and to
-MP2 + dRPA; numbers at production ω are not established on new systems.
+MP2 plus the full-Coulomb dRPA less its second order; numbers at production ω are not established on new systems.
 
 ## Orbital-optimized MP2 and MP3
 

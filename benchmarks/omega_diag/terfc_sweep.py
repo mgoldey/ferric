@@ -3,11 +3,11 @@
 
 Purpose: drive the *tempered* attenuator arm (Dutoi/Goldey terfc, exact via 2D
 interpolation tables) of rs-mp2-rpa across the range-separation parameter **r0**
-(Bohr), for both formulations B (delta-lr) and T (coupled-rings), and compare its
+(Bohr), for both formulations B (lr-rings) and T (mixed-rings), and compare its
 crossing behaviour against the erf/erfc arm on the SAME machinery. terf + terfc = 1,
 so terf is the exact long-range complement — same exact limits as erf/erfc:
   r0 -> inf  (omega -> 0):   terfc -> Coulomb, terf -> 0     => plain MP2
-  r0 -> 0    (omega -> inf): terfc -> 0,       terf -> Coulomb => MP2 + dRPA[Coulomb]
+  r0 -> 0    (omega -> inf): terfc -> 0,       terf -> Coulomb => MP2 + all rings beyond 2nd order
 The curvature constraint is r0 * omega = 1/sqrt(2), i.e. omega = 1/(r0*sqrt(2)),
 so r0 is the SINGLE knob and omega is derived — never set both.
 

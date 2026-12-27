@@ -13,11 +13,11 @@ interpolation tables) of rs-mp2-rpa across the range-separation parameter r0
 now Å, matching r0_bonded/r0_nonbonded's always-Å convention; see
 crates/ferric-cli/src/config.rs's r0 doc) on the ethylene monomer and
 ethylene dimer (S22 D2d), for both
-formulations B (delta-lr) and T (coupled-rings), plus a matched erf/erfc arm
+formulations B (lr-rings) and T (mixed-rings), plus a matched erf/erfc arm
 at the derived omega for shape comparison. terf + terfc = 1 exactly, so terf
 is the long-range complement of terfc -- same exact limits as erf/erfc:
   r0 -> inf  (omega -> 0):    terfc -> Coulomb, terf -> 0      => plain MP2
-  r0 -> 0    (omega -> inf):  terfc -> 0,       terf -> Coulomb => MP2 + dRPA[Coulomb]
+  r0 -> 0    (omega -> inf):  terfc -> 0,       terf -> Coulomb => MP2 + all rings beyond 2nd order
 The curvature constraint is r0 * omega = 1/sqrt(2), i.e. omega = 1/(r0*sqrt(2)) --
 r0 is the single knob, omega is DERIVED, never set both independently.
 

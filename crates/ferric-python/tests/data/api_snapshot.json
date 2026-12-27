@@ -6779,6 +6779,9 @@
     "e_corr_naive": {
      "kind": "attribute"
     },
+    "e_corr_split": {
+     "kind": "attribute"
+    },
     "e_delta_drpa_full": {
      "kind": "attribute"
     },
@@ -6801,6 +6804,9 @@
      "kind": "attribute"
     },
     "e_sr_mp2": {
+     "kind": "attribute"
+    },
+    "formulation": {
      "kind": "attribute"
     },
     "full": {

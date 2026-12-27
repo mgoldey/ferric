@@ -540,13 +540,13 @@ fn pv_sparsity_and_decay_sweep() {
 /// Run it explicitly:
 ///
 /// ```text
-/// OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --test pv_sparsity_diagnostic \
+/// OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --features research --test pv_sparsity_diagnostic \
 ///     pv_decay_at_a_real_basis -- --ignored --nocapture
 /// ```
 ///
 /// `#[ignore]` is NOT a judgement that this matters less — it is the opposite.
 /// It is here because it must not silently run inside a workspace test sweep on
-/// a contested machine.
+/// a contested machine. CI runs it weekly, in the `rpa-research` job.
 ///
 /// # What to look for
 ///

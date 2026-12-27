@@ -263,8 +263,8 @@ fn sr_mp2_lr_rpa_energy_is_the_same_bits_with_the_ao_source_out_of_memory() {
         ("UHF", nh2(false), U_SCAN),
     ] {
         for formulation in [
-            RsMp2RpaFormulation::DeltaLr,
-            RsMp2RpaFormulation::CoupledRings,
+            RsMp2RpaFormulation::LrRings,
+            RsMp2RpaFormulation::MixedRings,
         ] {
             let cfg = RsMp2RpaConfig {
                 frozen_core: 1,

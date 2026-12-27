@@ -100,7 +100,7 @@ fn scan(s: &Sys) -> usize {
             &s.scf,
             &scan_cfg(),
             &[0.5],
-            &[RsMp2RpaFormulation::DeltaLr],
+            &[RsMp2RpaFormulation::LrRings],
         )
         .unwrap()
     })

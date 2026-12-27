@@ -5,8 +5,8 @@ Matrix: A24 (24 systems) + S22 (22 systems)
       x {dimer, mA_cp, mB_cp}            (CP via @-ghost atoms)
       x {aug-cc-pVDZ, aug-cc-pVTZ}
       x {scs       : scs-mp2                          -> E_OS (dRPA column)
-         dlr042    : rs-mp2-rpa delta-lr      w=0.42  -> MP2 / naive A / LRC[kappa] B
-         cr02      : rs-mp2-rpa coupled-rings w=0.20  -> LRC[E] T / dRPA[Coulomb]}
+         dlr042    : rs-mp2-rpa lr-rings      w=0.42  -> MP2 / naive A / LRC[kappa] B
+         cr02      : rs-mp2-rpa mixed-rings w=0.20  -> LRC[E] T / dRPA[Coulomb]}
 
 Idempotency: the job key IS the filename; TOML content is a pure function of
 the key. A job is skipped iff out/<key>.out exists with the completion marker
@@ -93,7 +93,7 @@ PACK_BLAS = 1  # packed jobs MUST stay single-BLAS-thread (see below)
 # with "stack overflow, aborting" (rc=-6) intermittently — 7 S66 cr02 jobs died.
 # Root cause: it is NOT enough that OPENBLAS>1 pairs with RAYON=1. When MULTIPLE
 # processes each run multithreaded OpenBLAS, their dgetrf worker threads (the
-# coupled-rings path LU-factorizes the dielectric at 3 operators x ~16 ω, the
+# mixed-rings path LU-factorizes the dielectric at 3 operators x ~16 ω, the
 # heaviest LU load) overflow OpenBLAS's own thread stacks under contention. This
 # is a STACK overflow, not OOM, so RLIMIT_AS / the watchdog cannot catch it.
 # RULE: OPENBLAS>1 is allowed ONLY when the job runs ALONE (solo big jobs).
@@ -480,7 +480,7 @@ def total_energy(path):
 
 
 def validate_trunc():
-    """Benzene fragment (s22-11 mA_cp, aDZ, coupled-rings): full-rank vs trunc."""
+    """Benzene fragment (s22-11 mA_cp, aDZ, mixed-rings): full-rank vs trunc."""
     vfile = ROOT / "trunc_validated.json"
     if vfile.exists() and json.loads(vfile.read_text()).get("pass"):
         return True
@@ -506,7 +506,7 @@ def validate_trunc():
         log("trunc validation: waiting for in-flight full-rank benzene run")
         time.sleep(30)
     if not (fr_out.exists() and "Total energy" in fr_out.read_text()):
-        log("trunc validation: running full-rank benzene fragment (aDZ, coupled-rings)")
+        log("trunc validation: running full-rank benzene fragment (aDZ, mixed-rings)")
         run_sync(fr_toml, fr_out, est)
     tr_key = "s22-11_mA_cp_adz_cr02"
     tr_out = ROOT / "out" / f"{tr_key}.out"

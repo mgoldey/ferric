@@ -20,7 +20,7 @@
 //!
 //! # Mutation
 //!
-//! Reusing the previous ω's erf intermediates for the next ω (or dropping T's
+//! Reusing the previous ω's erf intermediates for the next ω (or dropping mixed-rings'
 //! Coulomb dRPA) must make these fail; see the commit report.
 //!
 //! Systems: water and the S22 water dimer at aug-cc-pVDZ (aug-cc-pvdz-rifit),
@@ -45,8 +45,8 @@ use ferric_testkit::paths::use_terf_tables;
 const ANG_INV: f64 = ferric_core::units::BOHR_INV_PER_ANG_INV;
 const OMEGAS_ANG: [f64; 3] = [0.2, 0.42, 0.673];
 const BOTH: [RsMp2RpaFormulation; 2] = [
-    RsMp2RpaFormulation::DeltaLr,
-    RsMp2RpaFormulation::CoupledRings,
+    RsMp2RpaFormulation::LrRings,
+    RsMp2RpaFormulation::MixedRings,
 ];
 
 const WATER: &str = "3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n";
@@ -109,9 +109,9 @@ fn assert_bitwise(ctx: &str, a: &RsMp2RpaResult, b: &RsMp2RpaResult) {
         "{ctx} e_drpa_lr"
     );
     assert_eq!(
-        bits_opt(a.e_corr_naive),
-        bits_opt(b.e_corr_naive),
-        "{ctx} e_corr_naive"
+        bits_opt(a.e_corr_split),
+        bits_opt(b.e_corr_split),
+        "{ctx} e_corr_split"
     );
     assert_eq!(
         bits_opt(a.e_delta_drpa_full),
@@ -279,7 +279,7 @@ fn single_formulation_and_order_are_respected() {
         &sys.rhf,
         &cfg,
         &ws[..2],
-        &[RsMp2RpaFormulation::CoupledRings],
+        &[RsMp2RpaFormulation::MixedRings],
     )
     .unwrap();
     let rev = rs_mp2_lr_rpa_scan(
@@ -290,14 +290,14 @@ fn single_formulation_and_order_are_respected() {
         &cfg,
         &ws[..2],
         &[
-            RsMp2RpaFormulation::CoupledRings,
-            RsMp2RpaFormulation::DeltaLr,
+            RsMp2RpaFormulation::MixedRings,
+            RsMp2RpaFormulation::LrRings,
         ],
     )
     .unwrap();
     assert_eq!(t_only.len(), 2);
     assert!(t_only[0].e_drpa_lr.is_none() && t_only[0].e_delta_drpa_sr.is_some());
-    assert_bitwise("T-only vs reversed", &t_only[1], &rev[2]);
+    assert_bitwise("mixed-rings only vs reversed", &t_only[1], &rev[2]);
     assert!(rev[3].e_drpa_lr.is_some());
 }
 
@@ -319,7 +319,7 @@ fn scan_input_errors() {
     );
 }
 
-/// T's Coulomb ΔdRPA is the same number at every ω and equals the value from
+/// The mixed-rings Coulomb ΔdRPA is the same number at every ω and equals the value from
 /// the standalone entry points (`run_pdep_rpa`, `ri_mp2_spin_components`),
 /// an independent route that shares no intermediates with the driver. A scan
 /// that dropped or zeroed the Coulomb dRPA fails the comparison. Bar: 1e-10 Ha
@@ -336,7 +336,7 @@ fn t_carries_the_independently_computed_coulomb_drpa() {
         &sys.rhf,
         &cfg,
         &omegas_bohr(),
-        &[RsMp2RpaFormulation::CoupledRings],
+        &[RsMp2RpaFormulation::MixedRings],
     )
     .unwrap();
     let (sc, _) = ferric_mp2::rimp2::ri_mp2_spin_components(
@@ -428,7 +428,7 @@ fn rings_all_carries_every_range_from_one_run() {
         ..Default::default()
     };
     let needed = RsMp2RpaConfig::default();
-    let forms = [RsMp2RpaFormulation::DeltaLr];
+    let forms = [RsMp2RpaFormulation::LrRings];
     let om = omegas_bohr();
     let run = |cfg: &RsMp2RpaConfig, f: &[RsMp2RpaFormulation]| {
         rs_mp2_lr_rpa_scan(&sys.mol, &sys.obs, &sys.dfbs, &sys.rhf, cfg, &om, f).unwrap()
@@ -449,7 +449,7 @@ fn rings_all_carries_every_range_from_one_run() {
             bits(rn.e_corr),
             "rings must not move e_corr"
         );
-        // `Needed` B computes only the long-range ring.
+        // `Needed` lr-rings computes only the long-range ring.
         assert!(rn.full.ring.is_none() && rn.sr.ring.is_none() && rn.lr.ring.is_some());
         let coul = r.full.ring.expect("Coulomb ring");
         assert!(
@@ -484,10 +484,10 @@ fn rings_all_carries_every_range_from_one_run() {
         assert!((sr.e_os - att.spin_components.e_os).abs() < 1e-12);
         assert!((sr.e_ss - att.spin_components.e_ss).abs() < 1e-12);
     }
-    // T under All: the same e_corr as a T-only scan, with the long range's
+    // mixed-rings under All: the same e_corr as a mixed-rings-only scan, with the long range's
     // ring now present.
-    let t_all = run(&all, &[RsMp2RpaFormulation::CoupledRings]);
-    let t_needed = run(&needed, &[RsMp2RpaFormulation::CoupledRings]);
+    let t_all = run(&all, &[RsMp2RpaFormulation::MixedRings]);
+    let t_needed = run(&needed, &[RsMp2RpaFormulation::MixedRings]);
     for (x, y) in t_all.iter().zip(&t_needed) {
         assert_eq!(bits(x.e_corr), bits(y.e_corr));
         assert!(x.lr.ring.is_some() && y.lr.ring.is_none());

@@ -1,4 +1,4 @@
-"""`run_rs_mp2_rpa(lr_aux_threshold=)`: the long-range numbers of `delta-lr`
+"""`run_rs_mp2_rpa(lr_aux_threshold=)`: the long-range numbers of `lr-rings`
 in the shells the long-range interaction needs.
 
 Anchors:
@@ -177,6 +177,6 @@ def test_refusals_name_the_key():
     for t in (0.0, 1.0, float("nan")):
         with pytest.raises(ValueError, match="lr_aux_threshold"):
             _run(mol, omega_ang=OMEGA, lr_aux_threshold=t)
-    for forms in ("coupled-rings", ["delta-lr", "coupled-rings"]):
+    for forms in ("mixed-rings", ["lr-rings", "mixed-rings"]):
         with pytest.raises(ValueError, match="lr_aux_threshold belongs to formulation"):
             _run(mol, omega_ang=OMEGA, formulation=forms, lr_aux_threshold=1e-2)

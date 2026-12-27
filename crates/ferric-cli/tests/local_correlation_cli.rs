@@ -167,13 +167,13 @@ fn exact_drpa_equals_local_eps_zero_and_says_exact() {
 }
 
 /// `rs-mp2-rpa` under `[local]` against the exact RI scan, water/cc-pVDZ
-/// (all electrons, cc-pVDZ-RI), erf split at the default omega, formulation B.
+/// (all electrons, cc-pVDZ-RI), erf split at the default omega, lr-rings.
 ///
 /// The scan's default quadrature is converged (its error estimate on water is
 /// below 1e-13 Ha) and the local solve is exact in frequency, so eps = 0
 /// differs by the Riccati solve's stop alone; the bar is 1e-6. At eps = 1e-4
 /// with plain Boys orbitals, no Fock screen and the sharp mask (`switch_ratio = 1`) the measured local error against
-/// the converged scan is 1.6e-5 (B); the bar is 5e-5. The smooth cutoff fades
+/// the converged scan is 1.6e-5 (lr-rings); the bar is 5e-5. The smooth cutoff fades
 /// below eps, so its error must be the smaller one. With the screen and
 /// λ-Boys orbitals the sharp error at eps = 1e-4 is 3e-9, so the defaults are
 /// checked at 1e-3. The finite-eps run must also differ

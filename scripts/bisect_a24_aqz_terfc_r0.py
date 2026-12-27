@@ -14,7 +14,7 @@ WHY r0 not omega: terf/terfc is the tempered (Dutoi/Goldey) attenuator, exact
 via 2D interpolation tables (terf-tables/), as opposed to erf/erfc's
 closed-form Boys-function attenuation. r0 -> inf (equivalently the derived
 omega = 1/(r0*sqrt(2)) -> 0) recovers plain MP2 in the terfc limit; r0 -> 0
-recovers MP2 + dRPA[Coulomb]. r0 is the single physical knob here -- never
+recovers MP2 + all rings beyond 2nd order. r0 is the single physical knob here -- never
 set omega directly for a terf/terfc job (see
 scripts/run_ethylene_terfc_sweep.py's omega_of() for the exact relation,
 duplicated below since this script is standalone by the same convention as

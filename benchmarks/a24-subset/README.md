@@ -3,13 +3,13 @@
 The pre-registered success criterion from
 `docs/superpowers/specs/2026-06-09-sr-mp2-lr-rpa-design.md`:
 
-> B at one fixed ω (0.2–0.3 Bohr⁻¹) beats plain MP2 MAE on the
+> `lr-rings` at one fixed ω (0.2–0.3 Bohr⁻¹) beats plain MP2 MAE on the
 > dispersion-bound dimers without per-system fitting.
 
 **Verdict (chronological — see sections below): falsified at cc-pVDZ and
-aug-cc-pVDZ** (B never beats MP2; basis-incompleteness underbinding dominates),
-**criterion MET marginally at aug-cc-pVTZ** (B 0.139 vs MP2 0.143 at ω=0.42,
-the predicted π-overbinding mechanism). The naive sum (A) is worse everywhere.
+aug-cc-pVDZ** (`lr-rings` never beats MP2; basis-incompleteness underbinding dominates),
+**criterion MET marginally at aug-cc-pVTZ** (`lr-rings` 0.139 vs MP2 0.143 at ω=0.42,
+the predicted π-overbinding mechanism). The plain sum (`split`) is worse everywhere.
 
 **UPDATE 2026-07-19 — the aTZ "win" is now flagged as likely inside the RI-fit
 noise floor.** See "RI-fit noise floor" section below: the 0.004 kcal/mol
@@ -23,8 +23,8 @@ actual A24 fragments (both out of scope for this pass — see caveats below).
 ## RI-fit noise floor (2026-07-19)
 
 Before trusting the aTZ verdict above, this section asks: is the 0.004
-kcal/mol effect size (MP2 MAE 0.143 vs B MAE 0.139 at ω=0.42) bigger than the
-RI-fit error already baked into `E_MP2[Coulomb]` (the term B shares with plain
+kcal/mol effect size (MP2 MAE 0.143 vs `lr-rings` MAE 0.139 at ω=0.42) bigger than the
+RI-fit error already baked into `E_MP2[Coulomb]` (the term `lr-rings` shares with plain
 MP2) at this basis/aux? `docs/VALIDATION.md`'s pre-existing claim was a
 generic "~mHa per operator" figure with no system-specific measurement behind
 it — this is a direct, empirical bound for the exact aug-cc-pVTZ /
@@ -71,19 +71,19 @@ done" below.
 | RI(aug-cc-pvtz-rifit) vs RI(def2-tzvpp-rifit) | 2.919e-5 | **0.0183** | 4.6× the effect |
 
 **Reading:** by probe (a), the pure RI-vs-exact fitting error on the operator
-that IS `E_MP2[Coulomb]` (shared by both MP2 and B) is already 63% the size of
+that IS `E_MP2[Coulomb]` (shared by both MP2 and `lr-rings`) is already 63% the size of
 the entire aTZ effect on a minimal 2-atom system — before any CP/interaction-
 energy differencing that could partially but not exactly cancel it across the
 5 fragment terms (dimer + 2 monomers + 2 ghost-monomers) that make up a single
 CP binding energy. By probe (b), swapping to a different, equally defensible
 aux basis moves `E_MP2[Coulomb]` by nearly 5× the claimed effect — i.e. an
 aux-basis choice ferric did NOT make (def2-tzvpp-rifit instead of
-aug-cc-pvtz-rifit) would by itself swamp the entire "B beats MP2" margin.
+aug-cc-pvtz-rifit) would by itself swamp the entire "`lr-rings` beats MP2" margin.
 
 **Verdict: the aTZ "criterion met" result is not distinguishable from RI-fit
 noise at this level.** Both noise probes are the same order of magnitude as,
 or larger than, the 0.004 kcal/mol effect the verdict rests on. This does not
-prove B is wrong or that the aTZ π-overbinding mechanism is fake (the physical
+prove `lr-rings` is wrong or that the aTZ π-overbinding mechanism is fake (the physical
 argument — MP2 genuinely overbinds ethene dimer near the basis limit, and a
 screening correction should help — is independently plausible and matches the
 stacked-system aDZ/aTZ results elsewhere in this file). It means the specific
@@ -110,7 +110,7 @@ number would either sharpen or soften this verdict. Left as future work.
 
 ## CP MAE vs CCSD(T)/CBS (kcal/mol)
 
-| ω (Å⁻¹) | MP2 | naive A | Δ-form B |
+| ω (Å⁻¹) | MP2 | `split` | `lr-rings` |
 |---|---|---|---|
 | 0.1 | 0.847 | 0.851 | 0.847 |
 | 0.2 | 0.847 | 0.882 | 0.847 |
@@ -133,26 +133,26 @@ Per the spec's falsifier clause, the method is parked and documented; the code
 (driver, limit tests, component diagnostics, erf-safe metric, ghost atoms)
 stays — it is validated infrastructure.
 
-## Stacked systems + formulation T (2026-06-10, evening)
+## Stacked systems + `mixed-rings` (2026-06-10, evening)
 
 Stacked/saddle subset (A24 #22 ethene·ethyne, #23 ethene·ethene D2h, #24
 ethyne·ethyne D2h — the MP2-overbinding regime), CP, aug-cc-pVDZ + RI-JK,
-comparing MP2 / Δ-form B / coupled-rings T (`stacked_adz_mp2_B_T.txt`):
+comparing MP2 / `lr-rings` / `mixed-rings` (`stacked_adz_mp2_B_T.txt`):
 
-| ω (Å⁻¹) | MP2 MAE | B MAE | T MAE |
+| ω (Å⁻¹) | MP2 MAE | `lr-rings` MAE | `mixed-rings` MAE |
 |---|---|---|---|
 | 0.2 | 0.071 | 0.071 | 0.159 |
 | 0.3 | 0.071 | 0.074 | 0.355 |
 | 0.42 | 0.071 | 0.104 | 0.619 |
 | 0.6 | 0.071 | 0.245 | 0.888 |
 
-Findings: (i) on the one genuinely MP2-overbound system (#24, −0.031), B at
-ω=0.3 improves it (−0.021) but T overshoots past the reference already at
-ω=0.2 (+0.086) — T's mixed-ring correction is first-order in v_lr where B's
-pure-LR rings are third-order, so **B and T do not share an ω scale**; T's
+Findings: (i) on the one genuinely MP2-overbound system (#24, −0.031), `lr-rings` at
+ω=0.3 improves it (−0.021) but `mixed-rings` overshoots past the reference already at
+ω=0.2 (+0.086) — its mixed-ring correction is first-order in v_lr where the
+pure-LR rings of `lr-rings` are third-order, so **`lr-rings` and `mixed-rings` do not share an ω scale**; `mixed-rings`'s
 operating window, if any, is ω ≲ 0.1–0.15 Å⁻¹. (ii) At (a)DZ with CP the
 dominant residual is basis-incompleteness underbinding, which any screening
-correction worsens. The decisive test for T is stacked systems near the basis
+correction worsens. The decisive test for `mixed-rings` is stacked systems near the basis
 limit (aug-cc-pVTZ run queued).
 
 ## aug-cc-pVTZ: success criterion MET (marginally) (2026-06-10, night)
@@ -160,7 +160,7 @@ limit (aug-cc-pVTZ run queued).
 Bound 4-dimer subset, CP, aug-cc-pVTZ (`a24_rsmp2rpa_atz.txt`, `results_atz.json`).
 CP MAE vs CCSD(T)/CBS (kcal/mol):
 
-| ω (Å⁻¹) | MP2 | naive A | Δ-form B |
+| ω (Å⁻¹) | MP2 | `split` | `lr-rings` |
 |---|---|---|---|
 | 0.1 | 0.145 | 0.142 | 0.145 |
 | 0.2 | 0.166 | 0.155 | 0.166 |
@@ -170,7 +170,7 @@ CP MAE vs CCSD(T)/CBS (kcal/mol):
 
 First fixed-ω win, at the 2012 erfc-optimal ω=0.42 Å⁻¹ = 0.222 Bohr⁻¹, inside
 the pre-registered window. Mechanism as designed: at the basis limit the ethene
-dimer overbinds at MP2 (−1.197 vs −1.110) and B halves that error (−1.150 at
+dimer overbinds at MP2 (−1.197 vs −1.110) and `lr-rings` halves that error (−1.150 at
 ω=0.42) while leaving the H-bonded systems nearly untouched. The effect is
 small (~3% of MAE) because only 1 of 4 systems is in the overbinding regime —
 stacked π systems at aTZ are the growth case (run in progress).
@@ -180,7 +180,7 @@ Caveats (read before quoting):
    (368 bf) converged to SCF points differing by 2–4e-5 Ha between runs
    (loose-convergence DIIS path dependence); the CP RHF wobbles ±0.03 kcal/mol
    on those two rows — excluded from conclusions pending rerun. Rows 0.3–0.6
-   share identical SCF solutions, and the B-vs-MP2 comparison within every row
+   share identical SCF solutions, and the `lr-rings`-vs-MP2 comparison within every row
    uses the same SCF, so the win rows are internally consistent. Future sweeps
    should pin `[scf] energy_conv`.
 2. **This sweep used exact 4-index J/K SCF, not RI-JK** (runner patch race);
@@ -190,21 +190,21 @@ Caveats (read before quoting):
    references — a small protocol mismatch, common to every method column, so it
    largely cancels in the method-vs-method comparison.
 
-## aug-cc-pVTZ stacked: formulation T validated (2026-06-10, late)
+## aug-cc-pVTZ stacked: `mixed-rings` validated (2026-06-10, late)
 
 #23/#24, CP, aug-cc-pVTZ + RI-JK (`stacked_atz_mp2_B_T.txt`; corrected MAEs —
 the runner's printed MAE divides by 3 with 2 systems): at the basis limit both
-stacks overbind at MP2 (−0.110/−0.258) and **T at ω=0.2 Å⁻¹ cuts the MAE 2.5×
-(0.075 vs MP2 0.184)**, ethene stack to −0.010. B moves ≤0.010 (third-order
-correction too weak — the ω-scale law of §5 of the methodology doc). T's
+stacks overbind at MP2 (−0.110/−0.258) and **`mixed-rings` at ω=0.2 Å⁻¹ cuts the MAE 2.5×
+(0.075 vs MP2 0.184)**, ethene stack to −0.010. `lr-rings` moves ≤0.010 (third-order
+correction too weak — the ω-scale law of §5 of the methodology doc). `mixed-rings`'s
 operating window confirmed at ω≈0.2 Å⁻¹; no damping needed (required c ≈ 1).
-Verdict: **B for mixed bound systems at ω≈0.42; T for π-stack overbinding at
+Verdict: **`lr-rings` for mixed bound systems at ω≈0.42; `mixed-rings` for π-stack overbinding at
 ω≈0.2** — two regimes, one derivation. Scale-up test (benzene dimer) next.
 
 Per-ω corrected stats (MAE/RMSE, N=2, kcal/mol; full table in
 `stacked_atz_mp2_B_T.txt`, raw data `stacked_atz.json`):
 
-| ω (Å⁻¹) | MP2 | Δ-form B | coupled T |
+| ω (Å⁻¹) | MP2 | `lr-rings` | `mixed-rings` |
 |---|---|---|---|
 | 0.1 | 0.184/0.198 | 0.184/0.198 | 0.170/0.185 |
 | 0.2 | 0.184/0.198 | 0.183/0.197 | **0.075/0.100** |

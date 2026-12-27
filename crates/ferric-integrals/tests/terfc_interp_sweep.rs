@@ -3,8 +3,8 @@
 //! seam. The series is the defining formula and is valid everywhere (it is
 //! only *used* for S>20 because it is slower), so it is ground truth here.
 use ferric_integrals as _;
+use ferric_testkit::paths::use_terf_tables;
 use std::os::raw::{c_char, c_double, c_int};
-use std::path::PathBuf;
 
 extern "C" {
     fn scf_terfc_debug_series_G(s_big: c_double, s_small: c_double, m: c_int) -> c_double;
@@ -17,24 +17,10 @@ extern "C" {
     ) -> c_double;
 }
 
-fn table_dir() -> Option<PathBuf> {
-    let d = std::env::var("FERRIC_TERF_TABLE_DIR").ok()?;
-    let p = PathBuf::from(d);
-    if p.join("16_4_2.bin").exists() {
-        Some(p)
-    } else {
-        None
-    }
-}
-
 #[test]
 #[ignore = "benchmark: terfc interpolation sweep; --release --ignored --nocapture"]
 fn sweep_interp_vs_series_full_domain() {
-    let Some(dir) = table_dir() else {
-        eprintln!("skip: no tables");
-        return;
-    };
-    let cdir = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+    let cdir = std::ffi::CString::new(use_terf_tables().to_str().unwrap()).unwrap();
 
     // Reachable s: curvature constraint r0*omega = 1/sqrt2 => s = phi^2 r0^2
     // <= omega^2 r0^2 = 1/2. Sample the whole reachable band.
@@ -93,11 +79,7 @@ fn sweep_interp_vs_series_full_domain() {
 #[test]
 #[ignore = "correctness: asserts the terfc interpolation error stays under 1e-9; was: benchmark: terfc interpolation sweep on sharp seams; --release --ignored --nocapture"]
 fn sweep_interp_vs_series_sharp_seams() {
-    let Some(dir) = table_dir() else {
-        eprintln!("skip: no tables");
-        return;
-    };
-    let cdir = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+    let cdir = std::ffi::CString::new(use_terf_tables().to_str().unwrap()).unwrap();
     // Mix of table nodes and values BETWEEN nodes: at a node the
     // interpolant reproduces the tabulated value, so nodes alone understate
     // the error in s.

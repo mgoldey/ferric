@@ -191,7 +191,7 @@ def test_attenuated_and_scs_family_take_the_uhf_route(triplet_water, bases):
     (rounding only, 1e-10). As omega -> 0 erfc(omega r)/r -> 1/r, so the
     attenuated energy at omega = 1e-4 A^-1 approaches UMP2 (the gap is O(omega),
     measured < 1e-7 Ha on OH/cc-pVDZ in ferric-mp2 open_shell_attenuated.rs;
-    bar 1e-6). RS-MP2-RPA (delta-lr) at omega = 0.02 A^-1 adds a long-range
+    bar 1e-6). RS-MP2-RPA (lr-rings) at omega = 0.02 A^-1 adds a long-range
     ring term of third order in erf(omega r)/r ~ 2 omega / sqrt(pi), far below
     1e-6 Ha. Fails if any binding refuses the triplet, reports "RHF", or
     returns the singlet.

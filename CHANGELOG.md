@@ -28,6 +28,17 @@ the files only.
   `own_w_bytes` and the `group_*` ones are gone with the fits per group of pairs; new ones are
   `n_fit_solves`, `fit_bytes`, `fits_kept`, `n_pairs_here`, `n_pair_waves`, `pair_products_at_once`,
   `pair_scratch_bytes_max` and `pair_fit_s`. Book section 13.8 has the derivation.
+- **New names for the two `rs-mp2-rpa` formulations.** `[mp2] formulation` and
+  `formulations`, and Python `run_rs_mp2_rpa(formulation=)`, take `lr-rings` (MP2 +
+  LR rings, the default) and `mixed-rings` (MP2 + LR + mixed rings). The output, the
+  run log, the certificate and the new Python `result.formulation` print these names.
+  The earlier names `delta-lr` and `coupled-rings` stay accepted and give the same
+  energies. The diagnostic sum SR-MP2 + LR-dRPA is `split`: the output line is
+  `E_corr (split)` and the Python field `e_corr_split`, with `e_corr_naive` kept as
+  another name for it. The output lines of the energies are now `E_corr (lr-rings)` and
+  `E_corr (mixed-rings)`; they were `E_corr Δ-form (B)` and `E_corr coupled (T)`. In Rust the
+  variants are `RsMp2RpaFormulation::LrRings` and `MixedRings`, the field is
+  `e_corr_split`, and `e_corr_naive()` returns it.
 - **The smooth cutoff of the local methods also reads the occupied Fock couplings.**
   Localized occupied orbitals have Fock elements between them, and some amplitudes
   come from those alone. The cutoff did not see them, and they left within a few
@@ -544,7 +555,7 @@ the files only.
   about an orbital basis without a matched fitting set now mentions it.
 - **Fewer fitting functions for the long range of `rs-mp2-rpa`.**
   `[mp2] lr_aux_threshold` (Python `lr_aux_threshold=`) computes the long-range
-  dRPA of `formulation = "delta-lr"` and the second-order term
+  dRPA of `formulation = "lr-rings"` and the second-order term
   subtracted from it in the shells of the fitting set that the long-range
   interaction needs. The Coulomb and short-range MP2 keep the full set. It takes
   erf and terf, closed and open shell, and scans. The set is chosen per element,
