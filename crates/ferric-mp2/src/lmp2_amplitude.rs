@@ -232,7 +232,8 @@ pub struct AmplitudeLmp2Config {
     /// `Some(f)` drops, per pair, the aux functions whose L1 tail bound
     /// Σ_dropped max_a|B̃_Pia|·max_b|B̃_Pjb| stays ≤ f·ε — an EXACT
     /// elementwise bound on the Gram perturbation, so the aux error is
-    /// rigorously ≤ f·ε per element. `Some(0.0)` and `None` keep every
+    /// rigorously ≤ f·ε per element. With the occupied gate of a smooth cutoff the
+    /// score also covers what that gate reads, with the same bound. `Some(0.0)` and `None` keep every
     /// aux function (byte-identical trivial limit). Inactive at ε = 0 and
     /// on the domain-fit path (which has its own aux domains).
     pub aux_tail_frac: Option<f64>,
@@ -2624,7 +2625,7 @@ pub fn hylleraas_energy_and_residual(
         ))
     })?;
     let sparse = plan.map_or(&[][..], PairPlan::fvv_sparse);
-    let at = PairProduct::new(rg, f_oo, sparse, Parity::Even).apply(t, &mut 0);
+    let at = PairProduct::new(rg, f_oo, sparse, Parity::Even)?.apply(t, &mut 0);
     let energy = swap_contract(rg, t, |p, r, c| {
         2.0 * rg.pairs[p].j_blk[(r, c)] + at[p][(r, c)]
     });
@@ -2733,7 +2734,7 @@ pub fn rtol_for_energy_target(rhs_norm: f64, lambda_min: f64, target_ha: f64) ->
 
 /// What [`solve_under_rtol_policy`] returns; its PCG always converged.
 pub struct PolicySolve {
-    /// The converged PCG solve and the plan-vs-indexed matvec decision.
+    /// The converged PCG solve with the plan it ran through.
     pub budgeted: BudgetedSolve,
     /// Which tolerance the solve ran to, and whether the bound met its target.
     pub outcome: CgRtolOutcome,
@@ -3109,13 +3110,21 @@ impl<'a> DressedFactor<'a> {
             nv,
             held: None,
         };
-        if let Ok(charge) = charge {
-            let mut u = Array2::<f64>::zeros(b.dim());
-            u.axis_chunks_iter_mut(Axis(1), nv.max(1))
-                .into_par_iter()
-                .enumerate()
-                .for_each(|(i, u_i)| out.form(i, u_i));
-            out.held = Some((u, charge));
+        match charge {
+            Ok(charge) => {
+                let mut u = Array2::<f64>::zeros(b.dim());
+                u.axis_chunks_iter_mut(Axis(1), nv.max(1))
+                    .into_par_iter()
+                    .enumerate()
+                    .for_each(|(i, u_i)| out.form(i, u_i));
+                out.held = Some((u, charge));
+            }
+            Err(_) => eprintln!(
+                "local MP2: the memory left does not hold the second three-index factor of the \
+                 occupied gate ({:.3} GB); its columns are formed for each pair that reads them \
+                 (same bits, more time)",
+                8.0 * b.len() as f64 / 1e9
+            ),
         }
         out
     }
@@ -3140,6 +3149,17 @@ impl<'a> DressedFactor<'a> {
                 u.into()
             }
         }
+    }
+
+    /// The largest `|U_P,ia|` over the virtuals, `(P, i)`, as [`aux_row_max`].
+    fn row_max(&self) -> Array2<f64> {
+        let mut most = Array2::zeros((self.b.nrows(), self.f_oo.nrows()));
+        for (i, mut of_i) in most.columns_mut().into_iter().enumerate() {
+            for (x, row) in of_i.iter_mut().zip(self.columns(i).rows()) {
+                *x = row.iter().fold(0.0f64, |m, u| m.max(u.abs()));
+            }
+        }
+        most
     }
 
     /// `‖U_i[:, a]‖` as `no × nv`, row-major.
@@ -3427,14 +3447,65 @@ pub(crate) fn with_pair_grams<C: AsRef<[usize]>, T>(
         .collect()
 }
 
-/// The aux rows of pair (i, j) under the ε-linked tail bound: the smallest
-/// set (by `n_i·n_j`) whose dropped tail-sum is ≤ `budget` — an exact
-/// elementwise bound. Ascending.
-fn aux_tail_rows(nb: &Array2<f64>, i: usize, j: usize, budget: f64) -> Vec<usize> {
-    let naux = nb.nrows();
-    let mut scored: Vec<(f64, usize)> = (0..naux)
-        .map(|pp| (nb[(pp, i)] * nb[(pp, j)], pp))
-        .collect();
+/// What the ε-linked aux truncation of a pair reads: per aux function `P` and
+/// occupied `i` the largest size `n_Pi` of `B̃_P,ia` over the virtuals, and with
+/// the occupied gate that of the dressed factor, `u_Pi`.
+struct AuxTail<'a> {
+    n: Array2<f64>,
+    /// `u` and κ of the gate.
+    occupied: Option<(Array2<f64>, f64)>,
+    fo: &'a [f64],
+    /// The lowest virtual level.
+    fv_min: f64,
+}
+
+impl<'a> AuxTail<'a> {
+    fn new(
+        bt: ArrayView2<'_, f64>,
+        occupied: Option<(&DressedFactor<'_>, f64)>,
+        (fo, fv): (&'a [f64], &[f64]),
+    ) -> Self {
+        let n = aux_row_max(bt, (fo.len(), fv.len()));
+        let occupied = occupied.map(|(d, kappa)| (d.row_max(), kappa));
+        let fv_min = fv.iter().copied().fold(f64::INFINITY, f64::min);
+        Self {
+            n,
+            occupied,
+            fo,
+            fv_min,
+        }
+    }
+
+    /// The score of each aux function for the pair `(i, j)`: at least what leaving
+    /// it out changes in an integral, `n_Pi n_Pj`, and in the occupied gate,
+    /// `(u_Pi n_Pj + n_Pi u_Pj)/(κ Δ)` with the smallest denominator
+    /// `Δ = 2 min_a f_aa − f_ii − f_jj` of the pair.
+    fn scores(&self, i: usize, j: usize) -> Vec<f64> {
+        let n = &self.n;
+        let integral = |p: usize| n[(p, i)] * n[(p, j)];
+        match &self.occupied {
+            None => (0..n.nrows()).map(integral).collect(),
+            Some((u, kappa)) => {
+                let least = (2.0 * self.fv_min - self.fo[i] - self.fo[j]) * kappa;
+                let gate = |p| (u[(p, i)] * n[(p, j)] + n[(p, i)] * u[(p, j)]) / least;
+                (0..n.nrows()).map(|p| integral(p).max(gate(p))).collect()
+            }
+        }
+    }
+
+    /// The aux rows of the pair `(i, j)`: the fewest whose dropped scores sum to at
+    /// most `budget`, so that no integral and no element of the occupied gate
+    /// moves by more. Ascending.
+    fn rows(&self, i: usize, j: usize, budget: f64) -> Vec<usize> {
+        aux_tail_rows(self.scores(i, j), budget)
+    }
+}
+
+/// The smallest set of rows (by `scores`) whose dropped tail-sum is ≤ `budget`.
+/// Ascending.
+fn aux_tail_rows(scores: Vec<f64>, budget: f64) -> Vec<usize> {
+    let naux = scores.len();
+    let mut scored: Vec<(f64, usize)> = scores.into_iter().zip(0..).collect();
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).expect("NaN aux score"));
     let total: f64 = scored.iter().map(|x| x.0).sum();
     let mut kept = Vec::with_capacity(naux);
@@ -3641,8 +3712,11 @@ fn assemble_pairs(
         (eps, scale),
         fock_kappa,
     );
-    let n_block: Option<Array2<f64>> = match (btilde, aux_tail_frac, eps > 0.0) {
-        (Some(bt), Some(f), true) if f > 0.0 => Some(aux_row_max(bt, (no, nv))),
+    let n_block: Option<AuxTail> = match (btilde, aux_tail_frac, eps > 0.0) {
+        (Some(bt), Some(f), true) if f > 0.0 => {
+            let occupied = dressed.zip(occupied_kappa(cut, fock_screen));
+            Some(AuxTail::new(bt, occupied, (&fo, &fv)))
+        }
         _ => None,
     };
     let tail_budget = aux_tail_frac.map(|f| f * eps);
@@ -3690,7 +3764,7 @@ fn assemble_pairs(
                 if cand.is_empty() {
                     return (Vec::new(), 0);
                 }
-                let rows = aux_tail_rows(nb, i, j, budget);
+                let rows = nb.rows(i, j, budget);
                 pair_on_aux_rows(bt.view(), (i, j), &cand, &rows, dressed, &ctx)
             })
             .collect(),
@@ -4157,6 +4231,57 @@ pub(crate) fn compare_vvhv_spaces(obs: &PreparedBasis, a: &VvHv, b: &VvHv) -> Vv
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Leaving out the aux rows that [`AuxTail`] drops moves neither an integral nor
+    /// an element of the occupied gate by more than the budget. The rows chosen
+    /// for the integrals alone move the gate by more.
+    #[test]
+    fn the_aux_tail_bounds_the_occupied_gate() {
+        let (no, nv, naux) = (3, 6, 40);
+        // rows that matter less and less, and one occupied with a small factor
+        // whose Fock coupling to a large one is strong
+        let b = Array2::from_shape_fn((naux, no * nv), |(p, x)| {
+            let of_occ = if x / nv == 0 { 1e-3 } else { 1.0 };
+            of_occ * (-(p as f64) / 4.0).exp() * (1.0 + 0.3 * ((7 * p + 3 * x) as f64).sin())
+        });
+        let f_oo = Array2::from_shape_fn((no, no), |(i, k)| match i == k {
+            true => -1.0 + 0.1 * i as f64,
+            false => 0.4,
+        });
+        let fo: Vec<f64> = f_oo.diag().to_vec();
+        let fv: Vec<f64> = (0..nv).map(|a| 0.2 + 0.1 * a as f64).collect();
+        let (dressed, kappa) = (DressedFactor::new(b.view(), &f_oo), 1.0);
+        let both = AuxTail::new(b.view(), Some((&dressed, kappa)), (&fo, &fv));
+        let plain = AuxTail::new(b.view(), None, (&fo, &fv));
+        let (i, j, budget) = (0, 1, 1e-4);
+        let cand: Vec<usize> = (0..nv).collect();
+        // the largest change of an integral and of an element of the gate
+        let moved = |rows: &[usize]| {
+            let left_out: Vec<usize> = (0..naux).filter(|p| !rows.contains(p)).collect();
+            assert!(!left_out.is_empty(), "nothing is dropped");
+            let of = |k: usize| {
+                let b = b.slice(s![.., k * nv..(k + 1) * nv]);
+                let u = dressed.columns(k).select(Axis(0), &left_out);
+                (b.select(Axis(0), &left_out), u)
+            };
+            let ((b_i, u_i), (b_j, u_j)) = (of(i), of(j));
+            let of = ((b_i.view(), u_i.view()), (b_j.view(), u_j.view()));
+            let n = occupied_numerator(of.0, of.1, &cand, 1.0);
+            let gate = occupied_gate(n, &cand, (fo[i], fo[j]), &fv, kappa);
+            let largest = |x: Array2<f64>| x.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+            (largest(b_i.t().dot(&b_j)), largest(gate))
+        };
+        let (integral, gate) = moved(&both.rows(i, j, budget));
+        assert!(
+            integral <= budget && gate <= budget,
+            "{integral:.1e} {gate:.1e}"
+        );
+        let (integral, gate) = moved(&plain.rows(i, j, budget));
+        assert!(
+            integral <= budget && gate > 10.0 * budget,
+            "{integral:.1e} {gate:.1e}"
+        );
+    }
 
     /// The dressed factor held in memory and the one formed column block by column
     /// block give the same bits, on the wide and on the narrow products, and the

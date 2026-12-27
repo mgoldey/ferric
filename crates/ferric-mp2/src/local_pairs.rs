@@ -634,8 +634,8 @@ impl PairSystem {
     /// `P A x` (the module docs' operator).
     pub fn matvec(self: &Arc<Self>, x: &PairValues, at: Place) -> Result<PairValues, FerricError> {
         self.check_own(x)?;
-        let parts = split(&self.rg, x.blocks()?);
-        self.fill("A x", at, |panel, _| Ok(self.product_panel(&parts, panel)))
+        let parts = split(&self.rg, x.blocks()?)?;
+        self.fill("A x", at, |panel, _| self.product_panel(&parts, panel))
     }
 
     /// The blocks `p0..p1` of `P A x`, from the even and the odd part of `x`.
@@ -643,19 +643,19 @@ impl PairSystem {
         &self,
         (even, odd): &(Vec<Array2<f64>>, Option<Vec<Array2<f64>>>),
         (p0, p1): (usize, usize),
-    ) -> Vec<Array2<f64>> {
+    ) -> Result<Vec<Array2<f64>>, FerricError> {
         // the stored blocks of the panel
         let of = &self.order[p0..p1];
         let (q0, q1) = (of[0].p, of[of.len() - 1].p + 1);
         let product = |x: &[Array2<f64>], parity| {
             let mut ax = vec![Array2::zeros((0, 0)); q1 - q0];
-            let of = PairProduct::new(&self.rg, &self.f_oo, &[], parity);
+            let of = PairProduct::new(&self.rg, &self.f_oo, &[], parity)?;
             of.apply_from(x, q0, &mut ax, &mut 0);
-            ax
+            Ok::<_, FerricError>(ax)
         };
-        let even = product(even, Parity::Even);
-        let odd = odd.as_ref().map(|x| product(x, Parity::Odd));
-        self.join_panel((p0, p1), q0, &even, odd.as_deref())
+        let even = product(even, Parity::Even)?;
+        let odd = odd.as_ref().map(|x| product(x, Parity::Odd)).transpose()?;
+        Ok(self.join_panel((p0, p1), q0, &even, odd.as_deref()))
     }
 
     /// The blocks `p0..p1` of the vector with the parts `even` and `odd`, which list
@@ -685,7 +685,7 @@ impl PairSystem {
     ) -> Result<(PairValues, PairSolveInfo), FerricError> {
         self.check_own(rhs)?;
         check_solve(rtol, max_iter, at)?;
-        let (even, odd) = split(&self.rg, rhs.blocks()?);
+        let (even, odd) = split(&self.rg, rhs.blocks()?)?;
         let norm = |x: &[Array2<f64>]| self.rg.dot(x, x).sqrt();
         let norms = [norm(&even), odd.as_deref().map_or(0.0, norm)];
         let targets = part_tolerances(norms, rtol);
@@ -1326,7 +1326,7 @@ mod tests {
     fn only_values_without_the_symmetry_have_an_odd_part() {
         let (_, _, b) = system_data();
         let s = truncated();
-        let odd = |x: &PairValues| split(&s.rg, x.blocks().unwrap()).1.is_some();
+        let odd = |x: &PairValues| split(&s.rg, x.blocks().unwrap()).unwrap().1.is_some();
         let j = s.values_from_factor(b.view(), MEM).unwrap();
         let (y, info) = s.solve(&j, 1e-12, 100, MEM).unwrap();
         assert_eq!(info.path, MatvecPath::Halved);

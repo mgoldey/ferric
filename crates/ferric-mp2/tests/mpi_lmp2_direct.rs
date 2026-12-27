@@ -689,7 +689,7 @@ fn mpi_lmp2_direct_ranks_agree_on_the_solve_butane() {
     let dog = Watchdog::arm(240, "solves over pairs of several ranks");
     let (rg, f_oo) = butane_system();
     let solve = |rg: &Ragged| {
-        let b = solve_ragged_with(rg, &f_oo, 1e-11, 200, 0.0);
+        let b = solve_ragged_with(rg, &f_oo, 1e-11, 200, 0.0).unwrap();
         assert!(b.solve.converged && b.solve.iterations > 3);
         let e = hylleraas_energy(rg, &f_oo, b.plan(), &b.solve.t).unwrap();
         let unplanned = hylleraas_energy(rg, &f_oo, None, &b.solve.t).unwrap();

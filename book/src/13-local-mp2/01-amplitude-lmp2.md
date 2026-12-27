@@ -757,7 +757,14 @@ element then moves by at most
 $$ \Big\lvert\sum_{P\ \mathrm{dropped}}\tilde B_{P,ia}\tilde B_{P,jb}\Big\rvert
 \le \sum_{P\ \mathrm{dropped}} n_{Pi}\,n_{Pj} \le f\varepsilon , $$
 
-a rigorous elementwise bound. It is inactive at $\varepsilon = 0$ and on
+a rigorous elementwise bound. The occupied gate of the smooth cutoff (section
+@sec:lmp2-smooth-cutoff-occupied) reads
+$(U_i^T\tilde B_j + \tilde B_i^T U_j)_{ab}/(\kappa\Delta_{ab})$ over the same functions, with
+$U_i = \sum_{k\ne i} f_{ik}\tilde B_k$ and $\Delta_{ab} = F_{aa}+F_{bb}-f_{ii}-f_{jj}$.
+With it the score is the larger of $n_{Pi}n_{Pj}$ and
+$(u_{Pi}n_{Pj} + n_{Pi}u_{Pj})/(\kappa\min_{ab}\Delta_{ab})$, where
+$u_{Pi} = \max_a\lvert U_{P,ia}\rvert$, so by the same sum no element of that gate moves
+by more than $f\varepsilon$ either. The truncation is inactive at $\varepsilon = 0$ and on
 the domain-fit path, which has its own auxiliary domains.
 
 ## What the fixed pattern misses: the Fock-propagated screen {#amplitude-lmp2-fock-screen}

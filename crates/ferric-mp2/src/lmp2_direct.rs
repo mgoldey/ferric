@@ -8123,8 +8123,8 @@ mod stage_c_tests {
             ctx: ParallelContext::for_rank(0, 1),
             owned: vec![true; shared.pairs.len()],
         });
-        let a = solve_ragged_with(plain, f_oo, 1e-9, 200, 0.0);
-        let b = solve_ragged_with(&shared, f_oo, 1e-9, 200, 0.0);
+        let a = solve_ragged_with(plain, f_oo, 1e-9, 200, 0.0).unwrap();
+        let b = solve_ragged_with(&shared, f_oo, 1e-9, 200, 0.0).unwrap();
         assert_eq!(a.decision, b.decision);
         assert!(a.solve.converged && a.solve.iterations > 3);
         assert_eq!(a.solve.iterations, b.solve.iterations);

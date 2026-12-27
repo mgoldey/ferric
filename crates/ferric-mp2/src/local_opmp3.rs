@@ -313,8 +313,7 @@ fn solve(
     max_iter: usize,
     what: &str,
 ) -> Result<RaggedSolve, FerricError> {
-    crate::pair_product::check_fock(rg, f_oo)?;
-    let sol = solve_ragged_rhs(rg, f_oo, rhs, rtol, max_iter);
+    let sol = solve_ragged_rhs(rg, f_oo, rhs, rtol, max_iter)?;
     if !sol.converged {
         return Err(FerricError::Convergence(format!(
             "local OP-MP3 {what} solve: relative residual {:.2e} after {} iterations \

@@ -190,7 +190,7 @@ fn kept_nonvacuous(rec: &[(&str, usize, f64, f64, usize, f64)]) -> bool {
 }
 
 fn pattern_energy(rg: &Ragged, f_oo: &ndarray::Array2<f64>) -> f64 {
-    let (t, _, _, conv, _) = solve_ragged(rg, f_oo, 1e-11, 2000);
+    let (t, _, _, conv, _) = solve_ragged(rg, f_oo, 1e-11, 2000).unwrap();
     assert!(conv, "pattern solve did not converge");
     hylleraas_energy(rg, f_oo, None, &t).unwrap()
 }
