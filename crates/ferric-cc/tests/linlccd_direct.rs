@@ -592,7 +592,10 @@ fn the_strips_of_the_occupied_gate_follow_the_budget() {
     assert_eq!((st.n_strip_passes, said), (1, None));
     let (e, small, said) = run(2 * (st.memory.strips_bytes + st.memory.metric_bytes));
     assert!((e - want).abs() < 1e-10, "{e} {want}");
-    assert_eq!(small.n_strip_passes, 2);
+    // it holds the one set of strips there is
+    assert_eq!((small.n_strip_passes, said), (1, None));
+    let (e, _, said) = run(1);
+    assert!((e - want).abs() < 1e-10, "{e} {want}");
     let said = said.expect("not recorded");
-    assert!(said.contains("strips of the occupied gate"), "{said}");
+    assert!(said.contains("its strips in memory"), "{said}");
 }

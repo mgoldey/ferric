@@ -504,7 +504,7 @@ impl<'p> RaggedStore<'p> {
         if let Backend::Recompute(_) = &self.backend {
             let mut buf = Vec::new();
             for (k, &(r0, r1)) in spans.iter().enumerate() {
-                self.with_rows(r0, r1 - r0, &mut buf, |v| f(k, r0, v))??;
+                self.with_rows(r0, r1.saturating_sub(r0), &mut buf, |v| f(k, r0, v))??;
             }
             return Ok(());
         }
@@ -602,6 +602,19 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+            // out of order, overlapping, one without a row
+            let spans = [(8, 11), (3, 3), (0, 4), (2, 5)];
+            for ahead in [false, true] {
+                let mut next = 0;
+                s.for_each_span(&spans, ahead, |k, r0, rows| {
+                    assert_eq!((k, r0), (next, spans[k].0));
+                    assert_eq!(bits(rows), bits(&data[r0..spans[k].1].concat()));
+                    next += 1;
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(next, spans.len(), "{tier:?}");
+            }
             seen.push((bits(&s.to_vec().unwrap()), panels));
         }
         assert!(seen.iter().all(|s| *s == seen[0]));

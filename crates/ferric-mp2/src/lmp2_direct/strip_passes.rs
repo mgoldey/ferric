@@ -1,6 +1,8 @@
 //! Stage 3 of the integral-direct assembly: the strips of the occupieds, in as few
 //! passes over the integrals as the memory budget admits.
 use super::*;
+use crate::local_memory::local_storage_policy;
+use ferric_tensors::store::StoragePolicy;
 use std::ops::Range;
 
 /// The orbitals one pass builds the strips of.
@@ -25,6 +27,8 @@ pub(super) struct StripPasses<'a> {
     /// The budget of the solve gate, which refuses a run that needs more (`None`:
     /// ungated).
     pub(super) gate: Option<usize>,
+    /// The budget that decides where the strips are, gated or not.
+    pub(super) budget: usize,
 }
 
 impl RankStripe {
@@ -139,6 +143,26 @@ impl StripPasses<'_> {
         )
     }
 
+    /// Put strips that one pass made where [`store_strips`] says, and why they are in
+    /// memory if the budget may have no room for them. Without a gate a budget that is
+    /// too small for either place refuses nothing.
+    fn store(
+        &self,
+        strips: &mut [Strip],
+        est: &DirectMemoryEstimate,
+    ) -> Result<Option<&'static str>, FerricError> {
+        let named = local_storage_policy()? == StoragePolicy::Memory;
+        let stored = match store_strips(strips, est, self.budget) {
+            Err(FerricError::MemoryExhausted(_)) if self.gate.is_none() => named || to_disk(strips),
+            stored => stored?,
+        };
+        Ok(match (stored, self.gate) {
+            (false, _) => Some(DISK_FAILED),
+            (true, None) if named => Some(NAMED),
+            (true, _) => None,
+        })
+    }
+
     /// The strips of every occupied, in memory or on scratch disk. The second value
     /// is why they are in memory where the budget has no room for them.
     pub(super) fn build(
@@ -148,8 +172,9 @@ impl StripPasses<'_> {
     ) -> Result<(Vec<Strip>, Option<&'static str>), FerricError> {
         let no = self.spaces.no;
         let whole = agree_on_most(self.dcfg, est.strips_bytes);
-        let budget = self.gate.unwrap_or(usize::MAX);
-        let in_one = whole <= budget;
+        let budget = self.budget;
+        // without a gate one pass makes them all, whatever the budget: nothing is refused
+        let in_one = self.gate.is_none() || whole <= budget;
         let mut strips = Vec::with_capacity(no);
         let mut failed = None;
         // Strips over the budget are made a part at a time, each of up to half of it.
@@ -183,13 +208,16 @@ impl StripPasses<'_> {
             start = end;
         }
         strip_shapes(&strips, self.maps.stripe.as_ref(), stats);
-        if in_one && !store_strips(&mut strips, est, self.gate)? {
-            failed = Some(DISK_FAILED);
+        if in_one {
+            failed = self.store(&mut strips, est)?;
         }
         stats.strips_on_disk = strips.iter().any(|st| st.disk.is_some());
         Ok((strips, failed))
     }
 }
+
+/// Why strips are in memory that `storage = "memory"` keeps there.
+const NAMED: &str = "storage = \"memory\" keeps them there";
 
 pub(super) const DISK_FAILED: &str = "the scratch disk failed";
 

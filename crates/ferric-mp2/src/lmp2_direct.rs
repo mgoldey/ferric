@@ -972,7 +972,7 @@ impl Strip {
 /// Where stage 5 reads the strips from, decided once stage 3 has built them in one
 /// part, by [`crate::local_memory::decide_local_stores`] on a plan of what stage 5
 /// holds beside them (the metric blocks and the pair blocks of `est`) under
-/// `budget` (the solve gate's, or the resolved default without a gate). They
+/// `budget`. They
 /// stay in memory when that fits; otherwise every strip's values move into one
 /// [`ColumnFile`] on scratch disk, and each reader reads the virtuals it needs of a
 /// strip: stage 5 then holds at most one strip per worker thread instead of all of them. The values read back are the bits written.
@@ -984,12 +984,12 @@ impl Strip {
 fn store_strips(
     strips: &mut [Strip],
     est: &DirectMemoryEstimate,
-    budget: Option<usize>,
+    budget: usize,
 ) -> Result<bool, FerricError> {
     use ferric_core::memory::plan::{Lifetime, MemoryPlan};
     use ferric_tensors::store::{RaggedStore, StoragePolicy, Tier};
     let lens: Vec<usize> = strips.iter().map(|st| st.b.len()).collect();
-    let mut plan = MemoryPlan::resolve(budget, "lmp2_direct stage 5 (pair fits)");
+    let mut plan = MemoryPlan::resolve(Some(budget), "lmp2_direct stage 5 (pair fits)");
     plan.reserve("metric blocks", est.metric_bytes / 8, Lifetime::Resident);
     let mut want = RaggedStore::want("lmp2_direct per-occupied RI strips", &lens, 1);
     // On disk every worker thread may hold one strip it is gathering from: the
@@ -2809,7 +2809,7 @@ fn assemble_gated(
 }
 
 /// Print and record that the pair fits needed more than the budget of `budget` bytes
-/// because a scratch disk failed and the strips are in memory. The ranks combine what
+/// because its strips are in memory (`pre.over`). The ranks combine what
 /// each knows, so what one of them needed is in the record of all, and
 /// [`DirectStats::strips_on_disk`] is whether any had strips on disk. Collective
 /// under a rank stripe.
@@ -2979,6 +2979,7 @@ fn strips_and_metric(
         maps: &maps,
         qpair: qpair.as_ref(),
         gate: gate.map(|g| g.budget_bytes),
+        budget: budget.bytes,
     };
     let (strips, over) = passes.build(&est, stats)?;
     stats.t_eri3_s = t0.elapsed().as_secs_f64();
