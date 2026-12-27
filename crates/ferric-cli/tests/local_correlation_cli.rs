@@ -436,20 +436,14 @@ const DIRECT_KEYS: &[&str] = &[
     "batch_work_mean_s",
     "t_metric_s",
     "t_pairs_s",
-    "n_pair_groups",
-    "n_distinct_occ_per_group",
-    "n_trsm",
-    "n_w_reused",
-    "own_w_bytes",
-    "own_w_bytes_held",
-    "group_scratch_bytes_max",
-    "group_scratch_bound_bytes",
-    "group_in_flight_peak",
-    "n_group_waves",
-    "n_groups_by_pair",
+    "n_pairs_here",
+    "n_fit_solves",
+    "fit_bytes",
+    "fits_kept",
+    "pair_scratch_bytes_max",
+    "n_pair_waves",
     "n_strip_passes",
     "strips_on_disk",
-    "group_concurrency",
     "memory_exact",
     "memory_metric_bytes",
     "memory_pair_block_bytes",
@@ -459,13 +453,10 @@ const DIRECT_KEYS: &[&str] = &[
     "memory_strips_bytes",
     "t_loc_s",
     "eri3_slab_bytes_max",
-    "group_work_max_s",
-    "group_work_mean_s",
-    "n_pair_groups_skipped",
     "n_pair_skip_bounded",
     "n_pairs_empty",
     "n_pairs_proved_empty",
-    "pair_fit_thread_s",
+    "pair_fit_s",
     "pair_skip",
     "pair_skip_audit_gate_max_ratio",
     "pair_skip_audit_max_ratio",
@@ -474,11 +465,11 @@ const DIRECT_KEYS: &[&str] = &[
     "t_pair_skip_s",
 ];
 /// Keys whose value is a JSON boolean rather than a number.
-const BOOL_KEYS: &[&str] = &["memory_exact", "strips_on_disk"];
+const BOOL_KEYS: &[&str] = &["fits_kept", "memory_exact", "strips_on_disk"];
 /// Keys whose value is a JSON string (the resolved `pair_skip` mode).
 const STRING_KEYS: &[&str] = &["pair_skip"];
 /// Keys whose value is an array of finite, non-negative numbers.
-const ARRAY_KEYS: &[&str] = &["pair_fit_thread_s"];
+const ARRAY_KEYS: &[&str] = &["pair_fit_s"];
 /// The eval/scatter split of the eri3 fill is only measured with
 /// `DirectConfig::split_eri3_timers`, which the CLI leaves off: NaN in the
 /// library, `null` in the log.

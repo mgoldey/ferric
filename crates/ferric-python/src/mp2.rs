@@ -260,11 +260,11 @@ pub(crate) fn set_direct_stats(
     d.set_item("batch_work_mean_s", st.batch_work_mean_s)?;
     d.set_item("t_metric_s", st.t_metric_s)?;
     d.set_item("t_pairs_s", st.t_pairs_s)?;
-    d.set_item("n_pair_groups", st.n_pair_groups)?;
-    d.set_item("n_distinct_occ_per_group", st.n_distinct_occ_per_group)?;
-    d.set_item("n_trsm", st.n_trsm)?;
-    d.set_item("n_w_reused", st.n_w_reused)?;
-    d.set_item("n_groups_by_pair", st.n_groups_by_pair)?;
+    d.set_item("n_pairs_here", st.n_pairs_here)?;
+    d.set_item("pair_fit_s", st.pair_fit_s.to_vec())?;
+    d.set_item("n_fit_solves", st.n_fit_solves)?;
+    d.set_item("fit_bytes", st.fit_bytes)?;
+    d.set_item("fits_kept", st.fits_kept)?;
     d.set_item("n_strip_passes", st.n_strip_passes)?;
     d.set_item("strips_on_disk", st.strips_on_disk)?;
     d.set_item("pair_skip", st.pair_skip.as_config_str())?;
@@ -676,7 +676,8 @@ pub(crate) fn local_correlation_operator(
 /// `compute_reference=True` also computes the exact RI-MP2 and puts it in
 /// `result.local["e_corr_canonical_ri"]`. `integral_direct=True` selects the
 /// integral-direct local MP2, which never forms the global 3-index tensor;
-/// its locality maps are `aux_radius` (Bohr, default 10.0), `virt_radius`
+/// its locality maps are `aux_radius` (Bohr, default 10.0; the fitting functions of each
+/// occupied fade out from there to 1.3 times it), `virt_radius`
 /// (Bohr, 20.0), `ao_tail` (1e-4), `schwarz_skip` (1e-5; 0 disables the cut), `eri3_pass` (`"aux-major"`, or `"batches"`), `batch_merge` (1 under aux-major, which rejects larger values; 4 under batches), `gate_cal` (pair gate, off) and
 /// `virt_schwarz_kappa` (off), plus `pair_skip` (`"auto"`: the provable-empty
 /// pair skip, on for an attenuated operator; `"on"`, `"off"`, `"audit"`), the same names and defaults as the CLI's

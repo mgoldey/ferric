@@ -345,21 +345,11 @@ fn direct_assembly_matches_the_recorded_values() {
         }
         let e = pattern_energy(&rg, &spaces.f_oo);
         eprintln!(
-            "PIN {label}: kept={kept} s1={s1:.17e} s2={s2:.17e} e={e:.17e} groups={} \
-             occ/group={:.2} trsm={} reused={} cand={:.1}/{}",
-            st.n_pair_groups,
-            st.n_distinct_occ_per_group,
-            st.n_trsm,
-            st.n_w_reused,
-            st.virt_cand_mean,
-            st.virt_cand_max
+            "PIN {label}: kept={kept} s1={s1:.17e} s2={s2:.17e} e={e:.17e} cand={:.1}/{}",
+            st.virt_cand_mean, st.virt_cand_max
         );
         if recording {
             continue;
-        }
-        assert!(st.n_pair_groups > 4, "{label}: too few domain groups");
-        if kappa.is_some() {
-            assert!(st.n_w_reused > 0, "{label}: reuse arm inert");
         }
         assert_eq!(kept, n_rec, "{label}: retained count changed");
         let bar = recorded_bar();

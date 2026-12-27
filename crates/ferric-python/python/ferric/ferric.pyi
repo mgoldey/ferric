@@ -7283,7 +7283,8 @@ def run_rimp2(
     `local="amplitude-threshold"` with `eps` (required, no default) runs the
     amplitude-threshold local MP2 (closed-shell; eps=0 reproduces the exact
     RI-MP2); `integral_direct=True` its integral-direct variant with the
-    locality maps aux_radius/virt_radius (Bohr), ao_tail, schwarz_skip,
+    locality maps aux_radius (Bohr; the fitting functions of each occupied fade
+    out from there to 1.3 times it), virt_radius (Bohr), ao_tail, schwarz_skip,
     eri3_pass ("aux-major" default, or "batches"), batch_merge (only with
     eri3_pass="batches", default 4 there; larger than 1 with aux-major is a
     ValueError), gate_cal and virt_schwarz_kappa (which needs

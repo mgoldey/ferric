@@ -76,13 +76,11 @@
 //! rank, size, rayon threads, `e_corr` (12 decimals; `e_corr_bits` at 17 significant digits), `lmp2_wall_s` (the whole
 //! LMP2 call), the `DirectStats` stage timers (`t_maps_s`, `t_eri3_s` with its
 //! thread-second parts, `t_metric_s`, `t_pairs_s` with its thread-second
-//! parts `pair_fit_thread_s` = [gather V_DD, Cholesky, whiten, pair products]
-//! and the group balance `group_work_max_s`/`group_work_mean_s`, `t_loc_s`), the
+//! parts `pair_fit_s` = [local fits, occupied gate, pairs], `t_loc_s`), the
 //! `StageTimings` (`t_spaces_s`, `t_loc_s`, `t_assembly_s`, `t_solve_s`),
 //! the stage-3 slab count, largest slab and slab cap (`n_eri3_slabs`,
 //! `eri3_slab_bytes_max`, `stage3_scratch_bytes`),
-//! `n_pair_groups`, the stage-5 group schedule (`group_concurrency`,
-//! `group_in_flight_peak`, `n_group_waves`), the resolved memory budget
+//! `n_pairs_here`, `n_pair_waves`, the resolved memory budget
 //! (`memory_budget_bytes`) and `strip_bytes_total` on this rank, CG iterations, and
 //! peak RSS in bytes (`VmHWM`, reset just before the call). Rank 0 also prints
 //! a summary: slowest rank's wall, per-stage sums over ranks, and the
@@ -361,9 +359,9 @@ fn run(ctx: &ParallelContext, args: &Args) -> bool {
             "t_eri3_scatter_thread_s": st.t_eri3_scatter_thread_s,
             "t_metric_s": st.t_metric_s,
             "t_pairs_s": st.t_pairs_s,
-            "pair_fit_thread_s": st.pair_fit_thread_s,
-            "group_work_max_s": st.group_work_max_s,
-            "group_work_mean_s": st.group_work_mean_s,
+            "pair_fit_s": st.pair_fit_s,
+            "fit_bytes": st.fit_bytes,
+            "fits_kept": st.fits_kept,
             "t_loc_s": st.t_loc_s,
             "eri3_pass": format!("{:?}", maps.eri3_pass),
             "batch_merge": maps.batch_merge,
@@ -385,7 +383,6 @@ fn run(ctx: &ParallelContext, args: &Args) -> bool {
             "pair_skip": st.pair_skip.as_config_str(),
             "n_pair_skip_bounded": st.n_pair_skip_bounded,
             "n_pairs_proved_empty": st.n_pairs_proved_empty,
-            "n_pair_groups_skipped": st.n_pair_groups_skipped,
             "n_pairs_empty": st.n_pairs_empty,
             "t_pair_skip_s": st.t_pair_skip_s,
             "pair_skip_audit_n": st.pair_skip_audit_n,
@@ -399,10 +396,8 @@ fn run(ctx: &ParallelContext, args: &Args) -> bool {
             "t_assembly_s": tm.t_assembly_s,
             "t_solve_s": tm.t_solve_s,
         },
-        "n_pair_groups": st.n_pair_groups,
-        "group_concurrency": st.group_concurrency,
-        "group_in_flight_peak": st.group_in_flight_peak,
-        "n_group_waves": st.n_group_waves,
+        "n_pairs_here": st.n_pairs_here,
+        "n_pair_waves": st.n_pair_waves,
         "memory_budget_bytes": budget,
         "strip_bytes_total": st.strip_bytes_total,
         "n_strips_built": st.n_strips_built,

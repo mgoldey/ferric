@@ -1443,12 +1443,6 @@ fn gate_denominators(fo: &[f64], fv: &[f64]) -> Option<Vec<f64>> {
         .collect()
 }
 
-/// The least denominator of any element, or `None` when it is not positive.
-pub(crate) fn least_gate_denominator(fo: &[f64], fv: &[f64]) -> Option<f64> {
-    let d = gate_denominators(fo, fv)?;
-    Some(d.into_iter().fold(f64::INFINITY, f64::min))
-}
-
 /// Per-occupied weights of the Fock-aware Schwarz bound on the dressed gate
 /// (book ch. 13, §amplitude-lmp2-fock-screen-candidates). With `q` the
 /// (no × nv, row-major) Schwarz factors, `|g_ab| ≤ q_ia q_jb`, and

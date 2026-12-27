@@ -51,21 +51,31 @@ pub trait TileSource: Sync {
     /// `block` virtuals, with its result.
     fn row_bytes(&self, partners: usize, block: usize) -> usize;
 
-    /// The same integrals of the `occupieds` on the `virtuals` (ascending), from
-    /// copies in memory of what [`TileSource::row`] reads for them; `None` where that
-    /// is in memory already.
+    /// The same integrals of the occupieds `k` with the partners `j` on the `virtuals`,
+    /// from `copies` of what [`TileSource::row`] reads for them; `None` where there are
+    /// none.
     fn gathered(
         &self,
-        _occupieds: &[usize],
+        _kj: (&[usize], &[usize]),
         _virtuals: &[usize],
+        _copies: Copies,
     ) -> Result<Option<Box<dyn TileSource + '_>>, FerricError> {
         Ok(None)
     }
 
     /// Bytes of [`TileSource::gathered`] of `occupieds` occupieds on `n` virtuals.
-    fn gathered_bytes(&self, _occupieds: usize, _n: usize) -> usize {
+    fn gathered_bytes(&self, _occupieds: usize, _n: usize, _copies: Copies) -> usize {
         0
     }
+}
+
+/// What is copied to memory for the columns of some virtuals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Copies {
+    /// Everything: the products of a tile read it many times, and then whole rows.
+    All,
+    /// What is on scratch disk or is made again.
+    OffMemory,
 }
 
 /// The integrals `scale · B_iᵀ B_j` of a whitened factor `(rows, no·nv)`.
@@ -112,7 +122,7 @@ impl TileSource for FactorTiles<'_> {
 const OCCUPIED_ROWS: usize = 8;
 
 /// The largest width of a block of virtuals.
-const LARGEST_BLOCK: usize = 64;
+pub(crate) const LARGEST_BLOCK: usize = 64;
 
 /// What a tile may take where the budget has room for it twice.
 const TILE_BYTES: usize = 256 << 20;
@@ -220,7 +230,8 @@ impl<'a> Tiles<'a> {
         (
             soft_charge(
                 "local MP2 tile of the occupied gate",
-                tile_bytes(self.no, block) + self.source.gathered_bytes(self.no, 2 * block),
+                tile_bytes(self.no, block)
+                    + self.source.gathered_bytes(self.no, 2 * block, Copies::All),
             ),
             noted(
                 "local MP2 integral products of a tile",
@@ -244,7 +255,7 @@ impl<'a> Tiles<'a> {
         let (na, nb) = (a.len(), b.len());
         let every: Vec<usize> = (0..self.no).collect();
         let both = if x == y { a.to_vec() } else { [a, b].concat() };
-        let near = self.source.gathered(&every, &both)?;
+        let near = self.source.gathered((&every, &every), &both, Copies::All)?;
         let source = near.as_deref().unwrap_or(self.source);
         let mut out = Array2::<f64>::zeros((self.no * na, self.no * nb));
         let rows: Vec<_> = out.axis_chunks_iter_mut(Axis(0), na).enumerate().collect();
@@ -292,8 +303,23 @@ impl<'a> Tiles<'a> {
         self.kept.iter().map(|t| 8 * t.len()).sum()
     }
 
+    /// The virtuals of every block with any of `on`, which [`Tiles::square`] reads for
+    /// them: whole blocks, so that its products are those of the kept tiles.
+    pub(crate) fn whole_blocks(&self, on: &[usize]) -> Vec<usize> {
+        let mut read = vec![false; self.nv];
+        on.iter().for_each(|&a| read[a] = true);
+        let whole = |b: &&Vec<usize>| b.iter().any(|&a| read[a]);
+        self.blocks
+            .iter()
+            .filter(whole)
+            .flatten()
+            .copied()
+            .collect()
+    }
+
     /// `J_kj` on the virtuals `on` (ascending) for the `partners` `j`, one of
-    /// [`Tiles::runs`] of `k`, side by side: `(|on|, |partners|·|on|)`. `J_kk` is
+    /// [`Tiles::runs`] of `k` or, where the source makes the integrals of a partner
+    /// whatever others there are, a part of one, side by side: `(|on|, |partners|·|on|)`. `J_kk` is
     /// symmetric to the bit.
     pub fn square(
         &self,
@@ -306,13 +332,12 @@ impl<'a> Tiles<'a> {
         on.iter().enumerate().for_each(|(r, &a)| at[a] = r);
         let read = |block: &[usize]| block.iter().any(|&a| at[a] != usize::MAX);
         let on_block: Vec<bool> = self.blocks.iter().map(|b| read(b)).collect();
-        let mut occupieds: Vec<usize> = std::iter::once(k).chain(partners.clone()).collect();
-        occupieds.dedup();
-        // whole blocks: their products are those of the kept tiles
-        let whole = self.blocks.iter().zip(&on_block).filter(|(_, &read)| read);
-        let virtuals: Vec<usize> = whole.flat_map(|(b, _)| b.iter().copied()).collect();
+        let later: Vec<usize> = partners.clone().collect();
+        let virtuals = self.whole_blocks(on);
         let near = match self.kept.len() < self.n_tiles() {
-            true => self.source.gathered(&occupieds, &virtuals)?,
+            true => self
+                .source
+                .gathered((&[k], &later), &virtuals, Copies::OffMemory)?,
             false => None,
         };
         let source = near.as_deref().unwrap_or(self.source);

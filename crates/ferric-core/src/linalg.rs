@@ -642,6 +642,11 @@ pub struct CholeskyFactor {
 impl CholeskyFactor {
     /// Factor `v`. A matrix that is not positive definite is an error.
     pub fn new(v: &Array2<f64>) -> Result<Self, FerricError> {
+        Self::of(v.as_standard_layout().into_owned())
+    }
+
+    /// [`CholeskyFactor::new`] in the memory of `v`.
+    pub fn of(v: Array2<f64>) -> Result<Self, FerricError> {
         let (n, ncols) = v.dim();
         if n != ncols {
             return Err(FerricError::Lapack(format!(
@@ -649,7 +654,14 @@ impl CholeskyFactor {
             )));
         }
         // Symmetric: the row-major buffer is the column-major one.
-        let mut buf: Vec<f64> = v.as_standard_layout().iter().copied().collect();
+        let v = match v.is_standard_layout() {
+            true => v,
+            false => v.as_standard_layout().into_owned(),
+        };
+        let (mut buf, offset) = v.into_raw_vec_and_offset();
+        if offset.is_some_and(|o| o > 0) || buf.len() != n * n {
+            buf = buf[offset.unwrap_or(0)..][..n * n].to_vec();
+        }
         if n > 0 {
             let n_i = n as c_int;
             let uplo: c_char = b'U' as c_char;

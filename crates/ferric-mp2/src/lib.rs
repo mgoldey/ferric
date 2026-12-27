@@ -16,6 +16,7 @@
 /// Result certificates of the MP2-family methods.
 pub mod certificate;
 /// The amplitude threshold as a smooth cutoff.
+mod column_file;
 pub mod cutoff;
 /// DLPNO-MP2 pair screening on localized occupieds (Fock-coupled amplitude solve).
 pub mod dlpno_localized;

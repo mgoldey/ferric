@@ -87,8 +87,8 @@ use ferric_scf::result::ScfResult;
 use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
 use crate::near_levels::NearLevels;
 use crate::occupied_weights::{
-    kept_within, tile_cap, virtual_blocks, FactorTiles, GateInput, OccupiedWeights, TileSource,
-    Tiles,
+    kept_within, tile_cap, virtual_blocks, Copies, FactorTiles, GateInput, OccupiedWeights,
+    TileSource, Tiles,
 };
 use crate::pair_product::{PairPlan, PairProduct, Parity};
 use crate::ragged::{
@@ -3510,7 +3510,7 @@ fn gate_tiles<'a>(
     let blocks = virtual_blocks(
         near,
         (no, nv),
-        |w| source.row_bytes(run, w) + source.gathered_bytes(no, 2 * w),
+        |w| source.row_bytes(run, w) + source.gathered_bytes(no, 2 * w, Copies::All),
         cap,
     );
     Tiles::new(source, blocks, no, run)

@@ -72,8 +72,8 @@ struct Case {
     ctx: ParallelContext,
     e_serial: f64,
     e_striped: f64,
-    groups_serial: usize,
-    groups_striped: usize,
+    pairs_serial: usize,
+    pairs_striped: usize,
     strips_serial: usize,
     strips_striped: usize,
     /// Strips built and (P|mn) shell triples evaluated by each run.
@@ -168,8 +168,8 @@ fn run_alkane(n: usize) -> Case {
         ctx,
         e_serial: serial.e_corr,
         e_striped: striped.e_corr,
-        groups_serial: st_serial.n_pair_groups,
-        groups_striped: st_striped.n_pair_groups,
+        pairs_serial: st_serial.n_pairs_here,
+        pairs_striped: st_striped.n_pairs_here,
         strips_serial: st_serial.strip_bytes_total,
         strips_striped: st_striped.strip_bytes_total,
         built_serial: st_serial.n_strips_built,
@@ -196,7 +196,7 @@ fn run_alkane(n: usize) -> Case {
         );
     }
     eprintln!(
-        "[alkane_{n}] rank {}/{}: e_corr serial {:.15} striped {:.15} diff {:.3e} | groups \
+        "[alkane_{n}] rank {}/{}: e_corr serial {:.15} striped {:.15} diff {:.3e} | pairs \
          {}/{} | strips {:.1}/{:.1} MiB | peak RSS {:.0}/{:.0} MiB, rise above start \
          {:.0}/{:.0} MiB (striped/serial)",
         ctx.rank,
@@ -204,8 +204,8 @@ fn run_alkane(n: usize) -> Case {
         case.e_serial,
         case.e_striped,
         (case.e_striped - case.e_serial).abs(),
-        case.groups_striped,
-        case.groups_serial,
+        case.pairs_striped,
+        case.pairs_serial,
         mb(case.strips_striped),
         mb(case.strips_serial),
         mb(case.hwm_striped),
@@ -217,7 +217,7 @@ fn run_alkane(n: usize) -> Case {
 }
 
 /// The checks every case must pass: striped == serial to rounding on every
-/// rank, the ranks agree, and their groups together are the serial groups.
+/// rank, the ranks agree, and their pairs together are the serial pairs.
 fn check(case: &Case) {
     let Case { ctx, .. } = *case;
     assert!(
@@ -234,14 +234,14 @@ fn check(case: &Case) {
         ctx.rank
     );
     if ctx.size > 1 {
-        // The stripe was on: this rank fitted a strict share of the groups
+        // The stripe was on: this rank fitted a strict share of the pairs
         // and built no more strip than the serial run.
         assert!(
-            case.groups_striped < case.groups_serial,
-            "rank {}: fitted {} of {} groups, so nothing was striped",
+            case.pairs_striped < case.pairs_serial,
+            "rank {}: has {} of {} pairs, so nothing was striped",
             ctx.rank,
-            case.groups_striped,
-            case.groups_serial
+            case.pairs_striped,
+            case.pairs_serial
         );
         assert!(
             case.strips_striped <= case.strips_serial,
@@ -251,7 +251,7 @@ fn check(case: &Case) {
             case.strips_serial
         );
     } else {
-        assert_eq!(case.groups_striped, case.groups_serial);
+        assert_eq!(case.pairs_striped, case.pairs_serial);
         assert_eq!(case.strips_striped, case.strips_serial);
         assert_eq!(case.e_striped.to_bits(), case.e_serial.to_bits());
     }
@@ -264,9 +264,9 @@ fn check(case: &Case) {
         "ranks disagree on the striped energy by {:.3e} Ha",
         hi - lo
     );
-    // Every rank's groups together are the serial groups.
+    // Every rank's pairs together are the serial pairs.
     let mut totals = [
-        case.groups_striped as f64,
+        case.pairs_striped as f64,
         case.built_striped as f64,
         case.triples_striped as f64,
     ];
@@ -284,10 +284,10 @@ fn check(case: &Case) {
         );
     }
     if ctx.world().is_some() {
-        assert_eq!(totals[0] as usize, case.groups_serial);
+        assert_eq!(totals[0] as usize, case.pairs_serial);
         // Strip ownership: every aux-shell task of the serial build has ONE
         // owner, so the shell triples summed over the ranks are the serial
-        // count exactly; each rank holds only the strips its own groups read
+        // count exactly; each rank holds only the strips its own pairs read
         // (never more than the serial run), and together they hold every one.
         assert!(case.built_striped <= case.built_serial);
         if ctx.size > 1 {
@@ -300,8 +300,7 @@ fn check(case: &Case) {
     }
 }
 
-/// Octane: long enough that the pair domains differ, so there are several
-/// domain groups to stripe.
+/// Octane: long enough that the aux domains differ.
 #[test]
 fn mpi_lmp2_direct_striped_matches_serial_octane() {
     let _serial = one_at_a_time();

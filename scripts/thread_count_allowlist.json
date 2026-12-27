@@ -57,14 +57,9 @@
       "reason": "soft charge and a note; the width uses NOMINAL_TASK_WORKERS"
     },
     "crates/ferric-mp2/src/lmp2_direct.rs": {
-      "count": 6,
+      "count": 5,
       "class": "ABC",
-      "reason": "tasks in flight; a charge that only turns the pair-skip proof off; the disk-tier strip charge, which binds only at eps = 0 and needs a bounded strip reader through stage 5 to shrink"
-    },
-    "crates/ferric-mp2/src/lmp2_direct/factor_reuse.rs": {
-      "count": 1,
-      "class": "A",
-      "reason": "tasks in flight; each output has one independent GEMM"
+      "reason": "tasks in flight; the disk-tier strip charge, which binds only at eps = 0 and needs a bounded strip reader through stage 5 to shrink"
     },
     "crates/ferric-mp2/src/mpi_rimp2.rs": {
       "count": 3,

@@ -71,11 +71,9 @@ MAP_KEYS = [
     "virt_schwarz_kappa",
 ]
 PAIR_FIT_KEYS = [
-    "n_pair_groups",
-    "n_distinct_occ_per_group",
-    "n_trsm",
-    "n_w_reused",
-    "n_groups_by_pair",
+    "n_fit_solves",
+    "fit_bytes",
+    "fits_kept",
     "n_strip_passes",
     "strips_on_disk",
 ]
@@ -136,8 +134,9 @@ def test_certificate_fields_round_trip_direct(water):
     # unset maps take the CLI [local] defaults (shared parser)
     assert loc["maps"]["virt_radius"] == 20.0 and loc["maps"]["ao_tail"] == 1e-4
     assert sorted(loc["pair_fit"]) == sorted(PAIR_FIT_KEYS)
-    assert loc["pair_fit"]["n_pair_groups"] > 0 and loc["pair_fit"]["n_trsm"] > 0
-    assert loc["pair_fit"]["n_w_reused"] == 0  # no kappa screen, nothing to reuse
+    # one solve per occupied orbital without the kappa screen, and room for the fits
+    assert loc["pair_fit"]["n_fit_solves"] == 4 and loc["pair_fit"]["fits_kept"] is True
+    assert loc["pair_fit"]["fit_bytes"] > 0
     assert "not validated" in loc["validation_grade"]
     assert "99.9304% at 1e-4" in loc["eps_trust"]
     assert "slope ~1.9" in loc["eps_trust"] and "96.45% at 1e-3" in loc["eps_trust"]
