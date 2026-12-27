@@ -1703,7 +1703,7 @@ error.
 | `eps` | the threshold; no default in the CLI or Python, where it is required (the Rust `AmplitudeLmp2Config::default()` sets $10^{-4}$) | this section |
 | `frozen_core` | removes the lowest occupied orbitals from $i,j$ through `active_occ` | section @sec:closed-shell-ri-mp2 |
 | `pair_gate_cal` | enables the gate (@eq:amplitude-lmp2-4); off by default | this section |
-| `fit_radius_bohr` | one robust local fit per occupied in place of the global-metric fit, whole within the radius and faded out to 1.3 times it | section @sec:lmp2-robust-local-fit |
+| `fit_radius_bohr` | per-pair domain-local RI fit in place of the global-metric fit | section @sec:integral-direct |
 | `aux_tail_frac` | per-pair auxiliary truncation, rigorously bounded per element by $f\varepsilon$; inactive at $\varepsilon = 0$ | `ferric-mp2/src/lmp2_amplitude.rs::AmplitudeLmp2Config` |
 | `lambda_boys` | λ of the λ-Boys occupied localization, default 10; 0 is plain Boys. Changes the orbitals, so $J$ and the kept set; the error stays one-sided because $E^*$ is rotation invariant; inert at $\varepsilon = 0$ | section @sec:amplitude-lmp2-lambda-boys |
 | `fock_screen` | also keeps elements whose one-step Fock-propagated integral clears $\kappa\varepsilon$ (section @sec:amplitude-lmp2-fock-screen); inert at $\varepsilon = 0$. On by default (κ = 1) in the CLI and Python, in core and integral-direct; `[local] fock_screen = false` turns it off; off in the Rust `AmplitudeLmp2Config::default` | `ferric-mp2/src/ragged.rs::pair_blocks_screened` |

@@ -158,8 +158,8 @@ pub const DIRECT_DEFAULT_SLAB_BUDGET_BYTES: usize = 64usize << 20;
 pub struct DirectConfig {
     /// Aux fit-domain radius (Bohr): each occupied is fitted in the aux functions
     /// within this radius of its Boys centroid, and with a growing penalty in those up
-    /// to [`crate::robust_fit::FitWindow::around`] it, the same rule as
-    /// `AmplitudeLmp2Config::fit_radius_bohr`. Huge (≥1e5) = global fit.
+    /// to [`crate::robust_fit::FitWindow::around`] it. Huge (≥1e5) = global fit. The
+    /// ladder of [`assemble_pp_fitted_direct`] cuts sharply at this radius.
     pub aux_radius_bohr: f64,
     /// Virtual domain radius (Bohr) on dipole centroids: pair (i,j)'s
     /// candidate virtuals are those within this radius of either occupied
@@ -3753,6 +3753,10 @@ fn avv_for_group(
 /// already-assembled ragged system (pattern-derived Da/Db), grouped by
 /// pair aux domain exactly like stage 5 of
 /// [`assemble_ragged_direct_local`]. See [`PpFitted`] for the license.
+///
+/// The domain of a pair is cut sharply at the radius, so the LinLCCD energy has a step
+/// where an atom crosses it: 2.7e-8 Ha for a carbon of n-hexane (6-31G, ε = 1e-3, at 9.5
+/// Bohr).
 pub fn assemble_pp_fitted_direct(
     mol: &Molecule,
     obs: &PreparedBasis,

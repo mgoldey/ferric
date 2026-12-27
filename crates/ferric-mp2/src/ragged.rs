@@ -1443,6 +1443,33 @@ fn gate_denominators(fo: &[f64], fv: &[f64]) -> Option<Vec<f64>> {
         .collect()
 }
 
+/// The factors of the bound on the occupied gate,
+///
+/// `|o_ab| ≤ u_ia q_jb + q_ia u_jb`,  `u_ia = ‖Σ_{k ≠ i} F_ik B_ka‖ / D_a`,
+///
+/// from the norms `q_dressed` (`no × nv`, row-major) of the dressed factor
+/// columns: Cauchy-Schwarz on both products, and `Δ_ab ≥ D_a, D_b`. `None` when
+/// some `D_a ≤ 0` (no bound: the caller keeps every virtual).
+pub fn occupied_bound_weights(q_dressed: &[f64], fo: &[f64], fv: &[f64]) -> Option<Vec<f64>> {
+    let d = gate_denominators(fo, fv)?;
+    let over = |row: &[f64]| row.iter().zip(&d).map(|(q, d)| q / d).collect::<Vec<_>>();
+    Some(q_dressed.chunks(fv.len().max(1)).flat_map(over).collect())
+}
+
+/// Whether virtual `a` can index an element of pair `(i, j)`, in either order,
+/// that the occupied gate keeps at `eps`: [`fock_bound_keeps`] for the bound of
+/// [`occupied_bound_weights`]. `q` and `u` are `(values, largest per occupied)`.
+pub fn occupied_bound_keeps(
+    (q, qmax): (&[f64], &[f64]),
+    (u, umax): (&[f64], &[f64]),
+    nv: usize,
+    (i, j, a): (usize, usize, usize),
+    (eps, kappa): (f64, f64),
+) -> bool {
+    let most = |i: usize, j: usize| u[i * nv + a] * qmax[j] + q[i * nv + a] * umax[j];
+    most(i, j).max(most(j, i)) / kappa >= eps
+}
+
 /// Per-occupied weights of the Fock-aware Schwarz bound on the dressed gate
 /// (book ch. 13, §amplitude-lmp2-fock-screen-candidates). With `q` the
 /// (no × nv, row-major) Schwarz factors, `|g_ab| ≤ q_ia q_jb`, and

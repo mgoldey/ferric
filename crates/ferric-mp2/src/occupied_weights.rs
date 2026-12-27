@@ -264,13 +264,6 @@ impl<'a> Tiles<'a> {
         )
     }
 
-    /// Charge the squares that `tasks` tasks hold at once, each with one product.
-    pub(crate) fn charge_squares(&self, tasks: usize) -> Reservation {
-        let square = 8 * self.nv * self.nv * self.run;
-        let one = square + 2 * self.source.row_bytes(self.run, self.block());
-        WorkerWidth::beside(one, 0, usize::MAX).charge_soft("local MP2 pair squares", tasks)
-    }
-
     /// Tile `(x, y)`: `[(k·|A| + a, j·|B| + b)] = J_kj[A[a], B[b]]`, one task per
     /// occupied. `J_kj` with `j < k` is the transpose of `J_jk`.
     fn make(&self, (x, y): (usize, usize)) -> Result<Array2<f64>, FerricError> {

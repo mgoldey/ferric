@@ -96,11 +96,12 @@ the Fock screen and uses its $\kappa$. A sharp mask ($\rho = 1$) does not use it
 
 $o^{ij}_{ab} = o^{ji}_{ba}$, and $m$ does not change when $x$ and $y$ swap, so the
 weight and the level shift are the same for $(ij,ab)$ and $(ji,ba)$. The solver
-that stores one half of the pairs relies on that. The bound
-$|o_{ab}| \le u_{ia}q_{jb} + q_{ia}u_{jb}$ holds, with $q$ the
-norms of the columns of $B$ and $u$ those of $U$ over the least denominator.
+that stores one half of the pairs relies on that. In core,
+before any integral is formed, $|o_{ab}| \le u_{ia}q_{jb} + q_{ia}u_{jb}$ finds the
+candidates, with $q$ the norms of the columns of $B$ and $u$ those of $U$ over the
+least denominator.
 
-The first form of $n$ mixes no virtuals. The in-core path therefore forms it for
+The first form of $n$ mixes no virtuals. The integral-direct path therefore forms it for
 all pairs at once on a block of virtuals by a block of virtuals, and has the
 weights, and with them the candidates of this gate, before the pairs are built. It
 keeps the integrals of as many of these tiles as the memory budget holds and makes
@@ -489,6 +490,9 @@ For n-butane and n-octane in cc-pVDZ see the recovery table of section
 
 - **The optional pair gate** (@eq:amplitude-lmp2-4) and the optional local fits.
   They are off unless named.
+- **The full virtual ladder of integral-direct LinLCCD** (Rust only), whose fit is
+  still cut sharply at `aux_radius`. In n-hexane (6-31G, $\varepsilon = 10^{-3}$) the
+  energy steps by $2.7\times10^{-8}$ Ha where a carbon crosses 9.5 Bohr.
 - **The hard virtuals where they are picked by rank**: after the SCF dropped
   linearly dependent functions, and in the periodic code (section
   @sec:amplitude-lmp2-hard-virtuals).

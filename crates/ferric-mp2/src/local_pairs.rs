@@ -487,7 +487,7 @@ impl PairSystem {
                 .par_iter()
                 .map(|blk| {
                     let cands: Vec<&[usize]> = blk.iter().map(dom).collect();
-                    with_pair_grams(b, blk, &cands, nv, 1.0, |k, cand, gram| {
+                    with_pair_grams(b, blk, &cands, nv, 1.0, None, |k, cand, gram, _| {
                         let p = self.index[&k];
                         let mut g = gram.on_candidates(cand, 1.0);
                         self.at(p).project(&mut g);
