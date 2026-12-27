@@ -106,7 +106,7 @@ check_stability = false                # diagnostic orbital-Hessian check of the
 auxbasis = "cc-pvdz-ri"   # RI auxiliary basis of the correlation
 frozen_core = 0           # frozen occupied orbitals: integer, "auto", true (= auto), false (= 0)
 rings = "needed"          # needed | all
-formulation = "delta-lr"  # delta-lr | coupled-rings
+formulation = "lr-rings"  # lr-rings | mixed-rings
 attenuator = "terf"       # erf | terf [minimal input]
 r0 = 1.6827835307256003   # terf seam radius, Angstrom
 # omega: erf/erfc range-separation omega, Angstrom^-1; not read here: the terf and terfc operators take r0
@@ -123,7 +123,7 @@ r0 = 1.6827835307256003   # terf seam radius, Angstrom
 # terf_omega = 0.4  # terf sharpness, Angstrom^-1; unset: linked, omega = 1/(r0 sqrt 2)
 # r0_sweep = [1.5, 1.8]  # several terf r0 values on one SCF; unset: one value, r0; exclusive with it
 # omega_scan: several omega values on one SCF; not read here: rs-mp2-rpa only, instead of omega
-# formulations = ["delta-lr", "coupled-rings"]  # several formulations in one job; unset: one value, formulation; exclusive with it
+# formulations = ["lr-rings", "mixed-rings"]  # several formulations in one job; unset: one value, formulation; exclusive with it
 # r0_bonded: bonded terfc r0, Angstrom; not read here: scs-mp2-2terfc only
 # r0_nonbonded: non-bonded terfc r0, Angstrom; not read here: scs-mp2-2terfc only
 # mp2v_r0: MP2-V r0, Angstrom (also the VV10 damping r0); not read here: mp2-v only

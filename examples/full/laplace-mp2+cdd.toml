@@ -113,14 +113,14 @@ cdd_pair_thresh = 0.0     # omega-RI-CDD exchange pair prescreen
 # linlccd_variant: hh | drivers-only | full; not read here: linlccd only
 # linlccd_integrals: ri | exact; not read here: linlccd only
 # rings: needed | all; not read here: rs-mp2-rpa only
-# lr_aux_threshold: smaller fitting set of the long-range numbers; not read here: rs-mp2-rpa with formulation = "delta-lr" only
+# lr_aux_threshold: smaller fitting set of the long-range numbers; not read here: rs-mp2-rpa with formulation = "lr-rings" only
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: exact rimp2 energies only
 # reference: uhf | rohf; not read here: open-shell rimp2 energies only
 # c_os: opposite-spin scale; not read here: scs-mp2, scs-mp2-2terfc and laplace-sos-mp2 only
 # c_ss: same-spin scale; not read here: scs-mp2 and scs-mp2-2terfc only
 # sos_formulation: mo | ao | ao-sparse | local; not read here: laplace-sos-mp2 only
 # domain_cutoff_bohr: ao-sparse/local radius, Bohr; not read here: only with sos_formulation = "ao-sparse" or "local"
-# formulation: delta-lr | coupled-rings; not read here: rs-mp2-rpa only
+# formulation: lr-rings | mixed-rings; not read here: rs-mp2-rpa only
 # attenuator: erf | terf; not read here: rs-mp2-rpa only
 # r0: terf seam radius, Angstrom; not read here: rs-mp2-rpa with attenuator = "terf" only
 # terf_omega: terf sharpness, Angstrom^-1; not read here: rs-mp2-rpa with attenuator = "terf" only
