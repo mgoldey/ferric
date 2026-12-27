@@ -10,6 +10,10 @@
 //! 2.5e-7 (dRPA) and 1.4e-14 Ha (LMP2). Of that, LMP2 moved by one unit in the
 //! last place when its solve began to compute one half of the product and add the
 //! mirror. The earlier values had already been up to 63 units off on this machine.
+//! They were recorded once more on that day because a pair of orbitals has one
+//! stored block, so the sums run in another order: by 9 and 91 units in the last
+//! place (LinLCCD global and direct), 1 (dRPA global), 0 (dRPA direct) and 9
+//! (LMP2), at most 1.3e-15 Ha.
 //!
 //! Ignored by default: the recorded bits are those of ONE machine and BLAS
 //! build (this box, OpenBLAS, single-threaded); another CPU or OpenBLAS
@@ -32,11 +36,11 @@ use ferric_scf::screening::SchwarzBounds;
 
 /// (name, recorded `f64::to_bits` of e_corr) on 2026-12-26.
 const RECORDED: &[(&str, u64)] = &[
-    ("linlccd_full_global", 0xbfb7a654dc7ad07a),
-    ("linlccd_full_direct", 0xbfb7a654dc7ad1f5),
-    ("drpa_global", 0xbfc1b881c8d51f67),
+    ("linlccd_full_global", 0xbfb7a654dc7ad083),
+    ("linlccd_full_direct", 0xbfb7a654dc7ad250),
+    ("drpa_global", 0xbfc1b881c8d51f68),
     ("drpa_direct", 0xbfc1b881c8d51f6d),
-    ("lmp2_global", 0xbfc07edf9fc534f3),
+    ("lmp2_global", 0xbfc07edf9fc534fc),
 ];
 
 #[test]
