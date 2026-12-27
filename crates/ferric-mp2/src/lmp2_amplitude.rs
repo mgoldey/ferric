@@ -3079,6 +3079,9 @@ fn scaled_tdot(a: ArrayView2<'_, f64>, b: ArrayView2<'_, f64>, scale: f64) -> Ar
     g
 }
 
+/// The site of a [`DressedFactor`] that is not held, in the record of choices.
+pub(crate) const DRESSED_FACTOR_SITE: &str = "occupied-gate-factor";
+
 /// The factor columns dressed with the occupied Fock couplings,
 ///
 /// `U_i = Σ_{k ≠ i} F_ik B_k`,
@@ -3119,12 +3122,17 @@ impl<'a> DressedFactor<'a> {
                     .for_each(|(i, u_i)| out.form(i, u_i));
                 out.held = Some((u, charge));
             }
-            Err(_) => eprintln!(
-                "local MP2: the memory left does not hold the second three-index factor of the \
-                 occupied gate ({:.3} GB); its columns are formed for each pair that reads them \
-                 (same bits, more time)",
-                8.0 * b.len() as f64 / 1e9
-            ),
+            Err(_) => {
+                let what = format!(
+                    "the memory left does not hold the second three-index factor of the occupied \
+                     gate ({:.3} GB); its columns are formed for each pair that reads them (same \
+                     bits, more time)",
+                    8.0 * b.len() as f64 / 1e9
+                );
+                eprintln!("local MP2: {what}");
+                let budget = ferric_core::memory::resolve_numeric_budget(None);
+                ferric_core::memory::choices::record(DRESSED_FACTOR_SITE, what, budget);
+            }
         }
         out
     }
@@ -4331,6 +4339,26 @@ mod tests {
                 let off = (&x - &want).iter().fold(0.0f64, |m, d| m.max(d.abs()));
                 assert!(off < 1e-12, "{ij:?}: {off:.1e}");
             }
+        }
+    }
+
+    /// A dressed factor that memory does not hold is in the record of the run; one
+    /// that is held is not.
+    #[test]
+    fn a_dressed_factor_that_is_not_held_is_recorded() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::{choices::snapshot, pool};
+        let b = Array2::<f64>::ones((50, 12));
+        let f_oo = Array2::<f64>::ones((3, 3));
+        for (bytes, held) in [(1 << 20, true), (8 * b.len() - 1, false)] {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(bytes));
+            let of = DressedFactor::new(b.view(), &f_oo);
+            let said = snapshot().iter().any(|c| c.site == DRESSED_FACTOR_SITE);
+            assert_eq!((of.held.is_some(), said), (held, !held));
+            drop(of);
+            pool::clear_global();
         }
     }
 
