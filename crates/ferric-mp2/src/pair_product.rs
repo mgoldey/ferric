@@ -694,17 +694,9 @@ mod tests {
         let solve = |rg: &Ragged, f_oo: &Array2<f64>| {
             let rhs = rg.pairs.iter().map(|pb| -&pb.j_blk).collect();
             let place = Some(ferric_tensors::store::Tier::Memory);
-            crate::ragged::solve_ragged_rhs_stored(
-                rg,
-                f_oo,
-                rhs,
-                1e-8,
-                200,
-                usize::MAX,
-                place,
-                Parity::Even,
-            )
-            .map(|s| s.solve.converged)
+            let rhs = (rhs, Parity::Even);
+            crate::ragged::solve_ragged_rhs_stored(rg, f_oo, rhs, 1e-8, 200, usize::MAX, place)
+                .map(|s| s.solve.converged)
         };
         for (by, fine) in [(1e-13, true), (1e-6, false), (f64::NAN, false)] {
             let mut bent = f_oo.clone();
