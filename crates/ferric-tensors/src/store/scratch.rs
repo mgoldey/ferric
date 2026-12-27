@@ -142,6 +142,35 @@ pub fn with_free_bytes<R>(free: u64, run: impl FnOnce() -> R) -> R {
     assuming(Assumed::Free(free), run)
 }
 
+/// Bytes the scratch files of one [`with_room_for_writes`] can still take.
+pub(super) type WriteRoom = std::sync::Arc<std::sync::atomic::AtomicU64>;
+
+thread_local! {
+    static WRITE_ROOM: std::cell::RefCell<Option<WriteRoom>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `run` with scratch files, of those this thread creates, that together take
+/// `bytes` and then fail: how a test meets a disk that others fill after the
+/// free space was measured.
+pub fn with_room_for_writes<R>(bytes: u64, run: impl FnOnce() -> R) -> R {
+    struct Restore(Option<WriteRoom>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WRITE_ROOM.replace(self.0.take());
+        }
+    }
+    let room = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(bytes));
+    let _restore = Restore(WRITE_ROOM.replace(Some(room)));
+    run()
+}
+
+/// The room a file created on this thread is held to, inside
+/// [`with_room_for_writes`].
+pub(super) fn write_room() -> Option<WriteRoom> {
+    WRITE_ROOM.with_borrow(Clone::clone)
+}
+
 /// Whether this thread is inside [`with_ample_disk`].
 pub(super) fn asks_only() -> bool {
     ASSUMED.get() == Some(Assumed::Ample)

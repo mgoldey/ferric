@@ -257,6 +257,32 @@ impl VecHistory {
         Ok(slot)
     }
 
+    /// Move the history to memory after a [`push`](Self::push) that failed: the
+    /// same entries in the same slots, but for the one that push was replacing.
+    /// The vector can then be pushed again.
+    ///
+    /// # Errors
+    ///
+    /// An entry cannot be read back.
+    pub fn move_to_memory(&mut self) -> Result<(), FerricError> {
+        let in_memory = Residency {
+            tier: Tier::Memory,
+            panel_rows: 1,
+        };
+        let rows = self.cap * self.nchunk;
+        let mut store = PanelStore::new(rows, self.chunk, self.store.what(), &in_memory)?;
+        let mut buf = vec![0.0; self.chunk];
+        let kept = self.logical_order().into_iter();
+        for slot in kept.filter(|&s| s != self.next_slot) {
+            for row in slot * self.nchunk..(slot + 1) * self.nchunk {
+                self.store.read_finished_rows(row, &mut buf)?;
+                store.write_rows(row, &buf)?;
+            }
+        }
+        self.store = store;
+        Ok(())
+    }
+
     /// `f(n, piece)` on the pieces `(slot, k)` of `at`, in order. The pieces of
     /// the entry `held` names come from the vector beside it; on disk the others
     /// are read, the next one while `f` runs.

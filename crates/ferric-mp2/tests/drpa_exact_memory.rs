@@ -335,6 +335,38 @@ fn a_full_scratch_disk_puts_the_diis_history_over_the_budget_and_says_so() {
     check(&sys, ample, true);
 }
 
+/// A scratch disk that has room when the solve begins and none when it writes: the
+/// DIIS history moves to memory with the same bits, the result says so, and the
+/// record too where the budget is short.
+#[test]
+fn a_disk_that_fails_during_the_solve_leaves_the_diis_history_in_memory() {
+    use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
+    use ferric_tensors::store::scratch::with_room_for_writes;
+    let _g = pool_lock();
+    clear_global();
+    let sys = OnBasis::new(1e-3);
+    let ample = 64 * riccati_solve_bytes(&sys.rg, Some(8));
+    let least = riccati_least_bytes(&sys.rg, Some(8));
+    let free = sys.run().unwrap();
+    for (bytes, short) in [(ample, false), (least, true)] {
+        for room in [0, 100_000] {
+            install_global(MemoryPool::with_capacity_bytes(bytes));
+            let r = with_storage_policy(StoragePolicy::Disk, || {
+                with_room_for_writes(room, || sys.run())
+            });
+            let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
+            clear_global();
+            let r = r.unwrap();
+            assert_eq!(r.diis_tier, Some(Tier::Memory));
+            assert_eq!(r.e_corr.to_bits(), free.e_corr.to_bits());
+            assert_eq!(said.is_some(), short, "{said:?}");
+            if let Some(why) = said.and_then(|c| c.fitted) {
+                assert!(why.contains("the scratch disk failed"), "{why}");
+            }
+        }
+    }
+}
+
 /// The bytes of one amplitude set: a block for both orders of a pair.
 fn set_bytes(rg: &ferric_mp2::ragged::Ragged) -> usize {
     let blocks = rg.ordered_blocks(|pb| &pb.j_blk);

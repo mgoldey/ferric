@@ -5,7 +5,8 @@
 //! 3-index spill's, moved here so every file-backed tensor shares them:
 //!
 //! * Writes are positional; a failed one, on whichever thread, fails every later
-//!   call on the file. [`SlabFile::finish_writes`] writes back and drops the
+//!   call on the file (but the reads of a [`VecHistory`](super::VecHistory) that
+//!   moves to memory: rows written back before are intact). [`SlabFile::finish_writes`] writes back and drops the
 //!   written pages from the page cache, which is charged to the cgroup — an
 //!   unbounded spill cache OOM-kills a job whose heap is within budget.
 //! * Reads use a second `O_DIRECT` handle when the filesystem allows it (measured
@@ -61,6 +62,8 @@ struct Disk {
     /// What IO threads wrote since the last [`Disk::evict`]: the bytes, and the
     /// range they lie in.
     cached: Mutex<(u64, Range<u64>)>,
+    /// What a test allows to be written ([`scratch::with_room_for_writes`]).
+    room: Option<scratch::WriteRoom>,
 }
 
 impl Disk {
@@ -89,7 +92,10 @@ impl Disk {
     fn write_out(&self, off: u64, data: &[f64], behind: bool) -> Result<(), FerricError> {
         self.check_intact()?;
         let bytes: &[u8] = bytemuck::cast_slice(data);
-        self.keep_failure("write", os::write_all_at(&self.file, bytes, off))?;
+        let written = self
+            .take_room(bytes.len() as u64)
+            .and_then(|()| os::write_all_at(&self.file, bytes, off));
+        self.keep_failure("write", written)?;
         if behind && bytes.len() >= STREAM_MIN_BYTES {
             let len = bytes.len() as u64;
             self.keep_failure("write-back", os::start_write_back(&self.file, off, len))?;
@@ -98,6 +104,17 @@ impl Disk {
             }
         }
         Ok(())
+    }
+
+    fn take_room(&self, bytes: u64) -> std::io::Result<()> {
+        let (order, take) = (Ordering::Relaxed, |r: u64| r.checked_sub(bytes));
+        #[allow(deprecated)] // `try_update` is newer than the oldest toolchain
+        match &self.room {
+            Some(room) if room.fetch_update(order, order, take).is_err() => {
+                Err(std::io::ErrorKind::StorageFull.into())
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Count the written `block`; the range to drop once there is enough of it.
@@ -215,6 +232,7 @@ impl SlabFile {
                 what: what.to_string(),
                 failed: OnceLock::new(),
                 cached: Mutex::new((0, 0..0)),
+                room: scratch::write_room(),
             }),
             direct: None,
             rows,
@@ -531,6 +549,17 @@ impl SlabFile {
         Ok(())
     }
 
+    /// [`read_rows`](Self::read_rows) of rows an earlier
+    /// [`finish_writes`](Self::finish_writes) found on the disk, from a file whose
+    /// later writes may have failed: those lose only their own rows.
+    pub(super) fn read_finished_rows(&self, r0: usize, out: &mut [f64]) -> Result<(), FerricError> {
+        let n = out.len().checked_div(self.len).unwrap_or(0);
+        self.check_range(r0, n, out.len())?;
+        // waits for the writer thread; the failure is the caller's to handle
+        let _ = self.settle();
+        self.read_buffered(r0 * self.len * 8, out)
+    }
+
     /// Rows `[r0, r0+n)` read into `buf` in one call and lent from there, for a
     /// caller that reads block after block through one buffer. `buf` grows to
     /// the rows and at most three [`DIRECT_ALIGN`]s, and is the only copy.
@@ -628,6 +657,7 @@ impl SlabFile {
                 what: "test full disk".into(),
                 failed: OnceLock::new(),
                 cached: Mutex::new((0, 0..0)),
+                room: scratch::write_room(),
             }),
             direct: None,
             rows,
