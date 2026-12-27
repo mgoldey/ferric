@@ -1094,7 +1094,8 @@ fn gate_reach(input: &PairFitInput<'_>) -> Option<Array2<f64>> {
 /// over the fit domain of i, times the root of the scale, and its largest value
 /// over the virtuals; `a` stays in C_ij iff `scale·q_ia·qmax_j ≥ κε` or
 /// `scale·q_ja·qmax_i ≥ κε`. Both Eq-8 orientations, Cauchy–Schwarz-exact on a global
-/// Gram fit and measured escape-free against a local one at κ ≤ 1. An occupied without
+/// Gram fit. The integrals of the robust local fits differ from those of a global fit by a
+/// product of two fit errors, which this bound does not have. An occupied without
 /// a strip on this rank has an empty `q` and `qmax = 0`.
 fn schwarz_screen(
     input: &PairFitInput<'_>,

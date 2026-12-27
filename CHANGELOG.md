@@ -25,7 +25,7 @@ the files only.
   a product of the two fit errors. Energies of `integral_direct` change by a part of
   the error of the local fit. The window stays open at `switch_ratio = 1`. The
   results `n_pair_groups`, `n_distinct_occ_per_group`, `n_trsm`, `n_w_reused`,
-  `own_w_bytes` and the `group_*` ones are gone with the fits per group of pairs; new ones are
+  `n_groups_by_pair`, `own_w_bytes` and the `group_*` ones are gone with the fits per group of pairs; new ones are
   `n_fit_solves`, `fit_bytes`, `fits_kept`, `n_pairs_here`, `n_pair_waves`, `pair_products_at_once`,
   `pair_scratch_bytes_max` and `pair_fit_s`. Book section 13.8 has the derivation.
 - **New names for the two `rs-mp2-rpa` formulations.** `[mp2] formulation` and
