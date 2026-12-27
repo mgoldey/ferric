@@ -50,6 +50,22 @@ pub trait TileSource: Sync {
     /// Bytes of one [`TileSource::row`] of `partners` occupieds on blocks of up to
     /// `block` virtuals, with its result.
     fn row_bytes(&self, partners: usize, block: usize) -> usize;
+
+    /// The same integrals of the `occupieds` on the `virtuals` (ascending), from
+    /// copies in memory of what [`TileSource::row`] reads for them; `None` where that
+    /// is in memory already.
+    fn gathered(
+        &self,
+        _occupieds: &[usize],
+        _virtuals: &[usize],
+    ) -> Result<Option<Box<dyn TileSource + '_>>, FerricError> {
+        Ok(None)
+    }
+
+    /// Bytes of [`TileSource::gathered`] of `occupieds` occupieds on `n` virtuals.
+    fn gathered_bytes(&self, _occupieds: usize, _n: usize) -> usize {
+        0
+    }
 }
 
 /// The integrals `scale · B_iᵀ B_j` of a whitened factor `(rows, no·nv)`.
@@ -97,6 +113,16 @@ const OCCUPIED_ROWS: usize = 8;
 
 /// The largest width of a block of virtuals.
 const LARGEST_BLOCK: usize = 64;
+
+/// What a tile may take where the budget has room for it twice.
+const TILE_BYTES: usize = 256 << 20;
+
+/// The bytes one tile of the gate and its products may take: a quarter of the
+/// `source` bytes behind them, or more, up to 256 MiB, where half of the `left` bytes
+/// of the budget holds that. Narrow tiles cost more to gather than to multiply.
+pub(crate) fn tile_cap(source: usize, left: usize) -> usize {
+    (source / 4).max(TILE_BYTES.min(left / 2))
+}
 
 /// The integrals of every pair, cut into tiles: block `x` of virtuals by block
 /// `y ≥ x`, for all ordered pairs of occupieds.
@@ -181,6 +207,12 @@ impl<'a> Tiles<'a> {
         (k..no).step_by(run).map(move |j| j..(j + run).min(no))
     }
 
+    /// The run of [`Tiles::runs`] with the pair `(k, j)`.
+    pub fn run_of(&self, (k, j): (usize, usize)) -> Range<usize> {
+        let first = k + (j - k) / self.run * self.run;
+        first..(first + self.run).min(self.no)
+    }
+
     /// Bytes of a tile and its couplings, and of the rows made at once for it.
     fn charge_one(&self) -> (Reservation, Reservation) {
         let block = self.block();
@@ -188,7 +220,7 @@ impl<'a> Tiles<'a> {
         (
             soft_charge(
                 "local MP2 tile of the occupied gate",
-                tile_bytes(self.no, block),
+                tile_bytes(self.no, block) + self.source.gathered_bytes(self.no, 2 * block),
             ),
             noted(
                 "local MP2 integral products of a tile",
@@ -210,13 +242,17 @@ impl<'a> Tiles<'a> {
     fn make(&self, (x, y): (usize, usize)) -> Result<Array2<f64>, FerricError> {
         let (a, b) = (self.blocks[x].as_slice(), self.blocks[y].as_slice());
         let (na, nb) = (a.len(), b.len());
+        let every: Vec<usize> = (0..self.no).collect();
+        let both = if x == y { a.to_vec() } else { [a, b].concat() };
+        let near = self.source.gathered(&every, &both)?;
+        let source = near.as_deref().unwrap_or(self.source);
         let mut out = Array2::<f64>::zeros((self.no * na, self.no * nb));
         let rows: Vec<_> = out.axis_chunks_iter_mut(Axis(0), na).enumerate().collect();
         Exec::kernel().try_tiles_into(rows, |(k, mut out): (usize, ArrayViewMut2<'_, f64>)| {
             self.runs(k).try_for_each(|run| {
                 let to = s![.., run.start * nb..run.end * nb];
                 out.slice_mut(to)
-                    .assign(&self.source.row(k, run.clone(), (a, b))?);
+                    .assign(&source.row(k, run.clone(), (a, b))?);
                 Ok::<(), FerricError>(())
             })
         })?;
@@ -233,7 +269,7 @@ impl<'a> Tiles<'a> {
             columns,
             |(k, mut out): (usize, ArrayViewMut2<'_, f64>)| {
                 self.runs(k).try_for_each(|run| {
-                    let row = self.source.row(k, run.clone(), (b, a))?;
+                    let row = source.row(k, run.clone(), (b, a))?;
                     // J_kk is there already
                     let own = usize::from(run.start == k);
                     let to = s![(run.start + own) * na..run.end * na, ..];
@@ -245,11 +281,46 @@ impl<'a> Tiles<'a> {
         Ok(out)
     }
 
-    /// `J_kj` on every virtual for the `partners` `j`, one of [`Tiles::runs`] of
-    /// `k`, side by side: `(nv, |partners|·nv)`. `J_kk` is symmetric to the bit.
-    pub fn square(&self, k: usize, partners: Range<usize>) -> Result<Array2<f64>, FerricError> {
-        let mut out = Array2::<f64>::zeros((self.nv, partners.len() * self.nv));
+    /// Drop the kept tiles and their charge; [`Tiles::square`] makes them again.
+    pub fn release(&mut self) {
+        self.kept = Vec::new();
+        self.charge = Reservation::inert("local MP2 kept tiles of integrals");
+    }
+
+    /// Bytes of the kept tiles.
+    pub fn kept_bytes(&self) -> usize {
+        self.kept.iter().map(|t| 8 * t.len()).sum()
+    }
+
+    /// `J_kj` on the virtuals `on` (ascending) for the `partners` `j`, one of
+    /// [`Tiles::runs`] of `k`, side by side: `(|on|, |partners|·|on|)`. `J_kk` is
+    /// symmetric to the bit.
+    pub fn square(
+        &self,
+        k: usize,
+        partners: Range<usize>,
+        on: &[usize],
+    ) -> Result<Array2<f64>, FerricError> {
+        let n = on.len();
+        let mut at = vec![usize::MAX; self.nv];
+        on.iter().enumerate().for_each(|(r, &a)| at[a] = r);
+        let read = |block: &[usize]| block.iter().any(|&a| at[a] != usize::MAX);
+        let on_block: Vec<bool> = self.blocks.iter().map(|b| read(b)).collect();
+        let mut occupieds: Vec<usize> = std::iter::once(k).chain(partners.clone()).collect();
+        occupieds.dedup();
+        // whole blocks: their products are those of the kept tiles
+        let whole = self.blocks.iter().zip(&on_block).filter(|(_, &read)| read);
+        let virtuals: Vec<usize> = whole.flat_map(|(b, _)| b.iter().copied()).collect();
+        let near = match self.kept.len() < self.n_tiles() {
+            true => self.source.gathered(&occupieds, &virtuals)?,
+            false => None,
+        };
+        let source = near.as_deref().unwrap_or(self.source);
+        let mut out = Array2::<f64>::zeros((n, partners.len() * n));
         for (t, (x, y)) in self.pairs_of_blocks().enumerate() {
+            if !(on_block[x] && on_block[y]) {
+                continue;
+            }
             let (a, b) = (self.blocks[x].as_slice(), self.blocks[y].as_slice());
             let (na, nb) = (a.len(), b.len());
             let (upper, lower): (CowArray<'_, f64, Ix2>, CowArray<'_, f64, Ix2>) =
@@ -261,7 +332,7 @@ impl<'a> Tiles<'a> {
                         (upper.into(), lower.reversed_axes().into())
                     }
                     None => {
-                        let row = |on| self.source.row(k, partners.clone(), on);
+                        let row = |on| source.row(k, partners.clone(), on);
                         let upper = row((a, b))?;
                         let lower = if x == y {
                             Array2::zeros((0, 0))
@@ -273,41 +344,51 @@ impl<'a> Tiles<'a> {
                 };
             for w in 0..partners.len() {
                 let upper = upper.slice(s![.., w * nb..(w + 1) * nb]);
-                scatter(upper, (a, b), w * self.nv, &mut out);
+                scatter(upper, (a, b), (&at, w * n), &mut out);
                 if x == y {
                     continue;
                 }
                 match partners.start + w == k {
-                    true => scatter(upper.t(), (b, a), w * self.nv, &mut out),
+                    true => scatter(upper.t(), (b, a), (&at, w * n), &mut out),
                     false => {
                         let lower = lower.slice(s![.., w * na..(w + 1) * na]);
-                        scatter(lower, (b, a), w * self.nv, &mut out);
+                        scatter(lower, (b, a), (&at, w * n), &mut out);
                     }
                 }
             }
         }
         if partners.start == k {
-            for a in 0..self.nv {
-                for b in 0..a {
-                    out[(a, b)] = out[(b, a)];
-                }
-            }
+            mirror_lower(&mut out);
         }
         Ok(out)
     }
 }
 
-/// `out[(a[r], first + b[c])] = x[(r, c)]`.
+/// Copy the upper triangle of the leading square of `x` to the lower one.
+pub(crate) fn mirror_lower(x: &mut Array2<f64>) {
+    for a in 0..x.nrows() {
+        for b in 0..a {
+            x[(a, b)] = x[(b, a)];
+        }
+    }
+}
+
+/// `out[(at[a[r]], first + at[b[c]])] = x[(r, c)]` where `at` has both.
 fn scatter(
     x: ArrayView2<'_, f64>,
     (a, b): (&[usize], &[usize]),
-    first: usize,
+    (at, first): (&[usize], usize),
     out: &mut Array2<f64>,
 ) {
     for (x, &a) in x.rows().into_iter().zip(a) {
-        let mut out = out.row_mut(a);
+        if at[a] == usize::MAX {
+            continue;
+        }
+        let mut out = out.row_mut(at[a]);
         for (&x, &b) in x.iter().zip(b) {
-            out[first + b] = x;
+            if at[b] != usize::MAX {
+                out[first + at[b]] = x;
+            }
         }
     }
 }
@@ -325,6 +406,11 @@ pub struct GateInput<'a> {
     /// The pairs `i ≤ j` that get weights. The sums over `k` run over every
     /// occupied, whether its pairs are among these or not.
     pub pairs: &'a [(usize, usize)],
+    /// The factor of each virtual (columns) with each occupied: `J_kj[a, b]` enters
+    /// the sums times `h_a h_b`, `h_a = 1 − (1 − s_ka)(1 − s_ja)`. `None`: all 1.
+    pub reach: Option<&'a Array2<f64>>,
+    /// The ranks that each make a part of the integrals: their tiles are added.
+    pub ranks: Option<ferric_core::parallel::ParallelContext>,
 }
 
 /// The nonzero weights of one pair.
@@ -390,6 +476,39 @@ fn widest(blocks: &[Vec<usize>]) -> usize {
     blocks.iter().map(Vec::len).max().unwrap_or(0)
 }
 
+/// The factor of virtual `a` in the pair `(i, j)` from those of each occupied: whole
+/// where it is whole for either.
+pub(crate) fn reach_of(s: &Array2<f64>, (i, j): (usize, usize), a: usize) -> f64 {
+    match (s[(i, a)], s[(j, a)]) {
+        (x, y) if x == 1.0 || y == 1.0 => 1.0,
+        (x, y) => 1.0 - (1.0 - x) * (1.0 - y),
+    }
+}
+
+/// The tile `g` of the blocks `a` and `b` times the factors of [`GateInput::reach`].
+fn faded(g: &Array2<f64>, s: &Array2<f64>, (a, b): (&[usize], &[usize])) -> Array2<f64> {
+    let mut out = g.clone();
+    let (no, na, nb) = (s.nrows(), a.len(), b.len());
+    let rows: Vec<_> = out.axis_chunks_iter_mut(Axis(0), na).enumerate().collect();
+    Exec::kernel().tiles_into(rows, |(k, mut out): (usize, ArrayViewMut2<'_, f64>)| {
+        for j in 0..no {
+            let of =
+                |x: &[usize]| -> Vec<f64> { x.iter().map(|&a| reach_of(s, (k, j), a)).collect() };
+            let (h_a, h_b) = (of(a), of(b));
+            if h_a.iter().chain(&h_b).all(|&h| h == 1.0) {
+                continue;
+            }
+            let mut pair = out.slice_mut(s![.., j * nb..(j + 1) * nb]);
+            for (row, h_a) in pair.outer_iter_mut().zip(&h_a) {
+                row.into_iter()
+                    .zip(&h_b)
+                    .for_each(|(x, h_b)| *x *= h_a * h_b);
+            }
+        }
+    });
+    out
+}
+
 /// `F J + J F` of one tile `g` of blocks with `na` and `nb` virtuals, `f` the
 /// couplings without their diagonal.
 fn couplings_of_tile(f: &Array2<f64>, g: &Array2<f64>, (na, nb): (usize, usize)) -> Array2<f64> {
@@ -452,9 +571,12 @@ impl GateInput<'_> {
         let tile = tiles.charge_one();
         let order: Vec<(usize, usize)> = tiles.pairs_of_blocks().collect();
         for (t, &(x, y)) in order.iter().enumerate() {
-            let g = tiles.make((x, y))?;
+            let g = self.over_ranks(tiles.make((x, y)))?;
             let (a, b) = (&tiles.blocks[x], &tiles.blocks[y]);
-            let n = couplings_of_tile(&f, &g, (a.len(), b.len()));
+            let n = match self.reach {
+                None => couplings_of_tile(&f, &g, (a.len(), b.len())),
+                Some(s) => couplings_of_tile(&f, &faded(&g, s, (a, b)), (a.len(), b.len())),
+            };
             if t < keep {
                 tiles.kept.push(g);
             } else {
@@ -475,6 +597,17 @@ impl GateInput<'_> {
             of_pair,
             _charge: soft_charge("local MP2 weights of the occupied gate", held),
         })
+    }
+
+    /// A tile with the parts of all ranks.
+    fn over_ranks(&self, g: Result<Array2<f64>, FerricError>) -> Result<Array2<f64>, FerricError> {
+        let Some(c) = self.ranks else { return g };
+        let mut g = crate::mpi_rimp2::agree_as(&c, "local MP2", "a tile of the occupied gate", g)?;
+        c.all_reduce_sum(
+            g.as_slice_mut()
+                .expect("a tile is one array in standard layout"),
+        );
+        Ok(g)
     }
 
     /// Add the nonzero weights of the tile of couplings `n` to those of each pair.
@@ -688,6 +821,8 @@ mod tests {
                 cut: self.cut,
                 kappa: 0.8,
                 pairs: &self.pairs,
+                reach: None,
+                ranks: None,
             }
         }
 
@@ -756,6 +891,7 @@ mod tests {
             nv: NV,
             scale: 2.0,
         };
+        let all: Vec<usize> = (0..NV).collect();
         let squares = |keep: usize| {
             let blocks = packed(&c.near.groups(NV), 3);
             let mut tiles = Tiles::new(&source, blocks, NO, 2);
@@ -766,8 +902,9 @@ mod tests {
             let runs: Vec<_> = (0..NO)
                 .flat_map(|k| tiles.runs(k).map(move |r| (k, r)))
                 .collect();
-            let of =
-                |(k, run): (usize, Range<usize>)| (k, run.clone(), tiles.square(k, run).unwrap());
+            let of = |(k, run): (usize, Range<usize>)| {
+                (k, run.clone(), tiles.square(k, run, &all).unwrap())
+            };
             runs.into_iter().map(of).collect::<Vec<_>>()
         };
         let none = squares(0);
@@ -807,7 +944,7 @@ mod tests {
         let w = input.weights(&mut tiles, 0).unwrap();
         assert_eq!((w.bytes(), w.virtuals((0, 3)).len()), (0, 0));
         assert_eq!(w.on((0, 3), &[]).dim(), (0, 0));
-        assert_eq!(tiles.square(0, 0..2).unwrap().dim(), (0, 0));
+        assert_eq!(tiles.square(0, 0..2, &[]).unwrap().dim(), (0, 0));
     }
 
     /// The tiles that fit are the first ones, and their bytes are those held.

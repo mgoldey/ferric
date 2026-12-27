@@ -87,7 +87,8 @@ use ferric_scf::result::ScfResult;
 use crate::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
 use crate::near_levels::NearLevels;
 use crate::occupied_weights::{
-    kept_within, virtual_blocks, FactorTiles, GateInput, OccupiedWeights, TileSource, Tiles,
+    kept_within, tile_cap, virtual_blocks, FactorTiles, GateInput, OccupiedWeights, TileSource,
+    Tiles,
 };
 use crate::pair_product::{PairPlan, PairProduct, Parity};
 use crate::ragged::{
@@ -3498,16 +3499,20 @@ fn joined_pairs(per_pair: Vec<PairOut>) -> (Vec<PairBlock>, f64, usize) {
 }
 
 /// The tiles of the integrals of `source` for the occupied gate. A tile and one of
-/// its products stay within a quarter of the bytes `factor` of the three-index
-/// integrals, where the virtuals can be cut that far.
+/// its products stay within `cap` bytes, where the virtuals can be cut that far.
 fn gate_tiles<'a>(
     source: &'a dyn TileSource,
     near: &NearLevels,
     (no, nv): (usize, usize),
-    factor: usize,
+    cap: usize,
 ) -> Tiles<'a> {
     let run = gram_partner_block(nv);
-    let blocks = virtual_blocks(near, (no, nv), |w| source.row_bytes(run, w), factor / 4);
+    let blocks = virtual_blocks(
+        near,
+        (no, nv),
+        |w| source.row_bytes(run, w) + source.gathered_bytes(no, 2 * w),
+        cap,
+    );
     Tiles::new(source, blocks, no, run)
 }
 
@@ -3525,21 +3530,22 @@ fn integrals_of<'a>(
     }
 }
 
-/// The weights of the occupied gate, and the tiles they came from: with a `budget`
-/// those that fit in it are kept. The three-index integrals (`factor` bytes) are
+/// The weights of the occupied gate, and the tiles they came from: where it `keeps`
+/// them, those that fit in the `budget`. The three-index integrals (`factor` bytes) are
 /// held beside them twice, as they are and whitened or fitted.
 fn gate_and_tiles<'a>(
     source: &'a dyn TileSource,
     input: &GateInput<'_>,
     factor: usize,
-    budget: Option<ferric_core::memory::BudgetResolution>,
+    (budget, keeps): (ferric_core::memory::BudgetResolution, bool),
 ) -> Result<(Tiles<'a>, OccupiedWeights), FerricError> {
     let t = ferric_core::timing::Stage::start("lmp2:occupied gate");
     let shape = (input.energies.0.len(), input.energies.1.len());
-    let mut tiles = gate_tiles(source, input.near, shape, factor);
-    let keep = match budget {
-        Some(budget) => kept_within(&mut tiles, 2 * factor, budget)?,
-        None => 0,
+    let cap = tile_cap(factor, budget.bytes.saturating_sub(2 * factor));
+    let mut tiles = gate_tiles(source, input.near, shape, cap);
+    let keep = match keeps {
+        true => kept_within(&mut tiles, 2 * factor, budget)?,
+        false => 0,
     };
     let weights = input.weights(&mut tiles, keep)?;
     t.end();
@@ -3563,13 +3569,14 @@ fn pairs_from_tiles(
     f: &BlocksOf<'_>,
 ) -> Result<Vec<PairOut>, FerricError> {
     let run = gram_partner_block(nv);
+    let all: Vec<usize> = (0..nv).collect();
     let one = |blk: &&[(usize, usize)]| -> Result<Vec<PairOut>, FerricError> {
         let (i, first) = (blk[0].0, blk[0].0 + (blk[0].1 - blk[0].0) / run * run);
         let cands: Vec<Vec<usize>> = blk.iter().map(|&(i, j)| cands_of(i, j)).collect();
         let narrow = |c: &[usize]| factor.filter(|_| !forms_square(c, nv));
         let any = cands.iter().any(|c| !c.is_empty() && narrow(c).is_none());
         let squares = any
-            .then(|| tiles.square(i, first..(first + run).min(tiles.occupieds())))
+            .then(|| tiles.square(i, first..(first + run).min(tiles.occupieds()), &all))
             .transpose()?;
         let of_pair = |(&(i, j), c): (&(usize, usize), &Vec<usize>)| {
             let gram = match (narrow(c), &squares) {
@@ -3658,12 +3665,14 @@ fn assemble_pairs(
         cut,
         kappa,
         pairs: &unique,
+        reach: None,
+        ranks: None,
     };
     let (tiles_of, factor) = integrals_of(source, nv, scale);
     let gate = kappa
         .map(|kappa| {
             // a pair with its own aux rows reads no tile again
-            let budget = n_block.is_none().then(|| resolve_budget(budget));
+            let budget = (resolve_budget(budget), n_block.is_none());
             gate_and_tiles(tiles_of.as_ref(), &input(kappa), factor, budget)
         })
         .transpose()?;
