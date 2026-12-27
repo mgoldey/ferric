@@ -26,17 +26,24 @@ use ferric_tensors::store::{move_notice, scratch, RaggedStore, StoragePolicy, Ti
 use std::ops::Range;
 
 /// Why the dressed strips are in memory although the budget does not hold them.
+/// The numbers pass between the ranks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Over {
     /// `[memory] storage` keeps them there.
-    Named,
+    Named = 1,
     /// The scratch directory has no room for them.
-    NoRoom,
+    NoRoom = 2,
     /// The scratch disk failed.
-    Failed,
+    Failed = 3,
 }
 
 impl Over {
+    /// The variant of number `x`.
+    pub(super) fn of(x: usize) -> Option<Self> {
+        let all = [Self::Named, Self::NoRoom, Self::Failed];
+        all.into_iter().find(|&o| o as usize == x)
+    }
+
     pub(super) fn why(self) -> &'static str {
         match self {
             Self::Named => "[memory] storage = \"memory\" keeps them there",

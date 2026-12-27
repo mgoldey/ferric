@@ -216,10 +216,20 @@ The second strips of the occupied gate are built in the same pass over the
 three-index integrals as the plain ones where the budget holds both with the
 buffers of the pass, and in a second pass otherwise. Both kinds then stay in
 memory if they fit beside the pair blocks, else they go to scratch disk. Under
-`storage = "memory"`, or if the scratch directory has no room, they stay in
-memory, and what the second strips need above the budget is allowed with a
-warning. The run prints each of these choices, and the results record them as
-`n_strip_passes` and `strips_on_disk`. The strips are the same to rounding.
+`storage = "memory"`, or if the scratch directory has no room or fails while the
+strips are written, they stay in memory, and what the second strips need above
+the budget is allowed with a warning in the output and in the certificate. The run
+prints each of these choices, and the results record them as `n_strip_passes` and
+`strips_on_disk`. The strips of one pass and of two are the same to rounding.
+Local dRPA and LinLCCD build them in the same way.
+
+Where the strips are changes no bit. The size of the integral slabs, the factors
+kept for reuse and the groups fitted at once follow from the shapes and the budget:
+the second strips are counted there with all their bytes if the budget holds them
+beside everything else of this stage, and with none if it does not. In an MPI run
+the ranks may differ. If one goes over its budget, the first rank of each node prints
+it, with that rank's number and figures, and the record of every rank has it.
+`strips_on_disk` is true if any rank had strips on disk.
 
 A tree is one serial task, because a child needs its parent's factor. Trees
 are split until none holds more than a fixed fraction of the estimated

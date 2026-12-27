@@ -529,7 +529,7 @@ pub struct DirectStats {
     /// Evaluations of the 3-index integrals: 1, or more where the memory budget
     /// does not hold the strips of all orbitals during one.
     pub n_strip_passes: usize,
-    /// Whether the strips were on scratch disk during the pair fits.
+    /// Whether strips were on scratch disk during the pair fits, on any rank.
     pub strips_on_disk: bool,
     /// (group, occupied) whitenings taken from the κ screen's own-domain
     /// `W` (pair (i,i)'s group has domain exactly D_i) instead of a solve.
@@ -4637,7 +4637,7 @@ fn assemble_gated(
         Ok((pre, slots))
     });
     let (pre, slots) = agree_on_stripe(dcfg, "the strips and the pair fits", staged)?;
-    report_over((&pre, &slots), budget.bytes, &stats);
+    agree_on_strips(dcfg, (&pre, &slots), budget.bytes, &mut stats);
     mem_trace(
         "fits",
         &[(
@@ -4677,11 +4677,15 @@ fn agree_on_stripe<T>(
 
 /// Print and record that the pair fits needed more than the budget of `budget` bytes
 /// because the strips of the occupied gate were in memory ([`strip_passes`]): the one
-/// place for every caller, once the blocks exist.
-fn report_over(
+/// place for every caller, once the blocks exist. The ranks combine what each knows,
+/// so that any rank that went over is in the record of all of them, and
+/// [`DirectStats::strips_on_disk`] is whether any had strips on disk. Collective
+/// under a rank stripe.
+fn agree_on_strips(
+    dcfg: &DirectConfig,
     (pre, slots): (&StripsAndMetric, &[crate::ragged_transport::Slot]),
     budget: usize,
-    stats: &DirectStats,
+    stats: &mut DirectStats,
 ) {
     let blocks = slots.iter().flatten().flatten().map(PairBlock::heap_bytes);
     let need = pre.strips_in_memory()
@@ -4689,12 +4693,37 @@ fn report_over(
         + stats.own_w_bytes_held
         + stats.group_scratch_bound_bytes
         + blocks.sum::<usize>();
-    if let Some(why) = pre.over.filter(|_| need > budget) {
+    let over = pre.over.filter(|_| need > budget);
+    let on_disk = f64::from(u8::from(stats.strips_on_disk));
+    let mine = match over {
+        Some(why) => [need as f64, budget as f64, why as usize as f64, on_disk],
+        None => [0.0, 0.0, 0.0, on_disk],
+    };
+    let mut all = mine.to_vec();
+    if let Some(c) = dcfg.mpi.filter(|c| c.size > 1) {
+        all = vec![0.0; mine.len() * c.size];
+        all[mine.len() * c.rank..][..mine.len()].copy_from_slice(&mine);
+        c.all_reduce_sum(&mut all);
+    }
+    let ranks: Vec<&[f64]> = all.chunks(mine.len()).collect();
+    stats.strips_on_disk = ranks.iter().any(|r| r[3] > 0.0);
+    let most = (0..ranks.len()).max_by(|&a, &b| {
+        let above = |r: usize| ranks[r][0] - ranks[r][1];
+        above(a).total_cmp(&above(b))
+    });
+    let Some((rank, r)) = most.map(|r| (r, ranks[r])) else {
+        return;
+    };
+    if let Some(why) = strip_passes::Over::of(r[2] as usize) {
+        let on = match ranks.len() {
+            1 => String::new(),
+            n => format!(" on rank {rank} of {n}"),
+        };
         let label = format!(
-            "local correlation with the strips of the occupied gate in memory, because {},",
+            "local correlation with the strips of the occupied gate in memory{on}, because {},",
             why.why()
         );
-        ferric_core::memory::choices::go_on_over_budget(&label, need, budget);
+        ferric_core::memory::choices::go_on_over_budget(&label, r[0] as usize, r[1] as usize);
     }
 }
 

@@ -505,8 +505,9 @@ fn mpi_lmp2_direct_rank_dependent_exchange_budget_octane() {
 /// The ranks may keep the strips of the occupied gate in different places: here
 /// the last rank has an ample budget and the others one that sends them to disk
 /// after a second pass. All vote for the two passes, make the same collective
-/// calls and agree with the run whose ranks all have the ample budget. Each rank
-/// says where its strips were, so the test fails if they did not differ.
+/// calls and agree with the run whose ranks all have the ample budget. Each rank's
+/// stores say where its strips were, so the test fails if they did not differ; the
+/// results say on every rank that some were on disk.
 #[test]
 fn mpi_lmp2_direct_ranks_place_their_strips_differently_butane() {
     let _serial = one_at_a_time();
@@ -529,7 +530,9 @@ fn mpi_lmp2_direct_ranks_place_their_strips_differently_butane() {
     let last = ctx.rank + 1 == ctx.size;
     let m = st.memory;
     let tight = 2 * (m.strips_bytes + m.metric_bytes) + m.strips_bytes / 4 * 3;
-    let (got, st_got) = run(if last && ctx.size > 1 { ample } else { tight });
+    let budget = if last && ctx.size > 1 { ample } else { tight };
+    let ((got, st_got), stores) = ferric_tensors::store::trace::record(|| run(budget));
+    let here = stores.iter().any(|p| p.what.contains("RI strips"));
     eprintln!(
         "[place] rank {}/{}: passes {} -> {}, on disk {} -> {}, energy off by {:.1e}",
         ctx.rank,
@@ -543,7 +546,54 @@ fn mpi_lmp2_direct_ranks_place_their_strips_differently_butane() {
     dog.disarm();
     assert_eq!((st.n_strip_passes, st.strips_on_disk), (1, false));
     assert!(st_got.n_strip_passes > 1, "one rank's no is every rank's");
-    assert_eq!(st_got.strips_on_disk, !last || ctx.size == 1);
+    assert_eq!(here, !last || ctx.size == 1, "{stores:?}");
+    assert!(st_got.strips_on_disk, "one rank's disk is in every result");
+    assert!((got.e_corr - base.e_corr).abs() < 1e-10);
+}
+
+/// Only the last rank keeps the strips of the occupied gate in memory over its
+/// budget. Every rank's record says so, with that rank's figures.
+#[test]
+fn mpi_lmp2_direct_one_rank_over_its_budget_is_in_every_record_butane() {
+    use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let dog = Watchdog::arm(300, "one rank over its budget");
+    let a = alkane(4);
+    let maps = DirectConfig {
+        mpi: Some(ctx),
+        ..DirectConfig::production()
+    };
+    let run = |policy, budget: usize| {
+        let cfg = AmplitudeLmp2Config::production(3e-2, 4, Some(budget));
+        let op = Operator::coulomb();
+        let go =
+            || amplitude_lmp2_direct(&a.mol, &a.obs, &a.obs_bs, &a.dfbs, op, &a.rhf, &cfg, &maps);
+        with_storage_policy(policy, go).unwrap()
+    };
+    let (base, st) = run(StoragePolicy::Auto, 1 << 40);
+    let m = st.memory;
+    let tight = 2 * (m.strips_bytes + m.metric_bytes);
+    let last = ctx.rank + 1 == ctx.size;
+    let policy = if last {
+        StoragePolicy::Memory
+    } else {
+        StoragePolicy::Auto
+    };
+    pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 40));
+    let (got, st_got) = run(policy, tight);
+    let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
+    pool::clear_global();
+    let said = said.and_then(|c| c.fitted);
+    eprintln!("[over] rank {}/{}: {said:?}", ctx.rank, ctx.size);
+    dog.disarm();
+    let said = said.expect("not in this rank's record");
+    let of = match ctx.size {
+        1 => "in memory, because".to_string(),
+        n => format!("in memory on rank {} of {n}, because", n - 1),
+    };
+    assert!(said.contains(&of), "{said}");
+    assert_eq!(st_got.strips_on_disk, ctx.size > 1);
     assert!((got.e_corr - base.e_corr).abs() < 1e-10);
 }
 
