@@ -402,6 +402,7 @@ fn mpi_lmp2_direct_one_rank_fails_octane() {
     let injecting = ctx.rank + 1 == ctx.size;
     for at in [
         FailPoint::Preflight,
+        FailPoint::StripPass,
         FailPoint::Fits,
         FailPoint::Gather,
         FailPoint::Solve,

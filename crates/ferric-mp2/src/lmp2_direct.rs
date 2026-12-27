@@ -96,6 +96,8 @@ pub enum FailPoint {
     Gather = 3,
     /// The exact solve footprint, before the solve.
     Solve = 4,
+    /// After a pass over the integrals, before the next one.
+    StripPass = 5,
 }
 
 static FAIL_AT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);

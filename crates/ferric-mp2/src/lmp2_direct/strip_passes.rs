@@ -195,14 +195,19 @@ impl StripPasses<'_> {
         }
         while start < no {
             let end = (start + n).min(no);
-            match self.run(start..end, stats) {
+            let mut run = self.run(start..end, stats);
+            if injected(FailPoint::StripPass) {
+                run = Err(injected_error(FailPoint::StripPass));
+            }
+            // a rank that failed alone must not leave the others in the next pass
+            match agreed_pass(self.dcfg, run) {
                 Ok(mut run) => {
                     if !fits && !to_disk(&mut run) {
                         failed = Some(DISK_FAILED);
                     }
                     strips.append(&mut run);
                 }
-                // the strip owners refuse a pass that is too large, on every rank alike
+                // a pass that is too large for one rank is for all
                 Err(FerricError::MemoryExhausted(_)) if end - start > 1 => {
                     n = (end - start).div_ceil(2);
                     continue;
@@ -236,6 +241,23 @@ pub(super) fn agree_on_most(dcfg: &DirectConfig, x: usize) -> usize {
     match dcfg.mpi.filter(|c| c.size > 1) {
         Some(c) => c.all_reduce_extremes(x as f64).0 as usize,
         None => x,
+    }
+}
+
+/// A pass over the integrals with its outcome on every rank of a stripe: if one failed all
+/// have an error, and [`FerricError::MemoryExhausted`] only where no rank has another.
+fn agreed_pass<T>(dcfg: &DirectConfig, run: Result<T, FerricError>) -> Result<T, FerricError> {
+    let mine = match &run {
+        Ok(_) => 0,
+        Err(FerricError::MemoryExhausted(_)) => 1,
+        Err(_) => 2,
+    };
+    let what = "lmp2_direct: another rank failed in a pass over the integrals";
+    match (agree_on_most(dcfg, mine), run) {
+        (0, run) => run,
+        (1, Ok(_)) => Err(FerricError::MemoryExhausted(what.into())),
+        (2, Ok(_) | Err(FerricError::MemoryExhausted(_))) => Err(FerricError::General(what.into())),
+        (_, run) => run,
     }
 }
 
