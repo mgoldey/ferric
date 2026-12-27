@@ -136,13 +136,20 @@ the integrals:
   them. If not, they are built in parts of at most half the budget, and each part goes to scratch
   disk. This changes the energy by rounding, since the slabs of the integrals are cut
   differently. The run prints it, and the results have `n_strip_passes` and `strips_on_disk`.
-- *The fits.* They are kept in memory or on disk, or else made again whenever a pair or a
-  tile reads them. The results have `fits_kept` and `fit_bytes`. The third way costs one solve
-  for each of the two orbitals of a pair and needs no more than those two fits at a time.
+- *The fits.* They are kept in memory or on disk. If neither takes them, the integrals of the
+  pairs are made first and kept in their place: the fits of as many occupied orbitals $i$ as the
+  budget holds stay, those of the later orbitals $j$ go past them one at a time, and
+  $J_{ij}$, $j\ge i$, is made with the products of the tiles. Then the strips of these $i$ go. A
+  fit is made once for every such block of orbitals up to its own
+  (`ferric-mp2/src/lmp2_direct/pair_rows.rs`). If the budget does not hold the integrals
+  either, each fit is made again whenever a pair or a tile reads it, which takes many times as
+  long. The results have `fits_kept`, `fit_bytes` and `n_fit_solves`, and the run warns if a fit
+  is made more than once.
 - *The tiles*, as above.
 
-Under `storage = "memory"`, or if the scratch disk has no room or fails, the strips
-stay in memory over the budget, with a warning in the output and in the certificate.
+Under `storage = "memory"`, or if the scratch disk has no room or fails, the strips, or the
+integrals in their place where those are not larger, stay in memory over the budget, with a
+warning in the output and in the certificate.
 In an MPI run the ranks may differ. If one goes over its budget, the first rank of
 each node prints it with that rank's figures, and the record of every rank has it.
 `strips_on_disk` is true if any rank had strips on disk.
