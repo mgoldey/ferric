@@ -10403,6 +10403,16 @@
     "name": "budget_bytes"
    }
   ],
+  "occupied_couplings": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "f_oo"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "x"
+   }
+  ],
   "on_progress": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -20451,6 +20461,20 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "spaces"
+   }
+  ],
+  "switch_weight": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "x"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "at"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ratio"
    }
   ],
   "syrk_upper_accumulate": [

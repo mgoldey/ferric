@@ -79,7 +79,14 @@ pub struct Switch {
 impl Switch {
     /// The factor of a piece of size `x`.
     pub fn weight(&self, x: f64) -> f64 {
-        smoothstep((x / self.at).ln() / self.ratio.ln())
+        // The logarithms round, and what is whole has the factor 1 exactly. The key
+        // `ratio · at` rounds too, so a size within 4 units in the last place of it
+        // counts as at the key.
+        let u = match x * (1.0 + 4.0 * f64::EPSILON) >= self.ratio * self.at {
+            true => 1.0,
+            false => (x / self.at).ln() / self.ratio.ln(),
+        };
+        smoothstep(u)
     }
 }
 
@@ -195,6 +202,29 @@ mod tests {
             assert_eq!([w(ratio * (1.0 + 1e-12)), w(1e3)], [1.0; 2]);
             assert!((w(ratio.sqrt()) - 0.5).abs() < 1e-12);
         }
+    }
+
+    /// The two ends are exact for every key, whichever way it was rounded.
+    #[test]
+    fn the_switch_of_a_map_is_whole_at_its_key() {
+        for k in 1..2000 {
+            let key = 1e-9 * f64::from(k).powf(2.5);
+            for ratio in [2.0, 3.0, 7.3] {
+                let below = Switch {
+                    at: key / ratio,
+                    ratio,
+                };
+                assert_eq!([below.weight(key), below.weight(below.at)], [1.0, 0.0]);
+                let above = Switch { at: key, ratio };
+                assert_eq!([above.weight(ratio * key), above.weight(key)], [1.0, 0.0]);
+            }
+        }
+        let decimal = Switch {
+            at: 1e-4,
+            ratio: 3.0,
+        };
+        assert_eq!(decimal.weight(3e-4), 1.0);
+        assert!(decimal.weight(2.9e-4) < 1.0);
     }
 
     /// The weight has no kink where the two integrals are equal in size, nor at
