@@ -416,7 +416,7 @@ fn the_mask_certificate_brackets_a_smooth_run() {
 /// Fock screen, on plain and λ-Boys orbitals. `FERRIC_CUTOFF_CASES` lists `molecule:basis:frozen`, a name in
 /// testdata/molecules or a path.
 #[test]
-#[ignore]
+#[ignore = "measurement: error and memory of the cutoffs, of the cases in FERRIC_CUTOFF_CASES; checks nothing"]
 fn error_and_memory_of_the_cutoffs() {
     use ferric_mp2::drpa_amplitude::{riccati_least_bytes, riccati_solve_bytes};
     use ferric_mp2::lmp2_amplitude::{assemble_basis, assemble_ragged_direct_aux};
@@ -519,7 +519,7 @@ fn error_and_memory_of_the_cutoffs() {
 /// `file.xyz:basis:frozen[:MP2 points:dRPA points]`. The time is the least of
 /// three runs: the PCG for MP2, the masked assembly and the solve for dRPA.
 #[test]
-#[ignore]
+#[ignore = "measurement: error against kept elements, of the cases in FERRIC_WINDOW_CASES; checks nothing"]
 fn error_against_kept_elements_of_the_window() {
     let set = std::env::var("FERRIC_WINDOW_CASES").expect("FERRIC_WINDOW_CASES");
     for case in set.split(',') {
@@ -599,7 +599,7 @@ fn error_against_kept_elements_of_the_window() {
 /// Angstrom), or `butane` or `butadiene` (turn of the central bond away from
 /// the planar chain, degrees).
 #[test]
-#[ignore]
+#[ignore = "measurement: energies along the paths in FERRIC_PATHS; checks nothing"]
 fn energies_along_paths() {
     let set = std::env::var("FERRIC_PATHS").expect("FERRIC_PATHS");
     for case in set.split(',') {
