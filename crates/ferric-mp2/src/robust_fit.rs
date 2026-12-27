@@ -663,7 +663,7 @@ mod tests {
                 assert!(off(&c.pair(&fits, i, j), &want) < 1e-11, "({i}, {j})");
             }
             let residual = &c.b_of(i) - &c.v.dot(&c.dense_c(&fits.get(i).unwrap()));
-            for (x, (&p, &u)) in fits[i]
+            for (x, (&p, &u)) in fits.frames[i]
                 .domain
                 .shells
                 .iter()
