@@ -1,4 +1,4 @@
-//! `rs-mp2-rpa` with `attenuator = "terf"` and formulation B refuses PDEP
+//! `rs-mp2-rpa` with `attenuator = "terf"` and lr-rings refuses PDEP
 //! truncation through the real binary: a nonzero exit and a message naming
 //! `trunc_thresh`.
 //!
@@ -39,7 +39,7 @@ fn run(name: &str, attenuator: &str) -> Output {
     let toml_text = format!(
         "[molecule]\nxyz = \"testdata/molecules/h2.xyz\"\n[basis]\nname = \"sto-3g\"\n\
          [method]\nkind = \"rs-mp2-rpa\"\n\
-         [mp2]\nauxbasis = \"cc-pvdz-ri\"\nattenuator = \"{attenuator}\"\nformulation = \"delta-lr\"\n\
+         [mp2]\nauxbasis = \"cc-pvdz-ri\"\nattenuator = \"{attenuator}\"\nformulation = \"lr-rings\"\n\
          [rpa]\ntrunc_thresh = 1e-4\n"
     );
     let dir = std::env::temp_dir().join(format!("ferric_terf_refusals_{name}"));
@@ -73,7 +73,7 @@ fn erf_b_with_trunc_thresh_runs() {
     let out = run("erf", "erf");
     assert!(
         out.status.success(),
-        "erf B with trunc_thresh failed:\n{}",
+        "erf lr-rings with trunc_thresh failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }

@@ -7,6 +7,9 @@ For each system x omega: dimer, monoA, monoB, monoA+ghostB, monoB+ghostA via fer
 
 import re, subprocess, os, sys, json
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import rs_mp2_rpa_names as names  # noqa: E402
+
 BIN = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "..",
@@ -75,8 +78,8 @@ def run(tomlpath):
     g = lambda pat: float(re.search(pat + r"\s*=\s*(-?\d+\.\d+)", r.stdout).group(1))
     mp2, A, B, tot = (
         g(r"E\(MP2, Coulomb\)"),
-        g(r"E_corr naive \(A\)"),
-        g(r"E_corr Δ-form \(B\)"),
+        names.corr_energy(r.stdout, "split"),
+        names.corr_energy(r.stdout, "lr-rings"),
         g(r"Total energy"),
     )
     rhf = tot - B

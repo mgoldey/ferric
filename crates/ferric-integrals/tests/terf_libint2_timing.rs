@@ -10,6 +10,7 @@
 use ferric_core::{basis, mol::Molecule};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::{engine::Engine, ffi, operator::Operator};
+use ferric_testkit::paths::use_terf_tables;
 use std::ffi::CString;
 use std::os::raw::{c_char, c_int};
 use std::time::Instant;
@@ -23,8 +24,7 @@ fn load1() -> f64 {
 
 /// Full (P|s1 s2) sweep through the libint2-native terf engine.
 fn sweep_libint2(prep: &PreparedBasis, dfbs: &PreparedBasis, r0: f64, omega: f64) -> f64 {
-    let dir = std::env::var("FERRIC_TERF_TABLE_DIR").unwrap();
-    let cdir = CString::new(dir).unwrap();
+    let cdir = CString::new(use_terf_tables().to_str().unwrap()).unwrap();
     // SAFETY: valid metadata; handle destroyed below.
     let h = unsafe {
         ffi::scf_engine_create_terf_libint2(
@@ -101,10 +101,7 @@ fn sweep_md(prep: &PreparedBasis, dfbs: &PreparedBasis, op: Operator) -> f64 {
 #[test]
 #[ignore = "timing; run with --ignored --nocapture on a QUIET box"]
 fn libint2_terf_vs_md_timing() {
-    let Ok(_) = std::env::var("FERRIC_TERF_TABLE_DIR") else {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR unset");
-        return;
-    };
+    use_terf_tables();
     let name = std::env::var("FERRIC_BENCH_MOL").unwrap_or_else(|_| "alkane_10".into());
     let mol = Molecule::load_xyz(&format!(
         "{}/../../testdata/molecules/{name}.xyz",

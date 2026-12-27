@@ -4330,13 +4330,7 @@ fn run_rs_mp2_rpa(
         return run_rs_mp2_rpa_scan(&ctx);
     }
     let omega_ang_inv = cfg.mp2.omega_per_angstrom();
-    let formulation = match cfg.mp2.formulation_name() {
-        "delta-lr" => ferric_rpa::RsMp2RpaFormulation::DeltaLr,
-        "coupled-rings" => ferric_rpa::RsMp2RpaFormulation::CoupledRings,
-        other => {
-            return Err(CliError::msg(format!("unknown [mp2] formulation = \"{other}\"; expected \"delta-lr\" or \"coupled-rings\"")));
-        }
-    };
+    let formulation = cfg.mp2.rs_formulations().map_err(CliError::msg)?[0];
     let attenuator = match cfg.mp2.attenuator_name() {
         "erf" => ferric_rpa::rs_mp2_rpa::Attenuator::Erf,
         "terf" => ferric_rpa::rs_mp2_rpa::Attenuator::Terf,
@@ -4525,16 +4519,15 @@ fn print_rs_mp2_rpa_block(
     );
     // Formulation-specific lines.
     match rs_cfg.formulation {
-        ferric_rpa::RsMp2RpaFormulation::DeltaLr => {
+        ferric_rpa::RsMp2RpaFormulation::LrRings => {
             println!(
                 "  {:<20} = {:>16.10} Hartree",
                 format!("E(dRPA, {lr_name})"),
                 r.e_drpa_lr.unwrap()
             );
-            println!("  E_corr naive (A)     = {:>16.10} Hartree   [diagnostic: misses SR×LR cross terms]", r.e_corr_naive.unwrap());
-            println!("  E_corr Δ-form (B)    = {:>16.10} Hartree", r.e_corr);
+            println!("  E_corr (split)       = {:>16.10} Hartree   [diagnostic: misses SR×LR cross terms]", r.e_corr_split.unwrap());
         }
-        ferric_rpa::RsMp2RpaFormulation::CoupledRings => {
+        ferric_rpa::RsMp2RpaFormulation::MixedRings => {
             println!(
                 "  E(ΔdRPA, Coulomb)    = {:>16.10} Hartree",
                 r.e_delta_drpa_full.unwrap()
@@ -4544,9 +4537,13 @@ fn print_rs_mp2_rpa_block(
                 format!("E(ΔdRPA, {sr_name})"),
                 r.e_delta_drpa_sr.unwrap()
             );
-            println!("  E_corr coupled (T)   = {:>16.10} Hartree", r.e_corr);
         }
     }
+    println!(
+        "  {:<20} = {:>16.10} Hartree",
+        format!("E_corr ({})", rs_cfg.formulation.name()),
+        r.e_corr
+    );
     if let Some(e) = r.e_singles {
         println!("  E(singles, ROHF)     = {e:>16.10} Hartree");
         println!(
@@ -4589,10 +4586,7 @@ fn print_rs_mp2_rpa_block(
             if rs_cfg.attenuator == ferric_rpa::rs_mp2_rpa::Attenuator::Terf {
                 detail["r0_ang"] = serde_json::json!(r0_ang);
             }
-            detail["formulation"] = serde_json::json!(match rs_cfg.formulation {
-                ferric_rpa::RsMp2RpaFormulation::DeltaLr => "delta-lr",
-                ferric_rpa::RsMp2RpaFormulation::CoupledRings => "coupled-rings",
-            });
+            detail["formulation"] = serde_json::json!(rs_cfg.formulation.name());
             detail["e_corr"] = serde_json::json!(r.e_corr);
         }
         rl.result("rs-mp2-rpa", r.total_energy, detail);
@@ -4694,7 +4688,7 @@ fn parse_r0_sweep(
 }
 
 /// `[mp2] r0_sweep`: one `rs_mp2_lr_rpa_r0_scan` call. The reference SCF,
-/// the Coulomb RI intermediates and MP2, and (for T) the Coulomb dRPA are
+/// the Coulomb RI intermediates and MP2, and (for `mixed-rings`) the Coulomb dRPA are
 /// built once; each r0 adds its terfc set and attenuated dRPA. One printed
 /// block per (r0, formulation), r0-major. `[mp2] terf_omega` holds ω fixed
 /// across the sweep; unset keeps ω = 1/(r0·√2) at every r0.
@@ -4821,21 +4815,6 @@ fn print_omega_points(
     }
 }
 
-/// `[mp2] formulations` (or the single `formulation`, default delta-lr) of an
-/// rs-mp2-rpa scan, parsed strictly.
-fn rs_scan_formulations(cfg: &Config) -> Result<Vec<ferric_rpa::RsMp2RpaFormulation>, CliError> {
-    use ferric_rpa::RsMp2RpaFormulation as Form;
-    let parse = |f: &str, key: &str| match f {
-        "delta-lr" => Ok(Form::DeltaLr),
-        "coupled-rings" => Ok(Form::CoupledRings),
-        other => Err(CliError::msg(format!("unknown [mp2] {key} \"{other}\""))),
-    };
-    match &cfg.mp2.formulations {
-        Some(v) => v.iter().map(|f| parse(f, "formulations entry")).collect(),
-        None => Ok(vec![parse(cfg.mp2.formulation_name(), "formulation =")?]),
-    }
-}
-
 /// `[mp2] attenuator` of an rs-mp2-rpa scan, and whether it is `"both"`
 /// (erf omega_scan + terf r0_sweep on one SCF and one Coulomb stage; the run
 /// is charged and configured as terf).
@@ -4893,7 +4872,7 @@ fn run_rs_mp2_rpa_both(
 fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
     use ferric_rpa::rs_mp2_rpa::Attenuator;
     let RsScanCtx { cfg, mol, .. } = *ctx;
-    let forms = rs_scan_formulations(cfg)?;
+    let forms = cfg.mp2.rs_formulations().map_err(CliError::msg)?;
     let (attenuator, both) = rs_scan_attenuator(cfg)?;
     let omegas_ang: Vec<f64> = cfg
         .mp2

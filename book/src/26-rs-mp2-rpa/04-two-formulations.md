@@ -29,17 +29,18 @@ The plan:
 
 With the components (@eq:cross-term-1) and $\Delta E_{\mathrm{dRPA}}[v] = E_{\mathrm{dRPA}}[v] - 2E_{\mathrm{OS}}[v]$,
 
-$$ E^{\mathrm B}_c = E_{\mathrm{MP2}}[\mathrm C] + \Delta E_{\mathrm{dRPA}}[\mathrm{lr}] \qquad (\texttt{delta-lr}, \text{ default}), \label{eq:two-formulations-1} $$
+$$ E^{\mathrm{lr\text{-}rings}}_c = E_{\mathrm{MP2}}[\mathrm C] + \Delta E_{\mathrm{dRPA}}[\mathrm{lr}] \qquad (\texttt{lr-rings}, \text{ default}), \label{eq:two-formulations-1} $$
 
-$$ E^{\mathrm T}_c = E_{\mathrm{MP2}}[\mathrm C] + \Delta E_{\mathrm{dRPA}}[\mathrm C] - \Delta E_{\mathrm{dRPA}}[\mathrm{sr}] \qquad (\texttt{coupled-rings}). \label{eq:two-formulations-2} $$
+$$ E^{\mathrm{mixed\text{-}rings}}_c = E_{\mathrm{MP2}}[\mathrm C] + \Delta E_{\mathrm{dRPA}}[\mathrm C] - \Delta E_{\mathrm{dRPA}}[\mathrm{sr}] \qquad (\texttt{mixed-rings}). \label{eq:two-formulations-2} $$
 
-B replaces the long-range direct rings of MP2 with their dRPA resummation.
-T screens every ring with the full operator and then removes the screening
+The first is MP2 + LR rings. It replaces the long-range direct rings of MP2
+with their dRPA resummation. The second is MP2 + LR + mixed rings. It
+screens every ring with the full operator and then removes the screening
 from the purely short-range rings. Each bracket uses one operator's fitted
 integrals for both of its terms. With erf every $E_{\mathrm{dRPA}}$ is a
 full-rank PDEP evaluation (section @sec:pdep; `trunc_thresh` is 0 by
-default). With terf, $E_{\mathrm{dRPA}}[\mathrm{lr}]$ of B is the signed
-log-determinant of section @sec:two-formulations-terf, and T's two dRPA
+default). With terf, $E_{\mathrm{dRPA}}[\mathrm{lr}]$ of `lr-rings` is the signed
+log-determinant of section @sec:two-formulations-terf, and the two dRPA
 energies are PDEP evaluations with Coulomb and terfc.
 
 Scale every integral by $\lambda$. Both energies then have the
@@ -47,17 +48,17 @@ second-order term $E_{\mathrm{MP2}}[\mathrm C]$, exchange and the cross term
 $X$ included, because each bracket starts at third order (section
 @sec:cross-term-rule). At third order, from (@eq:cross-term-3),
 
-$$ E^{\mathrm B\,(3)}_c = E^{(3)}_{\mathrm{dRPA}}[\mathrm{lr}], \qquad E^{\mathrm T\,(3)}_c = E^{(3)}_{\mathrm{dRPA}}[\mathrm C] - E^{(3)}_{\mathrm{dRPA}}[\mathrm{sr}] . \label{eq:rsrpa-forms-orders} $$
+$$ E^{\mathrm{lr\text{-}rings}\,(3)}_c = E^{(3)}_{\mathrm{dRPA}}[\mathrm{lr}], \qquad E^{\mathrm{mixed\text{-}rings}\,(3)}_c = E^{(3)}_{\mathrm{dRPA}}[\mathrm C] - E^{(3)}_{\mathrm{dRPA}}[\mathrm{sr}] . \label{eq:rsrpa-forms-orders} $$
 
 In one mode, write $k = k_s + k_l$ and use (@eq:rsrpa-one-mode-series):
 
-$$ E^{\mathrm T\,(3)}_c - E^{\mathrm B\,(3)}_c = \frac{(k_s + k_l)^3 - k_s^3 - k_l^3}{4\Delta^2} = \frac{3k_sk_l(k_s + k_l)}{4\Delta^2} : \label{eq:rsrpa-forms-one-mode} $$
+$$ E^{\mathrm{mixed\text{-}rings}\,(3)}_c - E^{\mathrm{lr\text{-}rings}\,(3)}_c = \frac{(k_s + k_l)^3 - k_s^3 - k_l^3}{4\Delta^2} = \frac{3k_sk_l(k_s + k_l)}{4\Delta^2} : \label{eq:rsrpa-forms-one-mode} $$
 
 these are the third-order rings with both short- and long-range
-interactions. T keeps them and B drops them. Neither formulation keeps the
+interactions. `mixed-rings` keeps them and `lr-rings` drops them. Neither formulation keeps the
 purely short-range rings beyond second order. The direct part of the cross term $X$ of (@eq:cross-term-2)
 is the second-order ring with one short-range and one long-range
-interaction; the mixed rings of T are that coloring at third order and
+interaction; the mixed rings of `mixed-rings` are that coloring at third order and
 beyond.
 
 The boxes that follow check this classification at orders 2 and 3. It holds at
@@ -68,20 +69,20 @@ $P_n(\mathbf K_{\mathrm{sr}} + \mathbf K_{\mathrm{lr}})$ into its $2^n$
 colorings, one range per interaction. Exactly one coloring has every
 interaction short-range, and it equals $P_n(\mathbf K_{\mathrm{sr}})$; exactly
 one has every interaction long-range, and it equals
-$P_n(\mathbf K_{\mathrm{lr}})$. T's order-$n$ term,
+$P_n(\mathbf K_{\mathrm{lr}})$. The order-$n$ term of `mixed-rings`,
 $P_n(\mathbf K_{\mathrm C}) - P_n(\mathbf K_{\mathrm{sr}})$, is therefore every
-coloring except the pure short-range one, and B's, $P_n(\mathbf K_{\mathrm{lr}})$,
+coloring except the pure short-range one, and that of `lr-rings`, $P_n(\mathbf K_{\mathrm{lr}})$,
 is the pure long-range one alone. `scripts/rs_mp2_rpa_ring_orders.py`
 checks the one-mode form of this statement through fifth order; it is not a
 registered proof and binds no box.
 
 The two corrections therefore live on different scales at the same
-$\omega$. By (@eq:rsrpa-forms-one-mode), T − B is first order in $k_l$
-($3k_s^2k_l/4\Delta^2$ at leading order), while B's own correction,
+$\omega$. By (@eq:rsrpa-forms-one-mode), `mixed-rings` − `lr-rings` is first order in $k_l$
+($3k_s^2k_l/4\Delta^2$ at leading order), while the correction of `lr-rings` itself,
 $k_l^3/(4\Delta^2)$, is third order. In the water run of section
 @sec:two-formulations-run, at the one default $\omega = 0.420$ Å$^{-1}$,
-B's correction is 2.48 µHa and T's is 2.16 mHa, a factor of 870. A
-`coupled-rings` run at the default $\omega$ is not a B run with more rings
+the correction of `lr-rings` is 2.48 µHa and that of `mixed-rings` is 2.16 mHa, a factor of 870. A
+`mixed-rings` run at the default $\omega$ is not an `lr-rings` run with more rings
 added: it moves the energy about three orders of magnitude further. An
 $\omega$ chosen for one formulation is therefore not a sensible choice for
 the other. The code keeps one default for both (section @sec:two-formulations-options), and neither
@@ -100,7 +101,7 @@ value is benchmarked in ferric (section @sec:two-formulations-known-limits).
 > | | |
 > |---|---|
 > | Proof | `scripts/rpa_rs_mp2_rpa_sympy.py`, checks `b-form-second-order`, `t-form-second-order`, `b-form-third-order`, `t-form-third-order`, `mixed-rings-nonzero` |
-> | Negative control | the runner subtracts $E_{\mathrm{OS}}[\mathrm{lr}]$ once instead of twice in B, and drops the $2E_{\mathrm{OS}}[\mathrm{sr}]$ that T adds back; each turns its second-order check red |
+> | Negative control | the runner subtracts $E_{\mathrm{OS}}[\mathrm{lr}]$ once instead of twice in `lr-rings`, and drops the $2E_{\mathrm{OS}}[\mathrm{sr}]$ that `mixed-rings` adds back; each turns its second-order check red |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
 > | Code | `ferric-rpa/src/rs_mp2_rpa.rs::rs_mp2_lr_rpa` |
 > | Code test | `rs_mp2_rpa_h2o_cc_pvdz_vs_pyscf` in `crates/ferric-rpa/tests/validation_rs_mp2_rpa_pyscf.rs` |
@@ -109,9 +110,9 @@ value is benchmarked in ferric (section @sec:two-formulations-known-limits).
 
 > **Verified equation @eq:rsrpa-forms-one-mode** · the mixed rings in one mode
 >
-> With $E_{\mathrm{dRPA}}(k)$ of (@eq:rsrpa-one-mode-series), the $\lambda^3$ term of B is
-> $k_l^3/(4\Delta^2)$, that of T is $\big((k_s + k_l)^3 - k_s^3\big)/(4\Delta^2)$,
-> and T − B is $3k_sk_l(k_s + k_l)/(4\Delta^2)$, symbolically.
+> With $E_{\mathrm{dRPA}}(k)$ of (@eq:rsrpa-one-mode-series), the $\lambda^3$ term of `lr-rings` is
+> $k_l^3/(4\Delta^2)$, that of `mixed-rings` is $\big((k_s + k_l)^3 - k_s^3\big)/(4\Delta^2)$,
+> and `mixed-rings` − `lr-rings` is $3k_sk_l(k_s + k_l)/(4\Delta^2)$, symbolically.
 >
 > | | |
 > |---|---|
@@ -125,10 +126,10 @@ value is benchmarked in ferric (section @sec:two-formulations-known-limits).
 
 As $\omega \to 0$ the erf operator vanishes: $v_{\mathrm{lr}} = 0$ and
 $v_{\mathrm{sr}} = 1/r$. Then $\Delta E_{\mathrm{dRPA}}[\mathrm{lr}] = 0$ in
-B and the two brackets of T cancel. As $\omega \to \infty$,
+`lr-rings` and the two brackets of `mixed-rings` cancel. As $\omega \to \infty$,
 $v_{\mathrm{sr}} = 0$. So
 
-$$ \lim_{\omega\to0} E^{\mathrm B}_c = \lim_{\omega\to0} E^{\mathrm T}_c = E_{\mathrm{MP2}}[\mathrm C], \qquad \lim_{\omega\to\infty} E^{\mathrm B}_c = \lim_{\omega\to\infty} E^{\mathrm T}_c = E_{\mathrm{MP2}}[\mathrm C] + \Delta E_{\mathrm{dRPA}}[\mathrm C] : \label{eq:rsrpa-forms-limits} $$
+$$ \lim_{\omega\to0} E^{\mathrm{lr\text{-}rings}}_c = \lim_{\omega\to0} E^{\mathrm{mixed\text{-}rings}}_c = E_{\mathrm{MP2}}[\mathrm C], \qquad \lim_{\omega\to\infty} E^{\mathrm{lr\text{-}rings}}_c = \lim_{\omega\to\infty} E^{\mathrm{mixed\text{-}rings}}_c = E_{\mathrm{MP2}}[\mathrm C] + \Delta E_{\mathrm{dRPA}}[\mathrm C] : \label{eq:rsrpa-forms-limits} $$
 
 MP2 at one end, and MP2 with every ring beyond second order screened at the
 other.
@@ -149,14 +150,14 @@ $r_0$ gives MP2 and a small $r_0$ gives MP2 + ΔdRPA.
 > | Proof | `scripts/rpa_rs_mp2_rpa_sympy.py`, checks `omega-to-zero`, `omega-to-infinity` |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
 > | Code | `ferric-rpa/src/rs_mp2_rpa.rs::rs_mp2_lr_rpa` |
-> | Code test | `omega_to_zero_reduces_to_mp2`, `omega_to_infinity_is_mp2_plus_delta_drpa`, `coupled_rings_omega_to_zero_reduces_to_mp2`, `coupled_rings_omega_to_infinity_is_mp2_plus_delta_drpa`, `terf_large_r0_reduces_to_mp2`, `terf_small_r0_is_mp2_plus_delta_drpa` in `crates/ferric-rpa/src/rs_mp2_rpa.rs` (H2; the terf tests skip without the interpolation tables) |
+> | Code test | `omega_to_zero_reduces_to_mp2`, `omega_to_infinity_is_mp2_plus_delta_drpa`, `mixed_rings_omega_to_zero_reduces_to_mp2`, `mixed_rings_omega_to_infinity_is_mp2_plus_delta_drpa`, `terf_large_r0_reduces_to_mp2`, `terf_small_r0_is_mp2_plus_delta_drpa` in `crates/ferric-rpa/src/rs_mp2_rpa.rs` (H2; the terf tests skip without the interpolation tables) |
 >
 > <!-- verified: id=rsrpa.forms.limits; script=scripts/rpa_rs_mp2_rpa_sympy.py; claim=omega-to-infinity; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-rpa/src/rs_mp2_rpa.rs::rs_mp2_lr_rpa; rust_test=ferric-rpa/src/rs_mp2_rpa.rs::omega_to_infinity_is_mp2_plus_delta_drpa; registry=rs-mp2-rpa -->
 
 The terf tests reach their limits at different distances. On H2 / cc-pVDZ,
-built from the `1fa635be6` sources, B equals RI-MP2 to $8.2\times10^{-13}$ Ha
-and T to $2.1\times10^{-9}$ Ha at $r_0 = 20$ Bohr. At $r_0 = 0.05$ Bohr, the
-smallest the tables reach, B is $-1.79\times10^{-4}$ Ha and T
+built from the `1fa635be6` sources, `lr-rings` equals RI-MP2 to $8.2\times10^{-13}$ Ha
+and `mixed-rings` to $2.1\times10^{-9}$ Ha at $r_0 = 20$ Bohr. At $r_0 = 0.05$ Bohr, the
+smallest the tables reach, `lr-rings` is $-1.79\times10^{-4}$ Ha and `mixed-rings`
 $-7.1\times10^{-9}$ Ha from MP2 + ΔdRPA[C], inside the test's
 $5\times10^{-4}$ Ha bar. The residual is the finite range of terf at
 $\omega \approx 14$ Bohr⁻¹, the same truncation the erf test removes with
@@ -233,7 +234,7 @@ Three properties make it the right construction.
 - The split is exact on the fitted integrals,
   $(ia|jb)_{\mathrm{lr}} = (ia|jb)_{\mathrm C} - (ia|jb)_{\mathrm{sr}}$, so
   (@eq:cross-term-2) holds exactly for them, and the long-range MP2
-  components and B's long-range dRPA share one set of integrals with the
+  components and the long-range dRPA of `lr-rings` share one set of integrals with the
   Coulomb and terfc ones.
 
 MP2 needs only the integrals: `ferric-mo/src/pair_blocks.rs::signed_pair_block`
@@ -249,7 +250,7 @@ root of (@eq:rsrpa-one-mode-series) is real, $k > -\Delta/2$: a negative
 coupling stronger than that makes the reference unstable, and the LU routine
 refuses the nonpositive determinant.
 
-### The sign of B's correction {#two-formulations-terf-sign}
+### The sign of the long-range correction {#two-formulations-terf-sign}
 
 In one mode the bracket $\Delta E_{\mathrm{dRPA}}(k) = E_{\mathrm{dRPA}}(k) + k^2/(4\Delta)$
 has the sign of $k$ for every $k > -\Delta/2$. With
@@ -259,7 +260,7 @@ $\Delta\,(s-1)^3(s+3)/16$, so its sign is that of $s - 1$, which is that of $k$.
 A positive coupling, the only kind a positive definite kernel has, gives a
 positive bracket: the higher rings screen and weaken the correlation. A
 negative mode gives a negative bracket: the higher rings deepen it. The
-terf kernel has negative modes, so B's correction with terf need not have
+terf kernel has negative modes, so the correction of `lr-rings` with terf need not have
 the screening sign. The one-mode model shows how the sign can flip; it does
 not predict the many-mode sign.
 
@@ -304,7 +305,7 @@ $E_{\mathrm{MP2}}$ pieces equal Coulomb RI − terfc RI to $2\times10^{-16}$ Ha.
 and has the opposite sign: it computes the interaction under the positive
 part of the kernel alone.
 
-Interpretation, on this one system: with terf, B's long-range correction
+Interpretation, on this one system: with terf, the long-range correction of `lr-rings`
 binds Ne$_2$ more strongly, where the Coulomb ring correction binds it less.
 That sign belongs to the kernel, since three independent fits give it. No
 benchmark yet says whether it helps or hurts accuracy.
@@ -313,16 +314,16 @@ benchmark yet says whether it helps or hurts accuracy.
 
 - **A terf metric factor.** `ferric-mo/src/metric.rs::metric_inverse_sqrt`
   returns an error for terf: an indefinite metric has no inverse square root.
-- **PDEP truncation with B and terf** (`trunc_thresh > 0`). Truncation keeps
+- **PDEP truncation with `lr-rings` and terf** (`trunc_thresh > 0`). Truncation keeps
   the leading modes of a symmetric static dielectric matrix. The signed
   log-determinant forms no symmetric matrix and no eigenvalues, so there is
   nothing to truncate.
-- **The Laplace $\chi_0$ backend with B and terf.** The signed route
+- **The Laplace $\chi_0$ backend with `lr-rings` and terf.** The signed route
   implements one $\chi_0$: dense, with the exact energy denominator at each
   frequency.
-- **The Boys-screened $\chi_0$ with B and terf.** The signed route has no
+- **The Boys-screened $\chi_0$ with `lr-rings` and terf.** The signed route has no
   screened build.
-- **The inverse dielectric with B and terf** (`need_inv_dielectric_freq`).
+- **The inverse dielectric with `lr-rings` and terf** (`need_inv_dielectric_freq`).
   The signed route returns only the per-frequency energy summands.
 - **A nonpositive determinant** at any frequency, in
   `eval_signed_trace_log_summands`: its logarithm is not real and the
@@ -332,7 +333,7 @@ benchmark yet says whether it helps or hurts accuracy.
   positive definite has no Cauchy–Schwarz bound.
 
 The first five refusals come from `refuse_unsupported_signed_drpa`, which
-runs only when B is requested with terf, before any integral is built. Four
+runs only when `lr-rings` is requested with terf, before any integral is built. Four
 of them are option refusals (`trunc_thresh`, the Laplace $\chi_0$, the
 Boys-screened $\chi_0$, `need_inv_dielectric_freq`) and return
 `FerricError::Unsupported { feature, reason }`: `feature` names the option as
@@ -340,7 +341,7 @@ the caller set it, `reason` gives the cause and the supported alternative
 (`trunc_thresh = 0`, dense $\chi_0$). `crates/ferric-rpa/tests/terf_refusals.rs`
 triggers each on a closed-shell reference, and truncation also on an
 open-shell one, and shows that erf
-with B and terf with T take the same options. T with terf needs none of them:
+with `lr-rings` and terf with `mixed-rings` take the same options. `mixed-rings` with terf needs none of them:
 its dRPA energies use Coulomb and terfc. The CLI reads `trunc_thresh`
 and the grid keys (`n_quad`, `quadrature`, `u0`) from `[rpa]` for `rs-mp2-rpa`; the
 others are reachable from Rust through `RsMp2RpaConfig::drpa` only. The Python
@@ -355,8 +356,8 @@ $(r_k, s_k)$:
 
 <!-- excerpt: ferric-rpa/src/rs_mp2_rpa.rs::terms -->
 ```rust
-Self::DeltaLr => &[(Range::Lr, 1.0)],
-Self::CoupledRings => &[(Range::Full, 1.0), (Range::Sr, -1.0)],
+Self::LrRings => &[(Range::Lr, 1.0)],
+Self::MixedRings => &[(Range::Full, 1.0), (Range::Sr, -1.0)],
 ```
 
 `Rings::assemble` applies them to one operator set's pieces:
@@ -373,14 +374,14 @@ for &(range, sign) in formulation.terms() {
 - `Range::Full`, `Range::Lr` and `Range::Sr` are $\mathrm C$, lr and sr.
   `self.delta(range)` is $\Delta E_{\mathrm{dRPA}}[r]$ of
   (@eq:two-formulations-2): the ring energy of that range minus its `dmp2`.
-  `full.e_mp2` is $E_{\mathrm{MP2}}[\mathrm C]$, so the B sum is
+  `full.e_mp2` is $E_{\mathrm{MP2}}[\mathrm C]$, so the `lr-rings` sum is
   (@eq:two-formulations-1).
 - `dmp2` is $2E_{\mathrm{OS}}$ for a closed-shell reference and $d$ of
   (@eq:rsrpa-open-shell-d) for an open-shell one; `assemble` does not know
   which.
 - A scan computes a range's ring energy only if a requested formulation has a
   term on it (`ranges_needed`). The lr term also fills `e_drpa_lr` and the
-  diagnostic `e_corr_naive` $= E_{\mathrm{MP2}}[\mathrm{sr}] +
+  diagnostic `e_corr_split` $= E_{\mathrm{MP2}}[\mathrm{sr}] +
   E_{\mathrm{dRPA}}[\mathrm{lr}]$ (@eq:cross-term-6); the C and sr terms fill
   the two brackets `e_delta_drpa_full` and `e_delta_drpa_sr`.
 - With terf, the lr `parts` come from the signed MP2 kernel
@@ -396,8 +397,8 @@ for &(range, sign) in formulation.terms() {
 
 Every call computes the MP2 components of all three operators, so the
 result always carries `e_mp2_full`, `e_sr_mp2`, `e_lr_mp2` and
-`e_dmp2_lr` $= 2E_{\mathrm{OS}}[\mathrm{lr}]$. B makes one dRPA evaluation,
-T two.
+`e_dmp2_lr` $= 2E_{\mathrm{OS}}[\mathrm{lr}]$. `lr-rings` makes one dRPA evaluation,
+`mixed-rings` two.
 
 **RI.** Coulomb, erfc and terfc are each fitted in their own metric by
 Cholesky; erf by a symmetric $V^{-1/2}$ from an eigendecomposition with
@@ -429,33 +430,33 @@ aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 
 for att in ("erf", "terf"):                    # erf at omega = 0.420 A^-1; terf at r0 = 1.6828 A
     b, t = (ferric.run_rs_mp2_rpa(mol, bs, aux, attenuator=att, formulation=f, scf_jk="exact")
-            for f in ("delta-lr", "coupled-rings"))
+            for f in ("lr-rings", "mixed-rings"))
     print(f"{att:4s}  E_MP2[C] = {b.e_mp2_full:.8f}  E_MP2[lr] = {b.e_lr_mp2:.8f}  2E_OS[lr] = {b.e_dmp2_lr:.8f}")
-    print(f"      B: E_dRPA[lr] = {b.e_drpa_lr:.8f}  E_c = {b.e_corr:.8f}  naive A = {b.e_corr_naive:.8f}")
-    print(f"      T: dRPA[C] - 2E_OS[C] = {t.e_delta_drpa_full:.8f}  dRPA[sr] - 2E_OS[sr] = {t.e_delta_drpa_sr:.8f}  E_c = {t.e_corr:.8f}")
+    print(f"      lr-rings: E_dRPA[lr] = {b.e_drpa_lr:.8f}  E_c = {b.e_corr:.8f}  split = {b.e_corr_split:.8f}")
+    print(f"      mixed-rings: dRPA[C] - 2E_OS[C] = {t.e_delta_drpa_full:.8f}  dRPA[sr] - 2E_OS[sr] = {t.e_delta_drpa_sr:.8f}  E_c = {t.e_corr:.8f}")
 ```
 
 ```text
 erf   E_MP2[C] = -0.20403346  E_MP2[lr] = -0.00014733  2E_OS[lr] = -0.00019046
-      B: E_dRPA[lr] = -0.00018798  E_c = -0.20403098  naive A = -0.19883623
-      T: dRPA[C] - 2E_OS[C] = 0.07366088  dRPA[sr] - 2E_OS[sr] = 0.07150210  E_c = -0.20187468
+      lr-rings: E_dRPA[lr] = -0.00018798  E_c = -0.20403098  split = -0.19883623
+      mixed-rings: dRPA[C] - 2E_OS[C] = 0.07366088  dRPA[sr] - 2E_OS[sr] = 0.07150210  E_c = -0.20187468
 terf  E_MP2[C] = -0.20403346  E_MP2[lr] = -0.00000244  2E_OS[lr] = -0.00000318
-      B: E_dRPA[lr] = -0.00000318  E_c = -0.20403345  naive A = -0.20407882
-      T: dRPA[C] - 2E_OS[C] = 0.07366088  dRPA[sr] - 2E_OS[sr] = 0.07373945  E_c = -0.20411203
+      lr-rings: E_dRPA[lr] = -0.00000318  E_c = -0.20403345  split = -0.20407882
+      mixed-rings: dRPA[C] - 2E_OS[C] = 0.07366088  dRPA[sr] - 2E_OS[sr] = 0.07373945  E_c = -0.20411203
 ```
 
-With erf, B lies 2.48 µHa above MP2 and T 2.16 mHa above it; the naive
-sum A of (@eq:cross-term-6) lies 5.20 mHa above, the cross term and the
+With erf, `lr-rings` lies 2.48 µHa above MP2 and `mixed-rings` 2.16 mHa above it; the
+`split` sum (@eq:cross-term-6) lies 5.20 mHa above, the cross term and the
 long-range exchange it drops. With terf at the default $r_0 = 3.18$ Bohr
-the long-range MP2 energy is only 2.4 µHa, so B is within 0.01 µHa of MP2.
-T is 78.6 µHa below MP2 there: its short-range bracket is larger than its
+the long-range MP2 energy is only 2.4 µHa, so `lr-rings` is within 0.01 µHa of MP2.
+`mixed-rings` is 78.6 µHa below MP2 there: its short-range bracket is larger than its
 Coulomb one.
 
 ## Options {#two-formulations-options}
 
 | Option | Values | Default | Effect |
 |---|---|---|---|
-| `formulation` | `"delta-lr"`, `"coupled-rings"` | `"delta-lr"` | (@eq:two-formulations-1) or (@eq:two-formulations-2) |
+| `formulation` | `"lr-rings"`, `"mixed-rings"` | `"lr-rings"` | (@eq:two-formulations-1) or (@eq:two-formulations-2) |
 | `omega` | positive, Å⁻¹ at the CLI and Python (Bohr⁻¹ in Rust) | 0.420 Å⁻¹ = 0.222 Bohr⁻¹ | erf/erfc split; ignored with terf |
 | `attenuator` | `"erf"`, `"terf"` | `"erf"` | operator shape; terf needs the interpolation tables (`FERRIC_TERF_TABLE_DIR`) |
 | `r0` | positive, Å (Bohr in Rust) | 3.18 Bohr, so that $1/(r_0\sqrt2) \approx 0.222$ Bohr⁻¹ | terf length |
@@ -502,8 +503,8 @@ the signed closed-shell kernel for $E^{\mathrm d}_{\sigma\sigma}$, and
 `signed_drpa_energy` with one channel per spin (prefactor 2 each) for the
 dRPA. The two energies are the closed-shell ones with $2E_{\mathrm{OS}}$ replaced by $d$:
 
-$$ E^{\mathrm B}_c = E_{\mathrm{MP2}}[\mathrm C] + E_{\mathrm{dRPA}}[\mathrm{lr}] - d[\mathrm{lr}], \qquad
-E^{\mathrm T}_c = E_{\mathrm{MP2}}[\mathrm C] + \big(E_{\mathrm{dRPA}}[\mathrm C] - d[\mathrm C]\big) - \big(E_{\mathrm{dRPA}}[\mathrm{sr}] - d[\mathrm{sr}]\big), $$
+$$ E^{\mathrm{lr\text{-}rings}}_c = E_{\mathrm{MP2}}[\mathrm C] + E_{\mathrm{dRPA}}[\mathrm{lr}] - d[\mathrm{lr}], \qquad
+E^{\mathrm{mixed\text{-}rings}}_c = E_{\mathrm{MP2}}[\mathrm C] + \big(E_{\mathrm{dRPA}}[\mathrm C] - d[\mathrm C]\big) - \big(E_{\mathrm{dRPA}}[\mathrm{sr}] - d[\mathrm{sr}]\big), $$
 
 with $d[v]$ of (@eq:rsrpa-open-shell-d) built from the integrals of operator $v$.
 
@@ -541,7 +542,7 @@ $\Delta E_{\mathrm{dRPA}}[\mathrm C]$.
 > coefficient of the spin-orbital plasmon energy, taken by a Cauchy integral,
 > equals $d$ to $10^{-12}$ relative, and $2E_{\alpha\beta}$ misses it by more
 > than $10^3$ times that bar. The frequency integral and the spin-block sum
-> are checked symbolically; the B and T forms reach $E_{\mathrm{MP2}}[\mathrm C]$
+> are checked symbolically; the `lr-rings` and `mixed-rings` forms reach $E_{\mathrm{MP2}}[\mathrm C]$
 > at second order, and the singlet limit gives $d = 2E_{\mathrm{OS}}$.
 >
 > | | |
@@ -569,8 +570,8 @@ Coulomb pair is held, and it is dropped before the first erf point. The
 results are bitwise those of the two separate scans when the budget leaves
 the panels whole.
 On OH, NH2 and O2
-at cc-pVDZ the T form matches PySCF (`DFUMP2` + `URPA`) to ≤ 1.5e-13 Ha.
-Using $2E_{\alpha\beta}$ instead moves T by 1.9e-4 to 3.4e-3 Ha. The B form
+at cc-pVDZ the `mixed-rings` form matches PySCF (`DFUMP2` + `URPA`) to ≤ 1.5e-13 Ha.
+Using $2E_{\alpha\beta}$ instead moves `mixed-rings` by 1.9e-4 to 3.4e-3 Ha. The `lr-rings` form
 needs the erf fit, whose metric PySCF factors differently, so it is checked
 against numpy on ferric's integrals (≤ 7e-14 Ha). The Boys-screened $\chi_0$
 is closed shell only.
@@ -583,7 +584,7 @@ RHF reference; the open-shell row of that page is an anchor, outside the
 
 | Check | Systems | Result |
 |---|---|---|
-| B and T `e_corr` vs PySCF's own `DFMP2` and `gw.rpa.RPA` per operator, default $\omega$ | H2O, C2H4, water dimer / cc-pVDZ, aug-cc-pVDZ; 20 and 40 points | $\le 2.0\times10^{-12}$ Ha; components $\le 5.5\times10^{-11}$ Ha, the erf metric shift |
+| `lr-rings` and `mixed-rings` `e_corr` vs PySCF's own `DFMP2` and `gw.rpa.RPA` per operator, default $\omega$ | H2O, C2H4, water dimer / cc-pVDZ, aug-cc-pVDZ; 20 and 40 points | $\le 2.0\times10^{-12}$ Ha; components $\le 5.5\times10^{-11}$ Ha, the erf metric shift |
 | every component vs a numpy assembly on the same fitted integrals | H2O, NH3 / cc-pVDZ; H2O / aug-cc-pVDZ; $\omega$ = 0.222, 0.42 Bohr⁻¹ | $\le 4.7\times10^{-11}$ Ha |
 | $\omega \to 0$ and $\omega \to \infty$ limits | same | to $4.3\times10^{-11}$ Ha |
 
@@ -593,7 +594,7 @@ below, the dense eigensolver, the dense $\chi_0$ backend and sparsity, and
 either the default elliptic grid or Gauss–Legendre with $u_0 = 0.5$ and 20 or 40
 points. Runs with
 PDEP truncation (`trunc_thresh` above 0) are outside this scope.
-The terf split is checked by its limits and, for B's long range, by the
+The terf split is checked by its limits and, for the long range of `lr-rings`, by the
 Ne$_2$ comparison of section @sec:two-formulations-terf-sign; the grade does
 not cover it.
 
@@ -603,9 +604,9 @@ not cover it.
   this section derives; the open-shell path is in section
   @sec:two-formulations-open-shell.
 - No benchmark selects $\omega$ or $r_0$.
-- B with terf is compared against independent fits on one system, Ne$_2$
+- `lr-rings` with terf is compared against independent fits on one system, Ne$_2$
   at one geometry, $r_0 = 1.35$ Å and $r_0\omega \in \{2, 4\}$. The
-  open-shell terf B path (`open_shell_signed_parts`) is checked on one
+  open-shell terf `lr-rings` path (`open_shell_signed_parts`) is checked on one
   molecule in the large-$r_0$ limit only: OH / UHF at $r_0 = 10$ and 20 Bohr
   reaches U-RI-MP2 to $10^{-10}$ Ha
   (`open_shell_terf_b_tends_to_ump2_at_large_r0` in
@@ -623,7 +624,7 @@ not cover it.
   `crates/ferric-rpa/tests/terf_refusals.rs`, and the Schwarz refusal by
   `schwarz_and_csb_refuse_terf_as_invalid_not_unimplemented`
   (`crates/ferric-integrals/tests/operator_positivity_gate.rs`).
-- No test compares B's shared path with independent
+- No test compares the shared path of `lr-rings` with independent
   `ri_mp2_spin_components` and `run_pdep_rpa` calls inside ferric (section
   @sec:shared-intermediates).
 

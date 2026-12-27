@@ -1,4 +1,4 @@
-//! `RsMp2RpaConfig::lr_aux_threshold`: the long-range numbers of `DeltaLr` in the part of the fitting set the long-range interaction needs.
+//! `RsMp2RpaConfig::lr_aux_threshold`: the long-range numbers of `LrRings` in the part of the fitting set the long-range interaction needs.
 //!
 //! # What is claimed
 //!
@@ -23,7 +23,7 @@
 //!   energies.
 //! - A scan gives every point the set and the numbers of a run of its own.
 //! - No budget that admits a run without the setting refuses it with it.
-//! - `CoupledRings` and unusable thresholds are refused by name.
+//! - `MixedRings` and unusable thresholds are refused by name.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -342,7 +342,7 @@ fn a_metric_eigenvalue_that_vanishes_leaves_no_step() {
         .map(|k| (0.21311 + 1e-4 * f64::from(k)) * BOHR_INV_PER_ANG_INV)
         .map(|omega| 1.0 / (omega * 2f64.sqrt()))
         .collect();
-    let forms = [RsMp2RpaFormulation::DeltaLr];
+    let forms = [RsMp2RpaFormulation::LrRings];
     let at = cfg(Attenuator::Terf, Some(1e-2));
     let runs = rs_mp2_lr_rpa_r0_scan_on(&aux, &c.scf, &at, &r0s, &forms).unwrap();
     assert!(runs.iter().all(|r| r.lr_aux.unwrap().functions == 64));
@@ -474,7 +474,7 @@ fn every_point_of_a_scan_is_a_run_of_its_own() {
         r0s: &r0s,
     };
     let scan = |t| {
-        let forms = [RsMp2RpaFormulation::DeltaLr];
+        let forms = [RsMp2RpaFormulation::LrRings];
         rs_mp2_lr_rpa_erf_terf_scan_on(&aux, &c.scf, &both(t), grid, &forms).unwrap()
     };
     let (erf, terf) = scan(Some(1e-2));
@@ -566,12 +566,12 @@ fn no_budget_is_refused_because_of_the_setting() {
 fn what_the_setting_does_not_serve_is_refused_by_name() {
     let c = water();
     let coupled = RsMp2RpaConfig {
-        formulation: RsMp2RpaFormulation::CoupledRings,
+        formulation: RsMp2RpaFormulation::MixedRings,
         ..cfg(Attenuator::Erf, Some(1e-2))
     };
     let e = c.error(&coupled);
     assert!(
-        e.contains("lr_aux_threshold") && e.contains("coupled rings"),
+        e.contains("lr_aux_threshold") && e.contains("mixed-rings"),
         "{e}"
     );
     for t in [0.0, 1.0, -1.0, f64::NAN] {

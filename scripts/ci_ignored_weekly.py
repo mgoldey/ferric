@@ -8,6 +8,9 @@ Every `#[ignore]` test is in exactly one class:
                 (scripts/ci_test_tiers.py).
     validation  `#[ignore = "validation: ..."]`: the weekly `validation` jobs.
     mpi         in an `mpi_*` binary: the `mpi` job runs it under mpirun by name.
+    feature     in a test target with `required-features`, which the weekly job
+                does not build. Those of ferric-rpa's `research` feature run in
+                the weekly step of the `rpa-research` job.
     isolated    its reason says it needs a quiet box or only measures: a
                 timing, a benchmark, a probe, a printed sweep, a child process of
                 another test, a pin taken on one machine. A shared runner gives
@@ -39,7 +42,6 @@ import re
 import subprocess
 import sys
 from collections import defaultdict
-from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ci_test_tiers import (  # (one scanner, no copy)
@@ -47,7 +49,9 @@ from ci_test_tiers import (  # (one scanner, no copy)
     die,
     filterset,
     fn_names,
+    mounts,
     owner,
+    sources,
     targets,
 )
 
@@ -86,8 +90,9 @@ ISOLATED_NAME = re.compile(
 )
 
 
-def classify(reason, binary_id, name=""):
-    """The class of one ignore attribute on test `name` in binary `binary_id`."""
+def classify(reason, binary_id, name="", gated=()):
+    """The class of one ignore attribute on test `name` in binary `binary_id`;
+    `gated` are the binaries behind a cargo feature."""
     r = " ".join((reason or "").replace("\\\n", " ").split())
     if TIER_REASON.match(r):
         return "tier"
@@ -102,6 +107,8 @@ def classify(reason, binary_id, name=""):
         or ISOLATED_NAME.search(binary_id.split("::")[-1])
     ):
         return "isolated"
+    if binary_id in gated:
+        return "feature"
     return "weekly"
 
 
@@ -110,32 +117,26 @@ def scan(root):
 
     Names are resolved only for the classes this script selects on (weekly,
     isolated); the others are counted."""
-    roots, src_dirs = targets(root)
+    roots, src_dirs, gated = targets(root)
     out = defaultdict(lambda: defaultdict(dict))
     counts = defaultdict(int)
-    files = subprocess.run(
-        ["git", "ls-files", "-z", "--", "*.rs"],
-        capture_output=True,
-        text=True,
-        check=True,
-        cwd=root,
-    ).stdout.split("\0")
-    for rel in filter(None, files):
-        path = os.path.realpath(os.path.join(root, rel))
-        text = Path(path).read_text(encoding="utf-8")
+    texts = sources(root)
+    mounted = mounts(texts)
+    for path, text in texts.items():
+        rel = os.path.relpath(path, os.path.realpath(root))
         hits = list(ATTR.finditer(text))
         if not hits:
             continue
         lines = text.split("\n")
-        bid, prefix = owner(path, roots, src_dirs)
+        bid, prefix = owner(path, roots, src_dirs, mounted)
         for m in hits:
-            cls = classify(m.group(1), bid)
+            cls = classify(m.group(1), bid, gated=gated)
             if cls not in ("weekly", "isolated"):
                 counts[cls] += 1
                 continue
             line = text.count("\n", 0, m.start())
             for n in fn_names(lines, line, rel):
-                cls = classify(m.group(1), bid, n)
+                cls = classify(m.group(1), bid, n, gated)
                 if (prefix, n) in out[cls][bid]:
                     die(f"{rel}: test {n} is ignored twice in {bid}")
                 out[cls][bid][(prefix, n)] = " ".join(
@@ -154,6 +155,7 @@ def report(found, n):
         f"| tier | {n.get('tier', 0)} | pull requests (scripts/ci_test_tiers.py) |",
         f"| validation | {n.get('validation', 0)} | the weekly validation jobs |",
         f"| mpi | {n.get('mpi', 0)} | the mpi job, under mpirun |",
+        f"| feature | {n.get('feature', 0)} | the weekly step of the rpa-research job |",
         f"| weekly | {n.get('weekly', 0)} | the weekly ignored-tests job |",
         f"| isolated | {n.get('isolated', 0)} | nobody: each needs a quiet box or only measures (listed below) |",
         "",

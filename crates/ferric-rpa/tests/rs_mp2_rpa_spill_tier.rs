@@ -50,8 +50,8 @@
 //! bounded by twice the forward error at the probabilistic rate `√N u`
 //! (Higham & Mary 2019, `N = (nocc·nvir)²` terms) on the majorants
 //! `|E_MP2| ≤ 3S`, `|2E_OS| ≤ 2S`, `|E_dRPA| ≤ 2S`. The bar of a formulation
-//! is the sum of these over its terms (B: `E_MP2[C] + E_dRPA[lr] − 2E_OS[lr]`;
-//! T: `E_MP2[C] + (E_dRPA − 2E_OS)[C] − (E_dRPA − 2E_OS)[sr]`).
+//! is the sum of these over its terms (lr-rings: `E_MP2[C] + E_dRPA[lr] − 2E_OS[lr]`;
+//! mixed-rings: `E_MP2[C] + (E_dRPA − 2E_OS)[C] − (E_dRPA − 2E_OS)[sr]`).
 //!
 //! # Mutations (see the commit report)
 //!
@@ -81,8 +81,8 @@ use ndarray::Array2;
 
 const ANG_INV: f64 = ferric_core::units::BOHR_INV_PER_ANG_INV;
 const BOTH: [RsMp2RpaFormulation; 2] = [
-    RsMp2RpaFormulation::DeltaLr,
-    RsMp2RpaFormulation::CoupledRings,
+    RsMp2RpaFormulation::LrRings,
+    RsMp2RpaFormulation::MixedRings,
 ];
 /// Fixed so the per-worker terms do not read the machine.
 const WORKERS: usize = 2;
@@ -278,8 +278,8 @@ fn ample_budget_is_bitwise_the_in_core_path() {
         // order rounds differently.
         let e_b = sc_c.e_total + (rpa_lr - 2.0 * sc_lr.e_os);
         let e_t = sc_c.e_total + (rpa_c - 2.0 * sc_c.e_os) - (rpa_sr - 2.0 * sc_sr.e_os);
-        assert_eq!(got[0].e_corr.to_bits(), e_b.to_bits(), "delta-lr");
-        assert_eq!(got[1].e_corr.to_bits(), e_t.to_bits(), "coupled-rings");
+        assert_eq!(got[0].e_corr.to_bits(), e_b.to_bits(), "lr-rings");
+        assert_eq!(got[1].e_corr.to_bits(), e_t.to_bits(), "mixed-rings");
         assert_eq!(got[0].e_sr_mp2.to_bits(), sc_sr.e_total.to_bits());
         assert_eq!(got[0].e_lr_mp2.to_bits(), sc_lr.e_total.to_bits());
     });
@@ -478,10 +478,10 @@ fn packed_and_spilled_match_in_core_within_the_reduction_order_bar() {
                 for (j, f) in BOTH.iter().enumerate() {
                     let i = k * BOTH.len() + j;
                     let bar_corr = match f {
-                        RsMp2RpaFormulation::DeltaLr => {
+                        RsMp2RpaFormulation::LrRings => {
                             bar_of(&[s_c.mp2(), s_lr.drpa(), s_lr.os2()])
                         }
-                        RsMp2RpaFormulation::CoupledRings => {
+                        RsMp2RpaFormulation::MixedRings => {
                             bar_of(&[s_c.mp2(), s_c.drpa(), s_c.os2(), s_sr.drpa(), s_sr.os2()])
                         }
                     };

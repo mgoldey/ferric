@@ -23,16 +23,16 @@
 //! Local errors are one-sided and superlinear in ε. `Δ[r] = E_ring[r] −
 //! dMP2[r]` is formed from the ring and the second-order term of the SAME
 //! masked problem, so the second-order loss cancels inside each `Δ` and what
-//! remains is the loss in the higher-order rings. For T, `Δ[C] − Δ[SR]`
+//! remains is the loss in the higher-order rings. For `MixedRings`, `Δ[C] − Δ[SR]`
 //! subtracts two such losses with patterns of different operators; whether
 //! they cancel is a measured property, not assumed. Measured on water
 //! cc-pVDZ, ω = 0.42 Å⁻¹ (errors against the RI scan, Ha): at ε = 3e-3 the
-//! two Δ errors are −4.2e-4 and −4.0e-4 and T's difference is −1.4e-5, a
+//! two Δ errors are −4.2e-4 and −4.0e-4 and the difference `MixedRings` takes is −1.4e-5, a
 //! 30-fold cancellation; at ε = 1e-4 they are −2.4e-6 and −1.3e-5 and the
-//! cancellation is gone (T's difference 1.0e-5). The end-to-end error is
-//! dominated by the local `E_MP2[C]` at large ε (B 3.0e-3, T 3.0e-3 at
-//! ε = 3e-3; B 1.6e-5, T 2.6e-5 at 1e-4); log-log slopes over 3e-3..1e-4
-//! are 1.54 (B) and 1.40 (T): superlinear, as for the other local routes.
+//! cancellation is gone (difference 1.0e-5). The end-to-end error is
+//! dominated by the local `E_MP2[C]` at large ε (`LrRings` 3.0e-3,
+//! `MixedRings` 3.0e-3 at ε = 3e-3; 1.6e-5 and 2.6e-5 at 1e-4); log-log slopes over 3e-3..1e-4
+//! are 1.54 (`LrRings`) and 1.40 (`MixedRings`): superlinear, as for the other local routes.
 //! One system and one ω: a measurement, not a bound.
 //!
 //! The RI scan's frequency quadrature (20 Gauss-Legendre points by default)

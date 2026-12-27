@@ -1,6 +1,6 @@
-//! VALIDATION tier — validation.md row "RS-MP2-RPA B and T" (range-separated
-//! MP2 + long-range RPA, `rs_mp2_lr_rpa`, formulations `DeltaLr` (B) and
-//! `CoupledRings` (T), erf/erfc attenuator).
+//! VALIDATION tier — validation.md row "RS-MP2-RPA correlation energy" (range-separated
+//! MP2 + long-range RPA, `rs_mp2_lr_rpa`, formulations `LrRings` and
+//! `MixedRings`, erf/erfc attenuator).
 //!
 //! Runs only in the weekly `validation` CI job (and on demand):
 //!
@@ -11,7 +11,7 @@
 //!
 //! # What is compared
 //!
-//! Every `RsMp2RpaResult` field, and the B and T totals, against an
+//! Every `RsMp2RpaResult` field, and the lr-rings and mixed-rings totals, against an
 //! independent numpy assembly on PySCF 2.13.1 density-fitting integrals,
 //! both on the same full-Coulomb RHF state:
 //!
@@ -36,12 +36,12 @@
 //! | `e_sr_mp2` | SC[erfc].E_MP2 | 465 |
 //! | `e_lr_mp2` | SC[erf].E_MP2 | 466 |
 //! | `e_dmp2_lr` | 2·SC[erf].E_OS | 461 |
-//! | B `e_drpa_lr` | E_dRPA[erf] | 408–413 |
-//! | B `e_corr_naive` | SC[erfc].E_MP2 + E_dRPA[erf] | 414 |
-//! | B `e_corr` | SC[C].E_MP2 + E_dRPA[erf] − 2·SC[erf].E_OS | 404, 410 |
-//! | T `e_delta_drpa_full` | E_dRPA[C] − 2·SC[C].E_OS | 442 |
-//! | T `e_delta_drpa_sr` | E_dRPA[erfc] − 2·SC[erfc].E_OS | 443 |
-//! | T `e_corr` | SC[C].E_MP2 + Δfull − Δsr | 445 |
+//! | lr-rings `e_drpa_lr` | E_dRPA[erf] | 408–413 |
+//! | lr-rings `e_corr_split` | SC[erfc].E_MP2 + E_dRPA[erf] | 414 |
+//! | lr-rings `e_corr` | SC[C].E_MP2 + E_dRPA[erf] − 2·SC[erf].E_OS | 404, 410 |
+//! | mixed-rings `e_delta_drpa_full` | E_dRPA[C] − 2·SC[C].E_OS | 442 |
+//! | mixed-rings `e_delta_drpa_sr` | E_dRPA[erfc] − 2·SC[erfc].E_OS | 443 |
+//! | mixed-rings `e_corr` | SC[C].E_MP2 + Δfull − Δsr | 445 |
 //! | `total_energy` | E_RHF + e_corr | 473 |
 //!
 //! The generator reproduces each piece (numpy RI-MP2 spin decomposition and
@@ -57,26 +57,26 @@
 //!   (attenuated RI-MP2 and attenuated RPA rows); here the assembly is new, so
 //!   each field agrees at the ~1e-10 Ha level of those rows.
 //! * A coefficient slip in the ring subtraction (1·E_OS for 2·E_OS): the total
-//!   lands on the `dmp2_coeff_1` control (≥ 9.5e-5 Ha away for B, ≥ 3.7e-3
-//!   for T) while `e_dmp2_lr` (recomputed at line 461) still passes.
-//! * A sign slip: the total lands on `wrong_sign` (≥ 3.8e-4 Ha for B, ≥ 9.8e-2
-//!   Ha for T).
-//! * Formulations swapped: B and T differ by 2.2e-3…1.7e-2 Ha here.
+//!   lands on the `dmp2_coeff_1` control (≥ 9.5e-5 Ha away for lr-rings, ≥ 3.7e-3
+//!   for mixed-rings) while `e_dmp2_lr` (recomputed at line 461) still passes.
+//! * A sign slip: the total lands on `wrong_sign` (≥ 3.8e-4 Ha for lr-rings, ≥ 9.8e-2
+//!   Ha for mixed-rings).
+//! * Formulations swapped: lr-rings and mixed-rings differ by 2.2e-3…1.7e-2 Ha here.
 //! * ω passed in Å⁻¹ where Bohr⁻¹ is expected: the default's 0.420 digits land
-//!   on the ω = 0.42 Bohr⁻¹ reference (B moves ≥ 1.7e-4 Ha, T ≥ 1.1e-2 Ha).
+//!   on the ω = 0.42 Bohr⁻¹ reference (lr-rings moves ≥ 1.7e-4 Ha, mixed-rings ≥ 1.1e-2 Ha).
 //!
 //! # Exactness anchors (asserted, both sides)
 //!
 //! The formulas share both endpoints (erf + erfc = Coulomb):
-//! B: ω → 0 ⇒ E_MP2[C]; ω → ∞ ⇒ E_MP2[C] + E_dRPA[C] − 2·E_OS[C].
-//! T: ω → 0 ⇒ the two Δ terms cancel ⇒ E_MP2[C]; ω → ∞ ⇒ the same
-//! E_MP2[C] + ΔdRPA[C]. Anchors run at B ω = 1e-2 / 1e5 and T ω = 1e-5 / 1e2
+//! lr-rings: ω → 0 ⇒ E_MP2[C]; ω → ∞ ⇒ E_MP2[C] + E_dRPA[C] − 2·E_OS[C].
+//! mixed-rings: ω → 0 ⇒ the two Δ terms cancel ⇒ E_MP2[C]; ω → ∞ ⇒ the same
+//! E_MP2[C] + ΔdRPA[C]. Anchors run at lr-rings ω = 1e-2 / 1e5 and mixed-rings ω = 1e-5 / 1e2
 //! Bohr⁻¹, where the numpy side's residual to the exact target is ≤ 2.5e-13,
 //! ≤ 2.3e-11, ≤ 8.7e-12 and ≤ 6.5e-13 Ha. ferric must equal the numpy anchor
-//! value AND the exact target; B at ω → ∞ must also equal ferric's OWN
-//! `e_mp2_full + e_delta_drpa_full` from the T run (an internal cross-route).
+//! value AND the exact target; lr-rings at ω → ∞ must also equal ferric's OWN
+//! `e_mp2_full + e_delta_drpa_full` from the mixed-rings run (an internal cross-route).
 //!
-//! ANCHOR BLIND SPOT: at B ω → 0 every erf piece vanishes, so this anchor
+//! ANCHOR BLIND SPOT: at lr-rings ω → 0 every erf piece vanishes, so this anchor
 //! cannot see any defect in the erf ring subtraction (the mutation below
 //! passes it). The ω → ∞ anchors and the finite-ω comparisons carry that.
 //!
@@ -87,7 +87,8 @@
 //!
 //! # NEGATIVE CONTROLS (asserted)
 //!
-//! * B vs T: ferric B must MISS ferric T and the numpy T reference (and vice
+//! * lr-rings vs mixed-rings: ferric lr-rings must MISS ferric mixed-rings and
+//!   the numpy mixed-rings reference (and vice
 //!   versa) at every ω.
 //! * Unit slip: ferric at ω = 0.42 (the default's Å⁻¹ digits read as Bohr⁻¹)
 //!   must MISS the 0.222254 reference, both formulations (and it MATCHES the
@@ -96,10 +97,10 @@
 //!
 //! # MUTATION (run 2026-09-25)
 //!
-//! `crates/ferric-rpa/src/rs_mp2_rpa.rs`, `DeltaLr` arm:
+//! `crates/ferric-rpa/src/rs_mp2_rpa.rs`, `LrRings` arm:
 //! `let e_dmp2_lr = 2.0 * sc_lr.e_os;` → `let e_dmp2_lr = 1.0 * sc_lr.e_os;`
-//! fails all three `*_vs_numpy` tests at the B `e_corr` check (shift =
-//! E_OS[erf], 9.5e-5 Ha for H2O/cc-pVDZ at the default ω). The B ω → 0 anchor
+//! fails all three `*_vs_numpy` tests at the lr-rings `e_corr` check (shift =
+//! E_OS[erf], 9.5e-5 Ha for H2O/cc-pVDZ at the default ω). The lr-rings ω → 0 anchor
 //! cannot see it (blind spot above).
 //!
 //! A missing reference JSON is a HARD failure (panic naming the path).
@@ -133,23 +134,23 @@ const I_UNIT_SLIP: usize = 1;
 /// Limit anchors: (reference key, formulation, ω in Bohr⁻¹) — generator
 /// `ANCHORS`.
 const ANCHORS: [(&str, RsMp2RpaFormulation, f64); 4] = [
-    ("B_omega_to_0", RsMp2RpaFormulation::DeltaLr, 1e-2),
-    ("B_omega_to_inf", RsMp2RpaFormulation::DeltaLr, 1e5),
-    ("T_omega_to_0", RsMp2RpaFormulation::CoupledRings, 1e-5),
-    ("T_omega_to_inf", RsMp2RpaFormulation::CoupledRings, 1e2),
+    ("B_omega_to_0", RsMp2RpaFormulation::LrRings, 1e-2),
+    ("B_omega_to_inf", RsMp2RpaFormulation::LrRings, 1e5),
+    ("T_omega_to_0", RsMp2RpaFormulation::MixedRings, 1e-5),
+    ("T_omega_to_inf", RsMp2RpaFormulation::MixedRings, 1e2),
 ];
 
 // Measured worst |d| (2026-09-25) beside each bar.
 // MP2 spin-component fields (e_mp2_full, e_sr_mp2, e_lr_mp2, e_dmp2_lr): 4.2e-11.
 const TOL_MP2: f64 = 5e-10;
-// dRPA-bearing fields (e_drpa_lr, e_corr_naive, e_delta_drpa_full,
+// dRPA-bearing fields (e_drpa_lr, e_corr_split, e_delta_drpa_full,
 // e_delta_drpa_sr): 2.9e-11.
 const TOL_DRPA: f64 = 5e-10;
-// B and T e_corr and total_energy: 4.7e-11.
+// lr-rings and mixed-rings e_corr and total_energy: 4.7e-11.
 const TOL_E_CORR: f64 = 5e-10;
 // ferric's ω → 0 / ω → ∞ anchors vs the exact targets: 4.3e-11.
 const TOL_LIMIT: f64 = 5e-10;
-// MP2 fields reported by both a B run and a T run: identical (0).
+// MP2 fields reported by both an lr-rings run and a mixed-rings run: identical (0).
 const TOL_B_T_SHARED: f64 = 1e-12;
 // RHF vs PySCF: 4.8e-12.
 const TOL_E_SCF: f64 = 5e-11;
@@ -343,10 +344,11 @@ fn run(sys: &Sys, omega: f64, form: RsMp2RpaFormulation) -> RsMp2RpaResult {
     r
 }
 
+/// The key of `form` in the reference file.
 fn form_key(form: RsMp2RpaFormulation) -> &'static str {
     match form {
-        RsMp2RpaFormulation::DeltaLr => "B",
-        RsMp2RpaFormulation::CoupledRings => "T",
+        RsMp2RpaFormulation::LrRings => "B",
+        RsMp2RpaFormulation::MixedRings => "T",
     }
 }
 
@@ -373,23 +375,23 @@ fn check_fields(ctx: &str, sys: &Sys, res: &RsMp2RpaResult, b: &Value, form: RsM
         v.unwrap_or_else(|| panic!("{ctx}: {f} run must report {name}"))
     };
     match form {
-        RsMp2RpaFormulation::DeltaLr => {
+        RsMp2RpaFormulation::LrRings => {
             assert!(res.e_delta_drpa_full.is_none() && res.e_delta_drpa_sr.is_none());
             for (name, got) in [
                 ("e_drpa_lr", opt(res.e_drpa_lr, "e_drpa_lr")),
-                ("e_corr_naive", opt(res.e_corr_naive, "e_corr_naive")),
+                ("e_corr_naive", opt(res.e_corr_split, "e_corr_split")),
             ] {
                 check_close(
                     ctx,
-                    &format!("B {name}"),
+                    &format!("lr-rings {name}"),
                     got,
                     num_ctx(b, &format!("/B/{name}"), ctx),
                     TOL_DRPA,
                 );
             }
         }
-        RsMp2RpaFormulation::CoupledRings => {
-            assert!(res.e_drpa_lr.is_none() && res.e_corr_naive.is_none());
+        RsMp2RpaFormulation::MixedRings => {
+            assert!(res.e_drpa_lr.is_none() && res.e_corr_split.is_none());
             for (name, got) in [
                 (
                     "e_delta_drpa_full",
@@ -402,7 +404,7 @@ fn check_fields(ctx: &str, sys: &Sys, res: &RsMp2RpaResult, b: &Value, form: RsM
             ] {
                 check_close(
                     ctx,
-                    &format!("T {name}"),
+                    &format!("mixed-rings {name}"),
                     got,
                     num_ctx(b, &format!("/T/{name}"), ctx),
                     TOL_DRPA,
@@ -445,16 +447,16 @@ fn run_case(system: &str, basis_name: &str) {
     let ctx = sys.label.clone();
     let r = &sys.r;
 
-    // Finite ω: every field, both formulations, plus B-vs-T controls.
+    // Finite ω: every field, both formulations, plus lr-rings-vs-mixed-rings controls.
     let mut at_slip: Vec<(RsMp2RpaFormulation, f64)> = Vec::new();
     let mut coulomb_limit_ferric = None;
     for (i, &w) in OMEGAS.iter().enumerate() {
         let b = omega_block(r, w, &ctx);
         let here = format!("{ctx} ω={w:.6}");
-        let rb = run(&sys, w, RsMp2RpaFormulation::DeltaLr);
-        let rt = run(&sys, w, RsMp2RpaFormulation::CoupledRings);
-        check_fields(&here, &sys, &rb, b, RsMp2RpaFormulation::DeltaLr);
-        check_fields(&here, &sys, &rt, b, RsMp2RpaFormulation::CoupledRings);
+        let rb = run(&sys, w, RsMp2RpaFormulation::LrRings);
+        let rt = run(&sys, w, RsMp2RpaFormulation::MixedRings);
+        check_fields(&here, &sys, &rb, b, RsMp2RpaFormulation::LrRings);
+        check_fields(&here, &sys, &rt, b, RsMp2RpaFormulation::MixedRings);
         for (name, x, y) in [
             ("e_mp2_full", rb.e_mp2_full, rt.e_mp2_full),
             ("e_sr_mp2", rb.e_sr_mp2, rt.e_sr_mp2),
@@ -463,7 +465,7 @@ fn run_case(system: &str, basis_name: &str) {
         ] {
             check_close(
                 &here,
-                &format!("B vs T shared {name}"),
+                &format!("lr-rings vs mixed-rings shared {name}"),
                 x,
                 y,
                 TOL_B_T_SHARED,
@@ -471,21 +473,21 @@ fn run_case(system: &str, basis_name: &str) {
         }
         assert_misses(
             &here,
-            "B e_corr vs ferric T e_corr",
+            "lr-rings e_corr vs ferric mixed-rings e_corr",
             rb.e_corr,
             rt.e_corr,
             TOL_E_CORR,
         );
         assert_misses(
             &here,
-            "B e_corr vs the T reference",
+            "lr-rings e_corr vs the mixed-rings reference",
             rb.e_corr,
             num_ctx(b, "/T/e_corr", &ctx),
             TOL_E_CORR,
         );
         assert_misses(
             &here,
-            "T e_corr vs the B reference",
+            "mixed-rings e_corr vs the lr-rings reference",
             rt.e_corr,
             num_ctx(b, "/B/e_corr", &ctx),
             TOL_E_CORR,
@@ -494,8 +496,8 @@ fn run_case(system: &str, basis_name: &str) {
             coulomb_limit_ferric = Some(rt.e_mp2_full + rt.e_delta_drpa_full.unwrap());
         }
         if i == I_UNIT_SLIP {
-            at_slip.push((RsMp2RpaFormulation::DeltaLr, rb.e_corr));
-            at_slip.push((RsMp2RpaFormulation::CoupledRings, rt.e_corr));
+            at_slip.push((RsMp2RpaFormulation::LrRings, rb.e_corr));
+            at_slip.push((RsMp2RpaFormulation::MixedRings, rt.e_corr));
         }
     }
 
@@ -537,10 +539,10 @@ fn run_case(system: &str, basis_name: &str) {
             TOL_LIMIT,
         );
         if name == "B_omega_to_inf" {
-            let own = coulomb_limit_ferric.expect("T run at the default ω");
+            let own = coulomb_limit_ferric.expect("mixed-rings run at the default ω");
             check_close(
                 &ctx,
-                "LIMIT B(ω→∞) vs ferric T's e_mp2_full + e_delta_drpa_full",
+                "LIMIT lr-rings(ω→∞) vs ferric mixed-rings e_mp2_full + e_delta_drpa_full",
                 res.e_corr,
                 own,
                 TOL_LIMIT,

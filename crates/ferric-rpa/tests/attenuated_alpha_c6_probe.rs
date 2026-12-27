@@ -5,7 +5,7 @@
 //! "Attenuated/screened RPA" is NOT a separate implementation from plain
 //! dRPA: it is `run_pdep_rpa`/`pdep_dynamic_polarizability` fed
 //! `Operator::erfc(ω)` (or `erf(ω)`) instead of `Operator::coulomb()` —
-//! verified by reading the call graph (`rs_mp2_rpa.rs`'s formulation T calls
+//! verified by reading the call graph (`rs_mp2_rpa.rs`'s `MixedRings` calls
 //! the SAME `run_pdep_rpa`). So the exact-limit test convention already used
 //! for `rs_mp2_lr_rpa` (ω→0/ω→∞ unit tests in `rs_mp2_rpa.rs`) applies
 //! directly to this file's erfc-attenuated `run_pdep_rpa` calls too — see
@@ -752,7 +752,7 @@ fn attenuated_rpa_correlation_recovery_water_ccpvdz() {
 /// above sweep — this file's "attenuated RPA" is NOT a separate implementation,
 /// it is plain `run_pdep_rpa`/`pdep_dynamic_polarizability` fed
 /// `Operator::erfc(ω)` instead of `Operator::coulomb()` (verified by reading
-/// `lib.rs`/`rs_mp2_rpa.rs`: `rs_mp2_lr_rpa`'s formulation T calls this SAME
+/// `lib.rs`/`rs_mp2_rpa.rs`: `rs_mp2_lr_rpa`'s `MixedRings` calls this SAME
 /// `run_pdep_rpa` with `Operator::erfc`/`Operator::coulomb`). So the exact
 /// ω→0/ω→∞ limit-test convention already used and Proven for
 /// `rs_mp2_lr_rpa` (`crate::rs_mp2_rpa::tests::omega_to_zero_reduces_to_mp2` /

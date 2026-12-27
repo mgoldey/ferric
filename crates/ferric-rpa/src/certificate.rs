@@ -153,7 +153,7 @@ pub fn rs_mp2_rpa_certificate(
         .with_frozen_core(cfg.frozen_core)
         .with_approximation(
             "range-separation",
-            format!("{split}, {:?}", cfg.formulation),
+            format!("{split}, {}", cfg.formulation.name()),
         )
         .with_approximation("frequency-quadrature", cfg.drpa.quadrature.label());
     with_anchor_in_scope(c, "RS-MP2-RPA", in_rs_mp2_rpa_anchor_scope(reference, cfg))
@@ -337,7 +337,7 @@ mod tests {
             terf_omega: None,
             frozen_core: 0,
             drpa: PdepRpaConfig::default(),
-            formulation: crate::RsMp2RpaFormulation::DeltaLr,
+            formulation: crate::RsMp2RpaFormulation::LrRings,
             rings: crate::RingSelection::Needed,
             lr_aux_threshold: None,
         };
@@ -345,7 +345,7 @@ mod tests {
         assert_eq!(c.grade, Grade::Proven);
         assert_eq!(
             c.approximations[1].detail,
-            "erf/erfc split, omega = 0.2 Bohr^-1, DeltaLr"
+            "erf/erfc split, omega = 0.2 Bohr^-1, lr-rings"
         );
         assert!(
             c.measured_error.is_none(),
@@ -383,8 +383,8 @@ mod tests {
                 with(&|c| c.drpa.quadrature = QuadratureConfig::elliptic_default()),
             ),
             (
-                "coupled rings",
-                with(&|c| c.formulation = crate::RsMp2RpaFormulation::CoupledRings),
+                "mixed rings",
+                with(&|c| c.formulation = crate::RsMp2RpaFormulation::MixedRings),
             ),
             ("40 points", with(&|c| c.drpa.quadrature.n_points = 40)),
         ];

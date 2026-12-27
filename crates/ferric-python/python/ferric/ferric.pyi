@@ -3353,8 +3353,19 @@ class RsMp2RpaResult:
         ...
 
     @property
+    def e_corr_split(self) -> float | None:
+        """SR-MP2 + LR-dRPA, E_MP2[erfc] + E_dRPA[erf]: a diagnostic that misses the
+        cross terms of the two ranges ("lr-rings" only; None for "mixed-rings")."""
+        ...
+
+    @property
     def e_corr_naive(self) -> float | None:
-        """Diagnostic naive sum (delta-lr only; None for coupled-rings)."""
+        """The earlier name of ``e_corr_split``."""
+        ...
+
+    @property
+    def formulation(self) -> str:
+        """The formulation of ``e_corr``: "lr-rings" or "mixed-rings"."""
         ...
 
     @property
@@ -3367,17 +3378,17 @@ class RsMp2RpaResult:
     def e_dmp2_lr(self) -> float: ...
     @property
     def e_drpa_lr(self) -> float | None:
-        """E_dRPA[erf] (DeltaLr only; None for CoupledRings)."""
+        """E_dRPA[erf] ("lr-rings" only; None for "mixed-rings")."""
         ...
 
     @property
     def e_delta_drpa_full(self) -> float | None:
-        """Delta-dRPA[Coulomb] (CoupledRings only)."""
+        """Delta-dRPA[Coulomb] ("mixed-rings" only)."""
         ...
 
     @property
     def e_delta_drpa_sr(self) -> float | None:
-        """Delta-dRPA[erfc] (CoupledRings only)."""
+        """Delta-dRPA[erfc] ("mixed-rings" only)."""
         ...
 
     @property
@@ -8103,6 +8114,11 @@ def run_rs_mp2_rpa(
     `jk_auxbasis` alone selects "rijk". A `k_builder` under "rijk" is a
     ValueError. The mode used is echoed as `result.scf_jk`.
 
+    `formulation`: "lr-rings" (default), MP2 plus the long-range dRPA less its
+    second order, or "mixed-rings", which adds the rings that mix the two
+    ranges. "delta-lr" and "coupled-rings" are earlier names of the same two
+    and stay accepted. `result.formulation` is the name of the result's.
+
     `omega` (erf split) or `terf_omega` (terf split, at the fixed `r0`) and
     `formulation` each accept a list. A list for either returns a list of
     results, omega-major in the order given, from ONE reference SCF and one
@@ -8130,7 +8146,7 @@ def run_rs_mp2_rpa(
     (`BasisSet.long_range_aux`); the Coulomb and short-range MP2 keep the full
     set. A smaller value keeps more functions; 1e-2 is a good first choice.
     The set is chosen per element and per omega (or r0), never per geometry.
-    `formulation="delta-lr"` only. `result.long_range_ri` says what was kept.
+    `formulation="lr-rings"` only. `result.long_range_ri` says what was kept.
 
     `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
     A bare `omega` is read in 1/Angstrom and raises a FutureWarning.

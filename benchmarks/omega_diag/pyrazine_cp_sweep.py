@@ -16,9 +16,9 @@ B). No plain (non-CP) monomers here — those aren't needed for the CP binding
 energy and pyrazine at aDZ is cheap enough to just run all fragments per ω.
 
 ω grid: [0.20, 0.30, 0.42, 0.55, 0.673, 0.80] — note 0.20 is NEW vs the old
-5-point grid; it probes the T-formulation (coupled-rings) operating point.
+5-point grid; it probes the T-formulation (mixed-rings) operating point.
 
-Formulations: delta-lr (B, default) and coupled-rings (T).
+Formulations: lr-rings (B, default) and mixed-rings (T).
 
 Concurrency: memory-gated, at most 2 concurrent jobs; before each dispatch,
 require /proc/meminfo MemAvailable >= 6 GB, else sleep 60s and retry (the box

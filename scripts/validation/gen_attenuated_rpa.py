@@ -49,8 +49,8 @@ Before anything is written the script checks:
 omega grid (Bohr^-1; ferric's Operator takes Bohr^-1, the CLI/Python take
 Angstrom^-1): 0.2, 0.222254 (= 0.420 A^-1, the production default
 `RsMp2RpaConfig::omega`), 0.42 (the SAME digits as the default in A^-1: the
-unit-slip control) and 1.0; both erf (the LR dRPA of the default DeltaLr
-RS-MP2+RPA formulation) and erfc (the SR dRPA of CoupledRings).
+unit-slip control) and 1.0; both erf (the LR dRPA of the default LrRings
+RS-MP2+RPA formulation) and erfc (the SR dRPA of MixedRings).
 
 CONTROL VALUES (numpy, recorded for the test to assert ferric MISSES them):
   * `mixed_coulomb_metric`: attenuated 3-centre with the COULOMB metric -- what

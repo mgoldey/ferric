@@ -2475,7 +2475,7 @@ pub struct Mp2Cfg {
     /// `domain_cutoff_bohr` below. Unknown values are a hard error
     /// (`SosFormulation::parse_config_str`).
     ///
-    /// Distinct from `formulation`, which selects the rs-mp2-rpa Δ-form.
+    /// Distinct from `formulation`, which selects the rs-mp2-rpa long-range correction.
     pub sos_formulation: Option<String>,
     /// Domain radius in **Bohr** for `sos_formulation = "ao-sparse"` or `"local"`.
     ///
@@ -2491,14 +2491,15 @@ pub struct Mp2Cfg {
     pub domain_cutoff_bohr: Option<f64>,
     /// SR-MP2 + LR-RPA formulation (for rs-mp2-rpa):
     ///
-    ///   "delta-lr"      (default) — Δ-form B: E_MP2\[Coulomb\] + (E_dRPA\[erf\] − 2·E_OS\[erf\]).
+    ///   "lr-rings"      (default) — MP2 + LR rings: E_MP2\[Coulomb\] + (E_dRPA\[erf\] − 2·E_OS\[erf\]).
     ///                   Pure-LR rings; mixed SR×LR rings dropped. Cost: 1 dRPA\[erf\] call.
     ///
-    ///   "coupled-rings" — formulation T: E_MP2\[Coulomb\] + ΔdRPA\[Coulomb\] − ΔdRPA\[erfc\].
+    ///   "mixed-rings"   — MP2 + LR + mixed rings: E_MP2\[Coulomb\] + ΔdRPA\[Coulomb\] − ΔdRPA\[erfc\].
     ///                   Screens all rings (ΔdRPA\[Coulomb\]), un-screens pure-SR rings
     ///                   (−ΔdRPA\[erfc\]). Adds all mixed SR×LR rings. Cost: 2 dRPA calls.
     ///
     /// Both formulations have the same exact limits: ω→0 ⇒ plain MP2; ω→∞ ⇒ MP2+ΔdRPA\[Coulomb\].
+    /// "delta-lr" and "coupled-rings", the earlier names, select the same two.
     pub formulation: Option<String>,
     /// SR-MP2 + LR-RPA range-separation kernel (for rs-mp2-rpa):
     ///
@@ -2547,23 +2548,23 @@ pub struct Mp2Cfg {
     /// a real config field with a regression test rather than a local patch.
     pub r0_sweep: Option<Vec<f64>>,
     /// Evaluate several ω (**Å⁻¹**) in ONE `rs-mp2-rpa` job: the Coulomb pieces
-    /// (MP2 and, for T, the Coulomb dRPA) are built once and each ω adds only
+    /// (MP2 and, for `mixed-rings`, the Coulomb dRPA) are built once and each ω adds only
     /// its erf/erfc stage. Exclusive with `omega`, `r0_sweep` and `terf_omega`.
     /// With `attenuator = "terf"` each value is the decoupled seam sharpness
     /// (`terf_omega`) at the fixed `r0`. A result block is printed per
     /// (ω, formulation), ω-major in the order given.
     pub omega_scan: Option<Vec<f64>>,
-    /// Several `rs-mp2-rpa` formulations (`"delta-lr"`, `"coupled-rings"`) in
+    /// Several `rs-mp2-rpa` formulations (`"lr-rings"`, `"mixed-rings"`) in
     /// one job; exclusive with `formulation`. Pairs with `omega_scan` or runs
     /// alone at the single `omega`.
     pub formulations: Option<Vec<String>>,
     /// `rs-mp2-rpa` only: which dRPA rings to compute. `"needed"` (default) runs
     /// only the rings the formulations read; `"all"` also runs the Coulomb dRPA
-    /// for B and the SR/LR rings for T, so plain dRPA, the attenuated MP2 and
+    /// for `lr-rings` and the SR/LR rings for `mixed-rings`, so plain dRPA, the attenuated MP2 and
     /// both formulations come from ONE run (one SCF, one Coulomb stage). The
     /// per-range block printed after the usual lines carries every ring.
     pub rings: Option<String>,
-    /// `rs-mp2-rpa`, formulation `"delta-lr"`: compute the long-range numbers
+    /// `rs-mp2-rpa`, formulation `"lr-rings"`: compute the long-range numbers
     /// (its dRPA and the second order subtracted from it) in the shells of the
     /// RI set that the long-range interaction needs, to this threshold
     /// (between 0 and 1; a smaller value keeps more). The Coulomb and
@@ -2738,9 +2739,20 @@ impl Mp2Cfg {
         self.n_quad.unwrap_or(DEFAULT_LAPLACE_POINTS)
     }
 
-    /// `[mp2] formulation` as written (default `"delta-lr"`).
-    pub fn formulation_name(&self) -> &str {
-        self.formulation.as_deref().unwrap_or("delta-lr")
+    /// The `rs-mp2-rpa` formulations of the run: `[mp2] formulations`, or the
+    /// single `formulation` (default `"lr-rings"`). Never empty: an
+    /// empty list and an unknown name are errors.
+    pub fn rs_formulations(&self) -> Result<Vec<ferric_rpa::RsMp2RpaFormulation>, String> {
+        use ferric_rpa::RsMp2RpaFormulation as Form;
+        let parse = |key: &str, f: &str| Form::parse(f).map_err(|e| format!("[mp2] {key}: {e}"));
+        match (&self.formulations, &self.formulation) {
+            (Some(fs), _) if fs.is_empty() => {
+                Err("[mp2] formulations must not be empty".to_string())
+            }
+            (Some(fs), _) => fs.iter().map(|f| parse("formulations", f)).collect(),
+            (None, Some(f)) => Ok(vec![parse("formulation", f)?]),
+            (None, None) => Ok(vec![Form::default()]),
+        }
     }
 
     /// `[mp2] attenuator` as written (default `"erf"`).
@@ -2806,21 +2818,14 @@ impl Mp2Cfg {
                 }
             }
         }
-        if let Some(fs) = &self.formulations {
+        if self.formulations.is_some() {
             if self.formulation.is_some() {
                 return Err("[mp2] formulations and formulation are mutually exclusive".to_string());
             }
-            if fs.is_empty() {
-                return Err("[mp2] formulations must not be empty".to_string());
-            }
-            for (i, f) in fs.iter().enumerate() {
-                if !matches!(f.as_str(), "delta-lr" | "coupled-rings") {
-                    return Err(format!(
-                        "[mp2] formulations: unknown \"{f}\"; expected \"delta-lr\" or \"coupled-rings\""
-                    ));
-                }
-                if fs[..i].contains(f) {
-                    return Err(format!("[mp2] formulations lists \"{f}\" twice"));
+            let forms = self.rs_formulations()?;
+            for (i, f) in forms.iter().enumerate() {
+                if forms[..i].contains(f) {
+                    return Err(format!("[mp2] formulations lists \"{}\" twice", f.name()));
                 }
             }
         }
@@ -2848,7 +2853,7 @@ impl Mp2Cfg {
     }
 
     /// `[mp2] lr_aux_threshold`: read by `method.kind = "rs-mp2-rpa"` with
-    /// formulation `"delta-lr"` alone, and a usable threshold.
+    /// formulation `"lr-rings"` alone, and a usable threshold.
     pub fn validate_lr_aux(&self, kind: &str) -> Result<(), String> {
         let Some(threshold) = self.lr_aux_threshold else {
             return Ok(());
@@ -2859,11 +2864,9 @@ impl Mp2Cfg {
                  kind = \"{kind}\" would silently ignore it"
             ));
         }
-        let single = [self.formulation_name().to_string()];
-        let forms = self.formulations.as_deref().unwrap_or(&single);
-        if forms.iter().any(|f| f != "delta-lr") {
+        if self.rs_formulations()? != [ferric_rpa::RsMp2RpaFormulation::LrRings] {
             return Err(
-                "[mp2] lr_aux_threshold belongs to formulation \"delta-lr\": \"coupled-rings\" \
+                "[mp2] lr_aux_threshold belongs to formulation \"lr-rings\": \"mixed-rings\" \
                  has no long-range ring to compute in a smaller set"
                     .to_string(),
             );
@@ -8645,7 +8648,7 @@ mod compat_guard_tests {
         };
         run("", "eps = 1e-4\n").unwrap();
         run(
-            "[mp2]\nomega = 0.42\nformulation = \"coupled-rings\"\n",
+            "[mp2]\nomega = 0.42\nformulation = \"mixed-rings\"\n",
             "eps = 0.0\n",
         )
         .unwrap();
@@ -8684,7 +8687,7 @@ mod compat_guard_tests {
                 "omega_scan",
             ),
             (
-                "[mp2]\nformulations = [\"delta-lr\"]\n",
+                "[mp2]\nformulations = [\"lr-rings\"]\n",
                 "eps = 1e-4\n",
                 "formulations",
             ),
@@ -14342,7 +14345,7 @@ omega = 0.3
         let cfg: Config = toml::from_str(toml_str).unwrap();
         assert_eq!(cfg.method.kind, "rs-mp2-rpa");
         assert_eq!(cfg.mp2.omega, Some(0.3));
-        // Default formulation is absent (None → "delta-lr" at runtime).
+        // Default formulation is absent (None → "lr-rings" at runtime).
         assert_eq!(cfg.mp2.formulation, None);
     }
 
@@ -14358,15 +14361,15 @@ kind = "rs-mp2-rpa"
 [mp2]
 auxbasis = "cc-pvdz-ri"
 omega = 0.420
-formulation = "coupled-rings"
+formulation = "mixed-rings"
 "#;
         let cfg: Config = toml::from_str(toml_str).unwrap();
         assert_eq!(cfg.method.kind, "rs-mp2-rpa");
-        assert_eq!(cfg.mp2.formulation.as_deref(), Some("coupled-rings"));
+        assert_eq!(cfg.mp2.formulation.as_deref(), Some("mixed-rings"));
     }
 
     #[test]
-    fn test_parse_rs_mp2_rpa_formulation_delta_lr() {
+    fn test_parse_rs_mp2_rpa_formulation_lr_rings() {
         let toml_str = r#"
 [molecule]
 xyz = "testdata/molecules/water.xyz"
@@ -14377,10 +14380,10 @@ kind = "rs-mp2-rpa"
 [mp2]
 auxbasis = "cc-pvdz-ri"
 omega = 0.420
-formulation = "delta-lr"
+formulation = "lr-rings"
 "#;
         let cfg: Config = toml::from_str(toml_str).unwrap();
-        assert_eq!(cfg.mp2.formulation.as_deref(), Some("delta-lr"));
+        assert_eq!(cfg.mp2.formulation.as_deref(), Some("lr-rings"));
     }
 
     #[test]
@@ -16864,7 +16867,7 @@ mod cli_wired_keys_tests {
             "rs-mp2-rpa",
             "energy",
             1,
-            "[mp2]\nomega_scan = [0.2, 0.42]\nformulations = [\"delta-lr\", \"coupled-rings\"]\n",
+            "[mp2]\nomega_scan = [0.2, 0.42]\nformulations = [\"lr-rings\", \"mixed-rings\"]\n",
         )
         .validate_cli_wired_keys()
         .unwrap();
@@ -16885,11 +16888,11 @@ mod cli_wired_keys_tests {
             ("[mp2]\nformulations = []\n", "must not be empty"),
             ("[mp2]\nformulations = [\"t\"]\n", "unknown"),
             (
-                "[mp2]\nformulations = [\"delta-lr\", \"delta-lr\"]\n",
+                "[mp2]\nformulations = [\"lr-rings\", \"lr-rings\"]\n",
                 "twice",
             ),
             (
-                "[mp2]\nformulations = [\"delta-lr\"]\nformulation = \"delta-lr\"\n",
+                "[mp2]\nformulations = [\"lr-rings\"]\nformulation = \"lr-rings\"\n",
                 "mutually exclusive",
             ),
         ] {
@@ -16899,6 +16902,46 @@ mod cli_wired_keys_tests {
             &cfg("rimp2", "energy", 1, "[mp2]\nomega_scan = [0.2]\n"),
             "rs-mp2-rpa",
         );
+    }
+
+    #[test]
+    fn rs_mp2_rpa_earlier_formulation_names_select_the_same_run() {
+        use ferric_rpa::RsMp2RpaFormulation::{LrRings, MixedRings};
+        let run = |mp2: &str| cfg("rs-mp2-rpa", "energy", 1, &format!("[mp2]\n{mp2}\n"));
+        for (mp2, want) in [
+            ("omega = 0.42", vec![LrRings]),
+            ("formulation = \"lr-rings\"", vec![LrRings]),
+            ("formulation = \"delta-lr\"", vec![LrRings]),
+            ("formulation = \"mixed-rings\"", vec![MixedRings]),
+            ("formulation = \"coupled-rings\"", vec![MixedRings]),
+            (
+                "formulations = [\"coupled-rings\", \"lr-rings\"]",
+                vec![MixedRings, LrRings],
+            ),
+            (
+                "formulation = \"delta-lr\"\nlr_aux_threshold = 1e-2",
+                vec![LrRings],
+            ),
+        ] {
+            let c = run(mp2);
+            c.validate_cli_wired_keys()
+                .unwrap_or_else(|e| panic!("{mp2}: {e}"));
+            assert_eq!(c.mp2.rs_formulations(), Ok(want), "{mp2}");
+        }
+        // One formulation under both of its names is a repeat.
+        refused(&run("formulations = [\"lr-rings\", \"delta-lr\"]"), "twice");
+        // The drivers index the list, so an empty one is an error here too.
+        let empty = run("formulations = []");
+        refused(&empty, "[mp2] formulations must not be empty");
+        assert_eq!(
+            empty.mp2.rs_formulations(),
+            Err("[mp2] formulations must not be empty".to_string())
+        );
+        let e = run("formulation = \"split\"")
+            .mp2
+            .rs_formulations()
+            .unwrap_err();
+        assert!(e.contains("\"lr-rings\" or \"mixed-rings\""), "{e}");
     }
 
     #[test]
@@ -16976,15 +17019,15 @@ mod cli_wired_keys_tests {
     }
 
     #[test]
-    fn lr_aux_threshold_is_read_by_delta_lr_only_and_must_be_usable() {
+    fn lr_aux_threshold_is_read_by_lr_rings_only_and_must_be_usable() {
         let run = |kind: &str, body: &str| {
             let body = format!("[mp2]\nlr_aux_threshold = {body}\n");
             cfg(kind, "energy", 1, &body)
         };
         for body in [
             "1e-2",
-            "1e-2\nformulation = \"delta-lr\"",
-            "1e-2\nformulations = [\"delta-lr\"]",
+            "1e-2\nformulation = \"lr-rings\"",
+            "1e-2\nformulations = [\"lr-rings\"]",
             "1e-2\nattenuator = \"both\"\nomega_scan = [0.4]\nr0_sweep = [1.0]",
         ] {
             run("rs-mp2-rpa", body).validate_cli_wired_keys().unwrap();
@@ -16994,12 +17037,12 @@ mod cli_wired_keys_tests {
             ("att-rimp2", "1e-2", "lr_aux_threshold"),
             (
                 "rs-mp2-rpa",
-                "1e-2\nformulation = \"coupled-rings\"",
+                "1e-2\nformulation = \"mixed-rings\"",
                 "belongs to formulation",
             ),
             (
                 "rs-mp2-rpa",
-                "1e-2\nformulations = [\"delta-lr\", \"coupled-rings\"]",
+                "1e-2\nformulations = [\"lr-rings\", \"mixed-rings\"]",
                 "belongs to formulation",
             ),
             ("rs-mp2-rpa", "0.0", "between 0 and 1"),

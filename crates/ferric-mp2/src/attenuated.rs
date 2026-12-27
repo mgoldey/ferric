@@ -431,7 +431,7 @@ mod tests {
         // therefore only an approximation to MP2(Coulomb); the residual is
         // the cross-range correlation (plus per-operator RI fit error from
         // the Coulomb-fit aux basis). The 0.05 Ha tolerance bounds both.
-        // This is exactly why rs_mp2_lr_rpa (ferric-rpa) uses the Δ-form
+        // This is exactly why rs_mp2_lr_rpa (ferric-rpa) uses `lr-rings`,
         // E_MP2[full] + (dRPA[erf] − dMP2[erf]) instead of a naive sum.
         let (mol, obs, dfbs, rhf) = setup_h2();
         let config = AttenuatedMp2Config {
