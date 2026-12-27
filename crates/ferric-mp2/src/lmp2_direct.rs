@@ -720,6 +720,24 @@ struct SolveGate {
     budget_bytes: usize,
 }
 
+/// The memory budget of an assembly.
+#[derive(Debug, Clone, Copy)]
+struct AssemblyBudget {
+    bytes: usize,
+    /// Whether it is also the [`SolveGate`]: a run that needs more is refused.
+    /// Without, it decides only how the strips of the occupied gate are built and
+    /// where they are.
+    gated: bool,
+}
+
+impl AssemblyBudget {
+    fn gate(self) -> Option<SolveGate> {
+        self.gated.then_some(SolveGate {
+            budget_bytes: self.bytes,
+        })
+    }
+}
+
 /// The stage-3 slab scratch under a budget: the configured cap, lowered to
 /// what the budget leaves beside the strips (at least one byte, which slabs
 /// one aux shell at a time).
@@ -978,6 +996,11 @@ impl Strip {
         }
     }
 
+    /// Elements of the values, wherever they are.
+    fn len(&self) -> usize {
+        self.rows.len() * self.cols.len()
+    }
+
     /// The placeholder for an occupied this rank does not build under a
     /// rank stripe. Its inverse maps are empty, so any read of it panics on
     /// the index instead of returning a zero integral.
@@ -1070,9 +1093,9 @@ fn store_strips(
     if tier == Tier::Memory {
         return Ok(());
     }
-    let mut store = strip_passes::StripStore::new(&lens, tier)?;
-    store.write(0, strips)?;
-    store.attach(strips)
+    // a disk that fails leaves them in memory, which is printed
+    let _ = strip_passes::to_disk(strips);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4507,9 +4530,17 @@ pub fn assemble_ragged_direct_local(
         scale,
         pair_gate_cal,
         dcfg,
-        None,
+        ungated_budget(),
         None,
     )
+}
+
+/// The budget of an assembly that no solve gates: everything fits.
+fn ungated_budget() -> AssemblyBudget {
+    AssemblyBudget {
+        bytes: usize::MAX,
+        gated: false,
+    }
 }
 
 /// [`assemble_ragged_direct_local`] with the optional Fock-propagated gate
@@ -4540,14 +4571,14 @@ pub fn assemble_ragged_direct_local_screened(
         scale,
         pair_gate_cal,
         dcfg,
-        None,
+        ungated_budget(),
         fock_screen,
     )
 }
 
 /// [`assemble_ragged_direct_local_screened`] gated against the memory
-/// budget of the LMP2 solve it feeds (`gate = None`: ungated, the
-/// historical behaviour; `fock_screen = None`: the plain Eq-8 mask).
+/// budget of the LMP2 solve it feeds, or not ([`AssemblyBudget::gated`]).
+/// `fock_screen = None`: the plain Eq-8 mask.
 #[allow(clippy::too_many_arguments)]
 fn assemble_gated(
     mol: &Molecule,
@@ -4559,10 +4590,10 @@ fn assemble_gated(
     scale: f64,
     pair_gate_cal: Option<f64>,
     dcfg: &DirectConfig,
-    gate: Option<SolveGate>,
+    budget: AssemblyBudget,
     fock_screen: Option<f64>,
 ) -> Result<(Ragged, usize, DirectStats), FerricError> {
-    let dcfg = &dcfg.under(cut);
+    let (dcfg, gate) = (&dcfg.under(cut), budget.gate());
     let mut stats = DirectStats::default();
     let mut t0 = Instant::now();
     // Everything from the strips to the fits, then ONE vote before the
@@ -4578,7 +4609,7 @@ fn assemble_gated(
         cut,
         pair_gate_cal,
         dcfg,
-        gate,
+        budget,
         occupied_kappa(cut, fock_screen).is_some() && spaces.no > 1,
         &mut stats,
     )
@@ -4602,6 +4633,7 @@ fn assemble_gated(
         Ok((pre, slots))
     });
     let (pre, slots) = agree_on_stripe(dcfg, "the strips and the pair fits", staged)?;
+    report_over((&pre, &slots), budget.bytes, &stats);
     mem_trace(
         "fits",
         &[(
@@ -4639,6 +4671,29 @@ fn agree_on_stripe<T>(
     }
 }
 
+/// Print and record that the pair fits needed more than the budget of `budget` bytes
+/// because the strips of the occupied gate were in memory ([`strip_passes`]): the one
+/// place for every caller, once the blocks exist.
+fn report_over(
+    (pre, slots): (&StripsAndMetric, &[crate::ragged_transport::Slot]),
+    budget: usize,
+    stats: &DirectStats,
+) {
+    let blocks = slots.iter().flatten().flatten().map(PairBlock::heap_bytes);
+    let need = pre.strips_in_memory()
+        + stats.memory.metric_bytes
+        + stats.own_w_bytes_held
+        + stats.group_scratch_bound_bytes
+        + blocks.sum::<usize>();
+    if let Some(why) = pre.over.filter(|_| need > budget) {
+        let label = format!(
+            "local correlation with the strips of the occupied gate in memory, because {},",
+            why.why()
+        );
+        ferric_core::memory::choices::go_on_over_budget(&label, need, budget);
+    }
+}
+
 /// What stages 1–4 hand to stage 5: the gate, the distance domains, the
 /// unwhitened strips and the domain-restricted metric.
 struct StripsAndMetric {
@@ -4651,9 +4706,11 @@ struct StripsAndMetric {
     /// One per occupied, then with the occupied gate one per dressed occupied
     /// ([`Self::dressed`]).
     strips: Vec<Strip>,
+    /// [`strip_passes::Built::charged`].
+    dressed_charged: usize,
     /// Why the dressed strips are in memory although they may not fit: what they
     /// need above the budget is then allowed.
-    over: Option<String>,
+    over: Option<strip_passes::Over>,
     metric_blocks: MetricBlocks,
     /// The rank stripe: `strips` then holds [`Strip::absent`] for every
     /// occupied outside `stripe.needed`, and the built ones cover this
@@ -4683,10 +4740,9 @@ impl StripsAndMetric {
         (self.strips.len() == 2 * no && no > 0).then_some(no)
     }
 
-    /// Bytes of the dressed strips held in memory.
-    fn dressed_bytes(&self) -> usize {
-        let at = self.dressed().unwrap_or(self.strips.len());
-        self.strips[at..].iter().map(|st| 8 * st.b.len()).sum()
+    /// Bytes of the values of the strips that are in memory.
+    fn strips_in_memory(&self) -> usize {
+        self.strips.iter().map(|st| 8 * st.b.len()).sum()
     }
 }
 
@@ -4715,11 +4771,11 @@ fn strips_and_metric(
     cut: Cutoff,
     pair_gate_cal: Option<f64>,
     dcfg: &DirectConfig,
-    gate: Option<SolveGate>,
+    budget: AssemblyBudget,
     dressed: bool,
     stats: &mut DirectStats,
 ) -> Result<StripsAndMetric, FerricError> {
-    let no = spaces.no;
+    let (no, gate) = (spaces.no, budget.gate());
     let pair_skip = dcfg
         .pair_skip
         .resolve(&op)
@@ -4796,9 +4852,14 @@ fn strips_and_metric(
         dcfg,
         maps: &maps,
         qpair: qpair.as_ref(),
-        budget: gate.map(|g| g.budget_bytes),
+        gate: gate.map(|g| g.budget_bytes),
+        budget: budget.bytes,
     };
-    let (strips, over) = passes.build(dressed, &est, stats)?;
+    let strip_passes::Built {
+        strips,
+        charged: dressed_charged,
+        over,
+    } = passes.build(dressed, &est, stats)?;
     stats.t_eri3_s = t0.elapsed().as_secs_f64();
     mem_trace(
         "stage3",
@@ -4837,6 +4898,7 @@ fn strips_and_metric(
         reach,
         virt_dom,
         strips,
+        dressed_charged,
         over,
         metric_blocks,
         stripe,
@@ -5199,12 +5261,12 @@ pub fn gate_squares(eps: f64, fock_screen: bool) -> usize {
 /// `W` + the running wave's group scratch + blocks so far) or the solve's
 /// (blocks + PCG vectors) over the budget. Groups not yet started are
 /// skipped once it trips.
-struct BlockCharge<'a> {
+///
+/// Strips of the occupied gate that are allowed over the budget
+/// ([`StripsAndMetric::over`]) are not in `base_bytes`.
+struct BlockCharge {
     budget_bytes: usize,
     base_bytes: usize,
-    /// The part of `base_bytes` that may go over the budget, and why
-    /// ([`StripsAndMetric::over`]). Going over is printed and recorded.
-    over: Option<(usize, &'a str)>,
     est: DirectMemoryEstimate,
     /// The running wave's reserved group scratch ([`GroupWave::scratch`]).
     scratch: AtomicUsize,
@@ -5215,7 +5277,7 @@ struct BlockCharge<'a> {
     tripped: Mutex<Option<(String, bool)>>,
 }
 
-impl BlockCharge<'_> {
+impl BlockCharge {
     fn is_tripped(&self) -> bool {
         match self.tripped.lock() {
             Ok(t) => t.is_some(),
@@ -5237,15 +5299,6 @@ impl BlockCharge<'_> {
         let held = (base + r_tot).max(solve);
         if held <= self.budget_bytes {
             return;
-        }
-        if let Some((may, why)) = self.over {
-            if held - may.min(base) <= self.budget_bytes && solve <= self.budget_bytes {
-                let label = format!(
-                    "local MP2 with the strips of the occupied gate in memory, because {why},"
-                );
-                ferric_core::memory::choices::go_on_over_budget(&label, held, self.budget_bytes);
-                return;
-            }
         }
         let gb = |b: usize| b as f64 / 1e9;
         if let Ok(mut t) = self.tripped.lock() {
@@ -5287,7 +5340,7 @@ fn held_beside_proof(
         8 * (q.iter().map(Vec::len).sum::<usize>() + qmax.len())
     });
     memory.strips_bytes
-        + pre.dressed_bytes()
+        + pre.dressed_charged
         + memory.metric_bytes
         + own_w.iter().map(|w| 8 * w.len()).sum::<usize>()
         + pair_cands
@@ -5484,7 +5537,7 @@ fn fit_pair_slots(
         },
     };
     let base_bytes = stats.memory.strips_bytes
-        + pre.dressed_bytes()
+        + pre.dressed_charged
         + stats.memory.metric_bytes
         + stats.own_w_bytes_held;
     let run = |by_pair: bool| {
@@ -5509,7 +5562,6 @@ fn fit_pair_slots(
                 squares: gate_squares(eps, fock_screen.is_some()),
                 gate,
                 base_bytes,
-                over: pre.over.as_deref().map(|why| (pre.dressed_bytes(), why)),
                 est: stats.memory,
             },
         )
@@ -6471,7 +6523,10 @@ pub fn amplitude_lmp2_direct_with_virtuals(
         1.0,
         cfg.pair_gate_cal,
         dcfg,
-        Some(SolveGate { budget_bytes }),
+        AssemblyBudget {
+            bytes: budget_bytes,
+            gated: true,
+        },
         cfg.fock_screen,
     )?;
     // The exact solve footprint, now that the blocks exist (the charge gate
@@ -6736,7 +6791,7 @@ mod stage_b_tests {
             Cutoff::from(1e-4),
             Some(cal),
             dcfg,
-            None,
+            ungated_budget(),
             false,
             &mut st,
         )
@@ -7069,7 +7124,7 @@ mod stage_b_tests {
             Cutoff::from(1e-4),
             Some(0.7),
             &production(Eri3Pass::AuxMajor, 2),
-            None,
+            ungated_budget(),
             false,
             &mut st,
         );
@@ -7848,6 +7903,11 @@ mod stage_c_tests {
         pre_with(su, op, eps, Some(cal), &production_maps(None)).0
     }
 
+    const OPEN: AssemblyBudget = AssemblyBudget {
+        bytes: usize::MAX,
+        gated: false,
+    };
+
     /// Stages 1–4 at ε under `dcfg` (gate `cal`, `None` = every pair), with
     /// their counters.
     fn pre_with(
@@ -7859,7 +7919,7 @@ mod stage_c_tests {
     ) -> (StripsAndMetric, DirectStats) {
         let (mut st, cut) = (DirectStats::default(), eps.into());
         let pre = strips_and_metric(
-            &su.mol, &su.obs, &su.dfbs, op, &su.spaces, cut, cal, dcfg, None, false, &mut st,
+            &su.mol, &su.obs, &su.dfbs, op, &su.spaces, cut, cal, dcfg, OPEN, false, &mut st,
         )
         .unwrap();
         (pre, st)
@@ -9268,6 +9328,120 @@ mod memory_gate_tests {
         })
         .unwrap();
         close(direct.e_corr, in_core.e_corr, "in core");
+    }
+
+    /// One run of the smooth cutoff on butane under `policy` and `budget`.
+    fn smooth_run(
+        c: &Case,
+        policy: StoragePolicy,
+        budget: usize,
+        eri3_pass: Eri3Pass,
+    ) -> Result<(AmplitudeLmp2Result, DirectStats), FerricError> {
+        let cfg = AmplitudeLmp2Config {
+            switch_ratio: 2.0,
+            fock_screen: Some(1.0),
+            ..lcfg(c, 1e-3, budget)
+        };
+        let dcfg = DirectConfig {
+            eri3_pass,
+            ..maps()
+        };
+        let op = Operator::coulomb();
+        with_storage_policy(policy, || {
+            amplitude_lmp2_direct_with_virtuals(
+                &c.mol, &c.obs, &c.dfbs, op, &c.rhf, &cfg, &dcfg, &c.vvhv,
+            )
+        })
+    }
+
+    /// Where the strips are changes no bit at budgets that hold neither all strips
+    /// nor the scratch the stages ask for: the slabs of the second pass, the reused
+    /// factors and the groups of the pair fits follow from the shapes and the budget.
+    #[test]
+    fn the_place_of_the_strips_moves_no_bit_at_a_tight_budget() {
+        let c = case(4);
+        let mut compared = 0;
+        for pass in [Eri3Pass::AuxMajor, Eri3Pass::Batches] {
+            let (_, st) = pinned(|| smooth_run(&c, StoragePolicy::Auto, AMPLE, pass)).unwrap();
+            let m = st.memory;
+            for quarters in [9, 11, 13, 16, 20, 26, 34, 50] {
+                let budget = 2 * m.metric_bytes + m.strips_bytes / 4 * quarters;
+                let run = |policy| pinned(|| smooth_run(&c, policy, budget, pass));
+                let (disk, on) = run(StoragePolicy::Disk).unwrap();
+                assert!(on.strips_on_disk);
+                let (mem, off) = match run(StoragePolicy::Memory) {
+                    // the vectors of the solve do not fit in memory there
+                    Err(FerricError::MemoryExhausted(_)) => continue,
+                    r => r.unwrap(),
+                };
+                assert!(!off.strips_on_disk);
+                let what = format!("{pass:?}, {quarters}/4 of the strips");
+                assert_eq!(on.n_strip_passes, off.n_strip_passes, "{what}");
+                assert_eq!(on.n_groups_by_pair, off.n_groups_by_pair, "{what}");
+                assert_eq!(on.n_eri3_slabs, off.n_eri3_slabs, "{what}");
+                assert_eq!(disk.e_corr.to_bits(), mem.e_corr.to_bits(), "{what}");
+                compared += 1;
+            }
+        }
+        assert!(compared >= 12, "{compared} budgets compared");
+    }
+
+    /// A scratch disk that has room when it is asked and fails when the plain or the
+    /// dressed strips are written, or whose folder cannot be written to, ends no run:
+    /// the strips stay in memory with the same bits, and the record has it where the
+    /// budget does not hold them.
+    #[test]
+    fn a_scratch_disk_that_fails_leaves_the_strips_in_memory() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
+        use ferric_core::memory::pool;
+        use ferric_tensors::store::scratch::{set_scratch_dir, with_room_for_writes};
+        let c = case(4);
+        let pass = Eri3Pass::AuxMajor;
+        let (_, st) = pinned(|| smooth_run(&c, StoragePolicy::Auto, AMPLE, pass)).unwrap();
+        let (m, plain) = (st.memory, st.strip_bytes_total as u64);
+        let small = 2 * m.strips_bytes + 2 * m.metric_bytes + m.strips_bytes / 4 * 3;
+        // Both budgets hold the vectors of the solve in memory but not all strips.
+        for (budget, passes) in [(small + m.strips_bytes / 2, 1), (small, 2)] {
+            let policy = StoragePolicy::Auto;
+            let go = |room: u64| {
+                pool::install_global(pool::MemoryPool::with_capacity_bytes(AMPLE));
+                let r =
+                    pinned(|| with_room_for_writes(room, || smooth_run(&c, policy, budget, pass)));
+                let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
+                pool::clear_global();
+                let (r, st) = r.unwrap();
+                assert_eq!(st.n_strip_passes, passes);
+                let why = said.and_then(|c| c.fitted);
+                (r.e_corr.to_bits(), st.strips_on_disk, why)
+            };
+            let (want, on_disk, why) = go(u64::MAX);
+            assert!(on_disk && why.is_none());
+            // Nothing can be written, or the plain strips but not the dressed ones.
+            // The blocks take less than their bound, so only the two kinds of strips
+            // together are over the smaller budget.
+            for (room, some_on_disk) in [(0, false), (plain, passes == 2)] {
+                let (bits, on_disk, why) = go(room);
+                assert_eq!(bits, want, "{passes} passes, room for {room} bytes");
+                assert_eq!(
+                    on_disk, some_on_disk,
+                    "{passes} passes, room for {room} bytes"
+                );
+                assert_eq!(why.is_some(), passes == 2 && !on_disk, "{why:?}");
+                if let Some(why) = why {
+                    assert!(why.contains("the scratch disk failed"), "{why}");
+                }
+            }
+            set_scratch_dir(Some("/nonexistent-scratch".into()));
+            let (bits, on_disk, why) = go(u64::MAX);
+            set_scratch_dir(None);
+            assert_eq!(
+                (bits, on_disk, why.is_some()),
+                (want, false, budget == small)
+            );
+        }
     }
 
     /// The ungated assembly (the historical code path) and its ragged system.
