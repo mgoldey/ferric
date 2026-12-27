@@ -98,14 +98,19 @@ impl StripPasses<'_> {
     }
 
     /// One evaluation of the integrals for the strips of `orb`. Under a budget
-    /// the slab scratch gets what the strips leave.
-    fn run(&self, orb: &StripOrbitals, stats: &mut DirectStats) -> Result<Vec<Strip>, FerricError> {
-        stats.n_strip_passes += 1;
+    /// the slab scratch gets what these strips and the `held` bytes of others leave.
+    fn run(
+        &self,
+        orb: &StripOrbitals,
+        held: usize,
+        stats: &mut DirectStats,
+    ) -> Result<Vec<Strip>, FerricError> {
         let (maps, dcfg) = (self.maps, self.dcfg);
-        let scratch = match self.budget {
-            Some(b) => stage3_scratch(dcfg.scratch_budget_bytes, b, self.bytes(orb)),
+        let left = |strips: usize| match self.budget {
+            Some(b) => stage3_scratch(dcfg.scratch_budget_bytes, b, strips),
             None => dcfg.scratch_budget_bytes,
         };
+        let scratch = left(self.bytes(orb) + held);
         // The strips' last bits follow the slab size, so a slab's share of the cap
         // is a function of the cap alone; the width caps the batches in flight.
         let slab_cap = batch_slab_cap(dcfg, scratch);
@@ -156,7 +161,7 @@ impl StripPasses<'_> {
                 None => aux_major_pass(&bctx, scratch, stats),
                 Some(s) => {
                     let limits = strip_owner::Stage3Budget {
-                        scratch: dcfg.scratch_budget_bytes,
+                        scratch: left(held),
                         total: self.budget,
                     };
                     let doms = (maps.aux_dom.as_slice(), maps.virt_dom.as_slice());
@@ -164,6 +169,7 @@ impl StripPasses<'_> {
                 }
             },
         };
+        stats.n_strip_passes += 1;
         let needed = stripe.as_ref().map(|s| s.needed.as_slice());
         collect_strips(
             orb.of.len(),
@@ -185,7 +191,7 @@ impl StripPasses<'_> {
         let no = self.spaces.no;
         if !dressed {
             let mut strips = Vec::with_capacity(no);
-            self.in_pieces(false, stats, |_, run| {
+            self.in_pieces(false, 0, stats, |_, run| {
                 strips.append(run);
                 Ok(())
             })?;
@@ -237,7 +243,7 @@ impl StripPasses<'_> {
             return Ok(None);
         }
         let no = self.spaces.no;
-        match self.run(&self.orbitals(0..no, 0..no), stats) {
+        match self.run(&self.orbitals(0..no, 0..no), 0, stats) {
             Ok(strips) => Ok(Some(strips)),
             // the strip owners' refusal: voted, before any integral
             Err(FerricError::MemoryExhausted(_)) => Ok(None),
@@ -247,10 +253,12 @@ impl StripPasses<'_> {
 
     /// The plain or the dressed strips in as few passes as the budget admits (the
     /// strip owners refuse a pass that is too large, on every rank alike), each
-    /// given to `take` with the number of its first occupied.
+    /// given to `take` with the number of its first occupied. `held` bytes of
+    /// other strips are in memory beside them.
     fn in_pieces(
         &self,
         dressed: bool,
+        held: usize,
         stats: &mut DirectStats,
         mut take: impl FnMut(usize, &mut Vec<Strip>) -> Result<(), FerricError>,
     ) -> Result<(), FerricError> {
@@ -262,7 +270,7 @@ impl StripPasses<'_> {
                 true => self.orbitals(0..0, start..end),
                 false => self.orbitals(start..end, 0..0),
             };
-            match self.run(&orb, stats) {
+            match self.run(&orb, held, stats) {
                 Ok(mut run) => take(start, &mut run)?,
                 Err(FerricError::MemoryExhausted(_)) if end - start > 1 => {
                     n = (end - start).div_ceil(2);
@@ -291,7 +299,7 @@ impl StripPasses<'_> {
             );
         }
         let mut strips = Vec::with_capacity(2 * no);
-        self.in_pieces(false, stats, |_, run| {
+        self.in_pieces(false, 0, stats, |_, run| {
             strips.append(run);
             Ok(())
         })?;
@@ -311,7 +319,8 @@ impl StripPasses<'_> {
             Ok((store, placed))
         });
         let (mut store, placed) = agree_on_stripe(self.dcfg, "the store of the strips", made)?;
-        self.in_pieces(true, stats, |start, run| {
+        let held = 8 * strips.iter().map(|st| st.b.len()).sum::<usize>();
+        self.in_pieces(true, held, stats, |start, run| {
             let wrote = match &mut store {
                 Some(store) => store.write(no + start, run),
                 None => Ok(()),

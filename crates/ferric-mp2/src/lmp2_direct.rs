@@ -8060,29 +8060,27 @@ mod stage_c_tests {
     /// The trivial limit of the split solve: a share that owns every block (one
     /// rank, no MPI world) runs the same PCG as no share at all, so the
     /// amplitudes, the energy and the true residual are bit for bit the plain
-    /// solve's, at any budget.
+    /// solve's.
     #[test]
     fn a_share_owning_every_block_is_the_plain_solve() {
         let su = setup("alkane_4.xyz", 4);
         let pre = pre_of(&su, Operator::coulomb(), 1e-4, 0.7);
         let (plain, _) = fit(&su, &pre, 1e-4, &production_maps(None), FitPath::Cholesky);
-        for budget in [0, usize::MAX] {
-            solves_as_a_share(&plain, &su.spaces.f_oo, budget);
-        }
+        solves_as_a_share(&plain, &su.spaces.f_oo);
     }
 
     /// `plain` and a share of it that owns every block solve bit for bit alike.
-    fn solves_as_a_share(plain: &Ragged, f_oo: &Array2<f64>, budget: usize) {
+    fn solves_as_a_share(plain: &Ragged, f_oo: &Array2<f64>) {
         use crate::lmp2_amplitude::hylleraas_energy_and_residual;
-        use crate::ragged::{solve_ragged_budgeted_with, RaggedShare};
+        use crate::ragged::{solve_ragged_with, RaggedShare};
         use ferric_core::parallel::ParallelContext;
         let mut shared = plain.clone();
         shared.share = Some(RaggedShare {
             ctx: ParallelContext::for_rank(0, 1),
             owned: vec![true; shared.pairs.len()],
         });
-        let a = solve_ragged_budgeted_with(plain, f_oo, 1e-9, 200, budget, 0.0);
-        let b = solve_ragged_budgeted_with(&shared, f_oo, 1e-9, 200, budget, 0.0);
+        let a = solve_ragged_with(plain, f_oo, 1e-9, 200, 0.0);
+        let b = solve_ragged_with(&shared, f_oo, 1e-9, 200, 0.0);
         assert_eq!(a.decision, b.decision);
         assert!(a.solve.converged && a.solve.iterations > 3);
         assert_eq!(a.solve.iterations, b.solve.iterations);
@@ -9204,7 +9202,7 @@ mod memory_gate_tests {
                 pool::clear_global();
                 let (over, st) = run.unwrap();
                 assert_eq!((st.n_strip_passes, st.strips_on_disk), (2, false));
-                assert_eq!(over.e_corr.to_bits(), tight.e_corr.to_bits(), "{why}");
+                close(over.e_corr, e0, why);
                 let said =
                     |c: Choice| c.site == OVER_BUDGET_SITE && c.fitted.unwrap().contains(why);
                 assert!(record.into_iter().any(said), "not recorded: {why}");

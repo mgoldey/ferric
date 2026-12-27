@@ -327,7 +327,7 @@ pub struct Ragged {
 ///
 /// Every rank lists every block, so the index maps and the masks are whole,
 /// but a block this rank does not own is hollow: its `j_blk` and `denom` are
-/// empty. The PCG ([`solve_ragged_budgeted_steered`]
+/// empty. The PCG ([`solve_ragged_steered`]
 /// and its callers) then keeps its vectors over the owned blocks only,
 /// exchanges the search direction each iteration, and sums its dot products
 /// over the ranks. The matvec computes the owned output blocks only and reads
@@ -1861,31 +1861,15 @@ pub struct PlanDecision {
     pub resident_bytes: usize,
 }
 
-/// [`solve_ragged`] that also returns the CG coefficient trace, budgeted
-/// against the resolved default memory budget
-/// ([`ferric_core::memory::resolve_budget_bytes`]); see
-/// [`solve_ragged_budgeted`].
+/// [`solve_ragged`] that also returns the CG coefficient trace: [`solve_ragged_with`]
+/// at ρ* = 0.
 pub fn solve_ragged_traced(
     rg: &Ragged,
     f_oo: &Array2<f64>,
     rtol: f64,
     max_iter: usize,
 ) -> RaggedSolve {
-    let budget = ferric_core::memory::resolve_budget_bytes(None);
-    solve_ragged_budgeted(rg, f_oo, rtol, max_iter, budget).0
-}
-
-/// The ragged PCG solve charged to a memory budget, every Fvv product dense: [`solve_ragged_budgeted_with`] at ρ* = 0,
-/// returning the solve and the plan decision only.
-pub fn solve_ragged_budgeted(
-    rg: &Ragged,
-    f_oo: &Array2<f64>,
-    rtol: f64,
-    max_iter: usize,
-    budget_bytes: usize,
-) -> (RaggedSolve, PlanDecision) {
-    let b = solve_ragged_budgeted_with(rg, f_oo, rtol, max_iter, budget_bytes, 0.0);
-    (b.solve, b.decision)
+    solve_ragged_with(rg, f_oo, rtol, max_iter, 0.0).solve
 }
 
 /// A budgeted ragged solve together with the operator it ran on, kept so a
@@ -1908,56 +1892,50 @@ impl BudgetedSolve {
     }
 }
 
-/// The ragged PCG solve charged to a memory budget. The blocks whose retained
+/// The ragged PCG solve with its vectors in memory. The blocks whose retained
 /// density is below ρ* = `fvv_rho_star` take the sparse Fvv product
-/// ([`PairPlan`]). `budget_bytes` never refuses a solve: more workers of the
-/// matvec take what it leaves beside [`solve_resident_bytes`], and the iterates
-/// have the same bits for every number of them.
-pub fn solve_ragged_budgeted_with(
+/// ([`PairPlan`]). The matvec runs as many workers as the process pool holds,
+/// and the iterates have the same bits for every number of them.
+pub fn solve_ragged_with(
     rg: &Ragged,
     f_oo: &Array2<f64>,
     rtol: f64,
     max_iter: usize,
-    budget_bytes: usize,
     fvv_rho_star: f64,
 ) -> BudgetedSolve {
-    solve_ragged_budgeted_steered(rg, f_oo, rtol, max_iter, budget_bytes, fvv_rho_star, |_| {
-        None
-    })
+    solve_ragged_steered(rg, f_oo, rtol, max_iter, fvv_rho_star, |_| None)
 }
 
-/// [`solve_ragged_budgeted_with`] with a CONTINUATION rule. Each time the PCG
+/// [`solve_ragged_with`] with a CONTINUATION rule. Each time the PCG
 /// reaches its current tolerance, `steer(relres)` may return a tighter one;
 /// the SAME Krylov sequence then carries on (no restart, no extra matvec), so
 /// the iterates are bitwise those of a straight solve at the final tolerance.
 /// `cg_max_iter` bounds the iterations over all the stages together.
-#[allow(clippy::too_many_arguments)]
-pub fn solve_ragged_budgeted_steered<S>(
+pub fn solve_ragged_steered<S>(
     rg: &Ragged,
     f_oo: &Array2<f64>,
     rtol: f64,
     max_iter: usize,
-    budget_bytes: usize,
     fvv_rho_star: f64,
     steer: S,
 ) -> BudgetedSolve
 where
     S: FnMut(f64) -> Option<f64>,
 {
-    budgeted_steered_rhs(
+    steered_rhs(
         rg,
         f_oo,
         (neg_j_rhs(rg), Parity::Even),
         rtol,
         max_iter,
-        (budget_bytes, Tier::Memory.into()),
+        Tier::Memory.into(),
         fvv_rho_star,
         steer,
     )
     .expect("symmetric Fock blocks; a solve in memory does no IO")
 }
 
-/// [`solve_ragged_budgeted_steered`] with the PCG vectors where
+/// [`solve_ragged_steered`] with the PCG vectors where
 /// [`pcg_place`] puts them under `budget_bytes` and the storage policy: the
 /// same bits, and [`PCG_OFF_MEMORY_VECTORS`] instead of
 /// [`PCG_RESIDENT_VECTORS`] vectors in memory when they are on disk.
@@ -1978,13 +1956,13 @@ where
     S: FnMut(f64) -> Option<f64>,
 {
     let place = pcg_place(rg, budget_bytes);
-    budgeted_steered_rhs(
+    steered_rhs(
         rg,
         f_oo,
         (neg_j_rhs(rg), Parity::Even),
         rtol,
         max_iter,
-        (budget_bytes, place),
+        place,
         fvv_rho_star,
         steer,
     )
@@ -1994,8 +1972,7 @@ where
 /// solves `P A P t = P rhs` (the amplitude equations are `rhs = −J`, which is
 /// what [`solve_ragged`] passes). `rhs` holds one `(|Da|, |Db|)` block per
 /// stored pair in `rg.pairs` order, for the order `(i, j)` it is stored in: that of
-/// `(j, i)` is taken as its transpose. Budgeted like [`solve_ragged_traced`] (resolved
-/// default budget, every Fvv product dense), so `rhs = −J` reproduces
+/// `(j, i)` is taken as its transpose. Every Fvv product is dense, as in [`solve_ragged_traced`], so `rhs = −J` reproduces
 /// [`solve_ragged_traced`] bit for bit.
 pub fn solve_ragged_rhs(
     rg: &Ragged,
@@ -2004,10 +1981,9 @@ pub fn solve_ragged_rhs(
     rtol: f64,
     max_iter: usize,
 ) -> RaggedSolve {
-    let budget = ferric_core::memory::resolve_budget_bytes(None);
-    let at = (budget, Tier::Memory.into());
+    let at = Tier::Memory.into();
     let rhs = (rhs.to_vec(), Parity::Even);
-    budgeted_steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, 0.0, |_| None)
+    steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, 0.0, |_| None)
         .expect("symmetric Fock blocks; a solve in memory does no IO")
         .solve
 }
@@ -2035,26 +2011,23 @@ pub fn solve_ragged_rhs_stored(
     tier: Option<Tier>,
     parity: Parity,
 ) -> Result<BudgetedSolve, FerricError> {
-    let at = (
-        budget_bytes,
-        PcgPlace {
-            tier: tier.unwrap_or_else(|| pcg_tier(rg, budget_bytes)),
-            panel_elems: pcg_panel_elems(rg, budget_bytes),
-        },
-    );
-    budgeted_steered_rhs(rg, f_oo, (rhs, parity), rtol, max_iter, at, 0.0, |_| None)
+    let at = PcgPlace {
+        tier: tier.unwrap_or_else(|| pcg_tier(rg, budget_bytes)),
+        panel_elems: pcg_panel_elems(rg, budget_bytes),
+    };
+    steered_rhs(rg, f_oo, (rhs, parity), rtol, max_iter, at, 0.0, |_| None)
 }
 
-/// [`solve_ragged_budgeted_steered`] with an explicit right-hand side,
+/// [`solve_ragged_steered`] with an explicit right-hand side,
 /// and the place of the PCG vectors.
 #[allow(clippy::too_many_arguments)]
-fn budgeted_steered_rhs<S>(
+fn steered_rhs<S>(
     rg: &Ragged,
     f_oo: &Array2<f64>,
     (rhs, parity): (Vec<Array2<f64>>, Parity),
     rtol: f64,
     max_iter: usize,
-    (budget_bytes, place): (usize, PcgPlace),
+    place: PcgPlace,
     fvv_rho_star: f64,
     steer: S,
 ) -> Result<BudgetedSolve, FerricError>
@@ -2077,11 +2050,7 @@ where
     );
     crate::lmp2_direct::mem_trace(
         "solve-plan",
-        &[
-            ("plan", decision.plan_bytes),
-            ("resident", resident_bytes),
-            ("budget", budget_bytes),
-        ],
+        &[("plan", decision.plan_bytes), ("resident", resident_bytes)],
     );
     let product = plan.product(rg, f_oo, parity);
     let solve = pcg_steered(
