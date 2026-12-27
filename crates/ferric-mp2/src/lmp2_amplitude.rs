@@ -2967,7 +2967,7 @@ impl CandidateBounds {
         });
         let averaged = |x: Vec<f64>| {
             let x = near.bound(&x, nv);
-            let most = row_max(&x, nv);
+            let most = row_max(&x, (no, nv));
             (x, most)
         };
         Self {
@@ -3605,11 +3605,11 @@ pub fn assemble_ragged_on_factor(
     .map(|r| r.0)
 }
 
-/// The largest element of each row of `x` (rows of `nv`).
-fn row_max(x: &[f64], nv: usize) -> Vec<f64> {
-    x.chunks(nv)
-        .map(|row| row.iter().copied().fold(0.0f64, f64::max))
-        .collect()
+/// The largest element of each of the `no` rows of `x` (rows of `nv`), 0 of a
+/// row without elements.
+fn row_max(x: &[f64], (no, nv): (usize, usize)) -> Vec<f64> {
+    let of = |i: usize| x[i * nv..(i + 1) * nv].iter().copied().fold(0.0, f64::max);
+    (0..no).map(of).collect()
 }
 
 /// The largest `|B̃_P,ia|` over the virtuals, `(P, i)`: the row weights of the aux

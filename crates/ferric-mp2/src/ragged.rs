@@ -1459,7 +1459,7 @@ pub(crate) fn least_gate_denominator(fo: &[f64], fv: &[f64]) -> Option<f64> {
 pub fn occupied_bound_weights(q_dressed: &[f64], fo: &[f64], fv: &[f64]) -> Option<Vec<f64>> {
     let d = gate_denominators(fo, fv)?;
     let over = |row: &[f64]| row.iter().zip(&d).map(|(q, d)| q / d).collect::<Vec<_>>();
-    Some(q_dressed.chunks(fv.len()).flat_map(over).collect())
+    Some(q_dressed.chunks(fv.len().max(1)).flat_map(over).collect())
 }
 
 /// Whether virtual `a` can index an element of pair `(i, j)`, in either order,

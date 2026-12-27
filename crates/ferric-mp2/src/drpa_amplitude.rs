@@ -1344,6 +1344,9 @@ fn dense_gate(
     let (no, nv) = (lp.no, lp.nv);
     let kappa = cfg.fock_screen.filter(|_| cfg.eps > 0.0);
     let mut gate = b2.clone();
+    if gate.is_empty() {
+        return gate; // no virtual orbital: `exact_chunks` takes no empty chunk
+    }
     let all: Vec<usize> = (0..nv).collect();
     let fv = lp.f_vv.diag().to_vec();
     let of_pair = |k: usize, l: usize| b2.slice(s![k * nv..(k + 1) * nv, l * nv..(l + 1) * nv]);
