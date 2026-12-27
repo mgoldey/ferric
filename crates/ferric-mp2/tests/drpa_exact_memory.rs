@@ -320,8 +320,13 @@ fn a_full_scratch_disk_puts_the_diis_history_over_the_budget_and_says_so() {
             assert!(peak >= in_memory, "the history is not counted");
         }
     };
-    check(&sys, ample, false);
-    check(&sys, least, true);
+    // `storage = "disk"` names a place that has no room: as `auto` there
+    for policy in [StoragePolicy::Auto, StoragePolicy::Disk] {
+        with_storage_policy(policy, || {
+            check(&sys, ample, false);
+            check(&sys, least, true);
+        });
+    }
     let (r, ..) = run(&sys, bare - 1);
     let msg = r.unwrap_err().to_string();
     assert!(msg.contains("dRPA Riccati solve"), "{msg}");

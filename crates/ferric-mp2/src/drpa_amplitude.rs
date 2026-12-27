@@ -743,8 +743,9 @@ impl RiccatiSize {
     /// Where the DIIS history of a solve goes: in memory when `budget_bytes` holds
     /// it beside the least of the solve, else on scratch disk if that has room;
     /// or as `[memory] storage` says. Follows from the shapes and the budget. A
-    /// move is printed. The flag says that neither has room: the history stays in
-    /// memory, over the budget.
+    /// move is printed, and so is a history that stays in memory because the disk
+    /// named has no room. The flag says that neither has room: the history stays
+    /// in memory, over the budget.
     fn place_history(
         &self,
         diis: Option<usize>,
@@ -758,12 +759,21 @@ impl RiccatiSize {
             let free = scratch::free_bytes(&scratch::scratch_dir());
             free.is_none_or(|free| scratch::disk_fits(whole as u64, free))
         };
+        let fits = self.least().saturating_add(whole) <= budget_bytes;
         let (tier, over) = match local_storage_policy()? {
             StoragePolicy::Memory => (Tier::Memory, false),
-            StoragePolicy::Disk | StoragePolicy::Recompute => (Tier::Disk, false),
-            StoragePolicy::Auto if self.least().saturating_add(whole) <= budget_bytes => {
+            StoragePolicy::Disk | StoragePolicy::Recompute if room() => (Tier::Disk, false),
+            StoragePolicy::Disk | StoragePolicy::Recompute if fits => {
+                eprintln!(
+                    "local dRPA: the {DIIS_LABEL} stays in memory, because {} has no room for its \
+                     {:.3} GB",
+                    scratch::scratch_dir().display(),
+                    whole as f64 / 1e9
+                );
                 (Tier::Memory, false)
             }
+            StoragePolicy::Disk | StoragePolicy::Recompute => (Tier::Memory, true),
+            StoragePolicy::Auto if fits => (Tier::Memory, false),
             StoragePolicy::Auto if room() => {
                 let want = VecHistory::want(DIIS_LABEL, s, self.kept, 2);
                 move_notice("local dRPA", &want, Tier::Disk);
