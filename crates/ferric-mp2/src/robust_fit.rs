@@ -333,6 +333,13 @@ impl FitFrame {
     }
 }
 
+/// Bytes that making a fit of occupied `k` takes beside it, `scratch` of them for the
+/// solve: first its three-index integrals are read, then they are held.
+fn made_bytes(inputs: &dyn FitInputs, (k, columns): (usize, usize), scratch: usize) -> usize {
+    let (held, read) = inputs.off_memory_bytes(&[k], columns);
+    read.max(held + scratch)
+}
+
 /// [`FitFrame::scratch_bytes`] of a domain of `fitted` functions.
 fn solve_bytes(fitted: usize, block: usize, cols: usize) -> usize {
     8 * (fitted * (fitted + cols) + block * (fitted + cols))
@@ -531,7 +538,10 @@ impl<'a> FitStore<'a> {
     ) -> Result<Self, FerricError> {
         let lens: Vec<usize> = frames.iter().map(FitFrame::elements).collect();
         let dims = inputs.shell_dims();
-        let one = |f: &FitFrame| f.scratch_bytes(dims) + 8 * f.elements();
+        let one = |f: &FitFrame| {
+            let asked = (f.k, f.cols.len());
+            made_bytes(&inputs, asked, f.scratch_bytes(dims)) + 8 * f.elements()
+        };
         let one = frames.iter().map(one).max().unwrap_or(0);
         let width = WorkerWidth::beside(one, 0, budget);
         let frames = Arc::new(frames);
@@ -680,8 +690,10 @@ impl<'a> FitStore<'a> {
     }
 
     /// Bytes that making the fit of occupied `k` takes beside it.
-    pub(crate) fn solve_bytes(&self, dims: &[usize], k: usize) -> usize {
-        self.frames[k].scratch_bytes(dims)
+    pub(crate) fn solve_bytes(&self, inputs: &dyn FitInputs, k: usize) -> usize {
+        let frame = &self.frames[k];
+        let scratch = frame.scratch_bytes(inputs.shell_dims());
+        made_bytes(inputs, (k, frame.cols.len()), scratch)
     }
 
     /// What [`FitStore::picked`] holds of the fit of each of the occupieds `of`.
@@ -1004,8 +1016,8 @@ impl FitTiles<'_> {
             let parts = self.fits.parts(dims, &both, virtuals);
             fits = parts.iter().map(|(_, part)| 8 * part.elements()).sum();
             let one = |(m, part): &(usize, FitFrame)| {
-                let (held, read) = self.inputs.off_memory_bytes(&[*m], frames[*m].cols.len());
-                read.max(held + part.scratch_bytes(dims))
+                let asked = (*m, frames[*m].cols.len());
+                made_bytes(self.inputs, asked, part.scratch_bytes(dims))
             };
             made = match self.fits.tier() {
                 Tier::Recompute => parts.iter().map(one).max().unwrap_or(0),
@@ -1105,7 +1117,13 @@ impl TileSource for FitTiles<'_> {
                 let asked = self.fits.frames.iter().map(asked);
                 occupieds * copy + ColumnFile::buffer_bytes(asked, pass_of(copies))
             }
-            (_, Tier::Recompute) => occupieds * copy + at_once * most(&|f| f.scratch_bytes(dims)),
+            (_, Tier::Recompute) => {
+                let made = |f: &FitFrame| {
+                    let asked = (f.k, f.cols.len());
+                    made_bytes(self.inputs, asked, f.scratch_bytes(dims))
+                };
+                occupieds * copy + at_once * most(&made)
+            }
         };
         fits + self.inputs.gathered_bytes(occupieds, n, copies)
     }
@@ -1433,6 +1451,55 @@ mod tests {
     }
 
     /// Columns can be picked in any subset; a virtual without integrals is zero.
+    /// Integrals that are not in memory: a copy of 1000 bytes read through 5000.
+    #[derive(Clone)]
+    struct Far<'a>(DenseInputs<'a>);
+
+    impl FitInputs for Far<'_> {
+        fn shell_dims(&self) -> &[usize] {
+            self.0.shell_dims()
+        }
+
+        fn metric(&self, p: &[usize], q: &[usize]) -> Result<Array2<f64>, FerricError> {
+            self.0.metric(p, q)
+        }
+
+        fn integrals(
+            &self,
+            k: usize,
+            on: (&[usize], &[usize]),
+            out: ArrayViewMut2<'_, f64>,
+        ) -> Result<(), FerricError> {
+            self.0.integrals(k, on, out)
+        }
+
+        fn off_memory_bytes(&self, of: &[usize], _: usize) -> (usize, usize) {
+            (1000 * of.len(), 5000 * of.len())
+        }
+    }
+
+    /// What the integrals of a fit are read through is part of what making it takes.
+    #[test]
+    fn a_fit_is_charged_with_the_integrals_it_reads() {
+        let c = case();
+        let window = FitWindow {
+            inner: 3.0,
+            outer: 6.0,
+        };
+        let near = c.fits_at(window, Tier::Recompute);
+        let frames = near.frames.as_ref().clone();
+        let budget = 1 << 14;
+        let far = FitStore::new(Far(c.inputs()), frames.clone(), Tier::Recompute, budget).unwrap();
+        for f in &frames {
+            let solve = f.scratch_bytes(&DIMS);
+            assert_eq!(near.solve_bytes(&c.inputs(), f.k), solve);
+            let want = (1000 + solve).max(5000);
+            assert_eq!(far.solve_bytes(&Far(c.inputs()), f.k), want);
+        }
+        let near = FitStore::new(c.inputs(), frames, Tier::Recompute, budget).unwrap();
+        assert!(far.width.width < near.width.width);
+    }
+
     #[test]
     fn picked_columns_are_those_of_the_square() {
         let c = case();

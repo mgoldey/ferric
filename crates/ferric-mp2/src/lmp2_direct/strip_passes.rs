@@ -226,7 +226,10 @@ const NAMED: &str = "storage = \"memory\" keeps them there";
 pub(super) const DISK_FAILED: &str = "the scratch disk failed";
 
 /// Every reason, which the ranks pass on by its place here.
-pub(super) const WHY_IN_MEMORY: [&str; 2] = [NAMED, DISK_FAILED];
+pub(super) const WHY_IN_MEMORY: [&str; 3] = [NAMED, DISK_FAILED, TILE];
+
+/// Why a run may go over the budget with its strips where the budget wants them.
+pub(super) const TILE: &str = "the integrals of a tile of its occupied gate are that large";
 
 /// The largest `x` of the ranks of a stripe.
 pub(super) fn agree_on_most(dcfg: &DirectConfig, x: usize) -> usize {

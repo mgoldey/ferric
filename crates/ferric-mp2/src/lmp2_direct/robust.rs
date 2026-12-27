@@ -642,7 +642,7 @@ fn held_rows(
         strip: strip.iter().map(counted).collect(),
         fit: (0..pairs.no).map(|k| fits.fit_bytes(k)).collect(),
         solve: (0..pairs.no)
-            .map(|k| fits.solve_bytes(dims, k).max(product))
+            .map(|k| fits.solve_bytes(fitted.inputs, k).max(product))
             .collect(),
     };
     let Some(mut parts) = blocks_within(&rows, &bytes, held, budget) else {
@@ -919,6 +919,12 @@ fn occupied_gate<'a>(
     let no = input.spaces.no;
     let ranks = input.pre.stripe.as_ref().map(|s| s.ctx);
     let mut tiles = Tiles::new(source, blocks, no, run);
+    // copies of strips in memory only make the products faster
+    if let Some((resident, budget)) = room.filter(|_| input.pre.strips_in_memory() > 0) {
+        if resident + tiles.made_bytes() > budget {
+            tiles.copy_only_off_memory();
+        }
+    }
     let keep = match room {
         Some((resident, budget)) => kept_within(&mut tiles, resident, decided_by(budget)),
         None => Ok(0),
@@ -1050,6 +1056,10 @@ pub(super) fn pair_slots(
         let reach = pairs.reach.as_ref();
         let room = rows.is_none().then_some((resident, budget));
         gate = occupied_gate(stage.source, &input, (&own, reach), (&fo, &fv), gated, room)?;
+        let tiles = gate.as_ref().map(|(tiles, _)| tiles);
+        // the tiles that do not stay are made beside those that do
+        let tiles = tiles.map_or(0, |t| t.kept_bytes() + t.made_bytes());
+        most = most.max(resident + tiles);
     }
     stats.pair_fit_s[1] += lap(&mut clock);
 
@@ -1111,8 +1121,11 @@ fn schwarz_screen(
             .map(|(b, c)| (scale.abs() * b.dot(&c)).max(0.0).sqrt())
             .collect())
     };
-    let one = |st: &Strip| 16 * st.len() + 8 * st.rows.len() * st.rows.len();
-    let one = pre.strips.iter().map(one).max().unwrap_or(0);
+    let one = |(k, st): (usize, &Strip)| {
+        let read = inputs.off_memory_bytes(&[k], st.cols.len()).1;
+        read + 16 * st.len() + 8 * st.rows.len() * st.rows.len()
+    };
+    let one = pre.strips.iter().enumerate().map(one).max().unwrap_or(0);
     let budget = input.gate.map_or(usize::MAX, |g| g.budget_bytes);
     let resident = pre.strips_in_memory() + pre.metric_blocks.bytes();
     let width = WorkerWidth::beside(one, resident, budget);

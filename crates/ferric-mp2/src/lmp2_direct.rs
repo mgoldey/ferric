@@ -2852,7 +2852,8 @@ fn record_strips(
     stats.strips_on_disk = strip_passes::agree_on_most(dcfg, on_disk) > 0;
     // of each rank: what it needs, its budget and which reason it has
     let whys = strip_passes::WHY_IN_MEMORY;
-    let why = over.and_then(|w| whys.iter().position(|x| *x == w));
+    let over = over.unwrap_or(strip_passes::TILE);
+    let why = whys.iter().position(|x| *x == over);
     let mine = match why.filter(|_| need > budget) {
         Some(why) => [need as f64, budget as f64, why as f64],
         None => [0.0; 3],
@@ -2874,7 +2875,11 @@ fn record_strips(
         n => format!(" on rank {rank} of {n}"),
     };
     let why = whys[r[2] as usize];
-    let label = format!("local correlation with its strips in memory{on}, because {why},");
+    let with = match why == strip_passes::TILE {
+        true => "",
+        false => " with its strips in memory",
+    };
+    let label = format!("local correlation{with}{on}, because {why},");
     ferric_core::memory::choices::go_on_over_budget(&label, r[0] as usize, r[1] as usize);
 }
 
@@ -6478,6 +6483,42 @@ mod memory_gate_tests {
                 full.n_fit_solves
             );
         }
+    }
+
+    /// A budget that holds the metric and the largest pair but no tile of the occupied gate:
+    /// the run goes on, and its record says why it is over.
+    #[test]
+    fn a_tile_the_budget_does_not_hold_is_recorded() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
+        use ferric_core::memory::pool;
+        let c = case(4);
+        let run = |budget: usize| {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(AMPLE));
+            let at = (LOOSE, near_fit());
+            let go = || smooth_run_at(&c, at, StoragePolicy::Disk, budget, Eri3Pass::AuxMajor);
+            let r = pinned(go);
+            let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
+            pool::clear_global();
+            (r.map(|r| r.0.e_corr.to_bits()), said.and_then(|c| c.fitted))
+        };
+        let (want, said) = run(AMPLE);
+        assert_eq!(said, None);
+        // the least budget of the run, to 1 %
+        let (mut lo, mut hi) = (1e5, 1e7);
+        while hi / lo > 1.01 {
+            let mid = f64::sqrt(lo * hi);
+            match run(mid as usize).0 {
+                Ok(_) => hi = mid,
+                Err(_) => lo = mid,
+            }
+        }
+        let (got, said) = run(hi as usize);
+        eprintln!("least {hi:.0}: {said:?}");
+        assert!((f64::from_bits(got.unwrap()) - f64::from_bits(want.unwrap())).abs() < 1e-10);
+        assert!(said.is_some_and(|w| w.contains("a tile of its occupied gate")));
     }
 
     /// The strips in memory go with the last pair or row of integrals that reads them, so a

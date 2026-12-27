@@ -145,6 +145,8 @@ pub struct Tiles<'a> {
     run: usize,
     /// The first tiles of [`Tiles::pairs_of_blocks`].
     kept: Vec<Array2<f64>>,
+    /// What is copied for the products of a tile. No bit depends on it.
+    copies: Copies,
     charge: Reservation,
 }
 
@@ -160,6 +162,7 @@ impl<'a> Tiles<'a> {
             no,
             run,
             kept: Vec::new(),
+            copies: Copies::All,
             charge: Reservation::inert("local MP2 kept tiles of integrals"),
         }
     }
@@ -223,21 +226,41 @@ impl<'a> Tiles<'a> {
         first..(first + self.run).min(self.no)
     }
 
+    /// From now on copy only what is not in memory for the products of a tile: slower, in
+    /// less memory.
+    pub(crate) fn copy_only_off_memory(&mut self) {
+        self.copies = Copies::OffMemory;
+    }
+
+    /// Bytes of a tile, its couplings and the copies behind it.
+    fn tile_and_copies(&self) -> usize {
+        let block = self.block();
+        tile_bytes(self.no, block) + self.source.gathered_bytes(self.no, 2 * block, self.copies)
+    }
+
+    /// The rows made at once for a tile, and their bytes.
+    fn rows_at_once(&self) -> (WorkerWidth, usize) {
+        let row = self.source.row_bytes(self.run, self.block());
+        let row = WorkerWidth::beside(row, 0, usize::MAX);
+        let bytes = row.bytes_at(row.live_workers("local MP2 tile", self.no));
+        (row, bytes)
+    }
+
+    /// Bytes held while a tile is made and its couplings are.
+    pub(crate) fn made_bytes(&self) -> usize {
+        self.tile_and_copies() + self.rows_at_once().1
+    }
+
     /// Bytes of a tile and its couplings, and of the rows made at once for it.
     fn charge_one(&self) -> (Reservation, Reservation) {
-        let block = self.block();
-        let row = WorkerWidth::beside(self.source.row_bytes(self.run, block), 0, usize::MAX);
+        let (row, bytes) = self.rows_at_once();
+        let what = "local MP2 integral products of a tile";
         (
             soft_charge(
                 "local MP2 tile of the occupied gate",
-                tile_bytes(self.no, block)
-                    + self.source.gathered_bytes(self.no, 2 * block, Copies::All),
+                self.tile_and_copies(),
             ),
-            noted(
-                "local MP2 integral products of a tile",
-                row.bytes_at(row.live_workers("local MP2 tile", self.no)),
-                row.charge_soft("local MP2 integral products of a tile", self.no),
-            ),
+            noted(what, bytes, row.charge_soft(what, self.no)),
         )
     }
 
@@ -255,7 +278,7 @@ impl<'a> Tiles<'a> {
         let (na, nb) = (a.len(), b.len());
         let every: Vec<usize> = (0..self.no).collect();
         let both = if x == y { a.to_vec() } else { [a, b].concat() };
-        let near = self.source.gathered((&every, &every), &both, Copies::All)?;
+        let near = self.source.gathered((&every, &every), &both, self.copies)?;
         let source = near.as_deref().unwrap_or(self.source);
         let mut out = Array2::<f64>::zeros((self.no * na, self.no * nb));
         let rows: Vec<_> = out.axis_chunks_iter_mut(Axis(0), na).enumerate().collect();
@@ -717,7 +740,8 @@ fn soft_charge(label: &str, bytes: usize) -> Reservation {
 }
 
 /// How many tiles stay: those that take at most half of what `budget` leaves
-/// beside `resident` bytes, since the blocks of the pairs grow beside them. None
+/// beside `resident` bytes, since the blocks of the pairs grow beside them, and no more
+/// than leaves room to make the others. None
 /// when `[memory] storage` asks for tensors out of memory, or when the pool does
 /// not hold them. Printed and recorded; `tiles` then has their charge.
 pub(crate) fn kept_within(
@@ -728,7 +752,10 @@ pub(crate) fn kept_within(
     use ferric_tensors::store::StoragePolicy;
     let room = match crate::local_memory::local_storage_policy()? {
         StoragePolicy::Disk | StoragePolicy::Recompute => 0,
-        StoragePolicy::Memory | StoragePolicy::Auto => budget.bytes.saturating_sub(resident) / 2,
+        StoragePolicy::Memory | StoragePolicy::Auto => {
+            let left = budget.bytes.saturating_sub(resident);
+            (left / 2).min(left.saturating_sub(tiles.made_bytes()))
+        }
     };
     let (mut keep, bytes) = tiles.that_fit(room);
     if keep > 0 {
