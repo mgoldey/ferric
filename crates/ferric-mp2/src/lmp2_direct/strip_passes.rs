@@ -281,7 +281,7 @@ fn strip_shapes(strips: &[Strip], stripe: Option<&RankStripe>, stats: &mut Direc
         stats.strip_rows_max = stats.strip_rows_max.max(st.rows.len());
         stats.strip_cols_mean += st.cols.len() as f64;
         stats.strip_cols_max = stats.strip_cols_max.max(st.cols.len());
-        stats.strip_bytes_total += st.values().len() * 8;
+        stats.strip_bytes_total += st.len() * 8;
     }
     if n_built > 0 {
         stats.strip_rows_mean /= n_built as f64;

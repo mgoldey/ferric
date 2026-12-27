@@ -6136,7 +6136,7 @@ mod memory_gate_tests {
         let (_, st) =
             pinned(|| smooth_run_at(&c, (LOOSE, near_fit()), StoragePolicy::Auto, AMPLE, pass))
                 .unwrap();
-        let m = st.memory;
+        let (m, all_strips) = (st.memory, st.strip_bytes_total);
         // the budget of a run whose strips do not fit, and of one whose fits do not
         for (budget, one_pass) in [(m.strips_bytes - 1, false), (m.strips_bytes + 1, true)] {
             let go = |room: u64| {
@@ -6148,6 +6148,8 @@ mod memory_gate_tests {
                 pool::clear_global();
                 let (r, st) = r.unwrap();
                 assert_eq!(st.n_strip_passes == 1, one_pass);
+                // wherever they are, and made in parts or not
+                assert_eq!(st.strip_bytes_total, all_strips);
                 let why = said.and_then(|c| c.fitted);
                 (r.e_corr.to_bits(), st.strips_on_disk, why)
             };
@@ -6519,6 +6521,27 @@ mod memory_gate_tests {
         eprintln!("least {hi:.0}: {said:?}");
         assert!((f64::from_bits(got.unwrap()) - f64::from_bits(want.unwrap())).abs() < 1e-10);
         assert!(said.is_some_and(|w| w.contains("a tile of its occupied gate")));
+    }
+
+    /// The bounds of the pair skip read every fit. Where none stays, the integrals of the
+    /// pairs make each a second time, in one block too.
+    #[test]
+    fn fits_made_for_the_pair_bounds_count_as_made() {
+        let c = case(4);
+        let go = |pair_skip| {
+            let maps = DirectConfig {
+                pair_skip,
+                ..maps()
+            };
+            let run = || {
+                let policy = StoragePolicy::Memory;
+                smooth_run_at(&c, (1e-3, maps), policy, 6_100_000, Eri3Pass::AuxMajor)
+            };
+            let st = pinned(run).unwrap().1;
+            (st.n_fit_solves, st.fits_kept)
+        };
+        assert_eq!(go(PairSkip::Off), (13, true));
+        assert_eq!(go(PairSkip::On), (26, false));
     }
 
     /// The strips in memory go with the last pair or row of integrals that reads them, so a

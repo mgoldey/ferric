@@ -518,6 +518,7 @@ fn agreed_strips(pre: &StripsAndMetric) -> usize {
 /// them, because of `why`. `blocks`: those of [`PairRows`], where it holds the integrals.
 fn say_made_again(budget: usize, blocks: Option<usize>, why: &str) {
     let readers = match blocks {
+        Some(1) => "the bounds of the pairs and for their integrals".to_string(),
         Some(n) => format!("each of {n} blocks of occupied orbitals"),
         None => "every tile and pair".to_string(),
     };
@@ -995,6 +996,7 @@ pub(super) fn pair_slots(
     let bounds = pair_bounds(&input, &inputs, &fits, (&unique, &mine));
     let bounds = agree_on_stripe(input.dcfg, "the bounds of the pairs", bounds)?;
     stats.t_pair_skip_s = lap(&mut clock);
+    let made_for_bounds = fits.solves();
     let mut pairs = PairsHere {
         no,
         on: vec![false; no * no],
@@ -1045,7 +1047,8 @@ pub(super) fn pair_slots(
         None => resident,
     };
     let parts = rows.as_ref().map(|r| r.blocks);
-    stats.fits_kept = fits.tier() != Tier::Recompute || parts.is_some_and(|n| n <= 1);
+    let once = made_for_bounds == 0 && parts.is_some_and(|n| n <= 1);
+    stats.fits_kept = fits.tier() != Tier::Recompute || once;
     if let Some(why) = why.filter(|_| !stats.fits_kept) {
         say_made_again(budget, parts, &why);
     }
