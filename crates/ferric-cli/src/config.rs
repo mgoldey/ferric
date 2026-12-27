@@ -2740,11 +2740,15 @@ impl Mp2Cfg {
     }
 
     /// The `rs-mp2-rpa` formulations of the run: `[mp2] formulations`, or the
-    /// single `formulation` (default `"lr-rings"`). An unknown name is an error.
+    /// single `formulation` (default `"lr-rings"`). Never empty: an
+    /// empty list and an unknown name are errors.
     pub fn rs_formulations(&self) -> Result<Vec<ferric_rpa::RsMp2RpaFormulation>, String> {
         use ferric_rpa::RsMp2RpaFormulation as Form;
         let parse = |key: &str, f: &str| Form::parse(f).map_err(|e| format!("[mp2] {key}: {e}"));
         match (&self.formulations, &self.formulation) {
+            (Some(fs), _) if fs.is_empty() => {
+                Err("[mp2] formulations must not be empty".to_string())
+            }
             (Some(fs), _) => fs.iter().map(|f| parse("formulations", f)).collect(),
             (None, Some(f)) => Ok(vec![parse("formulation", f)?]),
             (None, None) => Ok(vec![Form::default()]),
@@ -2814,12 +2818,9 @@ impl Mp2Cfg {
                 }
             }
         }
-        if let Some(fs) = &self.formulations {
+        if self.formulations.is_some() {
             if self.formulation.is_some() {
                 return Err("[mp2] formulations and formulation are mutually exclusive".to_string());
-            }
-            if fs.is_empty() {
-                return Err("[mp2] formulations must not be empty".to_string());
             }
             let forms = self.rs_formulations()?;
             for (i, f) in forms.iter().enumerate() {
@@ -16929,6 +16930,13 @@ mod cli_wired_keys_tests {
         }
         // One formulation under both of its names is a repeat.
         refused(&run("formulations = [\"lr-rings\", \"delta-lr\"]"), "twice");
+        // The drivers index the list, so an empty one is an error here too.
+        let empty = run("formulations = []");
+        refused(&empty, "[mp2] formulations must not be empty");
+        assert_eq!(
+            empty.mp2.rs_formulations(),
+            Err("[mp2] formulations must not be empty".to_string())
+        );
         let e = run("formulation = \"split\"")
             .mp2
             .rs_formulations()

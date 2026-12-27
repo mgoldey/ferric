@@ -3,7 +3,7 @@
 
 Columns per system: CP interaction energies (kcal/mol) for
   MP2   = RHF + E(MP2, Coulomb)                      [dlr042]
-  A     = RHF + E_corr naive (diagnostic)            [dlr042]
+  A     = RHF + E_corr (split), diagnostic           [dlr042]
   B     = LRC[kappa]-MP2:dRPA total                  [dlr042]
   T     = LRC[E]-MP2:dRPA total                      [cr02]
   dRPA  = RHF + dRPA(Coulomb) + 2*E_OS(Coulomb)      [cr02 + scs]
