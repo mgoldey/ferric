@@ -4530,15 +4530,16 @@ pub fn assemble_ragged_direct_local(
         scale,
         pair_gate_cal,
         dcfg,
-        ungated_budget(),
+        ungated_budget(None),
         None,
     )
 }
 
-/// The budget of an assembly that no solve gates: everything fits.
-fn ungated_budget() -> AssemblyBudget {
+/// The budget of an assembly that no solve gates: `explicit`, or the resolved
+/// default.
+fn ungated_budget(explicit: Option<usize>) -> AssemblyBudget {
     AssemblyBudget {
-        bytes: usize::MAX,
+        bytes: ferric_core::memory::resolve_budget_bytes(explicit),
         gated: false,
     }
 }
@@ -4546,8 +4547,10 @@ fn ungated_budget() -> AssemblyBudget {
 /// [`assemble_ragged_direct_local`] with the optional Fock-propagated gate
 /// on every pair's candidate square (`AmplitudeLmp2Config::fock_screen`,
 /// [`crate::ragged::fock_dressed_gate`]). `None` is
-/// [`assemble_ragged_direct_local`] exactly. Ungated against the memory
-/// budget, like [`assemble_ragged_direct_local`].
+/// [`assemble_ragged_direct_local`] exactly. Refused by no memory
+/// budget, like [`assemble_ragged_direct_local`]; `budget_bytes` (`None`: the
+/// resolved default) decides how the strips of the occupied gate are built and
+/// where they are.
 #[allow(clippy::too_many_arguments)]
 pub fn assemble_ragged_direct_local_screened(
     mol: &Molecule,
@@ -4560,6 +4563,7 @@ pub fn assemble_ragged_direct_local_screened(
     pair_gate_cal: Option<f64>,
     dcfg: &DirectConfig,
     fock_screen: Option<f64>,
+    budget_bytes: Option<usize>,
 ) -> Result<(Ragged, usize, DirectStats), FerricError> {
     assemble_gated(
         mol,
@@ -4571,7 +4575,7 @@ pub fn assemble_ragged_direct_local_screened(
         scale,
         pair_gate_cal,
         dcfg,
-        ungated_budget(),
+        ungated_budget(budget_bytes),
         fock_screen,
     )
 }
@@ -6791,7 +6795,7 @@ mod stage_b_tests {
             Cutoff::from(1e-4),
             Some(cal),
             dcfg,
-            ungated_budget(),
+            ungated_budget(None),
             false,
             &mut st,
         )
@@ -7124,7 +7128,7 @@ mod stage_b_tests {
             Cutoff::from(1e-4),
             Some(0.7),
             &production(Eri3Pass::AuxMajor, 2),
-            ungated_budget(),
+            ungated_budget(None),
             false,
             &mut st,
         );

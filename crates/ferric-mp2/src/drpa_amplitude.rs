@@ -1256,10 +1256,9 @@ fn masked_energy(rg: &Ragged, pairs: &[PairRef], t: &[Array2<f64>]) -> f64 {
 /// every map has a trivial no-op limit (the exactness-anchor
 /// configuration, see `tests/drpa_direct.rs`).
 ///
-/// NOTE `cfg.eri3_budget_bytes` only affects the OPT-IN canonical
-/// plasmon reference, which still builds a global B for its independent
-/// construction — with `compute_reference` at its default (false) the run
-/// is genuinely global-B-free.
+/// `cfg.eri3_budget_bytes` decides how the strips of the occupied gate are built and
+/// where they are, and it refuses no assembly. Only the opt-in canonical plasmon
+/// reference (`compute_reference`) builds a global B.
 #[allow(clippy::too_many_arguments)]
 pub fn amplitude_drpa_direct(
     mol: &Molecule,
@@ -1306,6 +1305,7 @@ pub fn amplitude_drpa_direct_with_virtuals(
         cfg.pair_gate_cal,
         dcfg,
         cfg.fock_screen,
+        cfg.eri3_budget_bytes,
     )?;
     let solve = riccati_masked_solve(&rg, &spaces.f_oo, cfg, true)?;
     let e_corr = solve.e_corr;

@@ -91,6 +91,7 @@ fn assemble_stats(s: &Sys, eps: f64, fock: Option<f64>, dcfg: &DirectConfig) -> 
         s.gate_cal,
         dcfg,
         fock,
+        None,
     )
     .unwrap();
     (rg, st.group_scratch_bound_bytes)
