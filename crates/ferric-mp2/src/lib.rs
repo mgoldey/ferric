@@ -83,6 +83,8 @@ pub mod mp3;
 /// MPI-distributed RI-MP2 (aux-band striping across ranks).
 pub mod mpi_rimp2;
 pub mod near_levels;
+/// The occupied gate of a smooth cutoff from tiles of virtuals.
+pub mod occupied_weights;
 pub mod omega_ri_cdd;
 /// Orbital-optimized RI-MP2 with analytic gradients and Cayley rotations.
 pub mod oo_rimp2;
@@ -100,8 +102,6 @@ pub mod opmp3_reference;
 pub mod optimize;
 /// GEMM building blocks of the OO-MP2 orbital gradients and the U-MP2 density.
 pub(crate) mod orbital_gradient_gemm;
-/// The occupied gate of a smooth cutoff from tiles of virtuals.
-pub mod occupied_weights;
 /// Energy-based pair screening for local correlation methods.
 pub mod pair_energy_screen;
 pub mod pair_product;
