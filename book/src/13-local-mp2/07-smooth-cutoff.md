@@ -415,33 +415,37 @@ tests in the last column print it):
 
 The integral-direct run has its maps opened so far that they drop nothing.
 
-**The occupied orbitals.** Two neighbouring plain Boys orbitals can have a large
-Fock element, 0.30 Ha in ethane. It drives amplitudes whose integral and
-Fock-dressed integral are both near $\varepsilon/2$, and such an amplitude can enter and
-leave within 0.01 Å. The λ-Boys orbitals of section
-@sec:amplitude-lmp2-lambda-boys reduce that element to 0.10 Ha. Largest fourth
-difference of the energy along the C-C stretch of ethane, cc-pVDZ,
-$\varepsilon = 10^{-4}$, $\rho = 2$ (2026-12-26). A smooth curve loses up to a factor
-$10^4$ from the first step to the second, less where a feature is narrower than the
-first step:
+**The occupied couplings.** Two neighbouring plain Boys orbitals can have a large
+Fock element, 0.30 Ha in ethane. The λ-Boys orbitals of section
+@sec:amplitude-lmp2-lambda-boys reduce it to 0.10 Ha. The amplitudes that such an
+element drives are what the gate of section @sec:lmp2-smooth-cutoff-occupied keeps.
+Largest fourth difference of the energy along the C-C stretch of ethane, cc-pVDZ, all
+electrons (2026-12-26, `energies_along_paths` in `ferric-mp2/tests/smooth_cutoff.rs`).
+The first three rows have a step of 0.01 Å, where the curvature of the smooth error itself
+shows; the others have 0.001 Å:
 
-| Method | step | plain Boys (Ha) | λ-Boys (Ha) |
-|---|---|---|---|
-| local dRPA | 0.01 Å, 1.46 to 1.62 Å | $1.1\times10^{-6}$ | $3.9\times10^{-7}$ |
-| local dRPA | 0.001 Å, 1.515 to 1.545 Å | $6.2\times10^{-10}$ | $2.7\times10^{-9}$ |
-| local MP2 | 0.01 Å, 1.46 to 1.62 Å | $4.7\times10^{-5}$ | $9.6\times10^{-7}$ |
-| local MP2 | 0.001 Å, 1.515 to 1.545 Å | $2.2\times10^{-5}$ | $3.8\times10^{-10}$ |
-| local LinLCCD (hh), 6-31G | 0.01 Å, 1.46 to 1.62 Å | $2.0\times10^{-4}$ | $1.2\times10^{-7}$ |
+| Method, path | $\varepsilon$ | sharp mask, λ-Boys (Ha) | $\rho = 2$, plain Boys (Ha) | $\rho = 2$, λ-Boys (Ha) |
+|---|---|---|---|---|
+| local MP2, 1.46 to 1.62 Å | $10^{-4}$ | $1.1\times10^{-5}$ | $2.2\times10^{-7}$ | $2.1\times10^{-7}$ |
+| local dRPA, 1.46 to 1.62 Å | $10^{-4}$ | $2.4\times10^{-6}$ | $4.0\times10^{-7}$ | $3.8\times10^{-7}$ |
+| local LinLCCD (hh), 6-31G, 1.46 to 1.62 Å | $10^{-4}$ | $2.5\times10^{-6}$ | $2.6\times10^{-7}$ | $1.2\times10^{-7}$ |
+| local MP2, 1.515 to 1.545 Å | $10^{-4}$ | $2.9\times10^{-6}$ | $2.3\times10^{-10}$ | $1.9\times10^{-10}$ |
+| local dRPA, 1.515 to 1.545 Å | $10^{-4}$ | $1.4\times10^{-6}$ | $3.6\times10^{-11}$ | $3.4\times10^{-11}$ |
+| local MP2, 1.475 to 1.505 Å | $2\times10^{-5}$ | $1.6\times10^{-6}$ | $2.7\times10^{-9}$ | $7.4\times10^{-10}$ |
 
-The dRPA value with λ-Boys orbitals in the fine step is a curve: one amplitude fades
-over 0.01 Å. At $\varepsilon = 2\times10^{-4}$, whose window ends at $10^{-4}$, plain Boys
-orbitals give dRPA $2.1\times10^{-5}$ Ha in the fine step and λ-Boys orbitals
-$1.4\times10^{-10}$ (`local_drpa_is_smooth_along_the_ethane_stretch`).
+With the gate plain Boys orbitals are as smooth as λ-Boys ones. Their error is larger:
+$4.2\times10^{-5}$ against $2.2\times10^{-5}$ Ha in local MP2 at 1.53 Å and
+$\varepsilon = 10^{-4}$. Without the gate the local MP2 error rises from 140 to 548 nHa
+and falls back between 1.481 and 1.497 Å at $\varepsilon = 2\times10^{-5}$ (dense
+model). With it the error stays between 124 and 133 nHa from 1.475 to 1.505 Å.
+
+What is left is not a step. The truncation error varies smoothly along a path, and the
+switch has a jump in its third derivative at the two ends of the window.
 
 **Torsions.** The central bond turns by 41 steps of 0.05° around 153° (n-butane,
 6-31G, $\varepsilon = 10^{-4}$). The largest fourth difference is $4.5\times10^{-6}$ Ha
-with the sharp mask and $3.8\times10^{-9}$ with the defaults in local MP2, and
-$2.1\times10^{-6}$ and $5.3\times10^{-8}$ Ha in local dRPA (2026-12-26).
+with the sharp mask and $2.8\times10^{-10}$ with the defaults in local MP2, and
+$2.1\times10^{-6}$ and $1.0\times10^{-9}$ Ha in local dRPA (2026-12-26).
 
 **The error and the kept set at the same threshold.** Local MP2, all electrons,
 both with the Fock screen and λ-Boys orbitals, errors against $\varepsilon = 0$
@@ -451,10 +455,10 @@ are cc-pVDZ:
 | System | $\varepsilon$ | error, sharp (Ha) | error, smooth (Ha) | kept, sharp | kept, smooth |
 |---|---|---|---|---|---|
 | water dimer | $10^{-3}$ | $4.3\times10^{-4}$ | $2.8\times10^{-4}$ | 17.1% | 26.1% |
-| water dimer | $10^{-4}$ | $5.0\times10^{-6}$ | $2.8\times10^{-6}$ | 50.8% | 67.6% |
-| water dimer | $10^{-5}$ | $2.1\times10^{-8}$ | $4.9\times10^{-9}$ | 75.6% | 88.1% |
+| water dimer | $10^{-4}$ | $5.0\times10^{-6}$ | $2.6\times10^{-6}$ | 50.8% | 67.7% |
+| water dimer | $10^{-5}$ | $2.1\times10^{-8}$ | $2.5\times10^{-9}$ | 75.6% | 88.2% |
 | n-butane | $10^{-3}$ | $2.0\times10^{-2}$ | $1.6\times10^{-2}$ | 3.6% | 7.4% |
-| n-butane | $10^{-4}$ | $6.5\times10^{-4}$ | $4.2\times10^{-4}$ | 24.5% | 36.7% |
+| n-butane | $10^{-4}$ | $6.5\times10^{-4}$ | $4.1\times10^{-4}$ | 24.5% | 36.7% |
 | n-octane | $10^{-3}$ | $5.2\times10^{-2}$ | $4.2\times10^{-2}$ | 0.6% | 1.3% |
 | n-octane | $10^{-4}$ | $2.7\times10^{-3}$ | $2.0\times10^{-3}$ | 5.0% | 8.4% |
 

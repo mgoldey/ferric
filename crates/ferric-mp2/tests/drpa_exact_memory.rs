@@ -33,7 +33,7 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::drpa_amplitude::{
     amplitude_drpa, amplitude_drpa_on_basis, exact_drpa_peak_bytes, exact_riccati_least_bytes,
     exact_riccati_work_bytes, ragged_bytes, riccati_least_bytes, riccati_solve_bytes,
-    AmplitudeDrpaConfig, AmplitudeDrpaResult, LocalDrpaMemory,
+    AmplitudeDrpaConfig, AmplitudeDrpaResult,
 };
 use ferric_mp2::lmp2_amplitude::{
     assemble_basis, assemble_ragged_direct, build_vvhv, AmplitudeLmp2Config,
@@ -335,6 +335,38 @@ fn a_full_scratch_disk_puts_the_diis_history_over_the_budget_and_says_so() {
     check(&sys, ample, true);
 }
 
+/// A scratch disk that has room when the solve begins and none when it writes: the
+/// DIIS history moves to memory with the same bits, the result says so, and the
+/// record too where the budget is short.
+#[test]
+fn a_disk_that_fails_during_the_solve_leaves_the_diis_history_in_memory() {
+    use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
+    use ferric_tensors::store::scratch::with_room_for_writes;
+    let _g = pool_lock();
+    clear_global();
+    let sys = OnBasis::new(1e-3);
+    let ample = 64 * riccati_solve_bytes(&sys.rg, Some(8));
+    let least = riccati_least_bytes(&sys.rg, Some(8));
+    let free = sys.run().unwrap();
+    for (bytes, short) in [(ample, false), (least, true)] {
+        for room in [0, 100_000] {
+            install_global(MemoryPool::with_capacity_bytes(bytes));
+            let r = with_storage_policy(StoragePolicy::Disk, || {
+                with_room_for_writes(room, || sys.run())
+            });
+            let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
+            clear_global();
+            let r = r.unwrap();
+            assert_eq!(r.diis_tier, Some(Tier::Memory));
+            assert_eq!(r.e_corr.to_bits(), free.e_corr.to_bits());
+            assert_eq!(said.is_some(), short, "{said:?}");
+            if let Some(why) = said.and_then(|c| c.fitted) {
+                assert!(why.contains("the scratch disk failed"), "{why}");
+            }
+        }
+    }
+}
+
 /// The bytes of one amplitude set: a block for both orders of a pair.
 fn set_bytes(rg: &ferric_mp2::ragged::Ragged) -> usize {
     let blocks = rg.ordered_blocks(|pb| &pb.j_blk);
@@ -407,10 +439,28 @@ fn the_least_charge_counts_the_shifts_and_takes_the_smaller_ring_factor() {
 
 /// The early check of an exact run (eps = 0) asks for what the solve can do
 /// without its ring plan: a budget too small for the plan is accepted, and the
-/// run gives the same bits.
+/// run gives the same bits. The budget does not come from the check itself: it is
+/// what the shared planes need plus the least of the solve.
 #[test]
 fn an_exact_run_below_the_ring_plan_is_accepted() {
-    use ferric_mp2::local_memory::{local_memory_check, LocalShapes};
+    use ferric_core::memory::plan::MemoryPlan;
+    use ferric_mp2::local_memory::{
+        local_memory_minimum, LocalMemoryModel, LocalRoute, LocalShapes,
+    };
+    /// What stays allocated during the solve of the exact run: not the whitened
+    /// factor of the default route, which is gone before it.
+    struct NoSolve;
+    impl LocalMemoryModel for NoSolve {
+        fn route(&self) -> LocalRoute {
+            LocalRoute::GlobalFactorDomainFits
+        }
+        fn eps(&self) -> f64 {
+            0.0
+        }
+        fn reserve_minimum(&self, _: &LocalShapes, _: &mut MemoryPlan) -> String {
+            "no solve".into()
+        }
+    }
     let su = water_631g();
     let eps0 = |budget: Option<usize>| AmplitudeDrpaConfig {
         eps: 0.0,
@@ -429,15 +479,9 @@ fn an_exact_run_below_the_ring_plan_is_accepted() {
         )
     };
     let shapes = LocalShapes::of_reference(&su.mol, &su.rhf, su.dfbs.nbasis(), 0).unwrap();
-    let model = LocalDrpaMemory {
-        eps: 0.0,
-        diis: None,
-    };
-    let need = local_memory_check("test", &model, &shapes, None)
-        .unwrap()
-        .need_bytes;
-    let plan_saved = exact_riccati_work_bytes(shapes.no, shapes.nv, None)
-        - exact_riccati_least_bytes(shapes.no, shapes.nv, None);
+    let least = exact_riccati_least_bytes(shapes.no, shapes.nv, None);
+    let need = local_memory_minimum("test", &NoSolve, &shapes) + least;
+    let plan_saved = exact_riccati_work_bytes(shapes.no, shapes.nv, None) - least;
     assert!(plan_saved > need / 10, "vacuous: {plan_saved} of {need}");
     let _g = pool_lock();
     clear_global();

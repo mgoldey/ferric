@@ -501,8 +501,11 @@ fn dropped_hard_virtual_misses_every_tier() {
 /// 0.999), so its error must sit at the ε = 0 floor (< [`TOL_HH`]); above
 /// the floor the error must be one-sided (under-correlation, E(ε) > E(0))
 /// and grow with ε. The sizes are recorded, not asserted.
+// The points above the floor are 1e-4 and 1e-3. ε = 1e-5 was one of them until the
+// smooth cutoff got its gate on the occupied couplings: it now keeps the same
+// elements as 1e-6 (keep 0.998889), so there is no truncation error to test.
 // Measured (2026-12-26): ε = 1e-6 +1.6e-13 (the same offset as ε = 0 itself),
-// 1e-5 +1.8e-9, 1e-4 +3.3e-7.
+// 1e-4 +1.27e-7, 1e-3 +8.41e-5.
 #[test]
 #[ignore = "validation: Amplitude-threshold LinLCCD"]
 fn finite_eps_error_is_one_sided_and_monotone_nh3_ccpvdz() {
@@ -518,7 +521,7 @@ fn finite_eps_error_is_one_sided_and_monotone_nh3_ccpvdz() {
         "eps=1e-6 drops only symmetry zeros, yet |dE| {de_floor:.2e} >= {TOL_HH:.0e}"
     );
     let mut prev = de_floor;
-    for eps in [1e-5, 1e-4] {
+    for eps in [1e-4, 1e-3] {
         let de = c.global(LadderVariant::Hh, eps) - e0;
         eprintln!(
             "{}: Hh eps={eps:.0e} E(eps) - E_numpy(0) = {de:+.3e}",

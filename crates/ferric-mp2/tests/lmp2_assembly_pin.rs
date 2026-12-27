@@ -329,6 +329,7 @@ fn direct_assembly_matches_the_recorded_values() {
             cfg.pair_gate_cal,
             &dcfg,
             fock,
+            None,
         )
         .unwrap();
         let (mut kept, mut s1, mut s2) = (0usize, 0.0f64, 0.0f64);

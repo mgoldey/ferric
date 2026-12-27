@@ -216,10 +216,20 @@ The second strips of the occupied gate are built in the same pass over the
 three-index integrals as the plain ones where the budget holds both with the
 buffers of the pass, and in a second pass otherwise. Both kinds then stay in
 memory if they fit beside the pair blocks, else they go to scratch disk. Under
-`storage = "memory"`, or if the scratch directory has no room, they stay in
-memory, and what the second strips need above the budget is allowed with a
-warning. The run prints each of these choices, and the results record them as
-`n_strip_passes` and `strips_on_disk`. The strips are the same to rounding.
+`storage = "memory"`, or if the scratch directory has no room or fails while the
+strips are written, they stay in memory, and what the second strips need above
+the budget is allowed with a warning in the output and in the certificate. The run
+prints each of these choices, and the results record them as `n_strip_passes` and
+`strips_on_disk`. The strips of one pass and of two are the same to rounding.
+Local dRPA and LinLCCD build them in the same way.
+
+Where the strips are changes no bit. The size of the integral slabs, the factors
+kept for reuse and the groups fitted at once follow from the shapes and the budget:
+the second strips are counted there with all their bytes if the budget holds them
+beside everything else of this stage, and with none if it does not. In an MPI run
+the ranks may differ. If one goes over its budget, the first rank of each node prints
+it, with that rank's number and figures, and the record of every rank has it.
+`strips_on_disk` is true if any rank had strips on disk.
 
 A tree is one serial task, because a child needs its parent's factor. Trees
 are split until none holds more than a fixed fraction of the estimated
@@ -227,7 +237,9 @@ work, and workers take the largest tree first. On C32, 979 of the 1031
 groups extend a parent and 52 are roots. The pair stage takes 15.20 to
 15.29 s there and 2.68 to 2.78 s on C20; the build without the forest took
 17.40 to 17.86 s and 3.41 to 3.60 s (6 threads, three interleaved runs,
-2026-12-06). The correlation stage is still 1.84 times the canonical RI-MP2
+2026-12-06, before the occupied gate, which about doubles the pair stage: 1.6
+to 3.5 s on C16 and 7.4 to 15.4 s on C24 with 4 threads, 2026-12-26). The correlation
+stage was then 1.84 times the canonical RI-MP2
 time on C32 and 2.77 times on C20.
 
 ## The algorithm and what each map truncates {#integral-direct-algorithm-each-map-truncates}

@@ -247,3 +247,31 @@ fn the_newest_entry_is_not_read_back() {
         }
     }
 }
+
+/// A scratch disk that fails, at the first entry or after any number of them,
+/// moves the history to memory: the same bits, and [`Diis::tier`] says so.
+#[test]
+fn a_failing_disk_moves_the_history_to_memory_with_the_same_bits() {
+    use ferric_tensors::store::scratch::{with_free_bytes, with_room_for_writes};
+    let (n, steps) = (60, 7);
+    let run = |tier: Tier| {
+        let mut d = Diis::with_tier(3, tier);
+        let mut seed = 0xD15Cu64;
+        let mut out = Vec::new();
+        for _ in 0..steps {
+            let (v, e) = (matrix(&mut seed, n, 1), matrix(&mut seed, n, 1));
+            out.extend(d.try_step(&v, &e).unwrap().iter().map(|x| x.to_bits()));
+        }
+        (out, d.tier())
+    };
+    let (want, _) = run(Tier::Memory);
+    assert_eq!(run(Tier::Disk), (want.clone(), Tier::Disk));
+    let full = with_free_bytes(0, || run(Tier::Disk));
+    assert_eq!(full, (want.clone(), Tier::Memory), "no file can be created");
+    // every step writes a value and an error
+    let vector = 8 * VecHistory::capacity_elems(1, n) as u64;
+    for writes in 0..2 * steps as u64 {
+        let got = with_room_for_writes(writes * vector, || run(Tier::Disk));
+        assert_eq!(got, (want.clone(), Tier::Memory), "after {writes} writes");
+    }
+}

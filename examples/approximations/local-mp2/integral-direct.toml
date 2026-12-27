@@ -1,6 +1,6 @@
 # The same without the global three-index tensor, which adds the locality maps
 # (aux_radius, virt_radius, ao_tail, schwarz_skip).
-# Measured: E(integral-direct) - E(exact) = 1.8e-04 Hartree.
+# Measured: E(integral-direct) - E(exact) = 1.0e-04 Hartree.
 [molecule]
 xyz = "testdata/molecules/alkane_4.xyz"
 

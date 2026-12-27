@@ -200,8 +200,8 @@ does not hold them, they go to scratch disk (`ferric-solve/src/diis.rs::Diis`),
 are read and written as whole vectors or in chunks of 8 MB, and give the same
 energy bit for bit. The choice follows from the sizes and the budget, the run
 prints it, and the results record it as `diis_storage`. `[memory] storage`
-overrides it. If the disk has no room either, the history stays in memory and the
-run goes on over the budget, with a warning in the output and in the certificate.
+overrides it. If the disk has no room either, or fails when it is written, the history stays in
+memory with the same bits and the run goes on over the budget, with a warning in the output and in the certificate.
 
 With DIIS on, the solver checks the residual a second time on the
 extrapolated amplitudes it returns, and stops with an error if they fail the

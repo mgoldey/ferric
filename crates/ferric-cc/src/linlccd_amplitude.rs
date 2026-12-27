@@ -545,6 +545,7 @@ pub fn amplitude_linlccd_direct_with_virtuals(
         cfg.pair_gate_cal,
         dcfg,
         cfg.fock_screen,
+        cfg.eri3_budget_bytes,
     )?;
     let oo = if matches!(variant, LadderVariant::DriversOnly) {
         None

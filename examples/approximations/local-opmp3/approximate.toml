@@ -1,5 +1,5 @@
 # OP-MP3 with the amplitudes below eps dropped in localized orbitals.
-# Measured: E(approximate) - E(exact) = 2.7e-06 Hartree.
+# Measured: E(approximate) - E(exact) = 5.1e-06 Hartree.
 [molecule]
 xyz = "testdata/molecules/water.xyz"
 

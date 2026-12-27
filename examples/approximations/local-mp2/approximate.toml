@@ -1,5 +1,5 @@
 # Local MP2: pair amplitudes in localized orbitals below eps are dropped.
-# Measured: E(approximate) - E(exact) = 1.8e-04 Hartree.
+# Measured: E(approximate) - E(exact) = 1.0e-04 Hartree.
 [molecule]
 xyz = "testdata/molecules/alkane_4.xyz"
 

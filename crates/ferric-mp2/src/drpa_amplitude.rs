@@ -1025,11 +1025,22 @@ struct RiccatiSolve {
 struct RiccatiRoom {
     /// Where the DIIS history goes; `None` without DIIS.
     diis_tier: Option<Tier>,
+    /// What the solve needs with that history in memory, and its budget.
+    in_memory: (usize, usize),
     /// Whether the least charge has the ring plan in it, not `B` with its weights.
     plan_in_least: bool,
     _solve: Reservation,
     /// The history that went over the budget.
     _history: Option<Reservation>,
+}
+
+/// Print and record that the DIIS history is in memory because of `why`, where the
+/// solve then needs more than its budget.
+fn history_over((need, budget): (usize, usize), why: &str) {
+    if need > budget {
+        let label = format!("local dRPA with its {DIIS_LABEL} in memory, because {why},");
+        ferric_core::memory::choices::go_on_over_budget(&label, need, budget);
+    }
 }
 
 /// HARD charge for the least the solve allocates, before the first of it
@@ -1063,18 +1074,20 @@ fn charge_riccati(rg: &Ragged, cfg: &AmplitudeDrpaConfig) -> Result<RiccatiRoom,
         )),
         _ => e,
     })?;
+    let whole = size.history(cfg.diis, Tier::Memory);
+    let in_memory = (size.least().saturating_add(whole), budget);
     let history = over.then(|| {
-        let label = format!(
-            "local dRPA with its {DIIS_LABEL} in memory, because {} has no room for its {:.3} GB,",
+        let why = format!(
+            "{} has no room for its {:.3} GB",
             scratch::scratch_dir().display(),
             history as f64 / 1e9
         );
-        let need = size.least().saturating_add(history);
-        ferric_core::memory::choices::go_on_over_budget(&label, need, budget);
+        history_over(in_memory, &why);
         ferric_core::memory::pool::count_global(DIIS_LABEL, history)
     });
     Ok(RiccatiRoom {
         diis_tier,
+        in_memory,
         plan_in_least: size.planned() < size.gathered(),
         _solve: solve,
         _history: history,
@@ -1179,6 +1192,11 @@ fn riccati_masked_solve(
             converged = true;
         }
     }
+    // where it was in the end: a scratch disk that fails leaves it in memory
+    let diis_tier = diis.as_ref().map(Diis::tier);
+    if room.diis_tier == Some(Tier::Disk) && diis_tier == Some(Tier::Memory) {
+        history_over(room.in_memory, "the scratch disk failed");
+    }
     if !converged {
         return Err(FerricError::General(format!(
             "drpa_amplitude(ragged): Riccati fixed point failed to converge (relres {relres:.2e} after {it} iters)"
@@ -1208,7 +1226,7 @@ fn riccati_masked_solve(
         iterations: it,
         relres,
         flops,
-        diis_tier: room.diis_tier,
+        diis_tier,
     })
 }
 
@@ -1238,10 +1256,9 @@ fn masked_energy(rg: &Ragged, pairs: &[PairRef], t: &[Array2<f64>]) -> f64 {
 /// every map has a trivial no-op limit (the exactness-anchor
 /// configuration, see `tests/drpa_direct.rs`).
 ///
-/// NOTE `cfg.eri3_budget_bytes` only affects the OPT-IN canonical
-/// plasmon reference, which still builds a global B for its independent
-/// construction — with `compute_reference` at its default (false) the run
-/// is genuinely global-B-free.
+/// `cfg.eri3_budget_bytes` decides how the strips of the occupied gate are built and
+/// where they are, and it refuses no assembly. Only the opt-in canonical plasmon
+/// reference (`compute_reference`) builds a global B.
 #[allow(clippy::too_many_arguments)]
 pub fn amplitude_drpa_direct(
     mol: &Molecule,
@@ -1288,6 +1305,7 @@ pub fn amplitude_drpa_direct_with_virtuals(
         cfg.pair_gate_cal,
         dcfg,
         cfg.fock_screen,
+        cfg.eri3_budget_bytes,
     )?;
     let solve = riccati_masked_solve(&rg, &spaces.f_oo, cfg, true)?;
     let e_corr = solve.e_corr;
@@ -1326,6 +1344,9 @@ fn dense_gate(
     let (no, nv) = (lp.no, lp.nv);
     let kappa = cfg.fock_screen.filter(|_| cfg.eps > 0.0);
     let mut gate = b2.clone();
+    if gate.is_empty() {
+        return gate; // no virtual orbital: `exact_chunks` takes no empty chunk
+    }
     let all: Vec<usize> = (0..nv).collect();
     let fv = lp.f_vv.diag().to_vec();
     let of_pair = |k: usize, l: usize| b2.slice(s![k * nv..(k + 1) * nv, l * nv..(l + 1) * nv]);

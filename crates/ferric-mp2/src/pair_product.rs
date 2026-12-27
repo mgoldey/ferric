@@ -261,7 +261,7 @@ impl<'a> PairProduct<'a> {
             with_a.clear();
             with_a.extend(sources.iter().filter(|of| has(of, a)));
             let nk = with_a.len();
-            if nk == 0 {
+            if nk == 0 || n == 0 {
                 continue;
             }
             panel[..nk * n].fill(0.0);

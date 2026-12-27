@@ -1,5 +1,5 @@
 # Direct RPA with the amplitudes below eps dropped in localized orbitals.
-# Measured: E(approximate) - E(exact) = -3.5e-08 Hartree.
+# Measured: E(approximate) - E(exact) = 1.8e-09 Hartree.
 [molecule]
 xyz = "testdata/molecules/water.xyz"
 

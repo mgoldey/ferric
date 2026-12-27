@@ -340,11 +340,6 @@
       "class": "H",
       "reason": "admission"
     },
-    "crates/ferric-mp2/src/ragged.rs": {
-      "count": 2,
-      "class": "B",
-      "reason": "precomputed solve plan or the plan-free product (bitwise equal)"
-    },
     "crates/ferric-mp2/src/third_order.rs": {
       "count": 1,
       "class": "BN",

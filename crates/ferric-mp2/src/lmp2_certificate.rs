@@ -108,10 +108,26 @@ pub struct PairFitCounters {
     pub n_w_reused: usize,
     /// [`DirectStats::n_groups_by_pair`].
     pub n_groups_by_pair: usize,
-    /// [`DirectStats::n_strip_passes`].
-    pub n_strip_passes: usize,
-    /// [`DirectStats::strips_on_disk`].
-    pub strips_on_disk: bool,
+    /// [`DirectStats::n_strip_passes`] and [`DirectStats::strips_on_disk`].
+    pub strips: (usize, bool),
+}
+
+impl PairFitCounters {
+    fn fields(&self) -> Vec<(&'static str, CertValue)> {
+        use CertValue as V;
+        vec![
+            ("n_pair_groups", V::Usize(self.n_pair_groups)),
+            (
+                "n_distinct_occ_per_group",
+                V::F64(self.n_distinct_occ_per_group),
+            ),
+            ("n_trsm", V::Usize(self.n_trsm)),
+            ("n_w_reused", V::Usize(self.n_w_reused)),
+            ("n_groups_by_pair", V::Usize(self.n_groups_by_pair)),
+            ("n_strip_passes", V::Usize(self.strips.0)),
+            ("strips_on_disk", V::Bool(self.strips.1)),
+        ]
+    }
 }
 
 impl From<&DirectStats> for PairFitCounters {
@@ -122,8 +138,7 @@ impl From<&DirectStats> for PairFitCounters {
             n_trsm: st.n_trsm,
             n_w_reused: st.n_w_reused,
             n_groups_by_pair: st.n_groups_by_pair,
-            n_strip_passes: st.n_strip_passes,
-            strips_on_disk: st.strips_on_disk,
+            strips: (st.n_strip_passes, st.strips_on_disk),
         }
     }
 }
@@ -375,20 +390,7 @@ impl Lmp2Certificate {
                 ("virt_schwarz_kappa", m.virt_schwarz_kappa.into()),
             ])
         });
-        let pair_fit = self.pair_fit.map_or(V::Null, |c| {
-            V::Map(vec![
-                ("n_pair_groups", V::Usize(c.n_pair_groups)),
-                (
-                    "n_distinct_occ_per_group",
-                    V::F64(c.n_distinct_occ_per_group),
-                ),
-                ("n_trsm", V::Usize(c.n_trsm)),
-                ("n_w_reused", V::Usize(c.n_w_reused)),
-                ("n_groups_by_pair", V::Usize(c.n_groups_by_pair)),
-                ("n_strip_passes", V::Usize(c.n_strip_passes)),
-                ("strips_on_disk", V::Bool(c.strips_on_disk)),
-            ])
-        });
+        let pair_fit = self.pair_fit.map_or(V::Null, |c| V::Map(c.fields()));
         vec![
             ("scheme", V::Str(self.scheme.to_string())),
             ("eps", V::F64(self.eps)),
