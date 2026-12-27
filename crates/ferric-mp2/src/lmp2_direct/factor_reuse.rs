@@ -627,6 +627,8 @@ pub(super) struct Stage5Plan<'a> {
     pub(super) squares: usize,
     pub(super) gate: Option<SolveGate>,
     pub(super) base_bytes: usize,
+    /// [`BlockCharge::over`].
+    pub(super) over: Option<(usize, &'a str)>,
     pub(super) est: DirectMemoryEstimate,
 }
 
@@ -670,7 +672,7 @@ struct Stage5Run<'a> {
     ctx: &'a PairFitCtx<'a>,
     plan: &'a Stage5Plan<'a>,
     workers: usize,
-    charge: Option<BlockCharge>,
+    charge: Option<BlockCharge<'a>>,
     in_flight: AtomicUsize,
     in_flight_peak: AtomicUsize,
     trace_groups: bool,
@@ -917,6 +919,7 @@ pub(super) fn run_stage5(
         charge: plan.gate.map(|g| BlockCharge {
             budget_bytes: g.budget_bytes,
             base_bytes: plan.base_bytes,
+            over: plan.over,
             est: plan.est,
             scratch: AtomicUsize::new(0),
             ragged: AtomicUsize::new(0),

@@ -265,6 +265,8 @@ pub(crate) fn set_direct_stats(
     d.set_item("n_trsm", st.n_trsm)?;
     d.set_item("n_w_reused", st.n_w_reused)?;
     d.set_item("n_groups_by_pair", st.n_groups_by_pair)?;
+    d.set_item("n_strip_passes", st.n_strip_passes)?;
+    d.set_item("strips_on_disk", st.strips_on_disk)?;
     d.set_item("pair_skip", st.pair_skip.as_config_str())?;
     d.set_item("n_pairs_proved_empty", st.n_pairs_proved_empty)?;
     d.set_item("n_pairs_empty", st.n_pairs_empty)?;

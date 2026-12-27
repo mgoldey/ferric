@@ -212,6 +212,15 @@ once: the strips are whitened in the order $W_j$, $W_{i'}$, $W_i$, $W_{j'}$, and
 two are held at a time. The choice follows from the pattern and the budget alone. The run
 prints it, and the results record it as `n_groups_by_pair`.
 
+The second strips of the occupied gate are built in the same pass over the
+three-index integrals as the plain ones where the budget holds both with the
+buffers of the pass, and in a second pass otherwise. Both kinds then stay in
+memory if they fit beside the pair blocks, else they go to scratch disk. Under
+`storage = "memory"`, or if the scratch directory has no room, they stay in
+memory, and what the second strips need above the budget is allowed with a
+warning. The run prints each of these choices, and the results record them as
+`n_strip_passes` and `strips_on_disk`. The strips are the same to rounding.
+
 A tree is one serial task, because a child needs its parent's factor. Trees
 are split until none holds more than a fixed fraction of the estimated
 work, and workers take the largest tree first. On C32, 979 of the 1031

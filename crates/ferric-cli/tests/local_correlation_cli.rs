@@ -447,6 +447,8 @@ const DIRECT_KEYS: &[&str] = &[
     "group_in_flight_peak",
     "n_group_waves",
     "n_groups_by_pair",
+    "n_strip_passes",
+    "strips_on_disk",
     "group_concurrency",
     "memory_exact",
     "memory_metric_bytes",

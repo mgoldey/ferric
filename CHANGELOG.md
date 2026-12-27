@@ -24,7 +24,8 @@ the files only.
   around a C-C bond of 1.49 Angstrom (cc-pVDZ, `eps = 2e-5`). A third gate, part of
   `fock_screen`, now keeps them. It needs a second three-index factor. Where memory
   does not hold it, it is built in pieces, or goes to scratch disk under
-  `integral_direct`. `switch_ratio = 1`, `fock_screen = false` and `eps = 0` give the
+  `integral_direct` (never with `storage = "memory"`). Where the disk is full too,
+  the run goes on over the memory budget and says so. `switch_ratio = 1`, `fock_screen = false` and `eps = 0` give the
   same energies as before. Python: `occupied_couplings`.
 - **`virt_radius` of the integral-direct local methods is a smooth cutoff.** A
   virtual that left the domain of a pair took its amplitudes along at once (7e-9 Ha

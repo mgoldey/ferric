@@ -76,6 +76,8 @@ PAIR_FIT_KEYS = [
     "n_trsm",
     "n_w_reused",
     "n_groups_by_pair",
+    "n_strip_passes",
+    "strips_on_disk",
 ]
 
 

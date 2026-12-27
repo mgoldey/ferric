@@ -13,9 +13,25 @@
 //! the plain ones went to scratch disk, and they follow them there: no pass then
 //! holds more than the plain strips. The two ways give the same strips to
 //! rounding (the integrals are evaluated once more, not differently).
+//!
+//! Under `storage = "memory"`, or when the scratch disk has no room, both kinds
+//! stay in memory. A run without the dressed strips fitted, so this one is not
+//! refused for them: what they need above the budget is allowed, printed and
+//! recorded ([`Placed::Over`]).
 use super::*;
-use ferric_tensors::store::{RaggedStore, StoragePolicy, Tier};
+use ferric_tensors::store::{move_notice, scratch, RaggedStore, StoragePolicy, Tier};
 use std::ops::Range;
+
+/// Where the plain and the dressed strips are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Placed {
+    /// In memory, beside all that stage 5 may hold.
+    Memory,
+    /// On scratch disk.
+    Disk,
+    /// In memory although they may not fit, for the reason given.
+    Over(String),
+}
 
 /// The orbitals one pass builds the strips of.
 struct StripOrbitals {
@@ -84,6 +100,7 @@ impl StripPasses<'_> {
     /// One evaluation of the integrals for the strips of `orb`. Under a budget
     /// the slab scratch gets what the strips leave.
     fn run(&self, orb: &StripOrbitals, stats: &mut DirectStats) -> Result<Vec<Strip>, FerricError> {
+        stats.n_strip_passes += 1;
         let (maps, dcfg) = (self.maps, self.dcfg);
         let scratch = match self.budget {
             Some(b) => stage3_scratch(dcfg.scratch_budget_bytes, b, self.bytes(orb)),
@@ -164,7 +181,7 @@ impl StripPasses<'_> {
         dressed: bool,
         est: &DirectMemoryEstimate,
         stats: &mut DirectStats,
-    ) -> Result<Vec<Strip>, FerricError> {
+    ) -> Result<(Vec<Strip>, Option<String>), FerricError> {
         let no = self.spaces.no;
         if !dressed {
             let mut strips = Vec::with_capacity(no);
@@ -174,15 +191,26 @@ impl StripPasses<'_> {
             })?;
             strip_shapes(&strips, self.maps.stripe.as_ref(), stats);
             store_strips(&mut strips, est, self.budget)?;
-            return Ok(strips);
+            stats.strips_on_disk = strips.iter().any(|st| st.disk.is_some());
+            return Ok((strips, None));
         }
-        if let Some(mut strips) = self.both_at_once(est, stats)? {
-            strip_shapes(&strips[..no], self.maps.stripe.as_ref(), stats);
-            let placed = place_with_dressed(&mut strips, est, self.budget);
-            agree_on_stripe(self.dcfg, "the store of the strips", placed)?;
-            return Ok(strips);
-        }
-        self.one_after_the_other(stats)
+        let (strips, placed) = match self.both_at_once(est, stats)? {
+            Some(mut strips) => {
+                strip_shapes(&strips[..no], self.maps.stripe.as_ref(), stats);
+                let placed = place_with_dressed(&mut strips, est, self.budget);
+                (
+                    strips,
+                    agree_on_stripe(self.dcfg, "the store of the strips", placed)?,
+                )
+            }
+            None => self.one_after_the_other(est, stats)?,
+        };
+        stats.strips_on_disk = placed == Placed::Disk;
+        let over = match placed {
+            Placed::Over(why) => Some(why),
+            _ => None,
+        };
+        Ok((strips, over))
     }
 
     /// Both kinds of strips from one pass, or `None` when some rank cannot hold
@@ -247,14 +275,19 @@ impl StripPasses<'_> {
         Ok(())
     }
 
-    /// The plain strips, moved to scratch disk, then the dressed ones.
-    fn one_after_the_other(&self, stats: &mut DirectStats) -> Result<Vec<Strip>, FerricError> {
+    /// The plain strips, moved to scratch disk where they may go there, then the
+    /// dressed ones. Prints that the integrals are evaluated twice.
+    fn one_after_the_other(
+        &self,
+        est: &DirectMemoryEstimate,
+        stats: &mut DirectStats,
+    ) -> Result<(Vec<Strip>, Placed), FerricError> {
         let no = self.spaces.no;
-        if crate::local_memory::local_storage_policy()? == StoragePolicy::Memory {
+        if self.dcfg.mpi.is_none_or(|c| c.rank == 0) {
             eprintln!(
-                "lmp2_direct: the strips and their dressed copies do not fit the memory budget \
-                 together; they go to scratch disk although storage = \"memory\" was named \
-                 (same energy)"
+                "lmp2_direct: the memory budget does not hold the strips of the occupied gate \
+                 beside the plain ones; they are built in a second pass over the integrals \
+                 (same energy to rounding)"
             );
         }
         let mut strips = Vec::with_capacity(2 * no);
@@ -264,23 +297,37 @@ impl StripPasses<'_> {
         })?;
         strip_shapes(&strips, self.maps.stripe.as_ref(), stats);
         let lens: Vec<usize> = strips.iter().map(|st| st.b.len()).collect();
-        let made = StripStore::new(&[lens.as_slice(), &lens].concat(), Tier::Disk).and_then(
-            |mut store| {
-                store.write(0, &mut strips)?;
-                Ok(store)
-            },
-        );
-        let mut store = agree_on_stripe(self.dcfg, "the store of the strips", made)?;
+        let lens = [lens.as_slice(), &lens].concat();
+        // the ranks may choose differently: each makes the same agreements
+        let made = place(&lens, est, self.budget).and_then(|placed| {
+            let store = match placed {
+                Placed::Disk => {
+                    let mut store = StripStore::new(&lens, Tier::Disk)?;
+                    store.write(0, &mut strips)?;
+                    Some(store)
+                }
+                _ => None,
+            };
+            Ok((store, placed))
+        });
+        let (mut store, placed) = agree_on_stripe(self.dcfg, "the store of the strips", made)?;
         self.in_pieces(true, stats, |start, run| {
-            let wrote = store.write(no + start, run);
+            let wrote = match &mut store {
+                Some(store) => store.write(no + start, run),
+                None => Ok(()),
+            };
             agree_on_stripe(self.dcfg, "the store of the dressed strips", wrote)?;
             strips.append(run);
             Ok(())
         })?;
-        agree_on_stripe(self.dcfg, "the strip store", store.attach(&mut strips))?;
-        Ok(strips)
+        let attached = store.map_or(Ok(()), |store| store.attach(&mut strips));
+        agree_on_stripe(self.dcfg, "the strip store", attached)?;
+        Ok((strips, placed))
     }
 }
+
+/// The plain and dressed strips in their messages.
+const STRIPS: &str = "lmp2_direct per-occupied RI strips with those of the occupied gate";
 
 /// The scratch-disk store of a list of strips, one row per strip.
 pub(super) struct StripStore(RaggedStore<'static>);
@@ -314,28 +361,61 @@ impl StripStore {
     }
 }
 
-/// Keep plain and dressed strips in memory when they fit beside everything stage
-/// 5 may hold (the metric, the bound of the pair blocks, a group's scratch), else
-/// move all of them to disk. The pair-block bound is loose, so this never refuses;
-/// strips that stay therefore never cost a later stage its memory.
+/// Where plain and dressed strips of `lens` elements go: in memory when they fit
+/// beside everything stage 5 may hold (the metric, the bound of the pair blocks, a
+/// group's scratch) or `[memory] storage` keeps tensors there, else to scratch
+/// disk if that has room for all of them. The pair-block bound is loose, so this
+/// never refuses, and strips that stay by it never cost a later stage its memory.
+fn place(
+    lens: &[usize],
+    est: &DirectMemoryEstimate,
+    budget: Option<usize>,
+) -> Result<Placed, FerricError> {
+    let bytes = 8 * lens.iter().sum::<usize>();
+    let need = bytes + est.metric_bytes + est.pair_block_bytes + 2 * est.group_scratch_bytes;
+    let fits = need <= ferric_core::memory::resolve_budget_bytes(budget);
+    let policy = crate::local_memory::local_storage_policy()?;
+    let to_disk = match policy {
+        StoragePolicy::Memory => false,
+        StoragePolicy::Disk | StoragePolicy::Recompute => true,
+        StoragePolicy::Auto => !fits,
+    };
+    let dir = scratch::scratch_dir();
+    if to_disk && scratch::free_bytes(&dir).is_none_or(|f| scratch::disk_fits(bytes as u64, f)) {
+        if policy == StoragePolicy::Auto {
+            let want = RaggedStore::want(STRIPS, lens, 1);
+            move_notice("lmp2_direct stage 5 (pair fits)", &want, Tier::Disk);
+        }
+        return Ok(Placed::Disk);
+    }
+    let no_room = || format!("{} has no room for them", dir.display());
+    if to_disk && fits {
+        eprintln!(
+            "lmp2_direct: the strips stay in memory, because {}",
+            no_room()
+        );
+    }
+    Ok(match (fits, to_disk) {
+        (true, _) => Placed::Memory,
+        (false, true) => Placed::Over(no_room()),
+        (false, false) => Placed::Over("[memory] storage = \"memory\" keeps them there".into()),
+    })
+}
+
+/// Put the strips of one pass where [`place`] says.
 fn place_with_dressed(
     strips: &mut [Strip],
     est: &DirectMemoryEstimate,
     budget: Option<usize>,
-) -> Result<(), FerricError> {
+) -> Result<Placed, FerricError> {
     let lens: Vec<usize> = strips.iter().map(|st| st.b.len()).collect();
-    let need = 8 * lens.iter().sum::<usize>()
-        + est.metric_bytes
-        + est.pair_block_bytes
-        + 2 * est.group_scratch_bytes;
-    let policy = crate::local_memory::local_storage_policy()?;
-    let on_disk = matches!(policy, StoragePolicy::Disk | StoragePolicy::Recompute);
-    if !on_disk && need <= ferric_core::memory::resolve_budget_bytes(budget) {
-        return Ok(());
+    let placed = place(&lens, est, budget)?;
+    if placed == Placed::Disk {
+        let mut store = StripStore::new(&lens, Tier::Disk)?;
+        store.write(0, strips)?;
+        store.attach(strips)?;
     }
-    let mut store = StripStore::new(&lens, Tier::Disk)?;
-    store.write(0, strips)?;
-    store.attach(strips)
+    Ok(placed)
 }
 
 /// The row and column counts of the plain strips and their bytes.
