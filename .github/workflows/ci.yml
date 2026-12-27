@@ -3049,7 +3049,9 @@ jobs:
         run: cargo test -p ferric-rpa --features research --locked
 
       # The ignored tests of the research targets, on Sundays and by hand. The
-      # build above is reused, so the cost is the tests alone. The guard
+      # build above is reused, so the cost is the tests alone: today one test,
+      # 68 s in a release build on a 6-core box with 2 threads (106 s there under
+      # other load); this job's test profile is slower and not measured. The guard
       # (ci_validation_tier_guard.rs) checks that every such target is named here.
       - name: Run the ignored tests of the research targets
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '17 4 * * 0')
