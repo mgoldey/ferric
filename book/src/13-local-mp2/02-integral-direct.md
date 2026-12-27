@@ -227,7 +227,9 @@ work, and workers take the largest tree first. On C32, 979 of the 1031
 groups extend a parent and 52 are roots. The pair stage takes 15.20 to
 15.29 s there and 2.68 to 2.78 s on C20; the build without the forest took
 17.40 to 17.86 s and 3.41 to 3.60 s (6 threads, three interleaved runs,
-2026-12-06). The correlation stage is still 1.84 times the canonical RI-MP2
+2026-12-06, before the occupied gate, which about doubles the pair stage: 1.6
+to 3.5 s on C16 and 7.4 to 15.4 s on C24 with 4 threads, 2026-12-26). The correlation
+stage was then 1.84 times the canonical RI-MP2
 time on C32 and 2.77 times on C20.
 
 ## The algorithm and what each map truncates {#integral-direct-algorithm-each-map-truncates}

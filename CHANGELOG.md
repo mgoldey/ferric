@@ -28,18 +28,25 @@ the files only.
   the run goes on over the memory budget and says so. `switch_ratio = 1`, `fock_screen = false` and `eps = 0` give the
   same energies as before. Python: `occupied_couplings`.
   It costs time. Whole `rimp2` runs, Hartree-Fock included, 6-31G with cc-pvdz-ri,
-  `eps = 1e-4`, frozen core, 4 threads, in seconds, the smallest of 3 runs (C8) or
-  2 (C16) on a machine with other work:
+  `eps = 1e-4`, frozen core, 4 threads, in seconds, the smallest of 3 runs (C8, C16)
+  or 2 (C24) on a machine with other work, before and after all the changes of the
+  local methods in this list:
 
-  | Alkane, route | before | this release without the gate | this release |
-  |---|---|---|---|
-  | C8, in core | 2.06 | 2.00 | 2.10 |
-  | C8, `integral_direct` | 2.20 | 2.21 | 2.48 |
-  | C16, in core | 12.89 | 12.49 | 13.90 |
-  | C16, `integral_direct` | 13.05 | 13.42 | 15.39 |
+  | Alkane, route | total, before | total, now | pair assembly, before | pair assembly, now | error against RI-MP2, before | error, now |
+  |---|---|---|---|---|---|---|
+  | C8, in core | 2.08 | 2.10 | 0.23 | 0.31 | 1.00 mHa | 0.65 mHa |
+  | C8, integral-direct | 2.16 | 2.44 | 0.31 | 0.62 | 1.00 | 0.65 |
+  | C8, ordinary RI-MP2 | 1.68 | 1.69 | | | 0 | 0 |
+  | C16, in core | 12.61 | 13.88 | 2.20 | 3.66 | 2.80 | 1.88 |
+  | C16, integral-direct | 12.95 | 15.18 | 2.51 | 4.97 | 2.79 | 1.88 |
+  | C16, ordinary RI-MP2 | 10.95 | 10.91 | | | 0 | 0 |
+  | C24, in core | 36.24 | 44.74 | 10.59 | 19.54 | 4.60 | 3.11 |
+  | C24, integral-direct | 36.11 | 46.00 | 10.49 | 20.90 | 4.59 | 3.11 |
+  | C24, ordinary RI-MP2 | 30.78 | 30.53 | | | 0 | 0 |
 
-  Ordinary RI-MP2 takes 10.8 s at C16, so local MP2 is the slower of the two there,
-  before and after this change.
+  The slowdown grows with size over these three points. At C16 the gate is most of it;
+  C24 was not timed without the gate. Local MP2 is slower than ordinary RI-MP2 in every
+  row, before and now. A cheaper route to the same gate is being written.
 - **`virt_radius` of the integral-direct local methods is a smooth cutoff.** A
   virtual that left the domain of a pair took its amplitudes along at once (7e-9 Ha
   in n-decane at the default 20 Bohr). Now they fade out between `virt_radius` and
@@ -123,7 +130,7 @@ the files only.
   warning, which is also in the certificate. With plain Boys orbitals
   the dRPA energy of ethane (cc-pVDZ, `eps = 1e-4`) rose and fell back by 4e-5 Ha
   within 0.01 Angstrom of the C-C bond. On n-octane / 6-31G the dRPA error at the
-  new defaults is 2.1e-6, 1.3e-4 and 4.6e-3 Ha at `eps` = 1e-5, 1e-4 and 1e-3
+  new defaults is 2.0e-6, 1.3e-4 and 4.6e-3 Ha at `eps` = 1e-5, 1e-4 and 1e-3
   (3.9e-5, 5.5e-4 and 1.0e-2 Ha before).
   Hard virtuals of one atom within 0.1 Ha of each other share the integral size that
   the cutoff reads. Where two have equal energies their rotation is arbitrary, and the
