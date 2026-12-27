@@ -497,7 +497,7 @@ fn packed(groups: &[Vec<usize>], width: usize) -> Vec<Vec<usize>> {
     blocks
 }
 
-fn widest(blocks: &[Vec<usize>]) -> usize {
+pub(crate) fn widest(blocks: &[Vec<usize>]) -> usize {
     blocks.iter().map(Vec::len).max().unwrap_or(0)
 }
 

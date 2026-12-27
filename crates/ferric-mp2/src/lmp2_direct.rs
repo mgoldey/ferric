@@ -70,6 +70,7 @@ use crate::ragged::{occupied_kappa, pair_blocks_in_reach, OccupiedTerm, PairBloc
 use crate::rimp2::{ri_mp2, RiMp2Config};
 use crate::robust_fit::{column_runs, copy_runs, fit_domains, FitDomain, FitWindow};
 
+mod pair_rows;
 mod robust;
 mod smooth_maps;
 mod strip_owner;
@@ -499,8 +500,9 @@ pub struct DirectStats {
     /// Bytes of the local fits of this rank: one set of coefficients and residuals
     /// per occupied.
     pub fit_bytes: usize,
-    /// Whether the local fits were kept in memory or on scratch disk. Without room
-    /// for either each is solved again whenever it is read, with the same bits.
+    /// Whether each local fit was made once: kept in memory or on scratch disk, or all
+    /// integrals of the pairs were made from fits held together. If not, the
+    /// fits are made again, with the same bits.
     pub fits_kept: bool,
     /// Local fits made: one per occupied, one more with `virt_schwarz_kappa`. Fits that
     /// are not kept ([`Self::fits_kept`]) count each time all or a part is made again.
@@ -517,8 +519,9 @@ pub struct DirectStats {
     /// The integral-free memory pre-flight of this assembly (see
     /// [`DirectMemoryEstimate`]).
     pub memory: DirectMemoryEstimate,
-    /// The largest charge of a run of pairs in the memory budget: its integrals, its
-    /// gate and what makes them.
+    /// The largest charge in the memory budget beside the strips and the metric: of a run of
+    /// pairs, its integrals, its gate and what makes them, or of the integrals of all pairs
+    /// and the fits they are made from, where those are made first.
     pub pair_scratch_bytes_max: usize,
     /// How often the kept tiles of the occupied gate are weighed against the blocks.
     pub n_pair_waves: usize,
@@ -2810,8 +2813,8 @@ fn assemble_gated(
             }
         })
     };
-    let (slots, resident) = agree_on_stripe(dcfg, "the pair fits", staged)?;
-    record_strips(dcfg, (&pre, &slots), (resident, budget.bytes), &mut stats);
+    let (slots, need) = agree_on_stripe(dcfg, "the pair fits", staged)?;
+    record_strips(dcfg, pre.over, (need, budget.bytes), &mut stats);
     mem_trace(
         "fits",
         &[(
@@ -2835,23 +2838,21 @@ fn assemble_gated(
 }
 
 /// Print and record that the pair fits needed more than the budget of `budget` bytes
-/// because its strips are in memory (`pre.over`). The ranks combine what
+/// because its strips are in memory (`over`). `need`: the most bytes they held. The ranks combine what
 /// each knows, so what one of them needed is in the record of all, and
 /// [`DirectStats::strips_on_disk`] is whether any had strips on disk. Collective
 /// under a rank stripe.
 fn record_strips(
     dcfg: &DirectConfig,
-    (pre, slots): (&StripsAndMetric, &[crate::ragged_transport::Slot]),
-    (resident, budget): (usize, usize),
+    over: Option<&'static str>,
+    (need, budget): (usize, usize),
     stats: &mut DirectStats,
 ) {
     let on_disk = usize::from(stats.strips_on_disk);
     stats.strips_on_disk = strip_passes::agree_on_most(dcfg, on_disk) > 0;
-    let blocks = slots.iter().flatten().flatten().map(PairBlock::heap_bytes);
-    let need = resident + stats.pair_scratch_bytes_max + blocks.sum::<usize>();
     // of each rank: what it needs, its budget and which reason it has
     let whys = strip_passes::WHY_IN_MEMORY;
-    let why = pre.over.and_then(|w| whys.iter().position(|x| *x == w));
+    let why = over.and_then(|w| whys.iter().position(|x| *x == w));
     let mine = match why.filter(|_| need > budget) {
         Some(why) => [need as f64, budget as f64, why as f64],
         None => [0.0; 3],
@@ -5864,14 +5865,16 @@ mod memory_gate_tests {
             assert_eq!(two.n_eri3_shell_triples, st.n_eri3_shell_triples);
             // `memory` uses no disk, and a full disk stops no run under `auto`
             // (a named `disk` needs room for the PCG vectors): the one set of strips
-            // fits in memory, the fits are made again, and the record says so.
+            // fits in memory, the fits are made again, and the record says so. The budget is
+            // below `small`, which has room for all fits beside strips that are not counted.
+            let tighter = 2 * m.metric_bytes + m.strips_bytes / 4 * 7;
             for (policy, free, why) in [
                 (StoragePolicy::Memory, 1 << 40, "storage = \"memory\""),
                 (StoragePolicy::Auto, 0, "the scratch disk failed"),
             ] {
                 let pool = pool::MemoryPool::with_capacity_bytes(AMPLE);
                 pool::install_global(pool);
-                let run = go_with(free, policy, small, &d);
+                let run = go_with(free, policy, tighter, &d);
                 let record = snapshot();
                 pool::clear_global();
                 let (over, st) = run.unwrap();
@@ -6081,8 +6084,8 @@ mod memory_gate_tests {
         let (m, plain) = (st.memory, st.strip_bytes_total as u64);
         let small = m.strips_bytes + 2 * m.metric_bytes + m.strips_bytes / 4 * 3;
         // Both budgets hold the vectors of the solve in memory but not the strips beside
-        // the bound of the pair blocks.
-        for budget in [small + m.strips_bytes / 2, small] {
+        // the bound of the pair blocks, nor all fits beside the integrals of the pairs.
+        for budget in [small + m.strips_bytes / 4, small] {
             let policy = StoragePolicy::Auto;
             let go = |room: u64| {
                 pool::install_global(pool::MemoryPool::with_capacity_bytes(AMPLE));
@@ -6432,23 +6435,71 @@ mod memory_gate_tests {
         assert_eq!(caught, [wrong]);
     }
 
-    /// The strips in memory go with the last pair that reads them, so a run that keeps
-    /// them there needs less than all strips and all blocks: main's least budget with
-    /// `storage = "memory"` is below that sum and still runs, to the same bits.
+    /// With `storage = "memory"` the integrals of the pairs are made row by row and kept, so
+    /// the fits are made again for each block of occupieds and not for every tile and pair:
+    /// 1045 times at the smallest of these budgets before. The energy has the bits of the
+    /// run at the same budget that may use the disk, where each is made once.
+    #[test]
+    fn rows_of_integrals_need_few_fits_and_move_no_bit() {
+        let c = case(6);
+        let pass = Eri3Pass::AuxMajor;
+        for (budget, most) in [(10_486_000, 190), (13_000_000, 57), (20_000_000, 19)] {
+            let go = |policy| pinned(|| smooth_run(&c, policy, budget, pass)).unwrap();
+            let (want, disk) = go(StoragePolicy::Auto);
+            let (got, st) = go(StoragePolicy::Memory);
+            eprintln!(
+                "[rows] {budget}: {} fits, disk {}",
+                st.n_fit_solves, disk.n_fit_solves
+            );
+            assert_eq!(
+                got.e_corr.to_bits(),
+                want.e_corr.to_bits(),
+                "{budget} bytes"
+            );
+            assert_eq!((disk.n_fit_solves, st.strips_on_disk), (19, false));
+            assert!(
+                st.n_fit_solves <= most,
+                "{} fits at {budget} bytes",
+                st.n_fit_solves
+            );
+            assert_eq!(st.fits_kept, st.n_fit_solves == 19);
+            // a disk that takes nothing leaves the strips in memory, and the same order
+            let full = || smooth_run(&c, StoragePolicy::Auto, budget, pass);
+            let full = || ferric_tensors::store::scratch::with_room_for_writes(0, full);
+            let (got, full) = pinned(full).unwrap();
+            assert_eq!(
+                got.e_corr.to_bits(),
+                want.e_corr.to_bits(),
+                "{budget}, no disk"
+            );
+            assert!(
+                full.n_fit_solves <= most,
+                "{} fits, no disk",
+                full.n_fit_solves
+            );
+        }
+    }
+
+    /// The strips in memory go with the last pair or row of integrals that reads them, so a
+    /// run that keeps them there needs less than all strips and all blocks: budgets below
+    /// that sum still run, to the same bits. The larger one holds the integrals of the pairs
+    /// in place of the strips, under the smaller one the pairs read the strips.
     #[test]
     fn strips_in_memory_go_with_their_last_pair() {
         let c = case(6);
         let pass = Eri3Pass::AuxMajor;
         let go = |budget| pinned(|| smooth_run(&c, StoragePolicy::Memory, budget, pass)).unwrap();
         let (want, _) = go(AMPLE);
-        let budget = 10_486_000;
-        let (got, st) = go(budget);
-        assert!(!st.strips_on_disk);
-        let m = st.memory;
         let blocks = ungated(&c, 1e-3).0.heap_bytes();
-        let all = m.strips_bytes + m.metric_bytes + st.pair_scratch_bytes_max + blocks;
-        assert!(all > budget, "{all} bytes for everything");
-        assert_eq!(got.e_corr.to_bits(), want.e_corr.to_bits());
+        for (budget, rows) in [(10_486_000, true), (9_800_000, false)] {
+            let (got, st) = go(budget);
+            assert!(!st.strips_on_disk);
+            assert_eq!(st.n_fit_solves < 200, rows, "{} fits", st.n_fit_solves);
+            let m = st.memory;
+            let all = m.strips_bytes + m.metric_bytes + st.pair_scratch_bytes_max + blocks;
+            assert!(all > budget, "{all} bytes for everything");
+            assert_eq!(got.e_corr.to_bits(), want.e_corr.to_bits());
+        }
         let strip = Strip::zeros(vec![0, 1], vec![0, 1, 2], 2, 3);
         assert_eq!((strip.forget(), strip.values().len()), (48, 0));
         assert!(strip.with_b(|_| ()).is_err());

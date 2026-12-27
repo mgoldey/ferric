@@ -635,6 +635,55 @@ impl<'a> FitStore<'a> {
         })
     }
 
+    /// A store of the same fits in memory that has none yet: [`FitStore::hold`].
+    pub(crate) fn none(&self) -> FitStore<'static> {
+        FitStore {
+            frames: Arc::clone(&self.frames),
+            elements: Elements::Picked(vec![Vec::new(); self.occupieds()]),
+            width: self.width,
+            solves: Arc::clone(&self.solves),
+        }
+    }
+
+    /// Put the whole fits of the occupieds `of` into `held`, `width` at once.
+    pub(crate) fn hold(
+        &self,
+        held: &mut FitStore<'static>,
+        of: &[usize],
+        width: WorkerWidth,
+    ) -> Result<(), FerricError> {
+        let Elements::Picked(rows) = &mut held.elements else {
+            return Err(FerricError::General(format!(
+                "{FITS}: not a store of picked fits"
+            )));
+        };
+        Exec::kernel().try_tiles(
+            "local MP2 local fits made at once",
+            of.len(),
+            width,
+            || (),
+            |_, r| Ok(self.get(of[r])?.x.into_owned().into_raw_vec_and_offset().0),
+            |r, x| rows[of[r]] = x,
+        )
+    }
+
+    /// Drop the fit of `k` that [`FitStore::hold`] put here.
+    pub(crate) fn forget(&mut self, k: usize) {
+        if let Elements::Picked(rows) = &mut self.elements {
+            rows[k] = Vec::new();
+        }
+    }
+
+    /// Bytes of the whole fit of occupied `k`.
+    pub(crate) fn fit_bytes(&self, k: usize) -> usize {
+        8 * self.frames[k].elements()
+    }
+
+    /// Bytes that making the fit of occupied `k` takes beside it.
+    pub(crate) fn solve_bytes(&self, dims: &[usize], k: usize) -> usize {
+        self.frames[k].scratch_bytes(dims)
+    }
+
     /// What [`FitStore::picked`] holds of the fit of each of the occupieds `of`.
     fn parts(&self, dims: &[usize], of: &[usize], virtuals: &[usize]) -> Vec<(usize, FitFrame)> {
         let mut of = of.to_vec();
@@ -747,7 +796,7 @@ impl<'a> FitStore<'a> {
     }
 
     /// The largest number of functions in a domain.
-    fn most_fitted(&self) -> usize {
+    pub(crate) fn most_fitted(&self) -> usize {
         self.frames.iter().map(|f| f.fitted).max().unwrap_or(0)
     }
 
@@ -790,7 +839,7 @@ pub(crate) fn pass_of(copies: Copies) -> Pass {
 
 /// The positions of the virtuals `want` in `cols`, `usize::MAX` for those that are
 /// not there.
-fn positions(cols: &[usize], want: &[usize]) -> Vec<usize> {
+pub(crate) fn positions(cols: &[usize], want: &[usize]) -> Vec<usize> {
     let mut at = vec![usize::MAX; cols.iter().max().map_or(0, |&a| a + 1)];
     cols.iter().enumerate().for_each(|(r, &a)| at[a] = r);
     let of = |a: &usize| at.get(*a).copied().unwrap_or(usize::MAX);

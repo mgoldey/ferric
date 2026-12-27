@@ -11,10 +11,11 @@
 //! ([`crate::occupied_weights`]), each times the reach of its two virtuals: a virtual
 //! that is far from both occupieds has no integral there either. A pair the distance
 //! gate dropped counts as zero.
+use super::pair_rows::{blocks_within, never_more, Pair, PairBlocks, PairRows, RowBytes};
 use super::*;
 use crate::lmp2_pair_skip::{gate_bound, proved_empty, unit_fock_weight};
 use crate::occupied_weights::{
-    kept_within, mirror_lower, reach_of, tile_cap, virtual_blocks, Copies, GateInput,
+    kept_within, mirror_lower, reach_of, tile_cap, virtual_blocks, widest, Copies, GateInput,
     OccupiedWeights, TileSource, Tiles,
 };
 use crate::robust_fit::{
@@ -216,10 +217,9 @@ impl PairsHere {
         self.reach.as_ref().is_none_or(|s| reach_of(s, kj, a) > 0.0)
     }
 
-    /// The positions in `of` of the virtuals in reach of `k` with any of `js`.
-    fn in_reach(&self, k: usize, js: &[usize], of: &[usize]) -> Vec<usize> {
-        let near = |a: usize| js.iter().any(|&j| self.near((k, j), a));
-        (0..of.len()).filter(|&r| near(of[r])).collect()
+    /// The positions in `of` of the virtuals in reach of the pair `kj`.
+    fn in_reach(&self, kj: (usize, usize), of: &[usize]) -> Vec<usize> {
+        (0..of.len()).filter(|&r| self.near(kj, of[r])).collect()
     }
 }
 
@@ -243,25 +243,34 @@ impl TileSource for DirectTiles<'_> {
         let on_here = |j: &usize| self.pairs.on[k * self.pairs.no + j];
         let here: Vec<usize> = partners.filter(on_here).collect();
         let pick = |of: &[usize], at: &[usize]| at.iter().map(|&r| of[r]).collect::<Vec<_>>();
-        for js in here.chunk_by(|x, y| x + 1 == *y) {
-            for js in js.chunks(PARTNERS) {
-                let at_a = self.pairs.in_reach(k, js, a);
-                let at_b = self.pairs.in_reach(k, js, b);
-                if at_a.is_empty() || at_b.is_empty() {
-                    continue;
-                }
-                let on = (pick(a, &at_a), pick(b, &at_b));
-                let g = self
-                    .source
-                    .row(k, js[0]..js[0] + js.len(), (&on.0, &on.1))?;
-                for (w, &j) in js.iter().enumerate() {
-                    let near = |a: usize| self.pairs.near((k, j), a);
-                    let of_b: Vec<usize> = (0..at_b.len()).filter(|&c| near(on.1[c])).collect();
-                    for (r, _) in on.0.iter().enumerate().filter(|(_, &a)| near(a)) {
-                        for &c in &of_b {
-                            let to = (at_a[r], (j - first) * nb + at_b[c]);
-                            out[to] = g[(r, w * at_b.len() + c)];
-                        }
+        // Partners with the same virtuals in reach are made side by side. The virtuals of
+        // a product are those of its pair, so its bits do not follow the other partners.
+        let reach = |&j: &usize| {
+            (
+                j,
+                self.pairs.in_reach((k, j), a),
+                self.pairs.in_reach((k, j), b),
+            )
+        };
+        let here: Vec<_> = here.iter().map(reach).collect();
+        let alike = |(i, a, b): &(usize, Vec<usize>, Vec<usize>),
+                     y: &(usize, Vec<usize>, Vec<usize>)| {
+            i + 1 == y.0 && (a, b) == (&y.1, &y.2)
+        };
+        for js in here.chunk_by(alike).flat_map(|js| js.chunks(PARTNERS)) {
+            let (j, at_a, at_b) = &js[0];
+            if at_a.is_empty() || at_b.is_empty() {
+                continue;
+            }
+            let on = (pick(a, at_a), pick(b, at_b));
+            let g = self.source.row(k, *j..j + js.len(), (&on.0, &on.1))?;
+            let runs = column_runs(at_b);
+            for (w, pair) in g.axis_chunks_iter(Axis(1), at_b.len()).enumerate() {
+                for (from, &r) in pair.rows().into_iter().zip(at_a) {
+                    let mut to = out.row_mut(r);
+                    for &(c, b, n) in &runs {
+                        let b = (j + w - first) * nb + b;
+                        to.slice_mut(s![b..b + n]).assign(&from.slice(s![c..c + n]));
                     }
                 }
             }
@@ -506,10 +515,14 @@ fn agreed_strips(pre: &StripsAndMetric) -> usize {
 }
 
 /// Print and record that the budget does not hold the fits and the disk does not take
-/// them, because of `why`.
-fn say_made_again(budget: usize, why: &str) {
+/// them, because of `why`. `blocks`: those of [`PairRows`], where it holds the integrals.
+fn say_made_again(budget: usize, blocks: Option<usize>, why: &str) {
+    let readers = match blocks {
+        Some(n) => format!("each of {n} blocks of occupied orbitals"),
+        None => "every tile and pair".to_string(),
+    };
     let chosen = format!(
-        "made again for every tile and pair, with the same bits, which can take many times as \
+        "made again for {readers}, with the same bits, which can take many times as \
          long: the memory budget does not hold them and they do not go to scratch disk ({why})"
     );
     eprintln!("ferric WARNING [{FITS_SITE}]: the local fits are {chosen}");
@@ -517,13 +530,13 @@ fn say_made_again(budget: usize, why: &str) {
 }
 
 /// Where the fits go beside the strips, the metric and the pair blocks: in memory,
-/// on scratch disk, or made again for each reader. Never refused.
+/// on scratch disk, or made again for each reader, and then why. Never refused.
 fn placed<'a>(
     inputs: StripInputs<'a>,
     frames: Vec<FitFrame>,
     (resident, blocks): (usize, usize),
     (budget, in_memory): (usize, InMemory),
-) -> Result<FitStore<'a>, FerricError> {
+) -> Result<(FitStore<'a>, Option<String>), FerricError> {
     use ferric_core::memory::plan::{Lifetime, MemoryPlan};
     let mut plan = MemoryPlan::resolve(Some(budget), "lmp2_direct local fits");
     plan.reserve("strips and metric", resident / 8, Lifetime::Resident);
@@ -555,23 +568,113 @@ fn placed<'a>(
         Err(FerricError::MemoryExhausted(_)) => Tier::Recompute,
         Err(e) => return Err(e),
     };
+    let mut why = None;
     if tier == Tier::Recompute && policy != StoragePolicy::Recompute {
-        let why = match policy {
-            StoragePolicy::Memory => "storage = \"memory\"",
-            _ => "it has no room",
-        };
-        say_made_again(budget, why);
+        why = Some(match policy {
+            StoragePolicy::Memory => "storage = \"memory\"".to_string(),
+            _ => "it has no room".to_string(),
+        });
     }
     if tier == Tier::Disk {
         match FitStore::new(inputs, frames.clone(), tier, plan.remaining()) {
             Err(e) if !matches!(e, FerricError::MemoryExhausted(_)) => {
-                say_made_again(budget, &format!("the scratch disk failed: {e}"));
+                why = Some(format!("the scratch disk failed: {e}"));
             }
-            fits => return fits,
+            fits => return Ok((fits?, None)),
         }
-        return FitStore::new(inputs, frames, Tier::Recompute, plan.remaining());
     }
-    FitStore::new(inputs, frames, tier, plan.remaining())
+    let tier = why.as_ref().map_or(tier, |_| Tier::Recompute);
+    Ok((FitStore::new(inputs, frames, tier, plan.remaining())?, why))
+}
+
+/// The integrals of the pairs, made once and kept, where the fits are made again for each
+/// reader and the budget holds the integrals in place of the strips. `blocks`: the
+/// virtuals of the tiles; a pair without them is one product on its candidates.
+fn held_rows(
+    stage: &PairStage<'_>,
+    pairs: &PairsHere,
+    blocks: Option<&[Vec<usize>]>,
+    (resident, budget): (usize, usize),
+) -> Result<Option<PairRows>, FerricError> {
+    let (fitted, strips) = (stage.fitted, &stage.input.pre.strips);
+    let (fits, dims) = (fitted.fits, fitted.inputs.shell_dims());
+    if fits.tier() != Tier::Recompute
+        || crate::local_memory::local_storage_policy()? == StoragePolicy::Recompute
+        || strips.iter().any(|st| st.disk.is_some())
+    {
+        return Ok(None);
+    }
+    let mut rows: Vec<Vec<PairBlocks>> = (0..pairs.no).map(|_| Vec::new()).collect();
+    let here = |&(k, j): &(usize, usize)| pairs.on[k * pairs.no + j];
+    for (px, &(k, j)) in stage.unique.iter().enumerate().filter(|(_, kj)| here(kj)) {
+        let near = |of: &[usize]| -> Vec<usize> {
+            let near = of.iter().copied();
+            near.filter(|&a| pairs.near((k, j), a)).collect()
+        };
+        let mut on: Vec<Vec<usize>> = match blocks {
+            Some(blocks) => blocks.iter().map(|b| near(b)).collect(),
+            None => vec![near(&stage.cands[px])],
+        };
+        on.retain(|b| !b.is_empty());
+        if !on.is_empty() {
+            rows[k].push(PairBlocks { j, on });
+        }
+    }
+    // strips that a failed disk leaves in memory are not counted, and give no room
+    let over = stage.input.pre.over.is_some();
+    let strip: Vec<usize> = strips.iter().map(|st| 8 * st.values().len()).collect();
+    let held = match over {
+        true => resident - stage.input.pre.strips_in_memory(),
+        false => resident,
+    };
+    let counted = |b: &usize| if over { 0 } else { *b };
+    // and the integrals that take their place must not be more
+    if over && !stage.rows_are_less(&rows, &strip, true) {
+        return Ok(None);
+    }
+    let rest = held - strip.iter().map(counted).sum::<usize>();
+    if rest + stage.beside_rows(&rows) > budget && !stage.rows_are_less(&rows, &strip, false) {
+        return Ok(None);
+    }
+    let largest = blocks.map_or(stage.input.spaces.nv, widest);
+    let product = fitted.row_bytes(1, largest) + 8 * largest * largest;
+    let bytes = RowBytes {
+        strip: strip.iter().map(counted).collect(),
+        fit: (0..pairs.no).map(|k| fits.fit_bytes(k)).collect(),
+        solve: (0..pairs.no)
+            .map(|k| fits.solve_bytes(dims, k).max(product))
+            .collect(),
+    };
+    let Some(mut parts) = blocks_within(&rows, &bytes, held, budget) else {
+        return Ok(None);
+    };
+    let (mut left, mut first) = (resident - held, 0);
+    for b in &mut parts {
+        b.need += left;
+        if over {
+            left -= strip[first..b.end].iter().sum::<usize>();
+        }
+        first = b.end;
+    }
+    let make = |held: &FitStore<'_>, (k, j, on): Pair<'_>| {
+        let source = FitTiles {
+            fits: held,
+            ..*fitted
+        };
+        let source: &dyn TileSource = &source;
+        DirectTiles { source, pairs }.row(k, j..j + 1, on)
+    };
+    let drop_strip = |k: usize| {
+        strips[k].forget();
+    };
+    PairRows::new(
+        (&rows, &parts),
+        (fits, dims),
+        &make,
+        drop_strip,
+        (&bytes, resident, budget),
+    )
+    .map(Some)
 }
 
 /// The occupied gate's weights and its tiles.
@@ -585,7 +688,9 @@ struct PairStage<'a> {
     /// The candidate virtuals of each pair.
     cands: &'a [Vec<usize>],
     fitted: &'a FitTiles<'a>,
-    source: &'a DirectTiles<'a>,
+    source: &'a dyn TileSource,
+    /// [`PairStage::source`] where it holds the integrals.
+    rows: Option<&'a PairRows>,
     bounds: Option<&'a Bounds>,
     energies: (&'a [f64], &'a [f64]),
 }
@@ -700,6 +805,8 @@ impl PairStage<'_> {
         let squares = gate_squares(self.input.cut.floor(), self.input.fock_screen.is_some());
         // beside the product of a block of virtuals its copy, and that of the mirror block
         let made = match gate {
+            Some((tiles, _)) if self.rows.is_some() => 2 * 8 * run * tiles.block().pow(2),
+            None if self.rows.is_some() => 0,
             Some((tiles, _)) if tiles.n_kept() == tiles.n_tiles() => 0,
             Some((tiles, _)) => {
                 let (block, wide) = (tiles.block(), tiles.whole_blocks(&on));
@@ -709,6 +816,52 @@ impl PairStage<'_> {
             None => self.fitted.pair_bytes((i, partners), &on, n),
         };
         8 * run * n * n + made.max(8 * squares * n * n)
+    }
+
+    /// Bytes the integrals `rows` and the blocks made from them take at most. Those of an
+    /// occupied go once the products that are made at once with its last pair are done.
+    fn beside_rows(&self, rows: &[Vec<PairBlocks>]) -> usize {
+        let none: Gate<'_> = None;
+        let here = |px: &usize| self.mine[*px];
+        let pairs: Vec<usize> = (0..self.unique.len()).filter(here).collect();
+        let one = pairs.iter().map(|&px| self.pair_bytes(&[px], &none)).max();
+        let mut kept: usize = rows.iter().flatten().map(PairBlocks::bytes).sum();
+        let mut upto = vec![0];
+        for &px in &pairs {
+            upto.push(upto[upto.len() - 1] + self.block_bytes(px));
+        }
+        let mut most = 0;
+        for (k, row) in rows.iter().enumerate() {
+            let done = pairs.partition_point(|&px| self.unique[px].0 <= k);
+            let done = (done + RUNS_AT_ONCE * PARTNERS).min(pairs.len());
+            most = most.max(kept + upto[done]);
+            kept -= row.iter().map(PairBlocks::bytes).sum::<usize>();
+        }
+        most + one.unwrap_or(0)
+    }
+
+    /// Whether the integrals `rows` never take more beside the blocks than the strips and
+    /// the largest pair do without them. No run is refused then for its blocks that would
+    /// not be without `rows`, however loose the bound of [`PairStage::beside_rows`].
+    /// `strictly`: nor do the integrals take more than the strips they replace.
+    fn rows_are_less(&self, rows: &[Vec<PairBlocks>], strips: &[usize], strictly: bool) -> bool {
+        let none: Gate<'_> = None;
+        let here = (0..self.unique.len()).filter(|&px| self.mine[px]);
+        let one = |px: usize| {
+            let n = self.cands[px].len();
+            let made = self.pair_bytes(&[px], &none);
+            let squares = gate_squares(self.input.cut.floor(), self.input.fock_screen.is_some());
+            (made, 8 * (1 + squares) * n * n)
+        };
+        let (made, copied) = here
+            .map(one)
+            .fold((0, 0), |(x, y), (a, b)| (x.max(a), y.max(b)));
+        let first = match strictly {
+            true => (copied.saturating_sub(made), 0),
+            false => (copied, made),
+        };
+        let of = |row: &Vec<PairBlocks>| row.iter().map(PairBlocks::bytes).sum();
+        never_more(&rows.iter().map(of).collect::<Vec<usize>>(), strips, first)
     }
 
     /// Bytes the blocks of pair `px` hold at most, with all its candidates kept.
@@ -753,24 +906,23 @@ fn gate_blocks(
     (blocks, run)
 }
 
-/// The occupied gate over the pairs of every rank.
+/// The occupied gate over the pairs of every rank. `room`: the resident bytes and the
+/// budget its tiles are kept within, `None` where the source holds the integrals.
 fn occupied_gate<'a>(
     source: &'a dyn TileSource,
     input: &PairFitInput<'_>,
     (pairs, reach): (&[(usize, usize)], Option<&Array2<f64>>),
     energies: (&[f64], &[f64]),
-    resident: usize,
-    (budget, strips, in_memory): (usize, usize, InMemory),
+    (kappa, blocks, run): (f64, Vec<Vec<usize>>, usize),
+    room: Option<(usize, usize)>,
 ) -> Result<Gate<'a>, FerricError> {
     let no = input.spaces.no;
-    let kappa = occupied_kappa(input.cut, input.fock_screen).filter(|_| no > 1);
-    let Some(kappa) = kappa else {
-        return Ok(None);
-    };
     let ranks = input.pre.stripe.as_ref().map(|s| s.ctx);
-    let (blocks, run) = gate_blocks(source, input, (budget, strips, in_memory));
     let mut tiles = Tiles::new(source, blocks, no, run);
-    let keep = kept_within(&mut tiles, resident, decided_by(budget));
+    let keep = match room {
+        Some((resident, budget)) => kept_within(&mut tiles, resident, decided_by(budget)),
+        None => Ok(0),
+    };
     let keep = agree_on_stripe(input.dcfg, "the tiles of the occupied gate", keep)?;
     let gate = GateInput {
         f_oo: &input.spaces.f_oo,
@@ -786,8 +938,8 @@ fn occupied_gate<'a>(
     Ok(Some((tiles, weights)))
 }
 
-/// Stage 5: per pair slot the blocks this rank made, and the bytes they sit beside
-/// (the strips, the metric and the fits in memory).
+/// Stage 5: per pair slot the blocks this rank made, and the most bytes that the strips,
+/// the metric, the fits and integrals in memory, the blocks and one run of pairs held.
 pub(super) fn pair_slots(
     input: PairFitInput<'_>,
     budget: usize,
@@ -824,6 +976,7 @@ pub(super) fn pair_slots(
         placed(inputs, frames, (resident, blocks), (budget, in_memory))
     });
     let fits = agree_on_stripe(input.dcfg, "the local fits", fits)?;
+    let (fits, why) = fits;
     let resident = match fits.tier() {
         Tier::Memory => resident + fits.bytes(),
         _ => resident,
@@ -831,7 +984,6 @@ pub(super) fn pair_slots(
     stats.pair_fit_s[0] += lap(&mut clock);
     stats.n_pairs_here = mine.iter().filter(|&&m| m).count();
     stats.fit_bytes = fits.bytes();
-    stats.fits_kept = fits.tier() != Tier::Recompute;
 
     stats.pair_skip = pre.pair_skip;
     let bounds = pair_bounds(&input, &inputs, &fits, (&unique, &mine));
@@ -852,39 +1004,63 @@ pub(super) fn pair_slots(
         fits: &fits,
         scale: input.scale,
     };
-    let source = DirectTiles {
+    let made = DirectTiles {
         source: &fitted,
         pairs: &pairs,
     };
-    let here = unique.iter().zip(&mine).filter(|(_, &m)| m);
-    let own: Vec<(usize, usize)> = here.map(|(&ij, _)| ij).collect();
-    let mut gate = occupied_gate(
-        &source,
-        &input,
-        (&own, pairs.reach.as_ref()),
-        (&fo, &fv),
-        resident,
-        (budget, strips, in_memory),
-    )?;
-    stats.pair_fit_s[1] += lap(&mut clock);
-
-    let stage = PairStage {
+    let kappa = occupied_kappa(input.cut, input.fock_screen).filter(|_| no > 1);
+    let gated = kappa.map(|kappa| {
+        let (blocks, run) = gate_blocks(&made, &input, (budget, strips, in_memory));
+        (kappa, blocks, run)
+    });
+    let mut stage = PairStage {
         input,
         unique: &unique,
         mine: &mine,
         cands: &cands,
         fitted: &fitted,
-        source: &source,
+        source: &made,
+        rows: None,
         bounds: bounds.as_ref(),
         energies: (&fo, &fv),
     };
-    let done = all_pairs(&stage, &mut gate, (resident, budget), stats)?;
+    let blocks = gated.as_ref().map(|(_, blocks, _)| blocks.as_slice());
+    let rows = held_rows(&stage, &pairs, blocks, (resident, budget));
+    let rows = agree_on_stripe(input.dcfg, "the integrals of the pairs", rows)?;
+    let mut most = 0;
+    let resident = match &rows {
+        Some(rows) => {
+            stage.source = rows;
+            stage.rows = Some(rows);
+            stats.pair_scratch_bytes_max = rows.made_beside;
+            most = resident + rows.made_beside;
+            pre.metric_blocks.bytes() + rows.bytes()
+        }
+        None => resident,
+    };
+    let parts = rows.as_ref().map(|r| r.blocks);
+    stats.fits_kept = fits.tier() != Tier::Recompute || parts.is_some_and(|n| n <= 1);
+    if let Some(why) = why.filter(|_| !stats.fits_kept) {
+        say_made_again(budget, parts, &why);
+    }
+    let here = unique.iter().zip(&mine).filter(|(_, &m)| m);
+    let own: Vec<(usize, usize)> = here.map(|(&ij, _)| ij).collect();
+    let mut gate = None;
+    if let Some(gated) = gated {
+        let reach = pairs.reach.as_ref();
+        let room = rows.is_none().then_some((resident, budget));
+        gate = occupied_gate(stage.source, &input, (&own, reach), (&fo, &fv), gated, room)?;
+    }
+    stats.pair_fit_s[1] += lap(&mut clock);
+
+    let (done, pairs_most) = all_pairs(&stage, &mut gate, (resident, budget), stats)?;
+    let most = most.max(pairs_most);
     stats.pair_fit_s[2] += lap(&mut clock);
     stats.n_fit_solves += fits.solves();
     if let Some(b) = &bounds {
         audit_bounds(b, &done, stats);
     }
-    Ok((done.into_iter().map(|d| d.map(|d| d.0)).collect(), resident))
+    Ok((done.into_iter().map(|d| d.map(|d| d.0)).collect(), most))
 }
 
 /// The factors of the integrals in the occupied gate: those of the pairs, or 1 on the
@@ -999,7 +1175,8 @@ fn all_pairs(
     gate: &mut Gate<'_>,
     (resident, budget): (usize, usize),
     stats: &mut DirectStats,
-) -> Result<Vec<Option<PairDone>>, FerricError> {
+) -> Result<(Vec<Option<PairDone>>, usize), FerricError> {
+    let mut need = 0;
     let mut done: Vec<Option<PairDone>> = stage.unique.iter().map(|_| None).collect();
     let mut todo: Vec<usize> = Vec::new();
     let mut proved = vec![false; done.len()];
@@ -1013,12 +1190,11 @@ fn all_pairs(
             false => todo.push(px),
         }
     }
-    // strips that a failed disk leaves in memory do not refuse the run
-    let strips = stage
-        .input
-        .pre
-        .over
-        .map(|_| stage.input.pre.strips_in_memory());
+    // strips that a failed disk leaves in memory do not refuse the run, nor do the integrals
+    // that take their place
+    let in_place = stage.rows.map_or(0, PairRows::bytes);
+    let strips = stage.input.pre.over;
+    let strips = strips.map(|_| stage.input.pre.strips_in_memory() + in_place);
     let charge = BlockCharge {
         budget_bytes: stage.input.gate.map_or(usize::MAX, |g| g.budget_bytes),
         base_bytes: AtomicUsize::new(resident - strips.unwrap_or(0)),
@@ -1043,6 +1219,8 @@ fn all_pairs(
         let next = unique[runs[0][0]].0;
         let past = &stage.input.pre.strips[first..next.max(first)];
         let gone: usize = past.iter().map(Strip::forget).sum();
+        let gone_too = |rows: &PairRows| (first..next.max(first)).map(|k| rows.forget(k)).sum();
+        let gone = gone + stage.rows.map_or(0, gone_too);
         first = next.max(first);
         resident -= gone;
         if strips.is_none() {
@@ -1101,6 +1279,7 @@ fn all_pairs(
                 }
             },
         )?;
+        need = need.max(resident + kept + one + charge.ragged.load(Ordering::Relaxed));
         if charge.is_tripped() {
             break;
         }
@@ -1109,7 +1288,7 @@ fn all_pairs(
     let why = tripped.unwrap_or_else(std::sync::PoisonError::into_inner);
     match why {
         Some(why) => Err(FerricError::MemoryExhausted(why)),
-        None => Ok(done),
+        None => Ok((done, need)),
     }
 }
 
