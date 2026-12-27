@@ -541,7 +541,7 @@ fn mutation_reversed_tie_rule_fails_the_anchor() {
 /// `LocalVvhvConfig::default()`; the others vary one knob
 /// (FERRIC_LVVHV_CONFIGS = a comma list of names, or "none", selects).
 #[test]
-#[ignore]
+#[ignore = "measurement: energy shift of the local virtual space, of the alkanes in FERRIC_LVVHV_SIZES; no pass or fail"]
 fn production_threshold_energy_shift() {
     let sizes: Vec<usize> = std::env::var("FERRIC_LVVHV_SIZES")
         .unwrap_or_else(|_| "8,16,24,32".into())
