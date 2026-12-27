@@ -172,8 +172,11 @@ fn exact_drpa_equals_local_eps_zero_and_says_exact() {
 /// The scan's default quadrature is converged (its error estimate on water is
 /// below 1e-13 Ha) and the local solve is exact in frequency, so eps = 0
 /// differs by the Riccati solve's stop alone; the bar is 1e-6. At eps = 1e-4
-/// the measured local error against the converged scan is 1.6e-5 (B); the bar
-/// is 5e-5. The finite-eps run must also differ
+/// with plain Boys orbitals, no Fock screen and the sharp mask (`switch_ratio = 1`) the measured local error against
+/// the converged scan is 1.6e-5 (B); the bar is 5e-5. The smooth cutoff fades
+/// below eps, so its error must be the smaller one. With the screen and
+/// λ-Boys orbitals the sharp error at eps = 1e-4 is 3e-9, so the defaults are
+/// checked at 1e-3. The finite-eps run must also differ
 /// from the eps = 0 one by more than 1e-6 (reachability: a route that ignored
 /// eps would reproduce the eps = 0 number). The printout must carry the
 /// certificate `local` line and the per-range block.
@@ -196,14 +199,40 @@ fn rs_mp2_rpa_local_matches_the_ri_scan_and_states_eps() {
     let at = |eps: &str| format!("[local]\nscheme = \"amplitude-threshold\"\neps = {eps}\n");
     let exact = go("rs_exact", "");
     let zero = go("rs_eps0", &at("0.0"));
-    let fin = go("rs_eps1e4", &at("1e-4"));
+    let boys = "1e-4\nlambda_boys = 0.0\nfock_screen = false";
+    let fin = go("rs_eps1e4", &at(&format!("{boys}\nswitch_ratio = 1.0")));
+    let smooth = go("rs_eps1e4_smooth", &at(boys));
+    let default = go("rs_eps1e3", &at("1e-3"));
     let (e0, e1) = (tot(&zero) - tot(&exact), tot(&fin) - tot(&exact));
     assert!(e0.abs() < 1e-6, "eps = 0 vs scan {e0:e}");
     assert!(e1.abs() < 5e-5, "eps = 1e-4 vs scan {e1:e}");
+    let e_smooth = tot(&smooth) - tot(&zero);
+    assert!(
+        e_smooth.abs() < (e1 - e0).abs(),
+        "smooth {e_smooth:e}, sharp {e1:e}"
+    );
+    let e_default = tot(&default) - tot(&zero);
+    eprintln!("defaults at eps = 1e-3: {e_default:.3e} Ha above eps = 0");
+    // 7.21e-6 Ha measured on 2026-12-26, and half as much again
+    assert!(
+        e_default > 1e-6 && e_default < 1.1e-5,
+        "the defaults at eps = 1e-3 are {e_default:.3e} Ha off eps = 0"
+    );
     assert!(
         (e1 - e0).abs() > 1e-6,
         "eps = 1e-4 must move the energy: {e1:e} vs {e0:e}"
     );
+    // the run log records the approximation, not only its eps
+    let local = |r: &Run| r.results[0]["components"]["local"].clone();
+    let maps = |eps: f64, ratio: f64, screen: Option<f64>, lambda: f64| {
+        serde_json::json!({
+            "scheme": "amplitude-threshold", "eps": eps, "switch_ratio": ratio,
+            "fock_screen": screen, "lambda_boys": lambda,
+        })
+    };
+    assert_eq!(local(&default), maps(1e-3, 2.0, Some(1.0), 10.0));
+    assert_eq!(local(&fin), maps(1e-4, 1.0, None, 0.0));
+    assert!(local(&exact).is_null(), "{}", local(&exact));
     for needle in [
         "amplitude-threshold eps = 1e-4",
         "anchored at eps = 0 only",
@@ -236,6 +265,49 @@ fn local_drpa_states_eps_and_keep_fraction() {
     // the opt-in reference: threshold error one-sided-ish, small
     let de = c["e_corr"].as_f64().unwrap() - c["e_corr_plasmon_canonical"].as_f64().unwrap();
     assert!(de.abs() < 5e-2 && de != 0.0, "de = {de:e}");
+}
+
+/// `[local] switch_ratio` reaches the amplitude-threshold kinds: 2 is the
+/// default, and the sharp mask (1) gives another energy and says so. So does
+/// `lambda_boys`, whose default is 10. A ratio
+/// under 1 is refused. (`opmp3`: `opmp3_kind.rs`.)
+#[test]
+fn switch_ratio_reaches_every_local_kind() {
+    for (kind, extra) in [
+        ("rimp2", ""),
+        ("rimp2", "integral_direct = true\n"),
+        ("drpa", ""),
+        ("linlccd", ""),
+    ] {
+        let total = |tag: &str, body: &str| {
+            let tag = format!("switch_{kind}_{}_{tag}", extra.len());
+            let r = ok_run(&tag, kind, &local(&format!("{body}\n{extra}")));
+            let ratio = r.results[0]["components"]["local"]["switch_ratio"].clone();
+            (r.results[0]["total"].as_f64().unwrap(), ratio, r.stdout)
+        };
+        let default = total("default", "eps = 1e-2");
+        let named = total(
+            "named",
+            "eps = 1e-2\nswitch_ratio = 2.0\nlambda_boys = 10.0",
+        );
+        let boys = total("boys", "eps = 1e-2\nlambda_boys = 0.0");
+        let sharp = total("sharp", "eps = 1e-2\nswitch_ratio = 1.0");
+        assert!((default.0 - named.0).abs() < 1e-10, "{kind}");
+        assert!(
+            (boys.0 - default.0).abs() > 1e-7,
+            "{kind}: lambda_boys is ignored"
+        );
+        // the default keeps the elements of the sharp mask and more
+        assert!(default.0 < sharp.0 - 1e-5, "{kind}: the ratio is ignored");
+        assert_eq!((default.1, sharp.1), (2.0.into(), 1.0.into()), "{kind}");
+        assert!(sharp.2.contains("switch_ratio = 1"), "{}", sharp.2);
+    }
+    let r = run(
+        "switch_low",
+        "rimp2",
+        &local("eps = 1e-3\nswitch_ratio = 0.5"),
+    );
+    assert!(!r.ok && r.stderr.contains("switch_ratio"), "{}", r.stderr);
 }
 
 /// Exact `rimp2` / `linlccd` say so and log `local: null`; local runs log the
@@ -374,6 +446,9 @@ const DIRECT_KEYS: &[&str] = &[
     "group_scratch_bound_bytes",
     "group_in_flight_peak",
     "n_group_waves",
+    "n_groups_by_pair",
+    "n_strip_passes",
+    "strips_on_disk",
     "group_concurrency",
     "memory_exact",
     "memory_metric_bytes",
@@ -399,7 +474,7 @@ const DIRECT_KEYS: &[&str] = &[
     "t_pair_skip_s",
 ];
 /// Keys whose value is a JSON boolean rather than a number.
-const BOOL_KEYS: &[&str] = &["memory_exact"];
+const BOOL_KEYS: &[&str] = &["memory_exact", "strips_on_disk"];
 /// Keys whose value is a JSON string (the resolved `pair_skip` mode).
 const STRING_KEYS: &[&str] = &["pair_skip"];
 /// Keys whose value is an array of finite, non-negative numbers.

@@ -558,3 +558,41 @@ fn pp_fitted_domain_gutted_is_loud() {
         "pp fit domain gutting not detected: {dmax:.3e}"
     );
 }
+
+/// As `the_strips_of_the_occupied_gate_follow_the_budget` of the local dRPA.
+#[test]
+fn the_strips_of_the_occupied_gate_follow_the_budget() {
+    use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
+    use ferric_core::memory::pool::{install_global, MemoryPool};
+    use ferric_mp2::local_memory::with_storage_policy;
+    use ferric_tensors::store::StoragePolicy;
+    let _pool = ferric_testkit::pool::CleanSlot::acquire();
+    let s = setup("water.xyz");
+    let run = |budget: usize| {
+        install_global(MemoryPool::with_capacity_bytes(1 << 40));
+        let cfg = AmplitudeLinLccdConfig {
+            eri3_budget_bytes: Some(budget),
+            ..Default::default()
+        };
+        let (op, maps, v) = (
+            Operator::coulomb(),
+            DirectConfig::default(),
+            LadderVariant::DriversOnly,
+        );
+        let go = || {
+            amplitude_linlccd_direct(
+                &s.mol, &s.obs, &s.obs_bs, &s.dfbs, op, &s.rhf, &cfg, &maps, v,
+            )
+        };
+        let (r, st) = with_storage_policy(StoragePolicy::Memory, go).unwrap();
+        let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
+        (r.e_corr, st, said.and_then(|c| c.fitted))
+    };
+    let (want, st, said) = run(1 << 40);
+    assert_eq!((st.n_strip_passes, said), (1, None));
+    let (e, small, said) = run(2 * (st.memory.strips_bytes + st.memory.metric_bytes));
+    assert!((e - want).abs() < 1e-10, "{e} {want}");
+    assert_eq!(small.n_strip_passes, 2);
+    let said = said.expect("not recorded");
+    assert!(said.contains("strips of the occupied gate"), "{said}");
+}

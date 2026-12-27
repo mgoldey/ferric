@@ -399,7 +399,7 @@ pub(super) fn owned_aux_major_pass(
 ) -> Result<Vec<BatchOut>, FerricError> {
     let pctx = stripe.ctx;
     let (me, size) = (pctx.rank, pctx.size);
-    let no = ctx.spaces.no;
+    let no = ctx.c_occ.ncols();
     let (naux, nv) = (ctx.dfbs.nbasis(), ctx.spaces.nv);
     let (dims_df, offs_df) = (ctx.dfbs.shell_dims(), ctx.dfbs.shell_offsets());
 
@@ -678,9 +678,9 @@ pub(super) fn owned_aux_major_pass(
             "lmp2_direct: another rank's strip exchange did not match its plan".to_string()
         })));
     }
-    stats.t_strip_exchange_s = t_x.elapsed().as_secs_f64();
-    stats.strip_exchange_bytes = sent;
-    stats.strip_exchange_rounds = rounds.len();
+    stats.t_strip_exchange_s += t_x.elapsed().as_secs_f64();
+    stats.strip_exchange_bytes += sent;
+    stats.strip_exchange_rounds += rounds.len();
     let built: Vec<(usize, Strip)> = mine
         .into_iter()
         .enumerate()

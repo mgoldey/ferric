@@ -244,9 +244,9 @@ fragments.
 > | Proof | `scripts/lmp2_combined_sympy.py`, P3 |
 > | Negative control | the runner flips the sign of the embedding right-hand side ("P3: exact when f_oo diagonal") |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/ragged.rs::matvec_indexed` (the operator $\mathcal A$; the embedding has no production code) |
+> | Code | `ferric-mp2/src/pair_product.rs::PairProduct` (the operator $\mathcal A$; the embedding has no production code) |
 >
-> <!-- verified: id=lmp2.combined.embedding-residual; script=scripts/lmp2_combined_sympy.py; claim=P3: rho_K; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/ragged.rs::matvec_indexed; registry=local-mp2 -->
+> <!-- verified: id=lmp2.combined.embedding-residual; script=scripts/lmp2_combined_sympy.py; claim=P3: rho_K; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/pair_product.rs::PairProduct; registry=local-mp2 -->
 
 ## P4. λ-Boys (proven; global optimality open) {#amplitude-lmp2-combined-p4}
 

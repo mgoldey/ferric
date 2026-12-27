@@ -210,7 +210,7 @@ denominator (not a gapped system?)" if any $\bar D_{ia,jb} \le 0$. One iteration
 the declarations of `r2` and `new_t` and the code's own comments removed:
 
 ```rust
-let f_t = matvec_indexed(rg, f_oo, &t, &mut flops);       // F(T)
+let f_t = ordered_product(rg, f_oo, t.clone(), &mut flops); // F(T)
 let bt = ring_product_planned(&b_ring_plan, &t);          // K T
 let u: Vec<Array2<f64>> = b_blocks.iter().zip(&bt).map(|(b, c)| b + c).collect(); // K + K T
 let tu = ring_product(rg, &t, &u);                        // T (K + K T) = T K + T K T
@@ -238,7 +238,7 @@ for (p, pb) in rg.pairs.iter().enumerate() {
 The loop stops at
 $\lVert\mathbf R\rVert/\lVert\mathbf K\rVert < \max(10^{-12}, c\,\varepsilon)$,
 with $\varepsilon$ the amplitude threshold of section @sec:local-drpa and
-$c$ = `eps_rtol_factor` (0.1 from the CLI and Python, off in the library).
+$c$ = `eps_rtol_factor` (0.003 from the CLI and Python, off in the library).
 At $\varepsilon = 0$, the exact method, that is $10^{-12}$. The loop
 returns an error after 500 iterations. The energy is invariant under
 orthogonal rotations within the occupied and within the virtual space, which

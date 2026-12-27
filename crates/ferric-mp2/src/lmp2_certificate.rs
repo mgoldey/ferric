@@ -17,6 +17,7 @@ use ferric_core::mol::Molecule;
 use ferric_integrals::operator::{Operator, OperatorKind};
 use ferric_scf::certificate::operator_label;
 
+use crate::cutoff::SWITCH_RATIO_DEFAULT;
 use crate::lmp2_amplitude::{
     AmplitudeLmp2Config, AmplitudeLmp2Result, CgRtolOutcome, CgRtolSource,
     LMP2_CG_ENERGY_ERROR_TARGET,
@@ -24,7 +25,7 @@ use crate::lmp2_amplitude::{
 use crate::lmp2_direct::{DirectConfig, DirectStats};
 
 /// Largest ε whose MEASURED recovery is comparable to ORCA DLPNO-MP2
-/// NormalPNO (C4/cc-pVDZ: 99.999% at 1e-5 vs NormalPNO's 99.96-99.98%).
+/// NormalPNO (C4/cc-pVDZ: 99.9995% at 1e-5 vs NormalPNO's 99.96-99.98%).
 /// One system, one basis, no independent finite-ε reference: a comparison
 /// point, NOT a validated range (the name is kept for API stability).
 pub const VALIDATED_EPS_MAX: f64 = 1e-5;
@@ -41,26 +42,23 @@ pub const ONE_D_RATIO_MAX: f64 = 0.5;
 pub const DIFFUSE_EXPONENT_MIN: f64 = 0.08;
 
 /// The measured C4/cc-pVDZ recovery of the canonical DF-MP2 correlation
-/// energy (all electrons, in core, the defaults: λ-Boys λ = 10 and the
-/// Fock-propagated screen κ = 1), as (ε, percent as recorded; measured
-/// 2026-11-18). The integral-direct path at its default maps agrees to
-/// 0.0007 points. Without the screen the in-core path recorded 99.992 /
-/// 99.735 / 95.20, and with plain Boys too 99.980 / 99.671 / 94.99.
+/// energy (all electrons, in core, the defaults: λ-Boys λ = 10, the
+/// Fock-propagated screen κ = 1 and the smooth cutoff, `switch_ratio` 2), as
+/// (ε, percent as recorded; measured 2026-12-26 by
+/// `tests/validation_lmp2_amplitude.rs`). The sharp mask (`switch_ratio` 1)
+/// recovers 99.99896 / 99.8919 / 96.6138.
 pub const MEASURED_RECOVERY_C4: [(f64, &str); 3] =
-    [(1e-5, "99.99903"), (1e-4, "99.8930"), (1e-3, "96.5805")];
+    [(1e-5, "99.99952"), (1e-4, "99.9304"), (1e-3, "97.4001")];
 
 /// The measured C8 recovery at ε = 1e-3 (the size trend: it LOSES more
-/// than C4 at the same ε), as (ε, percent as recorded). In core, λ = 10,
-/// Fock screen κ = 1; without the screen 94.00, with plain Boys too 93.81.
-pub const MEASURED_RECOVERY_C8: (f64, &str) = (1e-3, "95.57");
+/// than C4 at the same ε), as (ε, percent as recorded). In core, the
+/// defaults of [`MEASURED_RECOVERY_C4`]; the sharp mask recovers 95.60.
+pub const MEASURED_RECOVERY_C8: (f64, &str) = (1e-3, "96.45");
 
 /// Log-log slope of the C4 lost fraction per decade of ε, from
-/// [`MEASURED_RECOVERY_C4`]: 0.00097% -> 0.1070% -> 3.4195% lost gives
-/// 2.04 and 1.50, i.e. ~1.8 (superlinear; without the Fock screen 1.52 and
-/// 1.26, with plain Boys too 1.22 and 1.18). The screen removes more of the
-/// small-ε error, so the slope steepens. The 1.2-1.8 range sometimes quoted
-/// is the octane local-dRPA record, not MP2.
-pub const MEASURED_SLOPE_C4: &str = "~1.8 (2.04, 1.50)";
+/// [`MEASURED_RECOVERY_C4`]: 0.00048% -> 0.0696% -> 2.5999% lost gives
+/// 2.16 and 1.57, i.e. ~1.9 (superlinear; 2.02 and 1.50 with the sharp mask).
+pub const MEASURED_SLOPE_C4: &str = "~1.9 (2.16, 1.57)";
 
 /// The integral-direct locality maps of a run.
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +106,28 @@ pub struct PairFitCounters {
     pub n_trsm: usize,
     /// [`DirectStats::n_w_reused`].
     pub n_w_reused: usize,
+    /// [`DirectStats::n_groups_by_pair`].
+    pub n_groups_by_pair: usize,
+    /// [`DirectStats::n_strip_passes`] and [`DirectStats::strips_on_disk`].
+    pub strips: (usize, bool),
+}
+
+impl PairFitCounters {
+    fn fields(&self) -> Vec<(&'static str, CertValue)> {
+        use CertValue as V;
+        vec![
+            ("n_pair_groups", V::Usize(self.n_pair_groups)),
+            (
+                "n_distinct_occ_per_group",
+                V::F64(self.n_distinct_occ_per_group),
+            ),
+            ("n_trsm", V::Usize(self.n_trsm)),
+            ("n_w_reused", V::Usize(self.n_w_reused)),
+            ("n_groups_by_pair", V::Usize(self.n_groups_by_pair)),
+            ("n_strip_passes", V::Usize(self.strips.0)),
+            ("strips_on_disk", V::Bool(self.strips.1)),
+        ]
+    }
 }
 
 impl From<&DirectStats> for PairFitCounters {
@@ -117,6 +137,8 @@ impl From<&DirectStats> for PairFitCounters {
             n_distinct_occ_per_group: st.n_distinct_occ_per_group,
             n_trsm: st.n_trsm,
             n_w_reused: st.n_w_reused,
+            n_groups_by_pair: st.n_groups_by_pair,
+            strips: (st.n_strip_passes, st.strips_on_disk),
         }
     }
 }
@@ -210,6 +232,8 @@ pub struct Lmp2Certificate {
     pub scheme: &'static str,
     /// The amplitude threshold ε of the run.
     pub eps: f64,
+    /// Width of its smooth cutoff ([`crate::cutoff`]); 1 is the sharp mask.
+    pub switch_ratio: f64,
     /// [`AmplitudeLmp2Result::keep_fraction`].
     pub keep_fraction: f64,
     /// [`AmplitudeLmp2Result::pair_fraction`].
@@ -258,14 +282,12 @@ pub struct Lmp2Certificate {
     pub frozen_core: usize,
     /// [`operator_label`] of the run's operator; the ε record is Coulomb.
     pub operator: String,
-    /// Size of the PCG gather plan (bytes), reported whether or not it was
-    /// built.
+    /// Size of the PCG matvec's plan (bytes).
     pub solve_plan_bytes: usize,
-    /// Bytes resident beside the plan for the whole solve (ragged system +
-    /// PCG vectors); the plan was admitted against the budget minus this.
+    /// Bytes resident beside the plan for the whole solve: ragged system, PCG
+    /// vectors and one worker of the matvec.
     pub solve_resident_bytes: usize,
-    /// The matvec path the solve ran: `"planned"`, or `"indexed"` (the
-    /// plan-free fallback when the plan did not fit the memory budget).
+    /// The matvec path the solve ran: `"halved"`, one stored block per pair.
     pub matvec_path: &'static str,
     /// Validation statement: `Proven (narrow)` at ε = 0 (the exactness
     /// anchor), otherwise "measured error map, not validated".
@@ -275,7 +297,7 @@ pub struct Lmp2Certificate {
     /// note at ε = 0.
     pub eps_trust: String,
     /// Ways the run sits outside the measured record (ε, gate, shape,
-    /// diffuse basis, operator).
+    /// diffuse basis, operator, ranked hard virtuals).
     pub warnings: Vec<String>,
     /// Where the solve's tolerance leaves the energy error above, or without,
     /// its bound. Separate from `warnings`, which describe the measured record.
@@ -304,6 +326,7 @@ impl Lmp2Certificate {
         Self {
             scheme: "amplitude-threshold",
             eps: cfg.eps,
+            switch_ratio: cfg.switch_ratio,
             keep_fraction: r.keep_fraction,
             pair_fraction: r.pair_fraction,
             n_pairs_gated: r.n_pairs_gated,
@@ -328,8 +351,12 @@ impl Lmp2Certificate {
             solve_resident_bytes: r.solve_resident_bytes,
             matvec_path: r.matvec_path.as_str(),
             validation_grade: validation_grade(cfg.eps),
-            eps_trust: eps_trust(cfg.eps, coulomb),
-            warnings: warnings(cfg.eps, cfg.pair_gate_cal, shape, coulomb),
+            eps_trust: eps_trust(cfg.eps, cfg.switch_ratio, coulomb),
+            warnings: {
+                let mut w = warnings(cfg.eps, cfg.pair_gate_cal, shape, coulomb);
+                w.extend(r.lambda_boys.warnings());
+                w
+            },
             solver_warnings: solver_warnings(
                 &r.cg_rtol_outcome,
                 r.cg_energy_error_bound,
@@ -363,20 +390,11 @@ impl Lmp2Certificate {
                 ("virt_schwarz_kappa", m.virt_schwarz_kappa.into()),
             ])
         });
-        let pair_fit = self.pair_fit.map_or(V::Null, |c| {
-            V::Map(vec![
-                ("n_pair_groups", V::Usize(c.n_pair_groups)),
-                (
-                    "n_distinct_occ_per_group",
-                    V::F64(c.n_distinct_occ_per_group),
-                ),
-                ("n_trsm", V::Usize(c.n_trsm)),
-                ("n_w_reused", V::Usize(c.n_w_reused)),
-            ])
-        });
+        let pair_fit = self.pair_fit.map_or(V::Null, |c| V::Map(c.fields()));
         vec![
             ("scheme", V::Str(self.scheme.to_string())),
             ("eps", V::F64(self.eps)),
+            ("switch_ratio", V::F64(self.switch_ratio)),
             ("keep_fraction", V::F64(self.keep_fraction)),
             ("pair_fraction", V::F64(self.pair_fraction)),
             ("n_pairs_gated", V::Usize(self.n_pairs_gated)),
@@ -436,8 +454,8 @@ impl Lmp2Certificate {
         c = c.with_approximation(
             "local",
             format!(
-                "{} eps = {:e}, keep_fraction = {}, pair_fraction = {}",
-                self.scheme, self.eps, self.keep_fraction, self.pair_fraction
+                "{} eps = {:e}, switch_ratio = {}, keep_fraction = {}, pair_fraction = {}",
+                self.scheme, self.eps, self.switch_ratio, self.keep_fraction, self.pair_fraction
             ),
         );
         if let Some(m) = &self.maps {
@@ -480,7 +498,7 @@ fn validation_grade(eps: f64) -> String {
     }
 }
 
-fn eps_trust(eps: f64, coulomb: bool) -> String {
+fn eps_trust(eps: f64, switch_ratio: f64, coulomb: bool) -> String {
     if eps == 0.0 {
         return "eps = 0: nothing truncated (exact limit)".to_string();
     }
@@ -502,12 +520,34 @@ fn eps_trust(eps: f64, coulomb: bool) -> String {
         "; CAVEAT: the record is the Coulomb operator and this run's operator is not, so \
          it does not cover this run"
     };
+    let switch_note = if switch_ratio == SWITCH_RATIO_DEFAULT {
+        String::new()
+    } else {
+        format!(
+            "; CAVEAT: the record is for switch_ratio = {SWITCH_RATIO_DEFAULT} and this run's \
+             is {switch_ratio}"
+        )
+    };
     format!(
         "measured Coulomb C4/cc-pVDZ recovery of the canonical DF-MP2 correlation energy: \
          {table}; error superlinear in eps (C4 slope {MEASURED_SLOPE_C4} per decade); \
          larger systems lose more (C8 recovers {pct8}% at {e8:.0e}); this run's eps = \
-         {eps:.1e} is {where_}{op_note}"
+         {eps:.1e} is {where_}{op_note}{switch_note}"
     )
+}
+
+/// The losses of [`MEASURED_RECOVERY_C4`] above [`VALIDATED_EPS_MAX`], in percent
+/// to two digits.
+fn lost_c4() -> String {
+    let lost = |(e, pct): &(f64, &str)| {
+        let x = 100.0 - pct.parse::<f64>().expect("a recorded percentage");
+        let decimals = (1 - x.log10().floor() as i32).max(0) as usize;
+        format!("{x:.decimals$}% of the correlation energy at {e:.0e}")
+    };
+    let loose = MEASURED_RECOVERY_C4
+        .iter()
+        .filter(|(e, _)| *e > VALIDATED_EPS_MAX);
+    loose.map(lost).collect::<Vec<_>>().join(", ")
 }
 
 fn warnings(eps: f64, gate_cal: Option<f64>, shape: &SystemShape, coulomb: bool) -> Vec<String> {
@@ -515,7 +555,8 @@ fn warnings(eps: f64, gate_cal: Option<f64>, shape: &SystemShape, coulomb: bool)
     if eps > VALIDATED_EPS_MAX {
         w.push(format!(
             "eps = {eps:.1e} > {VALIDATED_EPS_MAX:.0e}: looser than the DLPNO-NormalPNO-comparable \
-             range (C4/cc-pVDZ loses 0.27% of the correlation energy at 1e-4, 4.8% at 1e-3)"
+             range (C4/cc-pVDZ at switch_ratio = {SWITCH_RATIO_DEFAULT} loses {})",
+            lost_c4()
         ));
     }
     if !coulomb && eps > 0.0 {
@@ -638,24 +679,39 @@ mod tests {
         assert_eq!(warnings(1e-6, None, &shape(0.3, 0.12), false).len(), 1);
     }
 
+    /// The losses in the warning are those of the table, and the text names the
+    /// switch_ratio they were measured with.
+    #[test]
+    fn the_loose_eps_warning_quotes_the_table() {
+        let w = warnings(1e-4, None, &shape(0.3, 0.12), true);
+        for ((eps, pct), said) in MEASURED_RECOVERY_C4[1..].iter().zip(["0.070%", "2.6%"]) {
+            let lost = 100.0 - pct.parse::<f64>().unwrap();
+            assert!((lost - said[..said.len() - 1].parse::<f64>().unwrap()).abs() < 0.02);
+            let text = format!("{said} of the correlation energy at {eps:.0e}");
+            assert!(w[0].contains(&text), "{}", w[0]);
+        }
+        assert!(w[0].contains("switch_ratio = 2 loses"), "{}", w[0]);
+    }
+
     #[test]
     fn grade_and_trust_distinguish_the_exact_limit() {
         assert!(validation_grade(0.0).starts_with("Proven"));
         assert!(validation_grade(1e-6).contains("not validated"));
-        assert!(eps_trust(0.0, true).contains("exact"));
-        let t = eps_trust(1e-4, true);
+        assert!(eps_trust(0.0, SWITCH_RATIO_DEFAULT, true).contains("exact"));
+        let t = eps_trust(1e-4, SWITCH_RATIO_DEFAULT, true);
         assert!(
-            t.contains("99.8930% at 1e-4") && t.contains("inside"),
+            t.contains("99.9304% at 1e-4") && t.contains("inside"),
             "{t}"
         );
         assert!(
-            t.contains("slope ~1.8") && t.contains("95.57% at 1e-3"),
+            t.contains("slope ~1.9") && t.contains("96.45% at 1e-3"),
             "{t}"
         );
         assert!(!t.contains("1.2-1.8") && !t.contains("CAVEAT"), "{t}");
-        assert!(eps_trust(1e-6, true).contains("outside"));
-        assert!(eps_trust(1e-4, false).contains("CAVEAT"));
-        assert!(!eps_trust(0.0, false).contains("CAVEAT"));
+        assert!(eps_trust(1e-6, SWITCH_RATIO_DEFAULT, true).contains("outside"));
+        assert!(eps_trust(1e-4, SWITCH_RATIO_DEFAULT, false).contains("CAVEAT"));
+        assert!(eps_trust(1e-4, 1.0, true).contains("switch_ratio = 2"));
+        assert!(!eps_trust(0.0, 1.0, false).contains("CAVEAT"));
     }
 
     /// The quoted slope is the one the C4 table implies (lost fraction,
@@ -669,16 +725,17 @@ mod tests {
         let s1 = (lost[1] / lost[0]).log10();
         let s2 = (lost[2] / lost[1]).log10();
         assert!(
-            (s1 - 2.04).abs() < 0.01 && (s2 - 1.50).abs() < 0.01,
+            (s1 - 2.16).abs() < 0.01 && (s2 - 1.57).abs() < 0.01,
             "{s1} {s2}"
         );
-        assert!(MEASURED_SLOPE_C4.contains("2.04") && MEASURED_SLOPE_C4.contains("1.50"));
+        assert!(MEASURED_SLOPE_C4.contains("2.16") && MEASURED_SLOPE_C4.contains("1.57"));
     }
 
     fn cert(eps: f64) -> Lmp2Certificate {
         Lmp2Certificate {
             scheme: "amplitude-threshold",
             eps,
+            switch_ratio: SWITCH_RATIO_DEFAULT,
             keep_fraction: 0.5,
             pair_fraction: 0.75,
             n_pairs_gated: 0,
@@ -701,9 +758,9 @@ mod tests {
             operator: "coulomb".into(),
             solve_plan_bytes: 0,
             solve_resident_bytes: 0,
-            matvec_path: "planned",
+            matvec_path: "halved",
             validation_grade: validation_grade(eps),
-            eps_trust: eps_trust(eps, true),
+            eps_trust: eps_trust(eps, SWITCH_RATIO_DEFAULT, true),
             warnings: vec!["w-record".into()],
             solver_warnings: vec!["w-solver".into(), "w-record".into()],
             mask_certificate: None,

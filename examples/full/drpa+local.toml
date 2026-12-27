@@ -150,6 +150,9 @@ frozen_core = 0          # frozen occupied orbitals: integer, "auto", true (= au
 scheme = "amplitude-threshold"  # none | amplitude-threshold [minimal input]
 eps = 0.0001                    # amplitude threshold (required with amplitude-threshold; no default) [minimal input]
 reference = false               # also run the exact method
+fock_screen = true              # keep amplitudes coupled through the Fock matrix
+lambda_boys = 10.0              # weight of the energy term in the occupied localization
+switch_ratio = 2.0              # the smooth cutoff ends at eps / switch_ratio
 # eps_sweep = [1e-5, 1e-4]  # several eps on one SCF (drpa); unset: one value, eps; exclusive with it
 # integral_direct: integral-direct local MP2; not read here: rimp2 and att-rimp2 with scheme = "amplitude-threshold" only
 # aux_radius: auxiliary-fit domain radius, Bohr; not read here: only with integral_direct = true
@@ -161,13 +164,11 @@ reference = false               # also run the exact method
 # gate_cal: calibration constant of the R^-6 pair gate; not read here: only with integral_direct = true
 # virt_schwarz_kappa: Schwarz screen on the virtual candidates; not read here: only with integral_direct = true
 # pair_skip: skip pairs proven empty: auto | off; not read here: only with integral_direct = true
-# fock_screen: keep amplitudes coupled through the Fock matrix; not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
 # virtual_space: virtual orbital build: dense | local; not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
 # virtual_tau: sparsity threshold of the local build; not read here: only with virtual_space = "local"
 # virtual_tau_loose: sparsity threshold of its intermediates; not read here: only with virtual_space = "local"
 # virtual_solve_radius: radius of its local solves, Bohr; not read here: only with virtual_space = "local"
 # virtual_boys_tau: threshold of its Boys step; not read here: only with virtual_space = "local"
-# lambda_boys: weight of the energy term in the occupied localization; not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
 # cg_energy_target: stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or "strict" (relres 1e-6 tightened to a 1e-10 Ha bound); not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2)
 # mask_certificate: bound the energy of the dropped amplitudes; not read here: only with scheme = "amplitude-threshold" in core (rimp2, att-rimp2)
 

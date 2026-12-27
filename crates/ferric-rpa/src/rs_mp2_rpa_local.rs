@@ -15,7 +15,7 @@
 //! RI (global fit, the same aux basis and per-operator metric as the exact
 //! scan; the local fitting-domain knobs `fit_radius_bohr` / `aux_tail_frac` of
 //! the amplitude assembly are NOT enabled); ε-threshold amplitude masks on
-//! `|(ia|jb)|` in the plain-Boys localized basis, per range (each operator has
+//! `|(ia|jb)|` in the λ-Boys localized basis, per range (each operator has
 //! its own pattern); dense VV-HV virtuals. Nothing else is truncated.
 //!
 //! ## Error behaviour (measured, `tests/rs_mp2_rpa_local.rs`)
@@ -44,8 +44,7 @@
 //! The terf long range (signed factor `[B_C; B_terfc]`: the amplitude solvers
 //! whiten with one positive-definite metric and have no signed-factor path);
 //! open-shell references (the amplitude solvers are closed shell); the other
-//! `[local]` knobs of the CLI local MP2 (λ-Boys, Fock screen, integral-direct,
-//! virtual-space build), which stay at the plain-mask defaults here.
+//! `[local]` knobs of the CLI local MP2 (integral-direct, virtual-space build).
 
 use ferric_core::FerricError;
 use ferric_integrals::operator::{Operator, OperatorKind};
@@ -113,6 +112,8 @@ pub fn rs_mp2_lr_rpa_local_on(
         for &f in formulations {
             out.push(RsMp2RpaResult {
                 local_eps: Some(local.eps),
+                lambda_boys: Some(session.lambda_boys()),
+                local_maps: Some(local.maps()),
                 ..rings.assemble(f, (rhf.energy, None))
             });
         }

@@ -61,19 +61,19 @@ use ferric_scf::ScfResult;
 
 use crate::linlccd::LadderVariant;
 use ferric_mo::mo_transform::{dressed_setup_elems, whitened_oo_vv, AoSetup};
+use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
 use ferric_mp2::ladders::{apply_ladders_into, PpSource};
 use ferric_mp2::lmp2_amplitude::{
-    assemble_basis, assemble_ragged_direct, checked_vvhv, localized_spaces, AmplitudeLmp2Config,
-    VvHv,
+    assemble_basis, assemble_ragged_direct_aux, checked_vvhv, localized_spaces_lambda,
+    AmplitudeLmp2Config, VvHv, FOCK_SCREEN_KAPPA_DEFAULT,
 };
 use ferric_mp2::lmp2_direct::{
-    assemble_boo_direct, assemble_pp_fitted_direct, assemble_ragged_direct_local, DirectConfig,
-    DirectStats, OoGram, PpFitted,
+    assemble_boo_direct, assemble_pp_fitted_direct, assemble_ragged_direct_local_screened,
+    DirectConfig, DirectStats, OoGram, PpFitted,
 };
 use ferric_mp2::local_memory::{local_memory_check, LocalMemoryModel, LocalShapes};
-use ferric_mp2::ragged::{
-    kept_fraction, matvec_indexed_from, pcg_place, solve_bytes_at, solve_ragged_into, Ragged,
-};
+use ferric_mp2::pair_product::{check_system, PairProduct, Parity};
+use ferric_mp2::ragged::{kept_fraction, pcg_place, solve_bytes_at, solve_ragged_into, Ragged};
 
 /// Configuration for amplitude-threshold LinLCCD.
 #[derive(Debug, Clone)]
@@ -81,6 +81,23 @@ pub struct AmplitudeLinLccdConfig {
     /// Threshold ε on |(ia|jb)| (Eq-8 symmetric test, swap-closed); 0 keeps
     /// everything (the exactness-anchor limit).
     pub eps: f64,
+    /// Width of the smooth cutoff ([`ferric_mp2::cutoff`]): elements between
+    /// `eps` and `eps / switch_ratio` are weighted down to 0. Default
+    /// [`SWITCH_RATIO_DEFAULT`]; 1 is the sharp mask, whose energy jumps where
+    /// an element crosses `eps`. Unused at `eps = 0`.
+    pub switch_ratio: f64,
+    /// The Fock-propagated screen of the local MP2
+    /// ([`AmplitudeLmp2Config::fock_screen`]) at this κ, on by default: an element
+    /// with a small integral and a large amplitude stays. `None` reads the
+    /// integrals alone. No effect at ε = 0.
+    pub fock_screen: Option<f64>,
+    /// λ of the λ-Boys occupied orbitals, as in the local MP2
+    /// ([`AmplitudeLmp2Config::lambda_boys`]) and with its default; 0 is plain
+    /// Boys. No effect at ε = 0.
+    pub lambda_boys: f64,
+    /// [`AmplitudeLmp2Config::lambda_boys_solver`]. A run that misses its
+    /// targets goes on with a warning ([`AmplitudeLmp2Config::family`]).
+    pub lambda_boys_solver: ferric_mo::boys::LambdaBoysSolver,
     /// Number of lowest occupied MOs excluded from the localized occupied
     /// space.
     pub frozen_core: usize,
@@ -100,10 +117,39 @@ pub struct AmplitudeLinLccdConfig {
     pub pair_gate_cal: Option<f64>,
 }
 
+impl AmplitudeLinLccdConfig {
+    /// `eps` with `switch_ratio`, validated.
+    fn cutoff(&self) -> Result<Cutoff, FerricError> {
+        let cut = Cutoff {
+            eps: self.eps,
+            ratio: self.switch_ratio,
+        };
+        cut.validate("amplitude LinLCCD").map(|()| cut)
+    }
+
+    /// The localized-basis assembly configuration of this run, for the in-core
+    /// and the integral-direct path.
+    fn assembly_config(&self) -> AmplitudeLmp2Config {
+        AmplitudeLmp2Config::family(
+            (
+                self.eps,
+                self.fock_screen,
+                (self.lambda_boys, self.lambda_boys_solver),
+            ),
+            self.frozen_core,
+            self.eri3_budget_bytes,
+        )
+    }
+}
+
 impl Default for AmplitudeLinLccdConfig {
     fn default() -> Self {
         Self {
             eps: 1e-4,
+            switch_ratio: SWITCH_RATIO_DEFAULT,
+            fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
+            lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
+            lambda_boys_solver: ferric_mo::boys::LAMBDA_BOYS_SOLVER,
             frozen_core: 0,
             cg_rtol: 1e-11,
             cg_max_iter: 600,
@@ -130,6 +176,10 @@ pub struct AmplitudeLinLccdResult {
     pub cg_relres: f64,
     /// Always `true`: a solve that does not converge returns an error instead.
     pub cg_converged: bool,
+    /// What the localization did; its
+    /// [`warnings`](ferric_mo::boys::LambdaBoysReport::warnings) belong in the
+    /// certificate ([`ferric_mp2::certificate::with_localization`]).
+    pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
 }
 
 /// [`amplitude_linlccd`] on the system `aux` was prepared on (see [`PreparedAux`]):
@@ -275,12 +325,15 @@ pub fn amplitude_linlccd_with_virtuals(
     variant: LadderVariant,
     vvhv: &VvHv,
 ) -> Result<AmplitudeLinLccdResult, FerricError> {
-    let lcfg = AmplitudeLmp2Config::plain_boys(cfg.eps, cfg.frozen_core, cfg.eri3_budget_bytes);
+    let cut = cfg.cutoff()?;
+    let lcfg = cfg.assembly_config();
     let lb = assemble_basis(mol, obs, dfbs, op, rhf, &lcfg, vvhv)?;
     let (no, nv) = (lb.no, lb.nv);
     // (ia|jb) directly onto ragged blocks — the dense (no·nv)² tensor is
     // never formed (the lmp2 direct-assembly path, scale 1.0)
-    let (rg, _gated) = assemble_ragged_direct(mol, dfbs, op, &lb, cfg.eps, 1.0, None, None)?;
+    let screen = cfg.fock_screen;
+    let (rg, ..) =
+        assemble_ragged_direct_aux(mol, dfbs, op, &lb, cut, 1.0, None, None, None, screen)?;
 
     // The ladder planes THIS function allocates beyond the localized basis
     // ([`reserve_ladders`], the planes the early check charged at entry),
@@ -352,6 +405,7 @@ pub fn amplitude_linlccd_with_virtuals(
         cg_iterations: it,
         cg_relres: relres,
         cg_converged: true,
+        lambda_boys: lb.lambda_boys,
     })
 }
 
@@ -387,13 +441,15 @@ fn linlccd_masked_solve(
     );
     // F(t) (rayon-parallel, deterministic), then the hh/pp ladders
     // (ferric_mp2::ladders: per-output-pair tasks, pattern-projected).
+    check_system(rg, f_oo)?;
+    let fock = PairProduct::new(rg, f_oo, &[], Parity::Even)?;
     let solve = solve_ragged_into(
         rg,
         cfg.cg_rtol,
         cfg.cg_max_iter,
         place,
         |t, first, out, flops| {
-            matvec_indexed_from(rg, f_oo, t, first, out, flops);
+            fock.apply_from(t, first, out, flops);
             apply_ladders_into(rg, t, oo, &pp, first, out, flops);
         },
     )?;
@@ -410,13 +466,13 @@ fn linlccd_masked_solve(
     // stationary Hylleraas form is an open decision (see the module doc).
     let mut e_corr = 0.0;
     for (p, pb) in rg.pairs.iter().enumerate() {
-        let nbb = pb.db.len();
+        let (nbb, both) = (pb.db.len(), rg.weight(p));
         for (r_, &a) in pb.da.iter().enumerate() {
             for (c_, &b) in pb.db.iter().enumerate() {
                 if !pb.pat[r_ * nbb + c_] {
                     continue;
                 }
-                let jv = pb.j_blk[(r_, c_)];
+                let jv = both * pb.j_blk[(r_, c_)];
                 let sr = pb.pos_da[b];
                 let sc = pb.pos_db[a];
                 let t_swap = if sr != usize::MAX && sc != usize::MAX {
@@ -435,7 +491,7 @@ fn linlccd_masked_solve(
 /// of [`amplitude_linlccd`] (the `amplitude_drpa_direct` pattern): the
 /// global (naux, no·nv) B, the (naux, nao²) AO `eri3_tensor`, and the N⁵
 /// whitening GEMM are never formed. RHS (ia|jb) via per-occupied sparse
-/// strips ([`assemble_ragged_direct_local`], scale = 1.0); the hh OOOO
+/// strips ([`assemble_ragged_direct_local_screened`], scale = 1.0); the hh OOOO
 /// block via the occ-occ direct pass ([`assemble_boo_direct`] — full aux
 /// rows + GLOBAL whitening, so the hh matvec stays the exact Gram the
 /// proof-notebook license requires). `Full` adds the pp ladder as
@@ -475,17 +531,21 @@ pub fn amplitude_linlccd_direct_with_virtuals(
     variant: LadderVariant,
     vvhv: &VvHv,
 ) -> Result<(AmplitudeLinLccdResult, DirectStats), FerricError> {
-    let spaces = localized_spaces(mol, obs, rhf, cfg.frozen_core, vvhv)?;
-    let (rg, _n_gated, dstats) = assemble_ragged_direct_local(
+    let cut = cfg.cutoff()?;
+    let lambda = cfg.assembly_config().lambda_boys_spec();
+    let spaces = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, lambda)?;
+    let (rg, _n_gated, dstats) = assemble_ragged_direct_local_screened(
         mol,
         obs,
         dfbs,
         op,
         &spaces,
-        cfg.eps,
+        cut,
         1.0,
         cfg.pair_gate_cal,
         dcfg,
+        cfg.fock_screen,
+        cfg.eri3_budget_bytes,
     )?;
     let oo = if matches!(variant, LadderVariant::DriversOnly) {
         None
@@ -495,9 +555,9 @@ pub fn amplitude_linlccd_direct_with_virtuals(
             dfbs,
             op,
             &spaces,
-            cfg.eps,
+            cut.floor(),
             cfg.pair_gate_cal,
-            dcfg,
+            &dcfg.under(cut),
         )?)
     };
     // Full tier: per-pair domain-FITTED pp factors — ported on the
@@ -505,7 +565,13 @@ pub fn amplitude_linlccd_direct_with_virtuals(
     // (scripts/queue/proto_linlccd_pp_psd.py); see PpFitted's doc for the license.
     let pp_factors: Option<Vec<PpFitted>> = if variant.needs_vvvv_pub() {
         Some(assemble_pp_fitted_direct(
-            mol, obs, dfbs, op, &spaces, &rg, dcfg,
+            mol,
+            obs,
+            dfbs,
+            op,
+            &spaces,
+            &rg,
+            &dcfg.under(cut),
         )?)
     } else {
         None
@@ -524,6 +590,7 @@ pub fn amplitude_linlccd_direct_with_virtuals(
             cg_iterations: it,
             cg_relres: relres,
             cg_converged: true,
+            lambda_boys: spaces.lambda_boys,
         },
         dstats,
     ))

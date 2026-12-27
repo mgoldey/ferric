@@ -1749,8 +1749,7 @@ pub struct LocalCfg {
     /// `"audit"` (evaluate the bound on every pair, skip nothing, record
     /// the bound/actual ratios).
     pub pair_skip: Option<String>,
-    /// `kind = "rimp2"` / `"att-rimp2"` (in-core and integral-direct) and
-    /// `"opmp3"` only: the Fock-propagated screen of the amplitude mask (book
+    /// Every local kind: the Fock-propagated screen of the amplitude mask (book
     /// §amplitude-lmp2-fock-screen), κ =
     /// `ferric_mp2::lmp2_amplitude::FOCK_SCREEN_KAPPA_DEFAULT`. Default true;
     /// `false` keeps the plain Eq-8 mask.
@@ -1771,7 +1770,7 @@ pub struct LocalCfg {
     /// `virtual_space = "local"` only: Boys pair-screen threshold. Default
     /// 1e-8; 0 rotates every pair.
     pub virtual_boys_tau: Option<f64>,
-    /// `kind = "rimp2"` / `"att-rimp2"` / `"opmp3"` only: λ (Bohr²/Ha²) of the λ-Boys
+    /// Every local kind: λ (Bohr²/Ha²) of the λ-Boys
     /// occupied localization (finite, >= 0). Default
     /// [`ferric_mo::boys::LAMBDA_BOYS_DEFAULT`]; 0 = plain Boys.
     pub lambda_boys: Option<f64>,
@@ -1788,6 +1787,11 @@ pub struct LocalCfg {
     /// interval on the amplitude-mask error for the integrals solved.
     /// Default false; an error with `integral_direct = true`.
     pub mask_certificate: Option<bool>,
+    /// Every local kind: integrals between `eps` and `eps / switch_ratio` are
+    /// weighted smoothly between 0 and 1 (`ferric_mp2::cutoff`). Finite and
+    /// >= 1; 1 is the sharp mask. Default
+    /// `ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT`.
+    pub switch_ratio: Option<f64>,
 }
 
 /// The `[local] cg_energy_target` key (and Python's `cg_energy_target=`): an
@@ -1834,9 +1838,10 @@ pub struct LocalDirectKnobs {
     /// `[local] aux_radius`: aux fit-domain radius (Bohr), > 0. Default 10.0.
     pub aux_radius: f64,
     /// `[local] virt_radius`: virtual domain radius on dipole centroids
-    /// (Bohr), > 0. Default 20.0.
+    /// (Bohr), > 0, where the smooth cutoff starts. Default 20.0.
     pub virt_radius: f64,
-    /// `[local] ao_tail`: AO-support shell threshold on max |C|, >= 0.
+    /// `[local] ao_tail`: threshold on the norm of an orbital's coefficients on
+    /// one atom, >= 0.
     /// Default 1e-4.
     pub ao_tail: f64,
     /// `[local] schwarz_skip`: Cauchy–Schwarz triple cut on the batch
@@ -1882,6 +1887,9 @@ pub struct LocalModel {
     /// The ε points: one for `eps`, the sorted de-duplicated sweep for
     /// `eps_sweep`.
     pub eps: Vec<f64>,
+    /// `[local] switch_ratio`: the width of the smooth cutoff, default
+    /// applied.
+    pub switch_ratio: f64,
     /// Whether the points came from `eps_sweep`.
     pub is_sweep: bool,
     /// `[local] reference`.
@@ -1890,14 +1898,12 @@ pub struct LocalModel {
     pub direct: Option<LocalDirectKnobs>,
     /// `[local] virtual_space` with its thresholds (default dense).
     pub virtual_space: ferric_mp2::vvhv_local::VirtualSpace,
-    /// `[local] lambda_boys`, default applied (local MP2 only; the dRPA and
-    /// LinLCCD paths refuse the key and localize with plain Boys).
+    /// `[local] lambda_boys`, default applied. Every local kind reads it.
     pub lambda_boys: f64,
     /// `[local] fock_screen`: the Fock-propagated mask screen's κ, on both
     /// the in-core and the integral-direct path. `Some(
     /// ferric_mp2::lmp2_amplitude::FOCK_SCREEN_KAPPA_DEFAULT)` by default,
-    /// `None` with `fock_screen = false` (local MP2 only; the dRPA and
-    /// LinLCCD paths refuse the key and run the plain mask).
+    /// `None` with `fock_screen = false`. Every local kind reads it.
     pub fock_screen: Option<f64>,
     /// `[local] cg_energy_target`, resolved: the 1e-7 Ha energy target when
     /// omitted (local MP2 only; the other kinds refuse the key).
@@ -1913,6 +1919,15 @@ impl LocalModel {
         self.eps.iter().copied().fold(f64::INFINITY, f64::min)
     }
 
+    /// The settings beside ε that define the energy, as results record them.
+    pub fn maps(&self) -> ferric_mp2::certificate::LocalMaps {
+        ferric_mp2::certificate::LocalMaps {
+            switch_ratio: self.switch_ratio,
+            fock_screen: self.fock_screen,
+            lambda_boys: self.lambda_boys,
+        }
+    }
+
     /// The amplitude-pattern config shared by the local MP2 and local OP-MP3
     /// runs (CLI and Python): the first ε, the frozen core, the 3-index
     /// budget, and the maps (`fock_screen`, `lambda_boys`, `virtual_space`)
@@ -1924,6 +1939,7 @@ impl LocalModel {
         eri3_budget_bytes: Option<usize>,
     ) -> ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config {
         ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config {
+            switch_ratio: self.switch_ratio,
             fock_screen: self.fock_screen,
             virtual_space: self.virtual_space.clone(),
             lambda_boys: self.lambda_boys,
@@ -2138,6 +2154,7 @@ impl LocalCfg {
             let stray: Vec<&str> = [
                 ("eps", self.eps.is_some()),
                 ("eps_sweep", self.eps_sweep.is_some()),
+                ("switch_ratio", self.switch_ratio.is_some()),
                 ("reference", self.reference.is_some()),
                 ("integral_direct", self.integral_direct.is_some()),
                 ("aux_radius", self.aux_radius.is_some()),
@@ -2225,8 +2242,13 @@ impl LocalCfg {
             .map_or(Ok(Default::default()), CgEnergyTargetSpec::resolve)
             .map_err(|e| format!("[local] {e}"))?;
         let mask_certificate = mask_certificate_in_core(self.mask_certificate, direct.as_ref())?;
+        let switch_ratio = self
+            .switch_ratio
+            .unwrap_or(ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT);
+        ferric_mp2::cutoff::check_switch_ratio("[local] switch_ratio", switch_ratio)?;
         Ok(Some(LocalModel {
             eps,
+            switch_ratio,
             is_sweep,
             reference: self.reference.unwrap_or(false),
             direct,
@@ -6010,8 +6032,8 @@ impl Config {
     /// refused by the key that asks for it (`ferric_rpa::rs_mp2_rpa_local`):
     /// the terf split (the signed long-range factor has no path under
     /// masking), so `attenuator`, `r0`, `r0_sweep` and `terf_omega`, and a
-    /// canonical reference. `integral_direct`, `virtual_space`, `lambda_boys`,
-    /// `fock_screen` and `eps_sweep` are refused by the shared rules above
+    /// canonical reference. `integral_direct`, `virtual_space`
+    /// and `eps_sweep` are refused by the shared rules above
     /// and below; open shell by the closed-shell rule at the end of
     /// [`Config::validate_local`].
     fn validate_local_rs_mp2_rpa(&self, model: &LocalModel) -> Result<(), String> {
@@ -6078,7 +6100,7 @@ impl Config {
                 const MAPS: &str = "\"rimp2\", \"att-rimp2\" or \"opmp3\"";
                 // (key set?, key, what it selects, what the other kinds do
                 // instead, the kinds it applies to)
-                let mp2_only: [(bool, &str, &str, &str, &str); 6] = [
+                let mp2_only: [(bool, &str, &str, &str, &str); 4] = [
                     (
                         l.integral_direct.is_some(),
                         "integral_direct",
@@ -6106,20 +6128,6 @@ impl Config {
                         "virtual_space",
                         "selects the VV-HV build of the local MP2",
                         ", which always uses the dense build",
-                        MAPS,
-                    ),
-                    (
-                        l.fock_screen.is_some() && !maps_kind,
-                        "fock_screen",
-                        "sets the Fock-propagated mask screen of the local MP2",
-                        ", which runs the plain amplitude mask",
-                        MAPS,
-                    ),
-                    (
-                        l.lambda_boys.is_some() && !maps_kind,
-                        "lambda_boys",
-                        "sets the λ-Boys occupied localization of the local MP2",
-                        ", which localizes with plain Boys",
                         MAPS,
                     ),
                 ];
@@ -8642,6 +8650,7 @@ mod compat_guard_tests {
         )
         .unwrap();
         run("", "eps = 1e-4\ncg_energy_target = \"strict\"\n").unwrap();
+        run("", "eps = 1e-4\nlambda_boys = 0.5\n").unwrap();
         let e = run("", "").unwrap_err();
         assert!(e.contains("requires eps"), "{e}");
         for (mp2, local, key) in [
@@ -8655,8 +8664,6 @@ mod compat_guard_tests {
                 "eps = 1e-4\nvirtual_space = \"local\"\n",
                 "virtual_space",
             ),
-            ("", "eps = 1e-4\nlambda_boys = 0.5\n", "lambda_boys"),
-            ("", "eps = 1e-4\nfock_screen = true\n", "fock_screen"),
             ("", "eps_sweep = [1e-3, 1e-4]\n", "eps_sweep"),
             ("", "eps = 1e-4\nreference = true\n", "reference"),
             (
@@ -8699,6 +8706,31 @@ mod compat_guard_tests {
         assert!(e.contains("closed-shell only"), "{e}");
     }
 
+    /// Every local kind reads `[local] switch_ratio`: 2 by default, 1 is the
+    /// sharp mask. A width below 1 or not finite is refused, and so is the key
+    /// without a scheme.
+    #[test]
+    fn switch_ratio_is_the_width_of_every_local_kind() {
+        let at = "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n";
+        for kind in ["rimp2", "drpa", "rs-mp2-rpa"] {
+            let ratio = |l: &str| {
+                let c = cfg(kind, "energy", &format!("{at}{l}"));
+                c.validate_local()?;
+                Ok::<_, String>(c.local_model()?.unwrap().switch_ratio)
+            };
+            let default = ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT;
+            assert_eq!(ratio("").unwrap(), default, "{kind}");
+            assert_eq!(ratio("switch_ratio = 1.0\n").unwrap(), 1.0, "{kind}");
+            for bad in ["0.9", "nan", "inf"] {
+                let e = ratio(&format!("switch_ratio = {bad}\n")).unwrap_err();
+                assert!(e.contains("switch_ratio"), "{kind} {bad}: {e}");
+            }
+            let c = cfg(kind, "energy", "[local]\nswitch_ratio = 2.0\n");
+            let e = c.validate_local().unwrap_err();
+            assert!(e.contains("switch_ratio"), "{kind}: {e}");
+        }
+    }
+
     /// `[local]` rules that depend on the kind/task/molecule, and the `[mp2]`
     /// keys the local paths do not read. Each refusal is its own case.
     #[test]
@@ -8720,11 +8752,10 @@ mod compat_guard_tests {
         assert!(cfg("drpa", "energy", "").mp2.set_keys().is_empty());
     }
 
-    /// `[local] lambda_boys`: default 10 for local MP2, 0 accepted (plain
-    /// Boys), negative / non-finite refused, refused under scheme = "none"
-    /// and on the kinds that localize with plain Boys (drpa, linlccd).
+    /// `[local] lambda_boys`: default 10 on every local kind, 0 accepted (plain
+    /// Boys), negative / non-finite refused, refused under scheme = "none".
     #[test]
-    fn local_lambda_boys_is_strict_and_mp2_only() {
+    fn local_lambda_boys_is_strict_and_read_by_every_local_kind() {
         let at = "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n";
         let model =
             |kind: &str, extra: &str| cfg(kind, "energy", &format!("{at}{extra}")).local_model();
@@ -8756,10 +8787,11 @@ mod compat_guard_tests {
         let ok = |kind: &str| {
             cfg(kind, "energy", &format!("{at}lambda_boys = 10.0\n")).validate_task_compat()
         };
-        assert_eq!(ok("rimp2"), Ok(()));
-        for kind in ["drpa", "linlccd"] {
-            let e = ok(kind).expect_err(kind);
-            assert!(e.contains("lambda_boys") && e.contains("plain Boys"), "{e}");
+        for kind in ["rimp2", "opmp3", "drpa", "linlccd", "rs-mp2-rpa"] {
+            assert_eq!(ok(kind), Ok(()), "{kind}");
+            let default = lam(model(kind, ""));
+            assert_eq!(default, ferric_mo::boys::LAMBDA_BOYS_DEFAULT, "{kind}");
+            assert_eq!(lam(model(kind, "lambda_boys = 0.0\n")), 0.0, "{kind}");
         }
     }
 
@@ -8841,23 +8873,17 @@ mod compat_guard_tests {
         }
     }
 
-    /// `[local] fock_screen` is a local-MP2 model knob: accepted in-core and
-    /// integral-direct for rimp2, refused for dRPA and LinLCCD (which run the
-    /// plain mask and would silently ignore it).
+    /// `[local] fock_screen` is read by every local kind, and by rimp2 also with
+    /// integral_direct.
     #[test]
-    fn local_fock_screen_is_mp2_only_on_both_paths() {
+    fn local_fock_screen_applies_to_every_local_kind() {
         let at = "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n";
         let ok = |kind: &str, extra: &str| {
             cfg(kind, "energy", &format!("{at}{extra}fock_screen = false\n")).validate_task_compat()
         };
-        assert_eq!(ok("rimp2", ""), Ok(()));
         assert_eq!(ok("rimp2", "integral_direct = true\n"), Ok(()));
-        for kind in ["drpa", "linlccd"] {
-            let e = ok(kind, "").expect_err(kind);
-            assert!(
-                e.contains("fock_screen") && e.contains("plain amplitude mask"),
-                "{e}"
-            );
+        for kind in ["rimp2", "opmp3", "drpa", "linlccd", "rs-mp2-rpa"] {
+            assert_eq!(ok(kind, ""), Ok(()), "{kind}");
         }
     }
 

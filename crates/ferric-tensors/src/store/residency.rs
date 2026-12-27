@@ -39,6 +39,17 @@ pub enum Tier {
     Recompute,
 }
 
+impl Tier {
+    /// The name in results and in Python: `"memory"`, `"disk"`, `"recompute"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Tier::Memory => "memory",
+            Tier::Disk => "disk",
+            Tier::Recompute => "recompute",
+        }
+    }
+}
+
 /// The user's storage policy: `[memory] storage`, env `FERRIC_STORAGE`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoragePolicy {

@@ -161,6 +161,12 @@ impl VecHistory {
         StoreWant::new(label, rows, chunk, 1)
     }
 
+    /// The most f64 a history of vectors of length `dim` holds in memory at a time
+    /// on disk: two stored chunks.
+    pub fn buffer_elems(dim: usize) -> usize {
+        2 * chunk_len(dim)
+    }
+
     /// Vector length.
     pub fn dim(&self) -> usize {
         self.dim
@@ -237,7 +243,9 @@ impl VecHistory {
             if r.len() == self.chunk {
                 self.store.write_rows(row, &v[r])?;
             } else {
+                // one chunk: growing it would double it
                 padded.clear();
+                padded.reserve_exact(self.chunk);
                 padded.extend_from_slice(&v[r]);
                 padded.resize(self.chunk, 0.0);
                 self.store.write_rows(row, &padded)?;
@@ -247,6 +255,32 @@ impl VecHistory {
         self.next_slot = (self.next_slot + 1) % self.cap;
         self.total_pushed += 1;
         Ok(slot)
+    }
+
+    /// Move the history to memory after a [`push`](Self::push) that failed: the
+    /// same entries in the same slots, but for the one that push was replacing.
+    /// The vector can then be pushed again.
+    ///
+    /// # Errors
+    ///
+    /// An entry cannot be read back.
+    pub fn move_to_memory(&mut self) -> Result<(), FerricError> {
+        let in_memory = Residency {
+            tier: Tier::Memory,
+            panel_rows: 1,
+        };
+        let rows = self.cap * self.nchunk;
+        let mut store = PanelStore::new(rows, self.chunk, self.store.what(), &in_memory)?;
+        let mut buf = vec![0.0; self.chunk];
+        let kept = self.logical_order().into_iter();
+        for slot in kept.filter(|&s| s != self.next_slot) {
+            for row in slot * self.nchunk..(slot + 1) * self.nchunk {
+                self.store.read_finished_rows(row, &mut buf)?;
+                store.write_rows(row, &buf)?;
+            }
+        }
+        self.store = store;
+        Ok(())
     }
 
     /// `f(n, piece)` on the pieces `(slot, k)` of `at`, in order. The pieces of

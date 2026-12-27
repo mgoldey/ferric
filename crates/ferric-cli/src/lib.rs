@@ -2893,6 +2893,7 @@ fn converged_reference(
 /// record of `rimp2`/`drpa`/`linlccd` states it.
 struct LocalPrint {
     eps: f64,
+    maps: ferric_mp2::certificate::LocalMaps,
     keep_fraction: f64,
     integral_direct: bool,
 }
@@ -2900,36 +2901,54 @@ struct LocalPrint {
 /// The first line of a `rimp2`/`drpa`/`linlccd` result block: the method
 /// and its model, `"<method> (exact)"` or `"<method> (local: amplitude
 /// threshold, eps = <eps>; kept <x>% of amplitudes)"`. The threshold is part
-/// of the model, so a local number never prints without it.
+/// of the model, so a local number never prints without it. A `switch_ratio`
+/// other than the default follows it.
 fn model_label(method: &str, local: Option<&LocalPrint>) -> String {
     match local {
         None => format!("{method} (exact)"),
         Some(l) => format!(
-            "{method} (local: amplitude threshold{}, eps = {:.1e}; kept {:.2}% of amplitudes)",
+            "{method} (local: amplitude threshold{}, eps = {:.1e}{}; kept {:.2}% of amplitudes)",
             if l.integral_direct {
                 ", integral-direct"
             } else {
                 ""
             },
             l.eps,
+            if l.maps.switch_ratio == ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT {
+                String::new()
+            } else {
+                format!(", switch_ratio = {}", l.maps.switch_ratio)
+            },
             100.0 * l.keep_fraction
         ),
     }
 }
 
 /// The run-log `local` component of a `rimp2`/`drpa`/`linlccd` result:
-/// `null` for the exact method, else the scheme, threshold, kept fraction and
-/// whether the integral-direct path ran.
+/// `null` for the exact method, else the scheme, threshold, the maps beside it
+/// (`LocalMaps::fields`), kept fraction and whether the integral-direct path ran.
 fn local_json(local: Option<&LocalPrint>) -> serde_json::Value {
     match local {
         None => serde_json::Value::Null,
-        Some(l) => serde_json::json!({
-            "scheme": config::LocalScheme::AmplitudeThreshold.as_str(),
-            "eps": l.eps,
-            "keep_fraction": l.keep_fraction,
-            "integral_direct": l.integral_direct,
-        }),
+        Some(l) => {
+            let mut j = local_maps_json(l.eps, &l.maps);
+            j["keep_fraction"] = serde_json::json!(l.keep_fraction);
+            j["integral_direct"] = serde_json::json!(l.integral_direct);
+            j
+        }
     }
+}
+
+/// The scheme, `eps` and the maps of a local run.
+fn local_maps_json(eps: f64, maps: &ferric_mp2::certificate::LocalMaps) -> serde_json::Value {
+    let mut j = serde_json::json!({
+        "scheme": config::LocalScheme::AmplitudeThreshold.as_str(),
+        "eps": eps,
+    });
+    for (k, v) in maps.fields() {
+        j[k] = serde_json::json!(v);
+    }
+    j
 }
 
 /// A certificate value as JSON (non-finite floats become `null`, as
@@ -3114,6 +3133,9 @@ fn lmp2_timings_json(
             group_scratch_bound_bytes,
             group_in_flight_peak,
             n_group_waves,
+            n_groups_by_pair,
+            n_strip_passes,
+            strips_on_disk,
             eri3_slab_bytes_max,
             pair_fit_thread_s,
             group_work_max_s,
@@ -3181,6 +3203,9 @@ fn lmp2_timings_json(
             "group_scratch_bound_bytes": group_scratch_bound_bytes,
             "group_in_flight_peak": group_in_flight_peak,
             "n_group_waves": n_group_waves,
+            "n_groups_by_pair": n_groups_by_pair,
+            "n_strip_passes": n_strip_passes,
+            "strips_on_disk": strips_on_disk,
             "eri3_slab_bytes_max": eri3_slab_bytes_max,
             "pair_fit_thread_s": pair_fit_thread_s,
             "group_work_max_s": group_work_max_s,
@@ -3248,12 +3273,12 @@ fn local_reference_lines(
 }
 
 /// The local-MP2 certificate lines of the CLI printout: validation grade,
-/// ε trust, the PCG gather-plan decision, and every out-of-range warning.
+/// ε trust, the memory of the PCG, and every out-of-range warning.
 fn print_lmp2_certificate(cert: &ferric_mp2::lmp2_certificate::Lmp2Certificate) {
     println!("  validation            = {}", cert.validation_grade);
     println!("  eps trust             = {}", cert.eps_trust);
     println!(
-        "  PCG gather plan       = {:.3} GB ({} matvec; {:.3} GB resident beside it)",
+        "  PCG matvec plan       = {:.3} GB ({} matvec; {:.3} GB resident beside it)",
         cert.solve_plan_bytes as f64 / 1e9,
         cert.matvec_path,
         cert.solve_resident_bytes as f64 / 1e9
@@ -3411,6 +3436,7 @@ fn run_rimp2_local(
     let cert = lmp2_certificate(&lcfg, dcfg.as_ref(), &r, &maps, mol, bs, &op);
     let local = LocalPrint {
         eps,
+        maps: model.maps(),
         keep_fraction: r.keep_fraction,
         integral_direct: model.direct.is_some(),
     };
@@ -4374,7 +4400,11 @@ fn run_rs_mp2_rpa(
             // library route refuses what it cannot mask (terf, open shell).
             let l = ferric_mp2::local_operators::LocalEps {
                 eps: m.eps[0],
+                switch_ratio: m.switch_ratio,
+                fock_screen: m.fock_screen,
+                lambda_boys: m.lambda_boys,
                 cg_energy_target: m.cg_energy_target,
+                ..ferric_mp2::local_operators::LocalEps::new(m.eps[0])
             };
             let mut rs = ferric_rpa::rs_mp2_rpa_local::rs_mp2_lr_rpa_local_on(
                 &dfbs,
@@ -4525,10 +4555,13 @@ fn print_rs_mp2_rpa_block(
         );
     }
     println!("  Total energy         = {:>16.10} Hartree", r.total_energy);
-    let cert = ferric_rpa::certificate::with_rs_mp2_rpa_result(
+    let mut cert = ferric_rpa::certificate::with_rs_mp2_rpa_result(
         ferric_rpa::certificate::rs_mp2_rpa_certificate(scf_cert, aux_name, rs_cfg),
         r,
     );
+    if let (Some(maps), Some(lb)) = (&r.local_maps, &r.lambda_boys) {
+        cert = ferric_mp2::certificate::with_localization(cert, maps, lb);
+    }
     let cert = print_certificate(&cert);
     print_range_terms(r, [lr_name, sr_name]);
     if let Some(rl) = ferric_scf::runlog::log() {
@@ -4547,6 +4580,9 @@ fn print_rs_mp2_rpa_block(
             "scf_converged": result.converged,
             "certificate": cert,
         });
+        if let (Some(eps), Some(maps)) = (r.local_eps, &r.local_maps) {
+            detail["local"] = local_maps_json(eps, maps);
+        }
         add_long_range_ri_json(&mut detail, r);
         if scan {
             detail["omega_ang_inv"] = serde_json::json!(omega_ang_inv);
@@ -5390,11 +5426,11 @@ fn run_linlccd(
         ..Default::default()
     };
     let canonical = || linlccd_canonical(sys, result, dfbs, &cc_config, variant);
-    let (e_corr, local, cg_converged) = match &model {
+    let (e_corr, local, cg_converged, lambda_boys) = match &model {
         None => {
             let e = canonical()?;
             println!("{}", model_label(&method, None));
-            (e, None, true)
+            (e, None, true, Default::default())
         }
         Some(m) => local_linlccd(m, dfbs, result, &cc_config, variant, &method)?,
     };
@@ -5428,14 +5464,19 @@ fn run_linlccd(
     println!("  RHF energy = {:.10} Hartree", result.energy);
     println!("  LinLCCD corr = {e_corr:.10} Hartree");
     println!("  Total      = {:.10} Hartree", result.energy + e_corr);
-    let cert = print_certificate(&ferric_cc::certificate::linlccd_certificate(
+    let cert = ferric_cc::certificate::linlccd_certificate(
         scf_cert,
         aux_name,
         cc_config.frozen_core,
         variant,
         local.as_ref().map(|l| (l.eps, l.keep_fraction)),
         cg_converged,
-    ));
+    );
+    let cert = match &local {
+        Some(l) => ferric_mp2::certificate::with_localization(cert, &l.maps, &lambda_boys),
+        None => cert,
+    };
+    let cert = print_certificate(&cert);
     if let Some(rl) = ferric_scf::runlog::log() {
         rl.result(
             "linlccd",
@@ -5564,7 +5605,15 @@ fn local_linlccd(
     cc: &CcConfig,
     variant: ferric_cc::linlccd::LadderVariant,
     method: &str,
-) -> Result<(f64, Option<LocalPrint>, bool), CliError> {
+) -> Result<
+    (
+        f64,
+        Option<LocalPrint>,
+        bool,
+        ferric_mo::boys::LambdaBoysReport,
+    ),
+    CliError,
+> {
     use ferric_cc::linlccd_amplitude::{amplitude_linlccd_on, AmplitudeLinLccdConfig};
     let dfbs = dfbs.ok_or_else(|| {
         CliError::msg(
@@ -5579,6 +5628,9 @@ fn local_linlccd(
         result,
         &AmplitudeLinLccdConfig {
             eps,
+            switch_ratio: m.switch_ratio,
+            fock_screen: m.fock_screen,
+            lambda_boys: m.lambda_boys,
             frozen_core: cc.frozen_core,
             eri3_budget_bytes: cc.memory_budget_bytes,
             ..Default::default()
@@ -5587,6 +5639,7 @@ fn local_linlccd(
     )?;
     let local = LocalPrint {
         eps,
+        maps: m.maps(),
         keep_fraction: r.keep_fraction,
         integral_direct: false,
     };
@@ -5601,7 +5654,7 @@ fn local_linlccd(
             r.cg_relres, r.cg_iterations
         );
     }
-    Ok((r.e_corr, Some(local), r.cg_converged))
+    Ok((r.e_corr, Some(local), r.cg_converged, r.lambda_boys))
 }
 
 /// The `[mp2] auxbasis` (default [`correlation_aux_name`]) name and
@@ -5985,6 +6038,9 @@ fn run_drpa(
     let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
     let base = AmplitudeDrpaConfig {
         eps: points[0],
+        switch_ratio: model.switch_ratio,
+        fock_screen: model.fock_screen,
+        lambda_boys: model.lambda_boys,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         eri3_budget_bytes: budget_bytes,
         compute_reference: model.reference,
@@ -6012,6 +6068,7 @@ fn run_drpa(
         }
         let local = LocalPrint {
             eps: *eps,
+            maps: model.maps(),
             keep_fraction: r.keep_fraction,
             integral_direct: model.direct.is_some(),
         };
@@ -6041,7 +6098,7 @@ fn run_drpa(
                 r.relres, r.iterations
             );
         }
-        let cert = print_certificate(&ferric_mp2::certificate::drpa_certificate(
+        let cert = ferric_mp2::certificate::drpa_certificate(
             scf_cert,
             &aux_name,
             base.frozen_core,
@@ -6050,6 +6107,11 @@ fn run_drpa(
             r.converged,
             r.iterations,
             r.relres,
+        );
+        let cert = print_certificate(&ferric_mp2::certificate::with_localization(
+            cert,
+            &local.maps,
+            &r.lambda_boys,
         ));
         if let Some(rl) = ferric_scf::runlog::log() {
             rl.result(
@@ -6061,6 +6123,8 @@ fn run_drpa(
                     // null when the opt-in reference was not computed
                     "e_corr_plasmon_canonical": e_ref,
                     "converged": r.converged,
+                    // null without DIIS
+                    "diis_storage": r.diis_tier.map(|t| t.as_str()),
                     "e_scf_reference": result.energy,
                     "scf_converged": result.converged,
                     "local": local_json(Some(&local)),
@@ -10542,6 +10606,7 @@ mod local_printout_tests {
         assert_eq!(model_label("dRPA", None), "dRPA (exact)");
         let l = LocalPrint {
             eps: 1e-4,
+            maps: ferric_mp2::local_operators::LocalEps::new(1e-4).maps(),
             keep_fraction: 0.023,
             integral_direct: false,
         };
@@ -10554,12 +10619,24 @@ mod local_printout_tests {
             ..l
         };
         assert!(model_label("MP2", Some(&d)).contains("integral-direct, eps = 1.0e-4"));
+        let sharp = LocalPrint {
+            maps: ferric_mp2::certificate::LocalMaps {
+                switch_ratio: 1.0,
+                ..d.maps
+            },
+            ..d
+        };
+        assert!(model_label("MP2", Some(&sharp)).contains("eps = 1.0e-4, switch_ratio = 1; "));
         assert!(local_json(None).is_null());
         let j = local_json(Some(&d));
         assert_eq!(j["scheme"], "amplitude-threshold");
         assert_eq!(j["eps"], 1e-4);
         assert_eq!(j["keep_fraction"], 0.023);
         assert_eq!(j["integral_direct"], true);
+        assert_eq!(
+            [&j["switch_ratio"], &j["fock_screen"], &j["lambda_boys"]],
+            [2.0, 1.0, 10.0]
+        );
     }
     /// Every `DirectStats` field set to a distinct value, for the JSON
     /// round-trip test.
@@ -10615,14 +10692,20 @@ mod local_printout_tests {
                 stage3_scratch_bytes: 52,
                 pair_block_bytes: 53,
                 group_scratch_bytes: 0,
+                least_scratch_bytes: 0,
+                by_pair: false,
                 pcg_vector_bytes: 54,
                 pcg_vectors: 5,
+                matvec_worker_bytes: 0,
                 exact: true,
             },
             group_concurrency: 55,
             group_scratch_bound_bytes: 56,
             group_in_flight_peak: 57,
             n_group_waves: 58,
+            n_groups_by_pair: 75,
+            n_strip_passes: 76,
+            strips_on_disk: true,
             eri3_slab_bytes_max: 59,
             pair_fit_thread_s: [60.5, 61.5, 62.5, 63.5],
             group_work_max_s: 64.5,
@@ -10710,6 +10793,8 @@ mod local_printout_tests {
             ("group_scratch_bound_bytes", 56.0),
             ("group_in_flight_peak", 57.0),
             ("n_group_waves", 58.0),
+            ("n_groups_by_pair", 75.0),
+            ("n_strip_passes", 76.0),
             ("eri3_slab_bytes_max", 59.0),
             ("group_work_max_s", 64.5),
             ("group_work_mean_s", 65.5),
@@ -10739,8 +10824,9 @@ mod local_printout_tests {
             assert_eq!(j[*k].as_f64(), Some(*v), "{k}: {j}");
         }
         let dj = j["direct"].as_object().unwrap();
-        assert_eq!(dj.len(), direct.len() + 4, "{j}");
+        assert_eq!(dj.len(), direct.len() + 5, "{j}");
         assert_eq!(dj["memory_exact"], true, "{j}");
+        assert_eq!(dj["strips_on_disk"], true, "{j}");
         assert_eq!(dj["pair_skip"], "audit", "{j}");
         assert_eq!(
             dj["pair_fit_thread_s"],
@@ -10771,6 +10857,7 @@ mod local_printout_tests {
         let cert = Lmp2Certificate {
             scheme: "amplitude-threshold",
             eps: 1e-4,
+            switch_ratio: 2.5,
             keep_fraction: 0.1234567890123,
             pair_fraction: 0.75,
             n_pairs_gated: 7,
@@ -10791,6 +10878,8 @@ mod local_printout_tests {
                 n_distinct_occ_per_group: 8.45,
                 n_trsm: 93,
                 n_w_reused: 25,
+                n_groups_by_pair: 0,
+                strips: (2, true),
             }),
             precision: "f64",
             cg_rtol: 1e-6,
@@ -10806,7 +10895,7 @@ mod local_printout_tests {
             operator: "coulomb".into(),
             solve_plan_bytes: 123_456_789,
             solve_resident_bytes: 987_654_321,
-            matvec_path: "planned",
+            matvec_path: "halved",
             validation_grade: "finite eps: measured error map, not validated".into(),
             eps_trust: "measured ...".into(),
             warnings: vec!["w1".into(), "w2".into()],
@@ -10816,6 +10905,11 @@ mod local_printout_tests {
         };
         let local = LocalPrint {
             eps: 1e-4,
+            maps: ferric_mp2::certificate::LocalMaps {
+                switch_ratio: cert.switch_ratio,
+                fock_screen: cert.fock_screen,
+                lambda_boys: 10.0,
+            },
             keep_fraction: cert.keep_fraction,
             integral_direct: true,
         };
@@ -10841,7 +10935,7 @@ mod local_printout_tests {
             }
         }
         let fields = cert.fields();
-        assert_eq!(fields.len(), 31);
+        assert_eq!(fields.len(), 32);
         for (k, v) in &fields {
             assert!(same(&back[*k], v), "field {k}: {} vs {v:?}", back[*k]);
         }
@@ -10850,6 +10944,8 @@ mod local_printout_tests {
         assert_eq!(back["maps"]["batch_merge"], 4);
         assert_eq!(back["maps"]["eri3_pass"], "batches");
         assert_eq!(back["pair_fit"]["n_trsm"], 93);
+        assert_eq!(back["pair_fit"]["n_strip_passes"], 2);
+        assert_eq!(back["pair_fit"]["strips_on_disk"], true);
         assert_eq!(back["build_commit"], ferric_build_info::COMMIT);
         assert_eq!(
             back["build_dirty"],

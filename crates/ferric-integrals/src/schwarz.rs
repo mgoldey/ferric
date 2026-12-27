@@ -168,16 +168,17 @@ pub fn bound_inflation(op: Operator) -> f64 {
     }
 }
 
-/// max |(ab|ab)| over a shell-pair diagonal block: the magnitudes live on the
+/// max (for [`BoundFlavor::Trace`] the sum) of |(ab|ab)| over a shell-pair
+/// diagonal block: the magnitudes live on the
 /// generalized diagonal of the (n1*n2)x(n1*n2) block, index ((a*n2+b)*n1+a)*n2+b.
-fn diagonal_max(block: &[f64], n1: usize, n2: usize) -> f64 {
+fn diagonal_max(block: &[f64], n1: usize, n2: usize, flavor: BoundFlavor) -> f64 {
     let mut m = 0.0f64;
     for a in 0..n1 {
         for b in 0..n2 {
             // `get`: a short block (never returned by libint2) reads as 0,
             // as the QQR-3 seed loop always treated it.
             if let Some(v) = block.get(((a * n2 + b) * n1 + a) * n2 + b) {
-                m = m.max(v.abs());
+                m = flavor.take(m, v.abs());
             }
         }
     }
@@ -194,6 +195,11 @@ pub enum BoundFlavor {
     /// `SCHWARZ_Q_FLOOR`, a refused table quartet an error, and the operator
     /// gate of [`schwarz`] applied.
     Schwarz,
+    /// [`BoundFlavor::Schwarz`] with the SUM of the diagonal in the place of its
+    /// largest element: a bound too, at most `√(n₁n₂)` larger. It does not
+    /// change when the functions of a shell mix, and it has no kink where two
+    /// diagonal elements change places, so a smooth cutoff can read it.
+    Trace,
     /// The QQR-3 seed table ([`crate::qqr3`]): engine precision `1e-30`, no
     /// inflation, no floor, a refused or screened quartet stored as `0`, no
     /// operator gate.
@@ -204,7 +210,7 @@ impl BoundFlavor {
     /// Engine precision the table is built at.
     fn precision(self) -> f64 {
         match self {
-            BoundFlavor::Schwarz => SCHWARZ_TABLE_PRECISION,
+            BoundFlavor::Schwarz | BoundFlavor::Trace => SCHWARZ_TABLE_PRECISION,
             BoundFlavor::Tight => crate::qqr3::QQR3_SEED_PREC,
         }
     }
@@ -212,15 +218,23 @@ impl BoundFlavor {
     /// The multiplier applied to `sqrt(max diag)` for `op`.
     fn scale(self, op: Operator) -> f64 {
         match self {
-            BoundFlavor::Schwarz => bound_inflation(op),
+            BoundFlavor::Schwarz | BoundFlavor::Trace => bound_inflation(op),
             BoundFlavor::Tight => 1.0,
+        }
+    }
+
+    /// `m` with the next diagonal element `v` (absolute value) taken in.
+    fn take(self, m: f64, v: f64) -> f64 {
+        match self {
+            BoundFlavor::Trace => m + v,
+            BoundFlavor::Schwarz | BoundFlavor::Tight => m.max(v),
         }
     }
 
     /// The stored factor from `sqrt(max diag) · scale`.
     fn finish(self, q: f64) -> f64 {
         match self {
-            BoundFlavor::Schwarz => q.max(SCHWARZ_Q_FLOOR),
+            BoundFlavor::Schwarz | BoundFlavor::Trace => q.max(SCHWARZ_Q_FLOOR),
             BoundFlavor::Tight => q,
         }
     }
@@ -250,7 +264,7 @@ fn schwarz_pair(
     let dims = prep.shell_dims();
     let (n1, n2) = (dims[i], dims[j]);
     let maxv = match eng.compute_quartet_checked(prep, i, j, i, j) {
-        Ok(Some(block)) => diagonal_max(block, n1, n2),
+        Ok(Some(block)) => diagonal_max(block, n1, n2, flavor),
         Ok(None) => 0.0,
         Err(_) if flavor == BoundFlavor::Tight => 0.0,
         Err(status) => {
@@ -379,6 +393,12 @@ pub fn schwarz(op: Operator, prep: &PreparedBasis) -> Result<Array2<f64>, Ferric
     pair_table(op, prep, BoundFlavor::Schwarz)
 }
 
+/// The table of [`BoundFlavor::Trace`], for the operators of [`schwarz`].
+fn trace_table(op: Operator, prep: &PreparedBasis) -> Result<Array2<f64>, FerricError> {
+    check_operator_supported(op, prep)?;
+    pair_table(op, prep, BoundFlavor::Trace)
+}
+
 /// The shell-pair factor table of `flavor` (no operator gate: [`schwarz`]
 /// applies it for [`BoundFlavor::Schwarz`]). See [`schwarz`] for the parallel
 /// layout; every `(i, j)` is written once, so the table is bit-identical to
@@ -504,10 +524,7 @@ pub fn schwarz3_aux(op: Operator, dfbs: &PreparedBasis) -> Result<Vec<f64>, Ferr
 fn aux_factor(block: &[f64], np: usize, flavor: BoundFlavor, scale: f64) -> f64 {
     let mut maxv = 0.0f64;
     for a in 0..np {
-        let v = block[a * np + a].abs();
-        if v > maxv {
-            maxv = v;
-        }
+        maxv = flavor.take(maxv, block[a * np + a].abs());
     }
     flavor.finish(maxv.sqrt() * scale)
 }
@@ -571,6 +588,7 @@ impl ShellBounds {
     ) -> Result<Self, FerricError> {
         let q = match flavor {
             BoundFlavor::Schwarz => schwarz(op, prep)?,
+            BoundFlavor::Trace => trace_table(op, prep)?,
             BoundFlavor::Tight => pair_table(op, prep, flavor)?,
         };
         Ok(Self::from_table(q))

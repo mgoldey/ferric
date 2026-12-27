@@ -119,22 +119,26 @@ pairs that share one domain $D_{ij}$. It factors $V_{DD}$ once and whitens
 every distinct occupied of the group with one triangular solve (their
 strips side by side as the right-hand sides): `factor_root` for a group
 fitted from scratch, `factor_reuse::factor_from_parent` for a group whose
-domain extends another group's (below). `fit_group_pairs` then
+domain extends another group's (below). `GroupWs::gram` then
 forms one product per pair, with no explicit inverse. The product is the
-whole of the pair step. The excerpt has the stage timers removed:
+whole of the pair step. Where the columns $C_{ij}$ are scattered in a strip they
+are copied, for 256 auxiliary functions at a time, and the products of these
+panels are summed. The excerpt has the stage timers removed:
 
-<!-- excerpt: ferric-mp2/src/lmp2_direct.rs::fit_group_pairs -->
+<!-- excerpt: ferric-mp2/src/lmp2_direct.rs::gram -->
 ```rust
-let w_i = ws.select(i, cij);
-let w_j = (i != j).then(|| ws.select(j, cij));   // no second copy for i == j
+let a = select_cols(wi.0.slice(rows), &wi.1);
+let b = wj.as_ref().map(|(w, at)| select_cols(w.slice(rows), at));   // none for i == j
 // ...
-let g = w_i.t().dot(w_j.as_ref().unwrap_or(&w_i));
+let b = b.as_ref().unwrap_or(&a);
+let beta = if r0 == 0 { 0.0 } else { 1.0 };
+general_mat_mul(1.0, &a.t(), b, beta, &mut g);
 ```
 
 | Code | Equation |
 |---|---|
-| `w_i` | $W_i$ restricted to the candidate columns $C_{ij}$ |
-| `w_j` | $W_j$ on the same columns; for $i = j$ the product reuses `w_i` |
+| `a` | the rows `rows` of $W_i$ on the candidate columns $C_{ij}$ |
+| `b` | the same rows and columns of $W_j$; for $i = j$ the product reuses `a` |
 | `g` | $J_{ia,jb}$ over $a,b\in C_{ij}$, passed to the $\varepsilon$ mask of section @sec:amplitude-lmp2 (`mask_pair`) |
 
 Grouping by domain pays because pairs repeat domains, so one Cholesky
@@ -192,13 +196,50 @@ largest difference in a $J$ element is $1.5\times10^{-14}$ of the largest
 $\lvert J\rvert$ on C20, and the energies agree to $4\times10^{-15}$ Ha
 (`factor_reuse_matches_the_per_group_oracle_c20`).
 
+**One pair at a time.** A group holds the whitened strips of all its
+occupieds. Where the memory budget does not hold them, every group is a root
+and whitens the two strips of one pair at a time
+(`ferric-mp2/src/lmp2_direct.rs::fit_group_by_pair`). An occupied is then
+solved for once per pair instead of once per group. The equation is the same,
+so the blocks agree to rounding. At $\varepsilon = 0$ the pre-flight knows
+every size and chooses. At $\varepsilon > 0$ the size of the pair blocks is
+known only once they are built: if the first pass exceeds the budget through
+the scratch of the fits and not through the solve, all groups are fitted again
+this way. The occupied gate of the smooth cutoff (section
+@sec:lmp2-smooth-cutoff-occupied) doubles the strips of a group. With it, a tree
+whose bounds do not fit beside the blocks built so far goes pair by pair at
+once: the strips are whitened in the order $W_j$, $W_{i'}$, $W_i$, $W_{j'}$, and
+two are held at a time. The choice follows from the pattern and the budget alone. The run
+prints it, and the results record it as `n_groups_by_pair`.
+
+The second strips of the occupied gate are built in the same pass over the
+three-index integrals as the plain ones where the budget holds both with the
+buffers of the pass, and in a second pass otherwise. Both kinds then stay in
+memory if they fit beside the pair blocks, else they go to scratch disk. Under
+`storage = "memory"`, or if the scratch directory has no room or fails while the
+strips are written, they stay in memory, and what the second strips need above
+the budget is allowed with a warning in the output and in the certificate. The run
+prints each of these choices, and the results record them as `n_strip_passes` and
+`strips_on_disk`. The strips of one pass and of two are the same to rounding.
+Local dRPA and LinLCCD build them in the same way.
+
+Where the strips are changes no bit. The size of the integral slabs, the factors
+kept for reuse and the groups fitted at once follow from the shapes and the budget:
+the second strips are counted there with all their bytes if the budget holds them
+beside everything else of this stage, and with none if it does not. In an MPI run
+the ranks may differ. If one goes over its budget, the first rank of each node prints
+it, with that rank's number and figures, and the record of every rank has it.
+`strips_on_disk` is true if any rank had strips on disk.
+
 A tree is one serial task, because a child needs its parent's factor. Trees
 are split until none holds more than a fixed fraction of the estimated
 work, and workers take the largest tree first. On C32, 979 of the 1031
 groups extend a parent and 52 are roots. The pair stage takes 15.20 to
 15.29 s there and 2.68 to 2.78 s on C20; the build without the forest took
 17.40 to 17.86 s and 3.41 to 3.60 s (6 threads, three interleaved runs,
-2026-12-06). The correlation stage is still 1.84 times the canonical RI-MP2
+2026-12-06, before the occupied gate, which about doubles the pair stage: 1.6
+to 3.5 s on C16 and 7.4 to 15.4 s on C24 with 4 threads, 2026-12-26). The correlation
+stage was then 1.84 times the canonical RI-MP2
 time on C32 and 2.77 times on C20.
 
 ## The algorithm and what each map truncates {#integral-direct-algorithm-each-map-truncates}
@@ -206,7 +247,7 @@ time on C32 and 2.77 times on C20.
 | Stage | Work | Function |
 |---|---|---|
 | 1 | the pair gate of section @sec:amplitude-lmp2-algorithm (off by default), giving surviving pairs and per-occupied partner lists | `ferric-mp2/src/lmp2_amplitude.rs::pair_gate_keep` |
-| 2 | the maps: $D_i$, $V_i$ and each orbital's AO-shell support (`ao_tail`, on the per-shell maximum $\lvert C\rvert$; truncation is exactly zeroing small coefficients) | `ferric-mp2/src/lmp2_direct.rs::build_locality_maps` |
+| 2 | the maps: $D_i$, $V_i$ and each orbital's AO-shell support (`ao_tail`, on the norm of the coefficients per atom) | `ferric-mp2/src/lmp2_direct.rs::build_locality_maps` |
 | 3 | occupieds grouped by nearest atom to their Boys centroid; per batch, evaluate only the $(\mu\nu\vert P)$ shell triples needed and half-transform into per-occupied strips $A_i$ over $\tilde D_i\times\tilde V_i$ | `ferric-mp2/src/lmp2_direct.rs::collect_strips`, `ferric-mp2/src/lmp2_direct.rs::eval_batch` |
 | 4 | the metric, only for $(P\vert Q)$ shell pairs inside some $\tilde D_i^2$. This is exact for the domain-local fit, which never reads a metric element outside a pair domain | `ferric-mp2/src/lmp2_direct.rs::strips_and_metric` |
 | 5 | per pair-domain group: Cholesky once (extended from the parent group's factor when the domains nest), whiten each distinct occupied once, $J_{ij} = W_i^{\mathsf T}W_j$, the Eq-8 mask and the Fock-propagated screen, the `PairBlock` | `ferric-mp2/src/lmp2_direct.rs::fit_pairs` |
@@ -246,12 +287,16 @@ leaves every kept $J$ value alone, or it changes the $J$ values.
 - *Value maps* change the integrals, and their energy error has no proven
   sign.
   - The auxiliary domains (`aux_radius`), @sec:integral-direct-domain-local-fit.
-  - The AO support (`ao_tail`). An AO shell enters an orbital's support
-    when its largest $\lvert C\rvert$ is at least the threshold. Leaving a
-    shell out is the same as setting those coefficients to zero in the half
-    transform, applied alike to both strips of a pair. The Fock blocks are
-    untouched.
-  - The triple cut (`schwarz_skip`). A batch triple is skipped when
+  - The AO support (`ao_tail`). The part of an orbital on one atom fades out
+    as the norm of its coefficients there falls from the threshold to a
+    third of it (section @sec:lmp2-smooth-cutoff-maps). The half transform
+    uses the reduced coefficients, alike in both strips of a pair. The Fock
+    blocks are untouched. With `switch_ratio = 1` a shell is read if its
+    largest $\lvert C\rvert$ is at least the threshold, and left out if not.
+  - The triple cut (`schwarz_skip`). By default it is a smooth cutoff on the
+    bound of (@eq:smooth-cutoff-skip): a triple whose bound is between half
+    the threshold and the threshold enters with a weight. With
+    `switch_ratio = 1` a batch triple is skipped when
     $\sqrt{\max(P\vert P)}\,Q(\mu\nu)\,w(\mu\nu)$ falls below the
     threshold, with $Q(\mu\nu) = \sqrt{(\mu\nu\vert\mu\nu)}$, both
     factors from the run's operator, and
@@ -355,7 +400,7 @@ amplitudes. Check the limit: with nothing dropped, $D$ is empty and the error
 is zero.
 
 **A value map.** `aux_radius`, `ao_tail` and `schwarz_skip` replace $J$ by
-$J + \delta J$ and leave the pattern and $\mathcal A$ alone. `ao_tail` zeroes
+$J + \delta J$ and leave the pattern and $\mathcal A$ alone. `ao_tail` reduces
 coefficients only inside the strip transform; the Fock blocks use the full
 orbitals. Expand $E^\star(J+\delta J) = -\langle J+\delta J, \mathcal A^{-1}(J+\delta J)\rangle$
 and use $t^\star = -\mathcal A^{-1}J$:
@@ -444,12 +489,12 @@ to the CG tolerance. The test has one mutation arm per map, so each map is
 shown to change the energy when it is broken.
 
 n-Butane in cc-pVDZ shows the trivial limit and then the default maps
-(re-run 2026-11-18 at the current defaults: λ-Boys λ = 10, Fock screen κ = 1 on both paths). Python has no way to pass `virt_radius = None`, so
+(run 2026-12-25 with the sharp mask, otherwise at the defaults: λ-Boys λ = 10, Fock screen κ = 1 on both paths). Python has no way to pass `virt_radius = None`, so
 the first run keeps the 20 Bohr default; butane is 10.5 Bohr between its
 farthest atoms, so that radius drops nothing. The trivial run matches exact
-RI-MP2 to $2.71\times10^{-13}$ Ha. With the default maps (`virt_radius` 20,
+RI-MP2 to $1.5\times10^{-9}$ Ha, the default solver tolerance. With the default maps (`virt_radius` 20,
 `ao_tail` $10^{-4}$) the direct recovery agrees with the in-core one to
-$7\times10^{-4}$ percentage points at each $\varepsilon$:
+$2\times10^{-4}$ percentage points at each $\varepsilon$:
 
 ```python
 import ferric
@@ -464,17 +509,18 @@ trivial = ferric.run_rimp2(mol, bs, aux, frozen_core=0, local="amplitude-thresho
                            batch_merge=1).mp2_corr
 print(f"exact {exact:.12f}  direct trivial maps {trivial:.12f}  diff {trivial - exact:+.2e} Ha")
 for eps in (1e-5, 1e-4, 1e-3):
-    incore = ferric.run_rimp2(mol, bs, aux, frozen_core=0, local="amplitude-threshold", eps=eps).mp2_corr
+    incore = ferric.run_rimp2(mol, bs, aux, frozen_core=0, local="amplitude-threshold", eps=eps,
+                              switch_ratio=1.0).mp2_corr
     direct = ferric.run_rimp2(mol, bs, aux, frozen_core=0, local="amplitude-threshold", eps=eps,
-                              integral_direct=True).mp2_corr
+                              switch_ratio=1.0, integral_direct=True).mp2_corr
     print(f"eps={eps:7.0e}  in-core {100 * incore / exact:8.4f}%  direct (default maps) {100 * direct / exact:8.4f}%")
 ```
 
 ```text
-exact -0.599645228144  direct trivial maps -0.599645226433  diff +1.71e-09 Ha
+exact -0.599645228144  direct trivial maps -0.599645226635  diff +1.51e-09 Ha
 eps=  1e-05  in-core  99.9990%  direct (default maps)  99.9991%
-eps=  1e-04  in-core  99.8929%  direct (default maps)  99.8931%
-eps=  1e-03  in-core  96.5805%  direct (default maps)  96.5812%
+eps=  1e-04  in-core  99.8919%  direct (default maps)  99.8920%
+eps=  1e-03  in-core  96.6138%  direct (default maps)  96.6138%
 ```
 
 **Artifact hypothesis.** The two outcomes of a size sweep are predicted in
@@ -859,9 +905,9 @@ with diffuse functions is not measured.
 | Option | Trivial limit | CLI default | Effect |
 |---|---|---|---|
 | `aux_radius` | at least $10^5$ Bohr (global fit) | 10.0 Bohr | auxiliary fit domain |
-| `virt_radius` | all virtuals | 20.0 Bohr | virtual domain on dipole centroids |
-| `ao_tail` | 0.0 keeps every shell | 1e-4 | AO-shell support threshold |
-| `schwarz_skip` | 0.0 evaluates every triple (bit-identical to a run without the cut) | 1e-5 | Cauchy–Schwarz cut on batch triples, $\sqrt{\max(P\vert P)}\,Q(\mu\nu)\,w(\mu\nu) <$ the threshold, with both factors from the run's operator and $w$ the orbital-coefficient weight above |
+| `virt_radius` | all virtuals | 20.0 Bohr | virtual domain on dipole centroids: whole up to this distance, gone from it over 0.9 on (section @sec:lmp2-smooth-cutoff-maps) |
+| `ao_tail` | 0.0 keeps every shell | 1e-4 | the part of an orbital on an atom is whole from this norm of its coefficients on and gone below a third of it |
+| `schwarz_skip` | 0.0 evaluates every triple (bit-identical to a run without the cut) | 1e-5 | Cauchy–Schwarz cut on batch triples: smooth by default, whole from this bound (@eq:smooth-cutoff-skip) on and not evaluated below half of it; with `switch_ratio = 1` a triple is skipped where $\sqrt{\max(P\vert P)}\,Q(\mu\nu)\,w(\mu\nu) <$ the threshold, with both factors from the run's operator and $w$ the orbital-coefficient weight above |
 | `gate_cal` | none (gate off) | none | the pair gate of equation @eq:amplitude-lmp2-4 |
 | `virt_schwarz_kappa` | none (off) | none | $\varepsilon$-linked virtual-candidate screen: keep $a$ if $q_{ia}q^{\max}_j \ge \kappa\varepsilon$ or the mirror |
 | `fock_screen` | `false` (plain Eq-8 mask) | `true` (κ = 1) | the Fock-propagated screen of section @sec:amplitude-lmp2-fock-screen; inert at $\varepsilon = 0$ |

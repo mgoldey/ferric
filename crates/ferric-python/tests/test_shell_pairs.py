@@ -44,6 +44,27 @@ def test_bounds_are_the_screening_table(ints):
     assert np.allclose(tight.q[big], q[big], rtol=1e-14, atol=0)
 
 
+def test_trace_bounds_are_the_shell_sums_of_the_diagonal():
+    """Water, 6-31G, against the diagonal of the full integral tensor."""
+    mol = ferric.Molecule.from_xyz_string(
+        "3\n\nO 0 0 0.117\nH 0 0.757 -0.467\nH 0 -0.757 -0.467\n"
+    )
+    ints = ferric.AoIntegrals(mol, ferric.BasisSet.bundled("6-31g"))
+    n = ints.overlap().shape[0]
+    diag = np.einsum("abab->ab", np.asarray(ints.eri()).reshape((n,) * 4))
+    dims = [1, 1, 3, 1, 3, 1, 1, 1, 1]  # O: s, sp, sp; H: s, s
+    offs = np.concatenate([[0], np.cumsum(dims)])
+    assert offs[-1] == n
+    trace = ferric.ShellBounds(ints, flavor="trace").q
+    peak = ferric.ShellBounds(ints).q
+    block = [slice(a, b) for a, b in zip(offs[:-1], offs[1:])]
+    want = np.array([[np.sqrt(diag[a, b].sum()) for b in block] for a in block])
+    assert np.allclose(
+        np.sort(trace, axis=None), np.sort(want, axis=None), rtol=1e-12, atol=1e-14
+    )
+    assert np.all(trace >= peak * (1 - 1e-14)) and np.any(trace > 1.01 * peak)
+
+
 def test_pair_set_is_the_strict_rule_in_row_major_order(ints):
     b = ferric.ShellBounds(ints)
     q = b.q

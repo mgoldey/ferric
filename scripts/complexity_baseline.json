@@ -16120,12 +16120,12 @@
     "mi": 153.0837736153568
   },
   "crates/ferric-cli/src/lib.rs::model_label": {
-    "cc": 4.0,
-    "mi": 98.19570261916536
+    "cc": 5.0,
+    "mi": 91.31517582018468
   },
   "crates/ferric-cli/src/lib.rs::model_line_and_log_state_the_model": {
     "cc": 1.0,
-    "mi": 87.04544168471469
+    "mi": 81.95653535931098
   },
   "crates/ferric-cli/src/lib.rs::named_parameters_are_the_callers_own": {
     "cc": 1.0,
@@ -55296,8 +55296,8 @@
     "mi": 157.8484854211024
   },
   "crates/ferric-mp2/src/drpa_amplitude.rs::amplitude_drpa_dense::<anonymous>#1": {
-    "cc": 2.0,
-    "mi": 150.21530305195446
+    "cc": 4.0,
+    "mi": 122.68702317193475
   },
   "crates/ferric-mp2/src/drpa_amplitude.rs::amplitude_drpa_dense::<anonymous>#2": {
     "cc": 1.0,
@@ -55433,11 +55433,11 @@
   },
   "crates/ferric-mp2/src/drpa_amplitude.rs::impl:AmplitudeDrpaConfig#1::default": {
     "cc": 1.0,
-    "mi": 106.05285081878944
+    "mi": 100.09191810971815
   },
   "crates/ferric-mp2/src/drpa_amplitude.rs::impl:AmplitudeDrpaConfig::assembly_config": {
     "cc": 1.0,
-    "mi": 131.48880540428874
+    "mi": 108.97229835764936
   },
   "crates/ferric-mp2/src/drpa_amplitude.rs::impl:AmplitudeDrpaResult::fmt": {
     "cc": 1.0,
@@ -57925,7 +57925,7 @@
   },
   "crates/ferric-mp2/src/lmp2_amplitude.rs::assemble_ragged_on_factor": {
     "cc": 3.0,
-    "mi": 95.14804132754358
+    "mi": 87.34097299474269
   },
   "crates/ferric-mp2/src/lmp2_amplitude.rs::assemble_ragged_on_factor::<anonymous>": {
     "cc": 1.0,
@@ -58805,7 +58805,7 @@
   },
   "crates/ferric-mp2/src/lmp2_amplitude.rs::sorted_virtuals_keep_the_energy_and_lengthen_the_gather_runs::<anonymous>#1": {
     "cc": 1.0,
-    "mi": 97.5172031971257
+    "mi": 88.36099037047015
   },
   "crates/ferric-mp2/src/lmp2_amplitude.rs::stalled_pyrazine_valence_virtuals_converge_through_the_newton_stage": {
     "cc": 2.0,
@@ -58865,7 +58865,7 @@
   },
   "crates/ferric-mp2/src/lmp2_amplitude.rs::vvhv_matches_the_pre_cubic_fix_oracle": {
     "cc": 2.0,
-    "mi": 102.8838917818931
+    "mi": 92.27086342120347
   },
   "crates/ferric-mp2/src/lmp2_amplitude.rs::vvhv_probe_passes_the_real_space_and_catches_defects": {
     "cc": 6.0,
@@ -58912,8 +58912,8 @@
     "mi": 81.39567019397627
   },
   "crates/ferric-mp2/src/lmp2_certificate.rs::eps_trust": {
-    "cc": 6.0,
-    "mi": 81.73039443191405
+    "cc": 7.0,
+    "mi": 76.52184794295601
   },
   "crates/ferric-mp2/src/lmp2_certificate.rs::eps_trust::<anonymous>": {
     "cc": 1.0,
@@ -62621,11 +62621,11 @@
   },
   "crates/ferric-mp2/src/local_operators.rs::impl:LocalEps::new": {
     "cc": 1.0,
-    "mi": 121.77756258219213
+    "mi": 111.44035125152051
   },
   "crates/ferric-mp2/src/local_operators.rs::impl:LocalEps::validate": {
     "cc": 1.0,
-    "mi": 123.01455653629219
+    "mi": 114.52758659155086
   },
   "crates/ferric-mp2/src/local_operators.rs::impl:LocalOperatorSession<'a>::new": {
     "cc": 6.0,
@@ -67133,7 +67133,7 @@
   },
   "crates/ferric-mp2/src/ragged.rs::screened_blocks_none_is_bitwise_plain_and_some_is_a_superset": {
     "cc": 13.0,
-    "mi": 50.775902911403676
+    "mi": 42.07420569722805
   },
   "crates/ferric-mp2/src/ragged.rs::screened_blocks_none_is_bitwise_plain_and_some_is_a_superset::<anonymous>": {
     "cc": 2.0,
@@ -67229,7 +67229,7 @@
   },
   "crates/ferric-mp2/src/ragged.rs::solve_resident_bytes": {
     "cc": 1.0,
-    "mi": 127.67500611001103
+    "mi": 115.7951734415791
   },
   "crates/ferric-mp2/src/ragged.rs::spread_totals": {
     "cc": 1.0,
@@ -71528,8 +71528,8 @@
     "mi": 112.53359852557469
   },
   "crates/ferric-mp2/src/vvhv_local.rs::build_vvhv_local_with::<anonymous>#14": {
-    "cc": 1.0,
-    "mi": 153.42889531439928
+    "cc": 2.0,
+    "mi": 112.53359852557469
   },
   "crates/ferric-mp2/src/vvhv_local.rs::build_vvhv_local_with::<anonymous>#15": {
     "cc": 1.0,
@@ -71765,7 +71765,7 @@
   },
   "crates/ferric-mp2/src/vvhv_local_anchor.rs::local_vvhv_trivial_limit_reproduces_build_vvhv_columns_and_energies": {
     "cc": 2.0,
-    "mi": 100.62484340522215
+    "mi": 81.4432245475489
   },
   "crates/ferric-mp2/src/vvhv_local_anchor.rs::max_column_distance": {
     "cc": 5.0,
@@ -95888,8 +95888,8 @@
     "mi": 118.61471037669193
   },
   "crates/ferric-python/src/mp2.rs::drpa_config": {
-    "cc": 3.0,
-    "mi": 82.24192152063458
+    "cc": 7.0,
+    "mi": 75.28580606221945
   },
   "crates/ferric-python/src/mp2.rs::drpa_result_to_dict": {
     "cc": 10.0,

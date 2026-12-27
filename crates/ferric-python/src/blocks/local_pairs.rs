@@ -16,14 +16,19 @@ use crate::frozen_core::FrozenCoreArg;
 use crate::{PyBasisSet, PyRhfResult};
 use ferric_core::FerricError;
 use ferric_integrals::oneelectron;
+use ferric_mp2::cutoff::Switch;
 use ferric_mp2::lmp2_amplitude::{checked_vvhv, localized_spaces_lambda, LocalizedSpaces};
 use ferric_mp2::local_memory::LocalShapes;
 use ferric_mp2::local_pairs::{
     canonical_rotations, dressed_local_factor, PairSystem, PairValues, Place,
 };
+use ferric_mp2::ragged;
 use ferric_tensors::store::Tier;
-use ndarray::{s, Array2};
-use numpy::{PyArray1, PyArray2, PyArray4, PyReadonlyArray2, PyReadonlyArray4};
+use ndarray::{s, Array2, Array4};
+use numpy::{
+    PyArray1, PyArray2, PyArray4, PyArrayDyn, PyReadonlyArray2, PyReadonlyArray4,
+    PyReadonlyArrayDyn,
+};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::sync::Arc;
@@ -322,7 +327,7 @@ impl PyLocalPairs {
         let _pool = crate::memory_scope::enter(None);
         let sp = spaces.get();
         let b = sp.dressed(py, aux, (operator, omega, r0), None)?;
-        let (f_oo, f_vv) = (sp.sp.f_oo.clone(), sp.sp.f_vv.clone());
+        let (f_oo, f_vv) = (sp.sp.f_oo.clone(), (*sp.sp.f_vv).clone());
         py.detach(|| PairSystem::from_factor(b.view(), f_oo, f_vv, eps, None))
             .map(Self::wrap)
             .map_err(pair_err)
@@ -476,8 +481,10 @@ impl PyLocalPairs {
     /// rtol |rhs|`; the right-hand side may have any symmetry or none. Returns
     /// `(t, info)`, `info` with `converged`, `iterations`, `relres`, `kappa`
     /// (a lower bound on the preconditioned condition number) and `matvec`
-    /// (`"planned"` or `"indexed"`, the same bits). Running out of `max_iter`
-    /// does not raise: check `info["converged"]`.
+    /// (`"halved"`: one block per pair). A `rhs` without `x_ji = x_ij^T` takes
+    /// two solves, for its even and its odd part, each to its share of the
+    /// tolerance; `iterations` is that of the longer one. Running out of `max_iter` does not raise: check
+    /// `info["converged"]`.
     #[pyo3(signature = (rhs, rtol=1e-10, max_iter=200))]
     fn solve<'py>(
         &self,
@@ -587,9 +594,71 @@ impl PyPairBlocks {
     }
 }
 
-/// Register `LocalizedSpaces`, `LocalPairs` and `PairBlocks`.
+/// What the occupied off-diagonal Fock couplings add to integrals `x[i, j, a, b]`
+/// over localized orbitals: `n_ij = sum_{k != i} F_ik x_kj + sum_{k != j} F_kj
+/// x_ik`. Over the denominators it is the occupied gate of the smooth cutoff.
+#[pyfunction]
+fn occupied_couplings<'py>(
+    py: Python<'py>,
+    f_oo: PyReadonlyArray2<'py, f64>,
+    x: PyReadonlyArray4<'py, f64>,
+) -> PyResult<Bound<'py, PyArray4<f64>>> {
+    let (f_oo, x) = (matrix(&f_oo), x.as_array());
+    let (no, nj, nv, nb) = x.dim();
+    if f_oo.dim() != (no, no) || nj != no {
+        return Err(input_err(format!(
+            "f_oo is {:?} and x {:?}: want (no, no) and (no, no, na, nb)",
+            f_oo.dim(),
+            x.dim()
+        )));
+    }
+    let mut n = Array4::<f64>::zeros((no, no, nv, nb));
+    py.detach(|| {
+        for i in 0..no {
+            for j in 0..no {
+                let block = |k: usize, l: usize| x.slice_move(s![k, l, .., ..]);
+                n.slice_mut(s![i, j, .., ..])
+                    .assign(&ragged::occupied_couplings(&f_oo, (i, j), block));
+            }
+        }
+    });
+    Ok(PyArray4::from_owned_array(py, n))
+}
+
+/// The switch of the smooth locality maps, for each `x >= 0`:
+/// `s(ln(x/at)/ln(ratio))`, `s(u) = u^3 (10 - 15 u + 6 u^2)` on `[0, 1]`. 0 up to
+/// `at`, 1 from `ratio * at` on, two continuous derivatives.
+#[pyfunction]
+fn switch_weight<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArrayDyn<'py, f64>,
+    at: f64,
+    ratio: f64,
+) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+    if !(at > 0.0 && at.is_finite() && ratio > 1.0 && ratio.is_finite()) {
+        return Err(input_err(format!(
+            "want finite at > 0 and ratio > 1, got {at} and {ratio}"
+        )));
+    }
+    let w = x.as_array().mapv(|x| Switch { at, ratio }.weight(x));
+    Ok(PyArrayDyn::from_owned_array(py, w))
+}
+
+/// Register `LocalizedSpaces`, `LocalPairs`, `PairBlocks`,
+/// `occupied_couplings` and `switch_weight`.
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    register_classes(m)?;
+    register_cutoff_functions(m)
+}
+
+fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLocalizedSpaces>()?;
     m.add_class::<PyLocalPairs>()?;
     m.add_class::<PyPairBlocks>()
+}
+
+/// What a caller needs to form the gates and weights of the smooth cutoff.
+fn register_cutoff_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(occupied_couplings, m)?)?;
+    m.add_function(wrap_pyfunction!(switch_weight, m)?)
 }

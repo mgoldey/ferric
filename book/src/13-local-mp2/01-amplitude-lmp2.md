@@ -37,7 +37,7 @@ Notation:
 |---|---|---|
 | $i, j, k$ | active occupied orbitals, λ-Boys-localized (plain Boys at λ = 0) | `no` of them; field `c_locc` of `ferric-mp2/src/lmp2_amplitude.rs::LocalizedSpaces` |
 | $a, b$ | virtual orbitals of the VV-HV localized space | `nv` of them; field `c_vloc` of `ferric-mp2/src/lmp2_amplitude.rs::VvHv` |
-| $t_{ij}^{ab}$ | first-order amplitudes | one `Array2` block per ordered pair, `ferric-mp2/src/ragged.rs::PairBlock` |
+| $t_{ij}^{ab}$ | first-order amplitudes | one `Array2` block per pair $i \le j$, `ferric-mp2/src/ragged.rs::PairBlock` |
 | $J_{ia,jb}$ | $(ia\vert jb)$ in the localized basis | field `j_blk` of `PairBlock` |
 | $f_{ik}$, $F_{ab}$ | occupied and virtual blocks of the Fock matrix in the localized bases; **not diagonal** | `f_oo`, `f_vv` |
 | $\Delta_{ij}^{ab}$ | $F_{aa}+F_{bb}-f_{ii}-f_{jj}$, positive | `PairBlock::denom` |
@@ -82,55 +82,89 @@ multiplies each amplitude by
 $F_{aa} + F_{bb} - f_{ii} - f_{jj} = \Delta_{ij}^{ab}$, and $R = 0$ gives back
 $t = -J/\Delta$ and the energy of equation (@eq:closed-shell-ri-mp2-3).
 
-The code applies $\mathcal A$ without ever forming it.
-`ferric-mp2/src/ragged.rs::matvec_indexed_from` runs a closure in parallel
-over output pairs $p = (i,j)$. The closure body, copied unchanged,
-with the flop-count setup before it and the write into the output slot
-after it removed:
-
-<!-- excerpt: ferric-mp2/src/ragged.rs::matvec_indexed_from -->
-```rust
-let mut r = pb.fvv_aa.dot(&t[p_idx]);
-r += &t[p_idx].dot(&*pb.fvv_bb);
-for &q in &rg.by_j[&pb.j] {
-    let qb = &rg.pairs[q];
-    let f = f_oo[(pb.i, qb.i)];
-    if f == 0.0 {
-        continue;
-    }
-    gather_into(&mut r, qb, pb, -f, &t[q], &mut fl);
-}
-for &q in &rg.by_i[&pb.i] {
-    let qb = &rg.pairs[q];
-    let f = f_oo[(qb.j, pb.j)];
-    if f == 0.0 {
-        continue;
-    }
-    gather_into(&mut r, qb, pb, -f, &t[q], &mut fl);
-}
-apply_pattern(&mut r, &pb.pat, nb);
-```
-
-| Code | Equation |
-|---|---|
-| `pb.fvv_aa.dot(&t[p_idx])` | $F\,t_{ij}$, the particle $a$ |
-| `t[p_idx].dot(&*pb.fvv_bb)` | $t_{ij}\,F$, the particle $b$ |
-| the loop over `rg.by_j[&pb.j]`, `f_oo[(pb.i, qb.i)]` | $-\sum_k f_{ik}\,t_{kj}$: pairs $(k,j)$ with the same $j$ |
-| the loop over `rg.by_i[&pb.i]`, `f_oo[(qb.j, pb.j)]` | $-\sum_k f_{kj}\,t_{ik}$: pairs $(i,k)$ with the same $i$ |
-| `apply_pattern` | zero the dropped amplitudes |
-| `fl` | the flop counter |
-
-The four lines of (@eq:amplitude-lmp2-1) map onto these lines one for one.
-`ferric-mp2/src/ragged.rs::matvec_indexed` is a wrapper that returns the
-blocks as a new vector. Two details are not in the equation:
+The code applies $\mathcal A$ without ever forming it. Two details are not in
+the equation:
 
 - **Pair blocks have different shapes.** Pair $(i,j)$ only stores the
-  virtuals in its own domain, `da` × `db`. `gather_into` moves amplitudes
-  between two blocks whose virtual lists overlap only in part, matching
-  them by index. "Ragged" in the file name refers to these unequal blocks.
-- **`apply_pattern` makes the truncation exact.** The operator is projected
-  onto the kept amplitudes. Dropped amplitudes are not approximated; they
-  are zero, and the equations hold exactly on what remains.
+  virtuals in its own domain, `da` × `db`, and the products match the
+  virtuals of two blocks by index. "Ragged" in the file name
+  `ferric-mp2/src/ragged.rs` refers to these unequal blocks.
+- **The mask makes the truncation exact.** The operator is projected
+  onto the kept amplitudes (`apply_pattern`). Dropped amplitudes are not
+  approximated; they are zero, and the equations hold exactly on what remains.
+
+### One block for both orders of a pair {#amplitude-lmp2-half-product}
+
+MP2 integrals obey $J_{ji} = J_{ij}^{\mathsf T}$, and so do the amplitudes. The
+code therefore stores one block per pair, that of $i \le j$, and reads the other
+order as its transpose (`ferric-mp2/src/ragged.rs::PairRef`). To allow vectors
+of the opposite symmetry too, let $t_{ji} = s\,t_{ij}^{\mathsf T}$ with $s = 1$
+or $s = -1$. With
+
+$$ Z_{ij} = t_{ij}\,F - \sum_k t_{ik}\,f_{kj} $$
+
+and symmetric $F$ and $f$, the transpose of $Z_{ji}$ is
+$s\,(F\,t_{ij} - \sum_k f_{ik}\,t_{kj})$, which holds the other two terms. So
+
+$$ (\mathcal A\,t)_{ij} = Z_{ij} + s\,(Z_{ji})^{\mathsf T} . \label{eq:lmp2-half-product} $$
+
+The result has the symmetry $s$ of $t$, so the stored blocks are all of it. For
+$i < j$ the two parts of the virtual term come from the one stored block:
+
+<!-- excerpt: ferric-mp2/src/pair_product.rs::PairProduct::virtuals -->
+```rust
+general_mat_mul(1.0, x, &*f, 0.0, z); // t_ij F
+if !both {
+    return (na * nb * nb) as u64;
+}
+general_mat_mul(1.0, &*self.fock_of_rows(pb, f), x, 1.0, z); // F t_ij
+```
+
+A pair $(i,i)$ is its own mirror: the code forms $Z_{ii}$ (`both` is false) and
+adds $s Z_{ii}^{\mathsf T}$ at the end. The level shift of a smooth cutoff
+(section @sec:lmp2-smooth-cutoff) is diagonal and is added once, after both parts.
+It has the same value for $(a,b)$ and $(b,a)$, so the block lists it for $a \le b$.
+
+The sum over $k$ goes one row $a$ at a time
+(`ferric-mp2/src/pair_product.rs::PairProduct`). The rows $a$ of the $t_{ik}$ are
+copied into one matrix over $k$ and $b$, and each $j$ is then a matrix–vector
+product with column $j$ of $f$. The sum over $f_{ik}\,t_{kj}$ is the same sum for
+the pair $(j,i)$, transposed.
+
+A vector without either symmetry is the sum of an even and an odd part,
+
+$$ x^{\pm}_{ij} = \tfrac12\big(x_{ij} \pm x_{ji}^{\mathsf T}\big), \qquad
+\mathcal A\,x = \mathcal A\,x^{+} + \mathcal A\,x^{-}, \label{eq:lmp2-pair-parts} $$
+
+and each has its own product (`ferric-mp2/src/pair_product.rs::split`). The local
+dRPA needs this at $\varepsilon > 0$, where the masked ring terms are not
+symmetric. An odd part that is zero to the last bit costs nothing.
+
+The Fock blocks are products of rounded matrices. What can an asymmetry
+$D = F - F^{\mathsf T}$ do? The code reads $F$ where the operator has
+$F^{\mathsf T}$, so the result moves by $D\,t$, at most
+$\lVert D\rVert\,\lVert t\rVert$, and the same holds for $f$. The energy does not
+move to first order, because $\operatorname{tr}(t^{\mathsf T} D\,t)$ summed over
+a pair and its mirror is zero for an antisymmetric $D$.
+
+> **Verified equation @eq:lmp2-half-product** · the operator from one block per pair
+>
+> In symbols for two occupied and two virtual orbitals and both signs $s$
+> (check 1), and against a dense matrix of $\mathcal A$ with a kept set whose
+> mirror is the transposed set (check 2). Without a symmetry of $t$ the products
+> differ (check 3), and the sum over the two parts is right (check 5). With Fock
+> blocks that are not symmetric they differ by the terms in $D$, which do not reach
+> the energy to first order (check 4).
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_half_product_sympy.py`, checks `half-product`, `masked`, `needs-symmetry`, `fock-asymmetry`, `parts` |
+> | Negative control | the runner flips the occupied term of $Z$, adds the mirror untransposed, symmetrizes the unsymmetric amplitudes, makes $D$ symmetric, and gives the odd part the even product; each turns its check red |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/pair_product.rs::PairProduct` |
+> | Code test | `the_product_is_the_dense_operator` in `crates/ferric-mp2/src/pair_product.rs` |
+>
+> <!-- verified: id=lmp2.half-product; script=scripts/lmp2_half_product_sympy.py; claim=half-product; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/pair_product.rs::PairProduct; rust_test=ferric-mp2/src/pair_product.rs::the_product_is_the_dense_operator; registry=local-mp2 -->
 
 ### Two energy formulas, and why the code uses the longer one
 
@@ -375,41 +409,97 @@ closed subshells are left out of the minimal basis of that element
 28-electron ECP then has $14 - 13 = 1$ valence virtual, the σ*, where the
 all-electron minimal basis would give $28 - 13 = 15$.
 
-**Hard virtuals.** The remaining
-$n_{\mathrm{AO}} - n_{\mathrm{occ}} - n_{\mathrm{val}}$ virtuals carry
-polarization and diffuse character. Each one is grown from one atomic
-orbital, so it starts on one atom:
+### The hard virtuals {#amplitude-lmp2-hard-virtuals}
 
-1. Take every unit AO vector and project out the occupied and valence
-   parts, $X = 1 - P_{\mathrm{occ+val}}$. Drop the columns whose squared
-   norm in the $S$ metric is at most $10^{-8}$, and normalize the rest.
-2. Weight each candidate $k$ by $w_k = 1/\sigma_k^2$, where
-   $\sigma_k^2 = \langle r^2\rangle_k - \lvert\langle\mathbf r\rangle_k\rvert^2$
-   is its spatial variance (floored at $10^{-6}$), and form the weighted
-   overlap $w_rw_c\,S^X_{rc}/w_{\max}^2$.
-3. Choose $n_{\mathrm{h}}$ candidates by pivoted Cholesky on that matrix.
-   The first pivot is the largest diagonal, which is the most compact
-   candidate. Each later pivot is the candidate with the largest weighted
-   norm left after the chosen ones are projected out, so the selection
-   favours compact functions that add a new direction.
-4. Löwdin-orthonormalize the chosen candidates.
-5. Pseudo-canonicalize per atom: for each atom $A$, diagonalize the Fock
-   block $C_{h,A}^{\mathsf T}FC_{h,A}$ of the hard virtuals grown from $A$'s
-   AOs and rotate them among themselves. A rotation inside one atom's set
+The remaining
+$n_{\mathrm{AO}} - n_{\mathrm{occ}} - n_{\mathrm{val}}$ virtuals carry
+polarization and diffuse character. Each one starts on one atom:
+
+1. For each atom $A$, take the part of its own basis orthogonal to its own
+   minimal functions. With $S_{AA}$ and $S_{x,AA}$ the blocks of $S$ and $S_x$
+   on that atom, it is
+
+   $$ Z_A = S_{AA}^{-1/2}\,U_A, \qquad U_A^{\mathsf T}\,S_{AA}^{-1/2}S_{x,AA} = 0, \qquad U_A^{\mathsf T}U_A = 1 . \label{eq:amplitude-lmp2-hard} $$
+
+   It has $n_{\mathrm{AO},A} - n_{\mathrm{min},A}$ columns, so the atoms
+   together give exactly $n_{\mathrm h}$
+   (`ferric-mp2/src/lmp2_amplitude.rs::atom_complement`).
+2. Project out the occupied and valence parts: $Y = (1 - P_{\mathrm{occ+val}})Z$.
+3. Löwdin-orthonormalize: $C_h = Y(Y^{\mathsf T}SY)^{-1/2}$.
+4. Pseudo-canonicalize per atom: for each atom $A$, diagonalize the Fock
+   block $C_{h,A}^{\mathsf T}FC_{h,A}$ of the hard virtuals that started on $A$
+   and rotate them among themselves. A rotation inside one atom's set
    cannot move a function onto another atom, which a full
    semicanonicalization would do.
 
-This selection differs from the paper, which orthogonalizes the full
+Nothing is ranked, so the hard virtuals follow the atoms continuously. $U_A$ is
+fixed only up to a rotation of its columns. Steps 3 and 4 do not see it: if $Y$
+becomes $YQ$ with $Q$ orthogonal and block-diagonal by atom, $C_h$ becomes
+$C_hQ$, and the diagonalization returns the same orbitals. That holds only
+without a normalization of the columns of $Y$ between steps 2 and 3. It also
+makes the truncated energy independent of the axes.
+
+An atom whose Fock block has two equal eigenvalues, such as the nitrogen of
+ammonia at its symmetric geometry, leaves the rotation of that pair open. The
+smooth cutoff does not see it (section @sec:lmp2-smooth-cutoff-near-levels).
+
+> **Verified equation @eq:amplitude-lmp2-hard** · hard virtuals without a ranking
+>
+> On a model of three atoms: the projected complements and the occupied and
+> valence orbitals span the whole space; another basis of each complement gives
+> the same hard virtuals; and across a geometry where a pivoted choice of basis
+> functions changes, the locality of these hard virtuals does not step while that
+> of the pivoted ones does. The rotation property of the Löwdin step is checked
+> in symbols.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_hard_virtuals_sympy.py`, claims 1 to 4 |
+> | Negative control | the runner leaves out one function (claim 2), normalizes the projected columns (claim 3) and puts the pivoted choice in place of the complement (claim 4) |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/lmp2_amplitude.rs::{atom_complement,build_vvhv}` |
+> | Code test | `hard_virtuals_do_not_jump_as_a_bond_stretches` in `crates/ferric-mp2/src/hard_set_tests.rs` |
+>
+> <!-- verified: id=lmp2.hard-virtuals; script=scripts/lmp2_hard_virtuals_sympy.py; claim=4; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_amplitude.rs::{atom_complement,build_vvhv}; rust_test=ferric-mp2/src/hard_set_tests.rs::hard_virtuals_do_not_jump_as_a_bond_stretches; registry=local-mp2 -->
+
+Three cases take a pivoted choice of AOs instead, which can change along a path:
+a molecule whose SCF dropped linearly dependent functions, where the count of
+hard virtuals itself depends on the geometry; atoms whose hard functions are
+linearly dependent in the molecule in double precision; and an element whose basis does not
+represent its STO-3G functions (smallest singular value of
+$S_{AA}^{-1/2}S_{x,AA}$ under $10^{-3}$). The candidates are the AOs with the
+occupied and valence parts projected out, normalized, without those whose squared
+norm is at most $10^{-8}$. Each is weighted by the inverse of its spatial
+variance, and a pivoted Cholesky decomposition of the weighted overlap picks
+$n_{\mathrm h}$ of them. Such a run prints a warning that its energy at
+$\varepsilon > 0$ can step, and records it in the certificate. The periodic Gamma-point code
+(`ferric-pbc/src/lmp2.rs`) always works this way.
+
+Measured with both sets (2026-12-25, sharp mask, all electrons, mean spread
+$\langle r^2\rangle - \lvert\langle\mathbf r\rangle\rvert^2$ of the hard
+virtuals, error against $\varepsilon = 0$):
+
+| System | Mean spread (Bohr²), pivoted / complement | Error at $10^{-4}$ (Ha) | Kept at $10^{-4}$ |
+|---|---|---|---|
+| n-butane, 6-31G | 7.17 / 7.07 | $1.79$ / $1.84\times10^{-4}$ | 38.5% / 37.9% |
+| n-butane, cc-pVDZ | 5.09 / 4.94 | $6.42$ / $6.48\times10^{-4}$ | 25.1% / 24.5% |
+| n-octane, cc-pVDZ | 5.26 / 5.09 | $2.71$ / $2.69\times10^{-3}$ | 5.08% / 4.97% |
+| water, aug-cc-pVDZ | 10.55 / 10.53 | $2.5$ / $7.4\times10^{-7}$ | 72.3% / 72.5% |
+| n-butane, aug-cc-pVDZ | 17.43 / 15.68 | $2.02$ / $2.09\times10^{-3}$ | 17.2% / 16.9% |
+
+The construction differs from the paper, which orthogonalizes the full
 redundant candidate set with a weighted symmetric orthogonalization. The
 $n_{\mathrm{val}} + n_{\mathrm{h}}$ functions are orthonormal, orthogonal to
 the occupied space and $n_{\mathrm{AO}} - n_{\mathrm{occ}}$ in number, so
-they span the whole virtual space whichever candidates are chosen. The
-$\varepsilon = 0$ energy is therefore invariant to the selection, and only
+they span the whole virtual space whichever hard set is used. The
+$\varepsilon = 0$ energy is therefore invariant to the choice, and only
 the compactness of the pair domains depends on it. The anchor test of
 @sec:amplitude-lmp2-numerical-anchors checks the spanning: dropping one hard virtual breaks the
 $\varepsilon = 0$ agreement (`mutated_virtual_space_fails_the_anchor`).
 
-**The opt-in local build.** `ferric-mp2/src/lmp2_amplitude.rs::build_vvhv`
+### The opt-in local build
+
+`ferric-mp2/src/lmp2_amplitude.rs::build_vvhv`
 is $O(N^3)$: a global solve for $T$, a dense occupied projector, global
 eigensolves and an all-pairs Boys sweep. `[local] virtual_space = "local"`
 (Python `virtual_space="local"`; kinds `rimp2`, `att-rimp2` and `opmp3`)
@@ -420,13 +510,13 @@ atom-group block-sparse one. Four thresholds control it:
 | Key | Default | Trivial limit | Steps it truncates |
 |---|---|---|---|
 | `virtual_tau` | $10^{-9}$ | 0 | span-critical blocks: the occupied projector, the Newton–Schulz Löwdin steps, the final guard |
-| `virtual_tau_loose` | $10^{-6}$ | 0 | basis-choice blocks: the projected minimal functions, the valence projector, the pivot Gram and Cholesky rows |
+| `virtual_tau_loose` | $10^{-6}$ | 0 | basis-choice blocks: the projected minimal functions, the valence projector, and the pivot Gram and Cholesky rows where the hard set is pivoted |
 | `virtual_solve_radius` | 30 Bohr | larger than the molecule (one global solve) | the domain-local solves for $T$ |
 | `virtual_boys_tau` | $10^{-8}$ | 0 | Boys rotations of pairs whose dipole coupling is below the threshold times their distance |
 
 With every threshold at its trivial limit and the dense build's valence
 starting basis (`ferric-mp2/src/vvhv_local.rs::LocalVvhvConfig`, `trivial`),
-the local build reproduces the dense one: the same hard-virtual pivots,
+the local build reproduces the dense one: the same
 hard columns and valence span to $10^{-10}$, and the energy to $10^{-10}$
 Ha at $\varepsilon = 0$ and $10^{-4}$ on water, n-butane and n-octane
 (`ferric-mp2/src/vvhv_local_anchor.rs::local_vvhv_trivial_limit_reproduces_build_vvhv_columns_and_energies`,
@@ -613,7 +703,10 @@ the domain-local fit (`fit_radius_bohr`, section @sec:integral-direct) forms eve
 **The Eq-8 mask.** The rest of the chapter calls the retention rule of
 Eq. 8 of WSHG23 the "Eq-8 mask". Element $(a,b)$ of pair $(i,j)$ is kept when
 $\lvert J_{ia,jb}\rvert > \varepsilon$ or $\lvert J_{ib,ja}\rvert > \varepsilon$,
-or when $\varepsilon = 0$. The second integral is the exchange partner of
+or when $\varepsilon = 0$. This is the sharp form of the rule, which
+`switch_ratio = 1` selects. By default the kept set reaches down to $\varepsilon/2$, and
+the elements below $\varepsilon$ get a weight between 0 and 1 (section
+@sec:lmp2-smooth-cutoff). The second integral is the exchange partner of
 the first, the one the same-spin energy pairs it with. Testing both makes
 the rule symmetric in $(a,b)$, so the kept set is closed under the swap
 $\mathcal S$ by construction, which is what the stationarity of @sec:amplitude-lmp2-amplitude-equations-energy
@@ -623,35 +716,33 @@ swap-closed pattern, and `check_swap_closed` requires it. The kept values
 are the exact $J$ values, so there is no second approximation inside the
 block.
 
-The mask is the first loop of the block construction. The excerpt is
+The mask is the test of one element of the pair's square. The excerpt is
 copied unchanged:
 
-<!-- excerpt: ferric-mp2/src/ragged.rs::masked_pair_block -->
+<!-- excerpt: ferric-mp2/src/ragged.rs::keeps -->
 ```rust
-if eps == 0.0 || jd > eps || kd > eps {
-    any_a[a] = true;
-    any_b[b] = true;
-    any = true;
-}
+self.eps == 0.0 || self.gate[(a, b)].abs() > self.eps || self.gate[(b, a)].abs() > self.eps
 ```
 
 | Code | Equation |
 |---|---|
-| `jd` | $\lvert J_{ia,jb}\rvert$, from the gate quantity `gate[(a, b)]` |
-| `kd` | $\lvert J_{ib,ja}\rvert$, the same block transposed, `gate[(b, a)]` |
+| `gate[(a, b)].abs()` | $\lvert J_{ia,jb}\rvert$ |
+| `gate[(b, a)].abs()` | $\lvert J_{ib,ja}\rvert$, the same block transposed |
 | `eps` | $\varepsilon$ |
-| `any_a`, `any_b` | rows and columns that enter the pair domain |
+
+A row or column of the square with a kept element enters the pair domain
+(`ferric-mp2/src/ragged.rs::kept_axes`).
 
 Points about the construction:
 
 - **One integral block serves two pairs.** $J_{ji} = J_{ij}^{\mathsf T}$,
-  so the code computes each unique pair $i \le j$ once and builds the
-  $(j,i)$ block from the transpose.
-- **The Fock blocks follow the domain.** The block also stores the
-  restrictions of $F$ to its row and column domains (`fvv_aa`, `fvv_bb`;
-  one matrix when the domains are equal, shared with the $(j,i)$ block)
-  and the orbital energies of the diagonal denominators $F_{aa}+F_{bb}-f_{ii}-f_{jj}$ that
-  precondition the solve of @sec:amplitude-lmp2-accurate-solve.
+  so the code computes and stores the block of each pair $i \le j$ once
+  (section @sec:amplitude-lmp2-half-product).
+- **The Fock blocks follow the domain.** $F$ is held once for all pairs, and
+  its restriction to a pair's domain is copied where a product needs it. The
+  block stores the orbital energies of the diagonal denominators
+  $F_{aa}+F_{bb}-f_{ii}-f_{jj}$ that precondition the solve of
+  @sec:amplitude-lmp2-accurate-solve.
 - **An empty pattern returns no block.** A pair with no kept element
   disappears from the ragged list, and the occupied coupling of @sec:amplitude-lmp2-amplitude-equations-energy
   never visits it.
@@ -666,7 +757,14 @@ element then moves by at most
 $$ \Big\lvert\sum_{P\ \mathrm{dropped}}\tilde B_{P,ia}\tilde B_{P,jb}\Big\rvert
 \le \sum_{P\ \mathrm{dropped}} n_{Pi}\,n_{Pj} \le f\varepsilon , $$
 
-a rigorous elementwise bound. It is inactive at $\varepsilon = 0$ and on
+a rigorous elementwise bound. The occupied gate of the smooth cutoff (section
+@sec:lmp2-smooth-cutoff-occupied) reads
+$(U_i^T\tilde B_j + \tilde B_i^T U_j)_{ab}/(\kappa\Delta_{ab})$ over the same functions, with
+$U_i = \sum_{k\ne i} f_{ik}\tilde B_k$ and $\Delta_{ab} = F_{aa}+F_{bb}-f_{ii}-f_{jj}$.
+With it the score is the larger of $n_{Pi}n_{Pj}$ and
+$(u_{Pi}n_{Pj} + n_{Pi}u_{Pj})/(\kappa\min_{ab}\Delta_{ab})$, where
+$u_{Pi} = \max_a\lvert U_{P,ia}\rvert$, so by the same sum no element of that gate moves
+by more than $f\varepsilon$ either. The truncation is inactive at $\varepsilon = 0$ and on
 the domain-fit path, which has its own auxiliary domains.
 
 ## What the fixed pattern misses: the Fock-propagated screen {#amplitude-lmp2-fock-screen}
@@ -724,10 +822,10 @@ coupling. Element $(a,b)$ is kept when the Eq-8 mask keeps it, or when
 $\lvert\tilde g_{ab}\rvert > \kappa\varepsilon$ or $\lvert\tilde g_{ba}\rvert > \kappa\varepsilon$.
 The kept values are still $g$.
 
-The core of `fock_dressed_gate`, after the diagonal of $F'$ has been
-removed, copied unchanged:
+The core of `fock_dressed`, which `fock_dressed_gate` calls, after the
+diagonal of $F'$ has been removed, copied unchanged:
 
-<!-- excerpt: ferric-mp2/src/ragged.rs::fock_dressed_gate -->
+<!-- excerpt: ferric-mp2/src/ragged.rs::fock_dressed -->
 ```rust
 let t0 = Array2::from_shape_fn((nc, nc), |(r, c)| {
     -g[(r, c)] / (fv[cand[r]] + fv[cand[c]] - fo_i - fo_j)
@@ -736,9 +834,8 @@ let mut gt = fsub.dot(&t0);
 gt += &t0.dot(&fsub);
 gt += g;
 let inv = 1.0 / kappa;
-Array2::from_shape_fn((nc, nc), |(r, c)| {
-    g[(r, c)].abs().max(gt[(r, c)].abs() * inv)
-})
+gt.mapv_inplace(|x| x * inv);
+gt
 ```
 
 | Code | Equation |
@@ -746,7 +843,7 @@ Array2::from_shape_fn((nc, nc), |(r, c)| {
 | `fsub` | $F'$, the virtual Fock block on $C_{ij}$ with its diagonal removed |
 | `t0` | $t^0 = -g/\Delta$ |
 | `gt` | $\tilde g = g + F't^0 + t^0F'$ |
-| the returned array | $\max(\lvert g\rvert, \lvert\tilde g\rvert/\kappa)$, thresholded at $\varepsilon$ by `ferric-mp2/src/ragged.rs::pair_block_from_g_cand_gated` |
+| the returned array | $\tilde g/\kappa$; the sharp mask reads $\max(\lvert g\rvert, \lvert\tilde g\rvert/\kappa)$, thresholded at $\varepsilon$ by `ferric-mp2/src/ragged.rs::pair_block_from_g_cand_gated` |
 
 Points about the screen:
 
@@ -763,8 +860,8 @@ Points about the screen:
   @sec:amplitude-lmp2-fock-screen-candidates. An element outside $C_{ij}$
   is not considered, the same scope as the per-pair embedding of
   WLLH25 (section @sec:amplitude-lmp2-fock-screen-prior-work).
-- **The occupied off-diagonal coupling is left out.** It would need other
-  pairs' integrals. On the systems measured it ranks the dropped amplitudes
+- **The occupied off-diagonal coupling is left out.** It has a gate of its own
+  under the smooth cutoff (section @sec:lmp2-smooth-cutoff-occupied). On the systems measured it ranks the dropped amplitudes
   worse than the virtual part. Section @sec:amplitude-lmp2-combined-truncation
   states what that omission costs.
 - **The limits.** `None`, the library default of `AmplitudeLmp2Config`, is
@@ -1246,10 +1343,12 @@ sections @sec:amplitude-lmp2-combined-p2 and
 @sec:amplitude-lmp2-combined-p4). λ-Boys adds a penalty on that coupling to the Boys
 objective and keeps the rest of the method unchanged.
 
-The local MP2 drivers localize the active occupieds with λ-Boys at
-$\lambda = 10$ $\text{Bohr}^2/\text{Ha}^2$. `lambda_boys = 0` gives plain
-Boys. The dRPA, LinLCCD and rCCD drivers that share the localized spaces
-keep plain Boys, because the measurements below were made on MP2 only.
+Local MP2, OP-MP3, dRPA, LinLCCD and the local runs of rs-mp2-rpa localize the
+active occupieds with λ-Boys at $\lambda = 10$ $\text{Bohr}^2/\text{Ha}^2$.
+`lambda_boys = 0` gives plain Boys. In the methods other than MP2 it also removes
+fast changes of the energy along a path (section
+@sec:lmp2-smooth-cutoff-measured). The rCCD family runs at $\varepsilon = 0$ only,
+where the choice has no effect, and keeps plain Boys.
 
 **The objective and its stationarity condition.** $G$ is the function of
 section @sec:amplitude-lmp2-combined-p4. The code rotates orbitals $p<q$ as
@@ -1320,10 +1419,14 @@ max_grad = lambda_boys_max_grad(&x, &f, lambda);
   $\text{Bohr}^2$ (`LAMBDA_BOYS_GRAD_TOL`), evaluated after a whole sweep,
   or after 100 sweeps (`LAMBDA_BOYS_SOLVER`). A Newton stage follows
   (section @sec:amplitude-lmp2-lambda-boys-newton) and adds a second
-  target on the Newton step. A run that does not reach both targets is a
-  `Convergence` error, the same rule as for Boys: the orbitals would still
-  span the occupied space, but the pair gate, the domains and the mask are
-  built from them.
+  target on the Newton step. In local MP2 a run that does not reach both
+  targets is a `Convergence` error, the same rule as for Boys: the orbitals
+  would still span the occupied space, but the pair gate, the domains and the
+  mask are built from them. Local dRPA, LinLCCD and rs-mp2-rpa go on with the
+  orbitals reached (`LambdaBoysSolver::use_unconverged`), after a check that
+  $U$ is orthogonal. They print a warning with the gradient left and record it
+  in the certificate: at $\varepsilon > 0$ the energy can depend on where the
+  optimiser stopped. The Boys start must converge in every method.
 - At $\lambda = 0$ the optimiser is not called and the Boys orbitals are
   returned bit for bit.
 
@@ -1364,15 +1467,18 @@ difference of a few percent in $t_{\mathrm{corr}}$ is noise:
 | n-C20H42, integral-direct | 7 | 17.9 ms | 8.53 / 8.87 s | 0.20% | $6.434 / 6.466\times10^{-3}$ |
 
 In-core recoveries of the canonical RI-MP2 correlation energy,
-cc-pVDZ, all electrons (2026-11-18):
+cc-pVDZ, all electrons (2026-11-18; the two rows with the smooth cutoff of
+section @sec:lmp2-smooth-cutoff 2026-12-26):
 
 | System | Mask | λ | $\varepsilon = 10^{-5}$ | $10^{-4}$ | $10^{-3}$ |
 |---|---|---|---|---|---|
 | n-butane | plain | 0 | 99.980% | 99.671% | 94.99% |
 | n-butane | plain | 10 | 99.992% | 99.735% | 95.20% |
 | n-butane | Fock screen κ = 1 | 10 | 99.999% | 99.893% | 96.58% |
+| n-butane | Fock screen κ = 1, smooth cutoff (the default) | 10 | 99.9995% | 99.930% | 97.40% |
 | n-octane | plain | 0 | | | 93.81% |
 | n-octane | plain | 10 | | | 94.00% |
+| n-octane | Fock screen κ = 1, smooth cutoff (the default) | 10 | 99.996% | 99.834% | 96.45% |
 
 With frozen core the n-butane errors move by 2 to 3% in either direction
 between λ = 0 and 10, and the frozen-core alkane errors grow by 0.05 to
@@ -1488,8 +1594,8 @@ if g_max < solver.grad_tol && step < solver.step_tol {
 - Negative curvature along a PCG direction (a saddle region far from the
   maximum) ends the solve with a step to the cap, 0.3 rad, along it. The
   move is accepted only if $G$ rises, or stays level within rounding while
-  the gradient falls; after 30 halvings without that, the run is a
-  `Convergence` error.
+  the gradient falls; after 30 halvings without that, the run has not
+  converged (section @sec:amplitude-lmp2-lambda-boys).
 - The gradient's rounding noise, measured as the difference of $\gamma$
   formed in two association orders, sets the floor of every PCG residual.
 
@@ -1565,8 +1671,7 @@ four reproduce canonical RI-MP2 to $4\times10^{-12}$ Ha.
   its smallest tier: the localized spaces, the global three-index tensor,
   its metric and (during the pair assembly) its whitened copy, the full
   pair space at $\varepsilon = 0$, and the method's own planes (local MP2
-  at $\varepsilon = 0$: the PCG vectors; the plan-free matvec is the
-  smallest tier). Planes whose size depends on the pattern at
+  at $\varepsilon = 0$: the PCG vectors). Planes whose size depends on the pattern at
   $\varepsilon > 0$ are charged by the solvers when the pattern exists, so
   a tight budget runs the cheaper tier and is not refused for them. The
   PCG holds four amplitude-shaped vectors beside the pair blocks ($T$, the
@@ -1660,7 +1765,7 @@ mutation, dropping one hard virtual, breaks the agreement
 | Check | Reference | Agreement | Test |
 |---|---|---|---|
 | $\varepsilon = 0$, every locality map at its no-op limit, in-core (global and per-pair domain fit) and integral-direct: H2O, n-butane / cc-pVDZ, 6-31G (cc-pvdz-ri), frozen core 0 and one per heavy atom | PySCF `DFMP2` with the same auxiliary basis, checked against a dense numpy sum to $10^{-12}$ | $E_{\mathrm{corr}}$ at most $1.38\times10^{-11}$ Ha over 24 comparisons, at the default PCG stop; bar $10^{-10}$ Ha | `crates/ferric-mp2/tests/validation_lmp2_amplitude.rs`, `eps_zero_matches_canonical_ri_mp2` in `crates/ferric-mp2/tests/lmp2_amplitude.rs` |
-| finite $\varepsilon$ on n-butane / cc-pVDZ, all electrons | PySCF `DFMP2` (canonical) | recovers 99.999%, 99.89%, 96.6% of the DF-MP2 correlation energy in core (λ-Boys, λ = 10, Fock screen κ = 1) at $\varepsilon = 10^{-5}$, $10^{-4}$, $10^{-3}$; the in-core error is one-sided and has no tolerance | same |
+| finite $\varepsilon$ on n-butane / cc-pVDZ, all electrons | PySCF `DFMP2` (canonical) | recovers 99.9995%, 99.93%, 97.4% of the DF-MP2 correlation energy in core (λ-Boys, λ = 10, Fock screen κ = 1, smooth cutoff) at $\varepsilon = 10^{-5}$, $10^{-4}$, $10^{-3}$; 99.999%, 99.89%, 96.6% with the sharp mask; the in-core error is one-sided and has no tolerance | same |
 
 <!-- figures: site/src/reference/validation.md "Local RI-MP2 (`rimp2` with `[local] scheme = \"amplitude-threshold\"`)" -->
 
@@ -1669,7 +1774,7 @@ a ballpark only. It truncates by pair-natural-orbital occupation, not by an
 amplitude threshold, so the two recoveries are not compared.
 
 **How the error grows with $\varepsilon$.** On n-butane with the default
-screen the recovery falls from 99.999% to 99.89% to 96.6% as $\varepsilon$
+screen and the sharp mask the recovery falls from 99.999% to 99.89% to 96.6% as $\varepsilon$
 grows from $10^{-5}$ to $10^{-3}$: the missing energy grows about as
 $\varepsilon^{2}$ and then $\varepsilon^{1.5}$ (from $5.8\times10^{-6}$ to
 $6.4\times10^{-4}$ to $2.05\times10^{-2}$ Ha). That is a measurement on one
@@ -1678,11 +1783,11 @@ $10^{-7}$, the floor of section @sec:amplitude-lmp2-fock-screen. There is
 no tolerance on the error. To reach a target accuracy, run a series of
 $\varepsilon$ values and choose from it.
 
-n-Butane in cc-pVDZ, all electrons, re-run 2026-11-18 at the current defaults (λ-Boys λ = 10, Fock screen κ = 1). Each line
+n-Butane in cc-pVDZ, all electrons, run 2026-12-25 with the sharp mask, otherwise at the defaults (λ-Boys λ = 10, Fock screen κ = 1). Each line
 of the output is cut after `keep_fraction`; the full `local` dict also
 carries the solver statistics, the timings and the trust text. The
 $\varepsilon = 0$ run reproduces the exact RI-MP2 energy to
-$2.726\times10^{-13}$ Ha, and the recovery falls as stated above:
+$1.5\times10^{-9}$ Ha (the default solver tolerance), and the recovery falls as stated above:
 
 ```python
 import ferric
@@ -1694,17 +1799,18 @@ aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 exact = ferric.run_rimp2(mol, bs, aux, frozen_core=0).mp2_corr
 print(f"exact RI-MP2 E_corr = {exact:.10f} Ha")
 for eps in (0.0, 1e-5, 1e-4, 1e-3):
-    r = ferric.run_rimp2(mol, bs, aux, frozen_core=0, local="amplitude-threshold", eps=eps)
+    r = ferric.run_rimp2(mol, bs, aux, frozen_core=0, local="amplitude-threshold", eps=eps,
+                         switch_ratio=1.0)
     print(f"eps={eps:7.0e}  E_corr={r.mp2_corr:.10f}  recovery={100 * r.mp2_corr / exact:8.4f}%  "
           f"E-E*={r.mp2_corr - exact:+.3e} Ha  local={r.local}")
 ```
 
 ```text
 exact RI-MP2 E_corr = -0.5996452281 Ha
-eps=  0e+00  E_corr=-0.5996452264  recovery=100.0000%  E-E*=+1.711e-09 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.0, 'keep_fraction': 1.0, ...}
-eps=  1e-05  E_corr=-0.5996394014  recovery= 99.9990%  E-E*=+5.827e-06 Ha  local={'scheme': 'amplitude-threshold', 'eps': 1e-05, 'keep_fraction': 0.6214949617088122, ...}
-eps=  1e-04  E_corr=-0.5990032844  recovery= 99.8929%  E-E*=+6.419e-04 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.0001, 'keep_fraction': 0.25059967175861636, ...}
-eps=  1e-03  E_corr=-0.5791405467  recovery= 96.5805%  E-E*=+2.050e-02 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.001, 'keep_fraction': 0.03658314436374073, ...}
+eps=  0e+00  E_corr=-0.5996452266  recovery=100.0000%  E-E*=+1.509e-09 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.0, 'switch_ratio': 1.0, 'keep_fraction': 1.0, ...}
+eps=  1e-05  E_corr=-0.5996390085  recovery= 99.9990%  E-E*=+6.220e-06 Ha  local={'scheme': 'amplitude-threshold', 'eps': 1e-05, 'switch_ratio': 1.0, 'keep_fraction': 0.6135270047777163, ...}
+eps=  1e-04  E_corr=-0.5989970118  recovery= 99.8919%  E-E*=+6.482e-04 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.0001, 'switch_ratio': 1.0, 'keep_fraction': 0.24473204031681364, ...}
+eps=  1e-03  E_corr=-0.5793399753  recovery= 96.6138%  E-E*=+2.031e-02 Ha  local={'scheme': 'amplitude-threshold', 'eps': 0.001, 'switch_ratio': 1.0, 'keep_fraction': 0.03627910390189628, ...}
 ```
 
 ## Sources

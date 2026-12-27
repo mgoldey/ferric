@@ -218,6 +218,7 @@ def test_memory_and_disk_tiers_agree_bitwise(sys):
         pairs = _truncated(sys).with_storage(tier)
         c, lr = sys.blocks(pairs)
         t, info = pairs.solve(c + lr, rtol=1e-11)
+        assert info["matvec"] == "halved"
         ax = pairs.matvec(t)
         assert {x.tier for x in (c, lr, t, ax, t.swap())} == {tier}
         return (
@@ -273,3 +274,26 @@ def test_bad_input_is_refused(sys):
         sys.sp.factor(sys.aux, "terf", r0=1.0)
     with pytest.raises(ValueError, match="out of range"):
         c.block(16)
+
+
+def test_occupied_couplings_against_einsum():
+    rng = np.random.default_rng(3)
+    f = rng.standard_normal((3, 3))
+    f += f.T
+    x = rng.standard_normal((3, 3, 4, 4))
+    off = f - np.diag(np.diag(f))
+    want = np.einsum("ik,kjab->ijab", off, x) + np.einsum("kj,ikab->ijab", off, x)
+    assert np.allclose(ferric.occupied_couplings(f, x), want, rtol=0, atol=1e-13)
+    with pytest.raises(ferric.InputError):
+        ferric.occupied_couplings(f[:2, :2], x)
+
+
+def test_switch_weight():
+    x = np.array([[0.0, 1e-4, 1.5e-4], [2e-4, 3e-4, 1.0]])
+    u = np.clip(np.log(np.maximum(x, 1e-300) / 1e-4) / np.log(3.0), 0, 1)
+    want = u**3 * (10 - 15 * u + 6 * u**2)
+    w = ferric.switch_weight(x, 1e-4, 3.0)
+    assert np.allclose(w, want, rtol=0, atol=1e-14)
+    assert w[0, 1] == 0.0 and w[1, 1] == 1.0 and 0 < w[0, 2] < w[1, 0] < 1
+    with pytest.raises(ferric.InputError):
+        ferric.switch_weight(x, 0.0, 3.0)

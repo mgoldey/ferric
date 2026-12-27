@@ -182,26 +182,31 @@ before the SCF.
 **The local approximation** (`[local] scheme = "amplitude-threshold"` with
 `eps`, `examples/water-drpa-local.toml`; Python
 `run_drpa(..., local="amplitude-threshold", eps=1e-4)`) drops pair amplitudes
-whose localized `|2(ia|jb)|` is at or below `eps`. `eps` has no default and
+whose localized `|2(ia|jb)|` is small. Those from `eps` on count in full, and
+below it the cutoff is smooth down to `eps / switch_ratio` (default 2), in the
+amplitudes and in the ring products, so the energy is continuous as the atoms move; `switch_ratio = 1` is the sharp mask.
+An element whose integral is small stays if its Fock-dressed integral exceeds `eps`
+(`fock_screen`, default `true`), and the occupied orbitals are λ-Boys orbitals
+(`lambda_boys`, default 10), both as in [local MP2](./mp2.md). `eps` has no default and
 is printed and logged with the kept fraction; `eps = 0` is the exact method.
 The error is second order in what is dropped, but dRPA is not variational and
 its sign is not proven. It is positive (less correlation) at every point measured, which is a
 measurement, not a guarantee, and grows faster than linearly in `eps`: on
-n-octane / 6-31G it is 6.7e-7, 3.9e-5, 5.5e-4 and 1.0e-2 Ha at `eps` = 1e-6,
-1e-5, 1e-4 and 1e-3, keeping 82%, 50%, 18% and 3% of the amplitudes
+n-octane / 6-31G it is 2.0e-8, 2.1e-6, 1.3e-4 and 4.6e-3 Ha at `eps` = 1e-6,
+1e-5, 1e-4 and 1e-3, keeping 91%, 66%, 29% and 7% of the amplitudes; with a
+sharp mask on the integrals alone and plain Boys orbitals it is 7.2e-7, 2.2e-5, 5.2e-4 and 9.8e-3 Ha
 (measured with the solver stopped at relative residual 1e-12). By default the
-CLI and Python stop the local solve at relative residual max(1e-12, 0.1·`eps`)
+CLI and Python stop the local solve at relative residual max(1e-12, 0.003·`eps`/`switch_ratio`)
 (Python `eps_rtol_factor=`, 0 to disable the link; the CLI has no key for it); on water / 6-31G
-that solver error (±3e-8 Ha at `eps` = 1e-4) is larger than the truncation
-error, which is exactly zero there, so compare with the exact limit at
-`eps_rtol_factor=0`. `[local] reference = true`
+that solver error is 1.8e-9 Ha at `eps` = 1e-4, where the truncation error is zero
+to rounding, so compare with the exact limit at `eps_rtol_factor=0`. `[local] reference = true`
 (Python `compute_reference=True`) also computes the canonical plasmon dRPA and
 prints the error against it. `[local] eps_sweep` (Python `run_drpa_scan`)
 evaluates several `eps` on one SCF and one localized assembly. Proven
 (narrow) through its exact limit.
 
 **What is measured** (n-alkanes, 6-31G / cc-pVDZ-RI, frozen carbon cores,
-Coulomb, single thread; local error against the plasmon formula, PDEP error
+Coulomb, single thread, sharp mask; local error against the plasmon formula, PDEP error
 against full-rank PDEP at 32 quadrature points). The fraction of the
 truncated object retained at 1 kcal/mol error:
 

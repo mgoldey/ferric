@@ -4,14 +4,18 @@
 //! assembly path — the block layout, Eq-8 pattern conventions, and the
 //! solver are documented there and in `book/src/13-local-mp2/01-amplitude-lmp2.md`.
 
+use crate::cutoff::{level_shift, Cutoff, LevelShift, WEIGHT_FLOOR};
+use crate::near_levels::NearLevels;
+use crate::pair_product::{worker_bytes, PairPlan, Parity};
 use crate::ragged_transport::position_map;
 use ferric_core::FerricError;
 use ferric_solve::{pcg_with, CgTrace, CgVectors, LinearOutcome, Residual, Solution};
 use ferric_tensors::store::stream::STREAM_BUFFER_BYTES;
 use ferric_tensors::store::{row_panels, stream_panels, RaggedStore, StoreWant, Tier};
-use ndarray::{Array2, ArrayBase, ArrayView2, ArrayViewMut2, Data, Ix2};
+use ndarray::{s, Array2, ArrayBase, ArrayView2, ArrayViewMut2, Data, Ix2};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -32,8 +36,9 @@ pub fn spread_totals() -> (u64, u64, f64) {
     )
 }
 
-/// The orbital-energy denominators `ε_a + ε_b − ε_i − ε_j` of one pair block,
-/// kept as the energies they are made of and evaluated where they are read.
+/// The denominators of one pair block: `ε_a + ε_b − ε_i − ε_j`, kept as the
+/// energies they are made of and evaluated where they are read, plus the level
+/// shift of a smooth cutoff on the elements that have one.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Denominators {
     /// `ε_a` of each row.
@@ -42,31 +47,161 @@ pub struct Denominators {
     pub col: Vec<f64>,
     /// `ε_i`, `ε_j`.
     pub occ: [f64; 2],
+    /// The level shift of the elements in the switch of a smooth cutoff, listed
+    /// for row ≤ column ([`crate::cutoff::LevelShift`]); empty for a sharp mask.
+    pub shift: LevelShift,
 }
 
 impl Denominators {
-    /// `f(out[a, b], r[a, b] / (ε_a + ε_b − ε_i − ε_j))` for every element.
+    /// `ε_a + ε_b − ε_i − ε_j` of row `r` and column `c`, without the shift.
+    pub(crate) fn at(&self, r: usize, c: usize) -> f64 {
+        let [ei, ej] = self.occ_ascending();
+        self.row[r] + self.col[c] - ei - ej
+    }
+
+    /// `ε_i`, `ε_j` in ascending order: subtracted so, the pair (j, i) rounds as
+    /// (i, j) does.
+    fn occ_ascending(&self) -> [f64; 2] {
+        let [ei, ej] = self.occ;
+        [ei.min(ej), ei.max(ej)]
+    }
+
+    /// `f(out[a, b], r[a, b], d)` for every element, `d` its shifted
+    /// denominator.
+    pub fn zip_with<S: Data<Elem = f64>>(
+        &self,
+        out: &mut Array2<f64>,
+        r: &ArrayBase<S, Ix2>,
+        f: impl Fn(&mut f64, f64, f64),
+    ) {
+        let col = ndarray::ArrayView1::from(&self.col);
+        let [ei, ej] = self.occ_ascending();
+        let mut shift = ShiftRows::new(self);
+        for (k, ((mut o, r), &ea)) in out
+            .rows_mut()
+            .into_iter()
+            .zip(r.rows())
+            .zip(&self.row)
+            .enumerate()
+        {
+            if self.shift.is_empty() {
+                ndarray::Zip::from(o)
+                    .and(r)
+                    .and(&col)
+                    .for_each(|o, &r, &eb| f(o, r, ea + eb - ei - ej));
+                continue;
+            }
+            let shift = shift.row(k);
+            for (c, &eb) in self.col.iter().enumerate() {
+                f(&mut o[c], r[c], ea + eb - ei - ej + shift[c]);
+            }
+        }
+    }
+
+    /// The level shift of row `r` and column `c`, 0 where there is none.
+    pub(crate) fn shift_at(&self, r: usize, c: usize) -> f64 {
+        let (r, c) = (r.min(c), r.max(c));
+        if c >= self.col.len() {
+            return 0.0;
+        }
+        let at = r * self.col.len() + c;
+        self.shift
+            .binary_search_by_key(&at, |s| s.0 as usize)
+            .map_or(0.0, |k| self.shift[k].1)
+    }
+
+    /// Row, column and level shift of every element that has one.
+    fn shifted(&self) -> impl Iterator<Item = (usize, usize, f64)> + '_ {
+        let nb = self.col.len();
+        self.shift.iter().flat_map(move |&(at, s)| {
+            let (r, c) = (at as usize / nb, at as usize % nb);
+            std::iter::once((r, c, s)).chain((r != c).then_some((c, r, s)))
+        })
+    }
+
+    /// `out += C t`, the level shift on `t`.
+    pub(crate) fn add_shift(&self, t: &Array2<f64>, out: &mut Array2<f64>) {
+        for (r, c, s) in self.shifted() {
+            out[(r, c)] += s * t[(r, c)];
+        }
+    }
+
+    /// `x` times the weights of the smooth cutoff, `w = (1 + C/D)^(-1/2)`.
+    pub(crate) fn damp(&self, x: &mut Array2<f64>) {
+        for (r, c, s) in self.shifted() {
+            x[(r, c)] /= (1.0 + s / self.at(r, c)).sqrt();
+        }
+    }
+
+    /// `f(out[a, b], r[a, b] / d)` for every element, `d` as in
+    /// [`Self::zip_with`].
     pub fn zip_quotient<S: Data<Elem = f64>>(
         &self,
         out: &mut Array2<f64>,
         r: &ArrayBase<S, Ix2>,
         f: impl Fn(&mut f64, f64),
     ) {
-        let col = ndarray::ArrayView1::from(&self.col);
-        let [ei, ej] = self.occ;
-        for ((o, r), &ea) in out.rows_mut().into_iter().zip(r.rows()).zip(&self.row) {
-            ndarray::Zip::from(o)
-                .and(r)
-                .and(&col)
-                .for_each(|o, &r, &eb| f(o, r / (ea + eb - ei - ej)));
-        }
+        self.zip_with(out, r, |o, r, d| f(o, r / d));
     }
 
-    /// `r / D`.
+    /// `r / d`, `d` as in [`Self::zip_with`].
     pub fn divide<S: Data<Elem = f64>>(&self, r: &ArrayBase<S, Ix2>) -> Array2<f64> {
         let mut z = r.to_owned();
         self.zip_quotient(&mut z, r, |z, q| *z = q);
         z
+    }
+}
+
+/// The level shift of a block one row after the other, from the elements with
+/// row ≤ column.
+struct ShiftRows<'a> {
+    of: &'a Denominators,
+    /// For each row passed, its next listed element right of the current column.
+    next: Vec<usize>,
+    /// The first listed element of the rows not passed.
+    rest: usize,
+    row: Vec<f64>,
+}
+
+impl<'a> ShiftRows<'a> {
+    fn new(of: &'a Denominators) -> Self {
+        let n = if of.shift.is_empty() { 0 } else { of.col.len() };
+        Self {
+            of,
+            next: Vec::with_capacity(n),
+            rest: 0,
+            row: vec![0.0; n],
+        }
+    }
+
+    /// The shifts of row `k`. Call it for the rows in order.
+    fn row(&mut self, k: usize) -> &[f64] {
+        let (shift, nb) = (&self.of.shift, self.of.col.len());
+        self.row.fill(0.0);
+        if k >= nb {
+            return &self.row;
+        }
+        // the elements left of the diagonal, listed in the rows above
+        for (r, next) in self.next.iter_mut().enumerate() {
+            if let Some(&(at, s)) = shift.get(*next) {
+                if at as usize == r * nb + k {
+                    self.row[r] = s;
+                    *next += 1;
+                }
+            }
+        }
+        let first = self.rest;
+        while let Some(&(at, s)) = shift.get(self.rest) {
+            if at as usize >= (k + 1) * nb {
+                break;
+            }
+            self.row[at as usize - k * nb] = s;
+            self.rest += 1;
+        }
+        // the diagonal element has no partner in a later row
+        let diagonal = shift.get(first).is_some_and(|s| s.0 as usize == k * nb + k);
+        self.next.push(first + usize::from(diagonal));
+        &self.row
     }
 }
 
@@ -83,13 +218,6 @@ pub struct PairBlock {
     pub db: Vec<usize>,
     /// row-major (da.len() × db.len()) pattern
     pub pat: Vec<bool>,
-    /// Virtual-virtual Fock block for domain A (da × da).
-    pub fvv_aa: Arc<Array2<f64>>,
-    /// Virtual-virtual Fock block for domain B (db × db): the allocation of
-    /// `fvv_aa` when the domains are equal, as the Eq-8 mask makes them.
-    pub fvv_bb: Arc<Array2<f64>>,
-    /// The Fock blocks are those of the mirror pair (j, i), which holds them.
-    pub fvv_of_mirror: bool,
     /// Domain-local exchange integrals (da × db).
     pub j_blk: Array2<f64>,
     /// Orbital-energy denominators (da × db).
@@ -100,15 +228,96 @@ pub struct PairBlock {
     pub pos_db: Vec<usize>,
 }
 
-/// Collection of ragged pair blocks with bidirectional index maps.
+/// The block of an ordered pair `(i, j)`: a stored one as it is, or that of
+/// `(j, i)` transposed. Whoever needs a pair in a given order asks the system
+/// for this ([`Ragged::find`], [`Ragged::with_first`], [`Ragged::ordered`]) and
+/// does not look at which order is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairRef {
+    /// Occupied index i.
+    pub i: usize,
+    /// Occupied index j.
+    pub j: usize,
+    /// Position of the stored block in [`Ragged::pairs`].
+    pub p: usize,
+    /// The stored block is that of `(j, i)`.
+    pub transposed: bool,
+}
+
+impl PairRef {
+    /// The block of `(i, j)` in the vector `x` over the stored blocks.
+    pub fn of<'a>(&self, x: &'a [Array2<f64>]) -> ArrayView2<'a, f64> {
+        self.oriented(&x[self.p])
+    }
+
+    /// The stored block `x` in the order `(i, j)`.
+    pub fn oriented<'a>(&self, x: &'a Array2<f64>) -> ArrayView2<'a, f64> {
+        match self.transposed {
+            true => x.t(),
+            false => x.view(),
+        }
+    }
+
+    /// The integrals of `(i, j)`.
+    pub(crate) fn of_pairs<'a>(&self, rg: &'a Ragged) -> ArrayView2<'a, f64> {
+        self.oriented(&rg.pairs[self.p].j_blk)
+    }
+
+    /// [`Self::oriented`], copied row-major.
+    pub fn owned(&self, x: &Array2<f64>) -> Array2<f64> {
+        self.oriented(x).as_standard_layout().into_owned()
+    }
+
+    /// The virtuals of the rows.
+    pub fn rows<'a>(&self, rg: &'a Ragged) -> &'a [usize] {
+        let pb = &rg.pairs[self.p];
+        match self.transposed {
+            true => &pb.db,
+            false => &pb.da,
+        }
+    }
+
+    /// The virtuals of the columns.
+    pub fn cols<'a>(&self, rg: &'a Ragged) -> &'a [usize] {
+        self.mirror().rows(rg)
+    }
+
+    /// The row of each virtual, `usize::MAX` where it has none.
+    pub fn row_at<'a>(&self, rg: &'a Ragged) -> &'a [usize] {
+        let pb = &rg.pairs[self.p];
+        match self.transposed {
+            true => &pb.pos_db,
+            false => &pb.pos_da,
+        }
+    }
+
+    /// The column of each virtual, `usize::MAX` where it has none.
+    pub fn col_at<'a>(&self, rg: &'a Ragged) -> &'a [usize] {
+        self.mirror().row_at(rg)
+    }
+
+    /// The same block for `(j, i)`.
+    pub fn mirror(&self) -> Self {
+        Self {
+            i: self.j,
+            j: self.i,
+            p: self.p,
+            transposed: !self.transposed,
+        }
+    }
+}
+
+/// Collection of ragged pair blocks with index maps over both orders of a pair.
 #[derive(Debug, Clone)]
 pub struct Ragged {
     /// All pair blocks, in construction order.
     pub pairs: Vec<PairBlock>,
-    /// Pairs that share occupied index i → indices into `pairs`.
-    pub by_i: HashMap<usize, Vec<usize>>,
-    /// Pairs that share occupied index j → indices into `pairs`.
-    pub by_j: HashMap<usize, Vec<usize>>,
+    /// The Fock matrix of the whole virtual space, once for every pair and
+    /// shared with the localized spaces it comes from. The blocks on the
+    /// virtuals of a pair are copied from it where a product needs them.
+    pub f_vv: Arc<Array2<f64>>,
+    /// The pairs `(i, k)` of each occupied `i`, in the order of `pairs`.
+    first: HashMap<usize, Vec<PairRef>>,
     /// `Some` when the system is split over MPI ranks. `None` is the whole
     /// system on this process.
     pub share: Option<RaggedShare>,
@@ -117,13 +326,12 @@ pub struct Ragged {
 /// One rank's share of a ragged system split over MPI ranks.
 ///
 /// Every rank lists every block, so the index maps and the masks are whole,
-/// but a block this rank does not own is hollow: its `fvv_aa`, `fvv_bb`,
-/// `j_blk` and `denom` are empty. The PCG ([`solve_ragged_budgeted_steered`]
+/// but a block this rank does not own is hollow: its `j_blk` and `denom` are
+/// empty. The PCG ([`solve_ragged_steered`]
 /// and its callers) then keeps its vectors over the owned blocks only,
 /// exchanges the search direction each iteration, and sums its dot products
-/// over the ranks. Both matvecs compute the owned output blocks only and read
-/// any block of the (whole) search direction; a [`SolvePlan`] built on a
-/// shared system holds the gathers of the owned output blocks only.
+/// over the ranks. The matvec computes the owned output blocks only and reads
+/// any block of the (whole) search direction.
 #[derive(Debug, Clone)]
 pub struct RaggedShare {
     /// The MPI context the ranks reduce over.
@@ -133,20 +341,25 @@ pub struct RaggedShare {
 }
 
 impl PairBlock {
-    /// f64 values this block holds: its integrals, the energies of its
-    /// denominators, and its Fock blocks, once each and not those of the
-    /// mirror pair.
+    /// f64 values this block holds: its integrals and the energies of its
+    /// denominators.
     pub fn held_elems(&self) -> usize {
-        let fock = match (self.fvv_of_mirror, Arc::ptr_eq(&self.fvv_aa, &self.fvv_bb)) {
-            (true, _) => 0,
-            (false, true) => self.fvv_aa.len(),
-            (false, false) => self.fvv_aa.len() + self.fvv_bb.len(),
-        };
-        self.j_blk.len() + fock + self.denom.row.len() + self.denom.col.len()
+        self.j_blk.len() + self.denom.row.len() + self.denom.col.len()
     }
 
-    /// Heap bytes this block holds (Vec capacities, array lengths); the
-    /// struct itself is counted by its owner's `Vec<PairBlock>`.
+    /// Zero the elements of `x` off the pattern of this block.
+    pub(crate) fn project(&self, x: &mut Array2<f64>) {
+        apply_pattern(x, &self.pat, self.db.len());
+    }
+
+    /// Bytes of the level shift.
+    fn shift_bytes(&self) -> usize {
+        std::mem::size_of_val(&self.denom.shift[..])
+    }
+
+    /// Heap bytes this block holds (Vec capacities, array lengths), the level
+    /// shift included; the struct itself is counted by its owner's
+    /// `Vec<PairBlock>`.
     pub fn heap_bytes(&self) -> usize {
         let us = std::mem::size_of::<usize>();
         let f = std::mem::size_of::<f64>();
@@ -156,25 +369,138 @@ impl PairBlock {
             + self.pos_db.capacity())
             + self.pat.capacity()
             + f * self.held_elems()
+            + self.shift_bytes()
     }
 }
 
 impl Ragged {
-    /// The ragged system of `pairs`, in that order, with the `by_i` / `by_j`
-    /// maps listing each occupied index's pairs in ascending position.
-    pub fn from_pairs(pairs: Vec<PairBlock>) -> Self {
-        let mut by_i: HashMap<usize, Vec<usize>> = HashMap::new();
-        let mut by_j: HashMap<usize, Vec<usize>> = HashMap::new();
+    /// The ragged system of `pairs`, in that order, with the Fock matrix `f_vv`
+    /// of the whole virtual space. A pair listed in one order only stands for
+    /// both: the block of `(j, i)` is that of `(i, j)` transposed.
+    pub fn from_pairs(mut pairs: Vec<PairBlock>, f_vv: impl Into<Arc<Array2<f64>>>) -> Self {
+        pairs.shrink_to_fit();
+        let mut first: HashMap<usize, Vec<PairRef>> = HashMap::new();
+        let stored: HashSet<(usize, usize)> = pairs.iter().map(|pb| (pb.i, pb.j)).collect();
         for (p, pb) in pairs.iter().enumerate() {
-            by_i.entry(pb.i).or_default().push(p);
-            by_j.entry(pb.j).or_default().push(p);
+            let own = PairRef {
+                i: pb.i,
+                j: pb.j,
+                p,
+                transposed: false,
+            };
+            let other = (!stored.contains(&(pb.j, pb.i))).then_some(own.mirror());
+            for r in std::iter::once(own).chain(other) {
+                first.entry(r.i).or_default().push(r);
+            }
         }
+        first.values_mut().for_each(Vec::shrink_to_fit);
         Ragged {
             pairs,
-            by_i,
-            by_j,
+            f_vv: f_vv.into(),
+            first,
             share: None,
         }
+    }
+
+    /// The virtual Fock matrix on the virtuals `dom`: a copy, or the matrix
+    /// itself where `dom` is all of them.
+    pub(crate) fn fock_on(&self, dom: &[usize]) -> Cow<'_, Array2<f64>> {
+        match dom.len() == self.f_vv.nrows() {
+            true => Cow::Borrowed(&*self.f_vv),
+            false => Cow::Owned(Array2::from_shape_fn((dom.len(), dom.len()), |(r, c)| {
+                self.f_vv[(dom[r], dom[c])]
+            })),
+        }
+    }
+
+    /// The pairs `(i, k)`, in the order of `pairs`.
+    pub fn with_first(&self, i: usize) -> &[PairRef] {
+        self.first.get(&i).map_or(&[], Vec::as_slice)
+    }
+
+    /// The most virtuals a pair has.
+    pub(crate) fn widest(&self) -> usize {
+        let of = |pb: &PairBlock| pb.da.len().max(pb.db.len());
+        self.pairs.iter().map(of).max().unwrap_or(0)
+    }
+
+    /// The occupied orbitals with a pair.
+    pub(crate) fn occupied(&self) -> impl Iterator<Item = usize> + '_ {
+        self.first.keys().copied()
+    }
+
+    /// Stored block `p`, for the pair it is stored as.
+    pub(crate) fn stored(&self, p: usize) -> PairRef {
+        PairRef {
+            i: self.pairs[p].i,
+            j: self.pairs[p].j,
+            p,
+            transposed: false,
+        }
+    }
+
+    /// Whether no pair has a block of its own for both orders.
+    pub fn holds_pairs_once(&self) -> bool {
+        let once = |p| self.orders(p) == 2 || self.pairs[p].i == self.pairs[p].j;
+        (0..self.pairs.len()).all(once)
+    }
+
+    /// Bytes of the largest copy [`Self::fock_on`] makes for block `p`.
+    pub(crate) fn fock_copy_bytes(&self, p: usize) -> usize {
+        let copy = |dom: &[usize]| match dom.len() == self.f_vv.nrows() {
+            true => 0,
+            false => 8 * dom.len() * dom.len(),
+        };
+        copy(&self.pairs[p].da).max(copy(&self.pairs[p].db))
+    }
+
+    /// The block of the ordered pair `(i, j)`.
+    pub fn find(&self, i: usize, j: usize) -> Option<PairRef> {
+        self.with_first(i).iter().copied().find(|r| r.j == j)
+    }
+
+    /// The ordered pairs block `p` stands for: 2, or 1 for a pair `(i, i)` and
+    /// where the mirror has a block of its own.
+    pub fn orders(&self, p: usize) -> usize {
+        let pb = &self.pairs[p];
+        let other = self.find(pb.j, pb.i);
+        1 + usize::from(other.is_some_and(|r| r.transposed))
+    }
+
+    /// The weight of block `p` in a sum over ordered pairs.
+    pub fn weight(&self, p: usize) -> f64 {
+        self.orders(p) as f64
+    }
+
+    /// The part of block `p` in the inner product of two vectors over ordered
+    /// pairs, from its blocks `a` and `b` in them.
+    fn weighted_dot<S, T>(&self, p: usize, a: &ArrayBase<S, Ix2>, b: &ArrayBase<T, Ix2>) -> f64
+    where
+        S: Data<Elem = f64>,
+        T: Data<Elem = f64>,
+    {
+        (a * b).sum() * self.weight(p)
+    }
+
+    /// Every ordered pair: the stored blocks in order, each followed by its
+    /// mirror where that has no block of its own.
+    pub fn ordered(&self) -> Vec<PairRef> {
+        let mut out = Vec::with_capacity(2 * self.pairs.len());
+        for p in 0..self.pairs.len() {
+            let own = self.stored(p);
+            out.push(own);
+            if self.orders(p) == 2 {
+                out.push(own.mirror());
+            }
+        }
+        out
+    }
+
+    /// The blocks `of` of every ordered pair ([`Self::ordered`]), row-major: the
+    /// vectors [`ring_product`] works on.
+    pub fn ordered_blocks(&self, of: impl Fn(&PairBlock) -> &Array2<f64>) -> Vec<Array2<f64>> {
+        let block = |r: &PairRef| r.owned(of(&self.pairs[r.p]));
+        self.ordered().iter().map(block).collect()
     }
 
     /// Whether this rank holds block `p`'s integrals (always, without a
@@ -196,24 +522,33 @@ impl Ragged {
         }
     }
 
-    /// [`dot_blocks`] over the whole system: over the owned blocks, summed
-    /// over the ranks.
+    /// `Σ x_ij[a, b] y_ij[a, b]` over the ordered pairs of the whole system: over
+    /// the owned blocks, summed over the ranks.
     pub fn dot(&self, x: &[Array2<f64>], y: &[Array2<f64>]) -> f64 {
         match &self.share {
-            None => dot_blocks(x, y),
+            None => self.weighted(x, y, |_| true).into_iter().sum(),
             Some(s) => {
-                // per-block products in parallel, summed in block order:
-                // bitwise the serial sum over the owned blocks
-                let per_block: Vec<f64> = x
-                    .par_iter()
-                    .zip(y.par_iter())
-                    .zip(s.owned.par_iter())
-                    .filter(|(_, &own)| own)
-                    .map(|((a, b), _)| (a * b).sum())
-                    .collect();
+                let per_block = self.weighted(x, y, |p| s.owned[p]);
                 self.sum_over_ranks(per_block.into_iter().sum())
             }
         }
+    }
+
+    /// The products of the blocks of `x` and `y` that `mine` names, each with
+    /// its [`Self::weight`]: in parallel, returned in block order, so that their
+    /// sum is bitwise the serial one.
+    fn weighted(
+        &self,
+        x: &[Array2<f64>],
+        y: &[Array2<f64>],
+        mine: impl Fn(usize) -> bool + Sync + Send,
+    ) -> Vec<f64> {
+        x.par_iter()
+            .zip(y.par_iter())
+            .enumerate()
+            .filter(|(p, _)| mine(*p))
+            .map(|(p, (a, b))| self.weighted_dot(p, a, b))
+            .collect()
     }
 
     /// A zero amplitude vector over the owned blocks (hollow elsewhere).
@@ -252,19 +587,28 @@ impl Ragged {
     /// Heap bytes the ragged system holds: every block's storage, the
     /// `pairs` vector, and the two index maps (bucket entries plus their
     /// index vectors; the hash table's control bytes are approximated as
-    /// one byte per bucket).
+    /// one byte per bucket). The virtual Fock matrix is that of the localized
+    /// spaces and is not counted again.
     pub fn heap_bytes(&self) -> usize {
-        let map_bytes = |m: &HashMap<usize, Vec<usize>>| {
-            let entry = std::mem::size_of::<(usize, Vec<usize>)>() + 1;
+        let map_bytes = |m: &HashMap<usize, Vec<PairRef>>| {
+            let entry = std::mem::size_of::<(usize, Vec<PairRef>)>() + 1;
             m.capacity() * entry
                 + m.values()
-                    .map(|v| v.capacity() * std::mem::size_of::<usize>())
+                    .map(|v| v.capacity() * std::mem::size_of::<PairRef>())
                     .sum::<usize>()
         };
         self.pairs.capacity() * std::mem::size_of::<PairBlock>()
             + self.pairs.iter().map(PairBlock::heap_bytes).sum::<usize>()
-            + map_bytes(&self.by_i)
-            + map_bytes(&self.by_j)
+            + map_bytes(&self.first)
+    }
+}
+
+impl Ragged {
+    /// Bytes of the level shifts of a smooth cutoff, part of
+    /// [`Self::heap_bytes`]: 16 for two elements `(a, b)` and `(b, a)` in the
+    /// switch.
+    pub fn shift_bytes(&self) -> usize {
+        self.pairs.iter().map(PairBlock::shift_bytes).sum()
     }
 }
 
@@ -302,17 +646,22 @@ pub fn pcg_least_vectors(shared: bool) -> usize {
     }
 }
 
-/// Bytes resident for the whole ragged PCG solve BESIDES the gather plan:
-/// the ragged system `rg` itself, the [`PCG_RESIDENT_VECTORS`] iteration
-/// vectors, and the CG coefficient trace (two f64 per iteration, at most
-/// `max_iter`). Per-task matvec temporaries (one block per rayon worker)
-/// are not counted.
+/// Bytes a ragged PCG solve holds BESIDES its plan: the ragged system `rg`
+/// itself, the [`PCG_RESIDENT_VECTORS`] iteration vectors, what one worker of the
+/// matvec holds, and the CG coefficient trace (two f64 per iteration, at most
+/// `max_iter`). More workers take what the budget leaves.
 ///
 /// Under a [`RaggedShare`] the vectors cover the owned blocks, and two of
 /// them (the search direction during the solve, the amplitudes at its end)
 /// also the blocks of the other ranks.
 pub fn solve_resident_bytes(rg: &Ragged, max_iter: usize) -> usize {
-    rg.heap_bytes() + pcg_vector_bytes(rg) + 2 * std::mem::size_of::<f64>() * max_iter
+    beside_vectors(rg) + pcg_vector_bytes(rg) + 2 * std::mem::size_of::<f64>() * max_iter
+}
+
+/// What a solve holds beside its vectors: the pair blocks and one worker of the
+/// matvec.
+fn beside_vectors(rg: &Ragged) -> usize {
+    rg.heap_bytes() + worker_bytes(rg)
 }
 
 /// Bytes of the PCG iteration vectors: [`PCG_RESIDENT_VECTORS`] whole ones,
@@ -323,13 +672,15 @@ fn pcg_vector_bytes(rg: &Ragged) -> usize {
     let Some(s) = &rg.share else {
         return PCG_RESIDENT_VECTORS * whole;
     };
-    let own: usize = rg
+    // a block of another rank is empty, but has its header in every vector
+    let elements: usize = rg
         .pairs
         .iter()
         .zip(&s.owned)
         .filter(|(_, &o)| o)
         .map(|(pb, _)| pb.da.len() * pb.db.len() * std::mem::size_of::<f64>())
         .sum();
+    let own = elements + rg.pairs.len() * std::mem::size_of::<Array2<f64>>();
     PCG_RESIDENT_VECTORS * own + 2 * whole.saturating_sub(own)
 }
 
@@ -348,7 +699,7 @@ pub fn solve_bytes_at(rg: &Ragged, max_iter: usize, tier: Tier) -> usize {
     match tier {
         Tier::Memory => solve_resident_bytes(rg, max_iter),
         _ => {
-            rg.heap_bytes()
+            beside_vectors(rg)
                 + PCG_OFF_MEMORY_VECTORS * amplitude_vector_bytes(rg)
                 + 2 * std::mem::size_of::<f64>() * max_iter
         }
@@ -389,7 +740,7 @@ pub fn pcg_place(rg: &Ragged, budget_bytes: usize) -> PcgPlace {
 }
 
 fn pcg_panel_elems(rg: &Ragged, budget_bytes: usize) -> usize {
-    let held = rg.heap_bytes() + amplitude_vector_bytes(rg);
+    let held = beside_vectors(rg) + amplitude_vector_bytes(rg);
     budget_bytes.saturating_sub(held) / (2 * std::mem::size_of::<f64>())
 }
 
@@ -401,7 +752,12 @@ pub(crate) fn pcg_panels(rg: &Ragged) -> Vec<(usize, usize)> {
 
 /// [`pcg_panels`] of at most `elems` elements, or one block.
 fn pcg_panels_within(rg: &Ragged, elems: usize) -> Vec<(usize, usize)> {
-    let lens = block_lens(&rg.pairs);
+    panels_within(block_lens(&rg.pairs), elems)
+}
+
+/// Panels of consecutive blocks of `lens` elements: up to a quarter of all and
+/// at most `elems`, or one block.
+pub(crate) fn panels_within(lens: Vec<usize>, elems: usize) -> Vec<(usize, usize)> {
     let quarter = lens.iter().sum::<usize>().div_ceil(4);
     row_panels(lens, quarter.min(elems))
 }
@@ -421,13 +777,17 @@ impl Passes {
     /// [`STREAM_BUFFER_BYTES`]; when a block does not fit half a buffer, whole
     /// buffers and no overlap.
     pub(crate) fn at(rg: &Ragged, at: PcgPlace) -> Self {
+        Self::over(block_lens(&rg.pairs), at)
+    }
+
+    /// [`Self::at`] for blocks of `lens` elements.
+    pub(crate) fn over(lens: Vec<usize>, at: PcgPlace) -> Self {
         if at.tier == Tier::Memory {
             return Self {
-                panels: vec![(0, rg.pairs.len())],
+                panels: vec![(0, lens.len())],
                 ahead: false,
             };
         }
-        let lens = block_lens(&rg.pairs);
         let half = lens.iter().sum::<usize>().div_ceil(4).min(at.panel_elems) / 2;
         let largest = lens.iter().copied().max().unwrap_or(0);
         let ahead = largest <= half;
@@ -435,7 +795,7 @@ impl Passes {
         Self {
             panels: match ahead {
                 true => row_panels(lens, width),
-                false => pcg_panels_within(rg, at.panel_elems),
+                false => panels_within(lens, at.panel_elems),
             },
             ahead,
         }
@@ -460,7 +820,11 @@ pub fn pcg_tier(rg: &Ragged, budget_bytes: usize) -> Tier {
         .max()
         .unwrap_or(0);
     let mut plan = MemoryPlan::with_budget_bytes(budget_bytes, "ragged PCG");
-    plan.reserve("pair blocks", rg.heap_bytes() / 8, Lifetime::Resident);
+    plan.reserve(
+        "pair blocks and one matvec worker",
+        beside_vectors(rg) / 8,
+        Lifetime::Resident,
+    );
     plan.reserve("search direction", vector, Lifetime::Resident);
     // On disk at most two of them have a panel in memory at a time.
     let want = StoreWant::new("PCG vectors t, r, ap", 3 * vector, 1, panel);
@@ -483,14 +847,18 @@ pub(crate) fn block_lens(pairs: &[PairBlock]) -> Vec<usize> {
     pairs.iter().map(|pb| pb.da.len() * pb.db.len()).collect()
 }
 
-/// The blocks of `pairs` in `flat`, which holds them packed and row-major.
+/// Rows and columns of each block, in block order.
+fn block_dims(pairs: &[PairBlock]) -> Vec<(usize, usize)> {
+    pairs.iter().map(|pb| (pb.da.len(), pb.db.len())).collect()
+}
+
+/// The blocks of shapes `dims` in `flat`, which holds them packed and row-major.
 pub(crate) fn block_views<'a>(
     mut flat: &'a [f64],
-    pairs: &[PairBlock],
+    dims: &[(usize, usize)],
 ) -> Vec<ArrayView2<'a, f64>> {
-    let mut out = Vec::with_capacity(pairs.len());
-    for pb in pairs {
-        let dim = (pb.da.len(), pb.db.len());
+    let mut out = Vec::with_capacity(dims.len());
+    for &dim in dims {
         let (block, rest) = flat.split_at(dim.0 * dim.1);
         out.push(ArrayView2::from_shape(dim, block).expect("the block's length"));
         flat = rest;
@@ -498,14 +866,22 @@ pub(crate) fn block_views<'a>(
     out
 }
 
+/// The blocks of the panel `(p0, p1)`, packed in `flat`.
+fn panel_views<'f>(
+    rg: &Ragged,
+    (p0, p1): (usize, usize),
+    flat: &'f [f64],
+) -> Vec<ArrayView2<'f, f64>> {
+    block_views(flat, &block_dims(&rg.pairs[p0..p1]))
+}
+
 /// [`block_views`], to write through.
 fn block_views_mut<'a>(
     mut flat: &'a mut [f64],
-    pairs: &[PairBlock],
+    dims: &[(usize, usize)],
 ) -> Vec<ArrayViewMut2<'a, f64>> {
-    let mut out = Vec::with_capacity(pairs.len());
-    for pb in pairs {
-        let dim = (pb.da.len(), pb.db.len());
+    let mut out = Vec::with_capacity(dims.len());
+    for &dim in dims {
         let (block, rest) = std::mem::take(&mut flat).split_at_mut(dim.0 * dim.1);
         out.push(ArrayViewMut2::from_shape(dim, block).expect("the block's length"));
         flat = rest;
@@ -539,18 +915,18 @@ pub(crate) fn write_blocks(
     })
 }
 
-/// Every block of `st`, whose rows are the blocks of `rg`, read a panel at a
-/// time.
+/// Every block of `st`, whose rows are blocks of shapes `dims`, read a panel at
+/// a time.
 pub(crate) fn read_all_blocks(
     st: &RaggedStore<'static>,
-    rg: &Ragged,
+    dims: &[(usize, usize)],
     passes: &Passes,
 ) -> Result<Vec<Array2<f64>>, FerricError> {
-    let mut out = Vec::with_capacity(rg.pairs.len());
+    let mut out = Vec::with_capacity(dims.len());
     let lanes = vec![st.read_lane(&passes.panels)?];
     stream_panels(lanes, passes.ahead, |k, flat, _| {
         let (p0, p1) = passes.panels[k];
-        let views = block_views(flat[0], &rg.pairs[p0..p1]);
+        let views = block_views(flat[0], &dims[p0..p1]);
         out.par_extend(views.par_iter().map(|b| b.to_owned()));
         Ok(())
     })?;
@@ -559,7 +935,7 @@ pub(crate) fn read_all_blocks(
 
 /// Copy `blocks` into `flat`, packed.
 fn pack_blocks(blocks: &[Array2<f64>], flat: &mut [f64], pairs: &[PairBlock]) {
-    block_views_mut(flat, pairs)
+    block_views_mut(flat, &block_dims(pairs))
         .par_iter_mut()
         .zip(blocks)
         .for_each(|(dst, b)| {
@@ -628,8 +1004,8 @@ impl<'a> PanelVector<'a> {
             Self::Stored(rg, st) => {
                 let lanes = vec![st.read_lane(&passes.panels)?];
                 stream_panels(lanes, passes.ahead, |k, flat, _| {
-                    let (p0, p1) = passes.panels[k];
-                    f((p0, p1), &block_views(flat[0], &rg.pairs[p0..p1]));
+                    let pan = passes.panels[k];
+                    f(pan, &panel_views(rg, pan, flat[0]));
                     Ok(())
                 })
             }
@@ -666,11 +1042,11 @@ impl<'a> PanelVector<'a> {
                 }
                 stream_panels(lanes, passes.ahead, |k, beside, flat| {
                     let (p0, p1) = passes.panels[k];
-                    let pairs = &rg.pairs[p0..p1];
-                    let beside = beside.first().map(|o| block_views(o, pairs));
+                    let dims = block_dims(&rg.pairs[p0..p1]);
+                    let beside = beside.first().map(|o| block_views(o, &dims));
                     f(
                         (p0, p1),
-                        &mut block_views_mut(flat[0], pairs),
+                        &mut block_views_mut(flat[0], &dims),
                         &beside.unwrap_or_default(),
                     );
                     Ok(())
@@ -711,34 +1087,13 @@ impl<'a> PanelVector<'a> {
     fn into_blocks(self, passes: &Passes) -> Result<Vec<Array2<f64>>, FerricError> {
         match self {
             Self::Memory(v) => Ok(v),
-            Self::Stored(rg, st) => read_all_blocks(&st, rg, passes),
+            Self::Stored(rg, st) => read_all_blocks(&st, &block_dims(&rg.pairs), passes),
         }
     }
 }
 
 fn apart() -> FerricError {
     FerricError::General("ragged PCG: its vectors are on different tiers".into())
-}
-
-/// THE admission gate for the gather plan: the plan is built only when it
-/// fits what the budget has left after the solve's resident footprint
-/// (`plan_bytes <= budget_bytes - resident_bytes`), AND an installed global
-/// pool can hold plan + resident together. Both gates charge the same total,
-/// so they cannot disagree about what the solve holds. `None` means "take
-/// the plan-free indexed matvec". Inert reservation when no pool is
-/// installed.
-fn admit_plan(
-    plan_bytes: usize,
-    resident_bytes: usize,
-    budget_bytes: usize,
-) -> Option<ferric_core::memory::pool::Reservation> {
-    if plan_bytes > budget_bytes.saturating_sub(resident_bytes) {
-        return None;
-    }
-    ferric_core::memory::pool::try_reserve_global(
-        "ragged PCG gather plan + resident solve",
-        plan_bytes.saturating_add(resident_bytes),
-    )
 }
 
 /// Build one pair's ragged block over a CANDIDATE index subset: `g` is
@@ -753,12 +1108,11 @@ pub fn pair_block_from_g_cand(
     g: &Array2<f64>,
     cand: &[usize],
     nv_full: usize,
-    f_vv: &Array2<f64>,
     fo: &[f64],
     fv: &[f64],
     eps: f64,
 ) -> Option<PairBlock> {
-    pair_block_from_g_cand_gated(i, j, g, g, cand, nv_full, f_vv, fo, fv, eps)
+    pair_block_from_g_cand_gated(i, j, g, g, cand, nv_full, fo, fv, eps)
 }
 
 /// [`pair_block_from_g_cand`] with the Eq-8 test applied to a SEPARATE
@@ -781,51 +1135,63 @@ pub fn pair_block_from_g_cand_gated(
     gate: &Array2<f64>,
     cand: &[usize],
     nv_full: usize,
-    f_vv: &Array2<f64>,
     fo: &[f64],
     fv: &[f64],
     eps: f64,
 ) -> Option<PairBlock> {
     let _ = nv_full;
-    masked_pair_block((i, j), (g, gate), cand, (f_vv, fo, fv), eps, None)
-}
-
-/// The block of [`pair_block_from_g_cand_gated`]; its Fock blocks are those
-/// of `mirror` (the block of the pair (j, i)) when the domains are the same.
-fn masked_pair_block(
-    (i, j): (usize, usize),
-    (g, gate): (&Array2<f64>, &Array2<f64>),
-    cand: &[usize],
-    (f_vv, fo, fv): (&Array2<f64>, &[f64], &[f64]),
-    eps: f64,
-    mirror: Option<&PairBlock>,
-) -> Option<PairBlock> {
     assert_eq!(
         g.dim(),
         gate.dim(),
         "pair_block_from_g_cand_gated: gate shape differs from g"
     );
-    let nv = cand.len();
-    let mut any_a = vec![false; nv];
-    let mut any_b = vec![false; nv];
-    let mut any = false;
-    for a in 0..nv {
-        for b in 0..nv {
-            let jd = gate[(a, b)].abs();
-            let kd = gate[(b, a)].abs();
-            if eps == 0.0 || jd > eps || kd > eps {
-                any_a[a] = true;
-                any_b[b] = true;
-                any = true;
+    pack_kept((i, j), g, &ElementGate { gate, eps }, cand, (fo, fv))
+}
+
+/// Which elements of a candidate square stay: those with `|gate| > eps` in either
+/// order of the virtuals, all of them at `eps == 0`.
+struct ElementGate<'a> {
+    gate: &'a Array2<f64>,
+    eps: f64,
+}
+
+impl ElementGate<'_> {
+    fn keeps(&self, a: usize, b: usize) -> bool {
+        self.eps == 0.0 || self.gate[(a, b)].abs() > self.eps || self.gate[(b, a)].abs() > self.eps
+    }
+
+    /// The rows and the columns of the square with a kept element.
+    fn kept_axes(&self) -> (Vec<usize>, Vec<usize>) {
+        let nv = self.gate.nrows();
+        let mut any_a = vec![false; nv];
+        let mut any_b = vec![false; nv];
+        for a in 0..nv {
+            for b in 0..nv {
+                if self.keeps(a, b) {
+                    any_a[a] = true;
+                    any_b[b] = true;
+                }
             }
         }
+        let axis = |any: Vec<bool>| -> Vec<usize> { (0..nv).filter(|&k| any[k]).collect() };
+        (axis(any_a), axis(any_b))
     }
-    if !any {
+}
+
+/// The block of pair `(i, j)` with the elements of `g` that `kept` keeps, on the
+/// rows and columns that hold one. `None` when nothing is kept.
+fn pack_kept(
+    (i, j): (usize, usize),
+    g: &Array2<f64>,
+    kept: &ElementGate<'_>,
+    cand: &[usize],
+    (fo, fv): (&[f64], &[f64]),
+) -> Option<PairBlock> {
+    // local (candidate-space) retained axes -> GLOBAL virtual indices
+    let (da_loc, db_loc) = kept.kept_axes();
+    if da_loc.is_empty() {
         return None;
     }
-    // local (candidate-space) retained axes -> GLOBAL virtual indices
-    let da_loc: Vec<usize> = (0..nv).filter(|&a| any_a[a]).collect();
-    let db_loc: Vec<usize> = (0..nv).filter(|&b| any_b[b]).collect();
     let da: Vec<usize> = da_loc.iter().map(|&a| cand[a]).collect();
     let db: Vec<usize> = db_loc.iter().map(|&b| cand[b]).collect();
     let (na, nb) = (da.len(), db.len());
@@ -833,11 +1199,13 @@ fn masked_pair_block(
     let mut j_blk = Array2::<f64>::zeros((na, nb));
     for (r, &al) in da_loc.iter().enumerate() {
         for (c, &bl) in db_loc.iter().enumerate() {
-            let jd = g[(al, bl)];
-            let (gj, gk) = (gate[(al, bl)], gate[(bl, al)]);
-            if eps == 0.0 || gj.abs() > eps || gk.abs() > eps {
+            if kept.keeps(al, bl) {
                 pat[r * nb + c] = true;
-                j_blk[(r, c)] = jd;
+                // (ia|ib) is symmetric, the product that made it to rounding only
+                j_blk[(r, c)] = match i == j {
+                    true => 0.5 * (g[(al, bl)] + g[(bl, al)]),
+                    false => g[(al, bl)],
+                };
             }
         }
     }
@@ -845,24 +1213,7 @@ fn masked_pair_block(
         row: da.iter().map(|&a| fv[a]).collect(),
         col: db.iter().map(|&b| fv[b]).collect(),
         occ: [fo[i], fo[j]],
-    };
-    let fock_block = |dom: &[usize]| {
-        Arc::new(Array2::from_shape_fn((dom.len(), dom.len()), |(r, c)| {
-            f_vv[(dom[r], dom[c])]
-        }))
-    };
-    let mirror = mirror.filter(|m| m.da == db && m.db == da);
-    let (fvv_aa, fvv_bb) = match mirror {
-        Some(m) => (Arc::clone(&m.fvv_bb), Arc::clone(&m.fvv_aa)),
-        None => {
-            let aa = fock_block(&da);
-            let bb = if da == db {
-                Arc::clone(&aa)
-            } else {
-                fock_block(&db)
-            };
-            (aa, bb)
-        }
+        shift: LevelShift::default(),
     };
     let nv_glob = fv.len();
     let position = |dom: &[usize]| position_map(dom, nv_glob).expect("domain within the virtuals");
@@ -873,9 +1224,6 @@ fn masked_pair_block(
         da,
         db,
         pat,
-        fvv_aa,
-        fvv_bb,
-        fvv_of_mirror: mirror.is_some(),
         j_blk,
         denom,
         pos_da,
@@ -899,15 +1247,34 @@ fn masked_pair_block(
 /// Fock products swap), and the retained values still come from `g`.
 ///
 /// Pair-local by construction: it reads only this pair's candidate square
-/// and the virtual Fock block on it (two `|C|³` GEMMs); the occupied
-/// off-diagonal coupling, which would need other pairs' integrals, is left
-/// out (measured to be the minor driver, theory.md §12.6).
+/// and the virtual Fock block on it (two `|C|³` GEMMs). The occupied
+/// off-diagonal couplings need other pairs' integrals: a smooth cutoff reads
+/// them as a gate of their own ([`occupied_gate`]), the sharp mask does not.
 pub fn fock_dressed_gate(
     g: &Array2<f64>,
     cand: &[usize],
     f_vv: &Array2<f64>,
     fo_i: f64,
     fo_j: f64,
+    fv: &[f64],
+    kappa: f64,
+) -> Array2<f64> {
+    larger(g, &fock_dressed(g, cand, f_vv, (fo_i, fo_j), fv, kappa))
+}
+
+/// `max(|g|, |d|)`, element by element.
+pub(crate) fn larger(g: &Array2<f64>, d: &Array2<f64>) -> Array2<f64> {
+    ndarray::Zip::from(g)
+        .and(d)
+        .map_collect(|g, d| g.abs().max(d.abs()))
+}
+
+/// `g̃/κ` of [`fock_dressed_gate`], with its sign.
+pub(crate) fn fock_dressed(
+    g: &Array2<f64>,
+    cand: &[usize],
+    f_vv: &Array2<f64>,
+    (fo_i, fo_j): (f64, f64),
     fv: &[f64],
     kappa: f64,
 ) -> Array2<f64> {
@@ -929,9 +1296,8 @@ pub fn fock_dressed_gate(
     gt += &t0.dot(&fsub);
     gt += g;
     let inv = 1.0 / kappa;
-    Array2::from_shape_fn((nc, nc), |(r, c)| {
-        g[(r, c)].abs().max(gt[(r, c)].abs() * inv)
-    })
+    gt.mapv_inplace(|x| x * inv);
+    gt
 }
 
 /// [`fock_dressed_gate`] on the candidate square with the Fock sums over
@@ -953,6 +1319,19 @@ pub fn fock_dressed_gate_rect(
     f_vv: &Array2<f64>,
     fo_i: f64,
     fo_j: f64,
+    fv: &[f64],
+    kappa: f64,
+) -> Array2<f64> {
+    let d = fock_dressed_rect((g_cf, g_fc), cand, f_vv, (fo_i, fo_j), fv, kappa);
+    larger(&g_cf.select(ndarray::Axis(1), cand), &d)
+}
+
+/// `g̃/κ` of [`fock_dressed_gate_rect`], with its sign.
+pub(crate) fn fock_dressed_rect(
+    (g_cf, g_fc): (&Array2<f64>, &Array2<f64>),
+    cand: &[usize],
+    f_vv: &Array2<f64>,
+    (fo_i, fo_j): (f64, f64),
     fv: &[f64],
     kappa: f64,
 ) -> Array2<f64> {
@@ -997,9 +1376,104 @@ pub fn fock_dressed_gate_rect(
     gt += &t_cf.dot(&f_fc);
     gt += &g_cc;
     let inv = 1.0 / kappa;
-    Array2::from_shape_fn((nc, nc), |(r, s)| {
-        g_cc[(r, s)].abs().max(gt[(r, s)].abs() * inv)
-    })
+    gt.mapv_inplace(|x| x * inv);
+    gt
+}
+
+/// The numerator of the occupied gate for pair `(i, j)` from the integral blocks
+/// `block(k, l) = J_kl` (any number of virtual rows and columns),
+///
+/// `n = Σ_{k ≠ i} F_ik J_kj + Σ_{k ≠ j} F_kj J_ik`.
+///
+/// With `n_ij[a, b] = n_ji[b, a]`, like `J`. See [`occupied_gate`].
+pub fn occupied_couplings<'a>(
+    f_oo: &Array2<f64>,
+    (i, j): (usize, usize),
+    block: impl Fn(usize, usize) -> ArrayView2<'a, f64>,
+) -> Array2<f64> {
+    let mut n = Array2::<f64>::zeros(block(i, j).dim());
+    for k in (0..f_oo.nrows()).filter(|&k| k != i) {
+        n.scaled_add(f_oo[(i, k)], &block(k, j));
+    }
+    for k in (0..f_oo.nrows()).filter(|&k| k != j) {
+        n.scaled_add(f_oo[(k, j)], &block(i, k));
+    }
+    n
+}
+
+/// `o/κ` from the numerator `n` of [`occupied_couplings`] on the candidate
+/// square,
+///
+/// `o_ij[a, b] = n_ij[a, b] / Δ_ab`,  `Δ_ab = f_aa + f_bb − f_ii − f_jj`:
+///
+/// what the OCCUPIED off-diagonal Fock couplings add to the residual of the
+/// element at `t⁰ = −J/Δ`, with the `Δ` of this pair in the place of those of
+/// `(k, j)` and `(i, k)`, so that `n` is a product of factor columns.
+/// [`fock_dressed_gate`] has the virtual couplings. An element whose integral and
+/// dressed integral are both small can still get its amplitude from the pairs
+/// `(k, j)` and `(i, k)`. The smooth cutoff reads `o/κ` as a third gate, so
+/// such an element does not leave the pattern while its amplitude is large.
+pub fn occupied_gate(
+    mut n: Array2<f64>,
+    cand: &[usize],
+    (fo_i, fo_j): (f64, f64),
+    fv: &[f64],
+    kappa: f64,
+) -> Array2<f64> {
+    assert_eq!(
+        n.dim(),
+        (cand.len(), cand.len()),
+        "occupied_gate: not |cand|²"
+    );
+    assert!(kappa > 0.0, "occupied_gate: kappa must be positive");
+    n.indexed_iter_mut().for_each(|((r, c), x)| {
+        *x /= (fv[cand[r]] + fv[cand[c]] - fo_i - fo_j) * kappa;
+    });
+    n
+}
+
+/// The floor `D_c` of every denominator with virtual `c`
+/// ([`gate_denominator_floor`]), or `None` when some `D_c ≤ 0`.
+fn gate_denominators(fo: &[f64], fv: &[f64]) -> Option<Vec<f64>> {
+    let fv_min = fv.iter().cloned().fold(f64::INFINITY, f64::min);
+    let fo_max = fo.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    fv.iter()
+        .map(|&f| gate_denominator_floor(f, fv_min, fo_max))
+        .map(|x| (x > 0.0 && x.is_finite()).then_some(x))
+        .collect()
+}
+
+/// The least denominator of any element, or `None` when it is not positive.
+pub(crate) fn least_gate_denominator(fo: &[f64], fv: &[f64]) -> Option<f64> {
+    let d = gate_denominators(fo, fv)?;
+    Some(d.into_iter().fold(f64::INFINITY, f64::min))
+}
+
+/// The factors of the bound on the occupied gate,
+///
+/// `|o_ab| ≤ u_ia q_jb + q_ia u_jb`,  `u_ia = ‖Σ_{k ≠ i} F_ik B_ka‖ / D_a`,
+///
+/// from the norms `q_dressed` (`no × nv`, row-major) of the dressed factor
+/// columns: Cauchy-Schwarz on both products, and `Δ_ab ≥ D_a, D_b`. `None` when
+/// some `D_a ≤ 0` (no bound: the caller keeps every virtual).
+pub fn occupied_bound_weights(q_dressed: &[f64], fo: &[f64], fv: &[f64]) -> Option<Vec<f64>> {
+    let d = gate_denominators(fo, fv)?;
+    let over = |row: &[f64]| row.iter().zip(&d).map(|(q, d)| q / d).collect::<Vec<_>>();
+    Some(q_dressed.chunks(fv.len().max(1)).flat_map(over).collect())
+}
+
+/// Whether virtual `a` can index an element of pair `(i, j)`, in either order,
+/// that the occupied gate keeps at `eps`: [`fock_bound_keeps`] for the bound of
+/// [`occupied_bound_weights`]. `q` and `u` are `(values, largest per occupied)`.
+pub fn occupied_bound_keeps(
+    (q, qmax): (&[f64], &[f64]),
+    (u, umax): (&[f64], &[f64]),
+    nv: usize,
+    (i, j, a): (usize, usize, usize),
+    (eps, kappa): (f64, f64),
+) -> bool {
+    let most = |i: usize, j: usize| u[i * nv + a] * qmax[j] + q[i * nv + a] * umax[j];
+    most(i, j).max(most(j, i)) / kappa >= eps
 }
 
 /// Per-occupied weights of the Fock-aware Schwarz bound on the dressed gate
@@ -1022,15 +1496,7 @@ pub fn fock_bound_weights(
 ) -> Option<(Vec<f64>, Vec<f64>)> {
     let nv = fv.len();
     assert_eq!(q.len(), no * nv, "fock_bound_weights: q is not no·nv");
-    let fv_min = fv.iter().cloned().fold(f64::INFINITY, f64::min);
-    let fo_max = fo.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let d: Vec<f64> = fv
-        .iter()
-        .map(|&f| gate_denominator_floor(f, fv_min, fo_max))
-        .collect();
-    if d.iter().any(|&x| !(x > 0.0 && x.is_finite())) {
-        return None;
-    }
+    let d = gate_denominators(fo, fv)?;
     let fabs = Array2::from_shape_fn((nv, nv), |(a, c)| {
         if a == c {
             0.0
@@ -1097,8 +1563,11 @@ pub fn fock_bound_keeps(
 /// [`pair_block_from_g_cand`] for pair (i, j) AND, when `i ≠ j`, its mirror
 /// (j, i) from `gᵀ`, with the optional Fock-propagated gate
 /// ([`fock_dressed_gate`], `fock_screen = Some(κ)`). `None` is exactly the
-/// two plain calls (the production default). Inert at `eps == 0`, where the
-/// mask already keeps everything.
+/// two plain calls. Inert at `eps == 0`, where the mask already keeps
+/// everything. `eps` is a [`Cutoff`]; a bare number is the sharp mask at that
+/// threshold. `occupied` is the numerator of the occupied gate on the candidate
+/// square ([`occupied_couplings`] of the scaled integrals); it is read only where
+/// [`occupied_kappa`] gives a κ.
 #[allow(clippy::too_many_arguments)]
 pub fn pair_blocks_screened(
     i: usize,
@@ -1109,20 +1578,152 @@ pub fn pair_blocks_screened(
     f_vv: &Array2<f64>,
     fo: &[f64],
     fv: &[f64],
-    eps: f64,
+    eps: impl Into<Cutoff>,
     fock_screen: Option<f64>,
+    near: &NearLevels,
+    occupied: Option<Array2<f64>>,
 ) -> Vec<PairBlock> {
-    let gate = match fock_screen {
-        Some(kappa) if eps > 0.0 => Some(fock_dressed_gate(g, cand, f_vv, fo[i], fo[j], fv, kappa)),
-        _ => None,
-    };
-    pair_blocks_with_gate(i, j, g, gate.as_ref(), cand, nv_full, f_vv, fo, fv, eps)
+    let _ = nv_full;
+    let fock = (f_vv, fo, fv);
+    let cut = (eps.into(), near);
+    pair_blocks_in_reach((i, j), g, (cand, &[]), fock, cut, fock_screen, occupied)
 }
 
-/// [`pair_blocks_screened`] with the gate already evaluated (`None`: the
-/// plain Eq-8 mask on `g`). The caller that pre-filters the candidate set
-/// forms the dressed gate with the full-space intermediate sums
-/// ([`fock_dressed_gate_rect`]) and hands it in here.
+/// [`pair_blocks_screened`] with the weight of an element multiplied by
+/// `reach[r] · reach[c]`, one factor in `[0, 1]` per candidate virtual (empty:
+/// all 1). It works at ε = 0 and under any [`Cutoff`]; elements the product
+/// switches carry a level shift.
+pub(crate) fn pair_blocks_in_reach(
+    (i, j): (usize, usize),
+    g: &Array2<f64>,
+    (cand, reach): (&[usize], &[f64]),
+    fock: (&Array2<f64>, &[f64], &[f64]),
+    (cut, near): (Cutoff, &NearLevels),
+    fock_screen: Option<f64>,
+    occupied: Option<Array2<f64>>,
+) -> Vec<PairBlock> {
+    let (f_vv, fo, fv) = fock;
+    let e_occ = (fo[i], fo[j]);
+    let mut dressed = Vec::with_capacity(2);
+    if let Some(kappa) = fock_screen.filter(|_| cut.eps > 0.0) {
+        dressed.push(fock_dressed(g, cand, f_vv, e_occ, fv, kappa));
+    }
+    if let (Some(n), Some(kappa)) = (occupied, occupied_kappa(cut, fock_screen)) {
+        dressed.push(occupied_gate(n, cand, e_occ, fv, kappa));
+    }
+    gated_blocks((i, j), (g, g), &dressed, cand, (fo, fv), (cut, near), reach)
+}
+
+/// κ of the occupied gate ([`occupied_gate`]): the Fock screen's under a smooth
+/// cutoff. `None` for the sharp mask, at ε = 0 and without the Fock screen.
+pub fn occupied_kappa(cut: Cutoff, fock_screen: Option<f64>) -> Option<f64> {
+    fock_screen.filter(|_| cut.is_smooth())
+}
+
+/// The weights of a smooth cutoff for one pair's candidate square, from the
+/// integrals `gate` and, with the Fock screen, the `dressed` ones (the virtual and
+/// the occupied gate), each averaged over the hard virtuals close in energy.
+///
+/// `w` is the same for `(a, b)` and `(b, a)`, and transposing every gate (the
+/// mirror pair) leaves it alone, so the level shift is symmetric under
+/// `i ↔ j, a ↔ b`.
+pub(crate) fn smooth_weights(
+    gate: &Array2<f64>,
+    dressed: &[Array2<f64>],
+    cand: &[usize],
+    (cut, near): (Cutoff, &NearLevels),
+) -> Array2<f64> {
+    let gates: Vec<Array2<f64>> = std::iter::once(gate)
+        .chain(dressed)
+        .map(|g| near.average(g, cand))
+        .collect();
+    cut.weights(&gates.iter().collect::<Vec<_>>())
+}
+
+/// The block of pair `(i, j)` under `cut` (none where nothing is kept), which
+/// stands for `(j, i)` too: the integrals `g` on `cand × cand`, kept by the values
+/// `gate` or, with the Fock screen, by the `dressed` ones ([`fock_dressed_gate`],
+/// its `g̃/κ`, and [`occupied_gate`]). A sharp cutoff keeps an
+/// element with `|gate|` or `|dressed|` above ε in either order of the
+/// virtuals. A smooth one keeps those with a weight ([`Cutoff::weight`]) and
+/// gives them the level shift of [`crate::cutoff`]; it reads the gates averaged
+/// over the hard virtuals close in energy (`near`).
+pub fn pair_blocks_gated(
+    (i, j): (usize, usize),
+    g: &Array2<f64>,
+    gate: &Array2<f64>,
+    dressed: &[Array2<f64>],
+    cand: &[usize],
+    e: (&[f64], &[f64]),
+    cut: (Cutoff, &NearLevels),
+) -> Vec<PairBlock> {
+    gated_blocks((i, j), (g, gate), dressed, cand, e, cut, &[])
+}
+
+/// [`pair_blocks_gated`] with the factors of [`pair_blocks_in_reach`].
+fn gated_blocks(
+    (i, j): (usize, usize),
+    (g, gate): (&Array2<f64>, &Array2<f64>),
+    dressed: &[Array2<f64>],
+    cand: &[usize],
+    (fo, fv): (&[f64], &[f64]),
+    (cut, near): (Cutoff, &NearLevels),
+    reach: &[f64],
+) -> Vec<PairBlock> {
+    let sharp = |gate: Option<&Array2<f64>>, eps: f64| {
+        pair_blocks_with_gate(i, j, g, gate, cand, fv.len(), fo, fv, eps)
+    };
+    let any = || {
+        let any = dressed.iter().fold(None, |m: Option<Array2<f64>>, d| {
+            Some(larger(m.as_ref().unwrap_or(gate), d))
+        });
+        any.unwrap_or_else(|| gate.clone())
+    };
+    let whole = reach.iter().all(|&h| h == 1.0);
+    if !cut.is_smooth() && whole {
+        return sharp(Some(&any()), cut.eps);
+    }
+    let mut w = match (cut.is_smooth(), cut.eps > 0.0) {
+        (true, _) => smooth_weights(gate, dressed, cand, (cut, near)),
+        (false, true) => {
+            let any = any();
+            let kept = |x: f64, y: f64| f64::from(x.abs().max(y.abs()) > cut.eps);
+            Array2::from_shape_fn(any.dim(), |(r, c)| kept(any[(r, c)], any[(c, r)]))
+        }
+        (false, false) => Array2::ones(gate.dim()),
+    };
+    if !whole {
+        assert_eq!(reach.len(), cand.len(), "one factor per candidate");
+        for ((r, c), w) in w.indexed_iter_mut() {
+            *w *= reach[r] * reach[c];
+        }
+    }
+    let mut blocks = sharp(Some(&w), WEIGHT_FLOOR);
+    fade(&mut blocks, &w, cand);
+    blocks
+}
+
+/// Give the kept elements of a pair's block (none: nothing to do) the level shift
+/// of their weights `w`, on the candidate square.
+fn fade(blocks: &mut [PairBlock], w: &Array2<f64>, cand: &[usize]) {
+    let Some(pb) = blocks.first() else {
+        return;
+    };
+    // `w` is symmetric, so the block serves both orders of the pair
+    let kept: Vec<usize> = (0..cand.len())
+        .filter(|&k| pb.pos_da[cand[k]] != usize::MAX)
+        .collect();
+    let w = w
+        .select(ndarray::Axis(0), &kept)
+        .select(ndarray::Axis(1), &kept);
+    let shift = level_shift(&w, &pb.denom);
+    for pb in blocks {
+        pb.denom.shift = Arc::clone(&shift);
+    }
+}
+
+/// [`pair_blocks_screened`] of a sharp mask with the gate already evaluated
+/// (`None`: the plain Eq-8 mask on `g`).
 #[allow(clippy::too_many_arguments)]
 pub fn pair_blocks_with_gate(
     i: usize,
@@ -1131,27 +1732,13 @@ pub fn pair_blocks_with_gate(
     gate: Option<&Array2<f64>>,
     cand: &[usize],
     nv_full: usize,
-    f_vv: &Array2<f64>,
     fo: &[f64],
     fv: &[f64],
     eps: f64,
 ) -> Vec<PairBlock> {
-    let mut out = Vec::with_capacity(if i == j { 1 } else { 2 });
-    let gate_ij = gate.unwrap_or(g);
-    if let Some(pb) =
-        pair_block_from_g_cand_gated(i, j, g, gate_ij, cand, nv_full, f_vv, fo, fv, eps)
-    {
-        out.push(pb);
-    }
-    if i != j {
-        let gt = g.t().to_owned();
-        let gate_t = gate.map(|x| x.t().to_owned());
-        let gate_ji = gate_t.as_ref().unwrap_or(&gt);
-        let fock = (f_vv, fo, fv);
-        let pb = masked_pair_block((j, i), (&gt, gate_ji), cand, fock, eps, out.first());
-        out.extend(pb);
-    }
-    out
+    let gate = gate.unwrap_or(g);
+    let block = pair_block_from_g_cand_gated(i, j, g, gate, cand, nv_full, fo, fv, eps);
+    Vec::from_iter(block)
 }
 
 /// Zero out elements of `x` that lie outside the sparsity pattern `pat`.
@@ -1171,7 +1758,8 @@ pub fn kept_fraction(rg: &Ragged, no: usize, nv: usize) -> f64 {
     let kept: u64 = rg
         .pairs
         .iter()
-        .map(|pb| pb.pat.iter().filter(|&&x| x).count() as u64)
+        .enumerate()
+        .map(|(p, pb)| (rg.orders(p) * pb.pat.iter().filter(|&&x| x).count()) as u64)
         .sum();
     let total = (no * nv) as u64 * (no * nv) as u64;
     kept as f64 / total as f64
@@ -1189,15 +1777,16 @@ pub fn dot_blocks(x: &[Array2<f64>], y: &[Array2<f64>]) -> f64 {
     per_block.into_iter().sum()
 }
 
-/// Ragged PCG on the fixed pattern: solve P A P t = −P J.
+/// Ragged PCG on the fixed pattern: solve P A P t = −P J. Errors as
+/// [`solve_ragged_with`].
 pub fn solve_ragged(
     rg: &Ragged,
     f_oo: &Array2<f64>,
     rtol: f64,
     max_iter: usize,
-) -> (Vec<Array2<f64>>, usize, f64, bool, u64) {
-    let s = solve_ragged_traced(rg, f_oo, rtol, max_iter);
-    (s.t, s.iterations, s.relres, s.converged, s.flops_per_matvec)
+) -> Result<(Vec<Array2<f64>>, usize, f64, bool, u64), FerricError> {
+    let s = solve_ragged_traced(rg, f_oo, rtol, max_iter)?;
+    Ok((s.t, s.iterations, s.relres, s.converged, s.flops_per_matvec))
 }
 
 /// [`solve_ragged`] with a caller-supplied pattern-projected SPD matvec, the
@@ -1209,7 +1798,7 @@ pub fn solve_ragged(
 ///
 /// # Errors
 ///
-/// IO errors of the disk tier.
+/// Fock blocks that are not symmetric, and IO errors of the disk tier.
 pub fn solve_ragged_into<F>(
     rg: &Ragged,
     rtol: f64,
@@ -1244,68 +1833,44 @@ pub struct RaggedSolve {
     pub trace: CgTrace,
 }
 
-/// Which matvec a ragged PCG solve ran: through a [`SolvePlan`] (the
-/// gather intersections resolved once) or [`matvec_indexed`] (recomputed
-/// every matvec, no extra memory). Bitwise the same result either way.
+/// Which matvec a ragged PCG solve ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatvecPath {
-    /// Through a prebuilt [`SolvePlan`].
-    Planned,
-    /// Through [`matvec_indexed`], with no plan.
-    Indexed,
+    /// The product on one block per pair ([`crate::pair_product`]).
+    Halved,
 }
 
 impl MatvecPath {
-    /// Lower-case label for printouts (`"planned"` / `"indexed"`).
+    /// Lower-case label for printouts (`"halved"`).
     pub fn as_str(self) -> &'static str {
         match self {
-            MatvecPath::Planned => "planned",
-            MatvecPath::Indexed => "indexed",
+            MatvecPath::Halved => "halved",
         }
     }
 }
 
-/// The plan decision of one solve: the path taken, the plan's size
-/// ([`SolvePlan::bytes_for`]; reported even when the plan was not built)
-/// and the footprint resident beside it for the whole solve
-/// ([`solve_resident_bytes`]).
+/// What one solve ran through: the path, the size of its plan and the footprint
+/// resident beside it for the whole solve ([`solve_resident_bytes`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlanDecision {
     /// The matvec the solve ran.
     pub path: MatvecPath,
-    /// Size of the solve plan in bytes, whether or not it was built.
+    /// Size of the solve plan in bytes.
     pub plan_bytes: usize,
-    /// Bytes resident beside the plan for the whole solve (`rg` plus the PCG
-    /// vectors).
+    /// Bytes resident beside the plan for the whole solve (`rg`, the PCG
+    /// vectors and one worker of the matvec).
     pub resident_bytes: usize,
 }
 
-/// [`solve_ragged`] that also returns the CG coefficient trace, budgeted
-/// against the resolved default memory budget
-/// ([`ferric_core::memory::resolve_budget_bytes`]); see
-/// [`solve_ragged_budgeted`].
+/// [`solve_ragged`] that also returns the CG coefficient trace: [`solve_ragged_with`]
+/// at ρ* = 0.
 pub fn solve_ragged_traced(
     rg: &Ragged,
     f_oo: &Array2<f64>,
     rtol: f64,
     max_iter: usize,
-) -> RaggedSolve {
-    let budget = ferric_core::memory::resolve_budget_bytes(None);
-    solve_ragged_budgeted(rg, f_oo, rtol, max_iter, budget).0
-}
-
-/// The ragged PCG solve with the [`SolvePlan`] charged to a memory budget,
-/// every Fvv product dense: [`solve_ragged_budgeted_with`] at ρ* = 0,
-/// returning the solve and the plan decision only.
-pub fn solve_ragged_budgeted(
-    rg: &Ragged,
-    f_oo: &Array2<f64>,
-    rtol: f64,
-    max_iter: usize,
-    budget_bytes: usize,
-) -> (RaggedSolve, PlanDecision) {
-    let b = solve_ragged_budgeted_with(rg, f_oo, rtol, max_iter, budget_bytes, 0.0);
-    (b.solve, b.decision)
+) -> Result<RaggedSolve, FerricError> {
+    solve_ragged_with(rg, f_oo, rtol, max_iter, 0.0).map(|b| b.solve)
 }
 
 /// A budgeted ragged solve together with the operator it ran on, kept so a
@@ -1317,79 +1882,72 @@ pub struct BudgetedSolve {
     pub solve: RaggedSolve,
     /// Which matvec ran and the byte counts behind that choice.
     pub decision: PlanDecision,
-    plan: Option<SolvePlan>,
+    plan: PairPlan,
     _charge: Option<ferric_core::memory::pool::Reservation>,
 }
 
 impl BudgetedSolve {
-    /// The plan the solve ran through; `None` on the indexed fallback.
-    pub fn plan(&self) -> Option<&SolvePlan> {
-        self.plan.as_ref()
+    /// The plan the solve ran through.
+    pub fn plan(&self) -> Option<&PairPlan> {
+        Some(&self.plan)
     }
 }
 
-/// The ragged PCG solve with the [`SolvePlan`] charged to a memory budget.
-/// The plan's size, sparse Fvv lists included, is computed BEFORE it is
-/// built ([`SolvePlan::bytes_for_with_threshold`], ρ* = `fvv_rho_star`),
-/// and it is admitted against what `budget_bytes` has left after the
-/// solve's resident footprint ([`solve_resident_bytes`]: `rg` plus the PCG
-/// vectors), not against the whole budget. When it does not fit there, or
-/// an installed global memory pool cannot hold plan + resident, the solve
-/// runs on the plan-free [`matvec_indexed`] instead (logged on stderr; every
-/// Fvv product is then dense). With ρ* = 0 both paths give
-/// bitwise-identical iterates, so the fallback costs time, never accuracy.
-pub fn solve_ragged_budgeted_with(
+/// The ragged PCG solve with its vectors in memory. The blocks whose retained
+/// density is below ρ* = `fvv_rho_star` take the sparse Fvv product
+/// ([`PairPlan`]). The matvec runs as many workers as the process pool holds,
+/// and the iterates have the same bits for every number of them.
+///
+/// # Errors
+///
+/// Fock blocks that are not symmetric, and a pair stored in both orders
+/// ([`crate::pair_product::check_system`]).
+pub fn solve_ragged_with(
     rg: &Ragged,
     f_oo: &Array2<f64>,
     rtol: f64,
     max_iter: usize,
-    budget_bytes: usize,
     fvv_rho_star: f64,
-) -> BudgetedSolve {
-    solve_ragged_budgeted_steered(rg, f_oo, rtol, max_iter, budget_bytes, fvv_rho_star, |_| {
-        None
-    })
+) -> Result<BudgetedSolve, FerricError> {
+    solve_ragged_steered(rg, f_oo, rtol, max_iter, fvv_rho_star, |_| None)
 }
 
-/// [`solve_ragged_budgeted_with`] with a CONTINUATION rule. Each time the PCG
+/// [`solve_ragged_with`] with a CONTINUATION rule. Each time the PCG
 /// reaches its current tolerance, `steer(relres)` may return a tighter one;
 /// the SAME Krylov sequence then carries on (no restart, no extra matvec), so
 /// the iterates are bitwise those of a straight solve at the final tolerance.
 /// `cg_max_iter` bounds the iterations over all the stages together.
-#[allow(clippy::too_many_arguments)]
-pub fn solve_ragged_budgeted_steered<S>(
+pub fn solve_ragged_steered<S>(
     rg: &Ragged,
     f_oo: &Array2<f64>,
     rtol: f64,
     max_iter: usize,
-    budget_bytes: usize,
     fvv_rho_star: f64,
     steer: S,
-) -> BudgetedSolve
+) -> Result<BudgetedSolve, FerricError>
 where
     S: FnMut(f64) -> Option<f64>,
 {
-    budgeted_steered_rhs(
+    steered_rhs(
         rg,
         f_oo,
-        neg_j_rhs(rg),
+        (neg_j_rhs(rg), Parity::Even),
         rtol,
         max_iter,
-        (budget_bytes, Tier::Memory.into()),
+        Tier::Memory.into(),
         fvv_rho_star,
         steer,
     )
-    .expect("a solve in memory does no IO")
 }
 
-/// [`solve_ragged_budgeted_steered`] with the PCG vectors where
+/// [`solve_ragged_steered`] with the PCG vectors where
 /// [`pcg_place`] puts them under `budget_bytes` and the storage policy: the
 /// same bits, and [`PCG_OFF_MEMORY_VECTORS`] instead of
 /// [`PCG_RESIDENT_VECTORS`] vectors in memory when they are on disk.
 ///
 /// # Errors
 ///
-/// IO errors of the disk tier.
+/// Fock blocks that are not symmetric, and IO errors of the disk tier.
 pub fn solve_ragged_stored_steered<S>(
     rg: &Ragged,
     f_oo: &Array2<f64>,
@@ -1403,13 +1961,13 @@ where
     S: FnMut(f64) -> Option<f64>,
 {
     let place = pcg_place(rg, budget_bytes);
-    budgeted_steered_rhs(
+    steered_rhs(
         rg,
         f_oo,
-        neg_j_rhs(rg),
+        (neg_j_rhs(rg), Parity::Even),
         rtol,
         max_iter,
-        (budget_bytes, place),
+        place,
         fvv_rho_star,
         steer,
     )
@@ -1418,21 +1976,20 @@ where
 /// Ragged PCG on the Fock operator with a caller-supplied right-hand side:
 /// solves `P A P t = P rhs` (the amplitude equations are `rhs = −J`, which is
 /// what [`solve_ragged`] passes). `rhs` holds one `(|Da|, |Db|)` block per
-/// pair in `rg.pairs` order. Budgeted like [`solve_ragged_traced`] (resolved
-/// default budget, every Fvv product dense), so `rhs = −J` reproduces
-/// [`solve_ragged_traced`] bit for bit.
+/// stored pair in `rg.pairs` order, for the order `(i, j)` it is stored in: that of
+/// `(j, i)` is taken as its transpose. Every Fvv product is dense, as in
+/// [`solve_ragged_traced`], so `rhs = −J` reproduces it bit for bit. Errors as
+/// [`solve_ragged_with`].
 pub fn solve_ragged_rhs(
     rg: &Ragged,
     f_oo: &Array2<f64>,
     rhs: &[Array2<f64>],
     rtol: f64,
     max_iter: usize,
-) -> RaggedSolve {
-    let budget = ferric_core::memory::resolve_budget_bytes(None);
-    let at = (budget, Tier::Memory.into());
-    budgeted_steered_rhs(rg, f_oo, rhs.to_vec(), rtol, max_iter, at, 0.0, |_| None)
-        .expect("a solve in memory does no IO")
-        .solve
+) -> Result<RaggedSolve, FerricError> {
+    let at = Tier::Memory.into();
+    let rhs = (rhs.to_vec(), Parity::Even);
+    steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, 0.0, |_| None).map(|b| b.solve)
 }
 
 /// [`solve_ragged_rhs`] under an explicit budget, with the PCG vectors at
@@ -1440,117 +1997,79 @@ pub fn solve_ragged_rhs(
 /// [`solve_ragged_stored_steered`] does). The bits do not depend on the tier.
 ///
 /// The solve needs a symmetric positive definite Fock operator (symmetric
-/// `f_oo` and Fvv blocks, a gap between them) and nothing of `rhs`: neither
-/// swap nor pair symmetry, and elements off the pattern are projected out.
+/// `f_oo` and Fvv, a gap between them). Elements of `rhs` off the pattern are
+/// projected out. Its parity says what the blocks are in the other order
+/// of a pair; a right-hand side without a parity is two solves
+/// ([`crate::pair_product::split`]).
 ///
 /// # Errors
 ///
-/// IO errors of the disk tier.
+/// Fock blocks that are not symmetric, and IO errors of the disk tier.
 pub fn solve_ragged_rhs_stored(
     rg: &Ragged,
     f_oo: &Array2<f64>,
-    rhs: Vec<Array2<f64>>,
+    rhs: (Vec<Array2<f64>>, Parity),
     rtol: f64,
     max_iter: usize,
     budget_bytes: usize,
     tier: Option<Tier>,
 ) -> Result<BudgetedSolve, FerricError> {
-    let at = (
-        budget_bytes,
-        PcgPlace {
-            tier: tier.unwrap_or_else(|| pcg_tier(rg, budget_bytes)),
-            panel_elems: pcg_panel_elems(rg, budget_bytes),
-        },
-    );
-    budgeted_steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, 0.0, |_| None)
+    let at = PcgPlace {
+        tier: tier.unwrap_or_else(|| pcg_tier(rg, budget_bytes)),
+        panel_elems: pcg_panel_elems(rg, budget_bytes),
+    };
+    steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, 0.0, |_| None)
 }
 
-/// [`solve_ragged_budgeted_steered`] with an explicit right-hand side,
+/// [`solve_ragged_steered`] with an explicit right-hand side,
 /// and the place of the PCG vectors.
 #[allow(clippy::too_many_arguments)]
-fn budgeted_steered_rhs<S>(
+fn steered_rhs<S>(
     rg: &Ragged,
     f_oo: &Array2<f64>,
-    rhs: Vec<Array2<f64>>,
+    (rhs, parity): (Vec<Array2<f64>>, Parity),
     rtol: f64,
     max_iter: usize,
-    (budget_bytes, place): (usize, PcgPlace),
+    place: PcgPlace,
     fvv_rho_star: f64,
     steer: S,
 ) -> Result<BudgetedSolve, FerricError>
 where
     S: FnMut(f64) -> Option<f64>,
 {
+    crate::pair_product::check_system(rg, f_oo)?;
     let resident_bytes = solve_bytes_at(rg, max_iter, place.tier);
-    // Under a share both sizes cover this rank's owned blocks.
-    let plan_bytes = SolvePlan::bytes_for_with_threshold(rg, f_oo, fvv_rho_star);
-    let Some(charge) = admit_plan(plan_bytes, resident_bytes, budget_bytes) else {
-        eprintln!(
-            "  ragged PCG: gather plan ({:.3} GB) + resident solve ({:.3} GB) over the \
-             memory budget ({:.3} GB) or the pool; using the plan-free indexed matvec \
-             (same result, slower)",
-            plan_bytes as f64 / 1e9,
-            resident_bytes as f64 / 1e9,
-            budget_bytes as f64 / 1e9
-        );
-        let solve = pcg_steered(
-            rg,
-            rhs,
-            rtol,
-            max_iter,
-            place,
-            |p, first, ap, flops| matvec_indexed_from(rg, f_oo, p, first, ap, flops),
-            steer,
-        )?;
-        return Ok(BudgetedSolve {
-            solve,
-            decision: PlanDecision {
-                path: MatvecPath::Indexed,
-                plan_bytes,
-                resident_bytes,
-            },
-            plan: None,
-            _charge: None,
-        });
+    let plan = PairPlan::new(rg, fvv_rho_star);
+    let decision = PlanDecision {
+        path: MatvecPath::Halved,
+        plan_bytes: plan.heap_bytes(),
+        resident_bytes,
     };
-    let plan = SolvePlan::with_fvv_threshold(rg, f_oo, fvv_rho_star);
+    // The workers of the matvec charge themselves. Where the pool does not hold
+    // the rest, the solve runs without the charge: the blocks exist already.
+    let charge = ferric_core::memory::pool::try_reserve_global(
+        "ragged PCG solve",
+        (decision.plan_bytes + resident_bytes).saturating_sub(worker_bytes(rg)),
+    );
     crate::lmp2_direct::mem_trace(
         "solve-plan",
-        &[("plan", plan_bytes), ("resident", resident_bytes)],
+        &[("plan", decision.plan_bytes), ("resident", resident_bytes)],
     );
+    let product = plan.product(rg, f_oo, parity)?;
     let solve = pcg_steered(
         rg,
         rhs,
         rtol,
         max_iter,
         place,
-        |p, first, ap, flops| matvec_planned_from(rg, &plan, p, first, ap, flops),
+        |p, first, ap, flops| product.apply_from(p, first, ap, flops),
         steer,
     )?;
     Ok(BudgetedSolve {
         solve,
-        decision: PlanDecision {
-            path: MatvecPath::Planned,
-            plan_bytes,
-            resident_bytes,
-        },
-        plan: Some(plan),
-        _charge: Some(charge),
-    })
-}
-
-/// The ragged PCG solve through a caller-built [`SolvePlan`] (UNBUDGETED:
-/// the caller owns the plan's memory). Tests use it to pick the Fvv product
-/// mode ([`SolvePlan::with_fvv_threshold`]) and to reuse the plan after the
-/// solve.
-pub fn solve_ragged_planned(
-    rg: &Ragged,
-    plan: &SolvePlan,
-    rtol: f64,
-    max_iter: usize,
-) -> RaggedSolve {
-    pcg_core(rg, rtol, max_iter, |p, first, ap, flops| {
-        matvec_planned_from(rg, plan, p, first, ap, flops)
+        decision,
+        plan,
+        _charge: charge,
     })
 }
 
@@ -1648,7 +2167,7 @@ where
         matvec_into,
         |_| None,
     )
-    .expect("a solve in memory does no IO")
+    .expect("symmetric Fock blocks; a solve in memory does no IO")
 }
 
 /// The amplitude equations' right-hand side `−J`, one block per pair (not
@@ -1668,6 +2187,17 @@ fn owned_blocks<R: Send>(
         .filter(|&k| rg.owns(k))
         .map(f)
         .collect()
+}
+
+/// The parts of the owned blocks of `panel` in the inner product of `x`, every
+/// block, and `y`, those of the panel.
+fn panel_dots(
+    rg: &Ragged,
+    panel: (usize, usize),
+    x: &[Array2<f64>],
+    y: &[Array2<f64>],
+) -> Vec<f64> {
+    owned_blocks(rg, panel, |k| rg.weighted_dot(k, &x[k], &y[k - panel.0]))
 }
 
 /// The solve of a zero right-hand side.
@@ -1695,7 +2225,7 @@ fn project_blocks(rg: &Ragged, b: &mut [Array2<f64>]) {
             (pb.da.len(), pb.db.len()),
             "ragged PCG: rhs block shape"
         );
-        apply_pattern(b, &pb.pat, pb.db.len());
+        pb.project(b);
     }
 }
 
@@ -1748,7 +2278,7 @@ where
         let (matvec_into, flops) = (&mut self.matvec_into, &mut self.flops);
         self.ap.write(&self.passes, |pan, ab| {
             matvec_into(p, pan.0, ab, flops);
-            dots.extend(owned_blocks(rg, pan, |k| (&p[k] * &ab[k - pan.0]).sum()));
+            dots.extend(panel_dots(rg, pan, p, ab));
         })?;
         Ok(self.sum(&dots))
     }
@@ -1776,7 +2306,7 @@ where
                 .for_each(|(_, (rk, apk))| rk.scaled_add(-alpha, apk));
             for (x, y) in owned_blocks(rg, pan, |k| {
                 let rk = &rb[k - pan.0];
-                ((rk * rk).sum(), over_denominator(rg, k, rk))
+                (rg.weighted_dot(k, rk, rk), over_denominator(rg, k, rk))
             }) {
                 rr.push(x);
                 rz.push(y);
@@ -1817,9 +2347,9 @@ where
     }
 }
 
-/// `Σ r²/denom` over block `k`, whose residual is `rk`.
+/// `Σ r²/denom` over the ordered pairs of block `k`, whose residual is `rk`.
 fn over_denominator<S: Data<Elem = f64>>(rg: &Ragged, k: usize, rk: &ArrayBase<S, Ix2>) -> f64 {
-    (rk * &rg.pairs[k].denom.divide(rk)).sum()
+    (rk * &rg.pairs[k].denom.divide(rk)).sum() * rg.weight(k)
 }
 
 /// The solve behind every ragged one, with a continuation rule: on reaching
@@ -1903,345 +2433,14 @@ where
     })
 }
 
-/// Index-passing form of the ragged matvec (the one actually used).
-///
-/// Rayon-parallel over output pairs (2026-08-17: the serial version was
-/// the measured dominant solver cost — 62 of 108 s on alkane_12/eps=1e-4
-/// while the rayon ring product took 29 s). Each block is computed wholly
-/// inside one task with the SAME per-block arithmetic order as the serial
-/// version (fvv GEMMs, by_j edges, by_i edges, pattern projection), so
-/// the output is bit-identical and deterministic under any schedule.
-pub fn matvec_indexed(
-    rg: &Ragged,
-    f_oo: &Array2<f64>,
-    t: &[Array2<f64>],
-    flops: &mut u64,
-) -> Vec<Array2<f64>> {
-    let mut out: Vec<Array2<f64>> = rg.pairs.iter().map(|_| Array2::zeros((0, 0))).collect();
-    matvec_indexed_into(rg, f_oo, t, &mut out, flops);
-    out
-}
-
-/// [`matvec_indexed`] writing each block into its slot of `out` (prior
-/// contents replaced) as soon as it is computed, so the matvec holds one
-/// block per rayon worker beside `out` instead of a second full
-/// amplitude-shaped vector. Same per-block arithmetic: bitwise
-/// [`matvec_indexed`].
-pub fn matvec_indexed_into(
-    rg: &Ragged,
-    f_oo: &Array2<f64>,
-    t: &[Array2<f64>],
-    out: &mut [Array2<f64>],
-    flops: &mut u64,
-) {
-    matvec_indexed_from(rg, f_oo, t, 0, out, flops);
-}
-
-/// The blocks `first..first + out.len()` of [`matvec_indexed_into`]'s output.
-pub fn matvec_indexed_from(
-    rg: &Ragged,
-    f_oo: &Array2<f64>,
-    t: &[Array2<f64>],
-    first: usize,
-    out: &mut [Array2<f64>],
-    flops: &mut u64,
-) {
-    let fl: u64 = out
-        .par_iter_mut()
-        .zip(rg.pairs[first..].par_iter())
-        .enumerate()
-        .map(|(k, (slot, pb))| {
-            let p_idx = first + k;
-            if !rg.owns(p_idx) {
-                // another rank's output block
-                *slot = Array2::zeros((0, 0));
-                return 0;
-            }
-            let (na, nb) = (pb.da.len(), pb.db.len());
-            let mut fl = (na * na * nb + na * nb * nb) as u64;
-            let mut r = pb.fvv_aa.dot(&t[p_idx]);
-            r += &t[p_idx].dot(&*pb.fvv_bb);
-            for &q in &rg.by_j[&pb.j] {
-                let qb = &rg.pairs[q];
-                let f = f_oo[(pb.i, qb.i)];
-                if f == 0.0 {
-                    continue;
-                }
-                gather_into(&mut r, qb, pb, -f, &t[q], &mut fl);
-            }
-            for &q in &rg.by_i[&pb.i] {
-                let qb = &rg.pairs[q];
-                let f = f_oo[(qb.j, pb.j)];
-                if f == 0.0 {
-                    continue;
-                }
-                gather_into(&mut r, qb, pb, -f, &t[q], &mut fl);
-            }
-            apply_pattern(&mut r, &pb.pat, nb);
-            *slot = r;
-            fl
-        })
-        .sum();
-    *flops += fl;
-}
-
-/// One Fock-coupling edge of an output pair's matvec: source pair `q` and
-/// coefficient `-f_oo[..]`. The index intersection is resolved by
-/// [`gather_into`] on each call (as contiguous column runs, a cost linear in
-/// the domain sizes), so the plan holds no per-element indices.
-#[derive(Debug, Clone)]
-struct PlanEdge {
-    q: usize,
-    coeff: f64,
-}
-
-fn flat_u32(k: usize) -> u32 {
-    u32::try_from(k).expect("pair block larger than 2^32 elements")
-}
-
-/// The hoisted plan of [`matvec_indexed`] for a FIXED pattern and `f_oo`:
-/// every output block's Fock-coupled partners and their coefficients,
-/// resolved once. Edges with a zero Fock coupling are dropped at build time,
-/// exactly as the indexed matvec skips them; the edge order is by_j then
-/// by_i, as there. Each edge's gather runs through the same [`gather_into`]
-/// as the indexed matvec, so with every Fvv product dense the two are
-/// bitwise the same.
-///
-/// (Until 2026-11 the plan also stored one `(u32, u32)` index pair per
-/// gathered element: 9.0 GB at C16H34/cc-pVDZ, ε = 3·10⁻⁵, which pushed
-/// such solves onto the indexed fallback. [`gather_into`] now resolves the
-/// intersection per call as contiguous column runs, faster than streaming
-/// those indices.)
-///
-/// It also fixes each block's Fvv product mode ([`SolvePlan::with_fvv_threshold`]).
-///
-/// Under a [`RaggedShare`] the plan covers this rank's owned OUTPUT blocks
-/// only: a block it does not own gets no edges and no Fvv list. An owned
-/// block's edges still point at any source block, owned or not (the search
-/// direction is whole on every rank), and are the same edges the plan of the
-/// unshared system gives that block.
-#[derive(Debug, Clone)]
-pub struct SolvePlan {
-    edges: Vec<Vec<PlanEdge>>,
-    /// Per block: `None` → the two dense Fvv GEMMs; `Some(nz)` → the sparse
-    /// scatter over the block's retained `(row, col)` elements.
-    fvv_sparse: Vec<Option<Vec<(u32, u32)>>>,
-    /// Owned blocks of the system the plan was built on ([`n_owned`]).
-    n_owned: usize,
-}
-
-/// Blocks this rank owns (every block without a share).
-fn n_owned(rg: &Ragged) -> usize {
-    (0..rg.pairs.len()).filter(|&p| rg.owns(p)).count()
-}
-
-/// The Fock-coupled source pairs of output pair `p` in [`matvec_indexed`]'s
-/// order (by_j then by_i), zero couplings dropped: `(q, f_oo coefficient)`.
-/// None for a block this rank does not own (the plan's ownership filter).
-fn plan_partners(rg: &Ragged, f_oo: &Array2<f64>, p: usize) -> Vec<(usize, f64)> {
-    let mut out = Vec::new();
-    if !rg.owns(p) {
-        return out;
-    }
-    let pb = &rg.pairs[p];
-    for &q in &rg.by_j[&pb.j] {
-        let f = f_oo[(pb.i, rg.pairs[q].i)];
-        if f != 0.0 {
-            out.push((q, f));
-        }
-    }
-    for &q in &rg.by_i[&pb.i] {
-        let f = f_oo[(rg.pairs[q].j, pb.j)];
-        if f != 0.0 {
-            out.push((q, f));
-        }
-    }
-    out
-}
-
 /// `Some(kept)` when block `p` takes the sparse Fvv product at threshold
 /// `rho_star` (retained density `kept / (|Da|·|Db|)` strictly below it);
 /// `None` for a block this rank does not own.
-fn fvv_sparse_kept(rg: &Ragged, p: usize, rho_star: f64) -> Option<usize> {
+pub(crate) fn fvv_sparse_kept(rg: &Ragged, p: usize, rho_star: f64) -> Option<usize> {
     let pat = &rg.pairs[p].pat;
     let kept = pat.iter().filter(|&&x| x).count();
     let rho = kept as f64 / pat.len().max(1) as f64;
     (rg.owns(p) && rho < rho_star).then_some(kept)
-}
-
-impl SolvePlan {
-    /// Heap bytes a [`SolvePlan`] built on `(rg, f_oo)` with every Fvv
-    /// product dense holds; [`SolvePlan::bytes_for_with_threshold`] at ρ* = 0.
-    pub fn bytes_for(rg: &Ragged, f_oo: &Array2<f64>) -> usize {
-        Self::bytes_for_with_threshold(rg, f_oo, 0.0)
-    }
-
-    /// Heap bytes [`SolvePlan::with_fvv_threshold`] on `(rg, f_oo, rho_star)`
-    /// holds, computed WITHOUT building it: one `(q, coeff)` edge per
-    /// nonzero-coupled edge, plus the per-pair edge-vector header, plus the
-    /// per-pair Fvv-mode slot and one `(u32, u32)` per retained element of
-    /// every sparse-Fvv block. The plan sizes every vector exactly, so this
-    /// is its allocation, not a bound (pinned by `tests/solve_plan_budget.rs`
-    /// against a counting allocator). Under a [`RaggedShare`] the edges and
-    /// Fvv lists are those of the owned blocks only; the per-pair headers
-    /// cover every block.
-    pub fn bytes_for_with_threshold(rg: &Ragged, f_oo: &Array2<f64>, rho_star: f64) -> usize {
-        let idx = std::mem::size_of::<(u32, u32)>();
-        let edge = std::mem::size_of::<PlanEdge>();
-        let outer = std::mem::size_of::<Vec<PlanEdge>>();
-        let slot = std::mem::size_of::<Option<Vec<(u32, u32)>>>();
-        (0..rg.pairs.len())
-            .into_par_iter()
-            .map(|p| {
-                let sparse = fvv_sparse_kept(rg, p, rho_star).map_or(0, |kept| idx * kept);
-                outer + slot + sparse + edge * plan_partners(rg, f_oo, p).len()
-            })
-            .sum()
-    }
-
-    /// The plan with every Fvv product dense (ρ* = 0): bitwise
-    /// [`matvec_indexed`].
-    pub fn new(rg: &Ragged, f_oo: &Array2<f64>) -> Self {
-        Self::with_fvv_threshold(rg, f_oo, 0.0)
-    }
-
-    /// Blocks whose retained-pattern density `kept / (|Da|·|Db|)` is
-    /// strictly below `rho_star` take the sparse Fvv product (cost ∝ kept
-    /// elements × (|Da| + |Db|) instead of |Da|·|Db|·(|Da| + |Db|)); the
-    /// rest stay dense. `rho_star = 0` → every block dense; `rho_star > 1`
-    /// → every block sparse (the forced setting the tests use). The sparse
-    /// product equals the dense one up to rounding ONLY for pattern-projected
-    /// operands, which is what the PCG feeds it.
-    pub fn with_fvv_threshold(rg: &Ragged, f_oo: &Array2<f64>, rho_star: f64) -> Self {
-        let fvv_sparse = rg
-            .pairs
-            .par_iter()
-            .enumerate()
-            .map(|(p, pb)| {
-                fvv_sparse_kept(rg, p, rho_star).map(|kept| {
-                    let nb = pb.db.len();
-                    let mut nz = Vec::with_capacity(kept);
-                    for (k, _) in pb.pat.iter().enumerate().filter(|(_, &x)| x) {
-                        nz.push((flat_u32(k / nb), flat_u32(k % nb)));
-                    }
-                    nz
-                })
-            })
-            .collect();
-        Self {
-            edges: Self::build_edges(rg, f_oo),
-            fvv_sparse,
-            n_owned: n_owned(rg),
-        }
-    }
-
-    /// Number of blocks on the sparse Fvv product.
-    pub fn n_fvv_sparse(&self) -> usize {
-        self.fvv_sparse.iter().filter(|s| s.is_some()).count()
-    }
-
-    fn build_edges(rg: &Ragged, f_oo: &Array2<f64>) -> Vec<Vec<PlanEdge>> {
-        (0..rg.pairs.len())
-            .into_par_iter()
-            .map(|p| {
-                plan_partners(rg, f_oo, p)
-                    .iter()
-                    .map(|&(q, f)| PlanEdge { q, coeff: -f })
-                    .collect()
-            })
-            .collect()
-    }
-}
-
-/// [`matvec_indexed`] through a [`SolvePlan`], writing into `out` (one
-/// block per pair, any prior contents replaced). Per dense block: the same
-/// two Fvv GEMMs, the same edge order and per-element `+= coeff·t`, the
-/// same pattern projection — so with every block dense ([`SolvePlan::new`])
-/// the result is bitwise [`matvec_indexed`]'s. A block the plan put on the
-/// sparse Fvv product agrees with it to rounding (`t` pattern-projected).
-///
-/// Under a [`RaggedShare`] it computes the owned output blocks (reading any
-/// block of `t`, which must be whole) and leaves the others empty, as
-/// [`matvec_indexed_into`] does. `plan` must have been built on `rg` with
-/// the same share.
-pub fn matvec_planned(
-    rg: &Ragged,
-    plan: &SolvePlan,
-    t: &[Array2<f64>],
-    out: &mut [Array2<f64>],
-    flops: &mut u64,
-) {
-    matvec_planned_from(rg, plan, t, 0, out, flops);
-}
-
-/// The blocks `first..first + out.len()` of [`matvec_planned`]'s output.
-fn matvec_planned_from(
-    rg: &Ragged,
-    plan: &SolvePlan,
-    t: &[Array2<f64>],
-    first: usize,
-    out: &mut [Array2<f64>],
-    flops: &mut u64,
-) {
-    assert!(
-        plan.edges.len() == rg.pairs.len() && plan.n_owned == n_owned(rg),
-        "matvec_planned: the plan was built on another system or another share"
-    );
-    let fl: u64 = out
-        .par_iter_mut()
-        .enumerate()
-        .map(|(k, slot)| {
-            let p_idx = first + k;
-            if !rg.owns(p_idx) {
-                // another rank's output block
-                *slot = Array2::zeros((0, 0));
-                return 0;
-            }
-            let pb = &rg.pairs[p_idx];
-            let (na, nb) = (pb.da.len(), pb.db.len());
-            let (mut r, mut fl) = match &plan.fvv_sparse[p_idx] {
-                None => {
-                    let mut r = pb.fvv_aa.dot(&t[p_idx]);
-                    r += &t[p_idx].dot(&*pb.fvv_bb);
-                    (r, (na * na * nb + na * nb * nb) as u64)
-                }
-                Some(nz) => (
-                    fvv_product_sparse(pb, &t[p_idx], nz),
-                    (nz.len() * (na + nb)) as u64,
-                ),
-            };
-            for e in &plan.edges[p_idx] {
-                gather_into(&mut r, &rg.pairs[e.q], pb, e.coeff, &t[e.q], &mut fl);
-            }
-            apply_pattern(&mut r, &pb.pat, nb);
-            *slot = r;
-            fl
-        })
-        .sum();
-    *flops += fl;
-}
-
-/// `Fvv_aa · t + t · Fvv_bb` of one block as a scatter over the retained
-/// `(row, col)` elements `nz` of `t` (column `k` of Fvv_aa into output
-/// column `c`, row `c` of Fvv_bb into output row `k`). Equal to the dense
-/// product up to rounding when `t` vanishes off the pattern. Fvv is
-/// symmetric (a principal block of `Cᵀ F C`, symmetric to rounding — the
-/// `fvv_sparse_branch_matches_dense` test asserts it), so column `k` of
-/// Fvv_aa is read as the contiguous ROW `k`: the same values to rounding.
-fn fvv_product_sparse(pb: &PairBlock, t: &Array2<f64>, nz: &[(u32, u32)]) -> Array2<f64> {
-    let (na, nb) = (pb.da.len(), pb.db.len());
-    let mut r = Array2::<f64>::zeros((na, nb));
-    for &(k, c) in nz {
-        let (k, c) = (k as usize, c as usize);
-        let v = t[(k, c)];
-        for (a, &f) in pb.fvv_aa.row(k).iter().enumerate() {
-            r[(a, c)] += f * v;
-        }
-        for (b, &f) in pb.fvv_bb.row(c).iter().enumerate() {
-            r[(k, b)] += v * f;
-        }
-    }
-    r
 }
 
 /// The columns of `dst` that `src` also holds, as maximal runs
@@ -2263,7 +2462,7 @@ fn column_runs(dst: &PairBlock, src: &PairBlock) -> Vec<(usize, usize, usize)> {
 }
 
 /// Mean length of the [`column_runs`] between blocks that share an occupied,
-/// i.e. of the axpys in the PCG's `f_ik t_kj` gathers.
+/// i.e. of the axpys of a gather.
 #[cfg(test)]
 pub(crate) fn mean_gather_run(rg: &Ragged) -> f64 {
     let (mut cols, mut runs) = (0usize, 0usize);
@@ -2283,7 +2482,8 @@ pub(crate) fn mean_gather_run(rg: &Ragged) -> f64 {
 ///
 /// The matched columns are resolved once per call, as contiguous runs
 /// (`column_runs`), and each matched row adds one slice per run, so the
-/// inner loop is a contiguous axpy instead of a position lookup per element.
+/// inner loop is an axpy instead of a position lookup per element, contiguous
+/// where the rows of `tq` are. `tq` is never copied.
 /// Every output element still receives its single `+= coeff · tq[..]` in the
 /// same row-then-column order, so the result is bitwise the element loop's.
 pub fn gather_into<S: Data<Elem = f64>>(
@@ -2302,9 +2502,7 @@ pub fn gather_into<S: Data<Elem = f64>>(
     if !out.is_standard_layout() {
         *out = out.as_standard_layout().into_owned();
     }
-    let (nb, nbs) = (out.ncols(), tq.ncols());
-    let src_std = tq.as_standard_layout();
-    let s = src_std.as_slice().expect("standard layout");
+    let nb = out.ncols();
     let o = out.as_slice_mut().expect("standard layout");
     let mut rows = 0usize;
     for (r, &a) in dst.da.iter().enumerate() {
@@ -2314,10 +2512,17 @@ pub fn gather_into<S: Data<Elem = f64>>(
         }
         rows += 1;
         let orow = &mut o[r * nb..(r + 1) * nb];
-        let srow = &s[sr * nbs..(sr + 1) * nbs];
+        let from = tq.row(sr);
         for &(c0, s0, len) in &runs {
-            for (x, &y) in orow[c0..c0 + len].iter_mut().zip(&srow[s0..s0 + len]) {
-                *x += coeff * y;
+            let to = orow[c0..c0 + len].iter_mut();
+            // a transposed block has no contiguous rows, and is read in place
+            match from.as_slice() {
+                Some(row) => to
+                    .zip(&row[s0..s0 + len])
+                    .for_each(|(x, y)| *x += coeff * y),
+                None => to
+                    .zip(from.slice(s![s0..s0 + len]))
+                    .for_each(|(x, y)| *x += coeff * y),
             }
         }
     }
@@ -2339,6 +2544,41 @@ struct RingTriple {
     rows: Vec<(usize, usize)>,
     cols: Vec<(usize, usize)>,
     panel_x: Array2<f64>,
+}
+
+/// Bytes a triple of a [`RingPlan`] holds beside its panel and index lists.
+pub(crate) const RING_TRIPLE_BYTES: usize = std::mem::size_of::<RingTriple>();
+
+/// Bytes of a triple with index lists of these lengths: its panel, the lists and
+/// [`RING_TRIPLE_BYTES`].
+fn ring_triple_bytes(cset: usize, rows: usize, cols: usize) -> usize {
+    let idx = std::mem::size_of::<(usize, usize)>();
+    rows * cset * 8 + (cset + rows + cols) * idx + RING_TRIPLE_BYTES
+}
+
+/// Bytes one worker of a ring product holds beside its output block, for pairs of
+/// at most `n` virtuals and `no` occupied orbitals: the panels of the two factors
+/// and their product, and the index lists of one output pair (a list grows by
+/// doubling).
+pub(crate) fn ring_worker_bytes(n: usize, no: usize) -> usize {
+    let idx = std::mem::size_of::<(usize, usize)>();
+    let lists = std::mem::size_of::<TripleIndex>() + 6 * n * idx;
+    3 * 8 * n * n + 2 * no * lists
+}
+
+/// The blocks `each(o)`, `o < n`, of a ring product, on as many workers as the
+/// budget holds at `scratch` bytes each.
+fn ring_blocks(
+    n: usize,
+    scratch: usize,
+    each: impl Fn(usize) -> Array2<f64> + Sync + Send,
+) -> Vec<Array2<f64>> {
+    let mut out = vec![Array2::zeros((0, 0)); n];
+    let jobs = out.iter_mut().enumerate().collect();
+    crate::pair_product::run(scratch, jobs, |(o, z): (usize, &mut Array2<f64>)| {
+        *z = each(o);
+    });
+    out
 }
 
 /// Pre-resolved ring-product plan for a FIXED pattern (`rg`) and a FIXED
@@ -2363,13 +2603,29 @@ struct RingTriple {
 /// side's gather and the index bookkeeping are hoisted out of the loop.
 #[derive(Debug)]
 pub struct RingPlan {
-    /// same length/order as `rg.pairs`; `dims[out_p]` is that output
+    /// same length/order as `rg.ordered()`; `dims[out_p]` is that output
     /// pair's `(na, nb)` block shape (needed to emit the right-shaped
     /// zero block even when `triples[out_p]` is empty).
     dims: Vec<(usize, usize)>,
     /// `triples[out_p]` are the (i,k,j) contributions to output pair
     /// `out_p`.
     triples: Vec<Vec<RingTriple>>,
+}
+
+/// Both orders of every pair, the blocks of the vectors of a ring product.
+struct OrderedPairs {
+    refs: Vec<PairRef>,
+    /// Position of `(i, j)` in `refs`.
+    at: HashMap<(usize, usize), usize>,
+}
+
+impl OrderedPairs {
+    fn of(rg: &Ragged) -> Self {
+        let refs = rg.ordered();
+        let at = refs.iter().enumerate().map(|(o, r)| ((r.i, r.j), o));
+        let at = at.collect();
+        Self { refs, at }
+    }
 }
 
 /// The pattern-only index sets of one (i,k,j) ring-product triple:
@@ -2382,73 +2638,38 @@ type TripleIndex = (
     Vec<(usize, usize)>,
 );
 
-/// Every contributing triple of output pair `out_pb`, resolved from the
+/// Every contributing triple of the output pair `out`, resolved from the
 /// pattern alone. Shared by [`RingPlan::new`] (which then gathers the
 /// constant operand's panels) and [`RingPlan::bytes_for`] (which only sizes
 /// them), so the size a caller budgets for and the plan that is built cannot
 /// disagree.
-fn triple_index_sets(
-    rg: &Ragged,
-    pair_index: &HashMap<(usize, usize), usize>,
-    out_pb: &PairBlock,
-) -> Vec<TripleIndex> {
-    let (i, j) = (out_pb.i, out_pb.j);
-    let mut out = Vec::new();
-    let Some(iks) = rg.by_i.get(&i) else {
-        return out;
+fn triple_index_sets(rg: &Ragged, order: &OrderedPairs, out: PairRef) -> Vec<TripleIndex> {
+    // the places in `at` of the virtuals `dom`
+    let common = |dom: &[usize], at: &[usize]| -> Vec<(usize, usize)> {
+        let hit = dom.iter().enumerate().map(|(k, &a)| (k, at[a]));
+        let mut hit: Vec<_> = hit.filter(|&(_, x)| x != usize::MAX).collect();
+        hit.shrink_to_fit();
+        hit
     };
-    for &p_ik in iks {
-        let ik = &rg.pairs[p_ik];
-        let k = ik.j;
-        let Some(&p_kj) = pair_index.get(&(k, j)) else {
+    let mut sets = Vec::new();
+    for ik in rg.with_first(out.i) {
+        let (o_ik, o_kj) = (order.at[&(ik.i, ik.j)], order.at.get(&(ik.j, out.j)));
+        let Some(&o_kj) = o_kj else {
             continue;
         };
-        let kj = &rg.pairs[p_kj];
-        let cset: Vec<(usize, usize)> = ik
-            .db
-            .iter()
-            .enumerate()
-            .filter_map(|(cx, &c)| {
-                let ry = kj.pos_da[c];
-                (ry != usize::MAX).then_some((cx, ry))
-            })
-            .collect();
+        let kj = order.refs[o_kj];
+        let cset = common(ik.cols(rg), kj.row_at(rg));
         if cset.is_empty() {
             continue;
         }
-        let rows: Vec<(usize, usize)> = out_pb
-            .da
-            .iter()
-            .enumerate()
-            .filter_map(|(r, &a)| {
-                let rx = ik.pos_da[a];
-                (rx != usize::MAX).then_some((r, rx))
-            })
-            .collect();
-        let cols: Vec<(usize, usize)> = out_pb
-            .db
-            .iter()
-            .enumerate()
-            .filter_map(|(c, &b)| {
-                let cy = kj.pos_db[b];
-                (cy != usize::MAX).then_some((c, cy))
-            })
-            .collect();
+        let rows = common(out.rows(rg), ik.row_at(rg));
+        let cols = common(out.cols(rg), kj.col_at(rg));
         if rows.is_empty() || cols.is_empty() {
             continue;
         }
-        out.push((p_ik, p_kj, cset, rows, cols));
+        sets.push((o_ik, o_kj, cset, rows, cols));
     }
-    out
-}
-
-/// Position of each ordered pair `(i, j)` in `rg.pairs`.
-pub(crate) fn pair_index_of(rg: &Ragged) -> HashMap<(usize, usize), usize> {
-    rg.pairs
-        .iter()
-        .enumerate()
-        .map(|(p, pb)| ((pb.i, pb.j), p))
-        .collect()
+    sets
 }
 
 impl RingTriple {
@@ -2473,7 +2694,8 @@ impl RingTriple {
 
 impl RingPlan {
     /// Bytes a [`RingPlan`] built on `rg` holds: every gathered `panel_x`
-    /// (`rows × cset` f64) plus its three `(usize, usize)` index lists.
+    /// (`rows × cset` f64), its three `(usize, usize)` index lists and the
+    /// triple itself.
     ///
     /// This is the dominant allocation of the dRPA Riccati solve when the
     /// pattern is full: at ε = 0 every output pair has `no` triples of
@@ -2481,15 +2703,15 @@ impl RingPlan {
     /// the same index sets [`RingPlan::new`] uses, without gathering
     /// anything.
     pub fn bytes_for(rg: &Ragged) -> usize {
-        let pair_index = pair_index_of(rg);
-        let idx = std::mem::size_of::<(usize, usize)>();
-        rg.pairs
+        let order = OrderedPairs::of(rg);
+        order
+            .refs
             .iter()
-            .map(|out_pb| {
-                triple_index_sets(rg, &pair_index, out_pb)
+            .map(|&out| {
+                triple_index_sets(rg, &order, out)
                     .iter()
                     .map(|(_, _, cset, rows, cols)| {
-                        rows.len() * cset.len() * 8 + (cset.len() + rows.len() + cols.len()) * idx
+                        ring_triple_bytes(cset.len(), rows.len(), cols.len())
                     })
                     .sum::<usize>()
             })
@@ -2498,20 +2720,20 @@ impl RingPlan {
 
     /// Build the plan for ring products with a CONSTANT first operand `x`
     /// (caller's responsibility: `x` must not change for the lifetime of
-    /// this plan — the dRPA solver holds `x = b_blocks`, assembled once
+    /// this plan — the dRPA solver forms `x`, B with its weights, once
     /// before the fixed-point loop starts).
     pub fn new(rg: &Ragged, x: &[Array2<f64>]) -> RingPlan {
-        let pair_index = pair_index_of(rg);
-        let dims: Vec<(usize, usize)> = rg
-            .pairs
+        let order = OrderedPairs::of(rg);
+        let dims: Vec<(usize, usize)> = order
+            .refs
             .iter()
-            .map(|pb| (pb.da.len(), pb.db.len()))
+            .map(|out| (out.rows(rg).len(), out.cols(rg).len()))
             .collect();
-        let triples: Vec<Vec<RingTriple>> = rg
-            .pairs
+        let triples: Vec<Vec<RingTriple>> = order
+            .refs
             .iter()
-            .map(|out_pb| {
-                triple_index_sets(rg, &pair_index, out_pb)
+            .map(|&out| {
+                triple_index_sets(rg, &order, out)
                     .into_iter()
                     .map(|idx| RingTriple::gather(idx, x))
                     .collect()
@@ -2527,18 +2749,16 @@ impl RingPlan {
 /// every call) and must be indexed identically to the `rg` the plan was
 /// built from (same pair order/count) — same contract as [`ring_product`].
 pub fn ring_product_planned(plan: &RingPlan, y: &[Array2<f64>]) -> Vec<Array2<f64>> {
-    use rayon::prelude::*;
-    plan.triples
-        .par_iter()
-        .zip(&plan.dims)
-        .map(|(triples, &(na, nb))| {
-            let mut acc = Array2::<f64>::zeros((na, nb));
-            for t in triples {
-                accumulate_triple(&mut acc, t, y);
-            }
-            acc
-        })
-        .collect()
+    // the panel of `y` and the product
+    let scratch = plan.triples.iter().flatten();
+    let scratch = scratch.map(|t| 8 * (t.cset.len() + t.rows.len()) * t.cols.len());
+    ring_blocks(plan.dims.len(), scratch.max().unwrap_or(0), |o| {
+        let mut acc = Array2::<f64>::zeros(plan.dims[o]);
+        for t in &plan.triples[o] {
+            accumulate_triple(&mut acc, t, y);
+        }
+        acc
+    })
 }
 
 #[inline]
@@ -2562,6 +2782,9 @@ fn accumulate_triple(acc: &mut Array2<f64>, t: &RingTriple, y: &[Array2<f64>]) {
 /// onto the OUTPUT pair's pattern — the contraction the drCCD ring terms
 /// (BT, TB, TBT) need, with every factor living on the SAME ragged
 /// structure `rg` (dRPA's B and T share the Eq-8 pattern by construction).
+/// The vectors `x`, `y` and the result hold one block per ordered pair
+/// ([`Ragged::ordered`], [`Ragged::ordered_blocks`]): neither factor needs
+/// `x_ji = x_ijᵀ`.
 ///
 /// Per output pair (i, j) and middle occupied k with both (i,k) and (k,j)
 /// blocks present: the contraction index runs over Db_ik ∩ Da_kj, output
@@ -2574,54 +2797,81 @@ fn accumulate_triple(acc: &mut Array2<f64>, t: &RingTriple, y: &[Array2<f64>]) {
 /// deterministic by construction). The result is NOT pattern-masked here;
 /// callers project with [`apply_pattern`] when required.
 pub fn ring_product(rg: &Ragged, x: &[Array2<f64>], y: &[Array2<f64>]) -> Vec<Array2<f64>> {
-    use rayon::prelude::*;
-    let pair_index = pair_index_of(rg);
-    rg.pairs
-        .par_iter()
-        .map(|out_pb| {
-            let mut acc = Array2::<f64>::zeros((out_pb.da.len(), out_pb.db.len()));
-            // One gathered panel at a time; [`RingPlan`] keeps them all.
-            for idx in triple_index_sets(rg, &pair_index, out_pb) {
-                accumulate_triple(&mut acc, &RingTriple::gather(idx, x), y);
-            }
-            acc
-        })
-        .collect()
+    let order = OrderedPairs::of(rg);
+    let scratch = ring_worker_bytes(rg.widest(), rg.occupied().count());
+    ring_blocks(order.refs.len(), scratch, |o| {
+        let out = order.refs[o];
+        let mut acc = Array2::<f64>::zeros((out.rows(rg).len(), out.cols(rg).len()));
+        // One gathered panel at a time; [`RingPlan`] keeps them all.
+        for idx in triple_index_sets(rg, &order, out) {
+            accumulate_triple(&mut acc, &RingTriple::gather(idx, x), y);
+        }
+        acc
+    })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A level shift listed for row ≤ column acts on both elements of a pair,
+    /// in every function that reads it, on a square block and on one with a row
+    /// more than columns. A shift on the diagonal is applied once.
+    #[test]
+    fn a_shift_listed_once_acts_on_both_elements() {
+        const N: usize = 5;
+        for rows in [N, N + 1] {
+            let at = |r: usize, c: usize| (r * N + c) as u32;
+            let listed = [(0, 0), (0, 3), (1, 2), (1, 4), (2, 2), (2, 4), (3, 4)];
+            let of = |(k, &(r, c)): (usize, &(usize, usize))| (at(r, c), 0.5 + k as f64);
+            let d = Denominators {
+                row: (0..rows).map(|a| 0.3 * a as f64).collect(),
+                col: (0..N).map(|a| 0.3 * a as f64).collect(),
+                occ: [-1.0, -0.7],
+                shift: listed.iter().enumerate().map(of).collect(),
+            };
+            let want = |r: usize, c: usize| {
+                let k = listed.iter().position(|&l| l == (r.min(c), r.max(c)));
+                k.map_or(0.0, |k| 0.5 + k as f64)
+            };
+            let t = Array2::from_shape_fn((rows, N), |(r, c)| 1.0 + (r * 7 + c) as f64);
+            let (mut sum, mut damped) = (Array2::zeros(t.dim()), t.clone());
+            d.add_shift(&t, &mut sum);
+            d.damp(&mut damped);
+            let quotient = d.divide(&t);
+            for ((r, c), &x) in t.indexed_iter() {
+                let (s, plain) = (want(r, c), d.at(r, c));
+                assert_eq!(d.shift_at(r, c), s, "({r}, {c})");
+                assert_eq!(sum[(r, c)], s * x, "({r}, {c})");
+                assert_eq!(quotient[(r, c)], x / (plain + s), "({r}, {c})");
+                assert_eq!(damped[(r, c)], x / (1.0 + s / plain).sqrt(), "({r}, {c})");
+            }
+        }
+    }
+    use crate::pair_product::PairProduct;
     use ndarray::{s, Axis};
 
-    /// One (1 × m) pair block with a full pattern and the given denominators.
+    /// The one pair (0, 1) with a full (1 × m) block and the given denominators.
     fn diag_block(denom: &[f64]) -> Ragged {
         let m = denom.len();
         let j_blk = Array2::from_shape_fn((1, m), |(_, c)| 0.3 + 0.1 * c as f64);
         let pb = PairBlock {
             i: 0,
-            j: 0,
+            j: 1,
             da: vec![0],
             db: (0..m).collect(),
             pat: vec![true; m],
-            fvv_aa: Arc::new(Array2::zeros((1, 1))),
-            fvv_bb: Arc::new(Array2::zeros((m, m))),
-            fvv_of_mirror: false,
             j_blk,
             denom: Denominators {
+                shift: Default::default(),
                 row: vec![0.0],
                 col: denom.to_vec(),
                 occ: [0.0; 2],
             },
-            pos_da: vec![0],
+            pos_da: position_map(&[0], m).unwrap(),
             pos_db: (0..m).collect(),
         };
-        Ragged {
-            pairs: vec![pb],
-            by_i: HashMap::from([(0, vec![0])]),
-            by_j: HashMap::from([(0, vec![0])]),
-            share: None,
-        }
+        Ragged::from_pairs(vec![pb], Array2::zeros((m, m)))
     }
 
     /// A block on global domains `da` × `db` of an `nv`-virtual space (only
@@ -2634,11 +2884,9 @@ mod tests {
             i: 0,
             j: 0,
             pat: vec![true; na * nb],
-            fvv_aa: Arc::new(Array2::zeros((na, na))),
-            fvv_bb: Arc::new(Array2::zeros((nb, nb))),
-            fvv_of_mirror: false,
             j_blk: Array2::zeros((na, nb)),
             denom: Denominators {
+                shift: Default::default(),
                 row: vec![0.0; na],
                 col: vec![1.0; nb],
                 occ: [0.0; 2],
@@ -2751,15 +2999,16 @@ mod tests {
     }
 
     /// `kept_fraction` counts retained entries over the FULL `(no·nv)²`
-    /// space: one 1×5 block with 4 of 5 kept, in a no = 1, nv = 5 space, is
-    /// 4/25 exactly (a per-block or per-pair denominator gives 4/5).
+    /// space, in both orders of a pair: one 1×5 block with 4 of 5 kept, in a
+    /// no = 2, nv = 5 space, is 8/100 exactly (a per-block or per-pair
+    /// denominator gives 4/5).
     #[test]
     fn kept_fraction_is_over_the_full_amplitude_space() {
         let mut rg = diag_block(&[1.0; 5]);
         rg.pairs[0].pat[2] = false;
         assert_eq!(
-            kept_fraction(&rg, 1, 5).to_bits(),
-            (4.0f64 / 25.0).to_bits()
+            kept_fraction(&rg, 2, 5).to_bits(),
+            (8.0f64 / 100.0).to_bits()
         );
     }
 
@@ -2772,20 +3021,18 @@ mod tests {
     fn explicit_rhs_matches_the_amplitude_solve_and_is_linear() {
         let m = 5;
         let mut rg = diag_block(&[1.5, 1.8, 2.1, 2.6, 3.0]);
-        let pb = &mut rg.pairs[0];
-        pb.fvv_aa = Arc::new(Array2::from_elem((1, 1), 0.5));
-        pb.fvv_bb = Arc::new(Array2::from_shape_fn((m, m), |(a, b)| {
+        rg.f_vv = Arc::new(Array2::from_shape_fn((m, m), |(a, b)| {
             if a == b {
                 1.0 + 0.3 * a as f64
             } else {
                 0.05
             }
         }));
-        let f_oo = Array2::from_elem((1, 1), -0.4);
-        let base = solve_ragged_traced(&rg, &f_oo, 1e-12, 100);
+        let f_oo = Array2::from_diag_elem(2, -0.4);
+        let base = solve_ragged_traced(&rg, &f_oo, 1e-12, 100).unwrap();
         assert!(base.converged);
         let neg_j: Vec<Array2<f64>> = rg.pairs.iter().map(|pb| -&pb.j_blk).collect();
-        let same = solve_ragged_rhs(&rg, &f_oo, &neg_j, 1e-12, 100);
+        let same = solve_ragged_rhs(&rg, &f_oo, &neg_j, 1e-12, 100).unwrap();
         let bits = |t: &[Array2<f64>]| -> Vec<u64> {
             t.iter()
                 .flat_map(|b| b.iter().map(|x| x.to_bits()))
@@ -2794,18 +3041,44 @@ mod tests {
         assert_eq!(bits(&same.t), bits(&base.t));
         assert_eq!(same.iterations, base.iterations);
         let twice: Vec<Array2<f64>> = neg_j.iter().map(|b| b * 2.0).collect();
-        let doubled = solve_ragged_rhs(&rg, &f_oo, &twice, 1e-12, 100);
+        let doubled = solve_ragged_rhs(&rg, &f_oo, &twice, 1e-12, 100).unwrap();
         let scaled: Vec<Array2<f64>> = base.t.iter().map(|b| b * 2.0).collect();
         assert_eq!(bits(&doubled.t), bits(&scaled));
     }
 
-    /// All nine pairs of three occupieds over twelve virtuals, Eq-8 masks of
+    /// The six pairs of three occupieds over twelve virtuals, Eq-8 masks of
     /// several sizes, coupled through an off-diagonal `f_oo`.
     fn coupled_system() -> (Ragged, Array2<f64>) {
         coupled_system_of(&[-1.2, -0.9, -0.6])
     }
 
-    fn coupled_system_of(fo: &[f64]) -> (Ragged, Array2<f64>) {
+    pub(crate) fn coupled_system_of(fo: &[f64]) -> (Ragged, Array2<f64>) {
+        coupled_system_under(fo, 1e-3.into())
+    }
+
+    /// The integrals of pair `(i, j)` of [`coupled_system_of`], `J_ij = J_jiᵀ`.
+    fn coupled_integrals(i: usize, j: usize, nv: usize) -> Array2<f64> {
+        if i > j {
+            return coupled_integrals(j, i, nv).reversed_axes();
+        }
+        Array2::from_shape_fn((nv, nv), |(a, b)| {
+            let x = (1 + a * (i + 1)) as f64 * 0.7 + (1 + b * (j + 1)) as f64 * 0.7;
+            0.1 * x.sin() * (-0.3 * (a + b) as f64 - 0.8 * i.abs_diff(j) as f64).exp()
+        })
+    }
+
+    /// The numerator of the occupied gate of pair `(i, j)` of these integrals.
+    fn coupled_numerator(f_oo: &Array2<f64>, (i, j): (usize, usize), nv: usize) -> Array2<f64> {
+        let no = f_oo.nrows();
+        let all: Vec<Vec<Array2<f64>>> = (0..no)
+            .map(|k| (0..no).map(|l| coupled_integrals(k, l, nv)).collect())
+            .collect();
+        occupied_couplings(f_oo, (i, j), |k, l| all[k][l].view())
+    }
+
+    /// [`coupled_system_of`] masked by `cut`; if smooth, with the level shifts of
+    /// all three gates.
+    pub(crate) fn coupled_system_under(fo: &[f64], cut: Cutoff) -> (Ragged, Array2<f64>) {
         let (no, nv) = (fo.len(), 12);
         let (fo, fv): (Vec<f64>, Vec<f64>) = (
             fo.to_vec(),
@@ -2822,27 +3095,97 @@ mod tests {
         };
         let (f_oo, f_vv) = (fock(&fo, 0.12), fock(&fv, 0.1));
         let cand: Vec<usize> = (0..nv).collect();
-        let (mut pairs, mut by_i, mut by_j) = (Vec::new(), HashMap::new(), HashMap::new());
+        let mut pairs = Vec::new();
         for i in 0..no {
-            for j in 0..no {
-                let g = Array2::from_shape_fn((nv, nv), |(a, b)| {
-                    let x = (1 + a * (i + 1)) as f64 * 0.7 + (1 + b * (j + 1)) as f64 * 0.7;
-                    0.1 * x.sin() * (-0.3 * (a + b) as f64 - 0.8 * i.abs_diff(j) as f64).exp()
-                });
-                let pb = pair_block_from_g_cand(i, j, &g, &cand, nv, &f_vv, &fo, &fv, 1e-3);
-                let k = pairs.len();
-                pairs.push(pb.expect("a retained element"));
-                by_i.entry(i).or_insert_with(Vec::new).push(k);
-                by_j.entry(j).or_insert_with(Vec::new).push(k);
+            for j in i..no {
+                let g = coupled_integrals(i, j, nv);
+                let near = &NearLevels::default();
+                let mut dressed = Vec::new();
+                if cut.is_smooth() {
+                    let e_occ = (fo[i], fo[j]);
+                    dressed.push(fock_dressed(&g, &cand, &f_vv, e_occ, &fv, 1.0));
+                    let n = coupled_numerator(&f_oo, (i, j), nv);
+                    dressed.push(occupied_gate(n, &cand, e_occ, &fv, 1.0));
+                }
+                let fock = (fo.as_slice(), fv.as_slice());
+                let of = pair_blocks_gated((i, j), &g, &g, &dressed, &cand, fock, (cut, near));
+                assert!(!of.is_empty(), "a retained element");
+                pairs.extend(of);
             }
         }
-        let rg = Ragged {
-            pairs,
-            by_i,
-            by_j,
-            share: None,
+        (Ragged::from_pairs(pairs, f_vv), f_oo)
+    }
+
+    /// The halved solve stores one half of `(i, j)` and `(j, i)` and mirrors it:
+    /// the level shift must be the same for `(ij, ab)` and `(ji, ba)`, and for
+    /// `ab` and `ba`, with the occupied gate too. The blocks of `(j, i)` are built
+    /// here from its own integrals, not from the mirror. Without the swap in the
+    /// weight, or with one of the two sums of the numerator only, this fails.
+    #[test]
+    fn the_level_shift_of_the_occupied_gate_is_symmetric_in_the_pair() {
+        let cut = Cutoff {
+            eps: 1e-3,
+            ratio: 2.0,
         };
-        (rg, f_oo)
+        let (rg, f_oo) = coupled_system_under(&[-1.2, -0.9, -0.6], cut);
+        check_swap_closed(&rg).unwrap();
+        let nv = 12;
+        let fo: Vec<f64> = f_oo.diag().to_vec();
+        let fv: Vec<f64> = (0..nv).map(|a| 0.2 + 0.25 * a as f64).collect();
+        let f_vv = Array2::from_shape_fn((nv, nv), |(p, q)| match p == q {
+            true => fv[p],
+            false => 0.1 / (1.0 + p.abs_diff(q) as f64),
+        });
+        let cand: Vec<usize> = (0..nv).collect();
+        let near = NearLevels::default();
+        // strong couplings, so that the occupied gate decides some of the weights:
+        // it reads the elements off the diagonal only
+        let strong = f_oo.mapv(|x| 10.0 * x);
+        let kappa = Some(1.0);
+        let of = |i: usize, j: usize, occupied: bool| {
+            let g = coupled_integrals(i, j, nv);
+            let n = occupied.then(|| coupled_numerator(&strong, (i, j), nv));
+            pair_blocks_screened(i, j, &g, &cand, nv, &f_vv, &fo, &fv, cut, kappa, &near, n)
+        };
+        // the shift of a block on the whole square, NaN where nothing is kept.
+        // Of (a, b) and (b, a) the block stores the row ≤ column one for both
+        let shift = |pb: &PairBlock| {
+            let mut out = Array2::from_elem((nv, nv), f64::NAN);
+            for (r, &a) in pb.da.iter().enumerate() {
+                for (c, &b) in pb.db.iter().enumerate() {
+                    if pb.pat[r * pb.db.len() + c] {
+                        out[(a, b)] = 0.0;
+                    }
+                }
+            }
+            for &(at, x) in pb.denom.shift.iter() {
+                let at = at as usize;
+                let (a, b) = (pb.da[at / pb.db.len()], pb.db[at % pb.db.len()]);
+                assert!(a <= b && !out[(a, b)].is_nan() && !out[(b, a)].is_nan());
+                (out[(a, b)], out[(b, a)]) = (x, x);
+            }
+            out
+        };
+        let same = |x: &Array2<f64>, y: &Array2<f64>| {
+            x.iter().zip(y).all(|(x, y)| {
+                x.is_nan() == y.is_nan() && (x.is_nan() || (x - y).abs() <= 1e-10 * x.abs())
+            })
+        };
+        let (mut partial, mut moved) = (0, 0);
+        for i in 0..3 {
+            for j in i..3 {
+                let (ij, ji) = (of(i, j, true), of(j, i, true));
+                let s = shift(&ij[0]);
+                assert!(same(&s, &s.t().to_owned()), "({i},{j}) under a <-> b");
+                assert!(same(&s, &shift(&ji[0])), "({i},{j}) against ({j},{i})");
+                partial += s.iter().filter(|&&x| x > 0.0).count();
+                moved += usize::from(!same(&s, &shift(&of(i, j, false)[0])));
+            }
+        }
+        assert!(
+            partial > 0 && moved > 0,
+            "{partial} partial, {moved} pairs moved by the gate"
+        );
     }
 
     /// The loop [`pcg_steered`] ran before it moved to [`pcg_with`], in memory
@@ -2855,7 +3198,7 @@ mod tests {
     ) -> (Vec<Array2<f64>>, usize, f64, bool, CgTrace) {
         let mut r = neg_j_rhs(rg);
         for (b, pb) in r.iter_mut().zip(&rg.pairs) {
-            apply_pattern(b, &pb.pat, pb.db.len());
+            pb.project(b);
         }
         let bnorm = rg.dot(&r, &r).sqrt();
         let quotient = |r: &[Array2<f64>]| -> Vec<Array2<f64>> {
@@ -2879,7 +3222,9 @@ mod tests {
                     rz = rz_new;
                 }
                 it += 1;
-                let ap = matvec_indexed(rg, f_oo, &p, &mut 0);
+                let ap = PairProduct::new(rg, f_oo, &[], Parity::Even)
+                    .unwrap()
+                    .apply(&p, &mut 0);
                 let alpha = rz / rg.dot(&p, &ap);
                 trace.alphas.push(alpha);
                 for k in 0..t.len() {
@@ -2924,6 +3269,7 @@ mod tests {
             (1e-10, 4, &stay),
         ];
         let mut steps = Vec::new();
+        let product = PairProduct::new(&rg, &f_oo, &[], Parity::Even).unwrap();
         for (rtol, max_iter, steer) in rules {
             let (t, it, relres, converged, trace) = former_pcg(&rg, &f_oo, (rtol, max_iter), steer);
             // the widest panels, one block each, and a width between
@@ -2938,7 +3284,7 @@ mod tests {
                     rtol,
                     max_iter,
                     at,
-                    |p, first, ap, flops| matvec_indexed_from(&rg, &f_oo, p, first, ap, flops),
+                    |p, first, ap, flops| product.apply_from(p, first, ap, flops),
                     steer,
                 )
                 .unwrap();
@@ -2964,8 +3310,9 @@ mod tests {
     #[test]
     fn a_panel_is_one_read_or_write_per_vector() {
         use ferric_tensors::store::trace::record_io;
-        // 25 blocks: half a buffer, an eighth of a vector, holds several.
-        let (rg, f_oo) = coupled_system_of(&[-1.4, -1.2, -1.0, -0.8, -0.6]);
+        // 21 blocks: half a buffer, an eighth of a vector, holds several.
+        let (rg, f_oo) = coupled_system_of(&[-1.6, -1.4, -1.2, -1.0, -0.8, -0.6]);
+        let product = PairProduct::new(&rg, &f_oo, &[], Parity::Even).unwrap();
         let blocks = rg.pairs.len();
         for panel_elems in [usize::MAX, 0] {
             let at = PcgPlace {
@@ -2976,7 +3323,7 @@ mod tests {
             assert_eq!(np == blocks, panel_elems == 0, "vacuous: {np} panels");
             let (s, files) = record_io(|| {
                 solve_ragged_into(&rg, 1e-10, 200, at, |p, first, ap, flops| {
-                    matvec_indexed_from(&rg, &f_oo, p, first, ap, flops)
+                    product.apply_from(p, first, ap, flops)
                 })
                 .unwrap()
             });
@@ -3046,18 +3393,12 @@ mod tests {
         let g = Array2::from_shape_fn((nv, nv), |(a, b)| {
             1e-3 * (((a * 7 + b * 3) % 5) as f64 - 2.0)
         });
-        let f_vv = Array2::from_shape_fn((nv, nv), |(a, b)| if a == b { 1.0 } else { 0.0 });
         let fo = vec![-1.0, -0.8];
         let fv = vec![1.0; nv];
         let cand: Vec<usize> = (0..nv).collect();
-        let pb = pair_block_from_g_cand(0, 1, &g, &cand, nv, &f_vv, &fo, &fv, 1.5e-3).unwrap();
+        let pb = pair_block_from_g_cand(0, 1, &g, &cand, nv, &fo, &fv, 1.5e-3).unwrap();
         let n = pb.da.len();
-        let rg = |pb: PairBlock| Ragged {
-            pairs: vec![pb],
-            by_i: HashMap::from([(0, vec![0])]),
-            by_j: HashMap::from([(1, vec![0])]),
-            share: None,
-        };
+        let rg = |pb: PairBlock| Ragged::from_pairs(vec![pb], Array2::zeros((nv, nv)));
         assert!(check_swap_closed(&rg(pb.clone())).is_ok());
         let off = (0..n * n)
             .find(|&k| k / n != k % n && pb.pat[k])
@@ -3084,16 +3425,12 @@ mod tests {
             ((seed >> 11) as f64 / (1u64 << 53) as f64) - 0.5
         };
         let g = Array2::from_shape_fn((nv, nv), |_| 1e-3 * rnd());
-        let f_vv = Array2::from_shape_fn(
-            (nv, nv),
-            |(a, b)| if a == b { 1.0 + a as f64 } else { 0.01 },
-        );
         let fo = vec![-1.0, -0.7];
         let fv: Vec<f64> = (0..nv).map(|a| 1.0 + a as f64).collect();
         let cand: Vec<usize> = (0..nv).collect();
         for eps in [0.0, 1e-4, 2e-4, 1.0] {
-            let a = pair_block_from_g_cand(0, 1, &g, &cand, nv, &f_vv, &fo, &fv, eps);
-            let b = pair_block_from_g_cand_gated(0, 1, &g, &g, &cand, nv, &f_vv, &fo, &fv, eps);
+            let a = pair_block_from_g_cand(0, 1, &g, &cand, nv, &fo, &fv, eps);
+            let b = pair_block_from_g_cand_gated(0, 1, &g, &g, &cand, nv, &fo, &fv, eps);
             match (a, b) {
                 (None, None) => assert_eq!(eps, 1.0),
                 (Some(a), Some(b)) => {
@@ -3103,16 +3440,11 @@ mod tests {
                     );
                     assert_eq!((&a.pos_da, &a.pos_db), (&b.pos_da, &b.pos_db));
                     assert_eq!(a.denom, b.denom);
-                    for (x, y) in [
-                        (&a.j_blk, &b.j_blk),
-                        (&*a.fvv_aa, &*b.fvv_aa),
-                        (&*a.fvv_bb, &*b.fvv_bb),
-                    ] {
-                        assert!(x
-                            .iter()
-                            .zip(y.iter())
-                            .all(|(p, q)| p.to_bits() == q.to_bits()));
-                    }
+                    assert!(a
+                        .j_blk
+                        .iter()
+                        .zip(b.j_blk.iter())
+                        .all(|(p, q)| p.to_bits() == q.to_bits()));
                 }
                 _ => panic!("gated and original disagree on emptiness at eps {eps}"),
             }
@@ -3120,10 +3452,7 @@ mod tests {
         // And the gate is really consulted: an all-zero gate at eps > 0
         // retains nothing although g has elements above eps.
         let zero = Array2::<f64>::zeros((nv, nv));
-        assert!(
-            pair_block_from_g_cand_gated(0, 1, &g, &zero, &cand, nv, &f_vv, &fo, &fv, 1e-4)
-                .is_none()
-        );
+        assert!(pair_block_from_g_cand_gated(0, 1, &g, &zero, &cand, nv, &fo, &fv, 1e-4).is_none());
     }
 
     /// Random pair data for the Fock-gate tests: (g, f_vv, fo, fv, cand) on
@@ -3355,7 +3684,23 @@ mod tests {
         ));
     }
 
-    /// `fock_screen = None` is the two plain builder calls, bitwise; `Some`
+    /// The integrals of a pair (i, i) are their own transpose to the bit, whatever
+    /// the rounding of the product that made them: without it no solve would
+    /// have a mirror-symmetric right-hand side.
+    #[test]
+    fn a_pair_of_one_orbital_has_symmetric_integrals() {
+        let (g, f_vv, fo, fv, cand) = fock_gate_data();
+        let nv = f_vv.nrows();
+        let mut g = 0.5 * (&g + &g.t());
+        g[(1, 2)] = f64::from_bits(g[(1, 2)].to_bits() + 1);
+        assert_ne!(g[(1, 2)], g[(2, 1)]);
+        let of = |j| pair_block_from_g_cand(0, j, &g, &cand, nv, &fo, &fv, 0.0).unwrap();
+        let own = of(0).j_blk;
+        assert_eq!(own, own.t());
+        assert_eq!(of(1).j_blk, g);
+    }
+
+    /// `fock_screen = None` is the plain builder call, bitwise; `Some`
     /// keeps a superset of the Eq-8 pattern, keeps the retained values from
     /// `g`, stays swap-closed, and is inert at eps = 0. A vacuous κ keeps the
     /// whole candidate square.
@@ -3365,12 +3710,23 @@ mod tests {
         let nv = f_vv.nrows();
         let (i, j) = (0usize, 1usize);
         let eps = 5e-6;
-        let plain_ij = pair_block_from_g_cand(i, j, &g, &cand, nv, &f_vv, &fo, &fv, eps).unwrap();
-        let gt = g.t().to_owned();
-        let plain_ji = pair_block_from_g_cand(j, i, &gt, &cand, nv, &f_vv, &fo, &fv, eps).unwrap();
-        let none = pair_blocks_screened(i, j, &g, &cand, nv, &f_vv, &fo, &fv, eps, None);
-        assert_eq!(none.len(), 2);
-        for (x, y) in none.iter().zip([&plain_ij, &plain_ji]) {
+        let plain_ij = pair_block_from_g_cand(i, j, &g, &cand, nv, &fo, &fv, eps).unwrap();
+        let none = pair_blocks_screened(
+            i,
+            j,
+            &g,
+            &cand,
+            nv,
+            &f_vv,
+            &fo,
+            &fv,
+            eps,
+            None,
+            &NearLevels::default(),
+            None,
+        );
+        assert_eq!(none.len(), 1);
+        for (x, y) in none.iter().zip([&plain_ij]) {
             assert_eq!(
                 (x.i, x.j, &x.da, &x.db, &x.pat),
                 (y.i, y.j, &y.da, &y.db, &y.pat)
@@ -3381,29 +3737,39 @@ mod tests {
                 .zip(y.j_blk.iter())
                 .all(|(p, q)| p.to_bits() == q.to_bits()));
         }
-        // The pair and its mirror hold one Fock block between them, with the
-        // values of F, and their denominators as energies.
+        // The pair holds no Fock block, and its denominators as energies. The blocks a product copies have the values of F.
         let n = none[0].da.len();
-        assert!(none
-            .iter()
-            .flat_map(|x| [&x.fvv_aa, &x.fvv_bb])
-            .all(|f| Arc::ptr_eq(f, &none[0].fvv_aa)));
-        let held: usize = none.iter().map(PairBlock::held_elems).sum();
-        assert_eq!(held, 2 * (n * n + 2 * n) + n * n);
+        assert_eq!(none[0].held_elems(), n * n + 2 * n);
+        let rg = Ragged::from_pairs(none.clone(), f_vv.clone());
         for x in &none {
+            let f = rg.fock_on(&x.da);
             let q = x.denom.divide(&x.j_blk);
             for (r, &a) in x.da.iter().enumerate() {
                 for (c, &b) in x.db.iter().enumerate() {
-                    assert_eq!(x.fvv_aa[(r, c)], f_vv[(a, b)]);
-                    let d = fv[a] + fv[b] - fo[x.i] - fo[x.j];
+                    assert_eq!(f[(r, c)], f_vv[(a, b)]);
+                    let (lo, hi) = (fo[x.i].min(fo[x.j]), fo[x.i].max(fo[x.j]));
+                    let d = fv[a] + fv[b] - lo - hi;
                     assert_eq!(q[(r, c)], x.j_blk[(r, c)] / d);
                 }
             }
         }
-        let some = pair_blocks_screened(i, j, &g, &cand, nv, &f_vv, &fo, &fv, eps, Some(1.0));
+        let some = pair_blocks_screened(
+            i,
+            j,
+            &g,
+            &cand,
+            nv,
+            &f_vv,
+            &fo,
+            &fv,
+            eps,
+            Some(1.0),
+            &NearLevels::default(),
+            None,
+        );
         let count = |pb: &PairBlock| pb.pat.iter().filter(|&&k| k).count();
         let mut grew = false;
-        for (x, y) in some.iter().zip([&plain_ij, &plain_ji]) {
+        for (x, y) in some.iter().zip([&plain_ij]) {
             let nb = x.db.len();
             let ynb = y.db.len();
             for (r, &a) in y.da.iter().enumerate() {
@@ -3421,29 +3787,63 @@ mod tests {
             grew,
             "test data must exercise the screen (no element added)"
         );
-        let rg = Ragged {
-            pairs: some,
-            by_i: HashMap::from([(0, vec![0]), (1, vec![1])]),
-            by_j: HashMap::from([(1, vec![0]), (0, vec![1])]),
-            share: None,
-        };
+        let rg = Ragged::from_pairs(some, f_vv.clone());
         check_swap_closed(&rg).unwrap();
         // vacuous κ: every element with a nonzero dressed integral is kept
         // (shifted g so that no element is an exact structural zero)
         let g_nz = g.mapv(|x| x + 1e-9);
-        let vac = pair_blocks_screened(i, j, &g_nz, &cand, nv, &f_vv, &fo, &fv, eps, Some(1e-300));
+        let vac = pair_blocks_screened(
+            i,
+            j,
+            &g_nz,
+            &cand,
+            nv,
+            &f_vv,
+            &fo,
+            &fv,
+            eps,
+            Some(1e-300),
+            &NearLevels::default(),
+            None,
+        );
         assert!(vac
             .iter()
             .all(|pb| pb.pat.iter().all(|&k| k) && pb.da == cand));
-        let at0 = pair_blocks_screened(i, j, &g, &cand, nv, &f_vv, &fo, &fv, 0.0, Some(1.0));
-        let plain0 = pair_block_from_g_cand(i, j, &g, &cand, nv, &f_vv, &fo, &fv, 0.0).unwrap();
+        let at0 = pair_blocks_screened(
+            i,
+            j,
+            &g,
+            &cand,
+            nv,
+            &f_vv,
+            &fo,
+            &fv,
+            0.0,
+            Some(1.0),
+            &NearLevels::default(),
+            None,
+        );
+        let plain0 = pair_block_from_g_cand(i, j, &g, &cand, nv, &fo, &fv, 0.0).unwrap();
         assert_eq!(at0[0].pat, plain0.pat);
         // a huge κ silences the dressed term: the union must then be exactly
         // the plain pattern (mutation seen to fail 2026-11-16: a gate of
         // |g~|/κ alone, without the |g| arm, drops the plain elements)
-        let big = pair_blocks_screened(i, j, &g, &cand, nv, &f_vv, &fo, &fv, eps, Some(1e12));
-        assert_eq!(big.len(), 2, "the union must keep the plain blocks");
-        for (x, y) in big.iter().zip([&plain_ij, &plain_ji]) {
+        let big = pair_blocks_screened(
+            i,
+            j,
+            &g,
+            &cand,
+            nv,
+            &f_vv,
+            &fo,
+            &fv,
+            eps,
+            Some(1e12),
+            &NearLevels::default(),
+            None,
+        );
+        assert_eq!(big.len(), 1, "the union must keep the plain block");
+        for (x, y) in big.iter().zip([&plain_ij]) {
             assert_eq!((&x.da, &x.db, &x.pat), (&y.da, &y.db, &y.pat));
         }
     }

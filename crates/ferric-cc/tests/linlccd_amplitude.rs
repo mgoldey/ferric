@@ -11,9 +11,11 @@ use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT;
 use ferric_mp2::lmp2_amplitude::{build_vvhv, VvHv};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_testkit::scan::{assert_smooth, ethane_stretch, fourth_difference, water_dimer};
 use ndarray::s;
 
 struct Setup {
@@ -193,6 +195,8 @@ fn mutated_virtual_space_fails_the_anchor() {
         n_valence: vvhv.n_valence,
         n_hard: vvhv.n_hard - 1,
         maximum_unconfirmed: vvhv.maximum_unconfirmed,
+        ranked_hard: vvhv.ranked_hard,
+        hard_atom: vvhv.hard_atom[..vvhv.n_hard - 1].to_vec(),
     };
     let cfg = AmplitudeLinLccdConfig {
         eps: 0.0,
@@ -289,4 +293,123 @@ fn linear_energy_keeps_the_strict_cg_tolerance() {
     .unwrap();
     assert!(r.cg_converged);
     assert!(r.cg_relres < 1e-11, "relres {:.3e}", r.cg_relres);
+}
+
+/// Every ladder variant along the water dimer in steps of 0.002 Angstrom: no
+/// step with the default smooth cutoff, steps with the sharp mask.
+#[test]
+fn the_energy_does_not_step_along_a_scan() {
+    let points: Vec<Setup> = water_dimer(21, 0.002).into_iter().map(setup_mol).collect();
+    for variant in [
+        LadderVariant::DriversOnly,
+        LadderVariant::Hh,
+        LadderVariant::Full,
+    ] {
+        let along = |switch_ratio: f64| -> Vec<f64> {
+            let cfg = AmplitudeLinLccdConfig {
+                eps: 1e-3,
+                switch_ratio,
+                ..Default::default()
+            };
+            let run = |su: &Setup| {
+                let op = Operator::coulomb();
+                amplitude_linlccd(
+                    &su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, &cfg, variant,
+                )
+                .unwrap()
+                .e_corr
+            };
+            points.iter().map(run).collect()
+        };
+        let (smooth, sharp) = (along(SWITCH_RATIO_DEFAULT), along(1.0));
+        assert_smooth(&format!("local LinLCCD {variant:?}"), &smooth, &sharp, 1e-9);
+    }
+}
+
+/// Along the C-C stretch of ethane the couplings between plain Boys orbitals
+/// drive amplitudes whose integrals are small, and with the integral as the only
+/// gate the energy rises and falls back within 0.01 Angstrom. With the gates on
+/// the Fock couplings it does not.
+#[test]
+fn the_fock_gates_smooth_the_ethane_stretch() {
+    let points: Vec<Setup> = ethane_stretch(1.46, 17, 0.01)
+        .into_iter()
+        .map(setup_mol)
+        .collect();
+    let largest = |switch_ratio: f64, lambda_boys: f64, fock_screen: Option<f64>| {
+        let cfg = AmplitudeLinLccdConfig {
+            eps: 1e-4,
+            switch_ratio,
+            lambda_boys,
+            fock_screen,
+            ..Default::default()
+        };
+        let (op, hh) = (Operator::coulomb(), LadderVariant::Hh);
+        let run = |s: &Setup| {
+            amplitude_linlccd(&s.mol, &s.obs, &s.obs_bs, &s.dfbs, op, &s.rhf, &cfg, hh)
+                .unwrap()
+                .e_corr
+        };
+        fourth_difference(&points.iter().map(run).collect::<Vec<f64>>())
+    };
+    let AmplitudeLinLccdConfig {
+        lambda_boys: default,
+        fock_screen: gates,
+        ..
+    } = AmplitudeLinLccdConfig::default();
+    let [smooth, boys] = [default, 0.0].map(|l| largest(SWITCH_RATIO_DEFAULT, l, gates));
+    let no_gates = largest(SWITCH_RATIO_DEFAULT, 0.0, None);
+    let sharp = largest(1.0, default, gates);
+    println!(
+        "largest fourth difference: default {smooth:.2e}, plain Boys {boys:.2e}, \
+         and without the Fock gates {no_gates:.2e}, sharp {sharp:.2e} Ha"
+    );
+    assert!(10.0 * smooth.max(boys) < no_gates && smooth < sharp);
+}
+
+/// A λ-Boys optimiser stopped after one sweep does not stop the run, on the
+/// global and the integral-direct path: it goes on with a warning, and at
+/// ε = 0 the energy is the converged one.
+#[test]
+fn an_unconverged_lambda_boys_step_goes_on_with_a_warning() {
+    use ferric_cc::linlccd_amplitude::amplitude_linlccd_direct;
+    use ferric_mo::boys::{LambdaBoysSolver, LAMBDA_BOYS_SOLVER};
+    let su = setup("water.xyz");
+    let op = Operator::coulomb();
+    let config = |eps: f64, sweeps: usize, newton: usize| AmplitudeLinLccdConfig {
+        eps,
+        lambda_boys_solver: LambdaBoysSolver {
+            jacobi_sweeps: sweeps,
+            newton_iters: newton,
+            ..LAMBDA_BOYS_SOLVER
+        },
+        ..Default::default()
+    };
+    let run = |cfg: &AmplitudeLinLccdConfig| {
+        let v = LadderVariant::Hh;
+        amplitude_linlccd(&su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, cfg, v).unwrap()
+    };
+    let (full, stopped) = (run(&config(0.0, 100, 30)), run(&config(0.0, 1, 0)));
+    assert_eq!(full.lambda_boys.stopped_short_warning(), None);
+    let d = (full.e_corr - stopped.e_corr).abs();
+    assert!(d < 1e-10, "eps = 0: {d:e} Ha apart");
+    let masked = run(&config(1e-3, 1, 0));
+    let direct = amplitude_linlccd_direct(
+        &su.mol,
+        &su.obs,
+        &su.obs_bs,
+        &su.dfbs,
+        op,
+        &su.rhf,
+        &config(1e-3, 1, 0),
+        &Default::default(),
+        LadderVariant::Hh,
+    )
+    .unwrap()
+    .0;
+    for r in [&stopped, &masked, &direct] {
+        assert!(r.e_corr.is_finite() && r.e_corr < 0.0);
+        let w = r.lambda_boys.stopped_short_warning().expect("a warning");
+        assert!(w.contains("lambda_boys = 10"), "{w}");
+    }
 }

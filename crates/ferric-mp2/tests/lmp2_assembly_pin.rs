@@ -41,7 +41,9 @@ use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 
 /// (label, eps, fock_screen, aux_tail_frac, recorded retained count,
-/// recorded pattern energy) — recorded from 37c375c42.
+/// recorded pattern energy). The eps = 0 row was recorded from 37c375c42; the
+/// others on 2026-12-25, when the hard virtuals became the atoms' own
+/// complement (kept before: 303708, 40039, 258292, 258299, 303717).
 type Case = (&'static str, f64, Option<f64>, Option<f64>, usize, f64);
 
 const CASES: &[Case] = &[
@@ -58,40 +60,40 @@ const CASES: &[Case] = &[
         1e-4,
         Some(1.0),
         None,
-        303708,
-        -5.52018075059458990e-1,
+        300049,
+        -5.52024009500590607e-1,
     ),
     (
         "1e-3-fock",
         1e-3,
         Some(1.0),
         None,
-        40039,
-        -5.37658697559233567e-1,
+        40497,
+        -5.37872404174382313e-1,
     ),
     (
         "1e-4-plain",
         1e-4,
         None,
         None,
-        258292,
-        -5.51403769252788667e-1,
+        254621,
+        -5.51444469456959907e-1,
     ),
     (
         "1e-4-auxtail",
         1e-4,
         None,
         Some(0.1),
-        258299,
-        -5.51388620691532383e-1,
+        254609,
+        -5.51429170236241384e-1,
     ),
     (
         "1e-4-fock-auxtail",
         1e-4,
         Some(1.0),
         Some(0.1),
-        303717,
-        -5.52003039743659274e-1,
+        300031,
+        -5.52008856151406824e-1,
     ),
 ];
 
@@ -134,13 +136,13 @@ fn incore_assembly_matches_the_dense_gram_and_the_recorded_values() {
                 .unwrap();
         let mut worst = 0.0f64;
         let mut kept = 0usize;
-        for pb in &rg.pairs {
+        for (p, pb) in rg.pairs.iter().enumerate() {
             for (r, &a) in pb.da.iter().enumerate() {
                 for (c, &b) in pb.db.iter().enumerate() {
                     if !pb.pat[r * pb.db.len() + c] {
                         continue;
                     }
-                    kept += 1;
+                    kept += rg.orders(p);
                     // the aux tail drops rows by design; only the full-aux
                     // configurations are compared element by element
                     if tail.is_none() {
@@ -188,7 +190,7 @@ fn kept_nonvacuous(rec: &[(&str, usize, f64, f64, usize, f64)]) -> bool {
 }
 
 fn pattern_energy(rg: &Ragged, f_oo: &ndarray::Array2<f64>) -> f64 {
-    let (t, _, _, conv, _) = solve_ragged(rg, f_oo, 1e-11, 2000);
+    let (t, _, _, conv, _) = solve_ragged(rg, f_oo, 1e-11, 2000).unwrap();
     assert!(conv, "pattern solve did not converge");
     hylleraas_energy(rg, f_oo, None, &t).unwrap()
 }
@@ -226,7 +228,10 @@ type DirectCase = (
     f64,
 );
 
-/// (label, eps, fock_screen, virt_schwarz_kappa, kept, Σ |J|, Σ J², pattern E)
+/// (label, eps, fock_screen, virt_schwarz_kappa, kept, Σ |J|, Σ J², pattern E),
+/// recorded on 2026-12-25 with the atoms' own complement as hard virtuals
+/// (kept before at finite eps: 470383, 56434, 395539). The eps = 0 energy
+/// depends on the virtuals through the distance maps alone.
 const DIRECT_CASES: &[DirectCase] = &[
     (
         "d-eps0-fock",
@@ -234,49 +239,49 @@ const DIRECT_CASES: &[DirectCase] = &[
         Some(1.0),
         None,
         3515327,
-        2.02735979257669300e2,
-        1.65253059637002275e0,
-        -7.35053331295326795e-1,
+        2.01147294216278084e2,
+        1.65253063298771607e0,
+        -7.35053245622744766e-1,
     ),
     (
         "d-1e-4-fock",
         1e-4,
         Some(1.0),
         None,
-        470383,
-        1.80913473852766089e2,
-        1.65178049003726990e0,
-        -7.34052554474122765e-1,
+        463857,
+        1.79868980568133026e2,
+        1.65179843539012827e0,
+        -7.34057488180120843e-1,
     ),
     (
         "d-1e-3-fock",
         1e-3,
         Some(1.0),
         None,
-        56434,
-        1.12511987089965032e2,
-        1.62748669255779532e0,
-        -7.12873979868353214e-1,
+        57187,
+        1.13172484171561109e2,
+        1.62829604751863988e0,
+        -7.13189399632236265e-1,
     ),
     (
         "d-1e-4-plain",
         1e-4,
         None,
         None,
-        395539,
-        1.77137321371360741e2,
-        1.65150009404077558e0,
-        -7.33140282806041599e-1,
+        389733,
+        1.76164007847426547e2,
+        1.65152401109120106e0,
+        -7.33185697568526584e-1,
     ),
     (
         "d-1e-4-kappa",
         1e-4,
         None,
         Some(1.0),
-        395539,
-        1.77137321371360741e2,
-        1.65150009404077558e0,
-        -7.33140282806041599e-1,
+        389733,
+        1.76164007847426632e2,
+        1.65152401109119706e0,
+        -7.33185697568525585e-1,
     ),
 ];
 
@@ -324,15 +329,17 @@ fn direct_assembly_matches_the_recorded_values() {
             cfg.pair_gate_cal,
             &dcfg,
             fock,
+            None,
         )
         .unwrap();
         let (mut kept, mut s1, mut s2) = (0usize, 0.0f64, 0.0f64);
-        for pb in &rg.pairs {
+        for (p, pb) in rg.pairs.iter().enumerate() {
+            let orders = rg.orders(p);
             for (x, &on) in pb.j_blk.iter().zip(&pb.pat) {
                 if on {
-                    kept += 1;
-                    s1 += x.abs();
-                    s2 += x * x;
+                    kept += orders;
+                    s1 += orders as f64 * x.abs();
+                    s2 += orders as f64 * x * x;
                 }
             }
         }

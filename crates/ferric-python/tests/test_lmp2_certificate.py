@@ -58,6 +58,7 @@ MASK_CERT_KEYS = [
     "n_kept",
     "n_near",
     "n_far",
+    "shift_energy",
     "t_s",
 ]
 MAP_KEYS = [
@@ -69,7 +70,15 @@ MAP_KEYS = [
     "batch_merge",
     "virt_schwarz_kappa",
 ]
-PAIR_FIT_KEYS = ["n_pair_groups", "n_distinct_occ_per_group", "n_trsm", "n_w_reused"]
+PAIR_FIT_KEYS = [
+    "n_pair_groups",
+    "n_distinct_occ_per_group",
+    "n_trsm",
+    "n_w_reused",
+    "n_groups_by_pair",
+    "n_strip_passes",
+    "strips_on_disk",
+]
 
 
 @pytest.fixture(scope="module")
@@ -130,10 +139,10 @@ def test_certificate_fields_round_trip_direct(water):
     assert loc["pair_fit"]["n_pair_groups"] > 0 and loc["pair_fit"]["n_trsm"] > 0
     assert loc["pair_fit"]["n_w_reused"] == 0  # no kappa screen, nothing to reuse
     assert "not validated" in loc["validation_grade"]
-    assert "99.8930% at 1e-4" in loc["eps_trust"]
-    assert "slope ~1.8" in loc["eps_trust"] and "95.57% at 1e-3" in loc["eps_trust"]
+    assert "99.9304% at 1e-4" in loc["eps_trust"]
+    assert "slope ~1.9" in loc["eps_trust"] and "96.45% at 1e-3" in loc["eps_trust"]
     assert loc["operator"] == "coulomb" and "CAVEAT" not in loc["eps_trust"]
-    assert loc["solve_plan_bytes"] > 0 and loc["matvec_path"] == "planned"
+    assert loc["solve_plan_bytes"] > 0 and loc["matvec_path"] == "halved"
     assert loc["cg_lanczos_kappa_lower"] >= 1.0
     assert loc["t_eri3_fill_thread_s"] > 0.0
     # eps 1e-4 > 1e-5 and the gate is on: both out-of-range warnings fire

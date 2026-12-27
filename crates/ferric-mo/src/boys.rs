@@ -519,8 +519,13 @@ pub struct LambdaBoysSolver {
     pub step_tol: f64,
     /// Jacobi sweeps before the Newton stage takes over.
     pub jacobi_sweeps: usize,
-    /// Newton iterations; missing the target after them is an error.
+    /// Newton iterations; missing the target after them is an error, unless
+    /// [`Self::use_unconverged`].
     pub newton_iters: usize,
+    /// Go on with the orbitals reached when the λ-Boys optimiser (λ > 0) misses
+    /// its targets, with the warning [`LambdaBoysReport::stopped_short_warning`]. The plain
+    /// Boys start must converge either way. Default false: an error.
+    pub use_unconverged: bool,
 }
 
 /// The production λ-Boys solver: [`LAMBDA_BOYS_GRAD_TOL`] and
@@ -535,6 +540,7 @@ pub const LAMBDA_BOYS_SOLVER: LambdaBoysSolver = LambdaBoysSolver {
     step_tol: LAMBDA_BOYS_STEP_TOL,
     jacobi_sweeps: 100,
     newton_iters: 30,
+    use_unconverged: false,
 };
 
 impl Default for LambdaBoysSolver {
@@ -562,7 +568,13 @@ impl From<f64> for LambdaBoysSpec {
     }
 }
 
-/// What a λ-Boys localization did, recorded on every LMP2 result.
+impl From<(f64, LambdaBoysSolver)> for LambdaBoysSpec {
+    fn from((lambda, solver): (f64, LambdaBoysSolver)) -> Self {
+        Self { lambda, solver }
+    }
+}
+
+/// What the localization of a local run did, recorded on every LMP2 result.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LambdaBoysReport {
     /// The weight λ of `Σ_i F_ii²` (Bohr²/Ha²). `0` = plain Boys (the
@@ -588,6 +600,65 @@ pub struct LambdaBoysReport {
     /// not confirmed as a maximum ([`BoysResult::maximum_unconfirmed`], whose
     /// reason was printed as a warning).
     pub maximum_unconfirmed: bool,
+    /// The λ-Boys optimiser missed its targets and the run went on with the
+    /// orbitals it reached ([`LambdaBoysSolver::use_unconverged`]).
+    pub stopped_short: bool,
+    /// Why the hard virtuals of the run are AOs picked by rank, if they are.
+    pub ranked_hard: Option<&'static str>,
+}
+
+impl LambdaBoysReport {
+    /// The warnings of a local run about its orbitals, for the certificate:
+    /// λ-Boys orbitals that missed their targets
+    /// ([`Self::stopped_short_warning`]) and ranked hard virtuals
+    /// ([`ranked_hard_warning`]).
+    pub fn warnings(&self) -> Vec<String> {
+        let hard = self.ranked_hard.map(ranked_hard_warning);
+        self.stopped_short_warning()
+            .into_iter()
+            .chain(hard)
+            .collect()
+    }
+
+    /// The warning of a run on λ-Boys orbitals that missed their targets;
+    /// `None` when they were met.
+    pub fn stopped_short_warning(&self) -> Option<String> {
+        self.stopped_short.then(|| {
+            format!(
+                "lambda_boys = {}: the lambda-Boys localization stopped before its maximum, after \
+                 {} sweeps and {} Newton iterations (max |gradient| {:.2e}, Newton step {:.2e} \
+                 rad). The run uses the orbitals it reached, which are orthonormal and span the \
+                 occupied space. The energy at eps > 0 can depend on where the localization \
+                 stopped; at eps = 0 it does not",
+                self.lambda, self.sweeps, self.newton_iters, self.max_grad, self.newton_step
+            )
+        })
+    }
+}
+
+/// The warning of a local run whose hard virtuals are AOs picked by rank,
+/// because `why`.
+pub fn ranked_hard_warning(why: &str) -> String {
+    format!(
+        "the hard virtuals of this local run are atomic orbitals picked by rank, because {why}. \
+         The energy at eps > 0 can step where the ranking changes between geometries; at eps = 0 \
+         it does not depend on the choice"
+    )
+}
+
+/// Refuse a rotation that is not orthogonal: an orthogonal one keeps
+/// orthonormal orbitals orthonormal and their span unchanged, converged or not.
+fn check_orthogonal(u: &Array2<f64>) -> Result<(), ferric_core::FerricError> {
+    const TOL: f64 = 1e-10;
+    let dev = max_abs(&(u.t().dot(u) - Array2::<f64>::eye(u.ncols())));
+    // `max_abs` skips a NaN
+    if u.is_square() && u.iter().all(|v| v.is_finite()) && dev < TOL {
+        return Ok(());
+    }
+    Err(ferric_core::FerricError::Convergence(format!(
+        "lambda-Boys localization did not converge and its rotation is not orthogonal (deviation \
+         {dev:.2e}); lambda_boys = 0 (plain Boys) avoids this optimiser"
+    )))
 }
 
 /// The λ-Boys objective `G = Σ_x Σ_i (r^x_ii)² + λ Σ_i F_ii²` of
@@ -1058,7 +1129,8 @@ pub struct LambdaBoysNewton {
 /// solver.step_tol`, and otherwise (up to `solver.newton_iters` times) caps
 /// `max |κ_pq|` at 0.3 rad and backtracks (halving, at most 30 times) until
 /// `G` rises or, within rounding of `G`, the gradient falls. A step that does
-/// neither is a `Convergence` error. Serial and in a fixed order:
+/// neither is a `Convergence` error, or with [`LambdaBoysSolver::use_unconverged`]
+/// (λ > 0) ends the run unconverged. Serial and in a fixed order:
 /// thread-count independent.
 pub fn lambda_boys_newton(
     x0: &[Array2<f64>; 3],
@@ -1136,6 +1208,9 @@ pub fn lambda_boys_newton(
                 kap *= 0.5;
             }
             if !accepted {
+                if solver.use_unconverged && lambda > 0.0 {
+                    break step; // unconverged, at the best rotation found
+                }
                 let hint = if lambda > 0.0 {
                     "; lambda_boys = 0 (plain Boys) avoids this optimiser"
                 } else {
@@ -1193,6 +1268,41 @@ pub fn check_lambda_boys(lambda: f64) -> Result<(), ferric_core::FerricError> {
     }
 }
 
+impl LambdaBoysRotation {
+    /// Refuse a rotation that missed the targets of `solver`, or with
+    /// [`LambdaBoysSolver::use_unconverged`] one that is not orthogonal.
+    fn check_usable(
+        &self,
+        lambda: f64,
+        solver: &LambdaBoysSolver,
+    ) -> Result<(), ferric_core::FerricError> {
+        if self.converged {
+            return Ok(());
+        }
+        if solver.use_unconverged {
+            return check_orthogonal(&self.u);
+        }
+        Err(ferric_core::FerricError::Convergence(format!(
+            "lambda-Boys localization (lambda = {lambda}) did not converge in {} sweeps \
+             and {} Newton iterations (max |gradient| {:.2e}, target {:.0e}; Newton step \
+             {:.2e} rad, target {:.0e}); the local truncation needs converged localized \
+             orbitals. lambda_boys = 0 (plain Boys) avoids this optimiser",
+            self.sweeps,
+            self.newton_iters,
+            self.max_grad,
+            solver.grad_tol,
+            self.newton_step,
+            solver.step_tol
+        )))
+    }
+}
+
+fn print_warning(w: Option<String>) {
+    if let Some(w) = w {
+        eprintln!("WARNING: {w}");
+    }
+}
+
 /// λ-Boys localization of occupied orbitals: converged Boys first
 /// ([`boys_localize_checked`], its Newton stage under `solver`'s targets), then
 /// [`lambda_boys_rotation`] from the Boys orbitals with `f_ao` the AO Fock
@@ -1203,6 +1313,8 @@ pub fn check_lambda_boys(lambda: f64) -> Result<(), ferric_core::FerricError> {
 /// with `solver`; one that misses `solver.grad_tol` is a `Convergence`
 /// error, the same rule as the Boys refusal: the orbitals would still span
 /// the occupied space, but every locality map built from them would differ.
+/// With [`LambdaBoysSolver::use_unconverged`] they are returned instead, with
+/// [`LambdaBoysReport::stopped_short_warning`] on stderr; the Boys refusal stays.
 pub fn lambda_boys_localize_checked(
     c_occ: &Array2<f64>,
     dip: &[Array2<f64>; 3],
@@ -1230,20 +1342,7 @@ pub fn lambda_boys_localize_checked(
     let x: [Array2<f64>; 3] = std::array::from_fn(|k| c.t().dot(&dip[k].dot(c)));
     let f = c.t().dot(&f_ao.dot(c));
     let rot = lambda_boys_solve(&x, &f, lambda, solver)?;
-    if !rot.converged {
-        return Err(ferric_core::FerricError::Convergence(format!(
-            "lambda-Boys localization (lambda = {lambda}) did not converge in {} sweeps \
-             and {} Newton iterations (max |gradient| {:.2e}, target {:.0e}; Newton step \
-             {:.2e} rad, target {:.0e}); the local truncation needs converged localized \
-             orbitals. lambda_boys = 0 (plain Boys) avoids this optimiser",
-            rot.sweeps,
-            rot.newton_iters,
-            rot.max_grad,
-            solver.grad_tol,
-            rot.newton_step,
-            solver.step_tol
-        )));
-    }
+    rot.check_usable(lambda, solver)?;
     let c_loc = c.dot(&rot.u).as_standard_layout().into_owned();
     let centers = ferric_integrals::oneelectron::orbital_centroids(dip, &c_loc);
     let report = LambdaBoysReport {
@@ -1256,13 +1355,16 @@ pub fn lambda_boys_localize_checked(
         objective_end: rot.objective_end,
         t_s: t0.elapsed().as_secs_f64(),
         maximum_unconfirmed,
+        stopped_short: !rot.converged,
+        ranked_hard: None,
     };
+    print_warning(report.stopped_short_warning());
     Ok((
         BoysResult {
             c_loc,
             centers,
             iterations: boys.iterations,
-            converged: true,
+            converged: rot.converged,
             newton_iters: boys.newton_iters,
             maximum_unconfirmed: boys.maximum_unconfirmed,
         },
@@ -1656,16 +1758,7 @@ mod tests {
             assert!(lambda_boys_rotation(&x, &f, bad, 1e-10, 10).is_err());
             assert!(check_lambda_boys(bad).is_err());
         }
-        let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
-        let bs = basis::bundled("sto-3g").unwrap();
-        let prep = PreparedBasis::new(&mol, &bs).unwrap();
-        let op = Operator::coulomb();
-        let bounds = SchwarzBounds::compute(op, &prep).unwrap();
-        let ctx = ParallelContext::default();
-        let rhf = solve_rhf(&ctx, &mol, &prep, op, &bounds, &RhfConfig::default()).unwrap();
-        let c_occ = rhf.mos_r().slice(s![.., 1..5]).to_owned();
-        let dip = dipole(&prep, [0.0, 0.0, 0.0]).unwrap();
-        let f_ao = rhf.fock_r().clone();
+        let (_, c_occ, dip, f_ao) = water_occupied();
         // a solver that stops after one sweep, with no Newton stage
         let one_sweep = LambdaBoysSolver {
             jacobi_sweeps: 1,
@@ -1685,23 +1778,90 @@ mod tests {
             matches!(e, Err(ferric_core::FerricError::Convergence(_))),
             "{e:?}"
         );
+    }
+
+    /// Water / STO-3G: the prepared basis, the valence occupied orbitals, the
+    /// dipole integrals and the AO Fock matrix.
+    fn water_occupied() -> (PreparedBasis, Array2<f64>, [Array2<f64>; 3], Array2<f64>) {
+        let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
+        let bs = basis::bundled("sto-3g").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+        let ctx = ParallelContext::default();
+        let rhf = solve_rhf(&ctx, &mol, &prep, op, &bounds, &RhfConfig::default()).unwrap();
+        let c_occ = rhf.mos_r().slice(s![.., 1..5]).to_owned();
+        let dip = dipole(&prep, [0.0, 0.0, 0.0]).unwrap();
+        let f_ao = rhf.fock_r().clone();
+        (prep, c_occ, dip, f_ao)
+    }
+
+    /// Asked to go on, a solver that misses its targets returns orbitals of the
+    /// same space with a warning.
+    #[test]
+    fn an_unconverged_lambda_boys_run_goes_on_when_asked() {
+        let (prep, c_occ, dip, f_ao) = water_occupied();
+        let boys = boys_localize_checked(&c_occ, &dip, 200).unwrap();
+        let go_on = LambdaBoysSolver {
+            jacobi_sweeps: 1,
+            newton_iters: 0,
+            use_unconverged: true,
+            ..LAMBDA_BOYS_SOLVER
+        };
+        let (short, rep) =
+            lambda_boys_localize_checked(&c_occ, &dip, &f_ao, 10.0, 200, &go_on).unwrap();
+        let w = rep.stopped_short_warning().expect("a warning");
+        assert!(rep.stopped_short && !short.converged && rep.max_grad >= go_on.grad_tol);
+        assert_ne!(short.c_loc, boys.c_loc, "not a return to plain Boys");
+        let grad = format!("{:.2e}", rep.max_grad);
+        assert!(w.contains("lambda_boys = 10") && w.contains(&grad), "{w}");
+        assert!(w.contains("energy at eps > 0 can depend"), "{w}");
+        // a Newton stage that finds no step ends the same way
+        let no_step = LambdaBoysSolver {
+            grad_tol: 0.0,
+            newton_iters: 1000,
+            ..LAMBDA_BOYS_SOLVER
+        };
+        let e = lambda_boys_localize_checked(&c_occ, &dip, &f_ao, 10.0, 200, &no_step);
+        assert!(e.unwrap_err().to_string().contains("found no step"));
+        let no_step = LambdaBoysSolver {
+            use_unconverged: true,
+            ..no_step
+        };
+        let (stalled, rep) =
+            lambda_boys_localize_checked(&c_occ, &dip, &f_ao, 10.0, 200, &no_step).unwrap();
+        assert!(rep.stopped_short && rep.max_grad < LAMBDA_BOYS_GRAD_TOL);
         let (b10, rep10) =
             lambda_boys_localize_checked(&c_occ, &dip, &f_ao, 10.0, 200, &LAMBDA_BOYS_SOLVER)
                 .unwrap();
         assert!(rep10.max_grad < LAMBDA_BOYS_GRAD_TOL && rep10.sweeps >= 1);
+        assert!(rep10.warnings().is_empty());
         // still orthonormal occupied orbitals spanning the same space
         let s_ao = ferric_integrals::oneelectron::overlap(&prep);
-        let o = b10.c_loc.t().dot(&s_ao).dot(&b10.c_loc);
-        let dev = (&o - &Array2::<f64>::eye(4))
-            .mapv(f64::abs)
-            .fold(0.0f64, |a, &b| a.max(b));
-        assert!(dev < 1e-12, "CᵀSC − 1 = {dev}");
-        let proj = boys.c_loc.t().dot(&s_ao).dot(&b10.c_loc); // 4×4 orthogonal
-        let pp = proj.t().dot(&proj);
-        let dev = (&pp - &Array2::<f64>::eye(4))
-            .mapv(f64::abs)
-            .fold(0.0f64, |a, &b| a.max(b));
-        assert!(dev < 1e-12, "span changed: {dev}");
+        for (what, b) in [("met", &b10), ("short", &short), ("stalled", &stalled)] {
+            let o = b.c_loc.t().dot(&s_ao).dot(&b.c_loc);
+            let dev = max_abs(&(&o - &Array2::<f64>::eye(4)));
+            assert!(dev < 1e-12, "{what}: C^T S C - 1 = {dev}");
+            let proj = boys.c_loc.t().dot(&s_ao).dot(&b.c_loc); // 4×4 orthogonal
+            let dev = max_abs(&(proj.t().dot(&proj) - Array2::<f64>::eye(4)));
+            assert!(dev < 1e-12, "{what}: span changed: {dev}");
+        }
+    }
+
+    /// The check on an unconverged rotation refuses one that would change the
+    /// overlap or the span, or that is not finite.
+    #[test]
+    fn only_an_orthogonal_rotation_passes_the_check() {
+        let (s, c) = 0.3f64.sin_cos();
+        let good = ndarray::array![[c, s], [-s, c]];
+        assert!(check_orthogonal(&good).is_ok());
+        for bad in [
+            &good * 1.001,
+            &good * f64::NAN,
+            good.slice(s![.., ..1]).to_owned(),
+        ] {
+            assert!(check_orthogonal(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

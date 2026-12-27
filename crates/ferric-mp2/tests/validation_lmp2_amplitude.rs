@@ -319,6 +319,8 @@ fn drop_one_hard_virtual(su: &Setup) -> VvHv {
         n_valence: v.n_valence,
         n_hard: v.n_hard - 1,
         maximum_unconfirmed: v.maximum_unconfirmed,
+        ranked_hard: v.ranked_hard,
+        hard_atom: v.hard_atom[..v.n_hard - 1].to_vec(),
     }
 }
 

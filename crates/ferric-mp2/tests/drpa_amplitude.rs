@@ -9,6 +9,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::drpa_amplitude::{
     amplitude_drpa, amplitude_drpa_scan, amplitude_drpa_with_virtuals, AmplitudeDrpaConfig,
+    ACCELERATED_EPS_RTOL_FACTOR,
 };
 use ferric_mp2::lmp2_amplitude::{build_vvhv, verify_vvhv, VvHv};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
@@ -134,6 +135,8 @@ fn mutated_virtual_space_fails_the_anchor() {
         n_valence: vvhv.n_valence,
         n_hard: vvhv.n_hard - 1,
         maximum_unconfirmed: vvhv.maximum_unconfirmed,
+        ranked_hard: vvhv.ranked_hard,
+        hard_atom: vvhv.hard_atom[..vvhv.n_hard - 1].to_vec(),
     };
     let cfg = AmplitudeDrpaConfig {
         compute_reference: true,
@@ -180,7 +183,7 @@ fn masked_sweep_is_one_sided_and_iterations_shrink() {
     )
     .unwrap();
     let cfg = AmplitudeDrpaConfig {
-        eps: 1e-3,
+        eps: 2e-3,
         frozen_core: 1,
         ..Default::default()
     };
@@ -196,7 +199,7 @@ fn masked_sweep_is_one_sided_and_iterations_shrink() {
     .unwrap();
     let de = r.e_corr - r0.e_corr;
     eprintln!(
-        "water eps=1e-3: dE={de:+.3e} keep={:.4} iters {} (full-mask {})",
+        "water eps=2e-3: dE={de:+.3e} keep={:.4} iters {} (full-mask {})",
         r.keep_fraction, r.iterations, r0.iterations
     );
     assert!(r.converged);
@@ -237,7 +240,7 @@ fn ragged_variant_difference_is_subdominant_to_truncation() {
     )
     .unwrap();
     let cfg = AmplitudeDrpaConfig {
-        eps: 1e-3,
+        eps: 2e-3,
         frozen_core: 1,
         ..Default::default()
     };
@@ -265,7 +268,7 @@ fn ragged_variant_difference_is_subdominant_to_truncation() {
     .unwrap();
     let trunc = (r_dense.e_corr - r_full.e_corr).abs();
     let variant = (r_ragged.e_corr - r_dense.e_corr).abs();
-    eprintln!("eps=1e-3: truncation={trunc:.3e}, ragged-vs-dense variant diff={variant:.3e}");
+    eprintln!("eps=2e-3: truncation={trunc:.3e}, ragged-vs-dense variant diff={variant:.3e}");
     assert!(
         variant > 0.0,
         "variant difference vanished — patterns identical? check the swap closure"
@@ -282,7 +285,7 @@ fn ragged_variant_difference_is_subdominant_to_truncation() {
 /// cannot change the root — agreement should be at the 1e-12 fp_rtol floor.
 /// At finite eps the ragged variant/pattern-projection noise (see the
 /// subdominance test above) sets the bar instead, so this checks DIIS-on vs
-/// DIIS-off agree to well inside the ~1e-3 truncation error at eps=1e-3.
+/// DIIS-off agree to well inside the truncation error at eps=2e-3.
 #[test]
 fn diis_matches_plain_fixed_point() {
     let su = setup("water.xyz", "6-31g", "cc-pvdz-ri");
@@ -334,10 +337,10 @@ fn diis_matches_plain_fixed_point() {
         r0_plain.iterations
     );
 
-    // finite eps: subdominant to the eps=1e-3 truncation error itself
-    // (measured ~1e-3 scale on this system; require well inside it).
+    // finite eps: subdominant to the eps=2e-3 truncation error itself
+    // (require well inside it).
     let cfg = AmplitudeDrpaConfig {
-        eps: 1e-3,
+        eps: 2e-3,
         frozen_core: 1,
         ..Default::default()
     };
@@ -367,7 +370,7 @@ fn diis_matches_plain_fixed_point() {
     .unwrap();
     let de = (r_diis.e_corr - r_plain.e_corr).abs();
     eprintln!(
-        "eps=1e-3: plain iters={} E={:.12} | DIIS iters={} E={:.12} dE={de:.3e}",
+        "eps=2e-3: plain iters={} E={:.12} | DIIS iters={} E={:.12} dE={de:.3e}",
         r_plain.iterations, r_plain.e_corr, r_diis.iterations, r_diis.e_corr
     );
     assert!(r_diis.converged);
@@ -402,7 +405,7 @@ fn diis_matches_plain_fixed_point() {
     .unwrap();
     let de_dense = (rd_diis.e_corr - rd_plain.e_corr).abs();
     eprintln!(
-        "dense eps=1e-3: plain iters={} E={:.12} | DIIS iters={} E={:.12} dE={de_dense:.3e}",
+        "dense eps=2e-3: plain iters={} E={:.12} | DIIS iters={} E={:.12} dE={de_dense:.3e}",
         rd_plain.iterations, rd_plain.e_corr, rd_diis.iterations, rd_diis.e_corr
     );
     assert!(rd_diis.converged);
@@ -421,7 +424,7 @@ fn eps_linked_rtol_is_subdominant_to_truncation() {
     let su = setup("water.xyz", "6-31g", "cc-pvdz-ri");
     let tight = AmplitudeDrpaConfig {
         compute_reference: true,
-        eps: 1e-3,
+        eps: 2e-3,
         frozen_core: 1,
         fp_rtol: 1e-12,
         ..Default::default()
@@ -440,15 +443,10 @@ fn eps_linked_rtol_is_subdominant_to_truncation() {
     // (r_tight.e_corr_plasmon_canonical is the eps=0-class continuum
     // limit); the truncation error is what tightening rtol can never fix.
     let trunc = (r_tight.e_corr - r_tight.e_corr_plasmon_canonical).abs();
-    // calibrated c: c=1.0 looked
-    // safe on alkane_8/alkane_12 (1.5-2.5% of truncation) but FAILS on
-    // water at eps=1e-3 (86% of a much smaller truncation error, 4.2e-5
-    // vs the alkanes' ~1e-2) — a genuine per-system truncation-scale
-    // effect (per the reliability conventions: measure per-system, don't
-    // trust a single-molecule sweep). c=0.1 stays under the 10% bar on
-    // ALL three systems measured (water/alkane_8/alkane_12), worst case
-    // 8.2% on water/eps=1e-3.
-    let c = 0.1;
+    // The factor is set by water, whose truncation error at eps = 2e-3 is
+    // small (3.5e-6 Ha against ~1e-2 for the alkanes): c = 0.01 would add
+    // 4.9e-7 Ha, 14% of it, so the default is 0.003.
+    let c = ACCELERATED_EPS_RTOL_FACTOR;
     let loose = AmplitudeDrpaConfig {
         eps_rtol_factor: Some(c),
         ..tight.clone()
@@ -465,7 +463,7 @@ fn eps_linked_rtol_is_subdominant_to_truncation() {
     .unwrap();
     let diff = (r_loose.e_corr - r_tight.e_corr).abs();
     eprintln!(
-        "eps=1e-3 c={c:.0e}: tight iters={} loose iters={} diff={diff:.3e} trunc={trunc:.3e} frac={:.4}",
+        "eps=2e-3 c={c:.0e}: tight iters={} loose iters={} diff={diff:.3e} trunc={trunc:.3e} frac={:.4}",
         r_tight.iterations, r_loose.iterations, diff / trunc
     );
     assert!(r_loose.converged);
@@ -497,7 +495,7 @@ fn scan_matches_per_eps_single_calls() {
         eps_rtol_factor: Some(0.1),
         ..Default::default()
     };
-    let eps_list = [0.0, 1e-3, 1e-4];
+    let eps_list = [0.0, 2e-3, 1e-4];
     let scanned = amplitude_drpa_scan(
         &su.mol,
         &su.obs,
@@ -624,5 +622,64 @@ fn nan_vvhv_deviation_is_rejected() {
             "rejected, but not by the VV-HV guard: {e}"
         ),
         Ok(r) => panic!("NaN VV-HV deviation accepted (e_corr {})", r.e_corr),
+    }
+}
+
+/// A λ-Boys optimiser stopped after one sweep does not stop the run, on the
+/// global and the integral-direct path: it goes on with a warning, which the
+/// certificate carries, and at ε = 0 the energy is the converged one.
+#[test]
+fn an_unconverged_lambda_boys_step_goes_on_with_a_warning() {
+    use ferric_mo::boys::{LambdaBoysSolver, LAMBDA_BOYS_SOLVER};
+    use ferric_mp2::drpa_amplitude::amplitude_drpa_direct;
+    let su = setup("water.xyz", "6-31g", "cc-pvdz-ri");
+    let op = Operator::coulomb();
+    let short = LambdaBoysSolver {
+        jacobi_sweeps: 1,
+        newton_iters: 0,
+        ..LAMBDA_BOYS_SOLVER
+    };
+    let run = |eps: f64, solver| {
+        let cfg = AmplitudeDrpaConfig {
+            eps,
+            lambda_boys_solver: solver,
+            ..Default::default()
+        };
+        amplitude_drpa(&su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, &cfg).unwrap()
+    };
+    let (full, stopped) = (run(0.0, LAMBDA_BOYS_SOLVER), run(0.0, short));
+    assert_eq!(full.lambda_boys.stopped_short_warning(), None);
+    let d = (full.e_corr - stopped.e_corr).abs();
+    assert!(d < 1e-10, "eps = 0: {d:e} Ha apart");
+
+    let masked = run(2e-3, short);
+    let direct = amplitude_drpa_direct(
+        &su.mol,
+        &su.obs,
+        &su.obs_bs,
+        &su.dfbs,
+        op,
+        &su.rhf,
+        &AmplitudeDrpaConfig {
+            eps: 2e-3,
+            lambda_boys_solver: short,
+            ..Default::default()
+        },
+        &Default::default(),
+    )
+    .unwrap()
+    .0;
+    for r in [&stopped, &masked, &direct] {
+        assert!(r.e_corr.is_finite() && r.e_corr < 0.0);
+        let cert = ferric_mp2::certificate::with_localization(
+            ferric_core::certificate::Certificate::ungraded("drpa"),
+            &AmplitudeDrpaConfig::default().maps(),
+            &r.lambda_boys,
+        );
+        assert!(
+            cert.warnings.iter().any(|w| w.contains("lambda_boys = 10")),
+            "{:?}",
+            cert.warnings
+        );
     }
 }

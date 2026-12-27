@@ -15,12 +15,16 @@
 
 /// Result certificates of the MP2-family methods.
 pub mod certificate;
+/// The amplitude threshold as a smooth cutoff.
+pub mod cutoff;
 /// DLPNO-MP2 pair screening on localized occupieds (Fock-coupled amplitude solve).
 pub mod dlpno_localized;
 /// DLPNO-MP2 (domain-based local pair natural orbital MP2).
 pub mod dlpno_mp2;
 /// Direct RPA amplitude doubles (ring-CCD) from RI intermediates.
 pub mod drpa_amplitude;
+#[cfg(test)]
+mod hard_set_tests;
 /// LCCD and CEPA(0) from RI intermediates.
 pub mod lccd_cepa0;
 /// Amplitude-threshold local MP2 (WSHG23 single-threshold scheme).
@@ -78,6 +82,7 @@ pub mod lmp2_pair_skip;
 pub mod mp3;
 /// MPI-distributed RI-MP2 (aux-band striping across ranks).
 pub mod mpi_rimp2;
+pub mod near_levels;
 pub mod omega_ri_cdd;
 /// Orbital-optimized RI-MP2 with analytic gradients and Cayley rotations.
 pub mod oo_rimp2;
@@ -97,6 +102,7 @@ pub mod optimize;
 pub(crate) mod orbital_gradient_gemm;
 /// Energy-based pair screening for local correlation methods.
 pub mod pair_energy_screen;
+pub mod pair_product;
 /// Where the attenuated methods' parameters were fitted, and the notices of a
 /// run outside that setting.
 pub mod parameter_fit;

@@ -469,3 +469,44 @@ fn bench_drpa_direct_vs_global() {
         }
     }
 }
+
+/// The budget decides how the strips of the occupied gate are built and where they
+/// are, as in local MP2: a second pass where it does not hold both kinds, and a
+/// record of going over it where `storage = "memory"` keeps them in memory. It
+/// refuses nothing, however small it is.
+#[test]
+fn the_strips_of_the_occupied_gate_follow_the_budget() {
+    use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
+    use ferric_core::memory::pool::{install_global, MemoryPool};
+    use ferric_mp2::local_memory::with_storage_policy;
+    use ferric_tensors::store::StoragePolicy;
+    let _pool = ferric_testkit::pool::CleanSlot::acquire();
+    let s = setup("water.xyz", "6-31g", "cc-pvdz-ri");
+    let run = |policy, budget: usize| {
+        install_global(MemoryPool::with_capacity_bytes(1 << 40));
+        let cfg = AmplitudeDrpaConfig {
+            eri3_budget_bytes: Some(budget),
+            ..Default::default()
+        };
+        let (op, maps) = (Operator::coulomb(), DirectConfig::default());
+        let go =
+            || amplitude_drpa_direct(&s.mol, &s.obs, &s.obs_bs, &s.dfbs, op, &s.rhf, &cfg, &maps);
+        let (r, st) = with_storage_policy(policy, go).unwrap();
+        let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
+        (r.e_corr, st, said.and_then(|c| c.fitted))
+    };
+    let (want, st, said) = run(StoragePolicy::Memory, 1 << 40);
+    assert_eq!((st.n_strip_passes, said), (1, None));
+    let (m, before) = (st.memory, st.n_eri3_shell_triples);
+    for budget in [2 * (m.strips_bytes + m.metric_bytes), 1] {
+        let (e, st, said) = run(StoragePolicy::Memory, budget);
+        assert!((e - want).abs() < 1e-10, "{e} {want}");
+        assert_eq!((st.n_strip_passes, st.strips_on_disk), (2, false));
+        assert!(st.n_eri3_shell_triples > before);
+        let said = said.expect("not recorded");
+        assert!(said.contains("strips of the occupied gate"), "{said}");
+        let (e, st, _) = run(StoragePolicy::Disk, budget);
+        assert!((e - want).abs() < 1e-10, "{e} {want}");
+        assert!(st.strips_on_disk);
+    }
+}

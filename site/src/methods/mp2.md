@@ -512,7 +512,8 @@ compared with the paper's Q-Chem values (see the
 `scheme = "amplitude-threshold"`, `examples/butane-local-opmp3-pbe0.toml`,
 `run_opmp3(local="amplitude-threshold", eps=...)`): both amplitude orders
 are solved on one amplitude pattern, the local MP2 pattern of the same `eps`
-(λ-Boys occupied orbitals, VV-HV virtuals and the Fock-propagated screen, all
+(λ-Boys occupied orbitals, VV-HV virtuals, the Fock-propagated screen and the
+smooth cutoff `switch_ratio`, all
 built against the HF Fock of the reference density), so W⁽²⁾ and W⁽³⁾ come from
 the same truncation and E⁽³⁾ obeys the 2n+1 identity on it. Closed shell,
 RI integrals, energy only. With `eps = 0` it reproduces the canonical OP-MP3
@@ -640,7 +641,22 @@ single-threshold local MP2 of Wang, Aldossary, Shi, Liu, Li & Head-Gordon
 (2023), with localized virtuals and per-pair domain-local RI fits. `eps` has
 no default: it is part of the model. `eps = 0` reproduces RI-MP2 exactly; a
 finite `eps` carries a one-sided truncation error that grows faster than
-linearly in `eps`. That error need not reach zero as `eps` shrinks: the
+linearly in `eps`.
+
+The cutoff is smooth. Integrals from `eps` on are whole, those up to
+`eps / switch_ratio` (default 2) are dropped, and in between the amplitude is
+damped by a level shift that grows without limit towards the lower end, so an amplitude
+leaves without a step in the energy as the atoms move. The energy stays an upper
+bound of RI-MP2, and at the same `eps` its error is no larger than that of the sharp
+mask: on n-butane / cc-pVDZ it recovers 99.9995%, 99.93% and 97.4% of the
+correlation energy at `eps` = 1e-5, 1e-4 and 1e-3, where the sharp mask recovers
+99.999%, 99.89% and 96.6%. `switch_ratio = 1` is the sharp mask of the paper; numbers in this section
+that name no switch ratio were measured with it. On the integral-direct path
+`virt_radius`, `ao_tail` and `schwarz_skip` are smooth cutoffs too; `aux_radius` is
+still sharp.
+Book section 13.7 has the derivation.
+
+The error need not reach zero as `eps` shrinks: the
 retention test reads integrals only, and an amplitude driven by the Fock
 coupling to kept ones but sitting on a zero integral is never kept. On
 adamantane/6-31G the error stays at 2.4e-7 Ha at `eps = 1e-8` with 99.998% of
@@ -648,8 +664,9 @@ amplitudes kept. The Fock-propagated screen also keeps the amplitudes whose
 one-step Fock-dressed integral exceeds `eps`, which removes this floor. It is on by
 default in the CLI and Python, in core and integral-direct (`[local] fock_screen`,
 default `true`; Python `fock_screen=`), and `false` keeps the plain integral mask.
-The Rust library default (`AmplitudeLmp2Config::fock_screen = None`) uses the
-plain mask. Measured on 6-31G n-alkanes C12–C32, naphthalene, adamantane and the
+Local dRPA, LinLCCD, OP-MP3 and the local runs of `rs-mp2-rpa` use it too.
+The Rust library default of local MP2 (`AmplitudeLmp2Config::fock_screen = None`)
+uses the plain mask. Measured on 6-31G n-alkanes C12–C32, naphthalene, adamantane and the
 ACONF20 conformers, the screen lowers the truncation error at every `eps` tried on
 both paths (by 34–49% at `1e-4`, by 62–99.6% at `1e-6` and below). Integral-direct it
 costs 6–9% more wall time on C24 and C32 and 0.3–0.7 GB more peak memory; in core
@@ -745,10 +762,14 @@ has three points on one family of molecules in one basis. It is not shown
 to be linear, and it is not measured on 3-D or diffuse systems.
 
 **Schwarz triple cut (`schwarz_skip`, default `1e-5`)** applies to the Coulomb, erfc and
-terfc kernels alike. A shell triple is skipped when
+terfc kernels alike. By default it is a smooth cutoff: a shell triple is whole where its
+bound is at least `schwarz_skip`, enters with a weight down to half of it, and is not
+evaluated below that. The bound takes sums over the functions of the shells
+(book section 13.7), so it has no kinks. With `switch_ratio = 1` a triple is skipped when
 `sqrt(max (P|P)) * sqrt(max (ab|ab)) * w(ab) < schwarz_skip`, both factors from the run's own
 operator, where `w(ab) = max(1, c_occ(a) c_vir(b) + c_occ(b) c_vir(a))` and `c_occ`, `c_vir`
-are the largest orbital coefficients on each shell. The weight bounds what a skipped triple
+are the largest orbital coefficients on each shell. The smooth bound is never below this one,
+so what the sharp cut keeps is whole in the smooth one. In both, the weight bounds what a skipped triple
 does to the transformed `(P|ia)`, not only its raw value; before 2026-11-25 the cut had no
 weight, and in diffuse bases (aug-cc-pVDZ n-C12H26, virtual coefficients up to 119) it
 put the energy 79 mHa below canonical RI-MP2. `schwarz_skip = 0` evaluates every triple. For terfc the factors come from the
@@ -830,7 +851,7 @@ Atom-group block-sparse products replace each dense global step:
 - domain-local solves for the projected minimal functions;
 - the occupied projector from the block-sparse density;
 - a purified spectral projector for the valence space;
-- heap-ordered pivoted Cholesky and Newton-Schulz Löwdin;
+- Newton-Schulz Löwdin, and a heap-ordered pivoted Cholesky for the valence start;
 - per-atom Fock blocks and screened Boys;
 - a final re-projection and re-orthonormalization.
 
@@ -853,7 +874,7 @@ basis, the local build reproduces the dense build. The dense valence start is
 a library-only option; the CLI and Python always use the local start. Measured on
 water, C4 and C8 (6-31G):
 
-- the same hard-virtual pivot sequence;
+- the same hard virtuals;
 - columns within 1e-12;
 - energies within 1e-14 at `eps` 0 and 1e-4.
 

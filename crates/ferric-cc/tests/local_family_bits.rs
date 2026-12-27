@@ -1,10 +1,19 @@
 //! Exact-bits refactor pin for the amplitude-threshold local family
 //! (LinLCCD global + direct, Full tier; dRPA global + direct; LMP2 global):
-//! water/6-31G, cc-pVDZ-RI, ε = 1e-4. Each correlation energy must equal,
-//! `to_bits`, the value recorded on bff7369c5 before the shared-seams
-//! refactor (ragged rhs seam, Fock injection, `ferric_mp2::ladders`,
-//! `whitened_oo_vv`, the plain-Boys config constructor). A refactor that
-//! claims "bit-identical" runs this before and after.
+//! water/6-31G, cc-pVDZ-RI, ε = 1e-4, sharp mask. Each correlation energy must equal,
+//! `to_bits`, the value recorded on 2026-12-26. A refactor that claims
+//! "bit-identical" runs this before and after.
+//!
+//! The values were recorded again on 2026-12-26 because the hard virtuals became
+//! the atoms' own complement (`lmp2_amplitude::HardSet`): another basis of the same
+//! space, so another pattern at ε > 0. The energies moved by 8e-10 (LinLCCD),
+//! 2.5e-7 (dRPA) and 1.4e-14 Ha (LMP2). Of that, LMP2 moved by one unit in the
+//! last place when its solve began to compute one half of the product and add the
+//! mirror. The earlier values had already been up to 63 units off on this machine.
+//! They were recorded once more on that day because a pair of orbitals has one
+//! stored block, so the sums run in another order: by 9 and 91 units in the last
+//! place (LinLCCD global and direct), 1 (dRPA global), 0 (dRPA direct) and 9
+//! (LMP2), at most 1.3e-15 Ha.
 //!
 //! Ignored by default: the recorded bits are those of ONE machine and BLAS
 //! build (this box, OpenBLAS, single-threaded); another CPU or OpenBLAS
@@ -25,13 +34,13 @@ use ferric_mp2::lmp2_direct::DirectConfig;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 
-/// (name, recorded `f64::to_bits` of e_corr) on bff7369c5.
+/// (name, recorded `f64::to_bits` of e_corr) on 2026-12-26.
 const RECORDED: &[(&str, u64)] = &[
-    ("linlccd_full_global", 0xbfb7a654d8e216d1),
-    ("linlccd_full_direct", 0xbfb7a654d8e217d2),
-    ("drpa_global", 0xbfc1b883d8a37379),
-    ("drpa_direct", 0xbfc1b883d8a37381),
-    ("lmp2_global", 0xbfc07edf9fc536e2),
+    ("linlccd_full_global", 0xbfb7a654dc7ad083),
+    ("linlccd_full_direct", 0xbfb7a654dc7ad250),
+    ("drpa_global", 0xbfc1b881c8d51f68),
+    ("drpa_direct", 0xbfc1b881c8d51f6d),
+    ("lmp2_global", 0xbfc07edf9fc534fc),
 ];
 
 #[test]
@@ -56,7 +65,19 @@ fn local_family_energies_are_bit_identical_to_the_recorded_base() {
         &RhfConfig::default().with_energy_conv(1e-10),
     )
     .unwrap();
-    let lcfg = AmplitudeLinLccdConfig::default();
+    // recorded with the sharp mask on the integrals alone and plain Boys orbitals
+    let lcfg = AmplitudeLinLccdConfig {
+        switch_ratio: 1.0,
+        fock_screen: None,
+        lambda_boys: 0.0,
+        ..Default::default()
+    };
+    let rcfg = AmplitudeDrpaConfig {
+        switch_ratio: 1.0,
+        fock_screen: None,
+        lambda_boys: 0.0,
+        ..Default::default()
+    };
     let dcfg = DirectConfig::default();
     let full = LadderVariant::Full;
     let got: Vec<(&str, f64)> = vec![
@@ -75,33 +96,16 @@ fn local_family_energies_are_bit_identical_to_the_recorded_base() {
         ),
         (
             "drpa_global",
-            amplitude_drpa(
-                &mol,
-                &obs,
-                &obs_bs,
-                &dfbs,
-                op,
-                &rhf,
-                &AmplitudeDrpaConfig::default(),
-            )
-            .unwrap()
-            .e_corr,
+            amplitude_drpa(&mol, &obs, &obs_bs, &dfbs, op, &rhf, &rcfg)
+                .unwrap()
+                .e_corr,
         ),
         (
             "drpa_direct",
-            amplitude_drpa_direct(
-                &mol,
-                &obs,
-                &obs_bs,
-                &dfbs,
-                op,
-                &rhf,
-                &AmplitudeDrpaConfig::default(),
-                &dcfg,
-            )
-            .unwrap()
-            .0
-            .e_corr,
+            amplitude_drpa_direct(&mol, &obs, &obs_bs, &dfbs, op, &rhf, &rcfg, &dcfg)
+                .unwrap()
+                .0
+                .e_corr,
         ),
         (
             "lmp2_global",
@@ -114,7 +118,10 @@ fn local_family_energies_are_bit_identical_to_the_recorded_base() {
                 &rhf,
                 // the stop of the recorded run (the default is now the 1e-7 Ha
                 // energy target, which moves e_corr by < 1e-7 Ha)
-                &AmplitudeLmp2Config::strict_cg(),
+                &AmplitudeLmp2Config {
+                    switch_ratio: 1.0,
+                    ..AmplitudeLmp2Config::strict_cg()
+                },
             )
             .unwrap()
             .e_corr,

@@ -9,9 +9,9 @@
 //!    pairs and per-occupied partner lists.
 //! 2. Distance/magnitude-linked maps: i → aux-shell fit domain `D_i`
 //!    (`aux_radius_bohr`, the SAME rule as `domain_fit_pair`), i → virtual
-//!    domain `V_i` (`virt_radius_bohr` on dipole centroids), and AO-shell
-//!    supports for occupied and virtual columns (`ao_tail` on per-shell
-//!    max |C| — truncation ≡ zeroing small coefficients).
+//!    domain `V_i` (`virt_radius_bohr` on dipole centroids), and AO
+//!    supports for occupied and virtual columns (`ao_tail` on the norm per
+//!    atom, a smooth cutoff: `smooth_maps`).
 //! 3. Per-atom batches (occupieds grouped by nearest atom to their Boys
 //!    centroid): evaluate only the (μν|P) shell triples the batch needs,
 //!    half-transform into per-occupied sparse strips
@@ -48,10 +48,11 @@
 
 use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_scf::PreparedAux;
+use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, Array3, ArrayView2, Axis, CowArray, Ix2, ShapeBuilder};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ferric_core::error::FerricError;
@@ -64,17 +65,23 @@ use ferric_integrals::operator::Operator;
 use ferric_integrals::shell_pairs::{PairCut, PairOrder, ShellPairSet, Triangle};
 use ferric_scf::result::ScfResult;
 
+use crate::cutoff::Cutoff;
 use crate::lmp2_amplitude::{
     checked_vvhv_with, localized_spaces_lambda, pair_gate_keep, solve_and_count,
     AmplitudeLmp2Config, AmplitudeLmp2Result, LocalizedSpaces, StageTimings, VvHv,
 };
 pub use crate::lmp2_pair_skip::PairSkip;
-use crate::ragged::{pair_blocks_screened, PairBlock, Ragged};
+use crate::ragged::{occupied_kappa, pair_blocks_in_reach, PairBlock, Ragged};
 use crate::rimp2::{ri_mp2, RiMp2Config};
 
 mod factor_reuse;
+mod smooth_maps;
 mod strip_owner;
-use factor_reuse::{run_stage5, stage5_forest, Stage5Plan};
+mod strip_passes;
+
+use factor_reuse::{run_stage5, stage5_forest, GroupForest, Stage5Plan};
+use smooth_maps::{n_shifts, pair_reach, smooth_triple_factors, without_tails};
+pub use smooth_maps::{AO_TAIL_SWITCH, SCHWARZ_SKIP_SWITCH, VIRT_RADIUS_SWITCH};
 #[doc(hidden)]
 pub use strip_owner::override_strip_exchange_budget;
 
@@ -157,18 +164,28 @@ pub struct DirectConfig {
     pub aux_radius_bohr: f64,
     /// Virtual domain radius (Bohr) on dipole centroids: pair (i,j)'s
     /// candidate virtuals are those within this radius of either occupied
-    /// centroid. `None` = all virtuals (trivial limit).
+    /// centroid. With [`Self::smooth_maps`] an element fades out as one of its
+    /// virtuals goes from this distance to this over [`VIRT_RADIUS_SWITCH`], at
+    /// ε = 0 too. `None` = all virtuals (trivial limit).
     pub virt_radius_bohr: Option<f64>,
-    /// AO-support threshold: an obs shell enters an orbital's support iff
-    /// its max |C| entry is ≥ this. 0.0 keeps every shell (trivial limit).
-    /// Truncation is exactly "zero the small coefficients", applied
-    /// symmetrically to both strips of a pair.
+    /// AO-support threshold: an orbital has its whole part on an atom where the
+    /// norm of its coefficients is at least this, and none where it is below this
+    /// over [`AO_TAIL_SWITCH`]. With sharp maps
+    /// ([`Self::smooth_maps`]) a shell is read iff its largest `|C|` is at
+    /// least this. 0.0 keeps everything (trivial limit). The same coefficients
+    /// enter both strips of a pair.
     pub ao_tail: f64,
+    /// The maps fade out over a window instead of keeping or dropping (default).
+    /// A sharp amplitude mask turns it off ([`Self::under`]).
+    pub smooth_maps: bool,
     /// Shell-pair Schwarz skip: batch triples whose Cauchy–Schwarz bound
     /// √max(P|P) · Q(μν) (with Q(μν) = √(μν|μν), both under the same
     /// operator) falls below this are never evaluated (their T entries
     /// stay zero) — a rigorous upper-bound cut on the raw 3-index entries
-    /// feeding the strips, anchored by the conservativeness test. 0.0
+    /// feeding the strips, anchored by the conservativeness test. With
+    /// [`Self::smooth_maps`] the bound is a smooth one (sums in the place of
+    /// largest elements), and a triple whose bound is between
+    /// this over [`SCHWARZ_SKIP_SWITCH`] and this enters with a weight. 0.0
     /// evaluates everything (trivial limit).
     pub schwarz_skip: f64,
     /// Nearest-atom batches merged per integral pass. 1 = one batch per
@@ -355,6 +372,7 @@ impl Default for DirectConfig {
         Self {
             aux_radius_bohr: 10.0,
             virt_radius_bohr: None,
+            smooth_maps: true,
             ao_tail: 0.0,
             schwarz_skip: 0.0,
             batch_merge: 1,
@@ -504,6 +522,15 @@ pub struct DirectStats {
     /// one per (group, distinct occupied) not reused from it, so that
     /// `n_trsm + n_w_reused` is every (group, occupied) whitening.
     pub n_trsm: usize,
+    /// Domain groups whitened one pair at a time, because the memory budget does
+    /// not hold the whitened strips of the whole group. The same blocks to
+    /// rounding, with more triangular solves.
+    pub n_groups_by_pair: usize,
+    /// Evaluations of the 3-index integrals: 1, or more where the memory budget
+    /// does not hold the strips of all orbitals during one.
+    pub n_strip_passes: usize,
+    /// Whether strips were on scratch disk during the pair fits, on any rank.
+    pub strips_on_disk: bool,
     /// (group, occupied) whitenings taken from the κ screen's own-domain
     /// `W` (pair (i,i)'s group has domain exactly D_i) instead of a solve.
     pub n_w_reused: usize,
@@ -579,16 +606,19 @@ pub struct DirectStats {
 /// BEFORE any integral is evaluated.
 ///
 /// With `n_ij = |V_i ∪ V_j|` the candidate width of surviving pair `(i,j)`
-/// (each `i ≠ j` pair stores two blocks, `(i,j)` and `(j,i)`), `nv` the
-/// virtual count and `S` the strips:
+/// (`i ≤ j`: one block serves `(j,i)` too), `nv` the virtual count and `S` the
+/// strips:
 ///
 /// ```text
-/// R  = Σ_blocks [ 8·(4 n²) + n² + 8·(2n + 2nv) + sizeof(PairBlock) ]   pair blocks
-/// V  = Σ_blocks [ 8·n² + sizeof(Array2) ]                              one PCG vector
+/// R  = Σ_pairs [ 8·(n² + 2n) + n² + 8·(2n + 2nv) + sizeof(PairBlock) ] pair blocks,
+///                                      + 8·n(n + 1) with a smooth cutoff
+/// V  = Σ_pairs [  8·n² + sizeof(Array2) ]                              one PCG vector
 /// S  = Σ_i [ 8·rows_i·cols_i + 8·(rows_i + naux + cols_i + nv) ]       strips
 /// G  = the largest domain group's scratch, one group at a time          fits
+///      (whitened as a whole, or one pair at a time where that does not fit)
 /// assembly peak = max(S + scratch, S + metric + R + G)
-/// solve peak    = R + pcg_vectors · V                                    (gather plan: only
+/// M  = one matvec worker: a Fock block on n_ij, or the panel of one occupied
+/// solve peak    = R + pcg_vectors · V + M                                (more workers: only
 ///                                                                        what the budget has left)
 /// ```
 ///
@@ -613,11 +643,17 @@ pub struct DirectMemoryEstimate {
     /// hold beside everything else when they run one group at a time (more
     /// groups, and factors kept for reuse, take only what the budget leaves).
     pub group_scratch_bytes: usize,
+    /// The same with the groups whitened one pair at a time.
+    pub least_scratch_bytes: usize,
+    /// Whether the pre-flight chose that; `group_scratch_bytes` is then the same.
+    pub by_pair: bool,
     /// ONE amplitude-shaped PCG vector, `V`.
     pub pcg_vector_bytes: usize,
     /// PCG vectors the solve holds at least: all of them in memory, or what is
     /// left with the rest on scratch disk ([`crate::ragged::pcg_least_vectors`]).
     pub pcg_vectors: usize,
+    /// What one worker of the solve's matvec holds, `M`.
+    pub matvec_worker_bytes: usize,
     /// Whether `R` and `V` are exact (ε = 0) rather than candidate bounds.
     pub exact: bool,
 }
@@ -629,14 +665,23 @@ impl DirectMemoryEstimate {
         (self.strips_bytes + self.stage3_scratch_bytes).max(self.fits_peak())
     }
 
+    /// At ε = 0, where every term is exact: count the groups whitened one pair at
+    /// a time if the pair fits do not fit `budget` otherwise.
+    fn choose_whitening(&mut self, budget: usize) {
+        if self.exact && self.fits_peak() > budget {
+            self.group_scratch_bytes = self.least_scratch_bytes;
+            self.by_pair = true;
+        }
+    }
+
     /// Stage 5: strips, metric, pair blocks and one group's scratch.
     pub fn fits_peak(&self) -> usize {
         self.strips_bytes + self.metric_bytes + self.pair_block_bytes + self.group_scratch_bytes
     }
 
-    /// The ragged system plus the PCG iteration vectors.
+    /// The ragged system, the PCG iteration vectors and one matvec worker.
     pub fn solve_peak(&self) -> usize {
-        self.pair_block_bytes + self.pcg_vectors * self.pcg_vector_bytes
+        self.pair_block_bytes + self.pcg_vectors * self.pcg_vector_bytes + self.matvec_worker_bytes
     }
 
     /// The larger of the assembly and solve peaks.
@@ -652,15 +697,14 @@ impl DirectMemoryEstimate {
     }
 }
 
-/// Bytes the blocks of one unique pair (its [`PairBlock`], and the mirror
-/// (j, i) unless `diagonal`) of shape `n × n` over `nv` virtuals hold: their
-/// [`PairBlock::heap_bytes`] at exact capacities plus their slots in
-/// `Ragged::pairs`. They share one virtual Fock block.
-fn pair_bytes(n: usize, nv: usize, diagonal: bool) -> usize {
+/// Bytes the [`PairBlock`] of one pair `i ≤ j`, of shape `n × n` over `nv`
+/// virtuals, holds: its [`PairBlock::heap_bytes`] at exact capacities plus its
+/// slot in `Ragged::pairs`, with `n_shift` listed level shifts
+/// ([`smooth_maps::n_shifts`]).
+fn pair_bytes(n: usize, nv: usize, n_shift: usize) -> usize {
     let (us, f) = (std::mem::size_of::<usize>(), std::mem::size_of::<f64>());
-    let blocks = if diagonal { 1 } else { 2 };
-    blocks * (std::mem::size_of::<PairBlock>() + us * 2 * (n + nv) + n * n + f * (n * n + 2 * n))
-        + f * n * n
+    let shift = std::mem::size_of::<(u32, f64)>() * n_shift;
+    std::mem::size_of::<PairBlock>() + us * 2 * (n + nv) + n * n + f * (n * n + 2 * n) + shift
 }
 
 /// Bytes of one amplitude-shaped block (as [`crate::ragged::amplitude_vector_bytes`]).
@@ -674,6 +718,24 @@ fn amp_block_bytes(na: usize, nb: usize) -> usize {
 #[derive(Debug, Clone, Copy)]
 struct SolveGate {
     budget_bytes: usize,
+}
+
+/// The memory budget of an assembly.
+#[derive(Debug, Clone, Copy)]
+struct AssemblyBudget {
+    bytes: usize,
+    /// Whether it is also the [`SolveGate`]: a run that needs more is refused.
+    /// Without, it decides only how the strips of the occupied gate are built and
+    /// where they are.
+    gated: bool,
+}
+
+impl AssemblyBudget {
+    fn gate(self) -> Option<SolveGate> {
+        self.gated.then_some(SolveGate {
+            budget_bytes: self.bytes,
+        })
+    }
 }
 
 /// The stage-3 slab scratch under a budget: the configured cap, lowered to
@@ -714,13 +776,14 @@ fn memory_refusal(est: &DirectMemoryEstimate, budget: usize, lead: &str) -> Ferr
     let gb = |b: usize| b as f64 / 1e9;
     FerricError::MemoryExhausted(format!(
         "lmp2_direct: {lead}: resident peak {:.2} GB (pair blocks {:.2} GB + {} PCG amplitude vectors \
-         {:.2} GB; strips {:.2} GB, metric {:.2} GB, pair-fit scratch {:.2} GB) is over the memory budget of {:.2} GB. \
+         {:.2} GB + matvec scratch {:.2} GB; strips {:.2} GB, metric {:.2} GB, pair-fit scratch {:.2} GB) is over the memory budget of {:.2} GB. \
          The pair blocks and these PCG vectors stay resident for the whole solve. Raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB, or shrink the pair blocks: \
          a larger [local] eps, a smaller virt_radius, or the pair gate (gate_cal)",
         gb(est.resident_peak()),
         gb(est.pair_block_bytes),
         est.pcg_vectors,
         gb(est.pcg_vectors * est.pcg_vector_bytes),
+        gb(est.matvec_worker_bytes),
         gb(est.strips_bytes),
         gb(est.metric_bytes),
         gb(est.group_scratch_bytes),
@@ -735,15 +798,15 @@ fn strip_heap_bytes(rows: usize, cols: usize, naux: usize, nv: usize) -> usize {
     std::mem::size_of::<Strip>() + 8 * rows * cols + us * (rows + naux + cols + nv)
 }
 
-/// [`group_scratch_bound`] of the largest group this process fits, every
-/// candidate kept and no factor reused. `screen_on`: count the Fock screen's
-/// scratch (it is inert at ε = 0).
+/// [`group_scratch_bound`] and [`by_pair_scratch_bound`] of the largest group this
+/// process fits, every candidate kept and no factor reused. `squares`:
+/// [`gate_squares`].
 fn preflight_group_scratch(
     maps: &LocalityMaps,
     dfbs: &PreparedBasis,
     no: usize,
-    screen_on: bool,
-) -> usize {
+    squares: usize,
+) -> [usize; 2] {
     let unique = kept_pairs(&maps.keep, no);
     let mine = maps.stripe.as_ref().map(|s| s.mine.as_slice());
     let cands: Vec<Vec<usize>> = unique
@@ -756,16 +819,56 @@ fn preflight_group_scratch(
         })
         .collect();
     let groups = own_groups(group_by_domain(pair_domains(&unique, &maps.aux_dom)), mine);
-    let wants = factor_reuse::cand_unions(&groups, &unique, &cands);
+    let wants = factor_reuse::cand_unions(&groups, &unique, &cands, None);
     groups
         .iter()
         .zip(&wants)
         .map(|((dsh, pxs), want)| {
             let group = (dsh.as_slice(), pxs.as_slice());
-            group_scratch_bound(dfbs, group, want, &cands, screen_on, false)
+            [
+                group_scratch_bound(dfbs, group, want, &cands, squares, false),
+                by_pair_scratch_bound(dfbs, group, &unique, &cands, (squares, false)),
+            ]
         })
-        .max()
-        .unwrap_or(0)
+        .fold([0; 2], |m, s| [m[0].max(s[0]), m[1].max(s[1])])
+}
+
+/// What one worker of the solve's products holds, from the virtuals of the pairs.
+struct MatvecWorker {
+    nv: usize,
+    /// The pairs of each occupied orbital and the union of their virtuals.
+    of_occ: Vec<(usize, BTreeSet<usize>)>,
+    /// The largest Fock block that is copied.
+    fock_copy: usize,
+}
+
+impl MatvecWorker {
+    fn new(no: usize, nv: usize) -> Self {
+        Self {
+            nv,
+            of_occ: vec![Default::default(); no],
+            fock_copy: 0,
+        }
+    }
+
+    fn add_pair(&mut self, (i, j): (usize, usize), dom: &[usize]) {
+        let n = dom.len();
+        let copy = if n < self.nv { 8 * n * n } else { 0 };
+        self.fock_copy = self.fock_copy.max(copy);
+        for k in if i == j { vec![i] } else { vec![i, j] } {
+            self.of_occ[k].0 += 1;
+            self.of_occ[k].1.extend(dom);
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        let panel = |(pairs, dom): &(usize, BTreeSet<usize>)| match pairs {
+            0 => 0,
+            _ => crate::pair_product::panel_bytes(self.nv, *pairs, dom.len()),
+        };
+        let panels = self.of_occ.iter().map(panel).max();
+        self.fock_copy.max(panels.unwrap_or(0))
+    }
 }
 
 /// The integral-free pre-flight (see [`DirectMemoryEstimate`]); the stage-3
@@ -776,16 +879,13 @@ fn preflight_memory(
     dfbs: &PreparedBasis,
     no: usize,
     nv: usize,
-    eps: f64,
+    cut: Cutoff,
 ) -> DirectMemoryEstimate {
+    let eps = cut.eps;
     let dims_df = dfbs.shell_dims();
     let naux = dfbs.nbasis();
     let strips_bytes = (0..no)
-        .filter(|&i| maps.stripe.as_ref().is_none_or(|s| s.needed[i]))
-        .map(|i| {
-            let rows: usize = maps.aux_ext[i].iter().map(|&sh| dims_df[sh]).sum();
-            strip_heap_bytes(rows, maps.virt_ext[i].len(), naux, nv)
-        })
+        .map(|i| maps.strip_bytes(i, dims_df, (naux, nv)))
         .sum();
     let metric_bytes = need
         .iter()
@@ -793,32 +893,39 @@ fn preflight_memory(
         .sum::<usize>()
         + 4 * dfbs.nshells() * dfbs.nshells();
     let (mut pair_block_bytes, mut pcg_vector_bytes) = (0usize, 0usize);
+    let mut worker = MatvecWorker::new(no, nv);
     for i in 0..no {
         for j in i..no {
             if !maps.keep[i * no + j] {
                 continue;
             }
-            let n = sorted_union([
+            let dom = sorted_union([
                 maps.virt_dom[i].iter().copied(),
                 maps.virt_dom[j].iter().copied(),
-            ])
-            .len();
+            ]);
+            let n = dom.len();
             if n == 0 {
                 continue;
             }
-            let blocks = if i == j { 1 } else { 2 };
-            pair_block_bytes += pair_bytes(n, nv, i == j);
-            pcg_vector_bytes += blocks * amp_block_bytes(n, n);
+            let n_shift = n_shifts(cut, n, &pair_reach(maps.reach.as_ref(), (i, j), &dom));
+            pair_block_bytes += pair_bytes(n, nv, n_shift);
+            pcg_vector_bytes += amp_block_bytes(n, n);
+            worker.add_pair((i, j), &dom);
         }
     }
+    let [group_scratch_bytes, least_scratch_bytes] =
+        preflight_group_scratch(maps, dfbs, no, gate_squares(eps, true));
     DirectMemoryEstimate {
         strips_bytes,
         metric_bytes,
         stage3_scratch_bytes: 0,
         pair_block_bytes,
-        group_scratch_bytes: preflight_group_scratch(maps, dfbs, no, eps > 0.0),
+        group_scratch_bytes,
+        least_scratch_bytes,
+        by_pair: false,
         pcg_vector_bytes,
         pcg_vectors: crate::ragged::pcg_least_vectors(maps.stripe.is_some()),
+        matvec_worker_bytes: worker.bytes(),
         exact: eps == 0.0,
     }
 }
@@ -887,6 +994,11 @@ impl Strip {
             b,
             disk: None,
         }
+    }
+
+    /// Elements of the values, wherever they are.
+    fn len(&self) -> usize {
+        self.rows.len() * self.cols.len()
     }
 
     /// The placeholder for an occupied this rank does not build under a
@@ -981,21 +1093,8 @@ fn store_strips(
     if tier == Tier::Memory {
         return Ok(());
     }
-    let mut store = RaggedStore::new(&lens, 1, "lmp2_direct per-occupied RI strips", tier)?;
-    for (k, st) in strips.iter_mut().enumerate() {
-        let b = std::mem::replace(&mut st.b, Array2::zeros((0, 0)));
-        store.write_row(
-            k,
-            b.as_standard_layout().as_slice().expect("standard layout"),
-        )?;
-    }
-    store.finish_writes()?;
-    let store = std::sync::Arc::new(store);
-    for (k, st) in strips.iter_mut().enumerate() {
-        st.disk = Some((std::sync::Arc::clone(&store), k));
-    }
-    #[cfg(test)]
-    STRIPS_STORED.with(|c| c.set(c.get() + 1));
+    // a disk that fails leaves them in memory, which is printed
+    let _ = strip_passes::to_disk(strips);
     Ok(())
 }
 
@@ -1655,6 +1754,8 @@ struct GroupCounts {
     t: [f64; 4],
     /// Every pair of the group was proved empty: nothing was fitted.
     skipped: bool,
+    /// Whitened one pair at a time ([`fit_group_by_pair`]).
+    by_pair: bool,
     /// The pair-product part (`t[3]`) split, wall seconds: `[column
     /// selections of W, Gram GEMMs, Eq-8 mask + Fock screen + PairBlock]`
     /// (printed by the group trace, [`GROUP_TRACE_ENV`]).
@@ -1680,12 +1781,22 @@ struct PairFitCtx<'a> {
     unique: &'a [(usize, usize)],
     pair_cands: &'a [Vec<usize>],
     strips: &'a [Strip],
+    /// The number of occupieds when `strips` has the dressed ones after them
+    /// ([`StripsAndMetric::dressed`]): the occupied gate is read.
+    dressed: Option<usize>,
     dims_df: &'a [usize],
     metric_blocks: &'a MetricBlocks,
     f_vv: &'a Array2<f64>,
     fo: &'a [f64],
     fv: &'a [f64],
+    /// The lower edge of `cut` ([`Cutoff::floor`]).
     eps: f64,
+    cut: Cutoff,
+    /// The hard virtuals that share their cutoff. A partner outside the pair's
+    /// domain counts as zero.
+    near: &'a crate::near_levels::NearLevels,
+    /// [`DirectConfig::virt_reach`].
+    reach: Option<&'a Array2<f64>>,
     scale: f64,
     /// The optional Fock-propagated gate (`AmplitudeLmp2Config::fock_screen`).
     fock_screen: Option<f64>,
@@ -1708,6 +1819,13 @@ struct PairFitCtx<'a> {
     /// scale the first pair's i-occupied `W` by `1 + .1`.
     #[cfg(test)]
     w_mutant: Option<(usize, f64)>,
+}
+
+impl PairFitCtx<'_> {
+    /// Whether pair `px` has candidates and was not proved empty.
+    fn is_fitted(&self, px: usize) -> bool {
+        !self.pair_cands[px].is_empty() && self.skip.is_none_or(|sk| !sk[px])
+    }
 }
 
 /// One whitened occupied inside a group: `w` over the sorted global
@@ -1736,6 +1854,26 @@ fn col_positions(cols: &[usize], cij: &[usize], off: usize) -> Vec<usize> {
         .collect()
 }
 
+/// Fit functions of one panel of copied columns in [`GroupWs::gram`]. Fixed, so
+/// that the integrals have the same bits at any budget.
+const SELECT_ROWS: usize = 256;
+
+/// Whether the ascending positions `at` follow each other.
+fn is_run(at: &[usize]) -> bool {
+    match (at.first(), at.last()) {
+        (Some(&p0), Some(&p1)) => p1 + 1 - p0 == at.len(),
+        _ => true,
+    }
+}
+
+/// The columns `at` of `w`: a view of a contiguous run, else a copy.
+fn select_cols<'a>(w: ArrayView2<'a, f64>, at: &[usize]) -> CowArray<'a, f64, Ix2> {
+    match (is_run(at), at.first()) {
+        (true, Some(&p0)) => CowArray::from(w.slice_move(s![.., p0..p0 + at.len()])),
+        _ => CowArray::from(w.select(Axis(1), at)),
+    }
+}
+
 /// Where one whitened occupied of a group lives.
 enum WSrc {
     /// Columns `off..off + |cols|` of [`GroupWs::solved`].
@@ -1760,17 +1898,67 @@ impl GroupWs {
     /// contiguous run of `C_k` (always when it is all of `C_k`), else the
     /// selected columns copied. The same values either way.
     fn select(&self, k: usize, cij: &[usize]) -> CowArray<'_, f64, Ix2> {
+        let (w, at) = self.columns(k, cij);
+        select_cols(w, &at)
+    }
+
+    /// The matrix that holds `W_k`, and the positions of the columns `cij ⊆ C_k`.
+    fn columns(&self, k: usize, cij: &[usize]) -> (ArrayView2<'_, f64>, Vec<usize>) {
         let (cols, src) = &self.at[&k];
         let (w, off) = match src {
             WSrc::Solved(off) => (&self.solved, *off),
             WSrc::Reused(w) => (w, 0),
         };
-        let pos = col_positions(cols, cij, off);
-        match (pos.first(), pos.last()) {
-            (Some(&p0), Some(&p1)) if p1 + 1 - p0 == pos.len() => {
-                CowArray::from(w.slice(s![.., p0..=p1]))
+        (w.view(), col_positions(cols, cij, off))
+    }
+
+    /// `W_iᵀ W_j` over `cij`. Where the columns of one of them are not a
+    /// contiguous run, they are copied for [`SELECT_ROWS`] fit functions at a
+    /// time. `other` holds `W_j`. Adds the seconds of the copies and of the
+    /// products to `t`.
+    fn gram(
+        &self,
+        i: usize,
+        (other, j): (&GroupWs, usize),
+        cij: &[usize],
+        t: &mut [f64],
+    ) -> Array2<f64> {
+        let mut clock = Instant::now();
+        let wi = self.columns(i, cij);
+        let wj = (i != j).then(|| other.columns(j, cij));
+        let both = std::iter::once(&wi).chain(&wj);
+        let copies = both.filter(|(_, at)| !is_run(at)).count();
+        let d = wi.0.nrows();
+        let height = if copies == 0 { d } else { SELECT_ROWS };
+        let mut g = Array2::zeros((cij.len(), cij.len()));
+        for r0 in (0..d).step_by(height.max(1)) {
+            let rows = s![r0..d.min(r0 + height), ..];
+            let a = select_cols(wi.0.slice(rows), &wi.1);
+            let b = wj.as_ref().map(|(w, at)| select_cols(w.slice(rows), at));
+            t[0] += lap(&mut clock);
+            let b = b.as_ref().unwrap_or(&a);
+            let beta = if r0 == 0 { 0.0 } else { 1.0 };
+            general_mat_mul(1.0, &a.t(), b, beta, &mut g);
+            t[1] += lap(&mut clock);
+        }
+        g
+    }
+
+    /// The numerator `W_i'ᵀ W_j + W_iᵀ W_j'` of the occupied gate of pair `(i, j)`
+    /// over `cij` (without the scale), `i' = no + i` the dressed occupied.
+    fn numerator(
+        &self,
+        (i, j, no): (usize, usize, usize),
+        cij: &[usize],
+        t: &mut [f64],
+    ) -> Array2<f64> {
+        let mut n = self.gram(no + i, (self, j), cij, t);
+        match i == j {
+            true => &n + &n.t(),
+            false => {
+                n += &self.gram(i, (self, no + j), cij, t);
+                n
             }
-            _ => CowArray::from(w.select(Axis(1), &pos)),
         }
     }
 
@@ -1788,29 +1976,30 @@ impl GroupWs {
     }
 }
 
-/// The Eq-8-masked blocks of pair (i,j) — and of (j,i) when i ≠ j — from
-/// the fitted `g = J_ij` over the candidate set `cij`.
+/// The Eq-8-masked block of pair (i,j), i ≤ j (none where nothing is kept), from
+/// the fitted `g = J_ij` and the numerator of the occupied gate (both without
+/// the scale) over the candidate set `cij`.
 fn mask_pair(
     ctx: &PairFitCtx<'_>,
     i: usize,
     j: usize,
     mut g: Array2<f64>,
+    mut occupied: Option<Array2<f64>>,
     cij: &[usize],
 ) -> Vec<PairBlock> {
     if ctx.scale != 1.0 {
-        g.mapv_inplace(|x| ctx.scale * x);
+        for x in std::iter::once(&mut g).chain(&mut occupied) {
+            x.mapv_inplace(|x| ctx.scale * x);
+        }
     }
-    pair_blocks_screened(
-        i,
-        j,
+    pair_blocks_in_reach(
+        (i, j),
         &g,
-        cij,
-        ctx.nv,
-        ctx.f_vv,
-        ctx.fo,
-        ctx.fv,
-        ctx.eps,
+        (cij, &pair_reach(ctx.reach, (i, j), cij)),
+        (ctx.f_vv, ctx.fo, ctx.fv),
+        (ctx.cut, ctx.near),
         ctx.fock_screen,
+        occupied,
     )
 }
 
@@ -1833,7 +2022,8 @@ fn whiten_group_occupieds(
     for (k, cols) in want {
         counts.n_occ += 1;
         let reuse = match ctx.own_w {
-            Some(own) if ctx.aux_dom[k] == dsh => own[k].as_ref(),
+            // a dressed occupied has no own-domain W
+            Some(own) if k < own.len() && ctx.aux_dom[k] == dsh => own[k].as_ref(),
             _ => None,
         };
         match reuse {
@@ -1855,11 +2045,13 @@ fn whiten_group_occupieds(
 }
 
 /// Each distinct occupied `k` of a group's pairs → the union `C_k` of its
-/// pairs' (nonempty) candidate sets.
+/// pairs' (nonempty) candidate sets, and with `dressed = Some(no)` the same for
+/// its dressed copy `no + k`.
 fn group_cand_unions(
     pxs: &[usize],
     unique: &[(usize, usize)],
     pair_cands: &[Vec<usize>],
+    dressed: Option<usize>,
 ) -> BTreeMap<usize, BTreeSet<usize>> {
     let mut want: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for &px in pxs.iter().filter(|&&px| !pair_cands[px].is_empty()) {
@@ -1869,6 +2061,19 @@ fn group_cand_unions(
                 .or_default()
                 .extend(pair_cands[px].iter().copied());
         }
+    }
+    with_dressed_copies(want, dressed)
+}
+
+/// `want` and, with `dressed = Some(no)`, for each of its occupieds `k` the dressed
+/// copy `no + k` with the same virtuals.
+fn with_dressed_copies(
+    mut want: BTreeMap<usize, BTreeSet<usize>>,
+    dressed: Option<usize>,
+) -> BTreeMap<usize, BTreeSet<usize>> {
+    if let Some(no) = dressed {
+        let copies: Vec<_> = want.iter().map(|(k, c)| (no + k, c.clone())).collect();
+        want.extend(copies);
     }
     want
 }
@@ -1940,14 +2145,7 @@ fn fit_domain_group(
     parent: Option<&factor_reuse::NodeFactor>,
     keep: bool,
 ) -> Result<(SlotOut, GroupCounts, Option<factor_reuse::NodeFactor>), FerricError> {
-    let (i0, j0) = ctx.unique[pxs[0]];
-    if dsh.is_empty() {
-        return Err(FerricError::General(format!(
-            "lmp2_direct: empty aux domain for pair ({i0},{j0}) at radius {} Bohr",
-            ctx.aux_radius_bohr
-        )));
-    }
-    let what = format!("group of pair ({i0},{j0})");
+    let what = group_name(ctx, dsh, pxs)?;
     let mut clock = Instant::now();
     let (ws, mut counts, node) = match parent {
         None => factor_root(ctx, (dsh, pxs), want, keep, &what)?,
@@ -1988,16 +2186,157 @@ fn factor_root(
     keep: bool,
     what: &str,
 ) -> Result<Factored, FerricError> {
+    let (dfuncs, l, [t_gather, t_chol]) = root_factor(ctx, dsh, what)?;
+    let mut clock = Instant::now();
+    let (ws, mut counts) = whiten_group_occupieds(ctx, dsh, &dfuncs, &l, pxs, want)?;
+    counts.t = [t_gather, t_chol, lap(&mut clock), 0.0];
+    counts.scratch_bytes += 8 * l.len();
+    Ok((ws, counts, keep.then(|| (dsh.to_vec(), dfuncs, l))))
+}
+
+/// The functions of the shells `dsh`, `chol(V_DD)` over them, and the seconds of
+/// gathering and factoring it.
+fn root_factor(
+    ctx: &PairFitCtx<'_>,
+    dsh: &[usize],
+    what: &str,
+) -> Result<(Vec<usize>, Array2<f64>, [f64; 2]), FerricError> {
     let mut clock = Instant::now();
     let dfuncs = shell_funcs(ctx.dfbs, dsh);
     let vdd = gather_vdd_tri(dsh, ctx.dims_df, ctx.metric_blocks, what, false)?;
     let t_gather = lap(&mut clock);
     let l = chol_lower(vdd, what)?;
-    let t_chol = lap(&mut clock);
-    let (ws, mut counts) = whiten_group_occupieds(ctx, dsh, &dfuncs, &l, pxs, want)?;
-    counts.t = [t_gather, t_chol, lap(&mut clock), 0.0];
-    counts.scratch_bytes += 8 * l.len();
-    Ok((ws, counts, keep.then(|| (dsh.to_vec(), dfuncs, l))))
+    Ok((dfuncs, l, [t_gather, lap(&mut clock)]))
+}
+
+/// [`fit_domain_group`] of a root without children, whitening the strips of one
+/// pair at a time ([`PairStrips`]): two are held instead of one for every occupied
+/// of the group, and an occupied is whitened again for each of its pairs. The same
+/// blocks to rounding.
+fn fit_group_by_pair(
+    ctx: &PairFitCtx<'_>,
+    (dsh, pxs): (&[usize], &[usize]),
+) -> Result<(SlotOut, GroupCounts), FerricError> {
+    let what = group_name(ctx, dsh, pxs)?;
+    let (dfuncs, l, [t_gather, t_chol]) = root_factor(ctx, dsh, &what)?;
+    let mut counts = GroupCounts {
+        by_pair: true,
+        t: [t_gather, t_chol, 0.0, 0.0],
+        n_occ: group_cand_unions(pxs, ctx.unique, ctx.pair_cands, ctx.dressed).len(),
+        scratch_bytes: 8 * l.len(),
+        ..GroupCounts::default()
+    };
+    let strips = PairStrips {
+        ctx,
+        dsh,
+        dfuncs: &dfuncs,
+        l: &l,
+    };
+    let mut out = Vec::with_capacity(pxs.len());
+    for &px in pxs {
+        let blocks = match ctx.is_fitted(px) {
+            true => {
+                let (g, occupied) = strips.integrals(px, &mut counts)?;
+                let mut clock = Instant::now();
+                let blocks = finish_pair(ctx, px, g, occupied, &mut counts);
+                counts.t[3] += lap(&mut clock);
+                blocks
+            }
+            false => Vec::new(),
+        };
+        out.push((px, blocks));
+    }
+    Ok((out, counts))
+}
+
+/// The factor of a group and the whitening of single strips with it.
+struct PairStrips<'a> {
+    ctx: &'a PairFitCtx<'a>,
+    dsh: &'a [usize],
+    dfuncs: &'a [usize],
+    l: &'a Array2<f64>,
+}
+
+impl PairStrips<'_> {
+    /// `W_k` over the candidates of pair `px`.
+    fn whiten(&self, k: usize, px: usize, sum: &mut GroupCounts) -> Result<GroupWs, FerricError> {
+        let mut clock = Instant::now();
+        let want = BTreeMap::from([(k, self.ctx.pair_cands[px].clone())]);
+        let (ws, of) =
+            whiten_group_occupieds(self.ctx, self.dsh, self.dfuncs, self.l, &[px], want)?;
+        sum.t[2] += lap(&mut clock);
+        sum.n_trsm += of.n_trsm;
+        sum.n_reused += of.n_reused;
+        sum.solved_cols += of.solved_cols;
+        sum.t_rhs_gather += of.t_rhs_gather;
+        Ok(ws)
+    }
+
+    /// `J_ij` of pair `px` and with the occupied gate its numerator
+    /// `W_i'ᵀ W_j + W_iᵀ W_j'` ([`GroupWs::numerator`]), without the scale. In the
+    /// order `(i', j)`, `(i, j)`, `(i, j')` no more than two strips are held and
+    /// each is whitened once.
+    fn integrals(
+        &self,
+        px: usize,
+        sum: &mut GroupCounts,
+    ) -> Result<(Array2<f64>, Option<Array2<f64>>), FerricError> {
+        let (i, j) = self.ctx.unique[px];
+        let cij = self.ctx.pair_cands[px].as_slice();
+        let mut t = [0.0; 3];
+        let mut held = 0;
+        let mut product = |a: (&GroupWs, usize), b: (&GroupWs, usize)| {
+            let two = if a.1 == b.1 { 0 } else { b.0.bytes() };
+            held = held.max(a.0.bytes() + two);
+            a.0.gram(a.1, b, cij, &mut t)
+        };
+        let out = match (self.ctx.dressed, i == j) {
+            (None, true) => {
+                let w = self.whiten(i, px, sum)?;
+                (product((&w, i), (&w, i)), None)
+            }
+            (None, false) => {
+                let (w_i, w_j) = (self.whiten(i, px, sum)?, self.whiten(j, px, sum)?);
+                (product((&w_i, i), (&w_j, j)), None)
+            }
+            (Some(no), true) => {
+                let (w, d) = (self.whiten(i, px, sum)?, self.whiten(no + i, px, sum)?);
+                let half = product((&d, no + i), (&w, i));
+                let n = &half + &half.t();
+                (product((&w, i), (&w, i)), Some(n))
+            }
+            (Some(no), false) => {
+                let w_j = self.whiten(j, px, sum)?;
+                let d_i = self.whiten(no + i, px, sum)?;
+                let mut n = product((&d_i, no + i), (&w_j, j));
+                drop(d_i);
+                let w_i = self.whiten(i, px, sum)?;
+                let g = product((&w_i, i), (&w_j, j));
+                drop(w_j);
+                let d_j = self.whiten(no + j, px, sum)?;
+                n += &product((&w_i, i), (&d_j, no + j));
+                (g, Some(n))
+            }
+        };
+        sum.scratch_bytes = sum.scratch_bytes.max(8 * self.l.len() + held);
+        sum.t[3] += t[0] + t[1];
+        for (x, t) in sum.t_pair_split.iter_mut().zip(t) {
+            *x += t;
+        }
+        Ok(out)
+    }
+}
+
+/// A group in messages, by its first pair; an error if its domain is empty.
+fn group_name(ctx: &PairFitCtx<'_>, dsh: &[usize], pxs: &[usize]) -> Result<String, FerricError> {
+    let (i0, j0) = ctx.unique[pxs[0]];
+    if dsh.is_empty() {
+        return Err(FerricError::General(format!(
+            "lmp2_direct: empty aux domain for pair ({i0},{j0}) at radius {} Bohr",
+            ctx.aux_radius_bohr
+        )));
+    }
+    Ok(format!("group of pair ({i0},{j0})"))
 }
 
 /// `J_ij = W_iᵀ W_j` and the Eq-8 mask for each of a group's pairs (empty
@@ -2008,27 +2347,36 @@ fn fit_group_pairs(
     ws: &GroupWs,
     counts: &mut GroupCounts,
 ) -> SlotOut {
-    let mut out_group: SlotOut = Vec::with_capacity(pxs.len());
-    for &px in pxs {
-        let (i, j) = ctx.unique[px];
-        let cij = &ctx.pair_cands[px];
-        if cij.is_empty() || ctx.skip.is_some_and(|sk| sk[px]) {
-            out_group.push((px, Vec::new()));
-            continue;
+    let mut fit = |&px: &usize| {
+        if !ctx.is_fitted(px) {
+            return (px, Vec::new());
         }
-        let mut split = Instant::now();
-        let w_i = ws.select(i, cij);
-        let w_j = (i != j).then(|| ws.select(j, cij));
-        counts.t_pair_split[0] += lap(&mut split);
-        let g = w_i.t().dot(w_j.as_ref().unwrap_or(&w_i));
-        counts.t_pair_split[1] += lap(&mut split);
-        if let Some(audit) = ctx.audit {
-            record_audit(ctx, audit, px, &g, cij);
-        }
-        out_group.push((px, mask_pair(ctx, i, j, g, cij)));
-        counts.t_pair_split[2] += lap(&mut split);
+        let ((i, j), cij) = (ctx.unique[px], ctx.pair_cands[px].as_slice());
+        let t = &mut counts.t_pair_split;
+        let occupied = ctx.dressed.map(|no| ws.numerator((i, j, no), cij, t));
+        let g = ws.gram(i, (ws, j), cij, t);
+        (px, finish_pair(ctx, px, g, occupied, counts))
+    };
+    pxs.iter().map(&mut fit).collect()
+}
+
+/// The masked block of pair `px` from `g = J_ij` and the numerator of the occupied
+/// gate, and with [`PairSkip::Audit`] its row of the audit.
+fn finish_pair(
+    ctx: &PairFitCtx<'_>,
+    px: usize,
+    g: Array2<f64>,
+    occupied: Option<Array2<f64>>,
+    counts: &mut GroupCounts,
+) -> Vec<PairBlock> {
+    let mut clock = Instant::now();
+    let ((i, j), cij) = (ctx.unique[px], &ctx.pair_cands[px]);
+    if let Some(audit) = ctx.audit {
+        record_audit(ctx, audit, px, &g, cij);
     }
-    out_group
+    let blocks = mask_pair(ctx, i, j, g, occupied, cij);
+    counts.t_pair_split[2] += lap(&mut clock);
+    blocks
 }
 
 /// [`PairSkip::Audit`]: record pair `px`'s scaled `max|g|` and the largest
@@ -2255,6 +2603,9 @@ struct SkipTables<'a> {
     dims_df: &'a [usize],
     own: &'a OwnWhitened,
     t: &'a [Vec<f64>],
+    /// The dressed occupieds: their `(t, qmax)`, own domain that of the occupied
+    /// they are dressed for. Empty without the occupied gate.
+    dressed: (&'a [Vec<f64>], &'a [f64]),
     fro2: &'a MetricFro2,
     /// Test-only weakened bound: scales every factor and γ.
     #[cfg(test)]
@@ -2265,19 +2616,40 @@ struct SkipTables<'a> {
     drop_free: bool,
 }
 
+/// One side of a pair in [`pair_g_bound`]: an occupied or its dressed copy.
+#[derive(Debug, Clone, Copy)]
+struct PairSide {
+    i: usize,
+    dressed: bool,
+}
+
+impl SkipTables<'_> {
+    /// The strip-norm table and the own-domain norm of `x`.
+    fn norms(&self, x: PairSide) -> (&[f64], f64) {
+        match x.dressed {
+            true => (&self.dressed.0[x.i], self.dressed.1[x.i]),
+            false => (&self.t[x.i], self.own.qmax[x.i]),
+        }
+    }
+}
+
 /// The scaled upper bound on `max_ab |g_ab|` of pair `(i, j)`, `i ≠ j`
 /// ([`crate::lmp2_pair_skip::fitted_bound`] with `A = D_i`,
 /// `B = D_j \ D_i`, plus the floating-point allowance), or `None` when
 /// nothing is proved. With `cutoff`, returns `None` as soon as the
-/// γ-free terms alone reach it (the pair cannot be proved empty).
+/// γ-free terms alone reach it (the pair cannot be proved empty). With a dressed
+/// side it bounds that half of the occupied gate's numerator: only the domains
+/// and the norms of the two strips enter.
 fn pair_g_bound(
     tb: &SkipTables<'_>,
-    i: usize,
-    j: usize,
+    x: PairSide,
+    y: PairSide,
     scale: f64,
     cutoff: Option<f64>,
 ) -> Option<f64> {
     use crate::lmp2_pair_skip::{fitted_bound, gamma_n, roundoff_allowance, PairNorms};
+    let (i, j) = (x.i, y.i);
+    let ((t_i, q_i), (t_j, q_j)) = (tb.norms(x), tb.norms(y));
     let (fi, fj) = (tb.own.floor[i].as_ref()?, tb.own.floor[j].as_ref()?);
     let (li, lj) = (fi.lam?, fj.lam?);
     let (di, dj) = (&tb.aux_dom[i], &tb.aux_dom[j]);
@@ -2290,17 +2662,17 @@ fn pair_g_bound(
     // every sum below has at most d² + 4 rounded terms: inflate the norms
     // built from them (u_B, v_A, γ) by 1 + γ_{d²+4}
     let fsum = 1.0 + gamma_n(d * d + 4);
-    let sa: f64 = di.iter().map(|&p| tb.t[j][p]).sum();
-    let sb: f64 = b.iter().map(|&p| tb.t[i][p]).sum();
+    let sa: f64 = di.iter().map(|&p| t_j[p]).sum();
+    let sb: f64 = b.iter().map(|&p| t_i[p]).sum();
     // computed own-domain norms, inflated to bound the exact ones
-    let (u_a, v_b) = (tb.own.qmax[i] * fi.qinfl, tb.own.qmax[j] * fj.qinfl);
+    let (u_a, v_b) = (q_i * fi.qinfl, q_j * fj.qinfl);
     // ‖V_BB^{-1/2} a_B‖ ≤ ‖L_j⁻¹ (a_B, 0)‖ (Schur monotonicity), bounded
     // either by ‖a_B‖/√λ_j or shell by shell; likewise β_A with L_i
     let shellwise = |c: &[f64], t: &[f64], dom: &[usize]| -> f64 {
         dom.iter().map(|&p| c[p] * t[p].sqrt()).sum()
     };
-    let u_b = fsum * (sb / lj).sqrt().min(shellwise(&fj.col, &tb.t[i], &b));
-    let v_a = fsum * (sa / li).sqrt().min(shellwise(&fi.col, &tb.t[j], di));
+    let u_b = fsum * (sb / lj).sqrt().min(shellwise(&fj.col, t_i, &b));
+    let v_a = fsum * (sa / li).sqrt().min(shellwise(&fi.col, t_j, di));
     let sc = scale.abs();
     #[cfg(test)]
     let sc = sc * tb.mutant;
@@ -2397,7 +2769,11 @@ fn pair_proof_bytes(pre: &StripsAndMetric, dims_df: &[usize], n_pairs: usize) ->
     let tables = 8 * nsh * nsh
         + 8 * naux
         + no * (std::mem::size_of::<Vec<f64>>() + 8 * nsh + 16 + 4)
-        + 11 * n_pairs;
+        + 11 * n_pairs
+        + pre.dressed().map_or(0, |no| {
+            // the dressed strips' norm table, `qmax`, empty `q` slot and mask
+            no * (2 * std::mem::size_of::<Vec<f64>>() + 8 * nsh + 8 + 1)
+        });
     tables + proof_whitening_bytes(no, nsh) + workers * worker
 }
 
@@ -2409,6 +2785,48 @@ fn pair_proof_bytes(pre: &StripsAndMetric, dims_df: &[usize], n_pairs: usize) ->
 fn proof_whitening_bytes(no: usize, nsh: usize) -> usize {
     use std::mem::size_of;
     3 * no * (8 + size_of::<Vec<f64>>() + size_of::<Option<OwnFloor>>()) + 8 * no * nsh
+}
+
+/// [`row_shell_maxsq`] of every strip that `need` flags (`None`: all of them);
+/// empty for the others.
+fn strip_norm_tables(
+    strips: &[Strip],
+    need: Option<&[bool]>,
+    (func_shell, nsh): (&[usize], usize),
+) -> Result<Vec<Vec<f64>>, FerricError> {
+    use rayon::prelude::*;
+    strips
+        .par_iter()
+        .enumerate()
+        .map(|(i, strip)| match need {
+            Some(n) if !n[i] => Ok(Vec::new()),
+            _ => row_shell_maxsq(strip, func_shell, nsh),
+        })
+        .collect()
+}
+
+/// The own-domain norms of the unscaled `strips`, one per occupied, that a pair
+/// bound reads: no `q` and no `W` kept.
+fn whiten_for_proof(
+    pre: &StripsAndMetric,
+    (dfbs, aux_radius_bohr): (&PreparedBasis, f64),
+    strips: &[Strip],
+    need: Option<&[bool]>,
+    floor: FloorMode,
+) -> Result<OwnWhitened, FerricError> {
+    whiten_own_domains(
+        pre.aux_dom.len(),
+        1.0,
+        &pre.aux_dom,
+        strips,
+        dfbs.shell_dims(),
+        &pre.metric_blocks,
+        dfbs,
+        aux_radius_bohr,
+        OwnKeep { q: false, w: false },
+        need,
+        floor,
+    )
 }
 
 /// Stage 5b, the provable-empty pair skip ([`crate::lmp2_pair_skip`]): the
@@ -2452,13 +2870,9 @@ fn prove_empty_pairs(
     for (sh, (&off, &dim)) in dfbs.shell_offsets().iter().zip(dims_df).enumerate() {
         func_shell[off..off + dim].fill(sh);
     }
-    let t: Vec<Vec<f64>> = (0..no)
-        .into_par_iter()
-        .map(|i| match needed {
-            Some(n) if !n[i] => Ok(Vec::new()),
-            _ => row_shell_maxsq(&pre.strips[i], &func_shell, nsh),
-        })
-        .collect::<Result<_, _>>()?;
+    let basis = (dfbs, aux_radius_bohr);
+    let strips = &pre.strips[..no];
+    let t = strip_norm_tables(strips, needed, (&func_shell, nsh))?;
     // Under `On`, a pair whose γ-free terms already reach ε through the
     // dressing cannot be proved empty: stop before the metric sum.
     let cutoff = (pre.pair_skip == PairSkip::On).then(|| eps / gate_bound(1.0, fock));
@@ -2468,21 +2882,6 @@ fn prove_empty_pairs(
     // pairs are fitted as before). Stage 1 uses norm tables only; stage 2
     // adds the computed own-domain norms of the occupieds stage 1 keeps.
     let fro2 = MetricFro2::new(&pre.metric_blocks);
-    let whiten_for = |need: Option<&[bool]>, floor: FloorMode| {
-        whiten_own_domains(
-            no,
-            1.0,
-            &pre.aux_dom,
-            &pre.strips,
-            dims_df,
-            &pre.metric_blocks,
-            dfbs,
-            aux_radius_bohr,
-            OwnKeep { q: false, w: false },
-            need,
-            floor,
-        )
-    };
     let attempt: Option<(Vec<bool>, Vec<bool>, OwnWhitened)> = match cutoff {
         None => None,
         Some(c) => {
@@ -2495,7 +2894,7 @@ fn prove_empty_pairs(
             };
             let a1 = skip_prefilter(&pf, unique, mine, c, None);
             let had_q = occupieds_of(no, unique, &a1);
-            let q = whiten_for(Some(&had_q), FloorMode::No)?;
+            let q = whiten_for_proof(pre, basis, strips, Some(&had_q), FloorMode::No)?;
             let a2 = skip_prefilter(&pf, unique, mine, c, Some((&a1, &q.qmax)));
             #[cfg(test)]
             let a2 = prefilter_mutate(a2, unique, mine, pre.prefilter_mutant);
@@ -2507,7 +2906,7 @@ fn prove_empty_pairs(
     let whitening_bytes;
     let own = match &attempt {
         None => {
-            let own = whiten_for(needed, FloorMode::Also)?;
+            let own = whiten_for_proof(pre, basis, strips, needed, FloorMode::Also)?;
             #[cfg(test)]
             {
                 whitening_bytes = own.heap_bytes();
@@ -2521,8 +2920,8 @@ fn prove_empty_pairs(
             let want = occupieds_of(no, unique, a);
             let only: Vec<bool> = want.iter().zip(had_q).map(|(&w, &h)| w && h).collect();
             let rest: Vec<bool> = want.iter().zip(had_q).map(|(&w, &h)| w && !h).collect();
-            let mut own = whiten_for(Some(&only), FloorMode::Only)?;
-            let mut fresh = whiten_for(Some(&rest), FloorMode::Also)?;
+            let mut own = whiten_for_proof(pre, basis, strips, Some(&only), FloorMode::Only)?;
+            let mut fresh = whiten_for_proof(pre, basis, strips, Some(&rest), FloorMode::Also)?;
             #[cfg(test)]
             {
                 whitening_bytes = q.heap_bytes() + own.heap_bytes() + fresh.heap_bytes();
@@ -2541,12 +2940,14 @@ fn prove_empty_pairs(
         dims_df,
         own: &own,
         t: &t,
+        dressed: (&[], &[]),
         fro2: &fro2,
         #[cfg(test)]
         mutant: pre.bound_mutant,
         #[cfg(test)]
         drop_free: pre.drop_free_mutant,
     };
+    let plain = |i| PairSide { i, dressed: false };
     let g_bound: Vec<f64> = unique
         .par_iter()
         .enumerate()
@@ -2554,13 +2955,16 @@ fn prove_empty_pairs(
             if i == j || mine.is_some_and(|m| !m[px]) || attempt.as_ref().is_some_and(|a| !a[px]) {
                 return f64::NAN;
             }
-            pair_g_bound(&tb, i, j, scale, cutoff).unwrap_or(f64::NAN)
+            pair_g_bound(&tb, plain(i), plain(j), scale, cutoff).unwrap_or(f64::NAN)
         })
         .collect();
-    let empty = g_bound
+    let empty: Vec<bool> = g_bound
         .iter()
         .map(|&g| proved_empty(g, eps, fock))
         .collect();
+    // The occupied gate must be proved below ε too, for the pairs that are left.
+    let pairs = (unique, empty);
+    let empty = prove_occupied_gate(pre, basis, pairs, gate, tb, &func_shell)?;
     Ok(Some(SkipProof {
         empty,
         g_bound,
@@ -2568,6 +2972,46 @@ fn prove_empty_pairs(
         #[cfg(test)]
         whitening_bytes,
     }))
+}
+
+/// The pairs of `empty` whose occupied gate is proved below ε too:
+/// `|n/(κΔ)| ≤ (|W_i'ᵀW_j| + |W_iᵀW_j'|)/(κ min Δ)`. All of them without that gate.
+fn prove_occupied_gate(
+    pre: &StripsAndMetric,
+    basis: (&PreparedBasis, f64),
+    (unique, empty): (&[(usize, usize)], Vec<bool>),
+    gate: SkipGate<'_>,
+    tb: SkipTables<'_>,
+    func_shell: &[usize],
+) -> Result<Vec<bool>, FerricError> {
+    use rayon::prelude::*;
+    let (Some(no), Some(kappa)) = (pre.dressed(), gate.fock_screen) else {
+        return Ok(empty);
+    };
+    let need = occupieds_of(no, unique, &empty);
+    let shells = (func_shell, basis.0.nshells());
+    let t_dressed = strip_norm_tables(&pre.strips[no..], Some(&need), shells)?;
+    let q = whiten_for_proof(pre, basis, &pre.strips[no..], Some(&need), FloorMode::No)?;
+    let tb = SkipTables {
+        dressed: (&t_dressed, &q.qmax),
+        ..tb
+    };
+    let least = crate::ragged::least_gate_denominator(gate.fo, gate.fv).unwrap_or(f64::NAN);
+    let half = |(i, i_dressed), (j, j_dressed)| {
+        let side = |i, dressed| PairSide { i, dressed };
+        let (i, j) = (side(i, i_dressed), side(j, j_dressed));
+        pair_g_bound(&tb, i, j, gate.scale, None).unwrap_or(f64::NAN)
+    };
+    Ok(unique
+        .par_iter()
+        .zip(&empty)
+        .map(|(&(i, j), &e)| {
+            // a NaN is no proof
+            e && (half((i, true), (j, false)) + half((i, false), (j, true))) / (kappa * least)
+                * (1.0 + 1e-9)
+                < gate.eps
+        })
+        .collect())
 }
 
 /// Seconds since `clock`, which restarts.
@@ -2605,23 +3049,31 @@ fn schwarz_triple_factors(
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
     spaces: &LocalizedSpaces,
-    schwarz_skip: f64,
+    dcfg: &DirectConfig,
 ) -> Result<Option<(Array2<f64>, Vec<f64>)>, FerricError> {
+    let schwarz_skip = dcfg.schwarz_skip;
     if schwarz_skip <= 0.0 {
         return Ok(None);
     }
-    let sb = ferric_scf::screening::SchwarzBounds::compute(op, obs).map_err(|e| {
-        FerricError::General(format!(
-            "lmp2_direct: schwarz_skip = {schwarz_skip} requires shell-pair Schwarz bounds, \
-             unavailable for operator {:?} ({e}); set schwarz_skip = 0.0 for this operator",
-            op.kind
-        ))
-    })?;
+    if dcfg.skip_window().is_some() {
+        return smooth_triple_factors(op, obs, dfbs, spaces, schwarz_skip).map(Some);
+    }
+    let sb = ferric_scf::screening::SchwarzBounds::compute(op, obs)
+        .map_err(|e| no_schwarz_bounds(op, schwarz_skip, e))?;
     // The aux factor is the library's validated per-shell table (floored,
     // terfc-inflated), not a private copy.
     let qp_shell = ferric_integrals::schwarz::schwarz3_aux(op, dfbs)?;
     let w = coefficient_pair_weights(obs, &spaces.c_locc, &spaces.c_vloc);
     Ok(Some((sb.q * w, qp_shell)))
+}
+
+/// The error of a triple cut asked for an operator without Schwarz bounds.
+fn no_schwarz_bounds(op: Operator, schwarz_skip: f64, e: FerricError) -> FerricError {
+    FerricError::General(format!(
+        "lmp2_direct: schwarz_skip = {schwarz_skip} requires shell-pair Schwarz bounds, \
+         unavailable for operator {:?} ({e}); set schwarz_skip = 0.0 for this operator",
+        op.kind
+    ))
 }
 
 /// Largest |C_μk| over the functions μ of each obs shell and every column k.
@@ -2668,6 +3120,12 @@ struct BatchCtx<'a> {
     obs: &'a PreparedBasis,
     dfbs: &'a PreparedBasis,
     spaces: &'a LocalizedSpaces,
+    /// Coefficients of the orbitals whose strips the pass builds: the occupieds,
+    /// their dressed copies ([`strip_passes`]) or both. The maps below have one
+    /// entry per column.
+    c_occ: &'a Array2<f64>,
+    /// Coefficients of the virtuals.
+    c_virt: &'a Array2<f64>,
     aux_ext: &'a [Vec<usize>],
     virt_ext: &'a [Vec<usize>],
     occ_supp: &'a [Vec<usize>],
@@ -2676,6 +3134,8 @@ struct BatchCtx<'a> {
     /// triple cut is on.
     qpair: Option<&'a (Array2<f64>, Vec<f64>)>,
     schwarz_skip: f64,
+    /// The switch of the triple cut ([`DirectConfig::skip_window`]).
+    skip_window: Option<crate::cutoff::Switch>,
     /// Per-worker share of the process's batch-pass slab cap
     /// ([`batch_slab_cap`]), bytes.
     worker_budget: usize,
@@ -2752,7 +3212,7 @@ fn batch_coefficients(
         for &sh in &ctx.occ_supp[i] {
             for f in 0..dims_obs[sh] {
                 let g = offs_obs[sh] + f;
-                c_occ[(k, ax.s_pos[g])] = ctx.spaces.c_locc[(g, i)];
+                c_occ[(k, ax.s_pos[g])] = ctx.c_occ[(g, i)];
             }
         }
     }
@@ -2765,7 +3225,7 @@ fn batch_coefficients(
                 for &sh in &ctx.virt_supp[a] {
                     for f in 0..dims_obs[sh] {
                         let g = offs_obs[sh] + f;
-                        cv[(ax.n_pos[g], k)] = ctx.spaces.c_vloc[(g, a)];
+                        cv[(ax.n_pos[g], k)] = ctx.c_virt[(g, a)];
                     }
                 }
             }
@@ -2876,6 +3336,7 @@ fn scatter_block(
     p_local: &[usize],
     t_slab: &mut Array3<f64>,
 ) {
+    let weight = ctx.triple_weight(sp, pr);
     let dims_obs = ctx.obs.shell_dims();
     let offs_obs = ctx.obs.shell_offsets();
     let n_p = ctx.dfbs.shell_dims()[sp];
@@ -2887,7 +3348,7 @@ fn scatter_block(
             let ga = offs_obs[pr.ua] + fa;
             for fb in 0..n2 {
                 let gb = offs_obs[pr.ub] + fb;
-                let val = block[(p * n1 + fa) * n2 + fb];
+                let val = weight * block[(p * n1 + fa) * n2 + fb];
                 if pr.need_ab {
                     t_slab[(pl, ax.s_pos[ga], ax.n_pos[gb])] = val;
                 }
@@ -3247,7 +3708,7 @@ fn own_coeffs(ctx: &BatchCtx<'_>, i: usize) -> OwnCoeffs {
     let occ = ctx.occ_supp[i]
         .iter()
         .flat_map(|&sh| (0..dims[sh]).map(move |f| (sh, f)))
-        .map(|(sh, f)| (sh, f, ctx.spaces.c_locc[(offs[sh] + f, i)]))
+        .map(|(sh, f)| (sh, f, ctx.c_occ[(offs[sh] + f, i)]))
         .collect();
     let cols = &ctx.virt_ext[i];
     let n_shells = sorted_union(cols.iter().map(|&a| ctx.virt_supp[a].iter().copied()));
@@ -3261,7 +3722,7 @@ fn own_coeffs(ctx: &BatchCtx<'_>, i: usize) -> OwnCoeffs {
         for &sh in &ctx.virt_supp[a] {
             for f in 0..dims[sh] {
                 let g = offs[sh] + f;
-                c_virt[(pos[g], k)] = ctx.spaces.c_vloc[(g, a)];
+                c_virt[(pos[g], k)] = ctx.c_virt[(g, a)];
             }
         }
     }
@@ -3330,15 +3791,15 @@ fn clear_starts(start: &mut [usize], shells: &[usize]) {
     }
 }
 
-/// Write one (P|μν) block into the slab, laid out `[s, (p, n)]`, both
-/// orientations the pair needs.
+/// Write `weight` times one (P|μν) block into the slab, laid out `[s, (p, n)]`,
+/// both orientations the pair needs.
 fn scatter_aux_block(
     slab: &mut [f64],
     nnf: usize,
     np: usize,
     (n1, n2): (usize, usize),
     (ab, ba): (Option<(usize, usize)>, Option<(usize, usize)>),
-    block: &[f64],
+    (block, weight): (&[f64], f64),
 ) {
     let s_stride = np * nnf;
     for p in 0..np {
@@ -3346,14 +3807,16 @@ fn scatter_aux_block(
         if let Some((s0, n0)) = ab {
             for (fa, row) in plane.chunks_exact(n2).enumerate() {
                 let d = (s0 + fa) * s_stride + p * nnf + n0;
-                slab[d..d + n2].copy_from_slice(row);
+                for (x, v) in slab[d..d + n2].iter_mut().zip(row) {
+                    *x = weight * v;
+                }
             }
         }
         if let Some((s0, n0)) = ba {
             for fb in 0..n2 {
                 let d = (s0 + fb) * s_stride + p * nnf + n0;
                 for fa in 0..n1 {
-                    slab[d + fa] = plane[fa * n2 + fb];
+                    slab[d + fa] = weight * plane[fa * n2 + fb];
                 }
             }
         }
@@ -3416,6 +3879,7 @@ fn fill_aux_slab(
             for pr in chunk {
                 if let Some(block) = eng.compute_eri3(obs, dfbs, sp, pr.ua, pr.ub) {
                     let shape = (dims[pr.ua], dims[pr.ub]);
+                    let block = (block, ctx.triple_weight(sp, pr));
                     scatter_aux_block(slab, ax.nnf, np, shape, place(pr), block);
                 }
             }
@@ -3435,7 +3899,8 @@ fn fill_aux_slab(
         let ts = Instant::now();
         for (pr, off) in meta.iter() {
             let shape = (dims[pr.ua], dims[pr.ub]);
-            scatter_aux_block(slab, ax.nnf, np, shape, place(pr), &buf[*off..]);
+            let block = (&buf[*off..], ctx.triple_weight(sp, pr));
+            scatter_aux_block(slab, ax.nnf, np, shape, place(pr), block);
         }
         let tf = Instant::now();
         tm.n_integrals += buf.len() as u64;
@@ -3539,7 +4004,7 @@ fn aux_major_pass(
     budget_bytes: usize,
     stats: &mut DirectStats,
 ) -> Vec<BatchOut> {
-    let no = ctx.spaces.no;
+    let no = ctx.c_occ.ncols();
     let own = aux_own_coeffs(ctx, stats);
     let owners = aux_shell_occupieds(ctx);
     let tasks = aux_tasks(ctx, &own, &owners);
@@ -3561,7 +4026,7 @@ fn aux_major_pass(
 /// Every occupied's [`OwnCoeffs`] (the aux-major tasks read them).
 fn aux_own_coeffs(ctx: &BatchCtx<'_>, stats: &mut DirectStats) -> Vec<OwnCoeffs> {
     use rayon::prelude::*;
-    let own: Vec<OwnCoeffs> = (0..ctx.spaces.no)
+    let own: Vec<OwnCoeffs> = (0..ctx.c_occ.ncols())
         .into_par_iter()
         .map(|i| own_coeffs(ctx, i))
         .collect();
@@ -3682,14 +4147,32 @@ struct LocalityMaps {
     n_gated: usize,
     aux_dom: Vec<Vec<usize>>,
     virt_dom: Vec<Vec<usize>>,
+    /// The passes take the support of their own orbitals.
+    #[cfg(test)]
     occ_supp: Vec<Vec<usize>>,
     virt_supp: Vec<Vec<usize>>,
+    /// [`DirectConfig::virt_reach`].
+    reach: Option<Array2<f64>>,
+    /// The virtuals' coefficients without their tails, `None` where they are
+    /// read as they are.
+    c_virt: Option<Array2<f64>>,
     aux_ext: Vec<Vec<usize>>,
     virt_ext: Vec<Vec<usize>>,
     batches: Vec<(usize, Vec<usize>)>,
     /// The rank stripe ([`DirectConfig::mpi`] with more than one rank): the
     /// extended sets and batches above then cover this rank's pairs only.
     stripe: Option<RankStripe>,
+}
+
+impl LocalityMaps {
+    /// Bytes of occupied `i`'s strip on this rank (0 where it builds none).
+    fn strip_bytes(&self, i: usize, dims_df: &[usize], (naux, nv): (usize, usize)) -> usize {
+        if self.stripe.as_ref().is_some_and(|s| !s.needed[i]) {
+            return 0;
+        }
+        let rows: usize = self.aux_ext[i].iter().map(|&sh| dims_df[sh]).sum();
+        strip_heap_bytes(rows, self.virt_ext[i].len(), naux, nv)
+    }
 }
 
 /// Per orbital centroid of `occ_xyz`, the members of `points` within `radius`
@@ -3982,16 +4465,15 @@ fn build_locality_maps(
     let atom_xyz: Vec<[f64; 3]> = mol.atoms.iter().map(|a| [a.x, a.y, a.zpos]).collect();
     let occ_xyz = rows_as_points(spaces.occ_centers.view());
     let aux_dom = aux_shell_domains(mol, dfbs, &occ_xyz, dcfg.aux_radius_bohr);
-    let virt_dom: Vec<Vec<usize>> = match dcfg.virt_radius_bohr {
+    let virt_dom: Vec<Vec<usize>> = match dcfg.virt_extent() {
         None => (0..no).map(|_| (0..nv).collect()).collect(),
         Some(rv) => domains_within(&occ_xyz, &rows_as_points(spaces.virt_centers.view()), rv),
     };
-    let occ_supp = (0..no)
-        .map(|i| supp_shells(obs, spaces.c_locc.column(i), dcfg.ao_tail))
-        .collect();
-    let virt_supp = (0..nv)
-        .map(|a| supp_shells(obs, spaces.c_vloc.column(a), dcfg.ao_tail))
-        .collect();
+    let (c_virt, virt_supp) = without_tails(obs, &spaces.c_vloc, dcfg);
+    let c_virt = match c_virt {
+        std::borrow::Cow::Owned(c) => Some(c),
+        std::borrow::Cow::Borrowed(_) => None,
+    };
     let (stripe, partners) = stripe_and_partners(dcfg, &keep, &aux_dom, &virt_dom, &occ_xyz, dfbs);
     // extended per-occupied unions over surviving partners (pair sets are
     // D_ij = D_i ∪ D_j and C_ij = V_i ∪ V_j, both ⊆ the extended sets)
@@ -4009,9 +4491,12 @@ fn build_locality_maps(
         keep,
         n_gated,
         aux_dom,
+        reach: dcfg.virt_reach(spaces),
         virt_dom,
-        occ_supp,
+        #[cfg(test)]
+        occ_supp: without_tails(obs, &spaces.c_locc, dcfg).1,
         virt_supp,
+        c_virt,
         aux_ext,
         virt_ext,
         batches,
@@ -4030,7 +4515,7 @@ pub fn assemble_ragged_direct_local(
     dfbs: &PreparedBasis,
     op: Operator,
     spaces: &LocalizedSpaces,
-    eps: f64,
+    eps: impl Into<Cutoff>,
     scale: f64,
     pair_gate_cal: Option<f64>,
     dcfg: &DirectConfig,
@@ -4041,20 +4526,31 @@ pub fn assemble_ragged_direct_local(
         dfbs,
         op,
         spaces,
-        eps,
+        eps.into(),
         scale,
         pair_gate_cal,
         dcfg,
-        None,
+        ungated_budget(None),
         None,
     )
+}
+
+/// The budget of an assembly that no solve gates: `explicit`, or the resolved
+/// default.
+fn ungated_budget(explicit: Option<usize>) -> AssemblyBudget {
+    AssemblyBudget {
+        bytes: ferric_core::memory::resolve_budget_bytes(explicit),
+        gated: false,
+    }
 }
 
 /// [`assemble_ragged_direct_local`] with the optional Fock-propagated gate
 /// on every pair's candidate square (`AmplitudeLmp2Config::fock_screen`,
 /// [`crate::ragged::fock_dressed_gate`]). `None` is
-/// [`assemble_ragged_direct_local`] exactly. Ungated against the memory
-/// budget, like [`assemble_ragged_direct_local`].
+/// [`assemble_ragged_direct_local`] exactly. Refused by no memory
+/// budget, like [`assemble_ragged_direct_local`]; `budget_bytes` (`None`: the
+/// resolved default) decides how the strips of the occupied gate are built and
+/// where they are.
 #[allow(clippy::too_many_arguments)]
 pub fn assemble_ragged_direct_local_screened(
     mol: &Molecule,
@@ -4062,11 +4558,12 @@ pub fn assemble_ragged_direct_local_screened(
     dfbs: &PreparedBasis,
     op: Operator,
     spaces: &LocalizedSpaces,
-    eps: f64,
+    eps: impl Into<Cutoff>,
     scale: f64,
     pair_gate_cal: Option<f64>,
     dcfg: &DirectConfig,
     fock_screen: Option<f64>,
+    budget_bytes: Option<usize>,
 ) -> Result<(Ragged, usize, DirectStats), FerricError> {
     assemble_gated(
         mol,
@@ -4074,18 +4571,18 @@ pub fn assemble_ragged_direct_local_screened(
         dfbs,
         op,
         spaces,
-        eps,
+        eps.into(),
         scale,
         pair_gate_cal,
         dcfg,
-        None,
+        ungated_budget(budget_bytes),
         fock_screen,
     )
 }
 
 /// [`assemble_ragged_direct_local_screened`] gated against the memory
-/// budget of the LMP2 solve it feeds (`gate = None`: ungated, the
-/// historical behaviour; `fock_screen = None`: the plain Eq-8 mask).
+/// budget of the LMP2 solve it feeds, or not ([`AssemblyBudget::gated`]).
+/// `fock_screen = None`: the plain Eq-8 mask.
 #[allow(clippy::too_many_arguments)]
 fn assemble_gated(
     mol: &Molecule,
@@ -4093,13 +4590,14 @@ fn assemble_gated(
     dfbs: &PreparedBasis,
     op: Operator,
     spaces: &LocalizedSpaces,
-    eps: f64,
+    cut: Cutoff,
     scale: f64,
     pair_gate_cal: Option<f64>,
     dcfg: &DirectConfig,
-    gate: Option<SolveGate>,
+    budget: AssemblyBudget,
     fock_screen: Option<f64>,
 ) -> Result<(Ragged, usize, DirectStats), FerricError> {
+    let (dcfg, gate) = (&dcfg.under(cut), budget.gate());
     let mut stats = DirectStats::default();
     let mut t0 = Instant::now();
     // Everything from the strips to the fits, then ONE vote before the
@@ -4112,10 +4610,11 @@ fn assemble_gated(
         dfbs,
         op,
         spaces,
-        eps,
+        cut,
         pair_gate_cal,
         dcfg,
-        gate,
+        budget,
+        occupied_kappa(cut, fock_screen).is_some() && spaces.no > 1,
         &mut stats,
     )
     .and_then(|pre| {
@@ -4124,7 +4623,7 @@ fn assemble_gated(
             pre: &pre,
             dfbs,
             spaces,
-            eps,
+            cut,
             scale,
             dcfg,
             path: FitPath::Cholesky,
@@ -4138,6 +4637,7 @@ fn assemble_gated(
         Ok((pre, slots))
     });
     let (pre, slots) = agree_on_stripe(dcfg, "the strips and the pair fits", staged)?;
+    agree_on_strips(dcfg, (&pre, &slots), budget.bytes, &mut stats);
     mem_trace(
         "fits",
         &[(
@@ -4155,7 +4655,7 @@ fn assemble_gated(
     // beside the whole ragged system.
     let (n_gated, ctx) = (pre.n_gated, pre.stripe.as_ref().map(|s| s.ctx));
     drop(pre);
-    let ragged = gather_ragged(slots, ctx, gate, 0, t0, &mut stats);
+    let ragged = gather_ragged(slots, &spaces.f_vv, ctx, gate, 0, t0, &mut stats);
     let ragged = agree_on_stripe(dcfg, "the pair-block gather", ragged)?;
     Ok((ragged, n_gated, stats))
 }
@@ -4175,14 +4675,75 @@ fn agree_on_stripe<T>(
     }
 }
 
+/// Print and record that the pair fits needed more than the budget of `budget` bytes
+/// because the strips of the occupied gate were in memory ([`strip_passes`]): the one
+/// place for every caller, once the blocks exist. The ranks combine what each knows,
+/// so that any rank that went over is in the record of all of them, and
+/// [`DirectStats::strips_on_disk`] is whether any had strips on disk. Collective
+/// under a rank stripe.
+fn agree_on_strips(
+    dcfg: &DirectConfig,
+    (pre, slots): (&StripsAndMetric, &[crate::ragged_transport::Slot]),
+    budget: usize,
+    stats: &mut DirectStats,
+) {
+    let blocks = slots.iter().flatten().flatten().map(PairBlock::heap_bytes);
+    let need = pre.strips_in_memory()
+        + stats.memory.metric_bytes
+        + stats.own_w_bytes_held
+        + stats.group_scratch_bound_bytes
+        + blocks.sum::<usize>();
+    let over = pre.over.filter(|_| need > budget);
+    let on_disk = f64::from(u8::from(stats.strips_on_disk));
+    let mine = match over {
+        Some(why) => [need as f64, budget as f64, why as usize as f64, on_disk],
+        None => [0.0, 0.0, 0.0, on_disk],
+    };
+    let mut all = mine.to_vec();
+    if let Some(c) = dcfg.mpi.filter(|c| c.size > 1) {
+        all = vec![0.0; mine.len() * c.size];
+        all[mine.len() * c.rank..][..mine.len()].copy_from_slice(&mine);
+        c.all_reduce_sum(&mut all);
+    }
+    let ranks: Vec<&[f64]> = all.chunks(mine.len()).collect();
+    stats.strips_on_disk = ranks.iter().any(|r| r[3] > 0.0);
+    let most = (0..ranks.len()).max_by(|&a, &b| {
+        let above = |r: usize| ranks[r][0] - ranks[r][1];
+        above(a).total_cmp(&above(b))
+    });
+    let Some((rank, r)) = most.map(|r| (r, ranks[r])) else {
+        return;
+    };
+    if let Some(why) = strip_passes::Over::of(r[2] as usize) {
+        let on = match ranks.len() {
+            1 => String::new(),
+            n => format!(" on rank {rank} of {n}"),
+        };
+        let label = format!(
+            "local correlation with the strips of the occupied gate in memory{on}, because {},",
+            why.why()
+        );
+        ferric_core::memory::choices::go_on_over_budget(&label, r[0] as usize, r[1] as usize);
+    }
+}
+
 /// What stages 1–4 hand to stage 5: the gate, the distance domains, the
 /// unwhitened strips and the domain-restricted metric.
 struct StripsAndMetric {
     keep: Vec<bool>,
     n_gated: usize,
     aux_dom: Vec<Vec<usize>>,
+    /// [`DirectConfig::virt_reach`].
+    reach: Option<Array2<f64>>,
     virt_dom: Vec<Vec<usize>>,
+    /// One per occupied, then with the occupied gate one per dressed occupied
+    /// ([`Self::dressed`]).
     strips: Vec<Strip>,
+    /// [`strip_passes::Built::charged`].
+    dressed_charged: usize,
+    /// Why the dressed strips are in memory although they may not fit: what they
+    /// need above the budget is then allowed.
+    over: Option<strip_passes::Over>,
     metric_blocks: MetricBlocks,
     /// The rank stripe: `strips` then holds [`Strip::absent`] for every
     /// occupied outside `stripe.needed`, and the built ones cover this
@@ -4204,6 +4765,20 @@ struct StripsAndMetric {
     prefilter_mutant: PrefilterMutant,
 }
 
+impl StripsAndMetric {
+    /// The number of occupieds `no` when there are dressed strips, the one of
+    /// occupied `i` being `strips[no + i]`.
+    fn dressed(&self) -> Option<usize> {
+        let no = self.aux_dom.len();
+        (self.strips.len() == 2 * no && no > 0).then_some(no)
+    }
+
+    /// Bytes of the values of the strips that are in memory.
+    fn strips_in_memory(&self) -> usize {
+        self.strips.iter().map(|st| 8 * st.b.len()).sum()
+    }
+}
+
 /// Test-only replacements for [`skip_prefilter`]'s cut.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4217,7 +4792,8 @@ enum PrefilterMutant {
 /// Stages 1–4 of [`assemble_ragged_direct_local`]: gate and maps
 /// (integral-free), the batched 3-index evaluation + half-transform into
 /// per-occupied strips, and the domain-restricted 2-center metric. Fills
-/// the stage-1–4 counters and timers of `stats`.
+/// the stage-1–4 counters and timers of `stats`. `dressed`: also the strips of
+/// the dressed occupieds, for the occupied gate ([`strip_passes`]).
 #[allow(clippy::too_many_arguments)]
 fn strips_and_metric(
     mol: &Molecule,
@@ -4225,21 +4801,22 @@ fn strips_and_metric(
     dfbs: &PreparedBasis,
     op: Operator,
     spaces: &LocalizedSpaces,
-    eps: f64,
+    cut: Cutoff,
     pair_gate_cal: Option<f64>,
     dcfg: &DirectConfig,
-    gate: Option<SolveGate>,
+    budget: AssemblyBudget,
+    dressed: bool,
     stats: &mut DirectStats,
 ) -> Result<StripsAndMetric, FerricError> {
-    let no = spaces.no;
+    let (no, gate) = (spaces.no, budget.gate());
     let pair_skip = dcfg
         .pair_skip
         .resolve(&op)
         .map_err(|e| FerricError::General(format!("lmp2_direct: {e}")))?;
     let t0 = Instant::now();
-    let maps = build_locality_maps(mol, obs, dfbs, spaces, eps, pair_gate_cal, dcfg);
+    let maps = build_locality_maps(mol, obs, dfbs, spaces, cut.floor(), pair_gate_cal, dcfg);
     let need = metric_need_pairs(&maps.aux_ext, dfbs.nshells());
-    let mut est = preflight_memory(&maps, &need, dfbs, no, spaces.nv, eps);
+    let mut est = preflight_memory(&maps, &need, dfbs, no, spaces.nv, cut);
     let mut scratch_budget_bytes = dcfg.scratch_budget_bytes;
     if let Some(g) = gate {
         // Stage 3 holds the strips beside the slab scratch: the scratch gets
@@ -4248,6 +4825,7 @@ fn strips_and_metric(
         // slab), so this only changes how many slabs run.
         scratch_budget_bytes =
             stage3_scratch(scratch_budget_bytes, g.budget_bytes, est.strips_bytes);
+        est.choose_whitening(g.budget_bytes);
     }
     let slab_cap = batch_slab_cap(dcfg, scratch_budget_bytes);
     est.stage3_scratch_bytes = match dcfg.eri3_pass {
@@ -4279,26 +4857,6 @@ fn strips_and_metric(
         }
         _ => Ok(()),
     };
-    let stage3 = strip_owner::Stage3Budget {
-        scratch: dcfg.scratch_budget_bytes,
-        total: gate.map(|g| g.budget_bytes),
-    };
-    let dcfg = &DirectConfig {
-        scratch_budget_bytes,
-        ..dcfg.clone()
-    };
-    let LocalityMaps {
-        keep,
-        n_gated,
-        aux_dom,
-        virt_dom,
-        occ_supp,
-        virt_supp,
-        aux_ext,
-        virt_ext,
-        batches,
-        stripe,
-    } = maps;
     stats.t_maps_s = t0.elapsed().as_secs_f64();
 
     let t0 = Instant::now();
@@ -4315,50 +4873,26 @@ fn strips_and_metric(
             )));
         }
         Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION)?; // surface construction errors serially
-        schwarz_triple_factors(op, obs, dfbs, spaces, dcfg.schwarz_skip)
+        schwarz_triple_factors(op, obs, dfbs, spaces, dcfg)
     });
     let qpair = agree_on_stripe(dcfg, "the pre-flight and the 3-index set-up", qpair)?;
     stats.t_eri3_setup_s = t0.elapsed().as_secs_f64();
-    // The strips' last bits follow the slab size, so a slab's share of the cap
-    // is a function of the cap alone; the width caps the batches in flight.
-    let worker_budget = (slab_cap / SLAB_WORKERS).max(1);
-    let slab_width = WorkerWidth::admit("lmp2_direct batch slabs", 0, worker_budget, slab_cap)?;
-    let bctx = BatchCtx {
+    let passes = strip_passes::StripPasses {
         op,
         obs,
         dfbs,
         spaces,
-        aux_ext: &aux_ext,
-        virt_ext: &virt_ext,
-        occ_supp: &occ_supp,
-        virt_supp: &virt_supp,
+        dcfg,
+        maps: &maps,
         qpair: qpair.as_ref(),
-        schwarz_skip: dcfg.schwarz_skip,
-        worker_budget,
-        split_timers: dcfg.split_eri3_timers,
+        gate: gate.map(|g| g.budget_bytes),
+        budget: budget.bytes,
     };
-    let batch_out: Vec<BatchOut> = match dcfg.eri3_pass {
-        Eri3Pass::Batches => {
-            let wave = slab_width.wave_len("lmp2_direct batch slabs", batches.len());
-            let mut out = Vec::with_capacity(batches.len());
-            ordered_waves(
-                batches.len(),
-                wave,
-                |k| eval_batch(&bctx, &batches[k].1, fill_slab),
-                |_, b| out.push(b),
-            );
-            out
-        }
-        Eri3Pass::AuxMajor => match stripe.as_ref() {
-            None => aux_major_pass(&bctx, dcfg.scratch_budget_bytes, stats),
-            Some(s) => {
-                strip_owner::owned_aux_major_pass(&bctx, s, (&aux_dom, &virt_dom), stage3, stats)?
-            }
-        },
-    };
-    let needed = stripe.as_ref().map(|s| s.needed.as_slice());
-    let mut strips = collect_strips(no, batch_out, dcfg.split_eri3_timers, needed, stats)?;
-    store_strips(&mut strips, &est, gate.map(|g| g.budget_bytes))?;
+    let strip_passes::Built {
+        strips,
+        charged: dressed_charged,
+        over,
+    } = passes.build(dressed, &est, stats)?;
     stats.t_eri3_s = t0.elapsed().as_secs_f64();
     mem_trace(
         "stage3",
@@ -4381,12 +4915,24 @@ fn strips_and_metric(
             ("metric", metric_blocks.bytes()),
         ],
     );
+    let LocalityMaps {
+        keep,
+        n_gated,
+        aux_dom,
+        reach,
+        virt_dom,
+        stripe,
+        ..
+    } = maps;
     Ok(StripsAndMetric {
         keep,
         n_gated,
         aux_dom,
+        reach,
         virt_dom,
         strips,
+        dressed_charged,
+        over,
         metric_blocks,
         stripe,
         pair_skip,
@@ -4411,7 +4957,9 @@ fn collect_strips(
     needed: Option<&[bool]>,
     stats: &mut DirectStats,
 ) -> Result<Vec<Strip>, FerricError> {
-    stats.n_batches = batch_out.len();
+    // the work of the passes so far, back from its mean
+    stats.batch_work_mean_s *= stats.n_batches as f64;
+    stats.n_batches += batch_out.len();
     if !split_timers {
         stats.t_eri3_eval_thread_s = f64::NAN;
         stats.t_eri3_scatter_thread_s = f64::NAN;
@@ -4439,21 +4987,7 @@ fn collect_strips(
     if stats.n_batches > 0 {
         stats.batch_work_mean_s /= stats.n_batches as f64;
     }
-    let strips = fill_absent_strips(strips, needed)?;
-    let n_built = needed.map_or(no, |n| n.iter().filter(|&&b| b).count());
-    stats.n_strips_built = n_built;
-    for st in &strips {
-        stats.strip_rows_mean += st.rows.len() as f64;
-        stats.strip_rows_max = stats.strip_rows_max.max(st.rows.len());
-        stats.strip_cols_mean += st.cols.len() as f64;
-        stats.strip_cols_max = stats.strip_cols_max.max(st.cols.len());
-        stats.strip_bytes_total += st.b.len() * 8;
-    }
-    if n_built > 0 {
-        stats.strip_rows_mean /= n_built as f64;
-        stats.strip_cols_mean /= n_built as f64;
-    }
-    Ok(strips)
+    fill_absent_strips(strips, needed)
 }
 
 /// One strip per occupied: the built one, [`Strip::absent`] for an occupied
@@ -4482,7 +5016,7 @@ struct PairFitInput<'a> {
     pre: &'a StripsAndMetric,
     dfbs: &'a PreparedBasis,
     spaces: &'a LocalizedSpaces,
-    eps: f64,
+    cut: Cutoff,
     scale: f64,
     dcfg: &'a DirectConfig,
     path: FitPath,
@@ -4617,14 +5151,9 @@ fn pair_candidates(
 /// whitening has no transient: every `A_k` is gathered straight into its
 /// column range of one column-major right-hand side, which the triangular
 /// solve overwrites with the `W_k` ([`whiten_group_occupieds`]). On top of
-/// that, the pair fits' transient: the widest pair's two column selections,
-/// `J_ij` and its transpose (`2·d·n + 2·n²`), and with the Fock-propagated
-/// screen on
-///   (`screen_on`) the gate scratch of
-///   [`crate::ragged::pair_blocks_screened`] (`F'`, `t⁰`, `F't⁰`, the `t⁰F'`
-///   temporary, the gate and its transpose,
-///   [`FOCK_SCREEN_SCRATCH_MATRICES`]` · n²`, all six counted although at
-///   most four are live at once).
+/// that, the pair fits' transient: one panel of the widest pair's two column
+/// selections and `J_ij` (`2·min(d, `[`SELECT_ROWS`]`)·n + n²`), and the `squares`
+/// of [`gate_squares`].
 ///
 /// The pair blocks a group builds are not scratch: they are bounded by
 /// [`group_block_bound`] and charged at their exact bytes once built.
@@ -4633,7 +5162,7 @@ fn group_scratch_bound(
     (dsh, pxs): (&[usize], &[usize]),
     want: &BTreeMap<usize, Vec<usize>>,
     pair_cands: &[Vec<usize>],
-    screen_on: bool,
+    squares: usize,
     extended: bool,
 ) -> usize {
     let dims = dfbs.shell_dims();
@@ -4644,12 +5173,7 @@ fn group_scratch_bound(
         .max()
         .unwrap_or(0);
     let w: usize = want.values().map(|c| d * c.len()).sum();
-    let screen = if screen_on {
-        FOCK_SCREEN_SCRATCH_MATRICES * n_max * n_max
-    } else {
-        0
-    };
-    let fits = 2 * d * n_max + 2 * n_max * n_max + screen;
+    let fits = 2 * d.min(SELECT_ROWS) * n_max + (1 + squares) * n_max * n_max;
     // fitted from a parent ([`factor_reuse`]): the gathered V columns, `Y`
     // and the Schur complement (≤ 2·d² together), the assembled factor kept
     // for children (d²), and the top and bottom right-hand sides beside
@@ -4658,26 +5182,41 @@ fn group_scratch_bound(
     8 * (d * d + w + fits + ext)
 }
 
-/// Upper bound on the pair blocks one domain group builds: each pair's
-/// block (and its mirror when `i ≠ j`) at the full candidate width
-/// `n = |C_ij|` ([`pair_bytes`]) — the Eq-8 mask only drops rows and
-/// columns, so the built blocks are never larger.
-fn group_block_bound(
-    pxs: &[usize],
+/// [`group_scratch_bound`] of a group whitened one pair at a time
+/// ([`fit_group_by_pair`]): the factor, and for the widest pair its two whitened
+/// strips, `J_ij` and the `squares` of [`gate_squares`]. The strips hold the pair's own columns, so
+/// none are copied. `dressed`: with the occupied gate, where a pair `(i, i)` has two
+/// strips as well. Never above the whole group's.
+fn by_pair_scratch_bound(
+    dfbs: &PreparedBasis,
+    (dsh, pxs): (&[usize], &[usize]),
     unique: &[(usize, usize)],
     pair_cands: &[Vec<usize>],
-    nv: usize,
+    (squares, dressed): (usize, bool),
 ) -> usize {
-    pxs.iter()
-        .map(|&px| {
-            let n = pair_cands[px].len();
-            let (i, j) = unique[px];
-            match n {
-                0 => 0,
-                _ => pair_bytes(n, nv, i == j),
-            }
-        })
-        .sum()
+    let dims = dfbs.shell_dims();
+    let d: usize = dsh.iter().map(|&sh| dims[sh]).sum();
+    let pair = |&px: &usize| {
+        let ((i, j), n) = (unique[px], pair_cands[px].len());
+        let strips = if i == j && !dressed { 1 } else { 2 };
+        n * (strips * d + (1 + squares) * n)
+    };
+    8 * (d * d + pxs.iter().map(pair).max().unwrap_or(0))
+}
+
+/// Upper bound on the pair blocks one domain group builds: each pair's
+/// block at the full candidate width
+/// `n = |C_ij|` ([`pair_bytes`]) — the Eq-8 mask only drops rows and
+/// columns, so the built blocks are never larger.
+fn group_block_bound(ctx: &PairFitCtx<'_>, pxs: &[usize]) -> usize {
+    let of = |&px: &usize| match ctx.pair_cands[px].as_slice() {
+        [] => 0,
+        cand => {
+            let reach = pair_reach(ctx.reach, ctx.unique[px], cand);
+            pair_bytes(cand.len(), ctx.nv, n_shifts(ctx.cut, cand.len(), &reach))
+        }
+    };
+    pxs.iter().map(of).sum()
 }
 
 /// One stage-5 wave: groups `start..end` of the group list, run together
@@ -4731,9 +5270,22 @@ fn plan_group_wave(
     }
 }
 
-/// Candidate-square matrices the Fock-propagated gate holds per pair
-/// (see [`group_scratch_bound`]).
-const FOCK_SCREEN_SCRATCH_MATRICES: usize = 6;
+/// The matrices of a pair's candidate square held beside `J_ij` while its
+/// elements are chosen (see [`crate::ragged::pair_blocks_screened`]).
+///
+/// * ε = 0: the weights of a smooth distance map.
+/// * No Fock screen: one gate, averaged over the hard virtuals close in energy
+///   ([`crate::near_levels`]), and the weights or the average's temporary.
+/// * Fock screen: `g̃`, the occupied gate, the average of each of the three
+///   gates and the weights. The last average has two of the others and its own
+///   temporary beside it. `g̃` alone takes less: `F'`, `t⁰`, the sum, a product.
+pub fn gate_squares(eps: f64, fock_screen: bool) -> usize {
+    match (eps > 0.0, fock_screen) {
+        (false, _) => 1,
+        (true, false) => 2,
+        (true, true) => 6,
+    }
+}
 
 /// Stage-5 charge-as-built gate: every group's blocks are charged at their
 /// EXACT bytes (pair block + PCG vectors) the moment they exist, so at ε > 0,
@@ -4742,6 +5294,9 @@ const FOCK_SCREEN_SCRATCH_MATRICES: usize = 6;
 /// `W` + the running wave's group scratch + blocks so far) or the solve's
 /// (blocks + PCG vectors) over the budget. Groups not yet started are
 /// skipped once it trips.
+///
+/// Strips of the occupied gate that are allowed over the budget
+/// ([`StripsAndMetric::over`]) are not in `base_bytes`.
 struct BlockCharge {
     budget_bytes: usize,
     base_bytes: usize,
@@ -4750,7 +5305,9 @@ struct BlockCharge {
     scratch: AtomicUsize,
     ragged: AtomicUsize,
     vectors: AtomicUsize,
-    tripped: Mutex<Option<String>>,
+    /// The refusal, and whether only the scratch of the pair fits caused it: the
+    /// solve fits with the blocks built so far.
+    tripped: Mutex<Option<(String, bool)>>,
 }
 
 impl BlockCharge {
@@ -4779,7 +5336,7 @@ impl BlockCharge {
         let gb = |b: usize| b as f64 / 1e9;
         if let Ok(mut t) = self.tripped.lock() {
             t.get_or_insert_with(|| {
-                format!(
+                let msg = format!(
                     "lmp2_direct: refused during the pair fits: the blocks built so far already \
                      need {:.2} GB (pair blocks {:.2} GB + {} PCG amplitude vectors {:.2} GB; \
                      strips + metric + group scratch {:.2} GB), over the memory budget of \
@@ -4796,10 +5353,67 @@ impl BlockCharge {
                     gb(base),
                     gb(self.budget_bytes),
                     gb(self.est.resident_peak()),
-                )
+                );
+                (msg, solve <= self.budget_bytes)
             });
         }
     }
+}
+
+/// Bytes resident beside the pair-skip proof: strips, metric, held `W`, every
+/// pair's candidate list and (κ screen) the per-occupied `q` vectors.
+fn held_beside_proof(
+    pre: &StripsAndMetric,
+    memory: &DirectMemoryEstimate,
+    qvirt: Option<&(Vec<Vec<f64>>, Vec<f64>)>,
+    own_w: &[Array2<f64>],
+    pair_cands: &[Vec<usize>],
+) -> usize {
+    let qvirt_bytes = qvirt.map_or(0, |(q, qmax)| {
+        8 * (q.iter().map(Vec::len).sum::<usize>() + qmax.len())
+    });
+    memory.strips_bytes
+        + pre.dressed_charged
+        + memory.metric_bytes
+        + own_w.iter().map(|w| 8 * w.len()).sum::<usize>()
+        + pair_cands
+            .iter()
+            .map(|c| std::mem::size_of::<usize>() * c.len())
+            .sum::<usize>()
+        + qvirt_bytes
+}
+
+/// [`prove_empty_pairs`] where its tables and workers fit in `room`, the bytes the
+/// budget leaves beside the resident set (`None`: no budget). If they do not, or
+/// the proof fails, every pair is fitted (the result of `Off`): the skip is
+/// optional and rank-local, so this rank still reaches the gather collectives the
+/// other ranks wait in.
+fn pair_skip_proof(
+    pre: &StripsAndMetric,
+    (dfbs, aux_radius_bohr): (&PreparedBasis, f64),
+    spaces: &LocalizedSpaces,
+    (unique, mine): (&[(usize, usize)], Option<&[bool]>),
+    gate: SkipGate<'_>,
+    path: FitPath,
+    room: Option<usize>,
+) -> Option<SkipProof> {
+    let fits = room.is_none_or(|r| pair_proof_bytes(pre, dfbs.shell_dims(), unique.len()) <= r);
+    if !fits {
+        if pre.pair_skip.evaluates() && gate.eps > 0.0 {
+            eprintln!(
+                "lmp2_direct: pair-skip proof does not fit the memory budget beside the strips; \
+                 fitting every pair"
+            );
+        }
+        return None;
+    }
+    if !path.triangular() {
+        return None;
+    }
+    prove_empty_pairs(pre, dfbs, spaces, unique, mine, gate, aux_radius_bohr).unwrap_or_else(|e| {
+        eprintln!("lmp2_direct: pair-skip proof inconclusive ({e}); fitting every pair");
+        None
+    })
 }
 
 /// Stage 5 of [`assemble_ragged_direct_local`]: per-pair domain fits + the
@@ -4821,13 +5435,14 @@ fn fit_pair_slots(
         pre,
         dfbs,
         spaces,
-        eps,
+        cut,
         scale,
         dcfg,
         path,
         gate,
         fock_screen,
     } = input;
+    let eps = cut.floor();
     let (no, nv) = (spaces.no, spaces.nv);
     let fo: Vec<f64> = (0..no).map(|i| spaces.f_oo[(i, i)]).collect();
     let fv: Vec<f64> = (0..nv).map(|a| spaces.f_vv[(a, a)]).collect();
@@ -4875,55 +5490,26 @@ fn fit_pair_slots(
 
     let t_skip = Instant::now();
     stats.pair_skip = pre.pair_skip;
-    // The proof's tables and workers must fit what the budget leaves beside
-    // the resident set; if not, every pair is fitted (the result of `Off`).
-    // Resident beside the proof: strips, metric, held `W`, every pair's
-    // candidate list and (κ screen) the per-occupied `q` vectors.
-    let proof_fits = gate.is_none_or(|g| {
-        let qvirt_bytes = qvirt.as_ref().map_or(0, |(q, qmax)| {
-            8 * (q.iter().map(Vec::len).sum::<usize>() + qmax.len())
-        });
-        let held = stats.memory.strips_bytes
-            + stats.memory.metric_bytes
-            + own_w.iter().flatten().map(|w| 8 * w.len()).sum::<usize>()
-            + pair_cands
-                .iter()
-                .map(|c| std::mem::size_of::<usize>() * c.len())
-                .sum::<usize>()
-            + qvirt_bytes;
-        held + pair_proof_bytes(pre, dfbs.shell_dims(), unique.len()) <= g.budget_bytes
+    let room = gate.map(|g| {
+        let (q, w) = (qvirt.as_ref(), own_w.as_deref().unwrap_or_default());
+        let held = held_beside_proof(pre, &stats.memory, q, w, &pair_cands);
+        g.budget_bytes.saturating_sub(held)
     });
-    if !proof_fits && pre.pair_skip.evaluates() && eps > 0.0 {
-        eprintln!(
-            "lmp2_direct: pair-skip proof does not fit the memory budget beside the strips; \
-             fitting every pair"
-        );
-    }
-    let proof = match path.triangular() && proof_fits {
-        true => prove_empty_pairs(
-            pre,
-            dfbs,
-            spaces,
-            &unique,
-            mine,
-            SkipGate {
-                scale,
-                eps,
-                fock_screen,
-                fo: &fo,
-                fv: &fv,
-            },
-            dcfg.aux_radius_bohr,
-        )
-        .unwrap_or_else(|e| {
-            // The skip is optional and rank-local: an inconclusive proof
-            // fits every pair (the result `Off` gives), so this rank still
-            // reaches the gather collectives the other ranks wait in.
-            eprintln!("lmp2_direct: pair-skip proof inconclusive ({e}); fitting every pair");
-            None
-        }),
-        false => None,
-    };
+    let proof = pair_skip_proof(
+        pre,
+        (dfbs, dcfg.aux_radius_bohr),
+        spaces,
+        (&unique, mine),
+        SkipGate {
+            scale,
+            eps,
+            fock_screen,
+            fo: &fo,
+            fv: &fv,
+        },
+        path,
+        room,
+    );
     if let Some(p) = &proof {
         stats.n_pair_skip_bounded = p.g_bound.iter().filter(|g| g.is_finite()).count();
         stats.n_pairs_proved_empty = p.empty.iter().filter(|&&e| e).count();
@@ -4958,12 +5544,16 @@ fn fit_pair_slots(
         unique: &unique,
         pair_cands: &pair_cands,
         strips: &pre.strips,
+        dressed: pre.dressed(),
         dims_df: dfbs.shell_dims(),
         metric_blocks: &pre.metric_blocks,
         f_vv: &spaces.f_vv,
         fo: &fo,
         fv: &fv,
         eps,
+        cut,
+        near: &spaces.near,
+        reach: pre.reach.as_ref(),
         scale,
         fock_screen,
         nv,
@@ -4979,32 +5569,67 @@ fn fit_pair_slots(
             _ => None,
         },
     };
-    let base_bytes = stats.memory.strips_bytes + stats.memory.metric_bytes + stats.own_w_bytes_held;
-    let forest = stage5_forest(
-        &ctx,
-        &group_list,
-        (path, dcfg),
-        (gate, base_bytes),
-        &stats.memory,
-    );
-    let (group_out, sched) = run_stage5(
-        &ctx,
-        Stage5Plan {
-            group_list: &group_list,
-            forest: &forest,
-            path,
-            virt_dom: &pre.virt_dom,
-            screen_on: fock_screen.is_some() && eps > 0.0,
-            gate,
-            base_bytes,
-            est: stats.memory,
-        },
-    );
+    let base_bytes = stats.memory.strips_bytes
+        + pre.dressed_charged
+        + stats.memory.metric_bytes
+        + stats.own_w_bytes_held;
+    let run = |by_pair: bool| {
+        let forest = match by_pair {
+            true => GroupForest::roots_only(&group_list, &unique, &pair_cands, ctx.dressed),
+            false => stage5_forest(
+                &ctx,
+                &group_list,
+                (path, dcfg),
+                (gate, base_bytes),
+                &stats.memory,
+            ),
+        };
+        run_stage5(
+            &ctx,
+            Stage5Plan {
+                group_list: &group_list,
+                forest: &forest,
+                path,
+                by_pair,
+                virt_dom: &pre.virt_dom,
+                squares: gate_squares(eps, fock_screen.is_some()),
+                gate,
+                base_bytes,
+                est: stats.memory,
+            },
+        )
+    };
+    // At ε = 0 the pre-flight chose. At ε > 0 the blocks have to be built to know.
+    // With the occupied gate a tree whose bounds do not fit is whitened pair by
+    // pair at once ([`run_stage5`]), so a trip is final. Without it such a tree is
+    // tried as a whole first: whether it trips follows from the blocks and the
+    // budget, since a tree that shares a wave fits by its bounds and one alone is
+    // charged alone. All groups are fitted again, not only the rest, since which
+    // ones were done depends on the threads.
+    let chosen = path.triangular() && stats.memory.by_pair;
+    let (mut group_out, mut sched) = run(chosen);
+    let retry = !chosen && path.triangular() && ctx.dressed.is_none();
+    if retry && matches!(sched.tripped, Some((_, true))) {
+        drop(group_out);
+        if let Some(Ok(mut rows)) = ctx.audit.map(|a| a.lock()) {
+            rows.clear();
+        }
+        (group_out, sched) = run(true);
+    }
+    if sched.n_by_pair > 0 {
+        eprintln!(
+            "lmp2_direct: the memory budget does not hold the whitened strips of a whole \
+             domain group; {} of {} groups are whitened one pair at a time (same energy to \
+             rounding, more triangular solves)",
+            sched.n_by_pair,
+            group_list.len()
+        );
+    }
     stats.group_scratch_bound_bytes = sched.scratch_bound;
     stats.group_concurrency = sched.concurrent;
     stats.n_group_waves = sched.n_waves;
     stats.group_in_flight_peak = sched.in_flight_peak;
-    if let Some(msg) = sched.tripped {
+    if let Some((msg, _)) = sched.tripped {
         return Err(FerricError::MemoryExhausted(msg));
     }
     let slots = slots_from_groups(unique.len(), group_out, stats)?;
@@ -5077,6 +5702,7 @@ fn audit_pair_skip(
 /// left.
 fn gather_ragged(
     mut slots: Vec<crate::ragged_transport::Slot>,
+    f_vv: &Arc<Array2<f64>>,
     stripe: Option<ferric_core::parallel::ParallelContext>,
     gate: Option<SolveGate>,
     beside_bytes: usize,
@@ -5096,7 +5722,8 @@ fn gather_ragged(
         });
         crate::ragged_transport::gather_slots(&c, &mut slots, avail)?;
     }
-    let ragged = ragged_from_slots(slots, stripe.map(|c| (c, owned_slots.as_slice())))?;
+    let share = stripe.map(|c| (c, owned_slots.as_slice()));
+    let ragged = ragged_from_slots(slots, f_vv, share)?;
     stats.t_pairs_s = t0.elapsed().as_secs_f64();
     mem_trace(
         "pairs",
@@ -5133,7 +5760,7 @@ fn fit_pairs(
         pre,
         dfbs,
         spaces,
-        eps,
+        cut: eps.into(),
         scale,
         dcfg,
         path,
@@ -5142,7 +5769,7 @@ fn fit_pairs(
     };
     let (slots, base_bytes) = fit_pair_slots(input, stats)?;
     let ctx = pre.stripe.as_ref().map(|s| s.ctx);
-    gather_ragged(slots, ctx, gate, base_bytes, t0, stats)
+    gather_ragged(slots, &spaces.f_vv, ctx, gate, base_bytes, t0, stats)
 }
 
 /// Set (non-empty) to print one `[lmp2-group]` line per fitted domain group
@@ -5208,7 +5835,7 @@ fn dump_group_domains(ctx: &PairFitCtx<'_>, dsh: &[usize], pxs: &[usize]) {
     if !std::env::var_os(DOMAIN_DUMP_ENV).is_some_and(|v| !v.is_empty()) {
         return;
     }
-    let want = group_cand_unions(pxs, ctx.unique, ctx.pair_cands);
+    let want = group_cand_unions(pxs, ctx.unique, ctx.pair_cands, None);
     let occ: Vec<String> = want
         .iter()
         .map(|(k, c)| format!("{k}:{}", c.len()))
@@ -5279,6 +5906,7 @@ fn slots_from_groups(
             stats.n_pair_groups -= 1;
             stats.n_pair_groups_skipped += 1;
         }
+        stats.n_groups_by_pair += usize::from(counts.by_pair);
         n_occ += counts.n_occ;
         stats.n_trsm += counts.n_trsm;
         stats.n_w_reused += counts.n_reused;
@@ -5307,6 +5935,7 @@ fn slots_from_groups(
 /// that rank's share.
 fn ragged_from_slots(
     slots: Vec<crate::ragged_transport::Slot>,
+    f_vv: &Arc<Array2<f64>>,
     share: Option<(ferric_core::parallel::ParallelContext, &[bool])>,
 ) -> Result<Ragged, FerricError> {
     let mut pairs: Vec<PairBlock> = Vec::new();
@@ -5321,7 +5950,7 @@ fn ragged_from_slots(
         owned.resize(owned.len() + blocks.len(), share.is_none_or(|(_, o)| o[px]));
         pairs.extend(blocks);
     }
-    let mut ragged = Ragged::from_pairs(pairs);
+    let mut ragged = Ragged::from_pairs(pairs, Arc::clone(f_vv));
     ragged.share = share.map(|(ctx, _)| crate::ragged::RaggedShare { ctx, owned });
     Ok(ragged)
 }
@@ -5438,11 +6067,8 @@ pub fn assemble_boo_direct(
             }
         }
     }
-    // occupied AO supports (ao_tail ≡ zeroing small coefficients, the same
-    // rule and trivial limit as the ov strips)
-    let occ_supp: Vec<Vec<usize>> = (0..no)
-        .map(|i| supp_shells(obs, spaces.c_locc.column(i), dcfg.ao_tail))
-        .collect();
+    // the occupieds without their tails, as in the ov strips
+    let (c_occ, occ_supp) = without_tails(obs, &spaces.c_locc, dcfg);
     let u_shells = sorted_union(occ_supp.iter().map(|s| s.iter().copied()));
     let u_funcs = shell_funcs(obs, &u_shells);
     let nuf = u_funcs.len();
@@ -5460,7 +6086,7 @@ pub fn assemble_boo_direct(
         for &sh in supp {
             for f in 0..dims_obs[sh] {
                 let g = offs_obs[sh] + f;
-                c_m[(u_pos[g], i)] = spaces.c_locc[(g, i)];
+                c_m[(u_pos[g], i)] = c_occ[(g, i)];
             }
         }
     }
@@ -5595,7 +6221,7 @@ fn avv_for_group(
     spaces: &LocalizedSpaces,
     dsh: &[usize],
     uvirt: &[usize],
-    ao_tail: f64,
+    dcfg: &DirectConfig,
     budget_bytes: usize,
 ) -> Result<Array3<f64>, FerricError> {
     let nao = obs.nbasis();
@@ -5605,11 +6231,9 @@ fn avv_for_group(
     let dims_df = dfbs.shell_dims();
     let offs_df = dfbs.shell_offsets();
     let nu = uvirt.len();
-    // AO supports of the union virtuals (same ao_tail rule as the strips)
-    let v_supp: Vec<Vec<usize>> = uvirt
-        .iter()
-        .map(|&a| supp_shells(obs, spaces.c_vloc.column(a), ao_tail))
-        .collect();
+    // the union virtuals without their tails, as in the strips
+    let c_union = spaces.c_vloc.select(Axis(1), uvirt);
+    let (c_union, v_supp) = without_tails(obs, &c_union, dcfg);
     let v_shells = sorted_union(v_supp.iter().map(|s| s.iter().copied()));
     let v_funcs = shell_funcs(obs, &v_shells);
     let nvf = v_funcs.len();
@@ -5618,11 +6242,11 @@ fn avv_for_group(
         v_pos[f] = k;
     }
     let mut c_v = Array2::<f64>::zeros((nvf, nu));
-    for (ux, (&a, supp)) in uvirt.iter().zip(&v_supp).enumerate() {
+    for (ux, supp) in v_supp.iter().enumerate() {
         for &sh in supp {
             for f in 0..dims_obs[sh] {
                 let g = offs_obs[sh] + f;
-                c_v[(v_pos[g], ux)] = spaces.c_vloc[(g, a)];
+                c_v[(v_pos[g], ux)] = c_union[(g, ux)];
             }
         }
     }
@@ -5744,16 +6368,7 @@ pub fn assemble_pp_fitted_direct(
             for (k, &a) in uvirt.iter().enumerate() {
                 u_pos[a] = k;
             }
-            let avv = avv_for_group(
-                obs,
-                dfbs,
-                op,
-                spaces,
-                dsh,
-                &uvirt,
-                dcfg.ao_tail,
-                budget_share,
-            )?;
+            let avv = avv_for_group(obs, dfbs, op, spaces, dsh, &uvirt, dcfg, budget_share)?;
             let mut out = Vec::with_capacity(pxs.len());
             for &px in pxs {
                 let pb = &rg.pairs[px];
@@ -5893,6 +6508,7 @@ pub fn amplitude_lmp2_direct(
 /// locality maps make in the integrals.
 fn check_direct_request(rhf: &ScfResult, cfg: &AmplitudeLmp2Config) -> Result<(), FerricError> {
     crate::lmp2_amplitude::require_hf_reference(rhf, "lmp2_direct")?;
+    cfg.cutoff().validate("amplitude LMP2")?;
     if cfg.mask_certificate {
         return Err(FerricError::General(
             "lmp2_direct: mask_certificate is available on the in-core local MP2 only: it \
@@ -5936,11 +6552,14 @@ pub fn amplitude_lmp2_direct_with_virtuals(
         dfbs,
         op,
         &spaces,
-        cfg.eps,
+        cfg.cutoff(),
         1.0,
         cfg.pair_gate_cal,
         dcfg,
-        Some(SolveGate { budget_bytes }),
+        AssemblyBudget {
+            bytes: budget_bytes,
+            gated: true,
+        },
         cfg.fock_screen,
     )?;
     // The exact solve footprint, now that the blocks exist (the charge gate
@@ -5955,6 +6574,7 @@ pub fn amplitude_lmp2_direct_with_virtuals(
             pair_block_bytes: rg.heap_bytes(),
             pcg_vector_bytes: crate::ragged::amplitude_vector_bytes(&rg),
             pcg_vectors: crate::ragged::pcg_least_vectors(rg.share.is_some()),
+            matvec_worker_bytes: crate::pair_product::worker_bytes(&rg),
             exact: true,
             ..dstats.memory
         };
@@ -6201,10 +6821,11 @@ mod stage_b_tests {
             &c.dfbs,
             op,
             &c.spaces,
-            1e-4,
+            Cutoff::from(1e-4),
             Some(cal),
             dcfg,
-            None,
+            ungated_budget(None),
+            false,
             &mut st,
         )
         .unwrap();
@@ -6219,6 +6840,7 @@ mod stage_b_tests {
             schwarz_skip: 1e-5,
             batch_merge,
             eri3_pass: pass,
+            smooth_maps: false,
             ..Default::default()
         }
     }
@@ -6532,10 +7154,11 @@ mod stage_b_tests {
             &c.dfbs,
             Operator::coulomb(),
             &c.spaces,
-            1e-4,
+            Cutoff::from(1e-4),
             Some(0.7),
             &production(Eri3Pass::AuxMajor, 2),
-            None,
+            ungated_budget(None),
+            false,
             &mut st,
         );
         assert!(r.is_err());
@@ -6581,13 +7204,14 @@ mod stage_b_tests {
                 ao_tail: 1e-3,
                 schwarz_skip: 1e-5,
                 batch_merge: 4,
+                smooth_maps: false,
                 ..Default::default()
             };
             for (name, op, cal) in [
                 ("coul", Operator::coulomb(), 0.7),
                 ("erfc1", Operator::erfc(1.0), 0.02),
             ] {
-                let qpair = schwarz_triple_factors(op, &obs, &dfbs, &spaces, dcfg.schwarz_skip)
+                let qpair = schwarz_triple_factors(op, &obs, &dfbs, &spaces, &dcfg)
                     .unwrap()
                     .unwrap();
                 for eps in [1e-3, 1e-4] {
@@ -6602,7 +7226,7 @@ mod stage_b_tests {
                         &spaces,
                         &maps,
                         &qpair,
-                        dcfg.schwarz_skip,
+                        dcfg.skip_floor(),
                     );
                 }
             }
@@ -6763,7 +7387,12 @@ mod stage_b_tests {
         // raw-value cut passes there; it broke at C10-C12, where the large
         // coefficients sit on distant diffuse shells).
         for skip in [DIRECT_DEFAULT_SCHWARZ_SKIP, 1e-3] {
-            let (q, qp) = schwarz_triple_factors(op, &obs, &dfbs, &spaces, skip)
+            let dcfg = DirectConfig {
+                schwarz_skip: skip,
+                smooth_maps: false,
+                ..Default::default()
+            };
+            let (q, qp) = schwarz_triple_factors(op, &obs, &dfbs, &spaces, &dcfg)
                 .unwrap()
                 .unwrap();
             let (n_dropped, n_looser, worst) = dropped_transformed_worst(
@@ -6866,6 +7495,50 @@ mod stage_b_tests {
     /// slabs per batch), the Q-sorted pair list with the binary-searched
     /// cut evaluates exactly the oracle's triples (same evaluated and
     /// skipped counts per batch) and builds bitwise-identical strips.
+    /// What the sharp `ao_tail` and `schwarz_skip` keep is whole in the smooth
+    /// maps of the same keys, and the smooth ones still drop something.
+    #[test]
+    fn the_smooth_maps_keep_what_the_sharp_ones_keep() {
+        let c = aux_case(4);
+        let smooth = DirectConfig {
+            ao_tail: 3e-4,
+            schwarz_skip: 1e-4,
+            ..Default::default()
+        };
+        let sharp = DirectConfig {
+            smooth_maps: false,
+            ..smooth.clone()
+        };
+        let (dims, offs) = (c.obs.shell_dims(), c.obs.shell_offsets());
+        let mut gone = 0;
+        for orbitals in [&c.spaces.c_locc, &c.spaces.c_vloc] {
+            let (kept, read) = without_tails(&c.obs, orbitals, &smooth);
+            let (_, sharp) = without_tails(&c.obs, orbitals, &sharp);
+            for (k, shells) in sharp.iter().enumerate() {
+                for f in shells.iter().flat_map(|&sh| offs[sh]..offs[sh] + dims[sh]) {
+                    assert_eq!(kept[(f, k)], orbitals[(f, k)], "function {f} of {k}");
+                }
+                gone += dims.len() - read[k].len();
+            }
+        }
+        assert!(gone > 0, "no tail is dropped");
+        let op = Operator::coulomb();
+        let of = |dcfg| schwarz_triple_factors(op, &c.obs, &c.dfbs, &c.spaces, dcfg).unwrap();
+        let ((q, p), (q_sharp, p_sharp)) = (of(&smooth).unwrap(), of(&sharp).unwrap());
+        let cut = smooth.skip_window().unwrap();
+        let (mut whole, mut skipped) = (0, 0);
+        for (p, p_sharp) in p.iter().zip(&p_sharp) {
+            for (q, q_sharp) in q.iter().zip(&q_sharp) {
+                if q_sharp * p_sharp >= sharp.schwarz_skip {
+                    assert_eq!(cut.weight(q * p), 1.0);
+                    whole += 1;
+                }
+                skipped += usize::from(q * p < smooth.skip_floor());
+            }
+        }
+        assert!(whole > 0 && skipped > 0, "{whole} whole, {skipped} skipped");
+    }
+
     /// Butane's (6-31G, cc-pVDZ-RI, Coulomb) stage-3 batch inputs: the
     /// locality maps (merge 2) and the Schwarz factors of the triple cut.
     struct BatchFixture {
@@ -6884,13 +7557,13 @@ mod stage_b_tests {
                 ao_tail: 1e-3,
                 schwarz_skip: 1e-5,
                 batch_merge: 2,
+                smooth_maps: false,
                 ..Default::default()
             };
             let maps =
                 build_locality_maps(&c.mol, &c.obs, &c.dfbs, &c.spaces, 1e-4, Some(0.7), &dcfg);
             let op = Operator::coulomb();
-            let qpair =
-                schwarz_triple_factors(op, &c.obs, &c.dfbs, &c.spaces, dcfg.schwarz_skip).unwrap();
+            let qpair = schwarz_triple_factors(op, &c.obs, &c.dfbs, &c.spaces, &dcfg).unwrap();
             Self {
                 c,
                 maps,
@@ -6905,12 +7578,15 @@ mod stage_b_tests {
                 obs: &self.c.obs,
                 dfbs: &self.c.dfbs,
                 spaces: &self.c.spaces,
+                c_occ: &self.c.spaces.c_locc,
+                c_virt: &self.c.spaces.c_vloc,
                 aux_ext: &self.maps.aux_ext,
                 virt_ext: &self.maps.virt_ext,
                 occ_supp: &self.maps.occ_supp,
                 virt_supp: &self.maps.virt_supp,
                 qpair: self.qpair.as_ref(),
                 schwarz_skip: self.schwarz_skip,
+                skip_window: None,
                 worker_budget,
                 split_timers: false,
             }
@@ -7151,21 +7827,8 @@ mod inverse_oracle {
             if ctx.scale != 1.0 {
                 g.mapv_inplace(|x| ctx.scale * x);
             }
-            let mut out = Vec::with_capacity(2);
-            if let Some(pb) =
-                pair_block_from_g_cand(i, j, &g, cij, ctx.nv, ctx.f_vv, ctx.fo, ctx.fv, ctx.eps)
-            {
-                out.push(pb);
-            }
-            if i != j {
-                let gt = g.t().to_owned();
-                if let Some(pb) = pair_block_from_g_cand(
-                    j, i, &gt, cij, ctx.nv, ctx.f_vv, ctx.fo, ctx.fv, ctx.eps,
-                ) {
-                    out.push(pb);
-                }
-            }
-            out_group.push((px, out));
+            let pb = pair_block_from_g_cand(i, j, &g, cij, ctx.nv, ctx.fo, ctx.fv, ctx.eps);
+            out_group.push((px, Vec::from_iter(pb)));
         }
         Ok(out_group)
     }
@@ -7174,6 +7837,36 @@ mod inverse_oracle {
 #[cfg(test)]
 mod stage_c_tests {
     use super::*;
+
+    /// The products over panels of fit functions add up to `W_iᵀ W_j`, for
+    /// runs of columns, scattered ones, and more functions than one panel.
+    #[test]
+    fn gram_is_the_product_of_the_selected_columns() {
+        for d in [7, SELECT_ROWS, 2 * SELECT_ROWS + 5] {
+            let of =
+                |s: f64| Array2::from_shape_fn((d, 9).f(), |(r, c)| ((r * 9 + c) as f64 * s).sin());
+            let (solved, reused) = (of(0.37), of(0.61));
+            let cols: Vec<usize> = (0..9).map(|c| 2 * c).collect();
+            let ws = GroupWs {
+                solved: solved.clone(),
+                at: HashMap::from([
+                    (0, (cols.clone(), WSrc::Solved(0))),
+                    (1, (cols.clone(), WSrc::Reused(reused.clone()))),
+                ]),
+            };
+            for pos in [vec![2, 3, 4], vec![0, 3, 4, 8]] {
+                let cij: Vec<usize> = pos.iter().map(|&p| cols[p]).collect();
+                for (j, wj) in [(0, &solved), (1, &reused)] {
+                    let g = ws.gram(0, (&ws, j), &cij, &mut [0.0; 2]);
+                    for ((a, b), g) in g.indexed_iter() {
+                        let want = solved.column(pos[a]).dot(&wj.column(pos[b]));
+                        assert!((g - want).abs() < 1e-11, "d {d}, j {j}: {g} vs {want}");
+                    }
+                }
+            }
+        }
+    }
+
     use crate::lmp2_amplitude::localized_spaces;
     use crate::lmp2_amplitude::{checked_vvhv, solve_and_count};
     use ferric_core::parallel::ParallelContext;
@@ -7233,6 +7926,7 @@ mod stage_c_tests {
             schwarz_skip: 1e-5,
             batch_merge: 4,
             virt_schwarz_kappa: kappa,
+            smooth_maps: false,
             ..Default::default()
         }
     }
@@ -7241,6 +7935,11 @@ mod stage_c_tests {
     fn pre_of(su: &Setup, op: Operator, eps: f64, cal: f64) -> StripsAndMetric {
         pre_with(su, op, eps, Some(cal), &production_maps(None)).0
     }
+
+    const OPEN: AssemblyBudget = AssemblyBudget {
+        bytes: usize::MAX,
+        gated: false,
+    };
 
     /// Stages 1–4 at ε under `dcfg` (gate `cal`, `None` = every pair), with
     /// their counters.
@@ -7251,9 +7950,9 @@ mod stage_c_tests {
         cal: Option<f64>,
         dcfg: &DirectConfig,
     ) -> (StripsAndMetric, DirectStats) {
-        let mut st = DirectStats::default();
+        let (mut st, cut) = (DirectStats::default(), eps.into());
         let pre = strips_and_metric(
-            &su.mol, &su.obs, &su.dfbs, op, &su.spaces, eps, cal, dcfg, None, &mut st,
+            &su.mol, &su.obs, &su.dfbs, op, &su.spaces, cut, cal, dcfg, OPEN, false, &mut st,
         )
         .unwrap();
         (pre, st)
@@ -7328,7 +8027,7 @@ mod stage_c_tests {
             pre,
             dfbs: &su.dfbs,
             spaces: &su.spaces,
-            eps,
+            cut: eps.into(),
             scale: 1.0,
             dcfg,
             path: FitPath::Cholesky,
@@ -7351,15 +8050,10 @@ mod stage_c_tests {
             Array2::from_shape_vec((1, d.row.len() + d.col.len() + 2), all.copied().collect())
                 .unwrap()
         };
-        [
-            (&*a.fvv_aa, &*b.fvv_aa),
-            (&*a.fvv_bb, &*b.fvv_bb),
-            (&a.j_blk, &b.j_blk),
-            (&energies(a), &energies(b)),
-        ]
-        .iter()
-        .flat_map(|(x, y)| x.iter().zip(y.iter()).map(|(p, q)| (p - q).abs()))
-        .fold(0.0, f64::max)
+        [(&a.j_blk, &b.j_blk), (&energies(a), &energies(b))]
+            .iter()
+            .flat_map(|(x, y)| x.iter().zip(y.iter()).map(|(p, q)| (p - q).abs()))
+            .fold(0.0, f64::max)
     }
 
     /// The rank stripe partitions the assembly. For 2, 3 and 5 simulated
@@ -7490,74 +8184,38 @@ mod stage_c_tests {
         assert!(format!("{err}").contains("never filled"), "{err}");
     }
 
-    /// The trivial limit of the split solve: a share that owns every block
-    /// (one rank, no MPI world) runs the same PCG as no share at all, so the
-    /// amplitudes, the energy and the true residual are bit for bit the
-    /// plain indexed solve's.
+    /// The trivial limit of the split solve: a share that owns every block (one
+    /// rank, no MPI world) runs the same PCG as no share at all, so the
+    /// amplitudes, the energy and the true residual are bit for bit the plain
+    /// solve's.
     #[test]
     fn a_share_owning_every_block_is_the_plain_solve() {
-        use crate::lmp2_amplitude::hylleraas_energy_and_residual;
-        use crate::ragged::{solve_ragged_budgeted_with, MatvecPath, RaggedShare};
-        use ferric_core::parallel::ParallelContext;
         let su = setup("alkane_4.xyz", 4);
-        let eps = 1e-4;
-        let pre = pre_of(&su, Operator::coulomb(), eps, 0.7);
-        let dcfg = production_maps(None);
-        let (plain, _) = fit(&su, &pre, eps, &dcfg, FitPath::Cholesky);
-        let mut shared = plain.clone();
-        shared.share = Some(RaggedShare {
-            ctx: ParallelContext::for_rank(0, 1),
-            owned: vec![true; shared.pairs.len()],
-        });
-        let f_oo = &su.spaces.f_oo;
-        // budget 0: no gather plan, so both run the indexed matvec
-        let a = solve_ragged_budgeted_with(&plain, f_oo, 1e-9, 200, 0, 0.0);
-        let b = solve_ragged_budgeted_with(&shared, f_oo, 1e-9, 200, 0, 0.0);
-        assert_eq!(a.decision.path, MatvecPath::Indexed);
-        assert_eq!(b.decision.path, MatvecPath::Indexed);
-        assert!(a.solve.converged && a.solve.iterations > 3);
-        assert_eq!(a.solve.iterations, b.solve.iterations);
-        for (x, y) in a.solve.t.iter().zip(&b.solve.t) {
-            assert_eq!(x, y);
-        }
-        let ea = hylleraas_energy_and_residual(&plain, f_oo, None, &a.solve.t).unwrap();
-        let eb = hylleraas_energy_and_residual(&shared, f_oo, None, &b.solve.t).unwrap();
-        assert_eq!(ea.0.to_bits(), eb.0.to_bits());
-        assert_eq!(ea.1.to_bits(), eb.1.to_bits());
-        assert!(ea.0 < -0.1, "a real correlation energy, got {}", ea.0);
+        let pre = pre_of(&su, Operator::coulomb(), 1e-4, 0.7);
+        let (plain, _) = fit(&su, &pre, 1e-4, &production_maps(None), FitPath::Cholesky);
+        solves_as_a_share(&plain, &su.spaces.f_oo);
     }
 
-    /// The planned counterpart: with an ample budget a share owning every
-    /// block builds the plan (of the same size) and solves bit for bit as
-    /// the plain system, Hylleraas energy and true residual included.
-    #[test]
-    fn a_share_owning_every_block_is_the_plain_planned_solve() {
+    /// `plain` and a share of it that owns every block solve bit for bit alike.
+    fn solves_as_a_share(plain: &Ragged, f_oo: &Array2<f64>) {
         use crate::lmp2_amplitude::hylleraas_energy_and_residual;
-        use crate::ragged::{solve_ragged_budgeted_with, MatvecPath, RaggedShare};
+        use crate::ragged::{solve_ragged_with, RaggedShare};
         use ferric_core::parallel::ParallelContext;
-        let su = setup("alkane_4.xyz", 4);
-        let eps = 1e-4;
-        let pre = pre_of(&su, Operator::coulomb(), eps, 0.7);
-        let dcfg = production_maps(None);
-        let (plain, _) = fit(&su, &pre, eps, &dcfg, FitPath::Cholesky);
         let mut shared = plain.clone();
         shared.share = Some(RaggedShare {
             ctx: ParallelContext::for_rank(0, 1),
             owned: vec![true; shared.pairs.len()],
         });
-        let f_oo = &su.spaces.f_oo;
-        let a = solve_ragged_budgeted_with(&plain, f_oo, 1e-9, 200, usize::MAX, 0.0);
-        let b = solve_ragged_budgeted_with(&shared, f_oo, 1e-9, 200, usize::MAX, 0.0);
-        assert_eq!(a.decision.path, MatvecPath::Planned);
-        assert_eq!(b.decision.path, MatvecPath::Planned);
-        assert_eq!(a.decision.plan_bytes, b.decision.plan_bytes);
+        let a = solve_ragged_with(plain, f_oo, 1e-9, 200, 0.0).unwrap();
+        let b = solve_ragged_with(&shared, f_oo, 1e-9, 200, 0.0).unwrap();
+        assert_eq!(a.decision, b.decision);
         assert!(a.solve.converged && a.solve.iterations > 3);
         assert_eq!(a.solve.iterations, b.solve.iterations);
         assert_eq!(a.solve.relres.to_bits(), b.solve.relres.to_bits());
         for (x, y) in a.solve.t.iter().zip(&b.solve.t) {
             assert!(x.iter().zip(y).all(|(u, v)| u.to_bits() == v.to_bits()));
         }
-        let ea = hylleraas_energy_and_residual(&plain, f_oo, a.plan(), &a.solve.t).unwrap();
+        let ea = hylleraas_energy_and_residual(plain, f_oo, a.plan(), &a.solve.t).unwrap();
         let eb = hylleraas_energy_and_residual(&shared, f_oo, b.plan(), &b.solve.t).unwrap();
         assert_eq!(ea.0.to_bits(), eb.0.to_bits());
         assert_eq!(ea.1.to_bits(), eb.1.to_bits());
@@ -8140,8 +8798,6 @@ mod stage_c_tests {
             && a.pairs.iter().zip(&b.pairs).all(|(x, y)| {
                 (x.i, x.j, &x.da, &x.db, &x.pos_da, &x.pos_db, &x.pat)
                     == (y.i, y.j, &y.da, &y.db, &y.pos_da, &y.pos_db, &y.pat)
-                    && same_bits(&x.fvv_aa, &y.fvv_aa)
-                    && same_bits(&x.fvv_bb, &y.fvv_bb)
                     && same_bits(&x.j_blk, &y.j_blk)
                     && x.denom == y.denom
             })
@@ -8427,7 +9083,7 @@ mod stage_c_tests {
 #[cfg(test)]
 mod memory_gate_tests {
     use super::*;
-    use crate::lmp2_amplitude::{checked_vvhv, solve_and_count};
+    use crate::lmp2_amplitude::{checked_vvhv, solve_and_count, CgEnergyTarget};
     use crate::local_memory::with_storage_policy;
     use crate::ragged::amplitude_vector_bytes;
     use ferric_core::parallel::ParallelContext;
@@ -8520,8 +9176,12 @@ mod memory_gate_tests {
     }
 
     fn pinned<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+        on_threads(2, f)
+    }
+
+    fn on_threads<T: Send>(n: usize, f: impl FnOnce() -> T + Send) -> T {
         rayon::ThreadPoolBuilder::new()
-            .num_threads(2)
+            .num_threads(n)
             .build()
             .unwrap()
             .install(f)
@@ -8597,6 +9257,226 @@ mod memory_gate_tests {
         exhausted(run_under(StoragePolicy::Memory, &c, 0.0, between, &d));
     }
 
+    /// The strips of the dressed occupieds are built with the plain ones, after
+    /// them, or stay on disk, and a group too large for the budget whitens them
+    /// pair by pair: the energy of the smooth cutoff is the same, in the in-core
+    /// path too when the maps drop nothing. Pairs the skip proves empty are empty.
+    #[test]
+    fn the_occupied_gate_does_not_depend_on_where_its_strips_are() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::choices::{snapshot, Choice, OVER_BUDGET_SITE};
+        use ferric_core::memory::pool;
+        use ferric_tensors::store::scratch::with_free_bytes;
+        let c = case(4);
+        let smooth = |budget: usize| AmplitudeLmp2Config {
+            switch_ratio: 2.0,
+            fock_screen: Some(1.0),
+            cg_energy_target: CgEnergyTarget::Ha(1e-12),
+            ..lcfg(&c, 1e-3, budget)
+        };
+        let go_with = |free: u64, policy: StoragePolicy, budget: usize, dcfg: &DirectConfig| {
+            let cfg = smooth(budget);
+            let run = || {
+                amplitude_lmp2_direct_with_virtuals(
+                    &c.mol,
+                    &c.obs,
+                    &c.dfbs,
+                    Operator::coulomb(),
+                    &c.rhf,
+                    &cfg,
+                    dcfg,
+                    &c.vvhv,
+                )
+            };
+            pinned(|| with_free_bytes(free, || with_storage_policy(policy, run)))
+        };
+        let go = |policy, budget, dcfg: &DirectConfig| go_with(1 << 40, policy, budget, dcfg);
+        let close = |x: f64, y: f64, what: &str| assert!((x - y).abs() < 1e-10, "{what}: {x} {y}");
+        for pass in [Eri3Pass::AuxMajor, Eri3Pass::Batches] {
+            let d = DirectConfig {
+                eri3_pass: pass,
+                ..maps()
+            };
+            let (r0, st) = go(StoragePolicy::Auto, AMPLE, &d).unwrap();
+            let (e0, m) = (r0.e_corr, st.memory);
+            assert_eq!((st.n_strip_passes, st.strips_on_disk), (1, false));
+            let (disk, on_disk) = go(StoragePolicy::Disk, AMPLE, &d).unwrap();
+            assert_eq!((on_disk.n_strip_passes, on_disk.strips_on_disk), (1, true));
+            assert_eq!(
+                disk.e_corr.to_bits(),
+                e0.to_bits(),
+                "the same pass, on disk"
+            );
+            // too small for both kinds and the slabs of one pass
+            let small = 2 * m.strips_bytes + 2 * m.metric_bytes + m.strips_bytes / 4 * 3;
+            let (tight, two) = go(StoragePolicy::Auto, small, &d).unwrap();
+            close(tight.e_corr, e0, "under a small budget");
+            assert_eq!((two.n_strip_passes, two.strips_on_disk), (2, true));
+            // each pass evaluates only what its own strips need
+            let (one, both) = (st.n_eri3_shell_triples, two.n_eri3_shell_triples);
+            assert!(both > one + one / 2 && both <= 2 * one, "{one} {both}");
+            // `memory` uses no disk, and a full disk stops no run under `auto`
+            // (a named `disk` needs room for the PCG vectors): the strips
+            // of the gate are allowed above the budget, and the record says so.
+            for (policy, free, why) in [
+                (StoragePolicy::Memory, 1 << 40, "storage = \"memory\""),
+                (StoragePolicy::Auto, 0, "has no room"),
+            ] {
+                let pool = pool::MemoryPool::with_capacity_bytes(AMPLE);
+                pool::install_global(pool);
+                let run = go_with(free, policy, small, &d);
+                let record = snapshot();
+                pool::clear_global();
+                let (over, st) = run.unwrap();
+                assert_eq!((st.n_strip_passes, st.strips_on_disk), (2, false));
+                close(over.e_corr, e0, why);
+                let said =
+                    |c: Choice| c.site == OVER_BUDGET_SITE && c.fitted.unwrap().contains(why);
+                assert!(record.into_iter().any(said), "not recorded: {why}");
+            }
+            let skipping = DirectConfig {
+                pair_skip: PairSkip::On,
+                ..d.clone()
+            };
+            let (skip, _) = go(StoragePolicy::Auto, AMPLE, &skipping).unwrap();
+            close(skip.e_corr, e0, "with proved pairs skipped");
+        }
+        let open = DirectConfig {
+            aux_radius_bohr: 1e6,
+            ..Default::default()
+        };
+        let (direct, _) = go(StoragePolicy::Auto, AMPLE, &open).unwrap();
+        let in_core = pinned(|| {
+            crate::lmp2_amplitude::amplitude_lmp2_with_virtuals(
+                &c.mol,
+                &c.obs,
+                &c.dfbs,
+                Operator::coulomb(),
+                &c.rhf,
+                &smooth(AMPLE),
+                &c.vvhv,
+            )
+        })
+        .unwrap();
+        close(direct.e_corr, in_core.e_corr, "in core");
+    }
+
+    /// One run of the smooth cutoff on butane under `policy` and `budget`.
+    fn smooth_run(
+        c: &Case,
+        policy: StoragePolicy,
+        budget: usize,
+        eri3_pass: Eri3Pass,
+    ) -> Result<(AmplitudeLmp2Result, DirectStats), FerricError> {
+        let cfg = AmplitudeLmp2Config {
+            switch_ratio: 2.0,
+            fock_screen: Some(1.0),
+            ..lcfg(c, 1e-3, budget)
+        };
+        let dcfg = DirectConfig {
+            eri3_pass,
+            ..maps()
+        };
+        let op = Operator::coulomb();
+        with_storage_policy(policy, || {
+            amplitude_lmp2_direct_with_virtuals(
+                &c.mol, &c.obs, &c.dfbs, op, &c.rhf, &cfg, &dcfg, &c.vvhv,
+            )
+        })
+    }
+
+    /// Where the strips are changes no bit at budgets that hold neither all strips
+    /// nor the scratch the stages ask for: the slabs of the second pass, the reused
+    /// factors and the groups of the pair fits follow from the shapes and the budget.
+    #[test]
+    fn the_place_of_the_strips_moves_no_bit_at_a_tight_budget() {
+        let c = case(4);
+        let mut compared = 0;
+        for pass in [Eri3Pass::AuxMajor, Eri3Pass::Batches] {
+            let (_, st) = pinned(|| smooth_run(&c, StoragePolicy::Auto, AMPLE, pass)).unwrap();
+            let m = st.memory;
+            for quarters in [9, 11, 13, 16, 20, 26, 34, 50] {
+                let budget = 2 * m.metric_bytes + m.strips_bytes / 4 * quarters;
+                let run = |policy| pinned(|| smooth_run(&c, policy, budget, pass));
+                let (disk, on) = run(StoragePolicy::Disk).unwrap();
+                assert!(on.strips_on_disk);
+                let (mem, off) = match run(StoragePolicy::Memory) {
+                    // the vectors of the solve do not fit in memory there
+                    Err(FerricError::MemoryExhausted(_)) => continue,
+                    r => r.unwrap(),
+                };
+                assert!(!off.strips_on_disk);
+                let what = format!("{pass:?}, {quarters}/4 of the strips");
+                assert_eq!(on.n_strip_passes, off.n_strip_passes, "{what}");
+                assert_eq!(on.n_groups_by_pair, off.n_groups_by_pair, "{what}");
+                assert_eq!(on.n_eri3_slabs, off.n_eri3_slabs, "{what}");
+                assert_eq!(disk.e_corr.to_bits(), mem.e_corr.to_bits(), "{what}");
+                compared += 1;
+            }
+        }
+        assert!(compared >= 12, "{compared} budgets compared");
+    }
+
+    /// A scratch disk that has room when it is asked and fails when the plain or the
+    /// dressed strips are written, or whose folder cannot be written to, ends no run:
+    /// the strips stay in memory with the same bits, and the record has it where the
+    /// budget does not hold them.
+    #[test]
+    fn a_scratch_disk_that_fails_leaves_the_strips_in_memory() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
+        use ferric_core::memory::pool;
+        use ferric_tensors::store::scratch::{set_scratch_dir, with_room_for_writes};
+        let c = case(4);
+        let pass = Eri3Pass::AuxMajor;
+        let (_, st) = pinned(|| smooth_run(&c, StoragePolicy::Auto, AMPLE, pass)).unwrap();
+        let (m, plain) = (st.memory, st.strip_bytes_total as u64);
+        let small = 2 * m.strips_bytes + 2 * m.metric_bytes + m.strips_bytes / 4 * 3;
+        // Both budgets hold the vectors of the solve in memory but not all strips.
+        for (budget, passes) in [(small + m.strips_bytes / 2, 1), (small, 2)] {
+            let policy = StoragePolicy::Auto;
+            let go = |room: u64| {
+                pool::install_global(pool::MemoryPool::with_capacity_bytes(AMPLE));
+                let r =
+                    pinned(|| with_room_for_writes(room, || smooth_run(&c, policy, budget, pass)));
+                let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
+                pool::clear_global();
+                let (r, st) = r.unwrap();
+                assert_eq!(st.n_strip_passes, passes);
+                let why = said.and_then(|c| c.fitted);
+                (r.e_corr.to_bits(), st.strips_on_disk, why)
+            };
+            let (want, on_disk, why) = go(u64::MAX);
+            assert!(on_disk && why.is_none());
+            // Nothing can be written, or the plain strips but not the dressed ones.
+            // The blocks take less than their bound, so only the two kinds of strips
+            // together are over the smaller budget.
+            for (room, some_on_disk) in [(0, false), (plain, passes == 2)] {
+                let (bits, on_disk, why) = go(room);
+                assert_eq!(bits, want, "{passes} passes, room for {room} bytes");
+                assert_eq!(
+                    on_disk, some_on_disk,
+                    "{passes} passes, room for {room} bytes"
+                );
+                assert_eq!(why.is_some(), passes == 2 && !on_disk, "{why:?}");
+                if let Some(why) = why {
+                    assert!(why.contains("the scratch disk failed"), "{why}");
+                }
+            }
+            set_scratch_dir(Some("/nonexistent-scratch".into()));
+            let (bits, on_disk, why) = go(u64::MAX);
+            set_scratch_dir(None);
+            assert_eq!(
+                (bits, on_disk, why.is_some()),
+                (want, false, budget == small)
+            );
+        }
+    }
+
     /// The ungated assembly (the historical code path) and its ragged system.
     fn ungated(c: &Case, eps: f64) -> (Ragged, f64) {
         pinned(|| {
@@ -8610,7 +9490,7 @@ mod memory_gate_tests {
                 &c.dfbs,
                 Operator::coulomb(),
                 &spaces,
-                eps,
+                lcfg(c, eps, AMPLE).cutoff(),
                 1.0,
                 None,
                 &maps(),
@@ -8654,6 +9534,8 @@ mod memory_gate_tests {
         let est = st.memory;
         assert!(est.exact);
         assert_eq!(est.pcg_vector_bytes, amplitude_vector_bytes(&rg));
+        let worker = crate::pair_product::worker_bytes(&rg);
+        assert_eq!(est.matvec_worker_bytes, worker);
         let heap = rg.heap_bytes();
         let rel = (heap as f64 - est.pair_block_bytes as f64).abs() / heap as f64;
         eprintln!(
@@ -8664,6 +9546,19 @@ mod memory_gate_tests {
         );
         assert!(rel < 0.02, "pair-block estimate off by {rel:.3e}");
         assert_eq!(r.e_corr.to_bits(), e_ungated.to_bits());
+    }
+
+    /// The level shift of a smooth cutoff is part of the blocks and of their bound.
+    #[test]
+    fn a_level_shift_is_part_of_the_pair_block_bound() {
+        let (smooth, _) = ungated(&case(6), 1e-4);
+        assert!(smooth.shift_bytes() > 0);
+        for pb in &smooth.pairs {
+            let held = std::mem::size_of::<PairBlock>() + pb.heap_bytes();
+            let n = pb.da.len();
+            assert!(held <= pair_bytes(n, smooth.f_vv.nrows(), n * (n + 1) / 2));
+            assert!(pb.denom.shift.len() <= n * (n + 1) / 2);
+        }
     }
 
     /// The stage-5 strips on scratch disk (storage policy `disk`, and
@@ -8717,15 +9612,89 @@ mod memory_gate_tests {
         assert_eq!(r.e_corr.to_bits(), e_ungated.to_bits());
     }
 
-    /// ε = 0 one byte under the exact estimate refuses before any integral;
-    /// 2% over it (the estimate's slack against the heap count) still runs, to
+    /// The peak with the groups whitened one pair at a time.
+    fn least_peak(est: &DirectMemoryEstimate) -> usize {
+        let fits = est.fits_peak() - est.group_scratch_bytes + est.least_scratch_bytes;
+        fits.max(est.solve_peak())
+    }
+
+    /// Where the budget does not hold the whitened strips of a whole group, the
+    /// groups are whitened one pair at a time: a run that was refused before, with
+    /// the energy of the ample one to rounding and the same bits on any number of
+    /// threads. At ε = 0 the pre-flight chooses, at ε > 0 the charge of the built
+    /// blocks, and with the occupied gate the bounds of each tree.
+    #[test]
+    fn groups_whitened_by_pair_give_the_same_energy_in_less_memory() {
+        let c = case(6);
+        for (eps, fock_screen) in [(0.0, None), (1e-3, None), (1e-3, Some(1.0))] {
+            let go = |budget: usize| {
+                let cfg = AmplitudeLmp2Config {
+                    fock_screen,
+                    ..lcfg(&c, eps, budget)
+                };
+                let run = || {
+                    amplitude_lmp2_direct_with_virtuals(
+                        &c.mol,
+                        &c.obs,
+                        &c.dfbs,
+                        Operator::coulomb(),
+                        &c.rhf,
+                        &cfg,
+                        &maps(),
+                        &c.vvhv,
+                    )
+                };
+                with_storage_policy(StoragePolicy::Auto, run)
+            };
+            let (r0, s0) = pinned(|| go(AMPLE)).unwrap();
+            assert_eq!(s0.n_groups_by_pair, 0, "eps {eps}");
+            let (est, blocks) = (s0.memory, ungated(&c, eps).0.heap_bytes());
+            assert!(est.least_scratch_bytes < est.group_scratch_bytes);
+            let base = est.strips_bytes + est.metric_bytes;
+            // `whole`: what one whole group needs beside what is always held
+            let (budget, whole) = match (eps > 0.0, fock_screen) {
+                (false, _) => (
+                    least_peak(&est) / 50 * 51,
+                    base + est.group_scratch_bytes + blocks,
+                ),
+                (true, None) => (
+                    base + (est.least_scratch_bytes + blocks) / 20 * 22,
+                    base + est.group_scratch_bytes,
+                ),
+                (true, Some(_)) => {
+                    let with_dressed = s0.group_scratch_bound_bytes;
+                    (base + with_dressed / 10 * 9, base + with_dressed)
+                }
+            };
+            assert!(budget < whole, "vacuous: {budget} holds {whole}");
+            let energies = [1, 2, 3].map(|threads| {
+                let (r, s) = on_threads(threads, || go(budget)).unwrap();
+                match fock_screen {
+                    None => assert_eq!(s.n_groups_by_pair, s.n_pair_groups, "eps {eps}"),
+                    Some(_) => assert!(s.n_groups_by_pair > 0, "eps {eps}"),
+                }
+                assert!(s.n_trsm > s0.n_trsm, "eps {eps}: {} solves", s.n_trsm);
+                assert!(s.group_scratch_bytes_max <= s.group_scratch_bound_bytes);
+                assert!(s.group_scratch_bound_bytes < s0.group_scratch_bound_bytes);
+                r.e_corr
+            });
+            let dev = (energies[0] - r0.e_corr).abs();
+            eprintln!("eps {eps}: by pair in {budget} B, {dev:.1e} Ha off");
+            assert!(dev < 1e-11, "eps {eps}: {dev:.1e} Ha off");
+            let bits = energies.map(f64::to_bits);
+            assert_eq!(bits, [bits[0]; 3], "eps {eps}: the thread count");
+        }
+    }
+
+    /// ε = 0 one byte under the least of the exact estimate refuses before any
+    /// integral; 2% over the whole groups' (the estimate's slack against the heap count) still runs, to
     /// the same bits, or to round-off where the ample run reused factors.
     #[test]
     fn eps_zero_over_budget_refuses_up_front() {
         let c = case(6);
         let (r0, st) = run(&c, 0.0, AMPLE, &maps()).unwrap();
         let peak = st.memory.resident_peak();
-        let msg = exhausted(run(&c, 0.0, peak - 1, &maps()));
+        let msg = exhausted(run(&c, 0.0, least_peak(&st.memory) - 1, &maps()));
         assert!(msg.contains("before any integral"), "{msg}");
         assert!(msg.contains("budget_gb") && msg.contains("eps"), "{msg}");
         let tight = |d: &DirectConfig| run(&c, 0.0, peak + peak / 50, d).unwrap().0.e_corr;
@@ -8746,7 +9715,11 @@ mod memory_gate_tests {
             run_under(StoragePolicy::Memory, c, eps, budget, d)
         };
         let c = case(6);
-        let (r0, st) = run(&c, 1e-3, AMPLE, &fixed_slab_maps()).unwrap();
+        // Without the factors a group keeps for others: an ample budget holds
+        // more of them than the candidate bound of the pair blocks, and a tight
+        // one drops them, so they are not part of the true footprint.
+        let maps = no_reuse_maps();
+        let (r0, st) = run(&c, 1e-3, AMPLE, &maps).unwrap();
         let est = st.memory;
         assert!(!est.exact);
         let base = est.strips_bytes + est.metric_bytes + st.own_w_bytes_held;
@@ -8759,7 +9732,7 @@ mod memory_gate_tests {
              to reach the charge gate",
             est.resident_peak()
         );
-        let (r1, s1) = run(&c, 1e-3, truth, &fixed_slab_maps()).unwrap();
+        let (r1, s1) = run(&c, 1e-3, truth, &maps).unwrap();
         assert_eq!(r1.e_corr.to_bits(), r0.e_corr.to_bits());
         // The candidate bound does not fit beside two groups' scratch: stage
         // 5 ran in budget-sized waves, with the same blocks.
@@ -8771,7 +9744,7 @@ mod memory_gate_tests {
         );
         let solve_only = r0.solve_resident_bytes;
         let tight = base.max(solve_only / 2);
-        let msg = exhausted(run(&c, 1e-3, tight, &fixed_slab_maps()));
+        let msg = exhausted(run(&c, 1e-3, tight, &maps));
         assert!(msg.contains("during the pair fits"), "{msg}");
     }
 
