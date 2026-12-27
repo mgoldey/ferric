@@ -2035,7 +2035,7 @@ pub fn solve_ragged_rhs(
 ///
 /// The solve needs a symmetric positive definite Fock operator (symmetric
 /// `f_oo` and Fvv, a gap between them). Elements of `rhs` off the pattern are
-/// projected out. `parity` says what the blocks of `rhs` are in the other order
+/// projected out. Its parity says what the blocks are in the other order
 /// of a pair; a right-hand side without a parity is two solves
 /// ([`crate::pair_product::split`]).
 ///
@@ -2045,18 +2045,17 @@ pub fn solve_ragged_rhs(
 pub fn solve_ragged_rhs_stored(
     rg: &Ragged,
     f_oo: &Array2<f64>,
-    rhs: Vec<Array2<f64>>,
+    rhs: (Vec<Array2<f64>>, Parity),
     rtol: f64,
     max_iter: usize,
     budget_bytes: usize,
     tier: Option<Tier>,
-    parity: Parity,
 ) -> Result<BudgetedSolve, FerricError> {
     let at = PcgPlace {
         tier: tier.unwrap_or_else(|| pcg_tier(rg, budget_bytes)),
         panel_elems: pcg_panel_elems(rg, budget_bytes),
     };
-    steered_rhs(rg, f_oo, (rhs, parity), rtol, max_iter, at, 0.0, |_| None)
+    steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, 0.0, |_| None)
 }
 
 /// [`solve_ragged_steered`] with an explicit right-hand side,

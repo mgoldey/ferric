@@ -721,7 +721,7 @@ impl PairSystem {
             return Ok(left_at_zero(&self.rg));
         };
         let (rg, f_oo) = (&self.rg, &self.f_oo);
-        solve_ragged_rhs_stored(rg, f_oo, rhs, target, max_iter, budget, tier, parity)
+        solve_ragged_rhs_stored(rg, f_oo, (rhs, parity), target, max_iter, budget, tier)
             .map(|b| b.solve)
     }
 }
