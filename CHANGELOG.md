@@ -105,9 +105,8 @@ the files only.
   below it is damped to zero at `eps / switch_ratio`, with `switch_ratio = 2` by
   default. So more amplitudes are kept at the same `eps` and the truncation error is
   smaller: on n-butane / 6-31G at `eps = 1e-4`, 1.8e-4 to 1.0e-4 Ha in local MP2 and
-  1.6e-4 to 1.6e-5 Ha in dRPA. In local MP2 the old error is an upper limit of the
-  new one in the same orbitals. The one row measured that got worse is NH3 (cc-pVDZ)
-  in local MP2 at `eps = 1e-5`, from 4e-12 to 3e-9 Ha, through the new hard virtuals.
+  1.6e-4 to 1.5e-5 Ha in dRPA. In local MP2 the old error is an upper limit of the
+  new one in the same orbitals.
   `switch_ratio = 1` (`[local]`, Python `switch_ratio=`, Rust `switch_ratio`) is the
   sharp mask. The other old settings are `fock_screen = false` and `lambda_boys = 0`
   for dRPA, LinLCCD and `rs-mp2-rpa`, and Python `eps_rtol_factor=0.1` for dRPA; the

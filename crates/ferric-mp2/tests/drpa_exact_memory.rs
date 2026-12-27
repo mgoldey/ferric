@@ -33,7 +33,7 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::drpa_amplitude::{
     amplitude_drpa, amplitude_drpa_on_basis, exact_drpa_peak_bytes, exact_riccati_least_bytes,
     exact_riccati_work_bytes, ragged_bytes, riccati_least_bytes, riccati_solve_bytes,
-    AmplitudeDrpaConfig, AmplitudeDrpaResult, LocalDrpaMemory,
+    AmplitudeDrpaConfig, AmplitudeDrpaResult,
 };
 use ferric_mp2::lmp2_amplitude::{
     assemble_basis, assemble_ragged_direct, build_vvhv, AmplitudeLmp2Config,
@@ -407,10 +407,28 @@ fn the_least_charge_counts_the_shifts_and_takes_the_smaller_ring_factor() {
 
 /// The early check of an exact run (eps = 0) asks for what the solve can do
 /// without its ring plan: a budget too small for the plan is accepted, and the
-/// run gives the same bits.
+/// run gives the same bits. The budget does not come from the check itself: it is
+/// what the shared planes need plus the least of the solve.
 #[test]
 fn an_exact_run_below_the_ring_plan_is_accepted() {
-    use ferric_mp2::local_memory::{local_memory_check, LocalShapes};
+    use ferric_core::memory::plan::MemoryPlan;
+    use ferric_mp2::local_memory::{
+        local_memory_minimum, LocalMemoryModel, LocalRoute, LocalShapes,
+    };
+    /// What stays allocated during the solve of the exact run: not the whitened
+    /// factor of the default route, which is gone before it.
+    struct NoSolve;
+    impl LocalMemoryModel for NoSolve {
+        fn route(&self) -> LocalRoute {
+            LocalRoute::GlobalFactorDomainFits
+        }
+        fn eps(&self) -> f64 {
+            0.0
+        }
+        fn reserve_minimum(&self, _: &LocalShapes, _: &mut MemoryPlan) -> String {
+            "no solve".into()
+        }
+    }
     let su = water_631g();
     let eps0 = |budget: Option<usize>| AmplitudeDrpaConfig {
         eps: 0.0,
@@ -429,15 +447,9 @@ fn an_exact_run_below_the_ring_plan_is_accepted() {
         )
     };
     let shapes = LocalShapes::of_reference(&su.mol, &su.rhf, su.dfbs.nbasis(), 0).unwrap();
-    let model = LocalDrpaMemory {
-        eps: 0.0,
-        diis: None,
-    };
-    let need = local_memory_check("test", &model, &shapes, None)
-        .unwrap()
-        .need_bytes;
-    let plan_saved = exact_riccati_work_bytes(shapes.no, shapes.nv, None)
-        - exact_riccati_least_bytes(shapes.no, shapes.nv, None);
+    let least = exact_riccati_least_bytes(shapes.no, shapes.nv, None);
+    let need = local_memory_minimum("test", &NoSolve, &shapes) + least;
+    let plan_saved = exact_riccati_work_bytes(shapes.no, shapes.nv, None) - least;
     assert!(plan_saved > need / 10, "vacuous: {plan_saved} of {need}");
     let _g = pool_lock();
     clear_global();
