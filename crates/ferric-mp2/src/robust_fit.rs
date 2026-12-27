@@ -17,7 +17,7 @@
 //!
 //! `R_i` outside `D_i` is therefore the only residual that is ever computed.
 
-use crate::column_file::ColumnFile;
+use crate::column_file::{ColumnFile, Pass, Wanted};
 use crate::cutoff::smoothstep;
 use crate::occupied_weights::{Copies, TileSource, LARGEST_BLOCK};
 use ferric_core::exec::{Exec, WorkerWidth};
@@ -30,6 +30,7 @@ use ndarray::{
 };
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// The outer radius of the default window over the inner one.
@@ -507,6 +508,8 @@ pub struct FitStore<'a> {
     elements: Elements<'a>,
     /// How many fits are read or made at once.
     width: WorkerWidth,
+    /// How many fits were made, whole or a part.
+    solves: Arc<AtomicUsize>,
 }
 
 const FITS: &str = "local MP2 coefficients and residuals of the local fits";
@@ -532,22 +535,27 @@ impl<'a> FitStore<'a> {
         let one = frames.iter().map(one).max().unwrap_or(0);
         let width = WorkerWidth::beside(one, 0, budget);
         let frames = Arc::new(frames);
+        let solves = Arc::new(AtomicUsize::new(0));
         if tier == Tier::Recompute {
             let of = Arc::clone(&frames);
+            let count = Arc::clone(&solves);
             let remake = move |k: usize, part: &FitFrame, out: &mut [f64]| {
+                count.fetch_add(usize::from(!out.is_empty()), Ordering::Relaxed);
                 of[k].fit_part(&inputs, part, out)
             };
             return Ok(Self {
                 frames,
                 elements: Elements::Made(Box::new(remake)),
                 width,
+                solves,
             });
         }
         let shape = |f: &FitFrame| (f.rows, f.cols.len());
         let mut elements = match tier {
             Tier::Disk => {
-                let shapes: Vec<_> = frames.iter().map(shape).collect();
-                Elements::File(ColumnFile::new(&shapes, FITS)?)
+                let cols: Vec<&[usize]> = frames.iter().map(|f| f.cols.as_slice()).collect();
+                let heights = frames.iter().map(|f| f.rows).collect();
+                Elements::File(ColumnFile::new(heights, &cols, FITS)?)
             }
             _ => Elements::Stored(RaggedStore::new(&lens, 1, FITS, tier)?),
         };
@@ -561,6 +569,7 @@ impl<'a> FitStore<'a> {
             || (),
             |_, k| {
                 let mut out = vec![0.0; lens[k]];
+                solves.fetch_add(usize::from(!out.is_empty()), Ordering::Relaxed);
                 frames[k].fit(&inputs, &mut out)?;
                 Ok::<_, FerricError>(out)
             },
@@ -569,7 +578,7 @@ impl<'a> FitStore<'a> {
                     written = match &mut elements {
                         Elements::File(file) => ArrayView2::from_shape(shape(&frames[k]), &fit)
                             .map_err(|e| FerricError::General(format!("{FITS}: {e}")))
-                            .and_then(|x| file.write(k, x)),
+                            .and_then(|x| file.write(k, &[x])),
                         Elements::Stored(store) => store.write_row(k, &fit),
                         _ => Ok(()),
                     };
@@ -584,6 +593,7 @@ impl<'a> FitStore<'a> {
             frames,
             elements,
             width,
+            solves,
         })
     }
 
@@ -604,18 +614,24 @@ impl<'a> FitStore<'a> {
         }
         of.retain(|&k| frames[k].elements() > 0);
         let mut rows: Vec<Vec<f64>> = frames.iter().map(|_| Vec::new()).collect();
-        Exec::kernel().try_tiles(
-            "local MP2 local fits read at once",
-            of.len(),
-            self.at_once(copies),
-            || (),
-            |_, r| self.part(dims, of[r], &frames[of[r]]),
-            |r, x| rows[of[r]] = x,
-        )?;
+        match &self.elements {
+            Elements::File(file) => {
+                self.read_parts(file, dims, (&of, &frames), pass_of(copies), &mut rows)?
+            }
+            _ => Exec::kernel().try_tiles(
+                "local MP2 local fits read at once",
+                of.len(),
+                self.at_once(copies),
+                || (),
+                |_, r| self.part(dims, of[r], &frames[of[r]]),
+                |r, x| rows[of[r]] = x,
+            )?,
+        }
         Ok(FitStore {
             frames: Arc::new(frames),
             elements: Elements::Picked(rows),
             width: self.width,
+            solves: Arc::clone(&self.solves),
         })
     }
 
@@ -642,21 +658,60 @@ impl<'a> FitStore<'a> {
         }
     }
 
-    /// The elements of `part` of the fit of occupied `k`, read or made.
+    /// The elements of the `parts` of the fits of the occupieds `of` into `out`, in one
+    /// pass over the file.
+    fn read_parts(
+        &self,
+        file: &ColumnFile,
+        dims: &[usize],
+        (of, parts): (&[usize], &[FitFrame]),
+        pass: Pass,
+        out: &mut [Vec<f64>],
+    ) -> Result<(), FerricError> {
+        let runs = |&k: &usize| column_runs(&positions(&self.frames[k].cols, &parts[k].cols));
+        let rows = |&k: &usize| self.rows_of(dims, k, &parts[k]).collect();
+        let runs: Vec<_> = of.iter().map(runs).collect();
+        let rows: Vec<Vec<Range<usize>>> = of.iter().map(rows).collect();
+        for &k in of {
+            out[k] = vec![0.0; parts[k].elements()];
+        }
+        let mut wanted = Vec::with_capacity(of.len());
+        for (k, out) in out.iter_mut().enumerate() {
+            let Some(r) = of.iter().position(|&m| m == k) else {
+                continue;
+            };
+            let to = ArrayViewMut2::from_shape((parts[k].rows, parts[k].cols.len()), out)
+                .map_err(|e| FerricError::General(format!("{FITS}: {e}")))?;
+            wanted.push(Wanted {
+                k,
+                rows: &rows[r],
+                runs: &runs[r],
+                out: to,
+            });
+        }
+        file.read(wanted, pass)
+    }
+
+    /// The rows of the fit of occupied `k` that `part` has.
+    fn rows_of<'b>(
+        &'b self,
+        dims: &'b [usize],
+        k: usize,
+        part: &'b FitFrame,
+    ) -> impl Iterator<Item = Range<usize>> + 'b {
+        let first = &self.frames[k].first;
+        let shells = part.domain.shells.iter().chain(&part.rest);
+        shells.map(move |&p| first[p]..first[p] + dims[p])
+    }
+
+    /// The elements of `part` of the fit of occupied `k`, copied or made.
     fn part(&self, dims: &[usize], k: usize, part: &FitFrame) -> Result<Vec<f64>, FerricError> {
         let mut out = vec![0.0; part.elements()];
         let frame = &self.frames[k];
         let runs = column_runs(&positions(&frame.cols, &part.cols));
-        let rows = part.domain.shells.iter().chain(&part.rest);
-        let rows = rows.map(|&p| frame.first[p]..frame.first[p] + dims[p]);
+        let rows = self.rows_of(dims, k, part);
         match &self.elements {
             Elements::Made(remake) => remake(k, part, &mut out)?,
-            Elements::File(file) => {
-                let rows: Vec<Range<usize>> = rows.collect();
-                let to = ArrayViewMut2::from_shape((part.rows, part.cols.len()), &mut out)
-                    .map_err(|e| FerricError::General(format!("{FITS}: {e}")))?;
-                file.read(k, &rows, &runs, to)?;
-            }
             _ => {
                 let whole = self.get(k)?;
                 for (out, row) in out.chunks_mut(part.cols.len()).zip(rows.flatten()) {
@@ -665,6 +720,12 @@ impl<'a> FitStore<'a> {
             }
         }
         Ok(out)
+    }
+
+    /// How many fits were made so far, whole or a part: one per occupied that has any,
+    /// unless they are made again for each reader.
+    pub fn solves(&self) -> usize {
+        self.solves.load(Ordering::Relaxed)
     }
 
     /// The number of occupieds.
@@ -716,6 +777,14 @@ impl<'a> FitStore<'a> {
         };
         let x = x.map_err(|e| FerricError::General(format!("local fit of occupied {k}: {e}")))?;
         Ok(OrbitalFit { frame, x })
+    }
+}
+
+/// How the file is gone over for `copies`.
+pub(crate) fn pass_of(copies: Copies) -> Pass {
+    match copies {
+        Copies::All => Pass::Tile,
+        Copies::OffMemory => Pass::Pair,
     }
 }
 
@@ -883,17 +952,19 @@ impl FitTiles<'_> {
         let frames = &self.fits.frames;
         let (mut fits, mut made) = (0, 0);
         if self.fits.tier() != Tier::Memory {
-            for (m, part) in self.fits.parts(dims, &both, virtuals) {
-                fits += 8 * part.elements();
-                let one = match self.fits.tier() {
-                    Tier::Recompute => {
-                        let (held, read) = self.inputs.off_memory_bytes(&[m], frames[m].cols.len());
-                        read.max(held + part.scratch_bytes(dims))
-                    }
-                    _ => ColumnFile::buffer_bytes(frames[m].rows, part.cols.len()),
-                };
-                made = made.max(one);
-            }
+            let parts = self.fits.parts(dims, &both, virtuals);
+            fits = parts.iter().map(|(_, part)| 8 * part.elements()).sum();
+            let one = |(m, part): &(usize, FitFrame)| {
+                let (held, read) = self.inputs.off_memory_bytes(&[*m], frames[*m].cols.len());
+                read.max(held + part.scratch_bytes(dims))
+            };
+            made = match self.fits.tier() {
+                Tier::Recompute => parts.iter().map(one).max().unwrap_or(0),
+                _ => {
+                    let asked = |(m, part): &(usize, FitFrame)| (frames[*m].rows, part.cols.len());
+                    ColumnFile::buffer_bytes(parts.iter().map(asked), Pass::Pair)
+                }
+            };
         }
         let (held, read) = self.inputs.off_memory_bytes(&later, virtuals.len());
         let rows = both.iter().map(|&m| frames[m].fitted).max().unwrap_or(0);
@@ -981,8 +1052,9 @@ impl TileSource for FitTiles<'_> {
             (Copies::OffMemory, Tier::Memory) => 0,
             (_, Tier::Memory) => occupieds * copy,
             (_, Tier::Disk) => {
-                occupieds * copy
-                    + at_once * most(&|f| ColumnFile::buffer_bytes(f.rows, f.cols.len().min(n)))
+                let asked = |f: &FitFrame| (f.rows, f.cols.len().min(n));
+                let asked = self.fits.frames.iter().map(asked);
+                occupieds * copy + ColumnFile::buffer_bytes(asked, pass_of(copies))
             }
             (_, Tier::Recompute) => occupieds * copy + at_once * most(&|f| f.scratch_bytes(dims)),
         };
@@ -1229,6 +1301,48 @@ mod tests {
                 };
                 assert!(off(&at, &want) < 1e-11, "shell {p}, u = {u}");
             }
+        }
+    }
+
+    /// [`FitNorms::bound`] is over every integral, and none of its three terms can be
+    /// left out: where one makes the integrals, the bound without it is below them.
+    #[test]
+    fn every_term_of_the_bound_is_needed() {
+        let c = case();
+        let norms = |fits: &FitStore<'_>, k: usize| {
+            let fit = fits.get(k).unwrap();
+            let b: Vec<f64> = (0..DIMS.len())
+                .map(|p| {
+                    let rows = c.offsets[p]..c.offsets[p] + DIMS[p];
+                    largest_column(c.b_of(k).slice(s![rows, ..]))
+                })
+                .collect();
+            (FitNorms::new(&DIMS, &fit), b)
+        };
+        let largest = |g: &Array2<f64>| g.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        let fits = c.fits(LOCAL);
+        for i in 0..NO {
+            for j in 0..NO {
+                let ((x, _), (y, b)) = (norms(&fits, i), norms(&fits, j));
+                assert!(
+                    largest(&c.pair(&fits, i, j)) <= x.bound(&y, &b),
+                    "({i}, {j})"
+                );
+            }
+        }
+        // one aux function: J = c_i (B_j + phi_i c_j) + R_i c_j, a product of numbers
+        let one = |c: f64, r: f64, phi: f64| FitNorms {
+            c: vec![c],
+            r: vec![r],
+            phi: vec![phi],
+        };
+        let of = |i: &FitNorms, b: f64| i.bound(&one(1.0, 0.0, 0.0), &[b]);
+        for (i, b, whole) in [
+            (one(2.0, 0.0, 0.0), 3.0, 6.0),
+            (one(2.0, 0.0, 5.0), 0.0, 10.0),
+            (one(0.0, 7.0, 0.0), 3.0, 7.0),
+        ] {
+            assert!((whole..whole * (1.0 + 1e-8)).contains(&of(&i, b)));
         }
     }
 

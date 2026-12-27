@@ -205,11 +205,11 @@ pub(super) fn agree_on_most(dcfg: &DirectConfig, x: usize) -> usize {
 /// fails, which is printed, they are in memory as before.
 pub(super) fn to_disk(strips: &mut [Strip]) -> bool {
     let write = |strips: &[Strip]| {
-        let shapes: Vec<_> = strips.iter().map(|st| st.b.dim()).collect();
-        let mut file = ColumnFile::new(&shapes, "lmp2_direct per-occupied RI strips")?;
-        for (k, st) in strips.iter().enumerate() {
-            file.write(k, st.b.view())?;
-        }
+        let heights = strips.iter().map(|st| st.b.nrows()).collect();
+        let cols: Vec<&[usize]> = strips.iter().map(|st| st.cols.as_slice()).collect();
+        let mut file = ColumnFile::new(heights, &cols, "lmp2_direct per-occupied RI strips")?;
+        let values: Vec<_> = strips.iter().map(|st| st.b.view()).collect();
+        file.write(0, &values)?;
         file.finish()?;
         Ok::<_, FerricError>(Arc::new(file))
     };

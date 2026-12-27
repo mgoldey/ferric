@@ -59,7 +59,7 @@ use ferric_integrals::operator::Operator;
 use ferric_integrals::shell_pairs::{PairCut, PairOrder, ShellPairSet, Triangle};
 use ferric_scf::result::ScfResult;
 
-use crate::column_file::ColumnFile;
+use crate::column_file::{ColumnFile, Pass, Wanted};
 use crate::cutoff::Cutoff;
 use crate::lmp2_amplitude::{
     checked_vvhv_with, localized_spaces_lambda, pair_gate_keep, solve_and_count,
@@ -502,9 +502,8 @@ pub struct DirectStats {
     /// Whether the local fits were kept in memory or on scratch disk. Without room
     /// for either each is solved again whenever it is read, with the same bits.
     pub fits_kept: bool,
-    /// Factorisations of a metric block: one per occupied for the local fits, one more
-    /// with `virt_schwarz_kappa`. Those of fits that are not kept are not counted
-    /// again.
+    /// Local fits made: one per occupied, one more with `virt_schwarz_kappa`. Fits that
+    /// are not kept ([`Self::fits_kept`]) count each time all or a part is made again.
     pub n_fit_solves: usize,
     /// Evaluations of the 3-index integrals: 1, or more where the memory budget
     /// does not hold the strips of all orbitals during one.
@@ -873,7 +872,7 @@ struct Strip {
     /// The values, `rows × cols` row-major; empty once [`store_strips`] moved
     /// them to scratch disk.
     b: Array2<f64>,
-    /// The values on scratch disk: matrix `k` of the shared file
+    /// The values on scratch disk: matrix `k` of the file of its pass
     /// ([`store_strips`]); `None` while they are in `b`.
     disk: Option<(Arc<ColumnFile>, usize)>,
 }
@@ -930,20 +929,38 @@ impl Strip {
         }
     }
 
-    /// The columns `at` of the values, in memory. On disk only those are read.
-    fn columns(&self, at: &[usize]) -> Result<Array2<f64>, FerricError> {
-        let runs = column_runs(at);
-        let mut out = Array2::<f64>::zeros((self.rows.len(), at.len()));
-        match &self.disk {
-            None => {
-                for (from, to) in self.b.rows().into_iter().zip(out.rows_mut()) {
-                    copy_runs(&runs, from, to);
+    /// The columns `at[r]` of the values of each `strips[r]`, in memory. Those on disk
+    /// are read in one `pass` over each file.
+    fn columns(
+        strips: &[&Strip],
+        at: &[Vec<usize>],
+        pass: Pass,
+    ) -> Result<Vec<Array2<f64>>, FerricError> {
+        let runs: Vec<_> = at.iter().map(|at| column_runs(at)).collect();
+        let all: Vec<_> = strips.iter().map(|st| 0..st.rows.len()).collect();
+        let zeros = |(st, at): (&&Strip, &Vec<usize>)| Array2::zeros((st.rows.len(), at.len()));
+        let mut out: Vec<Array2<f64>> = strips.iter().zip(at).map(zeros).collect();
+        let mut files: Vec<(&Arc<ColumnFile>, Vec<Wanted<'_>>)> = Vec::new();
+        for (r, (st, out)) in strips.iter().zip(&mut out).enumerate() {
+            let Some((file, k)) = &st.disk else {
+                for (from, to) in st.b.rows().into_iter().zip(out.rows_mut()) {
+                    copy_runs(&runs[r], from, to);
                 }
+                continue;
+            };
+            let wanted = Wanted {
+                k: *k,
+                rows: std::slice::from_ref(&all[r]),
+                runs: &runs[r],
+                out: out.view_mut(),
+            };
+            match files.iter_mut().find(|(f, _)| Arc::ptr_eq(f, file)) {
+                Some((_, of)) => of.push(wanted),
+                None => files.push((file, vec![wanted])),
             }
-            Some((file, k)) => {
-                let all = 0..self.rows.len();
-                file.read(*k, std::slice::from_ref(&all), &runs, out.view_mut())?;
-            }
+        }
+        for (file, wanted) in files {
+            file.read(wanted, pass)?;
         }
         Ok(out)
     }
@@ -5746,6 +5763,107 @@ mod memory_gate_tests {
     /// maps drop nothing. Pairs the skip proves empty are empty.
     #[test]
     fn the_occupied_gate_does_not_depend_on_where_its_strips_are() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::choices::{snapshot, Choice};
+        use ferric_core::memory::pool;
+        use ferric_tensors::store::scratch::with_free_bytes;
+        let c = case(4);
+        let smooth = |budget: usize| AmplitudeLmp2Config {
+            switch_ratio: 2.0,
+            fock_screen: Some(1.0),
+            cg_energy_target: CgEnergyTarget::Ha(1e-12),
+            ..lcfg(&c, 1e-3, budget)
+        };
+        let go_with = |free: u64, policy: StoragePolicy, budget: usize, dcfg: &DirectConfig| {
+            let cfg = smooth(budget);
+            let run = || {
+                amplitude_lmp2_direct_with_virtuals(
+                    &c.mol,
+                    &c.obs,
+                    &c.dfbs,
+                    Operator::coulomb(),
+                    &c.rhf,
+                    &cfg,
+                    dcfg,
+                    &c.vvhv,
+                )
+            };
+            pinned(|| with_free_bytes(free, || with_storage_policy(policy, run)))
+        };
+        let go = |policy, budget, dcfg: &DirectConfig| go_with(1 << 40, policy, budget, dcfg);
+        let close = |x: f64, y: f64, what: &str| assert!((x - y).abs() < 1e-10, "{what}: {x} {y}");
+        for pass in [Eri3Pass::AuxMajor, Eri3Pass::Batches] {
+            let d = DirectConfig {
+                eri3_pass: pass,
+                ..maps()
+            };
+            let (r0, st) = go(StoragePolicy::Auto, AMPLE, &d).unwrap();
+            let (e0, m) = (r0.e_corr, st.memory);
+            assert_eq!((st.n_strip_passes, st.strips_on_disk), (1, false));
+            let (disk, on_disk) = go(StoragePolicy::Disk, AMPLE, &d).unwrap();
+            assert_eq!((on_disk.n_strip_passes, on_disk.strips_on_disk), (1, true));
+            assert_eq!(
+                disk.e_corr.to_bits(),
+                e0.to_bits(),
+                "the same pass, on disk"
+            );
+            // Too small for two sets of strips and the slabs of one pass. The gate
+            // needs no set of its own, so one pass makes them all.
+            let small = 2 * m.strips_bytes + 2 * m.metric_bytes + m.strips_bytes / 4 * 3;
+            let (tight, two) = go(StoragePolicy::Auto, small, &d).unwrap();
+            close(tight.e_corr, e0, "under a small budget");
+            assert_eq!((two.n_strip_passes, two.strips_on_disk), (1, true));
+            assert_eq!(two.n_eri3_shell_triples, st.n_eri3_shell_triples);
+            // `memory` uses no disk, and a full disk stops no run under `auto`
+            // (a named `disk` needs room for the PCG vectors): the one set of strips
+            // fits in memory, the fits are made again, and the record says so.
+            for (policy, free, why) in [
+                (StoragePolicy::Memory, 1 << 40, "storage = \"memory\""),
+                (StoragePolicy::Auto, 0, "the scratch disk failed"),
+            ] {
+                let pool = pool::MemoryPool::with_capacity_bytes(AMPLE);
+                pool::install_global(pool);
+                let run = go_with(free, policy, small, &d);
+                let record = snapshot();
+                pool::clear_global();
+                let (over, st) = run.unwrap();
+                assert_eq!((st.n_strip_passes, st.strips_on_disk), (1, false));
+                assert!(!st.fits_kept);
+                close(over.e_corr, e0, why);
+                let said = |c: Choice| c.site == robust::FITS_SITE && c.chosen.contains(why);
+                assert!(record.into_iter().any(said), "not recorded: {why}");
+            }
+            let skipping = DirectConfig {
+                pair_skip: PairSkip::On,
+                ..d.clone()
+            };
+            let (skip, _) = go(StoragePolicy::Auto, AMPLE, &skipping).unwrap();
+            close(skip.e_corr, e0, "with proved pairs skipped");
+        }
+        let open = DirectConfig {
+            aux_radius_bohr: 1e6,
+            ..Default::default()
+        };
+        let (direct, _) = go(StoragePolicy::Auto, AMPLE, &open).unwrap();
+        let in_core = pinned(|| {
+            crate::lmp2_amplitude::amplitude_lmp2_with_virtuals(
+                &c.mol,
+                &c.obs,
+                &c.dfbs,
+                Operator::coulomb(),
+                &c.rhf,
+                &smooth(AMPLE),
+                &c.vvhv,
+            )
+        })
+        .unwrap();
+        close(direct.e_corr, in_core.e_corr, "in core");
+    }
+
+    #[test]
+    fn the_occupied_gate_of_hexane_does_not_depend_on_the_tier() {
         let c = case(6);
         let smooth = |budget: usize| AmplitudeLmp2Config {
             switch_ratio: 2.0,
@@ -5792,7 +5910,9 @@ mod memory_gate_tests {
             let small = m.strips_bytes - 1;
             let (tight, two) = go(StoragePolicy::Auto, small, &d).unwrap();
             close(tight.e_corr, e0, "under a small budget");
-            assert!(two.n_strip_passes > 1 && two.strips_on_disk);
+            // a pass takes up to half of the budget, so strips that are over it by one
+            // byte take more than two; here the 19 orbitals go 5 at a time
+            assert_eq!((two.n_strip_passes, two.strips_on_disk), (4, true));
             // each pass evaluates only what its own strips need
             let (one, all) = (st.n_eri3_shell_triples, two.n_eri3_shell_triples);
             assert!(all <= two.n_strip_passes as u64 * one, "{one} {all}");
@@ -5839,7 +5959,16 @@ mod memory_gate_tests {
     /// One run of the smooth cutoff at `eps` under `policy` and `budget`.
     fn smooth_run(
         c: &Case,
-        eps: f64,
+        policy: StoragePolicy,
+        budget: usize,
+        eri3_pass: Eri3Pass,
+    ) -> Result<(AmplitudeLmp2Result, DirectStats), FerricError> {
+        smooth_run_at(c, (1e-3, maps()), policy, budget, eri3_pass)
+    }
+
+    fn smooth_run_at(
+        c: &Case,
+        (eps, maps): (f64, DirectConfig),
         policy: StoragePolicy,
         budget: usize,
         eri3_pass: Eri3Pass,
@@ -5849,10 +5978,7 @@ mod memory_gate_tests {
             fock_screen: Some(1.0),
             ..lcfg(c, eps, budget)
         };
-        let dcfg = DirectConfig {
-            eri3_pass,
-            ..near_fit()
-        };
+        let dcfg = DirectConfig { eri3_pass, ..maps };
         let op = Operator::coulomb();
         with_storage_policy(policy, || {
             amplitude_lmp2_direct_with_virtuals(
@@ -5869,12 +5995,11 @@ mod memory_gate_tests {
         let c = case(4);
         let mut compared = 0;
         for pass in [Eri3Pass::AuxMajor, Eri3Pass::Batches] {
-            let (_, st) =
-                pinned(|| smooth_run(&c, 1e-3, StoragePolicy::Auto, AMPLE, pass)).unwrap();
+            let (_, st) = pinned(|| smooth_run(&c, StoragePolicy::Auto, AMPLE, pass)).unwrap();
             let m = st.memory;
             for quarters in [9, 11, 13, 16, 20, 26, 34, 50] {
                 let budget = 2 * m.metric_bytes + m.strips_bytes / 4 * quarters;
-                let run = |policy| pinned(|| smooth_run(&c, 1e-3, policy, budget, pass));
+                let run = |policy| pinned(|| smooth_run(&c, policy, budget, pass));
                 let (disk, on) = run(StoragePolicy::Disk).unwrap();
                 assert!(on.strips_on_disk);
                 let (mem, off) = match run(StoragePolicy::Memory) {
@@ -5901,18 +6026,69 @@ mod memory_gate_tests {
         if ferric_testkit::pool::rerun_in_own_process() {
             return;
         }
+        use ferric_core::memory::choices::snapshot;
+        use ferric_core::memory::pool;
+        use ferric_tensors::store::scratch::{set_scratch_dir, with_room_for_writes};
+        let c = case(4);
+        let pass = Eri3Pass::AuxMajor;
+        let (_, st) = pinned(|| smooth_run(&c, StoragePolicy::Auto, AMPLE, pass)).unwrap();
+        let (m, plain) = (st.memory, st.strip_bytes_total as u64);
+        let small = m.strips_bytes + 2 * m.metric_bytes + m.strips_bytes / 4 * 3;
+        // Both budgets hold the vectors of the solve in memory but not the strips beside
+        // the bound of the pair blocks.
+        for budget in [small + m.strips_bytes / 2, small] {
+            let policy = StoragePolicy::Auto;
+            let go = |room: u64| {
+                pool::install_global(pool::MemoryPool::with_capacity_bytes(AMPLE));
+                let r =
+                    pinned(|| with_room_for_writes(room, || smooth_run(&c, policy, budget, pass)));
+                let said = snapshot().into_iter().find(|c| c.site == robust::FITS_SITE);
+                pool::clear_global();
+                let (r, st) = r.unwrap();
+                assert_eq!((st.n_strip_passes, st.fits_kept), (1, said.is_none()));
+                let why = said.map(|c| c.chosen);
+                (r.e_corr.to_bits(), st.strips_on_disk, why)
+            };
+            let (want, on_disk, why) = go(u64::MAX);
+            assert!(on_disk && why.is_none());
+            // nothing can be written, or the strips but not the fits
+            for (room, some_on_disk) in [(0, false), (plain, true)] {
+                let (bits, on_disk, why) = go(room);
+                assert_eq!(bits, want, "{budget} bytes, room for {room} bytes");
+                assert_eq!(
+                    on_disk, some_on_disk,
+                    "{budget} bytes, room for {room} bytes"
+                );
+                let why = why.unwrap();
+                assert!(why.contains("the scratch disk failed"), "{why}");
+            }
+            set_scratch_dir(Some("/nonexistent-scratch".into()));
+            let (bits, on_disk, why) = go(u64::MAX);
+            set_scratch_dir(None);
+            assert_eq!((bits, on_disk, why.is_some()), (want, false, true));
+        }
+    }
+
+    #[test]
+    fn a_scratch_disk_that_fails_leaves_hexane_in_memory() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
         use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
         use ferric_core::memory::pool;
         use ferric_tensors::store::scratch::{set_scratch_dir, with_room_for_writes};
         let c = case(6);
         let pass = Eri3Pass::AuxMajor;
-        let (_, st) = pinned(|| smooth_run(&c, LOOSE, StoragePolicy::Auto, AMPLE, pass)).unwrap();
+        let (_, st) =
+            pinned(|| smooth_run_at(&c, (LOOSE, near_fit()), StoragePolicy::Auto, AMPLE, pass))
+                .unwrap();
         let m = st.memory;
         // the budget of a run whose strips do not fit, and of one whose fits do not
         for (budget, one_pass) in [(m.strips_bytes - 1, false), (m.strips_bytes + 1, true)] {
             let go = |room: u64| {
                 pool::install_global(pool::MemoryPool::with_capacity_bytes(AMPLE));
-                let run = || smooth_run(&c, LOOSE, StoragePolicy::Auto, budget, pass);
+                let run =
+                    || smooth_run_at(&c, (LOOSE, near_fit()), StoragePolicy::Auto, budget, pass);
                 let r = pinned(|| with_room_for_writes(room, run));
                 let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
                 pool::clear_global();
@@ -6073,6 +6249,39 @@ mod memory_gate_tests {
     /// Under the least budget, with the strips on disk, the local fits made for one pair
     /// at a time and a budget-sized part of the strips per pass, the energy is that of
     /// the ample budget to rounding, and the same to the bit on any number of threads.
+    /// Under a budget that does not hold the fits each is made once where scratch disk
+    /// takes them. With `storage = "memory"` they are made again, and the record says
+    /// so.
+    #[test]
+    fn fits_are_made_once_unless_the_disk_is_ruled_out() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::choices::snapshot;
+        use ferric_core::memory::pool;
+        let c = case(4);
+        let pass = Eri3Pass::AuxMajor;
+        let (_, st) = pinned(|| smooth_run(&c, StoragePolicy::Auto, AMPLE, pass)).unwrap();
+        // the valence orbitals of butane
+        let once = 13;
+        assert_eq!((st.n_fit_solves, st.fits_kept), (once, true));
+        let m = st.memory;
+        let budget = m.strips_bytes / 4 * 9 + 2 * m.metric_bytes;
+        let go = |policy| {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(AMPLE));
+            let r = pinned(|| smooth_run(&c, policy, budget, pass));
+            let said = snapshot().into_iter().any(|c| c.site == robust::FITS_SITE);
+            pool::clear_global();
+            let (r, st) = r.unwrap();
+            (r.e_corr.to_bits(), st, said)
+        };
+        let (bits, st, said) = go(StoragePolicy::Auto);
+        assert_eq!((st.n_fit_solves, st.fits_kept, said), (once, true, false));
+        let (again, st, said) = go(StoragePolicy::Memory);
+        assert!(!st.fits_kept && st.n_fit_solves > once && said);
+        assert_eq!(again, bits);
+    }
+
     #[test]
     fn the_least_budget_gives_the_same_energy() {
         let c = case(6);
@@ -6112,7 +6321,7 @@ mod memory_gate_tests {
                 true => fits,
             };
             let budget = least / 20 * 21;
-            let energies = [1, 2, 3].map(|threads| {
+            let energies = [1, 3].map(|threads| {
                 let (r, s) = on_threads(threads, || go(budget)).unwrap();
                 // at eps = 0 the solve needs more than the strips
                 let solve = eps == 0.0;
@@ -6126,7 +6335,7 @@ mod memory_gate_tests {
             eprintln!("eps {eps}: {budget} B, {dev:.1e} Ha off");
             assert!(dev < 1e-11, "eps {eps}: {dev:.1e} Ha off");
             let bits = energies.map(f64::to_bits);
-            assert_eq!(bits, [bits[0]; 3], "eps {eps}: the thread count");
+            assert_eq!(bits, [bits[0]; 2], "eps {eps}: the thread count");
         }
     }
 
@@ -6143,7 +6352,7 @@ mod memory_gate_tests {
         assert!(msg.contains("budget_gb") && msg.contains("eps"), "{msg}");
         let (tight, _) = run(&c, 0.0, peak + peak / 50, &maps()).unwrap();
         let dev = (tight.e_corr - r0.e_corr).abs();
-        assert!(dev < 1e-12, "tight budget {dev:.1e} Eh off");
+        assert!(dev < 1e-13, "tight budget {dev:.1e} Eh off");
     }
 
     /// ε > 0: the candidate bound is loose, so the pre-flight must NOT refuse

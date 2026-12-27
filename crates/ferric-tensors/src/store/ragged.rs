@@ -487,19 +487,35 @@ impl<'p> RaggedStore<'p> {
     ) -> Result<(), FerricError> {
         let (rows, step) = (self.rows(), self.panel_rows);
         let r0 = (0..rows).step_by(step);
+        let panels: Vec<_> = r0.map(|r0| (r0, (r0 + step).min(rows))).collect();
+        self.for_each_span(&panels, true, |k, r0, v| f(r0, panels[k].1 - r0, v))
+    }
+
+    /// `f(k, r0, rows)` for the rows `(r0, r1)` of every one of `spans`, in their order,
+    /// packed as in [`with_rows`](Self::with_rows). Spans may leave rows out, repeat and
+    /// overlap. With `ahead` the next span is read while `f` works on this one, and two
+    /// are held ([`stream_panels`]).
+    pub fn for_each_span(
+        &self,
+        spans: &[(usize, usize)],
+        ahead: bool,
+        mut f: impl FnMut(usize, usize, &[f64]) -> Result<(), FerricError>,
+    ) -> Result<(), FerricError> {
         if let Backend::Recompute(_) = &self.backend {
             let mut buf = Vec::new();
-            for r0 in r0 {
-                let n = step.min(rows - r0);
-                self.with_rows(r0, n, &mut buf, |v| f(r0, n, v))??;
+            for (k, &(r0, r1)) in spans.iter().enumerate() {
+                self.with_rows(r0, r1 - r0, &mut buf, |v| f(k, r0, v))??;
             }
             return Ok(());
         }
-        let panels: Vec<_> = r0.map(|r0| (r0, (r0 + step).min(rows))).collect();
-        stream_panels(vec![self.read_lane(&panels)?], true, |k, v, _| {
-            let (r0, r1) = panels[k];
-            f(r0, r1 - r0, v[0])
+        stream_panels(vec![self.read_lane(spans)?], ahead, |k, v, _| {
+            f(k, spans[k].0, v[0])
         })
+    }
+
+    /// The first element of row `r` in the packed store; `r` may be one past the last.
+    pub fn row_offset(&self, r: usize) -> usize {
+        self.offsets[r]
     }
 
     /// Every row, packed, as an owned `Vec` (reads or regenerates it all).

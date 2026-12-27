@@ -18,13 +18,13 @@ use crate::occupied_weights::{
     OccupiedWeights, TileSource, Tiles,
 };
 use crate::robust_fit::{
-    column_runs, copy_runs, largest_column, least_pair_bytes, FitDomain, FitFrame, FitInputs,
-    FitNorms, FitStore, FitTiles, PARTNERS,
+    column_runs, copy_runs, largest_column, least_pair_bytes, pass_of, FitDomain, FitFrame,
+    FitInputs, FitNorms, FitStore, FitTiles, PARTNERS,
 };
 use ferric_core::exec::Exec;
 use ferric_core::linalg::CholeskyFactor;
 use ferric_core::memory::{BudgetResolution, BudgetSource};
-use ferric_tensors::store::Tier;
+use ferric_tensors::store::{StoragePolicy, Tier};
 use ndarray::ArrayViewMut2;
 use std::ops::Range;
 
@@ -108,7 +108,7 @@ impl FitInputs for StripInputs<'_> {
         })
     }
 
-    /// Every strip is read once, for the columns asked for.
+    /// Every file of strips is gone over once, for the columns asked for.
     fn gathered(
         &self,
         occupieds: &[usize],
@@ -120,18 +120,21 @@ impl FitInputs for StripInputs<'_> {
             return Ok(None);
         }
         let mut strips: Vec<Strip> = self.strips.iter().map(|_| Strip::absent()).collect();
-        for &k in occupieds {
-            let from = &self.strips[k];
-            if from.rows.is_empty() {
-                continue;
-            }
-            let on = |a: &usize| from.col_pos[*a] != usize::MAX;
-            let cols: Vec<usize> = virtuals.iter().copied().filter(on).collect();
-            let at: Vec<usize> = cols.iter().map(|&a| from.col_pos[a]).collect();
+        let here = |k: &usize| !self.strips[*k].rows.is_empty();
+        let occupieds: Vec<usize> = occupieds.iter().copied().filter(here).collect();
+        let of: Vec<&Strip> = occupieds.iter().map(|&k| &self.strips[k]).collect();
+        let on = |st: &&Strip| {
+            let at = virtuals.iter().map(|&a| st.col_pos[a]);
+            at.filter(|&c| c != usize::MAX).collect()
+        };
+        let at: Vec<Vec<usize>> = of.iter().map(on).collect();
+        let values = Strip::columns(&of, &at, pass_of(copies))?;
+        for (((&k, from), at), b) in occupieds.iter().zip(of).zip(at).zip(values) {
+            let cols: Vec<usize> = at.iter().map(|&c| from.cols[c]).collect();
             let mut col_pos = vec![usize::MAX; from.col_pos.len()];
             cols.iter().enumerate().for_each(|(c, &a)| col_pos[a] = c);
             strips[k] = Strip {
-                b: from.columns(&at)?,
+                b,
                 rows: from.rows.clone(),
                 row_pos: from.row_pos.clone(),
                 cols,
@@ -148,31 +151,19 @@ impl FitInputs for StripInputs<'_> {
         if copies == Copies::OffMemory && in_memory {
             return 0;
         }
-        let of = |st: &Strip| {
-            let (rows, cols) = (st.rows.len(), st.cols.len().min(n));
-            let read = st.disk.is_some();
-            let read = if read {
-                ColumnFile::buffer_bytes(rows, cols)
-            } else {
-                0
-            };
-            8 * rows * occupieds * cols + read
-        };
-        self.strips.iter().map(of).max().unwrap_or(0)
+        let copy = |st: &Strip| (st.rows.len(), st.cols.len().min(n));
+        let largest = self.strips.iter().map(|st| 8 * copy(st).0 * copy(st).1);
+        let on_disk = self.strips.iter().filter(|st| st.disk.is_some()).map(copy);
+        occupieds * largest.max().unwrap_or(0) + ColumnFile::buffer_bytes(on_disk, pass_of(copies))
     }
 
     /// The strips on disk, and what they are read through.
     fn off_memory_bytes(&self, occupieds: &[usize], n: usize) -> (usize, usize) {
-        let mut held = 0;
-        let mut read = 0;
-        for st in occupieds.iter().map(|&k| &self.strips[k]) {
-            if st.disk.is_some() {
-                let (rows, cols) = (st.rows.len(), st.cols.len().min(n));
-                held += 8 * rows * cols;
-                read = read.max(ColumnFile::buffer_bytes(rows, cols));
-            }
-        }
-        (held, held + read)
+        let of = occupieds.iter().map(|&k| &self.strips[k]);
+        let on_disk = of.filter(|st| st.disk.is_some());
+        let asked = on_disk.map(|st| (st.rows.len(), st.cols.len().min(n)));
+        let held = asked.clone().map(|(rows, cols)| 8 * rows * cols).sum();
+        (held, held + ColumnFile::buffer_bytes(asked, Pass::Pair))
     }
 }
 
@@ -460,35 +451,122 @@ fn pair_bounds(
     Ok(Some(Bounds { g, fock }))
 }
 
+/// `budget` bytes, as the record of choices has them.
+fn decided_by(budget: usize) -> BudgetResolution {
+    BudgetResolution {
+        bytes: budget,
+        source: BudgetSource::Explicit,
+    }
+}
+
+/// The site of [`say_made_again`] in the record of choices.
+pub(super) const FITS_SITE: &str = "lmp2-local-fits";
+
+/// What the tiles of the gate are sized beside: a function of the shapes and the budget,
+/// not of where the strips and fits then are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InMemory {
+    StripsAndFits,
+    Strips,
+    Neither,
+}
+
+impl InMemory {
+    /// For strips of `strips` bytes, which the fits do not exceed. The strips are held
+    /// where `store_strips` keeps them if disk is allowed: beside the metric and the
+    /// bound of the pair blocks. The fits are too where the tiles then still have the
+    /// room of the strips.
+    fn within(budget: usize, est: &DirectMemoryEstimate, strips: usize) -> Self {
+        if strips + est.fits_beside_strips() > budget {
+            Self::Neither
+        } else if budget.saturating_sub(est.metric_bytes) / 3 >= strips {
+            Self::StripsAndFits
+        } else {
+            Self::Strips
+        }
+    }
+
+    fn bytes(self, strips: usize) -> usize {
+        strips
+            * match self {
+                Self::StripsAndFits => 2,
+                Self::Strips => 1,
+                Self::Neither => 0,
+            }
+    }
+}
+
+/// The bytes of the strips, the most of all ranks: these cut the virtuals alike.
+fn agreed_strips(pre: &StripsAndMetric) -> usize {
+    let strips: usize = pre.strips.iter().map(|st| 8 * st.len()).sum();
+    match &pre.stripe {
+        Some(s) => s.ctx.all_reduce_extremes(strips as f64).0 as usize,
+        None => strips,
+    }
+}
+
+/// Print and record that the budget does not hold the fits and the disk does not take
+/// them, because of `why`.
+fn say_made_again(budget: usize, why: &str) {
+    let chosen = format!(
+        "made again for every tile and pair, with the same bits, which can take many times as \
+         long: the memory budget does not hold them and they do not go to scratch disk ({why})"
+    );
+    eprintln!("ferric WARNING [{FITS_SITE}]: the local fits are {chosen}");
+    ferric_core::memory::choices::record(FITS_SITE, chosen, decided_by(budget));
+}
+
 /// Where the fits go beside the strips, the metric and the pair blocks: in memory,
 /// on scratch disk, or made again for each reader. Never refused.
 fn placed<'a>(
     inputs: StripInputs<'a>,
     frames: Vec<FitFrame>,
     (resident, blocks): (usize, usize),
-    budget: usize,
+    (budget, in_memory): (usize, InMemory),
 ) -> Result<FitStore<'a>, FerricError> {
     use ferric_core::memory::plan::{Lifetime, MemoryPlan};
     let mut plan = MemoryPlan::resolve(Some(budget), "lmp2_direct local fits");
     plan.reserve("strips and metric", resident / 8, Lifetime::Resident);
     let want = FitStore::want(&frames);
-    let least = want.charged_elems(Tier::Recompute);
+    // the disk unless it is ruled out: a tile asks for part of every fit, and making
+    // the fits again for each tile takes far longer than reading them
+    let policy = crate::local_memory::local_storage_policy()?;
+    let least = want.charged_elems(match policy {
+        StoragePolicy::Auto | StoragePolicy::Disk => Tier::Disk,
+        _ => Tier::Recompute,
+    });
     let room = (budget / 8).saturating_sub(resident / 8 + least);
-    // the pair blocks are a loose bound: they do not refuse a tier that is left
-    let what = "pair blocks and one pair's scratch";
-    plan.reserve(what, room.min(blocks / 8), Lifetime::Resident);
+    // the pair blocks are a loose bound: they do not refuse a tier that is left. Where
+    // the tiles are sized for strips and fits that are not both in memory, they get the
+    // room
+    let beside = match in_memory {
+        InMemory::StripsAndFits => room.min(blocks / 8),
+        _ if policy == StoragePolicy::Auto => room,
+        _ => room.min(blocks / 8),
+    };
+    plan.reserve(
+        "pair blocks, their scratch and the tiles",
+        beside,
+        Lifetime::Resident,
+    );
     let wants = std::slice::from_ref(&want);
     let tier = match crate::local_memory::decide_local_stores(&mut plan, wants) {
         Ok(placed) => placed[0].tier,
         Err(FerricError::MemoryExhausted(_)) => Tier::Recompute,
         Err(e) => return Err(e),
     };
+    if tier == Tier::Recompute && policy != StoragePolicy::Recompute {
+        let why = match policy {
+            StoragePolicy::Memory => "storage = \"memory\"",
+            _ => "it has no room",
+        };
+        say_made_again(budget, why);
+    }
     if tier == Tier::Disk {
         match FitStore::new(inputs, frames.clone(), tier, plan.remaining()) {
-            Err(e) if !matches!(e, FerricError::MemoryExhausted(_)) => eprintln!(
-                "ferric WARNING: the local fits are made again whenever they are read, with \
-                 the same bits, because the scratch disk failed: {e}"
-            ),
+            Err(e) if !matches!(e, FerricError::MemoryExhausted(_)) => {
+                say_made_again(budget, &format!("the scratch disk failed: {e}"));
+            }
             fits => return fits,
         }
         return FitStore::new(inputs, frames, Tier::Recompute, plan.remaining());
@@ -643,21 +721,14 @@ impl PairStage<'_> {
 
 /// The virtuals in blocks for the tiles of the gate, and the partners of one product.
 /// A tile, one of its products and the columns it reads of strips and fits on disk stay
-/// within [`tile_cap`], and so do the squares of the partners. The strips and the fits,
-/// which take at most as much, are counted wherever they are: the blocks must not
-/// follow the storage.
+/// within [`tile_cap`], and so do the squares of the partners. What is left for them is
+/// that of [`InMemory`]: the blocks must not follow the storage.
 fn gate_blocks(
     source: &dyn TileSource,
     input: &PairFitInput<'_>,
-    budget: usize,
+    (budget, strips, in_memory): (usize, usize, InMemory),
 ) -> (Vec<Vec<usize>>, usize) {
     let (no, nv) = (input.spaces.no, input.spaces.nv);
-    let strips: usize = input.pre.strips.iter().map(|st| 8 * st.len()).sum();
-    // the ranks add up tiles, so they cut the virtuals alike
-    let strips = match &input.pre.stripe {
-        Some(s) => s.ctx.all_reduce_extremes(strips as f64).1 as usize,
-        None => strips,
-    };
     let copies = |w: usize| 2 * (strips / nv.max(1)) * (2 * w).min(nv);
     let row = |w: usize| match &input.pre.stripe {
         Some(s) => {
@@ -668,7 +739,7 @@ fn gate_blocks(
         None => source.row_bytes(PARTNERS, w),
     };
     let one = |w: usize| row(w) + copies(w);
-    let held = 2 * strips + input.pre.metric_blocks.bytes();
+    let held = in_memory.bytes(strips) + input.pre.metric_blocks.bytes();
     let cap = tile_cap(strips, budget.saturating_sub(held));
     let cap = match &input.pre.stripe {
         Some(s) => s.ctx.all_reduce_extremes(cap as f64).1 as usize,
@@ -688,7 +759,8 @@ fn occupied_gate<'a>(
     input: &PairFitInput<'_>,
     (pairs, reach): (&[(usize, usize)], Option<&Array2<f64>>),
     energies: (&[f64], &[f64]),
-    (resident, budget): (usize, usize),
+    resident: usize,
+    (budget, strips, in_memory): (usize, usize, InMemory),
 ) -> Result<Gate<'a>, FerricError> {
     let no = input.spaces.no;
     let kappa = occupied_kappa(input.cut, input.fock_screen).filter(|_| no > 1);
@@ -696,13 +768,9 @@ fn occupied_gate<'a>(
         return Ok(None);
     };
     let ranks = input.pre.stripe.as_ref().map(|s| s.ctx);
-    let (blocks, run) = gate_blocks(source, input, budget);
+    let (blocks, run) = gate_blocks(source, input, (budget, strips, in_memory));
     let mut tiles = Tiles::new(source, blocks, no, run);
-    let budget = BudgetResolution {
-        bytes: budget,
-        source: BudgetSource::Explicit,
-    };
-    let keep = kept_within(&mut tiles, resident, budget)?;
+    let keep = kept_within(&mut tiles, resident, decided_by(budget))?;
     let gate = GateInput {
         f_oo: &input.spaces.f_oo,
         energies,
@@ -747,10 +815,12 @@ pub(super) fn pair_slots(
     };
     let later = later_partners(no, &unique, &mine);
     let resident = pre.strips_in_memory() + pre.metric_blocks.bytes();
+    let strips = agreed_strips(pre);
+    let in_memory = InMemory::within(budget, &stats.memory, strips);
     // before the tiles, which the ranks add up
     let fits = frames(&inputs, &pre.fit_dom, &later).and_then(|frames| {
         let blocks = stats.memory.pair_block_bytes + stats.memory.pair_scratch_bytes;
-        placed(inputs, frames, (resident, blocks), budget)
+        placed(inputs, frames, (resident, blocks), (budget, in_memory))
     });
     let fits = agree_on_stripe(input.dcfg, "the local fits", fits)?;
     let resident = match fits.tier() {
@@ -759,8 +829,6 @@ pub(super) fn pair_slots(
     };
     stats.pair_fit_s[0] += lap(&mut clock);
     stats.n_pairs_here = mine.iter().filter(|&&m| m).count();
-    let solved = |st: &&Strip| !st.cols.is_empty();
-    stats.n_fit_solves += pre.strips.iter().filter(solved).count();
     stats.fit_bytes = fits.bytes();
     stats.fits_kept = fits.tier() != Tier::Recompute;
 
@@ -794,7 +862,8 @@ pub(super) fn pair_slots(
         &input,
         (&own, pairs.reach.as_ref()),
         (&fo, &fv),
-        (resident, budget),
+        resident,
+        (budget, strips, in_memory),
     )?;
     stats.pair_fit_s[1] += lap(&mut clock);
 
@@ -810,6 +879,7 @@ pub(super) fn pair_slots(
     };
     let done = all_pairs(&stage, &mut gate, (resident, budget), stats)?;
     stats.pair_fit_s[2] += lap(&mut clock);
+    stats.n_fit_solves += fits.solves();
     if let Some(b) = &bounds {
         audit_bounds(b, &done, stats);
     }

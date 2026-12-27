@@ -312,7 +312,7 @@ wall-clock seconds `{"t_spaces_s", "t_assembly_s", "t_solve_s",
 `n_eri3_null_blocks`, `aux_major_task_bytes_max`, `aux_major_concurrency`,
 `aux_major_in_flight_peak`, `aux_major_coeff_bytes`, `n_batches`, `batch_work_max_s`,
 `batch_work_mean_s`, `t_metric_s`, `t_pairs_s`, `n_fit_solves` (local fits
-solved), `fit_bytes` and `fits_kept` (their size, and whether they were kept in
+made, again for each reader where they are not kept), `fit_bytes` and `fits_kept` (their size, and whether they were kept in
 memory or on disk and not made again for each reader), `pair_scratch_bytes_max`,
 `n_pair_waves` (parts the pairs were made in), `n_pairs_here` (pairs this rank
 made), `pair_fit_s` (seconds of the fits, of the occupied gate and of the pairs),
