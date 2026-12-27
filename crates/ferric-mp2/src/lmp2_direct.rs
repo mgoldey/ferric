@@ -7857,19 +7857,9 @@ mod stage_c_tests {
         cal: Option<f64>,
         dcfg: &DirectConfig,
     ) -> (StripsAndMetric, DirectStats) {
-        let mut st = DirectStats::default();
+        let (mut st, cut) = (DirectStats::default(), eps.into());
         let pre = strips_and_metric(
-            &su.mol,
-            &su.obs,
-            &su.dfbs,
-            op,
-            &su.spaces,
-            eps.into(),
-            cal,
-            dcfg,
-            None,
-            false,
-            &mut st,
+            &su.mol, &su.obs, &su.dfbs, op, &su.spaces, cut, cal, dcfg, None, false, &mut st,
         )
         .unwrap();
         (pre, st)
@@ -9180,10 +9170,12 @@ mod memory_gate_tests {
     /// path too when the maps drop nothing. Pairs the skip proves empty are empty.
     #[test]
     fn the_occupied_gate_does_not_depend_on_where_its_strips_are() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
         use ferric_core::memory::choices::{snapshot, Choice, OVER_BUDGET_SITE};
         use ferric_core::memory::pool;
         use ferric_tensors::store::scratch::with_free_bytes;
-        let _g = ferric_testkit::pool::pool_lock();
         let c = case(4);
         let smooth = |budget: usize| AmplitudeLmp2Config {
             switch_ratio: 2.0,
