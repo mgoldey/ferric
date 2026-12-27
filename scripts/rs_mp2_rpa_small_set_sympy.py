@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The small fitting set of the long-range numbers of `delta-lr`.
+"""The small fitting set of the long-range numbers of `lr-rings`.
 
 Theory: book/src/26-rs-mp2-rpa/09-small-set.md; code:
 crates/ferric-core/src/basis/shell_choice.rs,
@@ -26,7 +26,7 @@ Checks
                    a fit in it has a pole; the erf-metric fit stays bounded by
                    the erf repulsion
   delta-order      an error in the integrals enters the long-range dRPA in
-                   second order and the delta-lr correction in third order of the
+                   second order and the lr-rings correction in third order of the
                    interaction strength
   ring-sign        a smaller positive interaction makes the dRPA energy less
                    negative

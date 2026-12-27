@@ -1,4 +1,4 @@
-//! SR-MP2 + LR-RPA range-separated correlation (Δ-form B and coupled-rings T).
+//! SR-MP2 + LR-RPA range-separated correlation (MP2 + LR rings, and MP2 + LR + mixed rings).
 //! See `book/src/26-rs-mp2-rpa/04-two-formulations.md`.
 
 use std::collections::BTreeSet;
@@ -32,21 +32,21 @@ use crate::PdepRpaConfig;
 /// contain all pure long-range rings. They differ in whether mixed SR×LR rings
 /// (3rd order and higher) are included.
 ///
-/// ## Formulation B — Δ-form (`DeltaLr`, default)
+/// ## MP2 + LR rings (`LrRings`, default)
 ///
 /// ```text
-/// E_c^B = E_MP2[Coulomb] + (E_dRPA[erf_ω] − 2·E_OS[erf_ω])
+/// E_c = E_MP2[Coulomb] + (E_dRPA[erf_ω] − 2·E_OS[erf_ω])
 /// ```
 ///
 /// Resums pure long-range rings via a single dRPA\[erf\] solve. Drops all mixed
 /// SR×LR rings at 3rd order and above (leading residual: 3·k_s·k_l·(k_s+k_l)/(4Δ²)
 /// in the one-mode ring model). Cost: 1 dRPA\[erf\] call.
 ///
-/// ## Formulation T — coupled rings (`CoupledRings`)
+/// ## MP2 + LR + mixed rings (`MixedRings`)
 ///
 /// ```text
-/// E_c^T = E_MP2[Coulomb] + (E_dRPA[Coulomb] − 2·E_OS[Coulomb])
-///                         − (E_dRPA[erfc_ω] − 2·E_OS[erfc_ω])
+/// E_c = E_MP2[Coulomb] + (E_dRPA[Coulomb] − 2·E_OS[Coulomb])
+///                       − (E_dRPA[erfc_ω] − 2·E_OS[erfc_ω])
 /// ```
 ///
 /// Screens ALL rings (full-Coulomb ΔdRPA), then un-screens the short-range-only
@@ -54,24 +54,27 @@ use crate::PdepRpaConfig;
 /// ALL mixed SR×LR rings; excludes pure-SR rings beyond 2nd order (avoiding
 /// dRPA's short-range self-correlation hole).
 ///
-/// Same exact limits as B: ω→0 ⇒ erfc→Coulomb, the two ΔdRPA terms cancel ⇒
+/// Same exact limits as `LrRings`: ω→0 ⇒ erfc→Coulomb, the two ΔdRPA terms cancel ⇒
 /// plain MP2; ω→∞ ⇒ erfc→0 ⇒ MP2 + ΔdRPA\[Coulomb\]. Cost: 2 dRPA calls
 /// (Coulomb + erfc).
 ///
 /// ## TOML / Python knob
 ///
-/// TOML: `[mp2] formulation = "delta-lr"` (default) or `"coupled-rings"`
-/// Python: `run_rs_mp2_rpa(..., formulation="delta-lr")` (default) or
-///         `formulation="coupled-rings"`
+/// TOML: `[mp2] formulation = "lr-rings"` (default) or `"mixed-rings"`
+/// Python: `run_rs_mp2_rpa(..., formulation="lr-rings")` (default) or
+///         `formulation="mixed-rings"`
+///
+/// The earlier names `delta-lr` and `coupled-rings` are read as `lr-rings` and
+/// `mixed-rings` ([`RsMp2RpaFormulation::parse`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RsMp2RpaFormulation {
-    /// Δ-form (formulation B): E_MP2\[Coulomb\] + (E_dRPA\[erf\] − 2·E_OS\[erf\]).
+    /// MP2 + LR rings: E_MP2\[Coulomb\] + (E_dRPA\[erf\] − 2·E_OS\[erf\]).
     /// Pure-LR rings only; mixed SR×LR rings dropped. Default.
     #[default]
-    DeltaLr,
-    /// Coupled-rings (formulation T): MP2 + ΔdRPA\[Coulomb\] − ΔdRPA\[erfc\].
-    /// Adds all mixed SR×LR rings vs DeltaLr; no pure-SR rings ≥3rd order.
-    CoupledRings,
+    LrRings,
+    /// MP2 + LR + mixed rings: MP2 + ΔdRPA\[Coulomb\] − ΔdRPA\[erfc\].
+    /// Adds all mixed SR×LR rings vs LrRings; no pure-SR rings ≥3rd order.
+    MixedRings,
 }
 
 /// One of the three operators a formulation reads, relative to the split
@@ -91,16 +94,43 @@ enum Range {
     Sr = 2,
 }
 
+/// The names of `formulations`, for a message.
+fn formulation_names(formulations: &[RsMp2RpaFormulation]) -> String {
+    let names: Vec<_> = formulations.iter().map(|f| f.name()).collect();
+    names.join(", ")
+}
+
 impl RsMp2RpaFormulation {
+    /// The input and output name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::LrRings => "lr-rings",
+            Self::MixedRings => "mixed-rings",
+        }
+    }
+
+    /// The formulation `name` selects: a [`name`](Self::name), or the earlier
+    /// name of the same formulation (`delta-lr`, `coupled-rings`). The error
+    /// lists the current names.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "lr-rings" | "delta-lr" => Ok(Self::LrRings),
+            "mixed-rings" | "coupled-rings" => Ok(Self::MixedRings),
+            other => Err(format!(
+                "unknown formulation \"{other}\"; expected \"lr-rings\" or \"mixed-rings\""
+            )),
+        }
+    }
+
     /// The `(range, sign)` terms of `E_corr = E_MP2[C] + Σ sign · Δ[range]`.
     ///
-    /// B is `{(Lr, +1)}`; T is `{(Full, +1), (Sr, −1)}`. Terms are applied in
-    /// this order. An exchange-corrected T would change only how the ring
+    /// `LrRings` is `{(Lr, +1)}`; `MixedRings` is `{(Full, +1), (Sr, −1)}`. Terms
+    /// are applied in this order. An exchange-corrected `MixedRings` would change only how the ring
     /// energy of a range is formed (the ring kernel), not these terms.
     fn terms(self) -> &'static [(Range, f64)] {
         match self {
-            Self::DeltaLr => &[(Range::Lr, 1.0)],
-            Self::CoupledRings => &[(Range::Full, 1.0), (Range::Sr, -1.0)],
+            Self::LrRings => &[(Range::Lr, 1.0)],
+            Self::MixedRings => &[(Range::Full, 1.0), (Range::Sr, -1.0)],
         }
     }
 }
@@ -131,7 +161,7 @@ fn ring_if_needed(
 /// Which range-separation kernel splits Coulomb into short + long range.
 ///
 /// Both choices satisfy the SAME split identity (SR + LR = Coulomb) and thus give
-/// the SAME exact limits, so either drops into formulations B and T without
+/// the SAME exact limits, so either drops into both formulations without
 /// changing the ring-diagram telescoping. They differ only in the *shape* of the
 /// attenuator, which changes intermediate-ω behavior (basis-set convergence,
 /// π-stack over/under-binding), not the ω→0 / ω→∞ endpoints.
@@ -149,8 +179,8 @@ pub enum Attenuator {
     /// The terf kernel is not positive definite, so it is never fitted in its
     /// own metric: the long-range integrals are Coulomb RI minus terfc RI (the
     /// signed factor `ferric_mo::pair_blocks::SignedBOv`), the LR dRPA is the
-    /// signed log-det ([`crate::energy::signed_drpa_energy`]), and formulation
-    /// B refuses PDEP truncation, the Laplace χ₀ and the Boys-screened χ₀.
+    /// signed log-det ([`crate::energy::signed_drpa_energy`]), and
+    /// `LrRings` refuses PDEP truncation, the Laplace χ₀ and the Boys-screened χ₀.
     Terf,
 }
 
@@ -164,7 +194,7 @@ pub enum Attenuator {
 /// point (the Coulomb ring once per scan); the preflight already charges the
 /// dRPA phase for every scan, so no extra charge is needed. The terf long
 /// range with `All` takes the signed log-det and so its refusals
-/// ([`RsMp2RpaConfig::drpa`] truncation, Laplace and Boys chi0), even for T.
+/// ([`RsMp2RpaConfig::drpa`] truncation, Laplace and Boys chi0), even for `MixedRings`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RingSelection {
     /// Only the rings the requested formulations read. Default.
@@ -213,8 +243,7 @@ pub struct RsMp2RpaConfig {
     /// Note: the nested `drpa.frozen_core` field is ignored — `cfg.frozen_core`
     /// is authoritative and overwrites it before each RPA call.
     pub drpa: PdepRpaConfig,
-    /// Which algebraic formulation to use. Default is `DeltaLr` (formulation B),
-    /// which preserves all existing behavior.
+    /// Which algebraic formulation to use. Default is `LrRings`.
     pub formulation: RsMp2RpaFormulation,
     /// Which dRPA rings to compute beyond the formulation's own. Default
     /// [`RingSelection::Needed`].
@@ -223,7 +252,7 @@ pub struct RsMp2RpaConfig {
     /// long-range interaction needs, to this threshold
     /// ([`ferric_integrals::long_range_aux::long_range_auxiliary`]); one
     /// choice per operator pair. `None` (default) uses the full set. For
-    /// [`RsMp2RpaFormulation::DeltaLr`] only. The terf long range is then fitted in the erf
+    /// [`RsMp2RpaFormulation::LrRings`] only. The terf long range is then fitted in the erf
     /// metric of the same omega ([`ferric_mo::metric_factor::CrossDressing`]).
     pub lr_aux_threshold: Option<f64>,
 }
@@ -242,7 +271,7 @@ impl Default for RsMp2RpaConfig {
             terf_omega: None,
             frozen_core: 0,
             drpa: PdepRpaConfig::default(),
-            formulation: RsMp2RpaFormulation::DeltaLr,
+            formulation: RsMp2RpaFormulation::LrRings,
             rings: RingSelection::Needed,
             lr_aux_threshold: None,
         }
@@ -285,12 +314,12 @@ impl std::fmt::Display for LrAuxStats {
 ///
 /// ## Formulation-specific fields
 ///
-/// - `e_drpa_lr` (`Some` for `DeltaLr`, `None` for `CoupledRings`): dRPA\[erf\] energy.
-/// - `e_corr_naive` (`Some` for `DeltaLr`, `None` for `CoupledRings`): diagnostic
-///   formulation A = E_MP2\[erfc\] + E_dRPA\[erf\]; missing SR×LR cross-range terms.
-/// - `e_delta_drpa_full` (`Some` for `CoupledRings`, `None` for `DeltaLr`):
+/// - `e_drpa_lr` (`Some` for `LrRings`, `None` for `MixedRings`): dRPA\[erf\] energy.
+/// - `e_corr_split` (`Some` for `LrRings`, `None` for `MixedRings`): diagnostic
+///   SR-MP2 + LR-dRPA = E_MP2\[erfc\] + E_dRPA\[erf\]; missing SR×LR cross-range terms.
+/// - `e_delta_drpa_full` (`Some` for `MixedRings`, `None` for `LrRings`):
 ///   ΔdRPA\[Coulomb\] = E_dRPA\[Coulomb\] − 2·E_OS\[Coulomb\].
-/// - `e_delta_drpa_sr` (`Some` for `CoupledRings`, `None` for `DeltaLr`):
+/// - `e_delta_drpa_sr` (`Some` for `MixedRings`, `None` for `LrRings`):
 ///   ΔdRPA\[erfc\] = E_dRPA\[erfc\] − 2·E_OS\[erfc\] (the short-range ring contribution
 ///   that is subtracted to avoid double-counting pure-SR rings).
 #[derive(Debug, Clone)]
@@ -305,14 +334,14 @@ pub struct RsMp2RpaResult {
     pub e_lr_mp2: f64,
     /// Direct (ring) second-order term with the erf kernel = 2·E_OS\[erf\].
     pub e_dmp2_lr: f64,
-    /// E_dRPA\[erf\] (formulation B / DeltaLr only; None for CoupledRings).
+    /// E_dRPA\[erf\] (LrRings only; None for MixedRings).
     pub e_drpa_lr: Option<f64>,
-    /// Naive sum E_MP2\[erfc\] + E_dRPA\[erf\] (formulation A, diagnostic, DeltaLr only).
+    /// SR-MP2 + LR-dRPA: E_MP2\[erfc\] + E_dRPA\[erf\] (`split`, diagnostic, LrRings only).
     /// Missing the 2·v_sr·v_lr cross-range correlation; reported to make that visible.
-    pub e_corr_naive: Option<f64>,
-    /// ΔdRPA\[Coulomb\] = E_dRPA\[Coulomb\] − 2·E_OS\[Coulomb\] (CoupledRings only).
+    pub e_corr_split: Option<f64>,
+    /// ΔdRPA\[Coulomb\] = E_dRPA\[Coulomb\] − 2·E_OS\[Coulomb\] (MixedRings only).
     pub e_delta_drpa_full: Option<f64>,
-    /// ΔdRPA\[erfc\] = E_dRPA\[erfc\] − 2·E_OS\[erfc\] (CoupledRings only).
+    /// ΔdRPA\[erfc\] = E_dRPA\[erfc\] − 2·E_OS\[erfc\] (MixedRings only).
     /// Subtracted from ΔdRPA\[Coulomb\] to exclude pure-SR rings beyond 2nd order.
     pub e_delta_drpa_sr: Option<f64>,
     /// Correlation energy of the selected formulation, without
@@ -348,6 +377,11 @@ pub struct RsMp2RpaResult {
 }
 
 impl RsMp2RpaResult {
+    /// The earlier name of [`e_corr_split`](Self::e_corr_split).
+    pub fn e_corr_naive(&self) -> Option<f64> {
+        self.e_corr_split
+    }
+
     /// The total correlation energy: `e_corr` plus the singles energy of a
     /// ROHF reference.
     pub fn e_corr_total(&self) -> f64 {
@@ -375,7 +409,7 @@ impl std::fmt::Display for RsMp2RpaResult {
 ///
 /// The driver builds one `RpaIntermediates` at a time and drops it before the
 /// next is built: the Coulomb set (MP2 spin components, plus the Coulomb dRPA
-/// for formulation T) first, then per ω the erf set and the erfc set in turn.
+/// for `MixedRings`) first, then per ω the erf set and the erfc set in turn.
 /// Inside each set the AO tensor is dropped when `b_ov` is built, before the
 /// spin components and the dRPA run. The estimate is therefore the largest
 /// phase of one set ([`crate::budget::scan_charge`]), with the AO tensor at
@@ -760,7 +794,7 @@ fn refuse_unsupported_signed_drpa(cfg: &RsMp2RpaConfig) -> Result<(), FerricErro
     match why {
         None => Ok(()),
         Some(w) => Err(FerricError::unsupported(
-            format!("rs-mp2-rpa terf, formulation B, with {w}"),
+            format!("rs-mp2-rpa terf, formulation lr-rings, with {w}"),
             "the long-range dRPA is the signed log-det of Coulomb RI minus terfc RI (the terf \
              kernel is not positive definite), which forms no static eigenbasis. Use \
              trunc_thresh = 0, chi0_backend = dense and chi0_sparsity = dense",
@@ -880,12 +914,12 @@ pub fn rs_mp2_lr_rpa_on(
     })
 }
 
-/// SR-MP2 + LR-RPA, Δ-form (B) or coupled-rings (T).
+/// SR-MP2 + LR-RPA: MP2 + LR rings, or MP2 + LR + mixed rings.
 ///
-/// **DeltaLr (B)**: replaces MP2's long-range direct ring series with its dRPA\[erf\]
+/// **LrRings**: replaces MP2's long-range direct ring series with its dRPA\[erf\]
 /// resummation. Exact limits: ω→0 ⇒ plain MP2; ω→∞ ⇒ MP2 + (dRPA − dMP2).
 ///
-/// **CoupledRings (T)**: screens all rings (ΔdRPA\[Coulomb\]) then un-screens the
+/// **MixedRings**: screens all rings (ΔdRPA\[Coulomb\]) then un-screens the
 /// pure-SR rings (−ΔdRPA\[erfc\]). Same exact limits; additionally includes all
 /// mixed SR×LR ring diagrams. Cost: 2 dRPA calls instead of 1.
 ///
@@ -952,9 +986,9 @@ pub fn rs_mp2_lr_rpa_scan_on(
 /// is ignored in favour of `formulations`.
 ///
 /// What is built once: the Coulomb RI intermediates and MP2 spin components,
-/// and (when T is requested) the Coulomb dRPA, none of which depend on ω. Per
-/// ω: the erf and erfc intermediates, shared by B and T; B's erf dRPA and T's
-/// erfc dRPA. Each intermediate is dropped before the next is built, so peak
+/// and (when `MixedRings` is requested) the Coulomb dRPA, none of which depend on ω. Per
+/// ω: the erf and erfc intermediates, shared by both formulations; the erf dRPA of
+/// `LrRings` and the erfc dRPA of `MixedRings`. Each intermediate is dropped before the next is built, so peak
 /// memory does not grow with `omegas.len()` (see [`scan_peak_bytes`]). The
 /// reference SCF is the caller's, so it is also done once.
 ///
@@ -1016,7 +1050,7 @@ pub fn rs_mp2_lr_rpa_r0_scan_on(
 ///
 /// What is shared is the same as for the ω scan: the reference SCF (the
 /// caller's), the Coulomb RI intermediates and MP2 spin components, and (when
-/// T is requested) the Coulomb dRPA. Per r0 only the terfc set and the
+/// `MixedRings` is requested) the Coulomb dRPA. Per r0 only the terfc set and the
 /// formulation's attenuated dRPA are built. Before this existed, a CLI
 /// `r0_sweep` re-ran the whole correlation stage per r0.
 ///
@@ -1085,7 +1119,7 @@ pub struct ErfTerfGrid<'a> {
 /// `cfg.attenuator`, `cfg.omega`, `cfg.r0` and `cfg.formulation` are ignored.
 ///
 /// Shared across both scans: the caller's SCF, the Coulomb RI intermediates
-/// and MP2 spin components, and (for T) the Coulomb dRPA. The Coulomb `b_ov`
+/// and MP2 spin components, and (for `MixedRings`) the Coulomb dRPA. The Coulomb `b_ov`
 /// stays through the terf points, which run first, and is dropped before the
 /// erf ones; the memory charge is the terf scan's.
 ///
@@ -1183,7 +1217,8 @@ fn scan_impl(
     for (i, f) in formulations.iter().enumerate() {
         if formulations[..i].contains(f) {
             return Err(FerricError::General(format!(
-                "rs-mp2-rpa formulation {f:?} listed twice"
+                "rs-mp2-rpa formulation {} listed twice",
+                f.name()
             )));
         }
     }
@@ -1235,16 +1270,16 @@ fn scan_impl(
         .collect())
 }
 
-/// Refuse `lr_aux_threshold` for anything but `DeltaLr`.
+/// Refuse `lr_aux_threshold` for anything but `LrRings`.
 fn refuse_small_set_of_rings(
     cfg: &RsMp2RpaConfig,
     formulations: &[RsMp2RpaFormulation],
 ) -> Result<(), FerricError> {
-    if cfg.lr_aux_threshold.is_some() && formulations != [RsMp2RpaFormulation::DeltaLr] {
+    if cfg.lr_aux_threshold.is_some() && formulations != [RsMp2RpaFormulation::LrRings] {
         return Err(FerricError::unsupported(
-            "rs-mp2-rpa lr_aux_threshold with coupled rings".to_string(),
-            "a smaller fitting set serves the long-range correction of delta-lr; \
-             the coupled rings are dRPAs of the Coulomb and the short-range interaction, which \
+            "rs-mp2-rpa lr_aux_threshold with mixed-rings".to_string(),
+            "a smaller fitting set serves the long-range correction of lr-rings; \
+             mixed-rings takes dRPAs of the Coulomb and the short-range interaction, which \
              need the full set",
         ));
     }
@@ -1316,9 +1351,9 @@ fn closed_pass(
     pass: &Pass<'_>,
 ) -> Result<Vec<Rings>, FerricError> {
     let run = format!(
-        "points={}, formulations={:?}",
+        "points={}, formulations={}",
         pass.ops.len(),
-        pass.formulations
+        formulation_names(pass.formulations)
     );
     let rings = pass.part.has_rings(pass.need);
     let (case, _persistent) = closed_case((mol, obs, dfbs), rhf, pass.cfg, rings, &run)?;
@@ -1870,7 +1905,7 @@ impl Rings {
     }
 
     /// `E_MP2[C] + Σ_k sign_k · Δ[range_k]` over `formulation.terms()`
-    /// (B: `E_MP2[C] + Δ[lr]`; T: `E_MP2[C] + Δ[C] − Δ[sr]`), with the
+    /// (`LrRings`: `E_MP2[C] + Δ[lr]`; `MixedRings`: `E_MP2[C] + Δ[C] − Δ[sr]`), with the
     /// per-range fields of [`RsMp2RpaResult`] read off the terms.
     /// `reference` is the SCF energy and the singles energy of a ROHF one.
     pub(crate) fn assemble(
@@ -1880,7 +1915,7 @@ impl Rings {
     ) -> RsMp2RpaResult {
         let [full, lr, sr] = self.terms;
         let mut e_corr = full.e_mp2;
-        let (mut e_drpa_lr, mut e_corr_naive) = (None, None);
+        let (mut e_drpa_lr, mut e_corr_split) = (None, None);
         let (mut e_delta_drpa_full, mut e_delta_drpa_sr) = (None, None);
         for &(range, sign) in formulation.terms() {
             let delta = self.delta(range);
@@ -1889,7 +1924,7 @@ impl Rings {
                 Range::Lr => {
                     let e_drpa = self.ring_energy(range);
                     e_drpa_lr = Some(e_drpa);
-                    e_corr_naive = Some(sr.e_mp2 + e_drpa);
+                    e_corr_split = Some(sr.e_mp2 + e_drpa);
                 }
                 Range::Full => e_delta_drpa_full = Some(delta),
                 Range::Sr => e_delta_drpa_sr = Some(delta),
@@ -1901,7 +1936,7 @@ impl Rings {
             e_lr_mp2: lr.e_mp2,
             e_dmp2_lr: lr.dmp2,
             e_drpa_lr,
-            e_corr_naive,
+            e_corr_split,
             e_delta_drpa_full,
             e_delta_drpa_sr,
             e_corr,
@@ -2159,9 +2194,10 @@ fn open_pass(
         ferric_core::memory::resolve_budget_bytes(cfg.drpa.memory_budget_bytes);
     if open_scan_is_stored(cfg) {
         let label = format!(
-            "U-RS-MP2-RPA (naux={}, points={}, formulations={formulations:?})",
+            "U-RS-MP2-RPA (naux={}, points={}, formulations={})",
             dfbs.nbasis(),
-            ops.len()
+            ops.len(),
+            formulation_names(formulations)
         );
         let n_freq = if rings {
             cfg.drpa.quadrature.n_points
@@ -2193,13 +2229,14 @@ fn open_pass(
     let shapes = scan_shapes_unrestricted(mol, obs, nmo_of(uhf)?, dfbs, cfg)?;
     let label = format!(
         "U-RS-MP2-RPA preflight (naux={}, nocc_a={}, nvir_a={}, nocc_b={}, nvir_b={}, \
-         points={}, formulations={formulations:?})",
+         points={}, formulations={})",
         shapes.0.naux,
         shapes.0.nocc,
         shapes.0.nvir,
         shapes.1.nocc,
         shapes.1.nvir,
-        ops.len()
+        ops.len(),
+        formulation_names(formulations)
     );
     let (sa, sb) = shapes;
     let held = if cfg.attenuator == Attenuator::Terf {
@@ -2963,6 +3000,26 @@ mod tests {
         assert!(crate::budget::signed_quad_scratch_bytes(a.naux, w, a.n_workers) <= allowance);
     }
 
+    /// Both names of a formulation select it, its own name is the printed one,
+    /// and the error for any other text lists the current names only.
+    #[test]
+    fn formulation_names_and_earlier_names() {
+        use RsMp2RpaFormulation::{LrRings, MixedRings};
+        for (form, name, earlier) in [
+            (LrRings, "lr-rings", "delta-lr"),
+            (MixedRings, "mixed-rings", "coupled-rings"),
+        ] {
+            assert_eq!(form.name(), name);
+            assert_eq!(RsMp2RpaFormulation::parse(name), Ok(form));
+            assert_eq!(RsMp2RpaFormulation::parse(earlier), Ok(form));
+        }
+        for bad in ["split", "Lr-Rings", ""] {
+            let e = RsMp2RpaFormulation::parse(bad).unwrap_err();
+            assert!(e.contains("\"lr-rings\" or \"mixed-rings\""), "{e}");
+            assert!(!e.contains("delta-lr") && !e.contains("coupled"), "{e}");
+        }
+    }
+
     fn setup_h2() -> (Molecule, PreparedBasis, PreparedBasis, ScfResult) {
         let mol = Molecule::parse_xyz("2\nH2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
         let bs = basis::bundled("cc-pvdz").unwrap();
@@ -2983,7 +3040,7 @@ mod tests {
     }
 
     /// ω→0: erf(ωr)/r → 0, so dRPA[erf] and dMP2[erf] both vanish and the
-    /// Δ-form must reduce to plain RI-MP2. The correction is 4th-order small
+    /// `LrRings` must reduce to plain RI-MP2. The correction is 4th-order small
     /// in v_lr, so even ω=0.05 must be tight.
     ///
     /// Note: ω=0.05 Bohr⁻¹ is the tested floor — at this value the erf metric
@@ -3008,7 +3065,7 @@ mod tests {
         let r = rs_mp2_lr_rpa(&mol, &obs, &dfbs, &rhf, &cfg).unwrap();
         let drpa_lr = r.e_drpa_lr.unwrap();
         eprintln!(
-            "MP2 corr {:.10}  Δ-form corr {:.10}  ΔLR {:.2e}",
+            "MP2 corr {:.10}  LrRings corr {:.10}  ΔLR {:.2e}",
             full.mp2_corr,
             r.e_corr,
             drpa_lr - r.e_dmp2_lr
@@ -3022,7 +3079,7 @@ mod tests {
         assert!((r.total_energy - (rhf.energy + r.e_corr)).abs() < 1e-12);
     }
 
-    /// ω→∞: erf → Coulomb, so the Δ-form must equal
+    /// ω→∞: erf → Coulomb, so `LrRings` must equal
     /// E_MP2[Coulomb] + (E_dRPA[Coulomb] − 2·E_OS[Coulomb]) computed explicitly.
     /// Pins the dRPA energy convention against the MP2 spin components.
     ///
@@ -3052,7 +3109,7 @@ mod tests {
             run_pdep_rpa(&mol, &obs, &dfbs, Operator::coulomb(), &rhf, &drpa_cfg).unwrap();
         let expected = sc.e_total + drpa_coul.e_rpa - 2.0 * sc.e_os;
         eprintln!(
-            "Δ-form(ω=200) {:.10}  MP2+ΔdRPA[Coulomb] {:.10}",
+            "LrRings(ω=200) {:.10}  MP2+ΔdRPA[Coulomb] {:.10}",
             r.e_corr, expected
         );
         assert!(
@@ -3064,13 +3121,13 @@ mod tests {
         assert!((r.total_energy - (rhf.energy + r.e_corr)).abs() < 1e-12);
     }
 
-    /// CoupledRings, ω→0: the two ΔdRPA terms (Coulomb and erfc) become equal
+    /// MixedRings, ω→0: the two ΔdRPA terms (Coulomb and erfc) become equal
     /// (erfc → Coulomb as ω→0), so their difference cancels and e_corr → plain MP2.
     /// NOTE: the margin is cancellation-limited, not slack — at ω=0.05 the two
     /// ΔdRPA terms are each ~7.9e-3 Ha and the residual is ~7.9e-6 against the
     /// 1e-5 tolerance (79% of budget). A wider test ω would fail this limit.
     #[test]
-    fn coupled_rings_omega_to_zero_reduces_to_mp2() {
+    fn mixed_rings_omega_to_zero_reduces_to_mp2() {
         let (mol, obs, dfbs, rhf) = setup_h2();
         let full = ferric_mp2::rimp2::ri_mp2(
             &mol,
@@ -3083,34 +3140,34 @@ mod tests {
         .unwrap();
         let cfg = RsMp2RpaConfig {
             omega: 0.05,
-            formulation: RsMp2RpaFormulation::CoupledRings,
+            formulation: RsMp2RpaFormulation::MixedRings,
             ..Default::default()
         };
         let r = rs_mp2_lr_rpa(&mol, &obs, &dfbs, &rhf, &cfg).unwrap();
         let delta_full = r.e_delta_drpa_full.unwrap();
         let delta_sr = r.e_delta_drpa_sr.unwrap();
         eprintln!(
-            "CoupledRings(ω=0.05): MP2={:.10}  e_corr={:.10}  ΔdRPA_full={:.4e}  ΔdRPA_sr={:.4e}  diff={:.2e}",
+            "MixedRings(ω=0.05): MP2={:.10}  e_corr={:.10}  ΔdRPA_full={:.4e}  ΔdRPA_sr={:.4e}  diff={:.2e}",
             full.mp2_corr, r.e_corr, delta_full, delta_sr, r.e_corr - full.mp2_corr
         );
         assert!(
             (r.e_corr - full.mp2_corr).abs() < 1e-5,
-            "CoupledRings ω→0 must reduce to MP2: {} vs {}",
+            "MixedRings ω→0 must reduce to MP2: {} vs {}",
             r.e_corr,
             full.mp2_corr
         );
         assert!((r.total_energy - (rhf.energy + r.e_corr)).abs() < 1e-12);
     }
 
-    /// CoupledRings, ω→∞: erfc→0, so ΔdRPA[erfc]→0 and e_corr →
+    /// MixedRings, ω→∞: erfc→0, so ΔdRPA[erfc]→0 and e_corr →
     /// E_MP2[Coulomb] + ΔdRPA[Coulomb], which must equal the same explicit
-    /// MP2+ΔdRPA[Coulomb] value as the DeltaLr omega→∞ test.
+    /// MP2+ΔdRPA[Coulomb] value as the LrRings omega→∞ test.
     #[test]
-    fn coupled_rings_omega_to_infinity_is_mp2_plus_delta_drpa() {
+    fn mixed_rings_omega_to_infinity_is_mp2_plus_delta_drpa() {
         let (mol, obs, dfbs, rhf) = setup_h2();
         let cfg = RsMp2RpaConfig {
             omega: 200.0,
-            formulation: RsMp2RpaFormulation::CoupledRings,
+            formulation: RsMp2RpaFormulation::MixedRings,
             ..Default::default()
         };
         let r = rs_mp2_lr_rpa(&mol, &obs, &dfbs, &rhf, &cfg).unwrap();
@@ -3126,14 +3183,14 @@ mod tests {
             run_pdep_rpa(&mol, &obs, &dfbs, Operator::coulomb(), &rhf, &drpa_cfg).unwrap();
         let expected = sc.e_total + drpa_coul.e_rpa - 2.0 * sc.e_os;
         eprintln!(
-            "CoupledRings(ω=200): e_corr={:.10}  MP2+ΔdRPA[Coulomb]={:.10}  diff={:.2e}",
+            "MixedRings(ω=200): e_corr={:.10}  MP2+ΔdRPA[Coulomb]={:.10}  diff={:.2e}",
             r.e_corr,
             expected,
             r.e_corr - expected
         );
         assert!(
             (r.e_corr - expected).abs() < 1e-6,
-            "CoupledRings ω→∞ limit broken: {} vs {}",
+            "MixedRings ω→∞ limit broken: {} vs {}",
             r.e_corr,
             expected
         );
@@ -3141,16 +3198,16 @@ mod tests {
     }
 
     /// The shared-intermediate fusion must change NOTHING. Reconstruct the
-    /// CoupledRings energy at a realistic ω from independent
+    /// MixedRings energy at a realistic ω from independent
     /// ri_mp2_spin_components + run_pdep_rpa calls (the pre-fusion recipe) and
     /// demand bit-level agreement with the fused production path.
     #[test]
-    fn coupled_rings_fusion_is_bit_identical() {
+    fn mixed_rings_fusion_is_bit_identical() {
         let (mol, obs, dfbs, rhf) = setup_h2();
         let omega = 0.42;
         let cfg = RsMp2RpaConfig {
             omega,
-            formulation: RsMp2RpaFormulation::CoupledRings,
+            formulation: RsMp2RpaFormulation::MixedRings,
             ..Default::default()
         };
         let fused = rs_mp2_lr_rpa(&mol, &obs, &dfbs, &rhf, &cfg).unwrap();
@@ -3194,7 +3251,7 @@ mod tests {
     // These tests need the interpolation tables: the repository's committed
     // `terf-tables/`, or those of FERRIC_TERF_TABLE_DIR. They fail without them.
 
-    /// terf, large r0 (ω→0): terf→0 ⇒ both DeltaLr and CoupledRings reduce to
+    /// terf, large r0 (ω→0): terf→0 ⇒ both LrRings and MixedRings reduce to
     /// plain RI-MP2. r0=20 Bohr ⇒ ω≈0.035 Bohr⁻¹.
     #[test]
     fn terf_large_r0_reduces_to_mp2() {
@@ -3210,8 +3267,8 @@ mod tests {
         )
         .unwrap();
         for form in [
-            RsMp2RpaFormulation::DeltaLr,
-            RsMp2RpaFormulation::CoupledRings,
+            RsMp2RpaFormulation::LrRings,
+            RsMp2RpaFormulation::MixedRings,
         ] {
             let cfg = RsMp2RpaConfig {
                 attenuator: Attenuator::Terf,
@@ -3260,8 +3317,8 @@ mod tests {
             run_pdep_rpa(&mol, &obs, &dfbs, Operator::coulomb(), &rhf, &rpa_cfg).unwrap();
         let expected = sc.e_total + rpa_coul.e_rpa - 2.0 * sc.e_os;
         for form in [
-            RsMp2RpaFormulation::DeltaLr,
-            RsMp2RpaFormulation::CoupledRings,
+            RsMp2RpaFormulation::LrRings,
+            RsMp2RpaFormulation::MixedRings,
         ] {
             let cfg = RsMp2RpaConfig {
                 attenuator: Attenuator::Terf,
@@ -3417,8 +3474,8 @@ mod tests {
         let (mol, obs, dfbs, rhf) = setup_water_cs();
         let uhf = lift_to_unrestricted(&rhf);
         for formulation in [
-            RsMp2RpaFormulation::DeltaLr,
-            RsMp2RpaFormulation::CoupledRings,
+            RsMp2RpaFormulation::LrRings,
+            RsMp2RpaFormulation::MixedRings,
         ] {
             let cfg = RsMp2RpaConfig {
                 formulation,
@@ -3572,8 +3629,8 @@ mod tests {
             .dmp2;
         let full = ump2.mp2_corr + e_urpa - d_c;
         for formulation in [
-            RsMp2RpaFormulation::DeltaLr,
-            RsMp2RpaFormulation::CoupledRings,
+            RsMp2RpaFormulation::LrRings,
+            RsMp2RpaFormulation::MixedRings,
         ] {
             let at = |omega: f64| {
                 rs_mp2_lr_rpa(
@@ -3603,7 +3660,7 @@ mod tests {
             // ω → 0: the leading long-range term is at least linear in ω (the
             // fitted erf(ωr)/r ≈ 2ω/√π − …), so a fourfold smaller ω cuts the
             // gap by ≥ 4, and at ω = 0.0125 it is below 1e-5 (closed shell:
-            // 1e-5 at ω = 0.05 on H2, where T is cancellation-limited). A gap
+            // 1e-5 at ω = 0.05 on H2, where MixedRings is cancellation-limited). A gap
             // already at the 1e-11 rounding floor needs no ratio.
             assert!(
                 l4 < 1e-5 && (l4 * 4.0 <= l || l4 < 1e-11),

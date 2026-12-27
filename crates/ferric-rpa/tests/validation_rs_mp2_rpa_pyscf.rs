@@ -1,5 +1,5 @@
 //! VALIDATION tier — validation.md Anchors row "RS-MP2-RPA at production ω"
-//! (`rs_mp2_lr_rpa`, formulations `DeltaLr` (B) and `CoupledRings` (T), the
+//! (`rs_mp2_lr_rpa`, formulations `LrRings` and `MixedRings`, the
 //! erf/erfc split at the default ω = 0.420 Å⁻¹ = 0.222254 Bohr⁻¹).
 //!
 //! Runs only in the weekly `validation` CI job (and on demand):
@@ -16,12 +16,12 @@
 //! | `e_mp2_full` | Coulomb 1/r | SC[C].E_MP2 |
 //! | `e_sr_mp2` | erfc(ωr)/r | SC[erfc].E_MP2 |
 //! | `e_lr_mp2`, `e_dmp2_lr` | erf(ωr)/r | SC[erf].E_MP2, 2·SC[erf].E_OS |
-//! | B `e_drpa_lr` | erf | E_dRPA[erf] |
-//! | B `e_corr_naive` | erfc, erf | SC[erfc].E_MP2 + E_dRPA[erf] |
-//! | B `e_corr` | Coulomb, erf | SC[C].E_MP2 + E_dRPA[erf] − 2·SC[erf].E_OS |
-//! | T `e_delta_drpa_full` | Coulomb | E_dRPA[C] − 2·SC[C].E_OS |
-//! | T `e_delta_drpa_sr` | erfc | E_dRPA[erfc] − 2·SC[erfc].E_OS |
-//! | T `e_corr` | Coulomb, erfc | SC[C].E_MP2 + Δfull − Δsr |
+//! | lr-rings `e_drpa_lr` | erf | E_dRPA[erf] |
+//! | lr-rings `e_corr_split` | erfc, erf | SC[erfc].E_MP2 + E_dRPA[erf] |
+//! | lr-rings `e_corr` | Coulomb, erf | SC[C].E_MP2 + E_dRPA[erf] − 2·SC[erf].E_OS |
+//! | mixed-rings `e_delta_drpa_full` | Coulomb | E_dRPA[C] − 2·SC[C].E_OS |
+//! | mixed-rings `e_delta_drpa_sr` | erfc | E_dRPA[erfc] − 2·SC[erfc].E_OS |
+//! | mixed-rings `e_corr` | Coulomb, erfc | SC[C].E_MP2 + Δfull − Δsr |
 //!
 //! The operator is in the 3-centre integrals AND the RI metric; the RHF is
 //! the full-Coulomb RHF. No attenuated nuclear attraction is used.
@@ -109,17 +109,18 @@
 //! # Physics hypothesis vs artifact hypothesis
 //!
 //! If ferric is right, each field sits at PySCF + metric_shift +
-//! integral_shift to the floating-point floor. A ring-coefficient slip (1·E_OS for 2·E_OS in the Δ form) moves B
+//! integral_shift to the floating-point floor. A ring-coefficient slip (1·E_OS for 2·E_OS)
+//! moves lr-rings
 //! `e_corr` by E_OS[erf] (≥ 9e-5 Ha here) while `e_dmp2_lr` (recomputed after
 //! the match) still passes; a sign slip, by 4·E_OS[erf]; a swap of the
-//! formulations, by B − T (≥ 2e-3 Ha). The controls below are asserted
+//! formulations, by lr-rings − mixed-rings (≥ 2e-3 Ha). The controls below are asserted
 //! missed by ten times the bar. An operator-sign slip (erf for erfc) moves
 //! `e_sr_mp2` by E_MP2[erfc] − E_MP2[erf], which is most of E_MP2.
 //!
 //! # MUTATION (the ledger patch, `testdata/mutations/rs-mp2-rpa.patch`)
 //!
-//! `rs_mp2_rpa.rs`, `DeltaLr` arm: `let e_dmp2_lr = 2.0 * sc_lr.e_os;` →
-//! `1.0 * sc_lr.e_os` fails the B `e_corr` check of every case.
+//! `rs_mp2_rpa.rs`, `LrRings` arm: `let e_dmp2_lr = 2.0 * sc_lr.e_os;` →
+//! `1.0 * sc_lr.e_os` fails the lr-rings `e_corr` check of every case.
 //!
 //! A missing reference JSON is a HARD failure (panic naming the path).
 
@@ -339,7 +340,7 @@ fn check_orthonormal(ctx: &str, obs: &PreparedBasis, rhf: &ScfResult, r: &Value)
 /// Bar of the default elliptic rule against the 40-point Gauss–Legendre energy
 /// that the loop has just checked against PySCF's. The 40-point rule misses the
 /// plasmon formula by up to 1.0e-9 Ha per water and dRPA term (all electrons,
-/// aug-cc-pVDZ); the dimer's formulation T holds two terms.
+/// aug-cc-pVDZ); the dimer's mixed-rings energy holds two terms.
 const GL40_ERROR: f64 = 5e-9;
 
 /// δ: the largest relative difference of ferric's Gauss–Legendre nodes and
@@ -481,10 +482,10 @@ fn run_case(system: &str, basis_name: &str) {
         let q = &sys.r["quadratures"][nq.to_string()];
         let qctx = format!("{ctx} GL-{nq}");
         let dq = quadrature_delta(&qctx, q, nq);
-        let b = run(&sys, RsMp2RpaFormulation::DeltaLr, rpa_cfg(nq).quadrature);
+        let b = run(&sys, RsMp2RpaFormulation::LrRings, rpa_cfg(nq).quadrature);
         let t = run(
             &sys,
-            RsMp2RpaFormulation::CoupledRings,
+            RsMp2RpaFormulation::MixedRings,
             rpa_cfg(nq).quadrature,
         );
         let opt =
@@ -495,7 +496,7 @@ fn run_case(system: &str, basis_name: &str) {
             ("e_lr_mp2", b.e_lr_mp2),
             ("e_dmp2_lr", b.e_dmp2_lr),
             ("B_e_drpa_lr", opt(b.e_drpa_lr, "e_drpa_lr")),
-            ("B_e_corr_naive", opt(b.e_corr_naive, "e_corr_naive")),
+            ("B_e_corr_naive", opt(b.e_corr_split, "e_corr_split")),
             ("B_e_corr", b.e_corr),
             ("e_mp2_full", t.e_mp2_full),
             ("e_sr_mp2", t.e_sr_mp2),
@@ -534,22 +535,22 @@ fn run_case(system: &str, basis_name: &str) {
         }
         assert_misses(
             &qctx,
-            "B e_corr vs the T reference",
+            "lr-rings e_corr vs the mixed-rings reference",
             b.e_corr,
             num_ctx(q, "/fields/T_e_corr", &ctx),
             bars["B_e_corr"],
         );
         assert_misses(
             &qctx,
-            "T e_corr vs the B reference",
+            "mixed-rings e_corr vs the lr-rings reference",
             t.e_corr,
             num_ctx(q, "/fields/B_e_corr", &ctx),
             bars["T_e_corr"],
         );
         if nq == 40 {
             for (form, e_gl) in [
-                (RsMp2RpaFormulation::DeltaLr, b.e_corr),
-                (RsMp2RpaFormulation::CoupledRings, t.e_corr),
+                (RsMp2RpaFormulation::LrRings, b.e_corr),
+                (RsMp2RpaFormulation::MixedRings, t.e_corr),
             ] {
                 let e = run(&sys, form, QuadratureConfig::elliptic_default()).e_corr;
                 let d = (e - e_gl).abs();
@@ -563,7 +564,7 @@ fn run_case(system: &str, basis_name: &str) {
         }
     }
     eprintln!(
-        "{ctx}: worst B/T e_corr |ferric - PySCF| {:.2e} Ha (largest bar {:.2e})",
+        "{ctx}: worst lr-rings/mixed-rings e_corr |ferric - PySCF| {:.2e} Ha (largest bar {:.2e})",
         worst.0, worst.1
     );
 }

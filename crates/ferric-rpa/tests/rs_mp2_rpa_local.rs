@@ -33,8 +33,8 @@ use ferric_testkit::scan::{assert_smooth, water_dimer};
 
 const WATER: &str = "3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n";
 const BOTH: [RsMp2RpaFormulation; 2] = [
-    RsMp2RpaFormulation::DeltaLr,
-    RsMp2RpaFormulation::CoupledRings,
+    RsMp2RpaFormulation::LrRings,
+    RsMp2RpaFormulation::MixedRings,
 ];
 
 fn setup() -> (PreparedSystem, ScfResult, basis::BasisSet) {
@@ -113,12 +113,12 @@ fn eps_zero_is_the_ri_scan_and_the_error_shrinks_with_eps() {
         assert!((l.e_corr - e.e_corr).abs() < 2e-9, "e_corr {l:?} {e:?}");
     }
 
-    // ε > 0: B (index 0) and T (index 1) errors against the RI scan.
+    // ε > 0: lr-rings (index 0) and mixed-rings (index 1) errors against the RI scan.
     let eps_list = [3e-3, 1e-3, 3e-4, 1e-4];
     let mut err_b = Vec::new();
     let mut err_t = Vec::new();
     println!(
-        "eps       err(B)        err(T)        err(D[C])     err(D[SR])    err(ring C)   err(dMP2 C)"
+        "eps       err(lr-rings)        err(mixed-rings)        err(D[C])     err(D[SR])    err(ring C)   err(dMP2 C)"
     );
     for &eps in &eps_list {
         let r = run(eps);
@@ -145,7 +145,7 @@ fn eps_zero_is_the_ri_scan_and_the_error_shrinks_with_eps() {
         (e0 / e1).ln() / (eps_list[0] / eps_list[3]).ln()
     };
     println!(
-        "log-log slope over 3e-3..1e-4: B {:.2}, T {:.2}",
+        "log-log slope over 3e-3..1e-4: lr-rings {:.2}, mixed-rings {:.2}",
         slope(&err_b),
         slope(&err_t)
     );
@@ -174,8 +174,8 @@ fn the_energy_does_not_step_along_a_scan() {
         }
     }
     let [smooth_b, sharp_b, smooth_t, sharp_t] = &curves;
-    assert_smooth("rs-mp2-rpa local, delta-lr", smooth_b, sharp_b, 1e-9);
-    assert_smooth("rs-mp2-rpa local, coupled-rings", smooth_t, sharp_t, 1e-9);
+    assert_smooth("rs-mp2-rpa local, lr-rings", smooth_b, sharp_b, 1e-9);
+    assert_smooth("rs-mp2-rpa local, mixed-rings", smooth_t, sharp_t, 1e-9);
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn refusals() {
     let (sys, rhf, aux_bs) = setup();
     let aux = sys.prepare_aux(&aux_bs).unwrap();
     let cfg = RsMp2RpaConfig::default();
-    let f = &[RsMp2RpaFormulation::DeltaLr];
+    let f = &[RsMp2RpaFormulation::LrRings];
     let go = |cfg: &RsMp2RpaConfig, eps: f64| {
         rs_mp2_lr_rpa_local_on(&aux, &rhf, cfg, &RsMp2RpaLocal::new(eps), &points(), f)
     };

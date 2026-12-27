@@ -8,15 +8,15 @@ Code (crates/ferric-rpa/src/rs_mp2_rpa.rs rs_mp2_lr_rpa,
 crates/ferric-mp2/src/rimp2.rs pair_energy):
   E_OS  = sum_ijab (ia|jb)^2 / D,  E_SS = sum_ijab (ia|jb)[(ia|jb) - (ib|ja)] / D,
   D = e_i + e_j - e_a - e_b,  E_MP2 = E_OS + E_SS,
-  B (DeltaLr, default):  E = E_MP2[C] + E_dRPA[lr] - 2 E_OS[lr]
-  T (CoupledRings):      E = E_MP2[C] + (E_dRPA[C] - 2 E_OS[C]) - (E_dRPA[sr] - 2 E_OS[sr])
+  lr-rings (default):  E = E_MP2[C] + E_dRPA[lr] - 2 E_OS[lr]
+  mixed-rings:         E = E_MP2[C] + (E_dRPA[C] - 2 E_OS[C]) - (E_dRPA[sr] - 2 E_OS[sr])
 with (ia|jb)_C = (ia|jb)_sr + (ia|jb)_lr (erf + erfc = 1).
 
   1  One-mode ring model (sympy): E_dRPA(b) = 1/2 (sqrt(D (D + 2b)) - D - b)
-     = -b^2/(4D) + b^3/(4D^2) + O(b^4). With b = b_s + b_l the B form is
-     exact through second order, its third-order term is b_l^3/(4D^2), the
-     T form's is (b_C^3 - b_s^3)/(4D^2), and T - B = 3 b_s b_l (b_s + b_l)/(4D^2)
-     at third order: the mixed SR x LR rings B drops (the residual quoted in
+     = -b^2/(4D) + b^3/(4D^2) + O(b^4). With b = b_s + b_l lr-rings is
+     exact through second order, its third-order term is b_l^3/(4D^2), that of
+     mixed-rings is (b_C^3 - b_s^3)/(4D^2), and mixed-rings - lr-rings = 3 b_s b_l (b_s + b_l)/(4D^2)
+     at third order: the mixed SR x LR rings that lr-rings drops (the residual quoted in
      the RsMp2RpaFormulation doc).
   2  Ring expansion of drCCD (numpy, many modes): with B = 2K, the Riccati
      amplitudes T = sum_n lambda^n T_n give E^(2) = 1/2 sum B o T_1 = 2 E_OS
@@ -26,8 +26,8 @@ with (ia|jb)_C = (ia|jb)_sr + (ia|jb)_lr (erf + erfc = 1).
      from the Cauchy integral on a circle in complex lambda.
   3  No double counting: on a model with K_C = K_s + K_l, the lambda^2
      coefficient of both combinations equals E_MP2[C] (exchange included),
-     and the lambda^3 coefficients are E^(3)[lr] (B) and
-     E^(3)[C] - E^(3)[sr] (T), from the exact ring recursion.
+     and the lambda^3 coefficients are E^(3)[lr] (lr-rings) and
+     E^(3)[C] - E^(3)[sr] (mixed-rings), from the exact ring recursion.
   4  E_OS + E_SS equals the spin-orbital MP2 1/4 sum |<ij||ab>|^2/D
      (independent route for the pair_energy transcription).
   5  Limits: K_l = 0 (omega -> 0) gives E_MP2[C] for both forms; K_s = 0
@@ -92,7 +92,7 @@ def one_mode():
         "one-mode-b-second",
         sp.simplify(sb.coeff(lam, 2) - e2(bc)) == 0
         and sp.simplify(st.coeff(lam, 2) - e2(bc)) == 0,
-        "B and T: lambda^2 term is E_MP2[C]",
+        "both formulations: lambda^2 term is E_MP2[C]",
     )
     third_b = sp.simplify(sb.coeff(lam, 3))
     third_t = sp.simplify(st.coeff(lam, 3))
@@ -270,7 +270,7 @@ def many_mode():
     check(
         "mixed-rings-nonzero",
         abs(mixed) > 1e-6,
-        f"T - B at third order = {mixed:.3e} (the SR x LR rings)",
+        f"mixed-rings - lr-rings at third order = {mixed:.3e} (the SR x LR rings)",
     )
 
     # 5. Limits.
@@ -289,7 +289,7 @@ def many_mode():
     check(
         "omega-to-infinity",
         abs(liminf_b - full) < 1e-14 and abs(liminf_t - full) < 1e-14,
-        "both -> MP2 + dRPA - 2 E_OS",
+        "both -> E_MP2[C] + E_dRPA[C] - 2 E_OS[C]",
     )
 
 

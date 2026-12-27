@@ -83,8 +83,8 @@ fn packed_and_spill_tiers_are_admitted_by_the_pool() {
                     &cfg_at(b),
                     &[0.42 * ANG_INV],
                     &[
-                        RsMp2RpaFormulation::DeltaLr,
-                        RsMp2RpaFormulation::CoupledRings,
+                        RsMp2RpaFormulation::LrRings,
+                        RsMp2RpaFormulation::MixedRings,
                     ],
                 );
                 clear_global();

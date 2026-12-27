@@ -405,7 +405,7 @@ tests in the last column print it):
 | local dRPA | $3.7\times10^{-7}$ | $3.2\times10^{-9}$ | same |
 | local OP-MP3 | $2.0\times10^{-6}$ | $2.4\times10^{-9}$ | same |
 | local LinLCCD (full) | $1.6\times10^{-6}$ | $1.6\times10^{-9}$ | `ferric-cc/tests/linlccd_amplitude.rs` |
-| rs-mp2-rpa, separate operators, `coupled-rings` | $2.4\times10^{-6}$ | $1.7\times10^{-9}$ | `ferric-rpa/tests/rs_mp2_rpa_local.rs` |
+| rs-mp2-rpa, separate operators, `mixed-rings` | $2.4\times10^{-6}$ | $1.7\times10^{-9}$ | `ferric-rpa/tests/rs_mp2_rpa_local.rs` |
 
 The integral-direct run has its maps opened so far that they drop nothing.
 

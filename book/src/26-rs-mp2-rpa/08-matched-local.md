@@ -3,7 +3,7 @@
 <!-- status: edit; registry: rs-mp2-rpa-matched-local -->
 
 Local MP2 drops distant pairs of orbitals because they correlate weakly. In
-formulation B of section @sec:two-formulations the direct long-range part of
+the formulation `lr-rings` of section @sec:two-formulations the direct long-range part of
 MP2 is subtracted again, because the dRPA replaces it. For a distant pair
 that part is nearly all of the MP2 energy. So there are two ways to make the
 second-order terms local. If the MP2 energy is truncated and the subtraction
@@ -37,13 +37,13 @@ pair exchange $(i,a) \leftrightarrow (j,b)$; `PairSystem` refuses any other patt
 
 ## The energy on one kept set {#matched-local-energy}
 
-B is $E_{\mathrm{MP2}}[\mathrm C] - 2E_{\mathrm{OS}}[\mathrm{lr}] + E_{\mathrm{dRPA}}[\mathrm{lr}]$
+`lr-rings` is $E_{\mathrm{MP2}}[\mathrm C] - 2E_{\mathrm{OS}}[\mathrm{lr}] + E_{\mathrm{dRPA}}[\mathrm{lr}]$
 (@eq:two-formulations-1). Write its first two terms with amplitudes, and
 solve for both sets of amplitudes on the same $K$:
 
 $$ E_{\mathrm{MP2}}[\mathrm C]{}(K) = -\langle(2-\mathcal S)\,t_{\mathrm C}(K),\,J_{\mathrm C}\rangle, \qquad E_{\mathrm{dMP2}}[\mathrm{lr}]{}(K) = -2\,\langle t_l(K),\,J_l\rangle, \label{eq:matched-local-terms} $$
 
-$$ E^{\mathrm B}_c(K) = E_{\mathrm{MP2}}[\mathrm C]{}(K) - E_{\mathrm{dMP2}}[\mathrm{lr}]{}(K) + E_{\mathrm{dRPA}}[\mathrm{lr}] . \label{eq:matched-local-energy} $$
+$$ E^{\mathrm{lr\text{-}rings}}_c(K) = E_{\mathrm{MP2}}[\mathrm C]{}(K) - E_{\mathrm{dMP2}}[\mathrm{lr}]{}(K) + E_{\mathrm{dRPA}}[\mathrm{lr}] . \label{eq:matched-local-energy} $$
 
 The dRPA term is not truncated. The subtraction has no $\mathcal S$: the
 second-order ring is direct only (@eq:rsrpa-ring2-2eos), so the long-range
@@ -83,7 +83,7 @@ other symbols. Now put $d_{\mathrm C} = d_s + d_l$ into $e_{\mathrm C}$ and
 subtract $e_l$. The direct part of $e_{\mathrm C}$ contains
 $2\langle d_l, \mathcal A d_l\rangle$, which is exactly $e_l$:
 
-$$ E^{\mathrm B}_c(K) - E^{\mathrm B}_c = e_{\mathrm C} - e_l = 2\,\langle d_s, \mathcal A\,d_s\rangle + 4\,\langle d_s, \mathcal A\,d_l\rangle - \langle\mathcal S\,d_{\mathrm C}, \mathcal A\,d_{\mathrm C}\rangle . \label{eq:matched-local-error} $$
+$$ E^{\mathrm{lr\text{-}rings}}_c(K) - E^{\mathrm{lr\text{-}rings}}_c = e_{\mathrm C} - e_l = 2\,\langle d_s, \mathcal A\,d_s\rangle + 4\,\langle d_s, \mathcal A\,d_l\rangle - \langle\mathcal S\,d_{\mathrm C}, \mathcal A\,d_{\mathrm C}\rangle . \label{eq:matched-local-error} $$
 
 What remains is the direct short-range error, the cross error with one
 short-range and one long-range factor, and the exchange error. With the
@@ -117,7 +117,7 @@ error shrinks by $\eta^2$.
 
 **It has no sign.** $e_{\mathrm C}$ and $e_l$ are both non-negative, so
 
-$$ -e_l \;\le\; E^{\mathrm B}_c(K) - E^{\mathrm B}_c \;\le\; e_{\mathrm C} . $$
+$$ -e_l \;\le\; E^{\mathrm{lr\text{-}rings}}_c(K) - E^{\mathrm{lr\text{-}rings}}_c \;\le\; e_{\mathrm C} . $$
 
 The variational upper bound of local MP2 is lost. The matched error is the
 smaller one in magnitude exactly when $e_l < 2e_{\mathrm C}$. Since
@@ -219,7 +219,7 @@ $\omega$, so with diffuse functions the Gaussian tail starts further out.
   Hylleraas form (@eq:lmp2-hylleraas) of each term,
   $-\langle(2-\mathcal S)t_{\mathrm C}, 2J_{\mathrm C} - \mathcal A t_{\mathrm C}\rangle$ and
   $-2\langle t_l, 2J_l - \mathcal A t_l\rangle$, is off by order $\delta^2$.
-- **A form that contracts different operators.** B's second-order part can
+- **A form that contracts different operators.** The second-order part of `lr-rings` can
   also be written with short-range amplitudes,
   $-\langle t_s, w\rangle + \langle t_l, \mathcal SJ_l\rangle$ with
   $w = (2-\mathcal S)J_{\mathrm C} + (2-\mathcal S)J_l$. On a kept set the
@@ -258,7 +258,7 @@ $K$ in the place of the full space and $K \setminus e$ in the place of $K$.
 With $x_e$ the elements $e$ of $t_x(K)$ and
 $\mathcal Z = \mathcal A_{ee} - \mathcal A_{e,K\setminus e}\,\mathcal A_{K\setminus e,K\setminus e}^{-1}\,\mathcal A_{K\setminus e,e}$,
 
-$$ E^{\mathrm B}_c(K \setminus e) - E^{\mathrm B}_c(K) = 2\,\langle s_e, \mathcal Z\,(\mathrm C_e + l_e)\rangle - \langle\mathcal S\,\mathrm C_e, \mathcal Z\,\mathrm C_e\rangle . \label{eq:matched-local-jump} $$
+$$ E^{\mathrm{lr\text{-}rings}}_c(K \setminus e) - E^{\mathrm{lr\text{-}rings}}_c(K) = 2\,\langle s_e, \mathcal Z\,(\mathrm C_e + l_e)\rangle - \langle\mathcal S\,\mathrm C_e, \mathcal Z\,\mathrm C_e\rangle . \label{eq:matched-local-jump} $$
 
 For one distant pair the jump therefore decays with the short-range kernel
 and with the orbital overlap, while the complete subtraction jumps by

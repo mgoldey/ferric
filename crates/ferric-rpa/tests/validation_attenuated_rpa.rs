@@ -38,7 +38,7 @@
 //! `gw.rpa.RPA` to ~1e-14 Ha at the Coulomb kernel.
 //!
 //! Which attenuated energies are production: `rs_mp2_lr_rpa`'s default
-//! `DeltaLr` formulation uses the erf dRPA, `CoupledRings` the erfc dRPA, both
+//! `LrRings` formulation uses the erf dRPA, `MixedRings` the erfc dRPA, both
 //! through `run_pdep_rpa_from_intermediates` on `compute_rpa_intermediates`
 //! built with that operator — the same object tested here.
 //!

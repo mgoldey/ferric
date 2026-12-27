@@ -54,8 +54,8 @@
 //!
 //! Needs the terf interpolation tables (`FERRIC_TERF_TABLE_DIR`); fails without them.
 //!
-//! `paths_without_a_terf_fit_are_unchanged` pins the erf (B and T), terfc
-//! RI-MP2 and terf-T numbers that do not involve a terf fit; the values were
+//! `paths_without_a_terf_fit_are_unchanged` pins the erf (lr-rings and mixed-rings), terfc
+//! RI-MP2 and terf mixed-rings numbers that do not involve a terf fit; the values were
 //! recorded on the commit before the signed fit landed and checked to the
 //! last bit there and after (see the commit report). The committed bar is
 //! 1e-12 Ha so that a BLAS build that rounds differently does not fail it.
@@ -267,7 +267,7 @@ fn evaluate(sys: &Sys) -> Vec<Point> {
         &sys.rhf,
         &cfg,
         &omegas,
-        &[RsMp2RpaFormulation::DeltaLr],
+        &[RsMp2RpaFormulation::LrRings],
     )
     .unwrap();
 
@@ -399,8 +399,8 @@ fn paths_without_a_terf_fit_are_unchanged() {
     let water = "3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n";
     let sys = setup(water, "cc-pvdz", "cc-pvdz-ri");
     let both = [
-        RsMp2RpaFormulation::DeltaLr,
-        RsMp2RpaFormulation::CoupledRings,
+        RsMp2RpaFormulation::LrRings,
+        RsMp2RpaFormulation::MixedRings,
     ];
     // The pins were recorded on this grid, the default of that time.
     let pinned_grid = || PdepRpaConfig {
@@ -462,18 +462,38 @@ fn paths_without_a_terf_fit_are_unchanged() {
         &sys.rhf,
         &RsMp2RpaConfig {
             attenuator: Attenuator::Terf,
-            formulation: RsMp2RpaFormulation::CoupledRings,
+            formulation: RsMp2RpaFormulation::MixedRings,
             drpa: pinned_grid(),
             ..Default::default()
         },
     )
     .unwrap();
-    pin(&mut misses, "terf T e_corr", t.e_corr, PIN_TERF_T[0]);
-    pin(&mut misses, "terf T e_sr_mp2", t.e_sr_mp2, PIN_TERF_T[1]);
+    pin(
+        &mut misses,
+        "terf mixed-rings e_corr",
+        t.e_corr,
+        PIN_TERF_T[0],
+    );
+    pin(
+        &mut misses,
+        "terf mixed-rings e_sr_mp2",
+        t.e_sr_mp2,
+        PIN_TERF_T[1],
+    );
     let full = t.e_delta_drpa_full.unwrap();
-    pin(&mut misses, "terf T e_delta_drpa_full", full, PIN_TERF_T[2]);
+    pin(
+        &mut misses,
+        "terf mixed-rings e_delta_drpa_full",
+        full,
+        PIN_TERF_T[2],
+    );
     let sr = t.e_delta_drpa_sr.unwrap();
-    pin(&mut misses, "terf T e_delta_drpa_sr", sr, PIN_TERF_T[3]);
+    pin(
+        &mut misses,
+        "terf mixed-rings e_delta_drpa_sr",
+        sr,
+        PIN_TERF_T[3],
+    );
     assert!(misses.is_empty(), "{misses:#?}");
 }
 

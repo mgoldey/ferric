@@ -77,7 +77,7 @@ fn run(body: &str, name: &str, tdir: &Path) -> String {
 fn corr_energies(stdout: &str) -> Vec<String> {
     stdout
         .lines()
-        .filter_map(|l| l.trim().strip_prefix("E_corr Δ-form (B)"))
+        .filter_map(|l| l.trim().strip_prefix("E_corr (lr-rings)"))
         .map(|s| s.trim_start_matches([' ', '=']).trim().to_string())
         .collect()
 }
@@ -91,7 +91,7 @@ fn energies_with(stdout: &str, label: &str) -> Vec<String> {
 }
 
 fn toml_for(r0_line: &str) -> String {
-    toml_with(r0_line, "formulation = \"delta-lr\"")
+    toml_with(r0_line, "formulation = \"lr-rings\"")
 }
 
 fn toml_with(r0_line: &str, form_line: &str) -> String {
@@ -150,47 +150,85 @@ fn r0_sweep_matches_separate_single_r0_runs() {
     );
 }
 
-/// B and T in one sweep: the shared Coulomb stage (MP2 and T's Coulomb dRPA)
+/// lr-rings and mixed-rings in one sweep: the shared Coulomb stage (MP2 and
+/// the Coulomb dRPA of mixed-rings)
 /// must not leak between r0 points or formulations. Each block must equal the
 /// separate single-point run with that r0 and formulation.
 #[test]
 fn r0_sweep_with_formulations_matches_single_points() {
     let tdir = use_terf_tables();
-    let both = "formulations = [\"delta-lr\", \"coupled-rings\"]";
+    let both = "formulations = [\"lr-rings\", \"mixed-rings\"]";
     let out = run(
         &toml_with("r0_sweep = [0.75, 1.0]", both),
         "sweep_bt",
         &tdir,
     );
-    let b = energies_with(&out, "E_corr Δ-form (B)");
-    let t = energies_with(&out, "E_corr coupled (T)");
+    let b = energies_with(&out, "E_corr (lr-rings)");
+    let t = energies_with(&out, "E_corr (mixed-rings)");
     assert_eq!(
         (b.len(), t.len()),
         (2, 2),
-        "one B and one T block per r0:\n{out}"
+        "one lr-rings and one mixed-rings block per r0:\n{out}"
     );
     for (i, r0) in ["0.75", "1.0"].iter().enumerate() {
         let line = format!("r0 = {r0}");
         let sb = energies_with(
             &run(
-                &toml_with(&line, "formulation = \"delta-lr\""),
+                &toml_with(&line, "formulation = \"lr-rings\""),
                 &format!("b{i}"),
                 &tdir,
             ),
-            "E_corr Δ-form (B)",
+            "E_corr (lr-rings)",
         );
         let st = energies_with(
             &run(
-                &toml_with(&line, "formulation = \"coupled-rings\""),
+                &toml_with(&line, "formulation = \"mixed-rings\""),
                 &format!("t{i}"),
                 &tdir,
             ),
-            "E_corr coupled (T)",
+            "E_corr (mixed-rings)",
         );
-        assert_eq!(b[i], sb[0], "B at r0 = {r0}: sweep vs single point");
-        assert_eq!(t[i], st[0], "T at r0 = {r0}: sweep vs single point");
+        assert_eq!(b[i], sb[0], "lr-rings at r0 = {r0}: sweep vs single point");
+        assert_eq!(
+            t[i], st[0],
+            "mixed-rings at r0 = {r0}: sweep vs single point"
+        );
     }
-    assert_ne!(t[0], t[1], "T identical at both r0: r0 may be ignored");
+    assert_ne!(
+        t[0], t[1],
+        "mixed-rings identical at both r0: r0 may be ignored"
+    );
+}
+
+/// An input with the earlier formulation names runs the same formulations, and
+/// its output carries the current names.
+#[test]
+fn earlier_formulation_names_give_the_same_energies() {
+    let tdir = use_terf_tables();
+    let erf = |forms: &str, name: &str| {
+        let body = toml_with("omega = 0.42", forms).replace("\"terf\"", "\"erf\"");
+        run(&body, name, &tdir)
+    };
+    let new = erf(
+        "formulations = [\"lr-rings\", \"mixed-rings\"]",
+        "names_new",
+    );
+    let old = erf(
+        "formulations = [\"delta-lr\", \"coupled-rings\"]",
+        "names_old",
+    );
+    for label in [
+        "E_corr (split)",
+        "E_corr (lr-rings)",
+        "E_corr (mixed-rings)",
+    ] {
+        let want = energies_with(&new, label);
+        assert_eq!(want.len(), 1, "{label} in:\n{new}");
+        assert_eq!(energies_with(&old, label), want, "{label}");
+    }
+    for gone in ["naive (A)", "(B)", "(T)", "delta-lr", "coupled"] {
+        assert!(!old.contains(gone), "{gone:?} is printed:\n{old}");
+    }
 }
 
 #[test]

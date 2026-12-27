@@ -6,7 +6,7 @@
 //! * a UHF on a closed shell equals the restricted energy;
 //! * PySCF's U-RI-RPA for H, OH and CH3 (`scripts/gen_pyscf_u_rpa_ref.py`);
 //! * a doublet under a budget the in-core static route refuses;
-//! * the erf + terf scan is bitwise the two separate scans, B and T;
+//! * the erf + terf scan is bitwise the two separate scans, lr-rings and mixed-rings;
 //! * a ROHF reference adds the MP2 crate's singles, once and separately; a
 //!   UHF one adds nothing.
 //!
@@ -49,8 +49,8 @@ const CH3: &str = "4\nCH3\nC 0 0 0\nH 1.079 0 0\nH -0.5395 0.934441 0\nH -0.5395
 const H: &str = "1\nH\nH 0 0 0\n";
 
 const BOTH: [RsMp2RpaFormulation; 2] = [
-    RsMp2RpaFormulation::DeltaLr,
-    RsMp2RpaFormulation::CoupledRings,
+    RsMp2RpaFormulation::LrRings,
+    RsMp2RpaFormulation::MixedRings,
 ];
 
 /// Both spins' factors and the AO source they stream from.
@@ -251,7 +251,7 @@ fn scan_cfg(attenuator: Attenuator) -> RsMp2RpaConfig {
     }
 }
 
-/// B and T of a doublet: the erf + terf run returns the erf scan and the r0
+/// lr-rings and mixed-rings of a doublet: the erf + terf run returns the erf scan and the r0
 /// scan bit for bit, on every tier, and on ROHF orbitals every point carries
 /// the same singles.
 #[test]

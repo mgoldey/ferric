@@ -282,7 +282,7 @@
     {
       "anchor": "RS-MP2-RPA",
       "patch": "testdata/mutations/rs-mp2-rpa.patch",
-      "mutation": "rs_mp2_rpa.rs (Rings::assemble): the DeltaLr (B) ring subtraction uses 1\u00b7E_OS[erf] (half of dMP2[lr] = 2\u00b7E_OS[erf]) instead of 2\u00b7E_OS[erf].",
+      "mutation": "rs_mp2_rpa.rs (Rings::assemble): the lr-rings subtraction uses 1\u00b7E_OS[erf] (half of dMP2[lr] = 2\u00b7E_OS[erf]) instead of 2\u00b7E_OS[erf].",
       "evidence": "crates/ferric-rpa/tests/validation_rs_mp2_rpa_pyscf.rs",
       "test": "rs_mp2_rpa_h2o_cc_pvdz_vs_pyscf",
       "result": {
