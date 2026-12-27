@@ -1598,6 +1598,25 @@ pub(crate) enum OccupiedTerm {
     Weights(Array2<f64>),
 }
 
+impl OccupiedTerm {
+    /// The gate ([`occupied_gate`]) of a term given by its couplings, or the
+    /// weights of one given by those.
+    pub(crate) fn split(
+        term: Option<(Self, f64)>,
+        cand: &[usize],
+        e_occ: (f64, f64),
+        fv: &[f64],
+    ) -> (Option<Array2<f64>>, Option<Array2<f64>>) {
+        match term {
+            Some((Self::Couplings(n), kappa)) => {
+                (Some(occupied_gate(n, cand, e_occ, fv, kappa)), None)
+            }
+            Some((Self::Weights(w), _)) => (None, Some(w)),
+            None => (None, None),
+        }
+    }
+}
+
 /// [`pair_blocks_screened`] with the weight of an element multiplied by
 /// `reach[r] · reach[c]`, one factor in `[0, 1]` per candidate virtual (empty:
 /// all 1). It works at ε = 0 and under any [`Cutoff`]; elements the product
@@ -1617,14 +1636,9 @@ pub(crate) fn pair_blocks_in_reach(
     if let Some(kappa) = fock_screen.filter(|_| cut.eps > 0.0) {
         dressed.push(fock_dressed(g, cand, f_vv, e_occ, fv, kappa));
     }
-    let mut weights = None;
-    match (occupied, occupied_kappa(cut, fock_screen)) {
-        (Some(OccupiedTerm::Couplings(n)), Some(kappa)) => {
-            dressed.push(occupied_gate(n, cand, e_occ, fv, kappa));
-        }
-        (Some(OccupiedTerm::Weights(w)), Some(_)) => weights = Some(w),
-        _ => (),
-    }
+    let occupied = occupied.zip(occupied_kappa(cut, fock_screen));
+    let (gate, weights) = OccupiedTerm::split(occupied, cand, e_occ, fv);
+    dressed.extend(gate);
     let gates = (dressed.as_slice(), weights.as_ref());
     gated_blocks((i, j), (g, g), gates, cand, (fo, fv), (cut, near), reach)
 }
