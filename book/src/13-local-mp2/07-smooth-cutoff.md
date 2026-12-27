@@ -304,10 +304,12 @@ maps.
 **Orbital tails** (`ao_tail`, $\tau$). The coefficients of an orbital on one atom
 are multiplied by a weight that reads their norm:
 
-$$ \tilde C_{\mu p} = w_{Ap}\,C_{\mu p}, \quad \mu \in A, \qquad w_{Ap} = s\!\left(\frac{\ln(n_{Ap}/\tau)}{\ln 3}\right), \qquad n_{Ap}^2 = \sum_{\mu\in A} C_{\mu p}^2 . \label{eq:smooth-cutoff-tail} $$
+$$ \tilde C_{\mu p} = w_{Ap}\,C_{\mu p}, \quad \mu \in A, \qquad w_{Ap} = s\!\left(\frac{\ln(3n_{Ap}/\tau)}{\ln 3}\right), \qquad n_{Ap}^2 = \sum_{\mu\in A} C_{\mu p}^2 . \label{eq:smooth-cutoff-tail} $$
 
 The integrals are those of the orbitals $\tilde C$ in every place where the path
-transforms them, the dressed occupieds included. The norm runs over the whole
+transforms them, the dressed occupieds included. A part is whole from $n_{Ap} = \tau$ on and gone at $\tau/3$. The norm is never
+below the largest coefficient of a shell of the atom, which the sharp map compares
+with $\tau$, so every shell the sharp map reads is whole. The norm runs over the whole
 atom and not over a shell, so it does not change when the functions of the atom
 turn with the frame or mix between shells of one angular momentum.
 
@@ -328,7 +330,7 @@ turn with the frame or mix between shells of one angular momentum.
 
 **The skip of shell triples** (`schwarz_skip`, $\sigma$). The integrals
 $(P\vert\mu\nu)$ of a shell triple are multiplied by
-$s(\ln(\beta/\sigma)/\ln 2)$, and not evaluated where that is 0. $\beta$ bounds
+$s(\ln(2\beta/\sigma)/\ln 2)$, and not evaluated where that is 0 (at $\beta \le \sigma/2$). $\beta$ bounds
 what one of them adds to a transformed integral:
 
 $$ \beta = \Big[\sum_{P}(P\vert P)\Big]^{1/2} \Big[\sum_{\mu\nu}(\mu\nu\vert\mu\nu)\Big]^{1/2} \Big[1 + (r^o_\mu r^v_\nu + r^v_\mu r^o_\nu)^2\Big]^{1/2}, \qquad (r^o_\mu)^2 = \sum_{\mu,i} C_{\mu i}^2 . \label{eq:smooth-cutoff-skip} $$
@@ -336,7 +338,7 @@ $$ \beta = \Big[\sum_{P}(P\vert P)\Big]^{1/2} \Big[\sum_{\mu\nu}(\mu\nu\vert\mu\
 The sums run over the functions of the shells, $r^v$ is $r^o$ for the virtuals.
 The bound of the sharp map takes the largest element of each set and
 $\max(1, \cdot)$. Those have kinks, and they turn with the frame. $\beta$ is
-never below it.
+never below it, so every triple the sharp map keeps is whole.
 
 > **Verified equation @eq:smooth-cutoff-skip** · a smooth bound of a shell triple
 >

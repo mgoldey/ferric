@@ -157,7 +157,7 @@ fn retained(rg: &ferric_mp2::ragged::Ragged) -> Vec<(usize, usize, usize, usize)
 
 /// Converged Hylleraas energy of a fixed pattern.
 fn pattern_energy(rg: &ferric_mp2::ragged::Ragged, f_oo: &ndarray::Array2<f64>) -> f64 {
-    let (t, _, _, conv, _) = ferric_mp2::ragged::solve_ragged(rg, f_oo, 1e-11, 2000);
+    let (t, _, _, conv, _) = ferric_mp2::ragged::solve_ragged(rg, f_oo, 1e-11, 2000).unwrap();
     assert!(conv, "reference ragged solve did not converge");
     ferric_mp2::lmp2_amplitude::hylleraas_energy(rg, f_oo, None, &t).unwrap()
 }

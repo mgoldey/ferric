@@ -1673,7 +1673,7 @@ fn pcg_oracle(
     use ferric_mp2::pair_product::{PairProduct, Parity};
     use ferric_mp2::ragged::apply_pattern;
     use ndarray::Array2;
-    let product = PairProduct::new(rg, f_oo, &[], Parity::Even);
+    let product = PairProduct::new(rg, f_oo, &[], Parity::Even).unwrap();
     let mut rhs: Vec<Array2<f64>> = Vec::new();
     for pb in &rg.pairs {
         let mut b = -pb.j_blk.clone();
@@ -1760,7 +1760,7 @@ fn the_solve_is_bitwise_a_plain_pcg() {
     let (rg, f_oo) = production_ragged("alkane_8.xyz", 8, 1e-4);
     assert!(rg.pairs.len() > 20, "too few pairs to exercise the solve");
     let (t_old, it_old, rel_old) = pcg_oracle(&rg, &f_oo, 1e-11, 400);
-    let (t_new, it_new, rel_new, conv, _) = solve_ragged(&rg, &f_oo, 1e-11, 400);
+    let (t_new, it_new, rel_new, conv, _) = solve_ragged(&rg, &f_oo, 1e-11, 400).unwrap();
     assert!(conv);
     assert_eq!(it_old, it_new, "CG iteration count changed");
     assert_eq!(rel_old.to_bits(), rel_new.to_bits(), "final relres changed");
@@ -1874,7 +1874,7 @@ fn stationarity_case(xyz: &str, fc: usize, opn: &str, op: Operator, cal: f64) {
         cg_energy_error_bound, hylleraas_energy, linear_energy, operator_lambda_min_lower_bound,
         pattern_rhs_norm,
     };
-    use ferric_mp2::ragged::{check_swap_closed, solve_ragged_budgeted_with, MatvecPath};
+    use ferric_mp2::ragged::{check_swap_closed, solve_ragged_with, MatvecPath};
     const FLOOR: f64 = 1e-12;
     let (rg, f_oo, f_vv) = production_ragged_op(xyz, fc, 1e-4, op, cal);
     check_swap_closed(&rg).unwrap();
@@ -1883,7 +1883,7 @@ fn stationarity_case(xyz: &str, fc: usize, opn: &str, op: Operator, cal: f64) {
     assert!(lam > 0.0, "{xyz}: no positive gap");
     // the production (budgeted) solve: halved, all dense
     let solve = |rtol: f64| {
-        let b = solve_ragged_budgeted_with(&rg, &f_oo, rtol, 400, usize::MAX, 0.0);
+        let b = solve_ragged_with(&rg, &f_oo, rtol, 400, 0.0).unwrap();
         assert_eq!(b.decision.path, MatvecPath::Halved);
         let e_h = hylleraas_energy(&rg, &f_oo, b.plan(), &b.solve.t).unwrap();
         (b.solve, e_h)
@@ -1974,11 +1974,13 @@ fn stationarity_case(xyz: &str, fc: usize, opn: &str, op: Operator, cal: f64) {
 fn fvv_sparse_branch_matches_dense() {
     use ferric_mp2::lmp2_amplitude::hylleraas_energy;
     use ferric_mp2::pair_product::{PairPlan, PairProduct, Parity};
-    use ferric_mp2::ragged::solve_ragged_budgeted_with;
+    use ferric_mp2::ragged::solve_ragged_with;
     let (rg, f_oo) = production_ragged("alkane_8.xyz", 8, 1e-4);
     let t = random_amplitudes(&rg, 11);
     let mut fl = 0u64;
-    let want = PairProduct::new(&rg, &f_oo, &[], Parity::Even).apply(&t, &mut fl);
+    let want = PairProduct::new(&rg, &f_oo, &[], Parity::Even)
+        .unwrap()
+        .apply(&t, &mut fl);
     assert_eq!(
         PairPlan::new(&rg, 0.0).n_fvv_sparse(),
         0,
@@ -2028,7 +2030,10 @@ fn fvv_sparse_branch_matches_dense() {
                 "median rho* did not split the blocks ({ns})"
             );
         }
-        let got = plan.product(&rg, &f_oo, Parity::Even).apply(&t, &mut fl);
+        let got = plan
+            .product(&rg, &f_oo, Parity::Even)
+            .unwrap()
+            .apply(&t, &mut fl);
         let dev = want
             .iter()
             .zip(&got)
@@ -2042,8 +2047,8 @@ fn fvv_sparse_branch_matches_dense() {
         );
 
         // the production (budgeted) solve at rho* = 0 and at this rho*
-        let bd = solve_ragged_budgeted_with(&rg, &f_oo, 1e-11, 400, usize::MAX, 0.0);
-        let bs = solve_ragged_budgeted_with(&rg, &f_oo, 1e-11, 400, usize::MAX, rho);
+        let bd = solve_ragged_with(&rg, &f_oo, 1e-11, 400, 0.0).unwrap();
+        let bs = solve_ragged_with(&rg, &f_oo, 1e-11, 400, rho).unwrap();
         assert_eq!(bs.plan().map(PairPlan::n_fvv_sparse), Some(ns));
         let (sd, ss) = (&bd.solve, &bs.solve);
         assert!(sd.converged && ss.converged);
@@ -2074,9 +2079,9 @@ fn fvv_sparse_branch_matches_dense() {
 #[test]
 fn hylleraas_energy_rejects_a_one_sided_pattern() {
     use ferric_mp2::lmp2_amplitude::hylleraas_energy;
-    use ferric_mp2::ragged::solve_ragged_budgeted_with;
+    use ferric_mp2::ragged::solve_ragged_with;
     let (mut rg, f_oo) = production_ragged("alkane_4.xyz", 4, 1e-4);
-    let b = solve_ragged_budgeted_with(&rg, &f_oo, 1e-8, 400, usize::MAX, 0.0);
+    let b = solve_ragged_with(&rg, &f_oo, 1e-8, 400, 0.0).unwrap();
     assert!(hylleraas_energy(&rg, &f_oo, b.plan(), &b.solve.t).is_ok());
     let t = b.solve.t.clone();
     drop(b);
@@ -2242,26 +2247,24 @@ fn adaptive(start: f64, floor: f64, target_ha: f64) -> ferric_mp2::lmp2_amplitud
 }
 
 /// Continuing is not restarting: stopping at 1e-6 and carrying on to 1e-9 is
-/// bitwise the straight 1e-9 solve, on both matvec paths, with no extra
-/// iterations.
+/// bitwise the straight 1e-9 solve, with no extra iterations.
 #[test]
 fn continued_pcg_is_bitwise_a_straight_solve() {
-    use ferric_mp2::ragged::{solve_ragged_budgeted_steered, solve_ragged_budgeted_with};
+    use ferric_mp2::ragged::{solve_ragged_steered, solve_ragged_with};
     let (rg, f_oo) = production_ragged("alkane_4.xyz", 4, 1e-4);
-    for budget in [usize::MAX, 1] {
-        let straight = solve_ragged_budgeted_with(&rg, &f_oo, 1e-9, 400, budget, 0.0);
-        let mut stops = Vec::new();
-        let cont = solve_ragged_budgeted_steered(&rg, &f_oo, 1e-6, 400, budget, 0.0, |relres| {
-            stops.push(relres);
-            (stops.len() == 1).then_some(1e-9)
-        });
-        assert_eq!(stops.len(), 2, "one stop per tolerance");
-        assert!(stops[0] < 1e-6 && stops[0] > 1e-9);
-        assert!(cont.solve.converged);
-        assert_eq!(cont.solve.iterations, straight.solve.iterations);
-        assert_eq!(cont.solve.relres.to_bits(), straight.solve.relres.to_bits());
-        assert!(bits_equal(&cont.solve.t, &straight.solve.t));
-    }
+    let straight = solve_ragged_with(&rg, &f_oo, 1e-9, 400, 0.0).unwrap();
+    let mut stops = Vec::new();
+    let cont = solve_ragged_steered(&rg, &f_oo, 1e-6, 400, 0.0, |relres| {
+        stops.push(relres);
+        (stops.len() == 1).then_some(1e-9)
+    })
+    .unwrap();
+    assert_eq!(stops.len(), 2, "one stop per tolerance");
+    assert!(stops[0] < 1e-6 && stops[0] > 1e-9);
+    assert!(cont.solve.converged);
+    assert_eq!(cont.solve.iterations, straight.solve.iterations);
+    assert_eq!(cont.solve.relres.to_bits(), straight.solve.relres.to_bits());
+    assert!(bits_equal(&cont.solve.t, &straight.solve.t));
 }
 
 /// A target low enough to force tightening: it fires, lands at the derived
@@ -2543,7 +2546,7 @@ fn out_of_iterations_while_tightening_is_an_error() {
         cg_energy_error_bound, hylleraas_energy_and_residual, operator_lambda_min_lower_bound,
         pattern_rhs_norm, solve_under_rtol_policy,
     };
-    use ferric_mp2::ragged::solve_ragged_budgeted_with;
+    use ferric_mp2::ragged::solve_ragged_with;
     let (rg, f_oo, f_vv) = production_ragged_op("alkane_4.xyz", 4, 1e-4, Operator::coulomb(), 0.7);
     let run = |target, limit| {
         solve_under_rtol_policy(
@@ -2563,7 +2566,7 @@ fn out_of_iterations_while_tightening_is_an_error() {
         .err()
         .expect("out of iterations while tightening must be an error")
         .to_string();
-    let straight = solve_ragged_budgeted_with(&rg, &f_oo, 1e-11, limit, usize::MAX, 0.0);
+    let straight = solve_ragged_with(&rg, &f_oo, 1e-11, limit, 0.0).unwrap();
     assert!(!straight.solve.converged && straight.solve.iterations == limit);
     let (_, r) =
         hylleraas_energy_and_residual(&rg, &f_oo, straight.plan(), &straight.solve.t).unwrap();
@@ -2599,13 +2602,14 @@ fn out_of_iterations_with_the_bound_already_met_says_so() {
         cg_energy_error_bound, operator_lambda_min_lower_bound, pattern_rhs_norm,
         solve_under_rtol_policy,
     };
-    use ferric_mp2::ragged::solve_ragged_budgeted_with;
+    use ferric_mp2::ragged::solve_ragged_with;
     let (rg, f_oo, f_vv) = production_ragged_op("alkane_4.xyz", 4, 1e-4, Operator::coulomb(), 0.7);
     let policy = |target| adaptive(1e-6, 1e-11, target);
     let solve = |p, limit| solve_under_rtol_policy(&rg, &f_oo, &f_vv, p, limit, usize::MAX, 0.0);
     let first = solve(policy(1.0), 400).unwrap().budgeted.solve;
     let limit = first.iterations + 1;
-    let at_limit = solve_ragged_budgeted_with(&rg, &f_oo, 1e-13, limit, usize::MAX, 0.0)
+    let at_limit = solve_ragged_with(&rg, &f_oo, 1e-13, limit, 0.0)
+        .unwrap()
         .solve
         .relres;
     // the target whose derived tolerance is 0.7 of the residual at the limit
@@ -2679,11 +2683,11 @@ fn no_gap_uses_the_strict_tolerance() {
     use ferric_mp2::lmp2_amplitude::{
         solve_under_rtol_policy, CgRtolPolicy, CgRtolSource, PolicySolve,
     };
-    use ferric_mp2::ragged::solve_ragged_budgeted_with;
+    use ferric_mp2::ragged::solve_ragged_with;
     let (rg, f_oo, f_vv) = production_ragged_op("alkane_4.xyz", 4, 1e-4, Operator::coulomb(), 0.7);
     // only the bound reads f_vv: the operator lives in the pair blocks
     let closed = &f_vv - &(ndarray::Array2::<f64>::eye(f_vv.nrows()) * 100.0);
-    let straight = solve_ragged_budgeted_with(&rg, &f_oo, 1e-11, 400, usize::MAX, 0.0);
+    let straight = solve_ragged_with(&rg, &f_oo, 1e-11, 400, 0.0).unwrap();
     for target in [CgEnergyTarget::Strict, CgEnergyTarget::default()] {
         let PolicySolve {
             budgeted: b,
@@ -2762,7 +2766,9 @@ fn reported_bound_uses_the_true_residual() {
     let (rg, f_oo, f_vv) = production_ragged_op("alkane_4.xyz", 4, 1e-4, Operator::coulomb(), 0.7);
     let (rg, f_oo, f_vv) = (&rg, &f_oo, &f_vv);
     let oracle = |t: &[ndarray::Array2<f64>]| {
-        let at = PairProduct::new(rg, f_oo, &[], Parity::Even).apply(t, &mut 0);
+        let at = PairProduct::new(rg, f_oo, &[], Parity::Even)
+            .unwrap()
+            .apply(t, &mut 0);
         let mut r2 = 0.0;
         for (p, (pb, a)) in rg.pairs.iter().zip(&at).enumerate() {
             let n = pb.db.len();
@@ -2847,7 +2853,7 @@ fn bound_constants_are_pinned_on_a_dense_system() {
         pattern_rhs_norm,
     };
     use ferric_mp2::pair_product::{PairProduct, Parity};
-    use ferric_mp2::ragged::solve_ragged_budgeted_with;
+    use ferric_mp2::ragged::solve_ragged_with;
     use ndarray::{Array1, Array2};
     use ndarray_linalg::{Eigh, UPLO};
     for (eps, full) in [(0.0, true), (1e-4, false)] {
@@ -2885,7 +2891,7 @@ fn bound_constants_are_pinned_on_a_dense_system() {
                 t[p][(c, r)] += x;
             }
         };
-        let product = PairProduct::new(&rg, &f_oo, &[], Parity::Even);
+        let product = PairProduct::new(&rg, &f_oo, &[], Parity::Even).unwrap();
         let mut a = Array2::<f64>::zeros((dim, dim));
         for (col, &k) in idx.iter().enumerate() {
             let mut e = zeros.clone();
@@ -2939,7 +2945,7 @@ fn bound_constants_are_pinned_on_a_dense_system() {
             "a bound without the 3 would still hold"
         );
 
-        let star = solve_ragged_budgeted_with(&rg, &f_oo, 1e-13, 400, usize::MAX, 0.0);
+        let star = solve_ragged_with(&rg, &f_oo, 1e-13, 400, 0.0).unwrap();
         let (e_star, _) =
             hylleraas_energy_and_residual(&rg, &f_oo, star.plan(), &star.solve.t).unwrap();
         let c = 1e-3;

@@ -1100,7 +1100,7 @@ fn riccati_masked_solve(
     cfg: &AmplitudeDrpaConfig,
     ring_terms: bool,
 ) -> Result<RiccatiSolve, FerricError> {
-    crate::pair_product::check_fock(rg, f_oo)?;
+    crate::pair_product::check_system(rg, f_oo)?;
     let room = charge_riccati(rg, cfg)?;
     // The vectors hold one block per ordered pair: T is not symmetric at ε > 0.
     // B is, so it stays in the stored blocks and is read in either order.
@@ -1144,8 +1144,9 @@ fn riccati_masked_solve(
     // change the energy (n-octane, 6-31G, ε = 3e-3: max |T − Tᵀ| 1.6e-5, 1.8e-7 Ha).
     // Only T is held at this point, so the copy, the products and the joined
     // result fit in the counted working sets.
-    let fock_product =
-        |t: &[Array2<f64>], flops: &mut u64| ordered_product(rg, f_oo, t.to_vec(), flops);
+    let fock_product = |t: &[Array2<f64>], flops: &mut u64| {
+        ordered_product(rg, f_oo, t.to_vec(), flops).expect("check_system passed above")
+    };
     let n_history = n_kept(rg);
     let fp_rtol_eff = effective_fp_rtol(cfg);
     let mut diis = cfg
@@ -1659,7 +1660,7 @@ mod tests {
         let (rg, f_oo) = coupled_system_under(&[-1.4, -1.2, -1.0, -0.8, -0.6], cut);
         assert_eq!(rg.shift_bytes() > 0, cut.is_smooth());
         let mut one = 0;
-        ordered_product(&rg, &f_oo, rg.ordered_blocks(|pb| &pb.j_blk), &mut one);
+        ordered_product(&rg, &f_oo, rg.ordered_blocks(|pb| &pb.j_blk), &mut one).unwrap();
         for (diis, after) in [(None, 0), (Some(6), 1)] {
             let cfg = AmplitudeDrpaConfig {
                 diis,

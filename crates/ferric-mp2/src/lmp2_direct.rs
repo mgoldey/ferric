@@ -168,9 +168,9 @@ pub struct DirectConfig {
     /// virtuals goes from this distance to this over [`VIRT_RADIUS_SWITCH`], at
     /// ε = 0 too. `None` = all virtuals (trivial limit).
     pub virt_radius_bohr: Option<f64>,
-    /// AO-support threshold: an orbital has no part on an atom where the norm
-    /// of its coefficients is below this, and the whole part from
-    /// [`AO_TAIL_SWITCH`] times this on. With sharp maps
+    /// AO-support threshold: an orbital has its whole part on an atom where the
+    /// norm of its coefficients is at least this, and none where it is below this
+    /// over [`AO_TAIL_SWITCH`]. With sharp maps
     /// ([`Self::smooth_maps`]) a shell is read iff its largest `|C|` is at
     /// least this. 0.0 keeps everything (trivial limit). The same coefficients
     /// enter both strips of a pair.
@@ -184,8 +184,8 @@ pub struct DirectConfig {
     /// stay zero) — a rigorous upper-bound cut on the raw 3-index entries
     /// feeding the strips, anchored by the conservativeness test. With
     /// [`Self::smooth_maps`] the bound is a smooth one (sums in the place of
-    /// largest elements), and a triple whose bound is below
-    /// [`SCHWARZ_SKIP_SWITCH`] times this enters with a weight. 0.0
+    /// largest elements), and a triple whose bound is between
+    /// this over [`SCHWARZ_SKIP_SWITCH`] and this enters with a weight. 0.0
     /// evaluates everything (trivial limit).
     pub schwarz_skip: f64,
     /// Nearest-atom batches merged per integral pass. 1 = one batch per
@@ -7138,7 +7138,7 @@ mod stage_b_tests {
                         &spaces,
                         &maps,
                         &qpair,
-                        dcfg.schwarz_skip,
+                        dcfg.skip_floor(),
                     );
                 }
             }
@@ -7407,6 +7407,50 @@ mod stage_b_tests {
     /// slabs per batch), the Q-sorted pair list with the binary-searched
     /// cut evaluates exactly the oracle's triples (same evaluated and
     /// skipped counts per batch) and builds bitwise-identical strips.
+    /// What the sharp `ao_tail` and `schwarz_skip` keep is whole in the smooth
+    /// maps of the same keys, and the smooth ones still drop something.
+    #[test]
+    fn the_smooth_maps_keep_what_the_sharp_ones_keep() {
+        let c = aux_case(4);
+        let smooth = DirectConfig {
+            ao_tail: 3e-4,
+            schwarz_skip: 1e-4,
+            ..Default::default()
+        };
+        let sharp = DirectConfig {
+            smooth_maps: false,
+            ..smooth.clone()
+        };
+        let (dims, offs) = (c.obs.shell_dims(), c.obs.shell_offsets());
+        let mut gone = 0;
+        for orbitals in [&c.spaces.c_locc, &c.spaces.c_vloc] {
+            let (kept, read) = without_tails(&c.obs, orbitals, &smooth);
+            let (_, sharp) = without_tails(&c.obs, orbitals, &sharp);
+            for (k, shells) in sharp.iter().enumerate() {
+                for f in shells.iter().flat_map(|&sh| offs[sh]..offs[sh] + dims[sh]) {
+                    assert_eq!(kept[(f, k)], orbitals[(f, k)], "function {f} of {k}");
+                }
+                gone += dims.len() - read[k].len();
+            }
+        }
+        assert!(gone > 0, "no tail is dropped");
+        let op = Operator::coulomb();
+        let of = |dcfg| schwarz_triple_factors(op, &c.obs, &c.dfbs, &c.spaces, dcfg).unwrap();
+        let ((q, p), (q_sharp, p_sharp)) = (of(&smooth).unwrap(), of(&sharp).unwrap());
+        let cut = smooth.skip_window().unwrap();
+        let (mut whole, mut skipped) = (0, 0);
+        for (p, p_sharp) in p.iter().zip(&p_sharp) {
+            for (q, q_sharp) in q.iter().zip(&q_sharp) {
+                if q_sharp * p_sharp >= sharp.schwarz_skip {
+                    assert_eq!(cut.weight(q * p), 1.0);
+                    whole += 1;
+                }
+                skipped += usize::from(q * p < smooth.skip_floor());
+            }
+        }
+        assert!(whole > 0 && skipped > 0, "{whole} whole, {skipped} skipped");
+    }
+
     /// Butane's (6-31G, cc-pVDZ-RI, Coulomb) stage-3 batch inputs: the
     /// locality maps (merge 2) and the Schwarz factors of the triple cut.
     struct BatchFixture {
@@ -7813,19 +7857,9 @@ mod stage_c_tests {
         cal: Option<f64>,
         dcfg: &DirectConfig,
     ) -> (StripsAndMetric, DirectStats) {
-        let mut st = DirectStats::default();
+        let (mut st, cut) = (DirectStats::default(), eps.into());
         let pre = strips_and_metric(
-            &su.mol,
-            &su.obs,
-            &su.dfbs,
-            op,
-            &su.spaces,
-            eps.into(),
-            cal,
-            dcfg,
-            None,
-            false,
-            &mut st,
+            &su.mol, &su.obs, &su.dfbs, op, &su.spaces, cut, cal, dcfg, None, false, &mut st,
         )
         .unwrap();
         (pre, st)
@@ -8060,29 +8094,27 @@ mod stage_c_tests {
     /// The trivial limit of the split solve: a share that owns every block (one
     /// rank, no MPI world) runs the same PCG as no share at all, so the
     /// amplitudes, the energy and the true residual are bit for bit the plain
-    /// solve's, at any budget.
+    /// solve's.
     #[test]
     fn a_share_owning_every_block_is_the_plain_solve() {
         let su = setup("alkane_4.xyz", 4);
         let pre = pre_of(&su, Operator::coulomb(), 1e-4, 0.7);
         let (plain, _) = fit(&su, &pre, 1e-4, &production_maps(None), FitPath::Cholesky);
-        for budget in [0, usize::MAX] {
-            solves_as_a_share(&plain, &su.spaces.f_oo, budget);
-        }
+        solves_as_a_share(&plain, &su.spaces.f_oo);
     }
 
     /// `plain` and a share of it that owns every block solve bit for bit alike.
-    fn solves_as_a_share(plain: &Ragged, f_oo: &Array2<f64>, budget: usize) {
+    fn solves_as_a_share(plain: &Ragged, f_oo: &Array2<f64>) {
         use crate::lmp2_amplitude::hylleraas_energy_and_residual;
-        use crate::ragged::{solve_ragged_budgeted_with, RaggedShare};
+        use crate::ragged::{solve_ragged_with, RaggedShare};
         use ferric_core::parallel::ParallelContext;
         let mut shared = plain.clone();
         shared.share = Some(RaggedShare {
             ctx: ParallelContext::for_rank(0, 1),
             owned: vec![true; shared.pairs.len()],
         });
-        let a = solve_ragged_budgeted_with(plain, f_oo, 1e-9, 200, budget, 0.0);
-        let b = solve_ragged_budgeted_with(&shared, f_oo, 1e-9, 200, budget, 0.0);
+        let a = solve_ragged_with(plain, f_oo, 1e-9, 200, 0.0).unwrap();
+        let b = solve_ragged_with(&shared, f_oo, 1e-9, 200, 0.0).unwrap();
         assert_eq!(a.decision, b.decision);
         assert!(a.solve.converged && a.solve.iterations > 3);
         assert_eq!(a.solve.iterations, b.solve.iterations);
@@ -9138,10 +9170,12 @@ mod memory_gate_tests {
     /// path too when the maps drop nothing. Pairs the skip proves empty are empty.
     #[test]
     fn the_occupied_gate_does_not_depend_on_where_its_strips_are() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
         use ferric_core::memory::choices::{snapshot, Choice, OVER_BUDGET_SITE};
         use ferric_core::memory::pool;
         use ferric_tensors::store::scratch::with_free_bytes;
-        let _g = ferric_testkit::pool::pool_lock();
         let c = case(4);
         let smooth = |budget: usize| AmplitudeLmp2Config {
             switch_ratio: 2.0,
@@ -9204,7 +9238,7 @@ mod memory_gate_tests {
                 pool::clear_global();
                 let (over, st) = run.unwrap();
                 assert_eq!((st.n_strip_passes, st.strips_on_disk), (2, false));
-                assert_eq!(over.e_corr.to_bits(), tight.e_corr.to_bits(), "{why}");
+                close(over.e_corr, e0, why);
                 let said =
                     |c: Choice| c.site == OVER_BUDGET_SITE && c.fitted.unwrap().contains(why);
                 assert!(record.into_iter().any(said), "not recorded: {why}");

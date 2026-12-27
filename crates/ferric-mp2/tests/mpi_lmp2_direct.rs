@@ -32,6 +32,8 @@
 #![cfg(feature = "mpi")]
 
 use ferric_core::basis;
+use ferric_core::exec::WorkerWidth;
+use ferric_core::memory::pool;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -39,9 +41,11 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config;
 use ferric_mp2::lmp2_amplitude::{checked_vvhv, hylleraas_energy, localized_spaces};
 use ferric_mp2::lmp2_direct::{amplitude_lmp2_direct, assemble_ragged_direct_local, DirectConfig};
-use ferric_mp2::ragged::{solve_ragged_budgeted_with, Ragged, RaggedShare};
+use ferric_mp2::local_memory::with_storage_policy;
+use ferric_mp2::ragged::{solve_ragged_with, Ragged, RaggedShare};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_tensors::store::StoragePolicy;
 
 /// A `/proc/self/status` field in bytes.
 fn status_bytes(field: &str) -> usize {
@@ -498,6 +502,51 @@ fn mpi_lmp2_direct_rank_dependent_exchange_budget_octane() {
     }
 }
 
+/// The ranks may keep the strips of the occupied gate in different places: here
+/// the last rank has an ample budget and the others one that sends them to disk
+/// after a second pass. All vote for the two passes, make the same collective
+/// calls and agree with the run whose ranks all have the ample budget. Each rank
+/// says where its strips were, so the test fails if they did not differ.
+#[test]
+fn mpi_lmp2_direct_ranks_place_their_strips_differently_butane() {
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let dog = Watchdog::arm(300, "rank-dependent place of the strips");
+    let a = alkane(4);
+    let maps = DirectConfig {
+        mpi: Some(ctx),
+        ..DirectConfig::production()
+    };
+    let run = |budget: usize| {
+        let cfg = AmplitudeLmp2Config::production(3e-2, 4, Some(budget));
+        let op = Operator::coulomb();
+        let go =
+            || amplitude_lmp2_direct(&a.mol, &a.obs, &a.obs_bs, &a.dfbs, op, &a.rhf, &cfg, &maps);
+        with_storage_policy(StoragePolicy::Auto, go).unwrap()
+    };
+    let ample = 1usize << 40;
+    let (base, st) = run(ample);
+    let last = ctx.rank + 1 == ctx.size;
+    let m = st.memory;
+    let tight = 2 * (m.strips_bytes + m.metric_bytes) + m.strips_bytes / 4 * 3;
+    let (got, st_got) = run(if last && ctx.size > 1 { ample } else { tight });
+    eprintln!(
+        "[place] rank {}/{}: passes {} -> {}, on disk {} -> {}, energy off by {:.1e}",
+        ctx.rank,
+        ctx.size,
+        st.n_strip_passes,
+        st_got.n_strip_passes,
+        st.strips_on_disk,
+        st_got.strips_on_disk,
+        (got.e_corr - base.e_corr).abs()
+    );
+    dog.disarm();
+    assert_eq!((st.n_strip_passes, st.strips_on_disk), (1, false));
+    assert!(st_got.n_strip_passes > 1, "one rank's no is every rank's");
+    assert_eq!(st_got.strips_on_disk, !last || ctx.size == 1);
+    assert!((got.e_corr - base.e_corr).abs() < 1e-10);
+}
+
 /// Stage-3 scratch cap small enough that one aux shell's block of the strip
 /// exchange (the planner's indivisible unit) is over it on some rank.
 const TINY_SCRATCH: usize = 1024;
@@ -631,32 +680,32 @@ fn butane_system() -> (Ragged, ndarray::Array2<f64>) {
 
 /// The ranks agree with the solve of one rank, at 1e-11: with the pairs spread
 /// over the ranks, with every pair on rank 0, so that the others hold no block,
-/// and with a budget that differs between the ranks, which may move no
-/// collective call.
+/// and with a process pool that holds one worker of the products on every rank
+/// but the first, which may move no collective call.
 #[test]
 fn mpi_lmp2_direct_ranks_agree_on_the_solve_butane() {
     let _serial = one_at_a_time();
     let ctx = ParallelContext::default();
     let dog = Watchdog::arm(240, "solves over pairs of several ranks");
     let (rg, f_oo) = butane_system();
-    let solve = |rg: &Ragged, budget: usize| {
-        let b = solve_ragged_budgeted_with(rg, &f_oo, 1e-11, 200, budget, 0.0);
+    let solve = |rg: &Ragged| {
+        let b = solve_ragged_with(rg, &f_oo, 1e-11, 200, 0.0).unwrap();
         assert!(b.solve.converged && b.solve.iterations > 3);
         let e = hylleraas_energy(rg, &f_oo, b.plan(), &b.solve.t).unwrap();
         let unplanned = hylleraas_energy(rg, &f_oo, None, &b.solve.t).unwrap();
         assert!((e - unplanned).abs() < 1e-12);
         (b.solve.t, e)
     };
-    let (t, e) = solve(&rg, usize::MAX);
-    let own_budget = if ctx.rank == 0 { usize::MAX } else { 0 };
-    for (spread, budget) in [
-        (true, usize::MAX),
-        (false, usize::MAX),
-        (true, own_budget),
-        (false, own_budget),
-    ] {
+    let (t, e) = solve(&rg);
+    for (spread, narrow) in [(true, false), (false, false), (true, true), (false, true)] {
         let owner = |ij: usize| if spread { ij % ctx.size } else { 0 };
-        let (got, e_got) = solve(&shared(&rg, ctx, owner), budget);
+        if narrow && ctx.rank > 0 {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(1));
+            let left = WorkerWidth::beside_live(8, 0, None);
+            assert_eq!(left.width, 1, "the pool does not narrow the products");
+        }
+        let (got, e_got) = solve(&shared(&rg, ctx, owner));
+        pool::clear_global();
         let off = got
             .iter()
             .zip(&t)

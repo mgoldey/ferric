@@ -10879,6 +10879,8 @@ mod local_printout_tests {
                 n_trsm: 93,
                 n_w_reused: 25,
                 n_groups_by_pair: 0,
+                n_strip_passes: 2,
+                strips_on_disk: true,
             }),
             precision: "f64",
             cg_rtol: 1e-6,
@@ -10943,6 +10945,8 @@ mod local_printout_tests {
         assert_eq!(back["maps"]["batch_merge"], 4);
         assert_eq!(back["maps"]["eri3_pass"], "batches");
         assert_eq!(back["pair_fit"]["n_trsm"], 93);
+        assert_eq!(back["pair_fit"]["n_strip_passes"], 2);
+        assert_eq!(back["pair_fit"]["strips_on_disk"], true);
         assert_eq!(back["build_commit"], ferric_build_info::COMMIT);
         assert_eq!(
             back["build_dirty"],

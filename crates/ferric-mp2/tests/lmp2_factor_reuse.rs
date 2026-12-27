@@ -98,7 +98,7 @@ fn assemble_stats(s: &Sys, eps: f64, fock: Option<f64>, dcfg: &DirectConfig) -> 
 
 /// (pattern energy, ⟨J, t⟩ of both orders of each pair (i ≤ j)).
 fn energies(rg: &Ragged, s: &Sys) -> (f64, std::collections::BTreeMap<(usize, usize), f64>) {
-    let (t, _, _, conv, _) = solve_ragged(rg, &s.spaces.f_oo, 1e-12, 4000);
+    let (t, _, _, conv, _) = solve_ragged(rg, &s.spaces.f_oo, 1e-12, 4000).unwrap();
     assert!(conv, "pattern solve did not converge");
     let e = hylleraas_energy(rg, &s.spaces.f_oo, None, &t).unwrap();
     let mut pair = std::collections::BTreeMap::new();

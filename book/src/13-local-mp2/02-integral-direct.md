@@ -276,14 +276,14 @@ leaves every kept $J$ value alone, or it changes the $J$ values.
   sign.
   - The auxiliary domains (`aux_radius`), @sec:integral-direct-domain-local-fit.
   - The AO support (`ao_tail`). The part of an orbital on one atom fades out
-    as the norm of its coefficients there falls from 3 times the threshold to
-    the threshold (section @sec:lmp2-smooth-cutoff-maps). The half transform
+    as the norm of its coefficients there falls from the threshold to a
+    third of it (section @sec:lmp2-smooth-cutoff-maps). The half transform
     uses the reduced coefficients, alike in both strips of a pair. The Fock
     blocks are untouched. With `switch_ratio = 1` a shell is read if its
     largest $\lvert C\rvert$ is at least the threshold, and left out if not.
   - The triple cut (`schwarz_skip`). By default it is a smooth cutoff on the
-    bound of (@eq:smooth-cutoff-skip): a triple whose bound is between the
-    threshold and twice the threshold enters with a weight. With
+    bound of (@eq:smooth-cutoff-skip): a triple whose bound is between half
+    the threshold and the threshold enters with a weight. With
     `switch_ratio = 1` a batch triple is skipped when
     $\sqrt{\max(P\vert P)}\,Q(\mu\nu)\,w(\mu\nu)$ falls below the
     threshold, with $Q(\mu\nu) = \sqrt{(\mu\nu\vert\mu\nu)}$, both
@@ -894,8 +894,8 @@ with diffuse functions is not measured.
 |---|---|---|---|
 | `aux_radius` | at least $10^5$ Bohr (global fit) | 10.0 Bohr | auxiliary fit domain |
 | `virt_radius` | all virtuals | 20.0 Bohr | virtual domain on dipole centroids: whole up to this distance, gone from it over 0.9 on (section @sec:lmp2-smooth-cutoff-maps) |
-| `ao_tail` | 0.0 keeps every shell | 1e-4 | the part of an orbital on an atom is gone below this norm of its coefficients and whole from 3 times it |
-| `schwarz_skip` | 0.0 evaluates every triple (bit-identical to a run without the cut) | 1e-5 | Cauchy–Schwarz cut on batch triples, $\sqrt{\max(P\vert P)}\,Q(\mu\nu)\,w(\mu\nu) <$ the threshold, with both factors from the run's operator and $w$ the orbital-coefficient weight above |
+| `ao_tail` | 0.0 keeps every shell | 1e-4 | the part of an orbital on an atom is whole from this norm of its coefficients on and gone below a third of it |
+| `schwarz_skip` | 0.0 evaluates every triple (bit-identical to a run without the cut) | 1e-5 | Cauchy–Schwarz cut on batch triples: smooth by default, whole from this bound (@eq:smooth-cutoff-skip) on and not evaluated below half of it; with `switch_ratio = 1` a triple is skipped where $\sqrt{\max(P\vert P)}\,Q(\mu\nu)\,w(\mu\nu) <$ the threshold, with both factors from the run's operator and $w$ the orbital-coefficient weight above |
 | `gate_cal` | none (gate off) | none | the pair gate of equation @eq:amplitude-lmp2-4 |
 | `virt_schwarz_kappa` | none (off) | none | $\varepsilon$-linked virtual-candidate screen: keep $a$ if $q_{ia}q^{\max}_j \ge \kappa\varepsilon$ or the mirror |
 | `fock_screen` | `false` (plain Eq-8 mask) | `true` (κ = 1) | the Fock-propagated screen of section @sec:amplitude-lmp2-fock-screen; inert at $\varepsilon = 0$ |

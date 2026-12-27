@@ -17,9 +17,9 @@ use ferric_mp2::lmp2_direct::{assemble_ragged_direct_local, DirectConfig};
 use ferric_mp2::local_memory::with_storage_policy;
 use ferric_mp2::pair_product::{PairPlan, Parity};
 use ferric_mp2::ragged::{
-    amplitude_vector_bytes, pcg_tier, solve_bytes_at, solve_least_bytes,
-    solve_ragged_budgeted_with, solve_ragged_into, solve_resident_bytes, MatvecPath, Ragged,
-    RaggedSolve,
+    amplitude_vector_bytes, pcg_place, pcg_tier, solve_bytes_at, solve_least_bytes,
+    solve_ragged_into, solve_ragged_stored_steered, solve_resident_bytes, MatvecPath, PcgPlace,
+    Ragged, RaggedSolve,
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -144,8 +144,9 @@ fn cutoffs() -> [Cutoff; 2] {
     [1.0, SWITCH_RATIO_DEFAULT].map(|ratio| Cutoff { eps: 1e-4, ratio })
 }
 
-/// A solve has the same bits at any budget, and its plan holds one flag per
-/// pair. The assembly stores each pair once.
+/// A solve has the same bits at any budget: with its vectors in memory at an
+/// ample one, on disk in panels of one block at none. Its plan holds one flag
+/// per pair. The assembly stores each pair once.
 #[test]
 fn the_budget_moves_no_bit_of_a_solve() {
     for cut in cutoffs() {
@@ -159,14 +160,27 @@ fn the_budget_moves_no_bit_of_a_solve() {
             assert_eq!((held, plan.heap_bytes()), (n as isize, n));
             let want = if rho > 1.0 { n } else { 0 };
             assert_eq!(plan.n_fvv_sparse(), want);
-            let run = |budget| solve_ragged_budgeted_with(&c.rg, &c.f_oo, 1e-11, 400, budget, rho);
-            let (ample, none) = (run(usize::MAX), run(1));
-            for b in [&ample, &none] {
+            let run = |budget| {
+                let solve = || {
+                    let stop = |_| None;
+                    solve_ragged_stored_steered(&c.rg, &c.f_oo, 1e-11, 400, budget, rho, stop)
+                };
+                with_storage_policy(StoragePolicy::Auto, || record_io(solve))
+            };
+            let ((ample, unread), (none, files)) = (run(usize::MAX), run(1));
+            let (ample, none) = (ample.unwrap(), none.unwrap());
+            let calls = files.iter().map(|f| f.calls.reads + f.calls.writes);
+            assert!(unread.is_empty(), "{unread:?}");
+            assert!(calls.sum::<u64>() > n as u64, "a panel is not one block");
+            for (b, budget) in [(&ample, usize::MAX), (&none, 1)] {
+                let PcgPlace { tier, .. } =
+                    with_storage_policy(StoragePolicy::Auto, || pcg_place(&c.rg, budget));
                 assert_eq!(b.decision.path, MatvecPath::Halved);
                 assert_eq!(b.decision.plan_bytes, n);
-                assert_eq!(b.decision.resident_bytes, solve_resident_bytes(&c.rg, 400));
+                assert_eq!(b.decision.resident_bytes, solve_bytes_at(&c.rg, 400, tier));
                 assert_eq!(b.plan().unwrap().n_fvv_sparse(), want);
             }
+            assert!(none.decision.resident_bytes < ample.decision.resident_bytes);
             assert_bitwise(&c.rg, &ample.solve, &none.solve);
         }
     }
@@ -205,7 +219,7 @@ fn the_pcg_vectors_charge_covers_the_heap_and_disk_keeps_the_bits_at(cut: Cutoff
     let (rg, f_oo) = (&c.rg, &c.f_oo);
     let vector = amplitude_vector_bytes(rg);
     let plan = PairPlan::new(rg, 0.0);
-    let product = plan.product(rg, f_oo, Parity::Even);
+    let product = plan.product(rg, f_oo, Parity::Even).unwrap();
     let run = |tier| {
         // Recorded on the thread that solves, which drops the files.
         peak_counted(|| {

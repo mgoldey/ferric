@@ -108,6 +108,10 @@ pub struct PairFitCounters {
     pub n_w_reused: usize,
     /// [`DirectStats::n_groups_by_pair`].
     pub n_groups_by_pair: usize,
+    /// [`DirectStats::n_strip_passes`].
+    pub n_strip_passes: usize,
+    /// [`DirectStats::strips_on_disk`].
+    pub strips_on_disk: bool,
 }
 
 impl From<&DirectStats> for PairFitCounters {
@@ -118,6 +122,8 @@ impl From<&DirectStats> for PairFitCounters {
             n_trsm: st.n_trsm,
             n_w_reused: st.n_w_reused,
             n_groups_by_pair: st.n_groups_by_pair,
+            n_strip_passes: st.n_strip_passes,
+            strips_on_disk: st.strips_on_disk,
         }
     }
 }
@@ -379,6 +385,8 @@ impl Lmp2Certificate {
                 ("n_trsm", V::Usize(c.n_trsm)),
                 ("n_w_reused", V::Usize(c.n_w_reused)),
                 ("n_groups_by_pair", V::Usize(c.n_groups_by_pair)),
+                ("n_strip_passes", V::Usize(c.n_strip_passes)),
+                ("strips_on_disk", V::Bool(c.strips_on_disk)),
             ])
         });
         vec![
