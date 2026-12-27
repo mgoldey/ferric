@@ -46,7 +46,7 @@ use ferric_scf::PreparedAux;
 use ndarray::{s, Array2, Array3, ArrayView2, Axis};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Instant;
 
 use ferric_core::error::FerricError;
@@ -873,8 +873,8 @@ struct Strip {
     /// nv-length inverse map (usize::MAX = absent).
     col_pos: Vec<usize>,
     /// The values, `rows × cols` row-major; empty once [`store_strips`] moved
-    /// them to scratch disk.
-    b: Array2<f64>,
+    /// them to scratch disk or [`Strip::forget`] dropped them.
+    b: RwLock<Array2<f64>>,
     /// The values on scratch disk: matrix `k` of the file of its pass
     /// ([`store_strips`]); `None` while they are in `b`.
     disk: Option<(Arc<ColumnFile>, usize)>,
@@ -898,7 +898,7 @@ impl Strip {
             row_pos,
             cols,
             col_pos,
-            b,
+            b: RwLock::new(b),
             disk: None,
         }
     }
@@ -917,9 +917,35 @@ impl Strip {
             row_pos: Vec::new(),
             cols: Vec::new(),
             col_pos: Vec::new(),
-            b: Array2::zeros((0, 0)),
+            b: RwLock::default(),
             disk: None,
         }
+    }
+
+    /// The values in memory.
+    fn values(&self) -> RwLockReadGuard<'_, Array2<f64>> {
+        self.b.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn values_mut(&mut self) -> &mut Array2<f64> {
+        self.b.get_mut().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// [`Self::values`] of a strip that is not on disk, for a reader of the pair fits.
+    fn held(&self) -> Result<RwLockReadGuard<'_, Array2<f64>>, FerricError> {
+        let b = self.values();
+        match b.len() == self.len() {
+            true => Ok(b),
+            false => Err(FerricError::General(
+                "lmp2_direct: a strip is read after the last pair that needs it".into(),
+            )),
+        }
+    }
+
+    /// Drop the values in memory, which no reader needs any more. Their bytes.
+    fn forget(&self) -> usize {
+        let mut b = self.b.write().unwrap_or_else(PoisonError::into_inner);
+        8 * std::mem::take(&mut *b).len()
     }
 
     /// `f` on the values `rows × cols` (row-major): the in-memory block, or
@@ -927,7 +953,7 @@ impl Strip {
     /// threads may read strips at once). The same bits either way.
     fn with_b<R>(&self, f: impl FnOnce(ArrayView2<'_, f64>) -> R) -> Result<R, FerricError> {
         match &self.disk {
-            None => Ok(f(self.b.as_standard_layout().view())),
+            None => Ok(f(self.held()?.as_standard_layout().view())),
             Some((file, k)) => Ok(f(file.whole(*k)?.view())),
         }
     }
@@ -946,7 +972,7 @@ impl Strip {
         let mut files: Vec<(&Arc<ColumnFile>, Vec<Wanted<'_>>)> = Vec::new();
         for (r, (st, out)) in strips.iter().zip(&mut out).enumerate() {
             let Some((file, k)) = &st.disk else {
-                for (from, to) in st.b.rows().into_iter().zip(out.rows_mut()) {
+                for (from, to) in st.held()?.rows().into_iter().zip(out.rows_mut()) {
                     copy_runs(&runs[r], from, to);
                 }
                 continue;
@@ -988,7 +1014,7 @@ fn store_strips(
 ) -> Result<bool, FerricError> {
     use ferric_core::memory::plan::{Lifetime, MemoryPlan};
     use ferric_tensors::store::{RaggedStore, StoragePolicy, Tier};
-    let lens: Vec<usize> = strips.iter().map(|st| st.b.len()).collect();
+    let lens: Vec<usize> = strips.iter().map(|st| st.values().len()).collect();
     let mut plan = MemoryPlan::resolve(Some(budget), "lmp2_direct stage 5 (pair fits)");
     plan.reserve("metric blocks", est.metric_bytes / 8, Lifetime::Resident);
     let mut want = RaggedStore::want("lmp2_direct per-occupied RI strips", &lens, 1);
@@ -1687,7 +1713,7 @@ fn slab_rows(ctx: &BatchCtx<'_>, i: usize, p_local: &[usize]) -> (Vec<usize>, Ve
 fn assign_strip_rows(strip: &mut Strip, gps: &[usize], rows: &Array2<f64>) {
     for (row, &gp) in rows.outer_iter().zip(gps) {
         let r = strip.row_pos[gp];
-        strip.b.row_mut(r).assign(&row);
+        strip.values_mut().row_mut(r).assign(&row);
     }
 }
 
@@ -2749,12 +2775,10 @@ fn assemble_gated(
 ) -> Result<(Ragged, usize, DirectStats), FerricError> {
     let (dcfg, gate) = (&dcfg.under(cut), budget.gate());
     let mut stats = DirectStats::default();
-    let mut t0 = Instant::now();
-    // Everything from the strips to the fits, then ONE vote before the
-    // pair-block gather: a rank that failed alone after the strip exchange
-    // (its strips, its metric blocks, its fits' memory gate) must not leave
-    // its peers in the gather.
-    let staged = strips_and_metric(
+    // A rank that failed alone after the strip exchange (its strips, its metric
+    // blocks) must not leave its peers in the collectives of the fits, nor one that
+    // failed in the fits (their memory gate) in the pair-block gather.
+    let pre = strips_and_metric(
         mol,
         obs,
         dfbs,
@@ -2765,9 +2789,10 @@ fn assemble_gated(
         dcfg,
         budget,
         &mut stats,
-    )
-    .and_then(|pre| {
-        t0 = Instant::now();
+    );
+    let pre = agree_on_stripe(dcfg, "the strips and the metric", pre)?;
+    let t0 = Instant::now();
+    let staged = {
         let input = PairFitInput {
             pre: &pre,
             dfbs,
@@ -2778,14 +2803,15 @@ fn assemble_gated(
             gate,
             fock_screen,
         };
-        let (slots, _) = robust::pair_slots(input, budget.bytes, &mut stats)?;
-        if injected(FailPoint::Fits) {
-            return Err(injected_error(FailPoint::Fits));
-        }
-        Ok((pre, slots))
-    });
-    let (pre, slots) = agree_on_stripe(dcfg, "the strips and the pair fits", staged)?;
-    record_strips(dcfg, (&pre, &slots), budget.bytes, &mut stats);
+        robust::pair_slots(input, budget.bytes, &mut stats).and_then(|done| {
+            match injected(FailPoint::Fits) {
+                true => Err(injected_error(FailPoint::Fits)),
+                false => Ok(done),
+            }
+        })
+    };
+    let (slots, resident) = agree_on_stripe(dcfg, "the pair fits", staged)?;
+    record_strips(dcfg, (&pre, &slots), (resident, budget.bytes), &mut stats);
     mem_trace(
         "fits",
         &[(
@@ -2816,22 +2842,39 @@ fn assemble_gated(
 fn record_strips(
     dcfg: &DirectConfig,
     (pre, slots): (&StripsAndMetric, &[crate::ragged_transport::Slot]),
-    budget: usize,
+    (resident, budget): (usize, usize),
     stats: &mut DirectStats,
 ) {
-    let most = |x: usize| strip_passes::agree_on_most(dcfg, x);
-    stats.strips_on_disk = most(usize::from(stats.strips_on_disk)) > 0;
+    let on_disk = usize::from(stats.strips_on_disk);
+    stats.strips_on_disk = strip_passes::agree_on_most(dcfg, on_disk) > 0;
     let blocks = slots.iter().flatten().flatten().map(PairBlock::heap_bytes);
-    let need = pre.strips_in_memory()
-        + pre.metric_blocks.bytes()
-        + stats.pair_scratch_bytes_max
-        + blocks.sum::<usize>();
-    let need = most(pre.over.map_or(0, |_| need));
-    if need > budget {
-        let why = pre.over.unwrap_or(strip_passes::DISK_FAILED);
-        let label = format!("local correlation with its strips in memory, because {why},");
-        ferric_core::memory::choices::go_on_over_budget(&label, need, budget);
+    let need = resident + stats.pair_scratch_bytes_max + blocks.sum::<usize>();
+    // of each rank: what it needs, its budget and which reason it has
+    let whys = strip_passes::WHY_IN_MEMORY;
+    let why = pre.over.and_then(|w| whys.iter().position(|x| *x == w));
+    let mine = match why.filter(|_| need > budget) {
+        Some(why) => [need as f64, budget as f64, why as f64],
+        None => [0.0; 3],
+    };
+    let mut all = mine.to_vec();
+    if let Some(c) = dcfg.mpi.filter(|c| c.size > 1) {
+        all = vec![0.0; 3 * c.size];
+        all[3 * c.rank..][..3].copy_from_slice(&mine);
+        c.all_reduce_sum(&mut all);
     }
+    let ranks: Vec<&[f64]> = all.chunks(3).collect();
+    let above = |r: &[f64]| r[0] - r[1];
+    let most = (0..ranks.len()).max_by(|&a, &b| above(ranks[a]).total_cmp(&above(ranks[b])));
+    let Some((rank, r)) = most.map(|r| (r, ranks[r])).filter(|(_, r)| above(r) > 0.0) else {
+        return;
+    };
+    let on = match ranks.len() {
+        1 => String::new(),
+        n => format!(" on rank {rank} of {n}"),
+    };
+    let why = whys[r[2] as usize];
+    let label = format!("local correlation with its strips in memory{on}, because {why},");
+    ferric_core::memory::choices::go_on_over_budget(&label, r[0] as usize, r[1] as usize);
 }
 
 /// Under a rank stripe (`dcfg.mpi` with more than one rank), `res` on every
@@ -2879,7 +2922,7 @@ struct StripsAndMetric {
 impl StripsAndMetric {
     /// Bytes of the values of the strips that are in memory.
     fn strips_in_memory(&self) -> usize {
-        self.strips.iter().map(|st| 8 * st.b.len()).sum()
+        self.strips.iter().map(|st| 8 * st.values().len()).sum()
     }
 }
 
@@ -3173,7 +3216,7 @@ pub fn gate_squares(eps: f64, fock_screen: bool) -> usize {
 /// ([`StripsAndMetric::over`]) are not in `base_bytes`.
 struct BlockCharge {
     budget_bytes: usize,
-    base_bytes: usize,
+    base_bytes: AtomicUsize,
     est: DirectMemoryEstimate,
     /// What one product of pairs of the running wave holds.
     scratch: AtomicUsize,
@@ -3201,7 +3244,7 @@ impl BlockCharge {
         let v_tot = self.vectors.fetch_add(v, Ordering::Relaxed) + v;
         let vectors = self.est.pcg_vectors;
         let solve = r_tot + vectors * v_tot;
-        let base = self.base_bytes + self.scratch.load(Ordering::Relaxed);
+        let base = self.base_bytes.load(Ordering::Relaxed) + self.scratch.load(Ordering::Relaxed);
         let held = (base + r_tot).max(solve);
         if held <= self.budget_bytes {
             return;
@@ -4239,7 +4282,7 @@ mod stage_b_tests {
         assert_eq!(a.len(), b.len());
         for (x, y) in a.iter().zip(b) {
             assert_eq!((&x.rows, &x.cols), (&y.rows, &y.cols));
-            for (u, v) in x.b.iter().zip(y.b.iter()) {
+            for (u, v) in x.values().iter().zip(y.values().iter()) {
                 d = d.max((u - v).abs());
                 m = m.max(u.abs());
             }
@@ -5050,8 +5093,9 @@ mod stage_b_tests {
                 assert_eq!(ia, ib);
                 assert_eq!((&a.rows, &a.cols), (&b.rows, &b.cols));
                 assert!(
-                    a.b.iter()
-                        .zip(b.b.iter())
+                    a.values()
+                        .iter()
+                        .zip(b.values().iter())
                         .all(|(x, y)| x.to_bits() == y.to_bits()),
                     "strip {ia} not bitwise identical"
                 );
@@ -5524,13 +5568,15 @@ mod stage_c_tests {
                 aux_radius_bohr: 4.0,
                 ..production_maps(None)
             };
-            let (mut pre, _) = pre_with(&su, op, eps, None, &dcfg);
-            pre.pair_skip = PairSkip::Off;
-            let (r_off, s_off) = fit_skip(&su, &pre, eps, &dcfg);
-            pre.pair_skip = PairSkip::Audit;
-            let (r_aud, s_aud) = fit_skip(&su, &pre, eps, &dcfg);
-            pre.pair_skip = PairSkip::On;
-            let (r_on, s_on) = fit_skip(&su, &pre, eps, &dcfg);
+            // the fits use up the strips, so each run makes its own
+            let run = |pair_skip, bound_mutant| {
+                let (mut pre, _) = pre_with(&su, op, eps, None, &dcfg);
+                (pre.pair_skip, pre.bound_mutant) = (pair_skip, bound_mutant);
+                fit_skip(&su, &pre, eps, &dcfg)
+            };
+            let (r_off, s_off) = run(PairSkip::Off, 1.0);
+            let (r_aud, s_aud) = run(PairSkip::Audit, 1.0);
+            let (r_on, s_on) = run(PairSkip::On, 1.0);
             let w = op.omega;
             assert!(
                 same_ragged(&r_off, &r_aud),
@@ -5557,15 +5603,11 @@ mod stage_c_tests {
             assert!(s_aud.pair_skip_audit_max_ratio > 0.0);
             // a bound 1e6 times too small "proves" kept pairs empty: `On` must
             // change the system and the audit must count them
-            pre.bound_mutant = 1e-6;
-            pre.pair_skip = PairSkip::On;
-            let (r_mut, _) = fit_skip(&su, &pre, eps, &dcfg);
-            pre.pair_skip = PairSkip::Audit;
-            let (_, s_mut) = fit_skip(&su, &pre, eps, &dcfg);
+            let (r_mut, _) = run(PairSkip::On, 1e-6);
+            let (_, s_mut) = run(PairSkip::Audit, 1e-6);
             assert!(!same_ragged(&r_off, &r_mut), "w={w}: skipped nothing kept");
             assert!(s_mut.pair_skip_audit_violations > 0, "w={w}");
             assert!(s_mut.pair_skip_audit_max_ratio > 1.0, "w={w}");
-            pre.bound_mutant = 1.0;
         }
     }
 
@@ -6388,6 +6430,29 @@ mod memory_gate_tests {
             .filter(|&p| off(&rg.pairs[p]) >= BAR)
             .collect();
         assert_eq!(caught, [wrong]);
+    }
+
+    /// The strips in memory go with the last pair that reads them, so a run that keeps
+    /// them there needs less than all strips and all blocks: main's least budget with
+    /// `storage = "memory"` is below that sum and still runs, to the same bits.
+    #[test]
+    fn strips_in_memory_go_with_their_last_pair() {
+        let c = case(6);
+        let pass = Eri3Pass::AuxMajor;
+        let go = |budget| pinned(|| smooth_run(&c, StoragePolicy::Memory, budget, pass)).unwrap();
+        let (want, _) = go(AMPLE);
+        let budget = 10_486_000;
+        let (got, st) = go(budget);
+        assert!(!st.strips_on_disk);
+        let m = st.memory;
+        let blocks = ungated(&c, 1e-3).0.heap_bytes();
+        let all = m.strips_bytes + m.metric_bytes + st.pair_scratch_bytes_max + blocks;
+        assert!(all > budget, "{all} bytes for everything");
+        assert_eq!(got.e_corr.to_bits(), want.e_corr.to_bits());
+        let strip = Strip::zeros(vec![0, 1], vec![0, 1, 2], 2, 3);
+        assert_eq!((strip.forget(), strip.values().len()), (48, 0));
+        assert!(strip.with_b(|_| ()).is_err());
+        assert!(Strip::columns(&[&strip], &[vec![0]], Pass::Pair).is_err());
     }
 
     #[test]

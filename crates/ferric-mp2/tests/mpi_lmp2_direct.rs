@@ -136,6 +136,17 @@ fn alkane(n: usize) -> Alkane {
     }
 }
 
+/// Maps with which the strips of octane take more than the pairs do, so a budget below
+/// the strips still runs.
+fn local_maps() -> DirectConfig {
+    DirectConfig {
+        aux_radius_bohr: 6.0,
+        virt_radius_bohr: Some(6.0),
+        ao_tail: 1e-3,
+        ..DirectConfig::production()
+    }
+}
+
 /// `alkane_<n>` / 6-31G / cc-pVDZ-RI at eps = 1e-4 with the production maps,
 /// striped over the world and then serial, on every rank.
 fn run_alkane(n: usize) -> Case {
@@ -503,22 +514,22 @@ fn mpi_lmp2_direct_rank_dependent_exchange_budget_octane() {
 
 /// The ranks may keep the strips of the occupied gate in different places: here
 /// the last rank has an ample budget and the others one that sends them to disk
-/// after a second pass. All vote for the two passes, make the same collective
+/// in parts, each of a pass of its own. All vote for these passes, make the same collective
 /// calls and agree with the run whose ranks all have the ample budget. Each rank's
 /// stores say where its strips were, so the test fails if they did not differ; the
 /// results say on every rank that some were on disk.
 #[test]
-fn mpi_lmp2_direct_ranks_place_their_strips_differently_butane() {
+fn mpi_lmp2_direct_ranks_place_their_strips_differently_octane() {
     let _serial = one_at_a_time();
     let ctx = ParallelContext::default();
     let dog = Watchdog::arm(300, "rank-dependent place of the strips");
-    let a = alkane(4);
+    let a = alkane(8);
     let maps = DirectConfig {
         mpi: Some(ctx),
-        ..DirectConfig::production()
+        ..local_maps()
     };
     let run = |budget: usize| {
-        let cfg = AmplitudeLmp2Config::production(3e-2, 4, Some(budget));
+        let cfg = AmplitudeLmp2Config::production(3e-2, 8, Some(budget));
         let op = Operator::coulomb();
         let go =
             || amplitude_lmp2_direct(&a.mol, &a.obs, &a.obs_bs, &a.dfbs, op, &a.rhf, &cfg, &maps);
@@ -528,7 +539,7 @@ fn mpi_lmp2_direct_ranks_place_their_strips_differently_butane() {
     let (base, st) = run(ample);
     let last = ctx.rank + 1 == ctx.size;
     let m = st.memory;
-    let tight = 2 * (m.strips_bytes + m.metric_bytes) + m.strips_bytes / 4 * 3;
+    let tight = m.strips_bytes / 4 * 3;
     let budget = if last && ctx.size > 1 { ample } else { tight };
     let ((got, st_got), stores) = ferric_tensors::store::trace::record(|| run(budget));
     let here = stores.iter().any(|p| p.what.contains("RI strips"));
@@ -550,37 +561,35 @@ fn mpi_lmp2_direct_ranks_place_their_strips_differently_butane() {
     assert!((got.e_corr - base.e_corr).abs() < 1e-10);
 }
 
-/// Only the last rank keeps the strips of the occupied gate in memory over its
-/// budget. Every rank's record says so, with that rank's figures.
+/// Only the last rank keeps its strips in memory over its budget, because its scratch
+/// disk fails. Every rank's record says so, with that rank's figures.
 #[test]
-fn mpi_lmp2_direct_one_rank_over_its_budget_is_in_every_record_butane() {
+fn mpi_lmp2_direct_one_rank_over_its_budget_is_in_every_record_octane() {
     use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
+    use ferric_tensors::store::scratch::set_scratch_dir;
     let _serial = one_at_a_time();
     let ctx = ParallelContext::default();
     let dog = Watchdog::arm(300, "one rank over its budget");
-    let a = alkane(4);
+    let a = alkane(8);
     let maps = DirectConfig {
         mpi: Some(ctx),
-        ..DirectConfig::production()
+        ..local_maps()
     };
-    let run = |policy, budget: usize| {
-        let cfg = AmplitudeLmp2Config::production(3e-2, 4, Some(budget));
+    let run = |budget: usize| {
+        let cfg = AmplitudeLmp2Config::production(3e-2, 8, Some(budget));
         let op = Operator::coulomb();
         let go =
             || amplitude_lmp2_direct(&a.mol, &a.obs, &a.obs_bs, &a.dfbs, op, &a.rhf, &cfg, &maps);
-        with_storage_policy(policy, go).unwrap()
+        with_storage_policy(StoragePolicy::Auto, go).unwrap()
     };
-    let (base, st) = run(StoragePolicy::Auto, 1 << 40);
-    let m = st.memory;
-    let tight = 2 * (m.strips_bytes + m.metric_bytes);
-    let last = ctx.rank + 1 == ctx.size;
-    let policy = if last {
-        StoragePolicy::Memory
-    } else {
-        StoragePolicy::Auto
-    };
+    let (base, st) = run(1 << 40);
+    let tight = st.memory.strips_bytes / 4 * 3;
+    if ctx.rank + 1 == ctx.size {
+        set_scratch_dir(Some("/nonexistent-scratch".into()));
+    }
     pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 40));
-    let (got, st_got) = run(policy, tight);
+    let (got, st_got) = run(tight);
+    set_scratch_dir(None);
     let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
     pool::clear_global();
     let said = said.and_then(|c| c.fitted);

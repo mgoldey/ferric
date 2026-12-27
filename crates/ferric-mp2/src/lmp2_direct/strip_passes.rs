@@ -174,7 +174,11 @@ impl StripPasses<'_> {
         let whole = agree_on_most(self.dcfg, est.strips_bytes);
         let budget = self.budget;
         // without a gate one pass makes them all, whatever the budget: nothing is refused
-        let in_one = self.gate.is_none() || whole <= budget;
+        // The ranks may have different budgets and must make the same passes: one that
+        // cannot is enough.
+        let all = |fits: bool| agree_on_most(self.dcfg, usize::from(!fits)) == 0;
+        let fits = self.gate.is_none() || whole <= budget;
+        let in_one = all(fits);
         let mut strips = Vec::with_capacity(no);
         let mut failed = None;
         // Strips over the budget are made a part at a time, each of up to half of it.
@@ -184,7 +188,7 @@ impl StripPasses<'_> {
                 .step_by(n)
                 .map(|s| self.bytes(s..(s + n).min(no)))
                 .max();
-            if agree_on_most(self.dcfg, most.unwrap_or(0)) <= budget / 2 {
+            if all(most.unwrap_or(0) <= budget / 2) {
                 break;
             }
             n = n.div_ceil(2);
@@ -193,7 +197,7 @@ impl StripPasses<'_> {
             let end = (start + n).min(no);
             match self.run(start..end, stats) {
                 Ok(mut run) => {
-                    if !in_one && !to_disk(&mut run) {
+                    if !fits && !to_disk(&mut run) {
                         failed = Some(DISK_FAILED);
                     }
                     strips.append(&mut run);
@@ -208,7 +212,7 @@ impl StripPasses<'_> {
             start = end;
         }
         strip_shapes(&strips, self.maps.stripe.as_ref(), stats);
-        if in_one {
+        if fits {
             failed = self.store(&mut strips, est)?;
         }
         stats.strips_on_disk = strips.iter().any(|st| st.disk.is_some());
@@ -220,6 +224,9 @@ impl StripPasses<'_> {
 const NAMED: &str = "storage = \"memory\" keeps them there";
 
 pub(super) const DISK_FAILED: &str = "the scratch disk failed";
+
+/// Every reason, which the ranks pass on by its place here.
+pub(super) const WHY_IN_MEMORY: [&str; 2] = [NAMED, DISK_FAILED];
 
 /// The largest `x` of the ranks of a stripe.
 pub(super) fn agree_on_most(dcfg: &DirectConfig, x: usize) -> usize {
@@ -233,10 +240,11 @@ pub(super) fn agree_on_most(dcfg: &DirectConfig, x: usize) -> usize {
 /// fails, which is printed, they are in memory as before.
 pub(super) fn to_disk(strips: &mut [Strip]) -> bool {
     let write = |strips: &[Strip]| {
-        let heights = strips.iter().map(|st| st.b.nrows()).collect();
+        let heights = strips.iter().map(|st| st.values().nrows()).collect();
         let cols: Vec<&[usize]> = strips.iter().map(|st| st.cols.as_slice()).collect();
         let mut file = ColumnFile::new(heights, &cols, "lmp2_direct per-occupied RI strips")?;
-        let values: Vec<_> = strips.iter().map(|st| st.b.view()).collect();
+        let values: Vec<_> = strips.iter().map(Strip::values).collect();
+        let values: Vec<_> = values.iter().map(|b| b.view()).collect();
         file.write(0, &values)?;
         file.finish()?;
         Ok::<_, FerricError>(Arc::new(file))
@@ -247,13 +255,13 @@ pub(super) fn to_disk(strips: &mut [Strip]) -> bool {
             eprintln!(
             "ferric WARNING: {:.3} GB of lmp2_direct strips go on in memory, with the same bits, \
              because the scratch disk failed: {e}",
-            8e-9 * strips.iter().map(|st| st.b.len()).sum::<usize>() as f64
+            8e-9 * strips.iter().map(|st| st.values().len()).sum::<usize>() as f64
             );
             return false;
         }
     };
     for (k, st) in strips.iter_mut().enumerate() {
-        st.b = Array2::zeros((0, 0));
+        *st.values_mut() = Array2::default((0, 0));
         st.disk = Some((Arc::clone(&file), k));
     }
     #[cfg(test)]
@@ -270,7 +278,7 @@ fn strip_shapes(strips: &[Strip], stripe: Option<&RankStripe>, stats: &mut Direc
         stats.strip_rows_max = stats.strip_rows_max.max(st.rows.len());
         stats.strip_cols_mean += st.cols.len() as f64;
         stats.strip_cols_max = stats.strip_cols_max.max(st.cols.len());
-        stats.strip_bytes_total += st.b.len() * 8;
+        stats.strip_bytes_total += st.values().len() * 8;
     }
     if n_built > 0 {
         stats.strip_rows_mean /= n_built as f64;

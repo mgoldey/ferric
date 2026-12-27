@@ -134,7 +134,7 @@ impl FitInputs for StripInputs<'_> {
             let mut col_pos = vec![usize::MAX; from.col_pos.len()];
             cols.iter().enumerate().for_each(|(c, &a)| col_pos[a] = c);
             strips[k] = Strip {
-                b,
+                b: RwLock::new(b),
                 rows: from.rows.clone(),
                 row_pos: from.row_pos.clone(),
                 cols,
@@ -770,7 +770,8 @@ fn occupied_gate<'a>(
     let ranks = input.pre.stripe.as_ref().map(|s| s.ctx);
     let (blocks, run) = gate_blocks(source, input, (budget, strips, in_memory));
     let mut tiles = Tiles::new(source, blocks, no, run);
-    let keep = kept_within(&mut tiles, resident, decided_by(budget))?;
+    let keep = kept_within(&mut tiles, resident, decided_by(budget));
+    let keep = agree_on_stripe(input.dcfg, "the tiles of the occupied gate", keep)?;
     let gate = GateInput {
         f_oo: &input.spaces.f_oo,
         energies,
@@ -991,7 +992,8 @@ fn candidates(
 }
 
 /// The blocks of every pair of this rank, [`RUNS_AT_ONCE`] products at a time.
-/// Kept tiles go as soon as the blocks need their memory.
+/// Kept tiles go as soon as the blocks need their memory, and the strip of an occupied in
+/// memory once its pairs are done.
 fn all_pairs(
     stage: &PairStage<'_>,
     gate: &mut Gate<'_>,
@@ -1019,7 +1021,7 @@ fn all_pairs(
         .map(|_| stage.input.pre.strips_in_memory());
     let charge = BlockCharge {
         budget_bytes: stage.input.gate.map_or(usize::MAX, |g| g.budget_bytes),
-        base_bytes: resident - strips.unwrap_or(0),
+        base_bytes: AtomicUsize::new(resident - strips.unwrap_or(0)),
         est: stats.memory,
         scratch: AtomicUsize::new(0),
         ragged: AtomicUsize::new(0),
@@ -1033,8 +1035,19 @@ fn all_pairs(
         None => unique[px],
     };
     let runs: Vec<&[usize]> = todo.chunk_by(|&p, &q| product(p) == product(q)).collect();
+    let (mut resident, mut first) = (resident, 0);
     for runs in runs.chunks(RUNS_AT_ONCE) {
         stats.n_pair_waves += 1;
+        // the pairs come in the order of their first occupied, which has the lower index:
+        // no strip of a lower one is read again
+        let next = unique[runs[0][0]].0;
+        let past = &stage.input.pre.strips[first..next.max(first)];
+        let gone: usize = past.iter().map(Strip::forget).sum();
+        first = next.max(first);
+        resident -= gone;
+        if strips.is_none() {
+            charge.base_bytes.fetch_sub(gone, Ordering::Relaxed);
+        }
         let blocks: usize = runs
             .iter()
             .copied()
