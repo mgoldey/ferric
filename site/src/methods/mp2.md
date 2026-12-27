@@ -652,9 +652,9 @@ mask: on n-butane / cc-pVDZ it recovers 99.9995%, 99.93% and 97.4% of the
 correlation energy at `eps` = 1e-5, 1e-4 and 1e-3, where the sharp mask recovers
 99.999%, 99.89% and 96.6%. `switch_ratio = 1` is the sharp mask of the paper; numbers in this section
 that name no switch ratio were measured with it. On the integral-direct path
-`virt_radius`, `ao_tail` and `schwarz_skip` are smooth cutoffs too; `aux_radius` is
-still sharp.
-Book section 13.7 has the derivation.
+`virt_radius`, `ao_tail` and `schwarz_skip` are smooth cutoffs too, and `aux_radius` is
+the start of a window in which the fitting functions fade, also at `switch_ratio = 1`.
+Book sections 13.7 and 13.8 have the derivations.
 
 The error need not reach zero as `eps` shrinks: the
 retention test reads integrals only, and an amplitude driven by the Fock
@@ -732,7 +732,8 @@ the reduced-cost path. Its correlation assembly never forms the global
 3-index tensor; only the opt-in reference does. Locality comes from an
 integral-free pair gate (`gate_cal`), per-occupied auxiliary-fit and virtual
 domains (`aux_radius`, `virt_radius`), and truncation of each orbital's AO
-support (`ao_tail`). With every map at its trivial setting it reproduces the
+support (`ao_tail`). Each occupied orbital has one local fit, and the integrals of a pair
+are the robust ones of its two fits, whose error is a product of the two fit errors. With every map at its trivial setting it reproduces the
 global 3-index path and canonical RI-MP2 (`tests/lmp2_direct.rs`).
 
 **What is measured for the integral-direct local MP2** (n-alkanes C20,

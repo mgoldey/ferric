@@ -17,6 +17,17 @@ the files only.
 
 ### Changed
 
+- **The local fit of `integral_direct` has no step at `aux_radius`.** An auxiliary
+  function that crossed the radius took its part of the integrals along at once
+  (up to 2e-6 Ha in n-hexane). Now each occupied orbital has one fit, in which a
+  penalty on the functions grows from `aux_radius` to 1.3 times it until they are gone, and
+  the integrals of a pair are the robust ones of its two fits, whose error is
+  a product of the two fit errors. Energies of `integral_direct` change by a part of
+  the error of the local fit. The window stays open at `switch_ratio = 1`. The
+  results `n_pair_groups`, `n_distinct_occ_per_group`, `n_trsm`, `n_w_reused`,
+  `own_w_bytes` and the `group_*` ones are gone with the fits per group of pairs; new ones are
+  `n_fit_solves`, `fit_bytes`, `fits_kept`, `n_pairs_here`, `n_pair_waves`, `pair_scratch_bytes_max`
+  and `pair_fit_s`. Book section 13.8 has the derivation.
 - **The smooth cutoff of the local methods also reads the occupied Fock couplings.**
   Localized occupied orbitals have Fock elements between them, and some amplitudes
   come from those alone. The cutoff did not see them, and they left within a few
@@ -52,7 +63,6 @@ the files only.
   in n-decane at the default 20 Bohr). Now they fade out between `virt_radius` and
   `virt_radius / 0.9`, at `eps = 0` too. Everything the sharp radius kept is still
   whole, and the error falls: from 8.7e-8 to 3.7e-8 Ha in n-decane (6-31G). `switch_ratio = 1` gives the sharp radius.
-  `aux_radius` is still sharp.
 - **`schwarz_skip` of the integral-direct local methods is a smooth cutoff.** A shell
   triple whose bound lies between half of `schwarz_skip` and `schwarz_skip` enters with a weight,
   and the bound has no kinks. The steps were 6e-9 Ha in n-butane at 1e-5.
@@ -87,11 +97,6 @@ the files only.
   three waters 21 Bohr apart (6-31G) at `eps = 0` with `storage = "memory"` need 13.15 MB
   instead of 8.80, by count, so a budget between the two is now refused. With the
   default `storage = "auto"` they need less than before.
-- **The pair fits of `integral_direct` run in less memory.** Where the budget does
-  not hold the whitened strips of a whole group of pairs, the strips of one pair
-  are made at a time. The energy is the same to rounding, and there are more
-  triangular solves. Such runs were refused before. The run prints the choice, and
-  results have it as `n_groups_by_pair`.
 - **The hard virtuals of the local methods no longer jump between geometries.** They
   were atomic orbitals picked by rank, and when two changed places along a path the
   energy at `eps > 0` stepped: water in cc-pVDZ does so at O-H bonds of 0.96 and
