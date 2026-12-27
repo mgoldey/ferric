@@ -73,7 +73,7 @@ scan — `pgrep -f <pattern>` phantom-matches your own diagnostic shells.
 ## Sweep 1 — benzene aTZ erf/erfc crossing (READY, this is the production grid)
 
 Driver: `finish_benzene_atz_par.py` (concurrent) or `finish_benzene_atz.py` (serial).
-27 remaining jobs: B ω∈{0.30,0.42,0.55,0.673,0.80}, T ω∈{0.20,0.30,0.42}, RHF×3
+27 remaining jobs: `lr-rings` ω∈{0.30,0.42,0.55,0.673,0.80}, `mixed-rings` ω∈{0.20,0.30,0.42}, RHF×3
 frags, on the S22 #11 benzene parallel-displaced dimer + CP monomers, aug-cc-pVTZ,
 full-rank (trunc_thresh=0). Idempotent/additive over `derisk/out/`.
 
@@ -96,7 +96,7 @@ On completion it auto-runs `derisk_atz_cp.py` → `DERISK_ATZ_CP.md` (the crossi
 ## Sweep 2 — terfc/terf r0 sweep on SMALL cases (BLOCKED on task #20)
 
 Driver: `terfc_sweep.py`. Sweeps the *tempered* attenuator on **r0** (Bohr) for
-B and T, plus a matched erf/erfc arm at the derived ω (=1/(r0·√2)) for shape
+`lr-rings` and `mixed-rings`, plus a matched erf/erfc arm at the derived ω (=1/(r0·√2)) for shape
 comparison. Systems: water, water dimer, ethene dimer / cc-pVDZ (each <1.5 GB).
 
 **BLOCKER:** the terf arm is not in the binary yet. The CLI `[mp2]` section must

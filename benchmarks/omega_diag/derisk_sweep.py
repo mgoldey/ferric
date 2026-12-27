@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """De-risk sweep: ω × {MP2, SR-MP2(erfc), naive-A, B, T} on anchor dimers,
 both aDZ and aTZ, in the CORRECT convention (NON-CP + frozen core).
-Naive-A and SR-MP2 come free in every delta-lr (B) run's output; T is a 2nd run.
+Naive-A and SR-MP2 come free in every lr-rings (B) run's output; T is a 2nd run.
 MP2(full) is the E(MP2,Coulomb) line, also free. So per (system,basis,ω) we run
-2 ferric jobs per fragment (B=delta-lr, T=coupled-rings) × 3 fragments = 6 jobs."""
+2 ferric jobs per fragment (B=lr-rings, T=mixed-rings) × 3 fragments = 6 jobs."""
 
 from pathlib import Path
 import os, subprocess, itertools, re, json

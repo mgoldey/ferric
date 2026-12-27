@@ -15,7 +15,7 @@ by r0=2.0 Angstrom terfc has already recovered >95% of the full-Coulomb
 discriminating region for probing r0-sensitivity. An earlier version of this
 work (benchmarks/grid/run_grid.py's terf042/terfcr0 methods, since removed)
 picked r0 by matching the erf omega=0.42/0.2 anchors directly, which for the
-T/coupled-rings arm landed at r0=3.54 Angstrom -- already deep in the
+T/mixed-rings arm landed at r0=3.54 Angstrom -- already deep in the
 saturated regime, not a useful comparison point. This script instead treats
 r0 as the independent variable and scans it directly across 0-2 Angstrom,
 the region rimp2.rs's own regression test identifies as where terfc actually
@@ -26,7 +26,7 @@ granularity than just a few. get the general shape then do every 0.05 near
 the minimum and bisect down to 0.01"):
   Phase 1 (COARSE): evaluate MAE(r0) vs CCSD(T)/CBS across all 24 A24 systems
     at a coarse grid over [0, 2] Angstrom (default 0.1 Angstrom spacing --
-    R0_COARSE_STEP), for both formulations (B=delta-lr, T=coupled-rings).
+    R0_COARSE_STEP), for both formulations (B=lr-rings, T=mixed-rings).
     This establishes the general SHAPE of the MAE-vs-r0 curve (monotonic?
     single minimum? flat plateau?).
   Phase 2 (REFINE): find the coarse-grid r0 with lowest MAE, then evaluate

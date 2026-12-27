@@ -1,6 +1,6 @@
 #!/bin/bash
 # T-formulation scan, r0 = 0.7-1.3 step 0.1, aQZ CP, 7-dimer subset.
-# T (coupled-rings) over 0.7-1.3 A. NOTE: T is 1st order in v_lr where B is 3rd,
+# mixed-rings (T) over 0.7-1.3 A. NOTE: it is 1st order in v_lr where lr-rings is 3rd,
 # so the lane notes put T's own window at LARGE r0 (omega <= 0.1-0.15 A^-1).
 # This 0.7-1.3 window is user-specified; if the curve comes back monotonic the
 # optimum is likely OUTSIDE it, toward larger r0.

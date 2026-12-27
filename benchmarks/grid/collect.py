@@ -17,6 +17,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import rs_mp2_rpa_names as names  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "out"
 K = 627.509474
@@ -38,14 +41,14 @@ def parse_out(key):
     if key.endswith("_scs"):
         return dict(rhf=grab(t, "RHF energy"), e_os=grab(t, "E_OS"))
     if key.endswith("_dlr042"):
-        tot, b = grab(t, "Total energy"), grab(t, "E_corr Δ-form (B)")
+        tot, b = grab(t, "Total energy"), names.corr_energy(t, "lr-rings")
         if tot is None or b is None:
             return None
         rhf = tot - b
         return dict(
             rhf=rhf,
             mp2=grab(t, "E(MP2, Coulomb)"),
-            a=grab(t, "E_corr naive (A)"),
+            a=names.corr_energy(t, "split"),
             b=b,
             tot_b=tot,
         )
@@ -100,7 +103,7 @@ def parse_out(key):
             return None
         return dict(rhf=rhf, corr=grab(t, "MP2 corr"), tot=tot)
     if key.endswith("_cr02"):
-        tot, tc = grab(t, "Total energy"), grab(t, "E_corr coupled (T)")
+        tot, tc = grab(t, "Total energy"), names.corr_energy(t, "mixed-rings")
         if tot is None or tc is None:
             return None
         return dict(rhf=tot - tc, t=tc, tot_t=tot, drpa_c=grab(t, "E(ΔdRPA, Coulomb)"))

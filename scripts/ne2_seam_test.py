@@ -11,7 +11,7 @@ which makes it the right probe here, since ferric's terf tables hardcode the
 curvature-optimal link and cannot violate it by construction.
 
 Hypotheses (pre-registered):
-  - relaxation REAL: B-formulation (delta-lr) SR-MP2+LR-RPA curves with the
+  - relaxation REAL: lr-rings SR-MP2+LR-RPA curves with the
     erf splitter remain artifact-free (no second minimum, monotone tail, CP
     interaction energy tracking RI-MP2) even at sharp omega where the
     SR-alone control is grossly curvature-broken.
@@ -72,7 +72,7 @@ def energies(mol, obs, aux):
             basis_set=obs,
             auxbasis=aux,
             omega=w,
-            formulation="delta-lr",
+            formulation="lr-rings",
             attenuator="erf",
         )
         out[f"B_erf_w{w}"] = r.total_energy
@@ -85,7 +85,7 @@ def energies(mol, obs, aux):
             mol,
             basis_set=obs,
             auxbasis=aux,
-            formulation="delta-lr",
+            formulation="lr-rings",
             attenuator="terf",
             r0=TERF_R0,
         )
@@ -96,7 +96,7 @@ def energies(mol, obs, aux):
                 mol,
                 basis_set=obs,
                 auxbasis=aux,
-                formulation="delta-lr",
+                formulation="lr-rings",
                 attenuator="terf",
                 r0=TERF_R0,
                 terf_omega=w_ang,

@@ -4,7 +4,7 @@
 # RAYON=12. Measured 2026-07-26: the serial tail had ~6.9 h left at 1044% CPU
 # on ONE job, while 2.2 GB/job against 16 GB available left the box mostly
 # idle. Idempotent, so it simply skips the 4 systems already finished.
-# T (coupled-rings) over 0.7-1.3 A. NOTE: T is 1st order in v_lr where B is 3rd,
+# mixed-rings (T) over 0.7-1.3 A. NOTE: it is 1st order in v_lr where lr-rings is 3rd,
 # so the lane notes put T's own window at LARGE r0 (omega <= 0.1-0.15 A^-1).
 # This 0.7-1.3 window is user-specified; if the curve comes back monotonic the
 # optimum is likely OUTSIDE it, toward larger r0.
