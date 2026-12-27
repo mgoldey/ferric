@@ -1586,7 +1586,16 @@ pub fn pair_blocks_screened(
     let _ = nv_full;
     let fock = (f_vv, fo, fv);
     let cut = (eps.into(), near);
+    let occupied = occupied.map(OccupiedTerm::Couplings);
     pair_blocks_in_reach((i, j), g, (cand, &[]), fock, cut, fock_screen, occupied)
+}
+
+/// The occupied gate of one pair on its candidate square.
+pub(crate) enum OccupiedTerm {
+    /// The numerator ([`occupied_couplings`]).
+    Couplings(Array2<f64>),
+    /// Its weights, from the tiles of [`crate::occupied_weights`].
+    Weights(Array2<f64>),
 }
 
 /// [`pair_blocks_screened`] with the weight of an element multiplied by
@@ -1600,7 +1609,7 @@ pub(crate) fn pair_blocks_in_reach(
     fock: (&Array2<f64>, &[f64], &[f64]),
     (cut, near): (Cutoff, &NearLevels),
     fock_screen: Option<f64>,
-    occupied: Option<Array2<f64>>,
+    occupied: Option<OccupiedTerm>,
 ) -> Vec<PairBlock> {
     let (f_vv, fo, fv) = fock;
     let e_occ = (fo[i], fo[j]);
@@ -1608,10 +1617,16 @@ pub(crate) fn pair_blocks_in_reach(
     if let Some(kappa) = fock_screen.filter(|_| cut.eps > 0.0) {
         dressed.push(fock_dressed(g, cand, f_vv, e_occ, fv, kappa));
     }
-    if let (Some(n), Some(kappa)) = (occupied, occupied_kappa(cut, fock_screen)) {
-        dressed.push(occupied_gate(n, cand, e_occ, fv, kappa));
+    let mut weights = None;
+    match (occupied, occupied_kappa(cut, fock_screen)) {
+        (Some(OccupiedTerm::Couplings(n)), Some(kappa)) => {
+            dressed.push(occupied_gate(n, cand, e_occ, fv, kappa));
+        }
+        (Some(OccupiedTerm::Weights(w)), Some(_)) => weights = Some(w),
+        _ => (),
     }
-    gated_blocks((i, j), (g, g), &dressed, cand, (fo, fv), (cut, near), reach)
+    let gates = (dressed.as_slice(), weights.as_ref());
+    gated_blocks((i, j), (g, g), gates, cand, (fo, fv), (cut, near), reach)
 }
 
 /// κ of the occupied gate ([`occupied_gate`]): the Fock screen's under a smooth
@@ -1657,14 +1672,16 @@ pub fn pair_blocks_gated(
     e: (&[f64], &[f64]),
     cut: (Cutoff, &NearLevels),
 ) -> Vec<PairBlock> {
-    gated_blocks((i, j), (g, gate), dressed, cand, e, cut, &[])
+    gated_blocks((i, j), (g, gate), (dressed, None), cand, e, cut, &[])
 }
 
-/// [`pair_blocks_gated`] with the factors of [`pair_blocks_in_reach`].
-fn gated_blocks(
+/// [`pair_blocks_gated`] with the factors of [`pair_blocks_in_reach`]. `weights` are
+/// those of a further gate, joined to the others as [`Cutoff::weights`] does; only
+/// a smooth cutoff reads them.
+pub(crate) fn gated_blocks(
     (i, j): (usize, usize),
     (g, gate): (&Array2<f64>, &Array2<f64>),
-    dressed: &[Array2<f64>],
+    (dressed, weights): (&[Array2<f64>], Option<&Array2<f64>>),
     cand: &[usize],
     (fo, fv): (&[f64], &[f64]),
     (cut, near): (Cutoff, &NearLevels),
@@ -1684,7 +1701,13 @@ fn gated_blocks(
         return sharp(Some(&any()), cut.eps);
     }
     let mut w = match (cut.is_smooth(), cut.eps > 0.0) {
-        (true, _) => smooth_weights(gate, dressed, cand, (cut, near)),
+        (true, _) => {
+            let mut w = smooth_weights(gate, dressed, cand, (cut, near));
+            if let Some(of) = weights {
+                w.zip_mut_with(of, |w, &of| *w = (*w + of * (1.0 - *w)).min(1.0));
+            }
+            w
+        }
         (false, true) => {
             let any = any();
             let kept = |x: f64, y: f64| f64::from(x.abs().max(y.abs()) > cut.eps);

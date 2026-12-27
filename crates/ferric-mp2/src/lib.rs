@@ -100,6 +100,8 @@ pub mod opmp3_reference;
 pub mod optimize;
 /// GEMM building blocks of the OO-MP2 orbital gradients and the U-MP2 density.
 pub(crate) mod orbital_gradient_gemm;
+/// The occupied gate of a smooth cutoff from tiles of virtuals.
+pub mod occupied_weights;
 /// Energy-based pair screening for local correlation methods.
 pub mod pair_energy_screen;
 pub mod pair_product;

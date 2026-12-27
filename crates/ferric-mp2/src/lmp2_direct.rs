@@ -71,7 +71,7 @@ use crate::lmp2_amplitude::{
     AmplitudeLmp2Config, AmplitudeLmp2Result, LocalizedSpaces, StageTimings, VvHv,
 };
 pub use crate::lmp2_pair_skip::PairSkip;
-use crate::ragged::{occupied_kappa, pair_blocks_in_reach, PairBlock, Ragged};
+use crate::ragged::{occupied_kappa, pair_blocks_in_reach, OccupiedTerm, PairBlock, Ragged};
 use crate::rimp2::{ri_mp2, RiMp2Config};
 
 mod factor_reuse;
@@ -1976,7 +1976,7 @@ fn mask_pair(
         (ctx.f_vv, ctx.fo, ctx.fv),
         (ctx.cut, ctx.near),
         ctx.fock_screen,
-        occupied,
+        occupied.map(OccupiedTerm::Couplings),
     )
 }
 
