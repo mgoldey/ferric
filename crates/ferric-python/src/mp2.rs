@@ -241,39 +241,50 @@ pub(crate) fn set_direct_stats(
     d: &Bound<'_, pyo3::types::PyDict>,
     st: &ferric_mp2::lmp2_direct::DirectStats,
 ) -> PyResult<()> {
-    d.set_item("strip_rows_mean", st.strip_rows_mean)?;
-    d.set_item("strip_rows_max", st.strip_rows_max)?;
-    d.set_item("strip_cols_mean", st.strip_cols_mean)?;
-    d.set_item("strip_cols_max", st.strip_cols_max)?;
-    d.set_item("n_eri3_shell_triples", st.n_eri3_shell_triples)?;
-    d.set_item("n_eri3_skipped", st.n_eri3_skipped)?;
-    d.set_item("virt_cand_mean", st.virt_cand_mean)?;
-    d.set_item("virt_cand_max", st.virt_cand_max)?;
-    d.set_item("t_maps_s", st.t_maps_s)?;
-    d.set_item("t_eri3_s", st.t_eri3_s)?;
-    d.set_item("t_eri3_fill_thread_s", st.t_eri3_fill_thread_s)?;
-    d.set_item("t_eri3_eval_thread_s", st.t_eri3_eval_thread_s)?;
-    d.set_item("t_eri3_scatter_thread_s", st.t_eri3_scatter_thread_s)?;
-    d.set_item("t_eri3_transform_thread_s", st.t_eri3_transform_thread_s)?;
-    d.set_item("n_batches", st.n_batches)?;
-    d.set_item("batch_work_max_s", st.batch_work_max_s)?;
-    d.set_item("batch_work_mean_s", st.batch_work_mean_s)?;
-    d.set_item("t_metric_s", st.t_metric_s)?;
-    d.set_item("t_pairs_s", st.t_pairs_s)?;
-    d.set_item("n_pairs_here", st.n_pairs_here)?;
+    let seconds_and_means = [
+        ("strip_rows_mean", st.strip_rows_mean),
+        ("strip_cols_mean", st.strip_cols_mean),
+        ("virt_cand_mean", st.virt_cand_mean),
+        ("t_maps_s", st.t_maps_s),
+        ("t_eri3_s", st.t_eri3_s),
+        ("t_eri3_fill_thread_s", st.t_eri3_fill_thread_s),
+        ("t_eri3_eval_thread_s", st.t_eri3_eval_thread_s),
+        ("t_eri3_scatter_thread_s", st.t_eri3_scatter_thread_s),
+        ("t_eri3_transform_thread_s", st.t_eri3_transform_thread_s),
+        ("batch_work_max_s", st.batch_work_max_s),
+        ("batch_work_mean_s", st.batch_work_mean_s),
+        ("t_metric_s", st.t_metric_s),
+        ("t_pairs_s", st.t_pairs_s),
+        ("t_pair_skip_s", st.t_pair_skip_s),
+        ("t_loc_s", st.t_loc_s),
+    ];
+    for (key, x) in seconds_and_means {
+        d.set_item(key, x)?;
+    }
+    let counts = [
+        ("strip_rows_max", st.strip_rows_max),
+        ("strip_cols_max", st.strip_cols_max),
+        ("n_eri3_shell_triples", st.n_eri3_shell_triples),
+        ("n_eri3_skipped", st.n_eri3_skipped),
+        ("virt_cand_max", st.virt_cand_max),
+        ("n_batches", st.n_batches),
+        ("n_pairs_here", st.n_pairs_here),
+        ("n_fit_solves", st.n_fit_solves),
+        ("fit_bytes", st.fit_bytes),
+        ("n_pair_waves", st.n_pair_waves),
+        ("pair_products_at_once", st.pair_products_at_once),
+        ("n_strip_passes", st.n_strip_passes),
+        ("n_pairs_proved_empty", st.n_pairs_proved_empty),
+        ("n_pairs_empty", st.n_pairs_empty),
+    ];
+    for (key, n) in counts {
+        d.set_item(key, n)?;
+    }
     d.set_item("pair_fit_s", st.pair_fit_s.to_vec())?;
-    d.set_item("n_fit_solves", st.n_fit_solves)?;
-    d.set_item("fit_bytes", st.fit_bytes)?;
     d.set_item("fits_kept", st.fits_kept)?;
-    d.set_item("n_pair_waves", st.n_pair_waves)?;
-    d.set_item("pair_products_at_once", st.pair_products_at_once)?;
-    d.set_item("n_strip_passes", st.n_strip_passes)?;
     d.set_item("strips_on_disk", st.strips_on_disk)?;
     d.set_item("pair_skip", st.pair_skip.as_config_str())?;
-    d.set_item("n_pairs_proved_empty", st.n_pairs_proved_empty)?;
-    d.set_item("n_pairs_empty", st.n_pairs_empty)?;
-    d.set_item("t_pair_skip_s", st.t_pair_skip_s)?;
-    d.set_item("t_loc_s", st.t_loc_s)
+    Ok(())
 }
 
 /// Set one certificate entry on `d` (`None`, bool, int, float, str, list of
