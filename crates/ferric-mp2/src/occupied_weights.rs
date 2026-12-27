@@ -784,6 +784,32 @@ mod tests {
         assert_eq!(none, squares(usize::MAX));
     }
 
+    /// Without virtuals there is no tile, and every shape is still right.
+    #[test]
+    fn no_virtuals_means_no_tiles() {
+        let b = Array2::<f64>::zeros((17, 0));
+        let source = FactorTiles {
+            b: b.view(),
+            nv: 0,
+            scale: 2.0,
+        };
+        let c = case();
+        let near = NearLevels::new(&[], &[]);
+        let blocks = virtual_blocks(&near, (NO, 0), |w| 8 * w, 0);
+        let mut tiles = Tiles::new(&source, blocks, NO, 2);
+        assert_eq!((tiles.n_tiles(), tiles.block()), (0, 0));
+        assert_eq!(tiles.that_fit(usize::MAX), (0, 0));
+        let input = GateInput {
+            energies: (&c.fo, &[]),
+            near: &near,
+            ..c.input()
+        };
+        let w = input.weights(&mut tiles, 0).unwrap();
+        assert_eq!((w.bytes(), w.virtuals((0, 3)).len()), (0, 0));
+        assert_eq!(w.on((0, 3), &[]).dim(), (0, 0));
+        assert_eq!(tiles.square(0, 0..2).unwrap().dim(), (0, 0));
+    }
+
     /// The tiles that fit are the first ones, and their bytes are those held.
     #[test]
     fn the_tiles_that_fit_take_no_more_than_the_room() {

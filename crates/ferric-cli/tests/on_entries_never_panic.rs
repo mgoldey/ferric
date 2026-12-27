@@ -40,10 +40,18 @@ type Cut = (f64, f64, Option<f64>);
 
 /// The local routes. Those that build integrals per pair are functions of the
 /// basis sets and not `*_on` entries, so [`entries`] does not have them.
-const LOCAL_ROUTES: [LocalRoute; 8] = [
+const LOCAL_ROUTES: [LocalRoute; 9] = [
     ("local mp2", |a, r, cut| {
         let e =
             ferric_mp2::lmp2_amplitude::amplitude_lmp2_on(a, Operator::coulomb(), r, &lmp2(cut))?;
+        Ok(vec![e.e_corr])
+    }),
+    ("local mp2, local fits", |a, r, cut| {
+        let cfg = ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config {
+            fit_radius_bohr: Some(10.0),
+            ..lmp2(cut)
+        };
+        let e = ferric_mp2::lmp2_amplitude::amplitude_lmp2_on(a, Operator::coulomb(), r, &cfg)?;
         Ok(vec![e.e_corr])
     }),
     ("local mp2, integral-direct", |a, r, cut| {
