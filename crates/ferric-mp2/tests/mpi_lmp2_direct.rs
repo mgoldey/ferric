@@ -519,17 +519,17 @@ fn mpi_lmp2_direct_rank_dependent_exchange_budget_octane() {
 /// stores say where its strips were, so the test fails if they did not differ; the
 /// results say on every rank that some were on disk.
 #[test]
-fn mpi_lmp2_direct_ranks_place_their_strips_differently_octane() {
+fn mpi_lmp2_direct_ranks_place_their_strips_differently_butane() {
     let _serial = one_at_a_time();
     let ctx = ParallelContext::default();
     let dog = Watchdog::arm(300, "rank-dependent place of the strips");
-    let a = alkane(8);
+    let a = alkane(4);
     let maps = DirectConfig {
         mpi: Some(ctx),
-        ..local_maps()
+        ..DirectConfig::production()
     };
     let run = |budget: usize| {
-        let cfg = AmplitudeLmp2Config::production(3e-2, 8, Some(budget));
+        let cfg = AmplitudeLmp2Config::production(3e-2, 4, Some(budget));
         let op = Operator::coulomb();
         let go =
             || amplitude_lmp2_direct(&a.mol, &a.obs, &a.obs_bs, &a.dfbs, op, &a.rhf, &cfg, &maps);
@@ -539,7 +539,11 @@ fn mpi_lmp2_direct_ranks_place_their_strips_differently_octane() {
     let (base, st) = run(ample);
     let last = ctx.rank + 1 == ctx.size;
     let m = st.memory;
-    let tight = m.strips_bytes / 4 * 3;
+    // Of two ranks the first has few strips; those of all are over this budget.
+    let tight = match ctx.size {
+        1 => m.strips_bytes / 4 * 3,
+        _ => 2 * (m.strips_bytes + m.metric_bytes) + m.strips_bytes / 4 * 3,
+    };
     let budget = if last && ctx.size > 1 { ample } else { tight };
     let ((got, st_got), stores) = ferric_tensors::store::trace::record(|| run(budget));
     let here = stores.iter().any(|p| p.what.contains("RI strips"));
@@ -561,34 +565,54 @@ fn mpi_lmp2_direct_ranks_place_their_strips_differently_octane() {
     assert!((got.e_corr - base.e_corr).abs() < 1e-10);
 }
 
-/// Only the last rank keeps its strips in memory over its budget, because its scratch
-/// disk fails. Every rank's record says so, with that rank's figures.
+/// The last rank keeps its strips in memory and the others may use the disk. Main's
+/// budget for butane, twice the strips and the metric, holds them all. In octane the
+/// budget is below the strips, and only the last rank keeps them over it, because its
+/// scratch disk fails: every rank's record says so, with that rank's figures. (In
+/// butane the metric and one pair take more than the strips.)
 #[test]
-fn mpi_lmp2_direct_one_rank_over_its_budget_is_in_every_record_octane() {
+fn mpi_lmp2_direct_one_rank_over_its_budget_is_in_every_record() {
     use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
     use ferric_tensors::store::scratch::set_scratch_dir;
     let _serial = one_at_a_time();
     let ctx = ParallelContext::default();
     let dog = Watchdog::arm(300, "one rank over its budget");
-    let a = alkane(8);
-    let maps = DirectConfig {
-        mpi: Some(ctx),
-        ..local_maps()
-    };
-    let run = |budget: usize| {
-        let cfg = AmplitudeLmp2Config::production(3e-2, 8, Some(budget));
+    let last = ctx.rank + 1 == ctx.size;
+    let run = |a: &Alkane, n: usize, base: DirectConfig, policy, budget: usize| {
+        let maps = DirectConfig {
+            mpi: Some(ctx),
+            ..base
+        };
+        let cfg = AmplitudeLmp2Config::production(3e-2, n, Some(budget));
         let op = Operator::coulomb();
         let go =
             || amplitude_lmp2_direct(&a.mol, &a.obs, &a.obs_bs, &a.dfbs, op, &a.rhf, &cfg, &maps);
-        with_storage_policy(StoragePolicy::Auto, go).unwrap()
+        with_storage_policy(policy, go).unwrap()
     };
-    let (base, st) = run(1 << 40);
+    let a = alkane(4);
+    let (base, st) = run(
+        &a,
+        4,
+        DirectConfig::production(),
+        StoragePolicy::Auto,
+        1 << 40,
+    );
+    let mains = 2 * (st.memory.strips_bytes + st.memory.metric_bytes);
+    let policy = match last {
+        true => StoragePolicy::Memory,
+        false => StoragePolicy::Auto,
+    };
+    let (got, _) = run(&a, 4, DirectConfig::production(), policy, mains);
+    assert!((got.e_corr - base.e_corr).abs() < 1e-10);
+
+    let a = alkane(8);
+    let (base, st) = run(&a, 8, local_maps(), StoragePolicy::Auto, 1 << 40);
     let tight = st.memory.strips_bytes / 4 * 3;
-    if ctx.rank + 1 == ctx.size {
+    if last {
         set_scratch_dir(Some("/nonexistent-scratch".into()));
     }
     pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 40));
-    let (got, st_got) = run(tight);
+    let (got, st_got) = run(&a, 8, local_maps(), StoragePolicy::Auto, tight);
     set_scratch_dir(None);
     let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
     pool::clear_global();
