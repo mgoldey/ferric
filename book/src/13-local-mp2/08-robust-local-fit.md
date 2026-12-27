@@ -116,6 +116,7 @@ differs from the global integral by $\delta_i^{\mathsf T}B_j + B_i^{\mathsf T}\d
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
 > | Code | `ferric-mp2/src/robust_fit.rs::partner_integrals` |
 > | Code test | `the_integrals_are_the_robust_ones` in `crates/ferric-mp2/src/robust_fit.rs` |
+> | On a molecule | `the_blocks_of_a_molecule_are_the_robust_fit_by_explicit_inverse` in `crates/ferric-mp2/src/lmp2_direct.rs` |
 >
 > <!-- verified: id=lmp2.robust-local-fit.second-order; script=scripts/lmp2_robust_local_fit_sympy.py; claim=second-order; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/robust_fit.rs::partner_integrals; registry=local-mp2 -->
 

@@ -26,8 +26,8 @@ the files only.
   the error of the local fit. The window stays open at `switch_ratio = 1`. The
   results `n_pair_groups`, `n_distinct_occ_per_group`, `n_trsm`, `n_w_reused`,
   `own_w_bytes` and the `group_*` ones are gone with the fits per group of pairs; new ones are
-  `n_fit_solves`, `fit_bytes`, `fits_kept`, `n_pairs_here`, `n_pair_waves`, `pair_scratch_bytes_max`
-  and `pair_fit_s`. Book section 13.8 has the derivation.
+  `n_fit_solves`, `fit_bytes`, `fits_kept`, `n_pairs_here`, `n_pair_waves`, `pair_products_at_once`,
+  `pair_scratch_bytes_max` and `pair_fit_s`. Book section 13.8 has the derivation.
 - **The smooth cutoff of the local methods also reads the occupied Fock couplings.**
   Localized occupied orbitals have Fock elements between them, and some amplitudes
   come from those alone. The cutoff did not see them, and they left within a few

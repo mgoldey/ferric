@@ -265,6 +265,8 @@ pub(crate) fn set_direct_stats(
     d.set_item("n_fit_solves", st.n_fit_solves)?;
     d.set_item("fit_bytes", st.fit_bytes)?;
     d.set_item("fits_kept", st.fits_kept)?;
+    d.set_item("n_pair_waves", st.n_pair_waves)?;
+    d.set_item("pair_products_at_once", st.pair_products_at_once)?;
     d.set_item("n_strip_passes", st.n_strip_passes)?;
     d.set_item("strips_on_disk", st.strips_on_disk)?;
     d.set_item("pair_skip", st.pair_skip.as_config_str())?;

@@ -49,3 +49,5 @@ def test_completes_at_the_least_budget_with_each_fit_made_once(carbons, eps, meg
         fit = result.local["pair_fit"]
         assert fit["n_fit_solves"] == 3 * carbons + 1
         assert fit["fits_kept"] is True
+    counts = [r.local["pair_products_at_once"] for r in (ample, tight)]
+    assert counts[0] >= counts[1] >= 1

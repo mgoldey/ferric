@@ -6288,6 +6288,108 @@ mod memory_gate_tests {
         assert_eq!(again, bits);
     }
 
+    /// The blocks of every pair of butane against the equations of the book (section
+    /// 13.8) written out on whole matrices: `X_i` the explicit inverse of
+    /// `γVγ + u V_0` over every aux function, `c_i = γ X_i γ B_i` and
+    /// `J_ij = c_iᵀ B_j + B_iᵀ c_j − c_iᵀ V c_j`, with the distances, the switch, the
+    /// metric and the integrals taken from no code of the local fit.
+    #[test]
+    fn the_blocks_of_a_molecule_are_the_robust_fit_by_explicit_inverse() {
+        use ferric_integrals::threeindex::{coulomb_metric_2c, eri3_tensor};
+        use ndarray::{Array1, Axis};
+        use ndarray_linalg::Inverse;
+        const NEAR: f64 = 5.0;
+        const BAR: f64 = 1e-12;
+        let c = case(4);
+        let op = Operator::coulomb();
+        let cfg = lcfg(&c, 0.0, AMPLE);
+        let spaces = localized_spaces_lambda(
+            &c.mol,
+            &c.obs,
+            &c.rhf,
+            c.nc,
+            &c.vvhv,
+            cfg.lambda_boys_spec(),
+        )
+        .unwrap();
+        let v = coulomb_metric_2c(op, &c.dfbs).unwrap();
+        let ao = eri3_tensor(op, &c.obs, &c.dfbs).unwrap();
+        let (naux, nao) = (v.nrows(), c.obs.nbasis());
+        let (dims, offs, atom) = (
+            c.dfbs.shell_dims(),
+            c.dfbs.shell_offsets(),
+            c.dfbs.shell_to_atom(),
+        );
+        let mut in_window = 0;
+        let fits: Vec<(Array2<f64>, Array2<f64>)> = (0..spaces.no)
+            .map(|i| {
+                let ci = spaces.c_locc.column(i);
+                let half = ao.map_axis(Axis(1), |row| row.dot(&ci));
+                assert_eq!(half.dim(), (naux, nao));
+                let b = half.dot(&spaces.c_vloc);
+                let mut gamma = Array1::<f64>::zeros(naux);
+                let mut block = Array2::<f64>::zeros((naux, naux));
+                for (p, &a) in atom.iter().enumerate() {
+                    let a = &c.mol.atoms[a];
+                    let to = [a.x, a.y, a.zpos];
+                    let r2: f64 = (0..3)
+                        .map(|k| (to[k] - spaces.occ_centers[(i, k)]).powi(2))
+                        .sum();
+                    let x = ((r2.sqrt() - NEAR) / (0.3 * NEAR)).clamp(0.0, 1.0);
+                    let u = (x.powi(3) * (10.0 - 15.0 * x + 6.0 * x * x)).powi(2);
+                    in_window += usize::from(u > 0.0 && u < 1.0);
+                    let of = offs[p]..offs[p] + dims[p];
+                    gamma
+                        .slice_mut(s![of.clone()])
+                        .fill((1.0 - u).max(0.0).sqrt());
+                    let own = &v.slice(s![of.clone(), of.clone()]) * u;
+                    block.slice_mut(s![of.clone(), of]).assign(&own);
+                }
+                let scaled = |m: &Array2<f64>| m * &gamma.view().insert_axis(Axis(1));
+                let gvg = scaled(&v) * &gamma;
+                let x = (gvg + block).inv().unwrap();
+                (scaled(&x.dot(&scaled(&b))), b)
+            })
+            .collect();
+        assert!(in_window > 0, "no shell lies in a window");
+        let maps = DirectConfig {
+            aux_radius_bohr: NEAR,
+            ..Default::default()
+        };
+        let (mut rg, _, _) = pinned(|| {
+            assemble_ragged_direct_local(
+                &c.mol,
+                &c.obs,
+                &c.dfbs,
+                op,
+                &spaces,
+                cfg.cutoff(),
+                1.0,
+                None,
+                &maps,
+            )
+        })
+        .unwrap();
+        assert_eq!(rg.pairs.len(), spaces.no * (spaces.no + 1) / 2);
+        let off = |pair: &PairBlock| {
+            assert_eq!(pair.j_blk.dim(), (spaces.nv, spaces.nv));
+            let ((ci, bi), (cj, bj)) = (&fits[pair.i], &fits[pair.j]);
+            let want = ci.t().dot(bj) + bi.t().dot(cj) - ci.t().dot(&v).dot(cj);
+            let d = &pair.j_blk - &want;
+            d.iter().fold(0.0f64, |m, x| m.max(x.abs()))
+        };
+        let largest = rg.pairs.iter().map(off).fold(0.0, f64::max);
+        eprintln!("largest deviation of a pair: {largest:.1e}");
+        assert!(largest < BAR, "{largest:.1e}");
+        // one wrong element of one pair is caught, and in that pair alone
+        let wrong = rg.pairs.len() / 3;
+        rg.pairs[wrong].j_blk[(1, 2)] += 10.0 * BAR;
+        let caught: Vec<usize> = (0..rg.pairs.len())
+            .filter(|&p| off(&rg.pairs[p]) >= BAR)
+            .collect();
+        assert_eq!(caught, [wrong]);
+    }
+
     #[test]
     fn the_least_budget_gives_the_same_energy() {
         let c = case(6);
