@@ -4169,11 +4169,7 @@ fn aux_shell_domains(
     occ_xyz: &[[f64; 3]],
     radius: f64,
 ) -> Vec<Vec<usize>> {
-    let shells: Vec<[f64; 3]> = dfbs
-        .shell_to_atom()
-        .iter()
-        .map(|&a| [mol.atoms[a].x, mol.atoms[a].y, mol.atoms[a].zpos])
-        .collect();
+    let shells = crate::lmp2_amplitude::shell_points(mol, dfbs);
     domains_within(occ_xyz, &shells, radius)
 }
 

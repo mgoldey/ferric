@@ -57,15 +57,15 @@
 //!   test/cross-check path. Production assembly is
 //!   [`crate::lmp2_amplitude::assemble_ragged_direct_aux`]: integral-free R⁻⁶ pair gate before any
 //!   GEMM (`pair_gate_cal`), per-unique-pair whitened Gram GEMMs over
-//!   exact-Schwarz candidate subsets, optional per-pair domain-local
-//!   same-kernel fits (`fit_radius_bohr`) and ε-linked aux truncation
+//!   exact-Schwarz candidate subsets, optional robust local fits,
+//!   one per occupied (`fit_radius_bohr`) and ε-linked aux truncation
 //!   (`aux_tail_frac`) — no no·nv × no·nv object is ever formed. The
 //!   3-index B tensor is still built globally (`eri3_mo_ov_blocked`), so
 //!   the assembly is NOT integral-direct and no asymptotic scaling claim
 //!   attaches.
 
 use ferric_core::layout::{
-    rows_as_points, spatial_order, submatrix, CurveFrame, IndexRuns, Permutation, DEFAULT_CELL_BOHR,
+    rows_as_points, spatial_order, CurveFrame, Permutation, DEFAULT_CELL_BOHR,
 };
 use ferric_scf::PreparedAux;
 use ndarray::{s, Array2, ArrayView2, Axis};
@@ -95,6 +95,7 @@ use crate::ragged::{
     solve_ragged_stored_steered, BudgetedSolve, MatvecPath, OccupiedTerm, PairBlock, Ragged,
 };
 use crate::rimp2::{ri_mp2, RiMp2Config};
+use crate::robust_fit::{fit_domains, DenseInputs, FitDomain, FitTiles, FitWindow, OrbitalFit};
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ferric_mo::boys::{boys_localize_checked, LambdaBoysSpec};
 use ferric_mo::metric::metric_inverse_sqrt;
@@ -224,7 +225,7 @@ pub struct AmplitudeLmp2Config {
     /// Integral-free pair gate: `Some(cal)` skips pair blocks whose
     /// London-type estimate `cal·(σᵢσⱼ)³/R⁶` falls below θ = 1e-2·eps
     /// (the paper's linked gate) BEFORE any solver work — and before any
-    /// per-pair fit when `fit_radius_bohr` is set. `cal` is the
+    /// local fits when `fit_radius_bohr` is set. `cal` is the
     /// conservatively calibrated constant from the Python rig (p95:
     /// ~0.7 Coulomb, ~0.02 erfc ω=1, stable C8→C10). Diagonal pairs are
     /// never gated; eps = 0 makes the gate inert (anchor limit).
@@ -247,12 +248,11 @@ pub struct AmplitudeLmp2Config {
     /// 0 and `ri_mp2` is never called. Turn it on for validation and for
     /// the ε = 0 exactness anchors.
     pub compute_reference: bool,
-    /// `Some(r)`: per-pair domain-local same-kernel RI fit — for pair
-    /// (i,j) only aux functions within `r` Bohr of either Boys centroid
-    /// enter the fit (J_ij = A_D V_DD⁻¹ A_D; with one shared domain and
-    /// the same-kernel metric the Dunlap robust correction cancels
-    /// identically). `None`: global-metric fit (byte-identical to the
-    /// original path). r ≥ 1e5 must reproduce the global fit to machine
+    /// `Some(r)`: robust local RI fit ([`crate::robust_fit`]) — every occupied
+    /// is fitted on the aux shells near its Boys centroid, whole within `r`
+    /// Bohr and faded out up to [`crate::robust_fit::FIT_WINDOW`] times `r`,
+    /// so the energy has no step where a shell passes a radius. `None`:
+    /// global-metric fit. r ≥ 1e5 must reproduce the global fit to machine
     /// precision (trivial-limit anchor, tested).
     pub fit_radius_bohr: Option<f64>,
     /// Adaptive Fvv product of the PCG matvec (perf plan #3e): a pair block
@@ -1676,7 +1676,7 @@ pub fn amplitude_lmp2(
 
 /// The local MP2's part of the early memory check
 /// ([`crate::local_memory::local_memory_check`]). In core it runs on the
-/// global RI factor (with per-pair domain fits when `fit_radius_bohr` is
+/// global RI factor (with one local fit per occupied when `fit_radius_bohr` is
 /// set, which form no global whitened copy); at ε = 0 the PCG holds its
 /// [`crate::ragged::pcg_least_vectors`] amplitude vectors beside the full
 /// pair space. At ε > 0 the ragged sets scale with the pattern and
@@ -2360,7 +2360,7 @@ pub fn assemble_localized(
             let btilde = vis.dot(&lb.b_flat); // (naux, no*nv)
             btilde.t().dot(&btilde) // (no*nv, no*nv)
         }
-        Some(r) => DomainFit::new(&lb, mol, dfbs, r).dense()?,
+        Some(r) => DomainFit::new(&lb, mol, dfbs, r)?.dense()?,
     };
     Ok(LocalizedProblem {
         j_dense,
@@ -2377,96 +2377,115 @@ pub fn assemble_localized(
     })
 }
 
-/// Position of each function's parent atom (`mol` positions), Bohr.
-fn function_points(mol: &Molecule, prep: &PreparedBasis) -> Vec<[f64; 3]> {
-    prep.ao_to_atom()
-        .into_iter()
-        .map(|ai| {
-            let at = &mol.atoms[ai];
-            [at.x, at.y, at.zpos]
-        })
-        .collect()
+/// The atom position (`mol`, Bohr) of every shell.
+pub(crate) fn shell_points(mol: &Molecule, prep: &PreparedBasis) -> Vec<[f64; 3]> {
+    let at = |&a: &usize| [mol.atoms[a].x, mol.atoms[a].y, mol.atoms[a].zpos];
+    prep.shell_to_atom().iter().map(at).collect()
 }
 
-/// Per-pair domain-local same-kernel RI fit: J_ij = A_{i,D} V_DD⁻¹ A_{j,D}
-/// with D = aux functions within `radius` Bohr of either pair centroid.
-/// With one shared domain and the same-kernel metric the Dunlap robust
-/// correction cancels identically (first-order fit error is zero by
-/// construction) — the formulation the ferric domain-fitting lane validated.
+/// The fit of occupied `k` over every virtual, with its residual on every shell it
+/// leaves out.
+fn whole_fit(
+    inputs: &DenseInputs<'_>,
+    k: usize,
+    domain: FitDomain,
+) -> Result<OrbitalFit, FerricError> {
+    let rest: Vec<usize> = (0..inputs.dims.len())
+        .filter(|p| domain.shells.binary_search(p).is_err())
+        .collect();
+    OrbitalFit::new(inputs, k, domain, (0..inputs.nv).collect(), &rest)
+}
+
+/// The robust local fits of every occupied ([`crate::robust_fit`]) over the
+/// integrals in memory: whole within `radius` Bohr of the centroid, faded out over
+/// the default window beyond it.
 struct DomainFit<'a> {
-    /// (naux, no*nv), UNWHITENED (P|ia).
-    b_flat: &'a Array2<f64>,
-    v: &'a Array2<f64>,
-    nv: usize,
+    inputs: DenseInputs<'a>,
+    fits: Vec<OrbitalFit>,
+    _charge: ferric_core::memory::pool::Reservation,
+}
+
+/// The integrals of `lb` as the inputs of a local fit.
+fn dense_inputs<'a>(lb: &'a LocalizedBasis, dfbs: &'a PreparedBasis) -> DenseInputs<'a> {
+    DenseInputs {
+        dims: dfbs.shell_dims(),
+        offsets: dfbs.shell_offsets(),
+        v: lb.v2c.view(),
+        b: lb.b_flat.view(),
+        nv: lb.nv,
+    }
+}
+
+/// The fit domain of every occupied of `lb`, whole within `radius` Bohr.
+fn occupied_domains(
+    lb: &LocalizedBasis,
+    mol: &Molecule,
+    dfbs: &PreparedBasis,
     radius: f64,
-    /// Per occupied: the aux functions within `radius` of its centroid.
-    aux_of: Vec<IndexRuns>,
+) -> Vec<FitDomain> {
+    let centres = rows_as_points(lb.occ_centers.view());
+    fit_domains(
+        &centres,
+        &shell_points(mol, dfbs),
+        FitWindow::around(radius),
+    )
+}
+
+/// The fit of every occupied on its domain. The coefficients and the residuals
+/// together have one row per aux function.
+fn whole_fits(
+    inputs: &DenseInputs<'_>,
+    domains: Vec<FitDomain>,
+) -> Result<(Vec<OrbitalFit>, ferric_core::memory::pool::Reservation), FerricError> {
+    use rayon::prelude::*;
+    let what = "local MP2 coefficients and residuals of the local fits";
+    let charge = ferric_mo::ov_store::charge_mo_side_soft(what, 8 * inputs.b.len());
+    let fits = domains
+        .into_par_iter()
+        .enumerate()
+        .map(|(k, domain)| whole_fit(inputs, k, domain))
+        .collect::<Result<_, _>>()?;
+    Ok((fits, charge))
 }
 
 impl<'a> DomainFit<'a> {
-    fn new(lb: &'a LocalizedBasis, mol: &Molecule, dfbs: &PreparedBasis, radius: f64) -> Self {
-        let aux = function_points(mol, dfbs);
-        let aux_of = rows_as_points(lb.occ_centers.view())
-            .into_iter()
-            .map(|c| IndexRuns::within(&aux, c, radius))
-            .collect();
-        Self {
-            b_flat: &lb.b_flat,
-            v: &lb.v2c,
-            nv: lb.nv,
-            radius,
-            aux_of,
+    fn new(
+        lb: &'a LocalizedBasis,
+        mol: &Molecule,
+        dfbs: &'a PreparedBasis,
+        radius: f64,
+    ) -> Result<Self, FerricError> {
+        let inputs = dense_inputs(lb, dfbs);
+        let (fits, _charge) = whole_fits(&inputs, occupied_domains(lb, mol, dfbs, radius))?;
+        Ok(Self {
+            inputs,
+            fits,
+            _charge,
+        })
+    }
+
+    /// The integrals of any pair on any virtuals, times `scale`.
+    fn tiles(&self, scale: f64) -> FitTiles<'_> {
+        FitTiles {
+            inputs: &self.inputs,
+            fits: &self.fits,
+            scale,
         }
     }
 
-    /// One pair's fit block J_ij (nv, nv).
-    fn pair(&self, i: usize, j: usize) -> Result<Array2<f64>, FerricError> {
-        self.pair_with(i, j, None).map(|(g, _)| g)
-    }
-
-    /// J_ij and, from the `dressed` factor, the numerator of the occupied gate
-    /// with every J in it fitted on the domain of this pair.
-    fn pair_with(
-        &self,
-        i: usize,
-        j: usize,
-        dressed: Option<&DressedFactor<'_>>,
-    ) -> Result<(Array2<f64>, Option<Array2<f64>>), FerricError> {
-        use ndarray_linalg::InverseC;
-        let dom = self.aux_of[i].union(&self.aux_of[j]);
-        if dom.is_empty() {
-            return Err(FerricError::General(format!(
-                "lmp2_amplitude: empty aux domain for pair ({i},{j}) at radius {} Bohr",
-                self.radius
-            )));
-        }
-        // SPD same-kernel metric: Cholesky-based inverse (faster + tighter than LU)
-        let vdd_inv = submatrix(self.v.view(), &dom, &dom).invc().map_err(|e| {
-            FerricError::General(format!("lmp2_amplitude V_DD Cholesky inverse: {e}"))
-        })?;
-        let nv = self.nv;
-        let rows_of = |k: usize| {
-            let bk = self.b_flat.slice(s![.., k * nv..(k + 1) * nv]);
-            submatrix(bk, &dom, &IndexRuns::full(nv))
-        };
-        let (b_i, b_j) = (rows_of(i), rows_of(j));
-        let g = b_i.t().dot(&vdd_inv.dot(&b_j));
-        let n = dressed.map(|d| {
-            let rows = |k| submatrix(d.columns(k).view(), &dom, &IndexRuns::full(nv));
-            let mut n = rows(i).t().dot(&vdd_inv.dot(&b_j));
-            n += &b_i.t().dot(&vdd_inv.dot(&rows(j)));
-            n
-        });
-        Ok((g, n))
+    /// `scale · J_ij` on every virtual.
+    fn square(&self, ij: (usize, usize), scale: f64) -> Result<Array2<f64>, FerricError> {
+        let all: Vec<usize> = (0..self.inputs.nv).collect();
+        self.tiles(scale).block(ij, (&all, &all))
     }
 
     /// Every pair's block, as the dense (no*nv, no*nv) matrix.
     fn dense(&self) -> Result<Array2<f64>, FerricError> {
-        let (no, nv) = (self.aux_of.len(), self.nv);
+        let (no, nv) = (self.fits.len(), self.inputs.nv);
         let mut j_dense = Array2::<f64>::zeros((no * nv, no * nv));
         for i in 0..no {
             for j in i..no {
-                let blk = self.pair(i, j)?;
+                let blk = self.square((i, j), 1.0)?;
                 for a in 0..nv {
                     for b in 0..nv {
                         j_dense[(i * nv + a, j * nv + b)] = blk[(a, b)];
@@ -3094,79 +3113,6 @@ fn scaled_tdot(a: ArrayView2<'_, f64>, b: ArrayView2<'_, f64>, scale: f64) -> Ar
     g
 }
 
-/// The factor columns dressed with the occupied Fock couplings,
-///
-/// `U_i = Σ_{k ≠ i} F_ik B_k`,
-///
-/// so that the numerator of the occupied gate
-/// ([`crate::ragged::occupied_couplings`]) is `U_iᵀ B_j + B_iᵀ U_j` in the
-/// metric of `B`. All of them are held when the memory pool grants their bytes
-/// (as many as `B`); otherwise each is formed when it is read, by the same sums
-/// in the same order, so the values do not depend on the memory.
-pub(crate) struct DressedFactor<'a> {
-    b: ArrayView2<'a, f64>,
-    f_oo: &'a Array2<f64>,
-    nv: usize,
-    held: Option<(Array2<f64>, ferric_core::memory::pool::Reservation)>,
-}
-
-impl<'a> DressedFactor<'a> {
-    /// From the factor `b` `(rows, no·nv)`.
-    pub(crate) fn new(b: ArrayView2<'a, f64>, f_oo: &'a Array2<f64>) -> Self {
-        use rayon::prelude::*;
-        let nv = b.ncols() / f_oo.nrows().max(1);
-        let charge = ferric_mo::ov_store::charge_mo_side(
-            "local MP2 factor dressed with the occupied Fock couplings",
-            8 * b.len(),
-        );
-        let mut out = Self {
-            b,
-            f_oo,
-            nv,
-            held: None,
-        };
-        match charge {
-            Ok(charge) => {
-                let mut u = Array2::<f64>::zeros(b.dim());
-                u.axis_chunks_iter_mut(Axis(1), nv.max(1))
-                    .into_par_iter()
-                    .enumerate()
-                    .for_each(|(i, u_i)| out.form(i, u_i));
-                out.held = Some((u, charge));
-            }
-            Err(_) => eprintln!(
-                "local MP2: the memory left does not hold the second three-index factor of the \
-                 occupied gate ({:.3} GB); its columns are formed for each pair that reads them \
-                 (same bits, more time)",
-                8.0 * b.len() as f64 / 1e9
-            ),
-        }
-        out
-    }
-
-    /// `U_i` into the zeroed `out`.
-    fn form(&self, i: usize, mut out: ndarray::ArrayViewMut2<'_, f64>) {
-        let nv = self.nv;
-        for (mut u, b) in out.rows_mut().into_iter().zip(self.b.rows()) {
-            for k in (0..self.f_oo.nrows()).filter(|&k| k != i) {
-                u.scaled_add(self.f_oo[(i, k)], &b.slice(s![k * nv..(k + 1) * nv]));
-            }
-        }
-    }
-
-    /// `U_i`, `(rows, nv)`.
-    pub(crate) fn columns(&self, i: usize) -> ndarray::CowArray<'_, f64, ndarray::Ix2> {
-        match &self.held {
-            Some((u, _)) => u.slice(s![.., i * self.nv..(i + 1) * self.nv]).into(),
-            None => {
-                let mut u = Array2::<f64>::zeros((self.b.nrows(), self.nv));
-                self.form(i, u.view_mut());
-                u.into()
-            }
-        }
-    }
-}
-
 /// The block of the pair (i, j) on the candidate virtuals `cand` (non-empty).
 /// Every candidate: the square and the gate over it. A proper subset under
 /// the Fock screen: `g[cand, :]` and `g[:, cand]`, the dressed gate with its
@@ -3377,7 +3323,7 @@ pub fn assemble_ragged_direct_aux(
             t.end();
             (Some(bt), None)
         }
-        Some(r) => (None, Some(DomainFit::new(lb, mol, dfbs, r))),
+        Some(r) => (None, Some(DomainFit::new(lb, mol, dfbs, r)?)),
     };
     let (rg, aux_dom_mean, aux_dom_max) = assemble_pairs(
         (btilde.as_ref().map(|b| b.view()), domain_fit.as_ref()),
@@ -3454,22 +3400,16 @@ fn pair_on_aux_rows(
     )
 }
 
-/// Pair (i, j) from its own domain-local fit.
+/// Pair (i, j) from the local fits of its two occupieds.
 fn pair_from_fit(
     fit: &DomainFit<'_>,
     (i, j): (usize, usize),
     cand: &[usize],
-    dressed: Option<&DressedFactor<'_>>,
+    occupied: Option<OccupiedTerm>,
     ctx: &PairMaskCtx<'_>,
 ) -> Result<PairOut, FerricError> {
-    let (mut g, mut occupied) = fit.pair_with(i, j, dressed)?;
-    if ctx.scale != 1.0 {
-        for x in std::iter::once(&mut g).chain(&mut occupied) {
-            x.mapv_inplace(|x| ctx.scale * x);
-        }
-    }
+    let g = fit.square((i, j), ctx.scale)?;
     let gram = PairGram::Square(g.view());
-    let occupied = occupied.map(OccupiedTerm::Couplings);
     Ok((pair_blocks_of((i, j), cand, gram, occupied, ctx), 0))
 }
 
@@ -3505,6 +3445,23 @@ fn weights_of_factor(
     let weights = input.weights(&blocks, &source, gathered(widest));
     t.end();
     weights
+}
+
+/// The tiles of the whitened factor, which is there when no local fit is.
+fn factor_tiles(b: Option<ArrayView2<'_, f64>>, nv: usize, scale: f64) -> FactorTiles<'_> {
+    let b = b.expect("exactly one of the factor and the local fits is given");
+    FactorTiles { b, nv, scale }
+}
+
+/// [`weights_of_factor`] from the local fits.
+fn weights_of_fits(
+    input: &GateInput<'_>,
+    fit: &DomainFit<'_>,
+    scale: f64,
+) -> Result<OccupiedWeights, FerricError> {
+    let shape = (input.f_oo.nrows(), fit.inputs.nv);
+    let blocks = virtual_blocks(input.near, shape, |_| 0, 2 * fit.inputs.b.len());
+    input.weights(&blocks, &fit.tiles(scale), 0)
 }
 
 /// The pair stage of [`assemble_ragged_direct_aux`], from the whitened factor
@@ -3550,10 +3507,6 @@ fn assemble_pairs(
     };
     // The third gate of a smooth cutoff: the occupied Fock couplings.
     let kappa = occupied_kappa(cut, fock_screen);
-    let dressed = domain_fit
-        .zip(kappa)
-        .map(|(fit, _)| DressedFactor::new(fit.b_flat.view(), f_oo));
-    let dressed = dressed.as_ref();
     let input = |kappa| GateInput {
         f_oo,
         energies: (&fo, &fv),
@@ -3562,9 +3515,11 @@ fn assemble_pairs(
         kappa,
         pairs: &unique,
     };
-    let weights = btilde
-        .zip(kappa)
-        .map(|(b, kappa)| weights_of_factor(&input(kappa), FactorTiles { b, nv, scale }))
+    let weights = kappa
+        .map(|kappa| match domain_fit {
+            None => weights_of_factor(&input(kappa), factor_tiles(btilde, nv, scale)),
+            Some(fit) => weights_of_fits(&input(kappa), fit, scale),
+        })
         .transpose()?;
     let weights = weights.as_ref();
     let term =
@@ -3608,14 +3563,17 @@ fn assemble_pairs(
                 pair_on_aux_rows(bt.view(), (i, j), &cand, &rows, occupied, &ctx)
             })
             .collect(),
-        // per-pair domain-local fit: every virtual is a candidate
+        // local fits: every virtual is a candidate
         (None, _, _) => {
             let Some(fit) = &domain_fit else {
                 unreachable!("exactly one of btilde and domain_fit is Some")
             };
             let fitted: Vec<Result<PairOut, FerricError>> = unique
                 .par_iter()
-                .map(|&(i, j)| pair_from_fit(fit, (i, j), &cands_of(i, j), dressed, &ctx))
+                .map(|&(i, j)| {
+                    let cand = cands_of(i, j);
+                    pair_from_fit(fit, (i, j), &cand, term((i, j), &cand), &ctx)
+                })
                 .collect();
             fitted.into_iter().collect::<Result<_, _>>()?
         }

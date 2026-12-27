@@ -480,7 +480,7 @@ fn c8_counters_land_in_the_python_measured_band() {
     );
 }
 
-/// TRIVIAL-LIMIT ANCHOR for the per-pair domain-local fit: an infinite
+/// TRIVIAL-LIMIT ANCHOR for the robust local fit: an infinite
 /// fit radius must reproduce the global-metric fit — algebraically
 /// A^T V^-1 A vs (V^-1/2 A)^T (V^-1/2 A), two different factorizations,
 /// so agreement is a real check, not an identity.
