@@ -39,7 +39,6 @@ import re
 import subprocess
 import sys
 from collections import defaultdict
-from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ci_test_tiers import (  # (one scanner, no copy)
@@ -47,7 +46,9 @@ from ci_test_tiers import (  # (one scanner, no copy)
     die,
     filterset,
     fn_names,
+    mounts,
     owner,
+    sources,
     targets,
 )
 
@@ -113,21 +114,15 @@ def scan(root):
     roots, src_dirs = targets(root)
     out = defaultdict(lambda: defaultdict(dict))
     counts = defaultdict(int)
-    files = subprocess.run(
-        ["git", "ls-files", "-z", "--", "*.rs"],
-        capture_output=True,
-        text=True,
-        check=True,
-        cwd=root,
-    ).stdout.split("\0")
-    for rel in filter(None, files):
-        path = os.path.realpath(os.path.join(root, rel))
-        text = Path(path).read_text(encoding="utf-8")
+    texts = sources(root)
+    mounted = mounts(texts)
+    for path, text in texts.items():
+        rel = os.path.relpath(path, os.path.realpath(root))
         hits = list(ATTR.finditer(text))
         if not hits:
             continue
         lines = text.split("\n")
-        bid, prefix = owner(path, roots, src_dirs)
+        bid, prefix = owner(path, roots, src_dirs, mounted)
         for m in hits:
             cls = classify(m.group(1), bid)
             if cls not in ("weekly", "isolated"):
