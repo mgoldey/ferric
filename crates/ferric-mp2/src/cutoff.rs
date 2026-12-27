@@ -67,8 +67,7 @@ pub(crate) fn smoothstep(u: f64) -> f64 {
 
 /// The switch of one size `x ≥ 0`, for the locality maps: 0 up to `at`, 1 from
 /// `ratio · at` on, and between the two the smoothstep of `ln(x / at) / ln(ratio)`.
-/// It lies above its threshold, where that of an amplitude ([`Cutoff::weight`])
-/// lies below ε.
+/// A map puts `at` below its key, so that everything from the key on is whole.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Switch {
     /// Up to here nothing is left.

@@ -168,9 +168,9 @@ pub struct DirectConfig {
     /// virtuals goes from this distance to this over [`VIRT_RADIUS_SWITCH`], at
     /// ε = 0 too. `None` = all virtuals (trivial limit).
     pub virt_radius_bohr: Option<f64>,
-    /// AO-support threshold: an orbital has no part on an atom where the norm
-    /// of its coefficients is below this, and the whole part from
-    /// [`AO_TAIL_SWITCH`] times this on. With sharp maps
+    /// AO-support threshold: an orbital has its whole part on an atom where the
+    /// norm of its coefficients is at least this, and none where it is below this
+    /// over [`AO_TAIL_SWITCH`]. With sharp maps
     /// ([`Self::smooth_maps`]) a shell is read iff its largest `|C|` is at
     /// least this. 0.0 keeps everything (trivial limit). The same coefficients
     /// enter both strips of a pair.
@@ -184,8 +184,8 @@ pub struct DirectConfig {
     /// stay zero) — a rigorous upper-bound cut on the raw 3-index entries
     /// feeding the strips, anchored by the conservativeness test. With
     /// [`Self::smooth_maps`] the bound is a smooth one (sums in the place of
-    /// largest elements), and a triple whose bound is below
-    /// [`SCHWARZ_SKIP_SWITCH`] times this enters with a weight. 0.0
+    /// largest elements), and a triple whose bound is between
+    /// this over [`SCHWARZ_SKIP_SWITCH`] and this enters with a weight. 0.0
     /// evaluates everything (trivial limit).
     pub schwarz_skip: f64,
     /// Nearest-atom batches merged per integral pass. 1 = one batch per
@@ -7138,7 +7138,7 @@ mod stage_b_tests {
                         &spaces,
                         &maps,
                         &qpair,
-                        dcfg.schwarz_skip,
+                        dcfg.skip_floor(),
                     );
                 }
             }
@@ -7407,6 +7407,50 @@ mod stage_b_tests {
     /// slabs per batch), the Q-sorted pair list with the binary-searched
     /// cut evaluates exactly the oracle's triples (same evaluated and
     /// skipped counts per batch) and builds bitwise-identical strips.
+    /// What the sharp `ao_tail` and `schwarz_skip` keep is whole in the smooth
+    /// maps of the same keys, and the smooth ones still drop something.
+    #[test]
+    fn the_smooth_maps_keep_what_the_sharp_ones_keep() {
+        let c = aux_case(4);
+        let smooth = DirectConfig {
+            ao_tail: 3e-4,
+            schwarz_skip: 1e-4,
+            ..Default::default()
+        };
+        let sharp = DirectConfig {
+            smooth_maps: false,
+            ..smooth.clone()
+        };
+        let (dims, offs) = (c.obs.shell_dims(), c.obs.shell_offsets());
+        let mut gone = 0;
+        for orbitals in [&c.spaces.c_locc, &c.spaces.c_vloc] {
+            let (kept, read) = without_tails(&c.obs, orbitals, &smooth);
+            let (_, sharp) = without_tails(&c.obs, orbitals, &sharp);
+            for (k, shells) in sharp.iter().enumerate() {
+                for f in shells.iter().flat_map(|&sh| offs[sh]..offs[sh] + dims[sh]) {
+                    assert_eq!(kept[(f, k)], orbitals[(f, k)], "function {f} of {k}");
+                }
+                gone += dims.len() - read[k].len();
+            }
+        }
+        assert!(gone > 0, "no tail is dropped");
+        let op = Operator::coulomb();
+        let of = |dcfg| schwarz_triple_factors(op, &c.obs, &c.dfbs, &c.spaces, dcfg).unwrap();
+        let ((q, p), (q_sharp, p_sharp)) = (of(&smooth).unwrap(), of(&sharp).unwrap());
+        let cut = smooth.skip_window().unwrap();
+        let (mut whole, mut skipped) = (0, 0);
+        for (p, p_sharp) in p.iter().zip(&p_sharp) {
+            for (q, q_sharp) in q.iter().zip(&q_sharp) {
+                if q_sharp * p_sharp >= sharp.schwarz_skip {
+                    assert_eq!(cut.weight(q * p), 1.0);
+                    whole += 1;
+                }
+                skipped += usize::from(q * p < smooth.skip_floor());
+            }
+        }
+        assert!(whole > 0 && skipped > 0, "{whole} whole, {skipped} skipped");
+    }
+
     /// Butane's (6-31G, cc-pVDZ-RI, Coulomb) stage-3 batch inputs: the
     /// locality maps (merge 2) and the Schwarz factors of the triple cut.
     struct BatchFixture {

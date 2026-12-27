@@ -762,10 +762,14 @@ has three points on one family of molecules in one basis. It is not shown
 to be linear, and it is not measured on 3-D or diffuse systems.
 
 **Schwarz triple cut (`schwarz_skip`, default `1e-5`)** applies to the Coulomb, erfc and
-terfc kernels alike. A shell triple is skipped when
+terfc kernels alike. By default it is a smooth cutoff: a shell triple is whole where its
+bound is at least `schwarz_skip`, enters with a weight down to half of it, and is not
+evaluated below that. The bound takes sums over the functions of the shells
+(book section 13.7), so it has no kinks. With `switch_ratio = 1` a triple is skipped when
 `sqrt(max (P|P)) * sqrt(max (ab|ab)) * w(ab) < schwarz_skip`, both factors from the run's own
 operator, where `w(ab) = max(1, c_occ(a) c_vir(b) + c_occ(b) c_vir(a))` and `c_occ`, `c_vir`
-are the largest orbital coefficients on each shell. The weight bounds what a skipped triple
+are the largest orbital coefficients on each shell. The smooth bound is never below this one,
+so what the sharp cut keeps is whole in the smooth one. In both, the weight bounds what a skipped triple
 does to the transformed `(P|ia)`, not only its raw value; before 2026-11-25 the cut had no
 weight, and in diffuse bases (aug-cc-pVDZ n-C12H26, virtual coefficients up to 119) it
 put the energy 79 mHa below canonical RI-MP2. `schwarz_skip = 0` evaluates every triple. For terfc the factors come from the

@@ -34,13 +34,13 @@ the files only.
   whole, and the error falls: from 8.7e-8 to 3.7e-8 Ha in n-decane (6-31G). `switch_ratio = 1` gives the sharp radius.
   `aux_radius` is still sharp.
 - **`schwarz_skip` of the integral-direct local methods is a smooth cutoff.** A shell
-  triple whose bound lies between `schwarz_skip` and twice that enters with a weight,
+  triple whose bound lies between half of `schwarz_skip` and `schwarz_skip` enters with a weight,
   and the bound has no kinks. The steps were 6e-9 Ha in n-butane at 1e-5.
   `switch_ratio = 1` gives the sharp cut. Python: `flavor="trace"` of `ShellBounds`.
 - **`ao_tail` of the integral-direct local methods is a smooth cutoff.** A shell left
   an orbital when its largest coefficient passed `ao_tail`, and the energy stepped:
   by up to 3.3e-7 Ha along the C-C stretch of n-butane in aug-cc-pVDZ. Now the part of
-  an orbital on one atom fades out between `3 * ao_tail` and `ao_tail`, read from the
+  an orbital on one atom fades out between `ao_tail` and `ao_tail / 3`, read from the
   norm of its coefficients there. `switch_ratio = 1` gives the sharp maps. Rust:
   `DirectConfig::smooth_maps`. Python: `switch_weight`.
 - **Local MP2 stores one block per orbital pair.** The integrals and amplitudes of

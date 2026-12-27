@@ -6,10 +6,11 @@ use super::*;
 use crate::cutoff::{smoothstep, Switch};
 use std::borrow::Cow;
 
-/// An atom's part of an orbital is whole from this many
-/// [`DirectConfig::ao_tail`] on.
+/// An atom's part of an orbital is whole from [`DirectConfig::ao_tail`] on and
+/// gone at that over this.
 pub const AO_TAIL_SWITCH: f64 = 3.0;
-/// A shell triple is whole from this many [`DirectConfig::schwarz_skip`] on.
+/// A shell triple is whole from [`DirectConfig::schwarz_skip`] on and gone at
+/// that over this.
 pub const SCHWARZ_SKIP_SWITCH: f64 = 2.0;
 /// A virtual is whole up to [`DirectConfig::virt_radius_bohr`] and gone from that
 /// radius over this fraction on.
@@ -25,15 +26,22 @@ impl DirectConfig {
         }
     }
 
-    /// The switch of a map with threshold `at`, `None` where the map is sharp or
-    /// off.
-    fn window(&self, at: f64, ratio: f64) -> Option<Switch> {
-        (self.smooth_maps && at > 0.0).then_some(Switch { at, ratio })
+    /// The switch of a map with threshold `key`, `None` where the map is sharp or
+    /// off. It lies below the threshold, and the smooth size of a piece is never
+    /// below its sharp one, so every piece the sharp map keeps is whole.
+    fn window(&self, key: f64, ratio: f64) -> Option<Switch> {
+        let at = key / ratio;
+        (self.smooth_maps && key > 0.0).then_some(Switch { at, ratio })
     }
 
     /// The switch of the shell-triple cut.
     pub(super) fn skip_window(&self) -> Option<Switch> {
         self.window(self.schwarz_skip, SCHWARZ_SKIP_SWITCH)
+    }
+
+    /// The bound below which a shell triple is not evaluated.
+    pub(super) fn skip_floor(&self) -> f64 {
+        self.skip_window().map_or(self.schwarz_skip, |cut| cut.at)
     }
 
     /// The distance from an occupied from which on a virtual has no part in its
@@ -141,7 +149,7 @@ pub(super) type OnShells<'a> = (Cow<'a, Array2<f64>>, Vec<Vec<usize>>);
 /// The columns of `c` without their small parts.
 ///
 /// Smooth: the part of a column on one ATOM is multiplied by the switch of its
-/// norm `√(Σ_{μ on the atom} C_μ²)` over `[ao_tail, 3 ao_tail]`. That norm does
+/// norm `√(Σ_{μ on the atom} C_μ²)` over `[ao_tail / 3, ao_tail]`. That norm does
 /// not change when the atom's functions turn or mix, so the weight does not
 /// depend on the orientation or on the order of its shells.
 ///
