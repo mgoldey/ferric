@@ -288,6 +288,16 @@ slow-timeout = { period = "300s", terminate-after = 36 }
 filter = 'binary_id(=ferric-tddft::validation_tddft_pcm)'
 slow-timeout = { period = "300s", terminate-after = 12 }
 
+# ── TDDFT atom-resolved state character (validation_tddft_atom_character.rs) ───
+# The dense TDA run of the formaldehyde-ethylene pair. MEASURED in CI,
+# ubuntu-22.04, 2 tests at a time at a 3 GB budget: 1200 to 1310 s on most
+# runners, terminated once at the profile's 1800 s on a slow one. Bound: 2x the
+# slowest run that finished, 300 s x 9 = 2700 s. The other tests of the binary
+# keep the profile's limit.
+[[profile.validation.overrides]]
+filter = 'binary_id(=ferric-tddft::validation_tddft_atom_character) and test(=pair_b3lyp_tda_dense)'
+slow-timeout = { period = "300s", terminate-after = 9 }
+
 # ── The weekly ignored tests (ci.yml `ignored-tests`) ─────────────────────────
 # The ignored tests that are neither tiered, validation, MPI nor isolated
 # (scripts/ci_ignored_weekly.py says which). No retries: a failure here is
