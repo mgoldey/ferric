@@ -114,6 +114,9 @@ the files only.
   smaller: on n-butane / 6-31G at `eps = 1e-4`, 1.8e-4 to 1.0e-4 Ha in local MP2 and
   1.6e-4 to 1.5e-5 Ha in dRPA. In local MP2 the old error is an upper limit of the
   new one in the same orbitals.
+  In OP-MP3 the errors of the second and third order can cancel, and a total error can
+  grow: water / 6-31G at `eps = 1e-3`, 2.7e-6 to 5.1e-6 Ha. It fell in the other 23 of
+  24 cases compared (water, ammonia, ethane, n-butane, `eps` 1e-2 to 1e-4).
   `switch_ratio = 1` (`[local]`, Python `switch_ratio=`, Rust `switch_ratio`) is the
   sharp mask. The other old settings are `fock_screen = false` and `lambda_boys = 0`
   for dRPA, LinLCCD and `rs-mp2-rpa`, and Python `eps_rtol_factor=0.1` for dRPA; the
