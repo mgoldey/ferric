@@ -67,6 +67,15 @@ pub(super) struct Block {
     pub need: usize,
 }
 
+/// The occupieds of `block` whose fits its integrals read: those with a pair, and their
+/// partners in the block, which may have no pair of their own on this rank.
+fn held_in(pairs: &[Vec<PairBlocks>], block: Range<usize>) -> Vec<usize> {
+    let partners = pairs[block.clone()].iter().flatten().map(|p| p.j);
+    let own = block.clone().filter(|&k| !pairs[k].is_empty());
+    let held: BTreeSet<usize> = own.chain(partners.filter(|j| block.contains(j))).collect();
+    held.into_iter().collect()
+}
+
 /// The blocks of occupieds: each the longest that stays within `budget` beside `held`
 /// bytes, the strips among them. `None` where a single occupied does not.
 pub(super) fn blocks_within(
@@ -84,9 +93,10 @@ pub(super) fn blocks_within(
             let block = k..end;
             let later = pairs[block.clone()].iter().flatten().map(|p| p.j);
             let later: BTreeSet<usize> = later.filter(|j| !block.contains(j)).collect();
-            let fits: usize = bytes.fit[block.clone()].iter().sum();
+            let held_here = held_in(pairs, block.clone());
+            let fits: usize = held_here.iter().map(|&m| bytes.fit[m]).sum();
             let one = later.iter().map(|&j| bytes.fit[j]).max().unwrap_or(0);
-            let every = block.clone().chain(later.iter().copied());
+            let every = held_here.iter().copied().chain(later.iter().copied());
             let solve = every.map(|m| bytes.solve[m]).max().unwrap_or(0);
             held + fits + one + solve + block.map(row).sum::<usize>()
         };
@@ -141,11 +151,10 @@ impl PairRows {
         for b in blocks {
             let block = k..b.end;
             k = b.end;
+            let of = held_in(pairs, block.clone());
             // the fits are counted, so one more at once takes one more solve
-            let solve = bytes.solve[block.clone()].iter().max();
-            let solve = solve.copied().unwrap_or(0);
+            let solve = of.iter().map(|&m| bytes.solve[m]).max().unwrap_or(0);
             let room = solve + budget.saturating_sub(b.need);
-            let of: Vec<usize> = block.clone().filter(|&k| !pairs[k].is_empty()).collect();
             fits.hold(&mut held, &of, WorkerWidth::beside(solve, 0, room))?;
             out.squares(&block, None, (pairs, dims), (&held, room), product)?;
             let later = pairs[block.clone()].iter().flatten().map(|p| p.j);
@@ -318,6 +327,82 @@ mod tests {
         assert_eq!(blocks(573), None);
         let none = blocks_within(&[], &bytes, 300, 0);
         assert_eq!(none, Some(Vec::new()));
+    }
+
+    /// Under MPI a rank may have no pair that begins with an occupied it needs as a partner.
+    /// Its fit is held and counted all the same, inside a block and after it.
+    #[test]
+    fn a_partner_without_pairs_of_its_own_is_held() {
+        use crate::robust_fit::{fit_domains, DenseInputs, FitFrame, FitTiles, FitWindow};
+        use ferric_tensors::store::Tier;
+        const NO: usize = 4;
+        const NV: usize = 3;
+        const DIMS: [usize; 4] = [1, 3, 5, 3];
+        let offsets = [0, 1, 4, 9];
+        let v = Array2::from_shape_fn((12, 12), |(p, q)| (-0.4 * p.abs_diff(q) as f64).exp());
+        let b = Array2::from_shape_fn((12, NO * NV), |(p, x)| ((2 * p + 7 * x) as f64).cos());
+        let inputs = DenseInputs {
+            dims: &DIMS,
+            offsets: &offsets,
+            v: v.view(),
+            b: b.view(),
+            nv: NV,
+        };
+        let points = [0.0, 1.0, 2.0, 3.0].map(|x| [x, 0.0, 0.0]);
+        let window = FitWindow {
+            inner: 1.5,
+            outer: 2.5,
+        };
+        let domains = fit_domains(&points, &points, window);
+        let all: Vec<usize> = (0..NV).collect();
+        let frame = |(k, d): (usize, &crate::robust_fit::FitDomain)| {
+            let rest = (0..4).filter(|p| !d.shells.contains(p)).collect();
+            FitFrame::new(&inputs, k, d.clone(), all.clone(), rest).unwrap()
+        };
+        let frames: Vec<FitFrame> = domains.iter().enumerate().map(frame).collect();
+        let fits = FitStore::new(inputs, frames, Tier::Recompute, 0).unwrap();
+        // 1 and 3 begin no pair; 1 is a partner in the first block, 3 after it
+        let of = |js: &[usize]| -> Vec<PairBlocks> {
+            let pair = |&j: &usize| PairBlocks {
+                j,
+                on: vec![all.clone()],
+            };
+            js.iter().map(pair).collect()
+        };
+        let pairs = vec![of(&[1, 2]), of(&[]), of(&[2, 3]), of(&[])];
+        let bytes = RowBytes {
+            strip: vec![0; NO],
+            fit: vec![100; NO],
+            solve: vec![10, 1000, 10, 10],
+        };
+        // four fits, the solve of 1 and four pairs of 72 bytes; two fits, one after them,
+        // the solve of 1 and two pairs
+        let whole = blocks_within(&pairs, &bytes, 0, 1688).unwrap();
+        assert_eq!((whole[0].end, whole[0].need), (4, 1688));
+        let parts = blocks_within(&pairs, &bytes, 0, 1687).unwrap();
+        assert_eq!((parts[0].end, parts[0].need), (2, 1444));
+        for blocks in [whole, parts] {
+            let product = |held: &FitStore<'_>, (k, j, on): Pair<'_>| {
+                let inputs = &inputs;
+                FitTiles {
+                    inputs,
+                    fits: held,
+                    scale: 1.0,
+                }
+                .row(k, j..j + 1, on)
+            };
+            let made = (&fits, &DIMS[..]);
+            let room = (&bytes, 0, 0);
+            let rows = PairRows::new((&pairs, &blocks), made, &product, |_| (), room).unwrap();
+            for (k, p) in pairs
+                .iter()
+                .enumerate()
+                .flat_map(|(k, p)| p.iter().map(move |p| (k, p)))
+            {
+                let want = product(&fits, (k, p.j, (&all, &all))).unwrap();
+                assert_eq!(rows.row(k, p.j..p.j + 1, (&all, &all)).unwrap(), want);
+            }
+        }
     }
 
     /// The last rows must fit in the last strips, not only the sum in the sum.
