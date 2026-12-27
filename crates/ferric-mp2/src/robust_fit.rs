@@ -340,6 +340,15 @@ fn made_bytes(inputs: &dyn FitInputs, (k, columns): (usize, usize), scratch: usi
     read.max(held + scratch)
 }
 
+/// An error of the scratch disk as one: the fits can then be made without it. No room in
+/// the memory budget is none.
+fn of_the_disk(e: FerricError) -> FerricError {
+    match e {
+        FerricError::General(e) => FerricError::Io(std::io::Error::other(e)),
+        e => e,
+    }
+}
+
 /// [`FitFrame::scratch_bytes`] of a domain of `fitted` functions.
 fn solve_bytes(fitted: usize, block: usize, cols: usize) -> usize {
     8 * (fitted * (fitted + cols) + block * (fitted + cols))
@@ -529,7 +538,7 @@ impl<'a> FitStore<'a> {
     }
 
     /// The fits of `frames` at `tier`; `budget` bytes bound how many are solved at
-    /// once.
+    /// once. An error of the scratch disk is [`FerricError::Io`].
     pub fn new<I: FitInputs + Send + Clone + 'a>(
         inputs: I,
         frames: Vec<FitFrame>,
@@ -565,7 +574,7 @@ impl<'a> FitStore<'a> {
             Tier::Disk => {
                 let cols: Vec<&[usize]> = frames.iter().map(|f| f.cols.as_slice()).collect();
                 let heights = frames.iter().map(|f| f.rows).collect();
-                Elements::File(ColumnFile::new(heights, &cols, FITS)?)
+                Elements::File(ColumnFile::new(heights, &cols, FITS).map_err(of_the_disk)?)
             }
             _ => Elements::Stored(RaggedStore::new(&lens, 1, FITS, tier)?),
         };
@@ -588,7 +597,7 @@ impl<'a> FitStore<'a> {
                     written = match &mut elements {
                         Elements::File(file) => ArrayView2::from_shape(shape(&frames[k]), &fit)
                             .map_err(|e| FerricError::General(format!("{FITS}: {e}")))
-                            .and_then(|x| file.write(k, &[x])),
+                            .and_then(|x| file.write(k, &[x]).map_err(of_the_disk)),
                         Elements::Stored(store) => store.write_row(k, &fit),
                         _ => Ok(()),
                     };
@@ -597,7 +606,7 @@ impl<'a> FitStore<'a> {
         )?;
         written?;
         if let Elements::File(file) = &mut elements {
-            file.finish()?;
+            file.finish().map_err(of_the_disk)?;
         }
         Ok(Self {
             frames,
@@ -1498,6 +1507,26 @@ mod tests {
         }
         let near = FitStore::new(c.inputs(), frames, Tier::Recompute, budget).unwrap();
         assert!(far.width.width < near.width.width);
+    }
+
+    /// Only an error of the scratch disk is one that a run without it can go on from.
+    #[test]
+    fn a_failed_factorization_is_no_disk_error() {
+        use ferric_tensors::store::scratch::with_room_for_writes;
+        let mut c = case();
+        let window = FitWindow {
+            inner: 3.0,
+            outer: 6.0,
+        };
+        let frames = c.fits(window).frames.as_ref().clone();
+        let store =
+            |c: &Case| FitStore::new(c.inputs(), frames.clone(), Tier::Disk, 1 << 30).map(|_| ());
+        store(&c).unwrap();
+        let full = with_room_for_writes(0, || store(&c));
+        assert!(matches!(full, Err(FerricError::Io(_))), "{full:?}");
+        c.v.mapv_inplace(|x| -x);
+        let e = store(&c).unwrap_err();
+        assert!(!matches!(e, FerricError::Io(_)), "{e}");
     }
 
     #[test]

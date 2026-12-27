@@ -578,7 +578,7 @@ fn placed<'a>(
     }
     if tier == Tier::Disk {
         match FitStore::new(inputs, frames.clone(), tier, plan.remaining()) {
-            Err(e) if !matches!(e, FerricError::MemoryExhausted(_)) => {
+            Err(FerricError::Io(e)) => {
                 why = Some(format!("the scratch disk failed: {e}"));
             }
             fits => return Ok((fits?, None)),
