@@ -487,12 +487,6 @@ For n-butane and n-octane in cc-pVDZ see the recovery table of section
 
 ## What can still step {#lmp2-smooth-cutoff-scope}
 
-- **The fitting radius of the integral-direct path** (`aux_radius`, section
-  @sec:integral-direct-domain-local-fit). It is sharp and on by default there. On
-  n-hexane (6-31G, default 10 Bohr) an atom that enters the domain of a pair changes
-  the local MP2 energy by up to $2\times10^{-6}$ Ha (prototype, 2026-12-26).
-  Section @sec:lmp2-robust-local-fit derives a fit without this step; the code does
-  not have it yet.
 - **The optional pair gate** (@eq:amplitude-lmp2-4) and the optional local fits.
   They are off unless named.
 - **The hard virtuals where they are picked by rank**: after the SCF dropped

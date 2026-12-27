@@ -35,6 +35,9 @@ Checks (each prints "FAIL [<name>]" when it fails; exit status nonzero):
                    them fading, share one coefficient and J does not change.
   8 [rotation]     cartesian d functions turned by a general matrix: J does not
                    change with V_0, and changes with the plain diagonal of V.
+  9 [bound]        with the largest column norm over each shell S of D_i of c_i, c_j
+                   and B_j, and of R_i outside D_i: |J_ij| is at most the sum over S of
+                   |c_i| (|B_j| + |Phi| |c_j|), and of |R_i| |c_j| outside D_i.
 
 Mutations (each turns the named check red):
   - the penalty matrix acts without the factor u          [penalty]
@@ -44,6 +47,7 @@ Mutations (each turns the named check red):
   - the penalty is u = s in place of s^2                  [smooth]
   - the fit matrix has no penalty                       [condition]
   - the shell blocks are replaced by the diagonal         [rotation]
+  - the bound leaves out the residual                     [bound]
 
 Run: OPENBLAS_NUM_THREADS=1 python3 scripts/lmp2_robust_local_fit_sympy.py
 """
@@ -257,8 +261,43 @@ def numeric():
     )
 
 
+def bound():
+    """the shell-wise bound of J, for integrals anywhere and for those of j far from i"""
+    worst, ok = 0.0, True
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        v, sh = model(rng)
+        far = np.arange(sh.max() + 1)
+        ti = np.clip((far - 1.5) / 2.6, 0, 1)[sh]
+        tj = np.clip((far[::-1] - 1.5) / 2.6, 0, 1)[sh]
+        ui, uj = penalty(switch(ti)), penalty(switch(tj))
+        bi, bj = rng.normal(size=(2, len(v), 3))
+        if seed % 2:
+            bi[ui == 1] = 0
+            bj[ui < 1] = 0
+        ci, cj = fit(v, bi, ui, sh), fit(v, bj, uj, sh)
+        ri = bi - v @ ci
+        total = 0.0
+        for k in far:
+            p = sh == k
+            nci, ncj, nbj, nri = (
+                np.linalg.norm(x[p], axis=0).max() for x in (ci, cj, bj, ri)
+            )
+            u = ui[p][0]
+            if u < 1:
+                phi = u / (1 - u) * np.linalg.norm(v[np.ix_(p, p)])
+                total += nci * (nbj + phi * ncj)
+            else:
+                total += nri * ncj
+        most = np.abs(robust(v, bi, bj, ci, cj)).max()
+        ok &= most <= total * (1 + 1e-12)
+        worst = max(worst, most / total)
+    check("bound", ok and worst > 0.1, f"largest |J| / bound {worst:.2f}")
+
+
 symbolic()
 numeric()
+bound()
 if FAILED:
     sys.exit(f"failed: {FAILED}")
 print("all checks passed")

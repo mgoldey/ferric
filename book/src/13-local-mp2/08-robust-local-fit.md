@@ -6,18 +6,20 @@
 $B_i$ the integrals $(P|ia)$ of occupied orbital $i$ with one column per virtual,
 and $V^{-1}B_i$ the coefficients of the global fit.*
 
-The local fit of section @sec:integral-direct-domain-local-fit takes the fitting
-functions within a radius of either orbital of a pair. When the atoms move and one
-of them crosses the radius, its functions enter or leave at once, and the energy
-steps. This section derives a fit in which they fade.
+The integral-direct path (section @sec:integral-direct) fits each occupied orbital in the
+functions near it. The simplest local fit takes the functions within a radius of either
+orbital of a pair. When the atoms move and one of them crosses the radius, its functions
+enter or leave at once, and the energy steps. This section calls it the sharp fit and derives one in
+which the functions fade.
 
 The plan is: the fit with a penalty, the robust integrals and their error, the
-the product the code needs, the comparison with the sharp fit, how smooth the
+product the code needs, the comparison with the sharp fit, how smooth the
 energy is, the limits, fitting functions that are nearly dependent, and what
 changes for the screens and for dRPA.
 
-The Rust code for this fit does not exist yet. The boxes name the present fit, or
-the shared function the new one will use.
+The code is `ferric-mp2/src/robust_fit.rs`. The window runs from `aux_radius` to 1.3
+times it (`FitWindow::around`). It has no key of its own, and it stays open where
+`switch_ratio = 1` makes the other cutoffs sharp.
 
 | Symbol | Meaning |
 |---|---|
@@ -61,9 +63,10 @@ matrix changes nothing. The matrix covers $D_i$ only.
 > | Proof | `scripts/lmp2_robust_local_fit_sympy.py`, check `penalty` |
 > | Negative control | the runner drops the factor $u$ of the penalty matrix |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/lmp2_direct.rs::fit_domain_group` (the fit this one replaces) |
+> | Code | `ferric-mp2/src/robust_fit.rs::FitFrame` |
+> | Code test | `the_integrals_are_the_robust_ones` in `crates/ferric-mp2/src/robust_fit.rs` |
 >
-> <!-- verified: id=lmp2.robust-local-fit.penalty; script=scripts/lmp2_robust_local_fit_sympy.py; claim=penalty; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct.rs::fit_domain_group; registry=local-mp2 -->
+> <!-- verified: id=lmp2.robust-local-fit.penalty; script=scripts/lmp2_robust_local_fit_sympy.py; claim=penalty; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/robust_fit.rs::FitFrame; registry=local-mp2 -->
 
 Why whole shell blocks in $V_0$? A diagonal element $(P|P)$ of a cartesian $d$
 function depends on the direction of the axes, and so would a penalty made
@@ -79,9 +82,9 @@ block is a multiple of the unit matrix, and the two choices agree.
 > | Proof | `scripts/lmp2_robust_local_fit_sympy.py`, check `rotation` |
 > | Negative control | the runner replaces the shell blocks by the diagonal |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/lmp2_direct.rs::fit_domain_group` (the fit this one replaces) |
+> | Code | `ferric-mp2/src/robust_fit.rs::FitFrame` |
 >
-> <!-- verified: id=lmp2.robust-local-fit.rotation; script=scripts/lmp2_robust_local_fit_sympy.py; claim=rotation; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct.rs::fit_domain_group; registry=local-mp2 -->
+> <!-- verified: id=lmp2.robust-local-fit.rotation; script=scripts/lmp2_robust_local_fit_sympy.py; claim=rotation; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/robust_fit.rs::FitFrame; registry=local-mp2 -->
 
 ## The robust integrals {#lmp2-robust-local-fit-robust}
 
@@ -111,9 +114,10 @@ differs from the global integral by $\delta_i^{\mathsf T}B_j + B_i^{\mathsf T}\d
 > | Proof | `scripts/lmp2_robust_local_fit_sympy.py`, check `second-order` |
 > | Negative control | the runner halves the last term of (@eq:lmp2-rlf-robust) |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/rimp2.rs::robust_fit_coulomb_parts` (the same expression for two kernels) |
+> | Code | `ferric-mp2/src/robust_fit.rs::partner_integrals` |
+> | Code test | `the_integrals_are_the_robust_ones` in `crates/ferric-mp2/src/robust_fit.rs` |
 >
-> <!-- verified: id=lmp2.robust-local-fit.second-order; script=scripts/lmp2_robust_local_fit_sympy.py; claim=second-order; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/rimp2.rs::robust_fit_coulomb_parts; registry=local-mp2 -->
+> <!-- verified: id=lmp2.robust-local-fit.second-order; script=scripts/lmp2_robust_local_fit_sympy.py; claim=second-order; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/robust_fit.rs::partner_integrals; registry=local-mp2 -->
 
 The energy moves by $2\langle t^\star, \delta J\rangle$ to first order in the
 integrals (@eq:lmp2-map-value), so it is second order in the fit errors too. Its sign is not
@@ -154,9 +158,10 @@ order, $i < j$, and take the other block as its transpose.
 > | Proof | `scripts/lmp2_robust_local_fit_sympy.py`, check `panel` |
 > | Negative control | the runner sets the residual to zero in the window too |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/lmp2_direct.rs::fit_domain_group` (the fit this one replaces) |
+> | Code | `ferric-mp2/src/robust_fit.rs::partner_integrals` |
+> | Code test | `the_integrals_are_the_robust_ones` in `crates/ferric-mp2/src/robust_fit.rs` |
 >
-> <!-- verified: id=lmp2.robust-local-fit.panel; script=scripts/lmp2_robust_local_fit_sympy.py; claim=panel; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct.rs::fit_domain_group; registry=local-mp2 -->
+> <!-- verified: id=lmp2.robust-local-fit.panel; script=scripts/lmp2_robust_local_fit_sympy.py; claim=panel; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/robust_fit.rs::partner_integrals; registry=local-mp2 -->
 
 ## Compared with the sharp fit {#lmp2-robust-local-fit-own}
 
@@ -186,9 +191,9 @@ the energy has to be measured.
 > | Proof | `scripts/lmp2_robust_local_fit_sympy.py`, check `own-domain` |
 > | Negative control | the runner gives the sharp fit the functions of the window as well |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/lmp2_direct.rs::fit_domain_group` (the fit this one replaces) |
+> | Code | `ferric-mp2/src/robust_fit.rs::FitFrame` |
 >
-> <!-- verified: id=lmp2.robust-local-fit.own-domain; script=scripts/lmp2_robust_local_fit_sympy.py; claim=own-domain; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct.rs::fit_domain_group; registry=local-mp2 -->
+> <!-- verified: id=lmp2.robust-local-fit.own-domain; script=scripts/lmp2_robust_local_fit_sympy.py; claim=own-domain; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/robust_fit.rs::FitFrame; registry=local-mp2 -->
 
 ## How smooth the energy is {#lmp2-robust-local-fit-smooth}
 
@@ -230,7 +235,7 @@ localizations still give two energies.
   $J_{ij} = B_i^{\mathsf T}V^{-1}B_j$: the global fit, to rounding (check `global` of the
   proof script).
 - **Closed window.** For $r_2 \to r_1$ each orbital has a sharp domain of its own. This is
-  not the sharp fit of section @sec:integral-direct-domain-local-fit, which has one domain
+  not the sharp fit, which has one domain
   per pair, and the energy steps again.
 - **No atom within $r_2$.** There are no functions, and the integrals are zero. The code refuses
   such a radius.
@@ -264,20 +269,34 @@ global fit.
 > | Proof | `scripts/lmp2_robust_local_fit_sympy.py`, check `condition` |
 > | Negative control | the runner leaves the penalty out of the fit matrix |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/lmp2_direct.rs::fit_domain_group` (the fit this one replaces) |
+> | Code | `ferric-mp2/src/robust_fit.rs::FitFrame` |
 >
-> <!-- verified: id=lmp2.robust-local-fit.condition; script=scripts/lmp2_robust_local_fit_sympy.py; claim=condition; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct.rs::fit_domain_group; registry=local-mp2 -->
+> <!-- verified: id=lmp2.robust-local-fit.condition; script=scripts/lmp2_robust_local_fit_sympy.py; claim=condition; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/robust_fit.rs::FitFrame; registry=local-mp2 -->
 
 ## What changes for the screens and for dRPA {#lmp2-robust-local-fit-uses}
 
-**The empty-pair proof.** The proof of section @sec:integral-direct-pair-skip uses the
-form $W_i^{\mathsf T}W_j$ in one domain. The robust integrals do not have it. Equation
-(@eq:lmp2-rlf-panel) gives a simpler bound. Apply the Schwarz inequality to each shell $S$ of
-the two sums:
+**The empty-pair proof.** Section @sec:integral-direct-pair-skip leaves out pairs whose
+integrals are all below the cutoff. Apply the Schwarz inequality to each shell $S$ of
+the two sums of (@eq:lmp2-rlf-one):
 
-$$ |J_{ia,jb}| \le \sum_{S\subset D_i} |c_{S,ia}|\,|B_{S,jb}| + \sum_{S\subset D_j\setminus I_i} |R_{S,ia}|\,|c_{S,jb}| . \label{eq:lmp2-rlf-bound} $$
+$$ |J_{ia,jb}| \le \sum_{S\subset D_i} |c_{S,ia}|\,\big(|B_{S,jb}| + |\Phi_{i,S}|\,|c_{S,jb}|\big) + \sum_{S\subset D_j\setminus D_i} |R_{S,ia}|\,|c_{S,jb}| . \label{eq:lmp2-rlf-bound} $$
 
-It needs no eigenvalue of the metric and holds for every operator.
+$|\Phi_{i,S}|$ is the Frobenius norm of the penalty block of the shell. It needs no eigenvalue of the metric and holds for every operator. The code takes
+the largest norm over the virtuals for each factor, so a pair costs one sum over shells.
+
+> **Verified equation @eq:lmp2-rlf-bound** · the shell-wise bound of the integrals of a pair
+>
+> In numbers on 40 metrics, half of them with the integrals of $j$ on functions outside the domain of $i$ only. The largest element reaches 0.72 of its bound.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_robust_local_fit_sympy.py`, check `bound` |
+> | Negative control | the runner leaves out the residual |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/robust_fit.rs::FitNorms` |
+> | Code test | `pair_skip_is_bitwise_and_its_audit_holds_under_erfc` in `crates/ferric-mp2/src/lmp2_direct.rs` |
+>
+> <!-- verified: id=lmp2.robust-local-fit.bound; script=scripts/lmp2_robust_local_fit_sympy.py; claim=bound; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/robust_fit.rs::FitNorms; registry=local-mp2 -->
 
 **A positive matrix.** The global integrals form a positive semidefinite matrix over all pairs.
 The robust ones are that matrix minus $\delta^{\mathsf T}V\delta$, so an eigenvalue can

@@ -228,7 +228,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `amplitude-lmp2-combined-truncation` | Combining the screen, the embedding and λ-Boys orbitals | S `lmp2_combined_sympy.py`; R local-mp2 | `ferric-mp2/src/ragged.rs::{pair_blocks_screened,fock_dressed_gate}` | ready |
 | `lmp2-mask-certificate` | The mask certificate | S `lmp2_mask_certificate_sympy.py`; R local-mp2 | `ferric-mp2/src/lmp2_mask_certificate.rs::{mask_certificate,radau_one_step}` | edit |
 | `lmp2-smooth-cutoff` | The threshold as a smooth cutoff | S `lmp2_smooth_cutoff_sympy.py`; R local-mp2 | `ferric-mp2/src/cutoff.rs::Cutoff`, `ferric-mp2/src/ragged.rs::pair_blocks_gated`, `ferric-mp2/src/drpa_amplitude.rs::residual` | edit |
-| `lmp2-robust-local-fit` | A local fit without steps | S `lmp2_robust_local_fit_sympy.py`; R local-mp2 | `ferric-mp2/src/lmp2_direct.rs::fit_domain_group`, `ferric-mp2/src/cutoff.rs::smoothstep` | edit |
+| `lmp2-robust-local-fit` | A local fit without steps | S `lmp2_robust_local_fit_sympy.py`; R local-mp2 | `ferric-mp2/src/robust_fit.rs`, `ferric-mp2/src/lmp2_direct/robust.rs`, `ferric-mp2/src/cutoff.rs::smoothstep` | edit |
 
 ### Part VI. Derivatives
 
