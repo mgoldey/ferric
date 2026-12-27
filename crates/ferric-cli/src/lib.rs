@@ -10824,8 +10824,9 @@ mod local_printout_tests {
             assert_eq!(j[*k].as_f64(), Some(*v), "{k}: {j}");
         }
         let dj = j["direct"].as_object().unwrap();
-        assert_eq!(dj.len(), direct.len() + 4, "{j}");
+        assert_eq!(dj.len(), direct.len() + 5, "{j}");
         assert_eq!(dj["memory_exact"], true, "{j}");
+        assert_eq!(dj["strips_on_disk"], true, "{j}");
         assert_eq!(dj["pair_skip"], "audit", "{j}");
         assert_eq!(
             dj["pair_fit_thread_s"],

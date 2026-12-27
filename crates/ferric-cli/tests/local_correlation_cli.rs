@@ -474,7 +474,7 @@ const DIRECT_KEYS: &[&str] = &[
     "t_pair_skip_s",
 ];
 /// Keys whose value is a JSON boolean rather than a number.
-const BOOL_KEYS: &[&str] = &["memory_exact"];
+const BOOL_KEYS: &[&str] = &["memory_exact", "strips_on_disk"];
 /// Keys whose value is a JSON string (the resolved `pair_skip` mode).
 const STRING_KEYS: &[&str] = &["pair_skip"];
 /// Keys whose value is an array of finite, non-negative numbers.
