@@ -438,6 +438,62 @@ const IGNORE_STEPS: [(&str, &str, &str, &str); 4] = [
     ),
 ];
 
+/// (job, step) that runs the ignored tests of the ferric-rpa test targets behind
+/// the `research` feature, which the workspace build does not have.
+const RESEARCH_STEP: (&str, &str) = (
+    "rpa-research",
+    "Run the ignored tests of the research targets",
+);
+
+/// The ferric-rpa test targets that need the `research` feature and hold an
+/// ignored test.
+fn research_targets_with_ignored_tests() -> Vec<String> {
+    let dir = workspace_root().join("crates/ferric-rpa");
+    let read =
+        |p: PathBuf| std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    let manifest = read(dir.join("Cargo.toml"));
+    let mut out: Vec<String> = manifest
+        .split("[[test]]")
+        .skip(1)
+        .map(|block| block.split("\n[").next().unwrap_or(block))
+        .filter(|block| block.contains("required-features = [\"research\"]"))
+        .map(|block| {
+            let (_, rest) = block.split_once("name = \"").expect("a [[test]] name");
+            rest.split('"').next().unwrap().to_string()
+        })
+        .filter(|name| {
+            read(dir.join(format!("tests/{name}.rs")))
+                .lines()
+                .any(|l| l.trim_start().starts_with("#[ignore"))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The weekly research step names every research target with an ignored test and
+/// no other target. MUTATION: drop its `--test pv_sparsity_diagnostic`, or its
+/// `if:` line, and this fails.
+#[test]
+fn the_research_step_runs_every_ignored_research_test_weekly() {
+    let step = step_text(&job(&ci_yml(), RESEARCH_STEP.0), RESEARCH_STEP.1);
+    let code = code_only(&step);
+    let mut named: Vec<String> = code
+        .split("--test ")
+        .skip(1)
+        .map(|rest| rest.split_whitespace().next().unwrap_or("").to_string())
+        .collect();
+    named.sort();
+    let want = research_targets_with_ignored_tests();
+    assert!(!want.is_empty(), "no research target has an ignored test");
+    assert_eq!(named, want, "the `--test` targets of `{}`", RESEARCH_STEP.1);
+    assert!(
+        code.contains("github.event.schedule == '17 4 * * 0'") && !code.contains("push"),
+        "`{}` must run weekly and by hand only",
+        RESEARCH_STEP.1
+    );
+}
+
 #[test]
 fn no_other_job_runs_ignored_tests() {
     let ci = ci_yml();
@@ -471,6 +527,9 @@ fn no_other_job_runs_ignored_tests() {
         }
         outside = outside.replacen(&step, "", 1);
     }
+    // Its targets are checked by the_research_step_runs_every_ignored_research_test_weekly.
+    let research = step_text(&job(&ci, RESEARCH_STEP.0), RESEARCH_STEP.1);
+    outside = outside.replacen(&research, "", 1);
     // nextest's `--run-ignored` AND libtest's `-- --ignored` /
     // `-- --include-ignored`: any of them in another job would run the
     // validation tier per-commit (a `cargo test` that builds a validation_*

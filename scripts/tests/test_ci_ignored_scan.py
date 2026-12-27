@@ -36,10 +36,16 @@ def crate(tmp_path, monkeypatch):
         canaries.write_text("#!/bin/sh\necho some::canary\n")
         canaries.chmod(0o755)
         lib = str((src / "lib.rs").resolve())
-        found = {lib: "c"}, {str(src.resolve()): ("c", lib)}
+        roots = {lib: "c"}
+        gated = src.parent / "tests/gated.rs"
+        if gated.exists():
+            roots[str(gated.resolve())] = "c::gated"
+        found = roots, {str(src.resolve()): ("c", lib)}, {"c::gated"}
         for script in (weekly, tiers):
             monkeypatch.setattr(script, "targets", lambda root: found)
-        return weekly.scan(tmp_path)[0]["weekly"], tiers.scan(tmp_path)
+        ignored, counts = weekly.scan(tmp_path)
+        assert counts["feature"] == len(roots) - 1
+        return ignored["weekly"], tiers.scan(tmp_path)
 
     return write
 
@@ -63,6 +69,12 @@ def test_a_file_mounted_by_path_has_the_module_name_of_its_mount(crate):
         ("a::checks::inner::", "nested"),
     }
     assert tiered["c"] == {("a::checks::", "tiered")}
+
+
+def test_a_target_behind_a_feature_is_not_in_the_weekly_filter(crate):
+    check = IGNORED.format(name="slow")
+    ignored, _ = crate({"lib.rs": check, "../tests/gated.rs": check})
+    assert set(ignored) == {"c"}
 
 
 @pytest.mark.parametrize(

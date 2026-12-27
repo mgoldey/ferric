@@ -63,7 +63,9 @@ def die(msg):
 
 
 def targets(root):
-    """{abs src_path: binary_id}, {package src dir: (lib binary_id, crate root)}."""
+    """{abs src_path: binary_id}, {package src dir: (lib binary_id, crate root)},
+    and the binary_ids of the test targets with `required-features`, which a
+    build of the default features does not have."""
     meta = json.loads(
         subprocess.run(
             ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline"],
@@ -73,7 +75,7 @@ def targets(root):
             cwd=root,
         ).stdout
     )
-    roots, src_dirs = {}, {}
+    roots, src_dirs, gated = {}, {}, set()
     for pkg in meta["packages"]:
         name = pkg["name"]
         for t in pkg["targets"]:
@@ -81,12 +83,14 @@ def targets(root):
             kinds = set(t["kind"])
             if "test" in kinds:
                 roots[path] = f"{name}::{t['name']}"
+                if t.get("required-features"):
+                    gated.add(roots[path])
             elif kinds & {"lib", "rlib", "cdylib", "proc-macro", "staticlib", "dylib"}:
                 roots[path] = name
                 src_dirs[os.path.dirname(path)] = (name, path)
             elif "bin" in kinds:
                 roots[path] = f"{name}::bin/{t['name']}"
-    return roots, src_dirs
+    return roots, src_dirs, gated
 
 
 def sources(root):
@@ -172,7 +176,7 @@ def fn_names(lines, i, rel):
 
 def scan(root):
     """{binary_id: set of (module prefix, test fn name)}, and the count found."""
-    roots, src_dirs = targets(root)
+    roots, src_dirs, _ = targets(root)
     canaries = set(
         subprocess.run(
             [os.path.join(root, "scripts/ci-malloc-perturb-canaries.sh"), "ids"],

@@ -3048,6 +3048,15 @@ jobs:
       - name: Test ferric-rpa with the research feature
         run: cargo test -p ferric-rpa --features research --locked
 
+      # The ignored tests of the research targets, on Sundays and by hand. The
+      # build above is reused, so the cost is the tests alone. The guard
+      # (ci_validation_tier_guard.rs) checks that every such target is named here.
+      - name: Run the ignored tests of the research targets
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '17 4 * * 0')
+        run: |
+          cargo test -p ferric-rpa --features research --locked \
+            --test pv_sparsity_diagnostic -- --ignored
+
   # ---------------------------------------------------------------------
   # FAST jobs below. None of these `needs: build-and-test` and none touch
   # libint2 -- the point is a red run in well under a minute instead of
