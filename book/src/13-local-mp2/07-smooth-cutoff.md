@@ -96,9 +96,15 @@ the Fock screen and uses its $\kappa$. A sharp mask ($\rho = 1$) does not use it
 
 $o^{ij}_{ab} = o^{ji}_{ba}$, and $m$ does not change when $x$ and $y$ swap, so the
 weight and the level shift are the same for $(ij,ab)$ and $(ji,ba)$. The solver
-that stores one half of the pairs relies on that. Before any integral is formed,
-$|o_{ab}| \le u_{ia}q_{jb} + q_{ia}u_{jb}$ finds the candidates, with $q$ the
+that stores one half of the pairs relies on that. The bound
+$|o_{ab}| \le u_{ia}q_{jb} + q_{ia}u_{jb}$ holds, with $q$ the
 norms of the columns of $B$ and $u$ those of $U$ over the least denominator.
+
+The first form of $n$ mixes no virtuals. The in-core path therefore forms it for
+all pairs at once on a block of virtuals by a block of virtuals, and has the
+weights, and with them the candidates of this gate, before the pairs are built. It
+keeps the integrals of as many of these tiles as the memory budget holds and makes
+the others a second time, from the same products and so with the same bits.
 
 > **Verified equation @eq:smooth-cutoff-occupied** · the gate on the occupied couplings
 >

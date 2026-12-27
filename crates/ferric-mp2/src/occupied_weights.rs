@@ -19,25 +19,37 @@
 //! ([`NearLevels::groups`]), because the gate is averaged over them. Their width
 //! follows from the shape alone, so the weights do not depend on the memory or on
 //! the threads.
+//!
+//! The pairs need the integrals again after their weights. [`Tiles`] keeps the
+//! first tiles for that, as many as the budget holds, and makes the others again.
+//! Both come from the same products ([`TileSource::row`]), so what is kept changes
+//! the time and no bit.
 
 use crate::cutoff::Cutoff;
 use crate::near_levels::NearLevels;
-use ferric_core::exec::Exec;
+use ferric_core::exec::{Exec, WorkerWidth};
 use ferric_core::memory::pool::Reservation;
+use ferric_core::memory::BudgetResolution;
 use ferric_core::FerricError;
 use ndarray::linalg::general_mat_mul;
-use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, Axis};
+use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, Axis, CowArray, Ix2};
+use std::ops::Range;
 
-/// The integrals of every ordered pair of occupieds over a tile of virtuals.
+/// Where the integrals come from.
 pub trait TileSource: Sync {
-    /// `out[(k·|A| + a, j·|B| + b)] = J_kj[A[a], B[b]]`, with the scale of the
-    /// amplitude equations. `out` is zero on entry.
-    fn fill(
+    /// `J_kj[a, b]` for the occupieds `j` in `partners`, none before `k`, side by
+    /// side: `(|a|, |partners|·|b|)`, with the scale of the amplitude equations. The
+    /// same arguments give the same bits.
+    fn row(
         &self,
-        a: &[usize],
-        b: &[usize],
-        out: ArrayViewMut2<'_, f64>,
-    ) -> Result<(), FerricError>;
+        k: usize,
+        partners: Range<usize>,
+        on: (&[usize], &[usize]),
+    ) -> Result<Array2<f64>, FerricError>;
+
+    /// Bytes of one [`TileSource::row`] of `partners` occupieds on blocks of up to
+    /// `block` virtuals, with its result.
+    fn row_bytes(&self, partners: usize, block: usize) -> usize;
 }
 
 /// The integrals `scale · B_iᵀ B_j` of a whitened factor `(rows, no·nv)`.
@@ -47,45 +59,258 @@ pub struct FactorTiles<'a> {
     pub scale: f64,
 }
 
-/// The columns `(k, of[a])` of the factor `b` for every occupied `k`, in that
-/// order.
-fn columns_of(b: ArrayView2<'_, f64>, nv: usize, occupied: &[usize], of: &[usize]) -> Array2<f64> {
+/// The columns `(k, of[a])` of the factor `b` for the `occupied`, in that order.
+fn columns_of(
+    b: ArrayView2<'_, f64>,
+    nv: usize,
+    occupied: Range<usize>,
+    of: &[usize],
+) -> Array2<f64> {
     let columns: Vec<usize> = occupied
-        .iter()
-        .flat_map(|&k| of.iter().map(move |&a| k * nv + a))
+        .flat_map(|k| of.iter().map(move |&a| k * nv + a))
         .collect();
     b.select(Axis(1), &columns)
 }
 
 impl TileSource for FactorTiles<'_> {
-    /// One product per run of [`OCCUPIED_ROWS`] occupieds over all of `B`.
-    fn fill(
+    /// One product.
+    fn row(
         &self,
-        a: &[usize],
-        b: &[usize],
-        mut out: ArrayViewMut2<'_, f64>,
-    ) -> Result<(), FerricError> {
-        let occupied: Vec<usize> = (0..self.b.ncols() / self.nv.max(1)).collect();
-        let right = columns_of(self.b, self.nv, &occupied, b);
-        let rows = (OCCUPIED_ROWS * a.len()).max(1);
-        let jobs = occupied
-            .chunks(OCCUPIED_ROWS)
-            .zip(out.axis_chunks_iter_mut(Axis(0), rows))
-            .collect::<Vec<_>>();
-        Exec::kernel().tiles_into(jobs, |(of, mut out): (&[usize], ArrayViewMut2<'_, f64>)| {
-            let left = columns_of(self.b, self.nv, of, a);
-            general_mat_mul(self.scale, &left.t(), &right, 0.0, &mut out);
-        });
-        Ok(())
+        k: usize,
+        partners: Range<usize>,
+        (a, b): (&[usize], &[usize]),
+    ) -> Result<Array2<f64>, FerricError> {
+        let left = columns_of(self.b, self.nv, k..k + 1, a);
+        let right = columns_of(self.b, self.nv, partners, b);
+        let mut out = Array2::<f64>::zeros((left.ncols(), right.ncols()));
+        general_mat_mul(self.scale, &left.t(), &right, 0.0, &mut out);
+        Ok(out)
+    }
+
+    fn row_bytes(&self, partners: usize, block: usize) -> usize {
+        8 * block * (self.b.nrows() * (1 + partners) + partners * block)
     }
 }
 
-/// Occupied rows of one product with the coupling matrix, and of one integral
-/// product of [`FactorTiles`].
+/// Occupied rows of one product with the coupling matrix.
 const OCCUPIED_ROWS: usize = 8;
 
 /// The largest width of a block of virtuals.
 const LARGEST_BLOCK: usize = 64;
+
+/// The integrals of every pair, cut into tiles: block `x` of virtuals by block
+/// `y ≥ x`, for all ordered pairs of occupieds.
+pub struct Tiles<'a> {
+    source: &'a dyn TileSource,
+    blocks: Vec<Vec<usize>>,
+    no: usize,
+    nv: usize,
+    /// Partners of one [`TileSource::row`].
+    run: usize,
+    /// The first tiles of [`Tiles::pairs_of_blocks`].
+    kept: Vec<Array2<f64>>,
+    charge: Reservation,
+}
+
+impl<'a> Tiles<'a> {
+    /// Tiles over the `blocks` of [`virtual_blocks`] for `no` occupieds, made for
+    /// `run` partners at a time.
+    pub fn new(source: &'a dyn TileSource, blocks: Vec<Vec<usize>>, no: usize, run: usize) -> Self {
+        assert!(run > 0, "a run has at least one partner");
+        Self {
+            source,
+            nv: blocks.iter().map(Vec::len).sum(),
+            blocks,
+            no,
+            run,
+            kept: Vec::new(),
+            charge: Reservation::inert("local MP2 kept tiles of integrals"),
+        }
+    }
+
+    /// The largest width of a block.
+    pub fn block(&self) -> usize {
+        widest(&self.blocks)
+    }
+
+    /// The number of occupieds.
+    pub fn occupieds(&self) -> usize {
+        self.no
+    }
+
+    /// The number of tiles.
+    pub fn n_tiles(&self) -> usize {
+        self.blocks.len() * (self.blocks.len() + 1) / 2
+    }
+
+    /// The number of tiles [`Tiles::square`] does not make again.
+    pub fn n_kept(&self) -> usize {
+        self.kept.len()
+    }
+
+    /// The tiles `(x, y)`, `x ≤ y`, in their order.
+    fn pairs_of_blocks(&self) -> impl Iterator<Item = (usize, usize)> {
+        let n = self.blocks.len();
+        (0..n).flat_map(move |x| (x..n).map(move |y| (x, y)))
+    }
+
+    /// Bytes of tile `(x, y)`.
+    fn bytes_of(&self, (x, y): (usize, usize)) -> usize {
+        8 * (self.no * self.blocks[x].len()) * (self.no * self.blocks[y].len())
+    }
+
+    /// How many tiles, from the first one, take at most `room` bytes, and how many
+    /// bytes that is.
+    pub fn that_fit(&self, room: usize) -> (usize, usize) {
+        let mut held = 0;
+        let fit = self
+            .pairs_of_blocks()
+            .map(|t| self.bytes_of(t))
+            .take_while(|bytes| {
+                let fits = held + bytes <= room;
+                held += if fits { *bytes } else { 0 };
+                fits
+            })
+            .count();
+        (fit, held)
+    }
+
+    /// The runs of partners of occupied `k`, itself the first.
+    pub fn runs(&self, k: usize) -> impl Iterator<Item = Range<usize>> {
+        let (no, run) = (self.no, self.run);
+        (k..no).step_by(run).map(move |j| j..(j + run).min(no))
+    }
+
+    /// Bytes of a tile and its couplings, and of the rows made at once for it.
+    fn charge_one(&self) -> (Reservation, Reservation) {
+        let block = self.block();
+        let row = WorkerWidth::beside(self.source.row_bytes(self.run, block), 0, usize::MAX);
+        (
+            soft_charge(
+                "local MP2 tile of the occupied gate",
+                tile_bytes(self.no, block),
+            ),
+            noted(
+                "local MP2 integral products of a tile",
+                row.bytes_at(row.live_workers("local MP2 tile", self.no)),
+                row.charge_soft("local MP2 integral products of a tile", self.no),
+            ),
+        )
+    }
+
+    /// Charge the squares that `tasks` tasks hold at once, each with one product.
+    pub(crate) fn charge_squares(&self, tasks: usize) -> Reservation {
+        let square = 8 * self.nv * self.nv * self.run;
+        let one = square + 2 * self.source.row_bytes(self.run, self.block());
+        WorkerWidth::beside(one, 0, usize::MAX).charge_soft("local MP2 pair squares", tasks)
+    }
+
+    /// Tile `(x, y)`: `[(k·|A| + a, j·|B| + b)] = J_kj[A[a], B[b]]`, one task per
+    /// occupied. `J_kj` with `j < k` is the transpose of `J_jk`.
+    fn make(&self, (x, y): (usize, usize)) -> Result<Array2<f64>, FerricError> {
+        let (a, b) = (self.blocks[x].as_slice(), self.blocks[y].as_slice());
+        let (na, nb) = (a.len(), b.len());
+        let mut out = Array2::<f64>::zeros((self.no * na, self.no * nb));
+        let rows: Vec<_> = out.axis_chunks_iter_mut(Axis(0), na).enumerate().collect();
+        Exec::kernel().try_tiles_into(rows, |(k, mut out): (usize, ArrayViewMut2<'_, f64>)| {
+            self.runs(k).try_for_each(|run| {
+                let to = s![.., run.start * nb..run.end * nb];
+                out.slice_mut(to)
+                    .assign(&self.source.row(k, run.clone(), (a, b))?);
+                Ok::<(), FerricError>(())
+            })
+        })?;
+        if x == y {
+            for r in 0..out.nrows() {
+                for c in 0..(r / na) * na {
+                    out[(r, c)] = out[(c, r)];
+                }
+            }
+            return Ok(out);
+        }
+        let columns: Vec<_> = out.axis_chunks_iter_mut(Axis(1), nb).enumerate().collect();
+        Exec::kernel().try_tiles_into(
+            columns,
+            |(k, mut out): (usize, ArrayViewMut2<'_, f64>)| {
+                self.runs(k).try_for_each(|run| {
+                    let row = self.source.row(k, run.clone(), (b, a))?;
+                    // J_kk is there already
+                    let own = usize::from(run.start == k);
+                    let to = s![(run.start + own) * na..run.end * na, ..];
+                    out.slice_mut(to).assign(&row.slice(s![.., own * na..]).t());
+                    Ok::<(), FerricError>(())
+                })
+            },
+        )?;
+        Ok(out)
+    }
+
+    /// `J_kj` on every virtual for the `partners` `j`, one of [`Tiles::runs`] of
+    /// `k`, side by side: `(nv, |partners|·nv)`. `J_kk` is symmetric to the bit.
+    pub fn square(&self, k: usize, partners: Range<usize>) -> Result<Array2<f64>, FerricError> {
+        let mut out = Array2::<f64>::zeros((self.nv, partners.len() * self.nv));
+        for (t, (x, y)) in self.pairs_of_blocks().enumerate() {
+            let (a, b) = (self.blocks[x].as_slice(), self.blocks[y].as_slice());
+            let (na, nb) = (a.len(), b.len());
+            let (upper, lower): (CowArray<'_, f64, Ix2>, CowArray<'_, f64, Ix2>) =
+                match self.kept.get(t) {
+                    Some(tile) => {
+                        let (p0, p1) = (partners.start, partners.end);
+                        let upper = tile.slice(s![k * na..(k + 1) * na, p0 * nb..p1 * nb]);
+                        let lower = tile.slice(s![p0 * na..p1 * na, k * nb..(k + 1) * nb]);
+                        (upper.into(), lower.reversed_axes().into())
+                    }
+                    None => {
+                        let row = |on| self.source.row(k, partners.clone(), on);
+                        let upper = row((a, b))?;
+                        let lower = if x == y {
+                            Array2::zeros((0, 0))
+                        } else {
+                            row((b, a))?
+                        };
+                        (upper.into(), lower.into())
+                    }
+                };
+            for w in 0..partners.len() {
+                let upper = upper.slice(s![.., w * nb..(w + 1) * nb]);
+                scatter(upper, (a, b), w * self.nv, &mut out);
+                if x == y {
+                    continue;
+                }
+                match partners.start + w == k {
+                    true => scatter(upper.t(), (b, a), w * self.nv, &mut out),
+                    false => {
+                        let lower = lower.slice(s![.., w * na..(w + 1) * na]);
+                        scatter(lower, (b, a), w * self.nv, &mut out);
+                    }
+                }
+            }
+        }
+        if partners.start == k {
+            for a in 0..self.nv {
+                for b in 0..a {
+                    out[(a, b)] = out[(b, a)];
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// `out[(a[r], first + b[c])] = x[(r, c)]`.
+fn scatter(
+    x: ArrayView2<'_, f64>,
+    (a, b): (&[usize], &[usize]),
+    first: usize,
+    out: &mut Array2<f64>,
+) {
+    for (x, &a) in x.rows().into_iter().zip(a) {
+        let mut out = out.row_mut(a);
+        for (&x, &b) in x.iter().zip(b) {
+            out[first + b] = x;
+        }
+    }
+}
 
 /// What the weights are made of besides the integrals.
 pub struct GateInput<'a> {
@@ -118,9 +343,6 @@ pub struct OccupiedWeights {
     /// For `i·no + j`, `i ≤ j`, the entry of `of_pair`; `u32::MAX` for none.
     number: Vec<u32>,
     of_pair: Vec<PairWeights>,
-    /// Tiles made and the largest width of a block.
-    pub n_tiles: usize,
-    pub block: usize,
     _charge: Reservation,
 }
 
@@ -128,11 +350,6 @@ pub struct OccupiedWeights {
 /// integrals and their couplings.
 fn tile_bytes(no: usize, block: usize) -> usize {
     2 * 8 * (no * block).saturating_mul(no * block)
-}
-
-/// Bytes the columns gathered by [`FactorTiles`] take at most, on both sides.
-pub fn factor_tile_bytes(no: usize, rows: usize, block: usize) -> usize {
-    2 * 8 * no * rows * block
 }
 
 /// The virtuals in blocks of whole near-level groups. The width is the largest of
@@ -210,18 +427,16 @@ fn couplings_of_tile(f: &Array2<f64>, g: &Array2<f64>, (na, nb): (usize, usize))
 }
 
 impl GateInput<'_> {
-    /// The nonzero weights of the occupied gate of [`GateInput::pairs`], over the
-    /// `blocks` of [`virtual_blocks`]. `source_bytes` is what `source` holds
-    /// beside its tile.
+    /// The nonzero weights of the occupied gate of [`GateInput::pairs`]. The first
+    /// `keep` of the `tiles` stay in them; they are charged by then or none is kept.
     ///
     /// The bytes of a tile are charged to the pool if it has them. If not, the
     /// run goes on and says so: the widths do not follow the memory, since the
     /// weights would then follow it in their last digits.
     pub fn weights(
         &self,
-        blocks: &[Vec<usize>],
-        source: &dyn TileSource,
-        source_bytes: usize,
+        tiles: &mut Tiles<'_>,
+        keep: usize,
     ) -> Result<OccupiedWeights, FerricError> {
         let (no, nv) = (self.energies.0.len(), self.energies.1.len());
         assert!(self.kappa > 0.0, "occupied gate: kappa must be positive");
@@ -234,21 +449,18 @@ impl GateInput<'_> {
             number[i * no + j] = p as u32;
         }
         let mut of_pair = vec![PairWeights::default(); self.pairs.len()];
-        let block = widest(blocks);
-        let tile = soft_charge(
-            "local MP2 tile of the occupied gate",
-            tile_bytes(no, block) + source_bytes,
-        );
-        let mut n_tiles = 0;
-        for (x, a) in blocks.iter().enumerate() {
-            for b in &blocks[x..] {
-                let mut g = Array2::<f64>::zeros((no * a.len(), no * b.len()));
-                source.fill(a, b, g.view_mut())?;
-                let n = couplings_of_tile(&f, &g, (a.len(), b.len()));
+        let tile = tiles.charge_one();
+        let order: Vec<(usize, usize)> = tiles.pairs_of_blocks().collect();
+        for (t, &(x, y)) in order.iter().enumerate() {
+            let g = tiles.make((x, y))?;
+            let (a, b) = (&tiles.blocks[x], &tiles.blocks[y]);
+            let n = couplings_of_tile(&f, &g, (a.len(), b.len()));
+            if t < keep {
+                tiles.kept.push(g);
+            } else {
                 drop(g);
-                self.collect(&n, (a, b), &mut of_pair);
-                n_tiles += 1;
             }
+            self.collect(&n, (a, b), x == y, &mut of_pair);
         }
         drop(tile);
         let held = of_pair.iter().map(|p| 12 * p.at.len()).sum();
@@ -261,14 +473,18 @@ impl GateInput<'_> {
             nv,
             number,
             of_pair,
-            n_tiles,
-            block,
             _charge: soft_charge("local MP2 weights of the occupied gate", held),
         })
     }
 
     /// Add the nonzero weights of the tile of couplings `n` to those of each pair.
-    fn collect(&self, n: &Array2<f64>, tile: (&[usize], &[usize]), of_pair: &mut [PairWeights]) {
+    fn collect(
+        &self,
+        n: &Array2<f64>,
+        tile: (&[usize], &[usize]),
+        diagonal: bool,
+        of_pair: &mut [PairWeights],
+    ) {
         const PAIRS: usize = 16;
         let jobs = self
             .pairs
@@ -279,18 +495,20 @@ impl GateInput<'_> {
             jobs,
             |(pairs, out): (&[(usize, usize)], &mut [PairWeights])| {
                 for (&ij, out) in pairs.iter().zip(out) {
-                    self.pair_on_tile(n, ij, tile, out);
+                    self.pair_on_tile(n, ij, tile, diagonal, out);
                 }
             },
         );
     }
 
-    /// The nonzero weights of one pair on one tile.
+    /// The nonzero weights of one pair on one tile. `diagonal`: `a` and `b` are the
+    /// same block.
     fn pair_on_tile(
         &self,
         n: &Array2<f64>,
         (i, j): (usize, usize),
         (a, b): (&[usize], &[usize]),
+        diagonal: bool,
         out: &mut PairWeights,
     ) {
         let (fo, fv) = self.energies;
@@ -305,9 +523,8 @@ impl GateInput<'_> {
             self.near.average_block(&o, (a, b))
         };
         let (o, swapped) = (gate(i, j), gate(j, i));
-        let square = std::ptr::eq(a, b);
         for ((r, c), &x) in o.indexed_iter() {
-            if square && r > c {
+            if diagonal && r > c {
                 continue;
             }
             let w = self.cut.weight(x, swapped[(r, c)]);
@@ -320,9 +537,8 @@ impl GateInput<'_> {
     }
 }
 
-/// `bytes` from the pool, or a note that they are held without room.
-fn soft_charge(label: &str, bytes: usize) -> Reservation {
-    let charge = ferric_mo::ov_store::charge_mo_side_soft(label, bytes);
+/// `charge`, with a note that its `bytes` are held without room if it is inert.
+fn noted(label: &str, bytes: usize, charge: Reservation) -> Reservation {
     if charge.is_inert() && ferric_core::memory::pool::global().is_some() {
         eprintln!(
             "{label}: the memory budget has no room for its {:.3} GB; the run goes on (same \
@@ -331,6 +547,46 @@ fn soft_charge(label: &str, bytes: usize) -> Reservation {
         );
     }
     charge
+}
+
+/// `bytes` from the pool, or a note that they are held without room.
+fn soft_charge(label: &str, bytes: usize) -> Reservation {
+    noted(
+        label,
+        bytes,
+        ferric_mo::ov_store::charge_mo_side_soft(label, bytes),
+    )
+}
+
+/// How many tiles stay: those that take at most half of what `budget` leaves
+/// beside `resident` bytes, since the blocks of the pairs grow beside them. None
+/// when `[memory] storage` asks for tensors out of memory, or when the pool does
+/// not hold them. Printed and recorded; `tiles` then has their charge.
+pub(crate) fn kept_within(
+    tiles: &mut Tiles<'_>,
+    resident: usize,
+    budget: BudgetResolution,
+) -> Result<usize, FerricError> {
+    use ferric_tensors::store::StoragePolicy;
+    let room = match crate::local_memory::local_storage_policy()? {
+        StoragePolicy::Disk | StoragePolicy::Recompute => 0,
+        StoragePolicy::Memory | StoragePolicy::Auto => budget.bytes.saturating_sub(resident) / 2,
+    };
+    let (mut keep, bytes) = tiles.that_fit(room);
+    if keep > 0 {
+        tiles.charge = soft_charge("local MP2 kept tiles of integrals", bytes);
+        if tiles.charge.is_inert() && ferric_core::memory::pool::global().is_some() {
+            keep = 0;
+        }
+    }
+    let chosen = format!(
+        "{keep} of {} tiles of integrals kept, the others made twice (blocks of up to {} virtuals)",
+        tiles.n_tiles(),
+        tiles.block()
+    );
+    eprintln!("local MP2 occupied gate: {chosen}");
+    ferric_core::memory::choices::record("lmp2-gate-tiles", chosen, budget);
+    Ok(keep)
 }
 
 impl OccupiedWeights {
@@ -442,7 +698,8 @@ mod tests {
                 scale: 2.0,
             };
             let blocks = packed(&self.near.groups(NV), width);
-            self.input().weights(&blocks, &source, 0).unwrap()
+            let mut tiles = Tiles::new(&source, blocks, NO, 2);
+            self.input().weights(&mut tiles, 0).unwrap()
         }
 
         /// The weights pair by pair, from the numerator over all blocks.
@@ -486,6 +743,64 @@ mod tests {
             whole > 0 && between > 0 && none > 0,
             "{whole} {between} {none}"
         );
+    }
+
+    /// The squares have the same bits whichever tiles are kept, they are the
+    /// integrals, and `J_kk` is symmetric.
+    #[test]
+    fn kept_and_remade_tiles_give_the_same_bits() {
+        let c = case();
+        let j = c.b.t().dot(&c.b) * 2.0;
+        let source = FactorTiles {
+            b: c.b.view(),
+            nv: NV,
+            scale: 2.0,
+        };
+        let squares = |keep: usize| {
+            let blocks = packed(&c.near.groups(NV), 3);
+            let mut tiles = Tiles::new(&source, blocks, NO, 2);
+            assert!(tiles.n_tiles() > 4);
+            let keep = keep.min(tiles.n_tiles());
+            c.input().weights(&mut tiles, keep).unwrap();
+            assert_eq!(tiles.n_kept(), keep);
+            let runs: Vec<_> = (0..NO)
+                .flat_map(|k| tiles.runs(k).map(move |r| (k, r)))
+                .collect();
+            let of =
+                |(k, run): (usize, Range<usize>)| (k, run.clone(), tiles.square(k, run).unwrap());
+            runs.into_iter().map(of).collect::<Vec<_>>()
+        };
+        let none = squares(0);
+        for (k, run, g) in &none {
+            let cols = run.start * NV..run.end * NV;
+            let want = j.slice(s![k * NV..(k + 1) * NV, cols]).to_owned();
+            assert!(off(g, &want) < 1e-14);
+            if run.start == *k {
+                let own = g.slice(s![.., ..NV]);
+                assert_eq!(own, own.t());
+            }
+        }
+        assert_eq!(none, squares(4));
+        assert_eq!(none, squares(usize::MAX));
+    }
+
+    /// The tiles that fit are the first ones, and their bytes are those held.
+    #[test]
+    fn the_tiles_that_fit_take_no_more_than_the_room() {
+        let c = case();
+        let source = FactorTiles {
+            b: c.b.view(),
+            nv: NV,
+            scale: 1.0,
+        };
+        let mut tiles = Tiles::new(&source, packed(&c.near.groups(NV), 3), NO, 2);
+        assert_eq!(tiles.that_fit(0), (0, 0));
+        let (all, bytes) = tiles.that_fit(usize::MAX);
+        assert_eq!(all, tiles.n_tiles());
+        let (keep, held) = tiles.that_fit(bytes - 1);
+        assert!(0 < keep && keep < all && held < bytes);
+        c.input().weights(&mut tiles, keep).unwrap();
+        assert_eq!(held, tiles.kept.iter().map(|t| 8 * t.len()).sum::<usize>());
     }
 
     /// A pair that is not asked for has no weights, yet its integrals are in the

@@ -19,10 +19,13 @@
 
 use crate::cutoff::smoothstep;
 use crate::occupied_weights::TileSource;
-use ferric_core::exec::Exec;
+use ferric_core::exec::{Exec, WorkerWidth};
 use ferric_core::FerricError;
+use ferric_tensors::store::{RaggedStore, StoreWant, Tier};
 use ndarray::linalg::general_mat_mul;
-use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, Axis};
+use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, Axis, CowArray, Ix2};
+use std::ops::Range;
+use std::sync::Arc;
 
 /// The outer radius of the default window over the inner one.
 pub const FIT_WINDOW: f64 = 1.3;
@@ -109,37 +112,128 @@ fn functions(dims: &[usize], of: &[usize]) -> usize {
     of.iter().map(|&p| dims[p]).sum()
 }
 
-/// Rows of a list of shells, each with its functions in one run.
+/// How the fit of one occupied is laid out: its coefficients on the domain, then
+/// its residual on the shells its partners have and it has not. One row per
+/// function, one column per virtual.
 #[derive(Debug, Clone)]
-struct ShellRows {
+pub struct FitFrame {
+    k: usize,
+    pub domain: FitDomain,
+    rest: Vec<usize>,
+    /// The virtuals of the columns, ascending.
+    cols: Vec<usize>,
     /// The first row of each global shell; `usize::MAX` for those not listed.
     first: Vec<usize>,
-    x: Array2<f64>,
+    /// Rows of the domain, and of both parts.
+    fitted: usize,
+    rows: usize,
+    /// `u/(1−u) V_PP` of the shells of the window, `None` for the whole ones.
+    phi: Vec<Option<Array2<f64>>>,
 }
 
-impl ShellRows {
-    fn new(dims: &[usize], shells: &[usize], x: Array2<f64>) -> Self {
-        let mut first = vec![usize::MAX; dims.len()];
-        let mut row = 0;
-        for &p in shells {
-            first[p] = row;
-            row += dims[p];
+impl FitFrame {
+    /// The fit of occupied `k` on `domain` for the virtuals `cols`, with its
+    /// residual on the shells `rest`, which must not be in the domain.
+    pub fn new(
+        inputs: &dyn FitInputs,
+        k: usize,
+        domain: FitDomain,
+        cols: Vec<usize>,
+        rest: Vec<usize>,
+    ) -> Result<Self, FerricError> {
+        if domain.shells.is_empty() {
+            return Err(FerricError::General(format!(
+                "local fit: no aux function lies near occupied {k}; raise the fit radius"
+            )));
         }
-        assert_eq!(row, x.nrows(), "one row per function of the shells");
-        Self { first, x }
+        let dims = inputs.shell_dims();
+        let mut first = vec![usize::MAX; dims.len()];
+        let mut rows = 0;
+        for &p in domain.shells.iter().chain(&rest) {
+            assert_eq!(first[p], usize::MAX, "a shell is listed twice");
+            first[p] = rows;
+            rows += dims[p];
+        }
+        let phi = domain
+            .shells
+            .iter()
+            .zip(&domain.u)
+            .map(|(&p, &u)| {
+                let v = (u > 0.0).then(|| inputs.metric(&[p], &[p])).transpose()?;
+                Ok(v.map(|v| v * (u / (1.0 - u))))
+            })
+            .collect::<Result<_, FerricError>>()?;
+        Ok(Self {
+            k,
+            fitted: functions(dims, &domain.shells),
+            domain,
+            rest,
+            cols,
+            first,
+            rows,
+            phi,
+        })
     }
 
-    fn has(&self, p: usize) -> bool {
-        self.first[p] != usize::MAX
+    /// Elements of the fit.
+    pub fn elements(&self) -> usize {
+        self.rows * self.cols.len()
     }
 
+    /// Whether shell `p` is in the domain.
+    fn fits(&self, p: usize) -> bool {
+        self.first[p] < self.fitted
+    }
+
+    /// The coefficients and the residual into `out`, [`FitFrame::elements`] long.
+    pub fn fit(&self, inputs: &dyn FitInputs, out: &mut [f64]) -> Result<(), FerricError> {
+        let (dims, shells) = (inputs.shell_dims(), &self.domain.shells);
+        let v = inputs.metric(shells, shells)?;
+        let c = solve(
+            v,
+            dims,
+            &self.domain,
+            inputs.integrals(self.k, shells, &self.cols)?,
+            self.k,
+        )?;
+        let shape = (self.rows, self.cols.len());
+        let mut out = ArrayViewMut2::from_shape(shape, out)
+            .map_err(|e| FerricError::General(format!("local fit of occupied {}: {e}", self.k)))?;
+        out.slice_mut(s![..self.fitted, ..]).assign(&c);
+        if !self.rest.is_empty() {
+            let mut r = out.slice_mut(s![self.fitted.., ..]);
+            r.assign(&inputs.integrals(self.k, &self.rest, &self.cols)?);
+            general_mat_mul(-1.0, &inputs.metric(&self.rest, shells)?, &c, 1.0, &mut r);
+        }
+        Ok(())
+    }
+
+    /// Bytes [`FitFrame::fit`] holds at most beside `out`: the metric with its
+    /// factor and transpose and the columns of one solve, or the integrals or the
+    /// metric rows of the residual; and the coefficients.
+    pub fn scratch_bytes(&self) -> usize {
+        let (n, rest, cols) = (self.fitted, self.rows - self.fitted, self.cols.len());
+        let solve = 2 * n * n + 2 * n * cols.min(SOLVE_COLUMNS);
+        8 * (n * cols + solve.max(rest * n.max(cols)))
+    }
+}
+
+/// The fit of one occupied.
+#[derive(Debug, Clone)]
+pub struct OrbitalFit<'a> {
+    frame: &'a FitFrame,
+    x: CowArray<'a, f64, Ix2>,
+}
+
+impl OrbitalFit<'_> {
     /// The rows of the shells `of` (all listed) and the columns `at`; a column
     /// `usize::MAX` is zero.
     fn gather(&self, dims: &[usize], of: &[usize], at: &[usize]) -> Array2<f64> {
         let mut out = Array2::<f64>::zeros((functions(dims, of), at.len()));
         let rows = of.iter().flat_map(|&p| {
-            debug_assert!(self.has(p), "shell {p} is not listed");
-            self.first[p]..self.first[p] + dims[p]
+            let first = self.frame.first[p];
+            assert_ne!(first, usize::MAX, "shell {p} is not in the fit");
+            first..first + dims[p]
         });
         for (mut out, row) in out.rows_mut().into_iter().zip(rows) {
             let x = self.x.row(row);
@@ -153,18 +247,92 @@ impl ShellRows {
     }
 }
 
-/// The fit of one occupied: its coefficients, and its residual on the shells its
-/// partners have and it has not.
-#[derive(Debug, Clone)]
-pub struct OrbitalFit {
-    k: usize,
-    pub domain: FitDomain,
-    /// The virtuals of the columns, ascending.
-    cols: Vec<usize>,
-    c: ShellRows,
-    /// `u/(1−u) V_PP` of the shells of the window, `None` for the whole ones.
-    phi: Vec<Option<Array2<f64>>>,
-    r: ShellRows,
+/// The fits of all occupieds: in memory, on scratch disk or made again whenever
+/// one is read. The same bits each way.
+pub struct FitStore<'a> {
+    frames: Arc<Vec<FitFrame>>,
+    store: RaggedStore<'a>,
+}
+
+const FITS: &str = "local MP2 coefficients and residuals of the local fits";
+
+impl<'a> FitStore<'a> {
+    /// The plan entry of the fits of `frames`.
+    pub fn want(frames: &[FitFrame]) -> StoreWant {
+        let lens: Vec<usize> = frames.iter().map(FitFrame::elements).collect();
+        RaggedStore::want(FITS, &lens, 1).recomputable()
+    }
+
+    /// The fits of `frames` at `tier`; `budget` bytes bound how many are solved at
+    /// once.
+    pub fn new<I: FitInputs + Send + Clone + 'a>(
+        inputs: I,
+        frames: Vec<FitFrame>,
+        tier: Tier,
+        budget: usize,
+    ) -> Result<Self, FerricError> {
+        let lens: Vec<usize> = frames.iter().map(FitFrame::elements).collect();
+        let frames = Arc::new(frames);
+        if tier == Tier::Recompute {
+            let of = Arc::clone(&frames);
+            let make = move |k: usize, out: &mut [f64]| of[k].fit(&inputs, out);
+            let store = RaggedStore::build(&lens, 1, FITS, tier, make)?;
+            return Ok(Self { frames, store });
+        }
+        let mut store = RaggedStore::new(&lens, 1, FITS, tier)?;
+        let one = |f: &FitFrame| f.scratch_bytes() + 8 * f.elements();
+        let one = frames.iter().map(one).max().unwrap_or(0);
+        let width = WorkerWidth::beside(one, 0, budget).within(budget);
+        let what = "local MP2 local fits solved at once";
+        let _charge = width.charge_soft(what, frames.len());
+        let mut written = Ok(());
+        Exec::kernel().try_tiles(
+            what,
+            frames.len(),
+            width,
+            || (),
+            |_, k| {
+                let mut out = vec![0.0; lens[k]];
+                frames[k].fit(&inputs, &mut out)?;
+                Ok::<_, FerricError>(out)
+            },
+            |k, fit| {
+                if written.is_ok() {
+                    written = store.write_row(k, &fit);
+                }
+            },
+        )?;
+        written?;
+        store.finish_writes()?;
+        Ok(Self { frames, store })
+    }
+
+    /// The number of occupieds.
+    pub fn occupieds(&self) -> usize {
+        self.frames.len()
+    }
+
+    pub fn tier(&self) -> Tier {
+        self.store.tier()
+    }
+
+    /// The largest number of functions in a domain or a residual, and of virtuals.
+    fn largest(&self) -> (usize, usize) {
+        let of = |f: fn(&FitFrame) -> usize| self.frames.iter().map(f).max().unwrap_or(0);
+        (of(|f| f.rows), of(|f| f.cols.len()))
+    }
+
+    /// The fit of occupied `k`: borrowed in memory, else read or made.
+    pub fn get(&self, k: usize) -> Result<OrbitalFit<'_>, FerricError> {
+        let frame = &self.frames[k];
+        let shape = (frame.rows, frame.cols.len());
+        let x = match self.store.memory_row(k) {
+            Some(row) => ArrayView2::from_shape(shape, row).map(CowArray::from),
+            None => Array2::from_shape_vec(shape, self.store.row_vec(k)?).map(CowArray::from),
+        };
+        let x = x.map_err(|e| FerricError::General(format!("local fit of occupied {k}: {e}")))?;
+        Ok(OrbitalFit { frame, x })
+    }
 }
 
 /// The positions of the virtuals `want` in `cols` (ascending), `usize::MAX` for
@@ -172,78 +340,6 @@ pub struct OrbitalFit {
 fn positions(cols: &[usize], want: &[usize]) -> Vec<usize> {
     want.iter()
         .map(|a| cols.binary_search(a).unwrap_or(usize::MAX))
-        .collect()
-}
-
-impl OrbitalFit {
-    /// Fit occupied `k` on `domain` for the virtuals `cols`, with its residual on
-    /// the shells `rest`, which must not be in the domain.
-    pub fn new(
-        inputs: &dyn FitInputs,
-        k: usize,
-        domain: FitDomain,
-        cols: Vec<usize>,
-        rest: &[usize],
-    ) -> Result<Self, FerricError> {
-        if domain.shells.is_empty() {
-            return Err(FerricError::General(format!(
-                "local fit: no aux function lies near occupied {k}; raise the fit radius"
-            )));
-        }
-        let dims = inputs.shell_dims();
-        let v = inputs.metric(&domain.shells, &domain.shells)?;
-        let phi = penalties(&v, dims, &domain);
-        let c = solve(
-            v,
-            dims,
-            &domain,
-            inputs.integrals(k, &domain.shells, &cols)?,
-            k,
-        )?;
-        let mut r = inputs.integrals(k, rest, &cols)?;
-        if !rest.is_empty() {
-            let v = inputs.metric(rest, &domain.shells)?;
-            general_mat_mul(-1.0, &v, &c, 1.0, &mut r);
-        }
-        let c = ShellRows::new(dims, &domain.shells, c);
-        let r = ShellRows::new(dims, rest, r);
-        debug_assert!(rest.iter().all(|&p| !c.has(p)), "a residual inside the fit");
-        Ok(Self {
-            k,
-            domain,
-            cols,
-            c,
-            phi,
-            r,
-        })
-    }
-
-    /// Bytes of the coefficients and the residual.
-    pub fn bytes(&self) -> usize {
-        8 * (self.c.x.len() + self.r.x.len())
-    }
-
-    /// Bytes [`OrbitalFit::new`] holds at most beside what it returns, for `n`
-    /// functions in the domain, `rest` in the residual and `cols` virtuals: the
-    /// metric with its factor and transpose, or the metric rows of the residual.
-    pub fn scratch_bytes(n: usize, rest: usize, cols: usize) -> usize {
-        let solve = 2 * n * n + 2 * n * cols.min(SOLVE_COLUMNS) + n * cols;
-        8 * solve.max(rest * n)
-    }
-}
-
-/// The penalty blocks `u/(1−u) V_PP`, from the metric `v` on the domain.
-fn penalties(v: &Array2<f64>, dims: &[usize], domain: &FitDomain) -> Vec<Option<Array2<f64>>> {
-    let mut row = 0;
-    domain
-        .shells
-        .iter()
-        .zip(&domain.u)
-        .map(|(&p, &u)| {
-            let at = row..row + dims[p];
-            row = at.end;
-            (u > 0.0).then(|| v.slice(s![at.clone(), at]).mapv(|x| u / (1.0 - u) * x))
-        })
         .collect()
 }
 
@@ -299,21 +395,22 @@ fn solve(
 /// shells of `j` outside the domain of `i`.
 pub fn pair_integrals(
     inputs: &dyn FitInputs,
-    (i, j): (&OrbitalFit, &OrbitalFit),
+    (i, j): (&OrbitalFit<'_>, &OrbitalFit<'_>),
     (a, b): (&[usize], &[usize]),
 ) -> Result<Array2<f64>, FerricError> {
     let dims = inputs.shell_dims();
-    let (at_a, at_b) = (positions(&i.cols, a), positions(&j.cols, b));
-    let left = i.c.gather(dims, &i.domain.shells, &at_a);
-    let mut right = inputs.integrals(j.k, &i.domain.shells, b)?;
-    add_penalty(&mut right, dims, i, j, &at_b);
+    let (at_a, at_b) = (positions(&i.frame.cols, a), positions(&j.frame.cols, b));
+    let shells = &i.frame.domain.shells;
+    let left = i.gather(dims, shells, &at_a);
+    let mut right = inputs.integrals(j.frame.k, shells, b)?;
+    add_penalty(&mut right, dims, (i, j), &at_b);
     let mut g = left.t().dot(&right);
     drop((left, right));
-    let of_j = j.domain.shells.iter().copied();
-    let outside: Vec<usize> = of_j.filter(|&p| !i.c.has(p)).collect();
+    let of_j = j.frame.domain.shells.iter().copied();
+    let outside: Vec<usize> = of_j.filter(|&p| !i.frame.fits(p)).collect();
     if !outside.is_empty() {
-        let left = i.r.gather(dims, &outside, &at_a);
-        let right = j.c.gather(dims, &outside, &at_b);
+        let left = i.gather(dims, &outside, &at_a);
+        let right = j.gather(dims, &outside, &at_b);
         general_mat_mul(1.0, &left.t(), &right, 1.0, &mut g);
     }
     Ok(g)
@@ -323,83 +420,66 @@ pub fn pair_integrals(
 fn add_penalty(
     x: &mut Array2<f64>,
     dims: &[usize],
-    i: &OrbitalFit,
-    j: &OrbitalFit,
+    (i, j): (&OrbitalFit<'_>, &OrbitalFit<'_>),
     at_b: &[usize],
 ) {
     let mut row = 0;
-    for (&p, phi) in i.domain.shells.iter().zip(&i.phi) {
+    for (&p, phi) in i.frame.domain.shells.iter().zip(&i.frame.phi) {
         let rows = row..row + dims[p];
         row = rows.end;
-        if let Some(phi) = phi.as_ref().filter(|_| j.c.has(p)) {
-            let c = j.c.gather(dims, &[p], at_b);
+        if let Some(phi) = phi.as_ref().filter(|_| j.frame.fits(p)) {
+            let c = j.gather(dims, &[p], at_b);
             general_mat_mul(1.0, phi, &c, 1.0, &mut x.slice_mut(s![rows, ..]));
         }
     }
 }
 
-/// The integrals of every pair on a tile of virtuals, from the fits of all
-/// occupieds. Pair `(k, j)` is always made as `k ≤ j`, so the residual of an
-/// occupied has to cover the later ones only.
+/// The integrals of the pairs from the fits of all occupieds. The residual of an
+/// occupied has to cover the shells of the later ones only.
 pub struct FitTiles<'a> {
     pub inputs: &'a dyn FitInputs,
-    pub fits: &'a [OrbitalFit],
+    pub fits: &'a FitStore<'a>,
     pub scale: f64,
 }
 
-impl FitTiles<'_> {
-    /// `scale · J_kj[a, b]` in any order of the pair.
-    pub(crate) fn block(
+impl TileSource for FitTiles<'_> {
+    fn row(
         &self,
-        (k, j): (usize, usize),
+        k: usize,
+        partners: Range<usize>,
         (a, b): (&[usize], &[usize]),
     ) -> Result<Array2<f64>, FerricError> {
-        let of = |k: usize, j: usize, at| {
-            pair_integrals(self.inputs, (&self.fits[k], &self.fits[j]), at)
-        };
-        let g = match k <= j {
-            true => of(k, j, (a, b))?,
-            false => of(j, k, (b, a))?.reversed_axes(),
-        };
-        Ok(g * self.scale)
-    }
-}
-
-impl TileSource for FitTiles<'_> {
-    /// One task per occupied `k`. On a tile with `a = b` the blocks below the
-    /// diagonal are the transposes of those above it.
-    fn fill(
-        &self,
-        a: &[usize],
-        b: &[usize],
-        mut out: ArrayViewMut2<'_, f64>,
-    ) -> Result<(), FerricError> {
-        let (na, nb) = (a.len(), b.len());
-        let square = std::ptr::eq(a, b);
-        let jobs: Vec<(usize, ArrayViewMut2<'_, f64>)> = out
-            .axis_chunks_iter_mut(Axis(0), na.max(1))
-            .enumerate()
-            .collect();
-        Exec::kernel().try_tiles_into(jobs, |(k, mut out)| {
-            let first = if square { k } else { 0 };
-            (first..self.fits.len()).try_for_each(|j| {
-                let g = self.block((k, j), (a, b))?;
-                out.slice_mut(s![.., j * nb..(j + 1) * nb]).assign(&g);
-                Ok::<(), FerricError>(())
-            })
-        })?;
-        if square {
-            for r in 0..out.nrows() {
-                for c in 0..(r / na) * na {
-                    out[(r, c)] = out[(c, r)];
-                }
-            }
+        let mut out = Array2::<f64>::zeros((a.len(), partners.len() * b.len()));
+        let own = self.fits.get(k)?;
+        for (w, j) in partners.enumerate() {
+            let other = (j != k).then(|| self.fits.get(j)).transpose()?;
+            let pair = (&own, other.as_ref().unwrap_or(&own));
+            let g = pair_integrals(self.inputs, pair, (a, b))?;
+            let mut out = out.slice_mut(s![.., w * b.len()..(w + 1) * b.len()]);
+            out.assign(&g);
+            out.mapv_inplace(|x| self.scale * x);
         }
-        Ok(())
+        Ok(out)
+    }
+
+    /// The columns gathered for one pair, its integrals and the result; two fits
+    /// when they are not in memory, and the scratch of one when it is made again.
+    fn row_bytes(&self, partners: usize, block: usize) -> usize {
+        let (rows, cols) = self.fits.largest();
+        let read = match self.fits.tier() {
+            Tier::Memory => 0,
+            Tier::Disk => 16 * rows * cols,
+            Tier::Recompute => {
+                let scratch = self.fits.frames.iter().map(FitFrame::scratch_bytes);
+                16 * rows * cols + scratch.max().unwrap_or(0)
+            }
+        };
+        8 * block * (2 * rows + (1 + partners) * block) + read
     }
 }
 
 /// [`FitInputs`] of a metric and a three-index tensor `(naux, no·nv)` in memory.
+#[derive(Clone, Copy)]
 pub struct DenseInputs<'a> {
     pub dims: &'a [usize],
     pub offsets: &'a [usize],
@@ -486,20 +566,30 @@ mod tests {
             }
         }
 
-        fn fits(&self, window: FitWindow) -> Vec<OrbitalFit> {
+        fn fits(&self, window: FitWindow) -> FitStore<'_> {
+            self.fits_at(window, Tier::Memory)
+        }
+
+        fn fits_at(&self, window: FitWindow, tier: Tier) -> FitStore<'_> {
             let of = |(k, &centre): (usize, &[f64; 3])| {
                 let domain = FitDomain::new(centre, &self.points, window);
                 let rest: Vec<usize> = (0..DIMS.len())
                     .filter(|p| !domain.shells.contains(p))
                     .collect();
-                OrbitalFit::new(&self.inputs(), k, domain, (0..NV).collect(), &rest).unwrap()
+                FitFrame::new(&self.inputs(), k, domain, (0..NV).collect(), rest).unwrap()
             };
-            self.centres.iter().enumerate().map(of).collect()
+            let frames = self.centres.iter().enumerate().map(of).collect();
+            FitStore::new(self.inputs(), frames, tier, 1 << 30).unwrap()
         }
 
-        fn pair(&self, fits: &[OrbitalFit], i: usize, j: usize) -> Array2<f64> {
+        fn pair(&self, fits: &FitStore<'_>, i: usize, j: usize) -> Array2<f64> {
             let all: Vec<usize> = (0..NV).collect();
-            pair_integrals(&self.inputs(), (&fits[i], &fits[j]), (&all, &all)).unwrap()
+            pair_integrals(
+                &self.inputs(),
+                (&fits.get(i).unwrap(), &fits.get(j).unwrap()),
+                (&all, &all),
+            )
+            .unwrap()
         }
 
         fn b_of(&self, i: usize) -> ArrayView2<'_, f64> {
@@ -515,12 +605,12 @@ mod tests {
         }
 
         /// The coefficients of a fit over every aux function, zero outside its domain.
-        fn dense_c(&self, fit: &OrbitalFit) -> Array2<f64> {
+        fn dense_c(&self, fit: &OrbitalFit<'_>) -> Array2<f64> {
             let mut c = Array2::zeros((self.v.nrows(), NV));
-            for &p in &fit.domain.shells {
+            for &p in &fit.frame.domain.shells {
                 let to = self.offsets[p]..self.offsets[p] + DIMS[p];
-                let at = fit.c.first[p]..fit.c.first[p] + DIMS[p];
-                c.slice_mut(s![to, ..]).assign(&fit.c.x.slice(s![at, ..]));
+                let at = fit.frame.first[p]..fit.frame.first[p] + DIMS[p];
+                c.slice_mut(s![to, ..]).assign(&fit.x.slice(s![at, ..]));
             }
             c
         }
@@ -556,29 +646,35 @@ mod tests {
     fn the_integrals_are_the_robust_ones() {
         let c = case();
         let fits = c.fits(LOCAL);
-        let in_window = |f: &OrbitalFit| f.phi.iter().flatten().count();
-        assert!(fits.iter().all(|f| in_window(f) > 0));
-        assert!(fits.iter().any(|f| f.domain.shells.len() < DIMS.len()));
+        let in_window = |f: &FitFrame| f.phi.iter().flatten().count();
+        assert!(fits.frames.iter().all(|f| in_window(f) > 0));
+        assert!(fits
+            .frames
+            .iter()
+            .any(|f| f.domain.shells.len() < DIMS.len()));
         for i in 0..NO {
             for j in 0..NO {
-                let (ci, cj) = (c.dense_c(&fits[i]), c.dense_c(&fits[j]));
+                let (ci, cj) = (
+                    c.dense_c(&fits.get(i).unwrap()),
+                    c.dense_c(&fits.get(j).unwrap()),
+                );
                 let want =
                     ci.t().dot(&c.b_of(j)) + c.b_of(i).t().dot(&cj) - ci.t().dot(&c.v).dot(&cj);
                 assert!(off(&c.pair(&fits, i, j), &want) < 1e-11, "({i}, {j})");
             }
-            let residual = &c.b_of(i) - &c.v.dot(&c.dense_c(&fits[i]));
+            let residual = &c.b_of(i) - &c.v.dot(&c.dense_c(&fits.get(i).unwrap()));
             for (x, (&p, &u)) in fits[i]
                 .domain
                 .shells
                 .iter()
-                .zip(&fits[i].domain.u)
+                .zip(&fits.frames[i].domain.u)
                 .enumerate()
             {
                 let rows = c.offsets[p]..c.offsets[p] + DIMS[p];
                 let at = residual.slice(s![rows, ..]).to_owned();
-                let want = match &fits[i].phi[x] {
+                let want = match &fits.frames[i].phi[x] {
                     None => Array2::zeros(at.dim()),
-                    Some(phi) => phi.dot(&fits[i].c.gather(&DIMS, &[p], &[0, 1, 2, 3])),
+                    Some(phi) => phi.dot(&fits.get(i).unwrap().gather(&DIMS, &[p], &[0, 1, 2, 3])),
                 };
                 assert!(off(&at, &want) < 1e-11, "shell {p}, u = {u}");
             }
@@ -628,37 +724,42 @@ mod tests {
         let c = case();
         let fits = c.fits(LOCAL);
         let whole = c.pair(&fits, 0, 1);
-        let part = pair_integrals(&c.inputs(), (&fits[0], &fits[1]), (&[1, 3], &[0, 2])).unwrap();
+        let part = pair_integrals(
+            &c.inputs(),
+            (&fits.get(0).unwrap(), &fits.get(1).unwrap()),
+            (&[1, 3], &[0, 2]),
+        )
+        .unwrap();
         let want = whole.select(Axis(0), &[1, 3]).select(Axis(1), &[0, 2]);
         assert!(off(&part, &want) < 1e-13);
         assert_eq!(positions(&[1, 4], &[0, 1, 4]), [usize::MAX, 0, 1]);
     }
 
-    /// The tiles hold the integrals of every ordered pair.
+    /// A row of the tiles holds the integrals of its pairs, with the same bits
+    /// wherever the fits are.
     #[test]
-    fn tiles_hold_every_ordered_pair() {
+    fn rows_are_the_integrals_on_every_tier() {
         let c = case();
-        let fits = c.fits(LOCAL);
         let inputs = c.inputs();
-        let tiles = FitTiles {
-            inputs: &inputs,
-            fits: &fits,
-            scale: 2.0,
-        };
         let (a, b): (&[usize], &[usize]) = (&[0, 2], &[1, 3]);
-        for (a, b) in [(a, b), (a, a)] {
-            let mut out = Array2::zeros((NO * a.len(), NO * b.len()));
-            tiles.fill(a, b, out.view_mut()).unwrap();
-            for k in 0..NO {
-                for j in 0..NO {
-                    let rows = k * a.len()..(k + 1) * a.len();
-                    let cols = j * b.len()..(j + 1) * b.len();
-                    let got = out.slice(s![rows, cols]).to_owned();
-                    let want = c.pair(&fits, k, j).select(Axis(0), a).select(Axis(1), b) * 2.0;
-                    assert!(off(&got, &want) < 1e-11, "({k}, {j})");
-                }
-            }
+        let rows = [Tier::Memory, Tier::Disk, Tier::Recompute].map(|tier| {
+            let fits = c.fits_at(LOCAL, tier);
+            assert_eq!((fits.tier(), fits.occupieds()), (tier, NO));
+            let tiles = FitTiles {
+                inputs: &inputs,
+                fits: &fits,
+                scale: 2.0,
+            };
+            tiles.row(1, 1..NO, (a, b)).unwrap()
+        });
+        let fits = c.fits(LOCAL);
+        for (w, j) in (1..NO).enumerate() {
+            let got = rows[0].slice(s![.., w * 2..(w + 1) * 2]).to_owned();
+            let want = c.pair(&fits, 1, j).select(Axis(0), a).select(Axis(1), b) * 2.0;
+            assert!(off(&got, &want) < 1e-11, "(1, {j})");
         }
+        assert_eq!(rows[0], rows[1]);
+        assert_eq!(rows[0], rows[2]);
     }
 
     #[test]
