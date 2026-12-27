@@ -189,7 +189,7 @@ fn the_atom_complement_is_exact_and_says_when_it_does_not_exist() {
 /// Locality of the two hard sets, measured (`--ignored --nocapture`).
 /// `FERRIC_HARD_CASES` lists `molecule:basis`.
 #[test]
-#[ignore]
+#[ignore = "measurement: locality of the hard virtual sets, of the cases in FERRIC_HARD_CASES; checks nothing"]
 fn locality_of_the_hard_sets() {
     let set = std::env::var("FERRIC_HARD_CASES").unwrap_or("alkane_4:cc-pvdz".into());
     for case in set.split(',') {
