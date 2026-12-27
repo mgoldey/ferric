@@ -27,6 +27,19 @@ the files only.
   `integral_direct` (never with `storage = "memory"`). Where the disk is full too,
   the run goes on over the memory budget and says so. `switch_ratio = 1`, `fock_screen = false` and `eps = 0` give the
   same energies as before. Python: `occupied_couplings`.
+  It costs time. Whole `rimp2` runs, Hartree-Fock included, 6-31G with cc-pvdz-ri,
+  `eps = 1e-4`, frozen core, 4 threads, in seconds, the smallest of 3 runs (C8) or
+  2 (C16) on a machine with other work:
+
+  | Alkane, route | before | this release without the gate | this release |
+  |---|---|---|---|
+  | C8, in core | 2.06 | 2.00 | 2.10 |
+  | C8, `integral_direct` | 2.20 | 2.21 | 2.48 |
+  | C16, in core | 12.89 | 12.49 | 13.90 |
+  | C16, `integral_direct` | 13.05 | 13.42 | 15.39 |
+
+  Ordinary RI-MP2 takes 10.8 s at C16, so local MP2 is the slower of the two there,
+  before and after this change.
 - **`virt_radius` of the integral-direct local methods is a smooth cutoff.** A
   virtual that left the domain of a pair took its amplitudes along at once (7e-9 Ha
   in n-decane at the default 20 Bohr). Now they fade out between `virt_radius` and
