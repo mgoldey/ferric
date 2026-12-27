@@ -1935,6 +1935,47 @@ CASES = [
         ],
     ),
     (
+        "lmp2_robust_local_fit_sympy.py",
+        8,
+        [
+            (
+                "scaled = g * metric * g + sp.diag(0, u * w)",
+                "scaled = g * metric * g + sp.diag(0, w)",
+                "FAIL [penalty]",
+            ),
+            (
+                "    last = ci.T @ v @ cj\n",
+                "    last = ci.T @ v @ cj / 2\n",
+                "FAIL [second-order]",
+            ),
+            (
+                "    ri[inner] = 0\n",
+                "    ri[inner | win] = 0\n",
+                "FAIL [panel]",
+            ),
+            (
+                "p = np.flatnonzero(ui == 0)",
+                "p = np.flatnonzero(ui < 1)",
+                "FAIL [own-domain]",
+            ),
+            (
+                "    return s**2\n",
+                "    return s\n",
+                "FAIL [smooth]",
+            ),
+            (
+                " + w[:, None] * blocks(m, k) * w",
+                "",
+                "FAIL [condition]",
+            ),
+            (
+                "    return np.where(same, v, 0.0)",
+                "    return np.diag(np.diag(v))",
+                "FAIL [rotation]",
+            ),
+        ],
+    ),
+    (
         "lmp2_smooth_cutoff_sympy.py",
         7,
         [

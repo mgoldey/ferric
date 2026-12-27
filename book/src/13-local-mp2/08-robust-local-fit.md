@@ -1,0 +1,287 @@
+# A local fit without steps {#lmp2-robust-local-fit}
+
+<!-- status: edit; registry: local-mp2 -->
+
+*Notation follows section @sec:integral-direct: $V_{PQ} = (P|Q)$ is the metric,
+$B_i$ the integrals $(P|ia)$ of occupied orbital $i$ with one column per virtual,
+and $V^{-1}B_i$ the coefficients of the global fit.*
+
+The local fit of section @sec:integral-direct-domain-local-fit takes the fitting
+functions within a radius of either orbital of a pair. When the atoms move and one
+of them crosses the radius, its functions enter or leave at once, and the energy
+steps. This section derives a fit in which they fade.
+
+The plan is: the fit with a penalty, the robust integrals and their error, the
+the product the code needs, the comparison with the sharp fit, how smooth the
+energy is, the limits, fitting functions that are nearly dependent, and what
+changes for the screens and for dRPA.
+
+The Rust code for this fit does not exist yet. The boxes name the present fit, or
+the shared function the new one will use.
+
+| Symbol | Meaning |
+|---|---|
+| $r_1 < r_2$ | the ends of the window, measured from the centre of an occupied orbital |
+| $r_{iA}$ | the distance from the centre of $i$ to atom $A$ |
+| $s$ | $x^3(10 - 15x + 6x^2)$ of $x = (r_{iA} - r_1)/(r_2 - r_1)$, clamped to $[0,1]$ |
+| $u = s^2$ | the penalty weight: 0 up to $r_1$, 1 from $r_2$ on |
+| $D_i$, $I_i$ | the functions with $u < 1$ and those with $u = 0$, for orbital $i$ |
+| $V_0$ | $V$ without the elements between different shells |
+
+## The fit with a penalty {#lmp2-robust-local-fit-equations}
+
+Each occupied orbital has one fit, whatever its partner. For the density
+$\rho = \phi_i\phi_a$ with integrals $b$, minimize the self-interaction of the error plus a
+penalty on the functions in the window:
+
+$$ \mathcal L(c) = \Big(\rho - \sum_P c_P\chi_P \Big| \rho - \sum_P c_P\chi_P\Big) + c^{\mathsf T}\Phi_i c, \qquad \Phi_i = \frac{u}{1-u}\,V_0 . \label{eq:lmp2-rlf-goal} $$
+
+$u$ is the same for all functions of an atom, so $\Phi_i$ is symmetric and
+positive semidefinite. Up to $r_1$ there is no penalty. Towards $r_2$ it grows without
+bound and drives the coefficient to zero.
+
+Expand the first term to $(\rho|\rho) - 2c^{\mathsf T}b + c^{\mathsf T}Vc$ and set the
+derivative to zero: $(V + \Phi_i)\,c = b$. The penalty is infinite at $u = 1$, so the
+code cannot solve this form. Substitute $c = \gamma y$ with the diagonal
+$\gamma = \sqrt{1-u}$ and multiply by $\gamma$ from the left. Since $u$ is constant on
+each block of $V_0$, $\gamma\Phi_i\gamma = u V_0$, and with all virtuals side by side
+
+$$ c_i = \gamma\,\big(\gamma V\gamma + u V_0\big)^{-1}\gamma\,B_i . \label{eq:lmp2-rlf-scaled} $$
+
+Every element is finite for $0 \le u \le 1$. Check the end: at $u = 1$ the row reads
+$V_0 y = 0$, so the function has the coefficient zero, and leaving it out of the
+matrix changes nothing. The matrix covers $D_i$ only.
+
+> **Verified equation @eq:lmp2-rlf-scaled** · the scaled equations
+>
+> In symbols for one whole function and one with the penalty: the solution of the scaled equations is the stationary point of (@eq:lmp2-rlf-goal), and the coefficient is 0 at $u = 1$.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_robust_local_fit_sympy.py`, check `penalty` |
+> | Negative control | the runner drops the factor $u$ of the penalty matrix |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/lmp2_direct.rs::fit_domain_group` (the fit this one replaces) |
+>
+> <!-- verified: id=lmp2.robust-local-fit.penalty; script=scripts/lmp2_robust_local_fit_sympy.py; claim=penalty; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct.rs::fit_domain_group; registry=local-mp2 -->
+
+Why whole shell blocks in $V_0$? A diagonal element $(P|P)$ of a cartesian $d$
+function depends on the direction of the axes, and so would a penalty made
+from it. The block of a shell turns with the shell. For spherical functions the
+block is a multiple of the unit matrix, and the two choices agree.
+
+> **Verified equation @eq:lmp2-rlf-goal** · the penalty does not depend on the axes
+>
+> A general mixing of the three functions of a shell leaves $J$ unchanged with $V_0$ made of whole shell blocks. With the plain diagonal of $V$ it changes $J$.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_robust_local_fit_sympy.py`, check `rotation` |
+> | Negative control | the runner replaces the shell blocks by the diagonal |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/lmp2_direct.rs::fit_domain_group` (the fit this one replaces) |
+>
+> <!-- verified: id=lmp2.robust-local-fit.rotation; script=scripts/lmp2_robust_local_fit_sympy.py; claim=rotation; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct.rs::fit_domain_group; registry=local-mp2 -->
+
+## The robust integrals {#lmp2-robust-local-fit-robust}
+
+Orbitals $i$ and $j$ now have different fits, so $c_i^{\mathsf T}Vc_j$ is no longer the
+best use of the coefficients. Take Dunlap's form (section
+@sec:robust-fit-robust-form) with the metric of the operator that $J$ uses:
+
+$$ J_{ij} = c_i^{\mathsf T}B_j + B_i^{\mathsf T}c_j - c_i^{\mathsf T}Vc_j . \label{eq:lmp2-rlf-robust} $$
+
+Write $\delta_i = V^{-1}B_i - c_i$ for the distance from the global fit. Substitute
+$c_i = V^{-1}B_i - \delta_i$ in all three terms. The terms without $\delta$ add up to
+$B_i^{\mathsf T}V^{-1}B_j$. Those with one $\delta$ cancel: $\delta_i^{\mathsf T}B_j$
+appears with $-1$ from the first term and $+1$ from the last. One term is left:
+
+$$ B_i^{\mathsf T}V^{-1}B_j - J_{ij} = \delta_i^{\mathsf T}V\delta_j . \label{eq:lmp2-rlf-error} $$
+
+The error is a product of two fit errors. It holds for any coefficients, so an error of
+the linear solver also enters twice. Without the robust form, $c_i^{\mathsf T}Vc_j$
+differs from the global integral by $\delta_i^{\mathsf T}B_j + B_i^{\mathsf T}\delta_j$ to first order.
+
+> **Verified equation @eq:lmp2-rlf-error** · the error is a product of two fit errors
+>
+> In symbols for any coefficients $c_i$ and $c_j$. In numbers, halving the errors of the coefficients divides the error of $J$ by 4.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_robust_local_fit_sympy.py`, check `second-order` |
+> | Negative control | the runner halves the last term of (@eq:lmp2-rlf-robust) |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/rimp2.rs::robust_fit_coulomb_parts` (the same expression for two kernels) |
+>
+> <!-- verified: id=lmp2.robust-local-fit.second-order; script=scripts/lmp2_robust_local_fit_sympy.py; claim=second-order; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/rimp2.rs::robust_fit_coulomb_parts; registry=local-mp2 -->
+
+The energy moves by $2\langle t^\star, \delta J\rangle$ to first order in the
+integrals (@eq:lmp2-map-value), so it is second order in the fit errors too. Its sign is not
+fixed.
+
+## One product for each pair {#lmp2-robust-local-fit-products}
+
+Equation (@eq:lmp2-rlf-robust) has three products over different sets of functions. Define
+the residual $R_i = B_i - Vc_i$ on all functions and collect the terms with $c_j$:
+
+$$ J_{ij} = c_i^{\mathsf T}B_j + R_i^{\mathsf T}c_j, \qquad R_i = \begin{cases} 0 & \text{on } I_i,\\ \Phi_i c_i & \text{on } D_i\setminus I_i,\\ B_i - Vc_i & \text{elsewhere.}\end{cases} \label{eq:lmp2-rlf-panel} $$
+
+The first two cases are the fit equations $(V+\Phi_i)c_i = B_i$, read row by row. The first
+product runs over $D_i$. The second needs $D_j\setminus I_i$ only, because $R_i$ is zero on $I_i$.
+Where $D_j$ covers the window of $i$, both products have rows. There $R_i = \Phi_ic_i$, so
+those rows of the second product move into the first:
+
+$$ J_{ij} = \sum_{P\in D_i} c_{P,i}^{\mathsf T}\,\big(B_j + \Phi_i c_j\big)_P + \sum_{P\in D_j\setminus D_i} R_{P,i}^{\mathsf T}\,c_{P,j} . \label{eq:lmp2-rlf-one} $$
+
+Every function of $D_i\cup D_j$ now appears once, and the pair is a single matrix product
+of that height, as in the sharp fit. Close to $r_2$ the factor $u/(1-u)$ in $\Phi_i$ is
+large and $c_i$ is small in proportion to $1-u$. The rounding error is that of
+$R_i^{\mathsf T}c_j$, which stays finite.
+
+For $i = j$ insert $B_i = (V+\Phi_i)c_i$ on $D_i$: $J_{ii} = c_i^{\mathsf T}(V + 2\Phi_i)c_i$,
+which is symmetric and has no negative eigenvalue.
+
+The two orders of a pair give transposed blocks in exact arithmetic. In
+floating-point numbers the choice matters at rounding, so the code has to fix one
+order, $i < j$, and take the other block as its transpose.
+
+> **Verified equation @eq:lmp2-rlf-one** · one product on the union of the domains
+>
+> On a metric of shells with three and with one function, with whole functions, functions in the window and functions outside it: the two forms (@eq:lmp2-rlf-panel) and (@eq:lmp2-rlf-one) give (@eq:lmp2-rlf-robust), the residual has the stated form, and $J_{ii}$ is $c_i^{\mathsf T}(V + 2\Phi_i)c_i$, which has no negative eigenvalue.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_robust_local_fit_sympy.py`, check `panel` |
+> | Negative control | the runner sets the residual to zero in the window too |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/lmp2_direct.rs::fit_domain_group` (the fit this one replaces) |
+>
+> <!-- verified: id=lmp2.robust-local-fit.panel; script=scripts/lmp2_robust_local_fit_sympy.py; claim=panel; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct.rs::fit_domain_group; registry=local-mp2 -->
+
+## Compared with the sharp fit {#lmp2-robust-local-fit-own}
+
+Let $\bar c$ be a sharp fit of $i$ in the functions within $r_1$, the set $I_i$. It is one
+of the trial vectors of (@eq:lmp2-rlf-goal), and its penalty is zero. The minimum is not above it. In
+terms of $\delta$ the first term of $\mathcal L$ is a constant plus $\delta^{\mathsf T}V\delta$, so for each
+combination of virtuals
+
+$$ \delta_i^{\mathsf T}V\delta_i \ \le\ \delta_i^{\mathsf T}V\delta_i + c_i^{\mathsf T}\Phi_ic_i \ \le\ \bar\delta_i^{\mathsf T}V\bar\delta_i . \label{eq:lmp2-rlf-own} $$
+
+The inequality is one between matrices. By (@eq:lmp2-rlf-error) these matrices are the
+errors of $J_{ii}$. With $r_1$ equal to the radius of the sharp fit, no fitted $(ia|ia)$ is
+further from the global one than before.
+
+For $i\ne j$ there is no such statement. The sharp fit gives both orbitals the union
+of the two domains, and the robust fit gives each its own. The Schwarz inequality
+bounds an element by $\sqrt{\smash[b]{(\delta_{ia}|\delta_{ia})(\delta_{jb}|\delta_{jb})}}$, the errors of
+the two same-orbital elements. Whether a window is at least as exact as a sharp radius in
+the energy has to be measured.
+
+> **Verified equation @eq:lmp2-rlf-own** · the error of a same-orbital block
+>
+> In numbers: the difference of the two error matrices has no negative eigenvalue, and the traces differ.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_robust_local_fit_sympy.py`, check `own-domain` |
+> | Negative control | the runner gives the sharp fit the functions of the window as well |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/lmp2_direct.rs::fit_domain_group` (the fit this one replaces) |
+>
+> <!-- verified: id=lmp2.robust-local-fit.own-domain; script=scripts/lmp2_robust_local_fit_sympy.py; claim=own-domain; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct.rs::fit_domain_group; registry=local-mp2 -->
+
+## How smooth the energy is {#lmp2-robust-local-fit-smooth}
+
+Take one shell that leaves, and eliminate the other functions of the fit. What is left is
+its own metric block $\Sigma$, reduced by the others, its block $V_0$ and its reduced
+integrals $y$. With $\omega = 1 - u$ the inverse of its block of $V + \Phi_i$ is
+
+$$ \Big(\Sigma + \frac{1-\omega}{\omega}V_0\Big)^{-1} = \omega\,\big(\omega\Sigma + (1-\omega)V_0\big)^{-1}, \qquad \omega \simeq 20\,\Big(\frac{r_2 - r}{r_2 - r_1}\Big)^3 \ \text{near } r_2 . \label{eq:lmp2-rlf-fade} $$
+
+The right side is an analytic function of $\omega$ near 0, because $V_0$ has an inverse.
+So are the coefficients and the integrals. The derivatives of the energy then follow those of
+$\omega$. At the outer end its first and second derivatives by the distance are zero, and the third jumps
+by $120/(r_2-r_1)^3$. At the inner end $u \simeq 100\,x^6$, and five derivatives are
+continuous.
+
+The energy, the forces and the second derivatives are therefore continuous as an atom crosses
+the window. The third derivative jumps at $r_2$. The amplitude cutoff of section
+@sec:lmp2-smooth-cutoff has the same property.
+
+This needs the centres of the orbitals to move smoothly. Two equally good
+localizations still give two energies.
+
+> **Verified equation @eq:lmp2-rlf-fade** · how a function leaves
+>
+> In symbols for one function that leaves beside one that stays, with the derivatives of $1-u$ at the outer end and the leading term of $u$ at the inner end.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_robust_local_fit_sympy.py`, check `smooth` |
+> | Negative control | the runner uses $u = s$ |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/cutoff.rs::smoothstep` |
+>
+> <!-- verified: id=lmp2.robust-local-fit.smooth; script=scripts/lmp2_robust_local_fit_sympy.py; claim=smooth; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/cutoff.rs::smoothstep; registry=local-mp2 -->
+
+## The limits {#lmp2-robust-local-fit-limits}
+
+- **Large radius.** If $r_1$ is beyond the farthest atom, $u = 0$ everywhere. Then $c_i = V^{-1}B_i$, $R_i = 0$, and
+  $J_{ij} = B_i^{\mathsf T}V^{-1}B_j$: the global fit, to rounding (check `global` of the
+  proof script).
+- **Closed window.** For $r_2 \to r_1$ each orbital has a sharp domain of its own. This is
+  not the sharp fit of section @sec:integral-direct-domain-local-fit, which has one domain
+  per pair, and the energy steps again.
+- **No atom within $r_2$.** There are no functions, and the integrals are zero. The code refuses
+  such a radius.
+
+## Nearly dependent fitting functions {#lmp2-robust-local-fit-dependence}
+
+Scale the functions so that $V_0 = 1$, and let $M = \gamma V\gamma + u$ be the matrix of
+(@eq:lmp2-rlf-scaled) on $D_i$. For any vector $x$, with $\lambda$ the smallest eigenvalue of the scaled metric,
+$x^{\mathsf T}M x \ge \lambda\,|\gamma x|^2 + |\sqrt u\,x|^2 = \sum_P (\lambda(1-u_P) + u_P)\,x_P^2$.
+The average eigenvalue of a matrix with ones on its diagonal is 1, so $\lambda \le 1$ and each
+factor is at least $\lambda$. The same steps bound $M$ from above:
+
+$$ \lambda_{\min}(V) \ \le\ \lambda(M) \ \le\ \lambda_{\max}(V) . \label{eq:lmp2-rlf-condition} $$
+
+The local matrix is never worse conditioned than the global metric in these units. A
+Cholesky factorization that works for the global fit works here, and the code removes no function
+by a rank or a pivot: such a choice would bring the steps back.
+
+What happens when one of two nearly equal functions fades? Their joint coefficient moves to
+the one that stays. For two equal functions with penalties $\Phi_1$ and $\Phi_2$ the pair
+acts as one function with $1/\Phi = 1/\Phi_1 + 1/\Phi_2$, so nothing happens to $J$ while one of
+them is whole. A metric that is singular among the whole functions still fails, as it does in the
+global fit.
+
+> **Verified equation @eq:lmp2-rlf-condition** · the fit matrix is no worse conditioned than the metric
+>
+> In numbers for 20 metrics with random penalties. A copy of a function that fades beside its original moves $J$ by rounding only.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/lmp2_robust_local_fit_sympy.py`, check `condition` |
+> | Negative control | the runner leaves the penalty out of the fit matrix |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/lmp2_direct.rs::fit_domain_group` (the fit this one replaces) |
+>
+> <!-- verified: id=lmp2.robust-local-fit.condition; script=scripts/lmp2_robust_local_fit_sympy.py; claim=condition; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct.rs::fit_domain_group; registry=local-mp2 -->
+
+## What changes for the screens and for dRPA {#lmp2-robust-local-fit-uses}
+
+**The empty-pair proof.** The proof of section @sec:integral-direct-pair-skip uses the
+form $W_i^{\mathsf T}W_j$ in one domain. The robust integrals do not have it. Equation
+(@eq:lmp2-rlf-panel) gives a simpler bound. Apply the Schwarz inequality to each shell $S$ of
+the two sums:
+
+$$ |J_{ia,jb}| \le \sum_{S\subset D_i} |c_{S,ia}|\,|B_{S,jb}| + \sum_{S\subset D_j\setminus I_i} |R_{S,ia}|\,|c_{S,jb}| . \label{eq:lmp2-rlf-bound} $$
+
+It needs no eigenvalue of the metric and holds for every operator.
+
+**A positive matrix.** The global integrals form a positive semidefinite matrix over all pairs.
+The robust ones are that matrix minus $\delta^{\mathsf T}V\delta$, so an eigenvalue can
+be negative, but not below $-\lVert\delta^{\mathsf T}V\delta\rVert$. The local MP2 equations
+do not use the sign. The ring equations of dRPA (chapter @sec:rpa) need
+$(\epsilon_a - \epsilon_i)\,\delta_{ij}\delta_{ab} + 4J_{ia,jb}$ to be positive definite. That holds as long
+as $4\lVert\delta^{\mathsf T}V\delta\rVert$ is below the smallest $\epsilon_a - \epsilon_i$.
