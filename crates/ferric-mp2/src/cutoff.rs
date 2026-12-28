@@ -59,7 +59,7 @@ impl From<f64> for Cutoff {
 
 /// `u³(10 − 15u + 6u²)` with `u` clamped to `[0, 1]`: 0, 1 and two zero
 /// derivatives at the ends.
-pub(crate) fn smoothstep(u: f64) -> f64 {
+pub fn smoothstep(u: f64) -> f64 {
     let u = u.clamp(0.0, 1.0);
     // rounding must not carry it past 1
     (u * u * u * (10.0 + u * (6.0 * u - 15.0))).min(1.0)

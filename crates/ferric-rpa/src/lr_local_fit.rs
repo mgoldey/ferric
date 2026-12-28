@@ -62,13 +62,27 @@ impl LrLocalFit {
     }
 }
 
-/// The factor `b_ov` of `op` (the long range, in the aux set `dfbs`) from the local fits.
-pub(crate) fn local_fit_intermediates(
+/// What the local fit of the small set is made of, beside the fits themselves.
+pub(crate) struct Prepared {
+    pub c_can: Array2<f64>,
+    pub c_loc: Array2<f64>,
+    pub c_vir: Array2<f64>,
+    pub centres: Vec<[f64; 3]>,
+    pub factor: Array2<f64>,
+    /// `F V`.
+    pub dress: Array2<f64>,
+    pub nv: usize,
+    pub no: usize,
+}
+
+/// Run `body` on the local fits of `op` in the aux set `dfbs`.
+pub(crate) fn with_local_fit<R>(
     (obs, dfbs): (&PreparedBasis, &PreparedBasis),
     op: Operator,
     (rhf, spaces): (&ScfResult, &OrbitalSpaces),
     (setting, budget): (&LrLocalFit, usize),
-) -> Result<RpaIntermediates, FerricError> {
+    body: impl FnOnce(&LocalFit<'_>, &Prepared) -> Result<R, FerricError>,
+) -> Result<R, FerricError> {
     setting.validate()?;
     let space = *spaces.closed_shell()?;
     let (c_can, c_vir) = space.active_blocks(rhf.mos_r())?;
@@ -83,8 +97,8 @@ pub(crate) fn local_fit_intermediates(
     )?;
     let (naux, nv, no) = (dfbs.nbasis(), space.nvir, space.nocc);
     let _held = ferric_core::memory::pool::reserve_global(
-        "rs-mp2-rpa local fit (raw and fitted integrals)",
-        16 * naux * no * nv,
+        "rs-mp2-rpa local fit (raw integrals)",
+        8 * naux * no * nv,
     )?;
     let (_, f) = ferric_mo::omega_ri::fit_dressing(&RiFit::Faded, op, dfbs, budget)?;
     let v = coulomb_metric_2c(op, dfbs)?;
@@ -112,13 +126,43 @@ pub(crate) fn local_fit_intermediates(
         setting.window(),
         budget,
     )?;
-    let b_loc = dress(&fits, f.dot(&v).view())?;
-    drop(fits);
-    drop(b);
-    let t = c_can.t().dot(&overlap(obs).dot(&boys.c_loc));
+    let dress = f.dot(&v);
+    let prepared = Prepared {
+        c_can,
+        c_loc: boys.c_loc,
+        c_vir,
+        centres,
+        factor: f,
+        dress,
+        nv,
+        no,
+    };
+    body(&fits, &prepared)
+}
+
+/// The factor `b_ov` of `op` (the long range, in the aux set `dfbs`) from the local fits.
+pub(crate) fn local_fit_intermediates(
+    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+    op: Operator,
+    (rhf, spaces): (&ScfResult, &OrbitalSpaces),
+    (setting, budget): (&LrLocalFit, usize),
+) -> Result<RpaIntermediates, FerricError> {
+    let space = *spaces.closed_shell()?;
+    let naux = dfbs.nbasis();
+    let (b_loc, t, factor) = with_local_fit(
+        (obs, dfbs),
+        op,
+        (rhf, spaces),
+        (setting, budget),
+        |fits, p| {
+            let b_loc = dress(fits, p.dress.view())?;
+            let t = p.c_can.t().dot(&overlap(obs).dot(&p.c_loc));
+            Ok((b_loc, t, p.factor.clone()))
+        },
+    )?;
     Ok(RpaIntermediates {
-        b_ov: canonical_occupieds(&b_loc, &t, (no, nv)),
-        v_inv_sqrt: f,
+        b_ov: canonical_occupieds(&b_loc, &t, (space.nocc, space.nvir)),
+        v_inv_sqrt: factor,
         nocc: space.nocc,
         nvir: space.nvir,
         nocc_total: space.nocc_total,

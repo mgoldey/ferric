@@ -259,6 +259,11 @@ pub struct RsMp2RpaConfig {
     /// ([`crate::lr_local_fit`]), in this window (Å). `None` (default) fits them
     /// globally. Needs `lr_aux_threshold`; `LrRings` and the erf long range only.
     pub lr_local_fit: Option<crate::lr_local_fit::LrLocalFit>,
+    /// The local response of the long-range dRPA ([`crate::lr_local_response`]): the
+    /// occupied coupling and the spread of the response fade over these windows (Å).
+    /// `None` (default) is the dense response. Needs `lr_local_fit`. The second-order term
+    /// subtracted from the ring is then that of the same local response.
+    pub lr_local_response: Option<crate::lr_local_response::LrLocalResponse>,
 }
 
 /// The terf radius `r0` (Bohr) unless one is named: by `omega = 1/(r0 √2)` the
@@ -279,6 +284,7 @@ impl Default for RsMp2RpaConfig {
             rings: RingSelection::Needed,
             lr_aux_threshold: None,
             lr_local_fit: None,
+            lr_local_response: None,
         }
     }
 }
@@ -1299,6 +1305,16 @@ fn refuse_unsupported_local_fit(
     terf: &[bool],
     closed_shell: bool,
 ) -> Result<(), FerricError> {
+    if cfg.lr_local_response.is_some() && cfg.lr_local_fit.is_none() {
+        return Err(FerricError::unsupported(
+            "rs-mp2-rpa lr_local_response without lr_local_fit".to_string(),
+            "the spread of the response is cut on the local fit of the coefficients; \
+             without it the response function has eigenvalues below -1 on chains",
+        ));
+    }
+    if let Some(response) = &cfg.lr_local_response {
+        response.validate()?;
+    }
     let Some(local) = &cfg.lr_local_fit else {
         return Ok(());
     };
@@ -1565,6 +1581,11 @@ trait SpinCase {
     /// metric of the same omega, for the set the long range has of its own.
     fn build_signed(&self, op: Operator) -> Result<(Self::Inter, Self::Inter), FerricError>;
     fn parts(&self, it: &mut Self::Inter) -> Result<RangeTerms, FerricError>;
+    /// The numbers of the long range `op` from the local response, `None` when the
+    /// run does not ask for it.
+    fn local_long_range(&self, _op: Operator) -> Result<Option<RangeTerms>, FerricError> {
+        Ok(None)
+    }
     /// [`SpinCase::parts`] of the signed factor of `(pos, neg)`.
     fn signed_parts(
         &self,
@@ -1602,6 +1623,11 @@ fn long_range_numbers<S: SpinCase>(
     terf: bool,
     need: &BTreeSet<Range>,
 ) -> Result<Rings, FerricError> {
+    if let Some(lr) = s.local_long_range(lr)? {
+        return Ok(Rings {
+            terms: [RangeTerms::ABSENT, lr, RangeTerms::ABSENT],
+        });
+    }
     let (parts, ring) = if terf {
         let (mut pos, mut neg) = s.build_signed(lr)?;
         let parts = s.signed_parts(&mut pos, &mut neg)?;
@@ -1771,6 +1797,25 @@ impl SpinCase for ClosedCase<'_> {
         )?;
         c.warn_rss("RS-MP2-RPA signed RpaIntermediates build", op);
         Ok(both)
+    }
+
+    fn local_long_range(&self, op: Operator) -> Result<Option<RangeTerms>, FerricError> {
+        let c = &self.ctx;
+        let (Some(fit), Some(response)) = (&c.cfg.lr_local_fit, &c.cfg.lr_local_response) else {
+            return Ok(None);
+        };
+        let local = crate::lr_local_response::local_terms(
+            (c.obs, c.dfbs),
+            op,
+            (self.rhf, &c.spaces, c.mol),
+            (fit, response, &c.cfg.drpa.quadrature),
+            (c.budget_bytes, c.cfg.frozen_core),
+        )?;
+        Ok(Some(RangeTerms {
+            ring: Some(local.ring),
+            dmp2: local.second_order,
+            ..RangeTerms::ABSENT
+        }))
     }
 
     fn parts(&self, it: &mut Self::Inter) -> Result<RangeTerms, FerricError> {

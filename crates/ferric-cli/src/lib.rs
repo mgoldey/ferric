@@ -4356,6 +4356,7 @@ fn run_rs_mp2_rpa(
         rings: cfg.mp2.rs_rings(),
         lr_aux_threshold: cfg.mp2.lr_aux_threshold,
         lr_local_fit: None,
+        lr_local_response: None,
         // [rpa] n_quad, quadrature, u0 and trunc_thresh.
         drpa: cfg
             .rpa
@@ -4876,6 +4877,7 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
         rings: cfg.mp2.rs_rings(),
         lr_aux_threshold: cfg.mp2.lr_aux_threshold,
         lr_local_fit: None,
+        lr_local_response: None,
         drpa: cfg
             .rpa
             .rs_mp2_rpa_drpa(ctx.budget_bytes)

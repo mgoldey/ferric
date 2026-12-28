@@ -85,6 +85,7 @@ pub mod response_modes;
 pub mod ring_response;
 /// Short-range MP2 + long-range RPA composite method.
 pub mod lr_local_fit;
+pub mod lr_local_response;
 pub mod rs_mp2_rpa;
 pub mod rs_mp2_rpa_local;
 /// Boys-screened B-tile construction for sparse chi0.

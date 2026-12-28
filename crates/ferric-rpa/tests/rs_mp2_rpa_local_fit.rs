@@ -19,6 +19,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::units::{ANGSTROM_TO_BOHR, BOHR_INV_PER_ANG_INV};
 use ferric_integrals::operator::Operator;
 use ferric_rpa::lr_local_fit::LrLocalFit;
+use ferric_rpa::lr_local_response::LrLocalResponse;
 use ferric_rpa::rs_mp2_rpa::{rs_mp2_lr_rpa_on, RsMp2RpaConfig, RsMp2RpaResult};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -159,4 +160,62 @@ fn no_step_where_atoms_cross_the_window() {
     let (a, b) = (fourth(&|p| p.0), fourth(&|p| p.1));
     println!("largest fourth difference: dRPA {a:.2e} delta {b:.2e} Ha");
     assert!(a < 1e-7 && b < 1e-7, "{a} {b}");
+}
+
+/// The configuration with the local response of the prototype's windows (Å): coupling 4 to 6,
+/// spread 7 to 9, over the fit window 4 to 7.
+fn local_response(coupling: (f64, f64), spread: (f64, f64)) -> RsMp2RpaConfig {
+    RsMp2RpaConfig {
+        lr_local_response: Some(LrLocalResponse { coupling, spread }),
+        ..cfg(Some((4.0, 7.0)))
+    }
+}
+
+/// Errors (uEh) of the dRPA and delta of the local response against the dense response of
+/// the global fit in the same small set.
+fn response_errors(c: &Case, local_cfg: &RsMp2RpaConfig) -> (f64, f64) {
+    let (global, local) = (c.run(&cfg(None)), c.run(local_cfg));
+    let e = (1e6 * (ring(&local) - ring(&global)), 1e6 * (delta(&local) - delta(&global)));
+    println!("local response: error dRPA {:+.4} delta {:+.4} uEh", e.0, e.1);
+    e
+}
+
+/// Numpy reference (`ref_fit.py`, same small set, own quadrature): the prototype's windows.
+#[test]
+fn local_response_errors_are_those_of_the_reference() {
+    for (n, e_ring, e_delta) in [(4, 0.2077, -0.0163), (8, 1.2837, 0.0168)] {
+        let e = response_errors(&alkane(n), &local_response((4.0, 6.0), (7.0, 9.0)));
+        close("dRPA error uEh", e.0, e_ring, 1e-1);
+        close("delta error uEh", e.1, e_delta, 1e-1);
+    }
+}
+
+/// Windows that hold everything: the local response is the dense one, and its second-order
+/// term is the dense dMP2 of the same fit.
+#[test]
+fn a_wide_local_response_is_the_dense_response() {
+    let c = alkane(4);
+    let wide = (1e3, 2e3);
+    let local = RsMp2RpaConfig {
+        lr_local_response: Some(LrLocalResponse {
+            coupling: wide,
+            spread: wide,
+        }),
+        ..cfg(Some(wide))
+    };
+    let (dense, local) = (c.run(&cfg(Some(wide))), c.run(&local));
+    close("dRPA", ring(&local), ring(&dense), 1e-9);
+    close("dMP2", local.e_dmp2_lr, dense.e_dmp2_lr, 1e-9);
+}
+
+#[test]
+fn a_spread_cut_without_the_local_fit_is_refused() {
+    let c = alkane(4);
+    let aux = c.sys.prepare_aux(&c.aux).unwrap();
+    let cut = RsMp2RpaConfig {
+        lr_local_fit: None,
+        ..local_response((4.0, 6.0), (7.0, 9.0))
+    };
+    let e = rs_mp2_lr_rpa_on(&aux, &c.scf, &cut).unwrap_err().to_string();
+    assert!(e.contains("lr_local_response") && e.contains("lr_local_fit"), "{e}");
 }
