@@ -103,6 +103,7 @@ pub fn rs_mp2_lr_rpa_local_on(
             ring: Some(t.ring),
             local_response: None,
             ring_seconds: 0.0,
+            setup_seconds: 0.0,
         })
     };
     let full = range(Operator::coulomb())?;

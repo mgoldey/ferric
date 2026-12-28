@@ -106,6 +106,8 @@ pub struct ResponseCounts {
 /// The ring and its second-order term.
 #[derive(Debug, Clone, Copy)]
 pub struct LocalRing {
+    /// Wall time of the fits and the factor before the response, s.
+    pub setup_seconds: f64,
     pub ring: f64,
     pub second_order: f64,
     pub counts: ResponseCounts,
@@ -216,6 +218,7 @@ pub fn local_ring(
     counts.seconds = started.elapsed().as_secs_f64();
     let _ = nv;
     Ok(LocalRing {
+        setup_seconds: 0.0,
         ring: ring / two_pi,
         second_order: second / two_pi,
         counts,
@@ -525,7 +528,8 @@ pub(crate) fn local_terms(
     let atoms: Vec<[f64; 3]> = dfbs.atoms().iter().map(|a| [a.x, a.y, a.z]).collect();
     let ranges = dfbs.atom_ao_ranges();
     let eps_vir = space.virtuals().energies(rhf.eps_r()).to_vec();
-    with_local_fit(
+    let started = std::time::Instant::now();
+    let mut ring = with_local_fit(
         bases,
         op,
         (rhf, spaces),
@@ -543,5 +547,7 @@ pub(crate) fn local_terms(
             };
             local_ring(&data, windows, &grid)
         },
-    )
+    )?;
+    ring.setup_seconds = started.elapsed().as_secs_f64() - ring.counts.seconds;
+    Ok(ring)
 }

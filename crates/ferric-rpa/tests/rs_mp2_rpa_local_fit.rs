@@ -20,7 +20,7 @@ use ferric_core::units::{ANGSTROM_TO_BOHR, BOHR_INV_PER_ANG_INV};
 use ferric_integrals::operator::Operator;
 use ferric_rpa::lr_local_fit::LrLocalFit;
 use ferric_rpa::lr_local_response::LrLocalResponse;
-use ferric_rpa::rs_mp2_rpa::{rs_mp2_lr_rpa_on, RsMp2RpaConfig, RsMp2RpaResult};
+use ferric_rpa::rs_mp2_rpa::{lr_ring_only_on, rs_mp2_lr_rpa_on, RsMp2RpaConfig, RsMp2RpaResult};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::{PreparedSystem, ScfResult};
@@ -271,6 +271,56 @@ fn the_local_response_has_the_same_bits_at_any_thread_count() {
         (ring(&r).to_bits(), r.e_dmp2_lr.to_bits())
     };
     assert_eq!(run(1), run(4));
+}
+
+/// The ring alone ([`lr_ring_only_on`]) is the ring of the whole run: butane, local and dense.
+#[test]
+fn the_ring_alone_is_the_ring_of_the_run() {
+    let c = alkane(4);
+    let aux = c.sys.prepare_aux(&c.aux).unwrap();
+    for cut in [
+        cfg(Some((4.0, 7.0))),
+        local_response((4.0, 6.0), (7.0, 9.0)),
+    ] {
+        let whole = c.run(&cut);
+        let only = lr_ring_only_on(&aux, &c.scf, &cut, |_, _| ()).unwrap();
+        close("dRPA", only.ring, ring(&whole), 1e-12);
+        close("second order", only.second_order, whole.e_dmp2_lr, 1e-12);
+    }
+}
+
+/// The stages of the ring alone, each printed as it ends, for `FERRIC_RING_ONLY="32:d,48"`
+/// (local; ":d" also dense): `-- --ignored --nocapture ring_stages`.
+#[test]
+#[ignore = "minutes"]
+fn ring_stages() {
+    let list = std::env::var("FERRIC_RING_ONLY").unwrap_or_else(|_| "16:d".into());
+    for item in list.split(',') {
+        let (n, dense) = item.strip_suffix(":d").map_or((item, false), |n| (n, true));
+        let n: usize = n.parse().expect("a chain length");
+        let t = std::time::Instant::now();
+        let c = alkane(n);
+        println!("C{n}: SCF and its setup {:.1} s", t.elapsed().as_secs_f64());
+        let aux = c.sys.prepare_aux(&c.aux).unwrap();
+        let mut cuts = vec![("local", local_response((4.0, 6.0), (7.0, 9.0)))];
+        if dense {
+            cuts.push(("dense", cfg(Some((4.0, 7.0)))));
+        }
+        for (name, cut) in cuts {
+            let r = lr_ring_only_on(&aux, &c.scf, &cut, |what, s| {
+                println!("C{n} {name}: {what} {s:.1} s")
+            })
+            .unwrap();
+            let k = r.local_response;
+            println!(
+                "C{n} {name}: ring {:.12} delta {:.12}; Gflop {:.1}, largest array {} elements",
+                r.ring,
+                r.ring - r.second_order,
+                k.as_ref().map_or(f64::NAN, |k| k.flops * 1e-9),
+                k.map_or(0, |k| k.largest_array)
+            );
+        }
+    }
 }
 
 /// The counted work of the local response and its time beside the dense response, on the

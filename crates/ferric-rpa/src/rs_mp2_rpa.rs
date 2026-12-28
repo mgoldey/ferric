@@ -1576,8 +1576,11 @@ fn range_numbers<S: SpinCase>(
     range: Range,
     need: &BTreeSet<Range>,
 ) -> Result<(RangeTerms, Option<f64>), FerricError> {
+    let built = std::time::Instant::now();
     let mut it = s.build(op, false, fit)?;
+    let setup_seconds = built.elapsed().as_secs_f64();
     let mut parts = s.parts(&mut it)?;
+    parts.setup_seconds = setup_seconds;
     let started = std::time::Instant::now();
     let ring = ring_if_needed(need, range, || s.ring(&mut it, op))?;
     parts.ring_seconds = started.elapsed().as_secs_f64();
@@ -1809,6 +1812,7 @@ impl SpinCase for ClosedCase<'_> {
             ring: Some(local.ring),
             dmp2: local.second_order,
             ring_seconds: local.counts.seconds,
+            setup_seconds: local.setup_seconds,
             local_response: Some(local.counts),
             ..RangeTerms::ABSENT
         }))
@@ -1889,6 +1893,7 @@ fn closed_shell_parts(sc: &ferric_mp2::rimp2::SpinComponents) -> RangeTerms {
         ring: None,
         local_response: None,
         ring_seconds: 0.0,
+        setup_seconds: 0.0,
     }
 }
 
@@ -1956,6 +1961,8 @@ pub struct RangeTerms {
     /// Wall time of the dRPA part alone (the frequency loop of the ring, or the local
     /// response and its log-det), s; 0 where no ring was made.
     pub ring_seconds: f64,
+    /// Wall time of the intermediates the ring is made from (the factor, with its fit), s.
+    pub setup_seconds: f64,
 }
 
 impl RangeTerms {
@@ -1969,6 +1976,7 @@ impl RangeTerms {
         ring: None,
         local_response: None,
         ring_seconds: 0.0,
+        setup_seconds: 0.0,
     };
 }
 
@@ -2052,6 +2060,7 @@ fn open_shell_terms(c: &ferric_mp2::u_rimp2::URiMp2Components, d_aa: f64, d_bb: 
         ring: None,
         local_response: None,
         ring_seconds: 0.0,
+        setup_seconds: 0.0,
     }
 }
 
@@ -2616,6 +2625,81 @@ impl SpinCase for OpenCase<'_> {
             c.panels.signed,
         )
     }
+}
+
+/// What [`lr_ring_only`] returns: the long-range dRPA energy and its second-order term, the
+/// stage times and, for the local response, its counts.
+#[derive(Debug, Clone)]
+pub struct LrRingOnly {
+    /// dRPA\[lr\] correlation energy in the small set, Ha.
+    pub ring: f64,
+    /// Its second-order term, Ha.
+    pub second_order: f64,
+    /// Wall time of choosing the small set, s.
+    pub small_set_s: f64,
+    /// Wall time of the factor and its fit (the local fits, or the global one), s.
+    pub setup_s: f64,
+    /// Wall time of the dRPA part alone, s.
+    pub ring_s: f64,
+    /// The counted work of the local response, if the run had one.
+    pub local_response: Option<crate::lr_local_response::ResponseCounts>,
+}
+
+/// The long-range dRPA of `lr-rings` in the small set and nothing else: no full-set MP2, no
+/// full-set factor. It is what the ring of [`rs_mp2_lr_rpa`] is made of, for sizes where the rest
+/// of the run is not the question. `stage(name, seconds)` is called as each stage ends.
+pub fn lr_ring_only_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    cfg: &RsMp2RpaConfig,
+    stage: impl FnMut(&str, f64),
+) -> Result<LrRingOnly, FerricError> {
+    with_checked_aux(aux, rhf, "lr_ring_only_on", |mol, obs, dfbs| {
+        lr_ring_only((mol, obs, dfbs), rhf, cfg, stage)
+    })
+}
+
+fn lr_ring_only(
+    (mol, obs, dfbs): (&Molecule, &PreparedBasis, &PreparedBasis),
+    rhf: &ScfResult,
+    cfg: &RsMp2RpaConfig,
+    mut stage: impl FnMut(&str, f64),
+) -> Result<LrRingOnly, FerricError> {
+    let point = operators_from_cfg(cfg);
+    let ops = [(point.lr, point.sr)];
+    let formulations = [RsMp2RpaFormulation::LrRings];
+    refuse_small_set_of_rings(cfg, &formulations)?;
+    let terf = lr_terf_flags(&ops, cfg)?;
+    let started = std::time::Instant::now();
+    let Some((small, _)) = small_set(mol, dfbs, cfg, ops[0].0)? else {
+        return Err(FerricError::General(
+            "lr_ring_only needs lr_aux_threshold".into(),
+        ));
+    };
+    let small_set_s = started.elapsed().as_secs_f64();
+    stage("small set", small_set_s);
+    let need: BTreeSet<Range> = [Range::Lr].into();
+    let pass = Pass {
+        part: Part::LongRange,
+        cfg,
+        ops: &ops,
+        terf: &terf,
+        need: &need,
+        formulations: &formulations,
+        check_only: false,
+    };
+    let rings = closed_pass((mol, obs, &small), rhf, &pass)?;
+    let lr = rings[0].terms[Range::Lr as usize];
+    stage("factor and its fit", lr.setup_seconds);
+    stage("dRPA part", lr.ring_seconds);
+    Ok(LrRingOnly {
+        ring: lr.ring.unwrap_or(f64::NAN),
+        second_order: lr.dmp2,
+        small_set_s,
+        setup_s: lr.setup_seconds,
+        ring_s: lr.ring_seconds,
+        local_response: lr.local_response,
+    })
 }
 
 #[cfg(test)]
