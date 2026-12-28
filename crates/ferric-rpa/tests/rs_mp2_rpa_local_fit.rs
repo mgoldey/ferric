@@ -253,7 +253,7 @@ fn counts() {
         );
         if n == 12 || n == 16 {
             let t = std::time::Instant::now();
-            c.run(&cfg(Some((4.0, 7.0))));
+            let _ = c.run(&cfg(Some((4.0, 7.0))));
             println!("C{n}: dense response with the local fit {:.1} s", t.elapsed().as_secs_f64());
         }
     }

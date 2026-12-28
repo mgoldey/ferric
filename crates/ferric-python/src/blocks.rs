@@ -57,6 +57,7 @@ mod exact_mo;
 mod gemm_batches;
 mod grid_lr;
 mod integral_sketch;
+mod local_fit;
 mod jk_general;
 mod ladder;
 mod laplace_os;
@@ -4330,6 +4331,7 @@ const PARTS: [Register; 34] = [
     shell_pairs::register,
     pair_domains::register,
     integral_sketch::register,
+    local_fit::register,
     singles::register,
     local_pairs::register,
     register_functions,

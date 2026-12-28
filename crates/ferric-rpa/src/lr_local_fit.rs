@@ -66,7 +66,6 @@ impl LrLocalFit {
 pub(crate) struct Prepared {
     pub c_can: Array2<f64>,
     pub c_loc: Array2<f64>,
-    pub c_vir: Array2<f64>,
     pub centres: Vec<[f64; 3]>,
     pub factor: Array2<f64>,
     /// `F V`.
@@ -106,14 +105,17 @@ pub(crate) fn with_local_fit<R>(
     let v = coulomb_metric_2c(op, dfbs)?;
     let domains = fit_domains(&centres, &dfbs.shell_centers(), setting.window());
     let mut inputs = LocalIntegrals::new(dfbs.shell_dims(), v.clone(), domains.clone(), nv);
-    let _held = ferric_core::memory::pool::reserve_global(
-        "rs-mp2-rpa local fit (integrals of the fit domains)",
-        inputs.bytes(),
+    let band = (budget / 8 / (8 * no * nv).max(1)).clamp(1, naux);
+    // While the fits are made: the integrals of the domains, the coefficients, one band of
+    // the integrals of all occupieds, and the metric, its factor, `F V` and a copy.
+    let domain_elements = inputs.bytes() / 8;
+    let making = ferric_core::memory::pool::reserve_global(
+        "rs-mp2-rpa local fit (domain integrals, coefficients, one band, metrics)",
+        8 * (2 * domain_elements + band * no * nv + 4 * naux * naux),
     )?;
     {
         let mut src = ao_source(op, obs, dfbs, budget)?;
         let eye = Array2::<f64>::eye(naux);
-        let band = (budget / 8 / (8 * no * nv).max(1)).clamp(1, naux);
         for first in (0..naux).step_by(band) {
             let rows = Some((first, (first + band).min(naux)));
             let b = stream_dressed_mo_band(&mut src, &eye, &boys.c_loc, &c_vir, rows)?;
@@ -121,11 +123,16 @@ pub(crate) fn with_local_fit<R>(
         }
     }
     let fits = LocalFit::new(inputs, domains, nv, budget)?;
+    drop(making);
+    // Held for the body: the coefficients and the metrics.
+    let _held = ferric_core::memory::pool::reserve_global(
+        "rs-mp2-rpa local fit (coefficients, metrics)",
+        8 * (domain_elements + 3 * naux * naux),
+    )?;
     let dress = f.dot(&v);
     let prepared = Prepared {
         c_can,
         c_loc: boys.c_loc,
-        c_vir,
         centres,
         factor: f,
         dress,
@@ -150,6 +157,10 @@ pub(crate) fn local_fit_intermediates(
         (rhf, spaces),
         (setting, budget),
         |fits, p| {
+            let _held = ferric_core::memory::pool::reserve_global(
+                "rs-mp2-rpa local fit (fitted integrals, rotated copy)",
+                16 * naux * p.no * p.nv,
+            )?;
             let b_loc = dress(fits, p.dress.view())?;
             let t = p.c_can.t().dot(&overlap(obs).dot(&p.c_loc));
             Ok((b_loc, t, p.factor.clone()))

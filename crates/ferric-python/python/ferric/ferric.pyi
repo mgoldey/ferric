@@ -12010,6 +12010,35 @@ def sketch_gaussians(virtuals: Sequence[int]) -> NDArray[np.float64]:
     virtuals, (len(virtuals), 8). They depend on the index alone."""
     ...
 
+def local_fit(
+    b: NDArray[np.float64],
+    v: NDArray[np.float64],
+    shell_dims: Sequence[int],
+    shell_points: Sequence[Sequence[float]],
+    centres: Sequence[Sequence[float]],
+    window: tuple[float, float],
+) -> list[tuple[list[int], NDArray[np.float64]]]:
+    """The penalty fit of the three-index integrals of every occupied orbital on the
+    aux shells near it. ``b`` (naux, nocc * nv) holds the integrals with the column
+    ``i * nv + a``, ``v`` (naux, naux) the metric of the operator, ``shell_dims`` the
+    functions of each aux shell, ``shell_points`` and ``centres`` the positions in
+    Bohr of the shells and of the orbitals, ``window = (inner, outer)`` in Bohr: a
+    shell counts whole within ``inner`` of the centre and is absent from ``outer`` on,
+    and fades out between through a penalty on its own coefficients. Returns for each
+    occupied the aux functions of its domain, ascending, and their coefficients
+    (len(functions), nv). A window that holds every shell gives ``solve(v, b)``."""
+    ...
+
+def dress_local_fit(
+    fits: Sequence[tuple[Sequence[int], NDArray[np.float64]]],
+    w: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """``w[:, functions] @ coefficients`` of every fit of ``local_fit``, as
+    (rows of w, nocc * nv) with the column ``i * nv + a``. With ``w`` the metric the
+    result is the fitted integrals; with ``F V`` of a metric factor ``F``, the
+    factor of the fit."""
+    ...
+
 def sketch_pair_integrals(
     b: NDArray[np.float64],
     metric: NDArray[np.float64],

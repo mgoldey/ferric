@@ -331,3 +331,31 @@ Measured (def2-SVP, frozen core, erf 0.673 Å$^{-1}$, small set 1e-2, error agai
 dRPA and $\delta$ in µEh): octane, window 4 to 7 Å, $+1.263$ and $-0.023$; window 3 to 5 Å, $+2.73$ and $+0.69$.
 Butane, window 2 to 3 Å, $+25.96$ and $-3.96$. A numpy implementation on the same set
 (`/home/matt/qc/results/local_rpa/rust/ref_fit.py`) agrees to 0.1 µEh. Check of the identities: `scripts/lr_local_fit_sympy.py`.
+
+## Local response of the long range {#lmp2-robust-local-fit-response}
+
+With the local fit the dRPA of the long range can be made local too. Take the coefficients
+$c_i$ of the Boys-localized occupied orbitals, $F_{ij}$ their Fock matrix and $\epsilon_a$ the virtual energies.
+Two fades make the work of an atom $A$ local. The coupling $F_{ij}$ ($i\neq j$) is multiplied by
+$1 - s\big((R_{ij}-r_1)/(r_2-r_1)\big)$ over the coupling window, and the functions on $A$ respond in the
+orbital $i$ with weight $w_i = 1 - s\big((|R_i - R_A| - r_1)/(r_2 - r_1)\big)$ over the spread window, $g = \sqrt{w}$,
+with $s$ the smoothstep of this section. With $M_A = g F g$ (diagonal $F_{ii}$) on the responders of $A$, the response
+$x$ of its functions to the right-hand side $c$ at imaginary frequency $\omega$ is
+
+$$ x_{P,i,a} = g_i \sum_k z_{ik}\,\frac{\sum_j g_j z_{jk}\, c_{P,j,a}}{\epsilon_a - \lambda_k + i\omega}, \qquad M_A z = z\lambda , \label{eq:lmp2-rlf-response} $$
+
+one small eigenproblem per atom and a division per virtual. The response function is the stationary form
+
+$$ T_{PQ} = \operatorname{Re}\Big[ c_P\!\cdot\! x_Q + x_P\!\cdot\! c_Q - \tfrac12\big( x_P\!\cdot\!(D+i\omega)x_Q + x_Q\!\cdot\!(D+i\omega)x_P\big)\Big], \qquad \chi = 4\,(FV)\,T\,(FV)^{\mathsf T}, \label{eq:lmp2-rlf-chi} $$
+
+with $D_{ij} = \epsilon_a\delta_{ij} - F_{ij}$ (coupling cut). It is second order in the error of $x$. The ring is
+$\frac1{2\pi}\int \sum(\ln(1+\lambda) - \lambda)\,d\omega$ over the eigenvalues of $\chi$, and the second-order term is
+$-\frac1{4\pi}\int\sum\lambda^2\,d\omega$ of the same $\chi$, so the error of the cuts cancels in their difference.
+Nothing larger than the responses of the atoms and a small $\chi$ of the size of the small set is formed: no
+$n_{\text{aux}}\times n_{\text{occ}}n_{\text{vir}}$ array. With both windows open (equation @eq:lmp2-rlf-response is then the dense response)
+the energies are the dense ones to 1e-9 Ha. A spread cut with the global fit is refused: its response function
+has eigenvalues below $-1$ on chains. Code: `ferric-rpa/src/lr_local_response.rs`.
+
+Measured (def2-SVP, frozen core, erf 0.673 Å$^{-1}$, small set 1e-2, fit 4 to 7 Å, coupling 4 to 6 Å, spread 7 to 9 Å; errors against the
+dense response of the global fit in the same small set, dRPA and $\delta$ in µEh): butane $+0.208$, $-0.016$; octane $+1.293$, $+0.017$.
+A numpy implementation (`/home/matt/qc/results/local_rpa/rust/ref_fit.py`) on the same set agrees to 0.01 µEh.

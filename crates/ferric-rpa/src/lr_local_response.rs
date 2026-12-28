@@ -116,6 +116,25 @@ struct Atom {
     reached: Vec<usize>,
 }
 
+/// Elements held at one frequency: the rows by orbital of the responses and `D x` of all
+/// atoms, those of the atom being made, the matrices of the largest orbital, and `T`, `T2`,
+/// `χ` and `W T`.
+fn held_elements(atoms: &[Atom], data: &ResponseData<'_>, n: usize) -> usize {
+    let nv = data.eps_vir.len();
+    let (mut per_atom, mut temporary) = (0, 0);
+    let mut rows = vec![(0usize, 0usize); data.coefficients.occupieds()];
+    for atom in atoms {
+        let np = atom.functions.len();
+        let one = 2 * np * (atom.responders.len() + atom.reached.len()) * nv;
+        per_atom += one;
+        temporary = temporary.max(one);
+        atom.responders.iter().for_each(|&i| rows[i].0 += np);
+        atom.reached.iter().for_each(|&i| rows[i].1 += np);
+    }
+    let largest = rows.iter().map(|&(x, d)| 2 * (x + d) * nv).max().unwrap_or(0);
+    per_atom + temporary + largest + 4 * n * n + data.dress.nrows() * n
+}
+
 /// The ring of the local response, `W T Wᵀ` over the quadrature `grid`.
 pub fn local_ring(
     data: &ResponseData<'_>,
@@ -140,6 +159,10 @@ pub fn local_ring(
     }
     let coefficients: Vec<Array2<f64>> = (0..no).map(|i| c.coefficients(i)).collect::<Result<_, _>>()?;
     let atoms = atoms_of(data, &f, spread, coupling)?;
+    let _held = ferric_core::memory::pool::reserve_global(
+        "rs-mp2-rpa local response (responses of all atoms, one orbital, T and chi)",
+        8 * held_elements(&atoms, data, n),
+    )?;
     let lowest = data.eps_vir.iter().copied().fold(f64::INFINITY, f64::min);
     let highest = atoms.iter().flat_map(|a| a.l.iter().copied()).fold(f64::NEG_INFINITY, f64::max);
     if lowest <= highest {
@@ -275,8 +298,7 @@ fn response_matrix(
             reached[i].push(atom.functions.clone(), (at(&dr).view(), at(&di).view()));
         }
     }
-    let held: usize = responding.iter().chain(&reached).map(|r| 2 * r.re.len()).sum();
-    counts.largest_array = counts.largest_array.max(held);
+    counts.largest_array = held_elements(atoms, data, n);
     let mut t1 = Array2::<f64>::zeros((n, n));
     let mut t2 = Array2::<f64>::zeros((n, n));
     for i in 0..no {
