@@ -286,8 +286,8 @@ impl Rows {
         at: usize,
     ) {
         self.functions.extend(functions);
-        self.re.extend(re.slice(s![.., at, ..]).iter());
-        self.im.extend(im.slice(s![.., at, ..]).iter());
+        self.re.extend(re.slice(s![at, .., ..]).iter());
+        self.im.extend(im.slice(s![at, .., ..]).iter());
     }
 
     /// The rows as two matrices of `nv` columns, moved out.
@@ -423,7 +423,9 @@ fn response_matrix(
     &t1 + &t1.t() - (&t2 + &t2.t()) * 0.5
 }
 
-/// `x[P, q, a]` of the functions of `atom` and its responders (real and imaginary part).
+/// `x[q, P, a]` of the responders and the functions of `atom` (real and imaginary part): one
+/// product into the eigenbasis of the responders, a division, and one product back, over all
+/// functions and virtuals at once.
 fn respond(
     data: &ResponseData<'_>,
     atom: &Atom,
@@ -434,42 +436,42 @@ fn respond(
 ) -> (Array3<f64>, Array3<f64>) {
     let (np, nq) = (atom.functions.len(), atom.responders.len());
     // c of the responders at the functions of the atom
-    let mut rhs = Array3::<f64>::zeros((np, nq, nv));
+    let mut rhs = Array3::<f64>::zeros((nq, np, nv));
     for (q, &i) in atom.responders.iter().enumerate() {
         let rows = data.coefficients.functions(i);
         for (r, &p) in rows.iter().enumerate() {
             if atom.functions.contains(&p) {
                 let at = p - atom.functions.start;
-                rhs.slice_mut(s![at, q, ..]).assign(&coefficients[i].row(r));
+                rhs.slice_mut(s![q, at, ..]).assign(&coefficients[i].row(r));
             }
         }
     }
-    let (mut xr, mut xi) = (
-        Array3::<f64>::zeros((np, nq, nv)),
-        Array3::<f64>::zeros((np, nq, nv)),
-    );
-    for p in 0..np {
-        // y[k, a] = Σ_q (g z)[q, k] c[q, a]
-        let mut y = atom.gz.t().dot(&rhs.slice(s![p, .., ..]));
-        counts.flops += 2.0 * (nq * nq * nv) as f64;
-        let mut yi = Array2::<f64>::zeros(y.raw_dim());
-        for k in 0..nq {
-            for a in 0..nv {
-                let d = data.eps_vir[a] - atom.l[k];
-                let den = d * d + omega * omega;
-                let v = y[(k, a)];
-                y[(k, a)] = v * d / den;
-                yi[(k, a)] = -v * omega / den;
-            }
+    let wide = (nq, np * nv);
+    let rhs = rhs.into_shape_with_order(wide).expect("contiguous");
+    // y[k, (P, a)] = Σ_q (g z)[q, k] c[q, (P, a)]
+    let mut y = atom.gz.t().dot(&rhs);
+    counts.flops += 2.0 * (nq * nq * np * nv) as f64;
+    let mut yi = Array2::<f64>::zeros(wide);
+    for k in 0..nq {
+        for (idx, v) in y.row_mut(k).iter_mut().enumerate() {
+            let d = data.eps_vir[idx % nv] - atom.l[k];
+            let den = d * d + omega * omega;
+            yi[(k, idx)] = -*v * omega / den;
+            *v *= d / den;
         }
-        xr.slice_mut(s![p, .., ..]).assign(&atom.gz.dot(&y));
-        xi.slice_mut(s![p, .., ..]).assign(&atom.gz.dot(&yi));
-        counts.flops += 4.0 * (nq * nq * nv) as f64;
     }
-    (xr, xi)
+    let back = |m: &Array2<f64>| {
+        atom.gz
+            .dot(m)
+            .into_shape_with_order((nq, np, nv))
+            .expect("contiguous")
+    };
+    counts.flops += 4.0 * (nq * nq * np * nv) as f64;
+    (back(&y), back(&yi))
 }
 
-/// `(D + iω) x` of the responders over the orbitals it reaches.
+/// `(D + iω) x` of the responders over the orbitals it reaches, `[r, P, a]`: the coupling
+/// `F x` is one product over all functions and virtuals.
 fn coupled(
     data: &ResponseData<'_>,
     (atom, f): (&Atom, &Array2<f64>),
@@ -478,25 +480,29 @@ fn coupled(
     counts: &mut ResponseCounts,
 ) -> (Array3<f64>, Array3<f64>) {
     let nv = data.eps_vir.len();
-    let (np, nr) = (xr.shape()[0], atom.reached.len());
+    let (nq, np, nr) = (atom.responders.len(), xr.shape()[1], atom.reached.len());
+    let fr = Array2::from_shape_fn((nr, nq), |(r, q)| f[(atom.reached[r], atom.responders[q])]);
+    let wide = |x: &Array3<f64>| {
+        x.view()
+            .into_shape_with_order((nq, np * nv))
+            .expect("contiguous")
+            .to_owned()
+    };
+    let (fx_r, fx_i) = (fr.dot(&wide(xr)), fr.dot(&wide(xi)));
+    counts.flops += 4.0 * (nr * nq * np * nv) as f64;
     let (mut dr, mut di) = (
-        Array3::<f64>::zeros((np, nr, nv)),
-        Array3::<f64>::zeros((np, nr, nv)),
+        Array3::<f64>::zeros((nr, np, nv)),
+        Array3::<f64>::zeros((nr, np, nv)),
     );
-    let fr = Array2::from_shape_fn((nr, atom.responders.len()), |(r, q)| {
-        f[(atom.reached[r], atom.responders[q])]
-    });
-    for p in 0..np {
-        let (mr, mi) = (xr.slice(s![p, .., ..]), xi.slice(s![p, .., ..]));
-        let (fx_r, fx_i) = (fr.dot(&mr), fr.dot(&mi));
-        counts.flops += 4.0 * (nr * atom.responders.len() * nv) as f64;
-        for (r, i) in atom.reached.iter().enumerate() {
-            let q = atom.responders.binary_search(i).ok();
+    for (r, i) in atom.reached.iter().enumerate() {
+        let q = atom.responders.binary_search(i).ok();
+        for p in 0..np {
             for a in 0..nv {
                 let e = data.eps_vir[a];
-                let (vr, vi) = q.map_or((0.0, 0.0), |q| (mr[(q, a)], mi[(q, a)]));
-                dr[(p, r, a)] = e * vr - omega * vi - fx_r[(r, a)];
-                di[(p, r, a)] = e * vi + omega * vr - fx_i[(r, a)];
+                let (vr, vi) = q.map_or((0.0, 0.0), |q| (xr[(q, p, a)], xi[(q, p, a)]));
+                let at = p * nv + a;
+                dr[(r, p, a)] = e * vr - omega * vi - fx_r[(r, at)];
+                di[(r, p, a)] = e * vi + omega * vr - fx_i[(r, at)];
             }
         }
     }

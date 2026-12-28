@@ -289,8 +289,8 @@ fn counts() {
         let run_s = t.elapsed().as_secs_f64();
         let k = r.lr.local_response.expect("counts of the local response");
         println!(
-            "C{n}: local response {:.2} Gflop, largest response array {} elements, fit {} elements, {:.1} responders per atom, dRPA part {:.1} s, whole run {:.1} s",
-            k.flops * 1e-9, k.largest_array, k.fit_elements, k.mean_responders, k.seconds, run_s
+            "C{n}: local response {:.2} Gflop, largest response array {} elements, fit {} elements, {:.1} responders per atom, dRPA part {:.1} s, whole run {:.1} s; ring {:.14} delta {:.14}",
+            k.flops * 1e-9, k.largest_array, k.fit_elements, k.mean_responders, k.seconds, run_s, ring(&r), delta(&r)
         );
         if dense {
             let t = std::time::Instant::now();
