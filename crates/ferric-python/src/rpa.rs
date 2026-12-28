@@ -484,9 +484,7 @@ pub(crate) fn run_rs_mp2_rpa(
         formulation: forms[0],
         rings,
         lr_aux_threshold,
-        lr_local_fit: lr_local_fit
-            .map(|(inner, outer)| ferric_rpa::lr_local_fit::LrLocalFit { inner, outer }),
-        lr_local_response: local_response(lr_coupling, lr_spread)?,
+        lr_local_fit: local_fit(lr_local_fit, lr_coupling, lr_spread)?,
         ..Default::default()
     };
     cfg.drpa.memory_budget_bytes = budget_bytes_from_gb(memory_budget_gb);
@@ -622,20 +620,28 @@ fn check_axes(axes: [(&str, &Option<Vec<f64>>); 3]) -> PyResult<()> {
     Ok(())
 }
 
-/// The windows of the local response: both or neither.
-fn local_response(
+/// The local fit and its response: the windows of the response come together and need the fit.
+fn local_fit(
+    fit: Option<(f64, f64)>,
     coupling: Option<(f64, f64)>,
     spread: Option<(f64, f64)>,
-) -> PyResult<Option<ferric_rpa::lr_local_response::LrLocalResponse>> {
-    match (coupling, spread) {
-        (None, None) => Ok(None),
-        (Some(coupling), Some(spread)) => Ok(Some(ferric_rpa::lr_local_response::LrLocalResponse {
-            coupling,
-            spread,
-        })),
-        _ => Err(crate::errors::input_err(
-            "lr_coupling and lr_spread are given together",
+) -> PyResult<Option<ferric_rpa::lr_local_fit::LrLocalFit>> {
+    use ferric_rpa::lr_local_response::LrLocalResponse;
+    let response = match (coupling, spread) {
+        (None, None) => None,
+        (Some(coupling), Some(spread)) => Some(LrLocalResponse { coupling, spread }),
+        _ => return Err(crate::errors::input_err("lr_coupling and lr_spread are given together")),
+    };
+    match (fit, response) {
+        (None, Some(_)) => Err(crate::errors::input_err(
+            "lr_coupling and lr_spread need lr_local_fit: a spread cut without the local fit \
+             gives a response function with eigenvalues below -1",
         )),
+        (fit, response) => Ok(fit.map(|(inner, outer)| ferric_rpa::lr_local_fit::LrLocalFit {
+            inner,
+            outer,
+            response,
+        })),
     }
 }
 

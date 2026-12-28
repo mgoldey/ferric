@@ -2907,6 +2907,7 @@ impl Mp2Cfg {
     /// `[mp2] lr_aux_threshold`: read by `method.kind = "rs-mp2-rpa"` with
     /// formulation `"lr-rings"` alone, and a usable threshold.
     pub fn validate_lr_aux(&self, kind: &str) -> Result<(), String> {
+        self.lr_local(kind)?;
         let Some(threshold) = self.lr_aux_threshold else {
             return Ok(());
         };
@@ -2932,18 +2933,13 @@ impl Mp2Cfg {
         self.lr_local_fit.is_some() || self.lr_coupling.is_some() || self.lr_spread.is_some()
     }
 
-    /// `[mp2] lr_local_fit`, `lr_coupling`, `lr_spread` as the settings of the run: the
-    /// local fit needs `lr_aux_threshold`, the local response needs the local fit, and the
-    /// two fades of the response come together.
+    /// `[mp2] lr_local_fit`, `lr_coupling`, `lr_spread` as the setting of the run: read by
+    /// `rs-mp2-rpa` only, the fit needs `lr_aux_threshold`, the response needs the fit, and
+    /// the two fades of the response come together.
     pub fn lr_local(
         &self,
-    ) -> Result<
-        (
-            Option<ferric_rpa::lr_local_fit::LrLocalFit>,
-            Option<ferric_rpa::lr_local_response::LrLocalResponse>,
-        ),
-        String,
-    > {
+        kind: &str,
+    ) -> Result<Option<ferric_rpa::lr_local_fit::LrLocalFit>, String> {
         let window = |key: &str, v: &Option<Vec<f64>>| -> Result<Option<(f64, f64)>, String> {
             match v.as_deref() {
                 None => Ok(None),
@@ -2951,36 +2947,38 @@ impl Mp2Cfg {
                 Some(_) => Err(format!("[mp2] {key} takes two numbers, [inner, outer] in Å")),
             }
         };
+        if !self.lr_local_set() {
+            return Ok(None);
+        }
+        if kind != "rs-mp2-rpa" {
+            return Err(format!(
+                "[mp2] lr_local_fit, lr_coupling and lr_spread are read by method.kind = \
+                 \"rs-mp2-rpa\" only; kind = \"{kind}\" would silently ignore them"
+            ));
+        }
         let fit = window("lr_local_fit", &self.lr_local_fit)?;
         let (coupling, spread) = (
             window("lr_coupling", &self.lr_coupling)?,
             window("lr_spread", &self.lr_spread)?,
         );
-        if (fit.is_some() || coupling.is_some()) && self.lr_aux_threshold.is_none() {
-            return Err("[mp2] lr_local_fit and lr_coupling are fitted in the small set: set \
-                 lr_aux_threshold"
-                .to_string());
-        }
-        let fit = fit.map(|(inner, outer)| ferric_rpa::lr_local_fit::LrLocalFit { inner, outer });
         let response = match (coupling, spread) {
             (None, None) => None,
             (Some(coupling), Some(spread)) => {
-                if fit.is_none() {
-                    return Err("[mp2] lr_coupling and lr_spread need lr_local_fit: a spread cut \
-                         without the local fit gives a response function with eigenvalues below -1"
-                        .to_string());
-                }
                 Some(ferric_rpa::lr_local_response::LrLocalResponse { coupling, spread })
             }
             _ => return Err("[mp2] lr_coupling and lr_spread are set together".to_string()),
         };
-        if let Some(f) = &fit {
-            f.validate().map_err(|e| format!("[mp2] {e}"))?;
+        let Some((inner, outer)) = fit else {
+            return Err("[mp2] lr_coupling and lr_spread need lr_local_fit: a spread cut without \
+                 the local fit gives a response function with eigenvalues below -1"
+                .to_string());
+        };
+        if self.lr_aux_threshold.is_none() {
+            return Err("[mp2] lr_local_fit is fitted in the small set: set lr_aux_threshold".to_string());
         }
-        if let Some(r) = &response {
-            r.validate().map_err(|e| format!("[mp2] {e}"))?;
-        }
-        Ok((fit, response))
+        let fit = ferric_rpa::lr_local_fit::LrLocalFit { inner, outer, response };
+        fit.validate().map_err(|e| format!("[mp2] {e}"))?;
+        Ok(Some(fit))
     }
 
     /// The parsed `[mp2] rings` (validated by [`Mp2Cfg::validate_rs_rings`]).
@@ -6171,17 +6169,10 @@ impl Config {
                  separate inputs, or remove [local] to scan exactly"
             ));
         }
-        if m.lr_local_set() {
-            return Err(
-                "[mp2] lr_local_fit, lr_coupling and lr_spread are not read under [local]: \
-                 remove one of the two"
-                    .to_string(),
-            );
-        }
         if m.lr_aux_threshold.is_some() {
             return Err(
-                "[mp2] lr_aux_threshold is not read under [local], whose masks fit every range in \
-                 the full set: remove one of the two"
+                "[mp2] lr_aux_threshold (and lr_local_fit, lr_coupling, lr_spread) is not read \
+                 under [local], whose masks fit every range in the full set: remove one of the two"
                     .to_string(),
             );
         }
@@ -6635,13 +6626,6 @@ impl Config {
         self.mp2.validate_rs_scan_keys(kind)?;
         self.mp2.validate_rs_rings(kind)?;
         self.mp2.validate_lr_aux(kind)?;
-        self.mp2.lr_local()?;
-        if kind != "rs-mp2-rpa" && self.mp2.lr_local_set() {
-            return Err(format!(
-                "[mp2] lr_local_fit, lr_coupling and lr_spread are read by method.kind = \"rs-mp2-rpa\" only; \
-                 kind = \"{kind}\" would silently ignore them"
-            ));
-        }
 
         if let Some(w) = self.mp2.terf_omega {
             if kind != "rs-mp2-rpa" || self.mp2.attenuator.as_deref() != Some("terf") {
@@ -17161,8 +17145,8 @@ mod cli_wired_keys_tests {
         for body in ["lr_local_fit = [4.0, 7.0]", all] {
             run("rs-mp2-rpa", body).validate_cli_wired_keys().unwrap();
         }
-        let (fit, response) = run("rs-mp2-rpa", all).mp2.lr_local().unwrap();
-        assert_eq!((fit.unwrap().outer, response.unwrap().spread), (7.0, (7.0, 9.0)));
+        let fit = run("rs-mp2-rpa", all).mp2.lr_local("rs-mp2-rpa").unwrap().unwrap();
+        assert_eq!((fit.outer, fit.response.unwrap().spread), (7.0, (7.0, 9.0)));
         for (kind, body, want) in [
             ("drpa", "lr_local_fit = [4.0, 7.0]", "rs-mp2-rpa"),
             ("rs-mp2-rpa", "lr_local_fit = [4.0]", "two numbers"),

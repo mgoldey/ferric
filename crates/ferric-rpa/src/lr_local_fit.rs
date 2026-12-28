@@ -38,6 +38,9 @@ const BOYS_SWEEPS: usize = 200;
 pub struct LrLocalFit {
     pub inner: f64,
     pub outer: f64,
+    /// The local response of the dRPA on top of the fit
+    /// ([`crate::lr_local_response`]); `None` is the dense response.
+    pub response: Option<crate::lr_local_response::LrLocalResponse>,
 }
 
 impl LrLocalFit {
@@ -58,7 +61,7 @@ impl LrLocalFit {
                 self.inner, self.outer
             )));
         }
-        Ok(())
+        self.response.map_or(Ok(()), |r| r.validate())
     }
 }
 

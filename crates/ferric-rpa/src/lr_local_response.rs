@@ -288,7 +288,7 @@ fn response_matrix(
     let mut reached: Vec<Rows> = (0..no).map(|_| Rows::default()).collect();
     for atom in atoms {
         let (xr, xi) = respond(data, atom, coefficients, omega, nv, counts);
-        let (dr, di) = coupled(data, atom, f, (&xr, &xi), omega, nv, counts);
+        let (dr, di) = coupled(data, (atom, f), (&xr, &xi), omega, counts);
         for (q, &i) in atom.responders.iter().enumerate() {
             let at = |a: &Array3<f64>| a.slice(s![.., q, ..]).to_owned();
             responding[i].push(atom.functions.clone(), (at(&xr).view(), at(&xi).view()));
@@ -367,16 +367,14 @@ fn respond(
 }
 
 /// `(D + iω) x` of the responders over the orbitals it reaches.
-#[allow(clippy::too_many_arguments)]
 fn coupled(
     data: &ResponseData<'_>,
-    atom: &Atom,
-    f: &Array2<f64>,
+    (atom, f): (&Atom, &Array2<f64>),
     (xr, xi): (&Array3<f64>, &Array3<f64>),
     omega: f64,
-    nv: usize,
     counts: &mut ResponseCounts,
 ) -> (Array3<f64>, Array3<f64>) {
+    let nv = data.eps_vir.len();
     let (np, nr) = (xr.shape()[0], atom.reached.len());
     let (mut dr, mut di) = (Array3::<f64>::zeros((np, nr, nv)), Array3::<f64>::zeros((np, nr, nv)));
     let fr = Array2::from_shape_fn((nr, atom.responders.len()), |(r, q)| {

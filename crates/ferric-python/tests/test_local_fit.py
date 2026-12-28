@@ -94,3 +94,14 @@ def test_run_rs_mp2_rpa_takes_the_window_of_the_local_fit():
     assert abs(local.e_corr - base.e_corr) < 1e-8
     with pytest.raises(ValueError, match="lr_coupling"):
         ferric.run_rs_mp2_rpa(mol, bs, lr_local_fit=(4.0, 7.0), lr_coupling=(4.0, 6.0), **kw)
+
+
+def test_a_spread_cut_without_the_local_fit_is_refused():
+    xyz = __import__("pathlib").Path(__file__).parents[3] / "testdata" / "molecules" / "alkane_4.xyz"
+    mol = ferric.Molecule.from_xyz(str(xyz))
+    bs = ferric.BasisSet.bundled("def2-svp")
+    with pytest.raises(ValueError, match="need lr_local_fit"):
+        ferric.run_rs_mp2_rpa(
+            mol, bs, omega_ang=0.673, frozen_core=4, lr_aux_threshold=1e-2,
+            lr_coupling=(4.0, 6.0), lr_spread=(7.0, 9.0),
+        )

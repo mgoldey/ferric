@@ -341,7 +341,6 @@ mod tests {
             rings: crate::RingSelection::Needed,
             lr_aux_threshold: None,
             lr_local_fit: None,
-            lr_local_response: None,
         };
         let c = rs_mp2_rpa_certificate(&Certificate::for_method_kind("rhf"), "a", &cfg);
         assert_eq!(c.grade, Grade::Proven);

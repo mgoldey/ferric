@@ -257,13 +257,10 @@ pub struct RsMp2RpaConfig {
     pub lr_aux_threshold: Option<f64>,
     /// Fit the occupied coefficients of the small-set long range locally
     /// ([`crate::lr_local_fit`]), in this window (Å). `None` (default) fits them
-    /// globally. Needs `lr_aux_threshold`; `LrRings` and the erf long range only.
+    /// globally. With `response` set the response is local too (the second-order term
+    /// subtracted from the ring is then that of the same response). Needs
+    /// `lr_aux_threshold`; `LrRings` and the erf long range only.
     pub lr_local_fit: Option<crate::lr_local_fit::LrLocalFit>,
-    /// The local response of the long-range dRPA ([`crate::lr_local_response`]): the
-    /// occupied coupling and the spread of the response fade over these windows (Å).
-    /// `None` (default) is the dense response. Needs `lr_local_fit`. The second-order term
-    /// subtracted from the ring is then that of the same local response.
-    pub lr_local_response: Option<crate::lr_local_response::LrLocalResponse>,
 }
 
 /// The terf radius `r0` (Bohr) unless one is named: by `omega = 1/(r0 √2)` the
@@ -284,7 +281,6 @@ impl Default for RsMp2RpaConfig {
             rings: RingSelection::Needed,
             lr_aux_threshold: None,
             lr_local_fit: None,
-            lr_local_response: None,
         }
     }
 }
@@ -1237,7 +1233,6 @@ fn scan_impl(
     ferric_scf::occupations::require_gap(mol, rhf, "rs-mp2-rpa")?;
     let need = &ranges_needed(formulations, cfg.rings);
     let terf = &lr_terf_flags(ops, cfg)?;
-    refuse_unsupported_local_fit(cfg, terf, matches!(rhf.spin, ferric_scf::Spin::Restricted))?;
     if terf.iter().any(|&t| t) && need.contains(&Range::Lr) {
         refuse_unsupported_signed_drpa(cfg)?;
     }
@@ -1282,11 +1277,21 @@ fn scan_impl(
         .collect())
 }
 
-/// Refuse `lr_aux_threshold` for anything but `LrRings`.
+/// Refuse `lr_aux_threshold` for anything but `LrRings`, and a local fit without it.
 fn refuse_small_set_of_rings(
     cfg: &RsMp2RpaConfig,
     formulations: &[RsMp2RpaFormulation],
 ) -> Result<(), FerricError> {
+    if let Some(local) = &cfg.lr_local_fit {
+        local.validate()?;
+        if cfg.lr_aux_threshold.is_none() || cfg.attenuator == Attenuator::Terf {
+            return Err(FerricError::unsupported(
+                "rs-mp2-rpa lr_local_fit without lr_aux_threshold, or with a terf long range"
+                    .to_string(),
+                "the local fit serves the erf long range of lr-rings in the small set",
+            ));
+        }
+    }
     if cfg.lr_aux_threshold.is_some() && formulations != [RsMp2RpaFormulation::LrRings] {
         return Err(FerricError::unsupported(
             "rs-mp2-rpa lr_aux_threshold with mixed-rings".to_string(),
@@ -1296,42 +1301,6 @@ fn refuse_small_set_of_rings(
         ));
     }
     Ok(())
-}
-
-/// Refuse `lr_local_fit` without the small set, for a terf long range and for an
-/// open-shell reference, and a window that is none.
-fn refuse_unsupported_local_fit(
-    cfg: &RsMp2RpaConfig,
-    terf: &[bool],
-    closed_shell: bool,
-) -> Result<(), FerricError> {
-    if cfg.lr_local_response.is_some() && cfg.lr_local_fit.is_none() {
-        return Err(FerricError::unsupported(
-            "rs-mp2-rpa lr_local_response without lr_local_fit".to_string(),
-            "the spread of the response is cut on the local fit of the coefficients; \
-             without it the response function has eigenvalues below -1 on chains",
-        ));
-    }
-    if let Some(response) = &cfg.lr_local_response {
-        response.validate()?;
-    }
-    let Some(local) = &cfg.lr_local_fit else {
-        return Ok(());
-    };
-    local.validate()?;
-    let why = if cfg.lr_aux_threshold.is_none() {
-        "lr_aux_threshold unset: the local fit is of the small set"
-    } else if terf.iter().any(|&t| t) {
-        "a terf long range"
-    } else if !closed_shell {
-        "an open-shell reference"
-    } else {
-        return Ok(());
-    };
-    Err(FerricError::unsupported(
-        format!("rs-mp2-rpa lr_local_fit with {why}"),
-        "the local fit serves the erf long range of a closed-shell lr-rings in the small set",
-    ))
 }
 
 /// The numbers of every point of `pass`: all from `run(dfbs)`, or with
@@ -1769,17 +1738,35 @@ fn closed_intermediates(
     compute_rpa_intermediates_fitted(obs, dfbs, op, rhf, spaces, budget, fit)
 }
 
+impl ClosedCase<'_> {
+    /// The factor of `op`: from the local fits when the run asks for them and `fit` is
+    /// the one of the small set's long range, else the global fit.
+    fn factor(
+        &self,
+        basis: (&PreparedBasis, &PreparedBasis),
+        (op, fit): (Operator, &RiFit),
+        budget: Option<usize>,
+    ) -> Result<ferric_mo::intermediates::RpaIntermediates, FerricError> {
+        let c = &self.ctx;
+        match (fit, &c.cfg.lr_local_fit) {
+            (RiFit::Faded, Some(local)) => crate::lr_local_fit::local_fit_intermediates(
+                basis,
+                op,
+                (self.rhf, &c.spaces),
+                (local, c.budget_bytes),
+            ),
+            _ => closed_intermediates(basis, (op, fit), self.rhf, &c.spaces, budget),
+        }
+    }
+}
+
 impl SpinCase for ClosedCase<'_> {
     type Inter = ferric_mo::intermediates::RpaIntermediates;
 
     fn build(&self, op: Operator, _held: bool, fit: &RiFit) -> Result<Self::Inter, FerricError> {
         let c = &self.ctx;
         let (basis, budget) = ((c.obs, c.dfbs), c.ao_budget()?);
-        if let (RiFit::Faded, Some(local)) = (fit, &c.cfg.lr_local_fit) {
-            let both = (self.rhf, &c.spaces);
-            return crate::lr_local_fit::local_fit_intermediates(basis, op, both, (local, c.budget_bytes));
-        }
-        let it = closed_intermediates(basis, (op, fit), self.rhf, &c.spaces, budget)?;
+        let it = self.factor(basis, (op, fit), budget)?;
         c.warn_rss("RS-MP2-RPA RpaIntermediates build", op);
         Ok(it)
     }
@@ -1801,7 +1788,12 @@ impl SpinCase for ClosedCase<'_> {
 
     fn local_long_range(&self, op: Operator) -> Result<Option<RangeTerms>, FerricError> {
         let c = &self.ctx;
-        let (Some(fit), Some(response)) = (&c.cfg.lr_local_fit, &c.cfg.lr_local_response) else {
+        let Some((fit, response)) = c
+            .cfg
+            .lr_local_fit
+            .as_ref()
+            .and_then(|f| f.response.as_ref().map(|r| (f, r)))
+        else {
             return Ok(None);
         };
         let local = crate::lr_local_response::local_terms(
@@ -2269,6 +2261,12 @@ fn open_pass(
     uhf: &ScfResult,
     pass: &Pass<'_>,
 ) -> Result<Vec<Rings>, FerricError> {
+    if pass.cfg.lr_local_fit.is_some() {
+        return Err(FerricError::unsupported(
+            "rs-mp2-rpa lr_local_fit with an open-shell reference".to_string(),
+            "the local fit serves the erf long range of a closed-shell lr-rings in the small set",
+        ));
+    }
     let &Pass {
         cfg,
         ops,

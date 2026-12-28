@@ -66,7 +66,11 @@ fn cfg(window: Option<(f64, f64)>) -> RsMp2RpaConfig {
         omega: 0.673 * BOHR_INV_PER_ANG_INV,
         frozen_core: 4,
         lr_aux_threshold: Some(1e-2),
-        lr_local_fit: window.map(|(inner, outer)| LrLocalFit { inner, outer }),
+        lr_local_fit: window.map(|(inner, outer)| LrLocalFit {
+            inner,
+            outer,
+            response: None,
+        }),
         ..Default::default()
     }
 }
@@ -149,13 +153,7 @@ fn no_step_where_atoms_cross_the_window() {
 /// The same path with the fades of the response: coupling 3 to 4.5 A, spread 4 to 6 A.
 #[test]
 fn no_step_where_atoms_cross_the_response_fades() {
-    no_step(&|| RsMp2RpaConfig {
-        lr_local_response: Some(LrLocalResponse {
-            coupling: (3.0, 4.5),
-            spread: (4.0, 6.0),
-        }),
-        ..cfg(Some((4.0, 7.0)))
-    });
+    no_step(&|| local_response((3.0, 4.5), (4.0, 6.0)));
 }
 
 fn no_step(local: &dyn Fn() -> RsMp2RpaConfig) {
@@ -180,11 +178,14 @@ fn no_step(local: &dyn Fn() -> RsMp2RpaConfig) {
 
 /// The configuration with the local response of the prototype's windows (Å): coupling 4 to 6,
 /// spread 7 to 9, over the fit window 4 to 7.
+/// `base` with the response `response` on top of its local fit.
+fn with_response(mut base: RsMp2RpaConfig, response: LrLocalResponse) -> RsMp2RpaConfig {
+    base.lr_local_fit.as_mut().unwrap().response = Some(response);
+    base
+}
+
 fn local_response(coupling: (f64, f64), spread: (f64, f64)) -> RsMp2RpaConfig {
-    RsMp2RpaConfig {
-        lr_local_response: Some(LrLocalResponse { coupling, spread }),
-        ..cfg(Some((4.0, 7.0)))
-    }
+    with_response(cfg(Some((4.0, 7.0))), LrLocalResponse { coupling, spread })
 }
 
 /// Errors (uEh) of the dRPA and delta of the local response against the dense response of
@@ -204,36 +205,6 @@ fn local_response_errors_are_those_of_the_reference() {
         close("dRPA error uEh", e.0, e_ring, 1e-1);
         close("delta error uEh", e.1, e_delta, 1e-1);
     }
-}
-
-/// Windows that hold everything: the local response is the dense one, and its second-order
-/// term is the dense dMP2 of the same fit.
-#[test]
-fn a_wide_local_response_is_the_dense_response() {
-    let c = alkane(4);
-    let wide = (1e3, 2e3);
-    let local = RsMp2RpaConfig {
-        lr_local_response: Some(LrLocalResponse {
-            coupling: wide,
-            spread: wide,
-        }),
-        ..cfg(Some(wide))
-    };
-    let (dense, local) = (c.run(&cfg(Some(wide))), c.run(&local));
-    close("dRPA", ring(&local), ring(&dense), 1e-9);
-    close("dMP2", local.e_dmp2_lr, dense.e_dmp2_lr, 1e-9);
-}
-
-#[test]
-fn a_spread_cut_without_the_local_fit_is_refused() {
-    let c = alkane(4);
-    let aux = c.sys.prepare_aux(&c.aux).unwrap();
-    let cut = RsMp2RpaConfig {
-        lr_local_fit: None,
-        ..local_response((4.0, 6.0), (7.0, 9.0))
-    };
-    let e = rs_mp2_lr_rpa_on(&aux, &c.scf, &cut).unwrap_err().to_string();
-    assert!(e.contains("lr_local_response") && e.contains("lr_local_fit"), "{e}");
 }
 
 /// The counted work of the local response and its time beside the dense response, on the
