@@ -195,28 +195,16 @@ fn pattern_energy(rg: &Ragged, f_oo: &ndarray::Array2<f64>) -> f64 {
     hylleraas_energy(rg, f_oo, None, &t).unwrap()
 }
 
-/// Integral-direct arm (`lmp2_direct::assemble_ragged_direct_local_screened`),
-/// pinned across the stage-5 overhead changes of 2026-12-05 (`fit_domain_group`:
-/// lower-triangle V_DD gather, no per-pair column copies). Same factorization
-/// and the same products, so per configuration the retained count must equal
-/// the recorded value exactly, the retained-element sums Σ |J| and Σ J² to the
-/// recorded bar (relative) and the pattern energy to it in Ha. Count, Σ J² and
-/// energy were recorded from the code before the change (37c375c42 + the
-/// in-core change 0149d7c51; the direct path was untouched by it).
+/// Integral-direct arm (`lmp2_direct::assemble_ragged_direct_local_screened`): per
+/// configuration the retained count must equal the recorded value exactly, the
+/// retained-element sums Σ |J| and Σ J² to the recorded bar (relative) and the pattern
+/// energy to it in Ha.
 ///
 /// Σ |J|, not the signed Σ J: an element J_ab of pair (i,j) changes sign with
 /// the arbitrary sign of any of the four localized orbitals, so the signed sum
-/// measures the orbital phase convention, not the assembly. The batch's SCF
-/// changes moved the RHF reference in the last bits, flipped some phases, and moved
-/// the signed Σ J of d-eps0-fock from 10.162 to 8.424 while count, Σ J² and
-/// energy stayed within 2e-14 (fix-testfix, 2026-12-06). Σ |J| was recorded
-/// at batch/perf-2026-12-05 32373bd82, where those three still match the
-/// 37c375c42 recording. Octane, production maps: many domain groups,
-/// pairs whose candidate set is a strict subset of an occupied's group
-/// column union, and (κ screen on, Fock screen off) the own-domain W reuse.
-///
-/// Mutation (seen to fail, see the commit): reading pair (i,j)'s `W_j`
-/// columns at `W_i`'s offset fails every arm.
+/// measures the orbital phase convention, not the assembly. Octane, production maps:
+/// fits with functions in the window, residuals of partners outside a domain, and
+/// (κ screen on, Fock screen off) candidate sets that differ between pairs.
 type DirectCase = (
     &'static str,
     f64,
@@ -229,8 +217,8 @@ type DirectCase = (
 );
 
 /// (label, eps, fock_screen, virt_schwarz_kappa, kept, Σ |J|, Σ J², pattern E),
-/// recorded on 2026-12-25 with the atoms' own complement as hard virtuals
-/// (kept before at finite eps: 470383, 56434, 395539). The eps = 0 energy
+/// recorded on 2026-12-27 with the robust local fit (the plain fit of each pair in the
+/// sharp union of the two domains gave energies 1.7e-7 Ha higher). The eps = 0 energy
 /// depends on the virtuals through the distance maps alone.
 const DIRECT_CASES: &[DirectCase] = &[
     (
@@ -239,9 +227,9 @@ const DIRECT_CASES: &[DirectCase] = &[
         Some(1.0),
         None,
         3515327,
-        2.01147294216278084e2,
-        1.65253063298771607e0,
-        -7.35053245622744766e-1,
+        2.01147641326081384e2,
+        1.65253145309062055e0,
+        -7.35053414409907346e-1,
     ),
     (
         "d-1e-4-fock",
@@ -249,9 +237,9 @@ const DIRECT_CASES: &[DirectCase] = &[
         Some(1.0),
         None,
         463857,
-        1.79868980568133026e2,
-        1.65179843539012827e0,
-        -7.34057488180120843e-1,
+        1.79869102427700852e2,
+        1.65179925030555697e0,
+        -7.34057655991290803e-1,
     ),
     (
         "d-1e-3-fock",
@@ -259,29 +247,29 @@ const DIRECT_CASES: &[DirectCase] = &[
         Some(1.0),
         None,
         57187,
-        1.13172484171561109e2,
-        1.62829604751863988e0,
-        -7.13189399632236265e-1,
+        1.13172528097154199e2,
+        1.62829682076350646e0,
+        -7.13189570669730655e-1,
     ),
     (
         "d-1e-4-plain",
         1e-4,
         None,
         None,
-        389733,
-        1.76164007847426547e2,
-        1.65152401109120106e0,
-        -7.33185697568526584e-1,
+        389729,
+        1.76163727640789972e2,
+        1.65152478525668500e0,
+        -7.33185833044876611e-1,
     ),
     (
         "d-1e-4-kappa",
         1e-4,
         None,
         Some(1.0),
-        389733,
-        1.76164007847426632e2,
-        1.65152401109119706e0,
-        -7.33185697568525585e-1,
+        389729,
+        1.76163727640789972e2,
+        1.65152478525668500e0,
+        -7.33185833044876611e-1,
     ),
 ];
 
@@ -345,21 +333,11 @@ fn direct_assembly_matches_the_recorded_values() {
         }
         let e = pattern_energy(&rg, &spaces.f_oo);
         eprintln!(
-            "PIN {label}: kept={kept} s1={s1:.17e} s2={s2:.17e} e={e:.17e} groups={} \
-             occ/group={:.2} trsm={} reused={} cand={:.1}/{}",
-            st.n_pair_groups,
-            st.n_distinct_occ_per_group,
-            st.n_trsm,
-            st.n_w_reused,
-            st.virt_cand_mean,
-            st.virt_cand_max
+            "PIN {label}: kept={kept} s1={s1:.17e} s2={s2:.17e} e={e:.17e} cand={:.1}/{}",
+            st.virt_cand_mean, st.virt_cand_max
         );
         if recording {
             continue;
-        }
-        assert!(st.n_pair_groups > 4, "{label}: too few domain groups");
-        if kappa.is_some() {
-            assert!(st.n_w_reused > 0, "{label}: reuse arm inert");
         }
         assert_eq!(kept, n_rec, "{label}: retained count changed");
         let bar = recorded_bar();

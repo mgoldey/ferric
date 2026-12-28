@@ -600,12 +600,13 @@ pub(super) fn owned_aux_major_pass(
             let at = send.len();
             for i in occ.clone() {
                 let p = &partial[i];
+                let values = p.values();
                 for &sp in &g_aux[i][span(&off, i, round.units)] {
                     if owner_of[sp] != me || !in_set(&aux_r[i], sp) {
                         continue;
                     }
                     for f in offs_df[sp]..offs_df[sp] + dims_df[sp] {
-                        let row = p.b.row(p.row_pos[f]);
+                        let row = values.row(p.row_pos[f]);
                         send.extend(vir_r[i].iter().map(|&a| row[p.col_pos[a]]));
                     }
                 }
@@ -649,7 +650,8 @@ pub(super) fn owned_aux_major_pass(
                     for f in offs_df[sp]..offs_df[sp] + dims_df[sp] {
                         if let Some(vals) = piece.get(k..k + ncol) {
                             let row = st.row_pos[f];
-                            st.b.row_mut(row)
+                            st.values_mut()
+                                .row_mut(row)
                                 .as_slice_mut()
                                 .expect("strip rows are contiguous")
                                 .copy_from_slice(vals);

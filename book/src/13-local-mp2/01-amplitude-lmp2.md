@@ -875,23 +875,19 @@ Points about the screen:
 - **Memory.** On the integral-direct path the gate holds six
   candidate-square matrices per pair ($F'$, $t^0$, $F't^0$, the $t^0F'$
   temporary, the gate and its transpose; at most four are live at once). The
-  per-group scratch bound that sizes the stage-5 waves against the memory
-  budget counts all six when the screen is on
-  (`ferric-mp2/src/lmp2_direct.rs::group_scratch_bound`). The kept blocks
+  bytes counted for a pair include all six when the screen is on
+  (`ferric-mp2/src/lmp2_direct.rs::gate_squares`). The kept blocks
   stay inside the candidate square, so the candidate-domain bound of the
   pre-flight still holds, and the charge-as-built gate charges them at their
   exact size.
-- **Scheduling under a budget.** The domain groups run in waves
-  (`ferric-mp2/src/lmp2_direct.rs::plan_group_wave`). A wave takes groups
-  while the blocks already built (exact bytes), the wave's own block bounds
-  and `min(len, workers)` copies of its largest group scratch fit the
-  budget beside the strips and metric. The candidate bound of the whole
-  system is not reserved up front: at $\varepsilon > 0$ it is loose (4–6×
-  the built blocks on C12–C16 6-31G at $\varepsilon$ = 1e-4), and reserving it
-  ran C32 one group at a time under the default budget. The group scratch
-  bound counts the whitening transients too: the gathered strip, the
-  transposed copies LAPACK's row-major wrapper makes of it and of the
-  Cholesky factor ($d^2 + 2 d |C_k|$). Groups write their own slots, so the
+- **Scheduling under a budget.** The pairs of one occupied that share a product are
+  made together, sixteen products at a time
+  (`ferric-mp2/src/lmp2_direct/robust.rs::all_pairs`). As many of them run at once as the
+  budget holds beside the blocks already built (exact bytes), the bounds of the
+  next ones, the strips and the metric. Where it does not hold one product of several pairs, the
+  pairs are made one at a time. The candidate bound of the whole
+  system is not reserved up front: at $\varepsilon > 0$ it is several times what is
+  built. Each pair has its own place in the result, so the
   schedule changes no block.
 
 > **Verified equation @eq:lmp2-fock-screen-schur** · the masked error is the Schur norm of the dropped exact amplitudes
@@ -1196,8 +1192,7 @@ repeats with the κ order alternated. Wall time is the whole
 Most of the overhead is in the assembly, where `fock_dressed_gate` runs
 two candidate-square GEMMs per pair. At C32, $\varepsilon$ = 1e-4, the
 assembly goes from 204 s to 214 s and the solve from 6.8 s to 8.1 s. The
-peak RSS rises by 0.3–0.7 GB, the six candidate-square matrices per pair
-that `group_scratch_bound` charges. At matched final error (the plain arm's
+peak RSS rises by 0.3–0.7 GB, the six candidate-square matrices per pair. At matched final error (the plain arm's
 wall time interpolated to the screen's error), the ratio is 0.87 on C24 at
 $\varepsilon$ = 1e-5 and 1.03 at 1e-4 on C24 and C32. On naphthalene and
 adamantane (one run each, 3–15 s) it is 0.85–1.01. The overhead at matched
@@ -1724,9 +1719,8 @@ with the attenuated kernel of chapter @sec:operators, erfc or terfc. Every
 equation of this section is a statement about $J$ and $\mathcal A$. The
 kernel enters only $J$, through the metric $V$ and the three-index
 integrals, and both use the same kernel. So the Hylleraas form, the
-solver bound, the mask, the screen and the domain fit of section
-@sec:integral-direct carry over unchanged, and the robust Dunlap form
-still reduces to the Gram product (@eq:lmp2-domain-fit). Three things
+solver bound, the mask, the screen and the local fit of section
+@sec:lmp2-robust-local-fit carry over unchanged. Three things
 differ:
 
 - **The pair-gate calibration.** An attenuated pair energy falls off faster

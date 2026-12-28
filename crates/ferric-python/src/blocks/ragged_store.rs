@@ -184,6 +184,22 @@ impl PyRaggedStore {
             .map(|(r0, n, v)| (r0, n, PyArray1::from_vec(py, v)))
             .collect())
     }
+    /// The packed rows of every span `(r0, r1)`, in the order asked for: one read
+    /// each on disk, the next one ahead. Spans may skip, repeat and overlap.
+    fn spans<'py>(
+        &self,
+        py: Python<'py>,
+        spans: Vec<(usize, usize)>,
+    ) -> PyResult<Vec<Bound<'py, PyArray1<f64>>>> {
+        let mut out = Vec::with_capacity(spans.len());
+        self.inner
+            .for_each_span(&spans, true, |_, _, v| {
+                out.push(v.to_vec());
+                Ok(())
+            })
+            .map_err(make_err)?;
+        Ok(out.into_iter().map(|v| PyArray1::from_vec(py, v)).collect())
+    }
     /// Every row, packed, as one 1-D array.
     fn to_array<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray1<f64>>> {
         Ok(PyArray1::from_vec(

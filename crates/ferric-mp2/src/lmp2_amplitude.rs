@@ -2376,6 +2376,12 @@ pub fn assemble_localized(
     })
 }
 
+/// The atom position (`mol`, Bohr) of every shell.
+pub(crate) fn shell_points(mol: &Molecule, prep: &PreparedBasis) -> Vec<[f64; 3]> {
+    let at = |&a: &usize| [mol.atoms[a].x, mol.atoms[a].y, mol.atoms[a].zpos];
+    prep.shell_to_atom().iter().map(at).collect()
+}
+
 /// Position of each function's parent atom (`mol` positions), Bohr.
 fn function_points(mol: &Molecule, prep: &PreparedBasis) -> Vec<[f64; 3]> {
     prep.ao_to_atom()

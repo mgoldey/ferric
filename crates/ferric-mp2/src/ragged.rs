@@ -1443,12 +1443,6 @@ fn gate_denominators(fo: &[f64], fv: &[f64]) -> Option<Vec<f64>> {
         .collect()
 }
 
-/// The least denominator of any element, or `None` when it is not positive.
-pub(crate) fn least_gate_denominator(fo: &[f64], fv: &[f64]) -> Option<f64> {
-    let d = gate_denominators(fo, fv)?;
-    Some(d.into_iter().fold(f64::INFINITY, f64::min))
-}
-
 /// The factors of the bound on the occupied gate,
 ///
 /// `|o_ab| ≤ u_ia q_jb + q_ia u_jb`,  `u_ia = ‖Σ_{k ≠ i} F_ik B_ka‖ / D_a`,
@@ -1586,7 +1580,35 @@ pub fn pair_blocks_screened(
     let _ = nv_full;
     let fock = (f_vv, fo, fv);
     let cut = (eps.into(), near);
+    let occupied = occupied.map(OccupiedTerm::Couplings);
     pair_blocks_in_reach((i, j), g, (cand, &[]), fock, cut, fock_screen, occupied)
+}
+
+/// The occupied gate of one pair on its candidate square.
+pub(crate) enum OccupiedTerm {
+    /// The numerator ([`occupied_couplings`]).
+    Couplings(Array2<f64>),
+    /// Its weights, from the tiles of [`crate::occupied_weights`].
+    Weights(Array2<f64>),
+}
+
+impl OccupiedTerm {
+    /// The gate ([`occupied_gate`]) of a term given by its couplings, or the
+    /// weights of one given by those.
+    pub(crate) fn split(
+        term: Option<(Self, f64)>,
+        cand: &[usize],
+        e_occ: (f64, f64),
+        fv: &[f64],
+    ) -> (Option<Array2<f64>>, Option<Array2<f64>>) {
+        match term {
+            Some((Self::Couplings(n), kappa)) => {
+                (Some(occupied_gate(n, cand, e_occ, fv, kappa)), None)
+            }
+            Some((Self::Weights(w), _)) => (None, Some(w)),
+            None => (None, None),
+        }
+    }
 }
 
 /// [`pair_blocks_screened`] with the weight of an element multiplied by
@@ -1600,7 +1622,7 @@ pub(crate) fn pair_blocks_in_reach(
     fock: (&Array2<f64>, &[f64], &[f64]),
     (cut, near): (Cutoff, &NearLevels),
     fock_screen: Option<f64>,
-    occupied: Option<Array2<f64>>,
+    occupied: Option<OccupiedTerm>,
 ) -> Vec<PairBlock> {
     let (f_vv, fo, fv) = fock;
     let e_occ = (fo[i], fo[j]);
@@ -1608,10 +1630,11 @@ pub(crate) fn pair_blocks_in_reach(
     if let Some(kappa) = fock_screen.filter(|_| cut.eps > 0.0) {
         dressed.push(fock_dressed(g, cand, f_vv, e_occ, fv, kappa));
     }
-    if let (Some(n), Some(kappa)) = (occupied, occupied_kappa(cut, fock_screen)) {
-        dressed.push(occupied_gate(n, cand, e_occ, fv, kappa));
-    }
-    gated_blocks((i, j), (g, g), &dressed, cand, (fo, fv), (cut, near), reach)
+    let occupied = occupied.zip(occupied_kappa(cut, fock_screen));
+    let (gate, weights) = OccupiedTerm::split(occupied, cand, e_occ, fv);
+    dressed.extend(gate);
+    let gates = (dressed.as_slice(), weights.as_ref());
+    gated_blocks((i, j), (g, g), gates, cand, (fo, fv), (cut, near), reach)
 }
 
 /// κ of the occupied gate ([`occupied_gate`]): the Fock screen's under a smooth
@@ -1657,14 +1680,16 @@ pub fn pair_blocks_gated(
     e: (&[f64], &[f64]),
     cut: (Cutoff, &NearLevels),
 ) -> Vec<PairBlock> {
-    gated_blocks((i, j), (g, gate), dressed, cand, e, cut, &[])
+    gated_blocks((i, j), (g, gate), (dressed, None), cand, e, cut, &[])
 }
 
-/// [`pair_blocks_gated`] with the factors of [`pair_blocks_in_reach`].
-fn gated_blocks(
+/// [`pair_blocks_gated`] with the factors of [`pair_blocks_in_reach`]. `weights` are
+/// those of a further gate, joined to the others as [`Cutoff::weights`] does; only
+/// a smooth cutoff reads them.
+pub(crate) fn gated_blocks(
     (i, j): (usize, usize),
     (g, gate): (&Array2<f64>, &Array2<f64>),
-    dressed: &[Array2<f64>],
+    (dressed, weights): (&[Array2<f64>], Option<&Array2<f64>>),
     cand: &[usize],
     (fo, fv): (&[f64], &[f64]),
     (cut, near): (Cutoff, &NearLevels),
@@ -1684,7 +1709,13 @@ fn gated_blocks(
         return sharp(Some(&any()), cut.eps);
     }
     let mut w = match (cut.is_smooth(), cut.eps > 0.0) {
-        (true, _) => smooth_weights(gate, dressed, cand, (cut, near)),
+        (true, _) => {
+            let mut w = smooth_weights(gate, dressed, cand, (cut, near));
+            if let Some(of) = weights {
+                w.zip_mut_with(of, |w, &of| *w = (*w + of * (1.0 - *w)).min(1.0));
+            }
+            w
+        }
         (false, true) => {
             let any = any();
             let kept = |x: f64, y: f64| f64::from(x.abs().max(y.abs()) > cut.eps);

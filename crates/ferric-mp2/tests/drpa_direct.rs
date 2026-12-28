@@ -471,7 +471,7 @@ fn bench_drpa_direct_vs_global() {
 }
 
 /// The budget decides how the strips of the occupied gate are built and where they
-/// are, as in local MP2: a second pass where it does not hold both kinds, and a
+/// are, as in local MP2: one pass, and a
 /// record of going over it where `storage = "memory"` keeps them in memory. It
 /// refuses nothing, however small it is.
 #[test]
@@ -498,15 +498,29 @@ fn the_strips_of_the_occupied_gate_follow_the_budget() {
     let (want, st, said) = run(StoragePolicy::Memory, 1 << 40);
     assert_eq!((st.n_strip_passes, said), (1, None));
     let (m, before) = (st.memory, st.n_eri3_shell_triples);
-    for budget in [2 * (m.strips_bytes + m.metric_bytes), 1] {
+    for budget in [3 * (m.strips_bytes + m.metric_bytes), 1] {
         let (e, st, said) = run(StoragePolicy::Memory, budget);
         assert!((e - want).abs() < 1e-10, "{e} {want}");
-        assert_eq!((st.n_strip_passes, st.strips_on_disk), (2, false));
-        assert!(st.n_eri3_shell_triples > before);
-        let said = said.expect("not recorded");
-        assert!(said.contains("strips of the occupied gate"), "{said}");
+        assert_eq!((st.n_strip_passes, st.strips_on_disk), (1, false));
+        assert_eq!(st.n_eri3_shell_triples, before);
+        // the first holds the strips, the metric, the fits and one solve
+        assert_eq!(said.is_some(), budget == 1, "{said:?}");
+        assert!(said.is_none_or(|s| s.contains("its strips in memory")));
         let (e, st, _) = run(StoragePolicy::Disk, budget);
         assert!((e - want).abs() < 1e-10, "{e} {want}");
         assert!(st.strips_on_disk);
+    }
+    // where nothing is named the budget says it
+    for (budget, on_disk) in [(1 << 40, false), (1, true)] {
+        let (e, st, said) = run(StoragePolicy::Auto, budget);
+        assert!((e - want).abs() < 1e-10, "{e} {want}");
+        assert_eq!(st.strips_on_disk, on_disk);
+        // a byte does not hold a tile of the gate either, and the record says that
+        let tile = |s: &str| s.contains("a tile of its occupied gate");
+        assert_eq!(
+            said.as_deref().map(tile),
+            on_disk.then_some(true),
+            "{said:?}"
+        );
     }
 }

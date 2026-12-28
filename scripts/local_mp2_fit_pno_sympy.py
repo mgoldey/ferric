@@ -3,8 +3,8 @@
 PNO pair energy.
 
 Derivation: `book/src/13-local-mp2/02-integral-direct.md#integral-direct`, `book/src/13-local-mp2/03-pno-dlpno.md#pno-dlpno` (book
-13.2 and 13.3). Code: crates/ferric-mp2/src/lmp2_direct.rs
-(fit_domain_group, whiten, gather_vdd) and crates/ferric-mp2/src/dlpno_mp2.rs
+13.2 and 13.3). Code: crates/ferric-mp2/src/lmp2_direct/robust.rs
+(schwarz_screen), lmp2_amplitude.rs (whiten_b) and crates/ferric-mp2/src/dlpno_mp2.rs
 (pair_energy_in_pno_basis), crates/ferric-mo/src/local_pno.rs (pno_for_pair).
 
 Checks (each label carries "(claim X)"):
@@ -55,7 +55,7 @@ def check(label, ok, detail=""):
 # L1, L2: the domain-local fit
 # ---------------------------------------------------------------------------
 def whitened_gram(l_chol, a_i, a_j):
-    """fit_domain_group: W_k = L^-1 A_k once per occupied, J_ij = W_i^T W_j."""
+    """whiten_b: W_k = L^-1 A_k once per occupied, J_ij = W_i^T W_j."""
     w_i = np.linalg.solve(l_chol, a_i)
     w_j = np.linalg.solve(l_chol, a_j)
     return w_i.T @ w_j

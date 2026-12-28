@@ -115,12 +115,43 @@ impl NearLevels {
     /// `ḡ` of the square block `g` over the virtuals `cand`. A partner that is
     /// not in `cand` counts as zero.
     pub fn average(&self, g: &Array2<f64>, cand: &[usize]) -> Array2<f64> {
+        self.average_block(g, (cand, cand))
+    }
+
+    /// [`NearLevels::average`] of a block over the virtuals `rows` × `cols` (each
+    /// ascending). It is that part of the average of the whole square when both
+    /// lists hold whole [`NearLevels::groups`].
+    pub(crate) fn average_block(
+        &self,
+        g: &Array2<f64>,
+        (rows, cols): (&[usize], &[usize]),
+    ) -> Array2<f64> {
         if self.is_trivial() {
             return g.clone();
         }
-        let at = |b: usize| cand.binary_search(&b).ok();
-        let rows: Vec<Vec<(usize, f64)>> = cand
-            .iter()
+        // K x, transposed: applied twice it is K x Kᵀ. At most two blocks are
+        // held beside `g`.
+        let half = |x: Array2<f64>, of: &[usize]| {
+            let mut out = Array2::<f64>::zeros((x.ncols(), x.nrows()));
+            for (r, row) in self.partners_in(of).iter().enumerate() {
+                let mut col = out.column_mut(r);
+                for &(b, k) in row {
+                    col.scaled_add(k, &x.row(b));
+                }
+            }
+            out
+        };
+        let square = half(g.mapv(|x| x * x), rows);
+        let mut mean = half(square, cols);
+        mean.mapv_inplace(f64::sqrt);
+        mean
+    }
+
+    /// For each virtual of `of` (ascending) the positions in `of` of its partners
+    /// and their weights.
+    fn partners_in(&self, of: &[usize]) -> Vec<Vec<(usize, f64)>> {
+        let at = |b: usize| of.binary_search(&b).ok();
+        of.iter()
             .enumerate()
             .map(|(r, &a)| match self.rows[a].is_empty() {
                 true => vec![(r, 1.0)],
@@ -129,23 +160,33 @@ impl NearLevels {
                     .filter_map(|&(b, k)| Some((at(b)?, k)))
                     .collect(),
             })
-            .collect();
-        // K x, transposed: applied twice it is K x Kᵀ. At most two squares are
-        // held beside `g`.
-        let half = |x: Array2<f64>| {
-            let mut out = Array2::<f64>::zeros((x.ncols(), x.nrows()));
-            for (r, row) in rows.iter().enumerate() {
-                let mut col = out.column_mut(r);
-                for &(b, k) in row {
-                    col.scaled_add(k, &x.row(b));
-                }
+            .collect()
+    }
+
+    /// The `nv` virtuals cut into the smallest sets that no average crosses, each
+    /// ascending, by their first member.
+    pub(crate) fn groups(&self, nv: usize) -> Vec<Vec<usize>> {
+        let mut seen = vec![false; nv];
+        let mut groups = Vec::new();
+        for first in 0..nv {
+            if std::mem::replace(&mut seen[first], true) {
+                continue;
             }
-            out
-        };
-        let square = half(g.mapv(|x| x * x));
-        let mut mean = half(square);
-        mean.mapv_inplace(f64::sqrt);
-        mean
+            let mut group = vec![first];
+            let mut next = 0;
+            while next < group.len() {
+                let partners = self.rows.get(group[next]).into_iter().flatten();
+                for &(b, _) in partners {
+                    if !std::mem::replace(&mut seen[b], true) {
+                        group.push(b);
+                    }
+                }
+                next += 1;
+            }
+            group.sort_unstable();
+            groups.push(group);
+        }
+        groups
     }
 }
 
@@ -195,6 +236,32 @@ mod tests {
         assert!(near.rows[5][1].1 < 0.5);
         assert_eq!(near.close(vec![0, 3, 4]), [0, 2, 3, 4]);
         assert!(NearLevels::new(&[0, 1], &[1.0, 1.0]).is_trivial());
+    }
+
+    /// A block over whole groups has the elements of the average of the square, and
+    /// one that cuts a group does not.
+    #[test]
+    fn blocks_of_whole_groups_average_like_the_square() {
+        let near = NearLevels::new(&ATOMS, &E);
+        assert_eq!(
+            near.groups(7),
+            [vec![0], vec![1], vec![2, 3], vec![4], vec![5, 6]]
+        );
+        assert_eq!(NearLevels::default().groups(2), [vec![0], vec![1]]);
+        let (g, all) = (block(), (0..7).collect::<Vec<_>>());
+        let whole = near.average(&g, &all);
+        let part = |x: &Array2<f64>, rows: &[usize], cols: &[usize]| {
+            x.select(ndarray::Axis(0), rows)
+                .select(ndarray::Axis(1), cols)
+        };
+        let off = |rows: &[usize], cols: &[usize]| {
+            let of = near.average_block(&part(&g, rows, cols), (rows, cols));
+            (of - part(&whole, rows, cols))
+                .iter()
+                .fold(0.0f64, |m, d| m.max(d.abs()))
+        };
+        assert!(off(&[1, 2, 3], &[0, 4, 5, 6]) < 1e-15);
+        assert!(off(&[1, 2], &[0, 4]) > 1e-3);
     }
 
     /// A partner comes in without a step, and the bound holds.

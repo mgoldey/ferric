@@ -22,6 +22,7 @@ and every local run prints its truncation.
 | @sec:amplitude-lmp2-combined-truncation | Combining the screen, the embedding and λ-Boys orbitals | `local-mp2` | ready |
 | @sec:lmp2-mask-certificate | The mask certificate | `local-mp2` | edit |
 | @sec:lmp2-smooth-cutoff | The threshold as a smooth cutoff | `local-mp2` | edit |
+| @sec:lmp2-robust-local-fit | A local fit without steps | `local-mp2` | edit |
 
 Sections @sec:amplitude-lmp2 and @sec:integral-direct are the production local method
 (`[local] scheme = "amplitude-threshold"`). It keeps an amplitude when the

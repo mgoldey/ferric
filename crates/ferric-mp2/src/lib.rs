@@ -16,6 +16,7 @@
 /// Result certificates of the MP2-family methods.
 pub mod certificate;
 /// The amplitude threshold as a smooth cutoff.
+mod column_file;
 pub mod cutoff;
 /// DLPNO-MP2 pair screening on localized occupieds (Fock-coupled amplitude solve).
 pub mod dlpno_localized;
@@ -83,6 +84,8 @@ pub mod mp3;
 /// MPI-distributed RI-MP2 (aux-band striping across ranks).
 pub mod mpi_rimp2;
 pub mod near_levels;
+/// The occupied gate of a smooth cutoff from tiles of virtuals.
+pub mod occupied_weights;
 pub mod omega_ri_cdd;
 /// Orbital-optimized RI-MP2 with analytic gradients and Cayley rotations.
 pub mod oo_rimp2;
@@ -113,6 +116,8 @@ mod ragged_transport;
 pub mod rimp2;
 #[cfg(feature = "gpu")]
 pub mod rimp2_gpu;
+/// The robust local fit of the three-index integrals, one per occupied.
+pub mod robust_fit;
 /// Spin-component-scaled MP2 (SCS-MP2 and 2-terfc variants).
 pub mod scs;
 /// Analytic gradient of SCS-MP2(2terfc), closed and open shell.

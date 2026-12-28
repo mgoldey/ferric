@@ -6438,6 +6438,19 @@
       }
      ]
     },
+    "spans": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "spans"
+      }
+     ]
+    },
     "tier": {
      "kind": "attribute"
     },

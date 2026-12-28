@@ -11,7 +11,7 @@ been paid. Yet a charge distribution $\phi_i\phi_a$ from a localized pair
 lives near $i$ and $a$, and only auxiliary functions nearby can describe
 it. The integral-direct path uses this. It evaluates only the three-index
 integrals that the retained pairs need, half-transforms them into one small
-strip per occupied orbital, and fits each pair in a local auxiliary basis.
+strip per occupied orbital, and fits each occupied orbital in a local auxiliary basis.
 The solve and the energy are the unchanged ragged machinery of section
 @sec:amplitude-lmp2.
 
@@ -24,14 +24,12 @@ definitions, not equations, and the trivial-limit tests check them.
 
 | Symbol | Meaning | Code name |
 |---|---|---|
-| $D_i$ | auxiliary fit domain of occupied $i$: aux shells within `aux_radius` of its Boys centroid | `aux_dom` |
+| $D_i$ | auxiliary fit domain of occupied $i$: aux shells closer to its Boys centroid than the outer end of the window that starts at `aux_radius` | `fit_dom` |
 | $V_i$ | virtual domain of $i$: virtuals within `virt_radius` of its centroid | `virt_dom` |
 | $\tilde D_i,\ \tilde V_i$ | unions over $i$'s surviving partners | strip rows and columns |
-| $D_{ij} = D_i\cup D_j$ | pair fit domain | `pair_dom` |
 | $C_{ij} = V_i\cup V_j$ | candidate virtuals of a pair | `pair_cands` |
-| $A_i$ | strip of occupied $i$: raw $(P\vert ia)$ for $P\in D_{ij}$, $a\in C_{ij}$, unwhitened | `Strip` |
-| $V_{DD}$ | the metric restricted to $D_{ij}$ | `vdd` |
-| $W_k = L^{-1}A_k$ | whitened strip, $V_{DD} = LL^{\mathsf T}$ | `ws` |
+| $A_i$ | strip of occupied $i$: the raw $(P\vert ia)$ for $P\in\tilde D_i$, $a\in\tilde V_i$ | `Strip` |
+| $c_i$, $R_i$ | the coefficients and the residual of the local fit of $i$ (section @sec:lmp2-robust-local-fit) | `FitFrame` |
 
 | Entry point | Location |
 |---|---|
@@ -42,51 +40,51 @@ definitions, not equations, and the trivial-limit tests check them.
 ## The domain-local fit {#integral-direct-domain-local-fit}
 
 Density fitting (section @sec:closed-shell-ri-mp2) expands $\phi_i\phi_a$ in the auxiliary
-functions. The best coefficients in the Coulomb metric are
-$c = V^{-1}A$, where $A_{P,a} = (P\vert ia)$ and $V_{PQ} = (P\vert Q)$.
-For pair $(i,j)$, restrict that fit to the functions in $D_{ij}$, the
-auxiliary shells near either orbital. Substitute the restricted
-coefficients into the Coulomb product of the two fitted densities:
+functions. The best coefficients in the metric of the operator are
+$c = V^{-1}A$, where $A_{P,a} = (P\vert ia)$ and $V_{PQ} = (P\vert Q)$. With all
+functions, the integrals of a pair are a product of two whitened strips:
 
-$$ J_{ia,jb} = \sum_{P,Q\in D_{ij}} (P\vert ia)\,[V_{DD}^{-1}]_{PQ}\,(Q\vert jb) = (W_i^{\mathsf T}W_j)_{ab}, \qquad V_{DD} = LL^{\mathsf T},\quad W_k = L^{-1}A_k . \label{eq:lmp2-domain-fit} $$
+$$ J_{ia,jb} = \sum_{PQ} (P\vert ia)\,[V^{-1}]_{PQ}\,(Q\vert jb) = (W_i^{\mathsf T}W_j)_{ab}, \qquad V = LL^{\mathsf T},\quad W_k = L^{-1}A_k . \label{eq:lmp2-domain-fit} $$
 
-The right-hand form follows in one line. Factor $V_{DD} = LL^{\mathsf T}$,
-so $V_{DD}^{-1} = L^{-\mathsf T}L^{-1}$, and group each $L^{-1}$ with its
-strip: $A_i^{\mathsf T}L^{-\mathsf T}L^{-1}A_j = (L^{-1}A_i)^{\mathsf T}(L^{-1}A_j)$.
-That is the same Cholesky whitening as section @sec:closed-shell-ri-mp2, applied to one domain.
-
-Check the limit. When $D_{ij}$ holds every auxiliary function, $V_{DD} = V$
-and (@eq:lmp2-domain-fit) is the global RI integral of equation (@eq:closed-shell-ri-mp2-4).
-
-Why one domain for the whole pair, rather than one per orbital? Dunlap's
-robust form, $A_i^{\mathsf T}c_j + c_i^{\mathsf T}A_j - c_i^{\mathsf T}V_{DD}c_j$
-with $c = V_{DD}^{-1}A$, is the fit whose error is quadratic in the error of
-the fitted densities. When one domain and one kernel serve both orbitals,
-substitute $c$: each of the three terms equals $A_i^{\mathsf T}V_{DD}^{-1}A_j$,
-so the sum is the Gram form (@eq:lmp2-domain-fit). The metric and the three-index
-integrals use the same operator, which is why the two forms coincide and
-why the fit error is quadratic, as in section @sec:closed-shell-ri-mp2.
+The right-hand form follows in one line: $V^{-1} = L^{-\mathsf T}L^{-1}$, and each
+$L^{-1}$ goes with its strip. This path never builds these global strips. It fits each
+occupied orbital in the functions near it.
 
 > **Verified equation @eq:lmp2-domain-fit** · the whitened Gram product and the robust form
 >
 > With $V = LL^{\mathsf T}$ for a generic lower-triangular $3\times3$ factor,
 > $W_i^{\mathsf T}W_j = A_i^{\mathsf T}V^{-1}A_j$ in symbols (claim L1), and
 > the robust form $A_i^{\mathsf T}c_j + c_i^{\mathsf T}A_j - c_i^{\mathsf T}Vc_j$ with $c = V^{-1}A$ equals
-> the Gram form (claim L2), so the Dunlap correction cancels identically in one
-> shared domain.
+> the Gram form (claim L2), so Dunlap's correction cancels where both orbitals are
+> fitted in the same functions.
 >
 > | | |
 > |---|---|
 > | Proof | `scripts/local_mp2_fit_pno_sympy.py`, claims L1 and L2 |
 > | Negative control | the runner replaces $W_i^{\mathsf T}W_j$ by $W_i^{\mathsf T}W_i$ (claim L1 fails) |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/lmp2_direct.rs::{fit_domain_group,whiten,chol_lower}` |
+> | Code | `ferric-mp2/src/lmp2_amplitude.rs::whiten_b` (in core) |
 > | Code test | `trivial_limit_matches_global_domain_fit_and_canonical` in `crates/ferric-mp2/tests/lmp2_direct.rs` |
 >
-> <!-- verified: id=lmp2.domain-fit; script=scripts/local_mp2_fit_pno_sympy.py; claim=L1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct.rs::{fit_domain_group,whiten,chol_lower}; rust_test=ferric-mp2/tests/lmp2_direct.rs::trivial_limit_matches_global_domain_fit_and_canonical -->
+> <!-- verified: id=lmp2.domain-fit; script=scripts/local_mp2_fit_pno_sympy.py; claim=L1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_amplitude.rs::whiten_b; rust_test=ferric-mp2/tests/lmp2_direct.rs::trivial_limit_matches_global_domain_fit_and_canonical -->
+
+**One fit for each occupied orbital.** Orbital $i$ has the functions of all shells
+closer to its centre than $r_2 = 1.3\,r_1$, where $r_1$ is `aux_radius`. Between $r_1$ and
+$r_2$ a penalty on the coefficients grows without bound, so a function that crosses
+$r_2$ has already left the fit and the energy has no step. The integrals of a pair are
+Dunlap's robust form of the two fits. Section @sec:lmp2-robust-local-fit derives the
+equations, their error and their limits. The result is one product on the functions of
+both domains:
+
+$$ J_{ij} = \sum_{P\in D_i} c_{P,i}^{\mathsf T}\,\big(A_j + \Phi_i c_j\big)_P + \sum_{P\in D_j\setminus D_i} R_{P,i}^{\mathsf T}\,c_{P,j} . $$
+
+The fit of an orbital does not depend on its partner. One solve per orbital serves all
+its pairs as long as the fits stay in memory or on disk; where neither holds them they are
+solved again (**In less memory**, below). The integrals of a pair do not depend on which other
+pairs there are.
 
 **What the restriction does to the values.** A fit in fewer functions
-describes each density less completely. For a diagonal element this has a
+describes each density less completely. For a diagonal element of a sharp domain $D$ this has a
 sign. Write $\bar D$ for the auxiliary functions outside $D$, $S$ for the
 Schur complement $V_{\bar D\bar D} - V_{\bar DD}V_{DD}^{-1}V_{D\bar D}$ and
 $y = A_{\bar D} - V_{\bar DD}V_{DD}^{-1}A_D$. Block elimination of $V$ gives
@@ -94,7 +92,9 @@ $y = A_{\bar D} - V_{\bar DD}V_{DD}^{-1}A_D$. Block elimination of $V$ gives
 $$ A^{\mathsf T}V^{-1}A - A_D^{\mathsf T}V_{DD}^{-1}A_D = y^{\mathsf T}S^{-1}y \ \ge\ 0 , \label{eq:lmp2-aux-restriction} $$
 
 because $S$ is positive definite. So each fitted $(ia\vert ia)$ can only
-fall when the domain shrinks. Off-diagonal elements have no such sign, and
+fall when the domain shrinks. The same holds for the fit with the penalty: its
+error lies between zero and that of the sharp fit in the functions within $r_1$
+(@eq:lmp2-rlf-own). Off-diagonal elements have no such sign, and
 neither has the energy error. The fit radius changes $J$ values, so the
 one-sided argument of @sec:amplitude-lmp2-amplitude-equations-energy does not cover it.
 
@@ -110,137 +110,50 @@ one-sided argument of @sec:amplitude-lmp2-amplitude-equations-energy does not co
 > | Proof | `scripts/local_mp2_fit_pno_sympy.py`, claim L6 |
 > | Negative control | the runner drops $V_{\bar DD}V_{DD}^{-1}A_D$ from $y$ (claim L6 fails) |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/lmp2_direct.rs::fit_domain_group` |
+> | Code | `ferric-mp2/src/lmp2_direct/robust.rs::schwarz_screen` (the fitted diagonal in one domain) |
 >
-> <!-- verified: id=lmp2.aux-restriction; script=scripts/local_mp2_fit_pno_sympy.py; claim=L6; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct.rs::fit_domain_group; registry=local-mp2 -->
+> <!-- verified: id=lmp2.aux-restriction; script=scripts/local_mp2_fit_pno_sympy.py; claim=L6; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_direct/robust.rs::schwarz_screen; registry=local-mp2 -->
 
-**The code.** `ferric-mp2/src/lmp2_direct.rs::fit_domain_group` handles all
-pairs that share one domain $D_{ij}$. It factors $V_{DD}$ once and whitens
-every distinct occupied of the group with one triangular solve (their
-strips side by side as the right-hand sides): `factor_root` for a group
-fitted from scratch, `factor_reuse::factor_from_parent` for a group whose
-domain extends another group's (below). `GroupWs::gram` then
-forms one product per pair, with no explicit inverse. The product is the
-whole of the pair step. Where the columns $C_{ij}$ are scattered in a strip they
-are copied, for 256 auxiliary functions at a time, and the products of these
-panels are summed. The excerpt has the stage timers removed:
+**The code.** `ferric-mp2/src/robust_fit.rs::FitStore` holds the coefficients of every
+orbital on its domain and its residual on the shells that its later partners have
+beside. `ferric-mp2/src/robust_fit.rs::partner_integrals` forms the product for one
+orbital and up to eight partners. `ferric-mp2/src/lmp2_direct/robust.rs::pair_slots`
+runs the stage: the fits, the bounds of section @sec:integral-direct-pair-skip, the
+occupied gate, then the blocks of all pairs.
 
-<!-- excerpt: ferric-mp2/src/lmp2_direct.rs::gram -->
-```rust
-let a = select_cols(wi.0.slice(rows), &wi.1);
-let b = wj.as_ref().map(|(w, at)| select_cols(w.slice(rows), at));   // none for i == j
-// ...
-let b = b.as_ref().unwrap_or(&a);
-let beta = if r0 == 0 { 0.0 } else { 1.0 };
-general_mat_mul(1.0, &a.t(), b, beta, &mut g);
-```
+**The occupied gate** of the smooth cutoff (section @sec:lmp2-smooth-cutoff-occupied)
+needs the integrals of all pairs of an orbital at once, coupled by the occupied Fock
+matrix. They are made in tiles: all pairs, on two blocks of virtuals. Tiles that fit in the
+budget are kept for the pairs, and the others are made a second time. A pair that the
+distance gate dropped counts as zero there, and so does an integral with a virtual that is out of reach
+of both orbitals. The blocks of virtuals follow from the shapes and
+the budget. The strips and the fits count there with their bytes wherever they are, so
+the storage does not change the blocks.
 
-| Code | Equation |
-|---|---|
-| `a` | the rows `rows` of $W_i$ on the candidate columns $C_{ij}$ |
-| `b` | the same rows and columns of $W_j$; for $i = j$ the product reuses `a` |
-| `g` | $J_{ia,jb}$ over $a,b\in C_{ij}$, passed to the $\varepsilon$ mask of section @sec:amplitude-lmp2 (`mask_pair`) |
+**In less memory.** Three things can leave memory. Where they are does not change a bit of
+the integrals; building the strips in parts changes them by rounding:
 
-Grouping by domain pays because pairs repeat domains, so one Cholesky
-factor serves several pairs (`fit_pairs`). On C20–C48 there were 6–9 times
-more surviving pairs than distinct pair domains, measured 2026-09-05 at the
-earlier maps (virtual radius 12 Bohr, AO tail $10^{-3}$, pair gate on). At
-the current defaults (pair gate off, so every pair is fitted) the ratio is
-smaller and falls with length: 1891 pairs in 251 groups on C20 and 4753 in
-1031 on C32 (6-31G, cc-pVDZ-RI, $\varepsilon = 10^{-4}$, measured
-2026-11-24). On C32, 778 of those groups, 79% of the stage's thread time,
-produce no pair block at all: every element of their pairs falls under the
-mask. Over the whole chain the empty pairs dominate: 2628 of 4753 pairs on
-C32 and 14196 of 18721 on C64 keep no element, and fitting them is most of
-the ungated cost. C64 takes 215.6 s ungated and 37.6 s when the pair gate
-at cal 5.6 skips 13860 of them, with a bit-identical energy (2026-11-24,
-provisional; the table and the interaction-energy check are in section
-@sec:amplitude-lmp2-algorithm, step 5). The gate stays off by default.
+- *The strips.* If all of them fit in the budget, one pass over the integrals builds
+  them. If not, they are built in parts of at most half the budget, and each part goes to scratch
+  disk. This changes the energy by rounding, since the slabs of the integrals are cut
+  differently. The run prints it, and the results have `n_strip_passes` and `strips_on_disk`.
+- *The fits.* They are kept in memory or on disk. If neither takes them, the integrals of the
+  pairs are made first and kept in their place: the fits of as many occupied orbitals $i$ as the
+  budget holds stay, those of the later orbitals $j$ go past them one at a time, and
+  $J_{ij}$, $j\ge i$, is made with the products of the tiles. Then the strips of these $i$ go. A
+  fit is made once for every such block of orbitals up to its own
+  (`ferric-mp2/src/lmp2_direct/pair_rows.rs`). If the budget does not hold the integrals
+  either, each fit is made again whenever a pair or a tile reads it, which takes many times as
+  long. The results have `fits_kept`, `fit_bytes` and `n_fit_solves`, and the run warns if a fit
+  is made more than once.
+- *The tiles*, as above.
 
-**Nested domains share the factor.** The domain of a group often contains
-the domain of a smaller group. On C32, 805 of the 1031 groups have such a
-subset, and on C20, 187 of 251; the largest subset holds a median 94% and
-93% of the group's auxiliary functions (same settings, measured
-2026-12-06). Such a group is fitted from its parent, the largest group whose
-domain is a strict subset of its own. Order the group's auxiliary functions
-as the parent's, $S$, followed by the new ones, $R = D\setminus S$. With
-$L_S$ the parent's factor, solve for $Y$ and factor the Schur complement:
-
-$$ Y = L_S^{-1}V_{SR}, \qquad V_{RR} - Y^{\mathsf T}Y = L_\Sigma L_\Sigma^{\mathsf T}, \qquad L = \begin{pmatrix} L_S & 0 \\ Y^{\mathsf T} & L_\Sigma \end{pmatrix} . \label{eq:lmp2-factor-extension} $$
-
-Multiply out $LL^{\mathsf T}$: the blocks are $L_SL_S^{\mathsf T} = V_{SS}$,
-$L_SY = V_{SR}$ and $Y^{\mathsf T}Y + L_\Sigma L_\Sigma^{\mathsf T} = V_{RR}$,
-so $L$ is the Cholesky factor of $V_{DD}$ in this order, and the
-$\lvert S\rvert^3/3$ part of the factorization is not repeated. The
-whitened strip $W_k = L^{-1}A_k$ splits the same way. Its top rows are
-$L_S^{-1}A_{k,S}$, which is the parent's strip when the parent whitened the
-same occupied. Its bottom rows are
-$L_\Sigma^{-1}(A_{k,R} - Y^{\mathsf T}W_{k,\mathrm{top}})$, so only the
-$\lvert R\rvert$ new rows are solved
-(`ferric-mp2/src/lmp2_direct/factor_reuse.rs::factor_from_parent`).
-
-The product $W_i^{\mathsf T}W_j = A_i^{\mathsf T}V_{DD}^{-1}A_j$ does not
-depend on the order of the auxiliary functions. The pair blocks therefore
-equal the from-scratch ones up to rounding, about $\kappa(V_{DD})$ times
-the unit roundoff, and are not bit-identical to them. The groups form a
-forest (`factor_reuse::build_forest`). A group with no parent is a root and
-is factored from scratch in sorted-shell order. A parent's factor and
-strips stay in memory while its children are fitted; when the scratch
-budget cannot hold an ancestor chain, the group becomes a root. The forest
-is a function of the groups and the scratch budget and never of the thread
-count, so a run is bit-identical across thread counts
-(`factor_reuse_is_bit_identical_across_thread_counts` in
-`crates/ferric-mp2/tests/lmp2_factor_reuse.rs`). A scratch budget of zero
-makes every group a root, and the tests compare against that fit: the
-largest difference in a $J$ element is $1.5\times10^{-14}$ of the largest
-$\lvert J\rvert$ on C20, and the energies agree to $4\times10^{-15}$ Ha
-(`factor_reuse_matches_the_per_group_oracle_c20`).
-
-**One pair at a time.** A group holds the whitened strips of all its
-occupieds. Where the memory budget does not hold them, every group is a root
-and whitens the two strips of one pair at a time
-(`ferric-mp2/src/lmp2_direct.rs::fit_group_by_pair`). An occupied is then
-solved for once per pair instead of once per group. The equation is the same,
-so the blocks agree to rounding. At $\varepsilon = 0$ the pre-flight knows
-every size and chooses. At $\varepsilon > 0$ the size of the pair blocks is
-known only once they are built: if the first pass exceeds the budget through
-the scratch of the fits and not through the solve, all groups are fitted again
-this way. The occupied gate of the smooth cutoff (section
-@sec:lmp2-smooth-cutoff-occupied) doubles the strips of a group. With it, a tree
-whose bounds do not fit beside the blocks built so far goes pair by pair at
-once: the strips are whitened in the order $W_j$, $W_{i'}$, $W_i$, $W_{j'}$, and
-two are held at a time. The choice follows from the pattern and the budget alone. The run
-prints it, and the results record it as `n_groups_by_pair`.
-
-The second strips of the occupied gate are built in the same pass over the
-three-index integrals as the plain ones where the budget holds both with the
-buffers of the pass, and in a second pass otherwise. Both kinds then stay in
-memory if they fit beside the pair blocks, else they go to scratch disk. Under
-`storage = "memory"`, or if the scratch directory has no room or fails while the
-strips are written, they stay in memory, and what the second strips need above
-the budget is allowed with a warning in the output and in the certificate. The run
-prints each of these choices, and the results record them as `n_strip_passes` and
-`strips_on_disk`. The strips of one pass and of two are the same to rounding.
-Local dRPA and LinLCCD build them in the same way.
-
-Where the strips are changes no bit. The size of the integral slabs, the factors
-kept for reuse and the groups fitted at once follow from the shapes and the budget:
-the second strips are counted there with all their bytes if the budget holds them
-beside everything else of this stage, and with none if it does not. In an MPI run
-the ranks may differ. If one goes over its budget, the first rank of each node prints
-it, with that rank's number and figures, and the record of every rank has it.
+Under `storage = "memory"`, or if the scratch disk has no room or fails, the strips, or the
+integrals in their place where those are not larger, stay in memory over the budget, with a
+warning in the output and in the certificate.
+In an MPI run the ranks may differ. If one goes over its budget, the first rank of
+each node prints it with that rank's figures, and the record of every rank has it.
 `strips_on_disk` is true if any rank had strips on disk.
-
-A tree is one serial task, because a child needs its parent's factor. Trees
-are split until none holds more than a fixed fraction of the estimated
-work, and workers take the largest tree first. On C32, 979 of the 1031
-groups extend a parent and 52 are roots. The pair stage takes 15.20 to
-15.29 s there and 2.68 to 2.78 s on C20; the build without the forest took
-17.40 to 17.86 s and 3.41 to 3.60 s (6 threads, three interleaved runs,
-2026-12-06, before the occupied gate, which about doubles the pair stage: 1.6
-to 3.5 s on C16 and 7.4 to 15.4 s on C24 with 4 threads, 2026-12-26). The correlation
-stage was then 1.84 times the canonical RI-MP2
-time on C32 and 2.77 times on C20.
 
 ## The algorithm and what each map truncates {#integral-direct-algorithm-each-map-truncates}
 
@@ -249,17 +162,16 @@ time on C32 and 2.77 times on C20.
 | 1 | the pair gate of section @sec:amplitude-lmp2-algorithm (off by default), giving surviving pairs and per-occupied partner lists | `ferric-mp2/src/lmp2_amplitude.rs::pair_gate_keep` |
 | 2 | the maps: $D_i$, $V_i$ and each orbital's AO-shell support (`ao_tail`, on the norm of the coefficients per atom) | `ferric-mp2/src/lmp2_direct.rs::build_locality_maps` |
 | 3 | occupieds grouped by nearest atom to their Boys centroid; per batch, evaluate only the $(\mu\nu\vert P)$ shell triples needed and half-transform into per-occupied strips $A_i$ over $\tilde D_i\times\tilde V_i$ | `ferric-mp2/src/lmp2_direct.rs::collect_strips`, `ferric-mp2/src/lmp2_direct.rs::eval_batch` |
-| 4 | the metric, only for $(P\vert Q)$ shell pairs inside some $\tilde D_i^2$. This is exact for the domain-local fit, which never reads a metric element outside a pair domain | `ferric-mp2/src/lmp2_direct.rs::strips_and_metric` |
-| 5 | per pair-domain group: Cholesky once (extended from the parent group's factor when the domains nest), whiten each distinct occupied once, $J_{ij} = W_i^{\mathsf T}W_j$, the Eq-8 mask and the Fock-propagated screen, the `PairBlock` | `ferric-mp2/src/lmp2_direct.rs::fit_pairs` |
+| 4 | the metric, only for $(P\vert Q)$ shell pairs of a strip row and a function of the same orbital's fit domain. The fit and its residual read no other element | `ferric-mp2/src/lmp2_direct.rs::strips_and_metric` |
+| 5 | one fit per occupied, the occupied gate from tiles, then per pair $J_{ij}$, the Eq-8 mask and the Fock-propagated screen, the `PairBlock` | `ferric-mp2/src/lmp2_direct/robust.rs::pair_slots` |
 | 6 | PCG, tolerance policy and Hylleraas energy, unchanged | section @sec:amplitude-lmp2 |
 
-**Strips.** A pair $(i,j)$ reads rows $D_i\cup D_j$ and columns
-$V_i\cup V_j$ from the two strips $A_i$ and $A_j$. So a strip must cover
+**Strips.** The integrals of a pair $(i,j)$ and the residuals of its fits read rows
+$D_i\cup D_j$ and columns $V_i\cup V_j$ from the two strips $A_i$ and $A_j$. So a strip must cover
 the union over all of an orbital's partners, $\tilde D_i\times\tilde V_i$,
 and then one strip serves every pair that $i$ belongs to. The strips are
-unwhitened: they hold the same raw values as the global tensor, only for
-the rows and columns that survive. Whitening happens per group in stage 5,
-because $L$ depends on the pair domain.
+raw: they hold the same values as the global tensor, only for
+the rows and columns that survive.
 
 **Two kinds of map.** As in @sec:amplitude-lmp2-options-change-equation, a map either removes amplitudes and
 leaves every kept $J$ value alone, or it changes the $J$ values.
@@ -270,8 +182,8 @@ leaves every kept $J$ value alone, or it changes the $J$ values.
   - The pair gate (`gate_cal`), as in section @sec:amplitude-lmp2-algorithm.
   - The virtual domains (`virt_radius`). The candidate set
     $C_{ij} = V_i\cup V_j$ restricts rows and columns of pair $(i,j)$ alike,
-    so the pattern stays swap-closed, and selecting columns of $W_i$ and
-    $W_j$ leaves each kept product unchanged.
+    so the pattern stays swap-closed, and selecting columns of the two
+    fits leaves each kept product unchanged.
   - The candidate screen (`virt_schwarz_kappa` $=\kappa$). With $\varepsilon > 0$
     it removes $a$ from $C_{ij}$ unless $q_{ia}q^{\max}_j \ge \kappa\varepsilon$
     or $q_{ja}q^{\max}_i \ge \kappa\varepsilon$, where
@@ -550,153 +462,26 @@ amount per CH$_2$ is constant.
 
 With an attenuated operator most distant pairs end empty: every element of
 the fitted $J_{ij}$ falls below $\varepsilon$, the mask keeps nothing, and the
-pair adds nothing to the energy. Stage 5 still fits them. A pair costs its
-share of the group's Cholesky and whitening and one Gram product, and the
-product is thrown away. The skip removes those pairs before the fit, by
-proof: it bounds every element the retention test reads from data stage 5
-already holds, and drops the pair only when the bound is below the
-threshold. A skipped pair is one whose blocks the mask would have removed,
-so the energy is bitwise the energy without the skip.
+pair adds nothing to the energy. The skip leaves those pairs out before their product
+is made, by proof: it bounds every element that the retention test reads, and drops the pair only
+when the bound is below the threshold. The mask would have removed every element of such a pair.
 
-**What has to be bounded.** The retention test of a pair reads
+**The bound.** The retention test of a pair reads
 $g = s\,J_{ia,jb}$ for $a,b\in C_{ij}$, with $s$ the spin-scale of the mask,
 and, with the Fock screen on, the dressed gate $\tilde g$ of section
-@sec:amplitude-lmp2-fock-screen, compared with $\kappa\varepsilon$. The $J$
-it reads is the computed one. Write
-$a = A_i[D, a]$ and $b = A_j[D, b]$ for the strip columns on
-$D = D_{ij}$, as stage 3 produced them, and $V = V_{DD}$ for the metric
-block. Then $J_{ab} = a^{\mathsf T}V^{-1}b$. The strips already carry the
-AO tail and the Schwarz skip, so a bound on this product covers both maps
-with no tail term of its own: nothing below treats a strip column as the
-integral of a function.
-
-**Splitting the domain.** Split $D$ into $A = D_i$ and $B = D_j\setminus
-D_i$. Scale each block by its own metric, $\alpha = \mathrm{diag}(V_{AA},
-V_{BB})^{-1/2}a$ and likewise $\beta$, so that
-
-$$ V = \mathrm{diag}(V_{AA},V_{BB})^{1/2}\,(I + X)\,\mathrm{diag}(V_{AA},V_{BB})^{1/2},\qquad X = \begin{pmatrix}0 & Y\\ Y^{\mathsf T} & 0\end{pmatrix},\qquad Y = V_{AA}^{-1/2}V_{AB}V_{BB}^{-1/2}. $$
-
-Then $J = \alpha^{\mathsf T}(I+X)^{-1}\beta$. Expand the inverse once,
-$(I+X)^{-1} = I - X + X^2(I+X)^{-1}$, which is an identity for any $X$
-with $I+X$ invertible:
-
-$$ J = \alpha_A\!\cdot\beta_A + \alpha_B\!\cdot\beta_B - \bigl(\alpha_A^{\mathsf T}Y\beta_B + \alpha_B^{\mathsf T}Y^{\mathsf T}\beta_A\bigr) + \alpha^{\mathsf T}X^2(I+X)^{-1}\beta . $$
-
-The eigenvalues of $X$ are $\pm$ the singular values of $Y$, so with
-$\gamma = \lVert Y\rVert_2 < 1$ the last term is at most
-$\gamma^2/(1-\gamma)\,\lVert\alpha\rVert\lVert\beta\rVert$. Take
-$u_A\ge\lVert\alpha_A\rVert$, $u_B\ge\lVert\alpha_B\rVert$ and likewise
-$v_A$, $v_B$, all maximised over the columns. Every element obeys
-
-$$ \lvert J_{ab}\rvert \le u_Av_A + u_Bv_B + \gamma\,(u_Av_B + u_Bv_A) + \frac{\gamma^2}{1-\gamma}\sqrt{u_A^2+u_B^2}\,\sqrt{v_A^2+v_B^2}. \label{eq:lmp2-pair-skip-bound} $$
-
-Check the limit $V_{AB} = 0$: $\gamma = 0$, the fit separates, and the
-bound is $u_Av_A + u_Bv_B$, the Cauchy–Schwarz bound on each block.
-
-**Where each factor comes from.** None of them needs the pair's own
-Cholesky.
-
-- $u_A$ is $\max_a\lVert V_{D_iD_i}^{-1/2}a_{D_i}\rVert$, occupied $i$'s
-  fitted norm on its own domain, which the κ screen already computes.
-- $v_B$ is $j$'s own-domain norm. It bounds $\lVert V_{BB}^{-1/2}b_B\rVert$
-  because $B\subseteq D_j$ and a fit on fewer functions has the smaller
-  diagonal (@eq:lmp2-aux-restriction).
-- $u_B$ bounds $\lVert V_{BB}^{-1/2}a_B\rVert$. Pad $a_B$ with zeros to
-  all of $D_j$; by the same monotonicity its fitted norm on $D_j$ is at
-  least as large, $\lVert L_j^{-1}(a_B, 0)\rVert$, with $L_j$ the Cholesky
-  factor of $V_{D_jD_j}$. Two bounds on that are cheap: $\lVert
-  a_B\rVert/\sqrt{\lambda_j}$, and the shell-by-shell triangle inequality
-  $\sum_{P\in B}\lVert L_j^{-1}[:,P]\rVert_F\,\lVert a_P\rVert$. The code
-  takes the smaller. $v_A$ is the same with $L_i$ and $j$'s strip rows on
-  $D_i$.
-- $\gamma \le \lVert V_{AB}\rVert_F/\sqrt{\lambda_i\lambda_j}$, or with one
-  side whitened shell by shell, $\gamma\le\sum_{P\in A}\lVert
-  L_i^{-1}[:,P]\rVert_F\lVert V_{PB}\rVert_F/\sqrt{\lambda_j}$ and its
-  mirror. The code takes the smallest of the three.
-- $\lambda_k$ floors $\lambda_{\min}(V_{D_kD_k})$, and by Cauchy interlacing
-  every principal sub-block, $A = D_i$ and $B\subseteq D_j$ among them. Two
-  floors are proved and the larger is used. The trace floor follows from
-  $\operatorname{tr}V^{-1} = \lVert L^{-1}\rVert_F^2 \ge 1/\lambda_{\min}$,
-  applied to the computed factor with the worst-case rounding of the next
-  paragraph:
-  $\lambda_k = (1-\rho)^2/\big((1+\gamma_{d^2+1})\lVert\hat
-  Z\rVert_F^2\big) - \eta$, with $\hat Z$ the computed $L^{-1}$. It is
-  refused (nothing is proved for that occupied) when it is not positive
-  or $\theta > \tfrac14$. The trace counts every small eigenvalue, so it
-  can sit a factor $d$ below $\lambda_{\min}$. The
-  second floor is tighter: power iteration on $V^{-1}$ estimates
-  $\lambda_{\min}$ from above, and $\sigma = \lambda_{\mathrm{est}}/2$
-  (then $/10$) is accepted only if the Cholesky of $V - (\sigma + c)I$
-  succeeds, with $c = 2\,(\eta + 4u\max_k v_{kk})$. By Rump's theorem (BIT 46 (2006) 433) a completed
-  floating-point Cholesky of $M - cI$ proves $M$ positive definite, so
-  $\lambda_{\min}(V) > \sigma$.
-
-The norms $\lVert a_B\rVert$, $\lVert b_A\rVert$ and $\lVert
-V_{AB}\rVert_F$ come from per-shell tables: the squared strip norm of each
-occupied on each auxiliary shell, and the squared Frobenius norm of each
-metric shell block. A shell block that stage 4 never computed has no table
-entry, and a pair that would need one is not bounded.
-
-**The computed $J$.** Stage 5 forms $J$ in floating point, and the
-allowance for that is worst case, to all orders, in the standard model
-of Higham (*Accuracy and Stability of Numerical Algorithms*, 2nd ed.),
-with $u = 2^{-53}$ and $\gamma_n = nu/(1-nu)$. Let $V$ be a $d\times d$
-block with $\lambda \le \lambda_{\min}(V)$.
-
-- Cholesky (Thm 10.3): $\hat L\hat L^{\mathsf T} = V + \Delta V$ with
-  $\lvert\Delta V\rvert \le \gamma_{d+1}\lvert\hat L\rvert\lvert\hat
-  L^{\mathsf T}\rvert$. Then $\lVert\Delta V\rVert_2 \le
-  \gamma_{d+1}\lVert\hat L\rVert_F^2$ and $\lVert\hat L\rVert_F^2 =
-  \operatorname{tr}(V+\Delta V) \le \operatorname{tr}V +
-  \gamma_{d+1}\lVert\hat L\rVert_F^2$, so
-  $\lVert\Delta V\rVert_2 \le \eta = \gamma_{d+1}\operatorname{tr}V/(1-\gamma_{d+1})$.
-  The trace, not $\lVert V\rVert_F$, is the right scale: $\operatorname{tr}V$
-  can reach $\sqrt d\,\lVert V\rVert_F$. Write $\delta = \eta/\lambda$.
-- Triangular solves (Thm 8.5): each column obeys $(\hat L + \delta L)\hat
-  x = a$, $\lvert\delta L\rvert \le \gamma_{2d}\lvert\hat L\rvert$ ($\gamma_{2d}$
-  rather than $\gamma_d$, for blocked BLAS). With $\theta =
-  \gamma_{2d}\lVert\hat L\rVert_F\lVert\hat L^{-1}\rVert_2 \le \tfrac14$,
-  $\lVert\hat x - \hat L^{-1}a\rVert \le \rho\lVert\hat L^{-1}a\rVert$,
-  $\rho = \theta/(1-\theta)$.
-- Products and sums: a length-$n$ dot product is off by at most
-  $\gamma_n\lvert x\rvert^{\mathsf T}\lvert y\rvert$.
-
-Then, with $N_a = \lVert V^{-1/2}a\rVert \le \lVert u\rVert/\sqrt{1-\gamma}$
-and the same for $N_b$, $\lambda = (1-\gamma)\min(\lambda_i,\lambda_j)$
-for the union block, and $\operatorname{tr}V_{DD} \le
-\operatorname{tr}V_{D_iD_i} + \operatorname{tr}V_{D_jD_j}$,
-$$
-\lvert\hat J - a^{\mathsf T}V^{-1}b\rvert \le N_aN_b\,
-\frac{\delta + (1+\rho)^2(1+\gamma_{2d}) - 1}{1-\delta}.
-$$
-The Cholesky term is $\lvert a^{\mathsf T}(V+\Delta V)^{-1}b -
-a^{\mathsf T}V^{-1}b\rvert \le N_aN_b\,\delta/(1-\delta)$, and
-$\lVert\hat L^{-1}a\rVert \le N_a/\sqrt{1-\delta}$; the solves move each
-column by the factor $1+\rho$; the product adds $\gamma_{2d}$. Nothing is
-proved when $\delta \ge \tfrac12$ or $\theta > \tfrac14$. The code adds
-this allowance, and a relative slack of $10^{-9}$, to
-(@eq:lmp2-pair-skip-bound) before it compares
-(`ferric-mp2/src/lmp2_pair_skip.rs::roundoff_allowance`).
-
-The own-domain norms $u_A$ and $v_B$ are themselves computed through a
-Cholesky factor. Since $V \succeq \lambda I$ and $\Delta V \preceq \eta I$,
-$V + \Delta V \preceq (1+\delta)V$, so $a^{\mathsf T}V^{-1}a \le
-(1+\delta)\lVert\hat L^{-1}a\rVert^2$, and the solve gives
-$\lVert\hat L^{-1}a\rVert \le \lVert\hat x\rVert/(1-\rho)$. Each computed
-norm, and each computed shell block norm of $\hat L_k^{-1}$, is therefore
-multiplied by $\sqrt{1+\delta}\,(1+\gamma_{d^2+2})/(1-\rho)$
-(`ferric-mp2/src/lmp2_pair_skip.rs::norm_inflation`). The sums that build
-$u_B$, $v_A$ and $\gamma$ from the tables are multiplied by
-$1+\gamma_{d^2+4}$. The exact quantity bounded is the one stage 5 would
-form from the stored strips and metric blocks; those are the same arrays
-the fit reads. Claim 10 of the proof applies every one of these
-perturbations at its largest allowed size, the Cholesky one along the
-lowest eigenvector, and checks the allowance, the floor and the
-inflation against them.
+@sec:amplitude-lmp2-fock-screen, compared with $\kappa\varepsilon$. The integrals are
+bounded shell by shell from the largest column norm of each fit, each residual and each strip on
+each auxiliary shell (@eq:lmp2-rlf-bound). These norms are taken from the
+arrays that the product reads. So the bound covers `ao_tail` and `schwarz_skip` with no
+term of its own, and it needs no eigenvalue of the metric. The code adds a relative slack
+of $10^{-9}$ for the rounding of both sides, which is relative to the same sum.
 
 **The Fock-dressed gate.** If every element obeys $\lvert g_{cb}\rvert\le
 G$, the dressed gate $\tilde g = g + F't_0 + t_0F'$ with $t_0 = -g/\Delta$
-obeys $\lvert\tilde g_{ab}\rvert \le G(1 + w_a + w_b) \le G(1 + 2w_{\max})$,
+obeys
+
+$$ \lvert\tilde g_{ab}\rvert \le G\,(1 + w_a + w_b) \le G\,(1 + 2w_{\max}), \label{eq:lmp2-pair-skip-dressed} $$
+
 where $w_a = \sum_{c\neq a}\max(\lvert F_{ac}\rvert,\lvert
 F_{ca}\rvert)/D_c$ over the full virtual space and $D_c = f_{cc} + \min
 f_{vv} - 2\max f_{oo}$. These are the weights of
@@ -709,116 +494,40 @@ builders use for $f_{aa}+f_{cc}-f_{ii}-f_{jj}$, so it is never above the
 denominator either gate computes. The orders differ by a factor of 2 only
 when the gap is at the rounding scale.
 
-**The code.** `ferric-mp2/src/lmp2_pair_skip.rs::fitted_bound` evaluates
-(@eq:lmp2-pair-skip-bound). The excerpt is copied with the field
-destructuring removed:
+**The code.** `ferric-mp2/src/lmp2_direct/robust.rs::pair_bounds` takes the norms once for each occupied
+and bounds every pair this rank makes with `ferric-mp2/src/robust_fit.rs::FitNorms`. The
+cost of a pair is one sum over the shells.
 
-<!-- excerpt: ferric-mp2/src/lmp2_pair_skip.rs::fitted_bound -->
-```rust
-let finite = [u_a, u_b, v_a, v_b, gamma].iter().all(|x| x.is_finite());
-if !finite || !(gamma < 1.0) {
-    return None; // no convergent remainder: nothing is proved
-}
-// gamma^2/(1-gamma) ||u|| ||v||
-let rem = gamma * gamma / (1.0 - gamma) * u_a.hypot(u_b) * v_a.hypot(v_b);
-// uA vA + uB vB + gamma (uA vB + uB vA) + remainder
-Some(u_a * v_a + u_b * v_b + gamma * (u_a * v_b + u_b * v_a) + rem)
-```
+- With the occupied gate on, a pair is left out only if that gate gives it no
+  weight either.
+- The occupied gate reads the integrals of all pairs. There a pair counts as zero if the
+  bound is below $10^{-16}$, which is under the rounding of the sums.
+- `pair_skip = "audit"` makes every pair and records the largest ratio of a computed
+  element to its bound. Zero violations mean something only when
+  `pair_skip_audit_n`, the number of pairs compared, is not zero.
 
-- `ferric-mp2/src/lmp2_direct.rs::prove_empty_pairs` builds the tables and
-  the floors once per occupied before stage 5. It then attempts the bound
-  for each off-diagonal pair this rank fits; under `on`, only for the
-  pairs the prefilter keeps. A diagonal pair is never attempted, and a
-  pair with $\gamma\ge 1$ gets no bound. Per occupied it costs one
-  $L^{-1}$, one shifted Cholesky, forty power-iteration steps and one
-  whitening of the whole strip; per pair, sums over the shells of the two
-  domains.
-- A skipped pair keeps its place in its group and pushes an empty block.
-  The group's union of candidates and its whitening are unchanged, so the
-  pairs that remain get bit-identical $J$. A group whose pairs are all
-  skipped is not fitted at all.
-- `pair_skip = "audit"` attempts the bound on every off-diagonal pair
-  this rank fits, with no prefilter, and skips nothing. For each pair that
-  gets a finite bound it records the ratio of the largest computed
-  element to the bound. Diagonal pairs are not attempted, and a pair whose
-  bound is refused ($\gamma\ge 1$) has none, so neither enters the
-  comparison. Zero violations therefore means
-  something only when `pair_skip_audit_n`, the number of pairs compared,
-  is not zero.
-
-**Why only attenuated operators.** The bound holds for any
-positive-definite kernel. For erfc the Fourier transform
+**Why only attenuated operators by default.** The bound holds for every operator the
+fit takes. It is below the threshold early only where the strips have a short tail. For erfc the Fourier transform
 $4\pi(1-e^{-k^2/4\omega^2})/k^2$ is positive, so the metric is positive
-definite and the fit is a projection (claim 3 of the proof); terfc keeps
-that property, terf does not and is refused. The bound proves a pair only
-when $\gamma < 1$, which needs the metric coupling between the two
-domains to be small next to the domains' smallest eigenvalues. With
-Coulomb, $V_{AB}$ decays as a power of the distance and $\gamma$ stays
-above 1 at chemical sizes. `pair_skip = "auto"`, the default, therefore
+definite and the fit has a minimum (claim 1 of the proof). terfc keeps
+that property; terf does not and is refused. `pair_skip = "auto"`, the default,
 turns the skip on for erfc and terfc and off for Coulomb.
 
-> **Verified equation @eq:lmp2-pair-skip-bound** · the provable-empty pair bound
+> **Verified equation @eq:lmp2-pair-skip-dressed** · the bound of the dressed gate
 >
-> The block-Neumann split in symbols on a $1+1$ block (claim 1); Schur
-> monotonicity, which makes $v_B$ a bound (claim 2); the erfc Fourier
-> transform is positive (claim 3); the bound against a direct dense solve
-> on random and adversarial SPD instances, where the adversarial one needs
-> the $\gamma^2$ remainder (claim 4); the eigenvalue floor (claim 5); and
-> the dressed-gate bound on random Fock matrices (claim 6); the
-> shift-verified eigenvalue floor (claim 7); and the shell-wise
-> alternatives for $u_B$, $v_A$ and $\gamma$ (claim 8); and the prefilter's
-> lower bound on $u_Av_A$ (claim 9); and the worst-case rounding
-> allowances (claim 10).
+> The Fourier transform of the erfc kernel in symbols (claim 1), and the bound of the
+> dressed gate on random Fock matrices and pair blocks, half of them with every element
+> at the bound (claim 2).
 >
 > | | |
 > |---|---|
-> | Proof | `scripts/lmp2_attenuated_pair_skip_sympy.py`, claims 1 to 10 |
-> | Negative control | the runner drops the $\gamma^2$ remainder (claim 4 fails), and eight more mutations |
+> | Proof | `scripts/lmp2_attenuated_pair_skip_sympy.py`, claims 1 and 2 |
+> | Negative control | the runner drops the Fock weights (claim 2 fails) |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/lmp2_pair_skip.rs::{fitted_bound,eigen_floor,verified_floor,proved_empty}` |
+> | Code | `ferric-mp2/src/lmp2_pair_skip.rs::{unit_fock_weight,proved_empty}` |
 > | Code test | `pair_skip_is_bitwise_and_its_audit_holds_under_erfc` in `crates/ferric-mp2/src/lmp2_direct.rs` |
 >
-> <!-- verified: id=lmp2.pair-skip; script=scripts/lmp2_attenuated_pair_skip_sympy.py; claim=4; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_pair_skip.rs::{fitted_bound,eigen_floor,verified_floor,proved_empty}; registry=local-mp2 -->
-
-**A cost-only prefilter.** Under `on` the bound is not evaluated for every
-pair. The $\gamma$-free terms $|s|(u_Av_A + u_Bv_B)$ already decide most
-pairs: once they reach $\varepsilon$ divided by the dressing, no value of
-$\gamma$ can prove the pair. The prefilter bounds those terms from below
-with data stage 5 already holds, the strip table $t$ and the metric
-shell-block norms. Write $f_P = \lVert V_{PP}\rVert_F^2$, $F_i = \lVert
-V_{D_iD_i}\rVert_F \ge \lambda_{\max}$ and $m_i = \min_{P\in D_i}\sqrt{f_P}$.
-Every diagonal element of $V_{PP}$ is at most $\sqrt{f_P}$, so $\lambda \le
-\lambda_{\min} \le m_i$, and $\lVert L^{-1}[:,P]\rVert_F^2 = \sum_{k\in P}
-(V^{-1})_{kk} \ge \dim P/\sqrt{f_P}$. Then
-
-- the own-domain norm satisfies $u_A \ge \sqrt{\max_{P\in D_i} t_i[P]/F_i}$;
-- both alternatives for the cross norm give $v_A \ge
-  \min\big(\sqrt{\sum_{P\in D_i} t_j[P]/m_i},\ \sum_{P\in D_i}\sqrt{\dim P\,
-  t_j[P]/\sqrt{f_P}}\big)$;
-- $v_B$ and $u_B$ follow with $i$ and $j$ exchanged, over $B$.
-
-The prefilter runs in two stages. Stage 1 uses these table bounds alone.
-Stage 2 whitens the occupieds that stage 1 keeps, which is the cheap part
-of the own-domain work, and replaces the bounds on $u_A$ and $v_B$ by the
-computed own norms; the norm inflation is at least 1. Only the occupieds
-of pairs that survive stage 2 get the eigenvalue floor, the Cholesky
-inverse and the power iteration, about three quarters of the bound's
-cost. A pair whose lower bound, times 0.999, reaches the cutoff is not
-attempted.
-
-The prefilter decides cost only. A pair it leaves out is fitted as
-before, so a wrong cut can lose a skip but never cause one. Claim 9 of
-the proof checks the lower bound. In code, an inverted cut must prove
-nothing, and the filtered and unfiltered runs must prove the same pairs.
-The audit mode does not prefilter.
-
-A mutation of the bound itself has to be checked differently. A mutant
-that drops the $\gamma$-free terms $u_Av_A + u_Bv_B$ from the bound AND
-from the prefilter's cut is self-consistent: filtered and audit runs
-prove the same pairs, so the proved-count check cannot see it. The code
-test runs it on octane at $\varepsilon = 10^{-5}$, where it proves kept
-pairs empty: the ragged system must change and the audit must count
-violations (21 at each of $\omega = 1, 2$).
+> <!-- verified: id=lmp2.pair-skip; script=scripts/lmp2_attenuated_pair_skip_sympy.py; claim=2; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_pair_skip.rs::{unit_fock_weight,proved_empty}; registry=local-mp2 -->
 
 **Where the skip can run.** terfc needs the interpolation tables at
 `FERRIC_TERF_TABLE_DIR`; without them the run errors before the skip
@@ -826,48 +535,6 @@ starts. `schwarz_skip` is refused for terfc outside the box where its
 Schwarz bound was validated, $r_0\in[0.3, 2.5]$ Å and $r_0\omega \le 8.9$
 (`ferric-integrals/src/schwarz.rs::TERFC_SCHWARZ_R0_ANG`), so a terfc run
 with $r_0 < 0.3$ Å needs `schwarz_skip = 0`.
-
-**What is measured.** On n-alkanes with 6-31G / cc-pVDZ-RI, $\varepsilon =
-10^{-4}$, the production maps, the Fock screen on and erfc at $\omega =
-0.2223$ Bohr$^{-1}$ (0.42 Å$^{-1}$, the CLI default), measured 2026-11-25 on
-one node with 6 threads (provisional; raw data and drivers in the wiki note
-`lmp2-attenuated-pair-skip-2026-11-24`):
-
-| alkane | pairs | empty | proved empty | LMP2 wall, skip off → on | stage 5, off → on |
-|---|---|---|---|---|---|
-| C$_{20}$ | 1891 | 971 | 13 | 6.65 → 7.10 s | 3.83 → 4.33 s |
-| C$_{32}$ | 4753 | 3197 | 835 | 28.4 → 26.4 s | 19.6 → 17.5 s |
-| C$_{48}$ | 10585 | 8181 | 3931 | 92.6 → 66.8 s | 61.8 → 36.0 s |
-
-Each entry is the mean of two runs; the correlation energy has the same bits
-with the skip on and off in every run. At $\omega = 1$ Bohr$^{-1}$ (one run
-each) the skip proves 1025 of 3514 empty pairs at C$_{32}$ and 4329 of 8690
-at C$_{48}$, where the LMP2 wall drops from 92.3 to 59.9 s. The table was
-measured without the prefilter; the bound itself then cost 0.5 s at
-C$_{20}$ and 1.5 to 1.8 s at C$_{48}$, and at C$_{20}$, where it proves
-almost nothing, that was a 7% loss. With the prefilter (same settings, two
-runs each) the bound costs 0.2 s at C$_{20}$, 1.0 s at C$_{32}$ and 1.8 s at
-C$_{48}$, and proves the same pairs. C$_{20}$ is still slower than with the
-skip off: stage 5 takes 0.33 s longer on average, because the 22 occupieds
-the proof needs still get their floors. At C$_{32}$ the LMP2 wall goes from
-29.4 to 25.9 s, and at C$_{48}$ from 93.0 to 67.4 s.
-
-Pairs end empty from about 10 Bohr between the Boys centroids, and every
-pair past 20 Bohr is empty. The proof starts near 42 Bohr (37 Bohr at
-$\omega = 1$). Between 30 and 45 Bohr the bound is finite but held up by
-the cross terms $u_Av_A$ and $u_Bv_B$: a strip's rows on the other
-occupied's domain, against an own-domain norm of about 0.4. Past 55 Bohr
-the floating-point allowance dominates it.
-
-The audit mode measured the bound against the computed elements on alkanes
-C$_8$ to C$_{32}$, the water, methane and ethylene dimers, naphthalene, an
-all-trans C$_{32}$H$_{34}$ polyene, and the water dimer and octane in
-aug-cc-pVDZ / aug-cc-pVDZ-RI, at both $\omega$. Over those 22 runs the
-largest ratio of a computed element to its bound is $4.75\times10^{-3}$, and
-no pair proved empty kept a block. Among pairs whose bound is within a
-factor 10 of $\varepsilon$, the largest ratio is $1.65\times10^{-4}$. The
-aug-cc-pVDZ runs are too small for the skip to prove anything, so its reach
-with diffuse functions is not measured.
 
 ## Memory and determinism {#integral-direct-memory-determinism}
 
@@ -888,8 +555,7 @@ with diffuse functions is not measured.
   C20 (6-31G, 6 threads) stage 3 took 4.9–5.9 s at every cap from 1 MiB to 2 GiB, while its
   resident set fell from 2.3 GB at 2 GiB to 0.35 GB at 64 MiB.
 - `DirectConfig::scratch_budget_bytes` (2 GiB by default) is the cap of the
-  other stage-3 and stage-5 scratch: the aux-major pass, the κ screen's
-  own-domain store and the fitted pair assembly. It also bounds the slab
+  other stage-3 scratch, the aux-major pass. It also bounds the slab
   cap from above.
 - The opt-in exact reference still forms the global tensor. Only the
   reference makes a run not reduced-cost.
@@ -904,7 +570,7 @@ with diffuse functions is not measured.
 
 | Option | Trivial limit | CLI default | Effect |
 |---|---|---|---|
-| `aux_radius` | at least $10^5$ Bohr (global fit) | 10.0 Bohr | auxiliary fit domain |
+| `aux_radius` | at least $10^5$ Bohr (global fit) | 10.0 Bohr | fit domain of each occupied: whole up to this distance, gone at 1.3 times it (section @sec:lmp2-robust-local-fit). The window stays open at `switch_ratio = 1` |
 | `virt_radius` | all virtuals | 20.0 Bohr | virtual domain on dipole centroids: whole up to this distance, gone from it over 0.9 on (section @sec:lmp2-smooth-cutoff-maps) |
 | `ao_tail` | 0.0 keeps every shell | 1e-4 | the part of an orbital on an atom is whole from this norm of its coefficients on and gone below a third of it |
 | `schwarz_skip` | 0.0 evaluates every triple (bit-identical to a run without the cut) | 1e-5 | Cauchy–Schwarz cut on batch triples: smooth by default, whole from this bound (@eq:smooth-cutoff-skip) on and not evaluated below half of it; with `switch_ratio = 1` a triple is skipped where $\sqrt{\max(P\vert P)}\,Q(\mu\nu)\,w(\mu\nu) <$ the threshold, with both factors from the run's operator and $w$ the orbital-coefficient weight above |
@@ -977,13 +643,13 @@ makes no scaling claim. The measurement runs the CLI (`rimp2` and
 
 | Source | Used for |
 |---|---|
-| `crates/ferric-mp2/src/lmp2_direct.rs` module documentation, `fit_domain_group`, `DirectConfig` | the pipeline, the maps, the exactness anchor and the artifact hypothesis |
+| `crates/ferric-mp2/src/lmp2_direct.rs` module documentation, `DirectConfig` | the pipeline, the maps, the exactness anchor and the artifact hypothesis |
 | `crates/ferric-mp2/tests/lmp2_map_ablation.rs` (`probe_map_ablation`), measured 2026-11-17 | the per-map $\varepsilon = 0$ errors |
 | `scripts/local_mp2_fit_pno_sympy.py`, claims L1, L2, L6 | verified equations @eq:lmp2-domain-fit and @eq:lmp2-aux-restriction |
+| `crates/ferric-mp2/src/robust_fit.rs`, `crates/ferric-mp2/src/lmp2_direct/robust.rs` | the fits, the tiles and the pairs |
 | `scripts/lmp2_direct_maps_sympy.py`, claims 1 to 3 | verified equations @eq:lmp2-map-pattern, @eq:lmp2-map-value, @eq:lmp2-map-both |
-| `scripts/lmp2_attenuated_pair_skip_sympy.py`, claims 1 to 10 | verified equation @eq:lmp2-pair-skip-bound |
-| `crates/ferric-mp2/src/lmp2_pair_skip.rs`, `crates/ferric-mp2/src/lmp2_direct.rs::prove_empty_pairs` | the pair skip and its audit |
-| S. M. Rump, "Verification of positive definiteness", BIT Numer. Math. 46 (2006) 433 | the shifted-Cholesky eigenvalue floor |
+| `scripts/lmp2_attenuated_pair_skip_sympy.py`, claims 1 and 2 | verified equation @eq:lmp2-pair-skip-dressed |
+| `crates/ferric-mp2/src/lmp2_pair_skip.rs`, `crates/ferric-mp2/src/lmp2_direct/robust.rs::pair_bounds` | the pair skip and its audit |
 | `crates/ferric-mp2/tests/lmp2_map_ablation.rs` | the $\varepsilon = 0$ anchors at octane and C$_{20}$H$_{42}$ size, and the ablation probes |
 | `site/src/methods/mp2.md`, "Exact and local MP2" | the user-facing description and the measured scaling |
 | `site/src/reference/input.md`, `[local]` | the CLI defaults |

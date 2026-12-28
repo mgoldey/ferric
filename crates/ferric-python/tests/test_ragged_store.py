@@ -41,6 +41,11 @@ def test_every_tier_gives_the_same_bits(tier):
     assert [(r0, n) for r0, n, _ in panels] == [(0, 2), (2, 2), (4, 2)]
     for r0, n, v in panels:
         assert np.array_equal(v, np.concatenate(want[r0 : r0 + n]))
+    spans = [(4, 6), (1, 3), (2, 2), (0, 3)]
+    for (r0, r1), v in zip(spans, s.spans(spans), strict=True):
+        assert np.array_equal(v, np.concatenate([np.zeros(0), *want[r0:r1]]))
+    with pytest.raises(Exception):
+        s.spans([(5, 7)])
     if tier == "recompute":
         assert built == 0 and len(calls) > len(LENS)
     else:

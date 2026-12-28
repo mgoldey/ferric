@@ -1835,7 +1835,8 @@ impl CgEnergyTargetSpec {
 /// them). The defaults are `ferric_mp2::lmp2_direct::DirectConfig::production`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalDirectKnobs {
-    /// `[local] aux_radius`: aux fit-domain radius (Bohr), > 0. Default 10.0.
+    /// `[local] aux_radius`: radius (Bohr), > 0, of the auxiliary functions each
+    /// occupied is fitted in; they fade out from there to 1.3 times it. Default 10.0.
     pub aux_radius: f64,
     /// `[local] virt_radius`: virtual domain radius on dipole centroids
     /// (Bohr), > 0, where the smooth cutoff starts. Default 20.0.

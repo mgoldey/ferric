@@ -93,21 +93,14 @@ impl From<&DirectConfig> for DirectMaps {
     }
 }
 
-/// Stage-5 pair-fit work counters of an integral-direct run (from
-/// [`DirectStats`]): pair-domain groups, mean distinct occupieds per group,
-/// triangular solves, and whitenings reused from the κ screen.
+/// The local fits and the passes over the integrals of an integral-direct run (from
+/// [`DirectStats`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PairFitCounters {
-    /// [`DirectStats::n_pair_groups`].
-    pub n_pair_groups: usize,
-    /// [`DirectStats::n_distinct_occ_per_group`].
-    pub n_distinct_occ_per_group: f64,
-    /// [`DirectStats::n_trsm`].
-    pub n_trsm: usize,
-    /// [`DirectStats::n_w_reused`].
-    pub n_w_reused: usize,
-    /// [`DirectStats::n_groups_by_pair`].
-    pub n_groups_by_pair: usize,
+    /// [`DirectStats::n_fit_solves`].
+    pub n_fit_solves: usize,
+    /// [`DirectStats::fit_bytes`] and [`DirectStats::fits_kept`].
+    pub fits: (usize, bool),
     /// [`DirectStats::n_strip_passes`] and [`DirectStats::strips_on_disk`].
     pub strips: (usize, bool),
 }
@@ -116,14 +109,9 @@ impl PairFitCounters {
     fn fields(&self) -> Vec<(&'static str, CertValue)> {
         use CertValue as V;
         vec![
-            ("n_pair_groups", V::Usize(self.n_pair_groups)),
-            (
-                "n_distinct_occ_per_group",
-                V::F64(self.n_distinct_occ_per_group),
-            ),
-            ("n_trsm", V::Usize(self.n_trsm)),
-            ("n_w_reused", V::Usize(self.n_w_reused)),
-            ("n_groups_by_pair", V::Usize(self.n_groups_by_pair)),
+            ("n_fit_solves", V::Usize(self.n_fit_solves)),
+            ("fit_bytes", V::Usize(self.fits.0)),
+            ("fits_kept", V::Bool(self.fits.1)),
             ("n_strip_passes", V::Usize(self.strips.0)),
             ("strips_on_disk", V::Bool(self.strips.1)),
         ]
@@ -133,11 +121,8 @@ impl PairFitCounters {
 impl From<&DirectStats> for PairFitCounters {
     fn from(st: &DirectStats) -> Self {
         Self {
-            n_pair_groups: st.n_pair_groups,
-            n_distinct_occ_per_group: st.n_distinct_occ_per_group,
-            n_trsm: st.n_trsm,
-            n_w_reused: st.n_w_reused,
-            n_groups_by_pair: st.n_groups_by_pair,
+            n_fit_solves: st.n_fit_solves,
+            fits: (st.fit_bytes, st.fits_kept),
             strips: (st.n_strip_passes, st.strips_on_disk),
         }
     }

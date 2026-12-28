@@ -338,7 +338,7 @@ fn probe_fock_default() {
                 e0 = r.e_corr;
             }
             println!(
-                "FD {{\"path\":\"{path}\",\"xyz\":\"{xyz}\",\"basis\":\"{basis_name}\",\"aux\":\"{aux_name}\",\"nc\":{nc},\"fc\":{fc},\"eps\":{eps:e},\"kappa\":{},\"rep\":{rep},\"e_corr\":{:.12},\"err\":{:.6e},\"err_canon\":{:.6e},\"keep\":{:.6e},\"t\":{t:.3},\"t_asm\":{:.3},\"t_solve\":{:.3},\"hwm_kb\":{},\"cg\":{},\"cg_conv\":{},\"group_scratch_bound\":{},\"group_conc\":{},\"threads\":{}}}",
+                "FD {{\"path\":\"{path}\",\"xyz\":\"{xyz}\",\"basis\":\"{basis_name}\",\"aux\":\"{aux_name}\",\"nc\":{nc},\"fc\":{fc},\"eps\":{eps:e},\"kappa\":{},\"rep\":{rep},\"e_corr\":{:.12},\"err\":{:.6e},\"err_canon\":{:.6e},\"keep\":{:.6e},\"t\":{t:.3},\"t_asm\":{:.3},\"t_solve\":{:.3},\"hwm_kb\":{},\"cg\":{},\"cg_conv\":{},\"pair_scratch\":{},\"threads\":{}}}",
                 kstr(kappa),
                 r.e_corr,
                 r.e_corr - e0,
@@ -349,8 +349,7 @@ fn probe_fock_default() {
                 vm_hwm_kb(),
                 r.cg_iterations,
                 r.cg_converged,
-                st.as_ref().map_or(0, |s| s.group_scratch_bound_bytes),
-                st.as_ref().map_or(0, |s| s.group_concurrency),
+                st.as_ref().map_or(0, |s| s.pair_scratch_bytes_max),
                 rayon::current_num_threads(),
             );
         }
