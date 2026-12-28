@@ -345,7 +345,7 @@ $$ \frac{d}{d^2+\omega^2} \approx \sum_k g_k(\omega)\, e^{-d\tau_k}, \label{eq:l
 with times $\tau_k$ from a least-squares fit over $d$ and the frequencies of the run
 (`ferric-rpa/src/time_quadrature.rs`). It starts at 12 times, is measured against the energy
 the error enters (the weight of each frequency of the quadrature times the largest kernel there), and adds two
-times until its largest relative error is below $10^{-6}$; the error is printed with the counts
+times until its largest relative error is below $3\cdot10^{-5}$ (12 times for the chains here; the whole propagator then adds at most $3\cdot10^{-10}$ Ha to the dense response of the same fit at C8 and C12, where $10^{-6}$ needed 14 to 16 times); the error is printed with the counts
 (`kernel_error`). A ridge of $10^{-7}$ on the weights keeps them near 1: unregularized least squares gave
 weights of $3\cdot 10^{8}$, whose cancellation cost $2\cdot 10^{-8}$ Ha. With $\mu = (\epsilon_{\text{HOMO}} + \epsilon_{\text{LUMO}})/2$ the response function at time $\tau$ is
 
@@ -360,11 +360,28 @@ for every frequency from the same $\chi(\tau_k)$; then $\chi = 4\,W T W^{\mathsf
 factor, and the ring and the second-order term of the same $\chi$ follow from its eigenvalues, as in the dense route. Everything is real,
 $\chi(\tau)$ is positive, and a solve is nowhere needed.
 
-$Y_i$ holds only the aux functions of the domains of the orbitals $j$ with $f > 0$, so one symmetric rank-$k$ product
-($R_i\times n_{\text{vir}}$ into $R_i\times R_i$) per orbital and time adds its part to the $N\times N$ sum of that time; tiles
-of four orbitals run in parallel through `Exec` and are added in order, so the bits do not depend on the thread count. The dense
-response route also uses a symmetric rank-$k$ product (`syrk_upper_accumulate`), so nothing is gained on that side by it.
+$Y_i$ holds only the aux functions of the domains of the orbitals $j$ with $f > 0$. One worker makes the $N\times N$ sum
+$S_k = \sum_i Y_iY_i^{\mathsf T}$ of one time (the sums of all times are never held per worker), so the bits
+cannot depend on the thread count. The orbitals are ordered along the principal axis of their centres and taken in blocks of 16;
+the coefficients are stored once per segment (a run of aux functions that the same orbitals are fitted on, an atom's shells) as a matrix
+$[J_s,\ P_s n_{\text{vir}}]$, and $Y$ of a block of orbitals is one product $O_k[\text{block}, J_s]\,C_s$ per segment. Then one symmetric
+rank-$k$ product ($R_i\times n_{\text{vir}}$ into $R_i\times R_i$, the virtual factor applied while the rows are gathered) per orbital
+adds its part to $S_k$ in whole ranges of a segment. The log-determinants of the frequencies run as tiles too.
 With the propagator whole the energies are those of the dense response to 1e-9 Ha; the fade adds (def2-SVP, frozen core, erf 0.673 Å$^{-1}$,
 small set 1e-2, fit 4 to 7 Å, 8 to 10 Å fade, uEh, dRPA / delta, on top of the dense response of the same fit) $-0.003 / +0.001$ for octane and
 $-0.011 / +0.004$ for dodecane, equal to the numpy prototype (`tau.py`) to 1e-9 Ha. Code: `ferric-rpa/src/lr_local_response.rs`.
+
+Time of the small-set long range on one node, 6 threads (alkane chains, def2-SVP, frozen core, fit 4 to 7 Å, fade 8 to 10 Å, 12 times).
+The dRPA part is the response and its log-determinants; the dense column is the dense response of the same fit
+(Gflop of the dense column implied by its measured 230 Gflop/s).
+
+| chain | fit, local / dense, s | dRPA part, local / dense, s | local Gflop | local Gflop/s | dense Gflop, implied |
+|---|---|---|---|---|---|
+| C16 | 0.7 / 0.7 | 0.5 / 0.4 | 34 | 67 | 92 |
+| C24 | 2.3 / 2.5 | 1.4 / 1.6 | 118 | 84 | 370 |
+| C32 | 4.4 / 5.8 | 2.7 / 4.6 | 254 | 94 | 1060 |
+| C48 | 25.8 / 28.0 | 6.1 / 20.9 | 682 | 112 | 4800 |
+
+The local part wins from C24 on (measured). At C48 it needs 6 times fewer operations at half the rate of the dense GEMMs; the
+symmetric rank-$k$ products take 60 % of the time, the products that make $Y$ 35 %, the grid and the log-determinants under 5 %.
 
