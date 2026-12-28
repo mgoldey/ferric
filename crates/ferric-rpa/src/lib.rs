@@ -82,6 +82,7 @@ pub mod properties;
 pub mod property_bundle;
 /// Minimax imaginary-frequency quadrature construction.
 pub mod quadrature;
+pub mod time_quadrature;
 /// Dielectric response eigenmodes as real-space aux-basis densities.
 pub mod response_modes;
 /// The distributed auxiliary response matrix and its log-determinant.
