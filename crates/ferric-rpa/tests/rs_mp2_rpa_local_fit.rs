@@ -202,7 +202,7 @@ fn settings_the_local_response_ignores_are_refused_by_name() {
     // The same threshold with the dense response is the dRPA it asks for.
     let mut dense = cfg.clone();
     dense.lr_local_fit.as_mut().unwrap().response = None;
-    rs_mp2_lr_rpa_on(&aux, &c.scf, &dense).unwrap();
+    let _ = rs_mp2_lr_rpa_on(&aux, &c.scf, &dense).unwrap();
 }
 
 /// An orbital with no auxiliary function inside the window is refused with the key that is to

@@ -178,16 +178,21 @@ pub fn with_rs_mp2_rpa_local(c: Certificate, eps: f64) -> Certificate {
 /// Record the smaller fitting set of the long-range numbers and the local
 /// approximation the result `r` was computed with, if any.
 pub fn with_rs_mp2_rpa_result(c: Certificate, r: &crate::RsMp2RpaResult) -> Certificate {
+    let c = with_long_range_numbers(c, r);
+    match r.local_eps {
+        Some(eps) => with_rs_mp2_rpa_local(c, eps),
+        None => c,
+    }
+}
+
+/// The small fitting set of the long range and the times of its local response.
+fn with_long_range_numbers(c: Certificate, r: &crate::RsMp2RpaResult) -> Certificate {
     let c = match &r.lr_aux {
         Some(s) => c.with_approximation("long-range-ri", s.to_string()),
         None => c,
     };
-    let c = match &r.lr.local_response {
+    match &r.lr.local_response {
         Some(counts) => c.with_approximation("imaginary-time", counts.describe_grid()),
-        None => c,
-    };
-    match r.local_eps {
-        Some(eps) => with_rs_mp2_rpa_local(c, eps),
         None => c,
     }
 }

@@ -1914,6 +1914,7 @@ fn own_coeffs_bytes(ctx: &BatchCtx<'_>, i: usize) -> usize {
     OwnCoeffs::bytes(occ, n_shells.len(), n_funcs, cols.len())
 }
 
+#[cfg(test)]
 fn own_coeffs(ctx: &BatchCtx<'_>, i: usize) -> OwnCoeffs {
     own_coeffs_sharing(ctx, i, &SharedVirtuals::new())
 }
@@ -2290,15 +2291,19 @@ fn aux_own_coeffs(ctx: &BatchCtx<'_>, stats: &mut DirectStats) -> Vec<OwnCoeffs>
         .into_par_iter()
         .map(|i| own_coeffs_sharing(ctx, i, &shared))
         .collect();
-    // a block that several occupieds share is held once
+    stats.aux_major_coeff_bytes = virtual_block_bytes(&own);
+    own
+}
+
+/// Bytes of the virtual blocks of `own`, a block that several occupieds share counted once.
+fn virtual_block_bytes(own: &[OwnCoeffs]) -> usize {
     let mut held: Vec<&Arc<Array2<f64>>> = Vec::new();
-    for o in &own {
+    for o in own {
         if !held.iter().any(|h| Arc::ptr_eq(h, &o.c_virt)) {
             held.push(&o.c_virt);
         }
     }
-    stats.aux_major_coeff_bytes = held.iter().map(|c| 8 * c.len()).sum();
-    own
+    held.iter().map(|c| 8 * c.len()).sum()
 }
 
 /// Per aux shell: the occupieds whose extended aux set holds it, ascending.

@@ -219,6 +219,18 @@ pub(crate) fn local_fit_intermediates(
     })
 }
 
+/// Test hook: what the pool holds when the occupieds are rotated.
+#[cfg(test)]
+fn probe_pool_at_rotation() {
+    tests::POOL_AT_ROTATION.store(
+        ferric_core::memory::pool::global().map_or(0, |p| p.outstanding_bytes()),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+}
+
+#[cfg(not(test))]
+fn probe_pool_at_rotation() {}
+
 /// `b[:, (j, a)] = Σ_i t[j, i] b_loc[:, (i, a)]`: the occupied index back to the
 /// canonical orbitals, `t = C_canᵀ S C_loc`.
 fn canonical_occupieds(
@@ -226,11 +238,7 @@ fn canonical_occupieds(
     t: &Array2<f64>,
     (no, nv): (usize, usize),
 ) -> Array2<f64> {
-    #[cfg(test)]
-    tests::POOL_AT_ROTATION.store(
-        ferric_core::memory::pool::global().map_or(0, |p| p.outstanding_bytes()),
-        std::sync::atomic::Ordering::SeqCst,
-    );
+    probe_pool_at_rotation();
     let mut out = Array2::<f64>::zeros(b_loc.raw_dim());
     for (from, mut to) in b_loc.axis_iter(Axis(0)).zip(out.axis_iter_mut(Axis(0))) {
         let m = from
