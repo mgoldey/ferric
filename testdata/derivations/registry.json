@@ -1572,6 +1572,17 @@
         "scripts/rs_mp2_rpa_matched_local_sympy.py"
       ]
     },
+    "rs-mp2-rpa-imaginary-time": {
+      "book": [
+        "book/src/26-rs-mp2-rpa/10-imaginary-time.md#imaginary-time-response",
+        "book/src/26-rs-mp2-rpa/10-imaginary-time.md#imaginary-time-fit",
+        "book/src/26-rs-mp2-rpa/10-imaginary-time.md#imaginary-time-frequencies",
+        "book/src/26-rs-mp2-rpa/10-imaginary-time.md#imaginary-time-grid"
+      ],
+      "scripts": [
+        "scripts/lr_local_fit_sympy.py"
+      ]
+    },
     "rs-mp2-rpa-small-set": {
       "book": [
         "book/src/26-rs-mp2-rpa/09-small-set.md#small-set-choice",

@@ -316,9 +316,8 @@ and formulation `"lr-rings"` (erf, closed shell) only, are
 | `lr_local_fit = [inner, outer]` (`lr_local_fit=`) | Å. Each shell is whole within `inner` of the centre of a Boys orbital and absent beyond `outer`. |
 | `lr_propagator = [inner, outer]` (`lr_propagator=`) | Å. The dRPA is made in imaginary time with the occupied propagator faded over this window (8 to 10 Å measured). Needs `lr_local_fit`. |
 
-They are off unless named and not read under `[local]`. Without `lr_local_fit` the propagator window is refused. The
-derivation and the numbers are in section @sec:lmp2-robust-local-fit-long-range and
-@sec:lmp2-robust-local-fit-response.
+They are off unless named and not read under `[local]`. For straight chains the local route is faster from about 24 carbons and slower at 16. Without `lr_local_fit` the propagator window is refused. The
+derivation, the time grid, the operation counts and the measurements are in section @sec:imaginary-time.
 
 ## Sources
 
