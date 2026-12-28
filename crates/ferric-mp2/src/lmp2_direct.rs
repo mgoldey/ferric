@@ -1871,9 +1871,15 @@ struct OwnCoeffs {
     occ: Vec<(usize, usize, f64)>,
     /// Shells the virtual block covers.
     n_shells: Vec<usize>,
-    /// The `(functions of n_shells, |virt_ext_i|)` virtual block.
-    c_virt: Array2<f64>,
+    /// The `(functions of n_shells, |virt_ext_i|)` virtual block. When every occupied has all
+    /// virtuals on all shells the block is the virtual coefficients themselves, and the
+    /// occupieds share one copy ([`own_coeffs_sharing`]).
+    c_virt: Arc<Array2<f64>>,
 }
+
+/// The one copy of the virtual coefficients that the occupieds with every virtual on every
+/// shell read (built by the first of them).
+type SharedVirtuals = std::sync::OnceLock<Arc<Array2<f64>>>;
 
 impl OwnCoeffs {
     /// Bytes of one [`OwnCoeffs`] with `occ` occupied entries, `n_shells`
@@ -1909,6 +1915,20 @@ fn own_coeffs_bytes(ctx: &BatchCtx<'_>, i: usize) -> usize {
 }
 
 fn own_coeffs(ctx: &BatchCtx<'_>, i: usize) -> OwnCoeffs {
+    own_coeffs_sharing(ctx, i, &SharedVirtuals::new())
+}
+
+/// Whether the virtual block of an occupied with the virtuals `cols` is `ctx.c_virt` as it is:
+/// every virtual, each on every shell.
+fn is_the_whole_virtual_block(ctx: &BatchCtx<'_>, cols: &[usize]) -> bool {
+    let nshells = ctx.obs.nshells();
+    cols.len() == ctx.c_virt.ncols()
+        && cols.iter().enumerate().all(|(k, &a)| k == a)
+        && cols.iter().all(|&a| ctx.virt_supp[a].len() == nshells)
+}
+
+/// [`own_coeffs`], the blocks that are the whole virtual coefficients shared through `shared`.
+fn own_coeffs_sharing(ctx: &BatchCtx<'_>, i: usize, shared: &SharedVirtuals) -> OwnCoeffs {
     let obs = ctx.obs;
     let (dims, offs) = (obs.shell_dims(), obs.shell_offsets());
     let occ = ctx.occ_supp[i]
@@ -1918,6 +1938,15 @@ fn own_coeffs(ctx: &BatchCtx<'_>, i: usize) -> OwnCoeffs {
         .collect();
     let cols = &ctx.virt_ext[i];
     let n_shells = sorted_union(cols.iter().map(|&a| ctx.virt_supp[a].iter().copied()));
+    if is_the_whole_virtual_block(ctx, cols) {
+        // the functions of all shells in order, the columns in order: the matrix itself
+        let c_virt = shared.get_or_init(|| Arc::new(ctx.c_virt.clone()));
+        return OwnCoeffs {
+            occ,
+            n_shells,
+            c_virt: Arc::clone(c_virt),
+        };
+    }
     let n_funcs = shell_funcs(obs, &n_shells);
     let mut pos = vec![usize::MAX; obs.nbasis()];
     for (k, &g) in n_funcs.iter().enumerate() {
@@ -1935,7 +1964,7 @@ fn own_coeffs(ctx: &BatchCtx<'_>, i: usize) -> OwnCoeffs {
     OwnCoeffs {
         occ,
         n_shells,
-        c_virt,
+        c_virt: Arc::new(c_virt),
     }
 }
 
@@ -2166,7 +2195,7 @@ fn transform_halves(
         for (mut g, h) in g.rows_mut().into_iter().zip(rows) {
             g.iter_mut().zip(&on).for_each(|(g, &n)| *g = h[n]);
         }
-        let rows = g.dot(&o.c_virt);
+        let rows = g.dot(&*o.c_virt);
         let mut strip = strips[i].lock().expect("strip lock");
         assign_strip_rows(&mut strip, &gps, &rows);
         tm.transform_flops += 2.0 * (g.len() * o.c_virt.ncols()) as f64;
@@ -2256,11 +2285,19 @@ fn aux_major_pass(
 /// Every occupied's [`OwnCoeffs`] (the aux-major tasks read them).
 fn aux_own_coeffs(ctx: &BatchCtx<'_>, stats: &mut DirectStats) -> Vec<OwnCoeffs> {
     use rayon::prelude::*;
+    let shared = SharedVirtuals::new();
     let own: Vec<OwnCoeffs> = (0..ctx.c_occ.ncols())
         .into_par_iter()
-        .map(|i| own_coeffs(ctx, i))
+        .map(|i| own_coeffs_sharing(ctx, i, &shared))
         .collect();
-    stats.aux_major_coeff_bytes = own.iter().map(|o| 8 * o.c_virt.len()).sum();
+    // a block that several occupieds share is held once
+    let mut held: Vec<&Arc<Array2<f64>>> = Vec::new();
+    for o in &own {
+        if !held.iter().any(|h| Arc::ptr_eq(h, &o.c_virt)) {
+            held.push(&o.c_virt);
+        }
+    }
+    stats.aux_major_coeff_bytes = held.iter().map(|c| 8 * c.len()).sum();
     own
 }
 

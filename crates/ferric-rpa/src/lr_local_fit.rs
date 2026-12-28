@@ -179,7 +179,7 @@ pub(crate) fn local_fit_intermediates(
 ) -> Result<RpaIntermediates, FerricError> {
     let space = *spaces.closed_shell()?;
     let naux = dfbs.nbasis();
-    let (b_loc, t, factor) = with_local_fit(
+    let (b_ov, factor) = with_local_fit(
         (obs, dfbs),
         op,
         (rhf, spaces),
@@ -189,13 +189,15 @@ pub(crate) fn local_fit_intermediates(
                 "rs-mp2-rpa local fit (fitted integrals, rotated copy)",
                 16 * naux * p.no * p.nv,
             )?;
+            // the fitted integrals and the rotated copy are both live until the copy is made
             let b_loc = dress(fits, p.dress.view())?;
             let t = p.c_can.t().dot(&overlap(obs).dot(&p.c_loc));
-            Ok((b_loc, t, p.factor.clone()))
+            let b_ov = canonical_occupieds(&b_loc, &t, (space.nocc, space.nvir));
+            Ok((b_ov, p.factor.clone()))
         },
     )?;
     Ok(RpaIntermediates {
-        b_ov: canonical_occupieds(&b_loc, &t, (space.nocc, space.nvir)),
+        b_ov,
         v_inv_sqrt: factor,
         nocc: space.nocc,
         nvir: space.nvir,
@@ -212,6 +214,11 @@ fn canonical_occupieds(
     t: &Array2<f64>,
     (no, nv): (usize, usize),
 ) -> Array2<f64> {
+    #[cfg(test)]
+    tests::POOL_AT_ROTATION.store(
+        ferric_core::memory::pool::global().map_or(0, |p| p.outstanding_bytes()),
+        std::sync::atomic::Ordering::SeqCst,
+    );
     let mut out = Array2::<f64>::zeros(b_loc.raw_dim());
     for (from, mut to) in b_loc.axis_iter(Axis(0)).zip(out.axis_iter_mut(Axis(0))) {
         let m = from
@@ -221,4 +228,62 @@ fn canonical_occupieds(
         to.assign(&x.into_shape_with_order(no * nv).expect("one row"));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferric_core::memory::pool::{self, MemoryPool};
+    use ferric_core::parallel::ParallelContext;
+    use ferric_scf::rhf::{solve_rhf, RhfConfig};
+    use ferric_scf::screening::SchwarzBounds;
+    use ferric_scf::PreparedSystem;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Bytes the pool holds when the occupieds are rotated back to the canonical ones.
+    pub(super) static POOL_AT_ROTATION: AtomicUsize = AtomicUsize::new(0);
+
+    /// The fitted integrals and the rotated copy of them are both live while the copy is made:
+    /// the reservation for the two (`16 naux no nv`) is still held then.
+    #[test]
+    fn the_rotated_copy_is_made_inside_its_reservation() {
+        let path = format!(
+            "{}/../../testdata/molecules/water.xyz",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mol = ferric_core::mol::Molecule::load_xyz(&path).unwrap();
+        let sys = PreparedSystem::new(mol, &ferric_core::basis::bundled("def2-svp").unwrap())
+            .unwrap();
+        let bounds = SchwarzBounds::compute(Operator::coulomb(), sys.basis()).unwrap();
+        let rhf = solve_rhf(
+            &ParallelContext::default(),
+            sys.mol(),
+            sys.basis(),
+            Operator::coulomb(),
+            &bounds,
+            &RhfConfig::default(),
+        )
+        .unwrap();
+        let aux = sys
+            .prepare_aux(&ferric_core::basis::bundled("def2-svp-rifit").unwrap())
+            .unwrap();
+        let spaces = rhf.orbital_spaces(sys.mol(), 0).unwrap();
+        let setting = LrLocalFit {
+            inner: 1e3,
+            outer: 2e3,
+            response: None,
+        };
+        pool::install_global(MemoryPool::with_capacity_bytes(1 << 30));
+        let made = local_fit_intermediates(
+            (sys.basis(), aux.basis()),
+            Operator::erf(0.4),
+            (&rhf, &spaces),
+            (&setting, 1 << 28),
+        );
+        pool::clear_global();
+        let made = made.unwrap();
+        let held = POOL_AT_ROTATION.load(Ordering::SeqCst);
+        let copies = 16 * made.naux * made.nocc * made.nvir;
+        assert!(held >= copies, "{held} B held, the two copies need {copies} B");
+    }
 }

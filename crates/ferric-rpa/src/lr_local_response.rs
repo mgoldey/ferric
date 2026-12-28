@@ -103,6 +103,9 @@ pub struct ResponseCounts {
     pub largest_array: usize,
     /// Elements of the fit coefficients held (`Σ_i |D_i| · nv`).
     pub fit_elements: usize,
+    /// Bytes the response holds in the global memory pool while the log-dets run: the segment
+    /// coefficients, the propagators and the sums of all times; 0 without a pool.
+    pub held_bytes: usize,
     /// Mean number of orbitals within the fade of an orbital.
     pub mean_neighbours: f64,
     /// Times of the exponential sum and its largest relative error.
@@ -380,6 +383,11 @@ struct Scratch {
 }
 
 impl TimeWork<'_> {
+    /// Elements of the propagators and virtual factors of all times.
+    fn propagator_elements(&self) -> usize {
+        self.o.iter().map(Array2::len).sum::<usize>() + self.v.iter().map(Array1::len).sum::<usize>()
+    }
+
     fn longest_reach(&self) -> usize {
         self.plan.reach_len.iter().copied().max().unwrap_or(0)
     }
@@ -547,9 +555,12 @@ pub fn local_ring(
     let grid_seconds = clock.elapsed().as_secs_f64();
     let clock = std::time::Instant::now();
     let plan = plan(data, window)?;
+    let nk = times.times.len();
+    // Before the arrays are made, and until the log-dets are done.
+    let pool_before = pool_outstanding();
+    let held = hold_response(data, &plan, nk)?;
     let (o, v) = propagators(data, &plan, (&times.times, mu))?;
     let coefficients = segment_coefficients(data.coefficients, &plan)?;
-    let nk = times.times.len();
     let work = TimeWork {
         plan: &plan,
         coefficients: &coefficients,
@@ -574,7 +585,10 @@ pub fn local_ring(
         ..Default::default()
     };
     let totals = time_sums(&work, &mut counts)?;
-    let (ring, second) = log_dets(data, grid, (&times, &totals), &mut counts)?;
+    counts.held_bytes = pool_outstanding().saturating_sub(pool_before);
+    let beside = 8 * (counts.fit_elements + work.propagator_elements());
+    let (ring, second) = log_dets(data, grid, (&times, &totals), (beside, &mut counts))?;
+    drop(held);
     let two_pi = 2.0 * std::f64::consts::PI;
     counts.seconds = started.elapsed().as_secs_f64();
     Ok(LocalRing {
@@ -582,6 +596,39 @@ pub fn local_ring(
         ring: ring / two_pi,
         second_order: second / two_pi,
         counts,
+    })
+}
+
+/// Bytes the global pool holds, 0 without one.
+fn pool_outstanding() -> usize {
+    ferric_core::memory::pool::global().map_or(0, |p| p.outstanding_bytes())
+}
+
+/// The arrays the response keeps until its log-dets are done, held before they are made: the
+/// segment coefficients and the sums of all times (reserved, as before), and the propagators of
+/// all times (counted: they were not charged at all, and a run that fitted is not refused for
+/// them).
+struct ResponseHold {
+    _coefficients_and_sums: ferric_core::memory::pool::Reservation,
+    _propagators: ferric_core::memory::pool::Reservation,
+}
+
+fn hold_response(
+    data: &ResponseData<'_>,
+    plan: &Plan,
+    nk: usize,
+) -> Result<ResponseHold, FerricError> {
+    let (n, nv, no) = (data.dress.ncols(), data.eps_vir.len(), data.coefficients.occupieds());
+    let fit: usize = plan.segments.iter().map(|s| s.orbitals.len() * s.len * nv).sum();
+    Ok(ResponseHold {
+        _coefficients_and_sums: ferric_core::memory::pool::reserve_global(
+            "rs-mp2-rpa local response (segment coefficients, sums of all times)",
+            8 * (fit + nk * n * n),
+        )?,
+        _propagators: ferric_core::memory::pool::count_global(
+            "rs-mp2-rpa local response (propagators)",
+            8 * nk * (no * no + nv),
+        ),
     })
 }
 
@@ -620,13 +667,9 @@ fn time_sums(
     let (n, nk) = (work.n, work.o.len());
     let m = work.longest_reach();
     let elements = |x: usize| 8 * x;
-    let _held = ferric_core::memory::pool::reserve_global(
-        "rs-mp2-rpa local response (segment coefficients, sums of all times)",
-        elements(counts.fit_elements + nk * n * n),
-    )?;
     let per_tile = elements(n * n + work.longest_block() + m * work.nv + m * m);
-    let width =
-        WorkerWidth::beside_live(per_tile, elements(nk * n * n + counts.fit_elements), None);
+    let live = elements(nk * n * n + counts.fit_elements + work.propagator_elements());
+    let width = WorkerWidth::beside_live(per_tile, live, None);
     let _charge = width.charge_soft(WHAT, nk);
     let mut totals: Vec<Array2<f64>> = Vec::with_capacity(nk);
     Exec::driver().tiles(
@@ -686,19 +729,20 @@ fn frequency_terms(
 }
 
 /// The log-dets of all frequencies: one worker per frequency, summed in the order of the
-/// frequencies with their weights. Returns `(ring, second-order)` before the `2π`.
+/// frequencies with their weights (`beside`: bytes of the arrays that stay live). Returns
+/// `(ring, second-order)` before the `2π`.
 fn log_dets(
     data: &ResponseData<'_>,
     grid: &FrequencyGrid,
     sums: (&TimeGrid, &[Array2<f64>]),
-    counts: &mut ResponseCounts,
+    (beside, counts): (usize, &mut ResponseCounts),
 ) -> Result<(f64, f64), FerricError> {
     const WHAT: &str = "rs-mp2-rpa local response: the response function of one frequency";
     let clock = std::time::Instant::now();
     let (n, rows) = (data.dress.ncols(), data.dress.nrows());
     let width = WorkerWidth::beside_live(
         8 * (n * n + 2 * rows * n + 4 * rows * rows),
-        8 * sums.1.len() * n * n,
+        beside + 8 * sums.1.len() * n * n,
         None,
     );
     let _charge = width.charge_soft(WHAT, grid.freqs.len());

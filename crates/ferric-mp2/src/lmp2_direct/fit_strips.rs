@@ -36,6 +36,15 @@ pub fn fit_strips(
     cuts: StripCuts,
     scratch_budget: usize,
 ) -> Result<Vec<Array2<f64>>, FerricError> {
+    fit_strips_counted(inp, cuts, scratch_budget).map(|(strips, _)| strips)
+}
+
+/// [`fit_strips`] with what the pass counted.
+fn fit_strips_counted(
+    inp: &FitStripInputs<'_>,
+    cuts: StripCuts,
+    scratch_budget: usize,
+) -> Result<(Vec<Array2<f64>>, DirectStats), FerricError> {
     let (obs, dfbs) = (inp.obs, inp.dfbs);
     let (no, nv) = (inp.c_occ.ncols(), inp.c_vir.ncols());
     let dcfg = DirectConfig {
@@ -71,10 +80,11 @@ pub fn fit_strips(
     let mut stats = DirectStats::default();
     let out = aux_major_pass(&ctx, scratch_budget, &mut stats);
     let mut strips = collect_strips(no, out, false, None, &mut stats)?;
-    Ok(strips
+    let strips = strips
         .iter_mut()
         .map(|s| std::mem::take(s.values_mut()))
-        .collect())
+        .collect();
+    Ok((strips, stats))
 }
 
 #[cfg(test)]
@@ -163,6 +173,28 @@ mod tests {
             }
         }
         assert!(worst < 1e-12, "largest element difference {worst:e}");
+    }
+
+    /// Every occupied reads all virtual coefficients on all shells: one copy of them is held,
+    /// not one per occupied (a (nao, nv) block each, 1.3 GB at C48).
+    #[test]
+    fn the_occupieds_share_one_copy_of_the_virtual_coefficients() {
+        let f = fixture();
+        let inp = FitStripInputs {
+            op: Operator::erf(0.5),
+            obs: &f.obs,
+            dfbs: &f.dfbs,
+            c_occ: &f.c_occ,
+            c_vir: &f.c_vir,
+            shells: &f.shells,
+        };
+        let (_, stats) = fit_strips_counted(&inp, NONE, 1 << 30).unwrap();
+        assert!(f.c_occ.ncols() > 1);
+        assert_eq!(
+            stats.aux_major_coeff_bytes,
+            8 * f.c_vir.len(),
+            "bytes of the virtual blocks held"
+        );
     }
 
     /// The same bits on one thread and four, and at a budget that runs the tasks one at a time.
