@@ -276,7 +276,7 @@ pub struct DirectConfig {
     /// Make the integrals of every pair whole. By default those of the smooth cutoff with the
     /// Fock screen are made on the virtuals only whose rows and columns
     /// [`crate::robust_fit::sketch`] estimates to be above a small part of ε, and count as
-    /// zero elsewhere. For tests.
+    /// zero elsewhere. For tests. Local dRPA and LinLCCD always make them whole.
     pub exact_gate: bool,
 }
 
@@ -1800,7 +1800,7 @@ fn eval_batch(ctx: &BatchCtx<'_>, is: &[usize], fill: FillFn) -> BatchOut {
     }
     let dims = SlabDims {
         nsf: ax.nsf.max(1),
-        nnf: ax.nnf.max(1),
+        nnf: ax.nnf,
         n_occ: is.len(),
         max_cols: c_virt.iter().map(|cv| cv.ncols()).max().unwrap_or(0),
         naux,
@@ -1932,6 +1932,8 @@ struct AuxAxes {
     n_shells: Vec<usize>,
     nsf: usize,
     nnf: usize,
+    /// [`AuxAxes::widest`].
+    own: usize,
 }
 
 impl AuxAxes {
@@ -1946,7 +1948,16 @@ impl AuxAxes {
             n_shells,
             nsf,
             nnf,
+            own: Self::widest(own, is),
         }
+    }
+
+    /// The most virtual functions and virtuals of one of the occupieds `is`, together.
+    fn widest(own: &[OwnCoeffs], is: &[usize]) -> usize {
+        let one = is.iter().map(|&i| own[i].c_virt.dim());
+        one.map(|(functions, virtuals)| functions + virtuals)
+            .max()
+            .unwrap_or(0)
     }
 
     /// The slab of the largest shell, the half-transformed slabs of all and the
@@ -2135,7 +2146,8 @@ fn transform_halves(
         let mut g = Array2::<f64>::zeros((gps.len(), on.len()));
         let rows = halves.iter().flat_map(|h| {
             let h = h.row(k).to_slice().expect("a whole row");
-            h.chunks_exact(ax.nnf)
+            // no virtual in reach of any occupied: no row
+            h.chunks_exact(ax.nnf.max(1))
         });
         for (mut g, h) in g.rows_mut().into_iter().zip(rows) {
             g.iter_mut().zip(&on).for_each(|(g, &n)| *g = h[n]);
@@ -2252,11 +2264,12 @@ fn aux_shell_occupieds(ctx: &BatchCtx<'_>) -> Vec<Vec<usize>> {
 /// One aux-major task: the aux shells, the occupieds that need them, its axes.
 type AuxTask<'a> = (Vec<usize>, &'a [usize], AuxAxes);
 
-/// [`AuxAxes::task_bytes`] of a task over shells of `dims` functions.
+/// [`AuxAxes::task_bytes`] of a task over shells of `dims` functions, and the rows of one
+/// occupied before and after its virtual coefficients.
 fn aux_task_bytes(dims: &[usize], (shells, is, ax): &AuxTask<'_>) -> usize {
     let np = shells.iter().map(|&p| dims[p]);
     let np = np.fold((0, 0), |(most, all), n| (most.max(n), all + n));
-    ax.task_bytes(np, is.len())
+    ax.task_bytes(np, is.len()) + 8 * np.1 * ax.own
 }
 
 /// The tasks over the aux shells that some occupied needs, in shell order.
@@ -2780,7 +2793,8 @@ fn ungated_budget(explicit: Option<usize>) -> AssemblyBudget {
 /// [`assemble_ragged_direct_local`] exactly. Refused by no memory
 /// budget, like [`assemble_ragged_direct_local`]; `budget_bytes` (`None`: the
 /// resolved default) decides how the strips of the occupied gate are built and
-/// where they are.
+/// where they are. The occupied gate reads every integral
+/// ([`DirectConfig::exact_gate`]): the estimates are measured for local MP2 only.
 #[allow(clippy::too_many_arguments)]
 pub fn assemble_ragged_direct_local_screened(
     mol: &Molecule,
@@ -2804,7 +2818,10 @@ pub fn assemble_ragged_direct_local_screened(
         eps.into(),
         scale,
         pair_gate_cal,
-        dcfg,
+        &DirectConfig {
+            exact_gate: true,
+            ..dcfg.clone()
+        },
         ungated_budget(budget_bytes),
         fock_screen,
     )
@@ -6195,6 +6212,22 @@ mod memory_gate_tests {
         }
     }
 
+    /// So small a virtual radius leaves no virtual to any pair: nothing to correlate, and
+    /// no shell of virtual functions for the integrals.
+    #[test]
+    fn no_virtual_in_reach_gives_no_energy() {
+        let c = case(4);
+        let maps = DirectConfig {
+            virt_radius_bohr: Some(1e-12),
+            ..near_fit()
+        };
+        for pass in [Eri3Pass::AuxMajor, Eri3Pass::Batches] {
+            let maps = (1e-4, maps.clone());
+            let (r, _) = smooth_run_at(&c, maps, StoragePolicy::Auto, AMPLE, pass).unwrap();
+            assert_eq!(r.e_corr, 0.0, "{pass:?}");
+        }
+    }
+
     #[test]
     fn a_scratch_disk_that_fails_leaves_hexane_in_memory() {
         if ferric_testkit::pool::rerun_in_own_process() {
@@ -6615,7 +6648,7 @@ mod memory_gate_tests {
     fn largest_steps(eps: f64, at: impl Fn(f64) -> Case) -> (f64, f64) {
         let energies = |step: usize| {
             let c = at(0.002 * step as f64);
-            let go = |exact_gate| {
+            let go = |exact_gate: bool| {
                 let cfg = AmplitudeLmp2Config {
                     compute_reference: !exact_gate,
                     cg_rtol: Some(1e-10),
@@ -6681,7 +6714,7 @@ mod memory_gate_tests {
         let text = std::fs::read_to_string(path).unwrap();
         let (step, bend) = largest_steps(1e-3, |d| {
             let mut mol = Molecule::parse_xyz(&text, 0, 1).unwrap();
-            let bohr = d / 0.529_177_210_9;
+            let bohr = d * ferric_core::units::ANGSTROM_TO_BOHR;
             for a in mol.atoms.iter_mut().filter(|a| a.x > 3.5) {
                 a.x += 0.8165 * bohr;
                 a.y -= 0.5774 * bohr;

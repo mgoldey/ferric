@@ -163,7 +163,7 @@ each node prints it with that rank's figures, and the record of every rank has i
 
 | Stage | Work | Function |
 |---|---|---|
-| 1 | the pair gate of section @sec:amplitude-lmp2-algorithm (off by default), giving surviving pairs and per-occupied partner lists | `ferric-mp2/src/lmp2_amplitude.rs::pair_gate_keep` |
+| 1 | the pair gate of section @sec:amplitude-lmp2-algorithm (on by default, `gate_cal = 40`), giving surviving pairs and per-occupied partner lists | `ferric-mp2/src/lmp2_amplitude.rs::pair_gate_keep` |
 | 2 | the maps: $D_i$, $V_i$ and each orbital's AO-shell support (`ao_tail`, on the norm of the coefficients per atom) | `ferric-mp2/src/lmp2_direct.rs::build_locality_maps` |
 | 3 | occupieds grouped by nearest atom to their Boys centroid; per batch, evaluate only the $(\mu\nu\vert P)$ shell triples needed and half-transform into per-occupied strips $A_i$ over $\tilde D_i\times\tilde V_i$ | `ferric-mp2/src/lmp2_direct.rs::collect_strips`, `ferric-mp2/src/lmp2_direct.rs::eval_batch` |
 | 4 | the metric, only for $(P\vert Q)$ shell pairs of a strip row and a function of the same orbital's fit domain. The fit and its residual read no other element | `ferric-mp2/src/lmp2_direct.rs::strips_and_metric` |

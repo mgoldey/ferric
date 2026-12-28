@@ -390,7 +390,8 @@ impl<'a> Tiles<'a> {
     /// The rows or couplings made at once for a tile, and their bytes.
     fn rows_at_once(&self) -> (WorkerWidth, usize) {
         let block = self.block();
-        // a worker makes a row, or gathers and multiplies the blocks of one occupied
+        // a worker makes a row, or gathers and multiplies the blocks of one occupied, its
+        // part of the Fock matrix among them ([`rows_of_couplings`])
         let couplings = 2 * 8 * self.no * block * block;
         let row = self.source.row_bytes(self.run, block).max(couplings);
         let row = WorkerWidth::beside(row, 0, usize::MAX);
@@ -721,6 +722,13 @@ fn largest_of_rows(x: &Array2<f64>) -> Vec<f64> {
     out
 }
 
+/// How many rows of the couplings of one occupied are made at once on `square` elements a
+/// pair: as many as take, with the integrals they are made from and their part of the Fock
+/// matrix, no more than the integrals and the couplings of `no` partners.
+fn rows_of_couplings(no: usize, square: usize) -> usize {
+    (no * square / (square + no)).max(1)
+}
+
 /// `F J + J F` of the integrals `g` of a tile for the ordered pairs `needed`. `f`: the
 /// couplings without their diagonal.
 fn couplings_of_tile(f: &Array2<f64>, g: &Tile, needed: Vec<(usize, usize)>) -> Tile {
@@ -731,19 +739,22 @@ fn couplings_of_tile(f: &Array2<f64>, g: &Tile, needed: Vec<(usize, usize)>) -> 
         let split = |(p, q)| if first { (p, q) } else { (q, p) };
         let read = g.rows_by(no, split);
         let rows = n.rows_mut_by(no, split);
-        let of = |(o, rows): (usize, Vec<(usize, &mut [f64])>)| {
+        let of = |(o, mut rows): (usize, Vec<(usize, &mut [f64])>)| {
             let (k, at): (Vec<usize>, Vec<usize>) = read[o].iter().copied().unzip();
             if k.is_empty() || rows.is_empty() {
                 return;
             }
-            // F_oo is symmetric up to rounding only: J F reads its columns
-            let f = Array2::from_shape_fn((rows.len(), k.len()), |(r, c)| match first {
-                true => f[(k[c], rows[r].0)],
-                false => f[(rows[r].0, k[c])],
-            });
-            let made = f.dot(&g.x.select(Axis(0), &at));
-            for ((_, to), made) in rows.into_iter().zip(made.rows()) {
-                to.iter_mut().zip(made).for_each(|(to, x)| *to += x);
+            let read = g.x.select(Axis(0), &at);
+            for rows in rows.chunks_mut(rows_of_couplings(no, g.x.ncols())) {
+                // F_oo is symmetric up to rounding only: J F reads its columns
+                let f = Array2::from_shape_fn((rows.len(), k.len()), |(r, c)| match first {
+                    true => f[(k[c], rows[r].0)],
+                    false => f[(rows[r].0, k[c])],
+                });
+                let made = f.dot(&read);
+                for ((_, to), made) in rows.iter_mut().zip(made.rows()) {
+                    to.iter_mut().zip(made).for_each(|(to, x)| *to += x);
+                }
             }
         };
         Exec::kernel().tiles_into(rows, of);

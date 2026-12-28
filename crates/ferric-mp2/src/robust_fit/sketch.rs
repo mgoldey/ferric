@@ -372,7 +372,15 @@ impl PairSketch<'_> {
         Ok((self.made(kept), held + width.bytes_at(workers)))
     }
 
-    /// The pairs with an estimate that reaches the cut, and with a row and a column.
+    /// The virtuals in reach of the pair `kj`, which the fit of its occupied `k` has all.
+    fn in_reach(&self, k: usize, kj: (usize, usize)) -> Vec<usize> {
+        let cols = self.frame(k).cols.iter().copied();
+        cols.filter(|&a| (self.near)(kj, a)).collect()
+    }
+
+    /// The pairs with an estimate that reaches the cut. A large row can lie on many small
+    /// columns, none of which is above the cut for one: such a pair is made on every column
+    /// in reach, and one of large columns on every row.
     fn made(&self, kept: Vec<Vec<(KeptPair, f64)>>) -> Vec<Vec<KeptPair>> {
         let of = |(k, row): (usize, Vec<(KeptPair, f64)>)| {
             let large = row.into_iter().filter(|(_, most)| *most >= self.cut.pair);
@@ -381,12 +389,15 @@ impl PairSketch<'_> {
                     // J_kk is symmetric
                     pair.cols = pair.rows.clone();
                 }
+                if pair.rows.is_empty() {
+                    pair.rows = self.in_reach(k, (k, pair.j));
+                }
+                if pair.cols.is_empty() {
+                    pair.cols = self.in_reach(pair.j, (k, pair.j));
+                }
                 pair
             };
-            let pairs = large.map(pair);
-            pairs
-                .filter(|p| !p.rows.is_empty() && !p.cols.is_empty())
-                .collect()
+            large.map(pair).collect()
         };
         kept.into_iter().enumerate().map(of).collect()
     }
@@ -617,6 +628,61 @@ mod tests {
         pair.rows.retain(|&a| a != largest);
         let caught = largest_left_out(&tiles, &kept, c.nv);
         assert!(caught > 5.0 * 8.0, "{caught}");
+    }
+
+    /// One large row whose columns are all below the cut: the pair is made on all of them,
+    /// and so is its mirror image.
+    #[test]
+    fn a_large_row_on_small_columns_is_made() {
+        const NV: usize = 400;
+        // J_01 = b_0 b_1ᵀ: 8.75 cuts in one row, 0.44 cuts in each column
+        let (one, each) = (8.75, 1.0 / (NV as f64).sqrt());
+        let of = |occ: usize, a: usize, large: usize| match (occ == large, a) {
+            (true, 7) => one,
+            (true, _) => 0.0,
+            (false, _) => each,
+        };
+        for large in [0, 1] {
+            let b = Array2::from_shape_fn((1, 2 * NV), |(_, x)| of(x / NV, x % NV, large));
+            let v = Array2::eye(1);
+            let inputs = DenseInputs {
+                dims: &[1],
+                offsets: &[0],
+                v: v.view(),
+                b: b.view(),
+                nv: NV,
+            };
+            let domain = || FitDomain {
+                shells: vec![0],
+                u: vec![0.0],
+            };
+            let frame =
+                |k| FitFrame::new(&inputs, k, domain(), (0..NV).collect(), Vec::new()).unwrap();
+            let frames = (0..2).map(frame).collect();
+            let fits = FitStore::new(inputs, frames, Tier::Memory, usize::MAX).unwrap();
+            let sketch = PairSketch {
+                tiles: &FitTiles {
+                    inputs: &inputs,
+                    fits: &fits,
+                    scale: 1.0,
+                },
+                later: &[vec![1], Vec::new()],
+                near: &|_, a| a != 9,
+                cut: SketchCut {
+                    row: 1.0,
+                    pair: 4.0,
+                },
+                at_once: 2,
+                room: usize::MAX,
+            };
+            let (kept, _) = sketch.kept().unwrap();
+            let all: Vec<usize> = (0..NV).filter(|&a| a != 9).collect();
+            let (rows, cols) = match large {
+                0 => (vec![7], all),
+                _ => (all, vec![7]),
+            };
+            assert_eq!(kept[0], [KeptPair { j: 1, rows, cols }]);
+        }
     }
 
     /// The numbers follow the index of the virtual alone, and are those of the normal

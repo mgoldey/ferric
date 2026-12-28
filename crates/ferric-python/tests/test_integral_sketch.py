@@ -79,3 +79,22 @@ def test_bad_input_is_a_value_error():
     ):
         with pytest.raises(ValueError):
             ferric.sketch_pair_integrals(*bad, ROW_CUT, PAIR_CUT)
+
+
+def test_numbers_that_overflow_are_a_value_error():
+    """An index whose place in the sequence of Gaussian numbers, or a number of
+    functions, that does not fit in 64 bits."""
+    for a in (1 << 60, 1 << 61, (1 << 64) - 1):
+        with pytest.raises(ValueError, match="too large"):
+            ferric.sketch_gaussians([0, a])
+    assert ferric.sketch_gaussians([(1 << 60) - 2]).shape == (1, 8)
+    for n in (0, 1):
+        with pytest.raises(ValueError, match="too many functions"):
+            ferric.sketch_pair_integrals(
+                np.zeros((0, n)),
+                np.zeros((0, 0)),
+                [(1 << 64) - 1, 1],
+                [[0]],
+                ROW_CUT,
+                PAIR_CUT,
+            )

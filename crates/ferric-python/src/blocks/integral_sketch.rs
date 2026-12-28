@@ -3,7 +3,7 @@
 //! prototyping local correlation in Python.
 
 use crate::errors::input_err;
-use ferric_mp2::robust_fit::sketch::{gaussians, PairSketch, SketchCut};
+use ferric_mp2::robust_fit::sketch::{gaussians, PairSketch, SketchCut, SKETCH};
 use ferric_mp2::robust_fit::{DenseInputs, FitDomain, FitFrame, FitStore, FitTiles};
 use ferric_tensors::store::Tier;
 use numpy::{IntoPyArray, PyArray2, PyReadonlyArray2};
@@ -14,8 +14,14 @@ type Kept = (usize, usize, Vec<usize>, Vec<usize>);
 
 /// The rows of the Gaussian matrix for some virtuals.
 #[pyfunction]
-fn sketch_gaussians(py: Python<'_>, virtuals: Vec<usize>) -> Bound<'_, PyArray2<f64>> {
-    gaussians(&virtuals).into_pyarray(py)
+fn sketch_gaussians(py: Python<'_>, virtuals: Vec<usize>) -> PyResult<Bound<'_, PyArray2<f64>>> {
+    // the numbers of a row are counted from 2 SKETCH times its index
+    if let Some(a) = virtuals.iter().find(|&&a| a >= usize::MAX / (2 * SKETCH)) {
+        return Err(input_err(format!(
+            "sketch_gaussians: index {a} is too large"
+        )));
+    }
+    Ok(gaussians(&virtuals).into_pyarray(py))
 }
 
 /// `Err` unless the shapes fit and every domain lists shells once, ascending.
@@ -24,7 +30,9 @@ fn check(
     dims: &[usize],
     domains: &[Vec<usize>],
 ) -> PyResult<()> {
-    let naux: usize = dims.iter().sum();
+    let naux = dims.iter().try_fold(0usize, |n, &d| n.checked_add(d));
+    let naux =
+        naux.ok_or_else(|| input_err("sketch_pair_integrals: the shells have too many functions"))?;
     if v != (naux, naux) || b.0 != naux {
         return Err(input_err(format!(
             "sketch_pair_integrals: the shells have {naux} functions, the metric is {v:?} and \

@@ -152,9 +152,21 @@ fn held_in(pairs: &[Vec<PairBlocks>], block: Range<usize>) -> Vec<usize> {
 pub(super) fn blocks_within(
     pairs: &[Vec<PairBlocks>],
     bytes: &RowBytes,
-    mut held: usize,
+    held: usize,
     budget: usize,
 ) -> Option<Vec<Block>> {
+    let blocks = blocks_near(pairs, bytes, held, budget);
+    blocks.iter().all(|b| b.need <= budget).then_some(blocks)
+}
+
+/// The same, where an occupied that does not fit is a block of its own with the bytes that
+/// it needs.
+fn blocks_near(
+    pairs: &[Vec<PairBlocks>],
+    bytes: &RowBytes,
+    mut held: usize,
+    budget: usize,
+) -> Vec<Block> {
     let no = pairs.len();
     let row = |k: usize| match bytes.stay {
         true => pairs[k].iter().map(PairBlocks::bytes).sum::<usize>(),
@@ -174,14 +186,15 @@ pub(super) fn blocks_within(
             let solve = every.map(|m| bytes.solve[m]).max().unwrap_or(0);
             held + fits + one + solve + block.map(row).sum::<usize>()
         };
-        let end = (k + 1..=no).rev().find(|&end| need(end) <= budget)?;
+        let end = (k + 1..=no).rev().find(|&end| need(end) <= budget);
+        let end = end.unwrap_or(k + 1);
         let need = need(end);
         blocks.push(Block { end, need });
         held += (k..end).map(row).sum::<usize>();
         held -= bytes.strip[k..end].iter().sum::<usize>();
         k = end;
     }
-    Some(blocks)
+    blocks
 }
 
 /// Whether the integrals `rows` of the occupieds stay within the strips they replace while
@@ -229,14 +242,9 @@ impl Making<'_> {
         }
     }
 
-    /// The blocks of occupieds within the budget, or one for each occupied.
+    /// The blocks of occupieds within the budget as far as it has room.
     pub(super) fn blocks(&self) -> Vec<Block> {
-        let within = blocks_within(self.pairs, &self.bytes, self.held, self.budget);
-        let one = |end| Block {
-            end,
-            need: self.held,
-        };
-        within.unwrap_or_else(|| (1..=self.pairs.len()).map(one).collect())
+        blocks_near(self.pairs, &self.bytes, self.held, self.budget)
     }
 
     /// The partners whose integrals with the occupieds of `block` are made at once: those
@@ -705,6 +713,10 @@ mod tests {
         assert_eq!(blocks(689), Some(vec![(1, 574), (3, 498)]));
         assert_eq!(blocks(574), Some(vec![(1, 574), (3, 498)]));
         assert_eq!(blocks(573), None);
+        // then the first goes over alone, with what it needs, and the others as they fit
+        let near = blocks_near(&pairs, &bytes, 300, 573);
+        let near: Vec<_> = near.iter().map(|b| (b.end, b.need)).collect();
+        assert_eq!(near, [(1, 574), (3, 498)]);
         let none = blocks_within(&[], &bytes, 300, 0);
         assert_eq!(none, Some(Vec::new()));
     }

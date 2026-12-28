@@ -12020,7 +12020,8 @@ def sketch_pair_integrals(
 
     The norm of a row of ``J_kj`` is estimated from its product with
     ``sketch_gaussians``. A row or column is kept if its estimate is above
-    ``row_cut``, a pair if its largest estimate is at least ``pair_cut``. The
+    ``row_cut``, a pair if its largest estimate is at least ``pair_cut``. A pair
+    that is made without a row or a column above ``row_cut`` has all of them. The
     estimate is no bound: it misses a row of norm x with a chance of about
     (row_cut / x)**8 * 11."""
     ...

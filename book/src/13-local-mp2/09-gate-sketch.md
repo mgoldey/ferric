@@ -126,7 +126,7 @@ them, and one at 42 times the cut in $1.1\times10^{-12}$.
 
 1. A pair is left out if all its estimates, of rows and of columns, are below $4\tau$.
 2. In the other pairs the rows and the columns with estimates above $\tau$ are made, in one
-   product of the fits. These integrals are those of section @sec:lmp2-robust-local-fit to rounding. All
+   product of the fits. If no column is above $\tau$, all columns in reach are made, and if no row is, all rows. These integrals are those of section @sec:lmp2-robust-local-fit to rounding. All
    others count as zero, in the gate and in the amplitudes.
 3. The gate forms $n_{ij} = \sum_k F_{ik}J_{kj} + J_{ik}F_{kj}$ on a block of virtuals by a block. With
    $m_{kj}$ the largest element of $J_{kj}$ there, every element obeys
@@ -196,15 +196,22 @@ norm of a missed row has to be 42 times the cut. There are two ways to miss such
 - **By the row cut**, in a pair that is made: the chance is $1.1\times10^{-12}$ for each such row.
 - **With its whole pair**, which is left out only if every estimate of its rows and of its columns is below $4\tau$.
   A row at $42\,\tau$ is 10.5 times that cut, and its own estimate is below it with the chance $7\times10^{-8}$. The
-  columns have to be missed too. For a row spread evenly over $c$ columns, each of them has the norm
-  $42\,\tau/\sqrt c$. The row and one of them are missed together with the chance
+  columns have to be missed too.
+
+A row that is made still needs its columns. For a row spread evenly over $c$ columns, each of them has the norm
+$42\,\tau/\sqrt c$. If the row is the only large one in its pair, all column estimates come from the same row of
+$G$ and are missed together. The chances are
 
 | $c$ | 1 | 4 | 16 | 64 |
 |---|---|---|---|---|
-| chance | $5\times10^{-15}$ | $1\times10^{-12}$ | $2\times10^{-10}$ | $1\times10^{-8}$ |
+| the pair is left out | $5\times10^{-15}$ | $1\times10^{-12}$ | $2\times10^{-10}$ | $1\times10^{-8}$ |
+| no column of the row is above $\tau$ | $1\times10^{-12}$ | $3\times10^{-10}$ | $7\times10^{-8}$ | $2\times10^{-5}$ |
 
-  If the row is the only large one in its pair, all column estimates come from the same row of $G$ and are
-  missed together, so the table is the chance for the pair.
+The second case does not lose the row: where a pair has a large estimate but no column above $\tau$, every column is
+made, and likewise every row. With 400 columns that case would be common (1.4%). If another row
+of the pair has columns of its own, those of the first one can still be missed with the chance in the second line.
+At 64 columns the elements are $5\,\tau$, half the size where the cutoff ends, and their own size gives them no
+weight.
 
 These are estimates and not bounds: they take $G$ as random although it is fixed, they use the
 first amplitudes, and they leave out what a missing row changes in the weights of other elements.
