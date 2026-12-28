@@ -784,11 +784,11 @@ impl VvHv {
     /// long index runs, which is what the PCG gathers copy
     /// ([`crate::ragged::gather_into`]).
     ///
-    /// Each orbital also gets a fixed sign ([`fix_signs`]).
+    /// Each orbital also gets a fixed sign (`fix_signs`).
     ///
     /// A relabelling only: no element, domain or energy depends on the order
     /// or the signs beyond summation round-off, except the estimates of
-    /// [`crate::robust_fit::PairSketch`], which the fixed signs keep from following
+    /// [`crate::robust_fit::sketch::PairSketch`], which the fixed signs keep from following
     /// the rounding of the localization. The blocks are sorted apart because their
     /// domains have different radii, so mixing them would cut the runs.
     pub fn sorted(self, mol: &Molecule, obs: &PreparedBasis) -> Result<Self, FerricError> {
