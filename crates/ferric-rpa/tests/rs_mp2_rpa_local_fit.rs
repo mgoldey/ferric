@@ -79,7 +79,6 @@ fn chain(n: usize, h: f64, (energy_conv, density_conv): (f64, f64)) -> Case {
 fn cfg(window: Option<(f64, f64)>) -> RsMp2RpaConfig {
     RsMp2RpaConfig {
         omega: 0.673 * BOHR_INV_PER_ANG_INV,
-        frozen_core: 4,
         lr_aux_threshold: Some(1e-2),
         lr_local_fit: window.map(|(inner, outer)| LrLocalFit {
             inner,
@@ -91,9 +90,18 @@ fn cfg(window: Option<(f64, f64)>) -> RsMp2RpaConfig {
 }
 
 impl Case {
+    /// `cfg` with the 1s orbital of every carbon frozen, like the numpy reference.
+    fn frozen(&self, cfg: &RsMp2RpaConfig) -> RsMp2RpaConfig {
+        let carbons = self.sys.mol().atoms.iter().filter(|a| a.z > 1).count();
+        RsMp2RpaConfig {
+            frozen_core: carbons,
+            ..cfg.clone()
+        }
+    }
+
     fn run(&self, cfg: &RsMp2RpaConfig) -> RsMp2RpaResult {
         let aux = self.sys.prepare_aux(&self.aux).unwrap();
-        rs_mp2_lr_rpa_on(&aux, &self.scf, cfg).unwrap()
+        rs_mp2_lr_rpa_on(&aux, &self.scf, &self.frozen(cfg)).unwrap()
     }
 }
 
@@ -145,8 +153,8 @@ fn octane_errors_are_those_of_the_reference() {
     let c = alkane(8);
     for (window, e_ring, e_delta) in [((4.0, 7.0), 1.2539, -0.0215), ((3.0, 5.0), 2.6837, 0.6963)] {
         let e = errors(&c, window);
-        close("dRPA error uEh", e.0, e_ring, 1e-1);
-        close("delta error uEh", e.1, e_delta, 1e-1);
+        close("dRPA error uEh", e.0, e_ring, 1e-3);
+        close("delta error uEh", e.1, e_delta, 1e-3);
     }
 }
 
@@ -288,14 +296,14 @@ fn the_ring_alone_is_the_ring_of_the_run() {
     let aux = c.sys.prepare_aux(&c.aux).unwrap();
     for cut in [cfg(Some((4.0, 7.0))), local_response((8.0, 10.0))] {
         let whole = c.run(&cut);
-        let only = lr_ring_only_on(&aux, &c.scf, &cut, |_, _| ()).unwrap();
+        let only = lr_ring_only_on(&aux, &c.scf, &c.frozen(&cut), |_, _| ()).unwrap();
         close("dRPA", only.ring, ring(&whole), 1e-12);
         close("second order", only.second_order, whole.e_dmp2_lr, 1e-12);
     }
 }
 
 /// The stages of the ring alone, each printed as it ends, for `FERRIC_RING_ONLY="32:d,48"`
-/// (local; ":d" also dense): `-- --ignored --nocapture ring_stages`.
+/// (local; ":d" also the route without local cuts): `-- --ignored --nocapture ring_stages`.
 #[test]
 #[ignore = "minutes"]
 fn ring_stages() {
@@ -310,10 +318,10 @@ fn ring_stages() {
         let aux = c.sys.prepare_aux(&c.aux).unwrap();
         let mut cuts = vec![("local", local_response((8.0, 10.0)))];
         if dense {
-            cuts.push(("dense", cfg(Some((4.0, 7.0)))));
+            cuts.push(("uncut", cfg(None)));
         }
         for (name, cut) in cuts {
-            let r = lr_ring_only_on(&aux, &c.scf, &cut, |what, s| {
+            let r = lr_ring_only_on(&aux, &c.scf, &c.frozen(&cut), |what, s| {
                 println!("C{n} {name}: {what} {s:.1} s")
             })
             .unwrap();
@@ -363,10 +371,10 @@ fn counts() {
     }
 }
 
-/// Dodecane, fit 4 to 7 A, dense response, with every integral of the fits made (no cut at the
-/// tails of the orbitals or at the shell triples): ring and delta of the run that made the dense
-/// band of all occupieds, which the strip pass replaced (Ha).
-const C12_EXACT: (f64, f64) = (-0.066380019108, 0.007847891147);
+/// Dodecane, fit 4 to 7 A, response without a fade: ring and delta (Ha) with every integral
+/// of the fits made (both cuts of `lr_local_fit.rs` set to zero). Tails cut at 1e-3 move the ring by
+/// 2.9e-7 Ha, shell triples at 1e-4 by 1.5e-7.
+const C12_EXACT: (f64, f64) = (-0.066237148207, 0.007830156053);
 
 /// The cuts of the integrals of the fits (the tails of the orbitals, the shell triples) change
 /// ring and delta of C12 by less than 1e-8 Ha. A shell the fits need and the pass leaves out
