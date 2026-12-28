@@ -19,7 +19,7 @@ the files only.
 
 - **The local fit of `integral_direct` has no step at `aux_radius`.** An auxiliary
   function that crossed the radius took its part of the integrals along at once
-  (up to 2e-6 Ha in n-hexane). Now each occupied orbital has one fit, in which a
+  (up to 6e-6 Ha in n-hexane at the default 10 Bohr). Now each occupied orbital has one fit, in which a
   penalty on the functions grows from `aux_radius` to 1.3 times it until they are gone, and
   the integrals of a pair are the robust ones of its two fits, whose error is
   a product of the two fit errors. Energies of `integral_direct` change by a part of
@@ -28,6 +28,9 @@ the files only.
   `n_groups_by_pair`, `own_w_bytes` and the `group_*` ones are gone with the fits per group of pairs; new ones are
   `n_fit_solves`, `fit_bytes`, `fits_kept`, `n_pairs_here`, `n_pair_waves`, `pair_products_at_once`,
   `pair_scratch_bytes_max` and `pair_fit_s`. Book section 13.8 has the derivation.
+  Not changed: the full virtual ladder of the integral-direct LinLCCD (Rust only) still
+  cuts sharply at `aux_radius`, with a step of 2.7e-8 Ha in n-hexane (6-31G, `eps = 1e-3`,
+  one carbon crossing), and so do the optional in-core local fits.
 - **New names for the two `rs-mp2-rpa` formulations.** `[mp2] formulation` and
   `formulations`, and Python `run_rs_mp2_rpa(formulation=)`, take `lr-rings` (MP2 +
   LR rings, the default) and `mixed-rings` (MP2 + LR + mixed rings). The output, the

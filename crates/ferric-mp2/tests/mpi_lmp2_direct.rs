@@ -632,6 +632,45 @@ fn mpi_lmp2_direct_one_rank_over_its_budget_is_in_every_record() {
     assert!((got.e_corr - base.e_corr).abs() < 1e-10);
 }
 
+/// The first rank alone keeps its strips in memory (`storage = "memory"`) and has no room
+/// for its fits beside them: it makes the integrals of its pairs first, in blocks of
+/// occupieds, and its strips go with them. Its pairs have partners without a pair of their
+/// own on that rank. A disk that fails takes the same order; the unit test
+/// `rows_of_integrals_need_few_fits_and_move_no_bit` has both.
+#[test]
+fn mpi_lmp2_direct_first_rank_makes_its_integrals_first() {
+    use ferric_core::memory::choices::snapshot;
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let first = ctx.rank == 0;
+    let dog = Watchdog::arm(300, "integrals first on the first rank");
+    let a = alkane(8);
+    let ample = (StoragePolicy::Auto, 1 << 40);
+    let (base, st) = loose_run((&a, 8), local_maps(), ample);
+    // room for the integrals where the strips were
+    let budget = st.memory.metric_bytes + 2 * st.memory.strips_bytes;
+    pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 40));
+    let at = match first {
+        true => (StoragePolicy::Memory, budget),
+        false => ample,
+    };
+    let (got, st) = loose_run((&a, 8), local_maps(), at);
+    let said = snapshot().into_iter().find(|c| c.site == "lmp2-local-fits");
+    pool::clear_global();
+    let said = said.map(|c| c.chosen);
+    eprintln!(
+        "[first] rank {} of {}: {budget} B, off by {:.1e}, {} fits made, {said:?}",
+        ctx.rank,
+        ctx.size,
+        got.e_corr - base.e_corr,
+        st.n_fit_solves
+    );
+    dog.disarm();
+    let blocks = said.is_some_and(|s| s.contains("blocks of occupied orbitals"));
+    assert_eq!(blocks, first);
+    assert!((got.e_corr - base.e_corr).abs() < 1e-10);
+}
+
 /// Stage-3 scratch cap small enough that one aux shell's block of the strip
 /// exchange (the planner's indivisible unit) is over it on some rank.
 const TINY_SCRATCH: usize = 1024;
