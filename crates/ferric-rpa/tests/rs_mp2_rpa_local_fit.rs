@@ -207,6 +207,23 @@ fn local_response_errors_are_those_of_the_reference() {
     }
 }
 
+/// Both windows of the response wide open: the dense response, to 1e-9 Ha (butane).
+#[test]
+fn a_wide_local_response_is_the_dense_response() {
+    let c = alkane(4);
+    let wide = (1e3, 2e3);
+    let local = with_response(
+        cfg(Some(wide)),
+        LrLocalResponse {
+            coupling: wide,
+            spread: wide,
+        },
+    );
+    let (dense, local) = (c.run(&cfg(Some(wide))), c.run(&local));
+    close("dRPA", ring(&local), ring(&dense), 1e-9);
+    close("dMP2", local.e_dmp2_lr, dense.e_dmp2_lr, 1e-9);
+}
+
 /// The counted work of the local response and its time beside the dense response, on the
 /// chains of the table in the notes. Run by hand: `-- --ignored --nocapture counts`.
 #[test]
