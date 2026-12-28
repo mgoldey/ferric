@@ -18169,12 +18169,7 @@
    {
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "lr_coupling"
-   },
-   {
-    "default": "None",
-    "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "lr_spread"
+    "name": "lr_propagator"
    }
   ],
   "run_saddle": [

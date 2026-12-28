@@ -2635,7 +2635,7 @@ impl SpinCase for OpenCase<'_> {
     }
 }
 
-/// What [`lr_ring_only`] returns: the long-range dRPA energy and its second-order term, the
+/// What [`lr_ring_only_on`] returns: the long-range dRPA energy and its second-order term, the
 /// stage times and, for the local response, its counts.
 #[derive(Debug, Clone)]
 pub struct LrRingOnly {
