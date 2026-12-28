@@ -442,7 +442,8 @@ the errors are the largest of the four. The parallel-displaced benzene dimer has
 and `[mp2] lr_propagator = [8.0, 10.0]` (Å; Python `lr_local_fit=(4.0, 7.0)` and `lr_propagator=(8.0, 10.0)`),
 make the long-range dRPA local. Both are off unless named. They need `lr_aux_threshold`,
 `formulation = "lr-rings"`, the erf split and a closed-shell reference; `terf`, `mixed-rings`, an open-shell
-reference and `[local]` refuse them. `lr_propagator` needs `lr_local_fit`.
+reference and `[local]` refuse them. `lr_propagator` needs `lr_local_fit`, and it refuses `[rpa] trunc_thresh`
+above zero (the response does not truncate); `[rpa] n_quad`, `quadrature` and `u0` set its frequency grid.
 
 `lr_local_fit` fits the occupied coefficients of the long range in the small set, each shell whole within
 `inner` of the centre of a Boys-localized orbital and absent beyond `outer`. `lr_propagator` computes the

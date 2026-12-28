@@ -1277,6 +1277,31 @@ fn scan_impl(
         .collect())
 }
 
+/// The local response (`lr_propagator`) takes the frequency grid of `drpa.quadrature` and
+/// nothing else of the dRPA: a setting that changes the dense dRPA would be ignored, so it is
+/// refused by name.
+fn refuse_settings_the_local_response_ignores(drpa: &PdepRpaConfig) -> Result<(), FerricError> {
+    let d = PdepRpaConfig::default();
+    let set = [
+        (drpa.trunc_thresh > 0.0, "[rpa] trunc_thresh"),
+        (drpa.eigensolver != d.eigensolver, "the dRPA eigensolver"),
+        (
+            drpa.eigensolver_max_vecs != d.eigensolver_max_vecs,
+            "eigensolver_max_vecs",
+        ),
+        (drpa.chi0_backend != d.chi0_backend, "chi0_backend"),
+        (drpa.chi0_sparsity != d.chi0_sparsity, "[rpa] chi0_sparsity"),
+    ];
+    match set.iter().find(|(set, _)| *set) {
+        None => Ok(()),
+        Some((_, name)) => Err(FerricError::unsupported(
+            format!("rs-mp2-rpa lr_propagator with {name}"),
+            "the local response makes the ring in imaginary time from the frequency grid alone \
+             and would ignore it: remove it, or remove lr_propagator for the dense dRPA",
+        )),
+    }
+}
+
 /// Refuse `lr_aux_threshold` for anything but `LrRings`, and a local fit without it.
 fn refuse_small_set_of_rings(
     cfg: &RsMp2RpaConfig,
@@ -1284,6 +1309,9 @@ fn refuse_small_set_of_rings(
 ) -> Result<(), FerricError> {
     if let Some(local) = &cfg.lr_local_fit {
         local.validate()?;
+        if local.response.is_some() {
+            refuse_settings_the_local_response_ignores(&cfg.drpa)?;
+        }
         if cfg.lr_aux_threshold.is_none() || cfg.attenuator == Attenuator::Terf {
             return Err(FerricError::unsupported(
                 "rs-mp2-rpa lr_local_fit without lr_aux_threshold, or with a terf long range"

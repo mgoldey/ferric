@@ -2619,7 +2619,8 @@ pub struct Mp2Cfg {
     pub lr_local_fit: Option<Vec<f64>>,
     /// `rs-mp2-rpa`, with `lr_local_fit`: the long-range dRPA by imaginary time with the
     /// occupied propagator faded over `[inner, outer]` in Å (the local response). Needs
-    /// `lr_local_fit`. Omitted: the dense response.
+    /// `lr_local_fit`; `[rpa] trunc_thresh` above zero is refused with it (the response does
+    /// not truncate). Omitted: the dense response.
     pub lr_propagator: Option<Vec<f64>>,
     /// Bonded (shorter-range) terfc cutoff **r0(1)** in **Å**, used ONLY by
     /// `method.kind = "scs-mp2-2terfc"`. Omitted: 0.75 Å for aug-cc-pVTZ (the
@@ -5997,6 +5998,21 @@ impl Config {
         })
     }
 
+    /// `[mp2] lr_propagator` makes the long-range ring in imaginary time from the `[rpa]`
+    /// frequency grid alone: `[rpa] trunc_thresh` would change the dense dRPA and nothing here.
+    fn validate_local_response_rpa(&self, kind: &str) -> Result<(), String> {
+        let truncates = self.rpa.trunc_thresh.is_some_and(|t| t > 0.0);
+        if kind == "rs-mp2-rpa" && self.mp2.lr_propagator.is_some() && truncates {
+            return Err(
+                "[rpa] trunc_thresh truncates the dense dRPA, which [mp2] lr_propagator \
+                 replaces by the local response: that response would ignore it. Remove \
+                 trunc_thresh (or set it to 0), or remove lr_propagator"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
     /// Refuse a `[scf]`/`[rpa]` setting that the selected `method.task` path
     /// never reads, or reads inconsistently.
     ///
@@ -6624,6 +6640,7 @@ impl Config {
         self.mp2.validate_rs_scan_keys(kind)?;
         self.mp2.validate_rs_rings(kind)?;
         self.mp2.validate_lr_aux(kind)?;
+        self.validate_local_response_rpa(kind)?;
 
         if let Some(w) = self.mp2.terf_omega {
             if kind != "rs-mp2-rpa" || self.mp2.attenuator.as_deref() != Some("terf") {
@@ -17132,6 +17149,21 @@ mod cli_wired_keys_tests {
             &cfg("att-rimp2", "energy", 1, "[mp2]\nrings = \"all\"\n"),
             "rs-mp2-rpa\" only",
         );
+    }
+
+    #[test]
+    fn lr_propagator_refuses_the_truncation_of_the_dense_drpa() {
+        let body = |trunc: &str| {
+            let extra = format!(
+                "[mp2]\nlr_aux_threshold = 1e-2\nlr_local_fit = [4.0, 7.0]\n\
+                 lr_propagator = [8.0, 10.0]\n[rpa]\n{trunc}\n"
+            );
+            cfg("rs-mp2-rpa", "energy", 1, &extra)
+        };
+        refused(&body("trunc_thresh = 1e-4"), "trunc_thresh");
+        refused(&body("trunc_thresh = 1e-4"), "lr_propagator");
+        body("n_quad = 12").validate_cli_wired_keys().unwrap();
+        body("trunc_thresh = 0.0").validate_cli_wired_keys().unwrap();
     }
 
     #[test]
