@@ -111,6 +111,21 @@ pub struct ResponseCounts {
     /// Times of the exponential sum and its largest relative error.
     pub times: usize,
     pub kernel_error: f64,
+    /// Where the time went (see [`ResponseSplit`]).
+    pub split: ResponseSplit,
+}
+
+/// Seconds of the stages of the response. `y`, `syrk` and `scatter` are summed over the workers
+/// (CPU time of the stage), the others are wall time.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ResponseSplit {
+    pub grid: f64,
+    pub propagators: f64,
+    pub y: f64,
+    pub syrk: f64,
+    pub scatter: f64,
+    pub merge: f64,
+    pub logdet: f64,
 }
 
 /// The ring and its second-order term.
@@ -192,6 +207,7 @@ fn propagators(
 struct Partial {
     sums: Vec<Array2<f64>>,
     flops: f64,
+    split: ResponseSplit,
 }
 
 /// `Σ_i Y_i Y_iᵀ` of the orbitals `first..last` for every time.
@@ -206,6 +222,13 @@ fn tile_sums(
     let nv = data.eps_vir.len();
     let mut sums = vec![Array2::<f64>::zeros((n, n)); o.len()];
     let mut flops = 0.0;
+    let mut split = ResponseSplit::default();
+    let lap = |t: &mut std::time::Instant| {
+        let s = t.elapsed().as_secs_f64();
+        *t = std::time::Instant::now();
+        s
+    };
+    let mut clock = std::time::Instant::now();
     for i in first..last {
         let reach = &near.reach[i];
         let m = reach.len();
@@ -233,16 +256,19 @@ fn tile_sums(
                 flops += 2.0 * (at.len() * nv) as f64;
             }
             y *= &v[k].view().insert_axis(ndarray::Axis(0));
+            split.y += lap(&mut clock);
             syrk_upper_one_call(y.view(), &mut product, 0.0);
             flops += (m * (m + 1) * nv) as f64;
+            split.syrk += lap(&mut clock);
             for (r, &p) in reach.iter().enumerate() {
                 for (c, &q) in reach.iter().enumerate().skip(r) {
                     sum[(p, q)] += product[(r, c)];
                 }
             }
+            split.scatter += lap(&mut clock);
         }
     }
-    Partial { sums, flops }
+    Partial { sums, flops, split }
 }
 
 /// The ring of the local response in imaginary time, and its second-order term.
@@ -277,16 +303,20 @@ pub fn local_ring(
             "lr_local_response: the lowest virtual {lowest} is not above the highest occupied {top}"
         )));
     }
+    let clock = std::time::Instant::now();
     let times = time_grid(
         (lowest - top, highest - bottom),
         (&grid.freqs, &grid.weights),
     )?;
     let mu = 0.5 * (top + lowest);
+    let grid_seconds = clock.elapsed().as_secs_f64();
+    let clock = std::time::Instant::now();
     let (o, v) = propagators(data, window, (&times.times, mu))?;
     let near = neighbours(data, window);
     let coefficients: Vec<Array2<f64>> = (0..no)
         .map(|i| c.coefficients(i))
         .collect::<Result<_, _>>()?;
+    let propagator_seconds = clock.elapsed().as_secs_f64();
     let longest = near.reach.iter().map(Vec::len).max().unwrap_or(0);
     let nk = times.times.len();
     let mut counts = ResponseCounts {
@@ -294,6 +324,11 @@ pub fn local_ring(
         mean_neighbours: near.near.iter().map(|j| j.len() as f64).sum::<f64>() / no.max(1) as f64,
         times: nk,
         kernel_error: times.kernel_error,
+        split: ResponseSplit {
+            grid: grid_seconds,
+            propagators: propagator_seconds,
+            ..Default::default()
+        },
         largest_array: nk * n * n + longest * data.eps_vir.len() + longest * longest,
         ..Default::default()
     };
@@ -322,9 +357,14 @@ pub fn local_ring(
         },
         |_, part| {
             counts.flops += part.flops;
+            let clock = std::time::Instant::now();
             for (total, add) in totals.iter_mut().zip(&part.sums) {
                 *total += add;
             }
+            counts.split.merge += clock.elapsed().as_secs_f64();
+            counts.split.y += part.split.y;
+            counts.split.syrk += part.split.syrk;
+            counts.split.scatter += part.split.scatter;
         },
     );
     for total in &mut totals {
@@ -335,6 +375,7 @@ pub fn local_ring(
         }
     }
     let (mut ring, mut second) = (0.0, 0.0);
+    let clock = std::time::Instant::now();
     for (m, (&omega, &weight)) in grid.freqs.iter().zip(&grid.weights).enumerate() {
         let _ = omega;
         let mut t = Array2::<f64>::zeros((n, n));
@@ -355,6 +396,7 @@ pub fn local_ring(
         ring += weight * crate::energy::trace_log_sum(&dielectric);
         second -= weight * lambda.iter().map(|l| l * l).sum::<f64>() / 2.0;
     }
+    counts.split.logdet = clock.elapsed().as_secs_f64();
     let two_pi = 2.0 * std::f64::consts::PI;
     counts.seconds = started.elapsed().as_secs_f64();
     Ok(LocalRing {

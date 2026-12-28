@@ -318,6 +318,9 @@ fn ring_stages() {
             })
             .unwrap();
             let k = r.local_response;
+            if let Some(k) = &k {
+                println!("C{n} {name}: split {:?}, {} times", k.split, k.times);
+            }
             println!(
                 "C{n} {name}: ring {:.12} delta {:.12}; Gflop {:.1}, largest array {} elements",
                 r.ring,
