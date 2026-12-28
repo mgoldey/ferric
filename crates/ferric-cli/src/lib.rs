@@ -4876,7 +4876,7 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         rings: cfg.mp2.rs_rings(),
         lr_aux_threshold: cfg.mp2.lr_aux_threshold,
-        lr_local_fit: None,
+        lr_local_fit: cfg.mp2.lr_local("rs-mp2-rpa").map_err(CliError::Msg)?,
         drpa: cfg
             .rpa
             .rs_mp2_rpa_drpa(ctx.budget_bytes)

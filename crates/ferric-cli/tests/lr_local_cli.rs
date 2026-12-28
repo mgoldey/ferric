@@ -1,0 +1,80 @@
+//! `[mp2] lr_local_fit` and `lr_propagator` through the CLI: every route that builds the
+//! `rs-mp2-rpa` configuration reads both keys, and the output names what the run did.
+
+use std::path::Path;
+use std::process::Command;
+
+#[path = "support/cli_bin.rs"]
+mod cli_bin;
+use cli_bin::ferric_cli_bin;
+
+/// An `rs-mp2-rpa` input on butane, def2-SVP, small set 1e-2; `mp2` and `rpa` are the
+/// lines added to `[mp2]` and `[rpa]` (`omega = 0.673` 1/A or an `omega_scan` among them).
+fn input(mp2: &str, rpa: &str) -> String {
+    let xyz = format!(
+        "{}/../../testdata/molecules/alkane_4.xyz",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    format!(
+        "[molecule]\nxyz = \"{xyz}\"\n[basis]\nname = \"def2-svp\"\n[method]\nkind = \"rs-mp2-rpa\"\n\
+         [mp2]\nlr_aux_threshold = 1e-2\n{mp2}\n[rpa]\n{rpa}\n"
+    )
+}
+
+struct Run {
+    ok: bool,
+    stdout: String,
+    stderr: String,
+}
+
+fn run(name: &str, toml: &str) -> Run {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lr_local_cli");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{name}.toml"));
+    std::fs::write(&path, toml).unwrap();
+    let out = Command::new(ferric_cli_bin())
+        .arg(&path)
+        .current_dir(&dir)
+        .env("OPENBLAS_NUM_THREADS", "1")
+        .output()
+        .expect("ferric-cli runs");
+    Run {
+        ok: out.status.success(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+/// The text of the line of `out` that starts with `label`, after the label.
+fn line<'a>(out: &'a str, label: &str) -> &'a str {
+    out.lines()
+        .find_map(|l| l.trim().strip_prefix(label))
+        .unwrap_or_else(|| panic!("no line `{label}` in:\n{out}"))
+        .trim()
+}
+
+const FIT: &str = "lr_local_fit = [2.0, 3.0]";
+
+/// A scan reads the keys of the single run: one point gives its numbers, and they are not
+/// those of the global fit.
+#[test]
+fn a_scan_of_one_point_is_the_single_run_with_the_keys() {
+    let single = run("single", &input(&format!("{FIT}\nomega = 0.673"), ""));
+    let scan = run("scan", &input(&format!("{FIT}\nomega_scan = [0.673]"), ""));
+    let global = run("global", &input("omega = 0.673", ""));
+    for r in [&single, &scan, &global] {
+        assert!(r.ok, "{}", r.stderr);
+    }
+    for label in ["E(dRPA, erf)", "E(dMP2, erf)", "E_corr (lr-rings)"] {
+        assert_eq!(
+            line(&scan.stdout, label),
+            line(&single.stdout, label),
+            "{label}"
+        );
+        assert_ne!(
+            line(&single.stdout, label),
+            line(&global.stdout, label),
+            "{label}: the keys changed nothing"
+        );
+    }
+}
