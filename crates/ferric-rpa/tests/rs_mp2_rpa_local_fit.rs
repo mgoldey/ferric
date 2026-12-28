@@ -16,7 +16,7 @@
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
-use ferric_core::units::BOHR_INV_PER_ANG_INV;
+use ferric_core::units::{ANGSTROM_TO_BOHR, BOHR_INV_PER_ANG_INV};
 use ferric_integrals::operator::Operator;
 use ferric_rpa::lr_local_fit::LrLocalFit;
 use ferric_rpa::rs_mp2_rpa::{rs_mp2_lr_rpa_on, RsMp2RpaConfig, RsMp2RpaResult};
@@ -31,9 +31,19 @@ struct Case {
 }
 
 fn alkane(n: usize) -> Case {
+    stretched(n, 0.0)
+}
+
+/// The chain `alkane_n` with the atoms beyond its middle (along the first axis) moved
+/// by `h` Angstrom along that axis.
+fn stretched(n: usize, h: f64) -> Case {
     let p = format!("{}/../../testdata/molecules/alkane_{n}.xyz", env!("CARGO_MANIFEST_DIR"));
-    let sys = PreparedSystem::new(Molecule::load_xyz(&p).unwrap(), &basis::bundled("def2-svp").unwrap())
-        .unwrap();
+    let mut mol = Molecule::load_xyz(&p).unwrap();
+    let mean = mol.atoms.iter().map(|a| a.x).sum::<f64>() / mol.atoms.len() as f64;
+    for a in mol.atoms.iter_mut().filter(|a| a.x > mean) {
+        a.x += h * ANGSTROM_TO_BOHR;
+    }
+    let sys = PreparedSystem::new(mol, &basis::bundled("def2-svp").unwrap()).unwrap();
     let bounds = SchwarzBounds::compute(Operator::coulomb(), sys.basis()).unwrap();
     let cfg = RhfConfig::default()
         .with_max_iter(400)
@@ -125,4 +135,28 @@ fn unsupported_settings_are_refused_by_name() {
     };
     assert!(say(no_small_set).contains("lr_aux_threshold"));
     assert!(say(cfg(Some((7.0, 4.0)))).contains("lr_local_fit"));
+}
+
+/// Atoms cross the window on a path: the far half of butane moves by 0.25 A in steps of
+/// 0.01 A with the window (2, 3) A. No fourth difference of the errors of the local fit
+/// is above 1e-7 Ha.
+#[test]
+fn no_step_where_atoms_cross_the_window() {
+    let points: Vec<(f64, f64)> = (0..=25)
+        .map(|k| {
+            let c = stretched(4, 0.01 * k as f64);
+            let (g, r) = (c.run(&cfg(None)), c.run(&cfg(Some((2.0, 3.0)))));
+            (ring(&r) - ring(&g), delta(&r) - delta(&g))
+        })
+        .collect();
+    let fourth = |f: &dyn Fn(&(f64, f64)) -> f64| {
+        let x: Vec<f64> = points.iter().map(f).collect();
+        (0..x.len() - 4)
+            .map(|k| (x[k] - 4.0 * x[k + 1] + 6.0 * x[k + 2] - 4.0 * x[k + 3] + x[k + 4]).abs())
+            .fold(0.0, f64::max)
+    };
+    println!("errors uEh {:?}", points.iter().map(|p| (1e8 * p.0).round() / 100.0).collect::<Vec<_>>());
+    let (a, b) = (fourth(&|p| p.0), fourth(&|p| p.1));
+    println!("largest fourth difference: dRPA {a:.2e} delta {b:.2e} Ha");
+    assert!(a < 1e-7 && b < 1e-7, "{a} {b}");
 }
