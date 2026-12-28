@@ -362,3 +362,19 @@ fn counts() {
         }
     }
 }
+
+/// Dodecane, fit 4 to 7 A, dense response, with every integral of the fits made (no cut at the
+/// tails of the orbitals or at the shell triples): ring and delta of the run that made the dense
+/// band of all occupieds, which the strip pass replaced (Ha).
+const C12_EXACT: (f64, f64) = (-0.066380019108, 0.007847891147);
+
+/// The cuts of the integrals of the fits (the tails of the orbitals, the shell triples) change
+/// ring and delta of C12 by less than 1e-8 Ha. A shell the fits need and the pass leaves out
+/// moves them far more.
+#[test]
+fn the_cuts_of_the_fit_integrals_are_below_1e_8_ha() {
+    let r = alkane(12).run(&cfg(Some((4.0, 7.0))));
+    println!("C12 ring {:.12} delta {:.12}", ring(&r), delta(&r));
+    close("ring", ring(&r), C12_EXACT.0, 1e-8);
+    close("delta", delta(&r), C12_EXACT.1, 1e-8);
+}

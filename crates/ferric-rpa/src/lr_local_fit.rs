@@ -28,10 +28,11 @@ use ferric_mp2::robust_fit::{fit_domains, FitWindow};
 use ferric_scf::ScfResult;
 use ndarray::{Array2, Axis};
 
-/// The cuts of the integrals of the fits: none, so far.
+/// The cuts of the integrals of the fits, fixed: they move ring and delta of dodecane by
+/// 1e-9 Ha (`the_cuts_of_the_fit_integrals_are_below_1e_8_ha`).
 const STRIP_CUTS: StripCuts = StripCuts {
-    ao_tail: 0.0,
-    schwarz_skip: 0.0,
+    ao_tail: 1e-5,
+    schwarz_skip: 1e-6,
 };
 
 /// Jacobi sweeps of the occupied Boys localization.
