@@ -462,6 +462,12 @@ struct PairWeights {
     w: Vec<f64>,
 }
 
+impl PairWeights {
+    fn bytes(&self) -> usize {
+        4 * self.at.capacity() + 8 * self.w.capacity()
+    }
+}
+
 /// The nonzero weights of the occupied gate of every pair.
 #[derive(Debug)]
 pub struct OccupiedWeights {
@@ -470,6 +476,8 @@ pub struct OccupiedWeights {
     /// For `i·no + j`, `i ≤ j`, the entry of `of_pair`; `u32::MAX` for none.
     number: Vec<u32>,
     of_pair: Vec<PairWeights>,
+    /// The most bytes they took while they were made.
+    made: usize,
     _charge: Reservation,
 }
 
@@ -526,11 +534,10 @@ pub(crate) fn reach_of(s: &Array2<f64>, (i, j): (usize, usize), a: usize) -> f64
     }
 }
 
-/// The tile `g` of the blocks `a` and `b` times the factors of [`GateInput::reach`].
-fn faded(g: &Array2<f64>, s: &Array2<f64>, (a, b): (&[usize], &[usize])) -> Array2<f64> {
-    let mut out = g.clone();
+/// Multiply the tile `g` of the blocks `a` and `b` by the factors of [`GateInput::reach`].
+fn fade(g: &mut Array2<f64>, s: &Array2<f64>, (a, b): (&[usize], &[usize])) {
     let (no, na, nb) = (s.nrows(), a.len(), b.len());
-    let rows: Vec<_> = out.axis_chunks_iter_mut(Axis(0), na).enumerate().collect();
+    let rows: Vec<_> = g.axis_chunks_iter_mut(Axis(0), na).enumerate().collect();
     Exec::kernel().tiles_into(rows, |(k, mut out): (usize, ArrayViewMut2<'_, f64>)| {
         for j in 0..no {
             let of =
@@ -547,7 +554,6 @@ fn faded(g: &Array2<f64>, s: &Array2<f64>, (a, b): (&[usize], &[usize])) -> Arra
             }
         }
     });
-    out
 }
 
 /// `F J + J F` of one tile `g` of blocks with `na` and `nb` virtuals, `f` the
@@ -609,21 +615,25 @@ impl GateInput<'_> {
             number[i * no + j] = p as u32;
         }
         let mut of_pair = vec![PairWeights::default(); self.pairs.len()];
+        let mut made = 0;
         let tile = tiles.charge_one();
         let order: Vec<(usize, usize)> = tiles.pairs_of_blocks().collect();
         for (t, &(x, y)) in order.iter().enumerate() {
-            let g = self.over_ranks(tiles.make((x, y)))?;
+            let mut g = self.over_ranks(tiles.make((x, y)))?;
             let (a, b) = (&tiles.blocks[x], &tiles.blocks[y]);
-            let n = match self.reach {
-                None => couplings_of_tile(&f, &g, (a.len(), b.len())),
-                Some(s) => couplings_of_tile(&f, &faded(&g, s, (a, b)), (a.len(), b.len())),
-            };
+            // a tile that stays is kept as it is, beside the faded one and its couplings
+            let whole = (t < keep && self.reach.is_some()).then(|| g.clone());
+            if let Some(s) = self.reach {
+                fade(&mut g, s, (a, b));
+            }
+            let n = couplings_of_tile(&f, &g, (a.len(), b.len()));
             if t < keep {
-                tiles.kept.push(g);
+                tiles.kept.push(whole.unwrap_or(g));
             } else {
                 drop(g);
             }
             self.collect(&n, (a, b), x == y, &mut of_pair);
+            made = made.max(of_pair.iter().map(PairWeights::bytes).sum());
         }
         drop(tile);
         let held = of_pair.iter().map(|p| 12 * p.at.len()).sum();
@@ -636,6 +646,7 @@ impl GateInput<'_> {
             nv,
             number,
             of_pair,
+            made,
             _charge: soft_charge("local MP2 weights of the occupied gate", held),
         })
     }
@@ -804,7 +815,20 @@ impl OccupiedWeights {
 
     /// Bytes of all weights.
     pub fn bytes(&self) -> usize {
-        self.of_pair.iter().map(|p| 12 * p.at.len()).sum()
+        self.of_pair.iter().map(PairWeights::bytes).sum()
+    }
+
+    /// The most bytes held while the weights were made from `tiles`: those that stayed,
+    /// one more with what makes it, and the weights.
+    pub fn peak_bytes(&self, tiles: &Tiles<'_>) -> usize {
+        tiles.kept_bytes() + tiles.made_bytes() + self.made
+    }
+
+    /// Drop the weights of pair `(i, j)`, `i ≤ j`, which are then 0.
+    pub(crate) fn forget(&mut self, (i, j): (usize, usize)) {
+        if let Some(of) = self.of_pair.get_mut(self.number[i * self.no + j] as usize) {
+            *of = PairWeights::default();
+        }
     }
 }
 

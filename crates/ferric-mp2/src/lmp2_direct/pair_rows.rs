@@ -191,7 +191,7 @@ impl PairRows {
         let widest = |p: &PairBlocks| p.on.iter().map(Vec::len).max().unwrap_or(0);
         let n = jobs.iter().map(|(_, p)| widest(p)).max().unwrap_or(0);
         let rows = held.most_fitted();
-        let one = crate::robust_fit::product_bytes(dims, rows, (1, n)) + 8 * n * n;
+        let one = crate::robust_fit::product_bytes(dims, rows, (1, n), true) + 8 * n * n;
         let width = WorkerWidth::beside(one, 0, room);
         Exec::kernel().try_tiles(
             "local MP2 integrals of the pairs",

@@ -20,7 +20,7 @@ use crate::occupied_weights::{
 };
 use crate::robust_fit::{
     column_runs, copy_runs, largest_column, least_pair_bytes, pass_of, FitDomain, FitFrame,
-    FitInputs, FitNorms, FitStore, FitTiles, PARTNERS,
+    FitInputs, FitNorms, FitStore, FitTiles, PairBytes, PARTNERS,
 };
 use ferric_core::exec::Exec;
 use ferric_core::linalg::CholeskyFactor;
@@ -799,24 +799,24 @@ impl PairStage<'_> {
     }
 
     /// Bytes the pairs `pxs` hold at once beside their blocks.
-    fn pair_bytes(&self, pxs: &[usize], gate: &Gate<'_>) -> usize {
+    fn pair_bytes(&self, pxs: &[usize], gate: &Gate<'_>) -> PairBytes {
         let on = self.candidates(pxs);
         let (i, partners) = (self.unique[pxs[0]].0, self.partners(pxs));
         let (n, run) = (on.len(), partners.len());
         let squares = gate_squares(self.input.cut.floor(), self.input.fock_screen.is_some());
         // beside the product of a block of virtuals its copy, and that of the mirror block
         let made = match gate {
-            Some((tiles, _)) if self.rows.is_some() => 2 * 8 * run * tiles.block().pow(2),
-            None if self.rows.is_some() => 0,
-            Some((tiles, _)) if tiles.n_kept() == tiles.n_tiles() => 0,
+            Some((tiles, _)) if self.rows.is_some() => (2 * 8 * run * tiles.block().pow(2)).into(),
+            None if self.rows.is_some() => 0.into(),
+            Some((tiles, _)) if tiles.n_kept() == tiles.n_tiles() => 0.into(),
             Some((tiles, _)) => {
                 let (block, wide) = (tiles.block(), tiles.whole_blocks(&on));
                 let made = self.fitted.pair_bytes((i, partners), &wide, block);
-                made + 2 * 8 * run * block * block
+                made.map(|made| made + 2 * 8 * run * block * block)
             }
             None => self.fitted.pair_bytes((i, partners), &on, n),
         };
-        8 * run * n * n + made.max(8 * squares * n * n)
+        made.map(|made| 8 * run * n * n + made.max(8 * squares * n * n))
     }
 
     /// Bytes the integrals `rows` and the blocks made from them take at most. Those of an
@@ -825,7 +825,8 @@ impl PairStage<'_> {
         let none: Gate<'_> = None;
         let here = |px: &usize| self.mine[*px];
         let pairs: Vec<usize> = (0..self.unique.len()).filter(here).collect();
-        let one = pairs.iter().map(|&px| self.pair_bytes(&[px], &none)).max();
+        let one = pairs.iter().map(|&px| self.pair_bytes(&[px], &none).held);
+        let one = one.max();
         let mut kept: usize = rows.iter().flatten().map(PairBlocks::bytes).sum();
         let mut upto = vec![0];
         for &px in &pairs {
@@ -850,7 +851,7 @@ impl PairStage<'_> {
         let here = (0..self.unique.len()).filter(|&px| self.mine[px]);
         let one = |px: usize| {
             let n = self.cands[px].len();
-            let made = self.pair_bytes(&[px], &none);
+            let made = self.pair_bytes(&[px], &none).refused_for;
             let squares = gate_squares(self.input.cut.floor(), self.input.fock_screen.is_some());
             (made, 8 * (1 + squares) * n * n)
         };
@@ -1059,10 +1060,8 @@ pub(super) fn pair_slots(
         let reach = pairs.reach.as_ref();
         let room = rows.is_none().then_some((resident, budget));
         gate = occupied_gate(stage.source, &input, (&own, reach), (&fo, &fv), gated, room)?;
-        let tiles = gate.as_ref().map(|(tiles, _)| tiles);
-        // the tiles that do not stay are made beside those that do
-        let tiles = tiles.map_or(0, |t| t.kept_bytes() + t.made_bytes());
-        most = most.max(resident + tiles);
+        let held = gate.as_ref().map_or(0, |(t, w)| w.peak_bytes(t));
+        most = most.max(resident + held);
     }
     stats.pair_fit_s[1] += lap(&mut clock);
 
@@ -1166,7 +1165,9 @@ fn candidates(
     let q = match kappa_eps {
         None => None,
         Some(_) => {
-            stats.n_fit_solves += no;
+            // an occupied without a strip here has none
+            let solved = pre.strips.iter().filter(|st| !st.cols.is_empty());
+            stats.n_fit_solves += solved.count();
             Some(schwarz_screen(input, no, scale)?)
         }
     };
@@ -1185,8 +1186,9 @@ fn candidates(
 }
 
 /// The blocks of every pair of this rank, [`RUNS_AT_ONCE`] products at a time.
-/// Kept tiles go as soon as the blocks need their memory, and the strip of an occupied in
-/// memory once its pairs are done.
+/// Kept tiles go as soon as the blocks need their memory, the strip of an occupied in
+/// memory once its pairs are done, and so do the weights of a pair. The weights refuse no
+/// run, but count for all else.
 fn all_pairs(
     stage: &PairStage<'_>,
     gate: &mut Gate<'_>,
@@ -1249,15 +1251,16 @@ fn all_pairs(
             .flatten()
             .map(|&px| stage.block_bytes(px))
             .sum();
-        let held = resident + charge.ragged.load(Ordering::Relaxed);
+        let weights = gate.as_ref().map_or(0, |(_, w)| w.bytes());
+        let held = resident + weights + charge.ragged.load(Ordering::Relaxed);
         let most = |runs: &[&[usize]], gate: &Gate<'_>| {
             let bytes = runs.iter().map(|pxs| stage.pair_bytes(pxs, gate));
-            bytes.max().unwrap_or(0)
+            bytes.fold(PairBytes::default(), PairBytes::max)
         };
         let mut one = most(runs, gate);
         let kept = gate.as_ref().map_or(0, |(tiles, _)| tiles.kept_bytes());
         if let Some((tiles, _)) = gate {
-            if kept > 0 && held + kept + blocks + one > budget {
+            if kept > 0 && held + kept + blocks + one.held > budget {
                 tiles.release();
                 one = most(runs, gate);
             }
@@ -1265,19 +1268,19 @@ fn all_pairs(
         // pair by pair where the budget may have no room for a product of several: the same
         // integrals, and more of them are made or read twice
         let mut runs = runs.to_vec();
-        if held + blocks + one > budget {
+        if held + blocks + one.held > budget {
             runs = runs.iter().flat_map(|pxs| pxs.chunks(1)).collect();
             one = most(&runs, gate);
         }
         let kept = gate.as_ref().map_or(0, |(tiles, _)| tiles.kept_bytes());
-        let width = WorkerWidth::beside(one, held + kept + blocks, budget);
-        stats.pair_scratch_bytes_max = stats.pair_scratch_bytes_max.max(one);
+        let width = WorkerWidth::beside(one.held, held + kept + blocks, budget);
+        stats.pair_scratch_bytes_max = stats.pair_scratch_bytes_max.max(one.held);
         let at_once = width.width.min(RUNS_AT_ONCE);
         stats.pair_products_at_once = match stats.pair_products_at_once {
             0 => at_once,
             fewest => fewest.min(at_once),
         };
-        charge.scratch.store(one, Ordering::Relaxed);
+        charge.scratch.store(one.refused_for, Ordering::Relaxed);
         Exec::kernel().try_tiles(
             "lmp2_direct pairs at once",
             runs.len(),
@@ -1296,7 +1299,12 @@ fn all_pairs(
                 }
             },
         )?;
-        need = need.max(resident + kept + one + charge.ragged.load(Ordering::Relaxed));
+        let ragged = charge.ragged.load(Ordering::Relaxed);
+        need = need.max(resident + weights + kept + one.held + ragged);
+        if let Some((_, w)) = gate.as_mut() {
+            let done = runs.iter().copied().flatten();
+            done.for_each(|&px| w.forget(unique[px]));
+        }
         if charge.is_tripped() {
             break;
         }

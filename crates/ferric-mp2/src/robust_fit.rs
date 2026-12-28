@@ -325,7 +325,13 @@ impl FitFrame {
     /// one block of columns of the coefficients and of the residual, with the metric of
     /// the latter.
     pub fn scratch_bytes(&self, dims: &[usize]) -> usize {
-        let cols = self.cols.len().min(SOLVE_COLUMNS);
+        self.solve_scratch_bytes(dims, self.cols.len())
+    }
+
+    /// [`FitFrame::scratch_bytes`] of a part of a fit with `columns` columns, which are
+    /// solved in whole blocks.
+    fn solve_scratch_bytes(&self, dims: &[usize], columns: usize) -> usize {
+        let cols = columns.min(SOLVE_COLUMNS);
         let block = residual_blocks(&self.rest)
             .map(|b| functions(dims, b))
             .max();
@@ -375,7 +381,7 @@ pub fn least_pair_bytes(
     let fits = 8 * n * (own + rest + other);
     let cols = n.min(SOLVE_COLUMNS);
     let solve = solve_bytes(own, block, cols).max(solve_bytes(other, 0, cols));
-    fits + solve.max(product_bytes(dims, own.max(other), (1, n)))
+    fits + solve.max(product_bytes(dims, own.max(other), (1, n), false))
 }
 
 /// The shells of a residual in the blocks that are made at once.
@@ -986,13 +992,15 @@ pub struct FitTiles<'a> {
 }
 
 /// [`TileSource::row_bytes`] of [`FitTiles`] whose domains have up to `rows` functions.
+/// `copied`: whether the coefficients of a block wider than those of the tiles are.
 pub(crate) fn product_bytes(
     dims: &[usize],
     rows: usize,
     (partners, block): (usize, usize),
+    copied: bool,
 ) -> usize {
-    let whole = block > LARGEST_BLOCK;
-    let left = if whole { 0 } else { rows * block };
+    let in_place = block > LARGEST_BLOCK && !copied;
+    let left = if in_place { 0 } else { rows * block };
     let shells = PRODUCT_SHELLS * dims.iter().max().unwrap_or(&0);
     let outside = shells.min(rows) * (block + block.min(PRODUCT_COLUMNS));
     let columns = outside.max(rows * block.min(PRODUCT_COLUMNS));
@@ -1004,6 +1012,44 @@ pub(crate) fn product_bytes(
     8 * (left + columns + squares * block * block)
 }
 
+/// What one product of a pair takes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PairBytes {
+    /// The bytes it holds.
+    pub held: usize,
+    /// Those that may refuse a run, up to `held`. Not among them: the columns that are
+    /// solved only to keep whole blocks, and the copy of coefficients that are not side
+    /// by side. A run goes on over its budget for these, and records it.
+    pub refused_for: usize,
+}
+
+impl PairBytes {
+    /// The larger of each.
+    pub fn max(self, x: Self) -> Self {
+        Self {
+            held: self.held.max(x.held),
+            refused_for: self.refused_for.max(x.refused_for),
+        }
+    }
+
+    /// `f` of each.
+    pub fn map(self, f: impl Fn(usize) -> usize) -> Self {
+        Self {
+            held: f(self.held),
+            refused_for: f(self.refused_for),
+        }
+    }
+}
+
+impl From<usize> for PairBytes {
+    fn from(bytes: usize) -> Self {
+        Self {
+            held: bytes,
+            refused_for: bytes,
+        }
+    }
+}
+
 impl FitTiles<'_> {
     /// Bytes the integrals of occupied `k` with `partners` take on whole blocks of the
     /// `virtuals`, each of up to `block`: what [`Copies::OffMemory`] copies, then what
@@ -1013,33 +1059,52 @@ impl FitTiles<'_> {
         (k, partners): (usize, Range<usize>),
         virtuals: &[usize],
         block: usize,
-    ) -> usize {
+    ) -> PairBytes {
         let dims = self.inputs.shell_dims();
         let later: Vec<usize> = partners.collect();
         let mut both = [&[k], later.as_slice()].concat();
         both.sort_unstable();
         both.dedup();
         let frames = &self.fits.frames;
-        let (mut fits, mut made) = (0, 0);
+        let (mut fits, mut made) = (0, PairBytes::default());
+        // whether the coefficients of k are read in place, as [`OrbitalFit::fitted`] does
+        let side_by_side = |cols: &[usize]| {
+            let runs = column_runs(&positions(cols, virtuals));
+            block >= virtuals.len() && matches!(runs[..], [(0, _, n)] if n == virtuals.len())
+        };
+        let mut in_place = side_by_side(&frames[k].cols);
         if self.fits.tier() != Tier::Memory {
             let parts = self.fits.parts(dims, &both, virtuals);
+            in_place = parts
+                .iter()
+                .any(|(m, part)| *m == k && side_by_side(&part.cols));
             fits = parts.iter().map(|(_, part)| 8 * part.elements()).sum();
             let one = |(m, part): &(usize, FitFrame)| {
-                let asked = (*m, frames[*m].cols.len());
-                made_bytes(self.inputs, asked, part.scratch_bytes(dims))
+                let columns = frames[*m].cols.len();
+                PairBytes {
+                    held: part.solve_scratch_bytes(dims, columns),
+                    refused_for: part.scratch_bytes(dims),
+                }
+                .map(|scratch| made_bytes(self.inputs, (*m, columns), scratch))
             };
             made = match self.fits.tier() {
-                Tier::Recompute => parts.iter().map(one).max().unwrap_or(0),
+                Tier::Recompute => parts.iter().map(one).fold(made, PairBytes::max),
                 _ => {
                     let asked = |(m, part): &(usize, FitFrame)| (frames[*m].rows, part.cols.len());
-                    ColumnFile::buffer_bytes(parts.iter().map(asked), Pass::Pair)
+                    ColumnFile::buffer_bytes(parts.iter().map(asked), Pass::Pair).into()
                 }
             };
         }
         let (held, read) = self.inputs.off_memory_bytes(&later, virtuals.len());
         let rows = both.iter().map(|&m| frames[m].fitted).max().unwrap_or(0);
-        let product = product_bytes(dims, rows, (later.len(), block));
-        fits + made.max(read).max(held + product)
+        let product = |copied| product_bytes(dims, rows, (later.len(), block), copied);
+        let product = PairBytes {
+            held: product(!in_place),
+            refused_for: product(false),
+        };
+        made.max(read.into())
+            .max(product.map(|x| held + x))
+            .map(|x| fits + x)
     }
 }
 
@@ -1075,11 +1140,10 @@ impl TileSource for FitTiles<'_> {
     }
 
     /// The columns gathered for one occupied and for one partner, the integrals of one
-    /// product and the result. A block wider than those of the tiles is a whole pair,
-    /// whose coefficients are read in place.
+    /// product and the result.
     fn row_bytes(&self, partners: usize, block: usize) -> usize {
         let dims = self.inputs.shell_dims();
-        product_bytes(dims, self.fits.most_fitted(), (partners, block))
+        product_bytes(dims, self.fits.most_fitted(), (partners, block), true)
     }
 
     /// Of the three-index integrals only those of the partners, and after the fits,

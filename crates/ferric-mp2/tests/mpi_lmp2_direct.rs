@@ -443,6 +443,49 @@ fn mpi_lmp2_direct_one_rank_fails_octane() {
     }
 }
 
+/// A `FERRIC_STORAGE` that only the last rank cannot read: every rank must return an
+/// error, and that rank the one that names the variable. Without a vote on it the ranks
+/// reach different collectives.
+#[test]
+fn mpi_lmp2_direct_one_rank_misreads_the_storage_policy() {
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let a = alkane(4);
+    let cfg = AmplitudeLmp2Config::production(1e-3, 4, None);
+    let maps = DirectConfig {
+        mpi: Some(ctx),
+        ..DirectConfig::production()
+    };
+    let misread = ctx.rank + 1 == ctx.size;
+    let before = std::env::var("FERRIC_STORAGE").ok();
+    let dog = Watchdog::arm(120, "one rank misreads the storage policy");
+    if misread {
+        std::env::set_var("FERRIC_STORAGE", "nonsense");
+    }
+    let res = amplitude_lmp2_direct(
+        &a.mol,
+        &a.obs,
+        &a.obs_bs,
+        &a.dfbs,
+        Operator::coulomb(),
+        &a.rhf,
+        &cfg,
+        &maps,
+    );
+    match before {
+        Some(v) => std::env::set_var("FERRIC_STORAGE", v),
+        None => std::env::remove_var("FERRIC_STORAGE"),
+    }
+    let err = res.err().map(|e| e.to_string());
+    eprintln!("[policy] rank {}/{}: {err:?}", ctx.rank, ctx.size);
+    let named = |e: &String| !misread || e.contains("FERRIC_STORAGE");
+    let mine = err.as_ref().is_some_and(named);
+    let all = ctx.all_true(mine, "test: mine");
+    dog.disarm();
+    assert!(mine, "rank {}: got {err:?}", ctx.rank);
+    assert!(all, "some rank did not report the policy");
+}
+
 /// The strip exchange's rounds are planned from a stage-3 budget that can
 /// differ by rank (it is what the memory budget leaves beside that rank's
 /// strips). Here the last rank alone plans with a 4 KiB budget (so many

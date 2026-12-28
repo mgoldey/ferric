@@ -78,9 +78,10 @@ both domains:
 
 $$ J_{ij} = \sum_{P\in D_i} c_{P,i}^{\mathsf T}\,\big(A_j + \Phi_i c_j\big)_P + \sum_{P\in D_j\setminus D_i} R_{P,i}^{\mathsf T}\,c_{P,j} . $$
 
-The fit of an orbital does not depend on its partner. Each orbital is solved once,
-whatever the number of its pairs, and the integrals of a pair do not depend on which
-other pairs there are.
+The fit of an orbital does not depend on its partner. One solve per orbital serves all
+its pairs as long as the fits stay in memory or on disk; where neither holds them they are
+solved again (**In less memory**, below). The integrals of a pair do not depend on which other
+pairs there are.
 
 **What the restriction does to the values.** A fit in fewer functions
 describes each density less completely. For a diagonal element of a sharp domain $D$ this has a
@@ -129,8 +130,8 @@ of both orbitals. The blocks of virtuals follow from the shapes and
 the budget. The strips and the fits count there with their bytes wherever they are, so
 the storage does not change the blocks.
 
-**In less memory.** Three things can leave memory, and none of them changes a bit of
-the integrals:
+**In less memory.** Three things can leave memory. Where they are does not change a bit of
+the integrals; building the strips in parts changes them by rounding:
 
 - *The strips.* If all of them fit in the budget, one pass over the integrals builds
   them. If not, they are built in parts of at most half the budget, and each part goes to scratch

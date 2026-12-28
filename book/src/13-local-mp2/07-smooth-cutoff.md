@@ -89,9 +89,8 @@ $$ o^{ij}_{ab} = \frac{n^{ij}_{ab}}{\kappa\,\mathcal D^{ij}_{ab}}, \qquad n^{ij}
 
 $n/\mathcal D$ is what these couplings add to the residual at the first
 amplitudes $-J/\mathcal D$, with the denominator of $(i,j)$ for all the pairs in
-the sum. That makes $n$ a product of three-index columns: $U_i$ is the factor of
-the orbital $\sum_{k\ne i}F_{ik}\phi_k$, so the integral-direct path forms it as
-one more occupied orbital, with the fitting domain of $i$. The gate comes with
+the sum. With one fit for all orbitals, as in core, $n$ is a product of three-index
+columns: $U_i$ is the factor of the orbital $\sum_{k\ne i}F_{ik}\phi_k$. The gate comes with
 the Fock screen and uses its $\kappa$. A sharp mask ($\rho = 1$) does not use it.
 
 $o^{ij}_{ab} = o^{ji}_{ba}$, and $m$ does not change when $x$ and $y$ swap, so the

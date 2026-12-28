@@ -2959,8 +2959,10 @@ fn strips_and_metric(
     let t0 = Instant::now();
     let maps = build_locality_maps(mol, obs, dfbs, spaces, cut.floor(), pair_gate_cal, dcfg);
     let need = metric_need_pairs((&maps.aux_ext, &maps.aux_dom), dfbs.nshells());
-    let on_disk = crate::local_memory::local_storage_policy()?
-        != ferric_tensors::store::StoragePolicy::Memory;
+    // the ranks may differ in it, but one that cannot read it must not fail alone
+    let policy = crate::local_memory::local_storage_policy();
+    let policy = agree_on_stripe(dcfg, "the storage policy", policy)?;
+    let on_disk = policy != ferric_tensors::store::StoragePolicy::Memory;
     let mut est = preflight_memory(&maps, &need, dfbs, no, spaces.nv, cut, on_disk);
     let mut scratch_budget_bytes = dcfg.scratch_budget_bytes;
     if let Some(g) = gate {

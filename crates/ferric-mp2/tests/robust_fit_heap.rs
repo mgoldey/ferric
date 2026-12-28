@@ -84,6 +84,33 @@ fn a_fit_and_a_pair_hold_no_more_than_counted() {
     row.unwrap();
     near("a row of tiles", peak, tiles.row_bytes(NO, some.len()));
 
+    // a whole pair whose virtuals are not side by side: the coefficients are copied
+    // Shells of one function: the products of the residuals are then the smaller ones.
+    let some: Vec<usize> = (0..NV).step_by(2).collect();
+    let (ones, each) = (vec![1; n], (0..n).collect::<Vec<_>>());
+    let single = DenseInputs {
+        dims: &ones,
+        offsets: &each,
+        ..inputs
+    };
+    let points: Vec<[f64; 3]> = (0..n).map(|p| [(p / DIM) as f64, 0.0, 0.0]).collect();
+    let near_to = fit_domains(&centres, &points, window);
+    let of = |k: usize| {
+        let (own, all) = (near_to[k].clone(), (0..NV).collect());
+        let rest = (0..n).filter(|p| !own.shells.contains(p)).collect();
+        FitFrame::new(&single, k, own, all, rest).unwrap()
+    };
+    let wide = FitStore::new(single, (0..NO).map(of).collect(), Tier::Memory, 1 << 30).unwrap();
+    let whole = FitTiles {
+        inputs: &single,
+        fits: &wide,
+        scale: 1.0,
+    };
+    let (peak, row) = peak_of(|| whole.row(0, 1..2, (&some, &some)));
+    row.unwrap();
+    let one = whole.pair_bytes((0, 1..2), &some, some.len());
+    near("a pair on scattered virtuals", peak, one.held);
+
     // one pair whose fits are made for it alone
     let made = FitStore::new(inputs, frames(), Tier::Recompute, 0).unwrap();
     let tiles = FitTiles {
@@ -101,7 +128,17 @@ fn a_fit_and_a_pair_hold_no_more_than_counted() {
         let counted = least_pair_bytes(&dims, (&domains[i], &domains[j]), &later(i), NV);
         near(&format!("pair ({i}, {j})"), peak, counted);
         let one = tiles.pair_bytes((i, j..j + 1), &all, NV);
-        near(&format!("pair ({i}, {j}) of the fits"), peak, one);
-        assert!(one <= counted, "{one} B over the least, {counted} B");
+        near(&format!("pair ({i}, {j}) of the fits"), peak, one.held);
+        let refused_for = one.refused_for;
+        assert!(refused_for <= counted, "{refused_for} B over {counted} B");
     }
+    // few virtuals, one of each block of columns that are solved together
+    let few = [0, 70, 140];
+    let (peak, row) = peak_of(|| {
+        let pair = tiles.gathered((&[0], &[1]), &few, Copies::OffMemory)?;
+        pair.unwrap().row(0, 1..2, (&few, &few))
+    });
+    row.unwrap();
+    let one = tiles.pair_bytes((0, 1..2), &few, few.len());
+    near("a pair on few virtuals", peak, one.held);
 }

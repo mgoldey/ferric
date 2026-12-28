@@ -3,8 +3,8 @@
 PNO pair energy.
 
 Derivation: `book/src/13-local-mp2/02-integral-direct.md#integral-direct`, `book/src/13-local-mp2/03-pno-dlpno.md#pno-dlpno` (book
-13.2 and 13.3). Code: crates/ferric-mp2/src/lmp2_direct.rs
-(schwarz_screen, whiten, gather_vdd), lmp2_amplitude.rs (whiten_b) and crates/ferric-mp2/src/dlpno_mp2.rs
+13.2 and 13.3). Code: crates/ferric-mp2/src/lmp2_direct/robust.rs
+(schwarz_screen), lmp2_amplitude.rs (whiten_b) and crates/ferric-mp2/src/dlpno_mp2.rs
 (pair_energy_in_pno_basis), crates/ferric-mo/src/local_pno.rs (pno_for_pair).
 
 Checks (each label carries "(claim X)"):
