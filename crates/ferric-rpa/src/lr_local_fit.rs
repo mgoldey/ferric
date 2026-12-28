@@ -267,6 +267,10 @@ mod tests {
     /// the reservation for the two (`16 naux no nv`) is still held then.
     #[test]
     fn the_rotated_copy_is_made_inside_its_reservation() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
         let path = format!(
             "{}/../../testdata/molecules/water.xyz",
             env!("CARGO_MANIFEST_DIR")
