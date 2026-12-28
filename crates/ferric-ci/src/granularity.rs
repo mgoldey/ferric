@@ -237,21 +237,15 @@ pub(crate) fn run<R>(region: Region, work: usize, body: impl FnOnce(Split) -> R)
     body(Split { serial })
 }
 
-/// OpenBLAS runs a GEMM with `m·n·k` at or below `SMP_THRESHOLD_MIN ·
-/// GEMM_MULTITHREAD_THRESHOLD = 65536 · 4` on one thread whatever its
-/// thread count (`interface/gemm.c`), so raising the count for it gains
-/// nothing. Strict `<` keeps the boundary
-/// case on the raised path under either form of the test.
-const OPENBLAS_GEMM_SINGLE_THREAD_MNK: usize = 65536 * 4;
+use ferric_core::blas_threads::should_raise_blas_for_gemm;
 
 /// `f` (one GEMM of shape `m x k` by `k x n`) inside a raised
 /// serial-section BLAS scope only when OpenBLAS would thread it: the
 /// results are those of the raised scope either way.
 pub(crate) fn raise_blas<R>(m: usize, n: usize, k: usize, f: impl FnOnce() -> R) -> R {
     use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
-    let mnk = m.saturating_mul(n).saturating_mul(k);
     let raise = match schedule() {
-        Schedule::Auto => mnk >= OPENBLAS_GEMM_SINGLE_THREAD_MNK,
+        Schedule::Auto => should_raise_blas_for_gemm(m, n, k),
         Schedule::Serial => false,
         Schedule::Parallel => true,
     };

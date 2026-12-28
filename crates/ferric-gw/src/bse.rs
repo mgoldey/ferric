@@ -1164,8 +1164,11 @@ fn run_bse(
     //    ([`solve_bse_casida`]); `evecs` is then `X+Y` (|X|²−|Y|² = 1), which
     //    is what the oscillator strengths below contract.
     let (evals, evecs) = match b_mat.as_ref() {
-        None => with_blas_threads(opt_in_blas_threads(), || a_mat.eigh(UPLO::Upper))
-            .map_err(|e| FerricError::Lapack(format!("BSE-TDA eigh: {e}")))?,
+        None => with_blas_threads(opt_in_blas_threads(), || {
+            ferric_core::linalg::eigh_dc(&a_mat, ferric_core::linalg::Uplo::Upper)
+                .map(|(v, m)| (ndarray::Array1::from(v), m))
+        })
+        .map_err(|e| FerricError::Lapack(format!("BSE-TDA eigh: {e}")))?,
         Some(b) => with_blas_threads(opt_in_blas_threads(), || solve_bse_casida(&a_mat, b))?,
     };
     // LAPACK dsyev/dsyevd (what ndarray-linalg's eigh wraps) returns
@@ -1617,12 +1620,15 @@ pub fn run_cis_tda(
     // a_mat fill (joined; a_mat consumed here) and run_cis_tda is a top-level
     // serial driver, never called from a rayon par_iter. opt_in_blas_threads()
     // self-guards to 1 from a rayon worker and defaults to 1.
-    let (evals, evecs) = with_blas_threads(opt_in_blas_threads(), || a_mat.eigh(UPLO::Upper))
-        .map_err(|e| FerricError::Lapack(format!("CIS-TDA eigh: {e}")))?;
+    let (evals, evecs) = with_blas_threads(opt_in_blas_threads(), || {
+        ferric_core::linalg::eigh_dc(&a_mat, ferric_core::linalg::Uplo::Upper)
+    })
+    .map_err(|e| FerricError::Lapack(format!("CIS-TDA eigh: {e}")))?;
     // See run_bse_tda's identical comment: eigh already returns evals
     // ascending with evecs columns in matching order; don't re-sort omega
     // alone (that would desync it from evecs before oscillator strengths are
     // built from both).
+    let evals = ndarray::Array1::from(evals);
     let omega: Vec<f64> = evals.to_vec();
 
     let mu_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;

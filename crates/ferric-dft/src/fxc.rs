@@ -437,16 +437,15 @@ impl LdaFxcKernel {
         // AH-Newton solver (rohf_newton.rs/rohf_ah.rs; neither uses rayon).
         // Opt-in BLAS raise via FERRIC_BLAS_THREADS (default: the rayon pool size; 1 on a rayon
         // worker); mirrors vxc.rs's semilocal_vxc_closed_scratch idiom.
-        let dvxc_a: Array2<f64> =
-            with_blas_threads(opt_in_blas_threads(), || buf.dot(&self.chi.t()));
-
-        let fac_b: Array1<f64> = (0..npts).map(|g| self.grid[g].weight * dv_b[g]).collect();
-        scale_columns_into(self.chi.view(), &fac_b, buf);
-        // Same opt-in-raise digestion GEMM as the alpha-spin piece above.
-        let dvxc_b: Array2<f64> =
-            with_blas_threads(opt_in_blas_threads(), || buf.dot(&self.chi.t()));
-        (dvxc_a, dvxc_b)
-    }
+        let (dvxc_a, dvxc_b): (Array2<f64>, Array2<f64>) = with_blas_threads(opt_in_blas_threads(), || {
+            let dvxc_a: Array2<f64> = buf.dot(&self.chi.t());
+            let fac_b: Array1<f64> = (0..npts).map(|g| self.grid[g].weight * dv_b[g]).collect();
+            scale_columns_into(self.chi.view(), &fac_b, buf);
+            let dvxc_b: Array2<f64> = buf.dot(&self.chi.t());
+            (dvxc_a, dvxc_b)
+        });
+    (dvxc_a, dvxc_b)
+}
 
     /// Convenience: precompute the reference per-spin density on this
     /// kernel's grid from (D_α, D_β).

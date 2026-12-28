@@ -146,7 +146,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
 use ndarray::Array2;
-use ndarray_linalg::Eigh;
+// (ndarray_linalg::Eigh no longer used)
 use std::cell::{Cell, RefCell};
 
 /// Orbital energies closer than this are one degenerate cluster: ordered by
@@ -372,9 +372,10 @@ impl<'a> BlockedDiag<'a> {
                 continue;
             }
             let (e, v) = with_blas_threads(opt_in_blas_threads(), || {
-                xu.t().dot(f).dot(xu).eigh(ndarray_linalg::UPLO::Upper)
-            })
-            .map_err(|e| FerricError::Lapack(format!("F diag (irrep block {h}): {e}")))?;
+                let fp = xu.t().dot(f).dot(xu);
+                ferric_core::linalg::eigh_dc(&fp, ferric_core::linalg::Uplo::Upper)
+                    .map_err(|e| FerricError::Lapack(format!("F diag (irrep block {h}): {e}")))
+            })?;
             cols.push(xu.dot(&v));
             for (k, &ek) in e.iter().enumerate() {
                 eps_all.push(ek);

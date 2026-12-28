@@ -202,7 +202,7 @@ export LIBXC_PREFIX=~/.local/libxc-7.0.0
 cargo build --release
 
 # 4. Check it: seconds, not minutes
-OPENBLAS_NUM_THREADS=1 ./target/release/ferric examples/water-rhf.toml
+./target/release/ferric examples/water-rhf.toml
 ```
 
 The last line should end with `converged  = true` and
@@ -489,10 +489,10 @@ the physical core count is usually faster). Parallel regions run OpenBLAS at
 one thread unless `OPENBLAS_NUM_THREADS` is set (`cargo` sets it to 1 through
 `.cargo/config.toml`, only when it is unset); leave it unset, since rayon ×
 BLAS threads above the core count oversubscribes the machine. Serial sections
-(the per-iteration Fock diagonalization and DIIS commutator, other dense linear
-algebra between parallel regions) run OpenBLAS at
-[`[parallel] blas_threads`](../reference/input.md#parallel), default the rayon
-thread count; set it to 1 for results bit-identical across thread counts. See
+(the per-iteration Fock diagonalization, other dense linear algebra between
+parallel regions) run OpenBLAS at [`[parallel] blas_threads`](../reference/input.md#parallel),
+default the physical core count (capped at MAX_THREADS); set it to 1 for results
+bit-identical across thread counts. Pool parking/resizing is Unix-only. See
 [Sharp bits](./sharp-bits.md#two-blas-thread-counts-parallel-regions-and-serial-sections).
 For throughput across many independent jobs, prefer many single-threaded
 processes over one multi-threaded job.

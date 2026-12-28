@@ -36,7 +36,7 @@ and a stable Rust (1.89 or later), then:
 scripts/install-libint.sh        # prebuilt libint2 into ~/.local, seconds
 scripts/install-libxc.sh         # builds libxc into ~/.local, about ten minutes
 cargo build --release
-OPENBLAS_NUM_THREADS=1 ./target/release/ferric examples/water-rhf.toml
+./target/release/ferric examples/water-rhf.toml
 ```
 
 The last command ends with `energy     = -74.9631468000 Hartree`. Both install

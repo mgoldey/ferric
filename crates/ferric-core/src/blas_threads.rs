@@ -9,8 +9,8 @@
 //!   rayon owns the cores there; a baseline above 1 multiplies rayon threads by
 //!   BLAS threads. That oversubscription is a user configuration choice, not
 //!   something ferric designs around.
-//! * **Serial sections** (the per-iteration Fock diagonalization, the DIIS
-//!   commutator, orthogonalizer and density GEMMs, and the other sites that
+//! * **Serial sections** (the per-iteration Fock diagonalization,
+//!   orthogonalizer and density GEMMs, and the other sites that
 //!   wrap their work in `with_blas_threads(opt_in_blas_threads(), ..)`) run
 //!   outside any rayon region, where the cores would otherwise sit idle. They
 //!   use [`opt_in_blas_threads`] threads: by default the size of the global
@@ -230,7 +230,25 @@ fn clamp_to_cap(requested: usize, cap: Option<usize>) -> usize {
 /// deeper recursion at large n and for an OpenBLAS built with a larger
 /// `NUM_THREADS` (the frame grows with its square). Stack memory is reserved,
 /// not committed, until touched, so idle workers cost address space only.
+/// Physical-core default cap: the default (auto) serial BLAS width is
+/// `physical_cores().min(rayon pool size)`; explicit settings (TOML/Python/env)
+/// are untouched. Requests are clamped to OpenBLAS's MAX_THREADS. Pool
+/// parking/resizing is Unix-only (blas_thread_shutdown_); on other platforms
+/// it is a no-op.
 pub const THREAD_STACK_BYTES: usize = 64 << 20;
+
+/// OpenBLAS runs a GEMM whose `m*n*k` is at or below this on one thread
+/// whatever its thread count (`interface/gemm.c`), so raising the count for it
+/// gains nothing. Re-exported for callers (e.g. ferric-ci) that gate a raised
+/// serial-section BLAS scope on it.
+pub const OPENBLAS_GEMM_SINGLE_THREAD_MNK: usize = 65536 * 4;
+
+/// Whether a GEMM of shape `m x k` by `k x n` is large enough that OpenBLAS
+/// would actually use more than one thread for it (strict `>=`, saturating
+/// multiply).
+pub fn should_raise_blas_for_gemm(m: usize, n: usize, k: usize) -> bool {
+    m.saturating_mul(n).saturating_mul(k) >= OPENBLAS_GEMM_SINGLE_THREAD_MNK
+}
 
 /// The OpenBLAS thread count parallel regions run at, as recorded by
 /// [`init_threading`] (or, if that never ran, by the first outermost
@@ -240,6 +258,12 @@ static BASELINE: AtomicI32 = AtomicI32::new(0);
 /// Serial-section BLAS threads set explicitly by the program (CLI
 /// `[parallel] blas_threads`, Python `ferric.set_blas_threads`). `0` = unset.
 static EXPLICIT_SERIAL: AtomicUsize = AtomicUsize::new(0);
+
+/// The OpenBLAS thread count parallel regions run at (the process baseline),
+/// as recorded by [`init_threading`]. At least 1.
+pub fn baseline_blas_threads() -> usize {
+    BASELINE.load(Ordering::SeqCst).max(1) as usize
+}
 
 thread_local! {
     /// (nesting depth of [`with_blas_threads`] scopes on this thread, the count
@@ -316,6 +340,7 @@ pub fn init_threading_with(rayon_threads: Option<usize>) {
             if baseline == 1 {
                 shorten_worker_timeout();
             }
+            park_if_idle(baseline);
             return;
         }
     }
@@ -325,6 +350,7 @@ pub fn init_threading_with(rayon_threads: Option<usize>) {
     BASELINE.store(1, Ordering::SeqCst);
     std::env::set_var("OPENBLAS_NUM_THREADS", "1");
     shorten_worker_timeout();
+    park_if_idle(1);
 }
 
 /// The rule behind the global pool size, free of process state:
@@ -351,6 +377,9 @@ pub fn resolve_rayon_threads(env: Option<&str>, requested: Option<usize>) -> Opt
 /// it as `ferric.set_blas_threads`.
 pub fn set_serial_blas_threads(n: Option<usize>) {
     EXPLICIT_SERIAL.store(n.map_or(0, user_request), Ordering::SeqCst);
+    if n.is_some() {
+        park_if_idle(BASELINE.load(Ordering::SeqCst).max(1));
+    }
 }
 
 /// The value last given to [`set_serial_blas_threads`], if any.
@@ -408,12 +437,18 @@ pub fn opt_in_blas_threads_with(get: impl Fn(&str) -> Option<String>) -> usize {
 /// `FERRIC_BLAS_THREADS` > the global rayon pool's width, clamped to
 /// OpenBLAS's `MAX_THREADS`), without [`opt_in_blas_threads`]'s rayon-worker
 /// rule.
+static PHYSICAL_CORES_CACHE: OnceLock<usize> = OnceLock::new();
+
+fn cached_physical_cores() -> usize {
+    *PHYSICAL_CORES_CACHE.get_or_init(|| crate::parallel::physical_cores())
+}
+
 fn serial_width_with(get: impl Fn(&str) -> Option<String>) -> usize {
     let explicit = EXPLICIT_SERIAL.load(Ordering::SeqCst);
     effective_blas_threads(resolve_serial_blas_threads(
         (explicit > 0).then_some(explicit),
         get,
-        rayon::current_num_threads(),
+        cached_physical_cores().min(rayon::current_num_threads()),
     ))
 }
 
@@ -614,6 +649,64 @@ fn object_of(addr: *const libc::c_void) -> Option<libc::Dl_info> {
 #[cfg(not(unix))]
 fn openblas_symbol(_name: &CStr) -> Option<usize> {
     None
+}
+
+/// Raised (`n > 1`) [`with_blas_threads`] scopes open in the whole process.
+static RAISED_SCOPES: Mutex<usize> = Mutex::new(0);
+
+static PARKS: AtomicUsize = AtomicUsize::new(0);
+
+/// The parking rule: park when no raised scope is left open and parallel
+/// regions run OpenBLAS single-threaded.
+#[doc(hidden)]
+pub fn should_park(open_raised_scopes: usize, baseline: c_int) -> bool {
+    open_raised_scopes == 0 && baseline <= 1
+}
+
+fn park_if_idle(baseline: c_int) {
+    let open = RAISED_SCOPES.lock().unwrap_or_else(|e| e.into_inner());
+    if should_park(*open, baseline) {
+        park_blas_pool();
+    }
+}
+
+fn park_blas_pool() {
+    if let Some(shutdown) = openblas_symbol(c"blas_thread_shutdown_") {
+        unsafe {
+            let f: unsafe extern "C" fn() -> c_int =
+                std::mem::transmute(shutdown);
+            let _ = f();
+        }
+        resize_stopped_pool(serial_width_with(|k| std::env::var(k).ok()));
+    }
+}
+
+fn resize_stopped_pool(width: usize) {
+    if width == 0 {
+        return;
+    }
+    let Some(size) = openblas_int(&OB_NUM_THREADS, c"blas_num_threads") else {
+        return;
+    };
+    // Only shrink, and only when the server is stopped.
+    let avail = openblas_int(&OB_SERVER_AVAIL, c"blas_server_avail");
+    let stopped = avail
+        .map(|p| unsafe { std::ptr::read_volatile(p) } == 0)
+        .unwrap_or(true);
+    if !stopped {
+        return;
+    }
+    let current = unsafe { std::ptr::read_volatile(size) } as usize;
+    if width < current {
+        unsafe { std::ptr::write_volatile(size, width as c_int) };
+    }
+}
+
+static OB_SERVER_AVAIL: OnceLock<Option<usize>> = OnceLock::new();
+static OB_NUM_THREADS: OnceLock<Option<usize>> = OnceLock::new();
+
+fn openblas_int(cell: &OnceLock<Option<usize>>, name: &CStr) -> Option<*mut c_int> {
+    (*cell.get_or_init(|| openblas_symbol(name))).map(|a| a as *mut c_int)
 }
 
 #[cfg(test)]
