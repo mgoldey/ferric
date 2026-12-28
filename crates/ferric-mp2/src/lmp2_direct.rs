@@ -70,9 +70,9 @@ use crate::ragged::{occupied_kappa, pair_blocks_in_reach, OccupiedTerm, PairBloc
 use crate::rimp2::{ri_mp2, RiMp2Config};
 use crate::robust_fit::{column_runs, copy_runs, fit_domains, FitDomain, FitWindow};
 
+mod fit_strips;
 mod pair_rows;
 mod robust;
-mod fit_strips;
 pub use fit_strips::{fit_strips, FitStripInputs, StripCuts};
 mod smooth_maps;
 mod strip_owner;

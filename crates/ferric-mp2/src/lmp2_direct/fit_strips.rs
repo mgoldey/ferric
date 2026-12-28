@@ -71,7 +71,10 @@ pub fn fit_strips(
     let mut stats = DirectStats::default();
     let out = aux_major_pass(&ctx, scratch_budget, &mut stats);
     let mut strips = collect_strips(no, out, false, None, &mut stats)?;
-    Ok(strips.iter_mut().map(|s| std::mem::take(s.values_mut())).collect())
+    Ok(strips
+        .iter_mut()
+        .map(|s| std::mem::take(s.values_mut()))
+        .collect())
 }
 
 #[cfg(test)]
@@ -175,7 +178,11 @@ mod tests {
         };
         let base = run(1, 1 << 30);
         for (threads, budget) in [(4, 1 << 30), (4, 1)] {
-            assert_eq!(base, run(threads, budget), "{threads} threads, {budget} bytes");
+            assert_eq!(
+                base,
+                run(threads, budget),
+                "{threads} threads, {budget} bytes"
+            );
         }
     }
 }

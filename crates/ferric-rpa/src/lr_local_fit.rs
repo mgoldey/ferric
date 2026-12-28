@@ -94,10 +94,6 @@ pub(crate) fn with_local_fit<R>(
     setting.validate()?;
     let space = *spaces.closed_shell()?;
     let (c_can, c_vir) = space.active_blocks(rhf.mos_r())?;
-    let t0 = std::time::Instant::now();
-    let mut lap = |what: &str| {
-        eprintln!("FITSPLIT {what} {:.3}", t0.elapsed().as_secs_f64());
-    };
     let dip = dipole(obs, [0.0; 3])?;
     let (boys, _) = ferric_mo::boys::lambda_boys_localize_checked(
         &c_can,
@@ -107,7 +103,6 @@ pub(crate) fn with_local_fit<R>(
         BOYS_SWEEPS,
         &ferric_mo::boys::LAMBDA_BOYS_SOLVER,
     )?;
-    lap("boys");
     let (naux, nv, no) = (dfbs.nbasis(), space.nvir, space.nocc);
     let centres: Vec<[f64; 3]> = boys
         .centers
@@ -116,9 +111,7 @@ pub(crate) fn with_local_fit<R>(
         .map(|r| [r[0], r[1], r[2]])
         .collect();
     let (_, f) = ferric_mo::omega_ri::fit_dressing(&RiFit::Faded, op, dfbs, budget)?;
-    lap("fit_dressing");
     let v = coulomb_metric_2c(op, dfbs)?;
-    lap("metric");
     let domains = fit_domains(&centres, &dfbs.shell_centers(), setting.window());
     let shell_dims = dfbs.shell_dims();
     let domain_elements: usize = domains
@@ -146,9 +139,7 @@ pub(crate) fn with_local_fit<R>(
         scratch.max(1),
     )?;
     let inputs = LocalIntegrals::from_rows(dfbs.shell_dims(), v.clone(), domains.clone(), rows);
-    lap("bands done");
     let fits = LocalFit::new(inputs, domains, nv, budget)?;
-    lap("per-occupied solves");
     drop(making);
     // Held for the body: the coefficients and the metrics.
     let _held = ferric_core::memory::pool::reserve_global(
@@ -156,7 +147,6 @@ pub(crate) fn with_local_fit<R>(
         8 * (domain_elements + 3 * naux * naux),
     )?;
     let dress = f.dot(&v);
-    lap("dress");
     let prepared = Prepared {
         c_can,
         c_loc: boys.c_loc,
