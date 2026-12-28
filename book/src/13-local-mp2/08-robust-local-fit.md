@@ -372,16 +372,24 @@ small set 1e-2, fit 4 to 7 Å, 8 to 10 Å fade, uEh, dRPA / delta, on top of the
 $-0.011 / +0.004$ for dodecane, equal to the numpy prototype (`tau.py`) to 1e-9 Ha. Code: `ferric-rpa/src/lr_local_response.rs`.
 
 Time of the small-set long range on one node, 6 threads (alkane chains, def2-SVP, frozen core, fit 4 to 7 Å, fade 8 to 10 Å, 12 times).
-The dRPA part is the response and its log-determinants; the dense column is the dense response of the same fit
-(Gflop of the dense column implied by its measured 230 Gflop/s).
+The dRPA part is the response and its log-determinants; the dense columns are the dense response of the same fit and the global
+(dense) fit (Gflop of the dense column implied by its measured 230 Gflop/s). Peak RSS is of the whole test run, SCF included.
 
-| chain | fit, local / dense, s | dRPA part, local / dense, s | local Gflop | local Gflop/s | dense Gflop, implied |
-|---|---|---|---|---|---|
-| C16 | 0.7 / 0.7 | 0.5 / 0.4 | 34 | 67 | 92 |
-| C24 | 2.3 / 2.5 | 1.4 / 1.6 | 118 | 84 | 370 |
-| C32 | 4.4 / 5.8 | 2.7 / 4.6 | 254 | 94 | 1060 |
-| C48 | 25.8 / 28.0 | 6.1 / 20.9 | 682 | 112 | 4800 |
+| chain | fit, local / dense, s | dRPA part, local / dense, s | sum, local / dense, s | local Gflop | local Gflop/s | dense Gflop, implied | peak RSS, GB |
+|---|---|---|---|---|---|---|---|
+| C16 | 0.5 / 0.7 | 0.5 / 0.4 | 1.0 / 1.1 | 34 | 67 | 92 | 0.26 |
+| C24 | 1.3 / 2.5 | 1.4 / 1.6 | 2.7 / 4.1 | 118 | 84 | 370 | 0.50 |
+| C32 | 2.6 / 5.8 | 2.4 / 4.6 | 5.0 / 10.4 | 254 | 106 | 1060 | 0.92 |
+| C48 | 7.5 / 28.0 | 6.1 / 20.9 | 13.6 / 48.9 | 682 | 112 | 4800 | 2.5 |
 
-The local part wins from C24 on (measured). At C48 it needs 6 times fewer operations at half the rate of the dense GEMMs; the
-symmetric rank-$k$ products take 60 % of the time, the products that make $Y$ 35 %, the grid and the log-determinants under 5 %.
+The local route wins from C24 on in the sum, and from C32 in each part (measured). At C48 the dRPA part needs 6 times fewer operations at half the rate of the dense GEMMs; the
+symmetric rank-$k$ products take 60 % of its time, the products that make $Y$ 35 %, the grid and the log-determinants under 5 %.
+
+The integrals of the fits are made by the aux-major pass of the integral-direct local MP2 (`ferric-mp2/src/lmp2_direct/fit_strips.rs`): per aux atom only the
+occupieds whose domain holds it are transformed, only the shell triples that have an AO shell of their supports are evaluated, and the
+values go straight into the rows of the domains, so the array of all aux functions times all occupieds and virtuals is never held (it was transformed once per band of the budget,
+and four fifths of it were thrown away). Two cuts are fixed: the part of an orbital on an atom below a norm of $10^{-5}$ and the shell triples whose Schwarz bound
+is below $10^{-6}$, both smooth (switches of the integral-direct code); they move ring and delta of dodecane by $1\cdot10^{-9}$ and $2\cdot10^{-10}$ Ha
+(`the_cuts_of_the_fit_integrals_are_below_1e_8_ha`) and of C48 by $5\cdot10^{-9}$ and $1\cdot10^{-9}$ Ha. Split of the fit (s) at C32 before and after: AO integrals 2.1 and
+transform 2.6 (two bands at 3 GB), now 2.0 together; Boys 0.3, fit dressing 0.2, per-occupied solves 0.1 unchanged. At C48 after: Boys 1.2, dressing 0.6, integrals and transforms 5.4, solves 0.3.
 
