@@ -623,8 +623,8 @@ fn mpi_lmp2_direct_ranks_place_their_strips_differently() {
 
 /// The last rank keeps its strips in memory and the others may use the disk. Main's
 /// budget for butane, twice the strips and the metric, holds them all. In octane the
-/// budget is below the strips, and only the last rank keeps them over it, because its
-/// scratch disk fails: every rank's record says so, with that rank's figures. (In
+/// budget is below the strips and the metric, and only the last rank goes over it, because
+/// its scratch disk fails: every rank's record says so, with that rank's figures. (In
 /// butane the metric and one pair take more than the strips.)
 #[test]
 fn mpi_lmp2_direct_one_rank_over_its_budget_is_in_every_record() {
@@ -653,7 +653,9 @@ fn mpi_lmp2_direct_one_rank_over_its_budget_is_in_every_record() {
 
     let a = alkane(8);
     let (base, st) = run(&a, 8, local_maps(), StoragePolicy::Auto, 1 << 40);
-    let tight = st.memory.strips_bytes / 4 * 3;
+    // the metric is not divided over the ranks: of three, the last cannot hold it and one
+    // pair in three quarters of its strips
+    let tight = st.memory.strips_bytes + st.memory.metric_bytes / 2;
     if last {
         set_scratch_dir(Some("/nonexistent-scratch".into()));
     }
