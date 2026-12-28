@@ -8096,8 +8096,7 @@ def run_rs_mp2_rpa(
     omega_bohr: float | Sequence[float] | None = None,
     lr_aux_threshold: float | None = None,
     lr_local_fit: tuple[float, float] | None = None,
-    lr_coupling: tuple[float, float] | None = None,
-    lr_spread: tuple[float, float] | None = None,
+    lr_propagator: tuple[float, float] | None = None,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
     """SR-MP2 + LR-dRPA. omega/terf_omega in Angstrom^-1, r0 in Angstrom.
 
@@ -8166,11 +8165,10 @@ def run_rs_mp2_rpa(
     locally in that set, each shell whole within `inner` of the orbital's
     centre and absent beyond `outer`.
 
-    `lr_coupling` and `lr_spread` (both or neither, `(inner, outer)` in
-    Angstrom, with `lr_local_fit`): the response of the long-range dRPA is local
-    too; the occupied coupling fades over the first window, the spread of the
-    response over the orbitals over the second. Spread windows without
-    `lr_local_fit` are refused.
+    `lr_propagator` (`(inner, outer)` in Angstrom, with `lr_local_fit`): the
+    response of the long-range dRPA is made in imaginary time with the occupied
+    propagator faded over the window (8 to 10 Angstrom is the measured choice).
+    Without `lr_local_fit` it is refused.
 
     `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
     A bare `omega` is read in 1/Angstrom and raises a FutureWarning.

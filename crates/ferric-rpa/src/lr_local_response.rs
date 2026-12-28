@@ -1,25 +1,26 @@
-//! The local response of the small-set long range: the dRPA ring and its second-order
-//! term from the local fit coefficients, with work per aux atom in its neighbourhood.
+//! The local response of the small-set long range, in imaginary time: the dRPA ring and its
+//! second-order term from the local fit coefficients, with no solve.
 //! Derivation: `book/src/13-local-mp2/08-robust-local-fit.md`, "Local response".
 //!
-//! With the coefficients `c_i` of the Boys-localized occupieds (rows: the functions of
-//! the fit domain of `i`, columns: virtuals) the response `x` to the right-hand side
-//! `g c` solves `(D + iω) x = g c`, `D = ε_a δ_ij − F_ij`, where
+//! With the coefficients `c_j` of the Boys-localized occupieds (rows: the functions of the fit
+//! domain of `j`, columns: virtuals), `d/(d² + ω²) ≈ Σ_k g_k(ω) exp(-d τ_k)` over the
+//! excitation energies `d = ε_a − ε_i` ([`crate::time_quadrature`]) turns the response function
+//! into a sum of positive ones,
 //!
-//! * the occupied coupling `F_ij` fades over the coupling window (`F_ii` stays),
-//! * the functions `P` on atom `A` respond in the orbitals `i` with weight
-//!   `w_i = fade(|R_i − R_A|)` over the spread window, `g = √w`, `x_i = g_i y_i`.
+//! `χ(τ) = 4 Σ_i Y_i Y_iᵀ`, `Y_i = Σ_j O_ij c_j exp(-(ε_a − μ) τ/2)`,
+//! `O = exp((F − μ) τ/2)` in the localized occupieds, times a fade of the distance of the two
+//! centres (the propagator window),
 //!
-//! Per atom the operator is `g F g` on its few orbitals with `F_ii` on the diagonal, so
-//! the solve is one small symmetric eigenproblem and a division per virtual. The
-//! stationary form of the response function,
-//! `T_PQ = Re[c_P·x_Q + x_P·c_Q − x_P·(D + iω) x_Q]`, is second order in the error of
-//! `x`; `χ = 4 W T Wᵀ` with `W = F V` of the metric factor, and the energy is that of the
-//! eigenvalues of `χ`, as in the dense route.
+//! `χ(iω) = Σ_k g_k(ω) χ(τ_k)`. `Y_i` holds the aux functions of the domains of the orbitals `j`
+//! within the fade only; one symmetric rank-k product per orbital and time adds its part. Then
+//! `χ = 4 W T Wᵀ` with `W = F V` of the metric factor, and the energy is that of the
+//! eigenvalues of `χ`, as in the dense route. Everything is real.
 
 use crate::config::QuadratureConfig;
 use crate::lr_local_fit::{with_local_fit, LrLocalFit};
 use crate::quadrature::{grid_of_reference, FrequencyGrid};
+use crate::sternheimer::syrk_upper_one_call;
+use crate::time_quadrature::time_grid;
 use ferric_core::exec::{Exec, WorkerWidth};
 use ferric_core::linalg::{eigh_dc, eigvalsh_dc, Uplo};
 use ferric_core::mol::Molecule;
@@ -31,27 +32,36 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::cutoff::smoothstep;
 use ferric_mp2::local_fit_factor::OccupiedCoefficients;
 use ferric_scf::ScfResult;
-use ndarray::{s, Array2, Array3, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView2};
 
-/// The two fades of the local response (Å): the occupied coupling and the spread of the
-/// response of the functions of an atom over the orbitals.
+/// Orbitals one tile of the products takes. A shape-only number: the partial sums, and so the
+/// bits, do not depend on the thread count.
+const ORBITALS_PER_TILE: usize = 4;
+
+/// The local response: the fade of the occupied propagator (Å).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LrLocalResponse {
-    /// `(inner, outer)` over which `F_ij` fades with the distance of the two centres.
-    pub coupling: (f64, f64),
-    /// `(inner, outer)` over which the weight of orbital `i` in the response of atom `A` fades.
-    pub spread: (f64, f64),
+    /// `(inner, outer)` over which `exp((F − μ) τ/2)_ij` fades with the distance of the centres
+    /// of `i` and `j`.
+    pub propagator: (f64, f64),
+}
+
+impl Default for LrLocalResponse {
+    fn default() -> Self {
+        Self {
+            propagator: (8.0, 10.0),
+        }
+    }
 }
 
 impl LrLocalResponse {
-    /// Both windows with `0 < inner < outer`.
+    /// The window with `0 < inner < outer`.
     pub fn validate(&self) -> Result<(), FerricError> {
-        for (what, (a, b)) in [("coupling", self.coupling), ("spread", self.spread)] {
-            if !(a.is_finite() && b.is_finite() && 0.0 < a && a < b) {
-                return Err(FerricError::General(format!(
-                    "lr_local_response {what} window ({a}, {b}) A: need 0 < inner < outer"
-                )));
-            }
+        let (a, b) = self.propagator;
+        if !(a.is_finite() && b.is_finite() && 0.0 < a && a < b) {
+            return Err(FerricError::General(format!(
+                "lr_propagator window ({a}, {b}) A: need 0 < inner < outer"
+            )));
         }
         Ok(())
     }
@@ -80,11 +90,8 @@ pub struct ResponseData<'a> {
     pub f_oo: ArrayView2<'a, f64>,
     /// Virtual orbital energies.
     pub eps_vir: &'a [f64],
-    /// Centres of the occupieds and the positions of the atoms (Bohr).
+    /// Centres of the occupieds (Bohr).
     pub occupied_centres: &'a [[f64; 3]],
-    pub atoms: &'a [[f64; 3]],
-    /// The aux functions of each atom, one contiguous range per atom.
-    pub atom_functions: &'a [std::ops::Range<usize>],
 }
 
 /// Counted work of one run, from the arrays and products actually made.
@@ -94,13 +101,16 @@ pub struct ResponseCounts {
     pub seconds: f64,
     /// Floating-point operations of the products over all frequencies.
     pub flops: f64,
-    /// Elements of the largest array held (responses of all atoms at one frequency are
-    /// counted together).
+    /// Elements of the largest set one worker holds: the sums of all times, one orbital's `Y`
+    /// and its product.
     pub largest_array: usize,
     /// Elements of the fit coefficients held (`Σ_i |D_i| · nv`).
     pub fit_elements: usize,
-    /// Mean number of orbitals that respond on an atom.
-    pub mean_responders: f64,
+    /// Mean number of orbitals within the fade of an orbital.
+    pub mean_neighbours: f64,
+    /// Times of the exponential sum and its largest relative error.
+    pub times: usize,
+    pub kernel_error: f64,
 }
 
 /// The ring and its second-order term.
@@ -113,101 +123,232 @@ pub struct LocalRing {
     pub counts: ResponseCounts,
 }
 
-/// The responses of the functions of one atom.
-struct Atom {
-    functions: std::ops::Range<usize>,
-    /// Responding orbitals and their `g`.
-    responders: Vec<usize>,
-    /// Eigenvalues and `g z` of `g F g`.
-    l: Vec<f64>,
-    gz: Array2<f64>,
-    /// Orbitals `D x` reaches: the responders and those coupled to them.
-    reached: Vec<usize>,
+/// The orbitals within the fade of each orbital, and the sorted union of their domains.
+struct Neighbours {
+    near: Vec<Vec<usize>>,
+    reach: Vec<Vec<usize>>,
 }
 
-/// Elements held at one frequency: the rows by orbital of the responses and `D x` of all
-/// atoms, those of the atom being made, the matrices of the largest orbital, and `T`, `T2`,
-/// `χ` and `W T`.
-fn held_elements(atoms: &[Atom], data: &ResponseData<'_>, n: usize) -> usize {
-    let nv = data.eps_vir.len();
-    let (mut per_atom, mut temporary) = (0, 0);
-    let mut rows = vec![(0usize, 0usize); data.coefficients.occupieds()];
-    for atom in atoms {
-        let np = atom.functions.len();
-        let one = 2 * np * (atom.responders.len() + atom.reached.len()) * nv;
-        per_atom += one;
-        temporary = temporary.max(one);
-        atom.responders.iter().for_each(|&i| rows[i].0 += np);
-        atom.reached.iter().for_each(|&i| rows[i].1 += np);
-    }
-    let largest = rows
+fn neighbours(data: &ResponseData<'_>, window: (f64, f64)) -> Neighbours {
+    let no = data.coefficients.occupieds();
+    let centres = data.occupied_centres;
+    let near: Vec<Vec<usize>> = (0..no)
+        .map(|i| {
+            (0..no)
+                .filter(|&j| fade(distance(&centres[i], &centres[j]), window) > 0.0)
+                .collect()
+        })
+        .collect();
+    let reach = near
         .iter()
-        .map(|&(x, d)| 2 * (x + d) * nv)
-        .max()
-        .unwrap_or(0);
-    per_atom + temporary + largest + 4 * n * n + data.dress.nrows() * n
+        .map(|js| {
+            let mut all: Vec<usize> = js
+                .iter()
+                .flat_map(|&j| data.coefficients.functions(j).iter().copied())
+                .collect();
+            all.sort_unstable();
+            all.dedup();
+            all
+        })
+        .collect();
+    Neighbours { near, reach }
 }
 
-/// The ring of the local response, `W T Wᵀ` over the quadrature `grid`.
+/// The propagators `O_k = exp((F − μ) τ_k/2) ∘ fade`, `[k][i, j]`, and the virtual factors
+/// `exp(-(ε_a − μ) τ_k/2)`.
+fn propagators(
+    data: &ResponseData<'_>,
+    window: (f64, f64),
+    (times, mu): (&[f64], f64),
+) -> Result<(Vec<Array2<f64>>, Vec<Array1<f64>>), FerricError> {
+    let (eo, z) = eigh_dc(&data.f_oo.to_owned(), Uplo::Upper)?;
+    let no = eo.len();
+    let centres = data.occupied_centres;
+    let fades = Array2::from_shape_fn((no, no), |(i, j)| {
+        fade(distance(&centres[i], &centres[j]), window)
+    });
+    let o = times
+        .iter()
+        .map(|&t| {
+            let scaled = Array2::from_shape_fn((no, no), |(i, k)| {
+                z[(i, k)] * ((eo[k] - mu) * t / 2.0).exp()
+            });
+            scaled.dot(&z.t()) * &fades
+        })
+        .collect();
+    let v = times
+        .iter()
+        .map(|&t| {
+            data.eps_vir
+                .iter()
+                .map(|e| (-(e - mu) * t / 2.0).exp())
+                .collect()
+        })
+        .collect();
+    Ok((o, v))
+}
+
+/// What one tile of orbitals adds: the upper triangle of `Σ_i Y_i Y_iᵀ` of each time.
+struct Partial {
+    sums: Vec<Array2<f64>>,
+    flops: f64,
+}
+
+/// `Σ_i Y_i Y_iᵀ` of the orbitals `first..last` for every time.
+fn tile_sums(
+    data: &ResponseData<'_>,
+    near: &Neighbours,
+    (o, v): (&[Array2<f64>], &[Array1<f64>]),
+    coefficients: &[Array2<f64>],
+    (first, last): (usize, usize),
+) -> Partial {
+    let n = data.dress.ncols();
+    let nv = data.eps_vir.len();
+    let mut sums = vec![Array2::<f64>::zeros((n, n)); o.len()];
+    let mut flops = 0.0;
+    for i in first..last {
+        let reach = &near.reach[i];
+        let m = reach.len();
+        let places: Vec<(usize, Vec<usize>)> = near.near[i]
+            .iter()
+            .map(|&j| {
+                let at = data
+                    .coefficients
+                    .functions(j)
+                    .iter()
+                    .map(|p| reach.binary_search(p).expect("domain in the reach"))
+                    .collect();
+                (j, at)
+            })
+            .collect();
+        let mut y = Array2::<f64>::zeros((m, nv));
+        let mut product = Array2::<f64>::zeros((m, m));
+        for (k, sum) in sums.iter_mut().enumerate() {
+            y.fill(0.0);
+            for (j, at) in &places {
+                let w = o[k][(i, *j)];
+                for (r, &p) in at.iter().enumerate() {
+                    y.row_mut(p).scaled_add(w, &coefficients[*j].row(r));
+                }
+                flops += 2.0 * (at.len() * nv) as f64;
+            }
+            y *= &v[k].view().insert_axis(ndarray::Axis(0));
+            syrk_upper_one_call(y.view(), &mut product, 0.0);
+            flops += (m * (m + 1) * nv) as f64;
+            for (r, &p) in reach.iter().enumerate() {
+                for (c, &q) in reach.iter().enumerate().skip(r) {
+                    sum[(p, q)] += product[(r, c)];
+                }
+            }
+        }
+    }
+    Partial { sums, flops }
+}
+
+/// The ring of the local response in imaginary time, and its second-order term.
 pub fn local_ring(
     data: &ResponseData<'_>,
     windows: &LrLocalResponse,
     grid: &FrequencyGrid,
 ) -> Result<LocalRing, FerricError> {
+    const WHAT: &str = "rs-mp2-rpa local response: sums of the products of a tile of orbitals";
     windows.validate()?;
     let started = std::time::Instant::now();
-    let (coupling, spread) = (windows.coupling, windows.spread);
-    let to_bohr = |(a, b): (f64, f64)| (a * ANGSTROM_TO_BOHR, b * ANGSTROM_TO_BOHR);
-    let (coupling, spread) = (to_bohr(coupling), to_bohr(spread));
+    let window = {
+        let (a, b) = windows.propagator;
+        (a * ANGSTROM_TO_BOHR, b * ANGSTROM_TO_BOHR)
+    };
     let c = data.coefficients;
-    let (no, nv) = (c.occupieds(), c.virtuals());
+    let no = c.occupieds();
     let n = data.dress.ncols();
-    let centres = data.occupied_centres;
-    let mut f = data.f_oo.to_owned();
-    for i in 0..no {
-        for j in 0..no {
-            if i != j {
-                f[(i, j)] *= fade(distance(&centres[i], &centres[j]), coupling);
-            }
-        }
+    let (eo, _) = eigh_dc(&data.f_oo.to_owned(), Uplo::Upper)?;
+    let (top, bottom) = (
+        eo.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        eo.iter().copied().fold(f64::INFINITY, f64::min),
+    );
+    let lowest = data.eps_vir.iter().copied().fold(f64::INFINITY, f64::min);
+    let highest = data
+        .eps_vir
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    if lowest <= top {
+        return Err(FerricError::General(format!(
+            "lr_local_response: the lowest virtual {lowest} is not above the highest occupied {top}"
+        )));
     }
+    let times = time_grid(
+        (lowest - top, highest - bottom),
+        (&grid.freqs, &grid.weights),
+    )?;
+    let mu = 0.5 * (top + lowest);
+    let (o, v) = propagators(data, window, (&times.times, mu))?;
+    let near = neighbours(data, window);
     let coefficients: Vec<Array2<f64>> = (0..no)
         .map(|i| c.coefficients(i))
         .collect::<Result<_, _>>()?;
-    let atoms = atoms_of(data, &f, spread, coupling)?;
-    let _held = ferric_core::memory::pool::reserve_global(
-        "rs-mp2-rpa local response (responses of all atoms, one orbital, T and chi)",
-        8 * held_elements(&atoms, data, n),
-    )?;
-    let lowest = data.eps_vir.iter().copied().fold(f64::INFINITY, f64::min);
-    let highest = atoms
-        .iter()
-        .flat_map(|a| a.l.iter().copied())
-        .fold(f64::NEG_INFINITY, f64::max);
-    if lowest <= highest {
-        return Err(FerricError::General(format!(
-            "lr_local_response: the lowest virtual {lowest} is not above the occupied operator {highest}"
-        )));
-    }
+    let longest = near.reach.iter().map(Vec::len).max().unwrap_or(0);
+    let nk = times.times.len();
     let mut counts = ResponseCounts {
         fit_elements: coefficients.iter().map(Array2::len).sum(),
-        mean_responders: atoms.iter().map(|a| a.responders.len() as f64).sum::<f64>()
-            / atoms.len().max(1) as f64,
+        mean_neighbours: near.near.iter().map(|j| j.len() as f64).sum::<f64>() / no.max(1) as f64,
+        times: nk,
+        kernel_error: times.kernel_error,
+        largest_array: nk * n * n + longest * data.eps_vir.len() + longest * longest,
         ..Default::default()
     };
+    let _held = ferric_core::memory::pool::reserve_global(
+        "rs-mp2-rpa local response (sums of all times, products, chi)",
+        8 * (nk * n * n + 4 * n * n + data.dress.nrows() * n),
+    )?;
+    let mut totals = vec![Array2::<f64>::zeros((n, n)); nk];
+    let tiles = no.div_ceil(ORBITALS_PER_TILE);
+    let per_tile = 8 * (nk * n * n + longest * data.eps_vir.len() + longest * longest);
+    let width = WorkerWidth::beside_live(per_tile, 8 * nk * n * n, None);
+    let _charge = width.charge_soft(WHAT, tiles);
+    Exec::driver().tiles(
+        WHAT,
+        tiles,
+        width,
+        |t| {
+            let first = t * ORBITALS_PER_TILE;
+            tile_sums(
+                data,
+                &near,
+                (&o, &v),
+                &coefficients,
+                (first, (first + ORBITALS_PER_TILE).min(no)),
+            )
+        },
+        |_, part| {
+            counts.flops += part.flops;
+            for (total, add) in totals.iter_mut().zip(&part.sums) {
+                *total += add;
+            }
+        },
+    );
+    for total in &mut totals {
+        for p in 0..n {
+            for q in 0..p {
+                total[(p, q)] = total[(q, p)];
+            }
+        }
+    }
     let (mut ring, mut second) = (0.0, 0.0);
-    for (&omega, &weight) in grid.freqs.iter().zip(&grid.weights) {
-        let t = response_matrix(data, (&f, &coefficients, &atoms), omega, n, &mut counts);
+    for (m, (&omega, &weight)) in grid.freqs.iter().zip(&grid.weights).enumerate() {
+        let _ = omega;
+        let mut t = Array2::<f64>::zeros((n, n));
+        for (k, total) in totals.iter().enumerate() {
+            t.scaled_add(times.weights[(k, m)], total);
+        }
         let w = data.dress;
-        let chi = (w.dot(&t).dot(&w.t())) * 4.0;
+        let chi = w.dot(&t).dot(&w.t()) * 4.0;
         counts.flops += 2.0 * (w.nrows() * n * (n + w.nrows())) as f64;
         let chi = (&chi + &chi.t()) * 0.5;
         let lambda = eigvalsh_dc(&chi, Uplo::Upper)?;
         if lambda.iter().any(|&l| l <= -1.0) {
             return Err(FerricError::General(
-                "lr_local_response: the response function has an eigenvalue at or below -1; \
-                 the windows are too narrow"
-                    .into(),
+                "lr_local_response: the response function has an eigenvalue at or below -1".into(),
             ));
         }
         let dielectric: Vec<f64> = lambda.iter().map(|l| 1.0 + l).collect();
@@ -216,300 +357,12 @@ pub fn local_ring(
     }
     let two_pi = 2.0 * std::f64::consts::PI;
     counts.seconds = started.elapsed().as_secs_f64();
-    let _ = nv;
     Ok(LocalRing {
         setup_seconds: 0.0,
         ring: ring / two_pi,
         second_order: second / two_pi,
         counts,
     })
-}
-
-/// The responders, the operator and what it reaches, of every atom with functions.
-fn atoms_of(
-    data: &ResponseData<'_>,
-    f: &Array2<f64>,
-    spread: (f64, f64),
-    coupling: (f64, f64),
-) -> Result<Vec<Atom>, FerricError> {
-    let no = f.nrows();
-    let mut out = Vec::new();
-    for (a, functions) in data.atom_functions.iter().enumerate() {
-        if functions.is_empty() {
-            continue;
-        }
-        let w: Vec<f64> = data
-            .occupied_centres
-            .iter()
-            .map(|r| fade(distance(r, &data.atoms[a]), spread))
-            .collect();
-        let responders: Vec<usize> = (0..no).filter(|&i| w[i] > 0.0).collect();
-        let g: Vec<f64> = responders.iter().map(|&i| w[i].sqrt()).collect();
-        let nq = responders.len();
-        let m = Array2::from_shape_fn((nq, nq), |(p, q)| {
-            let (i, j) = (responders[p], responders[q]);
-            if i == j {
-                f[(i, i)]
-            } else {
-                g[p] * f[(i, j)] * g[q]
-            }
-        });
-        let (l, z) = eigh_dc(&m, Uplo::Upper)?;
-        let gz = Array2::from_shape_fn((nq, nq), |(p, k)| g[p] * z[(p, k)]);
-        let reached: Vec<usize> = (0..no)
-            .filter(|&i| responders.iter().any(|&j| i == j || f[(i, j)] != 0.0))
-            .collect();
-        out.push(Atom {
-            functions: functions.clone(),
-            responders,
-            l,
-            gz,
-            reached,
-        });
-    }
-    let _ = coupling;
-    Ok(out)
-}
-
-/// The rows of one orbital over the atoms that respond in it (`x`) or that `D x` reaches
-/// (`dx`): the function of each row, and the real and imaginary parts.
-#[derive(Default)]
-struct Rows {
-    functions: Vec<usize>,
-    re: Vec<f64>,
-    im: Vec<f64>,
-}
-
-impl Rows {
-    /// Append the rows of `atom`'s functions for its orbital number `at`.
-    fn push(
-        &mut self,
-        functions: std::ops::Range<usize>,
-        (re, im): (&Array3<f64>, &Array3<f64>),
-        at: usize,
-    ) {
-        self.functions.extend(functions);
-        self.re.extend(re.slice(s![at, .., ..]).iter());
-        self.im.extend(im.slice(s![at, .., ..]).iter());
-    }
-
-    /// The rows as two matrices of `nv` columns, moved out.
-    fn matrices(&mut self, nv: usize) -> (Array2<f64>, Array2<f64>) {
-        let shape = (self.functions.len(), nv);
-        let make = |v: &mut Vec<f64>| {
-            Array2::from_shape_vec(shape, std::mem::take(v)).expect("rows of nv")
-        };
-        (make(&mut self.re), make(&mut self.im))
-    }
-}
-
-/// What the products of one orbital give: its block of `T` (`rows × responding rows`) and of
-/// `T2` (`responding rows × reached rows`), and their operation counts.
-struct OrbitalBlocks {
-    t1: Array2<f64>,
-    t2: Array2<f64>,
-    responding: Vec<usize>,
-    reached: Vec<usize>,
-    flops: f64,
-}
-
-/// The responses of every atom at `omega` and `T`, assembled orbital by orbital: the
-/// rows of an orbital over all atoms are contiguous, so each orbital is a few products.
-/// Atoms, then orbitals, run as tiles of the shared executor and are consumed in
-/// ascending order, so the bits are those of one thread at any width.
-fn response_matrix(
-    data: &ResponseData<'_>,
-    (f, coefficients, atoms): (&Array2<f64>, &[Array2<f64>], &[Atom]),
-    omega: f64,
-    n: usize,
-    counts: &mut ResponseCounts,
-) -> Array2<f64> {
-    const WHAT: &str = "rs-mp2-rpa local response: responses of one atom, products of one orbital";
-    let nv = data.eps_vir.len();
-    let no = coefficients.len();
-    counts.largest_array = held_elements(atoms, data, n);
-    let resident = 8 * counts.largest_array;
-    let mut results: Vec<(Array3<f64>, Array3<f64>, Array3<f64>, Array3<f64>)> =
-        Vec::with_capacity(atoms.len());
-    let exec = Exec::driver();
-    let one_atom =
-        |a: &Atom| 8 * 4 * a.functions.len() * (a.responders.len() + a.reached.len()) * nv;
-    let width = WorkerWidth::beside_live(
-        atoms.iter().map(one_atom).max().unwrap_or(0),
-        resident,
-        None,
-    );
-    let _charge = width.charge_soft(WHAT, atoms.len());
-    exec.tiles(
-        WHAT,
-        atoms.len(),
-        width,
-        |k| {
-            let atom = &atoms[k];
-            let mut local = ResponseCounts::default();
-            let (xr, xi) = respond(data, atom, coefficients, omega, nv, &mut local);
-            let (dr, di) = coupled(data, (atom, f), (&xr, &xi), omega, &mut local);
-            (xr, xi, dr, di, local.flops)
-        },
-        |_, (xr, xi, dr, di, flops)| {
-            counts.flops += flops;
-            results.push((xr, xi, dr, di));
-        },
-    );
-    // For each orbital, the atoms that respond in it and that reach it, with its place there.
-    let (mut responds_in, mut reached_by) = (vec![Vec::new(); no], vec![Vec::new(); no]);
-    for (k, atom) in atoms.iter().enumerate() {
-        atom.responders
-            .iter()
-            .enumerate()
-            .for_each(|(q, &i)| responds_in[i].push((k, q)));
-        atom.reached
-            .iter()
-            .enumerate()
-            .for_each(|(r, &i)| reached_by[i].push((k, r)));
-    }
-    let mut t1 = Array2::<f64>::zeros((n, n));
-    let mut t2 = Array2::<f64>::zeros((n, n));
-    let rows_of = |places: &[(usize, usize)],
-                   pick: fn(
-        &(Array3<f64>, Array3<f64>, Array3<f64>, Array3<f64>),
-    ) -> (&Array3<f64>, &Array3<f64>)| {
-        let mut rows = Rows::default();
-        for &(k, at) in places {
-            rows.push(atoms[k].functions.clone(), pick(&results[k]), at);
-        }
-        rows
-    };
-    let one_orbital = |i: usize| {
-        let rows = |places: &[(usize, usize)]| -> usize {
-            places.iter().map(|&(k, _)| atoms[k].functions.len()).sum()
-        };
-        let (x, d) = (rows(&responds_in[i]), rows(&reached_by[i]));
-        8 * (2 * x * nv + 2 * d * nv + data.coefficients.functions(i).len() * x + x * d)
-    };
-    let width =
-        WorkerWidth::beside_live((0..no).map(one_orbital).max().unwrap_or(0), resident, None);
-    let _charge = width.charge_soft(WHAT, no);
-    exec.tiles(
-        WHAT,
-        no,
-        width,
-        |i| {
-            let mut xs = rows_of(&responds_in[i], |r| (&r.0, &r.1));
-            let mut ds = rows_of(&reached_by[i], |r| (&r.2, &r.3));
-            let (xr, xi) = xs.matrices(nv);
-            let (dr, di) = ds.matrices(nv);
-            let flops = 2.0 * (data.coefficients.functions(i).len() * nv * xr.nrows()) as f64
-                + 4.0 * (xr.nrows() * dr.nrows() * nv) as f64;
-            OrbitalBlocks {
-                t1: coefficients[i].dot(&xr.t()),
-                t2: xr.dot(&dr.t()) - xi.dot(&di.t()),
-                responding: xs.functions,
-                reached: ds.functions,
-                flops,
-            }
-        },
-        |i, blocks| {
-            counts.flops += blocks.flops;
-            for (r, &p) in data.coefficients.functions(i).iter().enumerate() {
-                for (c, &q) in blocks.responding.iter().enumerate() {
-                    t1[(p, q)] += blocks.t1[(r, c)];
-                }
-            }
-            for (r, &p) in blocks.responding.iter().enumerate() {
-                for (c, &q) in blocks.reached.iter().enumerate() {
-                    t2[(p, q)] += blocks.t2[(r, c)];
-                }
-            }
-        },
-    );
-    &t1 + &t1.t() - (&t2 + &t2.t()) * 0.5
-}
-
-/// `x[q, P, a]` of the responders and the functions of `atom` (real and imaginary part): one
-/// product into the eigenbasis of the responders, a division, and one product back, over all
-/// functions and virtuals at once.
-fn respond(
-    data: &ResponseData<'_>,
-    atom: &Atom,
-    coefficients: &[Array2<f64>],
-    omega: f64,
-    nv: usize,
-    counts: &mut ResponseCounts,
-) -> (Array3<f64>, Array3<f64>) {
-    let (np, nq) = (atom.functions.len(), atom.responders.len());
-    // c of the responders at the functions of the atom
-    let mut rhs = Array3::<f64>::zeros((nq, np, nv));
-    for (q, &i) in atom.responders.iter().enumerate() {
-        let rows = data.coefficients.functions(i);
-        for (r, &p) in rows.iter().enumerate() {
-            if atom.functions.contains(&p) {
-                let at = p - atom.functions.start;
-                rhs.slice_mut(s![q, at, ..]).assign(&coefficients[i].row(r));
-            }
-        }
-    }
-    let wide = (nq, np * nv);
-    let rhs = rhs.into_shape_with_order(wide).expect("contiguous");
-    // y[k, (P, a)] = Σ_q (g z)[q, k] c[q, (P, a)]
-    let mut y = atom.gz.t().dot(&rhs);
-    counts.flops += 2.0 * (nq * nq * np * nv) as f64;
-    let mut yi = Array2::<f64>::zeros(wide);
-    for k in 0..nq {
-        for (idx, v) in y.row_mut(k).iter_mut().enumerate() {
-            let d = data.eps_vir[idx % nv] - atom.l[k];
-            let den = d * d + omega * omega;
-            yi[(k, idx)] = -*v * omega / den;
-            *v *= d / den;
-        }
-    }
-    let back = |m: &Array2<f64>| {
-        atom.gz
-            .dot(m)
-            .into_shape_with_order((nq, np, nv))
-            .expect("contiguous")
-    };
-    counts.flops += 4.0 * (nq * nq * np * nv) as f64;
-    (back(&y), back(&yi))
-}
-
-/// `(D + iω) x` of the responders over the orbitals it reaches, `[r, P, a]`: the coupling
-/// `F x` is one product over all functions and virtuals.
-fn coupled(
-    data: &ResponseData<'_>,
-    (atom, f): (&Atom, &Array2<f64>),
-    (xr, xi): (&Array3<f64>, &Array3<f64>),
-    omega: f64,
-    counts: &mut ResponseCounts,
-) -> (Array3<f64>, Array3<f64>) {
-    let nv = data.eps_vir.len();
-    let (nq, np, nr) = (atom.responders.len(), xr.shape()[1], atom.reached.len());
-    let fr = Array2::from_shape_fn((nr, nq), |(r, q)| f[(atom.reached[r], atom.responders[q])]);
-    let wide = |x: &Array3<f64>| {
-        x.view()
-            .into_shape_with_order((nq, np * nv))
-            .expect("contiguous")
-            .to_owned()
-    };
-    let (fx_r, fx_i) = (fr.dot(&wide(xr)), fr.dot(&wide(xi)));
-    counts.flops += 4.0 * (nr * nq * np * nv) as f64;
-    let (mut dr, mut di) = (
-        Array3::<f64>::zeros((nr, np, nv)),
-        Array3::<f64>::zeros((nr, np, nv)),
-    );
-    for (r, i) in atom.reached.iter().enumerate() {
-        let q = atom.responders.binary_search(i).ok();
-        for p in 0..np {
-            for a in 0..nv {
-                let e = data.eps_vir[a];
-                let (vr, vi) = q.map_or((0.0, 0.0), |q| (xr[(q, p, a)], xi[(q, p, a)]));
-                let at = p * nv + a;
-                dr[(r, p, a)] = e * vr - omega * vi - fx_r[(r, at)];
-                di[(r, p, a)] = e * vi + omega * vr - fx_i[(r, at)];
-            }
-        }
-    }
-    (dr, di)
 }
 
 /// The local ring of `op` in the aux set `dfbs` from the local fits of `fit_setting`.
@@ -524,9 +377,6 @@ pub(crate) fn local_terms(
     let (fit_setting, windows, quadrature) = settings;
     let space = *spaces.closed_shell()?;
     let grid = grid_of_reference(quadrature, mol, rhf, frozen_core)?;
-    let dfbs = bases.1;
-    let atoms: Vec<[f64; 3]> = dfbs.atoms().iter().map(|a| [a.x, a.y, a.z]).collect();
-    let ranges = dfbs.atom_ao_ranges();
     let eps_vir = space.virtuals().energies(rhf.eps_r()).to_vec();
     let started = std::time::Instant::now();
     let mut ring = with_local_fit(
@@ -542,8 +392,6 @@ pub(crate) fn local_terms(
                 f_oo: f_oo.view(),
                 eps_vir: &eps_vir,
                 occupied_centres: &p.centres,
-                atoms: &atoms,
-                atom_functions: &ranges,
             };
             local_ring(&data, windows, &grid)
         },

@@ -17,13 +17,15 @@ pub const DEFAULT_TIMES: usize = 12;
 /// Most times a grid may need before it is refused.
 pub const MAX_TIMES: usize = 30;
 /// Largest relative error `|Δ(d/(d²+ω²))| · d` the grid may have.
-pub const KERNEL_BOUND: f64 = 5e-5;
+pub const KERNEL_BOUND: f64 = 1e-6;
 /// Points of the `d` grid the error is measured on.
 const POINTS: usize = 400;
-/// Relative cut of the eigenvalues of the normal matrix (a truncated pseudo-inverse).
-const RCOND: f64 = 1e-14;
+/// Relative size below which a column counts as dependent on the earlier ones.
+const RCOND: f64 = 1e-12;
+/// Ridge of the weights (relative to the scaled kernel, whose size is 1).
+const RIDGE: f64 = 1e-7;
 /// Iterations of the Levenberg-Marquardt search for the times.
-const ITERATIONS: usize = 40;
+const ITERATIONS: usize = 60;
 
 /// The times, the weights of each frequency and the error of the fit.
 #[derive(Debug, Clone)]
@@ -40,17 +42,34 @@ pub struct TimeGrid {
 struct Fit {
     d: Array1<f64>,
     target: Array2<f64>,
+    /// The factor of each frequency in the target.
+    scale: Vec<f64>,
 }
 
 impl Fit {
-    fn new((lo, hi): (f64, f64), freqs: &[f64]) -> Self {
+    /// The `d` grid and the target `d · d/(d² + ω²)` of every frequency, scaled by the
+    /// sensitivity of the energy to the kernel at that frequency, `w_m · max_d d/(d² + ω²)`,
+    /// relative to its largest: an error at a node of a large weight and a small kernel (the
+    /// last nodes) counts as it enters the energy.
+    fn new((lo, hi): (f64, f64), (freqs, weights): (&[f64], &[f64])) -> Self {
         let ratio = (hi / lo).powf(1.0 / (POINTS - 1) as f64);
         let d: Array1<f64> = (0..POINTS).map(|i| lo * ratio.powi(i as i32)).collect();
-        // the target is scaled by `d`: relative to the kernel at ω → 0
+        let kernel = |dd: f64, w: f64| dd / (dd * dd + w * w);
+        let sensitivity: Vec<f64> = freqs
+            .iter()
+            .zip(weights)
+            .map(|(&w, &q)| q * d.iter().map(|&dd| kernel(dd, w)).fold(0.0, f64::max))
+            .collect();
+        let top = sensitivity.iter().copied().fold(0.0, f64::max);
+        let scale: Vec<f64> = sensitivity.iter().map(|s| s / top).collect();
         let target = Array2::from_shape_fn((POINTS, freqs.len()), |(i, m)| {
-            d[i] * d[i] / (d[i] * d[i] + freqs[m] * freqs[m])
+            scale[m] * d[i] * kernel(d[i], freqs[m])
         });
-        Self { d, target }
+        Self { d, target, scale }
+    }
+
+    fn sensitivity(&self, m: usize) -> f64 {
+        self.scale[m]
     }
 
     /// `A = d exp(-d τ)` of the times `exp(x)`.
@@ -60,21 +79,55 @@ impl Fit {
         })
     }
 
-    /// The weights `g` of the least squares `A g ≈ target` and the residual `A g − target`.
+    /// The weights `g` of the least squares `A g ≈ target` and the residual `A g − target`, by
+    /// Gram-Schmidt with reorthogonalization (columns that are dependent on the earlier ones to
+    /// [`RCOND`] get weight zero): the exponentials are far too ill-conditioned for the normal
+    /// equations.
     fn solve(&self, x: &[f64]) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
-        let a = self.matrix(x);
-        let normal = a.t().dot(&a);
-        let (l, z) = eigh_dc(&normal, Uplo::Upper)?;
-        let top = l.iter().copied().fold(0.0, f64::max);
-        let rhs = z.t().dot(&a.t().dot(&self.target));
-        let mut scaled = rhs;
-        for (k, &lk) in l.iter().enumerate() {
-            let s = if lk > RCOND * top { 1.0 / lk } else { 0.0 };
-            scaled.row_mut(k).mapv_inplace(|v| v * s);
+        let a_data = self.matrix(x);
+        let n = a_data.ncols();
+        // the ridge rows `RIDGE · I` keep the weights small: the sum of a time-sum with weights
+        // of 1e8 cancels to 1e-8 of its terms
+        let mut a = Array2::<f64>::zeros((POINTS + n, n));
+        a.slice_mut(ndarray::s![..POINTS, ..]).assign(&a_data);
+        for k in 0..n {
+            a[(POINTS + k, k)] = RIDGE;
         }
-        let g = z.dot(&scaled);
-        let r = a.dot(&g) - &self.target;
-        Ok((g, r))
+        let mut q = Array2::<f64>::zeros(a.dim());
+        let mut r = Array2::<f64>::zeros((n, n));
+        let mut kept = vec![false; n];
+        for k in 0..n {
+            let mut v = a.column(k).to_owned();
+            let norm = v.dot(&v).sqrt();
+            for _ in 0..2 {
+                for j in (0..k).filter(|&j| kept[j]) {
+                    let c = q.column(j).dot(&v);
+                    r[(j, k)] += c;
+                    v.scaled_add(-c, &q.column(j));
+                }
+            }
+            let rest = v.dot(&v).sqrt();
+            if rest > RCOND * norm {
+                r[(k, k)] = rest;
+                q.column_mut(k).assign(&(&v / rest));
+                kept[k] = true;
+            }
+        }
+        let mut padded = Array2::<f64>::zeros((POINTS + n, self.target.ncols()));
+        padded
+            .slice_mut(ndarray::s![..POINTS, ..])
+            .assign(&self.target);
+        let rhs = q.t().dot(&padded);
+        let mut g = Array2::<f64>::zeros((n, self.target.ncols()));
+        for k in (0..n).rev().filter(|&k| kept[k]) {
+            let mut row = rhs.row(k).to_owned();
+            for j in (k + 1..n).filter(|&j| kept[j]) {
+                row.scaled_add(-r[(k, j)], &g.row(j));
+            }
+            g.row_mut(k).assign(&(row / r[(k, k)]));
+        }
+        let res = a_data.dot(&g) - &self.target;
+        Ok((g, res))
     }
 }
 
@@ -110,15 +163,13 @@ fn fit_times(fit: &Fit, n: usize, (lo, hi): (f64, f64)) -> Result<Vec<f64>, Ferr
                 damped[(k, k)] += damping * hessian[(k, k)].max(1e-12);
             }
             let (l, z) = eigh_dc(&damped, Uplo::Upper)?;
-            let delta = z.dot(
-                &Array1::from_iter(
-                    z.t()
-                        .dot(&gradient)
-                        .iter()
-                        .zip(&l)
-                        .map(|(g, lk)| -g / lk.max(1e-300)),
-                ),
-            );
+            let delta = z.dot(&Array1::from_iter(
+                z.t()
+                    .dot(&gradient)
+                    .iter()
+                    .zip(&l)
+                    .map(|(g, lk)| -g / lk.max(1e-300)),
+            ));
             let trial: Vec<f64> = x.iter().zip(&delta).map(|(a, b)| a + b).collect();
             let rt = fit.solve(&trial)?.1;
             if cost(&rt) < cost(&r) {
@@ -140,7 +191,7 @@ fn fit_times(fit: &Fit, n: usize, (lo, hi): (f64, f64)) -> Result<Vec<f64>, Ferr
 /// The grid of `n` times for `range = (lowest, highest)` excitation energy and `freqs`.
 pub fn fixed_time_grid(
     (lo, hi): (f64, f64),
-    freqs: &[f64],
+    (freqs, weights): (&[f64], &[f64]),
     n: usize,
 ) -> Result<TimeGrid, FerricError> {
     if !(lo > 0.0 && hi > lo) || freqs.is_empty() || n < 2 {
@@ -151,9 +202,14 @@ pub fn fixed_time_grid(
         )));
     }
     let (lo, hi) = (lo * 0.98, hi * 1.02);
-    let fit = Fit::new((lo, hi), freqs);
+    let fit = Fit::new((lo, hi), (freqs, weights));
     let x = fit_times(&fit, n, (lo, hi))?;
-    let (g, r) = fit.solve(&x)?;
+    let (mut g, r) = fit.solve(&x)?;
+    // the weights of the kernel itself: undo the scale of the target
+    for m in 0..freqs.len() {
+        let scale = fit.sensitivity(m);
+        g.column_mut(m).mapv_inplace(|v| v / scale);
+    }
     let kernel_error = r.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
     Ok(TimeGrid {
         times: x.iter().map(|v| v.exp()).collect(),
@@ -164,10 +220,10 @@ pub fn fixed_time_grid(
 
 /// [`fixed_time_grid`] of [`DEFAULT_TIMES`] times, with two more added until the error is below
 /// [`KERNEL_BOUND`]; an error above it at [`MAX_TIMES`] is refused.
-pub fn time_grid(range: (f64, f64), freqs: &[f64]) -> Result<TimeGrid, FerricError> {
+pub fn time_grid(range: (f64, f64), nodes: (&[f64], &[f64])) -> Result<TimeGrid, FerricError> {
     let mut n = DEFAULT_TIMES;
     loop {
-        let grid = fixed_time_grid(range, freqs, n)?;
+        let grid = fixed_time_grid(range, nodes, n)?;
         if grid.kernel_error < KERNEL_BOUND {
             return Ok(grid);
         }
@@ -186,32 +242,38 @@ pub fn time_grid(range: (f64, f64), freqs: &[f64]) -> Result<TimeGrid, FerricErr
 mod tests {
     use super::*;
 
-    fn freqs() -> Vec<f64> {
-        (0..20).map(|k| 0.02 * 1.45_f64.powi(k)).collect()
+    /// The nodes and weights of the elliptic rule of the run (20 points).
+    fn nodes(range: (f64, f64)) -> (Vec<f64>, Vec<f64>) {
+        let rule = ferric_quadrature::elliptic::EllipticRule::new(20, range.0, range.1).unwrap();
+        (rule.nodes, rule.weights)
     }
 
     #[test]
-    fn twelve_times_hold_the_kernel_of_an_alkane_range() {
-        let g = time_grid((0.57, 4.6), &freqs()).unwrap();
+    fn the_grid_holds_the_kernel_of_an_alkane_range() {
+        let (f, w) = nodes((0.57, 4.6));
+        let g = time_grid((0.57, 4.6), (&f, &w)).unwrap();
         assert!(g.kernel_error < KERNEL_BOUND, "{}", g.kernel_error);
         let d = 1.3_f64;
-        for (m, &w) in freqs().iter().enumerate() {
+        for (m, &om) in f.iter().enumerate() {
             let sum: f64 = g
                 .times
                 .iter()
                 .zip(g.weights.column(m))
                 .map(|(t, c)| c * (-d * t).exp())
                 .sum();
-            assert!((sum - d / (d * d + w * w)).abs() * d < 2.0 * KERNEL_BOUND);
+            let kernel = d / (d * d + om * om);
+            assert!((sum - kernel).abs() * w[m] < 1e-3 * KERNEL_BOUND.sqrt() * w[0].max(1.0));
         }
     }
 
     #[test]
     fn a_small_gap_adds_times_and_a_bad_range_is_refused() {
-        let wide = time_grid((0.57, 4.6), &freqs()).unwrap();
-        let narrow_gap = time_grid((0.05, 4.6), &freqs()).unwrap();
+        let (f, w) = nodes((0.57, 4.6));
+        let wide = time_grid((0.57, 4.6), (&f, &w)).unwrap();
+        let (f, w) = nodes((0.05, 4.6));
+        let narrow_gap = time_grid((0.05, 4.6), (&f, &w)).unwrap();
         assert!(narrow_gap.times.len() >= wide.times.len());
         assert!(narrow_gap.kernel_error < KERNEL_BOUND);
-        assert!(time_grid((1.0, 0.5), &freqs()).is_err());
+        assert!(time_grid((1.0, 0.5), (&f, &w)).is_err());
     }
 }

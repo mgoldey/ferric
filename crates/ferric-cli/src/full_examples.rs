@@ -647,8 +647,7 @@ fn keys() -> Vec<Key> {
         key!("mp2", "rings", "needed | all", |c| c.only(&["rs-mp2-rpa"], s("needed"), "rs-mp2-rpa only")),
         key!("mp2", "lr_aux_threshold", "smaller fitting set of the long-range numbers", |c| c.only(&["rs-mp2-rpa"], Unset("1e-2", "the full set"), "rs-mp2-rpa with formulation = \"lr-rings\" only")),
         key!("mp2", "lr_local_fit", "local fit of the long-range coefficients, [inner, outer] in Angstrom", |c| c.only(&["rs-mp2-rpa"], Unset("[4.0, 7.0]", "the global fit"), "rs-mp2-rpa with lr_aux_threshold only")),
-        key!("mp2", "lr_coupling", "fade of the occupied coupling in the local response, [inner, outer] in Angstrom", |c| c.only(&["rs-mp2-rpa"], Unset("[4.0, 6.0]", "the dense response"), "rs-mp2-rpa with lr_aux_threshold only")),
-        key!("mp2", "lr_spread", "fade of the spread of the response, [inner, outer] in Angstrom", |c| c.only(&["rs-mp2-rpa"], Unset("[7.0, 9.0]", "the dense response"), "rs-mp2-rpa with lr_aux_threshold only")),
+        key!("mp2", "lr_propagator", "fade of the occupied propagator of the imaginary-time response, [inner, outer] in Angstrom", |c| c.only(&["rs-mp2-rpa"], Unset("[8.0, 10.0]", "the dense response"), "rs-mp2-rpa with lr_local_fit only")),
         key!("mp2", "kappa", "kappa-regularized MP2, Hartree^-1", |c| if c.is(&["rimp2"]) && c.energy() { Unset("1.45", "plain MP2") } else { Off("exact rimp2 energies only") }),
         key!("mp2", "reference", "uhf | rohf", |c| c.when(c.is(&["rimp2"]) && c.energy() && c.mult > 1, s("uhf"), "open-shell rimp2 energies only")),
         key!("mp2", "c_os", "opposite-spin scale", |c| match c.kind.as_str() {

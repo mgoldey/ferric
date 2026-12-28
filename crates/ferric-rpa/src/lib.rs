@@ -82,7 +82,6 @@ pub mod properties;
 pub mod property_bundle;
 /// Minimax imaginary-frequency quadrature construction.
 pub mod quadrature;
-pub mod time_quadrature;
 /// Dielectric response eigenmodes as real-space aux-basis densities.
 pub mod response_modes;
 /// The distributed auxiliary response matrix and its log-determinant.
@@ -100,6 +99,7 @@ pub mod static_eigs;
 pub mod sternheimer;
 /// Sparse Sternheimer chi0 via Boys-screened B-tiles.
 pub mod sternheimer_sparse;
+pub mod time_quadrature;
 /// Stage timing instrumentation for PDEP-RPA.
 pub mod timing;
 /// Both spins' `B(P|ia)` on the tensor store (open-shell log-det dRPA and

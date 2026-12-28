@@ -165,6 +165,7 @@ fn unsupported_settings_are_refused_by_name() {
     };
     assert!(say(no_small_set).contains("lr_aux_threshold"));
     assert!(say(cfg(Some((7.0, 4.0)))).contains("lr_local_fit"));
+    assert!(say(local_response((10.0, 8.0))).contains("lr_propagator"));
 }
 
 /// Atoms cross the window on a path: the far half of butane moves by 0.25 A in steps of
@@ -175,10 +176,10 @@ fn no_step_where_atoms_cross_the_window() {
     no_step(&|| cfg(Some((2.0, 3.0))));
 }
 
-/// The same path with the fades of the response: coupling 3 to 4.5 A, spread 4 to 6 A.
+/// The same path with the fade of the propagator, 2 to 3.5 A (butane's centres are 4 A apart).
 #[test]
-fn no_step_where_atoms_cross_the_response_fades() {
-    no_step(&|| local_response((3.0, 4.5), (4.0, 6.0)));
+fn no_step_where_atoms_cross_the_propagator_fade() {
+    no_step(&|| local_response((2.0, 3.5)));
 }
 
 fn no_step(local: &dyn Fn() -> RsMp2RpaConfig) {
@@ -207,55 +208,57 @@ fn no_step(local: &dyn Fn() -> RsMp2RpaConfig) {
     assert!(a < 1e-7 && b < 1e-7, "{a} {b}");
 }
 
-/// The configuration with the local response of the prototype's windows (Å): coupling 4 to 6,
-/// spread 7 to 9, over the fit window 4 to 7.
 /// `base` with the response `response` on top of its local fit.
 fn with_response(mut base: RsMp2RpaConfig, response: LrLocalResponse) -> RsMp2RpaConfig {
     base.lr_local_fit.as_mut().unwrap().response = Some(response);
     base
 }
 
-fn local_response(coupling: (f64, f64), spread: (f64, f64)) -> RsMp2RpaConfig {
-    with_response(cfg(Some((4.0, 7.0))), LrLocalResponse { coupling, spread })
+/// The fit window 4 to 7 A with the propagator fade `propagator` (A).
+fn local_response(propagator: (f64, f64)) -> RsMp2RpaConfig {
+    with_response(cfg(Some((4.0, 7.0))), LrLocalResponse { propagator })
 }
 
-/// Errors (uEh) of the dRPA and delta of the local response against the dense response of
-/// the global fit in the same small set.
-fn response_errors(c: &Case, local_cfg: &RsMp2RpaConfig) -> (f64, f64) {
-    let (global, local) = (c.run(&cfg(None)), c.run(local_cfg));
+/// What the imaginary-time response adds (uEh, dRPA and delta) to the dense response of the same
+/// local fit.
+fn added(c: &Case, propagator: (f64, f64)) -> (f64, f64) {
+    let (dense, local) = (
+        c.run(&cfg(Some((4.0, 7.0)))),
+        c.run(&local_response(propagator)),
+    );
     let e = (
-        1e6 * (ring(&local) - ring(&global)),
-        1e6 * (delta(&local) - delta(&global)),
+        1e6 * (ring(&local) - ring(&dense)),
+        1e6 * (delta(&local) - delta(&dense)),
     );
     println!(
-        "local response: error dRPA {:+.4} delta {:+.4} uEh",
+        "propagator {propagator:?}: added dRPA {:+.4} delta {:+.4} uEh",
         e.0, e.1
     );
     e
 }
 
-/// Numpy reference (`ref_fit.py`, same small set, own quadrature): the prototype's windows.
+/// `tau.py` (numpy, same small set, own Boys localization and quadrature): the propagator whole
+/// adds nothing, and the fade 8 to 10 A adds the numbers of its log, to 1e-9 Ha.
 #[test]
-fn local_response_errors_are_those_of_the_reference() {
-    for (n, e_ring, e_delta) in [(4, 0.2077, -0.0163), (8, 1.2837, 0.0168)] {
-        let e = response_errors(&alkane(n), &local_response((4.0, 6.0), (7.0, 9.0)));
-        close("dRPA error uEh", e.0, e_ring, 1e-1);
-        close("delta error uEh", e.1, e_delta, 1e-1);
+fn the_added_error_of_the_propagator_is_that_of_the_reference() {
+    let whole = (1e3, 2e3);
+    for (n, drpa, delta) in [(8, -0.0031, 0.0013), (12, -0.0105, 0.0044)] {
+        let c = alkane(n);
+        let e = added(&c, whole);
+        close("whole: dRPA uEh", e.0, 0.0, 1e-3);
+        close("whole: delta uEh", e.1, 0.0, 1e-3);
+        let e = added(&c, (8.0, 10.0));
+        close("8-10 A: dRPA uEh", e.0, drpa, 1e-3);
+        close("8-10 A: delta uEh", e.1, delta, 1e-3);
     }
 }
 
-/// Both windows of the response wide open: the dense response, to 1e-9 Ha (butane).
+/// The propagator window wide open: the dense response, to 1e-9 Ha (butane).
 #[test]
 fn a_wide_local_response_is_the_dense_response() {
     let c = alkane(4);
     let wide = (1e3, 2e3);
-    let local = with_response(
-        cfg(Some(wide)),
-        LrLocalResponse {
-            coupling: wide,
-            spread: wide,
-        },
-    );
+    let local = with_response(cfg(Some(wide)), LrLocalResponse { propagator: wide });
     let (dense, local) = (c.run(&cfg(Some(wide))), c.run(&local));
     close("dRPA", ring(&local), ring(&dense), 1e-9);
     close("dMP2", local.e_dmp2_lr, dense.e_dmp2_lr, 1e-9);
@@ -266,7 +269,7 @@ fn a_wide_local_response_is_the_dense_response() {
 #[test]
 fn the_local_response_has_the_same_bits_at_any_thread_count() {
     let c = alkane(4);
-    let cut = local_response((3.0, 4.5), (4.0, 6.0));
+    let cut = local_response((2.0, 3.5));
     let run = |threads: usize| {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -283,10 +286,7 @@ fn the_local_response_has_the_same_bits_at_any_thread_count() {
 fn the_ring_alone_is_the_ring_of_the_run() {
     let c = alkane(4);
     let aux = c.sys.prepare_aux(&c.aux).unwrap();
-    for cut in [
-        cfg(Some((4.0, 7.0))),
-        local_response((4.0, 6.0), (7.0, 9.0)),
-    ] {
+    for cut in [cfg(Some((4.0, 7.0))), local_response((8.0, 10.0))] {
         let whole = c.run(&cut);
         let only = lr_ring_only_on(&aux, &c.scf, &cut, |_, _| ()).unwrap();
         close("dRPA", only.ring, ring(&whole), 1e-12);
@@ -308,7 +308,7 @@ fn ring_stages() {
         let c = chain(n, 0.0, (1e-7, 1e-5));
         println!("C{n}: SCF and its setup {:.1} s", t.elapsed().as_secs_f64());
         let aux = c.sys.prepare_aux(&c.aux).unwrap();
-        let mut cuts = vec![("local", local_response((4.0, 6.0), (7.0, 9.0)))];
+        let mut cuts = vec![("local", local_response((8.0, 10.0)))];
         if dense {
             cuts.push(("dense", cfg(Some((4.0, 7.0)))));
         }
@@ -341,12 +341,12 @@ fn counts() {
         let n: usize = n.parse().expect("a chain length");
         let c = alkane(n);
         let t = std::time::Instant::now();
-        let r = c.run(&local_response((4.0, 6.0), (7.0, 9.0)));
+        let r = c.run(&local_response((8.0, 10.0)));
         let run_s = t.elapsed().as_secs_f64();
         let k = r.lr.local_response.expect("counts of the local response");
         println!(
-            "C{n}: local response {:.2} Gflop, largest response array {} elements, fit {} elements, {:.1} responders per atom, dRPA part {:.1} s, whole run {:.1} s; ring {:.14} delta {:.14}",
-            k.flops * 1e-9, k.largest_array, k.fit_elements, k.mean_responders, k.seconds, run_s, ring(&r), delta(&r)
+            "C{n}: local response {:.2} Gflop, largest response array {} elements, fit {} elements, {:.1} neighbours per orbital, {} times (kernel error {:.1e}), dRPA part {:.1} s, whole run {:.1} s; ring {:.14} delta {:.14}",
+            k.flops * 1e-9, k.largest_array, k.fit_elements, k.mean_neighbours, k.times, k.kernel_error, k.seconds, run_s, ring(&r), delta(&r)
         );
         if dense {
             let t = std::time::Instant::now();

@@ -280,10 +280,9 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// `lr_local_fit`: `(inner, outer)` in Angstrom; with `lr_aux_threshold`, the occupied
 /// coefficients of the long range are fitted locally in the small set, each shell whole
 /// within `inner` of the orbital's centre and absent beyond `outer`. Off unless given.
-/// `lr_coupling` and `lr_spread` (both or neither, `(inner, outer)` in Angstrom, with
-/// `lr_local_fit`): the response of the long-range dRPA is local too, the occupied coupling
-/// fading over the first window and the spread of the response over orbitals over the second.
-/// The counted work is `result.lr.local_response`.
+/// `lr_propagator` (`(inner, outer)` in Angstrom, with `lr_local_fit`): the response of the
+/// long-range dRPA is made in imaginary time with the occupied propagator faded over the window
+/// (8 to 10 Angstrom is the measured choice). The counted work is `result.lr.local_response`.
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
@@ -295,7 +294,7 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None, omega_ang=None, omega_bohr=None, lr_aux_threshold=None, lr_local_fit=None, lr_coupling=None, lr_spread=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None, omega_ang=None, omega_bohr=None, lr_aux_threshold=None, lr_local_fit=None, lr_propagator=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rs_mp2_rpa(
     py: Python<'_>,
@@ -328,8 +327,7 @@ pub(crate) fn run_rs_mp2_rpa(
     omega_bohr: Option<&Bound<'_, PyAny>>,
     lr_aux_threshold: Option<f64>,
     lr_local_fit: Option<(f64, f64)>,
-    lr_coupling: Option<(f64, f64)>,
-    lr_spread: Option<(f64, f64)>,
+    lr_propagator: Option<(f64, f64)>,
 ) -> PyResult<Py<PyAny>> {
     let mut omitted_aux = None;
     let auxbasis = crate::system::correlation_aux_set(
@@ -484,7 +482,7 @@ pub(crate) fn run_rs_mp2_rpa(
         formulation: forms[0],
         rings,
         lr_aux_threshold,
-        lr_local_fit: local_fit(lr_local_fit, lr_coupling, lr_spread)?,
+        lr_local_fit: local_fit(lr_local_fit, lr_propagator)?,
         ..Default::default()
     };
     cfg.drpa.memory_budget_bytes = budget_bytes_from_gb(memory_budget_gb);
@@ -620,26 +618,16 @@ fn check_axes(axes: [(&str, &Option<Vec<f64>>); 3]) -> PyResult<()> {
     Ok(())
 }
 
-/// The local fit and its response: the windows of the response come together and need the fit.
+/// The local fit and its response: the propagator window needs the fit.
 fn local_fit(
     fit: Option<(f64, f64)>,
-    coupling: Option<(f64, f64)>,
-    spread: Option<(f64, f64)>,
+    propagator: Option<(f64, f64)>,
 ) -> PyResult<Option<ferric_rpa::lr_local_fit::LrLocalFit>> {
-    use ferric_rpa::lr_local_response::LrLocalResponse;
-    let response = match (coupling, spread) {
-        (None, None) => None,
-        (Some(coupling), Some(spread)) => Some(LrLocalResponse { coupling, spread }),
-        _ => {
-            return Err(crate::errors::input_err(
-                "lr_coupling and lr_spread are given together",
-            ))
-        }
-    };
+    let response =
+        propagator.map(|propagator| ferric_rpa::lr_local_response::LrLocalResponse { propagator });
     match (fit, response) {
         (None, Some(_)) => Err(crate::errors::input_err(
-            "lr_coupling and lr_spread need lr_local_fit: a spread cut without the local fit \
-             gives a response function with eigenvalues below -1",
+            "lr_propagator needs lr_local_fit: the local response reads the local fit",
         )),
         (fit, response) => Ok(
             fit.map(|(inner, outer)| ferric_rpa::lr_local_fit::LrLocalFit {
