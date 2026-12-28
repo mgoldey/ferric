@@ -18124,6 +18124,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "lr_aux_threshold"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "lr_local_fit"
    }
   ],
   "run_saddle": [

@@ -8095,6 +8095,7 @@ def run_rs_mp2_rpa(
     omega_ang: float | Sequence[float] | None = None,
     omega_bohr: float | Sequence[float] | None = None,
     lr_aux_threshold: float | None = None,
+    lr_local_fit: tuple[float, float] | None = None,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
     """SR-MP2 + LR-dRPA. omega/terf_omega in Angstrom^-1, r0 in Angstrom.
 
@@ -8157,6 +8158,11 @@ def run_rs_mp2_rpa(
     set. A smaller value keeps more functions; 1e-2 is a good first choice.
     The set is chosen per element and per omega (or r0), never per geometry.
     `formulation="lr-rings"` only. `result.long_range_ri` says what was kept.
+
+    `lr_local_fit` (`(inner, outer)` in Angstrom; off unless given, needs
+    `lr_aux_threshold`): the occupied coefficients of the long range are fitted
+    locally in that set, each shell whole within `inner` of the orbital's
+    centre and absent beyond `outer`.
 
     `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
     A bare `omega` is read in 1/Angstrom and raises a FutureWarning.

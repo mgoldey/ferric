@@ -340,6 +340,7 @@ mod tests {
             formulation: crate::RsMp2RpaFormulation::LrRings,
             rings: crate::RingSelection::Needed,
             lr_aux_threshold: None,
+            lr_local_fit: None,
         };
         let c = rs_mp2_rpa_certificate(&Certificate::for_method_kind("rhf"), "a", &cfg);
         assert_eq!(c.grade, Grade::Proven);
