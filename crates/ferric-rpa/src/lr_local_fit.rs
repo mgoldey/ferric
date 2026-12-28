@@ -28,11 +28,15 @@ use ferric_mp2::robust_fit::{fit_domains, FitWindow};
 use ferric_scf::ScfResult;
 use ndarray::{Array2, Axis};
 
-/// The cuts of the integrals of the fits, fixed: they move ring and delta of dodecane by
-/// 9e-10 and 2e-10 Ha (`the_cuts_of_the_fit_integrals_are_below_1e_8_ha`).
+/// The cuts of the integrals of the fits, fixed. The small eigenvalues of the metric of a
+/// small fitting set amplify an error of an integral, so the cuts are far below what a
+/// large set needs: at `lr_aux_threshold` 1e-6 the cuts 1e-5 and 1e-6 moved delta of
+/// octane by 23 uEh (`a_window_that_holds_every_shell_is_the_global_fit`); with these, a
+/// window that holds every shell is the global fit to 1e-9 Ha from 1e-2 to 1e-6, and
+/// dodecane moves by less than 1e-8 Ha (`the_cuts_of_the_fit_integrals_are_below_1e_8_ha`).
 const STRIP_CUTS: StripCuts = StripCuts {
-    ao_tail: 1e-5,
-    schwarz_skip: 1e-6,
+    ao_tail: 1e-7,
+    schwarz_skip: 1e-9,
 };
 
 /// Jacobi sweeps of the occupied Boys localization.

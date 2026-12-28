@@ -76,9 +76,14 @@ fn chain(n: usize, h: f64, (energy_conv, density_conv): (f64, f64)) -> Case {
 }
 
 fn cfg(window: Option<(f64, f64)>) -> RsMp2RpaConfig {
+    cfg_at((0.673, 1e-2), window)
+}
+
+/// [`cfg`] at `(omega in 1/A, lr_aux_threshold)`.
+fn cfg_at((omega, threshold): (f64, f64), window: Option<(f64, f64)>) -> RsMp2RpaConfig {
     RsMp2RpaConfig {
-        omega: 0.673 * BOHR_INV_PER_ANG_INV,
-        lr_aux_threshold: Some(1e-2),
+        omega: omega * BOHR_INV_PER_ANG_INV,
+        lr_aux_threshold: Some(threshold),
         lr_local_fit: window.map(|(inner, outer)| LrLocalFit {
             inner,
             outer,
@@ -136,6 +141,28 @@ fn a_window_that_holds_every_shell_is_the_global_fit() {
     let (global, wide) = (c.run(&cfg(None)), c.run(&cfg(Some((1e3, 2e3)))));
     close("dRPA", ring(&wide), ring(&global), 1e-9);
     close("delta", delta(&wide), delta(&global), 1e-9);
+}
+
+/// The metric of a small fitting set has small eigenvalues, which amplify an error of an
+/// integral of the fits: a window that holds every shell is the global fit at every
+/// threshold, not only at 1e-2 (butane, omega 0.42 1/A).
+#[test]
+fn a_wide_window_is_the_global_fit_at_small_thresholds() {
+    let c = alkane(4);
+    for threshold in [1e-2, 1e-4, 1e-6, 1e-7] {
+        let at = (0.42, threshold);
+        let (global, wide) = (
+            c.run(&cfg_at(at, None)),
+            c.run(&cfg_at(at, Some((1e3, 2e3)))),
+        );
+        println!(
+            "threshold {threshold:e}: dRPA {:+.3e} delta {:+.3e}",
+            ring(&wide) - ring(&global),
+            delta(&wide) - delta(&global)
+        );
+        close("dRPA", ring(&wide), ring(&global), 1e-9);
+        close("delta", delta(&wide), delta(&global), 1e-9);
+    }
 }
 
 /// Numpy reference, butane: window (2, 3) A.
