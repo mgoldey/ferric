@@ -256,6 +256,23 @@ fn a_wide_local_response_is_the_dense_response() {
     close("dMP2", local.e_dmp2_lr, dense.e_dmp2_lr, 1e-9);
 }
 
+/// The local response of butane on one thread and on four: the same bits (atoms and orbitals
+/// run as tiles and are consumed in order).
+#[test]
+fn the_local_response_has_the_same_bits_at_any_thread_count() {
+    let c = alkane(4);
+    let cut = local_response((3.0, 4.5), (4.0, 6.0));
+    let run = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let r = ferric_core::exec::in_pool(&pool, || c.run(&cut));
+        (ring(&r).to_bits(), r.e_dmp2_lr.to_bits())
+    };
+    assert_eq!(run(1), run(4));
+}
+
 /// The counted work of the local response and its time beside the dense response, on the
 /// chains of the table in the notes. Run by hand: `-- --ignored --nocapture counts`.
 #[test]

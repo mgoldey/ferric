@@ -20,7 +20,7 @@ use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
 use std::sync::Arc;
 
 /// The fit coefficients of every occupied, each on the functions of its own domain.
-pub trait OccupiedCoefficients {
+pub trait OccupiedCoefficients: Sync {
     /// Number of occupieds.
     fn occupieds(&self) -> usize;
     /// Number of virtuals, the columns of every fit.

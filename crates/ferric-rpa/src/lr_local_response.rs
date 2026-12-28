@@ -20,6 +20,7 @@
 use crate::config::QuadratureConfig;
 use crate::lr_local_fit::{with_local_fit, LrLocalFit};
 use crate::quadrature::{grid_of_reference, FrequencyGrid};
+use ferric_core::exec::{Exec, WorkerWidth};
 use ferric_core::linalg::{eigh_dc, eigvalsh_dc, Uplo};
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::OrbitalSpaces;
@@ -273,25 +274,42 @@ struct Rows {
 }
 
 impl Rows {
+    /// Append the rows of `atom`'s functions for its orbital number `at`.
     fn push(
         &mut self,
         functions: std::ops::Range<usize>,
-        (re, im): (ArrayView2<'_, f64>, ArrayView2<'_, f64>),
+        (re, im): (&Array3<f64>, &Array3<f64>),
+        at: usize,
     ) {
         self.functions.extend(functions);
-        self.re.extend(re.iter());
-        self.im.extend(im.iter());
+        self.re.extend(re.slice(s![.., at, ..]).iter());
+        self.im.extend(im.slice(s![.., at, ..]).iter());
     }
 
-    fn matrices(&self, nv: usize) -> (Array2<f64>, Array2<f64>) {
+    /// The rows as two matrices of `nv` columns, moved out.
+    fn matrices(&mut self, nv: usize) -> (Array2<f64>, Array2<f64>) {
         let shape = (self.functions.len(), nv);
-        let make = |v: &Vec<f64>| Array2::from_shape_vec(shape, v.clone()).expect("rows of nv");
-        (make(&self.re), make(&self.im))
+        let make = |v: &mut Vec<f64>| {
+            Array2::from_shape_vec(shape, std::mem::take(v)).expect("rows of nv")
+        };
+        (make(&mut self.re), make(&mut self.im))
     }
+}
+
+/// What the products of one orbital give: its block of `T` (`rows × responding rows`) and of
+/// `T2` (`responding rows × reached rows`), and their operation counts.
+struct OrbitalBlocks {
+    t1: Array2<f64>,
+    t2: Array2<f64>,
+    responding: Vec<usize>,
+    reached: Vec<usize>,
+    flops: f64,
 }
 
 /// The responses of every atom at `omega` and `T`, assembled orbital by orbital: the
 /// rows of an orbital over all atoms are contiguous, so each orbital is a few products.
+/// Atoms, then orbitals, run as tiles of the shared executor and are consumed in
+/// ascending order, so the bits are those of one thread at any width.
 fn response_matrix(
     data: &ResponseData<'_>,
     (f, coefficients, atoms): (&Array2<f64>, &[Array2<f64>], &[Atom]),
@@ -299,44 +317,90 @@ fn response_matrix(
     n: usize,
     counts: &mut ResponseCounts,
 ) -> Array2<f64> {
+    const WHAT: &str = "rs-mp2-rpa local response: responses of one atom, products of one orbital";
     let nv = data.eps_vir.len();
     let no = coefficients.len();
     let mut responding: Vec<Rows> = (0..no).map(|_| Rows::default()).collect();
     let mut reached: Vec<Rows> = (0..no).map(|_| Rows::default()).collect();
-    for atom in atoms {
-        let (xr, xi) = respond(data, atom, coefficients, omega, nv, counts);
-        let (dr, di) = coupled(data, (atom, f), (&xr, &xi), omega, counts);
-        for (q, &i) in atom.responders.iter().enumerate() {
-            let at = |a: &Array3<f64>| a.slice(s![.., q, ..]).to_owned();
-            responding[i].push(atom.functions.clone(), (at(&xr).view(), at(&xi).view()));
-        }
-        for (r, &i) in atom.reached.iter().enumerate() {
-            let at = |a: &Array3<f64>| a.slice(s![.., r, ..]).to_owned();
-            reached[i].push(atom.functions.clone(), (at(&dr).view(), at(&di).view()));
-        }
-    }
     counts.largest_array = held_elements(atoms, data, n);
+    let resident = 8 * counts.largest_array;
+    let exec = Exec::driver();
+    let one_atom =
+        |a: &Atom| 8 * 4 * a.functions.len() * (a.responders.len() + a.reached.len()) * nv;
+    let width = WorkerWidth::beside_live(
+        atoms.iter().map(one_atom).max().unwrap_or(0),
+        resident,
+        None,
+    );
+    let _charge = width.charge_soft(WHAT, atoms.len());
+    exec.tiles(
+        WHAT,
+        atoms.len(),
+        width,
+        |k| {
+            let atom = &atoms[k];
+            let mut local = ResponseCounts::default();
+            let (xr, xi) = respond(data, atom, coefficients, omega, nv, &mut local);
+            let (dr, di) = coupled(data, (atom, f), (&xr, &xi), omega, &mut local);
+            (xr, xi, dr, di, local.flops)
+        },
+        |k, (xr, xi, dr, di, flops)| {
+            let atom = &atoms[k];
+            counts.flops += flops;
+            for (q, &i) in atom.responders.iter().enumerate() {
+                responding[i].push(atom.functions.clone(), (&xr, &xi), q);
+            }
+            for (r, &i) in atom.reached.iter().enumerate() {
+                reached[i].push(atom.functions.clone(), (&dr, &di), r);
+            }
+        },
+    );
     let mut t1 = Array2::<f64>::zeros((n, n));
     let mut t2 = Array2::<f64>::zeros((n, n));
-    for i in 0..no {
-        let (xr, xi) = responding[i].matrices(nv);
-        let (dr, di) = reached[i].matrices(nv);
-        let rows = data.coefficients.functions(i);
-        let block = coefficients[i].dot(&xr.t());
-        counts.flops += 2.0 * (rows.len() * nv * xr.nrows()) as f64;
-        for (r, &p) in rows.iter().enumerate() {
-            for (c, &q) in responding[i].functions.iter().enumerate() {
-                t1[(p, q)] += block[(r, c)];
+    let one_orbital = |i: usize| {
+        let (x, d) = (responding[i].functions.len(), reached[i].functions.len());
+        8 * (2 * x * nv + 2 * d * nv + data.coefficients.functions(i).len() * x + x * d)
+    };
+    let width =
+        WorkerWidth::beside_live((0..no).map(one_orbital).max().unwrap_or(0), resident, None);
+    let _charge = width.charge_soft(WHAT, no);
+    let rows = std::sync::Mutex::new((responding, reached));
+    // The rows of an orbital are taken out once, by the one tile that makes its blocks.
+    exec.tiles(
+        WHAT,
+        no,
+        width,
+        |i| {
+            let (mut xs, mut ds) = {
+                let mut all = rows.lock().expect("rows of orbitals");
+                (std::mem::take(&mut all.0[i]), std::mem::take(&mut all.1[i]))
+            };
+            let (xr, xi) = xs.matrices(nv);
+            let (dr, di) = ds.matrices(nv);
+            let flops = 2.0 * (data.coefficients.functions(i).len() * nv * xr.nrows()) as f64
+                + 4.0 * (xr.nrows() * dr.nrows() * nv) as f64;
+            OrbitalBlocks {
+                t1: coefficients[i].dot(&xr.t()),
+                t2: xr.dot(&dr.t()) - xi.dot(&di.t()),
+                responding: xs.functions,
+                reached: ds.functions,
+                flops,
             }
-        }
-        let block = xr.dot(&dr.t()) - xi.dot(&di.t());
-        counts.flops += 4.0 * (xr.nrows() * dr.nrows() * nv) as f64;
-        for (r, &p) in responding[i].functions.iter().enumerate() {
-            for (c, &q) in reached[i].functions.iter().enumerate() {
-                t2[(p, q)] += block[(r, c)];
+        },
+        |i, blocks| {
+            counts.flops += blocks.flops;
+            for (r, &p) in data.coefficients.functions(i).iter().enumerate() {
+                for (c, &q) in blocks.responding.iter().enumerate() {
+                    t1[(p, q)] += blocks.t1[(r, c)];
+                }
             }
-        }
-    }
+            for (r, &p) in blocks.responding.iter().enumerate() {
+                for (c, &q) in blocks.reached.iter().enumerate() {
+                    t2[(p, q)] += blocks.t2[(r, c)];
+                }
+            }
+        },
+    );
     &t1 + &t1.t() - (&t2 + &t2.t()) * 0.5
 }
 
