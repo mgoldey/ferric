@@ -68,8 +68,9 @@ the files only.
   The norms of the rows and columns of each pair's integrals are estimated from a
   product with fixed random numbers, and those below a tenth of the end of the cutoff
   are not made. The estimate is no bound. The chance to miss a row that costs 1e-7 Ha is about
-  1e-12 in a pair that is made, and up to 1e-8 with a whole
-  pair of up to 64 equal columns (book section 13.9). The energy changes by up to 1.1e-9 Ha in C8, C16 and C24
+  1e-12 in a pair that is made, up to 1e-8 with a whole
+  pair of up to 64 equal columns, and 7e-8 for an element that is the whole of its row and column, whose
+  two estimates are missed together (book section 13.9). The energy changes by up to 1.1e-9 Ha in C8, C16 and C24
   alkanes (6-31G, cc-pvdz-ri, `eps = 1e-4`, frozen core). The gate of C24 takes 3.7 s
   instead of 17.6 s on 2 threads. `[local] exact_gate = true`, or Python
   `run_rimp2(exact_gate=True)`, makes every integral as before. In-core local MP2, local
