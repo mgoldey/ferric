@@ -677,6 +677,42 @@ fn mpi_lmp2_direct_one_rank_over_its_budget_is_in_every_record() {
     assert!((got.e_corr - base.e_corr).abs() < 1e-10);
 }
 
+/// The strips of a rank have the virtuals of the partners it has, and those of a run with the
+/// pair gate the virtuals of the pairs that are kept. The estimates of the integrals sum over
+/// neither, so one energy comes out on every number of ranks where the gate drops pairs.
+#[test]
+fn mpi_lmp2_direct_estimates_do_not_follow_the_ranks() {
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let dog = Watchdog::arm(300, "the estimates on every number of ranks");
+    let a = alkane(12);
+    for eps in [1e-2, 3e-3, 1e-3] {
+        let cfg = AmplitudeLmp2Config {
+            pair_gate_cal: Some(5.6),
+            ..AmplitudeLmp2Config::production(eps, 12, None)
+        };
+        let run = |mpi| {
+            let maps = DirectConfig {
+                mpi,
+                ..local_maps()
+            };
+            let op = Operator::coulomb();
+            amplitude_lmp2_direct(&a.mol, &a.obs, &a.obs_bs, &a.dfbs, op, &a.rhf, &cfg, &maps)
+                .unwrap()
+                .0
+        };
+        let (striped, serial) = (run(Some(ctx)), run(None));
+        let off = striped.e_corr - serial.e_corr;
+        eprintln!(
+            "[ranks] rank {} of {}, eps {eps:.0e}: {} pairs gated, off by {off:.1e}",
+            ctx.rank, ctx.size, serial.n_pairs_gated
+        );
+        assert!(serial.n_pairs_gated > 0);
+        assert!(off.abs() < 1e-10, "{off:.1e}");
+    }
+    dog.disarm();
+}
+
 /// The first rank alone keeps its strips in memory (`storage = "memory"`) and has no room
 /// for its fits beside them: it makes the integrals of its pairs first, in blocks of
 /// occupieds, and its strips go with them. Its pairs have partners without a pair of their
@@ -691,29 +727,40 @@ fn mpi_lmp2_direct_first_rank_makes_its_integrals_first() {
     let dog = Watchdog::arm(300, "integrals first on the first rank");
     let a = alkane(8);
     let ample = (StoragePolicy::Auto, 1 << 40);
-    let (base, st) = loose_run((&a, 8), local_maps(), ample);
-    // room for the integrals where the strips were
-    let budget = st.memory.metric_bytes + 2 * st.memory.strips_bytes;
-    pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 40));
-    let at = match first {
-        true => (StoragePolicy::Memory, budget),
-        false => ample,
-    };
-    let (got, st) = loose_run((&a, 8), local_maps(), at);
-    let said = snapshot().into_iter().find(|c| c.site == "lmp2-local-fits");
-    pool::clear_global();
-    let said = said.map(|c| c.chosen);
-    eprintln!(
-        "[first] rank {} of {}: {budget} B, off by {:.1e}, {} fits made, {said:?}",
-        ctx.rank,
-        ctx.size,
-        got.e_corr - base.e_corr,
-        st.n_fit_solves
-    );
+    // the estimated gate makes fewer integrals, which may fit in one block
+    for (exact_gate, order) in [
+        (true, "blocks of occupied orbitals"),
+        (false, "made again for"),
+    ] {
+        let maps = || DirectConfig {
+            exact_gate,
+            ..local_maps()
+        };
+        let (base, st) = loose_run((&a, 8), maps(), ample);
+        // room for the integrals where the strips were
+        let budget = st.memory.metric_bytes + 2 * st.memory.strips_bytes;
+        pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 40));
+        let at = match first {
+            true => (StoragePolicy::Memory, budget),
+            false => ample,
+        };
+        let (got, st) = loose_run((&a, 8), maps(), at);
+        let said = snapshot().into_iter().find(|c| c.site == "lmp2-local-fits");
+        pool::clear_global();
+        let said = said.map(|c| c.chosen);
+        eprintln!(
+            "[first] rank {} of {}, exact {exact_gate}: {budget} B, off by {:.1e}, {} fits \
+             made, {said:?}",
+            ctx.rank,
+            ctx.size,
+            got.e_corr - base.e_corr,
+            st.n_fit_solves
+        );
+        let ordered = said.is_some_and(|s| s.contains(order) && !s.contains("every tile"));
+        assert_eq!(ordered, first, "exact {exact_gate}");
+        assert!((got.e_corr - base.e_corr).abs() < 1e-10);
+    }
     dog.disarm();
-    let blocks = said.is_some_and(|s| s.contains("blocks of occupied orbitals"));
-    assert_eq!(blocks, first);
-    assert!((got.e_corr - base.e_corr).abs() < 1e-10);
 }
 
 /// Stage-3 scratch cap small enough that one aux shell's block of the strip

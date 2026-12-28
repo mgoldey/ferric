@@ -560,8 +560,36 @@ denominator as $\max(R_{ij}^6, 10^{-12})$. The constant `cal` is
 operator and about 0.02 for erfc at $\omega = 1$ Bohr$^{-1}$ (1.89
 Å$^{-1}$ in the CLI and Python units). They are the 95th percentile of the
 exact-to-estimated pair-energy ratio on n-octane and n-decane in 6-31G,
-measured 2026-08-14; one backbone family, so provisional, and the gate is
-off by default.
+measured 2026-08-14 on one backbone family.
+A 95th percentile leaves some pairs above the estimate, and on conjugated chains many are: the
+default is therefore much larger. The integral-direct local MP2 runs with 40, for every operator. In
+core, and in local dRPA and LinLCCD, the gate is off by default.
+
+**The basis for 40.** The energies of the pairs were compared with $(\sigma_i\sigma_j)^3/R_{ij}^6$
+(6-31G, frozen core, $\varepsilon = 10^{-4}$ and $10^{-5}$, 2026-12-27). The
+largest ratios are:
+
+| System | Largest ratio |
+|---|---|
+| polyenes C$_{8}$H$_{10}$ to C$_{28}$H$_{30}$ | 8.3 |
+| caffeine | 4.7 |
+| n-alkanes | 1.5–1.7; 2.0–2.5 in aug-cc-pVDZ |
+| adamantane, stacked benzenes | 1.5 |
+| ion pair | 1.1–1.3 |
+| clusters of 8 and 14 waters | 0.4 |
+
+The integral-direct path puts the end of the smooth cutoff, $\varepsilon/2$ by default, in the place of
+$\varepsilon$ in @eq:amplitude-lmp2-4. A pair of the largest ratio at the edge of the gate then has the energy
+$8.3\times 5\times10^{-3}\varepsilon/40$, or $1.0\times10^{-7}$ Ha at $\varepsilon = 10^{-4}$. That is the
+largest step that a pair of the measured kinds makes as it crosses the edge. It grows with $\varepsilon$: at
+$10^{-3}$ it is $1\times10^{-6}$ Ha. The largest
+pair that 40 did drop in these systems has $2.1\times10^{-10}$ Ha at $\varepsilon = 10^{-4}$.
+
+This is a measured worst case and not a bound. Caffeine, adamantane, the ion pair, the
+stacked benzenes and the water clusters are too small to drop a pair or drop hardly any, so
+they say little about dropped pairs; the polyenes and the longer alkanes carry the evidence.
+A value of 5.6 is faster (C$_{48}$H$_{98}$, 6-31G, $\varepsilon = 10^{-4}$, 6 threads: 19.8 s in place of
+25.7 s) and good for alkanes. On polyenes it drops pairs of up to $3.4\times10^{-7}$ Ha at $\varepsilon = 10^{-4}$.
 
 The body of `ferric-mp2/src/lmp2_amplitude.rs::pair_gate_keep_with`,
 with the declarations and the gated-pair counter removed:
@@ -588,9 +616,9 @@ Check the limits:
   negative, so no pair is gated.
 - The estimate is symmetric in $i$ and $j$, so $(i,j)$ and $(j,i)$ are kept
   or dropped together.
-- The gate is off when `pair_gate_cal` is `None`, the default. A
+- The gate is off when `pair_gate_cal` is `None`: `gate_cal = "off"` in the CLI and Python. A
   calibration of 0 would make every off-diagonal estimate 0, which is below
-  any positive threshold. The CLI accepts only `gate_cal > 0`.
+  any positive threshold. The CLI accepts only `gate_cal > 0` or `"off"`.
 
 The gate only removes amplitudes. It never changes a kept $J$ value. By the
 argument at the end of @sec:amplitude-lmp2-amplitude-equations-energy, minimizing $E_H$ over fewer amplitudes
@@ -1702,7 +1730,7 @@ error.
 |---|---|---|
 | `eps` | the threshold; no default in the CLI or Python, where it is required (the Rust `AmplitudeLmp2Config::default()` sets $10^{-4}$) | this section |
 | `frozen_core` | removes the lowest occupied orbitals from $i,j$ through `active_occ` | section @sec:closed-shell-ri-mp2 |
-| `pair_gate_cal` | enables the gate (@eq:amplitude-lmp2-4); off by default | this section |
+| `pair_gate_cal` | enables the gate (@eq:amplitude-lmp2-4); 40 by default in the integral-direct local MP2, off elsewhere | this section |
 | `fit_radius_bohr` | per-pair domain-local RI fit in place of the global-metric fit | section @sec:integral-direct |
 | `aux_tail_frac` | per-pair auxiliary truncation, rigorously bounded per element by $f\varepsilon$; inactive at $\varepsilon = 0$ | `ferric-mp2/src/lmp2_amplitude.rs::AmplitudeLmp2Config` |
 | `lambda_boys` | λ of the λ-Boys occupied localization, default 10; 0 is plain Boys. Changes the orbitals, so $J$ and the kept set; the error stays one-sided because $E^*$ is rotation invariant; inert at $\varepsilon = 0$ | section @sec:amplitude-lmp2-lambda-boys |

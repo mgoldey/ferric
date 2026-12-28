@@ -7211,7 +7211,7 @@ def run_rimp2(
     ao_tail: float | None = None,
     schwarz_skip: float | None = None,
     batch_merge: int | None = None,
-    gate_cal: float | None = None,
+    gate_cal: float | str | None = None,
     virt_schwarz_kappa: float | None = None,
     fock_screen: bool | None = None,
     att_operator: str | None = None,
@@ -7253,6 +7253,7 @@ def run_rimp2(
     omega_ang: float | None = None,
     omega_bohr: float | None = None,
     switch_ratio: float | None = None,
+    exact_gate: bool | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
     `f12_cabs` (a BasisSet, e.g. ``ferric.basis("cc-pvdz-f12-optri")``) adds the
@@ -7302,12 +7303,16 @@ def run_rimp2(
     out from there to 1.3 times it), virt_radius (Bohr), ao_tail, schwarz_skip,
     eri3_pass ("aux-major" default, or "batches"), batch_merge (only with
     eri3_pass="batches", default 4 there; larger than 1 with aux-major is a
-    ValueError), gate_cal and virt_schwarz_kappa (which needs
+    ValueError), gate_cal (the pair gate, 40.0 by default; larger keeps more
+    pairs, "off" keeps all), virt_schwarz_kappa (which needs
     fock_screen=False; it bounds the plain integral mask only) and pair_skip
     ("auto" default: skip by proof every pair whose retained set is provably
     empty, on for an attenuated operator, off for Coulomb; "on", "off", or
     "audit", which evaluates the bound everywhere and skips nothing; the
-    energy is bitwise the same either way). On both paths
+    energy is bitwise the same either way). exact_gate=True makes every
+    integral that the occupied gate of the smooth cutoff reads; the default
+    leaves out rows and columns whose estimated norm is a small part of eps
+    (for tests). On both paths
     `fock_screen` (default True) runs the Fock-propagated mask screen,
     kappa = 1; False keeps the plain integral mask. Same rules as the CLI
     `[local]` section: every local kwarg is a ValueError on the exact method,
@@ -11992,6 +11997,33 @@ def pair_domains(
     """Pairs i <= j whose ``centers`` (nocc, 3) lie within ``pair_cutoff``
     (diagonal pairs always), and per pair the slots of the pairs whose
     centroids lie within ``coupling_cutoff``. Bohr; None disables a screen."""
+    ...
+
+def sketch_gaussians(virtuals: Sequence[int]) -> NDArray[np.float64]:
+    """The Gaussian numbers ``G`` of ``sketch_pair_integrals`` for some
+    virtuals, (len(virtuals), 8). They depend on the index alone."""
+    ...
+
+def sketch_pair_integrals(
+    b: NDArray[np.float64],
+    metric: NDArray[np.float64],
+    shell_dims: Sequence[int],
+    domains: Sequence[Sequence[int]],
+    row_cut: float,
+    pair_cut: float,
+) -> list[tuple[int, int, list[int], list[int]]]:
+    """Which pair integrals ``J_kj``, k <= j, of a robust local fit are worth
+    making, as (k, j, rows, cols). ``b`` (naux, nocc * nvir) holds the
+    three-index integrals, ``metric`` (naux, naux) the Coulomb metric over
+    aux shells of ``shell_dims`` functions, and ``domains[k]`` the shells,
+    ascending, that occupied k is fitted on.
+
+    The norm of a row of ``J_kj`` is estimated from its product with
+    ``sketch_gaussians``. A row or column is kept if its estimate is above
+    ``row_cut``, a pair if its largest estimate is at least ``pair_cut``. A pair
+    that is made without a row or a column above ``row_cut`` has all of them. The
+    estimate is no bound: it misses a row of norm x with a chance of about
+    (row_cut / x)**8 * 11."""
     ...
 
 def atom_ao_ranges(ints: AoIntegrals) -> list[tuple[int, int]]:

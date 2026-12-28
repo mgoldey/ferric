@@ -77,6 +77,8 @@ pub struct DirectMaps {
     pub eri3_pass: &'static str,
     /// [`DirectConfig::virt_schwarz_kappa`].
     pub virt_schwarz_kappa: Option<f64>,
+    /// [`DirectConfig::exact_gate`].
+    pub exact_gate: bool,
 }
 
 impl From<&DirectConfig> for DirectMaps {
@@ -89,6 +91,7 @@ impl From<&DirectConfig> for DirectMaps {
             batch_merge: d.batch_merge,
             eri3_pass: d.eri3_pass.as_config_str(),
             virt_schwarz_kappa: d.virt_schwarz_kappa,
+            exact_gate: d.exact_gate,
         }
     }
 }
@@ -373,6 +376,7 @@ impl Lmp2Certificate {
                 ("batch_merge", V::Usize(m.batch_merge)),
                 ("eri3_pass", V::Str(m.eri3_pass.to_string())),
                 ("virt_schwarz_kappa", m.virt_schwarz_kappa.into()),
+                ("exact_gate", V::Bool(m.exact_gate)),
             ])
         });
         let pair_fit = self.pair_fit.map_or(V::Null, |c| V::Map(c.fields()));
@@ -551,9 +555,11 @@ fn warnings(eps: f64, gate_cal: Option<f64>, shape: &SystemShape, coulomb: bool)
                 .to_string(),
         );
     }
-    if let (Some(cal), true) = (gate_cal, eps > 0.0) {
+    let checked = crate::lmp2_direct::DIRECT_DEFAULT_PAIR_GATE_CAL;
+    if let (Some(cal), true) = (gate_cal.filter(|&c| c < checked), eps > 0.0) {
         w.push(format!(
-            "pair gate on (gate_cal = {cal}): its effect on interaction energies is unvalidated"
+            "gate_cal = {cal} drops pairs that the default {checked} keeps: a dropped pair can \
+             cost more than 1e-7 Ha"
         ));
     }
     if !shape.one_d() {

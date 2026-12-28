@@ -33,6 +33,8 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+pub mod sketch;
+
 /// The outer radius of the default window over the inner one.
 pub const FIT_WINDOW: f64 = 1.3;
 
@@ -448,8 +450,20 @@ pub(crate) fn copy_runs(
     from: ArrayView1<'_, f64>,
     mut to: ArrayViewMut1<'_, f64>,
 ) {
-    for &(t, f, n) in runs {
-        to.slice_mut(s![t..t + n]).assign(&from.slice(s![f..f + n]));
+    match (from.as_slice(), to.as_slice_mut()) {
+        (Some(from), Some(to)) => {
+            for &(t, f, n) in runs {
+                match n {
+                    1 => to[t] = from[f],
+                    _ => to[t..t + n].copy_from_slice(&from[f..f + n]),
+                }
+            }
+        }
+        _ => {
+            for &(t, f, n) in runs {
+                to.slice_mut(s![t..t + n]).assign(&from.slice(s![f..f + n]));
+            }
+        }
     }
 }
 
@@ -702,6 +716,11 @@ impl<'a> FitStore<'a> {
     /// Bytes of the whole fit of occupied `k`.
     pub(crate) fn fit_bytes(&self, k: usize) -> usize {
         8 * self.frames[k].elements()
+    }
+
+    /// The virtuals of the fit of occupied `k`, their number.
+    pub(crate) fn columns(&self, k: usize) -> usize {
+        self.frames[k].cols.len()
     }
 
     /// Bytes that making the fit of occupied `k` takes beside it.

@@ -229,6 +229,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `lmp2-mask-certificate` | The mask certificate | S `lmp2_mask_certificate_sympy.py`; R local-mp2 | `ferric-mp2/src/lmp2_mask_certificate.rs::{mask_certificate,radau_one_step}` | edit |
 | `lmp2-smooth-cutoff` | The threshold as a smooth cutoff | S `lmp2_smooth_cutoff_sympy.py`; R local-mp2 | `ferric-mp2/src/cutoff.rs::Cutoff`, `ferric-mp2/src/ragged.rs::pair_blocks_gated`, `ferric-mp2/src/drpa_amplitude.rs::residual` | edit |
 | `lmp2-robust-local-fit` | A local fit without steps | S `lmp2_robust_local_fit_sympy.py`; R local-mp2 | `ferric-mp2/src/robust_fit.rs`, `ferric-mp2/src/lmp2_direct/robust.rs`, `ferric-mp2/src/cutoff.rs::smoothstep` | edit |
+| `lmp2-gate-sketch` | Integrals of the occupied gate by estimated norm | S `lmp2_gate_sketch_sympy.py`; R local-mp2 | `ferric-mp2/src/robust_fit/sketch.rs`, `ferric-mp2/src/lmp2_direct/robust.rs`, `ferric-mp2/src/occupied_weights.rs::Tiles` | edit |
 
 ### Part VI. Derivatives
 
@@ -468,7 +469,7 @@ registry row and are the largest block of `gap` sections.
 | II. Integrals, screening and density fitting | 1 | 16 | 1 | 1 | 19 |
 | III. Self-consistent field | 8 | 4 | 0 | 0 | 12 |
 | IV. Density functional theory | 7 | 0 | 0 | 0 | 7 |
-| V. The MP2 family | 20 | 7 | 1 | 6 | 34 |
+| V. The MP2 family | 20 | 8 | 1 | 6 | 35 |
 | VI. Derivatives | 12 | 3 | 0 | 0 | 15 |
 | VII. Coupled cluster | 7 | 4 | 0 | 0 | 11 |
 | VIII. Multireference | 6 | 0 | 0 | 0 | 6 |
@@ -481,9 +482,9 @@ registry row and are the largest block of `gap` sections.
 | XV. Interfaces | 1 | 5 | 1 | 0 | 7 |
 | XVI. Dynamics | 0 | 1 | 0 | 0 | 1 |
 | Appendices | 4 | 0 | 0 | 0 | 4 |
-| **Total** | **104** | **63** | **7** | **9** | **183** |
+| **Total** | **104** | **64** | **7** | **9** | **184** |
 
-183 sections: 57% `ready`, 34% `edit`, 4% `gap` and 5% `verify`.
+184 sections: 57% `ready`, 35% `edit`, 4% `gap` and 5% `verify`.
 <!-- status-table:end -->
 
 ## 5. Gaps, ranked by how much rests on them

@@ -39,8 +39,8 @@ use crate::methods::{
 /// The `[local]` model types, re-exported for the Python bindings, which
 /// apply the SAME rules to their `local=`/`eps=` kwargs.
 pub use config::{
-    check_scratch_dir, parse_storage_policy, CgEnergyTargetSpec, LocalCfg, LocalDirectKnobs,
-    LocalModel, LocalScheme, Mp2Cfg,
+    check_scratch_dir, parse_storage_policy, CgEnergyTargetSpec, GateCalSpec, LocalCfg,
+    LocalDirectKnobs, LocalModel, LocalScheme, Mp2Cfg,
 };
 use config::{load_config, Config};
 use ferric_cc::ccd::ccd_on;
@@ -3448,7 +3448,7 @@ fn run_rimp2_local(
         println!(
             "  locality maps         = r_aux {} Bohr, r_virt {} Bohr, ao_tail {:.0e}, \
              schwarz_skip {:.0e}, eri3_pass {}, batch_merge {}, gate_cal {}, virt_schwarz_kappa {}, \
-             pair_skip {}",
+             pair_skip {}, exact_gate {}",
             d.aux_radius,
             d.virt_radius,
             d.ao_tail,
@@ -3459,6 +3459,7 @@ fn run_rimp2_local(
             d.virt_schwarz_kappa
                 .map_or("off".to_string(), |k| format!("{k}")),
             d.pair_skip.as_config_str(),
+            d.exact_gate,
         );
     }
     println!(
@@ -10818,6 +10819,7 @@ mod local_printout_tests {
                 batch_merge: 4,
                 eri3_pass: "batches",
                 virt_schwarz_kappa: None,
+                exact_gate: true,
             }),
             pair_fit: Some(PairFitCounters {
                 n_fit_solves: 93,
@@ -10883,6 +10885,7 @@ mod local_printout_tests {
             assert!(same(&back[*k], v), "field {k}: {} vs {v:?}", back[*k]);
         }
         assert!(back["maps"]["virt_schwarz_kappa"].is_null());
+        assert_eq!(back["maps"]["exact_gate"], true);
         assert_eq!(back["fock_screen"], 1.0);
         assert_eq!(back["maps"]["batch_merge"], 4);
         assert_eq!(back["maps"]["eri3_pass"], "batches");

@@ -31,6 +31,26 @@ the files only.
   Not changed: the full virtual ladder of the integral-direct LinLCCD (Rust only) still
   cuts sharply at `aux_radius`, with a step of 2.7e-8 Ha in n-hexane (6-31G, `eps = 1e-3`,
   one carbon crossing), and so do the optional in-core local fits.
+- **`integral_direct` local MP2 leaves out distant pairs by default.** The pair gate
+  `[local] gate_cal`, and Python `run_rimp2(gate_cal=)`, is 40 where it was off. `"off"` keeps
+  every pair, as before. On 6 threads (6-31G, cc-pvdz-ri, `eps = 1e-4`, frozen core) C32H66 takes 11.6 s after
+  the SCF in place of 14.8 s, with the energy 1.5e-9 Ha higher; C48H98 takes 25.7 s. A pair of the kinds
+  measured costs at most about 1e-7 Ha at `eps = 1e-4`; this is no bound (book section 13.1). The
+  certificate warns below 40 and no longer for every gated run. In-core local MP2,
+  local dRPA, local LinLCCD and `rs-mp2-rpa` keep their defaults.
+- **`integral_direct` local MP2 makes only the integrals of its occupied gate that matter.**
+  The norms of the rows and columns of each pair's integrals are estimated from a
+  product with fixed random numbers, and those below a tenth of the end of the cutoff
+  are not made. The estimate is no bound. The chance to miss a row that costs 1e-7 Ha is about
+  1e-12 in a pair that is made, and up to 1e-8 with a whole
+  pair of up to 64 equal columns (book section 13.9). The energy changes by up to 1.1e-9 Ha in C8, C16 and C24
+  alkanes (6-31G, cc-pvdz-ri, `eps = 1e-4`, frozen core). The gate of C24 takes 3.7 s
+  instead of 17.6 s on 2 threads. `[local] exact_gate = true`, or Python
+  `run_rimp2(exact_gate=True)`, makes every integral as before. In-core local MP2, local
+  dRPA and local LinLCCD are unchanged. The gate stores only the pairs that have integrals
+  on a block, and the shells of one atom share their second half-transform. With `gate_cal = 5.6` on 6
+  threads, C48H98 takes 20 s after the SCF. Before the last two changes it took 30 s. New in Python:
+  `sketch_pair_integrals` and `sketch_gaussians`.
 - **New names for the two `rs-mp2-rpa` formulations.** `[mp2] formulation` and
   `formulations`, and Python `run_rs_mp2_rpa(formulation=)`, take `lr-rings` (MP2 +
   LR rings, the default) and `mixed-rings` (MP2 + LR + mixed rings). The output, the

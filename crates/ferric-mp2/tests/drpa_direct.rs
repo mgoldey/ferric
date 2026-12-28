@@ -470,6 +470,29 @@ fn bench_drpa_direct_vs_global() {
     }
 }
 
+/// Local dRPA reads every integral in its occupied gate, whatever the maps say, and keeps
+/// every pair: the estimates and the default pair gate are those of local MP2.
+#[test]
+fn the_defaults_read_every_integral_of_every_pair() {
+    let s = setup("alkane_4.xyz", "6-31g", "cc-pvdz-ri");
+    let cfg = AmplitudeDrpaConfig {
+        eps: 1e-2,
+        ..Default::default()
+    };
+    assert_eq!(cfg.pair_gate_cal, None);
+    let run = |exact_gate| {
+        let maps = DirectConfig {
+            exact_gate,
+            ..Default::default()
+        };
+        let op = Operator::coulomb();
+        let r = amplitude_drpa_direct(&s.mol, &s.obs, &s.obs_bs, &s.dfbs, op, &s.rhf, &cfg, &maps);
+        r.unwrap().0.e_corr
+    };
+    assert!(!DirectConfig::default().exact_gate);
+    assert_eq!(run(false).to_bits(), run(true).to_bits());
+}
+
 /// The budget decides how the strips of the occupied gate are built and where they
 /// are, as in local MP2: one pass, and a
 /// record of going over it where `storage = "memory"` keeps them in memory. It

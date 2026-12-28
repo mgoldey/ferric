@@ -86,6 +86,7 @@ fn lmp2_signature(
         ..Default::default()
     };
     let dcfg = DirectConfig {
+        exact_gate: false,
         aux_radius_bohr: 10.0,
         virt_radius_bohr: Some(12.0),
         ao_tail: 1e-3,
