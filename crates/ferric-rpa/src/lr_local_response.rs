@@ -20,8 +20,9 @@ use crate::config::QuadratureConfig;
 use crate::lr_local_fit::{with_local_fit, LrLocalFit};
 use crate::quadrature::{grid_of_reference, FrequencyGrid};
 use crate::sternheimer::syrk_upper_one_call;
-use crate::time_quadrature::time_grid;
+use crate::time_quadrature::{time_grid, TimeGrid};
 use ferric_core::exec::{Exec, WorkerWidth};
+use ferric_core::linalg::gemm;
 use ferric_core::linalg::{eigh_dc, eigvalsh_dc, Uplo};
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::OrbitalSpaces;
@@ -32,11 +33,7 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::cutoff::smoothstep;
 use ferric_mp2::local_fit_factor::OccupiedCoefficients;
 use ferric_scf::ScfResult;
-use ndarray::{Array1, Array2, ArrayView2};
-
-/// Orbitals one tile of the products takes. A shape-only number: the partial sums, and so the
-/// bits, do not depend on the thread count.
-const ORBITALS_PER_TILE: usize = 4;
+use ndarray::{s, Array1, Array2, ArrayView2, ArrayViewMut2};
 
 /// The local response: the fade of the occupied propagator (Å).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -138,57 +135,207 @@ pub struct LocalRing {
     pub counts: ResponseCounts,
 }
 
-/// The orbitals within the fade of each orbital, and the sorted union of their domains.
-struct Neighbours {
-    near: Vec<Vec<usize>>,
-    reach: Vec<Vec<usize>>,
+/// Orbitals one block of the products takes. A shape-only number: the sums, and so the bits, do
+/// not depend on the thread count.
+const ORBITALS_PER_BLOCK: usize = 16;
+
+/// A run of consecutive aux functions that exactly the same orbitals are fitted on (an atom's
+/// functions, as the domains are cut by distance of atoms).
+struct Segment {
+    start: usize,
+    len: usize,
+    /// Ranks of the orbitals whose domain holds it, ascending.
+    orbitals: Vec<usize>,
 }
 
-fn neighbours(data: &ResponseData<'_>, window: (f64, f64)) -> Neighbours {
-    let no = data.coefficients.occupieds();
-    let centres = data.occupied_centres;
-    let near: Vec<Vec<usize>> = (0..no)
-        .map(|i| {
-            (0..no)
-                .filter(|&j| fade(distance(&centres[i], &centres[j]), window) > 0.0)
-                .collect()
-        })
+/// A block of orbitals (ranks) and the segments any of them reaches.
+struct Block {
+    first: usize,
+    last: usize,
+    /// Ascending segment ids.
+    segments: Vec<usize>,
+}
+
+/// The shape of the work: orbitals in rank order (neighbours along the molecule are neighbours
+/// in rank, so that a block shares the segments it reaches), segments, reaches and blocks.
+struct Plan {
+    /// `order[rank]` is the orbital.
+    order: Vec<usize>,
+    /// `fade` of the centres, rank × rank.
+    fades: Array2<f64>,
+    segments: Vec<Segment>,
+    /// Segment ids of the domain of each rank.
+    domain: Vec<Vec<usize>>,
+    /// Segment ids within the fade of each rank (union of the domains of its neighbours).
+    reach: Vec<Vec<usize>>,
+    /// Aux functions in `reach`.
+    reach_len: Vec<usize>,
+    blocks: Vec<Block>,
+    /// Mean number of orbitals within the fade.
+    mean_neighbours: f64,
+}
+
+/// Orbital indices sorted by position along the principal axis of the centres.
+fn rank_order(centres: &[[f64; 3]]) -> Result<Vec<usize>, FerricError> {
+    let no = centres.len();
+    let mean: [f64; 3] =
+        std::array::from_fn(|d| centres.iter().map(|c| c[d]).sum::<f64>() / no.max(1) as f64);
+    let cov = Array2::from_shape_fn((3, 3), |(a, b)| {
+        centres
+            .iter()
+            .map(|c| (c[a] - mean[a]) * (c[b] - mean[b]))
+            .sum::<f64>()
+    });
+    let (_, z) = eigh_dc(&cov, Uplo::Upper)?;
+    let axis = z.column(2);
+    let along: Vec<f64> = centres
+        .iter()
+        .map(|c| (0..3).map(|d| (c[d] - mean[d]) * axis[d]).sum())
         .collect();
-    let reach = near
+    let mut order: Vec<usize> = (0..no).collect();
+    order.sort_by(|&a, &b| along[a].total_cmp(&along[b]).then(a.cmp(&b)));
+    Ok(order)
+}
+
+/// The segments of the domains of `order`ed orbitals over `n` aux functions.
+fn segments_of(c: &dyn OccupiedCoefficients, order: &[usize], n: usize) -> Vec<Segment> {
+    let mut members = vec![Vec::<usize>::new(); n];
+    for (rank, &j) in order.iter().enumerate() {
+        for &p in c.functions(j) {
+            members[p].push(rank);
+        }
+    }
+    let mut segments: Vec<Segment> = Vec::new();
+    for (p, orbitals) in members
+        .into_iter()
+        .enumerate()
+        .filter(|(_, m)| !m.is_empty())
+    {
+        match segments.last_mut() {
+            Some(s) if s.start + s.len == p && s.orbitals == orbitals => s.len += 1,
+            _ => segments.push(Segment {
+                start: p,
+                len: 1,
+                orbitals,
+            }),
+        }
+    }
+    segments
+}
+
+fn plan(data: &ResponseData<'_>, window: (f64, f64)) -> Result<Plan, FerricError> {
+    let c = data.coefficients;
+    let no = c.occupieds();
+    let order = rank_order(data.occupied_centres)?;
+    let centres: Vec<&[f64; 3]> = order.iter().map(|&j| &data.occupied_centres[j]).collect();
+    let fades = Array2::from_shape_fn((no, no), |(a, b)| {
+        fade(distance(centres[a], centres[b]), window)
+    });
+    let segments = segments_of(c, &order, data.dress.ncols());
+    let mut domain = vec![Vec::new(); no];
+    for (id, s) in segments.iter().enumerate() {
+        for &r in &s.orbitals {
+            domain[r].push(id);
+        }
+    }
+    let near: Vec<Vec<usize>> = (0..no)
+        .map(|a| (0..no).filter(|&b| fades[(a, b)] > 0.0).collect())
+        .collect();
+    let reach: Vec<Vec<usize>> = near
         .iter()
         .map(|js| {
-            let mut all: Vec<usize> = js
-                .iter()
-                .flat_map(|&j| data.coefficients.functions(j).iter().copied())
-                .collect();
+            let mut all: Vec<usize> = js.iter().flat_map(|&j| domain[j].iter().copied()).collect();
             all.sort_unstable();
             all.dedup();
             all
         })
         .collect();
-    Neighbours { near, reach }
+    let reach_len = reach
+        .iter()
+        .map(|r| r.iter().map(|&s| segments[s].len).sum())
+        .collect();
+    let blocks = (0..no.div_ceil(ORBITALS_PER_BLOCK))
+        .map(|b| {
+            let (first, last) = (
+                b * ORBITALS_PER_BLOCK,
+                ((b + 1) * ORBITALS_PER_BLOCK).min(no),
+            );
+            let mut ids: Vec<usize> = reach[first..last].iter().flatten().copied().collect();
+            ids.sort_unstable();
+            ids.dedup();
+            Block {
+                first,
+                last,
+                segments: ids,
+            }
+        })
+        .collect();
+    let mean_neighbours = near.iter().map(|j| j.len() as f64).sum::<f64>() / no.max(1) as f64;
+    Ok(Plan {
+        order,
+        fades,
+        segments,
+        domain,
+        reach,
+        reach_len,
+        blocks,
+        mean_neighbours,
+    })
 }
 
-/// The propagators `O_k = exp((F − μ) τ_k/2) ∘ fade`, `[k][i, j]`, and the virtual factors
-/// `exp(-(ε_a − μ) τ_k/2)`.
+/// The coefficients once per segment: rows the orbitals of the domain, columns `(function,
+/// virtual)` with the virtual fastest, so that one product of a block of propagator rows makes
+/// the block's `Y` of the segment.
+fn segment_coefficients(
+    c: &dyn OccupiedCoefficients,
+    plan: &Plan,
+) -> Result<Vec<Array2<f64>>, FerricError> {
+    let nv = c.virtuals();
+    let mut out: Vec<Array2<f64>> = plan
+        .segments
+        .iter()
+        .map(|s| Array2::zeros((s.orbitals.len(), s.len * nv)))
+        .collect();
+    for (rank, &j) in plan.order.iter().enumerate() {
+        let (cj, functions) = (c.coefficients(j)?, c.functions(j));
+        for &id in &plan.domain[rank] {
+            let s = &plan.segments[id];
+            let row0 = functions
+                .binary_search(&s.start)
+                .expect("segment in the domain");
+            let at = s
+                .orbitals
+                .binary_search(&rank)
+                .expect("orbital in the segment");
+            for q in 0..s.len {
+                out[id]
+                    .slice_mut(s![at, q * nv..(q + 1) * nv])
+                    .assign(&cj.row(row0 + q));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The propagators `O_k = exp((F − μ) τ_k/2) ∘ fade`, `[k][rank_i, rank_j]`, and the virtual
+/// factors `exp(-(ε_a − μ) τ_k/2)`.
 fn propagators(
     data: &ResponseData<'_>,
-    window: (f64, f64),
+    plan: &Plan,
     (times, mu): (&[f64], f64),
 ) -> Result<(Vec<Array2<f64>>, Vec<Array1<f64>>), FerricError> {
     let (eo, z) = eigh_dc(&data.f_oo.to_owned(), Uplo::Upper)?;
     let no = eo.len();
-    let centres = data.occupied_centres;
-    let fades = Array2::from_shape_fn((no, no), |(i, j)| {
-        fade(distance(&centres[i], &centres[j]), window)
-    });
     let o = times
         .iter()
         .map(|&t| {
             let scaled = Array2::from_shape_fn((no, no), |(i, k)| {
                 z[(i, k)] * ((eo[k] - mu) * t / 2.0).exp()
             });
-            scaled.dot(&z.t()) * &fades
+            let full = scaled.dot(&z.t());
+            Array2::from_shape_fn((no, no), |(a, b)| {
+                full[(plan.order[a], plan.order[b])] * plan.fades[(a, b)]
+            })
         })
         .collect();
     let v = times
@@ -203,72 +350,184 @@ fn propagators(
     Ok((o, v))
 }
 
-/// What one tile of orbitals adds: the upper triangle of `Σ_i Y_i Y_iᵀ` of each time.
+/// What the sum of one time reads.
+struct TimeWork<'a> {
+    plan: &'a Plan,
+    /// Per segment, see [`segment_coefficients`].
+    coefficients: &'a [Array2<f64>],
+    o: &'a [Array2<f64>],
+    v: &'a [Array1<f64>],
+    /// Aux functions and virtuals.
+    n: usize,
+    nv: usize,
+}
+
+/// The upper triangle of `Σ_i Y_i Y_iᵀ` of one time.
 struct Partial {
-    sums: Vec<Array2<f64>>,
+    sum: Array2<f64>,
     flops: f64,
     split: ResponseSplit,
 }
 
-/// `Σ_i Y_i Y_iᵀ` of the orbitals `first..last` for every time.
-fn tile_sums(
-    data: &ResponseData<'_>,
-    near: &Neighbours,
-    (o, v): (&[Array2<f64>], &[Array1<f64>]),
-    coefficients: &[Array2<f64>],
-    (first, last): (usize, usize),
-) -> Partial {
-    let n = data.dress.ncols();
-    let nv = data.eps_vir.len();
-    let mut sums = vec![Array2::<f64>::zeros((n, n)); o.len()];
-    let mut flops = 0.0;
-    let mut split = ResponseSplit::default();
-    let lap = |t: &mut std::time::Instant| {
-        let s = t.elapsed().as_secs_f64();
-        *t = std::time::Instant::now();
-        s
-    };
-    let mut clock = std::time::Instant::now();
-    for i in first..last {
-        let reach = &near.reach[i];
-        let m = reach.len();
-        let places: Vec<(usize, Vec<usize>)> = near.near[i]
+/// Buffers one worker reuses over the blocks of its time.
+struct Scratch {
+    /// `Y` of the segments of a block, `(orbitals, function · virtual)` one after the other.
+    block: Vec<f64>,
+    /// `Y_i`, `(reach, virtuals)`.
+    y: Vec<f64>,
+    /// `Y_i Y_iᵀ`, `(reach, reach)`.
+    product: Vec<f64>,
+}
+
+impl TimeWork<'_> {
+    fn longest_reach(&self) -> usize {
+        self.plan.reach_len.iter().copied().max().unwrap_or(0)
+    }
+
+    /// Elements of the largest block of segments' `Y`.
+    fn longest_block(&self) -> usize {
+        self.plan
+            .blocks
             .iter()
-            .map(|&j| {
-                let at = data
-                    .coefficients
-                    .functions(j)
-                    .iter()
-                    .map(|p| reach.binary_search(p).expect("domain in the reach"))
-                    .collect();
-                (j, at)
-            })
-            .collect();
-        let mut y = Array2::<f64>::zeros((m, nv));
-        let mut product = Array2::<f64>::zeros((m, m));
-        for (k, sum) in sums.iter_mut().enumerate() {
-            y.fill(0.0);
-            for (j, at) in &places {
-                let w = o[k][(i, *j)];
-                for (r, &p) in at.iter().enumerate() {
-                    y.row_mut(p).scaled_add(w, &coefficients[*j].row(r));
-                }
-                flops += 2.0 * (at.len() * nv) as f64;
-            }
-            y *= &v[k].view().insert_axis(ndarray::Axis(0));
-            split.y += lap(&mut clock);
-            syrk_upper_one_call(y.view(), &mut product, 0.0);
-            flops += (m * (m + 1) * nv) as f64;
-            split.syrk += lap(&mut clock);
-            for (r, &p) in reach.iter().enumerate() {
-                for (c, &q) in reach.iter().enumerate().skip(r) {
-                    sum[(p, q)] += product[(r, c)];
-                }
-            }
-            split.scatter += lap(&mut clock);
+            .map(|b| self.block_elements(b))
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn block_elements(&self, b: &Block) -> usize {
+        (b.last - b.first)
+            * b.segments
+                .iter()
+                .map(|&s| self.plan.segments[s].len)
+                .sum::<usize>()
+            * self.nv
+    }
+
+    fn scratch(&self) -> Scratch {
+        let m = self.longest_reach();
+        Scratch {
+            block: vec![0.0; self.longest_block()],
+            y: vec![0.0; m * self.nv],
+            product: vec![0.0; m * m],
         }
     }
-    Partial { sums, flops, split }
+
+    /// `Y` of every segment the block reaches, for all its orbitals, one product per segment:
+    /// `O_k[block, J_s] · C_s`. Returns the offsets of the segments in the buffer.
+    fn block_products(
+        &self,
+        k: usize,
+        block: &Block,
+        buf: &mut [f64],
+        flops: &mut f64,
+    ) -> Vec<usize> {
+        let nb = block.last - block.first;
+        let mut at = 0;
+        let mut offsets = Vec::with_capacity(block.segments.len());
+        for &id in &block.segments {
+            let (seg, c) = (&self.plan.segments[id], &self.coefficients[id]);
+            let o = Array2::from_shape_fn((nb, seg.orbitals.len()), |(a, b)| {
+                self.o[k][(block.first + a, seg.orbitals[b])]
+            });
+            let width = seg.len * self.nv;
+            let mut y = ArrayViewMut2::from_shape((nb, width), &mut buf[at..at + nb * width])
+                .expect("block buffer shape");
+            gemm(1.0, &o, c, 0.0, &mut y);
+            *flops += 2.0 * (nb * seg.orbitals.len() * width) as f64;
+            offsets.push(at);
+            at += nb * width;
+        }
+        offsets
+    }
+
+    /// `Y_i` of the orbital in row `a` of the block: its reached segments one under the other,
+    /// the virtual factor applied on the way.
+    fn gather(
+        &self,
+        (k, rank): (usize, usize),
+        block: &Block,
+        offsets: &[usize],
+        buf: &[f64],
+        y: &mut [f64],
+    ) {
+        let (nv, a) = (self.nv, rank - block.first);
+        let mut row = 0;
+        for &id in &self.plan.reach[rank] {
+            let slot = block
+                .segments
+                .binary_search(&id)
+                .expect("segment of the block");
+            let len = self.plan.segments[id].len;
+            let from = &buf[offsets[slot] + a * len * nv..][..len * nv];
+            for (dst, src) in y[row * nv..(row + len) * nv]
+                .chunks_exact_mut(nv)
+                .zip(from.chunks_exact(nv))
+            {
+                for ((d, s), f) in dst.iter_mut().zip(src).zip(self.v[k].iter()) {
+                    *d = s * f;
+                }
+            }
+            row += len;
+        }
+    }
+
+    /// Add the upper triangle of `product` (rows of the reach of `rank`) to the sum, whole
+    /// aux ranges of a segment at a time.
+    fn scatter(&self, rank: usize, product: ArrayView2<'_, f64>, sum: &mut Array2<f64>) {
+        let ids = &self.plan.reach[rank];
+        let seg = &self.plan.segments;
+        let mut row = 0;
+        for (u, &su) in ids.iter().enumerate() {
+            let mut col = row;
+            for &sw in &ids[u..] {
+                for r in 0..seg[su].len {
+                    let first = if su == sw { r } else { 0 };
+                    let from = product.slice(s![row + r, col + first..col + seg[sw].len]);
+                    let at = seg[sw].start + first;
+                    let mut to =
+                        sum.slice_mut(s![seg[su].start + r, at..seg[sw].start + seg[sw].len]);
+                    to += &from;
+                }
+                col += seg[sw].len;
+            }
+            row += seg[su].len;
+        }
+    }
+
+    /// `Σ_i Y_i Y_iᵀ` of time `k`, block by block.
+    fn time_sum(&self, k: usize) -> Partial {
+        let mut sum = Array2::<f64>::zeros((self.n, self.n));
+        let mut scratch = self.scratch();
+        let (mut flops, mut split) = (0.0, ResponseSplit::default());
+        let lap = |t: &mut std::time::Instant| {
+            let s = t.elapsed().as_secs_f64();
+            *t = std::time::Instant::now();
+            s
+        };
+        let mut clock = std::time::Instant::now();
+        for block in &self.plan.blocks {
+            let offsets = self.block_products(k, block, &mut scratch.block, &mut flops);
+            split.y += lap(&mut clock);
+            for rank in block.first..block.last {
+                let m = self.plan.reach_len[rank];
+                self.gather((k, rank), block, &offsets, &scratch.block, &mut scratch.y);
+                split.y += lap(&mut clock);
+                scratch.product.resize(m * m, 0.0);
+                let y = ArrayView2::from_shape((m, self.nv), &scratch.y[..m * self.nv])
+                    .expect("y shape");
+                let mut product =
+                    Array2::from_shape_vec((m, m), std::mem::take(&mut scratch.product))
+                        .expect("product shape");
+                syrk_upper_one_call(y, &mut product, 0.0);
+                flops += (m * (m + 1) * self.nv) as f64;
+                split.syrk += lap(&mut clock);
+                self.scatter(rank, product.view(), &mut sum);
+                scratch.product = product.into_raw_vec_and_offset().0;
+                split.scatter += lap(&mut clock);
+            }
+        }
+        Partial { sum, flops, split }
+    }
 }
 
 /// The ring of the local response in imaginary time, and its second-order term.
@@ -277,21 +536,63 @@ pub fn local_ring(
     windows: &LrLocalResponse,
     grid: &FrequencyGrid,
 ) -> Result<LocalRing, FerricError> {
-    const WHAT: &str = "rs-mp2-rpa local response: sums of the products of a tile of orbitals";
     windows.validate()?;
     let started = std::time::Instant::now();
     let window = {
         let (a, b) = windows.propagator;
         (a * ANGSTROM_TO_BOHR, b * ANGSTROM_TO_BOHR)
     };
-    let c = data.coefficients;
-    let no = c.occupieds();
-    let n = data.dress.ncols();
+    let clock = std::time::Instant::now();
+    let (times, mu) = grid_and_shift(data, grid)?;
+    let grid_seconds = clock.elapsed().as_secs_f64();
+    let clock = std::time::Instant::now();
+    let plan = plan(data, window)?;
+    let (o, v) = propagators(data, &plan, (&times.times, mu))?;
+    let coefficients = segment_coefficients(data.coefficients, &plan)?;
+    let nk = times.times.len();
+    let work = TimeWork {
+        plan: &plan,
+        coefficients: &coefficients,
+        o: &o,
+        v: &v,
+        n: data.dress.ncols(),
+        nv: data.eps_vir.len(),
+    };
+    let mut counts = ResponseCounts {
+        fit_elements: coefficients.iter().map(Array2::len).sum(),
+        mean_neighbours: plan.mean_neighbours,
+        times: nk,
+        kernel_error: times.kernel_error,
+        split: ResponseSplit {
+            grid: grid_seconds,
+            propagators: clock.elapsed().as_secs_f64(),
+            ..Default::default()
+        },
+        largest_array: work.n * work.n
+            + work.longest_block()
+            + work.longest_reach() * (work.nv + work.longest_reach()),
+        ..Default::default()
+    };
+    let totals = time_sums(&work, &mut counts)?;
+    let (ring, second) = log_dets(data, grid, (&times, &totals), &mut counts)?;
+    let two_pi = 2.0 * std::f64::consts::PI;
+    counts.seconds = started.elapsed().as_secs_f64();
+    Ok(LocalRing {
+        setup_seconds: 0.0,
+        ring: ring / two_pi,
+        second_order: second / two_pi,
+        counts,
+    })
+}
+
+/// The time grid of the excitation energies and the shift `μ` of the exponentials.
+fn grid_and_shift(
+    data: &ResponseData<'_>,
+    grid: &FrequencyGrid,
+) -> Result<(TimeGrid, f64), FerricError> {
     let (eo, _) = eigh_dc(&data.f_oo.to_owned(), Uplo::Upper)?;
-    let (top, bottom) = (
-        eo.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-        eo.iter().copied().fold(f64::INFINITY, f64::min),
-    );
+    let top = eo.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let bottom = eo.iter().copied().fold(f64::INFINITY, f64::min);
     let lowest = data.eps_vir.iter().copied().fold(f64::INFINITY, f64::min);
     let highest = data
         .eps_vir
@@ -303,68 +604,42 @@ pub fn local_ring(
             "lr_local_response: the lowest virtual {lowest} is not above the highest occupied {top}"
         )));
     }
-    let clock = std::time::Instant::now();
     let times = time_grid(
         (lowest - top, highest - bottom),
         (&grid.freqs, &grid.weights),
     )?;
-    let mu = 0.5 * (top + lowest);
-    let grid_seconds = clock.elapsed().as_secs_f64();
-    let clock = std::time::Instant::now();
-    let (o, v) = propagators(data, window, (&times.times, mu))?;
-    let near = neighbours(data, window);
-    let coefficients: Vec<Array2<f64>> = (0..no)
-        .map(|i| c.coefficients(i))
-        .collect::<Result<_, _>>()?;
-    let propagator_seconds = clock.elapsed().as_secs_f64();
-    let longest = near.reach.iter().map(Vec::len).max().unwrap_or(0);
-    let nk = times.times.len();
-    let mut counts = ResponseCounts {
-        fit_elements: coefficients.iter().map(Array2::len).sum(),
-        mean_neighbours: near.near.iter().map(|j| j.len() as f64).sum::<f64>() / no.max(1) as f64,
-        times: nk,
-        kernel_error: times.kernel_error,
-        split: ResponseSplit {
-            grid: grid_seconds,
-            propagators: propagator_seconds,
-            ..Default::default()
-        },
-        largest_array: nk * n * n + longest * data.eps_vir.len() + longest * longest,
-        ..Default::default()
-    };
+    Ok((times, 0.5 * (top + lowest)))
+}
+
+/// The sums of all times, one worker per time holding its own `N × N` array and `Y` blocks.
+fn time_sums(
+    work: &TimeWork<'_>,
+    counts: &mut ResponseCounts,
+) -> Result<Vec<Array2<f64>>, FerricError> {
+    const WHAT: &str = "rs-mp2-rpa local response: the sum of one time";
+    let (n, nk) = (work.n, work.o.len());
+    let m = work.longest_reach();
+    let elements = |x: usize| 8 * x;
     let _held = ferric_core::memory::pool::reserve_global(
-        "rs-mp2-rpa local response (sums of all times, products, chi)",
-        8 * (nk * n * n + 4 * n * n + data.dress.nrows() * n),
+        "rs-mp2-rpa local response (segment coefficients, sums of all times)",
+        elements(counts.fit_elements + nk * n * n),
     )?;
-    let mut totals = vec![Array2::<f64>::zeros((n, n)); nk];
-    let tiles = no.div_ceil(ORBITALS_PER_TILE);
-    let per_tile = 8 * (nk * n * n + longest * data.eps_vir.len() + longest * longest);
-    let width = WorkerWidth::beside_live(per_tile, 8 * nk * n * n, None);
-    let _charge = width.charge_soft(WHAT, tiles);
+    let per_tile = elements(n * n + work.longest_block() + m * work.nv + m * m);
+    let width =
+        WorkerWidth::beside_live(per_tile, elements(nk * n * n + counts.fit_elements), None);
+    let _charge = width.charge_soft(WHAT, nk);
+    let mut totals: Vec<Array2<f64>> = Vec::with_capacity(nk);
     Exec::driver().tiles(
         WHAT,
-        tiles,
+        nk,
         width,
-        |t| {
-            let first = t * ORBITALS_PER_TILE;
-            tile_sums(
-                data,
-                &near,
-                (&o, &v),
-                &coefficients,
-                (first, (first + ORBITALS_PER_TILE).min(no)),
-            )
-        },
+        |k| work.time_sum(k),
         |_, part| {
             counts.flops += part.flops;
-            let clock = std::time::Instant::now();
-            for (total, add) in totals.iter_mut().zip(&part.sums) {
-                *total += add;
-            }
-            counts.split.merge += clock.elapsed().as_secs_f64();
             counts.split.y += part.split.y;
             counts.split.syrk += part.split.syrk;
             counts.split.scatter += part.split.scatter;
+            totals.push(part.sum);
         },
     );
     for total in &mut totals {
@@ -374,37 +649,74 @@ pub fn local_ring(
             }
         }
     }
-    let (mut ring, mut second) = (0.0, 0.0);
-    let clock = std::time::Instant::now();
-    for (m, (&omega, &weight)) in grid.freqs.iter().zip(&grid.weights).enumerate() {
-        let _ = omega;
-        let mut t = Array2::<f64>::zeros((n, n));
-        for (k, total) in totals.iter().enumerate() {
-            t.scaled_add(times.weights[(k, m)], total);
-        }
-        let w = data.dress;
-        let chi = w.dot(&t).dot(&w.t()) * 4.0;
-        counts.flops += 2.0 * (w.nrows() * n * (n + w.nrows())) as f64;
-        let chi = (&chi + &chi.t()) * 0.5;
-        let lambda = eigvalsh_dc(&chi, Uplo::Upper)?;
-        if lambda.iter().any(|&l| l <= -1.0) {
-            return Err(FerricError::General(
-                "lr_local_response: the response function has an eigenvalue at or below -1".into(),
-            ));
-        }
-        let dielectric: Vec<f64> = lambda.iter().map(|l| 1.0 + l).collect();
-        ring += weight * crate::energy::trace_log_sum(&dielectric);
-        second -= weight * lambda.iter().map(|l| l * l).sum::<f64>() / 2.0;
+    Ok(totals)
+}
+
+/// What one frequency adds: `(ring, second-order, flops)`, before the weight of the frequency.
+type FrequencyTerms = (f64, f64, f64);
+
+/// `χ(iω_m) = 4 W (Σ_k g_k(ω_m) S_k) Wᵀ`, the log-det of `1 + χ` and the second-order term
+/// `−Σ λ²/2`.
+fn frequency_terms(
+    data: &ResponseData<'_>,
+    (times, totals): (&TimeGrid, &[Array2<f64>]),
+    m: usize,
+) -> Result<FrequencyTerms, FerricError> {
+    let n = data.dress.ncols();
+    let mut t = Array2::<f64>::zeros((n, n));
+    for (k, total) in totals.iter().enumerate() {
+        t.scaled_add(times.weights[(k, m)], total);
     }
+    let w = data.dress;
+    let chi = w.dot(&t).dot(&w.t()) * 4.0;
+    let flops = (2 * totals.len() * n * n) as f64 + 2.0 * (w.nrows() * n * (n + w.nrows())) as f64;
+    let chi = (&chi + &chi.t()) * 0.5;
+    let lambda = eigvalsh_dc(&chi, Uplo::Upper)?;
+    if lambda.iter().any(|&l| l <= -1.0) {
+        return Err(FerricError::General(
+            "lr_local_response: the response function has an eigenvalue at or below -1".into(),
+        ));
+    }
+    let dielectric: Vec<f64> = lambda.iter().map(|l| 1.0 + l).collect();
+    Ok((
+        crate::energy::trace_log_sum(&dielectric),
+        -lambda.iter().map(|l| l * l).sum::<f64>() / 2.0,
+        flops,
+    ))
+}
+
+/// The log-dets of all frequencies: one worker per frequency, summed in the order of the
+/// frequencies with their weights. Returns `(ring, second-order)` before the `2π`.
+fn log_dets(
+    data: &ResponseData<'_>,
+    grid: &FrequencyGrid,
+    sums: (&TimeGrid, &[Array2<f64>]),
+    counts: &mut ResponseCounts,
+) -> Result<(f64, f64), FerricError> {
+    const WHAT: &str = "rs-mp2-rpa local response: the response function of one frequency";
+    let clock = std::time::Instant::now();
+    let (n, rows) = (data.dress.ncols(), data.dress.nrows());
+    let width = WorkerWidth::beside_live(
+        8 * (n * n + 2 * rows * n + 4 * rows * rows),
+        8 * sums.1.len() * n * n,
+        None,
+    );
+    let _charge = width.charge_soft(WHAT, grid.freqs.len());
+    let (mut ring, mut second) = (0.0, 0.0);
+    Exec::driver().try_tiles(
+        WHAT,
+        grid.freqs.len(),
+        width,
+        || (),
+        |_, m| frequency_terms(data, sums, m),
+        |m, (r, s, flops)| {
+            ring += grid.weights[m] * r;
+            second += grid.weights[m] * s;
+            counts.flops += flops;
+        },
+    )?;
     counts.split.logdet = clock.elapsed().as_secs_f64();
-    let two_pi = 2.0 * std::f64::consts::PI;
-    counts.seconds = started.elapsed().as_secs_f64();
-    Ok(LocalRing {
-        setup_seconds: 0.0,
-        ring: ring / two_pi,
-        second_order: second / two_pi,
-        counts,
-    })
+    Ok((ring, second))
 }
 
 /// The local ring of `op` in the aux set `dfbs` from the local fits of `fit_setting`.
