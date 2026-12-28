@@ -114,6 +114,9 @@ cdd_pair_thresh = 0.0     # omega-RI-CDD exchange pair prescreen
 # linlccd_integrals: ri | exact; not read here: linlccd only
 # rings: needed | all; not read here: rs-mp2-rpa only
 # lr_aux_threshold: smaller fitting set of the long-range numbers; not read here: rs-mp2-rpa with formulation = "lr-rings" only
+# lr_local_fit: local fit of the long-range coefficients, [inner, outer] in Angstrom; not read here: rs-mp2-rpa with lr_aux_threshold only
+# lr_coupling: fade of the occupied coupling in the local response, [inner, outer] in Angstrom; not read here: rs-mp2-rpa with lr_aux_threshold only
+# lr_spread: fade of the spread of the response, [inner, outer] in Angstrom; not read here: rs-mp2-rpa with lr_aux_threshold only
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: exact rimp2 energies only
 # reference: uhf | rohf; not read here: open-shell rimp2 energies only
 # c_os: opposite-spin scale; not read here: scs-mp2, scs-mp2-2terfc and laplace-sos-mp2 only

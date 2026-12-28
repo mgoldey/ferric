@@ -17153,6 +17153,30 @@ mod cli_wired_keys_tests {
     }
 
     #[test]
+    fn the_local_long_range_keys_need_the_small_set_and_each_other() {
+        let run = |kind: &str, body: &str| {
+            cfg(kind, "energy", 1, &format!("[mp2]\nlr_aux_threshold = 1e-2\n{body}\n"))
+        };
+        let all = "lr_local_fit = [4.0, 7.0]\nlr_coupling = [4.0, 6.0]\nlr_spread = [7.0, 9.0]";
+        for body in ["lr_local_fit = [4.0, 7.0]", all] {
+            run("rs-mp2-rpa", body).validate_cli_wired_keys().unwrap();
+        }
+        let (fit, response) = run("rs-mp2-rpa", all).mp2.lr_local().unwrap();
+        assert_eq!((fit.unwrap().outer, response.unwrap().spread), (7.0, (7.0, 9.0)));
+        for (kind, body, want) in [
+            ("drpa", "lr_local_fit = [4.0, 7.0]", "rs-mp2-rpa"),
+            ("rs-mp2-rpa", "lr_local_fit = [4.0]", "two numbers"),
+            ("rs-mp2-rpa", "lr_local_fit = [7.0, 4.0]", "lr_local_fit"),
+            ("rs-mp2-rpa", "lr_coupling = [4.0, 6.0]\nlr_spread = [7.0, 9.0]", "need lr_local_fit"),
+            ("rs-mp2-rpa", "lr_local_fit = [4.0, 7.0]\nlr_coupling = [4.0, 6.0]", "set together"),
+        ] {
+            refused(&run(kind, body), want);
+        }
+        let no_set = cfg("rs-mp2-rpa", "energy", 1, "[mp2]\nlr_local_fit = [4.0, 7.0]\n");
+        refused(&no_set, "lr_aux_threshold");
+    }
+
+    #[test]
     fn lr_aux_threshold_is_read_by_lr_rings_only_and_must_be_usable() {
         let run = |kind: &str, body: &str| {
             let body = format!("[mp2]\nlr_aux_threshold = {body}\n");
