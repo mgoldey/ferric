@@ -2944,7 +2944,9 @@ impl Mp2Cfg {
             match v.as_deref() {
                 None => Ok(None),
                 Some(&[a, b]) => Ok(Some((a, b))),
-                Some(_) => Err(format!("[mp2] {key} takes two numbers, [inner, outer] in Å")),
+                Some(_) => Err(format!(
+                    "[mp2] {key} takes two numbers, [inner, outer] in Å"
+                )),
             }
         };
         if !self.lr_local_set() {
@@ -2969,14 +2971,22 @@ impl Mp2Cfg {
             _ => return Err("[mp2] lr_coupling and lr_spread are set together".to_string()),
         };
         let Some((inner, outer)) = fit else {
-            return Err("[mp2] lr_coupling and lr_spread need lr_local_fit: a spread cut without \
+            return Err(
+                "[mp2] lr_coupling and lr_spread need lr_local_fit: a spread cut without \
                  the local fit gives a response function with eigenvalues below -1"
-                .to_string());
+                    .to_string(),
+            );
         };
         if self.lr_aux_threshold.is_none() {
-            return Err("[mp2] lr_local_fit is fitted in the small set: set lr_aux_threshold".to_string());
+            return Err(
+                "[mp2] lr_local_fit is fitted in the small set: set lr_aux_threshold".to_string(),
+            );
         }
-        let fit = ferric_rpa::lr_local_fit::LrLocalFit { inner, outer, response };
+        let fit = ferric_rpa::lr_local_fit::LrLocalFit {
+            inner,
+            outer,
+            response,
+        };
         fit.validate().map_err(|e| format!("[mp2] {e}"))?;
         Ok(Some(fit))
     }
@@ -17139,24 +17149,46 @@ mod cli_wired_keys_tests {
     #[test]
     fn the_local_long_range_keys_need_the_small_set_and_each_other() {
         let run = |kind: &str, body: &str| {
-            cfg(kind, "energy", 1, &format!("[mp2]\nlr_aux_threshold = 1e-2\n{body}\n"))
+            cfg(
+                kind,
+                "energy",
+                1,
+                &format!("[mp2]\nlr_aux_threshold = 1e-2\n{body}\n"),
+            )
         };
         let all = "lr_local_fit = [4.0, 7.0]\nlr_coupling = [4.0, 6.0]\nlr_spread = [7.0, 9.0]";
         for body in ["lr_local_fit = [4.0, 7.0]", all] {
             run("rs-mp2-rpa", body).validate_cli_wired_keys().unwrap();
         }
-        let fit = run("rs-mp2-rpa", all).mp2.lr_local("rs-mp2-rpa").unwrap().unwrap();
+        let fit = run("rs-mp2-rpa", all)
+            .mp2
+            .lr_local("rs-mp2-rpa")
+            .unwrap()
+            .unwrap();
         assert_eq!((fit.outer, fit.response.unwrap().spread), (7.0, (7.0, 9.0)));
         for (kind, body, want) in [
             ("drpa", "lr_local_fit = [4.0, 7.0]", "rs-mp2-rpa"),
             ("rs-mp2-rpa", "lr_local_fit = [4.0]", "two numbers"),
             ("rs-mp2-rpa", "lr_local_fit = [7.0, 4.0]", "lr_local_fit"),
-            ("rs-mp2-rpa", "lr_coupling = [4.0, 6.0]\nlr_spread = [7.0, 9.0]", "need lr_local_fit"),
-            ("rs-mp2-rpa", "lr_local_fit = [4.0, 7.0]\nlr_coupling = [4.0, 6.0]", "set together"),
+            (
+                "rs-mp2-rpa",
+                "lr_coupling = [4.0, 6.0]\nlr_spread = [7.0, 9.0]",
+                "need lr_local_fit",
+            ),
+            (
+                "rs-mp2-rpa",
+                "lr_local_fit = [4.0, 7.0]\nlr_coupling = [4.0, 6.0]",
+                "set together",
+            ),
         ] {
             refused(&run(kind, body), want);
         }
-        let no_set = cfg("rs-mp2-rpa", "energy", 1, "[mp2]\nlr_local_fit = [4.0, 7.0]\n");
+        let no_set = cfg(
+            "rs-mp2-rpa",
+            "energy",
+            1,
+            "[mp2]\nlr_local_fit = [4.0, 7.0]\n",
+        );
         refused(&no_set, "lr_aux_threshold");
     }
 

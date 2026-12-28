@@ -630,18 +630,24 @@ fn local_fit(
     let response = match (coupling, spread) {
         (None, None) => None,
         (Some(coupling), Some(spread)) => Some(LrLocalResponse { coupling, spread }),
-        _ => return Err(crate::errors::input_err("lr_coupling and lr_spread are given together")),
+        _ => {
+            return Err(crate::errors::input_err(
+                "lr_coupling and lr_spread are given together",
+            ))
+        }
     };
     match (fit, response) {
         (None, Some(_)) => Err(crate::errors::input_err(
             "lr_coupling and lr_spread need lr_local_fit: a spread cut without the local fit \
              gives a response function with eigenvalues below -1",
         )),
-        (fit, response) => Ok(fit.map(|(inner, outer)| ferric_rpa::lr_local_fit::LrLocalFit {
-            inner,
-            outer,
-            response,
-        })),
+        (fit, response) => Ok(
+            fit.map(|(inner, outer)| ferric_rpa::lr_local_fit::LrLocalFit {
+                inner,
+                outer,
+                response,
+            }),
+        ),
     }
 }
 

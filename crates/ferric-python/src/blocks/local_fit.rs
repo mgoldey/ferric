@@ -99,7 +99,10 @@ fn dress_local_fit<'py>(
     let nv = fits.first().map_or(0, |f| f.1.as_array().ncols());
     let w = w.as_array();
     let held = Held {
-        fits: fits.into_iter().map(|(f, c)| (f, c.as_array().to_owned())).collect(),
+        fits: fits
+            .into_iter()
+            .map(|(f, c)| (f, c.as_array().to_owned()))
+            .collect(),
         nv,
     };
     for (k, (rows, c)) in held.fits.iter().enumerate() {

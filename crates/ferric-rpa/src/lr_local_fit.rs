@@ -182,10 +182,16 @@ pub(crate) fn local_fit_intermediates(
 
 /// `b[:, (j, a)] = Σ_i t[j, i] b_loc[:, (i, a)]`: the occupied index back to the
 /// canonical orbitals, `t = C_canᵀ S C_loc`.
-fn canonical_occupieds(b_loc: &Array2<f64>, t: &Array2<f64>, (no, nv): (usize, usize)) -> Array2<f64> {
+fn canonical_occupieds(
+    b_loc: &Array2<f64>,
+    t: &Array2<f64>,
+    (no, nv): (usize, usize),
+) -> Array2<f64> {
     let mut out = Array2::<f64>::zeros(b_loc.raw_dim());
     for (from, mut to) in b_loc.axis_iter(Axis(0)).zip(out.axis_iter_mut(Axis(0))) {
-        let m = from.into_shape_with_order((no, nv)).expect("(occupied, virtual) rows");
+        let m = from
+            .into_shape_with_order((no, nv))
+            .expect("(occupied, virtual) rows");
         let x = t.dot(&m);
         to.assign(&x.into_shape_with_order(no * nv).expect("one row"));
     }

@@ -20,16 +20,16 @@
 use crate::config::QuadratureConfig;
 use crate::lr_local_fit::{with_local_fit, LrLocalFit};
 use crate::quadrature::{grid_of_reference, FrequencyGrid};
+use ferric_core::linalg::{eigh_dc, eigvalsh_dc, Uplo};
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::OrbitalSpaces;
-use ferric_integrals::basis_bridge::PreparedBasis;
-use ferric_integrals::operator::Operator;
-use ferric_scf::ScfResult;
-use ferric_core::linalg::{eigh_dc, eigvalsh_dc, Uplo};
 use ferric_core::units::ANGSTROM_TO_BOHR;
 use ferric_core::FerricError;
+use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::operator::Operator;
 use ferric_mp2::cutoff::smoothstep;
 use ferric_mp2::local_fit_factor::OccupiedCoefficients;
+use ferric_scf::ScfResult;
 use ndarray::{s, Array2, Array3, ArrayView2};
 
 /// The two fades of the local response (Å): the occupied coupling and the spread of the
@@ -62,7 +62,11 @@ fn fade(r: f64, (inner, outer): (f64, f64)) -> f64 {
 }
 
 fn distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f64>().sqrt()
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).powi(2))
+        .sum::<f64>()
+        .sqrt()
 }
 
 /// What the response reads.
@@ -131,7 +135,11 @@ fn held_elements(atoms: &[Atom], data: &ResponseData<'_>, n: usize) -> usize {
         atom.responders.iter().for_each(|&i| rows[i].0 += np);
         atom.reached.iter().for_each(|&i| rows[i].1 += np);
     }
-    let largest = rows.iter().map(|&(x, d)| 2 * (x + d) * nv).max().unwrap_or(0);
+    let largest = rows
+        .iter()
+        .map(|&(x, d)| 2 * (x + d) * nv)
+        .max()
+        .unwrap_or(0);
     per_atom + temporary + largest + 4 * n * n + data.dress.nrows() * n
 }
 
@@ -157,14 +165,19 @@ pub fn local_ring(
             }
         }
     }
-    let coefficients: Vec<Array2<f64>> = (0..no).map(|i| c.coefficients(i)).collect::<Result<_, _>>()?;
+    let coefficients: Vec<Array2<f64>> = (0..no)
+        .map(|i| c.coefficients(i))
+        .collect::<Result<_, _>>()?;
     let atoms = atoms_of(data, &f, spread, coupling)?;
     let _held = ferric_core::memory::pool::reserve_global(
         "rs-mp2-rpa local response (responses of all atoms, one orbital, T and chi)",
         8 * held_elements(&atoms, data, n),
     )?;
     let lowest = data.eps_vir.iter().copied().fold(f64::INFINITY, f64::min);
-    let highest = atoms.iter().flat_map(|a| a.l.iter().copied()).fold(f64::NEG_INFINITY, f64::max);
+    let highest = atoms
+        .iter()
+        .flat_map(|a| a.l.iter().copied())
+        .fold(f64::NEG_INFINITY, f64::max);
     if lowest <= highest {
         return Err(FerricError::General(format!(
             "lr_local_response: the lowest virtual {lowest} is not above the occupied operator {highest}"
@@ -260,7 +273,11 @@ struct Rows {
 }
 
 impl Rows {
-    fn push(&mut self, functions: std::ops::Range<usize>, (re, im): (ArrayView2<'_, f64>, ArrayView2<'_, f64>)) {
+    fn push(
+        &mut self,
+        functions: std::ops::Range<usize>,
+        (re, im): (ArrayView2<'_, f64>, ArrayView2<'_, f64>),
+    ) {
         self.functions.extend(functions);
         self.re.extend(re.iter());
         self.im.extend(im.iter());
@@ -344,7 +361,10 @@ fn respond(
             }
         }
     }
-    let (mut xr, mut xi) = (Array3::<f64>::zeros((np, nq, nv)), Array3::<f64>::zeros((np, nq, nv)));
+    let (mut xr, mut xi) = (
+        Array3::<f64>::zeros((np, nq, nv)),
+        Array3::<f64>::zeros((np, nq, nv)),
+    );
     for p in 0..np {
         // y[k, a] = Σ_q (g z)[q, k] c[q, a]
         let mut y = atom.gz.t().dot(&rhs.slice(s![p, .., ..]));
@@ -376,7 +396,10 @@ fn coupled(
 ) -> (Array3<f64>, Array3<f64>) {
     let nv = data.eps_vir.len();
     let (np, nr) = (xr.shape()[0], atom.reached.len());
-    let (mut dr, mut di) = (Array3::<f64>::zeros((np, nr, nv)), Array3::<f64>::zeros((np, nr, nv)));
+    let (mut dr, mut di) = (
+        Array3::<f64>::zeros((np, nr, nv)),
+        Array3::<f64>::zeros((np, nr, nv)),
+    );
     let fr = Array2::from_shape_fn((nr, atom.responders.len()), |(r, q)| {
         f[(atom.reached[r], atom.responders[q])]
     });
@@ -413,17 +436,23 @@ pub(crate) fn local_terms(
     let atoms: Vec<[f64; 3]> = dfbs.atoms().iter().map(|a| [a.x, a.y, a.z]).collect();
     let ranges = dfbs.atom_ao_ranges();
     let eps_vir = space.virtuals().energies(rhf.eps_r()).to_vec();
-    with_local_fit(bases, op, (rhf, spaces), (fit_setting, budget), |fits, p| {
-        let f_oo = p.c_loc.t().dot(&rhf.fock_r().dot(&p.c_loc));
-        let data = ResponseData {
-            coefficients: fits,
-            dress: p.dress.view(),
-            f_oo: f_oo.view(),
-            eps_vir: &eps_vir,
-            occupied_centres: &p.centres,
-            atoms: &atoms,
-            atom_functions: &ranges,
-        };
-        local_ring(&data, windows, &grid)
-    })
+    with_local_fit(
+        bases,
+        op,
+        (rhf, spaces),
+        (fit_setting, budget),
+        |fits, p| {
+            let f_oo = p.c_loc.t().dot(&rhf.fock_r().dot(&p.c_loc));
+            let data = ResponseData {
+                coefficients: fits,
+                dress: p.dress.view(),
+                f_oo: f_oo.view(),
+                eps_vir: &eps_vir,
+                occupied_centres: &p.centres,
+                atoms: &atoms,
+                atom_functions: &ranges,
+            };
+            local_ring(&data, windows, &grid)
+        },
+    )
 }

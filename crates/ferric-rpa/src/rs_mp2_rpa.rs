@@ -1947,7 +1947,7 @@ pub struct RangeTerms {
     /// dRPA correlation energy under the operator, Ha, if computed.
     pub ring: Option<f64>,
     /// The counted work of the local response that made `ring` and `dmp2`
-    /// ([`RsMp2RpaConfig::lr_local_response`]), if it did.
+    /// ([`crate::lr_local_fit::LrLocalFit::response`]), if it did.
     pub local_response: Option<crate::lr_local_response::ResponseCounts>,
 }
 

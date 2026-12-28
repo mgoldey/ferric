@@ -65,6 +65,9 @@ pub mod gradient;
 pub mod gradient_analytic;
 /// Laplace-separable chi0 kernel for the PDEP dielectric matvec.
 pub mod laplace_chi0;
+/// Short-range MP2 + long-range RPA composite method.
+pub mod lr_local_fit;
+pub mod lr_local_response;
 /// MPI-distributed PDEP-RPA frequency quadrature.
 #[cfg(feature = "mpi")]
 pub mod mpi_rpa;
@@ -83,9 +86,6 @@ pub mod quadrature;
 pub mod response_modes;
 /// The distributed auxiliary response matrix and its log-determinant.
 pub mod ring_response;
-/// Short-range MP2 + long-range RPA composite method.
-pub mod lr_local_fit;
-pub mod lr_local_response;
 pub mod rs_mp2_rpa;
 pub mod rs_mp2_rpa_local;
 /// Boys-screened B-tile construction for sparse chi0.

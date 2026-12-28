@@ -90,7 +90,10 @@ impl LocalIntegrals {
         let last = first + b.nrows();
         for (k, domain) in self.domains.iter().enumerate() {
             for &p in &domain.shells {
-                let (lo, hi) = (self.offsets[p].max(first), (self.offsets[p] + self.dims[p]).min(last));
+                let (lo, hi) = (
+                    self.offsets[p].max(first),
+                    (self.offsets[p] + self.dims[p]).min(last),
+                );
                 for f in lo..hi {
                     let row = self.first[k][p] + (f - self.offsets[p]);
                     let from = b.slice(s![f - first, k * nv..(k + 1) * nv]);
@@ -128,7 +131,11 @@ impl FitInputs for LocalIntegrals {
         let mut at = 0;
         for &shell in p {
             let first = self.first[k][shell];
-            assert_ne!(first, usize::MAX, "shell {shell} is not in the domain of occupied {k}");
+            assert_ne!(
+                first,
+                usize::MAX,
+                "shell {shell} is not in the domain of occupied {k}"
+            );
             for r in 0..self.dims[shell] {
                 for (c, &a) in cols.iter().enumerate() {
                     out[(at + r, c)] = self.rows[k][(first + r, a)];
@@ -160,7 +167,13 @@ impl<'a> LocalFit<'a> {
         let functions = domains.iter().map(|d| function_rows(&dims, d)).collect();
         let mut frames = Vec::with_capacity(domains.len());
         for (k, domain) in domains.into_iter().enumerate() {
-            frames.push(FitFrame::new(&inputs, k, domain, (0..nv).collect(), Vec::new())?);
+            frames.push(FitFrame::new(
+                &inputs,
+                k,
+                domain,
+                (0..nv).collect(),
+                Vec::new(),
+            )?);
         }
         let store = FitStore::new(inputs, frames, Tier::Memory, budget)?;
         Ok(Self {
@@ -216,9 +229,8 @@ pub fn dress<C: OccupiedCoefficients + ?Sized>(
     let mut out = Array2::<f64>::zeros((w.nrows(), c.occupieds() * nv));
     for k in 0..c.occupieds() {
         let rows = c.functions(k);
-        let columns = ndarray::Array2::from_shape_fn((w.nrows(), rows.len()), |(q, p)| {
-            w[(q, rows[p])]
-        });
+        let columns =
+            ndarray::Array2::from_shape_fn((w.nrows(), rows.len()), |(q, p)| w[(q, rows[p])]);
         let x = columns.dot(&c.coefficients(k)?);
         out.slice_mut(s![.., k * nv..(k + 1) * nv]).assign(&x);
     }
@@ -244,7 +256,9 @@ mod tests {
         let m = Array2::from_shape_fn((n, n), |(p, q)| ((3 * p + 5 * q + p * q) as f64).sin());
         let mut v = m.dot(&m.t()) * 0.05;
         v.diag_mut().iter_mut().for_each(|x| *x += 1.0);
-        let b = Array2::from_shape_fn((n, no * nv), |(p, x)| ((2 * p + 7 * x + p * x) as f64).cos());
+        let b = Array2::from_shape_fn((n, no * nv), |(p, x)| {
+            ((2 * p + 7 * x + p * x) as f64).cos()
+        });
         let points: Vec<[f64; 3]> = (0..6).map(|p| [3.0 * p as f64, 0.0, 0.0]).collect();
         let centres = [[0.5, 0.0, 0.0], [6.0, 0.5, 0.0], [12.0, 0.0, 0.5]];
         let window = FitWindow {
@@ -268,9 +282,19 @@ mod tests {
         let banded = LocalFit::new(local, domains, nv, 1 << 30).unwrap();
         for k in 0..no {
             assert_eq!(banded.functions(k), whole.functions(k));
-            assert_eq!(banded.coefficients(k).unwrap(), whole.coefficients(k).unwrap());
+            assert_eq!(
+                banded.coefficients(k).unwrap(),
+                whole.coefficients(k).unwrap()
+            );
         }
-        let all = fit_domains(&centres, &points, FitWindow { inner: 1e3, outer: 2e3 });
+        let all = fit_domains(
+            &centres,
+            &points,
+            FitWindow {
+                inner: 1e3,
+                outer: 2e3,
+            },
+        );
         let dense = DenseInputs {
             dims: &dims,
             offsets: &offsets,

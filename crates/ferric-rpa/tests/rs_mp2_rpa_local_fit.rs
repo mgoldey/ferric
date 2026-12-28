@@ -38,7 +38,10 @@ fn alkane(n: usize) -> Case {
 /// The chain `alkane_n` with the atoms beyond its middle (along the first axis) moved
 /// by `h` Angstrom along that axis.
 fn stretched(n: usize, h: f64) -> Case {
-    let p = format!("{}/../../testdata/molecules/alkane_{n}.xyz", env!("CARGO_MANIFEST_DIR"));
+    let p = format!(
+        "{}/../../testdata/molecules/alkane_{n}.xyz",
+        env!("CARGO_MANIFEST_DIR")
+    );
     let mut mol = Molecule::load_xyz(&p).unwrap();
     let mean = mol.atoms.iter().map(|a| a.x).sum::<f64>() / mol.atoms.len() as f64;
     for a in mol.atoms.iter_mut().filter(|a| a.x > mean) {
@@ -51,8 +54,15 @@ fn stretched(n: usize, h: f64) -> Case {
         .with_energy_conv(1e-11)
         .with_density_conv(1e-10);
     let (mol, obs) = (sys.mol(), sys.basis());
-    let scf = solve_rhf(&ParallelContext::default(), mol, obs, Operator::coulomb(), &bounds, &cfg)
-        .unwrap();
+    let scf = solve_rhf(
+        &ParallelContext::default(),
+        mol,
+        obs,
+        Operator::coulomb(),
+        &bounds,
+        &cfg,
+    )
+    .unwrap();
     assert!(scf.converged);
     Case {
         sys,
@@ -93,8 +103,14 @@ fn delta(r: &RsMp2RpaResult) -> f64 {
 /// Errors (uEh) of the dRPA and of delta of `window` against the global fit.
 fn errors(c: &Case, window: (f64, f64)) -> (f64, f64) {
     let (global, local) = (c.run(&cfg(None)), c.run(&cfg(Some(window))));
-    let e = (1e6 * (ring(&local) - ring(&global)), 1e6 * (delta(&local) - delta(&global)));
-    println!("window {window:?} A: error dRPA {:+.4} delta {:+.4} uEh", e.0, e.1);
+    let e = (
+        1e6 * (ring(&local) - ring(&global)),
+        1e6 * (delta(&local) - delta(&global)),
+    );
+    println!(
+        "window {window:?} A: error dRPA {:+.4} delta {:+.4} uEh",
+        e.0, e.1
+    );
     e
 }
 
@@ -133,7 +149,11 @@ fn octane_errors_are_those_of_the_reference() {
 fn unsupported_settings_are_refused_by_name() {
     let c = alkane(4);
     let aux = c.sys.prepare_aux(&c.aux).unwrap();
-    let say = |cfg: RsMp2RpaConfig| rs_mp2_lr_rpa_on(&aux, &c.scf, &cfg).unwrap_err().to_string();
+    let say = |cfg: RsMp2RpaConfig| {
+        rs_mp2_lr_rpa_on(&aux, &c.scf, &cfg)
+            .unwrap_err()
+            .to_string()
+    };
     let no_small_set = RsMp2RpaConfig {
         lr_aux_threshold: None,
         ..cfg(Some((4.0, 7.0)))
@@ -170,7 +190,13 @@ fn no_step(local: &dyn Fn() -> RsMp2RpaConfig) {
             .map(|k| (x[k] - 4.0 * x[k + 1] + 6.0 * x[k + 2] - 4.0 * x[k + 3] + x[k + 4]).abs())
             .fold(0.0, f64::max)
     };
-    println!("errors uEh {:?}", points.iter().map(|p| (1e8 * p.0).round() / 100.0).collect::<Vec<_>>());
+    println!(
+        "errors uEh {:?}",
+        points
+            .iter()
+            .map(|p| (1e8 * p.0).round() / 100.0)
+            .collect::<Vec<_>>()
+    );
     let (a, b) = (fourth(&|p| p.0), fourth(&|p| p.1));
     println!("largest fourth difference: dRPA {a:.2e} delta {b:.2e} Ha");
     assert!(a < 1e-7 && b < 1e-7, "{a} {b}");
@@ -192,8 +218,14 @@ fn local_response(coupling: (f64, f64), spread: (f64, f64)) -> RsMp2RpaConfig {
 /// the global fit in the same small set.
 fn response_errors(c: &Case, local_cfg: &RsMp2RpaConfig) -> (f64, f64) {
     let (global, local) = (c.run(&cfg(None)), c.run(local_cfg));
-    let e = (1e6 * (ring(&local) - ring(&global)), 1e6 * (delta(&local) - delta(&global)));
-    println!("local response: error dRPA {:+.4} delta {:+.4} uEh", e.0, e.1);
+    let e = (
+        1e6 * (ring(&local) - ring(&global)),
+        1e6 * (delta(&local) - delta(&global)),
+    );
+    println!(
+        "local response: error dRPA {:+.4} delta {:+.4} uEh",
+        e.0, e.1
+    );
     e
 }
 
@@ -242,7 +274,10 @@ fn counts() {
         if n == 12 || n == 16 {
             let t = std::time::Instant::now();
             let _ = c.run(&cfg(Some((4.0, 7.0))));
-            println!("C{n}: dense response with the local fit {:.1} s", t.elapsed().as_secs_f64());
+            println!(
+                "C{n}: dense response with the local fit {:.1} s",
+                t.elapsed().as_secs_f64()
+            );
         }
     }
 }
