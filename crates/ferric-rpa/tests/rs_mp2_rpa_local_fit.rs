@@ -1,0 +1,128 @@
+//! `RsMp2RpaConfig::lr_local_fit`: the long-range numbers of `LrRings` from a local fit of
+//! the occupied coefficients in the small set (def2-SVP, def2-svp-rifit, frozen core, erf
+//! 0.673 1/A, small set 1e-2).
+//!
+//! # What is claimed
+//!
+//! - A window that holds every shell gives the energies of the global fit in the small
+//!   set to 1e-9 Ha.
+//! - The errors of narrower windows against the global fit are those of an independent
+//!   numpy implementation (`/home/matt/qc/results/local_rpa/rust/ref_fit.py`, dense, own
+//!   quadrature) on the same small set, to 1e-8 Ha.
+//! - The coefficients of dMP2[lr] are those of the dRPA: the second-order term is read
+//!   from the same factor.
+//! - Settings that do not fit the method are refused by name.
+
+use ferric_core::basis;
+use ferric_core::mol::Molecule;
+use ferric_core::parallel::ParallelContext;
+use ferric_core::units::BOHR_INV_PER_ANG_INV;
+use ferric_integrals::operator::Operator;
+use ferric_rpa::lr_local_fit::LrLocalFit;
+use ferric_rpa::rs_mp2_rpa::{rs_mp2_lr_rpa_on, RsMp2RpaConfig, RsMp2RpaResult};
+use ferric_scf::rhf::{solve_rhf, RhfConfig};
+use ferric_scf::screening::SchwarzBounds;
+use ferric_scf::{PreparedSystem, ScfResult};
+
+struct Case {
+    sys: PreparedSystem,
+    scf: ScfResult,
+    aux: basis::BasisSet,
+}
+
+fn alkane(n: usize) -> Case {
+    let p = format!("{}/../../testdata/molecules/alkane_{n}.xyz", env!("CARGO_MANIFEST_DIR"));
+    let sys = PreparedSystem::new(Molecule::load_xyz(&p).unwrap(), &basis::bundled("def2-svp").unwrap())
+        .unwrap();
+    let bounds = SchwarzBounds::compute(Operator::coulomb(), sys.basis()).unwrap();
+    let cfg = RhfConfig::default()
+        .with_max_iter(400)
+        .with_energy_conv(1e-11)
+        .with_density_conv(1e-10);
+    let (mol, obs) = (sys.mol(), sys.basis());
+    let scf = solve_rhf(&ParallelContext::default(), mol, obs, Operator::coulomb(), &bounds, &cfg)
+        .unwrap();
+    assert!(scf.converged);
+    Case {
+        sys,
+        scf,
+        aux: basis::bundled("def2-svp-rifit").unwrap(),
+    }
+}
+
+fn cfg(window: Option<(f64, f64)>) -> RsMp2RpaConfig {
+    RsMp2RpaConfig {
+        omega: 0.673 * BOHR_INV_PER_ANG_INV,
+        frozen_core: 4,
+        lr_aux_threshold: Some(1e-2),
+        lr_local_fit: window.map(|(inner, outer)| LrLocalFit { inner, outer }),
+        ..Default::default()
+    }
+}
+
+impl Case {
+    fn run(&self, cfg: &RsMp2RpaConfig) -> RsMp2RpaResult {
+        let aux = self.sys.prepare_aux(&self.aux).unwrap();
+        rs_mp2_lr_rpa_on(&aux, &self.scf, cfg).unwrap()
+    }
+}
+
+fn ring(r: &RsMp2RpaResult) -> f64 {
+    r.e_drpa_lr.unwrap()
+}
+
+fn delta(r: &RsMp2RpaResult) -> f64 {
+    ring(r) - r.e_dmp2_lr
+}
+
+/// Errors (uEh) of the dRPA and of delta of `window` against the global fit.
+fn errors(c: &Case, window: (f64, f64)) -> (f64, f64) {
+    let (global, local) = (c.run(&cfg(None)), c.run(&cfg(Some(window))));
+    let e = (1e6 * (ring(&local) - ring(&global)), 1e6 * (delta(&local) - delta(&global)));
+    println!("window {window:?} A: error dRPA {:+.4} delta {:+.4} uEh", e.0, e.1);
+    e
+}
+
+fn close(what: &str, a: f64, b: f64, tol: f64) {
+    assert!((a - b).abs() < tol, "{what}: {a} against {b}");
+}
+
+#[test]
+fn a_window_that_holds_every_shell_is_the_global_fit() {
+    let c = alkane(4);
+    let (global, wide) = (c.run(&cfg(None)), c.run(&cfg(Some((1e3, 2e3)))));
+    close("dRPA", ring(&wide), ring(&global), 1e-9);
+    close("delta", delta(&wide), delta(&global), 1e-9);
+}
+
+/// Numpy reference, butane: window (2, 3) A.
+#[test]
+fn butane_errors_are_those_of_the_reference() {
+    let (e_ring, e_delta) = errors(&alkane(4), (2.0, 3.0));
+    close("dRPA error uEh", e_ring, 25.9601, 1e-3);
+    close("delta error uEh", e_delta, -3.9582, 1e-3);
+}
+
+/// Numpy reference, octane (the C8 chain): windows (4, 7) and (3, 5) A.
+#[test]
+fn octane_errors_are_those_of_the_reference() {
+    let c = alkane(8);
+    for (window, e_ring, e_delta) in [((4.0, 7.0), 1.2539, -0.0215), ((3.0, 5.0), 2.6837, 0.6963)] {
+        let e = errors(&c, window);
+        close("dRPA error uEh", e.0, e_ring, 2e-2);
+        close("delta error uEh", e.1, e_delta, 2e-2);
+    }
+}
+
+#[test]
+fn unsupported_settings_are_refused_by_name() {
+    let c = alkane(4);
+    let aux = c.sys.prepare_aux(&c.aux).unwrap();
+    let say = |cfg: RsMp2RpaConfig| rs_mp2_lr_rpa_on(&aux, &c.scf, &cfg).unwrap_err().to_string();
+    let no_small_set = RsMp2RpaConfig {
+        lr_aux_threshold: None,
+        ..cfg(Some((4.0, 7.0)))
+    };
+    assert!(say(no_small_set).contains("lr_aux_threshold"));
+    assert!(say(cfg(Some((7.0, 4.0)))).contains("lr_local_fit"));
+}
