@@ -7,8 +7,7 @@
 //! - A window that holds every shell gives the energies of the global fit in the small
 //!   set to 1e-9 Ha.
 //! - The errors of narrower windows against the global fit are those of an independent
-//!   numpy implementation (`/home/matt/qc/results/local_rpa/rust/ref_fit.py`, dense, own
-//!   quadrature) on the same small set, to 1e-7 Ha (4e-8 Ha at window (3, 5) A).
+//!   numpy implementation (dense, own quadrature) on the same small set, to 1e-7 Ha (4e-8 Ha at window (3, 5) A).
 //! - The coefficients of dMP2[lr] are those of the dRPA: the second-order term is read
 //!   from the same factor.
 //! - Settings that do not fit the method are refused by name.
@@ -245,7 +244,7 @@ fn added(c: &Case, propagator: (f64, f64)) -> (f64, f64) {
     e
 }
 
-/// `tau.py` (numpy, same small set, own Boys localization and quadrature): the propagator whole
+/// An independent numpy implementation (same small set, own Boys localization and quadrature): the propagator whole
 /// adds nothing, and the fade 8 to 10 A adds the numbers of its log, to 1e-9 Ha.
 #[test]
 fn the_added_error_of_the_propagator_is_that_of_the_reference() {
@@ -372,8 +371,7 @@ fn counts() {
 }
 
 /// Dodecane, fit 4 to 7 A, response without a fade: ring and delta (Ha) with every integral
-/// of the fits made (both cuts of `lr_local_fit.rs` set to zero). Tails cut at 1e-3 move the ring by
-/// 2.9e-7 Ha, shell triples at 1e-4 by 1.5e-7.
+/// of the fits made (both cuts of `lr_local_fit.rs` set to zero).
 const C12_EXACT: (f64, f64) = (-0.066237148207, 0.007830156053);
 
 /// The cuts of the integrals of the fits (the tails of the orbitals, the shell triples) change

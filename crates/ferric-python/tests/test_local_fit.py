@@ -95,11 +95,20 @@ def test_run_rs_mp2_rpa_takes_the_window_of_the_local_fit():
 
 
 def test_a_spread_cut_without_the_local_fit_is_refused():
-    xyz = __import__("pathlib").Path(__file__).parents[3] / "testdata" / "molecules" / "alkane_4.xyz"
+    xyz = (
+        __import__("pathlib").Path(__file__).parents[3]
+        / "testdata"
+        / "molecules"
+        / "alkane_4.xyz"
+    )
     mol = ferric.Molecule.from_xyz(str(xyz))
     bs = ferric.BasisSet.bundled("def2-svp")
     with pytest.raises(ValueError, match="needs lr_local_fit"):
         ferric.run_rs_mp2_rpa(
-            mol, bs, omega_ang=0.673, frozen_core=4, lr_aux_threshold=1e-2,
+            mol,
+            bs,
+            omega_ang=0.673,
+            frozen_core=4,
+            lr_aux_threshold=1e-2,
             lr_propagator=(8.0, 10.0),
         )

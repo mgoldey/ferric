@@ -6,7 +6,7 @@
 //! least squares for each frequency (variable projection). The grid depends on the energy range
 //! and the frequencies alone. [`time_grid`] starts at [`DEFAULT_TIMES`] and adds two times at a time
 //! until the largest relative error is below [`KERNEL_BOUND`], so a small gap never loses accuracy
-//! without the error being printed by the caller. The equations are in book section 13.8.
+//! without the error being printed by the caller. The equations are in `book/src/26-rs-mp2-rpa/10-imaginary-time.md`.
 
 use ferric_core::exec::{Exec, WorkerWidth};
 use ferric_core::linalg::{eigh_dc, Uplo};

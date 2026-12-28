@@ -1,6 +1,6 @@
 //! The local response of the small-set long range, in imaginary time: the dRPA ring and its
 //! second-order term from the local fit coefficients, with no solve.
-//! Derivation: `book/src/13-local-mp2/08-robust-local-fit.md`, "Local response".
+//! Derivation: `book/src/26-rs-mp2-rpa/10-imaginary-time.md`.
 //!
 //! With the coefficients `c_j` of the Boys-localized occupieds (rows: the functions of the fit
 //! domain of `j`, columns: virtuals), `d/(d² + ω²) ≈ Σ_k g_k(ω) exp(-d τ_k)` over the

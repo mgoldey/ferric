@@ -10,8 +10,8 @@
 //! rotated back to the canonical ones (the energies are those of the canonical
 //! orbitals) and the existing dRPA and second-order code read the result; both read
 //! the same fit.
-//! Derivation: `book/src/13-local-mp2/08-robust-local-fit.md`, "Local fit of the long
-//! range"; check: `scripts/sympy/lr_local_fit_check.py`.
+//! Derivation: `book/src/26-rs-mp2-rpa/10-imaginary-time.md`; check:
+//! `scripts/lr_local_fit_sympy.py`.
 
 use ferric_core::orbitals::OrbitalSpaces;
 use ferric_core::units::ANGSTROM_TO_BOHR;
@@ -29,7 +29,7 @@ use ferric_scf::ScfResult;
 use ndarray::{Array2, Axis};
 
 /// The cuts of the integrals of the fits, fixed: they move ring and delta of dodecane by
-/// 1e-9 Ha (`the_cuts_of_the_fit_integrals_are_below_1e_8_ha`).
+/// 9e-10 and 2e-10 Ha (`the_cuts_of_the_fit_integrals_are_below_1e_8_ha`).
 const STRIP_CUTS: StripCuts = StripCuts {
     ao_tail: 1e-5,
     schwarz_skip: 1e-6,

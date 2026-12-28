@@ -139,7 +139,11 @@ def exp_sum():
     plain = solve(16, 0.0)[1]
     ridged = solve(16, RIDGE)[1]
     ok = errs[0] < 1e-4 and errs[0] > errs[1] > errs[2] and ridged < 1e-2 * plain
-    check("exp-sum", ok, f"errors {errs[0]:.1e} {errs[1]:.1e} {errs[2]:.1e}; weights {ridged:.0f} vs {plain:.0f}")
+    check(
+        "exp-sum",
+        ok,
+        f"errors {errs[0]:.1e} {errs[1]:.1e} {errs[2]:.1e}; weights {ridged:.0f} vs {plain:.0f}",
+    )
 
 
 ERR_SCALE = 1.0  # the kernel error is ERR_SCALE * eps * (a function in [-1, 1]) / d
@@ -165,7 +169,7 @@ def grid_bound():
 
 HALF = sp.Rational(1, 2)
 MU_SIGN = -1  # exp(MU_SIGN * (eps_a - mu) tau / 2) on the virtual side (mu-drops check)
-USE_FULL_F = True  # the whole Fock matrix in the propagator, not its diagonal (canonical check)
+USE_FULL_F = True  # the whole F, not its diagonal (canonical check)
 TIME_FACTOR = 4  # chi(tau) = TIME_FACTOR sum_i Y_i Y_i^T
 FREQ_FACTOR = 4  # Pi(iw) = FREQ_FACTOR sum_ia b b^T d / (w^2 + d^2)
 SECOND = sp.Rational(1, 2)  # second-order term -SECOND tr(chi^2)
@@ -176,7 +180,9 @@ def half_propagator():
     th, l1, l2 = sp.symbols("theta l1 l2", real=True)
     Z = sp.Matrix([[sp.cos(th), -sp.sin(th)], [sp.sin(th), sp.cos(th)]])
     O = Z * sp.diag(sp.exp(l1 * HALF), sp.exp(l2 * HALF)) * Z.T
-    ok = sp.simplify(O * O.T - Z * sp.diag(sp.exp(l1), sp.exp(l2)) * Z.T) == sp.zeros(2, 2)
+    ok = sp.simplify(O * O.T - Z * sp.diag(sp.exp(l1), sp.exp(l2)) * Z.T) == sp.zeros(
+        2, 2
+    )
     check("half-propagator", ok, "O O^T = exp(M)")
 
 
@@ -184,7 +190,9 @@ def half_propagator():
 # auxiliary functions. The rotation (3/5, 4/5) takes the canonical occupieds to the localized
 # ones; c[j] is the coefficient matrix (aux, virtual) of localized orbital j.
 t, w, mu = sp.symbols("t w mu", positive=True)
-Q = sp.Matrix([[sp.Rational(3, 5), -sp.Rational(4, 5)], [sp.Rational(4, 5), sp.Rational(3, 5)]])
+Q = sp.Matrix(
+    [[sp.Rational(3, 5), -sp.Rational(4, 5)], [sp.Rational(4, 5), sp.Rational(3, 5)]]
+)
 EPS_OCC = [-sp.Rational(3, 2), -1]
 EPS_VIR = [sp.Rational(1, 2), 2]
 COEF = [
@@ -235,7 +243,11 @@ def canonical_exponential_sum(tau):
 
 def canonical():
     diff = response(t, 0, USE_FULL_F) - canonical_exponential_sum(t)
-    check("canonical", vanishes(diff, {t: 0.7}), "sum_i Y_i Y_i^T = canonical exponential sum")
+    check(
+        "canonical",
+        vanishes(diff, {t: 0.7}),
+        "sum_i Y_i Y_i^T = canonical exponential sum",
+    )
 
 
 def mu_drops():
@@ -258,7 +270,11 @@ def frequency_time():
         lambda x: sp.integrate(sp.expand(x) * sp.cos(w * t), (t, 0, sp.oo))
     )
     diff = cos_transform - pi_of_frequency()
-    check("frequency-time", vanishes(diff, {w: 0.9}), "cosine transform of chi(tau) is Pi(iw)")
+    check(
+        "frequency-time",
+        vanishes(diff, {w: 0.9}),
+        "cosine transform of chi(tau) is Pi(iw)",
+    )
 
 
 def second_order():
@@ -306,7 +322,9 @@ def positive():
     else:
         s = (half @ half.T) * near
     low = np.linalg.eigvalsh(s).min()
-    check("positive", low > -1e-12 * np.linalg.norm(s), f"smallest eigenvalue {low:.2e}")
+    check(
+        "positive", low > -1e-12 * np.linalg.norm(s), f"smallest eigenvalue {low:.2e}"
+    )
 
 
 BANDED = True

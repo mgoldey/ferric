@@ -4,8 +4,8 @@
 //! `rs-mp2-rpa`, and its second-order term).
 //!
 //! Each occupied `i` is fitted on the shells near it by the penalty fit of
-//! [`crate::robust_fit`] (derivation: `book/src/13-local-mp2/08-robust-local-fit.md`,
-//! section "Local fit of the long range"), with the metric and the integrals of the
+//! [`crate::robust_fit`] (derivation: `book/src/26-rs-mp2-rpa/10-imaginary-time.md`),
+//! with the metric and the integrals of the
 //! operator it is given:
 //!
 //! `c_i = g (g V g + u V_0)⁻¹ g B_i`,   fitted integrals `B̂_i = V c_i`.
