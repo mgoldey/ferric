@@ -192,8 +192,13 @@ fn settings_the_local_response_ignores_are_refused_by_name() {
     let aux = c.sys.prepare_aux(&c.aux).unwrap();
     let mut cfg = local_response((2.0, 3.5));
     cfg.drpa.trunc_thresh = 1e-4;
-    let e = rs_mp2_lr_rpa_on(&aux, &c.scf, &cfg).unwrap_err().to_string();
-    assert!(e.contains("lr_propagator") && e.contains("trunc_thresh"), "{e}");
+    let e = rs_mp2_lr_rpa_on(&aux, &c.scf, &cfg)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("lr_propagator") && e.contains("trunc_thresh"),
+        "{e}"
+    );
     // The same threshold with the dense response is the dRPA it asks for.
     let mut dense = cfg.clone();
     dense.lr_local_fit.as_mut().unwrap().response = None;

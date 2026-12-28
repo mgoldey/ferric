@@ -709,7 +709,9 @@ mod tests {
                     need_of(k, end)
                 };
                 let got = super::last_fit(k, steps.len(), budget, &need);
-                let top = (k + 1..=steps.len()).rev().find(|&e| need_of(k, e) <= budget);
+                let top = (k + 1..=steps.len())
+                    .rev()
+                    .find(|&e| need_of(k, e) <= budget);
                 assert_eq!(got, top.unwrap_or(k + 1), "k {k}, budget {budget}");
                 if need_of(k, k + 1) > budget {
                     assert_eq!(calls.get(), 1, "k {k}, budget {budget}: a search was made");

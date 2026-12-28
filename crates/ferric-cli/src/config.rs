@@ -17163,7 +17163,9 @@ mod cli_wired_keys_tests {
         refused(&body("trunc_thresh = 1e-4"), "trunc_thresh");
         refused(&body("trunc_thresh = 1e-4"), "lr_propagator");
         body("n_quad = 12").validate_cli_wired_keys().unwrap();
-        body("trunc_thresh = 0.0").validate_cli_wired_keys().unwrap();
+        body("trunc_thresh = 0.0")
+            .validate_cli_wired_keys()
+            .unwrap();
     }
 
     #[test]

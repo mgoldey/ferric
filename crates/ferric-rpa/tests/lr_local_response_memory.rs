@@ -61,9 +61,10 @@ fn the_response_holds_its_arrays_until_the_log_dets_are_done() {
     let counts = r.lr.local_response.expect("the local response ran");
     let naux = r.lr_aux.expect("the small set").functions;
     let (no, nv) = (13, sys.basis().nbasis() - 17);
-    let expected = 8
-        * (counts.fit_elements
-            + counts.times * naux * naux
-            + counts.times * (no * no + nv));
-    assert_eq!(counts.held_bytes, expected, "bytes held while the log-dets run");
+    let expected =
+        8 * (counts.fit_elements + counts.times * naux * naux + counts.times * (no * no + nv));
+    assert_eq!(
+        counts.held_bytes, expected,
+        "bytes held while the log-dets run"
+    );
 }

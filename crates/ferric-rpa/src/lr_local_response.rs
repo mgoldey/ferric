@@ -401,7 +401,8 @@ struct Scratch {
 impl TimeWork<'_> {
     /// Elements of the propagators and virtual factors of all times.
     fn propagator_elements(&self) -> usize {
-        self.o.iter().map(Array2::len).sum::<usize>() + self.v.iter().map(Array1::len).sum::<usize>()
+        self.o.iter().map(Array2::len).sum::<usize>()
+            + self.v.iter().map(Array1::len).sum::<usize>()
     }
 
     fn longest_reach(&self) -> usize {
@@ -634,8 +635,16 @@ fn hold_response(
     plan: &Plan,
     nk: usize,
 ) -> Result<ResponseHold, FerricError> {
-    let (n, nv, no) = (data.dress.ncols(), data.eps_vir.len(), data.coefficients.occupieds());
-    let fit: usize = plan.segments.iter().map(|s| s.orbitals.len() * s.len * nv).sum();
+    let (n, nv, no) = (
+        data.dress.ncols(),
+        data.eps_vir.len(),
+        data.coefficients.occupieds(),
+    );
+    let fit: usize = plan
+        .segments
+        .iter()
+        .map(|s| s.orbitals.len() * s.len * nv)
+        .sum();
     Ok(ResponseHold {
         _coefficients_and_sums: ferric_core::memory::pool::reserve_global(
             "rs-mp2-rpa local response (segment coefficients, sums of all times)",

@@ -4591,7 +4591,10 @@ fn print_long_range_ri(r: &ferric_rpa::RsMp2RpaResult) {
 
 /// The windows of the local fit and response, and the times of the imaginary-time grid with
 /// its error, if the run had them.
-fn print_local_long_range(rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig, r: &ferric_rpa::RsMp2RpaResult) {
+fn print_local_long_range(
+    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
+    r: &ferric_rpa::RsMp2RpaResult,
+) {
     let Some(local) = &rs_cfg.lr_local_fit else {
         return;
     };

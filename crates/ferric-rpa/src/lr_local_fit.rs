@@ -264,8 +264,8 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         let mol = ferric_core::mol::Molecule::load_xyz(&path).unwrap();
-        let sys = PreparedSystem::new(mol, &ferric_core::basis::bundled("def2-svp").unwrap())
-            .unwrap();
+        let sys =
+            PreparedSystem::new(mol, &ferric_core::basis::bundled("def2-svp").unwrap()).unwrap();
         let bounds = SchwarzBounds::compute(Operator::coulomb(), sys.basis()).unwrap();
         let rhf = solve_rhf(
             &ParallelContext::default(),
@@ -296,6 +296,9 @@ mod tests {
         let made = made.unwrap();
         let held = POOL_AT_ROTATION.load(Ordering::SeqCst);
         let copies = 16 * made.naux * made.nocc * made.nvir;
-        assert!(held >= copies, "{held} B held, the two copies need {copies} B");
+        assert!(
+            held >= copies,
+            "{held} B held, the two copies need {copies} B"
+        );
     }
 }

@@ -85,7 +85,10 @@ fn a_scan_of_one_point_is_the_single_run_with_the_keys() {
 fn a_term_that_was_not_computed_is_said_in_text_and_null_in_json() {
     let r = run(
         "response",
-        &input(&format!("{FIT}\nlr_propagator = [2.0, 3.5]\nomega = 0.673"), ""),
+        &input(
+            &format!("{FIT}\nlr_propagator = [2.0, 3.5]\nomega = 0.673"),
+            "",
+        ),
     );
     assert!(r.ok, "{}", r.stderr);
     assert!(!r.stdout.contains("NaN"), "NaN printed:\n{}", r.stdout);
@@ -113,7 +116,10 @@ fn a_term_that_was_not_computed_is_said_in_text_and_null_in_json() {
 fn the_windows_the_times_and_the_kernel_error_are_printed_and_logged() {
     let r = run(
         "response_report",
-        &input(&format!("{FIT}\nlr_propagator = [2.0, 3.5]\nomega = 0.673"), ""),
+        &input(
+            &format!("{FIT}\nlr_propagator = [2.0, 3.5]\nomega = 0.673"),
+            "",
+        ),
     );
     assert!(r.ok, "{}", r.stderr);
     assert_eq!(
@@ -146,6 +152,12 @@ fn the_windows_the_times_and_the_kernel_error_are_printed_and_logged() {
         .map(|a| format!("{}: {}", a["name"], a["detail"]))
         .collect();
     let all = names.join("\n");
-    assert!(all.contains("local-long-range") && all.contains("lr_propagator 2 to 3.5 A"), "{all}");
-    assert!(all.contains("imaginary-time") && all.contains("12 times, kernel error"), "{all}");
+    assert!(
+        all.contains("local-long-range") && all.contains("lr_propagator 2 to 3.5 A"),
+        "{all}"
+    );
+    assert!(
+        all.contains("imaginary-time") && all.contains("12 times, kernel error"),
+        "{all}"
+    );
 }
