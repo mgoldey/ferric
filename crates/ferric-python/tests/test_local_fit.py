@@ -3,6 +3,8 @@ written out in numpy."""
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
@@ -92,6 +94,10 @@ def test_run_rs_mp2_rpa_takes_the_window_of_the_local_fit():
         mol, bs, lr_local_fit=(1e3, 2e3), lr_propagator=(1e3, 2e3), **kw
     )
     assert abs(local.e_corr - base.e_corr) < 1e-8
+    # the local response makes no second-order term of the long range alone: NaN, as for
+    # every range a run does not compute, never a number
+    assert math.isnan(local.e_lr_mp2) and math.isnan(local.lr.e_mp2)
+    assert math.isfinite(local.e_dmp2_lr) and math.isfinite(local.lr.dmp2)
 
 
 def test_a_spread_cut_without_the_local_fit_is_refused():

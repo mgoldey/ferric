@@ -3290,7 +3290,8 @@ class RangeTerms:
     ``e_ss`` (open shell: ``e_os = E_ab``, ``e_ss = E_aa + E_bb``,
     ``e_ss_split = (E_aa, E_bb)``), the second-order ring term ``dmp2`` and the
     dRPA energy ``ring`` (None unless computed; ``rings="all"`` computes it for
-    all three operators)."""
+    all three operators). A term the run did not compute is NaN: the local response
+    of ``lr_propagator`` leaves the MP2 terms of the long range so."""
 
     @property
     def e_mp2(self) -> float: ...
@@ -3377,7 +3378,10 @@ class RsMp2RpaResult:
     @property
     def e_sr_mp2(self) -> float: ...
     @property
-    def e_lr_mp2(self) -> float: ...
+    def e_lr_mp2(self) -> float:
+        """NaN where the run does not make it (the local response, ``lr_propagator``, has the
+        second-order terms of the ring only)."""
+        ...
     @property
     def e_dmp2_lr(self) -> float: ...
     @property

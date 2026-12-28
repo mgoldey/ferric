@@ -4495,9 +4495,9 @@ fn print_rs_mp2_rpa_block(
         r.e_sr_mp2
     );
     println!(
-        "  {:<20} = {:>16.10} Hartree",
+        "  {:<20} = {}",
         format!("E(LR-MP2, {lr_name})"),
-        r.e_lr_mp2
+        hartree_or_absent(r.e_lr_mp2)
     );
     println!(
         "  {:<20} = {:>16.10} Hartree",
@@ -4620,10 +4620,30 @@ fn print_range_terms(r: &ferric_rpa::RsMp2RpaResult, [lr_name, sr_name]: [&str; 
         let ring = t
             .ring
             .map_or("not computed".to_string(), |e| format!("{e:.10}"));
+        let [mp2, os, ss] = [t.e_mp2, t.e_os, t.e_ss].map(absent_or_number);
         println!(
-            "    {name:<8} MP2 = {:>16.10}  OS = {:>16.10}  SS = {:>16.10}  dMP2 = {:>16.10}  dRPA = {ring}",
-            t.e_mp2, t.e_os, t.e_ss, t.dmp2
+            "    {name:<8} MP2 = {mp2:>16}  OS = {os:>16}  SS = {ss:>16}  dMP2 = {:>16.10}  dRPA = {ring}",
+            t.dmp2
         );
+    }
+}
+
+/// An energy to ten decimals, or `not computed` for the NaN of a term the run did not make
+/// (the second-order terms of the long range under `lr_propagator`).
+fn absent_or_number(e: f64) -> String {
+    if e.is_nan() {
+        "not computed".to_string()
+    } else {
+        format!("{e:.10}")
+    }
+}
+
+/// [`absent_or_number`] as the value of a result line.
+fn hartree_or_absent(e: f64) -> String {
+    if e.is_nan() {
+        absent_or_number(e)
+    } else {
+        format!("{e:>16.10} Hartree")
     }
 }
 

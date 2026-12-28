@@ -14,7 +14,8 @@ use crate::reference_file::{solve_reference, solve_rhf_reference, with_read_rout
 /// second-order ring term `dmp2`, and the dRPA energy `ring` when it was
 /// computed (`rings="all"` computes it for Coulomb, long range and short
 /// range). Open shell: `e_os = E_ab`, `e_ss = E_aa + E_bb`, and
-/// `e_ss_split = (E_aa, E_bb)`.
+/// `e_ss_split = (E_aa, E_bb)`. A range or term the run did not compute is NaN (`ring`:
+/// None); the local response of `lr_propagator` leaves the MP2 terms of the long range so.
 #[pyclass(frozen, get_all)]
 #[pyo3(name = "RangeTerms")]
 #[derive(Clone)]
@@ -80,6 +81,8 @@ pub(crate) struct PyRsMp2RpaResult {
     pub(crate) e_mp2_full: f64,
     #[pyo3(get)]
     pub(crate) e_sr_mp2: f64,
+    /// NaN where the run does not make it (the local response, `lr_propagator`, has the
+    /// second-order terms of the ring only).
     #[pyo3(get)]
     pub(crate) e_lr_mp2: f64,
     #[pyo3(get)]

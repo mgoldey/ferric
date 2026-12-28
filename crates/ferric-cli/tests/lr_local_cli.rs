@@ -78,3 +78,31 @@ fn a_scan_of_one_point_is_the_single_run_with_the_keys() {
         );
     }
 }
+
+/// The local response does not make the second-order terms of the long range on their own: the
+/// text says so and the run log leaves them null, as the NaN they are inside is no number.
+#[test]
+fn a_term_that_was_not_computed_is_said_in_text_and_null_in_json() {
+    let r = run(
+        "response",
+        &input(&format!("{FIT}\nlr_propagator = [2.0, 3.5]\nomega = 0.673"), ""),
+    );
+    assert!(r.ok, "{}", r.stderr);
+    assert!(!r.stdout.contains("NaN"), "NaN printed:\n{}", r.stdout);
+    assert_eq!(line(&r.stdout, "E(LR-MP2, erf)"), "= not computed");
+    let log = std::fs::read_to_string(
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("lr_local_cli/response.ferric.jsonl"),
+    )
+    .unwrap();
+    let result: serde_json::Value = log
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|v| v["record"] == "result")
+        .expect("a result record");
+    let detail = &result["components"];
+    assert!(detail["e_lr_mp2"].is_null(), "{detail}");
+    for key in ["e_mp2", "e_os", "e_ss"] {
+        assert!(detail["ranges"]["lr"][key].is_null(), "{key}");
+    }
+    assert!(detail["ranges"]["lr"]["dmp2"].is_number());
+}
