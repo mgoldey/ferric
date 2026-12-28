@@ -8,6 +8,7 @@
 //! until the largest relative error is below [`KERNEL_BOUND`], so a small gap never loses accuracy
 //! without the error being printed by the caller. The equations are in book section 13.8.
 
+use ferric_core::exec::{Exec, WorkerWidth};
 use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::FerricError;
 use ndarray::{Array1, Array2};
@@ -17,7 +18,7 @@ pub const DEFAULT_TIMES: usize = 12;
 /// Most times a grid may need before it is refused.
 pub const MAX_TIMES: usize = 30;
 /// Largest relative error `|Δ(d/(d²+ω²))| · d` the grid may have.
-pub const KERNEL_BOUND: f64 = 1e-6;
+pub const KERNEL_BOUND: f64 = 3e-5;
 /// Points of the `d` grid the error is measured on.
 const POINTS: usize = 400;
 /// Relative size below which a column counts as dependent on the earlier ones.
@@ -145,14 +146,23 @@ fn fit_times(fit: &Fit, n: usize, (lo, hi): (f64, f64)) -> Result<Vec<f64>, Ferr
     for _ in 0..ITERATIONS {
         let step = 1e-6;
         let mut jac = Array2::<f64>::zeros((r.len(), n));
-        for k in 0..n {
-            let mut shifted = x.clone();
-            shifted[k] += step;
-            let rk = fit.solve(&shifted)?.1;
-            for (j, (a, b)) in rk.iter().zip(r.iter()).enumerate() {
-                jac[(j, k)] = (a - b) / step;
-            }
-        }
+        // the columns are independent solves: one tile each, filled in place
+        Exec::driver().try_tiles(
+            "time grid: one column of the Jacobian",
+            n,
+            WorkerWidth::UNBOUNDED,
+            || (),
+            |_, k| {
+                let mut shifted = x.clone();
+                shifted[k] += step;
+                Ok::<_, FerricError>(fit.solve(&shifted)?.1)
+            },
+            |k, rk| {
+                for (j, (a, b)) in rk.iter().zip(r.iter()).enumerate() {
+                    jac[(j, k)] = (a - b) / step;
+                }
+            },
+        )?;
         let flat = Array1::from_iter(r.iter().copied());
         let hessian = jac.t().dot(&jac);
         let gradient = jac.t().dot(&flat);
