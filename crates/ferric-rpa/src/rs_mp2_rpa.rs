@@ -1568,6 +1568,13 @@ trait SpinCase {
         -> Result<f64, FerricError>;
 }
 
+/// `f()` and its wall time, s.
+fn timed<T>(f: impl FnOnce() -> T) -> (T, f64) {
+    let started = std::time::Instant::now();
+    let out = f();
+    (out, started.elapsed().as_secs_f64())
+}
+
 /// `op`'s MP2 parts, and its ring energy if `range` is needed, from one
 /// intermediate set that is dropped on return.
 fn range_numbers<S: SpinCase>(
@@ -1576,15 +1583,11 @@ fn range_numbers<S: SpinCase>(
     range: Range,
     need: &BTreeSet<Range>,
 ) -> Result<(RangeTerms, Option<f64>), FerricError> {
-    let built = std::time::Instant::now();
-    let mut it = s.build(op, false, fit)?;
-    let setup_seconds = built.elapsed().as_secs_f64();
-    let mut parts = s.parts(&mut it)?;
-    parts.setup_seconds = setup_seconds;
-    let started = std::time::Instant::now();
-    let ring = ring_if_needed(need, range, || s.ring(&mut it, op))?;
-    parts.ring_seconds = started.elapsed().as_secs_f64();
-    Ok((parts, ring))
+    let (it, setup_seconds) = timed(|| s.build(op, false, fit));
+    let mut it = it?;
+    let parts = s.parts(&mut it)?;
+    let (ring, ring_seconds) = timed(|| ring_if_needed(need, range, || s.ring(&mut it, op)));
+    Ok((parts.stamped(setup_seconds, ring_seconds), ring?))
 }
 
 /// The long-range numbers of one point alone, without a Coulomb set: a terf
@@ -1888,12 +1891,8 @@ fn closed_shell_parts(sc: &ferric_mp2::rimp2::SpinComponents) -> RangeTerms {
         e_mp2: sc.e_total,
         e_os: sc.e_os,
         e_ss: sc.e_ss,
-        e_ss_split: None,
         dmp2: 2.0 * sc.e_os,
-        ring: None,
-        local_response: None,
-        ring_seconds: 0.0,
-        setup_seconds: 0.0,
+        ..Default::default()
     }
 }
 
@@ -1941,7 +1940,7 @@ fn lr_terf_flags(
 /// `ring` is the dRPA correlation energy under the operator (for the long
 /// range of terf, the signed log-det), `Some` for the ranges a requested
 /// formulation reads, and for all three under [`RingSelection::All`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RangeTerms {
     /// RI-MP2 correlation energy under the operator, Ha.
     pub e_mp2: f64,
@@ -1966,6 +1965,15 @@ pub struct RangeTerms {
 }
 
 impl RangeTerms {
+    /// These numbers with the wall times of their factor and of their ring.
+    fn stamped(self, setup_seconds: f64, ring_seconds: f64) -> Self {
+        Self {
+            setup_seconds,
+            ring_seconds,
+            ..self
+        }
+    }
+
     /// The numbers of a range that was not computed: NaN, no ring.
     pub(crate) const ABSENT: Self = Self {
         e_mp2: f64::NAN,
