@@ -278,21 +278,26 @@ fn the_local_response_has_the_same_bits_at_any_thread_count() {
 #[test]
 #[ignore = "a table of counts, minutes"]
 fn counts() {
-    for n in [8, 12, 16, 24] {
+    // FERRIC_COUNTS="16:d,24" -- the chains, "d" also runs the dense response of the local fit.
+    let list = std::env::var("FERRIC_COUNTS").unwrap_or_else(|_| "8,12,16,24".into());
+    for item in list.split(',') {
+        let (n, dense) = item.strip_suffix(":d").map_or((item, false), |n| (n, true));
+        let n: usize = n.parse().expect("a chain length");
         let c = alkane(n);
         let t = std::time::Instant::now();
         let r = c.run(&local_response((4.0, 6.0), (7.0, 9.0)));
-        let local_s = t.elapsed().as_secs_f64();
+        let run_s = t.elapsed().as_secs_f64();
         let k = r.lr.local_response.expect("counts of the local response");
         println!(
-            "C{n}: local response {:.2} Gflop, largest response array {} elements, fit {} elements, {:.1} responders per atom, {:.1} s",
-            k.flops * 1e-9, k.largest_array, k.fit_elements, k.mean_responders, local_s
+            "C{n}: local response {:.2} Gflop, largest response array {} elements, fit {} elements, {:.1} responders per atom, dRPA part {:.1} s, whole run {:.1} s",
+            k.flops * 1e-9, k.largest_array, k.fit_elements, k.mean_responders, k.seconds, run_s
         );
-        if n == 12 || n == 16 {
+        if dense {
             let t = std::time::Instant::now();
-            let _ = c.run(&cfg(Some((4.0, 7.0))));
+            let r = c.run(&cfg(Some((4.0, 7.0))));
             println!(
-                "C{n}: dense response with the local fit {:.1} s",
+                "C{n}: dense response with the local fit: dRPA part {:.1} s, whole run {:.1} s",
+                r.lr.ring_seconds,
                 t.elapsed().as_secs_f64()
             );
         }

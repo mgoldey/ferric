@@ -90,6 +90,8 @@ pub struct ResponseData<'a> {
 /// Counted work of one run, from the arrays and products actually made.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ResponseCounts {
+    /// Wall time of the response and the log-dets of all frequencies, s.
+    pub seconds: f64,
     /// Floating-point operations of the products over all frequencies.
     pub flops: f64,
     /// Elements of the largest array held (responses of all atoms at one frequency are
@@ -151,6 +153,7 @@ pub fn local_ring(
     grid: &FrequencyGrid,
 ) -> Result<LocalRing, FerricError> {
     windows.validate()?;
+    let started = std::time::Instant::now();
     let (coupling, spread) = (windows.coupling, windows.spread);
     let to_bohr = |(a, b): (f64, f64)| (a * ANGSTROM_TO_BOHR, b * ANGSTROM_TO_BOHR);
     let (coupling, spread) = (to_bohr(coupling), to_bohr(spread));
@@ -210,6 +213,7 @@ pub fn local_ring(
         second -= weight * lambda.iter().map(|l| l * l).sum::<f64>() / 2.0;
     }
     let two_pi = 2.0 * std::f64::consts::PI;
+    counts.seconds = started.elapsed().as_secs_f64();
     let _ = nv;
     Ok(LocalRing {
         ring: ring / two_pi,

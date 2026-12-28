@@ -1577,8 +1577,10 @@ fn range_numbers<S: SpinCase>(
     need: &BTreeSet<Range>,
 ) -> Result<(RangeTerms, Option<f64>), FerricError> {
     let mut it = s.build(op, false, fit)?;
-    let parts = s.parts(&mut it)?;
+    let mut parts = s.parts(&mut it)?;
+    let started = std::time::Instant::now();
     let ring = ring_if_needed(need, range, || s.ring(&mut it, op))?;
+    parts.ring_seconds = started.elapsed().as_secs_f64();
     Ok((parts, ring))
 }
 
@@ -1806,6 +1808,7 @@ impl SpinCase for ClosedCase<'_> {
         Ok(Some(RangeTerms {
             ring: Some(local.ring),
             dmp2: local.second_order,
+            ring_seconds: local.counts.seconds,
             local_response: Some(local.counts),
             ..RangeTerms::ABSENT
         }))
@@ -1885,6 +1888,7 @@ fn closed_shell_parts(sc: &ferric_mp2::rimp2::SpinComponents) -> RangeTerms {
         dmp2: 2.0 * sc.e_os,
         ring: None,
         local_response: None,
+        ring_seconds: 0.0,
     }
 }
 
@@ -1949,6 +1953,9 @@ pub struct RangeTerms {
     /// The counted work of the local response that made `ring` and `dmp2`
     /// ([`crate::lr_local_fit::LrLocalFit::response`]), if it did.
     pub local_response: Option<crate::lr_local_response::ResponseCounts>,
+    /// Wall time of the dRPA part alone (the frequency loop of the ring, or the local
+    /// response and its log-det), s; 0 where no ring was made.
+    pub ring_seconds: f64,
 }
 
 impl RangeTerms {
@@ -1961,6 +1968,7 @@ impl RangeTerms {
         dmp2: f64::NAN,
         ring: None,
         local_response: None,
+        ring_seconds: 0.0,
     };
 }
 
@@ -2043,6 +2051,7 @@ fn open_shell_terms(c: &ferric_mp2::u_rimp2::URiMp2Components, d_aa: f64, d_bb: 
         dmp2: c.e_ab + 0.5 * (d_aa + d_bb),
         ring: None,
         local_response: None,
+        ring_seconds: 0.0,
     }
 }
 
