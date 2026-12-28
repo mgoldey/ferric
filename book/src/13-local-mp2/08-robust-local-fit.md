@@ -370,6 +370,12 @@ fit 4 to 7 Å, coupling 4 to 6 Å, spread 7 to 9 Å; from the counters of the ru
 | C16 | 201.1 | 3.8 M | 42.4 | 73 |
 | C24 | 578.5 | 9.2 M | 47.3 | 351 |
 
-The local response does more operations than the dense one up to C24. The responders per atom still grow here
-(a 9 Å window holds about 45 orbitals of a chain), and the work is linear only after that: the growth of the
-work is $n^{3.4}$, $n^{3.0}$ and $n^{2.6}$ between the sizes. The notes of the prototype (NOTES.md section 8) put the crossing near C50.
+Time of the dRPA part alone (the response of all 20 frequencies and the log-dets, without the fit, the integrals or the MP2 parts), 6 threads, the same chains and settings, local response against the dense response of the same local fit:
+
+| chain | local, s | dense, s | local Gflop | largest array, elements |
+|---|---|---|---|---|
+| C16 | 3.2 | 0.6 | 201 | 23.3 M |
+| C24 | 7.8 | 1.9 | 578 | 59.1 M |
+| C32 | 14.1 | 5.7 | 1142 | 110.3 M |
+
+The dense response runs as large GEMMs on all threads and its time grows as $N^{3.8}$ between C24 and C32; the local one grows as $N^{2.1}$. The ratio local/dense falls from 4.1 (C24) to 2.5 (C32). The largest response array grows as $N^{2.3}$ (C16 to C24) and $N^{2.1}$ (C24 to C32), not linearly. The extrapolated crossing in time is near C50 to C60 (not measured). The responders per atom still grow (a 9 Å window holds about 45 orbitals of a chain).
