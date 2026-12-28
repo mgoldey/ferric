@@ -1814,6 +1814,7 @@ impl SpinCase for ClosedCase<'_> {
         Ok(Some(RangeTerms {
             ring: Some(local.ring),
             dmp2: local.second_order,
+            local_response: Some(local.counts),
             ..RangeTerms::ABSENT
         }))
     }
@@ -1891,6 +1892,7 @@ fn closed_shell_parts(sc: &ferric_mp2::rimp2::SpinComponents) -> RangeTerms {
         e_ss_split: None,
         dmp2: 2.0 * sc.e_os,
         ring: None,
+        local_response: None,
     }
 }
 
@@ -1952,6 +1954,9 @@ pub struct RangeTerms {
     pub dmp2: f64,
     /// dRPA correlation energy under the operator, Ha, if computed.
     pub ring: Option<f64>,
+    /// The counted work of the local response that made `ring` and `dmp2`
+    /// ([`RsMp2RpaConfig::lr_local_response`]), if it did.
+    pub local_response: Option<crate::lr_local_response::ResponseCounts>,
 }
 
 impl RangeTerms {
@@ -1963,6 +1968,7 @@ impl RangeTerms {
         e_ss_split: None,
         dmp2: f64::NAN,
         ring: None,
+        local_response: None,
     };
 }
 
@@ -2044,6 +2050,7 @@ fn open_shell_terms(c: &ferric_mp2::u_rimp2::URiMp2Components, d_aa: f64, d_bb: 
         e_ss_split: Some((c.e_aa, c.e_bb)),
         dmp2: c.e_ab + 0.5 * (d_aa + d_bb),
         ring: None,
+        local_response: None,
     }
 }
 

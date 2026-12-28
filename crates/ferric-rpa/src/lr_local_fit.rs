@@ -24,8 +24,8 @@ use ferric_mo::intermediates::RpaIntermediates;
 use ferric_mo::mo_factors::ao_source;
 use ferric_mo::mo_stream::stream_dressed_mo_band;
 use ferric_mo::omega_ri::RiFit;
-use ferric_mp2::local_fit_factor::{dress, LocalFit};
-use ferric_mp2::robust_fit::{DenseInputs, FitWindow};
+use ferric_mp2::local_fit_factor::{dress, LocalFit, LocalIntegrals};
+use ferric_mp2::robust_fit::{fit_domains, FitWindow};
 use ferric_scf::ScfResult;
 use ndarray::{Array2, Axis};
 
@@ -96,36 +96,31 @@ pub(crate) fn with_local_fit<R>(
         &ferric_mo::boys::LAMBDA_BOYS_SOLVER,
     )?;
     let (naux, nv, no) = (dfbs.nbasis(), space.nvir, space.nocc);
-    let _held = ferric_core::memory::pool::reserve_global(
-        "rs-mp2-rpa local fit (raw integrals)",
-        8 * naux * no * nv,
-    )?;
-    let (_, f) = ferric_mo::omega_ri::fit_dressing(&RiFit::Faded, op, dfbs, budget)?;
-    let v = coulomb_metric_2c(op, dfbs)?;
-    let b = {
-        let mut src = ao_source(op, obs, dfbs, budget)?;
-        let eye = Array2::<f64>::eye(naux);
-        stream_dressed_mo_band(&mut src, &eye, &boys.c_loc, &c_vir, None)?
-    };
-    let inputs = DenseInputs {
-        dims: dfbs.shell_dims(),
-        offsets: dfbs.shell_offsets(),
-        v: v.view(),
-        b: b.view(),
-        nv,
-    };
     let centres: Vec<[f64; 3]> = boys
         .centers
         .rows()
         .into_iter()
         .map(|r| [r[0], r[1], r[2]])
         .collect();
-    let fits = LocalFit::new(
-        inputs,
-        (&centres, &dfbs.shell_centers()),
-        setting.window(),
-        budget,
+    let (_, f) = ferric_mo::omega_ri::fit_dressing(&RiFit::Faded, op, dfbs, budget)?;
+    let v = coulomb_metric_2c(op, dfbs)?;
+    let domains = fit_domains(&centres, &dfbs.shell_centers(), setting.window());
+    let mut inputs = LocalIntegrals::new(dfbs.shell_dims(), v.clone(), domains.clone(), nv);
+    let _held = ferric_core::memory::pool::reserve_global(
+        "rs-mp2-rpa local fit (integrals of the fit domains)",
+        inputs.bytes(),
     )?;
+    {
+        let mut src = ao_source(op, obs, dfbs, budget)?;
+        let eye = Array2::<f64>::eye(naux);
+        let band = (budget / 8 / (8 * no * nv).max(1)).clamp(1, naux);
+        for first in (0..naux).step_by(band) {
+            let rows = Some((first, (first + band).min(naux)));
+            let b = stream_dressed_mo_band(&mut src, &eye, &boys.c_loc, &c_vir, rows)?;
+            inputs.fill(first, b.view());
+        }
+    }
+    let fits = LocalFit::new(inputs, domains, nv, budget)?;
     let dress = f.dot(&v);
     let prepared = Prepared {
         c_can,

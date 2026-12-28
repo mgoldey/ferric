@@ -101,6 +101,7 @@ pub fn rs_mp2_lr_rpa_local_on(
             e_ss_split: None,
             dmp2: t.dmp2,
             ring: Some(t.ring),
+            local_response: None,
         })
     };
     let full = range(Operator::coulomb())?;
