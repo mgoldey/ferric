@@ -324,10 +324,10 @@ fn response_matrix(
     const WHAT: &str = "rs-mp2-rpa local response: responses of one atom, products of one orbital";
     let nv = data.eps_vir.len();
     let no = coefficients.len();
-    let mut responding: Vec<Rows> = (0..no).map(|_| Rows::default()).collect();
-    let mut reached: Vec<Rows> = (0..no).map(|_| Rows::default()).collect();
     counts.largest_array = held_elements(atoms, data, n);
     let resident = 8 * counts.largest_array;
+    let mut results: Vec<(Array3<f64>, Array3<f64>, Array3<f64>, Array3<f64>)> =
+        Vec::with_capacity(atoms.len());
     let exec = Exec::driver();
     let one_atom =
         |a: &Atom| 8 * 4 * a.functions.len() * (a.responders.len() + a.reached.len()) * nv;
@@ -348,37 +348,52 @@ fn response_matrix(
             let (dr, di) = coupled(data, (atom, f), (&xr, &xi), omega, &mut local);
             (xr, xi, dr, di, local.flops)
         },
-        |k, (xr, xi, dr, di, flops)| {
-            let atom = &atoms[k];
+        |_, (xr, xi, dr, di, flops)| {
             counts.flops += flops;
-            for (q, &i) in atom.responders.iter().enumerate() {
-                responding[i].push(atom.functions.clone(), (&xr, &xi), q);
-            }
-            for (r, &i) in atom.reached.iter().enumerate() {
-                reached[i].push(atom.functions.clone(), (&dr, &di), r);
-            }
+            results.push((xr, xi, dr, di));
         },
     );
+    // For each orbital, the atoms that respond in it and that reach it, with its place there.
+    let (mut responds_in, mut reached_by) = (vec![Vec::new(); no], vec![Vec::new(); no]);
+    for (k, atom) in atoms.iter().enumerate() {
+        atom.responders
+            .iter()
+            .enumerate()
+            .for_each(|(q, &i)| responds_in[i].push((k, q)));
+        atom.reached
+            .iter()
+            .enumerate()
+            .for_each(|(r, &i)| reached_by[i].push((k, r)));
+    }
     let mut t1 = Array2::<f64>::zeros((n, n));
     let mut t2 = Array2::<f64>::zeros((n, n));
+    let rows_of = |places: &[(usize, usize)],
+                   pick: fn(
+        &(Array3<f64>, Array3<f64>, Array3<f64>, Array3<f64>),
+    ) -> (&Array3<f64>, &Array3<f64>)| {
+        let mut rows = Rows::default();
+        for &(k, at) in places {
+            rows.push(atoms[k].functions.clone(), pick(&results[k]), at);
+        }
+        rows
+    };
     let one_orbital = |i: usize| {
-        let (x, d) = (responding[i].functions.len(), reached[i].functions.len());
+        let rows = |places: &[(usize, usize)]| -> usize {
+            places.iter().map(|&(k, _)| atoms[k].functions.len()).sum()
+        };
+        let (x, d) = (rows(&responds_in[i]), rows(&reached_by[i]));
         8 * (2 * x * nv + 2 * d * nv + data.coefficients.functions(i).len() * x + x * d)
     };
     let width =
         WorkerWidth::beside_live((0..no).map(one_orbital).max().unwrap_or(0), resident, None);
     let _charge = width.charge_soft(WHAT, no);
-    let rows = std::sync::Mutex::new((responding, reached));
-    // The rows of an orbital are taken out once, by the one tile that makes its blocks.
     exec.tiles(
         WHAT,
         no,
         width,
         |i| {
-            let (mut xs, mut ds) = {
-                let mut all = rows.lock().expect("rows of orbitals");
-                (std::mem::take(&mut all.0[i]), std::mem::take(&mut all.1[i]))
-            };
+            let mut xs = rows_of(&responds_in[i], |r| (&r.0, &r.1));
+            let mut ds = rows_of(&reached_by[i], |r| (&r.2, &r.3));
             let (xr, xi) = xs.matrices(nv);
             let (dr, di) = ds.matrices(nv);
             let flops = 2.0 * (data.coefficients.functions(i).len() * nv * xr.nrows()) as f64
