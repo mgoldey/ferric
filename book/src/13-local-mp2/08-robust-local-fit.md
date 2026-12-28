@@ -359,3 +359,17 @@ has eigenvalues below $-1$ on chains. Code: `ferric-rpa/src/lr_local_response.rs
 Measured (def2-SVP, frozen core, erf 0.673 Å$^{-1}$, small set 1e-2, fit 4 to 7 Å, coupling 4 to 6 Å, spread 7 to 9 Å; errors against the
 dense response of the global fit in the same small set, dRPA and $\delta$ in µEh): butane $+0.208$, $-0.016$; octane $+1.293$, $+0.017$.
 A numpy implementation (`/home/matt/qc/results/local_rpa/rust/ref_fit.py`) on the same set agrees to 0.01 µEh.
+
+Counted work of the local response (def2-SVP chains $\mathrm{C}_n\mathrm{H}_{2n+2}$, frozen core, erf 0.673 Å$^{-1}$, small set 1e-2, 20 frequencies,
+fit 4 to 7 Å, coupling 4 to 6 Å, spread 7 to 9 Å; from the counters of the run, `lr.local_response`):
+
+| chain | local response, Gflop | fit coefficients, elements | responders per atom | dense response, Gflop (formula $2\,N^2 n_o n_v \cdot 20$) |
+|---|---|---|---|---|
+| C8 | 21.2 | 0.75 M | 28.3 | 4.9 |
+| C12 | 85.0 | 2.0 M | 37.5 | 23 |
+| C16 | 201.1 | 3.8 M | 42.4 | 73 |
+| C24 | 578.5 | 9.2 M | 47.3 | 351 |
+
+The local response does more operations than the dense one up to C24. The responders per atom still grow here
+(a 9 Å window holds about 45 orbitals of a chain), and the work is linear only after that: the growth of the
+work is $n^{3.4}$, $n^{3.0}$ and $n^{2.6}$ between the sizes. The notes of the prototype (NOTES.md section 8) put the crossing near C50.

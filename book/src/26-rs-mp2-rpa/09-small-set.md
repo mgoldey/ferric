@@ -305,6 +305,25 @@ MP2 + LR + mixed rings (`formulation = "mixed-rings"`) has no
 long-range term. Its two rings are Coulomb and short-range,
 and both need the full set, so the setting is refused there.
 
+## A local fit and a local response {#small-set-local}
+
+In the small set the occupied coefficients of the long range can be fitted locally and the
+response made local too. The keys, all in `[mp2]` and read by `rs-mp2-rpa` with `lr_aux_threshold`
+and formulation `"lr-rings"` (erf, closed shell) only, are
+
+| Key (Python) | Meaning |
+|---|---|
+| `lr_local_fit = [inner, outer]` (`lr_local_fit=`) | Å. Each shell is whole within `inner` of the centre of a Boys orbital and absent beyond `outer`. |
+| `lr_coupling = [inner, outer]` (`lr_coupling=`) | Å. The occupied coupling fades over this window. Needs `lr_local_fit` and `lr_spread`. |
+| `lr_spread = [inner, outer]` (`lr_spread=`) | Å. The weight of an orbital in the response of the functions of an atom fades over this window. |
+
+They are off unless named and not read under `[local]`. Without `lr_local_fit` the spread cut is
+refused: on chains its response function has eigenvalues below $-1$. Windows of 4 to 7 Å for the fit,
+4 to 6 Å for the coupling and 7 to 9 Å for the spread are the ones measured; narrower spread windows (5 to 7 Å)
+cost 80 to 170 µEh on chains. The derivation and the numbers are in section @sec:lmp2-robust-local-fit-long-range and
+@sec:lmp2-robust-local-fit-response. The local response did less work than the dense one only
+where the chain is long: see the counts there.
+
 ## Sources
 
 | Source | Used for |
