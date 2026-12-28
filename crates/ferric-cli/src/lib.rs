@@ -4341,6 +4341,7 @@ fn run_rs_mp2_rpa(
         eprintln!("warning: [mp2] omega is ignored when attenuator = \"terf\" (ω is derived from r0 = {r0_ang} Å = {r0:.4} Bohr as ω = 1/(r0·√2))");
     }
 
+    let lr_local = cfg.mp2.lr_local().map_err(CliError::Msg)?;
     let rs_cfg = ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig {
         omega: omega_ang_inv * ferric_core::units::BOHR_INV_PER_ANG_INV,
         attenuator,
@@ -4355,8 +4356,8 @@ fn run_rs_mp2_rpa(
         formulation,
         rings: cfg.mp2.rs_rings(),
         lr_aux_threshold: cfg.mp2.lr_aux_threshold,
-        lr_local_fit: None,
-        lr_local_response: None,
+        lr_local_fit: lr_local.0,
+        lr_local_response: lr_local.1,
         // [rpa] n_quad, quadrature, u0 and trunc_thresh.
         drpa: cfg
             .rpa

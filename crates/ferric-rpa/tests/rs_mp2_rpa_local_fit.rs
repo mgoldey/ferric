@@ -235,3 +235,26 @@ fn a_spread_cut_without_the_local_fit_is_refused() {
     let e = rs_mp2_lr_rpa_on(&aux, &c.scf, &cut).unwrap_err().to_string();
     assert!(e.contains("lr_local_response") && e.contains("lr_local_fit"), "{e}");
 }
+
+/// The counted work of the local response and its time beside the dense response, on the
+/// chains of the table in the notes. Run by hand: `-- --ignored --nocapture counts`.
+#[test]
+#[ignore = "a table of counts, minutes"]
+fn counts() {
+    for n in [8, 12, 16, 24] {
+        let c = alkane(n);
+        let t = std::time::Instant::now();
+        let r = c.run(&local_response((4.0, 6.0), (7.0, 9.0)));
+        let local_s = t.elapsed().as_secs_f64();
+        let k = r.lr.local_response.expect("counts of the local response");
+        println!(
+            "C{n}: local response {:.2} Gflop, largest response array {} elements, fit {} elements, {:.1} responders per atom, {:.1} s",
+            k.flops * 1e-9, k.largest_array, k.fit_elements, k.mean_responders, local_s
+        );
+        if n == 12 || n == 16 {
+            let t = std::time::Instant::now();
+            c.run(&cfg(Some((4.0, 7.0))));
+            println!("C{n}: dense response with the local fit {:.1} s", t.elapsed().as_secs_f64());
+        }
+    }
+}

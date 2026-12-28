@@ -90,6 +90,8 @@ pub struct ResponseCounts {
     /// Elements of the largest array held (responses of all atoms at one frequency are
     /// counted together).
     pub largest_array: usize,
+    /// Elements of the fit coefficients held (`Σ_i |D_i| · nv`).
+    pub fit_elements: usize,
     /// Mean number of orbitals that respond on an atom.
     pub mean_responders: f64,
 }
@@ -112,13 +114,6 @@ struct Atom {
     gz: Array2<f64>,
     /// Orbitals `D x` reaches: the responders and those coupled to them.
     reached: Vec<usize>,
-}
-
-/// `(a, b)` entries of the orbitals of `x` at `rows` among `all`.
-fn positions(all: &[usize], of: &[usize]) -> Vec<usize> {
-    of.iter()
-        .map(|i| all.binary_search(i).expect("orbital listed"))
-        .collect()
 }
 
 /// The ring of the local response, `W T Wᵀ` over the quadrature `grid`.
@@ -153,6 +148,7 @@ pub fn local_ring(
         )));
     }
     let mut counts = ResponseCounts {
+        fit_elements: coefficients.iter().map(Array2::len).sum(),
         mean_responders: atoms.iter().map(|a| a.responders.len() as f64).sum::<f64>()
             / atoms.len().max(1) as f64,
         ..Default::default()
@@ -231,7 +227,31 @@ fn atoms_of(
     Ok(out)
 }
 
-/// The responses of every atom at `omega` and `T`.
+/// The rows of one orbital over the atoms that respond in it (`x`) or that `D x` reaches
+/// (`dx`): the function of each row, and the real and imaginary parts.
+#[derive(Default)]
+struct Rows {
+    functions: Vec<usize>,
+    re: Vec<f64>,
+    im: Vec<f64>,
+}
+
+impl Rows {
+    fn push(&mut self, functions: std::ops::Range<usize>, (re, im): (ArrayView2<'_, f64>, ArrayView2<'_, f64>)) {
+        self.functions.extend(functions);
+        self.re.extend(re.iter());
+        self.im.extend(im.iter());
+    }
+
+    fn matrices(&self, nv: usize) -> (Array2<f64>, Array2<f64>) {
+        let shape = (self.functions.len(), nv);
+        let make = |v: &Vec<f64>| Array2::from_shape_vec(shape, v.clone()).expect("rows of nv");
+        (make(&self.re), make(&self.im))
+    }
+}
+
+/// The responses of every atom at `omega` and `T`, assembled orbital by orbital: the
+/// rows of an orbital over all atoms are contiguous, so each orbital is a few products.
 fn response_matrix(
     data: &ResponseData<'_>,
     (f, coefficients, atoms): (&Array2<f64>, &[Array2<f64>], &[Atom]),
@@ -240,57 +260,41 @@ fn response_matrix(
     counts: &mut ResponseCounts,
 ) -> Array2<f64> {
     let nv = data.eps_vir.len();
-    let rows_of = |i: usize| -> Vec<usize> {
-        data.coefficients.functions(i).to_vec()
-    };
-    let mut x: Vec<(Array3<f64>, Array3<f64>)> = Vec::new();
-    let mut dx: Vec<(Array3<f64>, Array3<f64>)> = Vec::new();
-    let mut held = 0;
+    let no = coefficients.len();
+    let mut responding: Vec<Rows> = (0..no).map(|_| Rows::default()).collect();
+    let mut reached: Vec<Rows> = (0..no).map(|_| Rows::default()).collect();
     for atom in atoms {
         let (xr, xi) = respond(data, atom, coefficients, omega, nv, counts);
         let (dr, di) = coupled(data, atom, f, (&xr, &xi), omega, nv, counts);
-        held += 2 * (xr.len() + dr.len());
-        x.push((xr, xi));
-        dx.push((dr, di));
+        for (q, &i) in atom.responders.iter().enumerate() {
+            let at = |a: &Array3<f64>| a.slice(s![.., q, ..]).to_owned();
+            responding[i].push(atom.functions.clone(), (at(&xr).view(), at(&xi).view()));
+        }
+        for (r, &i) in atom.reached.iter().enumerate() {
+            let at = |a: &Array3<f64>| a.slice(s![.., r, ..]).to_owned();
+            reached[i].push(atom.functions.clone(), (at(&dr).view(), at(&di).view()));
+        }
     }
+    let held: usize = responding.iter().chain(&reached).map(|r| 2 * r.re.len()).sum();
     counts.largest_array = counts.largest_array.max(held);
     let mut t1 = Array2::<f64>::zeros((n, n));
     let mut t2 = Array2::<f64>::zeros((n, n));
-    for (a, atom) in atoms.iter().enumerate() {
-        for (q, &i) in atom.responders.iter().enumerate() {
-            let rows = rows_of(i);
-            let xr = x[a].0.slice(s![.., q, ..]);
-            let block = coefficients[i].dot(&xr.t());
-            counts.flops += 2.0 * (rows.len() * nv * xr.nrows()) as f64;
-            for (r, &p) in rows.iter().enumerate() {
-                for (k, col) in atom.functions.clone().enumerate() {
-                    t1[(p, col)] += block[(r, k)];
-                }
+    for i in 0..no {
+        let (xr, xi) = responding[i].matrices(nv);
+        let (dr, di) = reached[i].matrices(nv);
+        let rows = data.coefficients.functions(i);
+        let block = coefficients[i].dot(&xr.t());
+        counts.flops += 2.0 * (rows.len() * nv * xr.nrows()) as f64;
+        for (r, &p) in rows.iter().enumerate() {
+            for (c, &q) in responding[i].functions.iter().enumerate() {
+                t1[(p, q)] += block[(r, c)];
             }
         }
-        for (b, other) in atoms.iter().enumerate() {
-            let shared: Vec<usize> = atom
-                .responders
-                .iter()
-                .copied()
-                .filter(|i| other.reached.binary_search(i).is_ok())
-                .collect();
-            if shared.is_empty() {
-                continue;
-            }
-            let (pa, pb) = (positions(&atom.responders, &shared), positions(&other.reached, &shared));
-            let pick = |arr: &Array3<f64>, at: &[usize]| {
-                let rows = arr.shape()[0];
-                Array2::from_shape_fn((rows, at.len() * nv), |(p, c)| arr[(p, at[c / nv], c % nv)])
-            };
-            let (ar, ai) = (pick(&x[a].0, &pa), pick(&x[a].1, &pa));
-            let (br, bi) = (pick(&dx[b].0, &pb), pick(&dx[b].1, &pb));
-            let block = ar.dot(&br.t()) - ai.dot(&bi.t());
-            counts.flops += 4.0 * (ar.nrows() * br.nrows() * ar.ncols()) as f64;
-            for (r, p) in atom.functions.clone().enumerate() {
-                for (k, q) in other.functions.clone().enumerate() {
-                    t2[(p, q)] += block[(r, k)];
-                }
+        let block = xr.dot(&dr.t()) - xi.dot(&di.t());
+        counts.flops += 4.0 * (xr.nrows() * dr.nrows() * nv) as f64;
+        for (r, &p) in responding[i].functions.iter().enumerate() {
+            for (c, &q) in reached[i].functions.iter().enumerate() {
+                t2[(p, q)] += block[(r, c)];
             }
         }
     }

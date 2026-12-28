@@ -2612,6 +2612,16 @@ pub struct Mp2Cfg {
     /// (between 0 and 1; a smaller value keeps more). The Coulomb and
     /// short-range MP2 keep the full set. Omitted: the full set everywhere.
     pub lr_aux_threshold: Option<f64>,
+    /// `rs-mp2-rpa`, `lr_aux_threshold` set: fit the occupied coefficients of the
+    /// long range locally, `[inner, outer]` in Å (whole shells within `inner` of the
+    /// orbital's centre, none beyond `outer`). Omitted: the global fit.
+    pub lr_local_fit: Option<Vec<f64>>,
+    /// `rs-mp2-rpa`, with `lr_local_fit` and `lr_spread`: fade of the occupied coupling
+    /// `[inner, outer]` in Å in the local response of the long-range dRPA.
+    pub lr_coupling: Option<Vec<f64>>,
+    /// `rs-mp2-rpa`, with `lr_local_fit` and `lr_coupling`: fade `[inner, outer]` in Å of
+    /// the spread of the response over the orbitals.
+    pub lr_spread: Option<Vec<f64>>,
     /// Bonded (shorter-range) terfc cutoff **r0(1)** in **Å**, used ONLY by
     /// `method.kind = "scs-mp2-2terfc"`. Omitted: 0.75 Å for aug-cc-pVTZ (the
     /// SCS-MP2(2terfc, aTZ) fit, J. Phys. Chem. B 118, 6519 (2014)); any other
@@ -2915,6 +2925,62 @@ impl Mp2Cfg {
         }
         ferric_integrals::long_range_aux::check_threshold(threshold)
             .map_err(|e| format!("[mp2] {e}"))
+    }
+
+    /// Whether any of the keys of the local long range is set.
+    pub fn lr_local_set(&self) -> bool {
+        self.lr_local_fit.is_some() || self.lr_coupling.is_some() || self.lr_spread.is_some()
+    }
+
+    /// `[mp2] lr_local_fit`, `lr_coupling`, `lr_spread` as the settings of the run: the
+    /// local fit needs `lr_aux_threshold`, the local response needs the local fit, and the
+    /// two fades of the response come together.
+    pub fn lr_local(
+        &self,
+    ) -> Result<
+        (
+            Option<ferric_rpa::lr_local_fit::LrLocalFit>,
+            Option<ferric_rpa::lr_local_response::LrLocalResponse>,
+        ),
+        String,
+    > {
+        let window = |key: &str, v: &Option<Vec<f64>>| -> Result<Option<(f64, f64)>, String> {
+            match v.as_deref() {
+                None => Ok(None),
+                Some(&[a, b]) => Ok(Some((a, b))),
+                Some(_) => Err(format!("[mp2] {key} takes two numbers, [inner, outer] in Å")),
+            }
+        };
+        let fit = window("lr_local_fit", &self.lr_local_fit)?;
+        let (coupling, spread) = (
+            window("lr_coupling", &self.lr_coupling)?,
+            window("lr_spread", &self.lr_spread)?,
+        );
+        if (fit.is_some() || coupling.is_some()) && self.lr_aux_threshold.is_none() {
+            return Err("[mp2] lr_local_fit and lr_coupling are fitted in the small set: set \
+                 lr_aux_threshold"
+                .to_string());
+        }
+        let fit = fit.map(|(inner, outer)| ferric_rpa::lr_local_fit::LrLocalFit { inner, outer });
+        let response = match (coupling, spread) {
+            (None, None) => None,
+            (Some(coupling), Some(spread)) => {
+                if fit.is_none() {
+                    return Err("[mp2] lr_coupling and lr_spread need lr_local_fit: a spread cut \
+                         without the local fit gives a response function with eigenvalues below -1"
+                        .to_string());
+                }
+                Some(ferric_rpa::lr_local_response::LrLocalResponse { coupling, spread })
+            }
+            _ => return Err("[mp2] lr_coupling and lr_spread are set together".to_string()),
+        };
+        if let Some(f) = &fit {
+            f.validate().map_err(|e| format!("[mp2] {e}"))?;
+        }
+        if let Some(r) = &response {
+            r.validate().map_err(|e| format!("[mp2] {e}"))?;
+        }
+        Ok((fit, response))
     }
 
     /// The parsed `[mp2] rings` (validated by [`Mp2Cfg::validate_rs_rings`]).
@@ -6105,6 +6171,13 @@ impl Config {
                  separate inputs, or remove [local] to scan exactly"
             ));
         }
+        if m.lr_local_set() {
+            return Err(
+                "[mp2] lr_local_fit, lr_coupling and lr_spread are not read under [local]: \
+                 remove one of the two"
+                    .to_string(),
+            );
+        }
         if m.lr_aux_threshold.is_some() {
             return Err(
                 "[mp2] lr_aux_threshold is not read under [local], whose masks fit every range in \
@@ -6562,6 +6635,13 @@ impl Config {
         self.mp2.validate_rs_scan_keys(kind)?;
         self.mp2.validate_rs_rings(kind)?;
         self.mp2.validate_lr_aux(kind)?;
+        self.mp2.lr_local()?;
+        if kind != "rs-mp2-rpa" && self.mp2.lr_local_set() {
+            return Err(format!(
+                "[mp2] lr_local_fit, lr_coupling and lr_spread are read by method.kind = \"rs-mp2-rpa\" only; \
+                 kind = \"{kind}\" would silently ignore them"
+            ));
+        }
 
         if let Some(w) = self.mp2.terf_omega {
             if kind != "rs-mp2-rpa" || self.mp2.attenuator.as_deref() != Some("terf") {
