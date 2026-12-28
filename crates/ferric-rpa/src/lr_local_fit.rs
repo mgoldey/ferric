@@ -1,0 +1,140 @@
+//! The long-range factor of `rs-mp2-rpa` (`lr-rings`) from a LOCAL fit of the
+//! occupied coefficients in the small fitting set
+//! ([`crate::rs_mp2_rpa::RsMp2RpaConfig::lr_local_fit`]).
+//!
+//! Each Boys-localized occupied `i` is fitted on the shells within a smooth window of
+//! its centre ([`ferric_mp2::local_fit_factor`], the penalty fit of
+//! [`ferric_mp2::robust_fit`] with the long-range metric). The factor is the fitted
+//! integrals dressed by the metric factor `F` of the exact route, `b = F V c`, so a
+//! window that holds every shell returns the exact factor `F B`. The occupieds are
+//! rotated back to the canonical ones (the energies are those of the canonical
+//! orbitals) and the existing dRPA and second-order code read the result; both read
+//! the same fit.
+//! Derivation: `book/src/13-local-mp2/08-robust-local-fit.md`, "Local fit of the long
+//! range"; check: `scripts/sympy/lr_local_fit_check.py`.
+
+use ferric_core::orbitals::OrbitalSpaces;
+use ferric_core::units::ANGSTROM_TO_BOHR;
+use ferric_core::FerricError;
+use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::oneelectron::{dipole, overlap};
+use ferric_integrals::operator::Operator;
+use ferric_integrals::threeindex::coulomb_metric_2c;
+use ferric_mo::intermediates::RpaIntermediates;
+use ferric_mo::mo_factors::ao_source;
+use ferric_mo::mo_stream::stream_dressed_mo_band;
+use ferric_mo::omega_ri::RiFit;
+use ferric_mp2::local_fit_factor::{dress, LocalFit};
+use ferric_mp2::robust_fit::{DenseInputs, FitWindow};
+use ferric_scf::ScfResult;
+use ndarray::{Array2, Axis};
+
+/// Jacobi sweeps of the occupied Boys localization.
+const BOYS_SWEEPS: usize = 200;
+
+/// The window (Ångström) over which an aux shell fades out of the fit of an
+/// occupied: whole up to `inner`, absent from `outer` on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LrLocalFit {
+    pub inner: f64,
+    pub outer: f64,
+}
+
+impl LrLocalFit {
+    /// The window of the setting, in Bohr.
+    pub fn window(&self) -> FitWindow {
+        FitWindow {
+            inner: self.inner * ANGSTROM_TO_BOHR,
+            outer: self.outer * ANGSTROM_TO_BOHR,
+        }
+    }
+
+    /// A window with `0 < inner < outer`, both finite.
+    pub fn validate(&self) -> Result<(), FerricError> {
+        let ok = self.inner.is_finite() && self.inner > 0.0 && self.outer > self.inner;
+        if !ok || !self.outer.is_finite() {
+            return Err(FerricError::General(format!(
+                "lr_local_fit window ({}, {}) A: need 0 < inner < outer",
+                self.inner, self.outer
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// The factor `b_ov` of `op` (the long range, in the aux set `dfbs`) from the local fits.
+pub(crate) fn local_fit_intermediates(
+    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+    op: Operator,
+    (rhf, spaces): (&ScfResult, &OrbitalSpaces),
+    (setting, budget): (&LrLocalFit, usize),
+) -> Result<RpaIntermediates, FerricError> {
+    setting.validate()?;
+    let space = *spaces.closed_shell()?;
+    let (c_can, c_vir) = space.active_blocks(rhf.mos_r())?;
+    let dip = dipole(obs, [0.0; 3])?;
+    let (boys, _) = ferric_mo::boys::lambda_boys_localize_checked(
+        &c_can,
+        &dip,
+        rhf.fock_r(),
+        0.0,
+        BOYS_SWEEPS,
+        &ferric_mo::boys::LAMBDA_BOYS_SOLVER,
+    )?;
+    let (naux, nv, no) = (dfbs.nbasis(), space.nvir, space.nocc);
+    let _held = ferric_core::memory::pool::reserve_global(
+        "rs-mp2-rpa local fit (raw and fitted integrals)",
+        16 * naux * no * nv,
+    )?;
+    let (_, f) = ferric_mo::omega_ri::fit_dressing(&RiFit::Faded, op, dfbs, budget)?;
+    let v = coulomb_metric_2c(op, dfbs)?;
+    let b = {
+        let mut src = ao_source(op, obs, dfbs, budget)?;
+        let eye = Array2::<f64>::eye(naux);
+        stream_dressed_mo_band(&mut src, &eye, &boys.c_loc, &c_vir, None)?
+    };
+    let inputs = DenseInputs {
+        dims: dfbs.shell_dims(),
+        offsets: dfbs.shell_offsets(),
+        v: v.view(),
+        b: b.view(),
+        nv,
+    };
+    let centres: Vec<[f64; 3]> = boys
+        .centers
+        .rows()
+        .into_iter()
+        .map(|r| [r[0], r[1], r[2]])
+        .collect();
+    let fits = LocalFit::new(
+        inputs,
+        (&centres, &dfbs.shell_centers()),
+        setting.window(),
+        budget,
+    )?;
+    let b_loc = dress(&fits, f.dot(&v).view())?;
+    drop(fits);
+    drop(b);
+    let t = c_can.t().dot(&overlap(obs).dot(&boys.c_loc));
+    Ok(RpaIntermediates {
+        b_ov: canonical_occupieds(&b_loc, &t, (no, nv)),
+        v_inv_sqrt: f,
+        nocc: space.nocc,
+        nvir: space.nvir,
+        nocc_total: space.nocc_total,
+        first_occ: space.first_occ,
+        naux,
+    })
+}
+
+/// `b[:, (j, a)] = Σ_i t[j, i] b_loc[:, (i, a)]`: the occupied index back to the
+/// canonical orbitals, `t = C_canᵀ S C_loc`.
+fn canonical_occupieds(b_loc: &Array2<f64>, t: &Array2<f64>, (no, nv): (usize, usize)) -> Array2<f64> {
+    let mut out = Array2::<f64>::zeros(b_loc.raw_dim());
+    for (from, mut to) in b_loc.axis_iter(Axis(0)).zip(out.axis_iter_mut(Axis(0))) {
+        let m = from.into_shape_with_order((no, nv)).expect("(occupied, virtual) rows");
+        let x = t.dot(&m);
+        to.assign(&x.into_shape_with_order(no * nv).expect("one row"));
+    }
+    out
+}

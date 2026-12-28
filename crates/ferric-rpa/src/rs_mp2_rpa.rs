@@ -255,6 +255,10 @@ pub struct RsMp2RpaConfig {
     /// [`RsMp2RpaFormulation::LrRings`] only. The terf long range is then fitted in the erf
     /// metric of the same omega ([`ferric_mo::metric_factor::CrossDressing`]).
     pub lr_aux_threshold: Option<f64>,
+    /// Fit the occupied coefficients of the small-set long range locally
+    /// ([`crate::lr_local_fit`]), in this window (Å). `None` (default) fits them
+    /// globally. Needs `lr_aux_threshold`; `LrRings` and the erf long range only.
+    pub lr_local_fit: Option<crate::lr_local_fit::LrLocalFit>,
 }
 
 /// The terf radius `r0` (Bohr) unless one is named: by `omega = 1/(r0 √2)` the
@@ -274,6 +278,7 @@ impl Default for RsMp2RpaConfig {
             formulation: RsMp2RpaFormulation::LrRings,
             rings: RingSelection::Needed,
             lr_aux_threshold: None,
+            lr_local_fit: None,
         }
     }
 }
@@ -1226,6 +1231,7 @@ fn scan_impl(
     ferric_scf::occupations::require_gap(mol, rhf, "rs-mp2-rpa")?;
     let need = &ranges_needed(formulations, cfg.rings);
     let terf = &lr_terf_flags(ops, cfg)?;
+    refuse_unsupported_local_fit(cfg, terf, matches!(rhf.spin, ferric_scf::Spin::Restricted))?;
     if terf.iter().any(|&t| t) && need.contains(&Range::Lr) {
         refuse_unsupported_signed_drpa(cfg)?;
     }
@@ -1284,6 +1290,32 @@ fn refuse_small_set_of_rings(
         ));
     }
     Ok(())
+}
+
+/// Refuse `lr_local_fit` without the small set, for a terf long range and for an
+/// open-shell reference, and a window that is none.
+fn refuse_unsupported_local_fit(
+    cfg: &RsMp2RpaConfig,
+    terf: &[bool],
+    closed_shell: bool,
+) -> Result<(), FerricError> {
+    let Some(local) = &cfg.lr_local_fit else {
+        return Ok(());
+    };
+    local.validate()?;
+    let why = if cfg.lr_aux_threshold.is_none() {
+        "lr_aux_threshold unset: the local fit is of the small set"
+    } else if terf.iter().any(|&t| t) {
+        "a terf long range"
+    } else if !closed_shell {
+        "an open-shell reference"
+    } else {
+        return Ok(());
+    };
+    Err(FerricError::unsupported(
+        format!("rs-mp2-rpa lr_local_fit with {why}"),
+        "the local fit serves the erf long range of a closed-shell lr-rings in the small set",
+    ))
 }
 
 /// The numbers of every point of `pass`: all from `run(dfbs)`, or with
@@ -1717,6 +1749,10 @@ impl SpinCase for ClosedCase<'_> {
     fn build(&self, op: Operator, _held: bool, fit: &RiFit) -> Result<Self::Inter, FerricError> {
         let c = &self.ctx;
         let (basis, budget) = ((c.obs, c.dfbs), c.ao_budget()?);
+        if let (RiFit::Faded, Some(local)) = (fit, &c.cfg.lr_local_fit) {
+            let both = (self.rhf, &c.spaces);
+            return crate::lr_local_fit::local_fit_intermediates(basis, op, both, (local, c.budget_bytes));
+        }
         let it = closed_intermediates(basis, (op, fit), self.rhf, &c.spaces, budget)?;
         c.warn_rss("RS-MP2-RPA RpaIntermediates build", op);
         Ok(it)

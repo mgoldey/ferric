@@ -399,6 +399,12 @@ pub struct OrbitalFit<'a> {
 }
 
 impl OrbitalFit<'_> {
+    /// The coefficients on the functions of the domain (rows, in the order of its
+    /// shells) for every column of the fit.
+    pub fn coefficients(&self) -> ArrayView2<'_, f64> {
+        self.x.slice(s![..self.frame.fitted, ..])
+    }
+
     /// The rows of shell `p`, which is listed.
     fn shell(&self, dims: &[usize], p: usize) -> ArrayView2<'_, f64> {
         let first = self.frame.first[p];
@@ -821,6 +827,11 @@ impl<'a> FitStore<'a> {
     /// unless they are made again for each reader.
     pub fn solves(&self) -> usize {
         self.solves.load(Ordering::Relaxed)
+    }
+
+    /// The domain of occupied `k`.
+    pub fn domain(&self, k: usize) -> &FitDomain {
+        &self.frames[k].domain
     }
 
     /// The number of occupieds.

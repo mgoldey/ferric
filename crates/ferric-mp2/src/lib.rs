@@ -36,6 +36,7 @@ pub mod lmp2_certificate;
 pub mod lmp2_mask_certificate;
 /// The one early memory check of every local (amplitude-threshold) method.
 pub mod local_memory;
+pub mod local_fit_factor;
 pub mod local_operators;
 /// Amplitude-threshold local OP-MP3 (one pattern for both orders).
 pub mod local_opmp3;
