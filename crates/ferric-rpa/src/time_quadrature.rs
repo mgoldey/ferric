@@ -282,7 +282,7 @@ mod tests {
         let wide = time_grid((0.57, 4.6), (&f, &w)).unwrap();
         let (f, w) = nodes((0.05, 4.6));
         let narrow_gap = time_grid((0.05, 4.6), (&f, &w)).unwrap();
-        assert!(narrow_gap.times.len() >= wide.times.len());
+        assert!(narrow_gap.times.len() > wide.times.len());
         assert!(narrow_gap.kernel_error < KERNEL_BOUND);
         assert!(time_grid((1.0, 0.5), (&f, &w)).is_err());
     }

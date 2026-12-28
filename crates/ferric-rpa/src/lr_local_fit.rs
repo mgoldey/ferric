@@ -117,6 +117,13 @@ pub(crate) fn with_local_fit<R>(
     let (_, f) = ferric_mo::omega_ri::fit_dressing(&RiFit::Faded, op, dfbs, budget)?;
     let v = coulomb_metric_2c(op, dfbs)?;
     let domains = fit_domains(&centres, &dfbs.shell_centers(), setting.window());
+    if let Some(k) = domains.iter().position(|d| d.shells.is_empty()) {
+        return Err(FerricError::General(format!(
+            "rs-mp2-rpa lr_local_fit: no auxiliary function of the small set lies within the \
+             window ({}, {}) A of occupied {k}; widen lr_local_fit",
+            setting.inner, setting.outer
+        )));
+    }
     let shell_dims = dfbs.shell_dims();
     let domain_elements: usize = domains
         .iter()

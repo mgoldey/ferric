@@ -200,6 +200,18 @@ fn settings_the_local_response_ignores_are_refused_by_name() {
     rs_mp2_lr_rpa_on(&aux, &c.scf, &dense).unwrap();
 }
 
+/// An orbital with no auxiliary function inside the window is refused with the key that is to
+/// widen, not with the fit radius of another method.
+#[test]
+fn an_orbital_without_a_nearby_fitting_function_names_lr_local_fit() {
+    let c = alkane(4);
+    let aux = c.sys.prepare_aux(&c.aux).unwrap();
+    let e = rs_mp2_lr_rpa_on(&aux, &c.scf, &c.frozen(&cfg(Some((0.01, 0.02)))))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("lr_local_fit") && e.contains("occupied"), "{e}");
+}
+
 #[test]
 fn unsupported_settings_are_refused_by_name() {
     let c = alkane(4);
