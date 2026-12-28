@@ -305,3 +305,29 @@ be negative, but not below $-\lVert\delta^{\mathsf T}V\delta\rVert$. The local M
 do not use the sign. The ring equations of dRPA (chapter @sec:rpa) need
 $(\epsilon_a - \epsilon_i)\,\delta_{ij}\delta_{ab} + 4J_{ia,jb}$ to be positive definite. That holds as long
 as $4\lVert\delta^{\mathsf T}V\delta\rVert$ is below the smallest $\epsilon_a - \epsilon_i$.
+
+## Local fit of the long range {#lmp2-robust-local-fit-long-range}
+
+The long-range dRPA of `rs-mp2-rpa` with formulation `lr-rings` needs the factor
+$b_{ia} = F\,(P|\mathrm{erf}|ia)$ of the long-range operator in the small fitting set
+(`lr_aux_threshold`), with $V$ the erf metric of that set and $F$ its metric factor
+($F V F^{\mathsf T} = 1$ up to the faded modes). The global fit gives
+$b = F V\,V^{-1}B = FB$. The local fit replaces $V^{-1}B_i$ of each Boys-localized
+occupied $i$ by the coefficients of the penalty fit of this section,
+
+$$ c_i = g\,(g V g + u V_0)^{-1} g B_i, \qquad b_i = F V c_i, \label{eq:lmp2-rlf-lr} $$
+
+on the shells of the small set, with the window $r_1$ to $r_2$ in Å measured from the
+centre of $i$ (setting `lr_local_fit = (r_1, r_2)`; the window of the Coulomb fit keeps its
+ratio 1.3). With $u = 0$ everywhere, (@eq:lmp2-rlf-lr) is $FB$: a window that holds the
+whole set returns the global factor, which the test `a_window_that_holds_every_shell_is_the_global_fit` checks to 1e-9 Ha.
+The occupied index is then rotated back to the canonical orbitals ($t = C_{\mathrm{can}}^{\mathsf T} S\, C_{\mathrm{loc}}$),
+because the dRPA energy of the dense route is written for canonical orbital energies.
+The second-order term is read from the same $b$, so the error of the fit is the same in
+$\mathrm{dRPA}[\mathrm{lr}]$ and $\mathrm{dMP2}[\mathrm{lr}]$ and cancels in their difference.
+The coefficients are handed on behind `ferric_mp2::local_fit_factor::OccupiedCoefficients`.
+
+Measured (def2-SVP, frozen core, erf 0.673 Å$^{-1}$, small set 1e-2, error against the global fit of the same small set,
+dRPA and $\delta$ in µEh): octane, window 4 to 7 Å, $+1.263$ and $-0.023$; window 3 to 5 Å, $+2.73$ and $+0.69$.
+Butane, window 2 to 3 Å, $+25.96$ and $-3.96$. A numpy implementation on the same set
+(`/home/matt/qc/results/local_rpa/rust/ref_fit.py`) agrees to 0.1 µEh. Check of the identities: `scripts/lr_local_fit_sympy.py`.
