@@ -143,10 +143,26 @@ fn unsupported_settings_are_refused_by_name() {
 /// is above 1e-7 Ha.
 #[test]
 fn no_step_where_atoms_cross_the_window() {
+    no_step(&|| cfg(Some((2.0, 3.0))));
+}
+
+/// The same path with the fades of the response: coupling 3 to 4.5 A, spread 4 to 6 A.
+#[test]
+fn no_step_where_atoms_cross_the_response_fades() {
+    no_step(&|| RsMp2RpaConfig {
+        lr_local_response: Some(LrLocalResponse {
+            coupling: (3.0, 4.5),
+            spread: (4.0, 6.0),
+        }),
+        ..cfg(Some((4.0, 7.0)))
+    });
+}
+
+fn no_step(local: &dyn Fn() -> RsMp2RpaConfig) {
     let points: Vec<(f64, f64)> = (0..=25)
         .map(|k| {
             let c = stretched(4, 0.01 * k as f64);
-            let (g, r) = (c.run(&cfg(None)), c.run(&cfg(Some((2.0, 3.0)))));
+            let (g, r) = (c.run(&cfg(None)), c.run(&local()));
             (ring(&r) - ring(&g), delta(&r) - delta(&g))
         })
         .collect();
