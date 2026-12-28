@@ -285,7 +285,8 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// within `inner` of the orbital's centre and absent beyond `outer`. Off unless given.
 /// `lr_propagator` (`(inner, outer)` in Angstrom, with `lr_local_fit`): the response of the
 /// long-range dRPA is made in imaginary time with the occupied propagator faded over the window
-/// (8 to 10 Angstrom is the measured choice). The counted work is `result.lr.local_response`.
+/// (8 to 10 Angstrom is the measured choice). The windows, the number of times and the kernel error of
+/// the time grid are in `result.certificate`.
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).

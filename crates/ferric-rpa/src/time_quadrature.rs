@@ -5,7 +5,7 @@
 //! (geometrically spaced) and over the frequencies of the run, the weights `g_k(ω)` by a linear
 //! least squares for each frequency (variable projection). The grid depends on the energy range
 //! and the frequencies alone. [`time_grid`] starts at [`DEFAULT_TIMES`] and adds two times at a time
-//! until the largest relative error is below [`KERNEL_BOUND`], so a small gap never loses accuracy
+//! until the largest weighted relative error ([`TimeGrid::kernel_error`]) is below [`KERNEL_BOUND`], so a small gap never loses accuracy
 //! without the error being printed by the caller. The equations are in `book/src/26-rs-mp2-rpa/10-imaginary-time.md`.
 
 use ferric_core::exec::{Exec, WorkerWidth};
@@ -17,7 +17,8 @@ use ndarray::{Array1, Array2};
 pub const DEFAULT_TIMES: usize = 12;
 /// Most times a grid may need before it is refused.
 pub const MAX_TIMES: usize = 30;
-/// Largest relative error `|Δ(d/(d²+ω²))| · d` the grid may have.
+/// Largest weighted relative error `|Δ(d/(d²+ω²))| · d` the grid may have (the error of each
+/// frequency scaled by its weight in the energy, see [`TimeGrid::kernel_error`]).
 pub const KERNEL_BOUND: f64 = 3e-5;
 /// Points of the `d` grid the error is measured on.
 const POINTS: usize = 400;
@@ -35,7 +36,11 @@ pub struct TimeGrid {
     pub times: Vec<f64>,
     /// `g_k(ω_m)`, rows `k`, columns `m`.
     pub weights: Array2<f64>,
-    /// Largest `|Δ| d` over the `d` grid and the frequencies.
+    /// Largest `|Δ| d` over the `d` grid and the frequencies, where the error of each
+    /// frequency is multiplied by `s_m / max s`, `s_m = w_m · max_d d/(d² + ω_m²)` (the weight of
+    /// the node times the largest kernel there): the error as it enters the energy. A frequency
+    /// of little weight can have a relative error larger than this number; at the heaviest it
+    /// is this number.
     pub kernel_error: f64,
 }
 

@@ -447,8 +447,9 @@ above zero (the response does not truncate); `[rpa] n_quad`, `quadrature` and `u
 
 `lr_local_fit` fits the occupied coefficients of the long range in the small set, each shell whole within
 `inner` of the centre of a Boys-localized orbital and absent beyond `outer`. `lr_propagator` computes the
-dRPA in imaginary time with the occupied propagator faded between its two numbers. The result carries the counted
-operations and the error of the time grid (`lr.local_response`).
+dRPA in imaginary time with the occupied propagator faded between its two numbers. The printout, the run log and the certificate carry both
+windows, the number of times and the error of the time grid (the relative error of the exponential sum, each frequency scaled by
+its weight in the energy).
 
 They are faster for chains of about 24 carbons and more. For a compact molecule of the same size they
 have not been measured. Straight alkanes, def2-SVP with def2-svp-rifit, `lr_aux_threshold` 1e-2, erf

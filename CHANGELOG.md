@@ -31,8 +31,10 @@ the files only.
     or more, the error of the exponential sum printed), with the occupied propagator faded over the
     window; 8 to 10 is the measured choice. It needs `lr_local_fit` and is refused without it. The
     second-order term subtracted from the ring is that of the same response. The result has
-    `lr.local_response` (the counted operations, the largest array, the times and their kernel error) and
-    `lr.ring_seconds`.
+    the number of times and their kernel error (the relative error of the exponential sum, each frequency
+    scaled by its weight in the energy) in the printout, the certificate and the run log
+    (`local_long_range`, with both windows), and the counted operations in `lr.local_response` of the
+    Rust result.
 
   They pay off for chains of about 24 carbons and more. Straight alkanes, def2-SVP, `lr_aux_threshold`
   1e-2, erf 0.673 Å⁻¹, 6 threads: the fit and the dRPA part together take 11.2 s at C48 against 36.4 s

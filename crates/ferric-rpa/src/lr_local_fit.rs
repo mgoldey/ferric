@@ -33,7 +33,7 @@ use ndarray::{Array2, Axis};
 /// large set needs: at `lr_aux_threshold` 1e-6 the cuts 1e-5 and 1e-6 moved delta of
 /// octane by 23 uEh (`a_window_that_holds_every_shell_is_the_global_fit`); with these, a
 /// window that holds every shell is the global fit to 1e-9 Ha from 1e-2 to 1e-6, and
-/// dodecane moves by less than 1e-8 Ha (`the_cuts_of_the_fit_integrals_are_below_1e_8_ha`).
+/// dodecane moves by less than 1e-12 Ha (`the_cuts_of_the_fit_integrals_are_below_1e_8_ha`).
 const STRIP_CUTS: StripCuts = StripCuts {
     ao_tail: 1e-7,
     schwarz_skip: 1e-9,
@@ -59,6 +59,18 @@ impl LrLocalFit {
         FitWindow {
             inner: self.inner * ANGSTROM_TO_BOHR,
             outer: self.outer * ANGSTROM_TO_BOHR,
+        }
+    }
+
+    /// The windows of the setting for a certificate or a printout (Å).
+    pub fn describe(&self) -> String {
+        let fit = format!("lr_local_fit {} to {} A", self.inner, self.outer);
+        match &self.response {
+            Some(r) => format!(
+                "{fit}, lr_propagator {} to {} A",
+                r.propagator.0, r.propagator.1
+            ),
+            None => fit,
         }
     }
 

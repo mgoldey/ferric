@@ -341,7 +341,14 @@ there, the weight of the quadrature node times the largest kernel. The weights
 $g_k(\omega_m)$ come from a linear least squares at each frequency for the times of the moment, and the times from a
 Levenberg-Marquardt search. `time_grid` starts at 12 times and adds two until the largest relative error is
 below $3\cdot10^{-5}$ (`KERNEL_BOUND`). Above 30 times it refuses the run with the range and the error in the message.
-The error is printed with the counts (`kernel_error`). The chains of section @sec:imaginary-time-measured need 12 times.
+The number of times and the error are printed with the windows of the run (`imaginary-time grid: 12 times, kernel error ...`) and
+carried in the certificate and the run log (`local_long_range`). The chains of section @sec:imaginary-time-measured need 12 times.
+
+**The printed error is weighted.** The error `kernel_error` (the bound above) is not the plain $|\Delta|\,d$. The target of each
+frequency $\omega_m$ is scaled by $s_m/s_{\max}$ with $s_m = w_m \max_d d/(d^2 + \omega_m^2)$, the weight of the node times the
+largest kernel there, so that `kernel_error` is the largest of $(s_m/s_{\max})\,|\Delta_m(d)|\,d$. At the heaviest frequency it is the
+relative error itself. A frequency of less weight can have a relative error larger by $s_{\max}/s_m$, which enters the energy
+with that weight. The bound $\epsilon$ in the next paragraph is the relative error of the frequency it is read at.
 
 **What the bound means.** If $|\Delta(d)|\,d \le \epsilon$ for the error $\Delta(d)$ of the sum, then
 $-\epsilon/d \le \Delta(d) \le \epsilon/d$ for each gap. Every pair adds a positive outer product, so the error
@@ -382,9 +389,14 @@ their supports are evaluated, and the values go straight into the rows of the do
 auxiliary functions times all occupieds and virtuals is never held.
 
 Two cuts are fixed in `ferric-rpa/src/lr_local_fit.rs::STRIP_CUTS`. A part of an orbital on an atom whose norm is below
-$10^{-5}$ is not read, and a shell triple whose Schwarz bound is below $10^{-6}$ is not evaluated. Both are
-smooth switches of the integral-direct code. At C12 they move the ring by $9\cdot10^{-10}$ Ha and $\delta$ by
-$2\cdot10^{-10}$ Ha (`the_cuts_of_the_fit_integrals_are_below_1e_8_ha` holds both below $10^{-8}$ Ha). With both
+$10^{-7}$ is not read, and a shell triple whose Schwarz bound is below $10^{-9}$ is not evaluated. Both are
+smooth switches of the integral-direct code. They are far below what a large fitting set needs because the metric of a small set has
+small eigenvalues, which amplify the error of an integral: with the cuts $10^{-5}$ and $10^{-6}$, a window that held every
+shell was off by 22 $\mu$Ha in octane at `lr_aux_threshold` $10^{-4}$, and $\delta$ by 23 and 175 $\mu$Ha at $10^{-6}$ and $10^{-7}$ (omega 0.42 Å$^{-1}$,
+one frozen 1s orbital per carbon). With $10^{-7}$ and $10^{-9}$ the window that holds every shell is the global fit to $10^{-9}$ Ha at
+`lr_aux_threshold` $10^{-2}$, $10^{-4}$, $10^{-6}$ and $10^{-7}$ (`a_wide_window_is_the_global_fit_at_small_thresholds`, butane at all four, octane
+measured to $10^{-13}$ Ha). At C12 the cuts move the ring and $\delta$ by less than $10^{-12}$ Ha
+(`the_cuts_of_the_fit_integrals_are_below_1e_8_ha` holds both below $10^{-8}$ Ha). With both
 set to zero the pass reproduces the uncut integrals to rounding (an element test on random coefficients).
 
 ## The algorithm {#imaginary-time-algorithm}

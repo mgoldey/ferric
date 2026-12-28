@@ -106,3 +106,46 @@ fn a_term_that_was_not_computed_is_said_in_text_and_null_in_json() {
     }
     assert!(detail["ranges"]["lr"]["dmp2"].is_number());
 }
+
+/// The text, the run log and the certificate name both windows, the number of times and the
+/// kernel error, and say what the error is scaled by.
+#[test]
+fn the_windows_the_times_and_the_kernel_error_are_printed_and_logged() {
+    let r = run(
+        "response_report",
+        &input(&format!("{FIT}\nlr_propagator = [2.0, 3.5]\nomega = 0.673"), ""),
+    );
+    assert!(r.ok, "{}", r.stderr);
+    assert_eq!(
+        line(&r.stdout, "local long range:"),
+        "lr_local_fit 2 to 3 A, lr_propagator 2 to 3.5 A"
+    );
+    let grid = line(&r.stdout, "imaginary-time grid:");
+    assert!(
+        grid.starts_with("12 times, kernel error ") && grid.contains("weight"),
+        "{grid}"
+    );
+    let log = std::fs::read_to_string(
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("lr_local_cli/response_report.ferric.jsonl"),
+    )
+    .unwrap();
+    let result: serde_json::Value = log
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|v| v["record"] == "result")
+        .unwrap();
+    let local = &result["components"]["local_long_range"];
+    assert_eq!(local["lr_local_fit"], serde_json::json!([2.0, 3.0]));
+    assert_eq!(local["lr_propagator"], serde_json::json!([2.0, 3.5]));
+    assert_eq!(local["times"], 12);
+    assert!(local["kernel_error"].as_f64().unwrap() < 3e-5);
+    let names: Vec<String> = result["components"]["certificate"]["approximations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| format!("{}: {}", a["name"], a["detail"]))
+        .collect();
+    let all = names.join("\n");
+    assert!(all.contains("local-long-range") && all.contains("lr_propagator 2 to 3.5 A"), "{all}");
+    assert!(all.contains("imaginary-time") && all.contains("12 times, kernel error"), "{all}");
+}

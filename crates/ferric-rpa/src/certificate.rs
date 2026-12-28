@@ -156,6 +156,10 @@ pub fn rs_mp2_rpa_certificate(
             format!("{split}, {}", cfg.formulation.name()),
         )
         .with_approximation("frequency-quadrature", cfg.drpa.quadrature.label());
+    let c = match &cfg.lr_local_fit {
+        Some(local) => c.with_approximation("local-long-range", local.describe()),
+        None => c,
+    };
     with_anchor_in_scope(c, "RS-MP2-RPA", in_rs_mp2_rpa_anchor_scope(reference, cfg))
 }
 
@@ -176,6 +180,10 @@ pub fn with_rs_mp2_rpa_local(c: Certificate, eps: f64) -> Certificate {
 pub fn with_rs_mp2_rpa_result(c: Certificate, r: &crate::RsMp2RpaResult) -> Certificate {
     let c = match &r.lr_aux {
         Some(s) => c.with_approximation("long-range-ri", s.to_string()),
+        None => c,
+    };
+    let c = match &r.lr.local_response {
+        Some(counts) => c.with_approximation("imaginary-time", counts.describe_grid()),
         None => c,
     };
     match r.local_eps {

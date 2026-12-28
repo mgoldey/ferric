@@ -108,11 +108,27 @@ pub struct ResponseCounts {
     pub held_bytes: usize,
     /// Mean number of orbitals within the fade of an orbital.
     pub mean_neighbours: f64,
-    /// Times of the exponential sum and its largest relative error.
+    /// Times of the exponential sum.
     pub times: usize,
+    /// The error of the exponential sum of the kernel
+    /// ([`crate::time_quadrature::TimeGrid::kernel_error`]): the largest relative error
+    /// `|Δ| d`, with the error at each frequency multiplied by the weight of that frequency in
+    /// the energy relative to the largest, so a frequency of little weight may have a larger
+    /// error than this number.
     pub kernel_error: f64,
     /// Where the time went (see [`ResponseSplit`]).
     pub split: ResponseSplit,
+}
+
+impl ResponseCounts {
+    /// The times and the error of their exponential sum, with what the error is.
+    pub fn describe_grid(&self) -> String {
+        format!(
+            "{} times, kernel error {:.1e} (relative error of the kernel, each frequency scaled \
+             by its weight in the energy)",
+            self.times, self.kernel_error
+        )
+    }
 }
 
 /// Seconds of the stages of the response. `y`, `syrk` and `scatter` are summed over the workers
