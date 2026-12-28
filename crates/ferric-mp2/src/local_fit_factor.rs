@@ -51,21 +51,42 @@ impl LocalIntegrals {
     /// Empty integrals of the occupieds with `domains`, over the metric `v` of the shells
     /// with `dims`, for `nv` virtuals.
     pub fn new(dims: &[usize], v: Array2<f64>, domains: Vec<FitDomain>, nv: usize) -> Self {
+        let rows = domains
+            .iter()
+            .map(|d| Array2::zeros((d.shells.iter().map(|&p| dims[p]).sum(), nv)))
+            .collect();
+        Self {
+            nv,
+            ..Self::from_rows(dims, v, domains, rows)
+        }
+    }
+
+    /// The integrals of the occupieds with `domains` as they were made: `rows[k]` is
+    /// `(functions of the shells of domain k, nv)`.
+    ///
+    /// # Panics
+    /// If a block has not the shape of its domain.
+    pub fn from_rows(
+        dims: &[usize],
+        v: Array2<f64>,
+        domains: Vec<FitDomain>,
+        rows: Vec<Array2<f64>>,
+    ) -> Self {
         let offsets: Vec<usize> = dims
             .iter()
             .scan(0, |at, d| Some(std::mem::replace(at, *at + d)))
             .collect();
+        let nv = rows.first().map_or(0, Array2::ncols);
         let mut first = Vec::with_capacity(domains.len());
-        let mut rows = Vec::with_capacity(domains.len());
-        for d in &domains {
+        for (d, block) in domains.iter().zip(&rows) {
             let mut f = vec![usize::MAX; dims.len()];
             let mut n = 0;
             for &p in &d.shells {
                 f[p] = n;
                 n += dims[p];
             }
+            assert_eq!(block.dim(), (n, nv), "integrals of a domain: shape");
             first.push(f);
-            rows.push(Array2::zeros((n, nv)));
         }
         Self {
             dims: Arc::new(dims.to_vec()),

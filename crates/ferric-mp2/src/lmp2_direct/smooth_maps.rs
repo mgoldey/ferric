@@ -122,7 +122,7 @@ pub(super) fn smooth_triple_factors(
     op: Operator,
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
-    spaces: &LocalizedSpaces,
+    (c_occ, c_vir): (&Array2<f64>, &Array2<f64>),
     schwarz_skip: f64,
 ) -> Result<(Array2<f64>, Vec<f64>), FerricError> {
     use ferric_integrals::schwarz::{BoundFlavor, ShellBounds};
@@ -135,7 +135,7 @@ pub(super) fn smooth_triple_factors(
         let norm = |sh: usize| rows(sh).iter().map(|x| x * x).sum::<f64>().sqrt();
         (0..obs.nshells()).map(norm).collect()
     };
-    let (ro, rv) = (norms(&spaces.c_locc), norms(&spaces.c_vloc));
+    let (ro, rv) = (norms(c_occ), norms(c_vir));
     for ((a, b), q) in q.indexed_iter_mut() {
         *q *= 1.0f64.hypot(ro[a] * rv[b] + ro[b] * rv[a]);
     }

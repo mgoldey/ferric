@@ -72,6 +72,8 @@ use crate::robust_fit::{column_runs, copy_runs, fit_domains, FitDomain, FitWindo
 
 mod pair_rows;
 mod robust;
+mod fit_strips;
+pub use fit_strips::{fit_strips, FitStripInputs, StripCuts};
 mod smooth_maps;
 mod strip_owner;
 mod strip_passes;
@@ -1244,19 +1246,30 @@ fn schwarz_triple_factors(
     spaces: &LocalizedSpaces,
     dcfg: &DirectConfig,
 ) -> Result<Option<(Array2<f64>, Vec<f64>)>, FerricError> {
+    triple_factors_of(op, obs, dfbs, (&spaces.c_locc, &spaces.c_vloc), dcfg)
+}
+
+/// [`schwarz_triple_factors`] from the coefficients of the occupieds and virtuals themselves.
+fn triple_factors_of(
+    op: Operator,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    (c_occ, c_vir): (&Array2<f64>, &Array2<f64>),
+    dcfg: &DirectConfig,
+) -> Result<Option<(Array2<f64>, Vec<f64>)>, FerricError> {
     let schwarz_skip = dcfg.schwarz_skip;
     if schwarz_skip <= 0.0 {
         return Ok(None);
     }
     if dcfg.skip_window().is_some() {
-        return smooth_triple_factors(op, obs, dfbs, spaces, schwarz_skip).map(Some);
+        return smooth_triple_factors(op, obs, dfbs, (c_occ, c_vir), schwarz_skip).map(Some);
     }
     let sb = ferric_scf::screening::SchwarzBounds::compute(op, obs)
         .map_err(|e| no_schwarz_bounds(op, schwarz_skip, e))?;
     // The aux factor is the library's validated per-shell table (floored,
     // terfc-inflated), not a private copy.
     let qp_shell = ferric_integrals::schwarz::schwarz3_aux(op, dfbs)?;
-    let w = coefficient_pair_weights(obs, &spaces.c_locc, &spaces.c_vloc);
+    let w = coefficient_pair_weights(obs, c_occ, c_vir);
     Ok(Some((sb.q * w, qp_shell)))
 }
 
@@ -1312,7 +1325,8 @@ struct BatchCtx<'a> {
     op: Operator,
     obs: &'a PreparedBasis,
     dfbs: &'a PreparedBasis,
-    spaces: &'a LocalizedSpaces,
+    /// Number of virtuals (the columns the strips' inverse maps are sized by).
+    nv: usize,
     /// Coefficients of the orbitals whose strips the pass builds: the occupieds,
     /// their dressed copies ([`strip_passes`]) or both. The maps below have one
     /// entry per column.
@@ -1437,7 +1451,7 @@ fn alloc_strips(ctx: &BatchCtx<'_>, is: &[usize]) -> Vec<Strip> {
                 shell_funcs(ctx.dfbs, &ctx.aux_ext[i]),
                 ctx.virt_ext[i].clone(),
                 ctx.dfbs.nbasis(),
-                ctx.spaces.nv,
+                ctx.nv,
             )
         })
         .collect()
@@ -5088,7 +5102,7 @@ mod stage_b_tests {
                 op: Operator::coulomb(),
                 obs: &self.c.obs,
                 dfbs: &self.c.dfbs,
-                spaces: &self.c.spaces,
+                nv: self.c.spaces.nv,
                 c_occ: &self.c.spaces.c_locc,
                 c_virt: &self.c.spaces.c_vloc,
                 aux_ext: &self.maps.aux_ext,
@@ -5142,7 +5156,7 @@ mod stage_b_tests {
         let fx = BatchFixture::butane();
         let ctx = fx.ctx(usize::MAX);
         let mut total = 0usize;
-        for i in 0..ctx.spaces.no {
+        for i in 0..ctx.c_occ.ncols() {
             let built = own_coeffs(&ctx, i);
             assert_eq!(
                 own_coeffs_bytes(&ctx, i),

@@ -21,13 +21,18 @@ use ferric_integrals::oneelectron::{dipole, overlap};
 use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ferric_mo::intermediates::RpaIntermediates;
-use ferric_mo::mo_factors::ao_source;
-use ferric_mo::mo_stream::stream_dressed_mo_band;
 use ferric_mo::omega_ri::RiFit;
+use ferric_mp2::lmp2_direct::{fit_strips, FitStripInputs, StripCuts};
 use ferric_mp2::local_fit_factor::{dress, LocalFit, LocalIntegrals};
 use ferric_mp2::robust_fit::{fit_domains, FitWindow};
 use ferric_scf::ScfResult;
 use ndarray::{Array2, Axis};
+
+/// The cuts of the integrals of the fits: none, so far.
+const STRIP_CUTS: StripCuts = StripCuts {
+    ao_tail: 0.0,
+    schwarz_skip: 0.0,
+};
 
 /// Jacobi sweeps of the occupied Boys localization.
 const BOYS_SWEEPS: usize = 200;
@@ -114,32 +119,32 @@ pub(crate) fn with_local_fit<R>(
     let v = coulomb_metric_2c(op, dfbs)?;
     lap("metric");
     let domains = fit_domains(&centres, &dfbs.shell_centers(), setting.window());
-    let mut inputs = LocalIntegrals::new(dfbs.shell_dims(), v.clone(), domains.clone(), nv);
-    let band = (budget / 8 / (8 * no * nv).max(1)).clamp(1, naux);
-    // While the fits are made: the integrals of the domains, the coefficients, one band of
-    // the integrals of all occupieds, and the metric, its factor, `F V` and a copy.
-    let domain_elements = inputs.bytes() / 8;
+    let shell_dims = dfbs.shell_dims();
+    let domain_elements: usize = domains
+        .iter()
+        .map(|d| nv * d.shells.iter().map(|&p| shell_dims[p]).sum::<usize>())
+        .sum();
+    // While the fits are made: the integrals of the domains, the coefficients, and the metric,
+    // its factor, `F V` and a copy.
     let making = ferric_core::memory::pool::reserve_global(
-        "rs-mp2-rpa local fit (domain integrals, coefficients, one band, metrics)",
-        8 * (2 * domain_elements + band * no * nv + 4 * naux * naux),
+        "rs-mp2-rpa local fit (domain integrals, coefficients, metrics)",
+        8 * (2 * domain_elements + 4 * naux * naux),
     )?;
-    {
-        let mut src = ao_source(op, obs, dfbs, budget)?;
-        lap("ao_source (integrals built once)");
-        eprintln!("FITSPLIT naux {naux} nao {} no {no} nv {nv} band {band} bands {}", obs.nbasis(), naux.div_ceil(band));
-        let eye = Array2::<f64>::eye(naux);
-        let (mut ts, mut tf) = (0.0, 0.0);
-        for first in (0..naux).step_by(band) {
-            let c = std::time::Instant::now();
-            let rows = Some((first, (first + band).min(naux)));
-            let b = stream_dressed_mo_band(&mut src, &eye, &boys.c_loc, &c_vir, rows)?;
-            ts += c.elapsed().as_secs_f64();
-            let c = std::time::Instant::now();
-            inputs.fill(first, b.view());
-            tf += c.elapsed().as_secs_f64();
-        }
-        eprintln!("FITSPLIT stream+transform {ts:.3} fill {tf:.3}");
-    }
+    let shells: Vec<Vec<usize>> = domains.iter().map(|d| d.shells.clone()).collect();
+    let scratch = budget.saturating_sub(8 * (2 * domain_elements + 4 * naux * naux));
+    let rows = fit_strips(
+        &FitStripInputs {
+            op,
+            obs,
+            dfbs,
+            c_occ: &boys.c_loc,
+            c_vir: &c_vir,
+            shells: &shells,
+        },
+        STRIP_CUTS,
+        scratch.max(1),
+    )?;
+    let inputs = LocalIntegrals::from_rows(dfbs.shell_dims(), v.clone(), domains.clone(), rows);
     lap("bands done");
     let fits = LocalFit::new(inputs, domains, nv, budget)?;
     lap("per-occupied solves");
