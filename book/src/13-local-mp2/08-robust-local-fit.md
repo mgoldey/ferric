@@ -379,3 +379,13 @@ Time of the dRPA part alone (the response of all 20 frequencies and the log-dets
 | C32 | 14.1 | 5.7 | 1142 | 110.3 M |
 
 The dense response runs as large GEMMs on all threads and its time grows as $N^{3.8}$ between C24 and C32; the local one grows as $N^{2.1}$. The ratio local/dense falls from 4.1 (C24) to 2.5 (C32). The largest response array grows as $N^{2.3}$ (C16 to C24) and $N^{2.2}$ (C24 to C32), not linearly. The extrapolated crossing in time is near C50 to C60 (not measured). The responders per atom still grow (a 9 Å window holds about 45 orbitals of a chain).
+
+The ring alone (small set, its fit, the orbitals and both responses; no full-set MP2 or factor), 6 threads, def2-SVP chains with the settings above, one product per atom over all its functions and responders. Seconds, local against dense response of the same local fit:
+
+| chain | SCF (1e-7 Ha) | factor and fit, local / dense | dRPA part, local / dense |
+|---|---|---|---|
+| C24 | 76 | 1.9 / 2.5 | 6.7 / 1.6 |
+| C32 | 162 | 4.4 / 5.8 | 13.2 / 4.6 |
+| C48 | 387 | 19.8 / 28.0 | 31.4 / 20.9 |
+
+At C48 the local response is still 1.5 times slower than the dense one in the dRPA part (2835 Gflop at 90 Gflop/s), and the whole small-set route is equal (local 438 s, dense 436 s, SCF included). From C32 to C48 the local time grows as $N^{2.1}$ and the dense one as $N^{3.8}$; extrapolated, the dRPA parts cross near C60 (not measured).
