@@ -409,6 +409,19 @@ impl AmplitudeLmp2Config {
         }
     }
 
+    /// [`Self::production`] of the integral-direct path: with the pair gate at
+    /// [`crate::lmp2_direct::DIRECT_DEFAULT_PAIR_GATE_CAL`].
+    pub fn production_direct(
+        eps: f64,
+        frozen_core: usize,
+        eri3_budget_bytes: Option<usize>,
+    ) -> Self {
+        Self {
+            pair_gate_cal: Some(crate::lmp2_direct::DIRECT_DEFAULT_PAIR_GATE_CAL),
+            ..Self::production(eps, frozen_core, eri3_budget_bytes)
+        }
+    }
+
     /// The assembly configuration of the local dRPA and LinLCCD: threshold,
     /// Fock-screen κ and λ-Boys weight, the frozen core and the 3-index budget
     /// from the caller, every other field at its default.
@@ -771,8 +784,12 @@ impl VvHv {
     /// long index runs, which is what the PCG gathers copy
     /// ([`crate::ragged::gather_into`]).
     ///
+    /// Each orbital also gets a fixed sign ([`fix_signs`]).
+    ///
     /// A relabelling only: no element, domain or energy depends on the order
-    /// beyond summation round-off. The blocks are sorted apart because their
+    /// or the signs beyond summation round-off, except the estimates of
+    /// [`crate::robust_fit::PairSketch`], which the fixed signs keep from following
+    /// the rounding of the localization. The blocks are sorted apart because their
     /// domains have different radii, so mixing them would cut the runs.
     pub fn sorted(self, mol: &Molecule, obs: &PreparedBasis) -> Result<Self, FerricError> {
         let nv = self.c_vloc.ncols();
@@ -802,7 +819,7 @@ impl VvHv {
             .collect();
         let sorted = Permutation::from_order(order)?.gather_axis(self.c_vloc.view(), Axis(1));
         Ok(Self {
-            c_vloc: sorted.as_standard_layout().into_owned(),
+            c_vloc: fix_signs(sorted.as_standard_layout().into_owned()),
             n_valence: self.n_valence,
             n_hard: self.n_hard,
             maximum_unconfirmed: self.maximum_unconfirmed,
@@ -810,6 +827,19 @@ impl VvHv {
             ranked_hard: self.ranked_hard,
         })
     }
+}
+
+/// Give each column the sign that makes its largest element positive: the first of those
+/// within a thousandth of the largest, which symmetry can make equal up to rounding.
+fn fix_signs(mut c: Array2<f64>) -> Array2<f64> {
+    for mut column in c.columns_mut() {
+        let most = column.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        let first = column.iter().find(|x| x.abs() >= 0.999 * most);
+        if first.is_some_and(|&x| x < 0.0) {
+            column.mapv_inplace(|x| -x);
+        }
+    }
+    c
 }
 
 // ---------------------------------------------------------------------------
@@ -5343,6 +5373,33 @@ H 4.65332561 1.15247121 -2.06186400
         );
     }
 
+    /// Whatever signs an orbital comes with, it leaves with one, also where symmetry makes
+    /// its two largest elements equal up to rounding.
+    #[test]
+    fn signs_do_not_follow_the_input() {
+        let want = ndarray::array![[0.7, 0.1], [-0.7, 0.9], [0.1, -0.2]];
+        for (x, y) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+            for noise in [-1e-9, 1e-9] {
+                let mut c = &want * &ndarray::array![x, y];
+                c[(1, 0)] *= 1.0 + noise;
+                let c = fix_signs(c);
+                assert!((&c - &want).iter().all(|d| d.abs() < 1e-8), "{c}");
+            }
+        }
+    }
+
+    fn same_orbital(a: ndarray::ArrayView1<f64>, b: ndarray::ArrayView1<f64>) -> bool {
+        a == b || a == -&b
+    }
+
+    /// The estimates of the other gate depend on the numbers of the virtuals.
+    fn exact_gate() -> crate::lmp2_direct::DirectConfig {
+        crate::lmp2_direct::DirectConfig {
+            exact_gate: true,
+            ..crate::lmp2_direct::DirectConfig::production()
+        }
+    }
+
     /// [`VvHv::sorted`] on C8H18/6-31G: a relabelling within each block, the
     /// same integral-direct LMP2 energy as the unsorted space to 1e-12 Ha
     /// (tight CG, so the two differ by summation round-off only), and longer
@@ -5350,7 +5407,7 @@ H 4.65332561 1.15247121 -2.06186400
     #[test]
     fn sorted_virtuals_keep_the_energy_and_lengthen_the_gather_runs() {
         use crate::lmp2_direct::{
-            amplitude_lmp2_direct_with_virtuals, assemble_ragged_direct_local, DirectConfig,
+            amplitude_lmp2_direct_with_virtuals, assemble_ragged_direct_local,
         };
         let (mol, obs, bs, rhf) = rhf_631g("alkane_8.xyz");
         let aux_bs = ferric_core::basis::bundled("cc-pvdz-ri").unwrap();
@@ -5365,8 +5422,8 @@ H 4.65332561 1.15247121 -2.06186400
         let mut moved = 0;
         for (k, col) in sorted.c_vloc.columns().into_iter().enumerate() {
             let old = (0..taken.len())
-                .find(|&a| !taken[a] && plain.c_vloc.column(a) == col)
-                .expect("every sorted column is an input column");
+                .find(|&a| !taken[a] && same_orbital(plain.c_vloc.column(a), col))
+                .expect("every sorted column is an input column, up to its sign");
             taken[old] = true;
             assert_eq!(old < nl, k < nl, "column {old} left its block");
             moved += usize::from(old != k);
@@ -5379,7 +5436,7 @@ H 4.65332561 1.15247121 -2.06186400
             pair_gate_cal: Some(0.7),
             ..AmplitudeLmp2Config::strict_cg()
         };
-        let dcfg = DirectConfig::production();
+        let dcfg = exact_gate();
         let run = |v: &VvHv| {
             let (r, _) =
                 amplitude_lmp2_direct_with_virtuals(&mol, &obs, &dfbs, op, &rhf, &cfg, &dcfg, v)

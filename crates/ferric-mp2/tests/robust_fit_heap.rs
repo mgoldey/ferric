@@ -4,6 +4,7 @@
 //! Keep this file to ONE test: the counting allocator sees every thread.
 
 use ferric_mp2::occupied_weights::{Copies, TileSource};
+use ferric_mp2::robust_fit::sketch::{PairSketch, SketchCut};
 use ferric_mp2::robust_fit::{
     fit_domains, least_pair_bytes, DenseInputs, FitFrame, FitStore, FitTiles, FitWindow,
 };
@@ -132,6 +133,31 @@ fn a_fit_and_a_pair_hold_no_more_than_counted() {
         let refused_for = one.refused_for;
         assert!(refused_for <= counted, "{refused_for} B over {counted} B");
     }
+
+    // the estimates of the integrals of all pairs
+    let later: Vec<Vec<usize>> = (0..NO).map(|k| (k..NO).collect()).collect();
+    for (fits, at_once) in [(&made, 1), (&made, NO), (&kept, NO)] {
+        let tiles = FitTiles {
+            inputs: &inputs,
+            fits,
+            scale: 1.0,
+        };
+        let sketch = PairSketch {
+            tiles: &tiles,
+            later: &later,
+            near: &|_, _| true,
+            cut: SketchCut {
+                row: 1e-3,
+                pair: 4e-3,
+            },
+            at_once,
+            room: 0,
+        };
+        let (peak, r) = peak_of(|| sketch.kept());
+        let what = format!("estimates, {at_once} at once, {:?}", fits.tier());
+        near(&what, peak, r.unwrap().1);
+    }
+
     // few virtuals, one of each block of columns that are solved together
     let few = [0, 70, 140];
     let (peak, row) = peak_of(|| {

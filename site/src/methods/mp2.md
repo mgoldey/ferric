@@ -736,7 +736,7 @@ and the run log's `e_corr_canonical_ri` is null. In Python,
 `examples/alkane8-rimp2-local-direct.toml`; Python `integral_direct=True`) is
 the reduced-cost path. Its correlation assembly never forms the global
 3-index tensor; only the opt-in reference does. Locality comes from an
-integral-free pair gate (`gate_cal`), per-occupied auxiliary-fit and virtual
+integral-free pair gate (`gate_cal`, on by default at 40, `"off"` keeps every pair), per-occupied auxiliary-fit and virtual
 domains (`aux_radius`, `virt_radius`), and truncation of each orbital's AO
 support (`ao_tail`). Each occupied orbital has one local fit, and the integrals of a pair
 are the robust ones of its two fits, whose error is a product of the two fit errors. With every map at its trivial setting it reproduces the
@@ -748,7 +748,7 @@ C32 and C48, 6-31G with cc-pVDZ-RI, 2026-11-18, CLI `rimp2` and
 carbon cores (`frozen_core` = number of carbons) and calibrated the pair
 gate (0.7 Coulomb, 0.02 erfc with ω = 1.0); every other map was at its
 default (`virt_radius` 20, `ao_tail` 1e-4, Fock screen κ = 1, λ-Boys
-λ = 10). The defaults are all-electron with no pair gate. Timings are the
+λ = 10). The defaults are all-electron with a stricter pair gate (`gate_cal = 40`). Timings are the
 correlation stage (assembly + solve) and exclude the canonical reference.
 They also exclude the VV-HV virtual-space build (`t_spaces_s` in the JSON
 log and the Python `local` dict), a dense O(N³) step whose cost the fitted

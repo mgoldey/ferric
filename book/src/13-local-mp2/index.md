@@ -23,6 +23,7 @@ and every local run prints its truncation.
 | @sec:lmp2-mask-certificate | The mask certificate | `local-mp2` | edit |
 | @sec:lmp2-smooth-cutoff | The threshold as a smooth cutoff | `local-mp2` | edit |
 | @sec:lmp2-robust-local-fit | A local fit without steps | `local-mp2` | edit |
+| @sec:lmp2-gate-sketch | Integrals of the occupied gate by estimated norm | `local-mp2` | edit |
 
 Sections @sec:amplitude-lmp2 and @sec:integral-direct are the production local method
 (`[local] scheme = "amplitude-threshold"`). It keeps an amplitude when the

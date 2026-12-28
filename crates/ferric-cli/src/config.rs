@@ -1736,9 +1736,10 @@ pub struct LocalCfg {
     /// Integral-direct only: stage-3 integral pass, `"aux-major"` (default)
     /// or `"batches"`.
     pub eri3_pass: Option<String>,
-    /// Integral-direct only: R⁻⁶ pair-gate calibration constant. Omitted =
-    /// gate off (every pair kept).
-    pub gate_cal: Option<f64>,
+    /// Integral-direct only: R⁻⁶ pair-gate calibration constant (> 0, larger
+    /// keeps more pairs), or `"off"`: every pair is kept. Omitted =
+    /// `ferric_mp2::lmp2_direct::DIRECT_DEFAULT_PAIR_GATE_CAL`.
+    pub gate_cal: Option<GateCalSpec>,
     /// Integral-direct only: ε-linked Schwarz virtual-candidate screen κ.
     /// Omitted = off. It bounds the plain Eq-8 mask only, so it needs
     /// `fock_screen = false` (an error otherwise).
@@ -1749,6 +1750,10 @@ pub struct LocalCfg {
     /// `"audit"` (evaluate the bound on every pair, skip nothing, record
     /// the bound/actual ratios).
     pub pair_skip: Option<String>,
+    /// Integral-direct only: make every integral the occupied gate reads. Default false: rows
+    /// and columns whose estimated norm is a small part of ε count as zero (book
+    /// §lmp2-gate-sketch).
+    pub exact_gate: Option<bool>,
     /// Every local kind: the Fock-propagated screen of the amplitude mask (book
     /// §amplitude-lmp2-fock-screen), κ =
     /// `ferric_mp2::lmp2_amplitude::FOCK_SCREEN_KAPPA_DEFAULT`. Default true;
@@ -1830,6 +1835,33 @@ impl CgEnergyTargetSpec {
     }
 }
 
+/// The `[local] gate_cal` key (and Python's `gate_cal=`): the constant of the
+/// pair gate, or the word `"off"`.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum GateCalSpec {
+    /// The constant, > 0.
+    Cal(f64),
+    /// A keyword; only `"off"` is accepted.
+    Keyword(String),
+}
+
+impl GateCalSpec {
+    /// The constant; `None`: no gate.
+    pub fn resolve(&self) -> Result<Option<f64>, String> {
+        match self {
+            GateCalSpec::Cal(x) if x.is_finite() && *x > 0.0 => Ok(Some(*x)),
+            GateCalSpec::Keyword(w) if w == "off" => Ok(None),
+            GateCalSpec::Cal(x) => Err(format!(
+                "gate_cal must be finite and > 0, or \"off\" (got {x})"
+            )),
+            GateCalSpec::Keyword(w) => {
+                Err(format!("gate_cal must be a number or \"off\" (got {w:?})"))
+            }
+        }
+    }
+}
+
 /// The integral-direct locality knobs of a local MP2 run, with their
 /// defaults applied (every one is a controlled approximation; the run prints
 /// them). The defaults are `ferric_mp2::lmp2_direct::DirectConfig::production`.
@@ -1861,6 +1893,8 @@ pub struct LocalDirectKnobs {
     pub virt_schwarz_kappa: Option<f64>,
     /// `[local] pair_skip`: the provable-empty pair skip. Default auto.
     pub pair_skip: ferric_mp2::lmp2_direct::PairSkip,
+    /// `[local] exact_gate`: make every integral the occupied gate reads. Default false.
+    pub exact_gate: bool,
 }
 
 /// `virt_schwarz_kappa` bounds the bare integrals (the plain Eq-8 mask) and
@@ -1986,6 +2020,7 @@ impl LocalModel {
                 eri3_pass: d.eri3_pass,
                 virt_schwarz_kappa: d.virt_schwarz_kappa,
                 pair_skip: d.pair_skip,
+                exact_gate: d.exact_gate,
                 ..ferric_mp2::lmp2_direct::DirectConfig::production()
             });
         (lcfg, dcfg)
@@ -2041,20 +2076,24 @@ impl LocalCfg {
                 schwarz_skip: nonneg("schwarz_skip", self.schwarz_skip, prod.schwarz_skip)?,
                 batch_merge,
                 eri3_pass,
-                gate_cal: opt_pos("gate_cal", self.gate_cal)?,
+                gate_cal: match &self.gate_cal {
+                    None => Some(ferric_mp2::lmp2_direct::DIRECT_DEFAULT_PAIR_GATE_CAL),
+                    Some(cal) => cal.resolve().map_err(|e| format!("[local] {e}"))?,
+                },
                 virt_schwarz_kappa: opt_pos("virt_schwarz_kappa", self.virt_schwarz_kappa)?,
                 pair_skip: match self.pair_skip.as_deref() {
                     None => prod.pair_skip,
                     Some(v) => ferric_mp2::lmp2_direct::PairSkip::parse_config_str(v)
                         .map_err(|e| format!("[local] pair_skip: {e}"))?,
                 },
+                exact_gate: self.exact_gate.unwrap_or(prod.exact_gate),
             }))
         } else {
             if self.sets_direct_knobs() {
                 return Err(
                     "[local] aux_radius / virt_radius / ao_tail / schwarz_skip / \
-                        batch_merge / eri3_pass / gate_cal / virt_schwarz_kappa / pair_skip are \
-                        the integral-direct \
+                        batch_merge / eri3_pass / gate_cal / virt_schwarz_kappa / pair_skip / \
+                        exact_gate are the integral-direct \
                         locality maps and are read only with integral_direct = true; \
                         without it they would be silently ignored"
                         .to_string(),
@@ -2089,6 +2128,7 @@ impl LocalCfg {
             || self.gate_cal.is_some()
             || self.virt_schwarz_kappa.is_some()
             || self.pair_skip.is_some()
+            || self.exact_gate.is_some()
     }
 
     fn sets_virtual_thresholds(&self) -> bool {
@@ -2167,6 +2207,7 @@ impl LocalCfg {
                 ("gate_cal", self.gate_cal.is_some()),
                 ("virt_schwarz_kappa", self.virt_schwarz_kappa.is_some()),
                 ("pair_skip", self.pair_skip.is_some()),
+                ("exact_gate", self.exact_gate.is_some()),
                 ("fock_screen", self.fock_screen.is_some()),
                 ("virtual_space", self.virtual_space.is_some()),
                 ("virtual_tau", self.virtual_tau.is_some()),
@@ -8302,6 +8343,7 @@ mod compat_guard_tests {
                 d.slab_budget_bytes,
                 d.eri3_pass,
                 d.pair_skip,
+                d.exact_gate,
             ),
             (
                 p.aux_radius_bohr,
@@ -8314,6 +8356,7 @@ mod compat_guard_tests {
                 p.slab_budget_bytes,
                 p.eri3_pass,
                 p.pair_skip,
+                p.exact_gate,
             )
         );
         // The production values themselves (a change here is a model change).
@@ -8338,7 +8381,8 @@ mod compat_guard_tests {
         // No drift, field for field: a keyless `[local]` section resolves to
         // the library's production configs exactly. Debug covers every field,
         // so a field added later is compared without touching this test.
-        let lib = ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config::production(1e-4, 3, Some(123));
+        let lib =
+            ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config::production_direct(1e-4, 3, Some(123));
         assert_eq!(format!("{l:?}"), format!("{lib:?}"));
         assert_eq!(format!("{d:?}"), format!("{p:?}"));
         assert_eq!(l.eps, 1e-4);
@@ -8346,7 +8390,7 @@ mod compat_guard_tests {
         assert_eq!(l.eri3_budget_bytes, Some(123));
         assert_eq!(l.fock_screen, Some(DIRECT_FOCK_SCREEN_KAPPA));
         assert_eq!(l.lambda_boys, ferric_mo::boys::LAMBDA_BOYS_DEFAULT);
-        assert_eq!(l.pair_gate_cal, None);
+        assert_eq!(l.pair_gate_cal, Some(40.0));
         assert!(!l.compute_reference);
         // In-core: no maps, the same Fock screen (a model knob, not a map).
         let m = cfg(
@@ -8496,11 +8540,19 @@ mod compat_guard_tests {
                 schwarz_skip: 1e-5,
                 batch_merge: 1,
                 eri3_pass: ferric_mp2::lmp2_direct::Eri3Pass::AuxMajor,
-                gate_cal: None,
+                gate_cal: Some(40.0),
                 virt_schwarz_kappa: None,
                 pair_skip: ferric_mp2::lmp2_direct::PairSkip::Auto,
+                exact_gate: false,
             })
         );
+        // the pair gate: a number, whole or not, or off by name
+        for (val, cal) in [("\"off\"", None), ("40", Some(40.0)), ("5.6", Some(5.6))] {
+            let m = model(&format!(
+                "scheme = \"amplitude-threshold\"\neps = 1e-4\nintegral_direct = true\ngate_cal = {val}"
+            ));
+            assert_eq!(m.unwrap().unwrap().direct.unwrap().gate_cal, cal);
+        }
         // The Fock screen is on by default on both paths; fock_screen = false
         // turns it off on either; a non-bool is a type error.
         let kappa = Some(ferric_mp2::lmp2_amplitude::FOCK_SCREEN_KAPPA_DEFAULT);
@@ -8547,6 +8599,7 @@ mod compat_guard_tests {
             "eri3_pass = \"Batches\"",
             "eri3_pass = \"aux_major\"",
             "gate_cal = 0.0",
+            "gate_cal = \"none\"",
             "virt_schwarz_kappa = -1.0",
         ] {
             assert!(

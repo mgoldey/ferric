@@ -123,8 +123,12 @@ occupied gate, then the blocks of all pairs.
 
 **The occupied gate** of the smooth cutoff (section @sec:lmp2-smooth-cutoff-occupied)
 needs the integrals of all pairs of an orbital at once, coupled by the occupied Fock
-matrix. They are made in tiles: all pairs, on two blocks of virtuals. Tiles that fit in the
-budget are kept for the pairs, and the others are made a second time. A pair that the
+matrix. By default only the rows and columns with an estimated norm that matters are made (section
+@sec:lmp2-gate-sketch), once and before the gate, which then reads them in tiles: the pairs with
+integrals on two blocks of virtuals. They stay in memory, go to scratch disk, or are made again for
+every tile and pair, as the budget allows. With `exact_gate = true` every integral on the virtuals
+in reach is made, tile by tile. Tiles that fit in the
+budget are then kept for the pairs, and the others are made a second time. A pair that the
 distance gate dropped counts as zero there, and so does an integral with a virtual that is out of reach
 of both orbitals. The blocks of virtuals follow from the shapes and
 the budget. The strips and the fits count there with their bytes wherever they are, so
@@ -138,7 +142,7 @@ the integrals; building the strips in parts changes them by rounding:
   disk. This changes the energy by rounding, since the slabs of the integrals are cut
   differently. The run prints it, and the results have `n_strip_passes` and `strips_on_disk`.
 - *The fits.* They are kept in memory or on disk. If neither takes them, the integrals of the
-  pairs are made first and kept in their place: the fits of as many occupied orbitals $i$ as the
+  pairs, which the default gate makes first in any case, are made first and kept in their place: the fits of as many occupied orbitals $i$ as the
   budget holds stay, those of the later orbitals $j$ go past them one at a time, and
   $J_{ij}$, $j\ge i$, is made with the products of the tiles. Then the strips of these $i$ go. A
   fit is made once for every such block of orbitals up to its own
@@ -259,7 +263,7 @@ error that panics.
 
 **Variants of stage 3.** Two passes build the same strips to round-off.
 The production pass (`Eri3Pass::AuxMajor`, CLI `[local] eri3_pass =
-"aux-major"`) takes one task per auxiliary shell over the union of the
+"aux-major"`) runs over the auxiliary shells, each with the union of the
 supports that need it, so each needed triple is evaluated once. The other
 (`Eri3Pass::Batches`, `eri3_pass = "batches"`) evaluates per occupied batch,
 so a triple that neighbouring batches also need is evaluated once per batch.
@@ -280,6 +284,14 @@ digits, peak resident set unchanged):
 | C12 | 1.35 → 0.27 s | 3.20 → 2.14 s | 11.2 M → 1.2 M |
 | C20 | 5.17 → 1.19 s | 13.5 → 9.4 s | 41.8 M → 3.4 M |
 | C32 | 15.6 → 5.6 s | 50.2 → 39.0 s | 122 M → 8.9 M |
+
+A task of the aux-major pass holds the shells of one atom, or a part of them that needs no more memory
+than the largest shell alone. They serve the same occupieds, so the second half-transform of an occupied is
+one product for all of them. With one product per shell, of about 3 functions, most of its time went into
+repacking the virtual coefficients. For C$_{48}$H$_{98}$ (6-31G, cc-pVDZ-RI, ε = 1e-4, `gate_cal = 5.6`, 6 threads, 2026-12-27)
+stage 3 takes 6.3 s so, and 10.6 s with a task per shell. The work of the transform still grows
+faster than the molecule at these lengths: the virtuals of all partners of an occupied reach all 420 basis
+functions in C$_{32}$H$_{66}$ and 598 of 628 in C$_{48}$H$_{98}$.
 
 Under the MPI rank stripe (2 ranks, C20) aux-major also wins, 11.5-12.9 s
 against 16.9-18.6 s.
@@ -574,7 +586,7 @@ with $r_0 < 0.3$ Å needs `schwarz_skip = 0`.
 | `virt_radius` | all virtuals | 20.0 Bohr | virtual domain on dipole centroids: whole up to this distance, gone from it over 0.9 on (section @sec:lmp2-smooth-cutoff-maps) |
 | `ao_tail` | 0.0 keeps every shell | 1e-4 | the part of an orbital on an atom is whole from this norm of its coefficients on and gone below a third of it |
 | `schwarz_skip` | 0.0 evaluates every triple (bit-identical to a run without the cut) | 1e-5 | Cauchy–Schwarz cut on batch triples: smooth by default, whole from this bound (@eq:smooth-cutoff-skip) on and not evaluated below half of it; with `switch_ratio = 1` a triple is skipped where $\sqrt{\max(P\vert P)}\,Q(\mu\nu)\,w(\mu\nu) <$ the threshold, with both factors from the run's operator and $w$ the orbital-coefficient weight above |
-| `gate_cal` | none (gate off) | none | the pair gate of equation @eq:amplitude-lmp2-4 |
+| `gate_cal` | `"off"` | 40 | the pair gate of equation @eq:amplitude-lmp2-4; inert at $\varepsilon = 0$ |
 | `virt_schwarz_kappa` | none (off) | none | $\varepsilon$-linked virtual-candidate screen: keep $a$ if $q_{ia}q^{\max}_j \ge \kappa\varepsilon$ or the mirror |
 | `fock_screen` | `false` (plain Eq-8 mask) | `true` (κ = 1) | the Fock-propagated screen of section @sec:amplitude-lmp2-fock-screen; inert at $\varepsilon = 0$ |
 | `batch_merge` | 1 | 1 (aux-major); 4 if `eri3_pass = "batches"` | batches merged per integral pass; only the batches pass has batches |
@@ -584,7 +596,8 @@ with $r_0 < 0.3$ Å needs `schwarz_skip = 0`.
 The first six rows, `batch_merge` and `eri3_pass` are fields of
 `ferric-mp2/src/lmp2_direct.rs::DirectConfig`. `gate_cal` and `fock_screen`
 are fields of `ferric-mp2/src/lmp2_amplitude.rs::AmplitudeLmp2Config`
-(`pair_gate_cal`, `fock_screen`), whose Rust default is `None` for both.
+(`pair_gate_cal`, `fock_screen`), whose Rust default is `None` for both;
+`AmplitudeLmp2Config::production_direct()` holds the CLI defaults.
 The `DirectConfig` defaults are the trivial limits of its rows except
 `aux_radius_bohr`, which defaults to 10.0 Bohr as in the CLI. They differ from the CLI defaults for `virt_radius`, `ao_tail`,
 `schwarz_skip`, `batch_merge` and `eri3_pass`. `DirectConfig::production()` holds the

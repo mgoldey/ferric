@@ -138,6 +138,12 @@ pub const DIRECT_DEFAULT_VIRT_RADIUS_BOHR: f64 = 20.0;
 pub const DIRECT_DEFAULT_AO_TAIL: f64 = 1e-4;
 /// Production default of [`DirectConfig::schwarz_skip`].
 pub const DIRECT_DEFAULT_SCHWARZ_SKIP: f64 = 1e-5;
+/// Production default of the pair gate
+/// ([`AmplitudeLmp2Config::pair_gate_cal`]) on the integral-direct path; see
+/// [`AmplitudeLmp2Config::production_direct`]. Of the pairs measured, the energy
+/// was at most 8.3 times the estimate (polyenes), so a pair at the edge of the gate costs up to about
+/// 1e-7 Ha at ε = 1e-4 (book chapter 13). A measured worst case, not a bound.
+pub const DIRECT_DEFAULT_PAIR_GATE_CAL: f64 = 40.0;
 /// Default of [`DirectConfig::batch_merge`] when the user picks the
 /// [`Eri3Pass::Batches`] pass (the production pass is [`Eri3Pass::AuxMajor`],
 /// which has no batches and runs at `batch_merge = 1`).
@@ -267,6 +273,11 @@ pub struct DirectConfig {
     /// [`PairSkip::Auto`] (on for erfc / terfc, off for Coulomb, where the
     /// bound never reaches a pair).
     pub pair_skip: PairSkip,
+    /// Make the integrals of every pair whole. By default those of the smooth cutoff with the
+    /// Fock screen are made on the virtuals only whose rows and columns
+    /// [`crate::robust_fit::sketch`] estimates to be above a small part of ε, and count as
+    /// zero elsewhere. For tests.
+    pub exact_gate: bool,
 }
 
 impl DirectConfig {
@@ -279,7 +290,8 @@ impl DirectConfig {
     /// digits): stage 3 1.35 -> 0.27 s (C12), 5.17 -> 1.19 s (C20),
     /// 15.6 -> 5.6 s (C32); shell triples 11.2M -> 1.2M, 41.8M -> 3.4M,
     /// 122M -> 8.9M; peak RSS unchanged. ([`Default`] is instead the exactness-anchor configuration,
-    /// every map at or near its no-op limit.) The pair gate, the Fock screen
+    /// every map at or near its no-op limit.) The pair gate
+    /// ([`AmplitudeLmp2Config::production_direct`]), the Fock screen
     /// (on, κ = [`DIRECT_FOCK_SCREEN_KAPPA`]) and λ-Boys live on
     /// [`AmplitudeLmp2Config`], not here.
     pub fn production() -> Self {
@@ -334,7 +346,7 @@ pub enum Eri3Pass {
     /// evaluated once per batch.
     #[default]
     Batches,
-    /// One task per aux shell, over the union of the supports of the occupieds
+    /// One task per aux shell, or for a few of one atom, over the union of the supports of the occupieds
     /// that need that shell: each needed triple is evaluated once. Rejects
     /// `batch_merge > 1`, which has no meaning here. The production pass.
     AuxMajor,
@@ -378,6 +390,7 @@ impl Default for DirectConfig {
             eri3_pass: Eri3Pass::Batches,
             mpi: None,
             pair_skip: PairSkip::Off,
+            exact_gate: false,
         }
     }
 }
@@ -1844,8 +1857,7 @@ struct OwnCoeffs {
     occ: Vec<(usize, usize, f64)>,
     /// Shells the virtual block covers.
     n_shells: Vec<usize>,
-    /// Their functions, and the `(|n_funcs|, |virt_ext_i|)` virtual block.
-    n_funcs: Vec<usize>,
+    /// The `(functions of n_shells, |virt_ext_i|)` virtual block.
     c_virt: Array2<f64>,
 }
 
@@ -1855,7 +1867,7 @@ impl OwnCoeffs {
     fn bytes(occ: usize, n_shells: usize, n_funcs: usize, cols: usize) -> usize {
         std::mem::size_of::<Self>()
             + std::mem::size_of::<(usize, usize, f64)>() * occ
-            + std::mem::size_of::<usize>() * (n_shells + n_funcs)
+            + std::mem::size_of::<usize>() * n_shells
             + 8 * n_funcs * cols
     }
 
@@ -1865,7 +1877,7 @@ impl OwnCoeffs {
         Self::bytes(
             self.occ.len(),
             self.n_shells.len(),
-            self.n_funcs.len(),
+            self.c_virt.nrows(),
             self.c_virt.ncols(),
         )
     }
@@ -1909,13 +1921,12 @@ fn own_coeffs(ctx: &BatchCtx<'_>, i: usize) -> OwnCoeffs {
     OwnCoeffs {
         occ,
         n_shells,
-        n_funcs,
         c_virt,
     }
 }
 
-/// One aux shell's compact axes: the union of the supports of the occupieds
-/// that need it. A shell's functions are consecutive on both axes.
+/// The compact axes of an aux-major task: the union of the supports of the occupieds
+/// that need its shells. A shell's functions are consecutive on both axes.
 struct AuxAxes {
     s_shells: Vec<usize>,
     n_shells: Vec<usize>,
@@ -1938,9 +1949,11 @@ impl AuxAxes {
         }
     }
 
-    /// Slab, half-transformed slab and occupied-coefficient bytes of one task.
-    fn task_bytes(&self, np: usize, nocc: usize) -> usize {
-        8 * (np * self.nsf * self.nnf + nocc * np * self.nnf + nocc * self.nsf)
+    /// The slab of the largest shell, the half-transformed slabs of all and the
+    /// occupied-coefficient bytes of one task. `np`: the functions of the largest shell and
+    /// of all.
+    fn task_bytes(&self, np: (usize, usize), nocc: usize) -> usize {
+        8 * (np.0 * self.nsf * self.nnf + nocc * np.1 * self.nnf + nocc * self.nsf)
     }
 }
 
@@ -2090,88 +2103,99 @@ fn fill_aux_slab(
     }
 }
 
-/// Half-transform `sp`'s slab into the strip rows of its occupieds: one wide
-/// GEMM over the occupieds, `H = C_occ · T`, then per occupied the block on its
-/// own virtual support times its virtual coefficients. Rows of different aux
-/// shells are disjoint, so the lock order cannot change any strip.
-fn transform_aux_slab(
-    ctx: &BatchCtx<'_>,
-    ax: &AuxAxes,
-    w: &AuxWorker,
-    (own, strips): (&[OwnCoeffs], &[Mutex<Strip>]),
-    sp: usize,
-    is: &[usize],
-    tm: &mut BatchTimers,
-) {
-    let dims = ctx.obs.shell_dims();
-    let np = ctx.dfbs.shell_dims()[sp];
-    let off_p = ctx.dfbs.shell_offsets()[sp];
+/// The coefficients of the occupieds of a task on its `s` axis.
+fn task_occupieds(ax: &AuxAxes, w: &AuxWorker, own: &[OwnCoeffs], is: &[usize]) -> Array2<f64> {
     let mut c_occ = Array2::<f64>::zeros((is.len(), ax.nsf));
     for (k, &i) in is.iter().enumerate() {
         for &(sh, f, c) in &own[i].occ {
             c_occ[(k, w.s_start[sh] + f)] = c;
         }
     }
-    let t = ArrayView2::from_shape((ax.nsf, np * ax.nnf), &w.slab[..ax.nsf * np * ax.nnf])
-        .expect("aux slab shape");
-    let h = c_occ.dot(&t);
-    let gps: Vec<usize> = (off_p..off_p + np).collect();
-    for (k, &i) in is.iter().enumerate() {
-        let o = &own[i];
-        let mut g_block = Array2::<f64>::zeros((np, o.n_funcs.len()));
-        let mut col = 0;
-        for &sh in &o.n_shells {
-            let n0 = w.n_start[sh];
-            for f in 0..dims[sh] {
-                for p in 0..np {
-                    g_block[(p, col)] = h[(k, p * ax.nnf + n0 + f)];
-                }
-                col += 1;
-            }
-        }
-        let rows = g_block.dot(&o.c_virt);
-        let mut strip = strips[i].lock().expect("strip lock");
-        assign_strip_rows(&mut strip, &gps, &rows);
-    }
-    tm.transform_flops += 2.0 * (is.len() * ax.nsf * np * ax.nnf) as f64
-        + is.iter()
-            .map(|&i| 2.0 * (np * own[i].n_funcs.len() * own[i].c_virt.ncols()) as f64)
-            .sum::<f64>();
+    c_occ
 }
 
-/// One aux-shell task. Timers and counters land in the returned [`BatchOut`];
+/// The half-transformed slabs `halves` of the shells of a task into the strip rows of its
+/// occupieds: per occupied the blocks of all shells on its own virtual support times its
+/// virtual coefficients. One product per shell would repack the coefficients for a few
+/// rows. Rows of different shells are disjoint, so the lock order cannot change any strip.
+fn transform_halves(
+    ctx: &BatchCtx<'_>,
+    (ax, w): (&AuxAxes, &AuxWorker),
+    (own, strips): (&[OwnCoeffs], &[Mutex<Strip>]),
+    (shells, is): (&[usize], &[usize]),
+    halves: &[Array2<f64>],
+    tm: &mut BatchTimers,
+) {
+    let dims = ctx.obs.shell_dims();
+    let gps = shell_funcs(ctx.dfbs, shells);
+    for (k, &i) in is.iter().enumerate() {
+        let o = &own[i];
+        let on = |&sh: &usize| (0..dims[sh]).map(move |f| w.n_start[sh] + f);
+        let on: Vec<usize> = o.n_shells.iter().flat_map(on).collect();
+        let mut g = Array2::<f64>::zeros((gps.len(), on.len()));
+        let rows = halves.iter().flat_map(|h| {
+            let h = h.row(k).to_slice().expect("a whole row");
+            h.chunks_exact(ax.nnf)
+        });
+        for (mut g, h) in g.rows_mut().into_iter().zip(rows) {
+            g.iter_mut().zip(&on).for_each(|(g, &n)| *g = h[n]);
+        }
+        let rows = g.dot(&o.c_virt);
+        let mut strip = strips[i].lock().expect("strip lock");
+        assign_strip_rows(&mut strip, &gps, &rows);
+        tm.transform_flops += 2.0 * (g.len() * o.c_virt.ncols()) as f64;
+    }
+}
+
+/// `C_occ · T` with the slab `T` of the shell `sp`, and the pairs that were made and cut.
+fn half_of_shell(
+    ctx: &BatchCtx<'_>,
+    w: &mut AuxWorker,
+    (ax, c_occ): (&AuxAxes, &Array2<f64>),
+    sp: usize,
+    tm: &mut BatchTimers,
+) -> (Array2<f64>, [u64; 2]) {
+    let (pairs, cut) = aux_pairs(ctx, ax, w, sp);
+    let shape = (ax.nsf, ctx.dfbs.shell_dims()[sp] * ax.nnf);
+    w.slab.clear();
+    w.slab.resize(shape.0 * shape.1, 0.0);
+    fill_aux_slab(ctx, ax, w, &pairs, sp, tm);
+    let tt = Instant::now();
+    let t = ArrayView2::from_shape(shape, &w.slab).expect("aux slab shape");
+    let half = c_occ.dot(&t);
+    tm.transform_flops += 2.0 * (c_occ.nrows() * t.len()) as f64;
+    tm.transform_s += tt.elapsed().as_secs_f64();
+    (half, [pairs.len() as u64, cut])
+}
+
+/// One aux-major task. Timers and counters land in the returned [`BatchOut`];
 /// its strip list stays empty because the rows went straight to the strips.
-#[allow(clippy::too_many_arguments)]
 fn aux_task(
     ctx: &BatchCtx<'_>,
     w: &mut AuxWorker,
     own: &[OwnCoeffs],
     strips: &[Mutex<Strip>],
-    sp: usize,
-    is: &[usize],
-    ax: &AuxAxes,
+    (shells, is, ax): &AuxTask<'_>,
 ) -> BatchOut {
     let t_start = Instant::now();
     let dims = ctx.obs.shell_dims();
-    let np = ctx.dfbs.shell_dims()[sp];
     let mut tm = BatchTimers {
-        n_slabs: 1,
+        n_slabs: shells.len(),
         ..Default::default()
     };
     set_starts(&mut w.s_start, &ax.s_shells, dims);
     set_starts(&mut w.n_start, &ax.n_shells, dims);
-    let (pairs, cut) = aux_pairs(ctx, ax, w, sp);
-    let len = ax.nsf * np * ax.nnf;
-    w.slab.clear();
-    w.slab.resize(len, 0.0);
-    fill_aux_slab(ctx, ax, w, &pairs, sp, &mut tm);
+    let c_occ = task_occupieds(ax, w, own, is);
+    let one = |&sp: &usize| half_of_shell(ctx, w, (ax, &c_occ), sp, &mut tm);
+    let (halves, counts): (Vec<_>, Vec<_>) = shells.iter().map(one).unzip();
     let tt = Instant::now();
-    transform_aux_slab(ctx, ax, w, (own, strips), sp, is, &mut tm);
+    transform_halves(ctx, (ax, w), (own, strips), (shells, is), &halves, &mut tm);
     tm.transform_s += tt.elapsed().as_secs_f64();
     clear_starts(&mut w.s_start, &ax.s_shells);
     clear_starts(&mut w.n_start, &ax.n_shells);
     tm.total_s = t_start.elapsed().as_secs_f64();
-    (Vec::new(), pairs.len() as u64, cut, tm)
+    let [made, cut] = [0, 1].map(|x| counts.iter().map(|c: &[u64; 2]| c[x]).sum());
+    (Vec::new(), made, cut, tm)
 }
 
 /// [`Eri3Pass::AuxMajor`]: one evaluation per needed triple. The budget bounds
@@ -2225,21 +2249,46 @@ fn aux_shell_occupieds(ctx: &BatchCtx<'_>) -> Vec<Vec<usize>> {
     owners
 }
 
-/// One aux-major task: the aux shell, the occupieds it covers, its axes.
-type AuxTask<'a> = (usize, &'a [usize], AuxAxes);
+/// One aux-major task: the aux shells, the occupieds that need them, its axes.
+type AuxTask<'a> = (Vec<usize>, &'a [usize], AuxAxes);
 
-/// One task per aux shell some occupied needs, in shell order.
+/// [`AuxAxes::task_bytes`] of a task over shells of `dims` functions.
+fn aux_task_bytes(dims: &[usize], (shells, is, ax): &AuxTask<'_>) -> usize {
+    let np = shells.iter().map(|&p| dims[p]);
+    let np = np.fold((0, 0), |(most, all), n| (most.max(n), all + n));
+    ax.task_bytes(np, is.len())
+}
+
+/// The tasks over the aux shells that some occupied needs, in shell order.
 fn aux_tasks<'a>(
     ctx: &BatchCtx<'_>,
     own: &[OwnCoeffs],
     owners: &'a [Vec<usize>],
 ) -> Vec<AuxTask<'a>> {
-    owners
-        .iter()
-        .enumerate()
-        .filter(|(_, is)| !is.is_empty())
-        .map(|(sp, is)| (sp, is.as_slice(), AuxAxes::new(ctx, own, is)))
-        .collect()
+    let one = |(sp, is): (usize, &'a Vec<usize>)| {
+        let task = (vec![sp], is.as_slice(), AuxAxes::new(ctx, own, is));
+        (!is.is_empty()).then_some(task)
+    };
+    let single = owners.iter().enumerate().filter_map(one).collect();
+    joined(ctx.dfbs.shell_dims(), single)
+}
+
+/// Neighbours with the same occupieds, as the shells of one atom have, share a task while
+/// it takes no more than the largest one of a single shell.
+fn joined<'a>(dims: &[usize], single: Vec<AuxTask<'a>>) -> Vec<AuxTask<'a>> {
+    let cap = single.iter().map(|t| aux_task_bytes(dims, t)).max();
+    let mut out: Vec<AuxTask<'a>> = Vec::new();
+    for task in single {
+        if let Some(last) = out.last_mut().filter(|last| last.1 == task.1) {
+            last.0.extend(&task.0);
+            if Some(aux_task_bytes(dims, last)) <= cap {
+                continue;
+            }
+            last.0.pop();
+        }
+        out.push(task);
+    }
+    out
 }
 
 /// The first output carries the built strips (the tasks wrote them in place).
@@ -2264,7 +2313,7 @@ fn run_aux_tasks(
     let dims_df = dfbs.shell_dims();
     let task_max = tasks
         .iter()
-        .map(|(sp, is, ax)| ax.task_bytes(dims_df[*sp], is.len()))
+        .map(|t| aux_task_bytes(dims_df, t))
         .max()
         .unwrap_or(0);
     let concurrent = (budget_bytes / task_max.max(1)).clamp(1, rayon::current_num_threads().max(1));
@@ -2303,10 +2352,10 @@ fn run_aux_tasks(
                     buf: Vec::new(),
                     meta: Vec::new(),
                 },
-                |w, (sp, is, ax)| {
+                |w, task| {
                     let now = in_flight.fetch_add(1, Ordering::Relaxed) + 1;
                     peak.fetch_max(now, Ordering::Relaxed);
-                    let done = aux_task(ctx, w, own, strips, *sp, is, ax);
+                    let done = aux_task(ctx, w, own, strips, task);
                     in_flight.fetch_sub(1, Ordering::Relaxed);
                     done
                 },
@@ -4321,7 +4370,8 @@ mod stage_b_tests {
                 );
                 assert!(rel <= 1e-13, "C{nc} strips differ: {rel:e}");
                 assert!(sa.n_eri3_shell_triples < sb.n_eri3_shell_triples);
-                assert_eq!(sa.n_batches, sa.n_eri3_slabs);
+                // a slab per shell, and a task for the shells of one atom
+                assert!(3 * sa.n_batches < sa.n_eri3_slabs);
             }
         }
     }
@@ -5677,7 +5727,11 @@ mod memory_gate_tests {
             env!("CARGO_MANIFEST_DIR")
         ))
         .unwrap();
-        let obs_bs = ferric_core::basis::bundled("6-31g").unwrap();
+        case_of(mol, "6-31g", nc)
+    }
+
+    fn case_of(mol: Molecule, basis: &str, nc: usize) -> Case {
+        let obs_bs = ferric_core::basis::bundled(basis).unwrap();
         let obs = PreparedBasis::new(&mol, &obs_bs).unwrap();
         let dfbs =
             PreparedBasis::new(&mol, &ferric_core::basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
@@ -5906,6 +5960,7 @@ mod memory_gate_tests {
         }
         let open = DirectConfig {
             aux_radius_bohr: 1e6,
+            exact_gate: true,
             ..Default::default()
         };
         let (direct, _) = go(StoragePolicy::Auto, AMPLE, &open).unwrap();
@@ -5987,6 +6042,7 @@ mod memory_gate_tests {
         }
         let open = DirectConfig {
             aux_radius_bohr: 1e6,
+            exact_gate: true,
             ..Default::default()
         };
         let (direct, _) = go(StoragePolicy::Auto, AMPLE, &open).unwrap();
@@ -6014,6 +6070,14 @@ mod memory_gate_tests {
     fn near_fit() -> DirectConfig {
         DirectConfig {
             aux_radius_bohr: 5.0,
+            ..maps()
+        }
+    }
+
+    /// [`maps`] with every integral of the occupied gate.
+    fn exact_maps() -> DirectConfig {
+        DirectConfig {
+            exact_gate: true,
             ..maps()
         }
     }
@@ -6141,16 +6205,25 @@ mod memory_gate_tests {
         use ferric_tensors::store::scratch::{set_scratch_dir, with_room_for_writes};
         let c = case(6);
         let pass = Eri3Pass::AuxMajor;
+        let near = |exact_gate| DirectConfig {
+            exact_gate,
+            ..near_fit()
+        };
         let (_, st) =
-            pinned(|| smooth_run_at(&c, (LOOSE, near_fit()), StoragePolicy::Auto, AMPLE, pass))
+            pinned(|| smooth_run_at(&c, (LOOSE, near(true)), StoragePolicy::Auto, AMPLE, pass))
                 .unwrap();
         let (m, all_strips) = (st.memory, st.strip_bytes_total);
-        // the budget of a run whose strips do not fit, and of one whose fits do not
-        for (budget, one_pass) in [(m.strips_bytes - 1, false), (m.strips_bytes + 1, true)] {
+        // the budget of a run whose strips do not fit, and of one whose fits do not; the
+        // estimates of the default gate need more than those also with a disk that works
+        for (budget, one_pass, exact) in [
+            (m.strips_bytes - 1, false, true),
+            (m.strips_bytes + 1, true, true),
+            (7_000_000, true, false),
+        ] {
             let go = |room: u64| {
                 pool::install_global(pool::MemoryPool::with_capacity_bytes(AMPLE));
                 let run =
-                    || smooth_run_at(&c, (LOOSE, near_fit()), StoragePolicy::Auto, budget, pass);
+                    || smooth_run_at(&c, (LOOSE, near(exact)), StoragePolicy::Auto, budget, pass);
                 let r = pinned(|| with_room_for_writes(room, run));
                 let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
                 pool::clear_global();
@@ -6453,13 +6526,23 @@ mod memory_gate_tests {
     /// With `storage = "memory"` the integrals of the pairs are made row by row and kept, so
     /// the fits are made again for each block of occupieds and not for every tile and pair:
     /// 1045 times at the smallest of these budgets before. The energy has the bits of the
-    /// run at the same budget that may use the disk, where each is made once.
+    /// run at the same budget that may use the disk, where each is made once. The estimates of
+    /// the sketched gate read every fit twice before.
     #[test]
     fn rows_of_integrals_need_few_fits_and_move_no_bit() {
         let c = case(6);
         let pass = Eri3Pass::AuxMajor;
-        for (budget, most) in [(10_486_000, 190), (13_000_000, 57), (20_000_000, 19)] {
-            let go = |policy| pinned(|| smooth_run(&c, policy, budget, pass)).unwrap();
+        let runs = [
+            (10_486_000, 190, exact_maps()),
+            (13_000_000, 57, exact_maps()),
+            (20_000_000, 19, exact_maps()),
+            (10_486_000, 38 + 190, maps()),
+            (13_000_000, 38 + 57, maps()),
+            (20_000_000, 38 + 19, maps()),
+        ];
+        for (budget, most, maps) in runs {
+            let at = |policy| smooth_run_at(&c, (1e-3, maps.clone()), policy, budget, pass);
+            let go = |policy| pinned(|| at(policy)).unwrap();
             let (want, disk) = go(StoragePolicy::Auto);
             let (got, st) = go(StoragePolicy::Memory);
             eprintln!(
@@ -6479,7 +6562,7 @@ mod memory_gate_tests {
             );
             assert_eq!(st.fits_kept, st.n_fit_solves == 19);
             // a disk that takes nothing leaves the strips in memory, and the same order
-            let full = || smooth_run(&c, StoragePolicy::Auto, budget, pass);
+            let full = || at(StoragePolicy::Auto);
             let full = || ferric_tensors::store::scratch::with_room_for_writes(0, full);
             let (got, full) = pinned(full).unwrap();
             assert_eq!(
@@ -6495,8 +6578,123 @@ mod memory_gate_tests {
         }
     }
 
+    /// The integrals left out by their estimated norms move the energy by less than 1e-7
+    /// Hartree, and it has the same bits wherever they and the fits are and on any number of
+    /// threads: in memory, on scratch disk, and made again for every reader.
+    #[test]
+    fn the_sketched_gate_has_one_energy_in_every_place() {
+        let c = case(6);
+        let go = |policy, budget, threads, exact_gate| {
+            let maps = DirectConfig {
+                exact_gate,
+                ..fixed_slab_maps()
+            };
+            let pass = Eri3Pass::AuxMajor;
+            let run = || smooth_run_at(&c, (1e-4, maps), policy, budget, pass);
+            on_threads(threads, run).unwrap().0.e_corr
+        };
+        let exact = go(StoragePolicy::Auto, AMPLE, 2, true);
+        let want = go(StoragePolicy::Memory, AMPLE, 2, false);
+        eprintln!("sketched - exact {:.1e} Ha", want - exact);
+        assert_ne!(want.to_bits(), exact.to_bits(), "nothing was left out");
+        assert!((want - exact).abs() < 1e-7);
+        for policy in [
+            StoragePolicy::Memory,
+            StoragePolicy::Disk,
+            StoragePolicy::Recompute,
+        ] {
+            for threads in [1, 3] {
+                let e = go(policy, AMPLE, threads, false);
+                assert_eq!(e.to_bits(), want.to_bits(), "{policy:?}, {threads}");
+            }
+        }
+    }
+
+    /// The largest step of the sketched minus the exact gate along a path of 13 points, and
+    /// the largest second difference of the sketched gate minus canonical RI-MP2.
+    fn largest_steps(eps: f64, at: impl Fn(f64) -> Case) -> (f64, f64) {
+        let energies = |step: usize| {
+            let c = at(0.002 * step as f64);
+            let go = |exact_gate| {
+                let cfg = AmplitudeLmp2Config {
+                    compute_reference: !exact_gate,
+                    cg_rtol: Some(1e-10),
+                    ..AmplitudeLmp2Config::production(eps, c.nc, Some(AMPLE))
+                };
+                let maps = DirectConfig {
+                    exact_gate,
+                    ..DirectConfig::production()
+                };
+                let op = Operator::coulomb();
+                let run = || {
+                    amplitude_lmp2_direct_with_virtuals(
+                        &c.mol, &c.obs, &c.dfbs, op, &c.rhf, &cfg, &maps, &c.vvhv,
+                    )
+                };
+                pinned(run).unwrap().0
+            };
+            let (new, exact) = (go(false), go(true));
+            (
+                new.e_corr - exact.e_corr,
+                new.e_corr - new.e_corr_canonical_ri,
+            )
+        };
+        let of: Vec<(f64, f64)> = (0..13).map(energies).collect();
+        let step = of.windows(2).map(|w| (w[1].0 - w[0].0).abs());
+        let bend = of
+            .windows(3)
+            .map(|w| (w[2].1 - 2.0 * w[1].1 + w[0].1).abs());
+        let out = (step.fold(0.0, f64::max), bend.fold(0.0, f64::max));
+        eprintln!(
+            "eps {eps:.0e}: sketched - exact, second difference {:.1e} {:.1e} Ha",
+            out.0, out.1
+        );
+        out
+    }
+
+    /// Ethane in cc-pVDZ along its C-C bond at ε = 2e-5: no step above 1e-7 Hartree. Every
+    /// row of so small a molecule is above the cut; see the next test for rows that cross it.
+    #[test]
+    fn the_sketched_gate_makes_no_step_as_ethane_stretches() {
+        let (step, bend) = largest_steps(2e-5, |d| {
+            let half = 0.5 * (1.52 + d);
+            let mut xyz = format!("8\nethane\nC 0 0 {half}\nC 0 0 {}\n", -half);
+            for h in 0..6 {
+                let (side, turn) = if h < 3 { (1.0, 0.0) } else { (-1.0, 1.0) };
+                let phi = std::f64::consts::FRAC_PI_3 * (2.0 * h as f64 + turn);
+                let (x, y) = (1.018 * phi.cos(), 1.018 * phi.sin());
+                xyz += &format!("H {x} {y} {}\n", side * (half + 0.394));
+            }
+            case_of(Molecule::parse_xyz(&xyz, 0, 1).unwrap(), "cc-pvdz", 2)
+        });
+        assert!(step < 1e-7 && bend < 1e-7, "{step:.1e} {bend:.1e}");
+    }
+
+    /// Butane in 6-31G along its central bond at ε = 1e-3, where rows of integrals cross the
+    /// cut.
+    #[test]
+    fn rows_that_cross_the_cut_make_no_step_as_butane_stretches() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/molecules/alkane_4.xyz"
+        );
+        let text = std::fs::read_to_string(path).unwrap();
+        let (step, bend) = largest_steps(1e-3, |d| {
+            let mut mol = Molecule::parse_xyz(&text, 0, 1).unwrap();
+            let bohr = d / 0.529_177_210_9;
+            for a in mol.atoms.iter_mut().filter(|a| a.x > 3.5) {
+                a.x += 0.8165 * bohr;
+                a.y -= 0.5774 * bohr;
+            }
+            case_of(mol, "6-31g", 4)
+        });
+        assert!(step > 0.0, "nothing crossed the cut");
+        assert!(step < 1e-7 && bend < 1e-7, "{step:.1e} {bend:.1e}");
+    }
+
     /// A budget that holds the metric and the largest pair but no tile of the occupied gate:
-    /// the run goes on, and its record says why it is over.
+    /// the run goes on, and its record says why it is over. The least budget of the sketched
+    /// gate is not above that of the exact one.
     #[test]
     fn a_tile_the_budget_does_not_hold_is_recorded() {
         if ferric_testkit::pool::rerun_in_own_process() {
@@ -6505,30 +6703,40 @@ mod memory_gate_tests {
         use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
         use ferric_core::memory::pool;
         let c = case(4);
-        let run = |budget: usize| {
+        let run = |budget: usize, exact_gate: bool| {
             pool::install_global(pool::MemoryPool::with_capacity_bytes(AMPLE));
-            let at = (LOOSE, near_fit());
+            let maps = DirectConfig {
+                exact_gate,
+                ..near_fit()
+            };
+            let at = (LOOSE, maps);
             let go = || smooth_run_at(&c, at, StoragePolicy::Disk, budget, Eri3Pass::AuxMajor);
             let r = pinned(go);
             let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
             pool::clear_global();
             (r.map(|r| r.0.e_corr.to_bits()), said.and_then(|c| c.fitted))
         };
-        let (want, said) = run(AMPLE);
-        assert_eq!(said, None);
-        // the least budget of the run, to 1 %
-        let (mut lo, mut hi) = (1e5, 1e7);
-        while hi / lo > 1.01 {
-            let mid = f64::sqrt(lo * hi);
-            match run(mid as usize).0 {
-                Ok(_) => hi = mid,
-                Err(_) => lo = mid,
+        let least = [true, false].map(|exact| {
+            let (want, said) = run(AMPLE, exact);
+            assert_eq!(said, None);
+            // the least budget of the run, to 1 %
+            let (mut lo, mut hi) = (1e5, 1e7);
+            while hi / lo > 1.01 {
+                let mid = f64::sqrt(lo * hi);
+                match run(mid as usize, exact).0 {
+                    Ok(_) => hi = mid,
+                    Err(_) => lo = mid,
+                }
             }
-        }
-        let (got, said) = run(hi as usize);
-        eprintln!("least {hi:.0}: {said:?}");
-        assert!((f64::from_bits(got.unwrap()) - f64::from_bits(want.unwrap())).abs() < 1e-10);
+            let (got, said) = run(hi as usize, exact);
+            eprintln!("[least] exact {exact}: {hi:.0}, {said:?}");
+            let off = f64::from_bits(got.unwrap()) - f64::from_bits(want.unwrap());
+            assert!(off.abs() < 1e-10, "{off:.1e}");
+            (hi, said)
+        });
+        let said = least[0].1.as_ref();
         assert!(said.is_some_and(|w| w.contains("a tile of its occupied gate")));
+        assert!(least[1].0 <= least[0].0 * 1.001, "{least:?}");
     }
 
     /// The bounds of the pair skip read every fit. Where none stays, the integrals of the
@@ -6539,7 +6747,7 @@ mod memory_gate_tests {
         let go = |pair_skip| {
             let maps = DirectConfig {
                 pair_skip,
-                ..maps()
+                ..exact_maps()
             };
             let run = || {
                 let policy = StoragePolicy::Memory;
@@ -6560,7 +6768,11 @@ mod memory_gate_tests {
     fn strips_in_memory_go_with_their_last_pair() {
         let c = case(6);
         let pass = Eri3Pass::AuxMajor;
-        let go = |budget| pinned(|| smooth_run(&c, StoragePolicy::Memory, budget, pass)).unwrap();
+        let at = |budget| {
+            let policy = StoragePolicy::Memory;
+            smooth_run_at(&c, (1e-3, exact_maps()), policy, budget, pass)
+        };
+        let go = |budget| pinned(|| at(budget)).unwrap();
         let (want, _) = go(AMPLE);
         let blocks = ungated(&c, 1e-3).0.heap_bytes();
         for (budget, rows) in [(10_486_000, true), (9_800_000, false)] {

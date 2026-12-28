@@ -56,6 +56,7 @@ mod eigensolvers;
 mod exact_mo;
 mod gemm_batches;
 mod grid_lr;
+mod integral_sketch;
 mod jk_general;
 mod ladder;
 mod laplace_os;
@@ -4312,7 +4313,7 @@ fn einsum(
 }
 
 /// The submodules' registrations, in the order the module adds them.
-const PARTS: [Register; 33] = [
+const PARTS: [Register; 34] = [
     register_classes,
     cosx_builder::register_builders,
     linear_solvers::register,
@@ -4328,6 +4329,7 @@ const PARTS: [Register; 33] = [
     orthogonal::register,
     shell_pairs::register,
     pair_domains::register,
+    integral_sketch::register,
     singles::register,
     local_pairs::register,
     register_functions,

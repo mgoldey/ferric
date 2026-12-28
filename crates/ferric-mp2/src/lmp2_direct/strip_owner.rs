@@ -444,13 +444,16 @@ pub(super) fn owned_aux_major_pass(
     let tasks = aux_tasks(&gctx, &own, &occs);
     let cost: Vec<f64> = tasks
         .iter()
-        .map(|(sp, _, ax)| (dims_df[*sp] * ax.nsf * ax.nnf) as f64)
+        .map(|(shells, _, ax)| {
+            let np: usize = shells.iter().map(|&p| dims_df[p]).sum();
+            (np * ax.nsf * ax.nnf) as f64
+        })
         .collect();
     let cuts = ferric_tensors::dist::contiguous_cost_split(&cost, size);
     let mut owner_of = vec![usize::MAX; ctx.dfbs.nshells()];
     for (r, run) in cuts.windows(2).enumerate() {
         for t in &tasks[run[0]..run[1]] {
-            owner_of[t.0] = r;
+            t.0.iter().for_each(|&p| owner_of[p] = r);
         }
     }
     // This rank's strips: the partial ones it builds, the ones its pairs read.

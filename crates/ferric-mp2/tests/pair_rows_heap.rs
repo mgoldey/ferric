@@ -37,7 +37,10 @@ fn the_integrals_in_place_of_the_strips_hold_what_is_recorded() {
         pool.build().unwrap()
     };
     set_scratch_dir(Some("/nonexistent-scratch".into()));
-    let maps = DirectConfig::production();
+    let gate = |exact_gate| DirectConfig {
+        exact_gate,
+        ..DirectConfig::production()
+    };
     // Not counted: the headers of the small arrays, one for each pair of shells of the metric
     // and each shell of a fit, and index lists.
     let shells = aux.shell_dims().len();
@@ -52,7 +55,12 @@ fn the_integrals_in_place_of_the_strips_hold_what_is_recorded() {
         (4_727_124, memory, false, false),
         (6_094_490, memory, true, false),
     ] {
-        for t in [1, 4] {
+        for (t, exact) in [(1, true), (4, true), (1, false), (4, false)] {
+            // the sketched gate where the budget is not the least one
+            if !exact && budget < 4_000_000 {
+                continue;
+            }
+            let maps = gate(exact);
             let cfg = AmplitudeLmp2Config::production(1e-3, 4, Some(budget));
             let run = || {
                 let sys = (&mol, &obs, &aux);
@@ -66,16 +74,17 @@ fn the_integrals_in_place_of_the_strips_hold_what_is_recorded() {
             pool::clear_global();
             let st = r.unwrap().1;
             let need = st.strip_bytes_total + st.memory.metric_bytes + st.pair_scratch_bytes_max;
-            let what = format!("{policy:?}, {t} threads, {budget} B: held {peak} B, counted {need} B, recorded {said:?}");
+            let what = format!("exact {exact}, {policy:?}, {t} threads, {budget} B: held {peak} B, counted {need} B, recorded {said:?}");
             eprintln!("{what}, {} fits", st.n_fit_solves);
             assert!(!st.strips_on_disk, "{what}");
-            assert_eq!(
-                (st.fits_kept, st.n_fit_solves == 13),
-                (once, once),
-                "{what}"
-            );
+            // the estimates of the sketched gate make every fit twice before
+            let fits = st.n_fit_solves - if exact { 0 } else { 2 * 13 };
+            assert_eq!(fits == 13, once, "{what}");
+            assert_eq!(st.fits_kept, once && exact, "{what}");
             assert_eq!(need > budget, over, "{what}");
             assert_eq!(said, over.then_some(need), "{what}");
+            // the queues and jobs of the workers, up to 10 kB at 4 threads
+            let headers = headers + 4096 * t;
             assert!(peak <= need.max(budget) + headers, "{what}");
             assert!(peak > need / 100 * 95, "{what}");
         }

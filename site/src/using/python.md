@@ -1048,7 +1048,7 @@ the same rules, raised as `ValueError` before any SCF:
   removes any cost saving.
 - `run_rimp2(integral_direct=True, ...)` selects the integral-direct local
   MP2, with its locality maps `aux_radius`, `virt_radius` (Bohr), `ao_tail`,
-  `schwarz_skip`, `eri3_pass` (`"aux-major"`, the default, or `"batches"`), `batch_merge` (only with `eri3_pass="batches"`, default 4 there), `gate_cal`, `virt_schwarz_kappa` and `pair_skip` (`"auto"`, `"on"`, `"off"`, `"audit"`), with
+  `schwarz_skip`, `eri3_pass` (`"aux-major"`, the default, or `"batches"`), `batch_merge` (only with `eri3_pass="batches"`, default 4 there), `gate_cal` (the pair gate, default 40, `"off"` to keep every pair), `virt_schwarz_kappa` and `pair_skip` (`"auto"`, `"on"`, `"off"`, `"audit"`), with
   the CLI names and defaults. They are errors without `integral_direct=True`.
   `kappa` is an error on the local MP2.
 - `run_rimp2(local="amplitude-threshold", orbitals=(C, e), reference_energy=E)`

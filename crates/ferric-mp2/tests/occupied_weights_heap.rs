@@ -47,8 +47,8 @@ fn the_occupied_gate_holds_no_more_than_counted() {
         ranks: None,
     };
     for keep in [0, 2, 6] {
-        let blocks = virtual_blocks(&near, (NO, NV), |_| 0, usize::MAX);
-        let mut tiles = Tiles::new(&source, blocks, NO, 4);
+        let blocks = virtual_blocks(&near, (NO * NO, NV), |_| 0, usize::MAX);
+        let mut tiles = Tiles::new(&source, blocks, (NO, NO * NO), 4);
         assert_eq!(tiles.n_tiles(), 6);
         let (peak, w) = peak_of(|| input.weights(&mut tiles, keep));
         let w = w.unwrap();

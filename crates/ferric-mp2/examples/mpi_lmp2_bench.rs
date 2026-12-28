@@ -21,7 +21,7 @@
 //! Defaults: `testdata/molecules/alkane_20.xyz`, 6-31g, cc-pvdz-ri, eps 1e-4,
 //! the small-core frozen core of the real atoms (`Molecule::auto_frozen_core`,
 //! ghosts freeze nothing), and the production model the CLI
-//! runs: `AmplitudeLmp2Config::production` with `DirectConfig::production()`.
+//! runs: `AmplitudeLmp2Config::production_direct` with `DirectConfig::production()`.
 //! Flags (all optional): `--xyz PATH --basis NAME --aux NAME --eps X
 //! --frozen-core N --aux-radius BOHR --virt-radius BOHR|none --ao-tail X
 //! --schwarz-skip X --batch-merge N --kappa X|none --slab-mib N --scratch-mib N
@@ -286,7 +286,7 @@ fn run(ctx: &ParallelContext, args: &Args) -> bool {
     let t_scf = t_scf.elapsed().as_secs_f64();
 
     // The production model, from its single source: what the CLI runs.
-    let prod = AmplitudeLmp2Config::production(args.eps, frozen_core, None);
+    let prod = AmplitudeLmp2Config::production_direct(args.eps, frozen_core, None);
     let cfg = AmplitudeLmp2Config {
         pair_gate_cal: args.gate_cal.unwrap_or(prod.pair_gate_cal),
         ..prod

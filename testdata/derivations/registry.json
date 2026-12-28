@@ -1864,7 +1864,8 @@
         "book/src/13-local-mp2/02-integral-direct.md#integral-direct-pair-skip",
         "book/src/13-local-mp2/06-mask-certificate.md#lmp2-mask-certificate",
         "book/src/13-local-mp2/07-smooth-cutoff.md#lmp2-smooth-cutoff",
-        "book/src/13-local-mp2/08-robust-local-fit.md#lmp2-robust-local-fit"
+        "book/src/13-local-mp2/08-robust-local-fit.md#lmp2-robust-local-fit",
+        "book/src/13-local-mp2/09-gate-sketch.md#lmp2-gate-sketch"
       ],
       "scripts": [
         "scripts/lmp2_combined_sympy.py",
@@ -1877,6 +1878,7 @@
         "scripts/lmp2_robust_local_fit_sympy.py",
         "scripts/lmp2_smooth_cutoff_sympy.py",
         "scripts/lmp2_fock_screen_sympy.py",
+        "scripts/lmp2_gate_sketch_sympy.py",
         "scripts/lmp2_hylleraas_vs_wshg23_sympy.py",
         "scripts/local_mp2_fit_pno_sympy.py",
         "scripts/mp2_variant_identities.py"

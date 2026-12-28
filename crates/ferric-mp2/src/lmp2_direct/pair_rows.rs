@@ -1,27 +1,32 @@
-//! The integrals of the pairs, kept, where the local fits stay neither in memory nor on
-//! scratch disk.
+//! The integrals of the pairs, made in one pass over the occupieds.
 //!
-//! The gate and the pairs both read `J_kj`, block by block of virtuals. With fits that
-//! are made again for each reader every block asks for the fits of all occupieds. Here
-//! the integrals are made once, in the order of `k`: the fits of a few `k` are held,
-//! those of the later occupieds go past them one at a time, and `J_kj`, `j ≥ k`, is kept.
-//! No later pair reads the strip of such a `k`, so it goes, and the integrals take its
-//! place. A fit is made about once for every block of occupieds before its own.
+//! The gate and the pairs both read `J_kj`. Here they are made in the order of `k`: where
+//! the fits are not in memory, those of a few `k` are held, and those of the later occupieds
+//! go past them one at a time. A fit is read or made about once for every block of occupieds
+//! before its own.
 //!
-//! The products are those the readers would make, on the same blocks of virtuals, so
-//! the integrals have the same bits.
+//! [`PairRows`] keeps the integrals. No later pair reads the strip of a `k` that is done, so
+//! it goes, and the integrals take its place. [`KeptSquares`] puts them on scratch disk, or
+//! makes them again for every tile and pair.
+//!
+//! A product is always that of the same virtuals, so the integrals have the same bits
+//! wherever they are.
 
 use super::*;
-use crate::occupied_weights::TileSource;
-use crate::robust_fit::{positions, FitStore};
+use crate::occupied_weights::{mirror_lower, on_blocks, Copies, OnBlocks, TileSource};
+use crate::robust_fit::sketch::KeptPair;
+use crate::robust_fit::{positions, FitTiles, PairBytes};
 use ferric_core::exec::Exec;
 use ferric_mo::ov_store::charge_mo_side_soft;
+use ferric_tensors::store::{RaggedStore, Tier};
 use std::ops::Range;
+use std::sync::Arc;
 
-/// `J_kj` on the virtuals `on`, `[a, b]` of virtual `a` of `k` and `b` of `j`.
+/// `J_kj[rows[a], cols[b]]`, virtual `rows[a]` of `k` and `cols[b]` of `j`.
 struct Square {
     j: usize,
-    on: Vec<usize>,
+    rows: Arc<[usize]>,
+    cols: Arc<[usize]>,
     x: Array2<f64>,
 }
 
@@ -36,26 +41,92 @@ pub(super) struct PairRows {
     _charge: ferric_core::memory::pool::Reservation,
 }
 
-/// A pair and the blocks of virtuals whose products its readers ask for.
+/// A pair and the blocks of virtuals whose products make its integrals.
+#[derive(Clone)]
 pub(super) struct PairBlocks {
     pub j: usize,
-    pub on: Vec<Vec<usize>>,
+    pub rows: Arc<[Vec<usize>]>,
+    /// The same list where the virtuals are the same.
+    pub cols: Arc<[Vec<usize>]>,
 }
 
 impl PairBlocks {
+    /// Those on the same virtuals of both occupieds.
+    pub(super) fn square(j: usize, on: Vec<Vec<usize>>) -> Self {
+        let on: Arc<[Vec<usize>]> = on.into();
+        let rows = Arc::clone(&on);
+        Self { j, rows, cols: on }
+    }
+
+    fn shape(&self) -> (usize, usize) {
+        let n = |of: &[Vec<usize>]| of.iter().map(Vec::len).sum();
+        (n(&self.rows), n(&self.cols))
+    }
+
     pub(super) fn bytes(&self) -> usize {
-        let n: usize = self.on.iter().map(Vec::len).sum();
-        8 * n * n
+        let (rows, cols) = self.shape();
+        8 * rows * cols
+    }
+
+    /// The virtuals of the rows and of the columns, one list where they are the same.
+    fn whole(&self) -> (Arc<[usize]>, Arc<[usize]>) {
+        let rows: Arc<[usize]> = self.rows.concat().into();
+        let cols = match Arc::ptr_eq(&self.rows, &self.cols) {
+            true => Arc::clone(&rows),
+            false => self.cols.concat().into(),
+        };
+        (rows, cols)
+    }
+
+    /// The widest block.
+    pub(super) fn widest(&self) -> usize {
+        let of = self.rows.iter().chain(self.cols.iter());
+        of.map(Vec::len).max().unwrap_or(0)
+    }
+}
+
+/// Some virtuals, as a mark for each.
+struct Marks(Vec<bool>);
+
+impl Marks {
+    fn new(virtuals: &[usize]) -> Self {
+        let mut on = vec![false; virtuals.iter().max().map_or(0, |&a| a + 1)];
+        virtuals.iter().for_each(|&a| on[a] = true);
+        Self(on)
+    }
+
+    /// Those of `of` that are marked, with their positions in it.
+    fn among<'a>(&'a self, of: &'a [Vec<usize>]) -> impl Iterator<Item = (usize, usize)> + 'a {
+        let all = of.iter().flatten().copied().enumerate();
+        all.filter(|&(_, a)| self.0.get(a) == Some(&true))
+    }
+
+    /// Whether the pair has rows and columns on them.
+    fn meet(&self, p: &PairBlocks) -> bool {
+        let any = |of| self.among(of).next().is_some();
+        any(&p.rows) && any(&p.cols)
+    }
+}
+
+impl From<KeptPair> for PairBlocks {
+    /// One product.
+    fn from(p: KeptPair) -> Self {
+        let (rows, cols) = (vec![p.rows].into(), vec![p.cols].into());
+        Self { j: p.j, rows, cols }
     }
 }
 
 /// The bytes the order of the work is planned with, per occupied.
+#[derive(Clone)]
 pub(super) struct RowBytes {
     /// The strip, which goes with its row; 0 where it is not counted.
     pub strip: Vec<usize>,
+    /// 0 for a fit in memory.
     pub fit: Vec<usize>,
     /// What making the fit takes beside it, or a product if that is more.
     pub solve: Vec<usize>,
+    /// Whether the integrals stay in memory.
+    pub stay: bool,
 }
 
 /// Occupieds whose fits are held at once.
@@ -85,7 +156,10 @@ pub(super) fn blocks_within(
     budget: usize,
 ) -> Option<Vec<Block>> {
     let no = pairs.len();
-    let row = |k: usize| pairs[k].iter().map(PairBlocks::bytes).sum::<usize>();
+    let row = |k: usize| match bytes.stay {
+        true => pairs[k].iter().map(PairBlocks::bytes).sum::<usize>(),
+        false => 0,
+    };
     let mut blocks = Vec::new();
     let mut k = 0;
     while k < no {
@@ -125,91 +199,193 @@ pub(super) fn never_more(
     })
 }
 
-impl PairRows {
-    /// The rows of `pairs` in `blocks`, beside `held` bytes. `product` makes integrals from
-    /// the fits that are held, `done` drops the strip of an occupied. Fits and products are
-    /// made at once as far as `budget` has room for them beside what the block needs.
-    pub(super) fn new(
-        (pairs, blocks): (&[Vec<PairBlocks>], &[Block]),
-        (fits, dims): (&FitStore<'_>, &[usize]),
-        product: &(dyn Fn(&FitStore<'_>, Pair<'_>) -> Result<Array2<f64>, FerricError> + Sync),
-        done: impl Fn(usize),
-        (bytes, beside, budget): (&RowBytes, usize, usize),
-    ) -> Result<Self, FerricError> {
-        let no = pairs.len();
-        let total: usize = pairs.iter().flatten().map(PairBlocks::bytes).sum();
-        let what = "local MP2 integrals of the pairs";
-        let most = blocks.iter().map(|b| b.need).max().unwrap_or(0);
-        let out = Self {
-            rows: (0..no).map(|_| RwLock::default()).collect(),
-            blocks: blocks.len(),
-            made_beside: most.saturating_sub(beside),
-            _charge: charge_mo_side_soft(what, total),
+/// Makes integrals from fits.
+pub(super) type Product<'a> =
+    dyn Fn(&FitTiles<'_>, Pair<'_>) -> Result<Array2<f64>, FerricError> + Sync + 'a;
+
+/// Everything the integrals of the `pairs` are made from.
+pub(super) struct Making<'a> {
+    pub pairs: &'a [Vec<PairBlocks>],
+    pub fitted: &'a FitTiles<'a>,
+    pub product: &'a Product<'a>,
+    pub bytes: RowBytes,
+    /// The bytes held before, and those there are.
+    pub held: usize,
+    pub budget: usize,
+}
+
+/// Where the integrals of a pair of occupied `k` go.
+type Take<'a> = dyn FnMut(usize, &PairBlocks, Array2<f64>) -> Result<(), FerricError> + 'a;
+
+impl Making<'_> {
+    /// The same of a part of the pairs.
+    fn only<'b>(&'b self, pairs: &'b [Vec<PairBlocks>]) -> Making<'b> {
+        Making {
+            pairs,
+            fitted: self.fitted,
+            product: self.product,
+            bytes: self.bytes.clone(),
+            ..*self
+        }
+    }
+
+    /// The blocks of occupieds within the budget, or one for each occupied.
+    pub(super) fn blocks(&self) -> Vec<Block> {
+        let within = blocks_within(self.pairs, &self.bytes, self.held, self.budget);
+        let one = |end| Block {
+            end,
+            need: self.held,
         };
+        within.unwrap_or_else(|| (1..=self.pairs.len()).map(one).collect())
+    }
+
+    /// The partners whose integrals with the occupieds of `block` are made at once: those
+    /// whose fits and strips are in memory together, each other one alone.
+    fn steps(&self, block: &Range<usize>) -> Vec<Vec<usize>> {
+        let of = self.pairs[block.clone()].iter().flatten().map(|p| p.j);
+        let js: BTreeSet<usize> = of.collect();
+        let every: Vec<usize> = js.iter().copied().collect();
+        let (fits, inputs) = (self.fitted.fits, self.fitted.inputs);
+        let strips = inputs.off_memory_bytes(&every, 1).1 == 0;
+        let here = |j: &usize| fits.tier() == Tier::Memory || block.contains(j);
+        let (own, later): (Vec<usize>, Vec<usize>) = every.iter().partition(|j| strips && here(j));
+        let steps = std::iter::once(own).chain(later.into_iter().map(|j| vec![j]));
+        steps.filter(|js| !js.is_empty()).collect()
+    }
+
+    /// Hand every square to `take`, block after block of occupieds; `done(k)` once those of
+    /// `k` are made. Fits and products are made at once as far as the budget has room for
+    /// them beside what the block needs.
+    fn each(
+        &self,
+        blocks: &[Block],
+        take: &mut Take<'_>,
+        done: &dyn Fn(usize),
+    ) -> Result<(), FerricError> {
+        let FitTiles {
+            inputs,
+            fits,
+            scale,
+        } = *self.fitted;
+        let in_memory = fits.tier() == Tier::Memory;
         let mut held = fits.none();
         let mut k = 0;
         for b in blocks {
             let block = k..b.end;
             k = b.end;
-            let of = held_in(pairs, block.clone());
+            let of = match in_memory {
+                true => Vec::new(),
+                false => held_in(self.pairs, block.clone()),
+            };
             // the fits are counted, so one more at once takes one more solve
-            let solve = of.iter().map(|&m| bytes.solve[m]).max().unwrap_or(0);
-            let room = solve + budget.saturating_sub(b.need);
+            let solve = of.iter().map(|&m| self.bytes.solve[m]).max().unwrap_or(0);
+            let room = solve + self.budget.saturating_sub(b.need);
             fits.hold(&mut held, &of, WorkerWidth::beside(solve, 0, room))?;
-            out.squares(&block, None, (pairs, dims), (&held, room), product)?;
-            let later = pairs[block.clone()].iter().flatten().map(|p| p.j);
-            let later: BTreeSet<usize> = later.filter(|j| !block.contains(j)).collect();
-            for j in later {
-                fits.hold(&mut held, &[j], WorkerWidth::beside(1, 0, 0))?;
-                out.squares(&block, Some(j), (pairs, dims), (&held, room), product)?;
-                held.forget(j);
+            for js in self.steps(&block) {
+                let after = !in_memory && !block.contains(&js[0]);
+                if after {
+                    fits.hold(&mut held, &js, WorkerWidth::beside(1, 0, 0))?;
+                }
+                let read = self.pairs[block.clone()].iter().flatten();
+                let read = read
+                    .filter(|p| js.contains(&p.j))
+                    .flat_map(|p| p.cols.iter());
+                let read = sorted_union(read.map(|c| c.iter().copied()));
+                let near = inputs.gathered(&js, &read, Copies::OffMemory)?;
+                let tiles = FitTiles {
+                    inputs: near.as_deref().unwrap_or(inputs),
+                    fits: if in_memory { fits } else { &held },
+                    scale,
+                };
+                self.squares((&block, &js), &tiles, room, take)?;
+                if after {
+                    held.forget(js[0]);
+                }
             }
             for k in block {
                 held.forget(k);
                 done(k);
             }
         }
-        Ok(out)
+        Ok(())
     }
 
-    /// The squares of the occupieds `block` with `j`, or with each other. `room`: for the
-    /// products made at once.
+    /// The squares of the occupieds `block` with the partners `js`. `room`: for the products
+    /// made at once.
     fn squares(
         &self,
-        block: &Range<usize>,
-        j: Option<usize>,
-        (pairs, dims): (&[Vec<PairBlocks>], &[usize]),
-        (held, room): (&FitStore<'_>, usize),
-        product: &(dyn Fn(&FitStore<'_>, Pair<'_>) -> Result<Array2<f64>, FerricError> + Sync),
+        (block, js): (&Range<usize>, &[usize]),
+        tiles: &FitTiles<'_>,
+        room: usize,
+        take: &mut Take<'_>,
     ) -> Result<(), FerricError> {
-        let wanted = |p: &&PairBlocks| match j {
-            Some(j) => p.j == j,
-            None => block.contains(&p.j),
-        };
-        let of = |k: usize| pairs[k].iter().filter(wanted).map(move |p| (k, p));
+        let wanted = |p: &&PairBlocks| js.contains(&p.j);
+        let of = |k: usize| self.pairs[k].iter().filter(wanted).map(move |p| (k, p));
         let jobs: Vec<(usize, &PairBlocks)> = block.clone().flat_map(of).collect();
-        let widest = |p: &PairBlocks| p.on.iter().map(Vec::len).max().unwrap_or(0);
-        let n = jobs.iter().map(|(_, p)| widest(p)).max().unwrap_or(0);
-        let rows = held.most_fitted();
-        let one = crate::robust_fit::product_bytes(dims, rows, (1, n), true) + 8 * n * n;
-        let width = WorkerWidth::beside(one, 0, room);
+        let n = jobs.iter().map(|(_, p)| p.widest()).max().unwrap_or(0);
+        let one = tiles.row_bytes(1, n) + 8 * n * n;
+        let mut taken = Ok(());
         Exec::kernel().try_tiles(
             "local MP2 integrals of the pairs",
             jobs.len(),
-            width,
+            WorkerWidth::beside(one, 0, room),
             || (),
             |_, r| {
                 let (k, p) = jobs[r];
-                square((k, p), &|on| product(held, (k, p.j, on)))
+                square((k, p), &|on| (self.product)(tiles, (k, p.j, on)))
             },
             |r, x| {
-                let (k, p) = jobs[r];
-                let on = p.on.concat();
-                let mut row = self.rows[k].write().unwrap_or_else(PoisonError::into_inner);
-                let at = row.partition_point(|s| s.j < p.j);
-                row.insert(at, Square { j: p.j, on, x });
+                if taken.is_ok() {
+                    taken = take(jobs[r].0, jobs[r].1, x);
+                }
             },
-        )
+        )?;
+        taken
+    }
+}
+
+impl PairRows {
+    fn empty(no: usize, bytes: usize) -> Self {
+        Self {
+            rows: (0..no).map(|_| RwLock::default()).collect(),
+            blocks: 1,
+            made_beside: 0,
+            _charge: charge_mo_side_soft("local MP2 integrals of the pairs", bytes),
+        }
+    }
+
+    /// The integrals of `making` in `blocks`, beside `beside` bytes; `done` drops the strip
+    /// of an occupied.
+    pub(super) fn new(
+        making: &Making<'_>,
+        blocks: &[Block],
+        done: &dyn Fn(usize),
+        beside: usize,
+    ) -> Result<Self, FerricError> {
+        let total = making.pairs.iter().flatten().map(PairBlocks::bytes).sum();
+        let most = blocks.iter().map(|b| b.need).max().unwrap_or(0);
+        let out = Self {
+            blocks: blocks.len(),
+            made_beside: most.saturating_sub(beside),
+            ..Self::empty(making.pairs.len(), total)
+        };
+        let mut take = |k: usize, p: &PairBlocks, x| {
+            out.insert(k, (p.j, p.whole()), x);
+            Ok(())
+        };
+        making.each(blocks, &mut take, done)?;
+        Ok(out)
+    }
+
+    fn insert(
+        &self,
+        k: usize,
+        (j, (rows, cols)): (usize, (Arc<[usize]>, Arc<[usize]>)),
+        x: Array2<f64>,
+    ) {
+        let mut row = self.rows[k].write().unwrap_or_else(PoisonError::into_inner);
+        let at = row.partition_point(|s| s.j < j);
+        row.insert(at, Square { j, rows, cols, x });
     }
 
     /// Bytes of the integrals still kept.
@@ -230,29 +406,229 @@ impl PairRows {
     }
 }
 
+/// The same integrals where the budget does not hold them: on scratch disk, or made again
+/// for every tile and pair.
+pub(super) struct KeptSquares<'a> {
+    making: Making<'a>,
+    /// One row per pair, and the row of the first pair of each occupied.
+    file: Option<(RaggedStore<'static>, Vec<usize>)>,
+}
+
+impl<'a> KeptSquares<'a> {
+    /// Made again.
+    pub(super) fn remade(making: Making<'a>) -> Self {
+        Self { making, file: None }
+    }
+
+    /// Put them on scratch disk. An error leaves them to be made again.
+    pub(super) fn put_on_disk(&mut self) -> Result<(), FerricError> {
+        let pairs = self.making.pairs;
+        let of = |row: &Vec<PairBlocks>| row.len();
+        let first = pairs.iter().map(of).scan(0, |at, n| {
+            *at += n;
+            Some(*at - n)
+        });
+        let first: Vec<usize> = first.collect();
+        let lens: Vec<usize> = pairs.iter().flatten().map(|p| p.bytes() / 8).collect();
+        let what = "local MP2 integrals of the pairs";
+        let mut file = RaggedStore::new(&lens, 1, what, Tier::Disk)?;
+        let mut take = |k: usize, p: &PairBlocks, x: Array2<f64>| {
+            let at = first[k] + pairs[k].partition_point(|q| q.j < p.j);
+            file.write_row(at, x.as_slice().expect("a square is in standard layout"))
+        };
+        let blocks = self.making.blocks();
+        self.making.each(&blocks, &mut take, &|_| ())?;
+        file.finish_writes()?;
+        self.file = Some((file, first));
+        Ok(())
+    }
+
+    pub(super) fn on_disk(&self) -> bool {
+        self.file.is_some()
+    }
+
+    pub(super) fn blocks(&self) -> Vec<Block> {
+        self.making.blocks()
+    }
+
+    /// The most bytes that making them once takes beside what is held.
+    pub(super) fn made_beside(&self) -> usize {
+        let need = self.blocks().iter().map(|b| b.need).max();
+        need.unwrap_or(0).saturating_sub(self.making.held)
+    }
+
+    /// The pairs of `k` with the `partners`, each with its position among those of `k`.
+    fn of<'b>(
+        &'b self,
+        k: usize,
+        partners: &'b [usize],
+    ) -> impl Iterator<Item = (usize, &'b PairBlocks)> {
+        let row = self.making.pairs[k].iter().enumerate();
+        row.filter(|(_, p)| partners.contains(&p.j))
+    }
+
+    /// Bytes that the integrals of `k` with the `partners` take, and what makes them.
+    pub(super) fn pair_bytes(&self, (k, partners): (usize, Range<usize>)) -> PairBytes {
+        let js: Vec<usize> = partners.clone().collect();
+        let squares: usize = self.of(k, &js).map(|(_, p)| p.bytes()).sum();
+        if self.on_disk() {
+            return squares.into();
+        }
+        let of = self
+            .of(k, &js)
+            .flat_map(|(_, p)| p.rows.iter().chain(p.cols.iter()));
+        let on = sorted_union(of.map(|b| b.iter().copied()));
+        // the bytes of a product have its result
+        let fitted = self.making.fitted;
+        let made = fitted.pair_bytes((k, partners), &on, on.len());
+        made.map(|made| squares + made - 8 * on.len() * on.len())
+    }
+
+    /// The integrals of a few pairs in memory.
+    fn few(&self, k: usize, partners: &[usize]) -> Result<PairRows, FerricError> {
+        let out = PairRows::empty(self.making.pairs.len(), 0);
+        let fitted = self.making.fitted;
+        let of = self
+            .of(k, partners)
+            .flat_map(|(_, p)| p.rows.iter().chain(p.cols.iter()));
+        let on = sorted_union(of.map(|b| b.iter().copied()));
+        let near = match self.on_disk() || on.is_empty() {
+            true => None,
+            false => fitted.gathered((&[k], partners), &on, Copies::OffMemory)?,
+        };
+        for (at, p) in self.of(k, partners) {
+            let x = match &self.file {
+                Some((file, first)) => whole(p, file.row_vec(first[k] + at)?)?,
+                None => square((k, p), &|(a, b)| match &near {
+                    Some(near) => near.row(k, p.j..p.j + 1, (a, b)),
+                    None => fitted.row(k, p.j..p.j + 1, (a, b)),
+                })?,
+            };
+            out.insert(k, (p.j, p.whole()), x);
+        }
+        Ok(out)
+    }
+
+    /// The parts of all integrals on some `virtuals` in memory. Only the pairs with some
+    /// there are read or made.
+    fn on_tile(&self, virtuals: &[usize]) -> Result<PairRows, FerricError> {
+        let out = PairRows::empty(self.making.pairs.len(), 0);
+        let marks = Marks::new(virtuals);
+        let mut take = |k: usize, p: &PairBlocks, x: Array2<f64>| {
+            let (r, rows): (Vec<usize>, Vec<usize>) = marks.among(&p.rows).unzip();
+            let (c, cols): (Vec<usize>, Vec<usize>) = marks.among(&p.cols).unzip();
+            let x = Array2::from_shape_fn((r.len(), c.len()), |(a, b)| x[(r[a], c[b])]);
+            out.insert(k, (p.j, (rows.into(), cols.into())), x);
+            Ok(())
+        };
+        match &self.file {
+            None => {
+                let of =
+                    |row: &Vec<PairBlocks>| row.iter().filter(|p| marks.meet(p)).cloned().collect();
+                let pairs: Vec<Vec<PairBlocks>> = self.making.pairs.iter().map(of).collect();
+                // in the blocks that all pairs need, which are the counted ones
+                let making = self.making.only(&pairs);
+                making.each(&self.making.blocks(), &mut take, &|_| ())?;
+            }
+            Some((file, _)) => {
+                let every =
+                    |(k, row): (usize, &'a Vec<PairBlocks>)| row.iter().map(move |p| (k, p));
+                let every = self.making.pairs.iter().enumerate().flat_map(every);
+                let here = every.enumerate().filter(|(_, (_, p))| marks.meet(p));
+                for (at, (k, p)) in here {
+                    take(k, p, whole(p, file.row_vec(at)?)?)?;
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The square of `p` from its elements.
+fn whole(p: &PairBlocks, x: Vec<f64>) -> Result<Array2<f64>, FerricError> {
+    Array2::from_shape_vec(p.shape(), x)
+        .map_err(|e| FerricError::General(format!("local MP2 integrals of the pairs: {e}")))
+}
+
+impl TileSource for KeptSquares<'_> {
+    fn row(
+        &self,
+        k: usize,
+        partners: Range<usize>,
+        on: (&[usize], &[usize]),
+    ) -> Result<Array2<f64>, FerricError> {
+        let js: Vec<usize> = partners.clone().collect();
+        self.few(k, &js)?.row(k, partners, on)
+    }
+
+    fn on_blocks(&self, (k, _): (usize, usize), of: (&[usize], usize)) -> Vec<(usize, OnBlocks)> {
+        let on = |p: &PairBlocks| on_blocks((p.rows.iter().flatten(), p.cols.iter().flatten()), of);
+        let row = self.making.pairs[k].iter();
+        row.map(|p| (p.j, on(p))).collect()
+    }
+
+    fn row_bytes(&self, partners: usize, block: usize) -> usize {
+        8 * block * partners * block
+    }
+
+    fn gathered(
+        &self,
+        (k, partners): (&[usize], &[usize]),
+        virtuals: &[usize],
+        _copies: Copies,
+    ) -> Result<Option<Box<dyn TileSource + '_>>, FerricError> {
+        let rows = match k {
+            [k] => self.few(*k, partners)?,
+            _ => self.on_tile(virtuals)?,
+        };
+        Ok(Some(Box::new(rows)))
+    }
+
+    /// The parts on a tile, and what the rest takes while they are made.
+    fn gathered_bytes(&self, occupieds: usize, n: usize, _copies: Copies) -> usize {
+        let every = self.making.pairs.iter().flatten().map(PairBlocks::bytes);
+        let (all, most) = every.fold((0, 0), |(sum, most), b| (sum + b, usize::max(most, b)));
+        let made = match self.on_disk() {
+            true => most,
+            false => self.made_beside(),
+        };
+        all.min(8 * occupieds * (occupieds + 1) / 2 * n * n) + made
+    }
+}
+
 /// An occupied `k`, its partner and two blocks of virtuals.
 pub(super) type Pair<'a> = (usize, usize, (&'a [usize], &'a [usize]));
 
-/// The integrals of a pair from the products of its blocks. Of `J_kk` the readers take the
-/// products of `x ≤ y` only.
+/// The integrals of a pair from the products of its blocks. Of `J_kk` only the products of
+/// `x ≤ y` are made, and its blocks on the diagonal are symmetric.
 fn square(
     (k, p): (usize, &PairBlocks),
     product: &dyn Fn((&[usize], &[usize])) -> Result<Array2<f64>, FerricError>,
 ) -> Result<Array2<f64>, FerricError> {
-    let mut first = vec![0];
-    first.extend(p.on.iter().scan(0, |n, b| {
-        *n += b.len();
-        Some(*n)
-    }));
-    let n = first[p.on.len()];
-    let mut out = Array2::<f64>::zeros((n, n));
-    for (x, a) in p.on.iter().enumerate() {
-        for (y, b) in p.on.iter().enumerate() {
-            let to = s![first[x]..first[x + 1], first[y]..first[y + 1]];
+    if let ([a], [b]) = (&*p.rows, &*p.cols) {
+        let mut x = product((a, b))?;
+        if k == p.j {
+            mirror_lower(&mut x);
+        }
+        return Ok(x);
+    }
+    let first = |of: &[Vec<usize>]| {
+        let mut first = vec![0];
+        first.extend(of.iter().scan(0, |n, b| {
+            *n += b.len();
+            Some(*n)
+        }));
+        first
+    };
+    let (r, c) = (first(&p.rows), first(&p.cols));
+    let mut out = Array2::<f64>::zeros(p.shape());
+    for (x, a) in p.rows.iter().enumerate() {
+        for (y, b) in p.cols.iter().enumerate() {
+            let to = s![r[x]..r[x + 1], c[y]..c[y + 1]];
             if k != p.j || x <= y {
                 out.slice_mut(to).assign(&product((a, b))?);
             } else {
-                let mirror = s![first[y]..first[y + 1], first[x]..first[x + 1]];
+                let mirror = s![r[y]..r[y + 1], c[x]..c[x + 1]];
                 let mirror = out.slice(mirror).t().to_owned();
                 out.slice_mut(to).assign(&mirror);
             }
@@ -273,7 +649,7 @@ impl TileSource for PairRows {
         let mut out = Array2::<f64>::zeros((a.len(), partners.len() * nb));
         let row = self.rows[k].read().unwrap_or_else(PoisonError::into_inner);
         for s in row.iter().filter(|s| partners.contains(&s.j)) {
-            let (at_a, runs) = (positions(&s.on, a), column_runs(&positions(&s.on, b)));
+            let (at_a, runs) = (positions(&s.rows, a), column_runs(&positions(&s.cols, b)));
             let to = (s.j - first) * nb;
             let mut out = out.slice_mut(s![.., to..to + nb]);
             for (out, &r) in out.rows_mut().into_iter().zip(&at_a) {
@@ -283,6 +659,12 @@ impl TileSource for PairRows {
             }
         }
         Ok(out)
+    }
+
+    fn on_blocks(&self, (k, _): (usize, usize), of: (&[usize], usize)) -> Vec<(usize, OnBlocks)> {
+        let row = self.rows[k].read().unwrap_or_else(PoisonError::into_inner);
+        let on = |s: &Square| (s.j, on_blocks((s.rows.iter(), s.cols.iter()), of));
+        row.iter().map(on).collect()
     }
 
     fn row_bytes(&self, partners: usize, block: usize) -> usize {
@@ -300,10 +682,7 @@ mod tests {
     fn blocks_are_the_longest_that_fit() {
         let of = |k: usize| {
             (k..3)
-                .map(|j| PairBlocks {
-                    j,
-                    on: vec![vec![0]],
-                })
+                .map(|j| PairBlocks::square(j, vec![vec![0]]))
                 .collect()
         };
         let pairs: Vec<Vec<PairBlocks>> = (0..3).map(of).collect();
@@ -311,6 +690,7 @@ mod tests {
             strip: vec![100; 3],
             fit: vec![100; 3],
             solve: vec![50; 3],
+            stay: true,
         };
         let blocks = |budget| {
             let blocks = blocks_within(&pairs, &bytes, 300, budget)?;
@@ -333,7 +713,9 @@ mod tests {
     /// Its fit is held and counted all the same, inside a block and after it.
     #[test]
     fn a_partner_without_pairs_of_its_own_is_held() {
-        use crate::robust_fit::{fit_domains, DenseInputs, FitFrame, FitTiles, FitWindow};
+        use crate::robust_fit::{
+            fit_domains, DenseInputs, FitFrame, FitStore, FitTiles, FitWindow,
+        };
         use ferric_tensors::store::Tier;
         const NO: usize = 4;
         const NV: usize = 3;
@@ -363,43 +745,47 @@ mod tests {
         let fits = FitStore::new(inputs, frames, Tier::Recompute, 0).unwrap();
         // 1 and 3 begin no pair; 1 is a partner in the first block, 3 after it
         let of = |js: &[usize]| -> Vec<PairBlocks> {
-            let pair = |&j: &usize| PairBlocks {
-                j,
-                on: vec![all.clone()],
-            };
+            let pair = |&j: &usize| PairBlocks::square(j, vec![all.clone()]);
             js.iter().map(pair).collect()
         };
         let pairs = vec![of(&[1, 2]), of(&[]), of(&[2, 3]), of(&[])];
-        let bytes = RowBytes {
+        let bytes = || RowBytes {
             strip: vec![0; NO],
             fit: vec![100; NO],
             solve: vec![10, 1000, 10, 10],
+            stay: true,
         };
         // four fits, the solve of 1 and four pairs of 72 bytes; two fits, one after them,
         // the solve of 1 and two pairs
-        let whole = blocks_within(&pairs, &bytes, 0, 1688).unwrap();
+        let whole = blocks_within(&pairs, &bytes(), 0, 1688).unwrap();
         assert_eq!((whole[0].end, whole[0].need), (4, 1688));
-        let parts = blocks_within(&pairs, &bytes, 0, 1687).unwrap();
+        let parts = blocks_within(&pairs, &bytes(), 0, 1687).unwrap();
         assert_eq!((parts[0].end, parts[0].need), (2, 1444));
         for blocks in [whole, parts] {
-            let product = |held: &FitStore<'_>, (k, j, on): Pair<'_>| {
-                let inputs = &inputs;
-                FitTiles {
-                    inputs,
-                    fits: held,
-                    scale: 1.0,
-                }
-                .row(k, j..j + 1, on)
+            let product = |tiles: &FitTiles<'_>, (k, j, on): Pair<'_>| tiles.row(k, j..j + 1, on);
+            let fitted = FitTiles {
+                inputs: &inputs,
+                fits: &fits,
+                scale: 1.0,
             };
-            let made = (&fits, &DIMS[..]);
-            let room = (&bytes, 0, 0);
-            let rows = PairRows::new((&pairs, &blocks), made, &product, |_| (), room).unwrap();
+            let making = Making {
+                pairs: &pairs,
+                fitted: &fitted,
+                product: &product,
+                bytes: bytes(),
+                held: 0,
+                budget: 0,
+            };
+            let rows = PairRows::new(&making, &blocks, &|_| (), 0).unwrap();
             for (k, p) in pairs
                 .iter()
                 .enumerate()
                 .flat_map(|(k, p)| p.iter().map(move |p| (k, p)))
             {
-                let want = product(&fits, (k, p.j, (&all, &all))).unwrap();
+                let mut want = product(&fitted, (k, p.j, (&all, &all))).unwrap();
+                if k == p.j {
+                    mirror_lower(&mut want);
+                }
                 assert_eq!(rows.row(k, p.j..p.j + 1, (&all, &all)).unwrap(), want);
             }
         }
@@ -419,10 +805,7 @@ mod tests {
     /// order; a virtual or a pair that is not there gives zero.
     #[test]
     fn a_square_is_its_products() {
-        let p = PairBlocks {
-            j: 2,
-            on: vec![vec![4, 1], vec![3]],
-        };
+        let p = PairBlocks::square(2, vec![vec![4, 1], vec![3]]);
         let value = |a: usize, b: usize| (10 * a + b) as f64;
         let product = |(a, b): (&[usize], &[usize])| {
             Ok(Array2::from_shape_fn((a.len(), b.len()), |(r, c)| {
@@ -433,7 +816,8 @@ mod tests {
         let rows = PairRows {
             rows: vec![RwLock::new(vec![Square {
                 j: 2,
-                on: vec![4, 1, 3],
+                rows: vec![4, 1, 3].into(),
+                cols: vec![4, 1, 3].into(),
                 x,
             }])],
             blocks: 1,

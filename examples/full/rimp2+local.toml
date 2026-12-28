@@ -164,9 +164,10 @@ switch_ratio = 2.0              # the smooth cutoff ends at eps / switch_ratio
 # schwarz_skip: Schwarz cut on the three-index integrals; not read here: only with integral_direct = true
 # batch_merge: occupied batches merged per pass; above 1 only with eri3_pass = "batches"; not read here: only with integral_direct = true
 # eri3_pass: aux-major | batches; not read here: only with integral_direct = true
-# gate_cal: calibration constant of the R^-6 pair gate; not read here: only with integral_direct = true
+# gate_cal: constant of the R^-6 pair gate, larger keeps more pairs; "off" keeps all; not read here: only with integral_direct = true
 # virt_schwarz_kappa: Schwarz screen on the virtual candidates; not read here: only with integral_direct = true
 # pair_skip: skip pairs proven empty: auto | off; not read here: only with integral_direct = true
+# exact_gate: make every integral the occupied gate reads (for tests); not read here: only with integral_direct = true
 # virtual_tau: sparsity threshold of the local build; not read here: only with virtual_space = "local"
 # virtual_tau_loose: sparsity threshold of its intermediates; not read here: only with virtual_space = "local"
 # virtual_solve_radius: radius of its local solves, Bohr; not read here: only with virtual_space = "local"

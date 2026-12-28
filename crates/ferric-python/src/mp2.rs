@@ -152,19 +152,35 @@ impl PyRiMp2Result {
 fn parse_cg_energy_target(
     v: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Option<ferric_cli::CgEnergyTargetSpec>> {
-    use ferric_cli::CgEnergyTargetSpec;
+    use ferric_cli::CgEnergyTargetSpec::{Ha, Keyword};
+    number_or_word(v, (Ha, Keyword)).map_err(|()| {
+        crate::errors::input_err(
+            "cg_energy_target must be an energy in Hartree (float > 0) or \"strict\"",
+        )
+    })
+}
+
+/// `gate_cal=` of `run_rimp2`: a number or `"off"`, as the CLI's `[local] gate_cal`,
+/// validated there.
+fn parse_gate_cal(v: Option<&Bound<'_, PyAny>>) -> PyResult<Option<ferric_cli::GateCalSpec>> {
+    use ferric_cli::GateCalSpec::{Cal, Keyword};
+    number_or_word(v, (Cal, Keyword))
+        .map_err(|()| crate::errors::input_err("gate_cal must be a number (float > 0) or \"off\""))
+}
+
+/// A keyword argument that is a number or a word, as a key of the CLI; a bool is neither.
+fn number_or_word<T>(
+    v: Option<&Bound<'_, PyAny>>,
+    (number, word): (fn(f64) -> T, fn(String) -> T),
+) -> Result<Option<T>, ()> {
     let Some(v) = v else { return Ok(None) };
-    if !v.is_instance_of::<pyo3::types::PyBool>() {
-        if let Ok(w) = v.extract::<String>() {
-            return Ok(Some(CgEnergyTargetSpec::Keyword(w)));
-        }
-        if let Ok(x) = v.extract::<f64>() {
-            return Ok(Some(CgEnergyTargetSpec::Ha(x)));
-        }
+    if v.is_instance_of::<pyo3::types::PyBool>() {
+        return Err(());
     }
-    Err(crate::errors::input_err(
-        "cg_energy_target must be an energy in Hartree (float > 0) or \"strict\"",
-    ))
+    if let Ok(w) = v.extract::<String>() {
+        return Ok(Some(word(w)));
+    }
+    v.extract::<f64>().map(|x| Some(number(x))).map_err(|_| ())
 }
 
 /// Resolve the `local=` / `eps=` / `compute_reference=` / `integral_direct=`
@@ -691,9 +707,10 @@ pub(crate) fn local_correlation_operator(
 /// integral-direct local MP2, which never forms the global 3-index tensor;
 /// its locality maps are `aux_radius` (Bohr, default 10.0; the fitting functions of each
 /// occupied fade out from there to 1.3 times it), `virt_radius`
-/// (Bohr, 20.0), `ao_tail` (1e-4), `schwarz_skip` (1e-5; 0 disables the cut), `eri3_pass` (`"aux-major"`, or `"batches"`), `batch_merge` (1 under aux-major, which rejects larger values; 4 under batches), `gate_cal` (pair gate, off) and
+/// (Bohr, 20.0), `ao_tail` (1e-4), `schwarz_skip` (1e-5; 0 disables the cut), `eri3_pass` (`"aux-major"`, or `"batches"`), `batch_merge` (1 under aux-major, which rejects larger values; 4 under batches), `gate_cal` (pair gate, 40; larger keeps more pairs, `"off"` keeps all) and
 /// `virt_schwarz_kappa` (off), plus `pair_skip` (`"auto"`: the provable-empty
-/// pair skip, on for an attenuated operator; `"on"`, `"off"`, `"audit"`), the same names and defaults as the CLI's
+/// pair skip, on for an attenuated operator; `"on"`, `"off"`, `"audit"`) and `exact_gate`
+/// (false; true makes every integral the occupied gate reads), the same names and defaults as the CLI's
 /// `[local]` keys. On both the in-core and the integral-direct path,
 /// `fock_screen` (default true) runs the Fock-propagated mask screen, κ = 1;
 /// false keeps the plain integral mask. In core only, `mask_certificate=True`
@@ -795,7 +812,7 @@ pub(crate) fn local_correlation_operator(
 /// `[scf] relativistic` for this kind). Energies only (`with_gradient=True`
 /// raises); an ECP atom raises.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None, reference_file=None, orbitals=None, reference_energy=None, scf_ri_k_local=None, mask_certificate=None, f12_cabs=None, f12_gamma=None, f12_df_aux=None, f12_geminal=None, reference=None, omega_ang=None, omega_bohr=None, switch_ratio=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None, reference_file=None, orbitals=None, reference_energy=None, scf_ri_k_local=None, mask_certificate=None, f12_cabs=None, f12_gamma=None, f12_df_aux=None, f12_geminal=None, reference=None, omega_ang=None, omega_bohr=None, switch_ratio=None, exact_gate=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rimp2(
     py: Python<'_>,
@@ -815,7 +832,7 @@ pub(crate) fn run_rimp2(
     ao_tail: Option<f64>,
     schwarz_skip: Option<f64>,
     batch_merge: Option<usize>,
-    gate_cal: Option<f64>,
+    gate_cal: Option<&Bound<'_, PyAny>>,
     virt_schwarz_kappa: Option<f64>,
     fock_screen: Option<bool>,
     att_operator: Option<String>,
@@ -860,6 +877,7 @@ pub(crate) fn run_rimp2(
     omega_ang: Option<f64>,
     omega_bohr: Option<f64>,
     switch_ratio: Option<f64>,
+    exact_gate: Option<bool>,
 ) -> PyResult<PyRiMp2Result> {
     let omega = crate::omega_unit::resolve(
         py,
@@ -906,6 +924,7 @@ pub(crate) fn run_rimp2(
     let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let cg_energy_target = parse_cg_energy_target(cg_energy_target)?;
+    let gate_cal = parse_gate_cal(gate_cal)?;
     let reference_file = ReferenceFile::new(
         "run_rimp2",
         save_reference,
@@ -949,6 +968,7 @@ pub(crate) fn run_rimp2(
             gate_cal,
             virt_schwarz_kappa,
             pair_skip,
+            exact_gate,
             fock_screen,
             virtual_space,
             virtual_tau,

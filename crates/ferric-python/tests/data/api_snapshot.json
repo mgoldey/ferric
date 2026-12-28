@@ -16860,6 +16860,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "switch_ratio"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "exact_gate"
    }
   ],
   "run_rks_gamma": [
@@ -20315,6 +20320,38 @@
     "default": "0",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "frozen_core"
+   }
+  ],
+  "sketch_gaussians": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "virtuals"
+   }
+  ],
+  "sketch_pair_integrals": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "metric"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shell_dims"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "domains"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "row_cut"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pair_cut"
    }
   ],
   "spatial_order": [

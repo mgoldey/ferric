@@ -1895,6 +1895,42 @@ CASES = [
         ],
     ),
     (
+        "lmp2_gate_sketch_sympy.py",
+        6,
+        [
+            (
+                "(bz + phi[:, None] * cz)",
+                "(bz + 0 * phi[:, None] * cz)",
+                "FAIL [factors]",
+            ),
+            (
+                "average = m * expect(2) / m\n",
+                "average = m * expect(2) / (m + 1)\n",
+                "FAIL [mean]",
+            ),
+            (
+                "COLUMNS = 8\n",
+                "COLUMNS = 4\n",
+                "FAIL [miss]",
+            ),
+            (
+                "values = (-1.0, 1.0)",
+                "values = (-1.0, 2.0)",
+                "FAIL [signs]",
+            ),
+            (
+                "2 * x * (2 * x - y)",
+                "2 * x * (2 * x + y)",
+                "FAIL [cost]",
+            ),
+            (
+                "first + second)",
+                "first)",
+                "FAIL [screen]",
+            ),
+        ],
+    ),
+    (
         "lmp2_robust_local_fit_sympy.py",
         8,
         [
