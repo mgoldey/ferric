@@ -378,4 +378,4 @@ Time of the dRPA part alone (the response of all 20 frequencies and the log-dets
 | C24 | 7.8 | 1.9 | 578 | 59.1 M |
 | C32 | 14.1 | 5.7 | 1142 | 110.3 M |
 
-The dense response runs as large GEMMs on all threads and its time grows as $N^{3.8}$ between C24 and C32; the local one grows as $N^{2.1}$. The ratio local/dense falls from 4.1 (C24) to 2.5 (C32). The largest response array grows as $N^{2.3}$ (C16 to C24) and $N^{2.1}$ (C24 to C32), not linearly. The extrapolated crossing in time is near C50 to C60 (not measured). The responders per atom still grow (a 9 Å window holds about 45 orbitals of a chain).
+The dense response runs as large GEMMs on all threads and its time grows as $N^{3.8}$ between C24 and C32; the local one grows as $N^{2.1}$. The ratio local/dense falls from 4.1 (C24) to 2.5 (C32). The largest response array grows as $N^{2.3}$ (C16 to C24) and $N^{2.2}$ (C24 to C32), not linearly. The extrapolated crossing in time is near C50 to C60 (not measured). The responders per atom still grow (a 9 Å window holds about 45 orbitals of a chain).
