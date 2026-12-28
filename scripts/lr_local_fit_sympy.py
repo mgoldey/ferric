@@ -34,3 +34,17 @@ c3, _ = fit([0, 0, 1])
 keep = V[:2, :2].inv() * B[:2, :]
 assert sp.simplify(c3[2]) == 0 and sp.simplify(c3[:2, :] - keep) == sp.zeros(2, 1), "claim 3"
 print("lr_local_fit claims: ok")
+
+# The response in imaginary time (book section 13.8, "Local response of the long range"):
+# 4. sum_i Y_i Y_i^T with Y_i = sum_j O_ij c_j and O = exp(M/2), M symmetric, is c^T exp(M) c:
+#    O O^T = exp(M), so the propagator whole is the exponential sum of the response function.
+# 5. The kernel: the integral of exp(-d t) cos(w t) over t from 0 to infinity is d / (d^2 + w^2).
+# M = Z diag(l) Z^T with an orthogonal Z: exp(M/2) = Z diag(exp(l/2)) Z^T, so O O^T = Z diag(exp(l)) Z^T
+th, l1, l2 = sp.symbols("theta l1 l2", real=True)
+Z = sp.Matrix([[sp.cos(th), -sp.sin(th)], [sp.sin(th), sp.cos(th)]])
+O = Z * sp.diag(sp.exp(l1 / 2), sp.exp(l2 / 2)) * Z.T
+assert sp.simplify(O * O.T - Z * sp.diag(sp.exp(l1), sp.exp(l2)) * Z.T) == sp.zeros(2, 2), "claim 4: O O^T = exp(M)"
+dd, ww, tt = sp.symbols("d w t", positive=True)
+kernel = sp.integrate(sp.exp(-dd * tt) * sp.cos(ww * tt), (tt, 0, sp.oo))
+assert sp.simplify(kernel - dd / (dd**2 + ww**2)) == 0, "claim 5: the kernel of the time integral"
+print("lr_local_response claims: ok")

@@ -22,12 +22,12 @@ the files only.
   [inner, outer]` (Python `lr_local_fit=(inner, outer)`, Å) fits the occupied coefficients of the
   long range locally in the small set: each shell is whole within `inner` of the centre of a Boys
   orbital and absent beyond `outer`, with a penalty between, so the energy has no step as atoms
-  move. A window that holds every shell is the global fit to 1e-9 Ha. Adding `[mp2] lr_coupling` and
-  `lr_spread` (`[inner, outer]`, Å, both or neither) also makes the response local: the occupied coupling
-  fades over the first, the response of the functions of an atom over the orbitals over the second, and the
-  second-order term subtracted from the ring is that of the same response. The result has
-  `lr.local_response`, the counted operations and the largest array. Spread
-  windows without `lr_local_fit` are refused. Off unless named; not read under `[local]`. Python:
+  move. A window that holds every shell is the global fit to 1e-9 Ha. Adding `[mp2] lr_propagator = [inner, outer]` (Å; 8 to 10 is the measured choice) makes the
+  dRPA response local too and solve-free: the response function is a sum of positive ones in imaginary time
+  (12 times or more, the error of the exponential sum printed), with the occupied propagator faded over
+  the window. The second-order term subtracted from the ring is that of the same response. The result has
+  `lr.local_response`, the counted operations, the largest array, the times and their kernel error, and
+  `lr.ring_seconds`. A window without `lr_local_fit` is refused. Off unless named; not read under `[local]`. Python:
   `local_fit` and `dress_local_fit`. Book section 13.8.
 
 ### Changed

@@ -314,15 +314,11 @@ and formulation `"lr-rings"` (erf, closed shell) only, are
 | Key (Python) | Meaning |
 |---|---|
 | `lr_local_fit = [inner, outer]` (`lr_local_fit=`) | Å. Each shell is whole within `inner` of the centre of a Boys orbital and absent beyond `outer`. |
-| `lr_coupling = [inner, outer]` (`lr_coupling=`) | Å. The occupied coupling fades over this window. Needs `lr_local_fit` and `lr_spread`. |
-| `lr_spread = [inner, outer]` (`lr_spread=`) | Å. The weight of an orbital in the response of the functions of an atom fades over this window. |
+| `lr_propagator = [inner, outer]` (`lr_propagator=`) | Å. The dRPA is made in imaginary time with the occupied propagator faded over this window (8 to 10 Å measured). Needs `lr_local_fit`. |
 
-They are off unless named and not read under `[local]`. Without `lr_local_fit` the spread cut is
-refused: on chains its response function has eigenvalues below $-1$. Windows of 4 to 7 Å for the fit,
-4 to 6 Å for the coupling and 7 to 9 Å for the spread are the ones measured; narrower spread windows (5 to 7 Å)
-cost 80 to 170 µEh on chains. The derivation and the numbers are in section @sec:lmp2-robust-local-fit-long-range and
-@sec:lmp2-robust-local-fit-response. The local response did less work than the dense one only
-where the chain is long: see the counts there.
+They are off unless named and not read under `[local]`. Without `lr_local_fit` the propagator window is refused. The
+derivation and the numbers are in section @sec:lmp2-robust-local-fit-long-range and
+@sec:lmp2-robust-local-fit-response.
 
 ## Sources
 

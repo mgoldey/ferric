@@ -334,58 +334,37 @@ Butane, window 2 to 3 Å, $+25.96$ and $-3.96$. A numpy implementation on the sa
 
 ## Local response of the long range {#lmp2-robust-local-fit-response}
 
-With the local fit the dRPA of the long range can be made local too. Take the coefficients
-$c_i$ of the Boys-localized occupied orbitals, $F_{ij}$ their Fock matrix and $\epsilon_a$ the virtual energies.
-Two fades make the work of an atom $A$ local. The coupling $F_{ij}$ ($i\neq j$) is multiplied by
-$1 - s\big((R_{ij}-r_1)/(r_2-r_1)\big)$ over the coupling window, and the functions on $A$ respond in the
-orbital $i$ with weight $w_i = 1 - s\big((|R_i - R_A| - r_1)/(r_2 - r_1)\big)$ over the spread window, $g = \sqrt{w}$,
-with $s$ the smoothstep of this section. With $M_A = g F g$ (diagonal $F_{ii}$) on the responders of $A$, the response
-$x$ of its functions to the right-hand side $c$ at imaginary frequency $\omega$ is
+With the local fit the dRPA of the long range can be made local too, and without a solve. Take the
+coefficients $c_j$ of the Boys-localized occupied orbitals (rows: the aux functions of the fit domain
+of $j$, columns: the canonical virtuals), $F_{ij}$ the Fock matrix in them, and $d = \epsilon_a - \epsilon_i$ the
+excitation energies, in $[d_{\min}, d_{\max}]$. The kernel of the response function has an
+exponential sum
 
-$$ x_{P,i,a} = g_i \sum_k z_{ik}\,\frac{\sum_j g_j z_{jk}\, c_{P,j,a}}{\epsilon_a - \lambda_k + i\omega}, \qquad M_A z = z\lambda , \label{eq:lmp2-rlf-response} $$
+$$ \frac{d}{d^2+\omega^2} \approx \sum_k g_k(\omega)\, e^{-d\tau_k}, \label{eq:lmp2-rlf-kernel} $$
 
-one small eigenproblem per atom and a division per virtual. The response function is the stationary form
+with times $\tau_k$ from a least-squares fit over $d$ and the frequencies of the run
+(`ferric-rpa/src/time_quadrature.rs`). It starts at 12 times, is measured against the energy
+the error enters (the weight of each frequency of the quadrature times the largest kernel there), and adds two
+times until its largest relative error is below $10^{-6}$; the error is printed with the counts
+(`kernel_error`). A ridge of $10^{-7}$ on the weights keeps them near 1: unregularized least squares gave
+weights of $3\cdot 10^{8}$, whose cancellation cost $2\cdot 10^{-8}$ Ha. With $\mu = (\epsilon_{\text{HOMO}} + \epsilon_{\text{LUMO}})/2$ the response function at time $\tau$ is
 
-$$ T_{PQ} = \operatorname{Re}\Big[ c_P\!\cdot\! x_Q + x_P\!\cdot\! c_Q - \tfrac12\big( x_P\!\cdot\!(D+i\omega)x_Q + x_Q\!\cdot\!(D+i\omega)x_P\big)\Big], \qquad \chi = 4\,(FV)\,T\,(FV)^{\mathsf T}, \label{eq:lmp2-rlf-chi} $$
+$$ \chi(\tau) = 4\sum_i Y_iY_i^{\mathsf T}, \qquad Y_i = \sum_j O_{ij}\, c_j\, e^{-(\epsilon_a-\mu)\tau/2},
+\qquad O = e^{(F-\mu)\tau/2}\circ f(R_{ij}), \label{eq:lmp2-rlf-time} $$
 
-with $D_{ij} = \epsilon_a\delta_{ij} - F_{ij}$ (coupling cut). It is second order in the error of $x$. The ring is
-$\frac1{2\pi}\int \sum(\ln(1+\lambda) - \lambda)\,d\omega$ over the eigenvalues of $\chi$, and the second-order term is
-$-\frac1{4\pi}\int\sum\lambda^2\,d\omega$ of the same $\chi$, so the error of the cuts cancels in their difference.
-Nothing larger than the responses of the atoms and a small $\chi$ of the size of the small set is formed: no
-$n_{\text{aux}}\times n_{\text{occ}}n_{\text{vir}}$ array. With both windows open (equation @eq:lmp2-rlf-response is then the dense response)
-the energies are the dense ones to 1e-9 Ha. A spread cut with the global fit is refused: its response function
-has eigenvalues below $-1$ on chains. Code: `ferric-rpa/src/lr_local_response.rs`.
+the occupied propagator in the localized basis (all of $F$, not only its diagonal), times a fade
+$f = 1 - s\big((R-r_1)/(r_2-r_1)\big)$ of the distance of the two centres ($s$ the smoothstep of this section; `lr_propagator = [r1, r2]`, 8 to 10 Å
+the measured choice). Without the fade $O O^{\mathsf T} = e^{(F-\mu)\tau}$, so $\sum_i Y_iY_i^{\mathsf T}$ is
+the exponential sum of the response function exactly. $\chi(i\omega) = \sum_k g_k(\omega)\chi(\tau_k)$ holds
+for every frequency from the same $\chi(\tau_k)$; then $\chi = 4\,W T W^{\mathsf T}$ with $W = FV$ of the metric
+factor, and the ring and the second-order term of the same $\chi$ follow from its eigenvalues, as in the dense route. Everything is real,
+$\chi(\tau)$ is positive, and a solve is nowhere needed.
 
-Measured (def2-SVP, frozen core, erf 0.673 Å$^{-1}$, small set 1e-2, fit 4 to 7 Å, coupling 4 to 6 Å, spread 7 to 9 Å; errors against the
-dense response of the global fit in the same small set, dRPA and $\delta$ in µEh): butane $+0.208$, $-0.016$; octane $+1.293$, $+0.017$.
-A numpy implementation (`/home/matt/qc/results/local_rpa/rust/ref_fit.py`) on the same set agrees to 0.01 µEh.
+$Y_i$ holds only the aux functions of the domains of the orbitals $j$ with $f > 0$, so one symmetric rank-$k$ product
+($R_i\times n_{\text{vir}}$ into $R_i\times R_i$) per orbital and time adds its part to the $N\times N$ sum of that time; tiles
+of four orbitals run in parallel through `Exec` and are added in order, so the bits do not depend on the thread count. The dense
+response route also uses a symmetric rank-$k$ product (`syrk_upper_accumulate`), so nothing is gained on that side by it.
+With the propagator whole the energies are those of the dense response to 1e-9 Ha; the fade adds (def2-SVP, frozen core, erf 0.673 Å$^{-1}$,
+small set 1e-2, fit 4 to 7 Å, 8 to 10 Å fade, uEh, dRPA / delta, on top of the dense response of the same fit) $-0.003 / +0.001$ for octane and
+$-0.011 / +0.004$ for dodecane, equal to the numpy prototype (`tau.py`) to 1e-9 Ha. Code: `ferric-rpa/src/lr_local_response.rs`.
 
-Counted work of the local response (def2-SVP chains $\mathrm{C}_n\mathrm{H}_{2n+2}$, frozen core, erf 0.673 Å$^{-1}$, small set 1e-2, 20 frequencies,
-fit 4 to 7 Å, coupling 4 to 6 Å, spread 7 to 9 Å; from the counters of the run, `lr.local_response`):
-
-| chain | local response, Gflop | fit coefficients, elements | responders per atom | dense response, Gflop (formula $2\,N^2 n_o n_v \cdot 20$) |
-|---|---|---|---|---|
-| C8 | 21.2 | 0.75 M | 28.3 | 4.9 |
-| C12 | 85.0 | 2.0 M | 37.5 | 23 |
-| C16 | 201.1 | 3.8 M | 42.4 | 73 |
-| C24 | 578.5 | 9.2 M | 47.3 | 351 |
-
-Time of the dRPA part alone (the response of all 20 frequencies and the log-dets, without the fit, the integrals or the MP2 parts), 6 threads, the same chains and settings, local response against the dense response of the same local fit:
-
-| chain | local, s | dense, s | local Gflop | largest array, elements |
-|---|---|---|---|---|
-| C16 | 3.2 | 0.6 | 201 | 23.3 M |
-| C24 | 7.8 | 1.9 | 578 | 59.1 M |
-| C32 | 14.1 | 5.7 | 1142 | 110.3 M |
-
-The dense response runs as large GEMMs on all threads and its time grows as $N^{3.8}$ between C24 and C32; the local one grows as $N^{2.1}$. The ratio local/dense falls from 4.1 (C24) to 2.5 (C32). The largest response array grows as $N^{2.3}$ (C16 to C24) and $N^{2.2}$ (C24 to C32), not linearly. The extrapolated crossing in time is near C50 to C60 (not measured). The responders per atom still grow (a 9 Å window holds about 45 orbitals of a chain).
-
-The ring alone (small set, its fit, the orbitals and both responses; no full-set MP2 or factor), 6 threads, def2-SVP chains with the settings above, one product per atom over all its functions and responders. Seconds, local against dense response of the same local fit:
-
-| chain | SCF (1e-7 Ha) | factor and fit, local / dense | dRPA part, local / dense |
-|---|---|---|---|
-| C24 | 76 | 1.9 / 2.5 | 6.7 / 1.6 |
-| C32 | 162 | 4.4 / 5.8 | 13.2 / 4.6 |
-| C48 | 387 | 19.8 / 28.0 | 31.4 / 20.9 |
-
-At C48 the local response is still 1.5 times slower than the dense one in the dRPA part (2835 Gflop at 90 Gflop/s), and the whole small-set route is equal (local 438 s, dense 436 s, SCF included). From C32 to C48 the local time grows as $N^{2.1}$ and the dense one as $N^{3.8}$; extrapolated, the dRPA parts cross near C60 (not measured).
