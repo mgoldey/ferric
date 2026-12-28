@@ -38,6 +38,11 @@ fn alkane(n: usize) -> Case {
 /// The chain `alkane_n` with the atoms beyond its middle (along the first axis) moved
 /// by `h` Angstrom along that axis.
 fn stretched(n: usize, h: f64) -> Case {
+    chain(n, h, (1e-11, 1e-10))
+}
+
+/// [`stretched`] with the SCF converged to `(energy, density)`.
+fn chain(n: usize, h: f64, (energy_conv, density_conv): (f64, f64)) -> Case {
     let p = format!(
         "{}/../../testdata/molecules/alkane_{n}.xyz",
         env!("CARGO_MANIFEST_DIR")
@@ -51,8 +56,8 @@ fn stretched(n: usize, h: f64) -> Case {
     let bounds = SchwarzBounds::compute(Operator::coulomb(), sys.basis()).unwrap();
     let cfg = RhfConfig::default()
         .with_max_iter(400)
-        .with_energy_conv(1e-11)
-        .with_density_conv(1e-10);
+        .with_energy_conv(energy_conv)
+        .with_density_conv(density_conv);
     let (mol, obs) = (sys.mol(), sys.basis());
     let scf = solve_rhf(
         &ParallelContext::default(),
@@ -299,7 +304,8 @@ fn ring_stages() {
         let (n, dense) = item.strip_suffix(":d").map_or((item, false), |n| (n, true));
         let n: usize = n.parse().expect("a chain length");
         let t = std::time::Instant::now();
-        let c = alkane(n);
+        // The timing runs converge the SCF to 1e-7 Ha: the time of the ring does not depend on it.
+        let c = chain(n, 0.0, (1e-7, 1e-5));
         println!("C{n}: SCF and its setup {:.1} s", t.elapsed().as_secs_f64());
         let aux = c.sys.prepare_aux(&c.aux).unwrap();
         let mut cuts = vec![("local", local_response((4.0, 6.0), (7.0, 9.0)))];
