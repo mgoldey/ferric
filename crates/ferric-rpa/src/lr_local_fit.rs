@@ -88,6 +88,10 @@ pub(crate) fn with_local_fit<R>(
     setting.validate()?;
     let space = *spaces.closed_shell()?;
     let (c_can, c_vir) = space.active_blocks(rhf.mos_r())?;
+    let t0 = std::time::Instant::now();
+    let mut lap = |what: &str| {
+        eprintln!("FITSPLIT {what} {:.3}", t0.elapsed().as_secs_f64());
+    };
     let dip = dipole(obs, [0.0; 3])?;
     let (boys, _) = ferric_mo::boys::lambda_boys_localize_checked(
         &c_can,
@@ -97,6 +101,7 @@ pub(crate) fn with_local_fit<R>(
         BOYS_SWEEPS,
         &ferric_mo::boys::LAMBDA_BOYS_SOLVER,
     )?;
+    lap("boys");
     let (naux, nv, no) = (dfbs.nbasis(), space.nvir, space.nocc);
     let centres: Vec<[f64; 3]> = boys
         .centers
@@ -105,7 +110,9 @@ pub(crate) fn with_local_fit<R>(
         .map(|r| [r[0], r[1], r[2]])
         .collect();
     let (_, f) = ferric_mo::omega_ri::fit_dressing(&RiFit::Faded, op, dfbs, budget)?;
+    lap("fit_dressing");
     let v = coulomb_metric_2c(op, dfbs)?;
+    lap("metric");
     let domains = fit_domains(&centres, &dfbs.shell_centers(), setting.window());
     let mut inputs = LocalIntegrals::new(dfbs.shell_dims(), v.clone(), domains.clone(), nv);
     let band = (budget / 8 / (8 * no * nv).max(1)).clamp(1, naux);
@@ -118,14 +125,24 @@ pub(crate) fn with_local_fit<R>(
     )?;
     {
         let mut src = ao_source(op, obs, dfbs, budget)?;
+        lap("ao_source (integrals built once)");
+        eprintln!("FITSPLIT naux {naux} nao {} no {no} nv {nv} band {band} bands {}", obs.nbasis(), naux.div_ceil(band));
         let eye = Array2::<f64>::eye(naux);
+        let (mut ts, mut tf) = (0.0, 0.0);
         for first in (0..naux).step_by(band) {
+            let c = std::time::Instant::now();
             let rows = Some((first, (first + band).min(naux)));
             let b = stream_dressed_mo_band(&mut src, &eye, &boys.c_loc, &c_vir, rows)?;
+            ts += c.elapsed().as_secs_f64();
+            let c = std::time::Instant::now();
             inputs.fill(first, b.view());
+            tf += c.elapsed().as_secs_f64();
         }
+        eprintln!("FITSPLIT stream+transform {ts:.3} fill {tf:.3}");
     }
+    lap("bands done");
     let fits = LocalFit::new(inputs, domains, nv, budget)?;
+    lap("per-occupied solves");
     drop(making);
     // Held for the body: the coefficients and the metrics.
     let _held = ferric_core::memory::pool::reserve_global(
@@ -133,6 +150,7 @@ pub(crate) fn with_local_fit<R>(
         8 * (domain_elements + 3 * naux * naux),
     )?;
     let dress = f.dot(&v);
+    lap("dress");
     let prepared = Prepared {
         c_can,
         c_loc: boys.c_loc,
