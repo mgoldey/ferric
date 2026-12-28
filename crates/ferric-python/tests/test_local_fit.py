@@ -4,6 +4,7 @@ written out in numpy."""
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 import ferric
 
@@ -73,3 +74,23 @@ def test_bad_input_is_refused_by_name():
             assert "local_fit" in str(e)
         else:
             raise AssertionError("a bad window was accepted")
+
+
+def test_run_rs_mp2_rpa_takes_the_window_of_the_local_fit():
+    import pathlib
+
+    xyz = pathlib.Path(__file__).parents[3] / "testdata" / "molecules" / "alkane_4.xyz"
+    mol = ferric.Molecule.from_xyz(str(xyz))
+    bs = ferric.BasisSet.bundled("def2-svp")
+    kw = dict(omega_ang=0.673, frozen_core=4, lr_aux_threshold=1e-2)
+    base = ferric.run_rs_mp2_rpa(mol, bs, **kw)
+    wide = ferric.run_rs_mp2_rpa(mol, bs, lr_local_fit=(1e3, 2e3), **kw)
+    narrow = ferric.run_rs_mp2_rpa(mol, bs, lr_local_fit=(2.0, 3.0), **kw)
+    assert abs(wide.e_corr - base.e_corr) < 1e-8
+    assert abs(narrow.e_corr - base.e_corr) > 1e-7
+    local = ferric.run_rs_mp2_rpa(
+        mol, bs, lr_local_fit=(1e3, 2e3), lr_coupling=(1e3, 2e3), lr_spread=(1e3, 2e3), **kw
+    )
+    assert abs(local.e_corr - base.e_corr) < 1e-8
+    with pytest.raises(ValueError, match="lr_coupling"):
+        ferric.run_rs_mp2_rpa(mol, bs, lr_local_fit=(4.0, 7.0), lr_coupling=(4.0, 6.0), **kw)

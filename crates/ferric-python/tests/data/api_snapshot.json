@@ -9531,6 +9531,16 @@
     "name": "ranks"
    }
   ],
+  "dress_local_fit": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fits"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "w"
+   }
+  ],
   "dressed_factor_panels": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -10274,6 +10284,32 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "panel"
+   }
+  ],
+  "local_fit": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "v"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shell_dims"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shell_points"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "centres"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "window"
    }
   ],
   "lowdin_charges": [
@@ -18129,6 +18165,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "lr_local_fit"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "lr_coupling"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "lr_spread"
    }
   ],
   "run_saddle": [

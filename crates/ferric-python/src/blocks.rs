@@ -4314,7 +4314,7 @@ fn einsum(
 }
 
 /// The submodules' registrations, in the order the module adds them.
-const PARTS: [Register; 34] = [
+const PARTS: [Register; 35] = [
     register_classes,
     cosx_builder::register_builders,
     linear_solvers::register,
