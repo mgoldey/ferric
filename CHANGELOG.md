@@ -37,8 +37,8 @@ the files only.
     Rust result.
 
   They pay off for chains of about 24 carbons and more. Straight alkanes, def2-SVP, `lr_aux_threshold`
-  1e-2, erf 0.673 Å⁻¹, 6 threads: the fit and the dRPA part together take 11.2 s at C48 against 36.4 s
-  without the keys (3.3 times), the time grows as N^2.3 against N^3.9 from C32 to C48, and the
+  1e-2, erf 0.673 Å⁻¹, 6 threads: the fit and the dRPA part together take 11.4 s at C48 against 25.8 s
+  without the keys (2.3 times), the time grows as N^2.5 against N^3.3 from C32 to C48, and the
   energy part that enters, dRPA minus its second order, differs by 0.57 µEh. At C16 the
   uncut route is faster. Python pieces: `local_fit` and `dress_local_fit`. Book: "The long-range rings in
   imaginary time".

@@ -458,13 +458,13 @@ dRPA, without the SCF and the MP2 half:
 
 | Chain | With both keys, s | Without, s | Error of the long-range dRPA, µEh | Error of the part that enters the energy, µEh |
 |---|---|---|---|---|
-| C16 | 1.8 | 1.0 | +3.5 | −0.13 |
-| C24 | 2.5 | 3.2 | +5.8 | −0.24 |
-| C32 | 4.4 | 7.5 | +8.1 | −0.35 |
-| C48 | 11.2 | 36.4 | +12.7 | −0.57 |
+| C16 | 1.0 | 0.6 | +3.5 | −0.13 |
+| C24 | 2.1 | 2.4 | +5.8 | −0.24 |
+| C32 | 4.2 | 6.9 | +8.1 | −0.35 |
+| C48 | 11.4 | 25.8 | +12.7 | −0.57 |
 
 The part that enters the energy is the long-range dRPA minus its second-order term. The error grows
-linearly with the length. From C32 to C48 the time grows as N^2.3 with the keys and N^3.9 without them.
+linearly with the length. From C32 to C48 the time grows as N^2.5 with the keys and N^3.3 without them.
 The derivation is in the book page "The long-range rings in imaginary time".
 
 So 1e-2 serves the default splits and the shorter ones above. The work of the

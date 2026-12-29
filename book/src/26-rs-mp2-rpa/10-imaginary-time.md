@@ -436,18 +436,18 @@ block is one product $\tilde{\mathbf O}_k[\text{block}, J_s]\,\mathbf C_s$ per s
 Single runs, 6 threads, memory budget 9 GB, straight alkanes, def2-SVP with def2-svp-rifit,
 `lr_aux_threshold` 1e-2, erf $\omega = 0.673$ Å$^{-1}$, one frozen 1s orbital per carbon, local fit 4 to 7 Å,
 fade 8 to 10 Å, 12 times. "Local" is the route of this section. "Uncut" is the same small set with the
-global fit and the dense response. The SCF before it (about 380 s at C48, exact J/K) and the MP2 half are not in these times.
+global fit and the dense response. The SCF before it (minutes at C48, exact J/K) and the MP2 half are not in these times.
 Seconds, fit / dRPA / sum:
 
 | Chain | Local, s | Uncut, s | Local, Gflop |
 |---|---|---|---|
-| C16 | 1.0 / 0.8 / 1.8 | 0.6 / 0.4 / 1.0 | 26.5 |
-| C24 | 1.3 / 1.2 / 2.5 | 1.7 / 1.5 / 3.2 | 89.9 |
-| C32 | 2.3 / 2.1 / 4.4 | 3.7 / 3.8 / 7.5 | 193.0 |
-| C48 | 6.2 / 5.0 / 11.2 | 15.4 / 21.0 / 36.4 | 520.2 |
+| C16 | 0.5 / 0.5 / 1.0 | 0.3 / 0.3 / 0.6 | 26.5 |
+| C24 | 1.1 / 1.0 / 2.1 | 1.1 / 1.3 / 2.4 | 89.9 |
+| C32 | 2.2 / 2.0 / 4.2 | 3.4 / 3.5 / 6.9 | 193.0 |
+| C48 | 6.1 / 5.3 / 11.4 | 10.5 / 15.3 / 25.8 | 520.2 |
 
-The local route is slower at C16 and faster from C24 on, in the fit, in the dRPA part and in the sum. At C48 it is
-3.3 times faster in the sum. From C32 to C48 the sum grows as $N^{2.3}$ for the local route and as $N^{3.9}$ for the uncut
+The local route is slower at C16, about even at C24 and faster from C32 on, in the fit and in the dRPA part. At C48 it is
+2.3 times faster in the sum. From C32 to C48 the sum grows as $N^{2.5}$ for the local route and as $N^{3.3}$ for the uncut
 one, and the counted operations of the local route as $N^{2.4}$.
 
 Error of the local route against the uncut one, local minus uncut, in µEh, dRPA / $\delta$ (with
