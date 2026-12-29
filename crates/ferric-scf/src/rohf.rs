@@ -2513,7 +2513,9 @@ pub fn rohf_orthogonalizer(s: &Array2<f64>) -> Result<Array2<f64>, FerricError> 
             .map_err(|e| FerricError::Lapack(format!("S diag: {e}")))?;
         let thresh = crate::rhf::lindep_thresh();
         if s_evals.iter().any(|&l| !(l >= thresh)) {
-            return Ok(crate::rhf::canonical_orthogonalizer_from_eigh(n, &s_evals, &s_evecs));
+            return Ok(crate::rhf::canonical_orthogonalizer_from_eigh(
+                n, &s_evals, &s_evecs,
+            ));
         }
         let mut u_scaled = s_evecs.clone();
         for i in 0..n {
@@ -2558,7 +2560,8 @@ pub fn diagonalize(
         ferric_integrals::blas_threads::opt_in_blas_threads(),
         || {
             let f_prime = s_inv_sqrt.dot(f).dot(s_inv_sqrt);
-            let (evals, evecs) = ferric_core::linalg::eigh_dc(&f_prime, ferric_core::linalg::Uplo::Upper)?;
+            let (evals, evecs) =
+                ferric_core::linalg::eigh_dc(&f_prime, ferric_core::linalg::Uplo::Upper)?;
             let c = s_inv_sqrt.dot(&evecs);
             Ok((evals.to_vec(), c))
         },

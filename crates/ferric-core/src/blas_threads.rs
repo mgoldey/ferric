@@ -668,8 +668,7 @@ fn park_if_idle(baseline: c_int) {
 fn park_blas_pool() {
     if let Some(shutdown) = openblas_symbol(c"blas_thread_shutdown_") {
         unsafe {
-            let f: unsafe extern "C" fn() -> c_int =
-                std::mem::transmute(shutdown);
+            let f: unsafe extern "C" fn() -> c_int = std::mem::transmute(shutdown);
             let _ = f();
         }
         resize_stopped_pool(serial_width_with(|k| std::env::var(k).ok()));
@@ -783,7 +782,9 @@ mod tests {
         // (clamped to the OpenBLAS build's MAX_THREADS on a bigger host).
         assert_eq!(
             opt_in_blas_threads_with(|_| None),
-            effective_blas_threads(crate::parallel::physical_cores().min(rayon::current_num_threads()))
+            effective_blas_threads(
+                crate::parallel::physical_cores().min(rayon::current_num_threads())
+            )
         );
     }
 
