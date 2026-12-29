@@ -377,9 +377,6 @@ pub fn resolve_rayon_threads(env: Option<&str>, requested: Option<usize>) -> Opt
 /// it as `ferric.set_blas_threads`.
 pub fn set_serial_blas_threads(n: Option<usize>) {
     EXPLICIT_SERIAL.store(n.map_or(0, user_request), Ordering::SeqCst);
-    if n.is_some() {
-        park_if_idle(BASELINE.load(Ordering::SeqCst).max(1));
-    }
 }
 
 /// The value last given to [`set_serial_blas_threads`], if any.
@@ -440,7 +437,7 @@ pub fn opt_in_blas_threads_with(get: impl Fn(&str) -> Option<String>) -> usize {
 static PHYSICAL_CORES_CACHE: OnceLock<usize> = OnceLock::new();
 
 fn cached_physical_cores() -> usize {
-    *PHYSICAL_CORES_CACHE.get_or_init(|| crate::parallel::physical_cores())
+    *PHYSICAL_CORES_CACHE.get_or_init(crate::parallel::physical_cores)
 }
 
 fn serial_width_with(get: impl Fn(&str) -> Option<String>) -> usize {
@@ -654,8 +651,6 @@ fn openblas_symbol(_name: &CStr) -> Option<usize> {
 /// Raised (`n > 1`) [`with_blas_threads`] scopes open in the whole process.
 static RAISED_SCOPES: Mutex<usize> = Mutex::new(0);
 
-static PARKS: AtomicUsize = AtomicUsize::new(0);
-
 /// The parking rule: park when no raised scope is left open and parallel
 /// regions run OpenBLAS single-threaded.
 #[doc(hidden)]
@@ -788,7 +783,7 @@ mod tests {
         // (clamped to the OpenBLAS build's MAX_THREADS on a bigger host).
         assert_eq!(
             opt_in_blas_threads_with(|_| None),
-            effective_blas_threads(rayon::current_num_threads())
+            effective_blas_threads(crate::parallel::physical_cores().min(rayon::current_num_threads()))
         );
     }
 

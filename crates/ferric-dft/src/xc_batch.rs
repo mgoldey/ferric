@@ -1081,8 +1081,12 @@ impl Exec {
         if rayon::current_thread_index().is_none() && rayon::current_num_threads() == 1 {
             Self {
                 serial: true,
-                blas: ferric_integrals::blas_threads::opt_in_blas_threads()
-                    .max(ferric_core::blas_threads::baseline_blas_threads()),
+                blas: if ferric_core::blas_threads::explicit_serial_blas_threads().is_some() {
+                    ferric_integrals::blas_threads::opt_in_blas_threads()
+                } else {
+                    ferric_integrals::blas_threads::opt_in_blas_threads()
+                        .max(ferric_core::blas_threads::baseline_blas_threads())
+                },
                 mixed_vxc: false,
             }
         } else {
