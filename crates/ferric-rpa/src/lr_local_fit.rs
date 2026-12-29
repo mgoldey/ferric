@@ -162,7 +162,8 @@ pub(crate) fn with_local_fit<R>(
         scratch.max(1),
     )?;
     let inputs = LocalIntegrals::from_rows(dfbs.shell_dims(), v.clone(), domains.clone(), rows);
-    let fits = LocalFit::new(inputs, domains, nv, budget)?;
+    // The solves share the budget with what `making` holds.
+    let fits = LocalFit::new(inputs, domains, nv, scratch.max(1))?;
     drop(making);
     // Held for the body: the coefficients and the metrics.
     let _held = ferric_core::memory::pool::reserve_global(

@@ -203,15 +203,16 @@ fn fit_times(fit: &Fit, n: usize, (lo, hi): (f64, f64)) -> Result<Vec<f64>, Ferr
     Ok(x)
 }
 
-/// The grid of `n` times for `range = (lowest, highest)` excitation energy and `freqs`.
+/// The grid of `n` times for `range = (lowest, highest)` excitation energy and `freqs`. The two
+/// are equal for one occupied and one virtual orbital; the range is widened by 2 % on each side.
 pub fn fixed_time_grid(
     (lo, hi): (f64, f64),
     (freqs, weights): (&[f64], &[f64]),
     n: usize,
 ) -> Result<TimeGrid, FerricError> {
-    if !(lo > 0.0 && hi > lo) || freqs.is_empty() || n < 2 {
+    if !(lo > 0.0 && hi >= lo) || freqs.is_empty() || n < 2 {
         return Err(FerricError::General(format!(
-            "time grid: need 0 < lowest < highest excitation energy, frequencies and two times \
+            "time grid: need 0 < lowest <= highest excitation energy, frequencies and two times \
              (got {lo}, {hi}, {} frequencies, {n} times)",
             freqs.len()
         )));
@@ -290,5 +291,17 @@ mod tests {
         assert!(narrow_gap.times.len() > wide.times.len());
         assert!(narrow_gap.kernel_error < KERNEL_BOUND);
         assert!(time_grid((1.0, 0.5), (&f, &w)).is_err());
+    }
+
+    /// One occupied and one virtual orbital have one gap: a range of equal ends gives a grid
+    /// within the bound. A range the other way round, or from zero, does not.
+    #[test]
+    fn a_range_of_one_gap_has_a_grid() {
+        let (f, w) = nodes((1.2, 1.2));
+        let g = time_grid((1.2, 1.2), (&f, &w)).unwrap();
+        assert!(g.kernel_error <= 3e-5, "{}", g.kernel_error);
+        for bad in [(1.3, 1.2), (0.0, 1.2), (0.0, 0.0)] {
+            assert!(time_grid(bad, (&f, &w)).is_err(), "{bad:?}");
+        }
     }
 }

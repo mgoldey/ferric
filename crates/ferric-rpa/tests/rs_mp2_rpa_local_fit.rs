@@ -361,6 +361,32 @@ fn the_ring_alone_is_the_ring_of_the_run() {
     }
 }
 
+/// The ring alone refuses what the whole run refuses, and an open-shell reference; its terf
+/// route reports the times of its stages.
+#[test]
+fn the_ring_alone_refuses_and_times_its_terf_route() {
+    ferric_testkit::paths::use_terf_tables();
+    let c = alkane(4);
+    let aux = c.sys.prepare_aux(&c.aux).unwrap();
+    let mut terf = c.frozen(&cfg(None));
+    terf.attenuator = ferric_rpa::rs_mp2_rpa::Attenuator::Terf;
+    let only = lr_ring_only_on(&aux, &c.scf, &terf, |_, _| ()).unwrap();
+    assert!(only.setup_s > 0.0 && only.ring_s > 0.0, "{only:?}");
+    terf.drpa.trunc_thresh = 1e-4;
+    let e = lr_ring_only_on(&aux, &c.scf, &terf, |_, _| ()).unwrap_err();
+    assert!(e.to_string().contains("trunc_thresh"), "{e}");
+    let bounds = SchwarzBounds::compute(Operator::coulomb(), c.sys.basis()).unwrap();
+    let uhf = ferric_scf::uhf::solve_uhf(
+        &ParallelContext::default(),
+        c.sys.mol(),
+        c.sys.basis(),
+        &bounds,
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(lr_ring_only_on(&aux, &uhf, &c.frozen(&cfg(None)), |_, _| ()).is_err());
+}
+
 /// The stages of the ring alone, each printed as it ends, for `FERRIC_RING_ONLY="32:d,48"`
 /// (local; ":d" also the route without local cuts): `-- --ignored --nocapture ring_stages`.
 #[test]

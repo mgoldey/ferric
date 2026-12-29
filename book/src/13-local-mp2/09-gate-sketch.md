@@ -214,10 +214,10 @@ At 64 columns the elements are $5\,\tau$, half the size where the cutoff ends, a
 weight.
 
 The first line of the table takes the estimate of the row and that of the column as independent, with the chance
-$7\times10^{-8}$ each. An element that is the whole of its row and of its column, as in a pair dominated by its diagonal, has
+$7\times10^{-8}$ each. An element $(a, a)$ on the diagonal that is the whole of its row and of its column has
 the same row of $G$ in both estimates, and they are missed together: the pair is then left out with the chance
-$7\times10^{-8}$, not $5\times10^{-15}$. A row at $42\,\tau$ costs $10^{-7}$ Ha, so the risk of such a loss stays at
-$7\times10^{-8}$ for an energy of $10^{-7}$ Ha.
+$7\times10^{-8}$, not $5\times10^{-15}$. For an element $(a, b)$ with $a \ne b$ the two rows of $G$ differ, and the first line holds.
+What such a miss costs is a separate number: at most about $10^{-7}$ Ha for a row at $42\,\tau$, by the estimate above.
 
 These are estimates and not bounds: they take $G$ as random although it is fixed, they use the
 first amplitudes, and they leave out what a missing row changes in the weights of other elements.

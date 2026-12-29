@@ -1920,10 +1920,11 @@ fn own_coeffs(ctx: &BatchCtx<'_>, i: usize) -> OwnCoeffs {
 }
 
 /// Whether the virtual block of an occupied with the virtuals `cols` is `ctx.c_virt` as it is:
-/// every virtual, each on every shell.
+/// every virtual, each on every shell. Without virtuals there is no block to share.
 fn is_the_whole_virtual_block(ctx: &BatchCtx<'_>, cols: &[usize]) -> bool {
     let nshells = ctx.obs.nshells();
-    cols.len() == ctx.c_virt.ncols()
+    !cols.is_empty()
+        && cols.len() == ctx.c_virt.ncols()
         && cols.iter().enumerate().all(|(k, &a)| k == a)
         && cols.iter().all(|&a| ctx.virt_supp[a].len() == nshells)
 }

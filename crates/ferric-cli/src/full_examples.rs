@@ -646,8 +646,8 @@ fn keys() -> Vec<Key> {
         key!("mp2", "linlccd_integrals", "ri | exact", |c| c.only(&["linlccd"], s("ri"), "linlccd only")),
         key!("mp2", "rings", "needed | all", |c| c.only(&["rs-mp2-rpa"], s("needed"), "rs-mp2-rpa only")),
         key!("mp2", "lr_aux_threshold", "smaller fitting set of the long-range numbers", |c| c.only(&["rs-mp2-rpa"], Unset("1e-2", "the full set"), "rs-mp2-rpa with formulation = \"lr-rings\" only")),
-        key!("mp2", "lr_local_fit", "local fit of the long-range coefficients, [inner, outer] in Angstrom; needs lr_aux_threshold; faster for chains of about 24 carbons and more", |c| c.only(&["rs-mp2-rpa"], Unset("[4.0, 7.0]", "the global fit"), "rs-mp2-rpa with lr_aux_threshold only")),
-        key!("mp2", "lr_propagator", "fade of the occupied propagator of the imaginary-time response, [inner, outer] in Angstrom; needs lr_local_fit", |c| c.only(&["rs-mp2-rpa"], Unset("[8.0, 10.0]", "the dense response"), "rs-mp2-rpa with lr_local_fit only")),
+        key!("mp2", "lr_local_fit", "local fit of the long-range coefficients, [inner, outer] in Angstrom; needs lr_aux_threshold; with lr_propagator the long-range part is faster for straight chains beyond about 24 carbons", |c| if c.on("mp2", "attenuator", "terf") { Off("the erf long range only") } else { c.only(&["rs-mp2-rpa"], Unset("[4.0, 7.0]", "the global fit"), "rs-mp2-rpa with lr_aux_threshold only") }),
+        key!("mp2", "lr_propagator", "fade of the occupied propagator of the imaginary-time response, [inner, outer] in Angstrom; needs lr_local_fit", |c| if c.on("mp2", "attenuator", "terf") { Off("the erf long range only") } else { c.only(&["rs-mp2-rpa"], Unset("[8.0, 10.0]", "the dense response"), "rs-mp2-rpa with lr_local_fit only") }),
         key!("mp2", "kappa", "kappa-regularized MP2, Hartree^-1", |c| if c.is(&["rimp2"]) && c.energy() { Unset("1.45", "plain MP2") } else { Off("exact rimp2 energies only") }),
         key!("mp2", "reference", "uhf | rohf", |c| c.when(c.is(&["rimp2"]) && c.energy() && c.mult > 1, s("uhf"), "open-shell rimp2 energies only")),
         key!("mp2", "c_os", "opposite-spin scale", |c| match c.kind.as_str() {

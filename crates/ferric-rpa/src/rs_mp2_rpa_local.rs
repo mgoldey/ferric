@@ -124,8 +124,15 @@ pub fn rs_mp2_lr_rpa_local_on(
     Ok(out)
 }
 
-/// Refuse `lr_aux_threshold`: every range has the full set here.
+/// Refuse `lr_aux_threshold` and the local fit in it: every range has the full set here.
 fn refuse_small_set(cfg: &RsMp2RpaConfig) -> Result<(), FerricError> {
+    if cfg.lr_local_fit.is_some() {
+        return Err(FerricError::unsupported(
+            "rs-mp2-rpa local approximation with lr_local_fit".to_string(),
+            "the amplitude mask has its own fit and response; the run without it takes \
+             lr_local_fit and lr_propagator, with lr_aux_threshold",
+        ));
+    }
     if cfg.lr_aux_threshold.is_some() {
         return Err(FerricError::unsupported(
             "rs-mp2-rpa local approximation with lr_aux_threshold".to_string(),

@@ -1634,10 +1634,12 @@ fn long_range_numbers<S: SpinCase>(
         });
     }
     let (parts, ring) = if terf {
-        let (mut pos, mut neg) = s.build_signed(lr)?;
+        let (built, setup_seconds) = timed(|| s.build_signed(lr));
+        let (mut pos, mut neg) = built?;
         let parts = s.signed_parts(&mut pos, &mut neg)?;
-        let ring = ring_if_needed(need, Range::Lr, || s.signed_ring(&mut pos, &mut neg))?;
-        (parts, ring)
+        let signed = || s.signed_ring(&mut pos, &mut neg);
+        let (ring, ring_seconds) = timed(|| ring_if_needed(need, Range::Lr, signed));
+        (parts.stamped(setup_seconds, ring_seconds), ring?)
     } else {
         range_numbers(s, (lr, &RiFit::Faded), Range::Lr, need)?
     };
@@ -2683,13 +2685,18 @@ pub struct LrRingOnly {
 
 /// The long-range dRPA of `lr-rings` in the small set and nothing else: no full-set MP2, no
 /// full-set factor. It is what the ring of [`rs_mp2_lr_rpa`] is made of, for sizes where the rest
-/// of the run is not the question. `stage(name, seconds)` is called as each stage ends.
+/// of the run is not the question. `stage(name, seconds)` is called when the small set is chosen,
+/// and for the other two stages together at the end.
+///
+/// # Errors
+/// An open-shell reference, no `lr_aux_threshold`, and the refusals of the whole run.
 pub fn lr_ring_only_on(
     aux: &PreparedAux<'_>,
     rhf: &ScfResult,
     cfg: &RsMp2RpaConfig,
     stage: impl FnMut(&str, f64),
 ) -> Result<LrRingOnly, FerricError> {
+    aux.check_restricted_reference(rhf)?;
     with_checked_aux(aux, rhf, "lr_ring_only_on", |mol, obs, dfbs| {
         lr_ring_only((mol, obs, dfbs), rhf, cfg, stage)
     })
@@ -2706,6 +2713,9 @@ fn lr_ring_only(
     let formulations = [RsMp2RpaFormulation::LrRings];
     refuse_small_set_of_rings(cfg, &formulations)?;
     let terf = lr_terf_flags(&ops, cfg)?;
+    if terf.contains(&true) {
+        refuse_unsupported_signed_drpa(cfg)?;
+    }
     let started = std::time::Instant::now();
     let Some((small, _)) = small_set(mol, dfbs, cfg, ops[0].0)? else {
         return Err(FerricError::General(

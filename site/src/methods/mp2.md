@@ -451,7 +451,7 @@ dRPA in imaginary time with the occupied propagator faded between its two number
 windows, the number of times and the error of the time grid (the relative error of the exponential sum, each frequency scaled by
 its weight in the energy).
 
-They are faster for chains of about 24 carbons and more. For a compact molecule of the same size they
+Together they make the long-range part faster for straight chains beyond about 24 carbons. For a compact molecule of the same size they
 have not been measured. Straight alkanes, def2-SVP with def2-svp-rifit, `lr_aux_threshold` 1e-2, erf
 0.673 Å⁻¹, one frozen 1s orbital per carbon, 6 threads, 9 GB. The times are the fit and the long-range
 dRPA, without the SCF and the MP2 half:

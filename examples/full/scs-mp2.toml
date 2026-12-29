@@ -110,7 +110,7 @@ c_ss = 0.3333333333333333  # same-spin scale
 # linlccd_integrals: ri | exact; not read here: linlccd only
 # rings: needed | all; not read here: rs-mp2-rpa only
 # lr_aux_threshold: smaller fitting set of the long-range numbers; not read here: rs-mp2-rpa with formulation = "lr-rings" only
-# lr_local_fit: local fit of the long-range coefficients, [inner, outer] in Angstrom; needs lr_aux_threshold; faster for chains of about 24 carbons and more; not read here: rs-mp2-rpa with lr_aux_threshold only
+# lr_local_fit: local fit of the long-range coefficients, [inner, outer] in Angstrom; needs lr_aux_threshold; with lr_propagator the long-range part is faster for straight chains beyond about 24 carbons; not read here: rs-mp2-rpa with lr_aux_threshold only
 # lr_propagator: fade of the occupied propagator of the imaginary-time response, [inner, outer] in Angstrom; needs lr_local_fit; not read here: rs-mp2-rpa with lr_local_fit only
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: exact rimp2 energies only
 # reference: uhf | rohf; not read here: open-shell rimp2 energies only

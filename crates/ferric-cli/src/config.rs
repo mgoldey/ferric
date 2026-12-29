@@ -2615,7 +2615,8 @@ pub struct Mp2Cfg {
     /// `rs-mp2-rpa`, `lr_aux_threshold` set: fit the occupied coefficients of the
     /// long range locally, `[inner, outer]` in Å (whole shells within `inner` of the
     /// orbital's centre, none beyond `outer`). The erf long range and a closed shell only.
-    /// Faster for chains of about 24 carbons and more. Omitted: the global fit.
+    /// With `lr_propagator` the long-range part is faster for straight chains beyond about 24
+    /// carbons. Omitted: the global fit.
     pub lr_local_fit: Option<Vec<f64>>,
     /// `rs-mp2-rpa`, with `lr_local_fit`: the long-range dRPA by imaginary time with the
     /// occupied propagator faded over `[inner, outer]` in Å (the local response). Needs

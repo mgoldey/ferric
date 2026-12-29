@@ -36,7 +36,7 @@ the files only.
     (`local_long_range`, with both windows), and the counted operations in `lr.local_response` of the
     Rust result.
 
-  They pay off for chains of about 24 carbons and more. Straight alkanes, def2-SVP, `lr_aux_threshold`
+  Together they make the long-range part faster for straight chains beyond about 24 carbons. Straight alkanes, def2-SVP, `lr_aux_threshold`
   1e-2, erf 0.673 Å⁻¹, 6 threads: the fit and the dRPA part together take 11.4 s at C48 against 25.8 s
   without the keys (2.3 times), the time grows as N^2.5 against N^3.3 from C32 to C48, and the
   energy part that enters, dRPA minus its second order, differs by 0.57 µEh. At C16 the
@@ -71,7 +71,7 @@ the files only.
   product with fixed random numbers, and those below a tenth of the end of the cutoff
   are not made. The estimate is no bound. The chance to miss a row that costs 1e-7 Ha is about
   1e-12 in a pair that is made, up to 1e-8 with a whole
-  pair of up to 64 equal columns, and 7e-8 for an element that is the whole of its row and column, whose
+  pair of up to 64 equal columns, and 7e-8 for a diagonal element that is the whole of its row and column, whose
   two estimates are missed together (book section 13.9). The energy changes by up to 1.1e-9 Ha in C8, C16 and C24
   alkanes (6-31G, cc-pvdz-ri, `eps = 1e-4`, frozen core). The gate of C24 takes 3.7 s
   instead of 17.6 s on 2 threads. `[local] exact_gate = true`, or Python

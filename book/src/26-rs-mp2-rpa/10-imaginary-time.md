@@ -17,7 +17,8 @@ This section makes that response local. It fits the occupied part of the integra
 locally, writes the response function in imaginary time, where the gap
 $\varepsilon_a - \varepsilon_i$ separates into a factor for $i$ and a factor for $a$, and
 cuts the occupied propagator at a distance. The result is the same energy up to a
-measured error, from a computation whose cost grows with the square of the length.
+measured error. The local products, the largest part of the work, grow with the square of the length; a few steps with a
+small prefactor stay cubic (section @sec:imaginary-time-measured has the measured growth).
 
 The plan: the kernel in imaginary time, the response function as a sum of squares, the
 occupied propagator and its fade, the local fit, the way back to frequencies, the time
@@ -180,9 +181,10 @@ $\lceil r/m\rceil$ for the element at distance $r$, and
 
 $$ \big|[e^{\mathbf A}]_{ij}\big| \le \sum_{n \ge \lceil r/m\rceil}\frac{\lVert\mathbf A\rVert^n}{n!}, \qquad r = |i - j| . \label{eq:imaginary-time-decay} $$
 
-The tail of the exponential series falls faster than any exponential of $r$. For the Fock matrix
-the elements beyond a distance are small but not zero, so the same argument gives a decay of the
-same kind and not a vanishing. The norm grows with $\tau$, which is why the distance at which
+The tail of the exponential series falls faster than any exponential of $r$. The Fock matrix
+has no band: its elements beyond a distance are small but not zero, and the bound does not hold for it. Its exponential
+falls off no faster than the matrix itself in general. That $\mathbf O_{ij}$ is small at a distance is therefore an
+observation here and not a result of the bound. In the banded case the norm grows with $\tau$, which is why the distance at which
 $\mathbf O_{ij}$ can be dropped depends on the times that carry weight. The measured error of the cut at a
 fixed distance is in section @sec:imaginary-time-fade.
 
@@ -336,7 +338,8 @@ The excitation energies of the problem lie in $[d_{\min}, d_{\max}]$, from the l
 minus the highest occupied to the highest virtual minus the lowest active occupied. The grid
 depends on this range and on the frequencies of the run, not on the orbitals. The times are found by
 least squares on the relative error $|\Delta|\,d$ of the exponential sum over a log-spaced set of 400 gaps in the range
-and over all frequencies. The error at a frequency is weighted by the sensitivity of the energy to the kernel
+and over all frequencies. The error between two of these gaps is not looked at, so the largest one is that of the set and not a
+proved bound for every gap. The error at a frequency is weighted by the sensitivity of the energy to the kernel
 there, the weight of the quadrature node times the largest kernel. The weights
 $g_k(\omega_m)$ come from a linear least squares at each frequency for the times of the moment, and the times from a
 Levenberg-Marquardt search. `time_grid` starts at 12 times and adds two until the largest relative error is
@@ -350,13 +353,14 @@ largest kernel there, so that `kernel_error` is the largest of $(s_m/s_{\max})\,
 relative error itself. A frequency of less weight can have a relative error larger by $s_{\max}/s_m$, which enters the energy
 with that weight. The bound $\epsilon$ in the next paragraph is the relative error of the frequency it is read at.
 
-**What the bound means.** If $|\Delta(d)|\,d \le \epsilon$ for the error $\Delta(d)$ of the sum, then
+**What the bound means.** If $|\Delta(d)|\,d \le \epsilon$ at every gap $d$ of the molecule for the error $\Delta(d)$ of the sum, which
+the set of 400 gaps makes likely but does not prove, then
 $-\epsilon/d \le \Delta(d) \le \epsilon/d$ for each gap. Every pair adds a positive outer product, so the error
 of $\mathbf\Pi$ is bounded in the order of positive matrices by the static response:
 
 $$ -\epsilon\,\mathbf\Pi(0) \preceq \delta\mathbf\Pi(i\omega) \preceq \epsilon\,\mathbf\Pi(0), \qquad \mathbf\Pi(0) = 4\sum_{ia}\frac{\mathbf b_{ia}\mathbf b_{ia}^{\mathsf T}}{\Delta_{ia}} . \label{eq:imaginary-time-bound} $$
 
-So an eigenvalue of $\mathbf\Pi(i\omega)$ moves by at most $\epsilon$ times the largest eigenvalue of $\mathbf\Pi(0)$ (Weyl), and the error of the energy is
+So an eigenvalue of $\mathbf\Pi(i\omega)$ moves by at most $\epsilon$ times the largest eigenvalue of $\mathbf\Pi(0)$ (Weyl), and the error of the energy is, to first order,
 that times the derivative $-\lambda/(1 + \lambda)$ of the integrand, summed over the weighted frequencies.
 
 **The ridge.** The exponentials of the grid are nearly dependent, and an unregularized least squares gives weights
@@ -409,7 +413,7 @@ $n$, $n_o$ and $n_v$ grow with its length $N$.
 |---|---|---|---|---|
 | 1 | Boys localization of the active occupieds, $\mathbf F_{oo}$ | $n_o^3$ per sweep | $N^3$, small prefactor | `with_local_fit` |
 | 2 | metric $\mathbf V$ of the small set, factor $\mathbf F$, $\mathbf W = \mathbf F\mathbf V$ | $n^3$ | $N^3$, small prefactor | `ferric-mo/src/omega_ri.rs::fit_dressing` |
-| 3 | integrals $(P|ia)$ on the fit domains | $n_o\,d\,n_v$ elements, a fixed work each | $N^2$ | `fit_strips` |
+| 3 | integrals $(P\mid ia)$ on the fit domains | $n_o\,d\,n_v$ elements, a fixed work each | $N^2$ | `fit_strips` |
 | 4 | fit coefficients, one solve per orbital | $n_o(d^3 + d^2 n_v)$ | $N^2$ | `LocalFit::new` |
 | 5 | time grid | fixed grid of 400 gaps, $K$ exponentials | independent of $N$ | `time_grid` |
 | 6 | propagators $\tilde{\mathbf O}_k$ of all times | $\approx 2Kn_o^3$ | $N^3$, small prefactor | `propagators` |

@@ -399,12 +399,6 @@ struct Scratch {
 }
 
 impl TimeWork<'_> {
-    /// Elements of the propagators and virtual factors of all times.
-    fn propagator_elements(&self) -> usize {
-        self.o.iter().map(Array2::len).sum::<usize>()
-            + self.v.iter().map(Array1::len).sum::<usize>()
-    }
-
     fn longest_reach(&self) -> usize {
         self.plan.reach_len.iter().copied().max().unwrap_or(0)
     }
@@ -603,8 +597,7 @@ pub fn local_ring(
     };
     let totals = time_sums(&work, &mut counts)?;
     counts.held_bytes = pool_outstanding().saturating_sub(pool_before);
-    let beside = 8 * (counts.fit_elements + work.propagator_elements());
-    let (ring, second) = log_dets(data, grid, (&times, &totals), (beside, &mut counts))?;
+    let (ring, second) = log_dets(data, grid, (&times, &totals), &mut counts)?;
     drop(held);
     let two_pi = 2.0 * std::f64::consts::PI;
     counts.seconds = started.elapsed().as_secs_f64();
@@ -693,8 +686,8 @@ fn time_sums(
     let m = work.longest_reach();
     let elements = |x: usize| 8 * x;
     let per_tile = elements(n * n + work.longest_block() + m * work.nv + m * m);
-    let live = elements(nk * n * n + counts.fit_elements + work.propagator_elements());
-    let width = WorkerWidth::beside_live(per_tile, live, None);
+    // The arrays that stay are charged already ([`hold_response`]).
+    let width = WorkerWidth::beside_live(per_tile, 0, None);
     let _charge = width.charge_soft(WHAT, nk);
     let mut totals: Vec<Array2<f64>> = Vec::with_capacity(nk);
     Exec::driver().tiles(
@@ -754,22 +747,18 @@ fn frequency_terms(
 }
 
 /// The log-dets of all frequencies: one worker per frequency, summed in the order of the
-/// frequencies with their weights (`beside`: bytes of the arrays that stay live). Returns
-/// `(ring, second-order)` before the `2π`.
+/// frequencies with their weights. The arrays that stay live are charged already
+/// ([`hold_response`]). Returns `(ring, second-order)` before the `2π`.
 fn log_dets(
     data: &ResponseData<'_>,
     grid: &FrequencyGrid,
     sums: (&TimeGrid, &[Array2<f64>]),
-    (beside, counts): (usize, &mut ResponseCounts),
+    counts: &mut ResponseCounts,
 ) -> Result<(f64, f64), FerricError> {
     const WHAT: &str = "rs-mp2-rpa local response: the response function of one frequency";
     let clock = std::time::Instant::now();
     let (n, rows) = (data.dress.ncols(), data.dress.nrows());
-    let width = WorkerWidth::beside_live(
-        8 * (n * n + 2 * rows * n + 4 * rows * rows),
-        beside + 8 * sums.1.len() * n * n,
-        None,
-    );
+    let width = WorkerWidth::beside_live(8 * (n * n + 2 * rows * n + 4 * rows * rows), 0, None);
     let _charge = width.charge_soft(WHAT, grid.freqs.len());
     let (mut ring, mut second) = (0.0, 0.0);
     Exec::driver().try_tiles(
