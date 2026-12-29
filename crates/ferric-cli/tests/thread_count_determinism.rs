@@ -207,6 +207,13 @@ fn collect_keys(v: &serde_json::Value, path: &str, out: &mut Vec<(String, f64)>)
 
 #[test]
 fn energies_across_rayon_thread_counts_in_separate_processes() {
+    // The default-path drift this test measures needs at least 3 physical
+    // cores (RAYON_NUM_THREADS=3 must not be capped to 1). Skip on boxes
+    // that cannot provide them.
+    if ferric_core::parallel::physical_cores() < 3 {
+        eprintln!("skipping: fewer than 3 physical cores");
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("ferric-thread-det-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
 
