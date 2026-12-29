@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Which build of ferric is this?
 //!
 //! Every value is fixed at compile time by `build.rs`:

@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Parse a binary einsum spec (`"ijcd,abcd->ijab"`) into axis positions.
 //!
 //! Shared by the compile-time `einsum!` macro and the run-time

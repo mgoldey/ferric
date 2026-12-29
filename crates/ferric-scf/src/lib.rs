@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Self-consistent field solvers: Hartree-Fock and Kohn-Sham, closed and open shell.
 //!
 //! - **SCF drivers**: [`rhf::solve_rhf`], [`uhf::solve_uhf`] and

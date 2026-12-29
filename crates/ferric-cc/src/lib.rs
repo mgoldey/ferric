@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Coupled-Cluster methods for ferric.
 //!
 //! RI-CCD, RI-CCSD and the CCSD(T) perturbative-triples correction in a

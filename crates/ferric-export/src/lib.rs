@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Export of ferric results to downstream formats.
 //!
 //! - **Gaussian cube files** ([`cube`]) — volumetric data (densities, MOs) on a

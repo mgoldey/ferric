@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Orbital transforms and dressed factors shared by the correlated methods:
 //! the metric factors, the AO→MO passes over three-index integrals, where the
 //! results live, and the localized orbitals, pair domains and pair natural

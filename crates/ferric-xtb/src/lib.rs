@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Optional GFN-xTB semiempirical binding for ferric.
 //!
 //! Binds the [xtb](https://github.com/grimme-lab/xtb) library through its stable

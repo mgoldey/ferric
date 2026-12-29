@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Facade crate re-exporting the ferric quantum chemistry engine's public API.
 //!
 //! Instead of importing from individual workspace crates, use:

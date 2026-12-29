@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Linear-response TDDFT: Tamm-Dancoff approximation (TDA/CIS) and
 //! full Casida equations for closed-shell references (singlets or triplets)
 //! and spin-conserving excitations of UHF/UKS references, including

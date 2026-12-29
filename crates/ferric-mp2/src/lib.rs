@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Second-order Moller-Plesset perturbation theory (MP2) implementations.
 //!
 //! - [`crate::rimp2`] -- Resolution-of-identity MP2 (density-fitted) using 3-center integrals

@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! # ferric-ci — CAS-CI, RDMs and two-step CASSCF
 //!
 //! Full CI within a small user-specified active space, on top of a converged

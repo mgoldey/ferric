@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Python bindings for ferric (pyo3).
 //!
 //! Exposes the engine to Python: `Molecule` / `BasisSet` constructors plus

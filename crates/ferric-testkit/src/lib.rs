@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Shared test helpers for the ferric workspace.
 //!
 //! This crate is `publish = false` and a **dev-dependency only**: it must

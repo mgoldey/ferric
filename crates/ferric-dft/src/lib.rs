@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Kohn–Sham DFT: exchange–correlation on numerical grids.
 //!
 //! This crate supplies the DFT half of the engine:

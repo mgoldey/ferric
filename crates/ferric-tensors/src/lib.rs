@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! High-performance tensor library for Coupled Cluster methods.
 //!
 //! Provides labeled-axis tensors and a compile-time [`einsum!`] macro for

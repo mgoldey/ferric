@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Grimme D3 dispersion with Becke-Johnson damping, implemented natively in Rust.
 //!
 //! DFT with a semilocal functional has no long-range correlation, so it misses

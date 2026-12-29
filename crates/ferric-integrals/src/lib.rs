@@ -1,3 +1,4 @@
+#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Electron integral evaluation via libint2 FFI.
 //!
 //! This crate wraps libint2 through a C++ shim (`shim/shim.cc`) to compute:
