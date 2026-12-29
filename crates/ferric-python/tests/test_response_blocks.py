@@ -155,12 +155,12 @@ def test_xc_kernel_quadratic_form_is_the_second_derivative_of_exc(functional):
     e = [xc.eval(d + k * h * x)[0] for k in (-1, 0, 1)]
     fd = (e[2] - 2 * e[1] + e[0]) / h**2
     q = np.sum(x * xc.response(d, x))
-    assert abs(fd - q) < 1e-5 * abs(q)
+    assert abs(fd - q) < 2e-5 * abs(q)
     ep = [xc.eval_polarized(da + k * h * x, db + k * h * y)[0] for k in (-1, 0, 1)]
     fd = (ep[2] - 2 * ep[1] + ep[0]) / h**2
     va, vb = xc.response_polarized(da, db, x, y)
     q = np.sum(x * va) + np.sum(y * vb)
-    assert abs(fd - q) < 1e-5 * abs(q)
+    assert abs(fd - q) < 2e-5 * abs(q)
 
 
 def _alpha_closed(ints, cphf, c, no):

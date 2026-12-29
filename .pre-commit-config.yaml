@@ -92,3 +92,9 @@ repos:
         language: system
         entry: python3 scripts/check_no_wiki_citations.py
         pass_filenames: false
+      - id: cargo-fmt
+        name: cargo fmt --check
+        language: system
+        entry: cargo fmt --all --check
+        pass_filenames: false
+        files: '\.rs$'

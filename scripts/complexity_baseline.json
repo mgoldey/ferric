@@ -20861,7 +20861,7 @@
   },
   "crates/ferric-core/src/blas_threads.rs::park_blas_pool": {
     "cc": 3.0,
-    "mi": 104.29688964972009
+    "mi": 106.00373000337687
   },
   "crates/ferric-core/src/blas_threads.rs::park_blas_pool::<anonymous>": {
     "cc": 1.0,
@@ -20973,7 +20973,7 @@
   },
   "crates/ferric-core/src/blas_threads.rs::serial_blas_threads_default_is_the_rayon_pool_size": {
     "cc": 1.0,
-    "mi": 101.34869430047334
+    "mi": 99.03046063349444
   },
   "crates/ferric-core/src/blas_threads.rs::serial_blas_threads_from_the_env_alone": {
     "cc": 1.0,
@@ -33133,7 +33133,7 @@
   },
   "crates/ferric-dft/src/fxc.rs::impl:LdaFxcKernel::apply_with_mask": {
     "cc": 13.0,
-    "mi": 54.1651171119412
+    "mi": 53.97110281698441
   },
   "crates/ferric-dft/src/fxc.rs::impl:LdaFxcKernel::apply_with_mask::<anonymous>": {
     "cc": 1.0,
@@ -33821,7 +33821,7 @@
   },
   "crates/ferric-dft/src/gradient.rs::uks_gga_batch": {
     "cc": 25.0,
-    "mi": 30.617797655087927
+    "mi": 30.695513800281347
   },
   "crates/ferric-dft/src/gradient.rs::uks_gga_batch::<anonymous>": {
     "cc": 1.0,
@@ -33849,7 +33849,7 @@
   },
   "crates/ferric-dft/src/gradient.rs::uks_gga_batch::<anonymous>#4": {
     "cc": 1.0,
-    "mi": 132.89133864830194
+    "mi": 151.3341179849265
   },
   "crates/ferric-dft/src/gradient.rs::uks_gga_batch::<anonymous>#5": {
     "cc": 1.0,
@@ -33861,7 +33861,7 @@
   },
   "crates/ferric-dft/src/gradient.rs::uks_mgga_batch": {
     "cc": 24.0,
-    "mi": 31.20236951477594
+    "mi": 31.285573925870594
   },
   "crates/ferric-dft/src/gradient.rs::uks_mgga_batch::<anonymous>": {
     "cc": 1.0,
@@ -33877,7 +33877,7 @@
   },
   "crates/ferric-dft/src/gradient.rs::uks_mgga_batch::<anonymous>#3": {
     "cc": 1.0,
-    "mi": 132.89133864830194
+    "mi": 151.3341179849265
   },
   "crates/ferric-dft/src/gradient.rs::uks_mgga_batch::<anonymous>#4": {
     "cc": 4.0,
@@ -58473,7 +58473,7 @@
   },
   "crates/ferric-mp2/src/hard_set_tests.rs::a_degenerate_pair_does_not_open_the_truncated_energy": {
     "cc": 8.0,
-    "mi": 88.30208907859897
+    "mi": 88.32347879969633
   },
   "crates/ferric-mp2/src/hard_set_tests.rs::a_degenerate_pair_does_not_open_the_truncated_energy::<anonymous>": {
     "cc": 1.0,
@@ -146853,11 +146853,11 @@
   },
   "crates/ferric-scf/src/rohf.rs::diagonalize": {
     "cc": 4.0,
-    "mi": 90.47291406507587
+    "mi": 89.5970250804974
   },
   "crates/ferric-scf/src/rohf.rs::diagonalize::<anonymous>": {
     "cc": 2.0,
-    "mi": 113.39686611593339
+    "mi": 110.89962510273182
   },
   "crates/ferric-scf/src/rohf.rs::fxc_no_pool_budget": {
     "cc": 1.0,
@@ -147129,11 +147129,11 @@
   },
   "crates/ferric-scf/src/rohf.rs::rohf_orthogonalizer": {
     "cc": 8.0,
-    "mi": 84.47631749896115
+    "mi": 82.96891761659919
   },
   "crates/ferric-scf/src/rohf.rs::rohf_orthogonalizer::<anonymous>": {
     "cc": 7.0,
-    "mi": 88.1641345143856
+    "mi": 86.41834266773718
   },
   "crates/ferric-scf/src/rohf.rs::rohf_orthogonalizer::<anonymous>::<anonymous>": {
     "cc": 1.0,
