@@ -1862,6 +1862,10 @@ fn probe_block(n: usize, k: usize) -> Array2<f64> {
 
 /// Largest `‖y_k‖ / ‖z_k‖` over the columns of a probe block.
 fn max_column_ratio(y: &Array2<f64>, z: &Array2<f64>) -> f64 {
+    // Vectors of length zero (no virtual orbitals) deviate from nothing; 0/0 is NaN.
+    if z.nrows() == 0 {
+        return 0.0;
+    }
     let yy = column_dots(y, y);
     let zz = column_dots(z, z);
     yy.iter()
@@ -5603,6 +5607,20 @@ H 4.65332561 1.15247121 -2.06186400
         );
         for bad in ["", "true", " 1", "2"] {
             assert!(full_vvhv_check_requested(Some(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    /// Both checks pass a space without virtual orbitals when there are none, and
+    /// fail an empty space when there are some.
+    #[test]
+    fn the_vvhv_checks_of_an_empty_space() {
+        let (mol, obs, _, rhf) = c4_631g();
+        let none = Array2::<f64>::zeros((obs.nbasis(), 0));
+        let nmo = rhf.mos_r().ncols();
+        let nocc = (mol.nelec() as usize) / 2;
+        for full in [false, true] {
+            verify_vvhv(&obs, &rhf, nmo, &none, full, "t").unwrap();
+            assert!(verify_vvhv(&obs, &rhf, nocc, &none, full, "t").is_err());
         }
     }
 }
