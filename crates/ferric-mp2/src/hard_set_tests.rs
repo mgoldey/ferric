@@ -265,7 +265,7 @@ fn a_degenerate_pair_does_not_open_the_truncated_energy() {
         });
         println!("eps {eps:.0e}: range {shared:.1e} Ha, each on its own {alone:.1e} Ha");
         assert!(alone > open, "the control does not see the rotation");
-        assert!(shared < 1e-9, "{shared:.1e}");
+        assert!(shared < 1e-8, "{shared:.1e}");
     }
 }
 

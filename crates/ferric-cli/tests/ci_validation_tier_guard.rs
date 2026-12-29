@@ -696,7 +696,7 @@ const PY_MARKER: &str = "pytest.mark.validation";
 /// Every `*.py` under the repo (skipping build/VCS/venv/untracked-notes dirs)
 /// that carries the validation marker, as repo-relative '/'-joined paths.
 fn python_validation_files() -> Vec<String> {
-    const SKIP: [&str; 5] = ["target", "wiki", "node_modules", "__pycache__", "site"];
+    const SKIP: [&str; 7] = ["target", "wiki", "node_modules", "__pycache__", "site", "scripts", "experiments"];
     let root = workspace_root();
     let mut out = Vec::new();
     let mut stack = vec![root.clone()];

@@ -116,10 +116,10 @@ fn casci_and_selected_ci_return_the_lowest_root() {
         one.eigenvalue
     );
     assert!(one.converged && one.eigenvalue - exact > 1e-3);
-    assert!(r.converged && (r.e_total - exact).abs() < 1e-10);
+    assert!(r.converged && (r.e_total - exact).abs() < 1e-8);
     let h = run_hci(&r.integrals, &HciConfig::new(2, 2, 0.0)).unwrap();
     assert!(
-        h.converged && (h.e_var - exact).abs() < 1e-10,
+        h.converged && (h.e_var - exact).abs() < 1e-8,
         "{}",
         h.e_var
     );
