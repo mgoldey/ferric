@@ -1860,17 +1860,22 @@ fn probe_block(n: usize, k: usize) -> Array2<f64> {
     })
 }
 
-/// Largest `‖y_k‖ / ‖z_k‖` over the columns of a probe block.
-fn max_column_ratio(y: &Array2<f64>, z: &Array2<f64>) -> f64 {
-    // Vectors of length zero (no virtual orbitals) deviate from nothing; 0/0 is NaN.
-    if z.nrows() == 0 {
+/// `√(a/b)` of two squared norms. Two zeros are vectors of length zero (a molecule without
+/// virtual orbitals), which deviate from nothing: 0, where 0/0 is NaN.
+fn norm_ratio(a: f64, b: f64) -> f64 {
+    if a == 0.0 && b == 0.0 {
         return 0.0;
     }
+    (a / b).sqrt()
+}
+
+/// Largest `‖y_k‖ / ‖z_k‖` over the columns of a probe block.
+fn max_column_ratio(y: &Array2<f64>, z: &Array2<f64>) -> f64 {
     let yy = column_dots(y, y);
     let zz = column_dots(z, z);
     yy.iter()
         .zip(&zz)
-        .map(|(a, b)| (a / b).sqrt())
+        .map(|(a, b)| norm_ratio(*a, *b))
         .fold(0.0f64, max_or_nan)
 }
 
