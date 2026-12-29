@@ -203,6 +203,17 @@ fn refusals() {
     };
     let e = go(&small, 1e-3).unwrap_err().to_string();
     assert!(e.contains("lr_aux_threshold"), "{e}");
+    // A window without the small set would otherwise be dropped without a word.
+    let window = RsMp2RpaConfig {
+        lr_local_fit: Some(ferric_rpa::lr_local_fit::LrLocalFit {
+            inner: 4.0,
+            outer: 7.0,
+            response: None,
+        }),
+        ..Default::default()
+    };
+    let e = go(&window, 1e-3).unwrap_err().to_string();
+    assert!(e.contains("lr_local_fit"), "{e}");
     let e = rs_mp2_lr_rpa_local_on(&aux, &rhf, &cfg, &RsMp2RpaLocal::new(1e-3), &points(), &[])
         .unwrap_err()
         .to_string();

@@ -400,7 +400,7 @@ pub(super) fn owned_aux_major_pass(
     let pctx = stripe.ctx;
     let (me, size) = (pctx.rank, pctx.size);
     let no = ctx.c_occ.ncols();
-    let (naux, nv) = (ctx.dfbs.nbasis(), ctx.spaces.nv);
+    let (naux, nv) = (ctx.dfbs.nbasis(), ctx.nv);
     let (dims_df, offs_df) = (ctx.dfbs.shell_dims(), ctx.dfbs.shell_offsets());
 
     // The serial build's maps: every rank's partners together.

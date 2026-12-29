@@ -255,6 +255,12 @@ pub struct RsMp2RpaConfig {
     /// [`RsMp2RpaFormulation::LrRings`] only. The terf long range is then fitted in the erf
     /// metric of the same omega ([`ferric_mo::metric_factor::CrossDressing`]).
     pub lr_aux_threshold: Option<f64>,
+    /// Fit the occupied coefficients of the small-set long range locally
+    /// ([`crate::lr_local_fit`]), in this window (Å). `None` (default) fits them
+    /// globally. With `response` set the response is local too (the second-order term
+    /// subtracted from the ring is then that of the same response). Needs
+    /// `lr_aux_threshold`; `LrRings` and the erf long range only.
+    pub lr_local_fit: Option<crate::lr_local_fit::LrLocalFit>,
 }
 
 /// The terf radius `r0` (Bohr) unless one is named: by `omega = 1/(r0 √2)` the
@@ -274,6 +280,7 @@ impl Default for RsMp2RpaConfig {
             formulation: RsMp2RpaFormulation::LrRings,
             rings: RingSelection::Needed,
             lr_aux_threshold: None,
+            lr_local_fit: None,
         }
     }
 }
@@ -1270,11 +1277,49 @@ fn scan_impl(
         .collect())
 }
 
-/// Refuse `lr_aux_threshold` for anything but `LrRings`.
+/// The local response (`lr_propagator`) takes the frequency grid of `drpa.quadrature` and
+/// nothing else of the dRPA: a setting that changes the dense dRPA would be ignored, so it is
+/// refused by name.
+fn refuse_settings_the_local_response_ignores(drpa: &PdepRpaConfig) -> Result<(), FerricError> {
+    let d = PdepRpaConfig::default();
+    let set = [
+        (drpa.trunc_thresh > 0.0, "[rpa] trunc_thresh"),
+        (drpa.eigensolver != d.eigensolver, "the dRPA eigensolver"),
+        (
+            drpa.eigensolver_max_vecs != d.eigensolver_max_vecs,
+            "eigensolver_max_vecs",
+        ),
+        (drpa.chi0_backend != d.chi0_backend, "chi0_backend"),
+        (drpa.chi0_sparsity != d.chi0_sparsity, "[rpa] chi0_sparsity"),
+    ];
+    match set.iter().find(|(set, _)| *set) {
+        None => Ok(()),
+        Some((_, name)) => Err(FerricError::unsupported(
+            format!("rs-mp2-rpa lr_propagator with {name}"),
+            "the local response makes the ring in imaginary time from the frequency grid alone \
+             and would ignore it: remove it, or remove lr_propagator for the dense dRPA",
+        )),
+    }
+}
+
+/// Refuse `lr_aux_threshold` for anything but `LrRings`, and a local fit without it.
 fn refuse_small_set_of_rings(
     cfg: &RsMp2RpaConfig,
     formulations: &[RsMp2RpaFormulation],
 ) -> Result<(), FerricError> {
+    if let Some(local) = &cfg.lr_local_fit {
+        local.validate()?;
+        if local.response.is_some() {
+            refuse_settings_the_local_response_ignores(&cfg.drpa)?;
+        }
+        if cfg.lr_aux_threshold.is_none() || cfg.attenuator == Attenuator::Terf {
+            return Err(FerricError::unsupported(
+                "rs-mp2-rpa lr_local_fit without lr_aux_threshold, or with a terf long range"
+                    .to_string(),
+                "the local fit serves the erf long range of lr-rings in the small set",
+            ));
+        }
+    }
     if cfg.lr_aux_threshold.is_some() && formulations != [RsMp2RpaFormulation::LrRings] {
         return Err(FerricError::unsupported(
             "rs-mp2-rpa lr_aux_threshold with mixed-rings".to_string(),
@@ -1533,6 +1578,11 @@ trait SpinCase {
     /// metric of the same omega, for the set the long range has of its own.
     fn build_signed(&self, op: Operator) -> Result<(Self::Inter, Self::Inter), FerricError>;
     fn parts(&self, it: &mut Self::Inter) -> Result<RangeTerms, FerricError>;
+    /// The numbers of the long range `op` from the local response, `None` when the
+    /// run does not ask for it.
+    fn local_long_range(&self, _op: Operator) -> Result<Option<RangeTerms>, FerricError> {
+        Ok(None)
+    }
     /// [`SpinCase::parts`] of the signed factor of `(pos, neg)`.
     fn signed_parts(
         &self,
@@ -1546,6 +1596,13 @@ trait SpinCase {
         -> Result<f64, FerricError>;
 }
 
+/// `f()` and its wall time, s.
+fn timed<T>(f: impl FnOnce() -> T) -> (T, f64) {
+    let started = std::time::Instant::now();
+    let out = f();
+    (out, started.elapsed().as_secs_f64())
+}
+
 /// `op`'s MP2 parts, and its ring energy if `range` is needed, from one
 /// intermediate set that is dropped on return.
 fn range_numbers<S: SpinCase>(
@@ -1554,10 +1611,11 @@ fn range_numbers<S: SpinCase>(
     range: Range,
     need: &BTreeSet<Range>,
 ) -> Result<(RangeTerms, Option<f64>), FerricError> {
-    let mut it = s.build(op, false, fit)?;
+    let (it, setup_seconds) = timed(|| s.build(op, false, fit));
+    let mut it = it?;
     let parts = s.parts(&mut it)?;
-    let ring = ring_if_needed(need, range, || s.ring(&mut it, op))?;
-    Ok((parts, ring))
+    let (ring, ring_seconds) = timed(|| ring_if_needed(need, range, || s.ring(&mut it, op)));
+    Ok((parts.stamped(setup_seconds, ring_seconds), ring?))
 }
 
 /// The long-range numbers of one point alone, without a Coulomb set: a terf
@@ -1570,11 +1628,18 @@ fn long_range_numbers<S: SpinCase>(
     terf: bool,
     need: &BTreeSet<Range>,
 ) -> Result<Rings, FerricError> {
+    if let Some(lr) = s.local_long_range(lr)? {
+        return Ok(Rings {
+            terms: [RangeTerms::ABSENT, lr, RangeTerms::ABSENT],
+        });
+    }
     let (parts, ring) = if terf {
-        let (mut pos, mut neg) = s.build_signed(lr)?;
+        let (built, setup_seconds) = timed(|| s.build_signed(lr));
+        let (mut pos, mut neg) = built?;
         let parts = s.signed_parts(&mut pos, &mut neg)?;
-        let ring = ring_if_needed(need, Range::Lr, || s.signed_ring(&mut pos, &mut neg))?;
-        (parts, ring)
+        let signed = || s.signed_ring(&mut pos, &mut neg);
+        let (ring, ring_seconds) = timed(|| ring_if_needed(need, Range::Lr, signed));
+        (parts.stamped(setup_seconds, ring_seconds), ring?)
     } else {
         range_numbers(s, (lr, &RiFit::Faded), Range::Lr, need)?
     };
@@ -1711,13 +1776,35 @@ fn closed_intermediates(
     compute_rpa_intermediates_fitted(obs, dfbs, op, rhf, spaces, budget, fit)
 }
 
+impl ClosedCase<'_> {
+    /// The factor of `op`: from the local fits when the run asks for them and `fit` is
+    /// the one of the small set's long range, else the global fit.
+    fn factor(
+        &self,
+        basis: (&PreparedBasis, &PreparedBasis),
+        (op, fit): (Operator, &RiFit),
+        budget: Option<usize>,
+    ) -> Result<ferric_mo::intermediates::RpaIntermediates, FerricError> {
+        let c = &self.ctx;
+        match (fit, &c.cfg.lr_local_fit) {
+            (RiFit::Faded, Some(local)) => crate::lr_local_fit::local_fit_intermediates(
+                basis,
+                op,
+                (self.rhf, &c.spaces),
+                (local, c.budget_bytes),
+            ),
+            _ => closed_intermediates(basis, (op, fit), self.rhf, &c.spaces, budget),
+        }
+    }
+}
+
 impl SpinCase for ClosedCase<'_> {
     type Inter = ferric_mo::intermediates::RpaIntermediates;
 
     fn build(&self, op: Operator, _held: bool, fit: &RiFit) -> Result<Self::Inter, FerricError> {
         let c = &self.ctx;
         let (basis, budget) = ((c.obs, c.dfbs), c.ao_budget()?);
-        let it = closed_intermediates(basis, (op, fit), self.rhf, &c.spaces, budget)?;
+        let it = self.factor(basis, (op, fit), budget)?;
         c.warn_rss("RS-MP2-RPA RpaIntermediates build", op);
         Ok(it)
     }
@@ -1735,6 +1822,33 @@ impl SpinCase for ClosedCase<'_> {
         )?;
         c.warn_rss("RS-MP2-RPA signed RpaIntermediates build", op);
         Ok(both)
+    }
+
+    fn local_long_range(&self, op: Operator) -> Result<Option<RangeTerms>, FerricError> {
+        let c = &self.ctx;
+        let Some((fit, response)) = c
+            .cfg
+            .lr_local_fit
+            .as_ref()
+            .and_then(|f| f.response.as_ref().map(|r| (f, r)))
+        else {
+            return Ok(None);
+        };
+        let local = crate::lr_local_response::local_terms(
+            (c.obs, c.dfbs),
+            op,
+            (self.rhf, &c.spaces, c.mol),
+            (fit, response, &c.cfg.drpa.quadrature),
+            (c.budget_bytes, c.cfg.frozen_core),
+        )?;
+        Ok(Some(RangeTerms {
+            ring: Some(local.ring),
+            dmp2: local.second_order,
+            ring_seconds: local.counts.seconds,
+            setup_seconds: local.setup_seconds,
+            local_response: Some(local.counts),
+            ..RangeTerms::ABSENT
+        }))
     }
 
     fn parts(&self, it: &mut Self::Inter) -> Result<RangeTerms, FerricError> {
@@ -1807,9 +1921,8 @@ fn closed_shell_parts(sc: &ferric_mp2::rimp2::SpinComponents) -> RangeTerms {
         e_mp2: sc.e_total,
         e_os: sc.e_os,
         e_ss: sc.e_ss,
-        e_ss_split: None,
         dmp2: 2.0 * sc.e_os,
-        ring: None,
+        ..Default::default()
     }
 }
 
@@ -1857,7 +1970,7 @@ fn lr_terf_flags(
 /// `ring` is the dRPA correlation energy under the operator (for the long
 /// range of terf, the signed log-det), `Some` for the ranges a requested
 /// formulation reads, and for all three under [`RingSelection::All`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RangeTerms {
     /// RI-MP2 correlation energy under the operator, Ha.
     pub e_mp2: f64,
@@ -1871,9 +1984,26 @@ pub struct RangeTerms {
     pub dmp2: f64,
     /// dRPA correlation energy under the operator, Ha, if computed.
     pub ring: Option<f64>,
+    /// The counted work of the local response that made `ring` and `dmp2`
+    /// ([`crate::lr_local_fit::LrLocalFit::response`]), if it did.
+    pub local_response: Option<crate::lr_local_response::ResponseCounts>,
+    /// Wall time of the dRPA part alone (the frequency loop of the ring, or the local
+    /// response and its log-det), s; 0 where no ring was made.
+    pub ring_seconds: f64,
+    /// Wall time of the intermediates the ring is made from (the factor, with its fit), s.
+    pub setup_seconds: f64,
 }
 
 impl RangeTerms {
+    /// These numbers with the wall times of their factor and of their ring.
+    fn stamped(self, setup_seconds: f64, ring_seconds: f64) -> Self {
+        Self {
+            setup_seconds,
+            ring_seconds,
+            ..self
+        }
+    }
+
     /// The numbers of a range that was not computed: NaN, no ring.
     pub(crate) const ABSENT: Self = Self {
         e_mp2: f64::NAN,
@@ -1882,6 +2012,9 @@ impl RangeTerms {
         e_ss_split: None,
         dmp2: f64::NAN,
         ring: None,
+        local_response: None,
+        ring_seconds: 0.0,
+        setup_seconds: 0.0,
     };
 }
 
@@ -1963,6 +2096,9 @@ fn open_shell_terms(c: &ferric_mp2::u_rimp2::URiMp2Components, d_aa: f64, d_bb: 
         e_ss_split: Some((c.e_aa, c.e_bb)),
         dmp2: c.e_ab + 0.5 * (d_aa + d_bb),
         ring: None,
+        local_response: None,
+        ring_seconds: 0.0,
+        setup_seconds: 0.0,
     }
 }
 
@@ -2181,6 +2317,12 @@ fn open_pass(
     uhf: &ScfResult,
     pass: &Pass<'_>,
 ) -> Result<Vec<Rings>, FerricError> {
+    if pass.cfg.lr_local_fit.is_some() {
+        return Err(FerricError::unsupported(
+            "rs-mp2-rpa lr_local_fit with an open-shell reference".to_string(),
+            "the local fit serves the erf long range of a closed-shell lr-rings in the small set",
+        ));
+    }
     let &Pass {
         cfg,
         ops,
@@ -2521,6 +2663,89 @@ impl SpinCase for OpenCase<'_> {
             c.panels.signed,
         )
     }
+}
+
+/// What [`lr_ring_only_on`] returns: the long-range dRPA energy and its second-order term, the
+/// stage times and, for the local response, its counts.
+#[derive(Debug, Clone)]
+pub struct LrRingOnly {
+    /// dRPA\[lr\] correlation energy in the small set, Ha.
+    pub ring: f64,
+    /// Its second-order term, Ha.
+    pub second_order: f64,
+    /// Wall time of choosing the small set, s.
+    pub small_set_s: f64,
+    /// Wall time of the factor and its fit (the local fits, or the global one), s.
+    pub setup_s: f64,
+    /// Wall time of the dRPA part alone, s.
+    pub ring_s: f64,
+    /// The counted work of the local response, if the run had one.
+    pub local_response: Option<crate::lr_local_response::ResponseCounts>,
+}
+
+/// The long-range dRPA of `lr-rings` in the small set and nothing else: no full-set MP2, no
+/// full-set factor. It is what the ring of [`rs_mp2_lr_rpa`] is made of, for sizes where the rest
+/// of the run is not the question. `stage(name, seconds)` is called when the small set is chosen,
+/// and for the other two stages together at the end.
+///
+/// # Errors
+/// An open-shell reference, no `lr_aux_threshold`, and the refusals of the whole run.
+pub fn lr_ring_only_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    cfg: &RsMp2RpaConfig,
+    stage: impl FnMut(&str, f64),
+) -> Result<LrRingOnly, FerricError> {
+    aux.check_restricted_reference(rhf)?;
+    with_checked_aux(aux, rhf, "lr_ring_only_on", |mol, obs, dfbs| {
+        lr_ring_only((mol, obs, dfbs), rhf, cfg, stage)
+    })
+}
+
+fn lr_ring_only(
+    (mol, obs, dfbs): (&Molecule, &PreparedBasis, &PreparedBasis),
+    rhf: &ScfResult,
+    cfg: &RsMp2RpaConfig,
+    mut stage: impl FnMut(&str, f64),
+) -> Result<LrRingOnly, FerricError> {
+    let point = operators_from_cfg(cfg);
+    let ops = [(point.lr, point.sr)];
+    let formulations = [RsMp2RpaFormulation::LrRings];
+    refuse_small_set_of_rings(cfg, &formulations)?;
+    let terf = lr_terf_flags(&ops, cfg)?;
+    if terf.contains(&true) {
+        refuse_unsupported_signed_drpa(cfg)?;
+    }
+    let started = std::time::Instant::now();
+    let Some((small, _)) = small_set(mol, dfbs, cfg, ops[0].0)? else {
+        return Err(FerricError::General(
+            "lr_ring_only needs lr_aux_threshold".into(),
+        ));
+    };
+    let small_set_s = started.elapsed().as_secs_f64();
+    stage("small set", small_set_s);
+    let need: BTreeSet<Range> = [Range::Lr].into();
+    let pass = Pass {
+        part: Part::LongRange,
+        cfg,
+        ops: &ops,
+        terf: &terf,
+        need: &need,
+        formulations: &formulations,
+        check_only: false,
+    };
+    let rings = closed_pass((mol, obs, &small), rhf, &pass)?;
+    let lr = rings[0].terms[Range::Lr as usize];
+    stage("factor and its fit", lr.setup_seconds);
+    stage("dRPA part", lr.ring_seconds);
+    Ok(LrRingOnly {
+        ring: lr.ring.unwrap_or(f64::NAN),
+        second_order: lr.dmp2,
+        small_set_s,
+        setup_s: lr.setup_seconds,
+        ring_s: lr.ring_seconds,
+        local_response: lr.local_response,
+    })
 }
 
 #[cfg(test)]

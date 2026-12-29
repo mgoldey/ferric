@@ -459,6 +459,15 @@ fn an_open_shell_run_gives_the_closed_shell_energies() {
     }
 }
 
+/// The numbers of `t` without the wall times of its stages, which no two runs share.
+fn untimed(t: ferric_rpa::RangeTerms) -> ferric_rpa::RangeTerms {
+    ferric_rpa::RangeTerms {
+        ring_seconds: 0.0,
+        setup_seconds: 0.0,
+        ..t
+    }
+}
+
 #[test]
 fn every_point_of_a_scan_is_a_run_of_its_own() {
     let c = water();
@@ -499,8 +508,8 @@ fn every_point_of_a_scan_is_a_run_of_its_own() {
             assert_eq!(a.to_bits(), b.to_bits());
         }
         let full = full_erf.iter().chain(&full_terf).nth(k).unwrap();
-        assert_eq!(r.sr, full.sr);
-        assert_eq!(r.full, full.full);
+        assert_eq!(untimed(r.sr), untimed(full.sr));
+        assert_eq!(untimed(r.full), untimed(full.full));
         sizes.push(r.lr_aux.unwrap().functions);
     }
     // The set follows the operator: a sharper one needs more functions.

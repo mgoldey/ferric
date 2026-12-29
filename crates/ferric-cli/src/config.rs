@@ -2612,6 +2612,17 @@ pub struct Mp2Cfg {
     /// (between 0 and 1; a smaller value keeps more). The Coulomb and
     /// short-range MP2 keep the full set. Omitted: the full set everywhere.
     pub lr_aux_threshold: Option<f64>,
+    /// `rs-mp2-rpa`, `lr_aux_threshold` set: fit the occupied coefficients of the
+    /// long range locally, `[inner, outer]` in Å (whole shells within `inner` of the
+    /// orbital's centre, none beyond `outer`). The erf long range and a closed shell only.
+    /// With `lr_propagator` the long-range part is faster for straight chains beyond about 24
+    /// carbons. Omitted: the global fit.
+    pub lr_local_fit: Option<Vec<f64>>,
+    /// `rs-mp2-rpa`, with `lr_local_fit`: the long-range dRPA by imaginary time with the
+    /// occupied propagator faded over `[inner, outer]` in Å (the local response). Needs
+    /// `lr_local_fit`; `[rpa] trunc_thresh` above zero is refused with it (the response does
+    /// not truncate). Omitted: the dense response.
+    pub lr_propagator: Option<Vec<f64>>,
     /// Bonded (shorter-range) terfc cutoff **r0(1)** in **Å**, used ONLY by
     /// `method.kind = "scs-mp2-2terfc"`. Omitted: 0.75 Å for aug-cc-pVTZ (the
     /// SCS-MP2(2terfc, aTZ) fit, J. Phys. Chem. B 118, 6519 (2014)); any other
@@ -2897,6 +2908,7 @@ impl Mp2Cfg {
     /// `[mp2] lr_aux_threshold`: read by `method.kind = "rs-mp2-rpa"` with
     /// formulation `"lr-rings"` alone, and a usable threshold.
     pub fn validate_lr_aux(&self, kind: &str) -> Result<(), String> {
+        self.lr_local(kind)?;
         let Some(threshold) = self.lr_aux_threshold else {
             return Ok(());
         };
@@ -2915,6 +2927,58 @@ impl Mp2Cfg {
         }
         ferric_integrals::long_range_aux::check_threshold(threshold)
             .map_err(|e| format!("[mp2] {e}"))
+    }
+
+    /// Whether any of the keys of the local long range is set.
+    pub fn lr_local_set(&self) -> bool {
+        self.lr_local_fit.is_some() || self.lr_propagator.is_some()
+    }
+
+    /// `[mp2] lr_local_fit` and `lr_propagator` as the setting of the run: read by
+    /// `rs-mp2-rpa` only, the fit needs `lr_aux_threshold`, the response needs the fit.
+    pub fn lr_local(
+        &self,
+        kind: &str,
+    ) -> Result<Option<ferric_rpa::lr_local_fit::LrLocalFit>, String> {
+        let window = |key: &str, v: &Option<Vec<f64>>| -> Result<Option<(f64, f64)>, String> {
+            match v.as_deref() {
+                None => Ok(None),
+                Some(&[a, b]) => Ok(Some((a, b))),
+                Some(_) => Err(format!(
+                    "[mp2] {key} takes two numbers, [inner, outer] in Å"
+                )),
+            }
+        };
+        if !self.lr_local_set() {
+            return Ok(None);
+        }
+        if kind != "rs-mp2-rpa" {
+            return Err(format!(
+                "[mp2] lr_local_fit and lr_propagator are read by method.kind = \
+                 \"rs-mp2-rpa\" only; kind = \"{kind}\" would silently ignore them"
+            ));
+        }
+        let response = window("lr_propagator", &self.lr_propagator)?
+            .map(|propagator| ferric_rpa::lr_local_response::LrLocalResponse { propagator });
+        let Some((inner, outer)) = window("lr_local_fit", &self.lr_local_fit)? else {
+            return Err(
+                "[mp2] lr_propagator needs lr_local_fit: the local response reads the \
+                 local fit"
+                    .to_string(),
+            );
+        };
+        if self.lr_aux_threshold.is_none() {
+            return Err(
+                "[mp2] lr_local_fit is fitted in the small set: set lr_aux_threshold".to_string(),
+            );
+        }
+        let fit = ferric_rpa::lr_local_fit::LrLocalFit {
+            inner,
+            outer,
+            response,
+        };
+        fit.validate().map_err(|e| format!("[mp2] {e}"))?;
+        Ok(Some(fit))
     }
 
     /// The parsed `[mp2] rings` (validated by [`Mp2Cfg::validate_rs_rings`]).
@@ -5935,6 +5999,21 @@ impl Config {
         })
     }
 
+    /// `[mp2] lr_propagator` makes the long-range ring in imaginary time from the `[rpa]`
+    /// frequency grid alone: `[rpa] trunc_thresh` would change the dense dRPA and nothing here.
+    fn validate_local_response_rpa(&self, kind: &str) -> Result<(), String> {
+        let truncates = self.rpa.trunc_thresh.is_some_and(|t| t > 0.0);
+        if kind == "rs-mp2-rpa" && self.mp2.lr_propagator.is_some() && truncates {
+            return Err(
+                "[rpa] trunc_thresh truncates the dense dRPA, which [mp2] lr_propagator \
+                 replaces by the local response: that response would ignore it. Remove \
+                 trunc_thresh (or set it to 0), or remove lr_propagator"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
     /// Refuse a `[scf]`/`[rpa]` setting that the selected `method.task` path
     /// never reads, or reads inconsistently.
     ///
@@ -6107,8 +6186,8 @@ impl Config {
         }
         if m.lr_aux_threshold.is_some() {
             return Err(
-                "[mp2] lr_aux_threshold is not read under [local], whose masks fit every range in \
-                 the full set: remove one of the two"
+                "[mp2] lr_aux_threshold (and lr_local_fit, lr_propagator) is not read \
+                 under [local], whose masks fit every range in the full set: remove one of the two"
                     .to_string(),
             );
         }
@@ -6562,6 +6641,7 @@ impl Config {
         self.mp2.validate_rs_scan_keys(kind)?;
         self.mp2.validate_rs_rings(kind)?;
         self.mp2.validate_lr_aux(kind)?;
+        self.validate_local_response_rpa(kind)?;
 
         if let Some(w) = self.mp2.terf_omega {
             if kind != "rs-mp2-rpa" || self.mp2.attenuator.as_deref() != Some("terf") {
@@ -17070,6 +17150,72 @@ mod cli_wired_keys_tests {
             &cfg("att-rimp2", "energy", 1, "[mp2]\nrings = \"all\"\n"),
             "rs-mp2-rpa\" only",
         );
+    }
+
+    #[test]
+    fn lr_propagator_refuses_the_truncation_of_the_dense_drpa() {
+        let body = |trunc: &str| {
+            let extra = format!(
+                "[mp2]\nlr_aux_threshold = 1e-2\nlr_local_fit = [4.0, 7.0]\n\
+                 lr_propagator = [8.0, 10.0]\n[rpa]\n{trunc}\n"
+            );
+            cfg("rs-mp2-rpa", "energy", 1, &extra)
+        };
+        refused(&body("trunc_thresh = 1e-4"), "trunc_thresh");
+        refused(&body("trunc_thresh = 1e-4"), "lr_propagator");
+        body("n_quad = 12").validate_cli_wired_keys().unwrap();
+        body("trunc_thresh = 0.0")
+            .validate_cli_wired_keys()
+            .unwrap();
+    }
+
+    #[test]
+    fn the_local_long_range_keys_need_the_small_set_and_each_other() {
+        let run = |kind: &str, body: &str| {
+            cfg(
+                kind,
+                "energy",
+                1,
+                &format!("[mp2]\nlr_aux_threshold = 1e-2\n{body}\n"),
+            )
+        };
+        let all = "lr_local_fit = [4.0, 7.0]\nlr_propagator = [8.0, 10.0]";
+        for body in ["lr_local_fit = [4.0, 7.0]", all] {
+            run("rs-mp2-rpa", body).validate_cli_wired_keys().unwrap();
+        }
+        let fit = run("rs-mp2-rpa", all)
+            .mp2
+            .lr_local("rs-mp2-rpa")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (fit.outer, fit.response.unwrap().propagator),
+            (7.0, (8.0, 10.0))
+        );
+        for (kind, body, want) in [
+            ("drpa", "lr_local_fit = [4.0, 7.0]", "rs-mp2-rpa"),
+            ("rs-mp2-rpa", "lr_local_fit = [4.0]", "two numbers"),
+            ("rs-mp2-rpa", "lr_local_fit = [7.0, 4.0]", "lr_local_fit"),
+            (
+                "rs-mp2-rpa",
+                "lr_propagator = [8.0, 10.0]",
+                "needs lr_local_fit",
+            ),
+            (
+                "rs-mp2-rpa",
+                "lr_local_fit = [4.0, 7.0]\nlr_propagator = [10.0, 8.0]",
+                "lr_propagator",
+            ),
+        ] {
+            refused(&run(kind, body), want);
+        }
+        let no_set = cfg(
+            "rs-mp2-rpa",
+            "energy",
+            1,
+            "[mp2]\nlr_local_fit = [4.0, 7.0]\n",
+        );
+        refused(&no_set, "lr_aux_threshold");
     }
 
     #[test]

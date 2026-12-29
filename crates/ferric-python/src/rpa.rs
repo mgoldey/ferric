@@ -14,7 +14,8 @@ use crate::reference_file::{solve_reference, solve_rhf_reference, with_read_rout
 /// second-order ring term `dmp2`, and the dRPA energy `ring` when it was
 /// computed (`rings="all"` computes it for Coulomb, long range and short
 /// range). Open shell: `e_os = E_ab`, `e_ss = E_aa + E_bb`, and
-/// `e_ss_split = (E_aa, E_bb)`.
+/// `e_ss_split = (E_aa, E_bb)`. A range or term the run did not compute is NaN (`ring`:
+/// None); the local response of `lr_propagator` leaves the MP2 terms of the long range so.
 #[pyclass(frozen, get_all)]
 #[pyo3(name = "RangeTerms")]
 #[derive(Clone)]
@@ -80,6 +81,8 @@ pub(crate) struct PyRsMp2RpaResult {
     pub(crate) e_mp2_full: f64,
     #[pyo3(get)]
     pub(crate) e_sr_mp2: f64,
+    /// NaN where the run does not make it (the local response, `lr_propagator`, has the
+    /// second-order terms of the ring only).
     #[pyo3(get)]
     pub(crate) e_lr_mp2: f64,
     #[pyo3(get)]
@@ -277,6 +280,14 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// `lr_aux_threshold`: the long-range numbers of formulation "lr-rings" in the part of
 /// the fitting set the long-range interaction needs (`BasisSet.long_range_aux`).
 ///
+/// `lr_local_fit`: `(inner, outer)` in Angstrom; with `lr_aux_threshold`, the occupied
+/// coefficients of the long range are fitted locally in the small set, each shell whole
+/// within `inner` of the orbital's centre and absent beyond `outer`. Off unless given.
+/// `lr_propagator` (`(inner, outer)` in Angstrom, with `lr_local_fit`): the response of the
+/// long-range dRPA is made in imaginary time with the occupied propagator faded over the window
+/// (8 to 10 Angstrom is the measured choice). The windows, the number of times and the kernel error of
+/// the time grid are in `result.certificate`.
+///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
 ///
@@ -287,7 +298,7 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None, omega_ang=None, omega_bohr=None, lr_aux_threshold=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None, omega_ang=None, omega_bohr=None, lr_aux_threshold=None, lr_local_fit=None, lr_propagator=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rs_mp2_rpa(
     py: Python<'_>,
@@ -319,6 +330,8 @@ pub(crate) fn run_rs_mp2_rpa(
     omega_ang: Option<&Bound<'_, PyAny>>,
     omega_bohr: Option<&Bound<'_, PyAny>>,
     lr_aux_threshold: Option<f64>,
+    lr_local_fit: Option<(f64, f64)>,
+    lr_propagator: Option<(f64, f64)>,
 ) -> PyResult<Py<PyAny>> {
     let mut omitted_aux = None;
     let auxbasis = crate::system::correlation_aux_set(
@@ -473,6 +486,7 @@ pub(crate) fn run_rs_mp2_rpa(
         formulation: forms[0],
         rings,
         lr_aux_threshold,
+        lr_local_fit: local_fit(lr_local_fit, lr_propagator)?,
         ..Default::default()
     };
     cfg.drpa.memory_budget_bytes = budget_bytes_from_gb(memory_budget_gb);
@@ -606,6 +620,27 @@ fn check_axes(axes: [(&str, &Option<Vec<f64>>); 3]) -> PyResult<()> {
         }
     }
     Ok(())
+}
+
+/// The local fit and its response: the propagator window needs the fit.
+fn local_fit(
+    fit: Option<(f64, f64)>,
+    propagator: Option<(f64, f64)>,
+) -> PyResult<Option<ferric_rpa::lr_local_fit::LrLocalFit>> {
+    let response =
+        propagator.map(|propagator| ferric_rpa::lr_local_response::LrLocalResponse { propagator });
+    match (fit, response) {
+        (None, Some(_)) => Err(crate::errors::input_err(
+            "lr_propagator needs lr_local_fit: the local response reads the local fit",
+        )),
+        (fit, response) => Ok(
+            fit.map(|(inner, outer)| ferric_rpa::lr_local_fit::LrLocalFit {
+                inner,
+                outer,
+                response,
+            }),
+        ),
+    }
 }
 
 /// A given `lr_aux_threshold` must be usable.

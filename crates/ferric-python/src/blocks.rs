@@ -62,6 +62,7 @@ mod ladder;
 mod laplace_os;
 mod layout;
 mod linear_solvers;
+mod local_fit;
 mod local_pairs;
 mod memory_plan;
 mod mo_factors;
@@ -4313,7 +4314,7 @@ fn einsum(
 }
 
 /// The submodules' registrations, in the order the module adds them.
-const PARTS: [Register; 34] = [
+const PARTS: [Register; 35] = [
     register_classes,
     cosx_builder::register_builders,
     linear_solvers::register,
@@ -4330,6 +4331,7 @@ const PARTS: [Register; 34] = [
     shell_pairs::register,
     pair_domains::register,
     integral_sketch::register,
+    local_fit::register,
     singles::register,
     local_pairs::register,
     register_functions,

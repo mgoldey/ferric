@@ -438,6 +438,35 @@ the errors are the largest of the four. The parallel-displaced benzene dimer has
 | benzene dimer | erf, ω = 0.673 Å⁻¹ | 17.5 | below 0.00001 | below 0.00001 |
 | benzene dimer | terf, r0 = 0.73 Å | 21.5 | 0.00001 | 0.00013 |
 
+**A local fit and a local response for long chains.** Two more keys, `[mp2] lr_local_fit = [4.0, 7.0]`
+and `[mp2] lr_propagator = [8.0, 10.0]` (Å; Python `lr_local_fit=(4.0, 7.0)` and `lr_propagator=(8.0, 10.0)`),
+make the long-range dRPA local. Both are off unless named. They need `lr_aux_threshold`,
+`formulation = "lr-rings"`, the erf split and a closed-shell reference; `terf`, `mixed-rings`, an open-shell
+reference and `[local]` refuse them. `lr_propagator` needs `lr_local_fit`, and it refuses `[rpa] trunc_thresh`
+above zero (the response does not truncate); `[rpa] n_quad`, `quadrature` and `u0` set its frequency grid.
+
+`lr_local_fit` fits the occupied coefficients of the long range in the small set, each shell whole within
+`inner` of the centre of a Boys-localized orbital and absent beyond `outer`. `lr_propagator` computes the
+dRPA in imaginary time with the occupied propagator faded between its two numbers. The printout, the run log and the certificate carry both
+windows, the number of times and the error of the time grid (the relative error of the exponential sum, each frequency scaled by
+its weight in the energy).
+
+Together they make the long-range part faster for straight chains beyond about 24 carbons. For a compact molecule of the same size they
+have not been measured. Straight alkanes, def2-SVP with def2-svp-rifit, `lr_aux_threshold` 1e-2, erf
+0.673 Å⁻¹, one frozen 1s orbital per carbon, 6 threads, 9 GB. The times are the fit and the long-range
+dRPA, without the SCF and the MP2 half:
+
+| Chain | With both keys, s | Without, s | Error of the long-range dRPA, µEh | Error of the part that enters the energy, µEh |
+|---|---|---|---|---|
+| C16 | 1.0 | 0.6 | +3.5 | −0.13 |
+| C24 | 2.1 | 2.4 | +5.8 | −0.24 |
+| C32 | 4.2 | 6.9 | +8.1 | −0.35 |
+| C48 | 11.4 | 25.8 | +12.7 | −0.57 |
+
+The part that enters the energy is the long-range dRPA minus its second-order term. The error grows
+linearly with the length. From C32 to C48 the time grows as N^2.5 with the keys and N^3.3 without them.
+The derivation is in the book page "The long-range rings in imaginary time".
+
 So 1e-2 serves the default splits and the shorter ones above. The work of the
 frequency loop falls with the square of the number of functions.
 
