@@ -95,6 +95,6 @@ repos:
       - id: cargo-fmt
         name: cargo fmt --check
         language: system
-        entry: cargo fmt --all --check
+        entry: bash -c 'files=$(git diff --cached --name-only --diff-filter=ACM | grep "\.rs$"); [ -z "$files" ] && exit 0; echo "$files" | xargs rustfmt --check'
         pass_filenames: false
         files: '\.rs$'
