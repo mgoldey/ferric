@@ -491,8 +491,8 @@ one thread unless `OPENBLAS_NUM_THREADS` is set (`cargo` sets it to 1 through
 BLAS threads above the core count oversubscribes the machine. Serial sections
 (the per-iteration Fock diagonalization, other dense linear algebra between
 parallel regions) run OpenBLAS at [`[parallel] blas_threads`](../reference/input.md#parallel),
-default the physical core count (capped at MAX_THREADS); set it to 1 for results
-bit-identical across thread counts. Pool parking/resizing is Unix-only. See
+default the smaller of the physical core count and the rayon thread count (at
+most MAX_THREADS); set it to 1 for results bit-identical across thread counts. See
 [Sharp bits](./sharp-bits.md#two-blas-thread-counts-parallel-regions-and-serial-sections).
 For throughput across many independent jobs, prefer many single-threaded
 processes over one multi-threaded job.

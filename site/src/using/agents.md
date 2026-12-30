@@ -87,7 +87,7 @@ read the `result` record ([Run logs](run-logs.md)).
 4. **Threading.** Set the thread count with `RAYON_NUM_THREADS` and leave
    `OPENBLAS_NUM_THREADS` unset: above 1 it threads BLAS inside every rayon
    region and oversubscribes the machine. Serial sections (Fock
-   diagonalization) already use the physical-core default for BLAS;
+   diagonalization) already use the smaller of the physical core count and the rayon thread count for BLAS;
    `[parallel] blas_threads = 1` (Python `ferric.set_blas_threads(1)`) makes
    results bit-identical across thread counts.
 5. **Under-converged density.** `energy_conv` alone doesn't converge the

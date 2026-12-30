@@ -146,7 +146,7 @@ def set_blas_threads(n: int | None = None) -> None:
     ``None``: ``FERRIC_BLAS_THREADS`` if set, else the rayon thread count
     capped to the physical core count. ``1`` gives results bit-identical across
     thread counts; other values move results at the last bit (about 1e-14
-    relative). Pool parking/resizing is Unix-only."""
+    relative)."""
 
 def set_storage(storage: str | None = None, scratch_dir: str | None = None) -> None:
     """Where tensors that do not fit the memory budget live, and the directory
@@ -183,8 +183,7 @@ def blas_threads() -> int:
     """The OpenBLAS thread count serial sections use now: the requested count
     clamped to the OpenBLAS build's ``MAX_THREADS`` and the physical-core
     default cap (a request above it warns once on stderr). Always 1 on Windows,
-    where OpenBLAS's own threads are not safe. Pool parking/resizing is
-    Unix-only."""
+    where OpenBLAS's own threads are not safe."""
 
 class GpuDevice(TypedDict):
     ordinal: int

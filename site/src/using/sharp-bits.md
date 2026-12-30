@@ -11,8 +11,8 @@ quadrature) rayon owns the cores and OpenBLAS runs at 1 thread, unless
 `OPENBLAS_NUM_THREADS` is set. Serial sections (the Fock diagonalization,
 orthogonalizer, density GEMMs, other dense linear algebra between parallel
 regions) run OpenBLAS at the `[parallel] blas_threads` count, which defaults
-to the physical core count (capped at MAX_THREADS; clamped), not the rayon
-thread count. Python sets it with `ferric.set_blas_threads(n)`;
+to the smaller of the physical core count and the rayon thread count (at most
+MAX_THREADS). Python sets it with `ferric.set_blas_threads(n)`;
 `FERRIC_BLAS_THREADS` sets it from the
 environment.
 

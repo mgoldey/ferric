@@ -776,9 +776,8 @@ pub(crate) fn scratch_dir() -> String {
 /// default every logical CPU, clamped to the OpenBLAS build's ``MAX_THREADS``).
 /// ``1`` makes results bit-identical across thread counts; any other value
 /// lets OpenBLAS split reductions by thread count, which moves results at the
-/// last bit (about 1e-14 relative). Pool parking/resizing is Unix-only.
-/// Parallel regions always run OpenBLAS at 1 thread unless
-/// ``OPENBLAS_NUM_THREADS`` was set before ``import ferric``.
+/// last bit (about 1e-14 relative). Parallel regions always run OpenBLAS at 1
+/// thread unless ``OPENBLAS_NUM_THREADS`` was set before ``import ferric``.
 #[pyfunction]
 #[pyo3(signature = (n=None))]
 pub(crate) fn set_blas_threads(n: Option<usize>) -> PyResult<()> {
@@ -795,7 +794,7 @@ pub(crate) fn set_blas_threads(n: Option<usize>) -> PyResult<()> {
 /// :func:`set_blas_threads`): the request clamped to the OpenBLAS build's
 /// ``MAX_THREADS`` (and the physical-core default cap), i.e. what OpenBLAS
 /// actually runs. Always 1 on Windows, where OpenBLAS's own threads are not
-/// safe. Pool parking/resizing is Unix-only.
+/// safe.
 #[pyfunction]
 pub(crate) fn blas_threads() -> usize {
     ferric_integrals::blas_threads::opt_in_blas_threads()
