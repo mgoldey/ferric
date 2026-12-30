@@ -30,6 +30,7 @@
 //! which is pure overhead for a GEMM that OpenBLAS runs on one thread
 //! whatever the count.
 
+use ferric_core::blas_threads::should_raise_blas_for_gemm;
 use rayon::iter::{IndexedParallelIterator, MinLen};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
@@ -236,8 +237,6 @@ pub(crate) fn run<R>(region: Region, work: usize, body: impl FnOnce(Split) -> R)
     #[cfg(not(feature = "granularity-profile"))]
     body(Split { serial })
 }
-
-use ferric_core::blas_threads::should_raise_blas_for_gemm;
 
 /// `f` (one GEMM of shape `m x k` by `k x n`) inside a raised
 /// serial-section BLAS scope only when OpenBLAS would thread it: the
