@@ -160,6 +160,55 @@ CASES = [
         ],
     ),
     (
+        "lr_local_fit_sympy.py",
+        30,
+        [
+            (
+                "    M = g * V * g + U * V0\n",
+                "    M = g * V * g + U * V0 + sp.eye(3)\n",
+                "FAIL [fit-global]",
+            ),
+            (
+                "    V0 = sp.diag(*[V[i, i] for i in range(3)])",
+                "    V0 = sp.eye(3)",
+                "FAIL [fit-block]",
+            ),
+            (
+                "c3, _ = fit([0, 0, 1])",
+                "c3, _ = fit([0, 0, sp.Rational(1, 2)])",
+                "FAIL [fit-outside]",
+            ),
+            ("KERNEL_COS = sp.cos", "KERNEL_COS = sp.sin", "FAIL [kernel-transform]"),
+            ("ERR_SCALE = 1.0  #", "ERR_SCALE = 3.0  #", "FAIL [grid-bound]"),
+            (
+                "TIME_STOP = 6.0  #",
+                "TIME_STOP = 0.06  #",
+                "FAIL [exp-sum]",
+            ),
+            (
+                "HALF = sp.Rational(1, 2)\n",
+                "HALF = 1\n",
+                "FAIL [half-propagator]",
+            ),
+            ("MU_SIGN = -1  #", "MU_SIGN = 1  #", "FAIL [mu-drops]"),
+            ("USE_FULL_F = True  #", "USE_FULL_F = False  #", "FAIL [canonical]"),
+            ("TIME_FACTOR = 4  #", "TIME_FACTOR = 2  #", "FAIL [frequency-time]"),
+            (
+                "SECOND = sp.Rational(1, 2)  #",
+                "SECOND = 1  #",
+                "FAIL [second-order]",
+            ),
+            ("RING_NORM = 2  #", "RING_NORM = 1  #", "FAIL [one-mode-ring]"),
+            ("CUT_HALF = True  #", "CUT_HALF = False  #", "FAIL [positive]"),
+            ("BANDED = True\n", "BANDED = False\n", "FAIL [decay]"),
+            (
+                "s = u**3 * (10 - 15 * u + 6 * u**2)",
+                "s = u**3 * (10 - 14 * u + 6 * u**2)",
+                "FAIL [fade-smooth]",
+            ),
+        ],
+    ),
+    (
         "rs_mp2_rpa_matched_local_sympy.py",
         10,
         [

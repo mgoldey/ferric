@@ -66,6 +66,9 @@ pub mod gradient;
 pub mod gradient_analytic;
 /// Laplace-separable chi0 kernel for the PDEP dielectric matvec.
 pub mod laplace_chi0;
+/// Short-range MP2 + long-range RPA composite method.
+pub mod lr_local_fit;
+pub mod lr_local_response;
 /// MPI-distributed PDEP-RPA frequency quadrature.
 #[cfg(feature = "mpi")]
 pub mod mpi_rpa;
@@ -84,7 +87,6 @@ pub mod quadrature;
 pub mod response_modes;
 /// The distributed auxiliary response matrix and its log-determinant.
 pub mod ring_response;
-/// Short-range MP2 + long-range RPA composite method.
 pub mod rs_mp2_rpa;
 pub mod rs_mp2_rpa_local;
 /// Boys-screened B-tile construction for sparse chi0.
@@ -98,6 +100,7 @@ pub mod static_eigs;
 pub mod sternheimer;
 /// Sparse Sternheimer chi0 via Boys-screened B-tiles.
 pub mod sternheimer_sparse;
+pub mod time_quadrature;
 /// Stage timing instrumentation for PDEP-RPA.
 pub mod timing;
 /// Both spins' `B(P|ia)` on the tensor store (open-shell log-det dRPA and

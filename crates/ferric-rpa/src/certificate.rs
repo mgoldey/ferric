@@ -156,6 +156,10 @@ pub fn rs_mp2_rpa_certificate(
             format!("{split}, {}", cfg.formulation.name()),
         )
         .with_approximation("frequency-quadrature", cfg.drpa.quadrature.label());
+    let c = match &cfg.lr_local_fit {
+        Some(local) => c.with_approximation("local-long-range", local.describe()),
+        None => c,
+    };
     with_anchor_in_scope(c, "RS-MP2-RPA", in_rs_mp2_rpa_anchor_scope(reference, cfg))
 }
 
@@ -174,12 +178,21 @@ pub fn with_rs_mp2_rpa_local(c: Certificate, eps: f64) -> Certificate {
 /// Record the smaller fitting set of the long-range numbers and the local
 /// approximation the result `r` was computed with, if any.
 pub fn with_rs_mp2_rpa_result(c: Certificate, r: &crate::RsMp2RpaResult) -> Certificate {
+    let c = with_long_range_numbers(c, r);
+    match r.local_eps {
+        Some(eps) => with_rs_mp2_rpa_local(c, eps),
+        None => c,
+    }
+}
+
+/// The small fitting set of the long range and the times of its local response.
+fn with_long_range_numbers(c: Certificate, r: &crate::RsMp2RpaResult) -> Certificate {
     let c = match &r.lr_aux {
         Some(s) => c.with_approximation("long-range-ri", s.to_string()),
         None => c,
     };
-    match r.local_eps {
-        Some(eps) => with_rs_mp2_rpa_local(c, eps),
+    match &r.lr.local_response {
+        Some(counts) => c.with_approximation("imaginary-time", counts.describe_grid()),
         None => c,
     }
 }
@@ -340,6 +353,7 @@ mod tests {
             formulation: crate::RsMp2RpaFormulation::LrRings,
             rings: crate::RingSelection::Needed,
             lr_aux_threshold: None,
+            lr_local_fit: None,
         };
         let c = rs_mp2_rpa_certificate(&Certificate::for_method_kind("rhf"), "a", &cfg);
         assert_eq!(c.grade, Grade::Proven);

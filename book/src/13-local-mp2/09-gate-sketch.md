@@ -213,6 +213,12 @@ of the pair has columns of its own, those of the first one can still be missed w
 At 64 columns the elements are $5\,\tau$, half the size where the cutoff ends, and their own size gives them no
 weight.
 
+The first line of the table takes the estimate of the row and that of the column as independent, with the chance
+$7\times10^{-8}$ each. An element $(a, a)$ on the diagonal that is the whole of its row and of its column has
+the same row of $G$ in both estimates, and they are missed together: the pair is then left out with the chance
+$7\times10^{-8}$, not $5\times10^{-15}$. For an element $(a, b)$ with $a \ne b$ the two rows of $G$ differ, and the first line holds.
+What such a miss costs is a separate number: at most about $10^{-7}$ Ha for a row at $42\,\tau$, by the estimate above.
+
 These are estimates and not bounds: they take $G$ as random although it is fixed, they use the
 first amplitudes, and they leave out what a missing row changes in the weights of other elements.
 

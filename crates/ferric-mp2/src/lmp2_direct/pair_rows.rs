@@ -186,8 +186,7 @@ fn blocks_near(
             let solve = every.map(|m| bytes.solve[m]).max().unwrap_or(0);
             held + fits + one + solve + block.map(row).sum::<usize>()
         };
-        let end = (k + 1..=no).rev().find(|&end| need(end) <= budget);
-        let end = end.unwrap_or(k + 1);
+        let end = last_fit(k, no, budget, &need);
         let need = need(end);
         blocks.push(Block { end, need });
         held += (k..end).map(row).sum::<usize>();
@@ -195,6 +194,19 @@ fn blocks_near(
         k = end;
     }
     blocks
+}
+
+/// The end of the largest block from `k` whose bytes `need(end)` are within `budget`, `k + 1`
+/// when not even one occupied fits. `need` does not decrease with `end`, so when the single
+/// occupied is over the budget no longer block is looked at.
+fn last_fit(k: usize, no: usize, budget: usize, need: &dyn Fn(usize) -> usize) -> usize {
+    if need(k + 1) > budget {
+        return k + 1;
+    }
+    (k + 1..=no)
+        .rev()
+        .find(|&end| need(end) <= budget)
+        .unwrap_or(k + 1)
 }
 
 /// Whether the integrals `rows` of the occupieds stay within the strips they replace while
@@ -682,6 +694,32 @@ impl TileSource for PairRows {
 
 #[cfg(test)]
 mod tests {
+    /// `last_fit` is the largest end that fits, as the search from the top finds it, and when
+    /// one occupied does not fit it asks `need` once.
+    #[test]
+    fn a_block_search_stops_where_one_occupied_does_not_fit() {
+        use std::cell::Cell;
+        let steps = [3usize, 0, 5, 1, 8, 2, 2, 9, 0, 4];
+        let need_of = |k: usize, end: usize| 10 + steps[k..end].iter().sum::<usize>();
+        for k in 0..steps.len() {
+            for budget in 0..60 {
+                let calls = Cell::new(0);
+                let need = |end: usize| {
+                    calls.set(calls.get() + 1);
+                    need_of(k, end)
+                };
+                let got = super::last_fit(k, steps.len(), budget, &need);
+                let top = (k + 1..=steps.len())
+                    .rev()
+                    .find(|&e| need_of(k, e) <= budget);
+                assert_eq!(got, top.unwrap_or(k + 1), "k {k}, budget {budget}");
+                if need_of(k, k + 1) > budget {
+                    assert_eq!(calls.get(), 1, "k {k}, budget {budget}: a search was made");
+                }
+            }
+        }
+    }
+
     use super::*;
 
     /// The longest blocks within the budget, by hand: three occupieds, one virtual (a pair

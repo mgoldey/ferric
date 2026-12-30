@@ -305,6 +305,20 @@ MP2 + LR + mixed rings (`formulation = "mixed-rings"`) has no
 long-range term. Its two rings are Coulomb and short-range,
 and both need the full set, so the setting is refused there.
 
+## A local fit and a local response {#small-set-local}
+
+In the small set the occupied coefficients of the long range can be fitted locally and the
+response made local too. The keys, all in `[mp2]` and read by `rs-mp2-rpa` with `lr_aux_threshold`
+and formulation `"lr-rings"` (erf, closed shell) only, are
+
+| Key (Python) | Meaning |
+|---|---|
+| `lr_local_fit = [inner, outer]` (`lr_local_fit=`) | Å. Each shell is whole within `inner` of the centre of a Boys orbital and absent beyond `outer`. |
+| `lr_propagator = [inner, outer]` (`lr_propagator=`) | Å. The dRPA is made in imaginary time with the occupied propagator faded over this window (8 to 10 Å measured). Needs `lr_local_fit`. |
+
+They are off unless named and not read under `[local]`. For straight chains the local route is faster from about 24 carbons and slower at 16. Without `lr_local_fit` the propagator window is refused. The
+derivation, the time grid, the operation counts and the measurements are in section @sec:imaginary-time.
+
 ## Sources
 
 | Source | Used for |

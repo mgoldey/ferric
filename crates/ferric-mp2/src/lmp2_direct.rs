@@ -70,8 +70,10 @@ use crate::ragged::{occupied_kappa, pair_blocks_in_reach, OccupiedTerm, PairBloc
 use crate::rimp2::{ri_mp2, RiMp2Config};
 use crate::robust_fit::{column_runs, copy_runs, fit_domains, FitDomain, FitWindow};
 
+mod fit_strips;
 mod pair_rows;
 mod robust;
+pub use fit_strips::{fit_strips, FitStripInputs, StripCuts};
 mod smooth_maps;
 mod strip_owner;
 mod strip_passes;
@@ -1244,19 +1246,30 @@ fn schwarz_triple_factors(
     spaces: &LocalizedSpaces,
     dcfg: &DirectConfig,
 ) -> Result<Option<(Array2<f64>, Vec<f64>)>, FerricError> {
+    triple_factors_of(op, obs, dfbs, (&spaces.c_locc, &spaces.c_vloc), dcfg)
+}
+
+/// [`schwarz_triple_factors`] from the coefficients of the occupieds and virtuals themselves.
+fn triple_factors_of(
+    op: Operator,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    (c_occ, c_vir): (&Array2<f64>, &Array2<f64>),
+    dcfg: &DirectConfig,
+) -> Result<Option<(Array2<f64>, Vec<f64>)>, FerricError> {
     let schwarz_skip = dcfg.schwarz_skip;
     if schwarz_skip <= 0.0 {
         return Ok(None);
     }
     if dcfg.skip_window().is_some() {
-        return smooth_triple_factors(op, obs, dfbs, spaces, schwarz_skip).map(Some);
+        return smooth_triple_factors(op, obs, dfbs, (c_occ, c_vir), schwarz_skip).map(Some);
     }
     let sb = ferric_scf::screening::SchwarzBounds::compute(op, obs)
         .map_err(|e| no_schwarz_bounds(op, schwarz_skip, e))?;
     // The aux factor is the library's validated per-shell table (floored,
     // terfc-inflated), not a private copy.
     let qp_shell = ferric_integrals::schwarz::schwarz3_aux(op, dfbs)?;
-    let w = coefficient_pair_weights(obs, &spaces.c_locc, &spaces.c_vloc);
+    let w = coefficient_pair_weights(obs, c_occ, c_vir);
     Ok(Some((sb.q * w, qp_shell)))
 }
 
@@ -1312,7 +1325,8 @@ struct BatchCtx<'a> {
     op: Operator,
     obs: &'a PreparedBasis,
     dfbs: &'a PreparedBasis,
-    spaces: &'a LocalizedSpaces,
+    /// Number of virtuals (the columns the strips' inverse maps are sized by).
+    nv: usize,
     /// Coefficients of the orbitals whose strips the pass builds: the occupieds,
     /// their dressed copies ([`strip_passes`]) or both. The maps below have one
     /// entry per column.
@@ -1437,7 +1451,7 @@ fn alloc_strips(ctx: &BatchCtx<'_>, is: &[usize]) -> Vec<Strip> {
                 shell_funcs(ctx.dfbs, &ctx.aux_ext[i]),
                 ctx.virt_ext[i].clone(),
                 ctx.dfbs.nbasis(),
-                ctx.spaces.nv,
+                ctx.nv,
             )
         })
         .collect()
@@ -1857,9 +1871,15 @@ struct OwnCoeffs {
     occ: Vec<(usize, usize, f64)>,
     /// Shells the virtual block covers.
     n_shells: Vec<usize>,
-    /// The `(functions of n_shells, |virt_ext_i|)` virtual block.
-    c_virt: Array2<f64>,
+    /// The `(functions of n_shells, |virt_ext_i|)` virtual block. When every occupied has all
+    /// virtuals on all shells the block is the virtual coefficients themselves, and the
+    /// occupieds share one copy ([`own_coeffs_sharing`]).
+    c_virt: Arc<Array2<f64>>,
 }
+
+/// The one copy of the virtual coefficients that the occupieds with every virtual on every
+/// shell read (built by the first of them).
+type SharedVirtuals = std::sync::OnceLock<Arc<Array2<f64>>>;
 
 impl OwnCoeffs {
     /// Bytes of one [`OwnCoeffs`] with `occ` occupied entries, `n_shells`
@@ -1894,7 +1914,23 @@ fn own_coeffs_bytes(ctx: &BatchCtx<'_>, i: usize) -> usize {
     OwnCoeffs::bytes(occ, n_shells.len(), n_funcs, cols.len())
 }
 
+#[cfg(test)]
 fn own_coeffs(ctx: &BatchCtx<'_>, i: usize) -> OwnCoeffs {
+    own_coeffs_sharing(ctx, i, &SharedVirtuals::new())
+}
+
+/// Whether the virtual block of an occupied with the virtuals `cols` is `ctx.c_virt` as it is:
+/// every virtual, each on every shell. Without virtuals there is no block to share.
+fn is_the_whole_virtual_block(ctx: &BatchCtx<'_>, cols: &[usize]) -> bool {
+    let nshells = ctx.obs.nshells();
+    !cols.is_empty()
+        && cols.len() == ctx.c_virt.ncols()
+        && cols.iter().enumerate().all(|(k, &a)| k == a)
+        && cols.iter().all(|&a| ctx.virt_supp[a].len() == nshells)
+}
+
+/// [`own_coeffs`], the blocks that are the whole virtual coefficients shared through `shared`.
+fn own_coeffs_sharing(ctx: &BatchCtx<'_>, i: usize, shared: &SharedVirtuals) -> OwnCoeffs {
     let obs = ctx.obs;
     let (dims, offs) = (obs.shell_dims(), obs.shell_offsets());
     let occ = ctx.occ_supp[i]
@@ -1904,6 +1940,15 @@ fn own_coeffs(ctx: &BatchCtx<'_>, i: usize) -> OwnCoeffs {
         .collect();
     let cols = &ctx.virt_ext[i];
     let n_shells = sorted_union(cols.iter().map(|&a| ctx.virt_supp[a].iter().copied()));
+    if is_the_whole_virtual_block(ctx, cols) {
+        // the functions of all shells in order, the columns in order: the matrix itself
+        let c_virt = shared.get_or_init(|| Arc::new(ctx.c_virt.clone()));
+        return OwnCoeffs {
+            occ,
+            n_shells,
+            c_virt: Arc::clone(c_virt),
+        };
+    }
     let n_funcs = shell_funcs(obs, &n_shells);
     let mut pos = vec![usize::MAX; obs.nbasis()];
     for (k, &g) in n_funcs.iter().enumerate() {
@@ -1921,7 +1966,7 @@ fn own_coeffs(ctx: &BatchCtx<'_>, i: usize) -> OwnCoeffs {
     OwnCoeffs {
         occ,
         n_shells,
-        c_virt,
+        c_virt: Arc::new(c_virt),
     }
 }
 
@@ -2152,7 +2197,7 @@ fn transform_halves(
         for (mut g, h) in g.rows_mut().into_iter().zip(rows) {
             g.iter_mut().zip(&on).for_each(|(g, &n)| *g = h[n]);
         }
-        let rows = g.dot(&o.c_virt);
+        let rows = g.dot(&*o.c_virt);
         let mut strip = strips[i].lock().expect("strip lock");
         assign_strip_rows(&mut strip, &gps, &rows);
         tm.transform_flops += 2.0 * (g.len() * o.c_virt.ncols()) as f64;
@@ -2242,12 +2287,24 @@ fn aux_major_pass(
 /// Every occupied's [`OwnCoeffs`] (the aux-major tasks read them).
 fn aux_own_coeffs(ctx: &BatchCtx<'_>, stats: &mut DirectStats) -> Vec<OwnCoeffs> {
     use rayon::prelude::*;
+    let shared = SharedVirtuals::new();
     let own: Vec<OwnCoeffs> = (0..ctx.c_occ.ncols())
         .into_par_iter()
-        .map(|i| own_coeffs(ctx, i))
+        .map(|i| own_coeffs_sharing(ctx, i, &shared))
         .collect();
-    stats.aux_major_coeff_bytes = own.iter().map(|o| 8 * o.c_virt.len()).sum();
+    stats.aux_major_coeff_bytes = virtual_block_bytes(&own);
     own
+}
+
+/// Bytes of the virtual blocks of `own`, a block that several occupieds share counted once.
+fn virtual_block_bytes(own: &[OwnCoeffs]) -> usize {
+    let mut held: Vec<&Arc<Array2<f64>>> = Vec::new();
+    for o in own {
+        if !held.iter().any(|h| Arc::ptr_eq(h, &o.c_virt)) {
+            held.push(&o.c_virt);
+        }
+    }
+    held.iter().map(|c| 8 * c.len()).sum()
 }
 
 /// Per aux shell: the occupieds whose extended aux set holds it, ascending.
@@ -5088,7 +5145,7 @@ mod stage_b_tests {
                 op: Operator::coulomb(),
                 obs: &self.c.obs,
                 dfbs: &self.c.dfbs,
-                spaces: &self.c.spaces,
+                nv: self.c.spaces.nv,
                 c_occ: &self.c.spaces.c_locc,
                 c_virt: &self.c.spaces.c_vloc,
                 aux_ext: &self.maps.aux_ext,
@@ -5142,7 +5199,7 @@ mod stage_b_tests {
         let fx = BatchFixture::butane();
         let ctx = fx.ctx(usize::MAX);
         let mut total = 0usize;
-        for i in 0..ctx.spaces.no {
+        for i in 0..ctx.c_occ.ncols() {
             let built = own_coeffs(&ctx, i);
             assert_eq!(
                 own_coeffs_bytes(&ctx, i),

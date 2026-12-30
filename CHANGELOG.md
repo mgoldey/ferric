@@ -15,6 +15,34 @@ the files only.
 
 ## [Unreleased]
 
+### Added
+
+- **A local fit and a local response for the long range of `rs-mp2-rpa`.** Two keys in `[mp2]`, both
+  off unless named. Both are read by `method.kind = "rs-mp2-rpa"` with `formulation = "lr-rings"`, the erf
+  long range, a closed-shell reference and `lr_aux_threshold` (the small fitting set); `mixed-rings`, terf,
+  an open-shell reference and `[local]` refuse them.
+  - `lr_local_fit = [inner, outer]` (Å; Python `lr_local_fit=(inner, outer)`) fits the occupied
+    coefficients of the long range locally in the small set. Each shell is whole within `inner` of the
+    centre of a Boys orbital and absent beyond `outer`, with a penalty between, so the energy has no step
+    as atoms move. 4 to 7 is the measured choice. A window that holds every shell is the global fit to
+    1e-9 Ha.
+  - `lr_propagator = [inner, outer]` (Å; Python `lr_propagator=(inner, outer)`) makes the dRPA response
+    local too and solve-free. The response function is a sum of positive ones in imaginary time (12 times
+    or more, the error of the exponential sum printed), with the occupied propagator faded over the
+    window; 8 to 10 is the measured choice. It needs `lr_local_fit` and is refused without it. The
+    second-order term subtracted from the ring is that of the same response. The result has
+    the number of times and their kernel error (the relative error of the exponential sum, each frequency
+    scaled by its weight in the energy) in the printout, the certificate and the run log
+    (`local_long_range`, with both windows), and the counted operations in `lr.local_response` of the
+    Rust result.
+
+  Together they make the long-range part faster for straight chains beyond about 24 carbons. Straight alkanes, def2-SVP, `lr_aux_threshold`
+  1e-2, erf 0.673 Å⁻¹, 6 threads: the fit and the dRPA part together take 11.4 s at C48 against 25.8 s
+  without the keys (2.3 times), the time grows as N^2.5 against N^3.3 from C32 to C48, and the
+  energy part that enters, dRPA minus its second order, differs by 0.57 µEh. At C16 the
+  uncut route is faster. Python pieces: `local_fit` and `dress_local_fit`. Book: "The long-range rings in
+  imaginary time".
+
 ### Changed
 
 - **The local fit of `integral_direct` has no step at `aux_radius`.** An auxiliary
@@ -42,8 +70,9 @@ the files only.
   The norms of the rows and columns of each pair's integrals are estimated from a
   product with fixed random numbers, and those below a tenth of the end of the cutoff
   are not made. The estimate is no bound. The chance to miss a row that costs 1e-7 Ha is about
-  1e-12 in a pair that is made, and up to 1e-8 with a whole
-  pair of up to 64 equal columns (book section 13.9). The energy changes by up to 1.1e-9 Ha in C8, C16 and C24
+  1e-12 in a pair that is made, up to 1e-8 with a whole
+  pair of up to 64 equal columns, and 7e-8 for a diagonal element that is the whole of its row and column, whose
+  two estimates are missed together (book section 13.9). The energy changes by up to 1.1e-9 Ha in C8, C16 and C24
   alkanes (6-31G, cc-pvdz-ri, `eps = 1e-4`, frozen core). The gate of C24 takes 3.7 s
   instead of 17.6 s on 2 threads. `[local] exact_gate = true`, or Python
   `run_rimp2(exact_gate=True)`, makes every integral as before. In-core local MP2, local

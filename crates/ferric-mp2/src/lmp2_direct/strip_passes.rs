@@ -88,7 +88,7 @@ impl StripPasses<'_> {
             op: self.op,
             obs: self.obs,
             dfbs: self.dfbs,
-            spaces: self.spaces,
+            nv: self.spaces.nv,
             c_occ: &orb.c,
             c_virt: maps.c_virt.as_ref().unwrap_or(&self.spaces.c_vloc),
             aux_ext: &aux_ext,

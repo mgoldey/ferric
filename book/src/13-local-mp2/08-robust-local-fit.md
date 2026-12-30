@@ -305,3 +305,6 @@ be negative, but not below $-\lVert\delta^{\mathsf T}V\delta\rVert$. The local M
 do not use the sign. The ring equations of dRPA (chapter @sec:rpa) need
 $(\epsilon_a - \epsilon_i)\,\delta_{ij}\delta_{ab} + 4J_{ia,jb}$ to be positive definite. That holds as long
 as $4\lVert\delta^{\mathsf T}V\delta\rVert$ is below the smallest $\epsilon_a - \epsilon_i$.
+
+The long-range dRPA of `rs-mp2-rpa` uses this fit in the small fitting set, and a local response in imaginary time on top of it:
+section @sec:imaginary-time derives both and gives the measurements.

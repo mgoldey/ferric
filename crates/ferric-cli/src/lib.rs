@@ -4342,6 +4342,7 @@ fn run_rs_mp2_rpa(
         eprintln!("warning: [mp2] omega is ignored when attenuator = \"terf\" (ω is derived from r0 = {r0_ang} Å = {r0:.4} Bohr as ω = 1/(r0·√2))");
     }
 
+    let lr_local = cfg.mp2.lr_local("rs-mp2-rpa").map_err(CliError::Msg)?;
     let rs_cfg = ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig {
         omega: omega_ang_inv * ferric_core::units::BOHR_INV_PER_ANG_INV,
         attenuator,
@@ -4356,6 +4357,7 @@ fn run_rs_mp2_rpa(
         formulation,
         rings: cfg.mp2.rs_rings(),
         lr_aux_threshold: cfg.mp2.lr_aux_threshold,
+        lr_local_fit: lr_local,
         // [rpa] n_quad, quadrature, u0 and trunc_thresh.
         drpa: cfg
             .rpa
@@ -4487,6 +4489,7 @@ fn print_rs_mp2_rpa_block(
         ferric_rpa::rs_mp2_rpa::Attenuator::Terf => ("terfc", "terf"),
     };
     print_long_range_ri(r);
+    print_local_long_range(rs_cfg, r);
     println!("  E(MP2, Coulomb)      = {:>16.10} Hartree", r.e_mp2_full);
     println!(
         "  {:<20} = {:>16.10} Hartree",
@@ -4494,9 +4497,9 @@ fn print_rs_mp2_rpa_block(
         r.e_sr_mp2
     );
     println!(
-        "  {:<20} = {:>16.10} Hartree",
+        "  {:<20} = {}",
         format!("E(LR-MP2, {lr_name})"),
-        r.e_lr_mp2
+        hartree_or_absent(r.e_lr_mp2)
     );
     println!(
         "  {:<20} = {:>16.10} Hartree",
@@ -4567,6 +4570,7 @@ fn print_rs_mp2_rpa_block(
             detail["local"] = local_maps_json(eps, maps);
         }
         add_long_range_ri_json(&mut detail, r);
+        add_local_long_range_json(&mut detail, rs_cfg, r);
         if scan {
             detail["omega_ang_inv"] = serde_json::json!(omega_ang_inv);
             if rs_cfg.attenuator == ferric_rpa::rs_mp2_rpa::Attenuator::Terf {
@@ -4586,6 +4590,21 @@ fn print_long_range_ri(r: &ferric_rpa::RsMp2RpaResult) {
     }
 }
 
+/// The windows of the local fit and response, and the times of the imaginary-time grid with
+/// its error, if the run had them.
+fn print_local_long_range(
+    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
+    r: &ferric_rpa::RsMp2RpaResult,
+) {
+    let Some(local) = &rs_cfg.lr_local_fit else {
+        return;
+    };
+    println!("  local long range: {}", local.describe());
+    if let Some(counts) = &r.lr.local_response {
+        println!("  imaginary-time grid: {}", counts.describe_grid());
+    }
+}
+
 /// [`print_long_range_ri`] for the run-log entry of `r`.
 fn add_long_range_ri_json(detail: &mut serde_json::Value, r: &ferric_rpa::RsMp2RpaResult) {
     let Some(aux) = &r.lr_aux else { return };
@@ -4593,6 +4612,26 @@ fn add_long_range_ri_json(detail: &mut serde_json::Value, r: &ferric_rpa::RsMp2R
         "lr_aux_threshold": aux.threshold,
         "functions": aux.functions,
         "functions_full": aux.functions_full,
+    });
+}
+
+/// [`print_local_long_range`] for the run-log entry of `r`: both windows (Å, `null` for the
+/// dense response), the times and their kernel error.
+fn add_local_long_range_json(
+    detail: &mut serde_json::Value,
+    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
+    r: &ferric_rpa::RsMp2RpaResult,
+) {
+    let Some(local) = &rs_cfg.lr_local_fit else {
+        return;
+    };
+    let counts = r.lr.local_response.as_ref();
+    detail["local_long_range"] = serde_json::json!({
+        "lr_local_fit": [local.inner, local.outer],
+        "lr_propagator": local.response.map(|p| [p.propagator.0, p.propagator.1]),
+        "times": counts.map(|c| c.times),
+        "kernel_error": counts.map(|c| c.kernel_error),
+        "kernel_error_scaled_by": counts.map(|_| "the weight of each frequency in the energy"),
     });
 }
 
@@ -4619,10 +4658,30 @@ fn print_range_terms(r: &ferric_rpa::RsMp2RpaResult, [lr_name, sr_name]: [&str; 
         let ring = t
             .ring
             .map_or("not computed".to_string(), |e| format!("{e:.10}"));
+        let [mp2, os, ss] = [t.e_mp2, t.e_os, t.e_ss].map(absent_or_number);
         println!(
-            "    {name:<8} MP2 = {:>16.10}  OS = {:>16.10}  SS = {:>16.10}  dMP2 = {:>16.10}  dRPA = {ring}",
-            t.e_mp2, t.e_os, t.e_ss, t.dmp2
+            "    {name:<8} MP2 = {mp2:>16}  OS = {os:>16}  SS = {ss:>16}  dMP2 = {:>16.10}  dRPA = {ring}",
+            t.dmp2
         );
+    }
+}
+
+/// An energy to ten decimals, or `not computed` for the NaN of a term the run did not make
+/// (the second-order terms of the long range under `lr_propagator`).
+fn absent_or_number(e: f64) -> String {
+    if e.is_nan() {
+        "not computed".to_string()
+    } else {
+        format!("{e:.10}")
+    }
+}
+
+/// [`absent_or_number`] as the value of a result line.
+fn hartree_or_absent(e: f64) -> String {
+    if e.is_nan() {
+        absent_or_number(e)
+    } else {
+        format!("{e:>16.10} Hartree")
     }
 }
 
@@ -4875,6 +4934,7 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         rings: cfg.mp2.rs_rings(),
         lr_aux_threshold: cfg.mp2.lr_aux_threshold,
+        lr_local_fit: cfg.mp2.lr_local("rs-mp2-rpa").map_err(CliError::Msg)?,
         drpa: cfg
             .rpa
             .rs_mp2_rpa_drpa(ctx.budget_bytes)

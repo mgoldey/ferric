@@ -54,10 +54,17 @@ fn narrow_tiles() {
         let (peak, w) = peak_of(|| input.weights(&mut tiles, 0));
         (peak, w.unwrap().peak_bytes(&tiles))
     };
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build();
-    let ((one, counted), (all, counted_all)) = (pool.unwrap().install(run), run());
+    // Both cases on explicit pools: the global one has the thread count of the machine and of
+    // RAYON_NUM_THREADS, one worker on some, which would leave the multiworker case out.
+    let on = |workers: usize| {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(workers);
+        pool.build().unwrap().install(run)
+    };
+    const WORKERS: usize = 4;
+    let ((one, counted), (all, counted_all)) = (on(1), on(WORKERS));
     let (more, counted) = (all.saturating_sub(one), counted_all - counted);
-    let workers = rayon::current_num_threads();
+    let workers = WORKERS;
+    assert!(counted > 0, "the extra workers hold nothing counted");
     eprintln!("narrow: {one} B, {workers} workers hold {more} B more, counted {counted} B");
     // and the index lists of a worker
     assert!(

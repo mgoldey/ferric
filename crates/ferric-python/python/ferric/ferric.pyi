@@ -3292,7 +3292,8 @@ class RangeTerms:
     ``e_ss`` (open shell: ``e_os = E_ab``, ``e_ss = E_aa + E_bb``,
     ``e_ss_split = (E_aa, E_bb)``), the second-order ring term ``dmp2`` and the
     dRPA energy ``ring`` (None unless computed; ``rings="all"`` computes it for
-    all three operators)."""
+    all three operators). A term the run did not compute is NaN: the local response
+    of ``lr_propagator`` leaves the MP2 terms of the long range so."""
 
     @property
     def e_mp2(self) -> float: ...
@@ -3379,7 +3380,10 @@ class RsMp2RpaResult:
     @property
     def e_sr_mp2(self) -> float: ...
     @property
-    def e_lr_mp2(self) -> float: ...
+    def e_lr_mp2(self) -> float:
+        """NaN where the run does not make it (the local response, ``lr_propagator``, has the
+        second-order terms of the ring only)."""
+        ...
     @property
     def e_dmp2_lr(self) -> float: ...
     @property
@@ -8097,6 +8101,8 @@ def run_rs_mp2_rpa(
     omega_ang: float | Sequence[float] | None = None,
     omega_bohr: float | Sequence[float] | None = None,
     lr_aux_threshold: float | None = None,
+    lr_local_fit: tuple[float, float] | None = None,
+    lr_propagator: tuple[float, float] | None = None,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
     """SR-MP2 + LR-dRPA. omega/terf_omega in Angstrom^-1, r0 in Angstrom.
 
@@ -8159,6 +8165,16 @@ def run_rs_mp2_rpa(
     set. A smaller value keeps more functions; 1e-2 is a good first choice.
     The set is chosen per element and per omega (or r0), never per geometry.
     `formulation="lr-rings"` only. `result.long_range_ri` says what was kept.
+
+    `lr_local_fit` (`(inner, outer)` in Angstrom; off unless given, needs
+    `lr_aux_threshold`): the occupied coefficients of the long range are fitted
+    locally in that set, each shell whole within `inner` of the orbital's
+    centre and absent beyond `outer`.
+
+    `lr_propagator` (`(inner, outer)` in Angstrom, with `lr_local_fit`): the
+    response of the long-range dRPA is made in imaginary time with the occupied
+    propagator faded over the window (8 to 10 Angstrom is the measured choice).
+    Without `lr_local_fit` it is refused.
 
     `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
     A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
@@ -12004,6 +12020,35 @@ def pair_domains(
 def sketch_gaussians(virtuals: Sequence[int]) -> NDArray[np.float64]:
     """The Gaussian numbers ``G`` of ``sketch_pair_integrals`` for some
     virtuals, (len(virtuals), 8). They depend on the index alone."""
+    ...
+
+def local_fit(
+    b: NDArray[np.float64],
+    v: NDArray[np.float64],
+    shell_dims: Sequence[int],
+    shell_points: Sequence[Sequence[float]],
+    centres: Sequence[Sequence[float]],
+    window: tuple[float, float],
+) -> list[tuple[list[int], NDArray[np.float64]]]:
+    """The penalty fit of the three-index integrals of every occupied orbital on the
+    aux shells near it. ``b`` (naux, nocc * nv) holds the integrals with the column
+    ``i * nv + a``, ``v`` (naux, naux) the metric of the operator, ``shell_dims`` the
+    functions of each aux shell, ``shell_points`` and ``centres`` the positions in
+    Bohr of the shells and of the orbitals, ``window = (inner, outer)`` in Bohr: a
+    shell counts whole within ``inner`` of the centre and is absent from ``outer`` on,
+    and fades out between through a penalty on its own coefficients. Returns for each
+    occupied the aux functions of its domain, ascending, and their coefficients
+    (len(functions), nv). A window that holds every shell gives ``solve(v, b)``."""
+    ...
+
+def dress_local_fit(
+    fits: Sequence[tuple[Sequence[int], NDArray[np.float64]]],
+    w: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """``w[:, functions] @ coefficients`` of every fit of ``local_fit``, as
+    (rows of w, nocc * nv) with the column ``i * nv + a``. With ``w`` the metric the
+    result is the fitted integrals; with ``F V`` of a metric factor ``F``, the
+    factor of the fit."""
     ...
 
 def sketch_pair_integrals(
