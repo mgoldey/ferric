@@ -34,7 +34,7 @@ authors = [{ name = "Matthew Goldey", email = "matthew.goldey@gmail.com" }]
 # release, failing) to solve for a Python version this project does not
 # ship wheels for. See the `ipython` pin in the `dev` extra below for the
 # other half of this fix.
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "fire>=0.7.1",
     "numpy>=2.0.0",
