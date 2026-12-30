@@ -74,7 +74,14 @@ pub enum Uplo {
     Lower,
 }
 
+/// `n x n` f64 matrices [`eigh_dc`] holds at its peak, its input included.
+pub const EIGH_DC_PEAK_MATS: usize = 4;
+
 /// Divide-and-conquer symmetric eigensolver (`dsyevd_`).
+///
+/// Memory: at its peak the call holds the input `a`, a column-major copy and
+/// LAPACK's workspace of at least `2n²`: [`EIGH_DC_PEAK_MATS`] matrices of
+/// `n²` f64 with `a` (the output is allocated after the workspace is freed).
 ///
 /// Computes all eigenvalues (ascending) and eigenvectors of the real
 /// symmetric matrix `a`. Returns `(evals, evecs)` where `evecs.column(i)` is
@@ -180,6 +187,12 @@ pub fn eigh_dc(a: &Array2<f64>, uplo: Uplo) -> Result<(Vec<f64>, Array2<f64>), F
             "eigh_dc: dsyevd_ failed to converge or bad argument (info={info})"
         )));
     }
+
+    // The workspace (at least 2n² f64) is not needed again: free it before the
+    // output is allocated, so the peak is the input, `buf` and `work`
+    // (`EIGH_DC_PEAK_MATS` n² matrices with the input), not those and the output.
+    drop(work);
+    drop(iwork);
 
     // `buf` now holds eigenvectors as column-major columns: eigenvector j lives
     // in buf[i + j*n]. Place it into evecs[[i, j]] so eigenvectors are the
