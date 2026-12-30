@@ -406,6 +406,18 @@ pub fn explicit_serial_blas_threads() -> Option<usize> {
     (n > 0).then_some(n)
 }
 
+/// Whether the user chose the serial-section width: `set_serial_blas_threads`
+/// or a positive `FERRIC_BLAS_THREADS`. Not the default.
+pub fn serial_blas_threads_is_explicit() -> bool {
+    serial_blas_threads_is_explicit_with(|k| std::env::var(k).ok())
+}
+
+/// [`serial_blas_threads_is_explicit`] with an injected env lookup.
+#[doc(hidden)]
+pub fn serial_blas_threads_is_explicit_with(get: impl Fn(&str) -> Option<String>) -> bool {
+    explicit_serial_blas_threads().is_some() || env_serial_blas_threads_with(get).is_some()
+}
+
 /// BLAS thread count for serial sections — call sites *outside* any rayon
 /// parallel region (see the module doc).
 ///
@@ -817,6 +829,17 @@ mod tests {
         );
     }
 
+    /// OpenBLAS threads a GEMM from `m*n*k >= 65536*4` on (strict below).
+    #[test]
+    fn the_gemm_raise_threshold_is_the_openblas_one() {
+        let t = OPENBLAS_GEMM_SINGLE_THREAD_MNK;
+        assert!(!should_raise_blas_for_gemm(1, 1, t - 1));
+        assert!(should_raise_blas_for_gemm(1, 1, t));
+        assert!(should_raise_blas_for_gemm(t, 1, 1));
+        // The product saturates instead of wrapping to a small number.
+        assert!(should_raise_blas_for_gemm(usize::MAX, 2, 2));
+    }
+
     #[test]
     fn parses_max_threads_from_the_openblas_config() {
         // The 0.1.0rc11 Linux wheel's string, verbatim.
@@ -982,6 +1005,18 @@ mod tests {
         assert_eq!(resolve_rayon_threads(Some(" 2 "), None), Some(2));
         assert_eq!(resolve_rayon_threads(Some("0"), None), None);
         assert_eq!(resolve_rayon_threads(Some("lots"), Some(4)), Some(4));
+    }
+
+    #[test]
+    fn the_width_is_explicit_from_the_env_as_well_as_the_setter() {
+        let _g = lock_thread_state();
+        assert!(!serial_blas_threads_is_explicit_with(|_| None));
+        assert!(!serial_blas_threads_is_explicit_with(env("0")));
+        assert!(serial_blas_threads_is_explicit_with(env("1")));
+        set_serial_blas_threads(Some(1));
+        let by_setter = serial_blas_threads_is_explicit_with(|_| None);
+        set_serial_blas_threads(None);
+        assert!(by_setter);
     }
 
     #[test]
