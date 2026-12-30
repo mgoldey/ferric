@@ -1,4 +1,3 @@
-#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Numerical quadrature utilities shared across ferric crates.
 //!
 //! Currently provides:

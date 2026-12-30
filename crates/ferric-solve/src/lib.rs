@@ -1,4 +1,3 @@
-#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Iterative solvers shared by the method crates.
 //!
 //! A solver takes an operator that applies to a block of vectors

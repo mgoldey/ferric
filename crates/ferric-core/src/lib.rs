@@ -1,4 +1,3 @@
-#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Core types for the ferric quantum chemistry engine.
 //!
 //! This crate provides foundational data structures shared across all ferric crates:

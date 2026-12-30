@@ -1,4 +1,3 @@
-#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! PDEP-RPA: projector-density-eigenpotential RPA correlation energy.
 //!
 //! # Lint policy

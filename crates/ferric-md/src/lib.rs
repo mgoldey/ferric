@@ -1,4 +1,3 @@
-#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Molecular dynamics core: integrators, thermostats and trajectory output.
 //!
 //! The crate is method-agnostic. Any energy/gradient source implementing

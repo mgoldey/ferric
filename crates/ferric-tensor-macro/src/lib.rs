@@ -1,4 +1,3 @@
-#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Compile-time `einsum!` macro for ferric tensor contractions.
 //!
 //! `einsum!("ijcd,abcd->ijab", &a, &b)` parses the spec, derives the batch,

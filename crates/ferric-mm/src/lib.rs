@@ -1,4 +1,3 @@
-#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! `ferric-mm`: an explicit-parameter AMBER-form molecular-mechanics force
 //! field.
 //!

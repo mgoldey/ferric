@@ -47,7 +47,7 @@
 //! within `tol` of a same-species atom ([`DEFAULT_SYMMETRY_TOL`] = 1e-4 Bohr).
 //! A distortion larger than `tol` lowers the detected group; a distortion
 //! smaller than `tol` is removed by the symmetrization (the shift is reported
-//! in `SymmetryDetection::max_symmetrization_shift`).
+//! in [`SymmetryDetection::max_symmetrization_shift`]).
 //!
 //! # Species
 //!
@@ -63,13 +63,13 @@
 //! charges, uniform fields, PCM/COSMO cavities, polarizable sites and QM/MM
 //! environments can break a symmetry detection reports. Code that wires
 //! symmetry into an SCF must refuse those inputs; use
-//! `require_no_external_potential`
+//! [`require_no_external_potential`]
 //! and its counterparts for the other model terms.
 //!
 //! # Tolerance limits
 //!
 //! Atom matching uses a tolerance ball. Same-species atoms closer than
-//! `2 tol` make the permutation ambiguous, so `detect` returns
+//! `2 tol` make the permutation ambiguous, so [`detect`] returns
 //! an error for them instead of guessing.
 
 mod ao_rep;

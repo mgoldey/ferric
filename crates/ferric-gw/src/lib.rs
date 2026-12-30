@@ -1,4 +1,3 @@
-#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Ferric GW: G0W0, COHSEX, evGW₀, evGW and sc-COHSEX on closed-shell
 //! (RHF/RKS) and open-shell (UHF/UKS, ROHF/ROKS) references, plus BSE-TDA.
 //!

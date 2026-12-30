@@ -1,4 +1,3 @@
-#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! Optional NVIDIA cuEST backend for ferric.
 //!
 //! Without the `cuest` feature (the default) this crate is CPU-only. It holds

@@ -1,4 +1,3 @@
-#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! The `ferric` command-line driver as a library.
 //!
 //! [`try_run`] parses the command line, loads the TOML input, sets up

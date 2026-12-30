@@ -1,4 +1,3 @@
-#![allow(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 //! 3-D periodic Gaussian-basis electronic structure for ferric: Gamma-point and
 //! k-point SCF, MP2 and dRPA, forces and stress, used by the CLI `[cell]`
 //! section and the Python `run_*_{gamma,kpts}` functions.
