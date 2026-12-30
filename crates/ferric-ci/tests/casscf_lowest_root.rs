@@ -28,7 +28,7 @@ mod casscf_common;
 
 use casscf_common::setup_text;
 use ferric_ci::casscf::{run_casscf, CasScfConfig};
-use ferric_ci::davidson::davidson_lowest;
+use ferric_ci::davidson::davidson_lowest_from;
 use ferric_ci::hamiltonian::{hamiltonian_diagonal, DeterminantSpace};
 use ferric_ci::hci::{run_hci, HciConfig};
 use ferric_ci::sigma::DirectSigma;
@@ -105,20 +105,41 @@ fn casci_and_selected_ci_return_the_lowest_root() {
         alpha_strings: strings(),
         beta_strings: strings(),
     };
-    let exact = dense_lowest(&r.integrals, &space, 0, None)
-        .unwrap()
-        .eigenvalue;
+    let dense = dense_lowest(&r.integrals, &space, 0, None).unwrap();
+    let exact = dense.eigenvalue;
     let direct = DirectSigma::new(&r.integrals, &space);
     let diag = hamiltonian_diagonal(&r.integrals, &space);
-    let one = davidson_lowest(36, |c| direct.apply(c), &diag, 1e-9, 36, 200).unwrap();
+    // The control: a start with no part in the lowest root, built here from
+    // the dense eigenvector (the determinant of lowest diagonal element, less
+    // its component along that vector). Whether the lowest determinant alone
+    // reaches the lowest root depends on how the RHF orbitals sit in a
+    // degenerate pair, which another LAPACK or OpenBLAS build changes (a CI
+    // runner reached it), so the start is not left to the orbitals.
+    let lead = (0..diag.len())
+        .min_by(|&a, &b| diag[a].total_cmp(&diag[b]))
+        .unwrap();
+    let c0 = &dense.eigenvector;
+    let mut start: Vec<f64> = c0.iter().map(|&c| -c0[lead] * c).collect();
+    start[lead] += 1.0;
+    let one =
+        davidson_lowest_from(36, |c| direct.apply(c), &diag, Some(&start), 1e-9, 36, 200).unwrap();
     println!(
-        "lowest {exact:.10}, from one determinant {:.10}",
+        "lowest {exact:.10}, from a start without it {:.10}",
         one.eigenvalue
     );
-    assert!(one.converged);
-    assert!(r.converged && (r.e_total - exact).abs() < 1e-8);
+    assert!(one.converged && one.eigenvalue - exact > 1e-3);
+    assert!(r.converged && (r.e_total - exact).abs() < 1e-10);
     let h = run_hci(&r.integrals, &HciConfig::new(2, 2, 0.0)).unwrap();
-    assert!(h.converged && (h.e_var - exact).abs() < 1e-8, "{}", h.e_var);
+    println!(
+        "CAS-CI {:.1e}, selected CI {:.1e} from the dense root",
+        (r.e_total - exact).abs(),
+        (h.e_var - exact).abs()
+    );
+    assert!(
+        h.converged && (h.e_var - exact).abs() < 1e-10,
+        "{}",
+        h.e_var
+    );
 }
 
 /// CH2 at 1.08 Angstrom and 120 degrees, where the triplet lies below the singlet
