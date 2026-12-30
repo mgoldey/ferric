@@ -88,11 +88,20 @@ fn square_cyclobutadiene_has_one_energy_in_every_orientation() {
 }
 
 /// Plain CAS-CI and selected CI over the whole space return the lowest root at
-/// the RHF orbitals, where the solve from the lowest determinant alone does not
+/// the RHF orbitals, where a solve from one start that cannot reach it does not
 /// (asserted, so the case tests something). Reference: the dense eigensolve.
+///
+/// In several orientations, because the RHF orbitals, and with them what a start
+/// reaches, depend on the orientation and on the LAPACK build.
 #[test]
 fn casci_and_selected_ci_return_the_lowest_root() {
-    let (mol, prep, rhf) = setup_text(&square(0.0), "6-31g");
+    for angle in [0.0, 0.05, 0.25] {
+        lowest_root_at(angle);
+    }
+}
+
+fn lowest_root_at(angle: f64) {
+    let (mol, prep, rhf) = setup_text(&square(angle), "6-31g");
     let cfg = CasCiConfig {
         n_active: 4,
         n_elec_active: (2, 2),
@@ -109,22 +118,29 @@ fn casci_and_selected_ci_return_the_lowest_root() {
     let exact = dense.eigenvalue;
     let direct = DirectSigma::new(&r.integrals, &space);
     let diag = hamiltonian_diagonal(&r.integrals, &space);
-    // The control: a start with no part in the lowest root, built here from
-    // the dense eigenvector (the determinant of lowest diagonal element, less
-    // its component along that vector). Whether the lowest determinant alone
-    // reaches the lowest root depends on how the RHF orbitals sit in a
-    // degenerate pair, which another LAPACK or OpenBLAS build changes (a CI
-    // runner reached it), so the start is not left to the orbitals.
+    // The control: a start of the other parity under the exchange of the alpha
+    // and beta strings (`C[a, b]` to `C[b, a]`). For equal alpha and beta counts
+    // that exchange commutes with the Hamiltonian and with its diagonal, which
+    // the Davidson preconditioner divides by, whatever the orbitals. Neither the
+    // lowest determinant alone nor a start orthogonal to the lowest root is
+    // enough: a runner whose orbitals mix a degenerate pair reached the lowest
+    // root from both, since the diagonal does not keep a spatial symmetry then.
+    let n = space.alpha_strings.len();
+    let c0 = &dense.eigenvector;
+    let exchanged = |d: usize| (d % n) * n + d / n;
+    let parity: f64 = (0..c0.len()).map(|d| c0[d] * c0[exchanged(d)]).sum();
+    assert!((parity.abs() - 1.0).abs() < 1e-8, "parity {parity}");
     let lead = (0..diag.len())
+        .filter(|&d| exchanged(d) != d)
         .min_by(|&a, &b| diag[a].total_cmp(&diag[b]))
         .unwrap();
-    let c0 = &dense.eigenvector;
-    let mut start: Vec<f64> = c0.iter().map(|&c| -c0[lead] * c).collect();
-    start[lead] += 1.0;
+    let mut start = vec![0.0; diag.len()];
+    start[lead] = 1.0;
+    start[exchanged(lead)] = -parity.signum();
     let one =
         davidson_lowest_from(36, |c| direct.apply(c), &diag, Some(&start), 1e-9, 36, 200).unwrap();
     println!(
-        "lowest {exact:.10}, from a start without it {:.10}",
+        "turn {angle}: lowest {exact:.10} (parity {parity:.0}), from the other parity {:.10}",
         one.eigenvalue
     );
     assert!(one.converged && one.eigenvalue - exact > 1e-3);
