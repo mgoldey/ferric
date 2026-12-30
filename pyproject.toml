@@ -181,6 +181,9 @@ no-build-isolation-package = ["ferric"]
 # `(>=3,<4 || >=4,<5)`, which is not valid PEP 508 and uv refuses the built wheel.
 # poetry-core 1.x renders it as `(>=3,<5)` (the published PKG-INFO).
 build-constraint-dependencies = ["poetry-core<2"]
+# RDKit 2026.9.3 has no CPython 3.10 wheel and no source archive, and says so only
+# through its wheel tags, so a lock would pick it for 3.10 too and not install there.
+constraint-dependencies = ["rdkit<2026.9.3 ; python_full_version < '3.11'"]
 
 [tool.uv.sources]
 # In a checkout, `uv lock` / `uv sync --extra terf` take the tables from the
