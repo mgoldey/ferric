@@ -46,7 +46,8 @@
 //! is only safe while no BLAS call can be running (the next section), so it
 //! happens once per process, and only when `init_threading` is the first
 //! ferric call to touch BLAS: a second call, or a call after a
-//! `with_blas_threads` scope has run, leaves the pool alone. Nothing but the
+//! `with_blas_threads` scope has run, leaves the pool alone, and its timeout
+//! (previous section) too. Nothing but the
 //! entry points' contract (the start of `main`, `import ferric`) can say that
 //! no unscoped BLAS call is running.
 //!
@@ -359,7 +360,7 @@ pub fn init_threading_with(rayon_threads: Option<usize>) {
             let baseline = unsafe { openblas_get_num_threads() }.max(1);
             BASELINE.store(baseline, Ordering::SeqCst);
             if baseline == 1 {
-                shorten_worker_timeout();
+                shorten_worker_timeout(first_use);
             }
             park_idle_pool(baseline, first_use);
             return;
@@ -370,7 +371,7 @@ pub fn init_threading_with(rayon_threads: Option<usize>) {
     set_count(1);
     BASELINE.store(1, Ordering::SeqCst);
     std::env::set_var("OPENBLAS_NUM_THREADS", "1");
-    shorten_worker_timeout();
+    shorten_worker_timeout(first_use);
     park_idle_pool(1, first_use);
 }
 
@@ -599,17 +600,18 @@ pub const WORKER_TIMEOUT_LOG2: u32 = 18;
 /// variable is removed again, so child processes and other OpenBLAS copies in
 /// this process (NumPy's) keep their own setting.
 ///
-/// This is the only time ferric stops the pool. It is safe because no BLAS
-/// call is running yet ([`init_threading`]'s contract: the start of `main`, or
-/// `import ferric`).
+/// Like [`park_idle_pool`] this stops the pool, so it too is done only when
+/// `init_threading` is the first ferric call to touch BLAS (`first_use`). It is
+/// safe because no BLAS call is running yet ([`init_threading`]'s contract: the
+/// start of `main`, or `import ferric`).
 ///
 /// Both entry points are looked up at run time: a single-threaded OpenBLAS has
 /// no workers and lacks the second. Without them (and on Windows, which has no
 /// `dladdr`) workers keep OpenBLAS's default timeout: slower, equally correct.
-fn shorten_worker_timeout() {
+fn shorten_worker_timeout(first_use: bool) {
     const VAR: &str = "OPENBLAS_THREAD_TIMEOUT";
     TIMEOUT_SHORTENED.get_or_init(|| {
-        if std::env::var_os(VAR).is_some() {
+        if !first_use || std::env::var_os(VAR).is_some() {
             return false;
         }
         let (Some(read_env), Some(shutdown)) = (
@@ -633,7 +635,8 @@ fn shorten_worker_timeout() {
 static TIMEOUT_SHORTENED: OnceLock<bool> = OnceLock::new();
 
 /// Whether [`init_threading`] shortened the time idle OpenBLAS workers poll:
-/// not when the user set the timeout, raised the baseline, or runs an OpenBLAS
+/// not when the user set the timeout, raised the baseline, used a BLAS scope
+/// before `init_threading`, or runs an OpenBLAS
 /// that does not export the two functions it takes.
 #[doc(hidden)]
 pub fn worker_timeout_shortened() -> bool {

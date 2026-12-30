@@ -2,10 +2,8 @@
 //! before it: workers may be computing, and a stop request they do not see
 //! hangs the join for ever. Only the first use of BLAS in the process may
 //! park (`blas_pool_parking.rs`).
-//!
-//! The user's `OPENBLAS_THREAD_TIMEOUT` is set here so that the other stop in
-//! `init_threading`, which has its own once-per-process rule, stays out of the
-//! way.
+//! The same holds for the other stop in `init_threading`, the one that shortens
+//! the workers' timeout: `OPENBLAS_THREAD_TIMEOUT` is unset here, so it would run.
 #![cfg(target_os = "linux")]
 
 use ferric_core::blas_ffi::dgemm_;
@@ -25,7 +23,7 @@ fn read(p: *const i32) -> i32 {
 
 #[test]
 fn a_pool_in_use_is_left_running() {
-    std::env::set_var("OPENBLAS_THREAD_TIMEOUT", "18");
+    std::env::remove_var("OPENBLAS_THREAD_TIMEOUT");
     std::env::remove_var("OPENBLAS_NUM_THREADS");
     let (Some(num), Some(avail)) = (
         int_symbol(c"blas_num_threads"),
