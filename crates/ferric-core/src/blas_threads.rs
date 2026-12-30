@@ -13,15 +13,17 @@
 //!   orthogonalizer and density GEMMs, and the other sites that
 //!   wrap their work in `with_blas_threads(opt_in_blas_threads(), ..)`) run
 //!   outside any rayon region, where the cores would otherwise sit idle. They
-//!   use [`opt_in_blas_threads`] threads: by default the size of the global
-//!   rayon pool (so `RAYON_NUM_THREADS` is the one thread count a user sets),
-//!   overridable by `[parallel] blas_threads` (CLI), `ferric.set_blas_threads`
+//!   use [`opt_in_blas_threads`] threads: by default the smaller of the
+//!   physical core count and the size of the global rayon pool (so
+//!   `RAYON_NUM_THREADS` can lower it; hyper-threads add nothing to BLAS), at
+//!   most OpenBLAS's `MAX_THREADS`, overridable by `[parallel] blas_threads` (CLI), `ferric.set_blas_threads`
 //!   (Python) or `FERRIC_BLAS_THREADS`. The width can move the last bits; see
 //!   "What is reproducible".
 //! * **The OpenBLAS worker pool** is sized by OpenBLAS itself when it loads
 //!   (before `main`, one thread per CPU unless `OPENBLAS_NUM_THREADS` is set)
-//!   and grows when a scope asks for more. ferric never stops or shrinks it
-//!   while it computes; idle workers are asleep (next section).
+//!   and grows when a scope asks for more. ferric stops and shrinks it once,
+//!   in `init_threading`, before any BLAS call (see "Parking the pool"); after
+//!   that it never stops or shrinks it. Idle workers are asleep (next section).
 //!
 //! # Idle workers sleep
 //!
@@ -33,6 +35,27 @@
 //! that timeout to 2^[`WORKER_TIMEOUT_LOG2`]
 //! ticks, long enough to stay awake between the calls of one factorization. A
 //! user's `OPENBLAS_THREAD_TIMEOUT` (that exponent, 4 to 30) is left alone.
+//!
+//! # Parking the pool
+//!
+//! At a baseline of 1, `init_threading` stops the workers OpenBLAS started at
+//! load (`blas_thread_shutdown_`) and sets the pool's recorded size
+//! (`blas_num_threads`) to the serial-section width, if that is smaller. The
+//! next threaded call starts a pool of that size; a scope that asks for more
+//! grows it through `openblas_set_num_threads` as always. Stopping the pool
+//! is only safe while no BLAS call can be running (the next section), so it
+//! happens once per process, and only when `init_threading` is the first
+//! ferric call to touch BLAS: a second call, or a call after a
+//! `with_blas_threads` scope has run, leaves the pool alone. Nothing but the
+//! entry points' contract (the start of `main`, `import ferric`) can say that
+//! no unscoped BLAS call is running.
+//!
+//! Growing the shrunken pool relies on `openblas_set_num_threads` starting the
+//! stopped server first (OpenBLAS's lazy restart after `fork`, which its
+//! `goto_set_num_threads` runs before it grows the pool). Checked with
+//! OpenBLAS 0.3.26 by `tests/blas_pool_parking.rs`, which runs on every
+//! OpenBLAS the tests run against; an OpenBLAS without that restart would
+//! start workers on slots in use, so the test is the guard for a new one.
 //!
 //! # Several calculations at once
 //!
@@ -46,7 +69,8 @@
 //!   compares the request with the pool size before it takes its own lock, so
 //!   two threads growing the pool at once can record the smaller size and
 //!   later start a second worker on a slot in use, which crashes.
-//! * **The pool is not stopped while calls may be running.**
+//! * **The pool is not stopped while calls may be running** (only
+//!   `init_threading` stops it, once, see above).
 //!   `blas_thread_shutdown_` leaves its stop request in each worker's queue
 //!   slot, and a worker that is still computing clears the slot when it
 //!   finishes. It then sleeps, and the shutdown joins it for ever. No lock of
@@ -230,11 +254,6 @@ fn clamp_to_cap(requested: usize, cap: Option<usize>) -> usize {
 /// deeper recursion at large n and for an OpenBLAS built with a larger
 /// `NUM_THREADS` (the frame grows with its square). Stack memory is reserved,
 /// not committed, until touched, so idle workers cost address space only.
-/// Physical-core default cap: the default (auto) serial BLAS width is
-/// `physical_cores().min(rayon pool size)`; explicit settings (TOML/Python/env)
-/// are untouched. Requests are clamped to OpenBLAS's MAX_THREADS. Pool
-/// parking/resizing is Unix-only (blas_thread_shutdown_); on other platforms
-/// it is a no-op.
 pub const THREAD_STACK_BYTES: usize = 64 << 20;
 
 /// OpenBLAS runs a GEMM whose `m*n*k` is at or below this on one thread
@@ -325,6 +344,8 @@ pub fn init_threading_with(rayon_threads: Option<usize>) {
         .stack_size(stack)
         .build_global();
 
+    // Whether any ferric BLAS scope or an earlier `init_threading` ran first.
+    let first_use = BASELINE.load(Ordering::SeqCst) == 0;
     // Says at startup when the variable is not followed.
     let _ = env_serial_blas_threads_with(|k| std::env::var(k).ok());
 
@@ -340,7 +361,7 @@ pub fn init_threading_with(rayon_threads: Option<usize>) {
             if baseline == 1 {
                 shorten_worker_timeout();
             }
-            park_if_idle(baseline);
+            park_idle_pool(baseline, first_use);
             return;
         }
     }
@@ -350,7 +371,7 @@ pub fn init_threading_with(rayon_threads: Option<usize>) {
     BASELINE.store(1, Ordering::SeqCst);
     std::env::set_var("OPENBLAS_NUM_THREADS", "1");
     shorten_worker_timeout();
-    park_if_idle(1);
+    park_idle_pool(1, first_use);
 }
 
 /// The rule behind the global pool size, free of process state:
@@ -389,8 +410,10 @@ pub fn explicit_serial_blas_threads() -> Option<usize> {
 /// parallel region (see the module doc).
 ///
 /// Precedence: [`set_serial_blas_threads`] (TOML / Python) >
-/// `FERRIC_BLAS_THREADS` > the size of the global rayon pool. `0` from the env
-/// means "the default". Called on a rayon worker it returns 1: a serial
+/// `FERRIC_BLAS_THREADS` > the smaller of the physical core count and the size
+/// of the global rayon pool (explicit settings are not capped by the core
+/// count; every result is clamped to OpenBLAS's `MAX_THREADS`). `0` from the
+/// env means "the default". Called on a rayon worker it returns 1: a serial
 /// section that runs inside a parallel region (the free-atom SCFs of the SAD
 /// guess run in a one-thread pool; tests run whole SCFs inside
 /// `pool.install`) is one of the pool's tasks and stays on one BLAS thread.
@@ -405,7 +428,7 @@ pub fn opt_in_blas_threads() -> usize {
 /// [`ConfigVar`](crate::config::ConfigVar) for the uniform parse/audit.
 ///
 /// A thread count is a performance knob, so a malformed value degrades to the
-/// default (`0` = the rayon pool size) rather than aborting a run.
+/// default (`0` = the physical-core / rayon-pool default) rather than aborting a run.
 pub(crate) const BLAS_THREADS: crate::config::ConfigVar<usize> = crate::config::ConfigVar {
     env_name: "FERRIC_BLAS_THREADS",
     default: 0,
@@ -430,16 +453,18 @@ pub fn opt_in_blas_threads_with(get: impl Fn(&str) -> Option<String>) -> usize {
     serial_width_with(get)
 }
 
-/// The serial-section width of this process (the set value >
-/// `FERRIC_BLAS_THREADS` > the global rayon pool's width, clamped to
-/// OpenBLAS's `MAX_THREADS`), without [`opt_in_blas_threads`]'s rayon-worker
-/// rule.
 static PHYSICAL_CORES_CACHE: OnceLock<usize> = OnceLock::new();
 
+/// The physical core count, read once.
 fn cached_physical_cores() -> usize {
     *PHYSICAL_CORES_CACHE.get_or_init(crate::parallel::physical_cores)
 }
 
+/// The serial-section width of this process (the set value >
+/// `FERRIC_BLAS_THREADS` > the smaller of the physical core count and the
+/// global rayon pool's width, clamped to OpenBLAS's `MAX_THREADS`), without
+/// [`opt_in_blas_threads`]'s rayon-worker rule. Explicit settings are not
+/// capped by the core count.
 fn serial_width_with(get: impl Fn(&str) -> Option<String>) -> usize {
     let explicit = EXPLICIT_SERIAL.load(Ordering::SeqCst);
     effective_blas_threads(resolve_serial_blas_threads(
@@ -648,25 +673,26 @@ fn openblas_symbol(_name: &CStr) -> Option<usize> {
     None
 }
 
-/// Raised (`n > 1`) `with_blas_threads` scopes open in the whole process.
-static RAISED_SCOPES: Mutex<usize> = Mutex::new(0);
-
-/// The parking rule: park when no raised scope is left open and parallel
-/// regions run OpenBLAS single-threaded.
-#[doc(hidden)]
-pub fn should_park(open_raised_scopes: usize, baseline: c_int) -> bool {
-    open_raised_scopes == 0 && baseline <= 1
-}
-
-fn park_if_idle(baseline: c_int) {
-    let open = RAISED_SCOPES.lock().unwrap_or_else(|e| e.into_inner());
-    if should_park(*open, baseline) {
-        park_blas_pool();
+/// Stop OpenBLAS's idle workers and shrink its recorded pool to the serial
+/// width, once per process, when `init_threading` runs at a baseline of 1
+/// before anything else has used BLAS (see the module doc, "Parking the
+/// pool"). No lock could make this safe at any other time: it needs every BLAS
+/// call of every thread, scoped or not, to be outside OpenBLAS, and only the
+/// entry points' contract says so. So it is not offered as a function:
+/// `init_threading` is the only caller, and `BASELINE` still being unrecorded
+/// is what says that no `with_blas_threads` scope and no earlier
+/// `init_threading` came first.
+fn park_idle_pool(baseline: c_int, first_use: bool) {
+    static PARKED: Once = Once::new();
+    if baseline <= 1 && first_use {
+        PARKED.call_once(park_blas_pool);
     }
 }
 
 fn park_blas_pool() {
     if let Some(shutdown) = openblas_symbol(c"blas_thread_shutdown_") {
+        // SAFETY: the address of OpenBLAS's `int blas_thread_shutdown_(void)`;
+        // no BLAS call is running (`park_idle_pool`).
         unsafe {
             let f: unsafe extern "C" fn() -> c_int = std::mem::transmute(shutdown);
             let _ = f();
@@ -682,7 +708,10 @@ fn resize_stopped_pool(width: usize) {
     let Some(size) = openblas_int(&OB_NUM_THREADS, c"blas_num_threads") else {
         return;
     };
-    // Only shrink, and only when the server is stopped.
+    // Only shrink, and only when the server is stopped. OpenBLAS starts the
+    // workers again at this size on the next threaded call, and
+    // `openblas_set_num_threads` grows the pool from it (checked by
+    // tests/blas_pool_parking.rs on the OpenBLAS the tests run against).
     let avail = openblas_int(&OB_SERVER_AVAIL, c"blas_server_avail");
     let stopped = avail
         .map(|p| unsafe { std::ptr::read_volatile(p) } == 0)
@@ -772,11 +801,11 @@ mod tests {
     }
 
     #[test]
-    fn serial_blas_threads_default_is_the_rayon_pool_size() {
+    fn serial_blas_threads_default_is_the_core_capped_rayon_pool_size() {
         assert_eq!(resolve_serial_blas_threads(None, |_| None, 6), 6);
         assert_eq!(resolve_serial_blas_threads(None, |_| None, 0), 1);
         // The live resolver, off any rayon worker, with nothing set, follows
-        // the global pool. (EXPLICIT_SERIAL is only written by
+        // the global pool, capped to the physical cores. (EXPLICIT_SERIAL is only written by
         // `explicit_setting_wins_over_env`, which holds the lock.)
         let _g = lock_thread_state();
         // (clamped to the OpenBLAS build's MAX_THREADS on a bigger host).
