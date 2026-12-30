@@ -146,7 +146,11 @@ def test_xc_kernel_quadratic_form_is_the_second_derivative_of_exc(functional):
     xc = ints.xc_functional(functional)
     r = ferric.run_uhf(mol, bs, **TIGHT)
     da, db = r.density_alpha(), r.density_beta()
-    n, h = ints.nao, 1e-3
+    # The error of this second difference is the rounding noise of E_xc divided
+    # by h**2, not the truncation: r2SCAN gave 4.4e-6 (PBE 7.2e-6) relative at
+    # h = 1e-3, 1.1e-5 on a CI runner, and 3e-7 (2e-8) at h = 4e-3, where the
+    # truncation (h**2) is still far below the bar.
+    n, h = ints.nao, 4e-3
     x = 1e-2 * rng.standard_normal((n, n))
     x = x + x.T
     y = 1e-2 * rng.standard_normal((n, n))
@@ -155,12 +159,12 @@ def test_xc_kernel_quadratic_form_is_the_second_derivative_of_exc(functional):
     e = [xc.eval(d + k * h * x)[0] for k in (-1, 0, 1)]
     fd = (e[2] - 2 * e[1] + e[0]) / h**2
     q = np.sum(x * xc.response(d, x))
-    assert abs(fd - q) < 2e-5 * abs(q)
+    assert abs(fd - q) < 1e-5 * abs(q)
     ep = [xc.eval_polarized(da + k * h * x, db + k * h * y)[0] for k in (-1, 0, 1)]
     fd = (ep[2] - 2 * ep[1] + ep[0]) / h**2
     va, vb = xc.response_polarized(da, db, x, y)
     q = np.sum(x * va) + np.sum(y * vb)
-    assert abs(fd - q) < 2e-5 * abs(q)
+    assert abs(fd - q) < 1e-5 * abs(q)
 
 
 def _alpha_closed(ints, cphf, c, no):
