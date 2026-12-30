@@ -1056,8 +1056,8 @@ fn fill_amat_in(
 ///
 /// Serial and Parallel perform the same floating-point operations in the same
 /// order: same batches, same fixed reduction groups, each group accumulated in
-/// ascending batch order, groups summed in ascending order. With the default
-/// `FERRIC_BLAS_THREADS` (unset ⇒ physical-core cap) the two are therefore bit-identical, so
+/// ascending batch order, groups summed in ascending order. With no BLAS thread
+/// setting (one BLAS thread in a one-thread pool) the two are therefore bit-identical, so
 /// the energy is bit-identical for EVERY rayon thread count (pinned by
 /// `serial_and_parallel_execution_are_bit_identical`). With
 /// `FERRIC_BLAS_THREADS=N>1` AND a one-thread rayon pool, the per-batch GEMMs

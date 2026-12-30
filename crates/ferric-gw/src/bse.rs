@@ -1651,7 +1651,7 @@ pub fn run_cis_tda(
     // call-path proof as run_bse_tda's eigh: it runs after the row-parallel
     // a_mat fill (joined; a_mat consumed here) and run_cis_tda is a top-level
     // serial driver, never called from a rayon par_iter. opt_in_blas_threads()
-    // self-guards to 1 from a rayon worker and defaults to 1.
+    // self-guards to 1 from a rayon worker (the default is min(physical cores, rayon threads)).
     let (evals, evecs) = with_blas_threads(opt_in_blas_threads(), || tda_eigh(&a_mat, "CIS-TDA"))?;
     // See run_bse_tda's identical comment: eigh already returns evals
     // ascending with evecs columns in matching order; don't re-sort omega
