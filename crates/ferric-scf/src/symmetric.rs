@@ -146,7 +146,6 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
 use ndarray::Array2;
-// (ndarray_linalg::Eigh no longer used)
 use std::cell::{Cell, RefCell};
 
 /// Orbital energies closer than this are one degenerate cluster: ordered by

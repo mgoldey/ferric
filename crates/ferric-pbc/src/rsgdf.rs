@@ -221,7 +221,6 @@ use ndarray::linalg::general_mat_mul;
 use ndarray::{
     s, Array1, Array2, Array3, ArrayView1, ArrayView2, ArrayViewMut2, Axis, CowArray, Ix2,
 };
-// (ndarray_linalg::Eigh/UPLO no longer used)
 use num_complex::Complex64;
 use rayon::prelude::*;
 use std::f64::consts::PI;

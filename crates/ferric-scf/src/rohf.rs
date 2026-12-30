@@ -38,7 +38,6 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ndarray::Array2;
-// (ndarray_linalg::Eigh no longer used)
 
 /// `FERRIC_ROHF_TRACE` descriptor: per-iteration ROHF plateau-dynamics trace
 /// (env-only debug toggle). NOTE behavior change: previously read via `.is_ok()`,
@@ -2536,12 +2535,15 @@ pub(crate) fn core_guess_mos(h: &Array2<f64>, x: &Array2<f64>) -> Result<Array2<
     if x.ncols() != x.nrows() {
         return Ok(crate::driver::diagonalize_rect(h, x)?.1);
     }
-    with_blas_threads(opt_in_blas_threads(), || {
-        let h_prime = x.dot(h).dot(x);
-        let (_, c_prime) = ferric_core::linalg::eigh_dc(&h_prime, ferric_core::linalg::Uplo::Upper)
-            .map_err(|e| FerricError::Lapack(format!("H' diag: {e}")))?;
-        Ok(x.dot(&c_prime))
-    })
+    with_blas_threads(opt_in_blas_threads(), || core_guess_square(h, x))
+}
+
+/// `core_guess_mos` for a square `x`: `x · C'` with `C'` the eigenvectors of `x h x`.
+fn core_guess_square(h: &Array2<f64>, x: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
+    let h_prime = x.dot(h).dot(x);
+    let (_, c_prime) = ferric_core::linalg::eigh_dc(&h_prime, ferric_core::linalg::Uplo::Upper)
+        .map_err(|e| FerricError::Lapack(format!("H' diag: {e}")))?;
+    Ok(x.dot(&c_prime))
 }
 
 /// Eigenpairs of `f` in the orthonormal basis of `s_inv_sqrt`

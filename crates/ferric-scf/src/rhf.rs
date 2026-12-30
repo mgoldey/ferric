@@ -23,7 +23,6 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
 use ndarray::Array2;
-// (ndarray_linalg::Eigh no longer used; orthogonalizer uses eigh_dc)
 
 /// Configuration parameters for the RHF solver.
 ///
@@ -4781,21 +4780,7 @@ impl RhfState {
         // F, so an accepted solution never carries the shift.
         let diagonalize_t = phases.begin("diagonalize");
         let (eps, mut c) = with_blas_threads(opt_in_blas_threads(), || {
-            if inp.effective_level_shift > 0.0 {
-                if let Some(c_p) = self.c_prev.as_ref() {
-                    let shift_ramp = crate::driver::closed_shell_level_shift_ramp(
-                        inp.effective_level_shift,
-                        err_max,
-                    );
-                    if shift_ramp > 0.0 {
-                        crate::blas_probe::record(&crate::blas_probe::RHF_LEVEL_SHIFT);
-                        let c_vir = c_p.slice(ndarray::s![.., nocc..]);
-                        let scv = s.dot(&c_vir); // (n × nvir)
-                        let shift_term = shift_ramp * scv.dot(&scv.t());
-                        f_new = &f_new + &shift_term;
-                    }
-                }
-            }
+            add_virtual_level_shift(inp, self.c_prev.as_ref(), err_max, &mut f_new);
             inp.diag.run(&f_new)
         })?;
         phases.stop(diagonalize_t);
@@ -6037,6 +6022,32 @@ pub(crate) fn lindep_thresh() -> f64 {
         eprintln!("[config] FERRIC_LINDEP_THRESH: {e}; using default {LINDEP_THRESH}");
         LINDEP_THRESH
     })
+}
+
+/// Adds the virtual-block level shift to `f`: `shift · S·C_v·C_vᵀ·S` with the
+/// previous iteration's virtual MOs, ramped to zero with `err_max` (see the
+/// call in `RhfState::diis_step`). Nothing before there is a previous `C` or
+/// when the shift is off. Runs inside the caller's BLAS scope.
+fn add_virtual_level_shift(
+    inp: &RhfInputs<'_, '_>,
+    c_prev: Option<&Array2<f64>>,
+    err_max: f64,
+    f: &mut Array2<f64>,
+) {
+    if inp.effective_level_shift <= 0.0 {
+        return;
+    }
+    let Some(c_p) = c_prev else { return };
+    let shift_ramp =
+        crate::driver::closed_shell_level_shift_ramp(inp.effective_level_shift, err_max);
+    if shift_ramp > 0.0 {
+        crate::blas_probe::record(&crate::blas_probe::RHF_LEVEL_SHIFT);
+        let s = &inp.env.s;
+        let c_vir = c_p.slice(ndarray::s![.., inp.nocc..]);
+        let scv = s.dot(&c_vir); // (n × nvir)
+        let shift_term = shift_ramp * scv.dot(&scv.t());
+        *f = &*f + &shift_term;
+    }
 }
 
 /// Build the canonical orthogonalizer X (n × m) from the overlap matrix S.
