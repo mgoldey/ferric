@@ -38,7 +38,6 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ndarray::Array2;
-use ndarray_linalg::Eigh;
 
 /// `FERRIC_ROHF_TRACE` descriptor: per-iteration ROHF plateau-dynamics trace
 /// (env-only debug toggle). NOTE behavior change: previously read via `.is_ok()`,
@@ -1636,19 +1635,18 @@ impl RohfState {
         let (nocc_double, nocc_open) = inp.nocc;
         let s = &inp.env.s;
         let (f_a, f_b, c) = (&self.f_a, &self.f_b, &self.c);
-        let f_eff = roothaan_fock(f_a, f_b, &self.d_a, &self.d_b, s);
-        self.f_eff_last = f_eff.clone();
-        self.spin_focks_last = Some((f_a.clone(), f_b.clone()));
-        // Serial section (outside any rayon region): serial BLAS thread count.
         let commutator_t = phases.begin("diis_commutator");
-        let (f_a_mo, f_b_mo, g_mo): (Array2<f64>, Array2<f64>, Array2<f64>) =
+        let (f_eff, f_a_mo, f_b_mo, g_mo): (Array2<f64>, Array2<f64>, Array2<f64>, Array2<f64>) =
             with_blas_threads(opt_in_blas_threads(), || {
+                let f_eff = roothaan_fock(f_a, f_b, &self.d_a, &self.d_b, s);
                 crate::blas_probe::record(&crate::blas_probe::ROHF_DIIS_ERROR);
                 let f_a_mo: Array2<f64> = c.t().dot(f_a).dot(c);
                 let f_b_mo: Array2<f64> = c.t().dot(f_b).dot(c);
                 let g_mo = rohf_gradient_mo(&f_a_mo, &f_b_mo, nocc_double, nocc_open);
-                (f_a_mo, f_b_mo, g_mo)
+                (f_eff, f_a_mo, f_b_mo, g_mo)
             });
+        self.f_eff_last = f_eff.clone();
+        self.spin_focks_last = Some((f_a.clone(), f_b.clone()));
         // Antisymmetrize in the MO basis and transform back to AO:
         // S C (g − gᵀ) Cᵀ S, from g's occupied columns (shared helper).
         let mut err = Array2::zeros((0, 0));
@@ -2510,12 +2508,13 @@ pub fn rohf_orthogonalizer(s: &Array2<f64>) -> Result<Array2<f64>, FerricError> 
     with_blas_threads(opt_in_blas_threads(), || {
         crate::blas_probe::record(&crate::blas_probe::ROHF_ORTHOGONALIZER);
         let n = s.nrows();
-        let (s_evals, s_evecs) = s
-            .eigh(ndarray_linalg::UPLO::Upper)
+        let (s_evals, s_evecs) = ferric_core::linalg::eigh_dc(s, ferric_core::linalg::Uplo::Upper)
             .map_err(|e| FerricError::Lapack(format!("S diag: {e}")))?;
         let thresh = crate::rhf::lindep_thresh();
         if s_evals.iter().any(|&l| !(l >= thresh)) {
-            return crate::rhf::canonical_orthogonalizer(s);
+            return Ok(crate::rhf::canonical_orthogonalizer_from_eigh(
+                n, &s_evals, &s_evecs,
+            ));
         }
         let mut u_scaled = s_evecs.clone();
         for i in 0..n {
@@ -2536,9 +2535,13 @@ pub(crate) fn core_guess_mos(h: &Array2<f64>, x: &Array2<f64>) -> Result<Array2<
     if x.ncols() != x.nrows() {
         return Ok(crate::driver::diagonalize_rect(h, x)?.1);
     }
+    with_blas_threads(opt_in_blas_threads(), || core_guess_square(h, x))
+}
+
+/// `core_guess_mos` for a square `x`: `x · C'` with `C'` the eigenvectors of `x h x`.
+fn core_guess_square(h: &Array2<f64>, x: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
     let h_prime = x.dot(h).dot(x);
-    let (_, c_prime) = h_prime
-        .eigh(ndarray_linalg::UPLO::Upper)
+    let (_, c_prime) = ferric_core::linalg::eigh_dc(&h_prime, ferric_core::linalg::Uplo::Upper)
         .map_err(|e| FerricError::Lapack(format!("H' diag: {e}")))?;
     Ok(x.dot(&c_prime))
 }
@@ -2559,9 +2562,8 @@ pub fn diagonalize(
         ferric_integrals::blas_threads::opt_in_blas_threads(),
         || {
             let f_prime = s_inv_sqrt.dot(f).dot(s_inv_sqrt);
-            let (evals, evecs) = f_prime
-                .eigh(ndarray_linalg::UPLO::Upper)
-                .map_err(|e| FerricError::Lapack(format!("F diag: {e}")))?;
+            let (evals, evecs) =
+                ferric_core::linalg::eigh_dc(&f_prime, ferric_core::linalg::Uplo::Upper)?;
             let c = s_inv_sqrt.dot(&evecs);
             Ok((evals.to_vec(), c))
         },

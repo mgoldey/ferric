@@ -768,11 +768,12 @@ pub(crate) fn scratch_dir() -> String {
 }
 
 /// Set the OpenBLAS thread count for serial sections (the per-iteration Fock
-/// diagonalization, DIIS commutator and the other dense linear algebra that
-/// runs outside ferric's parallel regions) for the rest of the process.
+/// diagonalization and the other dense linear algebra that runs outside
+/// ferric's parallel regions) for the rest of the process.
 ///
 /// ``None`` returns to the default: ``FERRIC_BLAS_THREADS`` if set, else the
-/// rayon thread count (``RAYON_NUM_THREADS``, default every logical CPU).
+/// rayon thread count capped to the physical core count (``RAYON_NUM_THREADS``,
+/// default every logical CPU, clamped to the OpenBLAS build's ``MAX_THREADS``).
 /// ``1`` makes results bit-identical across thread counts; any other value
 /// lets OpenBLAS split reductions by thread count, which moves results at the
 /// last bit (about 1e-14 relative). Parallel regions always run OpenBLAS at 1
@@ -791,8 +792,9 @@ pub(crate) fn set_blas_threads(n: Option<usize>) -> PyResult<()> {
 
 /// The OpenBLAS thread count serial sections use now (see
 /// :func:`set_blas_threads`): the request clamped to the OpenBLAS build's
-/// ``MAX_THREADS``, i.e. what OpenBLAS actually runs. Always 1 on Windows, where
-/// OpenBLAS's own threads are not safe.
+/// ``MAX_THREADS`` (and the physical-core default cap), i.e. what OpenBLAS
+/// actually runs. Always 1 on Windows, where OpenBLAS's own threads are not
+/// safe.
 #[pyfunction]
 pub(crate) fn blas_threads() -> usize {
     ferric_integrals::blas_threads::opt_in_blas_threads()

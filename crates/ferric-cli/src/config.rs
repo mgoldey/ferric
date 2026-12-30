@@ -596,12 +596,14 @@ impl MemoryCfg {
 #[serde(deny_unknown_fields)]
 pub struct ParallelCfg {
     /// OpenBLAS threads for serial sections: the per-iteration Fock
-    /// diagonalization, DIIS commutator, orthogonalizer and density GEMMs,
-    /// and the other dense linear algebra that runs outside parallel regions.
-    /// Absent: `FERRIC_BLAS_THREADS` if set, else the rayon thread count.
-    /// `1` makes results bit-identical across thread counts; any other value
-    /// lets OpenBLAS split reductions by thread count, which moves results at
-    /// the last bit (about 1e-14 relative).
+    /// diagonalization, orthogonalizer and density GEMMs, and the other dense
+    /// linear algebra that runs outside parallel regions. Explicit settings
+    /// bypass the physical-core cap but remain clamped to OpenBLAS MAX_THREADS;
+    /// on Windows explicit settings are limited to one thread.
+    /// Absent: `FERRIC_BLAS_THREADS` if set, else the rayon thread count capped
+    /// to the physical core count. `1` makes results bit-identical across
+    /// thread counts; any other value lets OpenBLAS split reductions by thread
+    /// count, which moves results at the last bit (about 1e-14 relative).
     pub blas_threads: Option<usize>,
 }
 

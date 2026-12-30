@@ -44,8 +44,8 @@ pub fn redress_eigenpotentials(
     // run_u_gw) and from the serial evGW outer loops (sigma.rs, u_sigma.rs —
     // plain `for` loops, not inside any par_iter; see sigma.rs::run_evgw).
     // Also reached via bse.rs's top-level `redress_with_check` calls.
-    // `opt_in_blas_threads()` defaults to 1 and self-guards to 1 if ever
-    // invoked from a rayon worker.
+    // `opt_in_blas_threads()` defaults to the physical-core cap (clamped to
+    // MAX_THREADS) and self-guards to 1 if ever invoked from a rayon worker.
     check_redress_shapes(v_inv_sqrt, eigenpotentials_phys)?;
     let (scale, max_upper, max_asym) = factor_shape(v_inv_sqrt);
     with_blas_threads(opt_in_blas_threads(), || {

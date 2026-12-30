@@ -2029,8 +2029,8 @@ fn uks_gga_batch(
     // Precompute per-spin (D · χ) and (D · ∂χ). Runs before the rayon-gated
     // hess_col reduction below starts. Opt-in BLAS raise via
     // FERRIC_BLAS_THREADS (default: the rayon pool size; 1 on a rayon worker).
-    let m_a: Array2<f64> = with_blas_threads(opt_in_blas_threads(), || d_a.dot(&chi));
-    let m_b: Array2<f64> = with_blas_threads(opt_in_blas_threads(), || d_b.dot(&chi));
+    let (m_a, m_b): (Array2<f64>, Array2<f64>) =
+        with_blas_threads(opt_in_blas_threads(), || (d_a.dot(&chi), d_b.dot(&chi)));
 
     // One spin's mdchi at a time: build mdchi_a, reduce it into hess_a and
     // drop it before mdchi_b is allocated. Neither is read after its
@@ -2278,8 +2278,8 @@ fn uks_mgga_batch(
 
     // Per-spin (D_σ χ) and (D_σ ∂_b χ), reused by both the AO-derivative sum and
     // the grid-response second-derivative columns below.
-    let m_a: Array2<f64> = with_blas_threads(opt_in_blas_threads(), || d_a.dot(&chi));
-    let m_b: Array2<f64> = with_blas_threads(opt_in_blas_threads(), || d_b.dot(&chi));
+    let (m_a, m_b): (Array2<f64>, Array2<f64>) =
+        with_blas_threads(opt_in_blas_threads(), || (d_a.dot(&chi), d_b.dot(&chi)));
     let mdchi_a = build_mdchi(d_a, &dchi);
     let mdchi_b = build_mdchi(d_b, &dchi);
 

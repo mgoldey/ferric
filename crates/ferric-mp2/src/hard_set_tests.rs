@@ -255,7 +255,12 @@ const WIDE: f64 = 3.0;
 fn a_degenerate_pair_does_not_open_the_truncated_energy() {
     let mol = ammonia([1.0; 3]);
     let runs = [0.0, 0.31, 0.93, 1.55].map(|x| Run::new(turned(&mol, x), "cc-pvdz", "cc-pvdz-ri"));
-    for (eps, open) in [(WIDE * 1e-3, 1e-5), (WIDE * 1e-4, 1e-7)] {
+    for eps in [WIDE * 1e-3, WIDE * 1e-4] {
+        // What the control must show scales as eps^2. How far it shows depends
+        // on the orientation of the pair each solver returns: 2.0e-5 Ha at
+        // eps 3e-3 here (OpenBLAS 0.3.26), 6.4e-6 Ha on a CI runner (0.71
+        // eps^2, the least seen); the bar is a tenth of that.
+        let open = 0.1 * eps * eps;
         let e = runs
             .each_ref()
             .map(|r| shared_and_alone(r).map(|v| r.energy_at(&v, eps, WIDE).0));

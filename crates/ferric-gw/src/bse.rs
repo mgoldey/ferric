@@ -103,6 +103,38 @@ fn check_bse_dense_alloc(
     )
 }
 
+/// All eigenpairs of the dense TDA matrix (ascending), by the divide-and-conquer
+/// solver; `label` names the driver in the error.
+fn tda_eigh(a: &Array2<f64>, label: &str) -> Result<(Array1<f64>, Array2<f64>), FerricError> {
+    ferric_core::linalg::eigh_dc(a, ferric_core::linalg::Uplo::Upper)
+        .map(|(w, v)| (Array1::from(w), v))
+        .map_err(|e| FerricError::Lapack(format!("{label} eigh: {e}")))
+}
+
+/// Bytes [`ferric_core::linalg::eigh_dc`] holds at its peak for an `n x n`
+/// matrix (its input included).
+fn eigh_dc_peak_bytes(n: usize) -> usize {
+    n.saturating_mul(n)
+        .saturating_mul(ferric_core::linalg::EIGH_DC_PEAK_MATS)
+        .saturating_mul(8)
+}
+
+/// Says when the dense solve's peak, which the gates above count as the matrix
+/// and the eigenvector output only, is above the budget. A warning, not a
+/// refusal: the gates admit these jobs on the count they have always used.
+fn warn_if_eigh_dc_exceeds_budget(label: &str, n: usize, explicit_budget: Option<usize>) {
+    let peak = eigh_dc_peak_bytes(n);
+    let budget = ferric_core::memory::resolve_budget_bytes(explicit_budget);
+    if peak > budget {
+        eprintln!(
+            "[ferric] warning: {label}: the dense eigensolver holds about {:.2} GB at its \
+             peak (the matrix, a copy and LAPACK's workspace), above the {:.2} GB memory budget",
+            peak as f64 * 1e-9,
+            budget as f64 * 1e-9
+        );
+    }
+}
+
 /// Roots of [`BseSolver::Davidson`] unless a count is named.
 pub const DEFAULT_DAVIDSON_ROOTS: usize = 8;
 
@@ -827,6 +859,9 @@ fn run_bse(
     let n_mats = dense_matrix_count(method, opts);
     if matches!(opts.solver, BseSolver::Dense) {
         check_bse_dense_alloc(method.label(), n, n_mats, pdep_cfg.memory_budget_bytes)?;
+        if matches!(method, BseMethod::Tda) {
+            warn_if_eigh_dc_exceeds_budget(method.label(), n, pdep_cfg.memory_budget_bytes);
+        }
     }
     // The solvent's response term (the reference's orbitals are the solvated
     // ones; see `crate::bse_pcm`). Its planes stay charged until the driver
@@ -1164,8 +1199,7 @@ fn run_bse(
     //    ([`solve_bse_casida`]); `evecs` is then `X+Y` (|X|²−|Y|² = 1), which
     //    is what the oscillator strengths below contract.
     let (evals, evecs) = match b_mat.as_ref() {
-        None => with_blas_threads(opt_in_blas_threads(), || a_mat.eigh(UPLO::Upper))
-            .map_err(|e| FerricError::Lapack(format!("BSE-TDA eigh: {e}")))?,
+        None => with_blas_threads(opt_in_blas_threads(), || tda_eigh(&a_mat, "BSE-TDA"))?,
         Some(b) => with_blas_threads(opt_in_blas_threads(), || solve_bse_casida(&a_mat, b))?,
     };
     // LAPACK dsyev/dsyevd (what ndarray-linalg's eigh wraps) returns
@@ -1554,6 +1588,7 @@ pub fn run_cis_tda(
     // Fail-fast on the dense TDA matrix a_mat (:243, one n×n f64 buffer). No
     // config budget on this reference path, so resolve from env/auto.
     check_bse_dense_alloc("CIS-TDA", n, 1, None)?;
+    warn_if_eigh_dc_exceeds_budget("CIS-TDA", n, None);
 
     // Same "no config budget on this reference path" reasoning as the guard
     // above: `run_cis_tda` takes no config struct, so the RI build resolves
@@ -1616,9 +1651,8 @@ pub fn run_cis_tda(
     // call-path proof as run_bse_tda's eigh: it runs after the row-parallel
     // a_mat fill (joined; a_mat consumed here) and run_cis_tda is a top-level
     // serial driver, never called from a rayon par_iter. opt_in_blas_threads()
-    // self-guards to 1 from a rayon worker and defaults to 1.
-    let (evals, evecs) = with_blas_threads(opt_in_blas_threads(), || a_mat.eigh(UPLO::Upper))
-        .map_err(|e| FerricError::Lapack(format!("CIS-TDA eigh: {e}")))?;
+    // self-guards to 1 from a rayon worker (the default is min(physical cores, rayon threads)).
+    let (evals, evecs) = with_blas_threads(opt_in_blas_threads(), || tda_eigh(&a_mat, "CIS-TDA"))?;
     // See run_bse_tda's identical comment: eigh already returns evals
     // ascending with evecs columns in matching order; don't re-sort omega
     // alone (that would desync it from evecs before oscillator strengths are
@@ -2630,6 +2664,13 @@ pub fn rpax_static_polarizability_with_screening(
 
 #[cfg(test)]
 mod tests {
+    /// The peak the warning compares with the budget is what `eigh_dc` holds.
+    #[test]
+    fn the_dense_eigensolve_peak_is_four_matrices() {
+        assert_eq!(eigh_dc_peak_bytes(1000), 4 * 1000 * 1000 * 8);
+        assert_eq!(eigh_dc_peak_bytes(usize::MAX), usize::MAX);
+    }
+
     use super::*;
     use ferric_core::basis;
     use ferric_core::parallel::ParallelContext;

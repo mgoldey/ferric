@@ -84,7 +84,8 @@ pub mod blas_probe {
     /// Thread count seen inside the last Fock diagonalization
     /// (`driver::diagonalize_rect_with`, RHF/RKS/UHF/UKS).
     pub static FOCK_DIAG: AtomicUsize = AtomicUsize::new(0);
-    /// Thread count seen inside the last RHF/RKS DIIS commutator.
+    /// Thread count seen inside the last RHF/RKS DIIS commutator (always 1
+    /// since 2026-12-05: fixed-tile rayon switch).
     pub static DIIS_COMMUTATOR: AtomicUsize = AtomicUsize::new(0);
     /// Thread count seen inside the last ROHF/ROKS Roothaan effective Fock.
     pub static ROOTHAAN_FOCK: AtomicUsize = AtomicUsize::new(0);

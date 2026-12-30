@@ -221,7 +221,6 @@ use ndarray::linalg::general_mat_mul;
 use ndarray::{
     s, Array1, Array2, Array3, ArrayView1, ArrayView2, ArrayViewMut2, Axis, CowArray, Ix2,
 };
-use ndarray_linalg::{Eigh, UPLO};
 use num_complex::Complex64;
 use rayon::prelude::*;
 use std::f64::consts::PI;
@@ -2724,8 +2723,7 @@ impl MetricSolve {
     fn new(j2: &Array2<f64>, lindep: f64, timings: &mut PbcTimings) -> Result<Self, FerricError> {
         let naux = j2.nrows();
         let clock = StageClock::start();
-        let (evals, evecs) = j2
-            .eigh(UPLO::Upper)
+        let (evals, evecs) = ferric_core::linalg::eigh_dc(j2, ferric_core::linalg::Uplo::Upper)
             .map_err(|e| FerricError::Lapack(format!("RsGdf metric eigh: {e}")))?;
         timings.stop("rsgdf metric eigh", &clock);
         let keep: Vec<usize> = (0..naux).filter(|&k| evals[k] > lindep).collect();
@@ -2744,7 +2742,7 @@ impl MetricSolve {
             }
         }
         Ok(Self {
-            evals,
+            evals: Array1::from(evals),
             evecs,
             w: Arc::new(w),
             lindep,
