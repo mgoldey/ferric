@@ -693,6 +693,27 @@ fn validation_shards_cover_every_partition() {
 /// The marker the Python tier keys on, as written in a test module.
 const PY_MARKER: &str = "pytest.mark.validation";
 
+/// The queue's scratch output directory, by its exact path from the root.
+fn is_scratch_dir(rel: &std::path::Path) -> bool {
+    rel == std::path::Path::new("scripts/queue/out")
+}
+
+#[test]
+fn only_the_scratch_directory_itself_is_skipped() {
+    use std::path::Path;
+    assert!(is_scratch_dir(Path::new("scripts/queue/out")));
+    for other in [
+        "scripts/queue/outbox",
+        "scripts/queue/out/sub",
+        "scripts/queue",
+        "queue/out",
+        "experiments/queue/out",
+        "scripts/myqueue/out",
+    ] {
+        assert!(!is_scratch_dir(Path::new(other)), "{other}");
+    }
+}
+
 /// Every `*.py` under the repo (skipping build/VCS/venv/untracked-notes dirs)
 /// that carries the validation marker, as repo-relative '/'-joined paths.
 fn python_validation_files() -> Vec<String> {
@@ -708,11 +729,9 @@ fn python_validation_files() -> Vec<String> {
             let p = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
             if p.is_dir() {
-                let rel = p.strip_prefix(&root).unwrap_or(&p);
-                let rel_str = rel.to_string_lossy();
-                // Skip scratch output trees without hiding real test files
+                // Skip the scratch output tree without hiding real test files
                 // elsewhere under scripts/ or experiments/.
-                if rel_str.contains("queue/out") {
+                if is_scratch_dir(p.strip_prefix(&root).unwrap_or(&p)) {
                     continue;
                 }
                 if !name.starts_with('.') && !SKIP.contains(&name.as_str()) {

@@ -61,7 +61,12 @@ fn scf_serial_sections_follow_the_serial_blas_setting() {
     let threaded = run();
     assert_eq!(
         probes(),
-        (ferric_core::parallel::physical_cores().min(POOL), 1),
+        (
+            ferric_core::blas_threads::effective_blas_threads(
+                ferric_core::parallel::physical_cores().min(POOL)
+            ),
+            1
+        ),
         "default serial BLAS threads must be the rayon pool size capped to the \
          physical core count (the commutator tiles run at 1)"
     );

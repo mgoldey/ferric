@@ -207,12 +207,14 @@ fn collect_keys(v: &serde_json::Value, path: &str, out: &mut Vec<(String, f64)>)
 
 #[test]
 fn energies_across_rayon_thread_counts_in_separate_processes() {
-    // The default-path drift this test measures needs at least 3 physical
-    // cores (RAYON_NUM_THREADS=3 must not be capped to 1). Skip on boxes
-    // that cannot provide them.
-    if ferric_core::parallel::physical_cores() < 3 {
-        eprintln!("skipping: fewer than 3 physical cores");
-        return;
+    // The default serial BLAS width is min(physical cores, rayon threads). The
+    // default-path drift needs a width above 1 at RAYON_NUM_THREADS=3, so those
+    // runs are left out on a box with fewer than 2 physical cores; the
+    // explicit `blas_threads = 1` runs need nothing and always run.
+    let cores = ferric_core::parallel::physical_cores();
+    let default_path = cores >= 2;
+    if !default_path {
+        eprintln!("default-path runs skipped: {cores} physical core");
     }
     let dir = std::env::temp_dir().join(format!("ferric-thread-det-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -220,6 +222,9 @@ fn energies_across_rayon_thread_counts_in_separate_processes() {
     let mut runs = Vec::new();
     for kind in ["rimp2", "laplace-sos-mp2"] {
         for blas_one in [true, false] {
+            if !blas_one && !default_path {
+                continue;
+            }
             for rayon in [1, 3] {
                 runs.push(Run {
                     kind,
@@ -248,11 +253,15 @@ fn energies_across_rayon_thread_counts_in_separate_processes() {
         };
         assert_eq!((r1.rayon, r3.rayon), (1, 3));
         // Reachability: the serial BLAS count is what each case claims.
-        let expect3 = if r3.blas_one { 1 } else { 3 };
+        let expect3 = if r3.blas_one {
+            1
+        } else {
+            ferric_core::blas_threads::effective_blas_threads(cores.min(3))
+        };
         assert_eq!(o1.serial_blas, 1, "{r1:?}: serial BLAS threads");
         assert_eq!(
             o3.serial_blas, expect3,
-            "{r3:?}: serial BLAS threads (default must be the rayon pool size)"
+            "{r3:?}: serial BLAS threads (default must be min(physical cores, rayon pool size))"
         );
         let names1: Vec<_> = o1.energies.iter().map(|e| &e.0).collect();
         let names3: Vec<_> = o3.energies.iter().map(|e| &e.0).collect();
