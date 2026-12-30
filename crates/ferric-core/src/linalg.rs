@@ -74,6 +74,122 @@ pub enum Uplo {
     Lower,
 }
 
+/// Whether the workspace `dsyevd_` needs for eigenvectors, `1 + 6n + 2n²`, can
+/// be stated in LAPACK's 32-bit integers: up to `n = 32766`.
+fn dsyevd_workspace_fits(n: usize) -> bool {
+    let need = n
+        .checked_mul(n)
+        .and_then(|n2| n2.checked_mul(2))
+        .and_then(|x| x.checked_add(1 + 6 * n));
+    need.is_some_and(|x| x <= c_int::MAX as usize)
+}
+
+/// Eigenvalues of the column-major symmetric `buf`, overwritten with the
+/// eigenvectors as columns, by divide and conquer (`dsyevd_`).
+fn dsyevd_in_place(buf: &mut [f64], n: usize, uplo: c_char) -> Result<Vec<f64>, FerricError> {
+    let jobz: c_char = b'V' as c_char; // eigenvalues + eigenvectors
+    let n_i = n as c_int;
+    let mut evals: Vec<f64> = vec![0.0; n];
+    let mut info: c_int = 0;
+
+    // --- Workspace query (lwork = -1, liwork = -1) -------------------------
+    let mut work_query = [0.0f64; 1];
+    let mut iwork_query = [0 as c_int; 1];
+    unsafe {
+        lapack_sys::dsyevd_(
+            &jobz,
+            &uplo,
+            &n_i,
+            buf.as_mut_ptr(),
+            &n_i,
+            evals.as_mut_ptr(),
+            work_query.as_mut_ptr(),
+            &(-1 as c_int),
+            iwork_query.as_mut_ptr(),
+            &(-1 as c_int),
+            &mut info,
+        );
+    }
+    if info != 0 {
+        return Err(FerricError::Lapack(format!(
+            "eigh_dc: dsyevd_ workspace query failed (info={info})"
+        )));
+    }
+    let lwork = work_query[0] as usize;
+    let liwork = iwork_query[0] as usize;
+    // LAPACK guarantees lwork ≥ 1+6n+2n², liwork ≥ 3+5n for jobz='V'; use the
+    // returned optimum but never allocate below the documented floor.
+    let lwork = lwork.max(1 + 6 * n + 2 * n * n);
+    let liwork = liwork.max(3 + 5 * n);
+
+    let mut work: Vec<f64> = vec![0.0; lwork];
+    let mut iwork: Vec<c_int> = vec![0; liwork];
+    let lwork_i = lwork as c_int;
+    let liwork_i = liwork as c_int;
+
+    // --- Real solve --------------------------------------------------------
+    unsafe {
+        lapack_sys::dsyevd_(
+            &jobz,
+            &uplo,
+            &n_i,
+            buf.as_mut_ptr(),
+            &n_i,
+            evals.as_mut_ptr(),
+            work.as_mut_ptr(),
+            &lwork_i,
+            iwork.as_mut_ptr(),
+            &liwork_i,
+            &mut info,
+        );
+    }
+    if info != 0 {
+        return Err(FerricError::Lapack(format!(
+            "eigh_dc: dsyevd_ failed to converge or bad argument (info={info})"
+        )));
+    }
+    Ok(evals)
+}
+
+/// [`dsyevd_in_place`] by QR iteration (`dsyev_`): slower, with a workspace that
+/// grows only linearly in `n`, for matrices beyond [`dsyevd_workspace_fits`].
+fn dsyev_in_place(buf: &mut [f64], n: usize, uplo: c_char) -> Result<Vec<f64>, FerricError> {
+    let jobz: c_char = b'V' as c_char;
+    let n_i = n as c_int;
+    let mut evals: Vec<f64> = vec![0.0; n];
+    let mut info: c_int = 0;
+    let mut call = |work: &mut [f64], lwork: c_int| {
+        // SAFETY: `buf` holds n x n and `evals` n elements; `work` has `lwork`
+        // elements, or one for the size query (`lwork = -1`).
+        unsafe {
+            lapack_sys::dsyev_(
+                &jobz,
+                &uplo,
+                &n_i,
+                buf.as_mut_ptr(),
+                &n_i,
+                evals.as_mut_ptr(),
+                work.as_mut_ptr(),
+                &lwork,
+                &mut info,
+            );
+        }
+        info
+    };
+    let mut query = [0.0f64; 1];
+    let mut status = call(&mut query, -1);
+    if status == 0 {
+        let lwork = (query[0] as usize).max(3 * n);
+        status = call(&mut vec![0.0; lwork], lwork as c_int);
+    }
+    if status != 0 {
+        return Err(FerricError::Lapack(format!(
+            "eigh_dc: dsyev_ failed to converge or bad argument (info={status})"
+        )));
+    }
+    Ok(evals)
+}
+
 /// `n x n` f64 matrices [`eigh_dc`] holds at its peak, its input included.
 pub const EIGH_DC_PEAK_MATS: usize = 4;
 
@@ -82,6 +198,9 @@ pub const EIGH_DC_PEAK_MATS: usize = 4;
 /// Memory: at its peak the call holds the input `a`, a column-major copy and
 /// LAPACK's workspace of at least `2n²`: [`EIGH_DC_PEAK_MATS`] matrices of
 /// `n²` f64 with `a` (the output is allocated after the workspace is freed).
+///
+/// Above `n = 32766` that workspace no longer fits LAPACK's 32-bit integers and
+/// `dsyev_` is used, which needs a workspace linear in `n`.
 ///
 /// Computes all eigenvalues (ascending) and eigenvectors of the real
 /// symmetric matrix `a`. Returns `(evals, evecs)` where `evecs.column(i)` is
@@ -125,74 +244,14 @@ pub fn eigh_dc(a: &Array2<f64>, uplo: Uplo) -> Result<(Vec<f64>, Array2<f64>), F
         Uplo::Upper => b'L' as c_char,
         Uplo::Lower => b'U' as c_char,
     };
-    let jobz: c_char = b'V' as c_char; // eigenvalues + eigenvectors
-    let n_i = n as c_int;
-
-    let mut evals: Vec<f64> = vec![0.0; n];
-    let mut info: c_int = 0;
-
-    // --- Workspace query (lwork = -1, liwork = -1) -------------------------
-    let mut work_query = [0.0f64; 1];
-    let mut iwork_query = [0 as c_int; 1];
-    unsafe {
-        lapack_sys::dsyevd_(
-            &jobz,
-            &uplo_lapack,
-            &n_i,
-            buf.as_mut_ptr(),
-            &n_i,
-            evals.as_mut_ptr(),
-            work_query.as_mut_ptr(),
-            &(-1 as c_int),
-            iwork_query.as_mut_ptr(),
-            &(-1 as c_int),
-            &mut info,
-        );
-    }
-    if info != 0 {
-        return Err(FerricError::Lapack(format!(
-            "eigh_dc: dsyevd_ workspace query failed (info={info})"
-        )));
-    }
-    let lwork = work_query[0] as usize;
-    let liwork = iwork_query[0] as usize;
-    // LAPACK guarantees lwork ≥ 1+6n+2n², liwork ≥ 3+5n for jobz='V'; use the
-    // returned optimum but never allocate below the documented floor.
-    let lwork = lwork.max(1 + 6 * n + 2 * n * n);
-    let liwork = liwork.max(3 + 5 * n);
-
-    let mut work: Vec<f64> = vec![0.0; lwork];
-    let mut iwork: Vec<c_int> = vec![0; liwork];
-    let lwork_i = lwork as c_int;
-    let liwork_i = liwork as c_int;
-
-    // --- Real solve --------------------------------------------------------
-    unsafe {
-        lapack_sys::dsyevd_(
-            &jobz,
-            &uplo_lapack,
-            &n_i,
-            buf.as_mut_ptr(),
-            &n_i,
-            evals.as_mut_ptr(),
-            work.as_mut_ptr(),
-            &lwork_i,
-            iwork.as_mut_ptr(),
-            &liwork_i,
-            &mut info,
-        );
-    }
-    if info != 0 {
-        return Err(FerricError::Lapack(format!(
-            "eigh_dc: dsyevd_ failed to converge or bad argument (info={info})"
-        )));
-    }
-
-    // The workspace (at least 2n² f64) is not needed again: free it before the
-    // output is allocated, so the peak is the input, `buf` and `work`
-    // (`EIGH_DC_PEAK_MATS` n² matrices with the input), not those and the output.
-    drop(work);
-    drop(iwork);
+    // The solver's workspace (at least 2n² f64 for `dsyevd_`) is freed when it
+    // returns, before the output is allocated, so the peak is the input, `buf`
+    // and that workspace (`EIGH_DC_PEAK_MATS`), not those and the output.
+    let evals = if dsyevd_workspace_fits(n) {
+        dsyevd_in_place(&mut buf, n, uplo_lapack)?
+    } else {
+        dsyev_in_place(&mut buf, n, uplo_lapack)?
+    };
 
     // `buf` now holds eigenvectors as column-major columns: eigenvector j lives
     // in buf[i + j*n]. Place it into evecs[[i, j]] so eigenvectors are the
@@ -1055,5 +1114,34 @@ mod cholesky_inverse_tests {
             .unwrap()
             .solve_by_dpotrs(b.t().to_owned())
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod eigh_dc_size_tests {
+    use super::*;
+
+    /// The largest size whose `dsyevd_` workspace fits a 32-bit integer, and that
+    /// the solver used beyond it gives the same eigenpairs.
+    #[test]
+    fn eigh_dc_beyond_the_dsyevd_workspace_limit() {
+        assert!(dsyevd_workspace_fits(32766));
+        assert!(!dsyevd_workspace_fits(32767));
+        assert!(!dsyevd_workspace_fits(usize::MAX / 8));
+        let n = 40;
+        let a: Vec<f64> = (0..n * n)
+            .map(|k| ((k / n * (k % n)) as f64 * 0.37 + (k / n + k % n) as f64).sin())
+            .collect();
+        let uplo = b'L' as c_char;
+        let (mut dc, mut qr) = (a.clone(), a.clone());
+        let w = dsyevd_in_place(&mut dc, n, uplo).unwrap();
+        let w_qr = dsyev_in_place(&mut qr, n, uplo).unwrap();
+        for j in 0..n {
+            assert!((w[j] - w_qr[j]).abs() < 1e-12 * n as f64, "level {j}");
+            for i in 0..n {
+                let av: f64 = (0..n).map(|k| a[i + k * n] * qr[k + j * n]).sum();
+                assert!((av - w_qr[j] * qr[i + j * n]).abs() < 1e-12 * n as f64);
+            }
+        }
     }
 }
