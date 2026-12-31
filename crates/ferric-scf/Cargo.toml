@@ -2,7 +2,7 @@
 name = "ferric-scf"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "Hartree-Fock and Kohn-Sham solvers, gradients and Hessians for ferric"
 repository.workspace = true
 homepage.workspace = true

@@ -25,7 +25,7 @@
 //! column count), that the output does not alias an input, and that every
 //! dimension fits in `i32`.
 
-extern "C" {
+unsafe extern "C" {
     /// `C := alpha·op(A)·op(B) + beta·C`.
     pub fn dgemm_(
         transa: *const u8,

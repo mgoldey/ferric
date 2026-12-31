@@ -30,7 +30,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_testkit::paths::use_terf_tables;
 use std::collections::HashMap;
 
-extern "C" {
+unsafe extern "C" {
     fn scf_engine_create_terfc_3center(
         r0: c_double,
         omega: c_double,

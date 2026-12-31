@@ -363,10 +363,10 @@ fn force_density_never_reaches_the_card() {
     let (mut dfk, n) = dfk_for(WATER, 1, "cc-pvdz");
     let c = c_occ(n, 5, 6);
     let a = stats();
-    std::env::set_var("FERRIC_DFK_FORCE_DENSITY", "1");
+    unsafe { std::env::set_var("FERRIC_DFK_FORCE_DENSITY", "1") };
     let mut k = Array2::zeros((n, n));
     dfk.build_from_occ(&c, &mut k).unwrap();
-    std::env::remove_var("FERRIC_DFK_FORCE_DENSITY");
+    unsafe { std::env::remove_var("FERRIC_DFK_FORCE_DENSITY") };
     let b = stats();
     assert_eq!(b.dfk_device_builds, a.dfk_device_builds);
     assert_eq!(

@@ -501,7 +501,7 @@ fn prefilter_funcs(shells: &[OwnedShell], radii2: &[f64], pts: &[[f64; 3]], thre
     shells
         .iter()
         .zip(radii2)
-        .filter(|(sh, &r2)| within_screen_radius(sh, r2, bx))
+        .filter(|&(sh, &r2)| within_screen_radius(sh, r2, bx))
         .map(|(sh, _)| sh.nfunc)
         .sum()
 }

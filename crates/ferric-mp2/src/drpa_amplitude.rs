@@ -360,7 +360,7 @@ fn unflatten_kept(rg: &Ragged, flat: &Array2<f64>) -> Vec<Array2<f64>> {
     let mut next = flat.iter();
     let mut block = |pb: &PairBlock| {
         let mut b = Array2::<f64>::zeros(pb.j_blk.dim());
-        for (x, _) in b.iter_mut().zip(&pb.pat).filter(|(_, &on)| on) {
+        for (x, _) in b.iter_mut().zip(&pb.pat).filter(|&(_, &on)| on) {
             *x = *next.next().expect("one value per kept element");
         }
         b

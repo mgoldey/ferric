@@ -19,11 +19,15 @@ static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
 // nothing.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        ALLOCATED.fetch_add(l.size(), SeqCst);
-        System.alloc(l)
+        unsafe {
+            ALLOCATED.fetch_add(l.size(), SeqCst);
+            System.alloc(l)
+        }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        System.dealloc(p, l);
+        unsafe {
+            System.dealloc(p, l);
+        }
     }
 }
 

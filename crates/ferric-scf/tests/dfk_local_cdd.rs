@@ -291,7 +291,8 @@ fn the_local_k_does_not_depend_on_the_reduction_budget() {
 #[test]
 fn the_route_is_off_by_default_and_a_bad_tolerance_is_refused() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_RI_K_LOCAL");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_RI_K_LOCAL") };
     assert_eq!(
         resolve_local_tol(None).unwrap(),
         None,
@@ -312,10 +313,12 @@ fn the_route_is_off_by_default_and_a_bad_tolerance_is_refused() {
         ("not-a-number", Err(())),
     ];
     for (v, want) in cases {
-        std::env::set_var("FERRIC_RI_K_LOCAL", v);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_RI_K_LOCAL", v) };
         let got = resolve_local_tol(None).map_err(|_| ());
         let wins = resolve_local_tol(Some(1e-5)).unwrap();
-        std::env::remove_var("FERRIC_RI_K_LOCAL");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_RI_K_LOCAL") };
         assert_eq!(got, want, "FERRIC_RI_K_LOCAL={v}");
         assert_eq!(wins, Some(1e-5), "the input setting must win over {v}");
     }

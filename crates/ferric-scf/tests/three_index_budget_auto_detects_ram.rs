@@ -21,8 +21,10 @@ const DRIFT: f64 = 0.1;
 #[test]
 fn three_index_budget_auto_detects_ram_on_default() {
     // The legacy and the unified variable both feed the resolver.
-    std::env::remove_var("FERRIC_OOC_BUDGET_GB");
-    std::env::remove_var("FERRIC_MEM_BUDGET_GB");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_OOC_BUDGET_GB") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_MEM_BUDGET_GB") };
 
     // (1) Unset (0) is detected. A reading on each side of the resolver's own.
     let read = || detect_available_bytes().expect("free memory is readable here");
@@ -50,9 +52,11 @@ fn three_index_budget_auto_detects_ram_on_default() {
 
     // (3) Each variable fills in for an unset config only.
     for (var, gib) in [("FERRIC_OOC_BUDGET_GB", 3), ("FERRIC_MEM_BUDGET_GB", 5)] {
-        std::env::set_var(var, gib.to_string());
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(var, gib.to_string()) };
         assert_eq!(resolve_three_index_budget(0), gib * GIB, "{var}");
         assert_eq!(resolve_three_index_budget(set), set, "config over {var}");
-        std::env::remove_var(var);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(var) };
     }
 }

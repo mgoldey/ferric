@@ -162,9 +162,11 @@ fn jxc_overlap_is_bitwise_identical_to_sequential() {
         pool.install(|| {
             for c in CASES {
                 let label = format!("{} @{threads} threads", c.label);
-                std::env::set_var("FERRIC_SCF_JXC_OVERLAP", "0");
+                // SAFETY: one test per process under nextest, which is how CI runs them.
+                unsafe { std::env::set_var("FERRIC_SCF_JXC_OVERLAP", "0") };
                 let (seq, n_seq) = solve(c);
-                std::env::remove_var("FERRIC_SCF_JXC_OVERLAP");
+                // SAFETY: one test per process under nextest, which is how CI runs them.
+                unsafe { std::env::remove_var("FERRIC_SCF_JXC_OVERLAP") };
                 let (par, n_par) = solve(c);
                 eprintln!(
                     "[{label}] E = {:.12} iters {} overlapped builds {n_par}",

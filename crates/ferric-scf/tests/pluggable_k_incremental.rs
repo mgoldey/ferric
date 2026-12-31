@@ -77,11 +77,14 @@ fn solve(solver: Solver, mol: &Molecule, basis_name: &str, cfg: &RhfConfig) -> S
 /// `(full, incremental)` for one system, holding `ENV_LOCK`.
 fn ab(solver: Solver, mol: &Molecule, basis_name: &str, cfg: &RhfConfig) -> (ScfResult, ScfResult) {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::set_var("FERRIC_SCF_INCREMENTAL", "0");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", "0") };
     let full = solve(solver, mol, basis_name, cfg);
-    std::env::set_var("FERRIC_SCF_INCREMENTAL", "1");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", "1") };
     let incr = solve(solver, mol, basis_name, cfg);
-    std::env::remove_var("FERRIC_SCF_INCREMENTAL");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_SCF_INCREMENTAL") };
     (full, incr)
 }
 

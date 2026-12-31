@@ -2,7 +2,7 @@
 name = "ferric-dft"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "Kohn-Sham exchange-correlation on numerical grids for ferric, through libxc"
 repository.workspace = true
 homepage.workspace = true

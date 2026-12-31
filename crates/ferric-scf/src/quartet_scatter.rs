@@ -127,15 +127,17 @@ impl MultiJk<'_> {
         [la, sg]: [usize; 2],
         v: f64,
     ) {
-        let (nbf, ncol) = (self.nbf, self.ncol());
-        let m = src.dim().2;
-        if m == 0 {
-            return;
-        }
-        let d = self.out.as_mut_ptr().add((row * nbf + col) * ncol + off);
-        let s = src.as_ptr().add((la * nbf + sg) * m);
-        for i in 0..m {
-            *d.add(i) += *s.add(i) * v;
+        unsafe {
+            let (nbf, ncol) = (self.nbf, self.ncol());
+            let m = src.dim().2;
+            if m == 0 {
+                return;
+            }
+            let d = self.out.as_mut_ptr().add((row * nbf + col) * ncol + off);
+            let s = src.as_ptr().add((la * nbf + sg) * m);
+            for i in 0..m {
+                *d.add(i) += *s.add(i) * v;
+            }
         }
     }
 }
@@ -3564,20 +3566,24 @@ struct PairScratch {
 /// `Σ a[i] b[i]` over `N` (or, for `N = 0`, `n`) entries.
 #[inline(always)]
 unsafe fn dotp<const N: usize>(a: *const f64, b: *const f64, n: usize) -> f64 {
-    let n = if N > 0 { N } else { n };
-    let mut s = 0.0;
-    for i in 0..n {
-        s += *a.add(i) * *b.add(i);
+    unsafe {
+        let n = if N > 0 { N } else { n };
+        let mut s = 0.0;
+        for i in 0..n {
+            s += *a.add(i) * *b.add(i);
+        }
+        s
     }
-    s
 }
 
 /// `y[i] += a x[i]` over `N` (or, for `N = 0`, `n`) entries.
 #[inline(always)]
 unsafe fn axpyp<const N: usize>(y: *mut f64, a: f64, x: *const f64, n: usize) {
-    let n = if N > 0 { N } else { n };
-    for i in 0..n {
-        *y.add(i) += a * *x.add(i);
+    unsafe {
+        let n = if N > 0 { N } else { n };
+        for i in 0..n {
+            *y.add(i) += a * *x.add(i);
+        }
     }
 }
 
@@ -3606,86 +3612,88 @@ unsafe fn pair_quartet<const N4: usize, const J: bool, const NK: usize, const GE
     p: &PairPtrs,
     sc: &PairScratch,
 ) {
-    let [n1, n2, n3, n4] = g.n;
-    let [o1, o2, o3, o4] = g.o;
-    let n4 = if N4 > 0 { N4 } else { n4 };
-    let n = p.n;
-    let (sym12, sym34, sym1234) = (g.sym12, g.sym34, g.sym1234);
-    let n34 = n3 * n4;
-    if J {
-        for c in 0..n3 {
-            for dd in 0..n4 {
-                let mut v = *p.jd.add((o3 + c) * n + o4 + dd);
-                if sym34 {
-                    v += *p.jd.add((o4 + dd) * n + o3 + c);
-                }
-                *sc.e34.add(c * n4 + dd) = v;
-            }
-        }
-        if sym1234 {
-            for i in 0..n34 {
-                *sc.s34.add(i) = 0.0;
-            }
-        }
-    }
-    let w = if GEN || sym1234 { 1.0 } else { 0.5 };
-    for a in 0..n1 {
-        let mu = o1 + a;
-        for b in 0..n2 {
-            let nu = o2 + b;
-            let ab = a * n2 + b;
-            let e12 = if J { *sc.e12.add(ab) } else { 0.0 };
-            let mut jacc = 0.0;
+    unsafe {
+        let [n1, n2, n3, n4] = g.n;
+        let [o1, o2, o3, o4] = g.o;
+        let n4 = if N4 > 0 { N4 } else { n4 };
+        let n = p.n;
+        let (sym12, sym34, sym1234) = (g.sym12, g.sym34, g.sym1234);
+        let n34 = n3 * n4;
+        if J {
             for c in 0..n3 {
-                let la = o3 + c;
-                let r = q.add((ab * n3 + c) * n4);
-                if J {
-                    jacc += dotp::<N4>(r, sc.e34.add(c * n4), n4);
-                    if sym1234 {
-                        axpyp::<N4>(sc.s34.add(c * n4), e12, r, n4);
-                    }
-                }
-                for ch in 0..NK {
-                    let (dmu, dnu) = (p.dk[ch].add(mu * n), p.dk[ch].add(nu * n));
-                    let (kmu, knu) = (p.kb[ch].add(mu * n), p.kb[ch].add(nu * n));
-                    *kmu.add(la) += w * dotp::<N4>(r, dnu.add(o4), n4);
-                    if sym12 {
-                        *knu.add(la) += w * dotp::<N4>(r, dmu.add(o4), n4);
-                    }
+                for dd in 0..n4 {
+                    let mut v = *p.jd.add((o3 + c) * n + o4 + dd);
                     if sym34 {
-                        axpyp::<N4>(kmu.add(o4), w * *dnu.add(la), r, n4);
-                        if sym12 {
-                            axpyp::<N4>(knu.add(o4), w * *dmu.add(la), r, n4);
+                        v += *p.jd.add((o4 + dd) * n + o3 + c);
+                    }
+                    *sc.e34.add(c * n4 + dd) = v;
+                }
+            }
+            if sym1234 {
+                for i in 0..n34 {
+                    *sc.s34.add(i) = 0.0;
+                }
+            }
+        }
+        let w = if GEN || sym1234 { 1.0 } else { 0.5 };
+        for a in 0..n1 {
+            let mu = o1 + a;
+            for b in 0..n2 {
+                let nu = o2 + b;
+                let ab = a * n2 + b;
+                let e12 = if J { *sc.e12.add(ab) } else { 0.0 };
+                let mut jacc = 0.0;
+                for c in 0..n3 {
+                    let la = o3 + c;
+                    let r = q.add((ab * n3 + c) * n4);
+                    if J {
+                        jacc += dotp::<N4>(r, sc.e34.add(c * n4), n4);
+                        if sym1234 {
+                            axpyp::<N4>(sc.s34.add(c * n4), e12, r, n4);
                         }
                     }
-                    if GEN && sym1234 {
-                        // Ket-row images K[λμ] += D[σν] v …, stored
-                        // transposed in Kt's bra rows against Dᵀ's rows.
-                        let (tmu, tnu) = (p.kt[ch].add(mu * n), p.kt[ch].add(nu * n));
-                        let (dtmu, dtnu) = (p.dkt[ch].add(mu * n), p.dkt[ch].add(nu * n));
-                        *tmu.add(la) += dotp::<N4>(r, dtnu.add(o4), n4);
+                    for ch in 0..NK {
+                        let (dmu, dnu) = (p.dk[ch].add(mu * n), p.dk[ch].add(nu * n));
+                        let (kmu, knu) = (p.kb[ch].add(mu * n), p.kb[ch].add(nu * n));
+                        *kmu.add(la) += w * dotp::<N4>(r, dnu.add(o4), n4);
                         if sym12 {
-                            *tnu.add(la) += dotp::<N4>(r, dtmu.add(o4), n4);
+                            *knu.add(la) += w * dotp::<N4>(r, dmu.add(o4), n4);
                         }
                         if sym34 {
-                            axpyp::<N4>(tmu.add(o4), *dtnu.add(la), r, n4);
+                            axpyp::<N4>(kmu.add(o4), w * *dnu.add(la), r, n4);
                             if sym12 {
-                                axpyp::<N4>(tnu.add(o4), *dtmu.add(la), r, n4);
+                                axpyp::<N4>(knu.add(o4), w * *dmu.add(la), r, n4);
+                            }
+                        }
+                        if GEN && sym1234 {
+                            // Ket-row images K[λμ] += D[σν] v …, stored
+                            // transposed in Kt's bra rows against Dᵀ's rows.
+                            let (tmu, tnu) = (p.kt[ch].add(mu * n), p.kt[ch].add(nu * n));
+                            let (dtmu, dtnu) = (p.dkt[ch].add(mu * n), p.dkt[ch].add(nu * n));
+                            *tmu.add(la) += dotp::<N4>(r, dtnu.add(o4), n4);
+                            if sym12 {
+                                *tnu.add(la) += dotp::<N4>(r, dtmu.add(o4), n4);
+                            }
+                            if sym34 {
+                                axpyp::<N4>(tmu.add(o4), *dtnu.add(la), r, n4);
+                                if sym12 {
+                                    axpyp::<N4>(tnu.add(o4), *dtmu.add(la), r, n4);
+                                }
                             }
                         }
                     }
                 }
-            }
-            if J {
-                *sc.jb.add(ab) += jacc;
+                if J {
+                    *sc.jb.add(ab) += jacc;
+                }
             }
         }
-    }
-    if J && sym1234 {
-        let w34 = if sym34 { 1.0 } else { 0.5 };
-        for c in 0..n3 {
-            for dd in 0..n4 {
-                *p.jh.add((o3 + c) * n + o4 + dd) += w34 * *sc.s34.add(c * n4 + dd);
+        if J && sym1234 {
+            let w34 = if sym34 { 1.0 } else { 0.5 };
+            for c in 0..n3 {
+                for dd in 0..n4 {
+                    *p.jh.add((o3 + c) * n + o4 + dd) += w34 * *sc.s34.add(c * n4 + dd);
+                }
             }
         }
     }

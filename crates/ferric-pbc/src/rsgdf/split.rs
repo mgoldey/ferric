@@ -252,7 +252,7 @@ fn raw_piece(
         .iter()
         .zip(coefs)
         .zip(keep)
-        .filter(|(_, &k)| k)
+        .filter(|&(_, &k)| k)
         .map(|((&a, &c), _)| (a, c))
         .unzip();
     if pe.is_empty() {
@@ -281,7 +281,7 @@ fn gshell_subset(parent: &GShell, keep: &[bool]) -> GShell {
         .iter()
         .zip(&parent.coefs)
         .zip(keep)
-        .filter(|(_, &k)| k)
+        .filter(|&(_, &k)| k)
         .map(|((&a, &c), _)| (a, c))
         .unzip();
     let l = parent.l;

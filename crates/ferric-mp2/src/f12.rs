@@ -93,13 +93,13 @@ pub fn build_cabs(mol: &Molecule, obs: &BasisSet, aux: &BasisSet) -> Result<Cabs
     let obs_idx: Vec<usize> = mask
         .iter()
         .enumerate()
-        .filter(|(_, &m)| m)
+        .filter(|&(_, &m)| m)
         .map(|(i, _)| i)
         .collect();
     let aux_idx: Vec<usize> = mask
         .iter()
         .enumerate()
-        .filter(|(_, &m)| !m)
+        .filter(|&(_, &m)| !m)
         .map(|(i, _)| i)
         .collect();
     let nobs = obs_idx.len();

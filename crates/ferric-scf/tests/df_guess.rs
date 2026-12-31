@@ -239,12 +239,15 @@ fn tight_df_pre_stage_runs_longer_and_shortens_the_exact_stage() {
         // SAFETY-ish: these tests run single-threaded within this binary for
         // this env var's scope; mirrors the ENV_LOCK pattern used elsewhere.
         if tight {
-            std::env::remove_var("FERRIC_DF_GUESS_TIGHT"); // default is ON
+            // SAFETY: one test per process under nextest, which is how CI runs them.
+            unsafe { std::env::remove_var("FERRIC_DF_GUESS_TIGHT") }; // default is ON
         } else {
-            std::env::set_var("FERRIC_DF_GUESS_TIGHT", "0");
+            // SAFETY: one test per process under nextest, which is how CI runs them.
+            unsafe { std::env::set_var("FERRIC_DF_GUESS_TIGHT", "0") };
         }
         let r = solve_rhf_with_df_guess(&ctx, &mol, &prep, op, &bounds, &base, None).unwrap();
-        std::env::remove_var("FERRIC_DF_GUESS_TIGHT");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_DF_GUESS_TIGHT") };
         r
     };
 

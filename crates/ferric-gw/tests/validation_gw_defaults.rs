@@ -368,7 +368,7 @@ const CLOSED_COARSE_N_QUAD: usize = 6;
 /// run_gw on one closed-shell KS SCF (as `run_gw(xc=...)` builds it), as a
 /// closure of n_quad returning every window QP energy (Ha) and asserting
 /// every QP solve returned a root.
-fn closed_window(system: &str, xc: &str) -> impl Fn(usize) -> Vec<f64> {
+fn closed_window(system: &str, xc: &str) -> impl Fn(usize) -> Vec<f64> + use<> {
     let sys = load(system, 1);
     let cfg = scf_config(Some(xc));
     let scf = solve_rhf(
@@ -482,7 +482,7 @@ const UKS_COARSE_N_QUAD: usize = 6;
 /// returning a closure that runs U-G0W0 at given settings and yields the
 /// frontier QP energies ([α HOMO, α LUMO], [β HOMO, β LUMO]), asserting
 /// every QP solve returned a root.
-fn uks_frontier(system: &str) -> impl Fn(&PdepRpaConfig, &GwConfig) -> [[f64; 2]; 2] {
+fn uks_frontier(system: &str) -> impl Fn(&PdepRpaConfig, &GwConfig) -> [[f64; 2]; 2] + use<> {
     let sys = load(system, 2);
     let cfg = scf_config(Some("pbe")).with_mom_after_iter(5);
     let scf = solve_uhf(&sys.ctx, &sys.mol, &sys.obs, &sys.bounds, &cfg)

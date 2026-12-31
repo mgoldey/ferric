@@ -2,7 +2,7 @@
 name = "ferric-cli"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "The ferric command line: runs calculations from TOML input files"
 repository.workspace = true
 homepage.workspace = true

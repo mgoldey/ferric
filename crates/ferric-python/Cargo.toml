@@ -2,7 +2,7 @@
 name = "ferric-python"
 version = "0.1.0-dev0"  # SemVer twin of pyproject.toml's 0.1.0.dev0; see the comment there
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "Python bindings for ferric"
 repository.workspace = true
 homepage.workspace = true

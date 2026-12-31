@@ -39,7 +39,8 @@ pub fn use_terf_tables_in(root: &Path) -> PathBuf {
             dir.display()
         );
         if set.is_none() {
-            std::env::set_var(var, &dir);
+            // SAFETY: one test per process under nextest, which is how CI runs them.
+            unsafe { std::env::set_var(var, &dir) };
         }
         dir
     })

@@ -2202,7 +2202,8 @@ mod storage_tests {
     const VAR: &str = ferric_core::memory::ENV_UNIFIED;
 
     fn clear_budget_env() {
-        std::env::remove_var(VAR);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(VAR) };
     }
 
     fn water() -> Molecule {
@@ -2482,9 +2483,11 @@ mod storage_tests {
         let d = rhf_density(&mol, &bs);
         let (main, nlc) = small_grids();
 
-        std::env::set_var(VAR, "1000"); // 1000 GiB — resident
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(VAR, "1000") }; // 1000 GiB — resident
         let ks_res = KsXc::new(&mol, &bs, "PBE", &main, &nlc).unwrap();
-        std::env::set_var(VAR, "0.00001"); // ≈ 10.7 KB — recompute
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(VAR, "0.00001") }; // ≈ 10.7 KB — recompute
         let ks_rec = KsXc::new(&mol, &bs, "PBE", &main, &nlc).unwrap();
         clear_budget_env();
 
@@ -2533,9 +2536,11 @@ mod storage_tests {
         let d_b: Array2<f64> = uhf.density_beta.unwrap();
         let (main, nlc) = small_grids();
 
-        std::env::set_var(VAR, "1000");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(VAR, "1000") };
         let ks_res = KsXcUks::new(&mol, &bs, "PBE", &main, &nlc).unwrap();
-        std::env::set_var(VAR, "0.00001");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(VAR, "0.00001") };
         let ks_rec = KsXcUks::new(&mol, &bs, "PBE", &main, &nlc).unwrap();
         clear_budget_env();
         if ferric_core::memory::pool::global().is_none() {
@@ -2569,9 +2574,11 @@ mod storage_tests {
         let d = rhf_density(&mol, &bs);
         let (main, nlc) = small_grids();
 
-        std::env::set_var(VAR, "0.00001");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(VAR, "0.00001") };
         let ks = KsXc::new(&mol, &bs, "PBE", &main, &nlc).unwrap();
-        std::env::set_var(VAR, "0.000001"); // smaller than at construction
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(VAR, "0.000001") }; // smaller than at construction
         let mut f = Array2::<f64>::zeros(d.dim());
         let e_xc = ks.add_xc(&d, &mut f);
         clear_budget_env();
@@ -2596,7 +2603,8 @@ mod storage_tests {
         let pts: Vec<[f64; 3]> = vec![[0.0, 0.0, 0.0]; 8];
 
         // nbf=7 · npts=8 · 4 planes · 8 B = 1792 B > ~1 KB.
-        std::env::set_var(VAR, "0.000001");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(VAR, "0.000001") };
         let checked = eval_basis_and_grad_on_points(&mol, &bs, &pts);
         assert!(
             checked.is_err(),

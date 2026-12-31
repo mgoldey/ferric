@@ -2,7 +2,7 @@
 name = "ferric-export"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "Writers for ferric results: cube, Molden, NPZ and related formats"
 repository.workspace = true
 homepage.workspace = true

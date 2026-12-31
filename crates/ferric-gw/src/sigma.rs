@@ -406,7 +406,7 @@ pub(crate) fn warn_if_unconverged(label: &str, mo_indices: &[usize], qp_converge
     let bad_mos: Vec<usize> = mo_indices
         .iter()
         .zip(qp_converged.iter())
-        .filter(|(_, &c)| !c)
+        .filter(|&(_, &c)| !c)
         .map(|(&m, _)| m)
         .collect();
     eprintln!(

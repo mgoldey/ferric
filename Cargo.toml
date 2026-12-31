@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/*", "benchmarks/harness"]
-resolver = "2"
+resolver = "3"
 
 [workspace.package]
 authors = ["Matthew Goldey <matthew.goldey@gmail.com>"]
@@ -11,6 +11,7 @@ documentation = "https://matthew.thegoldeys.com/ferric/api/ferric/index.html"
 # The oldest compiler the code can build with: `File::try_lock` (ferric-core's
 # atomic_write.rs) is stable since 1.89. CI builds with the current stable only.
 rust-version = "1.89"
+edition = "2024"
 keywords = ["quantum-chemistry", "electronic-structure", "dft", "mp2", "rpa"]
 categories = ["science::computational-chemistry::electronic-structure"]
 
@@ -72,6 +73,9 @@ unnecessary_min_or_max = "allow"
 type_complexity = "allow"
 needless_borrows_for_generic_args = "allow"
 if_same_then_else = "allow"
+# Edition 2024 has `if let .. && ..` chains, so this now fires on a few hundred
+# nested `if`s. Rewriting them is its own commit, like the 2024 reformat.
+collapsible_if = "allow"
 # NaN-aware comparison idiom: `!(a < b)` is deliberately NOT `a >= b` — a NaN
 # must take the guard branch (DIIS fallbacks, config validation). Rewriting per
 # the lint would silently change NaN behavior. Same policy class as

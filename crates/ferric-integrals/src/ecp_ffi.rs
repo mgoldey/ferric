@@ -75,7 +75,7 @@ impl std::fmt::Debug for CEcpCenter {
     }
 }
 
-extern "C" {
+unsafe extern "C" {
     /// Compute the dense Cartesian ECP matrix into `out_vecp` (ncart*ncart, row-major).
     /// Returns 0 on success, negative on error.
     pub fn ferric_ecp_matrix(

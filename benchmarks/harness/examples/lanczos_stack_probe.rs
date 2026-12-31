@@ -22,7 +22,7 @@ use ndarray_linalg::Eigh;
 
 extern crate openblas_src as _;
 
-extern "C" {
+unsafe extern "C" {
     fn openblas_set_num_threads(n: i32);
 }
 

@@ -2362,7 +2362,8 @@ mod tests {
         }
         let d = 0.5 * (&d + &d.t());
 
-        std::env::set_var("FERRIC_REDUCE_BAND_BYTES", "4096");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_REDUCE_BAND_BYTES", "4096") };
         let build_j = |threads: usize| -> Array2<f64> {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
@@ -2378,7 +2379,8 @@ mod tests {
         let j1 = build_j(1);
         let j2 = build_j(2);
         let j8 = build_j(8);
-        std::env::remove_var("FERRIC_REDUCE_BAND_BYTES");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_REDUCE_BAND_BYTES") };
         assert_eq!(
             j1, j2,
             "narrow-band DfJ must be bit-identical at 1 vs 2 threads"

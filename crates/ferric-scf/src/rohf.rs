@@ -2492,8 +2492,7 @@ fn roothaan_fock_inner(
     f = &f + &p_o_t.dot(f_b).dot(&p_c);
     f = &f + &p_o_t.dot(f_a).dot(&p_v);
     f = &f + &p_v_t.dot(&f_c).dot(&p_c);
-    let f_sym = &f + &f.t();
-    f_sym
+    &f + &f.t()
 }
 
 /// The ROHF orthogonalizer. When every overlap eigenvalue is at or above

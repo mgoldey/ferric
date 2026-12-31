@@ -2,7 +2,7 @@
 name = "ferric-quadrature"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "Numerical quadrature shared by the ferric crates"
 repository.workspace = true
 homepage.workspace = true

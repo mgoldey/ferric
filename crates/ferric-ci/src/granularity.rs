@@ -270,7 +270,7 @@ mod profile {
     static TABLE: Mutex<Option<HashMap<Key, (u64, u128, u128)>>> = Mutex::new(None);
     static INIT: Once = Once::new();
 
-    extern "C" {
+    unsafe extern "C" {
         fn atexit(cb: extern "C" fn()) -> i32;
     }
 

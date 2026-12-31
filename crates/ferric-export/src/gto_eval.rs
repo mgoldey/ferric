@@ -52,9 +52,11 @@ mod tests {
             step_y: [0.0, 0.1, 0.0],
             step_z: [0.0, 0.0, 0.1],
         };
-        std::env::set_var("FERRIC_MEM_BUDGET_GB", "0.000001");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_MEM_BUDGET_GB", "0.000001") };
         let res = eval_basis_on_grid(&mol, &bs, &grid);
-        std::env::remove_var("FERRIC_MEM_BUDGET_GB");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_MEM_BUDGET_GB") };
         let err = res.unwrap_err();
         let msg = format!("{err}");
         assert!(

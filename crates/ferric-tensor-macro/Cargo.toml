@@ -2,7 +2,7 @@
 name = "ferric-tensor-macro"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "The compile-time einsum! macro of ferric-tensors"
 repository.workspace = true
 homepage.workspace = true

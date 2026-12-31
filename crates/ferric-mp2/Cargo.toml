@@ -2,7 +2,7 @@
 name = "ferric-mp2"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "MP2-family methods for ferric: RI-MP2, attenuated, orbital-optimized, Laplace and local MP2"
 repository.workspace = true
 homepage.workspace = true

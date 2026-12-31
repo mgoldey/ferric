@@ -2684,7 +2684,7 @@ pub fn hylleraas_energy_and_residual(
                 .iter()
                 .zip(a.iter())
                 .zip(&pb.pat)
-                .filter(|(_, &k)| k)
+                .filter(|&(_, &k)| k)
                 .map(|((j, av), _)| (j + av) * (j + av))
                 .sum::<f64>()
                 * rg.weight(p)
@@ -2705,7 +2705,7 @@ pub fn pattern_rhs_norm(rg: &Ragged) -> f64 {
             pb.j_blk
                 .iter()
                 .zip(&pb.pat)
-                .filter(|(_, &k)| k)
+                .filter(|&(_, &k)| k)
                 .map(|(j, _)| j * j)
                 .sum::<f64>()
                 * rg.weight(p)

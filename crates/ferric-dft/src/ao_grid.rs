@@ -13,7 +13,8 @@ mod budget_guard_tests {
     const VAR: &str = ferric_core::memory::ENV_UNIFIED;
 
     fn clear() {
-        std::env::remove_var(VAR);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(VAR) };
     }
 
     #[test]
@@ -27,7 +28,8 @@ mod budget_guard_tests {
     fn large_scale_hess_allocation_rejected_under_tiny_budget() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear();
-        std::env::set_var(VAR, "1");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(VAR, "1") };
 
         let nbf = 1500usize;
         let npts = 412_500usize;
@@ -54,7 +56,8 @@ mod budget_guard_tests {
     fn large_scale_grad_allocation_rejected_under_tiny_budget() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear();
-        std::env::set_var(VAR, "1");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(VAR, "1") };
 
         let nbf = 1500usize;
         let npts = 412_500usize;
@@ -71,7 +74,8 @@ mod budget_guard_tests {
     fn small_scale_allocation_not_rejected_under_realistic_budget() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear();
-        std::env::set_var(VAR, "2");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(VAR, "2") };
 
         let nbf = 25usize;
         let npts = 35_000usize;

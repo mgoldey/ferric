@@ -38,7 +38,8 @@ fn main() {
         "off" => "0",
         _ => panic!("mode must be on or off, got {mode}"),
     };
-    std::env::set_var("FERRIC_SCF_INCREMENTAL", incremental);
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", incremental) };
 
     let mut cfg = RhfConfig::default();
     if let Some(t) = args.get(4) {

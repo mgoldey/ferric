@@ -2,7 +2,7 @@
 name = "ferric-gw"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "GW and Bethe-Salpeter methods for ferric"
 repository.workspace = true
 homepage.workspace = true

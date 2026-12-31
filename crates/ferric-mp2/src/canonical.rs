@@ -341,9 +341,11 @@ mod tests {
         )
         .unwrap();
         // Tiny env budget → the guard (which resolves via None) must fire.
-        std::env::set_var("FERRIC_MEM_BUDGET_GB", "0.000001");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_MEM_BUDGET_GB", "0.000001") };
         let res = canonical_mp2(&mol, &prep, op, &rhf, 0);
-        std::env::remove_var("FERRIC_MEM_BUDGET_GB");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_MEM_BUDGET_GB") };
         let err = res.unwrap_err();
         let msg = err.to_string();
         assert!(

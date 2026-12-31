@@ -6,7 +6,7 @@ use ferric_integrals as _;
 use ferric_testkit::paths::use_terf_tables;
 use std::os::raw::{c_char, c_double, c_int};
 
-extern "C" {
+unsafe extern "C" {
     fn scf_terfc_debug_series_G(s_big: c_double, s_small: c_double, m: c_int) -> c_double;
     fn scf_terfc_debug_interp_G(
         dir: *const c_char,

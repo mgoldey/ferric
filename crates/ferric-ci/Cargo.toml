@@ -2,7 +2,7 @@
 name = "ferric-ci"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "CAS-CI, CASSCF and multireference perturbation theory for ferric"
 repository.workspace = true
 homepage.workspace = true

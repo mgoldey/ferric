@@ -553,7 +553,7 @@ impl PeriodicGrid {
     pub fn build(cell: &Cell, cfg: &PeriodicGridConfig) -> Result<Self, FerricError> {
         cfg.validate()?;
         let mut ledger = Ledger::new(crate::budget::resolve(cfg.budget_bytes));
-        let gen = generate_points(
+        let generated = generate_points(
             cell,
             cfg,
             &mut ledger,
@@ -561,11 +561,11 @@ impl PeriodicGrid {
             |kern, nb, _cells, h, xyz, _home, _w_rl| (kern.weight(nb, h, xyz), ()),
         )?;
         Ok(Self {
-            points: gen.points.into_iter().map(|(g, ())| g).collect(),
-            neighbour_cutoff: gen.d_cut,
-            covering_bound: gen.bound,
-            n_generated: gen.n_generated,
-            mean_neighbours: gen.nb_total as f64 / gen.n_generated.max(1) as f64,
+            points: generated.points.into_iter().map(|(g, ())| g).collect(),
+            neighbour_cutoff: generated.d_cut,
+            covering_bound: generated.bound,
+            n_generated: generated.n_generated,
+            mean_neighbours: generated.nb_total as f64 / generated.n_generated.max(1) as f64,
         })
     }
 
@@ -1131,7 +1131,7 @@ pub(crate) fn build_response_grid(
     let per_point_payload = natoms
         .saturating_mul(std::mem::size_of::<[f64; 3]>())
         .saturating_add(std::mem::size_of::<Vec<[f64; 3]>>());
-    let gen = generate_points(
+    let generated = generate_points(
         cell,
         cfg,
         ledger,
@@ -1153,9 +1153,9 @@ pub(crate) fn build_response_grid(
             (w, out)
         },
     )?;
-    let mut points = Vec::with_capacity(gen.points.len());
-    let mut dweight = Vec::with_capacity(gen.points.len() * natoms);
-    for (g, dw) in gen.points {
+    let mut points = Vec::with_capacity(generated.points.len());
+    let mut dweight = Vec::with_capacity(generated.points.len() * natoms);
+    for (g, dw) in generated.points {
         points.push(g);
         dweight.extend_from_slice(&dw);
     }
@@ -1194,7 +1194,7 @@ pub(crate) fn build_strain_grid(
 ) -> Result<StrainGrid, FerricError> {
     cfg.validate()?;
     let per_point_payload = std::mem::size_of::<([[f64; 3]; 3], [f64; 3])>();
-    let gen = generate_points(
+    let generated = generate_points(
         cell,
         cfg,
         ledger,
@@ -1219,10 +1219,10 @@ pub(crate) fn build_strain_grid(
             (w, (out, xh))
         },
     )?;
-    let mut points = Vec::with_capacity(gen.points.len());
-    let mut dweight = Vec::with_capacity(gen.points.len());
-    let mut anchors = Vec::with_capacity(gen.points.len());
-    for (g, (dw, o)) in gen.points {
+    let mut points = Vec::with_capacity(generated.points.len());
+    let mut dweight = Vec::with_capacity(generated.points.len());
+    let mut anchors = Vec::with_capacity(generated.points.len());
+    for (g, (dw, o)) in generated.points {
         points.push(g);
         dweight.push(dw);
         anchors.push(o);

@@ -94,12 +94,15 @@ fn rhf_dfjk_energy(mol: &Molecule, prep: &PreparedBasis, force_density: bool) ->
     let ctx = ParallelContext::default();
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if force_density {
-        std::env::set_var("FERRIC_DFK_FORCE_DENSITY", "1");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_DFK_FORCE_DENSITY", "1") };
     } else {
-        std::env::remove_var("FERRIC_DFK_FORCE_DENSITY");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_DFK_FORCE_DENSITY") };
     }
     let e = energy_or_plateau(solve_rhf(&ctx, mol, prep, op, &bounds, &cfg));
-    std::env::remove_var("FERRIC_DFK_FORCE_DENSITY");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_DFK_FORCE_DENSITY") };
     e
 }
 
@@ -120,12 +123,15 @@ fn uhf_dfjk_energy(mol: &Molecule, prep: &PreparedBasis, force_density: bool) ->
     let ctx = ParallelContext::default();
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if force_density {
-        std::env::set_var("FERRIC_DFK_FORCE_DENSITY", "1");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_DFK_FORCE_DENSITY", "1") };
     } else {
-        std::env::remove_var("FERRIC_DFK_FORCE_DENSITY");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_DFK_FORCE_DENSITY") };
     }
     let e = energy_or_plateau(solve_uhf(&ctx, mol, prep, &bounds, &cfg));
-    std::env::remove_var("FERRIC_DFK_FORCE_DENSITY");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_DFK_FORCE_DENSITY") };
     e
 }
 

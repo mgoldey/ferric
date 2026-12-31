@@ -25,7 +25,7 @@ use ndarray_linalg::{Cholesky, Determinant, Eigh, Inverse, UPLO};
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int};
 
-extern "C" {
+unsafe extern "C" {
     fn openblas_get_config() -> *const c_char;
     fn openblas_get_num_threads() -> c_int;
     fn openblas_get_num_procs() -> c_int;

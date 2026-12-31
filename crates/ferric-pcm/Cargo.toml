@@ -2,7 +2,7 @@
 name = "ferric-pcm"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "IEF-PCM implicit solvation for ferric"
 repository.workspace = true
 homepage.workspace = true

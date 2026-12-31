@@ -476,7 +476,7 @@ fn atom_groups(mol: &Molecule) -> (Vec<usize>, usize) {
             let near = heavy
                 .iter()
                 .enumerate()
-                .min_by(|(_, &p), (_, &q)| atom_dist(mol, a, p).total_cmp(&atom_dist(mol, a, q)))
+                .min_by(|&(_, &p), &(_, &q)| atom_dist(mol, a, p).total_cmp(&atom_dist(mol, a, q)))
                 .map(|(g, _)| g)
                 .expect("heavy atoms exist");
             gid[a] = near;

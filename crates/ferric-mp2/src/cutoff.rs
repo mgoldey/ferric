@@ -163,7 +163,7 @@ pub(crate) fn level_shift(w: &Array2<f64>, d: &Denominators) -> LevelShift {
     let nb = w.ncols();
     let index = |r, c| u32::try_from(r * nb + c).expect("pair block larger than 2^32 elements");
     w.indexed_iter()
-        .filter(|((r, c), &w)| r <= c && w > WEIGHT_FLOOR && w < 1.0)
+        .filter(|&((ref r, ref c), &w)| r <= c && w > WEIGHT_FLOOR && w < 1.0)
         .map(|((r, c), &w)| (index(r, c), d.at(r, c) * ((1.0 - w) * (1.0 + w) / (w * w))))
         .collect()
 }

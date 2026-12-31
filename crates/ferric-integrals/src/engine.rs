@@ -3602,13 +3602,15 @@ mod tests {
         // Uses a dedicated value ("off") to avoid colliding with any other
         // test that might set "0".
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("FERRIC_SHELLPAIR_CACHE", "off");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_SHELLPAIR_CACHE", "off") };
         let mol = Molecule::parse_xyz("2\nH2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
         let bs = basis::bundled("sto-3g").unwrap();
         let prep = PreparedBasis::new(&mol, &bs).unwrap();
         let eng = Engine::new_2e(Operator::coulomb(), &prep, 1e-14).unwrap();
         let enabled = eng.shellpair_cache_enabled();
-        std::env::remove_var("FERRIC_SHELLPAIR_CACHE");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_SHELLPAIR_CACHE") };
         assert!(
             !enabled,
             "FERRIC_SHELLPAIR_CACHE=off must disable the cache on a fresh engine"

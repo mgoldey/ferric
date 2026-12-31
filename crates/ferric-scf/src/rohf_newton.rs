@@ -374,7 +374,7 @@ fn pcg_refine(
 fn box_step(k: &Array2<f64>, p: &Array2<f64>, max_step: f64) -> f64 {
     k.iter()
         .zip(p.iter())
-        .filter(|(_, &pi)| pi != 0.0)
+        .filter(|&(_, &pi)| pi != 0.0)
         .map(|(&ki, &pi)| {
             let room = if pi > 0.0 {
                 max_step - ki

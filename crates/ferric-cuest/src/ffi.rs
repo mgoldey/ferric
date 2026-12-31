@@ -87,7 +87,7 @@ pub struct cuestWorkspaceDescriptor_t {
     pub deviceBufferSizeInBytes: usize,
 }
 
-extern "C" {
+unsafe extern "C" {
     pub fn cuestParametersCreate(
         parameterType: c_int,
         outParameters: *mut cuestParams_t,
@@ -314,7 +314,7 @@ pub const CUDA_MEMCPY_DEVICE_TO_HOST: c_int = 2;
 pub const CUDA_DEV_ATTR_COMPUTE_CAPABILITY_MAJOR: c_int = 75;
 pub const CUDA_DEV_ATTR_COMPUTE_CAPABILITY_MINOR: c_int = 76;
 
-extern "C" {
+unsafe extern "C" {
     pub fn cudaMalloc(devPtr: *mut *mut c_void, size: usize) -> cudaError_t;
     pub fn cudaFree(devPtr: *mut c_void) -> cudaError_t;
     pub fn cudaMemcpy(

@@ -2,7 +2,7 @@
 name = "ferric-mo"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "Orbital transforms, dressed three-index factors and localized spaces shared by the correlated methods"
 
 [lints]
