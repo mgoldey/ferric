@@ -262,8 +262,8 @@ class Trial:
 
 
 class Propagator:
-    def __init__(self, ham, dt, order=8):
-        self.ham, self.dt, self.order = ham, dt, order
+    def __init__(self, ham, dt, order=8, biased=True):
+        self.ham, self.dt, self.order, self.biased = ham, dt, order, biased
         w, U = np.linalg.eigh(ham.hp)
         self.half = (U * np.exp(-0.5 * dt * w)) @ U.T  # exp(-dt hp / 2)
         self.Bflat = ham.B.reshape(len(ham.B), -1)
@@ -286,6 +286,8 @@ class Propagator:
     def force_bias(self, Lmix, bound=1.0):
         """xbar_P = -i sqrt(dt) (<L_P>_mix - lbar_P), modulus capped at `bound`."""
         xbar = -1j * np.sqrt(self.dt) * (Lmix - self.ham.lbar)
+        if not self.biased:
+            return 0 * xbar
         if "flip_force_bias" in MUTANTS:
             xbar = -xbar
         if bound is None:
@@ -336,14 +338,23 @@ def orthonormalise(phi):
 
 
 def free_projection(
-    ham, trial, dt, betas, walkers, seed=1, batch=2000, qr_every=5, verbose=False
+    ham,
+    trial,
+    dt,
+    betas,
+    walkers,
+    seed=1,
+    batch=2000,
+    qr_every=5,
+    verbose=False,
+    biased=True,
 ):
     """No constraint: complex weights, E(beta) = sum W E_L / sum W.
 
     Returns per-batch sum W E_L, sum W and sum |W|, each (nbatch, nbeta).
     Seeds give disjoint streams, so batches of several seeds can be pooled.
     """
-    prop = Propagator(ham, dt)
+    prop = Propagator(ham, dt, biased=biased)
     marks = [int(round(b / dt)) for b in betas]
     nbatch = max(20, walkers // batch)
     per = walkers // nbatch
@@ -740,6 +751,30 @@ def checks(verbose=True):
         if verbose:
             print("        errors", " ".join(f"{e:.2e}" for e in err))
 
+    # the shift of the field and exp(x.xbar - xbar.xbar/2) is an identity: the
+    # weighted quadrature over one field must give the same average with or without
+    full = build("h2-631g")
+    ham = Ham(full.enuc, full.h, full.B[1:2], full.nelec)
+    trial = rhf_trial(full)
+    trial = Trial(ham, [(1.0, *[s[0] for s in trial.dets[0][1]])])
+    x, w = np.polynomial.hermite_e.hermegauss(40)
+    w = w / w.sum()
+    phi = [np.repeat(p, len(x), axis=0) for p in random_walkers(ham, 1, seed=2, scale=1.0)]
+    ovl, Lmix, _ = trial.estimate(phi, energy=False)
+    means = []
+    for biased in (True, False):
+        prop = Propagator(ham, 0.05, order=24, biased=biased)
+        _, ratio, cfb = prop.step(trial, phi, x[:, None], ovl, Lmix)
+        means.append(np.sum(w * np.exp(ratio + cfb)))
+    shift = np.abs(Propagator(ham, 0.05).force_bias(Lmix)).max()
+    diff = abs(means[0] - means[1])
+    record(
+        "h2-631g: force-bias shift leaves the average unchanged",
+        diff,
+        1e-10,
+        ok=diff <= 1e-10 and shift > 1e-2,  # and the shift must be a real one
+    )
+
     # exact trial: every local energy equals the FCI energy (H2, two determinants)
     ham = build("h2")
     e_fci, c = fci_solve(ham)
@@ -853,14 +888,22 @@ def command_free(args):
     exact = exact_beta(ham, trial_ci(trial), args.beta)
     t0 = time.time()
     num, den, mod = free_projection(
-        ham, trial, args.dt, args.beta, args.walkers, args.seed, args.batch, verbose=True
+        ham,
+        trial,
+        args.dt,
+        args.beta,
+        args.walkers,
+        args.seed,
+        args.batch,
+        verbose=True,
+        biased=not args.no_force_bias,
     )
     if args.save:
         np.savez(args.save, num=num, den=den, mod=mod, beta=args.beta, dt=args.dt)
     e, err = jackknife(num, den)
     print(
         f"free {args.system} dt={args.dt} walkers={args.walkers} seed={args.seed} "
-        f"fields={len(ham.B)} E_RHF={e_scf:.6f} E_FCI={e_fci:.6f} ({time.time() - t0:.0f} s)"
+        f"force_bias={not args.no_force_bias} fields={len(ham.B)} E_RHF={e_scf:.6f} E_FCI={e_fci:.6f} ({time.time() - t0:.0f} s)"
     )
     for k, b in enumerate(args.beta):
         phase = abs(den[:, k].sum()) / mod[:, k].sum()
@@ -980,6 +1023,7 @@ def main():
             p.add_argument("--beta", type=float, nargs="+", default=[2.0, 3.0, 4.0])
             p.add_argument("--batch", type=int, default=2000)
             p.add_argument("--save", help="write the batch sums to this .npz")
+            p.add_argument("--no-force-bias", action="store_true")
         else:
             p.add_argument("--eq", type=float, default=4.0)
             p.add_argument("--run", type=float, default=200.0)
