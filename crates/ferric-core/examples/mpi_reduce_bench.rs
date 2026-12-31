@@ -70,6 +70,7 @@ fn fnv1a(data: &[f64]) -> u64 {
 }
 
 fn main() {
+    ferric_core::blas_threads::init_threading();
     let ctx = ParallelContext::new();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let reps: usize = args.first().and_then(|a| a.parse().ok()).unwrap_or(1000);

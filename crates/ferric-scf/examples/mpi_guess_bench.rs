@@ -26,6 +26,7 @@ fn fnv1a(data: &[f64]) -> u64 {
 }
 
 fn main() {
+    ferric_core::blas_threads::init_threading();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(xyz), Some(basis)) = (args.first(), args.get(1)) else {
         eprintln!("usage: mpi_guess_bench MOL.xyz BASIS [reps]");

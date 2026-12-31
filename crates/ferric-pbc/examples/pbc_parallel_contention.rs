@@ -749,6 +749,7 @@ fn median(v: &mut [f64]) -> f64 {
 }
 
 fn main() -> Res<()> {
+    ferric_core::blas_threads::init_threading();
     let args = parse_args()?;
     let (phys, smt) = cpu_orders();
     let pins: Vec<usize> = match args.pin {
