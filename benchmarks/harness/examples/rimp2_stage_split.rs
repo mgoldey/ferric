@@ -5,7 +5,7 @@
 //! Run at RAYON_NUM_THREADS=1 and =12 and compare per-stage: anything that does
 //! not shrink is serial work, and serial work is what sets the Amdahl ceiling.
 //!
-//!   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=12 \
+//!   RAYON_NUM_THREADS=12 \
 //!     cargo run --release -p ferric-benchmarks --example rimp2_stage_split
 use std::time::Instant;
 

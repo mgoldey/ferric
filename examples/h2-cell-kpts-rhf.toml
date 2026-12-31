@@ -10,7 +10,7 @@
 # Energies are Hartree PER CELL.
 #
 # Seconds to run:
-#   OPENBLAS_NUM_THREADS=1 cargo run --release --bin ferric -- examples/h2-cell-kpts-rhf.toml
+#   cargo run --release --bin ferric -- examples/h2-cell-kpts-rhf.toml
 
 # PySCF 2.13 FFTDF pin (exxdiv='ewald', precision 1e-12): -1.0554196730 Ha/cell;
 # ferric agrees to 1.4e-9 (measured 2026-09-25).

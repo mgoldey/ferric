@@ -6,7 +6,7 @@
 //! and on the change and `diff` the `BITS` lines.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-mp2 --release --test lmp2_bits_probe \
+//! cargo test -p ferric-mp2 --release --test lmp2_bits_probe \
 //!     -- --ignored --nocapture 2>&1 | grep '^BITS' > bits.txt
 //! ```
 //!

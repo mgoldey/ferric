@@ -3,7 +3,7 @@
 //! are not covered).
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --release \
+//! cargo test -p ferric-cli --release \
 //!   --test validation_correlated_frequencies -- --ignored --nocapture
 //! ```
 //!

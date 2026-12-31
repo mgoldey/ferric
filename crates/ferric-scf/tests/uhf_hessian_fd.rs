@@ -4,7 +4,7 @@
 //! limit.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test uhf_hessian_fd
+//! cargo test -p ferric-scf --release --test uhf_hessian_fd
 //! ```
 //!
 //! # What is compared to what

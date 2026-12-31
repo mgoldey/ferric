@@ -11,7 +11,7 @@
 //! the compression ratio, and wall-time speedup — the real accuracy/cost curve to
 //! pick a production t_osv, replacing literature estimates with ferric numbers.
 //!
-//! Usage: OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
+//! Usage: RAYON_NUM_THREADS=1 \
 //!          cargo run --release -p ferric-rpa --example osv_scaling_sweep
 
 use ferric_core::basis;

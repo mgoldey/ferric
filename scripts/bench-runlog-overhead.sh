@@ -6,7 +6,7 @@
 # load reports the box, not the code. Check `uptime` first -- load average
 # should be near zero, and nothing else should be building.
 #
-#   OPENBLAS_NUM_THREADS=1 scripts/bench-runlog-overhead.sh
+#   scripts/bench-runlog-overhead.sh
 #
 # ---------------------------------------------------------------------------
 # WHY TWO MEASUREMENTS, AND WHY THE DIRECT ONE IS THE ANSWER

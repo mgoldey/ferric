@@ -29,7 +29,7 @@
 //! ZERO cuda-error / layout / pool-full / below-threshold / inside-worker
 //! fallbacks, so a device path that is silently refused cannot pass.
 //!
-//! Run: `OPENBLAS_NUM_THREADS=1 FERRIC_GPU_TESTS_REQUIRED=1 cargo test -p ferric-cc
+//! Run: `FERRIC_GPU_TESTS_REQUIRED=1 cargo test -p ferric-cc
 //! --features gpu --test gpu_ccsd_parity -- --nocapture` (wrap in the shared GPU lock).
 use ferric_cc::ccsd_closed_shell::ccsd_closed_shell;
 use ferric_cc::CcConfig;

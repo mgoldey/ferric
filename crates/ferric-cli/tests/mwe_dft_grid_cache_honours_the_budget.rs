@@ -42,8 +42,6 @@
 //! The observable is the guard's own refusal. A budget far too small for the
 //! grid must make a KS-DFT run FAIL with a budget message; before the fix it
 //! ran happily, because the config value never reached the sizing decision.
-//!
-//! Run with `OPENBLAS_NUM_THREADS=1` per the project's rayon/BLAS convention.
 
 use std::path::PathBuf;
 use std::process::Command;

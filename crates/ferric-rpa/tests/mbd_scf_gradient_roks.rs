@@ -29,8 +29,8 @@
 //! orbital Hessian then has a near-null rotation mode and the Z-vector PCG
 //! stops on ~zero curvature (the guard in `zvector_ks` reports it).
 //!
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --test mbd_scf_gradient_roks --release
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --test mbd_scf_gradient_roks --release \
+//!   cargo test -p ferric-rpa --test mbd_scf_gradient_roks --release
+//!   cargo test -p ferric-rpa --test mbd_scf_gradient_roks --release \
 //!     -- --ignored --nocapture
 
 use ferric_core::basis::{self, BasisSet};

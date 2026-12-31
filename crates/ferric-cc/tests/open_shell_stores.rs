@@ -5,7 +5,7 @@
 //! The storage policy is process-global, so everything runs in ONE test.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-cc --test open_shell_stores
+//! cargo test --release -p ferric-cc --test open_shell_stores
 //! ```
 
 use ferric_cc::adc2::{adc2_plan, adc2_singlets, Adc2Config, Adc2Shape};

@@ -10,7 +10,7 @@
 # already rewrapped. So every mutation here is VERIFIED APPLIED (grep after
 # patching, and again after the build starts) and VERIFIED REVERTED.
 #
-# Usage:  OPENBLAS_NUM_THREADS=1 bash scripts/queue/trah_aux_mutations.sh
+# Usage:  bash scripts/queue/trah_aux_mutations.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 export OPENBLAS_NUM_THREADS=1

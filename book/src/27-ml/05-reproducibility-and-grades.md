@@ -22,7 +22,7 @@ counts, and the two behave differently.
 | Region | BLAS threads | Set by |
 |---|---|---|
 | parallel regions (integrals, J/K builds, XC grid, frequency quadrature) | 1, unless `OPENBLAS_NUM_THREADS` is set | leave `OPENBLAS_NUM_THREADS` unset |
-| serial sections (Fock diagonalization, DIIS, orthogonalizer, density GEMMs) | the rayon thread count by default | `[parallel] blas_threads`, `ferric.set_blas_threads(n)`, `FERRIC_BLAS_THREADS` |
+| serial sections (Fock diagonalization, DIIS, orthogonalizer, density GEMMs) | the smaller of the physical cores and the rayon thread count by default | `[parallel] blas_threads`, `ferric.set_blas_threads(n)`, `FERRIC_BLAS_THREADS` |
 
 Reductions in ferric's own parallel loops fold in a fixed ascending order,
 so they are bit-identical across `RAYON_NUM_THREADS`

@@ -13,7 +13,7 @@
 //!   a bitwise-equal energy to the wrong reference, which these asserts reject.
 //!
 //! Command:
-//!   OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-scf --test scf_jk_reference
+//!   cargo test --release -p ferric-scf --test scf_jk_reference
 
 use ferric_core::basis::bundled;
 use ferric_core::mol::Molecule;

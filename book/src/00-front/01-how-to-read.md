@@ -113,7 +113,7 @@ To run every proof, each also under its recorded mutations (a mutation is a
 one-line change to the script that must turn it red):
 
 ```
-OPENBLAS_NUM_THREADS=1 uv run --no-sync pytest crates/ferric-python/tests/test_derivation_scripts.py -q
+uv run --no-sync pytest crates/ferric-python/tests/test_derivation_scripts.py -q
 ```
 
 The runner is `crates/ferric-python/tests/test_derivation_scripts.py`. It

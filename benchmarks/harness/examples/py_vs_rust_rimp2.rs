@@ -3,7 +3,7 @@
 //! Python-vs-Rust comparison never relies on subtracting a noisy ~100 s SCF.
 //!
 //! Run:
-//!   OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-benchmarks \
+//!   cargo run --release -p ferric-benchmarks \
 //!     --example py_vs_rust_rimp2 -- <xyz> <basis> <auxbasis>
 use std::time::Instant;
 

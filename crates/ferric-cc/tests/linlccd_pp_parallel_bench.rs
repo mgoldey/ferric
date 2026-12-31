@@ -1,7 +1,7 @@
 //! Wall-clock check for the parallelized LinLCCD ladder matvec (the pp/hh
 //! per-pair GEMMs, parallel over pairs in every CG iteration).
 //! #[ignore]d — RELEASE, quiet box:
-//!   RAYON_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cc \
+//!   RAYON_NUM_THREADS=1 cargo test -p ferric-cc \
 //!     --release --test linlccd_pp_parallel_bench -- --ignored --nocapture
 //! then again without RAYON_NUM_THREADS=1 to see the scaling.
 //! The energy is printed too, so a 1-thread vs N-thread pair also confirms

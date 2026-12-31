@@ -16,7 +16,7 @@
 # too with [optimize] cell (he-cell-kpts-relax.toml).
 #
 # Seconds to minutes to run:
-#   OPENBLAS_NUM_THREADS=1 cargo run --release --bin ferric -- examples/h2-cell-kpts-rks-opt.toml
+#   cargo run --release --bin ferric -- examples/h2-cell-kpts-rks-opt.toml
 
 [molecule]
 xyz = "testdata/molecules/h2_stretched.xyz"

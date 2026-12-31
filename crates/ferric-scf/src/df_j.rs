@@ -2484,7 +2484,7 @@ mod tests {
     }
 
     /// Timing demo, run explicitly:
-    ///   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --lib \
+    ///   cargo test -p ferric-scf --lib \
     ///     df_j_timing_chunked_vs_naive_demo -- --ignored --nocapture
     /// Min-of-3 wall time for the rayon-chunked `build` vs a naive per-block
     /// unchunked two-pass contraction (the pre-restructure algorithm, same

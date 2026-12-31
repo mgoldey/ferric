@@ -247,13 +247,13 @@ thread per child and warns.
 ### Running the test suite
 
 ```bash
-OPENBLAS_NUM_THREADS=1 cargo test --workspace
+cargo test --workspace
 ```
 
 `.cargo/config.toml` sets `OPENBLAS_NUM_THREADS=1` for cargo-invoked
 processes only when the variable is unset (its `[env]` entry has no
-`force = true`, so an exported value wins). The prefix above makes this command
-use 1 regardless of your shell; see [Threading](#threading). It also sets
+`force = true`, so an exported value wins); see [Threading](#threading). It also
+sets
 `FERRIC_BLAS_THREADS=1` (tests run concurrently in one process, and the BLAS
 thread count is process-wide) and `RUST_MIN_STACK` to 64 MiB.
 The Python binding tests are pytest, not cargo; see
@@ -373,7 +373,7 @@ PyPI.
 ```bash
 sudo apt-get install -y libopenmpi-dev openmpi-bin libclang-dev
 cargo build --release --workspace --features mpi
-mpirun -np 2 --bind-to none -x OPENBLAS_NUM_THREADS=1 ./target/release/ferric examples/water-rhf.toml
+mpirun -np 2 --bind-to none ./target/release/ferric examples/water-rhf.toml
 ```
 
 `libclang-dev` is needed by `mpi-sys`'s bindgen step. MPICH and Intel MPI are
@@ -403,7 +403,7 @@ Open MPI binds each rank to one core by default at 2 ranks
 `--map-by slot:PE=<threads>`:
 
 ```bash
-mpirun -np 2 --map-by slot:PE=3 -x OPENBLAS_NUM_THREADS=1 ./target/release/ferric input.toml
+mpirun -np 2 --map-by slot:PE=3 ./target/release/ferric input.toml
 ```
 
 ferric reads each rank's CPU affinity mask. When the mask holds fewer
@@ -435,7 +435,7 @@ The `ferric` command installed by the `ferric-mpi` wheel follows the same
 rules, with one difference: its rayon pool starts when the Python module is
 imported, before ferric knows the rank count, so it is not divided among the
 ranks. Set `RAYON_NUM_THREADS` yourself, for example
-`mpirun -np 2 --bind-to none -x RAYON_NUM_THREADS=3 -x OPENBLAS_NUM_THREADS=1 ferric input.toml`.
+`mpirun -np 2 --bind-to none -x RAYON_NUM_THREADS=3 ferric input.toml`.
 
 ### The CLI is the MPI entry point; the Python API is not
 
@@ -497,3 +497,27 @@ most MAX_THREADS); set it to 1 for results bit-identical across thread counts. S
 [Sharp bits](./sharp-bits.md#two-blas-thread-counts-parallel-regions-and-serial-sections).
 For throughput across many independent jobs, prefer many single-threaded
 processes over one multi-threaded job.
+
+### Which variable to set
+
+| Setting | What it controls | If unset |
+|---|---|---|
+| `RAYON_NUM_THREADS` | ferric's parallel loops | every logical CPU; an MPI run with several ranks on a node gives each `floor(physical cores / ranks)` |
+| `OMP_NUM_THREADS` | OpenMP loops in libxtb (Python `run_xtb_*`, `xtb` builds only); ferric neither sets nor reads it | the OpenMP runtime's default, usually every CPU |
+| `FERRIC_BLAS_THREADS` | BLAS in serial sections | the smaller of the physical core count and the rayon thread count |
+| `OPENBLAS_NUM_THREADS` | BLAS inside parallel regions | 1; leave it unset |
+
+`RAYON_NUM_THREADS` and `OMP_NUM_THREADS` are independent, so set both when
+one script uses ferric and xTB. On a 6-core node:
+
+```bash
+# one job
+RAYON_NUM_THREADS=6 ferric input.toml
+# MPI ranks x rayon threads: keep the product within the core count
+RAYON_NUM_THREADS=3 mpirun -np 2 --map-by slot:PE=3 ferric input.toml
+# xTB and ferric in one Python script, set before Python starts
+RAYON_NUM_THREADS=6 OMP_NUM_THREADS=6 python script.py
+```
+
+When xTB screens molecules in separate processes, divide the cores between
+the processes (`OMP_NUM_THREADS=1` for one process per core).

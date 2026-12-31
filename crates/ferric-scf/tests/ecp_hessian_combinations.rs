@@ -2,7 +2,7 @@
 //! the base suite (`ecp_hessian.rs`) does not cover (issue #406).
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test ecp_hessian_combinations
+//! cargo test -p ferric-scf --release --test ecp_hessian_combinations
 //! ```
 //!
 //! # What is tested, and what each anchor can and cannot see

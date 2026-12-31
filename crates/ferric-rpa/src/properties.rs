@@ -107,9 +107,9 @@ use per_atom::{BAND_BUDGET_DENOM, BAND_BUDGET_NUMER};
 /// `par_iter` regions — this also removes `dgetrf` from this hot path
 /// entirely (`dgetrf` under
 /// OpenBLAS with >1 thread inside a rayon parallel region is a known
-/// segfault/corruption class; `OPENBLAS_NUM_THREADS=1` is still required as
-/// a structural convention, but this at least removes one more LU call from
-/// the hottest of these regions).
+/// segfault/corruption class; one BLAS thread in parallel regions, which
+/// `init_threading` sets, is still the structural convention, but this at
+/// least removes one more LU call from the hottest of these regions).
 ///
 /// A Cholesky failure here means `dpotrf` detected a non-positive-definite
 /// matrix — for a genuinely valid ε̃ this is mathematically impossible, so

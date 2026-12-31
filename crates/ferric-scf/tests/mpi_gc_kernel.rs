@@ -4,7 +4,7 @@
 //! CI `mpi` job runs it at 1, 2 and 3 ranks):
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --features mpi \
+//! cargo test -p ferric-scf --features mpi \
 //!     --test mpi_gc_kernel --no-run
 //! mpirun -np 2 <path-to-test-binary> mpi_gc_kernel --nocapture --test-threads=1
 //! ```

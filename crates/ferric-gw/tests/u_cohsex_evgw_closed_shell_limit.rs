@@ -46,7 +46,7 @@
 //! branches would break this limit even though it's invisible to the
 //! OH/CH₃/NH₂ G0W0-only PySCF cross-check.
 //!
-//! Run: OPENBLAS_NUM_THREADS=1 cargo test -p ferric-gw --release --ignored \
+//! Run: cargo test -p ferric-gw --release --ignored \
 //!      u_cohsex_evgw_closed_shell_limit
 
 use ferric_core::basis;

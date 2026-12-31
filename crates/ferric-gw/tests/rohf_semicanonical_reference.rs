@@ -27,7 +27,7 @@
 //!   Fock constructions agree to the SCF convergence level). Fails on the pre-fix tree,
 //!   where `direct` equalled `legacy`.
 //!
-//! Run: `OPENBLAS_NUM_THREADS=1 cargo test -p ferric-gw --release --test
+//! Run: `cargo test -p ferric-gw --release --test
 //! rohf_semicanonical_reference -- --include-ignored --nocapture`
 
 use std::path::PathBuf;

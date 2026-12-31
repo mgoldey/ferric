@@ -294,7 +294,7 @@ once inside the SCF and once from the standalone energy with the SCF's
 volume ratios.
 
 ```python
-# Standalone; run from the ferric repo root with OPENBLAS_NUM_THREADS=1.
+# Standalone; run from the ferric repo root.
 import ferric
 
 BOHR = 0.529177210903

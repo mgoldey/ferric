@@ -6,7 +6,7 @@
 //! number of elements whose bits differ from the frozen serial loop.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=6 \
+//! RAYON_NUM_THREADS=6 \
 //!   cargo run --release -p ferric-pbc --example exchange_block_bench -- 168 672
 //! ```
 

@@ -5,7 +5,7 @@
 //! neutral RHF / GW), instead of the opaque "FAILED" summary.
 //!
 //! Run:
-//!   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=12 cargo run --release \
+//!   RAYON_NUM_THREADS=12 cargo run --release \
 //!     --example gw100_fail_probe -p ferric-benchmarks aug-cc-pvdz
 
 use ferric_core::basis;

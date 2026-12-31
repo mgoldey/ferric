@@ -20,7 +20,7 @@
 //! (<1e-9 at these thresholds), which is what the bar allows.
 //!
 //! Commands:
-//!   OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-scf --test pluggable_k_incremental
+//!   cargo test --release -p ferric-scf --test pluggable_k_incremental
 //!   (benzene: add `-- --include-ignored`)
 
 use ferric_core::basis;

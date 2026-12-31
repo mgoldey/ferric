@@ -5,7 +5,7 @@
 //! `#[ignore]`d:
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-tddft --test validation_tddft_open_shell \
+//! cargo test --release -p ferric-tddft --test validation_tddft_open_shell \
 //!     -- --ignored --nocapture --test-threads=1
 //! ```
 //!

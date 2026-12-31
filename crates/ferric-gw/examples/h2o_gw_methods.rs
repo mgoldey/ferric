@@ -1,7 +1,7 @@
 //! Compare G0W0, COHSEX, evGW₀, evGW first-IP on H₂O/cc-pVDZ.
 //!
 //! Run:
-//!   OPENBLAS_NUM_THREADS=1 cargo run --release --example h2o_gw_methods -p ferric-gw
+//!   cargo run --release --example h2o_gw_methods -p ferric-gw
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;

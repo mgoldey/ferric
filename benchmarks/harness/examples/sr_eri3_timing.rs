@@ -21,7 +21,7 @@
 //! what the production path would pay), so the ratio is honest end-to-end.
 //!
 //! Run:
-//!   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
+//!   RAYON_NUM_THREADS=1 \
 //!     cargo run --release -p ferric-integrals --example sr_eri3_timing
 
 use std::time::Instant;

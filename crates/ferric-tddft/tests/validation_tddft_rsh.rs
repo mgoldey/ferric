@@ -4,7 +4,7 @@
 //! `scripts/validation/gen_tddft_rsh_refs.py`. Every case is `#[ignore]`d:
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-tddft --test validation_tddft_rsh \
+//! cargo test --release -p ferric-tddft --test validation_tddft_rsh \
 //!     -- --ignored --nocapture --test-threads=1
 //! ```
 //!

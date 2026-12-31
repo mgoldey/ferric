@@ -1,7 +1,7 @@
 //! Analytic RHF/UHF Hessian in a uniform external electric field (issue #286).
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test field_hessian
+//! cargo test -p ferric-scf --release --test field_hessian
 //! ```
 //!
 //! The field-density GRADIENT term is itself a finite difference of the dipole

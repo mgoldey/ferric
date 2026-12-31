@@ -5,7 +5,7 @@
 //! Runs only in the weekly `validation` CI job (and on demand):
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo nextest run -p ferric-rpa --release \
+//! cargo nextest run -p ferric-rpa --release \
 //!     --test validation_rs_mp2_rpa_pyscf --run-ignored only -E 'binary(/^validation_/)'
 //! ```
 //!

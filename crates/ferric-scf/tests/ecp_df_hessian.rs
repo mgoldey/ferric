@@ -3,7 +3,7 @@
 //! PySCF comparisons are in `validation_ecp_df_hessian.rs`.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test ecp_df_hessian
+//! cargo test -p ferric-scf --release --test ecp_df_hessian
 //! ```
 //!
 //! # Why this composes

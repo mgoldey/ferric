@@ -26,7 +26,7 @@
 //! (all refused), and anything beyond water and formaldehyde / 6-31G.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-tddft --test validation_drpa \
+//! cargo test --release -p ferric-tddft --test validation_drpa \
 //!     -- --ignored --nocapture --test-threads=1
 //! ```
 

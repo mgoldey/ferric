@@ -62,8 +62,8 @@
 //! BITWISE on the same molecular intermediates. Regression to run anyway:
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-rpa --lib
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-rpa \
+//! cargo test --release -p ferric-rpa --lib
+//! cargo test --release -p ferric-rpa \
 //!     --test pdep_rpa --test dense_vs_projected --test freq_quad_parallel \
 //!     --test mwe_rpa_pool_is_inert_without_a_pool --test p5_parallel_determinism
 //! ```

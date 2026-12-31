@@ -21,7 +21,7 @@
 //!     which must match to the tolerance documented below.
 //!
 //! Build the test binary, then launch it:
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --features mpi \
+//!   cargo test -p ferric-rpa --features mpi \
 //!       --test mpi_rpa_freq_banding --no-run
 //!   mpirun -np 2 <path-to-test-binary> --nocapture --test-threads=1
 //!
@@ -359,7 +359,7 @@ fn mpi_rpa_cross_rank_agreement_benzene() {
 /// measure here, the win is wall-clock).
 ///
 /// `#[ignore]` — run explicitly under mpirun:
-///   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --features mpi \
+///   cargo test -p ferric-rpa --features mpi \
 ///       --test mpi_rpa_freq_banding --no-run
 ///   mpirun -np 1 <bin> mpi_rpa_freq_compute_probe --ignored --nocapture --test-threads=1
 ///   mpirun -np 2 <bin> mpi_rpa_freq_compute_probe --ignored --nocapture --test-threads=1

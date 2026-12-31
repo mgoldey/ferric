@@ -3,7 +3,7 @@
 //! Runs only in the weekly `validation` CI job (and on demand):
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo nextest run -p ferric-ci --test validation_casci \
+//! cargo nextest run -p ferric-ci --test validation_casci \
 //!     --run-ignored only -E 'binary(/^validation_/)'
 //! ```
 //!

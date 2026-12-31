@@ -1,7 +1,7 @@
 //! The free-atom volume (the TS / MBD@rsSCS ratio denominator) is a property
 //! of the ISOLATED atom: the molecule's environment must not reach it.
 //!
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --test free_atom_volume_environment
+//!   cargo test -p ferric-rpa --test free_atom_volume_environment
 
 use ferric_core::basis;
 use ferric_core::external_potential::{ExternalPotential, PointCharge};

@@ -30,7 +30,7 @@
 //!     box, so run it separately from the H2 probe.
 //!
 //! Run with:
-//!   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
+//!   RAYON_NUM_THREADS=1 \
 //!     cargo test -p ferric-mp2 --release --test ri_noise_floor_atz -- --ignored --nocapture
 
 use ferric_core::basis;

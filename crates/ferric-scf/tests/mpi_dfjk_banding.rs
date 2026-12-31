@@ -14,7 +14,7 @@
 //!     partial J/K did not sum back to the full matrix.
 //!
 //! Build the test binary, then launch it:
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --features mpi \
+//!   cargo test -p ferric-scf --features mpi \
 //!       --test mpi_dfjk_banding --no-run
 //!   mpirun -np 2 <path-to-test-binary> --nocapture --test-threads=1
 //!
@@ -200,7 +200,7 @@ fn mpi_df_b3lyp_water_and_benzene_banded() {
 ///
 /// `#[ignore]` because it needs a large in-core budget and is meant to be run
 /// explicitly under mpirun:
-///   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --features mpi \
+///   cargo test -p ferric-scf --features mpi \
 ///       --test mpi_dfjk_banding --no-run
 ///   mpirun -np 1 <bin> mpi_dfk_band_memory_probe --ignored --nocapture --test-threads=1
 ///   mpirun -np 2 <bin> mpi_dfk_band_memory_probe --ignored --nocapture --test-threads=1

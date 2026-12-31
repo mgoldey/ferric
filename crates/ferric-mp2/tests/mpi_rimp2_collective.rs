@@ -4,7 +4,7 @@
 //! returns the shared reference's total energy on every rank.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-mp2 --features mpi \
+//! cargo test -p ferric-mp2 --features mpi \
 //!     --test mpi_rimp2_collective --no-run
 //! mpirun --bind-to none -np 2 <bin> --nocapture --test-threads=1
 //! ```

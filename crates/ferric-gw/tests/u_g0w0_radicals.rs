@@ -36,7 +36,7 @@
 //! still being ~15× tighter than the old (Koopmans−5, +1) eV sanity window and
 //! a real quantitative pin rather than a range band.
 //!
-//! Run: OPENBLAS_NUM_THREADS=1 cargo test -p ferric-gw --release --ignored u_g0w0_radicals
+//! Run: cargo test -p ferric-gw --release --ignored u_g0w0_radicals
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;

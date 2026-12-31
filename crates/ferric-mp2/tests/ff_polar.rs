@@ -272,7 +272,7 @@ fn bounds_for(_ctx: &ParallelContext, obs: &PreparedBasis) -> SchwarzBounds {
 // is a real, reportable result.
 //
 // Run (RELEASE — debug is ~40× slower, see ff_polar Z-vector cost):
-//   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=2 cargo test --release \
+//   RAYON_NUM_THREADS=2 cargo test --release \
 //     -p ferric-mp2 --test ff_polar test_a_generalization -- --nocapture --ignored
 // ---------------------------------------------------------------------------
 #[test]

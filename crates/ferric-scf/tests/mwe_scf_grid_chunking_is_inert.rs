@@ -83,8 +83,6 @@
 //! GENERAL RULE this cost: a cross-machine bit-identity assertion is only valid
 //! for a quantity with NO upstream floating-point dependence. Anything
 //! downstream of an SCF is not such a quantity.
-//!
-//! Run with `OPENBLAS_NUM_THREADS=1` per the project's rayon/BLAS convention.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;

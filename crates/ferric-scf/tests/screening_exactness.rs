@@ -179,7 +179,7 @@
 //! Default gate (alkane_4 + alkane_8):
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 FERRIC_MEM_BUDGET_GB=2 \
+//! FERRIC_MEM_BUDGET_GB=2 \
 //!   scripts/ferric-limited --max=4G --high=3600M -- \
 //!   cargo test -p ferric-scf --test screening_exactness --release
 //! ```
@@ -189,7 +189,7 @@
 //! should; run it explicitly with:
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 FERRIC_MEM_BUDGET_GB=2 \
+//! FERRIC_MEM_BUDGET_GB=2 \
 //!   scripts/ferric-limited --max=4G --high=3600M -- \
 //!   cargo test -p ferric-scf --test screening_exactness --release \
 //!   -- --ignored --nocapture link_k_thresh_sweep_alkane_12
@@ -1058,7 +1058,7 @@ fn directjk_matches_pyscf_alkane_8() {
 /// Measured: still running at 69 minutes when abandoned. Run it deliberately:
 ///
 /// ```text
-/// OPENBLAS_NUM_THREADS=1 FERRIC_MEM_BUDGET_GB=2 \
+/// FERRIC_MEM_BUDGET_GB=2 \
 ///   scripts/ferric-limited --max=4G --high=3600M -- \
 ///   cargo test -p ferric-scf --test screening_exactness --release \
 ///   -- --ignored --nocapture directjk_matches_pyscf_alkane_8_unscreened

@@ -23,7 +23,7 @@
 //!     `mpi_rpa_freq_compute_probe` table format).
 //!
 //! Build the test binary, then launch it:
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-gw --features mpi \
+//!   cargo test -p ferric-gw --features mpi \
 //!       --test mpi_gw_qp_banding --no-run
 //!   mpirun -np 1 <path-to-test-binary> --nocapture --test-threads=1
 //!   mpirun -np 2 <path-to-test-binary> --nocapture --test-threads=1
@@ -485,7 +485,7 @@ fn mpi_gw_contour_matches_serial_water_g0w0() {
 /// replicated per rank)).
 ///
 /// `#[ignore]` — run explicitly under mpirun:
-///   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-gw --features mpi \
+///   cargo test -p ferric-gw --features mpi \
 ///       --test mpi_gw_qp_banding --no-run
 ///   mpirun -np 1 <bin> mpi_gw_qp_compute_probe --ignored --nocapture --test-threads=1
 ///   mpirun -np 2 <bin> mpi_gw_qp_compute_probe --ignored --nocapture --test-threads=1

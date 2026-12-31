@@ -34,12 +34,12 @@
 //! # Byte-identity of the ferric-mp2 seams (run with this file)
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-mp2 --lib \
+//! cargo test --release -p ferric-mp2 --lib \
 //!     lmp2_amplitude::tests ragged::tests
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-mp2 \
+//! cargo test --release -p ferric-mp2 \
 //!     --test lmp2_amplitude --test lmp2_direct --test drpa_amplitude \
 //!     --test drpa_direct --test ragged_ring_identity
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-cc \
+//! cargo test --release -p ferric-cc \
 //!     --test linlccd_amplitude --test linlccd_direct
 //! ```
 

@@ -77,7 +77,7 @@ read the `result` record ([Run logs](run-logs.md)).
 3. **MPI is a workspace feature, not a CLI one.** `ferric-cli` has no `mpi`
    feature of its own, so `-p ferric-cli --features mpi` fails. The working
    build is `cargo build --release --workspace --features mpi`. Launch with
-   `mpirun -np N --bind-to none -x OPENBLAS_NUM_THREADS=1 ferric input.toml`:
+   `mpirun -np N --bind-to none ferric input.toml`:
    without `--bind-to none` Open MPI pins each of 2 ranks to one core, and
    ferric caps that rank to one thread and warns. Without `RAYON_NUM_THREADS`
    each rank takes `floor(physical cores / ranks on the node)` threads. Only

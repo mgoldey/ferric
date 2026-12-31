@@ -1,7 +1,7 @@
 //! MEASUREMENT (not a gate): the free-atom volume on the production
 //! Becke-Lebedev grid and on the bounding-box lattice.
 //!
-//!   OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-rpa \
+//!   cargo test --release -p ferric-rpa \
 //!       --test measure_free_atom_quadratures -- --ignored --nocapture
 
 use ferric_core::basis;

@@ -167,7 +167,7 @@ fn fingerprint(tag: &str, r: &OptimizeResult) {
 /// # Re-recording the band constants
 ///
 /// ```text
-/// OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf \
+/// cargo test -p ferric-scf \
 ///   --test internal_coord_optimize \
 ///   cartesian_path_is_reproducible_and_matches_the_recorded_path -- --nocapture
 /// ```
@@ -661,7 +661,7 @@ fn iteration_count_ledger() {
 /// systems and would be noise on a loaded box. Run it deliberately:
 ///
 /// ```text
-/// OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release \
+/// cargo test -p ferric-scf --release \
 ///   --test internal_coord_optimize floppy_system_iteration_ledger \
 ///   -- --ignored --nocapture
 /// ```

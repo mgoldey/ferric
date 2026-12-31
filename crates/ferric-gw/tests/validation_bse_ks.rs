@@ -3,7 +3,7 @@
 //! `run_bse_tda_ks_on`.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-gw --release --test validation_bse_ks \
+//! cargo test -p ferric-gw --release --test validation_bse_ks \
 //!     -- --ignored --nocapture --test-threads=1
 //! ```
 //!

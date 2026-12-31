@@ -163,7 +163,7 @@ are the molecular and pair $C_6$ of water at RHF/cc-pVDZ from each, from the
 `589b50832` build:
 
 ```python
-# Standalone; run from the ferric repo root with OPENBLAS_NUM_THREADS=1.
+# Standalone; run from the ferric repo root.
 import numpy as np
 import ferric
 
