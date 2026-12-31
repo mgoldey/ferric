@@ -416,6 +416,7 @@ def phaseless(
     qr_time=0.1,
     pop_time=0.2,
     verbose=False,
+    start=None,
 ):
     """Phaseless AFQMC. Returns per-block (sum w E, sum w) after equilibration."""
     prop = Propagator(ham, dt)
@@ -426,7 +427,7 @@ def phaseless(
     measure_every = every(0.1)
     fields = Fields(seed, range(walkers), len(ham.B))
     comb_rng = np.random.Generator(np.random.Philox(key=[seed, 2**63]))
-    phi = initial_walkers(trial, walkers)
+    phi = initial_walkers(trial, walkers) if start is None else start
     weight = np.ones(walkers)
     ovl, Lmix, el = trial.estimate(phi)
     e_shift = el[0].real
@@ -747,6 +748,22 @@ def checks(verbose=True):
     el = exact.estimate(random_walkers(ham, 5))[2]
     record("h2: exact trial, local energy - E_FCI", np.abs(el - e_fci).max(), 1e-9)
 
+    # the whole phaseless loop with the exact trial: no bias, no variance
+    for name in ("h2", "h2-stretched"):
+        ham = build(name)
+        e_fci, c = fci_solve(ham)
+        u, s, vt = np.linalg.svd(c)
+        exact = Trial(ham, [(s[k], u[:, k : k + 1], vt[k : k + 1].T) for k in range(2)])
+        # start off the trial: a determinant of an exact trial can be orthogonal to it
+        start = orthonormalise(random_walkers(ham, 20, seed=8, scale=0.1))
+        start = [p.real.astype(complex) for p in start]
+        blocks = phaseless(ham, exact, 0.02, 20, 1.0, 3.0, seed=2, start=start)
+        record(
+            f"{name}: phaseless with the exact trial - E_FCI",
+            np.abs(blocks[:, 0] / blocks[:, 1] - e_fci).max(),
+            1e-9,
+        )
+
     # UHF trial on stretched H2: local energy equals the UHF energy
     ham = build("h2-stretched")
     e_u, ta, tb, _ = scf_on_integrals(ham, unrestricted=True)
@@ -867,6 +884,8 @@ def command_phaseless(args):
     blocks = phaseless(
         ham, trial, args.dt, args.walkers, args.eq, args.run, args.seed, verbose=args.verbose
     )
+    if args.save:
+        np.savez(args.save, blocks=blocks, dt=args.dt, walkers=args.walkers)
     rows, err, plateau = blocking(blocks)
     e = blocks[:, 0].sum() / blocks[:, 1].sum()
     print(
@@ -880,6 +899,23 @@ def command_phaseless(args):
     print("  blocking (blocks merged, n, err, err of err):")
     for size, n, se, see in rows:
         print(f"    {size:4d} {n:5d} {se:.6f} {see:.6f}")
+
+
+def command_fit_phaseless(args):
+    """E(dt) = E0 + a dt through saved phaseless runs (all one walker number)."""
+    e_fci = fci_solve(build(args.system))[0]
+    points = []
+    for path in args.files:
+        with np.load(path) as f:
+            blocks, dt, walkers = f["blocks"], float(f["dt"]), int(f["walkers"])
+        err = blocking(blocks)[1]
+        points.append((dt, walkers, blocks[:, 0].sum() / blocks[:, 1].sum(), err))
+    points.sort()
+    for dt, walkers, e, err in points:
+        print(f"  dt={dt} walkers={walkers}: {e:.6f} +- {err:.6f}  bias={1e3 * (e - e_fci):+.3f} mHa")
+    dt, _, e, err = map(np.array, zip(*points))
+    if len(set(dt)) >= 3:
+        fit_line(f"{args.system} phaseless", dt, e, err, e_fci)
 
 
 def command_fit(args):
@@ -949,7 +985,11 @@ def main():
             p.add_argument("--run", type=float, default=200.0)
             p.add_argument("--trial", choices=("rhf", "uhf"), default="rhf")
             p.add_argument("--verbose", action="store_true")
+            p.add_argument("--save", help="write the block sums to this .npz")
     p = sub.add_parser("fit")
+    p.add_argument("system", choices=SYSTEMS)
+    p.add_argument("files", nargs="+")
+    p = sub.add_parser("fit-phaseless")
     p.add_argument("system", choices=SYSTEMS)
     p.add_argument("files", nargs="+")
     args = ap.parse_args()
@@ -964,6 +1004,8 @@ def main():
         command_mutants()
     elif args.cmd == "free":
         command_free(args)
+    elif args.cmd == "fit-phaseless":
+        command_fit_phaseless(args)
     elif args.cmd == "fit":
         command_fit(args)
     else:
