@@ -101,6 +101,7 @@ mod reference_file;
 mod response_modes;
 mod rpa;
 mod rpa_full;
+mod rt;
 mod scf;
 mod scf_defaults;
 mod system;
@@ -2343,6 +2344,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_gw_functions(m)?;
     add_capability_functions(m)?;
     m.add_function(wrap_pyfunction!(run_tddft, m)?)?;
+    rt::register(m)?;
     m.add_function(wrap_pyfunction!(compute_eri3, m)?)?;
     register_mo_pieces(m)?;
     register_device_and_geometry(m)?;

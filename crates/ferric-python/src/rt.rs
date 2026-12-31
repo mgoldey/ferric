@@ -1,0 +1,260 @@
+//! Python binding of real-time propagation (`run_rt_tddft`): the converged
+//! closed-shell reference, then `ferric_rt::run_rt`, the code the CLI kind
+//! `rt-tddft` runs. Atomic units throughout.
+
+use super::*;
+use crate::reference_file::{solve_ks_ladder_reference, solve_rhf_reference};
+use crate::system::prepare;
+use ferric_core::certificate::Certificate;
+use ferric_core::parallel::ParallelContext;
+use ferric_rt::{
+    default_damping, run_rt, uniform_omegas, ExternalField, Pulse, PulseSettings, RtConfig,
+    RtResult, DEFAULT_N_OMEGA, DEFAULT_OMEGA_MAX,
+};
+use numpy::{PyArray1, PyArray2};
+
+/// Add `run_rt_tddft` and `RtResult` to the module.
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyRtResult>()?;
+    m.add_function(wrap_pyfunction!(run_rt_tddft, m)?)
+}
+
+/// Result of `run_rt_tddft`: `n_steps + 1` samples from `t = 0` (after the
+/// kick, if there is one).
+#[pyclass(frozen)]
+#[pyo3(name = "RtResult")]
+pub(crate) struct PyRtResult {
+    rt: RtResult,
+    /// Energy of the SCF the propagation starts from.
+    #[pyo3(get)]
+    scf_energy: f64,
+    certificate_data: Certificate,
+}
+
+/// `(n_samples, 3)` from the samples.
+fn rows<'py>(py: Python<'py>, v: &[[f64; 3]]) -> Bound<'py, PyArray2<f64>> {
+    let a = ndarray::Array2::from_shape_fn((v.len(), 3), |(k, q)| v[k][q]);
+    PyArray2::from_owned_array(py, a)
+}
+
+#[pymethods]
+impl PyRtResult {
+    #[getter]
+    fn times<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.rt.times)
+    }
+    /// Total dipole moment about the coordinate origin, `(n_samples, 3)`.
+    #[getter]
+    fn dipole<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+        rows(py, &self.rt.dipole)
+    }
+    /// Energy without the field interaction, nuclear repulsion included.
+    #[getter]
+    fn energy<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.rt.energy)
+    }
+    /// The applied field, `(n_samples, 3)`; a delta kick is not sampled.
+    #[getter]
+    fn field<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+        rows(py, &self.rt.field)
+    }
+    /// Electron count `Tr[D S]`.
+    #[getter]
+    fn electrons<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.rt.electrons)
+    }
+    /// Largest element of `(C'C - 1)`.
+    #[getter]
+    fn idempotency_error<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.rt.idempotency_error)
+    }
+    /// Fock builds spent on the midpoint iterations.
+    #[getter]
+    fn midpoint_builds(&self) -> usize {
+        self.rt.midpoint_builds
+    }
+    #[getter]
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        crate::certificate_dict(py, &self.certificate_data)
+    }
+    /// Absorption spectrum of a delta-kick run along the kick: `(omega,
+    /// polarizability, strength)` arrays. `damping` defaults to 4 / (total
+    /// time).
+    #[pyo3(signature = (damping=None, omega_max=DEFAULT_OMEGA_MAX, n_omega=DEFAULT_N_OMEGA))]
+    #[allow(clippy::type_complexity)]
+    fn spectrum<'py>(
+        &self,
+        py: Python<'py>,
+        damping: Option<f64>,
+        omega_max: f64,
+        n_omega: usize,
+    ) -> PyResult<(
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<num_complex::Complex64>>,
+        Bound<'py, PyArray1<f64>>,
+    )> {
+        let damping = damping
+            .unwrap_or_else(|| default_damping(self.rt.times.last().copied().unwrap_or(0.0)));
+        let points = self
+            .rt
+            .spectrum(damping, &uniform_omegas(omega_max, n_omega))
+            .map_err(make_err)?;
+        Ok((
+            PyArray1::from_vec(py, points.iter().map(|p| p.omega).collect()),
+            PyArray1::from_vec(py, points.iter().map(|p| p.polarizability).collect()),
+            PyArray1::from_vec(py, points.iter().map(|p| p.strength).collect()),
+        ))
+    }
+    fn __repr__(&self) -> String {
+        format!(
+            "RtResult(n_samples={}, t_final={:.3}, midpoint_builds={})",
+            self.rt.times.len(),
+            self.rt.times.last().copied().unwrap_or(0.0),
+            self.rt.midpoint_builds
+        )
+    }
+}
+
+/// Real-time Hartree-Fock or Kohn-Sham propagation of a closed-shell molecule
+/// with fixed nuclei, from its own SCF ground state.
+///
+/// `functional` as in `run_dft` (LDA, GGA or global hybrid; `None` is
+/// Hartree-Fock). `field` is `"kick"` (`strength`, default 1e-3), `"cw"`
+/// (`amplitude`, `omega`, `phase`), `"gaussian"` (also `center`, `width`) or
+/// `"off"`, polarized along `direction`. Exact four-centre J and K.
+#[pyfunction]
+#[pyo3(signature = (
+    mol, basis_set, functional=None, *, field="kick", direction=(0.0, 0.0, 1.0),
+    strength=None, amplitude=None, omega=None, center=None, width=None, phase=None,
+    dt=0.05, n_steps=1000, midpoint_tol=1e-9, midpoint_max_iter=50,
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
+    grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None,
+    grid_partition=None, point_charges=None,
+))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_rt_tddft(
+    py: Python<'_>,
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    functional: Option<&str>,
+    field: &str,
+    direction: (f64, f64, f64),
+    strength: Option<f64>,
+    amplitude: Option<f64>,
+    omega: Option<f64>,
+    center: Option<f64>,
+    width: Option<f64>,
+    phase: Option<f64>,
+    dt: f64,
+    n_steps: usize,
+    midpoint_tol: f64,
+    midpoint_max_iter: usize,
+    scf_max_iter: Option<usize>,
+    scf_energy_conv: Option<f64>,
+    scf_density_conv: Option<f64>,
+    grid_radial: Option<usize>,
+    grid_angular: Option<usize>,
+    grid_prune: Option<&str>,
+    grid_weight_cut: Option<f64>,
+    grid_partition: Option<&str>,
+    point_charges: Option<Vec<(f64, f64, f64, f64)>>,
+) -> PyResult<PyRtResult> {
+    let input =
+        |e: ferric_core::FerricError| crate::errors::input_err(format!("run_rt_tddft: {e}"));
+    let settings = PulseSettings {
+        strength,
+        amplitude,
+        omega,
+        center,
+        width,
+        phase,
+    };
+    let pulse = Pulse::from_settings(field, settings).map_err(input)?;
+    let rt = RtConfig {
+        dt,
+        n_steps,
+        field: ExternalField::new(pulse, [direction.0, direction.1, direction.2]).map_err(input)?,
+        midpoint_tol,
+        midpoint_max_iter,
+    };
+    if !(dt.is_finite() && dt > 0.0) || n_steps == 0 {
+        return Err(crate::errors::input_err(
+            "run_rt_tddft: dt must be positive and n_steps at least 1",
+        ));
+    }
+    if mol.inner.multiplicity != 1 {
+        return Err(crate::errors::input_err(
+            "run_rt_tddft: closed-shell only (multiplicity 1)",
+        ));
+    }
+    if let Some(name) = functional {
+        ferric_rt::check_functional(name).map_err(input)?;
+    } else if grid_radial.is_some()
+        || grid_angular.is_some()
+        || grid_prune.is_some()
+        || grid_weight_cut.is_some()
+        || grid_partition.is_some()
+    {
+        return Err(crate::errors::input_err(
+            "run_rt_tddft: the grid_* settings set the Kohn-Sham grid, and functional=None \
+             (Hartree-Fock) builds none",
+        ));
+    }
+    let mut cfg = RhfConfig::default().with_external_potential(
+        build_external_potential_with_smeared(point_charges, None, None),
+    );
+    cfg.set_correlated_density_conv();
+    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut cfg);
+    let sys = prepare(py, mol, basis_set)?;
+    let scf = if let Some(name) = functional {
+        cfg =
+            crate::mp2::ks_reference_config(cfg, name, None, &crate::DfAuxKwargs::new(None, None))?;
+        cfg.dft_grid = resolve_dft_grid_with_cut(
+            Some(name),
+            grid_radial,
+            grid_angular,
+            grid_prune,
+            grid_weight_cut,
+            grid_partition,
+        )?;
+        let plan = crate::scf::reference_plan_for("run_rt_tddft", None, &cfg, sys.mol(), false)?;
+        solve_ks_ladder_reference(None, &sys, &cfg, &plan)?.0
+    } else {
+        let plan = crate::scf::reference_plan_for("run_rt_tddft", None, &cfg, sys.mol(), false)?;
+        solve_rhf_reference(None, "run_rt_tddft", &sys, &cfg, &plan)?.0
+    };
+    let scf = scf.into_converged().map_err(make_err)?;
+    // Only Rust values are borrowed, so the GIL is released for the run.
+    let r = py
+        .detach(|| {
+            run_rt(
+                &ParallelContext::default(),
+                sys.mol(),
+                sys.basis(),
+                sys.bounds(),
+                &cfg,
+                &scf,
+                &rt,
+            )
+        })
+        .map_err(make_err)?;
+    let reference = reference_certificate(sys.mol(), &scf, &cfg, &basis_set.inner);
+    let certificate_data = Certificate::for_method_kind("rt-tddft")
+        .with_build(ferric_core::certificate::BuildStamp::new(
+            ferric_build_info::VERSION,
+            ferric_build_info::COMMIT,
+            ferric_build_info::DIRTY,
+        ))
+        .with_approximation(
+            "integrator",
+            "second-order Magnus, self-consistent midpoint",
+        )
+        .with_approximation("time-step", format!("dt = {dt} au, {n_steps} steps"))
+        .with_approximation("exchange", "exact four-centre J and K")
+        .with_reference(&reference);
+    Ok(PyRtResult {
+        scf_energy: scf.energy,
+        rt: r,
+        certificate_data,
+    })
+}

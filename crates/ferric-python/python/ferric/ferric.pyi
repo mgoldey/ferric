@@ -10042,6 +10042,67 @@ def run_tdhf_static_polarizability(
     """
     ...
 
+class RtResult:
+    """Result of `run_rt_tddft`: `n_steps + 1` samples from t = 0 (after the
+    kick, if there is one). Atomic units."""
+
+    @property
+    def scf_energy(self) -> float: ...
+    @property
+    def times(self) -> NDArray[np.float64]: ...
+    @property
+    def dipole(self) -> NDArray[np.float64]:
+        """Total dipole moment about the coordinate origin, (n_samples, 3)."""
+    @property
+    def energy(self) -> NDArray[np.float64]:
+        """Energy without the field interaction, nuclear repulsion included."""
+    @property
+    def field(self) -> NDArray[np.float64]:
+        """Applied field, (n_samples, 3); a delta kick is not sampled."""
+    @property
+    def electrons(self) -> NDArray[np.float64]: ...
+    @property
+    def idempotency_error(self) -> NDArray[np.float64]: ...
+    @property
+    def midpoint_builds(self) -> int: ...
+    @property
+    def certificate(self) -> dict[str, Any]: ...
+    def spectrum(
+        self, damping: float | None = None, omega_max: float = 2.0, n_omega: int = 2001
+    ) -> tuple[NDArray[np.float64], NDArray[np.complex128], NDArray[np.float64]]:
+        """(omega, polarizability, strength) along the kick of a delta-kick run.
+        `damping` defaults to 4 / (total time)."""
+
+def run_rt_tddft(
+    mol: Molecule,
+    basis_set: BasisSet,
+    functional: str | None = None,
+    *,
+    field: str = "kick",
+    direction: tuple[float, float, float] = (0.0, 0.0, 1.0),
+    strength: float | None = None,
+    amplitude: float | None = None,
+    omega: float | None = None,
+    center: float | None = None,
+    width: float | None = None,
+    phase: float | None = None,
+    dt: float = 0.05,
+    n_steps: int = 1000,
+    midpoint_tol: float = 1e-9,
+    midpoint_max_iter: int = 50,
+    scf_max_iter: int | None = None,
+    scf_energy_conv: float | None = None,
+    scf_density_conv: float | None = None,
+    grid_radial: int | None = None,
+    grid_angular: int | None = None,
+    grid_prune: str | None = None,
+    grid_weight_cut: float | None = None,
+    grid_partition: str | None = None,
+    point_charges: list[tuple[float, float, float, float]] | None = None,
+) -> RtResult:
+    """Real-time Hartree-Fock or Kohn-Sham propagation of a closed-shell
+    molecule with fixed nuclei. `field` is "kick", "cw", "gaussian" or "off"."""
+
 def run_tddft(
     mol: Molecule,
     basis_set: BasisSet,
