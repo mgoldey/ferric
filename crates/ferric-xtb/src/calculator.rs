@@ -41,6 +41,8 @@
 //! - To screen conformers in parallel, use process-level parallelism (one
 //!   molecule per process), which is also how the repo's other throughput work
 //!   is organised (see the "single-job threading no-op" convention).
+//! - Set `OMP_NUM_THREADS=1` to keep per-process threading predictable:
+//!   ferric does not set the OpenMP thread count.
 
 use crate::ffi;
 use ferric_core::mol::Molecule;
