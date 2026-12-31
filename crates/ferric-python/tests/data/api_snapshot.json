@@ -4194,6 +4194,16 @@
      "default": "0.0",
      "kind": "POSITIONAL_OR_KEYWORD",
      "name": "lambda_boys"
+    },
+    {
+     "default": "'boys'",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "localization"
+    },
+    {
+     "default": "None",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "c_occ"
     }
    ],
    "members": {
@@ -13134,6 +13144,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "lambda_boys"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "localization"
    }
   ],
   "run_drpa_distributed": [
@@ -13465,6 +13480,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "lambda_boys"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "localization"
    }
   ],
   "run_eom_ccsd": [
@@ -14602,6 +14622,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "lambda_boys"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "localization"
    }
   ],
   "run_mp2_gamma": [
@@ -15508,6 +15533,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "switch_ratio"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "localization"
    }
   ],
   "run_optimize": [
@@ -17020,6 +17050,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "exact_gate"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "localization"
    }
   ],
   "run_rks_gamma": [

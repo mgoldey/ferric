@@ -1066,6 +1066,15 @@ the same rules, raised as `ValueError` before any SCF:
   neighbouring occupied orbitals smaller. `0` is plain Boys. If its optimiser misses
   its target, `run_rimp2` raises, and `run_drpa` and `run_linlccd` go on with the
   orbitals reached and add a warning to `certificate["warnings"]`.
+- `localization=` (local only, default `"boys"`) chooses the occupied orbitals
+  the thresholds see: `"boys"`, `"pipek-mezey"`, `"pipek-mezey-lowdin"`,
+  `"ibo"` or `"cholesky"`. `lambda_boys` belongs to `"boys"`: it defaults to 0
+  with the others, and setting it there is an error. `eps=0` gives the same
+  energy with any of them; at a finite `eps` they keep different amplitudes,
+  and the thresholds' measured errors are for the default. The TOML key is
+  `[local] localization`. To try your own, pass
+  `ferric.LocalizedSpaces(ints, rhf, c_occ=C)` any orthonormal orbitals
+  spanning the active occupied space.
 - `compute_reference=True` (local only) also computes the exact method and
   reports it: `local["e_corr_canonical_ri"]` (MP2),
   `e_corr_plasmon_canonical` (dRPA), `local["e_corr_exact"]` (LinLCCD).
@@ -1088,6 +1097,7 @@ the same rules, raised as `ValueError` before any SCF:
 Every result says which model it is: `RiMp2Result.local` and the dicts'
 `"local"` key are `None` for the exact method, else a dict with `scheme`,
 `eps`, `switch_ratio`, `fock_screen` (its kappa, `None` when off), `lambda_boys`,
+`localization` (MP2),
 `keep_fraction` and `integral_direct` plus solver counters. All local
 paths are closed shell.
 

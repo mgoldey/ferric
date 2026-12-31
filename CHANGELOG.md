@@ -23,6 +23,11 @@ the files only.
   virtual Boys use the same Jacobi sweep. Only Foster-Boys tests for a saddle point, and only when its sweeps
   stall and the Newton stage takes over; a result the sweeps converge on is not tested. IBO builds its
   intrinsic atomic orbitals from STO-3G, not MINAO.
+- **The occupied localization of the local methods is a setting**: `[local] localization`
+  (Python `localization=`) takes `boys` (the default, unchanged), `pipek-mezey`,
+  `pipek-mezey-lowdin`, `ibo` or `cholesky` for local MP2, dRPA, LinLCCD and OP-MP3, and
+  `ferric.LocalizedSpaces(c_occ=...)` takes your own orbitals. `lambda_boys` belongs to Boys.
+  The errors at a finite `eps` were measured with the default only.
 - Python also gains `ferric.jacobi_localize`, `ferric.intrinsic_atomic_orbitals` and
   `ferric.write_orbital_cubes`, and `ferric.viz` draws orbitals in Jupyter (`view_orbitals`,
   `show_orbitals`, `plot_orbital_slices`, `orbital_table`, `orbital_labels`). The notebook is

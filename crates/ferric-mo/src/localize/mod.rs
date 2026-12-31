@@ -55,6 +55,67 @@ pub enum Scheme<'a> {
     Cholesky,
 }
 
+/// The schemes a local-correlation method can take its occupied orbitals
+/// from: those that need nothing beyond the orbital basis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OccupiedScheme {
+    /// Foster-Boys, with the λ-Boys weight.
+    #[default]
+    Boys,
+    /// Pipek-Mezey, Mulliken populations.
+    PipekMezey,
+    /// Pipek-Mezey, Löwdin populations.
+    PipekMezeyLowdin,
+    /// Intrinsic bond orbitals.
+    Ibo,
+    /// Cholesky factor of the density.
+    Cholesky,
+}
+
+impl OccupiedScheme {
+    /// Every scheme with the name the input and Python use.
+    pub const NAMES: [(&'static str, Self); 5] = [
+        ("boys", Self::Boys),
+        ("pipek-mezey", Self::PipekMezey),
+        ("pipek-mezey-lowdin", Self::PipekMezeyLowdin),
+        ("ibo", Self::Ibo),
+        ("cholesky", Self::Cholesky),
+    ];
+
+    /// The scheme called `name`.
+    ///
+    /// # Errors
+    /// A name not in [`Self::NAMES`].
+    pub fn parse(name: &str) -> Result<Self, FerricError> {
+        match Self::NAMES.iter().find(|(n, _)| *n == name) {
+            Some(&(_, scheme)) => Ok(scheme),
+            None => Err(FerricError::General(format!(
+                "unknown localization {name:?}; known: {}",
+                Self::NAMES.map(|(n, _)| n).join(", ")
+            ))),
+        }
+    }
+
+    /// The input name.
+    pub fn name(self) -> &'static str {
+        Self::NAMES
+            .iter()
+            .find(|(_, s)| *s == self)
+            .map_or("boys", |(n, _)| n)
+    }
+
+    /// The [`Scheme`] that computes it.
+    pub fn scheme(self) -> Scheme<'static> {
+        match self {
+            Self::Boys => Scheme::FosterBoys,
+            Self::PipekMezey => Scheme::PipekMezey(Population::Mulliken),
+            Self::PipekMezeyLowdin => Scheme::PipekMezey(Population::Lowdin),
+            Self::Ibo => Scheme::Ibo(IBO_DEFAULT_POWER),
+            Self::Cholesky => Scheme::Cholesky,
+        }
+    }
+}
+
 /// The molecule and orbital basis of the orbitals.
 #[derive(Clone, Copy)]
 pub struct System<'a> {

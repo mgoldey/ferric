@@ -67,6 +67,7 @@
 use ferric_core::layout::{
     rows_as_points, spatial_order, submatrix, CurveFrame, IndexRuns, Permutation, DEFAULT_CELL_BOHR,
 };
+use ferric_mo::localize::{localize, OccupiedScheme, Settings, System};
 use ferric_scf::PreparedAux;
 use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, Axis};
@@ -290,6 +291,10 @@ pub struct AmplitudeLmp2Config {
     /// [`ferric_mo::boys::LambdaBoysSolver`]). Default and production:
     /// [`ferric_mo::boys::LAMBDA_BOYS_SOLVER`]. Unused at `lambda_boys = 0`.
     pub lambda_boys_solver: ferric_mo::boys::LambdaBoysSolver,
+    /// The localization of the occupied orbitals (default Boys). Like
+    /// `lambda_boys`, which only Boys reads, it changes the mask at finite ε
+    /// and nothing at ε = 0.
+    pub localization: OccupiedScheme,
     /// Compute the Hylleraas mask certificate
     /// ([`crate::lmp2_mask_certificate`]) after the solve: an interval
     /// on the error of the amplitude mask for the integrals solved. In-core
@@ -348,6 +353,7 @@ impl Default for AmplitudeLmp2Config {
             fock_screen: None,
             lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
             lambda_boys_solver: ferric_mo::boys::LAMBDA_BOYS_SOLVER,
+            localization: OccupiedScheme::Boys,
             mask_certificate: false,
             mask_certificate_tau: None,
         }
@@ -368,6 +374,7 @@ impl AmplitudeLmp2Config {
         ferric_mo::boys::LambdaBoysSpec {
             lambda: self.lambda_boys,
             solver: self.lambda_boys_solver,
+            scheme: self.localization,
         }
     }
 
@@ -437,13 +444,18 @@ impl AmplitudeLmp2Config {
         frozen_core: usize,
         eri3_budget_bytes: Option<usize>,
     ) -> Self {
-        let LambdaBoysSpec { lambda, solver } = lambda_boys.into();
+        let LambdaBoysSpec {
+            lambda,
+            solver,
+            scheme,
+        } = lambda_boys.into();
         Self {
             eps,
             frozen_core,
             eri3_budget_bytes,
             fock_screen,
             lambda_boys: lambda,
+            localization: scheme,
             lambda_boys_solver: ferric_mo::boys::LambdaBoysSolver {
                 use_unconverged: true,
                 ..solver
@@ -1977,6 +1989,60 @@ pub(crate) fn boys_error(what: &str, e: FerricError) -> FerricError {
     FerricError::Convergence(format!("amplitude LMP2 ({what}): {e}"))
 }
 
+/// The active occupieds `c_occ` in the localization `spec` asks for, their
+/// centroids, and the record of what was done.
+fn localized_occupieds(
+    (mol, obs): (&Molecule, &PreparedBasis),
+    rhf: &ScfResult,
+    c_occ: &Array2<f64>,
+    (dip, f_ao): (&[Array2<f64>; 3], &Array2<f64>),
+    boys_max_sweeps: usize,
+    spec: &ferric_mo::boys::LambdaBoysSpec,
+) -> Result<(Array2<f64>, Array2<f64>, ferric_mo::boys::LambdaBoysReport), FerricError> {
+    if spec.scheme == OccupiedScheme::Boys {
+        let (boys, report) = ferric_mo::boys::lambda_boys_localize_checked(
+            c_occ,
+            dip,
+            f_ao,
+            spec.lambda,
+            boys_max_sweeps,
+            &spec.solver,
+        )
+        .map_err(|e| boys_error("occupieds", e))?;
+        return Ok((boys.c_loc, boys.centers, report));
+    }
+    if spec.lambda != 0.0 {
+        return Err(FerricError::General(format!(
+            "local correlation: lambda_boys = {} belongs to Boys localization; set it to 0 \
+             for {}",
+            spec.lambda,
+            spec.scheme.name()
+        )));
+    }
+    let sys = System {
+        mol,
+        obs,
+        obs_bs: obs.basis_set(),
+    };
+    // IBO builds its atomic orbitals from the whole occupied block, frozen
+    // core included
+    let all = rhf
+        .closed_shell_space(mol, 0)?
+        .all_occupied()
+        .columns(rhf.mos_r())
+        .to_owned();
+    let settings = Settings {
+        max_sweeps: boys_max_sweeps,
+        ..Settings::default()
+    };
+    let out = localize(&sys, spec.scheme.scheme(), c_occ, Some(&all), &settings)?;
+    let report = ferric_mo::boys::LambdaBoysReport {
+        localization: spec.scheme,
+        ..Default::default()
+    };
+    Ok((out.c_loc, out.centers, report))
+}
+
 /// [`localized_spaces_lambda`] with an explicit Boys sweep cap (the test
 /// hook for the non-convergence error).
 #[allow(clippy::too_many_arguments)]
@@ -1990,25 +2056,110 @@ pub(crate) fn localized_spaces_capped(
     boys_max_sweeps: usize,
     lambda_boys: ferric_mo::boys::LambdaBoysSpec,
 ) -> Result<LocalizedSpaces, FerricError> {
+    let settings = (boys_max_sweeps, lambda_boys);
+    spaces_from(
+        (mol, obs),
+        (rhf, f_ao),
+        (frozen_core, vvhv),
+        Occupied::Localize(settings),
+    )
+}
+
+/// Where the localized occupieds of [`spaces_from`] come from.
+enum Occupied<'a> {
+    /// Localize the reference's own, with this sweep cap and setting.
+    Localize((usize, ferric_mo::boys::LambdaBoysSpec)),
+    /// Take these.
+    Given(&'a Array2<f64>),
+}
+
+/// [`LocalizedSpaces`] on the caller's own localized occupied orbitals
+/// `c_occ`, `(nao, no)`: any orthonormal set spanning the active occupied
+/// space. The pair and domain maps are built from their centroids and
+/// spreads; at ε = 0 the choice changes nothing.
+///
+/// # Errors
+/// A wrong shape, orbitals that are not orthonormal, or ones outside the
+/// active occupied space.
+pub fn localized_spaces_with_occupied(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    rhf: &ScfResult,
+    frozen_core: usize,
+    vvhv: &VvHv,
+    c_occ: &Array2<f64>,
+) -> Result<LocalizedSpaces, FerricError> {
+    let given = Occupied::Given(c_occ);
+    spaces_from((mol, obs), (rhf, rhf.fock_r()), (frozen_core, vvhv), given)
+}
+
+/// How far given occupied orbitals may be from orthonormal and from the
+/// span of the reference's active occupieds (largest element).
+const GIVEN_ORBITAL_TOL: f64 = 1e-8;
+
+fn check_given_occupieds(
+    obs: &PreparedBasis,
+    canonical: &Array2<f64>,
+    given: &Array2<f64>,
+) -> Result<(), FerricError> {
+    let refuse = |why: String| {
+        Err(FerricError::General(format!(
+            "local correlation: the given occupied orbitals {why}"
+        )))
+    };
+    if given.dim() != canonical.dim() {
+        return refuse(format!(
+            "are {:?}; expected {:?}",
+            given.dim(),
+            canonical.dim()
+        ));
+    }
+    if given.iter().any(|v| !v.is_finite()) {
+        return refuse("are not finite".into());
+    }
+    let s = overlap(obs);
+    let gram = given.t().dot(&s.dot(given));
+    let outside = canonical.dot(&canonical.t().dot(&s.dot(given))) - given;
+    let worst = |m: &Array2<f64>| m.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+    let not_orthonormal = worst(&(gram - Array2::<f64>::eye(given.ncols())));
+    if not_orthonormal > GIVEN_ORBITAL_TOL {
+        return refuse(format!(
+            "are not orthonormal (off by {not_orthonormal:.1e})"
+        ));
+    }
+    let off_span = worst(&outside);
+    if off_span > GIVEN_ORBITAL_TOL {
+        return refuse(format!(
+            "are not in the active occupied space (off by {off_span:.1e})"
+        ));
+    }
+    Ok(())
+}
+
+fn spaces_from(
+    (mol, obs): (&Molecule, &PreparedBasis),
+    (rhf, f_ao): (&ScfResult, &Array2<f64>),
+    (frozen_core, vvhv): (usize, &VvHv),
+    occupied: Occupied<'_>,
+) -> Result<LocalizedSpaces, FerricError> {
     // The conjugate-gradient solves need a positive orbital-energy operator.
     ferric_scf::occupations::require_gap(mol, rhf, "local correlation")?;
     let active = rhf.closed_shell_space(mol, frozen_core)?.active_occupied();
     let no = active.len();
     let c_occ_can = active.columns(rhf.mos_r()).to_owned();
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
-    let (boys, mut lambda_report) = ferric_mo::boys::lambda_boys_localize_checked(
-        &c_occ_can,
-        &dip,
-        f_ao,
-        lambda_boys.lambda,
-        boys_max_sweeps,
-        &lambda_boys.solver,
-    )
-    .map_err(|e| boys_error("occupieds", e))?;
+    let (c_locc, occ_centers, mut lambda_report) = match occupied {
+        Occupied::Localize((sweeps, spec)) => {
+            localized_occupieds((mol, obs), rhf, &c_occ_can, (&dip, f_ao), sweeps, &spec)?
+        }
+        Occupied::Given(c) => {
+            check_given_occupieds(obs, &c_occ_can, c)?;
+            let centers = ferric_integrals::oneelectron::orbital_centroids(&dip, c);
+            (c.clone(), centers, Default::default())
+        }
+    };
     lambda_report.maximum_unconfirmed |= vvhv.maximum_unconfirmed;
     lambda_report.ranked_hard = vvhv.ranked_hard;
-    let c_locc = boys.c_loc;
-    let occ_centers = boys.centers;
     // ⟨i|r²|i⟩ and the virtual dipole centroids: one GEMM per operator
     // (column_expectations), not one nao² matvec per orbital and component
     let r2 = r2_moment(obs, [0.0; 3])?;
@@ -4250,6 +4401,7 @@ mod tests {
                 newton_iters: 0,
                 ..ferric_mo::boys::LAMBDA_BOYS_SOLVER
             },
+            scheme: OccupiedScheme::Boys,
         };
         let err = localized_spaces_capped(&mol, &obs, &rhf, rhf.fock_r(), 4, &vvhv, 1, no_newton)
             .expect_err("a one-sweep Boys localization must be refused");
@@ -4284,6 +4436,7 @@ mod tests {
                 newton_iters: 0,
                 ..ferric_mo::boys::LAMBDA_BOYS_SOLVER
             },
+            scheme: OccupiedScheme::Boys,
         };
         let cap = LMP2_BOYS_MAX_SWEEPS;
         let err = localized_spaces_capped(&mol, &obs, &rhf, rhf.fock_r(), 4, &vvhv, cap, short)

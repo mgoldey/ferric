@@ -7302,6 +7302,7 @@ def run_rimp2(
     omega_bohr: float | None = None,
     switch_ratio: float | None = None,
     exact_gate: bool | None = None,
+    localization: str | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
     `f12_cabs` (a BasisSet, e.g. ``ferric.basis("cc-pvdz-f12-optri")``) adds the
@@ -7630,6 +7631,7 @@ def run_opmp3(
     virtual_solve_radius: float | None = None,
     virtual_boys_tau: float | None = None,
     switch_ratio: float | None = None,
+    localization: str | None = None,
 ) -> Opmp3Result:
     """OP-MP3, SOP-MP3, SSD-OPMP3 (and MP2, MP3, scalar Pade) on an RHF/ROHF
     (``reference="hf"``) or RKS/ROKS (``reference=<functional>``) reference,
@@ -10067,6 +10069,7 @@ def run_drpa(
     switch_ratio: float | None = None,
     fock_screen: bool | None = None,
     lambda_boys: float | None = None,
+    localization: str | None = None,
 ) -> dict[str, object]:
     """Direct RPA (dRPA@HF) by the drCCD Riccati solve, closed-shell.
 
@@ -10166,6 +10169,7 @@ def run_drpa_scan(
     switch_ratio: float | None = None,
     fock_screen: bool | None = None,
     lambda_boys: float | None = None,
+    localization: str | None = None,
 ) -> list[dict[str, object]]:
     """The LOCAL (amplitude-threshold) dRPA over a list of eps values, one
     SCF and one localized assembly. Each dict carries "local" and the
@@ -10284,6 +10288,7 @@ def run_linlccd(
     switch_ratio: float | None = None,
     fock_screen: bool | None = None,
     lambda_boys: float | None = None,
+    localization: str | None = None,
 ) -> dict[str, object]:
     """Linearized ladder CCD, closed-shell RHF or open-shell UHF. variant: "hh" (default),
 
@@ -11020,6 +11025,8 @@ class LocalizedSpaces:
         rhf: RhfResult,
         frozen_core: int | str | None = None,
         lambda_boys: float = 0.0,
+        localization: str = "boys",
+        c_occ: NDArray[np.float64] | None = None,
     ) -> None: ...
     @property
     def n_occ(self) -> int:

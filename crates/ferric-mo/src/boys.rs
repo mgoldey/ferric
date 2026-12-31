@@ -9,6 +9,7 @@
 //! Laplace pseudo-densities P(t) and Q(t).
 
 use crate::localize::jacobi::{sweep, Power, SweepRules};
+use crate::localize::OccupiedScheme;
 use ferric_scf::stability::StabilityLimits;
 use ferric_solve::space::Blocks;
 use ferric_solve::{pcg, positive, Halt, LinearOutcome, Residual, Rules};
@@ -499,6 +500,9 @@ pub struct LambdaBoysSpec {
     pub lambda: f64,
     /// The optimiser settings.
     pub solver: LambdaBoysSolver,
+    /// The localization of the occupied orbitals. `lambda` belongs to
+    /// [`OccupiedScheme::Boys`] and must be 0 with any other.
+    pub scheme: OccupiedScheme,
 }
 
 impl From<f64> for LambdaBoysSpec {
@@ -506,13 +510,18 @@ impl From<f64> for LambdaBoysSpec {
         Self {
             lambda,
             solver: LAMBDA_BOYS_SOLVER,
+            scheme: OccupiedScheme::Boys,
         }
     }
 }
 
 impl From<(f64, LambdaBoysSolver)> for LambdaBoysSpec {
     fn from((lambda, solver): (f64, LambdaBoysSolver)) -> Self {
-        Self { lambda, solver }
+        Self {
+            lambda,
+            solver,
+            scheme: OccupiedScheme::Boys,
+        }
     }
 }
 
@@ -547,6 +556,8 @@ pub struct LambdaBoysReport {
     pub stopped_short: bool,
     /// Why the hard virtuals of the run are AOs picked by rank, if they are.
     pub ranked_hard: Option<&'static str>,
+    /// The localization of the occupied orbitals.
+    pub localization: OccupiedScheme,
 }
 
 impl LambdaBoysReport {
@@ -1242,6 +1253,7 @@ pub fn lambda_boys_localize_checked(
         maximum_unconfirmed,
         stopped_short: !rot.converged,
         ranked_hard: None,
+        localization: OccupiedScheme::Boys,
     };
     print_warning(report.stopped_short_warning());
     Ok((

@@ -171,6 +171,7 @@ virtual_tau_loose = 1e-6        # sparsity threshold of its intermediates
 virtual_solve_radius = 30.0     # radius of its local solves, Bohr
 virtual_boys_tau = 1e-8         # threshold of its Boys step
 lambda_boys = 10.0              # weight of the energy term in the occupied localization
+localization = "boys"           # occupied localization: boys, pipek-mezey, pipek-mezey-lowdin, ibo or cholesky
 cg_energy_target = 1e-7         # stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or "strict" (relres 1e-6 tightened to a 1e-10 Ha bound)
 switch_ratio = 2.0              # the smooth cutoff ends at eps / switch_ratio
 # eps_sweep: several eps on one SCF (drpa); not read here: drpa with scheme = "amplitude-threshold" only

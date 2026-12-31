@@ -1373,6 +1373,12 @@ fast changes of the energy along a path (section
 @sec:lmp2-smooth-cutoff-measured). The rCCD family runs at $\varepsilon = 0$ only,
 where the choice has no effect, and keeps plain Boys.
 
+`[local] localization` (Python `localization=`) replaces Boys for the occupied
+orbitals with Pipek-Mezey, IBO or Cholesky
+(section @sec:orbital-localization); $\lambda$ is then 0. At $\varepsilon = 0$
+the energy does not depend on the choice. The measured errors at finite
+$\varepsilon$ in this book are for λ-Boys.
+
 **The objective and its stationarity condition.** $G$ is the function of
 section @sec:amplitude-lmp2-combined-p4. The code rotates orbitals $p<q$ as
 $p' = c\,p + s\,q$, $q' = -s\,p + c\,q$ with $c=\cos\theta$, $s=\sin\theta$.

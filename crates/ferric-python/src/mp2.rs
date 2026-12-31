@@ -812,7 +812,7 @@ pub(crate) fn local_correlation_operator(
 /// `[scf] relativistic` for this kind). Energies only (`with_gradient=True`
 /// raises); an ECP atom raises.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None, reference_file=None, orbitals=None, reference_energy=None, scf_ri_k_local=None, mask_certificate=None, f12_cabs=None, f12_gamma=None, f12_df_aux=None, f12_geminal=None, reference=None, omega_ang=None, omega_bohr=None, switch_ratio=None, exact_gate=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None, reference_file=None, orbitals=None, reference_energy=None, scf_ri_k_local=None, mask_certificate=None, f12_cabs=None, f12_gamma=None, f12_df_aux=None, f12_geminal=None, reference=None, omega_ang=None, omega_bohr=None, switch_ratio=None, exact_gate=None, localization=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rimp2(
     py: Python<'_>,
@@ -878,6 +878,7 @@ pub(crate) fn run_rimp2(
     omega_bohr: Option<f64>,
     switch_ratio: Option<f64>,
     exact_gate: Option<bool>,
+    localization: Option<String>,
 ) -> PyResult<PyRiMp2Result> {
     let omega = crate::omega_unit::resolve(
         py,
@@ -976,6 +977,7 @@ pub(crate) fn run_rimp2(
             virtual_solve_radius,
             virtual_boys_tau,
             lambda_boys,
+            localization,
             cg_energy_target,
             mask_certificate,
             switch_ratio,
@@ -1610,6 +1612,7 @@ pub(crate) fn run_rimp2_local(
     for (k, v) in r.virtual_space.fields(&r.timings) {
         set_cert_item(py, &d, k, &v)?;
     }
+    d.set_item("localization", r.lambda_boys.localization.name())?;
     d.set_item("lambda_boys_sweeps", r.lambda_boys.sweeps)?;
     d.set_item("lambda_boys_max_grad", r.lambda_boys.max_grad)?;
     d.set_item("lambda_boys_newton_iters", r.lambda_boys.newton_iters)?;
@@ -1669,6 +1672,7 @@ pub(crate) fn drpa_config(
         .map_or((1.0, None, ferric_mo::boys::LAMBDA_BOYS_PLAIN), |m| {
             (m.switch_ratio, m.fock_screen, m.lambda_boys)
         });
+    let localization = maps.map_or_else(Default::default, |m| m.localization);
     AmplitudeDrpaConfig {
         // The caller always resolves eps (0.0 for the exact method): there is
         // no default threshold.
@@ -1676,6 +1680,7 @@ pub(crate) fn drpa_config(
         switch_ratio,
         fock_screen,
         lambda_boys,
+        localization,
         frozen_core: frozen_core.unwrap_or(0),
         eri3_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         compute_reference,
@@ -1766,7 +1771,7 @@ pub(crate) fn drpa_result_to_dict(
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, local=None, eps=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None, switch_ratio=None, fock_screen=None, lambda_boys=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, local=None, eps=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None, switch_ratio=None, fock_screen=None, lambda_boys=None, localization=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_drpa(
     py: Python<'_>,
@@ -1793,6 +1798,7 @@ pub(crate) fn run_drpa(
     switch_ratio: Option<f64>,
     fock_screen: Option<bool>,
     lambda_boys: Option<f64>,
+    localization: Option<String>,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
     let mut omitted_aux = None;
     let auxbasis =
@@ -1819,6 +1825,7 @@ pub(crate) fn run_drpa(
             switch_ratio,
             fock_screen,
             lambda_boys,
+            localization,
             reference: compute_reference,
             ..Default::default()
         },
@@ -1934,7 +1941,7 @@ pub(crate) fn run_drpa(
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, eps_list, frozen_core=None, k_builder=None, memory_budget_gb=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, scf_ri_k_local=None, switch_ratio=None, fock_screen=None, lambda_boys=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, eps_list, frozen_core=None, k_builder=None, memory_budget_gb=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, scf_ri_k_local=None, switch_ratio=None, fock_screen=None, lambda_boys=None, localization=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_drpa_scan(
     py: Python<'_>,
@@ -1956,6 +1963,7 @@ pub(crate) fn run_drpa_scan(
     switch_ratio: Option<f64>,
     fock_screen: Option<bool>,
     lambda_boys: Option<f64>,
+    localization: Option<String>,
 ) -> PyResult<Py<pyo3::types::PyList>> {
     let mut omitted_aux = None;
     let auxbasis = crate::system::correlation_aux_set(
@@ -1981,6 +1989,7 @@ pub(crate) fn run_drpa_scan(
             switch_ratio,
             fock_screen,
             lambda_boys,
+            localization,
             ..Default::default()
         },
     )?;
@@ -2087,7 +2096,7 @@ pub(crate) fn run_drpa_scan(
 /// `switch_ratio` (local only, default 2) is the width of the smooth cutoff, as in `run_drpa`.
 /// `fock_screen` (local only, default true) and `lambda_boys` (local only, default 10) as in `run_drpa`.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, variant=None, local=None, eps=None, compute_reference=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None, switch_ratio=None, fock_screen=None, lambda_boys=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, variant=None, local=None, eps=None, compute_reference=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None, switch_ratio=None, fock_screen=None, lambda_boys=None, localization=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_linlccd(
     py: Python<'_>,
@@ -2113,6 +2122,7 @@ pub(crate) fn run_linlccd(
     switch_ratio: Option<f64>,
     fock_screen: Option<bool>,
     lambda_boys: Option<f64>,
+    localization: Option<String>,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
     let mut omitted_aux = None;
     let auxbasis = crate::system::correlation_aux_set(
@@ -2149,6 +2159,7 @@ pub(crate) fn run_linlccd(
             switch_ratio,
             fock_screen,
             lambda_boys,
+            localization,
             reference: compute_reference,
             ..Default::default()
         },
@@ -2229,6 +2240,7 @@ pub(crate) fn run_linlccd(
                     switch_ratio: m.switch_ratio,
                     fock_screen: m.fock_screen,
                     lambda_boys: m.lambda_boys,
+                    localization: m.localization,
                     frozen_core: fc,
                     eri3_budget_bytes: budget,
                     ..Default::default()

@@ -154,6 +154,7 @@ eps = 0.0001                    # amplitude threshold (required with amplitude-t
 reference = false               # also run the exact method
 fock_screen = true              # keep amplitudes coupled through the Fock matrix
 lambda_boys = 10.0              # weight of the energy term in the occupied localization
+localization = "boys"           # occupied localization: boys, pipek-mezey, pipek-mezey-lowdin, ibo or cholesky
 switch_ratio = 2.0              # the smooth cutoff ends at eps / switch_ratio
 # eps_sweep = [1e-5, 1e-4]  # several eps on one SCF (drpa); unset: one value, eps; exclusive with it
 # integral_direct: integral-direct local MP2; not read here: rimp2 and att-rimp2 with scheme = "amplitude-threshold" only
