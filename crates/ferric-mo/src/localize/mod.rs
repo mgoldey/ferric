@@ -30,6 +30,9 @@ use jacobi::{objective, sweep, SweepRules};
 use ndarray::{s, Array2};
 use std::ops::Range;
 
+/// The power of the IBO functional when the caller names none (Knizia 2013).
+pub const IBO_DEFAULT_POWER: Power = Power::Four;
+
 /// A localization scheme.
 #[derive(Clone, Copy)]
 pub enum Scheme<'a> {

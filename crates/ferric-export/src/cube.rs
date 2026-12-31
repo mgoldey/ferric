@@ -4,6 +4,11 @@ use ndarray::{Array2, Array3};
 use std::io::{BufWriter, Write};
 use thiserror::Error;
 
+/// Grid spacing of an orbital cube when the caller names none, in Bohr.
+pub const DEFAULT_CUBE_SPACING: f64 = 0.3;
+/// Margin of the cube box around the atoms when the caller names none, in Bohr.
+pub const DEFAULT_CUBE_PADDING: f64 = 4.0;
+
 /// Errors from cube-file or NPZ export.
 #[derive(Error, Debug)]
 #[non_exhaustive]

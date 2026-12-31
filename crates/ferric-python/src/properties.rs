@@ -744,7 +744,8 @@ pub(crate) fn write_orbital_cubes(
     let origin: Option<[f64; 3]> = options.get("origin")?;
     let shape: Option<[usize; 3]> = options.get("shape")?;
     let memory_budget_gb: Option<f64> = options.get("memory_budget_gb")?;
-    let (spacing, padding) = (spacing.unwrap_or(0.3), padding.unwrap_or(4.0));
+    let spacing = spacing.unwrap_or(ferric_export::DEFAULT_CUBE_SPACING);
+    let padding = padding.unwrap_or(ferric_export::DEFAULT_CUBE_PADDING);
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let grid = cube_grid_spec(mol, spacing, padding, origin, shape)?;
     let c = c_orbs.as_array().to_owned();

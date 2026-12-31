@@ -190,7 +190,7 @@ pub(crate) fn localize(
             )))
         }
     };
-    let ibo_power = self::power(power.unwrap_or(4))?;
+    let ibo_power = power.map_or(Ok(loc::IBO_DEFAULT_POWER), self::power)?;
     let scheme = match method {
         "boys" => Scheme::FosterBoys,
         "pipek-mezey" => Scheme::PipekMezey(population),
