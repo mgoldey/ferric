@@ -2,7 +2,7 @@
 //!
 //! In its own binary: it counts the heap.
 
-use ferric_cc::cc2::{cc2_memory_plan, cc2_on, Cc2Shape};
+use ferric_cc::cc2::{cc2_memory_plan, cc2_on, cc2_preflight, Cc2Shape};
 use ferric_cc::CcConfig;
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -44,5 +44,14 @@ fn a_run_holds_no_more_than_its_plan() {
         println!("block {block}: held {peak} of {budget} bytes ({ratio:.3})");
         assert!(ratio < 1.02, "{ratio:.3} of the plan at block {block}");
         assert!(ratio > 0.5, "{ratio:.3}: the plan is far too large");
+    }
+    // The check before the SCF agrees with the run, on both sides of the least budget.
+    for (share, fits) in [(1, true), (8, false)] {
+        let cfg = CcConfig {
+            memory_budget_bytes: Some(cc2_memory_plan(shape, 1, usize::MAX).peak_bytes() / share),
+            ..Default::default()
+        };
+        assert_eq!(cc2_preflight(&aux, nbas, &cfg).is_ok(), fits, "1/{share}");
+        assert_eq!(cc2_on(&aux, &rhf, &cfg).is_ok(), fits, "1/{share}");
     }
 }

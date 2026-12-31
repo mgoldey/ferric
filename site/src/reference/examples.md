@@ -151,7 +151,7 @@ See [The MP2 family](../methods/mp2.md).
 | `water-laplace-rimp2.toml` | H2O / cc-pVDZ | `laplace-mp2` | — | |
 | `water-omega-ri-mp2.toml` | H2O / cc-pVDZ | `rimp2` | — | omega-RI fit, `[ri] metric = "erfc"`, ω = 0.1 Bohr⁻¹ |
 | `water-omega-ri-cdd-mp2.toml` | H2O / cc-pVDZ | `laplace-mp2` | — | omega-RI-CDD-MP2 with the paper's screens |
-| `water-omega-ri-rpa.toml` | H2O / cc-pVDZ | `pdep-rpa` | — | omega-RI RPA, energy only |
+| `water-omega-ri-rpa.toml` | H2O / cc-pVDZ | `rpa` | — | omega-RI RPA, energy only |
 | `water-laplace-sos-mp2.toml` | H2O / cc-pVDZ | `laplace-sos-mp2` | — | |
 | `oh-laplace-sos-mp2.toml` | OH doublet / cc-pVDZ | `laplace-sos-mp2` | — | Open shell on a UHF reference. |
 | `water-mp2v.toml` | H2O / aug-cc-pVDZ | `mp2-v` | — | The header warns that aDZ is outside the fitted basis. Needs the terf tables. |

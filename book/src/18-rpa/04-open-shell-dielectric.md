@@ -31,7 +31,7 @@ onto the kept modes, as in section @sec:pdep.
 | Dense check | `ferric-rpa/src/diagnostics.rs::u_ri_drpa_energy` |
 | Kernel | `ferric-rpa/src/sternheimer.rs::{dielectric_apply_unrestricted,dielectric_matrix_unrestricted}` |
 | Frequency loop | `ferric-rpa/src/energy.rs::eval_eigenvalues_at_frequencies_unrestricted` |
-| CLI | `method.kind = "pdep-rpa"` with multiplicity > 1 (UHF reference, energy only; a ROHF reference is a library input) |
+| CLI | `method.kind = "rpa"`, or `"pdep-rpa"` for the eigenmodes, with multiplicity > 1 (UHF reference, energy only; a ROHF reference is a library input) |
 | Python | `run_u_rpa` (energy, no eigensolve), `run_u_pdep_rpa` |
 
 ## The spin-summed dielectric {#open-shell-dielectric-spin-summed-dielectric}
@@ -236,14 +236,13 @@ multiplicity = 2
 name = "cc-pvdz"
 
 [method]
-kind = "pdep-rpa"
+kind = "rpa"
 ```
 
 ```text
 UHF energy:                  -75.3938222701 Hartree
 RPA correlation:              -0.1844834137 Hartree
 Total (UHF+RPA):             -75.5783056838 Hartree
-Eigenpotentials kept:  48 / 48
 ```
 
 ## Numerical anchors {#open-shell-dielectric-numerical-anchors}

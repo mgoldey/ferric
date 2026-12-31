@@ -1165,7 +1165,7 @@ impl PyPdepRpaResult {
     mol, basis_set, auxbasis=None,
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
-    run_diagnostics=false, k_builder=None, chi0_sparsity=None, chi0_backend=None,
+    run_diagnostics=false, k_builder=None, chi0_sparsity=None,
     memory_budget_gb=None, point_charges=None, external_field=None,
     solvent=None, pcm_lebedev_order=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
@@ -1180,7 +1180,7 @@ impl PyPdepRpaResult {
     c6_partition=None, df_j_aux=None, df_k_aux=None,
     export_eigpot_prefix=None, export_eigpot_count=None,
     cube_spacing=None, cube_margin=None, with_gradient=false,
-    with_inv_dielectric_freq=false,scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None))]
+    with_inv_dielectric_freq=false,scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None, chi0_backend=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_pdep_rpa(
     py: Python<'_>,
@@ -1196,7 +1196,6 @@ pub(crate) fn run_pdep_rpa(
     run_diagnostics: bool,
     k_builder: Option<&str>,
     chi0_sparsity: Option<&str>,
-    chi0_backend: Option<&str>,
     memory_budget_gb: Option<f64>,
     point_charges: Option<Vec<(f64, f64, f64, f64)>>,
     external_field: Option<(f64, f64, f64)>,
@@ -1239,6 +1238,7 @@ pub(crate) fn run_pdep_rpa(
     reference_file: Option<String>,
     read_reference_other_build: bool,
     scf_ri_k_local: Option<f64>,
+    chi0_backend: Option<&str>,
 ) -> PyResult<PyPdepRpaResult> {
     let mut omitted_aux = None;
     let auxbasis = crate::system::correlation_aux_set(
@@ -1385,7 +1385,7 @@ pub(crate) fn run_pdep_rpa(
             &cfg,
             &r,
         ),
-        "PDEP-RPA",
+        ferric_rpa::certificate::rpa_anchor_name(ferric_rpa::certificate::rpa_kind_of(&r)),
         mol,
         &basis_set.inner,
         Some(&auxbasis.inner),

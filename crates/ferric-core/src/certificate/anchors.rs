@@ -483,6 +483,27 @@ pub const ENERGY_ANCHORS: &[EnergyAnchor] = &[
         functionals: &[],
     },
     EnergyAnchor {
+        method: "RPA",
+        kind: "rpa",
+        quantity: "correlation energy",
+        value: "9.2e-13",
+        units: "Ha",
+        reference: "gw.rpa.RPA",
+        evidence: "crates/ferric-rpa/tests/validation_rpa_gradient.rs",
+        data: AnchorData::Files {
+            dir: "testdata/reference/validation/rpa_gradient",
+            files: &[
+                "h2o_distorted_cc-pvdz",
+                "nh3_distorted_cc-pvdz",
+                "ch4_distorted_cc-pvdz",
+            ],
+        },
+        elements: &["H", "C", "N", "O"],
+        basis_sets: &["cc-pvdz"],
+        aux_basis_sets: &["cc-pvdz-ri"],
+        functionals: &[],
+    },
+    EnergyAnchor {
         method: "PDEP-RPA",
         kind: "pdep-rpa",
         quantity: "correlation energy",
@@ -646,6 +667,12 @@ pub const TASK_ANCHORS: &[TaskAnchor] = &[
         task: "optimize",
         kind: "rimp2",
         evidence: "crates/ferric-mp2/tests/validation_rimp2_gradient.rs",
+    },
+    TaskAnchor {
+        name: "RPA gradient",
+        task: "optimize",
+        kind: "rpa",
+        evidence: "crates/ferric-rpa/tests/rpa_analytic_gradient.rs",
     },
     TaskAnchor {
         name: "PDEP-RPA gradient",

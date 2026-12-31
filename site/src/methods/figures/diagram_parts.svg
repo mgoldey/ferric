@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 170" width="720" height="170" role="img" font-family="Georgia, 'Times New Roman', serif">
+<title>The parts of an RPA diagram</title>
+<rect width="720" height="170" rx="8" fill="#ffffff"/>
+<path d="M70.0 110.0 Q70.0 70.0 70.0 30.0" fill="none" stroke="#1f6fb4" stroke-width="2.4"/>
+<polygon points="70.0,63.0 64.5,75.0 75.5,75.0" fill="#1f6fb4"/>
+<text x="90.0" y="76.0" font-size="17" fill="#1f6fb4" text-anchor="middle" font-style="italic">a</text>
+<text x="70.0" y="140.0" font-size="14" fill="#5c5c5c" text-anchor="middle">electron in an</text>
+<text x="70.0" y="157.0" font-size="14" fill="#5c5c5c" text-anchor="middle">empty orbital</text>
+<path d="M215.0 30.0 Q215.0 70.0 215.0 110.0" fill="none" stroke="#c4501b" stroke-width="2.4"/>
+<polygon points="215.0,77.0 220.5,65.0 209.5,65.0" fill="#c4501b"/>
+<text x="235.0" y="76.0" font-size="17" fill="#c4501b" text-anchor="middle" font-style="italic">i</text>
+<text x="215.0" y="140.0" font-size="14" fill="#5c5c5c" text-anchor="middle">hole in an</text>
+<text x="215.0" y="157.0" font-size="14" fill="#5c5c5c" text-anchor="middle">occupied orbital</text>
+<line x1="320.0" y1="70.0" x2="430.0" y2="70.0" stroke="#222222" stroke-width="2.4" stroke-dasharray="7 5"/>
+<circle cx="320.0" cy="70.0" r="3.6" fill="#222222"/>
+<circle cx="430.0" cy="70.0" r="3.6" fill="#222222"/>
+<text x="375.0" y="56.0" font-size="17" fill="#222222" text-anchor="middle" font-style="italic">v</text>
+<text x="375.0" y="140.0" font-size="14" fill="#5c5c5c" text-anchor="middle">one Coulomb</text>
+<text x="375.0" y="157.0" font-size="14" fill="#5c5c5c" text-anchor="middle">interaction</text>
+<path d="M585.0 112.0 Q541.0 70.0 585.0 28.0" fill="none" stroke="#1f6fb4" stroke-width="2.4"/>
+<polygon points="563.0,63.0 557.5,75.0 568.5,75.0" fill="#1f6fb4"/>
+<path d="M585.0 28.0 Q629.0 70.0 585.0 112.0" fill="none" stroke="#c4501b" stroke-width="2.4"/>
+<polygon points="607.0,77.0 612.5,65.0 601.5,65.0" fill="#c4501b"/>
+<circle cx="585.0" cy="112.0" r="3.6" fill="#222222"/>
+<circle cx="585.0" cy="28.0" r="3.6" fill="#222222"/>
+<text x="549.0" y="76.0" font-size="17" fill="#1f6fb4" text-anchor="middle" font-style="italic">a</text>
+<text x="622.0" y="76.0" font-size="17" fill="#c4501b" text-anchor="middle" font-style="italic">i</text>
+<text x="585.0" y="140.0" font-size="14" fill="#5c5c5c" text-anchor="middle">bubble: a pair is</text>
+<text x="585.0" y="157.0" font-size="14" fill="#5c5c5c" text-anchor="middle">created, then destroyed</text>
+</svg>

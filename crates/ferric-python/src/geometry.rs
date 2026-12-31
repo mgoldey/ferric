@@ -393,8 +393,8 @@ pub(crate) fn run_optimize(
         OptimizeMethod::ScsMp2Terfc => {
             run_optimize_scs_mp2_2terfc(py, &emol, basis_name, &cfg, &opt_config, &k, spin)
         }
-        OptimizeMethod::PdepRpa => {
-            run_optimize_pdep_rpa(py, &emol, basis_name, &cfg, &opt_config, &k)
+        OptimizeMethod::Rpa | OptimizeMethod::PdepRpa => {
+            run_optimize_rpa(py, method, &emol, basis_name, &cfg, &opt_config, &k)
         }
     }
 }
@@ -503,7 +503,16 @@ pub(crate) enum OptimizeMethod {
     ScsMp2,
     AttRiMp2,
     ScsMp2Terfc,
+    /// `"rpa"`: direct RPA with the whole response.
+    Rpa,
+    /// `"pdep-rpa"`: the same in dielectric eigenmodes, which it may truncate.
     PdepRpa,
+}
+
+impl OptimizeMethod {
+    fn is_rpa(self) -> bool {
+        matches!(self, Self::Rpa | Self::PdepRpa)
+    }
 }
 
 /// `run_optimize`'s method- and reference-specific kwargs.
@@ -572,7 +581,8 @@ pub(crate) fn parse_optimize_method(method: &str) -> PyResult<OptimizeMethod> {
         "scs-mp2" => Ok(OptimizeMethod::ScsMp2),
         "att-rimp2" => Ok(OptimizeMethod::AttRiMp2),
         "scs-mp2-2terfc" => Ok(OptimizeMethod::ScsMp2Terfc),
-        "rpa" | "pdep-rpa" => Ok(OptimizeMethod::PdepRpa),
+        "rpa" => Ok(OptimizeMethod::Rpa),
+        "pdep-rpa" => Ok(OptimizeMethod::PdepRpa),
         other => Err(value_error(format!(
             "run_optimize: unknown method {other:?}; expected \"scf\", \"rimp2\", \
              \"oo-rimp2\", \"scs-mp2\", \"att-rimp2\", \"scs-mp2-2terfc\", \"rpa\" or \"pdep-rpa\""
@@ -659,12 +669,13 @@ fn refuse_unread_optimize_kwargs(
         OptimizeMethod::ScsMp2 => "scs-mp2",
         OptimizeMethod::AttRiMp2 => "att-rimp2",
         OptimizeMethod::ScsMp2Terfc => "scs-mp2-2terfc",
+        OptimizeMethod::Rpa => "rpa",
         OptimizeMethod::PdepRpa => "pdep-rpa",
     };
     if method != OptimizeMethod::AttRiMp2 {
         unread(&att_only, who)?;
     }
-    if method != OptimizeMethod::PdepRpa {
+    if !method.is_rpa() {
         unread(&rpa_only, who)?;
     }
     if !matches!(method, OptimizeMethod::ScsMp2 | OptimizeMethod::ScsMp2Terfc) {
@@ -695,7 +706,7 @@ fn refuse_unread_optimize_kwargs(
         )));
     }
     unread(&scf_only, who)?;
-    if method == OptimizeMethod::PdepRpa {
+    if method.is_rpa() {
         // The RPA gradient drivers solve an exact four-centre RHF and carry no
         // environment terms.
         unread(&oo_only, who)?;
@@ -719,7 +730,7 @@ fn refuse_unread_optimize_kwargs(
     ) {
         return unread(&oo_only, who);
     }
-    if method == OptimizeMethod::PdepRpa {
+    if method.is_rpa() {
         return Ok(());
     }
     unread(
@@ -1257,15 +1268,16 @@ fn rpa_gradient_config(
     Ok((cfg, requested))
 }
 
-/// `method="pdep-rpa"`: `ferric_rpa::optimize::optimize_geometry_rpa`, the
-/// driver of the CLI's pdep-rpa `optimize`, with the CLI's settings.
+/// `method="rpa"` and `"pdep-rpa"`: `ferric_rpa::optimize::optimize_geometry_rpa`,
+/// the driver of the CLI's `optimize` for the same kinds, with the CLI's settings.
 /// `rpa_gradient` unset resolves through
 /// `RpaGradientMethod::resolve_default`: analytic when the configuration is
 /// full-rank (the default), dense and Coulomb, else finite
 /// differences, the reason recorded in the certificate's `gradient` entry.
 /// `rpa_gradient="analytic"` with a truncating `trunc_thresh` raises.
-fn run_optimize_pdep_rpa(
+fn run_optimize_rpa(
     py: Python<'_>,
+    method: OptimizeMethod,
     emol: &Molecule,
     basis_name: &str,
     cfg: &RhfConfig,
@@ -1297,7 +1309,11 @@ fn run_optimize_pdep_rpa(
         })
         .map_err(make_err)?;
     let certificate_data = correlated_optimize_certificate(
-        "pdep-rpa",
+        if method == OptimizeMethod::Rpa {
+            "rpa"
+        } else {
+            "pdep-rpa"
+        },
         &r.mol,
         basis_name,
         cfg,
@@ -2421,7 +2437,7 @@ pub(crate) fn run_frequencies(
                      RHF + RI-dRPA, central differences of its nuclear gradient)"
                 )));
             }
-            return run_frequencies_pdep_rpa(mol, basis_name, delta, scf_warm_start, &k, py);
+            return run_frequencies_rpa(mol, basis_name, method, delta, scf_warm_start, &k, py);
         }
         other => {
             return Err(value_error(format!(
@@ -2548,14 +2564,15 @@ pub(crate) fn run_frequencies(
     ))
 }
 
-/// `run_frequencies(method="pdep-rpa")`: central differences (`delta`, Bohr)
+/// `run_frequencies(method="rpa" | "pdep-rpa")` (`method`): central differences (`delta`, Bohr)
 /// of the RHF + RI-dRPA nuclear gradient, `6 N_atoms` gradients, through the
 /// same shared mass-weighting and projection as the SCF frequencies. The
 /// gradient follows `rpa_gradient` exactly as in `run_optimize`
 /// (`resolve_default` when unset).
-fn run_frequencies_pdep_rpa(
+fn run_frequencies_rpa(
     mol: &PyMolecule,
     basis_name: &str,
+    method: &str,
     delta: Option<f64>,
     scf_warm_start: Option<bool>,
     k: &OptimizeKwargs,
@@ -2631,21 +2648,21 @@ fn run_frequencies_pdep_rpa(
     let _ = kind;
     let certificate_data = match reference {
         Ok(reference) => {
-            ferric_scf::certificate::frequencies_certificate("pdep-rpa", &reference, &r, &fcfg)
+            ferric_scf::certificate::frequencies_certificate(method, &reference, &r, &fcfg)
                 .with_approximation(
                     "gradient",
                     gradient.certificate_label_with(fallback.as_deref()),
                 )
         }
         Err(why) => {
-            ferric_core::certificate::Certificate::ungraded("frequencies:pdep-rpa").warn(why)
+            ferric_core::certificate::Certificate::ungraded(format!("frequencies:{method}"))
+                .warn(why)
         }
     };
-    let no_ir = Err(
-        "ir_intensities: method=\"pdep-rpa\" has no dipole derivative; IR intensities are \
+    let no_ir = Err(format!(
+        "ir_intensities: method={method:?} has no dipole derivative; IR intensities are \
          computed for the SCF references only"
-            .to_string(),
-    );
+    ));
     Ok(frequency_result_to_py(r, None, certificate_data, m, no_ir))
 }
 

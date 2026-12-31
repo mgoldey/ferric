@@ -9444,7 +9444,6 @@ def run_pdep_rpa(
     run_diagnostics: bool = False,
     k_builder: str | None = None,
     chi0_sparsity: str | None = None,
-    chi0_backend: str | None = None,
     memory_budget_gb: float | None = None,
     point_charges: list[tuple[float, float, float, float]] | None = None,
     external_field: tuple[float, float, float] | None = None,
@@ -9487,6 +9486,7 @@ def run_pdep_rpa(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     scf_ri_k_local: float | None = None,
+    chi0_backend: str | None = None,
 ) -> PdepRpaResult:
     """PDEP-RPA (dielectric eigendecomposition RPA). For the energy alone, with
     nothing truncated, use run_rpa.

@@ -16050,11 +16050,6 @@
    {
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "chi0_backend"
-   },
-   {
-    "default": "None",
-    "kind": "POSITIONAL_OR_KEYWORD",
     "name": "memory_budget_gb"
    },
    {
@@ -16261,6 +16256,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "chi0_backend"
    }
   ],
   "run_plasmon_rpa": [

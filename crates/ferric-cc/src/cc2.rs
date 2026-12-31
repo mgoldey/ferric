@@ -146,6 +146,29 @@ fn loop_plan(shape: Cc2Shape, block: usize, budget_bytes: usize) -> MemoryPlan {
     plan
 }
 
+/// The memory check from the molecule and the sizes alone, for a driver to make before the
+/// reference SCF: whether the smallest block of [`cc2_on`] fits. `nmo` counts the orbitals
+/// the SCF will keep.
+///
+/// # Errors
+/// A frozen core that leaves nothing to correlate, or a run over the budget.
+pub fn cc2_preflight(aux: &PreparedAux<'_>, nmo: usize, cfg: &CcConfig) -> Result<(), FerricError> {
+    let sys = aux.system();
+    let spaces = ferric_core::orbitals::OrbitalSpaces::restricted(sys.mol(), nmo, cfg.frozen_core)?;
+    let space = spaces.closed_shell()?;
+    let shape = Cc2Shape {
+        no: space.nocc,
+        nv: space.nvir,
+        nbas: sys.basis().nbasis(),
+        naux: aux.basis().nbasis(),
+    };
+    let pool = ferric_core::memory::pool::global();
+    let budget = ladder_budget_bytes(cfg.memory_budget_bytes, pool.as_ref());
+    let mut plan = loop_plan(shape, 1, budget);
+    shape.setup().decide(&mut plan)?;
+    plan.check()
+}
+
 /// `full` or the first halving of it whose plan fits; 1 when none does.
 fn fitting_block(shape: Cc2Shape, full: usize, budget_bytes: usize) -> usize {
     std::iter::successors(Some(full), |&w| (w > 1).then(|| w.div_ceil(2)))

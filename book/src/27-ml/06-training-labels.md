@@ -53,7 +53,7 @@ RI-JK reference (section @sec:reproducibility-and-grades-precision-convergence-d
 | attenuated RI-MP2 (`att-rimp2`, erfc and terfc; closed shell and UHF) | analytic (Z-vector) | closed-shell erfc ≤ 2.5e-9 Ha/Bohr vs Richardson FD of own energy; UHF erfc ≤ 4.0e-10 vs PySCF FD | `att-rimp2-gradient`, `u-att-rimp2-gradient`, `terfc-rimp2-gradient` | Proven (narrow) |
 | SCS-MP2(2terfc) (`scs-mp2-2terfc`, closed shell and UHF) | analytic (one Z-vector) | ≤ 1.6e-9 Ha/Bohr vs Richardson FD of own energy | `scs-2terfc-gradient` | Proven (narrow) |
 | OO-RI-MP2 (closed shell, frozen core 0) | analytic | ≤ 1.8e-9 Ha/Bohr vs own FD | `oo-rimp2-gradient` | Proven (narrow) |
-| PDEP-RPA, closed-shell RHF reference | analytic by default (Z-vector relaxed RHF + RI-dRPA, `ferric-rpa/src/gradient_analytic.rs::rpa_analytic_gradient_warm`) for full-rank PDEP, dense χ₀ and the Coulomb operator; any other configuration, or `[rpa] gradient = "fd"`, uses a central finite difference of the total energy at $h = 5\times10^{-4}$ Bohr (`ferric-rpa/src/gradient.rs::total_rpa_gradient`) | analytic: vs a step-converged 5-point FD of the same quadrature energy (`ferric-rpa/tests/rpa_analytic_gradient.rs`); FD: ≤ 1.9e-9 Ha/Bohr vs PySCF at the same step, ≤ 5.7e-8 vs a converged 5-point FD | `rpa-gradient` | Proven |
+| RPA, closed-shell RHF reference | analytic by default (Z-vector relaxed RHF + RI-dRPA, `ferric-rpa/src/gradient_analytic.rs::rpa_analytic_gradient_warm`) for full-rank PDEP, dense χ₀ and the Coulomb operator; any other configuration, or `[rpa] gradient = "fd"`, uses a central finite difference of the total energy at $h = 5\times10^{-4}$ Bohr (`ferric-rpa/src/gradient.rs::total_rpa_gradient`) | analytic: vs a step-converged 5-point FD of the same quadrature energy (`ferric-rpa/tests/rpa_analytic_gradient.rs`); FD: ≤ 1.9e-9 Ha/Bohr vs PySCF at the same step, ≤ 5.7e-8 vs a converged 5-point FD | `rpa-gradient` | Proven |
 | every other `method.kind` | none in the CLI | — | — | not graded or refused |
 
 The figures are from `site/src/reference/validation.md`, "Anchors". The
@@ -64,7 +64,7 @@ optimization carries (`TASK_KIND_ROWS` and `TASK_KIND_GRADE_CAPS` in
 `scs-mp2` and `att-rimp2`. The
 1e-7 to 3e-7 for the SCF gradients is the floor of the finite-difference
 check, not the error of the analytic gradient; the PySCF comparison is the
-tighter one. The PDEP-RPA certificate records which route ran and, when the
+tighter one. The RPA certificate records which route ran and, when the
 default fell back to finite differences, why.
 
 Two cautions:

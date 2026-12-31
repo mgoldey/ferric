@@ -899,10 +899,6 @@ fn u_trace_log_summands_on<'b, 'p>(
     for fs in freqs.chunks(batch.max(1)) {
         let mut srcs = Vec::with_capacity(2);
         let mut scales: Vec<Vec<Array1<f64>>> = Vec::with_capacity(2);
-        let kernels = fs
-            .iter()
-            .map(|&w| crate::laplace_chi0::backend_at(kernel, &energies, w))
-            .collect::<Result<Vec<_>, FerricError>>()?;
         // Rows of the `+` factor when the factors are signed.
         let mut signed = None;
         for (SpinPanels { pos, neg }, (eo, ev)) in factors.iter_mut().zip(energies) {
@@ -914,8 +910,7 @@ fn u_trace_log_summands_on<'b, 'p>(
             srcs.push(src);
             scales.push(
                 fs.iter()
-                    .zip(&kernels)
-                    .map(|(&w, &k)| crate::laplace_chi0::backend_scale_factors(k, (eo, ev), w, 2.0))
+                    .map(|&w| crate::laplace_chi0::backend_scale_factors(kernel, (eo, ev), w, 2.0))
                     .collect::<Result<_, FerricError>>()?,
             );
         }

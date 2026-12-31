@@ -13,18 +13,16 @@
 //! with `(t_l, w_l)` the standard minimax-Laplace nodes/weights for `1/x` on the
 //! real energy-gap range `[e_ia^min, e_ia^max]` (same machinery as Laplace-MP2).
 //! The approximant is tuned on the real axis only, so it degrades as `u · t_max`
-//! grows; the kernels fall back to the dense form above `u · t_max = π/2`.
+//! grows. [`LaplaceKernel`] therefore fades to the exact denominator between
+//! `u · t_max = π/4` and `π/2`, and from one node table to the next as the range of
+//! gaps passes a table's end: the energy has no step as atoms move.
 //!
 //! The closed-shell RHF prefactor is 4, so the dielectric kernel becomes
 //! ```text
-//! ε̃_αβ(iω) − δ_αβ = Σ_l 4 w_l cos(ω t_l) · Σ_ia (V^T B)_α,ia · (V^T B)_β,ia · exp(-t_l · e_ia)
+//! ε̃_αβ(iω) − δ_αβ = Σ_ia (V^T B)_α,ia · s²_ia · (V^T B)_β,ia,   s²_ia ≈ 4 Σ_l w_l cos(ω t_l) exp(-t_l e_ia)
 //! ```
-//!
-//! For each l we build `X^l_α,ia = (V^T B)_α,ia · exp(-t_l · e_ia / 2)` and accumulate
-//! `coeff_l · X^l · X^l^T` into the output, with `coeff_l = 4 w_l cos(u t_l)`.
-//! On the Laplace branch `u · t_l ≤ π/2`, so `cos ≥ 0` and every `coeff_l` is
-//! non-negative (above that the dense kernel is used instead); the update goes
-//! through `general_mat_mul` rather than a symmetric rank-k routine.
+//! with the sum over nodes taken per `ia` first, so the assembly is one product,
+//! like the dense one. Every node in use has `u · t_l ≤ π/2`, so `s² ≥ 0`.
 //!
 //! Mathematically, the MO-basis Laplace form is *correctness-equivalent* to the
 //! Dense path with the same arithmetic cost. The cubic-scaling win comes from
@@ -35,9 +33,71 @@
 //! the `Chi0Backend::Laplace` PDEP dielectric.
 
 use crate::channel::RpaChannel;
-use ferric_quadrature::LaplaceQuadrature;
+use ferric_core::FerricError;
+use ferric_mp2::cutoff::smoothstep;
+use ferric_quadrature::{minimax_ranges, LaplaceQuadrature};
 use ndarray::linalg::general_mat_mul;
 use ndarray::{Array1, Array2, Axis, Zip};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+
+/// A node table hands over to the next one between `R_tab / TABLE_FADE` and
+/// `R_tab`. Below the smallest ratio of neighbouring tables (2).
+const TABLE_FADE: f64 = 1.5;
+
+/// `e/(ω² + e²)` as a sum of exponentials in `e`, smooth in the frequency and in
+/// the range of gaps.
+#[derive(Debug, Clone)]
+pub struct LaplaceKernel {
+    /// The node tables in use and their shares, which sum to 1.
+    tables: Vec<(f64, LaplaceQuadrature)>,
+}
+
+impl LaplaceKernel {
+    /// # Errors
+    /// A negative Laplace weight: the node sum could then go negative, which
+    /// has no real square root (minimax 1/x weights are positive, so this is a
+    /// broken quadrature, refused rather than turned into NaN).
+    pub fn new(tables: Vec<(f64, LaplaceQuadrature)>) -> Result<Self, FerricError> {
+        let weights = tables.iter().flat_map(|(_, q)| &q.weights);
+        if let Some(w) = weights.into_iter().find(|w| w.is_nan() || **w < 0.0) {
+            return Err(FerricError::General(format!(
+                "Laplace chi0: quadrature weight {w} is not >= 0"
+            )));
+        }
+        Ok(Self { tables })
+    }
+
+    /// The tables for the gaps `ymin..=ymax` (Ha), as [`build_laplace_for_gaps`].
+    fn for_gaps(ymin: f64, ymax: f64, n_quad: usize) -> Result<Self, FerricError> {
+        let ranges = minimax_ranges(n_quad)?;
+        let Some(shares) = table_shares(&ranges, ymax / ymin) else {
+            // Past the last table: its 1% slack, or the error of a wider range.
+            return Self::new(vec![(1.0, LaplaceQuadrature::new(n_quad, ymin, ymax)?)]);
+        };
+        let table = |(share, k): (f64, usize)| {
+            LaplaceQuadrature::new(n_quad, ymin, ymin * ranges[k]).map(|q| (share, q))
+        };
+        Self::new(shares.into_iter().map(table).collect::<Result<_, _>>()?)
+    }
+
+    /// The approximation of `e/(ω² + e²)`, never negative.
+    pub fn at(&self, e: f64, omega: f64) -> f64 {
+        let exact = e / (omega * omega + e * e);
+        let one = |q: &LaplaceQuadrature| {
+            let t_max = q.points.iter().copied().fold(0.0_f64, f64::max);
+            let dense = smoothstep((omega * t_max - FRAC_PI_4) / (FRAC_PI_2 - FRAC_PI_4));
+            if dense >= 1.0 {
+                return exact;
+            }
+            let nodes = q.points.iter().zip(&q.weights);
+            let sum: f64 = nodes
+                .map(|(&t, &w)| w * (omega * t).cos() * (-t * e).exp())
+                .sum();
+            dense * exact + (1.0 - dense) * sum
+        };
+        self.tables.iter().map(|(share, q)| share * one(q)).sum()
+    }
+}
 
 /// Build the per-(ia) energy-gap array `e_ia = ε_a − ε_i` (length `nocc·nvir`,
 /// stored as `ia = i·nvir + a`).
@@ -84,451 +144,214 @@ fn build_e_ia(eps_occ: &[f64], eps_vir: &[f64]) -> Array1<f64> {
     e
 }
 
-/// Build a Laplace quadrature spanning the orbital energy-gap range of a
-/// closed-shell system.
+/// The Laplace kernel for the orbital energy-gap range of a channel.
 ///
-/// Uses `ymin = min(e_ia)` (HOMO–LUMO gap) and `ymax = max(e_ia)` (eps_max_vir −
-/// eps_min_occ). This matches the Laplace-MP2 convention except without the
-/// factor of 2 (no two-particle denominator here — χ₀ has one e_ia).
+/// The range is `R = max(e_ia) / min(e_ia)`: `(eps_max_vir − eps_min_occ)` over the
+/// HOMO–LUMO gap. This matches the Laplace-MP2 convention except without the
+/// factor of 2 (no two-particle denominator here — χ₀ has one e_ia). Over the last
+/// stretch of a table's range ([`TABLE_FADE`]) the next table is mixed in, up to all of it.
+///
+/// # Errors
+/// A node count that is not tabulated, or a gap range wider than the tables.
 pub fn build_laplace_for_gaps(
     eps_occ: &[f64],
     eps_vir: &[f64],
     n_quad: usize,
-) -> Result<LaplaceQuadrature, ferric_core::FerricError> {
-    let eps_homo = eps_occ.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let eps_lumo = eps_vir.iter().cloned().fold(f64::INFINITY, f64::min);
-    let eps_min = eps_occ.iter().cloned().fold(f64::INFINITY, f64::min);
-    let eps_max = eps_vir.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let ymin = eps_lumo - eps_homo;
-    let ymax = eps_max - eps_min;
-    LaplaceQuadrature::new(n_quad, ymin, ymax)
+) -> Result<LaplaceKernel, FerricError> {
+    let min = |eps: &[f64]| eps.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = |eps: &[f64]| eps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    LaplaceKernel::for_gaps(
+        min(eps_vir) - max(eps_occ),
+        max(eps_vir) - min(eps_occ),
+        n_quad,
+    )
 }
 
-/// The per-`ia` scale `s` of one χ₀ channel's STATIC (ω = 0) dielectric
-/// `Π(0) = B diag(s²) Bᵀ`, the input of
-/// [`crate::static_eigs::full_rank_static_eigs`]. `prefactor` is 4 for a
-/// closed-shell channel and 2 for one spin.
+/// The tables for a gap range `r`, as their shares and their positions in the ascending
+/// `ranges`: the first that covers it and, over the last [`TABLE_FADE`] of that one's range,
+/// the next. `None` past the last table.
+fn table_shares(ranges: &[f64], r: f64) -> Option<Vec<(f64, usize)>> {
+    let k = ranges.iter().position(|&r_tab| r_tab >= r)?;
+    let next = if k + 1 < ranges.len() {
+        smoothstep(1.0 + (r / ranges[k]).ln() / TABLE_FADE.ln())
+    } else {
+        0.0
+    };
+    let mut shares = vec![(1.0 - next, k)];
+    if next > 0.0 {
+        shares.push((next, k + 1));
+    }
+    Some(shares)
+}
+
+/// The per-`ia` scale `s(ω)` of one χ₀ channel, `Π(iω) = B diag(s²) Bᵀ`.
+/// `prefactor` is 4 for a closed-shell channel and 2 for one spin.
 ///
-/// * `laplace = None` (dense χ₀): `s² = prefactor / e_ia`
-///   ([`crate::sternheimer::build_scale_factors_with_prefactor`] at ω = 0).
-/// * `Some(q)`: `s² = prefactor Σ_l w_l exp(−t_l e_ia)`, the node sum that
-///   [`dielectric_apply_laplace`] (`cos(0·t_l) = 1`, never the dense
-///   fallback at ω = 0) applies one GEMM per node, taken per `ia` first.
-///
-/// # Errors
-/// A negative Laplace weight: the node sum could then go negative, which
-/// has no real square root (minimax 1/x weights are positive, so this is a
-/// broken quadrature, refused rather than turned into NaN).
+/// * `laplace = None` (dense χ₀): `s² = prefactor · e_ia / (ω² + e_ia²)`
+///   ([`crate::sternheimer::build_scale_factors_with_prefactor`]).
+/// * `Some(kernel)`: the same with [`LaplaceKernel::at`] for the quotient.
+pub fn scale_factors(
+    eps_occ: &[f64],
+    eps_vir: &[f64],
+    omega: f64,
+    prefactor: f64,
+    laplace: Option<&LaplaceKernel>,
+) -> Array1<f64> {
+    match laplace {
+        None => crate::sternheimer::build_scale_factors_with_prefactor(
+            eps_occ, eps_vir, omega, prefactor,
+        ),
+        Some(kernel) => {
+            build_e_ia(eps_occ, eps_vir).mapv(|e| (prefactor * kernel.at(e, omega)).sqrt())
+        }
+    }
+}
+
+/// [`scale_factors`] at ω = 0, the input of
+/// [`crate::static_eigs::full_rank_static_eigs`].
 pub fn static_scale_factors(
     eps_occ: &[f64],
     eps_vir: &[f64],
     prefactor: f64,
-    laplace: Option<&LaplaceQuadrature>,
-) -> Result<Array1<f64>, ferric_core::FerricError> {
-    scale_factors_at(eps_occ, eps_vir, 0.0, prefactor, laplace)
+    laplace: Option<&LaplaceKernel>,
+) -> Array1<f64> {
+    scale_factors(eps_occ, eps_vir, 0.0, prefactor, laplace)
 }
 
-/// The per-`ia` scale `s(ω)` of one χ₀ channel under `backend`, for a loop
-/// that forms `Π(iω) = B diag(s²) Bᵀ` in one product. `Laplace` builds its
-/// nodes for this channel's own gap range.
+/// [`scale_factors`] under `backend`, for a loop that forms
+/// `Π(iω) = B diag(s²) Bᵀ` in one product. `Laplace` builds its nodes for this
+/// channel's own gap range.
 ///
 /// # Errors
-/// A node count that is not tabulated, or a gap range wider than the tables.
+/// As [`build_laplace_for_gaps`].
 pub fn backend_scale_factors(
     backend: crate::config::Chi0Backend,
     (eps_occ, eps_vir): (&[f64], &[f64]),
     omega: f64,
     prefactor: f64,
-) -> Result<Array1<f64>, ferric_core::FerricError> {
+) -> Result<Array1<f64>, FerricError> {
     use crate::config::Chi0Backend;
-    let nodes = match backend {
+    let kernel = match backend {
         Chi0Backend::Dense => None,
         Chi0Backend::Laplace { n_quad } => Some(build_laplace_for_gaps(eps_occ, eps_vir, n_quad)?),
     };
-    scale_factors_at(eps_occ, eps_vir, omega, prefactor, nodes.as_ref())
+    Ok(scale_factors(
+        eps_occ,
+        eps_vir,
+        omega,
+        prefactor,
+        kernel.as_ref(),
+    ))
 }
 
-/// `backend` as it applies at `omega` to a response summed over `channels`:
-/// `Dense` where any channel's own nodes would fall back to the exact
-/// denominator, so the spins always switch together, as in
-/// [`dielectric_matrix_laplace_unrestricted_into`]. Empty channels are skipped.
+/// Build the closed-shell `ε̃(iω) = I + Π(iω)` (Π = −χ₀ in the dressed aux
+/// basis, positive semidefinite) projected on the trial vectors `v_mat`
+/// (`naux × m`), with the Laplace kernel, into `out` (`m × m`).
 ///
-/// # Errors
-/// As [`backend_scale_factors`].
-pub fn backend_at(
-    backend: crate::config::Chi0Backend,
-    channels: &[(&[f64], &[f64])],
-    omega: f64,
-) -> Result<crate::config::Chi0Backend, ferric_core::FerricError> {
-    use crate::config::Chi0Backend;
-    let Chi0Backend::Laplace { n_quad } = backend else {
-        return Ok(backend);
-    };
-    for (eo, ev) in channels {
-        if eo.is_empty() || ev.is_empty() {
-            continue;
-        }
-        let q = build_laplace_for_gaps(eo, ev, n_quad)?;
-        if q.points
-            .iter()
-            .any(|t| omega * t > std::f64::consts::FRAC_PI_2)
-        {
-            return Ok(Chi0Backend::Dense);
-        }
-    }
-    Ok(backend)
-}
-
-/// [`static_scale_factors`] at the frequency `omega`: the node sum
-/// `s² = prefactor Σ_l w_l cos(ω t_l) exp(−t_l e_ia)`, which is
-/// [`dielectric_matrix_laplace_into`]'s sum over nodes taken per `ia` first.
-/// Where that builder falls back to the exact denominator (`ω t_max > π/2`)
-/// so does this, and below it every cosine is nonnegative.
-fn scale_factors_at(
-    eps_occ: &[f64],
-    eps_vir: &[f64],
-    omega: f64,
-    prefactor: f64,
-    laplace: Option<&LaplaceQuadrature>,
-) -> Result<Array1<f64>, ferric_core::FerricError> {
-    let exact = || {
-        crate::sternheimer::build_scale_factors_with_prefactor(eps_occ, eps_vir, omega, prefactor)
-    };
-    let Some(q) = laplace else {
-        return Ok(exact());
-    };
-    let t_max = q.points.iter().copied().fold(0.0_f64, f64::max);
-    if omega * t_max > std::f64::consts::FRAC_PI_2 {
-        return Ok(exact());
-    }
-    if let Some(w) = q.weights.iter().find(|w| w.is_nan() || **w < 0.0) {
-        return Err(ferric_core::FerricError::General(format!(
-            "Laplace chi0 static scale: quadrature weight {w} is not >= 0"
-        )));
-    }
-    let e_ia = build_e_ia(eps_occ, eps_vir);
-    Ok(e_ia.mapv(|e| {
-        let sum: f64 = q
-            .points
-            .iter()
-            .zip(q.weights.iter())
-            .map(|(&t_l, &w_l)| w_l * (omega * t_l).cos() * (-t_l * e).exp())
-            .sum();
-        (prefactor * sum).sqrt()
-    }))
-}
-
-/// Laplace-separable dielectric matrix builder.
-///
-/// Same in-place signature as [`crate::sternheimer::dielectric_matrix_from_projection_into`] but
-/// uses the Laplace-quadrature form of `4·e_ia/(u²+e_ia²)`. Numerically matches
-/// the Dense path to the quadrature tolerance, which falls steeply with the
-/// table size (`laplace_tightens_with_more_points`, a small synthetic system,
-/// max elementwise error: 2e-5 for 3 points, 7e-8 for 5, 9e-11 for 7; it grows
-/// with the ratio of the largest to the smallest gap). Only
-/// `n_quad ∈ {3, 5, 7}` are tabulated — `n_quad = 12/20` is an error (no
-/// silent fallback to the 7-point table).
-///
-/// # Arguments
-/// * `v_mat` — trial-vector block of shape `(naux, m)`.
-/// * `b_ov` — RI-MO tensor of shape `(naux, nocc·nvir)`.
-/// * `eps_occ`, `eps_vir` — orbital energies.
-/// * `omega` — imaginary frequency (real number, the kernel `e_ia/(ω²+e_ia²)`).
-/// * `laplace` — minimax quadrature spanning the gap range; build with
-///   [`build_laplace_for_gaps`].
-/// * `rhs_scaled` — scratch buffer `(m, nov)`; reused across quadrature points
-///   to avoid per-call allocation.
-/// * `out` — output dielectric matrix `(m, m)`; overwritten with `I + Π`.
-///
-/// # Algorithm
-/// 1. Compute `Y = v_mat^T · b_ov` once (shape `(m, nov)`).
-/// 2. For each quadrature point l:
-///    - Compute `X^l_α,ia = Y_α,ia · exp(-t_l · e_ia / 2)`.
-///    - Accumulate `coeff_l · X^l · X^l^T` into `out` with
-///      `coeff_l = 4 · w_l · cos(ω · t_l)`.
-/// 3. Add `δ_αβ` on the diagonal.
+/// Same as [`crate::sternheimer::dielectric_matrix_from_projection_into`] with
+/// [`scale_factors`] of `laplace`; `rhs_scaled` is `(m, nov)` scratch. Its
+/// error against the dense form falls steeply with the table size
+/// (`laplace_tightens_with_more_points`). Only `n_quad ∈ {3, 5, 7}` are
+/// tabulated.
 // Closed-shell into-buffer kernel: the channel triple plus a frequency, the
 // Laplace grid, and two caller-owned scratch/output buffers for allocation
 // reuse — all distinct, nothing further to bundle.
 #[allow(clippy::too_many_arguments)]
-/// Build the dielectric matrix `ε̃(iu) = I + Π(iu)` (Π = −χ₀ in the dressed aux basis, positive semidefinite) with the Laplace kernel, writing into `out`.
 pub fn dielectric_matrix_laplace_into(
     v_mat: &Array2<f64>,
     b_ov: &Array2<f64>,
     eps_occ: &[f64],
     eps_vir: &[f64],
     omega: f64,
-    laplace: &LaplaceQuadrature,
+    laplace: &LaplaceKernel,
     rhs_scaled: &mut Array2<f64>,
     out: &mut Array2<f64>,
 ) {
-    let m = v_mat.ncols();
-    let nov = eps_occ.len() * eps_vir.len();
-    assert_eq!(b_ov.shape()[1], nov);
-    assert_eq!(rhs_scaled.shape(), &[m, nov], "rhs_scaled scratch shape");
-    assert_eq!(out.shape(), &[m, m], "out shape");
-
-    // The Laplace identity e/(ω²+e²) = ∫ cos(ωt) exp(-et) dt becomes
-    // ill-conditioned for the standard 1/x-tuned minimax quadrature when
-    // ω · t_max ≳ π/2 — the cosine modulation oscillates across the
-    // quadrature points and the Laplace expansion catastrophically loses
-    // accuracy. For RPA trace-log integration the Gauss-Legendre ω-grid
-    // routinely hits ω · t_max > 100 at high points, so the Laplace path
-    // CANNOT be used naively at large ω.
-    //
-    // Resolution: fall back to the Dense kernel whenever ω · t_max exceeds
-    // a safe threshold (here π/2). This preserves the Laplace win at low
-    // ω (where the cubic-scaling benefit of separability matters) without
-    // poisoning the high-ω tail. The high-ω contributions are
-    // |e/(ω²+e²)| ~ 1/ω² → small, so the dense fallback is cheap because
-    // those quadrature weights are already tiny.
-    let t_max = laplace.points.iter().cloned().fold(0.0_f64, f64::max);
-    if omega * t_max > std::f64::consts::FRAC_PI_2 {
-        // Dense fallback — exact e/(ω²+e²) instead of the broken Laplace
-        // approximation. Same closed-shell prefactor 4.
-        let dense = crate::sternheimer::dielectric_matrix(v_mat, b_ov, eps_occ, eps_vir, omega);
-        out.assign(&dense);
-        let _ = rhs_scaled; // scratch unused in fallback
-        return;
-    }
-
-    // Y = v_mat^T @ b_ov, shape (m, nov). We *don't* scale this in place;
-    // we'll need it for every quadrature point. Stash into rhs_scaled as a
-    // base, then for each l copy → reuse-buffer for scaling and matmul.
-    general_mat_mul(1.0, &v_mat.t(), b_ov, 0.0, rhs_scaled);
-
-    // Save a clone of the unscaled Y. (One alloc per dielectric build — the
-    // hot loop is the dgemm inside the quadrature, not this 8m·nov copy.)
-    let y_base = rhs_scaled.clone();
-
-    let e_ia = build_e_ia(eps_occ, eps_vir);
-
-    out.fill(0.0);
-
-    // Per-quadrature scratch for X^l X^l^T: shape (m, m). We avoid allocating
-    // it per l by accumulating directly via general_mat_mul with beta=1.
-    for (&t_l, &w_l) in laplace.points.iter().zip(laplace.weights.iter()) {
-        // X^l_α,ia = Y_α,ia · exp(-t_l · e_ia / 2)
-        rhs_scaled.assign(&y_base);
-        // Precompute the per-(ia) factor.
-        let factor: Array1<f64> = e_ia.iter().map(|&e| (-0.5 * t_l * e).exp()).collect();
-        let factor_row = factor.view().insert_axis(Axis(0));
-        Zip::from(&mut *rhs_scaled)
-            .and_broadcast(factor_row)
-            .for_each(|x, &f| *x *= f);
-
-        // coeff_l = 4 · w_l · cos(ω · t_l)
-        let coeff = 4.0 * w_l * (omega * t_l).cos();
-
-        // out += coeff · X^l · X^l^T
-        // general_mat_mul(alpha, &A, &B, beta, C):  C = alpha A B + beta C
-        // We need X X^T where X is (m, nov). Use general_mat_mul with X and X.t().
-        let x_view = rhs_scaled.view();
-        let xt = rhs_scaled.t();
-        general_mat_mul(coeff, &x_view, &xt, 1.0, out);
-    }
-
-    // ε̃ = I + Π
-    for alpha in 0..m {
-        out[(alpha, alpha)] += 1.0;
-    }
+    let scale = scale_factors(eps_occ, eps_vir, omega, 4.0, Some(laplace));
+    let y = v_mat.t().dot(b_ov);
+    crate::sternheimer::dielectric_matrix_from_projection_into(&y, &scale, rhs_scaled, out);
 }
 
-/// Unrestricted Laplace-separable dielectric: ε̃ = I + Π_α + Π_β.
-///
-/// Mirrors [`dielectric_matrix_laplace_into`] but with prefactor 2 per spin
-/// (vs 4 closed-shell) and two channels summed. The two channels share
-/// the same Laplace quadrature only when their orbital-energy-gap ranges
-/// align — for genuine open-shell cases (different α/β gap ranges) the
-/// caller passes one quadrature per spin built via
-/// [`build_laplace_for_gaps`] on the appropriate eps_occ_σ/eps_vir_σ.
-// Unrestricted into-buffer kernel: two spin channels each with their own
-// Laplace grid, a frequency, and three caller-owned buffers (per-spin scratch
-// + shared output) for allocation reuse. Already bundled to RpaChannel; the
-// remainder are independent.
-#[allow(clippy::too_many_arguments)]
-pub fn dielectric_matrix_laplace_unrestricted_into(
-    v_mat: &Array2<f64>,
-    chan_a: &RpaChannel,
-    laplace_a: &LaplaceQuadrature,
-    chan_b: &RpaChannel,
-    laplace_b: &LaplaceQuadrature,
-    omega: f64,
-    rhs_scaled_a: &mut Array2<f64>,
-    rhs_scaled_b: &mut Array2<f64>,
-    out: &mut Array2<f64>,
-) {
-    let m = v_mat.ncols();
-
-    // Same ω · t_max safety check as the closed-shell path. If either spin's
-    // Laplace quadrature is in the bad regime, fall back to dense for both
-    // (mixing Dense for one spin and Laplace for the other would still
-    // poison the trace-log).
-    let t_max = laplace_a
-        .points
-        .iter()
-        .chain(laplace_b.points.iter())
-        .cloned()
-        .fold(0.0_f64, f64::max);
-    if omega * t_max > std::f64::consts::FRAC_PI_2 {
-        use crate::sternheimer::dielectric_matrix_unrestricted;
-        let dense = dielectric_matrix_unrestricted(v_mat, chan_a, chan_b, omega);
-        out.assign(&dense);
-        return;
-    }
-
-    out.fill(0.0);
-
-    accumulate_one_spin(v_mat, chan_a, laplace_a, omega, rhs_scaled_a, out);
-    accumulate_one_spin(v_mat, chan_b, laplace_b, omega, rhs_scaled_b, out);
-
-    for alpha in 0..m {
-        out[(alpha, alpha)] += 1.0;
-    }
-}
-
-/// Per-spin Π_σ contribution, accumulated into `out`. Prefactor 2 (open-shell).
-fn accumulate_one_spin(
-    v_mat: &Array2<f64>,
-    chan: &RpaChannel,
-    laplace: &LaplaceQuadrature,
-    omega: f64,
-    rhs_scaled: &mut Array2<f64>,
-    out: &mut Array2<f64>,
-) {
-    let RpaChannel {
-        b_ov,
-        eps_occ,
-        eps_vir,
-    } = *chan;
-    let m = v_mat.ncols();
-    let nov = eps_occ.len() * eps_vir.len();
-    if nov == 0 {
-        return;
-    }
-    assert_eq!(b_ov.shape()[1], nov);
-    assert_eq!(rhs_scaled.shape(), &[m, nov], "rhs_scaled scratch shape");
-
-    general_mat_mul(1.0, &v_mat.t(), b_ov, 0.0, rhs_scaled);
-    let y_base = rhs_scaled.clone();
-    let e_ia = build_e_ia(eps_occ, eps_vir);
-
-    for (&t_l, &w_l) in laplace.points.iter().zip(laplace.weights.iter()) {
-        rhs_scaled.assign(&y_base);
-        let factor: Array1<f64> = e_ia.iter().map(|&e| (-0.5 * t_l * e).exp()).collect();
-        let factor_row = factor.view().insert_axis(Axis(0));
-        Zip::from(&mut *rhs_scaled)
-            .and_broadcast(factor_row)
-            .for_each(|x, &f| *x *= f);
-
-        let coeff = 2.0 * w_l * (omega * t_l).cos();
-        let x_view = rhs_scaled.view();
-        let xt = rhs_scaled.t();
-        general_mat_mul(coeff, &x_view, &xt, 1.0, out);
-    }
-}
-
-/// Allocating convenience wrapper around [`dielectric_matrix_laplace_unrestricted_into`].
+/// Unrestricted `ε̃ = I + Π_α + Π_β` with the Laplace kernel, projected on
+/// `v_mat`: prefactor 2 per spin (4 closed-shell), each spin on the nodes of its
+/// own gaps ([`build_laplace_for_gaps`]).
 pub fn dielectric_matrix_laplace_unrestricted(
     v_mat: &Array2<f64>,
     chan_a: &RpaChannel,
-    laplace_a: &LaplaceQuadrature,
+    laplace_a: &LaplaceKernel,
     chan_b: &RpaChannel,
-    laplace_b: &LaplaceQuadrature,
+    laplace_b: &LaplaceKernel,
     omega: f64,
 ) -> Array2<f64> {
+    let scale = |c: &RpaChannel, q| scale_factors(c.eps_occ, c.eps_vir, omega, 2.0, Some(q));
+    let (s_a, s_b) = (scale(chan_a, laplace_a), scale(chan_b, laplace_b));
+    project_two_channels(v_mat, (chan_a, &s_a), (chan_b, &s_b))
+}
+
+/// `I + Σ_σ Vᵀ B_σ diag(s_σ²) B_σᵀ V` for two channels and their scales.
+fn project_two_channels(
+    v_mat: &Array2<f64>,
+    (chan_a, s_a): (&RpaChannel, &Array1<f64>),
+    (chan_b, s_b): (&RpaChannel, &Array1<f64>),
+) -> Array2<f64> {
     let m = v_mat.ncols();
-    let nov_a = chan_a.eps_occ.len() * chan_a.eps_vir.len();
-    let nov_b = chan_b.eps_occ.len() * chan_b.eps_vir.len();
-    let mut rhs_a = Array2::<f64>::zeros((m, nov_a.max(1)));
-    let mut rhs_b = Array2::<f64>::zeros((m, nov_b.max(1)));
+    let (y_a, y_b) = crate::sternheimer::unrestricted_projections(v_mat, chan_a, chan_b);
+    let mut rhs = Array2::<f64>::zeros((m, s_a.len().max(s_b.len()).max(1)));
+    let mut chi = Array2::<f64>::zeros((m, m));
     let mut out = Array2::<f64>::zeros((m, m));
-    dielectric_matrix_laplace_unrestricted_into(
-        v_mat, chan_a, laplace_a, chan_b, laplace_b, omega, &mut rhs_a, &mut rhs_b, &mut out,
+    crate::sternheimer::dielectric_matrix_unrestricted_from_projections_into(
+        (&y_a, s_a),
+        (&y_b, s_b),
+        &mut rhs,
+        &mut chi,
+        &mut out,
     );
     out
+}
+
+/// `out += B · diag(s²) · (Vᵀ B)ᵀ`: one channel of an operator-form dielectric.
+fn apply_channel(v_mat: &Array2<f64>, b_ov: &Array2<f64>, s: &Array1<f64>, out: &mut Array2<f64>) {
+    let mut y: Array2<f64> = v_mat.t().dot(b_ov); // (m, nov)
+    Zip::from(&mut y)
+        .and_broadcast(s.view().insert_axis(Axis(0)))
+        .for_each(|x, &f| *x *= f * f);
+    general_mat_mul(1.0, b_ov, &y.t(), 1.0, out);
 }
 
 /// Apply the Laplace-separable closed-shell dielectric to a block of trial
 /// vectors: returns `ε̃ · V` (shape `(naux, m)`), the operator form an
 /// eigensolver that assembles or iterates needs. [`dielectric_matrix_laplace`] returns the
 /// `(m, m)` projected matrix `I + Vᵀ Π V` instead, which equals `ε̃` only when
-/// `V` is the full `naux × naux` identity.
-///
-/// `ε̃ V = V + Σ_l 4 w_l cos(ω t_l) · B · [(Vᵀ B) ∘ exp(-t_l e_ia)]ᵀ`. Above the
-/// same `ω · t_max` threshold as [`dielectric_matrix_laplace_into`] it falls
-/// back to the dense kernel, so `Vᵀ · apply(V) = dielectric_matrix_laplace(V) +
-/// VᵀV − I` holds at every ω.
+/// `V` is the full `naux × naux` identity:
+/// `Vᵀ · apply(V) = dielectric_matrix_laplace(V) + VᵀV − I`.
 pub fn dielectric_apply_laplace(
     v_mat: &Array2<f64>,
     b_ov: &Array2<f64>,
     eps_occ: &[f64],
     eps_vir: &[f64],
     omega: f64,
-    laplace: &LaplaceQuadrature,
+    laplace: &LaplaceKernel,
 ) -> Array2<f64> {
-    let t_max = laplace.points.iter().cloned().fold(0.0_f64, f64::max);
-    if omega * t_max > std::f64::consts::FRAC_PI_2 {
-        return crate::sternheimer::dielectric_apply(v_mat, b_ov, eps_occ, eps_vir, omega);
-    }
-    let nov = eps_occ.len() * eps_vir.len();
-    assert_eq!(b_ov.shape()[1], nov);
-    let y_base: Array2<f64> = v_mat.t().dot(b_ov); // (m, nov)
-    let e_ia = build_e_ia(eps_occ, eps_vir);
     let mut out: Array2<f64> = v_mat.to_owned();
-    let mut y = Array2::<f64>::zeros(y_base.raw_dim());
-    for (&t_l, &w_l) in laplace.points.iter().zip(laplace.weights.iter()) {
-        y.assign(&y_base);
-        let factor: Array1<f64> = e_ia.iter().map(|&e| (-t_l * e).exp()).collect();
-        Zip::from(&mut y)
-            .and_broadcast(factor.view().insert_axis(Axis(0)))
-            .for_each(|x, &f| *x *= f);
-        let coeff = 4.0 * w_l * (omega * t_l).cos();
-        general_mat_mul(coeff, b_ov, &y.t(), 1.0, &mut out);
-    }
+    let s = scale_factors(eps_occ, eps_vir, omega, 4.0, Some(laplace));
+    apply_channel(v_mat, b_ov, &s, &mut out);
     out
 }
 
 /// Unrestricted counterpart of [`dielectric_apply_laplace`]: `ε̃_U · V` with
 /// `ε̃_U = I + Π_α + Π_β` (naux × m), in operator form.
-/// Same `ω · t_max` dense fallback as
-/// [`dielectric_matrix_laplace_unrestricted_into`].
 pub fn dielectric_apply_laplace_unrestricted(
     v_mat: &Array2<f64>,
     chan_a: &RpaChannel,
-    laplace_a: &LaplaceQuadrature,
+    laplace_a: &LaplaceKernel,
     chan_b: &RpaChannel,
-    laplace_b: &LaplaceQuadrature,
+    laplace_b: &LaplaceKernel,
     omega: f64,
 ) -> Array2<f64> {
-    let t_max = laplace_a
-        .points
-        .iter()
-        .chain(laplace_b.points.iter())
-        .cloned()
-        .fold(0.0_f64, f64::max);
-    if omega * t_max > std::f64::consts::FRAC_PI_2 {
-        return crate::sternheimer::dielectric_apply_unrestricted(v_mat, chan_a, chan_b, omega);
-    }
     let mut out: Array2<f64> = v_mat.to_owned();
-    for (chan, laplace) in [(chan_a, laplace_a), (chan_b, laplace_b)] {
-        let nov = chan.eps_occ.len() * chan.eps_vir.len();
-        if nov == 0 {
-            continue;
-        }
-        assert_eq!(chan.b_ov.shape()[1], nov);
-        let y_base: Array2<f64> = v_mat.t().dot(chan.b_ov);
-        let e_ia = build_e_ia(chan.eps_occ, chan.eps_vir);
-        let mut y = Array2::<f64>::zeros(y_base.raw_dim());
-        for (&t_l, &w_l) in laplace.points.iter().zip(laplace.weights.iter()) {
-            y.assign(&y_base);
-            let factor: Array1<f64> = e_ia.iter().map(|&e| (-t_l * e).exp()).collect();
-            Zip::from(&mut y)
-                .and_broadcast(factor.view().insert_axis(Axis(0)))
-                .for_each(|x, &f| *x *= f);
-            let coeff = 2.0 * w_l * (omega * t_l).cos();
-            general_mat_mul(coeff, chan.b_ov, &y.t(), 1.0, &mut out);
-        }
+    for (c, laplace) in [(chan_a, laplace_a), (chan_b, laplace_b)] {
+        let s = scale_factors(c.eps_occ, c.eps_vir, omega, 2.0, Some(laplace));
+        apply_channel(v_mat, c.b_ov, &s, &mut out);
     }
     out
 }
@@ -540,7 +363,7 @@ pub fn dielectric_matrix_laplace(
     eps_occ: &[f64],
     eps_vir: &[f64],
     omega: f64,
-    laplace: &LaplaceQuadrature,
+    laplace: &LaplaceKernel,
 ) -> Array2<f64> {
     let m = v_mat.ncols();
     let nov = eps_occ.len() * eps_vir.len();
@@ -692,5 +515,47 @@ mod tests {
             .map(|(a, b)| (a - b).abs())
             .fold(0.0, f64::max);
         assert!(err < 1e-12, "apply(I) vs matrix(I): {err:.3e}");
+    }
+
+    /// The kernel has no step: not in the frequency, where it fades to the exact
+    /// denominator, and not in the range of gaps, where one node table hands
+    /// over to the next.
+    ///
+    /// Mutations seen to fail (applied, run, restored): `dense` as 0 or 1 at
+    /// `π/2`; the table picked as the first one that reaches `R`.
+    #[test]
+    fn laplace_kernel_has_no_steps() {
+        let occ = [-0.9_f64, -0.4];
+        let largest_step = |points: &mut dyn Iterator<Item = (f64, f64)>, n_quad| {
+            let mut last: Option<f64> = None;
+            let mut worst = 0.0_f64;
+            for (r, omega) in points {
+                // Gaps 1 and r.
+                let vir = [0.6, r - 0.9];
+                let q = build_laplace_for_gaps(&occ, &vir, n_quad).unwrap();
+                // What the approximation adds; the exact part is smooth.
+                let err = q.at(1.3, omega) - 1.3 / (omega * omega + 1.69);
+                worst = last.map_or(worst, |l| worst.max((err - l).abs()));
+                last = Some(err);
+            }
+            worst
+        };
+        for n_quad in [3, 5, 7] {
+            // 20000 points: a step would keep its size, a slope shrinks to 1e-4 of the change.
+            let n = 20000;
+            let mut omegas = (0..n).map(|k| (18.0, 4.0 * f64::from(k) / f64::from(n)));
+            let mut ranges = (0..n).map(|k| (6.0 + 84.0 * f64::from(k) / f64::from(n), 0.05));
+            let by_omega = largest_step(&mut omegas, n_quad);
+            let by_range = largest_step(&mut ranges, n_quad);
+            let bound = [2e-5, 1e-6, 1e-7][(n_quad - 3) / 2];
+            assert!(
+                by_omega < bound,
+                "n_quad {n_quad}: frequency step {by_omega:.1e}"
+            );
+            assert!(
+                by_range < bound,
+                "n_quad {n_quad}: table step {by_range:.1e}"
+            );
+        }
     }
 }

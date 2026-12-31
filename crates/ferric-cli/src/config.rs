@@ -6162,10 +6162,10 @@ impl Config {
     pub fn validate_task_compat(&self) -> Result<(), String> {
         let kind = self.method.kind.as_str();
         let task = self.method.task.as_str();
-        if kind == "pdep-rpa" && is_gradient_task(task) {
+        if matches!(kind, "rpa" | "pdep-rpa") && is_gradient_task(task) {
             if let Some(xc) = self.rpa.xc.as_deref() {
                 return Err(format!(
-                    "[rpa] xc = \"{xc}\" is not supported with method.kind = \"pdep-rpa\", \
+                    "[rpa] xc = \"{xc}\" is not supported with method.kind = \"{kind}\", \
                      task = \"{task}\": the RPA gradient always differentiates an RHF \
                      reference (RPA@HF), so the functional would be silently ignored. Remove \
                      [rpa] xc to optimize on the RPA@HF surface, or use task = \"energy\" for \

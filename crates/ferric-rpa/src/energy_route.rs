@@ -184,6 +184,24 @@ pub fn run_pdep_rpa_energy_on(
     run_pdep_rpa_energy(sys.mol(), sys.basis(), aux.basis(), sys.op(), rhf, config)
 }
 
+/// [`run_pdep_rpa_energy_on`] with an explicit RI fitting metric (see
+/// [`crate::run_pdep_rpa_fitted`]).
+///
+/// # Errors
+/// As [`crate::run_pdep_rpa_fitted_on`].
+pub fn run_pdep_rpa_energy_fitted_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    config: &PdepRpaConfig,
+    fit: &ferric_mo::omega_ri::RiFit,
+) -> Result<PdepRpaResult, FerricError> {
+    let sys = aux.system();
+    aux.check_restricted_reference(rhf)?;
+    aux.check_virtual_orbitals("run_pdep_rpa_energy_fitted_on", rhf)?;
+    let refs = (sys.mol(), sys.basis(), aux.basis(), sys.op(), rhf);
+    crate::fitted_rpa(refs, config, fit, true)
+}
+
 /// Energy-only closed-shell PDEP-RPA: [`crate::run_pdep_rpa`]'s energy, by the
 /// aux-basis log-det route when the configuration asks for the energy only
 /// with `trunc_thresh <= 0` and dense sparsity (either χ₀ backend), else by
@@ -200,7 +218,7 @@ pub fn run_pdep_rpa_energy(
     rhf: &ScfResult,
     config: &PdepRpaConfig,
 ) -> Result<PdepRpaResult, FerricError> {
-    ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
+    ferric_scf::occupations::require_gap(mol, rhf, "RPA")?;
     let kernel = config.chi0_backend;
     let requested = config;
     let config = &with_exact_denominator(config);
@@ -227,7 +245,7 @@ pub fn run_pdep_rpa_energy(
         nmo,
         dfbs,
         config,
-        "PDEP-RPA",
+        "RPA",
         crate::budget::EnergyRoutePlanes::AuxBasisLogDet,
     )?;
     // The AO tier's budget (what the persistent planes leave).
@@ -363,7 +381,7 @@ pub fn run_pdep_rpa_energy_from_intermediates(
 
 /// The system an energy entry runs on: molecule, orbital and aux bases, the
 /// operator the intermediates were built with, and the reference.
-type SystemRefs<'a> = (
+pub(crate) type SystemRefs<'a> = (
     &'a Molecule,
     &'a PreparedBasis,
     &'a PreparedBasis,
@@ -382,7 +400,7 @@ pub(crate) fn energy_from_intermediates_panelled(
     note: bool,
 ) -> Result<PdepRpaResult, FerricError> {
     let (mol, obs, dfbs, op, rhf) = sys;
-    ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
+    ferric_scf::occupations::require_gap(mol, rhf, "RPA")?;
     if let Some(reason) = static_route_required(config) {
         if note {
             note_static_route(reason);

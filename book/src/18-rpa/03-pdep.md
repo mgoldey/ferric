@@ -332,7 +332,7 @@ prints that reason. The reasons, checked in this order:
 The Laplace $\chi_0$ (section @sec:laplace-ao-chi0) runs on the aux-basis route too. The
 range-separated and distributed drivers keep the static route for it.
 
-The CLI `drpa` kind and a `pdep-rpa` energy at the defaults take the aux-basis
+The CLI `drpa` and `rpa` kinds and a `pdep-rpa` energy at the defaults take the aux-basis
 route. A positive `trunc_thresh`, a property bundle or an eigenpotential export
 takes the static route.
 

@@ -25,11 +25,15 @@ the files only.
   grade, Proven (narrow).
 - **RPA energies under their own names.** `run_rpa` (closed shell) and `run_u_rpa` (UHF or ROHF)
   compute the full-rank direct RPA energy, with no dielectric eigenmodes and no PDEP keywords, and return an
-  `RpaResult`. `route=` is `"log-det"` (default, the frequency integral), `"laplace"` / `"laplace:N"` (the
-  energy denominator as a sum of 3, 5 or 7 exponentials) or `"plasmon"` (from the RPA excitation energies, for
+  `RpaResult`. `route=` is `"log-det"` (default, the frequency integral), `"laplace"` / `"laplace:N"` (an
+  approximation: the energy denominator as a sum of 3, 5 or 7 exponentials) or `"plasmon"` (from the RPA excitation energies, for
   small molecules; refused before the SCF over the memory budget). `run_laplace_rpa` and `run_plasmon_rpa` are
-  the last two by name. `run_optimize` and `run_frequencies` accept `method="rpa"`. `run_pdep_rpa`,
-  `run_u_pdep_rpa` and `method="pdep-rpa"` stay, for the eigenmodes and their truncation.
+  the last two by name. `run_optimize` and `run_frequencies` accept `method="rpa"`, and
+  `method.kind = "rpa"` is the same on the command line: energies (closed and open shell, periodic), gradients and
+  frequencies. `run_pdep_rpa`, `run_u_pdep_rpa` and `pdep-rpa` stay, for the eigenmodes, their truncation
+  and their exports.
+- **RPA in diagrams.** The RPA guide and the book draw and explain the ring diagrams: how to read them, the
+  two second-order diagrams, the ring series and the screened interaction.
 - **Full-range direct RPA in imaginary time.** `run_imaginary_time_rpa`, `run_rpa(route="imaginary-time")`
   and `[mp2] rpa_route = "imaginary-time"` for `method.kind = "drpa"`. Two windows, off unless named, make it
   local: `local_fit` (`rpa_local_fit`) and `propagator` (`rpa_propagator`), in Å. With 6–9 and 8–10 Å the
@@ -70,6 +74,12 @@ the files only.
 
 ### Changed
 
+- **The Laplace χ₀ (`Chi0Backend::Laplace`) has no steps.** It changed abruptly to the exact denominator at high
+  frequency and from one node table to the next, up to 1e-3 Ha with 3 points and 1e-6 Ha with 7. Both changes are
+  now gradual, so energies with it move by up to that much.
+- **Output names PDEP only when it is used.** A `pdep-rpa` energy that computes no dielectric eigenmodes (the
+  default: no truncation, no export) prints `RPA/<basis>`, not `PDEP-RPA/<basis>`, has no `Eigenpotentials kept` line,
+  and its certificate says `rpa`. The energy is unchanged, and the run log keeps the kind of the input.
 - **Python 3.11 is the oldest supported version.** The wheels are tagged `cp311-abi3` and install on CPython
   3.11 to 3.13; pip keeps 0.1.0rc16 on Python 3.10. The bindings are built with `pyo3` 0.29, which has the
   fixes for two security advisories. A `TypeError` for a wrong argument now names the argument in a note under

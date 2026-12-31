@@ -628,7 +628,7 @@ fn stored_panels(
     let room = |bytes: usize| {
         let mut plan = MemoryPlan::with_budget_bytes(
             bytes,
-            format!("PDEP-RPA aux log-det, B(P|ia) on the tensor store (naux={m}, nov={nov})"),
+            format!("RPA aux log-det, B(P|ia) on the tensor store (naux={m}, nov={nov})"),
         );
         plan.reserve(
             "RI metric planes",

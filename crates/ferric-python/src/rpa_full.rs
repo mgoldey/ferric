@@ -411,7 +411,7 @@ pub(crate) fn run_rpa(
     let mut r = job.run(py, &dfbs, &rhf, &reference)?;
     r.certificate_data = ferric_core::certificate::with_anchor_envelope(
         r.certificate_data,
-        "PDEP-RPA",
+        "RPA",
         sys.mol(),
         &basis_set.inner,
         Some(&auxbasis.inner),

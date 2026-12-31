@@ -283,7 +283,7 @@ magnitudes, and the run warns.
 
 | What is integrated | Scheme | $n$ | $u_0$ |
 |---|---|---|---|
-| every RPA correlation energy and gradient: `pdep-rpa`, `rs-mp2-rpa`, `drpa` | elliptic | 20 | not read |
+| every RPA correlation energy and gradient: `rpa`, `pdep-rpa`, `rs-mp2-rpa`, `drpa` | elliptic | 20 | not read |
 | the GW self-energy: `gw`, `bse-tda` | Gauss–Legendre | 48 | 1 |
 | $\alpha(iu)$ and $C_6$ | Gauss–Legendre | 20 | 0.5 |
 

@@ -218,6 +218,29 @@ pub(crate) fn linlccd_keys(run: &Run<'_>) -> Vec<&'static str> {
     }
 }
 
+/// The `[rpa]` keys about the eigenmodes of the static dielectric matrix:
+/// their truncation, how they are found and their exports.
+const RPA_MODES: &[&str] = &[
+    "trunc_thresh",
+    "chi0_sparsity",
+    "eigensolver_conv_thresh",
+    "davidson_conv_thresh",
+    "export_eigpot_prefix",
+    "export_npz",
+];
+
+/// `[rpa]` of `rpa`: the keys of `pdep-rpa` that are not about eigenmodes.
+pub(crate) fn rpa_keys(run: &Run<'_>) -> Vec<&'static str> {
+    let run = Run {
+        export_eigpot: false,
+        export_npz: false,
+        ..*run
+    };
+    let mut keys = pdep_rpa_keys(&run);
+    keys.retain(|k| !RPA_MODES.contains(k));
+    keys
+}
+
 /// `[rpa]` of `pdep-rpa`: its gradient, or the energy and its exports.
 pub(crate) fn pdep_rpa_keys(run: &Run<'_>) -> Vec<&'static str> {
     let mut keys = RPA_CORE.to_vec();

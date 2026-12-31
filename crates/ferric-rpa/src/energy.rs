@@ -227,7 +227,7 @@ pub fn eval_eigenvalues_at_frequencies_laplace(
     eps_occ: &[f64],
     eps_vir: &[f64],
     quad_freqs: &[f64],
-    laplace: &ferric_quadrature::LaplaceQuadrature,
+    laplace: &crate::laplace_chi0::LaplaceKernel,
     allowance: PanelAllowance,
 ) -> Result<Array2<f64>, FerricError> {
     use crate::laplace_chi0::dielectric_matrix_laplace_into;
@@ -399,9 +399,9 @@ pub(crate) fn unrestricted_panel_width(
 pub fn eval_eigenvalues_at_frequencies_laplace_unrestricted(
     eigenvectors: &Array2<f64>,
     chan_a: &RpaChannel,
-    laplace_a: &ferric_quadrature::LaplaceQuadrature,
+    laplace_a: &crate::laplace_chi0::LaplaceKernel,
     chan_b: &RpaChannel,
-    laplace_b: &ferric_quadrature::LaplaceQuadrature,
+    laplace_b: &crate::laplace_chi0::LaplaceKernel,
     quad_freqs: &[f64],
     allowance: PanelAllowance,
 ) -> Result<Array2<f64>, FerricError> {

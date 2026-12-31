@@ -40,7 +40,7 @@ a saddle to a lower solution. ROHF has no check.
 |---|---|
 | SCF energies, and SCF optimizations and frequencies | 1e-6 |
 | The reference SCF of a correlated energy (MP2, CC, RPA, GW, TDDFT, CAS methods, OP-MP3, double hybrids) | 1e-8 |
-| The reference SCF of a correlated gradient: optimizing or taking frequencies with an MP2 kind or `pdep-rpa` | 1e-9 |
+| The reference SCF of a correlated gradient: optimizing or taking frequencies with an MP2 kind, `rpa` or `pdep-rpa` | 1e-9 |
 | Periodic SCF at the Gamma point | 1e-10 |
 
 An HF or Kohn-Sham energy has an error of second order in the density change; a correlation
@@ -79,7 +79,7 @@ the same way the hybrid GGAs do. The solvers cover RKS, UKS and ROKS.
 `ferric.run_dft` or `run_ksdft`. The two Python entry points are **closed shell
 (RKS) only**. In the CLI, `ksdft` on a molecule with multiplicity > 1 runs UKS,
 and `kind = "uhf"`/`"rohf"` with `[dft] functional` run UKS/ROKS. Open-shell
-KS is also the reference inside `pdep-rpa` and `gw` (`[rpa] xc` with
+KS is also the reference inside `rpa`, `pdep-rpa` and `gw` (`[rpa] xc` with
 multiplicity > 1), and in Python through
 `run_frequencies(reference="uhf", xc=...)` and QM/MM
 (`run_qmmm(method="uks")`); see [Capabilities and validation](../reference/validation.md).
@@ -850,7 +850,7 @@ when unset.
 
 | Model | What it is | How to run it | Anchor |
 |---|---|---|---|
-| **IEF-PCM** (`ferric-pcm`) | Integral-equation PCM; modified Bondi radii (H 1.10 Å), atom-centred Lebedev spheres | CLI `[pcm] solvent = "water"` (or `epsilon`), energy runs of `rhf`, `uhf`, `rohf`, `ksdft` and `pdep-rpa` (`examples/water-pcm.toml`), and `task = "optimize"` for `rhf`, `uhf`, `rohf` and `ksdft`. Python `run_rhf(..., solvent=78.4)` or a solvent name; also `run_pdep_rpa`. | water / STO-3G, ε = 78.4: −3.813 vs PySCF IEF-PCM −3.8228 kcal/mol |
+| **IEF-PCM** (`ferric-pcm`) | Integral-equation PCM; modified Bondi radii (H 1.10 Å), atom-centred Lebedev spheres | CLI `[pcm] solvent = "water"` (or `epsilon`), energy runs of `rhf`, `uhf`, `rohf`, `ksdft`, `rpa` and `pdep-rpa` (`examples/water-pcm.toml`), and `task = "optimize"` for `rhf`, `uhf`, `rohf` and `ksdft`. Python `run_rhf(..., solvent=78.4)` or a solvent name; also `run_rpa` and `run_pdep_rpa`. | water / STO-3G, ε = 78.4: −3.813 vs PySCF IEF-PCM −3.8228 kcal/mol |
 | **COSMO** (`ferric_scf::cosmo`) | Conductor-like screening | CLI `[cosmo] epsilon = 78.39` | water / cc-pVDZ, ε = 78.39: −5.955 vs PySCF COSMO −5.94 kcal/mol (`ferric-scf/tests/cosmo_water.rs`) |
 
 Neither has cavitation, dispersion or repulsion terms. IEF-PCM has an
@@ -879,9 +879,9 @@ variants also have analytic gradients, on RHF and UHF references
 ([The MP2 family](./mp2.md)).
 
 **Optimization.** `method.task = "optimize"` for `rhf`, `uhf`, `rohf`,
-`ksdft`, `rimp2`, `scs-mp2`, `att-rimp2`, `scs-mp2-2terfc`, `oo-rimp2` and `pdep-rpa`
+`ksdft`, `rimp2`, `scs-mp2`, `att-rimp2`, `scs-mp2-2terfc`, `oo-rimp2`, `rpa` and `pdep-rpa`
 (`examples/h2_opt.toml`, `examples/h2-lda-opt.toml`); on an open-shell
-molecule all of these but `rhf`, `oo-rimp2` and `pdep-rpa`. Python `ferric.run_optimize` covers
+molecule all of these but `rhf`, `oo-rimp2`, `rpa` and `pdep-rpa`. Python `ferric.run_optimize` covers
 the same SCF and MP2 routes (`reference=`, `xc=`, `dispersion=`, `solvent=`,
 `method="rimp2"`, `"scs-mp2"` (with `c_os=` / `c_ss=`) or `"oo-rimp2"`)
 through the same library drivers. The SCS-MP2 gradient is the relaxed RI-MP2
@@ -1031,7 +1031,7 @@ derivatives to the run log (`[frequencies] ir_intensities = false` skips
 them). Python: `fr.ir_intensities()`, computed on the first call.
 
 This covers `rhf`, `uhf`, `rohf` and `ksdft` (RKS, UKS, ROKS). The correlated
-kinds (`rimp2`, `scs-mp2`, `oo-rimp2`, `pdep-rpa`) have no dipole derivative
+kinds (`rimp2`, `scs-mp2`, `oo-rimp2`, `rpa`, `pdep-rpa`) have no dipole derivative
 in ferric: the CLI leaves the column out, and `ir_intensities = true` is an
 error. With `[dft] dispersion` the modes come from the corrected Hessian and
 the dipole derivative from the SCF alone.

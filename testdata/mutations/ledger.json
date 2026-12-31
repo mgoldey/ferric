@@ -216,6 +216,22 @@
       }
     },
     {
+      "anchor": "RPA",
+      "patch": "testdata/mutations/pdep-rpa.patch",
+      "mutation": "sternheimer.rs: the closed-shell chi0 scale factor uses the per-spin prefactor 2 instead of 4 (one spin channel dropped).",
+      "evidence": "crates/ferric-rpa/tests/validation_rpa_gradient.rs",
+      "test": "rpa_gradient_h2o_energy_vs_pyscf",
+      "result": {
+        "patch_sha256": "f7eeac19040c3d5aaf3385b8bba4a35f12da8b20f0f949b959d7ef1756f1881c",
+        "base_commit": "3c49625213f684d0d2ae9d997b5732bc7c253ae3",
+        "failing_test": "rpa_gradient_h2o_energy_vs_pyscf",
+        "assertion": "crates/ferric-rpa/tests/validation_rpa_gradient.rs:183",
+        "message": "h2o_distorted/cc-pvdz: E_c (40-pt GL): ferric -0.065171466969 vs reference -0.231489779443 (|d| 1.66e-1) exceeds 1.0e-12",
+        "baseline_run": true,
+        "date": "2026-11-13"
+      }
+    },
+    {
       "anchor": "PDEP-RPA",
       "patch": "testdata/mutations/pdep-rpa.patch",
       "mutation": "sternheimer.rs: the closed-shell chi0 scale factor uses the per-spin prefactor 2 instead of 4 (one spin channel dropped).",
@@ -403,6 +419,22 @@
         "failing_test": "rimp2_gradient_h2o_ccpvdz_vs_orca_and_pyscf",
         "assertion": "crates/ferric-mp2/tests/validation_rimp2_gradient.rs:220",
         "message": "h2o_distorted/cc-pvdz: MP2 grad vs PySCF FD max |d| 2.57e-2 >= 2e-8",
+        "baseline_run": true,
+        "date": "2026-11-19"
+      }
+    },
+    {
+      "anchor": "RPA gradient",
+      "patch": "testdata/mutations/pdep-rpa-gradient.patch",
+      "mutation": "gradient_analytic.rs: the occupied-occupied RPA density P_oo is accumulated with +w/4pi instead of -w/4pi.",
+      "evidence": "crates/ferric-rpa/tests/rpa_analytic_gradient.rs",
+      "test": "h2o_matches_fd5_of_the_same_quadrature",
+      "result": {
+        "patch_sha256": "1e3121992d133474a85aaa094dfe23c898d2a7bd1a981f6849ff282b3a4bd09d",
+        "base_commit": "b6000e209ff112679199ff7ab34814998cf0806f",
+        "failing_test": "h2o_matches_fd5_of_the_same_quadrature",
+        "assertion": "crates/ferric-rpa/tests/rpa_analytic_gradient.rs:180",
+        "message": "h2o_distorted n=40: |g - FD5| 1.7323023025343345e-2 > 2e-8",
         "baseline_run": true,
         "date": "2026-11-19"
       }

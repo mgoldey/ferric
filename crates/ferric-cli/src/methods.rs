@@ -314,6 +314,33 @@ const fn mp2_keys(groups: &'static [&'static [&'static str]]) -> Option<Keys> {
     })
 }
 
+/// Direct RPA in the eigenmodes of the static dielectric matrix. `rpa` is the
+/// same row without the keys that name, drop or export modes.
+const PDEP_RPA: MethodEntry = MethodEntry {
+    kind: "pdep-rpa",
+    functional: Functional::Rpa,
+    open_shell: OpenShellSolve::Uhf,
+    open_shell_hint: Some(
+        "kind = \"{kind}\" accepts an open-shell molecule for task = \"energy\" only; its \
+         task = \"{task}\" path builds an RHF reference",
+    ),
+    gradient_reference: GradientReference::FourCentre,
+    periodic: Some(Periodic {
+        hf: PeriodicRoute::Drpa,
+        ks: None,
+    }),
+    ri: true,
+    keys: Some(Keys {
+        rpa: KeySet::By(key_table::pdep_rpa_keys),
+        ..Keys::NONE
+    }),
+    logs_result: true,
+    energy: Some(Energy::OnReference(crate::run_pdep_rpa)),
+    optimize: Some(crate::run_optimize_pdep_rpa),
+    frequencies: Some(Frequencies::Gradient(crate::pdep_rpa_surface)),
+    ..NONE
+};
+
 /// Every kind, in the order the unknown-kind message lists them.
 pub(crate) static METHODS: &[MethodEntry] = &[
     MethodEntry {
@@ -570,28 +597,16 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         ..NONE
     },
     MethodEntry {
-        kind: "pdep-rpa",
-        functional: Functional::Rpa,
-        open_shell: OpenShellSolve::Uhf,
-        open_shell_hint: Some(
-            "kind = \"{kind}\" accepts an open-shell molecule for task = \"energy\" only; its \
-             task = \"{task}\" path builds an RHF reference",
-        ),
-        gradient_reference: GradientReference::FourCentre,
-        periodic: Some(Periodic {
-            hf: PeriodicRoute::Drpa,
-            ks: None,
-        }),
-        ri: true,
+        kind: "rpa",
         keys: Some(Keys {
-            rpa: KeySet::By(key_table::pdep_rpa_keys),
+            rpa: KeySet::By(key_table::rpa_keys),
             ..Keys::NONE
         }),
-        logs_result: true,
-        energy: Some(Energy::OnReference(crate::run_pdep_rpa)),
-        optimize: Some(crate::run_optimize_pdep_rpa),
-        frequencies: Some(Frequencies::Gradient(crate::pdep_rpa_surface)),
-        ..NONE
+        ..PDEP_RPA
+    },
+    MethodEntry {
+        kind: "pdep-rpa",
+        ..PDEP_RPA
     },
     MethodEntry {
         kind: "rs-mp2-rpa",
@@ -762,6 +777,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         ),
         keys: mp2_keys(&[MP2_COMMON]),
         logs_result: true,
+        preflight: Some(crate::preflight_cc2),
         energy: Some(Energy::OnReference(|r| {
             crate::run_cc2(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
         })),
@@ -800,7 +816,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         kind: "drpa",
         open_shell_hint: Some(
             "dRPA (exact or local) runs on a single restricted occupied space; no open-shell \
-             variant exists in the CLI (open-shell RPA is kind = \"pdep-rpa\")",
+             variant exists in the CLI (open-shell RPA is kind = \"rpa\")",
         ),
         local: true,
         keys: mp2_keys(&[

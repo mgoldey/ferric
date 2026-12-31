@@ -933,6 +933,8 @@ pub(crate) fn run_cc2(
             let rhf_config = with_k_builder(&rhf_config, k_builder)?;
             let df_guess =
                 crate::scf::reference_plan("run_cc2", scf_df_guess, &rhf_config, sys.mol())?;
+            let nmo = ferric_scf::lindep::retained_orbitals(sys.basis())?;
+            ferric_cc::cc2::cc2_preflight(&dfbs, nmo, &cfg)?;
             let rhf = sys
                 .solve_rhf_reference(&rhf_config, &df_guess)?
                 .into_converged()?;

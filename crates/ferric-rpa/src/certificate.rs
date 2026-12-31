@@ -40,19 +40,52 @@ fn in_evidence_grids(q: &QuadratureConfig, n_points: &[usize]) -> bool {
             && n_points.contains(&q.n_points))
 }
 
-/// PDEP-RPA (`pdep-rpa`) run with `cfg`. The PDEP-RPA energy anchor is
-/// attached inside the scope of its evidence (see `in_pdep_anchor_scope`).
+/// The `method.kind` a direct-RPA run is reported as: `pdep-rpa` when it
+/// solved for the eigenmodes of the static dielectric matrix, `rpa` when it
+/// did not (the log-determinant route, which keeps the whole response).
+pub fn rpa_kind_of(r: &PdepRpaResult) -> &'static str {
+    match r.route {
+        RpaEnergyRoute::StaticEigenbasis => "pdep-rpa",
+        RpaEnergyRoute::AuxBasisLogDet => "rpa",
+    }
+}
+
+/// The energy anchor of `kind` (`rpa` or `pdep-rpa`), by name. Both rest on
+/// the same full-rank evidence.
+pub fn rpa_anchor_name(kind: &str) -> &'static str {
+    if kind == "pdep-rpa" {
+        "PDEP-RPA"
+    } else {
+        "RPA"
+    }
+}
+
+/// [`rpa_certificate`] under the kind of the route `r` took ([`rpa_kind_of`]).
 pub fn pdep_rpa_certificate(
     reference: &Certificate,
     aux: &str,
     cfg: &PdepRpaConfig,
     r: &PdepRpaResult,
 ) -> Certificate {
-    let mut c = Certificate::for_post_scf("pdep-rpa", reference)
+    rpa_certificate(rpa_kind_of(r), reference, aux, cfg, r)
+}
+
+/// Direct RPA (`kind` is `rpa` or `pdep-rpa`) run with `cfg`. The energy
+/// anchor is attached inside the scope of its evidence (see
+/// `in_pdep_anchor_scope`).
+pub fn rpa_certificate(
+    kind: &str,
+    reference: &Certificate,
+    aux: &str,
+    cfg: &PdepRpaConfig,
+    r: &PdepRpaResult,
+) -> Certificate {
+    let mut c = Certificate::for_post_scf(kind, reference)
         .with_ri(aux)
         .with_frozen_core(cfg.frozen_core)
         .with_approximation("frequency-quadrature", cfg.quadrature.label());
-    c = with_anchor_in_scope(c, "PDEP-RPA", in_pdep_anchor_scope(reference, cfg))
+    let in_scope = in_pdep_anchor_scope(reference, cfg);
+    c = with_anchor_in_scope(c, rpa_anchor_name(kind), in_scope)
         .with_route("rpa-energy", r.route.describe());
     c = with_denominator(c, cfg);
     // The aux-basis route runs only when every mode is kept, so nothing is
@@ -116,7 +149,7 @@ pub fn exact_drpa_certificate(
 }
 
 /// [`exact_drpa_certificate`] of a Coulomb run that keeps every mode, with the
-/// PDEP-RPA energy anchor inside its scope (`in_pdep_anchor_scope`): the
+/// RPA energy anchor inside its scope (`in_pdep_anchor_scope`): the
 /// anchor's evidence is this full-rank energy.
 pub fn full_rpa_certificate(
     reference: &Certificate,
@@ -126,7 +159,7 @@ pub fn full_rpa_certificate(
 ) -> Certificate {
     let op = ferric_integrals::operator::Operator::coulomb();
     let c = exact_drpa_certificate(reference, aux, &op, cfg, r);
-    with_anchor_in_scope(c, "PDEP-RPA", in_pdep_anchor_scope(reference, cfg))
+    with_anchor_in_scope(c, "RPA", in_pdep_anchor_scope(reference, cfg))
 }
 
 /// dRPA by the plasmon formula ([`crate::plasmon`]).

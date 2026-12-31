@@ -71,6 +71,7 @@ ENERGY = {
     "scs-mp2-2terfc": (TERFC2_MP2, _correlated("run_scs_mp2_2terfc", **TERFC2)),
     "laplace-mp2": ("", _correlated("run_laplace_mp2")),
     "laplace-sos-mp2": ("", _correlated("run_laplace_sos_mp2")),
+    "rpa": ("", _correlated("run_rpa")),
     "pdep-rpa": ("", _correlated("run_pdep_rpa")),
     "rs-mp2-rpa": ("", _correlated("run_rs_mp2_rpa")),
     "gw": ("", _correlated("run_gw")),
@@ -110,6 +111,7 @@ GEOMETRY = {
     "uhf": ("", {"reference": "uhf"}),
     "rohf": ("", {"reference": "rohf"}),
     "ksdft": ('[dft]\nfunctional = "PBE0"\n', {"xc": "PBE0"}),
+    "rpa": ("", {"method": "rpa"}),
     "pdep-rpa": ("", {"method": "pdep-rpa"}),
     "rimp2": ("", {"method": "rimp2"}),
     "scs-mp2": ("", {"method": "scs-mp2"}),
@@ -119,7 +121,7 @@ GEOMETRY = {
 }
 TERF = {"mp2-v", "scs-mp2-2terfc"}
 # Fitted by default for a geometry; the HF and RPA references stay exact.
-FITTED_GEOMETRY = set(GEOMETRY) - {"rhf", "uhf", "rohf", "pdep-rpa"}
+FITTED_GEOMETRY = set(GEOMETRY) - {"rhf", "uhf", "rohf", "rpa", "pdep-rpa"}
 
 
 def _kinds(table):

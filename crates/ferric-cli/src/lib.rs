@@ -6035,11 +6035,7 @@ fn run_cc2(
 ) -> Result<(), CliError> {
     require_restricted(result, "cc2")?;
     let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
-    let cc_config = CcConfig {
-        frozen_core: cfg.mp2.frozen_core.resolve(sys.mol()),
-        memory_budget_bytes: budget_bytes,
-        ..Default::default()
-    };
+    let cc_config = cc2_config(cfg, sys, budget_bytes);
     let r = ferric_cc::cc2::cc2_on(&dfbs, result, &cc_config)?;
     let total = result.energy + r.correlation_energy;
     println!(
@@ -6074,6 +6070,30 @@ fn run_cc2(
         );
     }
     Ok(())
+}
+
+fn cc2_config(cfg: &Config, sys: &PreparedSystem, budget: Option<usize>) -> CcConfig {
+    CcConfig {
+        frozen_core: cfg.mp2.frozen_core.resolve(sys.mol()),
+        memory_budget_bytes: budget,
+        ..Default::default()
+    }
+}
+
+/// Refuse a `cc2` run that cannot fit the memory budget at its smallest block, before the SCF.
+fn preflight_cc2(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    let (_, dfbs) = correlation_aux(cfg, sys)?;
+    let nmo = ferric_scf::lindep::retained_orbitals(sys.basis())?;
+    ferric_cc::cc2::cc2_preflight(&dfbs, nmo, &cc2_config(cfg, sys, budget)).map_err(|e| {
+        CliError::verbatim(format!(
+            "error: {e}; refused before the SCF.\nhint: more frozen core ([mp2] frozen_core), \
+             a smaller [mp2] auxbasis or a larger [memory] budget_gb"
+        ))
+    })
 }
 
 /// `method.kind = "adc2"`: strict ADC(2) singlet excitation energies
@@ -6310,17 +6330,20 @@ struct FullRankDrpa {
     /// `None` for the plasmon formula, which integrates nothing.
     grid: Option<ferric_rpa::quadrature::FrequencyGrid>,
     grid_line: Option<String>,
-    /// The local windows of the imaginary-time route; `None` for the exact energy.
+    /// The local windows of the imaginary-time route.
     windows: Option<String>,
+    /// The Laplace denominator, when the route has one.
+    denominator: Option<String>,
     certificate: Certificate,
 }
 
 impl FullRankDrpa {
-    /// The heading: the exact model, or the windows of a local run.
+    /// The heading: the exact model, or what the run approximates.
     fn model(&self) -> String {
-        match &self.windows {
-            None => model_label("dRPA", None),
-            Some(w) => format!("dRPA (local: imaginary time, {w})"),
+        match (&self.windows, &self.denominator) {
+            (Some(w), _) => format!("dRPA (local: imaginary time, {w})"),
+            (None, Some(d)) => format!("dRPA (approximate: {d} denominator)"),
+            (None, None) => model_label("dRPA", None),
         }
     }
 
@@ -6356,11 +6379,13 @@ fn full_rank_drpa(
             grid: None,
             grid_line: None,
             windows: None,
+            denominator: None,
             certificate: certs::plasmon_certificate(scf_cert, aux_name, core),
         });
     }
     let grid = frequency_grid(&rpa_cfg, sys.mol(), result)?;
     let grid_line = Some(grid.describe(&rpa_cfg.quadrature));
+    let denominator = matches!(route, RpaRoute::Laplace(_)).then(|| route.label());
     let (e_corr, text, certificate) = if route == RpaRoute::ImaginaryTime {
         let r = ferric_rpa::imaginary_time::imaginary_time_rpa_on(dfbs, result, &rpa_cfg, &windows)
             .map_err(hint)?;
@@ -6371,8 +6396,8 @@ fn full_rank_drpa(
     } else {
         let r = ferric_rpa::run_pdep_rpa_energy_on(dfbs, result, &rpa_cfg).map_err(hint)?;
         let mut text = r.route.describe();
-        if route != RpaRoute::LogDet {
-            text = format!("{text}, {} denominator", route.label());
+        if let Some(d) = &denominator {
+            text = format!("{text}, {d} denominator");
         }
         let c = certs::exact_drpa_certificate(scf_cert, aux_name, &sys.op(), &rpa_cfg, &r);
         (r.e_rpa, text, c)
@@ -6383,6 +6408,7 @@ fn full_rank_drpa(
         grid: Some(grid),
         grid_line,
         windows: windows.describe(),
+        denominator,
         certificate,
     })
 }
@@ -7635,7 +7661,8 @@ fn run_laplace_sos_mp2(
     Ok(())
 }
 
-/// `method.kind = "pdep-rpa"`, `task = "energy"`, with its NPZ property export.
+/// `method.kind = "rpa"` and `"pdep-rpa"`, `task = "energy"`; `pdep-rpa` also
+/// writes the NPZ property bundle and the eigenpotential cubes.
 fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
     let PostScf {
         cfg,
@@ -7687,11 +7714,11 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
         } else {
             ferric_rpa::run_u_pdep_rpa_energy_on(&dfbs, result, &rpa_cfg, &fit)
         }
-        .map_err(|e| CliError::verbatim(format!("error (U-PDEP-RPA): {e}")))?;
+        .map_err(|e| CliError::verbatim(format!("error (open-shell RPA): {e}")))?;
         (rr, reference_name(result))
     } else {
         let rr = if !fit.is_coulomb() {
-            ferric_rpa::run_pdep_rpa_fitted_on(&dfbs, result, &rpa_cfg, &fit)
+            ferric_rpa::run_pdep_rpa_energy_fitted_on(&dfbs, result, &rpa_cfg, &fit)
         } else if exports {
             ferric_rpa::run_pdep_rpa_on(&dfbs, result, &rpa_cfg)
         } else {
@@ -7699,9 +7726,16 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
         }?;
         (rr, "RHF")
     };
+    // Named PDEP only when the run solved for dielectric eigenmodes.
+    let kind = if cfg.method.kind == "rpa" {
+        "rpa"
+    } else {
+        ferric_rpa::certificate::rpa_kind_of(&rpa_result)
+    };
+    let label = ferric_rpa::certificate::rpa_anchor_name(kind);
     if !rpa_result.eigensolver_converged {
         eprintln!(
-            "warning: PDEP-RPA eigensolver was confined to part of the auxiliary space \
+            "warning: the RPA eigensolver was confined to part of the auxiliary space \
                  (eigenvalues_static/eigenpotentials below are Ritz pairs of unknown error)"
         );
     }
@@ -7711,7 +7745,7 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
         }
     }
     println!(
-        "PDEP-RPA/{} (aux: {}) on {}",
+        "{label}/{} (aux: {}) on {}",
         bs.name, aux_name, cfg.molecule.xyz
     );
     println!("  nbasis     = {}", prep.nbasis());
@@ -7729,35 +7763,36 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
     }
     let total = result.energy + rpa_result.e_corr_total();
     println!("Total ({ref_label}+RPA):       {total:>20.10} Hartree");
-    print_pdep_route_and_modes(&rpa_result);
+    print_rpa_route_and_modes(kind, &rpa_result);
     let grid = print_frequency_grid(&rpa_cfg, mol, result)?;
     if let Some(e_diag) = rpa_result.e_rpa_dft_diag {
         println!("RI-dRPA check:         {:>20.10} Hartree", e_diag);
     }
     let rpa_cert = ferric_core::certificate::with_anchor_envelope(
-        ferric_rpa::certificate::pdep_rpa_certificate(scf_cert, aux_name, &rpa_cfg, &rpa_result),
-        "PDEP-RPA",
+        ferric_rpa::certificate::rpa_certificate(kind, scf_cert, aux_name, &rpa_cfg, &rpa_result),
+        label,
         mol,
         bs,
         Some(&aux_bs),
     );
     print_and_note_certificate(&rpa_cert);
     if let Some(rl) = ferric_scf::runlog::log() {
-        rl.result(
-            "pdep-rpa",
-            total,
-            serde_json::json!({
-                "e_corr": rpa_result.e_rpa,
-                "e_singles": rpa_result.e_singles,
-                "e_corr_total": rpa_result.e_corr_total(),
-                "reference": ref_label,
-                "e_scf_reference": result.energy,
-                "scf_converged": result.converged,
-                "eigensolver_converged": rpa_result.eigensolver_converged,
-                "quadrature_points": rpa_cfg.quadrature.n_points,
-                "quadrature_error_estimate": grid.estimate.map(|b| b.relative_error),
-            }),
-        );
+        let record = serde_json::json!({
+            "e_corr": rpa_result.e_rpa,
+            "e_singles": rpa_result.e_singles,
+            "e_corr_total": rpa_result.e_corr_total(),
+            "reference": ref_label,
+            "e_scf_reference": result.energy,
+            "scf_converged": result.converged,
+            "eigensolver_converged": rpa_result.eigensolver_converged,
+            "quadrature_points": rpa_cfg.quadrature.n_points,
+            "quadrature_error_estimate": grid.estimate.map(|b| b.relative_error),
+        });
+        if cfg.method.kind == "rpa" {
+            rl.result("rpa", total, record);
+        } else {
+            rl.result("pdep-rpa", total, record);
+        }
     }
     if let Some(prefix) = cfg.rpa.export_eigpot_prefix.as_deref() {
         let spec = eigpot_cube_spec(&cfg.rpa);
@@ -7785,19 +7820,16 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
     Ok(())
 }
 
-/// The RPA energy route (stderr) and the kept-modes line of a PDEP-RPA run.
-fn print_pdep_route_and_modes(r: &ferric_rpa::PdepRpaResult) {
+/// The RPA energy route (stderr) and, for a run in dielectric eigenmodes
+/// (`kind` is `pdep-rpa`), how many of them it kept.
+fn print_rpa_route_and_modes(kind: &str, r: &ferric_rpa::PdepRpaResult) {
     eprintln!("[ferric] RPA energy route: {}", r.route.describe());
-    match r.route {
-        ferric_rpa::RpaEnergyRoute::StaticEigenbasis => println!(
+    if kind == "pdep-rpa" {
+        println!(
             "Eigenpotentials kept:  {} / {}",
             r.n_eigenpotentials,
             r.n_aux_modes()
-        ),
-        ferric_rpa::RpaEnergyRoute::AuxBasisLogDet => println!(
-            "Eigenpotentials kept:  {n} / {n} (every mode; no static eigensolve)",
-            n = r.n_eigenpotentials
-        ),
+        );
     }
 }
 
@@ -11940,7 +11972,7 @@ mod scf_config_lowering_tests {
             let cfg = parse(&header(kind, &format!("task = \"{task}\"\n[scf]\n{scf}")));
             let mut c = new_lowering(&cfg, task, false, None).unwrap().unwrap();
             apply_scf_jk(&cfg, task, &mut c).unwrap();
-            let r = if kind == "pdep-rpa" {
+            let r = if matches!(kind, "rpa" | "pdep-rpa") {
                 let (_, _, route, _) =
                     rpa_gradient_setup(&cfg, &mol, &bs, Operator::coulomb(), &c, None).unwrap();
                 route.reference.config(None)
@@ -11960,7 +11992,7 @@ mod scf_config_lowering_tests {
                     &reference(
                         kind,
                         task,
-                        if kind == "pdep-rpa" {
+                        if matches!(kind, "rpa" | "pdep-rpa") {
                             ""
                         } else {
                             "jk = \"exact\"\n"

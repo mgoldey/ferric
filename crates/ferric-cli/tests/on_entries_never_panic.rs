@@ -543,6 +543,20 @@ fn entries<'a>() -> Vec<Entry<'a>> {
             }),
         ),
         (
+            "run_pdep_rpa_energy_fitted_on",
+            Restricted,
+            Box::new(move |a, r| {
+                run(|| {
+                    ferric_rpa::run_pdep_rpa_energy_fitted_on(
+                        a,
+                        r,
+                        &pdep(),
+                        &ferric_mo::omega_ri::RiFit::Coulomb,
+                    )
+                })
+            }),
+        ),
+        (
             "run_u_pdep_rpa_fitted_on",
             Any,
             Box::new(move |a, r| {
