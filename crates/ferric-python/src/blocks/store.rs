@@ -162,7 +162,7 @@ pub(super) fn residency_arg(
 /// Where one tensor lives (`ferric_tensors::store::Residency`): the tier
 /// (`"memory"`, `"disk"` or `"recompute"`) and the rows per panel. Returned
 /// by `decide_all`; accepted wherever a store is built.
-#[pyclass(frozen, eq)]
+#[pyclass(frozen, eq, from_py_object)]
 #[pyo3(name = "Residency")]
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct PyResidency {
@@ -202,7 +202,7 @@ impl PyResidency {
 /// `rows x cols` f64 read in panels of `panel_rows` rows. `movable=False`
 /// keeps it in memory; `recomputable=True` lets `decide_all` drop it to the
 /// recompute tier (build it with `Panels(..., producer)`).
-#[pyclass(frozen)]
+#[pyclass(frozen, from_py_object)]
 #[pyo3(name = "StoreWant")]
 #[derive(Clone)]
 pub(super) struct PyStoreWant {

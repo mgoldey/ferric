@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libeigen3-dev libopenblas-dev liblapack-dev pkg-config \
     libopenmpi-dev openmpi-bin libboost-dev patchelf zstd \
     clang libclang-dev llvm-dev \
-    python3-dev python3-pip python3-venv \
+    python3.11-dev python3.11-venv \
     && rm -rf /var/lib/apt/lists/*
 
 COPY scripts/install-libint.sh /tmp/install-libint.sh
@@ -32,8 +32,9 @@ ARG FERRIC_REQUIRE_PATCHED_BOYS=1
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
 ENV PATH="/root/.cargo/bin:${PATH}"
 
-# Install maturin
-RUN pip3 install --no-cache-dir maturin numpy
+# Install maturin (Ubuntu 22.04's default python3 is 3.10; ferric needs 3.11)
+RUN python3.11 -m venv /opt/ferric-venv \
+    && /opt/ferric-venv/bin/pip install --no-cache-dir maturin numpy
 
 # Copy source (restricted to avoid cache-busting on unrelated tree changes)
 WORKDIR /ferric
@@ -56,24 +57,26 @@ COPY --from=ferric-builder /opt/libxc/lib/libxc.so.15 /lib/libxc.so.15
 # Stage 2: Build Python bindings
 FROM ferric-builder AS ferric-python-builder
 RUN cd crates/ferric-python \
-    && maturin build --release \
-    && pip3 install --no-cache-dir /ferric/target/wheels/ferric-*.whl
+    && /opt/ferric-venv/bin/maturin build --release -i /opt/ferric-venv/bin/python \
+    && /opt/ferric-venv/bin/pip install --no-cache-dir /ferric/target/wheels/ferric-*.whl
 
 # Verify Python bindings
-RUN python3 -c "import ferric; mol = ferric.Molecule.from_xyz_string('3\nwater\nO 0 0 0\nH 0 0 1\nH 0 1 0\n', 0, 1); print(f'natoms={mol.natoms()}')"
+RUN /opt/ferric-venv/bin/python -c "import ferric; mol = ferric.Molecule.from_xyz_string('3\nwater\nO 0 0 0\nH 0 0 1\nH 0 1 0\n', 0, 1); print(f'natoms={mol.natoms()}')"
 # Runtime stage (optional slim image)
 FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libopenblas0 liblapack3 libgomp1 python3 python3-pip \
+    libopenblas0 liblapack3 libgomp1 python3.11 python3.11-venv \
     libopenmpi-dev openmpi-bin \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ferric-builder /opt/libint2/lib/libint2.so /opt/libint2/lib/libint2.so
 COPY --from=ferric-builder /opt/libxc/lib /opt/libxc/lib
 COPY --from=ferric-builder /ferric/target/release/ferric-cli /usr/local/bin/ferric
-COPY --from=ferric-python-builder /usr/local/lib/python3.10/dist-packages /usr/local/lib/python3.10/dist-packages
+# The venv's python is a link to /usr/bin/python3.11, installed above.
+COPY --from=ferric-python-builder /opt/ferric-venv /opt/ferric-venv
+ENV PATH="/opt/ferric-venv/bin:${PATH}"
 RUN ldconfig
 
 WORKDIR /work

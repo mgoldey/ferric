@@ -238,7 +238,7 @@ pub(super) fn davidson_symmetric<'py>(
 /// Where a Davidson solve from start vectors stops and where its subspace lives:
 /// the argument `settings` of `davidson_symmetric_extended`,
 /// `davidson_nonsymmetric_from` and `davidson_casida_from`.
-#[pyclass(name = "DavidsonSettings", frozen)]
+#[pyclass(name = "DavidsonSettings", frozen, from_py_object)]
 #[derive(Clone, Copy)]
 pub(super) struct PyDavidsonSettings {
     pub(super) limits: DavidsonSettings,

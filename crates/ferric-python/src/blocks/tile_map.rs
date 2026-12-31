@@ -19,7 +19,7 @@ use pyo3::prelude::*;
 use std::sync::{Arc, Mutex};
 
 /// Contiguous index ranges covering 0..n of one axis.
-#[pyclass(frozen, eq)]
+#[pyclass(frozen, eq, from_py_object)]
 #[pyo3(name = "Tiling")]
 #[derive(Clone, PartialEq)]
 pub(super) struct PyTiling {
@@ -76,7 +76,7 @@ impl PyTiling {
 }
 
 /// The kept tiles of a two-axis quantity, as column runs per row tile.
-#[pyclass(frozen, eq)]
+#[pyclass(frozen, eq, from_py_object)]
 #[pyo3(name = "TileMap")]
 #[derive(Clone, PartialEq)]
 pub(super) struct PyTileMap {

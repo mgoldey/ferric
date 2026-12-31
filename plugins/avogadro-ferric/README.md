@@ -36,7 +36,7 @@ The plugin is developed in the ferric repository at `plugins/avogadro-ferric`
 and mirrored, on its own, at
 [github.com/mgoldey/avogadro-ferric](https://github.com/mgoldey/avogadro-ferric).
 Either way, `pixi install` in the plugin directory installs `ferric` from PyPI
-(wheels for CPython 3.10 to 3.13 on manylinux x86_64, macOS arm64 and Windows
+(wheels for CPython 3.11 to 3.13 on manylinux x86_64, macOS arm64 and Windows
 x86_64; pixi resolves the one for your platform).
 
 **From Avogadro's online catalog.** A listing in Avogadro's plugin index has

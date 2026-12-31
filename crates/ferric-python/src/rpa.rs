@@ -16,7 +16,7 @@ use crate::reference_file::{solve_reference, solve_rhf_reference, with_read_rout
 /// range). Open shell: `e_os = E_ab`, `e_ss = E_aa + E_bb`, and
 /// `e_ss_split = (E_aa, E_bb)`. A range or term the run did not compute is NaN (`ring`:
 /// None); the local response of `lr_propagator` leaves the MP2 terms of the long range so.
-#[pyclass(frozen, get_all)]
+#[pyclass(frozen, get_all, from_py_object)]
 #[pyo3(name = "RangeTerms")]
 #[derive(Clone)]
 pub(crate) struct PyRangeTerms {

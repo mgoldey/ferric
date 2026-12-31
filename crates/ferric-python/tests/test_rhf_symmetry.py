@@ -101,9 +101,10 @@ def test_frame_dependent_outputs_raise_instead_of_returning_rotated_data():
     assert len(ferric.esp_at_atoms(mol, bs, plain)) == 4
     for consumer in (ferric.hirshfeld_charges, ferric.esp_at_atoms):
         with pytest.raises(
-            TypeError, match=r"result.*expected an RhfResult or DftResult"
-        ):
+            TypeError, match=r"expected an RhfResult or DftResult"
+        ) as err:
             consumer(mol, bs, r)
+        assert any("'result'" in note for note in err.value.__notes__)
 
 
 def _rot(axis, angle):

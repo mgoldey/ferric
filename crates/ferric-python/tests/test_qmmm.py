@@ -1309,7 +1309,8 @@ def test_the_basis_argument_convention_is_stable():
             fn(mol, basis, **kw)
             return True
         except TypeError as exc:
-            return "basis" not in str(exc)
+            # pyo3 names the argument in a note, not in the message.
+            return "basis" not in "\n".join([str(exc), *getattr(exc, "__notes__", [])])
         except Exception:
             return True
 

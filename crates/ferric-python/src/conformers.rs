@@ -90,7 +90,7 @@ pub(crate) fn molecule_from_coords(
 /// spread cannot distinguish "one dominant conformer, the ensemble was
 /// unnecessary" from "fifty comparable conformers, any single-conformer number
 /// is simply wrong". `min`/`max` are the unweighted range, for context.
-#[pyclass(frozen)]
+#[pyclass(frozen, from_py_object)]
 #[pyo3(name = "WeightedStats")]
 #[derive(Clone, Copy)]
 pub(crate) struct PyWeightedStats {
