@@ -87,7 +87,7 @@ smeltery and attestation share is a run directory on disk.
 
 Install what you need; none of it is required by the others.
 
-- **ferric alone:** `pip install ferric`. The wheels are abi3 (`cp310-abi3`) and
+- **ferric alone:** `pip install ferric`. The wheels are abi3 (`cp311-abi3`) and
   need no compiler. See ferric's installation page.
 - **smeltery:** depends on ferric. Extras `mcp` (the MCP server) and
   `attestation` (writes the core run record) are the ones that matter here.

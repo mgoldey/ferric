@@ -25,8 +25,8 @@ appends a size table in Markdown (pass ``$GITHUB_STEP_SUMMARY``).
 What ``check`` asserts, for every file:
 
 - PyPI set: exactly one stable-ABI wheel (``WHEEL_TAGS``: built once with
-  ``--features abi3``, installable on every CPython >= 3.10), named
-  ``ferric-<version>-cp310-abi3-<platform>.whl`` with NO build tag and a
+  ``--features abi3``, installable on every CPython >= 3.11), named
+  ``ferric-<version>-cp311-abi3-<platform>.whl`` with NO build tag and a
   ``manylinux_2_28_x86_64`` platform; its METADATA says ``Name: ferric`` and
   ``Version: <version>``; its WHEEL file has no ``Build:`` line; it bundles no
   libint2 shared library (the small libint2 is static); its extension module
@@ -36,7 +36,7 @@ What ``check`` asserts, for every file:
   whose PKG-INFO says the same version, also under 100 MiB. No file name
   contains ``mpi``.
 - Large-libint set (when ``--largeam-dir`` is given): the same
-  ``WHEEL_TAGS``, named ``ferric-<version>-<build-tag>-cp310-abi3-...``, whose WHEEL
+  ``WHEEL_TAGS``, named ``ferric-<version>-<build-tag>-cp311-abi3-...``, whose WHEEL
   says ``Build: <build-tag>``, whose METADATA has the same name and version,
   which bundles exactly one ``ferric.libs/libint2*`` shared library, and which
   is under GitHub's 2 GiB per-asset limit.
@@ -68,11 +68,11 @@ from pathlib import Path
 PYPI_LIMIT = 100 * 1024 * 1024  # warehouse MAX_FILESIZE without an increase
 GITHUB_ASSET_LIMIT = 2 * 1024 * 1024 * 1024  # GitHub release asset limit
 # (python tag, abi tag) of the wheels expected per platform and variant: ONE
-# stable-ABI wheel (pyo3 `abi3-py310`, ferric-python's `abi3` feature), which
-# the workflows' smoke tests install on every CPython 3.10-3.13. To go back to
+# stable-ABI wheel (pyo3 `abi3-py311`, ferric-python's `abi3` feature), which
+# the workflows' smoke tests install on every CPython 3.11-3.13. To go back to
 # one wheel per interpreter, this was
-#   tuple((t, t) for t in ("cp310", "cp311", "cp312", "cp313")).
-WHEEL_TAGS = (("cp310", "abi3"),)
+#   tuple((t, t) for t in ("cp311", "cp312", "cp313")).
+WHEEL_TAGS = (("cp311", "abi3"),)
 PLATFORM = "manylinux_2_28_x86_64"
 NAME = "ferric"
 LIBINT_SOURCE_TARBALL = "https://github.com/loriab/libint/releases/tag/v0.1"
@@ -538,11 +538,11 @@ def cmd_notes(args: argparse.Namespace) -> int:
 
 {changes}## Files
 
-- **PyPI wheels and sdist** (`ferric-{v}-cp310-abi3-...whl`, one per
-  platform for every CPython >= 3.10, and `ferric-{v}.tar.gz`):
+- **PyPI wheels and sdist** (`ferric-{v}-cp311-abi3-...whl`, one per
+  platform for every CPython >= 3.11, and `ferric-{v}.tar.gz`):
   the same files `pip install ferric=={v}` downloads. Their libint2 is
   ferric's small 2.7.2 export, linked statically.
-- **Large-libint wheel** (`ferric-{v}-{tag}-cp310-abi3-...whl`): the same version
+- **Large-libint wheel** (`ferric-{v}-{tag}-cp311-abi3-...whl`): the same version
   and commit, built against conda-forge's libint2 2.13.1, which is bundled in
   the wheel as a shared library. It adds l = 7 shells, analytic 3- and
   2-centre second derivatives, multipoles above order 2 and G12 (F12)

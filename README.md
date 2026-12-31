@@ -22,7 +22,7 @@ repository is organised and where a new piece belongs.
 ## Install
 
 ```bash
-pip install ferric      # Linux x86_64, macOS arm64, Windows x86_64; CPython 3.10–3.13
+pip install ferric      # Linux x86_64, macOS arm64, Windows x86_64; CPython 3.11–3.13
 ```
 
 The wheel needs no compiler. The x86_64 wheels need a CPU with AVX2 and FMA

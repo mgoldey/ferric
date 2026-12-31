@@ -1,8 +1,8 @@
 name: Wheels (macOS arm64, Windows x86_64)
 
 # The macOS arm64 and Windows x86_64 wheels of a ferric release: ONE stable-ABI
-# wheel per platform (cp310-abi3, built with `--features abi3`; see wheels.yml's
-# header), smoke-tested on every CPython 3.10-3.13.
+# wheel per platform (cp311-abi3, built with `--features abi3`; see wheels.yml's
+# header), smoke-tested on every CPython 3.11-3.13.
 # Reusable only (workflow_call): wheels.yml calls it after
 # native-deps-macwin.yml, and release-check / publish / github-release there
 # pick up the wheels it uploads. The Linux wheels are built by wheels.yml
@@ -15,14 +15,14 @@ name: Wheels (macOS arm64, Windows x86_64)
 #          tag's version stamped and verified, FERRIC_RELEASE_BUILD), repair
 #          with delocate (macOS) / delvewheel (Windows), the bundled
 #          libraries' licence texts added, PyPI's 100 MiB limit checked.
-#   smoke (per platform AND CPython 3.10-3.13): on a FRESH runner that never
+#   smoke (per platform AND CPython 3.11-3.13): on a FRESH runner that never
 #          saw the build prefix, install the platform's one wheel into a
 #          new venv and run scripts/wheels/smoke.py (the Linux
 #          smoke test's checks plus energies compared with Linux), then the
 #          docs' Python snippets, as wheels.yml smoke-test does.
 #
 # Artifact names are a publish-safety control, as in wheels.yml: the wheels
-# are `wheels-<platform>-cp310-abi3`, which wheels.yml's publish (`wheels-*`)
+# are `wheels-<platform>-cp311-abi3`, which wheels.yml's publish (`wheels-*`)
 # uploads; release-check checks them per platform. The 2026-11-09 spike
 # measured an arm64 wheel at 94.1 MB
 # and a Windows one at 91.4 MB, 90% and 87% of PyPI's limit. Since then they
@@ -61,7 +61,7 @@ env:
 
 jobs:
   build:
-    name: build ${{ matrix.platform }} cp310-abi3
+    name: build ${{ matrix.platform }} cp311-abi3
     strategy:
       fail-fast: false
       matrix:
@@ -70,7 +70,7 @@ jobs:
         # abi3 floor's interpreter. The per-interpreter build had
         # `python-version: ["3.10", "3.11", "3.12", "3.13"]` here and in the
         # artifact names (`-cp<version>`).
-        python-version: ["3.10"]
+        python-version: ["3.11"]
     runs-on: ${{ matrix.platform == 'macos-arm64' && 'macos-15' || 'windows-2025' }}
     timeout-minutes: 90
     defaults:
@@ -183,16 +183,16 @@ jobs:
           rustc --version
           start=$(date +%s)
           # --features abi3: ferric-python's stable-ABI feature (pyo3
-          # abi3-py310) -> one cp310-abi3 wheel for every CPython >= 3.10.
+          # abi3-py311) -> one cp311-abi3 wheel for every CPython >= 3.11.
           # --profile wheel: Cargo.toml's release + fat LTO in one codegen
           # unit, as the Linux wheel (wheels.yml). The LTO covers Rust only;
           # the C/C++ libraries link as before (Apple ld / MSVC link.exe).
           "$PY" -m maturin build --profile wheel --features abi3 -i "$PY" --out dist
-          echo "BUILD_SECONDS ${{ matrix.platform }} cp310-abi3: $(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "BUILD_SECONDS ${{ matrix.platform }} cp311-abi3: $(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
           ls -l dist
           case "$(basename dist/*.whl)" in
-            ferric-*-cp310-abi3-*.whl) ;;
-            *) echo "::error::$(basename dist/*.whl) is not a cp310-abi3 wheel"; exit 1 ;;
+            ferric-*-cp311-abi3-*.whl) ;;
+            *) echo "::error::$(basename dist/*.whl) is not a cp311-abi3 wheel"; exit 1 ;;
           esac
 
       - name: Repair (delocate / delvewheel)
@@ -269,7 +269,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: wheels-${{ matrix.platform }}-cp310-abi3
+          name: wheels-${{ matrix.platform }}-cp311-abi3
           path: wheelhouse/*.whl
           if-no-files-found: error
           retention-days: ${{ !startsWith(github.ref, 'refs/tags/') && 3 || 0 }}
@@ -282,7 +282,7 @@ jobs:
       matrix:
         platform: ${{ fromJSON(inputs.platforms) }}
         # Every CPython the abi3 wheel claims, each installing the SAME wheel.
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13"]
     runs-on: ${{ matrix.platform == 'macos-arm64' && 'macos-15' || 'windows-2025' }}
     timeout-minutes: 30
     defaults:
@@ -297,7 +297,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: wheels-${{ matrix.platform }}-cp310-abi3
+          name: wheels-${{ matrix.platform }}-cp311-abi3
           path: dist
 
       # Only the smoke script, the docs and the docs runner: the import must

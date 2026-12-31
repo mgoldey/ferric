@@ -1484,7 +1484,7 @@ fn build_external_potential_with_smeared(
 // ── Module ──
 
 /// One direction of an IRC walk.
-#[pyclass(frozen, name = "IrcBranch")]
+#[pyclass(frozen, name = "IrcBranch", from_py_object)]
 #[derive(Clone)]
 struct PyIrcBranch {
     /// Symbols at the endpoint.
@@ -1508,7 +1508,7 @@ struct PyIrcBranch {
 }
 
 /// Both directions of an IRC, plus the saddle they came from.
-#[pyclass(frozen, name = "IrcResult")]
+#[pyclass(frozen, name = "IrcResult", from_py_object)]
 #[derive(Clone)]
 struct PyIrcResult {
     /// The `+mode` direction.
@@ -1545,7 +1545,7 @@ impl PyIrcResult {
 }
 
 /// Outcome of a P-RFO transition-state search.
-#[pyclass(frozen, name = "SaddleResult")]
+#[pyclass(frozen, name = "SaddleResult", from_py_object)]
 #[derive(Clone)]
 struct PySaddleResult {
     /// Symbols of the geometry the search arrived at.
