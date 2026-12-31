@@ -158,11 +158,13 @@ pub fn ri_factors(
     c: &Array2<f64>,
     memory_budget_bytes: usize,
 ) -> Result<Vec<Array2<f64>>, FerricError> {
-    // alive together: the metric factor, the dressed factors and the operator
-    // matrices copied from them
+    // alive together: two metric-sized matrices (the metric and its inverse
+    // factor, while the factor is built), then the dressed factors and the
+    // operator matrices copied from them
     let (naux, n) = (aux.nbasis(), c.ncols());
+    let factors = n.saturating_mul(n).saturating_mul(2);
     let held = naux
-        .saturating_mul(naux.saturating_add(n.saturating_mul(n).saturating_mul(2)))
+        .saturating_mul(naux.saturating_mul(2).saturating_add(factors))
         .saturating_mul(std::mem::size_of::<f64>());
     let room = memory_budget_bytes.checked_sub(held).ok_or_else(|| {
         FerricError::MemoryExhausted(format!(

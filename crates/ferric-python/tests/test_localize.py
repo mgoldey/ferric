@@ -167,8 +167,9 @@ def test_an_empty_or_overflowing_operator_stack_is_refused():
         ferric.jacobi_localize(huge)
 
 
-def test_a_tight_angle_tolerance_is_reachable():
-    a = np.array([[[1.0, 1e-9], [1e-9, 0.0]]])
+@pytest.mark.parametrize("coupling", [1e-9, 1e-13])
+def test_a_tight_angle_tolerance_is_reachable(coupling):
+    a = np.array([[[1.0, coupling], [coupling, 0.0]]])
     u, _, _ = ferric.jacobi_localize(a, angle_tol=1e-14)
     assert abs((u.T @ a[0] @ u)[0, 1]) < 1e-14
 

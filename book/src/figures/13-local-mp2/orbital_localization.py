@@ -57,9 +57,7 @@ def cubes(mol, bs, tmp):
             mol, bs, occ, method=method, blocks=[(0, 2), (2, 8)], **kw
         )
         labels = viz.orbital_labels(mol, bs, res.c_loc())
-        bonds = [
-            i for i in range(2, 8) if set(labels[i].split("-")) == {"C1", "C2"}
-        ]
+        bonds = [i for i in range(2, 8) if set(labels[i].split("-")) == {"C1", "C2"}]
         assert len(bonds) == 2, (method, labels)
         per_method.append(
             ferric.write_orbital_cubes(

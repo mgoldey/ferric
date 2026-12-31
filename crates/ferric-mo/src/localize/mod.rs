@@ -343,6 +343,13 @@ pub fn maximize(
     let mut refs: Vec<&mut Array2<f64>> = ops.iter_mut().collect();
     let mut ct = c.t().as_standard_layout().into_owned();
     let start = objective(&refs, weights, power);
+    // finite operators can still overflow it, and one orbital has no pair
+    // angle to show that
+    if !start.is_finite() {
+        return Err(FerricError::General(
+            "localization: the objective is not finite; the operators are too large".into(),
+        ));
+    }
     let mut sweeps = 0;
     let mut converged = c.ncols() < 2;
     let mut angle = 0.0;
@@ -390,6 +397,14 @@ mod tests {
     #[test]
     fn a_nan_operator_is_refused_even_alone() {
         let q = ndarray::array![[f64::NAN]];
+        let c = Array2::<f64>::eye(1);
+        let out = maximize(vec![q], &[1.0], &c, Power::Two, &Settings::default());
+        assert!(out.is_err());
+    }
+
+    #[test]
+    fn an_overflowing_objective_is_refused_even_for_one_orbital() {
+        let q = ndarray::array![[1e200]];
         let c = Array2::<f64>::eye(1);
         let out = maximize(vec![q], &[1.0], &c, Power::Two, &Settings::default());
         assert!(out.is_err());
