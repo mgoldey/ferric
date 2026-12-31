@@ -213,8 +213,8 @@ pub fn localize_blocks(
     let reference = reference_occ.unwrap_or(c);
     for r in blocks {
         let cb = c.slice(s![.., r.clone()]).to_owned();
-        let res = localize(sys, scheme, &cb, Some(reference), settings)
-            .map_err(|e| FerricError::General(format!("block {r:?}: {e}")))?;
+        let res =
+            localize(sys, scheme, &cb, Some(reference), settings).map_err(|e| in_block(r, e))?;
         out.c_loc.slice_mut(s![.., r.clone()]).assign(&res.c_loc);
         out.u.slice_mut(s![r.clone(), r.clone()]).assign(&res.u);
         out.centers
@@ -281,6 +281,18 @@ pub struct Maximized {
     pub objective: (f64, f64),
 }
 
+/// `e` with the block it came from, in the same error category (which picks
+/// the Python exception class).
+fn in_block(r: &Range<usize>, e: FerricError) -> FerricError {
+    let at = |m: String| format!("block {r:?}: {m}");
+    match e {
+        FerricError::Convergence(m) => FerricError::Convergence(at(m)),
+        FerricError::MemoryExhausted(m) => FerricError::MemoryExhausted(at(m)),
+        FerricError::General(m) => FerricError::General(at(m)),
+        other => other,
+    }
+}
+
 /// Pairs whose operator differences and couplings are at this fraction of the
 /// largest operator element have no preferred angle ([`SweepRules::noise`]).
 const NOISE_RTOL: f64 = 1e-12;
@@ -298,15 +310,20 @@ pub fn maximize(
     power: Power,
     settings: &Settings,
 ) -> Result<Maximized, FerricError> {
-    let scale = ops
-        .iter()
-        .flat_map(|m| m.iter())
-        .fold(0.0f64, |a, v| a.max(v.abs()));
-    if !scale.is_finite() || weights.iter().any(|w| !w.is_finite()) {
+    // element by element: a maximum would pass over a NaN
+    if ops.iter().flat_map(|m| m.iter()).any(|v| !v.is_finite())
+        || weights.iter().any(|w| !w.is_finite())
+    {
         return Err(FerricError::General(
             "localization: the operators and weights must be finite".into(),
         ));
     }
+    // weighted as the noise test weighs a pair, so that rescaling the weights
+    // changes nothing and an operator of weight zero counts for nothing
+    let scale = ops.iter().zip(weights).fold(0.0f64, |scale, (m, w)| {
+        let largest = m.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+        scale.max(w.abs().sqrt() * largest)
+    });
     let rules = SweepRules {
         power,
         // below the requested tolerance, or a tighter one could never be met
@@ -351,4 +368,36 @@ pub fn maximize(
         sweeps,
         objective: (start, objective(&refs, weights, power)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn swap(weight: f64) -> Result<Maximized, FerricError> {
+        let q = ndarray::array![[0.0, 1.0], [1.0, 0.0]];
+        let c = Array2::<f64>::eye(2);
+        maximize(vec![q], &[weight], &c, Power::Two, &Settings::default())
+    }
+
+    #[test]
+    fn the_weights_scale_does_not_change_the_rotation() {
+        let (one, tiny) = (swap(1.0).unwrap(), swap(1e-30).unwrap());
+        assert_eq!(one.c_loc, tiny.c_loc);
+        assert!((tiny.objective.1 - 2e-30).abs() < 1e-44);
+    }
+
+    #[test]
+    fn a_nan_operator_is_refused_even_alone() {
+        let q = ndarray::array![[f64::NAN]];
+        let c = Array2::<f64>::eye(1);
+        let out = maximize(vec![q], &[1.0], &c, Power::Two, &Settings::default());
+        assert!(out.is_err());
+    }
+
+    #[test]
+    fn a_block_error_keeps_its_category() {
+        let e = in_block(&(0..2), FerricError::MemoryExhausted("over".into()));
+        assert!(matches!(e, FerricError::MemoryExhausted(m) if m == "block 0..2: over"));
+    }
 }

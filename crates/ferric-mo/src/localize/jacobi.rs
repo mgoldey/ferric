@@ -100,6 +100,22 @@ fn invariant(ops: &[&mut Array2<f64>], weights: &[f64], i: usize, j: usize, nois
     spread <= noise * noise
 }
 
+/// Whether a pair with `a = b = 0` at `p = 4` sits on a minimum, which the
+/// angle formula cannot leave: `Q = [[0, x], [x, 0]]` is one, and `π/4`
+/// takes it to the maximum.
+fn quartic_minimum(ops: &[&mut Array2<f64>], weights: &[f64], i: usize, j: usize) -> bool {
+    let gain: f64 = ops
+        .iter()
+        .zip(weights)
+        .map(|(m, w)| {
+            let (qii, qjj, qij) = (m[(i, i)], m[(j, j)], m[(i, j)]);
+            let mean = 0.5 * (qii + qjj);
+            w * ((mean + qij).powi(4) + (mean - qij).powi(4) - qii.powi(4) - qjj.powi(4))
+        })
+        .sum();
+    gain > 0.0
+}
+
 /// `M ← Rᵀ M R` for the plane rotation of orbitals `i`, `j`.
 pub fn rotate_sym_pair(m: &mut Array2<f64>, i: usize, j: usize, c: f64, s: f64) {
     let n = m.nrows();
@@ -168,7 +184,15 @@ pub fn sweep(
             if rules.flat > 0.0 && a.hypot(b) <= rules.flat {
                 continue;
             }
-            let theta = b.atan2(a) / 4.0;
+            let theta = if rules.power == Power::Four
+                && a == 0.0
+                && b == 0.0
+                && quartic_minimum(ops, weights, i, j)
+            {
+                std::f64::consts::FRAC_PI_4
+            } else {
+                b.atan2(a) / 4.0
+            };
             if theta.abs() > stats.max_angle {
                 stats.max_angle = theta.abs();
             }
@@ -286,5 +310,23 @@ mod tests {
             assert_eq!(stats.max_angle, 0.0, "{power:?}");
             assert_eq!(rows, Array2::<f64>::eye(2), "{power:?}");
         }
+    }
+
+    /// Zero coefficients at p = 4 can be a minimum; the sweep leaves it.
+    #[test]
+    fn a_quartic_minimum_is_left() {
+        let mut q = ndarray::array![[0.0, 1.0], [1.0, 0.0]];
+        let mut refs = [&mut q];
+        let mut rows = Array2::<f64>::eye(2);
+        let rules = SweepRules {
+            power: Power::Four,
+            skip_angle: 1e-12,
+            flat: 0.0,
+            screen_tau: 0.0,
+            noise: 1e-12,
+        };
+        sweep(&mut refs, &[1.0], &mut rows, &rules);
+        assert!((objective(&refs, &[1.0], Power::Four) - 2.0).abs() < 1e-14);
+        assert!(sweep(&mut refs, &[1.0], &mut rows, &rules).max_angle < 1e-14);
     }
 }
