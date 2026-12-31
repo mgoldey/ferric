@@ -125,6 +125,7 @@
   - [16.10 Strict ADC(2) singlet excitation energies](16-coupled-cluster/10-adc2.md)
   - [16.11 Strict ADC(3) singlet excitation energies](16-coupled-cluster/11-adc3.md)
   - [16.12 Closed-shell RI-CC2](16-coupled-cluster/12-cc2.md)
+  - [16.13 Local CCD on an amplitude threshold](16-coupled-cluster/13-local-ccd.md)
 - [17. CAS-CI, CASSCF and NEVPT2](17-multireference/index.md)
   - [17.1 Determinants, strings and the phase convention](17-multireference/01-determinants.md)
   - [17.2 Slater–Condon rules as implemented](17-multireference/02-slater-condon.md)

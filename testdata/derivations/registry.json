@@ -2176,6 +2176,14 @@
         "scripts/omega_tuning_sympy.py"
       ]
     },
+    "ccd-local": {
+      "book": [
+        "book/src/16-coupled-cluster/13-local-ccd.md#local-ccd-equations"
+      ],
+      "scripts": [
+        "scripts/cc_local_ccd_sympy.py"
+      ]
+    },
     "linlccd-local": {
       "book": [
         "book/src/16-coupled-cluster/07-local-cc.md#local-cc-amplitude-threshold-linlccd",

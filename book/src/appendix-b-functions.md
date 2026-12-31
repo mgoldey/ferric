@@ -29,7 +29,7 @@ The text also has 2291 distinct backticked snake_case names that are not in this
 | `ferric-cc/src/ccd.rs::ccd_spinorbital` | function | [16.1](16-coupled-cluster/01-ccd-ccsd-spin-orbital.md) |
 | `ferric-cc/src/ccsd.rs::ccsd` | function | [16.1](16-coupled-cluster/01-ccd-ccsd-spin-orbital.md) |
 | `ferric-cc/src/ccsd.rs::ccsd_uhf_spin_orbital` | function | [16.8](16-coupled-cluster/08-uccsd.md) |
-| `ferric-cc/src/ccsd_closed_shell.rs::ccsd_closed_shell` | function | [16.2](16-coupled-cluster/02-closed-shell-ccsd.md) |
+| `ferric-cc/src/ccsd_closed_shell.rs::ccsd_closed_shell` | function | [16.2](16-coupled-cluster/02-closed-shell-ccsd.md), [16.13](16-coupled-cluster/13-local-ccd.md) |
 | `ferric-cc/src/ccsd_closed_shell.rs::dense_ladder` | function | [16.2](16-coupled-cluster/02-closed-shell-ccsd.md) |
 | `ferric-cc/src/ccsd_closed_shell.rs::expand_amplitudes_to_spin_orbital` | function | [1.3](01-second-quantization/03-spin-adaptation.md), [16.2](16-coupled-cluster/02-closed-shell-ccsd.md) |
 | `ferric-cc/src/ccsd_closed_shell.rs::plan_ladder` | function | [16.2](16-coupled-cluster/02-closed-shell-ccsd.md) |
@@ -106,7 +106,7 @@ The text also has 2291 distinct backticked snake_case names that are not in this
 | `ferric-cc/tests/uccsd_anchors.rs::nh2_spin_blocked_matches_spin_orbital` | test | [16.8](16-coupled-cluster/08-uccsd.md) |
 | `ferric-cc/tests/uccsd_anchors.rs::oh_spin_blocked_matches_spin_orbital` | test | [16.8](16-coupled-cluster/08-uccsd.md) |
 | `ferric-cc/tests/validation_cc.rs::ccd_matches_df_reference` | test | [16.1](16-coupled-cluster/01-ccd-ccsd-spin-orbital.md) |
-| `ferric-cc/tests/validation_cc.rs::ccsd_spin_adapted_matches_df_reference` | test | [16.2](16-coupled-cluster/02-closed-shell-ccsd.md) |
+| `ferric-cc/tests/validation_cc.rs::ccsd_spin_adapted_matches_df_reference` | test | [16.2](16-coupled-cluster/02-closed-shell-ccsd.md), [16.13](16-coupled-cluster/13-local-ccd.md) |
 | `ferric-cc/tests/validation_cc.rs::ccsd_spin_orbital_matches_df_reference` | test | [16.1](16-coupled-cluster/01-ccd-ccsd-spin-orbital.md) |
 | `ferric-cc/tests/validation_eom_ccsd.rs::validation_eom_ccsd_h2o_ccpvdz` | test | [16.4](16-coupled-cluster/04-eom-ccsd.md) |
 | `ferric-cc/tests/validation_linlccd.rs::linlccd_hh_h2o_ccpvdz_vs_numpy` | test | [16.5](16-coupled-cluster/05-linlccd.md) |
