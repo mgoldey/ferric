@@ -92,6 +92,13 @@
       "oo-rimp2",
       "u-oo-rimp2"
     ],
+    "cli:rpa": [
+      "drpa",
+      "u-pdep-rpa",
+      "rpa-laplace",
+      "pcm",
+      "omega-ri"
+    ],
     "cli:pdep-rpa": [
       "pdep-rpa",
       "u-pdep-rpa",
@@ -215,6 +222,10 @@
     ],
     "optimize:oo-rimp2": [
       "oo-rimp2-gradient",
+      "geometry-search"
+    ],
+    "optimize:rpa": [
+      "rpa-gradient",
       "geometry-search"
     ],
     "optimize:pdep-rpa": [

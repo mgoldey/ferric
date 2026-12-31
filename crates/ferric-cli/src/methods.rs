@@ -315,7 +315,7 @@ const fn mp2_keys(groups: &'static [&'static [&'static str]]) -> Option<Keys> {
 }
 
 /// Direct RPA in the eigenmodes of the static dielectric matrix. `rpa` is the
-/// same row without the keys that name, drop or export modes.
+/// same row without the keys that name, drop or export modes. Each names its optimizer.
 const PDEP_RPA: MethodEntry = MethodEntry {
     kind: "pdep-rpa",
     functional: Functional::Rpa,
@@ -336,7 +336,6 @@ const PDEP_RPA: MethodEntry = MethodEntry {
     }),
     logs_result: true,
     energy: Some(Energy::OnReference(crate::run_pdep_rpa)),
-    optimize: Some(crate::run_optimize_pdep_rpa),
     frequencies: Some(Frequencies::Gradient(crate::pdep_rpa_surface)),
     ..NONE
 };
@@ -602,10 +601,12 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             rpa: KeySet::By(key_table::rpa_keys),
             ..Keys::NONE
         }),
+        optimize: Some(crate::run_optimize_pdep_rpa),
         ..PDEP_RPA
     },
     MethodEntry {
         kind: "pdep-rpa",
+        optimize: Some(crate::run_optimize_pdep_rpa),
         ..PDEP_RPA
     },
     MethodEntry {
