@@ -41,10 +41,10 @@ through the fitted factor $B$ (section @sec:factorization-and-metric).
 | Entry point | Location |
 |---|---|
 | Rust, frequency | `ferric-rpa/src/energy_route.rs::{exact_drpa_config,run_pdep_rpa_energy}`, `ferric-rpa/src/energy.rs::rpa_correlation_energy` |
-| Rust, plasmon | `ferric-mp2/src/drpa_amplitude.rs::canonical_plasmon_drpa`, `ferric-rpa/src/diagnostics.rs::ri_drpa_energy` |
+| Rust, plasmon | `ferric-rpa/src/plasmon.rs::plasmon_rpa_on` (memory check, open shell), `ferric-mp2/src/drpa_amplitude.rs::canonical_plasmon_drpa`, `ferric-rpa/src/diagnostics.rs::ri_drpa_energy` |
 | Rust, amplitudes | `ferric-mp2/src/drpa_amplitude.rs::{amplitude_drpa,amplitude_drpa_dense,riccati_masked_solve}` |
 | CLI | `method.kind = "drpa"` (`examples/water-drpa.toml`): the frequency route |
-| Python | `run_drpa`: the amplitude route at $\varepsilon = 0$; `run_pdep_rpa(trunc_thresh=0)`: the frequency route |
+| Python | `run_rpa`: the frequency route, or the plasmon formula with `route="plasmon"`; `run_drpa`: the amplitude route at $\varepsilon = 0$ |
 
 ## The plasmon formula {#drpa-three-ways-plasmon-formula}
 

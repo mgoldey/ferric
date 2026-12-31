@@ -41,7 +41,7 @@ solvers are library options (section @sec:pdep-algorithm).
 | Truncation | `ferric-rpa/src/config.rs::n_kept_modes` |
 | Frequency loop | `ferric-rpa/src/energy.rs::{eval_eigenvalues_at_frequencies_budgeted,eval_trace_log_summands_budgeted}`, `ferric-rpa/src/sternheimer.rs::{dielectric_apply,dielectric_matrix_from_projection_into}` |
 | CLI | `method.kind = "pdep-rpa"`, section `[rpa]` (`examples/water-pdep-rpa.toml`) |
-| Python | `run_pdep_rpa` (closed shell) |
+| Python | `run_pdep_rpa` (closed shell); `run_rpa` for the energy alone, with no eigensolve |
 
 ## The dielectric matrix and its static modes {#pdep-dielectric-matrix-static-modes}
 
@@ -326,9 +326,11 @@ prints that reason. The reasons, checked in this order:
 
 1. the caller asked for the per-frequency eigenvalues (`need_eigenvalues_freq`);
 2. the caller asked for the inverse-dielectric stack (`need_inv_dielectric_freq`);
-3. the $\chi_0$ backend is not `Chi0Backend::Dense` (the Laplace backend has no aux-basis evaluator);
-4. `chi0_sparsity` is not dense (the Boys-screened eigensolve);
-5. `trunc_thresh` $> 0$.
+3. `chi0_sparsity` is not dense (the Boys-screened eigensolve);
+4. `trunc_thresh` $> 0$.
+
+The Laplace $\chi_0$ (section @sec:laplace-ao-chi0) runs on the aux-basis route too. The
+range-separated and distributed drivers keep the static route for it.
 
 The CLI `drpa` kind and a `pdep-rpa` energy at the defaults take the aux-basis
 route. A positive `trunc_thresh`, a property bundle or an eigenpotential export
@@ -380,5 +382,5 @@ half the closed-shell $-\mathbf V^{\mathsf T}\boldsymbol\Pi\mathbf V$.
 **Known limits (2026-11-15).**
 
 - The analytic RPA gradient (section @sec:rpa-gradient) requires $\tau = 0$.
-- Python `run_pdep_rpa` is closed shell only; the open-shell path is CLI-only
-  (section @sec:open-shell-dielectric).
+- Python `run_pdep_rpa` is closed shell only; `run_u_pdep_rpa` is the open
+  shell (section @sec:open-shell-dielectric).

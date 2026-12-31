@@ -1723,10 +1723,10 @@ pub(crate) fn drpa_result_to_dict(
 ///
 /// EXACT by default: the Riccati solve with nothing truncated (eps = 0),
 /// anchored to the canonical semicanonicalized plasmon formula. Riccati,
-/// plasmon and full-rank PDEP (`run_pdep_rpa(..., trunc_thresh=0)`) are
+/// plasmon and the frequency integral (`run_rpa`) are
 /// algorithms for the same exact dRPA. The exact path holds an `no^3 nv^2`
 /// ring-product plan, so a run that cannot fit the memory budget raises
-/// `MemoryError` BEFORE the SCF and points at `run_pdep_rpa`.
+/// `MemoryError` BEFORE the SCF and points at `run_rpa`.
 ///
 /// `local="amplitude-threshold"` with `eps=` (required; no default) runs the
 /// amplitude-threshold dRPA: a ~linear, one-sided threshold error (dRPA is
@@ -1855,7 +1855,7 @@ pub(crate) fn run_drpa(
     };
     local_memory_check("run_drpa", &model_mem, &shapes, cfg.eri3_budget_bytes).map_err(|e| {
         pyo3::exceptions::PyMemoryError::new_err(format!(
-            "{e}\nrun_pdep_rpa(..., trunc_thresh=0) computes the same exact dRPA energy (to its \
+            "{e}\nrun_rpa computes the same exact dRPA energy (to its \
              frequency-quadrature error) at far lower memory; local=\"amplitude-threshold\" \
              with eps= is the local approximation."
         ))

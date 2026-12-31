@@ -149,7 +149,8 @@ pub(crate) fn optimize_result_certificate(
 ///   `c_os` / `c_ss` with that function's defaults and basis rules; every
 ///   other kwarg as for `"rimp2"`.
 ///
-/// - `"pdep-rpa"`: closed-shell RHF + RI-dRPA, the CLI's `[rpa]` optimize
+/// - `"rpa"`: closed-shell RHF + RI-dRPA with every mode kept.
+///   `"pdep-rpa"` is the same route, and also reads `trunc_thresh`: the CLI's `[rpa]` optimize
 ///   route (`ferric_rpa::optimize::optimize_geometry_rpa`). `auxbasis` as for
 ///   `"rimp2"`; `frozen_core`, `memory_budget_gb`, `n_quad` (20), `quadrature`
 ///   (elliptic). The reference RHF is exact four-centre and follows
@@ -292,6 +293,7 @@ pub(crate) fn run_optimize(
         r0_nonbonded,
     };
     let method_name = method;
+    refuse_modes_of_full_rpa("run_optimize", method, trunc_thresh)?;
     let method = parse_optimize_method(method)?;
     let spin = parse_optimize_reference(reference, &mol.inner)?;
     refuse_unread_optimize_kwargs(method, spin, &k)?;
@@ -549,6 +551,18 @@ fn value_error(msg: String) -> PyErr {
     crate::errors::input_err(msg)
 }
 
+/// `method="rpa"` keeps every mode: the PDEP threshold belongs to
+/// `method="pdep-rpa"`.
+fn refuse_modes_of_full_rpa(who: &str, method: &str, trunc_thresh: Option<f64>) -> PyResult<()> {
+    if method == "rpa" && trunc_thresh.is_some() {
+        return Err(value_error(format!(
+            "{who}: trunc_thresh is not read by method=\"rpa\", which keeps every mode; \
+             method=\"pdep-rpa\" truncates"
+        )));
+    }
+    Ok(())
+}
+
 /// Strict `method=`.
 pub(crate) fn parse_optimize_method(method: &str) -> PyResult<OptimizeMethod> {
     match method {
@@ -558,10 +572,10 @@ pub(crate) fn parse_optimize_method(method: &str) -> PyResult<OptimizeMethod> {
         "scs-mp2" => Ok(OptimizeMethod::ScsMp2),
         "att-rimp2" => Ok(OptimizeMethod::AttRiMp2),
         "scs-mp2-2terfc" => Ok(OptimizeMethod::ScsMp2Terfc),
-        "pdep-rpa" => Ok(OptimizeMethod::PdepRpa),
+        "rpa" | "pdep-rpa" => Ok(OptimizeMethod::PdepRpa),
         other => Err(value_error(format!(
             "run_optimize: unknown method {other:?}; expected \"scf\", \"rimp2\", \
-             \"oo-rimp2\", \"scs-mp2\", \"att-rimp2\", \"scs-mp2-2terfc\" or \"pdep-rpa\""
+             \"oo-rimp2\", \"scs-mp2\", \"att-rimp2\", \"scs-mp2-2terfc\", \"rpa\" or \"pdep-rpa\""
         ))),
     }
 }
@@ -2380,7 +2394,8 @@ pub(crate) fn run_frequencies(
                 py,
             );
         }
-        "pdep-rpa" => {
+        "rpa" | "pdep-rpa" => {
+            refuse_modes_of_full_rpa("run_frequencies", method, k.trunc_thresh)?;
             let unread = [
                 ("reference", reference.is_some_and(|r| r != "rhf")),
                 ("xc", xc.is_some()),
@@ -2403,7 +2418,7 @@ pub(crate) fn run_frequencies(
             ];
             if let Some((name, _)) = unread.iter().chain(att_only.iter()).find(|(_, set)| *set) {
                 return Err(value_error(format!(
-                    "run_frequencies: {name} is not read by method=\"pdep-rpa\" (closed-shell \
+                    "run_frequencies: {name} is not read by method={method:?} (closed-shell \
                      RHF + RI-dRPA, central differences of its nuclear gradient)"
                 )));
             }
@@ -2411,7 +2426,7 @@ pub(crate) fn run_frequencies(
         }
         other => {
             return Err(value_error(format!(
-                "run_frequencies: unknown method {other:?}; expected \"scf\", \"pdep-rpa\", \"att-rimp2\", \"rimp2\", \"scs-mp2\", \"scs-mp2-2terfc\" or \"oo-rimp2\""
+                "run_frequencies: unknown method {other:?}; expected \"scf\", \"rpa\", \"pdep-rpa\", \"att-rimp2\", \"rimp2\", \"scs-mp2\", \"scs-mp2-2terfc\" or \"oo-rimp2\""
             )))
         }
     }

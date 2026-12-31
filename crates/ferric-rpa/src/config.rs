@@ -21,6 +21,40 @@ pub enum Chi0Backend {
     },
 }
 
+impl Chi0Backend {
+    /// Parse a config string. Accepted forms: "dense" (default), "laplace",
+    /// "laplace:N" with N in {3,5,7}. Returns Err on anything else.
+    pub fn parse_config_str(s: Option<&str>) -> Result<Self, String> {
+        match s {
+            None => Ok(Chi0Backend::Dense),
+            Some(raw) => {
+                let raw = raw.trim().to_lowercase();
+                if raw == "dense" || raw.is_empty() {
+                    return Ok(Chi0Backend::Dense);
+                }
+                if raw == "laplace" {
+                    return Ok(Chi0Backend::Laplace { n_quad: 7 });
+                }
+                if let Some(rest) = raw.strip_prefix("laplace:") {
+                    let n: usize = rest
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("chi0_backend: invalid node count '{rest}'"))?;
+                    if !matches!(n, 3 | 5 | 7) {
+                        return Err(format!(
+                            "chi0_backend: Laplace node count must be 3, 5 or 7, got {n}"
+                        ));
+                    }
+                    return Ok(Chi0Backend::Laplace { n_quad: n });
+                }
+                Err(format!(
+                    "chi0_backend: unrecognized value '{raw}' (expected 'dense' or 'laplace[:N]')"
+                ))
+            }
+        }
+    }
+}
+
 /// Sparsity strategy for the χ₀ build / dielectric matvec.
 ///
 /// `Dense` (default) uses the canonical `(naux × nocc·nvir)` `b_ov` tensor.

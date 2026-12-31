@@ -100,6 +100,7 @@ mod qmmm;
 mod reference_file;
 mod response_modes;
 mod rpa;
+mod rpa_full;
 mod scf;
 mod scf_defaults;
 mod system;
@@ -2334,6 +2335,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mbd_rsscs_energy, m)?)?;
     m.add_class::<PyMbdRsscsResult>()?;
     cc::register(m)?;
+    rpa_full::register(m)?;
     m.add_function(wrap_pyfunction!(run_pdep_rpa, m)?)?;
     m.add_function(wrap_pyfunction!(run_u_pdep_rpa, m)?)?;
     m.add_function(wrap_pyfunction!(run_u_rpax, m)?)?;

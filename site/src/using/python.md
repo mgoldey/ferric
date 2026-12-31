@@ -410,11 +410,11 @@ exactly unless `local="amplitude-threshold"` and `eps=` are passed (see
 
 <!-- doctest -->
 ```python
-rpa   = ferric.run_pdep_rpa(water, bs_dz, aux)            # RPA correlation
+rpa   = ferric.run_rpa(water, bs_dz, aux)                 # RPA correlation
 gw    = ferric.run_gw(water, bs_dz, aux)                  # G0W0@HF by default
 tddft = ferric.run_tddft(water, bs_dz, aux, n_roots=3, method="tda")
 
-print(rpa.total_energy, rpa.eigensolver_converged)
+print(rpa.total_energy, rpa.e_rpa)
 print(gw.mo_indices, gw.eps_qp)          # quasiparticle energies, Hartree
 print(tddft.excitation_energies)         # Hartree
 ```
@@ -1069,7 +1069,7 @@ paths are closed shell.
 
 | Name | Purpose | CLI |
 |---|---|---|
-| `run_drpa` | dRPA@HF by the drCCD Riccati solve. Exact by default (equals the plasmon formula); `MemoryError` before the SCF when the exact solve cannot fit (use `run_pdep_rpa(..., trunc_thresh=0)`). `diis=` (default 8); `eps_rtol_factor=` (local only). The CLI's exact `drpa` takes the frequency route instead (no static eigensolve, 20 points of the elliptic rule); the two agree to rounding and the Riccati residual. | `drpa` (`[local]` for the local scheme) |
+| `run_drpa` | dRPA@HF by the drCCD Riccati solve. Exact by default (equals the plasmon formula); `MemoryError` before the SCF when the exact solve cannot fit (use `run_rpa`). `diis=` (default 8); `eps_rtol_factor=` (local only). The CLI's exact `drpa` takes the frequency route instead (no static eigensolve, 20 points of the elliptic rule); the two agree to rounding and the Riccati residual. | `drpa` (`[local]` for the local scheme) |
 | `run_drpa_scan` | The local dRPA over a list of `eps` values, sharing one SCF and localization; each dict carries `"local"`. | `drpa` + `[local] eps_sweep` |
 | `run_linlccd` | Linearized ladder CCD, `variant` = `"hh"` (default), `"drivers-only"`, `"full"`. Exact by default. | `linlccd` |
 
@@ -1107,6 +1107,9 @@ All start from the canonical exact-J/K RHF orbitals of a closed-shell molecule.
 
 | Name | Purpose | CLI |
 |---|---|---|
+| `run_rpa` | Direct RPA correlation energy, closed shell, nothing truncated. `route=` `"log-det"` (default, the frequency integral), `"laplace"` / `"laplace:N"` (exponential sum for the energy denominator) or `"plasmon"` (dense, small molecules); `with_gradient=True` for the analytic gradient. | `drpa` |
+| `run_u_rpa` | The same for an open shell, on a UHF or ROHF (`reference="rohf"`) reference. | `pdep-rpa` with multiplicity > 1 |
+| `run_laplace_rpa`, `run_plasmon_rpa` | `run_rpa` with that route; `n_laplace=` is 3, 5 or 7 (default). | library only |
 | `run_pdep_rpa` | Direct RPA correlation energy by PDEP (projective dielectric eigenpotentials); accepts point charges, field and solvent. `properties=True` / `export_npz=` add the CLI's `[rpa]` property bundle (polarizabilities, per-atom and charge-transfer α, C6, charges, ESP, field, NPZ); `export_eigpot_prefix=` writes eigenpotential cubes. Closed shell only; `run_u_pdep_rpa` is the open shell. The defaults are full rank on the 20-point elliptic frequency grid. `with_gradient=True` adds the analytic nuclear gradient of the total energy (`result.gradient()`, `(natoms, 3)` Hartree/Bohr, as `run_rimp2`): full-rank dense Coulomb RPA on an exact RHF reference, so an unset `scf_density_conv` is 1e-9; a nonzero `trunc_thresh`, `chi0_sparsity`, `k_builder="cosx"`, `df_j_aux` / `df_k_aux`, point charges, field, solvent, the property keys, `run_diagnostics` and an open shell raise `ValueError` before the SCF. | `pdep-rpa` |
 | `run_rs_mp2_rpa` | Range-separated SR-MP2 + LR-RPA (`formulation` = `"lr-rings"` or `"mixed-rings"`; ω in Å⁻¹; a list for `omega` or `formulation` returns a list of results from one SCF; `lr_aux_threshold=` a smaller fitting set for the long range, with `lr_local_fit=(inner, outer)` and `lr_propagator=(inner, outer)` in Å, all off by default, for chains of about 24 carbons and more). | `rs-mp2-rpa` |
 | `run_gw` | Closed-shell G0W0 / COHSEX / evGW0 / evGW on an RHF or RKS reference. The defaults are full rank and Gauss–Legendre `n_quad=48` at `u0=1`; `n_quad` alone runs at `u0=0.5`. | `gw` |
@@ -1115,6 +1118,7 @@ All start from the canonical exact-J/K RHF orbitals of a closed-shell molecule.
 | `run_bse_full` | Full (non-Tamm-Dancoff) BSE singlets: `run_bse_tda`'s quasiparticles and static W with the B block, Casida form. Ungraded certificate (`bse`); `xc=` and `solver=` as for `run_bse_tda`. | — |
 | `run_tdhf_static_polarizability` | RPAx@KS static (ω = 0) polarizability on a closed-shell KS reference. | `tdhf-static-polarizability` |
 | `run_tddft` | TDA or Casida excitations on an HF (CIS/TDHF) or KS reference, restricted or unrestricted, with the f_xc kernel and `<S^2>` per root. | `tda`, `tddft` |
+| `RpaResult` | `total_energy`, `rhf_energy`, `e_rpa`, `e_singles`, `route`, `quad_freqs`, `quad_weights`, `gradient()`, `certificate`. | |
 | `PdepRpaResult` | `total_energy`, `e_rpa`, `eigensolver_converged`, eigenvalues and quadrature grid, `route`, `eigenpotentials`, `dressed_eigenvectors`, and `inv_dielectric_freq` (with `with_inv_dielectric_freq=True`). | |
 | `RsMp2RpaResult` | SR-MP2, LR-MP2 and dRPA pieces; which fields are set depends on `formulation`. | |
 | `GwResult` | `eps_qp`, `eps_mf`, `sigma_x`, `sigma_c`, `z_factor`, `outer_converged`, `qp_converged`. | |

@@ -73,6 +73,8 @@ pub mod lr_local_response;
 pub mod mpi_rpa;
 /// Geometry optimization using RPA gradients.
 pub mod optimize;
+/// Direct RPA by the plasmon formula: one dense eigenvalue problem over the excitations.
+pub mod plasmon;
 /// PNO truncation for local RPA (OSV/DNV). Research route, feature `research`.
 #[cfg(feature = "research")]
 pub mod pno;

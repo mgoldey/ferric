@@ -106,6 +106,13 @@ its truncation). For water/cc-pVDZ with cc-pVDZ-RI, the mode sum equals
 **What it is.** Direct RPA (dRPA) correlation from the dielectric eigenvalues
 on an imaginary-frequency quadrature.
 
+- **Energy only**: Python `ferric.run_rpa` (closed shell) and
+  `ferric.run_u_rpa` (UHF or ROHF), CLI `method.kind = "drpa"` (closed
+  shell). No dielectric eigenmodes are computed and nothing is truncated.
+  `route=` picks one of three ways to the same energy: `"log-det"` (default),
+  `"laplace"` with the energy denominator as a sum of exponentials, and
+  `"plasmon"` from the RPA excitation energies, for small molecules.
+  `run_laplace_rpa` and `run_plasmon_rpa` are the last two by name.
 - **PDEP-RPA**, closed shell: `method.kind = "pdep-rpa"`
   (`examples/water-pdep-rpa.toml`); Python `ferric.run_pdep_rpa`, which also
   returns the CLI's `[rpa]` property bundle (see
@@ -154,7 +161,8 @@ loaded box).
 Python takes the same route: `run_optimize(mol, basis, method="pdep-rpa",
 auxbasis=..., rpa_gradient="analytic" | "fd")` with the same default and the
 same refusal, and `run_frequencies(..., method="pdep-rpa")` differences that
-gradient (`6 N_atoms` gradients). The keys are in the
+gradient (`6 N_atoms` gradients). `method="rpa"` is the same calculation and
+refuses `trunc_thresh`. The keys are in the
 [input reference](../reference/input.md).
 
 ## Exact and local dRPA
@@ -165,7 +173,8 @@ only. It is **exact by default**: nothing is truncated
 ln det(1 + Π(iω)) − tr Π(iω) over imaginary frequency in the dressed
 auxiliary basis with [the 20-point elliptic rule](#the-frequency-grid), with no static
 eigensolve (the "aux-basis log-det" route; the log and the certificate name
-it). Python `ferric.run_drpa` without `local` runs the drCCD Riccati
+it). Python `ferric.run_rpa` runs the same route, and
+`ferric.run_drpa` without `local` runs the drCCD Riccati
 equations in the Boys-localized basis instead. The frequency route, the
 Riccati solve and the canonical plasmon formula are algorithms for the same
 exact dRPA; see [What is validated](../reference/validation.md) for the

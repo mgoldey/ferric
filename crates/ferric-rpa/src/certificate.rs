@@ -4,6 +4,7 @@
 //! settings of the run. The build stamp comes from the reference.
 
 use ferric_core::certificate::{with_anchor_in_scope, Certificate};
+use ferric_scf::certificate::ri_correlation_certificate;
 
 use crate::config::{
     Chi0Backend, Chi0Sparsity, Eigensolver, PdepRpaConfig, QuadratureConfig, QuadratureScheme,
@@ -53,6 +54,7 @@ pub fn pdep_rpa_certificate(
         .with_approximation("frequency-quadrature", cfg.quadrature.label());
     c = with_anchor_in_scope(c, "PDEP-RPA", in_pdep_anchor_scope(reference, cfg))
         .with_route("rpa-energy", r.route.describe());
+    c = with_denominator(c, cfg);
     // The aux-basis route runs only when every mode is kept, so nothing is
     // truncated there whatever the threshold says.
     let truncates = cfg.trunc_thresh > 0.0 && r.route == RpaEnergyRoute::StaticEigenbasis;
@@ -92,7 +94,7 @@ pub fn rpax_certificate(
     } else {
         "1/2 [E_pl(singlet) + 3 E_pl(triplet)]"
     };
-    ferric_scf::certificate::ri_correlation_certificate("rpax", reference, aux, frozen_core, op)
+    ri_correlation_certificate("rpax", reference, aux, frozen_core, op)
         .with_route("rpa-energy", format!("dense plasmon formula, {sum}"))
 }
 
@@ -106,9 +108,45 @@ pub fn exact_drpa_certificate(
     cfg: &PdepRpaConfig,
     r: &PdepRpaResult,
 ) -> Certificate {
-    ferric_scf::certificate::ri_correlation_certificate("drpa", reference, aux, cfg.frozen_core, op)
+    let fc = cfg.frozen_core;
+    let c = ri_correlation_certificate("drpa", reference, aux, fc, op)
         .with_approximation("frequency-quadrature", cfg.quadrature.label())
-        .with_route("rpa-energy", r.route.describe())
+        .with_route("rpa-energy", r.route.describe());
+    with_denominator(c, cfg)
+}
+
+/// [`exact_drpa_certificate`] of a Coulomb run that keeps every mode, with the
+/// PDEP-RPA energy anchor inside its scope (`in_pdep_anchor_scope`): the
+/// anchor's evidence is this full-rank energy.
+pub fn full_rpa_certificate(
+    reference: &Certificate,
+    aux: &str,
+    cfg: &PdepRpaConfig,
+    r: &PdepRpaResult,
+) -> Certificate {
+    let op = ferric_integrals::operator::Operator::coulomb();
+    let c = exact_drpa_certificate(reference, aux, &op, cfg, r);
+    with_anchor_in_scope(c, "PDEP-RPA", in_pdep_anchor_scope(reference, cfg))
+}
+
+/// dRPA by the plasmon formula ([`crate::plasmon`]).
+pub fn plasmon_certificate(reference: &Certificate, aux: &str, frozen_core: usize) -> Certificate {
+    let op = ferric_integrals::operator::Operator::coulomb();
+    ri_correlation_certificate("drpa", reference, aux, frozen_core, &op).with_route(
+        "rpa-energy",
+        "dense plasmon formula, 1/2 [sum Omega - tr A]",
+    )
+}
+
+/// Record a Laplace energy denominator; the exact one is not an approximation.
+fn with_denominator(c: Certificate, cfg: &PdepRpaConfig) -> Certificate {
+    match cfg.chi0_backend {
+        Chi0Backend::Dense => c,
+        Chi0Backend::Laplace { n_quad } => c.with_approximation(
+            "chi0-denominator",
+            format!("{n_quad}-point Laplace quadrature at low frequencies, exact above them"),
+        ),
+    }
 }
 
 /// Whether `cfg` on `reference` is what the RS-MP2-RPA anchor's evidence

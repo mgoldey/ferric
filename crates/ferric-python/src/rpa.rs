@@ -182,7 +182,7 @@ impl PyRsMp2RpaResult {
 /// The analytic gradient of `E_RHF + E_c^RPA` on the run's own converged RHF
 /// (full rank, dense, Coulomb: `refuse_pdep_rpa_gradient` has screened the
 /// settings), the function behind the CLI's pdep-rpa `task = "optimize"`.
-fn pdep_rpa_total_gradient(
+pub(crate) fn pdep_rpa_total_gradient(
     dfbs: &PreparedAux<'_>,
     rhf: &ferric_scf::result::ScfResult,
     cfg: &ferric_rpa::PdepRpaConfig,
@@ -200,18 +200,21 @@ fn pdep_rpa_total_gradient(
 /// makes the reported energy something other than the full-rank dense
 /// Coulomb RI-dRPA on an exact closed-shell RHF reference, the one
 /// `ferric_rpa::gradient_analytic` differentiates.
-struct GradientScope<'a> {
-    multiplicity: usize,
-    trunc_thresh: Option<f64>,
-    chi0_sparsity: Option<&'a str>,
-    k_builder: Option<&'a str>,
+pub(crate) struct GradientScope<'a> {
+    /// The Python function, for the message.
+    pub(crate) who: &'static str,
+    pub(crate) multiplicity: usize,
+    pub(crate) trunc_thresh: Option<f64>,
+    pub(crate) chi0_sparsity: Option<&'a str>,
+    pub(crate) chi0_backend: Option<&'a str>,
+    pub(crate) k_builder: Option<&'a str>,
     /// `df_j_aux` / `df_k_aux` given (an RI-JK reference).
-    df_aux: bool,
+    pub(crate) df_aux: bool,
     /// Point charges, an external field or a solvent in the reference SCF.
-    environment: bool,
+    pub(crate) environment: bool,
     /// A property bundle, an NPZ export or eigenpotential cubes.
-    properties: bool,
-    run_diagnostics: bool,
+    pub(crate) properties: bool,
+    pub(crate) run_diagnostics: bool,
 }
 
 /// Raise `ValueError` for any setting the analytic RPA gradient does not
@@ -219,10 +222,11 @@ struct GradientScope<'a> {
 /// `gradient_analytic::check_analytic_scope` (full rank, dense chi0, dense
 /// sparsity, Coulomb) plus the reference-SCF settings the gradient does not
 /// see (it takes none of the external potential, PCM or COSX terms).
-fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
+pub(crate) fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
     let refuse = |what: String| {
         Err(crate::errors::input_err(format!(
-            "run_pdep_rpa: with_gradient=True {what}"
+            "{}: with_gradient=True {what}",
+            s.who
         )))
     };
     if s.multiplicity > 1 {
@@ -245,6 +249,11 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
         Ok(ferric_rpa::config::Chi0Sparsity::Dense)
     ) {
         return refuse("differentiates dense chi0 only: omit chi0_sparsity".into());
+    }
+    match ferric_rpa::config::Chi0Backend::parse_config_str(s.chi0_backend) {
+        Err(e) => return Err(crate::errors::input_err(e)),
+        Ok(ferric_rpa::config::Chi0Backend::Dense) => {}
+        _ => return refuse("differentiates the exact energy denominator, not Laplace".into()),
     }
     // The spelling as passed (the SCF config parses it after this check).
     if s.k_builder
@@ -1156,7 +1165,7 @@ impl PyPdepRpaResult {
     mol, basis_set, auxbasis=None,
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
-    run_diagnostics=false, k_builder=None, chi0_sparsity=None,
+    run_diagnostics=false, k_builder=None, chi0_sparsity=None, chi0_backend=None,
     memory_budget_gb=None, point_charges=None, external_field=None,
     solvent=None, pcm_lebedev_order=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
@@ -1187,6 +1196,7 @@ pub(crate) fn run_pdep_rpa(
     run_diagnostics: bool,
     k_builder: Option<&str>,
     chi0_sparsity: Option<&str>,
+    chi0_backend: Option<&str>,
     memory_budget_gb: Option<f64>,
     point_charges: Option<Vec<(f64, f64, f64, f64)>>,
     external_field: Option<(f64, f64, f64)>,
@@ -1283,9 +1293,11 @@ pub(crate) fn run_pdep_rpa(
     )?;
     if with_gradient {
         refuse_pdep_rpa_gradient(&GradientScope {
+            who: "run_pdep_rpa",
             multiplicity: mol.inner.multiplicity,
             trunc_thresh,
             chi0_sparsity,
+            chi0_backend,
             k_builder,
             df_aux: df_aux.any(),
             environment: point_charges.is_some() || external_field.is_some() || solvent.is_some(),
@@ -1308,6 +1320,7 @@ pub(crate) fn run_pdep_rpa(
             trunc_thresh,
             eigensolver_conv_thresh,
             chi0_sparsity,
+            chi0_backend,
             memory_budget_gb,
         }
         .for_rpa()?
@@ -1444,7 +1457,7 @@ pub(crate) fn run_pdep_rpa(
     reference=None, dm0=None,
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     trunc_thresh=None, eigensolver_conv_thresh=None,
-    k_builder=None, chi0_sparsity=None, df_j_aux=None, df_k_aux=None,
+    k_builder=None, chi0_sparsity=None, chi0_backend=None, df_j_aux=None, df_k_aux=None,
     memory_budget_gb=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
     save_reference=None, read_reference=None, reference_file=None,
@@ -1467,6 +1480,7 @@ pub(crate) fn run_u_pdep_rpa(
     eigensolver_conv_thresh: Option<f64>,
     k_builder: Option<&str>,
     chi0_sparsity: Option<&str>,
+    chi0_backend: Option<&str>,
     df_j_aux: Option<crate::AuxArg>,
     df_k_aux: Option<crate::AuxArg>,
     memory_budget_gb: Option<f64>,
@@ -1524,6 +1538,7 @@ pub(crate) fn run_u_pdep_rpa(
             trunc_thresh,
             eigensolver_conv_thresh,
             chi0_sparsity,
+            chi0_backend,
             memory_budget_gb,
         }
         .for_rpa()?

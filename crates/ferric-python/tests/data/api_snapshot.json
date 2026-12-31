@@ -6767,6 +6767,44 @@
     }
    }
   },
+  "RpaResult": {
+   "constructor": null,
+   "members": {
+    "certificate": {
+     "kind": "attribute"
+    },
+    "e_rpa": {
+     "kind": "attribute"
+    },
+    "e_singles": {
+     "kind": "attribute"
+    },
+    "gradient": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "quad_freqs": {
+     "kind": "attribute"
+    },
+    "quad_weights": {
+     "kind": "attribute"
+    },
+    "rhf_energy": {
+     "kind": "attribute"
+    },
+    "route": {
+     "kind": "attribute"
+    },
+    "total_energy": {
+     "kind": "attribute"
+    }
+   }
+  },
   "RsMp2RpaResult": {
    "constructor": null,
    "members": {
@@ -14265,6 +14303,30 @@
     "name": "scf_ri_k_local"
    }
   ],
+  "run_laplace_rpa": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis_set"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "auxbasis"
+   },
+   {
+    "default": "7",
+    "kind": "KEYWORD_ONLY",
+    "name": "n_laplace"
+   },
+   {
+    "kind": "VAR_KEYWORD",
+    "name": "kwargs"
+   }
+  ],
   "run_laplace_sos_mp2": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -15888,6 +15950,11 @@
    {
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "chi0_backend"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
     "name": "memory_budget_gb"
    },
    {
@@ -16094,6 +16161,25 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   }
+  ],
+  "run_plasmon_rpa": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis_set"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "auxbasis"
+   },
+   {
+    "kind": "VAR_KEYWORD",
+    "name": "kwargs"
    }
   ],
   "run_qmmm": [
@@ -17994,6 +18080,136 @@
     "name": "omega_bohr"
    }
   ],
+  "run_rpa": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis_set"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "auxbasis"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "route"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "frozen_core"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "n_quad"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "quadrature"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "u0"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "k_builder"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "df_j_aux"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "df_k_aux"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "memory_budget_gb"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "point_charges"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "external_field"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "solvent"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "pcm_lebedev_order"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "scf_max_iter"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "scf_energy_conv"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "scf_df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "scf_ri_k_local"
+   },
+   {
+    "default": "False",
+    "kind": "KEYWORD_ONLY",
+    "name": "with_gradient"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "save_reference"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "read_reference"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "reference_file"
+   },
+   {
+    "default": "False",
+    "kind": "KEYWORD_ONLY",
+    "name": "read_reference_other_build"
+   }
+  ],
   "run_rpax": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -19097,6 +19313,11 @@
    {
     "default": "None",
     "kind": "KEYWORD_ONLY",
+    "name": "chi0_backend"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
     "name": "df_j_aux"
    },
    {
@@ -19158,6 +19379,116 @@
     "default": "None",
     "kind": "KEYWORD_ONLY",
     "name": "scf_mom_after_iter"
+   }
+  ],
+  "run_u_rpa": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis_set"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "auxbasis"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "route"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "reference"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "frozen_core"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "n_quad"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "quadrature"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "u0"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "k_builder"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "df_j_aux"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "df_k_aux"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "memory_budget_gb"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "scf_max_iter"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "scf_energy_conv"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "scf_mom_after_iter"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "save_reference"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "read_reference"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "reference_file"
+   },
+   {
+    "default": "False",
+    "kind": "KEYWORD_ONLY",
+    "name": "read_reference_other_build"
    }
   ],
   "run_u_rpax": [

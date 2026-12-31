@@ -31,7 +31,8 @@ The plan: the Laplace form of the kernel and the dielectric built from it
 | Entry point | Location |
 |---|---|
 | Rust, Laplace $\chi_0$ | `ferric-rpa/src/laplace_chi0.rs::{dielectric_matrix_laplace,dielectric_matrix_laplace_into,build_laplace_for_gaps}`, selected by `Chi0Backend::Laplace` |
-| CLI, Python | none; both always use the dense $\chi_0$ |
+| Python | `run_laplace_rpa`, `run_rpa(route="laplace:N")`, `run_u_rpa(route="laplace:N")`; `run_pdep_rpa(chi0_backend="laplace:N")` |
+| CLI | none; always the dense $\chi_0$ |
 
 ## The Laplace form of the kernel {#laplace-ao-chi0-laplace-form-kernel}
 
@@ -130,8 +131,12 @@ static eigensolve and the frequency loop. The closed-shell inverse-dielectric
 stack is built only on the dense backend.
 
 **Where the factorization leads.** In this molecular-orbital form nothing is
-saved: each frequency node does $n_{\mathrm L}$ products of the size the dense path does
-once. The point of the form is
+saved. The per-node assembly above does $n_{\mathrm L}$ products of the size the dense path does
+once. A run that wants the energy alone (`run_laplace_rpa`) sums the nodes per
+pair first, $s_{ia}^2 = \sum_l 4w_l\cos(ut_l)\,e^{-t_l\Delta_i^a}$, and then does
+the one product of the dense path with it
+(`ferric-rpa/src/laplace_chi0.rs::backend_scale_factors`). Every term is
+non-negative on the Laplace side, so $s_{ia}$ is real. The point of the form is
 that $e^{-t\Delta_i^a} = e^{t\varepsilon_i}e^{-t\varepsilon_a}$ factorizes, so
 a sum over $ia$ can be carried as two pseudo-densities
 $\underline P_{\mu\nu}(t) = \sum_i C_{\mu i}e^{t\varepsilon_i}C_{\nu i}$ and

@@ -140,6 +140,7 @@ pub(crate) struct PdepArgs<'a> {
     pub(crate) trunc_thresh: Option<f64>,
     pub(crate) eigensolver_conv_thresh: Option<f64>,
     pub(crate) chi0_sparsity: Option<&'a str>,
+    pub(crate) chi0_backend: Option<&'a str>,
     pub(crate) memory_budget_gb: Option<f64>,
 }
 
@@ -180,6 +181,8 @@ impl PdepArgs<'_> {
             quadrature: quadrature
                 .map_err(|e| crate::errors::input_err(format!("quadrature: {e}")))?,
             chi0_sparsity: ferric_rpa::config::Chi0Sparsity::parse_config_str(self.chi0_sparsity)
+                .map_err(make_err)?,
+            chi0_backend: ferric_rpa::config::Chi0Backend::parse_config_str(self.chi0_backend)
                 .map_err(make_err)?,
             memory_budget_bytes: budget_bytes_from_gb(self.memory_budget_gb),
             ..d
@@ -341,6 +344,7 @@ pub(crate) fn run_gw(
         trunc_thresh,
         eigensolver_conv_thresh,
         chi0_sparsity,
+        chi0_backend: None,
         memory_budget_gb,
     }
     .for_gw()?;
@@ -738,6 +742,7 @@ pub(crate) fn run_u_gw(
         trunc_thresh,
         eigensolver_conv_thresh,
         chi0_sparsity,
+        chi0_backend: None,
         memory_budget_gb,
     }
     .for_gw()?;
@@ -1108,6 +1113,7 @@ macro_rules! bse_pyfunction {
                 trunc_thresh,
                 eigensolver_conv_thresh,
                 chi0_sparsity,
+                chi0_backend: None,
                 memory_budget_gb,
             }
             .for_gw()?;
@@ -1529,6 +1535,7 @@ pub(crate) fn run_tdhf_static_polarizability(
         trunc_thresh,
         eigensolver_conv_thresh,
         chi0_sparsity,
+        chi0_backend: None,
         memory_budget_gb,
     }
     .for_rpa()?;

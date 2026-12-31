@@ -437,6 +437,10 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         ),
         "gradient",
     ),
+    "RpaResult": _s(
+        "certificate e_rpa e_singles quad_freqs quad_weights rhf_energy route total_energy",
+        "gradient",
+    ),
     "RsMp2RpaResult": _s(
         (
             "certificate e_corr e_corr_naive e_corr_split e_delta_drpa_full "

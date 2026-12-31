@@ -125,11 +125,82 @@ pub fn static_scale_factors(
     prefactor: f64,
     laplace: Option<&LaplaceQuadrature>,
 ) -> Result<Array1<f64>, ferric_core::FerricError> {
-    let Some(q) = laplace else {
-        return Ok(crate::sternheimer::build_scale_factors_with_prefactor(
-            eps_occ, eps_vir, 0.0, prefactor,
-        ));
+    scale_factors_at(eps_occ, eps_vir, 0.0, prefactor, laplace)
+}
+
+/// The per-`ia` scale `s(ω)` of one χ₀ channel under `backend`, for a loop
+/// that forms `Π(iω) = B diag(s²) Bᵀ` in one product. `Laplace` builds its
+/// nodes for this channel's own gap range.
+///
+/// # Errors
+/// A node count that is not tabulated, or a gap range wider than the tables.
+pub fn backend_scale_factors(
+    backend: crate::config::Chi0Backend,
+    (eps_occ, eps_vir): (&[f64], &[f64]),
+    omega: f64,
+    prefactor: f64,
+) -> Result<Array1<f64>, ferric_core::FerricError> {
+    use crate::config::Chi0Backend;
+    let nodes = match backend {
+        Chi0Backend::Dense => None,
+        Chi0Backend::Laplace { n_quad } => Some(build_laplace_for_gaps(eps_occ, eps_vir, n_quad)?),
     };
+    scale_factors_at(eps_occ, eps_vir, omega, prefactor, nodes.as_ref())
+}
+
+/// `backend` as it applies at `omega` to a response summed over `channels`:
+/// `Dense` where any channel's own nodes would fall back to the exact
+/// denominator, so the spins always switch together, as in
+/// [`dielectric_matrix_laplace_unrestricted_into`]. Empty channels are skipped.
+///
+/// # Errors
+/// As [`backend_scale_factors`].
+pub fn backend_at(
+    backend: crate::config::Chi0Backend,
+    channels: &[(&[f64], &[f64])],
+    omega: f64,
+) -> Result<crate::config::Chi0Backend, ferric_core::FerricError> {
+    use crate::config::Chi0Backend;
+    let Chi0Backend::Laplace { n_quad } = backend else {
+        return Ok(backend);
+    };
+    for (eo, ev) in channels {
+        if eo.is_empty() || ev.is_empty() {
+            continue;
+        }
+        let q = build_laplace_for_gaps(eo, ev, n_quad)?;
+        if q.points
+            .iter()
+            .any(|t| omega * t > std::f64::consts::FRAC_PI_2)
+        {
+            return Ok(Chi0Backend::Dense);
+        }
+    }
+    Ok(backend)
+}
+
+/// [`static_scale_factors`] at the frequency `omega`: the node sum
+/// `s² = prefactor Σ_l w_l cos(ω t_l) exp(−t_l e_ia)`, which is
+/// [`dielectric_matrix_laplace_into`]'s sum over nodes taken per `ia` first.
+/// Where that builder falls back to the exact denominator (`ω t_max > π/2`)
+/// so does this, and below it every cosine is nonnegative.
+fn scale_factors_at(
+    eps_occ: &[f64],
+    eps_vir: &[f64],
+    omega: f64,
+    prefactor: f64,
+    laplace: Option<&LaplaceQuadrature>,
+) -> Result<Array1<f64>, ferric_core::FerricError> {
+    let exact = || {
+        crate::sternheimer::build_scale_factors_with_prefactor(eps_occ, eps_vir, omega, prefactor)
+    };
+    let Some(q) = laplace else {
+        return Ok(exact());
+    };
+    let t_max = q.points.iter().copied().fold(0.0_f64, f64::max);
+    if omega * t_max > std::f64::consts::FRAC_PI_2 {
+        return Ok(exact());
+    }
     if let Some(w) = q.weights.iter().find(|w| w.is_nan() || **w < 0.0) {
         return Err(ferric_core::FerricError::General(format!(
             "Laplace chi0 static scale: quadrature weight {w} is not >= 0"
@@ -141,7 +212,7 @@ pub fn static_scale_factors(
             .points
             .iter()
             .zip(q.weights.iter())
-            .map(|(&t_l, &w_l)| w_l * (-t_l * e).exp())
+            .map(|(&t_l, &w_l)| w_l * (omega * t_l).cos() * (-t_l * e).exp())
             .sum();
         (prefactor * sum).sqrt()
     }))

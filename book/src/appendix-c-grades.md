@@ -47,7 +47,7 @@ The Energy column is the kind's grade. `task = "optimize"` and `task = "frequenc
 | `ccsd(t)` | [16](16-coupled-cluster/index.md) | `run_ccsd_t` (UHF + UCCSD(T) when multiplicity > 1) | Proven (narrow) | not graded | not graded |
 | `eom-ccsd` | [16](16-coupled-cluster/index.md) | `run_eom_ccsd` | Proven (narrow) | not graded | not graded |
 | `linlccd` | [16](16-coupled-cluster/index.md) | `run_linlccd` | Proven (narrow) | not graded | not graded |
-| `drpa` | [18](18-rpa/index.md) | `run_drpa`, `run_drpa_scan` (local ε scan) | Proven (narrow) | not graded | not graded |
+| `drpa` | [18](18-rpa/index.md) | `run_rpa`, `run_drpa`, `run_drpa_scan` (local ε scan) | Proven (narrow) | not graded | not graded |
 | `rpax` | [18](18-rpa/index.md) | `run_rpax` (closed shell), `run_u_rpax` (UHF) | Proven (narrow) | not graded | not graded |
 | `wb97x-l-v` | [10](10-mp2/index.md), [16](16-coupled-cluster/index.md) | `run_double_hybrid(kind="wb97x-l-v")` | Proven (narrow) | not graded | not graded |
 | `b2plyp` | [10](10-mp2/index.md), [16](16-coupled-cluster/index.md), [25](25-dispersion/index.md) | `run_double_hybrid(kind="b2plyp")` | Proven | not graded | not graded |

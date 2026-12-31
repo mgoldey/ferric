@@ -41,12 +41,10 @@
 //! read, or a recomputed one regenerated, as few times as the budget allows.
 //! The frequencies are independent: the batch changes no bit.
 
+use crate::config::Chi0Backend;
 use crate::energy::{dielectric_trace_log_summand, panel_sizing_workers};
 use crate::panel_freq::{accumulate_channels, OvChannel, OvPanelSource};
-use crate::sternheimer::{
-    build_scale_factors_with_prefactor, finish_panelled_dielectric, finish_signed_dielectric,
-    SYRK_SUM_BLOCK,
-};
+use crate::sternheimer::{finish_panelled_dielectric, finish_signed_dielectric, SYRK_SUM_BLOCK};
 use ferric_core::memory::plan::{widest_fitting, Lifetime, MemoryPlan};
 use ferric_core::memory::pool::{reserve_global, try_reserve_global, Reservation};
 use ferric_core::orbitals::OrbitalSpaces;
@@ -844,6 +842,18 @@ impl<'a> UStore<'a> {
         neg: Option<&mut SpinFactors<'p>>,
         freqs: &[f64],
     ) -> Result<Vec<f64>, FerricError> {
+        self.trace_log_summands_on(Chi0Backend::Dense, pos, neg, freqs)
+    }
+
+    /// [`trace_log_summands`](Self::trace_log_summands) with the energy
+    /// denominator of χ₀ evaluated by `kernel`.
+    pub(crate) fn trace_log_summands_on<'p>(
+        &self,
+        kernel: Chi0Backend,
+        pos: &mut SpinFactors<'p>,
+        neg: Option<&mut SpinFactors<'p>>,
+        freqs: &[f64],
+    ) -> Result<Vec<f64>, FerricError> {
         let _ring = self.phase("dRPA dielectrics", self.plan.ring_bytes);
         let [pa, pb] = pos;
         let (na, nb) = match neg {
@@ -855,12 +865,8 @@ impl<'a> UStore<'a> {
             SpinPanels { pos: pb, neg: nb },
         ];
         let energies = self.energies();
-        u_trace_log_summands(
-            &mut factors,
-            energies,
-            freqs,
-            (self.plan.width, self.plan.batch),
-        )
+        let loops = (self.plan.width, self.plan.batch);
+        u_trace_log_summands_on(kernel, &mut factors, energies, freqs, loops)
     }
 }
 
@@ -873,6 +879,18 @@ pub fn u_trace_log_summands<'b, 'p>(
     factors: &mut [SpinPanels<'b, 'p>; 2],
     energies: [(&[f64], &[f64]); 2],
     freqs: &[f64],
+    loops: (usize, usize),
+) -> Result<Vec<f64>, FerricError> {
+    u_trace_log_summands_on(Chi0Backend::Dense, factors, energies, freqs, loops)
+}
+
+/// [`u_trace_log_summands`] with the energy denominator of χ₀ evaluated by
+/// `kernel`, each spin on nodes for its own gaps.
+fn u_trace_log_summands_on<'b, 'p>(
+    kernel: Chi0Backend,
+    factors: &mut [SpinPanels<'b, 'p>; 2],
+    energies: [(&[f64], &[f64]); 2],
+    freqs: &[f64],
     (width, batch): (usize, usize),
 ) -> Result<Vec<f64>, FerricError> {
     use ferric_integrals::blas_threads::with_blas_threads;
@@ -881,6 +899,10 @@ pub fn u_trace_log_summands<'b, 'p>(
     for fs in freqs.chunks(batch.max(1)) {
         let mut srcs = Vec::with_capacity(2);
         let mut scales: Vec<Vec<Array1<f64>>> = Vec::with_capacity(2);
+        let kernels = fs
+            .iter()
+            .map(|&w| crate::laplace_chi0::backend_at(kernel, &energies, w))
+            .collect::<Result<Vec<_>, FerricError>>()?;
         // Rows of the `+` factor when the factors are signed.
         let mut signed = None;
         for (SpinPanels { pos, neg }, (eo, ev)) in factors.iter_mut().zip(energies) {
@@ -892,8 +914,9 @@ pub fn u_trace_log_summands<'b, 'p>(
             srcs.push(src);
             scales.push(
                 fs.iter()
-                    .map(|&w| build_scale_factors_with_prefactor(eo, ev, w, 2.0))
-                    .collect(),
+                    .zip(&kernels)
+                    .map(|(&w, &k)| crate::laplace_chi0::backend_scale_factors(k, (eo, ev), w, 2.0))
+                    .collect::<Result<_, FerricError>>()?,
             );
         }
         if srcs.is_empty() {

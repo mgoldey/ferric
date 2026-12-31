@@ -17,6 +17,16 @@ the files only.
 
 ### Added
 
+- **RPA energies under their own names.** `run_rpa` (closed shell) and `run_u_rpa` (UHF or ROHF)
+  compute the full-rank direct RPA energy, with no dielectric eigenmodes and no PDEP keywords, and return an
+  `RpaResult`. `route=` is `"log-det"` (default, the frequency integral), `"laplace"` / `"laplace:N"` (the
+  energy denominator as a sum of 3, 5 or 7 exponentials) or `"plasmon"` (from the RPA excitation energies, for
+  small molecules; refused before the SCF over the memory budget). `run_laplace_rpa` and `run_plasmon_rpa` are
+  the last two by name. `run_optimize` and `run_frequencies` accept `method="rpa"`. `run_pdep_rpa`,
+  `run_u_pdep_rpa` and `method="pdep-rpa"` stay, for the eigenmodes and their truncation.
+- **`chi0_backend=` on `run_pdep_rpa` and `run_u_pdep_rpa`**: `"dense"` (default) or `"laplace[:N]"`. An
+  energy-only run with the Laplace denominator no longer needs the static eigensolve, and the certificate
+  lists the denominator as an approximation.
 - **A notebook that builds RPA from the integrals.** `examples/notebooks/06_rpa_from_first_principles.ipynb`
   computes the dRPA energy of water in numpy by three formulas, then mode truncation, imaginary time and
   RPAx, and checks each against ferric.
