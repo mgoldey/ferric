@@ -15,6 +15,7 @@
 use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
 use ferric_integrals::operator::{Operator, OperatorKind};
+use ferric_mo::localize::OccupiedScheme;
 use ferric_scf::certificate::operator_label;
 
 use crate::cutoff::SWITCH_RATIO_DEFAULT;
@@ -339,7 +340,10 @@ impl Lmp2Certificate {
             solve_resident_bytes: r.solve_resident_bytes,
             matvec_path: r.matvec_path.as_str(),
             validation_grade: validation_grade(cfg.eps),
-            eps_trust: eps_trust(cfg.eps, cfg.switch_ratio, coulomb),
+            eps_trust: qualify_localization(
+                eps_trust(cfg.eps, cfg.switch_ratio, coulomb),
+                (cfg.eps, cfg.localization),
+            ),
             warnings: {
                 let mut w = warnings(cfg.eps, cfg.pair_gate_cal, shape, coulomb);
                 w.extend(r.lambda_boys.warnings());
@@ -485,6 +489,18 @@ fn validation_grade(eps: f64) -> String {
     } else {
         "finite eps: measured error map, not validated".to_string()
     }
+}
+
+/// The recovery record was measured with λ-Boys occupieds; say so when the
+/// run used others. Nothing is truncated at ε = 0, so nothing to qualify.
+fn qualify_localization(record: String, (eps, scheme): (f64, OccupiedScheme)) -> String {
+    if eps == 0.0 || scheme == OccupiedScheme::Boys {
+        return record;
+    }
+    format!(
+        "{record}; CAVEAT: measured with λ-Boys occupied orbitals, this run used {}",
+        scheme.name()
+    )
 }
 
 fn eps_trust(eps: f64, switch_ratio: f64, coulomb: bool) -> String {
@@ -703,6 +719,14 @@ mod tests {
         assert!(eps_trust(1e-4, SWITCH_RATIO_DEFAULT, false).contains("CAVEAT"));
         assert!(eps_trust(1e-4, 1.0, true).contains("switch_ratio = 2"));
         assert!(!eps_trust(0.0, 1.0, false).contains("CAVEAT"));
+    }
+
+    #[test]
+    fn another_localization_qualifies_the_record() {
+        let q = |eps, scheme| qualify_localization("r".to_string(), (eps, scheme));
+        assert_eq!(q(1e-4, OccupiedScheme::Boys), "r");
+        assert_eq!(q(0.0, OccupiedScheme::Ibo), "r");
+        assert!(q(1e-4, OccupiedScheme::Ibo).ends_with("this run used ibo"));
     }
 
     /// The quoted slope is the one the C4 table implies (lost fraction,

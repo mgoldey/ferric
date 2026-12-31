@@ -558,6 +558,9 @@ pub struct LambdaBoysReport {
     pub ranked_hard: Option<&'static str>,
     /// The localization of the occupied orbitals.
     pub localization: OccupiedScheme,
+    /// The caller gave the occupied orbitals: no localization ran and
+    /// `localization` does not describe them.
+    pub given_orbitals: bool,
 }
 
 impl LambdaBoysReport {
@@ -1254,6 +1257,7 @@ pub fn lambda_boys_localize_checked(
         stopped_short: !rot.converged,
         ranked_hard: None,
         localization: OccupiedScheme::Boys,
+        given_orbitals: false,
     };
     print_warning(report.stopped_short_warning());
     Ok((

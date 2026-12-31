@@ -2155,7 +2155,11 @@ fn spaces_from(
         Occupied::Given(c) => {
             check_given_occupieds(obs, &c_occ_can, c)?;
             let centers = ferric_integrals::oneelectron::orbital_centroids(&dip, c);
-            (c.clone(), centers, Default::default())
+            let report = ferric_mo::boys::LambdaBoysReport {
+                given_orbitals: true,
+                ..Default::default()
+            };
+            (c.clone(), centers, report)
         }
     };
     lambda_report.maximum_unconfirmed |= vvhv.maximum_unconfirmed;

@@ -54,6 +54,39 @@ def test_the_scheme_changes_which_amplitudes_are_kept():
     assert len(set(kept.values())) == len(SCHEMES), kept
 
 
+def _drpa(mol, obs, aux, **k):
+    return ferric.run_drpa(mol, obs, aux, local=LOCAL, eps=1e-3, **k)
+
+
+def _linlccd(mol, obs, aux, **k):
+    return ferric.run_linlccd(mol, obs, aux, local=LOCAL, eps=1e-3, **k)
+
+
+def _scan(mol, obs, aux, **k):
+    return ferric.run_drpa_scan(mol, obs, aux, [1e-3], **k)[0]
+
+
+def _opmp3(mol, obs, aux, **k):
+    # sto-3g leaves the Pade denominator of OP-MP3 singular on this system
+    obs = ferric.BasisSet.bundled("cc-pvdz")
+    res = ferric.run_opmp3(mol, obs, auxbasis=aux, local=LOCAL, eps=1e-3, **k)
+    return {"certificate": res.certificate, "e_corr": res.correlation["mp3"]}
+
+
+@pytest.mark.parametrize("run", [_drpa, _linlccd, _scan, _opmp3])
+def test_every_entry_point_passes_the_scheme_on(run):
+    mol, obs, aux = inputs()
+    boys, ibo = run(mol, obs, aux), run(mol, obs, aux, localization="ibo")
+    assert abs(boys["e_corr"] - ibo["e_corr"]) > 1e-9
+
+    def maps(res):
+        approx = res["certificate"]["approximations"]
+        return next(a["detail"] for a in approx if a["name"] == "local-maps")
+
+    assert "localization = ibo" in maps(ibo)
+    assert "localization" not in maps(boys)
+
+
 def test_the_scheme_is_recorded_and_lambda_boys_is_refused():
     mol, obs, aux = inputs()
     res = ferric.run_rimp2(mol, obs, aux, local=LOCAL, eps=1e-4, localization="ibo")
