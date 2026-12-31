@@ -340,7 +340,8 @@ def free_projection(
 ):
     """No constraint: complex weights, E(beta) = sum W E_L / sum W.
 
-    Returns per-batch numerators and denominators, shape (nbatch, nbeta).
+    Returns per-batch sum W E_L, sum W and sum |W|, each (nbatch, nbeta).
+    Seeds give disjoint streams, so batches of several seeds can be pooled.
     """
     prop = Propagator(ham, dt)
     marks = [int(round(b / dt)) for b in betas]
@@ -348,6 +349,7 @@ def free_projection(
     per = walkers // nbatch
     num = np.zeros((nbatch, len(betas)), complex)
     den = np.zeros((nbatch, len(betas)), complex)
+    mod = np.zeros((nbatch, len(betas)))
     t0 = time.time()
     for b in range(nbatch):
         fields = Fields(seed, range(b * per, (b + 1) * per), len(ham.B))
@@ -367,9 +369,10 @@ def free_projection(
                 w = np.exp(logw + betas[j] * trial.eref)
                 num[b, j] = np.sum(w * el)
                 den[b, j] = np.sum(w)
+                mod[b, j] = np.sum(np.abs(w))
         if verbose and b == 0:
             print(f"  batch 0 of {nbatch}: {time.time() - t0:.1f} s", flush=True)
-    return num, den
+    return num, den, mod
 
 
 def jackknife(num, den):
@@ -816,7 +819,7 @@ def command_mutants():
             trial.eref = scf_on_integrals(ham)[0]
             print(f"  replay (log w, E_L, force bias): {replay(ham, trial, nsteps=20)}")
             exact = exact_beta(ham, trial_ci(trial), [3.0])[0]
-            e, err = jackknife(*free_projection(ham, trial, 0.02, [3.0], 40000))
+            e, err = jackknife(*free_projection(ham, trial, 0.02, [3.0], 40000)[:2])
             blocks = phaseless(ham, trial, 0.01, 200, 2.0, 50.0)
             ep, errp = ratio_error(blocks, 4)
             print(f"  {name} free beta=3: {e[0]:.6f} +- {err[0]:.6f}, exact {exact:.6f}")
@@ -832,20 +835,22 @@ def command_free(args):
     e_fci = fci_solve(ham)[0]
     exact = exact_beta(ham, trial_ci(trial), args.beta)
     t0 = time.time()
-    num, den = free_projection(
+    num, den, mod = free_projection(
         ham, trial, args.dt, args.beta, args.walkers, args.seed, args.batch, verbose=True
     )
+    if args.save:
+        np.savez(args.save, num=num, den=den, mod=mod, beta=args.beta, dt=args.dt)
     e, err = jackknife(num, den)
     print(
         f"free {args.system} dt={args.dt} walkers={args.walkers} seed={args.seed} "
         f"fields={len(ham.B)} E_RHF={e_scf:.6f} E_FCI={e_fci:.6f} ({time.time() - t0:.0f} s)"
     )
     for k, b in enumerate(args.beta):
-        phase = abs(den[:, k].sum()) / len(den)
+        phase = abs(den[:, k].sum()) / mod[:, k].sum()
         print(
             f"  beta={b:g}: E={e[k]:.6f} +- {err[k]:.6f}  exact E(beta)={exact[k]:.6f}  "
             f"diff={1e3 * (e[k] - exact[k]):+.3f} mHa  E-FCI={1e3 * (e[k] - e_fci):+.3f} mHa  "
-            f"|<W>|/walker-batch={phase:.2e}"
+            f"average phase={phase:.3f}"
         )
 
 
@@ -877,6 +882,52 @@ def command_phaseless(args):
         print(f"    {size:4d} {n:5d} {se:.6f} {see:.6f}")
 
 
+def command_fit(args):
+    """Pool saved free-projection runs by dt and fit E(dt) = E0 + a dt at each beta."""
+    ham = build(args.system)
+    trial = rhf_trial(ham)
+    e_fci = fci_solve(ham)[0]
+    runs = {}
+    for path in args.files:
+        with np.load(path) as f:
+            runs.setdefault(float(f["dt"]), []).append((f["num"], f["den"], f["mod"]))
+            betas = f["beta"]
+    exact = exact_beta(ham, trial_ci(trial), betas)
+    dts = sorted(runs)
+    pooled = {}
+    for dt in dts:
+        num, den, mod = (np.concatenate(x) for x in zip(*runs[dt]))
+        pooled[dt] = jackknife(num, den)
+        seeds = [jackknife(n, d)[0] for n, d, _ in runs[dt]]
+        for k, b in enumerate(betas):
+            e, err = pooled[dt][0][k], pooled[dt][1][k]
+            scatter = np.std([s[k] for s in seeds], ddof=1) if len(seeds) > 1 else 0
+            print(
+                f"{args.system} dt={dt} beta={b:g} seeds={len(seeds)}: E={e:.6f} +- {err:.6f}"
+                f"  E-E(beta)={1e3 * (e - exact[k]):+.3f}  E-FCI={1e3 * (e - e_fci):+.3f} mHa"
+                f"  ({(e - e_fci) / err:+.1f} sigma)  seed scatter={1e3 * scatter:.3f} mHa"
+                f"  average phase={abs(den[:, k].sum()) / mod[:, k].sum():.3f}"
+            )
+    if len(dts) >= 3:
+        for k, b in enumerate(betas):
+            y = np.array([pooled[dt][0][k] for dt in dts])
+            dy = np.array([pooled[dt][1][k] for dt in dts])
+            fit_line(f"{args.system} beta={b:g}", np.array(dts), y, dy, e_fci, exact[k])
+
+
+def fit_line(label, dts, y, dy, e_fci, e_beta=None):
+    X = np.stack([np.ones_like(dts), dts], axis=1) / dy[:, None]
+    cov = np.linalg.inv(X.T @ X)
+    a = cov @ X.T @ (y / dy)
+    chi2 = np.sum((X @ a - y / dy) ** 2) / (len(y) - 2)
+    extra = "" if e_beta is None else f"  -E(beta)={1e3 * (a[0] - e_beta):+.3f}"
+    print(
+        f"{label}: E(dt->0)={a[0]:.6f} +- {np.sqrt(cov[0, 0]):.6f}  slope={1e3 * a[1]:+.2f} "
+        f"+- {1e3 * np.sqrt(cov[1, 1]):.2f} mHa/a.u.  chi2/dof={chi2:.2f}  "
+        f"-FCI={1e3 * (a[0] - e_fci):+.3f}{extra} mHa"
+    )
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -892,11 +943,15 @@ def main():
         if cmd == "free":
             p.add_argument("--beta", type=float, nargs="+", default=[2.0, 3.0, 4.0])
             p.add_argument("--batch", type=int, default=2000)
+            p.add_argument("--save", help="write the batch sums to this .npz")
         else:
             p.add_argument("--eq", type=float, default=4.0)
             p.add_argument("--run", type=float, default=200.0)
             p.add_argument("--trial", choices=("rhf", "uhf"), default="rhf")
             p.add_argument("--verbose", action="store_true")
+    p = sub.add_parser("fit")
+    p.add_argument("system", choices=SYSTEMS)
+    p.add_argument("files", nargs="+")
     args = ap.parse_args()
     if args.cmd == "checks":
         results = checks()
@@ -909,6 +964,8 @@ def main():
         command_mutants()
     elif args.cmd == "free":
         command_free(args)
+    elif args.cmd == "fit":
+        command_fit(args)
     else:
         command_phaseless(args)
 
