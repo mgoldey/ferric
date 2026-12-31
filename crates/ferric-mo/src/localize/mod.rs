@@ -237,8 +237,11 @@ pub fn check_partition(blocks: &[Range<usize>], n: usize) -> Result<(), FerricEr
     let mut covered = vec![false; n];
     let bad = || FerricError::General("localization blocks must partition the orbitals".into());
     for r in blocks {
+        if r.start > r.end || r.end > n {
+            return Err(bad());
+        }
         for i in r.clone() {
-            if i >= n || covered[i] {
+            if covered[i] {
                 return Err(bad());
             }
             covered[i] = true;
@@ -278,6 +281,10 @@ pub struct Maximized {
     pub objective: (f64, f64),
 }
 
+/// Pairs whose operator differences and couplings are at this fraction of the
+/// largest operator element have no preferred angle ([`SweepRules::noise`]).
+const NOISE_RTOL: f64 = 1e-12;
+
 /// Maximize `Σ_k w_k Σ_i (Q^k_ii)^p` over rotations of the orbitals in the
 /// columns of `c`, for symmetric `ops = Q^k` in the basis of those orbitals.
 /// The building block of the schemes above, open to new functionals.
@@ -291,11 +298,22 @@ pub fn maximize(
     power: Power,
     settings: &Settings,
 ) -> Result<Maximized, FerricError> {
+    let scale = ops
+        .iter()
+        .flat_map(|m| m.iter())
+        .fold(0.0f64, |a, v| a.max(v.abs()));
+    if !scale.is_finite() || weights.iter().any(|w| !w.is_finite()) {
+        return Err(FerricError::General(
+            "localization: the operators and weights must be finite".into(),
+        ));
+    }
     let rules = SweepRules {
         power,
-        skip_angle: 1e-12,
+        // below the requested tolerance, or a tighter one could never be met
+        skip_angle: settings.angle_tol.min(1e-12),
         flat: 0.0,
         screen_tau: 0.0,
+        noise: NOISE_RTOL * scale,
     };
     let n = c.ncols();
     if weights.len() != ops.len() || ops.iter().any(|m| m.dim() != (n, n)) {
@@ -315,6 +333,11 @@ pub fn maximize(
         sweeps += 1;
         angle = sweep(&mut refs, weights, &mut ct, &rules).max_angle;
         converged = angle < settings.angle_tol;
+        if angle.is_nan() {
+            return Err(FerricError::General(
+                "localization: a pair angle is not finite; the operators are too large".into(),
+            ));
+        }
     }
     if !converged {
         return Err(FerricError::Convergence(format!(

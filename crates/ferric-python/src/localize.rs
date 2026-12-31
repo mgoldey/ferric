@@ -52,6 +52,12 @@ impl PyLocalizedOrbitals {
     fn newton_iters(&self) -> usize {
         self.res.newton_iters
     }
+    /// Why a converged Foster-Boys result could not be confirmed as a maximum,
+    /// or None when that did not come up.
+    #[getter]
+    fn maximum_unconfirmed(&self) -> Option<&str> {
+        self.res.maximum_unconfirmed.as_deref()
+    }
     /// The maximized functional at the start and end, or None (Cholesky).
     #[getter]
     fn objective(&self) -> Option<(f64, f64)> {
@@ -139,6 +145,7 @@ impl<'a, 'py> Keywords<'a, 'py> {
 /// * `blocks`: list of (start, stop) column ranges rotated separately, for
 ///   example [(0, n_core), (n_core, n_occ)].
 /// * `max_sweeps` (default 500), `angle_tol` (default 1e-8).
+/// * `memory_budget_gb` bounds the Edmiston-Ruedenberg factors.
 ///
 /// Raises if the sweeps do not converge.
 #[pyfunction]
@@ -162,6 +169,7 @@ pub(crate) fn localize(
             "blocks",
             "max_sweeps",
             "angle_tol",
+            "memory_budget_gb",
         ],
     )?;
     let population: Option<String> = options.get("population")?;
@@ -171,6 +179,8 @@ pub(crate) fn localize(
     let blocks: Option<Vec<(usize, usize)>> = options.get("blocks")?;
     let max_sweeps: Option<usize> = options.get("max_sweeps")?;
     let angle_tol: Option<f64> = options.get("angle_tol")?;
+    let memory_budget_gb: Option<f64> = options.get("memory_budget_gb")?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let aux_basis = aux_basis.as_ref().map(|a| a.borrow());
     let emol = ecp_molecule(mol, basis_set);
     let obs = PreparedBasis::new(&emol, &basis_set.inner).map_err(make_err)?;
@@ -208,10 +218,12 @@ pub(crate) fn localize(
         }
     };
     let defaults = Settings::default();
-    let settings = settings(
+    let mut settings = settings(
         max_sweeps.unwrap_or(defaults.max_sweeps),
         angle_tol.unwrap_or(defaults.angle_tol),
     )?;
+    settings.memory_budget_bytes =
+        ferric_core::memory::resolve_budget_bytes(crate::budget_bytes_from_gb(memory_budget_gb));
     let sys = System {
         mol: &emol,
         obs: &obs,
@@ -251,7 +263,11 @@ pub(crate) fn jacobi_localize<'py>(
         .outer_iter()
         .map(|m| m.to_owned())
         .collect();
-    let n = ops.first().map_or(0, |m| m.nrows());
+    let Some(n) = ops.first().map(|m| m.nrows()) else {
+        return Err(input_err(
+            "operators is empty: give at least one (n, n) matrix",
+        ));
+    };
     let weights = weights.unwrap_or_else(|| vec![1.0; ops.len()]);
     let power = self::power(power)?;
     let settings = settings(max_sweeps, angle_tol)?;

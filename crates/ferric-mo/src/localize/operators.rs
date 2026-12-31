@@ -158,9 +158,23 @@ pub fn ri_factors(
     c: &Array2<f64>,
     memory_budget_bytes: usize,
 ) -> Result<Vec<Array2<f64>>, FerricError> {
+    // alive together: the metric factor, the dressed factors and the operator
+    // matrices copied from them
+    let (naux, n) = (aux.nbasis(), c.ncols());
+    let held = naux
+        .saturating_mul(naux.saturating_add(n.saturating_mul(n).saturating_mul(2)))
+        .saturating_mul(std::mem::size_of::<f64>());
+    let room = memory_budget_bytes.checked_sub(held).ok_or_else(|| {
+        FerricError::MemoryExhausted(format!(
+            "Edmiston-Ruedenberg: the three-index factors of {n} orbitals and {naux} auxiliary \
+             functions take {} MiB, over the {} MiB budget",
+            held >> 20,
+            memory_budget_bytes >> 20
+        ))
+    })?;
     let op = Operator::coulomb();
     let m = MetricFactor::for_operator(op, aux)?.into_matrix()?;
-    let mut src = ao_source(op, obs, aux, memory_budget_bytes)?;
+    let mut src = ao_source(op, obs, aux, room)?;
     let pair = [MoPair::new(c, c)];
     let b = dressed_mo_blocks(&mut src, &m, &pair, None, ER_CHUNK)?
         .pop()

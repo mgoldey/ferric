@@ -72,9 +72,11 @@ order, so the orbitals do not depend on the thread count. A sweep of the
 schemes other than Boys has converged when the largest angle is below
 `angle_tol`. Running out of sweeps is an error.
 
-A stationary point need not be the global maximum. Foster-Boys checks the
-lowest curvature and climbs away from saddle points
-(@amplitude-lmp2-lambda-boys-newton). The other schemes have no such check.
+A stationary point need not be the global maximum. When the Foster-Boys
+sweeps stall, the Newton stage that takes over checks the lowest curvature and
+climbs away from saddle points (@amplitude-lmp2-lambda-boys-newton). A result
+the sweeps converge on is not checked, and the other schemes have no such
+check at all.
 
 ## The operators {#orbital-localization-operators}
 

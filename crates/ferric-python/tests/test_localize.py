@@ -159,6 +159,35 @@ def test_an_unknown_keyword_is_refused():
         ferric.write_orbital_cubes("unused", mol, bs, c[:, :1], space=0.5)
 
 
+def test_an_empty_or_overflowing_operator_stack_is_refused():
+    with pytest.raises(ValueError, match="empty"):
+        ferric.jacobi_localize(np.empty((0, 3, 3)))
+    huge = np.array([[[4e154, 2e154], [2e154, 0.0]]])
+    with pytest.raises(RuntimeError, match="finite"):
+        ferric.jacobi_localize(huge)
+
+
+def test_a_tight_angle_tolerance_is_reachable():
+    a = np.array([[[1.0, 1e-9], [1e-9, 0.0]]])
+    u, _, _ = ferric.jacobi_localize(a, angle_tol=1e-14)
+    assert abs((u.T @ a[0] @ u)[0, 1]) < 1e-14
+
+
+@pytest.mark.parametrize("method", ["pipek-mezey", "ibo"])
+def test_degenerate_pi_bonds_converge(method):
+    mol = ferric.Molecule.from_xyz_string("2\nN2\nN 0 0 0\nN 0 0 1.1\n")
+    bs = ferric.BasisSet.bundled("cc-pvdz")
+    occ = np.asarray(ferric.run_rhf(mol, bs).mo_coefficients())[:, :7]
+    res = ferric.localize(mol, bs, occ, method=method)
+    assert res.sweeps < 100
+
+
+def test_a_budget_too_small_for_the_ri_factors_is_refused():
+    _, _, c, _ = system()
+    with pytest.raises((MemoryError, RuntimeError), match="budget"):
+        run("edmiston-ruedenberg", c[:, :N_OCC], memory_budget_gb=1e-4)
+
+
 def test_spreads_shrink_on_localization():
     _, _, c, _ = system()
     canonical = run("cholesky", c[:, :N_OCC])

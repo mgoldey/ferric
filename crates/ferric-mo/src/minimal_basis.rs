@@ -2,7 +2,7 @@
 //! its overlap with the orbital basis. The valence virtual space of the local
 //! methods and the intrinsic atomic orbitals are both projected from it.
 
-use ferric_core::basis::BasisSet;
+use ferric_core::basis::{BasisSet, Shell};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -115,21 +115,31 @@ pub struct MinimalOverlap {
     pub atom: Vec<usize>,
 }
 
-/// The overlaps with the minimal basis, computed by preparing ONE combined
-/// basis (obs shells then the [`minimal_valence_shells`] of STO-3G per
-/// element) and slicing the full overlap: ferric has no cross-basis 1e path,
-/// and per-atom shell order follows the merged `Vec<Shell>` order
-/// (basis_bridge walks `bs.for_element` per atom), so membership is
-/// reconstructible exactly.
-pub fn cross_overlap_with_minimal(
+/// One basis holding the orbital shells and then the minimal shells of every
+/// element, and where each set's functions sit in it.
+pub struct Combined {
+    /// The combined basis on the molecule.
+    pub basis: PreparedBasis,
+    /// The orbital functions, in the order of the orbital basis.
+    pub obs_idx: Vec<usize>,
+    /// The minimal functions.
+    pub min_idx: Vec<usize>,
+    /// The atom of every minimal function.
+    pub min_atom: Vec<usize>,
+}
+
+/// Build [`Combined`]; `minimal` gives the minimal shells of an element. ferric
+/// has no cross-basis one-electron path, so a cross term is a block of the
+/// combined basis's matrix. Per-atom shell order follows the merged
+/// `Vec<Shell>` order (basis_bridge walks `bs.for_element` per atom), so
+/// membership is reconstructible exactly.
+pub fn combine_with_minimal(
     mol: &Molecule,
     obs: &PreparedBasis,
     obs_bs: &BasisSet,
-) -> Result<MinimalOverlap, FerricError> {
-    check_ecp_applied(mol, obs_bs)?;
-    let min_bs = ferric_core::basis::bundled("sto-3g")
-        .map_err(|e| FerricError::General(format!("minimal basis: bundled sto-3g: {e}")))?;
-    let mut merged: HashMap<i32, Vec<ferric_core::basis::Shell>> = HashMap::new();
+    minimal: impl Fn(i32) -> Result<Vec<Shell>, FerricError>,
+) -> Result<Combined, FerricError> {
+    let mut merged: HashMap<i32, Vec<Shell>> = HashMap::new();
     let mut n_obs_shells: HashMap<i32, usize> = HashMap::new();
     for atom in &mol.atoms {
         let z = atom.z;
@@ -139,34 +149,25 @@ pub fn cross_overlap_with_minimal(
         let o = obs_bs
             .for_element(z)
             .ok_or_else(|| FerricError::Basis(format!("no obs shells for Z={z}")))?;
-        let m = min_bs
-            .for_element(z)
-            .ok_or_else(|| FerricError::Basis(format!("no sto-3g shells for Z={z}")))?;
-        let mut v: Vec<ferric_core::basis::Shell> = o.to_vec();
-        v.extend(minimal_valence_shells(z, m, obs_bs)?);
+        let mut v: Vec<Shell> = o.to_vec();
+        v.extend(minimal(z)?);
         n_obs_shells.insert(z, o.len());
         merged.insert(z, v);
     }
     let merged_bs = BasisSet {
-        name: "obs+sto3g".to_string(),
+        name: "obs+minimal".to_string(),
         shells: merged,
         ecps: obs_bs.ecps.clone(),
     };
-    let comb = PreparedBasis::new(mol, &merged_bs)?;
-    let s_comb = overlap(&comb);
+    let basis = PreparedBasis::new(mol, &merged_bs)?;
 
     // classify each combined AO as obs or minimal by walking shells per atom
-    let mut obs_idx = Vec::new();
-    let mut min_idx = Vec::new();
-    let mut min_atom = Vec::new();
-    let mut atom_shell_count: Vec<usize> = vec![0; mol.atoms.len()];
-    for (sh, &ai) in comb.shell_to_atom().iter().enumerate() {
-        let z = mol.atoms[ai].z;
-        let k = atom_shell_count[ai];
-        let dim = comb.shell_dims()[sh];
-        let off = comb.shell_offsets()[sh];
-        let is_obs = k < n_obs_shells[&z];
-        for f in 0..dim {
+    let (mut obs_idx, mut min_idx, mut min_atom) = (Vec::new(), Vec::new(), Vec::new());
+    let mut seen: Vec<usize> = vec![0; mol.atoms.len()];
+    for (sh, &ai) in basis.shell_to_atom().iter().enumerate() {
+        let is_obs = seen[ai] < n_obs_shells[&mol.atoms[ai].z];
+        let off = basis.shell_offsets()[sh];
+        for f in 0..basis.shell_dims()[sh] {
             if is_obs {
                 obs_idx.push(off + f);
             } else {
@@ -174,7 +175,7 @@ pub fn cross_overlap_with_minimal(
                 min_atom.push(ai);
             }
         }
-        atom_shell_count[ai] += 1;
+        seen[ai] += 1;
     }
     if obs_idx.len() != obs.nbasis() {
         return Err(FerricError::General(format!(
@@ -183,6 +184,37 @@ pub fn cross_overlap_with_minimal(
             obs.nbasis()
         )));
     }
+    Ok(Combined {
+        basis,
+        obs_idx,
+        min_idx,
+        min_atom,
+    })
+}
+
+/// The overlaps with the minimal basis: slices of the overlap of the
+/// [`combine_with_minimal`] basis of the orbital shells and the
+/// [`minimal_valence_shells`] of STO-3G.
+pub fn cross_overlap_with_minimal(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    obs_bs: &BasisSet,
+) -> Result<MinimalOverlap, FerricError> {
+    check_ecp_applied(mol, obs_bs)?;
+    let min_bs = ferric_core::basis::bundled("sto-3g")
+        .map_err(|e| FerricError::General(format!("minimal basis: bundled sto-3g: {e}")))?;
+    let Combined {
+        basis,
+        obs_idx,
+        min_idx,
+        min_atom,
+    } = combine_with_minimal(mol, obs, obs_bs, |z| {
+        let m = min_bs
+            .for_element(z)
+            .ok_or_else(|| FerricError::Basis(format!("no sto-3g shells for Z={z}")))?;
+        minimal_valence_shells(z, m, obs_bs)
+    })?;
+    let s_comb = overlap(&basis);
     let block = |rows: &[usize], cols: &[usize]| {
         Array2::from_shape_fn((rows.len(), cols.len()), |(r, c)| {
             s_comb[(rows[r], cols[c])]

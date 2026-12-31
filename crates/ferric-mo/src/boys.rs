@@ -23,6 +23,7 @@ pub const BOYS_SWEEP: SweepRules = SweepRules {
     skip_angle: 1e-12,
     flat: 0.0,
     screen_tau: 0.0,
+    noise: 0.0,
 };
 
 /// The sweeps of λ-Boys, which stop on the gradient instead of the angle.

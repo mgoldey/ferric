@@ -4564,6 +4564,12 @@ class LocalizedOrbitals:
         ...
 
     @property
+    def maximum_unconfirmed(self) -> str | None:
+        """Why a converged Foster-Boys result could not be confirmed as a
+        maximum, or None when that did not come up."""
+        ...
+
+    @property
     def objective(self) -> tuple[float, float] | None:
         """The maximized functional at the start and end (None for Cholesky)."""
         ...
@@ -11945,6 +11951,7 @@ class LocalizeOptions(TypedDict, total=False):
     blocks: list[tuple[int, int]] | None
     max_sweeps: int  # default 500
     angle_tol: float  # default 1e-8
+    memory_budget_gb: float | None
 
 def localize(
     mol: Molecule,

@@ -20,7 +20,8 @@ the files only.
 - **One home for orbital localization, with five schemes** (`ferric_mo::localize`, Python
   `ferric.localize`): Foster-Boys, Pipek-Mezey (Mulliken or Löwdin), intrinsic bond orbitals,
   Edmiston-Ruedenberg and Cholesky. λ-Boys, the periodic Berghold localization and local MP2's screened
-  virtual Boys use the same Jacobi sweep. Only Foster-Boys tests for a saddle point. IBO builds its
+  virtual Boys use the same Jacobi sweep. Only Foster-Boys tests for a saddle point, and only when its sweeps
+  stall and the Newton stage takes over; a result the sweeps converge on is not tested. IBO builds its
   intrinsic atomic orbitals from STO-3G, not MINAO.
 - Python also gains `ferric.jacobi_localize`, `ferric.intrinsic_atomic_orbitals` and
   `ferric.write_orbital_cubes`, and `ferric.viz` draws orbitals in Jupyter (`view_orbitals`,

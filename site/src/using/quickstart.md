@@ -233,11 +233,11 @@ method fit already, and the run log says so.
 
 ### Notebooks
 
-Five notebooks under
+Six notebooks under
 [`examples/notebooks/`](https://github.com/mgoldey/ferric/tree/main/examples/notebooks)
 install `ferric` from PyPI in their first cell and run on a Google Colab CPU
-runtime, each in about two minutes or less. Each asserts the numbers it prints,
-so a cell that finishes has reproduced its reference value.
+runtime, each in about two minutes or less. Their reference values are
+asserted, so a cell that finishes has reproduced them.
 
 | Notebook | What it shows |
 |---|---|

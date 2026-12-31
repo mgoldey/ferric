@@ -40,6 +40,12 @@ pub struct SweepRules {
     /// `screen_tau² Σ_k (Q_ii − Q_jj)²` (every skipped rotation then has
     /// `|θ| ≤ screen_tau`).
     pub screen_tau: f64,
+    /// `> 0`: a pair with `Σ_k |w_k| (d_k² + Q_ij²) <= noise²`,
+    /// `d_k = (Q_ii − Q_jj)/2`, has no preferred angle (rotating it changes no
+    /// operator beyond `noise`) and is neither rotated nor counted. Symmetric
+    /// molecules have such pairs, the two π bonds of N2 for one, and their
+    /// angle would be rounding noise.
+    pub noise: f64,
 }
 
 /// What one sweep did.
@@ -79,6 +85,19 @@ pub(crate) fn pair_ab(
         }
     }
     (a, b)
+}
+
+/// Whether the pair is at the floor of [`SweepRules::noise`].
+fn invariant(ops: &[&mut Array2<f64>], weights: &[f64], i: usize, j: usize, noise: f64) -> bool {
+    let spread: f64 = ops
+        .iter()
+        .zip(weights)
+        .map(|(m, w)| {
+            let d = 0.5 * (m[(i, i)] - m[(j, j)]);
+            w.abs() * (d * d + m[(i, j)] * m[(i, j)])
+        })
+        .sum();
+    spread <= noise * noise
 }
 
 /// `M ← Rᵀ M R` for the plane rotation of orbitals `i`, `j`.
@@ -136,7 +155,16 @@ pub fn sweep(
                 continue;
             }
             stats.evaluated += 1;
+            if rules.noise > 0.0 && invariant(ops, weights, i, j, rules.noise) {
+                continue;
+            }
             let (a, b) = pair_ab(ops, weights, i, j, rules.power);
+            if !(a.is_finite() && b.is_finite()) {
+                // no angle: NaN stays the largest, so the caller cannot
+                // mistake this sweep for a converged one
+                stats.max_angle = f64::NAN;
+                continue;
+            }
             if rules.flat > 0.0 && a.hypot(b) <= rules.flat {
                 continue;
             }
@@ -194,6 +222,7 @@ mod tests {
             skip_angle: 0.0,
             flat: 0.0,
             screen_tau: 0.0,
+            noise: 0.0,
         };
         let mut last = objective(&refs, &weights, Power::Two);
         let mut angle = 1.0;
@@ -222,6 +251,7 @@ mod tests {
                 skip_angle: 0.0,
                 flat: 0.0,
                 screen_tau: 0.0,
+                noise: 0.0,
             };
             for _ in 0..200 {
                 sweep(&mut refs, &[1.0], &mut rows, &rules);
@@ -231,6 +261,30 @@ mod tests {
                 .filter(|((i, j), _)| i != j)
                 .fold(0.0f64, |a, (_, v)| a.max(v.abs()));
             assert!(off < 1e-8, "{power:?}: {off}");
+        }
+    }
+
+    /// A pair that rotation cannot change, here up to rounding, is left alone
+    /// at either power; with its angle counted the sweeps never converge.
+    #[test]
+    fn rotation_invariant_pairs_do_not_stall_the_sweeps() {
+        let e = 1.6653345369377348e-16;
+        let q0 = ndarray::array![[0.5, -e], [-e, 0.49999999999999994]];
+        let q1 = ndarray::array![[0.5, e], [e, 0.5]];
+        for power in [Power::Two, Power::Four] {
+            let (mut a, mut b) = (q0.clone(), q1.clone());
+            let mut refs = [&mut a, &mut b];
+            let mut rows = Array2::<f64>::eye(2);
+            let rules = SweepRules {
+                power,
+                skip_angle: 0.0,
+                flat: 0.0,
+                screen_tau: 0.0,
+                noise: 1e-12,
+            };
+            let stats = sweep(&mut refs, &[1.0, 1.0], &mut rows, &rules);
+            assert_eq!(stats.max_angle, 0.0, "{power:?}");
+            assert_eq!(rows, Array2::<f64>::eye(2), "{power:?}");
         }
     }
 }

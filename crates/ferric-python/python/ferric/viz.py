@@ -382,7 +382,7 @@ def view_orbitals(
     """Draw orbitals straight from a coefficient matrix, without cube files.
 
     `kind="3d"` returns a `show_orbitals` py3Dmol grid; `kind="slices"` a
-    `plot_orbital_slices` matplotlib figure. The cubes go to a temporary
+    `plot_orbital_slices` matplotlib figure, the only one that draws `titles`. The cubes go to a temporary
     directory that is removed before returning. Other keywords go to the
     drawing function.
     """
@@ -390,6 +390,8 @@ def view_orbitals(
 
     if kind not in ("3d", "slices"):
         raise ValueError(f"unknown kind {kind!r}; use '3d' or 'slices'")
+    if kind == "3d" and titles is not None:
+        raise ValueError("titles are drawn by kind='slices' only")
     c = np.ascontiguousarray(c_orbs, dtype=float)
     with tempfile.TemporaryDirectory() as tmp:
         paths = write_orbital_cubes(

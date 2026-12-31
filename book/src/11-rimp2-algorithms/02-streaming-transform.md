@@ -144,7 +144,7 @@ block computes the whole block and keeps its part.
 - Two runs give the same $B$ bit for bit at any `[memory] budget_gb`, any free
   memory and any number of rayon threads.
 - One dependence is left. The metric factor $M$ is built under the serial BLAS
-  count, which defaults to the rayon pool size (section
+  count, which defaults to the physical cores capped at the rayon pool (section
   @sec:determinism-and-memory-blas-thread-counts). Two runs share their bits
   when `[parallel] blas_threads = 1` (`ferric.set_blas_threads(1)` from
   Python), or when they also share the thread count.
