@@ -4,7 +4,7 @@
 //! their job is to produce numbers, not to pass. Run one with:
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release \
+//! cargo test -p ferric-scf --release \
 //!     --test trah_hard_systems -- --ignored --nocapture <name>
 //! ```
 //!

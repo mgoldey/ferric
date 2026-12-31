@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! cargo build --release -p ferric-scf --features mpi --example mpi_guess_bench
-//! OPENBLAS_NUM_THREADS=1 mpirun -np 2 target/release/examples/mpi_guess_bench MOL.xyz BASIS [reps]
+//! mpirun -np 2 target/release/examples/mpi_guess_bench MOL.xyz BASIS [reps]
 //! ```
 //!
 //! The body runs in the rank's own rayon pool (`with_rank_pool`, as the CLI

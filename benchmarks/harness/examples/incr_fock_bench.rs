@@ -3,7 +3,7 @@
 //! of the two modes are measured in identical, fresh processes (#415).
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-benchmarks \
+//! cargo run --release -p ferric-benchmarks \
 //!     --example incr_fock_bench -- <xyz> <basis> <on|off> \
 //!     [integral_thresh] [density_conv] [max_iter]
 //! ```

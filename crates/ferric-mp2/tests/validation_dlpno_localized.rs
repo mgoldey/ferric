@@ -2,7 +2,7 @@
 //! (issue #475, follow-up to #269).
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-mp2 \
+//! cargo test --release -p ferric-mp2 \
 //!     --test validation_dlpno_localized -- --ignored --nocapture
 //! ```
 //!

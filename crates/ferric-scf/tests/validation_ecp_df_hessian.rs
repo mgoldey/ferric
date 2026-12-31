@@ -3,7 +3,7 @@
 //! the PySCF comparisons.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test validation_ecp_df_hessian \
+//! cargo test -p ferric-scf --release --test validation_ecp_df_hessian \
 //!     -- --ignored --test-threads=2
 //! ```
 //!

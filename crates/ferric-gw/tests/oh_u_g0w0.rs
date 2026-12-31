@@ -5,7 +5,7 @@
 //! ~13–14 eV (literature G0W0@HF estimates for OH/cc-pVDZ — Bruneval et al.
 //! report ~13 eV; experiment is 13.02 eV).
 //!
-//! Run: OPENBLAS_NUM_THREADS=1 cargo test -p ferric-gw --release --ignored
+//! Run: cargo test -p ferric-gw --release --ignored
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;

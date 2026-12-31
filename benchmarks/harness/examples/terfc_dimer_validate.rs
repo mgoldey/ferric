@@ -10,7 +10,7 @@
 //! performed.")
 //!
 //! Run (aug-cc-pVDZ is the paper's aDZ basis):
-//!   OPENBLAS_NUM_THREADS=1 FERRIC_TERF_TABLE_DIR=$PWD/terf-tables \
+//!   FERRIC_TERF_TABLE_DIR=$PWD/terf-tables \
 //!     cargo run --release --example terfc_dimer_validate -p ferric-benchmarks
 
 use ferric_core::basis;

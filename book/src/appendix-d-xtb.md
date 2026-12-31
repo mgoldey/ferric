@@ -110,8 +110,7 @@ follow.
 
 1. Never drive a calculator from inside a rayon parallel iterator.
 2. Drive libxtb from one thread at a time for the life of the process.
-3. To screen conformers in parallel, use one process per molecule with
-   `OMP_NUM_THREADS=1`.
+3. To screen conformers in parallel, use one process per molecule.
 
 The crate's own tests take a process-wide lock for the same reason.
 

@@ -60,7 +60,7 @@
 //! Run (release; ~minutes per precision):
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-scf \
+//! cargo test --release -p ferric-scf \
 //!     --test cdft_guess_catalogue_precision -- --ignored --nocapture --test-threads=1
 //! ```
 //! `FERRIC_CDFT_TRACE=1` adds the per-iteration outer-loop trace.

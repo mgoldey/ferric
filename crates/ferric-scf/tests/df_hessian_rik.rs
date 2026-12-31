@@ -2,7 +2,7 @@
 //! INDEPENDENT constructions.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test df_hessian_rik
+//! cargo test -p ferric-scf --release --test df_hessian_rik
 //! ```
 //!
 //! # What is compared to what

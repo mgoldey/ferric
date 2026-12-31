@@ -4,7 +4,7 @@
 //! density-fitted Coulomb (RI-J) and the SCF ladder for robust convergence.
 //!
 //! Run with:
-//!   OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-cli --example api_dft
+//!   cargo run --release -p ferric-cli --example api_dft
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;

@@ -132,7 +132,7 @@
 //! # Running (release; keep OPENBLAS at 1)
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-scf --test validation_cdft_et \
+//! cargo test --release -p ferric-scf --test validation_cdft_et \
 //!     -- --ignored --nocapture --test-threads=1
 //! ```
 //! The two NWChem-determinant tests run no SCF (seconds). The two end-to-end

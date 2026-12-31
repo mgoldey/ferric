@@ -2,7 +2,7 @@
 //! timed per build, for matched comparisons with PySCF's `get_jk`.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 FERRIC_TIMING=1 cargo run --release -p ferric-benchmarks \
+//! FERRIC_TIMING=1 cargo run --release -p ferric-benchmarks \
 //!     --example direct_jk_profile -- <xyz> <basis> <density.f64> <reps> \
 //!     [integral_thresh] [out_prefix]
 //! ```

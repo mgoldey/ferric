@@ -2,7 +2,7 @@
 //! constructions: central finite differences of ferric's analytic gradients.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test rhf_hessian_fd
+//! cargo test -p ferric-scf --release --test rhf_hessian_fd
 //! ```
 //!
 //! # What is compared to what

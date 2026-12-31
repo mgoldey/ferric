@@ -18,7 +18,7 @@
 //! Ignored by default: the recorded bits are those of ONE machine and BLAS
 //! build (this box, OpenBLAS, single-threaded); another CPU or OpenBLAS
 //! kernel may differ in the last bits with no defect. Run with
-//! `OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cc --test local_family_bits -- --ignored --nocapture`
+//! `cargo test -p ferric-cc --test local_family_bits -- --ignored --nocapture`
 //! and, on a new machine, re-record from the base commit first.
 use ferric_cc::linlccd::LadderVariant;
 use ferric_cc::linlccd_amplitude::{

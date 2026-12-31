@@ -29,7 +29,7 @@
 //! for the same transform machinery in local_ri_scaling_bench, reused here).
 //!
 //! Run:
-//!   OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-benchmarks \
+//!   cargo run --release -p ferric-benchmarks \
 //!     --example pair_union_ri_bench
 
 use ferric_core::basis;

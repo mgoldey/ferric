@@ -2,7 +2,7 @@
 //! the exchange metric, and the routing gate derived from it.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test df_hessian_rik_conditioning
+//! cargo test -p ferric-scf --release --test df_hessian_rik_conditioning
 //! ```
 //!
 //! The measurement harness (`measure_one_system`, ignored, driven by

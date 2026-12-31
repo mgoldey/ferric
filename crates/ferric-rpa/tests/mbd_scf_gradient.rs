@@ -15,8 +15,8 @@
 //! Measurements (`#[ignore]`, they print; the main session reads them):
 //!   * `measure_full_pipeline_fd`
 //!
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --test mbd_scf_gradient --release
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --test mbd_scf_gradient --release \
+//!   cargo test -p ferric-rpa --test mbd_scf_gradient --release
+//!   cargo test -p ferric-rpa --test mbd_scf_gradient --release \
 //!     -- --ignored --nocapture
 
 use ferric_core::basis::{self, BasisSet};

@@ -3,7 +3,7 @@
 //! SCS-MP2 gradient in the second-order limit.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --release --test rpa_analytic_gradient
+//! cargo test -p ferric-rpa --release --test rpa_analytic_gradient
 //! ```
 //!
 //! # What is compared

@@ -4,7 +4,7 @@
 //! Runs only in the weekly `validation` CI job (and on demand):
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-mp2 --test validation_dlpno_mp2 \
+//! cargo test --release -p ferric-mp2 --test validation_dlpno_mp2 \
 //!     -- --ignored --nocapture
 //! ```
 //!

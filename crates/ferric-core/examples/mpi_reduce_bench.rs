@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! cargo build --release -p ferric-core --features mpi --example mpi_reduce_bench
-//! OPENBLAS_NUM_THREADS=1 mpirun -np 2 target/release/examples/mpi_reduce_bench [reps] [n...]
+//! mpirun -np 2 target/release/examples/mpi_reduce_bench [reps] [n...]
 //! ```
 //!
 //! Without the `mpi` feature (or at one rank) every reduction is a no-op.

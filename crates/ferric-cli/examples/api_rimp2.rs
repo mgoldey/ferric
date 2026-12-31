@@ -4,7 +4,7 @@
 //! for water, and prints the MP2 correlation and total energies.
 //!
 //! Run with:
-//!   OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-cli --example api_rimp2
+//!   cargo run --release -p ferric-cli --example api_rimp2
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;

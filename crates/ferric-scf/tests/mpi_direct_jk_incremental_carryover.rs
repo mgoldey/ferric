@@ -46,7 +46,7 @@
 //! # Running it
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --features mpi \
+//! cargo test -p ferric-scf --features mpi \
 //!     --test mpi_direct_jk_incremental_carryover --no-run
 //! mpirun -np 2 --oversubscribe <bin> --nocapture --test-threads=1
 //! ```

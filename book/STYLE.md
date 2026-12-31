@@ -137,7 +137,7 @@ A rewrite changes the explanation, never the facts.
 - Every printed number comes from running the snippet on the current build.
   Check `ferric.__build__` first, and name the commit in the text ("from the
   `a410529d0` build"). If you did not run it, do not show output.
-- Run snippets under `box-lease exec --` with `OPENBLAS_NUM_THREADS=1`.
+- Run snippets under `box-lease exec --`.
   Keep them small: water or methane, a double-zeta basis, seconds of run
   time.
 

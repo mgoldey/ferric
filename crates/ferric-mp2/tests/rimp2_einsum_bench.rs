@@ -6,7 +6,7 @@
 //! net win and at what size.
 //!
 //! Run with:
-//!   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
+//!   RAYON_NUM_THREADS=1 \
 //!     cargo test -p ferric-mp2 --release --test rimp2_einsum_bench -- --ignored --nocapture
 
 use std::time::Instant;

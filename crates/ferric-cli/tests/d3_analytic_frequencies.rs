@@ -5,7 +5,7 @@
 //! corrected analytic gradient).
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --release --test d3_analytic_frequencies
+//! cargo test -p ferric-cli --release --test d3_analytic_frequencies
 //! ```
 //!
 //! * `d3_analytic_route_matches_the_fd_route_within_its_truncation_bar`:

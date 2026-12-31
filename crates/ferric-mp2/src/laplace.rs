@@ -1109,8 +1109,8 @@ impl LaplaceMp2 {
         // sparse-times-dense, not BLAS. The two GEMMs that do run per point
         // (m_panel.dot(&n_panel.t()) below, and x_blk.dot(&x.t()) inside
         // laplace_exchange_energy) execute under this rayon map, i.e. nested
-        // BLAS-under-rayon — callers must run with OPENBLAS_NUM_THREADS=1 (or
-        // an equivalent with_blas_threads(1, ..) scope) per the project's
+        // BLAS-under-rayon — one BLAS thread here comes from the process
+        // baseline (`blas_threads::init_threading`), per the project's
         // rayon/BLAS threading convention; nothing here raises BLAS threads.
         let e_terms: Vec<(f64, f64)> = self
             .points
@@ -1412,7 +1412,7 @@ impl LaplaceMp2 {
         let block_mu = coulomb_block(self.memory_budget_bytes, naux, nbas);
 
         // Parallel over quadrature points. Same nested-BLAS-under-rayon caveat
-        // as compute_ao: run with OPENBLAS_NUM_THREADS=1.
+        // as compute_ao.
         let e_os: f64 = self
             .points
             .par_iter()

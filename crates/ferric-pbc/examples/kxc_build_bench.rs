@@ -24,7 +24,7 @@
 //! AO cache's share of the run are measured, not estimated.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-pbc --example kxc_build_bench -- \
+//! cargo run --release -p ferric-pbc --example kxc_build_bench -- \
 //!     [--cell h2|lih|diamond] [--mesh 2,2,2] [--functional PBE] [--reps 3] \
 //!     [--radial 75] [--angular 302] [--scf dense|rsgdf]
 //! ```

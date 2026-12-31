@@ -4,7 +4,7 @@
 //! the full V_xc / E_xc on every rank.
 //!
 //! Launch under `mpirun` (CI: np 1, 2, 3; see `.github/workflows/ci.yml`):
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --features mpi \
+//!   cargo test -p ferric-scf --features mpi \
 //!       --test mpi_xc_grid --no-run
 //!   mpirun -np 3 <binary> --nocapture --test-threads=1
 //!

@@ -42,7 +42,7 @@
 //! asymptotic, so a `c` that grows with N forecloses it regardless of magnitude.
 //!
 //! Run (small systems, serial):
-//!   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=2 \
+//!   RAYON_NUM_THREADS=2 \
 //!     cargo run --release -p ferric-benchmarks --example thc_rank_scan
 
 use ferric_core::basis;

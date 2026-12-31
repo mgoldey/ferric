@@ -53,7 +53,7 @@ container. An issue or pull request that shortens this is welcome.
 For the crate you changed:
 
 ```bash
-OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf
+cargo test -p ferric-scf
 ```
 
 For Python scripts, the type stub, the book and the CI scripts, with no Rust

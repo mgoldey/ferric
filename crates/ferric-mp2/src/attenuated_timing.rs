@@ -1,7 +1,7 @@
 //! Step-by-step timing of attenuated RI-MP2 on decane.
 //!
 //! Run with:
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-mp2 attenuated_timing \
+//!   cargo test -p ferric-mp2 attenuated_timing \
 //!     --release -- --nocapture
 
 #[cfg(test)]

@@ -23,7 +23,7 @@
 //! Run (release, serially, one BLAS thread):
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-pbc \
+//! cargo test --release -p ferric-pbc \
 //!     --test pbc_grad_ecp_nucleus_scan -- --ignored --nocapture --test-threads=1
 //! ```
 //!

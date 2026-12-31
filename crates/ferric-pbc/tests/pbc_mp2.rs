@@ -50,8 +50,8 @@
 //! `spin_components_from_b_ov_kappa(.., None)`). The regression to run anyway:
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-mp2 --lib rimp2::tests
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-mp2 \
+//! cargo test --release -p ferric-mp2 --lib rimp2::tests
+//! cargo test --release -p ferric-mp2 \
 //!     --test mwe_mp2_pool_is_inert_without_a_pool --test kappa_mp2
 //! ```
 //!

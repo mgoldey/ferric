@@ -247,13 +247,13 @@ thread per child and warns.
 ### Running the test suite
 
 ```bash
-OPENBLAS_NUM_THREADS=1 cargo test --workspace
+cargo test --workspace
 ```
 
 `.cargo/config.toml` sets `OPENBLAS_NUM_THREADS=1` for cargo-invoked
 processes only when the variable is unset (its `[env]` entry has no
-`force = true`, so an exported value wins). The prefix above makes this command
-use 1 regardless of your shell; see [Threading](#threading). It also sets
+`force = true`, so an exported value wins); see [Threading](#threading). It also
+sets
 `FERRIC_BLAS_THREADS=1` (tests run concurrently in one process, and the BLAS
 thread count is process-wide) and `RUST_MIN_STACK` to 64 MiB.
 The Python binding tests are pytest, not cargo; see
@@ -373,7 +373,7 @@ PyPI.
 ```bash
 sudo apt-get install -y libopenmpi-dev openmpi-bin libclang-dev
 cargo build --release --workspace --features mpi
-mpirun -np 2 --bind-to none -x OPENBLAS_NUM_THREADS=1 ./target/release/ferric examples/water-rhf.toml
+mpirun -np 2 --bind-to none ./target/release/ferric examples/water-rhf.toml
 ```
 
 `libclang-dev` is needed by `mpi-sys`'s bindgen step. MPICH and Intel MPI are
@@ -403,7 +403,7 @@ Open MPI binds each rank to one core by default at 2 ranks
 `--map-by slot:PE=<threads>`:
 
 ```bash
-mpirun -np 2 --map-by slot:PE=3 -x OPENBLAS_NUM_THREADS=1 ./target/release/ferric input.toml
+mpirun -np 2 --map-by slot:PE=3 ./target/release/ferric input.toml
 ```
 
 ferric reads each rank's CPU affinity mask. When the mask holds fewer
@@ -435,7 +435,7 @@ The `ferric` command installed by the `ferric-mpi` wheel follows the same
 rules, with one difference: its rayon pool starts when the Python module is
 imported, before ferric knows the rank count, so it is not divided among the
 ranks. Set `RAYON_NUM_THREADS` yourself, for example
-`mpirun -np 2 --bind-to none -x RAYON_NUM_THREADS=3 -x OPENBLAS_NUM_THREADS=1 ferric input.toml`.
+`mpirun -np 2 --bind-to none -x RAYON_NUM_THREADS=3 ferric input.toml`.
 
 ### The CLI is the MPI entry point; the Python API is not
 

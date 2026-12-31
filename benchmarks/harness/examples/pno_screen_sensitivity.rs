@@ -30,7 +30,7 @@
 //! count differences, and pair-energy errors at machine eps.
 //!
 //! Run:
-//!   OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-benchmarks \
+//!   cargo run --release -p ferric-benchmarks \
 //!     --example pno_screen_sensitivity
 
 use ferric_core::basis;

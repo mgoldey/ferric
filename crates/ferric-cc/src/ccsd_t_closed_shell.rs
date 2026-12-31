@@ -1938,7 +1938,7 @@ mod tests {
     }
 
     /// A/B timing demo on water/aug-cc-pVDZ. `--ignored`; run with
-    /// `OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=12 cargo test -p ferric-cc
+    /// `RAYON_NUM_THREADS=12 cargo test -p ferric-cc
     ///  --release perf_closed_shell_t -- --ignored --nocapture`.
     #[test]
     #[ignore = "correctness: asserts the closed-shell (T) equals the spin-orbital reference to the bit and is a plausible energy; was: timing demo, run explicitly with --ignored --nocapture"]
@@ -1985,7 +1985,7 @@ mod tests {
     /// Shape microbenchmark for the raw-W GEMMs: the per-`c` small GEMMs the
     /// kernel runs today against the same flops batched over `c` per `(a,b)`
     /// job. Random operands, the real shapes, every `(a,b)` job in parallel.
-    /// `--ignored`; run with `OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=6
+    /// `--ignored`; run with `RAYON_NUM_THREADS=6
     /// cargo test -p ferric-cc --release bench_w_gemm_batching -- --ignored
     /// --nocapture`.
     #[test]

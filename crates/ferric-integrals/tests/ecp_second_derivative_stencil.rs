@@ -13,7 +13,7 @@
 //!   matrices (atom diagonal blocks `d²V/dR_a,x dR_a,y` and the cross pair);
 //! * the largest second-derivative element, for scale.
 //!
-//! Run: `OPENBLAS_NUM_THREADS=1 cargo test -p ferric-integrals --test
+//! Run: `cargo test -p ferric-integrals --test
 //! ecp_second_derivative_stencil -- --ignored --nocapture` and again with
 //! `FERRIC_ECP_BACKEND=libecpint`.
 

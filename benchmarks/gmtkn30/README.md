@@ -14,7 +14,7 @@ how they were matched against the published set.
 ## Run
 
 ```
-OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=6 \
+RAYON_NUM_THREADS=6 \
   python benchmarks/gmtkn30/run_aconf.py rimp2 cc-pvdz
 ```
 

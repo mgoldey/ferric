@@ -23,7 +23,7 @@
 //!   reference to 1e-6 Ha (the residual is the closed- vs open-shell Σc
 //!   frequency rule: 7.2e-7 at n_quad 16, 1.8e-8 at 60), both spins.
 //!
-//! Run: `OPENBLAS_NUM_THREADS=1 cargo test -p ferric-gw --release --test rohf_ugw_runs`
+//! Run: `cargo test -p ferric-gw --release --test rohf_ugw_runs`
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;

@@ -8,7 +8,7 @@
 //! no MPI world), so the only distributed step is the one under test.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-mp2 --features mpi \
+//! cargo test -p ferric-mp2 --features mpi \
 //!     --test mpi_lmp2_direct --no-run
 //! mpirun --bind-to none -np 2 <bin> --nocapture --test-threads=1
 //! ```

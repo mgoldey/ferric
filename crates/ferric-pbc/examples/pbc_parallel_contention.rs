@@ -43,7 +43,7 @@
 //! Run (release; single-threaded BLAS as always):
 //! ```text
 //! cargo build --release -p ferric-pbc --example pbc_parallel_contention
-//! OPENBLAS_NUM_THREADS=1 target/release/examples/pbc_parallel_contention \
+//! target/release/examples/pbc_parallel_contention \
 //!     [--basis cc-pvdz] [--aux cc-pvdz-ri] [--calls 100000] [--reps 3] \
 //!     [--threads 1,2,3,6] [--pin none|phys|smt] [--variants all|sr3-pool,...] \
 //!     [--mem-kb 1024] [--omega 1.0]

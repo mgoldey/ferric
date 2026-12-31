@@ -6,7 +6,7 @@
 // ~/.local/libint2-2.13.1; the PyPI wheel's 2.7.2 "small" export aborts on a
 // deriv-2 3-centre engine). Effective limit: max l over (P, mu, nu) <= 3.
 //
-//   FERRIC_DERIV2_DUMP=/tmp/d2.txt OPENBLAS_NUM_THREADS=1 cargo test \
+//   FERRIC_DERIV2_DUMP=/tmp/d2.txt cargo test \
 //     -p ferric-scf --test df_hessian_stencil dump_for_libint_deriv2_probe \
 //     -- --ignored
 //   P=$HOME/.local/libint2-2.13.1

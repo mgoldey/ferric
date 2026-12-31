@@ -18,7 +18,7 @@
 //! (SCF re-solved at every displaced geometry, seeded from the reference),
 //! the relaxation term vs FD_full − FD_orth, and `null_mode` reported.
 //!
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --release --test mbd_scf_gradient_degenerate \
+//!   cargo test -p ferric-rpa --release --test mbd_scf_gradient_degenerate \
 //!     -- --include-ignored --nocapture
 
 use ferric_core::basis::{self, BasisSet};

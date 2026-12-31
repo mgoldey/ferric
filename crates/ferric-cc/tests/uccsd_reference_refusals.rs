@@ -7,7 +7,7 @@
 //! functional name, for a Kohn-Sham result) tells it from a UHF one.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cc --test uccsd_reference_refusals
+//! cargo test -p ferric-cc --test uccsd_reference_refusals
 //! ```
 
 use ferric_cc::ccsd::ccsd_uhf_spin_orbital;

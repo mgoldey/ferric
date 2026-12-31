@@ -1755,7 +1755,7 @@ mod tests {
 
     /// Microbenchmark (`--ignored`), not a regression test: serial
     /// `gemm_kblocked` vs `gemm_row_banded` at CCSD-representative shapes.
-    /// Run with `--test-threads=1` and `OPENBLAS_NUM_THREADS=1`.
+    /// Run with `--test-threads=1`.
     #[test]
     #[ignore]
     fn gemm_banding_bench() {
@@ -1811,7 +1811,7 @@ mod tests {
     }
 
     /// Serial GEMM time and accuracy against the contraction-axis block width
-    /// (`--ignored`, `--nocapture`, `--test-threads=1`, `OPENBLAS_NUM_THREADS=1`).
+    /// (`--ignored`, `--nocapture`, `--test-threads=1`).
     /// Accuracy is the max |error| against a Neumaier-compensated reference on
     /// a few sampled elements.
     #[test]

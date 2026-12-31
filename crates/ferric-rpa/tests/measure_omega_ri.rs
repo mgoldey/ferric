@@ -2,7 +2,7 @@
 //! Coulomb-fit O(N^5) baselines on the n-alkane series, one SCF per molecule.
 //!
 //! ```text
-//! FERRIC_OMEGA_RI_SIZES=4,8,12,16,20,24 OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=4 \
+//! FERRIC_OMEGA_RI_SIZES=4,8,12,16,20,24 RAYON_NUM_THREADS=4 \
 //!   cargo test --release -p ferric-rpa --test measure_omega_ri -- --ignored --nocapture
 //! ```
 //!

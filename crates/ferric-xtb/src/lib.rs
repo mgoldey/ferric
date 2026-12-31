@@ -114,8 +114,8 @@
 //! - **Never** drive an `XtbCalculator` from inside a `rayon` parallel
 //!   iterator (`par_iter`, `join`, a thread pool, ...) in the same process.
 //!   Screen conformers with process-level parallelism instead -- one
-//!   molecule per process, `OMP_NUM_THREADS=1` per process -- matching how
-//!   the rest of the repo's throughput work is organised.
+//!   molecule per process -- matching how the rest of the repo's throughput
+//!   work is organised.
 //! - Drive libxtb from **one thread at a time**, for the lifetime of the
 //!   process. A single thread creating and dropping many `XtbCalculator`s in
 //!   sequence is fine; handing one to another thread, or holding two live at

@@ -7,7 +7,7 @@
 //! references.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test ri_j_geometry_default
+//! cargo test -p ferric-scf --release --test ri_j_geometry_default
 //! ```
 
 use ferric_core::basis;

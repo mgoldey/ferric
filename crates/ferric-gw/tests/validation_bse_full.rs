@@ -1,7 +1,7 @@
 //! VALIDATION tier — the full (non-Tamm-Dancoff) BSE, `run_bse_full`.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-gw --release --test validation_bse_full \
+//! cargo test -p ferric-gw --release --test validation_bse_full \
 //!     -- --ignored --nocapture --test-threads=1
 //! ```
 //!

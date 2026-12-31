@@ -26,7 +26,7 @@
 //!
 //! Run (release; single-threaded BLAS as always):
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-pbc --example pbc_triplet_bench -- \
+//! cargo run --release -p ferric-pbc --example pbc_triplet_bench -- \
 //!     [--xyz reference/pbc/bench/diamond_prim.xyz --lattice reference/pbc/bench/diamond_prim.lattice] \
 //!     [--basis sto-3g] [--aux cc-pvdz-ri] [--reps 20] [--omega 1.0]
 //! ```

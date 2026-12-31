@@ -3,7 +3,7 @@
 //! Computes the RHF/cc-pVDZ energy of water and prints the result.
 //!
 //! Run with:
-//!   OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-cli --example api_rhf
+//!   cargo run --release -p ferric-cli --example api_rhf
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;

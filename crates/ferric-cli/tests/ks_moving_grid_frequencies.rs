@@ -3,7 +3,7 @@
 //! `ferric_scf::hessian::rks_moving_grid_hessian`, through the CLI.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --release --test ks_moving_grid_frequencies
+//! cargo test -p ferric-cli --release --test ks_moving_grid_frequencies
 //! ```
 //!
 //! The Hessian itself is validated in the library
