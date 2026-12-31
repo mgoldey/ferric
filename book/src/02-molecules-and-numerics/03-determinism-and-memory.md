@@ -53,7 +53,7 @@ first,
 |---|---|
 | 1 | `[parallel] blas_threads` or `ferric.set_blas_threads` |
 | 2 | `FERRIC_BLAS_THREADS` |
-| 3 | the size of the rayon pool, so `RAYON_NUM_THREADS` is the one count a user sets |
+| 3 | the smaller of the physical core count and the size of the rayon pool |
 
 Called from a rayon worker, the resolver returns 1. That covers a serial
 section that runs as one task of a parallel region, such as the free-atom
@@ -76,7 +76,7 @@ let explicit = EXPLICIT_SERIAL.load(Ordering::SeqCst);   // TOML / Python settin
 effective_blas_threads(resolve_serial_blas_threads(
     (explicit > 0).then_some(explicit),        // 1. explicit
     get,                                       // 2. FERRIC_BLAS_THREADS
-    rayon::current_num_threads(),              // 3. rayon pool size
+    cached_physical_cores().min(rayon::current_num_threads()),   // 3. cores, at most the pool
 ))
 ```
 

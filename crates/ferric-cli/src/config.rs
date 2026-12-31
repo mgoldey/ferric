@@ -33,6 +33,9 @@ pub struct Config {
     /// read by `method.kind = "eom-ccsd"` only.
     #[serde(default)]
     pub eom: Option<EomCfg>,
+    /// Optional `[adc2]` section: the ADC(2) roots and solver (see
+    /// [`Adc2Cfg`]), read by `method.kind = "adc2"` only.
+    pub adc2: Option<Adc2Cfg>,
     #[serde(default)]
     pub optimize: OptimizeCfg,
     #[serde(default)]
@@ -2432,6 +2435,62 @@ impl EomCfg {
             conv_tol,
             max_iter,
             max_space: self.max_space,
+            memory_budget_bytes,
+        })
+    }
+}
+
+/// `[adc2]` — the strict ADC(2) singlet solver, read by
+/// `method.kind = "adc2"` only (any other kind refuses the section). The aux
+/// basis and the frozen core stay in `[mp2]`.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Adc2Cfg {
+    /// Number of lowest singlet roots. Default 5.
+    pub n_roots: Option<usize>,
+    /// Davidson residual-norm threshold (Hartree). Default 1e-6.
+    pub conv_tol: Option<f64>,
+    /// Newton threshold on the change of a root's energy (Hartree). Default
+    /// 1e-8.
+    pub omega_tol: Option<f64>,
+    /// Davidson iteration cap per Newton step. Default 100.
+    pub max_iter: Option<usize>,
+    /// Newton iteration cap per root; an unconverged root is an error.
+    /// Default 30.
+    pub max_newton: Option<usize>,
+    /// Davidson subspace size before a collapse. Default
+    /// `max(n_guess + 10·n_roots, 50)`.
+    pub max_space: Option<usize>,
+}
+
+impl Adc2Cfg {
+    /// The library config; a zero count or a non-positive tolerance is an
+    /// error, never a clamp.
+    pub fn to_config(
+        &self,
+        memory_budget_bytes: Option<usize>,
+    ) -> Result<ferric_cc::adc2::Adc2Config, String> {
+        let d = ferric_cc::adc2::Adc2Config::default();
+        let count = |key: &str, set: Option<usize>, default: usize| match set {
+            Some(0) => Err(format!("[adc2] {key} must be at least 1")),
+            _ => Ok(set.unwrap_or(default)),
+        };
+        let positive = |key: &str, set: Option<f64>, default: f64| match set {
+            Some(x) if !(x.is_finite() && x > 0.0) => {
+                Err(format!("[adc2] {key} must be positive, got {x}"))
+            }
+            _ => Ok(set.unwrap_or(default)),
+        };
+        Ok(ferric_cc::adc2::Adc2Config {
+            n_roots: count("n_roots", self.n_roots, d.n_roots)?,
+            conv_tol: positive("conv_tol", self.conv_tol, d.conv_tol)?,
+            omega_tol: positive("omega_tol", self.omega_tol, d.omega_tol)?,
+            max_iter: count("max_iter", self.max_iter, d.max_iter)?,
+            max_newton: count("max_newton", self.max_newton, d.max_newton)?,
+            max_space: self
+                .max_space
+                .map(|n| count("max_space", Some(n), n))
+                .transpose()?,
             memory_budget_bytes,
         })
     }
@@ -6321,6 +6380,31 @@ impl Config {
             .to_config(memory_budget_bytes)
     }
 
+    /// `[adc2]` is read by `adc2` only, and its values are checked here.
+    fn validate_adc2_section(&self, kind: &str) -> Result<(), String> {
+        let Some(adc2) = &self.adc2 else {
+            return Ok(());
+        };
+        if kind != "adc2" {
+            return Err(format!(
+                "[adc2] is read by method.kind = \"adc2\" only; kind = \"{kind}\" would \
+                 silently ignore it"
+            ));
+        }
+        adc2.to_config(None).map(|_| ())
+    }
+
+    /// The `[adc2]` solver config (defaults when the section is absent).
+    pub fn adc2_config(
+        &self,
+        memory_budget_bytes: Option<usize>,
+    ) -> Result<ferric_cc::adc2::Adc2Config, String> {
+        self.adc2
+            .clone()
+            .unwrap_or_default()
+            .to_config(memory_budget_bytes)
+    }
+
     /// `[cc]` is read by the closed-shell CCSD kinds only. An open shell
     /// admits the section when it says no more than `ladder = "auto"`, the
     /// default.
@@ -6683,6 +6767,7 @@ impl Config {
         crate::f12::validate(self, kind, mult)?;
         self.validate_cc_section(kind, mult)?;
         self.validate_eom_section(kind)?;
+        self.validate_adc2_section(kind)?;
 
         if self.mp2.reference.is_some() {
             self.mp2.parse_reference()?;
@@ -7516,6 +7601,46 @@ mod compat_guard_tests {
         assert!(typo.is_err(), "deny_unknown_fields must bite inside [eom]");
     }
 
+    /// `[adc2]` is read by `adc2` only, its values are strict, and its keys
+    /// reach the library config.
+    #[test]
+    fn adc2_section_is_kind_scoped_and_strict() {
+        let with = |kind: &str, body: &str| {
+            let cfg = cfg(kind, "energy", body);
+            cfg.validate_loaded_values()
+                .and_then(|_| cfg.validate_cli_wired_keys())
+                .and_then(|_| cfg.adc2_config(None))
+        };
+        let body = "[adc2]\nn_roots = 3\nconv_tol = 1e-7\nomega_tol = 1e-9\n\
+                    max_iter = 40\nmax_newton = 12\nmax_space = 30\n";
+        let want = ferric_cc::adc2::Adc2Config {
+            n_roots: 3,
+            conv_tol: 1e-7,
+            omega_tol: 1e-9,
+            max_iter: 40,
+            max_newton: 12,
+            max_space: Some(30),
+            memory_budget_bytes: None,
+        };
+        assert_eq!(with("adc2", body).unwrap(), want);
+        assert_eq!(with("adc2", "").unwrap(), Default::default());
+        for bad in [
+            "n_roots = 0",
+            "conv_tol = 0.0",
+            "omega_tol = -1.0",
+            "max_iter = 0",
+            "max_newton = 0",
+            "max_space = 0",
+        ] {
+            let e = with("adc2", &format!("[adc2]\n{bad}\n")).unwrap_err();
+            assert!(e.contains("[adc2]"), "{bad}: {e}");
+        }
+        for kind in ["cc2", "eom-ccsd", "rhf"] {
+            let e = with(kind, "[adc2]\nn_roots = 2\n").unwrap_err();
+            assert!(e.contains("[adc2]") && e.contains(kind), "{kind}: {e}");
+        }
+    }
+
     /// Before the guard, `rimp2` on triplet water returned the singlet, and
     /// the closed-shell-only kinds below still have no open-shell route. If
     /// `validate_multiplicity` is reverted to `Ok(())`, every `is_err()`
@@ -7526,6 +7651,8 @@ mod compat_guard_tests {
             "rhf",
             "ccd",
             "eom-ccsd",
+            "cc2",
+            "adc2",
             "drpa",
             "laplace-mp2",
             "bse-tda",

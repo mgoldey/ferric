@@ -181,6 +181,12 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "stability_lowest_eigenvalue stability_verdict"
         ),
     ),
+    "Cc2Result": _s(
+        (
+            "certificate correlation_energy iterations mp2_correlation_energy "
+            "rhf_energy t1 total_energy"
+        ),
+    ),
     "CcResult": _s(
         (
             "certificate correlation_energy fno ladder_block ladder_route reference "

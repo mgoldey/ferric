@@ -755,6 +755,32 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         ..NONE
     },
     MethodEntry {
+        kind: "cc2",
+        open_shell_hint: Some(
+            "no open-shell CC2 exists in ferric; for an open-shell molecule use kind = \"rimp2\" \
+             or \"ccsd\" on a UHF reference",
+        ),
+        keys: mp2_keys(&[MP2_COMMON]),
+        logs_result: true,
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_cc2(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
+        ..NONE
+    },
+    MethodEntry {
+        kind: "adc2",
+        open_shell_hint: Some(
+            "no open-shell ADC(2) exists in ferric; for excitations of an open-shell molecule \
+             use kind = \"tda\" or \"tddft\"",
+        ),
+        keys: mp2_keys(&[MP2_COMMON]),
+        logs_result: true,
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_adc2(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
+        ..NONE
+    },
+    MethodEntry {
         kind: "linlccd",
         open_shell_hint: Some(UHF_ENERGY_ONLY),
         local: true,

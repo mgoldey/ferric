@@ -20,7 +20,7 @@ The grades are those of `site/src/reference/validation.md`, which is the authori
 
 The Energy column is the kind's grade. `task = "optimize"` and `task = "frequencies"` are graded separately by the certificate (`TASK_KIND_ROWS` and `TASK_KIND_GRADE_CAPS` in the `ferric-core` certificate module): a task row takes the lower of the kind's grade and its ceiling, and a task with no row is not graded. `task = "md"` is not graded. The Chapters column comes from the registry's routes for the kind; a kind with no route shows its family name.
 
-33 kinds: 17 Proven, 13 Proven (narrow), 3 Smoke.
+35 kinds: 17 Proven, 15 Proven (narrow), 3 Smoke.
 
 | `method.kind` | Chapters | Python | Energy | `optimize` | `frequencies` |
 |---|---|---|---|---|---|
@@ -46,6 +46,8 @@ The Energy column is the kind's grade. `task = "optimize"` and `task = "frequenc
 | `ccd` | [16](16-coupled-cluster/index.md) | `run_ccd` | Proven (narrow) | not graded | not graded |
 | `ccsd(t)` | [16](16-coupled-cluster/index.md) | `run_ccsd_t` (UHF + UCCSD(T) when multiplicity > 1) | Proven (narrow) | not graded | not graded |
 | `eom-ccsd` | [16](16-coupled-cluster/index.md) | `run_eom_ccsd` | Proven (narrow) | not graded | not graded |
+| `cc2` | CC | `run_cc2` | Proven (narrow) | not graded | not graded |
+| `adc2` | CC | `run_adc2` | Proven (narrow) | not graded | not graded |
 | `linlccd` | [16](16-coupled-cluster/index.md) | `run_linlccd` | Proven (narrow) | not graded | not graded |
 | `drpa` | [18](18-rpa/index.md) | `run_rpa`, `run_drpa`, `run_drpa_scan` (local ε scan) | Proven (narrow) | not graded | not graded |
 | `rpax` | [18](18-rpa/index.md) | `run_rpax` (closed shell), `run_u_rpax` (UHF) | Proven (narrow) | not graded | not graded |

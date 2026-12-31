@@ -98,6 +98,7 @@ pub(super) const SECTION_FIELDS: &[(&str, fn() -> BTreeSet<&'static str>)] = &[
     ("mp2", fields_of::<Mp2Cfg>),
     ("cc", fields_of::<CcCfg>),
     ("eom", fields_of::<EomCfg>),
+    ("adc2", fields_of::<Adc2Cfg>),
     ("cas", fields_of::<CasCfg>),
     ("cas.ci", fields_of::<CasCiCfg>),
     ("opmp3", fields_of::<crate::opmp3::Opmp3Cfg>),

@@ -186,6 +186,8 @@ pub const METHOD_KIND_GRADES: &[(&str, Grade)] = &[
     ("ccd", Grade::ProvenNarrow),
     ("ccsd(t)", Grade::ProvenNarrow),
     ("eom-ccsd", Grade::ProvenNarrow),
+    ("cc2", Grade::ProvenNarrow),
+    ("adc2", Grade::ProvenNarrow),
     ("linlccd", Grade::ProvenNarrow),
     ("drpa", Grade::ProvenNarrow),
     ("rpax", Grade::ProvenNarrow),

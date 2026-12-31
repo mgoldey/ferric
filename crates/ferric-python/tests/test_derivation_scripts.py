@@ -2293,6 +2293,32 @@ CASES = [
         ],
     ),
     (
+        "cc_cc2_sympy.py",
+        10,
+        [
+            (
+                "    return t, 2.0 * t - t.transpose(0, 3, 2, 1)",
+                "    return t, 1.0 * t - t.transpose(0, 3, 2, 1)",
+                "FAIL [singles]",
+            ),
+            (
+                '    s = s - np.einsum("Pli,la->Pia", big_m, t1)',
+                '    s = s + np.einsum("Pli,la->Pia", big_m, t1)',
+                "FAIL [singles]",
+            ),
+            (
+                "    energy += 2.0 * (m @ m)",
+                "    energy += 1.0 * (m @ m)",
+                "FAIL [energy]",
+            ),
+            (
+                '    b_ai = b_ai - np.einsum("Pki,ka->Pia", B_OO, t1)\n',
+                "",
+                "FAIL [doubles]",
+            ),
+        ],
+    ),
+    (
         "cc_ccsd_eom_brute_force_sympy.py",
         60,
         [

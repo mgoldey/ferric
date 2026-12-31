@@ -1,0 +1,9 @@
+# The CC2 ground-state energy.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "cc2"

@@ -2057,6 +2057,15 @@
         "scripts/fno_mp2_sympy.py"
       ]
     },
+    "cc2": {
+      "book": [
+        "book/src/16-coupled-cluster/12-cc2.md#cc2-equations",
+        "book/src/16-coupled-cluster/12-cc2.md#cc2-ri"
+      ],
+      "scripts": [
+        "scripts/cc_cc2_sympy.py"
+      ]
+    },
     "adc2": {
       "book": [
         "book/src/16-coupled-cluster/10-adc2.md#adc2-equations",

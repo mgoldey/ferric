@@ -3647,6 +3647,38 @@ class CcResult:
         (the (T) classes by occupied spins), in Hartree."""
         ...
 
+class Cc2Result:
+    """Result of a CC2 ground-state calculation (``run_cc2``)."""
+
+    @property
+    def certificate(self) -> dict[str, Any]:
+        """Validation certificate (schema of ``RhfResult.certificate``),
+        ``capability`` ``"cc2"``."""
+        ...
+
+    @property
+    def rhf_energy(self) -> float: ...
+    @property
+    def correlation_energy(self) -> float:
+        """CC2 correlation energy (Hartree)."""
+        ...
+    @property
+    def mp2_correlation_energy(self) -> float:
+        """RI-MP2 correlation energy of the same integrals (Hartree)."""
+        ...
+    @property
+    def total_energy(self) -> float:
+        """``rhf_energy + correlation_energy`` (Hartree)."""
+        ...
+    @property
+    def iterations(self) -> int:
+        """Iterations the singles took."""
+        ...
+    @property
+    def t1(self) -> NDArray[np.float64]:
+        """Singles amplitudes ``t1[i, a]`` (active occupied x virtual)."""
+        ...
+
 class Adc2Result:
     """Result of a strict ADC(2) singlet calculation (``run_adc2``)."""
 
@@ -8993,6 +9025,41 @@ def run_ccsd(
     ``read_reference_other_build=True``); anything else, a missing or
     corrupted file included, raises ``InputError`` naming why, never a fresh
     SCF. CLI and Python files are not interchangeable.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+    """
+    ...
+
+def run_cc2(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet | None = None,
+    frozen_core: int | str | None = None,
+    k_builder: str | None = None,
+    memory_budget_gb: float | None = None,
+    scf_max_iter: int | None = None,
+    scf_energy_conv: float | None = None,
+    scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
+    scf_ri_k_local: float | None = None,
+) -> Cc2Result:
+    """CC2 ground-state energy of a closed-shell RHF reference.
+
+    Keeps the CCSD singles equation and takes the doubles to first order in
+    the integrals dressed by the singles (Christiansen, Koch and Jørgensen,
+    Chem. Phys. Lett. 243, 409 (1995)), with RI integrals from
+    ``auxbasis``. Each iteration costs ``O(no^2 nv^2 naux)``, as RI-MP2
+    does; the doubles are formed a block at a time and never stored. The
+    singles are converged to 1e-8 and the energy to 1e-9 Hartree. Closed
+    shell only; no gradient and no excitation energies (see `run_adc2`).
+
+    With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
+    the one `run_rhf` solves.
+    `frozen_core` counts orbitals of the valence occupied space, after the ECP has
+    removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
     """

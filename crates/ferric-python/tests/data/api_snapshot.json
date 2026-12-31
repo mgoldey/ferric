@@ -1817,6 +1817,32 @@
     }
    }
   },
+  "Cc2Result": {
+   "constructor": null,
+   "members": {
+    "certificate": {
+     "kind": "attribute"
+    },
+    "correlation_energy": {
+     "kind": "attribute"
+    },
+    "iterations": {
+     "kind": "attribute"
+    },
+    "mp2_correlation_energy": {
+     "kind": "attribute"
+    },
+    "rhf_energy": {
+     "kind": "attribute"
+    },
+    "t1": {
+     "kind": "attribute"
+    },
+    "total_energy": {
+     "kind": "attribute"
+    }
+   }
+  },
   "CcResult": {
    "constructor": null,
    "members": {
@@ -12129,6 +12155,61 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "casscf_stability_max_subspace"
+   }
+  ],
+  "run_cc2": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis_set"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "auxbasis"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "frozen_core"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "k_builder"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "memory_budget_gb"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_max_iter"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_energy_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_density_conv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_ccd": [

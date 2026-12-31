@@ -5992,15 +5992,11 @@ fn run_eom_ccsd(
         "  Davidson   = {} iterations, {} products",
         eom.iterations, eom.products
     );
-    for (k, w) in eom.excitation_energies.iter().enumerate() {
-        println!(
-            "  root {:>2}: omega = {w:.10} Ha = {:.6} eV  (residual {:.1e}, singles {:.3})",
-            k + 1,
-            w * 27.211_386_245_988,
-            eom.residuals[k],
-            eom.singles_weight[k]
-        );
-    }
+    print_singlet_roots(
+        &eom.excitation_energies,
+        &eom.residuals,
+        &eom.singles_weight,
+    );
     let cert = print_certificate(&ferric_cc::eom_ccsd::eom_ccsd_certificate(
         scf_cert,
         &aux_name,
@@ -6023,6 +6019,126 @@ fn run_eom_ccsd(
         );
     }
     Ok(())
+}
+
+/// `method.kind = "cc2"`: the closed-shell RI-CC2 ground-state energy
+/// (`ferric_cc::cc2`), aux and frozen core from `[mp2]`. Same library call as
+/// Python `run_cc2`.
+fn run_cc2(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    bs: &BasisSet,
+    result: &ferric_scf::result::ScfResult,
+    budget_bytes: Option<usize>,
+    scf_cert: &Certificate,
+) -> Result<(), CliError> {
+    require_restricted(result, "cc2")?;
+    let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
+    let cc_config = CcConfig {
+        frozen_core: cfg.mp2.frozen_core.resolve(sys.mol()),
+        memory_budget_bytes: budget_bytes,
+        ..Default::default()
+    };
+    let r = ferric_cc::cc2::cc2_on(&dfbs, result, &cc_config)?;
+    let total = result.energy + r.correlation_energy;
+    println!(
+        "CC2/{} (aux: {}) on {}",
+        bs.name, aux_name, cfg.molecule.xyz
+    );
+    println!("  nbasis     = {}", sys.basis().nbasis());
+    println!("  RHF energy = {:.10} Hartree", result.energy);
+    println!("  MP2 corr   = {:.10} Hartree", r.mp2_correlation_energy);
+    println!(
+        "  CC2 corr   = {:.10} Hartree ({} iterations)",
+        r.correlation_energy, r.iterations
+    );
+    println!("  Total      = {total:.10} Hartree");
+    let cert = print_certificate(&ferric_cc::cc2::cc2_certificate(
+        scf_cert,
+        &aux_name,
+        cc_config.frozen_core,
+    ));
+    if let Some(rl) = ferric_scf::runlog::log() {
+        rl.result(
+            "cc2",
+            total,
+            serde_json::json!({
+                "e_corr": r.correlation_energy,
+                "e_mp2_corr": r.mp2_correlation_energy,
+                "iterations": r.iterations,
+                "e_scf_reference": result.energy,
+                "scf_converged": result.converged,
+                "certificate": cert,
+            }),
+        );
+    }
+    Ok(())
+}
+
+/// `method.kind = "adc2"`: strict ADC(2) singlet excitation energies
+/// (`ferric_cc::adc2`). `[mp2]` gives the aux basis and the frozen core,
+/// `[adc2]` the roots and the solver. Same library call as Python `run_adc2`.
+fn run_adc2(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    bs: &BasisSet,
+    result: &ferric_scf::result::ScfResult,
+    budget_bytes: Option<usize>,
+    scf_cert: &Certificate,
+) -> Result<(), CliError> {
+    require_restricted(result, "adc2")?;
+    let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
+    let frozen = cfg.mp2.frozen_core.resolve(sys.mol());
+    let adc_config = cfg.adc2_config(budget_bytes).map_err(CliError::msg)?;
+    let adc = ferric_cc::adc2::adc2_singlets_on(&dfbs, result, frozen, &adc_config)?;
+    let e_mp2 = adc.mp2_correlation_energy;
+    println!(
+        "ADC(2) singlets/{} (aux: {}) on {}",
+        bs.name, aux_name, cfg.molecule.xyz
+    );
+    println!("  nbasis     = {}", sys.basis().nbasis());
+    println!("  RHF energy = {:.10} Hartree", result.energy);
+    println!("  MP2 corr   = {e_mp2:.10} Hartree");
+    println!("  Davidson   = {} products", adc.products);
+    print_singlet_roots(
+        &adc.excitation_energies,
+        &adc.residuals,
+        &adc.singles_weight,
+    );
+    let cert = print_certificate(&ferric_cc::adc2::adc2_certificate(
+        scf_cert, &aux_name, frozen, &adc,
+    ));
+    if let Some(rl) = ferric_scf::runlog::log() {
+        rl.result(
+            "adc2",
+            result.energy + e_mp2,
+            serde_json::json!({
+                "e_mp2_corr": e_mp2,
+                "excitation_energies": adc.excitation_energies,
+                "residuals": adc.residuals,
+                "singles_weight": adc.singles_weight,
+                "newton_iterations": adc.newton_iterations,
+                "e_scf_reference": result.energy,
+                "scf_converged": result.converged,
+                "certificate": cert,
+            }),
+        );
+    }
+    Ok(())
+}
+
+/// One line per singlet root: ω in Hartree and eV, its residual norm and its
+/// singles weight.
+fn print_singlet_roots(omega: &[f64], residuals: &[f64], singles_weight: &[f64]) {
+    for (k, w) in omega.iter().enumerate() {
+        println!(
+            "  root {:>2}: omega = {w:.10} Ha = {:.6} eV  (residual {:.1e}, singles {:.3})",
+            k + 1,
+            w * 27.211_386_245_988,
+            residuals[k],
+            singles_weight[k]
+        );
+    }
 }
 
 /// `method.kind = "drpa"`: direct RPA correlation (dRPA@HF), closed shell.

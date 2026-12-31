@@ -83,6 +83,8 @@ ENERGY = {
     "ccd": ("", _correlated("run_ccd")),
     "ccsd(t)": ("", _correlated("run_ccsd_t")),
     "eom-ccsd": ("", _correlated("run_eom_ccsd")),
+    "cc2": ("", _correlated("run_cc2")),
+    "adc2": ("", _correlated("run_adc2")),
     "linlccd": ("", _correlated("run_linlccd")),
     "drpa": ("", _correlated("run_drpa")),
     "rpax": ("", _rpax),

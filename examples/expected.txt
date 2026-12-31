@@ -10,6 +10,8 @@
 # matrix. These are regression values from ferric itself, not references: the error against
 # other programs is in site/src/reference/validation.md.
 
+methods/adc2/minimal                                            0.2963041508  1e-06  root 1: omega =
+methods/adc2/python                                             0.2963041508  1e-06  lowest excitation =
 methods/att-rimp2/frequencies                                        4690.87  0.5  1
 methods/att-rimp2/minimal                                     -76.2254162468  1e-07  Total =
 methods/att-rimp2/open-shell                                  -75.5414049935  1e-07  Total =
@@ -22,6 +24,8 @@ methods/bse-tda/minimal                                               8.4576  0.
 methods/bse-tda/python                                                8.4576  0.0002  lowest excitation (eV) =
 methods/casscf/minimal                                        -75.0087659551  1e-06  CASSCF energy =
 methods/casscf/python                                         -75.0087659551  1e-06  energy =
+methods/cc2/minimal                                           -76.2316523110  1e-07  Total =
+methods/cc2/python                                            -76.2316523110  1e-06  energy =
 methods/ccd/minimal                                           -75.0124129466  1e-06  Total =
 methods/ccd/python                                            -75.0124129466  1e-06  energy =
 methods/ccsd(t)/minimal                                       -76.2433412457  1e-06  Total =

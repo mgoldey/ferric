@@ -152,7 +152,7 @@ Hessians run on a generated set as on a bundled one. The construction is derived
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|
-| `kind` | string | **required** | `rhf` `uhf` `rohf` `ksdft` `rimp2` `mp3` `oo-rimp2` `att-rimp2` `mp2-v` `scs-mp2` `scs-mp2-2terfc` `laplace-mp2` `laplace-sos-mp2` `pdep-rpa` `rs-mp2-rpa` `gw` `bse-tda` `tdhf-static-polarizability` `ccsd` `ccd` `ccsd(t)` `eom-ccsd` `linlccd` `drpa` `rpax` `wb97x-l-v` `b2plyp` `dsd-pbep86` `tda` `tddft` `casscf` `nevpt2` `opmp3` | Any other value is an error. Smoke- and Spike-grade kinds print a `[warning]` grade line on stderr; Proven kinds print none. `casscf` and `nevpt2` need a [`[cas]`](#cas) section; `opmp3` reads [`[opmp3]`](#opmp3). `rimp2`, `drpa` and `linlccd` name the method and are computed exactly unless [`[local]`](#local) sets a local approximation (see [Capabilities and validation](./validation.md#grades)). |
+| `kind` | string | **required** | `rhf` `uhf` `rohf` `ksdft` `rimp2` `mp3` `oo-rimp2` `att-rimp2` `mp2-v` `scs-mp2` `scs-mp2-2terfc` `laplace-mp2` `laplace-sos-mp2` `pdep-rpa` `rs-mp2-rpa` `gw` `bse-tda` `tdhf-static-polarizability` `ccsd` `ccd` `ccsd(t)` `eom-ccsd` `cc2` `adc2` `linlccd` `drpa` `rpax` `wb97x-l-v` `b2plyp` `dsd-pbep86` `tda` `tddft` `casscf` `nevpt2` `opmp3` | Any other value is an error. Smoke- and Spike-grade kinds print a `[warning]` grade line on stderr; Proven kinds print none. `casscf` and `nevpt2` need a [`[cas]`](#cas) section; `opmp3` reads [`[opmp3]`](#opmp3). `rimp2`, `drpa` and `linlccd` name the method and are computed exactly unless [`[local]`](#local) sets a local approximation (see [Capabilities and validation](./validation.md#grades)). |
 | `task` | string | `"energy"` | `energy` `optimize` `frequencies` `md` | `optimize`: `rhf` `ksdft` `uhf` `rohf` `rimp2` `scs-mp2` `oo-rimp2` `att-rimp2` `pdep-rpa` only (`rimp2` and `att-rimp2` (erfc or terfc): closed shell, or an open shell on a UHF reference, `[scf] jk` `exact` or `rijk`; `scs-mp2`: closed shell or an open shell on a UHF reference, `[scf] jk` `exact` or `rijk`; `oo-rimp2`: closed shell, `[scf] jk = "exact"` or `"rijk"`, `frozen_core = 0`). `frequencies`: the same kinds, with the same restrictions (`rimp2`, `scs-mp2` and `att-rimp2` also on an open-shell UHF reference); `rhf` `ksdft` `uhf` `rohf` use the SCF Hessian routes of `[frequencies] hessian`, and `rimp2` `scs-mp2` `oo-rimp2` `att-rimp2` `pdep-rpa` take central differences of the gradient `optimize` follows (`6 N_atoms` gradients). Any other kind is an error that lists these. `md`: Born-Oppenheimer molecular dynamics on `rhf` `ksdft` `uhf` `rohf` only, configured by [`[md]`](#md) (required with this task). |
 
 ## `[scf]`
@@ -337,6 +337,21 @@ tensors in panels, whatever `[cc] ladder` says.
 | `conv_tol` | float | `1e-6` | > 0 | Davidson residual norm ‖H̄r − ωr‖ per root. The solver is non-symmetric, so ω is accurate to first order in this number. |
 | `max_iter` | integer | `100` | ≥ 1 | Davidson iterations; a root still above `conv_tol` after them is an error. |
 | `max_space` | integer | max(g + 10·`n_roots`, 50) | ≥ 1 | Subspace columns before a collapse onto the current Ritz vectors. The solver starts from g = max(2·`n_roots`, `n_roots` + 8) guesses and raises a smaller value to g + 2·`n_roots`; the space dimension caps it. |
+
+## `[adc2]`
+
+Strict ADC(2) singlet knobs, read by `adc2` only; on any other kind the section
+is an error. The aux basis and the frozen core are `[mp2] auxbasis` and
+`[mp2] frozen_core`.
+
+| Key | Type | Default | Allowed values | Notes |
+|---|---|---|---|---|
+| `n_roots` | integer | `5` | ≥ 1 | Lowest singlet excitation energies. |
+| `conv_tol` | float | `1e-6` | > 0 | Davidson residual norm. The matrix is symmetric, so ω is accurate to second order in this number. |
+| `omega_tol` | float | `1e-8` | Hartree, > 0 | Newton stop: the largest difference between a root and the energy its matrix was built at. |
+| `max_iter` | integer | `100` | ≥ 1 | Davidson iterations of each Newton step. |
+| `max_newton` | integer | `30` | ≥ 1 | Newton iterations per root; an unconverged root is an error. |
+| `max_space` | integer | max(g + 10·`n_roots`, 50) | ≥ 1 | Subspace columns before a collapse, with g = max(2·`n_roots`, `n_roots` + 8). |
 
 ## `[cas]`
 

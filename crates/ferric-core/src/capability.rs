@@ -52,6 +52,8 @@ pub const SUPPORTED_METHOD_KINDS: &[&str] = &[
     "ccd",
     "ccsd(t)",
     "eom-ccsd",
+    "cc2",
+    "adc2",
     "linlccd",
     "drpa",
     "rpax",
@@ -96,7 +98,8 @@ pub const GRADIENT_KINDS: &[&str] = &[
 /// the run stops before the basis is even loaded. (`run_optimize`/
 /// `run_frequencies` also refuse every kind they do not handle, but only
 /// after the geometry, basis and memory pool are set up.)
-pub const ENERGY_ONLY_KINDS: &[&str] = &["ccd", "ccsd(t)", "eom-ccsd", "drpa", "rpax"];
+pub const ENERGY_ONLY_KINDS: &[&str] =
+    &["ccd", "ccsd(t)", "eom-ccsd", "cc2", "adc2", "drpa", "rpax"];
 
 /// Kinds with an open-shell route for `task = "energy"`.
 pub const OPEN_SHELL_ENERGY_KINDS: &[&str] = &[

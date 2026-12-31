@@ -1086,6 +1086,9 @@ spin-blocked UCCSD and UCCSD(T) on UHF, and the others refuse it.
 | `run_ccsd` | CCSD, spin-adapted for a closed shell. `relativistic="x2c1e"` for an X2C reference. | `ccsd` |
 | `run_ccsd_t` | CCSD plus the (T) correction. `relativistic="x2c1e"` for an X2C reference. | `ccsd(t)` |
 | `CcResult` | `correlation_energy` and `t_correction` (`None` without triples). No reference energy. | |
+| `run_cc2` | CC2 ground-state energy. | `cc2` |
+| `Cc2Result` | `correlation_energy`, `mp2_correlation_energy`, `total_energy`, `rhf_energy`, `t1`, `iterations`, `certificate`. | |
+| `run_adc2` | Strict ADC(2) singlet excitation energies. | `adc2` |
 | `run_eom_ccsd` | EE-EOM-CCSD singlet excitation energies on the spin-adapted CCSD. | `eom-ccsd` |
 | `EomCcsdResult` | `excitation_energies`, `residuals`, `singles_weight`, `r1(k)` / `r2(k)` (right eigenvectors), `rhf_energy`, `ccsd_correlation_energy`, `certificate`. | |
 

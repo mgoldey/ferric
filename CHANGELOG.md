@@ -17,6 +17,12 @@ the files only.
 
 ### Added
 
+- **CC2 ground-state energies.** `method.kind = "cc2"` and `run_cc2`: closed-shell RI-CC2 at
+  RI-MP2's cost per iteration, with the doubles never stored. The correlation energies of H2O, OH⁻ and N2 /
+  cc-pVDZ match Psi4's exact-integral CC2 to 2.9e-6 Ha with def2-QZVPP-RIFIT.
+- **ADC(2) from the command line.** `method.kind = "adc2"` with an `[adc2]` section (`n_roots`, `conv_tol`,
+  `omega_tol`, `max_iter`, `max_newton`, `max_space`) runs what `run_adc2` runs. The method now has a
+  grade, Proven (narrow).
 - **RPA energies under their own names.** `run_rpa` (closed shell) and `run_u_rpa` (UHF or ROHF)
   compute the full-rank direct RPA energy, with no dielectric eigenmodes and no PDEP keywords, and return an
   `RpaResult`. `route=` is `"log-det"` (default, the frequency integral), `"laplace"` / `"laplace:N"` (the

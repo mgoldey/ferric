@@ -116,6 +116,8 @@ fn targets() -> Vec<Target> {
         t("ccd", W_STO, "[method]\nkind = \"ccd\"\n"),
         t("ccsd(t)", W_STO, "[method]\nkind = \"ccsd(t)\"\n"),
         t("eom-ccsd", W_STO, "[method]\nkind = \"eom-ccsd\"\n"),
+        t("cc2", W_STO, "[method]\nkind = \"cc2\"\n"),
+        t("adc2", W_STO, "[method]\nkind = \"adc2\"\n"),
         t("linlccd", W_STO, "[method]\nkind = \"linlccd\"\n"),
         t("drpa", W_STO, "[method]\nkind = \"drpa\"\n"),
         t("rpax", W_STO, "[method]\nkind = \"rpax\"\n"),
@@ -239,6 +241,9 @@ fn vvhv0() -> ferric_mp2::vvhv_local::LocalVvhvConfig {
 }
 fn eom0() -> ferric_cc::eom_ccsd::EomCcsdConfig {
     ferric_cc::eom_ccsd::EomCcsdConfig::default()
+}
+fn adc0() -> ferric_cc::adc2::Adc2Config {
+    ferric_cc::adc2::Adc2Config::default()
 }
 fn npz0() -> ferric_rpa::property_bundle::PdepPropertyRequest {
     ferric_rpa::property_bundle::PdepPropertyRequest::default()
@@ -728,6 +733,13 @@ fn keys() -> Vec<Key> {
         key!("eom", "conv_tol", "Davidson residual norm per root", |_| v(eom0().conv_tol)),
         key!("eom", "max_iter", "Davidson iterations", |_| v(eom0().max_iter)),
         key!("eom", "max_space", "subspace columns before a collapse: max(g + 10 n_roots, 50), g = max(2 n_roots, n_roots + 8)", |_| n("63")),
+        // ---- [adc2]
+        key!("adc2", "n_roots", "lowest singlet excitations", |_| v(adc0().n_roots)),
+        key!("adc2", "conv_tol", "Davidson residual norm per root", |_| v(adc0().conv_tol)),
+        key!("adc2", "omega_tol", "Newton threshold on a root's energy, Hartree", |_| v(adc0().omega_tol)),
+        key!("adc2", "max_iter", "Davidson iterations per Newton step", |_| v(adc0().max_iter)),
+        key!("adc2", "max_newton", "Newton iterations per root", |_| v(adc0().max_newton)),
+        key!("adc2", "max_space", "subspace columns before a collapse: max(g + 10 n_roots, 50), g = max(2 n_roots, n_roots + 8)", |_| n("63")),
         // ---- [rpa]
         key!("rpa", "auxbasis", "RI auxiliary basis", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s(omitted_ri(&c.basis)) }),
         key!("rpa", "frozen_core", "as [mp2] frozen_core", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("0") }),
@@ -987,6 +999,8 @@ fn sections(c: &Ctx) -> Vec<&'static str> {
         "ccd",
         "ccsd(t)",
         "eom-ccsd",
+        "cc2",
+        "adc2",
         "linlccd",
         "drpa",
         "rpax",
@@ -1015,6 +1029,9 @@ fn sections(c: &Ctx) -> Vec<&'static str> {
     }
     if c.is(&["eom-ccsd"]) {
         out.push("eom");
+    }
+    if c.is(&["adc2"]) {
+        out.push("adc2");
     }
     if c.is(&[
         "pdep-rpa",

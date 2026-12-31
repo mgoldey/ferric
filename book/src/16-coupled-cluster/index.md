@@ -21,7 +21,9 @@ The chapter covers:
 9. strict ADC(2) singlet excitation energies, whose singles block is the
    symmetrized CC2 Jacobian at the MP1 amplitudes (@sec:adc2);
 10. strict ADC(3) singlet excitation energies, a non-symmetric
-    singles+doubles eigenproblem of EOM-CCSD's cost (@sec:adc3).
+    singles+doubles eigenproblem of EOM-CCSD's cost (@sec:adc3);
+11. closed-shell CC2, CCSD singles with first-order doubles at RI-MP2's cost per
+    iteration (@sec:cc2).
 
 Every solver reads canonical HF orbitals and RI integrals
 $(pq|rs) = \sum_P B^P_{pq}B^P_{rs}$ (section @sec:factorization-and-metric). The solvers read

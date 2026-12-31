@@ -11,7 +11,7 @@
 //! molecule ([`SECTIONS`]). The other
 //! sections are read by every run (`[molecule]`, `[basis]`, `[method]`,
 //! `[memory]`, `[parallel]`, `[gpu]`, `[precision]`, `[output]`) or have a
-//! closed check of their own (`[dft]`, `[local]`, `[ri]`, `[cc]`, `[eom]`,
+//! closed check of their own (`[dft]`, `[local]`, `[ri]`, `[cc]`, `[eom]`, `[adc2]`,
 //! `[md]`, `[pcm]`, `[cosmo]`). Runs that resolve their own plan from the raw
 //! text (`[cell]`, `[cdft]`, and the kinds whose row has no `keys`) check their
 //! sections there and are not in the table.
