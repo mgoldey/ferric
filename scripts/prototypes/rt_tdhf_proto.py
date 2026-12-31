@@ -37,9 +37,7 @@ class Model:
         self.jmat = self.eri.reshape(n * n, n * n)
         self.kmat = self.eri.transpose(0, 2, 1, 3).reshape(n * n, n * n)
         self.r = mol.intor("int1e_r")  # about the origin
-        self.znuc = sum(
-            mol.atom_charge(i) * mol.atom_coord(i) for i in range(mol.natm)
-        )
+        self.znuc = sum(mol.atom_charge(i) * mol.atom_coord(i) for i in range(mol.natm))
         self.drop_kq = drop_kq
         self.xc = xc
         if xc:
@@ -255,13 +253,17 @@ def main():
         # time reversal: forward then backward with -dt under the same field
         f = propagate(m, pulse, n, 0.1, 60)
         b = propagate(m, pulse, n, -0.1, 60, c0=f["c"], t0=6.0)
-        check("reversal: |D - D0|", np.abs(m.density(b["c"]) - m.density(m.c0)).max(), 1e-8)
+        check(
+            "reversal: |D - D0|",
+            np.abs(m.density(b["c"]) - m.density(m.c0)).max(),
+            1e-8,
+        )
 
         # energy after the pulse, three step sizes (pulse centre 3, sigma .5)
         short = gaussian(0.2, 0.6, 3.0, 0.5)
         drift = []
         for dt in (0.1, 0.05, 0.025):
-            r = propagate(m, short, n, dt, int(round(12.0 / dt)))
+            r = propagate(m, short, n, dt, round(12.0 / dt))
             after = r["e"][r["t"] >= 7.0]
             drift.append(np.ptp(after))
         orders = np.log2(np.array(drift[:-1]) / np.array(drift[1:]))
@@ -275,13 +277,17 @@ def main():
             r = propagate(m, pulse, n, 0.2 / sub, 30 * sub)
             err.append(np.abs(r["dip"][::sub] - ref).max())
         print(f"  |dipole - RK4| {err}")
-        check("converges to RK4 at dt^2", np.abs(np.log2(np.array(err[:-1]) / np.array(err[1:])) - 2).max(), 0.3)
+        check(
+            "converges to RK4 at dt^2",
+            np.abs(np.log2(np.array(err[:-1]) / np.array(err[1:])) - 2).max(),
+            0.3,
+        )
 
     print("== kick spectrum vs full TDHF (H2)")
     m = Model(H2)
     roots, osc = tddft_roots(m, 1)
     w1, a1, y1 = kick_modes(m, [0, 0, 1], 1e-4, 0.05, 1000)
-    w2, _, y2 = kick_modes(m, [0, 0, 1], 5e-5, 0.05, 1000)
+    _, _, y2 = kick_modes(m, [0, 0, 1], 5e-5, 0.05, 1000)
     check("H2 peak - TDHF root", abs(w1[np.argmax(np.abs(a1))] - roots[0]), 2e-4)
     check("H2 linearity", np.abs(y1 - 2 * y2).max() / np.abs(y1).max(), 1e-6)
     alpha = np.sum(a1 / w1) / 1e-4
@@ -292,7 +298,7 @@ def main():
     print("== water, z kick")
     m = Model(H2O)
     roots, osc = tddft_roots(m, 8)
-    w, a, y = kick_modes(m, [0, 0, 1], 1e-4, 0.05, 2000)
+    w, a, _ = kick_modes(m, [0, 0, 1], 1e-4, 0.05, 2000)
     bright = [(e, f) for e, f in zip(roots, osc) if f > 1e-3 and e < 1.5]
     z_bright = []
     for e, f in bright:

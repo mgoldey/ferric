@@ -53,6 +53,7 @@ LAYERS = [
             "ferric-cc",
             "ferric-ci",
             "ferric-tddft",
+            "ferric-rt",
             "ferric-gw",
             "ferric-pbc",
         ],
