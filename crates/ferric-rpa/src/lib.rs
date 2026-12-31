@@ -48,6 +48,8 @@ pub mod dispersion;
 pub mod dlpno_rpa;
 /// Imaginary-frequency quadrature evaluation and RPA correlation energy.
 pub mod energy;
+/// Full-range dRPA in imaginary time, whole or with local windows.
+pub mod imaginary_time;
 /// `ε̃(iω)⁻¹ − I` per quadrature node on the tensor store (memory or disk).
 pub mod inverse_dielectric;
 /// The panel-outer frequency loop: one dielectric accumulator per frequency
@@ -88,6 +90,8 @@ pub mod quadrature;
 pub mod response_modes;
 /// The distributed auxiliary response matrix and its log-determinant.
 pub mod ring_response;
+/// The names of the full-rank dRPA evaluations.
+pub mod rpa_route;
 pub mod rs_mp2_rpa;
 pub mod rs_mp2_rpa_local;
 /// Boys-screened B-tile construction for sparse chi0.

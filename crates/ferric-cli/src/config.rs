@@ -2684,6 +2684,16 @@ pub struct Mp2Cfg {
     /// `lr_local_fit`; `[rpa] trunc_thresh` above zero is refused with it (the response does
     /// not truncate). Omitted: the dense response.
     pub lr_propagator: Option<Vec<f64>>,
+    /// `drpa` without `[local]`: how the one full-rank energy is evaluated. `"log-det"`
+    /// (default), `"laplace"` / `"laplace:N"` (N = 3, 5, 7), `"imaginary-time"` or `"plasmon"`
+    /// (small molecules).
+    pub rpa_route: Option<String>,
+    /// `drpa`, `rpa_route = "imaginary-time"`: fit each localized occupied on the auxiliary
+    /// shells near it, `[inner, outer]` in Å. An approximation. Omitted: the global fit.
+    pub rpa_local_fit: Option<Vec<f64>>,
+    /// `drpa`, with `rpa_local_fit`: fade the occupied propagator over `[inner, outer]` in Å. An
+    /// approximation. Omitted: every pair of occupieds.
+    pub rpa_propagator: Option<Vec<f64>>,
     /// Bonded (shorter-range) terfc cutoff **r0(1)** in **Å**, used ONLY by
     /// `method.kind = "scs-mp2-2terfc"`. Omitted: 0.75 Å for aug-cc-pVTZ (the
     /// SCS-MP2(2terfc, aTZ) fit, J. Phys. Chem. B 118, 6519 (2014)); any other
@@ -2842,6 +2852,17 @@ pub enum AttRimp2Op {
     Terfc,
 }
 
+/// A `[inner, outer]` key of `[mp2]`, in Å.
+fn mp2_window(key: &str, v: &Option<Vec<f64>>) -> Result<Option<(f64, f64)>, String> {
+    match v.as_deref() {
+        None => Ok(None),
+        Some(&[a, b]) => Ok(Some((a, b))),
+        Some(_) => Err(format!(
+            "[mp2] {key} takes two numbers, [inner, outer] in Å"
+        )),
+    }
+}
+
 impl Mp2Cfg {
     /// `[mp2] omega`, Å⁻¹ (default 0.420).
     pub fn omega_per_angstrom(&self) -> f64 {
@@ -2990,6 +3011,39 @@ impl Mp2Cfg {
             .map_err(|e| format!("[mp2] {e}"))
     }
 
+    /// `[mp2] rpa_route` with its windows, checked.
+    pub fn full_rank_rpa(
+        &self,
+    ) -> Result<
+        (
+            ferric_rpa::rpa_route::RpaRoute,
+            ferric_rpa::imaginary_time::ImaginaryTime,
+        ),
+        String,
+    > {
+        use ferric_rpa::rpa_route::RpaRoute;
+        let route = self
+            .rpa_route
+            .as_deref()
+            .map_or(Ok(RpaRoute::default()), RpaRoute::parse)
+            .map_err(|e| format!("[mp2] rpa_route: {e}"))?;
+        let windows = ferric_rpa::imaginary_time::ImaginaryTime {
+            local_fit: mp2_window("rpa_local_fit", &self.rpa_local_fit)?,
+            propagator: mp2_window("rpa_propagator", &self.rpa_propagator)?,
+        };
+        if route != RpaRoute::ImaginaryTime && windows != Default::default() {
+            return Err(format!(
+                "[mp2] rpa_local_fit and rpa_propagator are windows of rpa_route = \
+                 \"imaginary-time\"; rpa_route = \"{}\" does not read them",
+                route.label()
+            ));
+        }
+        windows
+            .validate()
+            .map_err(|e| format!("[mp2] rpa_local_fit, rpa_propagator: {e}"))?;
+        Ok((route, windows))
+    }
+
     /// Whether any of the keys of the local long range is set.
     pub fn lr_local_set(&self) -> bool {
         self.lr_local_fit.is_some() || self.lr_propagator.is_some()
@@ -3001,15 +3055,6 @@ impl Mp2Cfg {
         &self,
         kind: &str,
     ) -> Result<Option<ferric_rpa::lr_local_fit::LrLocalFit>, String> {
-        let window = |key: &str, v: &Option<Vec<f64>>| -> Result<Option<(f64, f64)>, String> {
-            match v.as_deref() {
-                None => Ok(None),
-                Some(&[a, b]) => Ok(Some((a, b))),
-                Some(_) => Err(format!(
-                    "[mp2] {key} takes two numbers, [inner, outer] in Å"
-                )),
-            }
-        };
         if !self.lr_local_set() {
             return Ok(None);
         }
@@ -3019,9 +3064,9 @@ impl Mp2Cfg {
                  \"rs-mp2-rpa\" only; kind = \"{kind}\" would silently ignore them"
             ));
         }
-        let response = window("lr_propagator", &self.lr_propagator)?
+        let response = mp2_window("lr_propagator", &self.lr_propagator)?
             .map(|propagator| ferric_rpa::lr_local_response::LrLocalResponse { propagator });
-        let Some((inner, outer)) = window("lr_local_fit", &self.lr_local_fit)? else {
+        let Some((inner, outer)) = mp2_window("lr_local_fit", &self.lr_local_fit)? else {
             return Err(
                 "[mp2] lr_propagator needs lr_local_fit: the local response reads the \
                  local fit"
@@ -6063,6 +6108,15 @@ impl Config {
     /// `[mp2] lr_propagator` makes the long-range ring in imaginary time from the `[rpa]`
     /// frequency grid alone: `[rpa] trunc_thresh` would change the dense dRPA and nothing here.
     fn validate_local_response_rpa(&self, kind: &str) -> Result<(), String> {
+        self.mp2.full_rank_rpa()?;
+        let route_keys = self.mp2.rpa_route.is_some() || self.mp2.rpa_local_fit.is_some();
+        if route_keys && matches!(self.local_model(), Ok(Some(_))) {
+            return Err(
+                "[mp2] rpa_route and its windows choose how the full-rank dRPA is evaluated; \
+                 [local] runs the amplitude solver, which reads none of them"
+                    .to_string(),
+            );
+        }
         let truncates = self.rpa.trunc_thresh.is_some_and(|t| t > 0.0);
         if kind == "rs-mp2-rpa" && self.mp2.lr_propagator.is_some() && truncates {
             return Err(
@@ -17279,6 +17333,69 @@ mod cli_wired_keys_tests {
             &cfg("att-rimp2", "energy", 1, "[mp2]\nrings = \"all\"\n"),
             "rs-mp2-rpa\" only",
         );
+    }
+
+    /// `[mp2] rpa_route` and its windows: parsed strictly, read by `drpa` without `[local]`.
+    #[test]
+    fn rpa_route_is_strict_and_belongs_to_the_full_rank_drpa() {
+        use ferric_rpa::rpa_route::RpaRoute;
+        let parsed = |kind: &str, mp2: &str, rest: &str| {
+            let c = cfg(kind, "energy", 1, &format!("[mp2]\n{mp2}\n{rest}"));
+            c.validate_cli_wired_keys()
+                .and_then(|()| c.mp2.full_rank_rpa())
+        };
+        assert_eq!(parsed("drpa", "", "").unwrap().0, RpaRoute::LogDet);
+        let (route, windows) = parsed(
+            "drpa",
+            "rpa_route = \"imaginary-time\"\nrpa_local_fit = [6.0, 9.0]\nrpa_propagator = [8.0, 10.0]",
+            "",
+        )
+        .unwrap();
+        assert_eq!(route, RpaRoute::ImaginaryTime);
+        assert_eq!(windows.local_fit, Some((6.0, 9.0)));
+        assert_eq!(windows.propagator, Some((8.0, 10.0)));
+        let time = "rpa_route = \"imaginary-time\"\n";
+        for (kind, mp2, rest, word) in [
+            (
+                "drpa",
+                "rpa_route = \"time\"".to_string(),
+                "",
+                "unknown route",
+            ),
+            (
+                "drpa",
+                "rpa_local_fit = [6.0, 9.0]".into(),
+                "",
+                "imaginary-time",
+            ),
+            (
+                "drpa",
+                format!("{time}rpa_local_fit = [6.0]"),
+                "",
+                "two numbers",
+            ),
+            (
+                "drpa",
+                format!("{time}rpa_local_fit = [9.0, 6.0]"),
+                "",
+                "inner < outer",
+            ),
+            (
+                "drpa",
+                format!("{time}rpa_propagator = [8.0, 10.0]"),
+                "",
+                "needs the local-fit",
+            ),
+            (
+                "drpa",
+                time.into(),
+                "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-5\n",
+                "[local]",
+            ),
+        ] {
+            let e = parsed(kind, &mp2, rest).unwrap_err();
+            assert!(e.contains(word), "{mp2}: {e}");
+        }
     }
 
     #[test]

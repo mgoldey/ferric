@@ -803,7 +803,10 @@ pub(crate) static METHODS: &[MethodEntry] = &[
              variant exists in the CLI (open-shell RPA is kind = \"pdep-rpa\")",
         ),
         local: true,
-        keys: mp2_keys(&[MP2_COMMON]),
+        keys: mp2_keys(&[
+            MP2_COMMON,
+            &["rpa_route", "rpa_local_fit", "rpa_propagator"],
+        ]),
         logs_result: true,
         preflight: Some(crate::preflight_exact_drpa),
         local_memory: Some(|_, model, _, _| {

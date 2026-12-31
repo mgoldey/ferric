@@ -73,6 +73,26 @@ def test_the_laplace_route(water, n):
         assert not any("aplace" in str(a) for a in exact.certificate["approximations"])
 
 
+def test_the_imaginary_time_route(water):
+    kw = {"frozen_core": 1, **TIGHT}
+    exact = ferric.run_rpa(*water, **kw)
+    r = ferric.run_imaginary_time_rpa(*water, **kw)
+    assert r.route == "imaginary-time"
+    assert abs(r.e_rpa - exact.e_rpa) < 5e-8
+    np.testing.assert_array_equal(r.quad_freqs, exact.quad_freqs)
+    names = {a["name"] for a in r.certificate["approximations"]}
+    assert "imaginary-time" in names and "local-rpa" not in names
+    # Windows that hold the molecule leave nothing out; narrow ones do, and say so.
+    wide = ferric.run_rpa(
+        *water, route="imaginary-time", local_fit=(50, 60), propagator=(50, 60), **kw
+    )
+    assert abs(wide.e_rpa - r.e_rpa) < 1e-8
+    narrow = ferric.run_rpa(*water, route="imaginary-time", local_fit=(0.3, 0.9), **kw)
+    assert abs(narrow.e_rpa - r.e_rpa) > 1e-6
+    names = {a["name"] for a in narrow.certificate["approximations"]}
+    assert "local-rpa" in names
+
+
 @pytest.mark.parametrize("reference", ["uhf", "rohf"])
 def test_open_shell(reference):
     s = _system(OH, 2)
@@ -110,6 +130,10 @@ def test_gradient_is_run_pdep_rpas(water):
         ({"route": "plasmon", "n_quad": 20}, "no frequency grid"),
         ({"n_quad": 0}, "at least 1"),
         ({"route": "laplace", "with_gradient": True}, "log-det"),
+        ({"local_fit": (6, 9)}, "imaginary-time"),
+        ({"route": "imaginary-time", "local_fit": (9, 6)}, "local-fit window"),
+        ({"route": "imaginary-time", "propagator": (8, 10)}, "needs the local-fit"),
+        ({"route": "imaginary-time", "with_gradient": True}, "log-det"),
         ({"k_builder": "cosx", "with_gradient": True}, "run_rpa: with_gradient"),
     ],
 )

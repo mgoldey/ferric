@@ -138,6 +138,28 @@ pub fn plasmon_certificate(reference: &Certificate, aux: &str, frozen_core: usiz
     )
 }
 
+/// Full-range dRPA in imaginary time ([`crate::imaginary_time`]).
+pub fn imaginary_time_certificate(
+    reference: &Certificate,
+    aux: &str,
+    cfg: &PdepRpaConfig,
+    setting: &crate::imaginary_time::ImaginaryTime,
+    r: &crate::imaginary_time::ImaginaryTimeEnergy,
+) -> Certificate {
+    let op = ferric_integrals::operator::Operator::coulomb();
+    let c = ri_correlation_certificate("drpa", reference, aux, cfg.frozen_core, &op)
+        .with_approximation("frequency-quadrature", cfg.quadrature.label())
+        .with_approximation("imaginary-time", r.counts.describe_grid())
+        .with_route(
+            "rpa-energy",
+            "aux-basis log-det of the response function summed over imaginary times",
+        );
+    match setting.describe() {
+        Some(windows) => c.with_approximation("local-rpa", windows),
+        None => c,
+    }
+}
+
 /// Record a Laplace energy denominator; the exact one is not an approximation.
 fn with_denominator(c: Certificate, cfg: &PdepRpaConfig) -> Certificate {
     match cfg.chi0_backend {

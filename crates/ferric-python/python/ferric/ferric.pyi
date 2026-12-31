@@ -3828,7 +3828,7 @@ class RpaResult:
     def total_energy(self) -> float: ...
     @property
     def route(self) -> str:
-        """``"log-det"``, ``"laplace:N"`` or ``"plasmon"``."""
+        """``"log-det"``, ``"laplace:N"``, ``"imaginary-time"`` or ``"plasmon"``."""
         ...
 
     @property
@@ -9294,6 +9294,8 @@ def run_rpa(
     auxbasis: BasisSet | None = None,
     *,
     route: str | None = None,
+    local_fit: tuple[float, float] | None = None,
+    propagator: tuple[float, float] | None = None,
     frozen_core: int | str | None = None,
     n_quad: int | None = None,
     quadrature: str | None = None,
@@ -9329,6 +9331,13 @@ def run_rpa(
       the energy denominator as a sum of exponentials in imaginary time, used at
       the low frequencies its points cover, with the exact denominator above
       them. Same cost as "log-det".
+    - "imaginary-time": the same integral with the whole response function
+      summed over 12 to 30 imaginary times. ``local_fit=(inner, outer)`` fits
+      each localized occupied orbital on the auxiliary shells near it: whole
+      within ``inner`` Angstrom of its centre, absent beyond ``outer``.
+      ``propagator=(inner, outer)`` does the same for the pairs of occupied
+      orbitals and needs ``local_fit``. Both are approximations, off unless
+      given; (6, 9) with (8, 10) changed octane / def2-SVP by 2.2e-6 Hartree.
     - "plasmon": half the sum of the RPA excitation energies minus their
       uncoupled values, from one dense eigenvalue problem over all (occupied,
       virtual) pairs. No frequency grid. For small molecules: memory grows as
@@ -9375,8 +9384,8 @@ def run_u_rpa(
     """run_rpa for an open shell: direct RPA from the spin-summed response
     Pi_alpha + Pi_beta on a UHF reference (default) or a ROHF one
     (``reference="rohf"``, whose second-order singles are ``e_singles`` and part
-    of ``total_energy``). ``route``, the grid and the reference keywords are
-    run_rpa's; ``scf_mom_after_iter`` is run_uhf's mom_after_iter. No gradient.
+    of ``total_energy``). ``route`` (all but "imaginary-time"), the grid and the
+    reference keywords are run_rpa's; ``scf_mom_after_iter`` is run_uhf's mom_after_iter. No gradient.
     For the dielectric eigenmodes, their truncation, or a starting density use
     run_u_pdep_rpa.
     """
@@ -9394,6 +9403,19 @@ def run_laplace_rpa(
     energy with the energy denominator as a sum of exponentials in imaginary
     time. Dense matrices, nothing local or truncated. Every other keyword of
     run_rpa is accepted.
+    """
+    ...
+
+def run_imaginary_time_rpa(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet | None = None,
+    **kwargs: Any,
+) -> RpaResult:
+    """``run_rpa(route="imaginary-time")``: the RPA energy with the response
+    function summed over imaginary times. ``local_fit`` and ``propagator``,
+    windows in Angstrom, make it local; without them nothing is left out. Every
+    other keyword of run_rpa is accepted.
     """
     ...
 

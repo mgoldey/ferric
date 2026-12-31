@@ -1,5 +1,6 @@
-//! The local response of the small-set long range, in imaginary time: the dRPA ring and its
-//! second-order term from the local fit coefficients, with no solve.
+//! The dRPA ring and its second-order term in imaginary time from fit coefficients, with no
+//! solve: the long range of `rs-mp2-rpa` in its small set, and the full range
+//! ([`crate::imaginary_time`]).
 //! Derivation: `book/src/26-rs-mp2-rpa/10-imaginary-time.md`.
 //!
 //! With the coefficients `c_j` of the Boys-localized occupieds (rows: the functions of the fit
@@ -17,7 +18,7 @@
 //! eigenvalues of `χ`, as in the dense route. Everything is real.
 
 use crate::config::QuadratureConfig;
-use crate::lr_local_fit::{with_local_fit, LrLocalFit};
+use crate::lr_local_fit::{with_local_fit, FitOf, LrLocalFit};
 use crate::quadrature::{grid_of_reference, FrequencyGrid};
 use crate::sternheimer::syrk_upper_one_call;
 use crate::time_quadrature::{time_grid, TimeGrid};
@@ -29,7 +30,6 @@ use ferric_core::orbitals::OrbitalSpaces;
 use ferric_core::units::ANGSTROM_TO_BOHR;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
-use ferric_integrals::operator::Operator;
 use ferric_mp2::cutoff::smoothstep;
 use ferric_mp2::local_fit_factor::OccupiedCoefficients;
 use ferric_scf::ScfResult;
@@ -242,13 +242,14 @@ fn segments_of(c: &dyn OccupiedCoefficients, order: &[usize], n: usize) -> Vec<S
     segments
 }
 
-fn plan(data: &ResponseData<'_>, window: (f64, f64)) -> Result<Plan, FerricError> {
+/// `window` is the fade of the propagator (Bohr); `None` keeps every pair of occupieds whole.
+fn plan(data: &ResponseData<'_>, window: Option<(f64, f64)>) -> Result<Plan, FerricError> {
     let c = data.coefficients;
     let no = c.occupieds();
     let order = rank_order(data.occupied_centres)?;
     let centres: Vec<&[f64; 3]> = order.iter().map(|&j| &data.occupied_centres[j]).collect();
     let fades = Array2::from_shape_fn((no, no), |(a, b)| {
-        fade(distance(centres[a], centres[b]), window)
+        window.map_or(1.0, |w| fade(distance(centres[a], centres[b]), w))
     });
     let segments = segments_of(c, &order, data.dress.ncols());
     let mut domain = vec![Vec::new(); no];
@@ -549,18 +550,19 @@ impl TimeWork<'_> {
     }
 }
 
-/// The ring of the local response in imaginary time, and its second-order term.
+/// The ring of the local response in imaginary time, and its second-order term. Without
+/// `windows` the propagator is whole.
 pub fn local_ring(
     data: &ResponseData<'_>,
-    windows: &LrLocalResponse,
+    windows: Option<&LrLocalResponse>,
     grid: &FrequencyGrid,
 ) -> Result<LocalRing, FerricError> {
-    windows.validate()?;
+    windows.map_or(Ok(()), LrLocalResponse::validate)?;
     let started = std::time::Instant::now();
-    let window = {
-        let (a, b) = windows.propagator;
+    let window = windows.map(|w| {
+        let (a, b) = w.propagator;
         (a * ANGSTROM_TO_BOHR, b * ANGSTROM_TO_BOHR)
-    };
+    });
     let clock = std::time::Instant::now();
     let (times, mu) = grid_and_shift(data, grid)?;
     let grid_seconds = clock.elapsed().as_secs_f64();
@@ -640,11 +642,11 @@ fn hold_response(
         .sum();
     Ok(ResponseHold {
         _coefficients_and_sums: ferric_core::memory::pool::reserve_global(
-            "rs-mp2-rpa local response (segment coefficients, sums of all times)",
+            "imaginary-time RPA response (segment coefficients, sums of all times)",
             8 * (fit + nk * n * n),
         )?,
         _propagators: ferric_core::memory::pool::count_global(
-            "rs-mp2-rpa local response (propagators)",
+            "imaginary-time RPA response (propagators)",
             8 * nk * (no * no + nv),
         ),
     })
@@ -666,7 +668,7 @@ fn grid_and_shift(
         .fold(f64::NEG_INFINITY, f64::max);
     if lowest <= top {
         return Err(FerricError::General(format!(
-            "lr_local_response: the lowest virtual {lowest} is not above the highest occupied {top}"
+            "imaginary-time RPA response: the lowest virtual {lowest} is not above the highest occupied {top}"
         )));
     }
     let times = time_grid(
@@ -681,7 +683,7 @@ fn time_sums(
     work: &TimeWork<'_>,
     counts: &mut ResponseCounts,
 ) -> Result<Vec<Array2<f64>>, FerricError> {
-    const WHAT: &str = "rs-mp2-rpa local response: the sum of one time";
+    const WHAT: &str = "imaginary-time RPA response: the sum of one time";
     let (n, nk) = (work.n, work.o.len());
     let m = work.longest_reach();
     let elements = |x: usize| 8 * x;
@@ -735,7 +737,8 @@ fn frequency_terms(
     let lambda = eigvalsh_dc(&chi, Uplo::Upper)?;
     if lambda.iter().any(|&l| l <= -1.0) {
         return Err(FerricError::General(
-            "lr_local_response: the response function has an eigenvalue at or below -1".into(),
+            "imaginary-time RPA response: the response function has an eigenvalue at or below -1"
+                .into(),
         ));
     }
     let dielectric: Vec<f64> = lambda.iter().map(|l| 1.0 + l).collect();
@@ -755,7 +758,7 @@ fn log_dets(
     sums: (&TimeGrid, &[Array2<f64>]),
     counts: &mut ResponseCounts,
 ) -> Result<(f64, f64), FerricError> {
-    const WHAT: &str = "rs-mp2-rpa local response: the response function of one frequency";
+    const WHAT: &str = "imaginary-time RPA response: the response function of one frequency";
     let clock = std::time::Instant::now();
     let (n, rows) = (data.dress.ncols(), data.dress.nrows());
     let width = WorkerWidth::beside_live(8 * (n * n + 2 * rows * n + 4 * rows * rows), 0, None);
@@ -777,12 +780,13 @@ fn log_dets(
     Ok((ring, second))
 }
 
-/// The local ring of `op` in the aux set `dfbs` from the local fits of `fit_setting`.
+/// The local ring of the interaction `of` in the aux set `dfbs` from the local fits of
+/// `fit_setting`.
 pub(crate) fn local_terms(
     bases: (&PreparedBasis, &PreparedBasis),
-    op: Operator,
+    of: FitOf,
     reference: (&ScfResult, &OrbitalSpaces, &Molecule),
-    settings: (&LrLocalFit, &LrLocalResponse, &QuadratureConfig),
+    settings: (&LrLocalFit, Option<&LrLocalResponse>, &QuadratureConfig),
     (budget, frozen_core): (usize, usize),
 ) -> Result<LocalRing, FerricError> {
     let (rhf, spaces, mol) = reference;
@@ -793,7 +797,7 @@ pub(crate) fn local_terms(
     let started = std::time::Instant::now();
     let mut ring = with_local_fit(
         bases,
-        op,
+        of,
         (rhf, spaces),
         (fit_setting, budget),
         |fits, p| {

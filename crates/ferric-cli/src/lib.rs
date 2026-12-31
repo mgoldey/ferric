@@ -6302,10 +6302,80 @@ fn print_frequency_grid(
     Ok(grid)
 }
 
-/// Exact `drpa` (no `[local]`): `ferric_rpa::exact_drpa_config` through
-/// `ferric_rpa::run_pdep_rpa_energy`, which takes the aux-basis log-det route
-/// (no static eigensolve, nothing truncated). The log, the printout and the
-/// certificate name the route.
+/// One full-rank dRPA energy and what the printout and the log say of it.
+struct FullRankDrpa {
+    e_corr: f64,
+    route: String,
+    /// `None` for the plasmon formula, which integrates nothing.
+    grid: Option<ferric_rpa::quadrature::FrequencyGrid>,
+    grid_line: Option<String>,
+    certificate: Certificate,
+}
+
+impl FullRankDrpa {
+    fn grid_text(&self) -> String {
+        self.grid_line
+            .as_ref()
+            .map_or(String::new(), |g| format!("{g}; "))
+    }
+}
+
+/// The energy of `result` by `[mp2] rpa_route`.
+fn full_rank_drpa(
+    cfg: &Config,
+    dfbs: &ferric_scf::PreparedAux<'_>,
+    result: &ferric_scf::result::ScfResult,
+    (aux_name, scf_cert): (&str, &Certificate),
+    budget: Option<usize>,
+) -> Result<FullRankDrpa, CliError> {
+    use ferric_rpa::{certificate as certs, rpa_route::RpaRoute};
+    let (route, windows) = cfg.mp2.full_rank_rpa().map_err(CliError::Msg)?;
+    let sys = dfbs.system();
+    let core = cfg.mp2.frozen_core.resolve(sys.mol());
+    let rpa_cfg = PdepRpaConfig {
+        chi0_backend: route.chi0_backend(),
+        ..ferric_rpa::exact_drpa_config(core, budget)
+    };
+    let hint = |e| CliError::verbatim(format!("error: {e}\n{EXACT_DRPA_MEMORY_HINT}"));
+    if route == RpaRoute::Plasmon {
+        let r = ferric_rpa::plasmon::plasmon_rpa_on(dfbs, result, core, budget).map_err(hint)?;
+        return Ok(FullRankDrpa {
+            e_corr: r.e_rpa,
+            route: format!("plasmon formula over {} excitations", r.n_excitations),
+            grid: None,
+            grid_line: None,
+            certificate: certs::plasmon_certificate(scf_cert, aux_name, core),
+        });
+    }
+    let grid = frequency_grid(&rpa_cfg, sys.mol(), result)?;
+    let grid_line = Some(grid.describe(&rpa_cfg.quadrature));
+    let (e_corr, text, certificate) = if route == RpaRoute::ImaginaryTime {
+        let r = ferric_rpa::imaginary_time::imaginary_time_rpa_on(dfbs, result, &rpa_cfg, &windows)
+            .map_err(hint)?;
+        let left_out = windows.describe().unwrap_or("nothing local".into());
+        let text = format!("imaginary time ({}; {left_out})", r.counts.describe_grid());
+        let c = certs::imaginary_time_certificate(scf_cert, aux_name, &rpa_cfg, &windows, &r);
+        (r.e_rpa, text, c)
+    } else {
+        let r = ferric_rpa::run_pdep_rpa_energy_on(dfbs, result, &rpa_cfg).map_err(hint)?;
+        let mut text = r.route.describe();
+        if route != RpaRoute::LogDet {
+            text = format!("{text}, {} denominator", route.label());
+        }
+        let c = certs::exact_drpa_certificate(scf_cert, aux_name, &sys.op(), &rpa_cfg, &r);
+        (r.e_rpa, text, c)
+    };
+    Ok(FullRankDrpa {
+        e_corr,
+        route: text,
+        grid: Some(grid),
+        grid_line,
+        certificate,
+    })
+}
+
+/// Full-rank `drpa` (no `[local]`) by the route of `[mp2] rpa_route`. The log, the printout and
+/// the certificate name the route.
 fn run_exact_drpa(
     cfg: &Config,
     sys: &PreparedSystem,
@@ -6314,39 +6384,36 @@ fn run_exact_drpa(
     budget_bytes: Option<usize>,
     scf_cert: &Certificate,
 ) -> Result<(), CliError> {
-    let (mol, op) = (sys.mol(), sys.op());
     let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
-    let rpa_cfg = ferric_rpa::exact_drpa_config(cfg.mp2.frozen_core.resolve(mol), budget_bytes);
-    let r = ferric_rpa::run_pdep_rpa_energy_on(&dfbs, result, &rpa_cfg)
-        .map_err(|e| CliError::verbatim(format!("error: {e}\n{EXACT_DRPA_MEMORY_HINT}")))?;
-    let route = r.route.describe();
+    let run = full_rank_drpa(cfg, &dfbs, result, (&aux_name, scf_cert), budget_bytes)?;
+    let (route, e_corr) = (&run.route, run.e_corr);
     eprintln!("[ferric] RPA energy route: {route}");
-    let grid = frequency_grid(&rpa_cfg, mol, result)?;
-    let e_total = result.energy + r.e_rpa;
+    let e_total = result.energy + e_corr;
     println!("{}", model_label("dRPA", None));
     println!("  basis / aux           = {} / {aux_name}", bs.name);
     println!("  RHF energy            = {:.10} Ha", result.energy);
-    println!("  E_corr(dRPA)          = {:.10} Ha", r.e_rpa);
+    println!("  E_corr(dRPA)          = {:.10} Ha", e_corr);
     println!("  total energy          = {e_total:.10} Ha");
-    println!("  route: {route}; {}", grid.describe(&rpa_cfg.quadrature));
-    let cert = print_certificate(&ferric_rpa::certificate::exact_drpa_certificate(
-        scf_cert, &aux_name, &op, &rpa_cfg, &r,
-    ));
+    println!("  route: {}{route}", run.grid_text());
+    let cert = print_certificate(&run.certificate);
     if let Some(rl) = ferric_scf::runlog::log() {
         rl.result(
             "drpa",
             e_total,
             serde_json::json!({
                 "eps": 0.0,
-                "e_corr": r.e_rpa,
+                "e_corr": e_corr,
                 "e_corr_plasmon_canonical": serde_json::Value::Null,
                 "converged": true,
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,
                 "local": serde_json::Value::Null,
                 "route": route,
-                "quadrature_points": rpa_cfg.quadrature.n_points,
-                "quadrature_error_estimate": grid.estimate.map(|b| b.relative_error),
+                "quadrature_points": run.grid.as_ref().map(|g| g.freqs.len()),
+                "quadrature_error_estimate": run
+                    .grid
+                    .as_ref()
+                    .and_then(|g| g.estimate.map(|b| b.relative_error)),
                 "certificate": cert,
             }),
         );
@@ -6804,12 +6871,30 @@ fn preflight_exact_drpa(
     sys: &PreparedSystem,
     budget: Option<usize>,
 ) -> Result<(), CliError> {
+    use ferric_rpa::rpa_route::RpaRoute;
     let mol = sys.mol();
     if !matches!(cfg.local_model(), Ok(None)) {
         return Ok(());
     }
     let (_, dfbs) = correlation_aux(cfg, sys)?;
-    let rpa_cfg = ferric_rpa::exact_drpa_config(cfg.mp2.frozen_core.resolve(mol), budget);
+    let core = cfg.mp2.frozen_core.resolve(mol);
+    let (route, windows) = cfg.mp2.full_rank_rpa().map_err(CliError::Msg)?;
+    if matches!(route, RpaRoute::Plasmon | RpaRoute::ImaginaryTime) {
+        let nmo = ferric_scf::lindep::retained_orbitals(sys.basis())?;
+        let sizes = (nmo, dfbs.basis().nbasis());
+        return if route == RpaRoute::Plasmon {
+            ferric_rpa::plasmon::plasmon_preflight(mol, false, sizes, core, budget)
+        } else {
+            ferric_rpa::imaginary_time::imaginary_time_preflight(mol, sizes, core, &windows, budget)
+        }
+        .map_err(|e| {
+            CliError::verbatim(format!(
+                "error: {e}; refused before the SCF.\n[mp2] rpa_route = \"log-det\" gives the \
+                 same energy in less memory"
+            ))
+        });
+    }
+    let rpa_cfg = ferric_rpa::exact_drpa_config(core, budget);
     let charge = ferric_rpa::aux_route_charge_on(&dfbs, &rpa_cfg)?;
     let have = ferric_core::memory::resolve_budget(budget);
     if charge.total > have.bytes {

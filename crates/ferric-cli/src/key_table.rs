@@ -1220,6 +1220,7 @@ mod tests {
             "[mp2] oo_level_shift",
             "[mp2] oo_max_iter",
             "[mp2] rings",
+            "[mp2] rpa_route",
         ];
         let want = by_kind.into_iter().chain(refused_elsewhere);
         let want: std::collections::BTreeSet<_> = want.map(String::from).collect();

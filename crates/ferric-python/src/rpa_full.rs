@@ -1,5 +1,5 @@
-//! Full-rank RPA under its own names: `run_rpa`, `run_u_rpa` and the two
-//! shorthands `run_laplace_rpa` / `run_plasmon_rpa`. Nothing here computes or
+//! Full-rank RPA under its own names: `run_rpa`, `run_u_rpa` and the shorthands
+//! `run_laplace_rpa`, `run_imaginary_time_rpa` and `run_plasmon_rpa`. Nothing here computes or
 //! truncates dielectric eigenmodes; that is `run_pdep_rpa`.
 
 use super::*;
@@ -7,7 +7,8 @@ use crate::frozen_core::FrozenCoreArg;
 use crate::reference_file::{solve_rhf_reference, with_read_route, ReferenceFile};
 use crate::rpa::{pdep_rpa_total_gradient, refuse_pdep_rpa_gradient, GradientScope};
 use ferric_core::certificate::Certificate;
-use ferric_rpa::config::Chi0Backend;
+use ferric_rpa::imaginary_time::{imaginary_time_preflight, imaginary_time_rpa_on, ImaginaryTime};
+use ferric_rpa::rpa_route::RpaRoute as Route;
 use ferric_scf::result::ScfResult;
 use ferric_scf::PreparedAux;
 use pyo3::types::PyDict;
@@ -18,48 +19,39 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_rpa, m)?)?;
     m.add_function(wrap_pyfunction!(run_u_rpa, m)?)?;
     m.add_function(wrap_pyfunction!(run_laplace_rpa, m)?)?;
+    m.add_function(wrap_pyfunction!(run_imaginary_time_rpa, m)?)?;
     m.add_function(wrap_pyfunction!(run_plasmon_rpa, m)?)?;
     Ok(())
 }
 
-/// `route=`: how the one full-rank dRPA energy is evaluated.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Route {
-    /// The frequency integral of `ln det(1 + Pi) - tr Pi`.
-    LogDet,
-    /// The same integral with a Laplace energy denominator of this many points.
-    Laplace(usize),
-    /// The plasmon formula.
-    Plasmon,
+/// `route=`, checked before the SCF.
+fn parse_route(who: &str, raw: Option<&str>) -> PyResult<Route> {
+    raw.map_or(Ok(Route::default()), Route::parse)
+        .map_err(|e| crate::errors::input_err(format!("{who}: {e}")))
 }
 
-impl Route {
-    fn parse(who: &str, raw: Option<&str>) -> PyResult<Self> {
-        let name = raw.unwrap_or("log-det").trim().to_ascii_lowercase();
-        match name.as_str() {
-            "log-det" => return Ok(Self::LogDet),
-            "plasmon" => return Ok(Self::Plasmon),
-            _ => {}
-        }
-        if name.starts_with("laplace") {
-            if let Ok(Chi0Backend::Laplace { n_quad }) = Chi0Backend::parse_config_str(Some(&name))
-            {
-                return Ok(Self::Laplace(n_quad));
-            }
-        }
-        Err(crate::errors::input_err(format!(
-            "{who}: unknown route {name:?}; expected \"log-det\", \"laplace\", \"laplace:N\" \
-             (N = 3, 5 or 7) or \"plasmon\""
-        )))
+/// `local_fit=` and `propagator=`: read by the imaginary-time route only.
+fn parse_windows(
+    who: &str,
+    route: Route,
+    local_fit: Option<(f64, f64)>,
+    propagator: Option<(f64, f64)>,
+) -> PyResult<ImaginaryTime> {
+    let windows = ImaginaryTime {
+        local_fit,
+        propagator,
+    };
+    if route != Route::ImaginaryTime && windows != ImaginaryTime::default() {
+        return Err(crate::errors::input_err(format!(
+            "{who}: local_fit and propagator are windows of route=\"imaginary-time\"; \
+             route={:?} does not read them",
+            route.label()
+        )));
     }
-
-    fn label(self) -> String {
-        match self {
-            Self::LogDet => "log-det".into(),
-            Self::Laplace(n) => format!("laplace:{n}"),
-            Self::Plasmon => "plasmon".into(),
-        }
-    }
+    windows
+        .validate()
+        .map_err(|e| crate::errors::input_err(format!("{who}: {e}")))?;
+    Ok(windows)
 }
 
 /// The frequency-grid keywords.
@@ -99,10 +91,7 @@ impl Grid<'_> {
         .for_rpa()?;
         Ok(ferric_rpa::PdepRpaConfig {
             need_eigenvalues_freq: false,
-            chi0_backend: match route {
-                Route::Laplace(n_quad) => Chi0Backend::Laplace { n_quad },
-                _ => Chi0Backend::Dense,
-            },
+            chi0_backend: route.chi0_backend(),
             ..cfg
         })
     }
@@ -124,7 +113,7 @@ pub(crate) struct PyRpaResult {
     e_singles: Option<f64>,
     #[pyo3(get)]
     total_energy: f64,
-    /// "log-det", "laplace:N" or "plasmon".
+    /// "log-det", "laplace:N", "imaginary-time" or "plasmon".
     #[pyo3(get)]
     route: String,
     quad_freqs: Vec<f64>,
@@ -171,33 +160,32 @@ impl PyRpaResult {
 struct Job<'a> {
     who: &'static str,
     route: Route,
+    windows: ImaginaryTime,
     cfg: ferric_rpa::PdepRpaConfig,
     aux_name: &'a str,
 }
 
 impl Job<'_> {
-    /// The plasmon route's memory check, before the reference SCF.
+    /// The memory check of the routes that hold more than the log-det, before the reference SCF.
     fn preflight(&self, dfbs: &PreparedAux<'_>, unrestricted: bool) -> PyResult<()> {
-        if self.route != Route::Plasmon {
+        if !matches!(self.route, Route::Plasmon | Route::ImaginaryTime) {
             return Ok(());
         }
         let sys = dfbs.system();
         let nmo = ferric_scf::lindep::retained_orbitals(sys.basis()).map_err(make_err)?;
-        let check = |budget| {
-            let sizes = (nmo, dfbs.basis().nbasis());
-            ferric_rpa::plasmon::plasmon_preflight(
-                sys.mol(),
-                unrestricted,
-                sizes,
-                self.cfg.frozen_core,
-                budget,
-            )
+        let sizes = (nmo, dfbs.basis().nbasis());
+        let (mol, core) = (sys.mol(), self.cfg.frozen_core);
+        let check = |budget| match self.route {
+            Route::Plasmon => {
+                ferric_rpa::plasmon::plasmon_preflight(mol, unrestricted, sizes, core, budget)
+            }
+            _ => imaginary_time_preflight(mol, sizes, core, &self.windows, budget),
         };
         // Without a limit, only a bad frozen core is left to report.
         check(Some(usize::MAX)).map_err(make_err)?;
         check(self.cfg.memory_budget_bytes).map_err(|e| {
             pyo3::exceptions::PyMemoryError::new_err(format!(
-                "{e}\n{}: route=\"log-det\" gives the same energy in far less memory",
+                "{e}\n{}: route=\"log-det\" gives the same energy in less memory",
                 self.who
             ))
         })
@@ -234,6 +222,23 @@ impl Job<'_> {
             );
             return Ok(out(r.e_rpa, r.e_singles, c));
         }
+        if self.route == Route::ImaginaryTime {
+            let r = py
+                .detach(|| imaginary_time_rpa_on(dfbs, scf, cfg, &self.windows))
+                .map_err(make_err)?;
+            let c = ferric_rpa::certificate::imaginary_time_certificate(
+                reference,
+                self.aux_name,
+                cfg,
+                &self.windows,
+                &r,
+            );
+            return Ok(PyRpaResult {
+                quad_freqs: r.grid.freqs,
+                quad_weights: r.grid.weights,
+                ..out(r.e_rpa, None, c)
+            });
+        }
         let r = py
             .detach(|| match scf.spin {
                 ferric_scf::Spin::Restricted => ferric_rpa::run_pdep_rpa_energy_on(dfbs, scf, cfg),
@@ -263,6 +268,13 @@ impl Job<'_> {
 ///   the energy denominator as a sum of exponentials in imaginary time. It is
 ///   used at the low frequencies its points cover and the exact denominator
 ///   above them. Same cost as "log-det".
+/// - "imaginary-time": the same integral with the whole response function summed
+///   over 12 to 30 imaginary times. `local_fit=(inner, outer)` fits each localized
+///   occupied orbital on the auxiliary shells near it: whole within `inner`
+///   Angstrom of its centre, absent beyond `outer`. `propagator=(inner, outer)`
+///   does the same for the pairs of occupied orbitals and needs `local_fit`. Both
+///   are approximations, off unless given; (6, 9) with (8, 10) changed octane /
+///   def2-SVP by 2.2e-6 Hartree.
 /// - "plasmon": half the sum of the RPA excitation energies minus their
 ///   uncoupled values, from one dense eigenvalue problem over all
 ///   (occupied, virtual) pairs. No frequency grid; for small molecules (memory
@@ -278,7 +290,7 @@ impl Job<'_> {
 /// them; `run_drpa` solves the same energy by the ring amplitude equations.
 #[pyfunction]
 #[pyo3(signature = (
-    mol, basis_set, auxbasis=None, *, route=None,
+    mol, basis_set, auxbasis=None, *, route=None, local_fit=None, propagator=None,
     frozen_core=None, n_quad=None, quadrature=None, u0=None,
     k_builder=None, df_j_aux=None, df_k_aux=None, memory_budget_gb=None,
     point_charges=None, external_field=None, solvent=None, pcm_lebedev_order=None,
@@ -294,6 +306,8 @@ pub(crate) fn run_rpa(
     basis_set: &PyBasisSet,
     auxbasis: Option<&PyBasisSet>,
     route: Option<&str>,
+    local_fit: Option<(f64, f64)>,
+    propagator: Option<(f64, f64)>,
     frozen_core: Option<FrozenCoreArg>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
@@ -319,7 +333,8 @@ pub(crate) fn run_rpa(
 ) -> PyResult<PyRpaResult> {
     const WHO: &str = "run_rpa";
     // Every keyword is checked before the SCF.
-    let route = Route::parse(WHO, route)?;
+    let route = parse_route(WHO, route)?;
+    let windows = parse_windows(WHO, route, local_fit, propagator)?;
     if mol.inner.multiplicity != 1 {
         return Err(crate::errors::input_err(format!(
             "{WHO}: closed shell only (multiplicity {}); use run_u_rpa",
@@ -347,6 +362,7 @@ pub(crate) fn run_rpa(
     let job = Job {
         who: WHO,
         route,
+        windows,
         cfg: grid.config(WHO, route, fc.unwrap_or(0), memory_budget_gb)?,
         aux_name: &auxbasis.inner.name,
     };
@@ -452,7 +468,12 @@ pub(crate) fn run_u_rpa(
 ) -> PyResult<PyRpaResult> {
     const WHO: &str = "run_u_rpa";
     // Every keyword is checked before the SCF.
-    let route = Route::parse(WHO, route)?;
+    let route = parse_route(WHO, route)?;
+    if route == Route::ImaginaryTime {
+        return Err(crate::errors::input_err(format!(
+            "{WHO}: route=\"imaginary-time\" is closed shell only (run_rpa)"
+        )));
+    }
     let spin = crate::gw::parse_open_shell_reference(reference, "run_rpa")?;
     let mut omitted_aux = None;
     let auxbasis =
@@ -475,6 +496,7 @@ pub(crate) fn run_u_rpa(
     let job = Job {
         who: WHO,
         route,
+        windows: ImaginaryTime::default(),
         cfg: grid.config(WHO, route, fc.unwrap_or(0), memory_budget_gb)?,
         aux_name: &auxbasis.inner.name,
     };
@@ -540,6 +562,23 @@ pub(crate) fn run_laplace_rpa(
     let route = format!("laplace:{n_laplace}");
     let args = (mol, basis_set, auxbasis);
     with_route(py, "run_laplace_rpa", &route, args, kwargs)
+}
+
+/// `run_rpa(route="imaginary-time")`: the RPA energy with the response function
+/// summed over imaginary times. `local_fit` and `propagator`, windows in Angstrom,
+/// make it local; without them nothing is left out. Every other keyword of
+/// `run_rpa` is accepted.
+#[pyfunction]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, **kwargs))]
+pub(crate) fn run_imaginary_time_rpa(
+    py: Python<'_>,
+    mol: &Bound<'_, PyAny>,
+    basis_set: &Bound<'_, PyAny>,
+    auxbasis: Option<&Bound<'_, PyAny>>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Py<PyAny>> {
+    let args = (mol, basis_set, auxbasis);
+    with_route(py, "run_imaginary_time_rpa", "imaginary-time", args, kwargs)
 }
 
 /// `run_rpa(route="plasmon")`: the RPA energy from the RPA excitation energies,
