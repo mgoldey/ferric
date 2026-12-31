@@ -483,7 +483,7 @@ def blocking(blocks):
     level's own uncertainty, err / sqrt(2 (n - 1)). Reports the larger of the two.
     """
     rows, size = [], 1
-    while len(blocks) // size >= 16:
+    while len(blocks) // size >= 16 or size == 1:
         n = len(blocks) // size
         _, err = ratio_error(blocks, size)
         rows.append((size, n, err, err / np.sqrt(2 * (n - 1))))
