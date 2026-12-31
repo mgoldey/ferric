@@ -149,7 +149,7 @@ fn build_e_ia(eps_occ: &[f64], eps_vir: &[f64]) -> Array1<f64> {
 /// The range is `R = max(e_ia) / min(e_ia)`: `(eps_max_vir − eps_min_occ)` over the
 /// HOMO–LUMO gap. This matches the Laplace-MP2 convention except without the
 /// factor of 2 (no two-particle denominator here — χ₀ has one e_ia). Over the last
-/// stretch of a table's range ([`TABLE_FADE`]) the next table is mixed in, up to all of it.
+/// stretch of a table's range (the final factor of 1.5) the next table is mixed in, up to all of it.
 ///
 /// # Errors
 /// A node count that is not tabulated, or a gap range wider than the tables.
