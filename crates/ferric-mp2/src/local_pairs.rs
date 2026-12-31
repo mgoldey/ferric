@@ -294,6 +294,14 @@ impl PairSystem {
             within_budget("the complete pair pattern (eps = 0)", need, budget)?;
         }
         let rg = assemble_ragged_on_factor(b, (&f_oo, f_vv, near), cutoff)?;
+        if rg.pairs.is_empty() {
+            return Err(err(format!(
+                "the cutoff eps = {} keeps no pair: no integral reaches eps / switch_ratio = \
+                 {:e}; a smaller eps keeps some, 0 keeps all",
+                cutoff.eps,
+                cutoff.floor()
+            )));
+        }
         Self::from_ragged(rg, f_oo)
     }
 
@@ -1536,6 +1544,12 @@ mod tests {
         assert!(make(&[(0, 0)], Some(&[vec![]])).contains("no virtuals"));
         assert!(make(&[(0, 0)], Some(&uneven)).contains("2 virtual lists for 1 pairs"));
         assert!(make(&[], None).contains("keeps no pair"));
+        let none = PairSystem::from_factor(b.view(), f_oo.clone(), f_vv.clone(), 1e3, None);
+        let Err(e) = none else {
+            panic!("a pattern of nothing");
+        };
+        let msg = e.to_string();
+        assert!(msg.contains("eps = 1000 keeps no pair"), "{msg}");
         let refused = |o: Array2<f64>, v: Array2<f64>| {
             PairSystem::from_factor(b.view(), o, v, 0.0, None).is_err()
         };
