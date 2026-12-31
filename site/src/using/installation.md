@@ -497,3 +497,27 @@ most MAX_THREADS); set it to 1 for results bit-identical across thread counts. S
 [Sharp bits](./sharp-bits.md#two-blas-thread-counts-parallel-regions-and-serial-sections).
 For throughput across many independent jobs, prefer many single-threaded
 processes over one multi-threaded job.
+
+### Which variable to set
+
+| Setting | What it controls | If unset |
+|---|---|---|
+| `RAYON_NUM_THREADS` | ferric's parallel loops | every logical CPU; an MPI run with several ranks on a node gives each `floor(physical cores / ranks)` |
+| `OMP_NUM_THREADS` | OpenMP loops in libxtb (Python `run_xtb_*`, `xtb` builds only); ferric neither sets nor reads it | the OpenMP runtime's default, usually every CPU |
+| `FERRIC_BLAS_THREADS` | BLAS in serial sections | the smaller of the physical core count and the rayon thread count |
+| `OPENBLAS_NUM_THREADS` | BLAS inside parallel regions | 1; leave it unset |
+
+`RAYON_NUM_THREADS` and `OMP_NUM_THREADS` are independent, so set both when
+one script uses ferric and xTB. On a 6-core node:
+
+```bash
+# one job
+RAYON_NUM_THREADS=6 ferric input.toml
+# MPI ranks x rayon threads: keep the product within the core count
+RAYON_NUM_THREADS=3 mpirun -np 2 --map-by slot:PE=3 ferric input.toml
+# xTB and ferric in one Python script, set before Python starts
+RAYON_NUM_THREADS=6 OMP_NUM_THREADS=6 python script.py
+```
+
+When xTB screens molecules in separate processes, divide the cores between
+the processes (`OMP_NUM_THREADS=1` for one process per core).
