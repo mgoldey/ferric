@@ -250,7 +250,7 @@ E(beta).
 The first 1600-walker runs were 25 to 50 a.u. long, too short for a plateau;
 the rows above are longer repeats (H2 200 a.u., water 100 a.u.). "Plateau" is
 the rule in `blocking`; it is a weak test with 25 blocks, and the reported
-error is the value at the plateau, which some tables exceed by 15% at the next
+error is the value at the plateau, which some tables exceed by up to 17% at the next
 level. One early 200-walker H2 run at dt = 0.02 gave +1.33 +- 0.34, higher
 than the 400-walker run at the same dt; nothing else reproduces a
 population effect.
