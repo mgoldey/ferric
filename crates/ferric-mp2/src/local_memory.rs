@@ -154,19 +154,11 @@ pub fn spaces_elems(s: &LocalShapes) -> usize {
 }
 
 /// f64 the build of one dressed factor ([`crate::local_pairs::dressed_local_factor`])
-/// holds at the least: `(P|ia)`, its whitened copy and the metric, for `ov`
-/// occupied-virtual products.
+/// holds at the least, for `ov` occupied-virtual products: two copies of
+/// `(P|ia)` (LAPACK solves on a transposed one, and a GEMM needs a second), the
+/// metric, its factor and the transposed factor.
 pub fn dressed_factor_elems(naux: usize, ov: usize) -> usize {
-    naux.saturating_mul(ov.saturating_mul(2).saturating_add(naux))
-}
-
-/// Charge [`dressed_factor_elems`] to the memory pool. Held for as long as the
-/// factor, whose metric and first copy are gone by then.
-pub fn count_dressed_factor(naux: usize, ov: usize) -> ferric_core::memory::pool::Reservation {
-    ferric_core::memory::pool::count_global(
-        "dressed RI factor of the local pairs",
-        dressed_factor_elems(naux, ov).saturating_mul(8),
-    )
+    naux.saturating_mul(ov.saturating_mul(2).saturating_add(naux.saturating_mul(3)))
 }
 
 /// The plan of `model`'s smallest tier on `s`, against `budget_bytes`: the

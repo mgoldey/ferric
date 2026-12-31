@@ -75,8 +75,10 @@ use std::sync::Arc;
 
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
+use ferric_core::exec::WorkerWidth;
 use ferric_core::linalg::{eigh_dc, eigvalsh_dc, max_or_nan, Uplo};
 use ferric_core::lowdin::lowdin_orthonormalize;
+use ferric_core::memory::pool::{count_global, try_reserve_global, Reservation};
 use ferric_core::memory::trace;
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::retained_mos;
@@ -3072,10 +3074,20 @@ pub(crate) fn whiten_b(
     b: &Array2<f64>,
     op: Operator,
 ) -> Result<Array2<f64>, FerricError> {
+    whiten_owned(v2c, b.into(), op)
+}
+
+/// [`whiten_b`] of a factor that need not outlive it: an owned one is
+/// overwritten by the triangular solve instead of copied.
+pub(crate) fn whiten_owned(
+    v2c: &Array2<f64>,
+    b: ndarray::CowArray<'_, f64, ndarray::Ix2>,
+    op: Operator,
+) -> Result<Array2<f64>, FerricError> {
     use ferric_integrals::operator::OperatorKind;
     match op.kind {
-        OperatorKind::ErfCoulomb | OperatorKind::Terf => Ok(metric_inverse_sqrt(v2c, op)?.dot(b)),
-        _ => ferric_mo::metric::cholesky_whiten(v2c, b.clone()),
+        OperatorKind::ErfCoulomb | OperatorKind::Terf => Ok(metric_inverse_sqrt(v2c, op)?.dot(&b)),
+        _ => ferric_mo::metric::cholesky_whiten(v2c, b.into_owned()),
     }
 }
 
@@ -3349,6 +3361,34 @@ pub(crate) fn gram_tasks(unique: &[(usize, usize)], nv: usize) -> Vec<&[(usize, 
         start += len;
     }
     tasks
+}
+
+/// `f` of every task of [`gram_tasks`], in order, with the charge of what it
+/// made (`bytes` of each result). A worker holds the columns of its task's
+/// partners in a factor of `rows` rows and `squares` products over all virtuals;
+/// as many run as the memory left holds, each with its own charge. How many run
+/// changes no bit: a task does not see the others.
+pub(crate) fn gram_tiles<'t, T: Send>(
+    tasks: &[&'t [(usize, usize)]],
+    (nv, rows, squares): (usize, usize, usize),
+    bytes: impl Fn(&T) -> usize + Sync,
+    f: impl Fn(&'t [(usize, usize)]) -> Vec<T> + Sync + Send,
+) -> Vec<(Vec<T>, Reservation)> {
+    const WHAT: &str = "wide products of the pair integrals";
+    let scratch = |blk: &[(usize, usize)]| 8 * blk.len() * nv * (rows + squares * nv);
+    let most = tasks.iter().map(|t| scratch(t)).max().unwrap_or(0);
+    let width = WorkerWidth::beside_live(most, 0, None);
+    let mut out: Vec<Option<(Vec<T>, Reservation)>> = tasks.iter().map(|_| None).collect();
+    let jobs = tasks.iter().zip(&mut out).collect();
+    width.for_each_tile(WHAT, jobs, |(blk, out)| {
+        let _worker = try_reserve_global(WHAT, scratch(blk));
+        let made = f(blk);
+        let held = made.iter().map(&bytes).sum();
+        *out = Some((made, count_global("pair blocks", held)));
+    });
+    out.into_iter()
+        .map(|o| o.expect("every task ran"))
+        .collect()
 }
 
 /// Whether [`with_pair_grams`] forms the whole square of a pair with the
@@ -3791,24 +3831,28 @@ fn assemble_pairs(
     let cands_of = |i: usize, j: usize| near.close(bounds.candidates(i, j));
     use rayon::prelude::*;
     let t_pairs = ferric_core::timing::Stage::start("lmp2:pair blocks");
+    // the charge of the blocks, until their owner charges the system
+    let mut block_charges = Vec::new();
     let per_pair: Vec<PairOut> = match (&btilde, &n_block, tail_budget) {
         // Every pair reads all of B̃, through the wide products of
         // `with_pair_grams`; collected in `unique` order.
         (Some(bt), None, _) => {
-            let per_task: Vec<Vec<PairOut>> = gram_tasks(&unique, nv)
-                .par_iter()
-                .map(|blk| {
-                    let cands: Vec<Vec<usize>> = blk.iter().map(|&(i, j)| cands_of(i, j)).collect();
-                    let b = bt.view();
-                    with_pair_grams(b, blk, &cands, nv, scale, dressed, |ij, cand, gram, occ| {
-                        if cand.is_empty() {
-                            return (Vec::new(), 0);
-                        }
-                        (pair_blocks_of(ij, cand, gram, occ, &ctx), bt.nrows())
-                    })
+            let tasks = gram_tasks(&unique, nv);
+            let shape = (nv, bt.nrows(), 1 + usize::from(dressed.is_some()));
+            let held = |out: &PairOut| out.0.iter().map(PairBlock::heap_bytes).sum();
+            let per_task = gram_tiles(&tasks, shape, held, |blk| {
+                let cands: Vec<Vec<usize>> = blk.iter().map(|&(i, j)| cands_of(i, j)).collect();
+                let b = bt.view();
+                with_pair_grams(b, blk, &cands, nv, scale, dressed, |ij, cand, gram, occ| {
+                    if cand.is_empty() {
+                        return (Vec::new(), 0);
+                    }
+                    (pair_blocks_of(ij, cand, gram, occ, &ctx), bt.nrows())
                 })
-                .collect();
-            per_task.into_iter().flatten().collect()
+            });
+            let (made, charges): (Vec<_>, Vec<_>) = per_task.into_iter().unzip();
+            block_charges = charges;
+            made.into_iter().flatten().collect()
         }
         // ε-linked aux truncation: each pair reads its own aux rows.
         (Some(bt), Some(nb), Some(budget)) => unique
@@ -3838,6 +3882,7 @@ fn assemble_pairs(
     t_pairs.end();
     let (pairs, aux_dom_mean, aux_dom_max) = joined_pairs(per_pair);
     let rg = Ragged::from_pairs(pairs, Arc::clone(f_vv));
+    drop(block_charges);
     Ok((rg, aux_dom_mean, aux_dom_max))
 }
 

@@ -60,12 +60,11 @@ use ferric_mp2::certificate::LocalMaps;
 use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
 use ferric_mp2::lmp2_amplitude::{checked_vvhv, gram_partner_block, localized_spaces_lambda};
 use ferric_mp2::local_memory::{
-    count_dressed_factor, decide_local_stores, dressed_factor_elems, exact_ragged_bytes,
-    local_memory_check, local_storage_policy, spaces_elems, LocalMemoryModel, LocalRoute,
-    LocalShapes,
+    decide_local_stores, dressed_factor_elems, exact_ragged_bytes, local_memory_check,
+    local_storage_policy, spaces_elems, LocalMemoryModel, LocalRoute, LocalShapes,
 };
-use ferric_mp2::local_pairs::{dressed_local_factor, PairSystem, PairValues, Place};
-use ferric_mp2::ragged::{amplitude_vector_bytes, PairBlock, Ragged};
+use ferric_mp2::local_pairs::{charged_local_factor, PairSystem, PairValues, Place};
+use ferric_mp2::ragged::{amplitude_vector_bytes, complete_header_bytes, PairBlock, Ragged};
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::store::{StoragePolicy, StoreWant, Tier};
 use std::sync::Arc;
@@ -161,7 +160,7 @@ impl LocalMemoryModel for MatchedMemory {
     fn reserve_minimum(&self, s: &LocalShapes, plan: &mut MemoryPlan) -> String {
         let ov = s.no.saturating_mul(s.nv);
         plan.reserve(
-            "dressed RI factor: (P|ia), its whitened copy and the metric",
+            "dressed RI factor: (P|ia), its whitened copy, the metric and its factor",
             dressed_factor_elems(s.naux, ov),
             Lifetime::Transient,
         );
@@ -178,6 +177,7 @@ impl LocalMemoryModel for MatchedMemory {
             "complete pair pattern and Fock blocks",
             (exact_ragged_bytes(s.no, s.nv) / 8)
                 .saturating_sub(vectors.stored)
+                .saturating_add(complete_header_bytes(s.no).div_ceil(8))
                 .saturating_add(fock_elems(s)),
             Lifetime::Resident,
         );
@@ -542,8 +542,7 @@ fn second_order(
     };
     let (basis, orbitals) = ((obs, aux.basis()), (&sp.c_locc, &sp.c_vloc));
     let (pairs, j_c, (sets, vectors)) = {
-        let _charge = count_dressed_factor(shapes.naux, ov);
-        let b = dressed_local_factor(basis, Operator::coulomb(), orbitals, for_factor)?;
+        let (b, _charge) = charged_local_factor(basis, Operator::coulomb(), orbitals, for_factor)?;
         let pairs = PairSystem::from_spaces(b.view(), &sp, local.cutoff(), budget).map_err(
             |e| match e {
                 FerricError::General(m) => FerricError::General(format!("{WHO}: {m}")),

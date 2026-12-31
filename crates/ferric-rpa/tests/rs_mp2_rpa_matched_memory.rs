@@ -10,8 +10,9 @@
 //! - A budget one byte below the least need, or a pool that something else
 //!   fills, is refused before the solver's vectors exist, with the need named.
 //!
-//! The slack is less than one amplitude vector, so a vector that is held and not
-//! charged fails. It covers per-pair headers and the blocks of two worker threads.
+//! The slack is three quarters of one vector of the solver, so a vector that is
+//! held and not charged fails. It covers per-pair headers and the masks and
+//! candidate lists of the assembly.
 //!
 //! The count is process-wide: one test in this binary.
 
@@ -104,10 +105,12 @@ fn the_pair_stage_is_charged_kept_within_the_budget_and_refused_below_it() {
         let run = |budget| run_in(&local, budget, 0);
         let ample = run(AMPLE);
         let stats = ample.out.as_ref().unwrap().2;
-        // ordered pairs times the square of the mean domain: at most a vector
+        // ordered pairs times the square of the mean domain: at most one set of
+        // pair values. A vector of the solver has a block per stored pair.
         let ordered = 2 * stats.pairs - s.no;
-        let vector = (8.0 * ordered as f64 * stats.mean_domain.powi(2)) as usize;
-        let slack = vector / 2;
+        let block = 8.0 * stats.mean_domain.powi(2);
+        let set = (ordered as f64 * block) as usize;
+        let slack = (0.75 * stats.pairs as f64 * block) as usize;
         assert!(!ample.wrote, "an ample budget needs no disk");
 
         let early = local_memory_minimum("t", &local.memory(), &s);
@@ -118,14 +121,14 @@ fn the_pair_stage_is_charged_kept_within_the_budget_and_refused_below_it() {
         let tight = run(least);
         assert!(tight.wrote, "the least budget needs the disk");
         // Room for the solver's vectors, not for the integrals beside them.
-        let middle = run(least + 4 * vector);
+        let middle = run(least + 2 * set);
         assert!(middle.wrote);
         for r in [&tight, &middle] {
             assert_eq!(bits(&r.out), bits(&ample.out), "a tier changed the energy");
         }
         for (what, r) in [("ample", &ample), ("middle", &middle), ("tight", &tight)] {
             println!(
-                "eps {eps:e} {what}: heap {} B, charged {} B, least {least} B, vector {vector} B",
+                "eps {eps:e} {what}: heap {} B, charged {} B, least {least} B, set {set} B",
                 r.heap, r.charged
             );
             assert!(r.heap <= r.charged + slack, "{what}: held and not charged");
@@ -133,8 +136,8 @@ fn the_pair_stage_is_charged_kept_within_the_budget_and_refused_below_it() {
             assert!(r.charged <= r.heap + slack, "{what}: charged and not held");
         }
         assert!(tight.heap <= least + slack);
-        assert!(middle.heap <= least + 4 * vector + slack);
-        assert!(ample.heap > tight.heap + 2 * vector, "nothing left memory");
+        assert!(middle.heap <= least + 2 * set + slack);
+        assert!(ample.heap > tight.heap + 2 * set, "nothing left memory");
 
         if eps > 0.0 {
             let under = run(least - 1);
@@ -144,13 +147,15 @@ fn the_pair_stage_is_charged_kept_within_the_budget_and_refused_below_it() {
                 under.heap, under.charged
             );
             assert!(under.heap <= under.charged + slack, "held and not charged");
-            // the integrals of the assembly exist by then, not the solve's vectors
-            assert!(under.heap + slack < tight.heap, "refused too late");
+            assert!(under.heap <= least + slack);
+            // Only the integrals of the assembly exist by then: a run of the least
+            // budget writes its first pair values to disk before it solves.
+            assert!(!under.wrote, "refused too late");
             // the budget holds the run, and the pool does not
             let crowded = run_in(&local, 2 * least, least + 1);
             let msg = crowded.out.unwrap_err().to_string();
             assert!(msg.contains("another stage"), "{msg}");
-            assert!(crowded.heap + slack < tight.heap, "refused too late");
+            assert!(!crowded.wrote && crowded.heap <= least + slack);
         }
     }
 }

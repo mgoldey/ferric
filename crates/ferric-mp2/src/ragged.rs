@@ -613,6 +613,22 @@ impl Ragged {
     }
 }
 
+/// At most what the complete pattern over `no` occupied orbitals holds beside
+/// its elements: the block structs and the index map of
+/// [`Ragged::heap_bytes`], and the array headers of one
+/// [`amplitude_vector_bytes`]. A vector that grew has up to the next power of two
+/// of entries.
+pub fn complete_header_bytes(no: usize) -> usize {
+    use std::mem::size_of;
+    let pairs = no.saturating_mul(no + 1) / 2;
+    let buckets = 2 * (no + 1).next_power_of_two();
+    let refs = no.saturating_mul(no.next_power_of_two().max(4));
+    pairs.next_power_of_two() * size_of::<PairBlock>()
+        + pairs * size_of::<Array2<f64>>()
+        + buckets * (size_of::<(usize, Vec<PairRef>)>() + 1)
+        + refs.saturating_mul(size_of::<PairRef>())
+}
+
 /// Bytes of ONE amplitude-shaped block vector over `rg` (one `|Da|×|Db|`
 /// f64 block per pair plus the outer `Vec`).
 pub fn amplitude_vector_bytes(rg: &Ragged) -> usize {

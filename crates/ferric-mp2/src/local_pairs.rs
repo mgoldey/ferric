@@ -60,11 +60,11 @@
 
 use crate::cutoff::Cutoff;
 use crate::lmp2_amplitude::{
-    assemble_ragged_on_factor, check_eps, gram_tasks, operator_lambda_min_lower_bound, whiten_b,
-    with_pair_grams, LocalizedSpaces,
+    assemble_ragged_on_factor, check_eps, gram_tasks, gram_tiles, operator_lambda_min_lower_bound,
+    whiten_owned, with_pair_grams, LocalizedSpaces,
 };
 use crate::local_memory::{
-    check_basis_planes, count_dressed_factor, decide_local_stores, exact_ragged_bytes,
+    check_basis_planes, decide_local_stores, dressed_factor_elems, exact_ragged_bytes,
     local_storage_policy, LocalShapes,
 };
 use crate::near_levels::NearLevels;
@@ -535,18 +535,17 @@ impl PairSystem {
                 held += elems(tasks[t1]);
                 t1 += 1;
             }
-            let made: Vec<Vec<(usize, Array2<f64>)>> = tasks[t0..t1]
-                .par_iter()
-                .map(|blk| {
-                    let cands: Vec<&[usize]> = blk.iter().map(dom).collect();
-                    with_pair_grams(b, blk, &cands, nv, 1.0, None, |k, cand, gram, _| {
-                        let p = self.index[&k];
-                        let mut g = gram.on_candidates(cand, 1.0);
-                        self.at(p).project(&mut g);
-                        (p, g)
-                    })
+            let held = |(_, g): &(usize, Array2<f64>)| 8 * g.len();
+            let made = gram_tiles(&tasks[t0..t1], (nv, b.nrows(), 1), held, |blk| {
+                let cands: Vec<&[usize]> = blk.iter().map(dom).collect();
+                with_pair_grams(b, blk, &cands, nv, 1.0, None, |k, cand, gram, _| {
+                    let p = self.index[&k];
+                    let mut g = gram.on_candidates(cand, 1.0);
+                    self.at(p).project(&mut g);
+                    (p, g)
                 })
-                .collect();
+            });
+            let (made, _charges): (Vec<_>, Vec<_>) = made.into_iter().unzip();
             self.write_with_mirrors(&mut out.store, made, &mut buf)?;
             t0 = t1;
         }
@@ -592,15 +591,23 @@ impl PairSystem {
         coeffs: (&Array2<f64>, &Array2<f64>),
         at: Place,
     ) -> Result<PairValues, FerricError> {
-        let of = |op: Operator| {
-            let _charge = count_dressed_factor(basis.1.nbasis(), self.n_occ() * self.n_vir());
-            let b = dressed_local_factor(basis, op, coeffs, at.budget_bytes)?;
-            self.values_from_factor(b.view(), at)
-        };
+        let of = |op: Operator| self.values_in_own_metric(basis, op, coeffs, at);
         match ferric_mo::metric_factor::signed_split(op) {
             None => of(op),
             Some((pos, neg)) => self.combine(&[(1.0, &of(pos)?), (-1.0, &of(neg)?)], at),
         }
+    }
+
+    /// [`Self::values_of_operator`] of an operator with a positive metric.
+    fn values_in_own_metric(
+        self: &Arc<Self>,
+        basis: (&PreparedBasis, &PreparedBasis),
+        op: Operator,
+        coeffs: (&Array2<f64>, &Array2<f64>),
+        at: Place,
+    ) -> Result<PairValues, FerricError> {
+        let (b, _charge) = charged_local_factor(basis, op, coeffs, at.budget_bytes)?;
+        self.values_from_factor(b.view(), at)
     }
 
     /// The values `x[i, j, a, b]` of a dense `(no, no, nv, nv)` array.
@@ -1083,6 +1090,22 @@ fn project_panel(
     Ok(out)
 }
 
+/// [`dressed_local_factor`] with its charge in the memory pool: the build
+/// ([`dressed_factor_elems`]), then the factor alone.
+pub fn charged_local_factor(
+    basis: (&PreparedBasis, &PreparedBasis),
+    op: Operator,
+    coeffs: (&Array2<f64>, &Array2<f64>),
+    budget_bytes: Option<usize>,
+) -> Result<(Array2<f64>, Reservation), FerricError> {
+    let ov = coeffs.0.ncols() * coeffs.1.ncols();
+    let build = 8 * dressed_factor_elems(basis.1.nbasis(), ov);
+    let mut charge = count_global("dressed RI factor of the local pairs", build);
+    let b = dressed_local_factor(basis, op, coeffs, budget_bytes)?;
+    charge.shrink_to(8 * b.len());
+    Ok((b, charge))
+}
+
 /// The dressed RI factor `B[P, i·nv+a]` of `op` for the orbitals
 /// `(c_occ, c_vir)`, in `op`'s own metric (`(ia|jb) = Bᵀ B`): the factor the
 /// local drivers whiten. terf is refused (it has no positive metric).
@@ -1119,7 +1142,7 @@ pub fn dressed_local_factor(
         .into_shape_with_order((shapes.naux, no * nv))
         .map_err(|e| err(format!("dressed_local_factor: {e}")))?;
     let v = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    whiten_b(&v, &raw, op)
+    whiten_owned(&v, raw.into(), op)
 }
 
 /// `(U_occ, U_vir)` with `C_loc = C_can U`: the rotations from the canonical
