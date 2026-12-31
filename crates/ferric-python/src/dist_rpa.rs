@@ -40,7 +40,7 @@ pub(crate) fn run_drpa_distributed<'py>(
     const WHO: &str = "run_drpa_distributed";
     if mol.inner.multiplicity != 1 {
         return Err(crate::errors::input_err(format!(
-            "{WHO}: closed shell only (multiplicity {}); run_u_pdep_rpa runs on one rank",
+            "{WHO}: closed shell only (multiplicity {}); run_u_rpa runs on one rank",
             mol.inner.multiplicity
         )));
     }

@@ -72,6 +72,8 @@ pub mod adc2;
 /// Strict ADC(3) singlet excitation energies.
 pub mod adc3;
 mod adc3_terms;
+/// Closed-shell RI-CC2 ground-state energy.
+pub mod cc2;
 /// Coupled-cluster doubles (CCD): spin-adapted, and the spin-orbital reference.
 pub mod ccd;
 /// Spin-orbital CCSD: the reference the spin-adapted and unrestricted solvers

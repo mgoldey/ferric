@@ -32,7 +32,35 @@ the files only.
   `ferric.write_orbital_cubes`, and `ferric.viz` draws orbitals in Jupyter (`view_orbitals`,
   `show_orbitals`, `plot_orbital_slices`, `orbital_table`, `orbital_labels`). The notebook is
   `examples/notebooks/07_orbital_localization.ipynb`.
-
+- **CC2 ground-state energies.** `method.kind = "cc2"` and `run_cc2`: closed-shell RI-CC2 at
+  RI-MP2's cost per iteration, with the doubles never stored. The correlation energies of H2O, OH⁻ and N2 /
+  cc-pVDZ match Psi4's exact-integral CC2 to 2.9e-6 Ha with def2-QZVPP-RIFIT.
+- **ADC(2) from the command line.** `method.kind = "adc2"` with an `[adc2]` section (`n_roots`, `conv_tol`,
+  `omega_tol`, `max_iter`, `max_newton`, `max_space`) runs what `run_adc2` runs. The method now has a
+  grade, Proven (narrow).
+- **RPA energies under their own names.** `run_rpa` (closed shell) and `run_u_rpa` (UHF or ROHF)
+  compute the full-rank direct RPA energy, with no dielectric eigenmodes and no PDEP keywords, and return an
+  `RpaResult`. `route=` is `"log-det"` (default, the frequency integral), `"laplace"` / `"laplace:N"` (an
+  approximation: the energy denominator as a sum of 3, 5 or 7 exponentials) or `"plasmon"` (from the RPA excitation energies, for
+  small molecules; refused before the SCF over the memory budget). `run_laplace_rpa` and `run_plasmon_rpa` are
+  the last two by name. `run_optimize` and `run_frequencies` accept `method="rpa"`, and
+  `method.kind = "rpa"` is the same on the command line: energies (closed and open shell, periodic), gradients and
+  frequencies. `run_pdep_rpa`, `run_u_pdep_rpa` and `pdep-rpa` stay, for the eigenmodes, their truncation
+  and their exports.
+- **RPA in diagrams.** The RPA guide and the book draw and explain the ring diagrams: how to read them, the
+  two second-order diagrams, the ring series and the screened interaction.
+- **Full-range direct RPA in imaginary time.** `run_imaginary_time_rpa`, `run_rpa(route="imaginary-time")`
+  and `[mp2] rpa_route = "imaginary-time"` for `method.kind = "drpa"`. Two windows, off unless named, make it
+  local: `local_fit` (`rpa_local_fit`) and `propagator` (`rpa_propagator`), in Å. With 6–9 and 8–10 Å the
+  energy of a C32 chain moves by 22 µHa (def2-SVP). Up to that size the local route takes about as long as the default;
+  longer chains are not timed. Closed shell.
+  `rpa_route` also gives the command line the `laplace` and `plasmon` routes.
+- **`chi0_backend=` on `run_pdep_rpa` and `run_u_pdep_rpa`**: `"dense"` (default) or `"laplace[:N]"`. An
+  energy-only run with the Laplace denominator no longer needs the static eigensolve, and the certificate
+  lists the denominator as an approximation.
+- **A notebook that builds RPA from the integrals.** `examples/notebooks/06_rpa_from_first_principles.ipynb`
+  computes the dRPA energy of water in numpy by three formulas, then mode truncation, imaginary time and
+  RPAx, and checks each against ferric.
 - **A local fit and a local response for the long range of `rs-mp2-rpa`.** Two keys in `[mp2]`, both
   off unless named. Both are read by `method.kind = "rs-mp2-rpa"` with `formulation = "lr-rings"`, the erf
   long range, a closed-shell reference and `lr_aux_threshold` (the small fitting set); `mixed-rings`, terf,
@@ -61,6 +89,12 @@ the files only.
 
 ### Changed
 
+- **The Laplace χ₀ (`Chi0Backend::Laplace`) has no steps.** It changed abruptly to the exact denominator at high
+  frequency and from one node table to the next, up to 1e-3 Ha with 3 points and 1e-6 Ha with 7. Both changes are
+  now gradual, so energies with it move by up to that much.
+- **Output names PDEP only when it is used.** A `pdep-rpa` energy that computes no dielectric eigenmodes (the
+  default: no truncation, no export) prints `RPA/<basis>`, not `PDEP-RPA/<basis>`, has no `Eigenpotentials kept` line,
+  and its certificate says `rpa`. The energy is unchanged, and the run log keeps the kind of the input.
 - **Python 3.11 is the oldest supported version.** The wheels are tagged `cp311-abi3` and install on CPython
   3.11 to 3.13; pip keeps 0.1.0rc16 on Python 3.10. The bindings are built with `pyo3` 0.29, which has the
   fixes for two security advisories. A `TypeError` for a wrong argument now names the argument in a note under

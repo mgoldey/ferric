@@ -182,6 +182,12 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "stability_lowest_eigenvalue stability_verdict"
         ),
     ),
+    "Cc2Result": _s(
+        (
+            "certificate correlation_energy iterations mp2_correlation_energy "
+            "rhf_energy t1 total_energy"
+        ),
+    ),
     "CcResult": _s(
         (
             "certificate correlation_energy fno ladder_block ladder_route reference "
@@ -436,6 +442,10 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "f12_singles jk_auxbasis jk_label local mp2_corr precision reference "
             "rhf_energy scf_jk scf_precision total_energy"
         ),
+        "gradient",
+    ),
+    "RpaResult": _s(
+        "certificate e_rpa e_singles quad_freqs quad_weights rhf_energy route total_energy",
         "gradient",
     ),
     "RsMp2RpaResult": _s(

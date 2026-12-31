@@ -35,7 +35,9 @@
     ],
     "cli:drpa": [
       "drpa",
-      "drpa-local"
+      "drpa-local",
+      "rpa-laplace",
+      "rpa-imaginary-time"
     ],
     "cli:rpax": [
       "rpax",
@@ -89,6 +91,13 @@
     "cli:oo-rimp2": [
       "oo-rimp2",
       "u-oo-rimp2"
+    ],
+    "cli:rpa": [
+      "drpa",
+      "u-pdep-rpa",
+      "rpa-laplace",
+      "pcm",
+      "omega-ri"
     ],
     "cli:pdep-rpa": [
       "pdep-rpa",
@@ -213,6 +222,10 @@
     ],
     "optimize:oo-rimp2": [
       "oo-rimp2-gradient",
+      "geometry-search"
+    ],
+    "optimize:rpa": [
+      "rpa-gradient",
       "geometry-search"
     ],
     "optimize:pdep-rpa": [
@@ -963,6 +976,34 @@
     ],
     "py:run_adc3": [
       "adc3"
+    ],
+    "cli:cc2": [
+      "cc2"
+    ],
+    "py:run_cc2": [
+      "cc2"
+    ],
+    "cli:adc2": [
+      "adc2"
+    ],
+    "py:run_rpa": [
+      "drpa",
+      "rpa-gradient",
+      "rpa-laplace",
+      "rpa-imaginary-time"
+    ],
+    "py:run_imaginary_time_rpa": [
+      "rpa-imaginary-time"
+    ],
+    "py:run_laplace_rpa": [
+      "rpa-laplace"
+    ],
+    "py:run_plasmon_rpa": [
+      "drpa"
+    ],
+    "py:run_u_rpa": [
+      "u-pdep-rpa",
+      "rpa-laplace"
     ]
   },
   "methods": {
@@ -2065,6 +2106,15 @@
         "scripts/fno_mp2_sympy.py"
       ]
     },
+    "cc2": {
+      "book": [
+        "book/src/16-coupled-cluster/12-cc2.md#cc2-equations",
+        "book/src/16-coupled-cluster/12-cc2.md#cc2-ri"
+      ],
+      "scripts": [
+        "scripts/cc_cc2_sympy.py"
+      ]
+    },
     "adc2": {
       "book": [
         "book/src/16-coupled-cluster/10-adc2.md#adc2-equations",
@@ -2153,6 +2203,24 @@
       ],
       "scripts": [
         "scripts/cc_adc3_singlets_sympy.py"
+      ]
+    },
+    "rpa-imaginary-time": {
+      "book": [
+        "book/src/26-rs-mp2-rpa/10-imaginary-time.md#imaginary-time-response",
+        "book/src/26-rs-mp2-rpa/10-imaginary-time.md#imaginary-time-fit",
+        "book/src/26-rs-mp2-rpa/10-imaginary-time.md#imaginary-time-full-range"
+      ],
+      "scripts": [
+        "scripts/lr_local_fit_sympy.py"
+      ]
+    },
+    "rpa-laplace": {
+      "book": [
+        "book/src/18-rpa/05-laplace-ao-chi0.md#laplace-ao-chi0-laplace-form-kernel"
+      ],
+      "scripts": [
+        "scripts/rpa_laplace_chi0_sympy.py"
       ]
     }
   },

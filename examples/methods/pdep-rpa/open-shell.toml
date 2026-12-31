@@ -8,3 +8,6 @@ name = "cc-pvdz"
 
 [method]
 kind = "pdep-rpa"
+
+[rpa]
+trunc_thresh = 1e-3

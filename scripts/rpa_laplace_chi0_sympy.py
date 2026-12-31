@@ -3,8 +3,8 @@
 
 Derivation: `book/src/18-rpa/05-laplace-ao-chi0.md#laplace-ao-chi0-laplace-form-kernel`. Code:
 crates/ferric-rpa/src/laplace_chi0.rs (build_laplace_for_gaps,
-dielectric_matrix_laplace_into, dielectric_matrix_laplace_unrestricted_into,
-accumulate_one_spin), crates/ferric-quadrature/src/minimax.rs
+LaplaceKernel, scale_factors, dielectric_matrix_laplace_into,
+dielectric_matrix_laplace_unrestricted), crates/ferric-quadrature/src/minimax.rs
 (LaplaceQuadrature::new, select_minimax_points; the R = 5 table entries
 are transcribed below and checked against that file) and crates/ferric-rpa/src/sternheimer.rs
 (build_scale_factors_with_prefactor, the dense kernel).
@@ -13,12 +13,12 @@ As coded, for a trial block V (naux x m), Y = V^T B (m x n_ov):
   dense:    eps_U(iu) = 1 + Y diag(c Delta/(u^2 + Delta^2)) Y^T, c = 4 (closed
             shell), 2 per spin (open shell, summed over spins)
   Laplace:  t_l = t_l^tab/Delta_min, w_l = w_l^tab/Delta_min, the minimax
-            1/y table on [1, R] picked as the first entry with R_tab >= 0.99 R,
-            R = Delta_max/Delta_min; then
-            eps_U(iu) = 1 + sum_l c w_l cos(u t_l) X_l X_l^T,
-            X_l = Y diag(exp(-t_l Delta/2));
-            if u t_max > pi/2 (t_max over both spins when open shell) the
-            dense kernel is used instead, for both spins.
+            1/y table on [1, R] picked as the first entry with R_tab >= R,
+            R = Delta_max/Delta_min, mixed with the next entry for R in
+            [R_tab/1.5, R_tab]; then
+            eps_U(iu) = 1 + Y diag(c k(Delta, u)) Y^T,
+            k = (1 - f) sum_l w_l cos(u t_l) exp(-t_l Delta) + f Delta/(u^2 + Delta^2),
+            f = smoothstep of u t_max from pi/4 to pi/2.
 
 Checks (each label carries "(claim Ln)"):
   L0  The transcribed table entries equal crates/ferric-quadrature/src/minimax.rs
@@ -42,18 +42,19 @@ Checks (each label carries "(claim Ln)"):
       most the table's worst relative error on [1, R] (sampled densely), for
       n = 3, 5, 7, and the dielectric error falls 3 -> 5 -> 7. The relative
       kernel error at the edge u t_max = pi/2 is printed (a measurement).
-  L5  Fallback rule: the Laplace branch is taken only when u t_max <= pi/2, so
-      every cos(u t_l) >= 0 there; above it the coded result equals the dense
-      dielectric exactly. Open shell: the threshold uses the larger t_max of
-      the two spins, and both spins fall back together.
+  L5  Fade: the node sum has weight only when u t_max <= pi/2, so every
+      cos(u t_l) >= 0 there; above it the coded result equals the dense
+      dielectric exactly, and up to pi/4 it is the node sum. The value and two
+      derivatives of the smoothstep match at both ends (symbolic), so k has no
+      step in u, nor in R where two tables are mixed with the same function.
   L6  Open shell: with identical alpha and beta channels, 2 + 2 per spin equals
       the closed-shell 4, for the Laplace and the dense branch.
 
 Mutations (each turns the script red; exact one-occurrence substitutions):
   closed-shell coefficient 4 w_l cos -> 2 w_l cos               (L3 fails)
-  X_l scaled by exp(-t Delta) instead of exp(-t Delta/2)        (L3 fails)
+  node sum with exp(-t Delta/2) instead of exp(-t Delta)        (L3 fails)
   nodes scaled t*Delta_min instead of t/Delta_min               (L2 fails)
-  fallback threshold pi/2 -> pi                                 (L5 fails)
+  fade ends at pi instead of pi/2                               (L5 fails)
   open-shell coefficient 2 -> 4                                 (L6 fails)
 Exits nonzero on any failed check; prints "FAIL <label>".
 """
@@ -195,42 +196,34 @@ def dense_dielectric_unrestricted(v, chans, u):
     return out
 
 
+def smoothstep(x):
+    x = min(max(x, 0.0), 1.0)
+    return x**3 * (10 + x * (6 * x - 15))
+
+
+def laplace_kernel(e, u, quad):
+    t_pts, w_pts, _ = quad
+    dense = smoothstep((u * max(t_pts) - math.pi / 4) / (math.pi / 2 - math.pi / 4))
+    exact = e / (u * u + e * e)
+    if dense >= 1.0:
+        return exact
+    nodes = sum(w * math.cos(u * t) * np.exp(-t * e) for t, w in zip(t_pts, w_pts))
+    return dense * exact + (1.0 - dense) * nodes
+
+
 def laplace_dielectric(v, b, eo, ev, u, quad):
-    t_pts, w_pts, _ = quad
-    t_max = max(t_pts)
-    if u * t_max > math.pi / 2:
-        return dense_dielectric(v, b, eo, ev, u)
     y = v.T @ b
-    e = gaps(eo, ev)
-    out = np.zeros((v.shape[1], v.shape[1]))
-    for t_l, w_l in zip(t_pts, w_pts):
-        x = y * np.exp(-0.5 * t_l * e)
-        coeff = 4.0 * w_l * math.cos(u * t_l)
-        out += coeff * (x @ x.T)
-    return out + np.eye(v.shape[1])
-
-
-def accumulate_one_spin(v, chan, quad, u, out):
-    b, eo, ev = chan
-    if len(eo) * len(ev) == 0:
-        return
-    t_pts, w_pts, _ = quad
-    y = v.T @ b
-    e = gaps(eo, ev)
-    for t_l, w_l in zip(t_pts, w_pts):
-        x = y * np.exp(-0.5 * t_l * e)
-        coeff = 2.0 * w_l * math.cos(u * t_l)
-        out += coeff * (x @ x.T)
+    k = 4.0 * laplace_kernel(gaps(eo, ev), u, quad)
+    return np.eye(v.shape[1]) + (y * k) @ y.T
 
 
 def laplace_dielectric_unrestricted(v, chans, quads, u):
-    t_max = max(max(q[0]) for q in quads)
-    if u * t_max > math.pi / 2:
-        return dense_dielectric_unrestricted(v, chans, u)
-    out = np.zeros((v.shape[1], v.shape[1]))
-    for chan, quad in zip(chans, quads):
-        accumulate_one_spin(v, chan, quad, u, out)
-    return out + np.eye(v.shape[1])
+    out = np.eye(v.shape[1])
+    for (b, eo, ev), quad in zip(chans, quads):
+        y = v.T @ b
+        k = 2.0 * laplace_kernel(gaps(eo, ev), u, quad)
+        out += (y * k) @ y.T
+    return out
 
 
 # --- model ------------------------------------------------------------------------
@@ -320,7 +313,7 @@ def claim_l3():
     e = gaps(EO, EV)
     y = V.T @ B
     worst = 0.0
-    for frac in (0.0, 0.3, 0.9):
+    for frac in (0.0, 0.3, 0.5):
         u = frac * (math.pi / 2) / max(t)
         coded = laplace_dielectric(V, B, EO, EV, u, quad)
         rre = np.array([np.sum(w * np.exp(-t * (ei + 1j * u))).real for ei in e])
@@ -366,7 +359,7 @@ def claim_l4():
             ).max()
         )
     falls = derr[0] > derr[1] > derr[2]
-    # At the edge of the Laplace region the kernel is still accurate (measured,
+    # Where the node sum has faded out it is still accurate (measured,
     # reported): relative error of Re r(Delta + iu) at u t_max = pi/2.
     t, w, _ = build_laplace_for_gaps(EO, EV, 7)
     u_edge = (math.pi / 2) / max(t)
@@ -390,29 +383,25 @@ def claim_l5():
     quad = build_laplace_for_gaps(EO, EV, 7)
     t, w, _ = quad
     t_max = max(t)
-    taken = [u for u in np.linspace(0.0, 3.0, 301) if u * t_max <= math.pi / 2]
-    cos_ok = all(math.cos(u * tl) >= -1e-15 for u in taken for tl in t)
-    u_hi = 1.01 * math.pi / 2 / t_max
-    fb = np.array_equal(
-        laplace_dielectric(V, B, EO, EV, u_hi, quad),
-        dense_dielectric(V, B, EO, EV, u_hi),
+    e = gaps(EO, EV)
+    exact = [u for u in np.linspace(0.0, 3.0, 301) if u * t_max > math.pi / 2]
+    mixed = [u for u in np.linspace(0.0, 3.0, 301) if u * t_max <= math.pi / 2]
+    cos_ok = all(math.cos(u * tl) >= -1e-15 for u in mixed for tl in t)
+    fb = all(
+        np.array_equal(laplace_kernel(e, u, quad), e / (u * u + e * e)) for u in exact
     )
-    # Open shell: beta has its own (narrower) gap range, so its own t_max.
-    eob, evb = np.array([-0.55]), np.array([0.21, 0.97])
-    bb = RNG.normal(scale=0.2, size=(NAUX, 2))
-    qb = build_laplace_for_gaps(eob, evb, 7)
-    t_both = max(max(t), max(qb[0]))
-    u_mid = 0.5 * (math.pi / 2 / t_both + math.pi / 2 / min(max(t), max(qb[0])))
-    chans = [(B, EO, EV), (bb, eob, evb)]
-    both_fb = np.array_equal(
-        laplace_dielectric_unrestricted(V, chans, [quad, qb], u_mid),
-        dense_dielectric_unrestricted(V, chans, u_mid),
-    )
-    nontrivial = math.pi / 2 / t_both < u_mid
+    quarter = math.pi / 4 / t_max
+    nodes = sum(wl * math.cos(quarter * tl) * np.exp(-tl * e) for tl, wl in zip(t, w))
+    whole = np.array_equal(laplace_kernel(e, quarter * (1 - 1e-9), quad) > 0, e > 0)
+    whole = whole and np.abs(laplace_kernel(e, quarter, quad) - nodes).max() < 1e-14
+    x = sp.Symbol("x")
+    p = x**3 * (10 - 15 * x + 6 * x**2)
+    ends = [sp.diff(p, x, n).subs(x, x0) for n in range(3) for x0 in (0, 1)]
+    smooth = ends == [0, 1, 0, 0, 0, 0]
     check(
-        "L5 fallback u t_max > pi/2 -> dense, cos >= 0 on the Laplace side (claim L5)",
-        cos_ok and fb and both_fb and nontrivial,
-        f"cos>=0 {cos_ok}; closed-shell fallback exact {fb}; open-shell joint fallback {both_fb}",
+        "L5 fade from the node sum to the dense kernel, cos >= 0, no step (claim L5)",
+        cos_ok and fb and whole and smooth and len(exact) > 0,
+        f"cos>=0 {cos_ok}; dense above pi/2 {fb}; nodes at pi/4 {whole}; C2 ends {smooth}",
     )
 
 

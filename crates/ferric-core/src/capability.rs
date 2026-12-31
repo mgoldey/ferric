@@ -43,6 +43,7 @@ pub const SUPPORTED_METHOD_KINDS: &[&str] = &[
     "scs-mp2-2terfc",
     "laplace-mp2",
     "laplace-sos-mp2",
+    "rpa",
     "pdep-rpa",
     "rs-mp2-rpa",
     "gw",
@@ -52,6 +53,8 @@ pub const SUPPORTED_METHOD_KINDS: &[&str] = &[
     "ccd",
     "ccsd(t)",
     "eom-ccsd",
+    "cc2",
+    "adc2",
     "linlccd",
     "drpa",
     "rpax",
@@ -68,6 +71,7 @@ pub const SUPPORTED_METHOD_KINDS: &[&str] = &[
 /// `method.kind`s with a correlated analytic nuclear gradient: the surfaces
 /// `task = "optimize"` and `task = "frequencies"` both differentiate.
 pub const CORRELATED_GRADIENT_KINDS: &[&str] = &[
+    "rpa",
     "pdep-rpa",
     "rimp2",
     "scs-mp2",
@@ -83,6 +87,7 @@ pub const GRADIENT_KINDS: &[&str] = &[
     "ksdft",
     "uhf",
     "rohf",
+    "rpa",
     "pdep-rpa",
     "rimp2",
     "scs-mp2",
@@ -96,7 +101,8 @@ pub const GRADIENT_KINDS: &[&str] = &[
 /// the run stops before the basis is even loaded. (`run_optimize`/
 /// `run_frequencies` also refuse every kind they do not handle, but only
 /// after the geometry, basis and memory pool are set up.)
-pub const ENERGY_ONLY_KINDS: &[&str] = &["ccd", "ccsd(t)", "eom-ccsd", "drpa", "rpax"];
+pub const ENERGY_ONLY_KINDS: &[&str] =
+    &["ccd", "ccsd(t)", "eom-ccsd", "cc2", "adc2", "drpa", "rpax"];
 
 /// Kinds with an open-shell route for `task = "energy"`.
 pub const OPEN_SHELL_ENERGY_KINDS: &[&str] = &[
@@ -110,6 +116,7 @@ pub const OPEN_SHELL_ENERGY_KINDS: &[&str] = &[
     "scs-mp2-2terfc",
     "laplace-sos-mp2",
     "rs-mp2-rpa",
+    "rpa",
     "pdep-rpa",
     "gw",
     "mp2-v",
@@ -167,11 +174,13 @@ pub const COSX_GRADIENT_KINDS: &[&str] = &["rhf", "ksdft", "uhf", "rohf"];
 /// `method.kind`s whose run honours `[pcm]`: the SCF-only kinds (the
 /// reported energy IS the solvated SCF energy; `solve_rhf`/`solve_uhf`/
 /// `solve_rohf` all fold the IEF-PCM reaction field into the Fock matrix every
-/// iteration) and `pdep-rpa`, whose total is that solvated reference plus the
+/// iteration) and `rpa` / `pdep-rpa`, whose total is that solvated reference plus the
 /// RPA correlation evaluated on its orbitals (the same scope as the Python
-/// `run_pdep_rpa(solvent=)`; the correlation itself carries no reaction-field
+/// `run_rpa(solvent=)`; the correlation itself carries no reaction-field
 /// response term).
-pub const PCM_KINDS: &[&str] = &["rhf", "uhf", "rohf", "ksdft", "pdep-rpa", "tda", "tddft"];
+pub const PCM_KINDS: &[&str] = &[
+    "rhf", "uhf", "rohf", "ksdft", "rpa", "pdep-rpa", "tda", "tddft",
+];
 
 /// `method.kind`s whose `task = "optimize"` honours `[pcm]`: the SCF kinds,
 /// whose gradients (`restricted_scf_gradient` / `unrestricted_scf_gradient` /

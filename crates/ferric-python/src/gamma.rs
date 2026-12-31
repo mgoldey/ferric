@@ -422,14 +422,12 @@ pub(crate) struct GammaOptions {
     pub(crate) omega_bohr: Option<f64>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_gamma_options(
     fname: &str,
     exxdiv: &str,
     jk: &str,
     auxbasis_given: bool,
-    max_eri_gb: Option<f64>,
-    memory_budget_gb: Option<f64>,
+    (max_eri_gb, memory_budget_gb): (Option<f64>, Option<f64>),
     lattice: &[Vec<f64>],
     omega: Option<f64>,
 ) -> PyResult<GammaOptions> {
@@ -678,8 +676,7 @@ pub(crate) fn run_rhf_gamma(
         exxdiv,
         jk,
         auxbasis.is_some(),
-        max_eri_gb,
-        memory_budget_gb,
+        (max_eri_gb, memory_budget_gb),
         &lattice,
         omega,
     )?;

@@ -84,19 +84,7 @@ impl LaplaceQuadrature {
 /// [`nearest_supported_n_quad`] to round an arbitrary request to a supported
 /// size when that coercion is actually wanted.
 pub fn select_minimax_points(k: usize, r: f64) -> Result<(Vec<f64>, Vec<f64>), FerricError> {
-    let table: &[MinimaxEntry] = match k {
-        3 => MINIMAX_K3,
-        5 => MINIMAX_K5,
-        7 => MINIMAX_K7,
-        _ => {
-            return Err(FerricError::General(format!(
-                "minimax quadrature: n_quad={k} is not tabulated (supported: 3, 5, 7); \
-                 use ferric_quadrature::minimax::nearest_supported_n_quad to round to a \
-                 supported size if that is intended"
-            )))
-        }
-    };
-
+    let table = minimax_table(k)?;
     for (r_tab, t, w) in table.iter() {
         if *r_tab >= r * 0.99 {
             return Ok((t.to_vec(), w.to_vec()));
@@ -108,6 +96,28 @@ pub fn select_minimax_points(k: usize, r: f64) -> Result<(Vec<f64>, Vec<f64>), F
          range R_max={r_max} for n_quad={k}; the energy-gap spread is too wide for this \
          quadrature table"
     )))
+}
+
+/// The tables of `k` nodes, by rising range.
+fn minimax_table(k: usize) -> Result<&'static [MinimaxEntry], FerricError> {
+    match k {
+        3 => Ok(MINIMAX_K3),
+        5 => Ok(MINIMAX_K5),
+        7 => Ok(MINIMAX_K7),
+        _ => Err(FerricError::General(format!(
+            "minimax quadrature: n_quad={k} is not tabulated (supported: 3, 5, 7); \
+             use ferric_quadrature::minimax::nearest_supported_n_quad to round to a \
+             supported size if that is intended"
+        ))),
+    }
+}
+
+/// The ranges `R` that are tabulated for `k` nodes, rising.
+///
+/// # Errors
+/// A `k` that is not tabulated.
+pub fn minimax_ranges(k: usize) -> Result<Vec<f64>, FerricError> {
+    Ok(minimax_table(k)?.iter().map(|(r, _, _)| *r).collect())
 }
 
 /// Round an arbitrary requested `n_quad` up to the nearest tabulated size

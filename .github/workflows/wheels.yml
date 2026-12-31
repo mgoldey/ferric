@@ -2526,6 +2526,12 @@ jobs:
             CHANGELOG.md
           sparse-checkout-cone-mode: false
 
+      # The runner's own Python is 3.10, whose pip cannot select a cp311-abi3 wheel
+      # (the pip download step at the end).
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
       # `wheels-cp*`: the Linux PyPI set only (wheels-cp311-abi3). It does NOT
       # match `gh-largeam-wheels-*`, `mpi-wheels-*` or the macOS/Windows
       # `wheels-<platform>-cp311-abi3` sets (downloaded per platform below):

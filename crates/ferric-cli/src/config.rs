@@ -33,6 +33,9 @@ pub struct Config {
     /// read by `method.kind = "eom-ccsd"` only.
     #[serde(default)]
     pub eom: Option<EomCfg>,
+    /// Optional `[adc2]` section: the ADC(2) roots and solver (see
+    /// [`Adc2Cfg`]), read by `method.kind = "adc2"` only.
+    pub adc2: Option<Adc2Cfg>,
     #[serde(default)]
     pub optimize: OptimizeCfg,
     #[serde(default)]
@@ -2474,6 +2477,62 @@ impl EomCfg {
     }
 }
 
+/// `[adc2]` — the strict ADC(2) singlet solver, read by
+/// `method.kind = "adc2"` only (any other kind refuses the section). The aux
+/// basis and the frozen core stay in `[mp2]`.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Adc2Cfg {
+    /// Number of lowest singlet roots. Default 5.
+    pub n_roots: Option<usize>,
+    /// Davidson residual-norm threshold (Hartree). Default 1e-6.
+    pub conv_tol: Option<f64>,
+    /// Newton threshold on the change of a root's energy (Hartree). Default
+    /// 1e-8.
+    pub omega_tol: Option<f64>,
+    /// Davidson iteration cap per Newton step. Default 100.
+    pub max_iter: Option<usize>,
+    /// Newton iteration cap per root; an unconverged root is an error.
+    /// Default 30.
+    pub max_newton: Option<usize>,
+    /// Davidson subspace size before a collapse. Default
+    /// `max(n_guess + 10·n_roots, 50)`.
+    pub max_space: Option<usize>,
+}
+
+impl Adc2Cfg {
+    /// The library config; a zero count or a non-positive tolerance is an
+    /// error, never a clamp.
+    pub fn to_config(
+        &self,
+        memory_budget_bytes: Option<usize>,
+    ) -> Result<ferric_cc::adc2::Adc2Config, String> {
+        let d = ferric_cc::adc2::Adc2Config::default();
+        let count = |key: &str, set: Option<usize>, default: usize| match set {
+            Some(0) => Err(format!("[adc2] {key} must be at least 1")),
+            _ => Ok(set.unwrap_or(default)),
+        };
+        let positive = |key: &str, set: Option<f64>, default: f64| match set {
+            Some(x) if !(x.is_finite() && x > 0.0) => {
+                Err(format!("[adc2] {key} must be positive, got {x}"))
+            }
+            _ => Ok(set.unwrap_or(default)),
+        };
+        Ok(ferric_cc::adc2::Adc2Config {
+            n_roots: count("n_roots", self.n_roots, d.n_roots)?,
+            conv_tol: positive("conv_tol", self.conv_tol, d.conv_tol)?,
+            omega_tol: positive("omega_tol", self.omega_tol, d.omega_tol)?,
+            max_iter: count("max_iter", self.max_iter, d.max_iter)?,
+            max_newton: count("max_newton", self.max_newton, d.max_newton)?,
+            max_space: self
+                .max_space
+                .map(|n| count("max_space", Some(n), n))
+                .transpose()?,
+            memory_budget_bytes,
+        })
+    }
+}
+
 /// `Serialize` is derived for one reason: [`Mp2Cfg::set_keys`] reads the
 /// keys a file actually set from serde's own field table, so the
 /// "\[mp2\] key the selected method does not read" refusal of the local
@@ -2662,6 +2721,16 @@ pub struct Mp2Cfg {
     /// `lr_local_fit`; `[rpa] trunc_thresh` above zero is refused with it (the response does
     /// not truncate). Omitted: the dense response.
     pub lr_propagator: Option<Vec<f64>>,
+    /// `drpa` without `[local]`: how the one full-rank energy is evaluated. `"log-det"`
+    /// (default), `"laplace"` / `"laplace:N"` (N = 3, 5, 7), `"imaginary-time"` or `"plasmon"`
+    /// (small molecules).
+    pub rpa_route: Option<String>,
+    /// `drpa`, `rpa_route = "imaginary-time"`: fit each localized occupied on the auxiliary
+    /// shells near it, `[inner, outer]` in Å. An approximation. Omitted: the global fit.
+    pub rpa_local_fit: Option<Vec<f64>>,
+    /// `drpa`, with `rpa_local_fit`: fade the occupied propagator over `[inner, outer]` in Å. An
+    /// approximation. Omitted: every pair of occupieds.
+    pub rpa_propagator: Option<Vec<f64>>,
     /// Bonded (shorter-range) terfc cutoff **r0(1)** in **Å**, used ONLY by
     /// `method.kind = "scs-mp2-2terfc"`. Omitted: 0.75 Å for aug-cc-pVTZ (the
     /// SCS-MP2(2terfc, aTZ) fit, J. Phys. Chem. B 118, 6519 (2014)); any other
@@ -2820,6 +2889,17 @@ pub enum AttRimp2Op {
     Terfc,
 }
 
+/// A `[inner, outer]` key of `[mp2]`, in Å.
+fn mp2_window(key: &str, v: &Option<Vec<f64>>) -> Result<Option<(f64, f64)>, String> {
+    match v.as_deref() {
+        None => Ok(None),
+        Some(&[a, b]) => Ok(Some((a, b))),
+        Some(_) => Err(format!(
+            "[mp2] {key} takes two numbers, [inner, outer] in Å"
+        )),
+    }
+}
+
 impl Mp2Cfg {
     /// `[mp2] omega`, Å⁻¹ (default 0.420).
     pub fn omega_per_angstrom(&self) -> f64 {
@@ -2968,6 +3048,39 @@ impl Mp2Cfg {
             .map_err(|e| format!("[mp2] {e}"))
     }
 
+    /// `[mp2] rpa_route` with its windows, checked.
+    pub fn full_rank_rpa(
+        &self,
+    ) -> Result<
+        (
+            ferric_rpa::rpa_route::RpaRoute,
+            ferric_rpa::imaginary_time::ImaginaryTime,
+        ),
+        String,
+    > {
+        use ferric_rpa::rpa_route::RpaRoute;
+        let route = self
+            .rpa_route
+            .as_deref()
+            .map_or(Ok(RpaRoute::default()), RpaRoute::parse)
+            .map_err(|e| format!("[mp2] rpa_route: {e}"))?;
+        let windows = ferric_rpa::imaginary_time::ImaginaryTime {
+            local_fit: mp2_window("rpa_local_fit", &self.rpa_local_fit)?,
+            propagator: mp2_window("rpa_propagator", &self.rpa_propagator)?,
+        };
+        if route != RpaRoute::ImaginaryTime && windows != Default::default() {
+            return Err(format!(
+                "[mp2] rpa_local_fit and rpa_propagator are windows of rpa_route = \
+                 \"imaginary-time\"; rpa_route = \"{}\" does not read them",
+                route.label()
+            ));
+        }
+        windows
+            .validate()
+            .map_err(|e| format!("[mp2] rpa_local_fit, rpa_propagator: {e}"))?;
+        Ok((route, windows))
+    }
+
     /// Whether any of the keys of the local long range is set.
     pub fn lr_local_set(&self) -> bool {
         self.lr_local_fit.is_some() || self.lr_propagator.is_some()
@@ -2979,15 +3092,6 @@ impl Mp2Cfg {
         &self,
         kind: &str,
     ) -> Result<Option<ferric_rpa::lr_local_fit::LrLocalFit>, String> {
-        let window = |key: &str, v: &Option<Vec<f64>>| -> Result<Option<(f64, f64)>, String> {
-            match v.as_deref() {
-                None => Ok(None),
-                Some(&[a, b]) => Ok(Some((a, b))),
-                Some(_) => Err(format!(
-                    "[mp2] {key} takes two numbers, [inner, outer] in Å"
-                )),
-            }
-        };
         if !self.lr_local_set() {
             return Ok(None);
         }
@@ -2997,9 +3101,9 @@ impl Mp2Cfg {
                  \"rs-mp2-rpa\" only; kind = \"{kind}\" would silently ignore them"
             ));
         }
-        let response = window("lr_propagator", &self.lr_propagator)?
+        let response = mp2_window("lr_propagator", &self.lr_propagator)?
             .map(|propagator| ferric_rpa::lr_local_response::LrLocalResponse { propagator });
-        let Some((inner, outer)) = window("lr_local_fit", &self.lr_local_fit)? else {
+        let Some((inner, outer)) = mp2_window("lr_local_fit", &self.lr_local_fit)? else {
             return Err(
                 "[mp2] lr_propagator needs lr_local_fit: the local response reads the \
                  local fit"
@@ -6038,9 +6142,24 @@ impl Config {
         })
     }
 
+    /// `[mp2] rpa_route` and its windows: their values, and that `[local]` does not ignore them.
+    fn validate_full_rank_rpa(&self) -> Result<(), String> {
+        self.mp2.full_rank_rpa()?;
+        let named = self.mp2.rpa_route.is_some() || self.mp2.rpa_local_fit.is_some();
+        if named && matches!(self.local_model(), Ok(Some(_))) {
+            return Err(
+                "[mp2] rpa_route and its windows choose how the full-rank dRPA is evaluated; \
+                 [local] runs the amplitude solver, which reads none of them"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
     /// `[mp2] lr_propagator` makes the long-range ring in imaginary time from the `[rpa]`
     /// frequency grid alone: `[rpa] trunc_thresh` would change the dense dRPA and nothing here.
     fn validate_local_response_rpa(&self, kind: &str) -> Result<(), String> {
+        self.validate_full_rank_rpa()?;
         let truncates = self.rpa.trunc_thresh.is_some_and(|t| t > 0.0);
         if kind == "rs-mp2-rpa" && self.mp2.lr_propagator.is_some() && truncates {
             return Err(
@@ -6080,10 +6199,10 @@ impl Config {
     pub fn validate_task_compat(&self) -> Result<(), String> {
         let kind = self.method.kind.as_str();
         let task = self.method.task.as_str();
-        if kind == "pdep-rpa" && is_gradient_task(task) {
+        if matches!(kind, "rpa" | "pdep-rpa") && is_gradient_task(task) {
             if let Some(xc) = self.rpa.xc.as_deref() {
                 return Err(format!(
-                    "[rpa] xc = \"{xc}\" is not supported with method.kind = \"pdep-rpa\", \
+                    "[rpa] xc = \"{xc}\" is not supported with method.kind = \"{kind}\", \
                      task = \"{task}\": the RPA gradient always differentiates an RHF \
                      reference (RPA@HF), so the functional would be silently ignored. Remove \
                      [rpa] xc to optimize on the RPA@HF surface, or use task = \"energy\" for \
@@ -6353,6 +6472,31 @@ impl Config {
         memory_budget_bytes: Option<usize>,
     ) -> Result<ferric_cc::eom_ccsd::EomCcsdConfig, String> {
         self.eom
+            .clone()
+            .unwrap_or_default()
+            .to_config(memory_budget_bytes)
+    }
+
+    /// `[adc2]` is read by `adc2` only, and its values are checked here.
+    fn validate_adc2_section(&self, kind: &str) -> Result<(), String> {
+        let Some(adc2) = &self.adc2 else {
+            return Ok(());
+        };
+        if kind != "adc2" {
+            return Err(format!(
+                "[adc2] is read by method.kind = \"adc2\" only; kind = \"{kind}\" would \
+                 silently ignore it"
+            ));
+        }
+        adc2.to_config(None).map(|_| ())
+    }
+
+    /// The `[adc2]` solver config (defaults when the section is absent).
+    pub fn adc2_config(
+        &self,
+        memory_budget_bytes: Option<usize>,
+    ) -> Result<ferric_cc::adc2::Adc2Config, String> {
+        self.adc2
             .clone()
             .unwrap_or_default()
             .to_config(memory_budget_bytes)
@@ -6720,6 +6864,7 @@ impl Config {
         crate::f12::validate(self, kind, mult)?;
         self.validate_cc_section(kind, mult)?;
         self.validate_eom_section(kind)?;
+        self.validate_adc2_section(kind)?;
 
         if self.mp2.reference.is_some() {
             self.mp2.parse_reference()?;
@@ -7553,6 +7698,46 @@ mod compat_guard_tests {
         assert!(typo.is_err(), "deny_unknown_fields must bite inside [eom]");
     }
 
+    /// `[adc2]` is read by `adc2` only, its values are strict, and its keys
+    /// reach the library config.
+    #[test]
+    fn adc2_section_is_kind_scoped_and_strict() {
+        let with = |kind: &str, body: &str| {
+            let cfg = cfg(kind, "energy", body);
+            cfg.validate_loaded_values()
+                .and_then(|_| cfg.validate_cli_wired_keys())
+                .and_then(|_| cfg.adc2_config(None))
+        };
+        let body = "[adc2]\nn_roots = 3\nconv_tol = 1e-7\nomega_tol = 1e-9\n\
+                    max_iter = 40\nmax_newton = 12\nmax_space = 30\n";
+        let want = ferric_cc::adc2::Adc2Config {
+            n_roots: 3,
+            conv_tol: 1e-7,
+            omega_tol: 1e-9,
+            max_iter: 40,
+            max_newton: 12,
+            max_space: Some(30),
+            memory_budget_bytes: None,
+        };
+        assert_eq!(with("adc2", body).unwrap(), want);
+        assert_eq!(with("adc2", "").unwrap(), Default::default());
+        for bad in [
+            "n_roots = 0",
+            "conv_tol = 0.0",
+            "omega_tol = -1.0",
+            "max_iter = 0",
+            "max_newton = 0",
+            "max_space = 0",
+        ] {
+            let e = with("adc2", &format!("[adc2]\n{bad}\n")).unwrap_err();
+            assert!(e.contains("[adc2]"), "{bad}: {e}");
+        }
+        for kind in ["cc2", "eom-ccsd", "rhf"] {
+            let e = with(kind, "[adc2]\nn_roots = 2\n").unwrap_err();
+            assert!(e.contains("[adc2]") && e.contains(kind), "{kind}: {e}");
+        }
+    }
+
     /// Before the guard, `rimp2` on triplet water returned the singlet, and
     /// the closed-shell-only kinds below still have no open-shell route. If
     /// `validate_multiplicity` is reverted to `Ok(())`, every `is_err()`
@@ -7563,6 +7748,8 @@ mod compat_guard_tests {
             "rhf",
             "ccd",
             "eom-ccsd",
+            "cc2",
+            "adc2",
             "drpa",
             "laplace-mp2",
             "bse-tda",
@@ -17200,6 +17387,69 @@ mod cli_wired_keys_tests {
             &cfg("att-rimp2", "energy", 1, "[mp2]\nrings = \"all\"\n"),
             "rs-mp2-rpa\" only",
         );
+    }
+
+    /// `[mp2] rpa_route` and its windows: parsed strictly, read by `drpa` without `[local]`.
+    #[test]
+    fn rpa_route_is_strict_and_belongs_to_the_full_rank_drpa() {
+        use ferric_rpa::rpa_route::RpaRoute;
+        let parsed = |kind: &str, mp2: &str, rest: &str| {
+            let c = cfg(kind, "energy", 1, &format!("[mp2]\n{mp2}\n{rest}"));
+            c.validate_cli_wired_keys()
+                .and_then(|()| c.mp2.full_rank_rpa())
+        };
+        assert_eq!(parsed("drpa", "", "").unwrap().0, RpaRoute::LogDet);
+        let (route, windows) = parsed(
+            "drpa",
+            "rpa_route = \"imaginary-time\"\nrpa_local_fit = [6.0, 9.0]\nrpa_propagator = [8.0, 10.0]",
+            "",
+        )
+        .unwrap();
+        assert_eq!(route, RpaRoute::ImaginaryTime);
+        assert_eq!(windows.local_fit, Some((6.0, 9.0)));
+        assert_eq!(windows.propagator, Some((8.0, 10.0)));
+        let time = "rpa_route = \"imaginary-time\"\n";
+        for (kind, mp2, rest, word) in [
+            (
+                "drpa",
+                "rpa_route = \"time\"".to_string(),
+                "",
+                "unknown route",
+            ),
+            (
+                "drpa",
+                "rpa_local_fit = [6.0, 9.0]".into(),
+                "",
+                "imaginary-time",
+            ),
+            (
+                "drpa",
+                format!("{time}rpa_local_fit = [6.0]"),
+                "",
+                "two numbers",
+            ),
+            (
+                "drpa",
+                format!("{time}rpa_local_fit = [9.0, 6.0]"),
+                "",
+                "inner < outer",
+            ),
+            (
+                "drpa",
+                format!("{time}rpa_propagator = [8.0, 10.0]"),
+                "",
+                "needs the local-fit",
+            ),
+            (
+                "drpa",
+                time.into(),
+                "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-5\n",
+                "[local]",
+            ),
+        ] {
+            let e = parsed(kind, &mp2, rest).unwrap_err();
+            assert!(e.contains(word), "{mp2}: {e}");
+        }
     }
 
     #[test]

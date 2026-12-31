@@ -1,0 +1,12 @@
+# Direct RPA by the frequency integral, with every pair of orbitals.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "drpa"
+
+[mp2]
+auxbasis = "cc-pvdz-ri"

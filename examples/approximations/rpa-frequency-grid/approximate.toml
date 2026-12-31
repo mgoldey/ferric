@@ -7,7 +7,7 @@ xyz = "testdata/molecules/water.xyz"
 name = "cc-pvdz"
 
 [method]
-kind = "pdep-rpa"
+kind = "rpa"
 
 [rpa]
 n_quad = 6

@@ -103,6 +103,7 @@ fn targets() -> Vec<Target> {
         ),
         t("laplace-mp2", W_STO, "[method]\nkind = \"laplace-mp2\"\n"),
         t("laplace-sos-mp2", W_STO, "[method]\nkind = \"laplace-sos-mp2\"\n"),
+        t("rpa", W_STO, "[method]\nkind = \"rpa\"\n"),
         t("pdep-rpa", W_STO, "[method]\nkind = \"pdep-rpa\"\n"),
         t("rs-mp2-rpa", W_STO, "[method]\nkind = \"rs-mp2-rpa\"\n"),
         t("gw", W_631, "[method]\nkind = \"gw\"\n"),
@@ -116,6 +117,8 @@ fn targets() -> Vec<Target> {
         t("ccd", W_STO, "[method]\nkind = \"ccd\"\n"),
         t("ccsd(t)", W_STO, "[method]\nkind = \"ccsd(t)\"\n"),
         t("eom-ccsd", W_STO, "[method]\nkind = \"eom-ccsd\"\n"),
+        t("cc2", W_STO, "[method]\nkind = \"cc2\"\n"),
+        t("adc2", W_STO, "[method]\nkind = \"adc2\"\n"),
         t("linlccd", W_STO, "[method]\nkind = \"linlccd\"\n"),
         t("drpa", W_STO, "[method]\nkind = \"drpa\"\n"),
         t("rpax", W_STO, "[method]\nkind = \"rpax\"\n"),
@@ -142,7 +145,7 @@ fn targets() -> Vec<Target> {
         t("rpax-open-shell", OH_STO, "[method]\nkind = \"rpax\"\n"),
         t("rimp2-open-shell", OH_STO, "[method]\nkind = \"rimp2\"\n"),
         t("gw-open-shell", OH_631, "[method]\nkind = \"gw\"\n"),
-        t("pdep-rpa-optimize", H2_631, "[method]\nkind = \"pdep-rpa\"\ntask = \"optimize\"\n"),
+        t("rpa-optimize", H2_631, "[method]\nkind = \"rpa\"\ntask = \"optimize\"\n"),
         t("rhf-md", H2_STO, "[method]\nkind = \"rhf\"\ntask = \"md\"\n[md]\nn_steps = 5\n"),
         // One switched-on feature each, so that the keys it reads are written
         // at their defaults.
@@ -161,7 +164,7 @@ fn targets() -> Vec<Target> {
         t("ksdft+rsh", W_STO, "[method]\nkind = \"ksdft\"\n[dft]\nfunctional = \"wB97X-V\"\n[scf]\nrsh_lr_exchange = \"cosx\"\nrsh_lr_anchor = \"link\"\n"),
         t("ksdft+cell", "[molecule]\nxyz = \"testdata/molecules/h_atom.xyz\"\nmultiplicity = 2\n[basis]\nname = \"sto-3g\"\n", "[method]\nkind = \"ksdft\"\n[dft]\nfunctional = \"LDA\"\n[cell]\nlattice = [[2.1, 0.0, 0.0], [0.0, 2.1, 0.0], [0.0, 0.0, 2.1]]\n"),
         t("ksdft-optimize+cell", "[molecule]\nxyz = \"testdata/molecules/he_atom.xyz\"\n[basis]\nname = \"sto-3g\"\n", "[method]\nkind = \"ksdft\"\ntask = \"optimize\"\n[dft]\nfunctional = \"LDA\"\n[cell]\nunit = \"bohr\"\nlattice = [[5.2, 0.0, 0.0], [0.0, 5.2, 0.0], [0.0, 0.0, 5.2]]\nkmesh = [2, 2, 2]\nn_radial = 30\nn_angular = 50\n[optimize]\ncell = \"isotropic\"\n"),
-        t("pdep-rpa+cell", H2_STO, "[method]\nkind = \"pdep-rpa\"\n[cell]\nunit = \"bohr\"\nlattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]\nkmesh = [1, 1, 2]\njk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\ndenominators = \"shifted\"\n"),
+        t("rpa+cell", H2_STO, "[method]\nkind = \"rpa\"\n[cell]\nunit = \"bohr\"\nlattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]\nkmesh = [1, 1, 2]\njk = \"rsgdf\"\nauxbasis = \"cc-pvdz-ri\"\ndenominators = \"shifted\"\n"),
         t("uhf+cdft", "[molecule]\nxyz = \"testdata/molecules/lih.xyz\"\n[basis]\nname = \"sto-3g\"\n", "[method]\nkind = \"uhf\"\n[cdft]\nconstraint = [{ atoms = [0], target = 2.2, kind = \"charge\" }]\n"),
         t("rimp2+rijk", W_STO, "[method]\nkind = \"rimp2\"\n[scf]\njk = \"rijk\"\n"),
         t("rimp2+accd", W_631, "[method]\nkind = \"rimp2\"\n[mp2]\nauxbasis = \"accd\"\n"),
@@ -239,6 +242,9 @@ fn vvhv0() -> ferric_mp2::vvhv_local::LocalVvhvConfig {
 }
 fn eom0() -> ferric_cc::eom_ccsd::EomCcsdConfig {
     ferric_cc::eom_ccsd::EomCcsdConfig::default()
+}
+fn adc0() -> ferric_cc::adc2::Adc2Config {
+    ferric_cc::adc2::Adc2Config::default()
 }
 fn npz0() -> ferric_rpa::property_bundle::PdepPropertyRequest {
     ferric_rpa::property_bundle::PdepPropertyRequest::default()
@@ -368,6 +374,15 @@ impl Ctx {
     fn is(&self, kinds: &[&str]) -> bool {
         kinds.contains(&self.kind.as_str())
     }
+    /// A key of the full-rank `drpa`, which `[local]` replaces by its own solver.
+    fn full_rank_rpa(&self, value: Line, otherwise: &'static str) -> Line {
+        if self.local() {
+            Off("[local] has its own solver")
+        } else {
+            self.only(&["drpa"], value, otherwise)
+        }
+    }
+
     /// `on` for the `kinds` that read the key, else `Off(off)`: the one rule
     /// most rows of [`keys`] state, kept out of the table's own branches.
     fn only(&self, kinds: &[&str], on: Line, off: &'static str) -> Line {
@@ -521,7 +536,7 @@ const LOCAL: &str = "only with scheme = \"amplitude-threshold\"";
 const KPTS: &str = "only with kmesh";
 const CELL_KS: &str = "Kohn-Sham runs only";
 const RSGDF: &str = "only with jk = \"rsgdf\"";
-const PERIODIC_RPA: &str = "pdep-rpa only";
+const PERIODIC_RPA: &str = "rpa and pdep-rpa only";
 const POLARIZABLE: &str = "only with polarizabilities_angstrom3";
 
 /// Every key the files may mention, in file order within each section.
@@ -648,6 +663,9 @@ fn keys() -> Vec<Key> {
         key!("mp2", "lr_aux_threshold", "smaller fitting set of the long-range numbers", |c| c.only(&["rs-mp2-rpa"], Unset("1e-2", "the full set"), "rs-mp2-rpa with formulation = \"lr-rings\" only")),
         key!("mp2", "lr_local_fit", "local fit of the long-range coefficients, [inner, outer] in Angstrom; needs lr_aux_threshold; with lr_propagator the long-range part is faster for straight chains beyond about 24 carbons", |c| if c.on("mp2", "attenuator", "terf") { Off("the erf long range only") } else { c.only(&["rs-mp2-rpa"], Unset("[4.0, 7.0]", "the global fit"), "rs-mp2-rpa with lr_aux_threshold only") }),
         key!("mp2", "lr_propagator", "fade of the occupied propagator of the imaginary-time response, [inner, outer] in Angstrom; needs lr_local_fit", |c| if c.on("mp2", "attenuator", "terf") { Off("the erf long range only") } else { c.only(&["rs-mp2-rpa"], Unset("[8.0, 10.0]", "the dense response"), "rs-mp2-rpa with lr_local_fit only") }),
+        key!("mp2", "rpa_route", "log-det | laplace[:N] (N = 3, 5, 7) | imaginary-time | plasmon", |c| c.full_rank_rpa(s("log-det"), "drpa only")),
+        key!("mp2", "rpa_local_fit", "local fit of the imaginary-time route, [inner, outer] in Angstrom", |c| c.full_rank_rpa(Unset("[6.0, 9.0]", "the global fit"), "drpa with rpa_route = \"imaginary-time\" only")),
+        key!("mp2", "rpa_propagator", "fade of the occupied propagator, [inner, outer] in Angstrom; needs rpa_local_fit", |c| c.full_rank_rpa(Unset("[8.0, 10.0]", "every pair of occupieds"), "drpa with rpa_local_fit only")),
         key!("mp2", "kappa", "kappa-regularized MP2, Hartree^-1", |c| if c.is(&["rimp2"]) && c.energy() { Unset("1.45", "plain MP2") } else { Off("exact rimp2 energies only") }),
         key!("mp2", "reference", "uhf | rohf", |c| c.when(c.is(&["rimp2"]) && c.energy() && c.mult > 1, s("uhf"), "open-shell rimp2 energies only")),
         key!("mp2", "c_os", "opposite-spin scale", |c| match c.kind.as_str() {
@@ -729,6 +747,13 @@ fn keys() -> Vec<Key> {
         key!("eom", "conv_tol", "Davidson residual norm per root", |_| v(eom0().conv_tol)),
         key!("eom", "max_iter", "Davidson iterations", |_| v(eom0().max_iter)),
         key!("eom", "max_space", "subspace columns before a collapse: max(g + 10 n_roots, 50), g = max(2 n_roots, n_roots + 8)", |_| n("63")),
+        // ---- [adc2]
+        key!("adc2", "n_roots", "lowest singlet excitations", |_| v(adc0().n_roots)),
+        key!("adc2", "conv_tol", "Davidson residual norm per root", |_| v(adc0().conv_tol)),
+        key!("adc2", "omega_tol", "Newton threshold on a root's energy, Hartree", |_| v(adc0().omega_tol)),
+        key!("adc2", "max_iter", "Davidson iterations per Newton step", |_| v(adc0().max_iter)),
+        key!("adc2", "max_newton", "Newton iterations per root", |_| v(adc0().max_newton)),
+        key!("adc2", "max_space", "subspace columns before a collapse: max(g + 10 n_roots, 50), g = max(2 n_roots, n_roots + 8)", |_| n("63")),
         // ---- [rpa]
         key!("rpa", "auxbasis", "RI auxiliary basis", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s(omitted_ri(&c.basis)) }),
         key!("rpa", "frozen_core", "as [mp2] frozen_core", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("0") }),
@@ -741,11 +766,11 @@ fn keys() -> Vec<Key> {
         key!("rpa", "u0", "scale of the gauss-legendre and chebyshev-tan maps (Hartree)", |c| {
             if c.is(&["gw", "bse-tda"]) { v(ferric_gw::DEFAULT_QUAD_U0) } else { Off("read by gauss-legendre and chebyshev-tan only") }
         }),
-        key!("rpa", "trunc_thresh", "PDEP truncation; 0 = full rank", |_| n("0.0")),
-        key!("rpa", "gradient", "fd | analytic", |c| c.when(c.is(&["pdep-rpa"]) && !c.energy(), s("analytic"), "pdep-rpa with task = \"optimize\" or \"frequencies\" only")),
+        key!("rpa", "trunc_thresh", "PDEP truncation; 0 = full rank", |c| c.when(!c.is(&["rpa"]), n("0.0"), "pdep-rpa only: rpa keeps the whole response")),
+        key!("rpa", "gradient", "fd | analytic", |c| c.when(c.is(&["rpa", "pdep-rpa"]) && !c.energy(), s("analytic"), "rpa and pdep-rpa with task = \"optimize\" or \"frequencies\" only")),
         key!("rpa", "eigensolver_conv_thresh", "deprecated (alias davidson_conv_thresh)", |_| Off("has no effect and warns: the static eigensolve does not iterate")),
-        key!("rpa", "chi0_sparsity", "dense | boys[:thresh][@radius]", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s("dense") }),
-        key!("rpa", "run_diagnostics", "print PDEP diagnostics", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("false") }),
+        key!("rpa", "chi0_sparsity", "dense | boys[:thresh][@radius]", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { c.when(!c.is(&["rpa"]), s("dense"), "pdep-rpa only: how its modes are found") }),
+        key!("rpa", "run_diagnostics", "also print the RI-dRPA check energy", |c| c.when(!c.is(&["rs-mp2-rpa"]), n("false"), RS_RPA)),
         key!("rpa", "export_eigpot_prefix", "write <prefix>_eigpot_NNN.cube", |c| if c.is(&["pdep-rpa"]) { Unset("\"water\"", "no cube files") } else { Off("pdep-rpa only") }),
         key!("rpa", "export_eigpot_count", "eigenpotentials written", |c| c.when(c.has("rpa", "export_eigpot_prefix"), v(cube0().count), "only with export_eigpot_prefix (default 10)")),
         key!("rpa", "cube_spacing", "grid step, Bohr", |c| c.when(c.has("rpa", "export_eigpot_prefix"), v(cube0().spacing), "only with export_eigpot_prefix (default 0.2 Bohr)")),
@@ -770,7 +795,7 @@ fn keys() -> Vec<Key> {
         key!("rpa", "c6_source", "", |c| c.when(c.has("rpa", "export_npz"), s("ts"), "only with export_npz (default \"ts\")")),
         key!("rpa", "c6_partition", "", |c| c.when(c.has("rpa", "export_npz"), s("becke"), "only with export_npz")),
         key!("rpa", "xc", "Kohn-Sham reference functional", |c| {
-            if c.is(&["pdep-rpa", "gw"]) { Unset("\"PBE\"", "Hartree-Fock reference") } else if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { Off("refused by bse-tda") }
+            if c.is(&["rpa", "pdep-rpa", "gw"]) { Unset("\"PBE\"", "Hartree-Fock reference") } else if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { Off("refused by bse-tda") }
         }),
         // ---- [gw]
         key!("gw", "method", "g0w0 | cohsex | evgw0 | evgw", |c| c.only(&["gw"], s("g0w0"), "gw only")),
@@ -898,10 +923,10 @@ fn keys() -> Vec<Key> {
         key!("cell", "sr_column_rotation", "rotate general contractions in the short-range sums", |c| v(c.rsgdf())),
         key!("cell", "max_eri_gb", "limit of the dense integral tensor, GB", |c| c.when(!c.rsgdf(), n("0.5"), "only with jk = \"dense\"")),
         key!("cell", "ewald_start", "staged | direct", |c| c.when(c.mult > 1, s("staged"), "open-shell runs with exxdiv = \"ewald\" only")),
-        key!("cell", "denominators", "shifted | unshifted", |_| Off("rimp2 and pdep-rpa only, where it is required")),
-        key!("cell", "frozen_core", "frozen occupied orbitals", |c| c.when(c.is(&["rimp2", "pdep-rpa"]), n("0"), "rimp2 and pdep-rpa only")),
-        key!("cell", "quad_points", "RPA frequency points", |c| c.when(c.is(&["pdep-rpa"]) && c.kpts(), v(ferric_pbc::kcorr::DEFAULT_KDRPA_QUAD_POINTS), PERIODIC_RPA)),
-        key!("cell", "drpa_energy", "quadrature | plasmon | second-order", |c| c.when(c.is(&["pdep-rpa"]) && c.kpts(), s("quadrature"), PERIODIC_RPA)),
+        key!("cell", "denominators", "shifted | unshifted", |_| Off("rimp2, rpa and pdep-rpa only, where it is required")),
+        key!("cell", "frozen_core", "frozen occupied orbitals", |c| c.when(c.is(&["rimp2", "rpa", "pdep-rpa"]), n("0"), "rimp2, rpa and pdep-rpa only")),
+        key!("cell", "quad_points", "RPA frequency points", |c| c.when(c.is(&["rpa", "pdep-rpa"]) && c.kpts(), v(ferric_pbc::kcorr::DEFAULT_KDRPA_QUAD_POINTS), PERIODIC_RPA)),
+        key!("cell", "drpa_energy", "quadrature | plasmon | second-order", |c| c.when(c.is(&["rpa", "pdep-rpa"]) && c.kpts(), s("quadrature"), PERIODIC_RPA)),
         key!("cell", "grad_conv", "orbital-gradient threshold", |c| c.when(c.kpts(), n("1e-9"), KPTS)),
         key!("cell", "stress", "print the stress tensor", |c| c.when(c.energy(), n("false"), "energies only")),
         key!("cell", "n_radial", "radial points of the XC grid", |c| c.when(c.cell_ks(), v(ferric_pbc::dft::DEFAULT_PERIODIC_N_RADIAL), CELL_KS)),
@@ -988,6 +1013,8 @@ fn sections(c: &Ctx) -> Vec<&'static str> {
         "ccd",
         "ccsd(t)",
         "eom-ccsd",
+        "cc2",
+        "adc2",
         "linlccd",
         "drpa",
         "rpax",
@@ -1017,7 +1044,11 @@ fn sections(c: &Ctx) -> Vec<&'static str> {
     if c.is(&["eom-ccsd"]) {
         out.push("eom");
     }
+    if c.is(&["adc2"]) {
+        out.push("adc2");
+    }
     if c.is(&[
+        "rpa",
         "pdep-rpa",
         "gw",
         "bse-tda",

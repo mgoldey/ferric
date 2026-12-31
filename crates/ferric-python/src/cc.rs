@@ -877,6 +877,125 @@ impl PyAdc2Result {
     }
 }
 
+/// CC2 ground-state energy of a closed-shell RHF reference.
+///
+///     Keeps the CCSD singles equation and takes the doubles to first order in
+///     the integrals dressed by the singles (Christiansen, Koch and Jørgensen,
+///     Chem. Phys. Lett. 243, 409 (1995)), with RI integrals from
+///     ``auxbasis``. Each iteration costs ``O(no^2 nv^2 naux)``, as RI-MP2
+///     does; the doubles are formed a block at a time and never stored. The
+///     singles are converged to 1e-8 and the energy to 1e-9 Hartree. Closed
+///     shell only; no gradient and no excitation energies (see `run_adc2`).
+///
+///     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
+///     the one `run_rhf` solves.
+///     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
+///     removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
+#[pyfunction]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, scf_ri_k_local=None))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_cc2(
+    py: Python<'_>,
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
+    frozen_core: Option<FrozenCoreArg>,
+    k_builder: Option<&str>,
+    memory_budget_gb: Option<f64>,
+    scf_max_iter: Option<usize>,
+    scf_energy_conv: Option<f64>,
+    scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
+    scf_ri_k_local: Option<f64>,
+) -> PyResult<PyCc2Result> {
+    let mut omitted_aux = None;
+    let auxbasis =
+        crate::system::correlation_aux_set("run_cc2", auxbasis, basis_set, mol, &mut omitted_aux)?;
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
+    let raw_mol = mol.inner.clone();
+    let ebasis = basis_set.inner.clone();
+    let eaux = auxbasis.inner.clone();
+    let rhf_config = rhf_config_conv(
+        None,
+        budget_bytes_from_gb(memory_budget_gb),
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
+    )?;
+    let cfg = cc_config(frozen_core, memory_budget_gb, "auto")?;
+    let (rhf_energy, inner, certificate_data) = py
+        .detach(|| -> Result<_, DriverError> {
+            let sys = PreparedSystem::new(raw_mol, &ebasis)?;
+            let dfbs = sys.prepare_aux(&eaux)?;
+            let rhf_config = with_k_builder(&rhf_config, k_builder)?;
+            let df_guess =
+                crate::scf::reference_plan("run_cc2", scf_df_guess, &rhf_config, sys.mol())?;
+            let nmo = ferric_scf::lindep::retained_orbitals(sys.basis())?;
+            ferric_cc::cc2::cc2_preflight(&dfbs, nmo, &cfg)?;
+            let rhf = sys
+                .solve_rhf_reference(&rhf_config, &df_guess)?
+                .into_converged()?;
+            let r = ferric_cc::cc2::cc2_on(&dfbs, &rhf, &cfg)?;
+            let reference = reference_certificate(sys.mol(), &rhf, &rhf_config, &ebasis);
+            let certificate =
+                ferric_cc::cc2::cc2_certificate(&reference, &eaux.name, cfg.frozen_core);
+            Ok((rhf.energy, r, certificate))
+        })
+        .map_err(PyErr::from)?;
+    Ok(PyCc2Result {
+        rhf_energy,
+        inner,
+        certificate_data,
+    })
+}
+
+#[pyclass(frozen)]
+#[pyo3(name = "Cc2Result")]
+pub(crate) struct PyCc2Result {
+    #[pyo3(get)]
+    pub(crate) rhf_energy: f64,
+    pub(crate) inner: ferric_cc::cc2::Cc2Result,
+    pub(crate) certificate_data: ferric_core::certificate::Certificate,
+}
+
+#[pymethods]
+impl PyCc2Result {
+    /// Validation certificate (see `RhfResult.certificate`), capability
+    /// `"cc2"`.
+    #[getter]
+    fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        crate::certificate_dict(py, &self.certificate_data)
+    }
+    /// CC2 correlation energy (Hartree).
+    #[getter]
+    fn correlation_energy(&self) -> f64 {
+        self.inner.correlation_energy
+    }
+    /// RI-MP2 correlation energy of the same integrals (Hartree).
+    #[getter]
+    fn mp2_correlation_energy(&self) -> f64 {
+        self.inner.mp2_correlation_energy
+    }
+    /// `rhf_energy + correlation_energy` (Hartree).
+    #[getter]
+    fn total_energy(&self) -> f64 {
+        self.rhf_energy + self.inner.correlation_energy
+    }
+    /// Iterations the singles took.
+    #[getter]
+    fn iterations(&self) -> usize {
+        self.inner.iterations
+    }
+    /// Singles amplitudes `t1[i, a]` (active occupied x virtual).
+    #[getter]
+    fn t1<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+        PyArray2::from_array(py, &self.inner.t1)
+    }
+}
+
 /// Strict ADC(2) singlet excitation energies on an RHF reference.
 ///
 ///     Second-order algebraic diagrammatic construction of the polarization
@@ -1141,16 +1260,18 @@ pub(crate) fn run_adc3(
 }
 
 /// Register the closed-shell CC entry points (`run_ccd`, `run_ccsd`,
-/// `run_ccsd_t`, `run_eom_ccsd`, `run_adc2`, `run_adc3`) and their result classes.
+/// `run_ccsd_t`, `run_eom_ccsd`, `run_cc2`, `run_adc2`, `run_adc3`) and their result classes.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCcResult>()?;
     m.add_class::<PyEomCcsdResult>()?;
+    m.add_class::<PyCc2Result>()?;
     m.add_class::<PyAdc2Result>()?;
     m.add_class::<PyAdc3Result>()?;
     m.add_function(wrap_pyfunction!(run_ccd, m)?)?;
     m.add_function(wrap_pyfunction!(run_ccsd, m)?)?;
     m.add_function(wrap_pyfunction!(run_ccsd_t, m)?)?;
     m.add_function(wrap_pyfunction!(run_eom_ccsd, m)?)?;
+    m.add_function(wrap_pyfunction!(run_cc2, m)?)?;
     m.add_function(wrap_pyfunction!(run_adc2, m)?)?;
     m.add_function(wrap_pyfunction!(run_adc3, m)?)
 }

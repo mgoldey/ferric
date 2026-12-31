@@ -276,6 +276,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `fno` | Frozen natural orbitals with a ΔMP2 correction | S `fno_mp2_sympy.py`; R fno-ccsd | `ferric-cc/src/fno.rs::fno_reference`, `ferric-cc/src/fno.rs::pair_energy` | edit |
 | `adc2` | Strict ADC(2) singlets | S `cc_adc2_singlets_sympy.py`; R adc2 | `ferric-cc/src/adc2.rs::adc2_singlets`, `ferric-cc/src/adc2.rs::Adc2Operator` | edit |
 | `adc3` | Strict ADC(3) singlets | S `cc_adc3_singlets_sympy.py`; R adc3 | `ferric-cc/src/adc3.rs::adc3_singlets`, `ferric-cc/src/adc3.rs::Adc3Operator` | edit |
+| `cc2` | Closed-shell RI-CC2 | S `cc_cc2_sympy.py`; R cc2 | `ferric-cc/src/cc2.rs::cc2_on` | edit |
 
 ### Part VIII. Multireference
 
@@ -404,7 +405,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `measurements` | What was measured, and what does not work | P paper "Results", P derivation §18, §20; D 7.2 | none | gap |
 | `matched-local` | A local form with matched subtraction | S `rs_mp2_rpa_matched_local_sympy.py`; R rs-mp2-rpa-matched-local | `ferric-mp2/src/local_pairs.rs::{PairSystem,solve}` | edit |
 | `small-set` | A smaller fitting set for the long range | S `rs_mp2_rpa_small_set_sympy.py`; R rs-mp2-rpa-small-set | `ferric-core/src/basis/shell_choice.rs::choose`, `ferric-integrals/src/long_range_aux.rs::long_range_auxiliary`, `ferric-mo/src/metric_factor.rs::CrossDressing` | edit |
-| `imaginary-time` | The long-range rings in imaginary time | S `lr_local_fit_sympy.py`; R rs-mp2-rpa-imaginary-time | `ferric-rpa/src/lr_local_response.rs::{local_ring,local_terms}`, `ferric-rpa/src/time_quadrature.rs::time_grid`, `ferric-rpa/src/lr_local_fit.rs::with_local_fit`, `ferric-mp2/src/lmp2_direct/fit_strips.rs::fit_strips` | edit |
+| `imaginary-time` | The long-range rings in imaginary time | S `lr_local_fit_sympy.py`; R rs-mp2-rpa-imaginary-time | `ferric-rpa/src/lr_local_response.rs::{local_ring,local_terms}`, `ferric-rpa/src/imaginary_time.rs::imaginary_time_rpa_on`, `ferric-rpa/src/time_quadrature.rs::time_grid`, `ferric-rpa/src/lr_local_fit.rs::with_local_fit`, `ferric-mp2/src/lmp2_direct/fit_strips.rs::fit_strips` | edit |
 
 ### Part XV. Interfaces
 
@@ -473,7 +474,7 @@ registry row and are the largest block of `gap` sections.
 | IV. Density functional theory | 7 | 0 | 0 | 0 | 7 |
 | V. The MP2 family | 21 | 8 | 1 | 6 | 36 |
 | VI. Derivatives | 12 | 3 | 0 | 0 | 15 |
-| VII. Coupled cluster | 7 | 4 | 0 | 0 | 11 |
+| VII. Coupled cluster | 7 | 5 | 0 | 0 | 12 |
 | VIII. Multireference | 6 | 0 | 0 | 0 | 6 |
 | IX. RPA, PDEP and GW | 14 | 0 | 0 | 2 | 16 |
 | X. Response and excited states | 9 | 2 | 0 | 0 | 11 |
@@ -484,9 +485,9 @@ registry row and are the largest block of `gap` sections.
 | XV. Interfaces | 1 | 5 | 1 | 0 | 7 |
 | XVI. Dynamics | 0 | 1 | 0 | 0 | 1 |
 | Appendices | 4 | 0 | 0 | 0 | 4 |
-| **Total** | **105** | **65** | **7** | **9** | **186** |
+| **Total** | **105** | **66** | **7** | **9** | **187** |
 
-186 sections: 56% `ready`, 35% `edit`, 4% `gap` and 5% `verify`.
+187 sections: 56% `ready`, 35% `edit`, 4% `gap` and 5% `verify`.
 <!-- status-table:end -->
 
 ## 5. Gaps, ranked by how much rests on them

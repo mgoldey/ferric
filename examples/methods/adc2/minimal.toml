@@ -1,0 +1,9 @@
+# The five lowest singlet excitation energies from ADC(2).
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "adc2"

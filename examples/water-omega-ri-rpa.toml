@@ -1,5 +1,5 @@
 # omega-RI RPA (Luenser, Schurkus, Ochsenfeld, JCTC 13, 1647 (2017)'s fit)
-# on the full-rank PDEP-RPA: energy only.
+# on direct RPA: energy only.
 [molecule]
 xyz = "testdata/molecules/water.xyz"
 
@@ -7,7 +7,7 @@ xyz = "testdata/molecules/water.xyz"
 name = "cc-pvdz"
 
 [method]
-kind = "pdep-rpa"
+kind = "rpa"
 
 [rpa]
 auxbasis = "cc-pvdz-ri"

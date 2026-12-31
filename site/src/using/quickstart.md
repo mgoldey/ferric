@@ -233,7 +233,7 @@ method fit already, and the run log says so.
 
 ### Notebooks
 
-Six notebooks under
+Seven notebooks under
 [`examples/notebooks/`](https://github.com/mgoldey/ferric/tree/main/examples/notebooks)
 install `ferric` from PyPI in their first cell and run on a Google Colab CPU
 runtime, each in about two minutes or less. Their reference values are
@@ -246,6 +246,7 @@ asserted, so a cell that finishes has reproduced them.
 | [03 solvent and QM/MM](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/03_solvent_and_qmmm.ipynb) | IEF-PCM solvation and a QM/MM water dimer |
 | [04 periodic H2](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/04_periodic_h2.ipynb) | k-point HF with analytic forces and stress, checked by finite difference |
 | [05 ML features](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/05_ml_features.ipynb) | the NPZ feature bundle for three molecules |
+| [06 RPA from first principles](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/06_rpa_from_first_principles.ipynb) | the dRPA energy of water in numpy by three formulas, then mode truncation, imaginary time and RPAx, each checked against ferric |
 | [07 orbital localization](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/07_orbital_localization.ipynb) | Boys, Pipek-Mezey, IBO, Edmiston-Ruedenberg and Cholesky orbitals of ethylene, drawn |
 
 The 3-D views come from `ferric.viz`, which imports

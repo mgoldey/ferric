@@ -130,6 +130,7 @@ DRIVERS = {
     "run_ccsd": (_W, _B, _A),
     "run_ccsd_t": (_W, _B, _A),
     "run_eom_ccsd": (_W, _B, _A),
+    "run_cc2": (_W, _B, _A),
     "run_adc2": (_W, _B, _A),
     "run_cdft": (_W, _B, _CONST),
     "run_double_hybrid": (_W, _B, _A),

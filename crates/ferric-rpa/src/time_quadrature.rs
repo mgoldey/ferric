@@ -20,6 +20,8 @@ pub const MAX_TIMES: usize = 30;
 /// Largest weighted relative error `|Δ(d/(d²+ω²))| · d` the grid may have (the error of each
 /// frequency scaled by its weight in the energy, see [`TimeGrid::kernel_error`]).
 pub const KERNEL_BOUND: f64 = 3e-5;
+/// The target of the full-range dRPA, whose energy is ten times that of a long-range ring.
+pub const FULL_RANGE_TARGET: f64 = 1e-6;
 /// Points of the `d` grid the error is measured on.
 const POINTS: usize = 400;
 /// Relative size below which a column counts as dependent on the earlier ones.
@@ -234,24 +236,37 @@ pub fn fixed_time_grid(
     })
 }
 
-/// [`fixed_time_grid`] of [`DEFAULT_TIMES`] times, with two more added until the error is below
-/// [`KERNEL_BOUND`]; an error above it at [`MAX_TIMES`] is refused.
+/// [`time_grid_to`] with the target [`KERNEL_BOUND`]. An error above it at [`MAX_TIMES`] is refused.
 pub fn time_grid(range: (f64, f64), nodes: (&[f64], &[f64])) -> Result<TimeGrid, FerricError> {
-    let mut n = DEFAULT_TIMES;
-    loop {
+    time_grid_to(range, nodes, KERNEL_BOUND)
+}
+
+/// The grid of the fewest times, from [`DEFAULT_TIMES`] in steps of two, whose kernel error is
+/// below `target`. A range that does not reach it with [`MAX_TIMES`] gets the best grid below
+/// [`KERNEL_BOUND`], and is refused without one.
+pub fn time_grid_to(
+    range: (f64, f64),
+    nodes: (&[f64], &[f64]),
+    target: f64,
+) -> Result<TimeGrid, FerricError> {
+    let mut best = fixed_time_grid(range, nodes, DEFAULT_TIMES)?;
+    for n in (DEFAULT_TIMES + 2..=MAX_TIMES).step_by(2) {
+        if best.kernel_error < target {
+            break;
+        }
         let grid = fixed_time_grid(range, nodes, n)?;
-        if grid.kernel_error < KERNEL_BOUND {
-            return Ok(grid);
+        if grid.kernel_error < best.kernel_error {
+            best = grid;
         }
-        if n + 2 > MAX_TIMES {
-            return Err(FerricError::General(format!(
-                "time grid: {n} times reach a kernel error {:.1e} for the excitation energies \
-                 {} to {} Eh, above the bound {KERNEL_BOUND:.0e}",
-                grid.kernel_error, range.0, range.1
-            )));
-        }
-        n += 2;
     }
+    if best.kernel_error < target.max(KERNEL_BOUND) {
+        return Ok(best);
+    }
+    Err(FerricError::General(format!(
+        "time grid: up to {MAX_TIMES} times reach a kernel error {:.1e} for the excitation \
+         energies {} to {} Eh, above the bound {KERNEL_BOUND:.0e}",
+        best.kernel_error, range.0, range.1
+    )))
 }
 
 #[cfg(test)]
@@ -291,6 +306,20 @@ mod tests {
         assert!(narrow_gap.times.len() > wide.times.len());
         assert!(narrow_gap.kernel_error < KERNEL_BOUND);
         assert!(time_grid((1.0, 0.5), (&f, &w)).is_err());
+    }
+
+    /// A tighter target adds times where it can be met; a range too wide for it keeps the best
+    /// grid within the bound instead of being refused.
+    #[test]
+    fn a_target_is_met_or_the_best_grid_is_kept() {
+        let (f, w) = nodes((0.7, 45.0));
+        let loose = time_grid((0.7, 45.0), (&f, &w)).unwrap();
+        let tight = time_grid_to((0.7, 45.0), (&f, &w), FULL_RANGE_TARGET).unwrap();
+        assert!(loose.kernel_error > FULL_RANGE_TARGET);
+        assert!(tight.kernel_error < FULL_RANGE_TARGET && tight.times.len() > loose.times.len());
+        let (f, w) = nodes((0.3, 500.0));
+        let wide = time_grid_to((0.3, 500.0), (&f, &w), FULL_RANGE_TARGET).unwrap();
+        assert!((FULL_RANGE_TARGET..KERNEL_BOUND).contains(&wide.kernel_error));
     }
 
     /// One occupied and one virtual orbital have one gap: a range of equal ends gives a grid

@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 240" width="720" height="240" role="img" font-family="Georgia, 'Times New Roman', serif">
+<title>The ring series: two, three, four and more bubbles</title>
+<rect width="720" height="240" rx="8" fill="#ffffff"/>
+<text x="48.0" y="112.0" font-size="24" fill="#222222" text-anchor="middle" font-style="italic">E</text>
+<text x="74.0" y="112.0" font-size="22" fill="#222222" text-anchor="middle">=</text>
+<line x1="109.3" y1="76.9" x2="190.7" y2="76.9" stroke="#222222" stroke-width="2.4" stroke-dasharray="7 5"/>
+<circle cx="109.3" cy="76.9" r="3.6" fill="#222222"/>
+<circle cx="190.7" cy="76.9" r="3.6" fill="#222222"/>
+<path d="M109.3 135.1 Q83.3 106.0 109.3 76.9" fill="none" stroke="#1f6fb4" stroke-width="2.4"/>
+<polygon points="96.3,99.0 90.8,111.0 101.8,111.0" fill="#1f6fb4"/>
+<path d="M109.3 76.9 Q135.3 106.0 109.3 135.1" fill="none" stroke="#c4501b" stroke-width="2.4"/>
+<polygon points="122.3,113.0 127.8,101.0 116.8,101.0" fill="#c4501b"/>
+<line x1="190.7" y1="135.1" x2="109.3" y2="135.1" stroke="#222222" stroke-width="2.4" stroke-dasharray="7 5"/>
+<circle cx="190.7" cy="135.1" r="3.6" fill="#222222"/>
+<circle cx="109.3" cy="135.1" r="3.6" fill="#222222"/>
+<path d="M190.7 76.9 Q216.7 106.0 190.7 135.1" fill="none" stroke="#1f6fb4" stroke-width="2.4"/>
+<polygon points="203.7,113.0 209.2,101.0 198.2,101.0" fill="#1f6fb4"/>
+<path d="M190.7 135.1 Q164.7 106.0 190.7 76.9" fill="none" stroke="#c4501b" stroke-width="2.4"/>
+<polygon points="177.7,99.0 172.2,111.0 183.2,111.0" fill="#c4501b"/>
+<text x="150.0" y="212.0" font-size="18" fill="#222222" text-anchor="middle">−½ tr Π²</text>
+<text x="238.0" y="112.0" font-size="22" fill="#222222" text-anchor="middle">+</text>
+<line x1="352.6" y1="52.6" x2="387.6" y2="113.2" stroke="#222222" stroke-width="2.4" stroke-dasharray="7 5"/>
+<circle cx="352.6" cy="52.6" r="3.6" fill="#222222"/>
+<circle cx="387.6" cy="113.2" r="3.6" fill="#222222"/>
+<path d="M307.4 52.6 Q330.0 26.6 352.6 52.6" fill="none" stroke="#1f6fb4" stroke-width="2.4"/>
+<polygon points="337.0,39.6 325.0,34.1 325.0,45.1" fill="#1f6fb4"/>
+<path d="M352.6 52.6 Q330.0 78.6 307.4 52.6" fill="none" stroke="#c4501b" stroke-width="2.4"/>
+<polygon points="323.0,65.6 335.0,71.1 335.0,60.1" fill="#c4501b"/>
+<line x1="365.0" y1="152.3" x2="295.0" y2="152.3" stroke="#222222" stroke-width="2.4" stroke-dasharray="7 5"/>
+<circle cx="365.0" cy="152.3" r="3.6" fill="#222222"/>
+<circle cx="295.0" cy="152.3" r="3.6" fill="#222222"/>
+<path d="M387.6 113.2 Q398.8 145.7 365.0 152.3" fill="none" stroke="#1f6fb4" stroke-width="2.4"/>
+<polygon points="384.0,145.3 394.8,137.6 385.3,132.1" fill="#1f6fb4"/>
+<path d="M365.0 152.3 Q353.7 119.7 387.6 113.2" fill="none" stroke="#c4501b" stroke-width="2.4"/>
+<polygon points="368.5,120.1 357.7,127.8 367.3,133.3" fill="#c4501b"/>
+<line x1="272.4" y1="113.2" x2="307.4" y2="52.6" stroke="#222222" stroke-width="2.4" stroke-dasharray="7 5"/>
+<circle cx="272.4" cy="113.2" r="3.6" fill="#222222"/>
+<circle cx="307.4" cy="52.6" r="3.6" fill="#222222"/>
+<path d="M295.0 152.3 Q261.2 145.7 272.4 113.2" fill="none" stroke="#1f6fb4" stroke-width="2.4"/>
+<polygon points="269.0,133.1 270.2,146.3 279.7,140.8" fill="#1f6fb4"/>
+<path d="M272.4 113.2 Q306.3 119.7 295.0 152.3" fill="none" stroke="#c4501b" stroke-width="2.4"/>
+<polygon points="298.5,132.3 297.3,119.1 287.7,124.6" fill="#c4501b"/>
+<text x="330.0" y="212.0" font-size="18" fill="#222222" text-anchor="middle">+⅓ tr Π³</text>
+<text x="438.0" y="112.0" font-size="22" fill="#222222" text-anchor="middle">+</text>
+<line x1="548.9" y1="44.9" x2="591.1" y2="87.1" stroke="#222222" stroke-width="2.4" stroke-dasharray="7 5"/>
+<circle cx="548.9" cy="44.9" r="3.6" fill="#222222"/>
+<circle cx="591.1" cy="87.1" r="3.6" fill="#222222"/>
+<path d="M511.1 44.9 Q530.0 18.9 548.9 44.9" fill="none" stroke="#1f6fb4" stroke-width="2.4"/>
+<polygon points="537.0,31.9 525.0,26.4 525.0,37.4" fill="#1f6fb4"/>
+<path d="M548.9 44.9 Q530.0 70.9 511.1 44.9" fill="none" stroke="#c4501b" stroke-width="2.4"/>
+<polygon points="523.0,57.9 535.0,63.4 535.0,52.4" fill="#c4501b"/>
+<line x1="591.1" y1="124.9" x2="548.9" y2="167.1" stroke="#222222" stroke-width="2.4" stroke-dasharray="7 5"/>
+<circle cx="591.1" cy="124.9" r="3.6" fill="#222222"/>
+<circle cx="548.9" cy="167.1" r="3.6" fill="#222222"/>
+<path d="M591.1 87.1 Q617.1 106.0 591.1 124.9" fill="none" stroke="#1f6fb4" stroke-width="2.4"/>
+<polygon points="604.1,113.0 609.6,101.0 598.6,101.0" fill="#1f6fb4"/>
+<path d="M591.1 124.9 Q565.1 106.0 591.1 87.1" fill="none" stroke="#c4501b" stroke-width="2.4"/>
+<polygon points="578.1,99.0 572.6,111.0 583.6,111.0" fill="#c4501b"/>
+<line x1="511.1" y1="167.1" x2="468.9" y2="124.9" stroke="#222222" stroke-width="2.4" stroke-dasharray="7 5"/>
+<circle cx="511.1" cy="167.1" r="3.6" fill="#222222"/>
+<circle cx="468.9" cy="124.9" r="3.6" fill="#222222"/>
+<path d="M548.9 167.1 Q530.0 193.1 511.1 167.1" fill="none" stroke="#1f6fb4" stroke-width="2.4"/>
+<polygon points="523.0,180.1 535.0,185.6 535.0,174.6" fill="#1f6fb4"/>
+<path d="M511.1 167.1 Q530.0 141.1 548.9 167.1" fill="none" stroke="#c4501b" stroke-width="2.4"/>
+<polygon points="537.0,154.1 525.0,148.6 525.0,159.6" fill="#c4501b"/>
+<line x1="468.9" y1="87.1" x2="511.1" y2="44.9" stroke="#222222" stroke-width="2.4" stroke-dasharray="7 5"/>
+<circle cx="468.9" cy="87.1" r="3.6" fill="#222222"/>
+<circle cx="511.1" cy="44.9" r="3.6" fill="#222222"/>
+<path d="M468.9 124.9 Q442.9 106.0 468.9 87.1" fill="none" stroke="#1f6fb4" stroke-width="2.4"/>
+<polygon points="455.9,99.0 450.4,111.0 461.4,111.0" fill="#1f6fb4"/>
+<path d="M468.9 87.1 Q494.9 106.0 468.9 124.9" fill="none" stroke="#c4501b" stroke-width="2.4"/>
+<polygon points="481.9,113.0 487.4,101.0 476.4,101.0" fill="#c4501b"/>
+<text x="530.0" y="212.0" font-size="18" fill="#222222" text-anchor="middle">−¼ tr Π⁴</text>
+<text x="664.0" y="112.0" font-size="22" fill="#222222" text-anchor="middle">+  …</text>
+<text x="150.0" y="233.0" font-size="14" fill="#5c5c5c" text-anchor="middle">direct MP2</text>
+<text x="430.0" y="233.0" font-size="14" fill="#5c5c5c" text-anchor="middle">screening: absent from MP2</text>
+</svg>

@@ -99,15 +99,39 @@ pub(crate) struct Prepared {
     pub no: usize,
 }
 
-/// Run `body` on the local fits of `op` in the aux set `dfbs`.
+/// The interaction of a fit, the treatment of its metric, and the name of the window setting
+/// for a message.
+#[derive(Clone, Copy)]
+pub(crate) struct FitOf {
+    pub op: Operator,
+    pub metric: RiFit,
+    pub key: &'static str,
+    /// See [`crate::lr_local_response::ResponseData::kernel_target`].
+    pub kernel_target: f64,
+}
+
+impl FitOf {
+    /// The long range of `rs-mp2-rpa` in its small set.
+    pub fn long_range(op: Operator) -> Self {
+        Self {
+            op,
+            metric: RiFit::Faded,
+            key: "rs-mp2-rpa lr_local_fit",
+            kernel_target: crate::time_quadrature::KERNEL_BOUND,
+        }
+    }
+}
+
+/// Run `body` on the local fits of `of` in the aux set `dfbs`.
 pub(crate) fn with_local_fit<R>(
     (obs, dfbs): (&PreparedBasis, &PreparedBasis),
-    op: Operator,
+    of: FitOf,
     (rhf, spaces): (&ScfResult, &OrbitalSpaces),
     (setting, budget): (&LrLocalFit, usize),
     body: impl FnOnce(&LocalFit<'_>, &Prepared) -> Result<R, FerricError>,
 ) -> Result<R, FerricError> {
     setting.validate()?;
+    let op = of.op;
     let space = *spaces.closed_shell()?;
     let (c_can, c_vir) = space.active_blocks(rhf.mos_r())?;
     let dip = dipole(obs, [0.0; 3])?;
@@ -119,14 +143,14 @@ pub(crate) fn with_local_fit<R>(
         .into_iter()
         .map(|r| [r[0], r[1], r[2]])
         .collect();
-    let (_, f) = ferric_mo::omega_ri::fit_dressing(&RiFit::Faded, op, dfbs, budget)?;
+    let (_, f) = ferric_mo::omega_ri::fit_dressing(&of.metric, op, dfbs, budget)?;
     let v = coulomb_metric_2c(op, dfbs)?;
     let domains = fit_domains(&centres, &dfbs.shell_centers(), setting.window());
     if let Some(k) = domains.iter().position(|d| d.shells.is_empty()) {
         return Err(FerricError::General(format!(
-            "rs-mp2-rpa lr_local_fit: no auxiliary function of the small set lies within the \
-             window ({}, {}) A of occupied {k}; widen lr_local_fit",
-            setting.inner, setting.outer
+            "{}: no auxiliary function lies within the window ({}, {}) A of occupied {k}; \
+             widen it",
+            of.key, setting.inner, setting.outer
         )));
     }
     let shell_dims = dfbs.shell_dims();
@@ -137,7 +161,7 @@ pub(crate) fn with_local_fit<R>(
     // While the fits are made: the integrals of the domains, the coefficients, and the metric,
     // its factor, `F V` and a copy.
     let making = ferric_core::memory::pool::reserve_global(
-        "rs-mp2-rpa local fit (domain integrals, coefficients, metrics)",
+        "local RPA fit (domain integrals, coefficients, metrics)",
         8 * (2 * domain_elements + 4 * naux * naux),
     )?;
     let shells: Vec<Vec<usize>> = domains.iter().map(|d| d.shells.clone()).collect();
@@ -160,7 +184,7 @@ pub(crate) fn with_local_fit<R>(
     drop(making);
     // Held for the body: the coefficients and the metrics.
     let _held = ferric_core::memory::pool::reserve_global(
-        "rs-mp2-rpa local fit (coefficients, metrics)",
+        "local RPA fit (coefficients, metrics)",
         8 * (domain_elements + 3 * naux * naux),
     )?;
     let dress = f.dot(&v);
@@ -187,7 +211,7 @@ pub(crate) fn local_fit_intermediates(
     let naux = dfbs.nbasis();
     let (b_ov, factor) = with_local_fit(
         (obs, dfbs),
-        op,
+        FitOf::long_range(op),
         (rhf, spaces),
         (setting, budget),
         |fits, p| {

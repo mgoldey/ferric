@@ -53,7 +53,7 @@ first,
 |---|---|
 | 1 | `[parallel] blas_threads` or `ferric.set_blas_threads` |
 | 2 | `FERRIC_BLAS_THREADS` |
-| 3 | the smaller of the physical core count and the rayon pool size |
+| 3 | the smaller of the physical core count and the size of the rayon pool |
 
 Called from a rayon worker, the resolver returns 1. That covers a serial
 section that runs as one task of a parallel region, such as the free-atom

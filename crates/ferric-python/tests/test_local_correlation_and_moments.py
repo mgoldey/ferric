@@ -331,7 +331,7 @@ def test_drpa_is_exact_by_default(h2_sto):
 
 def test_drpa_exact_refuses_a_budget_it_cannot_fit(h2_sto):
     mol, obs = h2_sto
-    with pytest.raises(MemoryError, match="run_pdep_rpa"):
+    with pytest.raises(MemoryError, match="run_rpa"):
         ferric.run_drpa(mol, obs, obs, memory_budget_gb=1e-7)
 
 

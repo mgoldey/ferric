@@ -154,6 +154,18 @@ pub(crate) fn static_route_required(config: &PdepRpaConfig) -> Option<&'static s
     }
 }
 
+/// `config` with the exact energy denominator: what the plan, the memory
+/// charge and the route choice of an energy-only run read. The log-det loops
+/// take the Laplace form of the denominator as per-`ia` factors
+/// ([`crate::laplace_chi0::backend_scale_factors`]), so it changes neither
+/// their cost nor their memory.
+fn with_exact_denominator(config: &PdepRpaConfig) -> PdepRpaConfig {
+    PdepRpaConfig {
+        chi0_backend: Chi0Backend::Dense,
+        ..config.clone()
+    }
+}
+
 /// [`run_pdep_rpa_energy`] on the system `aux` was prepared on (see [`PreparedAux`]):
 /// `rhf` is checked against that system first
 /// ([`PreparedAux::check_reference`]).
@@ -172,9 +184,27 @@ pub fn run_pdep_rpa_energy_on(
     run_pdep_rpa_energy(sys.mol(), sys.basis(), aux.basis(), sys.op(), rhf, config)
 }
 
+/// [`run_pdep_rpa_energy_on`] with an explicit RI fitting metric (see
+/// [`crate::run_pdep_rpa_fitted`]).
+///
+/// # Errors
+/// As [`crate::run_pdep_rpa_fitted_on`].
+pub fn run_pdep_rpa_energy_fitted_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    config: &PdepRpaConfig,
+    fit: &ferric_mo::omega_ri::RiFit,
+) -> Result<PdepRpaResult, FerricError> {
+    let sys = aux.system();
+    aux.check_restricted_reference(rhf)?;
+    aux.check_virtual_orbitals("run_pdep_rpa_energy_fitted_on", rhf)?;
+    let refs = (sys.mol(), sys.basis(), aux.basis(), sys.op(), rhf);
+    crate::fitted_rpa(refs, config, fit, true)
+}
+
 /// Energy-only closed-shell PDEP-RPA: [`crate::run_pdep_rpa`]'s energy, by the
 /// aux-basis log-det route when the configuration asks for the energy only
-/// with `trunc_thresh <= 0`, the dense χ₀ backend and dense sparsity, else by
+/// with `trunc_thresh <= 0` and dense sparsity (either χ₀ backend), else by
 /// [`crate::run_pdep_rpa`] itself (the reason goes to stderr).
 ///
 /// For a caller that reads `e_rpa` (and `e_rpa_dft_diag`) only: on the
@@ -188,17 +218,24 @@ pub fn run_pdep_rpa_energy(
     rhf: &ScfResult,
     config: &PdepRpaConfig,
 ) -> Result<PdepRpaResult, FerricError> {
-    ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
+    ferric_scf::occupations::require_gap(mol, rhf, "RPA")?;
+    let kernel = config.chi0_backend;
+    let requested = config;
+    let config = &with_exact_denominator(config);
     if let Some(reason) = static_route_required(config) {
         note_static_route(reason);
+        let config = requested;
         return crate::run_pdep_rpa(mol, obs, dfbs, op, rhf, config);
     }
     // B(P|ia) on the tensor store when the in-core plan does not fit (or
     // under `storage = "disk"`): see `crate::b_ov_store`.
     let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
     if let Some(plan) = crate::b_ov_store::plan_stored_route(mol, obs, nmo, dfbs, config)? {
-        let (summands, naux, grid) =
-            crate::b_ov_store::stored_aux_summands((mol, obs, dfbs, op, rhf), config, &plan)?;
+        let (summands, naux, grid) = crate::b_ov_store::stored_aux_summands(
+            (mol, obs, dfbs, op, rhf),
+            (config, kernel),
+            &plan,
+        )?;
         let e_rpa = energy::rpa_correlation_energy_from_summands(&grid.weights, &summands);
         return Ok(aux_route_result(naux, e_rpa, grid, None));
     }
@@ -208,7 +245,7 @@ pub fn run_pdep_rpa_energy(
         nmo,
         dfbs,
         config,
-        "PDEP-RPA",
+        "RPA",
         crate::budget::EnergyRoutePlanes::AuxBasisLogDet,
     )?;
     // The AO tier's budget (what the persistent planes leave).
@@ -225,8 +262,8 @@ pub fn run_pdep_rpa_energy(
     )?;
     t_setup.end();
     let freq = pool_charge.reserve_drpa_phase()?;
-    let (eps_occ, eps_vir) = inter.orbital_space().active_energies(rhf.eps_r());
-    aux_basis_log_det_energy(&inter, eps_occ, eps_vir, config, freq)
+    let eps = inter.orbital_space().active_energies(rhf.eps_r());
+    aux_basis_log_det_energy(&inter, eps, (config, kernel), freq)
 }
 
 /// [`run_u_pdep_rpa_energy`] on the system `aux` was prepared on (see
@@ -263,6 +300,9 @@ pub fn run_u_pdep_rpa_energy(
     config: &PdepRpaConfig,
     fit: &RiFit,
 ) -> Result<PdepRpaResult, FerricError> {
+    let kernel = config.chi0_backend;
+    let requested = config;
+    let config = &with_exact_denominator(config);
     let reason = if !fit.is_coulomb() {
         Some("the fit is not the Coulomb one")
     } else if config.run_diagnostics {
@@ -275,7 +315,7 @@ pub fn run_u_pdep_rpa_energy(
         if let Some(reason) = reason {
             note_static_route(reason);
         }
-        return crate::run_u_pdep_rpa_fitted(mol, obs, dfbs, op, scf, config, fit);
+        return crate::run_u_pdep_rpa_fitted(mol, obs, dfbs, op, scf, requested, fit);
     }
     let e_singles = crate::reference_singles(mol, scf, config.frozen_core)?;
     let view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
@@ -290,7 +330,7 @@ pub fn run_u_pdep_rpa_energy(
     let grid = quadrature::build_quadrature(&config.quadrature, &store.energies())?;
     let mut b = store.build(op, false, &RiFit::Coulomb)?;
     let t = crate::timing::Stage::start("updep:freq_quad(aux-basis logdet, stored B)");
-    let summands = store.trace_log_summands(&mut b, None, &grid.freqs)?;
+    let summands = store.trace_log_summands_on(kernel, &mut b, None, &grid.freqs)?;
     t.end();
     let e_rpa = energy::rpa_correlation_energy_from_summands(&grid.weights, &summands);
     let r = aux_route_result(dfbs.nbasis(), e_rpa, grid, None);
@@ -341,7 +381,7 @@ pub fn run_pdep_rpa_energy_from_intermediates(
 
 /// The system an energy entry runs on: molecule, orbital and aux bases, the
 /// operator the intermediates were built with, and the reference.
-type SystemRefs<'a> = (
+pub(crate) type SystemRefs<'a> = (
     &'a Molecule,
     &'a PreparedBasis,
     &'a PreparedBasis,
@@ -360,7 +400,7 @@ pub(crate) fn energy_from_intermediates_panelled(
     note: bool,
 ) -> Result<PdepRpaResult, FerricError> {
     let (mol, obs, dfbs, op, rhf) = sys;
-    ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
+    ferric_scf::occupations::require_gap(mol, rhf, "RPA")?;
     if let Some(reason) = static_route_required(config) {
         if note {
             note_static_route(reason);
@@ -382,24 +422,23 @@ pub(crate) fn energy_from_intermediates_panelled(
             ),
         );
     }
-    let (eps_occ, eps_vir) = inter.orbital_space().active_energies(rhf.eps_r());
-    aux_basis_log_det_energy(inter, eps_occ, eps_vir, config, freq)
+    let eps = inter.orbital_space().active_energies(rhf.eps_r());
+    aux_basis_log_det_energy(inter, eps, (config, Chi0Backend::Dense), freq)
 }
 
 /// The aux-basis log-det route itself, once it is known to apply.
 fn aux_basis_log_det_energy(
     inter: &RpaIntermediates,
-    eps_occ: &[f64],
-    eps_vir: &[f64],
-    config: &PdepRpaConfig,
+    (eps_occ, eps_vir): (&[f64], &[f64]),
+    (config, kernel): (&PdepRpaConfig, Chi0Backend),
     freq: energy::PanelAllowance,
 ) -> Result<PdepRpaResult, FerricError> {
     let grid = quadrature::build_quadrature(&config.quadrature, &[(eps_occ, eps_vir)])?;
     let t_quad = crate::timing::Stage::start("pdep:freq_quad(aux-basis logdet)");
-    let summands = energy::eval_trace_log_summands_aux_panelled(
+    let summands = energy::eval_trace_log_summands_aux_on(
+        kernel,
         &inter.b_ov,
-        eps_occ,
-        eps_vir,
+        (eps_occ, eps_vir),
         &grid.freqs,
         freq,
     )?;

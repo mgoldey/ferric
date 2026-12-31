@@ -51,8 +51,8 @@ section @sec:rimp2-gradient is reused unchanged.
 | Entry point | Location |
 |---|---|
 | Rust | `ferric-rpa/src/gradient_analytic.rs::{rpa_analytic_gradient,rpa_analytic_gradient_warm,rpa_analytic_gradient_on,rpa_analytic_gradient_from_rhf}` |
-| CLI | `method.kind = "pdep-rpa"`, `task = "optimize"`, `[rpa] gradient = "analytic"` |
-| Python | `run_optimize(..., method="pdep-rpa", rpa_gradient="analytic")`; `run_frequencies(..., method="pdep-rpa")` |
+| CLI | `method.kind = "rpa"`, `task = "optimize"`, `[rpa] gradient = "analytic"` |
+| Python | `run_optimize(..., method="rpa", rpa_gradient="analytic")`; `run_frequencies(..., method="rpa")` |
 
 ## The densities {#rpa-gradient-densities}
 
@@ -493,7 +493,7 @@ and records the reason in the certificate, when `check_analytic_scope`
 refuses: `trunc_thresh` $\ne 0$, the Laplace $\chi_0$ backend, a non-dense
 `chi0_sparsity`, and a non-Coulomb operator. Each of these changes the
 energy away from the full-rank dense sum that (@eq:rpa-grad-densities)–(@eq:rpa-gradient-2) differentiate.
-`[rpa] xc` (a KS reference) is refused for any pdep-rpa gradient.
+`[rpa] xc` (a KS reference) is refused for any RPA gradient.
 
 ## Numerical anchors {#rpa-gradient-numerical-anchors}
 

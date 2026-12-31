@@ -149,7 +149,8 @@ pub(crate) fn optimize_result_certificate(
 ///   `c_os` / `c_ss` with that function's defaults and basis rules; every
 ///   other kwarg as for `"rimp2"`.
 ///
-/// - `"pdep-rpa"`: closed-shell RHF + RI-dRPA, the CLI's `[rpa]` optimize
+/// - `"rpa"`: closed-shell RHF + RI-dRPA with every mode kept.
+///   `"pdep-rpa"` is the same route, and also reads `trunc_thresh`: the CLI's `[rpa]` optimize
 ///   route (`ferric_rpa::optimize::optimize_geometry_rpa`). `auxbasis` as for
 ///   `"rimp2"`; `frozen_core`, `memory_budget_gb`, `n_quad` (20), `quadrature`
 ///   (elliptic). The reference RHF is exact four-centre and follows
@@ -292,6 +293,7 @@ pub(crate) fn run_optimize(
         r0_nonbonded,
     };
     let method_name = method;
+    refuse_modes_of_full_rpa("run_optimize", method, trunc_thresh)?;
     let method = parse_optimize_method(method)?;
     let spin = parse_optimize_reference(reference, &mol.inner)?;
     refuse_unread_optimize_kwargs(method, spin, &k)?;
@@ -391,8 +393,8 @@ pub(crate) fn run_optimize(
         OptimizeMethod::ScsMp2Terfc => {
             run_optimize_scs_mp2_2terfc(py, &emol, basis_name, &cfg, &opt_config, &k, spin)
         }
-        OptimizeMethod::PdepRpa => {
-            run_optimize_pdep_rpa(py, &emol, basis_name, &cfg, &opt_config, &k)
+        OptimizeMethod::Rpa | OptimizeMethod::PdepRpa => {
+            run_optimize_rpa(py, method, &emol, basis_name, &cfg, &opt_config, &k)
         }
     }
 }
@@ -501,7 +503,16 @@ pub(crate) enum OptimizeMethod {
     ScsMp2,
     AttRiMp2,
     ScsMp2Terfc,
+    /// `"rpa"`: direct RPA with the whole response.
+    Rpa,
+    /// `"pdep-rpa"`: the same in dielectric eigenmodes, which it may truncate.
     PdepRpa,
+}
+
+impl OptimizeMethod {
+    fn is_rpa(self) -> bool {
+        matches!(self, Self::Rpa | Self::PdepRpa)
+    }
 }
 
 /// `run_optimize`'s method- and reference-specific kwargs.
@@ -549,6 +560,18 @@ fn value_error(msg: String) -> PyErr {
     crate::errors::input_err(msg)
 }
 
+/// `method="rpa"` keeps every mode: the PDEP threshold belongs to
+/// `method="pdep-rpa"`.
+fn refuse_modes_of_full_rpa(who: &str, method: &str, trunc_thresh: Option<f64>) -> PyResult<()> {
+    if method == "rpa" && trunc_thresh.is_some() {
+        return Err(value_error(format!(
+            "{who}: trunc_thresh is not read by method=\"rpa\", which keeps every mode; \
+             method=\"pdep-rpa\" truncates"
+        )));
+    }
+    Ok(())
+}
+
 /// Strict `method=`.
 pub(crate) fn parse_optimize_method(method: &str) -> PyResult<OptimizeMethod> {
     match method {
@@ -558,10 +581,11 @@ pub(crate) fn parse_optimize_method(method: &str) -> PyResult<OptimizeMethod> {
         "scs-mp2" => Ok(OptimizeMethod::ScsMp2),
         "att-rimp2" => Ok(OptimizeMethod::AttRiMp2),
         "scs-mp2-2terfc" => Ok(OptimizeMethod::ScsMp2Terfc),
+        "rpa" => Ok(OptimizeMethod::Rpa),
         "pdep-rpa" => Ok(OptimizeMethod::PdepRpa),
         other => Err(value_error(format!(
             "run_optimize: unknown method {other:?}; expected \"scf\", \"rimp2\", \
-             \"oo-rimp2\", \"scs-mp2\", \"att-rimp2\", \"scs-mp2-2terfc\" or \"pdep-rpa\""
+             \"oo-rimp2\", \"scs-mp2\", \"att-rimp2\", \"scs-mp2-2terfc\", \"rpa\" or \"pdep-rpa\""
         ))),
     }
 }
@@ -645,12 +669,13 @@ fn refuse_unread_optimize_kwargs(
         OptimizeMethod::ScsMp2 => "scs-mp2",
         OptimizeMethod::AttRiMp2 => "att-rimp2",
         OptimizeMethod::ScsMp2Terfc => "scs-mp2-2terfc",
+        OptimizeMethod::Rpa => "rpa",
         OptimizeMethod::PdepRpa => "pdep-rpa",
     };
     if method != OptimizeMethod::AttRiMp2 {
         unread(&att_only, who)?;
     }
-    if method != OptimizeMethod::PdepRpa {
+    if !method.is_rpa() {
         unread(&rpa_only, who)?;
     }
     if !matches!(method, OptimizeMethod::ScsMp2 | OptimizeMethod::ScsMp2Terfc) {
@@ -681,7 +706,7 @@ fn refuse_unread_optimize_kwargs(
         )));
     }
     unread(&scf_only, who)?;
-    if method == OptimizeMethod::PdepRpa {
+    if method.is_rpa() {
         // The RPA gradient drivers solve an exact four-centre RHF and carry no
         // environment terms.
         unread(&oo_only, who)?;
@@ -705,7 +730,7 @@ fn refuse_unread_optimize_kwargs(
     ) {
         return unread(&oo_only, who);
     }
-    if method == OptimizeMethod::PdepRpa {
+    if method.is_rpa() {
         return Ok(());
     }
     unread(
@@ -1106,7 +1131,7 @@ fn scf_optimize(
     let correction = |m: &Molecule, scf: &ScfResult| match spec {
         None => Ok((0.0, None)),
         Some(spec) => {
-            let d = evaluate_dispersion(spec, &ctx, m, &bs, op, cfg, scf, true, cache.as_ref())?;
+            let d = evaluate_dispersion(spec, &ctx, m, (&bs, op, cfg), scf, true, cache.as_ref())?;
             Ok((d.energy, d.gradient))
         }
     };
@@ -1243,15 +1268,16 @@ fn rpa_gradient_config(
     Ok((cfg, requested))
 }
 
-/// `method="pdep-rpa"`: `ferric_rpa::optimize::optimize_geometry_rpa`, the
-/// driver of the CLI's pdep-rpa `optimize`, with the CLI's settings.
+/// `method="rpa"` and `"pdep-rpa"`: `ferric_rpa::optimize::optimize_geometry_rpa`,
+/// the driver of the CLI's `optimize` for the same kinds, with the CLI's settings.
 /// `rpa_gradient` unset resolves through
 /// `RpaGradientMethod::resolve_default`: analytic when the configuration is
 /// full-rank (the default), dense and Coulomb, else finite
 /// differences, the reason recorded in the certificate's `gradient` entry.
 /// `rpa_gradient="analytic"` with a truncating `trunc_thresh` raises.
-fn run_optimize_pdep_rpa(
+fn run_optimize_rpa(
     py: Python<'_>,
+    method: OptimizeMethod,
     emol: &Molecule,
     basis_name: &str,
     cfg: &RhfConfig,
@@ -1283,7 +1309,11 @@ fn run_optimize_pdep_rpa(
         })
         .map_err(make_err)?;
     let certificate_data = correlated_optimize_certificate(
-        "pdep-rpa",
+        if method == OptimizeMethod::Rpa {
+            "rpa"
+        } else {
+            "pdep-rpa"
+        },
         &r.mol,
         basis_name,
         cfg,
@@ -2374,13 +2404,13 @@ pub(crate) fn run_frequencies(
                 basis_name,
                 method,
                 reference,
-                delta,
-                scf_warm_start,
+                (delta, scf_warm_start),
                 &k,
                 py,
             );
         }
-        "pdep-rpa" => {
+        "rpa" | "pdep-rpa" => {
+            refuse_modes_of_full_rpa("run_frequencies", method, k.trunc_thresh)?;
             let unread = [
                 ("reference", reference.is_some_and(|r| r != "rhf")),
                 ("xc", xc.is_some()),
@@ -2403,15 +2433,15 @@ pub(crate) fn run_frequencies(
             ];
             if let Some((name, _)) = unread.iter().chain(att_only.iter()).find(|(_, set)| *set) {
                 return Err(value_error(format!(
-                    "run_frequencies: {name} is not read by method=\"pdep-rpa\" (closed-shell \
+                    "run_frequencies: {name} is not read by method={method:?} (closed-shell \
                      RHF + RI-dRPA, central differences of its nuclear gradient)"
                 )));
             }
-            return run_frequencies_pdep_rpa(mol, basis_name, delta, scf_warm_start, &k, py);
+            return run_frequencies_rpa(mol, basis_name, method, delta, scf_warm_start, &k, py);
         }
         other => {
             return Err(value_error(format!(
-                "run_frequencies: unknown method {other:?}; expected \"scf\", \"pdep-rpa\", \"att-rimp2\", \"rimp2\", \"scs-mp2\", \"scs-mp2-2terfc\" or \"oo-rimp2\""
+                "run_frequencies: unknown method {other:?}; expected \"scf\", \"rpa\", \"pdep-rpa\", \"att-rimp2\", \"rimp2\", \"scs-mp2\", \"scs-mp2-2terfc\" or \"oo-rimp2\""
             )))
         }
     }
@@ -2534,14 +2564,15 @@ pub(crate) fn run_frequencies(
     ))
 }
 
-/// `run_frequencies(method="pdep-rpa")`: central differences (`delta`, Bohr)
+/// `run_frequencies(method="rpa" | "pdep-rpa")` (`method`): central differences (`delta`, Bohr)
 /// of the RHF + RI-dRPA nuclear gradient, `6 N_atoms` gradients, through the
 /// same shared mass-weighting and projection as the SCF frequencies. The
 /// gradient follows `rpa_gradient` exactly as in `run_optimize`
 /// (`resolve_default` when unset).
-fn run_frequencies_pdep_rpa(
+fn run_frequencies_rpa(
     mol: &PyMolecule,
     basis_name: &str,
+    method: &str,
     delta: Option<f64>,
     scf_warm_start: Option<bool>,
     k: &OptimizeKwargs,
@@ -2617,21 +2648,21 @@ fn run_frequencies_pdep_rpa(
     let _ = kind;
     let certificate_data = match reference {
         Ok(reference) => {
-            ferric_scf::certificate::frequencies_certificate("pdep-rpa", &reference, &r, &fcfg)
+            ferric_scf::certificate::frequencies_certificate(method, &reference, &r, &fcfg)
                 .with_approximation(
                     "gradient",
                     gradient.certificate_label_with(fallback.as_deref()),
                 )
         }
         Err(why) => {
-            ferric_core::certificate::Certificate::ungraded("frequencies:pdep-rpa").warn(why)
+            ferric_core::certificate::Certificate::ungraded(format!("frequencies:{method}"))
+                .warn(why)
         }
     };
-    let no_ir = Err(
-        "ir_intensities: method=\"pdep-rpa\" has no dipole derivative; IR intensities are \
+    let no_ir = Err(format!(
+        "ir_intensities: method={method:?} has no dipole derivative; IR intensities are \
          computed for the SCF references only"
-            .to_string(),
-    );
+    ));
     Ok(frequency_result_to_py(r, None, certificate_data, m, no_ir))
 }
 
@@ -2801,14 +2832,12 @@ fn mp2_frequency_spin(
 /// closed-shell only. The reference route (`scf_jk`, `jk_auxbasis`),
 /// `frozen_core`, `memory_budget_gb`, `c_os` / `c_ss`, `oo_max_iter` /
 /// `oo_grad_conv` follow `run_optimize`.
-#[allow(clippy::too_many_arguments)]
 fn run_frequencies_mp2_family(
     mol: &PyMolecule,
     basis_name: &str,
     kind: &str,
     reference: Option<&str>,
-    delta: Option<f64>,
-    scf_warm_start: Option<bool>,
+    (delta, scf_warm_start): (Option<f64>, Option<bool>),
     k: &OptimizeKwargs,
     py: Python<'_>,
 ) -> PyResult<PyFrequencyResult> {
@@ -3307,7 +3336,8 @@ pub(crate) fn dispersion_frequencies(
         scf_cfg,
         fcfg,
         |m, scf| {
-            let d = evaluate_dispersion(spec, ctx, m, &bs, op, scf_cfg, scf, true, cache.as_ref())?;
+            let d =
+                evaluate_dispersion(spec, ctx, m, (&bs, op, scf_cfg), scf, true, cache.as_ref())?;
             Ok((d.energy, d.gradient))
         },
     )

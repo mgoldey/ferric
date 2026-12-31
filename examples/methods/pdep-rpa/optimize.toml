@@ -1,4 +1,4 @@
-# Relax the H2 bond length on this method's analytic gradient.
+# Relax the H2 bond length on this method's gradient, a finite difference with truncation.
 [molecule]
 xyz = "testdata/molecules/h2.xyz"
 
@@ -8,3 +8,6 @@ name = "cc-pvdz"
 [method]
 kind = "pdep-rpa"
 task = "optimize"
+
+[rpa]
+trunc_thresh = 1e-3

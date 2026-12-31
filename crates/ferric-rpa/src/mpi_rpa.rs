@@ -164,12 +164,12 @@ mod inner {
         config: &crate::config::PdepRpaConfig,
     ) -> Result<crate::RpaPoolCharge, FerricError> {
         let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
-        let label = "PDEP-RPA on each MPI rank";
+        let label = "RPA on each MPI rank";
         let charge = crate::admit_or_go_on(mol, (obs, nmo, dfbs), config, label, |fits| {
-            let fits = agree_ok(ctx, fits, "PDEP-RPA memory plan")?;
-            ctx.try_all_true(fits, "PDEP-RPA memory plan fits")
+            let fits = agree_ok(ctx, fits, "RPA memory plan")?;
+            ctx.try_all_true(fits, "RPA memory plan fits")
         });
-        agree_ok(ctx, charge, "PDEP-RPA memory charge")
+        agree_ok(ctx, charge, "RPA memory charge")
     }
 
     /// This rank's RI intermediates, the AO tensor within `ao_budget`.
@@ -220,16 +220,16 @@ mod inner {
 
         let mut charge = admit_on_every_rank(ctx, mol, (obs, dfbs), rhf, config)?;
         let inter = intermediates(mol, (obs, dfbs), op, rhf, (config, charge.ao_budget()));
-        let inter = agree_ok(ctx, inter, "PDEP-RPA intermediates")?;
+        let inter = agree_ok(ctx, inter, "RPA intermediates")?;
         let freq = charge.reserve_drpa_phase();
-        let freq = agree_ok(ctx, freq, "PDEP-RPA eigensolve charge")?;
+        let freq = agree_ok(ctx, freq, "RPA eigensolve charge")?;
         let b_ov = &inter.b_ov;
         let (eps_occ, eps_vir) = inter.orbital_space().active_energies(rhf.eps_r());
 
         // Steps 1-5: shared, replicated eigensolve (same function the serial
         // path uses).
         let stage = crate::run_pdep_rpa_eigensolve(&inter, mol, obs, dfbs, op, rhf, config);
-        let stage = agree_ok(ctx, stage, "PDEP-RPA static eigensolve")?;
+        let stage = agree_ok(ctx, stage, "RPA static eigensolve")?;
         debug_assert!(
             stage.laplace_chi0_quad.is_none(),
             "chi0_backend already checked Dense above"
