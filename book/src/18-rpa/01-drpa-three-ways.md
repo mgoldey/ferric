@@ -44,7 +44,7 @@ through the fitted factor $B$ (section @sec:factorization-and-metric).
 | Rust, plasmon | `ferric-rpa/src/plasmon.rs::plasmon_rpa_on` (memory check, open shell), `ferric-mp2/src/drpa_amplitude.rs::canonical_plasmon_drpa`, `ferric-rpa/src/diagnostics.rs::ri_drpa_energy` |
 | Rust, amplitudes | `ferric-mp2/src/drpa_amplitude.rs::{amplitude_drpa,amplitude_drpa_dense,riccati_masked_solve}` |
 | CLI | `method.kind = "drpa"` (`examples/water-drpa.toml`): the frequency route |
-| Python | `run_rpa`: the frequency route, or the plasmon formula with `route="plasmon"`; `run_drpa`: the amplitude route at $\varepsilon = 0$ |
+| Python | `run_rpa`: the frequency route, or the plasmon formula with `route="plasmon"`, or the response in imaginary time (section @sec:imaginary-time) with `route="imaginary-time"`; `run_drpa`: the amplitude route at $\varepsilon = 0$ |
 
 ## The plasmon formula {#drpa-three-ways-plasmon-formula}
 
@@ -461,6 +461,7 @@ preconditioned fixed point above. The memory grows as $n_o^3n_v^2$ in the ring p
 | Option | Values | Default | Effect |
 |---|---|---|---|
 | `[mp2] frozen_core`, `frozen_core=` | integer | 0 | frozen occupied orbitals in all three routes |
+| `[mp2] rpa_route`, `run_rpa(route=)` | `log-det`, `laplace[:N]`, `imaginary-time`, `plasmon` | `log-det` | how the frequency form or the plasmon form is evaluated |
 | `[local]` | section | absent | the amplitude threshold of section @sec:local-drpa |
 | `run_drpa(diis=)` | integer, 0 off | 8 | DIIS subspace of the Riccati solve |
 | `[memory] budget_gb`, `memory_budget_gb=` | GB | auto | preflight of either route |

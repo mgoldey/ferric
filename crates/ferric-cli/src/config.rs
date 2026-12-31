@@ -6105,18 +6105,24 @@ impl Config {
         })
     }
 
-    /// `[mp2] lr_propagator` makes the long-range ring in imaginary time from the `[rpa]`
-    /// frequency grid alone: `[rpa] trunc_thresh` would change the dense dRPA and nothing here.
-    fn validate_local_response_rpa(&self, kind: &str) -> Result<(), String> {
+    /// `[mp2] rpa_route` and its windows: their values, and that `[local]` does not ignore them.
+    fn validate_full_rank_rpa(&self) -> Result<(), String> {
         self.mp2.full_rank_rpa()?;
-        let route_keys = self.mp2.rpa_route.is_some() || self.mp2.rpa_local_fit.is_some();
-        if route_keys && matches!(self.local_model(), Ok(Some(_))) {
+        let named = self.mp2.rpa_route.is_some() || self.mp2.rpa_local_fit.is_some();
+        if named && matches!(self.local_model(), Ok(Some(_))) {
             return Err(
                 "[mp2] rpa_route and its windows choose how the full-rank dRPA is evaluated; \
                  [local] runs the amplitude solver, which reads none of them"
                     .to_string(),
             );
         }
+        Ok(())
+    }
+
+    /// `[mp2] lr_propagator` makes the long-range ring in imaginary time from the `[rpa]`
+    /// frequency grid alone: `[rpa] trunc_thresh` would change the dense dRPA and nothing here.
+    fn validate_local_response_rpa(&self, kind: &str) -> Result<(), String> {
+        self.validate_full_rank_rpa()?;
         let truncates = self.rpa.trunc_thresh.is_some_and(|t| t > 0.0);
         if kind == "rs-mp2-rpa" && self.mp2.lr_propagator.is_some() && truncates {
             return Err(

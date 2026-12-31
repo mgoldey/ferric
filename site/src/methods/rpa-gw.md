@@ -109,10 +109,26 @@ on an imaginary-frequency quadrature.
 - **Energy only**: Python `ferric.run_rpa` (closed shell) and
   `ferric.run_u_rpa` (UHF or ROHF), CLI `method.kind = "drpa"` (closed
   shell). No dielectric eigenmodes are computed and nothing is truncated.
-  `route=` picks one of three ways to the same energy: `"log-det"` (default),
-  `"laplace"` with the energy denominator as a sum of exponentials, and
-  `"plasmon"` from the RPA excitation energies, for small molecules.
-  `run_laplace_rpa` and `run_plasmon_rpa` are the last two by name.
+  `route=` (CLI `[mp2] rpa_route`) picks one of four ways to the same energy:
+  `"log-det"` (default), `"laplace"` with the energy denominator as a sum of
+  exponentials, `"imaginary-time"`, and `"plasmon"` from the RPA excitation
+  energies, for small molecules. `run_laplace_rpa`, `run_imaginary_time_rpa`
+  and `run_plasmon_rpa` are the last three by name.
+- **Imaginary time, with local windows**: `route="imaginary-time"` builds the
+  response at a few imaginary times (12, more for a small gap) as a sum of
+  squares over localized occupied orbitals. Alone it is a check of the other
+  routes and is slower. Two named approximations make it local, both off by
+  default: `local_fit=(6, 9)` (Å; CLI `rpa_local_fit`) fits each orbital on the
+  auxiliary shells near it, and `propagator=(8, 10)` (CLI `rpa_propagator`)
+  leaves out pairs of distant occupied orbitals. Both fade smoothly, so the
+  energy has no step. On straight alkanes in def2-SVP
+  these windows change the energy by about 0.6 µHa per carbon (22 µHa at C32).
+  Up to 32 carbons the local route took about as long as `log-det`; it needs
+  fewer operations as the chain grows, and longer chains have not been timed.
+  Closed shell only. The derivation is in the book,
+  [section 26.10](https://github.com/mgoldey/ferric/blob/main/book/src/26-rs-mp2-rpa/10-imaginary-time.md),
+  and step by step in numpy in the
+  [RPA notebook](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/06_rpa_from_first_principles.ipynb).
 - **PDEP-RPA**, closed shell: `method.kind = "pdep-rpa"`
   (`examples/water-pdep-rpa.toml`); Python `ferric.run_pdep_rpa`, which also
   returns the CLI's `[rpa]` property bundle (see

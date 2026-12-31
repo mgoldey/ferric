@@ -295,6 +295,30 @@ fn drpa_matches_the_library() {
     assert_close(num(&res[0]["total"], "total"), r.e_total, "dRPA total");
 }
 
+/// The routes of `[mp2] rpa_route` give one energy, and a run with the local windows does not
+/// call itself exact.
+#[test]
+fn drpa_routes_agree_and_the_windows_are_in_the_heading() {
+    let energy = |tag: &str, keys: &str| {
+        let (stdout, res) = run_cli(tag, "6-31g", "drpa", &format!("frozen_core = 1\n{keys}"));
+        (stdout, num(&res[0]["total"], "total"))
+    };
+    let (_, exact) = energy("drpa_route_log_det", "");
+    for (tag, route) in [("time", "imaginary-time"), ("plasmon", "plasmon")] {
+        let (stdout, e) = energy(
+            &format!("drpa_route_{tag}"),
+            &format!("rpa_route = \"{route}\""),
+        );
+        assert!(stdout.contains("dRPA (exact)"), "{stdout}");
+        assert!((e - exact).abs() < 1e-7, "{route}: {e} vs {exact}");
+    }
+    let keys = "rpa_route = \"imaginary-time\"\nrpa_local_fit = [2.0, 4.0]";
+    let (stdout, e) = energy("drpa_route_local", keys);
+    let heading = "dRPA (local: imaginary time, local fit 2 to 4 A)";
+    assert!(stdout.contains(heading), "{stdout}");
+    assert!((e - exact).abs() < 1e-3, "{e} vs {exact}");
+}
+
 /// `kind = "drpa"` with NO `[local]` is the exact method: the library's
 /// frequency route (`ferric_rpa::exact_drpa_config` through
 /// `run_pdep_rpa_energy`), which also equals `amplitude_drpa` at eps = 0 and

@@ -1,0 +1,17 @@
+# Direct RPA in imaginary time, with a local fit and a faded occupied propagator (Angstrom).
+# Measured: E(approximate) - E(exact) = 4.2e-09 Hartree. Water lies inside both windows:
+# what is left is the time grid.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "drpa"
+
+[mp2]
+auxbasis = "cc-pvdz-ri"
+rpa_route = "imaginary-time"
+rpa_local_fit = [6.0, 9.0]
+rpa_propagator = [8.0, 10.0]

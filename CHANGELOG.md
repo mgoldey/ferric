@@ -30,6 +30,12 @@ the files only.
   small molecules; refused before the SCF over the memory budget). `run_laplace_rpa` and `run_plasmon_rpa` are
   the last two by name. `run_optimize` and `run_frequencies` accept `method="rpa"`. `run_pdep_rpa`,
   `run_u_pdep_rpa` and `method="pdep-rpa"` stay, for the eigenmodes and their truncation.
+- **Full-range direct RPA in imaginary time.** `run_imaginary_time_rpa`, `run_rpa(route="imaginary-time")`
+  and `[mp2] rpa_route = "imaginary-time"` for `method.kind = "drpa"`. Two windows, off unless named, make it
+  local: `local_fit` (`rpa_local_fit`) and `propagator` (`rpa_propagator`), in Å. With 6–9 and 8–10 Å the
+  energy of a C32 chain moves by 22 µHa (def2-SVP). Up to that size the local route takes about as long as the default;
+  longer chains are not timed. Closed shell.
+  `rpa_route` also gives the command line the `laplace` and `plasmon` routes.
 - **`chi0_backend=` on `run_pdep_rpa` and `run_u_pdep_rpa`**: `"dense"` (default) or `"laplace[:N]"`. An
   energy-only run with the Laplace denominator no longer needs the static eigensolve, and the certificate
   lists the denominator as an approximation.

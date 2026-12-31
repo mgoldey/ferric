@@ -404,7 +404,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `measurements` | What was measured, and what does not work | P paper "Results", P derivation §18, §20; D 7.2 | none | gap |
 | `matched-local` | A local form with matched subtraction | S `rs_mp2_rpa_matched_local_sympy.py`; R rs-mp2-rpa-matched-local | `ferric-mp2/src/local_pairs.rs::{PairSystem,solve}` | edit |
 | `small-set` | A smaller fitting set for the long range | S `rs_mp2_rpa_small_set_sympy.py`; R rs-mp2-rpa-small-set | `ferric-core/src/basis/shell_choice.rs::choose`, `ferric-integrals/src/long_range_aux.rs::long_range_auxiliary`, `ferric-mo/src/metric_factor.rs::CrossDressing` | edit |
-| `imaginary-time` | The long-range rings in imaginary time | S `lr_local_fit_sympy.py`; R rs-mp2-rpa-imaginary-time | `ferric-rpa/src/lr_local_response.rs::{local_ring,local_terms}`, `ferric-rpa/src/time_quadrature.rs::time_grid`, `ferric-rpa/src/lr_local_fit.rs::with_local_fit`, `ferric-mp2/src/lmp2_direct/fit_strips.rs::fit_strips` | edit |
+| `imaginary-time` | The long-range rings in imaginary time | S `lr_local_fit_sympy.py`; R rs-mp2-rpa-imaginary-time | `ferric-rpa/src/lr_local_response.rs::{local_ring,local_terms}`, `ferric-rpa/src/imaginary_time.rs::imaginary_time_rpa_on`, `ferric-rpa/src/time_quadrature.rs::time_grid`, `ferric-rpa/src/lr_local_fit.rs::with_local_fit`, `ferric-mp2/src/lmp2_direct/fit_strips.rs::fit_strips` | edit |
 
 ### Part XV. Interfaces
 

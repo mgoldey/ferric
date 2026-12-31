@@ -474,12 +474,53 @@ energy has no step where an atom crosses either window, and the response has the
 proof script checks the identities of this section on small exact cases and each check turns red under the mutation
 named in its box.
 
+## The whole Coulomb interaction {#imaginary-time-full-range}
+
+Nothing in the response function refers to the range of the interaction. The interaction enters through
+$(P\mid ia)$ and the metric $\mathbf V$, and the equations hold for any positive operator. With the Coulomb
+operator, the full fitting set and no $\delta$ they give the full-range dRPA energy of section
+@sec:drpa-three-ways (`ferric-rpa/src/imaginary_time.rs::imaginary_time_rpa_on`; `run_imaginary_time_rpa`,
+`[mp2] rpa_route = "imaginary-time"`).
+
+Without a window the occupied orbitals stay canonical, the coefficients are the global factor $\mathbf B$ in place of the
+local fit, and $\mathbf W = \mathbf 1$. The time grid is then the only error. With `local_fit` the penalty fit of
+section @sec:imaginary-time-fit is made with the Coulomb metric, and `propagator` is the fade of section @sec:imaginary-time-fade.
+
+**The fit window has to be wider** than the 4 to 7 Å of the long range. Octane, def2-SVP with def2-svp-rifit, one frozen 1s orbital per
+carbon, against the log-determinant route (dRPA $-1.40948$ Ha):
+
+| Fit window, Å | Error, µEh |
+|---|---|
+| 4 to 7 | $+25.07$ |
+| 6 to 9 | $+2.21$ |
+| 8 to 11 | $+0.10$ |
+| 6 to 9, and fade 8 to 10 | $+2.20$ |
+
+There is no second-order term to cancel part of the error here: the whole ring energy is the result.
+
+**Work and time.** Straight alkanes with the same settings, windows 6 to 9 and 8 to 10 Å. The operations of the local route
+at C16 and C24 are counted by the run. The others are formulas evaluated with the number of orbitals and functions inside the windows of the geometry:
+
+| Chain | Log-determinant, Gflop | Local, Gflop | Local minus log-determinant, µEh |
+|---|---|---|---|
+| C16 | 987 | 468 | $+8.8$ |
+| C24 | 4818 | 1673 | $+15.4$ |
+| C32 | 14986 | 3403 | $+22.0$ |
+| C48 | 74090 | 9832 | not run |
+
+Fewer operations are not yet less time: the local route does many small products, and up to C32 it took about as long as
+the log-determinant (single runs, 6 threads, on a machine shared with other jobs). Longer chains are not timed. The error grows by about 0.6 to 0.7 µEh per carbon. The products of section @sec:imaginary-time-algorithm are the same, but the full set has about four times as many
+functions as the small one, so the determinants ($J\,(4n^3 + O(n^3))$, step 10) weigh more.
+
+The tests in `crates/ferric-rpa/tests/imaginary_time.rs` compare the route without windows with the log-determinant
+(water with and without a frozen core, NH$_3$, benzene), wide windows with the route without windows, and the two windows on octane.
+
 ## Limits {#imaginary-time-limits}
 
 - **All canonical virtuals stay.** Every $\mathbf Y_i$ has $n_v$ columns, and $n_v$ grows with the
   molecule, so the cost cannot fall below $N^2$ here. A local virtual space would be a separate method. The
   atomic-orbital form of the same time sum, section @sec:laplace-ao-chi0, carries both indices as sparse density matrices. It is not built.
-- **Erf and closed shells only.** The terf long range, `mixed-rings`, an open-shell reference and `[local]` are refused by name.
+- **Erf and closed shells only** for the long range; the Coulomb form is closed-shell too. The terf long range, `mixed-rings`, an open-shell reference and `[local]` are refused by name.
   `lr_propagator` without `lr_local_fit` is refused, and `lr_local_fit` without `lr_aux_threshold` too.
 - **Straight chains were measured.** The windows hold a fixed number of orbitals and functions in a chain. In a compact
   molecule of the same number of atoms more orbitals lie within 7 and 10 Å of each one, so $d$, $m_i$ and $p_i$ are
@@ -504,7 +545,7 @@ the dielectric matrix as a sum over minimax-Laplace nodes. The identities are th
 | orbitals | canonical, $\mathbf X^{(l)}$ with all pairs | localized occupieds, the propagator $e^{(\mathbf F_{oo} - \mu)\tau/2}$ with its off-diagonal elements, cut by a fade |
 | fit | global fit in the large set | local fit in the small set |
 | what is saved | nothing in the molecular-orbital form; the saving needs AO sparsity, not built | the sum over $i$ restricted to orbitals within the fade, $N^2$ in the measured range |
-| entry | library option `Chi0Backend::Laplace` | `lr_local_fit`, `lr_propagator` of `rs-mp2-rpa` |
+| entry | `run_laplace_rpa`, `rpa_route = "laplace"` | `lr_local_fit`, `lr_propagator` of `rs-mp2-rpa`; `run_imaginary_time_rpa`, `rpa_route = "imaginary-time"` |
 
 ## Sources
 
