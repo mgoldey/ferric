@@ -154,3 +154,239 @@ weight. Errors come from Flyvbjerg-Petersen blocking of 0.5 a.u. blocks
 Random numbers: each walker slot has its own Philox stream keyed on
 (seed, slot) (`Fields`), and the resampling has a separate one, so the order in
 which walkers are processed does not matter.
+
+## Results
+
+Systems: H2 at 0.7414 A (STO-3G, 6-31G), H2 at 2.2 A (STO-3G), water (STO-3G,
+O (0, 0, 0.1173), H (0, +-0.7572, -0.4692) A). Every FCI number is full CI on
+the same fitted integrals. Runs used one BLAS thread on a loaded 12-core
+machine. All energies in Ha, differences in mHa, errors one sigma.
+
+### Deterministic (`checks`, 34/34 pass)
+
+| Check | Result |
+|---|---|
+| Rebuilt H: RHF energy - ferric RI-J/RI-K RHF (H2, H2/6-31G, water) | <= 2e-13 |
+| `<T|H_rebuilt|T>` - SCF energy | <= 3e-14 |
+| Local energy of the trial - its variational energy (RHF, UHF) | <= 3e-14 |
+| Local energy of random complex walkers vs CI space | <= 3e-14 |
+| `exp(-dt h'/2)` vs `scipy.linalg.expm` | <= 1e-15 |
+| Taylor propagator at dt=0.01 vs `expm` | <= 1.5e-12 |
+| Force-bias cancellation, `|d log w/dx| / sqrt(dt)` at dt=1e-6 | 1.4e-7 |
+| Force-bias shift identity (quadrature, one field) | 2e-17 |
+| Quadrature order, one field (H2/6-31G) | 3.00 (derived 3) |
+| Quadrature order, two and three fields | 1.96, 1.98 (derived 2) |
+| Exact two-determinant trial: local energy, and a whole phaseless run | E_FCI to 1e-15 |
+| Same seed; walkers processed in reverse order | identical |
+| Field compression changes `(pq|rs)` by | 7e-15 |
+
+`replay` repeats the per-step quantities with PySCF's CI contraction code (no
+Green's function, no orbital rotation): over 100 steps (water 20) with the same
+fields, log weights agree to 1e-13, local energies and force bias to 1e-13 or
+better. It shares `h'` and the phaseless formula with the main code, so it
+checks neither of those.
+
+The first version of the quadrature test expected the wrong order for two of
+its cases (one field of H2/STO-3G commutes with `h'`, two fields of it cancel
+by symmetry). The cases were changed, not the tolerance.
+
+### Free projection, beta = 4 (`free`, `fit`)
+
+H2: 6 seeds of 100000 walkers per dt. Water: 3 seeds of 40000.
+
+| System | dt | E - E_FCI |
+|---|---|---|
+| H2 | 0.1 | -0.148 +- 0.152 |
+| H2 | 0.05 | +0.163 +- 0.091 |
+| H2 | 0.025 | +0.217 +- 0.164 |
+| H2 | dt -> 0 (line, chi2/dof 0.20) | **+0.402 +- 0.175 (2.3 sigma)** |
+| water | 0.0625 | -2.0 +- 3.4 |
+| water | 0.04 | +4.7 +- 5.2 |
+| water | 0.025 | +0.008 +- 0.604 |
+| water | dt -> 0 (line, chi2/dof 1.07) | +0.8 +- 2.4 |
+
+The first three H2 seeds gave the same picture (dt -> 0: +0.62 +- 0.29); seeds
+4 to 6 were added after seeing that.
+
+Against the exact E(beta) at beta = 2, 3, 4 the nine H2 points are all within
+1.5 sigma. The H2 extrapolation is what misses: the fitted slope at beta = 4,
+-5 +- 3 mHa per a.u., has no counterpart at beta = 2 or 3 (0.2 +- 1.4, -1.2 +-
+1.5). E(beta=4) - E_FCI is 0.03 mHa for H2 and 0.11 for water.
+
+Water at dt >= 0.04 is useless: error bars of 3 to 16 mHa that differ between
+seeds by more than they claim. The average phase there is 0.88 to 1.00, so
+this is heavy tails rather than a sign problem. A likely factor, not tested, is
+dt times the oxygen 1s energy (about 2 at dt = 0.0625).
+
+Added after the results above, and not part of the verdict: the same H2 study
+without force bias (3 seeds per dt) has error bars of 0.05 mHa. Extrapolated to
+dt -> 0 it differs from the exact E(beta) by +0.011, +0.006 and +0.119 +- 0.062
+at beta = 2, 3, 4 (chi2/dof 0.02 to 1.2), and from E_FCI at beta = 4 by +0.151
+(2.4 sigma). The estimator without force bias is the better one here, and the
+beta = 4 excess does not disappear with it, though it is 1.9 sigma against
+E(beta).
+
+### Phaseless (`phaseless`, `fit-phaseless`)
+
+| Run | walkers | dt | E - E_FCI | plateau |
+|---|---|---|---|---|
+| H2 | 400 | 0.02 | +0.421 +- 0.235 | yes |
+| H2 | 400 | 0.01 | +0.085 +- 0.254 | yes |
+| H2 | 400 | 0.005 | +0.322 +- 0.174 | yes |
+| H2 | dt -> 0 (chi2/dof 0.87) | | +0.222 +- 0.235 | |
+| H2 | 100 | 0.01 | +0.125 +- 0.191 | yes |
+| H2 | 1600 | 0.01 | +0.126 +- 0.129 | yes |
+| water | 400 | 0.02 | +0.039 +- 0.439 | no |
+| water | 400 | 0.01 | -0.299 +- 0.437 | yes |
+| water | 400 | 0.005 | +0.574 +- 0.383 | yes |
+| water | dt -> 0 (chi2/dof 1.74) | | +0.479 +- 0.489 | |
+| water | 100 | 0.01 | +0.036 +- 0.358 | yes |
+| water | 1600 | 0.01 | -0.486 +- 0.292 | yes |
+| H2/6-31G | 400 | 0.01 | -0.128 +- 0.200 | yes |
+| H2 at 2.2 A, UHF trial | 400 | 0.01 | +4.04 +- 0.21 | no |
+| H2 at 2.2 A, RHF trial | 400 | 0.01 | +86.7 +- 2.2 | no |
+| H2 at 2.2 A, RHF trial | 400 | 0.005 | +85.3 +- 2.9 | no |
+
+The first 1600-walker runs were 25 to 50 a.u. long, too short for a plateau;
+the rows above are longer repeats (H2 200 a.u., water 100 a.u.). "Plateau" is
+the rule in `blocking`; it is a weak test with 25 blocks, and the reported
+error is the value at the plateau, which some tables exceed by 15% at the next
+level. One early 200-walker H2 run at dt = 0.02 gave +1.33 +- 0.34, higher
+than the 400-walker run at the same dt; nothing else reproduces a
+population effect.
+
+Water agrees with FCI within its error bars. This does not resolve the
+phaseless bias, which is below about 0.6 mHa here: water near equilibrium has
+almost no phase problem (per-step angle 0.01 rad rms, average phase in free
+projection above 0.97). The exact-trial and replay checks, and the large bias
+for stretched H2, show that the runs are not trivially returning FCI.
+
+### A failure the thresholds did not cover: stretched H2
+
+With the RHF trial at 2.2 A, free projection **with** force bias does not
+follow E(beta):
+
+| beta | exact E(beta) | with force bias | without (`--no-force-bias`) |
+|---|---|---|---|
+| 2 | -0.859465 | -0.849813 +- 0.007132 | -0.858419 +- 0.000745 |
+| 4 | -0.912043 | -0.855142 +- 0.002820 | -0.913091 +- 0.000699 |
+| 6 | -0.931495 | -0.856985 +- 0.005038 | -0.931066 +- 0.001195 |
+
+(dt = 0.025, 40000 walkers.) The error bars with force bias are wrong by an
+order of magnitude. The shift identity holds to rounding, so the inference is
+a sampling failure, not a formula error: the force bias steers walkers away
+from the zeros of `<T|phi>`, where `W E_L` does not vanish, and the few that
+get there carry weight the estimate needs. This is inference; the tail
+distribution was not measured.
+
+The phaseless value is affected too. Without force bias the same run (100 a.u.)
+gives -0.9071 +- 0.0028, a bias of +34 mHa instead of +85. Which of the two a
+reference AFQMC code gives for these integrals is not known here.
+
+### Deliberate breakage (`mutants`)
+
+| Broken on purpose | Caught by | Not caught by |
+|---|---|---|
+| Normal-ordering correction dropped | `<T|H_rebuilt|T>` (all three systems); quadrature order (all three cases) | replay (shares `h'`); H2 free projection (1.4 sigma); H2 phaseless only marginally (2.4 sigma) |
+| Force-bias sign flipped | `|d log w/dx|` (all three systems); replay; H2 phaseless (+9 mHa) | energies, quadrature, SCF checks; free projection (unbiased for any shift) |
+
+### Missing
+
+- **No independent AFQMC value.** ipie is not installed, no other AFQMC code
+  was found, and no published value uses these fitted integrals. The phaseless
+  formula is checked only for self-consistency and in the exact-trial limit.
+- No UHF walkers for open shells, no frozen core, no multi-determinant trial
+  beyond the H2 check.
+- Nothing above 7 basis functions in the many-electron case.
+- The clipping of the force bias, hybrid and local energy was not varied.
+
+## Cost of a Rust version
+
+M basis functions, N occupied per spin, X fields (at most M(M+1)/2 exactly; a
+few times M with Cholesky truncation), K Taylor order (6 is enough at dt 0.01).
+Per walker and step:
+
+| Operation | Flops scale | Note |
+|---|---|---|
+| Build `sum_P y_P B^P` | X M^2 | real B, complex y: two matrix-vector products; batch over walkers to get GEMM |
+| Propagate the orbitals | K M^2 N | complex GEMM |
+| Overlap, inverse | M N^2 + N^3 | LU |
+| Force bias | X M N | with half-rotated `T' B` |
+| Local energy (every 10 steps) | X M N^2 | exchange; the term that grows as N^4 |
+
+Memory: B takes `8 X M^2` bytes (M = 100, X = 500: 40 MB; M = 500, X = 2500:
+5 GB, which needs Cholesky truncation, THC or out-of-core), half-rotated B
+`8 X M N`, walkers `16 W M N` (400 walkers, M = 500, N = 50: 160 MB).
+
+Prototype speed: 9 us (H2) and 52 us (water) per walker-step, on a loaded
+machine and dominated by numpy overhead. For M = 100, N = 20, X = 500 the
+table gives about 4e7 flops per walker-step, of order 2 ms per core; 400
+walkers for 10^4 steps would then be a few core-hours. These two numbers are
+estimates, not measurements.
+
+Reuse:
+
+- `ferric-integrals` three-index integrals and `ferric-mo` (`mo_factors`,
+  `metric_factor`) for `B^P_pq`.
+- `ferric-md`'s `Xoshiro256pp`: one generator per (seed, walker slot), seeded
+  through SplitMix64. It has no jump function; move it to `ferric-core` rather
+  than depend on `ferric-md`.
+- `ferric-tensors` is `f64` only: usable for the half-rotation, not for complex
+  walkers. Those need `Complex64` GEMM and LU, or split real and imaginary
+  parts (B is real).
+- `ferric-ci` as the FCI oracle in tests, on the same integrals.
+
+## Go / no-go
+
+**NO-GO for now, on the thresholds as written.**
+
+| Threshold | Outcome |
+|---|---|
+| 1 deterministic | pass |
+| 2 free projection at smallest dt, beta = 4 | pass: H2 +0.22 +- 0.16, water +0.01 +- 0.60 |
+| 3 time step | **fail**: H2 free extrapolation +0.40 +- 0.18 (2.3 sigma). Water passes only because its error bar is 2.4 mHa |
+| 4 walker number | pass, after lengthening the 1600-walker runs |
+| 5 reproducibility | pass |
+
+The miss is marginal and looks statistical: every point agrees with the exact
+E(beta). The larger reason to wait is not in the table. For stretched H2 the
+force-biased estimator fails with confident error bars, and the phaseless value
+depends by 50 mHa on the force bias, with no outside code to say which is
+right. A Rust crate would inherit both.
+
+What would change the answer, in this order:
+
+1. One comparison with ipie (or another AFQMC code) on these integrals, written
+   out as FCIDUMP, at H2 equilibrium, H2 at 2.2 A and water.
+2. A free projection that does not use the force bias by default, and a tail
+   diagnostic on the weights so that an untrustworthy error bar is reported.
+3. A new H2 and water time-step study with thresholds fixed in advance,
+   including a stretched bond.
+
+## Rerunning
+
+    export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+    python afqmc_proto.py checks      # about 10 s
+    python afqmc_proto.py replay      # about 30 s
+    python afqmc_proto.py mutants     # about 3 min
+    # free projection: H2 seeds 1..6, dt 0.1 0.05 0.025 (1 to 5 min a run)
+    python afqmc_proto.py free h2 --dt 0.025 --walkers 100000 --seed 1 --save fh_0.025_1.npz
+    # water seeds 1..3, dt 0.0625 0.04 0.025 (3 to 10 min a run)
+    python afqmc_proto.py free water --dt 0.025 --walkers 40000 --seed 1 --save fw_0.025_1.npz
+    python afqmc_proto.py fit h2 fh_*.npz
+    # phaseless: the walkers, dt, run length and seed of each table row
+    python afqmc_proto.py phaseless h2    --dt 0.01 --walkers 400  --run 200 --seed 1 --save a.npz
+    python afqmc_proto.py phaseless h2    --dt 0.01 --walkers 100  --run 800 --seed 2
+    python afqmc_proto.py phaseless h2    --dt 0.01 --walkers 1600 --run 200 --seed 3
+    python afqmc_proto.py phaseless water --dt 0.01 --walkers 400  --run 100 --seed 1
+    python afqmc_proto.py phaseless water --dt 0.01 --walkers 100  --run 400 --seed 2
+    python afqmc_proto.py phaseless water --dt 0.01 --walkers 1600 --run 100 --seed 3
+    python afqmc_proto.py phaseless h2-stretched --trial uhf --dt 0.01 --walkers 400 --run 100
+    python afqmc_proto.py fit-phaseless h2 a.npz b.npz c.npz
+
+H2 dt = 0.02 and 0.005 and water dt = 0.02 and 0.005 use the same command as
+the 400-walker row with that `--dt`. H2/6-31G and the stretched H2 RHF rows use
+`--run 100`. The stretched H2 free projection is
+`free h2-stretched --dt 0.025 --walkers 40000 --beta 2 4 6` with and without
+`--no-force-bias`. The phaseless value without force bias (-0.9071) came from a
+one-off override of `Propagator.force_bias`, not from a command of the script.
