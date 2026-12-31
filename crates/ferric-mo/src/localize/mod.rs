@@ -342,6 +342,12 @@ pub struct Maximized {
     pub objective: (f64, f64),
 }
 
+fn too_large() -> FerricError {
+    FerricError::General(
+        "localization: the objective is not finite; the operators are too large".into(),
+    )
+}
+
 /// `e` with the block it came from, in the same error category (which picks
 /// the Python exception class).
 fn in_block(r: &Range<usize>, e: FerricError) -> FerricError {
@@ -407,9 +413,7 @@ pub fn maximize(
     // finite operators can still overflow it, and one orbital has no pair
     // angle to show that
     if !start.is_finite() {
-        return Err(FerricError::General(
-            "localization: the objective is not finite; the operators are too large".into(),
-        ));
+        return Err(too_large());
     }
     let mut sweeps = 0;
     let mut converged = c.ncols() < 2;
@@ -431,10 +435,15 @@ pub fn maximize(
             settings.angle_tol
         )));
     }
+    // a rotation can gather finite elements into a diagonal that overflows
+    let end = objective(&refs, weights, power);
+    if !end.is_finite() {
+        return Err(too_large());
+    }
     Ok(Maximized {
         c_loc: ct.t().as_standard_layout().into_owned(),
         sweeps,
-        objective: (start, objective(&refs, weights, power)),
+        objective: (start, end),
     })
 }
 
@@ -467,6 +476,14 @@ mod tests {
     fn an_overflowing_objective_is_refused_even_for_one_orbital() {
         let q = ndarray::array![[1e200]];
         let c = Array2::<f64>::eye(1);
+        let out = maximize(vec![q], &[1.0], &c, Power::Two, &Settings::default());
+        assert!(out.is_err());
+    }
+
+    #[test]
+    fn an_objective_that_overflows_only_after_rotating_is_refused() {
+        let q = ndarray::array![[0.0, 1e154], [1e154, 0.0]];
+        let c = Array2::<f64>::eye(2);
         let out = maximize(vec![q], &[1.0], &c, Power::Two, &Settings::default());
         assert!(out.is_err());
     }
