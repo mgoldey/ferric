@@ -1,7 +1,7 @@
-"""release-check's expected wheel set: ONE cp310-abi3 wheel per platform and variant.
+"""release-check's expected wheel set: ONE cp311-abi3 wheel per platform and variant.
 
 The release workflows build the extension once with ``--features abi3``
-(pyo3 ``abi3-py310``) and smoke-test that single wheel on CPython 3.10-3.13.
+(pyo3 ``abi3-py311``) and smoke-test that single wheel on CPython 3.11-3.13.
 These tests run ``scripts/release-check.py check`` end to end on fake release
 directories (stripped ELF extension, METADATA, WHEEL, sdist, licence texts,
 SHA256SUMS) so the file count, names and SHA256SUMS expectations are pinned:
@@ -116,7 +116,7 @@ def _release(tmp_path, tags):
 
 
 def test_abi3_release_passes_with_seven_files(tmp_path, capsys):
-    argv, files = _release(tmp_path, [("cp310", "abi3")])
+    argv, files = _release(tmp_path, [("cp311", "abi3")])
     # 3 PyPI wheels (Linux, macOS arm64, Windows) + sdist + 1 largeam wheel +
     # 2 licence texts: what github-release counts before adding SHA256SUMS.
     assert len(files) == 7
@@ -124,9 +124,9 @@ def test_abi3_release_passes_with_seven_files(tmp_path, capsys):
 
 
 def test_per_interpreter_wheels_are_refused(tmp_path, capsys):
-    tags = [(t, t) for t in ("cp310", "cp311", "cp312", "cp313")]
+    tags = [(t, t) for t in ("cp311", "cp312", "cp313")]
     argv, _ = _release(tmp_path, tags)
     assert _load().main(argv) == 1
     out = capsys.readouterr().out
     assert "unexpected python/abi tags cp311-cp311" in out
-    assert "expected one wheel each for cp310-abi3" in out
+    assert "expected one wheel each for cp311-abi3" in out

@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "ferric"
 version = "0.1.0.dev0"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "maturin>=1.13.3",
     "numpy>=2.2.6",

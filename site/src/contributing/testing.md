@@ -13,7 +13,7 @@ if this is your first change.
 | libxc | 7.0.0 | `scripts/install-libxc.sh` (built from source) |
 | OpenBLAS | any with LAPACK | `libopenblas-dev` on Debian and Ubuntu |
 | CMake | 3.14+ | builds the vendored libecpint |
-| Python | 3.10+ | the bindings and the scripts |
+| Python | 3.11+ | the bindings and the scripts |
 
 The package list and the steps are in
 [Building from source](../using/installation.md#building-from-source). The

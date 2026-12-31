@@ -45,6 +45,10 @@ the files only.
 
 ### Changed
 
+- **Python 3.11 is the oldest supported version.** The wheels are tagged `cp311-abi3` and install on CPython
+  3.11 to 3.13; pip keeps 0.1.0rc16 on Python 3.10. The bindings are built with `pyo3` 0.29, which has the
+  fixes for two security advisories. A `TypeError` for a wrong argument now names the argument in a note under
+  the message instead of inside it.
 - **The local fit of `integral_direct` has no step at `aux_radius`.** An auxiliary
   function that crossed the radius took its part of the integrals along at once
   (up to 6e-6 Ha in n-hexane at the default 10 Bohr). Now each occupied orbital has one fit, in which a

@@ -50,7 +50,7 @@ const ALL_TRUE_STAGE: &str = "python: MpiWorld.all_true";
 
 /// The MPI world of this process: `rank`, `size`, `is_root`, and the
 /// collectives a method script needs. Get it with `ferric.parallel.world()`.
-#[pyclass(name = "MpiWorld", module = "ferric")]
+#[pyclass(name = "MpiWorld", module = "ferric", from_py_object)]
 #[derive(Clone, Copy)]
 pub(crate) struct PyWorld {
     ctx: ParallelContext,
