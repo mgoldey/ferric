@@ -17,6 +17,11 @@ the files only.
 
 ### Added
 
+- **Real-time electron dynamics.** `method.kind = "rt-tddft"` with an `[rt]` section, `run_rt_tddft` and the
+  `ferric-rt` crate propagate a closed-shell Hartree-Fock or Kohn-Sham (LDA, GGA, global hybrid) density in time
+  under a delta kick, a continuous wave or a Gaussian pulse, with fixed nuclei and exact four-centre J and K. A
+  kick run gives an absorption spectrum. Grade Smoke. Meta-GGAs, range-separated and double hybrids, open
+  shells and density fitting are refused.
 - **CC2 ground-state energies.** `method.kind = "cc2"` and `run_cc2`: closed-shell RI-CC2 at
   RI-MP2's cost per iteration, with the doubles never stored. The correlation energies of H2O, OH⁻ and N2 /
   cc-pVDZ match Psi4's exact-integral CC2 to 2.9e-6 Ha with def2-QZVPP-RIFIT.
