@@ -1,0 +1,20 @@
+# Absorption spectrum of water from a delta kick along z (real-time TDDFT).
+# 500 steps of 0.2 au cover 100 au, which resolves lines 0.06 Hartree apart.
+
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "rt-tddft"
+
+[dft]
+functional = "PBE0"
+
+[rt]
+dt = 0.2
+n_steps = 500
+strength = 1e-3
+direction = [0.0, 0.0, 1.0]

@@ -195,6 +195,7 @@ pub const METHOD_KIND_GRADES: &[(&str, Grade)] = &[
     ("wb97x-l-v", Grade::ProvenNarrow),
     ("b2plyp", Grade::Proven),
     ("dsd-pbep86", Grade::Proven),
+    ("rt-tddft", Grade::Smoke),
     ("tda", Grade::ProvenNarrow),
     ("tddft", Grade::ProvenNarrow),
     ("casscf", Grade::Proven),

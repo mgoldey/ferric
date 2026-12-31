@@ -223,6 +223,7 @@ See [RPA and GW](../methods/rpa-gw.md).
 | `water-tddft-pbe.toml` | H2O / cc-pVDZ | `tddft` @PBE (5 roots) | — | Includes the f_xc kernel. |
 | `water-tddft-cam-b3lyp-triplet.toml` | H2O / 6-31G | `tddft` @CAM-B3LYP, `spin = "triplet"` (5 roots) | — | Range-separated exchange (erf-metric RI) and the triplet kernel. |
 | `nh2-tddft-uks.toml` | NH2 / 6-31G | `tddft` @B3LYP on a UKS reference (6 roots) | — | Spin-conserving unrestricted response; prints the reference and per-root ⟨S²⟩. |
+| `water-rt-tddft.toml` | H2O / STO-3G | `rt-tddft` @PBE0, delta kick | — | 100 au of real-time propagation; add `[rt] csv` and `spectrum_csv` to write the time series and the spectrum. |
 
 See also [Capabilities and validation](./validation.md) for the grade of
 each `kind` and its evidence, and [Input reference](./input.md) for every key.

@@ -81,6 +81,11 @@ pub struct Config {
     pub pcm: Option<PcmCfg>,
     #[serde(default)]
     pub tddft: TddftCfg,
+    /// Optional `[rt]` section: the field, time step and outputs of
+    /// `method.kind = "rt-tddft"` (see [`crate::rt::RtCfg`]); refused by every
+    /// other kind.
+    #[serde(default)]
+    pub rt: Option<crate::rt::RtCfg>,
     /// Optional `[output]` section: where the machine-readable JSON run log
     /// goes. Absent means the default (a `.ferric.jsonl` beside the input
     /// file) -- logging is ON BY DEFAULT, see [`OutputCfg`].
@@ -5781,7 +5786,7 @@ impl Config {
     /// is baked into the double hybrid).
     pub fn ks_functional(&self) -> Option<String> {
         match methods::entry(&self.method.kind).functional {
-            Functional::Dft { .. } => self.dft.functional.clone(),
+            Functional::Dft { .. } | Functional::RealTime => self.dft.functional.clone(),
             _ => None,
         }
     }
@@ -5833,7 +5838,7 @@ impl Config {
     fn ks_grid_functional(&self) -> Option<String> {
         match methods::entry(&self.method.kind).functional {
             Functional::HartreeFock => None,
-            Functional::Dft { .. } => self.ks_functional(),
+            Functional::Dft { .. } | Functional::RealTime => self.ks_functional(),
             Functional::Rpa => self.rpa.xc.clone(),
             Functional::Tddft => self.tddft.xc.clone(),
             Functional::DoubleHybrid { name, .. } => Some(name().to_string()),
@@ -5877,7 +5882,9 @@ impl Config {
         if let Some(f) = self.dft.functional.as_deref() {
             // The double hybrids warn when it is not their own.
             let hint = match methods::entry(kind).functional {
-                Functional::Dft { .. } | Functional::DoubleHybrid { .. } => None,
+                Functional::Dft { .. } | Functional::RealTime | Functional::DoubleHybrid { .. } => {
+                    None
+                }
                 Functional::Rpa => {
                     Some("this method's Kohn-Sham reference is selected by [rpa] xc".to_string())
                 }
@@ -9406,6 +9413,7 @@ fn validate_loaded(cfg: &mut Config, text: &str) -> Result<(), String> {
 /// `[cas]` and `[opmp3]` runs, and the sections and `[scf]` keys a `[cdft]` run reads.
 fn resolve_kind_plans(cfg: &mut Config, text: &str) -> Result<(), String> {
     cfg.cas_plan = crate::cas::resolve_plan(cfg, text)?;
+    crate::rt::check_section(cfg)?;
     cfg.opmp3_plan = crate::opmp3::resolve_plan(cfg, text)?;
     crate::cdft::check_sections(cfg, text)
 }

@@ -29,6 +29,7 @@ mod opmp3;
 mod periodic;
 mod polarization;
 pub mod reference_io;
+mod rt;
 mod thermo_ir;
 
 use crate::error::CliError;
