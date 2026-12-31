@@ -44,7 +44,7 @@ truncation.
 
 **CLI.** Add a `[cell]` section (`lattice`, `unit`, optional `kmesh`,
 `exxdiv`, `jk`, …) to an input file; `method.kind` is `rhf`, `uhf`, `rohf`,
-`ksdft`, `rimp2` (periodic MP2) or `pdep-rpa` (periodic dRPA). Full key list:
+`ksdft`, `rimp2` (periodic MP2) or `rpa` / `pdep-rpa` (periodic dRPA). Full key list:
 [Input file, `[cell]`](../reference/input.md#cell). Examples:
 `examples/h2-cell-rhf.toml`, `examples/h2-cell-kpts-rhf.toml`,
 `examples/h2-cell-kpts-rhf-stress.toml`, `examples/h2-cell-rks-opt.toml`.

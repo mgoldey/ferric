@@ -39,4 +39,4 @@ pub mod lebedev;
 
 pub use elliptic::EllipticRule;
 pub use gauss_legendre::{gauss_legendre, gauss_legendre_unit};
-pub use minimax::{select_minimax_points, LaplaceQuadrature};
+pub use minimax::{minimax_ranges, select_minimax_points, LaplaceQuadrature};

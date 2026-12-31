@@ -1,4 +1,4 @@
-# Fully specified input: method.kind = "pdep-rpa", task = "energy".
+# Fully specified input: method.kind = "rpa", task = "energy".
 #
 # Every key of every section this run reads is written at the value the
 # CLI uses when the key is omitted, so this file and the minimal input
@@ -17,7 +17,7 @@
 #   [basis]
 #   name = "sto-3g"
 #   [method]
-#   kind = "pdep-rpa"
+#   kind = "rpa"
 #   [cell]
 #   unit = "bohr"
 #   lattice = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
@@ -38,8 +38,8 @@ name = "sto-3g"  # bundled basis name, case-insensitive (required unless path is
 # aux_threshold: Hartree; accuracy of a fitting basis spelled "acd" or "accd", generated from the orbital basis; not read here: only with a fitting basis spelled "acd" or "accd" (default 1e-5)
 
 [method]
-kind = "pdep-rpa"  # the method (required) [minimal input]
-task = "energy"    # energy | optimize | frequencies | md
+kind = "rpa"     # the method (required) [minimal input]
+task = "energy"  # energy | optimize | frequencies | md
 
 [scf]
 max_iter = 200       # SCF iteration cap

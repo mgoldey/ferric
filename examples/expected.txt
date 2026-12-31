@@ -10,6 +10,8 @@
 # matrix. These are regression values from ferric itself, not references: the error against
 # other programs is in site/src/reference/validation.md.
 
+methods/adc2/minimal                                            0.2963041508  1e-06  root 1: omega =
+methods/adc2/python                                             0.2963041508  1e-06  lowest excitation =
 methods/att-rimp2/frequencies                                        4690.87  0.5  1
 methods/att-rimp2/minimal                                     -76.2254162468  1e-07  Total =
 methods/att-rimp2/open-shell                                  -75.5414049935  1e-07  Total =
@@ -22,6 +24,8 @@ methods/bse-tda/minimal                                               8.4576  0.
 methods/bse-tda/python                                                8.4576  0.0002  lowest excitation (eV) =
 methods/casscf/minimal                                        -75.0087659551  1e-06  CASSCF energy =
 methods/casscf/python                                         -75.0087659551  1e-06  energy =
+methods/cc2/minimal                                           -76.2316523110  1e-07  Total =
+methods/cc2/python                                            -76.2316523110  1e-06  energy =
 methods/ccd/minimal                                           -75.0124129466  1e-06  Total =
 methods/ccd/python                                            -75.0124129466  1e-06  energy =
 methods/ccsd(t)/minimal                                       -76.2433412457  1e-06  Total =
@@ -70,10 +74,10 @@ methods/opmp3/minimal                                         -76.1197208619  1e
 methods/opmp3/open-shell                                      -75.4609026512  1e-06  SSD-OPMP3 =
 methods/opmp3/python                                          -76.1197208619  1e-06  energy =
 methods/pdep-rpa/frequencies                                         4710.41  0.5  1
-methods/pdep-rpa/minimal                                      -76.2579875457  1e-07  Total (RHF+RPA):
-methods/pdep-rpa/open-shell                                   -75.5783467230  1e-07  Total (UHF+RPA):
+methods/pdep-rpa/minimal                                      -76.2579726266  1e-07  Total (RHF+RPA):
+methods/pdep-rpa/open-shell                                   -75.5783412727  1e-07  Total (UHF+RPA):
 methods/pdep-rpa/optimize                                      -1.1736496701  1e-06  final E =
-methods/pdep-rpa/python                                       -76.2579875457  1e-06  energy =
+methods/pdep-rpa/python                                       -76.2579726266  1e-06  energy =
 methods/rhf/frequencies                                              5018.65  0.5  1
 methods/rhf/minimal                                           -74.9631468000  1e-07  energy =
 methods/rhf/optimize                                           -1.1175058844  1e-06  final E =
@@ -87,6 +91,11 @@ methods/rohf/frequencies                                             4601.35  0.
 methods/rohf/minimal                                          -74.3615307531  1e-07  energy =
 methods/rohf/optimize                                         -74.3636983900  1e-06  final E =
 methods/rohf/python                                           -74.3615307531  1e-06  energy =
+methods/rpa/frequencies                                              4710.41  0.5  1
+methods/rpa/minimal                                           -76.2579875457  1e-07  Total (RHF+RPA):
+methods/rpa/open-shell                                        -75.5783467230  1e-07  Total (UHF+RPA):
+methods/rpa/optimize                                           -1.1736496701  1e-06  final E =
+methods/rpa/python                                            -76.2579875457  1e-06  energy =
 methods/rpax/minimal                                          -76.3041367474  1e-07  total energy =
 methods/rpax/open-shell                                       -75.6011268409  1e-07  total energy =
 methods/rpax/python                                           -76.3041367474  1e-06  energy =
@@ -142,6 +151,8 @@ approximations/generated-fit/approximate                      -76.0103663991  1e
 approximations/generated-fit/exact                            -76.0104815706  1e-07  energy =
 approximations/gw-pade/approximate                                   12.1600  0.0002  HOMO IP =
 approximations/gw-pade/exact                                         12.1600  0.0002  HOMO IP =
+approximations/imaginary-time-rpa/approximate                -76.1222746041  1e-07  total energy =
+approximations/imaginary-time-rpa/exact                      -76.1222746041  1e-07  total energy =
 approximations/laplace-cdd/approximate                        -76.2308024954  1e-07  omega-RI-CDD total:
 approximations/laplace-cdd/exact                              -76.2308015361  1e-07  Total =
 approximations/laplace/approximate                            -76.2308119128  1e-07  Total =

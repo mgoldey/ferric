@@ -48,6 +48,8 @@ pub mod dispersion;
 pub mod dlpno_rpa;
 /// Imaginary-frequency quadrature evaluation and RPA correlation energy.
 pub mod energy;
+/// Full-range dRPA in imaginary time, whole or with local windows.
+pub mod imaginary_time;
 /// `ε̃(iω)⁻¹ − I` per quadrature node on the tensor store (memory or disk).
 pub mod inverse_dielectric;
 /// The panel-outer frequency loop: one dielectric accumulator per frequency
@@ -73,6 +75,8 @@ pub mod lr_local_response;
 pub mod mpi_rpa;
 /// Geometry optimization using RPA gradients.
 pub mod optimize;
+/// Direct RPA by the plasmon formula: one dense eigenvalue problem over the excitations.
+pub mod plasmon;
 /// PNO truncation for local RPA (OSV/DNV). Research route, feature `research`.
 #[cfg(feature = "research")]
 pub mod pno;
@@ -86,6 +90,8 @@ pub mod quadrature;
 pub mod response_modes;
 /// The distributed auxiliary response matrix and its log-determinant.
 pub mod ring_response;
+/// The names of the full-rank dRPA evaluations.
+pub mod rpa_route;
 pub mod rs_mp2_rpa;
 pub mod rs_mp2_rpa_local;
 /// Boys-screened B-tile construction for sparse chi0.
@@ -115,8 +121,9 @@ pub use rs_mp2_rpa::{
 
 pub use energy_route::{
     aux_route_charge, aux_route_charge_bytes, aux_route_charge_bytes_on, aux_route_charge_on,
-    exact_drpa_config, run_pdep_rpa_energy, run_pdep_rpa_energy_from_intermediates,
-    run_pdep_rpa_energy_on, run_u_pdep_rpa_energy, run_u_pdep_rpa_energy_on, RpaEnergyRoute,
+    exact_drpa_config, run_pdep_rpa_energy, run_pdep_rpa_energy_fitted_on,
+    run_pdep_rpa_energy_from_intermediates, run_pdep_rpa_energy_on, run_u_pdep_rpa_energy,
+    run_u_pdep_rpa_energy_on, RpaEnergyRoute,
 };
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::{OrbitalSpace, OrbitalSpaces};
@@ -210,7 +217,7 @@ impl Drop for BudgetEnvCleared {
 }
 
 /// Allocating wrapper that dispatches the χ₀ kernel (Dense vs Laplace) based on
-/// whether a `LaplaceQuadrature` is supplied.
+/// whether a `LaplaceKernel` is supplied.
 ///
 /// This is the single seam through which the static eigensolve's projections select
 /// the backend. `eval_eigenvalues_at_frequencies` has its own (faster) in-place
@@ -222,7 +229,7 @@ fn dielectric_apply(
     eps_occ: &[f64],
     eps_vir: &[f64],
     omega: f64,
-    laplace: Option<&ferric_quadrature::LaplaceQuadrature>,
+    laplace: Option<&laplace_chi0::LaplaceKernel>,
 ) -> Array2<f64> {
     match laplace {
         None => sternheimer::dielectric_matrix(v_mat, b_ov, eps_occ, eps_vir, omega),
@@ -769,7 +776,7 @@ pub fn preflight_ceiling_closed_shell(
         config,
         budget::EnergyRoutePlanes::StaticEigenbasis,
     )?;
-    closed_shell_ceiling(shape, &charge, config, "PDEP-RPA").map(|_| ())
+    closed_shell_ceiling(shape, &charge, config, "RPA").map(|_| ())
 }
 
 /// Pre-flight peak-memory gate shared by [`run_pdep_rpa`] and
@@ -984,8 +991,25 @@ pub fn run_pdep_rpa_fitted(
     config: &PdepRpaConfig,
     fit: &RiFit,
 ) -> Result<PdepRpaResult, FerricError> {
-    ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
-    check_fit_supported(fit, config, "PDEP-RPA")?;
+    fitted_rpa((mol, obs, dfbs, op, rhf), config, fit, false)
+}
+
+/// [`run_pdep_rpa_fitted`]; with `energy_only` by the aux-basis log-det where
+/// `config` asks for nothing that needs the static modes.
+pub(crate) fn fitted_rpa(
+    (mol, obs, dfbs, op, rhf): energy_route::SystemRefs<'_>,
+    config: &PdepRpaConfig,
+    fit: &RiFit,
+    energy_only: bool,
+) -> Result<PdepRpaResult, FerricError> {
+    ferric_scf::occupations::require_gap(mol, rhf, "RPA")?;
+    check_fit_supported(fit, config, "RPA")?;
+    let log_det = energy_only && energy_route::static_route_required(config).is_none();
+    let planes = if log_det {
+        budget::EnergyRoutePlanes::AuxBasisLogDet
+    } else {
+        budget::EnergyRoutePlanes::StaticEigenbasis
+    };
     // Bound at FUNCTION scope: the planes stay resident through
     // `compute_rpa_intermediates` and the whole
     // `run_pdep_rpa_from_intermediates` solve below.
@@ -995,8 +1019,8 @@ pub fn run_pdep_rpa_fitted(
         ferric_core::orbitals::retained_mo_count(rhf.mos_r())?,
         dfbs,
         config,
-        "PDEP-RPA",
-        budget::EnergyRoutePlanes::StaticEigenbasis,
+        "RPA",
+        planes,
     )?;
     // Step 1: Build RI-MO B^P_ia tensor and V^{-1/2}. RPA only needs the
     // occ-vir block; skip the full-MP2 amplitudes/density that the gradient
@@ -1017,6 +1041,10 @@ pub fn run_pdep_rpa_fitted(
     )?;
     _t_setup.end();
     let freq = pool_charge.reserve_drpa_phase()?;
+    if log_det {
+        let sys = (mol, obs, dfbs, op, rhf);
+        return energy_route::energy_from_intermediates_panelled(&inter, sys, (config, freq), true);
+    }
     run_pdep_rpa_from_intermediates_panelled(
         &inter,
         mol,
@@ -1050,7 +1078,7 @@ pub(crate) struct EigensolveStage {
     pub eigensolver_converged: bool,
     /// `Some` only for `Chi0Backend::Laplace` — callers restricted to the
     /// Dense backend (e.g. `run_pdep_rpa_mpi`) can assume this is `None`.
-    pub laplace_chi0_quad: Option<ferric_quadrature::LaplaceQuadrature>,
+    pub laplace_chi0_quad: Option<laplace_chi0::LaplaceKernel>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1081,8 +1109,7 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     // Build the Laplace quadrature once if the Laplace χ₀ backend was selected.
     // The same `(t_l, w_l)` are reused in the static eigensolve
     // and in the frequency loop's `eval_eigenvalues_at_frequencies` path.
-    let laplace_chi0_quad: Option<ferric_quadrature::LaplaceQuadrature> = match config.chi0_backend
-    {
+    let laplace_chi0_quad: Option<laplace_chi0::LaplaceKernel> = match config.chi0_backend {
         Chi0Backend::Dense => None,
         Chi0Backend::Laplace { n_quad } => Some(laplace_chi0::build_laplace_for_gaps(
             eps_occ_ref,
@@ -1156,7 +1183,7 @@ pub(crate) fn run_pdep_rpa_eigensolve(
                 eps_vir_ref,
                 4.0,
                 laplace_chi0_quad.as_ref(),
-            )?;
+            );
             static_eigs::full_rank_static_eigs(&[(b_ov_ref, &scale)], config.memory_budget_bytes)?
         }
     };
@@ -1168,7 +1195,7 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     // it fully drains, before the (usually much smaller) truncation/quadrature
     // stages below.
     ferric_core::memory::warn_if_rss_over(
-        "PDEP-RPA eigensolve stage complete",
+        "RPA eigensolve stage complete",
         ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
         1.1,
     );
@@ -1279,13 +1306,13 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
     rhf: &ScfResult,
     (config, freq, stack): (&PdepRpaConfig, energy::PanelAllowance, Tier),
 ) -> Result<PdepRpaResult, FerricError> {
-    ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
+    ferric_scf::occupations::require_gap(mol, rhf, "RPA")?;
     let b_ov = &inter.b_ov;
     let (eps_occ, eps_vir) = inter.orbital_space().active_energies(rhf.eps_r());
 
     if config.need_inv_dielectric_freq && !matches!(config.chi0_backend, Chi0Backend::Dense) {
         return Err(FerricError::General(
-            "PDEP-RPA: need_inv_dielectric_freq is supported on the Dense chi0_backend only \
+            "RPA: need_inv_dielectric_freq is supported on the Dense chi0_backend only \
              (the Laplace backend has no inverse-dielectric evaluator)"
                 .into(),
         ));
@@ -1363,11 +1390,13 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
             &quad_freqs,
             (freq, stack),
         )?),
-        (true, Some(_)) => return Err(FerricError::General(
-            "PDEP-RPA: need_inv_dielectric_freq cannot be honoured on the Laplace chi0_backend \
+        (true, Some(_)) => {
+            return Err(FerricError::General(
+                "RPA: need_inv_dielectric_freq cannot be honoured on the Laplace chi0_backend \
                  (no inverse-dielectric evaluator); refusing rather than returning none"
-                .into(),
-        )),
+                    .into(),
+            ))
+        }
         (false, _) => None,
     };
 
@@ -1379,7 +1408,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
     // so this checks whether actual RSS stayed near the preflight estimate
     // once that stage has fully drained.
     ferric_core::memory::warn_if_rss_over(
-        "PDEP-RPA freq_quad stage complete",
+        "RPA freq_quad stage complete",
         ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
         1.1,
     );
@@ -1579,7 +1608,7 @@ pub fn run_pdep_rpa_from_parts(
     };
     let est = budget::estimate_peak_bytes(shape(config.need_inv_dielectric_freq.then_some(stack)));
     ferric_core::memory::check_alloc(
-        &format!("PDEP-RPA (from parts) preflight (naux={naux}, nocc={nocc}, nvir={nvir})"),
+        &format!("RPA (from parts) preflight (naux={naux}, nocc={nocc}, nvir={nvir})"),
         est,
         budget_bytes,
     )?;
@@ -2291,23 +2320,21 @@ fn u_pdep_rpa_core(
 
     // Build per-spin Laplace quadratures if the Laplace χ₀ backend is
     // selected. Each spin has its own gap range so we keep two quadratures.
-    let laplace_pair: Option<(
-        ferric_quadrature::LaplaceQuadrature,
-        ferric_quadrature::LaplaceQuadrature,
-    )> = match config.chi0_backend {
-        Chi0Backend::Dense => None,
-        Chi0Backend::Laplace { n_quad } => {
-            let qa = laplace_chi0::build_laplace_for_gaps(eps_occ_a, eps_vir_a, n_quad)?;
-            let qb = if eps_occ_b.is_empty() {
-                // Empty spin channel: build a degenerate quadrature; it
-                // never gets used in the per-spin accumulator (early-out).
-                qa.clone()
-            } else {
-                laplace_chi0::build_laplace_for_gaps(eps_occ_b, eps_vir_b, n_quad)?
-            };
-            Some((qa, qb))
-        }
-    };
+    let laplace_pair: Option<(laplace_chi0::LaplaceKernel, laplace_chi0::LaplaceKernel)> =
+        match config.chi0_backend {
+            Chi0Backend::Dense => None,
+            Chi0Backend::Laplace { n_quad } => {
+                let qa = laplace_chi0::build_laplace_for_gaps(eps_occ_a, eps_vir_a, n_quad)?;
+                let qb = if eps_occ_b.is_empty() {
+                    // Empty spin channel: build a degenerate quadrature; it
+                    // never gets used in the per-spin accumulator (early-out).
+                    qa.clone()
+                } else {
+                    laplace_chi0::build_laplace_for_gaps(eps_occ_b, eps_vir_b, n_quad)?
+                };
+                Some((qa, qb))
+            }
+        };
 
     // References, not clones: both `b_ov`s are read again by the frequency loop.
     let b_a = &inter_a.b_ov;
@@ -2322,8 +2349,8 @@ fn u_pdep_rpa_core(
         // The spin-summed ε̃_U(0) = I + Π_α + Π_β, one SYRK of B_σ∘s_σ(0) per spin
         // into one triangle, with each spin's own Laplace quadrature.
         Eigensolver::Dense => {
-            let s_a = laplace_chi0::static_scale_factors(ea_o, ea_v, 2.0, lap.map(|p| &p.0))?;
-            let s_b = laplace_chi0::static_scale_factors(eb_o, eb_v, 2.0, lap.map(|p| &p.1))?;
+            let s_a = laplace_chi0::static_scale_factors(ea_o, ea_v, 2.0, lap.map(|p| &p.0));
+            let s_b = laplace_chi0::static_scale_factors(eb_o, eb_v, 2.0, lap.map(|p| &p.1));
             static_eigs::full_rank_static_eigs(
                 &[(b_a, &s_a), (b_b, &s_b)],
                 config.memory_budget_bytes,

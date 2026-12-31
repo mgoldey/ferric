@@ -28,7 +28,7 @@ options, anchors, limits and sources follow.
 | Gamma MP2 | `ferric-pbc/src/mp2.rs::gamma_mp2` |
 | Gamma dRPA | `ferric-pbc/src/drpa.rs::gamma_drpa` |
 | $k$-point MP2, dRPA | `ferric-pbc/src/kcorr.rs::{kpoint_mp2,kpoint_drpa}` |
-| CLI | `[cell]` with `method.kind = "rimp2"` or `"pdep-rpa"` |
+| CLI | `[cell]` with `method.kind = "rimp2"` or `"rpa"` |
 | Python | `run_mp2_gamma`, `run_drpa_gamma`, `run_mp2_kpts`, `run_drpa_kpts` |
 
 ## What carries over from the SCF {#mp2-drpa-carries-over-scf}

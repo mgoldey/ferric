@@ -24,16 +24,17 @@ them, so the frequency-dependent work runs in a smaller basis and the energy
 moves by an amount that depends on the threshold. That compression, not the
 removal of the empty-state sum, is what PDEP contributes here.
 
-A default `pdep-rpa` energy run (full rank, dense χ₀) with no export (no
-`export_npz`, no `export_eigpot_prefix`) skips the static eigensolve: with
+Without truncation the modes are not needed for the energy.
+`method.kind = "rpa"` computes it directly, and so does a `pdep-rpa` run at its
+defaults with no export, which is then printed and certified as RPA. With
 every mode kept the eigenbasis is a full rotation of the RI space, the
-log-det and the trace are invariant under it, and the CLI evaluates them in
+log-det and the trace are invariant under it, and ferric evaluates them in
 the RI space directly (the "aux-basis log-det" route, named in the log and
 the certificate). A positive `trunc_thresh` keeps the eigensolve.
 
 ### The frequency grid
 
-Every RPA correlation energy and gradient (`pdep-rpa`, `rs-mp2-rpa`, `drpa`;
+Every RPA correlation energy and gradient (`rpa`, `pdep-rpa`, `rs-mp2-rpa`, `drpa`;
 closed and open shell) uses one rule: 20 points of an elliptic midpoint rule
 placed on the range of the reference's orbital-energy differences. Its error
 on that range has a closed form, and the run prints it as an estimate:
@@ -101,12 +102,87 @@ its truncation). For water/cc-pVDZ with cc-pVDZ-RI, the mode sum equals
 `pdep_polarizability_static` to \\( 4\times10^{-15} \\) a.u., and the
 8 leading of 84 modes carry 95% of the screening trace.
 
+## RPA in diagrams
+
+RPA is easiest to see as pictures. A diagram is a term of the energy, and it is built from four parts:
+
+![An upward line is an electron in an empty orbital, a downward line a hole in an occupied orbital, a dashed line one Coulomb interaction, and a bubble a pair that is created and destroyed.](figures/diagram_parts.svg)
+
+A bubble is the independent-particle response \\( \chi_0 \\): something disturbs the electrons at one
+end, an electron moves from orbital \\( i \\) to orbital \\( a \\), and the density change is felt at the other end.
+
+**Second order.** Two electrons in different places polarize each other: the interaction creates two
+pairs, and a second interaction destroys them. There are two ways to join the lines.
+
+![Two second-order diagrams. Direct: two bubbles joined by two interactions. Exchange: the hole lines cross, which leaves one closed loop.](figures/diagram_second_order.svg)
+
+In the direct diagram each pair is destroyed where it was created. At long range this is the
+dispersion attraction. In the exchange diagram the electrons trade places. MP2 has both. Direct RPA keeps only the first,
+which is why `run_rpa` differs from MP2 already at second order.
+
+**All orders.** In a molecule the first pair also disturbs other electrons, which disturb others in turn.
+Those terms are longer rings, and RPA adds up every one of them:
+
+![The RPA energy as a sum of rings with two, three, four and more bubbles, with weights minus one half, plus one third, minus one quarter.](figures/diagram_ring_series.svg)
+
+\\( \Pi = -\chi_0 v \\) is one bubble with one interaction. A ring of \\( n \\) bubbles is \\( \operatorname{tr}\Pi^n \\),
+integrated over imaginary frequency and divided by \\( 2\pi \\). The \\( 1/n \\) is there because a ring has no first bubble, and
+the signs alternate: the ring of three takes back part of what the ring of two gained. That is
+screening. MP2 stops at the first ring, so it binds large polarizable systems too strongly.
+
+ferric does not add the rings one at a time. The series is that of a logarithm, and the whole sum is
+
+\\[ E_c^{\mathrm{dRPA}} = \frac{1}{2\pi}\int_0^\infty \big[\ln\det(1 + \Pi(iu)) - \operatorname{tr}\Pi(iu)\big]\,du . \\]
+
+The logarithm is right even where the ring series diverges, which happens as soon as one
+eigenvalue of \\( \Pi \\) is above 1.
+
+**The screened interaction.** Cut a ring open at one interaction. What is left is a chain:
+
+![The screened interaction W is the sum of the bare interaction and chains with one, two and more bubbles.](figures/diagram_screened.svg)
+
+The sum of all chains is \\( W = (1 + \Pi)^{-1} \\) applied to \\( v \\): the Coulomb interaction as the other electrons let it through.
+\\( 1 + \Pi \\) is the dielectric matrix, the one whose eigenvectors PDEP uses. [GW](#gw) puts this \\( W \\) in
+place of \\( v \\) in the exchange energy of an orbital.
+
+The derivations are in the book, [section 18.1](https://github.com/mgoldey/ferric/blob/main/book/src/18-rpa/01-drpa-three-ways.md).
+
 ## RPA correlation energy
 
 **What it is.** Direct RPA (dRPA) correlation from the dielectric eigenvalues
 on an imaginary-frequency quadrature.
 
-- **PDEP-RPA**, closed shell: `method.kind = "pdep-rpa"`
+- **Energy only**: Python `ferric.run_rpa` (closed shell) and
+  `ferric.run_u_rpa` (UHF or ROHF), CLI `method.kind = "drpa"` (closed
+  shell) or `"rpa"`. No dielectric eigenmodes are computed and nothing is truncated.
+  `route=` (CLI `[mp2] rpa_route` of `drpa`) picks how. `"log-det"` (default),
+  `"imaginary-time"` and `"plasmon"` (from the RPA excitation energies, for
+  small molecules) give the same energy. `"laplace"` approximates the energy
+  denominator by a sum of 7, 5 or 3 exponentials: the error against `log-det`
+  is 2e-4 Ha for water / 6-31G with 3 points and 1e-5 Ha for HBr / def2-SVP with
+  7. It is no faster, and serves to check that approximation. `run_laplace_rpa`, `run_imaginary_time_rpa`
+  and `run_plasmon_rpa` are the last three by name.
+- **Imaginary time, with local windows**: `route="imaginary-time"` builds the
+  response at a few imaginary times (12 to 30, as many as the range of gaps needs) as a sum of
+  squares over localized occupied orbitals. Alone it is a check of the other
+  routes and is slower. Two named approximations make it local, both off by
+  default: `local_fit=(6, 9)` (Å; CLI `rpa_local_fit`) fits each orbital on the
+  auxiliary shells near it, and `propagator=(8, 10)` (CLI `rpa_propagator`)
+  leaves out pairs of distant occupied orbitals. Both fade smoothly, so the
+  energy has no step. On straight alkanes in def2-SVP
+  these windows change the energy by about 0.6 µHa per carbon (22 µHa at C32).
+  Up to 32 carbons the local route took about as long as `log-det`; it needs
+  fewer operations as the chain grows, and longer chains have not been timed.
+  Closed shell only. The derivation is in the book,
+  [section 26.10](https://github.com/mgoldey/ferric/blob/main/book/src/26-rs-mp2-rpa/10-imaginary-time.md),
+  and step by step in numpy in the
+  [RPA notebook](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/06_rpa_from_first_principles.ipynb).
+- **RPA**, closed and open shell: `method.kind = "rpa"`, with gradients and
+  frequencies for a closed shell. With `multiplicity > 1` (`task = "energy"`) the
+  CLI solves UHF, or UKS with `[rpa] xc`, and sums the response over spins.
+  Python: `ferric.run_rpa` and `ferric.run_u_rpa`. Proven.
+- **PDEP-RPA**, closed shell, in the eigenmodes of the dielectric response:
+  `method.kind = "pdep-rpa"`
   (`examples/water-pdep-rpa.toml`); Python `ferric.run_pdep_rpa`, which also
   returns the CLI's `[rpa]` property bundle (see
   [PDEP-RPA properties](../using/python.md#pdep-rpa-properties-and-the-npz-bundle)). Proven.
@@ -132,7 +208,7 @@ on an imaginary-frequency quadrature.
   [MP2 page](./mp2.md#rs-mp2--lr-rpa).
 
 The static dielectric matrix is diagonalized once, in full, by a dense
-eigensolver; `trunc_thresh` drops modes after that. Geometry optimization with `pdep-rpa` is supported
+eigensolver; `trunc_thresh` drops modes after that. Geometry optimization with `rpa` or `pdep-rpa` is supported
 (`task = "optimize"`) on a closed-shell RHF reference.
 The nuclear gradient comes from `[rpa] gradient`: `"analytic"` is
 the RI-dRPA gradient with Z-vector relaxed densities, the derivative of
@@ -151,10 +227,10 @@ n-hexane / cc-pVDZ at n = 20 it took 38.4 s against 1556.6 s, and the two
 gradients differ by at most 2.25e-8 Ha/Bohr (one run each, one BLAS thread,
 loaded box).
 
-Python takes the same route: `run_optimize(mol, basis, method="pdep-rpa",
+Python takes the same route: `run_optimize(mol, basis, method="rpa",
 auxbasis=..., rpa_gradient="analytic" | "fd")` with the same default and the
-same refusal, and `run_frequencies(..., method="pdep-rpa")` differences that
-gradient (`6 N_atoms` gradients). The keys are in the
+same refusal, and `run_frequencies(..., method="rpa")` differences that
+gradient (`6 N_atoms` gradients). `method="pdep-rpa"` also reads `trunc_thresh`. The keys are in the
 [input reference](../reference/input.md).
 
 ## Exact and local dRPA
@@ -165,7 +241,8 @@ only. It is **exact by default**: nothing is truncated
 ln det(1 + Π(iω)) − tr Π(iω) over imaginary frequency in the dressed
 auxiliary basis with [the 20-point elliptic rule](#the-frequency-grid), with no static
 eigensolve (the "aux-basis log-det" route; the log and the certificate name
-it). Python `ferric.run_drpa` without `local` runs the drCCD Riccati
+it). Python `ferric.run_rpa` runs the same route, and
+`ferric.run_drpa` without `local` runs the drCCD Riccati
 equations in the Boys-localized basis instead. The frequency route, the
 Riccati solve and the canonical plasmon formula are algorithms for the same
 exact dRPA; see [What is validated](../reference/validation.md) for the
@@ -176,7 +253,7 @@ no³·nv² numbers, `no` times the size of the amplitudes, so it is the
 small-system path: C12 thrashed and was then killed for memory. The
 frequency route holds the dressed (P|ia) tensor, the aux metric and one
 naux × naux dielectric per worker, so the CLI's exact `drpa` reaches the
-sizes `pdep-rpa` does. A run that cannot fit the memory budget is refused
+sizes `rpa` does. A run that cannot fit the memory budget is refused
 before the SCF.
 
 **The local approximation** (`[local] scheme = "amplitude-threshold"` with

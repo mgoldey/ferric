@@ -55,7 +55,7 @@
 
 use crate::energy::dielectric_trace_log_summand;
 use crate::panel_freq::{dielectrics_over_panels, OvPanelSource};
-use crate::sternheimer::{build_scale_factors, SYRK_SUM_BLOCK};
+use crate::sternheimer::SYRK_SUM_BLOCK;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::FerricError;
 use ferric_integrals::three_index_source::ThreeIndexSource;
@@ -284,6 +284,18 @@ impl<'p> BOvPanels<'p> {
         eps_vir: &[f64],
         quad_freqs: &[f64],
     ) -> Result<Vec<f64>, FerricError> {
+        let kernel = crate::config::Chi0Backend::Dense;
+        self.trace_log_summands_on(kernel, (eps_occ, eps_vir), quad_freqs)
+    }
+
+    /// [`trace_log_summands`](Self::trace_log_summands) with the energy
+    /// denominator of χ₀ evaluated by `kernel`.
+    pub(crate) fn trace_log_summands_on(
+        &mut self,
+        kernel: crate::config::Chi0Backend,
+        (eps_occ, eps_vir): (&[f64], &[f64]),
+        quad_freqs: &[f64],
+    ) -> Result<Vec<f64>, FerricError> {
         use ferric_integrals::blas_threads::with_blas_threads;
         use rayon::prelude::*;
         if eps_occ.len() * eps_vir.len() != self.nov {
@@ -294,10 +306,12 @@ impl<'p> BOvPanels<'p> {
                 self.nov
             )));
         }
-        let scales: Vec<_> = quad_freqs
+        let scales = quad_freqs
             .iter()
-            .map(|&omega| build_scale_factors(eps_occ, eps_vir, omega))
-            .collect();
+            .map(|&omega| {
+                crate::laplace_chi0::backend_scale_factors(kernel, (eps_occ, eps_vir), omega, 4.0)
+            })
+            .collect::<Result<Vec<_>, FerricError>>()?;
         let eps = dielectrics_over_panels(self, &scales)?;
         with_blas_threads(1, || {
             eps.par_iter()
@@ -614,7 +628,7 @@ fn stored_panels(
     let room = |bytes: usize| {
         let mut plan = MemoryPlan::with_budget_bytes(
             bytes,
-            format!("PDEP-RPA aux log-det, B(P|ia) on the tensor store (naux={m}, nov={nov})"),
+            format!("RPA aux log-det, B(P|ia) on the tensor store (naux={m}, nov={nov})"),
         );
         plan.reserve(
             "RI metric planes",
@@ -648,7 +662,7 @@ fn stored_panels(
 /// `B` from the AO source into its panels ([`BOvPanels::build`], with the
 /// operator's [`MetricFactor`] — the dressing `compute_rpa_intermediates`
 /// uses), then the panel-outer frequency loop. Returns the summands,
-/// `naux` and the frequency grid.
+/// `naux` and the frequency grid. `kernel` evaluates the energy denominator of χ₀.
 ///
 /// [`MetricFactor`]: ferric_mo::metric_factor::MetricFactor
 pub(crate) fn stored_aux_summands(
@@ -659,7 +673,7 @@ pub(crate) fn stored_aux_summands(
         ferric_integrals::operator::Operator,
         &ferric_scf::ScfResult,
     ),
-    config: &crate::config::PdepRpaConfig,
+    (config, kernel): (&crate::config::PdepRpaConfig, crate::config::Chi0Backend),
     plan: &StoredPlan,
 ) -> Result<(Vec<f64>, usize, crate::quadrature::FrequencyGrid), FerricError> {
     let (mol, obs, dfbs, op, rhf) = sys;
@@ -676,7 +690,7 @@ pub(crate) fn stored_aux_summands(
     let spin = space.active_energies(rhf.eps_r());
     let grid = crate::quadrature::build_quadrature(&config.quadrature, &[spin])?;
     let t = crate::timing::Stage::start("pdep:freq_quad(aux-basis logdet, stored B)");
-    let summands = b.trace_log_summands(spin.0, spin.1, &grid.freqs)?;
+    let summands = b.trace_log_summands_on(kernel, spin, &grid.freqs)?;
     t.end();
     Ok((summands, m.nrows(), grid))
 }

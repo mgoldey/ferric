@@ -31,8 +31,8 @@ onto the kept modes, as in section @sec:pdep.
 | Dense check | `ferric-rpa/src/diagnostics.rs::u_ri_drpa_energy` |
 | Kernel | `ferric-rpa/src/sternheimer.rs::{dielectric_apply_unrestricted,dielectric_matrix_unrestricted}` |
 | Frequency loop | `ferric-rpa/src/energy.rs::eval_eigenvalues_at_frequencies_unrestricted` |
-| CLI | `method.kind = "pdep-rpa"` with multiplicity > 1 (UHF reference, energy only; a ROHF reference is a library input) |
-| Python | none; `run_pdep_rpa` is closed shell only |
+| CLI | `method.kind = "rpa"`, or `"pdep-rpa"` for the eigenmodes, with multiplicity > 1 (UHF reference, energy only; a ROHF reference is a library input) |
+| Python | `run_u_rpa` (energy, no eigensolve), `run_u_pdep_rpa` |
 
 ## The spin-summed dielectric {#open-shell-dielectric-spin-summed-dielectric}
 
@@ -152,7 +152,7 @@ $\Delta_i^a = \varepsilon_a - \varepsilon_i$ per pair, and that scalar is
 the right denominator only in a basis where the Fock blocks are diagonal.
 
 **Energy only, full rank.** When the static modes are not asked for and
-nothing is truncated (`trunc_thresh` $\le 0$, dense $\chi_0$, Coulomb fit),
+nothing is truncated (`trunc_thresh` $\le 0$, dense `chi0_sparsity`, Coulomb fit),
 steps 3 and 4 drop out: a full-rank projection is a similarity transform and
 leaves $\ln\det\tilde{\boldsymbol\varepsilon}^{\mathrm u}
 - \operatorname{tr}(\tilde{\boldsymbol\varepsilon}^{\mathrm u} - \mathbf 1)$
@@ -160,7 +160,7 @@ unchanged. `run_u_pdep_rpa_energy` then forms
 (@eq:open-shell-dielectric-1) in the auxiliary basis and takes its LU log
 determinant, on the closed-shell panel loop with one channel per spin
 (`ferric-rpa/src/panel_freq.rs::dielectrics_over_channels`). The CLI's `pdep-rpa` and
-Python's `run_u_pdep_rpa(energy_only=True)` call it. All other settings run
+Python's `run_u_rpa` call it, as does `run_u_pdep_rpa(energy_only=True)`. All other settings run
 `u_pdep_rpa_core`, which always takes the static-eigenbasis route.
 
 On the energy-only route both spins' $B_\sigma$ live on the tensor store, in
@@ -236,14 +236,13 @@ multiplicity = 2
 name = "cc-pvdz"
 
 [method]
-kind = "pdep-rpa"
+kind = "rpa"
 ```
 
 ```text
 UHF energy:                  -75.3938222701 Hartree
 RPA correlation:              -0.1844834137 Hartree
 Total (UHF+RPA):             -75.5783056838 Hartree
-Eigenpotentials kept:  48 / 48
 ```
 
 ## Numerical anchors {#open-shell-dielectric-numerical-anchors}

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 215" width="720" height="215" role="img" font-family="Georgia, 'Times New Roman', serif">
+<title>The two second-order diagrams: direct ring and exchange</title>
+<rect width="720" height="215" rx="8" fill="#ffffff"/>
+<path d="M140.0 145.0 Q100.0 95.0 140.0 45.0" fill="none" stroke="#1f6fb4" stroke-width="2.4"/>
+<polygon points="120.0,88.0 114.5,100.0 125.5,100.0" fill="#1f6fb4"/>
+<path d="M140.0 45.0 Q180.0 95.0 140.0 145.0" fill="none" stroke="#c4501b" stroke-width="2.4"/>
+<polygon points="160.0,102.0 165.5,90.0 154.5,90.0" fill="#c4501b"/>
+<text x="108.0" y="100.0" font-size="17" fill="#1f6fb4" text-anchor="middle" font-style="italic">a</text>
+<text x="172.0" y="100.0" font-size="17" fill="#c4501b" text-anchor="middle" font-style="italic">i</text>
+<path d="M250.0 145.0 Q210.0 95.0 250.0 45.0" fill="none" stroke="#1f6fb4" stroke-width="2.4"/>
+<polygon points="230.0,88.0 224.5,100.0 235.5,100.0" fill="#1f6fb4"/>
+<path d="M250.0 45.0 Q290.0 95.0 250.0 145.0" fill="none" stroke="#c4501b" stroke-width="2.4"/>
+<polygon points="270.0,102.0 275.5,90.0 264.5,90.0" fill="#c4501b"/>
+<text x="218.0" y="100.0" font-size="17" fill="#1f6fb4" text-anchor="middle" font-style="italic">b</text>
+<text x="282.0" y="100.0" font-size="17" fill="#c4501b" text-anchor="middle" font-style="italic">j</text>
+<line x1="140.0" y1="145.0" x2="250.0" y2="145.0" stroke="#222222" stroke-width="2.4" stroke-dasharray="7 5"/>
+<circle cx="140.0" cy="145.0" r="3.6" fill="#222222"/>
+<circle cx="250.0" cy="145.0" r="3.6" fill="#222222"/>
+<line x1="140.0" y1="45.0" x2="250.0" y2="45.0" stroke="#222222" stroke-width="2.4" stroke-dasharray="7 5"/>
+<circle cx="140.0" cy="45.0" r="3.6" fill="#222222"/>
+<circle cx="250.0" cy="45.0" r="3.6" fill="#222222"/>
+<text x="195.0" y="180.0" font-size="16" fill="#222222" text-anchor="middle">direct: two closed loops, a ring</text>
+<text x="195.0" y="202.0" font-size="14" fill="#5c5c5c" text-anchor="middle">kept by RPA</text>
+<path d="M470.0 145.0 Q442.0 95.0 470.0 45.0" fill="none" stroke="#1f6fb4" stroke-width="2.4"/>
+<polygon points="456.0,88.0 450.5,100.0 461.5,100.0" fill="#1f6fb4"/>
+<path d="M580.0 145.0 Q608.0 95.0 580.0 45.0" fill="none" stroke="#1f6fb4" stroke-width="2.4"/>
+<polygon points="594.0,88.0 588.5,100.0 599.5,100.0" fill="#1f6fb4"/>
+<path d="M580.0 45.0 Q525.0 95.0 470.0 145.0" fill="none" stroke="#c4501b" stroke-width="2.4"/>
+<polygon points="495.6,121.7 508.2,117.7 500.8,109.6" fill="#c4501b"/>
+<path d="M470.0 45.0 Q525.0 95.0 580.0 145.0" fill="none" stroke="#c4501b" stroke-width="2.4"/>
+<polygon points="554.4,121.7 549.2,109.6 541.8,117.7" fill="#c4501b"/>
+<text x="516.0" y="132.0" font-size="17" fill="#c4501b" text-anchor="middle" font-style="italic">i</text>
+<text x="534.0" y="132.0" font-size="17" fill="#c4501b" text-anchor="middle" font-style="italic">j</text>
+<line x1="470.0" y1="145.0" x2="580.0" y2="145.0" stroke="#222222" stroke-width="2.4" stroke-dasharray="7 5"/>
+<circle cx="470.0" cy="145.0" r="3.6" fill="#222222"/>
+<circle cx="580.0" cy="145.0" r="3.6" fill="#222222"/>
+<line x1="470.0" y1="45.0" x2="580.0" y2="45.0" stroke="#222222" stroke-width="2.4" stroke-dasharray="7 5"/>
+<circle cx="470.0" cy="45.0" r="3.6" fill="#222222"/>
+<circle cx="580.0" cy="45.0" r="3.6" fill="#222222"/>
+<text x="442.0" y="100.0" font-size="17" fill="#1f6fb4" text-anchor="middle" font-style="italic">a</text>
+<text x="608.0" y="100.0" font-size="17" fill="#1f6fb4" text-anchor="middle" font-style="italic">b</text>
+<text x="525.0" y="180.0" font-size="16" fill="#222222" text-anchor="middle">exchange: one closed loop</text>
+<text x="525.0" y="202.0" font-size="14" fill="#5c5c5c" text-anchor="middle">in MP2, not in direct RPA</text>
+</svg>

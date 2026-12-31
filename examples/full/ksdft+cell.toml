@@ -134,10 +134,10 @@ neighbour_switch = 0.0      # width of the smooth end of that cutoff, unit; 0 is
 # range_split: split the exact exchange by range: false | true | lambda; not read here: only with jk = "rsgdf"
 # omega = 0.9  # Ewald split of the nuclear attraction, 1/unit; unset: from the cell volume
 # gdf_omega: Ewald split of the fit, 1/unit, or auto; not read here: only with jk = "rsgdf"
-# denominators: shifted | unshifted; not read here: rimp2 and pdep-rpa only, where it is required
-# frozen_core: frozen occupied orbitals; not read here: rimp2 and pdep-rpa only
-# quad_points: RPA frequency points; not read here: pdep-rpa only
-# drpa_energy: quadrature | plasmon | second-order; not read here: pdep-rpa only
+# denominators: shifted | unshifted; not read here: rimp2, rpa and pdep-rpa only, where it is required
+# frozen_core: frozen occupied orbitals; not read here: rimp2, rpa and pdep-rpa only
+# quad_points: RPA frequency points; not read here: rpa and pdep-rpa only
+# drpa_energy: quadrature | plasmon | second-order; not read here: rpa and pdep-rpa only
 # grad_conv: orbital-gradient threshold; not read here: only with kmesh
 # neighbour_cutoff = 12.0  # image cutoff of the XC grid, unit; unset: 10 Bohr or the covering radius, whichever is larger
 

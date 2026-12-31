@@ -509,11 +509,9 @@ pub fn closed_shell_run_charge(
 /// What the Laplace-chi0 dielectric kernel
 /// (`crate::laplace_chi0::dielectric_matrix_laplace_into`) allocates per
 /// active frequency worker beyond the full-width loop scratch
-/// ([`quad_scratch_bytes_at_width`] at `nov`): the larger of its two branches.
-/// The Laplace branch keeps a copy of the unscaled projection (`m·nov`); the
-/// high-frequency dense fallback (`sternheimer::dielectric_matrix`) builds the
-/// projection and its scaled copy (`2 m·nov`) and a fresh `m²` matrix. Both
-/// are charged with `m = naux`, as the loop scratch is.
+/// ([`quad_scratch_bytes_at_width`] at `nov`), at most: the unscaled projections
+/// of up to two spins (`2 m·nov`) and the second spin's `m²` matrix, charged
+/// with `m = naux`, as the loop scratch is.
 pub fn laplace_kernel_extra_bytes(shape: PeakEstimateShape) -> usize {
     let m = shape.naux.max(shape.n_keep.min(shape.naux));
     let nov = shape.nocc.saturating_mul(shape.nvir);

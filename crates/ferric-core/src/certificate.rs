@@ -177,6 +177,7 @@ pub const METHOD_KIND_GRADES: &[(&str, Grade)] = &[
     ("scs-mp2-2terfc", Grade::ProvenNarrow),
     ("laplace-mp2", Grade::Proven),
     ("laplace-sos-mp2", Grade::Proven),
+    ("rpa", Grade::Proven),
     ("pdep-rpa", Grade::Proven),
     ("rs-mp2-rpa", Grade::Proven),
     ("gw", Grade::ProvenNarrow),
@@ -186,6 +187,8 @@ pub const METHOD_KIND_GRADES: &[(&str, Grade)] = &[
     ("ccd", Grade::ProvenNarrow),
     ("ccsd(t)", Grade::ProvenNarrow),
     ("eom-ccsd", Grade::ProvenNarrow),
+    ("cc2", Grade::ProvenNarrow),
+    ("adc2", Grade::ProvenNarrow),
     ("linlccd", Grade::ProvenNarrow),
     ("drpa", Grade::ProvenNarrow),
     ("rpax", Grade::ProvenNarrow),
@@ -225,12 +228,14 @@ pub const TASK_KIND_ROWS: &[(&str, &str)] = &[
     ("optimize", "att-rimp2"),
     ("optimize", "scs-mp2-2terfc"),
     ("optimize", "oo-rimp2"),
+    ("optimize", "rpa"),
     ("optimize", "pdep-rpa"),
     ("frequencies", "rhf"),
     ("frequencies", "uhf"),
     ("frequencies", "rohf"),
     ("frequencies", "ksdft"),
     ("frequencies", "rimp2"),
+    ("frequencies", "rpa"),
     ("frequencies", "pdep-rpa"),
 ];
 
@@ -243,6 +248,7 @@ pub const TASK_KIND_GRADE_CAPS: &[(&str, &str, Grade)] = &[
     ("optimize", "scs-mp2", Grade::ProvenNarrow),
     ("optimize", "att-rimp2", Grade::ProvenNarrow),
     ("frequencies", "rimp2", Grade::ProvenNarrow),
+    ("frequencies", "rpa", Grade::ProvenNarrow),
     ("frequencies", "pdep-rpa", Grade::ProvenNarrow),
 ];
 

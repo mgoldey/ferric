@@ -480,8 +480,7 @@ fn pbc_setup(a: &PbcArgs<'_, '_>) -> PyResult<PbcSetup> {
         a.exxdiv,
         a.jk,
         a.auxbasis.is_some(),
-        a.max_eri_gb,
-        a.memory_budget_gb,
+        (a.max_eri_gb, a.memory_budget_gb),
         a.lattice,
         a.omega,
     )?;

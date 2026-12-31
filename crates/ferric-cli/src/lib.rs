@@ -72,6 +72,7 @@ use ferric_mp2::mp3::mp3_energy_on;
 use ferric_mp2::oo_rimp2::{oo_ri_mp2_on, OoRiMp2Config};
 use ferric_mp2::rimp2::RiMp2Config;
 use ferric_mp2::scs::{scs_mp2_2terfc_on, scs_mp2_on, ScsMp2Config, ScsMp2TerfcConfig};
+use ferric_rpa::rpa_route::RpaRoute;
 use ferric_rpa::PdepRpaConfig;
 use ferric_scf::optimize::{
     optimize_geometry_rohf_with_scf_correction, optimize_geometry_uhf_with_scf_correction,
@@ -5992,15 +5993,11 @@ fn run_eom_ccsd(
         "  Davidson   = {} iterations, {} products",
         eom.iterations, eom.products
     );
-    for (k, w) in eom.excitation_energies.iter().enumerate() {
-        println!(
-            "  root {:>2}: omega = {w:.10} Ha = {:.6} eV  (residual {:.1e}, singles {:.3})",
-            k + 1,
-            w * 27.211_386_245_988,
-            eom.residuals[k],
-            eom.singles_weight[k]
-        );
-    }
+    print_singlet_roots(
+        &eom.excitation_energies,
+        &eom.residuals,
+        &eom.singles_weight,
+    );
     let cert = print_certificate(&ferric_cc::eom_ccsd::eom_ccsd_certificate(
         scf_cert,
         &aux_name,
@@ -6023,6 +6020,146 @@ fn run_eom_ccsd(
         );
     }
     Ok(())
+}
+
+/// `method.kind = "cc2"`: the closed-shell RI-CC2 ground-state energy
+/// (`ferric_cc::cc2`), aux and frozen core from `[mp2]`. Same library call as
+/// Python `run_cc2`.
+fn run_cc2(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    bs: &BasisSet,
+    result: &ferric_scf::result::ScfResult,
+    budget_bytes: Option<usize>,
+    scf_cert: &Certificate,
+) -> Result<(), CliError> {
+    require_restricted(result, "cc2")?;
+    let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
+    let cc_config = cc2_config(cfg, sys, budget_bytes);
+    let r = ferric_cc::cc2::cc2_on(&dfbs, result, &cc_config)?;
+    let total = result.energy + r.correlation_energy;
+    println!(
+        "CC2/{} (aux: {}) on {}",
+        bs.name, aux_name, cfg.molecule.xyz
+    );
+    println!("  nbasis     = {}", sys.basis().nbasis());
+    println!("  RHF energy = {:.10} Hartree", result.energy);
+    println!("  MP2 corr   = {:.10} Hartree", r.mp2_correlation_energy);
+    println!(
+        "  CC2 corr   = {:.10} Hartree ({} iterations)",
+        r.correlation_energy, r.iterations
+    );
+    println!("  Total      = {total:.10} Hartree");
+    let cert = print_certificate(&ferric_cc::cc2::cc2_certificate(
+        scf_cert,
+        &aux_name,
+        cc_config.frozen_core,
+    ));
+    if let Some(rl) = ferric_scf::runlog::log() {
+        rl.result(
+            "cc2",
+            total,
+            serde_json::json!({
+                "e_corr": r.correlation_energy,
+                "e_mp2_corr": r.mp2_correlation_energy,
+                "iterations": r.iterations,
+                "e_scf_reference": result.energy,
+                "scf_converged": result.converged,
+                "certificate": cert,
+            }),
+        );
+    }
+    Ok(())
+}
+
+fn cc2_config(cfg: &Config, sys: &PreparedSystem, budget: Option<usize>) -> CcConfig {
+    CcConfig {
+        frozen_core: cfg.mp2.frozen_core.resolve(sys.mol()),
+        memory_budget_bytes: budget,
+        ..Default::default()
+    }
+}
+
+/// Refuse a `cc2` run that cannot fit the memory budget at its smallest block, before the SCF.
+fn preflight_cc2(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    let (_, dfbs) = correlation_aux(cfg, sys)?;
+    let nmo = ferric_scf::lindep::retained_orbitals(sys.basis())?;
+    ferric_cc::cc2::cc2_preflight(&dfbs, nmo, &cc2_config(cfg, sys, budget)).map_err(|e| {
+        CliError::verbatim(format!(
+            "error: {e}; refused before the SCF.\nhint: more frozen core ([mp2] frozen_core), \
+             a smaller [mp2] auxbasis or a larger [memory] budget_gb"
+        ))
+    })
+}
+
+/// `method.kind = "adc2"`: strict ADC(2) singlet excitation energies
+/// (`ferric_cc::adc2`). `[mp2]` gives the aux basis and the frozen core,
+/// `[adc2]` the roots and the solver. Same library call as Python `run_adc2`.
+fn run_adc2(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    bs: &BasisSet,
+    result: &ferric_scf::result::ScfResult,
+    budget_bytes: Option<usize>,
+    scf_cert: &Certificate,
+) -> Result<(), CliError> {
+    require_restricted(result, "adc2")?;
+    let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
+    let frozen = cfg.mp2.frozen_core.resolve(sys.mol());
+    let adc_config = cfg.adc2_config(budget_bytes).map_err(CliError::msg)?;
+    let adc = ferric_cc::adc2::adc2_singlets_on(&dfbs, result, frozen, &adc_config)?;
+    let e_mp2 = adc.mp2_correlation_energy;
+    println!(
+        "ADC(2) singlets/{} (aux: {}) on {}",
+        bs.name, aux_name, cfg.molecule.xyz
+    );
+    println!("  nbasis     = {}", sys.basis().nbasis());
+    println!("  RHF energy = {:.10} Hartree", result.energy);
+    println!("  MP2 corr   = {e_mp2:.10} Hartree");
+    println!("  Davidson   = {} products", adc.products);
+    print_singlet_roots(
+        &adc.excitation_energies,
+        &adc.residuals,
+        &adc.singles_weight,
+    );
+    let cert = print_certificate(&ferric_cc::adc2::adc2_certificate(
+        scf_cert, &aux_name, frozen, &adc,
+    ));
+    if let Some(rl) = ferric_scf::runlog::log() {
+        rl.result(
+            "adc2",
+            result.energy + e_mp2,
+            serde_json::json!({
+                "e_mp2_corr": e_mp2,
+                "excitation_energies": adc.excitation_energies,
+                "residuals": adc.residuals,
+                "singles_weight": adc.singles_weight,
+                "newton_iterations": adc.newton_iterations,
+                "e_scf_reference": result.energy,
+                "scf_converged": result.converged,
+                "certificate": cert,
+            }),
+        );
+    }
+    Ok(())
+}
+
+/// One line per singlet root: ω in Hartree and eV, its residual norm and its
+/// singles weight.
+fn print_singlet_roots(omega: &[f64], residuals: &[f64], singles_weight: &[f64]) {
+    for (k, w) in omega.iter().enumerate() {
+        println!(
+            "  root {:>2}: omega = {w:.10} Ha = {:.6} eV  (residual {:.1e}, singles {:.3})",
+            k + 1,
+            w * 27.211_386_245_988,
+            residuals[k],
+            singles_weight[k]
+        );
+    }
 }
 
 /// `method.kind = "drpa"`: direct RPA correlation (dRPA@HF), closed shell.
@@ -6186,10 +6323,98 @@ fn print_frequency_grid(
     Ok(grid)
 }
 
-/// Exact `drpa` (no `[local]`): `ferric_rpa::exact_drpa_config` through
-/// `ferric_rpa::run_pdep_rpa_energy`, which takes the aux-basis log-det route
-/// (no static eigensolve, nothing truncated). The log, the printout and the
-/// certificate name the route.
+/// One full-rank dRPA energy and what the printout and the log say of it.
+struct FullRankDrpa {
+    e_corr: f64,
+    route: String,
+    /// `None` for the plasmon formula, which integrates nothing.
+    grid: Option<ferric_rpa::quadrature::FrequencyGrid>,
+    grid_line: Option<String>,
+    /// The local windows of the imaginary-time route.
+    windows: Option<String>,
+    /// The Laplace denominator, when the route has one.
+    denominator: Option<String>,
+    certificate: Certificate,
+}
+
+impl FullRankDrpa {
+    /// The heading: the exact model, or what the run approximates.
+    fn model(&self) -> String {
+        match (&self.windows, &self.denominator) {
+            (Some(w), _) => format!("dRPA (local: imaginary time, {w})"),
+            (None, Some(d)) => format!("dRPA (approximate: {d} denominator)"),
+            (None, None) => model_label("dRPA", None),
+        }
+    }
+
+    fn grid_text(&self) -> String {
+        self.grid_line
+            .as_ref()
+            .map_or(String::new(), |g| format!("{g}; "))
+    }
+}
+
+/// The energy of `result` by `[mp2] rpa_route`.
+fn full_rank_drpa(
+    cfg: &Config,
+    dfbs: &ferric_scf::PreparedAux<'_>,
+    result: &ferric_scf::result::ScfResult,
+    (aux_name, scf_cert): (&str, &Certificate),
+    budget: Option<usize>,
+) -> Result<FullRankDrpa, CliError> {
+    use ferric_rpa::certificate as certs;
+    let (route, windows) = cfg.mp2.full_rank_rpa().map_err(CliError::Msg)?;
+    let sys = dfbs.system();
+    let core = cfg.mp2.frozen_core.resolve(sys.mol());
+    let rpa_cfg = PdepRpaConfig {
+        chi0_backend: route.chi0_backend(),
+        ..ferric_rpa::exact_drpa_config(core, budget)
+    };
+    let hint = |e| CliError::verbatim(format!("error: {e}\n{EXACT_DRPA_MEMORY_HINT}"));
+    if route == RpaRoute::Plasmon {
+        let r = ferric_rpa::plasmon::plasmon_rpa_on(dfbs, result, core, budget).map_err(hint)?;
+        return Ok(FullRankDrpa {
+            e_corr: r.e_rpa,
+            route: format!("plasmon formula over {} excitations", r.n_excitations),
+            grid: None,
+            grid_line: None,
+            windows: None,
+            denominator: None,
+            certificate: certs::plasmon_certificate(scf_cert, aux_name, core),
+        });
+    }
+    let grid = frequency_grid(&rpa_cfg, sys.mol(), result)?;
+    let grid_line = Some(grid.describe(&rpa_cfg.quadrature));
+    let denominator = matches!(route, RpaRoute::Laplace(_)).then(|| route.label());
+    let (e_corr, text, certificate) = if route == RpaRoute::ImaginaryTime {
+        let r = ferric_rpa::imaginary_time::imaginary_time_rpa_on(dfbs, result, &rpa_cfg, &windows)
+            .map_err(hint)?;
+        let left_out = windows.describe().unwrap_or("nothing local".into());
+        let text = format!("imaginary time ({}; {left_out})", r.counts.describe_grid());
+        let c = certs::imaginary_time_certificate(scf_cert, aux_name, &rpa_cfg, &windows, &r);
+        (r.e_rpa, text, c)
+    } else {
+        let r = ferric_rpa::run_pdep_rpa_energy_on(dfbs, result, &rpa_cfg).map_err(hint)?;
+        let mut text = r.route.describe();
+        if let Some(d) = &denominator {
+            text = format!("{text}, {d} denominator");
+        }
+        let c = certs::exact_drpa_certificate(scf_cert, aux_name, &sys.op(), &rpa_cfg, &r);
+        (r.e_rpa, text, c)
+    };
+    Ok(FullRankDrpa {
+        e_corr,
+        route: text,
+        grid: Some(grid),
+        grid_line,
+        windows: windows.describe(),
+        denominator,
+        certificate,
+    })
+}
+
+/// Full-rank `drpa` (no `[local]`) by the route of `[mp2] rpa_route`. The log, the printout and
+/// the certificate name the route.
 fn run_exact_drpa(
     cfg: &Config,
     sys: &PreparedSystem,
@@ -6198,39 +6423,36 @@ fn run_exact_drpa(
     budget_bytes: Option<usize>,
     scf_cert: &Certificate,
 ) -> Result<(), CliError> {
-    let (mol, op) = (sys.mol(), sys.op());
     let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
-    let rpa_cfg = ferric_rpa::exact_drpa_config(cfg.mp2.frozen_core.resolve(mol), budget_bytes);
-    let r = ferric_rpa::run_pdep_rpa_energy_on(&dfbs, result, &rpa_cfg)
-        .map_err(|e| CliError::verbatim(format!("error: {e}\n{EXACT_DRPA_MEMORY_HINT}")))?;
-    let route = r.route.describe();
+    let run = full_rank_drpa(cfg, &dfbs, result, (&aux_name, scf_cert), budget_bytes)?;
+    let (route, e_corr) = (&run.route, run.e_corr);
     eprintln!("[ferric] RPA energy route: {route}");
-    let grid = frequency_grid(&rpa_cfg, mol, result)?;
-    let e_total = result.energy + r.e_rpa;
-    println!("{}", model_label("dRPA", None));
+    let e_total = result.energy + e_corr;
+    println!("{}", run.model());
     println!("  basis / aux           = {} / {aux_name}", bs.name);
     println!("  RHF energy            = {:.10} Ha", result.energy);
-    println!("  E_corr(dRPA)          = {:.10} Ha", r.e_rpa);
+    println!("  E_corr(dRPA)          = {:.10} Ha", e_corr);
     println!("  total energy          = {e_total:.10} Ha");
-    println!("  route: {route}; {}", grid.describe(&rpa_cfg.quadrature));
-    let cert = print_certificate(&ferric_rpa::certificate::exact_drpa_certificate(
-        scf_cert, &aux_name, &op, &rpa_cfg, &r,
-    ));
+    println!("  route: {}{route}", run.grid_text());
+    let cert = print_certificate(&run.certificate);
     if let Some(rl) = ferric_scf::runlog::log() {
         rl.result(
             "drpa",
             e_total,
             serde_json::json!({
                 "eps": 0.0,
-                "e_corr": r.e_rpa,
+                "e_corr": e_corr,
                 "e_corr_plasmon_canonical": serde_json::Value::Null,
                 "converged": true,
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,
-                "local": serde_json::Value::Null,
+                "local": run.windows.as_ref().map(|w| serde_json::json!({ "windows": w })),
                 "route": route,
-                "quadrature_points": rpa_cfg.quadrature.n_points,
-                "quadrature_error_estimate": grid.estimate.map(|b| b.relative_error),
+                "quadrature_points": run.grid.as_ref().map(|g| g.freqs.len()),
+                "quadrature_error_estimate": run
+                    .grid
+                    .as_ref()
+                    .and_then(|g| g.estimate.map(|b| b.relative_error)),
                 "certificate": cert,
             }),
         );
@@ -6693,13 +6915,50 @@ fn preflight_exact_drpa(
         return Ok(());
     }
     let (_, dfbs) = correlation_aux(cfg, sys)?;
-    let rpa_cfg = ferric_rpa::exact_drpa_config(cfg.mp2.frozen_core.resolve(mol), budget);
-    let charge = ferric_rpa::aux_route_charge_on(&dfbs, &rpa_cfg)?;
+    let core = cfg.mp2.frozen_core.resolve(mol);
+    let (route, windows) = cfg.mp2.full_rank_rpa().map_err(CliError::Msg)?;
+    if matches!(route, RpaRoute::Plasmon | RpaRoute::ImaginaryTime) {
+        return preflight_rpa_route((route, &windows), &dfbs, core, budget);
+    }
+    preflight_log_det(&dfbs, core, budget)
+}
+
+/// The check of [`preflight_exact_drpa`] for the log-determinant, with either denominator.
+fn preflight_log_det(
+    dfbs: &ferric_scf::PreparedAux<'_>,
+    core: usize,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    let rpa_cfg = ferric_rpa::exact_drpa_config(core, budget);
+    let charge = ferric_rpa::aux_route_charge_on(dfbs, &rpa_cfg)?;
     let have = ferric_core::memory::resolve_budget(budget);
     if charge.total > have.bytes {
         return Err(CliError::verbatim(exact_drpa_refusal(&charge, &have)));
     }
     Ok(())
+}
+
+/// The check of [`preflight_exact_drpa`] for the routes that hold more than the log-determinant.
+fn preflight_rpa_route(
+    (route, windows): (RpaRoute, &ferric_rpa::imaginary_time::ImaginaryTime),
+    dfbs: &ferric_scf::PreparedAux<'_>,
+    core: usize,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    let sys = dfbs.system();
+    let nmo = ferric_scf::lindep::retained_orbitals(sys.basis())?;
+    let (mol, sizes) = (sys.mol(), (nmo, dfbs.basis().nbasis()));
+    let fits = if route == RpaRoute::Plasmon {
+        ferric_rpa::plasmon::plasmon_preflight(mol, false, sizes, core, budget)
+    } else {
+        ferric_rpa::imaginary_time::imaginary_time_preflight(mol, sizes, core, windows, budget)
+    };
+    fits.map_err(|e| {
+        CliError::verbatim(format!(
+            "error: {e}; refused before the SCF.\n[mp2] rpa_route = \"log-det\" gives the \
+             same energy in less memory"
+        ))
+    })
 }
 
 /// The refusal text of [`preflight_exact_drpa`]: the figure, the AO tier it
@@ -7402,7 +7661,8 @@ fn run_laplace_sos_mp2(
     Ok(())
 }
 
-/// `method.kind = "pdep-rpa"`, `task = "energy"`, with its NPZ property export.
+/// `method.kind = "rpa"` and `"pdep-rpa"`, `task = "energy"`; `pdep-rpa` also
+/// writes the NPZ property bundle and the eigenpotential cubes.
 fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
     let PostScf {
         cfg,
@@ -7454,11 +7714,11 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
         } else {
             ferric_rpa::run_u_pdep_rpa_energy_on(&dfbs, result, &rpa_cfg, &fit)
         }
-        .map_err(|e| CliError::verbatim(format!("error (U-PDEP-RPA): {e}")))?;
+        .map_err(|e| CliError::verbatim(format!("error (open-shell RPA): {e}")))?;
         (rr, reference_name(result))
     } else {
         let rr = if !fit.is_coulomb() {
-            ferric_rpa::run_pdep_rpa_fitted_on(&dfbs, result, &rpa_cfg, &fit)
+            ferric_rpa::run_pdep_rpa_energy_fitted_on(&dfbs, result, &rpa_cfg, &fit)
         } else if exports {
             ferric_rpa::run_pdep_rpa_on(&dfbs, result, &rpa_cfg)
         } else {
@@ -7466,9 +7726,16 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
         }?;
         (rr, "RHF")
     };
+    // Named PDEP only when the run solved for dielectric eigenmodes.
+    let kind = if cfg.method.kind == "rpa" {
+        "rpa"
+    } else {
+        ferric_rpa::certificate::rpa_kind_of(&rpa_result)
+    };
+    let label = ferric_rpa::certificate::rpa_anchor_name(kind);
     if !rpa_result.eigensolver_converged {
         eprintln!(
-            "warning: PDEP-RPA eigensolver was confined to part of the auxiliary space \
+            "warning: the RPA eigensolver was confined to part of the auxiliary space \
                  (eigenvalues_static/eigenpotentials below are Ritz pairs of unknown error)"
         );
     }
@@ -7478,7 +7745,7 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
         }
     }
     println!(
-        "PDEP-RPA/{} (aux: {}) on {}",
+        "{label}/{} (aux: {}) on {}",
         bs.name, aux_name, cfg.molecule.xyz
     );
     println!("  nbasis     = {}", prep.nbasis());
@@ -7496,35 +7763,36 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
     }
     let total = result.energy + rpa_result.e_corr_total();
     println!("Total ({ref_label}+RPA):       {total:>20.10} Hartree");
-    print_pdep_route_and_modes(&rpa_result);
+    print_rpa_route_and_modes(kind, &rpa_result);
     let grid = print_frequency_grid(&rpa_cfg, mol, result)?;
     if let Some(e_diag) = rpa_result.e_rpa_dft_diag {
         println!("RI-dRPA check:         {:>20.10} Hartree", e_diag);
     }
     let rpa_cert = ferric_core::certificate::with_anchor_envelope(
-        ferric_rpa::certificate::pdep_rpa_certificate(scf_cert, aux_name, &rpa_cfg, &rpa_result),
-        "PDEP-RPA",
+        ferric_rpa::certificate::rpa_certificate(kind, scf_cert, aux_name, &rpa_cfg, &rpa_result),
+        label,
         mol,
         bs,
         Some(&aux_bs),
     );
     print_and_note_certificate(&rpa_cert);
     if let Some(rl) = ferric_scf::runlog::log() {
-        rl.result(
-            "pdep-rpa",
-            total,
-            serde_json::json!({
-                "e_corr": rpa_result.e_rpa,
-                "e_singles": rpa_result.e_singles,
-                "e_corr_total": rpa_result.e_corr_total(),
-                "reference": ref_label,
-                "e_scf_reference": result.energy,
-                "scf_converged": result.converged,
-                "eigensolver_converged": rpa_result.eigensolver_converged,
-                "quadrature_points": rpa_cfg.quadrature.n_points,
-                "quadrature_error_estimate": grid.estimate.map(|b| b.relative_error),
-            }),
-        );
+        let record = serde_json::json!({
+            "e_corr": rpa_result.e_rpa,
+            "e_singles": rpa_result.e_singles,
+            "e_corr_total": rpa_result.e_corr_total(),
+            "reference": ref_label,
+            "e_scf_reference": result.energy,
+            "scf_converged": result.converged,
+            "eigensolver_converged": rpa_result.eigensolver_converged,
+            "quadrature_points": rpa_cfg.quadrature.n_points,
+            "quadrature_error_estimate": grid.estimate.map(|b| b.relative_error),
+        });
+        if cfg.method.kind == "rpa" {
+            rl.result("rpa", total, record);
+        } else {
+            rl.result("pdep-rpa", total, record);
+        }
     }
     if let Some(prefix) = cfg.rpa.export_eigpot_prefix.as_deref() {
         let spec = eigpot_cube_spec(&cfg.rpa);
@@ -7552,19 +7820,16 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
     Ok(())
 }
 
-/// The RPA energy route (stderr) and the kept-modes line of a PDEP-RPA run.
-fn print_pdep_route_and_modes(r: &ferric_rpa::PdepRpaResult) {
+/// The RPA energy route (stderr) and, for a run in dielectric eigenmodes
+/// (`kind` is `pdep-rpa`), how many of them it kept.
+fn print_rpa_route_and_modes(kind: &str, r: &ferric_rpa::PdepRpaResult) {
     eprintln!("[ferric] RPA energy route: {}", r.route.describe());
-    match r.route {
-        ferric_rpa::RpaEnergyRoute::StaticEigenbasis => println!(
+    if kind == "pdep-rpa" {
+        println!(
             "Eigenpotentials kept:  {} / {}",
             r.n_eigenpotentials,
             r.n_aux_modes()
-        ),
-        ferric_rpa::RpaEnergyRoute::AuxBasisLogDet => println!(
-            "Eigenpotentials kept:  {n} / {n} (every mode; no static eigensolve)",
-            n = r.n_eigenpotentials
-        ),
+        );
     }
 }
 
@@ -11707,7 +11972,7 @@ mod scf_config_lowering_tests {
             let cfg = parse(&header(kind, &format!("task = \"{task}\"\n[scf]\n{scf}")));
             let mut c = new_lowering(&cfg, task, false, None).unwrap().unwrap();
             apply_scf_jk(&cfg, task, &mut c).unwrap();
-            let r = if kind == "pdep-rpa" {
+            let r = if matches!(kind, "rpa" | "pdep-rpa") {
                 let (_, _, route, _) =
                     rpa_gradient_setup(&cfg, &mol, &bs, Operator::coulomb(), &c, None).unwrap();
                 route.reference.config(None)
@@ -11727,7 +11992,7 @@ mod scf_config_lowering_tests {
                     &reference(
                         kind,
                         task,
-                        if kind == "pdep-rpa" {
+                        if matches!(kind, "rpa" | "pdep-rpa") {
                             ""
                         } else {
                             "jk = \"exact\"\n"

@@ -56,7 +56,7 @@ $$
 
 The approximate four-index matrix is a Gram matrix, so it is positive
 semidefinite like the exact one. Every method downstream (canonical MP2, the
-Laplace pseudo-orbital MP2 of section @sec:omega-ri-cdd-mp2, the PDEP-RPA of
+Laplace pseudo-orbital MP2 of section @sec:omega-ri-cdd-mp2, the RPA of
 section @sec:pdep) reads only $B$, and that is how the code shares one fit.
 
 Check the limit $\omega \to 0$. Then $\operatorname{erfc}(\omega r) \to 1$,
@@ -152,7 +152,7 @@ Ok(w.t().as_standard_layout().into_owned())                                   //
 
 The fit is a parameter of the existing builders
 (`ferric-mo/src/intermediates.rs::compute_rpa_intermediates_fitted`), not a new
-pipeline: canonical MP2, the Laplace path and PDEP-RPA receive the dressed $B$
+pipeline: canonical MP2, the Laplace path and RPA receive the dressed $B$
 and run unchanged. The algebra after $B$ stays dense, so in this code the fit
 changes the energy and leaves the cost where it is; the sparsity the erfc
 integrals offer is not exploited.

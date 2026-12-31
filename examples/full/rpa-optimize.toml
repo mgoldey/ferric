@@ -1,4 +1,4 @@
-# Fully specified input: method.kind = "pdep-rpa", task = "optimize".
+# Fully specified input: method.kind = "rpa", task = "optimize".
 #
 # Every key of every section this run reads is written at the value the
 # CLI uses when the key is omitted, so this file and the minimal input
@@ -17,7 +17,7 @@
 #   [basis]
 #   name = "6-31g"
 #   [method]
-#   kind = "pdep-rpa"
+#   kind = "rpa"
 #   task = "optimize"
 # --- minimal input (end) ---
 
@@ -32,7 +32,7 @@ name = "6-31g"  # bundled basis name, case-insensitive (required unless path is 
 # aux_threshold: Hartree; accuracy of a fitting basis spelled "acd" or "accd", generated from the orbital basis; not read here: only with a fitting basis spelled "acd" or "accd" (default 1e-5)
 
 [method]
-kind = "pdep-rpa"  # the method (required) [minimal input]
+kind = "rpa"       # the method (required) [minimal input]
 task = "optimize"  # energy | optimize | frequencies | md [minimal input]
 
 [scf]
@@ -106,17 +106,17 @@ auxbasis = "cc-pvdz-ri"  # RI auxiliary basis
 frozen_core = 0          # as [mp2] frozen_core
 n_quad = 20              # frequency quadrature points
 quadrature = "elliptic"  # elliptic (RPA energies and gradients) | gauss-legendre | minimax | chebyshev-tan
-trunc_thresh = 0.0       # PDEP truncation; 0 = full rank
 gradient = "analytic"    # fd | analytic
-chi0_sparsity = "dense"  # dense | boys[:thresh][@radius]
 # u0: scale of the gauss-legendre and chebyshev-tan maps (Hartree); not read here: read by gauss-legendre and chebyshev-tan only
+# trunc_thresh: PDEP truncation; 0 = full rank; not read here: pdep-rpa only: rpa keeps the whole response
 # eigensolver_conv_thresh: deprecated (alias davidson_conv_thresh); not read here: has no effect and warns: the static eigensolve does not iterate
-# run_diagnostics: print PDEP diagnostics; not read here: this run does not use it: a warning at the default, an error at another value
-# export_eigpot_prefix: write <prefix>_eigpot_NNN.cube; not read here: refused: this run does not read it
+# chi0_sparsity: dense | boys[:thresh][@radius]; not read here: pdep-rpa only: how its modes are found
+# run_diagnostics: also print the RI-dRPA check energy; not read here: this run does not use it: a warning at the default, an error at another value
+# export_eigpot_prefix: write <prefix>_eigpot_NNN.cube; not read here: pdep-rpa only
 # export_eigpot_count: eigenpotentials written; not read here: only with export_eigpot_prefix (default 10)
 # cube_spacing: grid step, Bohr; not read here: only with export_eigpot_prefix (default 0.2 Bohr)
 # cube_margin: grid margin around the molecule, Bohr; not read here: only with export_eigpot_prefix (default 4.0 Bohr)
-# export_npz: path of the NPZ property bundle; not read here: refused: this run does not read it
+# export_npz: path of the NPZ property bundle; not read here: pdep-rpa only
 # compute_esp: not read here: only with export_npz
 # compute_esp_surface: not read here: only with export_npz
 # esp_surface_vdw_scale: not read here: only with export_npz

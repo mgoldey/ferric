@@ -471,8 +471,8 @@ mod tests {
             RpaChannel::new(&b_a, &eo_a, &ev_a),
             RpaChannel::new(&b_b, &eo_b, &ev_b),
         );
-        let s_a = static_scale_factors(&eo_a, &ev_a, 2.0, None).unwrap();
-        let s_b = static_scale_factors(&eo_b, &ev_b, 2.0, None).unwrap();
+        let s_a = static_scale_factors(&eo_a, &ev_a, 2.0, None);
+        let s_b = static_scale_factors(&eo_b, &ev_b, 2.0, None);
         for panel in [None, Some(3usize)] {
             let (got, want) = with_panel(panel, || {
                 let want = operator_static_eigs(naux, panel.unwrap_or(naux), |v| {
@@ -530,8 +530,8 @@ mod tests {
         let (eo, ev) = static_test_energies(5, 23, 0.0);
         let b = static_test_b(naux, eo.len() * ev.len(), 0x1234_5678);
         let q = build_laplace_for_gaps(&eo, &ev, 7).unwrap();
-        let s = static_scale_factors(&eo, &ev, 4.0, Some(&q)).unwrap();
-        let dense = static_scale_factors(&eo, &ev, 4.0, None).unwrap();
+        let s = static_scale_factors(&eo, &ev, 4.0, Some(&q));
+        let dense = static_scale_factors(&eo, &ev, 4.0, None);
         let gap = s
             .iter()
             .zip(dense.iter())
@@ -580,8 +580,8 @@ mod tests {
             RpaChannel::new(&b, &eo, &ev),
             RpaChannel::new(&b_b, &eo_b, &ev_b),
         );
-        let s_a = static_scale_factors(&eo, &ev, 2.0, Some(&q)).unwrap();
-        let s_b = static_scale_factors(&eo_b, &ev_b, 2.0, Some(&q_b)).unwrap();
+        let s_a = static_scale_factors(&eo, &ev, 2.0, Some(&q));
+        let s_b = static_scale_factors(&eo_b, &ev_b, 2.0, Some(&q_b));
         for panel in [None, Some(3usize)] {
             let (got, want) = with_panel(panel, || {
                 let want = operator_static_eigs(naux, panel.unwrap_or(naux), |v| {
@@ -620,9 +620,10 @@ mod tests {
     #[test]
     fn static_laplace_scale_refuses_a_negative_weight() {
         let (eo, ev) = static_test_energies(2, 3, 0.0);
-        let mut q = crate::laplace_chi0::build_laplace_for_gaps(&eo, &ev, 3).unwrap();
+        let (gap, width) = (ev[0] - eo[1], ev[2] - eo[0]);
+        let mut q = ferric_quadrature::LaplaceQuadrature::new(3, gap, width).unwrap();
         q.weights[1] = -q.weights[1];
-        assert!(crate::laplace_chi0::static_scale_factors(&eo, &ev, 4.0, Some(&q)).is_err());
+        assert!(crate::laplace_chi0::LaplaceKernel::new(vec![(1.0, q)]).is_err());
     }
 
     /// Regression: a caller-supplied explicit

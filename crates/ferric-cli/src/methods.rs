@@ -314,6 +314,32 @@ const fn mp2_keys(groups: &'static [&'static [&'static str]]) -> Option<Keys> {
     })
 }
 
+/// Direct RPA in the eigenmodes of the static dielectric matrix. `rpa` is the
+/// same row without the keys that name, drop or export modes. Each names its optimizer.
+const PDEP_RPA: MethodEntry = MethodEntry {
+    kind: "pdep-rpa",
+    functional: Functional::Rpa,
+    open_shell: OpenShellSolve::Uhf,
+    open_shell_hint: Some(
+        "kind = \"{kind}\" accepts an open-shell molecule for task = \"energy\" only; its \
+         task = \"{task}\" path builds an RHF reference",
+    ),
+    gradient_reference: GradientReference::FourCentre,
+    periodic: Some(Periodic {
+        hf: PeriodicRoute::Drpa,
+        ks: None,
+    }),
+    ri: true,
+    keys: Some(Keys {
+        rpa: KeySet::By(key_table::pdep_rpa_keys),
+        ..Keys::NONE
+    }),
+    logs_result: true,
+    energy: Some(Energy::OnReference(crate::run_pdep_rpa)),
+    frequencies: Some(Frequencies::Gradient(crate::pdep_rpa_surface)),
+    ..NONE
+};
+
 /// Every kind, in the order the unknown-kind message lists them.
 pub(crate) static METHODS: &[MethodEntry] = &[
     MethodEntry {
@@ -570,28 +596,18 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         ..NONE
     },
     MethodEntry {
-        kind: "pdep-rpa",
-        functional: Functional::Rpa,
-        open_shell: OpenShellSolve::Uhf,
-        open_shell_hint: Some(
-            "kind = \"{kind}\" accepts an open-shell molecule for task = \"energy\" only; its \
-             task = \"{task}\" path builds an RHF reference",
-        ),
-        gradient_reference: GradientReference::FourCentre,
-        periodic: Some(Periodic {
-            hf: PeriodicRoute::Drpa,
-            ks: None,
-        }),
-        ri: true,
+        kind: "rpa",
         keys: Some(Keys {
-            rpa: KeySet::By(key_table::pdep_rpa_keys),
+            rpa: KeySet::By(key_table::rpa_keys),
             ..Keys::NONE
         }),
-        logs_result: true,
-        energy: Some(Energy::OnReference(crate::run_pdep_rpa)),
         optimize: Some(crate::run_optimize_pdep_rpa),
-        frequencies: Some(Frequencies::Gradient(crate::pdep_rpa_surface)),
-        ..NONE
+        ..PDEP_RPA
+    },
+    MethodEntry {
+        kind: "pdep-rpa",
+        optimize: Some(crate::run_optimize_pdep_rpa),
+        ..PDEP_RPA
     },
     MethodEntry {
         kind: "rs-mp2-rpa",
@@ -755,6 +771,33 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         ..NONE
     },
     MethodEntry {
+        kind: "cc2",
+        open_shell_hint: Some(
+            "no open-shell CC2 exists in ferric; for an open-shell molecule use kind = \"rimp2\" \
+             or \"ccsd\" on a UHF reference",
+        ),
+        keys: mp2_keys(&[MP2_COMMON]),
+        logs_result: true,
+        preflight: Some(crate::preflight_cc2),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_cc2(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
+        ..NONE
+    },
+    MethodEntry {
+        kind: "adc2",
+        open_shell_hint: Some(
+            "no open-shell ADC(2) exists in ferric; for excitations of an open-shell molecule \
+             use kind = \"tda\" or \"tddft\"",
+        ),
+        keys: mp2_keys(&[MP2_COMMON]),
+        logs_result: true,
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_adc2(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
+        ..NONE
+    },
+    MethodEntry {
         kind: "linlccd",
         open_shell_hint: Some(UHF_ENERGY_ONLY),
         local: true,
@@ -774,10 +817,13 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         kind: "drpa",
         open_shell_hint: Some(
             "dRPA (exact or local) runs on a single restricted occupied space; no open-shell \
-             variant exists in the CLI (open-shell RPA is kind = \"pdep-rpa\")",
+             variant exists in the CLI (open-shell RPA is kind = \"rpa\")",
         ),
         local: true,
-        keys: mp2_keys(&[MP2_COMMON]),
+        keys: mp2_keys(&[
+            MP2_COMMON,
+            &["rpa_route", "rpa_local_fit", "rpa_propagator"],
+        ]),
         logs_result: true,
         preflight: Some(crate::preflight_exact_drpa),
         local_memory: Some(|_, model, _, _| {

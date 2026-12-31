@@ -1,0 +1,9 @@
+# Direct RPA energy with the whole density response.
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "cc-pvdz"
+
+[method]
+kind = "rpa"

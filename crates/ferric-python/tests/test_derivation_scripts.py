@@ -2293,6 +2293,32 @@ CASES = [
         ],
     ),
     (
+        "cc_cc2_sympy.py",
+        10,
+        [
+            (
+                "    return t, 2.0 * t - t.transpose(0, 3, 2, 1)",
+                "    return t, 1.0 * t - t.transpose(0, 3, 2, 1)",
+                "FAIL [singles]",
+            ),
+            (
+                '    s = s - np.einsum("Pli,la->Pia", big_m, t1)',
+                '    s = s + np.einsum("Pli,la->Pia", big_m, t1)',
+                "FAIL [singles]",
+            ),
+            (
+                "    energy += 2.0 * (m @ m)",
+                "    energy += 1.0 * (m @ m)",
+                "FAIL [energy]",
+            ),
+            (
+                '    b_ai = b_ai - np.einsum("Pki,ka->Pia", B_OO, t1)\n',
+                "",
+                "FAIL [doubles]",
+            ),
+        ],
+    ),
+    (
         "cc_ccsd_eom_brute_force_sympy.py",
         60,
         [
@@ -3662,13 +3688,13 @@ CASES = [
         15,
         [
             (
-                "        coeff = 4.0 * w_l * math.cos(u * t_l)",
-                "        coeff = 2.0 * w_l * math.cos(u * t_l)",
+                "    k = 4.0 * laplace_kernel(gaps(eo, ev), u, quad)",
+                "    k = 2.0 * laplace_kernel(gaps(eo, ev), u, quad)",
                 "FAIL L3",
             ),
             (
-                "        x = y * np.exp(-0.5 * t_l * e)\n        coeff = 4.0",
-                "        x = y * np.exp(-t_l * e)\n        coeff = 4.0",
+                "    nodes = sum(w * math.cos(u * t) * np.exp(-t * e) for t, w in zip(t_pts, w_pts))",
+                "    nodes = sum(w * math.cos(u * t) * np.exp(-t * e / 2) for t, w in zip(t_pts, w_pts))",
                 "FAIL L3",
             ),
             (
@@ -3677,13 +3703,13 @@ CASES = [
                 "FAIL L2",
             ),
             (
-                "    if u * t_max > math.pi / 2:\n        return dense_dielectric(v, b, eo, ev, u)",
-                "    if u * t_max > math.pi:\n        return dense_dielectric(v, b, eo, ev, u)",
+                "(u * max(t_pts) - math.pi / 4) / (math.pi / 2 - math.pi / 4)",
+                "(u * max(t_pts) - math.pi / 4) / (math.pi - math.pi / 4)",
                 "FAIL L5",
             ),
             (
-                "        coeff = 2.0 * w_l * math.cos(u * t_l)",
-                "        coeff = 4.0 * w_l * math.cos(u * t_l)",
+                "        k = 2.0 * laplace_kernel(gaps(eo, ev), u, quad)",
+                "        k = 4.0 * laplace_kernel(gaps(eo, ev), u, quad)",
                 "FAIL L6",
             ),
         ],

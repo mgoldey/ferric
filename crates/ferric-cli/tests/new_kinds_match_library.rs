@@ -295,6 +295,71 @@ fn drpa_matches_the_library() {
     assert_close(num(&res[0]["total"], "total"), r.e_total, "dRPA total");
 }
 
+/// `rpa` is a default `pdep-rpa` run, with or without the omega-RI fit, and neither speaks
+/// of eigenmodes that no one computed. A truncated `pdep-rpa` run does.
+///
+/// Mutations seen to fail: the kind of the input as the label of a `pdep-rpa` run; the
+/// fitted run on the static route.
+#[test]
+fn rpa_names_pdep_only_where_modes_are_computed() {
+    let run = |tag: &str, kind: &str, rpa: &str| {
+        let keys = format!("\n[rpa]\nauxbasis = \"cc-pvdz-ri\"\n{rpa}");
+        let (stdout, res) = run_cli_with_aux(tag, "6-31g", kind, None, &keys);
+        (stdout, num(&res[0]["total"], "total"))
+    };
+    for (fit, keys) in [
+        ("coulomb", ""),
+        ("omega", "[ri]\nmetric = \"erfc\"\nomega_bohr = 0.1\n"),
+    ] {
+        let (rpa, e) = run(&format!("rpa_{fit}"), "rpa", keys);
+        let (pdep, e_pdep) = run(&format!("pdep_{fit}"), "pdep-rpa", keys);
+        assert_eq!(e, e_pdep, "{fit}");
+        for out in [&rpa, &pdep] {
+            assert!(out.contains("RPA/6-31g"), "{out}");
+            let named = out.to_lowercase();
+            assert!(
+                !named.contains("pdep") && !named.contains("eigenpot"),
+                "{out}"
+            );
+        }
+    }
+    let (cut, _) = run("pdep_cut", "pdep-rpa", "trunc_thresh = 1e-3\n");
+    assert!(
+        cut.contains("PDEP-RPA/6-31g") && cut.contains("Eigenpotentials kept"),
+        "{cut}"
+    );
+}
+
+/// The routes of `[mp2] rpa_route` give one energy, and a run with the local windows does not
+/// call itself exact.
+#[test]
+fn drpa_routes_agree_and_the_windows_are_in_the_heading() {
+    let energy = |tag: &str, keys: &str| {
+        let (stdout, res) = run_cli(tag, "6-31g", "drpa", &format!("frozen_core = 1\n{keys}"));
+        (stdout, num(&res[0]["total"], "total"))
+    };
+    let (_, exact) = energy("drpa_route_log_det", "");
+    for (tag, route) in [("time", "imaginary-time"), ("plasmon", "plasmon")] {
+        let (stdout, e) = energy(
+            &format!("drpa_route_{tag}"),
+            &format!("rpa_route = \"{route}\""),
+        );
+        assert!(stdout.contains("dRPA (exact)"), "{stdout}");
+        assert!((e - exact).abs() < 1e-7, "{route}: {e} vs {exact}");
+    }
+    // The Laplace denominator is an approximation, and its error shows that it ran.
+    let (stdout, e) = energy("drpa_route_laplace", "rpa_route = \"laplace:3\"");
+    let heading = "dRPA (approximate: laplace:3 denominator)";
+    assert!(stdout.contains(heading), "{stdout}");
+    let error = (e - exact).abs();
+    assert!((1e-6..1e-2).contains(&error), "{e} vs {exact}");
+    let keys = "rpa_route = \"imaginary-time\"\nrpa_local_fit = [2.0, 4.0]";
+    let (stdout, e) = energy("drpa_route_local", keys);
+    let heading = "dRPA (local: imaginary time, local fit 2 to 4 A)";
+    assert!(stdout.contains(heading), "{stdout}");
+    assert!((e - exact).abs() < 1e-3, "{e} vs {exact}");
+}
+
 /// `kind = "drpa"` with NO `[local]` is the exact method: the library's
 /// frequency route (`ferric_rpa::exact_drpa_config` through
 /// `run_pdep_rpa_energy`), which also equals `amplitude_drpa` at eps = 0 and
