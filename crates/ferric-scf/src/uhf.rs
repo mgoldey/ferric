@@ -1062,13 +1062,38 @@ fn solve_uhf_impl(
             return st.converged(&inp, &xc, &mut jk, (energy, iter, swapped));
         }
         st.mon.note_energy(energy);
-        match st.second_order_step(&inp, &xc, &mut jk, (iter, energy, err_max))? {
-            UhfStep::Continue => continue,
-            UhfStep::Diis => {}
+        if !st.aufbau_veto.plain_step() {
+            match st.second_order_step(&inp, &xc, &mut jk, (iter, energy, err_max))? {
+                UhfStep::Continue => continue,
+                UhfStep::Diis => {}
+            }
         }
         st.diis_step(&inp, iter, &mut phases)?;
     }
     Ok(st.max_iter(&inp, &jk))
+}
+
+/// The first-order energy change of one aufbau step from `(d_a, d_b)`, summed
+/// over spins, and the most negative value a stationary exit can show
+/// ([`crate::result::ConvergenceReport::one_step_energy_drop`],
+/// [`crate::result::stationarity_tol`]).
+fn one_step_drop_and_tol(
+    inp: &UhfInputs<'_, '_>,
+    (f_a, f_b): (&Array2<f64>, &Array2<f64>),
+    (d_a, d_b): (&Array2<f64>, &Array2<f64>),
+) -> Result<(f64, f64), FerricError> {
+    let (nocc_a, nocc_b) = inp.nocc;
+    let (ea, _) = inp.diag.0.run(f_a)?;
+    let (eb, _) = inp.diag.1.run(f_b)?;
+    let drop = crate::result::roothaan_model_drop(&ea, nocc_a, 1.0, f_a, d_a)
+        + crate::result::roothaan_model_drop(&eb, nocc_b, 1.0, f_b, d_b);
+    let tol = crate::result::stationarity_tol(
+        inp.config.energy_conv,
+        inp.config.density_conv,
+        f_a.nrows(),
+        crate::result::eps_span(&ea).max(crate::result::eps_span(&eb)),
+    );
+    Ok((drop, tol))
 }
 
 /// (nocc_α, nocc_β) from the molecule's charge and multiplicity.
@@ -1285,6 +1310,8 @@ struct UhfState {
     diis: Diis,
     /// Orbital-gradient exit gate (`UhfExitGate`): veto state + swap history.
     exit_gate: UhfExitGate,
+    /// Non-aufbau veto state (`rhf::AufbauVeto`) and its averaging step.
+    aufbau_veto: crate::rhf::AufbauVeto,
     /// Convergence bookkeeping (prev energy, ΔP over the TOTAL α+β density,
     /// divergence streak, stall history) — shared driver::ScfMonitor; ΔP is
     /// INFINITY until the first rebuild (see rhf::scf_converged).
@@ -1357,6 +1384,7 @@ impl UhfState {
             comm_scratch: Default::default(),
             diis: Diis::new(config.diis_size),
             exit_gate: UhfExitGate::default(),
+            aufbau_veto: Default::default(),
             mon: crate::driver::ScfMonitor::new(),
             last_report: None,
             last_induced_dipoles: None,
@@ -1548,6 +1576,41 @@ impl UhfState {
         (sig, err_max)
     }
 
+    /// [`crate::rhf::AufbauVeto::apply`] on this iteration's Fock matrices and
+    /// densities. Not under the degenerate-flip pin, whose Kohn-Sham state is
+    /// non-aufbau by construction (see `FlipPin`), nor for a degenerate swap,
+    /// which has its own acceptance test.
+    fn veto_non_aufbau(
+        &mut self,
+        inp: &UhfInputs<'_, '_>,
+        conv_exit: Option<ScfExit>,
+        iter: usize,
+        swapped: bool,
+    ) -> Result<Option<ScfExit>, FerricError> {
+        if !crate::rhf::aufbau_by_design(inp.config) || self.exit_gate.pinned() || swapped {
+            return Ok(conv_exit);
+        }
+        let (f, d) = ((&self.f_a, &self.f_b), (&self.d_a, &self.d_b));
+        self.aufbau_veto.apply(
+            conv_exit,
+            || one_step_drop_and_tol(inp, f, d),
+            iter,
+            "UHF",
+            inp.ctx.is_root(),
+        )
+    }
+
+    /// Replace the densities by their average with `old`, if given
+    /// ([`crate::rhf::AufbauVeto`]).
+    fn average_densities(&mut self, old: Option<(Array2<f64>, Array2<f64>)>) {
+        if let Some((d_a, d_b)) = old {
+            self.d_a = 0.5 * (&self.d_a + &d_a);
+            self.d_b = 0.5 * (&self.d_b + &d_b);
+            // Not `C_occ C_occᵀ` of any orbitals: DF-K takes the density.
+            (self.d_occ_a, self.d_occ_b) = (None, None);
+        }
+    }
+
     /// The convergence and ladder decision.
     ///
     /// Energy + total-density change (ΔP), the same ORCA/PySCF gate as
@@ -1583,6 +1646,7 @@ impl UhfState {
             inp.ctx.is_root(),
             &mut self.last_report,
         );
+        let conv_exit = self.veto_non_aufbau(inp, conv_exit, iter, swapped)?;
         // A converged exit after a mixed J/K build is refused: this iteration
         // is redone in f64 at the same density, from a clean DIIS history and
         // with ΔP/ΔE invalidated (see `crate::jk_ladder::JkExit`).
@@ -1654,23 +1718,10 @@ impl UhfState {
         // is its inverted gap, not a stationarity defect. Its
         // stationarity is the gate's: ΔP/ΔE plus the gradient veto.
         if crate::rhf::aufbau_by_design(config) && !exit_gate.pinned() {
-            let (ea, _) = diag_a.run(&f_a)?;
-            let (eb, _) = diag_b.run(&f_b)?;
+            let (drop, tol) = one_step_drop_and_tol(inp, (&f_a, &f_b), (&d_a, &d_b))?;
             if let Some(rep) = last_report.as_mut() {
-                rep.one_step_energy_drop = Some(
-                    crate::result::roothaan_model_drop(&ea, nocc_a, 1.0, &f_a, &d_a)
-                        + crate::result::roothaan_model_drop(&eb, nocc_b, 1.0, &f_b, &d_b),
-                );
-                if let Some(drop) = rep.one_step_energy_drop {
-                    let span = crate::result::eps_span(&ea).max(crate::result::eps_span(&eb));
-                    let tol = crate::result::stationarity_tol(
-                        config.energy_conv,
-                        config.density_conv,
-                        f_a.nrows(),
-                        span,
-                    );
-                    crate::result::warn_if_non_stationary("UHF", drop, tol, ctx.is_root());
-                }
+                rep.one_step_energy_drop = Some(drop);
+                crate::result::warn_if_non_stationary("UHF", drop, tol, ctx.is_root());
             }
         }
         let (eps_a, c_a_f) = exit_eigenpairs(
@@ -2215,6 +2266,7 @@ impl UhfState {
         let (nocc_a, nocc_b) = inp.nocc;
         let (diag_a, diag_b) = inp.diag;
         let s = &inp.env.s;
+        let (plain_step, average) = self.aufbau_veto.begin_step(|| self.diis.reset());
         let extrapolate_t = phases.begin("diis_extrapolate");
         let (mut f_a_new, mut f_b_new) =
             self.diis
@@ -2237,7 +2289,7 @@ impl UhfState {
         } else {
             inp.effective_level_shift
         };
-        if level_shift > 0.0 && iter > 1 {
+        if level_shift > 0.0 && iter > 1 && !plain_step {
             let err_max = self
                 .err_a
                 .iter()
@@ -2282,6 +2334,7 @@ impl UhfState {
             self.mom_ref_b = Some(self.c_b.slice(ndarray::s![.., ..nocc_b]).to_owned());
         }
         let d_tot_old = &self.d_a + &self.d_b;
+        let unaveraged = average.then(|| (self.d_a.clone(), self.d_b.clone()));
         // Density plus the cached occupied MO block for the next iteration's
         // DF-K half-transform; the cache is None whenever the ensemble density
         // is genuinely fractional (see spin_density_and_occ).
@@ -2289,6 +2342,7 @@ impl UhfState {
             spin_density_and_occ(&self.c_a, &eps_a_new, nocc_a, config.fractional_occ);
         (self.d_b, self.d_occ_b) =
             spin_density_and_occ(&self.c_b, &eps_b_new, nocc_b, config.fractional_occ);
+        self.average_densities(unaveraged);
         // ΔP over the total density (α+β) — consumed at the top of the next
         // iteration by rhf::scf_converged. Drains to zero at the RI fixed point
         // even when the DIIS commutator parks on the naux noise floor.

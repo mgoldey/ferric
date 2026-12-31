@@ -1119,6 +1119,11 @@ the files only.
 
 ### Fixed
 
+- **RHF and UHF no longer accept a state that does not fill its lowest orbitals.** With H2 stretched to 8-12 Å,
+  both electrons could end up on one atom and the result was returned as converged, up to 0.37 Ha above the
+  RHF energy, with only a printed warning. Such a state is now refused; the SCF restarts from the average of
+  the two densities it was alternating between, and reports non-convergence if that does not help. Runs that used
+  to finish with the "not a stationary point" warning may now report that they did not converge.
 - **CAS-CI and CASSCF return the lowest root of their `(n_alpha, n_beta)`
   sector.** The CI solve started from the lowest determinant only and could
   converge to a higher state of that determinant's symmetry without a sign of

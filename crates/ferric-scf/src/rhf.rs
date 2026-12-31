@@ -1557,6 +1557,113 @@ impl GradientVeto {
     }
 }
 
+/// Non-aufbau veto on an accepted exit, shared by the RHF and UHF loops, and
+/// the density-averaging step that leaves the state it refused.
+///
+/// [`GradientVeto`] cannot see a state whose orbital gradient is zero but whose
+/// occupied orbitals are not the lowest of its own Fock matrix. MEASURED on
+/// H2/STO-3G at 8-12 Angstrom: with both electrons on atom A, `F` puts atom B's
+/// orbital lowest by ~0.7 Ha, and the overlap is too small for a gradient. Each
+/// aufbau step moves the pair to the other atom (`dp_max` = 2); every DIIS entry
+/// has a zero error, so the extrapolation is singular, freezes on one end and
+/// the ΔP gate accepts it, 0.35 Ha above the symmetric solution.
+///
+/// The test is the first-order energy change of one aufbau step
+/// ([`crate::result::roothaan_model_drop`]) against
+/// [`crate::result::stationarity_tol`], the same pair the exit warning uses.
+/// It costs one diagonalization per spin and runs only when the gate has
+/// accepted; an exit that passes is bit-identical to one without the veto.
+///
+/// On a refusal the next density is the average of the current one and its
+/// aufbau successor, the two ends of the flip. The model drop is the slope of
+/// the energy along that line, so it leaves downhill. DIIS restarts on both
+/// sides of the averaged density, whose Fock matrix belongs to neither end.
+#[derive(Debug, Default)]
+pub(crate) struct AufbauVeto {
+    count: usize,
+    stage: AveragingStage,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum AveragingStage {
+    /// No refusal pending: every step is the ordinary one.
+    #[default]
+    Idle,
+    /// The next orbital update averages the densities.
+    Average,
+    /// The current density is the average; its Fock matrix starts a new history.
+    LeaveAverage,
+    /// The first aufbau density after it; the averaged entry is dropped.
+    DropAverage,
+}
+
+impl AufbauVeto {
+    /// Returns the exit to take. `drop_and_tol` is evaluated only on an
+    /// accepted exit.
+    pub(crate) fn apply(
+        &mut self,
+        conv_exit: Option<ScfExit>,
+        drop_and_tol: impl FnOnce() -> Result<(f64, f64), FerricError>,
+        iter: usize,
+        label: &str,
+        announce: bool,
+    ) -> Result<Option<ScfExit>, FerricError> {
+        if conv_exit != Some(ScfExit::Converged) {
+            return Ok(conv_exit);
+        }
+        let (drop, tol) = drop_and_tol()?;
+        // Written so that a NaN drop is not a refusal: it is the energy gate's.
+        if !(drop < -tol) {
+            return Ok(conv_exit);
+        }
+        self.count += 1;
+        self.stage = AveragingStage::Average;
+        if announce && self.count == 1 {
+            eprintln!(
+                "{label}: density and energy have stopped changing at iteration {iter} but the \
+                 occupied orbitals are not the lowest ones (filling those lowers the energy by \
+                 {:.3e} Ha to first order) — not accepted as converged. Averaging the two \
+                 densities and continuing.",
+                -drop
+            );
+        }
+        if scf_trace() {
+            eprintln!(
+                "{label} iter={iter}: non-aufbau veto #{}, drop={drop:.3e} (tol {tol:.1e})",
+                self.count
+            );
+        }
+        Ok(None)
+    }
+
+    /// Whether this iteration's orbital update must be the plain DIIS-loop step
+    /// (no second-order step, no level shift): the averaging step itself, or
+    /// the one that starts from the averaged, non-idempotent density.
+    pub(crate) fn plain_step(&self) -> bool {
+        matches!(
+            self.stage,
+            AveragingStage::Average | AveragingStage::LeaveAverage
+        )
+    }
+
+    /// Advance to the next stage at an orbital update, calling `reset_diis`
+    /// where the stage asks for it. Returns `(plain_step(), average the densities)`.
+    pub(crate) fn begin_step(&mut self, reset_diis: impl FnOnce()) -> (bool, bool) {
+        let plain = self.plain_step();
+        let (next, restart, average) = match self.stage {
+            AveragingStage::Idle => (AveragingStage::Idle, false, false),
+            AveragingStage::Average => (AveragingStage::LeaveAverage, true, true),
+            AveragingStage::LeaveAverage => (AveragingStage::DropAverage, true, false),
+            AveragingStage::DropAverage => (AveragingStage::Idle, true, false),
+        };
+        self.stage = next;
+        if restart {
+            reset_diis();
+        }
+        (plain, average)
+    }
+}
+
 /// RHF form of [`GradientVeto::apply`]: the gradient is `Xᵀ(FDS−SDF)X`, and a
 /// veto clears the DIIS history. Applied under every DIIS flavour: under
 /// ADIIS/EDIIS `veto_stalled_energy_diis` runs first, and its bound
@@ -2750,7 +2857,9 @@ fn solve_rhf_impl(
                 "TRAH-ITER-TRACE: iter={iter} E={energy:.12} |D|={dnorm:.12} err_max={err_max:.3e}"
             );
         }
-        if st.second_order_step(&inp, &mut jk, iter, energy, err_max)? {
+        if !st.aufbau_veto.plain_step()
+            && st.second_order_step(&inp, &mut jk, iter, energy, err_max)?
+        {
             continue;
         }
         st.diis_step(&inp, iter, energy, err_max, &mut phases)?;
@@ -3681,6 +3790,8 @@ struct RhfState {
     diis_fallback: Option<crate::result::DiisFallback>,
     /// Orbital-gradient veto state (`GradientVeto`): notice latch + count.
     grad_veto: GradientVeto,
+    /// Non-aufbau veto state (`AufbauVeto`) and its averaging step.
+    aufbau_veto: AufbauVeto,
     /// True until the first ADIIS/EDIIS history entry has been vetted.
     energy_diis_unchecked: bool,
     /// MOM reference: last accepted occupied MO block (None until armed).
@@ -3766,6 +3877,7 @@ impl RhfState {
             ),
             diis_fallback: None,
             grad_veto: GradientVeto::default(),
+            aufbau_veto: AufbauVeto::default(),
             energy_diis_unchecked: true,
             mom_ref: None,
             mon: crate::driver::ScfMonitor::new(),
@@ -3957,6 +4069,34 @@ impl RhfState {
         err_max
     }
 
+    /// [`AufbauVeto::apply`] on this iteration's Fock matrix and density. Not
+    /// where the occupation is non-aufbau by choice ([`aufbau_by_design`]).
+    fn veto_non_aufbau(
+        &mut self,
+        inp: &RhfInputs<'_, '_>,
+        conv_exit: Option<ScfExit>,
+        iter: usize,
+    ) -> Result<Option<ScfExit>, FerricError> {
+        let config = inp.config;
+        if !aufbau_by_design(config) {
+            return Ok(conv_exit);
+        }
+        let (f, d) = (&self.f, &self.d);
+        let drop_and_tol = || {
+            let (eps, _) = inp.diag.run(f)?;
+            let tol = crate::result::stationarity_tol(
+                config.energy_conv,
+                config.density_conv,
+                f.nrows(),
+                crate::result::eps_span(&eps),
+            );
+            let drop = crate::result::roothaan_model_drop(&eps, inp.nocc, 2.0, f, d);
+            Ok((drop, tol))
+        };
+        self.aufbau_veto
+            .apply(conv_exit, drop_and_tol, iter, "RHF", inp.ctx.is_root())
+    }
+
     /// The convergence and ladder decision.
     ///
     /// Density change primary, energy change as a loose bound (ferric's rule;
@@ -4011,6 +4151,7 @@ impl RhfState {
             is_root,
             &mut self.last_report,
         );
+        let conv_exit = self.veto_non_aufbau(inp, conv_exit, iter)?;
         // A converged exit after a mixed J/K build is refused: this iteration
         // is redone in f64 at the same density, from a clean DIIS history and
         // with ΔP/ΔE invalidated (see `crate::jk_ladder::JkExit`).
@@ -4762,6 +4903,7 @@ impl RhfState {
         } else {
             true
         };
+        let (plain_step, average) = self.aufbau_veto.begin_step(|| self.diis.reset());
         let extrapolate_t = phases.begin("diis_extrapolate");
         let mut f_new =
             self.diis
@@ -4780,7 +4922,9 @@ impl RhfState {
         // F, so an accepted solution never carries the shift.
         let diagonalize_t = phases.begin("diagonalize");
         let (eps, mut c) = with_blas_threads(opt_in_blas_threads(), || {
-            add_virtual_level_shift(inp, self.c_prev.as_ref(), err_max, &mut f_new);
+            if !plain_step {
+                add_virtual_level_shift(inp, self.c_prev.as_ref(), err_max, &mut f_new);
+            }
             inp.diag.run(&f_new)
         })?;
         phases.stop(diagonalize_t);
@@ -4811,7 +4955,12 @@ impl RhfState {
         }
 
         let density_t = phases.begin("density");
-        let d_new = self.occupy(inp, &c)?;
+        let mut d_new = self.occupy(inp, &c)?;
+        if average {
+            d_new = 0.5 * (&d_new + &self.d);
+            // Not `2 C_occ C_occᵀ` of any orbitals: DF-K takes the density.
+            self.d_occ = None;
+        }
         phases.stop(density_t);
         // Density change ΔP = D_new − D_old — the primary convergence signal
         // (consumed at the top of the next iteration by scf_converged). Unlike
