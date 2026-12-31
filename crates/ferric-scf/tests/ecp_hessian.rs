@@ -1,7 +1,7 @@
 //! Analytic RHF/UHF Hessian with effective core potentials (issue #285).
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test ecp_hessian
+//! cargo test -p ferric-scf --release --test ecp_hessian
 //! ```
 //!
 //! # What is tested, and what each anchor can and cannot see

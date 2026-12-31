@@ -74,7 +74,7 @@ fn refuse(cond: bool, msg: &str) -> PyResult<()> {
 ///     ``n_quad`` in {3, 5, 7}, default 7; ``cdd_tol`` default 0 keeps every
 ///     pseudo-MO; ``cdd_schwarz_thresh`` / ``cdd_pair_thresh`` are the paper's
 ///     exchange screens, default 0 = none; ``c_os`` default 1.3), or ``"rpa"``
-///     (full-rank PDEP-RPA, closed shell or UHF). A key the chosen method does
+///     (full-rank direct RPA, closed shell or UHF). A key the chosen method does
 ///     not read raises ``ValueError``. The MP2 methods are closed-shell only.
 ///
 ///     ``save_reference`` / ``read_reference`` / ``reference_file`` /
@@ -210,9 +210,9 @@ pub(crate) fn run_omega_ri(
                     ..Default::default()
                 };
                 let r = if emol.multiplicity == 1 {
-                    ferric_rpa::run_pdep_rpa_fitted_on(&dfbs, &rhf, &cfg, &fit)?
+                    ferric_rpa::run_pdep_rpa_energy_fitted_on(&dfbs, &rhf, &cfg, &fit)?
                 } else {
-                    ferric_rpa::run_u_pdep_rpa_fitted_on(&dfbs, &rhf, &cfg, &fit)?
+                    ferric_rpa::run_u_pdep_rpa_energy_on(&dfbs, &rhf, &cfg, &fit)?
                 };
                 out.e_corr = r.e_rpa;
             }

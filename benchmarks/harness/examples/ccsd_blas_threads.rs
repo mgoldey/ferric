@@ -10,7 +10,7 @@
 //! prints the full f64 bit pattern of the correlation energy so a last-bit
 //! difference is visible.
 //!
-//!   for bt in 1 2 4 8 12; do FERRIC_BLAS_THREADS=$bt OPENBLAS_NUM_THREADS=1 \
+//!   for bt in 1 2 4 8 12; do FERRIC_BLAS_THREADS=$bt \
 //!     cargo run --release -p ferric-benchmarks --example ccsd_blas_threads; done
 use std::time::Instant;
 

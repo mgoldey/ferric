@@ -30,8 +30,8 @@
 //!   cm^-1, symmetry and trans/rot diagnostics.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --release --test dispersion_frequencies
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --release --test dispersion_frequencies \
+//! cargo test -p ferric-cli --release --test dispersion_frequencies
+//! cargo test -p ferric-cli --release --test dispersion_frequencies \
 //!   -- --ignored --nocapture
 //! ```
 

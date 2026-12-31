@@ -3,7 +3,7 @@
 //! Runs only in the `validation` CI job (and on demand):
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo nextest run -p ferric-cc --test validation_uccsd \
+//! cargo nextest run -p ferric-cc --test validation_uccsd \
 //!     --run-ignored only -E 'binary(/^validation_/)'
 //! ```
 //!

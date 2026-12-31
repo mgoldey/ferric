@@ -3,7 +3,7 @@
 //! (`ferric_scf::hessian_df_stencil`, issue #290).
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --test df_hessian_stencil
+//! cargo test -p ferric-scf --test df_hessian_stencil
 //! ```
 //!
 //! # Oracle

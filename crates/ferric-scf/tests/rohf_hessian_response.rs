@@ -6,7 +6,7 @@
 //! `rohf_hessian`.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test rohf_hessian_response
+//! cargo test -p ferric-scf --release --test rohf_hessian_response
 //! ```
 //!
 //! # What is compared to what

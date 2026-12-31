@@ -26,7 +26,7 @@ probe conventions (@sec:reaction-field-probe-conventions) and the per-iteration 
 | Entry point | Location |
 |---|---|
 | Rust | `ferric-pcm/src/lib.rs::pcm_step`, `ferric-pcm/src/potential.rs::{solute_potential_at_tesserae,build_reaction_field_operator,solute_potential_at_tesserae_smeared,build_reaction_field_operator_smeared}`, `ferric-scf/src/driver.rs::solvent_terms` |
-| CLI | `[pcm]` with `kind` = `rhf`, `uhf`, `rohf`, `ksdft` or `pdep-rpa` for `task = "energy"`, and the first four for `task = "optimize"` |
+| CLI | `[pcm]` with `kind` = `rhf`, `uhf`, `rohf`, `ksdft`, `rpa` or `pdep-rpa` for `task = "energy"`, and the first four for `task = "optimize"` |
 | Python | `solvent=` |
 
 ## The potential, the operator and the energy {#reaction-field-potential-operator-energy}

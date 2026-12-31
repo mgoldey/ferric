@@ -2,7 +2,7 @@
 //! `ferric_scf::hessian::uks_moving_grid_hessian`.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test uks_moving_grid_hessian -- --include-ignored
+//! cargo test -p ferric-scf --release --test uks_moving_grid_hessian -- --include-ignored
 //! ```
 //!
 //! # What is compared to what

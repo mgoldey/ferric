@@ -246,6 +246,7 @@ so a cell that finishes has reproduced its reference value.
 | [03 solvent and QM/MM](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/03_solvent_and_qmmm.ipynb) | IEF-PCM solvation and a QM/MM water dimer |
 | [04 periodic H2](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/04_periodic_h2.ipynb) | k-point HF with analytic forces and stress, checked by finite difference |
 | [05 ML features](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/05_ml_features.ipynb) | the NPZ feature bundle for three molecules |
+| [06 RPA from first principles](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/06_rpa_from_first_principles.ipynb) | the dRPA energy of water in numpy by three formulas, then mode truncation, imaginary time and RPAx, each checked against ferric |
 
 The 3-D views come from `ferric.viz`, which imports
 [py3Dmol](https://pypi.org/project/py3Dmol/) only when a view is drawn:
@@ -260,8 +261,8 @@ The repository has one input file per method under `examples/`, indexed in
 
 ```bash
 git clone https://github.com/mgoldey/ferric && cd ferric
-OPENBLAS_NUM_THREADS=1 ferric examples/water-rimp2.toml
-OPENBLAS_NUM_THREADS=1 ferric examples/water-attmp2.toml   # attenuated MP2, ω = 0.420 Å⁻¹
+ferric examples/water-rimp2.toml
+ferric examples/water-attmp2.toml   # attenuated MP2, ω = 0.420 Å⁻¹
 ```
 
 If you built from source rather than installing the wheel, replace `ferric` with

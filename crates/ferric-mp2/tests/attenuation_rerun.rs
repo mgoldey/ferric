@@ -6,7 +6,7 @@
 //!
 //! Sweep (ignored; one machine-readable `ROW` line per point):
 //!   SWEEP_MOLS=h2o,n2 SWEEP_BASIS=aug-cc-pvdz SWEEP_C6=1 \
-//!   SWEEP_OMEGAS=0,0.1,0.42 OPENBLAS_NUM_THREADS=1 cargo test --release \
+//!   SWEEP_OMEGAS=0,0.1,0.42 cargo test --release \
 //!   -p ferric-mp2 --test attenuation_rerun attn_sweep -- --ignored --nocapture
 //! `ω = 0` means `Operator::coulomb()`. `SWEEP_FROZEN_CORE=n` (default 0) sets
 //! `RiMp2Config::frozen_core`; the relaxed α refuses n > 0, so a nonzero value

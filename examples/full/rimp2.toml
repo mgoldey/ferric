@@ -110,6 +110,9 @@ frozen_core = 0          # frozen occupied orbitals: integer, "auto", true (= au
 # lr_aux_threshold: smaller fitting set of the long-range numbers; not read here: rs-mp2-rpa with formulation = "lr-rings" only
 # lr_local_fit: local fit of the long-range coefficients, [inner, outer] in Angstrom; needs lr_aux_threshold; with lr_propagator the long-range part is faster for straight chains beyond about 24 carbons; not read here: rs-mp2-rpa with lr_aux_threshold only
 # lr_propagator: fade of the occupied propagator of the imaginary-time response, [inner, outer] in Angstrom; needs lr_local_fit; not read here: rs-mp2-rpa with lr_local_fit only
+# rpa_route: log-det | laplace[:N] (N = 3, 5, 7) | imaginary-time | plasmon; not read here: drpa only
+# rpa_local_fit: local fit of the imaginary-time route, [inner, outer] in Angstrom; not read here: drpa with rpa_route = "imaginary-time" only
+# rpa_propagator: fade of the occupied propagator, [inner, outer] in Angstrom; needs rpa_local_fit; not read here: drpa with rpa_local_fit only
 # kappa = 1.45  # kappa-regularized MP2, Hartree^-1; unset: plain MP2
 # reference: uhf | rohf; not read here: open-shell rimp2 energies only
 # c_os: opposite-spin scale; not read here: scs-mp2, scs-mp2-2terfc and laplace-sos-mp2 only

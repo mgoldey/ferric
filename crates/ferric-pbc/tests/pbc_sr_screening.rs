@@ -34,7 +34,7 @@
 //!
 //! The measurement (ignored; release, serial, quiet box):
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 scripts/ferric-limited -- cargo test --release -p ferric-pbc \
+//! scripts/ferric-limited -- cargo test --release -p ferric-pbc \
 //!     --test pbc_sr_screening -- --ignored --nocapture sr_screening_table
 //! ```
 //! `FERRIC_PBC_SR_STUDY=h2,tri` restricts the systems (default: h2,tri,h2o;

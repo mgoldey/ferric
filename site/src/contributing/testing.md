@@ -31,13 +31,13 @@ A libxc that was not installed by `scripts/install-libxc.sh` must also be on
 ## Rust tests
 
 ```bash
-OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf      # one crate
-OPENBLAS_NUM_THREADS=1 cargo test --workspace        # everything not ignored
+cargo test -p ferric-scf      # one crate
+cargo test --workspace        # everything not ignored
 ```
 
-Keep `OPENBLAS_NUM_THREADS` at 1. OpenBLAS threads inside rayon workers cause
-crashes and slowdowns. `.cargo/config.toml` sets it when your shell does not;
-the prefix matters only if your shell exports a larger value.
+`.cargo/config.toml` sets `OPENBLAS_NUM_THREADS` to 1 when your shell does not.
+Do not export a larger value: OpenBLAS threads inside rayon workers cause crashes
+and slowdowns.
 
 `make -C examples` runs every example input with a release build, and
 `make -C examples small` runs the small ones and checks their energies.
@@ -54,14 +54,14 @@ To run the tiered tests of one crate, install
 [cargo-nextest](https://nexte.st/) and use:
 
 ```bash
-OPENBLAS_NUM_THREADS=1 cargo nextest run --run-ignored only \
+cargo nextest run --run-ignored only \
     -E "($(scripts/ci_test_tiers.py filter)) & package(ferric-mp2)"
 ```
 
 To run one validation file:
 
 ```bash
-OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-scf --test validation_rsh_omega -- --ignored
+cargo test --release -p ferric-scf --test validation_rsh_omega -- --ignored
 ```
 
 Mark a new test that takes more than 10 s with the exact tier text given in the
@@ -81,7 +81,7 @@ Create the environment once, then compile the extension into it:
 ```bash
 uv sync --frozen --extra dev --extra build --no-install-project --inexact
 uv run --no-sync maturin develop --release
-OPENBLAS_NUM_THREADS=1 uv run --no-sync pytest crates/ferric-python/tests \
+uv run --no-sync pytest crates/ferric-python/tests \
     --ignore=crates/ferric-python/tests/test_derivation_scripts.py -q
 ```
 

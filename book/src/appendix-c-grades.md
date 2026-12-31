@@ -20,7 +20,7 @@ The grades are those of `site/src/reference/validation.md`, which is the authori
 
 The Energy column is the kind's grade. `task = "optimize"` and `task = "frequencies"` are graded separately by the certificate (`TASK_KIND_ROWS` and `TASK_KIND_GRADE_CAPS` in the `ferric-core` certificate module): a task row takes the lower of the kind's grade and its ceiling, and a task with no row is not graded. `task = "md"` is not graded. The Chapters column comes from the registry's routes for the kind; a kind with no route shows its family name.
 
-33 kinds: 17 Proven, 13 Proven (narrow), 3 Smoke.
+36 kinds: 18 Proven, 15 Proven (narrow), 3 Smoke.
 
 | `method.kind` | Chapters | Python | Energy | `optimize` | `frequencies` |
 |---|---|---|---|---|---|
@@ -37,6 +37,7 @@ The Energy column is the kind's grade. `task = "optimize"` and `task = "frequenc
 | `scs-mp2-2terfc` | [10](10-mp2/index.md), [15](15-correlated-gradients/index.md) | `run_scs_mp2_2terfc`, `run_optimize(method="scs-mp2-2terfc")`, `run_frequencies(method="scs-mp2-2terfc")` (RHF or UHF) | Proven (narrow) | Proven (narrow) | not graded |
 | `laplace-mp2` | [6](06-density-fitting/index.md) | `run_laplace_mp2` | Proven | not graded | not graded |
 | `laplace-sos-mp2` | [6](06-density-fitting/index.md) | `run_laplace_sos_mp2` | Proven | not graded | not graded |
+| `rpa` | [6](06-density-fitting/index.md), [18](18-rpa/index.md), [22](22-implicit-solvation/index.md) | `run_rpa` (closed shell; `with_gradient=True` returns the analytic gradient), `run_u_rpa` (open shell, UHF or ROHF, energy only), `run_optimize(method="rpa")`, `run_frequencies(method="rpa")` | Proven | Proven | Proven (narrow) |
 | `pdep-rpa` | [6](06-density-fitting/index.md), [18](18-rpa/index.md), [21](21-polarizabilities/index.md), [22](22-implicit-solvation/index.md), [25](25-dispersion/index.md) | `run_pdep_rpa` (closed shell; `with_gradient=True` returns the analytic gradient), `run_u_pdep_rpa` (open shell, UHF or ROHF, energy only), `run_optimize(method="pdep-rpa")`, `run_frequencies(method="pdep-rpa")` | Proven | Proven | Proven (narrow) |
 | `rs-mp2-rpa` | [6](06-density-fitting/index.md), [26](26-rs-mp2-rpa/index.md) | `run_rs_mp2_rpa` | Proven | not graded | not graded |
 | `gw` | [18](18-rpa/index.md), [20](20-gw-bse/index.md) | `run_gw`, `run_u_gw` | Proven (narrow) | not graded | not graded |
@@ -46,8 +47,10 @@ The Energy column is the kind's grade. `task = "optimize"` and `task = "frequenc
 | `ccd` | [16](16-coupled-cluster/index.md) | `run_ccd` | Proven (narrow) | not graded | not graded |
 | `ccsd(t)` | [16](16-coupled-cluster/index.md) | `run_ccsd_t` (UHF + UCCSD(T) when multiplicity > 1) | Proven (narrow) | not graded | not graded |
 | `eom-ccsd` | [16](16-coupled-cluster/index.md) | `run_eom_ccsd` | Proven (narrow) | not graded | not graded |
+| `cc2` | [16](16-coupled-cluster/index.md) | `run_cc2` | Proven (narrow) | not graded | not graded |
+| `adc2` | [16](16-coupled-cluster/index.md) | `run_adc2` | Proven (narrow) | not graded | not graded |
 | `linlccd` | [16](16-coupled-cluster/index.md) | `run_linlccd` | Proven (narrow) | not graded | not graded |
-| `drpa` | [18](18-rpa/index.md) | `run_drpa`, `run_drpa_scan` (local ε scan) | Proven (narrow) | not graded | not graded |
+| `drpa` | [18](18-rpa/index.md), [26](26-rs-mp2-rpa/index.md) | `run_rpa`, `run_drpa`, `run_drpa_scan` (local ε scan) | Proven (narrow) | not graded | not graded |
 | `rpax` | [18](18-rpa/index.md) | `run_rpax` (closed shell), `run_u_rpax` (UHF) | Proven (narrow) | not graded | not graded |
 | `wb97x-l-v` | [10](10-mp2/index.md), [16](16-coupled-cluster/index.md) | `run_double_hybrid(kind="wb97x-l-v")` | Proven (narrow) | not graded | not graded |
 | `b2plyp` | [10](10-mp2/index.md), [16](16-coupled-cluster/index.md), [25](25-dispersion/index.md) | `run_double_hybrid(kind="b2plyp")` | Proven | not graded | not graded |

@@ -5,7 +5,7 @@
 //! thread-safe):
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-xtb --features xtb --test xtb_opt_freq
+//! cargo test -p ferric-xtb --features xtb --test xtb_opt_freq
 //! ```
 
 #![cfg(feature = "xtb")]

@@ -114,7 +114,7 @@ n_quad = 20                             # frequency quadrature points
 quadrature = "elliptic"                 # elliptic (RPA energies and gradients) | gauss-legendre | minimax | chebyshev-tan
 trunc_thresh = 0.0                      # PDEP truncation; 0 = full rank
 chi0_sparsity = "dense"                 # dense | boys[:thresh][@radius]
-run_diagnostics = false                 # print PDEP diagnostics
+run_diagnostics = false                 # also print the RI-dRPA check energy
 export_eigpot_prefix = "target/h2-rpa"  # write <prefix>_eigpot_NNN.cube [minimal input]
 export_eigpot_count = 10                # eigenpotentials written
 cube_spacing = 0.2                      # grid step, Bohr
@@ -139,7 +139,7 @@ allow_partial_npz = false               # exit 0 although a requested property f
 c6_source = "ts"                        # 
 c6_partition = "becke"                  # 
 # u0: scale of the gauss-legendre and chebyshev-tan maps (Hartree); not read here: read by gauss-legendre and chebyshev-tan only
-# gradient: fd | analytic; not read here: pdep-rpa with task = "optimize" or "frequencies" only
+# gradient: fd | analytic; not read here: rpa and pdep-rpa with task = "optimize" or "frequencies" only
 # eigensolver_conv_thresh: deprecated (alias davidson_conv_thresh); not read here: has no effect and warns: the static eigensolve does not iterate
 # xc = "PBE"  # Kohn-Sham reference functional; unset: Hartree-Fock reference
 

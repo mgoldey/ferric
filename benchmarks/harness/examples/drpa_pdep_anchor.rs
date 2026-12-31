@@ -22,7 +22,7 @@
 //! for hydrocarbons; other molecules get a wrong frozen-core count.
 //!
 //! Run (from the repo root, single BLAS thread, under scripts/ferric-limited):
-//!   OPENBLAS_NUM_THREADS=1 FERRIC_TIMING=1 cargo run --release \
+//!   FERRIC_TIMING=1 cargo run --release \
 //!     -p ferric-benchmarks --example drpa_pdep_anchor -- \
 //!     testdata/molecules/alkane_8.xyz anchor
 //!

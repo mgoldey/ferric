@@ -17,7 +17,7 @@
 //! (-0.4727, +10.2999, +5.5296) -- and STO-3G is the cheapest such case, so
 //! this runs as a normal (non-`#[ignore]`d) regression gate.
 //!
-//! Run: OPENBLAS_NUM_THREADS=1 cargo test -p ferric-gw --release \
+//! Run: cargo test -p ferric-gw --release \
 //!        --test rpax_alpha_diagonal_guard -- --nocapture
 
 use ferric_core::basis;

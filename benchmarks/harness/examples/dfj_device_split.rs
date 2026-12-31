@@ -33,7 +33,7 @@
 //! is printed. Run nothing alongside.
 //!
 //!   flock /tmp/ferric-gpu.lock env CUDA_VISIBLE_DEVICES=0 FERRIC_GPU_MEM_GB=7 \
-//!     FERRIC_MOL=alkane_20 OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=6 \
+//!     FERRIC_MOL=alkane_20 RAYON_NUM_THREADS=6 \
 //!     cargo run --release -p ferric-benchmarks --features test-seams --example dfj_device_split
 //!
 //! Without `--features test-seams` this builds to a stub that says so.

@@ -458,7 +458,7 @@ fn a_held_incumbent_makes_the_rpa_path_refuse() {
     //
     // The refusing plane must be THIS preflight's label.
     assert!(
-        msg.contains("PDEP-RPA preflight") && msg.contains("[in-core]"),
+        msg.contains("RPA preflight") && msg.contains("[in-core]"),
         "the REFUSING plane must be ferric-rpa's own preflight gate, not a \
          downstream one -- otherwise this crate's gate could be purely \
          advisory and this test would not notice: {msg}"

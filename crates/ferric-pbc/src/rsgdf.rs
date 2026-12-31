@@ -3074,7 +3074,10 @@ impl RsGdf {
         let clock = StageClock::start();
         source.g0.subtract_metric(&mut j2);
         let asym_j2 = max_abs_asym(&j2);
-        let j2 = 0.5 * (&j2 + &j2.t());
+        // Assigned, not shadowed: the unsymmetrised metric is freed here. The
+        // ledger reserves four naux² matrices for the solve below, `eigh_dc`'s
+        // four with this one as its input.
+        j2 = 0.5 * (&j2 + &j2.t());
         timings.stop("rsgdf G=0 + symmetrise", &clock);
 
         // --- The metric solve, then B = (J3 W)ᵀ.

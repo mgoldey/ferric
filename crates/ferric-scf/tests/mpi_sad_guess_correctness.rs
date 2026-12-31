@@ -34,7 +34,7 @@
 //! mirroring `mpi_direct_jk_correctness.rs`'s assertion style.
 //!
 //! Build the test binary, then launch it:
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --features mpi \
+//!   cargo test -p ferric-scf --features mpi \
 //!       --test mpi_sad_guess_correctness --no-run
 //!   mpirun -np 1 <path-to-test-binary> --nocapture --test-threads=1
 //!   mpirun -np 2 <path-to-test-binary> --nocapture --test-threads=1

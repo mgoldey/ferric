@@ -19,7 +19,7 @@
 //!     path, which must match to the tolerance documented below.
 //!
 //! Build the test binary, then launch it:
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-mp2 --features mpi \
+//!   cargo test -p ferric-mp2 --features mpi \
 //!       --test mpi_rimp2_banding --no-run
 //!   mpirun -np 2 <path-to-test-binary> --nocapture --test-threads=1
 //!
@@ -370,7 +370,7 @@ fn mpi_rimp2_cross_rank_agreement_benzene() {
 /// alkane_10/cc-pVDZ-RI's B_ov is tens of MiB, a clear, isolable chunk.
 ///
 /// `#[ignore]` — run explicitly under mpirun:
-///   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-mp2 --features mpi \
+///   cargo test -p ferric-mp2 --features mpi \
 ///       --test mpi_rimp2_banding --no-run
 ///   mpirun -np 1 <bin> mpi_rimp2_band_memory_probe --ignored --nocapture --test-threads=1
 ///   mpirun -np 2 <bin> mpi_rimp2_band_memory_probe --ignored --nocapture --test-threads=1

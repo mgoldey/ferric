@@ -121,7 +121,7 @@ agree to 1.6e-7. How the exchange builders scale with system size:
 | SCF and DFT | RHF/UHF/ROHF, RKS/UKS/ROKS via libxc (LDA to meta-GGA, range-separated hybrids, VV10, D3(BJ)), analytic gradients, optimization, frequencies (analytic Hessian for RHF/UHF/ROHF and RKS/UKS LDA/GGA; finite differences otherwise), PCM/COSMO solvation | [SCF and DFT](https://matthew.thegoldeys.com/ferric/methods/scf.html) |
 | MP2 family | RI-MP2, attenuated MP2, SCS-MP2 and SCS-MP2(2terfc), OO-MP2, Laplace and SOS-MP2, MP3, local MP2, MP2-V | [The MP2 family](https://matthew.thegoldeys.com/ferric/methods/mp2.html) |
 | Coupled cluster | CCD, CCSD, CCSD(T), LinLCCD, double hybrids | [Coupled cluster](https://matthew.thegoldeys.com/ferric/methods/cc.html) |
-| Response | PDEP-RPA, GW (G0W0, COHSEX, evGW), BSE-TDA, TDDFT/TDA, polarizabilities and C6 | [RPA and GW](https://matthew.thegoldeys.com/ferric/methods/rpa-gw.html) |
+| Response | RPA, GW (G0W0, COHSEX, evGW), BSE-TDA, TDDFT/TDA, polarizabilities and C6 | [RPA and GW](https://matthew.thegoldeys.com/ferric/methods/rpa-gw.html) |
 | Constrained DFT | charge/spin constraints, electron-transfer couplings | [Constrained DFT](https://matthew.thegoldeys.com/ferric/methods/cdft.html) |
 | Embedding | QM/MM with link atoms, smeared and polarizable charges | [QM/MM](https://matthew.thegoldeys.com/ferric/using/qmmm.html) |
 
@@ -215,9 +215,9 @@ that use the terf or terfc operator need their interpolation tables:
   [QM/MM](https://matthew.thegoldeys.com/ferric/using/qmmm.html).
 - **Files for other codes:** `ferric.molden` and `ferric.fcidump` write Molden
   and FCIDUMP files. See [Export](https://matthew.thegoldeys.com/ferric/using/export.html).
-- **Jupyter:** five notebooks in [`examples/notebooks/`](examples/notebooks/)
+- **Jupyter:** six notebooks in [`examples/notebooks/`](examples/notebooks/)
   cover a first run, orbitals and the ESP, solvent and QM/MM, a periodic cell,
-  and ML features.
+  ML features, and RPA built step by step from the integrals.
 - **Coming from PySCF:** [For PySCF users](https://matthew.thegoldeys.com/ferric/using/pyscf-users.html)
   maps the common calls.
 - **Agents:** ferric has no MCP server of its own. smeltery ships one
@@ -309,7 +309,7 @@ export LIBINT2_PREFIX=~/.local/libint2-2.13.1
 scripts/install-libxc.sh ~/.local/libxc-7.0.0        # libxc 7.0.0 from source, minutes
 cargo build --release
 ./target/release/ferric examples/water-rhf.toml
-OPENBLAS_NUM_THREADS=1 cargo test --workspace
+cargo test --workspace
 ```
 
 ## Help and contributing

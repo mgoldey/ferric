@@ -7,7 +7,7 @@
 //! for the artifact hypotheses and the mutation ledger.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release \
+//! cargo test -p ferric-scf --release \
 //!     --test validation_ks_moving_grid_hessian -- --ignored --nocapture
 //! ```
 

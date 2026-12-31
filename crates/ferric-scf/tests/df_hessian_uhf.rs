@@ -3,7 +3,7 @@
 //! `ferric_scf::hessian::uhf_hessian`) against INDEPENDENT constructions.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test df_hessian_uhf
+//! cargo test -p ferric-scf --release --test df_hessian_uhf
 //! ```
 //!
 //! # What is compared to what

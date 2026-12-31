@@ -1,7 +1,7 @@
 //! The pair-major RI-JK tensor (`ferric_scf::df_pair`) on several MPI ranks.
 //!
 //! Launch under `mpirun` at np = 1, 2, 3 (the CI `mpi` job does):
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --features mpi \
+//!   cargo test -p ferric-scf --features mpi \
 //!       --test mpi_pair_major --no-run
 //!   mpirun -np 2 <path-to-test-binary> --nocapture --test-threads=1
 //!

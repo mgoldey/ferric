@@ -24,7 +24,7 @@
 //! `reference/pbc/bench/toml_ri`.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-pbc --example grid_ladder_diag -- \
+//! cargo run --release -p ferric-pbc --example grid_ladder_diag -- \
 //!     --mode fixed --cell dryice --dm /path/d.bin --grid ssf:150:590 --grid becke:150:590:16
 //! ```
 

@@ -8,7 +8,7 @@
 //! radial rule accurate much further out — and a free H atom, whose density is
 //! the most diffuse per unit of it, is the worst case.
 //!
-//!   OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-rpa \
+//!   cargo test --release -p ferric-rpa \
 //!       --test measure_volume_grid_convergence -- --ignored --nocapture
 
 use std::collections::BTreeMap;

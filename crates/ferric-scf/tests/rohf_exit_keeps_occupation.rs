@@ -28,7 +28,7 @@
 //!    Before the fix the MOM run's β occupied/virtual π energies are swapped.
 //! 3. The semi-canonical β gap is positive (−0.0264 Ha before the fix).
 //!
-//! Run: `OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test
+//! Run: `cargo test -p ferric-scf --release --test
 //! rohf_exit_keeps_occupation`
 
 use ferric_core::basis;

@@ -3656,6 +3656,38 @@ class CcResult:
         (the (T) classes by occupied spins), in Hartree."""
         ...
 
+class Cc2Result:
+    """Result of a CC2 ground-state calculation (``run_cc2``)."""
+
+    @property
+    def certificate(self) -> dict[str, Any]:
+        """Validation certificate (schema of ``RhfResult.certificate``),
+        ``capability`` ``"cc2"``."""
+        ...
+
+    @property
+    def rhf_energy(self) -> float: ...
+    @property
+    def correlation_energy(self) -> float:
+        """CC2 correlation energy (Hartree)."""
+        ...
+    @property
+    def mp2_correlation_energy(self) -> float:
+        """RI-MP2 correlation energy of the same integrals (Hartree)."""
+        ...
+    @property
+    def total_energy(self) -> float:
+        """``rhf_energy + correlation_energy`` (Hartree)."""
+        ...
+    @property
+    def iterations(self) -> int:
+        """Iterations the singles took."""
+        ...
+    @property
+    def t1(self) -> NDArray[np.float64]:
+        """Singles amplitudes ``t1[i, a]`` (active occupied x virtual)."""
+        ...
+
 class Adc2Result:
     """Result of a strict ADC(2) singlet calculation (``run_adc2``)."""
 
@@ -3774,6 +3806,53 @@ class EomCcsdResult:
         ...
     def r2(self, k: int) -> NDArray[np.float64]:
         """Doubles part ``r2[i, j, a, b]`` (alpha-beta amplitude) of root ``k``."""
+        ...
+
+class RpaResult:
+    """Full-rank direct RPA on a Hartree-Fock reference (run_rpa, run_u_rpa)."""
+
+    @property
+    def certificate(self) -> dict[str, Any]:
+        """Validation certificate (schema of ``RhfResult.certificate``), capability
+        ``"drpa"``. A Laplace route is listed in ``approximations``."""
+        ...
+
+    @property
+    def rhf_energy(self) -> float:
+        """Energy of the reference: RHF, or the UHF / ROHF one of run_u_rpa."""
+        ...
+
+    @property
+    def e_rpa(self) -> float:
+        """RPA correlation energy, without ``e_singles``."""
+        ...
+
+    @property
+    def e_singles(self) -> float | None:
+        """Second-order singles energy of a ROHF reference, included in
+        ``total_energy``; None for RHF and UHF."""
+        ...
+
+    @property
+    def total_energy(self) -> float: ...
+    @property
+    def route(self) -> str:
+        """``"log-det"``, ``"laplace:N"``, ``"imaginary-time"`` or ``"plasmon"``."""
+        ...
+
+    @property
+    def quad_freqs(self) -> NDArray[np.float64]:
+        """Imaginary frequencies of the integral (Hartree); empty for "plasmon"."""
+        ...
+
+    @property
+    def quad_weights(self) -> NDArray[np.float64]:
+        """Weights of ``quad_freqs``."""
+        ...
+
+    def gradient(self) -> NDArray[np.float64] | None:
+        """Analytic nuclear gradient of ``total_energy`` (natoms, 3;
+        Hartree/Bohr); None unless run with ``with_gradient=True``."""
         ...
 
 class PdepRpaResult:
@@ -6649,7 +6728,8 @@ def run_optimize(
       `r0_nonbonded` in Å and `c_os` / `c_ss` with the defaults and basis rules of
       `run_scs_mp2_2terfc`; the other kwargs as for "rimp2". `r0_bonded` and
       `r0_nonbonded` raise for every other method.
-    - "pdep-rpa": closed-shell RHF + RI-dRPA (Coulomb), the CLI's `[rpa]` optimize
+    - "rpa": closed-shell RHF + RI-dRPA (Coulomb) with every mode kept. "pdep-rpa" is
+      the same route and also reads `trunc_thresh`: the CLI's `[rpa]` optimize
       route. `auxbasis` as for "rimp2"; `frozen_core`, `memory_budget_gb`, `n_quad` and
       `quadrature` as in `run_pdep_rpa` (20 points, "elliptic"). The reference RHF is
       exact four-centre and follows `scf_max_iter`, `scf_energy_conv`,
@@ -6905,7 +6985,14 @@ def run_frequencies(
     scf_eri: Literal["auto", "direct", "incore"] | None = None,
     scf_relativistic: Literal["x2c1e"] | None = None,
     method: Literal[
-        "scf", "pdep-rpa", "att-rimp2", "rimp2", "scs-mp2", "oo-rimp2", "scs-mp2-2terfc"
+        "scf",
+        "rpa",
+        "pdep-rpa",
+        "att-rimp2",
+        "rimp2",
+        "scs-mp2",
+        "oo-rimp2",
+        "scs-mp2-2terfc",
     ] = "scf",
     auxbasis: str | None = None,
     frozen_core: int | str | None = None,
@@ -6937,7 +7024,7 @@ def run_frequencies(
     arguments, geometry, `delta` and build reuses the stored ones, giving a Hessian
     bit-identical to an uninterrupted run. Anything else in the file raises.
 
-    `method="pdep-rpa"`: closed-shell RHF + RI-dRPA frequencies, central differences
+    `method="rpa"` (or `"pdep-rpa"`, which also reads `trunc_thresh`): closed-shell RHF + RI-dRPA frequencies, central differences
     (`delta`, `scf_warm_start`) of the RPA nuclear gradient (6 N_atoms gradients,
     `.hessian_source` "finite-difference"). `auxbasis`, `frozen_core`,
     `rpa_gradient`, `n_quad`, `quadrature` and `trunc_thresh` are as in
@@ -8965,6 +9052,41 @@ def run_ccsd(
     """
     ...
 
+def run_cc2(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet | None = None,
+    frozen_core: int | str | None = None,
+    k_builder: str | None = None,
+    memory_budget_gb: float | None = None,
+    scf_max_iter: int | None = None,
+    scf_energy_conv: float | None = None,
+    scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
+    scf_ri_k_local: float | None = None,
+) -> Cc2Result:
+    """CC2 ground-state energy of a closed-shell RHF reference.
+
+    Keeps the CCSD singles equation and takes the doubles to first order in
+    the integrals dressed by the singles (Christiansen, Koch and Jørgensen,
+    Chem. Phys. Lett. 243, 409 (1995)), with RI integrals from
+    ``auxbasis``. Each iteration costs ``O(no^2 nv^2 naux)``, as RI-MP2
+    does; the doubles are formed a block at a time and never stored. The
+    singles are converged to 1e-8 and the energy to 1e-9 Hartree. Closed
+    shell only; no gradient and no excitation energies (see `run_adc2`).
+
+    With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
+    the one `run_rhf` solves.
+    `frozen_core` counts orbitals of the valence occupied space, after the ECP has
+    removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+    """
+    ...
+
 def run_adc2(
     mol: Molecule,
     basis_set: BasisSet,
@@ -9188,6 +9310,149 @@ def run_ccsd_t(
     """
     ...
 
+def run_rpa(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet | None = None,
+    *,
+    route: str | None = None,
+    local_fit: tuple[float, float] | None = None,
+    propagator: tuple[float, float] | None = None,
+    frozen_core: int | str | None = None,
+    n_quad: int | None = None,
+    quadrature: str | None = None,
+    u0: float | None = None,
+    k_builder: str | None = None,
+    df_j_aux: str | BasisSet | None = None,
+    df_k_aux: str | BasisSet | None = None,
+    memory_budget_gb: float | None = None,
+    point_charges: list[tuple[float, float, float, float]] | None = None,
+    external_field: tuple[float, float, float] | None = None,
+    solvent: float | str | None = None,
+    pcm_lebedev_order: int | None = None,
+    scf_max_iter: int | None = None,
+    scf_energy_conv: float | None = None,
+    scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
+    scf_ri_k_local: float | None = None,
+    with_gradient: bool = False,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
+) -> RpaResult:
+    """Direct RPA (dRPA) correlation energy on a closed-shell RHF reference, with
+    nothing truncated: the RI approximation and the frequency grid are the only
+    ones. Total energy = E_RHF + E_c^RPA.
+
+    ``route`` picks how the one energy is computed:
+
+    - "log-det" (default): the imaginary-frequency integral of
+      ln det(1 + Pi) - tr Pi in the auxiliary basis.
+    - "laplace" (7 points) or "laplace:N" (N = 3, 5, 7): the same integral with
+      the energy denominator as a sum of exponentials in imaginary time, used at
+      the low frequencies its points cover, with the exact denominator above
+      them. Same cost as "log-det".
+    - "imaginary-time": the same integral with the whole response function
+      summed over 12 to 30 imaginary times. ``local_fit=(inner, outer)`` fits
+      each localized occupied orbital on the auxiliary shells near it: whole
+      within ``inner`` Angstrom of its centre, absent beyond ``outer``.
+      ``propagator=(inner, outer)`` does the same for the pairs of occupied
+      orbitals and needs ``local_fit``. Both are approximations, off unless
+      given; (6, 9) with (8, 10) changed octane / def2-SVP by 2.2e-6 Hartree.
+    - "plasmon": half the sum of the RPA excitation energies minus their
+      uncoupled values, from one dense eigenvalue problem over all (occupied,
+      virtual) pairs. No frequency grid. For small molecules: memory grows as
+      N^4 and time as N^6. A run over the memory budget raises MemoryError
+      before the SCF.
+
+    ``n_quad`` / ``quadrature`` / ``u0`` set the frequency grid as in
+    run_pdep_rpa (default: the 20-point elliptic rule) and raise with "plasmon".
+    ``frozen_core``, the environment, SCF and reference-file keywords are
+    run_pdep_rpa's. ``with_gradient=True`` adds the analytic nuclear gradient
+    (``result.gradient()``) for route "log-det", with run_pdep_rpa's conditions
+    on the reference. Everything after ``auxbasis`` is keyword-only.
+
+    run_pdep_rpa also computes the dielectric eigenmodes and can truncate them.
+    run_drpa solves the same energy by the ring amplitude equations.
+    """
+    ...
+
+def run_u_rpa(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet | None = None,
+    *,
+    route: str | None = None,
+    reference: str | None = None,
+    frozen_core: int | str | None = None,
+    n_quad: int | None = None,
+    quadrature: str | None = None,
+    u0: float | None = None,
+    k_builder: str | None = None,
+    df_j_aux: str | BasisSet | None = None,
+    df_k_aux: str | BasisSet | None = None,
+    memory_budget_gb: float | None = None,
+    scf_max_iter: int | None = None,
+    scf_energy_conv: float | None = None,
+    scf_density_conv: float | None = None,
+    scf_ri_k_local: float | None = None,
+    scf_mom_after_iter: int | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
+) -> RpaResult:
+    """run_rpa for an open shell: direct RPA from the spin-summed response
+    Pi_alpha + Pi_beta on a UHF reference (default) or a ROHF one
+    (``reference="rohf"``, whose second-order singles are ``e_singles`` and part
+    of ``total_energy``). ``route`` (all but "imaginary-time"), the grid and the
+    reference keywords are run_rpa's; ``scf_mom_after_iter`` is run_uhf's mom_after_iter. No gradient.
+    For the dielectric eigenmodes, their truncation, or a starting density use
+    run_u_pdep_rpa.
+    """
+    ...
+
+def run_laplace_rpa(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet | None = None,
+    *,
+    n_laplace: int = 7,
+    **kwargs: Any,
+) -> RpaResult:
+    """``run_rpa(route="laplace:N")`` with N = ``n_laplace`` (3, 5 or 7): the RPA
+    energy with the energy denominator as a sum of exponentials in imaginary
+    time. Dense matrices, nothing local or truncated. Every other keyword of
+    run_rpa is accepted.
+    """
+    ...
+
+def run_imaginary_time_rpa(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet | None = None,
+    **kwargs: Any,
+) -> RpaResult:
+    """``run_rpa(route="imaginary-time")``: the RPA energy with the response
+    function summed over imaginary times. ``local_fit`` and ``propagator``,
+    windows in Angstrom, make it local; without them nothing is left out. Every
+    other keyword of run_rpa is accepted.
+    """
+    ...
+
+def run_plasmon_rpa(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet | None = None,
+    **kwargs: Any,
+) -> RpaResult:
+    """``run_rpa(route="plasmon")``: the RPA energy from the RPA excitation
+    energies, with no frequency grid. For small molecules. Every other keyword
+    of run_rpa is accepted, except the grid's.
+    """
+    ...
+
 def run_pdep_rpa(
     mol: Molecule,
     basis_set: BasisSet,
@@ -9243,12 +9508,16 @@ def run_pdep_rpa(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     scf_ri_k_local: float | None = None,
+    chi0_backend: str | None = None,
 ) -> PdepRpaResult:
-    """PDEP-RPA (dielectric eigendecomposition RPA).
+    """PDEP-RPA (dielectric eigendecomposition RPA). For the energy alone, with
+    nothing truncated, use run_rpa.
 
     DEFAULTS. Every dielectric mode is kept (``trunc_thresh=0``; a positive
     value drops modes) and chi0 is dense (``chi0_sparsity="boys"`` or
-    ``"boys:<eps>"`` screens it on localized orbitals). ``quadrature`` is
+    ``"boys:<eps>"`` screens it on localized orbitals). ``chi0_backend`` is
+    "dense" (the exact energy denominator) or "laplace" / "laplace:N"
+    (run_rpa's Laplace form). ``quadrature`` is
     "elliptic" with ``n_quad`` = 20 points placed on the range of the orbital
     energy differences, which gives an estimate of the quadrature error
     (``elliptic_quadrature``). "gauss-legendre" and "chebyshev-tan" (scale
@@ -9301,7 +9570,7 @@ def run_pdep_rpa(
     RPA on an exact four-centre closed-shell RHF reference; an unset
     scf_density_conv is 1e-9.
     These raise ValueError before any integral is computed: multiplicity > 1,
-    a nonzero trunc_thresh, chi0_sparsity other than "dense", k_builder="cosx",
+    a nonzero trunc_thresh, chi0_sparsity or chi0_backend other than "dense", k_builder="cosx",
     df_j_aux / df_k_aux, point_charges / external_field / solvent, properties /
     export_npz / compute_* / export_eigpot_*, and run_diagnostics.
 
@@ -9342,6 +9611,7 @@ def run_u_pdep_rpa(
     eigensolver_conv_thresh: float | None = None,
     k_builder: str | None = None,
     chi0_sparsity: str | None = None,
+    chi0_backend: str | None = None,
     df_j_aux: str | BasisSet | None = None,
     df_k_aux: str | BasisSet | None = None,
     memory_budget_gb: float | None = None,
@@ -10056,7 +10326,7 @@ def run_drpa(
 
     Exact by default (eps = 0, anchored to the canonical plasmon formula);
     raises MemoryError before the SCF when the exact solve cannot fit (use
-    run_pdep_rpa(..., trunc_thresh=0) instead). local="amplitude-threshold"
+    run_rpa instead). local="amplitude-threshold"
     with eps (required) runs the local approximation; compute_reference and
     eps_rtol_factor are local-only. The dict carries "local": None (exact)
     or the local model dict, and "certificate": the validation certificate

@@ -193,6 +193,10 @@ def _eom_ccsd(mol, bs, aux, **kw):
     return ferric.run_eom_ccsd(mol, bs, aux, n_roots=1, **kw).rhf_energy
 
 
+def _cc2(mol, bs, aux, **kw):
+    return ferric.run_cc2(mol, bs, aux, **kw).rhf_energy
+
+
 def _adc2(mol, bs, aux, **kw):
     return ferric.run_adc2(mol, bs, aux, n_roots=1, **kw).rhf_energy
 
@@ -213,6 +217,7 @@ def _gw(mol, bs, aux, **kw):
 DRIVERS = [
     (_rimp2, {"scf_jk": "rijk"}, "no four-centre"),
     (_eom_ccsd, {"mol": "nh2"}, "closed-shell solve only"),
+    (_cc2, {"mol": "nh2"}, "closed-shell solve only"),
     (_adc2, {"mol": "nh2"}, "closed-shell solve only"),
     (_adc3, {"mol": "nh2"}, "closed-shell solve only"),
     (
@@ -230,7 +235,15 @@ DRIVERS = [
         "no four-centre",
     ),
 ]
-IDS = ["run_rimp2", "run_eom_ccsd", "run_adc2", "run_adc3", "run_pdep_rpa", "run_gw"]
+IDS = [
+    "run_rimp2",
+    "run_eom_ccsd",
+    "run_cc2",
+    "run_adc2",
+    "run_adc3",
+    "run_pdep_rpa",
+    "run_gw",
+]
 
 
 @pytest.mark.parametrize("run, blocker, needle", DRIVERS, ids=IDS)

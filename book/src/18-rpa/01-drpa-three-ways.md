@@ -41,10 +41,48 @@ through the fitted factor $B$ (section @sec:factorization-and-metric).
 | Entry point | Location |
 |---|---|
 | Rust, frequency | `ferric-rpa/src/energy_route.rs::{exact_drpa_config,run_pdep_rpa_energy}`, `ferric-rpa/src/energy.rs::rpa_correlation_energy` |
-| Rust, plasmon | `ferric-mp2/src/drpa_amplitude.rs::canonical_plasmon_drpa`, `ferric-rpa/src/diagnostics.rs::ri_drpa_energy` |
+| Rust, plasmon | `ferric-rpa/src/plasmon.rs::plasmon_rpa_on` (memory check, open shell), `ferric-mp2/src/drpa_amplitude.rs::canonical_plasmon_drpa`, `ferric-rpa/src/diagnostics.rs::ri_drpa_energy` |
 | Rust, amplitudes | `ferric-mp2/src/drpa_amplitude.rs::{amplitude_drpa,amplitude_drpa_dense,riccati_masked_solve}` |
 | CLI | `method.kind = "drpa"` (`examples/water-drpa.toml`): the frequency route |
-| Python | `run_drpa`: the amplitude route at $\varepsilon = 0$; `run_pdep_rpa(trunc_thresh=0)`: the frequency route |
+| Python | `run_rpa`: the frequency route, or the plasmon formula with `route="plasmon"`, or the response in imaginary time (section @sec:imaginary-time) with `route="imaginary-time"`; `run_drpa`: the amplitude route at $\varepsilon = 0$ |
+
+## The rings as pictures {#drpa-three-ways-diagrams}
+
+A diagram is a term of the perturbation series. This chapter needs four parts.
+
+![The parts of a diagram: an electron line, a hole line, an interaction and a bubble. Script: `book/src/figures/18-rpa/ring_diagrams.py`.](../figures/18-rpa/diagram_parts.svg)
+
+An upward line is an electron in a virtual orbital $a$, a downward line a
+hole in an occupied orbital $i$, and a dashed line one Coulomb interaction
+$v$. Where an electron line and a hole line meet an interaction there is an
+integral index pair $ia$. A closed loop of one electron line and one hole
+line is a bubble, and stands for the response of independent electrons,
+$\chi_0$.
+
+![The two second-order diagrams. Script: `book/src/figures/18-rpa/ring_diagrams.py`.](../figures/18-rpa/diagram_second_order.svg)
+
+At second order one interaction creates two pairs and another destroys
+them. If each pair is destroyed at the end where it was created, the lines
+close into two loops. This is the direct diagram, with the integrals
+$(ia|jb)^2$. If the hole lines cross, there is one loop, and one of the two
+integrals becomes $(ib|ja)$. This is the exchange diagram, with the opposite sign:
+each closed loop brings a factor $-1$, and a factor 2 for the two spins.
+MP2 has both diagrams. Direct RPA has the first only.
+
+![The ring series. Script: `book/src/figures/18-rpa/ring_diagrams.py`.](../figures/18-rpa/diagram_ring_series.svg)
+
+Joining more bubbles in a circle gives the ring diagrams. In the
+drawing $\boldsymbol\Pi$ is one bubble with one interaction, equation (@eq:drpa-three-ways-3), and
+each ring stands for its integral over frequency divided by $2\pi$. A ring
+of $n$ bubbles can be entered at any of the $n$, which counts one diagram $n$ times and
+gives the weight $1/n$. The signs alternate, so the ring of three opposes the ring
+of two. That is the screening which MP2 lacks. Section
+@sec:drpa-three-ways-imaginary-frequency derives the weights and signs from the logarithm that sums them.
+
+Cut one interaction of a ring and a chain remains. The sum of all chains
+is the screened interaction $W$ of section @sec:screened-interaction.
+
+![The screened interaction. Script: `book/src/figures/18-rpa/ring_diagrams.py`.](../figures/18-rpa/diagram_screened.svg)
 
 ## The plasmon formula {#drpa-three-ways-plasmon-formula}
 
@@ -163,11 +201,19 @@ with the Fock superoperator of a possibly non-canonical (localized) basis
 
 $$ \mathcal F(\mathbf T)_{ia,jb} = \sum_c f_{ac}T_{ic,jb} + \sum_c T_{ia,jc}f_{cb} - \sum_k f_{ik}T_{ka,jb} - \sum_k T_{ia,kb}f_{kj} . $$
 
-Read the terms as diagrams. $\mathbf K$ creates a pair of particle-hole
+Read the terms as diagrams. A thick bar is an amplitude $\mathbf T$ and a
+dashed line the interaction $\mathbf K$; the lines left open at the top are
+the pairs $ia$ and $jb$. $\Delta$ is the pair gap $\Delta_{ij}^{ab}$, for canonical orbitals.
+
+![The ring-amplitude equation. Script: `book/src/figures/18-rpa/ring_diagrams.py`.](../figures/18-rpa/diagram_amplitudes.svg)
+
+$\mathbf K$ creates a pair of particle-hole
 fluctuations. $\mathcal F$ carries the orbital energies, the same operator
 as the local-MP2 residual, equation @eq:amplitude-lmp2-1. $\mathbf K\mathbf T$ and $\mathbf T\mathbf K$
 attach one more ring to an existing one, and $\mathbf T\mathbf K\mathbf T$
-joins two existing rings through one interaction. Exchange terms are absent,
+joins two existing rings through one interaction. Put the right-hand side
+back into its own $\mathbf T$ again and again, and close the open lines with one more
+$\mathbf K$: every ring of the series appears. Exchange terms are absent,
 which is the "direct" in the name.
 
 In canonical orbitals $\mathcal F(\mathbf T) = \Delta^{ab}_{ij}\,T_{ia,jb}$.
@@ -442,7 +488,7 @@ operation.
 memory budget of the run: `trunc_thresh = 0`, 20 nodes of the elliptic rule
 (section @sec:quadratures-elliptic), the dense $\chi_0$ and no eigenvalue
 requests. That is exactly the condition under which `run_pdep_rpa_energy` skips
-the static eigensolve, so `drpa` and a default `pdep-rpa` energy are the same
+the static eigensolve, so `drpa`, `rpa` and a default `pdep-rpa` energy are the same
 calculation.
 Any other setting falls back to the PDEP route of section @sec:pdep, and the
 reason is printed. The log line and the certificate name the route taken.
@@ -461,6 +507,7 @@ preconditioned fixed point above. The memory grows as $n_o^3n_v^2$ in the ring p
 | Option | Values | Default | Effect |
 |---|---|---|---|
 | `[mp2] frozen_core`, `frozen_core=` | integer | 0 | frozen occupied orbitals in all three routes |
+| `[mp2] rpa_route`, `run_rpa(route=)` | `log-det`, `laplace[:N]`, `imaginary-time`, `plasmon` | `log-det` | how the frequency form or the plasmon form is evaluated |
 | `[local]` | section | absent | the amplitude threshold of section @sec:local-drpa |
 | `run_drpa(diis=)` | integer, 0 off | 8 | DIIS subspace of the Riccati solve |
 | `[memory] budget_gb`, `memory_budget_gb=` | GB | auto | preflight of either route |

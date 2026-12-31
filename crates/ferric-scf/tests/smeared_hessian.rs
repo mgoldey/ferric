@@ -2,7 +2,7 @@
 //! block, sites fixed in space; issue #358).
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test smeared_hessian
+//! cargo test -p ferric-scf --release --test smeared_hessian
 //! ```
 //!
 //! Anchors (each has a negative control with the bar's other side printed):

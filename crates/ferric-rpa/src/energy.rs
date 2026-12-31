@@ -3,6 +3,7 @@
 //! E_c^RPA = (1/2π) Σ_k w_k Σ_α [ln(λ_α(iω_k)) + (1 − λ_α(iω_k))].
 
 use crate::channel::RpaChannel;
+use crate::config::Chi0Backend;
 use crate::inverse_dielectric::InverseDielectric;
 use crate::sternheimer::SYRK_SUM_BLOCK;
 use ferric_core::memory::pool;
@@ -226,7 +227,7 @@ pub fn eval_eigenvalues_at_frequencies_laplace(
     eps_occ: &[f64],
     eps_vir: &[f64],
     quad_freqs: &[f64],
-    laplace: &ferric_quadrature::LaplaceQuadrature,
+    laplace: &crate::laplace_chi0::LaplaceKernel,
     allowance: PanelAllowance,
 ) -> Result<Array2<f64>, FerricError> {
     use crate::laplace_chi0::dielectric_matrix_laplace_into;
@@ -398,9 +399,9 @@ pub(crate) fn unrestricted_panel_width(
 pub fn eval_eigenvalues_at_frequencies_laplace_unrestricted(
     eigenvectors: &Array2<f64>,
     chan_a: &RpaChannel,
-    laplace_a: &ferric_quadrature::LaplaceQuadrature,
+    laplace_a: &crate::laplace_chi0::LaplaceKernel,
     chan_b: &RpaChannel,
-    laplace_b: &ferric_quadrature::LaplaceQuadrature,
+    laplace_b: &crate::laplace_chi0::LaplaceKernel,
     quad_freqs: &[f64],
     allowance: PanelAllowance,
 ) -> Result<Array2<f64>, FerricError> {
@@ -782,7 +783,8 @@ pub(crate) fn eval_eigenvalues_panelled(
             )
         },
         |(rhs_scaled, out), omega| {
-            assemble_projected_dielectric(&y, (eps_occ, eps_vir), omega, rhs_scaled, out);
+            let at = (Chi0Backend::Dense, (eps_occ, eps_vir), omega);
+            assemble_projected_dielectric(&y, at, rhs_scaled, out)?;
             // Diagonalize at each frequency — eigenvectors at ω=0 don't diagonalize ε̃(iω).
             // Divide-and-conquer eigenvalue-only solver (dsyevd_): same eigenvalues
             // as `.eigh()` (validated bit-close in ferric_core::linalg tests), faster.
@@ -885,12 +887,12 @@ pub fn eval_trace_log_summands_budgeted(
 pub(crate) fn eval_trace_log_summands_panelled(
     eigenvectors: &Array2<f64>,
     b_ov: &Array2<f64>,
-    (eps_occ, eps_vir): (&[f64], &[f64]),
+    eps: (&[f64], &[f64]),
     quad_freqs: &[f64],
     allowance: PanelAllowance,
 ) -> Result<Vec<f64>, FerricError> {
     let y = project_onto_modes(eigenvectors, b_ov);
-    trace_log_summands_of_projection(&y, eps_occ, eps_vir, quad_freqs, allowance)
+    trace_log_summands_of_projection(Chi0Backend::Dense, &y, eps, quad_freqs, allowance)
 }
 
 /// The same per-frequency summands `S(iω_k) = ln det(ε̃) + tr(I − ε̃)`, with
@@ -910,16 +912,17 @@ pub fn eval_trace_log_summands_aux_budgeted(
     memory_budget_bytes: Option<usize>,
 ) -> Result<Vec<f64>, FerricError> {
     trace_log_summands_of_projection(
+        Chi0Backend::Dense,
         b_ov,
-        eps_occ,
-        eps_vir,
+        (eps_occ, eps_vir),
         quad_freqs,
         memory_budget_bytes.into(),
     )
 }
 
-/// [`eval_trace_log_summands_aux_budgeted`] with the panel sized by
+/// The exact denominator of [`eval_trace_log_summands_aux_on`], for tests: the panel sized by
 /// `allowance` (the closed-shell pre-flight's, see `crate::RpaPoolCharge`).
+#[cfg(test)]
 pub(crate) fn eval_trace_log_summands_aux_panelled(
     b_ov: &Array2<f64>,
     eps_occ: &[f64],
@@ -927,7 +930,22 @@ pub(crate) fn eval_trace_log_summands_aux_panelled(
     quad_freqs: &[f64],
     allowance: PanelAllowance,
 ) -> Result<Vec<f64>, FerricError> {
-    trace_log_summands_of_projection(b_ov, eps_occ, eps_vir, quad_freqs, allowance)
+    let kernel = Chi0Backend::Dense;
+    eval_trace_log_summands_aux_on(kernel, b_ov, (eps_occ, eps_vir), quad_freqs, allowance)
+}
+
+/// [`eval_trace_log_summands_aux_budgeted`] with the panel sized by `allowance`
+/// (the closed-shell pre-flight's, see `crate::RpaPoolCharge`) and the energy denominator of χ₀
+/// evaluated by `kernel` ([`crate::laplace_chi0::backend_scale_factors`]). The
+/// products, their panels and the scratch are the same for both kernels.
+pub(crate) fn eval_trace_log_summands_aux_on(
+    kernel: Chi0Backend,
+    b_ov: &Array2<f64>,
+    eps: (&[f64], &[f64]),
+    quad_freqs: &[f64],
+    allowance: PanelAllowance,
+) -> Result<Vec<f64>, FerricError> {
+    trace_log_summands_of_projection(kernel, b_ov, eps, quad_freqs, allowance)
 }
 
 /// One χ₀ channel of a signed dielectric (see [`eval_signed_trace_log_summands`]):
@@ -1099,14 +1117,14 @@ pub(crate) fn signed_drpa_energy_panelled(
 /// `ε̃ = I + y S² yᵀ` (full width or nov-panelled, per [`quad_panel_width`]),
 /// and take [`dielectric_trace_log_summand`].
 fn trace_log_summands_of_projection(
+    kernel: Chi0Backend,
     y: &Array2<f64>,
-    eps_occ: &[f64],
-    eps_vir: &[f64],
+    eps: (&[f64], &[f64]),
     quad_freqs: &[f64],
     allowance: PanelAllowance,
 ) -> Result<Vec<f64>, FerricError> {
     let m = y.nrows();
-    let nov = eps_occ.len() * eps_vir.len();
+    let nov = eps.0.len() * eps.1.len();
     assert_eq!(y.ncols(), nov, "projection width must be nocc * nvir");
 
     let allowance = allowance.beside(y.len().saturating_mul(8));
@@ -1123,7 +1141,7 @@ fn trace_log_summands_of_projection(
             )
         },
         |(rhs_scaled, out), omega| {
-            assemble_projected_dielectric(y, (eps_occ, eps_vir), omega, rhs_scaled, out);
+            assemble_projected_dielectric(y, (kernel, eps, omega), rhs_scaled, out)?;
             dielectric_trace_log_summand(out, "dielectric log-det failed")
         },
     )
@@ -1140,26 +1158,26 @@ pub(crate) fn project_onto_modes(eigenvectors: &Array2<f64>, b_ov: &Array2<f64>)
     with_blas_threads(opt_in_blas_threads(), || eigenvectors.t().dot(b_ov))
 }
 
-/// `out = ε̃(iω) = I + y S(iω)² yᵀ`, nov-panelled when the scratch
+/// `out = ε̃(iω) = I + y S(iω)² yᵀ`, the scales `S` under the given energy
+/// denominator, orbital energies and `ω`; nov-panelled when the scratch
 /// `rhs_scaled` is narrower than `nov`: the per-frequency body of
 /// [`trace_log_summands_of_projection`] and [`eval_eigenvalues_panelled`].
 fn assemble_projected_dielectric(
     y: &Array2<f64>,
-    (eps_occ, eps_vir): (&[f64], &[f64]),
-    omega: f64,
+    (kernel, eps, omega): (Chi0Backend, (&[f64], &[f64]), f64),
     rhs_scaled: &mut Array2<f64>,
     out: &mut Array2<f64>,
-) {
+) -> Result<(), FerricError> {
     use crate::sternheimer::{
-        build_scale_factors, dielectric_matrix_from_projection_into,
-        dielectric_matrix_from_projection_into_panelled,
+        dielectric_matrix_from_projection_into, dielectric_matrix_from_projection_into_panelled,
     };
-    let scale = build_scale_factors(eps_occ, eps_vir, omega);
+    let scale = &crate::laplace_chi0::backend_scale_factors(kernel, eps, omega, 4.0)?;
     if rhs_scaled.ncols() < scale.len() {
-        dielectric_matrix_from_projection_into_panelled(y, &scale, rhs_scaled, out);
+        dielectric_matrix_from_projection_into_panelled(y, scale, rhs_scaled, out);
     } else {
-        dielectric_matrix_from_projection_into(y, &scale, rhs_scaled, out);
+        dielectric_matrix_from_projection_into(y, scale, rhs_scaled, out);
     }
+    Ok(())
 }
 
 /// Per-frequency *dynamic inverse-dielectric* matrices in the PDEP basis.
@@ -1228,7 +1246,8 @@ pub(crate) fn inv_dielectric_at_nodes(
                 )
             },
             |(rhs_scaled, out), i, omega| {
-                assemble_projected_dielectric(&y, (eps_occ, eps_vir), omega, rhs_scaled, out);
+                let at = (Chi0Backend::Dense, (eps_occ, eps_vir), omega);
+                assemble_projected_dielectric(&y, at, rhs_scaled, out)?;
                 put(nodes[i], inverse_less_identity(out, "PDEP-basis")?)
             },
         )

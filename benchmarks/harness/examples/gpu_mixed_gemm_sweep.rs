@@ -8,7 +8,7 @@
 //! counts; the sampler covers the shape loop, device setup is before it);
 //! otherwise "NOT QUOTABLE: box contested" is printed.
 //!
-//! RAYON_NUM_THREADS=6 OPENBLAS_NUM_THREADS=1 \
+//! RAYON_NUM_THREADS=6 \
 //!   cargo run --release -p ferric-benchmarks --features gpu --example gpu_mixed_gemm_sweep
 //!
 //! `FERRIC_SWEEP_SMOKE=1`: first (small) shape only, 1 rep; a wiring check, not

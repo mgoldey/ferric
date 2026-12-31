@@ -31,7 +31,7 @@
 //!   translational sum of the full corrected Hessian.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --release \
+//! cargo test -p ferric-cli --release \
 //!   --test dispersion_frequencies_open_shell -- --nocapture
 //! ```
 

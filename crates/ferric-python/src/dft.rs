@@ -1079,9 +1079,7 @@ pub(crate) fn run_dft(
                         spec,
                         ctx,
                         emol,
-                        &bs_owned,
-                        op,
-                        &cfg,
+                        (&bs_owned, op, &cfg),
                         scf_ref,
                         with_gradient,
                         None,
@@ -1326,14 +1324,11 @@ pub(crate) struct DispersionEval {
 /// it is exact, including the orbital relaxation of the volumes (Z-vector).
 /// `mbd_cache` reuses MBD@rsSCS free-atom references built once by a caller
 /// that evaluates many geometries; `None` builds them here.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_dispersion(
     spec: &DispersionSpec,
     ctx: &ParallelContext,
     mol: &ferric_core::mol::Molecule,
-    bs: &ferric_core::basis::BasisSet,
-    op: Operator,
-    cfg: &RhfConfig,
+    (bs, op, cfg): (&ferric_core::basis::BasisSet, Operator, &RhfConfig),
     scf: &ScfResult,
     want_gradient: bool,
     mbd_cache: Option<&ferric_rpa::dispersion::mbd_scf::MbdFreeAtomCache>,

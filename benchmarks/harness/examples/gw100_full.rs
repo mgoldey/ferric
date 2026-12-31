@@ -14,7 +14,7 @@
 //! Output: per-molecule table with IPs and MAE versus experiment.
 //!
 //! Run:
-//!   OPENBLAS_NUM_THREADS=1 cargo run --release \
+//!   cargo run --release \
 //!     --example gw100_full -p ferric-gw 2>&1 | tee docs/gw100-full-results.txt
 
 use ferric_core::basis;

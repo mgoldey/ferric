@@ -66,9 +66,6 @@
 //!   all contracts PASS. See the note on (3) above — that half of the change is
 //!   unproven hardening, not a caught defect.
 //!
-//! Run with `OPENBLAS_NUM_THREADS=1` per the project's rayon/BLAS convention —
-//! these paths run GEMMs under a rayon map.
-//!
 //! TIERS. CONTRACT 2 (the same bit identity at n_quad = 7, ~134 s on CI)
 //! runs weekly in `validation_laplace_energy_is_thread_independent.rs`. It
 //! catches nothing CONTRACT 1 misses: the restored ambient divisor fails

@@ -1863,9 +1863,9 @@ impl SpinCase for ClosedCase<'_> {
         };
         let local = crate::lr_local_response::local_terms(
             (c.obs, c.dfbs),
-            op,
+            crate::lr_local_fit::FitOf::long_range(op),
             (self.rhf, &c.spaces, c.mol),
-            (fit, response, &c.cfg.drpa.quadrature),
+            (fit, Some(response), &c.cfg.drpa.quadrature),
             (c.budget_bytes, c.cfg.frozen_core),
         )?;
         Ok(Some(RangeTerms {

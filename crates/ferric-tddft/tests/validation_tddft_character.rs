@@ -9,7 +9,7 @@
 //! handed to PySCF's own TD object). `#[ignore]`d:
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-tddft --test validation_tddft_character \
+//! cargo test --release -p ferric-tddft --test validation_tddft_character \
 //!     -- --ignored --nocapture --test-threads=1
 //! ```
 //!

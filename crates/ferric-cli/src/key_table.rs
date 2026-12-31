@@ -11,7 +11,7 @@
 //! molecule ([`SECTIONS`]). The other
 //! sections are read by every run (`[molecule]`, `[basis]`, `[method]`,
 //! `[memory]`, `[parallel]`, `[gpu]`, `[precision]`, `[output]`) or have a
-//! closed check of their own (`[dft]`, `[local]`, `[ri]`, `[cc]`, `[eom]`,
+//! closed check of their own (`[dft]`, `[local]`, `[ri]`, `[cc]`, `[eom]`, `[adc2]`,
 //! `[md]`, `[pcm]`, `[cosmo]`). Runs that resolve their own plan from the raw
 //! text (`[cell]`, `[cdft]`, and the kinds whose row has no `keys`) check their
 //! sections there and are not in the table.
@@ -218,6 +218,29 @@ pub(crate) fn linlccd_keys(run: &Run<'_>) -> Vec<&'static str> {
     } else {
         [&["auxbasis"][..], &own].concat()
     }
+}
+
+/// The `[rpa]` keys about the eigenmodes of the static dielectric matrix:
+/// their truncation, how they are found and their exports.
+const RPA_MODES: &[&str] = &[
+    "trunc_thresh",
+    "chi0_sparsity",
+    "eigensolver_conv_thresh",
+    "davidson_conv_thresh",
+    "export_eigpot_prefix",
+    "export_npz",
+];
+
+/// `[rpa]` of `rpa`: the keys of `pdep-rpa` that are not about eigenmodes.
+pub(crate) fn rpa_keys(run: &Run<'_>) -> Vec<&'static str> {
+    let run = Run {
+        export_eigpot: false,
+        export_npz: false,
+        ..*run
+    };
+    let mut keys = pdep_rpa_keys(&run);
+    keys.retain(|k| !RPA_MODES.contains(k));
+    keys
 }
 
 /// `[rpa]` of `pdep-rpa`: its gradient, or the energy and its exports.
@@ -1226,6 +1249,7 @@ mod tests {
             "[mp2] oo_level_shift",
             "[mp2] oo_max_iter",
             "[mp2] rings",
+            "[mp2] rpa_route",
         ];
         let want = by_kind.into_iter().chain(refused_elsewhere);
         let want: std::collections::BTreeSet<_> = want.map(String::from).collect();

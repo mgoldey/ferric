@@ -15,7 +15,7 @@
 //! cheaper.
 //!
 //! Run (one heavy op at a time; box-lease serialises):
-//!   OPENBLAS_NUM_THREADS=1 box-lease exec -- cargo test --release -p ferric-scf \
+//!   box-lease exec -- cargo test --release -p ferric-scf \
 //!     --test hvp_route_timing -- --ignored --nocapture
 //! `FERRIC_HVP_XYZ` (default testdata/molecules/alkane_8.xyz) and
 //! `FERRIC_HVP_BASIS` (default def2-tzvp) pick the system. The open-shell

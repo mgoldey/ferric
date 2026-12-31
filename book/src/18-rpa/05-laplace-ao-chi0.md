@@ -1,6 +1,6 @@
 # The Laplace form of $\chi_0$ {#laplace-ao-chi0}
 
-<!-- status: ready; registry: pdep-rpa -->
+<!-- status: ready; registry: pdep-rpa, rpa-laplace -->
 
 The response kernel $\Delta/(u^2 + \Delta^2)$ in (@eq:pdep-1) couples every
 occupied-virtual pair to the frequency through the gap
@@ -9,8 +9,8 @@ together. Written as an integral over imaginary time, the kernel factors
 into a piece for $i$ times a piece for $a$. That separation is the first step
 towards an atomic-orbital, reduced-scaling $\chi_0$, the same step Laplace
 MP2 takes for its denominator (section @sec:laplace-mp2). ferric has the
-molecular-orbital half of that construction, as library code. The AO half,
-where the scaling would change, is not built. The backend has no row in the
+molecular-orbital half of that construction, which costs what the dense form
+does. The AO half, where the scaling would change, is not built. The backend has no row in the
 validation table and is not graded: its anchors (section
 @sec:laplace-ao-chi0-numerical-anchors) are test tolerances of
 $5\times10^{-3}$ relative and $5\times10^{-4}$ Ha.
@@ -31,7 +31,8 @@ The plan: the Laplace form of the kernel and the dielectric built from it
 | Entry point | Location |
 |---|---|
 | Rust, Laplace $\chi_0$ | `ferric-rpa/src/laplace_chi0.rs::{dielectric_matrix_laplace,dielectric_matrix_laplace_into,build_laplace_for_gaps}`, selected by `Chi0Backend::Laplace` |
-| CLI, Python | none; both always use the dense $\chi_0$ |
+| Python | `run_laplace_rpa`, `run_rpa(route="laplace:N")`, `run_u_rpa(route="laplace:N")`; `run_pdep_rpa(chi0_backend="laplace:N")` |
+| CLI | `[mp2] rpa_route = "laplace:N"` with `method.kind = "drpa"` |
 
 ## The Laplace form of the kernel {#laplace-ao-chi0-laplace-form-kernel}
 
@@ -63,11 +64,12 @@ factor 2 as in Laplace MP2.
 
 $$ \Delta_{\min} = \varepsilon_{\mathrm{LUMO}} - \varepsilon_{\mathrm{HOMO}}, \qquad \Delta_{\max} = \max_a\varepsilon_a - \min_i\varepsilon_i , $$
 
-and `LaplaceQuadrature::new` picks the table entry with
-`ferric-quadrature/src/minimax.rs::select_minimax_points`: the first entry
-whose range satisfies $R_{\mathrm{tab}} \ge 0.99R$, a 1% slack. An $R$
-beyond the last entry of the table is an error, as is an untabulated
-$n_{\mathrm L}$.
+and takes the first table entry with $R_{\mathrm{tab}} \ge R$. A change of entry
+changes the approximation, by up to $10^{-3}$ Ha in the energy with 3 nodes, so it is
+spread out: for $R$ between $R_{\mathrm{tab}}/1.5$ and $R_{\mathrm{tab}}$ the kernel is
+mixed with that of the next entry, up to all of it, with the smoothstep below in
+$\ln R$. An $R$ more than 1% beyond the last entry of the table is an error, as is an
+untabulated $n_{\mathrm L}$.
 
 **What the code computes.** The coded sum is
 $\operatorname{Re}r(\Delta + iu)$ with $r(x) = \sum_lw_le^{-t_lx} \approx 1/x$:
@@ -75,50 +77,41 @@ the $1/x$ approximant at a complex argument, not a quadrature of the cosine
 integral. Expand $e^{-t_l(\Delta + iu)} = e^{-t_l\Delta}\big(\cos(ut_l) - i\sin(ut_l)\big)$
 and take the real part: the result is the sum in (@eq:laplace-ao-chi0-1). It is the
 minimax approximant at $u = 0$ and is not controlled at large $u\,t_l$, where
-the cosine oscillates across the nodes. So the code uses the dense kernel at
-any frequency node with $u\,t_{\max} > \pi/2$. On the Laplace side every
-$u\,t_l \le \pi/2$, so every coefficient $4w_l\cos(ut_l)$ is non-negative.
+the cosine oscillates across the nodes. So the code fades from the node sum to the
+dense kernel as $u\,t_{\max}$ goes from $\pi/4$ to $\pi/2$:
 
-The core of `ferric-rpa/src/laplace_chi0.rs::dielectric_matrix_laplace_into`,
-with the shape assertions and the code's comments removed, and the setup of
-$\mathbf Y$, the gaps and the zeroed output replaced by `// ...`:
+$$ k(\Delta, u) = (1 - f)\sum_l w_l\cos(ut_l)\,e^{-t_l\Delta} + f\,\frac{\Delta}{u^2 + \Delta^2}, \qquad f = S\!\left(\frac{u\,t_{\max} - \pi/4}{\pi/4}\right), $$
+
+with $S(x) = x^3(10 - 15x + 6x^2)$ clamped to $[0, 1]$, whose first two derivatives
+vanish at both ends. A sharp change at $\pi/2$ would put a step in the energy as atoms
+move, because $t_{\max}$ follows the smallest gap. Wherever the node sum has weight,
+every $u\,t_l \le \pi/2$, so $k \ge 0$.
+
+The nodes are summed per pair first, $s_{ia}^2 = 4\,k(\Delta_i^a, u)$, and one product
+then gives $\mathbf 1 + \mathbf Y\operatorname{diag}(s^2)\mathbf Y^{\mathsf T}$, as in the dense
+path. The core of `ferric-rpa/src/laplace_chi0.rs::LaplaceKernel`, for one table:
 
 ```rust
-let t_max = laplace.points.iter().cloned().fold(0.0_f64, f64::max);
-if omega * t_max > std::f64::consts::FRAC_PI_2 {             // u t_max > π/2
-    let dense = crate::sternheimer::dielectric_matrix(v_mat, b_ov, eps_occ, eps_vir, omega);
-    out.assign(&dense);                                      // exact Δ/(u² + Δ²)
-    return;
+let t_max = q.points.iter().copied().fold(0.0_f64, f64::max);
+let dense = smoothstep((omega * t_max - FRAC_PI_4) / (FRAC_PI_2 - FRAC_PI_4)); // f
+if dense >= 1.0 {
+    return exact;                                                             // Δ/(u² + Δ²)
 }
-// ...
-for (&t_l, &w_l) in laplace.points.iter().zip(laplace.weights.iter()) {
-    rhs_scaled.assign(&y_base);                              // Y
-    let factor: Array1<f64> = e_ia.iter().map(|&e| (-0.5 * t_l * e).exp()).collect(); // e^{−t_l Δ/2}
-    let factor_row = factor.view().insert_axis(Axis(0));
-    Zip::from(&mut *rhs_scaled)
-        .and_broadcast(factor_row)
-        .for_each(|x, &f| *x *= f);                          // X^(l)
-    let coeff = 4.0 * w_l * (omega * t_l).cos();             // 4 w_l cos(u t_l)
-    let x_view = rhs_scaled.view();
-    let xt = rhs_scaled.t();
-    general_mat_mul(coeff, &x_view, &xt, 1.0, out);          // += coeff X Xᵀ
-}
+let nodes = q.points.iter().zip(&q.weights);
+let sum: f64 = nodes
+    .map(|(&t, &w)| w * (omega * t).cos() * (-t * e).exp())                   // w cos(u t) e^{−tΔ}
+    .sum();
+dense * exact + (1.0 - dense) * sum
 ```
 
-The identity matrix of (@eq:rpa-chi0-laplace) is added after the loop.
+**Open shell** (`dielectric_matrix_laplace_unrestricted`). Each spin gets its own
+nodes on its own gap range. The per-spin prefactor is 2, the pole pair alone, as in
+(@eq:open-shell-dielectric-1):
 
-**Open shell** (`dielectric_matrix_laplace_unrestricted_into`, its per-spin
-helper `accumulate_one_spin`). Each spin gets its own Laplace quadrature on
-its own gap range, built in the open-shell driver `u_pdep_rpa_core`. The per-spin coefficient is
-$2w_l\cos(ut_l)$, the pole pair alone, as in (@eq:open-shell-dielectric-1):
+$$ \mathbf V^{\mathsf T}\tilde{\boldsymbol\varepsilon}^{\mathrm u}(iu)\mathbf V = \mathbf 1 + \sum_\sigma\mathbf Y^{\sigma}\operatorname{diag}\big(2k_\sigma(\Delta^\sigma, u)\big)\mathbf Y^{\sigma\mathsf T} . $$
 
-$$ \mathbf V^{\mathsf T}\tilde{\boldsymbol\varepsilon}^{\mathrm u}(iu)\mathbf V = \mathbf 1 + \sum_\sigma\sum_{l\in\sigma}2w_l\cos(ut_l)\,\mathbf X^{\sigma}_l\mathbf X^{\sigma\mathsf T}_l . $$
-
-An empty $\beta$ channel (no $\beta$ occupied orbital) reuses the
-$\alpha$ quadrature and contributes nothing. The fallback threshold uses the
-larger $t_{\max}$ of the two spins, and both spins fall back to the dense
-kernel together. With identical channels the two prefactors 2 sum to the
-closed-shell 4.
+An empty $\beta$ channel (no $\beta$ occupied orbital) contributes nothing. With
+identical channels the two prefactors 2 sum to the closed-shell 4.
 
 **Where it is used.** In `run_pdep_rpa` the Laplace kernel enters the
 frequency loop (`ferric-rpa/src/energy.rs::eval_eigenvalues_at_frequencies_laplace`,
@@ -130,8 +123,7 @@ static eigensolve and the frequency loop. The closed-shell inverse-dielectric
 stack is built only on the dense backend.
 
 **Where the factorization leads.** In this molecular-orbital form nothing is
-saved: each frequency node does $n_{\mathrm L}$ products of the size the dense path does
-once. The point of the form is
+saved: the cost is that of the dense path. The point of the form is
 that $e^{-t\Delta_i^a} = e^{t\varepsilon_i}e^{-t\varepsilon_a}$ factorizes, so
 a sum over $ia$ can be carried as two pseudo-densities
 $\underline P_{\mu\nu}(t) = \sum_i C_{\mu i}e^{t\varepsilon_i}C_{\nu i}$ and
@@ -148,22 +140,23 @@ local orbitals), which is not built.
 > to rounding, and at $u = 0$ it differs from the dense dielectric by exactly
 > $4Y\operatorname{diag}(r(\Delta) - 1/\Delta)Y^{\mathsf T}$; the kernel error is
 > bounded by the minimax table's on $[1, R]$; above $u\,t_{\max} = \pi/2$ the
-> result is the dense dielectric, closed and open shell. The proof does not
-> bound the energy error of the fallback rule; that is the Rust test below.
+> result is the dense dielectric, up to $\pi/4$ it is the node sum, and $S$ joins them
+> with two continuous derivatives. The proof does not bound the energy error; that is
+> the Rust test below.
 >
 > | | |
 > |---|---|
-> | Proof | `scripts/rpa_laplace_chi0_sympy.py`, claims L1 (identity), L2 (gap scaling), L3 (dielectric), L4 (kernel error), L5 (fallback), L6 (open-shell prefactor) |
-> | Negative control | the runner halves the coefficient $4w_l$, drops the $\tfrac12$ of the exponent split, scales the nodes by $\Delta_{\min}$ instead of $1/\Delta_{\min}$, moves the threshold to $\pi$, and doubles the open-shell prefactor |
+> | Proof | `scripts/rpa_laplace_chi0_sympy.py`, claims L1 (identity), L2 (gap scaling), L3 (dielectric), L4 (kernel error), L5 (fade), L6 (open-shell prefactor) |
+> | Negative control | the runner halves the prefactor 4, halves the exponent of the node sum, scales the nodes by $\Delta_{\min}$ instead of $1/\Delta_{\min}$, moves the end of the fade to $\pi$, and doubles the open-shell prefactor |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-rpa/src/laplace_chi0.rs::{dielectric_matrix_laplace_into,dielectric_matrix_laplace_unrestricted_into,build_laplace_for_gaps}` |
+> | Code | `ferric-rpa/src/laplace_chi0.rs::{LaplaceKernel,scale_factors,dielectric_matrix_laplace_into,dielectric_matrix_laplace_unrestricted,build_laplace_for_gaps}` |
 > | Code test | `h2o_ccpvdz_laplace_matches_dense_at_static` in `crates/ferric-rpa/tests/laplace_chi0.rs` (elementwise, relative $5\times10^{-3}$); `closed_shell_rpa_laplace_chebyshev_matches_dense_h2o` in `crates/ferric-rpa/tests/u_pdep_rpa.rs` ($5\times10^{-4}$ Ha) |
 >
-> <!-- verified: id=rpa.chi0.laplace; script=scripts/rpa_laplace_chi0_sympy.py; claim=L3; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-rpa/src/laplace_chi0.rs::{dielectric_matrix_laplace_into,dielectric_matrix_laplace_unrestricted_into,build_laplace_for_gaps}; rust_test=ferric-rpa/tests/laplace_chi0.rs::h2o_ccpvdz_laplace_matches_dense_at_static; registry=pdep-rpa -->
+> <!-- verified: id=rpa.chi0.laplace; script=scripts/rpa_laplace_chi0_sympy.py; claim=L3; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-rpa/src/laplace_chi0.rs::{LaplaceKernel,scale_factors,dielectric_matrix_laplace_into,dielectric_matrix_laplace_unrestricted,build_laplace_for_gaps}; rust_test=ferric-rpa/tests/laplace_chi0.rs::h2o_ccpvdz_laplace_matches_dense_at_static; registry=pdep-rpa -->
 
 ## Choosing the frequency grid {#laplace-ao-chi0-grid}
 
-The backend falls back to the dense kernel at any frequency node with
+The backend is the dense kernel at any frequency node with
 $u\,t_{\max} > \pi/2$, so the imaginary-frequency grid of section
 @sec:quadratures decides how many nodes take the Laplace path. The default
 elliptic rule places half of its nodes above $\sqrt{ab}$, so name a mapped grid
@@ -183,9 +176,7 @@ At $n = 20$:
 
 At $t_{\max} = 2\pi$ the order reverses: Chebyshev–Tan sends one node more to
 the fallback, 13 against 12 at $u_0 = 0.5$. Lowering $u_0$ moves more nodes
-onto the Laplace path than the choice of scheme does. The CLI and the Python
-bindings always use `Chi0Backend::Dense`; `Chi0Backend::Laplace`
-(`crates/ferric-rpa/src/laplace_chi0.rs`) is a library option.
+onto the Laplace path than the choice of scheme does.
 
 ## Requirements the code enforces {#laplace-ao-chi0-requirements-code-enforces}
 
@@ -193,7 +184,6 @@ bindings always use `Chi0Backend::Dense`; `Chi0Backend::Laplace`
 |---|---|---|
 | canonical orbital energies | $\Delta_i^a = \varepsilon_a - \varepsilon_i$ is a per-pair scalar only in a Fock-diagonal basis | debug assertion in `build_e_ia` (`crates/ferric-rpa/src/laplace_chi0.rs`) |
 | $n_{\mathrm L} \in \{3, 5, 7\}$ | only those minimax tables exist; other sizes are an error, not a silent fallback | `LaplaceQuadrature::new` |
-| no aux-basis route | the energy-only route of section @sec:drpa-three-ways has no Laplace evaluator, so the Laplace backend always runs the static solve | `static_route_required` |
 
 ## Numerical anchors {#laplace-ao-chi0-numerical-anchors}
 
@@ -214,7 +204,7 @@ validation row.
 | module documentation of `crates/ferric-rpa/src/laplace_chi0.rs` | the Laplace form and its scope |
 | Kaltak, Klimeš and Kresse, J. Chem. Theory Comput. 10, 2498 (2014) | imaginary-time and Laplace transformations for low-scaling RPA |
 
-**Known limits (2026-11-15).** Library only. No reduced-scaling claim: the
+**Known limits.** No reduced-scaling claim: the
 Laplace form is dense. `ferric-rpa/src/ao_rpa.rs::ao_rpa_correlation_energy`
 builds the occupied and virtual pseudo-densities and an imaginary-time
 $\chi_0$ from them, but contracts them densely; no test checks its energy

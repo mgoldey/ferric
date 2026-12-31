@@ -235,6 +235,37 @@ the same choice as the CCSD [ladder](#particle-particle-ladder-dense-or-ri).
 A job whose plan cannot fit is refused before the EOM step. Each product
 costs about one CCSD iteration.
 
+## CC2 ground-state energy
+
+**What it is.** CC2 (Christiansen, Koch and Jørgensen, Chem. Phys. Lett. 243, 409
+(1995)) keeps the CCSD equation for the single excitations and takes the doubles to
+first order, so a pair amplitude is the MP2 one in integrals dressed by the
+singles. The singles relax the orbitals; the energy is otherwise close to
+MP2's. ferric solves it for a closed-shell RHF reference with RI integrals.
+
+**Run it.** `method.kind = "cc2"` (`examples/full/cc2.toml`), with the aux basis and the
+frozen core in `[mp2]`; Python `ferric.run_cc2(mol, bs, aux)`, which returns the CC2
+and MP2 correlation energies, the total energy and the singles `t1`. Closed shell only;
+refuses `multiplicity > 1`.
+
+**Accuracy.** `cc2` is Proven (narrow): three molecules, one basis.
+
+| Quantity | System / basis | Reference | Agreement | Pinned by |
+|---|---|---|---|---|
+| Correlation energy | H2O (frozen core 0 and 1), OH⁻, N2 (frozen core 2) / cc-pVDZ (def2-QZVPP-RIFIT) | Psi4 1.11 CC2, exact integrals | ≤ 2.9e-6 Ha, the fitting error | `ferric-cc/tests/cc2_anchors.rs` |
+| Singles equation and energy | H2O / 6-31G | the four-index equations on the same fitted integrals | residual 5e-10 Ha, energy to round-off | `ferric-cc/tests/cc2_anchors.rs` |
+| Working equations | five-orbital model | the projected definition on all determinants | round-off | `scripts/cc_cc2_sympy.py` |
+
+**Limits.** Ground-state energy only: no gradient, no properties and no CC2 excitation
+energies (ADC(2), below, is the symmetric relative of the CC2 response). Like
+MP2, CC2 is not meant for molecules with a small gap or strong static correlation.
+
+**Memory and cost.** An iteration costs O(n<sub>o</sub>²n<sub>v</sub>²n<sub>aux</sub>), and the
+singles of water / cc-pVDZ converge in eight. The doubles are formed for a few occupied orbitals at a
+time and never stored; the largest array is the n<sub>aux</sub>n<sub>v</sub>² RI
+block. The derivation is
+[book section 16.12](https://github.com/mgoldey/ferric/blob/main/book/src/16-coupled-cluster/12-cc2.md).
+
 ## Strict ADC(2) excitation energies
 
 **What it is.** The second-order algebraic diagrammatic construction of the
@@ -247,14 +278,15 @@ matrix. Each root is found by Newton iteration on an eigenvalue of that
 matrix, with the symmetric Davidson solver of TDA-TDDFT inside. The matrix is
 symmetric, unlike the EOM-CCSD one.
 
-**Run it.** Python only:
+**Run it.** `method.kind = "adc2"` with an optional
+[`[adc2]`](../reference/input.md#adc2) section (`examples/full/adc2.toml`); Python
 `ferric.run_adc2(mol, bs, aux, n_roots=5)`, which returns the excitation
 energies, each root's residual, singles weight and Newton step count, the
 MP2 correlation energy of the same amplitudes, and `x1(k)`. Closed shell
-only; refuses `multiplicity > 1`. There is no CLI kind.
+only; refuses `multiplicity > 1`.
 
-**Accuracy.** Not graded (no row in the
-[validation matrix](../reference/validation.md)). The anchors:
+**Accuracy.** `adc2` is Proven (narrow): singlets, closed shell, all
+electrons, water only.
 
 | Quantity | System / basis | Reference | Agreement | Pinned by |
 |---|---|---|---|---|

@@ -13,7 +13,7 @@
 //! property channels, so all five columns probe one truncation knob.
 //!
 //! Run (memory-scoped, single-thread, yields to other load):
-//!   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 cargo run --release \
+//!   RAYON_NUM_THREADS=1 cargo run --release \
 //!     -p ferric-gw --example pdep_trunc_trustmap -- <molecule> <basis>
 //!
 //! molecule ∈ {water}, basis ∈ {aug-cc-pvdz, cc-pvdz}. The molecule's anion

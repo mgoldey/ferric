@@ -3,7 +3,7 @@
 //! issue #490, the exchange extension of `ks_rij_fixed_grid_hessian.rs`.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test ks_rik_fixed_grid_hessian
+//! cargo test -p ferric-scf --release --test ks_rik_fixed_grid_hessian
 //! ```
 //!
 //! # What is compared to what

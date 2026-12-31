@@ -94,6 +94,19 @@ def test_nevpt2_result(water, bs):
     assert type(r).__name__ == "Nevpt2Result"
 
 
+def test_cc2_result(water, bs, aux):
+    r = ferric.run_cc2(water, bs, aux)
+    assert type(r).__name__ == "Cc2Result"
+    assert r.certificate["capability"] == "cc2"
+    assert r.t1.shape == (5, 2)
+    assert r.total_energy == r.rhf_energy + r.correlation_energy
+    mp2 = ferric.run_rimp2(water, bs, aux)
+    assert r.mp2_correlation_energy == pytest.approx(
+        mp2.total_energy - mp2.rhf_energy, abs=1e-9
+    )
+    assert r.correlation_energy < r.mp2_correlation_energy
+
+
 def test_adc2_result(water, bs, aux):
     r = ferric.run_adc2(water, bs, aux, n_roots=1)
     assert type(r).__name__ == "Adc2Result"

@@ -16,7 +16,7 @@
 //! and the lane parks. We bin |Q̃_μν| by inter-atomic distance and report the decay,
 //! alongside P̃ (occupied) as the reference, at a few τ on the minimax grid.
 //!
-//! Usage: OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
+//! Usage: RAYON_NUM_THREADS=1 \
 //!          cargo run --release -p ferric-rpa --example projector_q_sparsity
 
 use ferric_core::basis;

@@ -1,4 +1,4 @@
-# RPA energy from the eigenvalues of the static dielectric response, at full rank.
+# RPA in the eigenmodes of the static dielectric response, without the weakest ones.
 [molecule]
 xyz = "testdata/molecules/water.xyz"
 
@@ -7,3 +7,6 @@ name = "cc-pvdz"
 
 [method]
 kind = "pdep-rpa"
+
+[rpa]
+trunc_thresh = 1e-3

@@ -31,7 +31,7 @@
 //! ~0 at 100% retention, and E_exact must match ferric's ri_mp2.
 //!
 //! Run:
-//!   OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-benchmarks \
+//!   cargo run --release -p ferric-benchmarks \
 //!     --example local_ri_scaling_bench
 
 use ferric_core::basis;

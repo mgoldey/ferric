@@ -6,7 +6,7 @@
 //! uses, and divides that backend's integral noise by the step.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test ecp_hessian_libecpint
+//! cargo test -p ferric-scf --release --test ecp_hessian_libecpint
 //! ```
 //!
 //! # Finding, and why the Hessian is REFUSED on this backend

@@ -5,7 +5,7 @@
 //! Kohn-Sham reference on purpose (wB97X-L-V) and must keep doing so.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cc --test closed_shell_reference_refusals
+//! cargo test -p ferric-cc --test closed_shell_reference_refusals
 //! ```
 
 use ferric_cc::ccd::ccd;

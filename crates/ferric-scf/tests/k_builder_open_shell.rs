@@ -31,7 +31,7 @@
 //! * COSX vs direct: `COSX_OPEN_SHELL_E_BAR` at the default (50,110)+overlap-fit
 //!   grid (measured value in the constant's doc), iteration count ±3.
 //!
-//! All runs are meant for `OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1`.
+//! All runs are meant for `RAYON_NUM_THREADS=1`.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;

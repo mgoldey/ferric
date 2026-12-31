@@ -112,6 +112,9 @@ attenuator = "erf"        # erf | terf
 # lr_aux_threshold = 1e-2  # smaller fitting set of the long-range numbers; unset: the full set
 # lr_local_fit = [4.0, 7.0]  # local fit of the long-range coefficients, [inner, outer] in Angstrom; needs lr_aux_threshold; with lr_propagator the long-range part is faster for straight chains beyond about 24 carbons; unset: the global fit
 # lr_propagator = [8.0, 10.0]  # fade of the occupied propagator of the imaginary-time response, [inner, outer] in Angstrom; needs lr_local_fit; unset: the dense response
+# rpa_route: log-det | laplace[:N] (N = 3, 5, 7) | imaginary-time | plasmon; not read here: drpa only
+# rpa_local_fit: local fit of the imaginary-time route, [inner, outer] in Angstrom; not read here: drpa with rpa_route = "imaginary-time" only
+# rpa_propagator: fade of the occupied propagator, [inner, outer] in Angstrom; needs rpa_local_fit; not read here: drpa with rpa_local_fit only
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: exact rimp2 energies only
 # reference: uhf | rohf; not read here: open-shell rimp2 energies only
 # c_os: opposite-spin scale; not read here: scs-mp2, scs-mp2-2terfc and laplace-sos-mp2 only
@@ -180,10 +183,10 @@ trunc_thresh = 0.0       # PDEP truncation; 0 = full rank
 # auxbasis: RI auxiliary basis; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
 # frozen_core: as [mp2] frozen_core; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
 # u0: scale of the gauss-legendre and chebyshev-tan maps (Hartree); not read here: read by gauss-legendre and chebyshev-tan only
-# gradient: fd | analytic; not read here: pdep-rpa with task = "optimize" or "frequencies" only
+# gradient: fd | analytic; not read here: rpa and pdep-rpa with task = "optimize" or "frequencies" only
 # eigensolver_conv_thresh: deprecated (alias davidson_conv_thresh); not read here: has no effect and warns: the static eigensolve does not iterate
 # chi0_sparsity: dense | boys[:thresh][@radius]; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
-# run_diagnostics: print PDEP diagnostics; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
+# run_diagnostics: also print the RI-dRPA check energy; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
 # export_eigpot_prefix: write <prefix>_eigpot_NNN.cube; not read here: pdep-rpa only
 # export_eigpot_count: eigenpotentials written; not read here: only with export_eigpot_prefix (default 10)
 # cube_spacing: grid step, Bohr; not read here: only with export_eigpot_prefix (default 0.2 Bohr)
