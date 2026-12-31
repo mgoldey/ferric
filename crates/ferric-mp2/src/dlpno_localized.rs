@@ -210,22 +210,7 @@ pub fn localize_occupied_boys_blocks(
     blocks: &[Range<usize>],
 ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
     let nocc = c_occ.ncols();
-    let mut covered = vec![false; nocc];
-    for r in blocks {
-        for i in r.clone() {
-            if i >= nocc || covered[i] {
-                return Err(FerricError::General(
-                    "localize_occupied_boys_blocks: blocks must partition 0..nocc".into(),
-                ));
-            }
-            covered[i] = true;
-        }
-    }
-    if covered.iter().any(|c| !c) {
-        return Err(FerricError::General(
-            "localize_occupied_boys_blocks: blocks must partition 0..nocc".into(),
-        ));
-    }
+    ferric_mo::localize::check_partition(blocks, nocc)?;
     let mut u = Array2::<f64>::zeros((nocc, nocc));
     let mut centers = Array2::<f64>::zeros((nocc, 3));
     for r in blocks {

@@ -85,6 +85,7 @@ mod gamma;
 mod geometry;
 mod gw;
 mod integrals;
+mod localize;
 mod md;
 mod memory_scope;
 mod mp2;
@@ -2305,6 +2306,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(eval_density_on_points, m)?)?;
     m.add_function(wrap_pyfunction!(eval_mo_on_points, m)?)?;
     m.add_function(wrap_pyfunction!(write_cube, m)?)?;
+    m.add_function(wrap_pyfunction!(write_orbital_cubes, m)?)?;
     m.add_function(wrap_pyfunction!(mulliken_charges, m)?)?;
     m.add_function(wrap_pyfunction!(chelpg_charges, m)?)?;
     m.add_function(wrap_pyfunction!(resp_charges, m)?)?;
@@ -2363,7 +2365,8 @@ fn register_mo_pieces(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compute_eri3_mo, m)?)?;
     m.add_function(wrap_pyfunction!(compute_metric_2c, m)?)?;
     m.add_function(wrap_pyfunction!(boys_localize, m)?)?;
-    m.add_function(wrap_pyfunction!(boys_localize_with, m)?)
+    m.add_function(wrap_pyfunction!(boys_localize_with, m)?)?;
+    localize::register(m)
 }
 
 fn register_terf_tables(m: &Bound<'_, PyModule>) -> PyResult<()> {

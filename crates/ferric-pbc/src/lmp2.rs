@@ -137,6 +137,7 @@ use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::orbitals::active_occ;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_mo::localize::jacobi::{sweep, Power, SweepRules};
 use ferric_mp2::cutoff::{check_switch_ratio, Cutoff, SWITCH_RATIO_DEFAULT};
 use ferric_mp2::lmp2_amplitude::{
     canonical_orth, linear_energy, orthonormal_hard_virtuals, pair_gate_keep_with,
@@ -827,49 +828,21 @@ pub fn berghold_localize(
     let f_initial = fval(x.as_slice());
     let mut sweeps = 0usize;
     let mut converged = n <= 1;
-    while !converged && sweeps < cfg.max_sweeps {
-        sweeps += 1;
-        let mut tmax = 0.0_f64;
-        for i in 0..n.saturating_sub(1) {
-            for j in (i + 1)..n {
-                let (mut aa, mut bb) = (0.0, 0.0);
-                for (xc, wc) in x.iter().zip(&w) {
-                    let (xij, dd) = (xc[(i, j)], xc[(i, i)] - xc[(j, j)]);
-                    aa += wc * (xij * xij - 0.25 * dd * dd);
-                    bb += wc * xij * dd;
-                }
-                if aa.hypot(bb) < 1e-15 {
-                    continue;
-                }
-                let t = 0.25 * bb.atan2(-aa);
-                if t.abs() < 1e-15 {
-                    continue;
-                }
-                tmax = tmax.max(t.abs());
-                let (cs, sn) = (t.cos(), t.sin());
-                for mu in 0..c.nrows() {
-                    let (ci, cj) = (c[(mu, i)], c[(mu, j)]);
-                    c[(mu, i)] = cs * ci + sn * cj;
-                    c[(mu, j)] = -sn * ci + cs * cj;
-                }
-                for xc in x.iter_mut() {
-                    for p in 0..n {
-                        let (xi, xj) = (xc[(i, p)], xc[(j, p)]);
-                        xc[(i, p)] = cs * xi + sn * xj;
-                        xc[(j, p)] = -sn * xi + cs * xj;
-                    }
-                    for p in 0..n {
-                        let (xi, xj) = (xc[(p, i)], xc[(p, j)]);
-                        xc[(p, i)] = cs * xi + sn * xj;
-                        xc[(p, j)] = -sn * xi + cs * xj;
-                    }
-                }
-            }
-        }
-        if tmax < cfg.angle_tol {
-            converged = true;
+    let rules = SweepRules {
+        power: Power::Two,
+        skip_angle: 1e-15,
+        flat: 1e-15,
+        screen_tau: 0.0,
+    };
+    let mut ct: Array2<f64> = c.t().as_standard_layout().into_owned();
+    {
+        let mut ops: Vec<&mut Array2<f64>> = x.iter_mut().collect();
+        while !converged && sweeps < cfg.max_sweeps {
+            sweeps += 1;
+            converged = sweep(&mut ops, &w, &mut ct, &rules).max_angle < cfg.angle_tol;
         }
     }
+    let c = ct.t().as_standard_layout().into_owned();
     let mut max_gradient = 0.0_f64;
     for i in 0..n {
         for j in (i + 1)..n {

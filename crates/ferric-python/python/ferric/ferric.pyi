@@ -7,6 +7,7 @@ from typing import Any, Callable, Literal, NoReturn, Sequence, TypedDict, overlo
 
 import numpy as np
 from numpy.typing import NDArray
+from typing_extensions import Unpack
 
 # run_rhf / run_dft fock_hook: hook(D_total) -> (E, V), V = dE/dD symmetric.
 FockHook = Callable[[NDArray[np.float64]], tuple[float, NDArray[np.float64]]]
@@ -4545,6 +4546,42 @@ class DoubleHybridResult:
         ``approximations`` the KS
         reference's (``scf ...``), ``ri``, ``frozen-core`` and
         ``spin-component-scaling`` (``c_os``, ``c_ss``)."""
+        ...
+
+class LocalizedOrbitals:
+    """Result of ``localize``."""
+
+    @property
+    def method(self) -> str: ...
+    @property
+    def sweeps(self) -> int:
+        """Jacobi sweeps run (0 for Cholesky)."""
+        ...
+
+    @property
+    def newton_iters(self) -> int:
+        """Newton iterations after the sweeps (Foster-Boys only)."""
+        ...
+
+    @property
+    def objective(self) -> tuple[float, float] | None:
+        """The maximized functional at the start and end (None for Cholesky)."""
+        ...
+
+    def c_loc(self) -> NDArray[np.float64]:
+        """Localized MO coefficients (n_bf, n_orb)."""
+        ...
+
+    def u(self) -> NDArray[np.float64]:
+        """Orthogonal (n_orb, n_orb) with ``c_loc = c_orbs @ u``."""
+        ...
+
+    def centers(self) -> NDArray[np.float64]:
+        """Orbital centroids <i|r|i> (n_orb, 3) in Bohr."""
+        ...
+
+    def spreads(self) -> NDArray[np.float64]:
+        """Orbital spreads <r^2> - <r>^2 (n_orb,) in Bohr^2."""
         ...
 
 class BoysResult:
@@ -11681,6 +11718,28 @@ def eval_mo_on_points(
     Bohr^-3/2. mo_indices are 0-based columns of mo_coefficients."""
     ...
 
+class OrbitalCubeOptions(TypedDict, total=False):
+    """Keyword options of :func:`write_orbital_cubes`; lengths in Bohr."""
+
+    spacing: float  # default 0.3
+    padding: float  # default 4.0
+    origin: tuple[float, float, float] | None
+    shape: tuple[int, int, int] | None
+    memory_budget_gb: float | None
+
+def write_orbital_cubes(
+    path_prefix: str,
+    mol: Molecule,
+    basis_set: BasisSet,
+    c_orbs: NDArray[np.float64],
+    indices: list[int] | None = None,
+    **options: Unpack[OrbitalCubeOptions],
+) -> list[str]:
+    """Write one Gaussian cube file per column of `c_orbs`, for example
+    localized orbitals: ``{path_prefix}_mo{i:03}.cube``. The grid arguments are
+    those of `write_cube`, in Bohr. Returns the paths."""
+    ...
+
 def write_cube(
     path: str,
     mol: Molecule,
@@ -11874,6 +11933,55 @@ def boys_localize_with(
     Newton stage; None = the values the methods use (1e-8, 1e-8, 30). Raises if
     neither stage converges, or if the Newton end point cannot be confirmed as a
     maximum."""
+    ...
+
+class LocalizeOptions(TypedDict, total=False):
+    """Keyword options of :func:`localize`."""
+
+    population: str  # default "mulliken"
+    power: int  # default 4
+    aux_basis: BasisSet | None
+    reference_occ: NDArray[np.float64] | None
+    blocks: list[tuple[int, int]] | None
+    max_sweeps: int  # default 500
+    angle_tol: float  # default 1e-8
+
+def localize(
+    mol: Molecule,
+    basis_set: BasisSet,
+    c_orbs: NDArray[np.float64],
+    method: str = "boys",
+    **options: Unpack[LocalizeOptions],
+) -> LocalizedOrbitals:
+    """Localize the orthonormal orbitals in the columns of `c_orbs`.
+
+    `method`: "boys" (Foster-Boys), "pipek-mezey", "ibo" (intrinsic bond
+    orbitals), "edmiston-ruedenberg" or "cholesky". `population` (Pipek-Mezey)
+    is "mulliken" or "lowdin"; `power` (IBO) is 2 or 4; `aux_basis` is required
+    for Edmiston-Ruedenberg; `reference_occ` is the whole occupied block IBO
+    builds its intrinsic atomic orbitals from when `c_orbs` is part of it;
+    `blocks` lists (start, stop) column ranges rotated separately. Raises if the
+    sweeps do not converge."""
+    ...
+
+def jacobi_localize(
+    operators: NDArray[np.float64],
+    weights: list[float] | None = None,
+    power: int = 2,
+    max_sweeps: int = 500,
+    angle_tol: float = 1e-8,
+) -> tuple[NDArray[np.float64], int, tuple[float, float]]:
+    """Maximize sum_k w_k sum_i (Q^k_ii)^power over orbital rotations U for
+    symmetric `operators` (k, n, n). Returns (U, sweeps, (start, end))."""
+    ...
+
+def intrinsic_atomic_orbitals(
+    mol: Molecule,
+    basis_set: BasisSet,
+    c_occ: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], list[int]]:
+    """Intrinsic atomic orbitals (n_bf, n_min) of the occupied orbitals, and
+    the atom index of each."""
     ...
 
 def shell_info(

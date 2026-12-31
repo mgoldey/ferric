@@ -8,10 +8,28 @@
 //! union of domains for a given μ index gives the sparsity pattern of the
 //! Laplace pseudo-densities P(t) and Q(t).
 
+use crate::localize::jacobi::{sweep, Power, SweepRules};
 use ferric_scf::stability::StabilityLimits;
 use ferric_solve::space::Blocks;
 use ferric_solve::{pcg, positive, Halt, LinearOutcome, Residual, Rules};
-use ndarray::{s, Array2};
+use ndarray::Array2;
+
+/// Largest pair angle of a sweep below which Foster-Boys sweeps have converged.
+pub const BOYS_ANGLE_TOL: f64 = 1e-8;
+
+/// The sweeps of Foster-Boys: `Σ_α Σ_i ⟨i|r_α|i⟩²` on the shared kernel.
+pub const BOYS_SWEEP: SweepRules = SweepRules {
+    power: Power::Two,
+    skip_angle: 1e-12,
+    flat: 0.0,
+    screen_tau: 0.0,
+};
+
+/// The sweeps of λ-Boys, which stop on the gradient instead of the angle.
+const LAMBDA_SWEEP: SweepRules = SweepRules {
+    skip_angle: 0.0,
+    ..BOYS_SWEEP
+};
 
 /// Result of Boys localization.
 #[derive(Debug, Clone)]
@@ -68,93 +86,16 @@ pub fn boys_localize(c_occ: &Array2<f64>, dip: &[Array2<f64>; 3], max_iter: usiz
 
     let mut converged = false;
     let mut iterations = 0;
-
-    'outer: for _sweep in 0..max_iter {
-        iterations += 1;
-        let mut max_theta: f64 = 0.0;
-
-        for i in 0..nocc {
-            for j in (i + 1)..nocc {
-                // Jacobi rotation of the (i, j) pair that MAXIMIZES the Boys
-                // functional Σ_i |⟨i|r|i⟩|² (equivalently, minimizes the orbital
-                // spread). With
-                //   A = Σ_α [ (q_ii − q_jj)²/4 − q_ij² ]
-                //   B = Σ_α q_ij (q_ii − q_jj)
-                // the stationary angles are θ = atan2(∓B, ±A)/4, and the two
-                // branches are the MAXIMUM and the MINIMUM of the same functional.
-                //
-                // The sign below is `atan2(-B, A)`. Getting it backwards does not
-                // fail loudly — it converges happily to the *minimum*, i.e. the
-                // maximally DELOCALIZED orbitals, with every Boys center collapsed
-                // onto the molecular centroid.
-                //
-                // MEASURED with the wrong branch (`atan2(B, -A)`, fixed 2026-07-26):
-                // water/cc-pVDZ reported `converged = true` in 11 sweeps while the
-                // functional FELL 0.2277 → 0.0620, all five centers sat at y = 0.000
-                // despite the H atoms being at y = ±1.428 Bohr, and three orbitals
-                // shared one center. Benzene/STO-3G collapsed all 21 centers onto
-                // (0,0,0) — max center-center separation 0.000 Bohr. A 2×2 brute-force
-                // scan confirms this branch: it reproduces the scan optimum exactly,
-                // while the old one scored below even the unrotated F(θ=0).
-                let mut big_a = 0.0_f64;
-                let mut big_b = 0.0_f64;
-                for alpha in 0..3 {
-                    let da = d[alpha][(i, i)] - d[alpha][(j, j)]; // q_ii - q_jj
-                    let oa = d[alpha][(i, j)]; // q_ij
-                    big_a += da * da / 4.0 - oa * oa;
-                    big_b += oa * da;
-                }
-
-                let theta = f64::atan2(-big_b, big_a) / 4.0;
-                if theta.abs() > max_theta {
-                    max_theta = theta.abs();
-                }
-
-                if theta.abs() < 1e-12 {
-                    continue;
-                }
-
-                let cos_t = theta.cos();
-                let sin_t = theta.sin();
-
-                // Rotate coefficient columns i and j (rows of `ct`).
-                {
-                    let (mut ri, mut rj) = ct.multi_slice_mut((s![i, ..], s![j, ..]));
-                    for (x, y) in ri.iter_mut().zip(rj.iter_mut()) {
-                        let ci = *x;
-                        let cj = *y;
-                        *x = cos_t * ci - sin_t * cj;
-                        *y = sin_t * ci + cos_t * cj;
-                    }
-                }
-
-                // Update MO dipole matrices for all alpha.
-                // For each alpha, update row/col i and j of d[alpha].
-                // New d[alpha]_pi = cos(t)*d_pi_old - sin(t)*d_pj_old  for all p
-                // New d[alpha]_pj = sin(t)*d_pi_old + cos(t)*d_pj_old  for all p
-                // Then similarly for rows.
-                for alpha in 0..3 {
-                    // Update columns i and j.
-                    for p in 0..nocc {
-                        let dpi = d[alpha][(p, i)];
-                        let dpj = d[alpha][(p, j)];
-                        d[alpha][(p, i)] = cos_t * dpi - sin_t * dpj;
-                        d[alpha][(p, j)] = sin_t * dpi + cos_t * dpj;
-                    }
-                    // Update rows i and j.
-                    for p in 0..nocc {
-                        let dip_val = d[alpha][(i, p)];
-                        let djp = d[alpha][(j, p)];
-                        d[alpha][(i, p)] = cos_t * dip_val - sin_t * djp;
-                        d[alpha][(j, p)] = sin_t * dip_val + cos_t * djp;
-                    }
-                }
+    {
+        let [dx, dy, dz] = &mut d;
+        let mut ops = [dx, dy, dz];
+        for _sweep in 0..max_iter {
+            iterations += 1;
+            let stats = sweep(&mut ops, &[1.0; 3], &mut ct, &BOYS_SWEEP);
+            if stats.max_angle < BOYS_ANGLE_TOL {
+                converged = true;
+                break;
             }
-        }
-
-        if max_theta < 1e-8 {
-            converged = true;
-            break 'outer;
         }
     }
 
@@ -697,45 +638,6 @@ fn lambda_boys_max_grad(x: &[Array2<f64>; 3], f: &Array2<f64>, lambda: f64) -> f
     g
 }
 
-/// The Jacobi angle maximizing `G` in the `(p, q)` plane:
-/// `θ = atan2(b, a)/4` with `d_X = (X_pp − X_qq)/2`, `c_X = X_pq`,
-/// `a = Σ w (d² − c²)`, `b = 2 Σ w d c` (book eq `lmp2-combined-lambda-boys`).
-fn lambda_boys_pair_angle(
-    x: &[Array2<f64>; 3],
-    f: &Array2<f64>,
-    lambda: f64,
-    p: usize,
-    q: usize,
-) -> f64 {
-    let (mut a, mut b) = (0.0, 0.0);
-    let mut add = |m: &Array2<f64>, w: f64| {
-        let d = 0.5 * (m[(p, p)] - m[(q, q)]);
-        let c = m[(p, q)];
-        a += w * (d * d - c * c);
-        b += w * 2.0 * d * c;
-    };
-    for m in x {
-        add(m, 1.0);
-    }
-    add(f, lambda);
-    0.25 * b.atan2(a)
-}
-
-/// `M ← Rᵀ M R` for the plane rotation `p' = c p + s q`, `q' = −s p + c q`.
-fn rotate_sym_pair(m: &mut Array2<f64>, p: usize, q: usize, c: f64, s: f64) {
-    let n = m.nrows();
-    for k in 0..n {
-        let (a, b) = (m[(k, p)], m[(k, q)]);
-        m[(k, p)] = c * a + s * b;
-        m[(k, q)] = -s * a + c * b;
-    }
-    for k in 0..n {
-        let (a, b) = (m[(p, k)], m[(q, k)]);
-        m[(p, k)] = c * a + s * b;
-        m[(q, k)] = -s * a + c * b;
-    }
-}
-
 /// Result of [`lambda_boys_rotation`].
 #[derive(Debug, Clone)]
 #[must_use]
@@ -781,38 +683,20 @@ pub fn lambda_boys_rotation(
     let n = f.nrows();
     let mut x = x.clone();
     let mut f = f.clone();
-    let mut u = Array2::<f64>::eye(n);
+    let mut ut = Array2::<f64>::eye(n);
+    let weights = [1.0, 1.0, 1.0, lambda];
     let objective_start = lambda_boys_objective(&x, &f, lambda);
     let mut max_grad = lambda_boys_max_grad(&x, &f, lambda);
     let mut sweeps = 0;
     while max_grad >= grad_tol && sweeps < max_sweeps {
         sweeps += 1;
-        for p in 0..n {
-            for q in p + 1..n {
-                // θ* = atan2(b, a)/4: the maximum of G in the (p, q) plane
-                let th = lambda_boys_pair_angle(&x, &f, lambda, p, q);
-                if th == 0.0 {
-                    continue; // b = 0 and a > 0: already the in-plane maximum
-                }
-                let (c, s) = (th.cos(), th.sin());
-                // r^x ← Rᵀ r^x R and f ← Rᵀ f R
-                for m in x.iter_mut() {
-                    rotate_sym_pair(m, p, q, c, s);
-                }
-                rotate_sym_pair(&mut f, p, q, c, s);
-                // U ← U R: p' = c p + s q, q' = −s p + c q
-                for k in 0..n {
-                    let (a, b) = (u[(k, p)], u[(k, q)]);
-                    u[(k, p)] = c * a + s * b;
-                    u[(k, q)] = -s * a + c * b;
-                }
-            }
-        }
+        let [x0, x1, x2] = &mut x;
+        sweep(&mut [x0, x1, x2, &mut f], &weights, &mut ut, &LAMBDA_SWEEP);
         // stop on max over p < q of |∂G/∂θ_pq| after the whole sweep
         max_grad = lambda_boys_max_grad(&x, &f, lambda);
     }
     Ok(LambdaBoysRotation {
-        u,
+        u: ut.t().as_standard_layout().into_owned(),
         sweeps,
         max_grad,
         converged: max_grad < grad_tol,
@@ -1577,6 +1461,7 @@ pub fn build_pseudo_density_vir_sparse(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::localize::jacobi::{pair_ab, rotate_sym_pair};
     use ferric_core::basis;
     use ferric_core::mol::Molecule;
     use ferric_core::parallel::ParallelContext;
@@ -1688,7 +1573,10 @@ mod tests {
                 rotate_sym_pair(&mut fs, p, q, th.cos(), th.sin());
                 lambda_boys_objective(&xs, &fs, lam)
             };
-            let th = lambda_boys_pair_angle(&x, &f, lam, p, q);
+            let (mut xs, mut fs) = (x.clone(), f.clone());
+            let ops: Vec<&mut Array2<f64>> = xs.iter_mut().chain([&mut fs]).collect();
+            let (a, b) = pair_ab(&ops, &[1.0, 1.0, 1.0, lam], p, q, Power::Two);
+            let th = 0.25 * b.atan2(a);
             let best = (0..2000)
                 .map(|k| {
                     g(-std::f64::consts::FRAC_PI_4

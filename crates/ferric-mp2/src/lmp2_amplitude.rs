@@ -96,7 +96,9 @@ use crate::ragged::{
 use crate::rimp2::{ri_mp2, RiMp2Config};
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ferric_mo::boys::{boys_localize_checked, LambdaBoysSpec};
+pub use ferric_mo::localize::cholesky::{pivoted_cholesky_order, PIVOT_TIE_RTOL};
 use ferric_mo::metric::metric_inverse_sqrt;
+use ferric_mo::minimal_basis::cross_overlap_with_minimal;
 use ferric_mo::mo_stream::{eri3_budget_bytes, eri3_mo_ov_blocked};
 
 /// The default PCG relative-residual target of local MP2. The Hylleraas
@@ -891,247 +893,6 @@ pub fn canonical_orth(
     Ok(out)
 }
 
-/// Relative width inside which residual diagonals count as TIED in
-/// [`pivoted_cholesky_order`]. Symmetry-equivalent candidates tie exactly in
-/// exact arithmetic but differ in the last bits under any change of
-/// summation order (e.g. the Stage-B1 Cholesky vs LU solve); without a
-/// tolerance the pivot then follows rounding noise.
-pub const PIVOT_TIE_RTOL: f64 = 1e-12;
-
-/// Index of the pivot: the LOWEST index whose residual diagonal is within
-/// [`PIVOT_TIE_RTOL`] (relative) of the maximum, so near-ties are broken
-/// deterministically by position rather than by rounding.
-fn select_pivot(d: &[f64]) -> (usize, f64) {
-    assert!(
-        d.iter().all(|x| !x.is_nan()),
-        "NaN in pivoted Cholesky diagonal"
-    );
-    let dmax = d.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let floor = dmax - PIVOT_TIE_RTOL * dmax.abs();
-    let j = d.iter().position(|&x| x >= floor).expect("empty diagonal");
-    (j, d[j])
-}
-
-/// Greedy pivoted Cholesky on a PSD matrix; returns `rank` pivot indices.
-/// Near-ties (within [`PIVOT_TIE_RTOL`] relative) go to the lowest index.
-/// `pub` for ferric-pbc.
-pub fn pivoted_cholesky_order(m: &Array2<f64>, rank: usize) -> Result<Vec<usize>, FerricError> {
-    let n = m.nrows();
-    let mut d: Vec<f64> = (0..n).map(|i| m[(i, i)]).collect();
-    let mut l = Array2::<f64>::zeros((rank, n));
-    let mut piv = Vec::with_capacity(rank);
-    for k in 0..rank {
-        let (j, dj) = select_pivot(&d);
-        if dj <= 0.0 {
-            return Err(FerricError::General(format!(
-                "lmp2_amplitude: pivoted Cholesky broke down at k={k}"
-            )));
-        }
-        piv.push(j);
-        let ljk_prev = l.slice(s![..k, j]).to_owned();
-        let mrow = m.row(j).to_owned();
-        let proj = l.slice(s![..k, ..]).t().dot(&ljk_prev);
-        let scale = 1.0 / dj.sqrt();
-        for c in 0..n {
-            l[(k, c)] = (mrow[c] - proj[c]) * scale;
-        }
-        for c in 0..n {
-            d[c] -= l[(k, c)] * l[(k, c)];
-        }
-        for &p in &piv {
-            d[p] = f64::NEG_INFINITY;
-        }
-    }
-    Ok(piv)
-}
-
-// ---------------------------------------------------------------------------
-// projected-minimal cross overlap via a combined basis
-// ---------------------------------------------------------------------------
-
-/// Closed s, p and d subshells of the core an ECP of `n_core` electrons
-/// replaces, or `None` for a count that is not one of these cores. Every core
-/// an element up to Xe (the end of STO-3G) can have is listed: He, Ne, Ar,
-/// Ar 3d¹⁰, Kr, Kr 4d¹⁰.
-fn ecp_core_subshells(n_core: i32) -> Option<[usize; 3]> {
-    Some(match n_core {
-        0 => [0, 0, 0],
-        2 => [1, 0, 0],
-        10 => [2, 1, 0],
-        18 => [3, 2, 0],
-        28 => [3, 2, 1],
-        36 => [4, 3, 1],
-        46 => [4, 3, 2],
-        _ => return None,
-    })
-}
-
-/// The STO-3G shells of element `z` without the core subshells the ECP of
-/// `obs_bs` replaces (all of them when it has no ECP for `z`).
-///
-/// # Why the valence-virtual count is then right
-///
-/// The all-electron minimal basis has one function per occupied or valence
-/// atomic orbital, `n_min = Σ_A (n_core,A + n_val,A)`, and the all-electron
-/// occupied space holds every core orbital, `n_occ = n_core + n_occ,val`. The
-/// valence virtuals are the difference `n_min − n_occ = n_val − n_occ,val`:
-/// the core cancels. An ECP of `n_core` electrons on atom A takes
-/// `n_core/2` orbitals out of `n_occ` (`Molecule::nelec` counts what is
-/// left), so the same `n_core/2` functions have to leave `n_min` for the
-/// cancellation to hold. They are the core's closed subshells: the lowest
-/// `n` of each `l` ([`ecp_core_subshells`]; `Σ_l (2l+1) n_l = n_core/2`).
-/// Left in, they would each add a spurious valence virtual: HI with a
-/// 28-electron ECP gives 28 − 13 = 15 instead of 14 − 13 = 1, the σ*.
-///
-/// STO-3G has one contracted shell per subshell, and within one `l` its
-/// largest exponent falls as `n` rises (checked for every element, H to Xe),
-/// so the core shells of an `l` are its tightest ones.
-///
-/// The choice is per element, so a ghost of an ECP element carries the same
-/// functions as the real atom, as a counterpoise calculation needs.
-fn minimal_valence_shells(
-    z: i32,
-    shells: &[ferric_core::basis::Shell],
-    obs_bs: &BasisSet,
-) -> Result<Vec<ferric_core::basis::Shell>, FerricError> {
-    let n_core = obs_bs.ecp_for_element(z).map_or(0, |e| e.n_core);
-    let core = ecp_core_subshells(n_core).ok_or_else(|| {
-        FerricError::Basis(format!(
-            "lmp2_amplitude: the ECP of basis {:?} replaces {n_core} electrons of Z={z}, \
-             which is not a closed-subshell core this code knows; the valence virtuals \
-             cannot be counted. Use the exact (non-local) method",
-            obs_bs.name
-        ))
-    })?;
-    let tightest =
-        |sh: &ferric_core::basis::Shell| sh.exponents.iter().fold(0.0f64, |m, &e| m.max(e));
-    let kept: Vec<_> = shells
-        .iter()
-        .filter(|sh| {
-            // its place among the shells of the same l, tightest first
-            let rank = shells
-                .iter()
-                .filter(|o| o.l == sh.l && tightest(o) > tightest(sh))
-                .count();
-            rank >= core.get(sh.l as usize).copied().unwrap_or(0)
-        })
-        .cloned()
-        .collect();
-    let dropped = shells.len() - kept.len();
-    if dropped != core.iter().sum::<usize>() {
-        return Err(FerricError::Basis(format!(
-            "lmp2_amplitude: STO-3G has no shell for part of the {n_core}-electron core of Z={z}"
-        )));
-    }
-    Ok(kept)
-}
-
-/// Refuse a molecule whose electron count does not match the ECPs of its
-/// basis (`Molecule::apply_ecp` not called, or called with another basis):
-/// the occupied count, and with it the valence-virtual count, would be wrong.
-fn check_ecp_applied(mol: &Molecule, obs_bs: &BasisSet) -> Result<(), FerricError> {
-    for a in mol.atoms.iter().filter(|a| !a.ghost) {
-        let n_core = obs_bs.ecp_for_element(a.z).map_or(0, |e| e.n_core);
-        if a.n_core_ecp != n_core {
-            return Err(FerricError::Basis(format!(
-                "lmp2_amplitude: {} has {} core electrons replaced by an ECP but basis {:?} \
-                 replaces {n_core}; call Molecule::apply_ecp with this basis",
-                a.symbol, a.n_core_ecp, obs_bs.name
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Overlap block ⟨obs AO | minimal AO⟩ computed by preparing ONE combined
-/// basis (obs shells then the [`minimal_valence_shells`] of STO-3G per
-/// element) and slicing the full
-/// overlap — ferric has no cross-basis 1e path, and per-atom shell order
-/// follows the merged `Vec<Shell>` order (basis_bridge walks
-/// `bs.for_element` per atom), so membership is reconstructible exactly.
-#[cfg(test)]
-fn cross_overlap_with_minimal(
-    mol: &Molecule,
-    obs: &PreparedBasis,
-    obs_bs: &BasisSet,
-) -> Result<(Array2<f64>, usize), FerricError> {
-    cross_overlap_with_minimal_atoms(mol, obs, obs_bs).map(|(s_x, nmin, _)| (s_x, nmin))
-}
-
-/// [`cross_overlap_with_minimal`] that also returns the parent atom of every
-/// minimal function (the local build partitions the minimal space by atom).
-pub(crate) fn cross_overlap_with_minimal_atoms(
-    mol: &Molecule,
-    obs: &PreparedBasis,
-    obs_bs: &BasisSet,
-) -> Result<(Array2<f64>, usize, Vec<usize>), FerricError> {
-    check_ecp_applied(mol, obs_bs)?;
-    let min_bs = ferric_core::basis::bundled("sto-3g")
-        .map_err(|e| FerricError::General(format!("lmp2_amplitude: bundled sto-3g: {e}")))?;
-    let mut merged: HashMap<i32, Vec<ferric_core::basis::Shell>> = HashMap::new();
-    let mut n_obs_shells: HashMap<i32, usize> = HashMap::new();
-    for atom in &mol.atoms {
-        let z = atom.z;
-        if merged.contains_key(&z) {
-            continue;
-        }
-        let o = obs_bs
-            .for_element(z)
-            .ok_or_else(|| FerricError::Basis(format!("no obs shells for Z={z}")))?;
-        let m = min_bs
-            .for_element(z)
-            .ok_or_else(|| FerricError::Basis(format!("no sto-3g shells for Z={z}")))?;
-        let mut v: Vec<ferric_core::basis::Shell> = o.to_vec();
-        v.extend(minimal_valence_shells(z, m, obs_bs)?);
-        n_obs_shells.insert(z, o.len());
-        merged.insert(z, v);
-    }
-    let merged_bs = BasisSet {
-        name: "lmp2-obs+sto3g".to_string(),
-        shells: merged,
-        ecps: obs_bs.ecps.clone(),
-    };
-    let comb = PreparedBasis::new(mol, &merged_bs)?;
-    let s_comb = overlap(&comb);
-
-    // classify each combined AO as obs or minimal by walking shells per atom
-    let mut obs_idx = Vec::new();
-    let mut min_idx = Vec::new();
-    let mut min_atom = Vec::new();
-    let mut atom_shell_count: Vec<usize> = vec![0; mol.atoms.len()];
-    for (sh, &ai) in comb.shell_to_atom().iter().enumerate() {
-        let z = mol.atoms[ai].z;
-        let k = atom_shell_count[ai];
-        let dim = comb.shell_dims()[sh];
-        let off = comb.shell_offsets()[sh];
-        let is_obs = k < n_obs_shells[&z];
-        for f in 0..dim {
-            if is_obs {
-                obs_idx.push(off + f);
-            } else {
-                min_idx.push(off + f);
-                min_atom.push(ai);
-            }
-        }
-        atom_shell_count[ai] += 1;
-    }
-    if obs_idx.len() != obs.nbasis() {
-        return Err(FerricError::General(format!(
-            "lmp2_amplitude: combined-basis bookkeeping mismatch ({} obs AOs vs {})",
-            obs_idx.len(),
-            obs.nbasis()
-        )));
-    }
-    let nmin = min_idx.len();
-    let mut s_x = Array2::<f64>::zeros((obs_idx.len(), nmin));
-    for (r, &ir) in obs_idx.iter().enumerate() {
-        for (c, &ic) in min_idx.iter().enumerate() {
-            s_x[(r, c)] = s_comb[(ir, ic)];
-        }
-    }
-    Ok((s_x, nmin, min_atom))
-}
-
 // ---------------------------------------------------------------------------
 // VV-HV construction
 // ---------------------------------------------------------------------------
@@ -1323,15 +1084,16 @@ fn valence_virtual_start(
     solve: SpdSolve,
 ) -> Result<ValenceSeed, FerricError> {
     let c_occ = c_all.slice(s![.., ..nocc_total]);
-    let (s_x, nmin, min_atom) = cross_overlap_with_minimal_atoms(mol, obs, obs_bs)?;
+    let min = cross_overlap_with_minimal(mol, obs, obs_bs)?;
     // S⁻¹ S_x : projected minimal in obs AO space
     let t = if c_all.ncols() < s.nrows() {
-        c_all.dot(&c_all.t().dot(&s_x))
+        c_all.dot(&c_all.t().dot(&min.cross))
     } else {
-        solve(s, &s_x)?
+        solve(s, &min.cross)?
     };
     let q_occ = c_occ.dot(&c_occ.t().dot(s));
     let tv = &t - &q_occ.dot(&t);
+    let nmin = min.atom.len();
     let n_l = nmin.checked_sub(nocc_total).ok_or_else(|| {
         FerricError::General(format!(
             "lmp2_amplitude: minimal basis ({nmin}) smaller than nocc ({nocc_total})"
@@ -1344,8 +1106,8 @@ fn valence_virtual_start(
     };
     Ok(ValenceSeed {
         orbitals,
-        s_x,
-        min_atom,
+        s_x: min.cross,
+        min_atom: min.atom,
     })
 }
 
@@ -4284,6 +4046,18 @@ pub(crate) fn compare_vvhv_spaces(obs: &PreparedBasis, a: &VvHv, b: &VvHv) -> Vv
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferric_mo::localize::cholesky::select_pivot;
+    use ferric_mo::minimal_basis::{ecp_core_subshells, minimal_valence_shells};
+
+    /// The overlap with the minimal basis and its size.
+    fn cross_overlap_with_minimal(
+        mol: &Molecule,
+        obs: &PreparedBasis,
+        obs_bs: &BasisSet,
+    ) -> Result<(Array2<f64>, usize), FerricError> {
+        let m = ferric_mo::minimal_basis::cross_overlap_with_minimal(mol, obs, obs_bs)?;
+        Ok((m.cross, m.atom.len()))
+    }
 
     /// Leaving out the aux rows that [`AuxTail`] drops moves neither an integral nor
     /// an element of the occupied gate by more than the budget. The rows chosen

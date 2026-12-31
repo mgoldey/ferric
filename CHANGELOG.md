@@ -17,6 +17,16 @@ the files only.
 
 ### Added
 
+- **One home for orbital localization, with five schemes** (`ferric_mo::localize`, Python
+  `ferric.localize`): Foster-Boys, Pipek-Mezey (Mulliken or Löwdin), intrinsic bond orbitals,
+  Edmiston-Ruedenberg and Cholesky. λ-Boys, the periodic Berghold localization and local MP2's screened
+  virtual Boys use the same Jacobi sweep. Only Foster-Boys tests for a saddle point. IBO builds its
+  intrinsic atomic orbitals from STO-3G, not MINAO.
+- Python also gains `ferric.jacobi_localize`, `ferric.intrinsic_atomic_orbitals` and
+  `ferric.write_orbital_cubes`, and `ferric.viz` draws orbitals in Jupyter (`view_orbitals`,
+  `show_orbitals`, `plot_orbital_slices`, `orbital_table`, `orbital_labels`). The notebook is
+  `examples/notebooks/07_orbital_localization.ipynb`.
+
 - **A local fit and a local response for the long range of `rs-mp2-rpa`.** Two keys in `[mp2]`, both
   off unless named. Both are read by `method.kind = "rs-mp2-rpa"` with `formulation = "lr-rings"`, the erf
   long range, a closed-shell reference and `lr_aux_threshold` (the small fitting set); `mixed-rings`, terf,

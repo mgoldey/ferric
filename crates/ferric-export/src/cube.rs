@@ -200,7 +200,7 @@ pub fn export_mo_cubes(
         }
 
         let path = format!("{path_prefix}_mo{i:03}.cube");
-        let comment = format!("MO {i} density (psi), ferric export_mo_cubes");
+        let comment = format!("orbital {i} (psi, Bohr^-3/2), lengths in Bohr");
         export_cube(&path, mol, grid, &data, &comment)?;
     }
 

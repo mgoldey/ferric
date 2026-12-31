@@ -10,7 +10,7 @@
 | `examples/*.toml` | 106 larger or more special inputs, listed below. |
 | `examples/python/` | Methods built from `AoIntegrals` blocks ([Python bindings](../using/python.md#building-blocks)). |
 
-`examples/integrations/` (two scripts) and `examples/notebooks/` (five notebooks)
+`examples/integrations/` (two scripts) and `examples/notebooks/` (six notebooks)
 are not indexed here. To start on a method, copy its `minimal.toml`. Run a file
 from the repository root:
 

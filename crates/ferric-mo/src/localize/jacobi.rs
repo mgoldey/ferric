@@ -1,0 +1,236 @@
+//! The one Jacobi kernel of the iterative localization schemes.
+//!
+//! Every one of them maximizes `F(U) = Σ_k w_k Σ_i (Q^k_ii)^p` over
+//! orthogonal rotations `U` of a set of orbitals, for symmetric operators
+//! `Q^k` in that orbital basis. The schemes differ only in the operators:
+//! dipoles (Foster-Boys), dipoles and the Fock block (λ-Boys), Resta
+//! phases (periodic Berghold), atomic populations (Pipek-Mezey, IBO) and
+//! three-index RI factors (Edmiston-Ruedenberg). Derivation: book section
+//! `orbital-localization`.
+//!
+//! One plane rotation of orbitals `i < j` is `i' = c i + s j`,
+//! `j' = −s i + c j`, with `θ = atan2(b, a)/4`. Pairs are visited in the
+//! fixed order `i < j`, row by row, on one thread, so the result does not
+//! depend on the thread count.
+
+use ndarray::{s, Array2};
+
+/// The power `p` of the diagonal elements in the functional.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Power {
+    /// `p = 2`: the pair angle is the exact maximum in the plane.
+    #[default]
+    Two,
+    /// `p = 4` (Knizia 2013, for IBOs): the pair angle zeroes the gradient
+    /// at convergence but is not the exact in-plane maximum on the way.
+    Four,
+}
+
+/// Which pairs a sweep rotates, and how it computes their angle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SweepRules {
+    /// The power of the functional.
+    pub power: Power,
+    /// Rotations with `|θ|` below this are not applied.
+    pub skip_angle: f64,
+    /// Pairs with `hypot(a, b) <= flat` have no preferred angle and are left
+    /// alone.
+    pub flat: f64,
+    /// `> 0`: skip a pair whose coupling `Σ_k Q_ij²` is below
+    /// `screen_tau² Σ_k (Q_ii − Q_jj)²` (every skipped rotation then has
+    /// `|θ| ≤ screen_tau`).
+    pub screen_tau: f64,
+}
+
+/// What one sweep did.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SweepStats {
+    /// Largest `|θ|` of the evaluated pairs.
+    pub max_angle: f64,
+    /// Pairs whose angle was computed.
+    pub evaluated: u64,
+    /// Pairs skipped by the screen.
+    pub screened: u64,
+}
+
+/// The `(a, b)` of one pair: the functional in the `(i, j)` plane is
+/// stationary at `tan 4θ = b / a`.
+pub(crate) fn pair_ab(
+    ops: &[&mut Array2<f64>],
+    weights: &[f64],
+    i: usize,
+    j: usize,
+    power: Power,
+) -> (f64, f64) {
+    let (mut a, mut b) = (0.0, 0.0);
+    for (m, &w) in ops.iter().zip(weights) {
+        let (qii, qjj, qij) = (m[(i, i)], m[(j, j)], m[(i, j)]);
+        match power {
+            Power::Two => {
+                let d = 0.5 * (qii - qjj);
+                a += w * (d * d - qij * qij);
+                b += w * 2.0 * d * qij;
+            }
+            Power::Four => {
+                let (i2, j2, x2) = (qii * qii, qjj * qjj, qij * qij);
+                a += w * (i2 * i2 + j2 * j2 - 6.0 * (i2 + j2) * x2 - qii * qjj * (i2 + j2));
+                b += w * 4.0 * qij * (qii * i2 - qjj * j2);
+            }
+        }
+    }
+    (a, b)
+}
+
+/// `M ← Rᵀ M R` for the plane rotation of orbitals `i`, `j`.
+pub fn rotate_sym_pair(m: &mut Array2<f64>, i: usize, j: usize, c: f64, s: f64) {
+    let n = m.nrows();
+    for k in 0..n {
+        let (a, b) = (m[(k, i)], m[(k, j)]);
+        m[(k, i)] = c * a + s * b;
+        m[(k, j)] = -s * a + c * b;
+    }
+    for k in 0..n {
+        let (a, b) = (m[(i, k)], m[(j, k)]);
+        m[(i, k)] = c * a + s * b;
+        m[(j, k)] = -s * a + c * b;
+    }
+}
+
+/// Rotate rows `i` and `j` of `rows`, one orbital per row.
+fn rotate_rows(rows: &mut Array2<f64>, i: usize, j: usize, c: f64, sn: f64) {
+    let (mut ri, mut rj) = rows.multi_slice_mut((s![i, ..], s![j, ..]));
+    for (x, y) in ri.iter_mut().zip(rj.iter_mut()) {
+        let (a, b) = (*x, *y);
+        *x = c * a + sn * b;
+        *y = -sn * a + c * b;
+    }
+}
+
+/// Whether the screen of [`SweepRules::screen_tau`] skips the pair.
+fn screened(ops: &[&mut Array2<f64>], i: usize, j: usize, tau: f64) -> bool {
+    let (mut q2, mut r2) = (0.0, 0.0);
+    for m in ops {
+        q2 += m[(i, j)] * m[(i, j)];
+        r2 += (m[(i, i)] - m[(j, j)]).powi(2);
+    }
+    q2 < tau * tau * r2
+}
+
+/// One sweep over all pairs. `ops` are the operators in the current orbital
+/// basis and `rows` the orbitals themselves, one per row (the transpose of a
+/// coefficient matrix, or of the accumulated rotation); both are rotated in
+/// place.
+pub fn sweep(
+    ops: &mut [&mut Array2<f64>],
+    weights: &[f64],
+    rows: &mut Array2<f64>,
+    rules: &SweepRules,
+) -> SweepStats {
+    assert_eq!(ops.len(), weights.len(), "one weight per operator");
+    let n = rows.nrows();
+    let mut stats = SweepStats::default();
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if rules.screen_tau > 0.0 && screened(ops, i, j, rules.screen_tau) {
+                stats.screened += 1;
+                continue;
+            }
+            stats.evaluated += 1;
+            let (a, b) = pair_ab(ops, weights, i, j, rules.power);
+            if rules.flat > 0.0 && a.hypot(b) <= rules.flat {
+                continue;
+            }
+            let theta = b.atan2(a) / 4.0;
+            if theta.abs() > stats.max_angle {
+                stats.max_angle = theta.abs();
+            }
+            if theta == 0.0 || theta.abs() < rules.skip_angle {
+                continue;
+            }
+            let (c, s) = (theta.cos(), theta.sin());
+            rotate_rows(rows, i, j, c, s);
+            for m in ops.iter_mut() {
+                rotate_sym_pair(m, i, j, c, s);
+            }
+        }
+    }
+    stats
+}
+
+/// `Σ_k w_k Σ_i (Q^k_ii)^p`.
+pub fn objective(ops: &[&mut Array2<f64>], weights: &[f64], power: Power) -> f64 {
+    ops.iter()
+        .zip(weights)
+        .map(|(m, w)| {
+            let p = |x: f64| match power {
+                Power::Two => x * x,
+                Power::Four => (x * x) * (x * x),
+            };
+            w * m.diag().iter().map(|&x| p(x)).sum::<f64>()
+        })
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn symmetric(n: usize, seed: f64) -> Array2<f64> {
+        let a = Array2::from_shape_fn((n, n), |(i, j)| (seed + (3 * i + 7 * j) as f64).sin());
+        &a + &a.t()
+    }
+
+    /// Sweeps at p = 2 never lower the functional, end stationary, and the
+    /// rotated operators are the congruence of the input by the rotation.
+    #[test]
+    fn sweeps_climb_and_stay_consistent() {
+        let start: Vec<_> = (0..3).map(|k| symmetric(5, k as f64)).collect();
+        let mut ops = start.clone();
+        let mut refs: Vec<&mut Array2<f64>> = ops.iter_mut().collect();
+        let mut rows = Array2::<f64>::eye(5);
+        let weights = [1.0, 0.5, 2.0];
+        let rules = SweepRules {
+            power: Power::Two,
+            skip_angle: 0.0,
+            flat: 0.0,
+            screen_tau: 0.0,
+        };
+        let mut last = objective(&refs, &weights, Power::Two);
+        let mut angle = 1.0;
+        for _ in 0..200 {
+            angle = sweep(&mut refs, &weights, &mut rows, &rules).max_angle;
+            let now = objective(&refs, &weights, Power::Two);
+            assert!(now >= last - 1e-10 * last.abs(), "{now} < {last}");
+            last = now;
+        }
+        assert!(angle < 1e-8, "{angle}");
+        for (m, m0) in ops.iter().zip(&start) {
+            let again = rows.dot(m0).dot(&rows.t());
+            assert!((&again - m).iter().all(|d| d.abs() < 1e-10));
+        }
+    }
+
+    /// For one operator the sweeps diagonalize it, at p = 4 too.
+    #[test]
+    fn one_operator_is_diagonalized() {
+        for power in [Power::Two, Power::Four] {
+            let mut m = symmetric(4, 0.3);
+            let mut refs = [&mut m];
+            let mut rows = Array2::<f64>::eye(4);
+            let rules = SweepRules {
+                power,
+                skip_angle: 0.0,
+                flat: 0.0,
+                screen_tau: 0.0,
+            };
+            for _ in 0..200 {
+                sweep(&mut refs, &[1.0], &mut rows, &rules);
+            }
+            let off = m
+                .indexed_iter()
+                .filter(|((i, j), _)| i != j)
+                .fold(0.0f64, |a, (_, v)| a.max(v.abs()));
+            assert!(off < 1e-8, "{power:?}: {off}");
+        }
+    }
+}

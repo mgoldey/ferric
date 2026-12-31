@@ -111,14 +111,7 @@ pub(crate) fn with_local_fit<R>(
     let space = *spaces.closed_shell()?;
     let (c_can, c_vir) = space.active_blocks(rhf.mos_r())?;
     let dip = dipole(obs, [0.0; 3])?;
-    let (boys, _) = ferric_mo::boys::lambda_boys_localize_checked(
-        &c_can,
-        &dip,
-        rhf.fock_r(),
-        0.0,
-        BOYS_SWEEPS,
-        &ferric_mo::boys::LAMBDA_BOYS_SOLVER,
-    )?;
+    let boys = ferric_mo::boys::boys_localize_checked(&c_can, &dip, BOYS_SWEEPS)?;
     let (naux, nv, no) = (dfbs.nbasis(), space.nvir, space.nocc);
     let centres: Vec<[f64; 3]> = boys
         .centers

@@ -718,6 +718,69 @@ pub(crate) fn write_cube(
     Ok((origin, shape))
 }
 
+/// Write one Gaussian cube file per orbital of any coefficient matrix, for
+/// example localized orbitals: `{path_prefix}_mo{i:03}.cube` for each `i` in
+/// `indices` (None = every column of `c_orbs`, shape (nao, n)). The grid
+/// keywords `spacing`, `padding`, `origin`, `shape` and `memory_budget_gb` are
+/// those of `write_cube`, lengths in Bohr. Returns the paths.
+#[pyfunction]
+#[pyo3(signature = (path_prefix, mol, basis_set, c_orbs, indices=None, **options))]
+pub(crate) fn write_orbital_cubes(
+    py: Python<'_>,
+    path_prefix: &str,
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    c_orbs: numpy::PyReadonlyArray2<f64>,
+    indices: Option<Vec<usize>>,
+    options: Option<&Bound<'_, pyo3::types::PyDict>>,
+) -> PyResult<Vec<String>> {
+    let options = crate::localize::Keywords::new(
+        "write_orbital_cubes",
+        options,
+        &["spacing", "padding", "origin", "shape", "memory_budget_gb"],
+    )?;
+    let spacing: Option<f64> = options.get("spacing")?;
+    let padding: Option<f64> = options.get("padding")?;
+    let origin: Option<[f64; 3]> = options.get("origin")?;
+    let shape: Option<[usize; 3]> = options.get("shape")?;
+    let memory_budget_gb: Option<f64> = options.get("memory_budget_gb")?;
+    let (spacing, padding) = (spacing.unwrap_or(0.3), padding.unwrap_or(4.0));
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
+    let grid = cube_grid_spec(mol, spacing, padding, origin, shape)?;
+    let c = c_orbs.as_array().to_owned();
+    let (mol, bs) = (&mol.inner, &basis_set.inner);
+    let nbf = ferric_integrals::ao_grid::nbasis(mol, bs).map_err(make_err)?;
+    if c.nrows() != nbf {
+        return Err(crate::errors::input_err(format!(
+            "c_orbs rows must equal n_bf={nbf} (got {})",
+            c.nrows()
+        )));
+    }
+    let indices = indices.unwrap_or_else(|| (0..c.ncols()).collect());
+    if let Some(&i) = indices.iter().find(|&&i| i >= c.ncols()) {
+        return Err(pyo3::exceptions::PyIndexError::new_err(format!(
+            "orbital index {i} out of range (c_orbs has {} columns)",
+            c.ncols()
+        )));
+    }
+    let per_point = AoPointCharge {
+        ao_copies: 0,
+        extra: 2,
+    };
+    let _charge = charge_ao_points(
+        nbf,
+        grid.n_x.saturating_mul(grid.n_y).saturating_mul(grid.n_z),
+        per_point,
+        memory_budget_gb,
+    )?;
+    py.detach(|| ferric_export::export_mo_cubes(mol, bs, &c, &indices, &grid, path_prefix))
+        .map_err(make_err)?;
+    Ok(indices
+        .iter()
+        .map(|i| format!("{path_prefix}_mo{i:03}.cube"))
+        .collect())
+}
+
 /// Löwdin (symmetric-orthogonalization) partial charges (units of e).
 /// Closed-shell only. `result` is an `RhfResult` or `DftResult` from a
 /// converged SCF.

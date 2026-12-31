@@ -405,7 +405,7 @@ In $n_{\mathrm{min}} - n_{\mathrm{occ}}$ the core cancels: each core orbital
 is one minimal function and one occupied orbital. An ECP takes its
 $n_{\mathrm{core}}/2$ orbitals out of $n_{\mathrm{occ}}$, so the same
 closed subshells are left out of the minimal basis of that element
-(`ferric-mp2/src/lmp2_amplitude.rs::minimal_valence_shells`). HI with a
+(`ferric-mo/src/minimal_basis.rs::minimal_valence_shells`). HI with a
 28-electron ECP then has $14 - 13 = 1$ valence virtual, the σ*, where the
 all-electron minimal basis would give $28 - 13 = 15$.
 
@@ -1387,10 +1387,9 @@ A point is stationary when $b_{pq} = 0$ for every pair. There the step
 angle is zero exactly when $a_{pq} > 0$, so a sweep that moves nothing ends
 on a point that is a maximum in every plane. Two limits:
 
-- $\lambda = 0$: $a$ and $b$ are the $A$ and $B$ of
-  `ferric-mo/src/boys.rs::boys_localize`, which rotates by
-  $x' = c\,x - s\,y$ through $\tfrac14\operatorname{atan2}(-B, A)$. That is
-  the same rotation, so the λ = 0 step is the Boys step.
+- $\lambda = 0$: $a$ and $b$ are those of the dipole matrices alone, so the
+  λ = 0 step is the Foster-Boys step (section
+  @sec:orbital-localization-rotation).
 - Two orbitals on non-interacting fragments: $c_X = 0$ for every $X$,
   $b = 0$, $a > 0$ and $\theta = 0$. The penalty never mixes fragments.
 
@@ -1404,32 +1403,22 @@ in all of them.
 
 **The code.** `ferric-mo/src/boys.rs::lambda_boys_localize_checked` runs
 converged Boys first, forms $r^x$ and $f$ in the Boys orbitals, and calls
-`ferric-mo/src/boys.rs::lambda_boys_rotation`. Its sweep, with the setup
-and the result struct removed:
+`ferric-mo/src/boys.rs::lambda_boys_rotation`. That runs the shared sweep of
+section @sec:orbital-localization-rotation on $r^x$, $r^y$, $r^z$ and $f$ with
+weights $(1, 1, 1, \lambda)$:
 
 <!-- excerpt: ferric-mo/src/boys.rs::lambda_boys_rotation -->
 ```rust
-for p in 0..n {
-    for q in p + 1..n {
-        // θ* = atan2(b, a)/4: the maximum of G in the (p, q) plane
-        let th = lambda_boys_pair_angle(&x, &f, lambda, p, q);
-        if th == 0.0 {
-            continue; // b = 0 and a > 0: already the in-plane maximum
-        }
-        let (c, s) = (th.cos(), th.sin());
-        // r^x ← Rᵀ r^x R and f ← Rᵀ f R
-        for m in x.iter_mut() {
-            rotate_sym_pair(m, p, q, c, s);
-        }
-        rotate_sym_pair(&mut f, p, q, c, s);
-        // U ← U R: p' = c p + s q, q' = −s p + c q
-        for k in 0..n {
-            let (a, b) = (u[(k, p)], u[(k, q)]);
-            u[(k, p)] = c * a + s * b;
-            u[(k, q)] = -s * a + c * b;
-        }
-    }
-}
+let weights = [1.0, 1.0, 1.0, lambda];
+```
+
+and, after each sweep, stops on the largest pair gradient:
+
+<!-- excerpt: ferric-mo/src/boys.rs::lambda_boys_rotation -->
+```rust
+sweeps += 1;
+let [x0, x1, x2] = &mut x;
+sweep(&mut [x0, x1, x2, &mut f], &weights, &mut ut, &LAMBDA_SWEEP);
 // stop on max over p < q of |∂G/∂θ_pq| after the whole sweep
 max_grad = lambda_boys_max_grad(&x, &f, lambda);
 ```
@@ -1524,7 +1513,7 @@ of $t_{\mathrm{corr}}$.
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
 > | Code | `ferric-mo/src/boys.rs::lambda_boys_rotation` |
 >
-> <!-- verified: id=lmp2.lambda-boys; script=scripts/lmp2_lambda_boys_sympy.py; claim=S3: stationarity; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/boys.rs::{lambda_boys_rotation,lambda_boys_pair_gradient,lambda_boys_pair_angle}; rust_test=ferric-mo/src/boys.rs::lambda_boys_pair_gradient_matches_central_difference; registry=local-mp2 -->
+> <!-- verified: id=lmp2.lambda-boys; script=scripts/lmp2_lambda_boys_sympy.py; claim=S3: stationarity; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mo/src/boys.rs::{lambda_boys_rotation,lambda_boys_pair_gradient}; rust_test=ferric-mo/src/boys.rs::lambda_boys_pair_gradient_matches_central_difference; registry=local-mp2 -->
 
 ### The Newton stage {#amplitude-lmp2-lambda-boys-newton}
 
