@@ -12,10 +12,11 @@ There are two ways in. Most people want the first.
 Wheels are built for CPython 3.11–3.13 on Linux x86_64 (`manylinux_2_28`),
 macOS arm64 (macOS 11 or later) and Windows x86_64. PyPI releases up to
 0.1.0rc11 carry the Linux wheels only; later releases carry all three.
-Releases after 0.1.0rc12 carry one stable-ABI wheel per platform
+Releases after 0.1.0rc16 carry one stable-ABI wheel per platform
 (`ferric-<version>-cp311-abi3-<platform>.whl`), which pip installs on CPython
 3.11 and every later version; each release is smoke-tested on 3.11–3.13.
-Earlier releases carry one wheel per CPython (`cp3NN-cp3NN`).
+0.1.0rc13 to 0.1.0rc16 carry the same kind of wheel for CPython 3.10 and later
+(`cp310-abi3`), and earlier releases one wheel per CPython (`cp3NN-cp3NN`).
 
 | Platform | Wheel | Source build |
 |---|---|---|
