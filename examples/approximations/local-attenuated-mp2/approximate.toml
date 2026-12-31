@@ -1,5 +1,5 @@
 # Local attenuated MP2: the short range of the operator makes more amplitudes small.
-# Measured: E(approximate) - E(exact) = 1.7e-04 Hartree.
+# Measured: E(approximate) - E(exact) = 9.6e-05 Hartree.
 [molecule]
 xyz = "testdata/molecules/alkane_4.xyz"
 

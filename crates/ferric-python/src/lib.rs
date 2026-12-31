@@ -487,6 +487,42 @@ impl PyBasisSet {
         })
         .map_err(crate::errors::input_err)
     }
+    /// The shells of the fitting basis `aux` that a long-range interaction
+    /// needs on the elements of `mol`: `operator` is `"erf"` (with `omega`,
+    /// Bohr^-1) or `"terf"` (with `r0`, Bohr, and `omega` if it is not
+    /// 1/(r0 sqrt 2)). Whole shells are kept, the same on every atom of an
+    /// element, until no function keeps more than `lr_aux_threshold` of its
+    /// Coulomb self-repulsion outside the set in the one-centre block of
+    /// erf(omega r)/r. The set depends on the element, `aux`, omega and the
+    /// threshold, not on the geometry; ghost atoms get functions too.
+    ///
+    /// `run_rs_mp2_rpa(lr_aux_threshold=)` uses this set. The kernel terf has
+    /// no positive definite metric: fit it with the erf metric and integrals
+    /// of the set and contract the coefficients with the terf metric.
+    ///
+    /// Raises `ValueError` for another operator, a threshold outside (0, 1),
+    /// an element `aux` lacks, or a threshold that keeps nothing.
+    #[staticmethod]
+    #[pyo3(signature = (aux, mol, lr_aux_threshold, operator="erf", omega=None, r0=None))]
+    fn long_range_aux(
+        aux: &PyBasisSet,
+        mol: &PyMolecule,
+        lr_aux_threshold: f64,
+        operator: &str,
+        omega: Option<f64>,
+        r0: Option<f64>,
+    ) -> PyResult<Self> {
+        let op = crate::integrals::resolve_operator(operator, omega, r0)?;
+        let zs: Vec<i32> = mol.inner.atoms.iter().map(|a| a.z).collect();
+        ferric_integrals::long_range_aux::long_range_auxiliary(
+            &aux.inner,
+            &zs,
+            op,
+            lr_aux_threshold,
+        )
+        .map(|inner| PyBasisSet { inner })
+        .map_err(crate::errors::input_err)
+    }
     /// The name of the set. That of a generated set (`generate_aux`) ends in a
     /// fingerprint of its shells and loads the set for the rest of the
     /// process.
@@ -1447,7 +1483,7 @@ fn build_external_potential_with_smeared(
 // ── Module ──
 
 /// One direction of an IRC walk.
-#[pyclass(frozen, name = "IrcBranch")]
+#[pyclass(frozen, name = "IrcBranch", from_py_object)]
 #[derive(Clone)]
 struct PyIrcBranch {
     /// Symbols at the endpoint.
@@ -1471,7 +1507,7 @@ struct PyIrcBranch {
 }
 
 /// Both directions of an IRC, plus the saddle they came from.
-#[pyclass(frozen, name = "IrcResult")]
+#[pyclass(frozen, name = "IrcResult", from_py_object)]
 #[derive(Clone)]
 struct PyIrcResult {
     /// The `+mode` direction.
@@ -1508,7 +1544,7 @@ impl PyIrcResult {
 }
 
 /// Outcome of a P-RFO transition-state search.
-#[pyclass(frozen, name = "SaddleResult")]
+#[pyclass(frozen, name = "SaddleResult", from_py_object)]
 #[derive(Clone)]
 struct PySaddleResult {
     /// Symbols of the geometry the search arrived at.

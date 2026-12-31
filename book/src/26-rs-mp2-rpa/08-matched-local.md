@@ -3,7 +3,7 @@
 <!-- status: edit; registry: rs-mp2-rpa-matched-local -->
 
 Local MP2 drops distant pairs of orbitals because they correlate weakly. In
-formulation B of section @sec:two-formulations the direct long-range part of
+the formulation `lr-rings` of section @sec:two-formulations the direct long-range part of
 MP2 is subtracted again, because the dRPA replaces it. For a distant pair
 that part is nearly all of the MP2 energy. So there are two ways to make the
 second-order terms local. If the MP2 energy is truncated and the subtraction
@@ -39,15 +39,17 @@ pair exchange $(i,a) \leftrightarrow (j,b)$; `PairSystem` refuses any other patt
 
 ## The energy on one kept set {#matched-local-energy}
 
-B is $E_{\mathrm{MP2}}[\mathrm C] - 2E_{\mathrm{OS}}[\mathrm{lr}] + E_{\mathrm{dRPA}}[\mathrm{lr}]$
+`lr-rings` is $E_{\mathrm{MP2}}[\mathrm C] - 2E_{\mathrm{OS}}[\mathrm{lr}] + E_{\mathrm{dRPA}}[\mathrm{lr}]$
 (@eq:two-formulations-1). Write its first two terms with amplitudes, and
 solve for both sets of amplitudes on the same $K$:
 
 $$ E_{\mathrm{MP2}}[\mathrm C]{}(K) = -\langle(2-\mathcal S)\,t_{\mathrm C}(K),\,J_{\mathrm C}\rangle, \qquad E_{\mathrm{dMP2}}[\mathrm{lr}]{}(K) = -2\,\langle t_l(K),\,J_l\rangle, \label{eq:matched-local-terms} $$
 
-$$ E^{\mathrm B}_c(K) = E_{\mathrm{MP2}}[\mathrm C]{}(K) - E_{\mathrm{dMP2}}[\mathrm{lr}]{}(K) + E_{\mathrm{dRPA}}[\mathrm{lr}] . \label{eq:matched-local-energy} $$
+$$ E^{\mathrm{lr\text{-}rings}}_c(K) = E_{\mathrm{MP2}}[\mathrm C]{}(K) - E_{\mathrm{dMP2}}[\mathrm{lr}]{}(K) + E_{\mathrm{dRPA}}[\mathrm{lr}] . \label{eq:matched-local-energy} $$
 
-The dRPA term is not truncated. The subtraction has no $\mathcal S$: the
+The dRPA term has no kept set: it is that of `lr-rings` without a local
+approximation. (With erf, `[rpa] trunc_thresh` above its default 0 still drops modes of
+its response, and changes the energy, with or without the local form.) The subtraction has no $\mathcal S$: the
 second-order ring is direct only (@eq:rsrpa-ring2-2eos), so the long-range
 second-order exchange stays in the energy.
 
@@ -85,7 +87,7 @@ other symbols. Now put $d_{\mathrm C} = d_s + d_l$ into $e_{\mathrm C}$ and
 subtract $e_l$. The direct part of $e_{\mathrm C}$ contains
 $2\langle d_l, \mathcal A d_l\rangle$, which is exactly $e_l$:
 
-$$ E^{\mathrm B}_c(K) - E^{\mathrm B}_c = e_{\mathrm C} - e_l = 2\,\langle d_s, \mathcal A\,d_s\rangle + 4\,\langle d_s, \mathcal A\,d_l\rangle - \langle\mathcal S\,d_{\mathrm C}, \mathcal A\,d_{\mathrm C}\rangle . \label{eq:matched-local-error} $$
+$$ E^{\mathrm{lr\text{-}rings}}_c(K) - E^{\mathrm{lr\text{-}rings}}_c = e_{\mathrm C} - e_l = 2\,\langle d_s, \mathcal A\,d_s\rangle + 4\,\langle d_s, \mathcal A\,d_l\rangle - \langle\mathcal S\,d_{\mathrm C}, \mathcal A\,d_{\mathrm C}\rangle . \label{eq:matched-local-error} $$
 
 What remains is the direct short-range error, the cross error with one
 short-range and one long-range factor, and the exchange error. With the
@@ -119,7 +121,7 @@ error shrinks by $\eta^2$.
 
 **It has no sign.** $e_{\mathrm C}$ and $e_l$ are both non-negative, so
 
-$$ -e_l \;\le\; E^{\mathrm B}_c(K) - E^{\mathrm B}_c \;\le\; e_{\mathrm C} . $$
+$$ -e_l \;\le\; E^{\mathrm{lr\text{-}rings}}_c(K) - E^{\mathrm{lr\text{-}rings}}_c \;\le\; e_{\mathrm C} . $$
 
 The variational upper bound of local MP2 is lost. The matched error is the
 smaller one in magnitude exactly when $e_l < 2e_{\mathrm C}$. Since
@@ -181,7 +183,7 @@ complete subtraction leaves the direct error $2J_{\mathrm C}^2/\Delta \sim R^{-6
 The matched one leaves $2(J_{\mathrm C}^2 - J_l^2)/\Delta = 2J_s(J_{\mathrm C} + J_l)/\Delta$,
 which decays with the short-range kernel, and an exchange error that decays
 with the overlap. The pair keeps its dispersion energy, since
-$E_{\mathrm{dRPA}}[\mathrm{lr}]$ was not truncated.
+$E_{\mathrm{dRPA}}[\mathrm{lr}]$ was not masked.
 
 > **Verified claim** · a dropped pair of distant dipoles
 >
@@ -221,7 +223,7 @@ $\omega$, so with diffuse functions the Gaussian tail starts further out.
   Hylleraas form (@eq:lmp2-hylleraas) of each term,
   $-\langle(2-\mathcal S)t_{\mathrm C}, 2J_{\mathrm C} - \mathcal A t_{\mathrm C}\rangle$ and
   $-2\langle t_l, 2J_l - \mathcal A t_l\rangle$, is off by order $\delta^2$.
-- **A form that contracts different operators.** B's second-order part can
+- **A form that contracts different operators.** The second-order part of `lr-rings` can
   also be written with short-range amplitudes,
   $-\langle t_s, w\rangle + \langle t_l, \mathcal SJ_l\rangle$ with
   $w = (2-\mathcal S)J_{\mathrm C} + (2-\mathcal S)J_l$. On a kept set the
@@ -260,7 +262,7 @@ $K$ in the place of the full space and $K \setminus e$ in the place of $K$.
 With $x_e$ the elements $e$ of $t_x(K)$ and
 $\mathcal Z = \mathcal A_{ee} - \mathcal A_{e,K\setminus e}\,\mathcal A_{K\setminus e,K\setminus e}^{-1}\,\mathcal A_{K\setminus e,e}$,
 
-$$ E^{\mathrm B}_c(K \setminus e) - E^{\mathrm B}_c(K) = 2\,\langle s_e, \mathcal Z\,(\mathrm C_e + l_e)\rangle - \langle\mathcal S\,\mathrm C_e, \mathcal Z\,\mathrm C_e\rangle . \label{eq:matched-local-jump} $$
+$$ E^{\mathrm{lr\text{-}rings}}_c(K \setminus e) - E^{\mathrm{lr\text{-}rings}}_c(K) = 2\,\langle s_e, \mathcal Z\,(\mathrm C_e + l_e)\rangle - \langle\mathcal S\,\mathrm C_e, \mathcal Z\,\mathrm C_e\rangle . \label{eq:matched-local-jump} $$
 
 For one distant pair the jump therefore decays with the short-range kernel
 and with the orbital overlap, while the complete subtraction jumps by
@@ -295,46 +297,48 @@ and put $t_x(W)$ in the place of $t_x(K)$ in (@eq:matched-local-terms). An
 element with $w = 0$ has its own equation $\mathcal D y = 0$, so it is gone. An
 element with $w = 1$ has its equation of before. With weights 0 and 1 only this
 is the solution on the kept set, and with all weights 1 it is the exact one.
+This is the smooth cutoff of the other local methods (section
+@sec:lmp2-smooth-cutoff). It has one difference here: both operators
+take the same weights.
 
 The matrix is positive definite, because
 $\langle y, W\mathcal A W y\rangle \ge 0$ and the second term is positive
 wherever $w < 1$. Its elements are polynomials in $w$, so the energy is as
-smooth as the weights are. They come from the Coulomb integrals:
-
-$$ w = s\!\left(\frac{\ln(g/\epsilon)}{\ln\rho}\right), \qquad g^2 = \tfrac12\big[(ia|jb)^2 + (ib|ja)^2\big], \qquad s(u) = u^3(10 - 15u + 6u^2), $$
-
-with $u$ clamped to $[0,1]$. The weight is 0 for $g \le \epsilon$ and 1 for
-$g \ge \rho\,\epsilon$. $s$ has two vanishing derivatives at both ends, so
-$w$ has two continuous derivatives. $g$ is the same for $(a,b)$ and $(b,a)$, so
-$W$ commutes with $\mathcal S$.
+smooth as the weights are. They come from the Coulomb integrals by
+(@eq:smooth-cutoff-weight), with $x = (ia|jb)_{\mathrm C}$ and $y = (ib|ja)_{\mathrm C}$:
+an element is whole where the larger of the two reaches $\epsilon$, gone where it
+is at most $\epsilon/\rho$, and $w$ has two continuous derivatives in between. The
+default is $\rho = 2$. $w$ is the same for $(a,b)$ and $(b,a)$, so $W$ commutes
+with $\mathcal S$. Hard virtuals of nearly equal energy share their weights as in
+section @sec:lmp2-smooth-cutoff-near-levels. The Fock-propagated screen and the
+gate on the occupied couplings are not used: the mask reads the bare integrals.
 
 **The error is still second order.** On the elements with $w > 0$,
 multiply (@eq:matched-local-switch) by $W^{-1}$:
 
 $$ \big(\mathcal A + \Pi\big)\,t_x(W) = J_x, \qquad \Pi = \frac{1 - W^2}{W^2}\,\mathcal D \ge 0 . $$
 
-The cutoff is a penalty on the amplitudes that grows without limit as $w$ goes
-to 0. Put $\mathcal G_W = \mathcal A^{-1} - (\mathcal A + \Pi)^{-1}$ in the
+This is the form the solver uses: $\Pi$ is its level shift, added to the
+denominators of the kept elements. The cutoff is a penalty on the amplitudes that
+grows without limit as $w$ goes to 0. Put $\mathcal G_W = \mathcal A^{-1} - (\mathcal A + \Pi)^{-1}$ in the
 place of $\mathcal G$. It is symmetric, has no negative eigenvalue and commutes
 with $\mathcal S$, and these are the facts the error formula used. So
 
-$$ E^{\mathrm B}_c(W) - E^{\mathrm B}_c = 2\,\langle J_s, \mathcal G_W J_s\rangle + 4\,\langle J_s, \mathcal G_W J_l\rangle - \langle\mathcal S J_{\mathrm C}, \mathcal G_W J_{\mathrm C}\rangle , \label{eq:matched-local-switch-error} $$
+$$ E^{\mathrm{lr\text{-}rings}}_c(W) - E^{\mathrm{lr\text{-}rings}}_c = 2\,\langle J_s, \mathcal G_W J_s\rangle + 4\,\langle J_s, \mathcal G_W J_l\rangle - \langle\mathcal S J_{\mathrm C}, \mathcal G_W J_{\mathrm C}\rangle , \label{eq:matched-local-switch-error} $$
 
 $$ \langle J_x, \mathcal G_W J_x\rangle = \lVert t_x - t_x(W)\rVert_{\mathcal A}^2 + \langle t_x(W), \Pi\,t_x(W)\rangle . $$
 
 The second term is new. It is the price of the partial weights. For each
-operator $x$ alone the left side is larger than with a hard cutoff at the same
-$\epsilon$, and it grows with $\rho$, because $\Pi$ does. The matched error
+operator $x$ alone the left side is at most that of the sharp mask at the same
+$\epsilon$, which has $w = 0$ wherever the switch has $w < 1$: the switch keeps
+the elements between $\epsilon/\rho$ and $\epsilon$ in part. (Weights shared by
+hard virtuals of nearly equal energy can make small exceptions.) The matched error
 (@eq:matched-local-switch-error) is a combination of such terms with both signs,
-so the same does not follow for it. It was measured: for butane in 6-31G the
-error is 0.75 mEh with $\rho = 1.001$ and 1.86 mEh with $\rho = 3$ at
-$\epsilon = 10^{-4}$, and 0.022 and 0.051 mEh at $\epsilon = 10^{-5}$.
+so the same does not follow for it.
 
 Both energies are evaluated in the Hylleraas form
-$\langle y, 2WJ_x - [\ldots]\,y\rangle$ with the bracket of
-(@eq:matched-local-switch), so an unconverged $y$ enters squared. The diagonal
-of the bracket is $\mathcal D$ for every weight, so the solver keeps the
-preconditioner of local MP2.
+$\langle t, 2J_x - (\mathcal A + \Pi)\,t\rangle$, so an unconverged $t$ enters
+squared. The preconditioner is the shifted denominator, as in local MP2.
 
 > **Verified equation @eq:matched-local-switch-error** · the error and the smoothness of the switched cutoff
 >
@@ -345,16 +349,17 @@ preconditioner of local MP2.
 > and 1 give the amplitudes on the kept set. The ends of $s$ are symbolic. When
 > one exchange couple passes the threshold, the energy of the hard cutoff jumps
 > by an amount that does not depend on the distance $\delta$ to the threshold,
-> and the energy of the switched one changes in proportion to $\delta$.
+> and the energy of the switched one changes in proportion to $\delta$, there and
+> at $\epsilon/\rho$, where the couple is dropped.
 >
 > | | |
 > |---|---|
 > | Proof | `scripts/rs_mp2_rpa_matched_local_sympy.py`, checks `switch-error`, `switch-order`, `switch-smooth` |
 > | Negative control | the runner replaces $1 - W^2$ by $1 - W$, and $s(u)$ by $u$ |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/local_pairs.rs::{PairSystem,switch_weights,solve_switched}`, `ferric-rpa/src/rs_mp2_rpa_matched.rs::rs_mp2_lr_rpa_matched_on` |
+> | Code | `ferric-mp2/src/cutoff.rs::Cutoff`, `ferric-mp2/src/local_pairs.rs::{PairSystem,from_spaces,solve}`, `ferric-rpa/src/rs_mp2_rpa_matched.rs::rs_mp2_lr_rpa_matched_on` |
 >
-> <!-- verified: id=rsrpa.matched-local.switch; script=scripts/rs_mp2_rpa_matched_local_sympy.py; claim=switch-error; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/local_pairs.rs::{PairSystem,switch_weights,solve_switched},ferric-rpa/src/rs_mp2_rpa_matched.rs::rs_mp2_lr_rpa_matched_on; registry=rs-mp2-rpa-matched-local -->
+> <!-- verified: id=rsrpa.matched-local.switch; script=scripts/rs_mp2_rpa_matched_local_sympy.py; claim=switch-error; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/cutoff.rs::Cutoff,ferric-mp2/src/local_pairs.rs::{PairSystem,from_spaces,solve},ferric-rpa/src/rs_mp2_rpa_matched.rs::rs_mp2_lr_rpa_matched_on; registry=rs-mp2-rpa-matched-local -->
 
 The weights remove the steps that the cutoff makes. They do not remove a step
 of the localized orbitals themselves, where two localizations of one molecule
@@ -370,13 +375,6 @@ fitting errors.
 
 The derivation gives no threshold. It bounds the error through missing
 amplitudes, which a calculation does not know.
-
-Nor does it promise a gain. Measured on linear alkanes in def2-SVP with erf at
-$0.673\,\text{Å}^{-1}$ and $\rho = 3$, the local run takes more CPU time than the exact one up
-to C16H34 at every $\epsilon$ tried. At C16H34 the exact run takes 59 s; the
-local one takes 71 s with an error of 25.7 mEh at $\epsilon = 10^{-4}$, and 302 s
-with 1.28 mEh at $10^{-5}$. At C20H42 and C24H50 it is faster at $10^{-4}$ only,
-and the errors are 33 and 40 mEh.
 
 ## Sources
 

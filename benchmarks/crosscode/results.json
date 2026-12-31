@@ -680,5 +680,73 @@
    513.243497316
   ],
   "returncode": 0
+ },
+ {
+  "case": "pbe0-exact",
+  "code": "ferric",
+  "n": 32,
+  "ok": true,
+  "energy": -2441.050444084,
+  "seconds": 74.68321600099443,
+  "all_seconds": [
+   74.68321600099443
+  ],
+  "returncode": 0
+ },
+ {
+  "case": "pbe0-exact",
+  "code": "pyscf",
+  "n": 32,
+  "ok": true,
+  "energy": -2441.0504097378,
+  "seconds": 237.06871444599528,
+  "all_seconds": [
+   237.06871444599528
+  ],
+  "returncode": 0
+ },
+ {
+  "case": "pbe0-exact",
+  "code": "psi4",
+  "n": 32,
+  "ok": false,
+  "energy": null,
+  "seconds": null,
+  "all_seconds": [],
+  "returncode": -9
+ },
+ {
+  "case": "pbe0-exact",
+  "code": "nwchem",
+  "n": 32,
+  "ok": false,
+  "energy": null,
+  "seconds": null,
+  "all_seconds": [],
+  "returncode": 255
+ },
+ {
+  "case": "pbe0-exact-link",
+  "code": "ferric",
+  "n": 16,
+  "ok": true,
+  "energy": -1220.5197192966,
+  "seconds": 36.085556856996845,
+  "all_seconds": [
+   36.085556856996845
+  ],
+  "returncode": 0
+ },
+ {
+  "case": "pbe0-exact-link",
+  "code": "ferric",
+  "n": 32,
+  "ok": true,
+  "energy": -2441.050444084,
+  "seconds": 63.29964981699595,
+  "all_seconds": [
+   63.29964981699595
+  ],
+  "returncode": 0
  }
 ]

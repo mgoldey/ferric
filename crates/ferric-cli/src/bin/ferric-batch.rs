@@ -512,6 +512,7 @@ fn run_job(
     let mut cmd = Command::new(ferric_bin);
     cmd.arg(&job.toml_path)
         .env("OPENBLAS_NUM_THREADS", "1")
+        .env_remove("FERRIC_BLAS_THREADS")
         .env("RAYON_NUM_THREADS", child_threads.to_string())
         .stdout(stdout_file)
         .stderr(stderr_file);

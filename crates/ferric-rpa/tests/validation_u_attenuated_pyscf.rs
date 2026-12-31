@@ -13,7 +13,7 @@
 //!   ferric's own integrals with ferric's metric factorization. Every field.
 //! * `pyscf`: PySCF's `DFUMP2` and `URPA` on its own attenuated fit. Only the
 //!   fields that use Coulomb and erfc fits (both codes Cholesky-factor those
-//!   metrics): att-rimp2 erfc, scs-mp2, and the coupled-rings (T) form.
+//!   metrics): att-rimp2 erfc, scs-mp2, and the mixed-rings form.
 //!
 //! Bars (no measured number is used to set a bar):
 //! * vs numpy on the same integrals: `2 fp_floor + FLOOR_ABS`. `fp_floor` is
@@ -266,8 +266,8 @@ fn run_case(system: &str) {
     check(&sys, "scs_e_ss", s.e_ss);
 
     for form in [
-        RsMp2RpaFormulation::DeltaLr,
-        RsMp2RpaFormulation::CoupledRings,
+        RsMp2RpaFormulation::LrRings,
+        RsMp2RpaFormulation::MixedRings,
     ] {
         let mut cfg = RsMp2RpaConfig {
             formulation: form,
@@ -278,12 +278,12 @@ fn run_case(system: &str) {
         let x = rs_mp2_lr_rpa(mol, obs, dfbs, uhf, &cfg).unwrap();
         check(&sys, "e_mp2_full", x.e_mp2_full);
         let (tag, bar) = match form {
-            RsMp2RpaFormulation::DeltaLr => {
+            RsMp2RpaFormulation::LrRings => {
                 check(&sys, "e_dmp2_lr", x.e_dmp2_lr);
                 check(&sys, "B_e_drpa_lr", x.e_drpa_lr.unwrap());
                 ("B", check(&sys, "B_e_corr", x.e_corr))
             }
-            RsMp2RpaFormulation::CoupledRings => {
+            RsMp2RpaFormulation::MixedRings => {
                 check(&sys, "T_e_delta_drpa_full", x.e_delta_drpa_full.unwrap());
                 check(&sys, "T_e_delta_drpa_sr", x.e_delta_drpa_sr.unwrap());
                 ("T", check(&sys, "T_e_corr", x.e_corr))

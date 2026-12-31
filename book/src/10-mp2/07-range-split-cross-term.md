@@ -90,8 +90,8 @@ say where $X$ goes. The three constructions in ferric answer differently:
 |---|---|
 | Attenuated MP2 (section @sec:attenuated-mp2) | drops $E[l]$ and $X$ together; the fitted length absorbs the loss |
 | MP2-V (section @sec:mp2-v) | drops $E[l]$ and $X$, then adds a model long-range tail (damped VV10) |
-| RS-MP2 + LR-RPA, formulation B (`delta-lr`, section @sec:two-formulations) | keeps full-Coulomb MP2 and corrects the long range by $E_{\mathrm{dRPA}}[\operatorname{erf}] - 2E_{\mathrm{OS}}[\operatorname{erf}]$, so $X$ is never separated |
-| RS-MP2 + LR-RPA, formulation T (`coupled-rings`) | keeps full-Coulomb MP2 and adds $\Delta\mathrm{dRPA}[1/r] - \Delta\mathrm{dRPA}[\operatorname{erfc}]$, $\Delta\mathrm{dRPA} = E_{\mathrm{dRPA}} - 2E_{\mathrm{OS}}$; $X$ stays inside $E_{\mathrm{MP2}}[1/r]$, and the ring correction also keeps the mixed short–long rings beyond second order |
+| MP2 + LR rings (`lr-rings`, section @sec:two-formulations) | keeps full-Coulomb MP2 and corrects the long range by $E_{\mathrm{dRPA}}[\operatorname{erf}] - 2E_{\mathrm{OS}}[\operatorname{erf}]$, so $X$ is never separated |
+| MP2 + LR + mixed rings (`mixed-rings`) | keeps full-Coulomb MP2 and adds $\Delta\mathrm{dRPA}[1/r] - \Delta\mathrm{dRPA}[\operatorname{erfc}]$, $\Delta\mathrm{dRPA} = E_{\mathrm{dRPA}} - 2E_{\mathrm{OS}}$; $X$ stays inside $E_{\mathrm{MP2}}[1/r]$, and the ring correction also keeps the mixed short–long rings beyond second order |
 
 $X$ is not small next to $E[l]$. For the S66 dimers at the terfc length
 of MP2(terfc, aTZ), $r_0 = 1.35$ Å, Goldey, Belzunces and Head-Gordon
@@ -157,7 +157,7 @@ mol = ferric.Molecule.from_xyz("testdata/molecules/water.xyz")
 bs = ferric.BasisSet.bundled("cc-pvdz")
 aux = ferric.BasisSet.bundled("cc-pvdz-ri")
 
-r = ferric.run_rs_mp2_rpa(mol, bs, aux, omega_ang=0.420, formulation="delta-lr")
+r = ferric.run_rs_mp2_rpa(mol, bs, aux, omega_ang=0.420, formulation="lr-rings")
 print(f"E_MP2[1/r]  = {r.e_mp2_full:.8f} Ha")
 print(f"E_MP2[erfc] = {r.e_sr_mp2:.8f} Ha")
 print(f"E_MP2[erf]  = {r.e_lr_mp2:.8f} Ha")

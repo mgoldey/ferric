@@ -368,7 +368,6 @@ ferric-mp2::lmp2_assembly_pin	36.670
 ferric-mp2::lmp2_bench_rhf_cache	53.931
 ferric-mp2::lmp2_direct	364.604
 ferric-mp2::lmp2_direct_terfc_omega	23.816
-ferric-mp2::lmp2_factor_reuse	311.416
 ferric-mp2::lmp2_fock_default_probe	10.013
 ferric-mp2::lmp2_fock_screen	9.703
 ferric-mp2::lmp2_map_ablation	176.676

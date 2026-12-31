@@ -65,6 +65,9 @@ pub mod gradient;
 pub mod gradient_analytic;
 /// Laplace-separable chi0 kernel for the PDEP dielectric matvec.
 pub mod laplace_chi0;
+/// Short-range MP2 + long-range RPA composite method.
+pub mod lr_local_fit;
+pub mod lr_local_response;
 /// MPI-distributed PDEP-RPA frequency quadrature.
 #[cfg(feature = "mpi")]
 pub mod mpi_rpa;
@@ -83,7 +86,6 @@ pub mod quadrature;
 pub mod response_modes;
 /// The distributed auxiliary response matrix and its log-determinant.
 pub mod ring_response;
-/// Short-range MP2 + long-range RPA composite method.
 pub mod rs_mp2_rpa;
 pub mod rs_mp2_rpa_local;
 pub mod rs_mp2_rpa_matched;
@@ -98,6 +100,7 @@ pub mod static_eigs;
 pub mod sternheimer;
 /// Sparse Sternheimer chi0 via Boys-screened B-tiles.
 pub mod sternheimer_sparse;
+pub mod time_quadrature;
 /// Stage timing instrumentation for PDEP-RPA.
 pub mod timing;
 /// Both spins' `B(P|ia)` on the tensor store (open-shell log-det dRPA and
@@ -107,8 +110,8 @@ pub mod u_b_ov_store;
 pub use rs_mp2_rpa::{
     open_scan_plan, rs_mp2_lr_rpa, rs_mp2_lr_rpa_erf_terf_scan, rs_mp2_lr_rpa_erf_terf_scan_on,
     rs_mp2_lr_rpa_on, rs_mp2_lr_rpa_points, rs_mp2_lr_rpa_points_on, rs_mp2_lr_rpa_r0_scan,
-    rs_mp2_lr_rpa_r0_scan_on, rs_mp2_lr_rpa_scan, rs_mp2_lr_rpa_scan_on, ErfTerfGrid, RangeTerms,
-    RingSelection, RsMp2RpaConfig, RsMp2RpaFormulation, RsMp2RpaResult, ScanPoint,
+    rs_mp2_lr_rpa_r0_scan_on, rs_mp2_lr_rpa_scan, rs_mp2_lr_rpa_scan_on, ErfTerfGrid, LrAuxStats,
+    RangeTerms, RingSelection, RsMp2RpaConfig, RsMp2RpaFormulation, RsMp2RpaResult, ScanPoint,
 };
 
 pub use energy_route::{

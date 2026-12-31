@@ -7,15 +7,16 @@ use crate::pdep_properties::{
 };
 use crate::reference_file::{solve_reference, solve_rhf_reference, with_read_route, ReferenceFile};
 
-// ── RS-MP2-RPA (SR-MP2 + LR-dRPA, Δ-form B or coupled-rings T) ──
+// ── RS-MP2-RPA (MP2 + LR rings, or MP2 + LR + mixed rings) ──
 
 /// What one operator contributes to an RS-MP2-RPA point: the RI-MP2
 /// correlation energy under it with its opposite-/same-spin parts, the
 /// second-order ring term `dmp2`, and the dRPA energy `ring` when it was
 /// computed (`rings="all"` computes it for Coulomb, long range and short
 /// range). Open shell: `e_os = E_ab`, `e_ss = E_aa + E_bb`, and
-/// `e_ss_split = (E_aa, E_bb)`.
-#[pyclass(frozen, get_all)]
+/// `e_ss_split = (E_aa, E_bb)`. A range or term the run did not compute is NaN (`ring`:
+/// None); the local response of `lr_propagator` leaves the MP2 terms of the long range so.
+#[pyclass(frozen, get_all, from_py_object)]
 #[pyo3(name = "RangeTerms")]
 #[derive(Clone)]
 pub(crate) struct PyRangeTerms {
@@ -69,25 +70,30 @@ pub(crate) struct PyRsMp2RpaResult {
     /// None for RHF and UHF.
     #[pyo3(get)]
     pub(crate) e_singles: Option<f64>,
-    /// Diagnostic naive sum E_MP2[erfc] + E_dRPA[erf] (formulation A).
-    /// Only available when `formulation="delta-lr"`; None for coupled-rings.
+    /// SR-MP2 + LR-dRPA: E_MP2[erfc] + E_dRPA[erf], a diagnostic that misses the
+    /// cross terms of the two ranges. None for `formulation="mixed-rings"`.
     #[pyo3(get)]
-    pub(crate) e_corr_naive: Option<f64>,
+    pub(crate) e_corr_split: Option<f64>,
+    /// The formulation of `e_corr`: "lr-rings" or "mixed-rings".
+    #[pyo3(get)]
+    pub(crate) formulation: String,
     #[pyo3(get)]
     pub(crate) e_mp2_full: f64,
     #[pyo3(get)]
     pub(crate) e_sr_mp2: f64,
+    /// NaN where the run does not make it (the local response, `lr_propagator`, has the
+    /// second-order terms of the ring only).
     #[pyo3(get)]
     pub(crate) e_lr_mp2: f64,
     #[pyo3(get)]
     pub(crate) e_dmp2_lr: f64,
-    /// E_dRPA[erf] (DeltaLr only; None for CoupledRings).
+    /// E_dRPA[erf] ("lr-rings" only; None for "mixed-rings").
     #[pyo3(get)]
     pub(crate) e_drpa_lr: Option<f64>,
-    /// ΔdRPA[Coulomb] = E_dRPA[Coulomb] − 2·E_OS[Coulomb] (CoupledRings only).
+    /// ΔdRPA[Coulomb] = E_dRPA[Coulomb] − 2·E_OS[Coulomb] ("mixed-rings" only).
     #[pyo3(get)]
     pub(crate) e_delta_drpa_full: Option<f64>,
-    /// ΔdRPA[erfc] = E_dRPA[erfc] − 2·E_OS[erfc] (CoupledRings only).
+    /// ΔdRPA[erfc] = E_dRPA[erfc] − 2·E_OS[erfc] ("mixed-rings" only).
     #[pyo3(get)]
     pub(crate) e_delta_drpa_sr: Option<f64>,
     /// The Coulomb operator's terms (MP2, spin parts, dMP2, dRPA if computed).
@@ -110,6 +116,7 @@ pub(crate) struct PyRsMp2RpaResult {
     #[pyo3(get)]
     pub(crate) jk_auxbasis: Option<String>,
     pub(crate) matched: Option<ferric_rpa::rs_mp2_rpa_matched::MatchedStats>,
+    pub(crate) lr_aux: Option<ferric_rpa::LrAuxStats>,
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
 }
 
@@ -117,14 +124,19 @@ stored_method_result!(PyRsMp2RpaResult, total_energy: total_energy, certificate:
 
 #[pymethods]
 impl PyRsMp2RpaResult {
+    /// The earlier name of `e_corr_split`.
+    #[getter]
+    fn e_corr_naive(&self) -> Option<f64> {
+        self.e_corr_split
+    }
     #[doc = method_certificate_doc!()]
     #[getter]
     fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::method_result::certificate_getter(py, self)
     }
     /// None for the exact run. With `local_matched_eps`: a dict with
-    /// `subtraction` ("matched"), `eps`, `switch_ratio`, `pairs`,
-    /// `pairs_total`, `mean_domain`, `n_vir`, `kept_fraction` and
+    /// `subtraction` ("matched"), `eps`, `switch_ratio`, `lambda_boys`,
+    /// `pairs`, `pairs_total`, `mean_domain`, `n_vir`, `kept_fraction` and
     /// `iterations`. The MP2 energies of the two ranges and every spin part
     /// are then NaN: that run does not compute them.
     #[getter]
@@ -136,12 +148,30 @@ impl PyRsMp2RpaResult {
         d.set_item("subtraction", "matched")?;
         d.set_item("eps", m.local.eps)?;
         d.set_item("switch_ratio", m.local.switch_ratio)?;
+        d.set_item("lambda_boys", m.local.lambda_boys)?;
         d.set_item("pairs", m.pairs)?;
         d.set_item("pairs_total", m.pairs_total)?;
         d.set_item("mean_domain", m.mean_domain)?;
         d.set_item("n_vir", m.n_vir)?;
         d.set_item("kept_fraction", m.kept_fraction)?;
         d.set_item("iterations", (m.iterations[0], m.iterations[1]))?;
+        Ok(Some(d))
+    }
+    /// None in the full fitting set. With `lr_aux_threshold`: a dict with
+    /// `lr_aux_threshold`, `functions` (kept for the long-range numbers) and
+    /// `functions_full`.
+    #[getter]
+    fn long_range_ri<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, pyo3::types::PyDict>>> {
+        let Some(s) = &self.lr_aux else {
+            return Ok(None);
+        };
+        let d = pyo3::types::PyDict::new(py);
+        d.set_item("lr_aux_threshold", s.threshold)?;
+        d.set_item("functions", s.functions)?;
+        d.set_item("functions_full", s.functions_full)?;
         Ok(Some(d))
     }
     fn __repr__(&self) -> String {
@@ -160,8 +190,8 @@ impl PyRsMp2RpaResult {
 }
 
 /// SR-MP2 + LR-dRPA on an RHF reference, or a UHF one for multiplicity > 1
-/// (spin-summed U-MP2 and U-dRPA) (`formulation` "delta-lr" or
-/// "coupled-rings"; `attenuator` "erf" with `omega` in A^-1, "terf" with
+/// (spin-summed U-MP2 and U-dRPA) (`formulation` "lr-rings" or
+/// "mixed-rings"; `attenuator` "erf" with `omega` in A^-1, "terf" with
 /// `r0` in A, or "both": the erf points of `omega`, then the terf points of
 /// `r0`, from one SCF and one Coulomb stage). `n_quad`: frequency points of
 /// every dRPA (default 20, elliptic rule).
@@ -273,7 +303,18 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 
 /// `local_matched_eps`: the local second order of `ferric_rpa::rs_mp2_rpa_matched`
 /// (Hartree, 0 keeps everything); off unless given. `local_switch_ratio` is the
-/// width of its smooth cutoff.
+/// width of its smooth cutoff, which ends at `local_matched_eps / local_switch_ratio`.
+///
+/// `lr_aux_threshold`: the long-range numbers of formulation "lr-rings" in the part of
+/// the fitting set the long-range interaction needs (`BasisSet.long_range_aux`).
+///
+/// `lr_local_fit`: `(inner, outer)` in Angstrom; with `lr_aux_threshold`, the occupied
+/// coefficients of the long range are fitted locally in the small set, each shell whole
+/// within `inner` of the orbital's centre and absent beyond `outer`. Off unless given.
+/// `lr_propagator` (`(inner, outer)` in Angstrom, with `lr_local_fit`): the response of the
+/// long-range dRPA is made in imaginary time with the occupied propagator faded over the window
+/// (8 to 10 Angstrom is the measured choice). The windows, the number of times and the kernel error of
+/// the time grid are in `result.certificate`.
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
@@ -285,7 +326,7 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None, omega_ang=None, omega_bohr=None, local_matched_eps=None, local_switch_ratio=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None, n_quad=None, omega_ang=None, omega_bohr=None, lr_aux_threshold=None, lr_local_fit=None, lr_propagator=None, local_matched_eps=None, local_switch_ratio=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rs_mp2_rpa(
     py: Python<'_>,
@@ -316,6 +357,9 @@ pub(crate) fn run_rs_mp2_rpa(
     n_quad: Option<usize>,
     omega_ang: Option<&Bound<'_, PyAny>>,
     omega_bohr: Option<&Bound<'_, PyAny>>,
+    lr_aux_threshold: Option<f64>,
+    lr_local_fit: Option<(f64, f64)>,
+    lr_propagator: Option<(f64, f64)>,
     local_matched_eps: Option<f64>,
     local_switch_ratio: Option<f64>,
 ) -> PyResult<Py<PyAny>> {
@@ -330,7 +374,9 @@ pub(crate) fn run_rs_mp2_rpa(
     if n_quad == Some(0) {
         return Err(crate::errors::input_err("n_quad must be at least 1"));
     }
-    let matched = matched_local(py, local_matched_eps, local_switch_ratio, mol, rings)?;
+    let small_set = [lr_aux_threshold.is_some(), lr_local_fit.is_some()].contains(&true);
+    let matched = matched_local(local_matched_eps, local_switch_ratio, mol, rings, small_set)?;
+    check_lr_aux_threshold(lr_aux_threshold)?;
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     let rings = ring_selection(rings)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
@@ -362,17 +408,14 @@ pub(crate) fn run_rs_mp2_rpa(
     let (rhf, read_from) = solve_reference(reference_file.as_ref(), &sys, &cfg_rhf, &df_guess)?;
     let mol = sys.mol();
     let (forms, forms_seq) = rs_scan_axis::<String>(formulation, "formulation")?;
-    let forms = forms
-        .unwrap_or_else(|| vec!["delta-lr".to_string()])
-        .iter()
-        .map(|f| match f.as_str() {
-            "delta-lr" => Ok(ferric_rpa::RsMp2RpaFormulation::DeltaLr),
-            "coupled-rings" => Ok(ferric_rpa::RsMp2RpaFormulation::CoupledRings),
-            other => Err(crate::errors::input_err(format!(
-                "unknown formulation \"{other}\"; expected \"delta-lr\" or \"coupled-rings\""
-            ))),
-        })
-        .collect::<PyResult<Vec<_>>>()?;
+    let forms = match forms {
+        None => vec![ferric_rpa::RsMp2RpaFormulation::default()],
+        Some(names) => names
+            .iter()
+            .map(|f| ferric_rpa::RsMp2RpaFormulation::parse(f))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(crate::errors::input_err)?,
+    };
     // attenuator: "erf" (default, ω in Å⁻¹), "terf" (r0 in Å, ω derived), or
     // "both": the erf points of `omega` and the terf points of `r0` in one run,
     // configured as terf.
@@ -437,23 +480,15 @@ pub(crate) fn run_rs_mp2_rpa(
     let is_scan = forms_seq || omega_seq || terf_seq || r0_seq || both;
     refuse_matched(
         &matched,
-        is_scan || forms[0] != ferric_rpa::RsMp2RpaFormulation::DeltaLr,
-        "local_matched_eps runs one point of formulation \"delta-lr\": pass scalars",
+        is_scan || forms[0] != ferric_rpa::RsMp2RpaFormulation::LrRings,
+        "local_matched_eps runs one point of formulation \"lr-rings\": pass scalars",
     )?;
-    for (name, v) in [
+    check_axes([
         ("omega", &omegas),
         ("terf_omega", &terf_omegas),
         ("r0", &r0s),
-    ] {
-        if let Some(w) = v
-            .as_ref()
-            .and_then(|v| v.iter().find(|w| !(w.is_finite() && **w > 0.0)))
-        {
-            return Err(crate::errors::input_err(format!(
-                "{name} must be finite and > 0 (got {w})"
-            )));
-        }
-    }
+    ])?;
+    refuse_small_set_of_rings(lr_aux_threshold, &forms)?;
     if forms
         .iter()
         .enumerate()
@@ -479,6 +514,8 @@ pub(crate) fn run_rs_mp2_rpa(
         frozen_core: frozen_core.unwrap_or(0),
         formulation: forms[0],
         rings,
+        lr_aux_threshold,
+        lr_local_fit: local_fit(lr_local_fit, lr_propagator)?,
         ..Default::default()
     };
     cfg.drpa.memory_budget_bytes = budget_bytes_from_gb(memory_budget_gb);
@@ -574,7 +611,8 @@ pub(crate) fn run_rs_mp2_rpa(
             rhf_energy: rhf.energy,
             e_corr: r.e_corr,
             e_singles: r.e_singles,
-            e_corr_naive: r.e_corr_naive,
+            e_corr_split: r.e_corr_split,
+            formulation: c.formulation.name().to_string(),
             e_mp2_full: r.e_mp2_full,
             e_sr_mp2: r.e_sr_mp2,
             e_lr_mp2: r.e_lr_mp2,
@@ -589,6 +627,7 @@ pub(crate) fn run_rs_mp2_rpa(
             jk_label: jk.label(cfg_rhf.k_builder),
             jk_auxbasis: jk.aux.as_ref().map(|a| a.label().to_string()),
             matched: r.matched,
+            lr_aux: r.lr_aux,
             certificate_data,
         });
     }
@@ -630,13 +669,13 @@ fn ring_selection(rings: Option<&str>) -> PyResult<ferric_rpa::RingSelection> {
 }
 
 /// `local_matched_eps` and `local_switch_ratio`, validated; `None` is the
-/// exact run. Warns when the ratio has no effect.
+/// exact run. `small_set`: a key of the smaller long-range fitting set is given.
 fn matched_local(
-    py: Python<'_>,
     eps: Option<f64>,
     ratio: Option<f64>,
     mol: &PyMolecule,
     rings: Option<&str>,
+    small_set: bool,
 ) -> PyResult<Option<ferric_rpa::rs_mp2_rpa_matched::MatchedLocal>> {
     let Some(eps) = eps else {
         return match ratio {
@@ -650,9 +689,6 @@ fn matched_local(
     m.switch_ratio = ratio.unwrap_or(m.switch_ratio);
     m.validate()
         .map_err(|e| crate::errors::input_err(e.to_string()))?;
-    if let Some(line) = m.unread_switch(ratio.is_some()) {
-        crate::scf::emit_runtime_warning(py, format!("local_switch_ratio: {line}"));
-    }
     let m = Some(m);
     refuse_matched(
         &m,
@@ -660,7 +696,71 @@ fn matched_local(
         "local_matched_eps needs a closed-shell molecule and computes the long-range ring only: \
          drop rings=\"all\", or drop local_matched_eps",
     )?;
+    refuse_matched(
+        &m,
+        small_set,
+        "local_matched_eps fits the long range in the full set: drop lr_aux_threshold (with \
+         lr_local_fit and lr_propagator), or drop local_matched_eps",
+    )?;
     Ok(m)
+}
+
+/// Every given value of a split's parameters is finite and positive.
+fn check_axes(axes: [(&str, &Option<Vec<f64>>); 3]) -> PyResult<()> {
+    for (name, values) in axes {
+        let bad = |w: &&f64| !(w.is_finite() && **w > 0.0);
+        if let Some(w) = values.iter().flatten().find(bad) {
+            return Err(crate::errors::input_err(format!(
+                "{name} must be finite and > 0 (got {w})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The local fit and its response: the propagator window needs the fit.
+fn local_fit(
+    fit: Option<(f64, f64)>,
+    propagator: Option<(f64, f64)>,
+) -> PyResult<Option<ferric_rpa::lr_local_fit::LrLocalFit>> {
+    let response =
+        propagator.map(|propagator| ferric_rpa::lr_local_response::LrLocalResponse { propagator });
+    match (fit, response) {
+        (None, Some(_)) => Err(crate::errors::input_err(
+            "lr_propagator needs lr_local_fit: the local response reads the local fit",
+        )),
+        (fit, response) => Ok(
+            fit.map(|(inner, outer)| ferric_rpa::lr_local_fit::LrLocalFit {
+                inner,
+                outer,
+                response,
+            }),
+        ),
+    }
+}
+
+/// A given `lr_aux_threshold` must be usable.
+fn check_lr_aux_threshold(threshold: Option<f64>) -> PyResult<()> {
+    threshold.map_or(Ok(()), |t| {
+        ferric_integrals::long_range_aux::check_threshold(t)
+            .map_err(|e| crate::errors::input_err(e.to_string()))
+    })
+}
+
+/// `lr_aux_threshold` serves formulation "lr-rings" only.
+fn refuse_small_set_of_rings(
+    threshold: Option<f64>,
+    forms: &[ferric_rpa::RsMp2RpaFormulation],
+) -> PyResult<()> {
+    let other =
+        |f: &ferric_rpa::RsMp2RpaFormulation| *f != ferric_rpa::RsMp2RpaFormulation::LrRings;
+    if threshold.is_some() && forms.iter().any(other) {
+        return Err(crate::errors::input_err(
+            "lr_aux_threshold belongs to formulation \"lr-rings\": \"mixed-rings\" has no \
+             long-range ring to compute in a smaller set",
+        ));
+    }
+    Ok(())
 }
 
 /// A scalar-or-sequence keyword: `(values, was_sequence)`; `None` is absent.

@@ -15,12 +15,17 @@
 
 /// Result certificates of the MP2-family methods.
 pub mod certificate;
+/// The amplitude threshold as a smooth cutoff.
+mod column_file;
+pub mod cutoff;
 /// DLPNO-MP2 pair screening on localized occupieds (Fock-coupled amplitude solve).
 pub mod dlpno_localized;
 /// DLPNO-MP2 (domain-based local pair natural orbital MP2).
 pub mod dlpno_mp2;
 /// Direct RPA amplitude doubles (ring-CCD) from RI intermediates.
 pub mod drpa_amplitude;
+#[cfg(test)]
+mod hard_set_tests;
 /// LCCD and CEPA(0) from RI intermediates.
 pub mod lccd_cepa0;
 /// Amplitude-threshold local MP2 (WSHG23 single-threshold scheme).
@@ -29,6 +34,7 @@ pub mod lmp2_amplitude;
 pub mod lmp2_certificate;
 /// Hylleraas mask certificate: an interval on the amplitude-mask error.
 pub mod lmp2_mask_certificate;
+pub mod local_fit_factor;
 /// The one early memory check of every local (amplitude-threshold) method.
 pub mod local_memory;
 pub mod local_operators;
@@ -78,6 +84,9 @@ pub mod lmp2_pair_skip;
 pub mod mp3;
 /// MPI-distributed RI-MP2 (aux-band striping across ranks).
 pub mod mpi_rimp2;
+pub mod near_levels;
+/// The occupied gate of a smooth cutoff from tiles of virtuals.
+pub mod occupied_weights;
 pub mod omega_ri_cdd;
 /// Orbital-optimized RI-MP2 with analytic gradients and Cayley rotations.
 pub mod oo_rimp2;
@@ -97,6 +106,7 @@ pub mod optimize;
 pub(crate) mod orbital_gradient_gemm;
 /// Energy-based pair screening for local correlation methods.
 pub mod pair_energy_screen;
+pub mod pair_product;
 /// Where the attenuated methods' parameters were fitted, and the notices of a
 /// run outside that setting.
 pub mod parameter_fit;
@@ -107,6 +117,8 @@ mod ragged_transport;
 pub mod rimp2;
 #[cfg(feature = "gpu")]
 pub mod rimp2_gpu;
+/// The robust local fit of the three-index integrals, one per occupied.
+pub mod robust_fit;
 /// Spin-component-scaled MP2 (SCS-MP2 and 2-terfc variants).
 pub mod scs;
 /// Analytic gradient of SCS-MP2(2terfc), closed and open shell.

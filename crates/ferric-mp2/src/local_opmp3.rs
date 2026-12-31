@@ -34,17 +34,21 @@
 //! or scaling claim attaches to this module; it is the correctness
 //! reference a ragged residual must reproduce. Closed shell only.
 
+use std::sync::Arc;
+
+use crate::cutoff::Cutoff;
 use crate::lmp2_amplitude::{
     checked_vvhv_with_fock, localized_spaces_with_fock, AmplitudeLmp2Config,
 };
 use crate::local_memory::{local_memory_check, LocalMemoryModel, LocalRoute, LocalShapes};
+use crate::near_levels::NearLevels;
 use crate::opmp3::{Opmp3Models, WMatrices};
 use crate::opmp3_closed_shell::{dense_energy, dense_peak_bytes, CsOpmp3Shape, DenseClosedShell};
 use crate::opmp3_driver::{Opmp3Config, Opmp3Result, OPMP3_FOCK_THRESH};
 use crate::opmp3_reference::opmp3_reference;
 use crate::ragged::{
-    check_swap_closed, kept_fraction, pair_blocks_screened, solve_ragged_rhs, PairBlock, Ragged,
-    RaggedSolve,
+    check_swap_closed, kept_fraction, occupied_couplings, occupied_kappa, pair_blocks_screened,
+    solve_ragged_rhs, PairBlock, Ragged, RaggedSolve,
 };
 use crate::u_mp3::UMp3Dims;
 use crate::u_mp3_eri::SpinOrbitals;
@@ -71,6 +75,8 @@ pub struct LocalOpmp3Result {
     pub e3_2n1: f64,
     /// Threshold ε of the pattern.
     pub eps: f64,
+    /// Width of its smooth cutoff ([`crate::cutoff`]); 1 is the sharp mask.
+    pub switch_ratio: f64,
     /// Retained fraction of the `(no·nv)²` amplitude space.
     pub keep_fraction: f64,
     /// Ordered occupied pairs with a retained block.
@@ -81,8 +87,21 @@ pub struct LocalOpmp3Result {
     pub cg_relres: [f64; 2],
     /// The occupied localization.
     pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
+    /// κ of the Fock-propagated screen; `None`: off.
+    pub fock_screen: Option<f64>,
     /// The virtual-space build.
     pub virtual_space: crate::vvhv_local::VirtualSpaceReport,
+}
+
+impl LocalOpmp3Result {
+    /// The settings beside ε that define the energy.
+    pub fn maps(&self) -> crate::certificate::LocalMaps {
+        crate::certificate::LocalMaps {
+            switch_ratio: self.switch_ratio,
+            fock_screen: self.fock_screen,
+            lambda_boys: self.lambda_boys.lambda,
+        }
+    }
 }
 
 impl LocalOpmp3Result {
@@ -171,7 +190,7 @@ pub fn local_opmp3_memory_check(
 }
 
 /// The [`AmplitudeLmp2Config`] fields local OP-MP3 reads are `eps`,
-/// `fock_screen`, `lambda_boys`, `virtual_space`, `cg_rtol`, `cg_max_iter`
+/// `switch_ratio`, `fock_screen`, `lambda_boys`, `virtual_space`, `cg_rtol`, `cg_max_iter`
 /// and `frozen_core` (which must equal the OP-MP3 one). The others select
 /// LMP2 assembly paths this driver does not have; setting one is an error.
 fn check_local_config(
@@ -186,8 +205,7 @@ fn check_local_config(
                 .to_string(),
         })
     };
-    crate::lmp2_amplitude::check_eps("local OP-MP3: eps", local.eps)
-        .map_err(FerricError::General)?;
+    local.cutoff().validate("local OP-MP3")?;
     if local.frozen_core != config.frozen_core {
         return Err(FerricError::General(format!(
             "local OP-MP3: the local frozen_core ({}) differs from the OP-MP3 one ({})",
@@ -210,15 +228,15 @@ fn check_local_config(
 }
 
 /// The ragged pattern over the dense localized `(ia|jb)` block `g_ab`
-/// (`[i, j, a, b]`): every pair `i ≤ j` and its mirror through the shared
-/// LMP2 pair builder, so the mask is the local MP2 one bit for bit (the
+/// (`[i, j, a, b]`): every pair `i ≤ j` through the shared LMP2 pair builder, so the mask is the local MP2 one bit for bit (the
 /// Schwarz candidate prefilter of the RI assembly never drops a retained
 /// element, so it is left out here).
 fn pattern(
     g_ab: &Array4<f64>,
     f_oo: &Array2<f64>,
-    f_vv: &Array2<f64>,
-    eps: f64,
+    f_vv: &Arc<Array2<f64>>,
+    near: &NearLevels,
+    cut: Cutoff,
     fock_screen: Option<f64>,
 ) -> Ragged {
     let (no, _, nv, _) = g_ab.dim();
@@ -228,7 +246,10 @@ fn pattern(
     let mut pairs: Vec<PairBlock> = Vec::new();
     for i in 0..no {
         for j in i..no {
-            let g = g_ab.slice(s![i, j, .., ..]).to_owned();
+            let block = |k: usize, l: usize| g_ab.slice(s![k, l, .., ..]);
+            let g = block(i, j).to_owned();
+            let occupied =
+                occupied_kappa(cut, fock_screen).map(|_| occupied_couplings(f_oo, (i, j), block));
             pairs.extend(pair_blocks_screened(
                 i,
                 j,
@@ -238,21 +259,31 @@ fn pattern(
                 f_vv,
                 &fo,
                 &fv,
-                eps,
+                cut,
                 fock_screen,
+                near,
+                occupied,
             ));
         }
     }
-    Ragged::from_pairs(pairs)
+    Ragged::from_pairs(pairs, Arc::clone(f_vv))
 }
 
-/// Ragged blocks `x[i, j, da, db]` of a dense `[i, j, a, b]` tensor, scaled.
+/// The element `(i, j, a, b)` of a dense tensor with the pair symmetry: the mean
+/// of its two orders.
+fn mean_of_orders(x: &Array4<f64>, (i, j): (usize, usize), (a, b): (usize, usize)) -> f64 {
+    0.5 * (x[(i, j, a, b)] + x[(j, i, b, a)])
+}
+
+/// Ragged blocks `x[i, j, da, db]` of a dense `[i, j, a, b]` tensor, scaled. `x`
+/// has the pair symmetry `x_ijab = x_jiba` to rounding, and a stored block is the
+/// mean of the two orders.
 fn gather(rg: &Ragged, x: &Array4<f64>, scale: f64) -> Vec<Array2<f64>> {
     rg.pairs
         .iter()
         .map(|pb| {
             Array2::from_shape_fn((pb.da.len(), pb.db.len()), |(r, c)| {
-                scale * x[(pb.i, pb.j, pb.da[r], pb.db[c])]
+                scale * mean_of_orders(x, (pb.i, pb.j), (pb.da[r], pb.db[c]))
             })
         })
         .collect()
@@ -262,13 +293,11 @@ fn gather(rg: &Ragged, x: &Array4<f64>, scale: f64) -> Vec<Array2<f64>> {
 /// pattern).
 fn scatter(rg: &Ragged, t: &[Array2<f64>], no: usize, nv: usize) -> Array4<f64> {
     let mut out = Array4::<f64>::zeros((no, no, nv, nv));
-    for (pb, blk) in rg.pairs.iter().zip(t) {
-        let nb = pb.db.len();
-        for (r, &a) in pb.da.iter().enumerate() {
-            for (c, &b) in pb.db.iter().enumerate() {
-                if pb.pat[r * nb + c] {
-                    out[(pb.i, pb.j, a, b)] = blk[(r, c)];
-                }
+    for of in rg.ordered() {
+        let blk = of.of(t); // 0 off the pattern
+        for (r, &a) in of.rows(rg).iter().enumerate() {
+            for (c, &b) in of.cols(rg).iter().enumerate() {
+                out[(of.i, of.j, a, b)] = blk[(r, c)];
             }
         }
     }
@@ -284,7 +313,7 @@ fn solve(
     max_iter: usize,
     what: &str,
 ) -> Result<RaggedSolve, FerricError> {
-    let sol = solve_ragged_rhs(rg, f_oo, rhs, rtol, max_iter);
+    let sol = solve_ragged_rhs(rg, f_oo, rhs, rtol, max_iter)?;
     if !sol.converged {
         return Err(FerricError::Convergence(format!(
             "local OP-MP3 {what} solve: relative residual {:.2e} after {} iterations \
@@ -386,7 +415,14 @@ pub fn local_opmp3_on(
     let op = Operator::coulomb();
     let mut run = DenseClosedShell::new((obs, aux, op), &orbs)?;
     let k = run.pair_integrals()?;
-    let rg = pattern(&k, &sp.f_oo, &sp.f_vv, local.eps, local.fock_screen);
+    let rg = pattern(
+        &k,
+        &sp.f_oo,
+        &sp.f_vv,
+        &sp.near,
+        local.cutoff(),
+        local.fock_screen,
+    );
     check_swap_closed(&rg).map_err(|e| {
         FerricError::General(format!("local OP-MP3: pattern is not swap-closed ({e})"))
     })?;
@@ -436,11 +472,13 @@ pub fn local_opmp3_on(
         },
         e3_2n1,
         eps: local.eps,
+        switch_ratio: local.switch_ratio,
         keep_fraction: kept_fraction(&rg, no, nv),
-        n_pairs: rg.pairs.len(),
+        n_pairs: rg.ordered().len(),
         cg_iterations: [s1.iterations, s2.iterations],
         cg_relres: [s1.relres, s2.relres],
         lambda_boys: sp.lambda_boys,
+        fock_screen: local.fock_screen,
         virtual_space,
     })
 }

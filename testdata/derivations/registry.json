@@ -262,6 +262,9 @@
     "py:laplace_opposite_spin_energy": [
       "laplace-sos-mp2"
     ],
+    "py:occupied_couplings": [
+      "local-mp2"
+    ],
     "py:run_attenuated_rimp2": [
       "attenuated-mp2",
       "u-attenuated-mp2"
@@ -1570,6 +1573,27 @@
         "scripts/rs_mp2_rpa_matched_local_sympy.py"
       ]
     },
+    "rs-mp2-rpa-imaginary-time": {
+      "book": [
+        "book/src/26-rs-mp2-rpa/10-imaginary-time.md#imaginary-time-response",
+        "book/src/26-rs-mp2-rpa/10-imaginary-time.md#imaginary-time-fit",
+        "book/src/26-rs-mp2-rpa/10-imaginary-time.md#imaginary-time-frequencies",
+        "book/src/26-rs-mp2-rpa/10-imaginary-time.md#imaginary-time-grid"
+      ],
+      "scripts": [
+        "scripts/lr_local_fit_sympy.py"
+      ]
+    },
+    "rs-mp2-rpa-small-set": {
+      "book": [
+        "book/src/26-rs-mp2-rpa/09-small-set.md#small-set-choice",
+        "book/src/26-rs-mp2-rpa/09-small-set.md#small-set-error",
+        "book/src/26-rs-mp2-rpa/09-small-set.md#small-set-terf"
+      ],
+      "scripts": [
+        "scripts/rs_mp2_rpa_small_set_sympy.py"
+      ]
+    },
     "scs-mp2": {
       "book": [
         "book/src/10-mp2/03-scs-and-kappa.md#scs-and-kappa-scs-mp2"
@@ -1850,7 +1874,10 @@
         "book/src/13-local-mp2/02-integral-direct.md#integral-direct-map-errors-eps0",
         "book/src/13-local-mp2/02-integral-direct.md#integral-direct-domain-local-fit",
         "book/src/13-local-mp2/02-integral-direct.md#integral-direct-pair-skip",
-        "book/src/13-local-mp2/06-mask-certificate.md#lmp2-mask-certificate"
+        "book/src/13-local-mp2/06-mask-certificate.md#lmp2-mask-certificate",
+        "book/src/13-local-mp2/07-smooth-cutoff.md#lmp2-smooth-cutoff",
+        "book/src/13-local-mp2/08-robust-local-fit.md#lmp2-robust-local-fit",
+        "book/src/13-local-mp2/09-gate-sketch.md#lmp2-gate-sketch"
       ],
       "scripts": [
         "scripts/lmp2_combined_sympy.py",
@@ -1858,7 +1885,12 @@
         "scripts/lmp2_attenuated_pair_skip_sympy.py",
         "scripts/lmp2_lambda_boys_sympy.py",
         "scripts/lmp2_mask_certificate_sympy.py",
+        "scripts/lmp2_half_product_sympy.py",
+        "scripts/lmp2_hard_virtuals_sympy.py",
+        "scripts/lmp2_robust_local_fit_sympy.py",
+        "scripts/lmp2_smooth_cutoff_sympy.py",
         "scripts/lmp2_fock_screen_sympy.py",
+        "scripts/lmp2_gate_sketch_sympy.py",
         "scripts/lmp2_hylleraas_vs_wshg23_sympy.py",
         "scripts/local_mp2_fit_pno_sympy.py",
         "scripts/mp2_variant_identities.py"

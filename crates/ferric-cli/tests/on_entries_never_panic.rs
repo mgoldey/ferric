@@ -24,8 +24,154 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::rimp2::RiMp2Config;
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::{PreparedAux, PreparedSystem, ScfResult};
+use ferric_tensors::store::{set_storage_policy, StoragePolicy};
 
 const WATER: &str = "3\n\nO 0 0 0.117\nH 0 0.757 -0.467\nH 0 -0.757 -0.467\n";
+/// What every local route of a system without virtual orbitals returns.
+type Energies = Result<Vec<f64>, FerricError>;
+/// One local route: its name, and its correlation energies on a reference.
+type LocalRoute = (
+    &'static str,
+    fn(&PreparedAux<'_>, &ScfResult, Cut) -> Energies,
+);
+
+/// The cutoff of a local run: `eps`, `switch_ratio`, and the κ of the Fock screen.
+type Cut = (f64, f64, Option<f64>);
+
+/// The local routes. Those that build integrals per pair are functions of the
+/// basis sets and not `*_on` entries, so [`entries`] does not have them.
+const LOCAL_ROUTES: [LocalRoute; 9] = [
+    ("local mp2", |a, r, cut| {
+        let e =
+            ferric_mp2::lmp2_amplitude::amplitude_lmp2_on(a, Operator::coulomb(), r, &lmp2(cut))?;
+        Ok(vec![e.e_corr])
+    }),
+    ("local mp2, local fits", |a, r, cut| {
+        let cfg = ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config {
+            fit_radius_bohr: Some(10.0),
+            ..lmp2(cut)
+        };
+        let e = ferric_mp2::lmp2_amplitude::amplitude_lmp2_on(a, Operator::coulomb(), r, &cfg)?;
+        Ok(vec![e.e_corr])
+    }),
+    ("local mp2, integral-direct", |a, r, cut| {
+        let dcfg = Default::default();
+        let (e, _) = ferric_mp2::lmp2_direct::amplitude_lmp2_direct_on(
+            a,
+            Operator::coulomb(),
+            r,
+            &lmp2(cut),
+            &dcfg,
+        )?;
+        Ok(vec![e.e_corr])
+    }),
+    ("local dRPA", |a, r, cut| {
+        let e = ferric_mp2::drpa_amplitude::amplitude_drpa_on(a, r, &drpa(cut))?;
+        Ok(vec![e.e_corr])
+    }),
+    ("local dRPA, integral-direct", |a, r, cut| {
+        let sys = a.system();
+        let (e, _) = ferric_mp2::drpa_amplitude::amplitude_drpa_direct(
+            sys.mol(),
+            sys.basis(),
+            sys.basis_set(),
+            a.basis(),
+            Operator::coulomb(),
+            r,
+            &drpa(cut),
+            &Default::default(),
+        )?;
+        Ok(vec![e.e_corr])
+    }),
+    ("local dRPA, dense", |a, r, cut| {
+        let sys = a.system();
+        let (vvhv, _) = ferric_mp2::lmp2_amplitude::checked_vvhv(
+            sys.mol(),
+            sys.basis(),
+            sys.basis_set(),
+            r,
+            "dense",
+        )?;
+        let e = ferric_mp2::drpa_amplitude::amplitude_drpa_dense(
+            sys.mol(),
+            sys.basis(),
+            a.basis(),
+            Operator::coulomb(),
+            r,
+            &drpa(cut),
+            &vvhv,
+        )?;
+        Ok(vec![e.e_corr])
+    }),
+    ("local LinLCCD", |a, r, cut| {
+        let mut out = Vec::new();
+        for variant in LADDERS {
+            let e = ferric_cc::linlccd_amplitude::amplitude_linlccd_on(a, r, &lccd(cut), variant)?;
+            out.push(e.e_corr);
+        }
+        Ok(out)
+    }),
+    ("local LinLCCD, integral-direct", |a, r, cut| {
+        let (sys, mut out) = (a.system(), Vec::new());
+        for variant in LADDERS {
+            let (e, _) = ferric_cc::linlccd_amplitude::amplitude_linlccd_direct(
+                sys.mol(),
+                sys.basis(),
+                sys.basis_set(),
+                a.basis(),
+                Operator::coulomb(),
+                r,
+                &lccd(cut),
+                &Default::default(),
+                variant,
+            )?;
+            out.push(e.e_corr);
+        }
+        Ok(out)
+    }),
+    ("local OP-MP3", |a, r, cut| {
+        let config =
+            ferric_mp2::opmp3_driver::Opmp3Config::new(ferric_mp2::opmp3_driver::Opmp3RefKind::Hf);
+        let e = ferric_mp2::local_opmp3::local_opmp3_on(a, r, &config, &lmp2(cut))?;
+        Ok(vec![e.opmp3.e2.total(), e.opmp3.e3.total()])
+    }),
+];
+
+const LADDERS: [ferric_cc::linlccd::LadderVariant; 3] = [
+    ferric_cc::linlccd::LadderVariant::DriversOnly,
+    ferric_cc::linlccd::LadderVariant::Hh,
+    ferric_cc::linlccd::LadderVariant::Full,
+];
+
+fn lmp2((eps, switch_ratio, fock_screen): Cut) -> ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config {
+    ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config {
+        eps,
+        switch_ratio,
+        fock_screen,
+        ..Default::default()
+    }
+}
+
+fn drpa((eps, switch_ratio, fock_screen): Cut) -> ferric_mp2::drpa_amplitude::AmplitudeDrpaConfig {
+    ferric_mp2::drpa_amplitude::AmplitudeDrpaConfig {
+        eps,
+        switch_ratio,
+        fock_screen,
+        ..Default::default()
+    }
+}
+
+fn lccd(
+    (eps, switch_ratio, fock_screen): Cut,
+) -> ferric_cc::linlccd_amplitude::AmplitudeLinLccdConfig {
+    ferric_cc::linlccd_amplitude::AmplitudeLinLccdConfig {
+        eps,
+        switch_ratio,
+        fock_screen,
+        ..Default::default()
+    }
+}
+
 const HE: &str = "1\n\nHe 0 0 0\n";
 
 /// What an entry did with a reference.
@@ -631,5 +777,110 @@ fn a_system_without_virtual_orbitals_never_panics() {
             aux_bs,
             reference,
         },
+    );
+}
+
+/// The local routes at each of `cuts`, in memory and on disk, whose energies `right` does not accept.
+fn local_failures(
+    (xyz, basis): (&str, &str),
+    cuts: &[Cut],
+    right: impl Fn(&str, &[f64]) -> bool,
+) -> Vec<String> {
+    let (sys, aux_bs) = system(xyz, 0, 1, basis, "cc-pvdz-ri");
+    let reference = sys.solve_rhf(&RhfConfig::default()).unwrap();
+    let aux = sys.prepare_aux(&aux_bs).unwrap();
+    let mut wrong = Vec::new();
+    for policy in [StoragePolicy::Auto, StoragePolicy::Disk] {
+        // The energies do not depend on it: another test may run under it.
+        set_storage_policy(Some(policy));
+        for (name, route) in LOCAL_ROUTES {
+            for &cut in cuts {
+                match catch_unwind(AssertUnwindSafe(|| route(&aux, &reference, cut))) {
+                    Ok(Ok(e)) if right(name, &e) => {}
+                    Ok(got) => wrong.push(format!("{name} {cut:?} {policy:?}: {got:?}")),
+                    Err(_) => wrong.push(format!("{name} {cut:?} {policy:?}: panic")),
+                }
+            }
+        }
+    }
+    set_storage_policy(None);
+    wrong
+}
+
+/// Without virtual orbitals there is nothing to correlate: every local route
+/// returns exactly 0 at every cutoff, not an error and not a rounded sum.
+#[test]
+fn local_routes_without_virtual_orbitals_give_zero() {
+    let cuts = [
+        (1e-4, 3.0, Some(1.0)),
+        (1e-4, 3.0, None),
+        (1e-4, 1.0, Some(1.0)),
+        (1e-4, 1.0, None),
+        (0.0, 3.0, Some(1.0)),
+    ];
+    let zero = |_: &str, e: &[f64]| e.iter().all(|&e| e == 0.0);
+    let wrong = local_failures((HE, "sto-3g"), &cuts, zero);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same with virtual orbitals of which the cutoff keeps no element.
+#[test]
+fn local_routes_that_keep_no_element_give_zero() {
+    let cuts = [
+        (1e3, 3.0, Some(1.0)),
+        (1e3, 3.0, None),
+        (1e3, 1.0, Some(1.0)),
+        (1e3, 1.0, None),
+    ];
+    let zero = |_: &str, e: &[f64]| e.iter().all(|&e| e == 0.0);
+    let wrong = local_failures((HE, "6-31g"), &cuts, zero);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Two atoms too far apart for their pair to keep an element: the energies of the
+/// atoms add up. At 300 Å, because the fitted third-order energy itself adds up only
+/// to 2e-8 Eh at 30 Å, in the canonical OP-MP3 as well.
+#[test]
+fn local_routes_with_a_pair_that_keeps_no_element_add_the_atoms() {
+    let cuts = [(1e-4, 3.0, Some(1.0)), (1e-4, 1.0, None)];
+    let of = std::cell::RefCell::new(Vec::new());
+    let note = |name: &str, e: &[f64]| {
+        of.borrow_mut().push((name.to_string(), e.to_vec()));
+        true
+    };
+    assert!(local_failures((HE, "6-31g"), &cuts, note).is_empty());
+    let mut atoms = of.into_inner().into_iter();
+    let atoms = std::cell::RefCell::new(&mut atoms);
+    let twice = |name: &str, e: &[f64]| {
+        let (of, one) = atoms.borrow_mut().next().expect("one per run");
+        assert_eq!(of, name);
+        one.iter()
+            .zip(e)
+            .all(|(a, e)| *a < 0.0 && (2.0 * a - e).abs() < 1e-8)
+    };
+    let two = "2\n\nHe 0 0 0\nHe 0 0 300\n";
+    let wrong = local_failures((two, "6-31g"), &cuts, twice);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The local rs-mp2-rpa refuses such a system by name, as the canonical route does.
+#[test]
+fn local_rs_mp2_rpa_refuses_a_system_without_virtual_orbitals() {
+    let (sys, aux_bs) = system(HE, 0, 1, "sto-3g", "cc-pvdz-ri");
+    let reference = sys.solve_rhf(&RhfConfig::default()).unwrap();
+    let aux = sys.prepare_aux(&aux_bs).unwrap();
+    let got = run(|| {
+        ferric_rpa::rs_mp2_rpa_local::rs_mp2_lr_rpa_local_on(
+            &aux,
+            &reference,
+            &Default::default(),
+            &ferric_rpa::rs_mp2_rpa_local::RsMp2RpaLocal::new(1e-4),
+            &[ferric_rpa::rs_mp2_rpa::ScanPoint::erf(0.4)],
+            &[Default::default()],
+        )
+    });
+    assert!(
+        matches!(&got, Outcome::Err(e) if e.contains("virtual")),
+        "{got:?}"
     );
 }

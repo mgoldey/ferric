@@ -115,7 +115,7 @@ pub fn exact_drpa_certificate(
 /// (`validation_rs_mp2_rpa_pyscf.rs`) runs: an RHF reference with exact J and
 /// K (no approximation on the reference certificate), the erf/erfc split at
 /// the default omega (0.420 Angstrom^-1), all electrons correlated, either
-/// formulation, and the dRPA settings of [`in_pdep_anchor_scope`] on the
+/// formulation in the full fitting set, and the dRPA settings of [`in_pdep_anchor_scope`] on the
 /// grids that test runs (`in_evidence_grids`).
 fn in_rs_mp2_rpa_anchor_scope(reference: &Certificate, cfg: &RsMp2RpaConfig) -> bool {
     let d = &cfg.drpa;
@@ -124,6 +124,7 @@ fn in_rs_mp2_rpa_anchor_scope(reference: &Certificate, cfg: &RsMp2RpaConfig) -> 
         && cfg.attenuator == Attenuator::Erf
         && cfg.omega == RsMp2RpaConfig::default().omega
         && cfg.frozen_core == 0
+        && cfg.lr_aux_threshold.is_none()
         && d.trunc_thresh <= 0.0
         && d.eigensolver == Eigensolver::Dense
         && d.chi0_backend == Chi0Backend::Dense
@@ -152,9 +153,13 @@ pub fn rs_mp2_rpa_certificate(
         .with_frozen_core(cfg.frozen_core)
         .with_approximation(
             "range-separation",
-            format!("{split}, {:?}", cfg.formulation),
+            format!("{split}, {}", cfg.formulation.name()),
         )
         .with_approximation("frequency-quadrature", cfg.drpa.quadrature.label());
+    let c = match &cfg.lr_local_fit {
+        Some(local) => c.with_approximation("local-long-range", local.describe()),
+        None => c,
+    };
     with_anchor_in_scope(c, "RS-MP2-RPA", in_rs_mp2_rpa_anchor_scope(reference, cfg))
 }
 
@@ -170,8 +175,10 @@ pub fn with_rs_mp2_rpa_local(c: Certificate, eps: f64) -> Certificate {
     )
 }
 
-/// Record the local approximation the result `r` was computed with, if any.
+/// Record the smaller fitting set of the long-range numbers and the local
+/// approximation the result `r` was computed with, if any.
 pub fn with_rs_mp2_rpa_result(c: Certificate, r: &crate::RsMp2RpaResult) -> Certificate {
+    let c = with_long_range_numbers(c, r);
     match (&r.matched, r.local_eps) {
         (Some(m), _) => with_rs_mp2_rpa_matched(c, m),
         (None, Some(eps)) => with_rs_mp2_rpa_local(c, eps),
@@ -188,6 +195,18 @@ pub fn with_rs_mp2_rpa_matched(
 ) -> Certificate {
     let text = format!("matched subtraction, dRPA not masked: {m}");
     ferric_mp2::certificate::cap_finite_eps(c.with_approximation("local", text), m.local.eps)
+}
+
+/// The small fitting set of the long range and the times of its local response.
+fn with_long_range_numbers(c: Certificate, r: &crate::RsMp2RpaResult) -> Certificate {
+    let c = match &r.lr_aux {
+        Some(s) => c.with_approximation("long-range-ri", s.to_string()),
+        None => c,
+    };
+    match &r.lr.local_response {
+        Some(counts) => c.with_approximation("imaginary-time", counts.describe_grid()),
+        None => c,
+    }
 }
 
 #[cfg(test)]
@@ -368,14 +387,16 @@ mod tests {
             terf_omega: None,
             frozen_core: 0,
             drpa: PdepRpaConfig::default(),
-            formulation: crate::RsMp2RpaFormulation::DeltaLr,
+            formulation: crate::RsMp2RpaFormulation::LrRings,
             rings: crate::RingSelection::Needed,
+            lr_aux_threshold: None,
+            lr_local_fit: None,
         };
         let c = rs_mp2_rpa_certificate(&Certificate::for_method_kind("rhf"), "a", &cfg);
         assert_eq!(c.grade, Grade::Proven);
         assert_eq!(
             c.approximations[1].detail,
-            "erf/erfc split, omega = 0.2 Bohr^-1, DeltaLr"
+            "erf/erfc split, omega = 0.2 Bohr^-1, lr-rings"
         );
         assert!(
             c.measured_error.is_none(),
@@ -413,8 +434,8 @@ mod tests {
                 with(&|c| c.drpa.quadrature = QuadratureConfig::elliptic_default()),
             ),
             (
-                "coupled rings",
-                with(&|c| c.formulation = crate::RsMp2RpaFormulation::CoupledRings),
+                "mixed rings",
+                with(&|c| c.formulation = crate::RsMp2RpaFormulation::MixedRings),
             ),
             ("40 points", with(&|c| c.drpa.quadrature.n_points = 40)),
         ];
@@ -425,6 +446,10 @@ mod tests {
             );
         }
         let outside = [
+            (
+                "a smaller long-range set",
+                with(&|c| c.lr_aux_threshold = Some(1e-2)),
+            ),
             (
                 "elliptic, 12 points",
                 with(&|c| {

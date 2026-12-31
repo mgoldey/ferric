@@ -14,9 +14,10 @@ use pyo3::prelude::*;
 fn flavor_of(flavor: &str) -> PyResult<BoundFlavor> {
     match flavor {
         "schwarz" => Ok(BoundFlavor::Schwarz),
+        "trace" => Ok(BoundFlavor::Trace),
         "tight" => Ok(BoundFlavor::Tight),
         _ => Err(crate::errors::input_err(format!(
-            "unknown flavor '{flavor}'; expected 'schwarz' or 'tight'"
+            "unknown flavor '{flavor}'; expected 'schwarz', 'trace' or 'tight'"
         ))),
     }
 }
@@ -46,7 +47,8 @@ fn order_of(order: &str) -> PyResult<PairOrder> {
 /// `Q[i, j] = sqrt(max |(μν|μν)|)`, `row_max[i] = max_j Q[i, j]`.
 ///
 /// `flavor="schwarz"` is the table every direct/DF/LinK screen uses
-/// (prescreening off, floored at 1e-100, terfc inflated); `"tight"` is the
+/// (prescreening off, floored at 1e-100, terfc inflated); `"trace"` sums the
+/// diagonal where `"schwarz"` takes its largest element; `"tight"` is the
 /// QQR-3 seed (engine precision 1e-30, no floor).
 #[pyclass(frozen)]
 #[pyo3(name = "ShellBounds")]

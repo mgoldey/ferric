@@ -1504,6 +1504,38 @@
       }
      ]
     },
+    "long_range_aux": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "mol"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "lr_aux_threshold"
+      },
+      {
+       "default": "'erf'",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "operator"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "omega"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "r0"
+      }
+     ]
+    },
     "n_functions": {
      "kind": "method",
      "signature": [
@@ -3889,6 +3921,11 @@
       {
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "eps"
+      },
+      {
+       "default": "1.0",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "switch_ratio"
       }
      ]
     },
@@ -3921,6 +3958,11 @@
        "default": "None",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "r0"
+      },
+      {
+       "default": "1.0",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "switch_ratio"
       }
      ]
     },
@@ -3985,23 +4027,6 @@
       }
      ]
     },
-    "matvec_switched": {
-     "kind": "method",
-     "signature": [
-      {
-       "kind": "POSITIONAL_ONLY",
-       "name": "self"
-      },
-      {
-       "kind": "POSITIONAL_OR_KEYWORD",
-       "name": "x"
-      },
-      {
-       "kind": "POSITIONAL_OR_KEYWORD",
-       "name": "weights"
-      }
-     ]
-    },
     "n_kept": {
      "kind": "attribute"
     },
@@ -4050,32 +4075,6 @@
        "default": "200",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "max_iter"
-      },
-      {
-       "default": "None",
-       "kind": "POSITIONAL_OR_KEYWORD",
-       "name": "weights"
-      }
-     ]
-    },
-    "switch_weights": {
-     "kind": "method",
-     "signature": [
-      {
-       "kind": "POSITIONAL_ONLY",
-       "name": "self"
-      },
-      {
-       "kind": "POSITIONAL_OR_KEYWORD",
-       "name": "x"
-      },
-      {
-       "kind": "POSITIONAL_OR_KEYWORD",
-       "name": "eps"
-      },
-      {
-       "kind": "POSITIONAL_OR_KEYWORD",
-       "name": "ratio"
       }
      ]
     },
@@ -4572,6 +4571,11 @@
        "default": "None",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "r0"
+      },
+      {
+       "default": "False",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "fade"
       }
      ]
     },
@@ -4614,6 +4618,34 @@
       {
        "kind": "POSITIONAL_ONLY",
        "name": "self"
+      }
+     ]
+    },
+    "through_erf": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "ints"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux"
+      },
+      {
+       "default": "'terf'",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "operator"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "omega"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "r0"
       }
      ]
     }
@@ -5363,19 +5395,6 @@
     },
     "tier": {
      "kind": "attribute"
-    },
-    "times": {
-     "kind": "method",
-     "signature": [
-      {
-       "kind": "POSITIONAL_ONLY",
-       "name": "self"
-      },
-      {
-       "kind": "POSITIONAL_OR_KEYWORD",
-       "name": "w"
-      }
-     ]
     },
     "to_dense": {
      "kind": "method",
@@ -6429,6 +6448,19 @@
       }
      ]
     },
+    "spans": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "spans"
+      }
+     ]
+    },
     "tier": {
      "kind": "attribute"
     },
@@ -6757,6 +6789,9 @@
     "e_corr_naive": {
      "kind": "attribute"
     },
+    "e_corr_split": {
+     "kind": "attribute"
+    },
     "e_delta_drpa_full": {
      "kind": "attribute"
     },
@@ -6781,6 +6816,9 @@
     "e_sr_mp2": {
      "kind": "attribute"
     },
+    "formulation": {
+     "kind": "attribute"
+    },
     "full": {
      "kind": "attribute"
     },
@@ -6791,6 +6829,9 @@
      "kind": "attribute"
     },
     "local": {
+     "kind": "attribute"
+    },
+    "long_range_ri": {
      "kind": "attribute"
     },
     "lr": {
@@ -9503,6 +9544,16 @@
     "name": "ranks"
    }
   ],
+  "dress_local_fit": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fits"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "w"
+   }
+  ],
   "dressed_factor_panels": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -10248,6 +10299,32 @@
     "name": "panel"
    }
   ],
+  "local_fit": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "v"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shell_dims"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shell_points"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "centres"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "window"
+   }
+  ],
   "lowdin_charges": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -10392,6 +10469,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "budget_bytes"
+   }
+  ],
+  "occupied_couplings": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "f_oo"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "x"
    }
   ],
   "on_progress": [
@@ -12926,6 +13013,21 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "switch_ratio"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fock_screen"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "lambda_boys"
    }
   ],
   "run_drpa_distributed": [
@@ -13242,6 +13344,21 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "switch_ratio"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fock_screen"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "lambda_boys"
    }
   ],
   "run_eom_ccsd": [
@@ -14364,6 +14481,21 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "switch_ratio"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fock_screen"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "lambda_boys"
    }
   ],
   "run_mp2_gamma": [
@@ -15265,6 +15397,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "virtual_boys_tau"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "switch_ratio"
    }
   ],
   "run_optimize": [
@@ -16767,6 +16904,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "omega_bohr"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "switch_ratio"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "exact_gate"
    }
   ],
   "run_rks_gamma": [
@@ -18021,6 +18168,21 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "omega_bohr"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "lr_aux_threshold"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "lr_local_fit"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "lr_propagator"
    },
    {
     "default": "None",
@@ -20229,6 +20391,38 @@
     "name": "frozen_core"
    }
   ],
+  "sketch_gaussians": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "virtuals"
+   }
+  ],
+  "sketch_pair_integrals": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "metric"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shell_dims"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "domains"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "row_cut"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pair_cut"
+   }
+  ],
   "spatial_order": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -20392,6 +20586,20 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "spaces"
+   }
+  ],
+  "switch_weight": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "x"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "at"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ratio"
    }
   ],
   "syrk_upper_accumulate": [

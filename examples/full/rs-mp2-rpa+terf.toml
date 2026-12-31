@@ -106,12 +106,15 @@ check_stability = false                # diagnostic orbital-Hessian check of the
 auxbasis = "cc-pvdz-ri"   # RI auxiliary basis of the correlation
 frozen_core = 0           # frozen occupied orbitals: integer, "auto", true (= auto), false (= 0)
 rings = "needed"          # needed | all
-formulation = "delta-lr"  # delta-lr | coupled-rings
+formulation = "lr-rings"  # lr-rings | mixed-rings
 attenuator = "terf"       # erf | terf [minimal input]
 r0 = 1.6827835307256003   # terf seam radius, Angstrom
 # omega: erf/erfc range-separation omega, Angstrom^-1; not read here: the terf and terfc operators take r0
 # linlccd_variant: hh | drivers-only | full; not read here: linlccd only
 # linlccd_integrals: ri | exact; not read here: linlccd only
+# lr_aux_threshold = 1e-2  # smaller fitting set of the long-range numbers; unset: the full set
+# lr_local_fit: local fit of the long-range coefficients, [inner, outer] in Angstrom; needs lr_aux_threshold; with lr_propagator the long-range part is faster for straight chains beyond about 24 carbons; not read here: the erf long range only
+# lr_propagator: fade of the occupied propagator of the imaginary-time response, [inner, outer] in Angstrom; needs lr_local_fit; not read here: the erf long range only
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: exact rimp2 energies only
 # reference: uhf | rohf; not read here: open-shell rimp2 energies only
 # c_os: opposite-spin scale; not read here: scs-mp2, scs-mp2-2terfc and laplace-sos-mp2 only
@@ -122,7 +125,7 @@ r0 = 1.6827835307256003   # terf seam radius, Angstrom
 # terf_omega = 0.4  # terf sharpness, Angstrom^-1; unset: linked, omega = 1/(r0 sqrt 2)
 # r0_sweep = [1.5, 1.8]  # several terf r0 values on one SCF; unset: one value, r0; exclusive with it
 # omega_scan: several omega values on one SCF; not read here: rs-mp2-rpa only, instead of omega
-# formulations = ["delta-lr", "coupled-rings"]  # several formulations in one job; unset: one value, formulation; exclusive with it
+# formulations = ["lr-rings", "mixed-rings"]  # several formulations in one job; unset: one value, formulation; exclusive with it
 # r0_bonded: bonded terfc r0, Angstrom; not read here: scs-mp2-2terfc only
 # r0_nonbonded: non-bonded terfc r0, Angstrom; not read here: scs-mp2-2terfc only
 # mp2v_r0: MP2-V r0, Angstrom (also the VV10 damping r0); not read here: mp2-v only
@@ -156,20 +159,21 @@ scheme = "none"  # none | amplitude-threshold
 # schwarz_skip: Schwarz cut on the three-index integrals; not read here: only with integral_direct = true
 # batch_merge: occupied batches merged per pass; above 1 only with eri3_pass = "batches"; not read here: only with integral_direct = true
 # eri3_pass: aux-major | batches; not read here: only with integral_direct = true
-# gate_cal: calibration constant of the R^-6 pair gate; not read here: only with integral_direct = true
+# gate_cal: constant of the R^-6 pair gate, larger keeps more pairs; "off" keeps all; not read here: only with integral_direct = true
 # virt_schwarz_kappa: Schwarz screen on the virtual candidates; not read here: only with integral_direct = true
 # pair_skip: skip pairs proven empty: auto | off; not read here: only with integral_direct = true
-# fock_screen: keep amplitudes coupled through the Fock matrix; not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
+# exact_gate: make every integral the occupied gate reads (for tests); not read here: only with integral_direct = true
+# fock_screen: keep amplitudes coupled through the Fock matrix; not read here: only with scheme = "amplitude-threshold"
 # virtual_space: virtual orbital build: dense | local; not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
 # virtual_tau: sparsity threshold of the local build; not read here: only with virtual_space = "local"
 # virtual_tau_loose: sparsity threshold of its intermediates; not read here: only with virtual_space = "local"
 # virtual_solve_radius: radius of its local solves, Bohr; not read here: only with virtual_space = "local"
 # virtual_boys_tau: threshold of its Boys step; not read here: only with virtual_space = "local"
-# lambda_boys: weight of the energy term in the occupied localization; not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
+# lambda_boys: weight of the energy term in the occupied localization; not read here: only with scheme = "amplitude-threshold"
 # cg_energy_target: stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or "strict" (relres 1e-6 tightened to a 1e-10 Ha bound); not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2)
 # mask_certificate: bound the energy of the dropped amplitudes; not read here: only with scheme = "amplitude-threshold" in core (rimp2, att-rimp2)
-# subtraction: per-range | matched: the long-range second order of rs-mp2-rpa; not read here: rs-mp2-rpa with scheme = "amplitude-threshold" only
-# switch_ratio: width of the smooth cutoff, as a multiple of eps; not read here: only with subtraction = "matched" (rs-mp2-rpa)
+# subtraction: the long-range second order of rs-mp2-rpa: per-range (every range has its own mask) | matched (one kept set, the dRPA without a mask); not read here: rs-mp2-rpa with scheme = "amplitude-threshold" only
+# switch_ratio: the smooth cutoff ends at eps / switch_ratio; not read here: only with scheme = "amplitude-threshold"
 
 [rpa]
 n_quad = 20              # frequency quadrature points

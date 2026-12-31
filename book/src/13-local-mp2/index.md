@@ -21,10 +21,14 @@ and every local run prints its truncation.
 | @sec:local-opmp3 | Amplitude-threshold local OP-MP3 | `local-opmp3` | ready |
 | @sec:amplitude-lmp2-combined-truncation | Combining the screen, the embedding and λ-Boys orbitals | `local-mp2` | ready |
 | @sec:lmp2-mask-certificate | The mask certificate | `local-mp2` | edit |
+| @sec:lmp2-smooth-cutoff | The threshold as a smooth cutoff | `local-mp2` | edit |
+| @sec:lmp2-robust-local-fit | A local fit without steps | `local-mp2` | edit |
+| @sec:lmp2-gate-sketch | Integrals of the occupied gate by estimated norm | `local-mp2` | edit |
 
 Sections @sec:amplitude-lmp2 and @sec:integral-direct are the production local method
 (`[local] scheme = "amplitude-threshold"`). It keeps an amplitude when the
-integral that drives it exceeds one threshold $\varepsilon$; section
+integral that drives it exceeds one threshold $\varepsilon$, with a smooth cutoff
+(section @sec:lmp2-smooth-cutoff); section
 @sec:integral-direct builds the same problem without ever forming the global
 three-index tensor. Section @sec:pno-dlpno is a library path with a different
 truncation, by pair energy and by pair natural-orbital occupation. The two
@@ -39,7 +43,14 @@ screen, a block embedding and λ-Boys orbitals would each do to the energy
 error of a combined scheme that no production code implements.
 
 Section @sec:lmp2-mask-certificate bounds, for one run, the energy the
-amplitude mask of 13.1 loses, from the residual of the masked solve.
+amplitude mask of 13.1 loses, from the residual of the masked solve. Section
+@sec:lmp2-smooth-cutoff replaces the yes or no of that mask by a weight, so the
+energy has no steps as the atoms move. That is the default; unless a table says
+otherwise, the measurements in 13.1 to 13.6 were made with the sharp mask,
+`switch_ratio = 1`. Those from before 2026-12-25 also used
+hard virtuals picked by rank (section @sec:amplitude-lmp2-hard-virtuals); in the
+cases measured with both, the errors differ by at most 11%, except for one below
+$10^{-6}$ Ha.
 
 Every truncation in this chapter has a trivial limit in which it removes
 nothing, and there the method reproduces the exact canonical energy of the

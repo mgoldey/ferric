@@ -221,8 +221,8 @@ jobs:
             crates/ferric-python/tests/test_python_does_not_import_above.py \
             crates/ferric-python/tests/test_docs_qmmm_page_is_current.py
 
-      # No ferric build, and no package but pytest and tomli (Python 3.10 has no
-      # tomllib); about half a minute. A test that needs rust-code-analysis-cli
+      # No ferric build, and no package but pytest and tomli (the runner's Python
+      # 3.10 has no tomllib); about half a minute. A test that needs rust-code-analysis-cli
       # skips with its reason (-rs).
       - name: Tests of scripts/
         run: |
@@ -2394,6 +2394,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The runner's own Python is 3.10; the extension needs 3.11.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
       - name: Free runner disk space
         run: |
           echo "--- before"; df -h / | tail -1
@@ -2875,6 +2880,7 @@ jobs:
           run_ranks mpi_lmp2_direct                        1 one_rank_fails 1
           run_ranks mpi_lmp2_direct                        1 rank_dependent_exchange_budget 1
           run_ranks mpi_lmp2_direct                        1 exchange_floor_over_scratch 1
+          run_ranks mpi_lmp2_direct                        1 ranks_agree_on_the_solve 1
           run_ranks mpi_dfjk_banding                       1 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              1 mpi_ 2
           run_ranks mpi_sad_guess_correctness              1 mpi_sad_guess_direct_rhf_water_sto3g 1
@@ -2908,6 +2914,9 @@ jobs:
           run_ranks mpi_lmp2_direct                        2 one_rank_fails 1
           run_ranks mpi_lmp2_direct                        2 rank_dependent_exchange_budget 1
           run_ranks mpi_lmp2_direct                        2 exchange_floor_over_scratch 1
+          run_ranks mpi_lmp2_direct                        2 ranks_agree_on_the_solve 1
+          run_ranks mpi_lmp2_direct                        2 ranks_place_their_strips 1
+          run_ranks mpi_lmp2_direct                        2 one_rank_over_its_budget 1
           run_ranks mpi_dfjk_banding                       2 mpi_df_b3lyp_water_and_benzene_banded 1
           run_ranks mpi_direct_jk_correctness              2 mpi_ 2
           run_ranks mpi_sad_guess_correctness              2 mpi_sad_guess_direct_rhf_water_sto3g 1
@@ -3043,6 +3052,17 @@ jobs:
 
       - name: Test ferric-rpa with the research feature
         run: cargo test -p ferric-rpa --features research --locked
+
+      # The ignored tests of the research targets, on Sundays and by hand. The
+      # build above is reused, so the cost is the tests alone: today one test,
+      # 68 s in a release build on a 6-core box with 2 threads (106 s there under
+      # other load); this job's test profile is slower and not measured. The guard
+      # (ci_validation_tier_guard.rs) checks that every such target is named here.
+      - name: Run the ignored tests of the research targets
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '17 4 * * 0')
+        run: |
+          cargo test -p ferric-rpa --features research --locked \
+            --test pv_sparsity_diagnostic -- --ignored
 
   # ---------------------------------------------------------------------
   # FAST jobs below. None of these `needs: build-and-test` and none touch
@@ -3351,7 +3371,7 @@ jobs:
           # belt-and-braces for any other double build.
           rm -rf target/maturin
           # --features abi3: the SHIPPED configuration (wheels.yml builds one
-          # cp310-abi3 wheel), so the suite below tests what users install and
+          # cp311-abi3 wheel), so the suite below tests what users install and
           # the "Python compat" steps further down can reuse this one compile.
           uv run --no-sync maturin develop --release --locked --features abi3
 
@@ -3411,21 +3431,20 @@ jobs:
           uv run --no-sync pytest crates/ferric-python/tests/test_notebooks.py -q -rs
 
       # ── Python version range: build once, test on both ends ────────────────
-      # `requires-python >= 3.10` and the wheels claim 3.10-3.13, but the full
+      # `requires-python >= 3.11` and the wheels claim 3.11-3.13, but the full
       # bindings suite above runs only on 3.11 (.python-version), and
       # python-shard and platform-tests.yml run it on 3.12. Nothing ran the
-      # Linux suite on 3.10 or 3.13 -- wheels.yml's smoke-test only imports the
+      # Linux suite on 3.13 -- wheels.yml's smoke-test only imports the
       # wheel there. Running the full suite per interpreter would multiply the
       # slowest part of this job; it is also unnecessary, because the
       # extension is abi3: ONE compiled .so is the same binary on every
       # interpreter, so the only version-specific surface is (a) loading the
       # abi3 module and (b) the pure-Python package ferric/*.py plus the
-      # tests' own syntax/stdlib use. A 3.10-only break (3.11+ stdlib such as
-      # tomllib or datetime.UTC, `except*`, typing.Self, PEP 695/696 syntax)
-      # or a 3.13-only break (removed modules, changed semantics) lands in
+      # tests' own syntax/stdlib use. A 3.11-only break (3.12+ stdlib, PEP
+      # 695/696 syntax) or a 3.13-only break (removed modules, changed semantics) lands in
       # exactly that surface. So: build the abi3 wheel here (cargo is already
       # warm from the develop build above; only packaging is new), install it
-      # into 3.10 and 3.13 venvs (the endpoints; 3.11 is the full run above,
+      # into 3.11 and 3.13 venvs (the endpoints; 3.11 is the full run above,
       # 3.12 is python-shard, and the middle versions add no new syntax
       # surface), import every ferric submodule, and run the pure-Python
       # test files (API snapshot, build info, qcschema, mlip, ASE, energy
@@ -3444,14 +3463,14 @@ jobs:
             --auditwheel skip --out dist-abi3
           ls -la dist-abi3
 
-      - name: Python compat -- 3.10 and 3.13 (imports + pure-Python tests)
+      - name: Python compat -- 3.11 and 3.13 (imports + pure-Python tests)
         if: ${{ !cancelled() }}
         env:
           OPENBLAS_NUM_THREADS: "1"
         run: |
           set -uo pipefail
           source scripts/ci-blas-coretype.sh
-          WHEEL="$PWD/$(ls dist-abi3/ferric-*-cp310-abi3-*.whl)"
+          WHEEL="$PWD/$(ls dist-abi3/ferric-*-cp311-abi3-*.whl)"
           FILES=(
             test_api_snapshot.py test_build_info.py test_qcschema.py
             test_mlip_export.py test_energy_aliases.py
@@ -3461,7 +3480,7 @@ jobs:
           TESTS=()
           for f in "${FILES[@]}"; do TESTS+=("crates/ferric-python/tests/$f"); done
           failed=()
-          for V in 3.10 3.13; do
+          for V in 3.11 3.13; do
             echo "::group::python $V"
             VENV="$RUNNER_TEMP/compat-$V"
             if ! { uv venv --python "$V" "$VENV" \

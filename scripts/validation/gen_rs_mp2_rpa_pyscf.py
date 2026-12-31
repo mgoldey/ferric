@@ -15,12 +15,12 @@ closed-shell direct RPA, op in the 3-centre integrals AND the metric:
   e_sr_mp2            erfc(w r)/r  (short range)      SC[erfc].E_MP2
   e_lr_mp2            erf(w r)/r   (long range)       SC[erf].E_MP2
   e_dmp2_lr           erf                             2 SC[erf].E_OS
-  B e_drpa_lr         erf                             E_dRPA[erf]
-  B e_corr_naive      erfc + erf                      SC[erfc].E_MP2 + E_dRPA[erf]
-  B e_corr            Coulomb + erf                   SC[C].E_MP2 + E_dRPA[erf] - 2 SC[erf].E_OS
-  T e_delta_drpa_full Coulomb                         E_dRPA[C] - 2 SC[C].E_OS
-  T e_delta_drpa_sr   erfc                            E_dRPA[erfc] - 2 SC[erfc].E_OS
-  T e_corr            Coulomb + erfc                  SC[C].E_MP2 + dfull - dsr
+  lr-rings e_drpa_lr         erf                             E_dRPA[erf]
+  lr-rings e_corr_split      erfc + erf                      SC[erfc].E_MP2 + E_dRPA[erf]
+  lr-rings e_corr            Coulomb + erf                   SC[C].E_MP2 + E_dRPA[erf] - 2 SC[erf].E_OS
+  mixed-rings e_delta_drpa_full Coulomb                         E_dRPA[C] - 2 SC[C].E_OS
+  mixed-rings e_delta_drpa_sr   erfc                            E_dRPA[erfc] - 2 SC[erfc].E_OS
+  mixed-rings e_corr            Coulomb + erfc                  SC[C].E_MP2 + dfull - dsr
 
 The RHF is the full-Coulomb RHF; the operator enters only the correlation.
 No nuclear-attraction integral is attenuated anywhere (so libint's erf_nuclear
@@ -395,7 +395,7 @@ def assemble(p, nw):
         "T_e_delta_drpa_sr": d_sr,
         "T_e_corr": c["e_mp2"] + d_full - d_sr,
         # Controls the test must miss: the ring subtraction with E_OS for
-        # 2 E_OS (the ledger mutation, B), and the subtraction's sign flipped.
+        # 2 E_OS (the ledger mutation, lr-rings), and the subtraction's sign flipped.
         "B_control_dmp2_coeff_1": c["e_mp2"] + lr[rpa] - lr["e_os"],
         "B_control_wrong_sign": c["e_mp2"] + lr[rpa] + 2.0 * lr["e_os"],
         "T_control_dmp2_coeff_1": c["e_mp2"]

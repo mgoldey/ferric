@@ -106,6 +106,12 @@ fn ops() -> [(&'static str, Operator); 2] {
     ]
 }
 
+/// A cut so coarse that the energy loses its meaning. The smooth cut needs a coarser one than a sharp cut: a
+/// triple is whole down to the key and gone only at half of it, and its bound is made
+/// of sums, which are larger than the largest elements a sharp cut reads. At 1e-2
+/// a sharp cut moves C4 (linked) by 0.11 of its energy, the smooth one by 6.4e-5.
+const MUTANT: f64 = 1e-1;
+
 fn check(xyz: &str, nc: usize, min_frac: f64, which: &[usize]) {
     use_terf_tables();
     let su = setup(xyz, nc);
@@ -126,30 +132,29 @@ fn check(xyz: &str, nc: usize, min_frac: f64, which: &[usize]) {
         );
 
         let (e5, s5) = run(&su, op, 1e-5);
-        let (e2, s2) = run(&su, op, 1e-2);
+        let (em, sm) = run(&su, op, MUTANT);
         let frac5 = s5.n_eri3_skipped as f64 / (s5.n_eri3_shell_triples + s5.n_eri3_skipped) as f64;
-        let frac2 = s2.n_eri3_skipped as f64 / (s2.n_eri3_shell_triples + s2.n_eri3_skipped) as f64;
+        let frac_m =
+            sm.n_eri3_skipped as f64 / (sm.n_eri3_shell_triples + sm.n_eri3_skipped) as f64;
         let rel5 = ((e5 - e0) / e0).abs();
-        let rel2 = ((e2 - e0) / e0).abs();
+        let rel_m = ((em - e0) / e0).abs();
         eprintln!(
             "{xyz} {name}: E0 {e0:.10} skipped {frac5:.3} (1e-5) rel dE {rel5:.2e} | \
-             mutant 1e-2: skipped {frac2:.3} rel dE {rel2:.2e}"
+             mutant {MUTANT:.0e}: skipped {frac_m:.3} rel dE {rel_m:.2e}"
         );
-        // Thresholds derive from measured values on both sides (2026-10-11,
-        // release): C4 linked skipped 0.080, rel dE 3.8e-8, mutant 1e-2:
-        // 0.311 / 4.8e-1; C8 linked 0.361 / 8.0e-8, NCP 0.360 / 1.2e-7, mutant
-        // 5.2 / 1.8. Skip floors are half the measured fraction; the error
-        // ceiling 1e-6 is >8x the largest production error and >1e5x below the
-        // smallest mutant error; the mutant must exceed 1e-3.
+        // Measured, at 1e-5 and at the mutant: C4 linked skipped 0.067, rel dE
+        // 8.9e-9, and 0.351, 0.86; C8 linked 0.304, 8.6e-9, and 0.599, 1.9;
+        // C8 NCP 0.303, 1.3e-8, and 0.599, 1.5. The floors of the skipped share are
+        // about 0.6 of it, the error ceiling is 8 times the largest error.
         assert!(
             frac5 > min_frac,
             "{name}: production cut skipped only {frac5:.3}"
         );
         assert!(rel5 > 0.0, "{name}: the cut never reached the energy");
-        assert!(rel5 < 1e-6, "{name}: production cut moved E by {rel5:.2e}");
-        assert!(rel2 > 1e-3, "{name}: mutant cut not loud: {rel2:.2e}");
+        assert!(rel5 < 1e-7, "{name}: production cut moved E by {rel5:.2e}");
+        assert!(rel_m > 1e-3, "{name}: mutant cut not loud: {rel_m:.2e}");
         assert!(
-            frac2 > frac5 && rel2 > 100.0 * rel5,
+            frac_m > frac5 && rel_m > 100.0 * rel5,
             "{name}: mutant not ordered"
         );
     }

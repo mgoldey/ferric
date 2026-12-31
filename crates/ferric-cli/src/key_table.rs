@@ -495,7 +495,7 @@ fn is_default(cfg: &Config, run: &Run<'_>, section: &str, key: &str, value: &tom
             "reference" => shown(s.parse_reference()),
             "omega" => Some(s.omega_per_angstrom().to_string()),
             "n_quad" => Some(s.laplace_points().to_string()),
-            "formulation" => Some(s.formulation_name().to_string()),
+            "formulation" => shown(s.rs_formulations()),
             "attenuator" => Some(s.attenuator_name().to_string()),
             "sos_formulation" => shown(SosFormulation::parse_config_str(
                 s.sos_formulation.as_deref(),
@@ -991,6 +991,13 @@ mod tests {
                 "scf",
                 "mom_reference = \"Previous\"",
                 "mom_reference = \"initial\"",
+            ),
+            (
+                "rimp2",
+                "optimize",
+                "mp2",
+                "formulation = \"delta-lr\"",
+                "formulation = \"coupled-rings\"",
             ),
             (
                 "rimp2",

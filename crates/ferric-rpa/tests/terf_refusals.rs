@@ -1,8 +1,8 @@
-//! What rs-mp2-rpa refuses with the terf attenuator in formulation B.
+//! What rs-mp2-rpa refuses with the terf attenuator and `lr-rings`.
 //!
 //! # Refusals
 //!
-//! The long-range dRPA of B with terf is the signed log-determinant of Coulomb
+//! The long-range dRPA of lr-rings with terf is the signed log-determinant of Coulomb
 //! RI minus terfc RI (`ferric_rpa::energy::signed_drpa_energy`). It forms no
 //! static eigenbasis, so the dRPA options that need one are refused by
 //! `refuse_unsupported_signed_drpa` before any integral is built, with the
@@ -10,7 +10,7 @@
 //! system that reaches it (H2 / STO-3G with the cc-pVDZ-RI fit; the refusal
 //! fires before the fit is formed, so no terf table is read) and matches the
 //! variant and the option it names. Three controls show the refusal is the
-//! combination and not the option: erf with B, and terf with T, run with the
+//! combination and not the option: erf with lr-rings, and terf with mixed-rings, run with the
 //! same option and are not refused.
 //!
 //! # Mutations
@@ -92,7 +92,7 @@ fn oh_uhf() -> Sys {
 fn terf_b() -> RsMp2RpaConfig {
     RsMp2RpaConfig {
         attenuator: Attenuator::Terf,
-        formulation: RsMp2RpaFormulation::DeltaLr,
+        formulation: RsMp2RpaFormulation::LrRings,
         ..Default::default()
     }
 }
@@ -164,12 +164,12 @@ fn terf_b_refuses_pdep_truncation_open_shell() {
     assert_refused(run(&sys, &cfg), "trunc_thresh");
 }
 
-/// Control 1: erf with B takes every refused option. No terf table is read.
+/// Control 1: erf with lr-rings takes every refused option. No terf table is read.
 #[test]
 fn erf_b_is_not_refused_for_the_same_options() {
     let sys = h2();
     let mut cfg = RsMp2RpaConfig {
-        formulation: RsMp2RpaFormulation::DeltaLr,
+        formulation: RsMp2RpaFormulation::LrRings,
         ..Default::default()
     };
     cfg.drpa.trunc_thresh = 1e-4;
@@ -177,12 +177,12 @@ fn erf_b_is_not_refused_for_the_same_options() {
     let r = run(&sys, &cfg);
     assert!(
         !matches!(r, Err(FerricError::Unsupported { .. })),
-        "erf B was refused: {:?}",
+        "erf lr-rings was refused: {:?}",
         r.err()
     );
 }
 
-/// Control 2: terf with T does not form the signed log-det, so the options
+/// Control 2: terf with mixed-rings does not form the signed log-det, so the options
 /// are not refused. Needs the terf tables to run to the end.
 #[test]
 fn terf_t_is_not_refused_for_the_same_options() {
@@ -190,11 +190,11 @@ fn terf_t_is_not_refused_for_the_same_options() {
     let sys = h2();
     let mut cfg = RsMp2RpaConfig {
         attenuator: Attenuator::Terf,
-        formulation: RsMp2RpaFormulation::CoupledRings,
+        formulation: RsMp2RpaFormulation::MixedRings,
         r0: 3.18,
         ..Default::default()
     };
     cfg.drpa.trunc_thresh = 1e-4;
-    let r = run(&sys, &cfg).expect("terf T with trunc_thresh runs");
+    let r = run(&sys, &cfg).expect("terf mixed-rings with trunc_thresh runs");
     assert!(r.e_corr.is_finite());
 }

@@ -29,5 +29,5 @@ virt_radius = 20.0
 ao_tail = 1e-4
 schwarz_skip = 1e-5    # Cauchy-Schwarz triple cut; 0.0 = evaluate every triple
 # eri3_pass = "aux-major"   # default; "batches" re-evaluates shared triples (batch_merge, default 4)
-gate_cal = 0.7         # ~0.7 Coulomb / ~0.02 erfc(1); omit = gate off
+gate_cal = 40.0        # pair gate; larger keeps more pairs, "off" keeps all
 # reference = true     # opt-in exact RI-MP2 reference (N^5)

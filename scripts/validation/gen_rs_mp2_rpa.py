@@ -1,4 +1,4 @@
-"""PySCF/numpy references for the VALIDATION.md "RS-MP2-RPA B and T" row.
+"""PySCF/numpy references for the VALIDATION.md RS-MP2-RPA correlation energy row.
 
 Consumer: crates/ferric-rpa/tests/validation_rs_mp2_rpa.rs.
 Output:   testdata/reference/validation/rs_mp2_rpa/<system>_<basis>.json
@@ -23,23 +23,23 @@ The RHF is the ordinary full-Coulomb RHF. The reported fields:
   e_sr_mp2    = SC[erfc].E_MP2                         (:465)
   e_lr_mp2    = SC[erf].E_MP2                          (:466)
   e_dmp2_lr   = 2 SC[erf].E_OS                         (:461)
-  B (DeltaLr):
+  lr-rings (key B of the reference file):
     e_drpa_lr    = E_dRPA[erf]                         (:408-413)
-    e_corr_naive = SC[erfc].E_MP2 + E_dRPA[erf]        (:414)
+    e_corr_split = SC[erfc].E_MP2 + E_dRPA[erf]        (:414)
     e_corr       = SC[C].E_MP2 + E_dRPA[erf] - 2 SC[erf].E_OS   (:404, :410)
-  T (CoupledRings):
+  mixed-rings (key T):
     e_delta_drpa_full = E_dRPA[C] - 2 SC[C].E_OS       (:442)
     e_delta_drpa_sr   = E_dRPA[erfc] - 2 SC[erfc].E_OS (:443)
     e_corr            = SC[C].E_MP2 + dfull - dsr      (:445)
   total_energy = E_RHF + e_corr                        (:473)
 
 EXACT LIMITS (of the formulas above, independent of any approximation):
-  B: w -> 0   erf -> 0      => e_corr -> E_MP2[C]
-     w -> inf erf -> C      => e_corr -> E_MP2[C] + (E_dRPA[C] - 2 E_OS[C])
-  T: w -> 0   erfc -> C     => the two Delta terms cancel => E_MP2[C]
-     w -> inf erfc -> 0     => e_corr -> E_MP2[C] + (E_dRPA[C] - 2 E_OS[C])
+  lr-rings:    w -> 0   erf -> 0      => e_corr -> E_MP2[C]
+               w -> inf erf -> C      => e_corr -> E_MP2[C] + (E_dRPA[C] - 2 E_OS[C])
+  mixed-rings: w -> 0   erfc -> C     => the two Delta terms cancel => E_MP2[C]
+               w -> inf erfc -> 0     => e_corr -> E_MP2[C] + (E_dRPA[C] - 2 E_OS[C])
 Both formulations share both endpoints; they differ at finite w by the mixed
-SR x LR rings (T has them, B does not).
+SR x LR rings (mixed-rings has them, lr-rings does not).
 
 THE REFERENCE (independent assembly)
 ------------------------------------
@@ -67,9 +67,9 @@ Angstrom^-1): 0.222254 (= 0.420 A^-1, `RsMp2RpaConfig::default().omega`) and
 the second omega of the row).
 
 CONTROL VALUES (for the test to assert ferric MISSES them):
-  * `wrong_sign`: B with +2 E_OS[erf]; T with + dsr instead of - dsr.
+  * `wrong_sign`: lr-rings with +2 E_OS[erf]; mixed-rings with + dsr instead of - dsr.
   * `dmp2_coeff_1`: the ring subtraction with E_OS instead of 2 E_OS
-    (B: E_MP2 + E_dRPA[erf] - E_OS[erf]; T: both Delta terms with 1 E_OS).
+    (lr-rings: E_MP2 + E_dRPA[erf] - E_OS[erf]; mixed-rings: both Delta terms with 1 E_OS).
 
 Run (light; under a minute per system):
     OPENBLAS_NUM_THREADS=1 scripts/validation/run_slot.sh --light -- \\

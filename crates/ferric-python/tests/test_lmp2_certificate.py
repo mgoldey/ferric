@@ -58,6 +58,7 @@ MASK_CERT_KEYS = [
     "n_kept",
     "n_near",
     "n_far",
+    "shift_energy",
     "t_s",
 ]
 MAP_KEYS = [
@@ -68,8 +69,15 @@ MAP_KEYS = [
     "eri3_pass",
     "batch_merge",
     "virt_schwarz_kappa",
+    "exact_gate",
 ]
-PAIR_FIT_KEYS = ["n_pair_groups", "n_distinct_occ_per_group", "n_trsm", "n_w_reused"]
+PAIR_FIT_KEYS = [
+    "n_fit_solves",
+    "fit_bytes",
+    "fits_kept",
+    "n_strip_passes",
+    "strips_on_disk",
+]
 
 
 @pytest.fixture(scope="module")
@@ -124,16 +132,18 @@ def test_certificate_fields_round_trip_direct(water):
     assert loc["maps"]["batch_merge"] == 2
     assert loc["maps"]["eri3_pass"] == "batches"
     assert loc["maps"]["virt_schwarz_kappa"] is None
+    assert loc["maps"]["exact_gate"] is False
     # unset maps take the CLI [local] defaults (shared parser)
     assert loc["maps"]["virt_radius"] == 20.0 and loc["maps"]["ao_tail"] == 1e-4
     assert sorted(loc["pair_fit"]) == sorted(PAIR_FIT_KEYS)
-    assert loc["pair_fit"]["n_pair_groups"] > 0 and loc["pair_fit"]["n_trsm"] > 0
-    assert loc["pair_fit"]["n_w_reused"] == 0  # no kappa screen, nothing to reuse
+    # one solve per occupied orbital without the kappa screen, and room for the fits
+    assert loc["pair_fit"]["n_fit_solves"] == 4 and loc["pair_fit"]["fits_kept"] is True
+    assert loc["pair_fit"]["fit_bytes"] > 0
     assert "not validated" in loc["validation_grade"]
-    assert "99.8930% at 1e-4" in loc["eps_trust"]
-    assert "slope ~1.8" in loc["eps_trust"] and "95.57% at 1e-3" in loc["eps_trust"]
+    assert "99.9304% at 1e-4" in loc["eps_trust"]
+    assert "slope ~1.9" in loc["eps_trust"] and "96.45% at 1e-3" in loc["eps_trust"]
     assert loc["operator"] == "coulomb" and "CAVEAT" not in loc["eps_trust"]
-    assert loc["solve_plan_bytes"] > 0 and loc["matvec_path"] == "planned"
+    assert loc["solve_plan_bytes"] > 0 and loc["matvec_path"] == "halved"
     assert loc["cg_lanczos_kappa_lower"] >= 1.0
     assert loc["t_eri3_fill_thread_s"] > 0.0
     # eps 1e-4 > 1e-5 and the gate is on: both out-of-range warnings fire
@@ -188,6 +198,26 @@ def test_cg_energy_target_kwarg_takes_an_energy_or_strict(water):
             ferric.run_rimp2(mol, obs, aux, cg_energy_target=bad, **kw)
     with pytest.raises(ValueError, match="cg_energy_target"):
         ferric.run_rimp2(mol, obs, aux, frozen_core=1, cg_energy_target="strict")
+
+
+def test_gate_cal_kwarg_takes_a_number_or_off(water):
+    """`gate_cal=` is the CLI's `[local] gate_cal`: 40 unless it is given, a
+    number, or "off". Water has no distant pairs, and at eps = 0 none is dropped
+    whatever the constant, so the energy is the same."""
+    mol, obs, aux = water
+    kw = dict(frozen_core=1, local="amplitude-threshold", integral_direct=True)
+    for eps in [1e-4, 0.0]:
+        runs = {
+            c: ferric.run_rimp2(mol, obs, aux, eps=eps, gate_cal=c, **kw)
+            for c in (None, 5, "off")
+        }
+        assert [r.local["gate_cal"] for r in runs.values()] == [40.0, 5.0, None]
+        assert [r.local["gate_on"] for r in runs.values()] == [True, True, False]
+        assert len({r.mp2_corr for r in runs.values()}) == 1
+        assert not any("gate" in w for w in runs[None].local["warnings"])
+    for bad in [True, "none", 0.0, -1.0, float("nan")]:
+        with pytest.raises(ValueError, match="gate_cal"):
+            ferric.run_rimp2(mol, obs, aux, eps=1e-4, gate_cal=bad, **kw)
 
 
 def test_certificate_in_core_exact_limit(water):

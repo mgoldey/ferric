@@ -22,9 +22,7 @@
 //! its [`Lifetime`] says, so the charge is a lower bound on the run's peak:
 //! the check refuses only a run that cannot fit. Planes whose size depends
 //! on the ε pattern at ε > 0 (the ragged pairs, the solver working sets) are
-//! NOT charged here; the solvers charge them when the pattern exists, and
-//! the PCG gather plan has a plan-free fallback, so they are not part of
-//! the smallest tier. A tight budget therefore means the cheapest tier, not
+//! NOT charged here; the solvers charge them when the pattern exists. A tight budget therefore means the cheapest tier, not
 //! a refusal.
 //!
 //! Before the SCF the virtual count is `nbas - nocc`; a linearly dependent
@@ -137,17 +135,13 @@ pub struct LocalAdmission {
 }
 
 /// Bytes of the full ε = 0 ragged pair space for `no` occupied and `nv`
-/// virtual orbitals: every ordered pair `(i, j)` holds the whole virtual
-/// space (its integral block in f64, the pattern in bytes, four `nv`-long
-/// index vectors and the two energy vectors of its denominators), every
-/// unique pair one virtual Fock block.
+/// virtual orbitals: every pair `i ≤ j` holds the whole virtual space (its
+/// integral block in f64, the pattern in bytes, four `nv`-long index vectors and
+/// the two energy vectors of its denominators).
 pub fn exact_ragged_bytes(no: usize, nv: usize) -> usize {
-    let pairs = no.saturating_mul(no);
+    let pairs = no.saturating_mul(no + 1) / 2;
     let nv2 = nv.saturating_mul(nv);
-    let unique = no.saturating_mul(no + 1) / 2;
-    pairs
-        .saturating_mul(nv2.saturating_mul(8 + 1).saturating_add(6 * 8 * nv))
-        .saturating_add(unique.saturating_mul(nv2).saturating_mul(8))
+    pairs.saturating_mul(nv2.saturating_mul(8 + 1).saturating_add(6 * 8 * nv))
 }
 
 /// f64 of the localized spaces: the occupied and two copies of the virtual

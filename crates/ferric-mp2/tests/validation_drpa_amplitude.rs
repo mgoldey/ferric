@@ -60,20 +60,24 @@
 //! ε = 0 on the reference; for ε > 0 the error is positive (less
 //! correlation) and grows monotonically with ε, and the kept fraction falls.
 //!
-//! MEASUREMENT (2026-10-02, this file's sweep; err = E(ε) − E_ref, Eh):
+//! MEASUREMENT (2026-12-26, this file's sweep with the default smooth cutoff;
+//! err = E(ε) − E_ref, Eh):
 //!
 //! ```text
 //! eps     err (Eh)       keep      pairs   iters
-//! 0       -3.04e-11      1.000000  1.0000  29
-//! 1e-6    +6.679e-7      0.824492  1.0000  28
-//! 1e-5    +3.873e-5      0.502643  1.0000  28
-//! 1e-4    +5.464e-4      0.176051  1.0000  26
-//! 1e-3    +1.0106e-2     0.028275  0.8016  24
+//! 0       -8.40e-13      1.000000  1.0000  28
+//! 1e-6    +1.978e-8      0.913808  1.0000  28
+//! 1e-5    +2.101e-6      0.663454  1.0000  28
+//! 1e-4    +1.349e-4      0.289557  1.0000  26
+//! 1e-3    +4.575e-3      0.064950  0.9136  24
 //! ```
 //!
 //! Interpretation (provisional, one molecule, one basis): the error is
 //! positive at every ε > 0 and grows FASTER than linearly over this range
-//! (local log-log slopes 1.76, 1.15, 1.27 per decade).
+//! (local log-log slopes 2.03, 1.81, 1.53 per decade). The sharp mask on
+//! the integrals alone with plain Boys orbitals (`switch_ratio = 1`,
+//! `fock_screen` and `lambda_boys` off, 2026-12-25) gave 7.182e-7, 2.172e-5, 5.227e-4 and
+//! 9.836e-3.
 //!
 //! # TOLERANCES
 //!
@@ -85,8 +89,8 @@
 //!   (the Riccati root with BT + TB + TBT removed: second-order dRPA).
 //! * ε = 0 ferric at each frozen-core setting must MISS the reference at
 //!   every OTHER frozen-core setting.
-//! * ε = 1e-3 must MISS the ε = 0 reference by more than the bar (water, and
-//!   the octane sweep).
+//! * Water at ε = 1e-2 and the octane sweep at 1e-3 must MISS the ε = 0
+//!   reference by more than the bar.
 //!
 //! A missing reference JSON is a HARD failure (panic naming the path).
 //!
@@ -133,9 +137,9 @@ const TOL_E_RHF: f64 = 5e-9;
 // 2.9e-11 on all three routes, water ≤ 2.0e-13, H2 ≤ 6.9e-16.
 const TOL_E_CORR: f64 = 3e-10;
 /// A reference ferric must MISS (negative controls). The closest measured
-/// control is water/6-31G frozen core 0 at ε = 1e-3 against the ε = 0
-/// reference (1.54e-5 Eh); the closest frozen-core pair is water/6-31G 0 vs 1
-/// (1.35e-3 Eh). 1e-6 sits 15x below the first and >3000x above the
+/// control is water/6-31G at ε = 1e-2 against the ε = 0 reference (3e-4 Eh; at
+/// 1e-3 the smooth cutoff leaves only 1e-9 to 1e-6); the closest frozen-core pair
+/// is water/6-31G 0 vs 1 (1.35e-3 Eh). 1e-6 sits 300x below the first and >3000x above the
 /// agreement bar.
 const MUST_MISS: f64 = 1e-6;
 /// The DIIS subspace `run_drpa` and the CLI's `[local]` route use.
@@ -397,7 +401,7 @@ fn drpa_amplitude_h2_sto3g_vs_numpy_plasmon() {
     check_close(&su.ctx, "vs proof notebook", e, nb, TOL_E_CORR);
 }
 
-/// Water also carries the finite-ε negative control: ε = 1e-3 must MISS the
+/// Water also carries the finite-ε negative control: ε = 1e-2 must MISS the
 /// ε = 0 reference by more than the bar.
 fn water_with_finite_eps_control(basis_name: &str) {
     let su = check_eps_zero("h2o", basis_name, "cc-pvdz-ri");
@@ -411,13 +415,13 @@ fn water_with_finite_eps_control(basis_name: &str) {
             Operator::coulomb(),
             &su.rhf,
             &AmplitudeDrpaConfig {
-                eps: 1e-3,
+                eps: 1e-2,
                 ..exact_cfg(fc)
             },
         )
-        .unwrap_or_else(|e| panic!("{ctx}: eps=1e-3 failed: {e:?}"));
-        assert!(r.keep_fraction < 1.0, "{ctx}: eps = 1e-3 did not truncate");
-        check_miss(&ctx, "eps=1e-3 vs eps=0 ref", r.e_corr, e_ref);
+        .unwrap_or_else(|e| panic!("{ctx}: eps=1e-2 failed: {e:?}"));
+        assert!(r.keep_fraction < 1.0, "{ctx}: eps = 1e-2 did not truncate");
+        check_miss(&ctx, "eps=1e-2 vs eps=0 ref", r.e_corr, e_ref);
     }
 }
 

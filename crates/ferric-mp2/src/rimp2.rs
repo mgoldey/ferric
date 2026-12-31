@@ -850,7 +850,7 @@ impl<A> RiMp2Prep<A> {
                 let v2c = threeindex::coulomb_metric_2c(met_op, dfbs)?;
                 (op, metric_inverse_sqrt(&v2c, met_op)?)
             }
-            RiFit::OmegaRi { .. } => ferric_mo::omega_ri::fit_dressing(
+            RiFit::OmegaRi { .. } | RiFit::Faded => ferric_mo::omega_ri::fit_dressing(
                 fit,
                 op,
                 dfbs,
@@ -955,7 +955,7 @@ pub fn mixed_energy_operator(op: Operator) -> bool {
 
 /// Spin-component MP2 energy from a pre-built dressed `b_ov` (no integral
 /// transform). Factored out of [`ri_mp2_spin_components`] so a caller that
-/// already holds the intermediates (e.g. the fused coupled-rings RPA path) can
+/// already holds the intermediates (e.g. the fused rs-mp2-rpa path) can
 /// reuse them rather than rebuild the `(P|op|ia)` transform. `eps` is the full
 /// orbital-energy slice `rhf.eps_r()`.
 ///

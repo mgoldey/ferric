@@ -1,5 +1,5 @@
 # LinLCCD(hh) with the amplitudes below eps dropped in localized orbitals.
-# Measured: E(approximate) - E(exact) = 1.6e-08 Hartree.
+# Measured: E(approximate) - E(exact) is below 1e-12 Hartree.
 [molecule]
 xyz = "testdata/molecules/water.xyz"
 

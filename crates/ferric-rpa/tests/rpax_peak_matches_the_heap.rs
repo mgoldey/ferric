@@ -95,18 +95,18 @@ fn the_ring_solves_hold_no_more_than_their_charge() {
                 "{xyz} {name}: {charged:.3} matrices charged"
             );
         };
-        check("rpax", 8.5, &|b| p.rpax(b).is_ok());
+        check("rpax", 7.5, &|b| p.rpax(b).is_ok());
         for v in RpaVariant::ALL {
             // SO1 keeps the singlet amplitudes through the triplet's solve; an
             // open shell has no SO1.
             let most = if v == RpaVariant::So1 && mult == 1 {
-                9.5
-            } else {
                 8.5
+            } else {
+                7.5
             };
             check(v.as_str(), most, &|b| p.energies_within(&[v], 8, b).is_ok());
         }
-        check("all", 9.5, &|b| {
+        check("all", 8.5, &|b| {
             p.energies_within(&RpaVariant::ALL, 8, b).is_ok()
         });
     }

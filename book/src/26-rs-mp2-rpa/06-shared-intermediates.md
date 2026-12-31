@@ -31,9 +31,9 @@ built once per run, not once per point.
 
 | Stage | Tensor | Used for | Built |
 |---|---|---|---|
-| ω-independent | $\tilde{\mathbf B}[\mathrm C]$ | $E_{\mathrm{MP2}}[v]$; $E_{\mathrm{dRPA}}[v]$ only when `coupled-rings` is requested | once per run |
-| per ω, long range (erf only) | $\tilde{\mathbf B}[\mathrm{lr}]$ | $E_{\mathrm{OS}}[\mathrm{lr}]$ always; $E_{\mathrm{dRPA}}[\mathrm{lr}]$ only when `delta-lr` is requested | once per ω |
-| per ω, short range | $\tilde{\mathbf B}[\mathrm{sr}]$ | spin components always; $E_{\mathrm{dRPA}}[\mathrm{sr}]$ only when `coupled-rings` is requested | once per ω |
+| ω-independent | $\tilde{\mathbf B}[\mathrm C]$ | $E_{\mathrm{MP2}}[v]$; $E_{\mathrm{dRPA}}[v]$ only when `mixed-rings` is requested | once per run |
+| per ω, long range (erf only) | $\tilde{\mathbf B}[\mathrm{lr}]$ | $E_{\mathrm{OS}}[\mathrm{lr}]$ always; $E_{\mathrm{dRPA}}[\mathrm{lr}]$ only when `lr-rings` is requested | once per ω |
+| per ω, short range | $\tilde{\mathbf B}[\mathrm{sr}]$ | spin components always; $E_{\mathrm{dRPA}}[\mathrm{sr}]$ only when `mixed-rings` is requested | once per ω |
 
 A run over $n_\omega$ points therefore performs $1 + 2n_\omega$ transforms,
 whether it asks for one formulation or both. With the terf attenuator it
@@ -51,9 +51,9 @@ are built from one $\tilde{\mathbf B}[v]$.
 
 | Test | What it pins |
 |---|---|
-| `coupled_rings_fusion_is_bit_identical` (`crates/ferric-rpa/src/rs_mp2_rpa.rs`) | the `coupled-rings` energy for H2 at $\omega = 0.42$ Bohr⁻¹ from independent `ri_mp2_spin_components` and `run_pdep_rpa` calls agrees with the shared path to $10^{-10}$ Ha (the name says bit-identical; the assertion is the $10^{-10}$ bar) |
+| `mixed_rings_fusion_is_bit_identical` (`crates/ferric-rpa/src/rs_mp2_rpa.rs`) | the `mixed-rings` energy for H2 at $\omega = 0.42$ Bohr⁻¹ from independent `ri_mp2_spin_components` and `run_pdep_rpa` calls agrees with the shared path to $10^{-10}$ Ha (the name says bit-identical; the assertion is the $10^{-10}$ bar) |
 | `scan_is_bitwise_the_single_omega_calls_{water,water_dimer,terf}` (`crates/ferric-rpa/tests/rs_mp2_rpa_scan.rs`) | every field of every scan point equals a separate single-ω call, bit for bit, for both formulations, erf and terf |
-| `t_carries_the_independently_computed_coulomb_drpa` (same file) | the once-built Coulomb dRPA in (T) equals an independent `run_pdep_rpa` / `ri_mp2_spin_components` evaluation |
+| `t_carries_the_independently_computed_coulomb_drpa` (same file) | the once-built Coulomb dRPA of `mixed-rings` equals an independent `run_pdep_rpa` / `ri_mp2_spin_components` evaluation |
 
 ## Memory {#shared-intermediates-memory}
 
@@ -160,14 +160,14 @@ stops the run.
 
 ## Known limits (2026-11-17)
 
-- The fusion test covers `coupled-rings` on H2 only. The scan tests compare
+- The fusion test covers `mixed-rings` on H2 only. The scan tests compare
   both formulations with separate single-$\omega$ calls bit for bit, and
-  `crates/ferric-rpa/tests/validation_rs_mp2_rpa.rs` compares every B
-  component with a numpy assembly, but no test compares B's shared path with
+  `crates/ferric-rpa/tests/validation_rs_mp2_rpa.rs` compares every
+  `lr-rings` component with a numpy assembly, but no test compares its shared path with
   independent `ri_mp2_spin_components` and `run_pdep_rpa` calls inside
   ferric.
-- With erf, `delta-lr` builds the short-range tensor only for the reported
-  `e_sr_mp2` and `e_corr_naive`, and `coupled-rings` builds the long-range
+- With erf, `lr-rings` builds the short-range tensor only for the reported
+  `e_sr_mp2` and `e_corr_split`, and `mixed-rings` builds the long-range
   one only for `e_lr_mp2` and `e_dmp2_lr`. Neither enters the returned
   energy. With terf the terfc tensor enters both energies, and no
   long-range tensor is built.

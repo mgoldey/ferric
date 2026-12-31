@@ -39,8 +39,8 @@ use crate::methods::{
 /// The `[local]` model types, re-exported for the Python bindings, which
 /// apply the SAME rules to their `local=`/`eps=` kwargs.
 pub use config::{
-    check_scratch_dir, parse_storage_policy, CgEnergyTargetSpec, LocalCfg, LocalDirectKnobs,
-    LocalModel, LocalScheme, Mp2Cfg,
+    check_scratch_dir, parse_storage_policy, CgEnergyTargetSpec, GateCalSpec, LocalCfg,
+    LocalDirectKnobs, LocalModel, LocalScheme, Mp2Cfg,
 };
 use config::{load_config, Config};
 use ferric_cc::ccd::ccd_on;
@@ -2893,6 +2893,7 @@ fn converged_reference(
 /// record of `rimp2`/`drpa`/`linlccd` states it.
 struct LocalPrint {
     eps: f64,
+    maps: ferric_mp2::certificate::LocalMaps,
     keep_fraction: f64,
     integral_direct: bool,
 }
@@ -2900,36 +2901,54 @@ struct LocalPrint {
 /// The first line of a `rimp2`/`drpa`/`linlccd` result block: the method
 /// and its model, `"<method> (exact)"` or `"<method> (local: amplitude
 /// threshold, eps = <eps>; kept <x>% of amplitudes)"`. The threshold is part
-/// of the model, so a local number never prints without it.
+/// of the model, so a local number never prints without it. A `switch_ratio`
+/// other than the default follows it.
 fn model_label(method: &str, local: Option<&LocalPrint>) -> String {
     match local {
         None => format!("{method} (exact)"),
         Some(l) => format!(
-            "{method} (local: amplitude threshold{}, eps = {:.1e}; kept {:.2}% of amplitudes)",
+            "{method} (local: amplitude threshold{}, eps = {:.1e}{}; kept {:.2}% of amplitudes)",
             if l.integral_direct {
                 ", integral-direct"
             } else {
                 ""
             },
             l.eps,
+            if l.maps.switch_ratio == ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT {
+                String::new()
+            } else {
+                format!(", switch_ratio = {}", l.maps.switch_ratio)
+            },
             100.0 * l.keep_fraction
         ),
     }
 }
 
 /// The run-log `local` component of a `rimp2`/`drpa`/`linlccd` result:
-/// `null` for the exact method, else the scheme, threshold, kept fraction and
-/// whether the integral-direct path ran.
+/// `null` for the exact method, else the scheme, threshold, the maps beside it
+/// (`LocalMaps::fields`), kept fraction and whether the integral-direct path ran.
 fn local_json(local: Option<&LocalPrint>) -> serde_json::Value {
     match local {
         None => serde_json::Value::Null,
-        Some(l) => serde_json::json!({
-            "scheme": config::LocalScheme::AmplitudeThreshold.as_str(),
-            "eps": l.eps,
-            "keep_fraction": l.keep_fraction,
-            "integral_direct": l.integral_direct,
-        }),
+        Some(l) => {
+            let mut j = local_maps_json(l.eps, &l.maps);
+            j["keep_fraction"] = serde_json::json!(l.keep_fraction);
+            j["integral_direct"] = serde_json::json!(l.integral_direct);
+            j
+        }
     }
+}
+
+/// The scheme, `eps` and the maps of a local run.
+fn local_maps_json(eps: f64, maps: &ferric_mp2::certificate::LocalMaps) -> serde_json::Value {
+    let mut j = serde_json::json!({
+        "scheme": config::LocalScheme::AmplitudeThreshold.as_str(),
+        "eps": eps,
+    });
+    for (k, v) in maps.fields() {
+        j[k] = serde_json::json!(v);
+    }
+    j
 }
 
 /// A certificate value as JSON (non-finite floats become `null`, as
@@ -3101,27 +3120,22 @@ fn lmp2_timings_json(
             batch_work_mean_s,
             t_metric_s,
             t_pairs_s,
-            n_pair_groups,
-            n_distinct_occ_per_group,
-            n_trsm,
-            n_w_reused,
-            own_w_bytes,
-            own_w_bytes_held,
-            group_scratch_bytes_max,
+            n_pairs_here,
+            n_fit_solves,
+            fit_bytes,
+            fits_kept,
             t_loc_s,
             memory,
-            group_concurrency,
-            group_scratch_bound_bytes,
-            group_in_flight_peak,
-            n_group_waves,
+            pair_scratch_bytes_max,
+            n_pair_waves,
+            pair_products_at_once,
+            n_strip_passes,
+            strips_on_disk,
             eri3_slab_bytes_max,
-            pair_fit_thread_s,
-            group_work_max_s,
-            group_work_mean_s,
+            pair_fit_s,
             pair_skip,
             n_pair_skip_bounded,
             n_pairs_proved_empty,
-            n_pair_groups_skipped,
             n_pairs_empty,
             t_pair_skip_s,
             pair_skip_audit_n,
@@ -3162,29 +3176,25 @@ fn lmp2_timings_json(
             "batch_work_mean_s": batch_work_mean_s,
             "t_metric_s": t_metric_s,
             "t_pairs_s": t_pairs_s,
-            "n_pair_groups": n_pair_groups,
-            "n_distinct_occ_per_group": n_distinct_occ_per_group,
-            "n_trsm": n_trsm,
-            "n_w_reused": n_w_reused,
-            "own_w_bytes": own_w_bytes,
-            "own_w_bytes_held": own_w_bytes_held,
-            "group_scratch_bytes_max": group_scratch_bytes_max,
+            "n_pairs_here": n_pairs_here,
+            "n_fit_solves": n_fit_solves,
+            "fit_bytes": fit_bytes,
+            "fits_kept": fits_kept,
             "t_loc_s": t_loc_s,
         });
         // A second object: one json! literal this long hits the macro
         // recursion limit.
         let gate = serde_json::json!({
-            "group_concurrency": group_concurrency,
             "strip_exchange_bytes": strip_exchange_bytes,
             "strip_exchange_rounds": strip_exchange_rounds,
             "t_strip_exchange_s": t_strip_exchange_s,
-            "group_scratch_bound_bytes": group_scratch_bound_bytes,
-            "group_in_flight_peak": group_in_flight_peak,
-            "n_group_waves": n_group_waves,
+            "pair_scratch_bytes_max": pair_scratch_bytes_max,
+            "n_pair_waves": n_pair_waves,
+            "pair_products_at_once": pair_products_at_once,
+            "n_strip_passes": n_strip_passes,
+            "strips_on_disk": strips_on_disk,
             "eri3_slab_bytes_max": eri3_slab_bytes_max,
-            "pair_fit_thread_s": pair_fit_thread_s,
-            "group_work_max_s": group_work_max_s,
-            "group_work_mean_s": group_work_mean_s,
+            "pair_fit_s": pair_fit_s,
             "memory_strips_bytes": memory.strips_bytes,
             "memory_metric_bytes": memory.metric_bytes,
             "memory_stage3_scratch_bytes": memory.stage3_scratch_bytes,
@@ -3197,7 +3207,6 @@ fn lmp2_timings_json(
             "pair_skip": pair_skip.as_config_str(),
             "n_pair_skip_bounded": n_pair_skip_bounded,
             "n_pairs_proved_empty": n_pairs_proved_empty,
-            "n_pair_groups_skipped": n_pair_groups_skipped,
             "n_pairs_empty": n_pairs_empty,
             "t_pair_skip_s": t_pair_skip_s,
             "pair_skip_audit_n": pair_skip_audit_n,
@@ -3248,12 +3257,12 @@ fn local_reference_lines(
 }
 
 /// The local-MP2 certificate lines of the CLI printout: validation grade,
-/// ε trust, the PCG gather-plan decision, and every out-of-range warning.
+/// ε trust, the memory of the PCG, and every out-of-range warning.
 fn print_lmp2_certificate(cert: &ferric_mp2::lmp2_certificate::Lmp2Certificate) {
     println!("  validation            = {}", cert.validation_grade);
     println!("  eps trust             = {}", cert.eps_trust);
     println!(
-        "  PCG gather plan       = {:.3} GB ({} matvec; {:.3} GB resident beside it)",
+        "  PCG matvec plan       = {:.3} GB ({} matvec; {:.3} GB resident beside it)",
         cert.solve_plan_bytes as f64 / 1e9,
         cert.matvec_path,
         cert.solve_resident_bytes as f64 / 1e9
@@ -3411,6 +3420,7 @@ fn run_rimp2_local(
     let cert = lmp2_certificate(&lcfg, dcfg.as_ref(), &r, &maps, mol, bs, &op);
     let local = LocalPrint {
         eps,
+        maps: model.maps(),
         keep_fraction: r.keep_fraction,
         integral_direct: model.direct.is_some(),
     };
@@ -3438,7 +3448,7 @@ fn run_rimp2_local(
         println!(
             "  locality maps         = r_aux {} Bohr, r_virt {} Bohr, ao_tail {:.0e}, \
              schwarz_skip {:.0e}, eri3_pass {}, batch_merge {}, gate_cal {}, virt_schwarz_kappa {}, \
-             pair_skip {}",
+             pair_skip {}, exact_gate {}",
             d.aux_radius,
             d.virt_radius,
             d.ao_tail,
@@ -3449,6 +3459,7 @@ fn run_rimp2_local(
             d.virt_schwarz_kappa
                 .map_or("off".to_string(), |k| format!("{k}")),
             d.pair_skip.as_config_str(),
+            d.exact_gate,
         );
     }
     println!(
@@ -4304,13 +4315,7 @@ fn run_rs_mp2_rpa(
         return run_rs_mp2_rpa_scan(&ctx);
     }
     let omega_ang_inv = cfg.mp2.omega_per_angstrom();
-    let formulation = match cfg.mp2.formulation_name() {
-        "delta-lr" => ferric_rpa::RsMp2RpaFormulation::DeltaLr,
-        "coupled-rings" => ferric_rpa::RsMp2RpaFormulation::CoupledRings,
-        other => {
-            return Err(CliError::msg(format!("unknown [mp2] formulation = \"{other}\"; expected \"delta-lr\" or \"coupled-rings\"")));
-        }
-    };
+    let formulation = cfg.mp2.rs_formulations().map_err(CliError::msg)?[0];
     let attenuator = match cfg.mp2.attenuator_name() {
         "erf" => ferric_rpa::rs_mp2_rpa::Attenuator::Erf,
         "terf" => ferric_rpa::rs_mp2_rpa::Attenuator::Terf,
@@ -4336,6 +4341,7 @@ fn run_rs_mp2_rpa(
         eprintln!("warning: [mp2] omega is ignored when attenuator = \"terf\" (ω is derived from r0 = {r0_ang} Å = {r0:.4} Bohr as ω = 1/(r0·√2))");
     }
 
+    let lr_local = cfg.mp2.lr_local("rs-mp2-rpa").map_err(CliError::Msg)?;
     let rs_cfg = ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig {
         omega: omega_ang_inv * ferric_core::units::BOHR_INV_PER_ANG_INV,
         attenuator,
@@ -4349,6 +4355,8 @@ fn run_rs_mp2_rpa(
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         formulation,
         rings: cfg.mp2.rs_rings(),
+        lr_aux_threshold: cfg.mp2.lr_aux_threshold,
+        lr_local_fit: lr_local,
         // [rpa] n_quad, quadrature, u0 and trunc_thresh.
         drpa: cfg
             .rpa
@@ -4368,7 +4376,7 @@ fn run_rs_mp2_rpa(
             ferric_rpa::rs_mp2_rpa::rs_mp2_lr_rpa_on(&dfbs, result, &rs_cfg)
                 .map_err(CliError::msg)?
         }
-        Some(m) => run_local_rs_mp2_rpa(cfg, mol, &dfbs, result, &rs_cfg, m)?,
+        Some(m) => run_local_rs_mp2_rpa(mol, &dfbs, result, &rs_cfg, m)?,
     };
     print_rs_mp2_rpa_block(
         cfg,
@@ -4389,7 +4397,6 @@ fn run_rs_mp2_rpa(
 /// `rs-mp2-rpa` under `[local]`: the matched second order beside an exact
 /// long-range dRPA, or the rings of each range on a mask.
 fn run_local_rs_mp2_rpa(
-    cfg: &Config,
     mol: &ferric_core::mol::Molecule,
     dfbs: &ferric_scf::PreparedAux<'_>,
     result: &ferric_scf::result::ScfResult,
@@ -4397,10 +4404,6 @@ fn run_local_rs_mp2_rpa(
     model: &LocalModel,
 ) -> Result<ferric_rpa::RsMp2RpaResult, CliError> {
     if let Some(m) = &model.matched {
-        let named = cfg.local.as_ref().is_some_and(|l| l.switch_ratio.is_some());
-        if let Some(line) = m.unread_switch(named) {
-            eprintln!("[warning] [local] switch_ratio: {line}");
-        }
         print_rs_frequency_grid(rs_cfg, mol, result)?;
         return ferric_rpa::rs_mp2_rpa_matched::rs_mp2_lr_rpa_matched_on(dfbs, result, rs_cfg, m)
             .map_err(CliError::msg);
@@ -4409,7 +4412,11 @@ fn run_local_rs_mp2_rpa(
     // library route refuses what it cannot mask (terf, open shell).
     let l = ferric_mp2::local_operators::LocalEps {
         eps: model.eps[0],
+        switch_ratio: model.switch_ratio,
+        fock_screen: model.fock_screen,
+        lambda_boys: model.lambda_boys,
         cg_energy_target: model.cg_energy_target,
+        ..ferric_mp2::local_operators::LocalEps::new(model.eps[0])
     };
     let mut rs = ferric_rpa::rs_mp2_rpa_local::rs_mp2_lr_rpa_local_on(
         dfbs,
@@ -4421,6 +4428,44 @@ fn run_local_rs_mp2_rpa(
     )
     .map_err(CliError::msg)?;
     Ok(rs.remove(0))
+}
+
+/// The certificate of the result `r`, with its fits and local approximations.
+fn rs_mp2_rpa_result_certificate(
+    scf_cert: &Certificate,
+    aux_name: &str,
+    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
+    r: &ferric_rpa::RsMp2RpaResult,
+) -> Certificate {
+    let cert = ferric_rpa::certificate::rs_mp2_rpa_certificate(scf_cert, aux_name, rs_cfg);
+    let cert = ferric_rpa::certificate::with_rs_mp2_rpa_result(cert, r);
+    match (&r.local_maps, &r.lambda_boys) {
+        (Some(maps), Some(lb)) => ferric_mp2::certificate::with_localization(cert, maps, lb),
+        _ => cert,
+    }
+}
+
+/// The long-range ring of `lr-rings`, and the energy without the cross term where
+/// the run computed its parts.
+fn print_lr_rings(r: &ferric_rpa::RsMp2RpaResult, lr_name: &str) {
+    println!(
+        "  {:<20} = {:>16.10} Hartree",
+        format!("E(dRPA, {lr_name})"),
+        r.e_drpa_lr.unwrap()
+    );
+    if let Some(e) = r.e_corr_split {
+        println!(
+            "  E_corr (split)       = {e:>16.10} Hartree   [diagnostic: misses SR×LR cross terms]"
+        );
+    }
+}
+
+/// What a matched local run kept, or the terms of each range.
+fn print_second_order_detail(r: &ferric_rpa::RsMp2RpaResult, names: [&str; 2]) {
+    match &r.matched {
+        Some(m) => println!("  Local second order   : {m}"),
+        None => print_range_terms(r, names),
+    }
 }
 
 /// The frequency-grid line of an `rs-mp2-rpa` run, shared by all its dRPA terms.
@@ -4495,6 +4540,8 @@ fn print_rs_mp2_rpa_block(
         ferric_rpa::rs_mp2_rpa::Attenuator::Erf => ("erfc", "erf"),
         ferric_rpa::rs_mp2_rpa::Attenuator::Terf => ("terfc", "terf"),
     };
+    print_long_range_ri(r);
+    print_local_long_range(rs_cfg, r);
     println!("  E(MP2, Coulomb)      = {:>16.10} Hartree", r.e_mp2_full);
     print_range_mp2(r, [lr_name, sr_name]);
     println!(
@@ -4504,18 +4551,8 @@ fn print_rs_mp2_rpa_block(
     );
     // Formulation-specific lines.
     match rs_cfg.formulation {
-        ferric_rpa::RsMp2RpaFormulation::DeltaLr => {
-            println!(
-                "  {:<20} = {:>16.10} Hartree",
-                format!("E(dRPA, {lr_name})"),
-                r.e_drpa_lr.unwrap()
-            );
-            r.e_corr_naive.into_iter().for_each(|e| {
-                println!("  E_corr naive (A)     = {e:>16.10} Hartree   [diagnostic: misses SR×LR cross terms]");
-            });
-            println!("  E_corr Δ-form (B)    = {:>16.10} Hartree", r.e_corr);
-        }
-        ferric_rpa::RsMp2RpaFormulation::CoupledRings => {
+        ferric_rpa::RsMp2RpaFormulation::LrRings => print_lr_rings(r, lr_name),
+        ferric_rpa::RsMp2RpaFormulation::MixedRings => {
             println!(
                 "  E(ΔdRPA, Coulomb)    = {:>16.10} Hartree",
                 r.e_delta_drpa_full.unwrap()
@@ -4525,9 +4562,13 @@ fn print_rs_mp2_rpa_block(
                 format!("E(ΔdRPA, {sr_name})"),
                 r.e_delta_drpa_sr.unwrap()
             );
-            println!("  E_corr coupled (T)   = {:>16.10} Hartree", r.e_corr);
         }
     }
+    println!(
+        "  {:<20} = {:>16.10} Hartree",
+        format!("E_corr ({})", rs_cfg.formulation.name()),
+        r.e_corr
+    );
     if let Some(e) = r.e_singles {
         println!("  E(singles, ROHF)     = {e:>16.10} Hartree");
         println!(
@@ -4536,15 +4577,10 @@ fn print_rs_mp2_rpa_block(
         );
     }
     println!("  Total energy         = {:>16.10} Hartree", r.total_energy);
-    let cert = ferric_rpa::certificate::with_rs_mp2_rpa_result(
-        ferric_rpa::certificate::rs_mp2_rpa_certificate(scf_cert, aux_name, rs_cfg),
-        r,
-    );
-    let cert = print_certificate(&cert);
-    match &r.matched {
-        Some(m) => println!("  Local second order   : {m}"),
-        None => print_range_terms(r, [lr_name, sr_name]),
-    }
+    let cert = print_certificate(&rs_mp2_rpa_result_certificate(
+        scf_cert, aux_name, rs_cfg, r,
+    ));
+    print_second_order_detail(r, [lr_name, sr_name]);
     if let Some(rl) = ferric_scf::runlog::log() {
         let mut detail = serde_json::json!({
             "e_mp2_full": r.e_mp2_full,
@@ -4561,16 +4597,18 @@ fn print_rs_mp2_rpa_block(
             "scf_converged": result.converged,
             "certificate": cert,
         });
+        if let (Some(eps), Some(maps)) = (r.local_eps, &r.local_maps) {
+            detail["local"] = local_maps_json(eps, maps);
+        }
+        add_long_range_ri_json(&mut detail, r);
+        add_local_long_range_json(&mut detail, rs_cfg, r);
         add_matched_json(&mut detail, r);
         if scan {
             detail["omega_ang_inv"] = serde_json::json!(omega_ang_inv);
             if rs_cfg.attenuator == ferric_rpa::rs_mp2_rpa::Attenuator::Terf {
                 detail["r0_ang"] = serde_json::json!(r0_ang);
             }
-            detail["formulation"] = serde_json::json!(match rs_cfg.formulation {
-                ferric_rpa::RsMp2RpaFormulation::DeltaLr => "delta-lr",
-                ferric_rpa::RsMp2RpaFormulation::CoupledRings => "coupled-rings",
-            });
+            detail["formulation"] = serde_json::json!(rs_cfg.formulation.name());
             detail["e_corr"] = serde_json::json!(r.e_corr);
         }
         rl.result("rs-mp2-rpa", r.total_energy, detail);
@@ -4586,7 +4624,7 @@ fn print_range_mp2(r: &ferric_rpa::RsMp2RpaResult, [lr_name, sr_name]: [&str; 2]
         (format!("E(SR-MP2, {sr_name})"), r.e_sr_mp2),
         (format!("E(LR-MP2, {lr_name})"), r.e_lr_mp2),
     ] {
-        println!("  {name:<20} = {e:>16.10} Hartree");
+        println!("  {name:<20} = {}", hartree_or_absent(e));
     }
 }
 
@@ -4594,16 +4632,70 @@ fn print_range_mp2(r: &ferric_rpa::RsMp2RpaResult, [lr_name, sr_name]: [&str; 2]
 fn add_matched_json(detail: &mut serde_json::Value, r: &ferric_rpa::RsMp2RpaResult) {
     let Some(m) = &r.matched else { return };
     detail["e_dmp2_lr"] = serde_json::json!(r.e_dmp2_lr);
-    detail["local"] = serde_json::json!({
-        "subtraction": "matched",
-        "eps": m.local.eps,
-        "switch_ratio": m.local.switch_ratio,
-        "pairs": m.pairs,
-        "pairs_total": m.pairs_total,
-        "mean_domain": m.mean_domain,
-        "n_vir": m.n_vir,
-        "kept_fraction": m.kept_fraction,
-        "iterations": m.iterations,
+    let mut local = local_maps_json(m.local.eps, &m.local.maps());
+    for (key, value) in [
+        ("subtraction", serde_json::json!("matched")),
+        ("pairs", serde_json::json!(m.pairs)),
+        ("pairs_total", serde_json::json!(m.pairs_total)),
+        ("mean_domain", serde_json::json!(m.mean_domain)),
+        ("n_vir", serde_json::json!(m.n_vir)),
+        ("kept_fraction", serde_json::json!(m.kept_fraction)),
+        ("iterations", serde_json::json!(m.iterations)),
+    ] {
+        local[key] = value;
+    }
+    detail["local"] = local;
+}
+
+/// The smaller fitting set of the long-range numbers, if the run had one.
+fn print_long_range_ri(r: &ferric_rpa::RsMp2RpaResult) {
+    if let Some(aux) = &r.lr_aux {
+        println!("  long-range fitting set: {aux}");
+    }
+}
+
+/// The windows of the local fit and response, and the times of the imaginary-time grid with
+/// its error, if the run had them.
+fn print_local_long_range(
+    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
+    r: &ferric_rpa::RsMp2RpaResult,
+) {
+    let Some(local) = &rs_cfg.lr_local_fit else {
+        return;
+    };
+    println!("  local long range: {}", local.describe());
+    if let Some(counts) = &r.lr.local_response {
+        println!("  imaginary-time grid: {}", counts.describe_grid());
+    }
+}
+
+/// [`print_long_range_ri`] for the run-log entry of `r`.
+fn add_long_range_ri_json(detail: &mut serde_json::Value, r: &ferric_rpa::RsMp2RpaResult) {
+    let Some(aux) = &r.lr_aux else { return };
+    detail["long_range_ri"] = serde_json::json!({
+        "lr_aux_threshold": aux.threshold,
+        "functions": aux.functions,
+        "functions_full": aux.functions_full,
+    });
+}
+
+/// [`print_local_long_range`] for the run-log entry of `r`: both windows (Å, `null` for the
+/// dense response), the times and their kernel error.
+fn add_local_long_range_json(
+    detail: &mut serde_json::Value,
+    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
+    r: &ferric_rpa::RsMp2RpaResult,
+) {
+    let Some(local) = &rs_cfg.lr_local_fit else {
+        return;
+    };
+    let counts = r.lr.local_response.as_ref();
+    detail["local_long_range"] = serde_json::json!({
+        "lr_local_fit": [local.inner, local.outer],
+        "lr_propagator": local.response.map(|p| [p.propagator.0, p.propagator.1]),
+        "times": counts.map(|c| c.times),
+        "kernel_error": counts.map(|c| c.kernel_error),
+        "kernel_error_scaled_by": counts.map(|_| "the weight of each frequency in the energy"),
     });
 }
 
@@ -4630,10 +4722,30 @@ fn print_range_terms(r: &ferric_rpa::RsMp2RpaResult, [lr_name, sr_name]: [&str; 
         let ring = t
             .ring
             .map_or("not computed".to_string(), |e| format!("{e:.10}"));
+        let [mp2, os, ss] = [t.e_mp2, t.e_os, t.e_ss].map(absent_or_number);
         println!(
-            "    {name:<8} MP2 = {:>16.10}  OS = {:>16.10}  SS = {:>16.10}  dMP2 = {:>16.10}  dRPA = {ring}",
-            t.e_mp2, t.e_os, t.e_ss, t.dmp2
+            "    {name:<8} MP2 = {mp2:>16}  OS = {os:>16}  SS = {ss:>16}  dMP2 = {:>16.10}  dRPA = {ring}",
+            t.dmp2
         );
+    }
+}
+
+/// An energy to ten decimals, or `not computed` for the NaN of a term the run did not make
+/// (the second-order terms of the long range under `lr_propagator`).
+fn absent_or_number(e: f64) -> String {
+    if e.is_nan() {
+        "not computed".to_string()
+    } else {
+        format!("{e:.10}")
+    }
+}
+
+/// [`absent_or_number`] as the value of a result line.
+fn hartree_or_absent(e: f64) -> String {
+    if e.is_nan() {
+        absent_or_number(e)
+    } else {
+        format!("{e:>16.10} Hartree")
     }
 }
 
@@ -4685,7 +4797,7 @@ fn parse_r0_sweep(
 }
 
 /// `[mp2] r0_sweep`: one `rs_mp2_lr_rpa_r0_scan` call. The reference SCF,
-/// the Coulomb RI intermediates and MP2, and (for T) the Coulomb dRPA are
+/// the Coulomb RI intermediates and MP2, and (for `mixed-rings`) the Coulomb dRPA are
 /// built once; each r0 adds its terfc set and attenuated dRPA. One printed
 /// block per (r0, formulation), r0-major. `[mp2] terf_omega` holds ω fixed
 /// across the sweep; unset keeps ω = 1/(r0·√2) at every r0.
@@ -4812,21 +4924,6 @@ fn print_omega_points(
     }
 }
 
-/// `[mp2] formulations` (or the single `formulation`, default delta-lr) of an
-/// rs-mp2-rpa scan, parsed strictly.
-fn rs_scan_formulations(cfg: &Config) -> Result<Vec<ferric_rpa::RsMp2RpaFormulation>, CliError> {
-    use ferric_rpa::RsMp2RpaFormulation as Form;
-    let parse = |f: &str, key: &str| match f {
-        "delta-lr" => Ok(Form::DeltaLr),
-        "coupled-rings" => Ok(Form::CoupledRings),
-        other => Err(CliError::msg(format!("unknown [mp2] {key} \"{other}\""))),
-    };
-    match &cfg.mp2.formulations {
-        Some(v) => v.iter().map(|f| parse(f, "formulations entry")).collect(),
-        None => Ok(vec![parse(cfg.mp2.formulation_name(), "formulation =")?]),
-    }
-}
-
 /// `[mp2] attenuator` of an rs-mp2-rpa scan, and whether it is `"both"`
 /// (erf omega_scan + terf r0_sweep on one SCF and one Coulomb stage; the run
 /// is charged and configured as terf).
@@ -4884,7 +4981,7 @@ fn run_rs_mp2_rpa_both(
 fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
     use ferric_rpa::rs_mp2_rpa::Attenuator;
     let RsScanCtx { cfg, mol, .. } = *ctx;
-    let forms = rs_scan_formulations(cfg)?;
+    let forms = cfg.mp2.rs_formulations().map_err(CliError::msg)?;
     let (attenuator, both) = rs_scan_attenuator(cfg)?;
     let omegas_ang: Vec<f64> = cfg
         .mp2
@@ -4900,6 +4997,8 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
         r0: r0_ang * ferric_core::units::ANGSTROM_TO_BOHR,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         rings: cfg.mp2.rs_rings(),
+        lr_aux_threshold: cfg.mp2.lr_aux_threshold,
+        lr_local_fit: cfg.mp2.lr_local("rs-mp2-rpa").map_err(CliError::Msg)?,
         drpa: cfg
             .rpa
             .rs_mp2_rpa_drpa(ctx.budget_bytes)
@@ -5416,11 +5515,11 @@ fn run_linlccd(
         ..Default::default()
     };
     let canonical = || linlccd_canonical(sys, result, dfbs, &cc_config, variant);
-    let (e_corr, local, cg_converged) = match &model {
+    let (e_corr, local, cg_converged, lambda_boys) = match &model {
         None => {
             let e = canonical()?;
             println!("{}", model_label(&method, None));
-            (e, None, true)
+            (e, None, true, Default::default())
         }
         Some(m) => local_linlccd(m, dfbs, result, &cc_config, variant, &method)?,
     };
@@ -5454,14 +5553,19 @@ fn run_linlccd(
     println!("  RHF energy = {:.10} Hartree", result.energy);
     println!("  LinLCCD corr = {e_corr:.10} Hartree");
     println!("  Total      = {:.10} Hartree", result.energy + e_corr);
-    let cert = print_certificate(&ferric_cc::certificate::linlccd_certificate(
+    let cert = ferric_cc::certificate::linlccd_certificate(
         scf_cert,
         aux_name,
         cc_config.frozen_core,
         variant,
         local.as_ref().map(|l| (l.eps, l.keep_fraction)),
         cg_converged,
-    ));
+    );
+    let cert = match &local {
+        Some(l) => ferric_mp2::certificate::with_localization(cert, &l.maps, &lambda_boys),
+        None => cert,
+    };
+    let cert = print_certificate(&cert);
     if let Some(rl) = ferric_scf::runlog::log() {
         rl.result(
             "linlccd",
@@ -5590,7 +5694,15 @@ fn local_linlccd(
     cc: &CcConfig,
     variant: ferric_cc::linlccd::LadderVariant,
     method: &str,
-) -> Result<(f64, Option<LocalPrint>, bool), CliError> {
+) -> Result<
+    (
+        f64,
+        Option<LocalPrint>,
+        bool,
+        ferric_mo::boys::LambdaBoysReport,
+    ),
+    CliError,
+> {
     use ferric_cc::linlccd_amplitude::{amplitude_linlccd_on, AmplitudeLinLccdConfig};
     let dfbs = dfbs.ok_or_else(|| {
         CliError::msg(
@@ -5605,6 +5717,9 @@ fn local_linlccd(
         result,
         &AmplitudeLinLccdConfig {
             eps,
+            switch_ratio: m.switch_ratio,
+            fock_screen: m.fock_screen,
+            lambda_boys: m.lambda_boys,
             frozen_core: cc.frozen_core,
             eri3_budget_bytes: cc.memory_budget_bytes,
             ..Default::default()
@@ -5613,6 +5728,7 @@ fn local_linlccd(
     )?;
     let local = LocalPrint {
         eps,
+        maps: m.maps(),
         keep_fraction: r.keep_fraction,
         integral_direct: false,
     };
@@ -5627,7 +5743,7 @@ fn local_linlccd(
             r.cg_relres, r.cg_iterations
         );
     }
-    Ok((r.e_corr, Some(local), r.cg_converged))
+    Ok((r.e_corr, Some(local), r.cg_converged, r.lambda_boys))
 }
 
 /// The `[mp2] auxbasis` (default [`correlation_aux_name`]) name and
@@ -6011,6 +6127,9 @@ fn run_drpa(
     let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
     let base = AmplitudeDrpaConfig {
         eps: points[0],
+        switch_ratio: model.switch_ratio,
+        fock_screen: model.fock_screen,
+        lambda_boys: model.lambda_boys,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         eri3_budget_bytes: budget_bytes,
         compute_reference: model.reference,
@@ -6038,6 +6157,7 @@ fn run_drpa(
         }
         let local = LocalPrint {
             eps: *eps,
+            maps: model.maps(),
             keep_fraction: r.keep_fraction,
             integral_direct: model.direct.is_some(),
         };
@@ -6067,7 +6187,7 @@ fn run_drpa(
                 r.relres, r.iterations
             );
         }
-        let cert = print_certificate(&ferric_mp2::certificate::drpa_certificate(
+        let cert = ferric_mp2::certificate::drpa_certificate(
             scf_cert,
             &aux_name,
             base.frozen_core,
@@ -6076,6 +6196,11 @@ fn run_drpa(
             r.converged,
             r.iterations,
             r.relres,
+        );
+        let cert = print_certificate(&ferric_mp2::certificate::with_localization(
+            cert,
+            &local.maps,
+            &r.lambda_boys,
         ));
         if let Some(rl) = ferric_scf::runlog::log() {
             rl.result(
@@ -6087,6 +6212,8 @@ fn run_drpa(
                     // null when the opt-in reference was not computed
                     "e_corr_plasmon_canonical": e_ref,
                     "converged": r.converged,
+                    // null without DIIS
+                    "diis_storage": r.diis_tier.map(|t| t.as_str()),
                     "e_scf_reference": result.energy,
                     "scf_converged": result.converged,
                     "local": local_json(Some(&local)),
@@ -10579,6 +10706,7 @@ mod local_printout_tests {
         assert_eq!(model_label("dRPA", None), "dRPA (exact)");
         let l = LocalPrint {
             eps: 1e-4,
+            maps: ferric_mp2::local_operators::LocalEps::new(1e-4).maps(),
             keep_fraction: 0.023,
             integral_direct: false,
         };
@@ -10591,12 +10719,24 @@ mod local_printout_tests {
             ..l
         };
         assert!(model_label("MP2", Some(&d)).contains("integral-direct, eps = 1.0e-4"));
+        let sharp = LocalPrint {
+            maps: ferric_mp2::certificate::LocalMaps {
+                switch_ratio: 1.0,
+                ..d.maps
+            },
+            ..d
+        };
+        assert!(model_label("MP2", Some(&sharp)).contains("eps = 1.0e-4, switch_ratio = 1; "));
         assert!(local_json(None).is_null());
         let j = local_json(Some(&d));
         assert_eq!(j["scheme"], "amplitude-threshold");
         assert_eq!(j["eps"], 1e-4);
         assert_eq!(j["keep_fraction"], 0.023);
         assert_eq!(j["integral_direct"], true);
+        assert_eq!(
+            [&j["switch_ratio"], &j["fock_screen"], &j["lambda_boys"]],
+            [2.0, 1.0, 10.0]
+        );
     }
     /// Every `DirectStats` field set to a distinct value, for the JSON
     /// round-trip test.
@@ -10638,36 +10778,33 @@ mod local_printout_tests {
             batch_work_mean_s: 28.5,
             t_metric_s: 29.5,
             t_pairs_s: 30.5,
-            n_pair_groups: 32,
-            n_distinct_occ_per_group: 33.5,
-            n_trsm: 34,
-            n_w_reused: 35,
-            own_w_bytes: 36,
-            own_w_bytes_held: 37,
-            group_scratch_bytes_max: 38,
+            n_pairs_here: 32,
+            n_fit_solves: 34,
+            fit_bytes: 36,
+            fits_kept: true,
             t_loc_s: 31.5,
             memory: ferric_mp2::lmp2_direct::DirectMemoryEstimate {
                 strips_bytes: 50,
                 metric_bytes: 51,
                 stage3_scratch_bytes: 52,
                 pair_block_bytes: 53,
-                group_scratch_bytes: 0,
+                least_strips_bytes: 50,
+                pair_scratch_bytes: 0,
                 pcg_vector_bytes: 54,
                 pcg_vectors: 5,
+                matvec_worker_bytes: 0,
                 exact: true,
             },
-            group_concurrency: 55,
-            group_scratch_bound_bytes: 56,
-            group_in_flight_peak: 57,
-            n_group_waves: 58,
+            pair_scratch_bytes_max: 56,
+            n_pair_waves: 58,
+            pair_products_at_once: 77,
+            n_strip_passes: 76,
+            strips_on_disk: true,
             eri3_slab_bytes_max: 59,
-            pair_fit_thread_s: [60.5, 61.5, 62.5, 63.5],
-            group_work_max_s: 64.5,
-            group_work_mean_s: 65.5,
+            pair_fit_s: [60.5, 61.5, 62.5],
             pair_skip: ferric_mp2::lmp2_direct::PairSkip::Audit,
             n_pair_skip_bounded: 66,
             n_pairs_proved_empty: 67,
-            n_pair_groups_skipped: 68,
             n_pairs_empty: 69,
             t_pair_skip_s: 70.5,
             pair_skip_audit_n: 71,
@@ -10735,24 +10872,17 @@ mod local_printout_tests {
             ("batch_work_mean_s", 28.5),
             ("t_metric_s", 29.5),
             ("t_pairs_s", 30.5),
-            ("n_pair_groups", 32.0),
-            ("n_distinct_occ_per_group", 33.5),
-            ("n_trsm", 34.0),
-            ("n_w_reused", 35.0),
-            ("own_w_bytes", 36.0),
-            ("own_w_bytes_held", 37.0),
-            ("group_scratch_bytes_max", 38.0),
+            ("n_pairs_here", 32.0),
+            ("n_fit_solves", 34.0),
+            ("fit_bytes", 36.0),
             ("t_loc_s", 31.5),
-            ("group_concurrency", 55.0),
-            ("group_scratch_bound_bytes", 56.0),
-            ("group_in_flight_peak", 57.0),
-            ("n_group_waves", 58.0),
+            ("pair_scratch_bytes_max", 56.0),
+            ("n_pair_waves", 58.0),
+            ("pair_products_at_once", 77.0),
+            ("n_strip_passes", 76.0),
             ("eri3_slab_bytes_max", 59.0),
-            ("group_work_max_s", 64.5),
-            ("group_work_mean_s", 65.5),
             ("n_pair_skip_bounded", 66.0),
             ("n_pairs_proved_empty", 67.0),
-            ("n_pair_groups_skipped", 68.0),
             ("n_pairs_empty", 69.0),
             ("t_pair_skip_s", 70.5),
             ("pair_skip_audit_n", 71.0),
@@ -10776,12 +10906,14 @@ mod local_printout_tests {
             assert_eq!(j[*k].as_f64(), Some(*v), "{k}: {j}");
         }
         let dj = j["direct"].as_object().unwrap();
-        assert_eq!(dj.len(), direct.len() + 4, "{j}");
+        assert_eq!(dj.len(), direct.len() + 6, "{j}");
         assert_eq!(dj["memory_exact"], true, "{j}");
+        assert_eq!(dj["strips_on_disk"], true, "{j}");
+        assert_eq!(dj["fits_kept"], true, "{j}");
         assert_eq!(dj["pair_skip"], "audit", "{j}");
         assert_eq!(
-            dj["pair_fit_thread_s"],
-            serde_json::json!([60.5, 61.5, 62.5, 63.5]),
+            dj["pair_fit_s"],
+            serde_json::json!([60.5, 61.5, 62.5]),
             "{j}"
         );
         for (k, v) in direct {
@@ -10808,6 +10940,7 @@ mod local_printout_tests {
         let cert = Lmp2Certificate {
             scheme: "amplitude-threshold",
             eps: 1e-4,
+            switch_ratio: 2.5,
             keep_fraction: 0.1234567890123,
             pair_fraction: 0.75,
             n_pairs_gated: 7,
@@ -10822,12 +10955,12 @@ mod local_printout_tests {
                 batch_merge: 4,
                 eri3_pass: "batches",
                 virt_schwarz_kappa: None,
+                exact_gate: true,
             }),
             pair_fit: Some(PairFitCounters {
-                n_pair_groups: 11,
-                n_distinct_occ_per_group: 8.45,
-                n_trsm: 93,
-                n_w_reused: 25,
+                n_fit_solves: 93,
+                fits: (1234, false),
+                strips: (2, true),
             }),
             precision: "f64",
             cg_rtol: 1e-6,
@@ -10843,7 +10976,7 @@ mod local_printout_tests {
             operator: "coulomb".into(),
             solve_plan_bytes: 123_456_789,
             solve_resident_bytes: 987_654_321,
-            matvec_path: "planned",
+            matvec_path: "halved",
             validation_grade: "finite eps: measured error map, not validated".into(),
             eps_trust: "measured ...".into(),
             warnings: vec!["w1".into(), "w2".into()],
@@ -10853,6 +10986,11 @@ mod local_printout_tests {
         };
         let local = LocalPrint {
             eps: 1e-4,
+            maps: ferric_mp2::certificate::LocalMaps {
+                switch_ratio: cert.switch_ratio,
+                fock_screen: cert.fock_screen,
+                lambda_boys: 10.0,
+            },
             keep_fraction: cert.keep_fraction,
             integral_direct: true,
         };
@@ -10878,15 +11016,20 @@ mod local_printout_tests {
             }
         }
         let fields = cert.fields();
-        assert_eq!(fields.len(), 31);
+        assert_eq!(fields.len(), 32);
         for (k, v) in &fields {
             assert!(same(&back[*k], v), "field {k}: {} vs {v:?}", back[*k]);
         }
         assert!(back["maps"]["virt_schwarz_kappa"].is_null());
+        assert_eq!(back["maps"]["exact_gate"], true);
         assert_eq!(back["fock_screen"], 1.0);
         assert_eq!(back["maps"]["batch_merge"], 4);
         assert_eq!(back["maps"]["eri3_pass"], "batches");
-        assert_eq!(back["pair_fit"]["n_trsm"], 93);
+        assert_eq!(back["pair_fit"]["n_fit_solves"], 93);
+        assert_eq!(back["pair_fit"]["fit_bytes"], 1234);
+        assert_eq!(back["pair_fit"]["fits_kept"], false);
+        assert_eq!(back["pair_fit"]["n_strip_passes"], 2);
+        assert_eq!(back["pair_fit"]["strips_on_disk"], true);
         assert_eq!(back["build_commit"], ferric_build_info::COMMIT);
         assert_eq!(
             back["build_dirty"],

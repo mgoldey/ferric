@@ -49,5 +49,8 @@ number. A build from a checkout reports a `.devN` version.
 A file on PyPI cannot be replaced. If a release is wrong, yank it on PyPI and
 tag a new version.
 
-The terfc table package `ferric-terf-tables` has its own version and is released
-by a `terf-tables-v*` tag.
+The terfc table package `ferric-terf-tables` has its own version, in
+`terf-tables/pyproject.toml`. To release it, run the `terf-tables-publish.yml`
+workflow by hand on `main` with `publish` ticked. The `pypi` environment accepts
+only `main` and `v*` tags, so a `terf-tables-v*` tag builds the package but its
+upload is refused.

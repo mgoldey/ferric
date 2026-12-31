@@ -4,12 +4,9 @@ use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex;
+use ferric_testkit::paths::use_terf_tables;
 
 const A2B: f64 = ferric_core::units::ANGSTROM_TO_BOHR;
-
-fn have_tables() -> bool {
-    std::env::var("FERRIC_TERF_TABLE_DIR").is_ok()
-}
 
 /// Compare terfc vs Coulomb elementwise for the REAL alkane_4 basis at several
 /// r0, in the 2-center metric and the 3-index tensor. If terfc -> Coulomb from
@@ -18,10 +15,7 @@ fn have_tables() -> bool {
 #[test]
 #[ignore = "benchmark: terfc table probe; --release --ignored --nocapture"]
 fn probe_terfc_vs_coulomb_elementwise() {
-    if !have_tables() {
-        eprintln!("skip: no tables");
-        return;
-    }
+    use_terf_tables();
     let mol = Molecule::load_xyz(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../testdata/molecules/alkane_4.xyz"
@@ -76,10 +70,7 @@ fn probe_terfc_vs_coulomb_elementwise() {
 #[test]
 #[ignore = "benchmark: terfc table probe; --release --ignored --nocapture"]
 fn probe_terfc_plus_terf_equals_coulomb() {
-    if !have_tables() {
-        eprintln!("skip: no tables");
-        return;
-    }
+    use_terf_tables();
     let mol = Molecule::load_xyz(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../testdata/molecules/alkane_4.xyz"

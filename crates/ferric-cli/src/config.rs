@@ -596,12 +596,14 @@ impl MemoryCfg {
 #[serde(deny_unknown_fields)]
 pub struct ParallelCfg {
     /// OpenBLAS threads for serial sections: the per-iteration Fock
-    /// diagonalization, DIIS commutator, orthogonalizer and density GEMMs,
-    /// and the other dense linear algebra that runs outside parallel regions.
-    /// Absent: `FERRIC_BLAS_THREADS` if set, else the rayon thread count.
-    /// `1` makes results bit-identical across thread counts; any other value
-    /// lets OpenBLAS split reductions by thread count, which moves results at
-    /// the last bit (about 1e-14 relative).
+    /// diagonalization, orthogonalizer and density GEMMs, and the other dense
+    /// linear algebra that runs outside parallel regions. Explicit settings
+    /// bypass the physical-core cap but remain clamped to OpenBLAS MAX_THREADS;
+    /// on Windows explicit settings are limited to one thread.
+    /// Absent: `FERRIC_BLAS_THREADS` if set, else the rayon thread count capped
+    /// to the physical core count. `1` makes results bit-identical across
+    /// thread counts; any other value lets OpenBLAS split reductions by thread
+    /// count, which moves results at the last bit (about 1e-14 relative).
     pub blas_threads: Option<usize>,
 }
 
@@ -1736,9 +1738,10 @@ pub struct LocalCfg {
     /// Integral-direct only: stage-3 integral pass, `"aux-major"` (default)
     /// or `"batches"`.
     pub eri3_pass: Option<String>,
-    /// Integral-direct only: R⁻⁶ pair-gate calibration constant. Omitted =
-    /// gate off (every pair kept).
-    pub gate_cal: Option<f64>,
+    /// Integral-direct only: R⁻⁶ pair-gate calibration constant (> 0, larger
+    /// keeps more pairs), or `"off"`: every pair is kept. Omitted =
+    /// `ferric_mp2::lmp2_direct::DIRECT_DEFAULT_PAIR_GATE_CAL`.
+    pub gate_cal: Option<GateCalSpec>,
     /// Integral-direct only: ε-linked Schwarz virtual-candidate screen κ.
     /// Omitted = off. It bounds the plain Eq-8 mask only, so it needs
     /// `fock_screen = false` (an error otherwise).
@@ -1749,8 +1752,11 @@ pub struct LocalCfg {
     /// `"audit"` (evaluate the bound on every pair, skip nothing, record
     /// the bound/actual ratios).
     pub pair_skip: Option<String>,
-    /// `kind = "rimp2"` / `"att-rimp2"` (in-core and integral-direct) and
-    /// `"opmp3"` only: the Fock-propagated screen of the amplitude mask (book
+    /// Integral-direct only: make every integral the occupied gate reads. Default false: rows
+    /// and columns whose estimated norm is a small part of ε count as zero (book
+    /// §lmp2-gate-sketch).
+    pub exact_gate: Option<bool>,
+    /// Every local kind: the Fock-propagated screen of the amplitude mask (book
     /// §amplitude-lmp2-fock-screen), κ =
     /// `ferric_mp2::lmp2_amplitude::FOCK_SCREEN_KAPPA_DEFAULT`. Default true;
     /// `false` keeps the plain Eq-8 mask.
@@ -1771,7 +1777,7 @@ pub struct LocalCfg {
     /// `virtual_space = "local"` only: Boys pair-screen threshold. Default
     /// 1e-8; 0 rotates every pair.
     pub virtual_boys_tau: Option<f64>,
-    /// `kind = "rimp2"` / `"att-rimp2"` / `"opmp3"` only: λ (Bohr²/Ha²) of the λ-Boys
+    /// Every local kind: λ (Bohr²/Ha²) of the λ-Boys
     /// occupied localization (finite, >= 0). Default
     /// [`ferric_mo::boys::LAMBDA_BOYS_DEFAULT`]; 0 = plain Boys.
     pub lambda_boys: Option<f64>,
@@ -1792,13 +1798,14 @@ pub struct LocalCfg {
     /// long-range second-order term that is subtracted from the MP2 energy.
     /// `"per-range"` (default): every operator has its own amplitude mask, and
     /// the dRPA is masked too (`ferric_rpa::rs_mp2_rpa_local`, erf only).
-    /// `"matched"`: both second-order terms on one kept set with a smooth
-    /// cutoff, the dRPA exact (`ferric_rpa::rs_mp2_rpa_matched`, erf and terf,
-    /// formulation `"delta-lr"`).
+    /// `"matched"`: both second-order terms on one kept set, the dRPA without a
+    /// mask (`ferric_rpa::rs_mp2_rpa_matched`, erf and terf, formulation
+    /// `"lr-rings"`).
     pub subtraction: Option<String>,
-    /// `subtraction = "matched"` only: integrals between `eps` and
-    /// `switch_ratio * eps` are weighted smoothly between 0 and 1 (finite,
-    /// > 1). Default `ferric_rpa::rs_mp2_rpa_matched::SWITCH_RATIO_DEFAULT`.
+    /// Every local kind: integrals between `eps` and `eps / switch_ratio` are
+    /// weighted smoothly between 0 and 1 (`ferric_mp2::cutoff`). Finite and
+    /// >= 1; 1 is the sharp mask. Default
+    /// `ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT`.
     pub switch_ratio: Option<f64>,
 }
 
@@ -1838,17 +1845,46 @@ impl CgEnergyTargetSpec {
     }
 }
 
+/// The `[local] gate_cal` key (and Python's `gate_cal=`): the constant of the
+/// pair gate, or the word `"off"`.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum GateCalSpec {
+    /// The constant, > 0.
+    Cal(f64),
+    /// A keyword; only `"off"` is accepted.
+    Keyword(String),
+}
+
+impl GateCalSpec {
+    /// The constant; `None`: no gate.
+    pub fn resolve(&self) -> Result<Option<f64>, String> {
+        match self {
+            GateCalSpec::Cal(x) if x.is_finite() && *x > 0.0 => Ok(Some(*x)),
+            GateCalSpec::Keyword(w) if w == "off" => Ok(None),
+            GateCalSpec::Cal(x) => Err(format!(
+                "gate_cal must be finite and > 0, or \"off\" (got {x})"
+            )),
+            GateCalSpec::Keyword(w) => {
+                Err(format!("gate_cal must be a number or \"off\" (got {w:?})"))
+            }
+        }
+    }
+}
+
 /// The integral-direct locality knobs of a local MP2 run, with their
 /// defaults applied (every one is a controlled approximation; the run prints
 /// them). The defaults are `ferric_mp2::lmp2_direct::DirectConfig::production`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalDirectKnobs {
-    /// `[local] aux_radius`: aux fit-domain radius (Bohr), > 0. Default 10.0.
+    /// `[local] aux_radius`: radius (Bohr), > 0, of the auxiliary functions each
+    /// occupied is fitted in; they fade out from there to 1.3 times it. Default 10.0.
     pub aux_radius: f64,
     /// `[local] virt_radius`: virtual domain radius on dipole centroids
-    /// (Bohr), > 0. Default 20.0.
+    /// (Bohr), > 0, where the smooth cutoff starts. Default 20.0.
     pub virt_radius: f64,
-    /// `[local] ao_tail`: AO-support shell threshold on max |C|, >= 0.
+    /// `[local] ao_tail`: threshold on the norm of an orbital's coefficients on
+    /// one atom, >= 0.
     /// Default 1e-4.
     pub ao_tail: f64,
     /// `[local] schwarz_skip`: Cauchy–Schwarz triple cut on the batch
@@ -1867,6 +1903,8 @@ pub struct LocalDirectKnobs {
     pub virt_schwarz_kappa: Option<f64>,
     /// `[local] pair_skip`: the provable-empty pair skip. Default auto.
     pub pair_skip: ferric_mp2::lmp2_direct::PairSkip,
+    /// `[local] exact_gate`: make every integral the occupied gate reads. Default false.
+    pub exact_gate: bool,
 }
 
 /// `virt_schwarz_kappa` bounds the bare integrals (the plain Eq-8 mask) and
@@ -1894,6 +1932,9 @@ pub struct LocalModel {
     /// The ε points: one for `eps`, the sorted de-duplicated sweep for
     /// `eps_sweep`.
     pub eps: Vec<f64>,
+    /// `[local] switch_ratio`: the width of the smooth cutoff, default
+    /// applied.
+    pub switch_ratio: f64,
     /// Whether the points came from `eps_sweep`.
     pub is_sweep: bool,
     /// `[local] reference`.
@@ -1902,14 +1943,12 @@ pub struct LocalModel {
     pub direct: Option<LocalDirectKnobs>,
     /// `[local] virtual_space` with its thresholds (default dense).
     pub virtual_space: ferric_mp2::vvhv_local::VirtualSpace,
-    /// `[local] lambda_boys`, default applied (local MP2 only; the dRPA and
-    /// LinLCCD paths refuse the key and localize with plain Boys).
+    /// `[local] lambda_boys`, default applied. Every local kind reads it.
     pub lambda_boys: f64,
     /// `[local] fock_screen`: the Fock-propagated mask screen's κ, on both
     /// the in-core and the integral-direct path. `Some(
     /// ferric_mp2::lmp2_amplitude::FOCK_SCREEN_KAPPA_DEFAULT)` by default,
-    /// `None` with `fock_screen = false` (local MP2 only; the dRPA and
-    /// LinLCCD paths refuse the key and run the plain mask).
+    /// `None` with `fock_screen = false`. Every local kind reads it.
     pub fock_screen: Option<f64>,
     /// `[local] cg_energy_target`, resolved: the 1e-7 Ha energy target when
     /// omitted (local MP2 only; the other kinds refuse the key).
@@ -1927,6 +1966,15 @@ impl LocalModel {
         self.eps.iter().copied().fold(f64::INFINITY, f64::min)
     }
 
+    /// The settings beside ε that define the energy, as results record them.
+    pub fn maps(&self) -> ferric_mp2::certificate::LocalMaps {
+        ferric_mp2::certificate::LocalMaps {
+            switch_ratio: self.switch_ratio,
+            fock_screen: self.fock_screen,
+            lambda_boys: self.lambda_boys,
+        }
+    }
+
     /// The amplitude-pattern config shared by the local MP2 and local OP-MP3
     /// runs (CLI and Python): the first ε, the frozen core, the 3-index
     /// budget, and the maps (`fock_screen`, `lambda_boys`, `virtual_space`)
@@ -1938,6 +1986,7 @@ impl LocalModel {
         eri3_budget_bytes: Option<usize>,
     ) -> ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config {
         ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config {
+            switch_ratio: self.switch_ratio,
             fock_screen: self.fock_screen,
             virtual_space: self.virtual_space.clone(),
             lambda_boys: self.lambda_boys,
@@ -1983,6 +2032,7 @@ impl LocalModel {
                 eri3_pass: d.eri3_pass,
                 virt_schwarz_kappa: d.virt_schwarz_kappa,
                 pair_skip: d.pair_skip,
+                exact_gate: d.exact_gate,
                 ..ferric_mp2::lmp2_direct::DirectConfig::production()
             });
         (lcfg, dcfg)
@@ -2038,20 +2088,24 @@ impl LocalCfg {
                 schwarz_skip: nonneg("schwarz_skip", self.schwarz_skip, prod.schwarz_skip)?,
                 batch_merge,
                 eri3_pass,
-                gate_cal: opt_pos("gate_cal", self.gate_cal)?,
+                gate_cal: match &self.gate_cal {
+                    None => Some(ferric_mp2::lmp2_direct::DIRECT_DEFAULT_PAIR_GATE_CAL),
+                    Some(cal) => cal.resolve().map_err(|e| format!("[local] {e}"))?,
+                },
                 virt_schwarz_kappa: opt_pos("virt_schwarz_kappa", self.virt_schwarz_kappa)?,
                 pair_skip: match self.pair_skip.as_deref() {
                     None => prod.pair_skip,
                     Some(v) => ferric_mp2::lmp2_direct::PairSkip::parse_config_str(v)
                         .map_err(|e| format!("[local] pair_skip: {e}"))?,
                 },
+                exact_gate: self.exact_gate.unwrap_or(prod.exact_gate),
             }))
         } else {
             if self.sets_direct_knobs() {
                 return Err(
                     "[local] aux_radius / virt_radius / ao_tail / schwarz_skip / \
-                        batch_merge / eri3_pass / gate_cal / virt_schwarz_kappa / pair_skip are \
-                        the integral-direct \
+                        batch_merge / eri3_pass / gate_cal / virt_schwarz_kappa / pair_skip / \
+                        exact_gate are the integral-direct \
                         locality maps and are read only with integral_direct = true; \
                         without it they would be silently ignored"
                         .to_string(),
@@ -2086,6 +2140,7 @@ impl LocalCfg {
             || self.gate_cal.is_some()
             || self.virt_schwarz_kappa.is_some()
             || self.pair_skip.is_some()
+            || self.exact_gate.is_some()
     }
 
     fn sets_virtual_thresholds(&self) -> bool {
@@ -2152,6 +2207,7 @@ impl LocalCfg {
             let stray: Vec<&str> = [
                 ("eps", self.eps.is_some()),
                 ("eps_sweep", self.eps_sweep.is_some()),
+                ("switch_ratio", self.switch_ratio.is_some()),
                 ("reference", self.reference.is_some()),
                 ("integral_direct", self.integral_direct.is_some()),
                 ("aux_radius", self.aux_radius.is_some()),
@@ -2163,6 +2219,7 @@ impl LocalCfg {
                 ("gate_cal", self.gate_cal.is_some()),
                 ("virt_schwarz_kappa", self.virt_schwarz_kappa.is_some()),
                 ("pair_skip", self.pair_skip.is_some()),
+                ("exact_gate", self.exact_gate.is_some()),
                 ("fock_screen", self.fock_screen.is_some()),
                 ("virtual_space", self.virtual_space.is_some()),
                 ("virtual_tau", self.virtual_tau.is_some()),
@@ -2242,9 +2299,14 @@ impl LocalCfg {
             .map_or(Ok(Default::default()), CgEnergyTargetSpec::resolve)
             .map_err(|e| format!("[local] {e}"))?;
         let mask_certificate = mask_certificate_in_core(self.mask_certificate, direct.as_ref())?;
-        let matched = self.matched(eps[0])?;
+        let switch_ratio = self
+            .switch_ratio
+            .unwrap_or(ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT);
+        ferric_mp2::cutoff::check_switch_ratio("[local] switch_ratio", switch_ratio)?;
+        let matched = self.matched(eps[0], switch_ratio, lambda_boys)?;
         Ok(Some(LocalModel {
             eps,
+            switch_ratio,
             is_sweep,
             reference: self.reference.unwrap_or(false),
             direct,
@@ -2257,27 +2319,32 @@ impl LocalCfg {
         }))
     }
 
-    /// `subtraction` and `switch_ratio` at the threshold `eps`: `Some` for the
-    /// matched subtraction. Keys the matched solve does not read are errors.
+    /// `subtraction` at the resolved settings: `Some` for the matched
+    /// subtraction. Keys the matched solve does not read are errors.
     fn matched(
         &self,
         eps: f64,
+        switch_ratio: f64,
+        lambda_boys: f64,
     ) -> Result<Option<ferric_rpa::rs_mp2_rpa_matched::MatchedLocal>, String> {
         match self.subtraction.as_deref() {
-            None | Some("per-range") if self.switch_ratio.is_some() => Err(
-                "[local] switch_ratio is the width of the smooth cutoff of subtraction = \
-                 \"matched\" and is read only with it"
-                    .to_string(),
-            ),
             None | Some("per-range") => Ok(None),
             Some("matched") if self.cg_energy_target.is_some() => Err(
                 "[local] cg_energy_target is not read with subtraction = \"matched\", whose \
                  pair solves stop at a fixed relative residual; remove it"
                     .to_string(),
             ),
+            Some("matched") if self.fock_screen == Some(true) => Err(
+                "[local] fock_screen = true is not read with subtraction = \"matched\", whose \
+                 mask reads the bare Coulomb integrals; remove it"
+                    .to_string(),
+            ),
             Some("matched") => {
-                let mut m = ferric_rpa::rs_mp2_rpa_matched::MatchedLocal::new(eps);
-                m.switch_ratio = self.switch_ratio.unwrap_or(m.switch_ratio);
+                let m = ferric_rpa::rs_mp2_rpa_matched::MatchedLocal {
+                    eps,
+                    switch_ratio,
+                    lambda_boys,
+                };
                 m.validate().map_err(|e| format!("[local] {e}"))?;
                 Ok(Some(m))
             }
@@ -2502,7 +2569,7 @@ pub struct Mp2Cfg {
     /// `domain_cutoff_bohr` below. Unknown values are a hard error
     /// (`SosFormulation::parse_config_str`).
     ///
-    /// Distinct from `formulation`, which selects the rs-mp2-rpa Δ-form.
+    /// Distinct from `formulation`, which selects the rs-mp2-rpa long-range correction.
     pub sos_formulation: Option<String>,
     /// Domain radius in **Bohr** for `sos_formulation = "ao-sparse"` or `"local"`.
     ///
@@ -2518,14 +2585,15 @@ pub struct Mp2Cfg {
     pub domain_cutoff_bohr: Option<f64>,
     /// SR-MP2 + LR-RPA formulation (for rs-mp2-rpa):
     ///
-    ///   "delta-lr"      (default) — Δ-form B: E_MP2\[Coulomb\] + (E_dRPA\[erf\] − 2·E_OS\[erf\]).
+    ///   "lr-rings"      (default) — MP2 + LR rings: E_MP2\[Coulomb\] + (E_dRPA\[erf\] − 2·E_OS\[erf\]).
     ///                   Pure-LR rings; mixed SR×LR rings dropped. Cost: 1 dRPA\[erf\] call.
     ///
-    ///   "coupled-rings" — formulation T: E_MP2\[Coulomb\] + ΔdRPA\[Coulomb\] − ΔdRPA\[erfc\].
+    ///   "mixed-rings"   — MP2 + LR + mixed rings: E_MP2\[Coulomb\] + ΔdRPA\[Coulomb\] − ΔdRPA\[erfc\].
     ///                   Screens all rings (ΔdRPA\[Coulomb\]), un-screens pure-SR rings
     ///                   (−ΔdRPA\[erfc\]). Adds all mixed SR×LR rings. Cost: 2 dRPA calls.
     ///
     /// Both formulations have the same exact limits: ω→0 ⇒ plain MP2; ω→∞ ⇒ MP2+ΔdRPA\[Coulomb\].
+    /// "delta-lr" and "coupled-rings", the earlier names, select the same two.
     pub formulation: Option<String>,
     /// SR-MP2 + LR-RPA range-separation kernel (for rs-mp2-rpa):
     ///
@@ -2574,22 +2642,39 @@ pub struct Mp2Cfg {
     /// a real config field with a regression test rather than a local patch.
     pub r0_sweep: Option<Vec<f64>>,
     /// Evaluate several ω (**Å⁻¹**) in ONE `rs-mp2-rpa` job: the Coulomb pieces
-    /// (MP2 and, for T, the Coulomb dRPA) are built once and each ω adds only
+    /// (MP2 and, for `mixed-rings`, the Coulomb dRPA) are built once and each ω adds only
     /// its erf/erfc stage. Exclusive with `omega`, `r0_sweep` and `terf_omega`.
     /// With `attenuator = "terf"` each value is the decoupled seam sharpness
     /// (`terf_omega`) at the fixed `r0`. A result block is printed per
     /// (ω, formulation), ω-major in the order given.
     pub omega_scan: Option<Vec<f64>>,
-    /// Several `rs-mp2-rpa` formulations (`"delta-lr"`, `"coupled-rings"`) in
+    /// Several `rs-mp2-rpa` formulations (`"lr-rings"`, `"mixed-rings"`) in
     /// one job; exclusive with `formulation`. Pairs with `omega_scan` or runs
     /// alone at the single `omega`.
     pub formulations: Option<Vec<String>>,
     /// `rs-mp2-rpa` only: which dRPA rings to compute. `"needed"` (default) runs
     /// only the rings the formulations read; `"all"` also runs the Coulomb dRPA
-    /// for B and the SR/LR rings for T, so plain dRPA, the attenuated MP2 and
+    /// for `lr-rings` and the SR/LR rings for `mixed-rings`, so plain dRPA, the attenuated MP2 and
     /// both formulations come from ONE run (one SCF, one Coulomb stage). The
     /// per-range block printed after the usual lines carries every ring.
     pub rings: Option<String>,
+    /// `rs-mp2-rpa`, formulation `"lr-rings"`: compute the long-range numbers
+    /// (its dRPA and the second order subtracted from it) in the shells of the
+    /// RI set that the long-range interaction needs, to this threshold
+    /// (between 0 and 1; a smaller value keeps more). The Coulomb and
+    /// short-range MP2 keep the full set. Omitted: the full set everywhere.
+    pub lr_aux_threshold: Option<f64>,
+    /// `rs-mp2-rpa`, `lr_aux_threshold` set: fit the occupied coefficients of the
+    /// long range locally, `[inner, outer]` in Å (whole shells within `inner` of the
+    /// orbital's centre, none beyond `outer`). The erf long range and a closed shell only.
+    /// With `lr_propagator` the long-range part is faster for straight chains beyond about 24
+    /// carbons. Omitted: the global fit.
+    pub lr_local_fit: Option<Vec<f64>>,
+    /// `rs-mp2-rpa`, with `lr_local_fit`: the long-range dRPA by imaginary time with the
+    /// occupied propagator faded over `[inner, outer]` in Å (the local response). Needs
+    /// `lr_local_fit`; `[rpa] trunc_thresh` above zero is refused with it (the response does
+    /// not truncate). Omitted: the dense response.
+    pub lr_propagator: Option<Vec<f64>>,
     /// Bonded (shorter-range) terfc cutoff **r0(1)** in **Å**, used ONLY by
     /// `method.kind = "scs-mp2-2terfc"`. Omitted: 0.75 Å for aug-cc-pVTZ (the
     /// SCS-MP2(2terfc, aTZ) fit, J. Phys. Chem. B 118, 6519 (2014)); any other
@@ -2759,9 +2844,20 @@ impl Mp2Cfg {
         self.n_quad.unwrap_or(DEFAULT_LAPLACE_POINTS)
     }
 
-    /// `[mp2] formulation` as written (default `"delta-lr"`).
-    pub fn formulation_name(&self) -> &str {
-        self.formulation.as_deref().unwrap_or("delta-lr")
+    /// The `rs-mp2-rpa` formulations of the run: `[mp2] formulations`, or the
+    /// single `formulation` (default `"lr-rings"`). Never empty: an
+    /// empty list and an unknown name are errors.
+    pub fn rs_formulations(&self) -> Result<Vec<ferric_rpa::RsMp2RpaFormulation>, String> {
+        use ferric_rpa::RsMp2RpaFormulation as Form;
+        let parse = |key: &str, f: &str| Form::parse(f).map_err(|e| format!("[mp2] {key}: {e}"));
+        match (&self.formulations, &self.formulation) {
+            (Some(fs), _) if fs.is_empty() => {
+                Err("[mp2] formulations must not be empty".to_string())
+            }
+            (Some(fs), _) => fs.iter().map(|f| parse("formulations", f)).collect(),
+            (None, Some(f)) => Ok(vec![parse("formulation", f)?]),
+            (None, None) => Ok(vec![Form::default()]),
+        }
     }
 
     /// `[mp2] attenuator` as written (default `"erf"`).
@@ -2827,21 +2923,14 @@ impl Mp2Cfg {
                 }
             }
         }
-        if let Some(fs) = &self.formulations {
+        if self.formulations.is_some() {
             if self.formulation.is_some() {
                 return Err("[mp2] formulations and formulation are mutually exclusive".to_string());
             }
-            if fs.is_empty() {
-                return Err("[mp2] formulations must not be empty".to_string());
-            }
-            for (i, f) in fs.iter().enumerate() {
-                if !matches!(f.as_str(), "delta-lr" | "coupled-rings") {
-                    return Err(format!(
-                        "[mp2] formulations: unknown \"{f}\"; expected \"delta-lr\" or \"coupled-rings\""
-                    ));
-                }
-                if fs[..i].contains(f) {
-                    return Err(format!("[mp2] formulations lists \"{f}\" twice"));
+            let forms = self.rs_formulations()?;
+            for (i, f) in forms.iter().enumerate() {
+                if forms[..i].contains(f) {
+                    return Err(format!("[mp2] formulations lists \"{}\" twice", f.name()));
                 }
             }
         }
@@ -2870,8 +2959,8 @@ impl Mp2Cfg {
 
     /// What `[local] subtraction = "matched"` does not run, by key.
     fn validate_matched_subtraction(&self) -> Result<(), String> {
-        let bad = if self.formulation_name() != "delta-lr" {
-            "formulation = \"coupled-rings\": the matched subtraction belongs to \"delta-lr\""
+        let bad = if self.rs_formulations()? != [ferric_rpa::RsMp2RpaFormulation::LrRings] {
+            "formulation = \"mixed-rings\": the matched subtraction belongs to \"lr-rings\""
         } else if self.rs_rings() == ferric_rpa::RingSelection::All {
             "rings = \"all\": only the long-range ring is computed"
         } else if self.r0_sweep.is_some() || self.attenuator_name() == "both" {
@@ -2882,6 +2971,82 @@ impl Mp2Cfg {
         Err(format!(
             "[local] subtraction = \"matched\" does not take [mp2] {bad}"
         ))
+    }
+
+    /// `[mp2] lr_aux_threshold`: read by `method.kind = "rs-mp2-rpa"` with
+    /// formulation `"lr-rings"` alone, and a usable threshold.
+    pub fn validate_lr_aux(&self, kind: &str) -> Result<(), String> {
+        self.lr_local(kind)?;
+        let Some(threshold) = self.lr_aux_threshold else {
+            return Ok(());
+        };
+        if kind != "rs-mp2-rpa" {
+            return Err(format!(
+                "[mp2] lr_aux_threshold is read by method.kind = \"rs-mp2-rpa\" only; \
+                 kind = \"{kind}\" would silently ignore it"
+            ));
+        }
+        if self.rs_formulations()? != [ferric_rpa::RsMp2RpaFormulation::LrRings] {
+            return Err(
+                "[mp2] lr_aux_threshold belongs to formulation \"lr-rings\": \"mixed-rings\" \
+                 has no long-range ring to compute in a smaller set"
+                    .to_string(),
+            );
+        }
+        ferric_integrals::long_range_aux::check_threshold(threshold)
+            .map_err(|e| format!("[mp2] {e}"))
+    }
+
+    /// Whether any of the keys of the local long range is set.
+    pub fn lr_local_set(&self) -> bool {
+        self.lr_local_fit.is_some() || self.lr_propagator.is_some()
+    }
+
+    /// `[mp2] lr_local_fit` and `lr_propagator` as the setting of the run: read by
+    /// `rs-mp2-rpa` only, the fit needs `lr_aux_threshold`, the response needs the fit.
+    pub fn lr_local(
+        &self,
+        kind: &str,
+    ) -> Result<Option<ferric_rpa::lr_local_fit::LrLocalFit>, String> {
+        let window = |key: &str, v: &Option<Vec<f64>>| -> Result<Option<(f64, f64)>, String> {
+            match v.as_deref() {
+                None => Ok(None),
+                Some(&[a, b]) => Ok(Some((a, b))),
+                Some(_) => Err(format!(
+                    "[mp2] {key} takes two numbers, [inner, outer] in Å"
+                )),
+            }
+        };
+        if !self.lr_local_set() {
+            return Ok(None);
+        }
+        if kind != "rs-mp2-rpa" {
+            return Err(format!(
+                "[mp2] lr_local_fit and lr_propagator are read by method.kind = \
+                 \"rs-mp2-rpa\" only; kind = \"{kind}\" would silently ignore them"
+            ));
+        }
+        let response = window("lr_propagator", &self.lr_propagator)?
+            .map(|propagator| ferric_rpa::lr_local_response::LrLocalResponse { propagator });
+        let Some((inner, outer)) = window("lr_local_fit", &self.lr_local_fit)? else {
+            return Err(
+                "[mp2] lr_propagator needs lr_local_fit: the local response reads the \
+                 local fit"
+                    .to_string(),
+            );
+        };
+        if self.lr_aux_threshold.is_none() {
+            return Err(
+                "[mp2] lr_local_fit is fitted in the small set: set lr_aux_threshold".to_string(),
+            );
+        }
+        let fit = ferric_rpa::lr_local_fit::LrLocalFit {
+            inner,
+            outer,
+            response,
+        };
+        fit.validate().map_err(|e| format!("[mp2] {e}"))?;
+        Ok(Some(fit))
     }
 
     /// The parsed `[mp2] rings` (validated by [`Mp2Cfg::validate_rs_rings`]).
@@ -5902,6 +6067,21 @@ impl Config {
         })
     }
 
+    /// `[mp2] lr_propagator` makes the long-range ring in imaginary time from the `[rpa]`
+    /// frequency grid alone: `[rpa] trunc_thresh` would change the dense dRPA and nothing here.
+    fn validate_local_response_rpa(&self, kind: &str) -> Result<(), String> {
+        let truncates = self.rpa.trunc_thresh.is_some_and(|t| t > 0.0);
+        if kind == "rs-mp2-rpa" && self.mp2.lr_propagator.is_some() && truncates {
+            return Err(
+                "[rpa] trunc_thresh truncates the dense dRPA, which [mp2] lr_propagator \
+                 replaces by the local response: that response would ignore it. Remove \
+                 trunc_thresh (or set it to 0), or remove lr_propagator"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
     /// Refuse a `[scf]`/`[rpa]` setting that the selected `method.task` path
     /// never reads, or reads inconsistently.
     ///
@@ -6041,14 +6221,14 @@ impl Config {
     }
 
     /// What `[local]` on `method.kind = "rs-mp2-rpa"` does not support, each
-    /// refused by the key that asks for it: more than one point, a canonical
-    /// reference, and with the per-range masks
-    /// (`ferric_rpa::rs_mp2_rpa_local`) the terf split (the signed long-range
-    /// factor has no path under masking), so `attenuator`, `r0`, `r0_sweep`
-    /// and `terf_omega`. The matched subtraction
+    /// refused by the key that asks for it: more than one point, the smaller
+    /// fitting set of the long range, a canonical reference, and with the
+    /// per-range masks (`ferric_rpa::rs_mp2_rpa_local`) the terf split (the
+    /// signed long-range factor has no path under masking), so `attenuator`,
+    /// `r0`, `r0_sweep` and `terf_omega`. The matched subtraction
     /// (`ferric_rpa::rs_mp2_rpa_matched`) takes the terf split, and refuses
-    /// formulation T and `rings = "all"`. `integral_direct`, `virtual_space`, `lambda_boys`,
-    /// `fock_screen` and `eps_sweep` are refused by the shared rules above
+    /// formulation `"mixed-rings"` and `rings = "all"`. `integral_direct`,
+    /// `virtual_space` and `eps_sweep` are refused by the shared rules above
     /// and below; open shell by the closed-shell rule at the end of
     /// [`Config::validate_local`].
     fn validate_local_rs_mp2_rpa(&self, model: &LocalModel) -> Result<(), String> {
@@ -6074,6 +6254,13 @@ impl Config {
                  formulation: [mp2] {key} is not supported under [local]. Run the points as \
                  separate inputs, or remove [local] to scan exactly"
             ));
+        }
+        if m.lr_aux_threshold.is_some() {
+            return Err(
+                "[mp2] lr_aux_threshold (and lr_local_fit, lr_propagator) is not read \
+                 under [local], which fits every range in the full set: remove one of the two"
+                    .to_string(),
+            );
         }
         if model.matched.is_some() {
             m.validate_matched_subtraction()?;
@@ -6111,7 +6298,7 @@ impl Config {
                 const MAPS: &str = "\"rimp2\", \"att-rimp2\" or \"opmp3\"";
                 // (key set?, key, what it selects, what the other kinds do
                 // instead, the kinds it applies to)
-                let mp2_only: [(bool, &str, &str, &str, &str); 6] = [
+                let mp2_only: [(bool, &str, &str, &str, &str); 4] = [
                     (
                         l.integral_direct.is_some(),
                         "integral_direct",
@@ -6139,20 +6326,6 @@ impl Config {
                         "virtual_space",
                         "selects the VV-HV build of the local MP2",
                         ", which always uses the dense build",
-                        MAPS,
-                    ),
-                    (
-                        l.fock_screen.is_some() && !maps_kind,
-                        "fock_screen",
-                        "sets the Fock-propagated mask screen of the local MP2",
-                        ", which runs the plain amplitude mask",
-                        MAPS,
-                    ),
-                    (
-                        l.lambda_boys.is_some() && !maps_kind,
-                        "lambda_boys",
-                        "sets the λ-Boys occupied localization of the local MP2",
-                        ", which localizes with plain Boys",
                         MAPS,
                     ),
                 ];
@@ -6541,6 +6714,8 @@ impl Config {
         }
         self.mp2.validate_rs_scan_keys(kind)?;
         self.mp2.validate_rs_rings(kind)?;
+        self.mp2.validate_lr_aux(kind)?;
+        self.validate_local_response_rpa(kind)?;
 
         if let Some(w) = self.mp2.terf_omega {
             if kind != "rs-mp2-rpa" || self.mp2.attenuator.as_deref() != Some("terf") {
@@ -8327,6 +8502,7 @@ mod compat_guard_tests {
                 d.slab_budget_bytes,
                 d.eri3_pass,
                 d.pair_skip,
+                d.exact_gate,
             ),
             (
                 p.aux_radius_bohr,
@@ -8339,6 +8515,7 @@ mod compat_guard_tests {
                 p.slab_budget_bytes,
                 p.eri3_pass,
                 p.pair_skip,
+                p.exact_gate,
             )
         );
         // The production values themselves (a change here is a model change).
@@ -8363,7 +8540,8 @@ mod compat_guard_tests {
         // No drift, field for field: a keyless `[local]` section resolves to
         // the library's production configs exactly. Debug covers every field,
         // so a field added later is compared without touching this test.
-        let lib = ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config::production(1e-4, 3, Some(123));
+        let lib =
+            ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config::production_direct(1e-4, 3, Some(123));
         assert_eq!(format!("{l:?}"), format!("{lib:?}"));
         assert_eq!(format!("{d:?}"), format!("{p:?}"));
         assert_eq!(l.eps, 1e-4);
@@ -8371,7 +8549,7 @@ mod compat_guard_tests {
         assert_eq!(l.eri3_budget_bytes, Some(123));
         assert_eq!(l.fock_screen, Some(DIRECT_FOCK_SCREEN_KAPPA));
         assert_eq!(l.lambda_boys, ferric_mo::boys::LAMBDA_BOYS_DEFAULT);
-        assert_eq!(l.pair_gate_cal, None);
+        assert_eq!(l.pair_gate_cal, Some(40.0));
         assert!(!l.compute_reference);
         // In-core: no maps, the same Fock screen (a model knob, not a map).
         let m = cfg(
@@ -8523,11 +8701,19 @@ mod compat_guard_tests {
                 schwarz_skip: 1e-5,
                 batch_merge: 1,
                 eri3_pass: ferric_mp2::lmp2_direct::Eri3Pass::AuxMajor,
-                gate_cal: None,
+                gate_cal: Some(40.0),
                 virt_schwarz_kappa: None,
                 pair_skip: ferric_mp2::lmp2_direct::PairSkip::Auto,
+                exact_gate: false,
             })
         );
+        // the pair gate: a number, whole or not, or off by name
+        for (val, cal) in [("\"off\"", None), ("40", Some(40.0)), ("5.6", Some(5.6))] {
+            let m = model(&format!(
+                "scheme = \"amplitude-threshold\"\neps = 1e-4\nintegral_direct = true\ngate_cal = {val}"
+            ));
+            assert_eq!(m.unwrap().unwrap().direct.unwrap().gate_cal, cal);
+        }
         // The Fock screen is on by default on both paths; fock_screen = false
         // turns it off on either; a non-bool is a type error.
         let kappa = Some(ferric_mp2::lmp2_amplitude::FOCK_SCREEN_KAPPA_DEFAULT);
@@ -8574,6 +8760,7 @@ mod compat_guard_tests {
             "eri3_pass = \"Batches\"",
             "eri3_pass = \"aux_major\"",
             "gate_cal = 0.0",
+            "gate_cal = \"none\"",
             "virt_schwarz_kappa = -1.0",
         ] {
             assert!(
@@ -8676,11 +8863,12 @@ mod compat_guard_tests {
         };
         run("", "eps = 1e-4\n").unwrap();
         run(
-            "[mp2]\nomega = 0.42\nformulation = \"coupled-rings\"\n",
+            "[mp2]\nomega = 0.42\nformulation = \"mixed-rings\"\n",
             "eps = 0.0\n",
         )
         .unwrap();
         run("", "eps = 1e-4\ncg_energy_target = \"strict\"\n").unwrap();
+        run("", "eps = 1e-4\nlambda_boys = 0.5\n").unwrap();
         let e = run("", "").unwrap_err();
         assert!(e.contains("requires eps"), "{e}");
         for (mp2, local, key) in [
@@ -8694,8 +8882,6 @@ mod compat_guard_tests {
                 "eps = 1e-4\nvirtual_space = \"local\"\n",
                 "virtual_space",
             ),
-            ("", "eps = 1e-4\nlambda_boys = 0.5\n", "lambda_boys"),
-            ("", "eps = 1e-4\nfock_screen = true\n", "fock_screen"),
             ("", "eps_sweep = [1e-3, 1e-4]\n", "eps_sweep"),
             ("", "eps = 1e-4\nreference = true\n", "reference"),
             (
@@ -8706,12 +8892,17 @@ mod compat_guard_tests {
             ("[mp2]\nr0 = 1.6\n", "eps = 1e-4\n", "r0"),
             ("[mp2]\nterf_omega = 0.4\n", "eps = 1e-4\n", "terf_omega"),
             (
+                "[mp2]\nlr_aux_threshold = 1e-2\n",
+                "eps = 1e-4\n",
+                "lr_aux_threshold",
+            ),
+            (
                 "[mp2]\nomega_scan = [0.3, 0.4]\n",
                 "eps = 1e-4\n",
                 "omega_scan",
             ),
             (
-                "[mp2]\nformulations = [\"delta-lr\"]\n",
+                "[mp2]\nformulations = [\"lr-rings\"]\n",
                 "eps = 1e-4\n",
                 "formulations",
             ),
@@ -8748,11 +8939,17 @@ mod compat_guard_tests {
         assert_eq!(model("", ""), None);
         assert_eq!(model("", "subtraction = \"per-range\"\n"), None);
         let m = model("", on).unwrap();
-        let ratio = ferric_rpa::rs_mp2_rpa_matched::SWITCH_RATIO_DEFAULT;
+        let ratio = ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT;
         assert_eq!((m.eps, m.switch_ratio), (1e-4, ratio));
+        assert_eq!(m.lambda_boys, ferric_mo::boys::LAMBDA_BOYS_DEFAULT);
         let terf = "[mp2]\nattenuator = \"terf\"\nr0 = 0.73\nterf_omega = 0.9\n";
         let m = model(terf, &format!("{on}switch_ratio = 5.0\n")).unwrap();
         assert_eq!(m.switch_ratio, 5.0);
+        // 1 is the sharp mask, as in every local kind
+        let m = model("", &format!("{on}switch_ratio = 1.0\nlambda_boys = 0.0\n")).unwrap();
+        assert_eq!((m.switch_ratio, m.lambda_boys), (1.0, 0.0));
+        // the matched mask has no Fock screen
+        assert!(model("", &format!("{on}fock_screen = false\n")).is_some());
         // the ring is the exact one, on the [rpa] grid
         let c = make("rs-mp2-rpa", "[rpa]\nn_quad = 24\n", on);
         key_table::check_section(&c, "rpa").unwrap();
@@ -8763,19 +8960,19 @@ mod compat_guard_tests {
             let e = make("rs-mp2-rpa", mp2, l).validate_local().expect_err(key);
             assert!(e.contains(key), "{key}: {e}");
         };
-        refused("", "switch_ratio = 3.0\n", "switch_ratio");
-        refused("", &format!("{on}switch_ratio = 1.0\n"), "switch ratio");
+        refused("", &format!("{on}switch_ratio = 0.5\n"), "switch_ratio");
+        refused("", &format!("{on}fock_screen = true\n"), "fock_screen");
+        refused("", &format!("{on}reference = true\n"), "reference");
+        refused("[mp2]\nlr_aux_threshold = 1e-6\n", on, "lr_aux_threshold");
+        let fit = "[mp2]\nlr_aux_threshold = 1e-6\nlr_local_fit = [5.0, 7.0]\n";
+        refused(fit, on, "lr_local_fit");
         refused(
             "",
             &format!("{on}cg_energy_target = 1e-8\n"),
             "cg_energy_target",
         );
         refused("", "subtraction = \"both\"\n", "unknown subtraction");
-        refused(
-            "[mp2]\nformulation = \"coupled-rings\"\n",
-            on,
-            "coupled-rings",
-        );
+        refused("[mp2]\nformulation = \"mixed-rings\"\n", on, "mixed-rings");
         refused("[mp2]\nrings = \"all\"\n", on, "rings");
         refused("[mp2]\nomega_scan = [0.3, 0.4]\n", on, "omega_scan");
         refused(
@@ -8786,6 +8983,31 @@ mod compat_guard_tests {
         for kind in ["rimp2", "drpa"] {
             let e = make(kind, "", on).validate_local().unwrap_err();
             assert!(e.contains("subtraction"), "{kind}: {e}");
+        }
+    }
+
+    /// Every local kind reads `[local] switch_ratio`: 2 by default, 1 is the
+    /// sharp mask. A width below 1 or not finite is refused, and so is the key
+    /// without a scheme.
+    #[test]
+    fn switch_ratio_is_the_width_of_every_local_kind() {
+        let at = "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n";
+        for kind in ["rimp2", "drpa", "rs-mp2-rpa"] {
+            let ratio = |l: &str| {
+                let c = cfg(kind, "energy", &format!("{at}{l}"));
+                c.validate_local()?;
+                Ok::<_, String>(c.local_model()?.unwrap().switch_ratio)
+            };
+            let default = ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT;
+            assert_eq!(ratio("").unwrap(), default, "{kind}");
+            assert_eq!(ratio("switch_ratio = 1.0\n").unwrap(), 1.0, "{kind}");
+            for bad in ["0.9", "nan", "inf"] {
+                let e = ratio(&format!("switch_ratio = {bad}\n")).unwrap_err();
+                assert!(e.contains("switch_ratio"), "{kind} {bad}: {e}");
+            }
+            let c = cfg(kind, "energy", "[local]\nswitch_ratio = 2.0\n");
+            let e = c.validate_local().unwrap_err();
+            assert!(e.contains("switch_ratio"), "{kind}: {e}");
         }
     }
 
@@ -8810,11 +9032,10 @@ mod compat_guard_tests {
         assert!(cfg("drpa", "energy", "").mp2.set_keys().is_empty());
     }
 
-    /// `[local] lambda_boys`: default 10 for local MP2, 0 accepted (plain
-    /// Boys), negative / non-finite refused, refused under scheme = "none"
-    /// and on the kinds that localize with plain Boys (drpa, linlccd).
+    /// `[local] lambda_boys`: default 10 on every local kind, 0 accepted (plain
+    /// Boys), negative / non-finite refused, refused under scheme = "none".
     #[test]
-    fn local_lambda_boys_is_strict_and_mp2_only() {
+    fn local_lambda_boys_is_strict_and_read_by_every_local_kind() {
         let at = "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n";
         let model =
             |kind: &str, extra: &str| cfg(kind, "energy", &format!("{at}{extra}")).local_model();
@@ -8846,10 +9067,11 @@ mod compat_guard_tests {
         let ok = |kind: &str| {
             cfg(kind, "energy", &format!("{at}lambda_boys = 10.0\n")).validate_task_compat()
         };
-        assert_eq!(ok("rimp2"), Ok(()));
-        for kind in ["drpa", "linlccd"] {
-            let e = ok(kind).expect_err(kind);
-            assert!(e.contains("lambda_boys") && e.contains("plain Boys"), "{e}");
+        for kind in ["rimp2", "opmp3", "drpa", "linlccd", "rs-mp2-rpa"] {
+            assert_eq!(ok(kind), Ok(()), "{kind}");
+            let default = lam(model(kind, ""));
+            assert_eq!(default, ferric_mo::boys::LAMBDA_BOYS_DEFAULT, "{kind}");
+            assert_eq!(lam(model(kind, "lambda_boys = 0.0\n")), 0.0, "{kind}");
         }
     }
 
@@ -8931,23 +9153,17 @@ mod compat_guard_tests {
         }
     }
 
-    /// `[local] fock_screen` is a local-MP2 model knob: accepted in-core and
-    /// integral-direct for rimp2, refused for dRPA and LinLCCD (which run the
-    /// plain mask and would silently ignore it).
+    /// `[local] fock_screen` is read by every local kind, and by rimp2 also with
+    /// integral_direct.
     #[test]
-    fn local_fock_screen_is_mp2_only_on_both_paths() {
+    fn local_fock_screen_applies_to_every_local_kind() {
         let at = "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n";
         let ok = |kind: &str, extra: &str| {
             cfg(kind, "energy", &format!("{at}{extra}fock_screen = false\n")).validate_task_compat()
         };
-        assert_eq!(ok("rimp2", ""), Ok(()));
         assert_eq!(ok("rimp2", "integral_direct = true\n"), Ok(()));
-        for kind in ["drpa", "linlccd"] {
-            let e = ok(kind, "").expect_err(kind);
-            assert!(
-                e.contains("fock_screen") && e.contains("plain amplitude mask"),
-                "{e}"
-            );
+        for kind in ["rimp2", "opmp3", "drpa", "linlccd", "rs-mp2-rpa"] {
+            assert_eq!(ok(kind, ""), Ok(()), "{kind}");
         }
     }
 
@@ -14406,7 +14622,7 @@ omega = 0.3
         let cfg: Config = toml::from_str(toml_str).unwrap();
         assert_eq!(cfg.method.kind, "rs-mp2-rpa");
         assert_eq!(cfg.mp2.omega, Some(0.3));
-        // Default formulation is absent (None → "delta-lr" at runtime).
+        // Default formulation is absent (None → "lr-rings" at runtime).
         assert_eq!(cfg.mp2.formulation, None);
     }
 
@@ -14422,15 +14638,15 @@ kind = "rs-mp2-rpa"
 [mp2]
 auxbasis = "cc-pvdz-ri"
 omega = 0.420
-formulation = "coupled-rings"
+formulation = "mixed-rings"
 "#;
         let cfg: Config = toml::from_str(toml_str).unwrap();
         assert_eq!(cfg.method.kind, "rs-mp2-rpa");
-        assert_eq!(cfg.mp2.formulation.as_deref(), Some("coupled-rings"));
+        assert_eq!(cfg.mp2.formulation.as_deref(), Some("mixed-rings"));
     }
 
     #[test]
-    fn test_parse_rs_mp2_rpa_formulation_delta_lr() {
+    fn test_parse_rs_mp2_rpa_formulation_lr_rings() {
         let toml_str = r#"
 [molecule]
 xyz = "testdata/molecules/water.xyz"
@@ -14441,10 +14657,10 @@ kind = "rs-mp2-rpa"
 [mp2]
 auxbasis = "cc-pvdz-ri"
 omega = 0.420
-formulation = "delta-lr"
+formulation = "lr-rings"
 "#;
         let cfg: Config = toml::from_str(toml_str).unwrap();
-        assert_eq!(cfg.mp2.formulation.as_deref(), Some("delta-lr"));
+        assert_eq!(cfg.mp2.formulation.as_deref(), Some("lr-rings"));
     }
 
     #[test]
@@ -16928,7 +17144,7 @@ mod cli_wired_keys_tests {
             "rs-mp2-rpa",
             "energy",
             1,
-            "[mp2]\nomega_scan = [0.2, 0.42]\nformulations = [\"delta-lr\", \"coupled-rings\"]\n",
+            "[mp2]\nomega_scan = [0.2, 0.42]\nformulations = [\"lr-rings\", \"mixed-rings\"]\n",
         )
         .validate_cli_wired_keys()
         .unwrap();
@@ -16949,11 +17165,11 @@ mod cli_wired_keys_tests {
             ("[mp2]\nformulations = []\n", "must not be empty"),
             ("[mp2]\nformulations = [\"t\"]\n", "unknown"),
             (
-                "[mp2]\nformulations = [\"delta-lr\", \"delta-lr\"]\n",
+                "[mp2]\nformulations = [\"lr-rings\", \"lr-rings\"]\n",
                 "twice",
             ),
             (
-                "[mp2]\nformulations = [\"delta-lr\"]\nformulation = \"delta-lr\"\n",
+                "[mp2]\nformulations = [\"lr-rings\"]\nformulation = \"lr-rings\"\n",
                 "mutually exclusive",
             ),
         ] {
@@ -16963,6 +17179,46 @@ mod cli_wired_keys_tests {
             &cfg("rimp2", "energy", 1, "[mp2]\nomega_scan = [0.2]\n"),
             "rs-mp2-rpa",
         );
+    }
+
+    #[test]
+    fn rs_mp2_rpa_earlier_formulation_names_select_the_same_run() {
+        use ferric_rpa::RsMp2RpaFormulation::{LrRings, MixedRings};
+        let run = |mp2: &str| cfg("rs-mp2-rpa", "energy", 1, &format!("[mp2]\n{mp2}\n"));
+        for (mp2, want) in [
+            ("omega = 0.42", vec![LrRings]),
+            ("formulation = \"lr-rings\"", vec![LrRings]),
+            ("formulation = \"delta-lr\"", vec![LrRings]),
+            ("formulation = \"mixed-rings\"", vec![MixedRings]),
+            ("formulation = \"coupled-rings\"", vec![MixedRings]),
+            (
+                "formulations = [\"coupled-rings\", \"lr-rings\"]",
+                vec![MixedRings, LrRings],
+            ),
+            (
+                "formulation = \"delta-lr\"\nlr_aux_threshold = 1e-2",
+                vec![LrRings],
+            ),
+        ] {
+            let c = run(mp2);
+            c.validate_cli_wired_keys()
+                .unwrap_or_else(|e| panic!("{mp2}: {e}"));
+            assert_eq!(c.mp2.rs_formulations(), Ok(want), "{mp2}");
+        }
+        // One formulation under both of its names is a repeat.
+        refused(&run("formulations = [\"lr-rings\", \"delta-lr\"]"), "twice");
+        // The drivers index the list, so an empty one is an error here too.
+        let empty = run("formulations = []");
+        refused(&empty, "[mp2] formulations must not be empty");
+        assert_eq!(
+            empty.mp2.rs_formulations(),
+            Err("[mp2] formulations must not be empty".to_string())
+        );
+        let e = run("formulation = \"split\"")
+            .mp2
+            .rs_formulations()
+            .unwrap_err();
+        assert!(e.contains("\"lr-rings\" or \"mixed-rings\""), "{e}");
     }
 
     #[test]
@@ -17037,6 +17293,107 @@ mod cli_wired_keys_tests {
             &cfg("att-rimp2", "energy", 1, "[mp2]\nrings = \"all\"\n"),
             "rs-mp2-rpa\" only",
         );
+    }
+
+    #[test]
+    fn lr_propagator_refuses_the_truncation_of_the_dense_drpa() {
+        let body = |trunc: &str| {
+            let extra = format!(
+                "[mp2]\nlr_aux_threshold = 1e-2\nlr_local_fit = [4.0, 7.0]\n\
+                 lr_propagator = [8.0, 10.0]\n[rpa]\n{trunc}\n"
+            );
+            cfg("rs-mp2-rpa", "energy", 1, &extra)
+        };
+        refused(&body("trunc_thresh = 1e-4"), "trunc_thresh");
+        refused(&body("trunc_thresh = 1e-4"), "lr_propagator");
+        body("n_quad = 12").validate_cli_wired_keys().unwrap();
+        body("trunc_thresh = 0.0")
+            .validate_cli_wired_keys()
+            .unwrap();
+    }
+
+    #[test]
+    fn the_local_long_range_keys_need_the_small_set_and_each_other() {
+        let run = |kind: &str, body: &str| {
+            cfg(
+                kind,
+                "energy",
+                1,
+                &format!("[mp2]\nlr_aux_threshold = 1e-2\n{body}\n"),
+            )
+        };
+        let all = "lr_local_fit = [4.0, 7.0]\nlr_propagator = [8.0, 10.0]";
+        for body in ["lr_local_fit = [4.0, 7.0]", all] {
+            run("rs-mp2-rpa", body).validate_cli_wired_keys().unwrap();
+        }
+        let fit = run("rs-mp2-rpa", all)
+            .mp2
+            .lr_local("rs-mp2-rpa")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (fit.outer, fit.response.unwrap().propagator),
+            (7.0, (8.0, 10.0))
+        );
+        for (kind, body, want) in [
+            ("drpa", "lr_local_fit = [4.0, 7.0]", "rs-mp2-rpa"),
+            ("rs-mp2-rpa", "lr_local_fit = [4.0]", "two numbers"),
+            ("rs-mp2-rpa", "lr_local_fit = [7.0, 4.0]", "lr_local_fit"),
+            (
+                "rs-mp2-rpa",
+                "lr_propagator = [8.0, 10.0]",
+                "needs lr_local_fit",
+            ),
+            (
+                "rs-mp2-rpa",
+                "lr_local_fit = [4.0, 7.0]\nlr_propagator = [10.0, 8.0]",
+                "lr_propagator",
+            ),
+        ] {
+            refused(&run(kind, body), want);
+        }
+        let no_set = cfg(
+            "rs-mp2-rpa",
+            "energy",
+            1,
+            "[mp2]\nlr_local_fit = [4.0, 7.0]\n",
+        );
+        refused(&no_set, "lr_aux_threshold");
+    }
+
+    #[test]
+    fn lr_aux_threshold_is_read_by_lr_rings_only_and_must_be_usable() {
+        let run = |kind: &str, body: &str| {
+            let body = format!("[mp2]\nlr_aux_threshold = {body}\n");
+            cfg(kind, "energy", 1, &body)
+        };
+        for body in [
+            "1e-2",
+            "1e-2\nformulation = \"lr-rings\"",
+            "1e-2\nformulations = [\"lr-rings\"]",
+            "1e-2\nattenuator = \"both\"\nomega_scan = [0.4]\nr0_sweep = [1.0]",
+        ] {
+            run("rs-mp2-rpa", body).validate_cli_wired_keys().unwrap();
+        }
+        for (kind, body, want) in [
+            ("drpa", "1e-2", "lr_aux_threshold"),
+            ("att-rimp2", "1e-2", "lr_aux_threshold"),
+            (
+                "rs-mp2-rpa",
+                "1e-2\nformulation = \"mixed-rings\"",
+                "belongs to formulation",
+            ),
+            (
+                "rs-mp2-rpa",
+                "1e-2\nformulations = [\"lr-rings\", \"mixed-rings\"]",
+                "belongs to formulation",
+            ),
+            ("rs-mp2-rpa", "0.0", "between 0 and 1"),
+            ("rs-mp2-rpa", "1.0", "between 0 and 1"),
+            ("rs-mp2-rpa", "nan", "between 0 and 1"),
+        ] {
+            refused(&run(kind, body), want);
+        }
     }
 
     /// The terfc att-rimp2 gradient runs closed and open shell: both

@@ -140,12 +140,13 @@ def route_capabilities() -> list[dict[str, str | bool]]:
     ...
 
 def set_blas_threads(n: int | None = None) -> None:
-    """OpenBLAS threads for serial sections (Fock diagonalization, DIIS, dense
+    """OpenBLAS threads for serial sections (Fock diagonalization and dense
     linear algebra outside parallel regions), for the rest of the process.
 
-    ``None``: ``FERRIC_BLAS_THREADS`` if set, else the rayon thread count.
-    ``1`` gives results bit-identical across thread counts; other values move
-    results at the last bit (about 1e-14 relative)."""
+    ``None``: ``FERRIC_BLAS_THREADS`` if set, else the rayon thread count
+    capped to the physical core count. ``1`` gives results bit-identical across
+    thread counts; other values move results at the last bit (about 1e-14
+    relative)."""
 
 def set_storage(storage: str | None = None, scratch_dir: str | None = None) -> None:
     """Where tensors that do not fit the memory budget live, and the directory
@@ -180,9 +181,9 @@ def set_default_terf_table_dir(path: str | PathLike[str] | None) -> None:
 
 def blas_threads() -> int:
     """The OpenBLAS thread count serial sections use now: the requested count
-    clamped to the OpenBLAS build's ``MAX_THREADS`` (a request above it warns
-    once on stderr). Always 1 on Windows, where OpenBLAS's own threads are not
-    safe."""
+    clamped to the OpenBLAS build's ``MAX_THREADS`` and the physical-core
+    default cap (a request above it warns once on stderr). Always 1 on Windows,
+    where OpenBLAS's own threads are not safe."""
 
 class GpuDevice(TypedDict):
     ordinal: int
@@ -749,6 +750,30 @@ class BasisSet:
         primitive product). ValueError for an unknown kind, a threshold out of
         range, a missing element, or an angular momentum the linked libint2
         lacks."""
+        ...
+
+    @staticmethod
+    def long_range_aux(
+        aux: BasisSet,
+        mol: Molecule,
+        lr_aux_threshold: float,
+        operator: str = "erf",
+        omega: float | None = None,
+        r0: float | None = None,
+    ) -> BasisSet:
+        """The shells of the fitting basis `aux` that a long-range interaction
+        needs on the elements of `mol`, the set
+        run_rs_mp2_rpa(lr_aux_threshold=) uses.
+
+        operator: 'erf' (omega, Bohr^-1) or 'terf' (r0, Bohr; omega too if it
+        is not 1/(r0 sqrt 2)). Whole shells are kept, the same on every atom
+        of an element, until no function keeps more than lr_aux_threshold of
+        its Coulomb self-repulsion outside the set in the one-centre block of
+        erf(omega r)/r. Independent of the geometry; it may change with omega
+        or r0. terf has no positive definite metric: fit it with the erf
+        integrals of the set, then contract with the terf metric. ValueError
+        for another operator, a threshold outside (0, 1), a missing element,
+        or a threshold that keeps nothing."""
         ...
 
     @property
@@ -1390,6 +1415,10 @@ class RaggedStore:
     def panels(self) -> list[tuple[int, int, NDArray[np.float64]]]:
         """(r0, n, packed rows) for every run of panel_rows rows, in order."""
         ...
+    def spans(self, spans: Sequence[tuple[int, int]]) -> list[NDArray[np.float64]]:
+        """The packed rows of every span (r0, r1), in the order asked for: one
+        read each on disk. Spans may skip, repeat and overlap."""
+        ...
     def to_array(self) -> NDArray[np.float64]: ...
     def __len__(self) -> int: ...
 
@@ -1625,7 +1654,8 @@ class ShellBounds:
     """Schwarz-type shell-pair bounds of one operator over an AoIntegrals
     basis: q[i, j] = sqrt(max |(mu nu|mu nu)|), row_max[i] = max_j q[i, j].
     flavor="schwarz" is the table every direct/DF/LinK screen uses
-    (prescreening off, floored at 1e-100, terfc inflated); "tight" is the
+    (prescreening off, floored at 1e-100, terfc inflated); "trace" sums the diagonal where
+    "schwarz" takes its largest element; "tight" is the
     QQR-3 seed (engine precision 1e-30, no floor)."""
 
     def __init__(
@@ -1633,7 +1663,7 @@ class ShellBounds:
         ints: AoIntegrals,
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
-        flavor: Literal["schwarz", "tight"] = "schwarz",
+        flavor: Literal["schwarz", "trace", "tight"] = "schwarz",
     ) -> None: ...
     @staticmethod
     def from_table(q: NDArray[np.float64]) -> ShellBounds:
@@ -1645,7 +1675,7 @@ class ShellBounds:
         aux: BasisSet,
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
-        flavor: Literal["schwarz", "tight"] = "schwarz",
+        flavor: Literal["schwarz", "trace", "tight"] = "schwarz",
     ) -> NDArray[np.float64]:
         """Per-aux-shell factors sqrt(max_a |(P_a|P_a)|), shape (naux_shell,)."""
         ...
@@ -2825,7 +2855,8 @@ class RiMp2Result:
     @property
     def local(self) -> dict[str, object] | None:
         """The local model: None for the exact RI-MP2, else a dict with
-        scheme, eps, keep_fraction, pair_fraction, integral_direct,
+        scheme, eps, switch_ratio, fock_screen, lambda_boys, keep_fraction,
+        pair_fraction, integral_direct,
         e_corr_canonical_ri (None unless compute_reference=True) and the
         solver counters."""
         ...
@@ -2943,8 +2974,9 @@ class Opmp3Result:
     @property
     def local(self) -> dict[str, Any] | None:
         """``None`` for the exact method. For ``local="amplitude-threshold"``:
-        ``scheme``, ``eps``, ``keep_fraction``, ``integral_direct`` (False),
-        ``n_pairs``, ``cg_iterations``, ``cg_relres``, ``lambda_boys``, the
+        ``scheme``, ``eps``, ``switch_ratio``, ``fock_screen`` (kappa, or
+        None), ``lambda_boys``, ``keep_fraction``, ``integral_direct`` (False),
+        ``n_pairs``, ``cg_iterations``, ``cg_relres``, the
         third-order energy of both routes (``e3`` = c2.K, ``e3_2n1`` =
         c1.R(c1), equal on one pattern) and, with ``compute_reference=True``,
         ``canonical`` (canonical correlation energies keyed like
@@ -3259,7 +3291,8 @@ class RangeTerms:
     ``e_ss`` (open shell: ``e_os = E_ab``, ``e_ss = E_aa + E_bb``,
     ``e_ss_split = (E_aa, E_bb)``), the second-order ring term ``dmp2`` and the
     dRPA energy ``ring`` (None unless computed; ``rings="all"`` computes it for
-    all three operators)."""
+    all three operators). A term the run did not compute is NaN: the local response
+    of ``lr_propagator`` leaves the MP2 terms of the long range so."""
 
     @property
     def e_mp2(self) -> float: ...
@@ -3303,10 +3336,17 @@ class RsMp2RpaResult:
     @property
     def local(self) -> dict[str, Any] | None:
         """None for the exact run. With ``local_matched_eps``: ``subtraction``
-        ("matched"), ``eps``, ``switch_ratio``, ``pairs``, ``pairs_total``,
-        ``mean_domain`` (virtuals per kept pair), ``n_vir``, ``kept_fraction``
+        ("matched"), ``eps``, ``switch_ratio``, ``lambda_boys``, ``pairs``,
+        ``pairs_total``, ``mean_domain`` (virtuals per kept pair), ``n_vir``, ``kept_fraction``
         and ``iterations``. The MP2 energies of the two ranges and every spin
         part are then NaN: that run does not compute them."""
+        ...
+
+    @property
+    def long_range_ri(self) -> dict[str, Any] | None:
+        """None in the full fitting set. With ``lr_aux_threshold``:
+        ``lr_aux_threshold``, ``functions`` (kept for the long-range numbers)
+        and ``functions_full``."""
         ...
 
     @property
@@ -3328,8 +3368,19 @@ class RsMp2RpaResult:
         ...
 
     @property
+    def e_corr_split(self) -> float | None:
+        """SR-MP2 + LR-dRPA, E_MP2[erfc] + E_dRPA[erf]: a diagnostic that misses the
+        cross terms of the two ranges ("lr-rings" only; None for "mixed-rings")."""
+        ...
+
+    @property
     def e_corr_naive(self) -> float | None:
-        """Diagnostic naive sum (delta-lr only; None for coupled-rings)."""
+        """The earlier name of ``e_corr_split``."""
+        ...
+
+    @property
+    def formulation(self) -> str:
+        """The formulation of ``e_corr``: "lr-rings" or "mixed-rings"."""
         ...
 
     @property
@@ -3337,22 +3388,25 @@ class RsMp2RpaResult:
     @property
     def e_sr_mp2(self) -> float: ...
     @property
-    def e_lr_mp2(self) -> float: ...
+    def e_lr_mp2(self) -> float:
+        """NaN where the run does not make it (the local response, ``lr_propagator``, has the
+        second-order terms of the ring only)."""
+        ...
     @property
     def e_dmp2_lr(self) -> float: ...
     @property
     def e_drpa_lr(self) -> float | None:
-        """E_dRPA[erf] (DeltaLr only; None for CoupledRings)."""
+        """E_dRPA[erf] ("lr-rings" only; None for "mixed-rings")."""
         ...
 
     @property
     def e_delta_drpa_full(self) -> float | None:
-        """Delta-dRPA[Coulomb] (CoupledRings only)."""
+        """Delta-dRPA[Coulomb] ("mixed-rings" only)."""
         ...
 
     @property
     def e_delta_drpa_sr(self) -> float | None:
-        """Delta-dRPA[erfc] (CoupledRings only)."""
+        """Delta-dRPA[erfc] ("mixed-rings" only)."""
         ...
 
     @property
@@ -7171,7 +7225,7 @@ def run_rimp2(
     ao_tail: float | None = None,
     schwarz_skip: float | None = None,
     batch_merge: int | None = None,
-    gate_cal: float | None = None,
+    gate_cal: float | str | None = None,
     virt_schwarz_kappa: float | None = None,
     fock_screen: bool | None = None,
     att_operator: str | None = None,
@@ -7212,6 +7266,8 @@ def run_rimp2(
     reference: str | None = None,
     omega_ang: float | None = None,
     omega_bohr: float | None = None,
+    switch_ratio: float | None = None,
+    exact_gate: bool | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
     `f12_cabs` (a BasisSet, e.g. ``ferric.basis("cc-pvdz-f12-optri")``) adds the
@@ -7257,15 +7313,20 @@ def run_rimp2(
     `local="amplitude-threshold"` with `eps` (required, no default) runs the
     amplitude-threshold local MP2 (closed-shell; eps=0 reproduces the exact
     RI-MP2); `integral_direct=True` its integral-direct variant with the
-    locality maps aux_radius/virt_radius (Bohr), ao_tail, schwarz_skip,
+    locality maps aux_radius (Bohr; the fitting functions of each occupied fade
+    out from there to 1.3 times it), virt_radius (Bohr), ao_tail, schwarz_skip,
     eri3_pass ("aux-major" default, or "batches"), batch_merge (only with
     eri3_pass="batches", default 4 there; larger than 1 with aux-major is a
-    ValueError), gate_cal and virt_schwarz_kappa (which needs
+    ValueError), gate_cal (the pair gate, 40.0 by default; larger keeps more
+    pairs, "off" keeps all), virt_schwarz_kappa (which needs
     fock_screen=False; it bounds the plain integral mask only) and pair_skip
     ("auto" default: skip by proof every pair whose retained set is provably
     empty, on for an attenuated operator, off for Coulomb; "on", "off", or
     "audit", which evaluates the bound everywhere and skips nothing; the
-    energy is bitwise the same either way). On both paths
+    energy is bitwise the same either way). exact_gate=True makes every
+    integral that the occupied gate of the smooth cutoff reads; the default
+    leaves out rows and columns whose estimated norm is a small part of eps
+    (for tests). On both paths
     `fock_screen` (default True) runs the Fock-propagated mask screen,
     kappa = 1; False keeps the plain integral mask. Same rules as the CLI
     `[local]` section: every local kwarg is a ValueError on the exact method,
@@ -7296,6 +7357,11 @@ def run_rimp2(
     `integral_direct=True` it takes the same `schwarz_skip` cut as the other
     operators (`schwarz_skip=0.0` evaluates every triple). These four are a ValueError on the exact
     method (use `run_terfc_rimp2` / `run_attenuated_rimp2` there).
+
+    ``switch_ratio`` (default 2.0, local runs only) is the width of the
+    smooth cutoff: elements from ``eps`` on are whole, those up to
+    ``eps / switch_ratio`` are dropped. 1.0 is the sharp mask, whose
+    energy steps as the atoms move.
 
     Local runs only: `virtual_space="dense"` (default) or `"local"` selects
     the VV-HV localized-virtual build. `"local"` is the opt-in
@@ -7529,6 +7595,7 @@ def run_opmp3(
     virtual_tau_loose: float | None = None,
     virtual_solve_radius: float | None = None,
     virtual_boys_tau: float | None = None,
+    switch_ratio: float | None = None,
 ) -> Opmp3Result:
     """OP-MP3, SOP-MP3, SSD-OPMP3 (and MP2, MP3, scalar Pade) on an RHF/ROHF
     (``reference="hf"``) or RKS/ROKS (``reference=<functional>``) reference,
@@ -7543,6 +7610,8 @@ def run_opmp3(
     (``fock_screen``, ``lambda_boys``, ``virtual_space`` and its
     thresholds); ``compute_reference=True`` also runs the canonical OP-MP3
     into ``result.local["canonical"]``.
+
+    ``switch_ratio``: as in ``run_rimp2``.
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` / `run_rohf` (`run_dft` / `run_roks` for a functional reference)
@@ -8039,6 +8108,9 @@ def run_rs_mp2_rpa(
     n_quad: int | None = None,
     omega_ang: float | Sequence[float] | None = None,
     omega_bohr: float | Sequence[float] | None = None,
+    lr_aux_threshold: float | None = None,
+    lr_local_fit: tuple[float, float] | None = None,
+    lr_propagator: tuple[float, float] | None = None,
     local_matched_eps: float | None = None,
     local_switch_ratio: float | None = None,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
@@ -8070,6 +8142,11 @@ def run_rs_mp2_rpa(
     `jk_auxbasis` alone selects "rijk". A `k_builder` under "rijk" is a
     ValueError. The mode used is echoed as `result.scf_jk`.
 
+    `formulation`: "lr-rings" (default), MP2 plus the long-range dRPA less its
+    second order, or "mixed-rings", which adds the rings that mix the two
+    ranges. "delta-lr" and "coupled-rings" are earlier names of the same two
+    and stay accepted. `result.formulation` is the name of the result's.
+
     `omega` (erf split) or `terf_omega` (terf split, at the fixed `r0`) and
     `formulation` each accept a list. A list for either returns a list of
     results, omega-major in the order given, from ONE reference SCF and one
@@ -8093,15 +8170,32 @@ def run_rs_mp2_rpa(
 
     `local_matched_eps` (Hartree, >= 0; off unless given): the MP2 energy and
     the long-range second-order term subtracted from it are solved in localized
-    orbitals on one set of kept elements, `(ia|jb)` above the cutoff, and the
-    long-range dRPA is not truncated. 0 keeps everything and gives the exact
-    formulation B. Integrals between the cutoff and `local_switch_ratio`
-    (default 3) times it are weighted smoothly, so an element that leaves makes
-    no step in the energy; with cutoff 0 the ratio has no effect and warns. Closed
-    shell, `formulation="delta-lr"`, one point, erf or terf; ValueError
-    otherwise. `result.local` says what was kept. Measured on linear alkanes in
-    def2-SVP it is slower than the exact run up to C16H34 at every cutoff tried,
-    and faster at C20H42 and C24H50 only at 1e-4, with errors of 33 and 40 mEh.
+    orbitals on one set of kept elements, `(ia|jb)` above the cutoff. The
+    long-range dRPA has no such mask. 0 keeps everything and gives the exact
+    `formulation="lr-rings"`. Integrals between the cutoff divided by
+    `local_switch_ratio` (default 2; 1 is a sharp mask) and the cutoff are
+    weighted smoothly, so an element that leaves makes no step in the energy.
+    Closed shell, `formulation="lr-rings"`, one point, erf or terf, without
+    `rings="all"` and `lr_aux_threshold`; ValueError otherwise. `result.local`
+    says what was kept.
+
+    `lr_aux_threshold` (between 0 and 1; off unless given): the long-range
+    dRPA and the second order subtracted from it are computed in the shells of
+    the fitting set that the long-range interaction needs
+    (`BasisSet.long_range_aux`); the Coulomb and short-range MP2 keep the full
+    set. A smaller value keeps more functions; 1e-2 is a good first choice.
+    The set is chosen per element and per omega (or r0), never per geometry.
+    `formulation="lr-rings"` only. `result.long_range_ri` says what was kept.
+
+    `lr_local_fit` (`(inner, outer)` in Angstrom; off unless given, needs
+    `lr_aux_threshold`): the occupied coefficients of the long range are fitted
+    locally in that set, each shell whole within `inner` of the orbital's
+    centre and absent beyond `outer`.
+
+    `lr_propagator` (`(inner, outer)` in Angstrom, with `lr_local_fit`): the
+    response of the long-range dRPA is made in imaginary time with the occupied
+    propagator faded over the window (8 to 10 Angstrom is the measured choice).
+    Without `lr_local_fit` it is refused.
 
     `omega_ang` (1/Angstrom) and `omega_bohr` (1/Bohr) name the unit; give one.
     A bare `omega` is read in 1/Angstrom and raises a FutureWarning.
@@ -9949,6 +10043,9 @@ def run_drpa(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     scf_ri_k_local: float | None = None,
+    switch_ratio: float | None = None,
+    fock_screen: bool | None = None,
+    lambda_boys: float | None = None,
 ) -> dict[str, object]:
     """Direct RPA (dRPA@HF) by the drCCD Riccati solve, closed-shell.
 
@@ -9964,7 +10061,25 @@ def run_drpa(
     eps_rtol_factor are local-only. The dict carries "local": None (exact)
     or the local model dict, and "certificate": the validation certificate
     dict (capability "drpa"; schema of ``RhfResult.certificate``; a finite eps
-    or an unconverged fixed point is not graded).
+    or an unconverged fixed point is not graded). "diis_storage" says where the
+    DIIS history was: "memory", or "disk" when the memory budget did not hold it
+    or ``ferric.set_storage`` asked for it (the same energy, bit for bit); None
+    with ``diis=0``.
+
+    ``switch_ratio`` (default 2.0, local runs only) is the width of the
+    smooth cutoff: elements from ``eps`` on are whole, those up to
+    ``eps / switch_ratio`` are dropped. 1.0 is the sharp mask, whose
+    energy steps as the atoms move.
+
+    ``fock_screen`` (default True, local runs only) also keeps an element
+    whose integral is small and whose amplitude is large through the Fock
+    matrix, as in ``run_rimp2``. False reads the integrals alone.
+
+    ``lambda_boys`` (Bohr^2/Ha^2, default 10, local runs only) is the weight
+    of the orbital energies in the occupied localization, as in
+    ``run_rimp2``. 0 is plain Boys. If its optimiser misses its target, the
+    run goes on with the orbitals reached and adds a warning to
+    ``certificate["warnings"]``.
 
     With an ECP basis set the ECP is applied to the molecule; the amplitude solver
     leaves the core it replaces out of the minimal basis that defines its valence
@@ -10027,10 +10142,15 @@ def run_drpa_scan(
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
     scf_ri_k_local: float | None = None,
+    switch_ratio: float | None = None,
+    fock_screen: bool | None = None,
+    lambda_boys: float | None = None,
 ) -> list[dict[str, object]]:
     """The LOCAL (amplitude-threshold) dRPA over a list of eps values, one
     SCF and one localized assembly. Each dict carries "local" and the
     "certificate" `run_drpa(local=..., eps=...)` returns at that point.
+
+    ``switch_ratio``, ``fock_screen``, ``lambda_boys``: as in ``run_drpa``.
 
     With an ECP basis set the ECP is applied to the molecule; the amplitude solver
     leaves the core it replaces out of the minimal basis that defines its valence
@@ -10140,6 +10260,9 @@ def run_linlccd(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     scf_ri_k_local: float | None = None,
+    switch_ratio: float | None = None,
+    fock_screen: bool | None = None,
+    lambda_boys: float | None = None,
 ) -> dict[str, object]:
     """Linearized ladder CCD, closed-shell RHF or open-shell UHF. variant: "hh" (default),
 
@@ -10151,6 +10274,8 @@ def run_linlccd(
     with eps (required) runs the local approximation (compute_reference adds
     the exact energy as local["e_corr_exact"]). The dict carries "local" and
     "certificate" (capability "linlccd"; schema of ``RhfResult.certificate``).
+
+    ``switch_ratio``, ``fock_screen``, ``lambda_boys``: as in ``run_drpa``.
 
     An open-shell molecule (multiplicity > 1) runs the spin-blocked RI solver on a UHF
     reference: variant "hh" or "drivers-only" (the two with an independent reference
@@ -10957,11 +11082,16 @@ class LocalPairs:
         f_vv: NDArray[np.float64],
         b: NDArray[np.float64],
         eps: float,
+        switch_ratio: float = 1.0,
     ) -> LocalPairs:
         """The local drivers' pattern at threshold ``eps``: ``(i, j, a, b)`` is
         kept when ``|(ia|jb)| > eps`` or ``|(ib|ja)| > eps`` for the integrals
         of the dressed factor ``b`` ``(rows, n_occ*n_vir)``; ``eps=0`` keeps
-        everything."""
+        everything. With ``switch_ratio > 1`` the cutoff is the smooth one of
+        the drivers: every element down to ``eps / switch_ratio`` is kept, and
+        those below ``eps`` have a level shift ``D (1/w^2 - 1)``, ``w`` their
+        weight, in ``matvec`` and ``solve``. ``t, info = pairs.solve(j)`` then
+        gives amplitudes that leave the pattern without a step in the energy."""
         ...
     @staticmethod
     def from_operator(
@@ -10971,8 +11101,11 @@ class LocalPairs:
         operator: str = "coulomb",
         omega: float | None = None,
         r0: float | None = None,
+        switch_ratio: float = 1.0,
     ) -> LocalPairs:
-        """``from_factor`` with the factor of ``operator`` in ``spaces``."""
+        """``from_factor`` with the factor of ``operator`` in ``spaces``. Under
+        a smooth cutoff the hard virtuals of an atom that are close in energy
+        share it, as in the drivers."""
         ...
     def with_threshold(self, x: PairBlocks, eps: float) -> LocalPairs:
         """The part of this pattern where ``|x_ij[a,b]| > eps`` or
@@ -11043,39 +11176,44 @@ class LocalPairs:
         """The blocks ``x`` of another pattern of the same orbitals on this
         one: elements both keep are copied, the rest are zero."""
         ...
-    def switch_weights(self, x: PairBlocks, eps: float, ratio: float) -> PairBlocks:
-        """The weights of a smooth cutoff on the values ``x``: 0 where the root
-        mean square of ``x_ij[a,b]`` and ``x_ij[b,a]`` is at most ``eps``, 1 from
-        ``ratio * eps`` on, a smoothstep in the logarithm in between."""
-        ...
     def matvec(self, x: PairBlocks) -> PairBlocks:
         """``A x`` on the pattern."""
-        ...
-    def matvec_switched(self, x: PairBlocks, weights: PairBlocks) -> PairBlocks:
-        """``(w A w + (1 - w^2) D) x``, ``w`` the ``weights`` and ``D`` the
-        diagonal orbital-energy differences."""
         ...
     def solve(
         self,
         rhs: PairBlocks,
         rtol: float = 1e-10,
         max_iter: int = 200,
-        weights: PairBlocks | None = None,
     ) -> tuple[PairBlocks, dict[str, Any]]:
         """``t`` with ``A t = rhs`` on the pattern (the Galerkin solution; no
         sign is added), by the local drivers' preconditioned CG to ``|r| < rtol
         |rhs|``; ``rhs`` may have any symmetry or none. Returns ``(t, info)``:
         ``converged``, ``iterations``, ``relres``, ``kappa`` (a lower bound on
-        the preconditioned condition number), ``flops_per_matvec``
-        (multiply-adds of one iteration) and ``matvec``. Running out of
-        ``max_iter`` does not raise: check ``info["converged"]``.
-
-        With ``weights`` ``w`` (``switch_weights``; values in [0, 1]) the
-        operator is that of ``matvec_switched``: for integrals ``j``,
-        ``y = solve(j.times(w), weights=w)`` gives the amplitudes
-        ``y.times(w)``. An element with ``w = 0`` is decoupled, so it leaves the
-        pattern without a step in the energy."""
+        the preconditioned condition number) and ``matvec``
+        (``"halved"``: one block per pair). A ``rhs`` without ``x_ji = x_ij^T``
+        takes two solves, for its even and its odd part, each to its share of
+        the tolerance; ``iterations`` is that of the longer one. Running out of ``max_iter`` does not raise:
+        check ``info["converged"]``."""
         ...
+
+def switch_weight(
+    x: NDArray[np.float64], at: float, ratio: float
+) -> NDArray[np.float64]:
+    """The switch of the smooth locality maps, for each ``x >= 0``:
+    ``s(ln(x/at)/ln(ratio))`` with ``s(u) = u^3 (10 - 15 u + 6 u^2)`` on [0, 1]. It
+    is 0 up to ``at`` and 1 from ``ratio * at`` on. Raises InputError unless
+    ``at > 0`` and ``ratio > 1`` are finite."""
+    ...
+
+def occupied_couplings(
+    f_oo: NDArray[np.float64], x: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """What the occupied off-diagonal Fock couplings add to integrals
+    ``x[i, j, a, b]`` over localized orbitals:
+    ``n_ij = sum_{k != i} F_ik x_kj + sum_{k != j} F_kj x_ik``. Over the
+    denominators it is the occupied gate of the smooth cutoff. Raises InputError
+    unless ``f_oo`` is ``(no, no)`` and ``x`` ``(no, no, na, nb)``."""
+    ...
 
 class PairBlocks:
     """One value per kept ``(i, j, a, b)`` of a ``LocalPairs``: integrals or
@@ -11091,9 +11229,6 @@ class PairBlocks:
         ...
     def swap(self) -> PairBlocks:
         """``y_ij[a, b] = x_ij[b, a]``: ``(ib|ja)`` from ``(ia|jb)``."""
-        ...
-    def times(self, w: PairBlocks) -> PairBlocks:
-        """``x_ij[a, b] w_ij[a, b]``, element by element."""
         ...
     def dot(self, other: PairBlocks) -> float:
         """``sum x_ij[a,b] y_ij[a,b]`` over the ordered pairs."""
@@ -11914,6 +12049,62 @@ def pair_domains(
     centroids lie within ``coupling_cutoff``. Bohr; None disables a screen."""
     ...
 
+def sketch_gaussians(virtuals: Sequence[int]) -> NDArray[np.float64]:
+    """The Gaussian numbers ``G`` of ``sketch_pair_integrals`` for some
+    virtuals, (len(virtuals), 8). They depend on the index alone."""
+    ...
+
+def local_fit(
+    b: NDArray[np.float64],
+    v: NDArray[np.float64],
+    shell_dims: Sequence[int],
+    shell_points: Sequence[Sequence[float]],
+    centres: Sequence[Sequence[float]],
+    window: tuple[float, float],
+) -> list[tuple[list[int], NDArray[np.float64]]]:
+    """The penalty fit of the three-index integrals of every occupied orbital on the
+    aux shells near it. ``b`` (naux, nocc * nv) holds the integrals with the column
+    ``i * nv + a``, ``v`` (naux, naux) the metric of the operator, ``shell_dims`` the
+    functions of each aux shell, ``shell_points`` and ``centres`` the positions in
+    Bohr of the shells and of the orbitals, ``window = (inner, outer)`` in Bohr: a
+    shell counts whole within ``inner`` of the centre and is absent from ``outer`` on,
+    and fades out between through a penalty on its own coefficients. Returns for each
+    occupied the aux functions of its domain, ascending, and their coefficients
+    (len(functions), nv). A window that holds every shell gives ``solve(v, b)``."""
+    ...
+
+def dress_local_fit(
+    fits: Sequence[tuple[Sequence[int], NDArray[np.float64]]],
+    w: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """``w[:, functions] @ coefficients`` of every fit of ``local_fit``, as
+    (rows of w, nocc * nv) with the column ``i * nv + a``. With ``w`` the metric the
+    result is the fitted integrals; with ``F V`` of a metric factor ``F``, the
+    factor of the fit."""
+    ...
+
+def sketch_pair_integrals(
+    b: NDArray[np.float64],
+    metric: NDArray[np.float64],
+    shell_dims: Sequence[int],
+    domains: Sequence[Sequence[int]],
+    row_cut: float,
+    pair_cut: float,
+) -> list[tuple[int, int, list[int], list[int]]]:
+    """Which pair integrals ``J_kj``, k <= j, of a robust local fit are worth
+    making, as (k, j, rows, cols). ``b`` (naux, nocc * nvir) holds the
+    three-index integrals, ``metric`` (naux, naux) the Coulomb metric over
+    aux shells of ``shell_dims`` functions, and ``domains[k]`` the shells,
+    ascending, that occupied k is fitted on.
+
+    The norm of a row of ``J_kj`` is estimated from its product with
+    ``sketch_gaussians``. A row or column is kept if its estimate is above
+    ``row_cut``, a pair if its largest estimate is at least ``pair_cut``. A pair
+    that is made without a row or a column above ``row_cut`` has all of them. The
+    estimate is no bound: it misses a row of norm x with a chance of about
+    (row_cut / x)**8 * 11."""
+    ...
+
 def atom_ao_ranges(ints: AoIntegrals) -> list[tuple[int, int]]:
     """Each atom's AO range of ``ints``' basis as half-open (start, end);
     the AO -> atom map is ``AoIntegrals.ao_atoms()``."""
@@ -12719,7 +12910,12 @@ class MetricFactor:
         operator: str = "coulomb",
         omega: float | None = None,
         r0: float | None = None,
-    ) -> MetricFactor: ...
+        fade: bool = False,
+    ) -> MetricFactor:
+        """``fade``: one row per eigenvector, the near-null ones fading out
+        between eigenvalues 1e-9 and 1e-10 instead of being cut at 1e-10, so a
+        fit has no step along a path of geometries. Not for terf."""
+        ...
     @staticmethod
     def of_metric(
         metric: NDArray[np.float64],
@@ -12727,6 +12923,18 @@ class MetricFactor:
         omega: float | None = None,
         r0: float | None = None,
     ) -> MetricFactor: ...
+    @staticmethod
+    def through_erf(
+        ints: AoIntegrals,
+        aux: BasisSet,
+        operator: str = "terf",
+        omega: float | None = None,
+        r0: float | None = None,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """``(F+, F-)``: terf between densities fitted in the metric of
+        erf(omega r)/r. With ``B = F (Q|erf|pq)`` the integrals are
+        ``B+^T B+ - B-^T B-``. For a `BasisSet.long_range_aux` set."""
+        ...
     @property
     def kind(self) -> str: ...
     @property

@@ -23,7 +23,6 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
 use ndarray::Array2;
-use ndarray_linalg::Eigh;
 
 /// Configuration parameters for the RHF solver.
 ///
@@ -4779,26 +4778,11 @@ impl RhfState {
         // unshifted and the final energy is unperturbed. Applied from iter ≥ 2
         // (needs a prior C); the convergence check runs on the *unshifted*
         // F, so an accepted solution never carries the shift.
-        if inp.effective_level_shift > 0.0 {
-            if let Some(c_p) = self.c_prev.as_ref() {
-                let shift_ramp = crate::driver::closed_shell_level_shift_ramp(
-                    inp.effective_level_shift,
-                    err_max,
-                );
-                if shift_ramp > 0.0 {
-                    let shift_term = with_blas_threads(opt_in_blas_threads(), || {
-                        crate::blas_probe::record(&crate::blas_probe::RHF_LEVEL_SHIFT);
-                        let c_vir = c_p.slice(ndarray::s![.., nocc..]);
-                        let scv = s.dot(&c_vir); // (n × nvir)
-                        shift_ramp * scv.dot(&scv.t())
-                    });
-                    f_new = &f_new + &shift_term;
-                }
-            }
-        }
-
         let diagonalize_t = phases.begin("diagonalize");
-        let (eps, mut c) = inp.diag.run(&f_new)?;
+        let (eps, mut c) = with_blas_threads(opt_in_blas_threads(), || {
+            add_virtual_level_shift(inp, self.c_prev.as_ref(), err_max, &mut f_new);
+            inp.diag.run(&f_new)
+        })?;
         phases.stop(diagonalize_t);
         self.last_eps = eps;
 
@@ -6040,6 +6024,32 @@ pub(crate) fn lindep_thresh() -> f64 {
     })
 }
 
+/// Adds the virtual-block level shift to `f`: `shift · S·C_v·C_vᵀ·S` with the
+/// previous iteration's virtual MOs, ramped to zero with `err_max` (see the
+/// call in `RhfState::diis_step`). Nothing before there is a previous `C` or
+/// when the shift is off. Runs inside the caller's BLAS scope.
+fn add_virtual_level_shift(
+    inp: &RhfInputs<'_, '_>,
+    c_prev: Option<&Array2<f64>>,
+    err_max: f64,
+    f: &mut Array2<f64>,
+) {
+    if inp.effective_level_shift <= 0.0 {
+        return;
+    }
+    let Some(c_p) = c_prev else { return };
+    let shift_ramp =
+        crate::driver::closed_shell_level_shift_ramp(inp.effective_level_shift, err_max);
+    if shift_ramp > 0.0 {
+        crate::blas_probe::record(&crate::blas_probe::RHF_LEVEL_SHIFT);
+        let s = &inp.env.s;
+        let c_vir = c_p.slice(ndarray::s![.., inp.nocc..]);
+        let scv = s.dot(&c_vir); // (n × nvir)
+        let shift_term = shift_ramp * scv.dot(&scv.t());
+        *f = &*f + &shift_term;
+    }
+}
+
 /// Build the canonical orthogonalizer X (n × m) from the overlap matrix S.
 ///
 /// X = U_kept · diag(1/sqrt(λ_kept)), where U_kept are the eigenvectors of S
@@ -6057,11 +6067,19 @@ pub(crate) fn canonical_orthogonalizer(s: &Array2<f64>) -> Result<Array2<f64>, F
     // protection argument (identical here: opt_in_blas_threads()'s
     // rayon-worker self-guard resolves to 1 inside guess.rs's run_serial_pool).
     let (s_evals, s_evecs) = with_blas_threads(opt_in_blas_threads(), || {
-        s.eigh(ndarray_linalg::UPLO::Upper)
+        ferric_core::linalg::eigh_dc(s, ferric_core::linalg::Uplo::Upper)
     })
     .map_err(|e| FerricError::Lapack(format!("S diag: {e}")))?;
     // eigenvalues ascending: kept columns are those with λ ≥ the effective
     // threshold (default LINDEP_THRESH, overridable via FERRIC_LINDEP_THRESH).
+    Ok(canonical_orthogonalizer_from_eigh(n, &s_evals, &s_evecs))
+}
+
+pub(crate) fn canonical_orthogonalizer_from_eigh(
+    n: usize,
+    s_evals: &[f64],
+    s_evecs: &Array2<f64>,
+) -> Array2<f64> {
     let thresh = lindep_thresh();
     let kept: Vec<usize> = (0..n).filter(|&i| s_evals[i] >= thresh).collect();
     let m = kept.len();
@@ -6072,7 +6090,7 @@ pub(crate) fn canonical_orthogonalizer(s: &Array2<f64>) -> Result<Array2<f64>, F
             x[(mu, col)] = s_evecs[(mu, i)] * scale;
         }
     }
-    Ok(x)
+    x
 }
 
 #[cfg(test)]

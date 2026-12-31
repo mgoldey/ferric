@@ -1,5 +1,5 @@
 # MP2 plus long-range dRPA, with both second-order terms on one set of kept amplitudes.
-# Measured: E(approximate) - E(exact) = 5.1e-05 Hartree.
+# Measured: E(approximate) - E(exact) = 5.9e-06 Hartree.
 [molecule]
 xyz = "testdata/molecules/alkane_4.xyz"
 

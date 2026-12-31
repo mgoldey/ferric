@@ -38,6 +38,7 @@ class System:
         self.rhf = ferric.run_rhf(mol, bs, energy_conv=1e-11, density_conv=1e-10)
         self.ints = ferric.AoIntegrals(mol, bs)
         self.sp = ferric.LocalizedSpaces(self.ints, self.rhf, frozen_core=1)
+        self.b = self.sp.factor(self.aux)
         c, e = self.rhf.mo_coefficients(), self.rhf.orbital_energies()
         self.co, self.cv = c[:, 1:5], c[:, 5:]
         self.eo, self.ev = e[1:5], e[5:]
@@ -218,6 +219,7 @@ def test_memory_and_disk_tiers_agree_bitwise(sys):
         pairs = _truncated(sys).with_storage(tier)
         c, lr = sys.blocks(pairs)
         t, info = pairs.solve(c + lr, rtol=1e-11)
+        assert info["matvec"] == "halved"
         ax = pairs.matvec(t)
         assert {x.tier for x in (c, lr, t, ax, t.swap())} == {tier}
         return (
@@ -231,27 +233,26 @@ def test_memory_and_disk_tiers_agree_bitwise(sys):
     assert run("memory") == run("disk")
 
 
-def _smoothstep_weights(x, eps, ratio):
-    g = np.sqrt(0.5 * (x**2 + _swap(x) ** 2))
-    u = np.clip(np.log(np.maximum(g, 1e-300) / eps) / np.log(ratio), 0.0, 1.0)
+def _weights(x, eps, ratio):
+    """The weights of the smooth cutoff, as book section 13.7 states them."""
+    p = 8.0 if ratio >= 2.0 else 8.0 * np.log(2.0) / np.log(ratio)
+    m = (0.5 * (np.abs(x) ** p + np.abs(_swap(x)) ** p)) ** (1.0 / p)
+    width = np.log(ratio) - np.log(2.0) / p
+    u = np.clip(np.log(ratio * np.maximum(m, 1e-300) / eps) / width, 0.0, 1.0)
     return u**3 * (10.0 - 15.0 * u + 6.0 * u**2)
 
 
-def test_switched_solve_matches_a_dense_solve(sys):
-    """`(w A w + (1 - w^2) D) y = w j` against numpy on every element."""
-    full = sys.full()
-    c, _ = sys.blocks(full)
+def test_smooth_cutoff_matches_a_dense_solve(sys):
+    """`y = w t` solves `(w A w + (1 - w^2) D) y' = w j`, `t = w y'`, on every
+    element: numpy against the level shift of the pattern."""
+    c, _ = sys.blocks(sys.full())
     x = c.to_dense()
     eps, ratio = 1e-3, 4.0
-    w = full.switch_weights(c, eps, ratio)
-    wd = w.to_dense()
-    np.testing.assert_allclose(wd, _smoothstep_weights(x, eps, ratio), atol=1e-12)
-    assert ((wd > 0) & (wd < 1)).sum() > 50 and (wd == 0).sum() > 50
-    # the threshold pattern of the same cutoff holds every element with a weight
-    cut = full.with_threshold(c, eps)
-    np.testing.assert_array_equal(cut.project(w).to_dense(), wd)
-
+    w = _weights(x, eps, ratio)
+    assert ((w > 0) & (w < 1)).sum() > 50 and (w == 0).sum() > 50
     foo, fvv = sys.sp.f_oo, sys.sp.f_vv
+    pairs = ferric.LocalPairs.from_factor(foo, fvv, sys.b, eps, switch_ratio=ratio)
+    assert pairs.n_kept == (w > 0).sum()
     dv, do = np.diag(fvv), np.diag(foo)
     den = (
         dv[None, None, :, None]
@@ -259,44 +260,30 @@ def test_switched_solve_matches_a_dense_solve(sys):
         - do[:, None, None, None]
         - do[None, :, None, None]
     )
+    t, info = pairs.solve(pairs.blocks_from_factor(sys.b), rtol=1e-12)
+    assert info["converged"]
+    td = t.to_dense()
+    assert not td[w == 0].any()
+    at = np.einsum("ac,ijcb->ijab", fvv, td) + np.einsum("ijac,cb->ijab", td, fvv)
+    at -= np.einsum("ik,kjab->ijab", foo, td) + np.einsum("ikab,kj->ijab", td, foo)
+    y = np.divide(td, w, out=np.zeros_like(td), where=w > 0)
+    np.testing.assert_allclose(w * at + (1.0 - w**2) * den * y, w * x, atol=1e-11)
+    sharp = ferric.LocalPairs.from_factor(foo, fvv, sys.b, eps)
+    assert pairs.n_kept > sharp.n_kept
+    plain, _ = sharp.solve(sharp.blocks_from_factor(sys.b), rtol=1e-12)
+    assert np.abs(plain.to_dense() - td).max() > 1e-6
 
-    def dense_op(y):
-        t = wd * y
-        at = np.einsum("ac,ijcb->ijab", fvv, t) + np.einsum("ijac,cb->ijab", t, fvv)
-        at -= np.einsum("ik,kjab->ijab", foo, t) + np.einsum("ikab,kj->ijab", t, foo)
-        return wd * at + (1.0 - wd**2) * den * y
 
-    for pairs, weights, j in [
-        (full, w, c),
-        (cut, cut.project(w), cut.project(c)),
+def test_bad_cutoffs_are_refused(sys):
+    foo, fvv = sys.sp.f_oo, sys.sp.f_vv
+    for eps, ratio, needle in [
+        (-1.0, 2.0, "eps"),
+        (1e-3, 0.5, "switch_ratio"),
+        (1e-3, float("nan"), "switch_ratio"),
+        (1e3, 2.0, "keeps no pair"),
     ]:
-        rhs = j.times(weights)
-        y, info = pairs.solve(rhs, rtol=1e-12, weights=weights)
-        assert info["converged"]
-        yd = y.to_dense()
-        # the dense residual, and nothing outside the weights' support
-        np.testing.assert_allclose(dense_op(yd), wd * x, atol=1e-11)
-        assert not yd[wd == 0].any()
-        back = pairs.matvec_switched(y, weights) - rhs
-        assert back.dot(back) < 1e-20 * rhs.dot(rhs)
-    plain, _ = full.solve(c, rtol=1e-12)
-    assert abs((plain - full.solve(c.times(w), weights=w)[0].times(w)).dot(c)) > 1e-5
-    one = full.blocks_from_dense(np.ones_like(x))
-    same, _ = full.solve(c, rtol=1e-12, weights=one)
-    np.testing.assert_array_equal(same.to_dense(), plain.to_dense())
-
-
-def test_bad_switch_weights_are_refused(sys):
-    full = sys.full()
-    c, _ = sys.blocks(full)
-    for eps, ratio in [(0.0, 3.0), (-1.0, 3.0), (1e-3, 1.0), (1e-3, float("nan"))]:
-        with pytest.raises(ValueError):
-            full.switch_weights(c, eps, ratio)
-    with pytest.raises(ValueError, match="0, 1"):
-        full.solve(
-            c,
-            weights=2.0 * full.blocks_from_dense(np.ones((4, 4) + (sys.sp.n_vir,) * 2)),
-        )
+        with pytest.raises(ValueError, match=needle):
+            ferric.LocalPairs.from_factor(foo, fvv, sys.b, eps, switch_ratio=ratio)
 
 
 @pytest.mark.needs_terf
@@ -341,3 +328,26 @@ def test_bad_input_is_refused(sys):
         sys.sp.factor(sys.aux, "terf", r0=1.0)
     with pytest.raises(ValueError, match="out of range"):
         c.block(16)
+
+
+def test_occupied_couplings_against_einsum():
+    rng = np.random.default_rng(3)
+    f = rng.standard_normal((3, 3))
+    f += f.T
+    x = rng.standard_normal((3, 3, 4, 4))
+    off = f - np.diag(np.diag(f))
+    want = np.einsum("ik,kjab->ijab", off, x) + np.einsum("kj,ikab->ijab", off, x)
+    assert np.allclose(ferric.occupied_couplings(f, x), want, rtol=0, atol=1e-13)
+    with pytest.raises(ferric.InputError):
+        ferric.occupied_couplings(f[:2, :2], x)
+
+
+def test_switch_weight():
+    x = np.array([[0.0, 1e-4, 1.5e-4], [2e-4, 3e-4, 1.0]])
+    u = np.clip(np.log(np.maximum(x, 1e-300) / 1e-4) / np.log(3.0), 0, 1)
+    want = u**3 * (10 - 15 * u + 6 * u**2)
+    w = ferric.switch_weight(x, 1e-4, 3.0)
+    assert np.allclose(w, want, rtol=0, atol=1e-14)
+    assert w[0, 1] == 0.0 and w[1, 1] == 1.0 and 0 < w[0, 2] < w[1, 0] < 1
+    with pytest.raises(ferric.InputError):
+        ferric.switch_weight(x, 0.0, 3.0)

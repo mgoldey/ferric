@@ -15,8 +15,207 @@ the files only.
 
 ## [Unreleased]
 
+### Added
+
+- **A local fit and a local response for the long range of `rs-mp2-rpa`.** Two keys in `[mp2]`, both
+  off unless named. Both are read by `method.kind = "rs-mp2-rpa"` with `formulation = "lr-rings"`, the erf
+  long range, a closed-shell reference and `lr_aux_threshold` (the small fitting set); `mixed-rings`, terf,
+  an open-shell reference and `[local]` refuse them.
+  - `lr_local_fit = [inner, outer]` (Å; Python `lr_local_fit=(inner, outer)`) fits the occupied
+    coefficients of the long range locally in the small set. Each shell is whole within `inner` of the
+    centre of a Boys orbital and absent beyond `outer`, with a penalty between, so the energy has no step
+    as atoms move. 4 to 7 is the measured choice. A window that holds every shell is the global fit to
+    1e-9 Ha.
+  - `lr_propagator = [inner, outer]` (Å; Python `lr_propagator=(inner, outer)`) makes the dRPA response
+    local too and solve-free. The response function is a sum of positive ones in imaginary time (12 times
+    or more, the error of the exponential sum printed), with the occupied propagator faded over the
+    window; 8 to 10 is the measured choice. It needs `lr_local_fit` and is refused without it. The
+    second-order term subtracted from the ring is that of the same response. The result has
+    the number of times and their kernel error (the relative error of the exponential sum, each frequency
+    scaled by its weight in the energy) in the printout, the certificate and the run log
+    (`local_long_range`, with both windows), and the counted operations in `lr.local_response` of the
+    Rust result.
+
+  Together they make the long-range part faster for straight chains beyond about 24 carbons. Straight alkanes, def2-SVP, `lr_aux_threshold`
+  1e-2, erf 0.673 Å⁻¹, 6 threads: the fit and the dRPA part together take 11.4 s at C48 against 25.8 s
+  without the keys (2.3 times), the time grows as N^2.5 against N^3.3 from C32 to C48, and the
+  energy part that enters, dRPA minus its second order, differs by 0.57 µEh. At C16 the
+  uncut route is faster. Python pieces: `local_fit` and `dress_local_fit`. Book: "The long-range rings in
+  imaginary time".
+
 ### Changed
 
+- **Python 3.11 is the oldest supported version.** The wheels are tagged `cp311-abi3` and install on CPython
+  3.11 to 3.13; pip keeps 0.1.0rc16 on Python 3.10. The bindings are built with `pyo3` 0.29, which has the
+  fixes for two security advisories. A `TypeError` for a wrong argument now names the argument in a note under
+  the message instead of inside it.
+- **The local fit of `integral_direct` has no step at `aux_radius`.** An auxiliary
+  function that crossed the radius took its part of the integrals along at once
+  (up to 6e-6 Ha in n-hexane at the default 10 Bohr). Now each occupied orbital has one fit, in which a
+  penalty on the functions grows from `aux_radius` to 1.3 times it until they are gone, and
+  the integrals of a pair are the robust ones of its two fits, whose error is
+  a product of the two fit errors. Energies of `integral_direct` change by a part of
+  the error of the local fit. The window stays open at `switch_ratio = 1`. The
+  results `n_pair_groups`, `n_distinct_occ_per_group`, `n_trsm`, `n_w_reused`,
+  `n_groups_by_pair`, `own_w_bytes` and the `group_*` ones are gone with the fits per group of pairs; new ones are
+  `n_fit_solves`, `fit_bytes`, `fits_kept`, `n_pairs_here`, `n_pair_waves`, `pair_products_at_once`,
+  `pair_scratch_bytes_max` and `pair_fit_s`. Book section 13.8 has the derivation.
+  Not changed: the full virtual ladder of the integral-direct LinLCCD (Rust only) still
+  cuts sharply at `aux_radius`, with a step of 2.7e-8 Ha in n-hexane (6-31G, `eps = 1e-3`,
+  one carbon crossing), and so do the optional in-core local fits.
+- **`integral_direct` local MP2 leaves out distant pairs by default.** The pair gate
+  `[local] gate_cal`, and Python `run_rimp2(gate_cal=)`, is 40 where it was off. `"off"` keeps
+  every pair, as before. On 6 threads (6-31G, cc-pvdz-ri, `eps = 1e-4`, frozen core) C32H66 takes 11.6 s after
+  the SCF in place of 14.8 s, with the energy 1.5e-9 Ha higher; C48H98 takes 25.7 s. A pair of the kinds
+  measured costs at most about 1e-7 Ha at `eps = 1e-4`; this is no bound (book section 13.1). The
+  certificate warns below 40 and no longer for every gated run. In-core local MP2,
+  local dRPA, local LinLCCD and `rs-mp2-rpa` keep their defaults.
+- **`integral_direct` local MP2 makes only the integrals of its occupied gate that matter.**
+  The norms of the rows and columns of each pair's integrals are estimated from a
+  product with fixed random numbers, and those below a tenth of the end of the cutoff
+  are not made. The estimate is no bound. The chance to miss a row that costs 1e-7 Ha is about
+  1e-12 in a pair that is made, up to 1e-8 with a whole
+  pair of up to 64 equal columns, and 7e-8 for a diagonal element that is the whole of its row and column, whose
+  two estimates are missed together (book section 13.9). The energy changes by up to 1.1e-9 Ha in C8, C16 and C24
+  alkanes (6-31G, cc-pvdz-ri, `eps = 1e-4`, frozen core). The gate of C24 takes 3.7 s
+  instead of 17.6 s on 2 threads. `[local] exact_gate = true`, or Python
+  `run_rimp2(exact_gate=True)`, makes every integral as before. In-core local MP2, local
+  dRPA and local LinLCCD are unchanged. The gate stores only the pairs that have integrals
+  on a block, and the shells of one atom share their second half-transform. With `gate_cal = 5.6` on 6
+  threads, C48H98 takes 20 s after the SCF. Before the last two changes it took 30 s. New in Python:
+  `sketch_pair_integrals` and `sketch_gaussians`.
+- **New names for the two `rs-mp2-rpa` formulations.** `[mp2] formulation` and
+  `formulations`, and Python `run_rs_mp2_rpa(formulation=)`, take `lr-rings` (MP2 +
+  LR rings, the default) and `mixed-rings` (MP2 + LR + mixed rings). The output, the
+  run log, the certificate and the new Python `result.formulation` print these names.
+  The earlier names `delta-lr` and `coupled-rings` stay accepted and give the same
+  energies. The diagnostic sum SR-MP2 + LR-dRPA is `split`: the output line is
+  `E_corr (split)` and the Python field `e_corr_split`, with `e_corr_naive` kept as
+  another name for it. The output lines of the energies are now `E_corr (lr-rings)` and
+  `E_corr (mixed-rings)`; they were `E_corr Δ-form (B)` and `E_corr coupled (T)`. In Rust the
+  variants are `RsMp2RpaFormulation::LrRings` and `MixedRings`, the field is
+  `e_corr_split`, and `e_corr_naive()` returns it.
+- **The smooth cutoff of the local methods also reads the occupied Fock couplings.**
+  Localized occupied orbitals have Fock elements between them, and some amplitudes
+  come from those alone. The cutoff did not see them, and they left within a few
+  thousandths of an Angstrom: the local MP2 energy of ethane rose and fell by 4e-7 Ha
+  around a C-C bond of 1.49 Angstrom (cc-pVDZ, `eps = 2e-5`). A third gate, part of
+  `fock_screen`, now keeps them. It needs a second three-index factor. Where memory
+  does not hold it, it is built in pieces, or goes to scratch disk under
+  `integral_direct` (never with `storage = "memory"`). Where the disk is full too,
+  the run goes on over the memory budget and says so. `switch_ratio = 1`, `fock_screen = false` and `eps = 0` give the
+  same energies as before. Python: `occupied_couplings`.
+  It costs time. Whole `rimp2` runs, Hartree-Fock included, 6-31G with cc-pvdz-ri,
+  `eps = 1e-4`, frozen core, 4 threads, in seconds, the smallest of 3 runs (C8, C16)
+  or 2 (C24) on a machine with other work, before and after all the changes of the
+  local methods in this list:
+
+  | Alkane, route | total, before | total, now | pair assembly, before | pair assembly, now | error against RI-MP2, before | error, now |
+  |---|---|---|---|---|---|---|
+  | C8, in core | 2.08 | 2.10 | 0.23 | 0.31 | 1.00 mHa | 0.65 mHa |
+  | C8, integral-direct | 2.16 | 2.44 | 0.31 | 0.62 | 1.00 | 0.65 |
+  | C8, ordinary RI-MP2 | 1.68 | 1.69 | | | 0 | 0 |
+  | C16, in core | 12.61 | 13.88 | 2.20 | 3.66 | 2.80 | 1.88 |
+  | C16, integral-direct | 12.95 | 15.18 | 2.51 | 4.97 | 2.79 | 1.88 |
+  | C16, ordinary RI-MP2 | 10.95 | 10.91 | | | 0 | 0 |
+  | C24, in core | 36.24 | 44.74 | 10.59 | 19.54 | 4.60 | 3.11 |
+  | C24, integral-direct | 36.11 | 46.00 | 10.49 | 20.90 | 4.59 | 3.11 |
+  | C24, ordinary RI-MP2 | 30.78 | 30.53 | | | 0 | 0 |
+
+  The slowdown grows with size over these three points. At C16 the gate is most of it;
+  C24 was not timed without the gate. Local MP2 is slower than ordinary RI-MP2 in every
+  row, before and now. A cheaper route to the same gate is being written.
+- **`virt_radius` of the integral-direct local methods is a smooth cutoff.** A
+  virtual that left the domain of a pair took its amplitudes along at once (7e-9 Ha
+  in n-decane at the default 20 Bohr). Now they fade out between `virt_radius` and
+  `virt_radius / 0.9`, at `eps = 0` too. Everything the sharp radius kept is still
+  whole, and the error falls: from 8.7e-8 to 3.7e-8 Ha in n-decane (6-31G). `switch_ratio = 1` gives the sharp radius.
+- **`schwarz_skip` of the integral-direct local methods is a smooth cutoff.** A shell
+  triple whose bound lies between half of `schwarz_skip` and `schwarz_skip` enters with a weight,
+  and the bound has no kinks. The steps were 6e-9 Ha in n-butane at 1e-5.
+  `switch_ratio = 1` gives the sharp cut. Python: `flavor="trace"` of `ShellBounds`.
+- **`ao_tail` of the integral-direct local methods is a smooth cutoff.** A shell left
+  an orbital when its largest coefficient passed `ao_tail`, and the energy stepped:
+  by up to 3.3e-7 Ha along the C-C stretch of n-butane in aug-cc-pVDZ. Now the part of
+  an orbital on one atom fades out between `ao_tail` and `ao_tail / 3`, read from the
+  norm of its coefficients there. `switch_ratio = 1` gives the sharp maps. Rust:
+  `DirectConfig::smooth_maps`. Python: `switch_weight`.
+- **Local MP2 stores one block per orbital pair.** The integrals and amplitudes of
+  the pairs (i, j) and (j, i) are transposes, so one block serves both. The level
+  shift of the smooth cutoff is stored once for (a, b) and (b, a), and the memory
+  check counts it. The pair blocks and the solver's vectors take about half the
+  memory, and the solve takes about 40% fewer operations. Local LinLCCD, OP-MP3 and
+  the periodic gamma-point LMP2 use the same storage; local dRPA uses it for the
+  integrals only. Energies move in the last bits. Results report `matvec_path = "halved"` always: the gather
+  plan and the paths `"planned"` and `"indexed"` are gone. `LocalPairs.solve` solves
+  a right-hand side without the symmetry in two parts.
+- **Local dRPA needs less memory.** Beside the DIIS history the solve holds four
+  copies of the amplitudes at a time. It counted seven, and five more for a DIIS
+  step. The products run on as many threads as the memory budget has room for. The
+  memory check counts the level shifts and the work space of one thread. The energy
+  does not change.
+- **The DIIS history of the local dRPA can go to scratch disk.** It holds 16 copies of
+  the amplitudes, now of the kept ones only and not of the zeros around them. Where the memory budget does not hold them, they are kept on disk
+  and the energy has the same bits. The run prints it and results have it as
+  `diis_storage`. Where the disk has no room either, or fails when it is written, the history
+  stays in memory and the run goes on over the budget, with a warning in the output and in the certificate.
+  `[memory] storage = "memory"` forbids the disk: such a run is refused when the copies
+  do not fit, and the message names the key. One case needs more memory than before:
+  three waters 21 Bohr apart (6-31G) at `eps = 0` with `storage = "memory"` need 13.15 MB
+  instead of 8.80, by count, so a budget between the two is now refused. With the
+  default `storage = "auto"` they need less than before.
+- **The hard virtuals of the local methods no longer jump between geometries.** They
+  were atomic orbitals picked by rank, and when two changed places along a path the
+  energy at `eps > 0` stepped: water in cc-pVDZ does so at O-H bonds of 0.96 and
+  0.97 Angstrom. Now each atom gives the part of its own basis outside its minimal
+  functions, a fixed set. Energies at `eps > 0` change by a few percent of the
+  truncation error, in either direction, and no longer depend on the orientation of
+  the molecule. Energies at `eps = 0` do not change without distance maps; with
+  those of `integral_direct` n-octane / 6-31G moves by 8.6e-8 Ha. No key selects the
+  old hard virtuals. The ranked choice remains in the periodic code, and where the SCF
+  dropped linearly dependent functions or the fixed set is linearly dependent; such a
+  run warns that its energy at `eps > 0` can step.
+  The local dRPA solve now stops at 0.003 `eps / switch_ratio` instead of 0.1 `eps`, because its
+  solver error had become a larger share of the smaller truncation error.
+- **The local methods with an amplitude threshold use a smooth cutoff.** Local MP2,
+  dRPA, LinLCCD, OP-MP3 and the local runs of `rs-mp2-rpa` used to keep or drop each
+  amplitude at `eps`, and the energy stepped when an amplitude passed it as the
+  atoms moved. Now an amplitude at or above `eps` counts in full, as before, and
+  below it is damped to zero at `eps / switch_ratio`, with `switch_ratio = 2` by
+  default. So more amplitudes are kept at the same `eps` and the truncation error is
+  smaller: on n-butane / 6-31G at `eps = 1e-4`, 1.8e-4 to 1.0e-4 Ha in local MP2 and
+  1.6e-4 to 1.5e-5 Ha in dRPA. In local MP2 the old error is an upper limit of the
+  new one in the same orbitals.
+  In OP-MP3 the errors of the second and third order can cancel, and a total error can
+  grow: water / 6-31G at `eps = 1e-3`, 2.7e-6 to 5.1e-6 Ha. It fell in the other 23 of
+  24 cases compared (water, ammonia, ethane, n-butane, `eps` 1e-2 to 1e-4).
+  `switch_ratio = 1` (`[local]`, Python `switch_ratio=`, Rust `switch_ratio`) is the
+  sharp mask. The other old settings are `fock_screen = false` and `lambda_boys = 0`
+  for dRPA, LinLCCD and `rs-mp2-rpa`, and Python `eps_rtol_factor=0.1` for dRPA; the
+  old hard virtuals have no key, so old energies are not restored. The periodic
+  gamma-point LMP2 (Rust only) has the same new default. `eps = 0` is exact as before. The local
+  MP2 energy is still an upper bound of RI-MP2, and the mask certificate includes the
+  damping.
+  Local dRPA, LinLCCD and the local runs of `rs-mp2-rpa` now also keep an amplitude
+  whose integral is small and whose Fock-dressed integral is not, as local MP2 does
+  (`fock_screen`, default on; `false` for the integrals alone).
+  These methods now also use the λ-Boys occupied orbitals of local MP2 (`lambda_boys`,
+  default 10; 0 gives the plain Boys orbitals used before). If that optimiser misses
+  its target, these three methods go on with the orbitals it reached and print a
+  warning, which is also in the certificate. With plain Boys orbitals
+  the dRPA energy of ethane (cc-pVDZ, `eps = 1e-4`) rose and fell back by 4e-5 Ha
+  within 0.01 Angstrom of the C-C bond. On n-octane / 6-31G the dRPA error at the
+  new defaults is 2.0e-6, 1.3e-4 and 4.6e-3 Ha at `eps` = 1e-5, 1e-4 and 1e-3
+  (3.9e-5, 5.5e-4 and 1.0e-2 Ha before).
+  Hard virtuals of one atom within 0.1 Ha of each other share the integral size that
+  the cutoff reads. Where two have equal energies their rotation is arbitrary, and the
+  energy of ammonia at its threefold geometry (cc-pVDZ, `eps = 1e-3`) would depend on
+  the orientation of the molecule by 1e-5 Ha without this; it agrees to 1e-14 Ha.
+- **Local dRPA, LinLCCD, OP-MP3 and `rs-mp2-rpa` results record `switch_ratio`,
+  `fock_screen` and `lambda_boys`** in the `local` record of the run log, in the
+  Python results and in the certificate.
+- **The early memory check of local dRPA at `eps = 0` no longer asks for the ring
+  plan**, which the solve can do without.
 - **The exact four-centre tensor uses the SCF's integral precision, 1e-20 (was
   1e-14).** This moves CASSCF, NEVPT2, exact-integral MP2, MP3 and LinLCCD, and
   RPAx on exact integrals. The dense CASSCF energy of octane/STO-3G was
@@ -410,25 +609,37 @@ the files only.
   `BasisSet.generate_aux(basis_set, mol, kind="accd", aux_threshold=1e-5)`, and
   `BasisSet.name`. No run uses a generated set unless it is named; the warning
   about an orbital basis without a matched fitting set now mentions it.
-- **Local second order for `rs-mp2-rpa` with an exact long-range dRPA.**
+- **Local second order for `rs-mp2-rpa` with the full long-range dRPA.**
   `[local] subtraction = "matched"` (Python `local_matched_eps=`) solves the MP2
   energy and the subtracted long-range second-order term in localized orbitals
   on one set of kept amplitudes, so a dropped distant pair loses only its
-  short-range and exchange energy. It takes the erf and the terf split, closed
-  shell and formulation `delta-lr`. `switch_ratio` (`local_switch_ratio=`) sets
-  the width of the smooth cutoff, so an amplitude that leaves the kept set makes
-  no step in the energy; `eps = 0` is the exact energy. Off unless named. **It is
-  not a speed-up at the sizes measured**: for linear alkanes in def2-SVP it takes
-  more CPU time than the exact run up to C16H34 at every `eps` tried (C16H34: 71 s
-  with an error of 25.7 mEh at 1e-4, 302 s with 1.28 mEh at 1e-5, exact 59 s), and
-  less at C20H42 and C24H50 only at `eps = 1e-4`, with errors of 33 and 40 mEh. In
-  Python, `LocalPairs.switch_weights` gives the element weights.
+  short-range and exchange energy. The long-range dRPA has no amplitude mask;
+  with erf, `[rpa] trunc_thresh` still truncates its response where it is set
+  above 0. It takes the erf and the terf split, closed shell and formulation
+  `lr-rings`, and refuses `rings = "all"` and the keys of the smaller long-range
+  fitting set. The cutoff is that of the other local kinds (`switch_ratio`,
+  Python `local_switch_ratio=`), so an amplitude that leaves the kept set makes
+  no step in the energy; `eps = 0` gives the energy of the run without
+  `[local]`. Off unless named. In
+  Python, `LocalPairs.from_factor` and `from_operator` take `switch_ratio=`.
 - **In-core local MP2 whose pair solve goes over the memory budget says so**: a
   warning before the solve gives the need, with the RI factor held beside it, and
-  the budget. The run goes on and gives the same energy. The solve is now counted
-  in the memory pool also when it runs without a gather plan.
-- **The message for a missing `[local] eps`** no longer names 1e-4, which gives
-  errors of tens of mEh on chains of 16 carbons and more.
+  the budget. The run goes on and gives the same energy.
+- **Fewer fitting functions for the long range of `rs-mp2-rpa`.**
+  `[mp2] lr_aux_threshold` (Python `lr_aux_threshold=`) computes the long-range
+  dRPA of `formulation = "lr-rings"` and the second-order term
+  subtracted from it in the shells of the fitting set that the long-range
+  interaction needs. The Coulomb and short-range MP2 keep the full set. It takes
+  erf and terf, closed and open shell, and scans. The set is chosen per element,
+  never per geometry, and near-null modes of the fit
+  fade out, so the smaller set makes no step in the energy as atoms move.
+  (`[rpa] trunc_thresh` above its default 0 drops response modes at a limit and
+  can make one, with either set.) In a scan over omega or r0 the energy
+  jumps where a shell enters. The output, the run log and the certificate record the
+  threshold and the number of functions. Off unless named; a run
+  without the key gives the same numbers as before. In Python,
+  `BasisSet.long_range_aux` returns the set, `MetricFactor.through_erf` the terf
+  factor in it, and `result.long_range_ri` what a run kept.
 - **A Cartesian fitting set no longer aborts the process** where libint2 has
   only spherical auxiliary functions, as in the published wheels, and neither
   does an auxiliary shell above the library's angular-momentum limit: both are

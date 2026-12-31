@@ -15,7 +15,7 @@ are not indexed here. To start on a method, copy its `minimal.toml`. Run a file
 from the repository root:
 
 ```bash
-OPENBLAS_NUM_THREADS=1 cargo run --release --bin ferric -- examples/methods/rhf/minimal.toml
+cargo run --release --bin ferric -- examples/methods/rhf/minimal.toml
 ```
 
 Run them all, or only the small ones, with a pass/fail summary:

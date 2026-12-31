@@ -289,6 +289,55 @@ pub fn with_amplitude_threshold(c: Certificate, eps: f64, keep_fraction: f64) ->
     )
 }
 
+/// The settings beside `eps` that define a local amplitude-threshold energy.
+/// Two runs with the same `eps` and different maps are different approximations.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalMaps {
+    /// Width of the smooth cutoff ([`crate::cutoff::Cutoff::ratio`]).
+    pub switch_ratio: f64,
+    /// κ of the Fock-propagated screen; `None`: off.
+    pub fock_screen: Option<f64>,
+    /// λ of the λ-Boys occupied orbitals (Bohr²/Ha²); 0: plain Boys.
+    pub lambda_boys: f64,
+}
+
+impl LocalMaps {
+    /// Name and value of every setting, as the run log and the Python results
+    /// record them (`None` is `null`).
+    pub fn fields(&self) -> [(&'static str, Option<f64>); 3] {
+        [
+            ("switch_ratio", Some(self.switch_ratio)),
+            ("fock_screen", self.fock_screen),
+            ("lambda_boys", Some(self.lambda_boys)),
+        ]
+    }
+}
+
+impl std::fmt::Display for LocalMaps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let screen = |k: f64| format!("kappa {k}");
+        write!(
+            f,
+            "switch_ratio = {}, fock_screen = {}, lambda_boys = {}",
+            self.switch_ratio,
+            self.fock_screen.map_or("off".into(), screen),
+            self.lambda_boys
+        )
+    }
+}
+
+/// Record the maps of a local run and the warnings of its localization
+/// ([`ferric_mo::boys::LambdaBoysReport::warnings`]).
+pub fn with_localization(
+    c: Certificate,
+    maps: &LocalMaps,
+    lb: &ferric_mo::boys::LambdaBoysReport,
+) -> Certificate {
+    let mut c = c.with_approximation("local-maps", maps.to_string());
+    c.extend_warnings(lb.warnings());
+    c
+}
+
 /// Record the amplitude-threshold scheme of a run that masks SEVERAL operator
 /// ranges ([`crate::local_operators`]), with `masked` naming which ranges and
 /// what is masked in each. The grade cap is [`with_amplitude_threshold`]'s:

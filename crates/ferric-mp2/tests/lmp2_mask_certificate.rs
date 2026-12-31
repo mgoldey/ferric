@@ -10,6 +10,8 @@
 //! Every run here uses the strict PCG stop (`AmplitudeLmp2Config::strict_cg`),
 //! under which the anchors and bands were measured; the certificate itself is
 //! valid for any stop, because its upper bound contains the PCG residual.
+//! The bands and the book's tables are for the sharp mask (`switch_ratio = 1`);
+//! `bounds_enclose_the_true_error_of_a_smooth_cutoff` runs the default.
 //!
 //! Artifact hypothesis: if the certificate mis-assembles the residual (drops
 //! the Fock coupling of the kept amplitudes into the dropped set), uses a
@@ -45,6 +47,7 @@ struct Setup {
     rhf: ferric_scf::result::ScfResult,
     vvhv: VvHv,
     frozen_core: usize,
+    switch_ratio: f64,
 }
 
 fn setup(xyz: &str, frozen_core: usize) -> Setup {
@@ -75,6 +78,7 @@ fn setup(xyz: &str, frozen_core: usize) -> Setup {
         rhf,
         vvhv,
         frozen_core,
+        switch_ratio: 1.0,
     }
 }
 
@@ -92,6 +96,7 @@ fn run_tau(
     let cfg = AmplitudeLmp2Config {
         eps,
         frozen_core: su.frozen_core,
+        switch_ratio: su.switch_ratio,
         fock_screen,
         compute_reference: reference,
         mask_certificate: true,
@@ -290,6 +295,26 @@ fn bounds_enclose_the_true_mask_error_benzene() {
     }
 }
 
+/// With the default smooth cutoff the bounds hold too, and the energy of the
+/// level shift is in all three numbers, also with τ = ∞.
+#[test]
+fn bounds_enclose_the_true_error_of_a_smooth_cutoff() {
+    let mut su = setup("alkane_4.xyz", 4);
+    let e_star = run(&su, 0.0, None, false);
+    su.switch_ratio = ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT;
+    for (eps, fock) in [(1e-5, None), (1e-5, Some(1.0)), (1e-4, Some(1.0))] {
+        let tag = format!("butane smooth eps {eps:.0e} fock {fock:?}");
+        let k = case(&su, eps, fock, &e_star);
+        assert_encloses(&tag, &k, (0.0, 1.0));
+        assert!(k.c.shift_energy > 0.0, "{tag}: no element is damped");
+        let far = run_tau(&su, eps, fock, false, Some(f64::INFINITY));
+        let c = cert(&far);
+        assert!(c.error_estimate >= c.shift_energy && c.lower_bound >= c.shift_energy);
+        assert!(c.lower_bound <= k.err + k.cg_star, "{tag}: lower bound");
+        assert!(k.err <= c.upper_bound, "{tag}: far-only bound too low");
+    }
+}
+
 /// The measurement behind the book's tables (§lmp2-mask-certificate-measured):
 /// octane and naphthalene, 6-31G / cc-pVDZ-RI, frozen core, both mask arms
 /// (plain Eq-8 and the Fock screen κ = 1), ε = 1e-3 … 1e-7, plain Boys
@@ -316,6 +341,7 @@ fn measure_mask_certificate_octane_naphthalene() {
                 let cfg = AmplitudeLmp2Config {
                     eps,
                     frozen_core: su.frozen_core,
+                    switch_ratio: su.switch_ratio,
                     fock_screen: fock,
                     lambda_boys: lambda,
                     mask_certificate: true,

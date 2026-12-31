@@ -34,7 +34,7 @@ print(rhf.converged, f"{rhf.energy:.10f}")
 Run it:
 
 ```bash
-OPENBLAS_NUM_THREADS=1 python water.py
+python water.py
 ```
 
 You should see:
@@ -75,7 +75,7 @@ kind = "rhf"
 ```
 
 ```bash
-OPENBLAS_NUM_THREADS=1 ferric water-rhf.toml
+ferric water-rhf.toml
 ```
 
 The output ends with:

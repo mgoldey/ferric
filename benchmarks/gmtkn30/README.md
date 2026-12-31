@@ -5,6 +5,12 @@ reactions with W1h-val **CCSD(T)/CBS** references (Gruzman, Karton, Martin,
 *J. Phys. Chem. A* 2009, 113, 11974). Geometries from the GMTKN30 database
 (Goerigk & Grimme, *JCTC* 2011, 7, 291), Bonn mirror.
 
+The geometries in `ACONFstructures/` are not ferric's work and are not under
+ferric's licence: they are the Grimme group's, published under CC BY 4.0, and
+redistributing them asks for that credit. See
+[`ACONFstructures/LICENSE.md`](ACONFstructures/LICENSE.md), which also records
+how they were matched against the published set.
+
 ## Run
 
 ```
@@ -76,19 +82,19 @@ a code error. A larger basis (cc-pVTZ/aug-cc-pVTZ) would tighten it.
 
 ## Result (RS-MP2-RPA / cc-pVDZ, ferric, 2026-06-10)
 
-ω-scan (Δ-form, `rs_mp2_rpa`): 15/15 reactions vs CCSD(T)/CBS, cc-pVDZ / cc-pVDZ-RI,
+ω-scan (`lr-rings`, `rs_mp2_rpa`): 15/15 reactions vs CCSD(T)/CBS, cc-pVDZ / cc-pVDZ-RI,
 full-rank dRPA (`trunc_thresh=0`), serial legs, OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=6.
 
 | Method | ω (Å⁻¹) | MAE | MD | RMSD | MAX (kcal/mol) |
 |---|---|---|---|---|---|
 | RI-MP2 | — | 0.129 | +0.094 | 0.187 | 0.512 |
-| RS-MP2-RPA (Δ-form) | 0.1 | 0.129 | +0.094 | 0.187 | 0.512 |
-| RS-MP2-RPA (Δ-form) | 0.2 | 0.129 | +0.094 | 0.187 | 0.512 |
-| RS-MP2-RPA (Δ-form) | 0.3 | 0.130 | +0.097 | 0.189 | 0.517 |
-| RS-MP2-RPA (Δ-form) | 0.42 | 0.135 | +0.113 | 0.201 | 0.545 |
-| RS-MP2-RPA (Δ-form) | 0.6 | 0.187 | +0.186 | 0.265 | 0.672 |
+| RS-MP2-RPA (`lr-rings`) | 0.1 | 0.129 | +0.094 | 0.187 | 0.512 |
+| RS-MP2-RPA (`lr-rings`) | 0.2 | 0.129 | +0.094 | 0.187 | 0.512 |
+| RS-MP2-RPA (`lr-rings`) | 0.3 | 0.130 | +0.097 | 0.189 | 0.517 |
+| RS-MP2-RPA (`lr-rings`) | 0.42 | 0.135 | +0.113 | 0.201 | 0.545 |
+| RS-MP2-RPA (`lr-rings`) | 0.6 | 0.187 | +0.186 | 0.265 | 0.672 |
 
-The Δ-form reproduces RI-MP2 exactly in the ω→0 limit (as the unit tests guarantee) and
+The `lr-rings` reproduces RI-MP2 exactly in the ω→0 limit (as the unit tests guarantee) and
 degrades monotonically with ω; at ω=0.6 Å⁻¹ the MD is +0.186 kcal/mol (under-binding).
 Alkane conformer energetics are short-range-dominated: MP2's long-range direct ring term
 is adequate here, and replacing it with screened dRPA only removes correlation binding.
@@ -97,5 +103,5 @@ the RI-MP2 baseline.
 
 The spec's pre-registered decisive success criterion — "RS-MP2-RPA beats plain MP2 MAE
 on dispersion-bound dimers (A24 subset)" — was subsequently run (see `../a24-subset/README.md`): at (a)DZ the falsifier
-fired, but at aug-cc-pVTZ the criterion is MET marginally (B 0.139 vs MP2
+fired, but at aug-cc-pVTZ the criterion is MET marginally (`lr-rings` 0.139 vs MP2
 0.143 kcal/mol at ω=0.42) via the π-overbinding mechanism.

@@ -8,10 +8,9 @@ panics when it holds no tables; a Python test relies on the conftest of
 that reads FERRIC_TERF_TABLE_DIR itself and returns when it is unset, or that
 branches on `is_ok()`, `is_err()` or `.ok()?`, passes in CI without running.
 
-This reads every non-ignored Rust `#[test]` (with the helper functions written
-before and between tests) and every tracked Python test file, and lists each
-place that names the variable next to one of those patterns. `#[ignore]`d
-probes and files gated on a cargo feature are left out: they run by hand.
+This reads every Rust file under crates/ with a `#[test]`, ignored ones
+included (the weekly job runs those), and every tracked Python test file, and
+lists each place that names the variable next to one of those patterns.
 
     python3 scripts/check_terf_tests_never_skip.py
 
@@ -20,7 +19,6 @@ Exit status 1, and `path:line` for each place, when any is found.
 
 from __future__ import annotations
 
-import itertools
 import re
 import subprocess
 import sys
@@ -61,36 +59,17 @@ def line_of(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
 
 
-def is_ignored(text: str, start: int) -> bool:
-    """`#[ignore` between this `#[test]` and its `fn`, or just above it."""
-    fn = text.find("fn ", start)
-    above = text[max(0, start - 160) : start].splitlines()[-2:]
-    return "#[ignore" in text[start:fn] or any("#[ignore" in a for a in above)
-
-
 def check_rust(path: Path) -> list[str]:
     text = path.read_text()
-    if VAR not in text or "#![cfg(feature" in text:
+    if VAR not in text or not TEST_ATTR.search(text):
         return []
-    starts = [m.start() for m in TEST_ATTR.finditer(text)]
-    # Chunks: the text before the first test, then each test with the code up to
-    # the next one. Ignored tests are skipped; their helpers go with them.
-    bounds = [0, *starts, len(text)]
-    has_live_test = any(not is_ignored(text, st) for st in starts)
-    found = []
-    for i, (a, b) in enumerate(itertools.pairwise(bounds)):
-        if i > 0 and is_ignored(text, a):
-            continue
-        if i == 0 and not has_live_test:
-            continue
-        hits = [m.start() for m in RUST_SKIP.finditer(text, a, b)]
-        for m in RUST_IS_ERR.finditer(text, a, b):
-            body = m.group("body")
-            ret, fallback = body.find("return"), body.find("set_var")
-            if ret >= 0 and (fallback < 0 or ret < fallback):
-                hits.append(m.start())
-        found += [f"{path.relative_to(REPO)}:{line_of(text, h)}" for h in hits]
-    return found
+    hits = [m.start() for m in RUST_SKIP.finditer(text)]
+    for m in RUST_IS_ERR.finditer(text):
+        body = m.group("body")
+        ret, fallback = body.find("return"), body.find("set_var")
+        if ret >= 0 and (fallback < 0 or ret < fallback):
+            hits.append(m.start())
+    return [f"{path.relative_to(REPO)}:{line_of(text, h)}" for h in hits]
 
 
 def check_python(path: Path) -> list[str]:

@@ -107,8 +107,9 @@ impl PyOpmp3Result {
         (self.inner.max_ov[0], self.inner.max_ov[1])
     }
     /// `None` for the exact method; for `local="amplitude-threshold"` a dict
-    /// with `scheme`, `eps`, `keep_fraction`, `integral_direct` (False),
-    /// `n_pairs`, `cg_iterations`, `cg_relres`, `lambda_boys`, the E3 values
+    /// with `scheme`, `eps`, `switch_ratio`, `fock_screen` (kappa or `None`), `lambda_boys`,
+    /// `keep_fraction`, `integral_direct` (False),
+    /// `n_pairs`, `cg_iterations`, `cg_relres`, the E3 values
     /// of the two routes (`e3`, `e3_2n1`) and, with `compute_reference=True`,
     /// `canonical` (the canonical correlation energies, keyed like
     /// [`Self::correlation`]).
@@ -117,11 +118,10 @@ impl PyOpmp3Result {
         let Some((lr, reference)) = &self.local else {
             return Ok(None);
         };
-        let d = crate::mp2::local_dict(py, lr.eps, lr.keep_fraction, false)?;
+        let d = crate::mp2::local_dict(py, (lr.eps, lr.maps()), lr.keep_fraction, false)?;
         d.set_item("n_pairs", lr.n_pairs)?;
         d.set_item("cg_iterations", lr.cg_iterations.to_vec())?;
         d.set_item("cg_relres", lr.cg_relres.to_vec())?;
-        d.set_item("lambda_boys", lr.lambda_boys.lambda)?;
         d.set_item("e3", lr.opmp3.e3.total())?;
         d.set_item("e3_2n1", lr.e3_2n1)?;
         if let Some(c) = reference {
@@ -148,7 +148,7 @@ impl PyOpmp3Result {
 /// `auxbasis=None` runs exact four-centre integrals (the paper's choice).
 /// `local="amplitude-threshold"` with `eps=` runs the local OP-MP3
 /// (`ferric_mp2::local_opmp3`; RI, closed shell) with the CLI `[local]`
-/// rules and defaults (`fock_screen`, `lambda_boys`, `virtual_space`).
+/// rules and defaults (`switch_ratio`, `fock_screen`, `lambda_boys`, `virtual_space`).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` / `run_rohf` (`run_dft` / `run_roks` for a functional reference) solves.
@@ -157,7 +157,7 @@ impl PyOpmp3Result {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, reference="hf", x_ss=None, auxbasis=None, frozen_core=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, local=None, eps=None, compute_reference=None, fock_screen=None, lambda_boys=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None))]
+#[pyo3(signature = (mol, basis_set, reference="hf", x_ss=None, auxbasis=None, frozen_core=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, local=None, eps=None, compute_reference=None, fock_screen=None, lambda_boys=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, switch_ratio=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_opmp3(
     py: Python<'_>,
@@ -181,6 +181,7 @@ pub(crate) fn run_opmp3(
     virtual_tau_loose: Option<f64>,
     virtual_solve_radius: Option<f64>,
     virtual_boys_tau: Option<f64>,
+    switch_ratio: Option<f64>,
 ) -> PyResult<PyOpmp3Result> {
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
@@ -192,6 +193,7 @@ pub(crate) fn run_opmp3(
         ferric_cli::LocalCfg {
             scheme: local,
             eps,
+            switch_ratio,
             reference: compute_reference,
             fock_screen,
             virtual_space,
@@ -254,13 +256,17 @@ pub(crate) fn run_opmp3(
         reference_certificate(mol, &scf, &opmp3_scf_config(&config), &basis_set.inner);
     let aux_name = auxbasis.map(|a| a.inner.name.as_str());
     let certificate_data = match (&local_run, aux_name) {
-        (Some((lr, _)), Some(a)) => ferric_mp2::certificate::local_opmp3_certificate(
-            &reference_cert,
-            a,
-            config.frozen_core,
-            x,
-            lr.eps,
-            lr.keep_fraction,
+        (Some((lr, _)), Some(a)) => ferric_mp2::certificate::with_localization(
+            ferric_mp2::certificate::local_opmp3_certificate(
+                &reference_cert,
+                a,
+                config.frozen_core,
+                x,
+                lr.eps,
+                lr.keep_fraction,
+            ),
+            &lr.maps(),
+            &lr.lambda_boys,
         ),
         _ => ferric_mp2::certificate::opmp3_certificate(
             &reference_cert,

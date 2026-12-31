@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Locate the B-formulation MAE minimum in r0 at aug-cc-pVQZ, CP-corrected.
 
-Reads the committed `out/*_aqz_terfr0_*.out` sweep (terf split, B / delta-lr),
+Reads the committed `out/*_aqz_terfr0_*.out` sweep (terf split, lr-rings, the `_B` files),
 forms counterpoise-corrected interaction energies, computes the MAE against the
 A24 CCSD(T)/CBS reference, and fits a natural cubic spline in r0 to locate the
 minimum.
@@ -19,6 +19,9 @@ import re
 import sys
 from collections import defaultdict
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import rs_mp2_rpa_names as names  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "out"
@@ -64,7 +67,7 @@ def collect():
         r0 = float(r0s.replace("p", "."))
         t = p.read_text()
         tot = grab(t, "Total energy")
-        b = grab(t, "E_corr Δ-form (B)")
+        b = names.corr_energy(t, "lr-rings")
         if tot is None or b is None:
             continue  # failed/incomplete run
         data[r0][sysname][frag] = tot

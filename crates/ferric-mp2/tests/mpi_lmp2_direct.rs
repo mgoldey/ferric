@@ -32,14 +32,22 @@
 #![cfg(feature = "mpi")]
 
 use ferric_core::basis;
+use ferric_core::exec::WorkerWidth;
+use ferric_core::memory::pool;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config;
-use ferric_mp2::lmp2_direct::{amplitude_lmp2_direct, DirectConfig};
+use ferric_mp2::lmp2_amplitude::{checked_vvhv, hylleraas_energy, localized_spaces};
+use ferric_mp2::lmp2_amplitude::{AmplitudeLmp2Config, AmplitudeLmp2Result};
+use ferric_mp2::lmp2_direct::{
+    amplitude_lmp2_direct, assemble_ragged_direct_local, DirectConfig, DirectStats,
+};
+use ferric_mp2::local_memory::with_storage_policy;
+use ferric_mp2::ragged::{solve_ragged_with, Ragged, RaggedShare};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_tensors::store::StoragePolicy;
 
 /// A `/proc/self/status` field in bytes.
 fn status_bytes(field: &str) -> usize {
@@ -54,8 +62,7 @@ fn vm_hwm() -> usize {
 
 /// Resets the high-water mark to the current resident set and returns it.
 /// The two runs share a process, so the second starts on whatever the
-/// allocator kept from the first (measured: ~1.7 GB after a one-rank run
-/// whose solve built the gather plan); its peak is only comparable as a
+/// allocator kept from the first; its peak is only comparable as a
 /// rise above this start.
 fn reset_hwm() -> usize {
     std::fs::write("/proc/self/clear_refs", "5").expect("clear_refs");
@@ -67,8 +74,8 @@ struct Case {
     ctx: ParallelContext,
     e_serial: f64,
     e_striped: f64,
-    groups_serial: usize,
-    groups_striped: usize,
+    pairs_serial: usize,
+    pairs_striped: usize,
     strips_serial: usize,
     strips_striped: usize,
     /// Strips built and (P|mn) shell triples evaluated by each run.
@@ -131,6 +138,17 @@ fn alkane(n: usize) -> Alkane {
     }
 }
 
+/// Maps with which the strips of octane take more than the pairs do, so a budget below
+/// the strips still runs.
+fn local_maps() -> DirectConfig {
+    DirectConfig {
+        aux_radius_bohr: 6.0,
+        virt_radius_bohr: Some(6.0),
+        ao_tail: 1e-3,
+        ..DirectConfig::production()
+    }
+}
+
 /// `alkane_<n>` / 6-31G / cc-pVDZ-RI at eps = 1e-4 with the production maps,
 /// striped over the world and then serial, on every rank.
 fn run_alkane(n: usize) -> Case {
@@ -163,8 +181,8 @@ fn run_alkane(n: usize) -> Case {
         ctx,
         e_serial: serial.e_corr,
         e_striped: striped.e_corr,
-        groups_serial: st_serial.n_pair_groups,
-        groups_striped: st_striped.n_pair_groups,
+        pairs_serial: st_serial.n_pairs_here,
+        pairs_striped: st_striped.n_pairs_here,
         strips_serial: st_serial.strip_bytes_total,
         strips_striped: st_striped.strip_bytes_total,
         built_serial: st_serial.n_strips_built,
@@ -191,7 +209,7 @@ fn run_alkane(n: usize) -> Case {
         );
     }
     eprintln!(
-        "[alkane_{n}] rank {}/{}: e_corr serial {:.15} striped {:.15} diff {:.3e} | groups \
+        "[alkane_{n}] rank {}/{}: e_corr serial {:.15} striped {:.15} diff {:.3e} | pairs \
          {}/{} | strips {:.1}/{:.1} MiB | peak RSS {:.0}/{:.0} MiB, rise above start \
          {:.0}/{:.0} MiB (striped/serial)",
         ctx.rank,
@@ -199,8 +217,8 @@ fn run_alkane(n: usize) -> Case {
         case.e_serial,
         case.e_striped,
         (case.e_striped - case.e_serial).abs(),
-        case.groups_striped,
-        case.groups_serial,
+        case.pairs_striped,
+        case.pairs_serial,
         mb(case.strips_striped),
         mb(case.strips_serial),
         mb(case.hwm_striped),
@@ -212,7 +230,7 @@ fn run_alkane(n: usize) -> Case {
 }
 
 /// The checks every case must pass: striped == serial to rounding on every
-/// rank, the ranks agree, and their groups together are the serial groups.
+/// rank, the ranks agree, and their pairs together are the serial pairs.
 fn check(case: &Case) {
     let Case { ctx, .. } = *case;
     assert!(
@@ -229,14 +247,14 @@ fn check(case: &Case) {
         ctx.rank
     );
     if ctx.size > 1 {
-        // The stripe was on: this rank fitted a strict share of the groups
+        // The stripe was on: this rank fitted a strict share of the pairs
         // and built no more strip than the serial run.
         assert!(
-            case.groups_striped < case.groups_serial,
-            "rank {}: fitted {} of {} groups, so nothing was striped",
+            case.pairs_striped < case.pairs_serial,
+            "rank {}: has {} of {} pairs, so nothing was striped",
             ctx.rank,
-            case.groups_striped,
-            case.groups_serial
+            case.pairs_striped,
+            case.pairs_serial
         );
         assert!(
             case.strips_striped <= case.strips_serial,
@@ -246,7 +264,7 @@ fn check(case: &Case) {
             case.strips_serial
         );
     } else {
-        assert_eq!(case.groups_striped, case.groups_serial);
+        assert_eq!(case.pairs_striped, case.pairs_serial);
         assert_eq!(case.strips_striped, case.strips_serial);
         assert_eq!(case.e_striped.to_bits(), case.e_serial.to_bits());
     }
@@ -259,9 +277,9 @@ fn check(case: &Case) {
         "ranks disagree on the striped energy by {:.3e} Ha",
         hi - lo
     );
-    // Every rank's groups together are the serial groups.
+    // Every rank's pairs together are the serial pairs.
     let mut totals = [
-        case.groups_striped as f64,
+        case.pairs_striped as f64,
         case.built_striped as f64,
         case.triples_striped as f64,
     ];
@@ -279,10 +297,10 @@ fn check(case: &Case) {
         );
     }
     if ctx.world().is_some() {
-        assert_eq!(totals[0] as usize, case.groups_serial);
+        assert_eq!(totals[0] as usize, case.pairs_serial);
         // Strip ownership: every aux-shell task of the serial build has ONE
         // owner, so the shell triples summed over the ranks are the serial
-        // count exactly; each rank holds only the strips its own groups read
+        // count exactly; each rank holds only the strips its own pairs read
         // (never more than the serial run), and together they hold every one.
         assert!(case.built_striped <= case.built_serial);
         if ctx.size > 1 {
@@ -295,8 +313,7 @@ fn check(case: &Case) {
     }
 }
 
-/// Octane: long enough that the pair domains differ, so there are several
-/// domain groups to stripe.
+/// Octane: long enough that the aux domains differ.
 #[test]
 fn mpi_lmp2_direct_striped_matches_serial_octane() {
     let _serial = one_at_a_time();
@@ -385,6 +402,7 @@ fn mpi_lmp2_direct_one_rank_fails_octane() {
     let injecting = ctx.rank + 1 == ctx.size;
     for at in [
         FailPoint::Preflight,
+        FailPoint::StripPass,
         FailPoint::Fits,
         FailPoint::Gather,
         FailPoint::Solve,
@@ -423,6 +441,49 @@ fn mpi_lmp2_direct_one_rank_fails_octane() {
         );
         assert!(all, "{at:?}: some rank did not report the failure");
     }
+}
+
+/// A `FERRIC_STORAGE` that only the last rank cannot read: every rank must return an
+/// error, and that rank the one that names the variable. Without a vote on it the ranks
+/// reach different collectives.
+#[test]
+fn mpi_lmp2_direct_one_rank_misreads_the_storage_policy() {
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let a = alkane(4);
+    let cfg = AmplitudeLmp2Config::production(1e-3, 4, None);
+    let maps = DirectConfig {
+        mpi: Some(ctx),
+        ..DirectConfig::production()
+    };
+    let misread = ctx.rank + 1 == ctx.size;
+    let before = std::env::var("FERRIC_STORAGE").ok();
+    let dog = Watchdog::arm(120, "one rank misreads the storage policy");
+    if misread {
+        std::env::set_var("FERRIC_STORAGE", "nonsense");
+    }
+    let res = amplitude_lmp2_direct(
+        &a.mol,
+        &a.obs,
+        &a.obs_bs,
+        &a.dfbs,
+        Operator::coulomb(),
+        &a.rhf,
+        &cfg,
+        &maps,
+    );
+    match before {
+        Some(v) => std::env::set_var("FERRIC_STORAGE", v),
+        None => std::env::remove_var("FERRIC_STORAGE"),
+    }
+    let err = res.err().map(|e| e.to_string());
+    eprintln!("[policy] rank {}/{}: {err:?}", ctx.rank, ctx.size);
+    let named = |e: &String| !misread || e.contains("FERRIC_STORAGE");
+    let mine = err.as_ref().is_some_and(named);
+    let all = ctx.all_true(mine, "test: mine");
+    dog.disarm();
+    assert!(mine, "rank {}: got {err:?}", ctx.rank);
+    assert!(all, "some rank did not report the policy");
 }
 
 /// The strip exchange's rounds are planned from a stage-3 budget that can
@@ -497,6 +558,211 @@ fn mpi_lmp2_direct_rank_dependent_exchange_budget_octane() {
     }
 }
 
+/// `alkane_<n>` at a loose eps, with the maps `base`, on every rank of the world.
+fn loose_run(
+    (a, n): (&Alkane, usize),
+    base: DirectConfig,
+    (policy, budget): (StoragePolicy, usize),
+) -> (AmplitudeLmp2Result, DirectStats) {
+    let maps = DirectConfig {
+        mpi: Some(ParallelContext::default()),
+        ..base
+    };
+    let cfg = AmplitudeLmp2Config::production(3e-2, n, Some(budget));
+    let op = Operator::coulomb();
+    let go = || amplitude_lmp2_direct(&a.mol, &a.obs, &a.obs_bs, &a.dfbs, op, &a.rhf, &cfg, &maps);
+    with_storage_policy(policy, go).unwrap()
+}
+
+/// The ranks may keep the strips of the occupied gate in different places: here
+/// the last rank has an ample budget and the others one that sends them to disk
+/// in parts, each of a pass of its own. All vote for these passes, make the same collective
+/// calls and agree with the run whose ranks all have the ample budget. Each rank's
+/// stores say where its strips were, so the test fails if they did not differ; the
+/// results say on every rank that some were on disk. In octane both of two ranks have
+/// strips to divide, so without the vote they make different calls; in butane the first
+/// has hardly any.
+#[test]
+fn mpi_lmp2_direct_ranks_place_their_strips_differently() {
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let last = ctx.rank + 1 == ctx.size;
+    for (n, base) in [(4, DirectConfig::production()), (8, local_maps())] {
+        let dog = Watchdog::arm(240, "rank-dependent place of the strips");
+        let a = alkane(n);
+        let run = |budget| loose_run((&a, n), base.clone(), (StoragePolicy::Auto, budget));
+        let ample = 1usize << 40;
+        let (want, st) = run(ample);
+        let m = st.memory;
+        let part = m.strips_bytes / 4 * 3;
+        let tight = match ctx.size > 1 && n == 4 {
+            true => 2 * (m.strips_bytes + m.metric_bytes) + part,
+            false => part,
+        };
+        let budget = if last && ctx.size > 1 { ample } else { tight };
+        let ((got, st_got), stores) = ferric_tensors::store::trace::record(|| run(budget));
+        let here = stores.iter().any(|p| p.what.contains("RI strips"));
+        eprintln!(
+            "[place] C{n} rank {}/{}: passes {} -> {}, on disk {} -> {}, energy off by {:.1e}",
+            ctx.rank,
+            ctx.size,
+            st.n_strip_passes,
+            st_got.n_strip_passes,
+            st.strips_on_disk,
+            st_got.strips_on_disk,
+            (got.e_corr - want.e_corr).abs()
+        );
+        dog.disarm();
+        assert_eq!((st.n_strip_passes, st.strips_on_disk), (1, false));
+        assert!(st_got.n_strip_passes > 1, "one rank's no is every rank's");
+        assert_eq!(here, !last || ctx.size == 1, "{stores:?}");
+        assert!(st_got.strips_on_disk, "one rank's disk is in every result");
+        assert!((got.e_corr - want.e_corr).abs() < 1e-10);
+    }
+}
+
+/// The last rank keeps its strips in memory and the others may use the disk. Main's
+/// budget for butane, twice the strips and the metric, holds them all. In octane the
+/// budget is below the strips and the metric, and only the last rank goes over it, because
+/// its scratch disk fails: every rank's record says so, with that rank's figures. (In
+/// butane the metric and one pair take more than the strips.)
+#[test]
+fn mpi_lmp2_direct_one_rank_over_its_budget_is_in_every_record() {
+    use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
+    use ferric_tensors::store::scratch::set_scratch_dir;
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let dog = Watchdog::arm(300, "one rank over its budget");
+    let last = ctx.rank + 1 == ctx.size;
+    let run = |a: &Alkane, n, base, policy, budget| loose_run((a, n), base, (policy, budget));
+    let a = alkane(4);
+    let (base, st) = run(
+        &a,
+        4,
+        DirectConfig::production(),
+        StoragePolicy::Auto,
+        1 << 40,
+    );
+    let mains = 2 * (st.memory.strips_bytes + st.memory.metric_bytes);
+    let policy = match last {
+        true => StoragePolicy::Memory,
+        false => StoragePolicy::Auto,
+    };
+    let (got, _) = run(&a, 4, DirectConfig::production(), policy, mains);
+    assert!((got.e_corr - base.e_corr).abs() < 1e-10);
+
+    let a = alkane(8);
+    let (base, st) = run(&a, 8, local_maps(), StoragePolicy::Auto, 1 << 40);
+    // the metric is not divided over the ranks: of three, the last cannot hold it and one
+    // pair in three quarters of its strips
+    let tight = st.memory.strips_bytes + st.memory.metric_bytes / 2;
+    if last {
+        set_scratch_dir(Some("/nonexistent-scratch".into()));
+    }
+    pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 40));
+    let (got, st_got) = run(&a, 8, local_maps(), StoragePolicy::Auto, tight);
+    set_scratch_dir(None);
+    let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
+    pool::clear_global();
+    let said = said.and_then(|c| c.fitted);
+    eprintln!("[over] rank {}/{}: {said:?}", ctx.rank, ctx.size);
+    dog.disarm();
+    let said = said.expect("not in this rank's record");
+    let of = match ctx.size {
+        1 => "in memory, because".to_string(),
+        n => format!("in memory on rank {} of {n}, because", n - 1),
+    };
+    assert!(said.contains(&of), "{said}");
+    assert_eq!(st_got.strips_on_disk, ctx.size > 1);
+    assert!((got.e_corr - base.e_corr).abs() < 1e-10);
+}
+
+/// The strips of a rank have the virtuals of the partners it has, and those of a run with the
+/// pair gate the virtuals of the pairs that are kept. The estimates of the integrals sum over
+/// neither, so one energy comes out on every number of ranks where the gate drops pairs.
+#[test]
+fn mpi_lmp2_direct_estimates_do_not_follow_the_ranks() {
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let dog = Watchdog::arm(300, "the estimates on every number of ranks");
+    let a = alkane(12);
+    for eps in [1e-2, 3e-3, 1e-3] {
+        let cfg = AmplitudeLmp2Config {
+            pair_gate_cal: Some(5.6),
+            ..AmplitudeLmp2Config::production(eps, 12, None)
+        };
+        let run = |mpi| {
+            let maps = DirectConfig {
+                mpi,
+                ..local_maps()
+            };
+            let op = Operator::coulomb();
+            amplitude_lmp2_direct(&a.mol, &a.obs, &a.obs_bs, &a.dfbs, op, &a.rhf, &cfg, &maps)
+                .unwrap()
+                .0
+        };
+        let (striped, serial) = (run(Some(ctx)), run(None));
+        let off = striped.e_corr - serial.e_corr;
+        eprintln!(
+            "[ranks] rank {} of {}, eps {eps:.0e}: {} pairs gated, off by {off:.1e}",
+            ctx.rank, ctx.size, serial.n_pairs_gated
+        );
+        assert!(serial.n_pairs_gated > 0);
+        assert!(off.abs() < 1e-10, "{off:.1e}");
+    }
+    dog.disarm();
+}
+
+/// The first rank alone keeps its strips in memory (`storage = "memory"`) and has no room
+/// for its fits beside them: it makes the integrals of its pairs first, in blocks of
+/// occupieds, and its strips go with them. Its pairs have partners without a pair of their
+/// own on that rank. A disk that fails takes the same order; the unit test
+/// `rows_of_integrals_need_few_fits_and_move_no_bit` has both.
+#[test]
+fn mpi_lmp2_direct_first_rank_makes_its_integrals_first() {
+    use ferric_core::memory::choices::snapshot;
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let first = ctx.rank == 0;
+    let dog = Watchdog::arm(300, "integrals first on the first rank");
+    let a = alkane(8);
+    let ample = (StoragePolicy::Auto, 1 << 40);
+    // the estimated gate makes fewer integrals, which may fit in one block
+    for (exact_gate, order) in [
+        (true, "blocks of occupied orbitals"),
+        (false, "made again for"),
+    ] {
+        let maps = || DirectConfig {
+            exact_gate,
+            ..local_maps()
+        };
+        let (base, st) = loose_run((&a, 8), maps(), ample);
+        // room for the integrals where the strips were
+        let budget = st.memory.metric_bytes + 2 * st.memory.strips_bytes;
+        pool::install_global(pool::MemoryPool::with_capacity_bytes(1 << 40));
+        let at = match first {
+            true => (StoragePolicy::Memory, budget),
+            false => ample,
+        };
+        let (got, st) = loose_run((&a, 8), maps(), at);
+        let said = snapshot().into_iter().find(|c| c.site == "lmp2-local-fits");
+        pool::clear_global();
+        let said = said.map(|c| c.chosen);
+        eprintln!(
+            "[first] rank {} of {}, exact {exact_gate}: {budget} B, off by {:.1e}, {} fits \
+             made, {said:?}",
+            ctx.rank,
+            ctx.size,
+            got.e_corr - base.e_corr,
+            st.n_fit_solves
+        );
+        let ordered = said.is_some_and(|s| s.contains(order) && !s.contains("every tile"));
+        assert_eq!(ordered, first, "exact {exact_gate}");
+        assert!((got.e_corr - base.e_corr).abs() < 1e-10);
+    }
+    dog.disarm();
+}
+
 /// Stage-3 scratch cap small enough that one aux shell's block of the strip
 /// exchange (the planner's indivisible unit) is over it on some rank.
 const TINY_SCRATCH: usize = 1024;
@@ -542,7 +808,7 @@ fn mpi_lmp2_direct_exchange_floor_over_scratch_octane() {
             &a.dfbs,
             Operator::coulomb(),
             &spaces,
-            cfg.eps,
+            cfg.cutoff(),
             1.0,
             cfg.pair_gate_cal,
             d,
@@ -600,4 +866,75 @@ fn mpi_lmp2_direct_exchange_floor_over_scratch_octane() {
         all_gated,
         "the memory budget admits one aux shell's block over the scratch cap"
     );
+}
+
+/// `rg` with every pair (i, j) on the rank `owner(i + j)`, the
+/// other blocks hollow, as the striped assembly leaves them.
+fn shared(rg: &Ragged, ctx: ParallelContext, owner: impl Fn(usize) -> usize) -> Ragged {
+    let mut rg = rg.clone();
+    let mine = |i: usize, j: usize| owner(i + j) == ctx.rank;
+    let owned: Vec<bool> = rg.pairs.iter().map(|pb| mine(pb.i, pb.j)).collect();
+    for (pb, _) in rg.pairs.iter_mut().zip(&owned).filter(|(_, &own)| !own) {
+        pb.j_blk = ndarray::Array2::zeros((0, 0));
+    }
+    rg.share = Some(RaggedShare { ctx, owned });
+    rg
+}
+
+/// The pair system of n-butane at ε = 1e-4 and its occupied Fock block, whole on
+/// every rank.
+fn butane_system() -> (Ragged, ndarray::Array2<f64>) {
+    let a = alkane(4);
+    let (vvhv, _) = checked_vvhv(&a.mol, &a.obs, &a.obs_bs, &a.rhf, "test").unwrap();
+    let spaces = localized_spaces(&a.mol, &a.obs, &a.rhf, 4, &vvhv).unwrap();
+    let (op, maps) = (Operator::coulomb(), production_maps());
+    let (rg, _, _) =
+        assemble_ragged_direct_local(&a.mol, &a.obs, &a.dfbs, op, &spaces, 1e-4, 1.0, None, &maps)
+            .unwrap();
+    (rg, spaces.f_oo.clone())
+}
+
+/// The ranks agree with the solve of one rank, at 1e-11: with the pairs spread
+/// over the ranks, with every pair on rank 0, so that the others hold no block,
+/// and with a process pool that holds one worker of the products on every rank
+/// but the first, which may move no collective call.
+#[test]
+fn mpi_lmp2_direct_ranks_agree_on_the_solve_butane() {
+    let _serial = one_at_a_time();
+    let ctx = ParallelContext::default();
+    let dog = Watchdog::arm(240, "solves over pairs of several ranks");
+    let (rg, f_oo) = butane_system();
+    let solve = |rg: &Ragged| {
+        let b = solve_ragged_with(rg, &f_oo, 1e-11, 200, 0.0).unwrap();
+        assert!(b.solve.converged && b.solve.iterations > 3);
+        let e = hylleraas_energy(rg, &f_oo, b.plan(), &b.solve.t).unwrap();
+        let unplanned = hylleraas_energy(rg, &f_oo, None, &b.solve.t).unwrap();
+        assert!((e - unplanned).abs() < 1e-12);
+        (b.solve.t, e)
+    };
+    let (t, e) = solve(&rg);
+    for (spread, narrow) in [(true, false), (false, false), (true, true), (false, true)] {
+        let owner = |ij: usize| if spread { ij % ctx.size } else { 0 };
+        if narrow && ctx.rank > 0 {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(1));
+            let left = WorkerWidth::beside_live(8, 0, None);
+            assert_eq!(left.width, 1, "the pool does not narrow the products");
+        }
+        let (got, e_got) = solve(&shared(&rg, ctx, owner));
+        pool::clear_global();
+        let off = got
+            .iter()
+            .zip(&t)
+            .map(|(x, y)| (x - y).iter().fold(0.0f64, |m, d| m.max(d.abs())));
+        let off = off.fold(0.0f64, f64::max);
+        eprintln!(
+            "[agree] rank {}/{} spread {spread}: amplitudes off by {off:.1e}, energy by {:.1e}",
+            ctx.rank,
+            ctx.size,
+            (e_got - e).abs()
+        );
+        assert!(off < 1e-11, "rank {}: {off:.1e}", ctx.rank);
+        assert!((e_got - e).abs() < 1e-11);
+    }
+    dog.disarm();
 }

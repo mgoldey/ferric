@@ -1056,8 +1056,8 @@ fn fill_amat_in(
 ///
 /// Serial and Parallel perform the same floating-point operations in the same
 /// order: same batches, same fixed reduction groups, each group accumulated in
-/// ascending batch order, groups summed in ascending order. With the default
-/// `FERRIC_BLAS_THREADS` (unset ⇒ 1) the two are therefore bit-identical, so
+/// ascending batch order, groups summed in ascending order. With no BLAS thread
+/// setting (one BLAS thread in a one-thread pool) the two are therefore bit-identical, so
 /// the energy is bit-identical for EVERY rayon thread count (pinned by
 /// `serial_and_parallel_execution_are_bit_identical`). With
 /// `FERRIC_BLAS_THREADS=N>1` AND a one-thread rayon pool, the per-batch GEMMs
@@ -1075,13 +1075,33 @@ pub(crate) struct Exec {
     mixed_vxc: bool,
 }
 
+/// BLAS threads of the serial mode: the width the user chose, as it is; else
+/// the serial default, or the process baseline when the user raised that
+/// (`OPENBLAS_NUM_THREADS`), whichever is larger.
+fn serial_pool_blas_threads() -> usize {
+    pick_serial_pool_blas_threads(
+        ferric_core::blas_threads::serial_blas_threads_is_explicit(),
+        ferric_integrals::blas_threads::opt_in_blas_threads(),
+        ferric_core::blas_threads::baseline_blas_threads(),
+    )
+}
+
+/// The rule of [`serial_pool_blas_threads`], free of process state.
+fn pick_serial_pool_blas_threads(explicit: bool, opt_in: usize, baseline: usize) -> usize {
+    if explicit {
+        opt_in
+    } else {
+        opt_in.max(baseline)
+    }
+}
+
 impl Exec {
     /// The mode for a call made from the current thread (see `Exec`).
     pub(crate) fn auto() -> Self {
         if rayon::current_thread_index().is_none() && rayon::current_num_threads() == 1 {
             Self {
                 serial: true,
-                blas: ferric_integrals::blas_threads::opt_in_blas_threads(),
+                blas: serial_pool_blas_threads(),
                 mixed_vxc: false,
             }
         } else {
@@ -2310,6 +2330,16 @@ impl ScreenedGrid {
 
 #[cfg(test)]
 mod tests {
+    /// A width the user chose is used as it is, a 1 included (the baseline
+    /// of 4 must not raise it); the default follows the baseline up.
+    #[test]
+    fn an_explicit_serial_width_is_not_raised_to_the_baseline() {
+        assert_eq!(super::pick_serial_pool_blas_threads(true, 1, 4), 1);
+        assert_eq!(super::pick_serial_pool_blas_threads(true, 2, 4), 2);
+        assert_eq!(super::pick_serial_pool_blas_threads(false, 1, 4), 4);
+        assert_eq!(super::pick_serial_pool_blas_threads(false, 6, 4), 6);
+    }
+
     use super::*;
 
     fn lcg_points(n: usize, seed: u64) -> Vec<[f64; 3]> {

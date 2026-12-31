@@ -16,14 +16,19 @@ use crate::frozen_core::FrozenCoreArg;
 use crate::{PyBasisSet, PyRhfResult};
 use ferric_core::FerricError;
 use ferric_integrals::oneelectron;
+use ferric_mp2::cutoff::{Cutoff, Switch};
 use ferric_mp2::lmp2_amplitude::{checked_vvhv, localized_spaces_lambda, LocalizedSpaces};
 use ferric_mp2::local_memory::LocalShapes;
 use ferric_mp2::local_pairs::{
     canonical_rotations, dressed_local_factor, PairSystem, PairValues, Place,
 };
+use ferric_mp2::ragged;
 use ferric_tensors::store::Tier;
-use ndarray::{s, Array2};
-use numpy::{PyArray1, PyArray2, PyArray4, PyReadonlyArray2, PyReadonlyArray4};
+use ndarray::{s, Array2, Array4};
+use numpy::{
+    PyArray1, PyArray2, PyArray4, PyArrayDyn, PyReadonlyArray2, PyReadonlyArray4,
+    PyReadonlyArrayDyn,
+};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::sync::Arc;
@@ -260,6 +265,10 @@ impl PyLocalPairs {
     }
 }
 
+fn cutoff(eps: f64, ratio: f64) -> Cutoff {
+    Cutoff { eps, ratio }
+}
+
 fn matrix(a: &PyReadonlyArray2<'_, f64>) -> Array2<f64> {
     a.as_array().as_standard_layout().into_owned()
 }
@@ -292,38 +301,44 @@ impl PyLocalPairs {
     /// The pattern the local drivers use at threshold `eps`: `(i, j, a, b)` is
     /// kept when `|(ia|jb)| > eps` or `|(ib|ja)| > eps` for the integrals of
     /// the dressed factor `b` `(rows, n_occ*n_vir)`; `eps=0` keeps everything.
+    /// With `switch_ratio > 1` the cutoff is the smooth one of the drivers: every
+    /// element down to `eps / switch_ratio` is kept, and those below `eps` have a
+    /// level shift `D (1/w^2 - 1)`, `w` their weight, in `matvec` and `solve`.
     #[staticmethod]
+    #[pyo3(signature = (f_oo, f_vv, b, eps, switch_ratio=1.0))]
     fn from_factor(
         py: Python<'_>,
         f_oo: PyReadonlyArray2<'_, f64>,
         f_vv: PyReadonlyArray2<'_, f64>,
         b: PyReadonlyArray2<'_, f64>,
         eps: f64,
+        switch_ratio: f64,
     ) -> PyResult<Self> {
         let (f_oo, f_vv, b) = (matrix(&f_oo), matrix(&f_vv), b.as_array());
-        py.detach(|| PairSystem::from_factor(b, f_oo, f_vv, eps, None))
+        py.detach(|| PairSystem::from_factor(b, f_oo, f_vv, cutoff(eps, switch_ratio), None))
             .map(Self::wrap)
             .map_err(pair_err)
     }
     /// `from_factor` with the factor of `operator` (`omega` in Bohr^-1, `r0`
     /// in Bohr) in `spaces`. terf is refused: threshold its integrals with
-    /// `with_threshold`.
+    /// `with_threshold`. Under a smooth cutoff the hard virtuals of an atom that
+    /// are close in energy share it, as in the drivers.
     #[staticmethod]
-    #[pyo3(signature = (spaces, aux, eps, operator="coulomb", omega=None, r0=None))]
+    #[pyo3(signature = (spaces, aux, eps, operator="coulomb", omega=None, r0=None, switch_ratio=1.0))]
     fn from_operator(
-        py: Python<'_>,
         spaces: &Bound<'_, PyLocalizedSpaces>,
         aux: &PyBasisSet,
         eps: f64,
         operator: &str,
         omega: Option<f64>,
         r0: Option<f64>,
+        switch_ratio: f64,
     ) -> PyResult<Self> {
         let _pool = crate::memory_scope::enter(None);
-        let sp = spaces.get();
+        let (py, sp) = (spaces.py(), spaces.get());
         let b = sp.dressed(py, aux, (operator, omega, r0), None)?;
-        let (f_oo, f_vv) = (sp.sp.f_oo.clone(), sp.sp.f_vv.clone());
-        py.detach(|| PairSystem::from_factor(b.view(), f_oo, f_vv, eps, None))
+        let cut = cutoff(eps, switch_ratio);
+        py.detach(|| PairSystem::from_spaces(b.view(), &sp.sp, cut, None))
             .map(Self::wrap)
             .map_err(pair_err)
     }
@@ -464,21 +479,6 @@ impl PyLocalPairs {
         let x = &x.get().x;
         self.run(py, |s, at| s.project(x, at))
     }
-    /// The weights of a smooth cutoff on the values `x`: 0 where the root mean
-    /// square `g` of `x_ij[a,b]` and `x_ij[b,a]` is at most `eps`, 1 from
-    /// `ratio * eps` on, and `u^3 (10 - 15 u + 6 u^2)` with `u = ln(g/eps) /
-    /// ln(ratio)` in between. `eps > 0` and `ratio > 1`, ValueError otherwise.
-    /// `x` must have `x_ji = x_ij^T` for weights `solve` can use.
-    fn switch_weights(
-        &self,
-        py: Python<'_>,
-        x: &Bound<'_, PyPairBlocks>,
-        eps: f64,
-        ratio: f64,
-    ) -> PyResult<PyPairBlocks> {
-        let x = &x.get().x;
-        self.run(py, |s, at| s.switch_weights(x, eps, ratio, at))
-    }
     /// `P A x`: `(A x)_ij = F_vv x_ij + x_ij F_vv - sum_k (F_ik x_kj + x_ik
     /// F_kj)` on the pattern, positive definite (`eps_a + eps_b - eps_i -
     /// eps_j` in canonical orbitals).
@@ -486,51 +486,33 @@ impl PyLocalPairs {
         let x = &x.get().x;
         self.run(py, |s, at| s.matvec(x, at))
     }
-    /// `(w A w + (1 - w^2) D) x` with the `weights` `w` of `switch_weights`, `A`
-    /// the operator of `matvec` and `D` the diagonal orbital-energy differences.
-    fn matvec_switched(
-        &self,
-        py: Python<'_>,
-        x: &Bound<'_, PyPairBlocks>,
-        weights: &Bound<'_, PyPairBlocks>,
-    ) -> PyResult<PyPairBlocks> {
-        let (x, w) = (&x.get().x, &weights.get().x);
-        self.run(py, |s, at| s.matvec_switched(x, Some(w), at))
-    }
     /// `t` with `P A P t = rhs` (no sign is added: MP2 amplitudes are
     /// `solve(-1 * j)`), by the local drivers' preconditioned CG to `|r| <
     /// rtol |rhs|`; the right-hand side may have any symmetry or none. Returns
     /// `(t, info)`, `info` with `converged`, `iterations`, `relres`, `kappa`
-    /// (a lower bound on the preconditioned condition number),
-    /// `flops_per_matvec` (multiply-adds of one iteration) and `matvec`
-    /// (`"planned"` or `"indexed"`, the same bits). Running out of `max_iter`
-    /// does not raise: check `info["converged"]`.
-    ///
-    /// With `weights` `w` (`switch_weights`; values in [0, 1]) the operator is
-    /// `matvec_switched`: for integrals `j`, `y = solve(j.times(w),
-    /// weights=w)` gives the amplitudes `y.times(w)`. An element with `w = 0` is
-    /// decoupled, so it leaves the pattern without a step in the energy.
-    #[pyo3(signature = (rhs, rtol=1e-10, max_iter=200, weights=None))]
+    /// (a lower bound on the preconditioned condition number) and `matvec`
+    /// (`"halved"`: one block per pair). A `rhs` without `x_ji = x_ij^T` takes
+    /// two solves, for its even and its odd part, each to its share of the
+    /// tolerance; `iterations` is that of the longer one. Running out of `max_iter` does not raise: check
+    /// `info["converged"]`.
+    #[pyo3(signature = (rhs, rtol=1e-10, max_iter=200))]
     fn solve<'py>(
         &self,
         py: Python<'py>,
         rhs: &Bound<'py, PyPairBlocks>,
         rtol: f64,
         max_iter: usize,
-        weights: Option<&Bound<'py, PyPairBlocks>>,
     ) -> PyResult<(PyPairBlocks, Bound<'py, PyDict>)> {
         let _pool = crate::memory_scope::enter(self.at.gb);
         let (rhs, at) = (&rhs.get().x, self.at.place());
-        let w = weights.map(|w| &w.get().x);
         let (x, i) = py
-            .detach(|| self.sys.solve_switched(rhs, w, (rtol, max_iter), at))
+            .detach(|| self.sys.solve(rhs, rtol, max_iter, at))
             .map_err(pair_err)?;
         let d = PyDict::new(py);
         d.set_item("converged", i.converged)?;
         d.set_item("iterations", i.iterations)?;
         d.set_item("relres", i.relres)?;
         d.set_item("kappa", i.kappa)?;
-        d.set_item("flops_per_matvec", i.flops_per_matvec)?;
         d.set_item("matvec", i.path.as_str())?;
         Ok((PyPairBlocks { x, at: self.at }, d))
     }
@@ -589,13 +571,6 @@ impl PyPairBlocks {
             .map_err(pair_err)?;
         Ok(Self { x, at: self.at })
     }
-    /// `x_ij[a, b] w_ij[a, b]`, element by element, on one pattern.
-    fn times(&self, py: Python<'_>, w: &Bound<'_, PyPairBlocks>) -> PyResult<Self> {
-        let _pool = crate::memory_scope::enter(self.at.gb);
-        let (w, at) = (&w.get().x, self.at.place());
-        let x = py.detach(|| self.x.times(w, at)).map_err(pair_err)?;
-        Ok(Self { x, at: self.at })
-    }
     /// `sum x_ij[a,b] y_ij[a,b]` over the ordered pairs of one pattern.
     fn dot(&self, py: Python<'_>, other: &Bound<'_, PyPairBlocks>) -> PyResult<f64> {
         let y = &other.get().x;
@@ -629,9 +604,71 @@ impl PyPairBlocks {
     }
 }
 
-/// Register `LocalizedSpaces`, `LocalPairs` and `PairBlocks`.
+/// What the occupied off-diagonal Fock couplings add to integrals `x[i, j, a, b]`
+/// over localized orbitals: `n_ij = sum_{k != i} F_ik x_kj + sum_{k != j} F_kj
+/// x_ik`. Over the denominators it is the occupied gate of the smooth cutoff.
+#[pyfunction]
+fn occupied_couplings<'py>(
+    py: Python<'py>,
+    f_oo: PyReadonlyArray2<'py, f64>,
+    x: PyReadonlyArray4<'py, f64>,
+) -> PyResult<Bound<'py, PyArray4<f64>>> {
+    let (f_oo, x) = (matrix(&f_oo), x.as_array());
+    let (no, nj, nv, nb) = x.dim();
+    if f_oo.dim() != (no, no) || nj != no {
+        return Err(input_err(format!(
+            "f_oo is {:?} and x {:?}: want (no, no) and (no, no, na, nb)",
+            f_oo.dim(),
+            x.dim()
+        )));
+    }
+    let mut n = Array4::<f64>::zeros((no, no, nv, nb));
+    py.detach(|| {
+        for i in 0..no {
+            for j in 0..no {
+                let block = |k: usize, l: usize| x.slice_move(s![k, l, .., ..]);
+                n.slice_mut(s![i, j, .., ..])
+                    .assign(&ragged::occupied_couplings(&f_oo, (i, j), block));
+            }
+        }
+    });
+    Ok(PyArray4::from_owned_array(py, n))
+}
+
+/// The switch of the smooth locality maps, for each `x >= 0`:
+/// `s(ln(x/at)/ln(ratio))`, `s(u) = u^3 (10 - 15 u + 6 u^2)` on `[0, 1]`. 0 up to
+/// `at`, 1 from `ratio * at` on, two continuous derivatives.
+#[pyfunction]
+fn switch_weight<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArrayDyn<'py, f64>,
+    at: f64,
+    ratio: f64,
+) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+    if !(at > 0.0 && at.is_finite() && ratio > 1.0 && ratio.is_finite()) {
+        return Err(input_err(format!(
+            "want finite at > 0 and ratio > 1, got {at} and {ratio}"
+        )));
+    }
+    let w = x.as_array().mapv(|x| Switch { at, ratio }.weight(x));
+    Ok(PyArrayDyn::from_owned_array(py, w))
+}
+
+/// Register `LocalizedSpaces`, `LocalPairs`, `PairBlocks`,
+/// `occupied_couplings` and `switch_weight`.
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    register_classes(m)?;
+    register_cutoff_functions(m)
+}
+
+fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLocalizedSpaces>()?;
     m.add_class::<PyLocalPairs>()?;
     m.add_class::<PyPairBlocks>()
+}
+
+/// What a caller needs to form the gates and weights of the smooth cutoff.
+fn register_cutoff_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(occupied_couplings, m)?)?;
+    m.add_function(wrap_pyfunction!(switch_weight, m)?)
 }

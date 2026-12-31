@@ -9,12 +9,12 @@ There are two ways in. Most people want the first.
 
 ## Fastest: the prebuilt wheel
 
-Wheels are built for CPython 3.10–3.13 on Linux x86_64 (`manylinux_2_28`),
+Wheels are built for CPython 3.11–3.13 on Linux x86_64 (`manylinux_2_28`),
 macOS arm64 (macOS 11 or later) and Windows x86_64. PyPI releases up to
 0.1.0rc11 carry the Linux wheels only; later releases carry all three.
 Releases after 0.1.0rc12 carry one stable-ABI wheel per platform
-(`ferric-<version>-cp310-abi3-<platform>.whl`), which pip installs on CPython
-3.10 and every later version; each release is smoke-tested on 3.10–3.13.
+(`ferric-<version>-cp311-abi3-<platform>.whl`), which pip installs on CPython
+3.11 and every later version; each release is smoke-tested on 3.11–3.13.
 Earlier releases carry one wheel per CPython (`cp3NN-cp3NN`).
 
 | Platform | Wheel | Source build |
@@ -98,7 +98,7 @@ so run example files from the repository root.
 ### The large-libint wheel (GitHub releases)
 
 Starting with 0.1.0rc8, each [GitHub release](https://github.com/mgoldey/ferric/releases)
-also carries a second wheel (one per CPython up to 0.1.0rc12, one `cp310-abi3`
+also carries a second wheel (one per CPython up to 0.1.0rc12, one `abi3`
 wheel for all of them after that). It has the same version and
 commit as the PyPI wheel, but it is built against conda-forge's libint2
 2.13.1 (the build `scripts/install-libint.sh` installs), which it bundles as a
@@ -106,7 +106,8 @@ shared library. Its file name carries the wheel build tag `1largeam`:
 
 ```text
 ferric-0.1.0rc8-1largeam-cp311-cp311-manylinux_2_28_x86_64.whl   # per CPython, up to 0.1.0rc12
-ferric-<version>-1largeam-cp310-abi3-manylinux_2_28_x86_64.whl   # after 0.1.0rc12
+ferric-<version>-1largeam-cp310-abi3-manylinux_2_28_x86_64.whl   # 0.1.0rc13 to 0.1.0rc16
+ferric-<version>-1largeam-cp311-abi3-manylinux_2_28_x86_64.whl   # after 0.1.0rc16
 ```
 
 Compared with the PyPI wheel it adds l = 7 shells, analytic 3- and 2-centre
@@ -120,7 +121,7 @@ reach 6 / 6 / 6, so one-electron second derivatives of g, h or i functions
 are available only in the PyPI wheel.
 
 Install the PyPI wheel first, so its dependencies are present, then swap in
-the file for your Python (or, after 0.1.0rc12, the one `cp310-abi3` file) from
+the file for your Python (or, after 0.1.0rc12, the one `abi3` file) from
 the release (check it against the release's
 `SHA256SUMS`):
 
@@ -177,7 +178,7 @@ platform without a wheel (only Linux x86_64 is tested; see the table above).
   The distribution `libxc-dev` packages are older (5.x on Ubuntu 22.04) and
   lack the r2SCAN hybrids
 - **OpenBLAS**, **LAPACK**, **Eigen3** and **Boost** headers
-- **Python 3.10+ and maturin**: optional, for the Python bindings
+- **Python 3.11+ and maturin**: optional, for the Python bindings
 
 ### Steps (Ubuntu 22.04+)
 
@@ -202,7 +203,7 @@ export LIBXC_PREFIX=~/.local/libxc-7.0.0
 cargo build --release
 
 # 4. Check it: seconds, not minutes
-OPENBLAS_NUM_THREADS=1 ./target/release/ferric examples/water-rhf.toml
+./target/release/ferric examples/water-rhf.toml
 ```
 
 The last line should end with `converged  = true` and
@@ -489,10 +490,10 @@ the physical core count is usually faster). Parallel regions run OpenBLAS at
 one thread unless `OPENBLAS_NUM_THREADS` is set (`cargo` sets it to 1 through
 `.cargo/config.toml`, only when it is unset); leave it unset, since rayon ×
 BLAS threads above the core count oversubscribes the machine. Serial sections
-(the per-iteration Fock diagonalization and DIIS commutator, other dense linear
-algebra between parallel regions) run OpenBLAS at
-[`[parallel] blas_threads`](../reference/input.md#parallel), default the rayon
-thread count; set it to 1 for results bit-identical across thread counts. See
+(the per-iteration Fock diagonalization, other dense linear algebra between
+parallel regions) run OpenBLAS at [`[parallel] blas_threads`](../reference/input.md#parallel),
+default the smaller of the physical core count and the rayon thread count (at
+most MAX_THREADS); set it to 1 for results bit-identical across thread counts. See
 [Sharp bits](./sharp-bits.md#two-blas-thread-counts-parallel-regions-and-serial-sections).
 For throughput across many independent jobs, prefer many single-threaded
 processes over one multi-threaded job.

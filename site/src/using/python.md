@@ -862,12 +862,13 @@ mp2 = ferric.run_rimp2(water, bs_dz, aux, memory_budget_gb=8.0)
 unless `OPENBLAS_NUM_THREADS` is already set; ferric parallelizes with rayon
 (`RAYON_NUM_THREADS`). Serial sections such as the per-iteration Fock
 diagonalization use `ferric.blas_threads()` OpenBLAS threads, by default the
-rayon thread count; `ferric.set_blas_threads(1)` makes results bit-identical
-across thread counts. The OpenBLAS thread count is process-wide, so when you
-run several jobs at once from Python threads, call `ferric.set_blas_threads(1)`
-first: otherwise one job's serial section raises the count under the other
-jobs' parallel regions, which oversubscribes the machine and makes their
-results vary at the last bit from run to run. `run_rhf`, `run_uhf`,
+the smaller of the physical core count and the rayon thread count (at most
+MAX_THREADS); `ferric.set_blas_threads(1)` makes
+results bit-identical across thread counts. The OpenBLAS thread count is
+process-wide, so when you run several jobs at once from Python threads, call
+`ferric.set_blas_threads(1)` first: otherwise one job's serial section raises
+the count under the other jobs' parallel regions, which oversubscribes the
+machine and makes their results vary at the last bit from run to run. `run_rhf`, `run_uhf`,
 `run_rohf`, `run_dft`, `run_rimp2`, `run_ccsd`, `run_ccsd_t`, `run_gw` and
 `run_tddft` release the GIL, so independent jobs submitted from a
 `ThreadPoolExecutor` run in parallel. The other drivers hold it. Running
@@ -1030,6 +1031,17 @@ the same rules, raised as `ValueError` before any SCF:
 - `eps=` is required with `local="amplitude-threshold"`: the threshold is
   part of the model and has no default. `eps=0` reproduces the exact method.
   `eps=` without `local=` is an error, not ignored.
+- `switch_ratio=` (local only, default 2.0, at least 1) is the width of the smooth
+  cutoff: elements from `eps` on are whole and those up to `eps / switch_ratio` are
+  dropped. `1.0` is the sharp mask, whose energy steps as the atoms move.
+- `fock_screen=` (local only, default `True`) also keeps the amplitudes whose
+  integral is small but whose one-step Fock-dressed integral exceeds `eps`;
+  `False` reads the integrals alone. In core and integral-direct.
+- `lambda_boys=` (local only, default 10 Bohr²/Ha²) is the weight of the orbital
+  energies in the occupied localization. It makes the Fock matrix between
+  neighbouring occupied orbitals smaller. `0` is plain Boys. If its optimiser misses
+  its target, `run_rimp2` raises, and `run_drpa` and `run_linlccd` go on with the
+  orbitals reached and add a warning to `certificate["warnings"]`.
 - `compute_reference=True` (local only) also computes the exact method and
   reports it: `local["e_corr_canonical_ri"]` (MP2),
   `e_corr_plasmon_canonical` (dRPA), `local["e_corr_exact"]` (LinLCCD).
@@ -1037,11 +1049,8 @@ the same rules, raised as `ValueError` before any SCF:
   removes any cost saving.
 - `run_rimp2(integral_direct=True, ...)` selects the integral-direct local
   MP2, with its locality maps `aux_radius`, `virt_radius` (Bohr), `ao_tail`,
-  `schwarz_skip`, `eri3_pass` (`"aux-major"`, the default, or `"batches"`), `batch_merge` (only with `eri3_pass="batches"`, default 4 there), `gate_cal`, `virt_schwarz_kappa` and `pair_skip` (`"auto"`, `"on"`, `"off"`, `"audit"`), with
+  `schwarz_skip`, `eri3_pass` (`"aux-major"`, the default, or `"batches"`), `batch_merge` (only with `eri3_pass="batches"`, default 4 there), `gate_cal` (the pair gate, default 40, `"off"` to keep every pair), `virt_schwarz_kappa` and `pair_skip` (`"auto"`, `"on"`, `"off"`, `"audit"`), with
   the CLI names and defaults. They are errors without `integral_direct=True`.
-  `fock_screen` (default `True`, the Fock-propagated mask screen; `False` keeps
-  the plain integral mask) applies to the local MP2 on both paths, in core and
-  integral-direct.
   `kappa` is an error on the local MP2.
 - `run_rimp2(local="amplitude-threshold", orbitals=(C, e), reference_energy=E)`
   runs the local MP2 on orbitals you supply instead of solving an SCF (for
@@ -1054,7 +1063,8 @@ the same rules, raised as `ValueError` before any SCF:
 
 Every result says which model it is: `RiMp2Result.local` and the dicts'
 `"local"` key are `None` for the exact method, else a dict with `scheme`,
-`eps`, `keep_fraction` and `integral_direct` plus solver counters. All local
+`eps`, `switch_ratio`, `fock_screen` (its kappa, `None` when off), `lambda_boys`,
+`keep_fraction` and `integral_direct` plus solver counters. All local
 paths are closed shell.
 
 | Name | Purpose | CLI |
@@ -1098,7 +1108,7 @@ All start from the canonical exact-J/K RHF orbitals of a closed-shell molecule.
 | Name | Purpose | CLI |
 |---|---|---|
 | `run_pdep_rpa` | Direct RPA correlation energy by PDEP (projective dielectric eigenpotentials); accepts point charges, field and solvent. `properties=True` / `export_npz=` add the CLI's `[rpa]` property bundle (polarizabilities, per-atom and charge-transfer α, C6, charges, ESP, field, NPZ); `export_eigpot_prefix=` writes eigenpotential cubes. Closed shell only; `run_u_pdep_rpa` is the open shell. The defaults are full rank on the 20-point elliptic frequency grid. `with_gradient=True` adds the analytic nuclear gradient of the total energy (`result.gradient()`, `(natoms, 3)` Hartree/Bohr, as `run_rimp2`): full-rank dense Coulomb RPA on an exact RHF reference, so an unset `scf_density_conv` is 1e-9; a nonzero `trunc_thresh`, `chi0_sparsity`, `k_builder="cosx"`, `df_j_aux` / `df_k_aux`, point charges, field, solvent, the property keys, `run_diagnostics` and an open shell raise `ValueError` before the SCF. | `pdep-rpa` |
-| `run_rs_mp2_rpa` | Range-separated SR-MP2 + LR-RPA (`formulation` = `"delta-lr"` or `"coupled-rings"`; ω in Å⁻¹; a list for `omega` or `formulation` returns a list of results from one SCF). | `rs-mp2-rpa` |
+| `run_rs_mp2_rpa` | Range-separated SR-MP2 + LR-RPA (`formulation` = `"lr-rings"` or `"mixed-rings"`; ω in Å⁻¹; a list for `omega` or `formulation` returns a list of results from one SCF; `lr_aux_threshold=` a smaller fitting set for the long range, with `lr_local_fit=(inner, outer)` and `lr_propagator=(inner, outer)` in Å, all off by default, for chains of about 24 carbons and more). | `rs-mp2-rpa` |
 | `run_gw` | Closed-shell G0W0 / COHSEX / evGW0 / evGW on an RHF or RKS reference. The defaults are full rank and Gauss–Legendre `n_quad=48` at `u0=1`; `n_quad` alone runs at `u0=0.5`. | `gw` |
 | `run_u_gw` | Open-shell GW variants on a UHF/UKS or ROHF reference. `scf_mom_after_iter=` pins the occupations of the UHF or ROHF solve from that iteration on (default: no pinning). | `gw` with multiplicity > 1 |
 | `run_bse_tda` | BSE-TDA singlet excitation energies on a closed-shell RHF reference; `xc=` starts from a KS reference (G0W0@KS, ungraded); `solver="davidson"` is the matrix-free solver for large molecules; `solvent=` adds the IEF-PCM response term (local-field part only, ungraded; `pcm_state_specific=True` also puts the solvent in the quasiparticle energies and the direct term, ungraded). | `bse-tda` |

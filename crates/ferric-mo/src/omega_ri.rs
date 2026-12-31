@@ -58,6 +58,11 @@ pub enum RiFit {
         /// Attenuation parameter of erfc(ω r)/r, Bohr⁻¹.
         omega: f64,
     },
+    /// Fit in the metric of the physical operator like `Coulomb`, with its
+    /// near-null modes faded out instead of cut
+    /// ([`crate::metric_factor::MetricFactor::faded`]). Not a user setting: the
+    /// fit of a long-range interaction in a set of its own.
+    Faded,
 }
 
 impl RiFit {
@@ -124,7 +129,7 @@ impl RiFit {
     /// The attenuation parameter, `None` for the Coulomb fit.
     pub fn omega(&self) -> Option<f64> {
         match self {
-            Self::Coulomb => None,
+            Self::Coulomb | Self::Faded => None,
             Self::OmegaRi { omega } => Some(*omega),
         }
     }
@@ -133,6 +138,7 @@ impl RiFit {
     pub fn label(&self) -> String {
         match self {
             Self::Coulomb => "coulomb".into(),
+            Self::Faded => "coulomb, near-null modes faded out".into(),
             Self::OmegaRi { omega } => format!("erfc(omega={omega} Bohr^-1)"),
         }
     }
@@ -146,7 +152,7 @@ impl RiFit {
     /// the anchor runs through the plain Coulomb integrals.
     pub fn three_index_operator(&self, phys: Operator) -> Result<Operator, FerricError> {
         match self {
-            Self::Coulomb => Ok(phys),
+            Self::Coulomb | Self::Faded => Ok(phys),
             Self::OmegaRi { omega } => {
                 if phys.kind != OperatorKind::Coulomb || phys.is_composite() {
                     return Err(FerricError::General(format!(
@@ -179,6 +185,7 @@ pub fn omega_ri_dressing_peak_bytes(naux: usize) -> usize {
 ///
 /// * [`RiFit::Coulomb`]: `(phys, metric_inverse_sqrt(V_phys))`, exactly the
 ///   factor every existing RI path builds.
+/// * [`RiFit::Faded`]: `(phys, F)`, `F` the faded factor of `V_phys`.
 /// * [`RiFit::OmegaRi`]: `(erfc(ω), Lᵀ V~^-1)` with `V = L Lᵀ` the Coulomb
 ///   metric. Built by Cholesky solves, never an explicit inverse (the metric is
 ///   ill-conditioned; see `crate::metric::solve_metric_system`). A Cholesky failure of
@@ -197,6 +204,10 @@ pub fn fit_dressing(
         RiFit::Coulomb => {
             let v = threeindex::coulomb_metric_2c(phys, dfbs)?;
             Ok((op3, crate::metric::metric_inverse_sqrt(&v, phys)?))
+        }
+        RiFit::Faded => {
+            let m = crate::metric_factor::MetricFactor::faded(phys, dfbs)?;
+            Ok((op3, m.into_matrix()?))
         }
         RiFit::OmegaRi { .. } => {
             let naux = dfbs.nbasis();

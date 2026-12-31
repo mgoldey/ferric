@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Sympy/numpy checks of the matched local form of RS-MP2-RPA formulation B.
+"""Sympy/numpy checks of the matched local form of the lr-rings formulation of RS-MP2-RPA.
 
-Book: `book/src/26-rs-mp2-rpa/08-matched-local.md#matched-local`. Formulation B is
-E_B = E_MP2[C] - E_dMP2[lr] + E_dRPA[lr], with dMP2 the direct second-order
+Book: `book/src/26-rs-mp2-rpa/08-matched-local.md#matched-local`. The energy is
+E = E_MP2[C] - E_dMP2[lr] + E_dRPA[lr], with dMP2 the direct second-order
 ring. The matched form evaluates the first two terms as Galerkin energies on
-ONE kept set K of local amplitudes and leaves the dRPA untruncated.
+ONE kept set K of local amplitudes; the dRPA has no such mask.
 
 Conventions. A is the local MP2 operator (A t)_ij = F t_ij + t_ij F -
 sum_k (f_ik t_kj + f_kj t_ik), S swaps a<->b, W = 2 - S, J_x[i,j,a,b] =
@@ -60,9 +60,11 @@ Checks (each prints "FAIL [<name>]" when it fails; exit status nonzero):
                         w^-2 D: second order in what the weights remove; w in
                         {0, 1} is the Galerkin inverse of check 1.
   17 [switch-smooth]    sympy: s(u) = u^3 (10 - 15 u + 6 u^2) meets 0 and 1 with
-                        two zero derivatives; numpy: across the point where one
-                        exchange couple leaves, the hard cutoff jumps by a fixed
-                        amount and the smooth energy changes by O(delta).
+                        two zero derivatives; numpy, with the weights of the
+                        code (whole from eps on, gone at eps / ratio): where one
+                        exchange couple passes eps, the hard cutoff jumps by a
+                        fixed amount and the smooth energy changes by O(delta),
+                        and so it does at eps / ratio.
 
 Independent routes: canonical closed-form sums (3), dense inverses of A for the
 energies against the error forms (4, 6, 11, 12), rescaled exact solutions (7,
@@ -480,8 +482,12 @@ def smoothstep(u):
 
 
 def switch_weights(c, eps, ratio):
-    g = np.sqrt(0.5 * (c**2 + swap(c) ** 2))
-    return smoothstep(np.clip(np.log(g / eps) / np.log(ratio), 0.0, 1.0))
+    """1 where the larger of |c| and |swap(c)| is >= eps, 0 where it is <=
+    eps / ratio: the weight of `ferric_mp2::cutoff::Cutoff` (book 13.7)."""
+    p = 8.0 if ratio >= 2.0 else 8.0 * np.log(2.0) / np.log(ratio)
+    m = (0.5 * (np.abs(c) ** p + np.abs(swap(c)) ** p)) ** (1.0 / p)
+    u = np.log(ratio * m / eps) / (np.log(ratio) - np.log(2.0) / p)
+    return smoothstep(np.clip(u, 0.0, 1.0))
 
 
 def switched_inverse(m, w):
@@ -499,7 +505,8 @@ def switched_matched(m, w, c, lr):
 
 def switch_checks(m):
     x = np.sort(np.maximum(np.abs(m.c), swap(np.abs(m.c))))
-    eps, ratio = x[int(0.35 * x.size)], 4.0
+    ratio = 4.0
+    eps = ratio * x[int(0.35 * x.size)]
     w = switch_weights(m.c, eps, ratio)
     b, y = switched_inverse(m, w)
     g = m.inv - b
@@ -547,21 +554,22 @@ def switch_checks(m):
     for q in ((i, j, a, bb), (i, j, bb, a), (j, i, bb, a), (j, i, a, bb)):
         one[q] = True
     one = one.ravel()
-    level = np.sqrt(0.5 * (m.c**2 + swap(m.c) ** 2))[one][0]
+    level = np.maximum(np.abs(m.c), np.abs(swap(m.c)))[one][0]
     assert level > 0.0
 
     def energies(scale):
         c = np.where(one, m.c * scale * eps / level, m.c)
         lr = np.where(one, m.l * scale * eps / level, m.l)
         whole = m.matched(everything, c, lr)
-        rms = np.sqrt(0.5 * (c**2 + swap(c) ** 2))
-        hard = m.matched(rms > eps, c, lr) - whole
+        size = np.maximum(np.abs(c), np.abs(swap(c)))
+        hard = m.matched(size > eps, c, lr) - whole
         return hard, switched_matched(m, switch_weights(c, eps, ratio), c, lr) - whole
 
     steps = []
     for h in (1e-3, 1e-4):
         (h0, s0), (h1, s1) = energies(1.0 - h), energies(1.0 + h)
-        steps.append((abs(h1 - h0), abs(s1 - s0)))
+        (_, t0), (_, t1) = energies((1.0 - h) / ratio), energies((1.0 + h) / ratio)
+        steps.append((abs(h1 - h0), max(abs(s1 - s0), abs(t1 - t0))))
     check(
         "switch-smooth",
         ends == [0, 1, 0, 0, 0, 0]

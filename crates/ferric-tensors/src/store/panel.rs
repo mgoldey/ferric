@@ -264,6 +264,15 @@ impl PanelStore {
         }
     }
 
+    /// [`read_rows`](Self::read_rows) of rows finished before a write failed
+    /// ([`SlabFile::read_finished_rows`]).
+    pub(super) fn read_finished_rows(&self, r0: usize, out: &mut [f64]) -> Result<(), FerricError> {
+        match &self.backend {
+            Backend::Memory(_) => self.read_rows(r0, out),
+            Backend::Disk(f) => f.read_finished_rows(r0, out),
+        }
+    }
+
     /// `f` on a view of rows `[r0, r0+n)`: zero-copy in memory, read into `buf`
     /// (resized as needed, reusable across calls) on disk.
     pub fn with_rows<R>(

@@ -21,6 +21,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import rs_mp2_rpa_names as names  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent
 GRID = ROOT / "../grid"
 BIN = str((ROOT / "../../target/release/ferric-cli").resolve())
@@ -46,7 +49,7 @@ def toml_text(xyz, basis, omega):
         f'df_k_aux = "def2-universal-jkfit"\nmax_iter = 400\n\n'
         f'[method]\nkind = "rs-mp2-rpa"\n\n'
         f'[mp2]\nauxbasis = "{aux}"\nomega = {omega}\n'
-        f'formulation = "coupled-rings"\n'
+        f'formulation = "mixed-rings"\n'
     )
 
 
@@ -125,7 +128,7 @@ def run(key, xyz, basis, omega):
             )
     t = out.read_text()
     tot = grab(t, "Total energy")  # = rhf + e_corr_T
-    tc = grab(t, "E_corr coupled (T)")  # the coupled-rings correlation
+    tc = names.corr_energy(t, "mixed-rings")
     mp2c = grab(t, "E(MP2, Coulomb)")  # E_MP2[Coulomb] correlation
     if None in (tot, tc, mp2c):
         raise RuntimeError(f"{key}: parse failed (tot={tot} tc={tc} mp2c={mp2c})")

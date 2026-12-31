@@ -9,7 +9,10 @@ Single-thread (OPENBLAS=1, RAYON=1).
 """
 
 from pathlib import Path
-import os, re, json, subprocess
+import os, sys, re, json, subprocess
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import rs_mp2_rpa_names as names  # noqa: E402
 
 ROOT = str(Path(__file__).resolve().parents[2])
 os.chdir(ROOT)
@@ -35,7 +38,7 @@ RHFPAT = r"RHF energy\s*=\s*(-?[0-9.]+)"
 PIECE = {
     "MP2": r"E\(MP2, Coulomb\)\s*=\s*(-?[0-9.]+)",
     "SRMP2": r"E\(SR-MP2, erfc\)\s*=\s*(-?[0-9.]+)",
-    "naiveA": r"E_corr naive \(A\)\s*=\s*(-?[0-9.]+)",
+    "naiveA": names.corr_pattern("split"),
 }
 
 

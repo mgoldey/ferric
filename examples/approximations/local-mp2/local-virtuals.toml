@@ -1,5 +1,5 @@
 # The same with the virtual space also built from local pieces.
-# Measured: E(local-virtuals) - E(exact) = 1.8e-04 Hartree.
+# Measured: E(local-virtuals) - E(exact) = 1.0e-04 Hartree.
 [molecule]
 xyz = "testdata/molecules/alkane_4.xyz"
 

@@ -1169,10 +1169,10 @@ fn held_elems(n: usize, m: usize) -> usize {
 }
 
 /// Dense `n × n` matrices one [`solve_ring`] holds at its peak: `A`, the two
-/// square roots and the matrix to diagonalize, with the solver's copy, its
-/// workspace of two and the eigenvectors. Measured in
+/// square roots and the matrix to diagonalize, with the solver's copy and its
+/// workspace of two (freed before the eigenvectors are allocated). Measured in
 /// `tests/rpax_peak_matches_the_heap.rs`.
-const RING_SOLVE_MATRICES: usize = 8;
+const RING_SOLVE_MATRICES: usize = 7;
 
 /// Peak bytes of a closed-shell [`run_rpax`] with `no` active occupied, `nv`
 /// virtual orbitals and `naux` fitting functions under `op`: the larger of

@@ -469,3 +469,81 @@ fn bench_drpa_direct_vs_global() {
         }
     }
 }
+
+/// Local dRPA reads every integral in its occupied gate, whatever the maps say, and keeps
+/// every pair: the estimates and the default pair gate are those of local MP2.
+#[test]
+fn the_defaults_read_every_integral_of_every_pair() {
+    let s = setup("alkane_4.xyz", "6-31g", "cc-pvdz-ri");
+    let cfg = AmplitudeDrpaConfig {
+        eps: 1e-2,
+        ..Default::default()
+    };
+    assert_eq!(cfg.pair_gate_cal, None);
+    let run = |exact_gate| {
+        let maps = DirectConfig {
+            exact_gate,
+            ..Default::default()
+        };
+        let op = Operator::coulomb();
+        let r = amplitude_drpa_direct(&s.mol, &s.obs, &s.obs_bs, &s.dfbs, op, &s.rhf, &cfg, &maps);
+        r.unwrap().0.e_corr
+    };
+    assert!(!DirectConfig::default().exact_gate);
+    assert_eq!(run(false).to_bits(), run(true).to_bits());
+}
+
+/// The budget decides how the strips of the occupied gate are built and where they
+/// are, as in local MP2: one pass, and a
+/// record of going over it where `storage = "memory"` keeps them in memory. It
+/// refuses nothing, however small it is.
+#[test]
+fn the_strips_of_the_occupied_gate_follow_the_budget() {
+    use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
+    use ferric_core::memory::pool::{install_global, MemoryPool};
+    use ferric_mp2::local_memory::with_storage_policy;
+    use ferric_tensors::store::StoragePolicy;
+    let _pool = ferric_testkit::pool::CleanSlot::acquire();
+    let s = setup("water.xyz", "6-31g", "cc-pvdz-ri");
+    let run = |policy, budget: usize| {
+        install_global(MemoryPool::with_capacity_bytes(1 << 40));
+        let cfg = AmplitudeDrpaConfig {
+            eri3_budget_bytes: Some(budget),
+            ..Default::default()
+        };
+        let (op, maps) = (Operator::coulomb(), DirectConfig::default());
+        let go =
+            || amplitude_drpa_direct(&s.mol, &s.obs, &s.obs_bs, &s.dfbs, op, &s.rhf, &cfg, &maps);
+        let (r, st) = with_storage_policy(policy, go).unwrap();
+        let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
+        (r.e_corr, st, said.and_then(|c| c.fitted))
+    };
+    let (want, st, said) = run(StoragePolicy::Memory, 1 << 40);
+    assert_eq!((st.n_strip_passes, said), (1, None));
+    let (m, before) = (st.memory, st.n_eri3_shell_triples);
+    for budget in [3 * (m.strips_bytes + m.metric_bytes), 1] {
+        let (e, st, said) = run(StoragePolicy::Memory, budget);
+        assert!((e - want).abs() < 1e-10, "{e} {want}");
+        assert_eq!((st.n_strip_passes, st.strips_on_disk), (1, false));
+        assert_eq!(st.n_eri3_shell_triples, before);
+        // the first holds the strips, the metric, the fits and one solve
+        assert_eq!(said.is_some(), budget == 1, "{said:?}");
+        assert!(said.is_none_or(|s| s.contains("its strips in memory")));
+        let (e, st, _) = run(StoragePolicy::Disk, budget);
+        assert!((e - want).abs() < 1e-10, "{e} {want}");
+        assert!(st.strips_on_disk);
+    }
+    // where nothing is named the budget says it
+    for (budget, on_disk) in [(1 << 40, false), (1, true)] {
+        let (e, st, said) = run(StoragePolicy::Auto, budget);
+        assert!((e - want).abs() < 1e-10, "{e} {want}");
+        assert_eq!(st.strips_on_disk, on_disk);
+        // a byte does not hold a tile of the gate either, and the record says that
+        let tile = |s: &str| s.contains("a tile of its occupied gate");
+        assert_eq!(
+            said.as_deref().map(tile),
+            on_disk.then_some(true),
+            "{said:?}"
+        );
+    }
+}

@@ -19,6 +19,19 @@
 //! energy; the integral-direct path's maps and the pair-local fit change `g`
 //! and are refused here (`crate::lmp2_amplitude::amplitude_lmp2_with_virtuals`).
 //!
+//! # Smooth cutoff
+//!
+//! With the level shift `C ≥ 0` of [`crate::cutoff`] the solve returns the
+//! stationary point of `E[t] + ⟨Mt, Ct⟩` and reports that value. `t_P` is
+//! still a vector of the whole space, so
+//!
+//! `E_P − E* = σ + ⟨M r, A⁻¹ r⟩`,  `σ = ⟨M t_P, C t_P⟩ ≥ 0`,
+//!
+//! with the unshifted residual `r = g + A t_P`, which is `−C t_P` on the
+//! shifted elements. `σ` is added to both bounds and to the estimate, and the
+//! shifted elements join the line search. Without a shift `σ = 0` and nothing
+//! changes.
+//!
 //! # What the bounds guarantee
 //!
 //! Every inequality below is proven in exact arithmetic for the stored `t_P`,
@@ -65,7 +78,7 @@ use ferric_core::error::FerricError;
 use ferric_core::memory::pool::Reservation;
 
 use crate::lmp2_amplitude::operator_lambda_min_lower_bound;
-use crate::ragged::Ragged;
+use crate::ragged::{PairRef, Ragged};
 use ferric_mo::ov_store::charge_mo_side;
 
 /// Relative allowance added to the Gram far-set norm against the cancellation
@@ -78,12 +91,12 @@ const GRAM_ROUNDING_REL: f64 = 1e-13;
 /// Hylleraas minimum with the same integrals.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MaskCertificate {
-    /// Point estimate of the mask error, `x = ⟨M d, r_N⟩` (NOT a bound).
+    /// Point estimate of the mask error, `σ + ⟨M d, r⟩` (NOT a bound).
     pub error_estimate: f64,
-    /// Lower bound on the error (line search, `x²/y`); see the module doc for
+    /// Lower bound on the error (`σ` plus the line search, `x²/y`); see the module doc for
     /// what the bounds guarantee in f64.
     pub lower_bound: f64,
-    /// Upper bound on the error (`(√U_near + √U_far)²`); it also
+    /// Upper bound on the error (`σ + (√U_near + √U_far)²`); it also
     /// covers the PCG residual on the kept set.
     pub upper_bound: f64,
     /// Interval on `E*`: `[e_corr − upper_bound, e_corr − lower_bound]`.
@@ -94,6 +107,9 @@ pub struct MaskCertificate {
     pub near_upper: f64,
     /// Bound on the far residual's contribution.
     pub far_upper: f64,
+    /// `σ`, what the level shift of a smooth cutoff adds to the energy, part
+    /// of the estimate and of both bounds; 0 for a sharp mask.
+    pub shift_energy: f64,
     /// `‖g_far‖²` from the RI Gram identity (rounding allowance included).
     pub g_far_sq: f64,
     /// `‖h_far‖²_M`, `h = A t_P` on the far set.
@@ -130,6 +146,7 @@ impl MaskCertificate {
             ("e_corr_corrected", V::F64(self.e_corr_corrected)),
             ("near_upper", V::F64(self.near_upper)),
             ("far_upper", V::F64(self.far_upper)),
+            ("shift_energy", V::F64(self.shift_energy)),
             ("g_far_sq", V::F64(self.g_far_sq)),
             ("h_far_m_sq", V::F64(self.h_far_m_sq)),
             ("lambda_min", V::F64(self.lambda_min)),
@@ -169,7 +186,7 @@ pub struct MaskCertificateInputs<'a> {
 
 /// One retained entry of the near vector `v` (r on `P ∪ N`) of a pair: the
 /// global virtual indices, `r`, and the line-search direction `d = r/D`
-/// (0 on `P`).
+/// (0 on the unshifted elements of `P`).
 #[derive(Clone, Copy)]
 struct Entry {
     a: u32,
@@ -186,6 +203,7 @@ struct Sums {
     h_far_m2: f64,
     x_n: f64,
     mu0: f64,
+    sigma: f64,
     n_kept: u64,
     n_near: u64,
     n_far: u64,
@@ -198,6 +216,7 @@ impl Sums {
         self.h_far_m2 += o.h_far_m2;
         self.x_n += o.x_n;
         self.mu0 += o.mu0;
+        self.sigma += o.sigma;
         self.n_kept += o.n_kept;
         self.n_near += o.n_near;
         self.n_far += o.n_far;
@@ -209,20 +228,20 @@ impl Sums {
 const FAR: u8 = 0;
 const KEPT: u8 = 1;
 const NEAR: u8 = 2;
+/// Kept with a level shift.
+const SHIFTED: u8 = 3;
 
-/// `pair_index[i·no + j]` = position of block (i, j) in `rg.pairs`, or
-/// `usize::MAX`. Errors on a duplicated block.
-fn pair_index(rg: &Ragged, no: usize) -> Result<Vec<usize>, FerricError> {
-    let mut idx = vec![usize::MAX; no * no];
-    for (p, pb) in rg.pairs.iter().enumerate() {
-        let slot = &mut idx[pb.i * no + pb.j];
-        if *slot != usize::MAX {
+/// `pair_index[i·no + j]` = the block of (i, j), or `None`. Errors on a
+/// duplicated block.
+fn pair_index(rg: &Ragged, no: usize) -> Result<Vec<Option<PairRef>>, FerricError> {
+    let mut idx = vec![None; no * no];
+    for r in rg.ordered() {
+        if idx[r.i * no + r.j].replace(r).is_some() {
             return Err(FerricError::General(format!(
                 "mask_certificate: pair ({}, {}) carries two blocks",
-                pb.i, pb.j
+                r.i, r.j
             )));
         }
-        *slot = p;
     }
     Ok(idx)
 }
@@ -230,29 +249,27 @@ fn pair_index(rg: &Ragged, no: usize) -> Result<Vec<usize>, FerricError> {
 /// `h_ij = (A t_P)_ij` on the whole nv × nv square of output pair (i, j),
 /// accumulated into `h` (zeroed by the caller): the virtual Fock products of
 /// block (i, j) and the occupied couplings from blocks (k, j) and (i, k).
-/// Same sign convention as [`crate::ragged::matvec_indexed`].
+/// Same sign convention as [`crate::pair_product`].
 fn full_fock_product(
     inp: &MaskCertificateInputs<'_>,
-    idx: &[usize],
+    idx: &[Option<PairRef>],
     no: usize,
     i: usize,
     j: usize,
     h: &mut Array2<f64>,
 ) {
     let (rg, t, f_oo, f_vv) = (inp.rg, inp.t, inp.f_oo, inp.f_vv);
-    let p = idx[i * no + j];
-    if p != usize::MAX {
-        let pb = &rg.pairs[p];
-        let tp = &t[p];
+    if let Some(r) = idx[i * no + j] {
+        let tp = r.of(t);
         // (F T)[c, b] for every c, and (T F)[a, c] for every c
-        let x = f_vv.select(Axis(1), &pb.da).dot(tp);
-        for (cb, &b) in pb.db.iter().enumerate() {
+        let x = f_vv.select(Axis(1), r.rows(rg)).dot(&tp);
+        for (cb, &b) in r.cols(rg).iter().enumerate() {
             for c in 0..h.nrows() {
                 h[(c, b)] += x[(c, cb)];
             }
         }
-        let y = tp.dot(&f_vv.select(Axis(0), &pb.db));
-        for (ra, &a) in pb.da.iter().enumerate() {
+        let y = tp.dot(&f_vv.select(Axis(0), r.cols(rg)));
+        for (ra, &a) in r.rows(rg).iter().enumerate() {
             for c in 0..h.ncols() {
                 h[(a, c)] += y[(ra, c)];
             }
@@ -263,13 +280,12 @@ fn full_fock_product(
             (idx[k * no + j], f_oo[(i, k)]),
             (idx[i * no + k], f_oo[(k, j)]),
         ] {
-            if q == usize::MAX || f == 0.0 {
+            let Some(q) = q.filter(|_| f != 0.0) else {
                 continue;
-            }
-            let qb = &rg.pairs[q];
-            let tq = &t[q];
-            for (r, &a) in qb.da.iter().enumerate() {
-                for (c, &b) in qb.db.iter().enumerate() {
+            };
+            let tq = q.of(t);
+            for (r, &a) in q.rows(rg).iter().enumerate() {
+                for (c, &b) in q.cols(rg).iter().enumerate() {
                     h[(a, b)] -= f * tq[(r, c)];
                 }
             }
@@ -284,7 +300,7 @@ fn full_fock_product(
 /// is hard: they have no smaller form.
 fn pass_one(
     inp: &MaskCertificateInputs<'_>,
-    idx: &[usize],
+    idx: &[Option<PairRef>],
     no: usize,
     nv: usize,
     i: usize,
@@ -296,18 +312,27 @@ fn pass_one(
     let mut cls = vec![FAR; nv * nv];
     let mut rbuf = Array2::<f64>::zeros((nv, nv));
     let mut s = Sums::default();
-    let p = idx[i * no + j];
-    if p != usize::MAX {
-        let pb = &rg.pairs[p];
+    if let Some(own) = idx[i * no + j] {
+        let pb = &rg.pairs[own.p];
+        let (g_own, t_own) = (own.oriented(&pb.j_blk), own.of(inp.t));
         let nb = pb.db.len();
-        for (r, &a) in pb.da.iter().enumerate() {
-            for (c, &b) in pb.db.iter().enumerate() {
-                if pb.pat[r * nb + c] {
-                    let g = pb.j_blk[(r, c)];
+        for (r, &a) in own.rows(rg).iter().enumerate() {
+            for (c, &b) in own.cols(rg).iter().enumerate() {
+                // the place in the stored block
+                let (sr, sc) = if own.transposed { (c, r) } else { (r, c) };
+                if pb.pat[sr * nb + sc] {
+                    let g = g_own[(r, c)];
                     cls[a * nv + b] = KEPT;
                     rbuf[(a, b)] = g + h[(a, b)];
                     s.g_p2 += g * g;
                     s.n_kept += 1;
+                    let shift = pb.denom.shift_at(sr, sc);
+                    if shift > 0.0 {
+                        cls[a * nv + b] = SHIFTED;
+                        let swapped = t_own[(own.row_at(rg)[b], own.col_at(rg)[a])];
+                        let t = t_own[(r, c)];
+                        s.sigma += (2.0 * t - swapped) * shift * t;
+                    }
                 }
             }
         }
@@ -316,7 +341,7 @@ fn pass_one(
     let mut near: Vec<(usize, usize)> = Vec::new();
     for a in 0..nv {
         for b in 0..nv {
-            if cls[a * nv + b] != KEPT && (h[(a, b)].abs() > inp.tau || h[(b, a)].abs() > inp.tau) {
+            if cls[a * nv + b] == FAR && (h[(a, b)].abs() > inp.tau || h[(b, a)].abs() > inp.tau) {
                 near.push((a, b));
             }
         }
@@ -373,7 +398,7 @@ fn pass_one(
                     let v = rbuf[(a, b)];
                     let mv = 2.0 * v - rbuf[(b, a)];
                     s.mu0 += mv * v;
-                    let d = if c == NEAR {
+                    let d = if c != KEPT {
                         let den = fv(a) + fv(b) - fo(i) - fo(j);
                         s.x_n += mv * v / den;
                         v / den
@@ -562,20 +587,23 @@ pub fn mask_certificate(inp: &MaskCertificateInputs<'_>) -> Result<MaskCertifica
         let far = (3f64.sqrt() * g_far_sq.sqrt() + h_far).powi(2) / lmin;
         (g_far_sq, far)
     };
-    let upper = (near_upper.sqrt() + far_upper.sqrt()).powi(2);
-    let lower = if s.x_n > 0.0 && s2.y > 0.0 {
-        s.x_n * s.x_n / s2.y
-    } else {
-        0.0
-    };
+    let upper = s.sigma + (near_upper.sqrt() + far_upper.sqrt()).powi(2);
+    let lower = s.sigma
+        + if s.x_n > 0.0 && s2.y > 0.0 {
+            s.x_n * s.x_n / s2.y
+        } else {
+            0.0
+        };
+    let estimate = s.sigma + s.x_n;
     Ok(MaskCertificate {
-        error_estimate: s.x_n,
+        error_estimate: estimate,
         lower_bound: lower,
         upper_bound: upper,
         e_corr_interval: [inp.e_corr - upper, inp.e_corr - lower],
-        e_corr_corrected: inp.e_corr - s.x_n,
+        e_corr_corrected: inp.e_corr - estimate,
         near_upper,
         far_upper,
+        shift_energy: s.sigma,
         g_far_sq,
         h_far_m_sq: s.h_far_m2,
         lambda_min: lmin,
@@ -640,25 +668,23 @@ mod tests {
     /// 2·f_oo`, `g = 1`.
     fn one_amplitude(f_oo: f64, f_vv: f64, t: f64) -> Result<MaskCertificate, FerricError> {
         let m = |x: f64| Array2::from_elem((1, 1), x);
-        let fvv = std::sync::Arc::new(m(f_vv));
-        let rg = Ragged::from_pairs(vec![PairBlock {
+        let block = PairBlock {
             i: 0,
             j: 0,
             da: vec![0],
             db: vec![0],
             pat: vec![true],
-            fvv_aa: std::sync::Arc::clone(&fvv),
-            fvv_bb: fvv,
-            fvv_of_mirror: false,
             j_blk: m(1.0),
             denom: crate::ragged::Denominators {
+                shift: Default::default(),
                 row: vec![f_vv],
                 col: vec![f_vv],
                 occ: [f_oo, f_oo],
             },
             pos_da: vec![0],
             pos_db: vec![0],
-        }]);
+        };
+        let rg = Ragged::from_pairs(vec![block], m(f_vv));
         mask_certificate(&MaskCertificateInputs {
             rg: &rg,
             t: &[m(t)],

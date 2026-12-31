@@ -22,7 +22,7 @@ repository is organised and where a new piece belongs.
 ## Install
 
 ```bash
-pip install ferric      # Linux x86_64, macOS arm64, Windows x86_64; CPython 3.10–3.13
+pip install ferric      # Linux x86_64, macOS arm64, Windows x86_64; CPython 3.11–3.13
 ```
 
 The wheel needs no compiler. The x86_64 wheels need a CPU with AVX2 and FMA
@@ -72,7 +72,7 @@ kind = "rhf"
 
 ```bash
 printf '3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n' > water.xyz
-OPENBLAS_NUM_THREADS=1 ferric water-rhf.toml
+ferric water-rhf.toml
 ```
 
 For a radical or a triplet, set the multiplicity and call `run_uhf`, `run_rohf`,
@@ -308,7 +308,7 @@ scripts/install-libint.sh ~/.local/libint2-2.13.1   # prebuilt libint2, seconds
 export LIBINT2_PREFIX=~/.local/libint2-2.13.1
 scripts/install-libxc.sh ~/.local/libxc-7.0.0        # libxc 7.0.0 from source, minutes
 cargo build --release
-OPENBLAS_NUM_THREADS=1 ./target/release/ferric examples/water-rhf.toml
+./target/release/ferric examples/water-rhf.toml
 OPENBLAS_NUM_THREADS=1 cargo test --workspace
 ```
 

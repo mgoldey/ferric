@@ -118,8 +118,11 @@ fn rohf_and_level_shift_sites_follow_the_serial_blas_setting() {
     let threaded = run_all();
     assert_eq!(
         sites(),
-        [POOL; 6],
-        "default serial BLAS threads must be the rayon pool size at every site \
+        [ferric_core::blas_threads::effective_blas_threads(
+            ferric_core::parallel::physical_cores().min(POOL)
+        ); 6],
+        "default serial BLAS threads must be the rayon pool size capped to the \
+         physical core count at every site \
          (order: roothaan, diis error, orthogonalizer, rhf/uhf/rohf level shift)"
     );
 

@@ -48,6 +48,13 @@ TIER = re.compile(
 FN = re.compile(
     r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\$?[A-Za-z_][A-Za-z0-9_]*)"
 )
+# `#[path = "file.rs"] mod name;`, other attributes and comments between allowed.
+MOUNT = re.compile(
+    r'^([ \t]*)#\[path[ \t]*=[ \t]*"([^"]+)"\]\s*'
+    r"(?:(?:#\[[^\n]*\]|//[^\n]*)\s*)*"
+    r"(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;",
+    re.MULTILINE,
+)
 
 
 def die(msg):
@@ -56,7 +63,9 @@ def die(msg):
 
 
 def targets(root):
-    """{abs src_path: binary_id}, {package src dir: (lib binary_id, crate root)}."""
+    """{abs src_path: binary_id}, {package src dir: (lib binary_id, crate root)},
+    and the binary_ids of the test targets with `required-features`, which a
+    build of the default features does not have."""
     meta = json.loads(
         subprocess.run(
             ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline"],
@@ -66,7 +75,7 @@ def targets(root):
             cwd=root,
         ).stdout
     )
-    roots, src_dirs = {}, {}
+    roots, src_dirs, gated = {}, {}, set()
     for pkg in meta["packages"]:
         name = pkg["name"]
         for t in pkg["targets"]:
@@ -74,18 +83,55 @@ def targets(root):
             kinds = set(t["kind"])
             if "test" in kinds:
                 roots[path] = f"{name}::{t['name']}"
+                if t.get("required-features"):
+                    gated.add(roots[path])
             elif kinds & {"lib", "rlib", "cdylib", "proc-macro", "staticlib", "dylib"}:
                 roots[path] = name
                 src_dirs[os.path.dirname(path)] = (name, path)
             elif "bin" in kinds:
                 roots[path] = f"{name}::bin/{t['name']}"
-    return roots, src_dirs
+    return roots, src_dirs, gated
 
 
-def owner(path, roots, src_dirs):
-    """(binary_id, module prefix regex) for a .rs file holding a tiered test."""
+def sources(root):
+    """{abs path: text} of the tracked .rs files."""
+    files = subprocess.run(
+        ["git", "ls-files", "-z", "--", "*.rs"],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=root,
+    ).stdout.split("\0")
+    paths = (os.path.realpath(os.path.join(root, rel)) for rel in files if rel)
+    return {path: open(path, encoding="utf-8").read() for path in paths}
+
+
+def mounts(texts):
+    """{abs path: [(abs path of the declaring file, module name, indented)]} of the
+    files that a `#[path = ...] mod name;` puts into the module tree."""
+    out = defaultdict(list)
+    for parent, text in texts.items():
+        for indent, file, name in MOUNT.findall(text):
+            child = os.path.realpath(os.path.join(os.path.dirname(parent), file))
+            out[child].append((parent, name, bool(indent)))
+    return out
+
+
+def owner(path, roots, src_dirs, mounted):
+    """(binary_id, module prefix) for a .rs file holding an ignored test.
+
+    `mounted` is `mounts(...)`: such a file has the module path of its
+    declaration, not the one its file name suggests."""
     if path in roots:
         return roots[path], ""  # a crate root: tests sit at the top level
+    if path in mounted:
+        if len(mounted[path]) > 1:
+            die(f"{path}: a shared test module, mounted by several files")
+        parent, name, indented = mounted[path][0]
+        if indented:
+            die(f"{path}: mounted inside an inline module of {parent}")
+        bid, prefix = owner(parent, roots, src_dirs, mounted)
+        return bid, f"{prefix}{name}::"
     for src_dir, (bid, _) in sorted(src_dirs.items(), key=lambda kv: -len(kv[0])):
         if path.startswith(src_dir + os.sep):
             rel = os.path.relpath(path, src_dir)[: -len(".rs")].split(os.sep)
@@ -130,7 +176,7 @@ def fn_names(lines, i, rel):
 
 def scan(root):
     """{binary_id: set of (module prefix, test fn name)}, and the count found."""
-    roots, src_dirs = targets(root)
+    roots, src_dirs, _ = targets(root)
     canaries = set(
         subprocess.run(
             [os.path.join(root, "scripts/ci-malloc-perturb-canaries.sh"), "ids"],
@@ -142,20 +188,15 @@ def scan(root):
     if not canaries:
         die("scripts/ci-malloc-perturb-canaries.sh ids printed nothing")
     found = defaultdict(set)
-    files = subprocess.run(
-        ["git", "ls-files", "-z", "--", "*.rs"],
-        capture_output=True,
-        text=True,
-        check=True,
-        cwd=root,
-    ).stdout.split("\0")
-    for rel in filter(None, files):
-        path = os.path.realpath(os.path.join(root, rel))
-        lines = open(path, encoding="utf-8").read().split("\n")
+    texts = sources(root)
+    mounted = mounts(texts)
+    for path, text in texts.items():
+        rel = os.path.relpath(path, os.path.realpath(root))
+        lines = text.split("\n")
         hits = [i for i, line in enumerate(lines) if TIER.match(line)]
         if not hits:
             continue
-        bid, prefix = owner(path, roots, src_dirs)
+        bid, prefix = owner(path, roots, src_dirs, mounted)
         if bid.split("::")[-1].startswith("validation_"):
             # The validation tier runs weekly against committed references;
             # a tier tag there would put it on every PR (ci_validation_tier_guard).

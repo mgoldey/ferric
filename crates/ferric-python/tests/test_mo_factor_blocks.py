@@ -81,6 +81,52 @@ def test_metric_factor_signed_terf(sys):
         _ = terf.matrix
 
 
+def test_a_faded_metric_factor(sys):
+    ints, aux, *_ = sys
+    f = ferric.MetricFactor.for_operator(ints, aux, "erf", omega=0.1, fade=True).matrix
+    e, u = np.linalg.eigh(ints.eri2(aux, operator="erf", omega=0.1))
+    assert e[0] < 1e-9 < e[-1], "nothing to fade"
+    t = np.clip(np.log10(np.maximum(e, 1e-10) / 1e-10), 0, 1)
+    share = t**3 * (10 - 15 * t + 6 * t**2)
+    np.testing.assert_allclose(
+        np.linalg.norm(f, axis=1), share / np.sqrt(np.maximum(e, 1e-10)), rtol=1e-3
+    )
+    clear = e > 1e-6
+    np.testing.assert_allclose(
+        np.abs(np.sum(f[clear] * u.T[clear], axis=1)), e[clear] ** -0.5, rtol=1e-8
+    )
+    with pytest.raises(ferric.FerricError, match="signed"):
+        ferric.MetricFactor.for_operator(ints, aux, "terf", r0=1.0, fade=True)
+
+
+@pytest.mark.needs_terf
+def test_terf_through_the_erf_metric(sys):
+    ints, full, _, _, cl, cr = sys
+    mol = ferric.Molecule.from_xyz_string(WATER)
+    r0 = 1.4
+    aux = ferric.BasisSet.long_range_aux(full, mol, 1e-2, "terf", r0=r0)
+    op = dict(operator="erf", omega=1 / (2**0.5 * r0))
+    pos, neg = ferric.MetricFactor.through_erf(ints, aux, r0=r0)
+    orbital = ferric.BasisSet.bundled("sto-3g")
+    terfc = ferric.compute_metric_2c(mol, orbital, aux, "terfc", r0=r0)
+    terf = ints.eri2(aux) - np.asarray(terfc)
+    v = ints.eri2(aux, **op)
+    np.testing.assert_allclose(v @ (pos.T @ pos - neg.T @ neg) @ v, terf, atol=1e-9)
+    assert len(pos) + len(neg) == len(v) and len(neg) > 1
+    # Through the shared transform, the fitted integrals.
+    parts = [
+        ferric.dressed_mo_blocks(ints, aux, f, [(cl, cr)], **op)[0] for f in (pos, neg)
+    ]
+    d = np.linalg.solve(
+        v, ferric.dressed_mo_blocks(ints, aux, np.eye(len(v)), [(cl, cr)], **op)[0]
+    )
+    np.testing.assert_allclose(
+        parts[0].T @ parts[0] - parts[1].T @ parts[1], d.T @ terf @ d, atol=1e-9
+    )
+    with pytest.raises(ferric.FerricError, match="erf or a terf"):
+        ferric.MetricFactor.through_erf(ints, aux, "coulomb")
+
+
 def test_dressed_mo_blocks_match_numpy_on_every_source_tier(sys):
     ints, aux, eri3, _, cl, cr = sys
     mf = ferric.MetricFactor.for_operator(ints, aux)

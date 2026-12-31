@@ -4,7 +4,7 @@
 //!
 //! The solver half is ferric-mp2's molecular amplitude-threshold machinery,
 //! reused unchanged: the swap-closed Eq-8 pair blocks
-//! ([`ferric_mp2::ragged::pair_block_from_g_cand_gated`]), the ragged
+//! ([`ferric_mp2::ragged::pair_blocks_gated`]), the ragged
 //! per-pair PCG ([`ferric_mp2::ragged::solve_ragged`]), the pair energy
 //! (the LINEAR, non-stationary form [`ferric_mp2::lmp2_amplitude::linear_energy`];
 //! switching to the stationary Hylleraas form is an open decision), the R⁻⁶ pair gate
@@ -137,11 +137,13 @@ use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::orbitals::active_occ;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_mp2::cutoff::{check_switch_ratio, Cutoff, SWITCH_RATIO_DEFAULT};
 use ferric_mp2::lmp2_amplitude::{
     canonical_orth, linear_energy, orthonormal_hard_virtuals, pair_gate_keep_with,
     pivoted_cholesky_order,
 };
-use ferric_mp2::ragged::{pair_block_from_g_cand_gated, solve_ragged, PairBlock, Ragged};
+use ferric_mp2::near_levels::NearLevels;
+use ferric_mp2::ragged::{pair_blocks_gated, solve_ragged, PairBlock, Ragged};
 use ferric_scf::result::{ScfResult, Spin};
 use ndarray::{s, Array1, Array2, Array3, ArrayView1};
 use ndarray_linalg::Solve;
@@ -149,6 +151,7 @@ use num_complex::Complex64;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 /// How distances between centroids / aux centres are measured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,6 +237,10 @@ impl Default for LocalizationConfig {
 pub struct GammaLmp2Config {
     /// Single amplitude threshold ε (Eq-8). 0 = full mask (anchor limit).
     pub eps: f64,
+    /// Width of the smooth cutoff ([`ferric_mp2::cutoff`]): elements between
+    /// `eps` and `eps / switch_ratio` are weighted down to 0. 1 is the sharp
+    /// mask, whose energy jumps where an element crosses `eps`.
+    pub switch_ratio: f64,
     /// Core orbitals excluded from correlation (validated by `active_occ`).
     pub frozen_core: usize,
     /// The exxdiv the RHF reference was converged with.
@@ -280,6 +287,7 @@ impl GammaLmp2Config {
     pub fn shifted(reference_exxdiv: ExxDiv, eps: f64) -> Self {
         Self {
             eps,
+            switch_ratio: SWITCH_RATIO_DEFAULT,
             frozen_core: 0,
             reference_exxdiv,
             denominators: Mp2Denominators::MadelungShifted,
@@ -303,6 +311,9 @@ impl GammaLmp2Config {
             Err(FerricError::General(format!("gamma_lmp2: {what}")))
         };
         if let Err(msg) = ferric_mp2::lmp2_amplitude::check_eps("eps", self.eps) {
+            return bad(msg);
+        }
+        if let Err(msg) = check_switch_ratio("switch_ratio", self.switch_ratio) {
             return bad(msg);
         }
         if !(self.cg_rtol > 0.0) || self.cg_max_iter == 0 {
@@ -957,6 +968,8 @@ struct Vvhv {
     n_l: usize,
     n_h: usize,
     loc: Option<LocalizationInfo>,
+    /// The atom of each hard virtual.
+    hard_atom: Vec<usize>,
 }
 
 /// Periodic VV-HV ([WSHG23] §2.1 with the molecular rig's documented
@@ -1022,6 +1035,7 @@ fn periodic_vvhv(
         (Array2::<f64>::zeros((nao, 0)), None)
     };
     let n_h = nvir_can - n_l;
+    let mut hard_atom = Vec::new();
     let c_h = if n_h > 0 {
         let mut c_e = Array2::<f64>::zeros((nao, nocc + n_l));
         c_e.slice_mut(s![.., ..nocc]).assign(c_occ_all);
@@ -1075,6 +1089,7 @@ fn periodic_vvhv(
         for (k, &a) in sel_parents.iter().enumerate() {
             by_atom.entry(a).or_default().push(k);
         }
+        hard_atom = sel_parents;
         for idx in by_atom.values() {
             let m = idx.len();
             let blk = Array2::from_shape_fn((m, m), |(r, c)| fh[(idx[r], idx[c])]);
@@ -1095,7 +1110,13 @@ fn periodic_vvhv(
     let mut c = Array2::<f64>::zeros((nao, n_l + n_h));
     c.slice_mut(s![.., ..n_l]).assign(&c_l);
     c.slice_mut(s![.., n_l..]).assign(&c_h);
-    Ok(Vvhv { c, n_l, n_h, loc })
+    Ok(Vvhv {
+        c,
+        n_l,
+        n_h,
+        loc,
+        hard_atom,
+    })
 }
 
 /// (max |C_vᵀ S C_v − 1|, max deviation of the canonical-virtual overlap
@@ -1135,7 +1156,9 @@ pub struct GammaLocalSpaces {
     /// `C_oᵀ F C_o + occ_shift·1` (shifted per the denominator table).
     pub f_oo: Array2<f64>,
     /// `C_vᵀ F C_v`.
-    pub f_vv: Array2<f64>,
+    pub f_vv: Arc<Array2<f64>>,
+    /// The hard virtuals that share their cutoff.
+    pub near: NearLevels,
     /// Periodic centroids of the occupied / virtual orbitals (Bohr, in the
     /// cell's parallelepiped; compare only via minimum image).
     pub occ_centers: Vec<[f64; 3]>,
@@ -1265,6 +1288,7 @@ pub fn gamma_localized_spaces(
         f_oo[(i, i)] += occ_shift;
     }
     let f_vv = vv.c.t().dot(&fock.dot(&vv.c));
+    let near = NearLevels::new(&vv.hard_atom, &f_vv.diag().to_vec());
     let occ_centers = (0..no).map(|i| op.centroid(c_occ.column(i))).collect();
     let occ_spreads = (0..no).map(|i| op.spread(c_occ.column(i))).collect();
     let vir_centers = (0..vv.c.ncols())
@@ -1276,7 +1300,8 @@ pub fn gamma_localized_spaces(
         n_valence: vv.n_l,
         n_hard: vv.n_h,
         f_oo,
-        f_vv,
+        f_vv: Arc::new(f_vv),
+        near,
         occ_centers,
         vir_centers,
         occ_spreads,
@@ -1706,6 +1731,12 @@ pub fn gamma_lmp2_with_spaces(
         None => src,
     };
 
+    let cut = Cutoff {
+        eps: cfg.eps,
+        ratio: cfg.switch_ratio,
+    };
+    let floor = cut.floor();
+
     // Pair-level screens: both on MINIMUM-IMAGE centroid distances.
     let dist = centroid_distances(cell, &spaces.occ_centers, cfg.distance);
     let mut n_pairs_gated = 0usize;
@@ -1716,7 +1747,7 @@ pub fn gamma_lmp2_with_spaces(
             .map(|w| w.max(0.0).sqrt())
             .collect();
         let (keep, gated) =
-            pair_gate_keep_with(|i, j| dist[(i, j)] * dist[(i, j)], &sigma, no, cfg.eps, cal);
+            pair_gate_keep_with(|i, j| dist[(i, j)] * dist[(i, j)], &sigma, no, floor, cal);
         n_pairs_gated = gated;
         keep
     });
@@ -1740,47 +1771,16 @@ pub fn gamma_lmp2_with_spaces(
             }
             let (g, naux_used) = src.block(i, j)?;
             let gate = cfg.eps_gate.gate_quantity(i, j, &g);
-            let mut any = false;
-            if let Some(pb) = pair_block_from_g_cand_gated(
-                i,
-                j,
-                &g,
-                &gate,
-                &cand,
-                nv,
-                &spaces.f_vv,
-                &fo,
-                &fv,
-                cfg.eps,
-            ) {
-                pairs.push(pb);
-                any = true;
-            }
-            if i != j {
-                let gt = g.t().to_owned();
-                let gate_t = gate.t().to_owned();
-                if let Some(pb) = pair_block_from_g_cand_gated(
-                    j,
-                    i,
-                    &gt,
-                    &gate_t,
-                    &cand,
-                    nv,
-                    &spaces.f_vv,
-                    &fo,
-                    &fv,
-                    cfg.eps,
-                ) {
-                    pairs.push(pb);
-                    any = true;
-                }
-            }
-            if any {
+            let fock = (fo.as_slice(), fv.as_slice());
+            let blocks =
+                pair_blocks_gated((i, j), &g, &gate, &[], &cand, fock, (cut, &spaces.near));
+            if !blocks.is_empty() {
                 aux_sizes.push(naux_used);
             }
+            pairs.extend(blocks);
         }
     }
-    let rg = Ragged::from_pairs(pairs);
+    let rg = Ragged::from_pairs(pairs, Arc::clone(&spaces.f_vv));
     let t_assembly_s = t0.elapsed().as_secs_f64();
 
     // CG working set: t, r, z, p, A·p per retained block.
@@ -1796,7 +1796,7 @@ pub fn gamma_lmp2_with_spaces(
 
     let t0 = std::time::Instant::now();
     let (t, iters, relres, converged, flops_mv) =
-        solve_ragged(&rg, &spaces.f_oo, cfg.cg_rtol, cfg.cg_max_iter);
+        solve_ragged(&rg, &spaces.f_oo, cfg.cg_rtol, cfg.cg_max_iter)?;
     if !converged {
         return Err(FerricError::General(format!(
             "gamma_lmp2: ragged CG failed to converge (relres {relres:.2e} after {iters} iters)"
@@ -1825,7 +1825,11 @@ pub fn gamma_lmp2_with_spaces(
                 }
             }
         }
+        // an off-diagonal pair may be stored once for both orders
         pair_energies[(pb.i, pb.j)] += 2.0 * e_dir - e_exx;
+        if rg.orders(p) == 2 {
+            pair_energies[(pb.j, pb.i)] += 2.0 * e_dir - e_exx;
+        }
     }
     let t_solve_s = t0.elapsed().as_secs_f64();
 
@@ -1878,17 +1882,17 @@ pub fn gamma_lmp2_with_spaces(
     };
 
     let total_el = (no * nv) as u64 * (no * nv) as u64;
-    let kept: u64 = rg
-        .pairs
+    let order = rg.ordered();
+    let kept: u64 = order
         .iter()
-        .map(|pb| pb.pat.iter().filter(|&&x| x).count() as u64)
+        .map(|r| rg.pairs[r.p].pat.iter().filter(|&&x| x).count() as u64)
         .sum();
     let mut partners = vec![0usize; no];
     let mut per_i: Vec<Vec<bool>> = vec![vec![false; nv]; no];
-    for pb in &rg.pairs {
-        partners[pb.i] += 1;
-        for &a in &pb.da {
-            per_i[pb.i][a] = true;
+    for r in &order {
+        partners[r.i] += 1;
+        for &a in r.rows(&rg) {
+            per_i[r.i][a] = true;
         }
     }
     let dom: Vec<usize> = per_i
@@ -1926,9 +1930,9 @@ pub fn gamma_lmp2_with_spaces(
         e_corr_target: e_target,
         uniform_head: uniform_head_info,
         pair_energies,
-        pairs_kept: rg.pairs.len(),
+        pairs_kept: order.len(),
         partners,
-        pair_fraction: rg.pairs.len() as f64 / (no * no) as f64,
+        pair_fraction: order.len() as f64 / (no * no) as f64,
         keep_fraction: kept as f64 / total_el as f64,
         n_pairs_gated,
         n_pairs_cut,

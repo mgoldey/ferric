@@ -232,7 +232,7 @@ impl PyMemoryPlan {
 /// Admissible widths `min..=max`, rounded down to multiples of `align`
 /// (`ferric_core::memory::plan::WidthRule`): the one width rule of every
 /// panel, chunk and band helper.
-#[pyclass(frozen, eq)]
+#[pyclass(frozen, eq, from_py_object)]
 #[pyo3(name = "WidthRule")]
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct PyWidthRule {
@@ -307,7 +307,7 @@ pub(super) fn widest_fitting(max: usize, fits: Bound<'_, PyAny>) -> PyResult<usi
 /// How a sum over `0..n` is cut (`ferric_core::memory::plan::SumBlocks`):
 /// blocks of `block` terms at multiples of `block`, added in order, `outer`
 /// terms held at a time. `block` decides the bits, `outer` only memory and I/O.
-#[pyclass(frozen, eq)]
+#[pyclass(frozen, eq, from_py_object)]
 #[pyo3(name = "SumBlocks")]
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct PySumBlocks {

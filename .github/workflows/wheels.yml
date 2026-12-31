@@ -35,11 +35,11 @@ name: Wheels
 # checks every file once, on every run; publish and github-release need it.
 #
 # ONE STABLE-ABI (abi3) WHEEL PER PLATFORM AND VARIANT, not one per CPython:
-# ferric-python's `abi3` Cargo feature (pyo3 `abi3-py310`, off for local
+# ferric-python's `abi3` Cargo feature (pyo3 `abi3-py311`, off for local
 # `maturin develop`) is switched on with `--features abi3`, so each build leg
 # compiles the Rust workspace ONCE and produces
-# ferric-<version>-cp310-abi3-<platform>.whl, which pip installs on every
-# CPython >= 3.10. smoke-test still runs on EVERY CPython 3.10-3.13 against
+# ferric-<version>-cp311-abi3-<platform>.whl, which pip installs on every
+# CPython >= 3.11. smoke-test still runs on EVERY CPython 3.11-3.13 against
 # that single wheel: that is what proves the stable-ABI claim. A release is
 # 3 PyPI wheels (Linux, macOS arm64, Windows x86_64) + the sdist + 1 largeam
 # wheel; it was 12 + 1 + 4 with per-interpreter wheels. To go back, revert
@@ -159,7 +159,7 @@ env:
   # not a credential -- being published is the entire point of it.
   MANYLINUX_DIGEST: "531d7aa844bbb0c131d4ab011d3db741c4abc8d498cd5ccc86121046f62303b4"  # pragma: allowlist secret
   # PEP 427 build tag of the large-libint wheel (must start with a digit):
-  # ferric-<version>-1largeam-cp310-abi3-manylinux_2_28_x86_64.whl. A build
+  # ferric-<version>-1largeam-cp311-abi3-manylinux_2_28_x86_64.whl. A build
   # tag, not a `+largeam` local version, so the version, __version__ and
   # __build__ stay byte-identical across both variants and the stamp/identity
   # gates hold unchanged; only the file name and the WHEEL file's `Build:`
@@ -1022,12 +1022,12 @@ jobs:
           # `--release` for a real optimized wheel; `--out dist` collects
           # every matrix leg's wheel into the same relative path for the
           # upload step below. `--features abi3` turns on ferric-python's
-          # stable-ABI feature (pyo3 abi3-py310): one cp310-abi3 wheel for
-          # every CPython >= 3.10. `-i python3.10` pins the interpreter maturin
+          # stable-ABI feature (pyo3 abi3-py311): one cp311-abi3 wheel for
+          # every CPython >= 3.11. `-i python3.11` pins the interpreter maturin
           # reads the build config from (manylinux_2_28's image ships several
           # CPythons under /opt/python) to the abi3 floor, so the tag cannot
           # drift; "Wheel size / contents sanity check" fails the leg if the
-          # wheel is not cp310-abi3.
+          # wheel is not cp311-abi3.
           # `--strip` removes .symtab/.strtab from the extension (13.4 MB raw,
           # about 3 MB of the zipped wheel); only debuggers and symbolised Rust
           # backtraces read them. release-check fails a Linux PyPI wheel that still carries .symtab.
@@ -1047,7 +1047,7 @@ jobs:
           # RHF 0.991 [0.962-1.016] (6): no regression beyond run-to-run
           # noise, and every energy bitwise identical. The fat LTO link adds
           # a few minutes of build (465 s vs 377 s locally, 2 jobs).
-          args: --profile wheel --strip --out dist --features abi3 -i python3.10
+          args: --profile wheel --strip --out dist --features abi3 -i python3.11
           # Runs BEFORE the build, INSIDE THE SAME SHELL SCRIPT that then
           # invokes `maturin build` (maturin-action concatenates
           # before-script-linux and the build command into one generated
@@ -1228,8 +1228,8 @@ jobs:
           # means the feature did not reach pyo3, and the wheel would install
           # on one CPython only.
           case "$(basename dist/*.whl)" in
-            ferric-*-cp310-abi3-manylinux_2_28_x86_64.whl) ;;
-            *) echo "::error::$(basename dist/*.whl) is not a cp310-abi3 manylinux_2_28 wheel"; exit 1 ;;
+            ferric-*-cp311-abi3-manylinux_2_28_x86_64.whl) ;;
+            *) echo "::error::$(basename dist/*.whl) is not a cp311-abi3 manylinux_2_28 wheel"; exit 1 ;;
           esac
           # pypi: PyPI refuses files over 100 MiB (warehouse MAX_FILESIZE)
           # unless the project has an increase. Fail here, not at upload on
@@ -1296,7 +1296,7 @@ jobs:
           [ "$(ls dist-largeam/*.whl | wc -l)" -eq 1 ] || { echo "::error::expected one tagged wheel"; exit 1; }
           tagged="$(ls dist-largeam/*.whl)"
           case "$(basename "$tagged")" in
-            ferric-*-"${LARGE_BUILD_TAG}"-cp310-abi3-*) ;;
+            ferric-*-"${LARGE_BUILD_TAG}"-cp311-abi3-*) ;;
             *) echo "::error::$tagged does not carry the build tag $LARGE_BUILD_TAG"; exit 1 ;;
           esac
           python3 - "$orig" "$tagged" "$LARGE_BUILD_TAG" <<'PY'
@@ -1324,7 +1324,7 @@ jobs:
       # this name is ever "tidied".
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.variant == 'largeam' && 'gh-largeam-wheels' || 'wheels' }}-cp310-abi3
+          name: ${{ matrix.variant == 'largeam' && 'gh-largeam-wheels' || 'wheels' }}-cp311-abi3
           path: ${{ matrix.variant == 'largeam' && 'dist-largeam/*.whl' || 'dist/*.whl' }}
           if-no-files-found: error
           # Non-tag runs (nightly, dispatch): 3 days, enough to download and
@@ -1332,9 +1332,9 @@ jobs:
           retention-days: ${{ !startsWith(github.ref, 'refs/tags/') && 3 || 0 }}
 
   # macOS arm64 + Windows x86_64: native deps (cached; a cold libint2 build is
-  # 77-91 min) and then one cp310-abi3 wheel per platform + its smoke tests
-  # on CPython 3.10-3.13. The wheels are uploaded as
-  # `wheels-<platform>-cp310-abi3`; release-check checks
+  # 77-91 min) and then one cp311-abi3 wheel per platform + its smoke tests
+  # on CPython 3.11-3.13. The wheels are uploaded as
+  # `wheels-<platform>-cp311-abi3`; release-check checks
   # them per platform and publish uploads them with the Linux set.
   native-deps-macwin:
     uses: ./.github/workflows/native-deps-macwin.yml
@@ -1536,8 +1536,8 @@ jobs:
       fail-fast: false
       matrix:
         # Every CPython the abi3 wheel claims, each installing the SAME
-        # cp310-abi3 wheel: this axis is the evidence for the stable-ABI tag.
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        # cp311-abi3 wheel: this axis is the evidence for the stable-ABI tag.
+        python-version: ["3.11", "3.12", "3.13"]
         # Both variants run EVERY step below; "Assert the libint2 variant"
         # is the only one that differs.
         variant: [pypi, largeam]
@@ -1548,7 +1548,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ matrix.variant == 'largeam' && 'gh-largeam-wheels' || 'wheels' }}-cp310-abi3
+          name: ${{ matrix.variant == 'largeam' && 'gh-largeam-wheels' || 'wheels' }}-cp311-abi3
           path: dist
 
       - name: Install wheel into a fresh venv
@@ -1621,6 +1621,7 @@ jobs:
                   "libint_max_deriv_order": 2,
                   "libint_max_am": {"eri": [6, 6, 3], "eri3": [6, 6], "eri2": [6, 6], "onebody": [6, 6, 6]},
                   "libint_g12_max_am": None,
+                  "libint_spherical_aux_only": {"eri3": True, "eri2": True},
               },
               "largeam": {
                   "libint_version": "2.13.1",
@@ -1628,6 +1629,7 @@ jobs:
                   "libint_max_deriv_order": 2,
                   "libint_max_am": {"eri": [7, 6, 3], "eri3": [7, 7, 4], "eri2": [7, 7, 4], "onebody": [7, 6, 3]},
                   "libint_g12_max_am": 4,
+                  "libint_spherical_aux_only": {"eri3": False, "eri2": False},
               },
           }[variant]
           info = ferric.build_info()
@@ -1643,7 +1645,7 @@ jobs:
           ferric --version | tee /tmp/version.txt
           case "$VARIANT" in
             largeam) want="libint: 2.13.1 (eri 7,6,3; eri3 7,7,4; eri2 7,7,4; onebody 7,6,3; g12 4)" ;;
-            *) want="libint: 2.7.2 (eri 6,6,3; eri3 6,6; eri2 6,6; onebody 6,6,6; g12 none)" ;;
+            *) want="libint: 2.7.2 (eri 6,6,3; eri3 6,6; eri2 6,6; onebody 6,6,6; g12 none; spherical auxiliary only: eri3,eri2)" ;;
           esac
           grep -qxF "$want" /tmp/version.txt || { echo "::error::ferric --version lacks the line: $want"; exit 1; }
 
@@ -2362,8 +2364,8 @@ jobs:
       id-token: write  # OIDC trusted publishing -- no PYPI_API_TOKEN secret
     steps:
       # pattern + merge-multiple: pulls all three wheels-* artifacts (Linux
-      # wheels-cp310-abi3, plus wheels-macos-arm64-cp310-abi3 and
-      # wheels-windows-x86_64-cp310-abi3 from wheels-macwin) into one flat dist/
+      # wheels-cp311-abi3, plus wheels-macos-arm64-cp311-abi3 and
+      # wheels-windows-x86_64-cp311-abi3 from wheels-macwin) into one flat dist/
       # -- gh-action-pypi-publish uploads everything it finds there in one go.
       # `wheels-*` does NOT match `gh-largeam-wheels-*` (or `mpi-wheels-*`):
       # artifact patterns match the whole name.
@@ -2386,7 +2388,7 @@ jobs:
           ls -lh dist/
           # Every wheel filename must carry the same version as the tag
           # (v0.1.0 -> ferric-0.1.0-*), and there must be exactly one
-          # cp310-abi3 wheel per platform. build-wheels' "Stamp the version from
+          # cp311-abi3 wheel per platform. build-wheels' "Stamp the version from
           # the tag" step makes this true in the normal case, so a
           # mismatch here is defence in depth. Fail before PyPI ever sees it, since a bad upload to a
           # version that already exists cannot be overwritten or deleted,
@@ -2406,14 +2408,14 @@ jobs:
             exit 1
           fi
           count=$(ls dist/*.whl | wc -l)
-          echo "wheel count: $count (expect 3: cp310-abi3 x manylinux_2_28_x86_64, macosx arm64, win_amd64)"
+          echo "wheel count: $count (expect 3: cp311-abi3 x manylinux_2_28_x86_64, macosx arm64, win_amd64)"
           if [[ "$count" -ne 3 ]]; then
             echo "::error::expected 3 wheels, found $count -- refusing to publish a partial release"
             exit 1
           fi
           for plat in manylinux_2_28_x86_64 macosx_11_0_arm64 win_amd64; do
-            n="$(ls dist/*.whl | grep -c -- "-cp310-abi3-$plat" || true)"
-            [ "$n" -eq 1 ] || { echo "::error::expected 1 cp310-abi3 $plat wheel, found $n"; exit 1; }
+            n="$(ls dist/*.whl | grep -c -- "-cp311-abi3-$plat" || true)"
+            [ "$n" -eq 1 ] || { echo "::error::expected 1 cp311-abi3 $plat wheel, found $n"; exit 1; }
           done
           # Exactly one sdist, named for the tag.
           if [[ ! -f "dist/ferric-${tag_version}.tar.gz" || "$(ls dist/*.tar.gz | wc -l)" -ne 1 ]]; then
@@ -2456,7 +2458,7 @@ jobs:
           done
 
 
-      # The fuller checks (METADATA/WHEEL/PKG-INFO contents, one cp310-abi3
+      # The fuller checks (METADATA/WHEEL/PKG-INFO contents, one cp311-abi3
       # wheel per platform, no bundled libint2, ...) ran in the release-check job, which
       # this job needs. Its SHA256SUMS is the record of exactly what it
       # checked: every file about to go to PyPI must be listed there with the
@@ -2493,7 +2495,7 @@ jobs:
   # is uploaded unless it passed); on nightly/dispatch runs with the
   # pyproject.toml placeholder version, as a dry run of the same checks on
   # real files. scripts/release-check.py (stdlib only) does the checking:
-  # names, METADATA/WHEEL/PKG-INFO, one cp310-abi3 wheel per variant, the
+  # names, METADATA/WHEEL/PKG-INFO, one cp311-abi3 wheel per variant, the
   # bundled-libint2 rule per variant, size limits, the two libint2 licence
   # texts, the macOS arm64 and Windows x86_64 sets (--platform-dir), and that
   # SHA256SUMS covers exactly these 7 files (3 PyPI wheels, the sdist, the
@@ -2524,9 +2526,9 @@ jobs:
             CHANGELOG.md
           sparse-checkout-cone-mode: false
 
-      # `wheels-cp*`: the Linux PyPI set only (wheels-cp310-abi3). It does NOT
+      # `wheels-cp*`: the Linux PyPI set only (wheels-cp311-abi3). It does NOT
       # match `gh-largeam-wheels-*`, `mpi-wheels-*` or the macOS/Windows
-      # `wheels-<platform>-cp310-abi3` sets (downloaded per platform below):
+      # `wheels-<platform>-cp311-abi3` sets (downloaded per platform below):
       # artifact patterns match the whole name.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -2623,7 +2625,7 @@ jobs:
           echo "pip picked \`$picked\` when both variants were on one index." >> "$GITHUB_STEP_SUMMARY"
 
   # Attaches the release's files to a GitHub release for the tag: the three
-  # cp310-abi3 PyPI wheels (Linux, macOS arm64, Windows x86_64) and the sdist
+  # cp311-abi3 PyPI wheels (Linux, macOS arm64, Windows x86_64) and the sdist
   # (the same bytes PyPI got), the large-libint wheel, the two libint2
   # licence texts (LGPL-3.0-only) and SHA256SUMS over those 7 files: 8 assets.
   #

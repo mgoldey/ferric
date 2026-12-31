@@ -399,8 +399,8 @@ pub(super) fn owned_aux_major_pass(
 ) -> Result<Vec<BatchOut>, FerricError> {
     let pctx = stripe.ctx;
     let (me, size) = (pctx.rank, pctx.size);
-    let no = ctx.spaces.no;
-    let (naux, nv) = (ctx.dfbs.nbasis(), ctx.spaces.nv);
+    let no = ctx.c_occ.ncols();
+    let (naux, nv) = (ctx.dfbs.nbasis(), ctx.nv);
     let (dims_df, offs_df) = (ctx.dfbs.shell_dims(), ctx.dfbs.shell_offsets());
 
     // The serial build's maps: every rank's partners together.
@@ -444,13 +444,16 @@ pub(super) fn owned_aux_major_pass(
     let tasks = aux_tasks(&gctx, &own, &occs);
     let cost: Vec<f64> = tasks
         .iter()
-        .map(|(sp, _, ax)| (dims_df[*sp] * ax.nsf * ax.nnf) as f64)
+        .map(|(shells, _, ax)| {
+            let np: usize = shells.iter().map(|&p| dims_df[p]).sum();
+            (np * ax.nsf * ax.nnf) as f64
+        })
         .collect();
     let cuts = ferric_tensors::dist::contiguous_cost_split(&cost, size);
     let mut owner_of = vec![usize::MAX; ctx.dfbs.nshells()];
     for (r, run) in cuts.windows(2).enumerate() {
         for t in &tasks[run[0]..run[1]] {
-            owner_of[t.0] = r;
+            t.0.iter().for_each(|&p| owner_of[p] = r);
         }
     }
     // This rank's strips: the partial ones it builds, the ones its pairs read.
@@ -600,12 +603,13 @@ pub(super) fn owned_aux_major_pass(
             let at = send.len();
             for i in occ.clone() {
                 let p = &partial[i];
+                let values = p.values();
                 for &sp in &g_aux[i][span(&off, i, round.units)] {
                     if owner_of[sp] != me || !in_set(&aux_r[i], sp) {
                         continue;
                     }
                     for f in offs_df[sp]..offs_df[sp] + dims_df[sp] {
-                        let row = p.b.row(p.row_pos[f]);
+                        let row = values.row(p.row_pos[f]);
                         send.extend(vir_r[i].iter().map(|&a| row[p.col_pos[a]]));
                     }
                 }
@@ -649,7 +653,8 @@ pub(super) fn owned_aux_major_pass(
                     for f in offs_df[sp]..offs_df[sp] + dims_df[sp] {
                         if let Some(vals) = piece.get(k..k + ncol) {
                             let row = st.row_pos[f];
-                            st.b.row_mut(row)
+                            st.values_mut()
+                                .row_mut(row)
                                 .as_slice_mut()
                                 .expect("strip rows are contiguous")
                                 .copy_from_slice(vals);
@@ -678,9 +683,9 @@ pub(super) fn owned_aux_major_pass(
             "lmp2_direct: another rank's strip exchange did not match its plan".to_string()
         })));
     }
-    stats.t_strip_exchange_s = t_x.elapsed().as_secs_f64();
-    stats.strip_exchange_bytes = sent;
-    stats.strip_exchange_rounds = rounds.len();
+    stats.t_strip_exchange_s += t_x.elapsed().as_secs_f64();
+    stats.strip_exchange_bytes += sent;
+    stats.strip_exchange_rounds += rounds.len();
     let built: Vec<(usize, Strip)> = mine
         .into_iter()
         .enumerate()

@@ -266,8 +266,8 @@ mod inner {
         let e_rpa_dft_diag = if config.run_diagnostics {
             Some(crate::diagnostics::ri_drpa_energy(
                 b_ov,
-                &eps_occ,
-                &eps_vir,
+                eps_occ,
+                eps_vir,
                 &stage.quad_freqs,
                 &stage.quad_weights,
                 config.memory_budget_bytes,

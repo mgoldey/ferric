@@ -24,11 +24,8 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::rimp2::{ri_mp2, RiMp2Config};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_testkit::paths::use_terf_tables;
 use std::time::Instant;
-
-fn tables_available() -> bool {
-    std::env::var("FERRIC_TERF_TABLE_DIR").is_ok()
-}
 
 /// Read this process's CPU time (utime+stime, seconds) so the harness can
 /// report cpu/wall. A ratio far below the worker count means the timing was
@@ -87,10 +84,7 @@ fn timed(s: &Sys, op: Operator) -> (f64, f64, f64) {
 #[test]
 #[ignore = "timing harness; run with --ignored --nocapture on a QUIET box"]
 fn erfc_vs_terfc_ri_mp2() {
-    if !tables_available() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR unset");
-        return;
-    }
+    use_terf_tables();
     let name = std::env::var("FERRIC_BENCH_MOL").unwrap_or_else(|_| "alkane_10".into());
     let s = setup(&name);
     eprintln!(

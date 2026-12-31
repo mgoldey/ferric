@@ -1,6 +1,6 @@
-//! Open-shell terf, formulation B: a smoke test and the large-r0 anchor.
+//! Open-shell terf, lr-rings: a smoke test and the large-r0 anchor.
 //!
-//! OH doublet, UHF, STO-3G / cc-pVDZ-RI, formulation B with terf at
+//! OH doublet, UHF, STO-3G / cc-pVDZ-RI, lr-rings with terf at
 //! r0 = 10 and 20 Bohr (omega = 1/(r0 sqrt 2) = 0.071 and 0.035 Bohr^-1). The
 //! long-range kernel is K_lr = (Coulomb RI) - (terfc RI) with terfc -> Coulomb,
 //! so K_lr -> 0 and E_B = E_MP2[C] + dE_dRPA[lr] must tend to U-RI-MP2: the
@@ -9,7 +9,7 @@
 //!
 //! # What was measured (run on this test's commit, quiet box)
 //!
-//! | r0 (Bohr) | e_mp2_full - U-MP2 | dMP2[lr] | E_dRPA[lr] | B - U-MP2 |
+//! | r0 (Bohr) | e_mp2_full - U-MP2 | dMP2[lr] | E_dRPA[lr] | lr-rings - U-MP2 |
 //! |---|---|---|---|---|
 //! | 10 | < 5e-16 | -5.1e-12 | -7.5e-12 | -2.4e-12 |
 //! | 20 | < 5e-16 | -3.7e-15 | -2.7e-12 | -2.7e-12 |
@@ -28,7 +28,7 @@
 //!
 //! # Bars
 //!
-//! * `|B - U-MP2| < 1e-10` Ha at both r0: 37 times the larger measured floor
+//! * `|lr-rings - U-MP2| < 1e-10` Ha at both r0: 37 times the larger measured floor
 //!   (2.7e-12), so BLAS or LU reordering that moves the floor by a few times
 //!   does not fail it, and 1.5e9 times smaller than the signal of a wrong
 //!   sign (1.5e-1 Ha, below).
@@ -37,14 +37,14 @@
 //! * `|dMP2[lr](10)| > 100 |dMP2[lr](20)|`: K_lr falls at least 10-fold.
 //!
 //! The test cannot resolve the third-order bracket under the floor. It checks
-//! that B reaches U-MP2 to 1e-10 and that the long-range part is the small
+//! that lr-rings reaches U-MP2 to 1e-10 and that the long-range part is the small
 //! quantity the argument says; it catches a wrong sign or a lost block.
 //!
 //! # Mutation
 //!
 //! Flipping the signed pair block to `+` (`general_mat_mul(1.0, ..)` in
 //! `ferric_mo::pair_blocks::signed_pair_block`) gives, at r0 = 10, dMP2[lr] =
-//! -1.5e-1 and B - U-MP2 = +1.5e-1 Ha; the first bar fails by assertion.
+//! -1.5e-1 and lr-rings - U-MP2 = +1.5e-1 Ha; the first bar fails by assertion.
 //!
 //! Needs the terf interpolation tables (`FERRIC_TERF_TABLE_DIR`); fails without them.
 
@@ -97,13 +97,13 @@ fn oh_uhf() -> Sys {
 fn terf_b(r0: f64) -> RsMp2RpaConfig {
     RsMp2RpaConfig {
         attenuator: Attenuator::Terf,
-        formulation: RsMp2RpaFormulation::DeltaLr,
+        formulation: RsMp2RpaFormulation::LrRings,
         r0,
         ..Default::default()
     }
 }
 
-/// Open-shell terf B tends to U-RI-MP2 as r0 grows (see the module header).
+/// Open-shell terf lr-rings tends to U-RI-MP2 as r0 grows (see the module header).
 #[test]
 fn open_shell_terf_b_tends_to_ump2_at_large_r0() {
     use_terf_tables();
@@ -120,13 +120,13 @@ fn open_shell_terf_b_tends_to_ump2_at_large_r0() {
     .mp2_corr;
     let at = |r0: f64| {
         rs_mp2_lr_rpa(&sys.mol, &sys.obs, &sys.dfbs, &sys.scf, &terf_b(r0))
-            .expect("open-shell terf B runs")
+            .expect("open-shell terf lr-rings runs")
     };
     let (r10, r20) = (at(10.0), at(20.0));
     for (r0, r) in [(10.0, &r10), (20.0, &r20)] {
-        let drpa = r.e_drpa_lr.expect("B computes the long-range dRPA");
+        let drpa = r.e_drpa_lr.expect("lr-rings computes the long-range dRPA");
         eprintln!(
-            "OH terf B r0={r0}: U-MP2 {ump2:.12}  B {:.12}  |B-U-MP2| {:.3e}  \
+            "OH terf lr-rings r0={r0}: U-MP2 {ump2:.12}  lr-rings {:.12}  |lr-rings-U-MP2| {:.3e}  \
              |e_mp2_full-U-MP2| {:.3e}  dmp2_lr {:.3e}  drpa_lr {drpa:.3e}  e_lr_mp2 {:.3e}",
             r.e_corr,
             (r.e_corr - ump2).abs(),
@@ -141,7 +141,10 @@ fn open_shell_terf_b_tends_to_ump2_at_large_r0() {
             (r.e_mp2_full - ump2).abs() < 1e-13,
             "r0 = {r0}: Coulomb part"
         );
-        assert!((r.e_corr - ump2).abs() < 1e-10, "r0 = {r0}: |B - U-MP2|");
+        assert!(
+            (r.e_corr - ump2).abs() < 1e-10,
+            "r0 = {r0}: |lr-rings - U-MP2|"
+        );
     }
     assert!(r20.e_dmp2_lr.abs() < 1e-12 && r20.e_lr_mp2.abs() < 1e-12);
     assert!(

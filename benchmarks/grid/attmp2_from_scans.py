@@ -20,7 +20,7 @@ THREE CAVEATS, all of which change how the number may be quoted:
 2. **The limits are HF and MP2.** As r0 -> 0 the kernel vanishes (HF); as
    r0 -> inf it becomes 1/r (full MP2). A minimum below BOTH endpoints is the
    published attMP2 result and the structural precedent for T's own dip
-   between MP2 and MP2+dRPA.
+   between MP2 and the r0 -> 0 limit.
 
 3. **Coverage.** Only systems with all three CP fragments at a given r0 are
    counted, and `n` is printed per row -- MAEs at different n are not
@@ -63,7 +63,7 @@ def att_totals(sysid, frag, basis):
             # out/ and are the SAME quantity -- the fix changed only the name.
             # Matching one spelling silently drops half the data: it made this
             # tool report n=2 where the T curve had n=3, from identical scans.
-            tot, e_t = g(r"Total energy"), g(r"E_corr coupled \(T\)")
+            tot, e_t = g(r"Total energy"), M.names.corr_energy(blk, "mixed-rings")
             sr = g(r"E\(SR-MP2, terfc\)")
             if sr is None:
                 sr = g(r"E\(SR-MP2, erfc\)")

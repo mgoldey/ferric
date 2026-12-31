@@ -14,7 +14,7 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::lmp2_amplitude::{
     assemble_basis, assemble_ragged_direct, build_vvhv, AmplitudeLmp2Config,
 };
-use ferric_mp2::ragged::{ring_product, ring_product_planned, RingPlan};
+use ferric_mp2::ragged::{ring_product, ring_product_planned, PairRef, RingPlan};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ndarray::Array2;
@@ -49,16 +49,16 @@ fn two_call_ring_algebra_matches_three_call_form() {
     };
     let lb = assemble_basis(&mol, &obs, &dfbs, op, &rhf, &lcfg, &vvhv).unwrap();
     let (rg, _) = assemble_ragged_direct(&mol, &dfbs, op, &lb, 1e-3, 2.0, None, None).unwrap();
-    assert!(rg.pairs.len() > 50, "pattern too small to be a real test");
+    assert!(
+        rg.ordered().len() > 50,
+        "pattern too small to be a real test"
+    );
 
-    let b: Vec<Array2<f64>> = rg.pairs.iter().map(|pb| pb.j_blk.clone()).collect();
+    let b = rg.ordered_blocks(|pb| &pb.j_blk);
     // an MP1-like amplitude as T so X != Y and both operand slots carry
     // structurally different data
-    let t: Vec<Array2<f64>> = rg
-        .pairs
-        .iter()
-        .map(|pb| -pb.denom.divide(&pb.j_blk))
-        .collect();
+    let mp1 = |r: &PairRef| r.owned(&-rg.pairs[r.p].denom.divide(&rg.pairs[r.p].j_blk));
+    let t: Vec<Array2<f64>> = rg.ordered().iter().map(mp1).collect();
 
     // 3-call form
     let bt = ring_product(&rg, &b, &t);
@@ -76,7 +76,7 @@ fn two_call_ring_algebra_matches_three_call_form() {
     };
     let mut worst = 0.0f64;
     let mut scale = 0.0f64;
-    for p in 0..rg.pairs.len() {
+    for p in 0..b.len() {
         let three = &(&bt[p] + &tb[p]) + &tbt[p];
         let two = &bt[p] + &tu[p];
         worst = worst.max(
@@ -99,7 +99,7 @@ fn two_call_ring_algebra_matches_three_call_form() {
     let u_bad: Vec<Array2<f64>> = b.iter().zip(&bt).map(|(bb, c)| bb - c).collect();
     let tu_bad = ring_product(&rg, &t, &u_bad);
     let mut worst_bad = 0.0f64;
-    for p in 0..rg.pairs.len() {
+    for p in 0..b.len() {
         let three = &(&bt[p] + &tb[p]) + &tbt[p];
         let two_bad = &bt[p] + &tu_bad[p];
         worst_bad = worst_bad.max(
@@ -178,14 +178,13 @@ fn ring_product_planned_matches_ring_product_oracle() {
     };
     let lb = assemble_basis(&mol, &obs, &dfbs, op, &rhf, &lcfg, &vvhv).unwrap();
     let (rg, _) = assemble_ragged_direct(&mol, &dfbs, op, &lb, 1e-3, 2.0, None, None).unwrap();
-    assert!(rg.pairs.len() > 50, "pattern too small to be a real test");
+    assert!(
+        rg.ordered().len() > 50,
+        "pattern too small to be a real test"
+    );
 
-    let b: Vec<Array2<f64>> = rg.pairs.iter().map(|pb| pb.j_blk.clone()).collect();
-    let shapes: Vec<(usize, usize)> = rg
-        .pairs
-        .iter()
-        .map(|pb| (pb.da.len(), pb.db.len()))
-        .collect();
+    let b = rg.ordered_blocks(|pb| &pb.j_blk);
+    let shapes: Vec<(usize, usize)> = b.iter().map(Array2::dim).collect();
     let t = lcg_fill(&shapes, 0xC0FF_EE12_3456_789A);
 
     let oracle = ring_product(&rg, &b, &t);
@@ -194,7 +193,7 @@ fn ring_product_planned_matches_ring_product_oracle() {
 
     let mut worst = 0.0f64;
     let mut scale = 0.0f64;
-    for p in 0..rg.pairs.len() {
+    for p in 0..b.len() {
         worst = worst.max(
             (&oracle[p] - &planned[p])
                 .mapv(f64::abs)
@@ -224,7 +223,7 @@ fn ring_product_planned_matches_ring_product_oracle() {
     let bad_plan = RingPlan::new(&rg, &b_corrupt);
     let bad_planned = ring_product_planned(&bad_plan, &t);
     let mut worst_bad = 0.0f64;
-    for p in 0..rg.pairs.len() {
+    for p in 0..b.len() {
         worst_bad = worst_bad.max(
             (&oracle[p] - &bad_planned[p])
                 .mapv(f64::abs)

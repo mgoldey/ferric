@@ -370,21 +370,27 @@ the difference is the short-range × long-range cross term. RS-MP2 + LR-RPA
 idea with the missing long-range correlation supplied by response rather than
 by a fitted dispersion term. Two formulations:
 
-- `delta-lr` (default): \\( E_{MP2}[\text{Coulomb}] + (E_{dRPA}[\text{erf}] - 2E_{OS}[\text{erf}]) \\), one dRPA call.
-- `coupled-rings`: \\( E_{MP2}[\text{Coulomb}] + \Delta dRPA[\text{Coulomb}] - \Delta dRPA[\text{erfc}] \\), two dRPA calls; includes the mixed short/long-range ring diagrams.
+- MP2 + LR rings, `lr-rings` (default): \\( E_{MP2}[\text{Coulomb}] + (E_{dRPA}[\text{erf}] - 2E_{OS}[\text{erf}]) \\), one dRPA call.
+- MP2 + LR + mixed rings, `mixed-rings`: \\( E_{MP2}[\text{Coulomb}] + \Delta dRPA[\text{Coulomb}] - \Delta dRPA[\text{erfc}] \\), two dRPA calls; includes the mixed short/long-range ring diagrams.
+
+The plain sum of the two parts, SR-MP2 + LR-dRPA (`split`), misses the second-order
+terms that mix the two ranges. An `lr-rings` run prints it as a diagnostic, and
+Python returns it as `result.e_corr_split`; it cannot be selected.
+`result.formulation` is the name of the formulation. The earlier names `delta-lr`,
+`coupled-rings` and `e_corr_naive` keep working.
 
 **Run it.** `method.kind = "rs-mp2-rpa"` (`examples/water-rs-mp2-rpa.toml`,
-`[mp2] formulation`); Python `run_rs_mp2_rpa(..., omega_ang=0.420, formulation="delta-lr")`.
+`[mp2] formulation`); Python `run_rs_mp2_rpa(..., omega_ang=0.420, formulation="lr-rings")`.
 `attenuator = "terf"` needs the [terf tables](../using/installation.md#the-terf-and-terfc-tables).
 
 **Scanning ω.** `omega_scan` and `formulations` run several points in one job
 (`examples/water-rs-mp2-rpa-scan.toml`): the SCF and the ω-independent
-Coulomb stage (MP2 spin components, and for `coupled-rings` the Coulomb dRPA)
+Coulomb stage (MP2 spin components, and for `mixed-rings` the Coulomb dRPA)
 run once, and each ω adds only its erf and erfc intermediates, shared between
 the two formulations. Each (ω, formulation) result equals a separate
 single-ω run bit for bit, and peak memory does not grow with the number of
 points. Python takes lists: `run_rs_mp2_rpa(..., omega_ang=[0.2, 0.42, 0.673],
-formulation=["delta-lr", "coupled-rings"])` returns a list of results,
+formulation=["lr-rings", "mixed-rings"])` returns a list of results,
 ω-major.
 
 **Local second order.** `[local] scheme = "amplitude-threshold"` with `eps`
@@ -392,46 +398,127 @@ and `subtraction = "matched"` (Python `local_matched_eps=`) solves the MP2
 energy and the subtracted long-range second-order term in localized orbitals,
 on one set of kept elements. A dropped distant pair then loses only its
 short-range and exchange energy, because its long-range energy is missing from
-both terms and the dRPA is not truncated. The cutoff is smooth, so an amplitude
-that leaves the kept set makes no step in the energy. `eps = 0` is the exact
-`delta-lr` energy.
+both terms and the dRPA has no such mask. With erf, `[rpa] trunc_thresh` still
+truncates the response of the dRPA where it is set above its default 0. The cutoff
+is smooth (`switch_ratio`), so an amplitude that leaves the kept set makes no step
+in the energy. `eps = 0` with `trunc_thresh = 0` gives the energy of the run without `[local]`.
 The localized virtual orbitals are chosen by a ranking at each geometry. Where two
 candidates change places along a path, a run with `eps > 0` can still make a small
 step; it shrinks with `eps` and is absent at `eps = 0`.
-Closed shell only, erf or terf. The error has no sign, and a finite `eps` is
+Closed shell only, erf or terf, `lr-rings` only. `mixed-rings`, `rings = "all"`,
+scans and the keys `lr_aux_threshold`, `lr_local_fit` and `lr_propagator` are
+refused. `frozen_core` works as without `[local]`. The error has no sign, and a finite `eps` is
 ungraded on the certificate.
-
-This is not a faster way to the same energy at the sizes measured. Up to C16H34
-it takes more CPU time than the exact run at every `eps` tried, and at C20H42 and
-C24H50 it takes less only at `eps = 1e-4`, where the error is 33 and 40 mEh.
-Linear alkanes, def2-SVP, erf at 0.673 Å⁻¹, `switch_ratio = 3`, frozen core;
-total CPU seconds of the correlation step on one shared machine, and the error
-of the correlation energy against the exact run (no counterpoise correction):
-
-| System | exact run | `eps = 1e-4` | `eps = 1e-5` | `eps = 1e-6` |
-|---|---|---|---|---|
-| C6H14 | 4.3 s | 10 s, 7.7 mEh | 18 s, 0.29 mEh | 22 s, 0.021 mEh |
-| C10H22 | 11 s | 24 s, 14.9 mEh | 92 s, 0.67 mEh | 206 s, 0.036 mEh |
-| C16H34 | 59 s | 71 s, 25.7 mEh | 302 s, 1.28 mEh | not run |
-| C20H42 | 150 s | 142 s, 33.0 mEh | not run | not run |
-| C24H50 | 334 s | 262 s, 40.2 mEh | not run | not run |
-
-The error grows with the length of the chain. At the same `eps` it is also
-larger than that of the default `subtraction = "per-range"`: 1.86 against
-0.61 mEh at 1e-4 and 0.051 against 0.020 mEh at 1e-5 for butane in 6-31G
-(default ω).
 
 The memory need at `eps > 0` depends on how many amplitudes are kept, so it is
 checked once more when they are known. The pair integrals and the solver's
 vectors go to scratch disk when the budget asks, with the same bits in the
-result; three whole amplitude vectors and the pair Fock blocks stay in memory,
-and a budget that does not hold those is refused before the solve. This refusal
+result. A budget that does not hold the part that stays in memory
+is refused before the solve. This refusal
 is of `subtraction = "matched"` only: in-core local MP2 (`[local]` with
 `rimp2`, `att-rimp2`, and the per-range subtraction here) warns when its solve
 goes over the budget, and runs on with the same energy.
 
+**Fewer fitting functions for the long range.** `[mp2] lr_aux_threshold = 1e-2`
+(Python `lr_aux_threshold=1e-2`) computes the long-range dRPA and the
+second-order term subtracted from it in part of the fitting set. The long-range
+interaction is smooth, so it hardly acts on tight functions and on high angular
+momenta. The Coulomb and short-range MP2 keep the full set. The key is off unless set.
+It works with `formulation = "lr-rings"` (MP2 plus the long-range dRPA less its
+second order), closed and open shell, erf and terf, and in scans.
+`"mixed-rings"` and `[local]` refuse it.
+
+Functions kept per atom, and the errors against the full set (24.7 functions per
+atom), for dodecane, C₁₂H₂₆, in def2-SVP with def2-svp-rifit and a frozen core.
+These are total energies of one molecule, without counterpoise correction:
+
+| Split | `lr_aux_threshold` | Functions per atom | Error of the energy, µEh | Error of the long-range dRPA alone, µEh |
+|---|---|---|---|---|
+| erf, ω = 0.42 Å⁻¹ (default) | 1e-2 | 5.6 | −0.01 | +0.20 |
+| erf, ω = 0.42 Å⁻¹ (default) | 1e-3 | 6.6 | −0.01 | +0.09 |
+| terf, r0 = 1.6828 Å (default) | 1e-2 | 5.6 | +0.01 | −0.33 |
+| terf, r0 = 1.6828 Å (default) | 1e-3 | 6.6 | +0.02 | −0.36 |
+| erf, ω = 0.673 Å⁻¹ | 3e-2 | 5.6 | −9.96 | +85.45 |
+| erf, ω = 0.673 Å⁻¹ | 1e-2 | 6.6 | −2.75 | +26.68 |
+| erf, ω = 0.673 Å⁻¹ | 3e-3 | 12.5 | −0.02 | +0.30 |
+| terf, r0 = 0.73 Å | 3e-2 | 10.9 | +7.11 | −43.09 |
+| terf, r0 = 0.73 Å | 1e-2 | 14.7 | +0.47 | −1.01 |
+| terf, r0 = 0.73 Å | 3e-3 | 16.8 | +0.24 | −1.11 |
+
+The last column is the error of a number that has nothing to cancel it: the
+printed long-range dRPA, and the split form (SR-MP2 plus long-range dRPA), which
+the output prints as `E_corr (split)`. Use a smaller threshold if you read those.
+
+For counterpoise-corrected interaction energies of S22 dimers in aug-cc-pVDZ with
+aug-cc-pvdz-rifit the errors at 1e-2 are below. "Four small dimers" are ammonia,
+water, methane and ethene, with 33 to 39 functions per atom in the full set, and
+the errors are the largest of the four. The parallel-displaced benzene dimer has
+47.5 functions per atom in the full set.
+
+| Dimers | Split | Functions per atom | Error of the energy, kcal/mol | Error of the long-range dRPA alone, kcal/mol |
+|---|---|---|---|---|
+| four small dimers | the default erf or terf split | about 10 | below 0.00001 | 0.00002 |
+| four small dimers | erf, ω = 0.673 Å⁻¹ | 13 to 15 | 0.00001 | 0.00004 |
+| four small dimers | terf, r0 = 0.73 Å | 19 to 20 | 0.00002 | 0.00007 |
+| benzene dimer | the default erf or terf split | 10.0 | below 0.00001 | 0.00001 |
+| benzene dimer | erf, ω = 0.673 Å⁻¹ | 17.5 | below 0.00001 | below 0.00001 |
+| benzene dimer | terf, r0 = 0.73 Å | 21.5 | 0.00001 | 0.00013 |
+
+**A local fit and a local response for long chains.** Two more keys, `[mp2] lr_local_fit = [4.0, 7.0]`
+and `[mp2] lr_propagator = [8.0, 10.0]` (Å; Python `lr_local_fit=(4.0, 7.0)` and `lr_propagator=(8.0, 10.0)`),
+make the long-range dRPA local. Both are off unless named. They need `lr_aux_threshold`,
+`formulation = "lr-rings"`, the erf split and a closed-shell reference; `terf`, `mixed-rings`, an open-shell
+reference and `[local]` refuse them. `lr_propagator` needs `lr_local_fit`, and it refuses `[rpa] trunc_thresh`
+above zero (the response does not truncate); `[rpa] n_quad`, `quadrature` and `u0` set its frequency grid.
+
+`lr_local_fit` fits the occupied coefficients of the long range in the small set, each shell whole within
+`inner` of the centre of a Boys-localized orbital and absent beyond `outer`. `lr_propagator` computes the
+dRPA in imaginary time with the occupied propagator faded between its two numbers. The printout, the run log and the certificate carry both
+windows, the number of times and the error of the time grid (the relative error of the exponential sum, each frequency scaled by
+its weight in the energy).
+
+Together they make the long-range part faster for straight chains beyond about 24 carbons. For a compact molecule of the same size they
+have not been measured. Straight alkanes, def2-SVP with def2-svp-rifit, `lr_aux_threshold` 1e-2, erf
+0.673 Å⁻¹, one frozen 1s orbital per carbon, 6 threads, 9 GB. The times are the fit and the long-range
+dRPA, without the SCF and the MP2 half:
+
+| Chain | With both keys, s | Without, s | Error of the long-range dRPA, µEh | Error of the part that enters the energy, µEh |
+|---|---|---|---|---|
+| C16 | 1.0 | 0.6 | +3.5 | −0.13 |
+| C24 | 2.1 | 2.4 | +5.8 | −0.24 |
+| C32 | 4.2 | 6.9 | +8.1 | −0.35 |
+| C48 | 11.4 | 25.8 | +12.7 | −0.57 |
+
+The part that enters the energy is the long-range dRPA minus its second-order term. The error grows
+linearly with the length. From C32 to C48 the time grows as N^2.5 with the keys and N^3.3 without them.
+The derivation is in the book page "The long-range rings in imaginary time".
+
+So 1e-2 serves the default splits and the shorter ones above. The work of the
+frequency loop falls with the square of the number of functions.
+
+The two long-range terms are wrong in nearly the same way, so most of the error
+cancels in the energy. The output, the run log and the certificate say how many
+functions were kept; `result.long_range_ri` does in Python, and
+`BasisSet.long_range_aux` returns the set. The set is chosen per element from
+the fitting set, ω (or r0) and the threshold, never from the geometry. So the
+energy does not depend on the orientation, and the set makes no step along a
+path of geometries. Near-null combinations of functions fade out of the fit
+smoothly, so they make none either.
+
+The set does change with ω or r0. In a scan over them the energy jumps where a
+shell enters. For dodecane as above at 1e-2, erf scans from 0.55 to 0.75 Å⁻¹ and
+terf scans from 0.6 to 0.95 Å jump by 0.4 to 4 µEh in the energy, and by 2 to
+38 µEh in the long-range dRPA alone. A smaller threshold makes the jumps smaller.
+For derivatives in ω or r0 use the full set.
+
+With terf the long range is fitted in the erf metric of the same ω. As the
+threshold falls the energy then approaches that fit, not the Coulomb-minus-terfc
+fit of a run without the key; the two differ by the incompleteness of the
+fitting set. The derivation is in
+`book/src/26-rs-mp2-rpa/09-small-set.md`.
+
 **Accuracy.** Smoke. The ω→0 and ω→∞ limits reduce exactly to MP2 and to
-MP2 + dRPA; numbers at production ω are not established on new systems.
+MP2 plus the full-Coulomb dRPA less its second order; numbers at production ω are not established on new systems.
 
 ## Orbital-optimized MP2 and MP3
 
@@ -486,7 +573,8 @@ compared with the paper's Q-Chem values (see the
 `scheme = "amplitude-threshold"`, `examples/butane-local-opmp3-pbe0.toml`,
 `run_opmp3(local="amplitude-threshold", eps=...)`): both amplitude orders
 are solved on one amplitude pattern, the local MP2 pattern of the same `eps`
-(λ-Boys occupied orbitals, VV-HV virtuals and the Fock-propagated screen, all
+(λ-Boys occupied orbitals, VV-HV virtuals, the Fock-propagated screen and the
+smooth cutoff `switch_ratio`, all
 built against the HF Fock of the reference density), so W⁽²⁾ and W⁽³⁾ come from
 the same truncation and E⁽³⁾ obeys the 2n+1 identity on it. Closed shell,
 RI integrals, energy only. With `eps = 0` it reproduces the canonical OP-MP3
@@ -614,7 +702,22 @@ single-threshold local MP2 of Wang, Aldossary, Shi, Liu, Li & Head-Gordon
 (2023), with localized virtuals and per-pair domain-local RI fits. `eps` has
 no default: it is part of the model. `eps = 0` reproduces RI-MP2 exactly; a
 finite `eps` carries a one-sided truncation error that grows faster than
-linearly in `eps`. That error need not reach zero as `eps` shrinks: the
+linearly in `eps`.
+
+The cutoff is smooth. Integrals from `eps` on are whole, those up to
+`eps / switch_ratio` (default 2) are dropped, and in between the amplitude is
+damped by a level shift that grows without limit towards the lower end, so an amplitude
+leaves without a step in the energy as the atoms move. The energy stays an upper
+bound of RI-MP2, and at the same `eps` its error is no larger than that of the sharp
+mask: on n-butane / cc-pVDZ it recovers 99.9995%, 99.93% and 97.4% of the
+correlation energy at `eps` = 1e-5, 1e-4 and 1e-3, where the sharp mask recovers
+99.999%, 99.89% and 96.6%. `switch_ratio = 1` is the sharp mask of the paper; numbers in this section
+that name no switch ratio were measured with it. On the integral-direct path
+`virt_radius`, `ao_tail` and `schwarz_skip` are smooth cutoffs too, and `aux_radius` is
+the start of a window in which the fitting functions fade, also at `switch_ratio = 1`.
+Book sections 13.7 and 13.8 have the derivations.
+
+The error need not reach zero as `eps` shrinks: the
 retention test reads integrals only, and an amplitude driven by the Fock
 coupling to kept ones but sitting on a zero integral is never kept. On
 adamantane/6-31G the error stays at 2.4e-7 Ha at `eps = 1e-8` with 99.998% of
@@ -622,8 +725,9 @@ amplitudes kept. The Fock-propagated screen also keeps the amplitudes whose
 one-step Fock-dressed integral exceeds `eps`, which removes this floor. It is on by
 default in the CLI and Python, in core and integral-direct (`[local] fock_screen`,
 default `true`; Python `fock_screen=`), and `false` keeps the plain integral mask.
-The Rust library default (`AmplitudeLmp2Config::fock_screen = None`) uses the
-plain mask. Measured on 6-31G n-alkanes C12–C32, naphthalene, adamantane and the
+Local dRPA, LinLCCD, OP-MP3 and the local runs of `rs-mp2-rpa` use it too.
+The Rust library default of local MP2 (`AmplitudeLmp2Config::fock_screen = None`)
+uses the plain mask. Measured on 6-31G n-alkanes C12–C32, naphthalene, adamantane and the
 ACONF20 conformers, the screen lowers the truncation error at every `eps` tried on
 both paths (by 34–49% at `1e-4`, by 62–99.6% at `1e-6` and below). Integral-direct it
 costs 6–9% more wall time on C24 and C32 and 0.3–0.7 GB more peak memory; in core
@@ -687,9 +791,10 @@ and the run log's `e_corr_canonical_ri` is null. In Python,
 `examples/alkane8-rimp2-local-direct.toml`; Python `integral_direct=True`) is
 the reduced-cost path. Its correlation assembly never forms the global
 3-index tensor; only the opt-in reference does. Locality comes from an
-integral-free pair gate (`gate_cal`), per-occupied auxiliary-fit and virtual
+integral-free pair gate (`gate_cal`, on by default at 40, `"off"` keeps every pair), per-occupied auxiliary-fit and virtual
 domains (`aux_radius`, `virt_radius`), and truncation of each orbital's AO
-support (`ao_tail`). With every map at its trivial setting it reproduces the
+support (`ao_tail`). Each occupied orbital has one local fit, and the integrals of a pair
+are the robust ones of its two fits, whose error is a product of the two fit errors. With every map at its trivial setting it reproduces the
 global 3-index path and canonical RI-MP2 (`tests/lmp2_direct.rs`).
 
 **What is measured for the integral-direct local MP2** (n-alkanes C20,
@@ -698,7 +803,7 @@ C32 and C48, 6-31G with cc-pVDZ-RI, 2026-11-18, CLI `rimp2` and
 carbon cores (`frozen_core` = number of carbons) and calibrated the pair
 gate (0.7 Coulomb, 0.02 erfc with ω = 1.0); every other map was at its
 default (`virt_radius` 20, `ao_tail` 1e-4, Fock screen κ = 1, λ-Boys
-λ = 10). The defaults are all-electron with no pair gate. Timings are the
+λ = 10). The defaults are all-electron with a stricter pair gate (`gate_cal = 40`). Timings are the
 correlation stage (assembly + solve) and exclude the canonical reference.
 They also exclude the VV-HV virtual-space build (`t_spaces_s` in the JSON
 log and the Python `local` dict), a dense O(N³) step whose cost the fitted
@@ -719,10 +824,14 @@ has three points on one family of molecules in one basis. It is not shown
 to be linear, and it is not measured on 3-D or diffuse systems.
 
 **Schwarz triple cut (`schwarz_skip`, default `1e-5`)** applies to the Coulomb, erfc and
-terfc kernels alike. A shell triple is skipped when
+terfc kernels alike. By default it is a smooth cutoff: a shell triple is whole where its
+bound is at least `schwarz_skip`, enters with a weight down to half of it, and is not
+evaluated below that. The bound takes sums over the functions of the shells
+(book section 13.7), so it has no kinks. With `switch_ratio = 1` a triple is skipped when
 `sqrt(max (P|P)) * sqrt(max (ab|ab)) * w(ab) < schwarz_skip`, both factors from the run's own
 operator, where `w(ab) = max(1, c_occ(a) c_vir(b) + c_occ(b) c_vir(a))` and `c_occ`, `c_vir`
-are the largest orbital coefficients on each shell. The weight bounds what a skipped triple
+are the largest orbital coefficients on each shell. The smooth bound is never below this one,
+so what the sharp cut keeps is whole in the smooth one. In both, the weight bounds what a skipped triple
 does to the transformed `(P|ia)`, not only its raw value; before 2026-11-25 the cut had no
 weight, and in diffuse bases (aug-cc-pVDZ n-C12H26, virtual coefficients up to 119) it
 put the energy 79 mHa below canonical RI-MP2. `schwarz_skip = 0` evaluates every triple. For terfc the factors come from the
@@ -804,7 +913,7 @@ Atom-group block-sparse products replace each dense global step:
 - domain-local solves for the projected minimal functions;
 - the occupied projector from the block-sparse density;
 - a purified spectral projector for the valence space;
-- heap-ordered pivoted Cholesky and Newton-Schulz Löwdin;
+- Newton-Schulz Löwdin, and a heap-ordered pivoted Cholesky for the valence start;
 - per-atom Fock blocks and screened Boys;
 - a final re-projection and re-orthonormalization.
 
@@ -827,7 +936,7 @@ basis, the local build reproduces the dense build. The dense valence start is
 a library-only option; the CLI and Python always use the local start. Measured on
 water, C4 and C8 (6-31G):
 
-- the same hard-virtual pivot sequence;
+- the same hard virtuals;
 - columns within 1e-12;
 - energies within 1e-14 at `eps` 0 and 1e-4.
 

@@ -157,7 +157,7 @@ fn retained(rg: &ferric_mp2::ragged::Ragged) -> Vec<(usize, usize, usize, usize)
 
 /// Converged Hylleraas energy of a fixed pattern.
 fn pattern_energy(rg: &ferric_mp2::ragged::Ragged, f_oo: &ndarray::Array2<f64>) -> f64 {
-    let (t, _, _, conv, _) = ferric_mp2::ragged::solve_ragged(rg, f_oo, 1e-11, 2000);
+    let (t, _, _, conv, _) = ferric_mp2::ragged::solve_ragged(rg, f_oo, 1e-11, 2000).unwrap();
     assert!(conv, "reference ragged solve did not converge");
     ferric_mp2::lmp2_amplitude::hylleraas_energy(rg, f_oo, None, &t).unwrap()
 }
@@ -184,12 +184,20 @@ fn pattern_energy(rg: &ferric_mp2::ragged::Ragged, f_oo: &ndarray::Array2<f64>) 
 #[test]
 fn fock_screen_pattern_is_independent_of_the_schwarz_prefilter() {
     use ferric_mo::metric::metric_inverse_sqrt;
+    use ferric_mp2::cutoff::Cutoff;
     use ferric_mp2::lmp2_amplitude::{assemble_basis, assemble_ragged_direct_aux, build_vvhv};
-    use ferric_mp2::ragged::{pair_blocks_screened, Ragged};
+    use ferric_mp2::ragged::{occupied_couplings, pair_blocks_screened, Ragged};
     let su = setup("alkane_8.xyz");
     let op = Operator::coulomb();
     let kappa = 1.0;
-    for eps in [1e-3, 3e-3, 1e-2] {
+    for (eps, ratio) in [
+        (1e-3, 1.0),
+        (3e-3, 1.0),
+        (1e-2, 1.0),
+        (1e-3, 3.0),
+        (3e-3, 3.0),
+    ] {
+        let cut = Cutoff { eps, ratio };
         let cfg = AmplitudeLmp2Config {
             eps,
             frozen_core: 8,
@@ -204,6 +212,10 @@ fn fock_screen_pattern_is_independent_of_the_schwarz_prefilter() {
         let bt = metric_inverse_sqrt(&lb.v2c, op).unwrap().dot(&lb.b_flat);
         let all: Vec<usize> = (0..nv).collect();
         let mut blocks = Vec::new();
+        let gram = bt.t().dot(&bt);
+        let block = |k: usize, l: usize| {
+            gram.slice(ndarray::s![k * nv..(k + 1) * nv, l * nv..(l + 1) * nv])
+        };
         for i in 0..no {
             for j in i..no {
                 let bi = bt.slice(ndarray::s![.., i * nv..(i + 1) * nv]);
@@ -218,18 +230,20 @@ fn fock_screen_pattern_is_independent_of_the_schwarz_prefilter() {
                     &lb.f_vv,
                     &fo,
                     &fv,
-                    eps,
+                    cut,
                     Some(kappa),
+                    &lb.near,
+                    Some(occupied_couplings(&lb.f_oo, (i, j), block)),
                 ));
             }
         }
-        let full = Ragged::from_pairs(blocks);
+        let full = Ragged::from_pairs(blocks, lb.f_vv.clone());
         let (pre, _, _, _) = assemble_ragged_direct_aux(
             &su.mol,
             &su.dfbs,
             op,
             &lb,
-            eps,
+            cut,
             1.0,
             None,
             None,
@@ -245,7 +259,7 @@ fn fock_screen_pattern_is_independent_of_the_schwarz_prefilter() {
             pattern_energy(&pre, &lb.f_oo),
         );
         eprintln!(
-            "eps={eps:.0e}: full keeps {}, pre-filtered keeps {}, lost {lost}, extra {extra}, \
+            "eps={eps:.0e} ratio={ratio}: full keeps {}, pre-filtered keeps {}, lost {lost}, extra {extra}, \
              dE={:.3e}",
             rf.len(),
             rp.len(),

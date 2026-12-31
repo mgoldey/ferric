@@ -25,7 +25,7 @@ pub const SYRK_TILE: usize = 256;
 ///
 /// Reading row-major `(m, k)` as Fortran order gives a `(k, m)` matrix; its
 /// `AᵀA` lower triangle (Fortran `'L'`) is the row-major upper triangle.
-fn syrk_upper_one_call(a: ArrayView2<f64>, c: &mut Array2<f64>, beta: f64) {
+pub(crate) fn syrk_upper_one_call(a: ArrayView2<f64>, c: &mut Array2<f64>, beta: f64) {
     let (m, kdim, lda) = syrk_operand(a, c);
     if m == 0 {
         return;

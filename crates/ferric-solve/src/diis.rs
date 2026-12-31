@@ -12,6 +12,7 @@
 //! entry is formed. Histories are rings addressed by slot, so an eviction
 //! moves nothing.
 
+use ferric_core::memory::{choices, pool, pool::Reservation};
 use ferric_core::FerricError;
 use ferric_tensors::store::{Tier, VecHistory};
 use ndarray::Array2;
@@ -32,6 +33,8 @@ struct MatHistory {
     what: &'static str,
     shape: (usize, usize),
     hist: Option<VecHistory>,
+    /// The bytes in memory of a history whose scratch disk failed.
+    _moved: Option<Reservation>,
 }
 
 impl MatHistory {
@@ -42,6 +45,7 @@ impl MatHistory {
             what,
             shape: (0, 0),
             hist: None,
+            _moved: None,
         }
     }
 
@@ -70,12 +74,7 @@ impl MatHistory {
     fn push(&mut self, m: &Array2<f64>) -> Result<usize, FerricError> {
         if self.hist.is_none() || self.len() == 0 {
             if self.hist.as_ref().is_none_or(|h| h.dim() != m.len()) {
-                self.hist = Some(VecHistory::new(
-                    self.capacity,
-                    m.len(),
-                    self.what,
-                    self.tier,
-                )?);
+                self.hist = Some(self.create(m.len())?);
             }
             self.shape = m.dim();
         } else if m.dim() != self.shape {
@@ -86,11 +85,55 @@ impl MatHistory {
                 self.shape
             )));
         }
+        let m = m.as_standard_layout();
+        let v = m.as_slice().expect("standard layout");
         let h = self.hist.as_mut().expect("created above");
-        match m.as_slice() {
-            Some(s) => h.push(s),
-            None => h.push(m.as_standard_layout().as_slice().expect("standard layout")),
+        match h.push(v) {
+            Err(e) if h.tier() == Tier::Disk && h.move_to_memory().is_ok() => {
+                self.note_moved(m.len(), &e);
+                self.hist.as_mut().expect("moved above").push(v)
+            }
+            pushed => pushed,
         }
+    }
+
+    /// An empty history for vectors of length `dim`, in memory if the scratch disk
+    /// fails.
+    fn create(&mut self, dim: usize) -> Result<VecHistory, FerricError> {
+        let at = |tier| VecHistory::new(self.capacity, dim, self.what, tier);
+        match at(self.tier) {
+            Err(e) if self.tier == Tier::Disk => {
+                let h = at(Tier::Memory)?;
+                self.note_moved(dim, &e);
+                Ok(h)
+            }
+            made => made,
+        }
+    }
+
+    /// Say that the history is in memory because the scratch disk failed with `e`,
+    /// and count its bytes. What it needs over the memory budget is allowed, and
+    /// recorded.
+    fn note_moved(&mut self, dim: usize, e: &FerricError) {
+        let bytes = 8 * VecHistory::capacity_elems(self.capacity, dim);
+        self.tier = Tier::Memory;
+        eprintln!(
+            "ferric WARNING: the {} ({:.3} GB) goes on in memory, with the same bits, because the \
+             scratch disk failed: {e}",
+            self.what,
+            bytes as f64 / 1e9
+        );
+        if let Some(p) = pool::global() {
+            let need = p.outstanding_bytes().saturating_add(bytes);
+            if need > p.capacity_bytes() {
+                let label = format!(
+                    "the {} in memory, because the scratch disk failed,",
+                    self.what
+                );
+                choices::go_on_over_budget(&label, need, p.capacity_bytes());
+            }
+        }
+        self._moved = Some(pool::count_global(self.what, bytes));
     }
 
     /// `<entry s, m>` for each slot of `slots`, `m` being the newest entry.
@@ -223,6 +266,16 @@ impl Diis {
         self.parts.first().map_or(0, |p| p.errors.len())
     }
 
+    /// Where the history is: in memory also when it was to be on a scratch disk
+    /// that failed.
+    pub fn tier(&self) -> Tier {
+        let mut of = self.parts.iter().flat_map(|p| [&p.values, &p.errors]);
+        match of.any(|h| h.tier == Tier::Memory) {
+            true => Tier::Memory,
+            false => self.tier,
+        }
+    }
+
     /// Whether no entry is held.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -242,9 +295,9 @@ impl Diis {
     ///
     /// # Panics
     ///
-    /// On a shape other than that of the entries held, and on a scratch-disk
-    /// error of a disk-tier history; such callers use
-    /// [`try_step`](Self::try_step).
+    /// On a shape other than that of the entries held, and on a failed read of a
+    /// history on scratch disk; such callers use [`try_step`](Self::try_step). A
+    /// failed write moves the history to memory, with a warning.
     pub fn step(&mut self, value: &Array2<f64>, error: &Array2<f64>) -> Array2<f64> {
         self.try_step(value, error)
             .unwrap_or_else(|e| panic!("DIIS history: {e}"))

@@ -15,7 +15,7 @@
 //! RI (global fit, the same aux basis and per-operator metric as the exact
 //! scan; the local fitting-domain knobs `fit_radius_bohr` / `aux_tail_frac` of
 //! the amplitude assembly are NOT enabled); ε-threshold amplitude masks on
-//! `|(ia|jb)|` in the plain-Boys localized basis, per range (each operator has
+//! `|(ia|jb)|` in the λ-Boys localized basis, per range (each operator has
 //! its own pattern); dense VV-HV virtuals. Nothing else is truncated.
 //!
 //! ## Error behaviour (measured, `tests/rs_mp2_rpa_local.rs`)
@@ -23,16 +23,16 @@
 //! Local errors are one-sided and superlinear in ε. `Δ[r] = E_ring[r] −
 //! dMP2[r]` is formed from the ring and the second-order term of the SAME
 //! masked problem, so the second-order loss cancels inside each `Δ` and what
-//! remains is the loss in the higher-order rings. For T, `Δ[C] − Δ[SR]`
+//! remains is the loss in the higher-order rings. For `MixedRings`, `Δ[C] − Δ[SR]`
 //! subtracts two such losses with patterns of different operators; whether
 //! they cancel is a measured property, not assumed. Measured on water
 //! cc-pVDZ, ω = 0.42 Å⁻¹ (errors against the RI scan, Ha): at ε = 3e-3 the
-//! two Δ errors are −4.2e-4 and −4.0e-4 and T's difference is −1.4e-5, a
+//! two Δ errors are −4.2e-4 and −4.0e-4 and the difference `MixedRings` takes is −1.4e-5, a
 //! 30-fold cancellation; at ε = 1e-4 they are −2.4e-6 and −1.3e-5 and the
-//! cancellation is gone (T's difference 1.0e-5). The end-to-end error is
-//! dominated by the local `E_MP2[C]` at large ε (B 3.0e-3, T 3.0e-3 at
-//! ε = 3e-3; B 1.6e-5, T 2.6e-5 at 1e-4); log-log slopes over 3e-3..1e-4
-//! are 1.54 (B) and 1.40 (T): superlinear, as for the other local routes.
+//! cancellation is gone (difference 1.0e-5). The end-to-end error is
+//! dominated by the local `E_MP2[C]` at large ε (`LrRings` 3.0e-3,
+//! `MixedRings` 3.0e-3 at ε = 3e-3; 1.6e-5 and 2.6e-5 at 1e-4); log-log slopes over 3e-3..1e-4
+//! are 1.54 (`LrRings`) and 1.40 (`MixedRings`): superlinear, as for the other local routes.
 //! One system and one ω: a measurement, not a bound.
 //!
 //! The RI scan's frequency quadrature (20 Gauss-Legendre points by default)
@@ -44,8 +44,7 @@
 //! The terf long range (signed factor `[B_C; B_terfc]`: the amplitude solvers
 //! whiten with one positive-definite metric and have no signed-factor path);
 //! open-shell references (the amplitude solvers are closed shell); the other
-//! `[local]` knobs of the CLI local MP2 (λ-Boys, Fock screen, integral-direct,
-//! virtual-space build), which stay at the plain-mask defaults here.
+//! `[local]` knobs of the CLI local MP2 (integral-direct, virtual-space build).
 
 use ferric_core::FerricError;
 use ferric_integrals::operator::{Operator, OperatorKind};
@@ -102,6 +101,9 @@ pub fn rs_mp2_lr_rpa_local_on(
             e_ss_split: None,
             dmp2: t.dmp2,
             ring: Some(t.ring),
+            local_response: None,
+            ring_seconds: 0.0,
+            setup_seconds: 0.0,
         })
     };
     let full = range(Operator::coulomb())?;
@@ -113,11 +115,32 @@ pub fn rs_mp2_lr_rpa_local_on(
         for &f in formulations {
             out.push(RsMp2RpaResult {
                 local_eps: Some(local.eps),
+                lambda_boys: Some(session.lambda_boys()),
+                local_maps: Some(local.maps()),
                 ..rings.assemble(f, (rhf.energy, None))
             });
         }
     }
     Ok(out)
+}
+
+/// Refuse `lr_aux_threshold` and the local fit in it: every range has the full set here.
+fn refuse_small_set(cfg: &RsMp2RpaConfig) -> Result<(), FerricError> {
+    if cfg.lr_local_fit.is_some() {
+        return Err(FerricError::unsupported(
+            "rs-mp2-rpa local approximation with lr_local_fit".to_string(),
+            "the amplitude mask has its own fit and response; the run without it takes \
+             lr_local_fit and lr_propagator, with lr_aux_threshold",
+        ));
+    }
+    if cfg.lr_aux_threshold.is_some() {
+        return Err(FerricError::unsupported(
+            "rs-mp2-rpa local approximation with lr_aux_threshold".to_string(),
+            "each range is fitted in the full set here; the run without the amplitude mask takes \
+             lr_aux_threshold",
+        ));
+    }
+    Ok(())
 }
 
 fn refuse_unsupported(
@@ -132,6 +155,7 @@ fn refuse_unsupported(
         ));
     }
     local.validate("rs-mp2-rpa")?;
+    refuse_small_set(cfg)?;
     if cfg.attenuator == Attenuator::Terf
         || points
             .iter()

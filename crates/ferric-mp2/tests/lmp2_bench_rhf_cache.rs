@@ -86,10 +86,12 @@ fn lmp2_signature(
         ..Default::default()
     };
     let dcfg = DirectConfig {
+        exact_gate: false,
         aux_radius_bohr: 10.0,
         virt_radius_bohr: Some(12.0),
         ao_tail: 1e-3,
         schwarz_skip: 1e-5,
+        smooth_maps: true,
         batch_merge: 4,
         scratch_budget_bytes: 1usize << 30,
         slab_budget_bytes: DirectConfig::production().slab_budget_bytes,

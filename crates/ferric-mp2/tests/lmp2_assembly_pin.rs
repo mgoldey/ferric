@@ -41,7 +41,9 @@ use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 
 /// (label, eps, fock_screen, aux_tail_frac, recorded retained count,
-/// recorded pattern energy) — recorded from 37c375c42.
+/// recorded pattern energy). The eps = 0 row was recorded from 37c375c42; the
+/// others on 2026-12-25, when the hard virtuals became the atoms' own
+/// complement (kept before: 303708, 40039, 258292, 258299, 303717).
 type Case = (&'static str, f64, Option<f64>, Option<f64>, usize, f64);
 
 const CASES: &[Case] = &[
@@ -58,40 +60,40 @@ const CASES: &[Case] = &[
         1e-4,
         Some(1.0),
         None,
-        303708,
-        -5.52018075059458990e-1,
+        300049,
+        -5.52024009500590607e-1,
     ),
     (
         "1e-3-fock",
         1e-3,
         Some(1.0),
         None,
-        40039,
-        -5.37658697559233567e-1,
+        40497,
+        -5.37872404174382313e-1,
     ),
     (
         "1e-4-plain",
         1e-4,
         None,
         None,
-        258292,
-        -5.51403769252788667e-1,
+        254621,
+        -5.51444469456959907e-1,
     ),
     (
         "1e-4-auxtail",
         1e-4,
         None,
         Some(0.1),
-        258299,
-        -5.51388620691532383e-1,
+        254609,
+        -5.51429170236241384e-1,
     ),
     (
         "1e-4-fock-auxtail",
         1e-4,
         Some(1.0),
         Some(0.1),
-        303717,
-        -5.52003039743659274e-1,
+        300031,
+        -5.52008856151406824e-1,
     ),
 ];
 
@@ -134,13 +136,13 @@ fn incore_assembly_matches_the_dense_gram_and_the_recorded_values() {
                 .unwrap();
         let mut worst = 0.0f64;
         let mut kept = 0usize;
-        for pb in &rg.pairs {
+        for (p, pb) in rg.pairs.iter().enumerate() {
             for (r, &a) in pb.da.iter().enumerate() {
                 for (c, &b) in pb.db.iter().enumerate() {
                     if !pb.pat[r * pb.db.len() + c] {
                         continue;
                     }
-                    kept += 1;
+                    kept += rg.orders(p);
                     // the aux tail drops rows by design; only the full-aux
                     // configurations are compared element by element
                     if tail.is_none() {
@@ -188,33 +190,21 @@ fn kept_nonvacuous(rec: &[(&str, usize, f64, f64, usize, f64)]) -> bool {
 }
 
 fn pattern_energy(rg: &Ragged, f_oo: &ndarray::Array2<f64>) -> f64 {
-    let (t, _, _, conv, _) = solve_ragged(rg, f_oo, 1e-11, 2000);
+    let (t, _, _, conv, _) = solve_ragged(rg, f_oo, 1e-11, 2000).unwrap();
     assert!(conv, "pattern solve did not converge");
     hylleraas_energy(rg, f_oo, None, &t).unwrap()
 }
 
-/// Integral-direct arm (`lmp2_direct::assemble_ragged_direct_local_screened`),
-/// pinned across the stage-5 overhead changes of 2026-12-05 (`fit_domain_group`:
-/// lower-triangle V_DD gather, no per-pair column copies). Same factorization
-/// and the same products, so per configuration the retained count must equal
-/// the recorded value exactly, the retained-element sums Σ |J| and Σ J² to the
-/// recorded bar (relative) and the pattern energy to it in Ha. Count, Σ J² and
-/// energy were recorded from the code before the change (37c375c42 + the
-/// in-core change 0149d7c51; the direct path was untouched by it).
+/// Integral-direct arm (`lmp2_direct::assemble_ragged_direct_local_screened`): per
+/// configuration the retained count must equal the recorded value exactly, the
+/// retained-element sums Σ |J| and Σ J² to the recorded bar (relative) and the pattern
+/// energy to it in Ha.
 ///
 /// Σ |J|, not the signed Σ J: an element J_ab of pair (i,j) changes sign with
 /// the arbitrary sign of any of the four localized orbitals, so the signed sum
-/// measures the orbital phase convention, not the assembly. The batch's SCF
-/// changes moved the RHF reference in the last bits, flipped some phases, and moved
-/// the signed Σ J of d-eps0-fock from 10.162 to 8.424 while count, Σ J² and
-/// energy stayed within 2e-14 (fix-testfix, 2026-12-06). Σ |J| was recorded
-/// at batch/perf-2026-12-05 32373bd82, where those three still match the
-/// 37c375c42 recording. Octane, production maps: many domain groups,
-/// pairs whose candidate set is a strict subset of an occupied's group
-/// column union, and (κ screen on, Fock screen off) the own-domain W reuse.
-///
-/// Mutation (seen to fail, see the commit): reading pair (i,j)'s `W_j`
-/// columns at `W_i`'s offset fails every arm.
+/// measures the orbital phase convention, not the assembly. Octane, production maps:
+/// fits with functions in the window, residuals of partners outside a domain, and
+/// (κ screen on, Fock screen off) candidate sets that differ between pairs.
 type DirectCase = (
     &'static str,
     f64,
@@ -226,7 +216,10 @@ type DirectCase = (
     f64,
 );
 
-/// (label, eps, fock_screen, virt_schwarz_kappa, kept, Σ |J|, Σ J², pattern E)
+/// (label, eps, fock_screen, virt_schwarz_kappa, kept, Σ |J|, Σ J², pattern E),
+/// recorded on 2026-12-27 with the robust local fit (the plain fit of each pair in the
+/// sharp union of the two domains gave energies 1.7e-7 Ha higher). The eps = 0 energy
+/// depends on the virtuals through the distance maps alone.
 const DIRECT_CASES: &[DirectCase] = &[
     (
         "d-eps0-fock",
@@ -234,49 +227,49 @@ const DIRECT_CASES: &[DirectCase] = &[
         Some(1.0),
         None,
         3515327,
-        2.02735979257669300e2,
-        1.65253059637002275e0,
-        -7.35053331295326795e-1,
+        2.01147641326081384e2,
+        1.65253145309062055e0,
+        -7.35053414409907346e-1,
     ),
     (
         "d-1e-4-fock",
         1e-4,
         Some(1.0),
         None,
-        470383,
-        1.80913473852766089e2,
-        1.65178049003726990e0,
-        -7.34052554474122765e-1,
+        463857,
+        1.79869102427700852e2,
+        1.65179925030555697e0,
+        -7.34057655991290803e-1,
     ),
     (
         "d-1e-3-fock",
         1e-3,
         Some(1.0),
         None,
-        56434,
-        1.12511987089965032e2,
-        1.62748669255779532e0,
-        -7.12873979868353214e-1,
+        57187,
+        1.13172528097154199e2,
+        1.62829682076350646e0,
+        -7.13189570669730655e-1,
     ),
     (
         "d-1e-4-plain",
         1e-4,
         None,
         None,
-        395539,
-        1.77137321371360741e2,
-        1.65150009404077558e0,
-        -7.33140282806041599e-1,
+        389729,
+        1.76163727640789972e2,
+        1.65152478525668500e0,
+        -7.33185833044876611e-1,
     ),
     (
         "d-1e-4-kappa",
         1e-4,
         None,
         Some(1.0),
-        395539,
-        1.77137321371360741e2,
-        1.65150009404077558e0,
-        -7.33140282806041599e-1,
+        389729,
+        1.76163727640789972e2,
+        1.65152478525668500e0,
+        -7.33185833044876611e-1,
     ),
 ];
 
@@ -324,35 +317,27 @@ fn direct_assembly_matches_the_recorded_values() {
             cfg.pair_gate_cal,
             &dcfg,
             fock,
+            None,
         )
         .unwrap();
         let (mut kept, mut s1, mut s2) = (0usize, 0.0f64, 0.0f64);
-        for pb in &rg.pairs {
+        for (p, pb) in rg.pairs.iter().enumerate() {
+            let orders = rg.orders(p);
             for (x, &on) in pb.j_blk.iter().zip(&pb.pat) {
                 if on {
-                    kept += 1;
-                    s1 += x.abs();
-                    s2 += x * x;
+                    kept += orders;
+                    s1 += orders as f64 * x.abs();
+                    s2 += orders as f64 * x * x;
                 }
             }
         }
         let e = pattern_energy(&rg, &spaces.f_oo);
         eprintln!(
-            "PIN {label}: kept={kept} s1={s1:.17e} s2={s2:.17e} e={e:.17e} groups={} \
-             occ/group={:.2} trsm={} reused={} cand={:.1}/{}",
-            st.n_pair_groups,
-            st.n_distinct_occ_per_group,
-            st.n_trsm,
-            st.n_w_reused,
-            st.virt_cand_mean,
-            st.virt_cand_max
+            "PIN {label}: kept={kept} s1={s1:.17e} s2={s2:.17e} e={e:.17e} cand={:.1}/{}",
+            st.virt_cand_mean, st.virt_cand_max
         );
         if recording {
             continue;
-        }
-        assert!(st.n_pair_groups > 4, "{label}: too few domain groups");
-        if kappa.is_some() {
-            assert!(st.n_w_reused > 0, "{label}: reuse arm inert");
         }
         assert_eq!(kept, n_rec, "{label}: retained count changed");
         let bar = recorded_bar();

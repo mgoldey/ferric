@@ -130,6 +130,85 @@ CASES = [
         ],
     ),
     (
+        "rs_mp2_rpa_small_set_sympy.py",
+        60,
+        [
+            (
+                "sp.exp(-a * k**2), (k, 0",
+                "sp.exp(-2 * a**2 * k**2), (k, 0",
+                "FAIL [damping]",
+            ),
+            ("return 1 + 0 * sp.cos", "return 1 + 1 * sp.cos", "FAIL [angular-blocks]"),
+            (
+                "    schur = v[np.ix_(drop, drop)] - v[",
+                "    schur = v[np.ix_(drop, drop)] - 0 * v[",
+                "FAIL [projection]",
+            ),
+            ("* sp.cos(k * r0)\n", "* sp.cos(2 * k * r0)\n", "FAIL [terf-transform]"),
+            ("neg.T @ neg, want", "-neg.T @ neg, want", "FAIL [signed-split]"),
+            (
+                "w @ metric(x, p, omega, r0) @ w.T",
+                "2 * w @ metric(x, p, omega, r0) @ w.T",
+                "FAIL [terf-bounded]",
+            ),
+            (
+                "second(gaps, s * (k - x)) - second",
+                "second(gaps, s * k) - second",
+                "FAIL [delta-order]",
+            ),
+            ("(10 - 15 * t", "(10 - 14 * t", "FAIL [fade]"),
+        ],
+    ),
+    (
+        "lr_local_fit_sympy.py",
+        30,
+        [
+            (
+                "    M = g * V * g + U * V0\n",
+                "    M = g * V * g + U * V0 + sp.eye(3)\n",
+                "FAIL [fit-global]",
+            ),
+            (
+                "    V0 = sp.diag(*[V[i, i] for i in range(3)])",
+                "    V0 = sp.eye(3)",
+                "FAIL [fit-block]",
+            ),
+            (
+                "c3, _ = fit([0, 0, 1])",
+                "c3, _ = fit([0, 0, sp.Rational(1, 2)])",
+                "FAIL [fit-outside]",
+            ),
+            ("KERNEL_COS = sp.cos", "KERNEL_COS = sp.sin", "FAIL [kernel-transform]"),
+            ("ERR_SCALE = 1.0  #", "ERR_SCALE = 3.0  #", "FAIL [grid-bound]"),
+            (
+                "TIME_STOP = 6.0  #",
+                "TIME_STOP = 0.06  #",
+                "FAIL [exp-sum]",
+            ),
+            (
+                "HALF = sp.Rational(1, 2)\n",
+                "HALF = 1\n",
+                "FAIL [half-propagator]",
+            ),
+            ("MU_SIGN = -1  #", "MU_SIGN = 1  #", "FAIL [mu-drops]"),
+            ("USE_FULL_F = True  #", "USE_FULL_F = False  #", "FAIL [canonical]"),
+            ("TIME_FACTOR = 4  #", "TIME_FACTOR = 2  #", "FAIL [frequency-time]"),
+            (
+                "SECOND = sp.Rational(1, 2)  #",
+                "SECOND = 1  #",
+                "FAIL [second-order]",
+            ),
+            ("RING_NORM = 2  #", "RING_NORM = 1  #", "FAIL [one-mode-ring]"),
+            ("CUT_HALF = True  #", "CUT_HALF = False  #", "FAIL [positive]"),
+            ("BANDED = True\n", "BANDED = False\n", "FAIL [decay]"),
+            (
+                "s = u**3 * (10 - 15 * u + 6 * u**2)",
+                "s = u**3 * (10 - 14 * u + 6 * u**2)",
+                "FAIL [fade-smooth]",
+            ),
+        ],
+    ),
+    (
         "rs_mp2_rpa_matched_local_sympy.py",
         10,
         [
@@ -1765,49 +1844,9 @@ CASES = [
         30,
         [
             (
-                "neumann = I2 - X + X * X * (I2 + X).inv()",
-                "neumann = I2 - X",
-                "claim 1: split",
-            ),
-            (
-                "S = m22 - m12 * m12 / m11",
-                "S = m22 + m12 * m12 / m11",
-                "claim 2: Schur",
-            ),
-            (
-                "rem = g * g / (1.0 - g) * np.hypot(uA, uB) * np.hypot(vA, vB)",
-                "rem = 0.0",
-                "claim 4: bound",
-            ),
-            (
-                "lam_lb = 1.0 / np.sum(Linv * Linv)",
-                "lam_lb = np.linalg.eigvalsh(V).max()",
-                "claim 5: floor",
-            ),
-            (
                 "wv = (np.abs(Fp) / D[None, :]).sum(axis=1)",
                 "wv = 0.0 * (np.abs(Fp) / D[None, :]).sum(axis=1)",
-                "claim 6: dressed",
-            ),
-            (
-                "np.linalg.cholesky(V - (sigma + c) * np.eye(d))",
-                "np.linalg.cholesky(V + (sigma + c) * np.eye(d))",
-                "claim 7: an unverified shift",
-            ),
-            (
-                "c[k] * np.linalg.norm(x[shells[k]]) for k in Bsh",
-                "c[k] * np.linalg.norm(x[shells[k]]) ** 2 for k in Bsh",
-                "claim 8: shell-wise triangle",
-            ),
-            (
-                "lb = np.sqrt(max(ti) / F) * v_lb  # claim 9: prefilter",
-                "lb = np.sqrt(1e4 * max(ti) / F) * v_lb  # claim 9: prefilter",
-                "claim 9: prefilter lower bound",
-            ),
-            (
-                "    delta = eta / lam_d  # claim 10: delta",
-                "    delta = 0.0  # claim 10: delta",
-                "claim 10: J allowance",
+                "claim 2: dressed",
             ),
         ],
     ),
@@ -1849,6 +1888,25 @@ CASES = [
         ],
     ),
     (
+        "lmp2_half_product_sympy.py",
+        10,
+        [
+            ("HALF_OCC = -1  #", "HALF_OCC = 1  #", "FAIL [half-product]"),
+            (
+                "return z + s * mirror(z)",
+                "return z + s * z.transpose(1, 0, 2, 3)",
+                "FAIL [masked]",
+            ),
+            (
+                "bare = x * keep",
+                "bare = (x + mirror(x)) * keep",
+                "FAIL [needs-symmetry]",
+            ),
+            ("skew = big - big.T", "skew = big + big.T", "FAIL [fock-asymmetry]"),
+            ("halved(odd, -1)", "halved(odd, 1)", "FAIL [parts]"),
+        ],
+    ),
+    (
         "lmp2_fock_screen_sympy.py",
         10,
         [
@@ -1871,6 +1929,185 @@ CASES = [
                 "beta += qj[b] * wi[a] + qi[a] * wj[b]",
                 "beta += 0",
                 "claim 4: bound",
+            ),
+        ],
+    ),
+    (
+        "lmp2_hard_virtuals_sympy.py",
+        3,
+        [
+            (
+                "kept = h @ u[:, first:]",
+                "kept = h @ u[:, first + (k == 0) :]",
+                "FAIL [span]",
+            ),
+            (
+                "    y = y - e @ (e.T @ s @ y)\n",
+                "    y = y - e @ (e.T @ s @ y)\n    y = y / np.sqrt(np.diag(y.T @ s @ y))\n",
+                "FAIL [choice]",
+            ),
+            (
+                "finish(*complement(s, m), s, e)",
+                "finish(*pivoted(s, e)[:2], s, e)",
+                "FAIL [no-step]",
+            ),
+        ],
+    ),
+    (
+        "lmp2_gate_sketch_sympy.py",
+        6,
+        [
+            (
+                "(bz + phi[:, None] * cz)",
+                "(bz + 0 * phi[:, None] * cz)",
+                "FAIL [factors]",
+            ),
+            (
+                "average = m * expect(2) / m\n",
+                "average = m * expect(2) / (m + 1)\n",
+                "FAIL [mean]",
+            ),
+            (
+                "COLUMNS = 8\n",
+                "COLUMNS = 4\n",
+                "FAIL [miss]",
+            ),
+            (
+                "values = (-1.0, 1.0)",
+                "values = (-1.0, 2.0)",
+                "FAIL [signs]",
+            ),
+            (
+                "2 * x * (2 * x - y)",
+                "2 * x * (2 * x + y)",
+                "FAIL [cost]",
+            ),
+            (
+                "first + second)",
+                "first)",
+                "FAIL [screen]",
+            ),
+        ],
+    ),
+    (
+        "lmp2_robust_local_fit_sympy.py",
+        8,
+        [
+            (
+                "scaled = g * metric * g + sp.diag(0, u * w)",
+                "scaled = g * metric * g + sp.diag(0, w)",
+                "FAIL [penalty]",
+            ),
+            (
+                "    last = ci.T @ v @ cj\n",
+                "    last = ci.T @ v @ cj / 2\n",
+                "FAIL [second-order]",
+            ),
+            (
+                "    ri[inner] = 0\n",
+                "    ri[inner | win] = 0\n",
+                "FAIL [panel]",
+            ),
+            (
+                "p = np.flatnonzero(ui == 0)",
+                "p = np.flatnonzero(ui < 1)",
+                "FAIL [own-domain]",
+            ),
+            (
+                "    return s**2\n",
+                "    return s\n",
+                "FAIL [smooth]",
+            ),
+            (
+                " + w[:, None] * blocks(m, k) * w",
+                "",
+                "FAIL [condition]",
+            ),
+            (
+                "    return np.where(same, v, 0.0)",
+                "    return np.diag(np.diag(v))",
+                "FAIL [rotation]",
+            ),
+            (
+                "                total += nri * ncj\n",
+                "                total += 0 * nri * ncj\n",
+                "FAIL [bound]",
+            ),
+        ],
+    ),
+    (
+        "lmp2_smooth_cutoff_sympy.py",
+        7,
+        [
+            (
+                "    p = 8 * max(1.0, np.log(2) / np.log(rho))",
+                "    p = 2",
+                "FAIL [weight-window]",
+            ),
+            (
+                "shift = d * (1 / w**2 - 1)",
+                "shift = d * (1 / w - 1)",
+                "FAIL [shift-form]",
+            ),
+            (
+                "sigma = wdot(t_w, c_w * t_w)",
+                "sigma = 1e-30 * wdot(t_w, c_w * t_w)",
+                "FAIL [certificate]",
+            ),
+            (
+                "lower = sigma + x**2 / yq",
+                "lower = 2 * sigma + x**2 / yq",
+                "FAIL [line-search]",
+            ),
+            (
+                "union = 1 - (1 - wa) * (1 - wb)",
+                "union = sp.Max(wa, wb)",
+                "FAIL [union]",
+            ),
+            (
+                "bt = tens(mat(weight * b) @ mat(t))",
+                "bt = tens(mat(keep * b) @ mat(t))",
+                "FAIL [ring-step]",
+            ),
+            (
+                "return KP * g_.multiply_elementwise(g_) * KP.T",
+                "return KP * g_.multiply_elementwise(g_)",
+                "FAIL [near-rotation]",
+            ),
+            (
+                "return np.sqrt(k @ g_**2 @ k.T)",
+                "return np.abs(g_) + 0 * k",
+                "FAIL [near-lift]",
+            ),
+            (
+                "return left + right",
+                "return -left - right",
+                "FAIL [occupied-gate]",
+            ),
+            (
+                "return left + right",
+                "return 2 * left",
+                "FAIL [occupied-swap]",
+            ),
+            (
+                "return sp.sqrt(sum(x_**2 for x_ in c_))",
+                "return tail_max(c_)",
+                "FAIL [tail-norm]",
+            ),
+            (
+                "cross = fro(co_m) * fro(cv_n) + fro(cv_m) * fro(co_n)",
+                "cross = 0.1 * fro(co_m) * fro(cv_n)",
+                "FAIL [skip-bound]",
+            ),
+            (
+                "return 1 - (1 - p) * (1 - q_)",
+                "return p * q_",
+                "FAIL [reach]",
+            ),
+            (
+                "s_ia = np.where(kept, 1.0, draw.random((NV,)))",
+                "s_ia = np.where(kept, 0.5, draw.random((NV,)))",
+                "FAIL [reach-below]",
             ),
         ],
     ),

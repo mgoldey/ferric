@@ -17,7 +17,9 @@ The chapter covers only what the code commits:
   the terf long range, whose kernel is not positive definite;
 - section @sec:shared-intermediates, the intermediates the two kernels share;
 - section @sec:matched-local, the error of a local form of the second-order terms,
-  whose pieces are in the code and whose driver is not.
+  whose pieces are in the code and whose driver is not;
+- section @sec:small-set, a smaller fitting set for the long-range numbers;
+- section @sec:imaginary-time, a local fit and a local response in imaginary time for those numbers.
 
 Sections @sec:ring-series, @sec:coloring-the-rings, @sec:omega-scale-law and @sec:measurements are deferred until the work they draw on is
 published.

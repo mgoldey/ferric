@@ -127,7 +127,7 @@ def test_cli_and_python_integral_direct_lmp2_agree(tmp_path, basis):
         assert cli["local"][k] == loc[k], (k, cli["local"][k], loc[k])
     # the defaults, as resolved (a change here is a model change)
     assert loc["maps"]["virt_radius"] == 20.0 and loc["maps"]["ao_tail"] == 1e-4
-    assert loc["fock_screen"] == 1.0 and loc["gate_cal"] is None
+    assert loc["fock_screen"] == 1.0 and loc["gate_cal"] == 40.0
     assert loc["lambda_boys"] == 10.0
     assert abs(cli["e_corr_canonical_ri"] - loc["e_corr_canonical_ri"]) <= TOL_E
     assert abs(cli["e_corr"] - py.mp2_corr) <= TOL_E, (cli["e_corr"], py.mp2_corr)

@@ -8,12 +8,12 @@ entry says what surprises people, why ferric does it that way, and what to do.
 **What happens:** ferric runs OpenBLAS at two different thread counts.
 Inside parallel regions (integrals, J/K builds, the XC grid, frequency
 quadrature) rayon owns the cores and OpenBLAS runs at 1 thread, unless
-`OPENBLAS_NUM_THREADS` is set. Serial sections (the Fock diagonalization and
-DIIS commutator every SCF iteration, the orthogonalizer, density GEMMs, other
-dense linear algebra between parallel regions) run OpenBLAS at the
-`[parallel] blas_threads` count, which defaults to the rayon thread count
-(`RAYON_NUM_THREADS`, default every logical CPU). Python sets it with
-`ferric.set_blas_threads(n)`; `FERRIC_BLAS_THREADS` sets it from the
+`OPENBLAS_NUM_THREADS` is set. Serial sections (the Fock diagonalization,
+orthogonalizer, density GEMMs, other dense linear algebra between parallel
+regions) run OpenBLAS at the `[parallel] blas_threads` count, which defaults
+to the smaller of the physical core count and the rayon thread count (at most
+MAX_THREADS). Python sets it with `ferric.set_blas_threads(n)`;
+`FERRIC_BLAS_THREADS` sets it from the
 environment.
 
 **Why:** a serial section would otherwise leave every core but one idle. At

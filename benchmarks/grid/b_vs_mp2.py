@@ -12,6 +12,8 @@ from pathlib import Path
 sys.path.insert(0, "benchmarks/grid")
 import mae_spline as M
 
+names = M.names
+
 OUT = Path("benchmarks/grid/out")
 K = 627.5094740631
 FRAGS = ("dimer", "mA_cp", "mB_cp")
@@ -46,8 +48,7 @@ for p in OUT.glob("a24-*_aqz_*_B.out"):
         continue
     toml = Path("benchmarks/grid/toml") / (p.stem + ".toml")
     if toml.exists():
-        fm = re.search(r'formulation\s*=\s*"([a-z-]+)"', toml.read_text())
-        if fm and fm.group(1) != "delta-lr":
+        if names.input_formulation(toml.read_text()) not in (None, "lr-rings"):
             continue
     s, frag = int(m.group(1)), m.group(2)
     for r0, pair in parse(p).items():

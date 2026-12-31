@@ -10,7 +10,10 @@ per the de-risk verdict B/T must be CP-corrected; non-CP is the error).
 """
 
 from pathlib import Path
-import os, re, json
+import os, sys, re, json
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import rs_mp2_rpa_names as names  # noqa: E402
 
 ROOT = str(Path(__file__).resolve().parents[2])
 os.chdir(ROOT)
@@ -26,7 +29,7 @@ RHF = r"RHF energy\s*=\s*(-?[0-9.]+)"
 PATS = {
     "MP2": r"E\(MP2, Coulomb\)\s*=\s*(-?[0-9.]+)",
     "SRMP2": r"E\(SR-MP2, erfc\)\s*=\s*(-?[0-9.]+)",
-    "naiveA": r"E_corr naive \(A\)\s*=\s*(-?[0-9.]+)",
+    "naiveA": names.corr_pattern("split"),
 }
 
 
@@ -43,7 +46,7 @@ results = {}
 for omega in OMEGAS:
     kB = f"{LABEL}_{SID}_{BT}_w{omega}_B"
     kT = f"{LABEL}_{SID}_{BT}_w{omega}_T"
-    # component methods ride on the B (delta-lr) outputs
+    # component methods ride on the B (lr-rings) outputs
     for method, pat in PATS.items():
         cs = {fr: grab(f"{kB}_{fr}", pat) for fr in FRAGS}
         if None in rhf.values() or None in cs.values():

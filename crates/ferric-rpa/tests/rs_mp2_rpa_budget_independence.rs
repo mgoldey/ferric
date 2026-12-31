@@ -85,8 +85,8 @@ fn rs_mp2_rpa_energies_do_not_depend_on_the_budget() {
     .unwrap();
     assert!(rhf.converged);
     let both = [
-        RsMp2RpaFormulation::DeltaLr,
-        RsMp2RpaFormulation::CoupledRings,
+        RsMp2RpaFormulation::LrRings,
+        RsMp2RpaFormulation::MixedRings,
     ];
     let omegas = [0.42 * ANG_INV];
     let pool = rayon::ThreadPoolBuilder::new()

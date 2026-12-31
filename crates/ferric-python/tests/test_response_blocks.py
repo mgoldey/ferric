@@ -146,7 +146,11 @@ def test_xc_kernel_quadratic_form_is_the_second_derivative_of_exc(functional):
     xc = ints.xc_functional(functional)
     r = ferric.run_uhf(mol, bs, **TIGHT)
     da, db = r.density_alpha(), r.density_beta()
-    n, h = ints.nao, 1e-3
+    # The error of this second difference is the rounding noise of E_xc divided
+    # by h**2, not the truncation: r2SCAN gave 4.4e-6 (PBE 7.2e-6) relative at
+    # h = 1e-3, 1.1e-5 on a CI runner, and 3e-7 (2e-8) at h = 4e-3, where the
+    # truncation (h**2) is still far below the bar.
+    n, h = ints.nao, 4e-3
     x = 1e-2 * rng.standard_normal((n, n))
     x = x + x.T
     y = 1e-2 * rng.standard_normal((n, n))

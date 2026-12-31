@@ -1,30 +1,33 @@
-//! Formulation B of SR-MP2 + LR-RPA with a local second order in which the
-//! long-range subtraction is truncated like the MP2 energy it is taken from.
+//! `lr-rings` SR-MP2 + LR-RPA with a local second order in which the long-range
+//! subtraction is truncated like the MP2 energy it is taken from.
 //!
 //! ```text
-//! E_B(K) = E_MP2[C](K) − E_dMP2[lr](K) + E_dRPA[lr]
+//! E(K) = E_MP2[C](K) − E_dMP2[lr](K) + E_dRPA[lr]
 //! ```
 //!
 //! Both second-order terms are solved on ONE set of kept elements
 //! `(i, j, a, b)`, chosen by the Coulomb integrals. A dropped distant pair then
 //! loses only its short-range and exchange energy: its long-range energy is
 //! missing from both terms and cancels. The long-range dRPA is the canonical
-//! one of [`crate::rs_mp2_rpa`], not truncated. Derivation:
+//! one of [`crate::rs_mp2_rpa`], without an amplitude mask; a PDEP truncation
+//! ([`crate::PdepRpaConfig::trunc_thresh`]) still applies to it. Derivation:
 //! `book/src/26-rs-mp2-rpa/08-matched-local.md`.
 //!
 //! This is not the route of [`crate::rs_mp2_rpa_local`], which gives every
-//! operator its own mask and truncates the dRPA too. It holds no algorithm of
-//! its own: the pattern, the stored values, the smooth cutoff and the solver
-//! are [`ferric_mp2::local_pairs`].
+//! operator its own mask and masks the dRPA too. It holds no algorithm of its
+//! own: the pattern, the smooth cutoff, the stored values and the solver are
+//! [`ferric_mp2::local_pairs`].
 //!
 //! ## The cutoff
 //!
-//! `eps` acts on `g`, the root mean square of `(ia|jb)` and `(ib|ja)` over the
-//! localized orbitals (Hartree). An element with `g ≤ eps` is dropped, one with
-//! `g ≥ switch_ratio · eps` is kept whole, and in between its weight falls
-//! smoothly, so no element enters or leaves with a step in the energy. The
-//! price is a larger error than a hard cutoff has on the same elements.
-//! `eps = 0` keeps everything and is formulation B.
+//! The cutoff is that of every local method ([`ferric_mp2::cutoff::Cutoff`]),
+//! on the Coulomb integrals `(ia|jb)` and `(ib|ja)` over the localized orbitals:
+//! an element is whole where either reaches `eps`, dropped where both are at most
+//! `eps / switch_ratio`, and weighted smoothly in between, so no element enters
+//! or leaves with a step in the energy. `switch_ratio = 1` is the sharp mask.
+//! The weights enter as a level shift on the diagonal of the pair equations,
+//! the same one for both operators. `eps = 0` keeps everything and is
+//! `lr-rings`.
 //!
 //! ## Approximations
 //!
@@ -32,23 +35,18 @@
 //! Coulomb minus terfc), and the cutoff. The error has no sign: the matched
 //! subtraction gives up the upper bound of local MP2.
 //!
-//! Measured on linear alkanes in def2-SVP (erf 0.673 Å⁻¹), it takes more CPU
-//! time than the exact run up to C16H34 at every cutoff tried, and less at
-//! C20H42 and C24H50 only at `eps = 1e-4`, with errors of 33 and 40 mEh
-//! (`site/src/methods/mp2.md`).
-//!
 //! ## Memory
 //!
-//! The pair integrals, the weights and the solver's vectors go to scratch disk
-//! as the budget asks ([`MatchedMemory`]); the pattern, the search direction and
-//! the element weights stay in memory. A budget that does not hold those is
-//! refused when the pattern is known, before the vectors exist. No tier changes a
-//! bit of the result.
+//! The pair integrals and the solver's vectors go to scratch disk as the budget
+//! asks ([`MatchedMemory`]); the pattern and one vector stay in memory. A budget
+//! that does not hold those is refused when the pattern is known, before the
+//! vectors exist. No tier changes a bit of the result.
 //!
 //! ## Not supported
 //!
-//! Open-shell references (the pair operator is closed shell) and formulation T
-//! (its rings are not a subtraction from the MP2 energy).
+//! Open-shell references (the pair operator is closed shell), `mixed-rings` (its
+//! rings are not a subtraction from the MP2 energy), the rings of all ranges, and
+//! the smaller fitting set of the long range with its local fit and response.
 
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::pool::{
@@ -57,27 +55,27 @@ use ferric_core::memory::pool::{
 use ferric_core::memory::resolve_budget;
 use ferric_core::FerricError;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::lmp2_amplitude::{
-    check_eps, checked_vvhv, gram_partner_block, localized_spaces_lambda, AmplitudeLmp2Config,
-};
+use ferric_mo::boys::LambdaBoysReport;
+use ferric_mp2::certificate::LocalMaps;
+use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
+use ferric_mp2::lmp2_amplitude::{checked_vvhv, gram_partner_block, localized_spaces_lambda};
 use ferric_mp2::local_memory::{
     count_dressed_factor, decide_local_stores, dressed_factor_elems, exact_ragged_bytes,
     local_memory_check, local_storage_policy, spaces_elems, LocalMemoryModel, LocalRoute,
     LocalShapes,
 };
 use ferric_mp2::local_pairs::{dressed_local_factor, PairSystem, PairValues, Place};
-use ferric_mp2::ragged::{amplitude_vector_bytes, largest_block_elems, Ragged};
+use ferric_mp2::ragged::{amplitude_vector_bytes, PairBlock, Ragged};
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::store::{StoragePolicy, StoreWant, Tier};
 use std::sync::Arc;
 
 use crate::rs_mp2_rpa::{
-    long_range_ring, operators_from_cfg, RangeTerms, Rings, RsMp2RpaConfig, RsMp2RpaFormulation,
-    RsMp2RpaResult,
+    long_range_ring, operators_from_cfg, RangeTerms, RingSelection, Rings, RsMp2RpaConfig,
+    RsMp2RpaFormulation, RsMp2RpaResult,
 };
 
-/// The default of [`MatchedLocal::switch_ratio`].
-pub const SWITCH_RATIO_DEFAULT: f64 = 3.0;
+const WHO: &str = "local rs-mp2-rpa (matched)";
 
 /// Relative residual of the two pair solves. The energies are in Hylleraas
 /// form, so their error is quadratic in it.
@@ -91,16 +89,21 @@ const PAIR_MAX_ITER: usize = 200;
 pub struct MatchedLocal {
     /// Cutoff on the Coulomb integrals, Hartree (finite, ≥ 0; 0 keeps all).
     pub eps: f64,
-    /// Elements are kept whole from `switch_ratio · eps` on (finite, > 1).
+    /// Elements are dropped at `eps / switch_ratio` (finite, ≥ 1; 1 is the sharp
+    /// mask).
     pub switch_ratio: f64,
+    /// λ of the λ-Boys occupied orbitals (Bohr²/Ha², ≥ 0; 0: plain Boys).
+    pub lambda_boys: f64,
 }
 
 impl MatchedLocal {
-    /// Cutoff `eps` with the default switch.
+    /// Cutoff `eps` with the switch and the occupied orbitals of the other local
+    /// methods.
     pub fn new(eps: f64) -> Self {
         Self {
             eps,
             switch_ratio: SWITCH_RATIO_DEFAULT,
+            lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
         }
     }
 
@@ -109,23 +112,28 @@ impl MatchedLocal {
         MatchedMemory { eps: self.eps }
     }
 
-    /// What to tell a user who named the switch ratio (`named`) for a run that
-    /// does not read it: `eps = 0` has no cutoff to smooth.
-    pub fn unread_switch(&self, named: bool) -> Option<&'static str> {
-        (named && self.eps == 0.0)
-            .then_some("it has no effect at eps = 0, which keeps every element whole")
+    /// The settings beside `eps` that define the energy. There is no Fock screen:
+    /// the mask reads the bare integrals.
+    pub fn maps(&self) -> LocalMaps {
+        LocalMaps {
+            switch_ratio: self.switch_ratio,
+            fock_screen: None,
+            lambda_boys: self.lambda_boys,
+        }
     }
 
-    /// `eps` finite and ≥ 0, the ratio finite and > 1.
-    pub fn validate(&self) -> Result<(), FerricError> {
-        check_eps("rs-mp2-rpa matched local: eps", self.eps).map_err(FerricError::General)?;
-        if self.switch_ratio > 1.0 && self.switch_ratio.is_finite() {
-            return Ok(());
+    fn cutoff(&self) -> Cutoff {
+        Cutoff {
+            eps: self.eps,
+            ratio: self.switch_ratio,
         }
-        Err(FerricError::General(format!(
-            "rs-mp2-rpa matched local: the switch ratio must be finite and > 1, got {}",
-            self.switch_ratio
-        )))
+    }
+
+    /// The ranges of the three settings.
+    pub fn validate(&self) -> Result<(), FerricError> {
+        self.cutoff().validate(WHO)?;
+        ferric_mo::boys::check_lambda_boys(self.lambda_boys)
+            .map_err(|e| FerricError::General(format!("{WHO}: {e}")))
     }
 }
 
@@ -160,28 +168,24 @@ impl LocalMemoryModel for MatchedMemory {
         if self.eps > 0.0 {
             return "pair pattern and solve on disk (charged when the pattern is known)".into();
         }
-        let vector = ov.saturating_mul(ov);
+        let pairs = s.no.saturating_mul(s.no + 1) / 2;
+        let block = s.nv.saturating_mul(s.nv);
+        let vectors = Vectors {
+            elems: ov.saturating_mul(ov),
+            stored: pairs.saturating_mul(block),
+        };
         plan.reserve(
             "complete pair pattern and Fock blocks",
-            (exact_ragged_bytes(s.no, s.nv) / 8).saturating_sub(vector),
+            (exact_ragged_bytes(s.no, s.nv) / 8)
+                .saturating_sub(vectors.stored)
+                .saturating_add(fock_elems(s)),
             Lifetime::Resident,
         );
-        // One worker's product: the factor of its partners, and their blocks.
-        let partners = gram_partner_block(s.nv).min(s.no);
-        let task = partners.saturating_mul(s.nv).saturating_mul(s.naux + s.nv);
         plan.reserve(
             "dressed RI factor, pair integrals and one product of the assembly",
-            s.naux
-                .saturating_mul(ov)
-                .saturating_add(vector)
-                .saturating_add(task),
+            assembly_elems(s, vectors),
             Lifetime::Transient,
         );
-        let vectors = Vectors {
-            weighted: false,
-            elems: vector,
-            block: s.nv.saturating_mul(s.nv),
-        };
         // With no policy to read, the least of all.
         let memory = matches!(local_storage_policy(), Ok(StoragePolicy::Memory));
         let (tier, elems) = match memory {
@@ -193,51 +197,56 @@ impl LocalMemoryModel for MatchedMemory {
     }
 }
 
+/// The pair system's own Fock blocks, in f64.
+fn fock_elems(s: &LocalShapes) -> usize {
+    (s.no.saturating_mul(s.no)).saturating_add(s.nv.saturating_mul(s.nv))
+}
+
+/// What the integrals of a pattern are made with at the least, in f64: the RI
+/// factor, one block per stored pair (the pattern's own, or two panels of a value
+/// set on disk), and the product of one worker with its share of the factor.
+fn assembly_elems(s: &LocalShapes, vectors: Vectors) -> usize {
+    let partners = gram_partner_block(s.nv).min(s.no);
+    let task = partners.saturating_mul(s.nv).saturating_mul(s.naux + s.nv);
+    s.naux
+        .saturating_mul(s.no.saturating_mul(s.nv))
+        .saturating_add(vectors.stored)
+        .saturating_add(task)
+}
+
 /// The vectors of the solves over one pattern, in f64.
 #[derive(Debug, Clone, Copy)]
 struct Vectors {
-    /// Whether the elements have weights.
-    weighted: bool,
-    /// One vector.
+    /// One value set: a block per ordered pair.
     elems: usize,
-    /// Its largest block.
-    block: usize,
+    /// One vector of the solver: a block per stored pair.
+    stored: usize,
 }
 
 /// The solver's vectors that may be on disk: `t`, `r` and `A p`.
 const PCG_VECTORS: usize = 3;
+/// The most value sets alive at once: `J` of both operators, `t`, `A t` and
+/// `2J − A t`.
+const VALUE_SETS: usize = 5;
 
 impl Vectors {
-    /// Whole in memory on every tier: the search direction, and with weights
-    /// also the weights and the scaled direction. The product after the solve
-    /// holds as many.
-    fn whole(&self) -> usize {
-        self.elems.saturating_mul(if self.weighted { 3 } else { 1 })
-    }
-
-    /// The value sets alive in a solve: its right-hand side, the integrals of
-    /// the other solve, and the weights.
-    fn sets(&self) -> usize {
-        self.elems.saturating_mul(if self.weighted { 3 } else { 2 })
-    }
-
-    /// Everything in memory.
+    /// Everything in memory: the value sets after a solve. During it there are
+    /// two, and four vectors of half their size.
     fn in_memory(&self) -> usize {
-        self.whole()
-            .saturating_add(self.sets())
-            .saturating_add(self.elems.saturating_mul(PCG_VECTORS))
+        self.elems.saturating_mul(VALUE_SETS)
     }
 
-    /// The smallest tier: beside the whole vectors, two buffers of one block.
-    /// Without weights a set read back whole needs its quarter-vector buffer
-    /// where that is larger.
+    /// The solver's vectors in memory, the value sets on disk.
+    fn solver_in_memory(&self) -> usize {
+        self.stored
+            .saturating_mul(PCG_VECTORS + 1)
+            .max(self.on_disk())
+    }
+
+    /// The smallest tier: one value set read back whole, with the buffers of a
+    /// quarter of it. The solver's direction and its panels are smaller.
     fn on_disk(&self) -> usize {
-        let blocks = self.block.saturating_mul(2);
-        let buffers = match self.weighted {
-            true => blocks,
-            false => blocks.max(self.elems.div_ceil(4)),
-        };
-        self.whole().saturating_add(buffers)
+        self.elems.saturating_add(self.elems.div_ceil(4))
     }
 }
 
@@ -247,21 +256,25 @@ impl Vectors {
 struct PairStage {
     /// The localized spaces, the pattern and its Fock blocks.
     held: usize,
-    /// The build of one dressed factor.
+    /// The build of one dressed factor, or the integrals made from it.
     factor: usize,
     vectors: Vectors,
 }
 
 impl PairStage {
-    fn new(rg: &Ragged, s: &LocalShapes, weighted: bool) -> Self {
+    fn new(pairs: &PairSystem, s: &LocalShapes) -> Self {
+        let rg = pairs.ragged();
+        let vectors = Vectors {
+            elems: ordered_elems(rg),
+            stored: amplitude_vector_bytes(rg) / 8,
+        };
         Self {
-            held: spaces_elems(s).saturating_add(rg.heap_bytes().div_ceil(8)),
-            factor: dressed_factor_elems(s.naux, s.no.saturating_mul(s.nv)),
-            vectors: Vectors {
-                weighted,
-                elems: amplitude_vector_bytes(rg) / 8,
-                block: largest_block_elems(rg),
-            },
+            held: spaces_elems(s)
+                .saturating_add(rg.heap_bytes().div_ceil(8))
+                .saturating_add(fock_elems(s)),
+            factor: dressed_factor_elems(s.naux, s.no.saturating_mul(s.nv))
+                .max(assembly_elems(s, vectors)),
+            vectors,
         }
     }
 
@@ -287,8 +300,9 @@ impl PairStage {
                 "RS-MP2-RPA (matched): no tier of the pair solve fits the memory budget: the \
                  smallest needs {:.3} GB ({need} bytes), the budget is {:.3} GB [source: {}]; \
                  refused before the solve.\n  localized spaces, pair pattern and Fock blocks: \
-                 {:.3} GB\n  then the larger of the long-range RI factor, {:.3} GB, and the \
-                 vectors of a solve that has the rest on disk, {:.3} GB (one vector: {:.3} GB)\n\
+                 {:.3} GB\n  then the larger of the long-range RI factor with its integrals, \
+                 {:.3} GB, and the vectors of a solve that has the rest on disk, {:.3} GB (one \
+                 set of pair values: {:.3} GB)\n\
                  A larger [local] eps, more frozen core or a larger budget reduce or cover it.",
                 gb(need),
                 gb(have.bytes),
@@ -308,38 +322,46 @@ impl PairStage {
         let left = have
             .bytes
             .min(global_reservable_bytes().unwrap_or(usize::MAX));
-
         let v = self.vectors;
+        // Beside the long-range factor there is one value set.
+        let all = v.in_memory().max(self.factor.saturating_add(v.elems));
+        if self.fits("pair integrals", all, left)? {
+            return Ok((Tier::Memory, Tier::Memory));
+        }
+        let solver = v.solver_in_memory().max(self.factor);
+        match self.fits("PCG vectors t, r, ap", solver, left)? {
+            true => Ok((Tier::Disk, Tier::Memory)),
+            false => Ok((Tier::Disk, Tier::Disk)),
+        }
+    }
+
+    /// Whether `left` bytes hold `elems` beside the pattern, of which all but the
+    /// smallest tier could be on disk, under the storage policy.
+    ///
+    /// # Errors
+    /// A policy that keeps tensors in memory, which `left` does not hold.
+    fn fits(&self, what: &str, elems: usize, left: usize) -> Result<bool, FerricError> {
+        let least = self.factor.max(self.vectors.on_disk());
         let mut plan = MemoryPlan::with_budget_bytes(left, "local rs-mp2-rpa pair solves");
         plan.reserve(
             "spaces, pattern, Fock blocks",
             self.held,
             Lifetime::Resident,
         );
-        plan.reserve("weights, directions", v.whole(), Lifetime::Transient);
-        // Beside the long-range factor only one set exists: what that phase
-        // needs over the sets and vectors counted below.
-        let later = v.sets().saturating_add(v.elems.saturating_mul(PCG_VECTORS));
-        let factor = self.factor.saturating_add(v.elems).saturating_sub(later);
-        plan.reserve("long-range RI factor", factor, Lifetime::Transient);
-        let quarter = v.elems.div_ceil(4).max(v.block);
-        let wants = [
-            StoreWant::new("pair integrals and weights", v.sets(), 1, quarter),
-            StoreWant::new("PCG vectors t, r, ap", PCG_VECTORS * v.elems, 1, quarter),
-        ];
-        match decide_local_stores(&mut plan, &wants) {
-            Ok(d) => Ok((d[0].tier, d[1].tier)),
+        plan.reserve("smallest tier", least, Lifetime::Resident);
+        let want = StoreWant::new(what, elems.saturating_sub(least), 1, 0);
+        match decide_local_stores(&mut plan, &[want]) {
+            Ok(d) => Ok(d[0].tier == Tier::Memory),
             Err(e) if matches!(local_storage_policy()?, StoragePolicy::Memory) => Err(e),
-            // The least need fits, with narrower panels than the plan has.
-            Err(_) => {
-                eprintln!(
-                    "[ferric] local rs-mp2-rpa: the pair integrals and the PCG vectors are kept \
-                     on scratch disk, in narrow panels"
-                );
-                Ok((Tier::Disk, Tier::Disk))
-            }
+            Err(_) => Ok(false),
         }
     }
+}
+
+/// Elements of one value set over `rg`: its blocks for both orders of a pair.
+fn ordered_elems(rg: &Ragged) -> usize {
+    let of = |(p, pb): (usize, &PairBlock)| rg.orders(p) * pb.da.len() * pb.db.len();
+    rg.pairs.iter().enumerate().map(of).sum()
 }
 
 /// What a matched local run kept.
@@ -376,52 +398,39 @@ impl std::fmt::Display for MatchedStats {
     }
 }
 
-/// Formulation B at the split of `cfg` with the matched local second order of
+/// `lr-rings` at the split of `cfg` with the matched local second order of
 /// `local`, on the system `aux` was prepared on.
 ///
 /// The MP2 energies of the short and the long range and all spin parts are not
-/// computed: they are NaN in the result, and `e_corr_naive` is `None`.
+/// computed: they are NaN in the result, and `e_corr_split` is `None`.
 ///
 /// # Errors
-/// An open-shell reference, formulation T, a bad `eps` or switch ratio, the
-/// checks of the exact scan, a memory budget below the least tier, and a pair
-/// solve that does not converge.
+/// An open-shell reference, a bad [`MatchedLocal`], what the route does not run
+/// (the module docs' list), the checks of the exact scan, a memory budget below
+/// the least tier, a cutoff that drops every element, and a pair solve that does
+/// not converge.
 pub fn rs_mp2_lr_rpa_matched_on(
     aux: &PreparedAux<'_>,
     rhf: &ScfResult,
     cfg: &RsMp2RpaConfig,
     local: &MatchedLocal,
 ) -> Result<RsMp2RpaResult, FerricError> {
-    const WHO: &str = "RS-MP2-RPA (matched)";
     let sys = aux.system();
     aux.check_restricted_reference(rhf)?;
     aux.check_virtual_orbitals("rs_mp2_lr_rpa_matched_on", rhf)?;
     local.validate()?;
-    if cfg.formulation != RsMp2RpaFormulation::DeltaLr {
-        return Err(FerricError::unsupported(
-            "rs-mp2-rpa matched local approximation with coupled rings".to_string(),
-            "the matched subtraction belongs to formulation B (delta-lr), where the second-order \
-             long-range ring is taken out of the MP2 energy",
-        ));
-    }
+    refuse_unsupported(cfg)?;
     ferric_scf::occupations::require_gap(sys.mol(), rhf, "local rs-mp2-rpa")?;
     // Both stages refuse a budget they cannot run in before the first integral
     // of either: the pair stage here, the ring at its start.
     let budget = cfg.drpa.memory_budget_bytes;
     let shapes = LocalShapes::of_reference(sys.mol(), rhf, aux.basis().nbasis(), cfg.frozen_core)?;
-    local_memory_check(WHO, &local.memory(), &shapes, budget)?;
+    local_memory_check("RS-MP2-RPA (matched)", &local.memory(), &shapes, budget)?;
     let point = operators_from_cfg(cfg);
     let ring = long_range_ring((sys.mol(), sys.basis(), aux.basis()), rhf, cfg, &point)?;
-    let (e_mp2, dmp2, stats) = matched_second_order(aux, rhf, cfg, local)?;
+    let (e_mp2, dmp2, stats, lambda_boys) = second_order(aux, rhf, cfg, local, point.lr)?;
 
-    let absent = RangeTerms {
-        e_mp2: f64::NAN,
-        e_os: f64::NAN,
-        e_ss: f64::NAN,
-        e_ss_split: None,
-        dmp2: f64::NAN,
-        ring: None,
-    };
+    let absent = RangeTerms::ABSENT;
     let rings = Rings {
         terms: [
             RangeTerms { e_mp2, ..absent },
@@ -434,15 +443,51 @@ pub fn rs_mp2_lr_rpa_matched_on(
         ],
     };
     Ok(RsMp2RpaResult {
-        e_corr_naive: None,
+        e_corr_split: None,
         local_eps: Some(local.eps),
+        local_maps: Some(local.maps()),
+        lambda_boys: Some(lambda_boys),
         matched: Some(stats),
-        ..rings.assemble(RsMp2RpaFormulation::DeltaLr, (rhf.energy, None))
+        ..rings.assemble(RsMp2RpaFormulation::LrRings, (rhf.energy, None))
     })
 }
 
-/// Formulation B at the split of `cfg`: the exact run, or with `local` the
-/// matched one.
+/// The settings of `cfg` this route does not read, each refused by name.
+fn refuse_unsupported(cfg: &RsMp2RpaConfig) -> Result<(), FerricError> {
+    let what = |with: &str| format!("rs-mp2-rpa matched local approximation with {with}");
+    if cfg.formulation != RsMp2RpaFormulation::LrRings {
+        return Err(FerricError::unsupported(
+            what(&format!("formulation {}", cfg.formulation.name())),
+            "the matched subtraction belongs to lr-rings, where the second-order long-range \
+             ring is taken out of the MP2 energy",
+        ));
+    }
+    if cfg.rings == RingSelection::All {
+        return Err(FerricError::unsupported(
+            what("rings = all"),
+            "only the long-range ring is computed; the run without the local approximation \
+             gives the rings of all ranges",
+        ));
+    }
+    let small = [
+        (cfg.lr_aux_threshold.is_some(), "lr_aux_threshold"),
+        (
+            cfg.lr_local_fit.is_some(),
+            "lr_local_fit (and lr_propagator)",
+        ),
+    ];
+    match small.iter().find(|(set, _)| *set) {
+        None => Ok(()),
+        Some((_, key)) => Err(FerricError::unsupported(
+            what(key),
+            "the long-range second order and the dRPA are fitted in the full set here; the run \
+             without the local approximation takes it",
+        )),
+    }
+}
+
+/// The energy at the split of `cfg`: the exact run, or with `local` the matched
+/// one.
 ///
 /// # Errors
 /// Those of [`crate::rs_mp2_lr_rpa_on`] or of [`rs_mp2_lr_rpa_matched_on`].
@@ -467,29 +512,28 @@ pub fn matched_second_order(
     cfg: &RsMp2RpaConfig,
     local: &MatchedLocal,
 ) -> Result<(f64, f64, MatchedStats), FerricError> {
-    let budget = cfg.drpa.memory_budget_bytes;
-    let lcfg = AmplitudeLmp2Config::plain_boys(local.eps, cfg.frozen_core, budget);
-    second_order(aux, rhf, &lcfg, local, operators_from_cfg(cfg).lr)
+    let lr = operators_from_cfg(cfg).lr;
+    second_order(aux, rhf, cfg, local, lr).map(|(e_mp2, dmp2, stats, _)| (e_mp2, dmp2, stats))
 }
 
-/// `(E_MP2[C], E_dMP2[lr])` on the kept set of `local`.
+/// `(E_MP2[C], E_dMP2[lr])` on the kept set of `local`, what it kept, and what the
+/// occupied localization did.
 fn second_order(
     aux: &PreparedAux<'_>,
     rhf: &ScfResult,
-    lcfg: &AmplitudeLmp2Config,
+    cfg: &RsMp2RpaConfig,
     local: &MatchedLocal,
     lr: Operator,
-) -> Result<(f64, f64, MatchedStats), FerricError> {
+) -> Result<(f64, f64, MatchedStats, LambdaBoysReport), FerricError> {
     let sys = aux.system();
     let (mol, obs) = (sys.mol(), sys.basis());
-    let shapes = LocalShapes::of_reference(mol, rhf, aux.basis().nbasis(), lcfg.frozen_core)?;
+    let budget = cfg.drpa.memory_budget_bytes;
+    let shapes = LocalShapes::of_reference(mol, rhf, aux.basis().nbasis(), cfg.frozen_core)?;
     let spaces = 8 * spaces_elems(&shapes);
     let ov = shapes.no * shapes.nv;
     let _spaces = count_global("localized spaces", spaces);
     let (vvhv, _) = checked_vvhv(mol, obs, sys.basis_set(), rhf, "local rs-mp2-rpa")?;
-    let spec = lcfg.lambda_boys_spec();
-    let sp = localized_spaces_lambda(mol, obs, rhf, lcfg.frozen_core, &vvhv, spec)?;
-    let budget = lcfg.eri3_budget_bytes;
+    let sp = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, &vvhv, local.lambda_boys)?;
     // The AO blocks of a factor take the room its whitened copy needs later.
     let for_factor = Some(8 * dressed_factor_elems(shapes.naux, ov) + spaces);
     let place = |tier, budget_bytes| Place {
@@ -500,10 +544,13 @@ fn second_order(
     let (pairs, j_c, (sets, vectors)) = {
         let _charge = count_dressed_factor(shapes.naux, ov);
         let b = dressed_local_factor(basis, Operator::coulomb(), orbitals, for_factor)?;
-        let (f_oo, f_vv) = (sp.f_oo.clone(), sp.f_vv.clone());
-        let pairs = PairSystem::from_factor(b.view(), f_oo, f_vv, local.eps, budget)?;
-        let stage = PairStage::new(pairs.ragged(), &shapes, local.eps > 0.0);
-        let tiers = stage.admit(budget)?;
+        let pairs = PairSystem::from_spaces(b.view(), &sp, local.cutoff(), budget).map_err(
+            |e| match e {
+                FerricError::General(m) => FerricError::General(format!("{WHO}: {m}")),
+                e => e,
+            },
+        )?;
+        let tiers = PairStage::new(&pairs, &shapes).admit(budget)?;
         let j_c = pairs.values_from_factor(b.view(), place(tiers.0, budget))?;
         (pairs, j_c, tiers)
     };
@@ -518,11 +565,6 @@ fn second_order(
     };
     let left = resolve_budget(budget).bytes.saturating_sub(spaces).max(1);
     let kept = Kept {
-        weights: if local.eps == 0.0 {
-            None
-        } else {
-            Some(pairs.switch_weights(&j_c, local.eps, local.switch_ratio, at)?)
-        },
         pairs,
         sets: place(sets, Some(left)),
         vectors: place(vectors, Some(left)),
@@ -531,13 +573,12 @@ fn second_order(
     let e_mp2 = exchange - 2.0 * direct;
     let (direct, _, it_l) = kept.energies(j_l)?;
     let stats = kept.stats(local, [it_c, it_l]);
-    Ok((e_mp2, -2.0 * direct, stats))
+    Ok((e_mp2, -2.0 * direct, stats, sp.lambda_boys))
 }
 
-/// The kept elements and their weights (`None`: all 1).
+/// The kept elements; the pair system carries their weights.
 struct Kept {
     pairs: Arc<PairSystem>,
-    weights: Option<PairValues>,
     /// Where value sets go.
     sets: Place,
     /// Where the solver's vectors go, and its solution.
@@ -546,33 +587,29 @@ struct Kept {
 
 impl Kept {
     /// `(⟨t, J⟩, ⟨S t, J⟩, iterations)` for the amplitudes `t` of the
-    /// integrals `j`, `S` the swap of the virtuals. In Hylleraas form: with `y`
-    /// the solution for `b = w J` and `Ay` the operator on it, `⟨y, 2b − Ay⟩`
-    /// and `⟨S y, 2b − Ay⟩`, whose errors are quadratic in the solver's.
+    /// integrals `j`, `S` the swap of the virtuals. In Hylleraas form: with `A`
+    /// the operator of the pair system, `⟨t, 2J − At⟩` and `⟨S t, 2J − At⟩`,
+    /// whose errors are quadratic in the solver's.
     fn energies(&self, j: PairValues) -> Result<(f64, f64, usize), FerricError> {
         let (s, at) = (&self.pairs, self.sets);
-        let w = self.weights.as_ref();
-        let rhs = match w {
-            None => j,
-            Some(w) => {
-                let rhs = j.times(w, at)?;
-                drop(j);
-                rhs
-            }
+        let in_sets = |t: PairValues| match t.tier() == at.tier.unwrap_or(t.tier()) {
+            true => Ok(t),
+            false => s.combine(&[(1.0, &t)], at),
         };
-        let (y, info) = s.solve_switched(&rhs, w, (PAIR_RTOL, PAIR_MAX_ITER), self.vectors)?;
+        let (t, info) = s.solve(&j, PAIR_RTOL, PAIR_MAX_ITER, self.vectors)?;
         if !info.converged {
-            return Err(FerricError::General(format!(
-                "local rs-mp2-rpa: the pair amplitudes did not converge in {} iterations \
+            return Err(FerricError::Convergence(format!(
+                "{WHO}: the pair amplitudes did not converge in {} iterations \
                  (relative residual {:.2e}, wanted {PAIR_RTOL:.0e})",
                 info.iterations, info.relres
             )));
         }
-        let ay = s.matvec_switched(&y, w, at)?;
-        let v = s.combine(&[(2.0, &rhs), (-1.0, &ay)], at)?;
-        drop((rhs, ay));
-        let direct = y.dot(&v)?;
-        Ok((direct, y.swap(at)?.dot(&v)?, info.iterations))
+        let t = in_sets(t)?;
+        let at_t = s.matvec(&t, at)?;
+        let v = s.combine(&[(2.0, &j), (-1.0, &at_t)], at)?;
+        drop((j, at_t));
+        let direct = t.dot(&v)?;
+        Ok((direct, t.swap(at)?.dot(&v)?, info.iterations))
     }
 
     fn stats(&self, local: &MatchedLocal, iterations: [usize; 2]) -> MatchedStats {

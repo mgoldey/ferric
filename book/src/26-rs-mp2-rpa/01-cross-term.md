@@ -106,16 +106,16 @@ $E_{\mathrm{MP2}}[\mathrm C]$ leaves the second-order energy equal to full
 MP2, exchange and $X$ included. Both formulations of section @sec:two-formulations are built
 this way.
 
-The construction that ignores the rule is the naive sum, called formulation
-A in the code:
+The construction that ignores the rule is the sum of the two parts, SR-MP2 + LR-dRPA,
+called `split` in the code:
 
-$$ E^{\mathrm A}_c = E_{\mathrm{MP2}}[\mathrm{sr}] + E_{\mathrm{dRPA}}[\mathrm{lr}] . \label{eq:cross-term-6} $$
+$$ E^{\mathrm{split}}_c = E_{\mathrm{MP2}}[\mathrm{sr}] + E_{\mathrm{dRPA}}[\mathrm{lr}] . \label{eq:cross-term-6} $$
 
 By (@eq:cross-term-2) and (@eq:rsrpa-ring2-2eos), its second-order term is
 $E_{\mathrm{MP2}}[\mathrm{sr}] + 2E_{\mathrm{OS}}[\mathrm{lr}] = E_{\mathrm{MP2}}[\mathrm C] - X - \big(E_{\mathrm{MP2}}[\mathrm{lr}] - 2E_{\mathrm{OS}}[\mathrm{lr}]\big)$.
 It loses the cross term and the long-range second-order exchange.
-`rs_mp2_lr_rpa` reports $E^{\mathrm A}_c$ as `e_corr_naive` with the
-`delta-lr` formulation, as a diagnostic that makes the loss visible; it is
+`rs_mp2_lr_rpa` reports $E^{\mathrm{split}}_c$ as `e_corr_split` with the
+`lr-rings` formulation, as a diagnostic that makes the loss visible; it is
 never the returned energy.
 
 ## Known limits (2026-11-17)
@@ -136,7 +136,7 @@ never the returned energy.
 |---|---|
 | book section @sec:range-split-cross-term | (@eq:cross-term-2) |
 | `scripts/rpa_rs_mp2_rpa_sympy.py` | (@eq:cross-term-3), (@eq:rsrpa-one-mode-series), the verified boxes |
-| `crates/ferric-rpa/src/rs_mp2_rpa.rs`, `RsMp2RpaResult` | formulation A |
+| `crates/ferric-rpa/src/rs_mp2_rpa.rs`, `RsMp2RpaResult` | the `split` sum |
 
 Changes from the sources: the script writes the denominator
 $D = \varepsilon_i + \varepsilon_j - \varepsilon_a - \varepsilon_b = -\Delta$

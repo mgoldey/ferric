@@ -16,26 +16,14 @@ description = "Python bindings for ferric, a Rust-native quantum chemistry engin
 readme = "README.md"
 license = { text = "MIT OR Apache-2.0" }
 authors = [{ name = "Matthew Goldey", email = "matthew.goldey@gmail.com" }]
-# Was ">=3.9", which made `uv lock`/`uv run` fail repo-wide:
-#
-#   × No solution found when resolving dependencies for split (markers:
-#   │ python_full_version == '3.10.*'):
-#   ╰─▶ Because the requested Python version (>=3.9) does not satisfy
-#       Python>=3.11 and ipython>=9.13.0 depends on Python>=3.11 ...
-#
-# uv builds ONE universal lockfile that has to resolve for every Python
-# version `requires-python` claims to support, including the ones nobody
-# actually installs on. >=3.9 was never true: .github/workflows/wheels.yml's
-# `build-wheels` matrix (and its `test-wheels` smoke matrix right after it)
-# only ever built cp310/cp311/cp312/cp313 -- cp39 was not, and is not, part
-# of the release artifact. >=3.10 is the floor the wheel matrix has actually
-# been proving for every release; declaring >=3.9 just meant `uv lock` was
-# trying (and, once [dev]'s ipython floor got bumped to a 3.11-only
-# release, failing) to solve for a Python version this project does not
-# ship wheels for. See the `ipython` pin in the `dev` extra below for the
-# other half of this fix.
-requires-python = ">=3.10"
+# The lowest CPython the wheels are built for and smoke-tested on (the abi3 floor
+# in crates/ferric-python/Cargo.toml and .github/workflows/wheels.yml). uv solves
+# one lockfile for every version this admits, so a floor below what the
+# dependencies support makes `uv lock` fail for everyone. 3.10 was dropped
+# because the fixed Pillow releases need 3.11.
+requires-python = ">=3.11"
 dependencies = [
+    "fire>=0.7.1",
     "numpy>=2.0.0",
 ]
 keywords = [
@@ -52,7 +40,6 @@ classifiers = [
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -85,17 +72,6 @@ ferric = "ferric:_cli_main"
 
 [project.optional-dependencies]
 dev = [
-    # Was ">=9.13.0". ipython 9.x requires Python>=3.11 (PyPI's own
-    # requires_python metadata for every 9.x release, checked directly:
-    # `>=3.11`), which is stricter than this project's floor of 3.10 -- so
-    # `uv lock`'s universal resolver could never satisfy `ferric[dev]` while
-    # solving for the cp310 split, and `uv lock`/`uv run`/`uv sync` failed
-    # for EVERYONE, not just cp310 users, because a universal lock has to
-    # solve for every split at once. 8.18 is the oldest 8.x release that
-    # still supports 3.10 (ipython 8.39.0, the last 8.x release, needs
-    # >=3.10; nothing older than 8.18 is worth pinning down to). Leaving the
-    # floor unbounded above (no "<9" ceiling) still lets 3.11+ resolve to
-    # current 9.x ipython -- only the cp310 split falls back to 8.39.0.
     "ipython>=8.18",
     "matplotlib>=3.8",
     "scipy>=1.11",
@@ -104,6 +80,9 @@ dev = [
     "pytest>=9.1.1",
     # For CI's Python coverage reporting (pytest --cov=...).
     "pytest-cov>=7.0.0",
+    "isort>=9.0.2",
+    "ruff==0.15.8",
+    "ty>=1.5.0",
 ]
 reference = [
     "pymbd>=0.15.0",
@@ -136,8 +115,8 @@ terf = [
 [tool.ruff]
 # Matches the floor established in `requires-python` above (see that
 # comment): the wheel matrix -- and therefore everything this repo actually
-# promises to run on -- starts at cp310.
-target-version = "py310"
+# promises to run on -- starts at cp311.
+target-version = "py311"
 # NOT `exclude` -- that replaces ruff's own sensible default exclude list
 # (`.git`, `.venv`, `__pycache__`, etc.) instead of adding to it.
 #

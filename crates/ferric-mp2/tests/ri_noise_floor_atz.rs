@@ -1,9 +1,9 @@
-//! Empirical RI-fit noise-floor measurement for RS-MP2-RPA formulation B's
+//! Empirical RI-fit noise-floor measurement for the RS-MP2-RPA (`lr-rings`)
 //! aug-cc-pVTZ "criterion met" result (benchmarks/a24-subset/README.md).
 //!
-//! Formulation B's headline number rests on a 0.143 -> 0.139 kcal/mol MAE
+//! The headline `lr-rings` number rests on a 0.143 -> 0.139 kcal/mol MAE
 //! shift (0.004 kcal/mol) on a 4-dimer A24 subset at aug-cc-pVTZ, driven by
-//! B's E_MP2[Coulomb] term (RI-fit, aug-cc-pvtz-rifit aux). This test asks:
+//! its E_MP2[Coulomb] term (RI-fit, aug-cc-pvtz-rifit aux). This test asks:
 //! how big is the RI-fit error on E_MP2[Coulomb] itself, on the SAME orbital
 //! basis, relative to that 0.004 kcal/mol effect?
 //!
@@ -120,7 +120,7 @@ fn run_probe(label: &str, xyz: &str) {
     );
     eprintln!(
         "For reference, the A24-subset aTZ 'criterion met' effect size was 0.004 kcal/mol \
-         (MP2 MAE 0.143 vs B MAE 0.139, benchmarks/a24-subset/README.md)."
+         (MP2 MAE 0.143 vs lr-rings MAE 0.139, benchmarks/a24-subset/README.md)."
     );
 
     // No hard assertion: this test's purpose is to PRINT the empirical noise
