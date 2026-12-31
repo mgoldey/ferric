@@ -15,7 +15,7 @@
 //! `#[ignore]` — this is a benchmark, not a correctness gate. Run explicitly:
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-mp2 --features mpi \
+//! cargo test --release -p ferric-mp2 --features mpi \
 //!     --test mpi_hybrid_ratio_sweep --no-run
 //! mpirun -np 2 --bind-to core --map-by slot:PE=3 <bin> \
 //!     hybrid_shape --ignored --nocapture --test-threads=1

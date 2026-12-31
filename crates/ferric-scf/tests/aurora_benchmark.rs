@@ -4,7 +4,7 @@
 //! Run it deliberately, on a quiet box, with
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --test aurora_benchmark \
+//! cargo test -p ferric-scf --test aurora_benchmark \
 //!     --release -- --ignored --nocapture --test-threads=1
 //! ```
 //!

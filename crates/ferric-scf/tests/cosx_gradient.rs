@@ -39,8 +39,8 @@
 //!   grids, which would erode the negative control's margin.
 //!
 //! Commands (tests are `#[ignore]`d where they run tens of SCFs):
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --test cosx_gradient
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --test cosx_gradient -- --include-ignored --nocapture
+//!   cargo test -p ferric-scf --test cosx_gradient
+//!   cargo test -p ferric-scf --test cosx_gradient -- --include-ignored --nocapture
 
 use ferric_core::basis::bundled;
 use ferric_core::mol::Molecule;

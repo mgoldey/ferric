@@ -393,7 +393,7 @@ fn each_map_gutted_is_loud() {
 /// Wall-clock comparison, existing global-B dRPA path vs the direct path
 /// at C8/C12, same solver settings (DIIS 6, gate 0.7, no reference).
 /// #[ignore]d — release, capped box:
-///   OPENBLAS_NUM_THREADS=1 FERRIC_MEM_BUDGET_GB=2 \
+///   FERRIC_MEM_BUDGET_GB=2 \
 ///     scripts/ferric-limited --max=4G --high=3600M -- \
 ///     cargo test -p ferric-mp2 --release --test drpa_direct -- \
 ///     --ignored --nocapture bench_drpa_direct_vs_global

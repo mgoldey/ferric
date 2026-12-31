@@ -261,8 +261,8 @@ The repository has one input file per method under `examples/`, indexed in
 
 ```bash
 git clone https://github.com/mgoldey/ferric && cd ferric
-OPENBLAS_NUM_THREADS=1 ferric examples/water-rimp2.toml
-OPENBLAS_NUM_THREADS=1 ferric examples/water-attmp2.toml   # attenuated MP2, ω = 0.420 Å⁻¹
+ferric examples/water-rimp2.toml
+ferric examples/water-attmp2.toml   # attenuated MP2, ω = 0.420 Å⁻¹
 ```
 
 If you built from source rather than installing the wheel, replace `ferric` with

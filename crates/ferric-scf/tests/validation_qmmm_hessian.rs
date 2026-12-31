@@ -2,7 +2,7 @@
 //! (QM–QM block, MM charges fixed) against PySCF.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release \
+//! cargo test -p ferric-scf --release \
 //!     --test validation_qmmm_hessian -- --ignored --nocapture
 //! ```
 //!

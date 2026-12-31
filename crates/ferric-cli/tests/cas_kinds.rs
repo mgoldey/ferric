@@ -2,7 +2,7 @@
 //! binary, on the systems PySCF references exist for.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --test cas_kinds
+//! cargo test -p ferric-cli --test cas_kinds
 //! ```
 //!
 //! The CASSCF and SC-NEVPT2 numbers are validated in `ferric-ci`

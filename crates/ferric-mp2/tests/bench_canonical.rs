@@ -3,7 +3,7 @@
 //! in `canonical.rs`. Run explicitly:
 //!
 //! ```text
-//!   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
+//!   RAYON_NUM_THREADS=1 \
 //!     cargo test -p ferric-mp2 --release --test bench_canonical -- --ignored --nocapture
 //! ```
 //!

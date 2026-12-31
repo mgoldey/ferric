@@ -190,10 +190,11 @@ is bit-identical across `RAYON_NUM_THREADS`.
 and asserts the same bits for $E_{\mathrm{OS}}$, $E_{\mathrm{SS}}$ and $B$.
 The test runs the driver inside `pool.install`, where the serial BLAS count
 is 1, so it covers the `[parallel] blas_threads = 1` case. With the default
-serial BLAS count, the physical cores capped at the rayon pool (section
+serial BLAS count, the smaller of the physical cores and the rayon pool size
+(section
 @sec:determinism-and-memory-blas-thread-counts), the Cholesky factor of the
-metric, and so $B$, moves in the last bits with the pool size, and so does
-the energy. `crates/ferric-cli/tests/thread_count_determinism.rs` checks
+metric, and so $B$, moves in the last bits with that count, and so does the
+energy. `crates/ferric-cli/tests/thread_count_determinism.rs` checks
 both cases outside `pool.install`, one CLI process per run at 1 and 3
 threads, for water/cc-pVDZ RHF + RI-MP2 and RHF + Laplace SOS-MP2. With
 `blas_threads = 1` every energy is bit-identical. At the default count the

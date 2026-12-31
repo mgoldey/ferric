@@ -35,7 +35,7 @@
 //! errors.
 //!
 //! Run with:
-//!   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
+//!   RAYON_NUM_THREADS=1 \
 //!     cargo test -p ferric-rpa --test occupied_localization_pseudo_density_invariance -- --nocapture
 
 use ferric_core::basis;

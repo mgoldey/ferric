@@ -3,7 +3,7 @@
 //! the whole serial stage on every rank, and gives the single-rank energy.
 //!
 //! Launched like the other MPI test binaries:
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --features mpi \
+//!   cargo test -p ferric-cli --features mpi \
 //!       --test mpi_rimp2_cli --no-run
 //!   mpirun -np 2 <bin> --nocapture --test-threads=1
 //!

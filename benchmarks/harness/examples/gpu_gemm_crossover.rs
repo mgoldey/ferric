@@ -10,7 +10,7 @@
 //! Any concurrent monitor (ps loop, htop) counts as external load. Each shape also
 //! checks GPU vs CPU agreement against a Higham bound and panics if exceeded.
 //!
-//! RAYON_NUM_THREADS=6 OPENBLAS_NUM_THREADS=1 \
+//! RAYON_NUM_THREADS=6 \
 //!   cargo run --release -p ferric-benchmarks --features gpu --example gpu_gemm_crossover
 //!
 //! FERRIC_XOVER_SMOKE=1 runs a tiny grid with 1 rep (wiring check only; the

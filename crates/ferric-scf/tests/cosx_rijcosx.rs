@@ -32,8 +32,8 @@
 //! * FINAL PASS. With `final_grid == grid` the pass is exactly zero.
 //!
 //! Commands:
-//!   OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-scf --test cosx_rijcosx
-//!   OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-scf --test cosx_rijcosx -- --include-ignored --nocapture
+//!   cargo test --release -p ferric-scf --test cosx_rijcosx
+//!   cargo test --release -p ferric-scf --test cosx_rijcosx -- --include-ignored --nocapture
 
 use ferric_core::basis::bundled;
 use ferric_core::mol::Molecule;

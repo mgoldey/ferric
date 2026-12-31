@@ -22,7 +22,6 @@
 //!
 //! Needs the terf tables: the committed `terf-tables/`, or FERRIC_TERF_TABLE_DIR;
 //! fails when neither has them.
-//!   OPENBLAS_NUM_THREADS=1 \
 //!     cargo test -p ferric-mp2 --release --test lmp2_direct_terfc_omega -- --nocapture
 
 use ferric_core::basis;

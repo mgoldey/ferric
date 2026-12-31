@@ -20,7 +20,7 @@
 //! n_fb=0 AND |Δ| < 50 µHa vs canonical on H2O.
 //!
 //! Usage:
-//!   OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-rpa --example ao_rpa_bench
+//!   cargo run --release -p ferric-rpa --example ao_rpa_bench
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;

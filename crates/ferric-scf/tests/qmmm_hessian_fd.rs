@@ -3,7 +3,7 @@
 //! analytic gradient, plus the exactness anchors of issue #286.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test qmmm_hessian_fd
+//! cargo test -p ferric-scf --release --test qmmm_hessian_fd
 //! ```
 //!
 //! # MUTATION (each must turn a named test red; see `src/hessian.rs`)

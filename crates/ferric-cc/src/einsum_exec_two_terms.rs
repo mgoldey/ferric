@@ -152,7 +152,7 @@ fn both_terms_agree_with_the_present_code() {
 /// runs of each is compared. Run alone on a quiet machine:
 ///
 /// ```text
-/// OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-cc --lib \
+/// cargo test --release -p ferric-cc --lib \
 ///     einsum_exec_two_terms::timing -- --ignored --nocapture
 /// ```
 ///

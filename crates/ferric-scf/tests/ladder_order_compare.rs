@@ -27,7 +27,7 @@
 //! measured a different TRAH.
 //!
 //! ```text
-//! RAYON_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-scf \
+//! RAYON_NUM_THREADS=1 cargo test --release -p ferric-scf \
 //!     --test ladder_order_compare -- --ignored --nocapture --test-threads 1 [name]
 //! ```
 

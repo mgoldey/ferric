@@ -3,7 +3,7 @@
 //! default 75x110 grid, RI-J (the CLI's Kohn-Sham default), tight SCF.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --release \
+//! cargo test -p ferric-cli --release \
 //!   --test validation_ks_moving_grid_frequencies -- --ignored --nocapture
 //! ```
 //!

@@ -15,7 +15,7 @@
 //! `kpoint_uks_r2scan_force_at_the_input_geometry_differs_from_scan`).
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli \
+//! cargo test -p ferric-cli \
 //!   --test validation_periodic_rsh_open_mgga_derivs -- --ignored --nocapture
 //! ```
 

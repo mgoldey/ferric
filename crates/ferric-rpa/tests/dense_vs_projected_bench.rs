@@ -5,7 +5,7 @@
 //! trunc_thresh > 0 (atom seed). Confirms energies agree, reports the speed ratio.
 //!
 //! Run with:
-//!   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
+//!   RAYON_NUM_THREADS=1 \
 //!     cargo test -p ferric-rpa --release --test dense_vs_projected_bench -- --ignored --nocapture
 
 use std::time::Instant;

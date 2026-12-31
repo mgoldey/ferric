@@ -28,7 +28,7 @@
 //! Hartree/Bohr; with `ri_j_precision` F32 named, the old table still matched).
 //!
 //! Re-record (only when a numerical change is intended):
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --test ks_gradient_bit_identity -- --nocapture
+//!   cargo test -p ferric-scf --test ks_gradient_bit_identity -- --nocapture
 //! with `EXPECTED` emptied, and paste the printed table.
 
 use ferric_core::basis::{bundled, BasisSet};

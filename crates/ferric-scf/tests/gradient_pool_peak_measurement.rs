@@ -6,7 +6,7 @@
 //! them serially:
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf \
+//! cargo test -p ferric-scf \
 //!     --test gradient_pool_peak_measurement -- --ignored --nocapture --test-threads=1
 //! ```
 //!

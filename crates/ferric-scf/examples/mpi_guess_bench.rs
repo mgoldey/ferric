@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! cargo build --release -p ferric-scf --features mpi --example mpi_guess_bench
-//! OPENBLAS_NUM_THREADS=1 mpirun -np 2 target/release/examples/mpi_guess_bench MOL.xyz BASIS [reps]
+//! mpirun -np 2 target/release/examples/mpi_guess_bench MOL.xyz BASIS [reps]
 //! ```
 //!
 //! The body runs in the rank's own rayon pool (`with_rank_pool`, as the CLI
@@ -26,6 +26,7 @@ fn fnv1a(data: &[f64]) -> u64 {
 }
 
 fn main() {
+    ferric_core::blas_threads::init_threading();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(xyz), Some(basis)) = (args.first(), args.get(1)) else {
         eprintln!("usage: mpi_guess_bench MOL.xyz BASIS [reps]");

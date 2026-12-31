@@ -624,7 +624,7 @@ fn pair_gate_drops_pairs_with_bounded_cost_and_mutates_loudly() {
 
 /// Wall-clock stage table over the alkane series vs canonical ri_mp2.
 /// #[ignore]d: run explicitly, RELEASE build, quiet box:
-///   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-mp2 --release \
+///   cargo test -p ferric-mp2 --release \
 ///     --test lmp2_amplitude -- --ignored --nocapture bench_wall_clock
 ///
 /// HONEST FRAMING (do not quote as a scaling win): J assembly here is

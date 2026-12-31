@@ -7,7 +7,7 @@
 //! demand):
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo nextest run -p ferric-mp2 --test validation_basis_coverage \
+//! cargo nextest run -p ferric-mp2 --test validation_basis_coverage \
 //!     --run-ignored only -E 'binary(/^validation_/)'
 //! ```
 //!

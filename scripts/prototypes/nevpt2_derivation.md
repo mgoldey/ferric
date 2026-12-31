@@ -118,7 +118,7 @@ From the repository root, with a ferric build importable (a built
 `ferric-python` extension on PYTHONPATH, or `ferric` installed in the
 environment):
 
-    OPENBLAS_NUM_THREADS=1 python scripts/prototypes/nevpt2_proto.py [--only STEP]
+    python scripts/prototypes/nevpt2_proto.py [--only STEP]
 
 The PYTHONPATH directory holds `ferric/__init__.py` and the built
 `ferric.cpython-*.so` (from `cargo build --release -p ferric-python`). On a

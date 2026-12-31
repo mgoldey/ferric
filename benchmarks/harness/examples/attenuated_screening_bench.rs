@@ -9,7 +9,7 @@
 //! retention rate, and the energy delta vs the unscreened reference.
 //!
 //! Usage:
-//!   OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-mp2 \
+//!   cargo run --release -p ferric-mp2 \
 //!       --example attenuated_screening_bench
 
 use ferric_core::basis;

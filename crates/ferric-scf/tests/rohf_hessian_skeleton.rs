@@ -6,7 +6,7 @@
 //! frozen energy-weighted density `W`.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test rohf_hessian_skeleton
+//! cargo test -p ferric-scf --release --test rohf_hessian_skeleton
 //! ```
 //!
 //! # What is compared to what

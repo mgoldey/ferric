@@ -11,7 +11,7 @@
 //! because a debug build's numbers are meaningless:
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-mp2 --release \
+//! cargo test -p ferric-mp2 --release \
 //!     --test dlpno_pair_driven_memory -- --ignored --nocapture --test-threads=1
 //! ```
 //!

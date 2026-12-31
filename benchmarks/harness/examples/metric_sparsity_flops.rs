@@ -20,7 +20,7 @@
 //! number that decides the lane.
 //!
 //! Run:
-//!   OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-benchmarks \
+//!   cargo run --release -p ferric-benchmarks \
 //!     --example metric_sparsity_flops
 
 use ferric_core::basis;

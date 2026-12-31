@@ -7,7 +7,7 @@
 //! Running this with the same basis as the molecular calculation gives
 //! a self-consistent volume ratio v_mol/v_free.
 //!
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --test free_atom_volumes \
+//!   cargo test -p ferric-rpa --test free_atom_volumes \
 //!     --release -- --nocapture
 
 use ferric_core::basis;

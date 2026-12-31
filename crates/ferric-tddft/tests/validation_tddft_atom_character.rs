@@ -15,7 +15,7 @@
 //! map and Mulliken aggregation PySCF's). `#[ignore]`d:
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-tddft \
+//! cargo test --release -p ferric-tddft \
 //!     --test validation_tddft_atom_character -- --ignored --nocapture --test-threads=1
 //! ```
 //!

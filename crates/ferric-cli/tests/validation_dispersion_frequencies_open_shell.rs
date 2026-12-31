@@ -16,7 +16,7 @@
 //! (in-plane SOMO, closed-open coupling nonzero) and CH2 triplet.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --release \
+//! cargo test -p ferric-cli --release \
 //!   --test validation_dispersion_frequencies_open_shell -- --ignored --nocapture
 //! ```
 

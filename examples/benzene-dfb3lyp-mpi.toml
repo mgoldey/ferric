@@ -4,7 +4,7 @@
 # launch time, not in the TOML. Build the MPI binary and launch it with, e.g.,
 #
 #   cargo build --release --workspace --features mpi
-#   mpirun -np 2 --bind-to none -x OPENBLAS_NUM_THREADS=1 \
+#   mpirun -np 2 --bind-to none \
 #     target/release/ferric examples/benzene-dfb3lyp-mpi.toml
 #
 # Each rank takes floor(physical cores / ranks on the node) rayon threads

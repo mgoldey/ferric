@@ -7,7 +7,7 @@
 //! construction: a fourth-order (Richardson) mixed second difference of the
 //! plain VALUE blocks (`compute_eri3_shifted`).
 //!
-//! Run: `OPENBLAS_NUM_THREADS=1 cargo test -p ferric-integrals --test
+//! Run: `cargo test -p ferric-integrals --test
 //! smeared_deriv2_stencil -- --nocapture`
 
 use ferric_core::basis;

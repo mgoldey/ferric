@@ -5,7 +5,7 @@
 //! runs only on demand, one route per process so peak RSS is per route:
 //!
 //! ```text
-//! UCCSD_ROUTE=blocked OPENBLAS_NUM_THREADS=1 /usr/bin/time -v \
+//! UCCSD_ROUTE=blocked /usr/bin/time -v \
 //!     target/release/deps/uccsd_route_bench-<hash> --ignored --exact uccsd_route_timing
 //! ```
 //!

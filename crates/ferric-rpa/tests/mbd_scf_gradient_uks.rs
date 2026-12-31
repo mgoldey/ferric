@@ -19,8 +19,8 @@
 //! Measurement (`#[ignore]`, prints): `measure_uks_full_pipeline_fd` — NH2, OH
 //! and O2 at 6-31G with PBE, PBE0 and HSE06.
 //!
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --test mbd_scf_gradient_uks --release
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --test mbd_scf_gradient_uks --release \
+//!   cargo test -p ferric-rpa --test mbd_scf_gradient_uks --release
+//!   cargo test -p ferric-rpa --test mbd_scf_gradient_uks --release \
 //!     -- --ignored --nocapture
 
 use ferric_core::basis::{self, BasisSet};

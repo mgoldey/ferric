@@ -24,7 +24,7 @@
 //! NOT something to regularize away -- it is recorded as `unusable`.
 //!
 //! Run (small basis, serial -- see CLAUDE.md threading conventions):
-//!   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=2 \
+//!   RAYON_NUM_THREADS=2 \
 //!     cargo run --release -p ferric-benchmarks --example metric_attenuation_gate
 
 use ferric_core::basis;

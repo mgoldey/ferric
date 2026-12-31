@@ -15,7 +15,7 @@
 //! identical to the direct path with trivial maps to every printed digit on
 //! C8; "direct" = amplitude_lmp2_direct), REPS (eri3 timing repeats, min),
 //! SKIP_RI ("1" skips the eps=0 ri_mp2 reference: timing-only runs).
-//!   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=3 \
+//!   RAYON_NUM_THREADS=3 \
 //!   MOL=alkane_8.xyz FC=8 OPS="coul;terfc:1.0:0.7071" EPS=1e-3,1e-4 ANCHOR=1 \
 //!   cargo test -p ferric-mp2 --release --test terfc_locality_map -- --ignored --nocapture
 

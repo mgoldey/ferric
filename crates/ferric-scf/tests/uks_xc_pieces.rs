@@ -3,7 +3,7 @@
 //! time, on radicals with UNEQUAL α/β densities.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test uks_xc_pieces
+//! cargo test -p ferric-scf --release --test uks_xc_pieces
 //! ```
 //!
 //! # What is compared to what

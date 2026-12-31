@@ -53,7 +53,7 @@ impl fmt::Display for GpuMode {
 /// quiet-box CPU-vs-device crossover:
 ///
 /// ```text
-/// RAYON_NUM_THREADS=6 OPENBLAS_NUM_THREADS=1 \
+/// RAYON_NUM_THREADS=6 \
 ///   cargo run --release -p ferric-benchmarks --features gpu --example gpu_gemm_crossover
 /// ```
 ///

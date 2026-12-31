@@ -34,7 +34,7 @@
 //!
 //! Run:
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
+//! RAYON_NUM_THREADS=1 \
 //!   cargo test -p ferric-scf --release --test qqr_schwarz_thresh_sweep \
 //!   -- --ignored --nocapture
 //! ```
