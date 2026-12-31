@@ -583,6 +583,30 @@ For NPZ export of ML-ready features (MO coefficients, PDEP eigenvectors, ESP,
 charges, polarizabilities, C6 coefficients) in one run, use the CLI's
 `[rpa] export_npz` section; see [Input file (TOML)](../reference/input.md).
 
+### Localized orbitals
+
+`ferric.localize` rotates orthonormal orbitals, usually the occupied ones, to
+make each local. `method` is `"boys"`, `"pipek-mezey"`, `"ibo"`,
+`"edmiston-ruedenberg"` (needs `aux_basis`) or `"cholesky"`.
+`write_orbital_cubes` writes one cube file per orbital, and `ferric.viz` draws
+them in Jupyter: `view_orbitals`, `show_orbitals`, `plot_orbital_slices`,
+`orbital_table`. The
+[localization notebook](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/07_orbital_localization.ipynb)
+compares the five schemes on ethylene.
+
+```python
+occ = rhf.mo_coefficients()[:, :5]                     # water's occupied MOs
+lmo = ferric.localize(water, bs, occ, method="pipek-mezey")
+ferric.write_orbital_cubes("lmo", water, bs, lmo.c_loc(), spacing=0.3)
+```
+
+The two C-C orbitals of ethylene in the plane of the π direction. Foster-Boys
+and Edmiston-Ruedenberg give two bent bonds; Pipek-Mezey and IBO give σ and π.
+
+![Contours of ethylene's C-C orbitals under four localization schemes](figures/orbital_localization.svg)
+
+![The same orbitals as isosurfaces: Foster-Boys, Pipek-Mezey, IBO, Edmiston-Ruedenberg](figures/orbital_localization_3d.png)
+
 ## What comes back
 
 Results are Python objects with plain attributes for scalars and methods for
@@ -1168,6 +1192,10 @@ These take `omega`/`r0` in raw Bohr units, unlike the `run_*` drivers.
 | `boys_localize` | Foster–Boys localization of given orbitals; returns a `BoysResult`. | — |
 | `boys_localize_with` | The same, with stalled sweeps finished by Newton iterations to a maximum of the Boys functional; raises instead of returning unconverged orbitals. | — |
 | `BoysResult` | Result of either: `c_loc()`, `centers()`, `converged`, `iterations`, `newton_iters`. | |
+| `localize` | Localize orthonormal orbitals by any of the five schemes; returns `LocalizedOrbitals` (`c_loc()`, `u()`, `centers()`, `spreads()`). | — |
+| `jacobi_localize` | The same Jacobi sweeps on any stack of symmetric operators. | — |
+| `intrinsic_atomic_orbitals` | Intrinsic atomic orbitals of an occupied block, with the atom of each. | — |
+| `write_orbital_cubes` | One Gaussian cube file per column of any coefficient matrix. | — |
 
 ### Conformer ensembles
 

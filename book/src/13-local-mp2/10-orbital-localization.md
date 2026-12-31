@@ -125,6 +125,14 @@ are less compact than optimized ones. `localize::cholesky::cholesky_localize`
 runs it, on the same pivoted Cholesky that picks the hard virtuals of local
 MP2.
 
+## Ethylene {#orbital-localization-ethylene}
+
+The double bond of ethylene tells the schemes apart. Foster-Boys and Edmiston-Ruedenberg return two equivalent bent bonds, one on each side of the molecular plane. Pipek-Mezey and IBO return a $\sigma$ and a $\pi$ bond.
+
+![The two C-C orbitals of ethylene, cc-pVDZ, in the xz plane, which holds the C-C axis and the pi direction. One scheme per column. Solid and dashed lines are the two signs; open circles are atoms outside the plane. Script: book/src/figures/13-local-mp2/orbital_localization.py](../figures/13-local-mp2/orbital_localization.svg)
+
+![The same orbitals as isosurfaces, in the same order: Foster-Boys, Pipek-Mezey, IBO, Edmiston-Ruedenberg](../figures/13-local-mp2/orbital_localization_3d.png)
+
 ## Checks {#orbital-localization-checks}
 
 `scripts/orbital_localization_sympy.py` proves
