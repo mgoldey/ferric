@@ -21,7 +21,7 @@ use crate::config::QuadratureConfig;
 use crate::lr_local_fit::{with_local_fit, FitOf, LrLocalFit};
 use crate::quadrature::{grid_of_reference, FrequencyGrid};
 use crate::sternheimer::syrk_upper_one_call;
-use crate::time_quadrature::{time_grid, TimeGrid};
+use crate::time_quadrature::{time_grid_to, TimeGrid};
 use ferric_core::exec::{Exec, WorkerWidth};
 use ferric_core::linalg::gemm;
 use ferric_core::linalg::{eigh_dc, eigvalsh_dc, Uplo};
@@ -89,6 +89,8 @@ pub struct ResponseData<'a> {
     pub eps_vir: &'a [f64],
     /// Centres of the occupieds (Bohr).
     pub occupied_centres: &'a [[f64; 3]],
+    /// Kernel error the time grid aims at ([`crate::time_quadrature::time_grid_to`]).
+    pub kernel_target: f64,
 }
 
 /// Counted work of one run, from the arrays and products actually made.
@@ -671,9 +673,10 @@ fn grid_and_shift(
             "imaginary-time RPA response: the lowest virtual {lowest} is not above the highest occupied {top}"
         )));
     }
-    let times = time_grid(
+    let times = time_grid_to(
         (lowest - top, highest - bottom),
         (&grid.freqs, &grid.weights),
+        data.kernel_target,
     )?;
     Ok((times, 0.5 * (top + lowest)))
 }
@@ -808,6 +811,7 @@ pub(crate) fn local_terms(
                 f_oo: f_oo.view(),
                 eps_vir: &eps_vir,
                 occupied_centres: &p.centres,
+                kernel_target: of.kernel_target,
             };
             local_ring(&data, windows, &grid)
         },

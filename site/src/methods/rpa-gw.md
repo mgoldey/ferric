@@ -115,7 +115,7 @@ on an imaginary-frequency quadrature.
   energies, for small molecules. `run_laplace_rpa`, `run_imaginary_time_rpa`
   and `run_plasmon_rpa` are the last three by name.
 - **Imaginary time, with local windows**: `route="imaginary-time"` builds the
-  response at a few imaginary times (12, more for a small gap) as a sum of
+  response at a few imaginary times (12 to 30, as many as the range of gaps needs) as a sum of
   squares over localized occupied orbitals. Alone it is a check of the other
   routes and is slower. Two named approximations make it local, both off by
   default: `local_fit=(6, 9)` (Å; CLI `rpa_local_fit`) fits each orbital on the

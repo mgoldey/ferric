@@ -1,5 +1,5 @@
 # Direct RPA in imaginary time, with a local fit and a faded occupied propagator (Angstrom).
-# Measured: E(approximate) - E(exact) = 4.2e-09 Hartree. Water lies inside both windows:
+# Measured: E(approximate) - E(exact) is below 1e-9 Hartree. Water lies inside both windows:
 # what is left is the time grid.
 [molecule]
 xyz = "testdata/molecules/water.xyz"

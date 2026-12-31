@@ -2,7 +2,7 @@
 //!
 //! # What is claimed
 //!
-//! - Without windows the energy is that of the frequency log-det route to 5e-8 Ha: the error
+//! - Without windows the energy is that of the frequency log-det route to 1e-8 Ha: the error
 //!   of the sum of exponentials.
 //! - Windows that hold every shell and every pair give the run without windows to 1e-8 Ha.
 //! - The errors of narrower windows are those of an independent numpy implementation (own
@@ -87,6 +87,8 @@ fn without_windows_it_is_the_log_det_energy() {
         ("water", ("cc-pvdz", "cc-pvdz-ri"), 1),
         ("nh3", ("def2-svp", "def2-svp-rifit"), 0),
         ("benzene", ("def2-svp", "def2-svp-rifit"), 6),
+        // A small gap and an all-electron range: 14 times would leave 1e-8 to 1e-7 Ha.
+        ("n2", ("def2-tzvp", "def2-tzvp-rifit"), 0),
     ] {
         let c = case(name, bases, core);
         let r = c.time(ImaginaryTime::default(), None).unwrap();
@@ -96,7 +98,7 @@ fn without_windows_it_is_the_log_det_energy() {
             r.e_rpa,
             r.counts.describe_grid()
         );
-        assert!(r.e_rpa < -0.1 && e.abs() < 5e-8, "{name}: {e:.2e}");
+        assert!(r.e_rpa < -0.1 && e.abs() < 1e-8, "{name}: {e:.2e}");
     }
 }
 

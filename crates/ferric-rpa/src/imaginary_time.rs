@@ -16,6 +16,7 @@ use crate::lr_local_response::{
     local_ring, local_terms, LrLocalResponse, ResponseCounts, ResponseData,
 };
 use crate::quadrature::{grid_of_reference, FrequencyGrid};
+use crate::time_quadrature::FULL_RANGE_TARGET;
 use crate::PdepRpaConfig;
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::OrbitalSpaces;
@@ -191,6 +192,7 @@ pub fn imaginary_time_rpa_on(
                 op: sys.op(),
                 metric: RiFit::Coulomb,
                 key: "imaginary-time RPA local fit",
+                kernel_target: FULL_RANGE_TARGET,
             };
             local_terms(
                 (sys.basis(), aux.basis()),
@@ -249,6 +251,7 @@ fn whole_ring(
         f_oo: f_oo.view(),
         eps_vir: &eps_vir,
         occupied_centres: &centres,
+        kernel_target: FULL_RANGE_TARGET,
     };
     local_ring(&data, None, grid)
 }

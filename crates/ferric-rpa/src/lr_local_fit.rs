@@ -106,6 +106,8 @@ pub(crate) struct FitOf {
     pub op: Operator,
     pub metric: RiFit,
     pub key: &'static str,
+    /// See [`crate::lr_local_response::ResponseData::kernel_target`].
+    pub kernel_target: f64,
 }
 
 impl FitOf {
@@ -115,6 +117,7 @@ impl FitOf {
             op,
             metric: RiFit::Faded,
             key: "rs-mp2-rpa lr_local_fit",
+            kernel_target: crate::time_quadrature::KERNEL_BOUND,
         }
     }
 }

@@ -146,7 +146,7 @@ approximations/generated-fit/approximate                      -76.0103663991  1e
 approximations/generated-fit/exact                            -76.0104815706  1e-07  energy =
 approximations/gw-pade/approximate                                   12.1600  0.0002  HOMO IP =
 approximations/gw-pade/exact                                         12.1600  0.0002  HOMO IP =
-approximations/imaginary-time-rpa/approximate                -76.1222745999  1e-07  total energy =
+approximations/imaginary-time-rpa/approximate                -76.1222746041  1e-07  total energy =
 approximations/imaginary-time-rpa/exact                      -76.1222746041  1e-07  total energy =
 approximations/laplace-cdd/approximate                        -76.2308024954  1e-07  omega-RI-CDD total:
 approximations/laplace-cdd/exact                              -76.2308015361  1e-07  Total =

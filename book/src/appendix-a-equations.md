@@ -689,6 +689,8 @@ The Claim column is the one claim of the script that the box binds and the check
 | rohf | 7.1, 7.3, 7.4, 7.5, 8.1, 8.2, 8.3, 8.4, 8.5 | `scripts/hf_energy_sympy.py`, `scripts/scf_jk_builders_sympy.py`, `scripts/scf_diis_sympy.py`, `scripts/scf_orbital_hessian_sympy.py` |
 | rpa-gradient | 15.5, 27.6 | `scripts/rpa_gradient_sympy.py`, `scripts/rpa_quadrature_sympy.py` |
 | rpa-gradient-metric-term | 15.5 | `scripts/rpa_gradient_sympy.py` |
+| rpa-imaginary-time | - | `scripts/lr_local_fit_sympy.py` |
+| rpa-laplace | - | `scripts/rpa_laplace_chi0_sympy.py` |
 | rpa-polarizability-c6 | 21.1, 25.2, 27.3 | `scripts/rpa_c6_polarizability_sympy.py`, `scripts/rpa_response_modes_sympy.py`, `scripts/rpa_quadrature_sympy.py` |
 | rpax | 18.7 | `scripts/rpax_plasmon_sympy.py` |
 | rrho-thermo | 14.6 | `scripts/rrho_thermo_sympy.py` |

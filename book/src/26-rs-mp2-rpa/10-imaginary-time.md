@@ -483,7 +483,8 @@ operator, the full fitting set and no $\delta$ they give the full-range dRPA ene
 `[mp2] rpa_route = "imaginary-time"`).
 
 Without a window the occupied orbitals stay canonical, the coefficients are the global factor $\mathbf B$ in place of the
-local fit, and $\mathbf W = \mathbf 1$. The time grid is then the only error. With `local_fit` the penalty fit of
+local fit, and $\mathbf W = \mathbf 1$. The time grid is then the only error. The full-range energy is about ten times a long-range one, so this route
+asks for a kernel error of $10^{-6}$ (`FULL_RANGE_TARGET`); a range of gaps too wide for it with 30 times keeps the best grid below `KERNEL_BOUND`, and the output prints the error reached. With `local_fit` the penalty fit of
 section @sec:imaginary-time-fit is made with the Coulomb metric, and `propagator` is the fade of section @sec:imaginary-time-fade.
 
 **The fit window has to be wider** than the 4 to 7 Å of the long range. Octane, def2-SVP with def2-svp-rifit, one frozen 1s orbital per
@@ -513,7 +514,7 @@ the log-determinant (single runs, 6 threads, on a machine shared with other jobs
 functions as the small one, so the determinants ($J\,(4n^3 + O(n^3))$, step 10) weigh more.
 
 The tests in `crates/ferric-rpa/tests/imaginary_time.rs` compare the route without windows with the log-determinant
-(water with and without a frozen core, NH$_3$, benzene), wide windows with the route without windows, and the two windows on octane.
+(water with and without a frozen core, NH$_3$, benzene, N$_2$ with every electron), wide windows with the route without windows, and the two windows on octane.
 
 ## Limits {#imaginary-time-limits}
 

@@ -46,10 +46,10 @@ The Energy column is the kind's grade. `task = "optimize"` and `task = "frequenc
 | `ccd` | [16](16-coupled-cluster/index.md) | `run_ccd` | Proven (narrow) | not graded | not graded |
 | `ccsd(t)` | [16](16-coupled-cluster/index.md) | `run_ccsd_t` (UHF + UCCSD(T) when multiplicity > 1) | Proven (narrow) | not graded | not graded |
 | `eom-ccsd` | [16](16-coupled-cluster/index.md) | `run_eom_ccsd` | Proven (narrow) | not graded | not graded |
-| `cc2` | CC | `run_cc2` | Proven (narrow) | not graded | not graded |
-| `adc2` | CC | `run_adc2` | Proven (narrow) | not graded | not graded |
+| `cc2` | [16](16-coupled-cluster/index.md) | `run_cc2` | Proven (narrow) | not graded | not graded |
+| `adc2` | [16](16-coupled-cluster/index.md) | `run_adc2` | Proven (narrow) | not graded | not graded |
 | `linlccd` | [16](16-coupled-cluster/index.md) | `run_linlccd` | Proven (narrow) | not graded | not graded |
-| `drpa` | [18](18-rpa/index.md) | `run_rpa`, `run_drpa`, `run_drpa_scan` (local ε scan) | Proven (narrow) | not graded | not graded |
+| `drpa` | [18](18-rpa/index.md), [26](26-rs-mp2-rpa/index.md) | `run_rpa`, `run_drpa`, `run_drpa_scan` (local ε scan) | Proven (narrow) | not graded | not graded |
 | `rpax` | [18](18-rpa/index.md) | `run_rpax` (closed shell), `run_u_rpax` (UHF) | Proven (narrow) | not graded | not graded |
 | `wb97x-l-v` | [10](10-mp2/index.md), [16](16-coupled-cluster/index.md) | `run_double_hybrid(kind="wb97x-l-v")` | Proven (narrow) | not graded | not graded |
 | `b2plyp` | [10](10-mp2/index.md), [16](16-coupled-cluster/index.md), [25](25-dispersion/index.md) | `run_double_hybrid(kind="b2plyp")` | Proven | not graded | not graded |
