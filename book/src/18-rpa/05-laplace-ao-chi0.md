@@ -1,6 +1,6 @@
 # The Laplace form of $\chi_0$ {#laplace-ao-chi0}
 
-<!-- status: ready; registry: pdep-rpa -->
+<!-- status: ready; registry: pdep-rpa, rpa-laplace -->
 
 The response kernel $\Delta/(u^2 + \Delta^2)$ in (@eq:pdep-1) couples every
 occupied-virtual pair to the frequency through the gap

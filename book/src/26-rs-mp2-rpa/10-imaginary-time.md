@@ -1,6 +1,6 @@
 # The long-range rings in imaginary time {#imaginary-time}
 
-<!-- status: edit; registry: rs-mp2-rpa-imaginary-time -->
+<!-- status: edit; registry: rs-mp2-rpa-imaginary-time, rpa-imaginary-time -->
 
 The formulation `lr-rings` of section @sec:two-formulations needs the long-range
 dRPA energy and its second-order term. Section @sec:small-set computes both in a small
