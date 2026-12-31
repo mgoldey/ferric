@@ -620,8 +620,12 @@ the files only.
   fitting set. The cutoff is that of the other local kinds (`switch_ratio`,
   Python `local_switch_ratio=`), so an amplitude that leaves the kept set makes
   no step in the energy; `eps = 0` gives the energy of the run without
-  `[local]`. Off unless named. In
-  Python, `LocalPairs.from_factor` and `from_operator` take `switch_ratio=`.
+  `[local]`. Off unless named. **It is not a speed-up at small sizes**: for
+  linear alkanes in def2-SVP with erf it takes more CPU time than the exact run
+  up to C16H34 (105 s with an error of 4.9 mEh at `eps = 1e-4`, 226 s with
+  0.17 mEh at 1e-5, exact 85 s), and at C24H50 less only at 1e-4 (354 s with
+  7.9 mEh, exact 425 s). In Python, `LocalPairs.from_factor` and
+  `from_operator` take `switch_ratio=`.
 - **In-core local MP2 whose pair solve goes over the memory budget says so**: a
   warning before the solve gives the need, with the RI factor held beside it, and
   the budget. The run goes on and gives the same energy.

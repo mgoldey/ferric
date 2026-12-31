@@ -410,6 +410,18 @@ scans and the keys `lr_aux_threshold`, `lr_local_fit` and `lr_propagator` are
 refused. `frozen_core` works as without `[local]`. The error has no sign, and a finite `eps` is
 ungraded on the certificate.
 
+It is not a speed-up at small sizes. For linear alkanes (def2-SVP with
+def2-svp-rifit, erf at 0.673 1/Angstrom, frozen core), CPU seconds after the SCF
+and error against the run without `[local]`:
+
+| Alkane | Exact | `eps = 1e-4` | `eps = 1e-5` |
+|---|---|---|---|
+| C10H22 | 14 s | 31 s, 2.7 mEh | 67 s, 0.08 mEh |
+| C16H34 | 85 s | 105 s, 4.9 mEh | 226 s, 0.17 mEh |
+| C24H50 | 425 s | 354 s, 7.9 mEh | 735 s, 0.28 mEh |
+
+The error grows with the size of the molecule at a fixed `eps`.
+
 The memory need at `eps > 0` depends on how many amplitudes are kept, so it is
 checked once more when they are known. The pair integrals and the solver's
 vectors go to scratch disk when the budget asks, with the same bits in the
