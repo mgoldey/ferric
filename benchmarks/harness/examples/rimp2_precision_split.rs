@@ -25,7 +25,7 @@
 //! Arm order rotates per rep (cpu,f64,mixed / f64,mixed,cpu / mixed,cpu,f64) and is printed.
 //! Any concurrent monitor (ps loop, htop) counts as external load.
 //!
-//!   CUDA_VISIBLE_DEVICES=0 FERRIC_MOL=benzene OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=6 \
+//!   CUDA_VISIBLE_DEVICES=0 FERRIC_MOL=benzene RAYON_NUM_THREADS=6 \
 //!     cargo run --release -p ferric-benchmarks --features gpu --example rimp2_precision_split
 //!
 //! Without `--features gpu` this builds to a stub that says so.

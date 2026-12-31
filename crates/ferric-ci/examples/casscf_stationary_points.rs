@@ -2,7 +2,7 @@
 //! orbitals, `testdata/molecules/n2.xyz`).
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-ci \
+//! cargo run --release -p ferric-ci \
 //!     --example casscf_stationary_points -- <bfgs|ah> <grad_tol> [follow <scale> <max>] [swap <i>:<j> ...]
 //! ```
 //!

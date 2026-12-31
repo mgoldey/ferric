@@ -9,7 +9,7 @@
 //! one worker's dressing scratch. The three ladder blocks are 28 times that.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-cc --test u_ccsd_charge_covers_the_heap
+//! cargo test --release -p ferric-cc --test u_ccsd_charge_covers_the_heap
 //! ```
 
 mod counting;

@@ -31,7 +31,7 @@
 //! the virtual space at this basis/size.
 //!
 //! Run with:
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --test pv_sparsity_diagnostic -- --nocapture
+//!   cargo test -p ferric-rpa --test pv_sparsity_diagnostic -- --nocapture
 //!
 //! No timings are reported anywhere in this file, deliberately: box conditions
 //! vary and the question here is tensor shape / sparsity structure, not speed.
@@ -540,7 +540,7 @@ fn pv_sparsity_and_decay_sweep() {
 /// Run it explicitly:
 ///
 /// ```text
-/// OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --features research --test pv_sparsity_diagnostic \
+/// cargo test -p ferric-rpa --features research --test pv_sparsity_diagnostic \
 ///     pv_decay_at_a_real_basis -- --ignored --nocapture
 /// ```
 ///

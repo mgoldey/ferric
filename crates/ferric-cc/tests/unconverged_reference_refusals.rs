@@ -9,7 +9,7 @@
 //! only driver with one is `dlpno_linlccd_hh`.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cc --test unconverged_reference_refusals
+//! cargo test -p ferric-cc --test unconverged_reference_refusals
 //! ```
 
 use ferric_cc::adc2::{adc2_singlets, Adc2Config};

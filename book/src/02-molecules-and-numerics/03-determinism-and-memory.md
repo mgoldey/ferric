@@ -17,7 +17,7 @@ back here.
 
 | Setting | Default | CLI | Python | Environment |
 |---|---|---|---|---|
-| Serial-section BLAS threads | the rayon pool size | `[parallel] blas_threads` | `ferric.set_blas_threads` | `FERRIC_BLAS_THREADS` |
+| Serial-section BLAS threads | the smaller of the physical cores and the rayon pool size | `[parallel] blas_threads` | `ferric.set_blas_threads` | `FERRIC_BLAS_THREADS` |
 | Rayon threads | every logical CPU | | | `RAYON_NUM_THREADS` |
 | BLAS threads in parallel regions | 1 | | | `OPENBLAS_NUM_THREADS` |
 | Memory budget | 0.8 × available RAM | `[memory] budget_gb` | keyword arguments where offered | `FERRIC_MEM_BUDGET_GB` |
@@ -76,7 +76,7 @@ let explicit = EXPLICIT_SERIAL.load(Ordering::SeqCst);   // TOML / Python settin
 effective_blas_threads(resolve_serial_blas_threads(
     (explicit > 0).then_some(explicit),        // 1. explicit
     get,                                       // 2. FERRIC_BLAS_THREADS
-    cached_physical_cores().min(rayon::current_num_threads()),   // 3. cores, at most the pool
+    cached_physical_cores().min(rayon::current_num_threads()), // 3. default
 ))
 ```
 
@@ -241,9 +241,9 @@ build. One thread skips the row bands above; that they round like the whole
 product is tested, not documented by OpenBLAS. Any other
 value moves energies at the last bits; the user guide puts the usual size at
 about $10^{-13}$ Ha, which is not a bound, since an iterative solver may stop
-one iteration earlier or later. The default serial count is the rayon pool size
-(@sec:determinism-and-memory-blas-thread-counts), so changing
-`RAYON_NUM_THREADS` changes both. OpenBLAS also chooses its kernels by CPU
+one iteration earlier or later. The default serial count is the smaller of the physical cores and
+the rayon pool size (@sec:determinism-and-memory-blas-thread-counts), so
+changing `RAYON_NUM_THREADS` below the core count changes both. OpenBLAS also chooses its kernels by CPU
 model, so another CPU can change the last bits at any setting.
 
 What "the same" means across machines is weaker. A different BLAS or CPU can

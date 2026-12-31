@@ -1,7 +1,7 @@
 //! Dump one CAS-CI run with RDMs for `scripts/gen_casci_rdm_refs.py`.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-ci --example casci_rdm_dump -- \
+//! cargo run --release -p ferric-ci --example casci_rdm_dump -- \
 //!     <n2_r1.10|n2_r2.20|h2o> <out.json>
 //! ```
 //!

@@ -6,7 +6,7 @@
 //! dependency.
 //!
 //! Run with:
-//!   OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric --example rust_native_scf
+//!   cargo run --release -p ferric --example rust_native_scf
 //!
 //! Build needs libint2 and libxc (see CONTRIBUTING.md / scripts/install-libint.sh).
 

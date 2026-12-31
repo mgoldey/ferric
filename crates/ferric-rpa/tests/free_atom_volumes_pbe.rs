@@ -13,7 +13,7 @@
 //! converge and yield a finite volume? The Becke weight of a single atom is 1,
 //! so `atomic_effective_volumes_becke` gives `∫ ρ_atom(r) |r|³ dr`.
 //!
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --test free_atom_volumes_pbe \
+//!   cargo test -p ferric-rpa --test free_atom_volumes_pbe \
 //!     --release -- --nocapture --ignored
 //!
 //! `#[ignore]`d by default: 18 free-atom UKS-PBE solves at aug-cc-pVDZ are

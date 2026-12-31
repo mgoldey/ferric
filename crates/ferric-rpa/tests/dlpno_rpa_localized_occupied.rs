@@ -44,7 +44,7 @@
 //! No timings anywhere. Ranks, dimensions, retention fractions, errors.
 //!
 //! Run with:
-//!   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
+//!   RAYON_NUM_THREADS=1 \
 //!     cargo test -p ferric-rpa --test dlpno_rpa_localized_occupied -- --nocapture
 
 use ferric_core::basis;

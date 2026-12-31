@@ -44,7 +44,7 @@
 //! so `cargo test -p ferric-scf` still exercises the serial path.
 //!
 //! Build and launch:
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --features mpi \
+//!   cargo test -p ferric-scf --features mpi \
 //!       --test mpi_guess_collective_ordering --no-run
 //!   mpirun -np 4 <binary> --nocapture --test-threads=1
 

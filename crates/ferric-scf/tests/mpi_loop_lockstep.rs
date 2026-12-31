@@ -3,7 +3,7 @@
 //! its control reads it (`hold_root_state`).
 //!
 //! Launch under `mpirun` at np = 1, 2, 3 (the CI `mpi` job does):
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --features mpi \
+//!   cargo test -p ferric-scf --features mpi \
 //!       --test mpi_loop_lockstep --no-run
 //!   mpirun -np 2 <path-to-test-binary> --nocapture --test-threads=1
 //!

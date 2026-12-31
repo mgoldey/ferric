@@ -16,7 +16,7 @@
 //! experimental where given).
 //!
 //! Usage:
-//!   OPENBLAS_NUM_THREADS=1 cargo run --release \
+//!   cargo run --release \
 //!     --example gw100_ip_subset -p ferric-rpa
 
 use ferric_core::basis;

@@ -14,8 +14,6 @@
 //!    6N + 1 cost (the default path is unchanged);
 //! 4. an unsupported system is a typed refusal under `Analytic`, and `Auto`
 //!    falls back to FD and says so.
-//!
-//! Run with `OPENBLAS_NUM_THREADS=1`.
 
 use std::cell::{Cell, RefCell};
 

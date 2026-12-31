@@ -3,7 +3,7 @@
 //! Runs only in the weekly `validation` CI job (and on demand):
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo nextest run -p ferric-gw --release \
+//! cargo nextest run -p ferric-gw --release \
 //!     --test validation_rohf_reference --run-ignored only -E 'binary(/^validation_/)'
 //! ```
 //!

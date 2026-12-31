@@ -24,8 +24,8 @@
 //!   or ROKS (no open shell) must give the RKS COSX gradient to rounding.
 //!
 //! Commands:
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test cosx_gradient_open_shell
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test cosx_gradient_open_shell \
+//!   cargo test -p ferric-scf --release --test cosx_gradient_open_shell
+//!   cargo test -p ferric-scf --release --test cosx_gradient_open_shell \
 //!     -- --include-ignored --nocapture
 
 use ferric_core::basis::bundled;

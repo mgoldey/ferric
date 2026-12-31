@@ -3,7 +3,7 @@
 //! issue #407).
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test ks_fixed_grid_hessian
+//! cargo test -p ferric-scf --release --test ks_fixed_grid_hessian
 //! ```
 //!
 //! # What is compared to what

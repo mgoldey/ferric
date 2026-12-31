@@ -1,7 +1,7 @@
 //! `method.kind = "opmp3"` through the real `ferric-cli` binary.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --test opmp3_kind
+//! cargo test -p ferric-cli --test opmp3_kind
 //! ```
 //!
 //! The OP-MP3 numbers are validated in `ferric-mp2` (`tests/opmp3*.rs`).

@@ -431,7 +431,7 @@ fn grouped_screen_never_drops_what_the_unsplit_screen_keeps() {
 /// converged RHF, so it is `#[ignore]`d by default and run explicitly:
 ///
 /// ```text
-/// OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 scripts/ferric-limited --max=4G --high=3600M -- \
+/// RAYON_NUM_THREADS=1 scripts/ferric-limited --max=4G --high=3600M -- \
 ///   cargo test -p ferric-scf --release --test cosx_group_screen_anchors \
 ///   -- --ignored --nocapture --test-threads=1 kept_work_vs_group_size_across_the_locality_onset
 /// ```

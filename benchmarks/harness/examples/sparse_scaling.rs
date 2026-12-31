@@ -7,9 +7,6 @@
 //!
 //! Usage:
 //!   cargo run --release -p ferric-rpa --example sparse_scaling
-//!
-//! Tip: set OPENBLAS_NUM_THREADS=1 to avoid the rayon × BLAS oversubscription
-//! discussed in `ferric-rpa::lib`'s threading note.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;

@@ -2,7 +2,7 @@
 //! real `ferric-cli` binary.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --test uccsd_kind
+//! cargo test -p ferric-cli --test uccsd_kind
 //! ```
 //!
 //! The UCCSD and UCCSD(T) numbers are validated in `ferric-cc`

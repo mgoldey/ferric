@@ -1,7 +1,7 @@
 //! Timing harness for the CASSCF orbital optimizers.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 FERRIC_TIMING=1 cargo run --release -p ferric-ci \
+//! FERRIC_TIMING=1 cargo run --release -p ferric-ci \
 //!     --example casscf_ah_bench -- <xyz> <basis> <n_core> <n_active> <n_alpha> <n_beta> \
 //!     <bfgs|ah> [quadratic|<eta>]
 //! ```

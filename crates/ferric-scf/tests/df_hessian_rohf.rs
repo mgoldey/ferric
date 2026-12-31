@@ -2,7 +2,7 @@
 //! RI-K, RI-JK; issue #408) against INDEPENDENT constructions.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test df_hessian_rohf
+//! cargo test -p ferric-scf --release --test df_hessian_rohf
 //! ```
 //!
 //! # What is compared to what

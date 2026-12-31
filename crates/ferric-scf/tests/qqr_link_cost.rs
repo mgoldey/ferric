@@ -42,7 +42,7 @@
 //! # Running
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 FERRIC_MEM_BUDGET_GB=2 \
+//! FERRIC_MEM_BUDGET_GB=2 \
 //!   scripts/ferric-limited --max=4G --high=3600M -- \
 //!   cargo test -p ferric-scf --test qqr_link_cost --release \
 //!   -- --ignored --nocapture qqr_vs_schwarz_cost_alkane_8

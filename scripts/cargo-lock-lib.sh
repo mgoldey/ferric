@@ -101,7 +101,7 @@ ferric_clear_stale_sccache_lock() {
 : "${FERRIC_CARGO_LOCK_WAIT_EXPIRED_RC:=75}"
 
 # Run a command under the cargo lock, clearing a stale holder first.
-# Usage: ferric_cargo_locked "OPENBLAS_NUM_THREADS=1 cargo test --workspace -j 6"
+# Usage: ferric_cargo_locked "cargo test --workspace -j 6"
 # Returns the command's status, or FERRIC_CARGO_LOCK_WAIT_EXPIRED_RC (75) if the
 # lock wait expired and the command never ran. A caller that adds a timeout
 # should put it INSIDE, around the command, as ci-gate.sh's run_locked does --

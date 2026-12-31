@@ -18,9 +18,9 @@
 //! The hot path parallelizes over imaginary-frequency quadrature points with
 //! rayon. Inside each task, OpenBLAS is invoked for GEMM/SYRK/eigh. On a
 //! multi-core machine that gives a *product* of threads (rayon × OpenBLAS),
-//! which oversubscribes and hurts wall-clock by 3-5×. For best performance
-//! set `OPENBLAS_NUM_THREADS=1` (or `BLIS_NUM_THREADS=1`) so each rayon
-//! worker gets a dedicated single-threaded BLAS call.
+//! which oversubscribes and hurts wall-clock by 3-5×. The CLI and the Python
+//! module hold OpenBLAS at one thread in parallel regions; a Rust program gets
+//! the same by calling `ferric_core::blas_threads::init_threading` first.
 #![allow(clippy::needless_range_loop)] // tensor/MO-index loops read clearer with explicit indices
 #![allow(clippy::excessive_precision)] // reference tables transcribed at full source precision
 

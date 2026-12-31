@@ -16,7 +16,7 @@
 //!   - explicit k-blocked serial dgemm (pairwise over k-chunks)
 //!
 //! Run:
-//!   OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-benchmarks \
+//!   cargo run --release -p ferric-benchmarks \
 //!     --example gemm_accuracy_vs_threads
 use ndarray::{Array2, Axis};
 

@@ -5,7 +5,7 @@
 //! a bit-equal pass meaningful. Shared harness: `open_rsh_cli/mod.rs`.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli \
+//! cargo test -p ferric-cli \
 //!   --test validation_periodic_open_rsh_derivs -- --ignored --nocapture
 //! ```
 //!

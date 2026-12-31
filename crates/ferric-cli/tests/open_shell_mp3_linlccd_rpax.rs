@@ -14,7 +14,7 @@
 //! or no route is refused by name.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --release --test open_shell_mp3_linlccd_rpax
+//! cargo test -p ferric-cli --release --test open_shell_mp3_linlccd_rpax
 //! ```
 //!
 //! OH radical (doublet), and NH2 for RPAx, STO-3G, `cc-pvdz-ri`. Both sides solve the same

@@ -11,12 +11,12 @@
 //! ## Build
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo build --release -p ferric-mp2 \
+//! cargo build --release -p ferric-mp2 \
 //!     --features mpi --example mpi_lmp2_bench
 //! BIN=target/release/examples/mpi_lmp2_bench
 //! ```
 //!
-//! ## Run (always `OPENBLAS_NUM_THREADS=1`)
+//! ## Run
 //!
 //! Defaults: `testdata/molecules/alkane_20.xyz`, 6-31g, cc-pvdz-ri, eps 1e-4,
 //! the small-core frozen core of the real atoms (`Molecule::auto_frozen_core`,
@@ -49,9 +49,9 @@
 //!
 //! ```text
 //! # 1 rank x k threads (the serial path: the stripe is off at one rank)
-//! RAYON_NUM_THREADS=k OPENBLAS_NUM_THREADS=1 mpirun --bind-to none -np 1 $BIN
+//! RAYON_NUM_THREADS=k mpirun --bind-to none -np 1 $BIN
 //! # n ranks x k/n threads
-//! RAYON_NUM_THREADS=$((k/n)) OPENBLAS_NUM_THREADS=1 mpirun --bind-to none -np n $BIN
+//! RAYON_NUM_THREADS=$((k/n)) mpirun --bind-to none -np n $BIN
 //! ```
 //!
 //! Several nodes (one rank per node, k threads each; adapt the hostfile and
@@ -60,7 +60,7 @@
 //!
 //! ```text
 //! mpirun -np N --hostfile hosts --map-by ppr:1:node --bind-to none \
-//!     -x RAYON_NUM_THREADS=k -x OPENBLAS_NUM_THREADS=1 $BIN
+//!     -x RAYON_NUM_THREADS=k $BIN
 //! ```
 //!
 //! Every rank calls `ferric_core::parallel::finalize_mpi` before exiting, so

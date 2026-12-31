@@ -11,7 +11,7 @@
 //! harness: `ecp_hessian_combinations_support/mod.rs`.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf \
+//! cargo test -p ferric-scf \
 //!   --test validation_ecp_hessian_combinations -- --ignored
 //! ```
 

@@ -363,7 +363,7 @@ fn each_map_gutted_is_loud() {
 /// trivial-map (eps-only) path must stay FLAT as the alkane grows. A
 /// mis-constructed map (mixed index sets) shows error GROWING with size.
 /// #[ignore]d — release, quiet box:
-///   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-mp2 --release \
+///   cargo test -p ferric-mp2 --release \
 ///     --test lmp2_direct -- --ignored --nocapture bench_map_error_flatness
 #[test]
 #[ignore]
@@ -686,7 +686,7 @@ fn terfc_direct_equals_canonical_ri_mp2() {
 
 /// Schwarz-skip calibration: error vs triples saved at C16 (both ops),
 /// against the skip=0 baseline with otherwise-production maps.
-///   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-mp2 --release \
+///   cargo test -p ferric-mp2 --release \
 ///     --test lmp2_direct -- --ignored --nocapture bench_schwarz_skip_sweep
 #[test]
 #[ignore]
@@ -871,7 +871,7 @@ fn bench_ops_unknown_value_panics() {
 /// Wall-clock + saturation sweep over the alkane series, integral-direct
 /// path vs canonical ri_mp2 (the payoff/crossover measurement).
 /// #[ignore]d — release, quiet box:
-///   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-mp2 --release \
+///   cargo test -p ferric-mp2 --release \
 ///     --test lmp2_direct -- --ignored --nocapture bench_direct_alkane_series
 /// FERRIC_LMP2_BENCH_MAX_C caps the series (default 20; set 32/48 for the
 /// past-onset tail). FERRIC_LMP2_BENCH_EPS (comma list, default "1e-3,1e-4";
@@ -1420,7 +1420,7 @@ fn default_config_does_not_compute_the_canonical_reference() {
 /// size list so the tail can be sampled densely rather than merely extended.
 ///
 /// Release, quiet box, uncapped:
-///   OPENBLAS_NUM_THREADS=1 FERRIC_LMP2_SIZES=24,32,40,48 \
+///   FERRIC_LMP2_SIZES=24,32,40,48 \
 ///   FERRIC_LMP2_REPS=3 FERRIC_LMP2_OPS=erfc1 FERRIC_LMP2_EPS=1e-3 \
 ///   cargo test -p ferric-mp2 --release --test lmp2_direct -- \
 ///     --ignored --nocapture bench_scaling_decisive
@@ -2977,7 +2977,7 @@ fn bound_constants_are_pinned_on_a_dense_system() {
 /// Bar: the cut's energy effect stays below 1e-5 Ha (eps 1e-4).
 /// Release, ~6 min cold (RHF ~5 min; FERRIC_LMP2_BENCH_RHF_CACHE=<dir>
 /// reuses it):
-///   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-mp2 --release --test \
+///   cargo test -p ferric-mp2 --release --test \
 ///     lmp2_direct -- --ignored --nocapture production_schwarz_cut_is_harmless_in_a_diffuse_basis
 #[ignore = "release only, ~6 min (aug-cc-pVDZ C10 RHF)"]
 #[test]

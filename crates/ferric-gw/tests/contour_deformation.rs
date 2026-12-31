@@ -47,7 +47,7 @@
 //!   QP energy by less than 1e-9 Ha, and the Padé QP energies of the states
 //!   far from ε_F by far more.
 //!
-//! Run: `OPENBLAS_NUM_THREADS=1 cargo test -p ferric-gw --release --test
+//! Run: `cargo test -p ferric-gw --release --test
 //! contour_deformation -- --include-ignored --nocapture`
 
 use std::path::PathBuf;

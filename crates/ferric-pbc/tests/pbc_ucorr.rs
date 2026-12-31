@@ -71,13 +71,13 @@
 //! Regression to run:
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-mp2 --lib u_rimp2
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-mp2 \
+//! cargo test --release -p ferric-mp2 --lib u_rimp2
+//! cargo test --release -p ferric-mp2 \
 //!     --test mwe_mp2_pool_is_inert_without_a_pool --test mwe_rimp2_has_no_guard
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-rpa --lib
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-rpa --test u_pdep_rpa \
+//! cargo test --release -p ferric-rpa --lib
+//! cargo test --release -p ferric-rpa --test u_pdep_rpa \
 //!     --test mwe_open_shell_dynamic_scratch --test laplace_chi0 --test pdep_rpa
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-gw \
+//! cargo test --release -p ferric-gw \
 //!     --test u_cohsex_evgw_closed_shell_limit
 //! ```
 

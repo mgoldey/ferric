@@ -18,7 +18,7 @@
 //!     solve (not `size` of them).
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-mp2 --features mpi \
+//! cargo test -p ferric-mp2 --features mpi \
 //!     --test mpi_shared_reference --no-run
 //! mpirun -np 2 <bin> --nocapture --test-threads=1
 //! ```

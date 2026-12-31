@@ -26,7 +26,7 @@ A pull request that changes only Markdown does not run the second row. If you
 edit an input table or a `toml` block, run it yourself:
 
 ```bash
-OPENBLAS_NUM_THREADS=1 cargo test -p ferric-cli --lib doc_tests
+cargo test -p ferric-cli --lib doc_tests
 ```
 
 ## Tested examples

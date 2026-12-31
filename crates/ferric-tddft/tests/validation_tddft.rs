@@ -51,7 +51,7 @@
 //! same roots (products instead of matrices, iterative instead of `eigh`).
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test --release -p ferric-tddft --test validation_tddft \
+//! cargo test --release -p ferric-tddft --test validation_tddft \
 //!     -- --ignored --nocapture --test-threads=1
 //! ```
 

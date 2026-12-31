@@ -4,7 +4,7 @@
 //! adds (`src/hessian_ecp.rs`, `ecp_hessian.rs`).
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-scf --release --test ks_ecp_hessian
+//! cargo test -p ferric-scf --release --test ks_ecp_hessian
 //! ```
 //!
 //! # Anchor

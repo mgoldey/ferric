@@ -8,7 +8,7 @@
 //! C6 error vs the full-rank reference and wall time for the truncated path.
 //!
 //! Run with:
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --test pdep_c6_truncation \
+//!   cargo test -p ferric-rpa --test pdep_c6_truncation \
 //!     --release -- --nocapture
 
 use std::time::Instant;

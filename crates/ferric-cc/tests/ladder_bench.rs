@@ -6,7 +6,7 @@
 //! Both are checked to produce identical results, then timed.
 //!
 //! Run with:
-//!   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
+//!   RAYON_NUM_THREADS=1 \
 //!     cargo test -p ferric-cc --release --test ladder_bench -- --ignored --nocapture
 
 use ferric_tensors::{einsum, permute_to_owned, Axis, Tensor};

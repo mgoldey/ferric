@@ -38,7 +38,7 @@
 //!      CLI use.
 //!
 //! Run the anchor:
-//!   OPENBLAS_NUM_THREADS=1 cargo test -p ferric-rpa --release \
+//!   cargo test -p ferric-rpa --release \
 //!     --test c6_pair_sum_vs_dosd -- --ignored --nocapture
 
 use ferric_core::basis;

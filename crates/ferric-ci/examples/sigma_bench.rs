@@ -4,7 +4,7 @@
 //! with `active_start = (14 − n_el) / 2`.
 //!
 //! ```text
-//! OPENBLAS_NUM_THREADS=1 cargo run --release -p ferric-ci --example sigma_bench -- \
+//! cargo run --release -p ferric-ci --example sigma_bench -- \
 //!     <sigma-new|sigma-old|casci-new|casci-old|dav-split> <n_el> <n_orb> [reps]
 //! ```
 //!

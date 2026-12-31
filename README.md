@@ -309,7 +309,7 @@ export LIBINT2_PREFIX=~/.local/libint2-2.13.1
 scripts/install-libxc.sh ~/.local/libxc-7.0.0        # libxc 7.0.0 from source, minutes
 cargo build --release
 ./target/release/ferric examples/water-rhf.toml
-OPENBLAS_NUM_THREADS=1 cargo test --workspace
+cargo test --workspace
 ```
 
 ## Help and contributing
