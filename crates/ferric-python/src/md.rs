@@ -419,7 +419,7 @@ fn aimd(
         DispersionSpec::D3Bj(_) => None,
     };
     let mut correction = |m: &Molecule, scf: &ScfResult| {
-        let d = evaluate_dispersion(spec, &ctx, m, bs, op, cfg, scf, true, cache.as_ref())?;
+        let d = evaluate_dispersion(spec, &ctx, m, (bs, op, cfg), scf, true, cache.as_ref())?;
         Ok((d.energy, d.gradient))
     };
     ferric_scf::run_aimd(

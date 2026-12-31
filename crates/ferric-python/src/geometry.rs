@@ -1120,7 +1120,7 @@ fn scf_optimize(
     let correction = |m: &Molecule, scf: &ScfResult| match spec {
         None => Ok((0.0, None)),
         Some(spec) => {
-            let d = evaluate_dispersion(spec, &ctx, m, &bs, op, cfg, scf, true, cache.as_ref())?;
+            let d = evaluate_dispersion(spec, &ctx, m, (&bs, op, cfg), scf, true, cache.as_ref())?;
             Ok((d.energy, d.gradient))
         }
     };
@@ -2388,8 +2388,7 @@ pub(crate) fn run_frequencies(
                 basis_name,
                 method,
                 reference,
-                delta,
-                scf_warm_start,
+                (delta, scf_warm_start),
                 &k,
                 py,
             );
@@ -2816,14 +2815,12 @@ fn mp2_frequency_spin(
 /// closed-shell only. The reference route (`scf_jk`, `jk_auxbasis`),
 /// `frozen_core`, `memory_budget_gb`, `c_os` / `c_ss`, `oo_max_iter` /
 /// `oo_grad_conv` follow `run_optimize`.
-#[allow(clippy::too_many_arguments)]
 fn run_frequencies_mp2_family(
     mol: &PyMolecule,
     basis_name: &str,
     kind: &str,
     reference: Option<&str>,
-    delta: Option<f64>,
-    scf_warm_start: Option<bool>,
+    (delta, scf_warm_start): (Option<f64>, Option<bool>),
     k: &OptimizeKwargs,
     py: Python<'_>,
 ) -> PyResult<PyFrequencyResult> {
@@ -3322,7 +3319,8 @@ pub(crate) fn dispersion_frequencies(
         scf_cfg,
         fcfg,
         |m, scf| {
-            let d = evaluate_dispersion(spec, ctx, m, &bs, op, scf_cfg, scf, true, cache.as_ref())?;
+            let d =
+                evaluate_dispersion(spec, ctx, m, (&bs, op, scf_cfg), scf, true, cache.as_ref())?;
             Ok((d.energy, d.gradient))
         },
     )
