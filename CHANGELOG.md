@@ -17,6 +17,15 @@ the files only.
 
 ### Added
 
+- Local CCD: amplitude-threshold closed-shell CCD (`ferric_cc::ccd_amplitude`,
+  Python `run_ccd(local='amplitude-threshold', eps=...)`), in core and
+  integral-direct. Not available from the command line.
+- Python `run_drpa`, `run_linlccd` and `run_ccd` can take the integral-direct
+  local route, with stage timings. The direct LinLCCD and CCD routes keep a
+  fitted factor for every occupied pair without checking the memory budget.
+- `LocalPairs.ring_product` in Python, and `scripts/local_scaling.py` for
+  time, memory and error sweeps over methods, localization schemes and `eps`.
+
 - **One home for orbital localization, with five schemes** (`ferric_mo::localize`, Python
   `ferric.localize`): Foster-Boys, Pipek-Mezey (Mulliken or Löwdin), intrinsic bond orbitals,
   Edmiston-Ruedenberg and Cholesky. λ-Boys, the periodic Berghold localization and local MP2's screened
