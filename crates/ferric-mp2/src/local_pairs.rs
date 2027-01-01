@@ -1313,7 +1313,7 @@ mod tests {
         });
         let kept: Vec<[usize; 4]> = w
             .indexed_iter()
-            .filter(|(_, &w)| w > crate::cutoff::WEIGHT_FLOOR)
+            .filter(|&(_, &w)| w > crate::cutoff::WEIGHT_FLOOR)
             .map(|((i, j, a, c), _)| [i, j, a, c])
             .collect();
         let partial = kept.iter().filter(|&&x| w[x] < 1.0).count();
