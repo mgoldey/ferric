@@ -627,10 +627,66 @@ fn the_strips_of_the_occupied_gate_follow_the_budget() {
     assert!((e - want).abs() < 1e-10, "{e} {want}");
     // it holds the strips, the metric, the fits and one solve
     assert_eq!((small.n_strip_passes, said), (1, None));
-    let (e, _, said) = run(1);
+    // below what the strips and the metric alone take
+    let (e, _, said) = run(st.memory.strips_bytes + st.memory.metric_bytes / 2);
     assert!((e - want).abs() < 1e-10, "{e} {want}");
     let said = said.expect("not recorded");
     assert!(said.contains("its strips in memory"), "{said}");
+}
+
+/// Drivers only has no ladder that could refuse a run: a pair solve over the
+/// budget goes on and is recorded, and one the budget holds records nothing.
+#[test]
+fn a_drivers_only_solve_over_the_budget_is_recorded() {
+    use ferric_core::memory::choices::{snapshot, OVER_BUDGET_SITE};
+    use ferric_core::memory::pool::{install_global, MemoryPool};
+    use ferric_mp2::local_memory::with_storage_policy;
+    use ferric_tensors::store::StoragePolicy;
+    let _pool = ferric_testkit::pool::CleanSlot::acquire();
+    let s = setup("alkane_4.xyz");
+    let run = |budget: usize| {
+        install_global(MemoryPool::with_capacity_bytes(1 << 40));
+        let cfg = AmplitudeLinLccdConfig {
+            eri3_budget_bytes: Some(budget),
+            ..Default::default()
+        };
+        let (op, maps, v) = (
+            Operator::coulomb(),
+            DirectConfig::default(),
+            LadderVariant::DriversOnly,
+        );
+        let go = || {
+            amplitude_linlccd_direct(
+                &s.mol, &s.obs, &s.obs_bs, &s.dfbs, op, &s.rhf, &cfg, &maps, v,
+            )
+        };
+        let (r, _) = with_storage_policy(StoragePolicy::Auto, go).unwrap();
+        let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
+        (r.e_corr, said.and_then(|c| c.fitted))
+    };
+    let (want, said) = run(1 << 30);
+    assert_eq!(said, None);
+    // holds the strips and the metric, not the pair blocks beside the solver
+    let (e, said) = run(5_000_000);
+    assert!((e - want).abs() < 1e-10, "{e} {want}");
+    let said = said.expect("not recorded");
+    assert!(said.contains("LinLCCD drivers-only pair solve"), "{said}");
+
+    // in core, the RI factor and metric the caller keeps are counted as well
+    install_global(MemoryPool::with_capacity_bytes(1 << 40));
+    let cfg = AmplitudeLinLccdConfig {
+        eri3_budget_bytes: Some(6_000_000),
+        ..Default::default()
+    };
+    let go = || {
+        let (op, v) = (Operator::coulomb(), LadderVariant::DriversOnly);
+        amplitude_linlccd(&s.mol, &s.obs, &s.obs_bs, &s.dfbs, op, &s.rhf, &cfg, v)
+    };
+    let r = with_storage_policy(StoragePolicy::Auto, go).unwrap();
+    assert!(r.cg_converged);
+    let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
+    let said = said.and_then(|c| c.fitted).expect("not recorded");
+    assert!(!said.contains("RI factor and metric 0.000 GB"), "{said}");
 }
 
 /// SHARED pp FACTOR ANCHOR: the pp ladder applied from the per-domain half

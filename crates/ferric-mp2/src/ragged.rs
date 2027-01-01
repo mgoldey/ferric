@@ -388,9 +388,11 @@ impl PairBlock {
         self.pat.iter().filter(|&&on| on).count()
     }
 
-    /// The weight of each virtual of a square block (`da == db`): the largest
-    /// weight of the smooth cutoff over the kept elements it takes part in, 1
-    /// on a sharp mask and 0 for a virtual with none. A matrix on the pair's
+    /// The weight of each virtual of a square block (`da == db`): the union
+    /// `1 − Π (1 − w)` of the weights `w` of the smooth cutoff over the kept
+    /// elements it takes part in, 1 on a sharp mask and 0 for a virtual with
+    /// none. It is as smooth as the weights are; the largest of them would
+    /// have a kink where two cross. A matrix on the pair's
     /// domain that is not itself an amplitude is multiplied by the weights of
     /// its row and its column, so that a virtual enters the domain with no
     /// step.
@@ -398,13 +400,15 @@ impl PairBlock {
         let mut w = Array2::<f64>::ones((self.da.len(), self.db.len()));
         self.denom.damp(&mut w);
         self.project(&mut w);
-        let mut out = vec![0.0f64; self.da.len()];
+        // the product of the complements, per virtual
+        let mut out = vec![1.0f64; self.da.len()];
         for ((r, c), &x) in w.indexed_iter() {
-            out[r] = out[r].max(x);
+            out[r] *= 1.0 - x;
             if let Some(o) = out.get_mut(c) {
-                *o = o.max(x);
+                *o *= 1.0 - x;
             }
         }
+        out.iter_mut().for_each(|o| *o = 1.0 - *o);
         out
     }
 
@@ -2990,6 +2994,48 @@ fn ring_product_blocks(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A block on two virtuals with every denominator 1, the pattern `pat` and
+    /// the level shifts `shift`.
+    fn two_virtuals(pat: [bool; 4], shift: &[(u32, f64)]) -> PairBlock {
+        let all = vec![0, 1];
+        PairBlock {
+            i: 0,
+            j: 1,
+            pat: pat.to_vec(),
+            j_blk: Array2::zeros((2, 2)),
+            denom: Denominators {
+                row: vec![0.5; 2],
+                col: vec![0.5; 2],
+                occ: [0.0; 2],
+                shift: shift.into(),
+            },
+            pos_da: all.clone(),
+            pos_db: all.clone(),
+            da: all.clone(),
+            db: all,
+        }
+    }
+
+    /// The domain weight of a virtual has no kink where two of its amplitude
+    /// weights cross (the largest of them has one), and is exactly 0 or 1 on a
+    /// sharp mask.
+    #[test]
+    fn the_virtual_weights_are_smooth_where_amplitude_weights_cross() {
+        // the weights of (0, 0) and (0, 1) cross at s = 0
+        let at = |s: f64| {
+            let pb = two_virtuals([true; 4], &[(0, 1.0 + s), (1, 1.0 - s), (3, 2.0)]);
+            pb.virtual_weights()[0]
+        };
+        let h = 1e-5;
+        let (left, right) = ((at(0.0) - at(-h)) / h, (at(h) - at(0.0)) / h);
+        assert!(
+            (left - right).abs() < 1e-3,
+            "slopes {left:.6} and {right:.6}"
+        );
+        let sharp = two_virtuals([true, false, false, false], &[]);
+        assert_eq!(sharp.virtual_weights(), [1.0, 0.0]);
+    }
 
     /// A level shift listed for row ≤ column acts on both elements of a pair,
     /// in every function that reads it, on a square block and on one with a row

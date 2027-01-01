@@ -262,7 +262,7 @@ pub fn amplitude_ccd(
     let apply = rg
         .pairs
         .iter()
-        .map(|pb| pp_apply_bytes(naux, pb.da.len(), pb.db.len()))
+        .map(|pb| pp_apply_bytes(naux, pb.da.len(), pb.db.len(), pb.da == pb.db))
         .max()
         .unwrap_or(0);
     plan.reserve(
@@ -518,7 +518,7 @@ fn full_iteration_bytes(s: &LocalShapes, diis: usize) -> usize {
     let listed = pairs.saturating_mul(no.saturating_mul(no));
     iteration_bytes((ordered, stored), listed, diis)
         .saturating_add(listed.saturating_mul(HH_LISTED_BYTES))
-        .saturating_add(pp_apply_bytes(s.naux, s.nv, s.nv))
+        .saturating_add(pp_apply_bytes(s.naux, s.nv, s.nv, true))
 }
 
 /// The in-core local CCD's part of the early memory check

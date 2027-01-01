@@ -3922,8 +3922,10 @@ pub const PP_FACTORS: &str = "particle-particle factors of the pair fits";
 ///
 /// `B` depends on the pair only through its aux domain, so it is stored once
 /// per domain group, one row per unordered couple `{a, c}` that a pair of the
-/// group reads. A pair holds the row numbers of its couples, and
-/// [`PpFitted::block`] gathers them and forms `(ac|bd)` per solver iteration.
+/// group reads. A pair holds the row numbers of its couples; the ladder
+/// ([`crate::ladders`]) gathers them a run of aux functions at a time and
+/// applies the block from `B`, without forming `(ac|bd)`
+/// ([`PpFitted::block`] forms one block).
 ///
 /// The `B` are in memory or, as a [`PpPlace`] says, on scratch disk in a
 /// [`RaggedStore`], one row per group, and read back in panels of whole groups
@@ -4112,10 +4114,16 @@ impl PpFitted {
         }
     }
 
-    /// `(ac|bd)` of pair `p` of `batch`.
-    pub(crate) fn block_in(&self, batch: &PpBatch<'_>, p: usize) -> Array2<f64> {
-        let half = batch.half[self.pairs[p].group - batch.first_group];
-        self.block_of(p, half)
+    /// `B` of the group of pair `p` of `batch`, and the rows of the pair's
+    /// couples in it: over `Da²`, and over `Db²` unless `Db` is `Da`.
+    pub(crate) fn half_in<'a>(
+        &'a self,
+        batch: &'a PpBatch<'_>,
+        p: usize,
+    ) -> (ArrayView2<'a, f64>, &'a [u32], Option<&'a [u32]>) {
+        let pair = &self.pairs[p];
+        let half = batch.half[pair.group - batch.first_group];
+        (half, &pair.rows_a, pair.rows_b.as_deref())
     }
 
     /// Aux functions in the fit domain of stored pair `p`.
@@ -4335,9 +4343,8 @@ pub fn pp_fitted_bytes(
             // the row numbers of `Couples::of`
             let rows = na * na + if pb.db == pb.da { 0 } else { nb * nb };
             total.stored += 4 * rows;
-            total.apply = total
-                .apply
-                .max(8 * (rows * d + na * na * nb * nb + na * nb));
+            let apply = crate::ladders::pp_apply_bytes(d, na, nb, pb.db == pb.da);
+            total.apply = total.apply.max(apply);
             if with_occupied {
                 blocks += 16 * na * na;
             }

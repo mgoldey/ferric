@@ -78,8 +78,8 @@ use ferric_mp2::local_memory::{
 };
 use ferric_mp2::pair_product::{check_system, PairProduct, Parity};
 use ferric_mp2::ragged::{
-    kept_fraction, pcg_place, solve_bytes_at, solve_least_bytes, solve_ragged_into, PcgPlace,
-    Ragged,
+    kept_fraction, note_solve_over_budget, pcg_place, solve_bytes_at, solve_least_bytes,
+    solve_ragged_into, PcgPlace, Ragged,
 };
 use ferric_tensors::store::{StoreWant, Tier};
 
@@ -617,7 +617,9 @@ pub fn amplitude_linlccd_with_virtuals(
         Some(bvv) => PpSource::GlobalWhitened { bvv_t: bvv, nv },
         None => PpSource::None,
     };
-    let (e_corr, it, relres) = linlccd_masked_solve(&rg, &lb.f_oo, oo.as_ref(), pp, cfg)?;
+    // the localized RI factor and metric stay alive across the solve
+    let held = 8 * (lb.b_flat.len() + lb.v2c.len());
+    let (e_corr, it, relres) = linlccd_masked_solve(&rg, &lb.f_oo, oo.as_ref(), pp, cfg, held)?;
 
     let keep_fraction = kept_fraction(&rg, no, nv);
     Ok(AmplitudeLinLccdResult {
@@ -646,18 +648,26 @@ pub fn amplitude_linlccd_with_virtuals(
 /// The PCG vectors go where the budget beside the ladder factors and the pair
 /// blocks puts them ([`pcg_place`]). The pool is debited for the ladder factors
 /// and for the solve as long as there is room; a debit that does not fit is
-/// not a refusal, because the pair blocks exist already.
+/// not a refusal, because the pair blocks exist already. Without ladders
+/// (drivers only) nothing refuses the run, so a solve over the budget is
+/// printed and recorded ([`note_solve_over_budget`]), counting the
+/// `caller_bytes` the caller holds across the solve.
 fn linlccd_masked_solve(
     rg: &Ragged,
     f_oo: &Array2<f64>,
     oo: Option<&OoGram>,
     pp: PpSource<'_>,
     cfg: &AmplitudeLinLccdConfig,
+    caller_bytes: usize,
 ) -> Result<(f64, usize, f64), FerricError> {
     let _timing = ferric_core::timing::Stage::scope("linlccd: solve");
     let ladders = oo.map_or(0, OoGram::heap_bytes) + pp.heap_bytes();
     let budget = ferric_core::memory::resolve_budget_bytes(cfg.eri3_budget_bytes);
     let place = solve_place(rg, ladders, &pp, budget);
+    if oo.is_none() && matches!(pp, PpSource::None) {
+        let who = "LinLCCD drivers-only";
+        note_solve_over_budget(who, rg, cfg.cg_max_iter, caller_bytes, budget);
+    }
     let _ladder_charge = try_reserve_global("LinLCCD ladder factors", ladders);
     let _solve_charge = try_reserve_global(
         "LinLCCD pair blocks and PCG vectors",
@@ -691,10 +701,14 @@ fn linlccd_masked_solve(
         )));
     }
 
-    // E = Σ (ia|jb)(2 T_iajb − T_ibja) over the pattern (proof notebook §1):
-    // the LINEAR form, exact at convergence but NOT stationary (its error is
-    // first order in the CG residual, which cg_rtol must keep small). The
-    // stationary Hylleraas form is an open decision (see the module doc).
+    Ok((linear_energy(rg, &t), it, relres))
+}
+
+/// E = Σ (ia|jb)(2 T_iajb − T_ibja) over the pattern (proof notebook §1): the
+/// LINEAR form, exact at convergence but NOT stationary (its error is first
+/// order in the CG residual, which `cg_rtol` must keep small). The stationary
+/// Hylleraas form is an open decision (see the module doc).
+fn linear_energy(rg: &Ragged, t: &[Array2<f64>]) -> f64 {
     let mut e_corr = 0.0;
     for (p, pb) in rg.pairs.iter().enumerate() {
         let (nbb, both) = (pb.db.len(), rg.weight(p));
@@ -715,7 +729,7 @@ fn linlccd_masked_solve(
             }
         }
     }
-    Ok((e_corr, it, relres))
+    e_corr
 }
 
 /// [`pcg_place`] in what `budget` leaves beside the `ladders` bytes of factors
@@ -876,7 +890,7 @@ pub fn amplitude_linlccd_direct_with_virtuals(
         Some(f) => PpSource::Fitted(f),
         None => PpSource::None,
     };
-    let (e_corr, it, relres) = linlccd_masked_solve(&rg, &spaces.f_oo, oo.as_ref(), pp, cfg)?;
+    let (e_corr, it, relres) = linlccd_masked_solve(&rg, &spaces.f_oo, oo.as_ref(), pp, cfg, 0)?;
     let keep_fraction = kept_fraction(&rg, spaces.no, spaces.nv);
     Ok((
         AmplitudeLinLccdResult {
@@ -968,21 +982,26 @@ pub(crate) mod memory_tests {
     /// beside a pp application too.
     #[test]
     fn the_pcg_tier_leaves_room_for_the_pp_application() {
-        let rg = small_ragged();
-        let bvv = Array2::<f64>::zeros((500, 36));
-        let pp = PpSource::GlobalWhitened { bvv_t: &bvv, nv: 6 };
-        let apply = pp.worker_bytes(&rg);
-        assert!(apply > 0);
-        let (mut lo, mut hi) = (0usize, 1usize << 30);
-        while hi - lo > 1 {
-            let mid = lo + (hi - lo) / 2;
-            match pcg_place(&rg, mid).tier {
-                Tier::Memory => hi = mid,
-                _ => lo = mid,
+        use ferric_mp2::local_memory::with_storage_policy;
+        use ferric_tensors::store::StoragePolicy;
+        // the placement is what is tested: FERRIC_STORAGE must not decide it
+        with_storage_policy(StoragePolicy::Auto, || {
+            let rg = small_ragged();
+            let bvv = Array2::<f64>::zeros((500, 36));
+            let pp = PpSource::GlobalWhitened { bvv_t: &bvv, nv: 6 };
+            let apply = pp.worker_bytes(&rg);
+            assert!(apply > 0);
+            let (mut lo, mut hi) = (0usize, 1usize << 30);
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                match pcg_place(&rg, mid).tier {
+                    Tier::Memory => hi = mid,
+                    _ => lo = mid,
+                }
             }
-        }
-        assert_ne!(solve_place(&rg, 0, &pp, hi).tier, Tier::Memory);
-        assert_eq!(solve_place(&rg, 0, &pp, hi + apply).tier, Tier::Memory);
-        assert_eq!(solve_place(&rg, 0, &PpSource::None, hi).tier, Tier::Memory);
+            assert_ne!(solve_place(&rg, 0, &pp, hi).tier, Tier::Memory);
+            assert_eq!(solve_place(&rg, 0, &pp, hi + apply).tier, Tier::Memory);
+            assert_eq!(solve_place(&rg, 0, &PpSource::None, hi).tier, Tier::Memory);
+        });
     }
 }

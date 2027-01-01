@@ -128,6 +128,18 @@ the files only.
 
 ### Changed
 
+- Drivers-only local LinLCCD, which is never refused for memory, prints and records when its pair solve goes
+  over the memory budget.
+
+- Local CCD under the smooth cutoff weights a virtual orbital in a pair domain by the union
+  `1 - prod(1 - w)` of its amplitude weights, not by the largest of them, which put a kink in the energy.
+  Energies with `switch_ratio > 1` and `eps > 0` change; a sharp mask and `eps = 0` give what they gave.
+
+- The particle-particle ladder of the local amplitude methods (local CCD and local LinLCCD, in core and
+  integral-direct) is applied from the fitted factors, `Y = B·T` then `R += Y·Bᵀ` in runs of 64 auxiliary
+  functions, instead of forming `(ac|bd)` for each pair at every iteration. The approximation is the same and the
+  energies agree to rounding. A worker holds less memory.
+
 - **The Laplace χ₀ (`Chi0Backend::Laplace`) has no steps.** It changed abruptly to the exact denominator at high
   frequency and from one node table to the next, up to 1e-3 Ha with 3 points and 1e-6 Ha with 7. Both changes are
   now gradual, so energies with it move by up to that much.

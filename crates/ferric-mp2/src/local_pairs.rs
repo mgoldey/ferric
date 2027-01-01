@@ -87,7 +87,7 @@ use ndarray::{Array2, Array4, ArrayView2, ArrayView4};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 fn err(msg: impl Into<String>) -> FerricError {
     FerricError::General(msg.into())
@@ -115,6 +115,18 @@ pub struct Place {
     pub tier: Option<Tier>,
     /// The memory budget in bytes (`None`: resolved as everywhere else).
     pub budget_bytes: Option<usize>,
+}
+
+/// Held across one [`PairSystem::ring_product`], so that concurrent callers are
+/// admitted one after another. An admission counts the values held outside the
+/// current pool (their pool scope closed) in its own budget check only, so two
+/// products admitted together could each pass and exceed the budget between
+/// them. A caller on a rayon worker is not held: the worker could steal a second
+/// product while it holds the gate, and wait on itself.
+fn ring_product_gate() -> Option<MutexGuard<'static, ()>> {
+    static RING_PRODUCTS: Mutex<()> = Mutex::new(());
+    let lock = || RING_PRODUCTS.lock().unwrap_or_else(PoisonError::into_inner);
+    rayon::current_thread_index().is_none().then(lock)
 }
 
 /// A ragged pair pattern with its localized Fock data (see the module docs).
@@ -714,6 +726,7 @@ impl PairSystem {
     ) -> Result<PairValues, FerricError> {
         self.check_own(x)?;
         self.check_own(y)?;
+        let _gate = ring_product_gate();
         let (_charge, width) = self.admit_ring_product(at.budget_bytes)?;
         let z = crate::ragged::ring_product_at(width, &self.rg, &x.blocks()?, &y.blocks()?);
         self.fill("x y", at, |(p0, p1), _| Ok(z[p0..p1].to_vec()))
@@ -1356,6 +1369,25 @@ mod tests {
             matches!(refused, Err(FerricError::MemoryExhausted(_))),
             "{refused:?}"
         );
+    }
+
+    /// A ring product waits for the one that is running: it is admitted
+    /// against what that one leaves behind.
+    #[test]
+    fn concurrent_ring_products_run_one_at_a_time() {
+        let s = truncated();
+        let (_, _, b) = system_data();
+        let dense = dense_integrals(&b);
+        let x = s.values_from_dense(dense.view(), MEM).unwrap();
+        let running = ring_product_gate().expect("a test thread is not a rayon worker");
+        let (done, waiting) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| done.send(s.ring_product(&x, &x, MEM).map(drop)));
+            let early = waiting.recv_timeout(std::time::Duration::from_millis(500));
+            assert!(early.is_err(), "ran beside another product: {early:?}");
+            drop(running);
+            waiting.recv().unwrap().unwrap();
+        });
     }
 
     /// The workers of an admitted ring product are those its budget holds,
