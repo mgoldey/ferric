@@ -8997,7 +8997,10 @@ def run_ccd(
 
     ``local="amplitude-threshold"`` with ``eps`` keeps the amplitudes of
     local MP2's pattern (book section "Local CCD on an amplitude
-    threshold"); ``eps=0`` is canonical CCD. ``switch_ratio``,
+    threshold"); ``eps=0`` is canonical CCD. With ``integral_direct=True`` that
+    holds only when the direct maps also truncate and screen nothing; the
+    default ``aux_radius``, ``virt_radius``, ``ao_tail`` and ``schwarz_skip``
+    stay active at ``eps=0``. ``switch_ratio``,
     ``fock_screen``, ``lambda_boys``, ``localization`` and
     ``compute_reference`` as in ``run_linlccd``. ``integral_direct=True``
     never forms the global 3-index tensors: each pair's integrals are fitted

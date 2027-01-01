@@ -289,6 +289,38 @@ pub fn with_amplitude_threshold(c: Certificate, eps: f64, keep_fraction: f64) ->
     )
 }
 
+/// A radius at or above this is no restriction
+/// ([`crate::lmp2_direct::DirectConfig::aux_radius_bohr`]).
+const NO_RADIUS_BOHR: f64 = 1e5;
+
+/// Record the integral-direct maps of a local run, worded as local MP2's
+/// certificate words them, with the virtual radius. The maps stay active at
+/// ε = 0, so a run with one that truncates or screens is capped to
+/// [`Grade::Ungraded`]: the canonical limit is anchored only with none
+/// (`the_direct_route_without_maps_is_the_in_core_one`).
+pub fn with_direct_maps(c: Certificate, d: &crate::lmp2_direct::DirectConfig) -> Certificate {
+    let virt = d.virt_radius_bohr;
+    let detail = format!(
+        "{}, virt_radius = {}",
+        crate::lmp2_certificate::DirectMaps::from(d).detail(),
+        virt.map_or("none".into(), |r| r.to_string())
+    );
+    let c = c.with_approximation("integral-direct", detail);
+    let exact = d.aux_radius_bohr >= NO_RADIUS_BOHR
+        && virt.is_none_or(|r| r >= NO_RADIUS_BOHR)
+        && d.ao_tail == 0.0
+        && d.schwarz_skip == 0.0;
+    if exact {
+        c
+    } else {
+        c.cap_grade(
+            Grade::Ungraded,
+            "integral-direct maps that truncate or screen: not validated against the \
+             canonical energy",
+        )
+    }
+}
+
 /// The settings beside `eps` that define a local amplitude-threshold energy.
 /// Two runs with the same `eps` and different maps are different approximations.
 #[derive(Debug, Clone, Copy, PartialEq)]

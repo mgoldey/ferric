@@ -51,9 +51,9 @@ use ferric_mp2::lmp2_amplitude::{
 };
 use ferric_mp2::lmp2_direct::{
     assemble_boo_direct, assemble_ccd_fitted_direct, assemble_ragged_direct_local_screened,
-    pp_fitted_bytes, DirectConfig, OoGram,
+    DirectConfig, OoGram,
 };
-use ferric_mp2::local_memory::LocalShapes;
+use ferric_mp2::local_memory::{local_memory_check, LocalMemoryModel, LocalShapes};
 use ferric_mp2::pair_product::{check_system, PairProduct, Parity};
 use ferric_mp2::ragged::{
     flatten_kept, gather_into, kept_fraction, ring_product, unflatten_kept, PairBlock, PairRef,
@@ -63,7 +63,9 @@ use ferric_scf::{PreparedAux, ScfResult};
 use ferric_solve::diis::Diis;
 
 use crate::linlccd::LadderVariant;
-use crate::linlccd_amplitude::{ladder_setup, reserve_ladders};
+use crate::linlccd_amplitude::{
+    ladder_setup, reserve_ladders, DirectEarly, DirectLadders, LocalLinLccdMemory,
+};
 
 /// Configuration for amplitude-threshold CCD.
 #[derive(Debug, Clone)]
@@ -175,6 +177,12 @@ pub fn amplitude_ccd(
         ratio: cfg.switch_ratio,
     };
     cut.validate("amplitude CCD")?;
+    let s = LocalShapes::of_reference(mol, rhf, dfbs.nbasis(), cfg.frozen_core)?;
+    let early = LocalCcdMemory {
+        eps: cfg.eps,
+        diis: cfg.diis,
+    };
+    local_memory_check("amplitude CCD", &early, &s, cfg.memory_budget_bytes)?;
     let (vvhv, _) = checked_vvhv(mol, obs, obs_bs, rhf, "ccd_amplitude")?;
     let lcfg = AmplitudeLmp2Config {
         localization: cfg.localization,
@@ -203,8 +211,8 @@ pub fn amplitude_ccd(
         cfg.fock_screen,
     )?;
 
-    // The dense planes: the ladder blocks of local LinLCCD, the whitened B for
-    // V and J, and the blocks on the pair domains.
+    // The pair blocks that exist, the ladder blocks of local LinLCCD, the
+    // whitened B for V and J, and the blocks on the pair domains.
     let naux = dfbs.nbasis();
     let mut plan = MemoryPlan::resolve(
         cfg.memory_budget_bytes,
@@ -217,11 +225,23 @@ pub fn amplitude_ccd(
         nv,
     };
     reserve_ladders(&mut plan, &shapes, LadderVariant::Full);
-    reserve_solve(&mut plan, &rg, no, cfg.diis);
+    let (ordered, stored) = domain_elems(&rg);
     plan.reserve(
-        "whitened B (P|ia), for V on the pair domains",
-        naux.saturating_mul(no).saturating_mul(nv).saturating_mul(2),
+        "ragged pair blocks",
+        rg.heap_bytes().div_ceil(8),
         Lifetime::Resident,
+    );
+    let ov = naux.saturating_mul(no).saturating_mul(nv);
+    plan.reserve("localized B (P|ia)", ov, Lifetime::Resident);
+    plan.reserve(
+        "whitened B, V and J on the pair domains",
+        ov.saturating_add(stored.saturating_mul(2)),
+        Lifetime::Transient,
+    );
+    plan.reserve(
+        "amplitude iteration",
+        iteration_bytes((ordered, stored), no, cfg.diis) / 8,
+        Lifetime::Transient,
     );
     if let Some(pool) = ferric_core::memory::pool::global() {
         plan = plan.with_pool(&pool);
@@ -322,6 +342,13 @@ pub fn amplitude_ccd_direct_on(
         ratio: cfg.switch_ratio,
     };
     cut.validate("amplitude CCD")?;
+    DirectEarly::check(
+        "direct amplitude CCD",
+        (mol, dfbs, rhf),
+        (cfg.eps, cfg.frozen_core, cfg.memory_budget_bytes),
+        (dcfg, cfg.pair_gate_cal),
+        |s| full_iteration_bytes(s, cfg.diis),
+    )?;
     let (vvhv, _) = checked_vvhv(mol, obs, obs_bs, rhf, "ccd_amplitude(direct)")?;
     let spec = ferric_mo::boys::LambdaBoysSpec {
         scheme: cfg.localization,
@@ -348,23 +375,18 @@ pub fn amplitude_ccd_direct_on(
         cfg.memory_budget_bytes,
         format!("direct amplitude CCD (no={no}, nv={nv}, naux={naux})"),
     );
-    reserve_solve(&mut plan, &rg, no, cfg.diis);
-    let dcfg = dcfg.under(cut);
-    let (stored, gathered) = pp_fitted_bytes(mol, dfbs, &spaces, &rg, &dcfg);
-    plan.reserve(
-        "particle-particle factors of the pair fits",
-        stored.div_ceil(8),
-        Lifetime::Resident,
-    );
-    plan.reserve_per_worker(
-        "particle-particle rows of one pair",
-        gathered.div_ceil(8),
-        rayon::current_num_threads(),
-    );
-    if let Some(pool) = ferric_core::memory::pool::global() {
-        plan = plan.with_pool(&pool);
+    // (ik|jl) stays beside the pair fits
+    plan.reserve("(ik|jl)", no.saturating_pow(4), Lifetime::Resident);
+    let (dcfg, _charge) = DirectLadders {
+        system: (mol, obs, dfbs),
+        spaces: &spaces,
+        rg: &rg,
+        dcfg: &dcfg.under(cut),
+        hole_hole: Some((cut.floor(), cfg.pair_gate_cal)),
+        particle_particle: Some(true),
+        iteration_bytes: iteration_bytes(domain_elems(&rg), no, cfg.diis),
     }
-    let _charge = plan.commit()?;
+    .admit(plan)?;
 
     let gate = cfg.pair_gate_cal;
     let oo = assemble_boo_direct(obs, dfbs, op, &spaces, cut.floor(), gate, &dcfg)?;
@@ -392,23 +414,63 @@ pub fn amplitude_ccd_direct_on(
     })
 }
 
-/// The blocks on the pair domains and the dressed `(ik|jl)`.
-fn reserve_solve(plan: &mut MemoryPlan, rg: &Ragged, no: usize, diis: usize) {
-    let domains: usize = rg
-        .ordered()
-        .iter()
-        .map(|r| rg.pairs[r.p].da.len().pow(2))
-        .sum();
-    plan.reserve(
-        "V, J, the intermediates and the DIIS history on the pair domains",
-        domains.saturating_mul(14 + 2 * diis),
-        Lifetime::Resident,
-    );
-    plan.reserve(
-        "dressed hole-hole coefficient (no^4)",
-        no.saturating_pow(4).saturating_mul(2),
-        Lifetime::Resident,
-    );
+/// Elements of the pair domains: over the ordered pairs, and over the stored
+/// ones.
+fn domain_elems(rg: &Ragged) -> (usize, usize) {
+    let of = |p: usize| rg.pairs[p].da.len().pow(2);
+    let ordered = rg.ordered().iter().map(|r| of(r.p)).sum();
+    (ordered, (0..rg.pairs.len()).map(of).sum())
+}
+
+/// Bytes the amplitude iteration holds beside the pair blocks and the
+/// integrals: at its residual, `V`, `Ṽ`, `J`, `T`, `T̃`, `U` and five
+/// intermediates on the ordered pairs; the DIIS history and five more
+/// amplitude vectors on the stored ones; and the dressed `(ik|jl)`.
+fn iteration_bytes((ordered, stored): (usize, usize), no: usize, diis: usize) -> usize {
+    ordered
+        .saturating_mul(11)
+        .saturating_add(stored.saturating_mul(2 * diis + 5))
+        .saturating_add(no.saturating_pow(4))
+        .saturating_mul(8)
+}
+
+/// [`iteration_bytes`] when every pair holds every virtual (ε = 0).
+fn full_iteration_bytes(s: &LocalShapes, diis: usize) -> usize {
+    let (no, nv2) = (s.no, s.nv.saturating_pow(2));
+    let ordered = no.saturating_mul(no).saturating_mul(nv2);
+    let stored = (no.saturating_mul(no + 1) / 2).saturating_mul(nv2);
+    iteration_bytes((ordered, stored), no, diis)
+}
+
+/// The in-core local CCD's part of the early memory check
+/// ([`ferric_mp2::local_memory::local_memory_check`]): the ladder blocks of
+/// local LinLCCD at any ε, and at ε = 0 the iteration on the full pattern.
+#[derive(Debug, Clone, Copy)]
+struct LocalCcdMemory {
+    eps: f64,
+    diis: usize,
+}
+
+impl LocalMemoryModel for LocalCcdMemory {
+    fn eps(&self) -> f64 {
+        self.eps
+    }
+
+    fn reserve_minimum(&self, s: &LocalShapes, plan: &mut MemoryPlan) -> String {
+        let ladders = LocalLinLccdMemory {
+            eps: self.eps,
+            variant: LadderVariant::Full,
+        };
+        ladders.reserve_minimum(s, plan);
+        if self.eps == 0.0 {
+            plan.reserve(
+                "amplitude iteration on the full pattern",
+                full_iteration_bytes(s, self.diis) / 8,
+                Lifetime::Transient,
+            );
+        }
+        "dense ladder blocks and the CCD intermediates".into()
+    }
 }
 
 /// The constant data of the amplitude iteration. `ordered` lists every ordered

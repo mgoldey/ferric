@@ -300,6 +300,16 @@ pub struct Lmp2Certificate {
     pub mask_certificate_not_computed: Option<String>,
 }
 
+impl DirectMaps {
+    /// The maps as the certificate's `integral-direct` approximation words them.
+    pub(crate) fn detail(&self) -> String {
+        format!(
+            "aux_radius = {}, ao_tail = {:e}, schwarz_skip = {:e}",
+            self.aux_radius, self.ao_tail, self.schwarz_skip
+        )
+    }
+}
+
 impl Lmp2Certificate {
     /// Build the certificate from the run's config, optional integral-direct
     /// config, result, system classification and operator. `pair_fit` starts
@@ -452,13 +462,7 @@ impl Lmp2Certificate {
             ),
         );
         if let Some(m) = &self.maps {
-            c = c.with_approximation(
-                "integral-direct",
-                format!(
-                    "aux_radius = {}, ao_tail = {:e}, schwarz_skip = {:e}",
-                    m.aux_radius, m.ao_tail, m.schwarz_skip
-                ),
-            );
+            c = c.with_approximation("integral-direct", m.detail());
         }
         if self.frozen_core > 0 {
             c = c.with_approximation("frozen-core", self.frozen_core.to_string());

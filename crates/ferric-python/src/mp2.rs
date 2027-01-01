@@ -243,6 +243,33 @@ fn drpa_local_solve(
     .map_err(make_err)
 }
 
+/// The shared early check of the local route of `run_drpa` (eps = 0 is the
+/// exact solve through it), BEFORE the SCF: what the route of `direct` holds.
+fn drpa_preflight(
+    (mol, nbas, naux): (&ferric_core::mol::Molecule, usize, usize),
+    cfg: &ferric_mp2::drpa_amplitude::AmplitudeDrpaConfig,
+    direct: &DirectRoute,
+) -> PyResult<()> {
+    use ferric_mp2::drpa_amplitude::LocalDrpaMemory;
+    use ferric_mp2::local_memory::{local_memory_check, LocalShapes};
+    let shapes = LocalShapes::pre_scf(mol, nbas, naux, cfg.frozen_core).map_err(make_err)?;
+    let model = LocalDrpaMemory {
+        eps: cfg.eps,
+        diis: cfg.diis,
+        direct: direct
+            .as_ref()
+            .map(|(d, gate)| d.virt_radius_bohr.is_none() && gate.is_none()),
+    };
+    local_memory_check("run_drpa", &model, &shapes, cfg.eri3_budget_bytes).map_err(|e| {
+        pyo3::exceptions::PyMemoryError::new_err(format!(
+            "{e}\nrun_rpa computes the same exact dRPA energy (to its \
+             frequency-quadrature error) at far lower memory; local=\"amplitude-threshold\" \
+             with eps= is the local approximation."
+        ))
+    })?;
+    Ok(())
+}
+
 /// Local LinLCCD on the route of `direct`.
 fn linlccd_local_solve(
     dfbs: &ferric_scf::PreparedAux<'_>,
@@ -1878,8 +1905,6 @@ pub(crate) fn run_drpa(
         reference_file,
         read_reference_other_build,
     )?;
-    use ferric_mp2::drpa_amplitude::LocalDrpaMemory;
-    use ferric_mp2::local_memory::{local_memory_check, LocalShapes};
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let (model, direct) = local_model_and_route(
         "run_drpa",
@@ -1922,21 +1947,7 @@ pub(crate) fn run_drpa(
         diis,
         eps_rtol_factor,
     );
-    // The shared early check of the local route (eps = 0 is the exact solve
-    // through it), BEFORE the SCF.
-    let shapes = LocalShapes::pre_scf(mol, prep.nbasis(), dfbs.basis().nbasis(), cfg.frozen_core)
-        .map_err(make_err)?;
-    let model_mem = LocalDrpaMemory {
-        eps,
-        diis: cfg.diis,
-    };
-    local_memory_check("run_drpa", &model_mem, &shapes, cfg.eri3_budget_bytes).map_err(|e| {
-        pyo3::exceptions::PyMemoryError::new_err(format!(
-            "{e}\nrun_rpa computes the same exact dRPA energy (to its \
-             frequency-quadrature error) at far lower memory; local=\"amplitude-threshold\" \
-             with eps= is the local approximation."
-        ))
-    })?;
+    drpa_preflight((mol, prep.nbasis(), dfbs.basis().nbasis()), &cfg, &direct)?;
     let (rhf, read_from) = local_rhf_reference(
         &sys,
         k_builder,

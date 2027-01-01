@@ -138,7 +138,9 @@ $$ P\,R(PT) = 0, \qquad E_c = \sum V\,U \text{ over the pattern.} \label{eq:loca
 $R$ keeps $R_{ia,jb} = R_{jb,ia}$ on a swap-closed pattern, so the projected
 equations are as many as the unknowns (check `mask-symmetry` of the script).
 At $\epsilon = 0$ the pattern is complete and these are the canonical CCD
-equations in a rotated basis, so the energy is the canonical CCD energy.
+equations in a rotated basis, so the energy is the canonical CCD energy. That
+holds on the in-core route. The direct route (section @sec:local-ccd-direct)
+has maps of its own, and they stay active at $\epsilon = 0$.
 
 ## Pair domains for the intermediates {#local-ccd-domains}
 
@@ -167,7 +169,10 @@ tensors. The pattern and $V$ on it come from the per-occupied strips of direct
 local MP2, $(ik|jl)$ from a pass over the occupied orbitals, and each pair's
 $(ia|jb)$, $(ij|ab)$ and $(ac|bd)$ from one fit in the auxiliary functions
 within a radius of its two occupied orbitals. This fit is a further
-approximation; it goes to the global RI as the radius grows.
+approximation; it goes to the global RI as the radius grows. The virtual
+radius, the AO tail and the Schwarz skip of direct local MP2 act here too. So
+$\epsilon = 0$ gives the canonical CCD energy only when all four truncate and
+screen nothing; with any of them active the certificate is not graded.
 
 The ladder block is not stored. With $V_{DD} = LL^{\mathsf T}$ over the auxiliary
 functions $D$ of the fit,

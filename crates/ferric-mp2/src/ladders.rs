@@ -18,7 +18,6 @@
 //! read at random and stay in memory.
 
 use ndarray::Array2;
-use rayon::prelude::*;
 
 use crate::lmp2_direct::{OoGram, PpFitted};
 use crate::ragged::{gather_into, Ragged};
@@ -58,6 +57,19 @@ fn apply_pp_block(rp: &mut Array2<f64>, m: &Array2<f64>, nda: usize, ndb: usize,
 }
 
 impl PpSource<'_> {
+    /// Bytes one worker holds to apply the ladders to pair `p` of `rg`.
+    fn apply_bytes(&self, rg: &Ragged, p: usize) -> usize {
+        let pb = &rg.pairs[p];
+        let (na, nb) = (pb.da.len(), pb.db.len());
+        let rows = na * na + nb * nb;
+        let factors = match self {
+            PpSource::None => 0,
+            PpSource::GlobalWhitened { bvv_t, .. } => bvv_t.nrows() * rows + na * na * nb * nb,
+            PpSource::Fitted(f) => f.aux_len(p) * rows + na * na * nb * nb,
+        };
+        8 * (factors + na * nb)
+    }
+
     /// Bytes of the factors behind the source.
     pub fn heap_bytes(&self) -> usize {
         match self {
@@ -74,8 +86,8 @@ impl PpSource<'_> {
 ///
 /// Each output block is computed and added wholly inside ONE rayon task keyed
 /// by the OUTPUT pair (disjoint writes only), with the serial loop's per-block
-/// arithmetic order: deterministic and bit-identical under any schedule. A
-/// task holds one block beside `r`.
+/// arithmetic order: deterministic and bit-identical under any schedule. As
+/// many tasks run at once as the memory budget has room for.
 pub fn apply_ladders_into(
     rg: &Ragged,
     t: &[Array2<f64>],
@@ -86,10 +98,16 @@ pub fn apply_ladders_into(
     flops: &mut u64,
 ) {
     let sources = rg.ordered();
-    *flops += r
-        .par_iter_mut()
-        .enumerate()
-        .map(|(k, out)| {
+    let scratch = (first..first + r.len())
+        .map(|p| pp.apply_bytes(rg, p))
+        .max()
+        .unwrap_or(0);
+    let mut counts = vec![0u64; r.len()];
+    let jobs: Vec<_> = r.iter_mut().zip(&mut counts).enumerate().collect();
+    crate::pair_product::run(
+        scratch,
+        jobs,
+        |(k, (out, count)): (usize, (&mut Array2<f64>, &mut u64))| {
             let p = first + k;
             let pb = &rg.pairs[p];
             let mut rp = Array2::<f64>::zeros((pb.da.len(), pb.db.len()));
@@ -142,7 +160,8 @@ pub fn apply_ladders_into(
             }
             *out += &rp;
             pb.project(out);
-            fl
-        })
-        .sum::<u64>();
+            *count = fl;
+        },
+    );
+    *flops += counts.iter().sum::<u64>();
 }

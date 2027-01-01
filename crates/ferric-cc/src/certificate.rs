@@ -5,7 +5,8 @@
 //! The build stamp comes from the reference.
 
 use ferric_core::certificate::{with_anchor_in_scope, Certificate};
-use ferric_mp2::certificate::with_amplitude_threshold;
+use ferric_mp2::certificate::{with_amplitude_threshold, with_direct_maps};
+use ferric_mp2::lmp2_direct::DirectConfig;
 
 use crate::ccsd_closed_shell::LadderRoute;
 use crate::double_hybrid::DoubleHybridConfig;
@@ -46,17 +47,23 @@ pub fn cc_certificate(
 
 /// Amplitude-threshold local CCD on `reference` at threshold `eps` with the
 /// kept fraction `keep`. The canonical energy anchor does not cover a
-/// truncated run, so none is attached.
+/// truncated run, so none is attached. `direct` is the maps of the
+/// integral-direct route ([`with_direct_maps`]), `None` in core.
 pub fn local_ccd_certificate(
     reference: &Certificate,
     aux: &str,
     frozen_core: usize,
     (eps, keep): (f64, f64),
+    direct: Option<&DirectConfig>,
 ) -> Certificate {
     let c = Certificate::for_post_scf("ccd", reference)
         .with_ri(aux)
         .with_frozen_core(frozen_core);
-    with_amplitude_threshold(c, eps, keep)
+    let c = with_amplitude_threshold(c, eps, keep);
+    match direct {
+        Some(d) => with_direct_maps(c, d),
+        None => c,
+    }
 }
 
 /// [`cc_certificate`] for a run whose virtual space was truncated to frozen
@@ -243,6 +250,30 @@ mod tests {
         for (what, c) in outside {
             assert!(c.measured_error.is_none(), "{what}: anchor attached");
         }
+    }
+
+    /// Only the direct maps that truncate and screen nothing keep the grade
+    /// of an ε = 0 run.
+    #[test]
+    fn local_ccd_direct_maps_are_recorded_and_capped() {
+        let rhf = Certificate::for_method_kind("rhf");
+        let run = |d: Option<&DirectConfig>| local_ccd_certificate(&rhf, "a", 0, (0.0, 1.0), d);
+        assert_eq!(run(None).grade, Grade::ProvenNarrow);
+        // the exactness-anchor configuration, with a global fit domain
+        let anchor = DirectConfig {
+            aux_radius_bohr: 1e6,
+            ..Default::default()
+        };
+        let c = run(Some(&anchor));
+        assert_eq!(c.grade, Grade::ProvenNarrow);
+        assert_eq!(c.approximations.last().unwrap().name, "integral-direct");
+        let c = run(Some(&DirectConfig::production()));
+        assert_eq!(c.grade, Grade::Ungraded);
+        let detail = &c.approximations.last().unwrap().detail;
+        assert!(
+            detail.contains("aux_radius = 10") && detail.contains("virt_radius = 20"),
+            "{detail}"
+        );
     }
 
     #[test]

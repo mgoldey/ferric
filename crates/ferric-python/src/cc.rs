@@ -344,6 +344,7 @@ fn run_local_ccd(
         aux,
         cfg.frozen_core,
         (eps, r.keep_fraction),
+        direct.as_ref().map(|(d, _)| d),
     );
     let certificate_data =
         ferric_mp2::certificate::with_localization(certificate_data, &m.maps(), &r.lambda_boys);

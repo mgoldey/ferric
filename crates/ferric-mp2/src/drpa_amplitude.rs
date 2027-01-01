@@ -380,6 +380,7 @@ fn drpa_memory_check(
     let model = LocalDrpaMemory {
         eps,
         diis: cfg.diis,
+        direct: None,
     };
     local_memory_check("amplitude dRPA", &model, &s, cfg.eri3_budget_bytes).map(drop)
 }
@@ -883,9 +884,29 @@ pub struct LocalDrpaMemory {
     pub eps: f64,
     /// The DIIS subspace of the Riccati solve.
     pub diis: Option<usize>,
+    /// `None`: the in-core route, on the global RI factor. `Some(full)`: the
+    /// integral-direct route, which builds neither that factor nor the metric;
+    /// `full` when its maps keep every element at ε = 0 (no virtual radius, no
+    /// pair gate).
+    pub direct: Option<bool>,
+}
+
+impl LocalDrpaMemory {
+    /// Whether the shapes give the pattern: ε = 0 with nothing truncated.
+    fn full_pattern(&self) -> bool {
+        self.eps == 0.0 && self.direct != Some(false)
+    }
 }
 
 impl crate::local_memory::LocalMemoryModel for LocalDrpaMemory {
+    fn route(&self) -> crate::local_memory::LocalRoute {
+        use crate::local_memory::LocalRoute;
+        match self.direct {
+            None => LocalRoute::GlobalFactor,
+            Some(_) => LocalRoute::OwnIntegrals,
+        }
+    }
+
     fn eps(&self) -> f64 {
         self.eps
     }
@@ -895,8 +916,11 @@ impl crate::local_memory::LocalMemoryModel for LocalDrpaMemory {
         s: &crate::local_memory::LocalShapes,
         plan: &mut ferric_core::memory::plan::MemoryPlan,
     ) -> String {
-        if self.eps != 0.0 {
-            return "eps-pattern Riccati solve (charged by the solve)".into();
+        if !self.full_pattern() {
+            return "pattern-sized Riccati solve (charged by the solve)".into();
+        }
+        if self.direct.is_some() {
+            crate::local_memory::reserve_own_full_pattern(plan, s);
         }
         plan.reserve_sized(
             "exact Riccati working sets and DIIS history",

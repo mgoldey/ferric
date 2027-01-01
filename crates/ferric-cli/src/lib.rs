@@ -6743,6 +6743,7 @@ fn local_drpa_memory(
     Ok(Box::new(ferric_mp2::drpa_amplitude::LocalDrpaMemory {
         eps: model.smallest_eps(),
         diis: Some(diis),
+        direct: None,
     }))
 }
 

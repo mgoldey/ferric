@@ -49,3 +49,27 @@ def test_the_direct_route_agrees_on_a_small_molecule(water):
 def test_eps_without_local_is_refused(water):
     with pytest.raises(ValueError):
         ferric.run_ccd(*water, eps=1e-3)
+
+
+def test_the_direct_maps_are_recorded_and_not_graded(water):
+    """They stay active at eps = 0, so the canonical evidence does not cover them."""
+    in_core = _run(water, eps=0.0).certificate
+    direct = _run(water, eps=0.0, integral_direct=True).certificate
+    assert in_core["grade"] != direct["grade"]
+    assert direct["grade"] == "ungraded"
+    (maps,) = [a for a in direct["approximations"] if a["name"] == "integral-direct"]
+    assert "aux_radius = 10" in maps["detail"] and "virt_radius = 20" in maps["detail"]
+
+
+def test_direct_drpa_is_not_charged_for_the_global_factor():
+    """A budget between what the two routes hold: the in-core route is refused,
+    the direct one runs."""
+    mol = ferric.Molecule.from_xyz(str(WATER.with_name("alkane_4.xyz")))
+    sets = ferric.BasisSet.bundled("6-31g"), ferric.BasisSet.bundled("cc-pvdz-ri")
+    kw = dict(local="amplitude-threshold", eps=1e-2)
+    free = ferric.run_drpa(mol, *sets, integral_direct=True, **kw)
+    tight = dict(memory_budget_gb=0.003, **kw)
+    with pytest.raises(MemoryError):
+        ferric.run_drpa(mol, *sets, **tight)
+    got = ferric.run_drpa(mol, *sets, integral_direct=True, **tight)
+    assert got["e_corr"] == pytest.approx(free["e_corr"], abs=1e-9)

@@ -144,6 +144,20 @@ pub fn exact_ragged_bytes(no: usize, nv: usize) -> usize {
     pairs.saturating_mul(nv2.saturating_mul(8 + 1).saturating_add(6 * 8 * nv))
 }
 
+/// The full ε = 0 pair space, for a method on
+/// [`LocalRoute::OwnIntegrals`] whose maps keep every element (no virtual
+/// radius, no pair gate); the other routes have it from
+/// [`local_memory_plan`].
+pub fn reserve_own_full_pattern(plan: &mut MemoryPlan, s: &LocalShapes) {
+    plan.reserve_sized(
+        "full eps = 0 ragged pair space",
+        exact_ragged_bytes(s.no, s.nv),
+        1,
+        Lifetime::Resident,
+        1,
+    );
+}
+
 /// The plan of `model`'s smallest tier on `s`, against `budget_bytes`: the
 /// shared planes of its route, then the method's own.
 pub fn local_memory_plan(
@@ -177,13 +191,7 @@ pub fn local_memory_plan(
             Lifetime::Resident,
         );
         if model.eps() == 0.0 {
-            plan.reserve_sized(
-                "full eps = 0 ragged pair space",
-                exact_ragged_bytes(no, nv),
-                1,
-                Lifetime::Resident,
-                1,
-            );
+            reserve_own_full_pattern(&mut plan, s);
         }
     }
     if route == LocalRoute::GlobalFactor {

@@ -53,7 +53,7 @@ use ndarray::Array2;
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
-use ferric_core::memory::pool::try_reserve_global;
+use ferric_core::memory::pool::{try_reserve_global, Reservation as PoolReservation};
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -65,13 +65,15 @@ use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
 use ferric_mp2::ladders::{apply_ladders_into, PpSource};
 use ferric_mp2::lmp2_amplitude::{
     assemble_basis, assemble_ragged_direct_aux, checked_vvhv, localized_spaces_lambda,
-    AmplitudeLmp2Config, VvHv, FOCK_SCREEN_KAPPA_DEFAULT,
+    AmplitudeLmp2Config, LocalizedSpaces, VvHv, FOCK_SCREEN_KAPPA_DEFAULT,
 };
 use ferric_mp2::lmp2_direct::{
     assemble_boo_direct, assemble_pp_fitted_direct, assemble_ragged_direct_local_screened,
-    DirectConfig, DirectStats, OoGram, PpFitted,
+    boo_direct_bytes, pp_fitted_bytes, DirectBytes, DirectConfig, DirectStats, OoGram, PpFitted,
 };
-use ferric_mp2::local_memory::{local_memory_check, LocalMemoryModel, LocalShapes};
+use ferric_mp2::local_memory::{
+    local_memory_check, reserve_own_full_pattern, LocalMemoryModel, LocalRoute, LocalShapes,
+};
 use ferric_mp2::pair_product::{check_system, PairProduct, Parity};
 use ferric_mp2::ragged::{kept_fraction, pcg_place, solve_bytes_at, solve_ragged_into, Ragged};
 
@@ -317,6 +319,124 @@ fn linlccd_memory_check(
     local_memory_check("amplitude LinLCCD", &model, &s, cfg.eri3_budget_bytes).map(drop)
 }
 
+/// The early memory check of an integral-direct local CC run
+/// ([`ferric_mp2::local_memory::local_memory_check`]), before the localization
+/// and the strips. The direct route builds no global RI factor, and its pair
+/// space is known from the shapes only at ε = 0 with maps that keep every
+/// element (no virtual radius, no pair gate).
+pub(crate) struct DirectEarly {
+    /// What the solve holds beside the pair blocks on the full pattern.
+    iteration_bytes: usize,
+}
+
+impl DirectEarly {
+    pub(crate) fn check(
+        who: &str,
+        (mol, dfbs, rhf): (&Molecule, &PreparedBasis, &ScfResult),
+        (eps, frozen_core, budget): (f64, usize, Option<usize>),
+        (dcfg, gate): (&DirectConfig, Option<f64>),
+        iteration: impl FnOnce(&LocalShapes) -> usize,
+    ) -> Result<(), FerricError> {
+        // any other pattern is known only once the strips are built, and those
+        // run over the budget rather than stop
+        if eps != 0.0 || dcfg.virt_radius_bohr.is_some() || gate.is_some() {
+            return Ok(());
+        }
+        let s = LocalShapes::of_reference(mol, rhf, dfbs.nbasis(), frozen_core)?;
+        let model = DirectEarly {
+            iteration_bytes: iteration(&s),
+        };
+        local_memory_check(who, &model, &s, budget).map(drop)
+    }
+}
+
+impl LocalMemoryModel for DirectEarly {
+    fn route(&self) -> LocalRoute {
+        LocalRoute::OwnIntegrals
+    }
+
+    fn eps(&self) -> f64 {
+        0.0
+    }
+
+    fn reserve_minimum(&self, s: &LocalShapes, plan: &mut MemoryPlan) -> String {
+        reserve_own_full_pattern(plan, s);
+        plan.reserve(
+            "amplitude iteration on the full pattern",
+            self.iteration_bytes / 8,
+            Lifetime::Transient,
+        );
+        "the full integral-direct pattern".into()
+    }
+}
+
+/// The integral-direct ladder tensors a run is about to build beside the pair
+/// blocks of `rg`, and what its solve holds.
+pub(crate) struct DirectLadders<'a> {
+    pub(crate) system: (&'a Molecule, &'a PreparedBasis, &'a PreparedBasis),
+    pub(crate) spaces: &'a LocalizedSpaces,
+    pub(crate) rg: &'a Ragged,
+    /// The maps, under the run's cutoff ([`DirectConfig::under`]).
+    pub(crate) dcfg: &'a DirectConfig,
+    /// The hole-hole Gram, at this ε and pair gate.
+    pub(crate) hole_hole: Option<(f64, Option<f64>)>,
+    /// The particle-particle factors; `true` with each pair's `(ia|jb)` and
+    /// `(ij|ab)` (local CCD).
+    pub(crate) particle_particle: Option<bool>,
+    /// What the solve holds beside these and the pair blocks.
+    pub(crate) iteration_bytes: usize,
+}
+
+impl DirectLadders<'_> {
+    /// Declare everything on `plan`, check it, and debit the pool. Returns the
+    /// maps to build with, their scratch narrowed to what the budget leaves
+    /// beside the tensors that stay.
+    pub(crate) fn admit(
+        &self,
+        plan: MemoryPlan,
+    ) -> Result<(DirectConfig, PoolReservation), FerricError> {
+        let (_, obs, dfbs) = self.system;
+        let hh = self
+            .hole_hole
+            .map_or_else(DirectBytes::default, |(eps, gate)| {
+                boo_direct_bytes(obs, dfbs, self.spaces, eps, gate, self.dcfg)
+            });
+        let pp = self
+            .particle_particle
+            .map_or_else(DirectBytes::default, |with_occupied| {
+                pp_fitted_bytes(self.system, self.spaces, self.rg, self.dcfg, with_occupied)
+            });
+        let mut plan = plan;
+        let mut resident = 0usize;
+        for (label, bytes) in [
+            ("ragged pair blocks", self.rg.heap_bytes()),
+            ("hole-hole Gram", hh.stored),
+            ("particle-particle factors of the pair fits", pp.stored),
+        ] {
+            resident = resident.saturating_add(bytes);
+            plan.reserve(label, bytes.div_ceil(8), Lifetime::Resident);
+        }
+        for (label, bytes) in [
+            ("building the hole-hole Gram", hh.build),
+            ("fitting one aux domain", pp.build),
+            (
+                "amplitude iteration",
+                self.iteration_bytes.saturating_add(pp.apply),
+            ),
+        ] {
+            plan.reserve(label, bytes.div_ceil(8), Lifetime::Transient);
+        }
+        if let Some(pool) = ferric_core::memory::pool::global() {
+            plan = plan.with_pool(&pool);
+        }
+        let charge = plan.commit()?;
+        let mut dcfg = self.dcfg.clone();
+        let left = plan.budget_bytes().saturating_sub(resident);
+        dcfg.scratch_budget_bytes = dcfg.scratch_budget_bytes.min(left);
+        Ok((dcfg, charge))
+    }
+}
+
 /// Mutation-test entry point.
 #[allow(clippy::too_many_arguments)]
 pub fn amplitude_linlccd_with_virtuals(
@@ -547,6 +667,53 @@ pub fn amplitude_linlccd_direct(
     amplitude_linlccd_direct_with_virtuals(mol, obs, dfbs, op, rhf, cfg, dcfg, variant, &vvhv)
 }
 
+/// The ladders of a direct local LinLCCD run on `rg`: the hole-hole Gram and,
+/// for `Full`, the fitted particle-particle factors, refused before either is
+/// built when they do not fit the budget. `DriversOnly` builds none.
+fn direct_ladders(
+    (mol, obs, dfbs, op): (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
+    spaces: &LocalizedSpaces,
+    rg: &Ragged,
+    cfg: &AmplitudeLinLccdConfig,
+    under: &DirectConfig,
+    variant: LadderVariant,
+) -> Result<(Option<OoGram>, Option<PpFitted>), FerricError> {
+    if matches!(variant, LadderVariant::DriversOnly) {
+        return Ok((None, None));
+    }
+    let floor = cfg.cutoff()?.floor();
+    let plan = MemoryPlan::resolve(
+        cfg.eri3_budget_bytes,
+        format!(
+            "direct amplitude LinLCCD {variant:?} (no={}, nv={}, naux={})",
+            spaces.no,
+            spaces.nv,
+            dfbs.nbasis()
+        ),
+    );
+    // held only while the tensors are built: the solve swaps the charge for
+    // its own, as on the in-core path
+    let (built, _charge) = DirectLadders {
+        system: (mol, obs, dfbs),
+        spaces,
+        rg,
+        dcfg: under,
+        hole_hole: Some((floor, cfg.pair_gate_cal)),
+        particle_particle: variant.needs_vvvv_pub().then_some(false),
+        iteration_bytes: 0,
+    }
+    .admit(plan)?;
+    let oo = assemble_boo_direct(obs, dfbs, op, spaces, floor, cfg.pair_gate_cal, &built)?;
+    // Full tier: domain-FITTED pp factors — ported on the
+    // strength of the Phase-1 PSD measurement
+    // (scripts/queue/proto_linlccd_pp_psd.py); see PpFitted's doc for the license.
+    let pp = variant
+        .needs_vvvv_pub()
+        .then(|| assemble_pp_fitted_direct(mol, obs, dfbs, op, spaces, rg, &built))
+        .transpose()?;
+    Ok((Some(oo), pp))
+}
+
 /// [`amplitude_linlccd_direct`] with a caller-supplied virtual space (the
 /// mutation-test entry point, mirroring the global path).
 #[allow(clippy::too_many_arguments)]
@@ -562,6 +729,13 @@ pub fn amplitude_linlccd_direct_with_virtuals(
     vvhv: &VvHv,
 ) -> Result<(AmplitudeLinLccdResult, DirectStats), FerricError> {
     let cut = cfg.cutoff()?;
+    DirectEarly::check(
+        "direct amplitude LinLCCD",
+        (mol, dfbs, rhf),
+        (cfg.eps, cfg.frozen_core, cfg.eri3_budget_bytes),
+        (dcfg, cfg.pair_gate_cal),
+        |_| 0,
+    )?;
     let lambda = cfg.assembly_config().lambda_boys_spec();
     let spaces = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, lambda)?;
     let (rg, _n_gated, dstats) = assemble_ragged_direct_local_screened(
@@ -577,35 +751,8 @@ pub fn amplitude_linlccd_direct_with_virtuals(
         cfg.fock_screen,
         cfg.eri3_budget_bytes,
     )?;
-    let oo = if matches!(variant, LadderVariant::DriversOnly) {
-        None
-    } else {
-        Some(assemble_boo_direct(
-            obs,
-            dfbs,
-            op,
-            &spaces,
-            cut.floor(),
-            cfg.pair_gate_cal,
-            &dcfg.under(cut),
-        )?)
-    };
-    // Full tier: domain-FITTED pp factors — ported on the
-    // strength of the Phase-1 PSD measurement
-    // (scripts/queue/proto_linlccd_pp_psd.py); see PpFitted's doc for the license.
-    let pp_factors: Option<PpFitted> = if variant.needs_vvvv_pub() {
-        Some(assemble_pp_fitted_direct(
-            mol,
-            obs,
-            dfbs,
-            op,
-            &spaces,
-            &rg,
-            &dcfg.under(cut),
-        )?)
-    } else {
-        None
-    };
+    let system = (mol, obs, dfbs, op);
+    let (oo, pp_factors) = direct_ladders(system, &spaces, &rg, cfg, &dcfg.under(cut), variant)?;
     let pp = match &pp_factors {
         Some(f) => PpSource::Fitted(f),
         None => PpSource::None,

@@ -5,6 +5,7 @@ use ferric_cc::ccd::ccd;
 use ferric_cc::ccd_amplitude::{amplitude_ccd, amplitude_ccd_direct_on, AmplitudeCcdConfig};
 use ferric_cc::CcConfig;
 use ferric_core::basis;
+use ferric_core::error::FerricError;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -197,4 +198,46 @@ fn the_production_maps_change_the_energy_little() {
     );
     println!("direct - in-core at eps 1e-4: {:.2e} Ha", got - want);
     assert!((got - want).abs() < 1e-3, "{got:.10} vs {want:.10}");
+}
+
+/// At ε = 0 the pattern holds every amplitude, so both routes know the size
+/// of the iteration from the shapes: a budget that holds the integrals and
+/// not the iteration is refused before the localization and any pair block.
+#[test]
+fn a_full_pattern_over_budget_is_refused_before_the_localization() {
+    let su = setup("water.xyz", "6-31g");
+    let cfg = |memory_budget_bytes| AmplitudeCcdConfig {
+        eps: 0.0,
+        memory_budget_bytes,
+        ..Default::default()
+    };
+    let (in_core, direct_run) = (
+        |b| {
+            let op = Operator::coulomb();
+            let cfg = cfg(b);
+            amplitude_ccd(&su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, &cfg)
+                .map(|r| r.e_corr)
+        },
+        |b| {
+            let sys = PreparedSystem::new(su.mol.clone(), &su.obs_bs).unwrap();
+            let aux_bs = basis::bundled("cc-pvdz-ri").unwrap();
+            let aux = sys.prepare_aux(&aux_bs).unwrap();
+            amplitude_ccd_direct_on(&aux, &su.rhf, &cfg(b), &DirectConfig::default())
+                .map(|r| r.e_corr)
+        },
+    );
+    type Run<'a> = &'a dyn Fn(Option<usize>) -> Result<f64, FerricError>;
+    // 300 kB holds the RI factor and metric in core; 100 kB the pair blocks
+    for (run, budget) in [(&in_core as Run, 300_000), (&direct_run as Run, 100_000)] {
+        let msg = match run(Some(budget)) {
+            Err(e @ FerricError::MemoryExhausted(_)) => e.to_string(),
+            other => panic!("expected a memory refusal, got {other:?}"),
+        };
+        assert!(
+            msg.contains("amplitude CCD local:") && msg.contains("refused before the localization"),
+            "{msg}"
+        );
+        let (roomy, unset) = (run(Some(1 << 30)).unwrap(), run(None).unwrap());
+        assert!((roomy - unset).abs() < 1e-12, "{roomy} vs {unset}");
+    }
 }

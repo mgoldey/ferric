@@ -20,6 +20,7 @@ use ferric_cc::linlccd_amplitude::{
 };
 use ferric_cc::CcConfig;
 use ferric_core::basis;
+use ferric_core::error::FerricError;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -728,4 +729,62 @@ fn the_shared_pp_factors_apply_the_ladder_of_each_pair() {
     );
     assert!(d_global < 1e-9, "shared factors vs global: {d_global:.2e}");
     assert!(d_alone < 1e-10, "shared vs pair alone: {d_alone:.2e}");
+}
+
+/// The direct ladders are checked before they are built: at ε > 0, where the
+/// early check knows no pattern, and at ε = 0, where the shapes give the full
+/// one and the refusal comes before the localization.
+#[test]
+fn direct_linlccd_over_budget_is_refused() {
+    let su = setup("alkane_4.xyz");
+    let op = Operator::coulomb();
+    for (eps, who) in [
+        (1e-3, "direct amplitude LinLCCD Full"),
+        (0.0, "refused before the localization"),
+    ] {
+        let run = |eri3_budget_bytes| {
+            let cfg = AmplitudeLinLccdConfig {
+                eps,
+                frozen_core: 4,
+                eri3_budget_bytes,
+                ..Default::default()
+            };
+            let v = LadderVariant::Full;
+            let maps = trivial_maps();
+            amplitude_linlccd_direct(
+                &su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, &cfg, &maps, v,
+            )
+            .map(|(r, _)| r.e_corr)
+        };
+        let msg = match run(Some(100_000)) {
+            Err(e @ FerricError::MemoryExhausted(_)) => e.to_string(),
+            other => panic!("eps {eps:e}: expected a memory refusal, got {other:?}"),
+        };
+        assert!(msg.contains(who), "eps {eps:e}: {msg}");
+        let (roomy, unset) = (run(Some(1 << 32)).unwrap(), run(None).unwrap());
+        assert!((roomy - unset).abs() < 1e-12, "{roomy} vs {unset}");
+    }
+}
+
+/// The estimate the direct ladders are admitted on is what they store.
+#[test]
+fn the_pp_estimate_is_what_the_factors_hold() {
+    use ferric_mp2::lmp2_direct::{
+        assemble_pp_fitted_direct, assemble_ragged_direct_local, pp_fitted_bytes,
+    };
+    let su = setup("alkane_4.xyz");
+    let vvhv = build_vvhv(&su.mol, &su.obs, &su.obs_bs, &su.rhf).unwrap();
+    let spaces = localized_spaces(&su.mol, &su.obs, &su.rhf, 4, &vvhv).unwrap();
+    let op = Operator::coulomb();
+    let maps = DirectConfig::production();
+    let (rg, _, _) = assemble_ragged_direct_local(
+        &su.mol, &su.obs, &su.dfbs, op, &spaces, 1e-3, 1.0, None, &maps,
+    )
+    .unwrap();
+    let system = (&su.mol, &su.obs, &su.dfbs);
+    let bytes = pp_fitted_bytes(system, &spaces, &rg, &maps, false);
+    let pp = assemble_pp_fitted_direct(&su.mol, &su.obs, &su.dfbs, op, &spaces, &rg, &maps);
+    assert_eq!(bytes.stored, pp.unwrap().heap_bytes());
+    assert!(bytes.build > 0 && bytes.apply > 0, "{bytes:?}");
+    assert!(pp_fitted_bytes(system, &spaces, &rg, &maps, true).build > bytes.build);
 }
