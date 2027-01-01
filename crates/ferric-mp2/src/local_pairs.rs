@@ -544,7 +544,10 @@ impl PairSystem {
                 t1 += 1;
             }
             let held = |(_, g): &(usize, Array2<f64>)| 8 * g.len();
-            let made = gram_tiles(&tasks[t0..t1], (nv, b.nrows(), 1), held, |blk| {
+            // without the mirrors, which are made after the products
+            let most_held = |blk: &[(usize, usize)]| 8 * elems(blk) / 2;
+            let shape = (nv, b.nrows(), 1);
+            let made = gram_tiles(&tasks[t0..t1], shape, (held, most_held), |blk| {
                 let cands: Vec<&[usize]> = blk.iter().map(dom).collect();
                 with_pair_grams(b, blk, &cands, nv, 1.0, None, |k, cand, gram, _| {
                     let p = self.index[&k];

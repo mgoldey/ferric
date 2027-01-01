@@ -372,6 +372,17 @@ impl PairBlock {
             + f * self.held_elems()
             + self.shift_bytes()
     }
+
+    /// The most [`PairBlock::heap_bytes`] a block on `nc` candidates of `nv`
+    /// virtuals can hold; with a `smooth` cutoff every element may have a shift.
+    pub(crate) fn most_heap_bytes(nc: usize, nv: usize, smooth: bool) -> usize {
+        let (us, f) = (std::mem::size_of::<usize>(), std::mem::size_of::<f64>());
+        let shifts = if smooth { nc * (nc + 1) / 2 } else { 0 };
+        nc * nc * (f + 1)
+            + shifts * std::mem::size_of::<(u32, f64)>()
+            + 2 * nc * (us + f)
+            + 2 * nv * us
+    }
 }
 
 impl Ragged {

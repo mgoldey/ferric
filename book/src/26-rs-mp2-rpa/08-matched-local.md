@@ -313,8 +313,8 @@ with $\mathcal S$. Hard virtuals of nearly equal energy share their weights as i
 section @sec:lmp2-smooth-cutoff-near-levels. The Fock-propagated screen and the
 gate on the occupied couplings are not used: the mask reads the bare integrals.
 
-**The error is still second order.** On the elements with $w > 0$,
-multiply (@eq:matched-local-switch) by $W^{-1}$:
+**The error is second order in the amplitudes below the cutoff.** On the
+elements with $w > 0$, multiply (@eq:matched-local-switch) by $W^{-1}$:
 
 $$ \big(\mathcal A + \Pi\big)\,t_x(W) = J_x, \qquad \Pi = \frac{1 - W^2}{W^2}\,\mathcal D \ge 0 . $$
 
@@ -328,7 +328,18 @@ $$ E^{\mathrm{lr\text{-}rings}}_c(W) - E^{\mathrm{lr\text{-}rings}}_c = 2\,\lang
 
 $$ \langle J_x, \mathcal G_W J_x\rangle = \lVert t_x - t_x(W)\rVert_{\mathcal A}^2 + \langle t_x(W), \Pi\,t_x(W)\rangle . $$
 
-The second term is new. It is the price of the partial weights. For each
+The second term is new. It is the price of the partial weights, and it is linear
+in the missing amplitude $t_x - t_x(W)$: with one element and
+$\mathcal A = \mathcal D = J_x = 1$, both the missing amplitude and the left side are
+$1 - w^2$. What is small is the partial amplitude itself. Let $D$ be the
+elements with $w < 1$. $\Pi$ is zero on the others, so the left side is at most
+that of the sharp mask that drops $D$, and
+
+$$ \langle J_x, \mathcal G_W J_x\rangle \le \lVert t_{x,D}\rVert_{\mathcal A}^2 . $$
+
+By the Cauchy–Schwarz inequality for $\mathcal G_W$ every term of
+(@eq:matched-local-switch-error) is then of second order in the exact amplitudes
+on $D$. For each
 operator $x$ alone the left side is at most that of the sharp mask at the same
 $\epsilon$, which has $w = 0$ wherever the switch has $w < 1$: the switch keeps
 the elements between $\epsilon/\rho$ and $\epsilon$ in part. (Weights shared by
@@ -336,16 +347,18 @@ hard virtuals of nearly equal energy can make small exceptions.) The matched err
 (@eq:matched-local-switch-error) is a combination of such terms with both signs,
 so the same does not follow for it.
 
-Both energies are evaluated in the Hylleraas form
-$\langle t, 2J_x - (\mathcal A + \Pi)\,t\rangle$, so an unconverged $t$ enters
-squared. The preconditioner is the shifted denominator, as in local MP2.
+The error of the solver is another matter. Both energies are evaluated in the
+Hylleraas form $\langle t, 2J_x - (\mathcal A + \Pi)\,t\rangle$, so an unconverged $t$ enters
+with the square of its distance from $t_x(W)$. The preconditioner is the shifted
+denominator, as in local MP2.
 
 > **Verified equation @eq:matched-local-switch-error** · the error and the smoothness of the switched cutoff
 >
 > On the model with a third of the elements off and a third partial, the
 > energies from (@eq:matched-local-switch) differ from the exact ones by the
 > right-hand side, $\mathcal G_W$ has the stated properties, and the elements
-> with weight 0 have $y = 0$ exactly. The second line holds, and weights of 0
+> with weight 0 have $y = 0$ exactly. The second line and the bound by $t_{x,D}$
+> hold, the error of one element is $1 - w^2$ in symbols, and weights of 0
 > and 1 give the amplitudes on the kept set. The ends of $s$ are symbolic. When
 > one exchange couple passes the threshold, the energy of the hard cutoff jumps
 > by an amount that does not depend on the distance $\delta$ to the threshold,
@@ -364,6 +377,13 @@ squared. The preconditioner is the shifted denominator, as in local MP2.
 The weights remove the steps that the cutoff makes. They do not remove a step
 of the localized orbitals themselves, where two localizations of one molecule
 are equally good and the orbitals jump from one to the other.
+
+Nor do they remove a step of the hard virtuals where these are picked by rank.
+That happens when the SCF dropped linearly dependent functions, and when the
+fixed hard functions of the atoms cannot be built or are linearly dependent in
+the molecule (section @sec:amplitude-lmp2-hard-virtuals). Two functions can then
+change rank along a path, and the energy at $\epsilon > 0$ can step whatever the weights.
+The run prints a warning.
 
 ## What is proven and what is not {#matched-local-proven}
 

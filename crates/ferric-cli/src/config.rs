@@ -2269,7 +2269,6 @@ impl LocalCfg {
                 ("cg_energy_target", self.cg_energy_target.is_some()),
                 ("mask_certificate", self.mask_certificate.is_some()),
                 ("subtraction", self.subtraction.is_some()),
-                ("switch_ratio", self.switch_ratio.is_some()),
             ]
             .into_iter()
             .filter_map(|(k, set)| set.then_some(k))
@@ -9236,7 +9235,9 @@ mod compat_guard_tests {
             }
             let c = cfg(kind, "energy", "[local]\nswitch_ratio = 2.0\n");
             let e = c.validate_local().unwrap_err();
-            assert!(e.contains("switch_ratio"), "{kind}: {e}");
+            // one key, named once and in the singular
+            assert!(e.contains("[local] switch_ratio set with"), "{kind}: {e}");
+            assert!(e.ends_with("or remove the key"), "{kind}: {e}");
         }
     }
 

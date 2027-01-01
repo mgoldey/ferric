@@ -57,14 +57,17 @@ Checks (each prints "FAIL [<name>]" when it fails; exit status nonzero):
                         gives the matched error 2 <J_s, G_w (J_C + J_l)> -
                         <S J_C, G_w J_C>; where w = 0, y = 0.
   16 [switch-order]     <J, G_w J> = |t - t_w|_A^2 + <t_w, P t_w>, P = (1 - w^2)
-                        w^-2 D: second order in what the weights remove; w in
-                        {0, 1} is the Galerkin inverse of check 1.
+                        w^-2 D: linear in t - t_w (1 - w^2 for one element with
+                        A = D = J = 1), and at most |t_D|_A^2, t_D the exact
+                        amplitude where w < 1; w in {0, 1} is the Galerkin
+                        inverse of check 1.
   17 [switch-smooth]    sympy: s(u) = u^3 (10 - 15 u + 6 u^2) meets 0 and 1 with
                         two zero derivatives; numpy, with the weights of the
                         code (whole from eps on, gone at eps / ratio): where one
                         exchange couple passes eps, the hard cutoff jumps by a
                         fixed amount and the smooth energy changes by O(delta),
-                        and so it does at eps / ratio.
+                        and so it does where the power mean of the couple passes
+                        eps / ratio and its weight leaves 0.
 
 Independent routes: canonical closed-form sums (3), dense inverses of A for the
 energies against the error forms (4, 6, 11, 12), rescaled exact solutions (7,
@@ -481,11 +484,16 @@ def smoothstep(u):
     return u**3 * (10 - 15 * u + 6 * u**2)
 
 
-def switch_weights(c, eps, ratio):
-    """1 where the larger of |c| and |swap(c)| is >= eps, 0 where it is <=
-    eps / ratio: the weight of `ferric_mp2::cutoff::Cutoff` (book 13.7)."""
+def couple_mean(c, ratio):
+    """The power mean of |c| and |swap(c)| that the weight reads, and its power."""
     p = 8.0 if ratio >= 2.0 else 8.0 * np.log(2.0) / np.log(ratio)
-    m = (0.5 * (np.abs(c) ** p + np.abs(swap(c)) ** p)) ** (1.0 / p)
+    return (0.5 * (np.abs(c) ** p + np.abs(swap(c)) ** p)) ** (1.0 / p), p
+
+
+def switch_weights(c, eps, ratio):
+    """1 where the larger of |c| and |swap(c)| is >= eps, 0 where their power
+    mean is <= eps / ratio: the weight of `ferric_mp2::cutoff::Cutoff` (book 13.7)."""
+    m, p = couple_mean(c, ratio)
     u = np.log(ratio * m / eps) / (np.log(ratio) - np.log(2.0) / p)
     return smoothstep(np.clip(u, 0.0, 1.0))
 
@@ -532,10 +540,16 @@ def switch_checks(m):
     want = (t - tw) @ m.a @ (t - tw) + penalty
     keep = truncated(m)[1]
     plain, _ = switched_inverse(m, keep.astype(float))
+    below = np.where(w < 1.0, t, 0.0)  # the exact amplitude below the cutoff
+    # one element, A = D = J = 1: t_w = w y, and the error is J (t - t_w)
+    w1, y1 = sp.symbols("w y", positive=True)
+    one_y = sp.solve(w1 * w1 * y1 + (1 - w1**2) * y1 - w1, y1)[0]
     check(
         "switch-order",
         penalty > 1e-9
         and close(m.c @ g @ m.c, want, 1e-10)
+        and m.c @ g @ m.c <= below @ m.a @ below
+        and sp.expand(1 - w1 * one_y - (1 - w1**2)) == 0
         and np.abs(plain @ m.c - m.galerkin(m.c, keep)).max() < 1e-12,
         f"{m.c @ g @ m.c:.10e} vs {want:.10e}",
     )
@@ -554,25 +568,34 @@ def switch_checks(m):
     for q in ((i, j, a, bb), (i, j, bb, a), (j, i, bb, a), (j, i, a, bb)):
         one[q] = True
     one = one.ravel()
-    level = np.maximum(np.abs(m.c), np.abs(swap(m.c)))[one][0]
-    assert level > 0.0
+    # the hard cutoff reads the larger of the two, the switch their power mean
+    whole_at = eps / np.maximum(np.abs(m.c), np.abs(swap(m.c)))[one][0]
+    gone_at = eps / ratio / couple_mean(m.c, ratio)[0][one][0]
+    assert whole_at > 0.0 and gone_at > 0.0
+
+    def couple_weight(scale):
+        return switch_weights(np.where(one, m.c * scale, m.c), eps, ratio)[one]
 
     def energies(scale):
-        c = np.where(one, m.c * scale * eps / level, m.c)
-        lr = np.where(one, m.l * scale * eps / level, m.l)
+        c = np.where(one, m.c * scale, m.c)
+        lr = np.where(one, m.l * scale, m.l)
         whole = m.matched(everything, c, lr)
         size = np.maximum(np.abs(c), np.abs(swap(c)))
         hard = m.matched(size > eps, c, lr) - whole
         return hard, switched_matched(m, switch_weights(c, eps, ratio), c, lr) - whole
 
-    steps = []
+    steps, crossed = [], True
     for h in (1e-3, 1e-4):
-        (h0, s0), (h1, s1) = energies(1.0 - h), energies(1.0 + h)
-        (_, t0), (_, t1) = energies((1.0 - h) / ratio), energies((1.0 + h) / ratio)
+        lo, hi = 1.0 - h, 1.0 + h
+        (h0, s0), (h1, s1) = energies(lo * whole_at), energies(hi * whole_at)
+        (_, t0), (_, t1) = energies(lo * gone_at), energies(hi * gone_at)
+        crossed = crossed and not couple_weight(lo * gone_at).any()
+        crossed = crossed and (couple_weight(hi * gone_at) > 0.0).all()
         steps.append((abs(h1 - h0), max(abs(s1 - s0), abs(t1 - t0))))
     check(
         "switch-smooth",
         ends == [0, 1, 0, 0, 0, 0]
+        and crossed
         and close(steps[1][0], steps[0][0], 0.1)
         and steps[1][1] < 0.2 * steps[0][1]
         and steps[1][1] < 1e-2 * steps[1][0],
