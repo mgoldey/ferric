@@ -713,7 +713,7 @@ pub fn amplitude_linlccd_direct_on(
 /// rows + GLOBAL whitening, so the hh matvec stays the exact Gram the
 /// proof-notebook license requires). `Full` adds the pp ladder as
 /// domain-FITTED factors, one per pair aux domain
-/// ([`assemble_pp_fitted_direct`]) — that
+/// ([`assemble_pp_fitted_direct_at`]) — that
 /// block's SPD contract is the MEASURED one from the Phase-1 prototype
 /// (scripts/queue/proto_linlccd_pp_psd.py),
 /// not a Gram identity: re-run the measurement before extending it to new

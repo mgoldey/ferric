@@ -1252,7 +1252,7 @@ pub fn amplitude_drpa_direct_on(
 /// [`amplitude_drpa`]: the global (naux, no·nv) B tensor and the N⁵
 /// whitening GEMM are never formed. Builds the shared [`localized_spaces_lambda`]
 /// front end, assembles B = 2 (ia|jb) via per-occupied sparse strips
-/// ([`assemble_ragged_direct_local_screened`], scale = 2.0 — the Eq-8 mask acts on
+/// (`assemble_ragged_direct_local_refusing`, scale = 2.0 — the Eq-8 mask acts on
 /// the SCALED integrals exactly as the global-B path), then runs the
 /// UNCHANGED masked Riccati fixed point (`riccati_masked_solve` — private,
 /// so a code span, not a doc link; shared

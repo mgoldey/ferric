@@ -3927,7 +3927,7 @@ struct PpPair {
 impl PpFitted {
     /// `(ac|bd)` of stored pair `p`, rows `(a, c)`, columns `(b, d)`. On disk
     /// this reads the pair's group; the ladder reads whole panels
-    /// ([`Self::for_each_batch`]).
+    /// (`for_each_batch`).
     ///
     /// # Errors
     ///

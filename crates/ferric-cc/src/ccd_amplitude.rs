@@ -329,7 +329,7 @@ struct Integrals<'a> {
 /// 3-index tensors are never formed. The pattern and the driver come from the
 /// per-occupied strips of direct local MP2, `(ik|jl)` from the direct
 /// occupied pass, and each pair's `(ia|jb)`, `(ij|ab)` and `(ac|bd)` from a fit
-/// in its aux domain ([`assemble_ccd_fitted_direct`]). The fit is a second
+/// in its aux domain ([`assemble_ccd_fitted_direct_at`]). The fit is a second
 /// approximation, set by `dcfg`.
 ///
 /// # Errors
