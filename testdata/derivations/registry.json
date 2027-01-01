@@ -2203,6 +2203,14 @@
         "scripts/cc_local_ccd_sympy.py"
       ]
     },
+    "ccsd-local": {
+      "book": [
+        "book/src/16-coupled-cluster/14-local-ccsd.md#local-ccsd-equations"
+      ],
+      "scripts": [
+        "scripts/cc_local_ccsd_sympy.py"
+      ]
+    },
     "linlccd-local": {
       "book": [
         "book/src/16-coupled-cluster/07-local-cc.md#local-cc-amplitude-threshold-linlccd",
