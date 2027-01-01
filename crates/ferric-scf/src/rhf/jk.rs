@@ -71,7 +71,7 @@ pub(super) struct RhfJk<'a> {
     pub(super) xc_contrib: Option<Box<dyn ferric_dft::xc_trait::XcContribution>>,
     inj_jk: Option<(Box<dyn JBuilder + 'a>, Box<dyn KBuilder + 'a>)>,
     pub(super) inj_xc: Option<Box<dyn XcBuilder + 'a>>,
-    /// See `inj_k_consumed` in [`solve_rhf_impl`].
+    /// See `inj_k_consumed` in [`solve_rhf_impl`](super::solve_rhf_impl).
     inj_k_consumed: bool,
     pub(super) df_j: Option<crate::split_rij::RiJ<'a>>,
     pub(super) df_k: Option<crate::df_k::DfK<'a>>,

@@ -7,7 +7,7 @@ use ferric_core::FerricError;
 use ndarray::Array2;
 
 /// Externally built one-electron matrices, nuclear energy and J/K builders
-/// for [`solve_rhf_injected`] — the Gamma-point periodic entry (Stage 1,
+/// for [`solve_rhf_injected`](super::solve_rhf_injected) — the Gamma-point periodic entry (Stage 1,
 /// `reference/pbc/stage1-design.md` §1-2).
 ///
 /// At Gamma the periodic SCF is the molecular RHF on lattice-summed
@@ -36,7 +36,7 @@ pub struct PeriodicInjection<'a> {
     /// Kohn-Sham exchange-correlation on the caller's (periodic) grid, or
     /// `None` for Hartree-Fock. This is the ONLY way to run KS on the injected
     /// path: `RhfConfig.xc` stays a named error (it would build the MOLECULAR
-    /// Becke grid). When present [`solve_rhf_injected`] (RKS) forms
+    /// Becke grid). When present [`solve_rhf_injected`](super::solve_rhf_injected) (RKS) forms
     ///
     /// ```text
     /// F = h + J − ½·a·K + V_xc,   E = ½Tr[D(h + F_noxc)] + E_xc + V_nn,
@@ -103,7 +103,7 @@ pub trait XcBuilder {
     }
 }
 
-/// A [`RhfConfig`] field that [`solve_rhf_injected`] cannot honour, by name.
+/// A [`RhfConfig`] field that [`solve_rhf_injected`](super::solve_rhf_injected) cannot honour, by name.
 ///
 /// Every one of these reads the molecular geometry/basis (`mol`, `prep`,
 /// `bounds`) to rebuild integrals the injection is supposed to own, so
@@ -244,7 +244,7 @@ pub fn validate_injected(config: &RhfConfig) -> Result<(), InjectedConfigError> 
     Ok(())
 }
 
-/// Shape/finiteness checks shared by [`solve_rhf_injected`] and
+/// Shape/finiteness checks shared by [`solve_rhf_injected`](super::solve_rhf_injected) and
 /// [`crate::uhf::solve_uhf_injected`]: `s`/`h` must be `(n, n)` with
 /// `n = prep.nbasis()`, and `vnn` finite. `who` prefixes the message.
 pub(crate) fn check_injection_shapes(

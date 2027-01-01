@@ -361,7 +361,7 @@ pub struct RhfConfig {
     /// Hard ceiling (bytes) for the resident 3-index footprint in DfJ/DfK. When
     /// the dense `(naux,nao,nao)` tensor would exceed this, the source spills
     /// aux-blocks to disk instead of allocating in core. `0` = unset → resolved
-    /// via [`resolve_three_index_budget`] (this value, when non-zero, OVERRIDES
+    /// via [`resolve_three_index_budget`](super::resolve_three_index_budget) (this value, when non-zero, OVERRIDES
     /// the `FERRIC_MEM_BUDGET_GB` / `FERRIC_OOC_BUDGET_GB` env vars; env fills in
     /// only when this is 0; then auto-detect 0.8×RAM; then a 2 GiB fallback).
     pub three_index_budget_bytes: usize,
@@ -521,7 +521,7 @@ pub struct RhfConfig {
     /// typed error naming `screening = "csb"`.
     ///
     /// SCOPE OF THIS FIELD: read ONLY at the `link_schwarz_opt` construction
-    /// site in [`solve_rhf`] (i.e. only when `k_builder == Some(KBuilderKind::Link)`), where it
+    /// site in [`solve_rhf`](super::solve_rhf) (i.e. only when `k_builder == Some(KBuilderKind::Link)`), where it
     /// selects whether the FRESH LinK table gets an `M` or `X` table. It does
     /// NOT by itself affect the dense direct `build_jk`/`DirectJ`/`DirectK`/
     /// `DirectJK` path (the default, `k_builder` unset), nor
@@ -1019,7 +1019,7 @@ impl RhfConfig {
 /// Spellings of `df_j_aux` / `df_k_aux` that mean "do not density-fit"
 /// (conventional four-centre J/K). Compared case-insensitively after
 /// trimming. `""` is the canonical form the SCF layer reads (see
-/// `resolve_aux` in [`solve_rhf`] and `build_df_jk`).
+/// `resolve_aux` in [`solve_rhf`](super::solve_rhf) and `build_df_jk`).
 pub const DF_AUX_OFF_SPELLINGS: &[&str] = &["", "none", "off", "exact", "conventional"];
 
 /// Normalise a user-supplied `df_j_aux` / `df_k_aux` value: any spelling in
