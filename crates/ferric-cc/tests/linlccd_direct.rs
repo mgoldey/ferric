@@ -20,6 +20,7 @@ use ferric_cc::linlccd_amplitude::{
 };
 use ferric_cc::CcConfig;
 use ferric_core::basis;
+use ferric_core::error::FerricError;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -545,9 +546,8 @@ fn pp_fitted_domain_gutted_is_loud() {
     )
     .unwrap();
     let mut dmax = 0.0f64;
-    for (b, g) in base.iter().zip(&gutted) {
-        let mb = b.a_rows.dot(&b.gb);
-        let mg = g.a_rows.dot(&g.gb);
+    for p in 0..rg.pairs.len() {
+        let (mb, mg) = (base.block(p).unwrap(), gutted.block(p).unwrap());
         for (x, y) in mb.iter().zip(mg.iter()) {
             dmax = dmax.max((x - y).abs());
         }
@@ -631,4 +631,213 @@ fn the_strips_of_the_occupied_gate_follow_the_budget() {
     assert!((e - want).abs() < 1e-10, "{e} {want}");
     let said = said.expect("not recorded");
     assert!(said.contains("its strips in memory"), "{said}");
+}
+
+/// SHARED pp FACTOR ANCHOR: the pp ladder applied from the per-domain half
+/// factors equals (i) the one applied from the global whitened `B_vv` when the
+/// domain is the whole aux basis, and (ii) at a finite radius, pair by pair,
+/// the ladder of that pair fitted alone.
+#[test]
+fn the_shared_pp_factors_apply_the_ladder_of_each_pair() {
+    use ferric_mp2::ladders::{apply_ladders_into, PpSource};
+    use ferric_mp2::lmp2_direct::{assemble_pp_fitted_direct, assemble_ragged_direct_local};
+    let su = setup("alkane_4.xyz");
+    let vvhv = build_vvhv(&su.mol, &su.obs, &su.obs_bs, &su.rhf).unwrap();
+    let spaces = localized_spaces(&su.mol, &su.obs, &su.rhf, 4, &vvhv).unwrap();
+    let op = Operator::coulomb();
+    let (rg, _, _) = assemble_ragged_direct_local(
+        &su.mol,
+        &su.obs,
+        &su.dfbs,
+        op,
+        &spaces,
+        1e-3,
+        1.0,
+        None,
+        &trivial_maps(),
+    )
+    .unwrap();
+    let fit = |rg: &ferric_mp2::ragged::Ragged, radius| {
+        let maps = DirectConfig {
+            aux_radius_bohr: radius,
+            ..trivial_maps()
+        };
+        assemble_pp_fitted_direct(&su.mol, &su.obs, &su.dfbs, op, &spaces, rg, &maps).unwrap()
+    };
+    let t: Vec<_> = rg
+        .pairs
+        .iter()
+        .map(|pb| {
+            ndarray::Array2::from_shape_fn((pb.da.len(), pb.db.len()), |(a, b)| {
+                ((7 * pb.da[a] + 3 * pb.db[b] + pb.i + pb.j) as f64).sin()
+            })
+        })
+        .collect();
+    let apply = |pp: &PpSource<'_>| {
+        let mut r: Vec<_> = t.iter().map(|t| ndarray::Array2::zeros(t.dim())).collect();
+        apply_ladders_into(&rg, &t, None, pp, 0, &mut r, &mut 0).unwrap();
+        r
+    };
+    let far = |x: &[ndarray::Array2<f64>], y: &[ndarray::Array2<f64>]| {
+        x.iter()
+            .zip(y)
+            .flat_map(|(x, y)| x.iter().zip(y).map(|(x, y)| (x - y).abs()))
+            .fold(0.0, f64::max)
+    };
+
+    let eri3 = ferric_integrals::threeindex::eri3_tensor(op, &su.obs, &su.dfbs).unwrap();
+    let (naux, nv) = (su.dfbs.nbasis(), spaces.nv);
+    let mut bvv = ndarray::Array2::zeros((naux, nv * nv));
+    for p in 0..naux {
+        let ao = eri3.index_axis(ndarray::Axis(0), p);
+        let mo = spaces.c_vloc.t().dot(&ao).dot(&spaces.c_vloc);
+        bvv.row_mut(p)
+            .assign(&ndarray::Array1::from_iter(mo.iter().copied()));
+    }
+    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, &su.dfbs).unwrap();
+    let bvv = metric_inverse_sqrt(&v2c, op).unwrap().dot(&bvv);
+    let global = apply(&PpSource::GlobalWhitened { bvv_t: &bvv, nv });
+    let full = fit(&rg, 1e6);
+    let d_global = far(&apply(&PpSource::Fitted(&full)), &global);
+
+    let radius = 4.0;
+    let shared = fit(&rg, radius);
+    let together = apply(&PpSource::Fitted(&shared));
+    let domains: std::collections::BTreeSet<usize> =
+        (0..rg.pairs.len()).map(|p| shared.aux_len(p)).collect();
+    let mut d_alone = 0.0f64;
+    for (p, pb) in rg.pairs.iter().enumerate() {
+        let mut one = rg.clone();
+        one.pairs = vec![pb.clone()];
+        let alone = fit(&one, radius);
+        let diff = &shared.block(p).unwrap() - &alone.block(0).unwrap();
+        d_alone = diff.iter().fold(d_alone, |m, x| m.max(x.abs()));
+    }
+    let scale = global
+        .iter()
+        .flatten()
+        .fold(0.0, |m: f64, x| m.max(x.abs()));
+    eprintln!(
+        "SHARED pp C4: vs global B_vv {d_global:.2e}, vs pair alone {d_alone:.2e}, \
+         scale {scale:.2e}, domain sizes {domains:?}, bytes {}",
+        shared.heap_bytes()
+    );
+    assert!(scale > 1e-2 && together.len() == rg.pairs.len());
+    assert!(
+        domains.len() > 1,
+        "one domain only: the groups are untested"
+    );
+    assert!(d_global < 1e-9, "shared factors vs global: {d_global:.2e}");
+    assert!(d_alone < 1e-10, "shared vs pair alone: {d_alone:.2e}");
+}
+
+/// The direct ladders are checked before they are built: at ε > 0, where the
+/// early check knows no pattern, and at ε = 0, where the shapes give the full
+/// one and the refusal comes before the localization.
+#[test]
+fn direct_linlccd_over_budget_is_refused() {
+    let su = setup("alkane_4.xyz");
+    let op = Operator::coulomb();
+    for (eps, who) in [
+        (1e-3, "direct amplitude LinLCCD Full"),
+        (0.0, "refused before the localization"),
+    ] {
+        let run = |eri3_budget_bytes| {
+            let cfg = AmplitudeLinLccdConfig {
+                eps,
+                frozen_core: 4,
+                eri3_budget_bytes,
+                ..Default::default()
+            };
+            let v = LadderVariant::Full;
+            let maps = trivial_maps();
+            amplitude_linlccd_direct(
+                &su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, &cfg, &maps, v,
+            )
+            .map(|(r, _)| r.e_corr)
+        };
+        let msg = match run(Some(100_000)) {
+            Err(e @ FerricError::MemoryExhausted(_)) => e.to_string(),
+            other => panic!("eps {eps:e}: expected a memory refusal, got {other:?}"),
+        };
+        assert!(msg.contains(who), "eps {eps:e}: {msg}");
+        let (roomy, unset) = (run(Some(1 << 32)).unwrap(), run(None).unwrap());
+        assert!((roomy - unset).abs() < 1e-12, "{roomy} vs {unset}");
+    }
+}
+
+/// The estimate the direct ladders are admitted on is what they store.
+#[test]
+fn the_pp_estimate_is_what_the_factors_hold() {
+    use ferric_mp2::lmp2_direct::{
+        assemble_pp_fitted_direct, assemble_ragged_direct_local, pp_fitted_bytes,
+    };
+    let su = setup("alkane_4.xyz");
+    let vvhv = build_vvhv(&su.mol, &su.obs, &su.obs_bs, &su.rhf).unwrap();
+    let spaces = localized_spaces(&su.mol, &su.obs, &su.rhf, 4, &vvhv).unwrap();
+    let op = Operator::coulomb();
+    let maps = DirectConfig::production();
+    let (rg, _, _) = assemble_ragged_direct_local(
+        &su.mol, &su.obs, &su.dfbs, op, &spaces, 1e-3, 1.0, None, &maps,
+    )
+    .unwrap();
+    let system = (&su.mol, &su.obs, &su.dfbs);
+    let bytes = pp_fitted_bytes(system, &spaces, &rg, &maps, false);
+    let pp = assemble_pp_fitted_direct(&su.mol, &su.obs, &su.dfbs, op, &spaces, &rg, &maps);
+    assert_eq!(bytes.stored, pp.unwrap().heap_bytes());
+    assert!(bytes.build > 0 && bytes.apply > 0, "{bytes:?}");
+    assert!(pp_fitted_bytes(system, &spaces, &rg, &maps, true).build > bytes.build);
+}
+
+/// Under a budget without room for the fitted factors they go to scratch disk,
+/// and the energy is the one they give in memory.
+#[test]
+fn factors_on_disk_give_the_energy_of_factors_in_memory() {
+    let su = setup("alkane_4.xyz");
+    let maps = DirectConfig {
+        aux_radius_bohr: 4.0,
+        ..trivial_maps()
+    };
+    let run = |eri3_budget_bytes| {
+        let cfg = AmplitudeLinLccdConfig {
+            eps: 1e-3,
+            frozen_core: 4,
+            eri3_budget_bytes,
+            ..Default::default()
+        };
+        let op = Operator::coulomb();
+        let v = LadderVariant::Full;
+        amplitude_linlccd_direct(
+            &su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, &cfg, &maps, v,
+        )
+        .map(|(r, _)| r)
+    };
+    let roomy = run(Some(1 << 32)).unwrap();
+    assert_eq!(roomy.pp_factors, Some("memory"));
+    // bisect between refused and held in memory until a budget lands between
+    let (mut refused, mut memory) = (0usize, 1usize << 26);
+    let (budget, tight) = loop {
+        assert!(
+            memory - refused > 1000,
+            "no budget puts the factors on disk"
+        );
+        let mid = refused + (memory - refused) / 2;
+        match run(Some(mid)) {
+            Ok(r) if r.pp_factors == Some("disk") => break (mid, r),
+            Ok(_) => memory = mid,
+            Err(FerricError::MemoryExhausted(_)) => refused = mid,
+            Err(e) => panic!("{e}"),
+        }
+    };
+    eprintln!(
+        "pp on disk at {budget} B: {:.12} vs memory {:.12}",
+        tight.e_corr, roomy.e_corr
+    );
+    assert_eq!(tight.pp_factors, Some("disk"));
+    assert!(
+        (tight.e_corr - roomy.e_corr).abs() < 1e-11,
+        "{} vs {}",
+        tight.e_corr,
+        roomy.e_corr
+    );
 }

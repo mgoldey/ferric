@@ -9,6 +9,7 @@ use crate::near_levels::NearLevels;
 use crate::pair_product::{worker_bytes, PairPlan, Parity};
 use crate::ragged_transport::position_map;
 use ferric_core::memory::pool::{count_global, try_reserve_global};
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_solve::{pcg_with, CgTrace, CgVectors, LinearOutcome, Residual, Solution};
 use ferric_tensors::store::stream::STREAM_BUFFER_BYTES;
@@ -308,6 +309,35 @@ impl PairRef {
     }
 }
 
+/// The kept elements of the blocks `x`, `blocks[n]` the pattern of `x[n]`, as
+/// one row vector: what a DIIS history stores of an amplitude vector. The rest
+/// of a block is 0 in every iterate and error.
+pub fn flatten_kept(blocks: &[&PairBlock], x: &[Array2<f64>]) -> Array2<f64> {
+    let n = blocks.iter().map(|pb| pb.n_kept()).sum();
+    let mut out = Array2::<f64>::zeros((1, n));
+    let kept = x.iter().zip(blocks).flat_map(|(x, pb)| {
+        let on = x.iter().zip(&pb.pat);
+        on.filter_map(|(x, &on)| on.then_some(x))
+    });
+    for (o, x) in out.iter_mut().zip(kept) {
+        *o = *x;
+    }
+    out
+}
+
+/// Inverse of [`flatten_kept`]: the blocks, 0 off the pattern.
+pub fn unflatten_kept(blocks: &[&PairBlock], flat: &Array2<f64>) -> Vec<Array2<f64>> {
+    let mut next = flat.iter();
+    let mut block = |pb: &&PairBlock| {
+        let mut b = Array2::<f64>::zeros(pb.j_blk.dim());
+        for (x, _) in b.iter_mut().zip(&pb.pat).filter(|&(_, &on)| on) {
+            *x = *next.next().expect("one value per kept element");
+        }
+        b
+    };
+    blocks.iter().map(&mut block).collect()
+}
+
 /// Collection of ragged pair blocks with index maps over both orders of a pair.
 #[derive(Debug, Clone)]
 pub struct Ragged {
@@ -351,6 +381,31 @@ impl PairBlock {
     /// Zero the elements of `x` off the pattern of this block.
     pub(crate) fn project(&self, x: &mut Array2<f64>) {
         apply_pattern(x, &self.pat, self.db.len());
+    }
+
+    /// Kept elements of the block.
+    pub fn n_kept(&self) -> usize {
+        self.pat.iter().filter(|&&on| on).count()
+    }
+
+    /// The weight of each virtual of a square block (`da == db`): the largest
+    /// weight of the smooth cutoff over the kept elements it takes part in, 1
+    /// on a sharp mask and 0 for a virtual with none. A matrix on the pair's
+    /// domain that is not itself an amplitude is multiplied by the weights of
+    /// its row and its column, so that a virtual enters the domain with no
+    /// step.
+    pub fn virtual_weights(&self) -> Vec<f64> {
+        let mut w = Array2::<f64>::ones((self.da.len(), self.db.len()));
+        self.denom.damp(&mut w);
+        self.project(&mut w);
+        let mut out = vec![0.0f64; self.da.len()];
+        for ((r, c), &x) in w.indexed_iter() {
+            out[r] = out[r].max(x);
+            if let Some(o) = out.get_mut(c) {
+                *o = o.max(x);
+            }
+        }
+        out
     }
 
     /// Bytes of the level shift.
@@ -2663,18 +2718,20 @@ pub(crate) fn ring_worker_bytes(n: usize, no: usize) -> usize {
     3 * 8 * n * n + 2 * no * lists
 }
 
-/// The blocks `each(o)`, `o < n`, of a ring product, on as many workers as the
-/// budget holds at `scratch` bytes each.
+/// The blocks `each(o)`, `o < n`, of a ring product, on the workers of `width`.
 fn ring_blocks(
+    width: WorkerWidth,
     n: usize,
-    scratch: usize,
+    first_charged: bool,
     each: impl Fn(usize) -> Array2<f64> + Sync + Send,
 ) -> Vec<Array2<f64>> {
     let mut out = vec![Array2::zeros((0, 0)); n];
     let jobs = out.iter_mut().enumerate().collect();
-    crate::pair_product::run(scratch, jobs, |(o, z): (usize, &mut Array2<f64>)| {
-        *z = each(o);
-    });
+    let body = |(o, z): (usize, &mut Array2<f64>)| *z = each(o);
+    match first_charged {
+        true => crate::pair_product::run_charged(width, jobs, body),
+        false => crate::pair_product::run_at(width, jobs, body),
+    }
     out
 }
 
@@ -2849,7 +2906,8 @@ pub fn ring_product_planned(plan: &RingPlan, y: &[Array2<f64>]) -> Vec<Array2<f6
     // the panel of `y` and the product
     let scratch = plan.triples.iter().flatten();
     let scratch = scratch.map(|t| 8 * (t.cset.len() + t.rows.len()) * t.cols.len());
-    ring_blocks(plan.dims.len(), scratch.max().unwrap_or(0), |o| {
+    let width = WorkerWidth::beside_live(scratch.max().unwrap_or(0), 0, None);
+    ring_blocks(width, plan.dims.len(), false, |o| {
         let mut acc = Array2::<f64>::zeros(plan.dims[o]);
         for t in &plan.triples[o] {
             accumulate_triple(&mut acc, t, y);
@@ -2894,9 +2952,31 @@ fn accumulate_triple(acc: &mut Array2<f64>, t: &RingTriple, y: &[Array2<f64>]) {
 /// deterministic by construction). The result is NOT pattern-masked here;
 /// callers project with [`apply_pattern`] when required.
 pub fn ring_product(rg: &Ragged, x: &[Array2<f64>], y: &[Array2<f64>]) -> Vec<Array2<f64>> {
-    let order = OrderedPairs::of(rg);
     let scratch = ring_worker_bytes(rg.widest(), rg.occupied().count());
-    ring_blocks(order.refs.len(), scratch, |o| {
+    let width = WorkerWidth::beside_live(scratch, 0, None);
+    ring_product_blocks(width, false, rg, x, y)
+}
+
+/// [`ring_product`] on at most the workers of `width`, for a caller that has
+/// charged the pool with one worker already.
+pub(crate) fn ring_product_at(
+    width: WorkerWidth,
+    rg: &Ragged,
+    x: &[Array2<f64>],
+    y: &[Array2<f64>],
+) -> Vec<Array2<f64>> {
+    ring_product_blocks(width, true, rg, x, y)
+}
+
+fn ring_product_blocks(
+    width: WorkerWidth,
+    first_charged: bool,
+    rg: &Ragged,
+    x: &[Array2<f64>],
+    y: &[Array2<f64>],
+) -> Vec<Array2<f64>> {
+    let order = OrderedPairs::of(rg);
+    ring_blocks(width, order.refs.len(), first_charged, |o| {
         let out = order.refs[o];
         let mut acc = Array2::<f64>::zeros((out.rows(rg).len(), out.cols(rg).len()));
         // One gathered panel at a time; [`RingPlan`] keeps them all.

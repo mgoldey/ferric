@@ -66,7 +66,25 @@ pub struct Stage {
     t0: Option<(Instant, Option<f64>)>,
 }
 
+/// A [`Stage`] that ends when it goes out of scope.
+#[derive(Debug)]
+pub struct StageScope(Option<Stage>);
+
+impl Drop for StageScope {
+    fn drop(&mut self) {
+        if let Some(stage) = self.0.take() {
+            stage.end();
+        }
+    }
+}
+
 impl Stage {
+    /// Time the rest of the enclosing scope as the stage `label`.
+    #[inline]
+    pub fn scope(label: &'static str) -> StageScope {
+        StageScope(Some(Stage::start(label)))
+    }
+
     /// Start timing the stage `label`; reads the clocks only when timing is
     /// [`enabled`].
     #[inline]

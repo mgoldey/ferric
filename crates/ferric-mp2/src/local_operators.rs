@@ -187,6 +187,7 @@ impl<'a> LocalOperatorSession<'a> {
         // and the dRPA terms are the larger of the two on it.
         let shapes = LocalShapes::of_reference(mol, rhf, dfbs.nbasis(), frozen_core)?;
         let model = LocalDrpaMemory {
+            direct: None,
             eps: local.eps,
             diis: dcfg.diis,
         };

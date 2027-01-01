@@ -17,6 +17,33 @@ the files only.
 
 ### Added
 
+- Local CCD: amplitude-threshold closed-shell CCD (`ferric_cc::ccd_amplitude`,
+  Python `run_ccd(local='amplitude-threshold', eps=...)`), in core and
+  integral-direct. Not available from the command line. The hole-hole
+  coefficients are held only where the ladder reads them, not as a dense
+  `N_occ^4` array.
+- Python `run_drpa`, `run_linlccd` and `run_ccd` can take the integral-direct
+  local route, with stage timings. The direct LinLCCD and CCD routes keep one
+  fitted particle-particle factor for all the pairs with the same auxiliary
+  domain. Both count it, and what building it holds, against the memory budget
+  before building it. Local CCD, direct LinLCCD and `LocalPairs.ring_product`
+  refuse a run that does not fit, and `run_drpa` no longer charges the direct
+  route for the global RI factor it does not build. The certificates of direct local
+  MP2, dRPA, LinLCCD and CCD runs record the maps, the virtual radius among
+  them, and are `not graded` when a map truncates or screens. Integral-direct
+  `run_drpa` refuses pair blocks the memory budget cannot hold, and the
+  canonical reference of `compute_reference=True` is checked against the budget
+  before it is built.
+- The direct local routes are held to the memory budget more closely: direct
+  LinLCCD refuses a run whose solve does not fit, the ladder workers stay within
+  the run's budget, the integral blocks kept while the pair fits run are taken
+  from the fitting scratch, and `run_drpa`'s `memory_budget_gb` bounds its pair
+  blocks also inside a larger pool.
+- The particle-particle factors of direct local CCD and direct local LinLCCD go
+  to scratch disk when the memory budget does not hold them, with the same
+  energy. `local["pp_factors"]` says where they were.
+- `LocalPairs.ring_product` in Python, and `scripts/local_scaling.py` for
+  time, memory and error sweeps over methods, localization schemes and `eps`.
 - **EOM-CCSD oscillator strengths.** `[eom] properties = true` or `run_eom_ccsd(..., properties=True)` solves
   the CCSD Lambda equations and the left eigenvectors of the closed-shell singlet roots, and reports
   `oscillator_strengths` (length gauge), `transition_dipoles` (`<0|r|n>`), `transition_dipoles_left`
