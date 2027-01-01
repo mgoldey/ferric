@@ -43,13 +43,15 @@ use rayon::prelude::*;
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::pool::{reserve_global, Reservation};
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mo::mo_transform::whitened_oo_vv;
 use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
 use ferric_mp2::ladders::{
-    apply_ladder_operator_into, pp_apply_bytes, HhSources, HoleHole, LadderOperator, PpSource,
+    apply_ladder_operator_into, pp_apply_bytes, HhCount, HhSources, HoleHole, LadderOperator,
+    PpSource,
 };
 use ferric_mp2::lmp2_amplitude::{
     assemble_basis, assemble_ragged_direct_aux, checked_vvhv, linear_energy,
@@ -233,10 +235,10 @@ pub fn amplitude_ccd(
         no,
         nv,
     };
-    let hh = HhSources::of(&rg);
+    let (counted, counting) = count_hole_hole(&rg, cfg.memory_budget_bytes)?;
     let listed = (
         "(ik|jl) on the pairs the hole-hole ladder reads",
-        listed_elems(hh.len()),
+        listed_elems(counted.len()),
     );
     reserve_ladders(&mut plan, &shapes, LadderVariant::Full, listed);
     plan.reserve(
@@ -265,7 +267,7 @@ pub fn amplitude_ccd(
         .unwrap_or(0);
     plan.reserve(
         "amplitude iteration",
-        iteration_bytes((ordered, stored), hh.len(), cfg.diis).saturating_add(apply) / 8,
+        iteration_bytes((ordered, stored), counted.len(), cfg.diis).saturating_add(apply) / 8,
         Lifetime::Transient,
     );
     if let Some(pool) = ferric_core::memory::pool::global() {
@@ -273,6 +275,8 @@ pub fn amplitude_ccd(
     }
     let ao = ladder_setup(&shapes, LadderVariant::Full, listed.1).decide(&mut plan)?;
     let _charge = plan.commit()?;
+    let hh = counted.build(&rg);
+    drop(counting);
 
     let (boo_t, bvv_t) =
         whitened_oo_vv(op, obs, dfbs, &lb.v2c, &lb.c_locc, Some(&vvhv.c_vloc), ao)?;
@@ -304,6 +308,33 @@ pub fn amplitude_ccd(
         lambda_boys: lb.lambda_boys,
         pp_factors: None,
     })
+}
+
+/// Admit what counting the hole-hole list of `rg` holds
+/// ([`HhSources::count_bytes`]), then count it. The budget is checked with the
+/// pair blocks, which exist already; the pool is debited for the counting
+/// alone, as long as the returned reservation lives. The list itself is in the
+/// plan of the caller.
+fn count_hole_hole(
+    rg: &Ragged,
+    budget: Option<usize>,
+) -> Result<(HhCount, Reservation), FerricError> {
+    let label = "the hole-hole list of local CCD";
+    let bytes = HhSources::count_bytes(rg);
+    let mut plan = MemoryPlan::resolve(budget, label);
+    plan.reserve(
+        "ragged pair blocks",
+        rg.heap_bytes().div_ceil(8),
+        Lifetime::Resident,
+    );
+    plan.reserve(
+        "counting its entries",
+        bytes.div_ceil(8),
+        Lifetime::Transient,
+    );
+    plan.check()?;
+    let charge = reserve_global(label, bytes)?;
+    Ok((HhSources::count(rg), charge))
 }
 
 /// `(ia|jb)` and `(ij|ab)` of every stored pair on its domain, from the
@@ -412,17 +443,19 @@ pub fn amplitude_ccd_direct_on(
         cfg.memory_budget_bytes,
         format!("direct amplitude CCD (no={no}, nv={nv}, naux={naux})"),
     );
-    let hh = HhSources::of(&rg);
+    let (counted, counting) = count_hole_hole(&rg, cfg.memory_budget_bytes)?;
     let (dcfg, _charge, place) = DirectLadders {
         system: (mol, obs, dfbs),
         spaces: &spaces,
         rg: &rg,
         dcfg: &dcfg.under(cut),
-        hole_hole: Some((cut.floor(), cfg.pair_gate_cal, Some(hh.len()))),
+        hole_hole: Some((cut.floor(), cfg.pair_gate_cal, Some(counted.len()))),
         particle_particle: Some(true),
-        iteration_bytes: iteration_bytes(domain_elems(&rg), hh.len(), cfg.diis),
+        iteration_bytes: iteration_bytes(domain_elems(&rg), counted.len(), cfg.diis),
     }
     .admit(plan)?;
+    let hh = counted.build(&rg);
+    drop(counting);
 
     let gate = cfg.pair_gate_cal;
     let maps = (cut.floor(), gate);
@@ -811,5 +844,21 @@ mod tests {
             linlccd.saturating_sub(ccd) >= 4 * s.no.pow(4),
             "{linlccd} {ccd}"
         );
+    }
+
+    /// The hole-hole list is not built before its counting is admitted.
+    #[test]
+    fn counting_the_hole_hole_list_is_admitted() {
+        let rg = crate::linlccd_amplitude::memory_tests::small_ragged();
+        let short = rg.heap_bytes() + HhSources::count_bytes(&rg) - 16;
+        let refused = count_hole_hole(&rg, Some(short)).map(drop);
+        assert!(
+            matches!(refused, Err(FerricError::MemoryExhausted(_))),
+            "{refused:?}"
+        );
+        let (counted, _charge) = count_hole_hole(&rg, Some(1 << 30)).unwrap();
+        // every source for every stored pair
+        assert_eq!(counted.len(), 3 * 4);
+        assert_eq!(counted.build(&rg), HhSources::of(&rg));
     }
 }

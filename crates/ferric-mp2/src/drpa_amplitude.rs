@@ -74,7 +74,7 @@ use crate::ragged::{
     unflatten_kept, PairBlock, PairRef, Ragged, RingPlan, RING_TRIPLE_BYTES,
 };
 use ferric_integrals::threeindex::coulomb_metric_2c;
-use ferric_mo::metric::metric_inverse_sqrt;
+use ferric_mo::metric::{metric_inverse_sqrt, metric_inverse_sqrt_workspace_elems};
 use ferric_mo::mo_stream::{eri3_budget_bytes, eri3_mo_ov_blocked};
 use ferric_tensors::store::residency::move_notice;
 use ferric_tensors::store::{scratch, StoragePolicy, Tier, VecHistory};
@@ -1046,7 +1046,22 @@ fn charge_riccati(rg: &Ragged, cfg: &AmplitudeDrpaConfig) -> Result<RiccatiRoom,
     let size = RiccatiSize::of(rg);
     let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
     let beside = |b: usize| b.saturating_sub(rg.heap_bytes()).min(free);
-    let budget = cfg.eri3_budget_bytes.map_or(free, beside);
+    let mut budget = cfg.eri3_budget_bytes.map_or(free, beside);
+    if let Some(ceiling) = cfg.memory_ceiling_bytes {
+        let need = rg
+            .heap_bytes()
+            .saturating_add(riccati_least_bytes(rg, cfg.diis));
+        let mut plan = MemoryPlan::with_budget_bytes(ceiling, "local dRPA Riccati solve");
+        plan.reserve_sized(
+            "pair blocks and least working sets",
+            need,
+            1,
+            Lifetime::Resident,
+            1,
+        );
+        plan.check()?;
+        budget = budget.min(beside(ceiling));
+    }
     let (diis_tier, over) = size.place_history(cfg.diis, budget)?;
     let history = size.history(cfg.diis, diis_tier.unwrap_or(Tier::Memory));
     let solve = ferric_mo::ov_store::charge_mo_side(
@@ -1303,7 +1318,7 @@ pub fn amplitude_drpa_direct_with_virtuals(
     cut.validate("amplitude dRPA")?;
     let lambda = lcfg.lambda_boys_spec();
     let spaces = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, lambda)?;
-    check_reference_fits(cfg, (spaces.no, spaces.nv, dfbs.nbasis()))?;
+    check_reference_fits(cfg, op, (spaces.no, spaces.nv, dfbs.nbasis()))?;
     // B = 2 (ia|jb) on per-occupied sparse strips; the eps mask acts on
     // the scaled integrals inside the assembly, exactly as the global path
     let (rg, _n_gated, dstats) = assemble_ragged_direct_local_refusing(
@@ -1575,10 +1590,11 @@ pub fn amplitude_drpa_dense(
 /// refused before the solve and not after it.
 fn check_reference_fits(
     cfg: &AmplitudeDrpaConfig,
+    op: Operator,
     shape: (usize, usize, usize),
 ) -> Result<(), FerricError> {
     match cfg.compute_reference {
-        true => canonical_plasmon_check(shape, cfg.eri3_budget_bytes),
+        true => canonical_plasmon_check(shape, op, cfg.eri3_budget_bytes),
         false => Ok(()),
     }
 }
@@ -1587,6 +1603,7 @@ fn check_reference_fits(
 /// first integral.
 fn canonical_plasmon_check(
     (no, nv, naux): (usize, usize, usize),
+    op: Operator,
     budget: Option<usize>,
 ) -> Result<(), FerricError> {
     let n = no.saturating_mul(nv);
@@ -1604,7 +1621,7 @@ fn canonical_plasmon_check(
     );
     plan.reserve(
         "factorization workspace of the metric",
-        naux.saturating_mul(naux),
+        metric_inverse_sqrt_workspace_elems(naux, op),
         Lifetime::Transient,
     );
     plan.reserve("A and B", nn.saturating_mul(2), Lifetime::Resident);
@@ -1640,7 +1657,7 @@ pub fn canonical_plasmon_drpa(
     use ndarray_linalg::{Eig, Eigh, UPLO};
     let space = rhf.closed_shell_space(mol, cfg.frozen_core)?;
     let (no, nvir) = (space.nocc, space.nvir);
-    canonical_plasmon_check((no, nvir, dfbs.nbasis()), cfg.eri3_budget_bytes)?;
+    canonical_plasmon_check((no, nvir, dfbs.nbasis()), op, cfg.eri3_budget_bytes)?;
 
     let f_ao = rhf.fock_r();
     let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
@@ -1764,5 +1781,46 @@ mod tests {
             assert!(it > 2);
             assert_eq!(flops, 2 * one + (it as u64 - 2 + after) * 2 * one);
         }
+    }
+
+    /// The caller's total holds the pair blocks and the least working sets of
+    /// the Riccati solve, or the solve is refused.
+    #[test]
+    fn the_riccati_solve_is_held_to_the_ceiling() {
+        let cut = Cutoff {
+            eps: 1e-3,
+            ratio: crate::cutoff::SWITCH_RATIO_DEFAULT,
+        };
+        let (rg, _) = coupled_system_under(&[-1.4, -1.2, -1.0, -0.8, -0.6], cut);
+        let cfg = |ceiling| AmplitudeDrpaConfig {
+            eps: cut.eps,
+            memory_ceiling_bytes: Some(ceiling),
+            ..AmplitudeDrpaConfig::default()
+        };
+        let need = rg.heap_bytes() + riccati_least_bytes(&rg, cfg(0).diis);
+        let refused = charge_riccati(&rg, &cfg(need - 1)).map(drop);
+        assert!(
+            matches!(refused, Err(FerricError::MemoryExhausted(_))),
+            "{refused:?}"
+        );
+        assert!(charge_riccati(&rg, &cfg(need)).is_ok());
+    }
+
+    /// The erf metric is factored by an eigendecomposition, which holds the
+    /// metric, the eigenvectors, their scaled copy and the factor at once: four
+    /// `naux^2` where a Cholesky factor takes three.
+    #[test]
+    fn the_reference_check_counts_the_erf_metric_workspace() {
+        let (no, nv, naux) = (1, 1, 200);
+        let (rectangles, square) = (2 * naux * no * nv, naux * naux);
+        // room for three `naux^2` and not four
+        let budget = Some(8 * (rectangles + 3 * square + square / 2));
+        let check = |op| canonical_plasmon_check((no, nv, naux), op, budget);
+        assert!(check(Operator::coulomb()).is_ok());
+        let refused = check(Operator::erf(0.3));
+        assert!(
+            matches!(refused, Err(FerricError::MemoryExhausted(_))),
+            "{refused:?}"
+        );
     }
 }

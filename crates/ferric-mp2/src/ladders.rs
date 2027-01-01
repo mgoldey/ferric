@@ -80,9 +80,101 @@ fn meet(x: &[u64], y: &[u64]) -> bool {
     x.iter().zip(y).any(|(a, b)| a & b != 0)
 }
 
+/// The first pass of [`HhSources::of`]: how long the list of each stored pair
+/// is, and the pattern rows that say which sources are in it. A caller that
+/// admits its memory counts first, admits [`Self::len`] entries and then
+/// [`Self::build`]s.
+pub struct HhCount {
+    stored: Vec<PatternRows>,
+    mirrored: Vec<PatternRows>,
+    offsets: Vec<usize>,
+}
+
+/// Whether the source `src` has an element in common with the output pair
+/// `out`, of pattern rows `mine`.
+fn reads(
+    rg: &Ragged,
+    (stored, mirrored): (&[PatternRows], &[PatternRows]),
+    (out, mine): (&PairBlock, &PatternRows),
+    src: &PairRef,
+) -> bool {
+    let from = &rg.pairs[src.p];
+    let (other, position) = match src.transposed {
+        true => (&mirrored[src.p], &from.pos_db),
+        false => (&stored[src.p], &from.pos_da),
+    };
+    meet(&mine.rows, &other.rows)
+        && out
+            .da
+            .iter()
+            .enumerate()
+            .any(|(r, &a)| position[a] != usize::MAX && meet(mine.row(r), other.row(position[a])))
+}
+
+impl HhCount {
+    /// Entries of the list, over all stored pairs.
+    pub fn len(&self) -> usize {
+        self.offsets.last().copied().unwrap_or(0)
+    }
+
+    /// Whether nothing is listed.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The list, filled in its own memory: no second copy of it is made.
+    /// `rg` is the system that was counted.
+    pub fn build(self, rg: &Ragged) -> HhSources {
+        let mut list = HhSources {
+            sources: vec![0; self.len()],
+            offsets: self.offsets,
+        };
+        let mut runs = Vec::with_capacity(rg.pairs.len());
+        let mut rest = &mut list.sources[..];
+        for w in list.offsets.windows(2) {
+            let (run, tail) = std::mem::take(&mut rest).split_at_mut(w[1] - w[0]);
+            runs.push(run);
+            rest = tail;
+        }
+        let ordered = rg.ordered();
+        let (stored, mirrored) = (&self.stored, &self.mirrored);
+        rg.pairs
+            .par_iter()
+            .zip(stored)
+            .zip(runs)
+            .for_each(|((out, mine), run)| {
+                let meets =
+                    |(_, src): &(usize, &PairRef)| reads(rg, (stored, mirrored), (out, mine), src);
+                let listed = ordered.iter().enumerate().filter(meets);
+                for (to, (s, _)) in run.iter_mut().zip(listed) {
+                    *to = s as u32;
+                }
+            });
+        list
+    }
+}
+
 impl HhSources {
-    /// The sources of every stored pair of `rg`.
-    pub fn of(rg: &Ragged) -> Self {
+    /// Bytes [`Self::count`] holds, and [`HhCount`] until it is built, beside
+    /// the list itself: the pattern rows of every stored pair and of its
+    /// transpose, the offsets and the ordered pairs. From the shapes of `rg`.
+    pub fn count_bytes(rg: &Ragged) -> usize {
+        let words = rg.f_vv.nrows().div_ceil(64).max(1);
+        let word = std::mem::size_of::<u64>();
+        let rows: usize = rg
+            .pairs
+            .iter()
+            .map(|pb| pb.da.len() + pb.db.len() + 2)
+            .sum();
+        let pairs = rg.pairs.len();
+        (rows * words * word)
+            .saturating_add(2 * pairs * std::mem::size_of::<PatternRows>())
+            .saturating_add((pairs + 1) * std::mem::size_of::<usize>())
+            .saturating_add(2 * pairs * std::mem::size_of::<PairRef>())
+    }
+
+    /// Count the sources of every stored pair of `rg`, without listing them.
+    pub fn count(rg: &Ragged) -> HhCount {
         let words = rg.f_vv.nrows().div_ceil(64).max(1);
         let rows_of = |transposed: bool| -> Vec<PatternRows> {
             let of = |pb| PatternRows::of(pb, transposed, words);
@@ -90,35 +182,32 @@ impl HhSources {
         };
         let (stored, mirrored) = (rows_of(false), rows_of(true));
         let ordered = rg.ordered();
-        let lists: Vec<Vec<u32>> = rg
+        let lengths: Vec<usize> = rg
             .pairs
             .par_iter()
             .zip(&stored)
             .map(|(out, mine)| {
-                let meets = |src: &PairRef| {
-                    let from = &rg.pairs[src.p];
-                    let (other, position) = match src.transposed {
-                        true => (&mirrored[src.p], &from.pos_db),
-                        false => (&stored[src.p], &from.pos_da),
-                    };
-                    meet(&mine.rows, &other.rows)
-                        && out.da.iter().enumerate().any(|(r, &a)| {
-                            position[a] != usize::MAX && meet(mine.row(r), other.row(position[a]))
-                        })
-                };
-                let listed = ordered.iter().enumerate().filter(|(_, src)| meets(src));
-                listed.map(|(s, _)| s as u32).collect()
+                let meets = |src: &&PairRef| reads(rg, (&stored, &mirrored), (out, mine), src);
+                ordered.iter().filter(meets).count()
             })
             .collect();
-        let mut offsets = vec![0];
+        let mut offsets = Vec::with_capacity(lengths.len() + 1);
         let mut total = 0;
-        for list in &lists {
-            total += list.len();
+        offsets.push(total);
+        for n in lengths {
+            total += n;
             offsets.push(total);
         }
-        let mut sources = Vec::with_capacity(total);
-        lists.into_iter().for_each(|l| sources.extend(l));
-        Self { offsets, sources }
+        HhCount {
+            stored,
+            mirrored,
+            offsets,
+        }
+    }
+
+    /// The sources of every stored pair of `rg`.
+    pub fn of(rg: &Ragged) -> Self {
+        Self::count(rg).build(rg)
     }
 
     /// Listed entries, over all stored pairs.
@@ -286,6 +375,18 @@ impl PpSource<'_> {
             PpSource::None => 8 * na * nb,
             PpSource::GlobalWhitened { bvv_t, .. } => pp_apply_bytes(bvv_t.nrows(), na, nb),
             PpSource::Fitted(f) => pp_apply_bytes(f.aux_len(p), na, nb),
+        }
+    }
+
+    /// Bytes the worker of the widest pair of `rg` holds to apply the ladders,
+    /// 0 without a pp ladder.
+    pub fn worker_bytes(&self, rg: &Ragged) -> usize {
+        match self {
+            PpSource::None => 0,
+            _ => (0..rg.pairs.len())
+                .map(|p| self.apply_bytes(rg, p))
+                .max()
+                .unwrap_or(0),
         }
     }
 

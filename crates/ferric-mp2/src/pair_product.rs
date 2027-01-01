@@ -419,14 +419,15 @@ pub(crate) fn run_at<J: Send>(width: WorkerWidth, jobs: Vec<J>, body: impl Fn(J)
 }
 
 /// [`run_at`] for a caller whose plan holds one worker already: the others are
-/// charged, so that each is counted once.
+/// charged, so that each is counted once, and a worker the pool cannot take
+/// does not start ([`WorkerWidth::charged_others`]).
 pub(crate) fn run_charged<J: Send>(
     width: WorkerWidth,
     jobs: Vec<J>,
     body: impl Fn(J) + Sync + Send,
 ) {
     const WHAT: &str = "scratch of a pair product";
-    let _charge = width.charge_others(WHAT, width.live_workers(WHAT, jobs.len()));
+    let (width, _charge) = width.charged_others(WHAT, jobs.len());
     width.for_each_tile(WHAT, jobs, body);
 }
 
@@ -870,5 +871,38 @@ mod tests {
             seen.lock().unwrap().push(held);
         });
         assert_eq!(*seen.lock().unwrap(), vec![100 * live; 3]);
+    }
+
+    /// Workers whose scratch the pool cannot take do not start.
+    #[test]
+    fn only_the_workers_the_pool_takes_run() {
+        use ferric_core::memory::pool::{install_global, MemoryPool};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let scratch = 1 << 20;
+        // derived for eight workers; the pool has since room for two beyond
+        // the caller's own
+        let width = WorkerWidth::beside(scratch, 0, 8 * scratch);
+        let memory = MemoryPool::with_capacity_bytes(2 * scratch);
+        install_global(memory.clone());
+        let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let threads = rayon::ThreadPoolBuilder::new()
+            .num_threads(8)
+            .build()
+            .unwrap();
+        threads.install(|| {
+            run_charged(width, (0..24).collect(), |_: usize| {
+                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                assert_eq!(memory.outstanding_bytes(), 2 * scratch);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                running.fetch_sub(1, Ordering::SeqCst);
+            });
+        });
+        assert!(most.load(Ordering::SeqCst) <= 3, "{most:?}");
+        assert_eq!(memory.outstanding_bytes(), 0);
     }
 }

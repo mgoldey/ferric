@@ -78,7 +78,8 @@ use ferric_mp2::local_memory::{
 };
 use ferric_mp2::pair_product::{check_system, PairProduct, Parity};
 use ferric_mp2::ragged::{
-    kept_fraction, pcg_place, solve_bytes_at, solve_least_bytes, solve_ragged_into, Ragged,
+    kept_fraction, pcg_place, solve_bytes_at, solve_least_bytes, solve_ragged_into, PcgPlace,
+    Ragged,
 };
 use ferric_tensors::store::{StoreWant, Tier};
 
@@ -656,7 +657,7 @@ fn linlccd_masked_solve(
     let _timing = ferric_core::timing::Stage::scope("linlccd: solve");
     let ladders = oo.map_or(0, OoGram::heap_bytes) + pp.heap_bytes();
     let budget = ferric_core::memory::resolve_budget_bytes(cfg.eri3_budget_bytes);
-    let place = pcg_place(rg, budget.saturating_sub(ladders));
+    let place = solve_place(rg, ladders, &pp, budget);
     let _ladder_charge = try_reserve_global("LinLCCD ladder factors", ladders);
     let _solve_charge = try_reserve_global(
         "LinLCCD pair blocks and PCG vectors",
@@ -715,6 +716,13 @@ fn linlccd_masked_solve(
         }
     }
     Ok((e_corr, it, relres))
+}
+
+/// [`pcg_place`] in what `budget` leaves beside the `ladders` bytes of factors
+/// and one worker's application of `pp`, which runs inside the solve.
+fn solve_place(rg: &Ragged, ladders: usize, pp: &PpSource<'_>, budget: usize) -> PcgPlace {
+    let held = ladders.saturating_add(pp.worker_bytes(rg));
+    pcg_place(rg, budget.saturating_sub(held))
 }
 
 /// [`amplitude_linlccd_direct`] on the system `aux` was prepared on.
@@ -895,7 +903,7 @@ impl LadderVariant {
 }
 
 #[cfg(test)]
-mod memory_tests {
+pub(crate) mod memory_tests {
     use super::*;
 
     /// The build peak of the ladder blocks, plane by plane: the AO tensor,
@@ -930,5 +938,51 @@ mod memory_tests {
         reserve_ladders(&mut plan, &s, LadderVariant::Hh, dense_hole_hole(&s));
         ladder_setup(&s, LadderVariant::Hh, dense_hole_hole(&s).1).reserve_dense(&mut plan);
         assert_eq!(plan.peak_bytes(), (40usize.pow(4) + 60 * 1600) * 8);
+    }
+
+    /// Two occupied orbitals over six virtuals, every element kept.
+    pub(crate) fn small_ragged() -> Ragged {
+        let nv = 6;
+        let all: Vec<usize> = (0..nv).collect();
+        let pair = |(i, j): (usize, usize)| ferric_mp2::ragged::PairBlock {
+            i,
+            j,
+            pat: vec![true; nv * nv],
+            j_blk: Array2::zeros((nv, nv)),
+            denom: ferric_mp2::ragged::Denominators {
+                row: vec![1.0; nv],
+                col: vec![1.0; nv],
+                occ: [-1.0; 2],
+                shift: Default::default(),
+            },
+            pos_da: all.clone(),
+            pos_db: all.clone(),
+            da: all.clone(),
+            db: all.clone(),
+        };
+        let pairs = [(0, 0), (0, 1), (1, 1)].into_iter().map(pair).collect();
+        Ragged::from_pairs(pairs, Array2::zeros((nv, nv)))
+    }
+
+    /// A budget that just holds the PCG vectors in memory does not hold them
+    /// beside a pp application too.
+    #[test]
+    fn the_pcg_tier_leaves_room_for_the_pp_application() {
+        let rg = small_ragged();
+        let bvv = Array2::<f64>::zeros((500, 36));
+        let pp = PpSource::GlobalWhitened { bvv_t: &bvv, nv: 6 };
+        let apply = pp.worker_bytes(&rg);
+        assert!(apply > 0);
+        let (mut lo, mut hi) = (0usize, 1usize << 30);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            match pcg_place(&rg, mid).tier {
+                Tier::Memory => hi = mid,
+                _ => lo = mid,
+            }
+        }
+        assert_ne!(solve_place(&rg, 0, &pp, hi).tier, Tier::Memory);
+        assert_eq!(solve_place(&rg, 0, &pp, hi + apply).tier, Tier::Memory);
+        assert_eq!(solve_place(&rg, 0, &PpSource::None, hi).tier, Tier::Memory);
     }
 }

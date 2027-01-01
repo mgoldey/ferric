@@ -191,6 +191,22 @@ pub fn eigh_inverse_sqrt(v: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
     }))
 }
 
+/// Elements [`metric_inverse_sqrt`] holds beside the metric and the factor it
+/// returns, for a budget check. The eigendecomposition of the erf route keeps
+/// the eigenvectors and their scaled copy until the factor is formed.
+#[must_use]
+pub fn metric_inverse_sqrt_workspace_elems(
+    naux: usize,
+    op: ferric_integrals::operator::Operator,
+) -> usize {
+    use ferric_integrals::operator::OperatorKind;
+    let square = naux.saturating_mul(naux);
+    match op.kind {
+        OperatorKind::ErfCoulomb => square.saturating_mul(2),
+        _ => square,
+    }
+}
+
 /// V^{-1/2} by operator: regularized eigendecomposition for erf, Cholesky for
 /// the other positive definite kernels (Coulomb, erfc, terfc, Yukawa), and an
 /// error for terf. Centralizes the factor choice for all RI paths.
