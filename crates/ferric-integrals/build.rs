@@ -9,7 +9,10 @@ const CHECK_ONLY_VAR: &str = "FERRIC_CHECK_WITHOUT_CXX";
 
 fn main() {
     println!("cargo:rerun-if-env-changed={CHECK_ONLY_VAR}");
-    if std::env::var_os(CHECK_ONLY_VAR).is_some() {
+    println!("cargo:rerun-if-env-changed=DOCS_RS");
+    // docs.rs has no libint2 and sets DOCS_RS; rustdoc never links, so the
+    // same skip as the check-only build gives it everything it needs.
+    if std::env::var_os(CHECK_ONLY_VAR).is_some() || std::env::var_os("DOCS_RS").is_some() {
         println!("cargo:rustc-env=FERRIC_LIBINT_ROOT=none");
         println!("cargo:rustc-env=FERRIC_LIBINT_LINKAGE=none");
         return;
@@ -196,7 +199,12 @@ fn libint_root(prefix: &str) -> String {
     }
     panic!(
         "libint2 headers not found: no {prefix}/include/libint2.hpp{}. \
-         Set LIBINT2_PREFIX to a libint2 install (scripts/install-libint.sh).",
+         ferric needs these native libraries, installed before cargo builds it: \
+         libint2, libxc, OpenBLAS, Eigen 3, Boost headers, CMake, Python 3 and a C++ compiler. \
+         Set LIBINT2_PREFIX to a libint2 install and LIBXC_PREFIX to a libxc one. \
+         How to install them (scripts/install-libint.sh and install-libxc.sh in \
+         the ferric repository): \
+         https://matthew.thegoldeys.com/ferric/using/installation.html#building-from-source",
         if std::env::var("LIBINT2_PREFIX").is_err() {
             " and no /usr/local/include/libint2.hpp"
         } else {
