@@ -362,6 +362,7 @@ dependencies = [
  "ferric-pcm",
  "ferric-quadrature",
  "ferric-rpa",
+ "ferric-rt",
  "ferric-scf",
  "ferric-solve",
  "ferric-tddft",
@@ -453,6 +454,7 @@ dependencies = [
  "ferric-pbc",
  "ferric-pcm",
  "ferric-rpa",
+ "ferric-rt",
  "ferric-scf",
  "ferric-tddft",
  "ferric-tensors",
@@ -705,12 +707,14 @@ dependencies = [
  "ferric-pcm",
  "ferric-quadrature",
  "ferric-rpa",
+ "ferric-rt",
  "ferric-scf",
  "ferric-solve",
  "ferric-tddft",
  "ferric-tensors",
  "ferric-xtb",
  "ndarray",
+ "num-complex",
  "numpy",
  "pyo3",
  "rayon",
@@ -745,6 +749,21 @@ dependencies = [
  "openblas-src",
  "rayon",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ferric-rt"
+version = "0.1.0"
+dependencies = [
+ "ferric-core",
+ "ferric-dft",
+ "ferric-integrals",
+ "ferric-scf",
+ "ferric-tddft",
+ "ndarray",
+ "ndarray-linalg",
+ "num-complex",
  "serde_json",
 ]
 

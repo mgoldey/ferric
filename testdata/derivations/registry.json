@@ -125,6 +125,9 @@
       "pcm",
       "cosmo"
     ],
+    "cli:rt-tddft": [
+      "rt-tddft"
+    ],
     "cli:rs-mp2-rpa": [
       "rs-mp2-rpa",
       "u-rs-mp2-rpa"
@@ -548,6 +551,9 @@
     "py:run_scs_mp2_2terfc": [
       "scs-mp2-2terfc",
       "u-attenuated-mp2"
+    ],
+    "py:run_rt_tddft": [
+      "rt-tddft"
     ],
     "py:run_tddft": [
       "tddft",
@@ -1672,6 +1678,16 @@
       ],
       "scripts": [
         "scripts/mp2_gradient_sympy.py"
+      ]
+    },
+    "rt-tddft": {
+      "book": [
+        "book/src/19-tddft/09-real-time.md#rt-equation",
+        "book/src/19-tddft/09-real-time.md#rt-integrator",
+        "book/src/19-tddft/09-real-time.md#rt-spectrum"
+      ],
+      "scripts": [
+        "scripts/rt_tddft_sympy.py"
       ]
     },
     "tddft": {

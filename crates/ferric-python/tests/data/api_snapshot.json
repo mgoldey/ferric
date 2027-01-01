@@ -7009,6 +7009,62 @@
     }
    }
   },
+  "RtResult": {
+   "constructor": null,
+   "members": {
+    "certificate": {
+     "kind": "attribute"
+    },
+    "dipole": {
+     "kind": "attribute"
+    },
+    "electrons": {
+     "kind": "attribute"
+    },
+    "energy": {
+     "kind": "attribute"
+    },
+    "field": {
+     "kind": "attribute"
+    },
+    "idempotency_error": {
+     "kind": "attribute"
+    },
+    "midpoint_builds": {
+     "kind": "attribute"
+    },
+    "scf_energy": {
+     "kind": "attribute"
+    },
+    "spectrum": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "damping"
+      },
+      {
+       "default": "Ellipsis",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "omega_max"
+      },
+      {
+       "default": "Ellipsis",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "n_omega"
+      }
+     ]
+    },
+    "times": {
+     "kind": "attribute"
+    }
+   }
+  },
   "SaddleResult": {
    "constructor": null,
    "members": {
@@ -18693,6 +18749,25 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "lr_propagator"
+   }
+  ],
+  "run_rt_tddft": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis_set"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "functional"
+   },
+   {
+    "kind": "VAR_KEYWORD",
+    "name": "kwargs"
    }
   ],
   "run_saddle": [

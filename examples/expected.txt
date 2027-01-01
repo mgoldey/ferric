@@ -107,6 +107,8 @@ methods/scs-mp2-2terfc/minimal                                 -1.1706457748  1e
 methods/scs-mp2-2terfc/open-shell                             -75.5396151635  1e-07  Total =
 methods/scs-mp2-2terfc/optimize                                -1.1597083302  1e-06  final E =
 methods/scs-mp2-2terfc/python                                  -1.1706457748  1e-06  energy =
+methods/rt-tddft/minimal                                               1.0480  2e-03  strongest line =
+methods/rt-tddft/python                                                1.0480  2e-03  strongest line =
 methods/scs-mp2/frequencies                                          4687.75  0.5  1
 methods/scs-mp2/minimal                                       -76.2268940012  1e-07  Total =
 methods/scs-mp2/open-shell                                    -75.5431119946  1e-07  Total =

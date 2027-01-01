@@ -3388,6 +3388,15 @@ CASES = [
         ],
     ),
     (
+        "rt_tddft_sympy.py",
+        10,
+        [
+            ("KQ_SIGN = 1  #", "KQ_SIGN = -1  #", "FAIL [C2]"),
+            ("KQ_KEPT = 1  #", "KQ_KEPT = 0  #", "FAIL [C7]"),
+            ("MIDPOINT = True  #", "MIDPOINT = False  #", "FAIL [C4]"),
+        ],
+    ),
+    (
         "tddft_response_sympy.py",
         10,
         [

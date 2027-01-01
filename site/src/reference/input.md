@@ -152,7 +152,7 @@ Hessians run on a generated set as on a bundled one. The construction is derived
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|
-| `kind` | string | **required** | `rhf` `uhf` `rohf` `ksdft` `rimp2` `mp3` `oo-rimp2` `att-rimp2` `mp2-v` `scs-mp2` `scs-mp2-2terfc` `laplace-mp2` `laplace-sos-mp2` `rpa` `pdep-rpa` `rs-mp2-rpa` `gw` `bse-tda` `tdhf-static-polarizability` `ccsd` `ccd` `ccsd(t)` `eom-ccsd` `cc2` `adc2` `linlccd` `drpa` `rpax` `wb97x-l-v` `b2plyp` `dsd-pbep86` `tda` `tddft` `casscf` `nevpt2` `opmp3` | Any other value is an error. Smoke- and Spike-grade kinds print a `[warning]` grade line on stderr; Proven kinds print none. `casscf` and `nevpt2` need a [`[cas]`](#cas) section; `opmp3` reads [`[opmp3]`](#opmp3). `rimp2`, `drpa` and `linlccd` name the method and are computed exactly unless [`[local]`](#local) sets a local approximation (see [Capabilities and validation](./validation.md#grades)). |
+| `kind` | string | **required** | `rhf` `uhf` `rohf` `ksdft` `rimp2` `mp3` `oo-rimp2` `att-rimp2` `mp2-v` `scs-mp2` `scs-mp2-2terfc` `laplace-mp2` `laplace-sos-mp2` `rpa` `pdep-rpa` `rs-mp2-rpa` `gw` `bse-tda` `tdhf-static-polarizability` `ccsd` `ccd` `ccsd(t)` `eom-ccsd` `cc2` `adc2` `linlccd` `drpa` `rpax` `wb97x-l-v` `b2plyp` `dsd-pbep86` `tda` `tddft` `casscf` `nevpt2` `opmp3` `rt-tddft` | Any other value is an error. Smoke- and Spike-grade kinds print a `[warning]` grade line on stderr; Proven kinds print none. `casscf` and `nevpt2` need a [`[cas]`](#cas) section; `opmp3` reads [`[opmp3]`](#opmp3). `rimp2`, `drpa` and `linlccd` name the method and are computed exactly unless [`[local]`](#local) sets a local approximation (see [Capabilities and validation](./validation.md#grades)). |
 | `task` | string | `"energy"` | `energy` `optimize` `frequencies` `md` | `optimize`: `rhf` `ksdft` `uhf` `rohf` `rimp2` `scs-mp2` `oo-rimp2` `att-rimp2` `rpa` `pdep-rpa` only (`rimp2` and `att-rimp2` (erfc or terfc): closed shell, or an open shell on a UHF reference, `[scf] jk` `exact` or `rijk`; `scs-mp2`: closed shell or an open shell on a UHF reference, `[scf] jk` `exact` or `rijk`; `oo-rimp2`: closed shell, `[scf] jk = "exact"` or `"rijk"`, `frozen_core = 0`). `frequencies`: the same kinds, with the same restrictions (`rimp2`, `scs-mp2` and `att-rimp2` also on an open-shell UHF reference); `rhf` `ksdft` `uhf` `rohf` use the SCF Hessian routes of `[frequencies] hessian`, and `rimp2` `scs-mp2` `oo-rimp2` `att-rimp2` `rpa` `pdep-rpa` take central differences of the gradient `optimize` follows (`6 N_atoms` gradients). Any other kind is an error that lists these. `md`: Born-Oppenheimer molecular dynamics on `rhf` `ksdft` `uhf` `rohf` only, configured by [`[md]`](#md) (required with this task). |
 
 ## `[scf]`
@@ -603,6 +603,30 @@ Read by `tda` and `tddft`. Also set `[mp2] auxbasis` (see above).
 | `solver` | string | `"auto"` | `dense` `davidson` `auto` | `dense`: full A (and B) and a full diagonalization. `davidson`: matrix-free block Davidson (RI Coulomb, RI exchange, one batched f_xc application per block of trial vectors); an unconverged root is an error. `auto`: dense for nocc·nvir ≤ 200, Davidson above. Every root prints its residual and the certificate records the solver. Python `run_tddft(solver=)`. |
 | `spin` | string | `"singlet"` | `singlet` `triplet` | `triplet`: no Coulomb term, the f_αα − f_αβ kernel, oscillator strengths 0; a triplet Casida instability (Ω² < 0) is an error. Python `run_tddft(spin=)`. |
 | `pcm_solvation` | string | `"nonequilibrium"` | `nonequilibrium` `equilibrium` | Requires `[pcm]`. The IEF-PCM response to the transition density in A and B: at `[pcm] eps_optical` (nonequilibrium, for vertical absorption) or at the static dielectric (equilibrium). The reference SCF carries the static reaction field either way. Python `run_tddft(pcm_solvation=)`. |
+
+## `[rt]`
+
+Read by `method.kind = "rt-tddft"` only (every other kind refuses it): real-time propagation of the closed-shell Hartree-Fock or `[dft] functional` reference with fixed nuclei. All values are in atomic units. The method and its limits: [Real-time propagation](https://github.com/mgoldey/ferric/blob/main/book/src/19-tddft/09-real-time.md).
+
+| Key | Type | Default | Allowed values | Notes |
+|---|---|---|---|---|
+| `dt` | float | `0.05` | finite and > 0 | Time step (1 au = 24.19 as). |
+| `n_steps` | integer | `1000` | ≥ 1 | The run records `n_steps + 1` samples. |
+| `field` | string | `"kick"` | `kick` `cw` `gaussian` `off` | Delta kick at t = 0, continuous wave, Gaussian pulse, or none. A key the chosen field does not read is an error. |
+| `direction` | array of 3 floats | `[0, 0, 1]` | nonzero | Polarization; normalized. |
+| `strength` | float | `1e-3` | finite | `kick` only. |
+| `amplitude` | float | none | finite | Peak field; required by `cw` and `gaussian`. |
+| `omega` | float | none | finite | Carrier frequency (Hartree); required by `cw` and `gaussian`. |
+| `center` | float | none | finite | Time of the envelope maximum; required by `gaussian`. |
+| `width` | float | none | > 0 | Standard deviation of the envelope; required by `gaussian`. |
+| `phase` | float | `0` | radians | `cw` and `gaussian`. |
+| `midpoint_tol` | float | `1e-9` | > 0 | Convergence of the midpoint Fock matrix. |
+| `midpoint_max_iter` | integer | `50` | ≥ 1 | Fock builds allowed per step; a step that does not converge is an error. |
+| `damping` | float | `4 / (dt n_steps)` | | `kick` only: half width of the spectral lines. |
+| `omega_max` | float | `2.0` | | `kick` only: largest frequency of the spectrum (Hartree). |
+| `n_omega` | integer | `2001` | | `kick` only: number of frequencies. |
+| `csv` | string | none | path | Time, field, dipole, energy and electron count. |
+| `spectrum_csv` | string | none | path | `kick` only: frequency, polarizability and strength function. |
 
 ## `[optimize]`
 

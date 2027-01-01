@@ -37,6 +37,7 @@ ferric-dft = { path = "../ferric-dft" }
 ferric-cc = { path = "../ferric-cc" }
 # `run_casci` (src/ci.rs).
 ferric-ci = { path = "../ferric-ci" }
+ferric-rt = { path = "../ferric-rt" }
 ferric-tddft = { path = "../ferric-tddft" }
 # `ferric.einsum`: the run-time face of the `einsum!` contraction engine.
 ferric-tensors = { path = "../ferric-tensors" }
@@ -65,6 +66,7 @@ ferric-xtb = { path = "../ferric-xtb", optional = true }
 pyo3 = { workspace = true }
 numpy = { workspace = true }
 ndarray = { workspace = true }
+num-complex = "0.4"
 rayon = { workspace = true }
 ctrlc = { workspace = true }
 

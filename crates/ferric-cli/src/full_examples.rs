@@ -119,6 +119,8 @@ fn targets() -> Vec<Target> {
         t("eom-ccsd", W_STO, "[method]\nkind = \"eom-ccsd\"\n"),
         t("cc2", W_STO, "[method]\nkind = \"cc2\"\n"),
         t("adc2", W_STO, "[method]\nkind = \"adc2\"\n"),
+        t("rt-tddft", H2_STO, "[method]\nkind = \"rt-tddft\"\n"),
+        t("rt-tddft+gaussian", H2_STO, "[method]\nkind = \"rt-tddft\"\n[rt]\nfield = \"gaussian\"\namplitude = 0.01\nomega = 0.5\ncenter = 10.0\nwidth = 3.0\n"),
         t("linlccd", W_STO, "[method]\nkind = \"linlccd\"\n"),
         t("drpa", W_STO, "[method]\nkind = \"drpa\"\n"),
         t("rpax", W_STO, "[method]\nkind = \"rpax\"\n"),
@@ -312,6 +314,10 @@ impl Ctx {
             Off(off)
         }
     }
+    /// A real-time run with a delta kick (the default field).
+    fn rt_kick(&self) -> bool {
+        !self.has("rt", "field") || self.on("rt", "field", "kick")
+    }
     /// A local (amplitude-threshold) run.
     fn local(&self) -> bool {
         self.on("local", "scheme", "amplitude-threshold")
@@ -439,7 +445,7 @@ impl Ctx {
     }
     /// The run builds a Kohn-Sham grid (gw excepted: it refuses grid keys).
     fn ks_grid(&self) -> bool {
-        self.is(&["ksdft", "tda", "tddft"]) || self.double_hybrid()
+        self.is(&["ksdft", "tda", "tddft", "rt-tddft"]) || self.double_hybrid()
     }
     /// The reference SCF builds four-centre K.
     fn exact_k(&self) -> bool {
@@ -641,7 +647,7 @@ fn keys() -> Vec<Key> {
         key!("scf", "ladder", "[[scf.ladder]] convergence-ladder rungs", |c| if c.is(&["rhf", "ksdft"]) { Unset("[{ guess = \"hcore\", level_shift = 0.5, max_iter = 100, stall_window = 20, divergence_tol = 1.0, restart = true, df_j_aux = \"def2-universal-jkfit\", df_k_aux = \"def2-universal-jkfit\" }]", "the built-in ladder; [[scf.ladder]] rungs replace it") } else { Off("rhf and ksdft only") }),
         // ---- [dft]
         key!("dft", "functional", "XC functional name (LDA, PBE, B3LYP, ...) or libxc name", |c| {
-            if c.is(&["ksdft"]) { s("LDA") } else if c.scf_kind() { Unset("\"PBE\"", "Hartree-Fock; a functional makes it Kohn-Sham") } else { Off("this kind sets its functional elsewhere") }
+            if c.is(&["ksdft"]) { s("LDA") } else if c.scf_kind() || c.is(&["rt-tddft"]) { Unset("\"PBE\"", "Hartree-Fock; a functional makes it Kohn-Sham") } else { Off("this kind sets its functional elsewhere") }
         }),
         key!("dft", "lambda", "wB97X-L-V double-hybrid lambda", |c| c.only(&["wb97x-l-v"], n("0.6"), "wb97x-l-v only")),
         key!("dft", "omega", "wB97X-L-V double-hybrid omega, Bohr^-1", |c| c.only(&["wb97x-l-v"], n("0.1"), "wb97x-l-v only")),
@@ -755,6 +761,24 @@ fn keys() -> Vec<Key> {
         key!("adc2", "max_iter", "Davidson iterations per Newton step", |_| v(adc0().max_iter)),
         key!("adc2", "max_newton", "Newton iterations per root", |_| v(adc0().max_newton)),
         key!("adc2", "max_space", "subspace columns before a collapse: max(g + 10 n_roots, 50), g = max(2 n_roots, n_roots + 8)", |_| n("63")),
+        // ---- [rt]
+        key!("rt", "dt", "time step, au", |_| n("0.05")),
+        key!("rt", "n_steps", "number of steps", |_| n("1000")),
+        key!("rt", "field", "kick | cw | gaussian | off", |_| s("kick")),
+        key!("rt", "direction", "polarization", |_| n("[0.0, 0.0, 1.0]")),
+        key!("rt", "strength", "kick strength, au", |c| c.when(c.rt_kick(), v(ferric_rt::DEFAULT_KICK_STRENGTH), RT_KICK)),
+        key!("rt", "amplitude", "field amplitude, au", |_| Off(RT_PULSE)),
+        key!("rt", "omega", "carrier frequency, Hartree", |_| Off(RT_PULSE)),
+        key!("rt", "center", "time of the pulse maximum, au", |_| Off(RT_GAUSSIAN)),
+        key!("rt", "width", "width of the pulse envelope, au", |_| Off(RT_GAUSSIAN)),
+        key!("rt", "phase", "carrier phase, radians", |c| c.when(!c.rt_kick(), n("0.0"), RT_PULSE)),
+        key!("rt", "midpoint_tol", "convergence of the midpoint Fock matrix", |_| n("1e-9")),
+        key!("rt", "midpoint_max_iter", "Fock builds allowed per step", |_| n("50")),
+        key!("rt", "damping", "damping of the spectrum, Hartree", |c| c.when(c.rt_kick(), Unset("0.08", "4 / (dt n_steps)"), RT_KICK)),
+        key!("rt", "omega_max", "largest frequency of the spectrum, Hartree", |c| c.when(c.rt_kick(), v(ferric_rt::DEFAULT_OMEGA_MAX), RT_KICK)),
+        key!("rt", "n_omega", "number of frequencies of the spectrum", |c| c.when(c.rt_kick(), v(ferric_rt::DEFAULT_N_OMEGA), RT_KICK)),
+        key!("rt", "csv", "write time, field, dipole, energy and electron count to this file", |_| Unset("\"rt.csv\"", "no file is written")),
+        key!("rt", "spectrum_csv", "write frequency, polarizability and strength to this file", |c| c.when(c.rt_kick(), Unset("\"spectrum.csv\"", "no file is written"), RT_KICK)),
         // ---- [rpa]
         key!("rpa", "auxbasis", "RI auxiliary basis", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s(omitted_ri(&c.basis)) }),
         key!("rpa", "frozen_core", "as [mp2] frozen_core", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("0") }),
@@ -954,6 +978,9 @@ fn keys() -> Vec<Key> {
     ]
 }
 
+const RT_KICK: &str = "field = \"kick\" only";
+const RT_PULSE: &str = "field = \"cw\" or \"gaussian\" only; required there";
+const RT_GAUSSIAN: &str = "field = \"gaussian\" only; required there";
 const RS_RPA: &str = "rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]";
 
 /// Sections that switch a feature on: their absence is the default, so a file
@@ -1047,6 +1074,9 @@ fn sections(c: &Ctx) -> Vec<&'static str> {
     }
     if c.is(&["adc2"]) {
         out.push("adc2");
+    }
+    if c.is(&["rt-tddft"]) {
+        out.push("rt");
     }
     if c.is(&[
         "rpa",

@@ -110,6 +110,7 @@ pub(super) const SECTION_FIELDS: &[(&str, fn() -> BTreeSet<&'static str>)] = &[
     ("rpa", fields_of::<RpaCfg>),
     ("gw", fields_of::<GwCfg>),
     ("tddft", fields_of::<TddftCfg>),
+    ("rt", fields_of::<crate::rt::RtCfg>),
     ("optimize", fields_of::<OptimizeCfg>),
     ("frequencies", fields_of::<FrequenciesCfg>),
     ("md", fields_of::<MdCfg>),

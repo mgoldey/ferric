@@ -21,6 +21,11 @@ the files only.
   the CCSD Lambda equations and the left eigenvectors of the closed-shell singlet roots, and reports
   `oscillator_strengths` (length gauge), `transition_dipoles` (`<0|r|n>`), `transition_dipoles_left`
   (`<n|r|0>`), the left vectors and the unrelaxed CCSD ground-state dipole.
+- **Real-time electron dynamics.** `method.kind = "rt-tddft"` with an `[rt]` section, `run_rt_tddft` and the
+  `ferric-rt` crate propagate a closed-shell Hartree-Fock or Kohn-Sham (LDA, GGA, global hybrid) density in time
+  under a delta kick, a continuous wave or a Gaussian pulse, with fixed nuclei and exact four-centre J and K. A
+  kick run gives an absorption spectrum. Grade Smoke. Meta-GGAs, range-separated and double hybrids, open
+  shells and density fitting are refused.
 - **One home for orbital localization, with five schemes** (`ferric_mo::localize`, Python
   `ferric.localize`): Foster-Boys, Pipek-Mezey (Mulliken or Löwdin), intrinsic bond orbitals,
   Edmiston-Ruedenberg and Cholesky. λ-Boys, the periodic Berghold localization and local MP2's screened
