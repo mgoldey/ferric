@@ -48,7 +48,8 @@ name: Wheels
 # can stay).
 #
 # Status: the nightly and workflow_dispatch runs exercise everything except
-# the two upload jobs (release-check runs on the real files every time).
+# the two upload jobs, and the nightly also skips macOS (release-check runs on
+# the real files every time).
 # This workflow published v0.1.0rc3 through v0.1.0rc7 to PyPI. The largeam
 # variant and github-release are new in #347 and have not run on a tag yet.
 
@@ -1336,12 +1337,22 @@ jobs:
   # on CPython 3.11-3.13. The wheels are uploaded as
   # `wheels-<platform>-cp311-abi3`; release-check checks
   # them per platform and publish uploads them with the Linux set.
+  #
+  # The NIGHTLY run leaves macOS out: GitHub often assigns it no macOS runner and
+  # cancels the job before its first step, and that red run hides a real failure.
+  # Tags and workflow_dispatch build both platforms; a release needs both wheels.
+  # platform-tests.yml tests macOS nightly with the native deps cached on main;
+  # when that cache is gone, a workflow_dispatch of this file on main rebuilds it.
   native-deps-macwin:
     uses: ./.github/workflows/native-deps-macwin.yml
+    with:
+      platforms: ${{ github.event_name == 'schedule' && '["windows-x86_64"]' || '["macos-arm64", "windows-x86_64"]' }}
 
   wheels-macwin:
     needs: [native-deps-macwin, terf-tables-wheel]
     uses: ./.github/workflows/wheels-macwin.yml
+    with:
+      platforms: ${{ github.event_name == 'schedule' && '["windows-x86_64"]' || '["macos-arm64", "windows-x86_64"]' }}
 
   # The macOS and Windows test suites run nightly on main, not on pull requests,
   # so a tag can hold a commit they have not seen: publish waits for them here.
@@ -2542,7 +2553,9 @@ jobs:
           path: dist/pypi
           merge-multiple: true
 
+      # Not built on a nightly run (see native-deps-macwin).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name != 'schedule'
         with:
           pattern: wheels-macos-arm64-*
           path: dist/macos-arm64
@@ -2581,14 +2594,21 @@ jobs:
           echo "version: $version"
           echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
           mkdir -p release release-meta
-          cp dist/pypi/* dist/macos-arm64/* dist/windows-x86_64/* dist/largeam/* dist/licenses/* release/
+          macos=(--platform-dir macosx_11_0_arm64=dist/macos-arm64)
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            macos=()
+            echo "nightly run: no macOS wheel was built, so none is checked" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            cp dist/macos-arm64/* release/
+          fi
+          cp dist/pypi/* dist/windows-x86_64/* dist/largeam/* dist/licenses/* release/
           (cd release && sha256sum -- * > ../release-meta/SHA256SUMS)
           cat release-meta/SHA256SUMS
           python3 scripts/release-check.py check \
             --version "$version" \
             --pypi-dir dist/pypi --largeam-dir dist/largeam \
             --licenses-dir dist/licenses \
-            --platform-dir macosx_11_0_arm64=dist/macos-arm64 \
+            "${macos[@]}" \
             --platform-dir win_amd64=dist/windows-x86_64 \
             --sha256sums release-meta/SHA256SUMS \
             --build-tag "$LARGE_BUILD_TAG" --summary "$GITHUB_STEP_SUMMARY"

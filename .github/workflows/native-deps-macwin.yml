@@ -6,8 +6,8 @@ name: Native deps (macOS arm64, Windows x86_64)
 # headers. The non-Linux twin of wheels.yml's build-native-deps job.
 #
 # Reusable only (workflow_call): wheels.yml calls it for releases and nightly
-# runs; other workflows (e.g. a test-suite run on these platforms) may call it
-# too. It uploads, per platform P in {macos-arm64, windows-x86_64}, two
+# runs (Windows only at night); other workflows (e.g. a test-suite run on these
+# platforms) may call it too. It uploads, per platform P in {macos-arm64, windows-x86_64}, two
 # artifacts that together form ONE install prefix:
 #   native-libint2-P   libint2 (include/, lib/, licenses/)
 #   native-blas-xc-P   OpenBLAS, libxc, Eigen headers (include/, lib/, bin/, licenses/)
