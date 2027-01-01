@@ -10,6 +10,7 @@ rust-version.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Build identity (version, git commit, dirty flag, profile) embedded at compile time"
+readme.workspace = true
 
 [lints]
 workspace = true

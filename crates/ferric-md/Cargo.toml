@@ -4,6 +4,8 @@ version = "0.1.0"
 license.workspace = true
 edition.workspace = true
 description = "Molecular dynamics integrators, thermostats and trajectory output for ferric"
+exclude = ["/tests"]
+readme.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
@@ -15,5 +17,5 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-ferric-core = { path = "../ferric-core" }
+ferric-core = { workspace = true }
 ndarray = { workspace = true }

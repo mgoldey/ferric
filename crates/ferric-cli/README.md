@@ -1,5 +1,9 @@
 # ferric-cli
 
+Building needs libint2, libxc, OpenBLAS, Eigen 3, Boost headers, CMake, Python 3 and a C++
+compiler, installed beforehand. See
+[Building from source](https://matthew.thegoldeys.com/ferric/using/installation.html#building-from-source).
+
 The `ferric` command-line driver. A calculation is one TOML file:
 
 ```

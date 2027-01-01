@@ -10,12 +10,14 @@ rust-version.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Grimme D3(BJ) dispersion correction, implemented natively in Rust"
+exclude = ["/tests", "/testdata"]
+readme.workspace = true
 
 [lints]
 workspace = true
 
 [dependencies]
-ferric-core = { path = "../ferric-core" }
+ferric-core = { workspace = true }
 ndarray = { workspace = true }
 
 [dev-dependencies]

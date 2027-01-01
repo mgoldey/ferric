@@ -4,6 +4,7 @@ version = "0.1.0"
 license.workspace = true
 edition.workspace = true
 description = "The compile-time einsum! macro of ferric-tensors"
+readme.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
@@ -21,4 +22,4 @@ proc-macro = true
 syn = { version = "3", features = ["full"] }
 quote = "1"
 proc-macro2 = "1"
-ferric-einsum-spec = { path = "../ferric-einsum-spec" }
+ferric-einsum-spec = { workspace = true }
