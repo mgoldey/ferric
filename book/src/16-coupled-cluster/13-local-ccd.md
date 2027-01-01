@@ -190,7 +190,17 @@ $$ (ac|bd) \approx \sum_R B^R_{ac} B^R_{bd}, \qquad B^R_{ac} = \sum_{P \in D} (L
 $B$ depends on a pair only through $D$, so it is kept once for all pairs with
 the same $D$, one row per unordered couple $\{a,c\}$ that one of them reads.
 A pair holds the row numbers of its couples and gathers them each time the
-ladder is applied. Local LinLCCD's direct route stores its ladder the same way.
+ladder is applied. $(ac|bd)$ is not formed either. The sum is reordered as
+
+$$ \mathrm{PP}_{ij}^{ab} = \sum_{Rd} Y_{a,Rd}\,B^R_{bd}, \qquad Y_{a,Rd} = \sum_c B^R_{ac}\,t_{ij}^{cd}, $$
+
+which is two matrix products for each run of 64 auxiliary functions. A pair
+with $n$ virtuals then takes $2N n^3$ multiply-adds for $N$ fit functions,
+instead of $(N+1)\,n^4$, and a worker holds $3\cdot 64\,n^2$ numbers of
+factors and intermediate instead of $n^4$ of block. The run length is fixed,
+so it depends on neither the thread count nor the memory budget. The in-core
+route applies its whitened $B_{vv}$ the same way, with the global auxiliary
+basis. Local LinLCCD stores and applies its ladders the same way.
 
 The factors $B$ are in memory when the memory budget holds them beside the rest
 of the solve. Otherwise they are written to scratch disk, one row per fit

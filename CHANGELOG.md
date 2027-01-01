@@ -128,6 +128,11 @@ the files only.
 
 ### Changed
 
+- The particle-particle ladder of the local amplitude methods (local CCD and local LinLCCD, in core and
+  integral-direct) is applied from the fitted factors, `Y = B·T` then `R += Y·Bᵀ` in runs of 64 auxiliary
+  functions, instead of forming `(ac|bd)` for each pair at every iteration. The approximation is the same and the
+  energies agree to rounding. A worker holds less memory.
+
 - **The Laplace χ₀ (`Chi0Backend::Laplace`) has no steps.** It changed abruptly to the exact denominator at high
   frequency and from one node table to the next, up to 1e-3 Ha with 3 points and 1e-6 Ha with 7. Both changes are
   now gradual, so energies with it move by up to that much.

@@ -2,6 +2,11 @@
 //! part of the amplitude-threshold LinLCCD matvec, shared so other ladder
 //! members of the local family (a local OP-MP3) reuse it rather than copy it.
 //!
+//! The pp ladder is applied from half factors `B` with
+//! `(ac|bd) = Σ_P B_ac^P B_bd^P`: two matrix products per run of aux functions
+//! ([`PP_AUX_CHUNK`]), `Y = B·T` and `R += Y·Bᵀ`, and `(ac|bd)` is never
+//! formed.
+//!
 //! For each OUTPUT pair `(i, j)`:
 //!
 //! ```text
@@ -18,7 +23,8 @@
 //! read at random and stay in memory.
 
 use ferric_core::error::FerricError;
-use ndarray::{Array2, ArrayView2, Axis};
+use ndarray::linalg::general_mat_mul;
+use ndarray::{s, Array2, ArrayView2, ArrayView3, ArrayViewMut3, Axis};
 use rayon::prelude::*;
 
 use crate::lmp2_direct::{OoGram, PpBatch, PpFitted};
@@ -317,7 +323,8 @@ pub struct LadderOperator<'a> {
     /// The particle-particle factors.
     pub pp: &'a PpSource<'a>,
     /// The run's memory budget (`None` auto-resolves), which the workers, each
-    /// holding its pair's `(ac|bd)`, stay within beside what the pool has.
+    /// holding its pair's gathered factors, stay within beside what the pool
+    /// has.
     pub memory_budget_bytes: Option<usize>,
 }
 
@@ -339,42 +346,130 @@ pub enum PpSource<'a> {
     Fitted(&'a PpFitted),
 }
 
-/// pp block application shared by both pp sources: given the pair's block
-/// `m` (rows (a,c), cols (b,d)), accumulate `out[a,b] += Σ_cd m T[c,d]`.
-fn apply_pp_block(rp: &mut Array2<f64>, m: &Array2<f64>, nda: usize, ndb: usize, tp: &Array2<f64>) {
-    for ra in 0..nda {
-        for cb in 0..ndb {
-            let mut acc = 0.0;
-            for rc in 0..nda {
-                for cd in 0..ndb {
-                    acc += m[(ra * nda + rc, cb * ndb + cd)] * tp[(rc, cd)];
+/// Aux functions of one pass of the particle-particle ladder. Fixed, so that
+/// neither the thread count nor the memory budget changes the arithmetic. A
+/// worker holds this many aux columns of its pair's factors; 64 is wide enough
+/// for full-speed matrix products.
+pub const PP_AUX_CHUNK: usize = 64;
+
+/// Bytes one worker holds to apply a pp ladder to a pair of `na` row and `nb`
+/// column virtuals from factors with `naux` aux functions: one run of
+/// [`PP_AUX_CHUNK`] aux functions of the row factor `B_ac`, of the column
+/// factor `B_bd` (none of its own when `shared`, the two domains being one)
+/// and of the intermediate `Y`, and the pair's output.
+pub fn pp_apply_bytes(naux: usize, na: usize, nb: usize, shared: bool) -> usize {
+    let nb2 = match shared {
+        true => 0,
+        false => nb.saturating_mul(nb),
+    };
+    let out = na.saturating_mul(nb);
+    na.saturating_mul(na)
+        .saturating_add(nb2)
+        .saturating_add(out)
+        .saturating_mul(naux.min(PP_AUX_CHUNK))
+        .saturating_add(out)
+        .saturating_mul(8)
+}
+
+/// The half factor `B_ac^P` of one side of a pair, over its domain `D`.
+#[derive(Clone, Copy)]
+enum HalfFactor<'a> {
+    /// One row of `half` per couple of virtuals, `rows[a·n + c]` that of
+    /// `(a, c)`.
+    Couples {
+        half: ArrayView2<'a, f64>,
+        rows: &'a [u32],
+    },
+    /// The whitened global `B_vv`, `(naux, nv²)`, and the domain.
+    Whitened {
+        bvv: &'a Array2<f64>,
+        nv: usize,
+        domain: &'a [usize],
+    },
+}
+
+impl HalfFactor<'_> {
+    /// `out[a, p, c] = B_ac^(first + p)`.
+    fn gather(&self, first: usize, out: &mut ArrayViewMut3<'_, f64>) {
+        let (n, width, _) = out.dim();
+        for (a, mut to) in out.outer_iter_mut().enumerate() {
+            match *self {
+                HalfFactor::Couples { half, rows } => {
+                    for (mut column, &r) in to.columns_mut().into_iter().zip(&rows[a * n..]) {
+                        column.assign(&half.row(r as usize).slice(s![first..first + width]));
+                    }
+                }
+                HalfFactor::Whitened { bvv, nv, domain } => {
+                    let row = domain[a] * nv;
+                    for (p, mut to) in to.rows_mut().into_iter().enumerate() {
+                        for (x, &c) in to.iter_mut().zip(domain) {
+                            *x = bvv[(first + p, row + c)];
+                        }
+                    }
                 }
             }
-            rp[(ra, cb)] += acc;
         }
+    }
+
+    /// The run `first..first + width` in `buffer`, `(a, p, c)`.
+    fn run<'b>(
+        &self,
+        (first, width): (usize, usize),
+        n: usize,
+        buffer: &'b mut Vec<f64>,
+    ) -> ArrayView3<'b, f64> {
+        buffer.resize(n * width * n, 0.0);
+        let mut view = ArrayViewMut3::from_shape((n, width, n), buffer.as_mut_slice())
+            .expect("buffer of the run's length");
+        self.gather(first, &mut view);
+        ArrayView3::from_shape((n, width, n), buffer.as_slice()).expect("the same shape")
     }
 }
 
-/// Bytes one worker holds to apply a pp ladder to a pair of `na` row and `nb`
-/// column virtuals from factors with `naux` aux functions: both gathered
-/// factors, the `(ac|bd)` block and the pair's output.
-pub fn pp_apply_bytes(naux: usize, na: usize, nb: usize) -> usize {
-    let (na2, nb2) = (na.saturating_mul(na), nb.saturating_mul(nb));
-    naux.saturating_mul(na2.saturating_add(nb2))
-        .saturating_add(na2.saturating_mul(nb2))
-        .saturating_add(na.saturating_mul(nb))
-        .saturating_mul(8)
+/// `out[a, b] += Σ_P Σ_cd B_ac^P t[c, d] B_bd^P`, a run of aux functions at a
+/// time: `Y = B_a·t`, then `out += Y·B_bᵀ` summed over `(P, d)`. `column` is
+/// `None` when the column domain is the row domain.
+fn add_pp(
+    out: &mut Array2<f64>,
+    (row, column): (HalfFactor<'_>, Option<HalfFactor<'_>>),
+    t: &Array2<f64>,
+    naux: usize,
+) {
+    let (na, nb) = out.dim();
+    let (mut row_buffer, mut column_buffer, mut y) = (Vec::new(), Vec::new(), Vec::new());
+    for first in (0..naux).step_by(PP_AUX_CHUNK) {
+        let run = (first, PP_AUX_CHUNK.min(naux - first));
+        let width = run.1;
+        let b_a = row.run(run, na, &mut row_buffer);
+        let b_b = match &column {
+            Some(column) => column.run(run, nb, &mut column_buffer),
+            None => b_a,
+        };
+        y.resize(na * width * nb, 0.0);
+        let mut y_rows = ndarray::ArrayViewMut2::from_shape((na * width, nb), y.as_mut_slice())
+            .expect("na·width rows of nb");
+        let stacked = b_a
+            .into_shape_with_order((na * width, na))
+            .expect("gathered factors are contiguous");
+        general_mat_mul(1.0, &stacked, t, 0.0, &mut y_rows);
+        let y_wide =
+            ArrayView2::from_shape((na, width * nb), y.as_slice()).expect("na rows of width·nb");
+        let wide = b_b
+            .into_shape_with_order((nb, width * nb))
+            .expect("gathered factors are contiguous");
+        general_mat_mul(1.0, &y_wide, &wide.t(), 1.0, out);
+    }
 }
 
 impl PpSource<'_> {
     /// Bytes one worker holds to apply the ladders to pair `p` of `rg`.
     fn apply_bytes(&self, rg: &Ragged, p: usize) -> usize {
         let pb = &rg.pairs[p];
-        let (na, nb) = (pb.da.len(), pb.db.len());
+        let (na, nb, shared) = (pb.da.len(), pb.db.len(), pb.da == pb.db);
         match self {
             PpSource::None => 8 * na * nb,
-            PpSource::GlobalWhitened { bvv_t, .. } => pp_apply_bytes(bvv_t.nrows(), na, nb),
-            PpSource::Fitted(f) => pp_apply_bytes(f.aux_len(p), na, nb),
+            PpSource::GlobalWhitened { bvv_t, .. } => pp_apply_bytes(bvv_t.nrows(), na, nb, shared),
+            PpSource::Fitted(f) => pp_apply_bytes(f.aux_len(p), na, nb, shared),
         }
     }
 
@@ -400,20 +495,8 @@ impl PpSource<'_> {
     }
 }
 
-/// `(ac|bd)` of `pb`, rows (a,c), cols (b,d), from the whitened global `B_vv`.
-fn whitened_block(bvv: &Array2<f64>, nv: usize, pb: &PairBlock) -> Array2<f64> {
-    let gathered = |d: &[usize]| {
-        let n = d.len();
-        let mut b = Array2::<f64>::zeros((bvv.nrows(), n * n));
-        for (ra, &a) in d.iter().enumerate() {
-            for (rc, &c) in d.iter().enumerate() {
-                b.column_mut(ra * n + rc).assign(&bvv.column(a * nv + c));
-            }
-        }
-        b
-    };
-    gathered(&pb.da).t().dot(&gathered(&pb.db))
-}
+/// The row and column factors of one pair.
+type Sides<'a> = (HalfFactor<'a>, Option<HalfFactor<'a>>);
 
 /// What the ladders of one output pair read.
 struct Ladder<'a> {
@@ -440,26 +523,44 @@ impl Ladder<'_> {
             }
             None => {}
         }
-        let block = match self.pp {
+        if let Some((sides, naux)) = self.half_factors(p, batch) {
+            let (nda, ndb) = (pb.da.len(), pb.db.len());
+            fl += (naux * nda * ndb * (nda + ndb)) as u64;
+            add_pp(&mut rp, sides, &self.t[p], naux);
+        }
+        *out += &rp;
+        pb.project(out);
+        fl
+    }
+
+    /// The half factors of the row and column domain of pair `p` (the second
+    /// `None` when the domains are one) and their aux length.
+    fn half_factors<'b>(
+        &'b self,
+        p: usize,
+        batch: Option<&'b PpBatch<'_>>,
+    ) -> Option<(Sides<'b>, usize)> {
+        let pb = &self.rg.pairs[p];
+        match self.pp {
             PpSource::None => None,
             PpSource::GlobalWhitened { bvv_t, nv } => {
-                Some((whitened_block(bvv_t, *nv, pb), bvv_t.nrows()))
+                let side = |domain| HalfFactor::Whitened {
+                    bvv: bvv_t,
+                    nv: *nv,
+                    domain,
+                };
+                let column = (pb.da != pb.db).then(|| side(&pb.db[..]));
+                Some(((side(&pb.da[..]), column), bvv_t.nrows()))
             }
             PpSource::Fitted(factors) => {
                 let Some(batch) = batch else {
                     unreachable!("fitted factors are applied batch by batch")
                 };
-                Some((factors.block_in(batch, p), factors.aux_len(p)))
+                let (half, rows, columns) = factors.half_in(batch, p);
+                let side = |rows| HalfFactor::Couples { half, rows };
+                Some(((side(rows), columns.map(side)), factors.aux_len(p)))
             }
-        };
-        if let Some((m, naux)) = block {
-            let (nda, ndb) = (pb.da.len(), pb.db.len());
-            fl += (nda * nda * ndb * ndb * naux) as u64;
-            apply_pp_block(&mut rp, &m, nda, ndb, &self.t[p]);
         }
-        *out += &rp;
-        pb.project(out);
-        fl
     }
 
     /// `out_ij += Σ_(k,l) (ik|jl) · gather(T_kl)`. For a FIXED output (i,j),
@@ -713,6 +814,66 @@ mod tests {
         assert!(got.iter().any(|r| r.iter().any(|&x| x != 0.0)));
         assert_eq!(got, dense(0.0));
         assert_eq!(got, dense(1e6));
+    }
+
+    /// The pp ladder applied from half factors over several aux runs is the
+    /// one of the formed `(ac|bd)`, for both kinds of factor, for equal and
+    /// unequal row and column domains.
+    #[test]
+    fn the_pp_ladder_from_half_factors_is_that_of_the_formed_block() {
+        let (nv, naux) = (9, 2 * PP_AUX_CHUNK + 7);
+        // symmetric in (a, c), as (P|ac) is
+        let bvv = Array2::from_shape_fn((naux, nv * nv), |(p, x)| {
+            let (a, c) = (x / nv, x % nv);
+            noise((p * 1000 + a.max(c) * nv + a.min(c)) as u64 + 3)
+        });
+        let couples: Vec<_> = (0..nv).flat_map(|a| (0..=a).map(move |c| (a, c))).collect();
+        let half = Array2::from_shape_fn((couples.len(), naux), |(r, p)| {
+            let (a, c) = couples[r];
+            bvv[(p, a * nv + c)]
+        });
+        let rows = |d: &[usize]| -> Vec<u32> {
+            let row = |a: usize, c: usize| a.max(c) * (a.max(c) + 1) / 2 + a.min(c);
+            d.iter()
+                .flat_map(|&a| d.iter().map(move |&c| row(a, c) as u32))
+                .collect()
+        };
+        let (da, db) = (vec![0, 2, 3, 7, 8], vec![1, 2, 4, 5, 6, 8, 0]);
+        for (da, db) in [(&da, &db), (&db, &da), (&da, &da)] {
+            let t = Array2::from_shape_fn((da.len(), db.len()), |(c, d)| {
+                noise((c * 31 + d) as u64 + 11)
+            });
+            let want = Array2::from_shape_fn(t.dim(), |(a, b)| {
+                let mut sum = 0.5;
+                for (c, &vc) in da.iter().enumerate() {
+                    for (d, &vd) in db.iter().enumerate() {
+                        let ac = bvv.column(da[a] * nv + vc);
+                        sum += ac.dot(&bvv.column(db[b] * nv + vd)) * t[(c, d)];
+                    }
+                }
+                sum
+            });
+            let (rows_a, rows_b) = (rows(da), rows(db));
+            let couple = |rows| HalfFactor::Couples {
+                half: half.view(),
+                rows,
+            };
+            let whole = |domain| HalfFactor::Whitened {
+                bvv: &bvv,
+                nv,
+                domain,
+            };
+            let differ = da != db;
+            for sides in [
+                (couple(&rows_a), differ.then(|| couple(&rows_b))),
+                (whole(da), differ.then(|| whole(db))),
+            ] {
+                let mut got = Array2::from_elem(t.dim(), 0.5);
+                add_pp(&mut got, sides, &t, naux);
+                let off = (&got - &want).iter().fold(0.0f64, |m, x| m.max(x.abs()));
+                assert!(off < 1e-11, "{off:e}");
+            }
+        }
     }
 
     /// [`HhSources::gram`] is the product of the columns of `B`, a dropped
