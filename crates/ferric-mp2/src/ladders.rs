@@ -56,18 +56,27 @@ fn apply_pp_block(rp: &mut Array2<f64>, m: &Array2<f64>, nda: usize, ndb: usize,
     }
 }
 
+/// Bytes one worker holds to apply a pp ladder to a pair of `na` row and `nb`
+/// column virtuals from factors with `naux` aux functions: both gathered
+/// factors, the `(ac|bd)` block and the pair's output.
+pub fn pp_apply_bytes(naux: usize, na: usize, nb: usize) -> usize {
+    let (na2, nb2) = (na.saturating_mul(na), nb.saturating_mul(nb));
+    naux.saturating_mul(na2.saturating_add(nb2))
+        .saturating_add(na2.saturating_mul(nb2))
+        .saturating_add(na.saturating_mul(nb))
+        .saturating_mul(8)
+}
+
 impl PpSource<'_> {
     /// Bytes one worker holds to apply the ladders to pair `p` of `rg`.
     fn apply_bytes(&self, rg: &Ragged, p: usize) -> usize {
         let pb = &rg.pairs[p];
         let (na, nb) = (pb.da.len(), pb.db.len());
-        let rows = na * na + nb * nb;
-        let factors = match self {
-            PpSource::None => 0,
-            PpSource::GlobalWhitened { bvv_t, .. } => bvv_t.nrows() * rows + na * na * nb * nb,
-            PpSource::Fitted(f) => f.aux_len(p) * rows + na * na * nb * nb,
-        };
-        8 * (factors + na * nb)
+        match self {
+            PpSource::None => 8 * na * nb,
+            PpSource::GlobalWhitened { bvv_t, .. } => pp_apply_bytes(bvv_t.nrows(), na, nb),
+            PpSource::Fitted(f) => pp_apply_bytes(f.aux_len(p), na, nb),
+        }
     }
 
     /// Bytes of the factors behind the source.

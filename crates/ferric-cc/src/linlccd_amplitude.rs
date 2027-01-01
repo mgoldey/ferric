@@ -407,13 +407,11 @@ impl DirectLadders<'_> {
                 pp_fitted_bytes(self.system, self.spaces, self.rg, self.dcfg, with_occupied)
             });
         let mut plan = plan;
-        let mut resident = 0usize;
         for (label, bytes) in [
             ("ragged pair blocks", self.rg.heap_bytes()),
             ("hole-hole Gram", hh.stored),
             ("particle-particle factors of the pair fits", pp.stored),
         ] {
-            resident = resident.saturating_add(bytes);
             plan.reserve(label, bytes.div_ceil(8), Lifetime::Resident);
         }
         for (label, bytes) in [
@@ -431,6 +429,12 @@ impl DirectLadders<'_> {
         }
         let charge = plan.commit()?;
         let mut dcfg = self.dcfg.clone();
+        // everything that stays, the caller's own reservations among it
+        let resident = plan
+            .reservations()
+            .iter()
+            .filter(|r| r.lifetime != Lifetime::Transient)
+            .fold(0usize, |sum, r| sum.saturating_add(r.bytes()));
         let left = plan.budget_bytes().saturating_sub(resident);
         dcfg.scratch_budget_bytes = dcfg.scratch_budget_bytes.min(left);
         Ok((dcfg, charge))

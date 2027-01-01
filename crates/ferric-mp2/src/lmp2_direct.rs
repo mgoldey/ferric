@@ -3852,8 +3852,15 @@ struct Couples {
 }
 
 impl Couples {
-    fn of(rg: &Ragged, pxs: &[usize], nv: usize) -> Self {
-        let mut row = vec![u32::MAX; nv * nv];
+    /// `virtuals`: the union of the pairs' virtuals
+    /// ([`GroupOrbitals::virtuals`]); the couple map covers them only.
+    fn of(rg: &Ragged, pxs: &[usize], virtuals: &[usize], nv: usize) -> Self {
+        let n_own = virtuals.len();
+        let mut own = vec![usize::MAX; nv];
+        for (k, &a) in virtuals.iter().enumerate() {
+            own[a] = k;
+        }
+        let mut row = vec![u32::MAX; n_own * n_own];
         let mut list = Vec::new();
         let mut rows_of = |domain: &[usize]| -> Vec<u32> {
             let n = domain.len();
@@ -3861,11 +3868,12 @@ impl Couples {
                 .map(|ac| {
                     let (a, c) = (domain[ac / n], domain[ac % n]);
                     let (a, c) = (a.max(c), a.min(c));
-                    if row[a * nv + c] == u32::MAX {
-                        row[a * nv + c] = list.len() as u32;
+                    let at = own[a] * n_own + own[c];
+                    if row[at] == u32::MAX {
+                        row[at] = list.len() as u32;
                         list.push((a, c));
                     }
-                    row[a * nv + c]
+                    row[at]
                 })
                 .collect()
         };
@@ -3950,7 +3958,11 @@ fn group_fit_bytes(
     let v_shells = sorted_union(v_supp.iter().map(|s| s.iter().copied()));
     let nvf = shell_funcs(obs, &v_shells).len();
     let nu = orbitals.occupied.len() + orbitals.virtuals.len();
-    let couples = Couples::of(rg, pxs, spaces.nv).list.len();
+    let couples = Couples::of(rg, pxs, &orbitals.virtuals, spaces.nv)
+        .list
+        .len();
+    // the couple map of the group's virtuals
+    let map = 4 * orbitals.virtuals.len().pow(2);
     // (ac|P) of one pair, for its (ij|ab)
     let widest = pxs.iter().map(|&px| rg.pairs[px].da.len()).max();
     let make = match (with_occupied, widest) {
@@ -3959,7 +3971,7 @@ fn group_fit_bytes(
     };
     // V_DD, its inverse and factor; (pq|P); (P|ac) beside its reordered copy
     let fixed = 3 * d * d + d * nu * nu + d * couples + nvf * nu + make;
-    (8 * fixed, 8 * shell * nvf * nvf)
+    (8 * fixed + map, 8 * shell * nvf * nvf)
 }
 
 /// What the [`PpFitted`] of `rg` will take, before any integral. With
@@ -3979,7 +3991,8 @@ pub fn pp_fitted_bytes(
         let d: usize = group.0.iter().map(|&sh| dims_df[sh]).sum();
         let (fixed, slab) = group_fit_bytes((obs, dfbs), spaces, rg, &group, (dcfg, with_occupied));
         total.build = total.build.max(fixed + slab);
-        let couples = Couples::of(rg, &group.1, spaces.nv);
+        let virtuals = GroupOrbitals::of(rg, &group.1, false).virtuals;
+        let couples = Couples::of(rg, &group.1, &virtuals, spaces.nv);
         total.stored += 8 * couples.list.len() * d;
         for (&px, (a, b)) in group.1.iter().zip(&couples.pairs) {
             let pb = &rg.pairs[px];
@@ -4298,7 +4311,7 @@ fn fit_pair_groups<T: Send>(
         }
         let orbitals = of_group.coefficients(spaces);
         let pqp = avv_for_group(obs, dfbs, op, &orbitals, dsh, dcfg, budget_share)?;
-        let couples = Couples::of(rg, pxs, spaces.nv);
+        let couples = Couples::of(rg, pxs, uvirt, spaces.nv);
         let half = half_factor(&vdd, &pqp, &couples.list, &virtual_column)
             .map_err(|e| failed("half factor", e))?;
         let out = pxs

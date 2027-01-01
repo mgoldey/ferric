@@ -73,3 +73,15 @@ def test_direct_drpa_is_not_charged_for_the_global_factor():
         ferric.run_drpa(mol, *sets, **tight)
     got = ferric.run_drpa(mol, *sets, integral_direct=True, **tight)
     assert got["e_corr"] == pytest.approx(free["e_corr"], abs=1e-9)
+
+
+@pytest.mark.parametrize("run", [ferric.run_drpa, ferric.run_linlccd])
+def test_direct_drpa_and_linlccd_maps_are_recorded_and_not_graded(water, run):
+    """The production maps stay active at eps = 0, as for CCD."""
+    kw = dict(local="amplitude-threshold", eps=0.0)
+    in_core = run(*water, **kw)["certificate"]
+    direct = run(*water, integral_direct=True, **kw)["certificate"]
+    assert in_core["grade"] != direct["grade"]
+    assert direct["grade"] == "ungraded"
+    (maps,) = [a for a in direct["approximations"] if a["name"] == "integral-direct"]
+    assert "aux_radius = 10" in maps["detail"] and "virt_radius = 20" in maps["detail"]

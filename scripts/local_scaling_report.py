@@ -15,9 +15,11 @@ from itertools import pairwise
 
 
 def system(xyz):
-    """(family, size) of `alkane_8.xyz`; size `None` for a name without one."""
-    stem = os.path.splitext(os.path.basename(xyz))[0]
-    m = re.fullmatch(r"(.*?)_?(\d+)", stem)
+    """(family, size) of `dir/alkane_8.xyz`; size `None` for a name without one.
+    The family keeps the directory: same-named files elsewhere are other
+    geometries."""
+    stem = os.path.normpath(os.path.splitext(xyz)[0])
+    m = re.fullmatch(r"(.*?[^_/\d])_?(\d+)", stem)
     return (m[1], int(m[2])) if m else (stem, None)
 
 

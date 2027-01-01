@@ -44,7 +44,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mo::mo_transform::whitened_oo_vv;
 use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
-use ferric_mp2::ladders::{apply_ladders_into, PpSource};
+use ferric_mp2::ladders::{apply_ladders_into, pp_apply_bytes, PpSource};
 use ferric_mp2::lmp2_amplitude::{
     assemble_basis, assemble_ragged_direct_aux, checked_vvhv, linear_energy,
     localized_spaces_lambda, whiten_b, AmplitudeLmp2Config, FOCK_SCREEN_KAPPA_DEFAULT,
@@ -238,9 +238,15 @@ pub fn amplitude_ccd(
         ov.saturating_add(stored.saturating_mul(2)),
         Lifetime::Transient,
     );
+    let apply = rg
+        .pairs
+        .iter()
+        .map(|pb| pp_apply_bytes(naux, pb.da.len(), pb.db.len()))
+        .max()
+        .unwrap_or(0);
     plan.reserve(
         "amplitude iteration",
-        iteration_bytes((ordered, stored), no, cfg.diis) / 8,
+        iteration_bytes((ordered, stored), no, cfg.diis).saturating_add(apply) / 8,
         Lifetime::Transient,
     );
     if let Some(pool) = ferric_core::memory::pool::global() {
@@ -425,21 +431,23 @@ fn domain_elems(rg: &Ragged) -> (usize, usize) {
 /// Bytes the amplitude iteration holds beside the pair blocks and the
 /// integrals: at its residual, `V`, `Ṽ`, `J`, `T`, `T̃`, `U` and five
 /// intermediates on the ordered pairs; the DIIS history and five more
-/// amplitude vectors on the stored ones; and the dressed `(ik|jl)`.
+/// amplitude vectors on the stored ones; and while `(ik|jl)` is dressed, the
+/// per-pair sums and the dressed copy, `no⁴` each.
 fn iteration_bytes((ordered, stored): (usize, usize), no: usize, diis: usize) -> usize {
     ordered
         .saturating_mul(11)
         .saturating_add(stored.saturating_mul(2 * diis + 5))
-        .saturating_add(no.saturating_pow(4))
+        .saturating_add(no.saturating_pow(4).saturating_mul(2))
         .saturating_mul(8)
 }
 
-/// [`iteration_bytes`] when every pair holds every virtual (ε = 0).
+/// [`iteration_bytes`] when every pair holds every virtual (ε = 0), with one
+/// worker's pp application ([`pp_apply_bytes`]).
 fn full_iteration_bytes(s: &LocalShapes, diis: usize) -> usize {
     let (no, nv2) = (s.no, s.nv.saturating_pow(2));
     let ordered = no.saturating_mul(no).saturating_mul(nv2);
     let stored = (no.saturating_mul(no + 1) / 2).saturating_mul(nv2);
-    iteration_bytes((ordered, stored), no, diis)
+    iteration_bytes((ordered, stored), no, diis).saturating_add(pp_apply_bytes(s.naux, s.nv, s.nv))
 }
 
 /// The in-core local CCD's part of the early memory check

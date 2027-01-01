@@ -190,8 +190,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "CcResult": _s(
         (
-            "certificate correlation_energy fno ladder_block ladder_route reference "
-            "spin_components t_correction"
+            "certificate correlation_energy fno ladder_block ladder_route local "
+            "reference spin_components t_correction"
         ),
     ),
     "CdftConstraint": _s("atoms kind target"),
