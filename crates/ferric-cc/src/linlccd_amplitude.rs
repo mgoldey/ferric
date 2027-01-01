@@ -68,14 +68,17 @@ use ferric_mp2::lmp2_amplitude::{
     AmplitudeLmp2Config, LocalizedSpaces, VvHv, FOCK_SCREEN_KAPPA_DEFAULT,
 };
 use ferric_mp2::lmp2_direct::{
-    assemble_boo_direct, assemble_pp_fitted_direct, assemble_ragged_direct_local_screened,
+    assemble_boo_direct, assemble_pp_fitted_direct_at, assemble_ragged_direct_local_screened,
     boo_direct_bytes, pp_fitted_bytes, DirectBytes, DirectConfig, DirectStats, OoGram, PpFitted,
+    PpPlace, PP_FACTORS,
 };
 use ferric_mp2::local_memory::{
-    local_memory_check, reserve_own_full_pattern, LocalMemoryModel, LocalRoute, LocalShapes,
+    decide_local_stores, local_memory_check, reserve_own_full_pattern, LocalMemoryModel,
+    LocalRoute, LocalShapes,
 };
 use ferric_mp2::pair_product::{check_system, PairProduct, Parity};
 use ferric_mp2::ragged::{kept_fraction, pcg_place, solve_bytes_at, solve_ragged_into, Ragged};
+use ferric_tensors::store::{StoreWant, Tier};
 
 /// Configuration for amplitude-threshold LinLCCD.
 #[derive(Debug, Clone)]
@@ -186,6 +189,9 @@ pub struct AmplitudeLinLccdResult {
     /// [`warnings`](ferric_mo::boys::LambdaBoysReport::warnings) belong in the
     /// certificate ([`ferric_mp2::certificate::with_localization`]).
     pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
+    /// Where the direct route kept its particle-particle factors (`"memory"`
+    /// or `"disk"`); `None` in core and without the particle-particle ladder.
+    pub pp_factors: Option<&'static str>,
 }
 
 /// [`amplitude_linlccd`] on the system `aux` was prepared on (see [`PreparedAux`]):
@@ -390,11 +396,13 @@ pub(crate) struct DirectLadders<'a> {
 impl DirectLadders<'_> {
     /// Declare everything on `plan`, check it, and debit the pool. Returns the
     /// maps to build with, their scratch narrowed to what the budget leaves
-    /// beside the tensors that stay.
+    /// beside the tensors that stay, and where the particle-particle factors
+    /// go: memory when the plan holds them, else scratch disk (or as
+    /// `[memory] storage` says).
     pub(crate) fn admit(
         &self,
         plan: MemoryPlan,
-    ) -> Result<(DirectConfig, PoolReservation), FerricError> {
+    ) -> Result<(DirectConfig, PoolReservation, PpPlace), FerricError> {
         let (_, obs, dfbs) = self.system;
         let hh = self
             .hole_hole
@@ -410,7 +418,7 @@ impl DirectLadders<'_> {
         for (label, bytes) in [
             ("ragged pair blocks", self.rg.heap_bytes()),
             ("hole-hole Gram", hh.stored),
-            ("particle-particle factors of the pair fits", pp.stored),
+            ("row numbers of the pair fits", pp.stored - pp.movable),
         ] {
             plan.reserve(label, bytes.div_ceil(8), Lifetime::Resident);
         }
@@ -427,6 +435,10 @@ impl DirectLadders<'_> {
         if let Some(pool) = ferric_core::memory::pool::global() {
             plan = plan.with_pool(&pool);
         }
+        let place = match self.particle_particle {
+            Some(_) => place_pp_factors(&mut plan, &pp)?,
+            None => PpPlace::MEMORY,
+        };
         let charge = plan.commit()?;
         let mut dcfg = self.dcfg.clone();
         // everything that stays, the caller's own reservations among it
@@ -437,8 +449,57 @@ impl DirectLadders<'_> {
             .fold(0usize, |sum, r| sum.saturating_add(r.bytes()));
         let left = plan.budget_bytes().saturating_sub(resident);
         dcfg.scratch_budget_bytes = dcfg.scratch_budget_bytes.min(left);
-        Ok((dcfg, charge))
+        Ok((dcfg, charge, place))
     }
+}
+
+/// The first failure of the ladders in a solve whose operator returns
+/// nothing: nothing is applied after it, and it ends the run.
+struct FirstError(Option<FerricError>);
+
+impl FirstError {
+    fn run(&mut self, f: impl FnOnce() -> Result<(), FerricError>) {
+        if self.0.is_none() {
+            self.0 = f().err();
+        }
+    }
+
+    /// The failure, or else `result`.
+    fn then<T>(self, result: Result<T, FerricError>) -> Result<T, FerricError> {
+        match self.0 {
+            Some(e) => Err(e),
+            None => result,
+        }
+    }
+}
+
+/// Where the half factors of `pp` go, declared on `plan`. In memory the plan
+/// is as it was with them resident. On disk a pass holds two panels of whole
+/// aux domains, and the build one domain's factor while it is written; panels
+/// are widened into a quarter of what the plan leaves, each.
+fn place_pp_factors(plan: &mut MemoryPlan, pp: &DirectBytes) -> Result<PpPlace, FerricError> {
+    let (total, least) = (pp.movable / 8, pp.largest / 8);
+    let want = StoreWant::new(PP_FACTORS, total, 1, least);
+    let tier = decide_local_stores(plan, &[want])?[0].tier;
+    let gb = pp.movable as f64 / 1e9;
+    if tier == Tier::Memory {
+        eprintln!("[ferric] {PP_FACTORS} ({gb:.3} GB): in memory");
+        return Ok(PpPlace::MEMORY);
+    }
+    plan.reserve(
+        "fitting one aux domain",
+        (pp.build + pp.largest).div_ceil(8),
+        Lifetime::Transient,
+    );
+    plan.check()?;
+    let left = plan.budget_bytes().saturating_sub(plan.peak_bytes()) / 8;
+    let panel_elems = (least + left / 4).min(total / 4).max(least);
+    plan.reserve(PP_FACTORS, (2 * panel_elems).min(total), Lifetime::Resident);
+    eprintln!(
+        "[ferric] {PP_FACTORS} ({gb:.3} GB): on scratch disk, read in panels of {:.3} GB",
+        8.0 * panel_elems as f64 / 1e9
+    );
+    Ok(PpPlace { tier, panel_elems })
 }
 
 /// Mutation-test entry point.
@@ -534,6 +595,7 @@ pub fn amplitude_linlccd_with_virtuals(
         cg_relres: relres,
         cg_converged: true,
         lambda_boys: lb.lambda_boys,
+        pp_factors: None,
     })
 }
 
@@ -572,6 +634,7 @@ fn linlccd_masked_solve(
     // (ferric_mp2::ladders: per-output-pair tasks, pattern-projected).
     check_system(rg, f_oo)?;
     let fock = PairProduct::new(rg, f_oo, &[], Parity::Even)?;
+    let mut ladders = FirstError(None);
     let solve = solve_ragged_into(
         rg,
         cfg.cg_rtol,
@@ -579,9 +642,10 @@ fn linlccd_masked_solve(
         place,
         |t, first, out, flops| {
             fock.apply_from(t, first, out, flops);
-            apply_ladders_into(rg, t, oo, &pp, first, out, flops);
+            ladders.run(|| apply_ladders_into(rg, t, oo, &pp, first, out, flops));
         },
-    )?;
+    );
+    let solve = ladders.then(solve)?;
     let (t, it, relres) = (solve.t, solve.iterations, solve.relres);
     if !solve.converged {
         return Err(FerricError::General(format!(
@@ -681,9 +745,9 @@ fn direct_ladders(
     cfg: &AmplitudeLinLccdConfig,
     under: &DirectConfig,
     variant: LadderVariant,
-) -> Result<(Option<OoGram>, Option<PpFitted>), FerricError> {
+) -> Result<(Option<OoGram>, Option<PpFitted>, PpPlace), FerricError> {
     if matches!(variant, LadderVariant::DriversOnly) {
-        return Ok((None, None));
+        return Ok((None, None, PpPlace::MEMORY));
     }
     let floor = cfg.cutoff()?.floor();
     let plan = MemoryPlan::resolve(
@@ -697,7 +761,7 @@ fn direct_ladders(
     );
     // held only while the tensors are built: the solve swaps the charge for
     // its own, as on the in-core path
-    let (built, _charge) = DirectLadders {
+    let (built, _charge, place) = DirectLadders {
         system: (mol, obs, dfbs),
         spaces,
         rg,
@@ -713,9 +777,12 @@ fn direct_ladders(
     // (scripts/queue/proto_linlccd_pp_psd.py); see PpFitted's doc for the license.
     let pp = variant
         .needs_vvvv_pub()
-        .then(|| assemble_pp_fitted_direct(mol, obs, dfbs, op, spaces, rg, &built))
+        .then(|| {
+            let system = (mol, obs, dfbs, op);
+            assemble_pp_fitted_direct_at(system, spaces, rg, (&built, place))
+        })
         .transpose()?;
-    Ok((Some(oo), pp))
+    Ok((Some(oo), pp, place))
 }
 
 /// [`amplitude_linlccd_direct`] with a caller-supplied virtual space (the
@@ -756,7 +823,8 @@ pub fn amplitude_linlccd_direct_with_virtuals(
         cfg.eri3_budget_bytes,
     )?;
     let system = (mol, obs, dfbs, op);
-    let (oo, pp_factors) = direct_ladders(system, &spaces, &rg, cfg, &dcfg.under(cut), variant)?;
+    let (oo, pp_factors, place) =
+        direct_ladders(system, &spaces, &rg, cfg, &dcfg.under(cut), variant)?;
     let pp = match &pp_factors {
         Some(f) => PpSource::Fitted(f),
         None => PpSource::None,
@@ -772,6 +840,7 @@ pub fn amplitude_linlccd_direct_with_virtuals(
             cg_relres: relres,
             cg_converged: true,
             lambda_boys: spaces.lambda_boys,
+            pp_factors: pp_factors.as_ref().map(|_| place.name()),
         },
         dstats,
     ))

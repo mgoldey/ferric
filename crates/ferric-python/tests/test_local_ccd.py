@@ -85,3 +85,26 @@ def test_direct_drpa_and_linlccd_maps_are_recorded_and_not_graded(water, run):
     assert direct["grade"] == "ungraded"
     (maps,) = [a for a in direct["approximations"] if a["name"] == "integral-direct"]
     assert "aux_radius = 10" in maps["detail"] and "virt_radius = 20" in maps["detail"]
+
+
+@pytest.mark.parametrize(
+    "run,ladder",
+    [(ferric.run_ccd, {}), (ferric.run_linlccd, {"variant": "full"})],
+)
+def test_the_result_says_where_the_ladder_factors_were(water, run, ladder):
+    """None in core, where there are none; memory or disk on the direct route."""
+    kw = dict(local="amplitude-threshold", eps=1e-3, **ladder)
+
+    def factors(**route):
+        r = run(*water, **kw, **route)
+        return (r["local"] if isinstance(r, dict) else r.local)["pp_factors"]
+
+    assert factors() is None
+    assert factors(integral_direct=True) == "memory"
+
+
+def test_the_hh_ladder_has_no_particle_particle_factors(water):
+    r = ferric.run_linlccd(
+        *water, local="amplitude-threshold", eps=1e-3, integral_direct=True
+    )
+    assert r["variant"] == "hh" and r["local"]["pp_factors"] is None

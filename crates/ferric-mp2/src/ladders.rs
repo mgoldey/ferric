@@ -17,10 +17,11 @@
 //! at a time (the PCG with its vectors on disk does). The amplitudes `t` are
 //! read at random and stay in memory.
 
+use ferric_core::error::FerricError;
 use ndarray::Array2;
 
-use crate::lmp2_direct::{OoGram, PpFitted};
-use crate::ragged::{gather_into, Ragged};
+use crate::lmp2_direct::{OoGram, PpBatch, PpFitted};
+use crate::ragged::{gather_into, PairBlock, PairRef, Ragged};
 
 /// pp-ladder source.
 pub enum PpSource<'a> {
@@ -89,6 +90,101 @@ impl PpSource<'_> {
     }
 }
 
+/// `(ac|bd)` of `pb`, rows (a,c), cols (b,d), from the whitened global `B_vv`.
+fn whitened_block(bvv: &Array2<f64>, nv: usize, pb: &PairBlock) -> Array2<f64> {
+    let gathered = |d: &[usize]| {
+        let n = d.len();
+        let mut b = Array2::<f64>::zeros((bvv.nrows(), n * n));
+        for (ra, &a) in d.iter().enumerate() {
+            for (rc, &c) in d.iter().enumerate() {
+                b.column_mut(ra * n + rc).assign(&bvv.column(a * nv + c));
+            }
+        }
+        b
+    };
+    gathered(&pb.da).t().dot(&gathered(&pb.db))
+}
+
+/// What the ladders of one output pair read.
+struct Ladder<'a> {
+    rg: &'a Ragged,
+    sources: Vec<PairRef>,
+    t: &'a [Array2<f64>],
+    oo: Option<&'a OoGram>,
+    pp: &'a PpSource<'a>,
+}
+
+impl Ladder<'_> {
+    /// Add the ladders of pair `p` to `out`, project it, and count the
+    /// multiply-adds. `batch` holds the fitted factors of the pair.
+    fn pair(&self, p: usize, batch: Option<&PpBatch<'_>>, out: &mut Array2<f64>) -> u64 {
+        let pb = &self.rg.pairs[p];
+        let mut rp = Array2::<f64>::zeros((pb.da.len(), pb.db.len()));
+        let mut fl = 0u64;
+        if let Some(oo) = self.oo {
+            self.hh(oo, pb, &mut rp, &mut fl);
+        }
+        let block = match self.pp {
+            PpSource::None => None,
+            PpSource::GlobalWhitened { bvv_t, nv } => {
+                Some((whitened_block(bvv_t, *nv, pb), bvv_t.nrows()))
+            }
+            PpSource::Fitted(factors) => {
+                let Some(batch) = batch else {
+                    unreachable!("fitted factors are applied batch by batch")
+                };
+                Some((factors.block_in(batch, p), factors.aux_len(p)))
+            }
+        };
+        if let Some((m, naux)) = block {
+            let (nda, ndb) = (pb.da.len(), pb.db.len());
+            fl += (nda * nda * ndb * ndb * naux) as u64;
+            apply_pp_block(&mut rp, &m, nda, ndb, &self.t[p]);
+        }
+        *out += &rp;
+        pb.project(out);
+        fl
+    }
+
+    /// `out_ij += Σ_(k,l) (ik|jl) · gather(T_kl)`. For a FIXED output (i,j),
+    /// sum over the ordered source pairs (k,l) with a nonzero OOOO
+    /// coefficient. Every output scans the same sources but writes only into
+    /// ITS rp. The virtuals of a pair's rows and columns are the same
+    /// (swap-closed masks), so the stored block places the transposed
+    /// amplitudes too.
+    fn hh(&self, oo: &OoGram, pb: &PairBlock, rp: &mut Array2<f64>, fl: &mut u64) {
+        for src in &self.sources {
+            let coeff = oo.coeff(pb.i, src.i, pb.j, src.j);
+            if coeff == 0.0 {
+                continue;
+            }
+            let from = &self.rg.pairs[src.p];
+            gather_into(rp, from, pb, coeff, &src.of(self.t), fl);
+        }
+    }
+}
+
+impl PpSource<'_> {
+    /// `f` on lists that together hold every pair of `range` once, each with
+    /// the fitted factors its pairs read: one list, or one per panel of
+    /// factors on scratch disk.
+    fn for_each_batch(
+        &self,
+        range: std::ops::Range<usize>,
+        mut f: impl FnMut(Vec<usize>, Option<&PpBatch<'_>>),
+    ) -> Result<(), FerricError> {
+        match self {
+            PpSource::Fitted(factors) => {
+                factors.for_each_batch(range, |b| f(b.pairs.clone(), Some(b)))
+            }
+            _ => {
+                f(range.collect(), None);
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Add the hh ladder (`oo`, when given) and the pp ladder (`pp`) applied to
 /// `t` into `r`, the blocks `first..first + r.len()` of the output, then
 /// pattern-project every block of `r`; `flops` gets the ladder multiply-adds.
@@ -96,7 +192,13 @@ impl PpSource<'_> {
 /// Each output block is computed and added wholly inside ONE rayon task keyed
 /// by the OUTPUT pair (disjoint writes only), with the serial loop's per-block
 /// arithmetic order: deterministic and bit-identical under any schedule. As
-/// many tasks run at once as the memory budget has room for.
+/// many tasks run at once as the memory budget has room for. Fitted factors on
+/// scratch disk are read a panel of aux domains at a time, and the pairs of a
+/// panel run together.
+///
+/// # Errors
+///
+/// A read of the fitted factors.
 pub fn apply_ladders_into(
     rg: &Ragged,
     t: &[Array2<f64>],
@@ -105,72 +207,32 @@ pub fn apply_ladders_into(
     first: usize,
     r: &mut [Array2<f64>],
     flops: &mut u64,
-) {
-    let sources = rg.ordered();
-    let scratch = (first..first + r.len())
+) -> Result<(), FerricError> {
+    let ladder = Ladder {
+        rg,
+        sources: rg.ordered(),
+        t,
+        oo,
+        pp,
+    };
+    let range = first..first + r.len();
+    let scratch = range
+        .clone()
         .map(|p| pp.apply_bytes(rg, p))
         .max()
         .unwrap_or(0);
     let mut counts = vec![0u64; r.len()];
-    let jobs: Vec<_> = r.iter_mut().zip(&mut counts).enumerate().collect();
-    crate::pair_product::run(
-        scratch,
-        jobs,
-        |(k, (out, count)): (usize, (&mut Array2<f64>, &mut u64))| {
-            let p = first + k;
-            let pb = &rg.pairs[p];
-            let mut rp = Array2::<f64>::zeros((pb.da.len(), pb.db.len()));
-            let mut fl = 0u64;
-            // hh: out_ij += Σ_(k,l) (ik|jl) · gather(T_kl). For a FIXED
-            // output (i,j), sum over the ordered source pairs (k,l) with a
-            // nonzero OOOO coefficient. Every output scans the same sources
-            // but writes only into ITS rp. The virtuals of a pair's rows and
-            // columns are the same (swap-closed masks), so the stored block
-            // places the transposed amplitudes too.
-            if let Some(oo) = oo {
-                for src in &sources {
-                    let coeff = oo.coeff(pb.i, src.i, pb.j, src.j);
-                    if coeff == 0.0 {
-                        continue;
-                    }
-                    let from = &rg.pairs[src.p];
-                    gather_into(&mut rp, from, pb, coeff, &src.of(t), &mut fl);
-                }
-            }
-            match pp {
-                PpSource::None => {}
-                PpSource::GlobalWhitened { bvv_t: bvv, nv } => {
-                    let nv = *nv;
-                    let naux = bvv.nrows();
-                    let (da, db) = (&pb.da, &pb.db);
-                    let (nda, ndb) = (da.len(), db.len());
-                    let mut ba = Array2::<f64>::zeros((naux, nda * nda));
-                    for (ra, &a) in da.iter().enumerate() {
-                        for (rc, &c) in da.iter().enumerate() {
-                            ba.column_mut(ra * nda + rc).assign(&bvv.column(a * nv + c));
-                        }
-                    }
-                    let mut bb = Array2::<f64>::zeros((naux, ndb * ndb));
-                    for (cb, &b) in db.iter().enumerate() {
-                        for (cd, &d) in db.iter().enumerate() {
-                            bb.column_mut(cb * ndb + cd).assign(&bvv.column(b * nv + d));
-                        }
-                    }
-                    let m = ba.t().dot(&bb); // rows (a,c), cols (b,d)
-                    fl += (nda * nda * ndb * ndb * naux) as u64;
-                    apply_pp_block(&mut rp, &m, nda, ndb, &t[p]);
-                }
-                PpSource::Fitted(factors) => {
-                    let (nda, ndb) = (pb.da.len(), pb.db.len());
-                    let m = factors.block(p); // rows (a,c), cols (b,d)
-                    fl += (nda * nda * ndb * ndb * factors.aux_len(p)) as u64;
-                    apply_pp_block(&mut rp, &m, nda, ndb, &t[p]);
-                }
-            }
-            *out += &rp;
-            pb.project(out);
-            *count = fl;
-        },
-    );
+    let mut slots: Vec<_> = r.iter_mut().zip(&mut counts).map(Some).collect();
+    pp.for_each_batch(range, |pairs, batch| {
+        // each pair with its own output block
+        let jobs: Vec<_> = pairs
+            .into_iter()
+            .filter_map(|p| Some((p, slots[p - first].take()?)))
+            .collect();
+        crate::pair_product::run(scratch, jobs, |(p, (out, count))| {
+            *count = ladder.pair(p, batch, out);
+        });
+    })?;
     *flops += counts.iter().sum::<u64>();
+    Ok(())
 }

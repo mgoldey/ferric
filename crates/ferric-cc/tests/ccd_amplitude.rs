@@ -241,3 +241,29 @@ fn a_full_pattern_over_budget_is_refused_before_the_localization() {
         assert!((roomy - unset).abs() < 1e-12, "{roomy} vs {unset}");
     }
 }
+
+/// The direct iteration reads the fitted factors from scratch disk when
+/// `storage` puts them there, with the energy of the factors in memory.
+#[test]
+fn factors_on_disk_give_the_direct_energy() {
+    use ferric_mp2::local_memory::with_storage_policy;
+    use ferric_tensors::store::StoragePolicy;
+    let su = setup("water.xyz", "6-31g");
+    let cfg = AmplitudeCcdConfig {
+        eps: 1e-3,
+        frozen_core: 1,
+        ..Default::default()
+    };
+    let run = |policy| {
+        let sys = PreparedSystem::new(su.mol.clone(), &su.obs_bs).unwrap();
+        let aux_bs = basis::bundled("cc-pvdz-ri").unwrap();
+        let aux = sys.prepare_aux(&aux_bs).unwrap();
+        with_storage_policy(policy, || {
+            amplitude_ccd_direct_on(&aux, &su.rhf, &cfg, &DirectConfig::production()).unwrap()
+        })
+    };
+    let (memory, disk) = (run(StoragePolicy::Memory), run(StoragePolicy::Disk));
+    assert_eq!(memory.pp_factors, Some("memory"));
+    assert_eq!(disk.pp_factors, Some("disk"));
+    assert!((memory.e_corr - disk.e_corr).abs() < 1e-11);
+}

@@ -3625,7 +3625,9 @@ class CcResult:
     @property
     def local(self) -> dict[str, Any] | None:
         """``run_ccd(local=...)`` only: ``scheme``, ``eps``, the maps,
-        ``keep_fraction``, ``iterations`` and ``e_corr_exact``."""
+        ``keep_fraction``, ``iterations``, ``e_corr_exact`` and ``pp_factors``
+        (where the direct route kept its ladder factors, "memory" or "disk";
+        None in core)."""
         ...
     @property
     def ladder_route(self) -> str | None:

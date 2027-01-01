@@ -183,6 +183,14 @@ $B$ depends on a pair only through $D$, so it is kept once for all pairs with
 the same $D$, one row per unordered couple $\{a,c\}$ that one of them reads.
 A pair holds the row numbers of its couples and gathers them each time the
 ladder is applied. Local LinLCCD's direct route stores its ladder the same way.
+
+The factors $B$ are in memory when the memory budget holds them beside the rest
+of the solve. Otherwise they are written to scratch disk, one row per fit
+domain, and each iteration reads them back a panel of domains at a time; the
+numbers read are the numbers written, so the energy does not depend on where
+they are. `[memory] storage` can ask for either place, and `local["pp_factors"]`
+says which one the run used. The run is refused only when the budget does not
+hold it with the factors on disk either.
 `ferric-cc/src/ccd_amplitude.rs::{amplitude_ccd_direct_on}`,
 `ferric-mp2/src/lmp2_direct.rs::{PpFitted}`.
 

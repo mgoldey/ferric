@@ -289,6 +289,22 @@ fn linlccd_local_solve(
     .map_err(make_err)
 }
 
+/// The `local` dict of a local LinLCCD result, with whether it took the direct
+/// route and the exact energy of the reference.
+fn linlccd_dict<'py>(
+    py: Python<'py>,
+    model: (f64, ferric_mp2::certificate::LocalMaps),
+    r: &ferric_cc::linlccd_amplitude::AmplitudeLinLccdResult,
+    (direct, e_corr_exact): (bool, Option<f64>),
+) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    let d = local_dict(py, model, r.keep_fraction, direct)?;
+    d.set_item("cg_iterations", r.cg_iterations)?;
+    d.set_item("converged", r.cg_converged)?;
+    d.set_item("pp_factors", r.pp_factors)?;
+    d.set_item("e_corr_exact", e_corr_exact)?;
+    Ok(d)
+}
+
 /// The `local` dict every local result carries: scheme, threshold, the maps
 /// beside it (`LocalMaps::fields`), kept fraction, whether the integral-direct path ran.
 pub(crate) fn local_dict<'py>(
@@ -2163,7 +2179,7 @@ pub(crate) fn run_drpa_scan(
 ///
 /// Returns a dict: e_corr, total_energy, rhf_energy, reference ("rhf" or "uhf"), variant, and
 /// `local` (None for the exact method, else scheme/eps/switch_ratio/keep_fraction/integral_direct
-/// plus cg_iterations, converged and e_corr_exact).
+/// plus cg_iterations, converged, e_corr_exact and pp_factors: "memory", "disk" or None).
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (same defaults, but `scf_density_conv` 1e-8).
@@ -2338,15 +2354,12 @@ pub(crate) fn run_linlccd(
                 ..Default::default()
             };
             let r = linlccd_local_solve(&dfbs, &rhf, lcfg, &direct, var)?;
-            let l = local_dict(py, (eps, m.maps()), r.keep_fraction, direct.is_some())?;
-            l.set_item("cg_iterations", r.cg_iterations)?;
-            l.set_item("converged", r.cg_converged)?;
             local_cert = Some((eps, r.keep_fraction));
             cg_converged = r.cg_converged;
             lambda_boys = r.lambda_boys;
             let e_ref = if m.reference { Some(exact(var)?) } else { None };
-            l.set_item("e_corr_exact", e_ref)?;
-            d.set_item("local", l)?;
+            let how = (direct.is_some(), e_ref);
+            d.set_item("local", linlccd_dict(py, (eps, m.maps()), &r, how)?)?;
             r.e_corr
         }
     };

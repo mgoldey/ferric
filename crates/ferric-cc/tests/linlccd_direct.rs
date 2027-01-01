@@ -547,7 +547,7 @@ fn pp_fitted_domain_gutted_is_loud() {
     .unwrap();
     let mut dmax = 0.0f64;
     for p in 0..rg.pairs.len() {
-        let (mb, mg) = (base.block(p), gutted.block(p));
+        let (mb, mg) = (base.block(p).unwrap(), gutted.block(p).unwrap());
         for (x, y) in mb.iter().zip(mg.iter()) {
             dmax = dmax.max((x - y).abs());
         }
@@ -675,7 +675,7 @@ fn the_shared_pp_factors_apply_the_ladder_of_each_pair() {
         .collect();
     let apply = |pp: &PpSource<'_>| {
         let mut r: Vec<_> = t.iter().map(|t| ndarray::Array2::zeros(t.dim())).collect();
-        apply_ladders_into(&rg, &t, None, pp, 0, &mut r, &mut 0);
+        apply_ladders_into(&rg, &t, None, pp, 0, &mut r, &mut 0).unwrap();
         r
     };
     let far = |x: &[ndarray::Array2<f64>], y: &[ndarray::Array2<f64>]| {
@@ -710,7 +710,7 @@ fn the_shared_pp_factors_apply_the_ladder_of_each_pair() {
         let mut one = rg.clone();
         one.pairs = vec![pb.clone()];
         let alone = fit(&one, radius);
-        let diff = &shared.block(p) - &alone.block(0);
+        let diff = &shared.block(p).unwrap() - &alone.block(0).unwrap();
         d_alone = diff.iter().fold(d_alone, |m, x| m.max(x.abs()));
     }
     let scale = global
@@ -787,4 +787,57 @@ fn the_pp_estimate_is_what_the_factors_hold() {
     assert_eq!(bytes.stored, pp.unwrap().heap_bytes());
     assert!(bytes.build > 0 && bytes.apply > 0, "{bytes:?}");
     assert!(pp_fitted_bytes(system, &spaces, &rg, &maps, true).build > bytes.build);
+}
+
+/// Under a budget without room for the fitted factors they go to scratch disk,
+/// and the energy is the one they give in memory.
+#[test]
+fn factors_on_disk_give_the_energy_of_factors_in_memory() {
+    let su = setup("alkane_4.xyz");
+    let maps = DirectConfig {
+        aux_radius_bohr: 4.0,
+        ..trivial_maps()
+    };
+    let run = |eri3_budget_bytes| {
+        let cfg = AmplitudeLinLccdConfig {
+            eps: 1e-3,
+            frozen_core: 4,
+            eri3_budget_bytes,
+            ..Default::default()
+        };
+        let op = Operator::coulomb();
+        let v = LadderVariant::Full;
+        amplitude_linlccd_direct(
+            &su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, &cfg, &maps, v,
+        )
+        .map(|(r, _)| r)
+    };
+    let roomy = run(Some(1 << 32)).unwrap();
+    assert_eq!(roomy.pp_factors, Some("memory"));
+    // bisect between refused and held in memory until a budget lands between
+    let (mut refused, mut memory) = (0usize, 1usize << 26);
+    let (budget, tight) = loop {
+        assert!(
+            memory - refused > 1000,
+            "no budget puts the factors on disk"
+        );
+        let mid = refused + (memory - refused) / 2;
+        match run(Some(mid)) {
+            Ok(r) if r.pp_factors == Some("disk") => break (mid, r),
+            Ok(_) => memory = mid,
+            Err(FerricError::MemoryExhausted(_)) => refused = mid,
+            Err(e) => panic!("{e}"),
+        }
+    };
+    eprintln!(
+        "pp on disk at {budget} B: {:.12} vs memory {:.12}",
+        tight.e_corr, roomy.e_corr
+    );
+    assert_eq!(tight.pp_factors, Some("disk"));
+    assert!(
+        (tight.e_corr - roomy.e_corr).abs() < 1e-11,
+        "{} vs {}",
+        tight.e_corr,
+        roomy.e_corr
+    );
 }

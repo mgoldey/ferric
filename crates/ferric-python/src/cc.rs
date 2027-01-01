@@ -333,6 +333,7 @@ fn run_local_ccd(
     .map_err(make_err)?;
     let d = crate::mp2::local_dict(py, (eps, m.maps()), r.keep_fraction, direct.is_some())?;
     d.set_item("iterations", r.iterations)?;
+    d.set_item("pp_factors", r.pp_factors)?;
     let e_exact = if m.reference {
         Some(ccd_on(dfbs, rhf, cfg).map_err(make_err)?.correlation_energy)
     } else {

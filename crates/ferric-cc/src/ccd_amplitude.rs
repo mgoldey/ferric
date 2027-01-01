@@ -50,7 +50,7 @@ use ferric_mp2::lmp2_amplitude::{
     localized_spaces_lambda, whiten_b, AmplitudeLmp2Config, FOCK_SCREEN_KAPPA_DEFAULT,
 };
 use ferric_mp2::lmp2_direct::{
-    assemble_boo_direct, assemble_ccd_fitted_direct, assemble_ragged_direct_local_screened,
+    assemble_boo_direct, assemble_ccd_fitted_direct_at, assemble_ragged_direct_local_screened,
     DirectConfig, OoGram,
 };
 use ferric_mp2::local_memory::{local_memory_check, LocalMemoryModel, LocalShapes};
@@ -134,6 +134,9 @@ pub struct AmplitudeCcdResult {
     pub relres: f64,
     /// What the localization did.
     pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
+    /// Where the direct route kept its particle-particle factors (`"memory"`
+    /// or `"disk"`); `None` in core.
+    pub pp_factors: Option<&'static str>,
 }
 
 /// [`amplitude_ccd`] on the system `aux` was prepared on.
@@ -279,6 +282,7 @@ pub fn amplitude_ccd(
         iterations,
         relres,
         lambda_boys: lb.lambda_boys,
+        pp_factors: None,
     })
 }
 
@@ -383,7 +387,7 @@ pub fn amplitude_ccd_direct_on(
     );
     // (ik|jl) stays beside the pair fits
     plan.reserve("(ik|jl)", no.saturating_pow(4), Lifetime::Resident);
-    let (dcfg, _charge) = DirectLadders {
+    let (dcfg, _charge, place) = DirectLadders {
         system: (mol, obs, dfbs),
         spaces: &spaces,
         rg: &rg,
@@ -399,7 +403,8 @@ pub fn amplitude_ccd_direct_on(
     let oo_g = Array2::from_shape_fn((no * no, no * no), |(ik, jl)| {
         oo.coeff(ik / no, ik % no, jl / no, jl % no)
     });
-    let (fitted, factors) = assemble_ccd_fitted_direct(mol, obs, dfbs, op, &spaces, &rg, &dcfg)?;
+    let system = (mol, obs, dfbs, op);
+    let (fitted, factors) = assemble_ccd_fitted_direct_at(system, &spaces, &rg, (&dcfg, place))?;
     let (v, j) = fitted.into_iter().map(|pair| (pair.v, pair.j)).unzip();
     let integrals = Integrals {
         oo_g,
@@ -417,6 +422,7 @@ pub fn amplitude_ccd_direct_on(
         iterations,
         relres,
         lambda_boys: spaces.lambda_boys,
+        pp_factors: Some(place.name()),
     })
 }
 
@@ -669,14 +675,18 @@ impl<'a> Problem<'a> {
     }
 
     /// The residual at the stored amplitudes `t`, on the pattern.
-    fn residual(&self, fock: &PairProduct<'_>, t: &[Array2<f64>]) -> Vec<Array2<f64>> {
+    fn residual(
+        &self,
+        fock: &PairProduct<'_>,
+        t: &[Array2<f64>],
+    ) -> Result<Vec<Array2<f64>>, FerricError> {
         let rg = self.rg;
         let mut r: Vec<Array2<f64>> = t.iter().map(|t| Array2::zeros(t.dim())).collect();
         let mut flops = 0u64;
         fock.apply_from(t, 0, &mut r, &mut flops);
         let t_o: Vec<Array2<f64>> = self.ordered.iter().map(|o| o.owned(&t[o.p])).collect();
         let oo = OoGram::dense(self.dressed_oo(&t_o), self.no);
-        apply_ladders_into(rg, t, Some(&oo), &self.pp, 0, &mut r, &mut flops);
+        apply_ladders_into(rg, t, Some(&oo), &self.pp, 0, &mut r, &mut flops)?;
         self.add_ring(&t_o, &mut r);
         for (r, pb) in r.iter_mut().zip(&rg.pairs) {
             *r += &pb.j_blk;
@@ -684,7 +694,7 @@ impl<'a> Problem<'a> {
                 *x = 0.0;
             }
         }
-        r
+        Ok(r)
     }
 
     /// Preconditioned DIIS iteration `t ← t − R/D`.
@@ -708,7 +718,7 @@ impl<'a> Problem<'a> {
             .map(|pb| Array2::zeros(pb.j_blk.dim()))
             .collect();
         // t = 0: the residual is V on the pattern
-        let driver = self.residual(&fock, &zero);
+        let driver = self.residual(&fock, &zero)?;
         let vnorm = norm(&driver).max(1e-300);
         let mut t = zero;
         let mut r = driver;
@@ -722,7 +732,7 @@ impl<'a> Problem<'a> {
             err.zip_mut_with(&flat, |e, &n| *e = n - *e);
             diis.try_step_in_place(&mut flat, &err)?;
             t = unflatten_kept(&blocks, &flat);
-            r = self.residual(&fock, &t);
+            r = self.residual(&fock, &t)?;
             relres = norm(&r) / vnorm;
             if !relres.is_finite() {
                 break;

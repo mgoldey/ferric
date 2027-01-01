@@ -58,6 +58,7 @@ use ferric_integrals::engine::Engine;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::shell_pairs::{PairCut, PairOrder, ShellPairSet, Triangle};
 use ferric_scf::result::ScfResult;
+use ferric_tensors::store::{row_panels, RaggedStore, Tier};
 
 use crate::column_file::{ColumnFile, Pass, Wanted};
 use crate::cutoff::Cutoff;
@@ -1043,7 +1044,7 @@ fn store_strips(
     budget: usize,
 ) -> Result<bool, FerricError> {
     use ferric_core::memory::plan::{Lifetime, MemoryPlan};
-    use ferric_tensors::store::{RaggedStore, StoragePolicy, Tier};
+    use ferric_tensors::store::StoragePolicy;
     let lens: Vec<usize> = strips.iter().map(|st| st.values().len()).collect();
     let mut plan = MemoryPlan::resolve(Some(budget), "lmp2_direct stage 5 (pair fits)");
     plan.reserve("metric blocks", est.metric_bytes / 8, Lifetime::Resident);
@@ -3758,6 +3759,11 @@ pub struct DirectBytes {
     pub build: usize,
     /// What one worker holds to apply it to one pair.
     pub apply: usize,
+    /// The part of `stored` that may go to scratch disk (the half factors of
+    /// [`PpFitted`]).
+    pub movable: usize,
+    /// The largest piece of `movable` that is read or written at once.
+    pub largest: usize,
 }
 
 /// What [`assemble_boo_direct`] will take, before any integral: the bytes of
@@ -3780,6 +3786,8 @@ pub fn boo_direct_bytes(
     let slab = naux * ncols + shell * nuf * nuf;
     let whitening = 2 * (naux * ncols + naux * naux);
     DirectBytes {
+        movable: 0,
+        largest: 0,
         stored: 8 * ncols * ncols + std::mem::size_of_val(&col_of[..]),
         build: 8 * slab.max(whitening),
         apply: 0,
@@ -3813,6 +3821,9 @@ fn boo_columns(
     (col_of, cols)
 }
 
+/// The label of the half factors of [`PpFitted`] in plans and on scratch disk.
+pub const PP_FACTORS: &str = "particle-particle factors of the pair fits";
+
 /// FITTED pp-ladder factors for the integral-direct LinLCCD Full tier and
 /// local CCD: the block of pair `(i, j)`, rows (a,c) ∈ Da², cols (b,d) ∈ Db²,
 /// is the domain-local same-kernel fit
@@ -3823,6 +3834,11 @@ fn boo_columns(
 /// per domain group, one row per unordered couple `{a, c}` that a pair of the
 /// group reads. A pair holds the row numbers of its couples, and
 /// [`PpFitted::block`] gathers them and forms `(ac|bd)` per solver iteration.
+///
+/// The `B` are in memory or, as a [`PpPlace`] says, on scratch disk in a
+/// [`RaggedStore`], one row per group, and read back in panels of whole groups
+/// ([`PpPlace`]). The numbers read are the numbers written, so
+/// the ladder is the same on both.
 ///
 /// PSD LICENSE (empirical, measured — NOT an algebraic Gram identity):
 /// one V_DD per pair domain means these blocks are NOT submatrices of one
@@ -3838,12 +3854,64 @@ fn boo_columns(
 /// ε = 1e-3 from the global-fit one. The rows are in
 /// `scripts/queue/out/linlccd_pp_psd.txt`. Do not extend this construction
 /// to new operators or regimes without re-running that measurement.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct PpFitted {
     /// `B` of each domain group, `(couples, d)`.
-    half: Vec<Array2<f64>>,
+    half: HalfFactors,
+    /// `(couples, d)` of each group.
+    dims: Vec<(usize, usize)>,
     /// Per stored pair of the ragged system.
     pairs: Vec<PpPair>,
+}
+
+/// Where the half factors of a [`PpFitted`] are.
+#[derive(Debug)]
+enum HalfFactors {
+    Memory(Vec<Array2<f64>>),
+    Disk {
+        /// Row `g` is `B` of group `g`, row-major.
+        store: Box<RaggedStore<'static>>,
+        /// The groups `(g0, g1)` of each read.
+        panels: Vec<(usize, usize)>,
+        /// Elements of the largest panel.
+        largest: usize,
+    },
+}
+
+/// Where the half factors of a [`PpFitted`] are to be built. The ladder is the
+/// same on either tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PpPlace {
+    /// Memory or scratch disk.
+    pub tier: Tier,
+    /// On disk, the most elements of one read; a read holds at least one group.
+    pub panel_elems: usize,
+}
+
+impl PpPlace {
+    /// All the half factors in memory.
+    pub const MEMORY: Self = Self {
+        tier: Tier::Memory,
+        panel_elems: usize::MAX,
+    };
+
+    /// The tier as results record it.
+    pub fn name(self) -> &'static str {
+        match self.tier {
+            Tier::Memory => "memory",
+            Tier::Disk => "disk",
+            Tier::Recompute => "recompute",
+        }
+    }
+}
+
+/// Pairs whose half factors are in memory together
+/// ([`PpFitted::for_each_batch`]).
+pub(crate) struct PpBatch<'a> {
+    pub(crate) pairs: Vec<usize>,
+    first_group: usize,
+    /// `B` of the groups from `first_group` on.
+    half: Vec<ArrayView2<'a, f64>>,
 }
 
 /// Where one pair's couples are in its group's `B`.
@@ -3857,10 +3925,29 @@ struct PpPair {
 }
 
 impl PpFitted {
-    /// `(ac|bd)` of stored pair `p`, rows `(a, c)`, columns `(b, d)`.
-    pub fn block(&self, p: usize) -> Array2<f64> {
+    /// `(ac|bd)` of stored pair `p`, rows `(a, c)`, columns `(b, d)`. On disk
+    /// this reads the pair's group; the ladder reads whole panels
+    /// ([`Self::for_each_batch`]).
+    ///
+    /// # Errors
+    ///
+    /// The half factor could not be read from scratch disk.
+    pub fn block(&self, p: usize) -> Result<Array2<f64>, FerricError> {
+        let g = self.pairs[p].group;
+        match &self.half {
+            HalfFactors::Memory(half) => Ok(self.block_of(p, half[g].view())),
+            HalfFactors::Disk { store, .. } => {
+                let mut buf = Vec::new();
+                store.with_row(g, &mut buf, |v| {
+                    self.group_view(g, v).map(|half| self.block_of(p, half))
+                })?
+            }
+        }
+    }
+
+    /// [`Self::block`] from the `B` of the pair's group.
+    fn block_of(&self, p: usize, half: ArrayView2<'_, f64>) -> Array2<f64> {
         let pair = &self.pairs[p];
-        let half = &self.half[pair.group];
         let gather = |rows: &[u32]| {
             let mut out = Array2::<f64>::zeros((rows.len(), half.ncols()));
             for (mut to, &r) in out.rows_mut().into_iter().zip(rows) {
@@ -3875,19 +3962,100 @@ impl PpFitted {
         }
     }
 
-    /// Aux functions in the fit domain of stored pair `p`.
-    pub fn aux_len(&self, p: usize) -> usize {
-        self.half[self.pairs[p].group].ncols()
+    fn group_view<'a>(&self, g: usize, v: &'a [f64]) -> Result<ArrayView2<'a, f64>, FerricError> {
+        ArrayView2::from_shape(self.dims[g], v)
+            .map_err(|e| FerricError::General(format!("local pair fit: half factor {g}: {e}")))
     }
 
-    /// Bytes of the half factors and of the pairs' row numbers.
+    /// `f` on batches that together hold every stored pair of `range` once,
+    /// with the `B` of their groups. In memory there is one batch, in pair
+    /// order; on disk one per panel of groups that a pair of `range` reads, the
+    /// next panel read ahead.
+    ///
+    /// # Errors
+    ///
+    /// Of the reads.
+    pub(crate) fn for_each_batch(
+        &self,
+        range: std::ops::Range<usize>,
+        mut f: impl FnMut(&PpBatch<'_>),
+    ) -> Result<(), FerricError> {
+        match &self.half {
+            HalfFactors::Memory(half) => {
+                f(&PpBatch {
+                    pairs: range.collect(),
+                    first_group: 0,
+                    half: half.iter().map(|b| b.view()).collect(),
+                });
+                Ok(())
+            }
+            HalfFactors::Disk { store, panels, .. } => {
+                // the pairs of the range in each panel of groups
+                let mut of_panel = vec![Vec::new(); panels.len()];
+                for p in range {
+                    let g = self.pairs[p].group;
+                    of_panel[panels.partition_point(|&(_, g1)| g1 <= g)].push(p);
+                }
+                let (spans, pairs): (Vec<_>, Vec<_>) = panels
+                    .iter()
+                    .copied()
+                    .zip(of_panel)
+                    .filter(|(_, pairs)| !pairs.is_empty())
+                    .unzip();
+                let mut pairs = pairs.into_iter();
+                store.for_each_span(&spans, true, |k, g0, flat| {
+                    let base = store.row_offset(g0);
+                    let half = (g0..spans[k].1)
+                        .map(|g| {
+                            let at = store.row_offset(g) - base;
+                            self.group_view(g, &flat[at..at + store.row_len(g)])
+                        })
+                        .collect::<Result<_, _>>()?;
+                    f(&PpBatch {
+                        pairs: pairs.next().unwrap_or_default(),
+                        first_group: g0,
+                        half,
+                    });
+                    Ok(())
+                })
+            }
+        }
+    }
+
+    /// `(ac|bd)` of pair `p` of `batch`.
+    pub(crate) fn block_in(&self, batch: &PpBatch<'_>, p: usize) -> Array2<f64> {
+        let half = batch.half[self.pairs[p].group - batch.first_group];
+        self.block_of(p, half)
+    }
+
+    /// Aux functions in the fit domain of stored pair `p`.
+    pub fn aux_len(&self, p: usize) -> usize {
+        self.dims[self.pairs[p].group].1
+    }
+
+    /// Where the half factors are.
+    pub fn tier(&self) -> Tier {
+        match &self.half {
+            HalfFactors::Memory(_) => Tier::Memory,
+            HalfFactors::Disk { store, .. } => store.tier(),
+        }
+    }
+
+    /// Bytes resident beside the scratch file: the pairs' row numbers, and the
+    /// half factors in memory or the two panels a disk pass holds.
     pub fn heap_bytes(&self) -> usize {
         let rows: usize = self
             .pairs
             .iter()
             .map(|p| p.rows_a.len() + p.rows_b.as_ref().map_or(0, Vec::len))
             .sum();
-        8 * self.half.iter().map(Array2::len).sum::<usize>() + 4 * rows
+        let half = match &self.half {
+            HalfFactors::Memory(half) => half.iter().map(Array2::len).sum::<usize>(),
+            HalfFactors::Disk { store, largest, .. } => {
+                largest.saturating_mul(2).min(store.total())
+            }
+        };
+        8 * half + 4 * rows
     }
 }
 
@@ -4042,7 +4210,10 @@ pub fn pp_fitted_bytes(
         total.build = total.build.max(fixed + slab);
         let virtuals = GroupOrbitals::of(rg, &group.1, false).virtuals;
         let couples = Couples::of(rg, &group.1, &virtuals, spaces.nv);
-        total.stored += 8 * couples.list.len() * d;
+        let half = 8 * couples.list.len() * d;
+        total.stored += half;
+        total.movable += half;
+        total.largest = total.largest.max(half);
         for (&px, (a, b)) in group.1.iter().zip(&couples.pairs) {
             let pb = &rg.pairs[px];
             let (na, nb) = (pb.da.len(), pb.db.len());
@@ -4212,7 +4383,21 @@ pub fn assemble_pp_fitted_direct(
     dcfg: &DirectConfig,
 ) -> Result<PpFitted, FerricError> {
     let system = (mol, obs, dfbs, op);
-    Ok(fit_pair_groups(system, spaces, rg, dcfg, false, |_| ())?.1)
+    assemble_pp_fitted_direct_at(system, spaces, rg, (dcfg, PpPlace::MEMORY))
+}
+
+/// [`assemble_pp_fitted_direct`] with the half factors at `place`.
+///
+/// # Errors
+///
+/// A fit that fails, or a write to scratch disk.
+pub fn assemble_pp_fitted_direct_at(
+    system: (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
+    spaces: &LocalizedSpaces,
+    rg: &Ragged,
+    under: (&DirectConfig, PpPlace),
+) -> Result<PpFitted, FerricError> {
+    Ok(fit_pair_groups(system, spaces, rg, under, false, |_| ())?.1)
 }
 
 /// The blocks of one pair on its virtual domain that the local CCD intermediates
@@ -4238,7 +4423,21 @@ pub fn assemble_ccd_fitted_direct(
     dcfg: &DirectConfig,
 ) -> Result<(Vec<CcdPairFitted>, PpFitted), FerricError> {
     let system = (mol, obs, dfbs, op);
-    fit_pair_groups(system, spaces, rg, dcfg, true, |f| {
+    assemble_ccd_fitted_direct_at(system, spaces, rg, (dcfg, PpPlace::MEMORY))
+}
+
+/// [`assemble_ccd_fitted_direct`] with the half factors at `place`.
+///
+/// # Errors
+///
+/// As [`assemble_pp_fitted_direct_at`].
+pub fn assemble_ccd_fitted_direct_at(
+    system: (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
+    spaces: &LocalizedSpaces,
+    rg: &Ragged,
+    under: (&DirectConfig, PpPlace),
+) -> Result<(Vec<CcdPairFitted>, PpFitted), FerricError> {
+    fit_pair_groups(system, spaces, rg, under, true, |f| {
         let (da, i, j) = (&f.pair.da, f.pair.i, f.pair.j);
         let of_j = f.v_inverse.dot(&f.occupied_rows(j, da).t());
         let v = f.occupied_rows(i, da).dot(&of_j);
@@ -4309,7 +4508,7 @@ fn fit_pair_groups<T: Send>(
     (mol, obs, dfbs, op): (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
     spaces: &LocalizedSpaces,
     rg: &Ragged,
-    dcfg: &DirectConfig,
+    (dcfg, place): (&DirectConfig, PpPlace),
     with_occupied: bool,
     make: impl Fn(PairFit<'_>) -> T + Sync,
 ) -> Result<(Vec<T>, PpFitted), FerricError> {
@@ -4330,6 +4529,21 @@ fn fit_pair_groups<T: Send>(
     let budget_share = (dcfg.scratch_budget_bytes / n_workers)
         .saturating_sub(fixed)
         .max(1);
+    // (couples, d) of each group: the shape of its B
+    let dims_df = dfbs.shell_dims();
+    let dims: Vec<(usize, usize)> = group_list
+        .iter()
+        .map(|(dsh, pxs)| {
+            let virtuals = GroupOrbitals::of(rg, pxs, false).virtuals;
+            let couples = Couples::of(rg, pxs, &virtuals, spaces.nv).list.len();
+            (couples, dsh.iter().map(|&sh| dims_df[sh]).sum())
+        })
+        .collect();
+    let lens: Vec<usize> = dims.iter().map(|&(c, d)| c * d).collect();
+    let store = match place.tier {
+        Tier::Memory => None,
+        tier => Some(Mutex::new(RaggedStore::new(&lens, 1, PP_FACTORS, tier)?)),
+    };
     type Group<T> = (Array2<f64>, Vec<(usize, T, PpPair)>);
     let one_group = |group: usize, (dsh, pxs): &(Vec<usize>, Vec<usize>)| {
         let (i0, j0) = (rg.pairs[pxs[0]].i, rg.pairs[pxs[0]].j);
@@ -4361,8 +4575,18 @@ fn fit_pair_groups<T: Send>(
         let orbitals = of_group.coefficients(spaces);
         let pqp = avv_for_group(obs, dfbs, op, &orbitals, dsh, dcfg, budget_share)?;
         let couples = Couples::of(rg, pxs, uvirt, spaces.nv);
-        let half = half_factor(&vdd, &pqp, &couples.list, &virtual_column)
+        let mut half = half_factor(&vdd, &pqp, &couples.list, &virtual_column)
             .map_err(|e| failed("half factor", e))?;
+        if let Some(store) = &store {
+            let values = half
+                .as_slice()
+                .ok_or_else(|| FerricError::General(format!("{PP_FACTORS}: not contiguous")))?;
+            store
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .write_row(group, values)?;
+            half = Array2::zeros((0, 0));
+        }
         let out = pxs
             .iter()
             .zip(couples.pairs)
@@ -4408,10 +4632,25 @@ fn fit_pair_groups<T: Send>(
         made.push(m);
         pairs.push(pair);
     }
-    let pp = PpFitted {
-        half: halves,
-        pairs,
+    let half = match store {
+        None => HalfFactors::Memory(halves),
+        Some(store) => {
+            let mut store = store.into_inner().unwrap_or_else(PoisonError::into_inner);
+            store.finish_writes()?;
+            let panels = row_panels(lens.iter().copied(), place.panel_elems);
+            let largest = panels
+                .iter()
+                .map(|&(g0, g1)| lens[g0..g1].iter().sum())
+                .max()
+                .unwrap_or(0);
+            HalfFactors::Disk {
+                store: Box::new(store),
+                panels,
+                largest,
+            }
+        }
     };
+    let pp = PpFitted { half, dims, pairs };
     Ok((made, pp))
 }
 

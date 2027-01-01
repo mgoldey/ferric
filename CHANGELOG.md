@@ -32,6 +32,9 @@ the files only.
   `run_drpa` refuses pair blocks the memory budget cannot hold, and the
   canonical reference of `compute_reference=True` is checked against the budget
   before it is built.
+- The particle-particle factors of direct local CCD and direct local LinLCCD go
+  to scratch disk when the memory budget does not hold them, with the same
+  energy. `local["pp_factors"]` says where they were.
 - `LocalPairs.ring_product` in Python, and `scripts/local_scaling.py` for
   time, memory and error sweeps over methods, localization schemes and `eps`.
 
