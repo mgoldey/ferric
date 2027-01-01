@@ -128,6 +128,9 @@ the files only.
 
 ### Changed
 
+- Drivers-only local LinLCCD, which is never refused for memory, prints and records when its pair solve goes
+  over the memory budget.
+
 - Local CCD under the smooth cutoff weights a virtual orbital in a pair domain by the union
   `1 - prod(1 - w)` of its amplitude weights, not by the largest of them, which put a kink in the energy.
   Energies with `switch_ratio > 1` and `eps > 0` change; a sharp mask and `eps = 0` give what they gave.

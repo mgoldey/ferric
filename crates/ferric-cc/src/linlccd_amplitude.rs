@@ -78,8 +78,8 @@ use ferric_mp2::local_memory::{
 };
 use ferric_mp2::pair_product::{check_system, PairProduct, Parity};
 use ferric_mp2::ragged::{
-    kept_fraction, pcg_place, solve_bytes_at, solve_least_bytes, solve_ragged_into, PcgPlace,
-    Ragged,
+    kept_fraction, note_solve_over_budget, pcg_place, solve_bytes_at, solve_least_bytes,
+    solve_ragged_into, PcgPlace, Ragged,
 };
 use ferric_tensors::store::{StoreWant, Tier};
 
@@ -646,7 +646,9 @@ pub fn amplitude_linlccd_with_virtuals(
 /// The PCG vectors go where the budget beside the ladder factors and the pair
 /// blocks puts them ([`pcg_place`]). The pool is debited for the ladder factors
 /// and for the solve as long as there is room; a debit that does not fit is
-/// not a refusal, because the pair blocks exist already.
+/// not a refusal, because the pair blocks exist already. Without ladders
+/// (drivers only) nothing refuses the run, so a solve over the budget is
+/// printed and recorded ([`note_solve_over_budget`]).
 fn linlccd_masked_solve(
     rg: &Ragged,
     f_oo: &Array2<f64>,
@@ -658,6 +660,9 @@ fn linlccd_masked_solve(
     let ladders = oo.map_or(0, OoGram::heap_bytes) + pp.heap_bytes();
     let budget = ferric_core::memory::resolve_budget_bytes(cfg.eri3_budget_bytes);
     let place = solve_place(rg, ladders, &pp, budget);
+    if oo.is_none() && matches!(pp, PpSource::None) {
+        note_solve_over_budget("LinLCCD drivers-only", rg, cfg.cg_max_iter, 0, budget);
+    }
     let _ladder_charge = try_reserve_global("LinLCCD ladder factors", ladders);
     let _solve_charge = try_reserve_global(
         "LinLCCD pair blocks and PCG vectors",
