@@ -159,6 +159,7 @@ integral_direct = false         # integral-direct local MP2
 fock_screen = true              # keep amplitudes coupled through the Fock matrix
 virtual_space = "dense"         # virtual orbital build: dense | local
 lambda_boys = 10.0              # weight of the energy term in the occupied localization
+localization = "boys"           # occupied localization: boys, pipek-mezey, pipek-mezey-lowdin, ibo or cholesky; other than boys, remove lambda_boys or set it to 0
 cg_energy_target = 1e-7         # stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or "strict" (relres 1e-6 tightened to a 1e-10 Ha bound)
 mask_certificate = false        # bound the energy of the dropped amplitudes
 switch_ratio = 2.0              # the smooth cutoff ends at eps / switch_ratio
