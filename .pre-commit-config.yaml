@@ -76,7 +76,10 @@ repos:
         # Set Exchange, recorded in basis/provenance.json, and 15 of them were
         # already over 500 KB before this exclusion. build.rs packs them into
         # one 0.6 MB deduplicated blob, so their size never reaches the wheel.
-        exclude: ^(crates/ferric-d3/src/tables\.rs|crates/ferric-core/src/basis/bundled/.*\.json)$
+        #
+        # scripts/cognitive_baseline.json is written by complexity_gate.py, one
+        # short line per function.
+        exclude: ^(crates/ferric-d3/src/tables\.rs|crates/ferric-core/src/basis/bundled/.*\.json|scripts/cognitive_baseline\.json)$
       - id: check-yaml
       - id: check-toml
   - repo: local

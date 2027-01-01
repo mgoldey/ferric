@@ -162,6 +162,12 @@ under `external` instead, with the program, the binding and the primary papers.
 Read [ARCHITECTURE.md](ARCHITECTURE.md) before adding an entry point, option or
 result type. In addition:
 
+- **Keep functions readable.** CI refuses a function that got more complex, and
+  a new one with a cognitive complexity above 25. Cognitive complexity scores how
+  hard the control flow is to follow: each branch or loop adds to it, and adds
+  more the deeper it is nested. `python3 scripts/complexity_gate.py` runs the
+  check; [scripts/README.md](scripts/README.md#correctness-ci-gate-ci-gatesh)
+  explains the rules and exemptions.
 - **Reuse the shared pieces.** Iterative solvers live in `ferric-solve`, and
   tensor stores and contractions in `ferric-tensors`. A method supplies shapes,
   operators and starting vectors.

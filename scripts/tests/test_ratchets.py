@@ -5,6 +5,8 @@
   when a crate grew since REF.
 * complexity_gate.py --diff-base REF: per-function regressions against the
   tree at REF (needs rust-code-analysis-cli; skipped without it).
+* complexity_gate.py: cognitive complexity fails a new function above the
+  ceiling and a recorded one that got worse, and follows moves and renames.
 * thread_count_ratchet.py: reads of the thread count and unordered parallel
   reductions are found in code only, and a file's count can only fall; the
   same for reads of free memory.
@@ -109,6 +111,7 @@ def test_complexity_diff_base_reports_the_function_that_grew(repo):
         text=True,
     )
     assert r.returncode == 1, r.stdout + r.stderr
+    assert "Cognitive regression: crates/a/src/lib.rs:1 h -- 0 -> 8" in r.stdout
     assert "CC regression: crates/a/src/lib.rs:1 h" in r.stdout
     git(repo, "commit", "-qam", "h grew")
     r = subprocess.run(
@@ -117,6 +120,144 @@ def test_complexity_diff_base_reports_the_function_that_grew(repo):
         text=True,
     )
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def nested(name, depth):
+    """A function whose cognitive score is depth * (depth + 1) / 2."""
+    opens = "".join(f"if x > {i} {{ " for i in range(depth))
+    return f"pub fn {name}(x: i32) {{ {opens}{'}' * depth} }}\n"
+
+
+@pytest.fixture
+def gate(tmp_path):
+    """Write the sources of crate a, run the gate on them."""
+    if shutil.which("rust-code-analysis-cli") is None:
+        pytest.skip("needs rust-code-analysis-cli")
+    src = tmp_path / "crates/a/src"
+    (tmp_path / "scripts").mkdir()
+
+    def run(files, *args):
+        shutil.rmtree(src, ignore_errors=True)
+        src.mkdir(parents=True)
+        for name, text in files.items():
+            (src / name).write_text(text)
+        return subprocess.run(
+            [sys.executable, str(COMPLEXITY), "--root", str(tmp_path), *args],
+            capture_output=True,
+            text=True,
+        )
+
+    def record(files):
+        for flag in ("--update-baseline", "--update-cognitive-baseline"):
+            r = run(files, flag)
+            assert r.returncode == 0, r.stdout + r.stderr
+
+    run.record = record
+    run.baseline = tmp_path / "scripts/cognitive_baseline.json"
+    return run
+
+
+# nested(_, 6) scores 21 and nested(_, 7) scores 28, either side of the ceiling.
+OLD = {"lib.rs": nested("big", 8) + nested("small", 2)}
+
+
+def test_cognitive_unchanged_and_improved_pass(gate):
+    gate.record(OLD)
+    r = gate(OLD)
+    assert r.returncode == 0, r.stdout
+    assert "PASS -- cognitive complexity of 2 named functions" in r.stdout
+    assert gate({"lib.rs": nested("big", 3) + nested("small", 2)}).returncode == 0
+
+
+def test_cognitive_fails_a_new_function_above_the_ceiling(gate):
+    gate.record(OLD)
+    assert gate({**OLD, "b.rs": nested("ok", 6)}).returncode == 0
+    r = gate({**OLD, "b.rs": nested("huge", 7)})
+    assert r.returncode == 1, r.stdout
+    assert "above cognitive ceiling 25: crates/a/src/b.rs:1 huge -- new, 28" in r.stdout
+    assert "exemption key: crates/a/src/b.rs::huge" in r.stdout
+    assert "What to do" in r.stdout
+
+
+def test_cognitive_fails_a_function_that_got_worse(gate):
+    gate.record(OLD)
+    r = gate({"lib.rs": nested("big", 8) + nested("small", 4)})
+    assert r.returncode == 1, r.stdout
+    assert "Cognitive regression: crates/a/src/lib.rs:2 small -- 3 -> 10" in r.stdout
+    assert "big" not in r.stdout.split("FAIL -- cognitive complexity")[1]
+
+
+@pytest.mark.parametrize(
+    "moved",
+    [
+        {"lib.rs": nested("small", 2), "split.rs": nested("big", 8)},
+        {"lib.rs": "mod inner {\n" + nested("big", 8) + "}\n" + nested("small", 2)},
+        {"lib.rs": nested("renamed", 8) + nested("small", 2)},
+    ],
+    ids=["moved file", "moved module", "renamed"],
+)
+def test_cognitive_moved_and_renamed_functions_pass(gate, moved):
+    gate.record(OLD)
+    r = gate(moved)
+    assert r.returncode == 0, r.stdout
+
+
+def test_cognitive_one_recorded_function_covers_one_copy(gate):
+    gate.record(OLD)
+    r = gate({**OLD, "copy.rs": nested("big", 8)})
+    assert r.returncode == 1 and "crates/a/src/copy.rs:1 big -- new, 36" in r.stdout
+
+
+def test_cognitive_a_function_that_left_covers_one_new_one(gate):
+    gate.record(OLD)
+    r = gate(
+        {
+            "lib.rs": nested("small", 2),
+            "b.rs": nested("big", 8),
+            "c.rs": nested("big", 8),
+        }
+    )
+    assert r.returncode == 1, r.stdout
+    assert r.stdout.count("NEW function above cognitive ceiling") == 1
+
+
+def test_cognitive_a_moved_function_that_got_worse_fails(gate):
+    gate.record(OLD)
+    r = gate({"lib.rs": nested("small", 2), "split.rs": nested("big", 9)})
+    assert r.returncode == 1, r.stdout
+    assert "split.rs:1 big -- 36 -> 45 (was in crates/a/src/lib.rs)" in r.stdout
+
+
+def test_cognitive_update_needs_a_reason_for_a_new_complex_function(gate):
+    gate.record(OLD)
+    new = {**OLD, "b.rs": nested("huge", 7)}
+    before = gate.baseline.read_text()
+    r = gate(new, "--update-cognitive-baseline")
+    assert r.returncode == 1 and gate.baseline.read_text() == before
+
+    data = json.loads(before)
+    key = "crates/a/src/b.rs::huge"
+    data["exempt"][key] = " "
+    gate.baseline.write_text(json.dumps(data))
+    assert "Exemption without a reason" in gate(new).stdout
+    data["exempt"][key] = "the loops are the formula"
+    gate.baseline.write_text(json.dumps(data))
+    assert gate(new).returncode == 0
+    assert gate(new, "--update-cognitive-baseline").returncode == 0
+    assert json.loads(gate.baseline.read_text())["exempt"] == data["exempt"]
+
+
+def test_cognitive_score_includes_closures_once_per_named_function(gate):
+    body = nested("f", 7).replace(
+        "pub fn f(x: i32) {", "pub fn f() { let _c = |x: i32| {"
+    )
+    r = gate(
+        {"lib.rs": body.rstrip("\n")[:-1] + "}; }\n"}, "--update-cognitive-baseline"
+    )
+    assert r.returncode == 0, r.stdout
+    scores = json.loads(gate.baseline.read_text())["scores"]
+    assert list(scores["crates/a/src/lib.rs"]) == ["f"]
+    assert scores["crates/a/src/lib.rs"]["f"] >= 28
 
 
 READ = "let n = rayon::current_num_threads();\n"
