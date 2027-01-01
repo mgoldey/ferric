@@ -124,6 +124,8 @@ pub mod linlccd_exact;
 pub mod linlccd_hh_direct;
 /// Unrestricted LinLCCD (α/β spin channels).
 pub mod linlccd_u;
+/// What the amplitude-threshold local doubles methods share.
+mod local_doubles;
 /// The `ovvv` integrals of closed-shell CCSD on the tensor store.
 mod ovvv_store;
 /// Integral-direct (RI) particle-particle ladder for closed-shell CCSD.
