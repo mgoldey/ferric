@@ -454,7 +454,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         (
             "certificate e_corr e_corr_naive e_corr_split e_delta_drpa_full "
             "e_delta_drpa_sr e_dmp2_lr e_drpa_lr e_lr_mp2 e_mp2_full e_singles "
-            "e_sr_mp2 formulation jk_auxbasis jk_label long_range_ri "
+            "e_sr_mp2 formulation jk_auxbasis jk_label local long_range_ri "
             "reference rhf_energy scf_jk total_energy"
         ),
     ),

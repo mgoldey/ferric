@@ -3985,6 +3985,11 @@
       {
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "eps"
+      },
+      {
+       "default": "1.0",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "switch_ratio"
       }
      ]
     },
@@ -4017,6 +4022,11 @@
        "default": "None",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "r0"
+      },
+      {
+       "default": "1.0",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "switch_ratio"
       }
      ]
     },
@@ -6984,6 +6994,9 @@
      "kind": "attribute"
     },
     "jk_label": {
+     "kind": "attribute"
+    },
+    "local": {
      "kind": "attribute"
     },
     "long_range_ri": {
@@ -18749,6 +18762,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "lr_propagator"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "local_matched_eps"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "local_switch_ratio"
    }
   ],
   "run_rt_tddft": [

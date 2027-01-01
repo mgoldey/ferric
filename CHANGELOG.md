@@ -668,6 +668,26 @@ the files only.
   `BasisSet.generate_aux(basis_set, mol, kind="accd", aux_threshold=1e-5)`, and
   `BasisSet.name`. No run uses a generated set unless it is named; the warning
   about an orbital basis without a matched fitting set now mentions it.
+- **Local second order for `rs-mp2-rpa` with the full long-range dRPA.**
+  `[local] subtraction = "matched"` (Python `local_matched_eps=`) solves the MP2
+  energy and the subtracted long-range second-order term in localized orbitals
+  on one set of kept amplitudes, so a dropped distant pair loses only its
+  short-range and exchange energy. The long-range dRPA has no amplitude mask;
+  with erf, `[rpa] trunc_thresh` still truncates its response where it is set
+  above 0. It takes the erf and the terf split, closed shell and formulation
+  `lr-rings`, and refuses `rings = "all"` and the keys of the smaller long-range
+  fitting set. The cutoff is that of the other local kinds (`switch_ratio`,
+  Python `local_switch_ratio=`), so an amplitude that leaves the kept set makes
+  no step in the energy; `eps = 0` gives the energy of the run without
+  `[local]`. Off unless named. **It is not a speed-up at small sizes**: for
+  linear alkanes in def2-SVP with erf it takes more CPU time than the exact run
+  up to C16H34 (105 s with an error of 4.9 mEh at `eps = 1e-4`, 226 s with
+  0.17 mEh at 1e-5, exact 85 s), and at C24H50 less only at 1e-4 (354 s with
+  7.9 mEh, exact 425 s). In Python, `LocalPairs.from_factor` and
+  `from_operator` take `switch_ratio=`.
+- **In-core local MP2 whose pair solve goes over the memory budget says so**: a
+  warning before the solve gives the need, with the RI factor held beside it, and
+  the budget. The run goes on and gives the same energy.
 - **Fewer fitting functions for the long range of `rs-mp2-rpa`.**
   `[mp2] lr_aux_threshold` (Python `lr_aux_threshold=`) computes the long-range
   dRPA of `formulation = "lr-rings"` and the second-order term

@@ -980,6 +980,7 @@ pub(crate) fn run_rimp2(
             localization,
             cg_energy_target,
             mask_certificate,
+            subtraction: None,
             switch_ratio,
         },
     )?;

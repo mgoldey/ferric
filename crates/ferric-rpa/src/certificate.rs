@@ -229,6 +229,19 @@ fn in_rs_mp2_rpa_anchor_scope(reference: &Certificate, cfg: &RsMp2RpaConfig) -> 
 /// PySCF's `gw.rpa.RPA`.
 const RS_EVIDENCE_N_POINTS: [usize; 2] = [20, 40];
 
+/// Record the PDEP truncation of the dRPA rings; a threshold of 0 keeps every
+/// mode. Runs whose rings have no modes to drop (terf, `lr_propagator`) refuse a
+/// threshold above 0.
+fn with_ring_truncation(c: Certificate, drpa: &PdepRpaConfig) -> Certificate {
+    if drpa.trunc_thresh <= 0.0 {
+        return c;
+    }
+    c.with_approximation(
+        "pdep-truncation",
+        format!("eigenpotentials below {:e} dropped", drpa.trunc_thresh),
+    )
+}
+
 /// Range-separated MP2 + long-range RPA (`rs-mp2-rpa`) run with `cfg`. The
 /// RS-MP2-RPA anchor is attached inside the scope of its evidence (see
 /// `in_rs_mp2_rpa_anchor_scope`).
@@ -249,6 +262,7 @@ pub fn rs_mp2_rpa_certificate(
             format!("{split}, {}", cfg.formulation.name()),
         )
         .with_approximation("frequency-quadrature", cfg.drpa.quadrature.label());
+    let c = with_ring_truncation(c, &cfg.drpa);
     let c = match &cfg.lr_local_fit {
         Some(local) => c.with_approximation("local-long-range", local.describe()),
         None => c,
@@ -272,10 +286,22 @@ pub fn with_rs_mp2_rpa_local(c: Certificate, eps: f64) -> Certificate {
 /// approximation the result `r` was computed with, if any.
 pub fn with_rs_mp2_rpa_result(c: Certificate, r: &crate::RsMp2RpaResult) -> Certificate {
     let c = with_long_range_numbers(c, r);
-    match r.local_eps {
-        Some(eps) => with_rs_mp2_rpa_local(c, eps),
-        None => c,
+    match (&r.matched, r.local_eps) {
+        (Some(m), _) => with_rs_mp2_rpa_matched(c, m),
+        (None, Some(eps)) => with_rs_mp2_rpa_local(c, eps),
+        (None, None) => c,
     }
+}
+
+/// Record the matched local second order of `rs_mp2_rpa_matched`: the cutoff,
+/// the switch and what was kept. A finite cutoff is capped to
+/// [`ferric_core::certificate::Grade::Ungraded`].
+pub fn with_rs_mp2_rpa_matched(
+    c: Certificate,
+    m: &crate::rs_mp2_rpa_matched::MatchedStats,
+) -> Certificate {
+    let text = format!("matched subtraction, dRPA not masked: {m}");
+    ferric_mp2::certificate::cap_finite_eps(c.with_approximation("local", text), m.local.eps)
 }
 
 /// The small fitting set of the long range and the times of its local response.
@@ -294,6 +320,44 @@ fn with_long_range_numbers(c: Certificate, r: &crate::RsMp2RpaResult) -> Certifi
 mod tests {
     use super::*;
     use ferric_core::certificate::Grade;
+
+    /// The dRPA beside a matched second order has no mask, but may have a PDEP
+    /// truncation: the certificate lists it, and the matched entry does not deny it.
+    #[test]
+    fn a_matched_certificate_lists_the_pdep_truncation() {
+        use crate::rs_mp2_rpa_matched::{MatchedLocal, MatchedStats};
+        let stats = |eps| MatchedStats {
+            local: MatchedLocal::new(eps),
+            pairs: 1,
+            pairs_total: 1,
+            mean_domain: 2.0,
+            n_vir: 2,
+            kept_fraction: 1.0,
+            iterations: [1, 1],
+        };
+        let cert = |eps, trunc_thresh| {
+            let mut cfg = RsMp2RpaConfig::default();
+            cfg.drpa.trunc_thresh = trunc_thresh;
+            let c = rs_mp2_rpa_certificate(&Certificate::for_method_kind("rhf"), "a", &cfg);
+            with_rs_mp2_rpa_matched(c, &stats(eps))
+        };
+        let truncation = |c: &Certificate| {
+            let mut of = c.approximations.iter();
+            of.find(|a| a.name == "pdep-truncation")
+                .map(|a| a.detail.clone())
+        };
+        assert_eq!(
+            truncation(&cert(1e-4, 1e-3)).as_deref(),
+            Some("eigenpotentials below 1e-3 dropped")
+        );
+        assert_eq!(truncation(&cert(1e-4, 0.0)), None);
+        let text = |eps| cert(eps, 1e-3).to_string();
+        let finite = text(1e-4);
+        assert!(finite.contains("dRPA not masked"), "{finite}");
+        assert!(!finite.contains("not truncated"), "{finite}");
+        // the switch is stated where it acts
+        assert!(finite.contains("switch_ratio") && !text(0.0).contains("switch_ratio"));
+    }
 
     fn result(converged: bool) -> PdepRpaResult {
         PdepRpaResult {

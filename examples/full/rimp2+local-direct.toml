@@ -180,6 +180,7 @@ switch_ratio = 2.0              # the smooth cutoff ends at eps / switch_ratio
 # eps_sweep: several eps on one SCF (drpa); not read here: drpa with scheme = "amplitude-threshold" only
 # virt_schwarz_kappa = 1.0  # Schwarz screen on the virtual candidates; unset: no candidate screen; needs fock_screen = false
 # mask_certificate: bound the energy of the dropped amplitudes; not read here: only with scheme = "amplitude-threshold" in core (rimp2, att-rimp2)
+# subtraction: the long-range second order of rs-mp2-rpa: per-range (every range has its own mask) | matched (one kept set, the dRPA without a mask); not read here: rs-mp2-rpa with scheme = "amplitude-threshold" only
 
 [ri]
 metric = "coulomb"  # coulomb | erfc

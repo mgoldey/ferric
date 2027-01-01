@@ -94,6 +94,7 @@ pub mod ring_response;
 pub mod rpa_route;
 pub mod rs_mp2_rpa;
 pub mod rs_mp2_rpa_local;
+pub mod rs_mp2_rpa_matched;
 /// Boys-screened B-tile construction for sparse chi0.
 pub mod screen;
 /// Boys-localized seed vectors for the dielectric eigensolver (no production caller). Research route, feature `research`.

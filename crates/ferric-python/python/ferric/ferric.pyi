@@ -3335,6 +3335,15 @@ class RsMp2RpaResult:
         ...
 
     @property
+    def local(self) -> dict[str, Any] | None:
+        """None for the exact run. With ``local_matched_eps``: ``subtraction``
+        ("matched"), ``eps``, ``switch_ratio``, ``lambda_boys``, ``pairs``,
+        ``pairs_total``, ``mean_domain`` (virtuals per kept pair), ``n_vir``, ``kept_fraction``
+        and ``iterations``. The MP2 energies of the two ranges and every spin
+        part are then NaN: that run does not compute them."""
+        ...
+
+    @property
     def long_range_ri(self) -> dict[str, Any] | None:
         """None in the full fitting set. With ``lr_aux_threshold``:
         ``lr_aux_threshold``, ``functions`` (kept for the long-range numbers)
@@ -8259,6 +8268,8 @@ def run_rs_mp2_rpa(
     lr_aux_threshold: float | None = None,
     lr_local_fit: tuple[float, float] | None = None,
     lr_propagator: tuple[float, float] | None = None,
+    local_matched_eps: float | None = None,
+    local_switch_ratio: float | None = None,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
     """SR-MP2 + LR-dRPA. omega/terf_omega in Angstrom^-1, r0 in Angstrom.
 
@@ -8313,6 +8324,17 @@ def run_rs_mp2_rpa(
     to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    `local_matched_eps` (Hartree, >= 0; off unless given): the MP2 energy and
+    the long-range second-order term subtracted from it are solved in localized
+    orbitals on one set of kept elements, `(ia|jb)` above the cutoff. The
+    long-range dRPA has no such mask. 0 keeps everything and gives the exact
+    `formulation="lr-rings"`. Integrals between the cutoff divided by
+    `local_switch_ratio` (default 2; 1 is a sharp mask) and the cutoff are
+    weighted smoothly, so an element that leaves makes no step in the energy.
+    Closed shell, `formulation="lr-rings"`, one point, erf or terf, without
+    `rings="all"` and `lr_aux_threshold`; ValueError otherwise. `result.local`
+    says what was kept.
 
     `lr_aux_threshold` (between 0 and 1; off unless given): the long-range
     dRPA and the second order subtracted from it are computed in the shells of
@@ -11467,11 +11489,16 @@ class LocalPairs:
         f_vv: NDArray[np.float64],
         b: NDArray[np.float64],
         eps: float,
+        switch_ratio: float = 1.0,
     ) -> LocalPairs:
         """The local drivers' pattern at threshold ``eps``: ``(i, j, a, b)`` is
         kept when ``|(ia|jb)| > eps`` or ``|(ib|ja)| > eps`` for the integrals
         of the dressed factor ``b`` ``(rows, n_occ*n_vir)``; ``eps=0`` keeps
-        everything."""
+        everything. With ``switch_ratio > 1`` the cutoff is the smooth one of
+        the drivers: every element down to ``eps / switch_ratio`` is kept, and
+        those below ``eps`` have a level shift ``D (1/w^2 - 1)``, ``w`` their
+        weight, in ``matvec`` and ``solve``. ``t, info = pairs.solve(j)`` then
+        gives amplitudes that leave the pattern without a step in the energy."""
         ...
     @staticmethod
     def from_operator(
@@ -11481,8 +11508,11 @@ class LocalPairs:
         operator: str = "coulomb",
         omega: float | None = None,
         r0: float | None = None,
+        switch_ratio: float = 1.0,
     ) -> LocalPairs:
-        """``from_factor`` with the factor of ``operator`` in ``spaces``."""
+        """``from_factor`` with the factor of ``operator`` in ``spaces``. Under
+        a smooth cutoff the hard virtuals of an atom that are close in energy
+        share it, as in the drivers."""
         ...
     def with_threshold(self, x: PairBlocks, eps: float) -> LocalPairs:
         """The part of this pattern where ``|x_ij[a,b]| > eps`` or
@@ -11557,7 +11587,10 @@ class LocalPairs:
         """``A x`` on the pattern."""
         ...
     def solve(
-        self, rhs: PairBlocks, rtol: float = 1e-10, max_iter: int = 200
+        self,
+        rhs: PairBlocks,
+        rtol: float = 1e-10,
+        max_iter: int = 200,
     ) -> tuple[PairBlocks, dict[str, Any]]:
         """``t`` with ``A t = rhs`` on the pattern (the Galerkin solution; no
         sign is added), by the local drivers' preconditioned CG to ``|r| < rtol
