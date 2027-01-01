@@ -196,8 +196,8 @@ pub fn amplitude_ccd(
         cfg.fock_screen,
     )?;
 
-    // The dense planes: the ladder blocks of local LinLCCD, and J, the
-    // flattened V and amplitudes of the hole-hole dressing.
+    // The dense planes: the ladder blocks of local LinLCCD, the whitened B for
+    // V and J, and the blocks on the pair domains.
     let naux = dfbs.nbasis();
     let mut plan = MemoryPlan::resolve(
         cfg.memory_budget_bytes,
@@ -210,10 +210,14 @@ pub fn amplitude_ccd(
         nv,
     };
     reserve_ladders(&mut plan, &shapes, LadderVariant::Full);
-    let oovv = no.saturating_pow(2).saturating_mul(nv.saturating_pow(2));
+    let domains: usize = rg
+        .ordered()
+        .iter()
+        .map(|r| rg.pairs[r.p].da.len().pow(2))
+        .sum();
     plan.reserve(
-        "J (ij|ab), flattened V and t (no^2 nv^2 each)",
-        oovv.saturating_mul(3),
+        "V, J, the intermediates and the DIIS history on the pair domains",
+        domains.saturating_mul(14 + 2 * cfg.diis),
         Lifetime::Resident,
     );
     plan.reserve(
@@ -235,13 +239,10 @@ pub fn amplitude_ccd(
     let (boo_t, bvv_t) =
         whitened_oo_vv(op, obs, dfbs, &lb.v2c, &lb.c_locc, Some(&vvhv.c_vloc), ao)?;
     let bvv_t = bvv_t.ok_or_else(|| FerricError::General("amplitude CCD: no Bvv block".into()))?;
-    let oo_g = boo_t.t().dot(&boo_t); // rows (i,k), cols (j,l): (ik|jl)
-    let j_all = boo_t.t().dot(&bvv_t); // rows (i,j), cols (a,b): (ij|ab)
-    drop(boo_t);
     // V on the whole pair domains: the pair blocks hold it on the pattern only.
     let bov_t = whiten_b(&lb.v2c, &lb.b_flat, op)?;
 
-    let problem = Problem::new(&rg, &lb.f_oo, oo_g, &bvv_t, (&bov_t, j_all), (no, nv))?;
+    let problem = Problem::new(&rg, &lb.f_oo, &bvv_t, (&bov_t, &boo_t), (no, nv))?;
     let (t, iterations, relres) = problem.solve(cfg)?;
     let e_corr = linear_energy(&rg, &t);
     Ok(AmplitudeCcdResult {
@@ -273,18 +274,14 @@ struct Problem<'a> {
     j_o: Vec<Array2<f64>>,
     /// `(ik|jl)`, rows `(i,k)`, columns `(j,l)`.
     oo_g: Array2<f64>,
-    /// The weighted V of the ordered pair `(k, l)` over all `(c, d)`, rows
-    /// `k·no + l`.
-    v_flat: Array2<f64>,
 }
 
 impl<'a> Problem<'a> {
     fn new(
         rg: &'a Ragged,
         f_oo: &'a Array2<f64>,
-        oo_g: Array2<f64>,
         bvv_t: &'a Array2<f64>,
-        (bov_t, j_all): (&Array2<f64>, Array2<f64>),
+        (bov_t, boo_t): (&Array2<f64>, &Array2<f64>),
         (no, nv): (usize, usize),
     ) -> Result<Self, FerricError> {
         check_system(rg, f_oo)?;
@@ -311,8 +308,8 @@ impl<'a> Problem<'a> {
             v_o: Vec::new(),
             vx_o: Vec::new(),
             j_o: Vec::new(),
-            oo_g,
-            v_flat: Array2::zeros((no * no, nv * nv)),
+            // rows (i,k), columns (j,l): (ik|jl)
+            oo_g: boo_t.t().dot(boo_t),
         };
         let v_o = this
             .ordered
@@ -329,22 +326,22 @@ impl<'a> Problem<'a> {
         let v_o = this.weighted(v_o);
         let j_o = this
             .ordered
-            .iter()
+            .par_iter()
             .map(|r| {
                 let d = &rg.pairs[r.p].da;
-                Array2::from_shape_fn((d.len(), d.len()), |(a, b)| {
-                    j_all[(r.i * no + r.j, d[a] * nv + d[b])]
-                })
+                let columns: Vec<usize> = d
+                    .iter()
+                    .flat_map(|&a| d.iter().map(move |&b| a * nv + b))
+                    .collect();
+                let j = bvv_t
+                    .select(Axis(1), &columns)
+                    .t()
+                    .dot(&boo_t.column(r.i * no + r.j));
+                Array2::from_shape_fn((d.len(), d.len()), |(a, b)| j[a * d.len() + b])
             })
             .collect();
         this.j_o = this.weighted(j_o);
         this.vx_o = v_o.iter().map(|v| v.t().to_owned()).collect();
-        for (r, v) in this.ordered.iter().zip(&v_o) {
-            let d = &rg.pairs[r.p].da;
-            for ((a, b), &x) in v.indexed_iter() {
-                this.v_flat[(r.i * no + r.j, d[a] * nv + d[b])] = x;
-            }
-        }
         this.v_o = v_o;
         Ok(this)
     }
@@ -361,22 +358,46 @@ impl<'a> Problem<'a> {
     }
 
     /// The hole-hole coefficient at the stored amplitudes `t`:
-    /// `(ik|jl) + Σ_cd (kc|ld) t_ij^cd` at `[(i,k), (j,l)]`.
+    /// `(ik|jl) + Σ_cd (kc|ld) t_ij^cd` at `[(i,k), (j,l)]`, `c` and `d` over
+    /// the virtuals that both pairs `(k,l)` and `(i,j)` keep.
     fn dressed_oo(&self, t_o: &[Array2<f64>]) -> Array2<f64> {
         let (no, nv) = (self.no, self.nv);
-        let mut t_flat = Array2::<f64>::zeros((no * no, nv * nv));
-        for (r, t) in self.ordered.iter().zip(t_o) {
-            let d = &self.rg.pairs[r.p].da;
-            for ((a, b), &x) in t.indexed_iter() {
-                t_flat[(r.i * no + r.j, d[a] * nv + d[b])] = x;
-            }
-        }
-        let g = self.v_flat.dot(&t_flat.t()); // [(k,l), (i,j)]
+        let domain = |r: &PairRef| &self.rg.pairs[r.p].da;
+        // per pair (i,j), one sum over each pair (k,l)
+        let sums: Vec<Vec<f64>> = self
+            .ordered
+            .par_iter()
+            .zip(t_o)
+            .map(|(out, t)| {
+                let mut position = vec![usize::MAX; nv];
+                for (a, &v) in domain(out).iter().enumerate() {
+                    position[v] = a;
+                }
+                // (position in (k,l), position in (i,j)) of the shared virtuals
+                let mut shared: Vec<(usize, usize)> = Vec::new();
+                let of_source = |(src, v): (&PairRef, &Array2<f64>)| {
+                    shared.clear();
+                    let on = domain(src).iter().enumerate();
+                    shared.extend(
+                        on.filter(|&(_, &x)| position[x] != usize::MAX)
+                            .map(|(c, &x)| (c, position[x])),
+                    );
+                    let mut sum = 0.0;
+                    for &(cs, co) in &shared {
+                        for &(ds, d_o) in &shared {
+                            sum += v[(cs, ds)] * t[(co, d_o)];
+                        }
+                    }
+                    sum
+                };
+                self.ordered.iter().zip(&self.v_o).map(of_source).collect()
+            })
+            .collect();
         let mut w = self.oo_g.clone();
-        for ((ik, jl), v) in w.indexed_iter_mut() {
-            let (i, k) = (ik / no, ik % no);
-            let (j, l) = (jl / no, jl % no);
-            *v += g[(k * no + l, i * no + j)];
+        for (out, sums) in self.ordered.iter().zip(&sums) {
+            for (src, &g) in self.ordered.iter().zip(sums) {
+                w[(out.i * no + src.i, out.j * no + src.j)] += g;
+            }
         }
         w
     }
