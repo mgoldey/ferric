@@ -4,8 +4,8 @@
 
 use ferric_core::FerricError;
 use ferric_scf::stability::{
-    davidson_lowest_batched, davidson_lowest_confirmed, LimitExtension, LowestEigenpair,
-    StabilityConfig, SubspaceGrowth,
+    davidson_lowest_batched, davidson_lowest_confirmed, davidson_lowest_to_tolerance,
+    LimitExtension, LowestEigenpair, StabilityConfig, SubspaceGrowth,
 };
 use ferric_testkit::matrices::{hidden_lowest_root, spectrum, with_spectrum};
 use ndarray::{Array2, ArrayView1};
@@ -87,6 +87,31 @@ fn a_solve_within_its_limits_is_unchanged() {
         .iter()
         .zip(&p.eigenvector)
         .all(|(x, y)| x.to_bits() == y.to_bits()));
+}
+
+/// `davidson_lowest_to_tolerance` meets a tolerance below the 1e-8 cut on new
+/// directions. With the cut fixed at 1e-8 (`plain`) the solve stops early with
+/// a residual above it.
+#[test]
+fn a_tolerance_below_the_direction_cut_is_met() {
+    // Gaps above 1, so that a correction is shorter than its residual.
+    let w = spectrum(N, 1, |_| 0.2, 2.0, 0.1);
+    let a = with_spectrum(&w, 0.03, SEED);
+    for conv_thresh in [1e-9, 1e-11] {
+        let cfg = StabilityConfig {
+            conv_thresh,
+            ..StabilityConfig::default()
+        };
+        let diag = a.diag().to_vec();
+        let one = |v: &[f64]| Ok(a.dot(&ArrayView1::from(v)).to_vec());
+        let r = davidson_lowest_to_tolerance(N, one, &diag, &cfg).unwrap();
+        assert!(
+            r.converged && r.residual < conv_thresh,
+            "{conv_thresh:e}: {r:?}"
+        );
+        let fixed = plain(&a, &cfg);
+        assert!(!fixed.converged, "{conv_thresh:e}: the fixed cut is enough");
+    }
 }
 
 /// Missed by the extension too: still not confirmed, and it says it was tried.

@@ -39,7 +39,12 @@ fn second_order_reaches_the_diis_state_on_tri_roks_pbe0_none() {
         exxdiv: ExxDiv::None,
         ..GammaRoksConfig::new("PBE0")
     };
-    let d = gamma_roks_with_xc(&su.cell, &su.prep, &su.hc, ints(&su), &mut pxc, &base)
+    // An open and a virtual level are nearly degenerate here: at the default
+    // density_conv the DIIS density is loose by up to 4e-6, above the 1e-6
+    // `same_state` allows between the two solvers.
+    let mut tight = base.clone();
+    tight.scf.density_conv = 1e-12;
+    let d = gamma_roks_with_xc(&su.cell, &su.prep, &su.hc, ints(&su), &mut pxc, &tight)
         .expect("DIIS PBE0 none");
     let so_cfg = GammaRoksConfig {
         solver: second_order(true),

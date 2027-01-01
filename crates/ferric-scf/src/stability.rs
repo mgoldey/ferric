@@ -951,9 +951,10 @@ pub struct LowestEigenpair {
 /// absolute cut (corrections are not normalized first), so a root whose
 /// residual has come down to about this size stops adding products while the
 /// rest of the block converges. The price is a stall when `conv_thresh` is set
-/// near or below it: [`davidson_lowest_confirmed`] lowers the cut with the
-/// tolerance, and `rohf_ah::ah_kappa_or_fallback`, whose steps only need the
-/// lowest pair, handles the stall.
+/// near or below it: [`davidson_lowest_confirmed`] and
+/// [`davidson_lowest_to_tolerance`] lower the cut with the tolerance, and
+/// `rohf_ah::ah_kappa_or_fallback`, whose steps only need the lowest pair,
+/// handles the stall.
 const NULL_DIRECTION: f64 = 1e-8;
 
 /// Davidson iteration for the algebraically LOWEST eigenvalue of a symmetric
@@ -1007,6 +1008,34 @@ where
     F: Fn(&[&[f64]]) -> Result<Vec<Vec<f64>>, FerricError>,
 {
     let opts = block_options(dim, cfg, NULL_DIRECTION);
+    lowest_pair(dim, matvecs, diag, cfg, &opts, None)
+}
+
+/// [`davidson_lowest`] for a caller that needs a tolerance below the 1e-8 cut
+/// on new directions: there the cut is 1e-2 of `conv_thresh`. At the fixed cut
+/// such a solve stops short of its tolerance: the periodic second-order ROKS
+/// solver (tolerance 1e-11) then repeated steps of 1e-14 until its iteration
+/// limit. With `conv_thresh >= 1e-8` it is [`davidson_lowest`], bit for bit.
+///
+/// # Errors
+///
+/// As [`davidson_lowest`].
+pub fn davidson_lowest_to_tolerance<F>(
+    dim: usize,
+    matvec: F,
+    diag: &[f64],
+    cfg: &StabilityConfig,
+) -> Result<LowestEigenpair, FerricError>
+where
+    F: Fn(&[f64]) -> Result<Vec<f64>, FerricError>,
+{
+    let cut = if cfg.conv_thresh < NULL_DIRECTION {
+        1e-2 * cfg.conv_thresh
+    } else {
+        NULL_DIRECTION
+    };
+    let matvecs = |vs: &[&[f64]]| vs.iter().map(|v| matvec(v)).collect();
+    let opts = block_options(dim, cfg, cut);
     lowest_pair(dim, matvecs, diag, cfg, &opts, None)
 }
 

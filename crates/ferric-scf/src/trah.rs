@@ -345,7 +345,7 @@
 //! matvecs unchanged. Nothing in this module knows about spin, XC or basis
 //! functions.
 
-use crate::stability::{davidson_lowest, StabilityConfig};
+use crate::stability::{davidson_lowest_to_tolerance, StabilityConfig};
 use ferric_core::FerricError;
 use ferric_solve::space::{Dense, VectorSpace};
 use ferric_solve::{pcg, positive, Halt, LinearOutcome, Residual, Rules};
@@ -1080,7 +1080,7 @@ where
 /// One augmented-Hessian eigensolve at scale factor α.
 ///
 /// Builds A(α) = [[0, αgᵀ], [αg, H]] implicitly (matvec only) and takes its
-/// lowest usable eigenpair via [`crate::stability::davidson_lowest`], then
+/// lowest usable eigenpair via [`crate::stability::davidson_lowest_to_tolerance`], then
 /// returns the step κ = κ(α)/α — or, if that eigenpair is (0, v), reports the
 /// hard case instead of dividing by its zero leading entry.
 fn ah_solve_classified<F>(
@@ -1124,7 +1124,7 @@ where
     };
     // Read as a step only: the trust-region ratio judges it, so whether the
     // block confirmed the root as the lowest does not matter here.
-    let pair = davidson_lowest(n_aug, aug_matvec, &aug_diag, &dav_cfg)?;
+    let pair = davidson_lowest_to_tolerance(n_aug, aug_matvec, &aug_diag, &dav_cfg)?;
 
     // The AH ansatz needs the eigenvector's leading component to be meaningful:
     // κ is read off as (lower block)/(leading entry), so a vanishing leading
