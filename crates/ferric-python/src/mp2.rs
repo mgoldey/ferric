@@ -1947,16 +1947,10 @@ pub(crate) fn run_drpa(
     )?;
     let r = drpa_local_solve(&dfbs, &rhf, &cfg, &direct)?;
     let d = drpa_result_to_dict(py, &r, rhf.energy, compute_reference)?;
-    let via_direct = direct.is_some();
-    let local_v = match &model {
-        None => None,
-        Some(m) => Some(local_dict(
-            py,
-            (eps, m.maps()),
-            r.keep_fraction,
-            via_direct,
-        )?),
+    let local = |m: &ferric_cli::LocalModel| {
+        local_dict(py, (eps, m.maps()), r.keep_fraction, direct.is_some())
     };
+    let local_v = model.as_ref().map(local).transpose()?;
     let certificate = ferric_mp2::certificate::drpa_certificate(
         &with_read_route(
             reference_certificate(

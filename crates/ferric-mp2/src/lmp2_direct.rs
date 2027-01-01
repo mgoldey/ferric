@@ -2866,7 +2866,6 @@ pub fn assemble_ragged_direct_local_screened(
     fock_screen: Option<f64>,
     budget_bytes: Option<usize>,
 ) -> Result<(Ragged, usize, DirectStats), FerricError> {
-    let _timing = ferric_core::timing::Stage::scope("local direct: pairs");
     assemble_gated(
         mol,
         obs,
@@ -2902,6 +2901,7 @@ fn assemble_gated(
     budget: AssemblyBudget,
     fock_screen: Option<f64>,
 ) -> Result<(Ragged, usize, DirectStats), FerricError> {
+    let _timing = ferric_core::timing::Stage::scope("local direct: pairs");
     let (dcfg, gate) = (&dcfg.under(cut), budget.gate());
     let mut stats = DirectStats::default();
     // A rank that failed alone after the strip exchange (its strips, its metric
