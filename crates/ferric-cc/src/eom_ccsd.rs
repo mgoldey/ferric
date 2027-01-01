@@ -363,15 +363,22 @@ fn choose_route(
     if dense.check().is_ok() {
         return Ok((LadderRoute::Dense, dense));
     }
+    let route = widest_ri_route(shape, plan_for);
+    let plan = plan_for(route);
+    plan.check()?;
+    Ok((route, plan))
+}
+
+/// The widest RI ladder block whose plan fits with a packing row for each of
+/// its jobs; block 1 when none does.
+fn widest_ri_route(shape: EomShape, plan_for: impl Fn(LadderRoute) -> MemoryPlan) -> LadderRoute {
     let block = ferric_core::memory::plan::widest_fitting(shape.nv, |block| {
         let route = LadderRoute::Ri { block };
         let mut plan = plan_for(route);
         reserve_product(&mut plan, shape, route, usize::MAX);
         plan.check().is_ok()
     });
-    let plan = plan_for(LadderRoute::Ri { block });
-    plan.check()?;
-    Ok((LadderRoute::Ri { block }, plan))
+    LadderRoute::Ri { block }
 }
 
 /// [`choose_route`] with the route and block of the numeric budget, placed in

@@ -303,7 +303,7 @@ let mut f = 0.5 * p_c_t.dot(&f_c).dot(&p_c);
     f = &f + &p_o_t.dot(f_b).dot(&p_c);
     f = &f + &p_o_t.dot(f_a).dot(&p_v);
     f = &f + &p_v_t.dot(&f_c).dot(&p_c);
-    let f_sym = &f + &f.t();
+    &f + &f.t()
 ```
 
 | Code | Equation |
@@ -311,7 +311,7 @@ let mut f = 0.5 * p_c_t.dot(&f_c).dot(&p_c);
 | `p_c`, `p_o`, `p_v` | $P_c = D^\beta S$, $P_o = (D^\alpha - D^\beta)S$, $P_v = 1 - D^\alpha S$ |
 | `f_c` | $F_c = (F^\alpha + F^\beta)/2$ |
 | the six lines | the six terms of $M$, in order |
-| `f_sym` | $R = M + M^{\mathsf T}$ |
+| `&f + &f.t()` | $R = M + M^{\mathsf T}$ |
 
 The $\tfrac12$ on the three diagonal-block terms compensates for the
 symmetrization: a diagonal block appears in both $M$ and $M^{\mathsf T}$,
