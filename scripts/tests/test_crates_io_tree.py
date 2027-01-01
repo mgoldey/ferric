@@ -45,13 +45,25 @@ def test_published_crates_depend_only_on_versioned_published_crates():
                     assert set(spec) <= {"path", "features"}, f"{name}: {dep}"
 
 
+def licence_expression(package):
+    """The SPDX expression, resolving `license.workspace = true`."""
+    if isinstance(package["license"], str):
+        return package["license"]
+    return load(ROOT / "Cargo.toml")["workspace"]["package"]["license"]
+
+
 def test_published_crates_have_the_metadata_and_licence_files():
     keys = ["description", "license", "repository", "homepage", "documentation"]
     keys += ["readme", "rust-version", "keywords", "categories"]
     for name, path in tree.published_crates(ROOT).items():
         package = load(path)["package"]
         assert not [k for k in keys if k not in package], name
-        for licence in ("LICENSE-APACHE", "LICENSE-MIT"):
+        # Each crate ships the text of every licence its expression names.
+        for spdx, licence in (("Apache-2.0", "LICENSE-APACHE"), ("MIT", "LICENSE-MIT")):
+            named = spdx in licence_expression(package)
+            assert (path.parent / licence).exists() == named, f"{name}: {licence}"
+            if not named:
+                continue
             assert (path.parent / licence).read_text(encoding="utf-8") == (
                 ROOT / licence
             ).read_text(encoding="utf-8"), f"{name}: {licence}"
