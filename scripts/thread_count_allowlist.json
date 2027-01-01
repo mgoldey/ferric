@@ -21,8 +21,13 @@
       "class": "R",
       "reason": "reported value"
     },
+    "crates/ferric-cli/src/install.rs": {
+      "count": 1,
+      "class": "R",
+      "reason": "reported value"
+    },
     "crates/ferric-cli/src/lib.rs": {
-      "count": 2,
+      "count": 1,
       "class": "R",
       "reason": "reported value"
     },

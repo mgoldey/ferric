@@ -2,7 +2,7 @@
 //! on stderr for a WRITTEN `[scf] energy_conv` the dE criterion cannot reach,
 //! and nothing for a default or an ordinary value (issue #410). The decision
 //! logic is unit-tested in `ferric-scf/src/noise_floor.rs` and
-//! `ferric-cli/src/lib.rs`; this pins the end-to-end stderr contract.
+//! `ferric-cli/src/scf.rs`; this pins the end-to-end stderr contract.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

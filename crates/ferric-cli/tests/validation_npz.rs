@@ -10,7 +10,7 @@
 //! # What this row pins
 //!
 //! The CLI's `[rpa] export_npz` path (`export_pdep_npz_bundle` in
-//! `crates/ferric-cli/src/lib.rs`, which calls `write_pdep_npz` in
+//! `crates/ferric-cli/src/rpa.rs`, which calls `write_pdep_npz` in
 //! `crates/ferric-export/src/pdep_bundle.rs`, the code that fills `NpzBundle`
 //! and calls `ferric_export::ml::export_npz`) writes arrays
 //! that a FOREIGN reader (`numpy.load`) reads back equal to INDEPENDENTLY

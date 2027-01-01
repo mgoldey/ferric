@@ -11,7 +11,7 @@
 //!
 //! ferric's unrestricted RI-MP2 as the CLI runs it for `method.kind = "rimp2"`
 //! on a molecule with multiplicity > 1: a UHF reference (`solve_uhf`, exact
-//! four-centre J/K — crates/ferric-cli/src/lib.rs `solve_open_shell_reference`),
+//! four-centre J/K — crates/ferric-cli/src/scf.rs `solve_open_shell_reference`),
 //! then `ferric_mp2::u_rimp2::u_ri_mp2` (`run_u_rimp2`) with the correlation aux
 //! and `[mp2] frozen_core` (default 0). Compared against PySCF 2.13
 //! `mp.dfump2.DFUMP2` on a stability-checked exact-integral UHF, both fed

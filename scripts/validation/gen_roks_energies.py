@@ -7,7 +7,7 @@ WHAT IS COMPARED
 ----------------
 ferric's ROKS (`ferric_scf::rohf::solve_rohf` with `RhfConfig::xc` set, the
 path the CLI runs for `method.kind = "rohf"` + `[dft] functional`,
-crates/ferric-cli/src/lib.rs `run_rohf`) against PySCF 2.13 `dft.ROKS`:
+crates/ferric-cli/src/scf.rs `run_rohf`) against PySCF 2.13 `dft.ROKS`:
 
     nh2   NH2  2B1   doublet
     ch3   CH3  2A2'' doublet (planar D3h)

@@ -5,7 +5,7 @@ Each constant is a multiplier: ``x_angstrom = x_bohr * BOHR_TO_ANGSTROM``.
 * ``BOHR_TO_ANGSTROM`` / ``ANGSTROM_TO_BOHR``: ``crates/ferric-core/src/units.rs``
   (``BOHR_RADIUS_ANGSTROM`` = 0.52917721092, CODATA 2010, PySCF ``BOHR``;
   ``ANGSTROM_TO_BOHR`` is its reciprocal, computed the same way).
-* ``HARTREE_TO_EV``: ``crates/ferric-cli/src/lib.rs`` (``ha_to_ev``,
+* ``HARTREE_TO_EV``: ``crates/ferric-cli/src/tddft.rs`` (``ha_to_ev``,
   27.211386245988, CODATA 2018).
 * ``HARTREE_TO_KCAL_MOL``: ``crates/ferric-cli/src/thermo_ir.rs``
   (``HARTREE_TO_KCAL_PER_MOL``, 627.5094740631).

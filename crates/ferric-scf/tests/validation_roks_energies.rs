@@ -11,7 +11,7 @@
 //!
 //! ferric's ROKS — `ferric_scf::rohf::solve_rohf` with `RhfConfig::xc` set,
 //! which is what the CLI runs for `method.kind = "rohf"` + `[dft] functional`
-//! (crates/ferric-cli/src/lib.rs `run_rohf`) — against PySCF 2.13 `dft.ROKS`
+//! (crates/ferric-cli/src/scf.rs `run_rohf`) — against PySCF 2.13 `dft.ROKS`
 //! fed ferric's basis JSON, aux JSON and Bohr geometry
 //! (`scripts/validation/common.py`):
 //!

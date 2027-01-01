@@ -11,7 +11,7 @@
 //! validation test's.
 //!
 //! Mutation check (applied and reverted, 2026-11-27): `run_tddft_arm` in
-//! `src/lib.rs` passing `pcm: None` to the response fails
+//! `src/tddft.rs` passing `pcm: None` to the response fails
 //! `nonequilibrium_and_equilibrium_shifts_match_pyscf` on the shift of
 //! root 1 (0.023 eV off, bar 0.022 eV); the stored `no_response` control puts
 //! root 2 0.15 eV off.

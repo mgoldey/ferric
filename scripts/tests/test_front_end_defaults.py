@@ -23,7 +23,7 @@ NOT_A_DEFAULT = {
     # the batch driver's own time limit; no library has one
     ("crates/ferric-cli/src/bin/ferric-batch.rs", "4"),
     # 1/(r0 sqrt 2), from the point's own r0
-    ("crates/ferric-cli/src/lib.rs", "1.0"),
+    ("crates/ferric-cli/src/rs_mp2_rpa.rs", "1.0"),
     # the largest shell of an empty set, and one row to a panel
     ("crates/ferric-python/src/blocks/df_batches.rs", "1"),
     ("crates/ferric-python/src/blocks/store.rs", "1"),
@@ -32,12 +32,23 @@ NOT_A_DEFAULT = {
 }
 
 
+INLINE_TESTS = re.compile(r"(?:pub\(crate\) )?mod \w+ \{$")
+TEST_FILE = re.compile(r"^#\[cfg\(test\)\]\n(?:pub\(crate\) )?mod (\w+);", re.MULTILINE)
+
+
+def files_of_test_modules(path: Path) -> set[Path]:
+    """The files of the test modules that ``path`` declares with ``mod x;``."""
+    top = path.name in ("lib.rs", "main.rs", "mod.rs")
+    home = path.parent if top else path.with_suffix("")
+    return {home / f"{m}.rs" for m in TEST_FILE.findall(path.read_text("utf-8"))}
+
+
 def without_tests(text: str) -> str:
     """The source up to its test modules, comment lines blanked."""
     out, skipping = [], False
     lines = text.split("\n")
     for i, line in enumerate(lines):
-        if line == "#[cfg(test)]" and lines[i + 1].startswith("mod "):
+        if line == "#[cfg(test)]" and INLINE_TESTS.match(lines[i + 1]):
             skipping = True
         out.append("" if skipping or line.lstrip().startswith("//") else line)
         if skipping and line == "}":
@@ -59,7 +70,8 @@ def literal_defaults(name: str, text: str) -> list[str]:
 def test_front_ends_write_no_default_of_their_own():
     found = []
     for tree in FRONT_ENDS:
-        for path in sorted((ROOT / tree).rglob("*.rs")):
+        paths = set((ROOT / tree).rglob("*.rs"))
+        for path in sorted(paths - set().union(*map(files_of_test_modules, paths))):
             found += literal_defaults(
                 str(path.relative_to(ROOT)), path.read_text(encoding="utf-8")
             )
@@ -185,3 +197,11 @@ def test_a_signature_that_differs_is_found():
         2,
         ["pbc.rs run_x: max_iter=100, library 200.0"],
     )
+
+
+def test_a_test_module_in_its_own_file_hides_no_production_code(tmp_path):
+    src = "#[cfg(test)]\nmod t;\n\nfn f() {\n    a.unwrap_or(7);\n}\n"
+    assert literal_defaults("x.rs", src) == ["x.rs:5: unwrap_or(7"]
+    for name, file in (("lib.rs", "t.rs"), ("x.rs", "x/t.rs")):
+        (tmp_path / name).write_text(src)
+        assert files_of_test_modules(tmp_path / name) == {tmp_path / file}

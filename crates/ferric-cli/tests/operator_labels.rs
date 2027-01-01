@@ -46,12 +46,18 @@ fn main_rs() -> String {
             here = p.parent();
         }
     }
-    let path = root
-        .map(|r| r.join("crates/ferric-cli/src/lib.rs"))
-        .unwrap_or_else(|| {
-            std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"))
-        });
-    fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    let src = root.map_or_else(
+        || std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
+        |r| r.join("crates/ferric-cli/src"),
+    );
+    // The MP2 and the range-separated runs, which print the labels.
+    ["lib.rs", "mp2.rs", "rs_mp2_rpa.rs"]
+        .iter()
+        .map(|f| {
+            let path = src.join(f);
+            fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+        })
+        .collect()
 }
 
 /// The five rs-mp2-rpa component lines must interpolate `{sr_name}`/`{lr_name}`,

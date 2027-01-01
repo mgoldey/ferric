@@ -44,13 +44,24 @@ fn workspace_root() -> PathBuf {
 #[test]
 fn result_logged_names_exactly_the_methods_that_emit_a_result() {
     // The files with the energy arms of the method table.
-    let src: String = ["lib.rs", "rt.rs"]
-        .iter()
-        .map(|f| {
-            let path = workspace_root().join("crates/ferric-cli/src").join(f);
-            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-        })
-        .collect();
+    let src: String = [
+        "lib.rs",
+        "cc.rs",
+        "double_hybrid.rs",
+        "gw.rs",
+        "mp2.rs",
+        "rpa.rs",
+        "rs_mp2_rpa.rs",
+        "rt.rs",
+        "scf.rs",
+        "tddft.rs",
+    ]
+    .iter()
+    .map(|f| {
+        let path = workspace_root().join("crates/ferric-cli/src").join(f);
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    })
+    .collect();
 
     // The rows that claim one.
     let mut declared: Vec<String> = ferric_cli::SUPPORTED_METHOD_KINDS

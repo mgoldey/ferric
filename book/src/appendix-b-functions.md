@@ -191,11 +191,11 @@ The text also has 2300 distinct backticked snake_case names that are not in this
 | Item | Kind | Sections |
 |---|---|---|
 | `ferric-cli/src/acd_aux.rs::resolve` | function | [6.6](06-density-fitting/06-atomic-cholesky.md) |
+| `ferric-cli/src/args.rs::ri_j_task_for` | function | [27.6](27-ml/06-training-labels.md) |
 | `ferric-cli/src/config/correlation.rs::att_rimp2_operator` | function | [Notation](00-notation.md) |
 | `ferric-cli/src/config/geometry.rs::MdCfg` | type | [28.1](28-molecular-dynamics/01-integrators-and-thermostats.md) |
 | `ferric-cli/src/config/guards.rs::double_hybrid_d3bj` | function | [25.1](25-dispersion/01-d3bj.md) |
 | `ferric-cli/src/config/response.rs::TddftCfg` | type | [19.1](19-tddft/01-response.md) |
-| `ferric-cli/src/lib.rs::ri_j_task_for` | function | [27.6](27-ml/06-training-labels.md) |
 | `ferric-cli/tests/f12_cli.rs::water_stg6g_matches_psi4_mp2f12_1` | test | [10.12](10-mp2/12-mp2-f12.md) |
 
 ## ferric-core {#appendix-b-ferric-core}

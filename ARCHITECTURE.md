@@ -313,7 +313,7 @@ Done:
       (which table `compute_for_screening` attached), and
       `PreparedSystem::into_mol` hands the molecule to a result that keeps
       it (`run_dft`).
-    - The CLI's molecular path (`ferric-cli/src/lib.rs`, via
+    - The CLI's molecular path (`ferric-cli/src/scf_setup.rs`, via
       `prepare_system`, which keeps the old error order: basis, then
       `[scf] screening`, then bounds), `cas.rs` and `opmp3.rs` build the
       system; `periodic.rs` keeps its own `apply_ecp`, because its molecule
@@ -416,7 +416,7 @@ Done:
       as the kernels they wrap. The library `run_opmp3` / `run_local_opmp3`
       now use the system's bounds, context and screening (and its ECP)
       instead of building their own `SchwarzBounds` and context.
-    - The CLI's per-method `run_*` functions in `ferric-cli/src/lib.rs`
+    - The CLI's per-method `run_*` functions in `ferric-cli/src`
       (every correlated arm, uhf/rohf/cdft, symmetric RHF, the double
       hybrids, PDEP-RPA, the open-shell/GW reference helpers,
       `preflight_exact_drpa`, `cdft::run`) take `&PreparedSystem` and build
@@ -576,7 +576,7 @@ Done:
       `run_u_gw_on`, `run_bse_tda_on`, `run_rpax_static_polarizability_on`.
       `property_bundle::PropertyInputs` takes `aux` in place of its loose
       context, molecule, bases and operator.
-    - The CLI's correlated arms (`ferric-cli/src/lib.rs`, with `RsScanCtx`
+    - The CLI's correlated arms (`ferric-cli/src`, with `RsScanCtx`
       carrying the `PreparedAux`) and the Python drivers (mp2.rs, cc.rs,
       gw.rs, rpa.rs, dft.rs, omega_ri.rs, pdep_properties.rs' `BundleJob`)
       call them, and `impl Deref for PreparedAux` is gone: a loose fitting
@@ -865,7 +865,7 @@ Done:
    (`cli_reference_route`: plain / DF-guess + aux / DF-increments + aux /
    UHF / GW UHF-ROHF, and `mpi_ranks`); `identity.rs` only gains
    `FERRIC_GPU_MIXED_K_PANEL` in `ENV_SWITCHES` (it moves the last digits
-   of a mixed result). One `ReferenceRoute` in `ferric-cli/src/lib.rs`
+   of a mixed result). One `ReferenceRoute` in `ferric-cli/src/scf.rs`
    decides both the solve and that field. A mismatch is an error naming
    the fields, never a fallback (as a guess or a fresh SCF); the stored
    `Tr[Dh]` and `Vnn` are rechecked bitwise against this run's integrals.
@@ -1249,57 +1249,13 @@ Next, each as its own PR following the patterns above:
       `vec_f64` / `matrix` reference readers; a `max_abs_diff_at` that returns
       the location of the worst entry.
 14b. (Open) File splits. About 38 hand-written Rust files are over 3000 lines.
-    The longest: ferric-cli `lib.rs` (12 000),
-    ferric-mp2 `lmp2_direct.rs` (8900), ferric-scf `hessian.rs` (5500),
-    ferric-mp2 `rimp2.rs` (5400), ferric-python `pbc.rs` (5000). ferric-scf
-    `rhf.rs` is split into `rhf/`, and ferric-cli `config.rs` into
-    `config/`. A split is move-only with `pub use` re-exports, one file per PR,
-    when nothing else is open against that file. The method table is already
-    in `methods.rs`. Plan for the rest of `ferric-cli/src/lib.rs` (`try_run`
-    stays and only calls into these):
-    - `args.rs`: `usage_text`, `USAGE_SYNOPSIS`, `version_text`,
-      `libint_summary`, `CliArgs`, `parse_args`, `run`, `main` and the
-      unsupported-* messages.
-    - `install.rs`: `load_and_install`, `install_gpu`,
-      `install_integral_settings`.
-    - `scf_setup.rs`: `apply_scf_jk`, `scf_jk_route_line`,
-      `print_df_guess_outcome`, `refuse_dispersion_without_ks`,
-      `resolve_grid_prune`, `ScfConfigInputs`, `try_scf_config`,
-      `prepare_system`, `resolve_geometry`, `log_jk_path`, with its `scf_config_lowering_tests`.
-    - `scf.rs`: `run_rhf`, `run_symmetric_rhf`, `run_ksdft`, `run_uhf*`,
-      `run_rohf`, `solve_open_shell_reference`, the certificate printers,
-      `print_cosx_final`, `energy_conv_advisory`, `scf_functional`, with `scf_functional_tests` and
-      `energy_conv_advisory_tests`.
-    - `dispersion.rs`: `DispersionCorrection`, `DispersionGradientModel`,
-      `dispersion_*`, `mbd_free_atom_cache`, `print_scf_energy`,
-      `log_scf_dispersion`, and the D3 helpers `d3_frequencies`,
-      `d3_geometric_correction`, `frequencies_maybe_dispersion`.
-    - `mp2_arms.rs`: `LocalPrint` and the local-MP2 JSON/certificate
-      printers, `run_rimp2_local`, `run_rimp2`, `run_u_rimp2`, `run_mp3`,
-      `run_oo_rimp2`, `run_u_oo_rimp2`, `run_att_rimp2*`, `run_scs_mp2*`,
-      `run_mp2_v`, `run_laplace_*`, `run_omega_ri_cdd`, the double-hybrid
-      arms (`run_wb97x_l_v_arm`, `run_mp2_double_hybrid_arm`,
-      `DhPrint`, `double_hybrid_*`) and the MP2-variant notices, with
-      `local_printout_tests`, MP2-V notice tests.
-    - `cc_arms.rs`: `closed_shell_cc_config`, `ladder_label`, `run_ccsd`,
-      `run_linlccd`, `correlation_aux`, `require_restricted`, `run_ccd`,
-      `run_ccsd_t`, `run_u_ccsd`, `run_eom_ccsd`.
-    - `rpa_gw_arms.rs`: `run_rs_mp2_rpa*`, `RsScanCtx`,
-      `rs_mp2_rpa_notices`, `run_drpa`, `run_exact_drpa`,
-      `preflight_exact_drpa`, the PDEP export helpers,
-      `run_gw`, `gw_open_shell_reference*`, `run_bse_tda`,
-      `run_tdhf_static_polarizability`, `run_tddft_arm`,
-      `refuse_tddft_xc_without_kernel`, `tddft_*`, with `rs_mp2_rpa_notice_tests`.
-    - `frequencies.rs`: `run_frequencies*`, `print_frequency_table`,
-      `frequency_*`, `log_frequencies`, `LastScf` and its tests, the
-      gradient-kind tables.
-    - `optimize.rs`: `run_optimize*`, `certify_optimization`, `RefCert`,
-      `task_reference_certificate*`, `rimp2_gradient_scf_jk`,
-      `rpa_gradient_setup`, `att_rimp2_*`, `scs_*_config`,
-      `oo_rimp2_config`.
-    The unit-test modules move with the code
-    they exercise; a `mod` added at a time with `pub(crate) use` keeps every
-    path in the arms unchanged.
+    The longest: ferric-mp2 `lmp2_direct.rs` (8900), ferric-scf `hessian.rs`
+    (5500), ferric-mp2 `rimp2.rs` (5400), ferric-python `pbc.rs` (5000).
+    Done: ferric-scf `rhf.rs` (into `rhf/`), ferric-cli `config.rs` (into
+    `config/`) and ferric-cli `lib.rs`, which keeps `try_run`, `run` and
+    `main`; the runs, their setup and their printout are one module per
+    subject beside it. A split is move-only with `pub use` re-exports, one
+    file per PR, when nothing else is open against that file.
 
 15. (rest) Still stringly or boolean at the boundary, after the first
     part above:

@@ -1,5 +1,5 @@
 //! The order in which the molecular run reports input errors around the
-//! prepared system (`prepare_system` in `src/lib.rs`): a frozen-core error
+//! prepared system (`prepare_system` in `src/scf_setup.rs`): a frozen-core error
 //! (read on the ECP molecule before any integral), then a basis error, then
 //! a bad `[scf] screening` value. Each is `error: ...` on stderr with exit
 //! status 1 and nothing after it. An input wrong in several ways reports the
