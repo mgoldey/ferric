@@ -4,7 +4,7 @@
     {
       "anchor": "RHF",
       "patch": "testdata/mutations/rhf.patch",
-      "mutation": "rhf.rs: closed-shell exchange enters the Fock matrix with -1/4 instead of -1/2.",
+      "mutation": "rhf/jk.rs: closed-shell exchange enters the Fock matrix with -1/4 instead of -1/2.",
       "evidence": "crates/ferric-mp2/tests/validation_basis_coverage.rs",
       "test": "orbital_sets_match_pyscf_rhf",
       "env": {

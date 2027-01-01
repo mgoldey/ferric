@@ -251,7 +251,7 @@ Points about it:
   products per shell, $O(n_{\rm sh})$ per bra pair, and the candidates left
   are the ket pairs near the bra, bounded per bra pair as the molecule grows.
 - **Callers.** Every builder that passes an $M$ table: `DirectJK` (closed and
-  open shell), `DirectJ`, `DirectK`, and in `rhf.rs` `build_jk_with_pool`,
+  open shell), `DirectJ`, `DirectK`, and in `rhf/pooled_jk.rs` `build_jk_with_pool`,
   the response walk, the multi-density walk and the serial test oracle. LinK
   has its own loop (section @sec:pair-lists-link-uses-lists).
 - **A screen built for other inputs is refused.** In debug builds the

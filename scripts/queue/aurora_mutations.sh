@@ -16,14 +16,17 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SRC="$ROOT/crates/ferric-scf/src/aurora.rs"
 RHF="$ROOT/crates/ferric-scf/src/rhf.rs"
+RHF_STATE="$ROOT/crates/ferric-scf/src/rhf/state.rs"
 SCRATCH="${SCRATCH_DIR:-/tmp/aurora-mutations}"
 mkdir -p "$SCRATCH"
 cp "$SRC" "$SCRATCH/aurora.pristine"
 cp "$RHF" "$SCRATCH/rhf.pristine"
+cp "$RHF_STATE" "$SCRATCH/rhf_state.pristine"
 
 restore() {
   cp "$SCRATCH/aurora.pristine" "$SRC"
   cp "$SCRATCH/rhf.pristine" "$RHF"
+  cp "$SCRATCH/rhf_state.pristine" "$RHF_STATE"
 }
 trap restore EXIT
 
@@ -162,13 +165,13 @@ mutate default-enabled-true "$SRC" \
   "            enabled: true," \
   aurora_off_bit_identity
 
-mutate gate-always-allows "$RHF" \
+mutate gate-always-allows "$RHF_STATE" \
   "let aurora_exchange_ok = config.aurora.allow_low_exchange_ks
             || aurora_ax >= crate::aurora::MIN_VALIDATED_EXCHANGE_FRACTION;" \
   "let aurora_exchange_ok = true;" \
   aurora_same_fixed_point
 
-mutate gate-never-allows "$RHF" \
+mutate gate-never-allows "$RHF_STATE" \
   "let aurora_exchange_ok = config.aurora.allow_low_exchange_ks
             || aurora_ax >= crate::aurora::MIN_VALIDATED_EXCHANGE_FRACTION;" \
   "let aurora_exchange_ok = false;" \

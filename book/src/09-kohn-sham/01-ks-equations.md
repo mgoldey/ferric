@@ -132,10 +132,10 @@ and only the orbital update differs from UKS.
 > | Proof | `scripts/dft_hybrid_rsh_sympy.py`, claims A3 and B4; `scripts/dft_vxc_matrix_elements_sympy.py`, claim numeric |
 > | Negative control | the runner's mutation of the energy trace, $\tfrac12\mathrm{Tr}[D(h+F)] \to \mathrm{Tr}[D(h+F)]$, fails B4 |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-scf/src/rhf.rs::RhfState::energy`, `ferric-scf/src/fock_assembly.rs::subtract_rsh_exchange` |
+> | Code | `ferric-scf/src/rhf/state.rs::RhfState::energy`, `ferric-scf/src/fock_assembly.rs::subtract_rsh_exchange` |
 > | Code test | `ks_vxc_closed_is_the_scf_fock_xc_term_pbe0` in `crates/ferric-scf/src/ks_vxc_tests.rs` |
 >
-> <!-- verified: id=ks.fock-is-dE-dD; script=scripts/dft_hybrid_rsh_sympy.py; claim=B4; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/rhf.rs::RhfState::energy; rust_test=ferric-scf/src/ks_vxc_tests.rs::ks_vxc_closed_is_the_scf_fock_xc_term_pbe0; registry=ks-semilocal -->
+> <!-- verified: id=ks.fock-is-dE-dD; script=scripts/dft_hybrid_rsh_sympy.py; claim=B4; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/rhf/state.rs::RhfState::energy; rust_test=ferric-scf/src/ks_vxc_tests.rs::ks_vxc_closed_is_the_scf_fock_xc_term_pbe0; registry=ks-semilocal -->
 
 In the code, `solve_rhf`, `solve_uhf` and `solve_rohf` run Kohn–Sham when
 `RhfConfig.xc` names a functional. They add $(E_{xc}, V_{xc})$ once per
@@ -161,16 +161,16 @@ Step 3 reads the one- and two-electron energy off the Fock matrix. Expand
 it: $\tfrac12\mathrm{Tr}[D(h + h + J - \tfrac12K_{\rm tot})] = \mathrm{Tr}[Dh] + \tfrac12\mathrm{Tr}[DJ] - \tfrac14\mathrm{Tr}[DK_{\rm tot}]$.
 The $\tfrac12$ appears once, on the trace, and undoes the doubling of the
 quadratic terms in $F$. Here is that line of
-`ferric-scf/src/rhf.rs::RhfState::energy`:
+`ferric-scf/src/rhf/state.rs::RhfState::energy`:
 
-<!-- excerpt: ferric-scf/src/rhf.rs::RhfState::energy -->
+<!-- excerpt: ferric-scf/src/rhf/state.rs::RhfState::energy -->
 ```rust
 let e_elec_no_xc: f64 = 0.5 * (d * &(&env.h + &*f)).sum();
 ```
 
 and the return, after $V_{xc}$ has gone into `f`:
 
-<!-- excerpt: ferric-scf/src/rhf.rs::RhfState::energy -->
+<!-- excerpt: ferric-scf/src/rhf/state.rs::RhfState::energy -->
 ```rust
 Ok(e_elec_no_xc + e_xc + e_hook + e_cosmo + e_pcm + e_pol + env.vnn)
 ```

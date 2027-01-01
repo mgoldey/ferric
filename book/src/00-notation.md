@@ -204,9 +204,9 @@ with $D = D^\alpha + D^\beta$.
 This is what the code builds, what the Python surface documents (`AoIntegrals`
 in `crates/ferric-python/python/ferric/ferric.pyi`: "`jk()` takes the TOTAL density"), and
 what the DFT pages assume (`site/src/methods/dft-derivations.md`, "Closed
-shell, total density matrix"). From `ferric-scf/src/rhf.rs::take_orbitals`:
+shell, total density matrix"). From `ferric-scf/src/rhf/state.rs::take_orbitals`:
 
-<!-- excerpt: ferric-scf/src/rhf.rs::take_orbitals -->
+<!-- excerpt: ferric-scf/src/rhf/state.rs::take_orbitals -->
 ```rust
 let d_new = with_blas_threads(opt_in_blas_threads(), || 2.0 * c_occ.dot(&c_occ.t()));  // D = 2 C_o C_o^T
 ```

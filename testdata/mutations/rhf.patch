@@ -1,8 +1,7 @@
-diff --git a/crates/ferric-scf/src/rhf.rs b/crates/ferric-scf/src/rhf.rs
-index 27ce88e..c908c00 100644
---- a/crates/ferric-scf/src/rhf.rs
-+++ b/crates/ferric-scf/src/rhf.rs
-@@ -2916,7 +2916,7 @@ impl<'a> RhfJk<'a> {
+diff --git a/crates/ferric-scf/src/rhf/jk.rs b/crates/ferric-scf/src/rhf/jk.rs
+--- a/crates/ferric-scf/src/rhf/jk.rs
++++ b/crates/ferric-scf/src/rhf/jk.rs
+@@ -585,7 +585,7 @@
              )?;
          } else if k_mix.sr > 0.0 {
              // Plain hybrid or pure HF: K already built by the builder path above.

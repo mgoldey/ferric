@@ -26,7 +26,7 @@ This section derives the orthogonalizer (@sec:orthogonalization-and-guesses-equa
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-scf/src/rhf.rs::canonical_orthogonalizer`, `ferric-scf/src/guess.rs::{hcore_guess,minao_projection_guess}` |
+| Rust | `ferric-scf/src/rhf/orthogonalizer.rs::canonical_orthogonalizer`, `ferric-scf/src/guess.rs::{hcore_guess,minao_projection_guess}` |
 | CLI | `[scf] guess = "minao"` (default; alias `"sad"`) or `"hcore"`; `[scf] guess_basis` |
 | Python | `run_rhf(guess=..., guess_basis=..., dm0=...)` and the open-shell analogues (`crates/ferric-python/python/ferric/ferric.pyi`) |
 
@@ -117,14 +117,14 @@ projected orbitals are then nearly dependent.
 > | Proof | `scripts/hf_energy_sympy.py`, claims O1 and O2 |
 > | Negative control | $\lambda^{-1/2} \to \lambda^{-1}$ must fail O1; $P \to S_{bs}$ must fail O2 |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-scf/src/rhf.rs::canonical_orthogonalizer` |
+> | Code | `ferric-scf/src/rhf/orthogonalizer.rs::canonical_orthogonalizer` |
 >
-> <!-- verified: id=scf.canonical-orthogonalizer; script=scripts/hf_energy_sympy.py; claim=O1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/rhf.rs::canonical_orthogonalizer -->
+> <!-- verified: id=scf.canonical-orthogonalizer; script=scripts/hf_energy_sympy.py; claim=O1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/rhf/orthogonalizer.rs::canonical_orthogonalizer -->
 
 ## What is dropped {#orthogonalization-and-guesses-dropped}
 
 The selection is three lines of
-`ferric-scf/src/rhf.rs::canonical_orthogonalizer`, shown here with the BLAS
+`ferric-scf/src/rhf/orthogonalizer.rs::canonical_orthogonalizer`, shown here with the BLAS
 thread wrapper and the error mapping around the eigensolver removed and the
 `UPLO` path shortened:
 
@@ -261,4 +261,4 @@ which the anchors of section @sec:energy-functionals test.
 | M. Wolfsberg and L. Helmholz, J. Chem. Phys. 20, 837 (1952) | the GWH model |
 | `scripts/hf_energy_sympy.py`, claims O1 and O2 | verified equation @eq:scf-canonical-orthogonalizer |
 | `crates/ferric-scf/tests/basis2_guess.rs` | the secondary-basis projection |
-| `crates/ferric-scf/src/rhf.rs` (`canonical_orthogonalizer`, `lindep_thresh`) | the selection loop and the reason the threshold is per process |
+| `crates/ferric-scf/src/rhf/orthogonalizer.rs` (`canonical_orthogonalizer`, `lindep_thresh`) | the selection loop and the reason the threshold is per process |

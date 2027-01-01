@@ -652,7 +652,7 @@ this chapter is measured. Its own anchors are the energy anchors of section
 
 The incremental path is compared with a full rebuild every iteration, with
 the in-core store off, on water, methane and hexane in cc-pVDZ
-(`incremental_fock_matches_full_rebuild_*` in `crates/ferric-scf/src/rhf.rs`).
+(`incremental_fock_matches_full_rebuild_*` in `crates/ferric-scf/src/rhf/tests.rs`).
 
 ## Options that change the equation {#direct-and-incremental-options-change-equation}
 

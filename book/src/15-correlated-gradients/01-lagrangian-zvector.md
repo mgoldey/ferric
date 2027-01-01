@@ -285,7 +285,7 @@ $z^\alpha = z^\beta = z$ the two $J$ terms add to $4(ai\vert bj)$, and
 (@eq:zvec-factored-open) is (@eq:zvec-factored-closed).
 
 Both solves scale $z$ by $s^{-1}$, $s = 2^{\lceil\log_2\max\vert z\vert\rceil}$
-(`ferric-scf/src/rhf.rs::pow2_normalizer`, one $s$ for both spins), before
+(`ferric-scf/src/rhf/pooled_jk.rs::pow2_normalizer`, one $s$ for both spins), before
 forming $X$, and multiply the product and the returned $J$, $K$ by $s$. A
 power of two is exact in floating point, so the returned matrices are $J$
 and $K$ of the unscaled $D^z$.

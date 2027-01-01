@@ -12,13 +12,13 @@ one irrep at a time.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-scf/src/rhf.rs::{scf_converged,GradientVeto,veto_stalled_energy_diis,stall_detected}`, `ferric-scf/src/result.rs::ScfExit`, `ferric-scf/src/ladder.rs`, `ferric-scf/src/aurora.rs`, `ferric-scf/src/symmetric.rs`, `ferric-scf/src/symmetric_open.rs` |
+| Rust | `ferric-scf/src/rhf/convergence.rs::{scf_converged,GradientVeto,veto_stalled_energy_diis,stall_detected}`, `ferric-scf/src/result.rs::ScfExit`, `ferric-scf/src/ladder.rs`, `ferric-scf/src/aurora.rs`, `ferric-scf/src/symmetric.rs`, `ferric-scf/src/symmetric_open.rs` |
 | CLI | `[scf] density_conv`, `energy_conv`, `max_iter`, `[[scf.ladder]]`, `aurora`, `symmetry`, `irrep_nelec` |
 | Python | `run_rhf`, `run_uhf`, `run_rohf`, `run_dft`: `density_conv`, `energy_conv`, `max_iter`, `aurora=`, `symmetry=`, `irrep_nelec=` |
 
 ## The stopping test {#scf-exits-stopping-test}
 
-The exit test is `ferric-scf/src/rhf.rs::scf_converged`, shown whole:
+The exit test is `ferric-scf/src/rhf/convergence.rs::scf_converged`, shown whole:
 
 ```rust
 let dp_rms_ok = sig.dp_rms < density_conv;          // Delta D_rms < density_conv
@@ -236,7 +236,7 @@ $\sigma_g^2$.
 
 | Source | Used for |
 |---|---|
-| `crates/ferric-scf/src/rhf.rs`, `result.rs`, `driver.rs` | the stopping test, exits and vetoes |
+| `crates/ferric-scf/src/rhf/convergence.rs`, `result.rs`, `driver.rs` | the stopping test, exits and vetoes |
 | `crates/ferric-scf/src/diis.rs` | the energy-DIIS veto bound |
 | `crates/ferric-scf/src/ladder.rs` | the ladders |
 | `crates/ferric-scf/src/aurora.rs` and `crates/ferric-scf/tests/aurora_*.rs` | AURORA and its tests |
