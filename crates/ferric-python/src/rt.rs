@@ -164,6 +164,7 @@ impl Keywords {
             Some(k) => k.copy()?,
             None => PyDict::new(py),
         };
+        let defaults = RtConfig::default();
         let keywords = Self {
             field: take(&d, "field")?.unwrap_or_else(|| "kick".to_string()),
             direction: take(&d, "direction")?.unwrap_or((0.0, 0.0, 1.0)),
@@ -175,10 +176,10 @@ impl Keywords {
                 width: take(&d, "width")?.flatten(),
                 phase: take(&d, "phase")?.flatten(),
             },
-            dt: take(&d, "dt")?.unwrap_or(0.05),
-            n_steps: take(&d, "n_steps")?.unwrap_or(1000),
-            midpoint_tol: take(&d, "midpoint_tol")?.unwrap_or(1e-9),
-            midpoint_max_iter: take(&d, "midpoint_max_iter")?.unwrap_or(50),
+            dt: take(&d, "dt")?.unwrap_or(defaults.dt),
+            n_steps: take(&d, "n_steps")?.unwrap_or(defaults.n_steps),
+            midpoint_tol: take(&d, "midpoint_tol")?.unwrap_or(defaults.midpoint_tol),
+            midpoint_max_iter: take(&d, "midpoint_max_iter")?.unwrap_or(defaults.midpoint_max_iter),
             scf_max_iter: take(&d, "scf_max_iter")?.flatten(),
             scf_energy_conv: take(&d, "scf_energy_conv")?.flatten(),
             scf_density_conv: take(&d, "scf_density_conv")?.flatten(),

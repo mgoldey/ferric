@@ -456,6 +456,12 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "reference rhf_energy scf_jk total_energy"
         ),
     ),
+    "RtResult": _s(
+        (
+            "certificate dipole electrons energy field idempotency_error "
+            "midpoint_builds scf_energy times"
+        ),
+    ),
     "SaddleResult": _s(
         (
             "certificate converged coords energy hessian_source imaginary_mode "
