@@ -55,3 +55,21 @@ def test_refusals(h2, kwargs, message):
     mol, basis = h2
     with pytest.raises(ValueError, match=message):
         ferric.run_rt_tddft(mol, basis, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"n_omega": 0}, "n_omega must be at least 2"),
+        ({"n_omega": 1}, "n_omega must be at least 2"),
+        ({"omega_max": 0.0}, "omega_max must be positive"),
+        ({"omega_max": float("inf")}, "omega_max must be positive"),
+        ({"damping": float("nan")}, "damping must not be negative"),
+        ({"damping": -0.1}, "damping must not be negative"),
+    ],
+)
+def test_spectrum_settings_are_refused(h2, kwargs, message):
+    mol, basis = h2
+    r = ferric.run_rt_tddft(mol, basis, dt=0.2, n_steps=10)
+    with pytest.raises(ValueError, match=message):
+        r.spectrum(**kwargs)

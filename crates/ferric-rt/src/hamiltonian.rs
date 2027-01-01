@@ -13,7 +13,7 @@ use ferric_dft::libxc::{xc_def_from_name, FunctionalFamily};
 use ferric_dft::xc_trait::XcContribution;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
-use ferric_scf::options::KBuilderKind;
+use ferric_scf::options::{AuxBasis, KBuilderKind};
 use ferric_scf::rhf::{build_multi_jk, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ndarray::{Array2, Zip};
@@ -205,7 +205,8 @@ fn exchange_correlation(
 
 /// Refuse the SCF settings the propagator cannot honour.
 fn check_settings(config: &RhfConfig) -> Result<(), FerricError> {
-    if config.df_j_aux.is_some() || config.df_k_aux.is_some() {
+    let fitted = |aux: &Option<AuxBasis>| matches!(aux, Some(AuxBasis::Fit(_)));
+    if fitted(&config.df_j_aux) || fitted(&config.df_k_aux) {
         return Err(refuse(
             "the propagation uses exact four-centre J and K; run the SCF without density fitting",
         ));
@@ -289,5 +290,28 @@ impl MeanField<'_> {
             )
         });
         Ok(Evaluation { fock, energy })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferric_scf::FitBasis;
+
+    /// `Some(AuxBasis::Off)` is the explicit spelling of exact J and K and
+    /// passes; a fitted basis for either is refused.
+    #[test]
+    fn only_a_fitted_aux_basis_is_refused() {
+        let mut config = RhfConfig::default();
+        assert!(check_settings(&config).is_ok());
+        config.df_j_aux = Some(AuxBasis::Off);
+        config.df_k_aux = Some(AuxBasis::Off);
+        assert!(check_settings(&config).is_ok());
+        let fit = AuxBasis::Fit(FitBasis::bundled("def2-universal-jkfit").unwrap());
+        config.df_j_aux = Some(fit.clone());
+        assert!(check_settings(&config).is_err());
+        config.df_j_aux = Some(AuxBasis::Off);
+        config.df_k_aux = Some(fit);
+        assert!(check_settings(&config).is_err());
     }
 }

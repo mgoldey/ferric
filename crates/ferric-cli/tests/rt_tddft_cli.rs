@@ -59,6 +59,13 @@ fn unsupported_inputs_are_refused() {
             "delta kick",
         ),
         ("[rt]\nstepz = 3\n", "stepz"),
+        (
+            "[rt]\nstrength = 0.0\nspectrum_csv = \"s.csv\"\n",
+            "nonzero strength",
+        ),
+        ("[rt]\nn_omega = 0\n", "n_omega must be at least 2"),
+        ("[rt]\nomega_max = -1.0\n", "omega_max must be positive"),
+        ("[rt]\ndamping = nan\n", "damping must not be negative"),
     ] {
         let out = run(&dir, extra);
         let text = format!(

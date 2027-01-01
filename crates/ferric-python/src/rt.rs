@@ -96,6 +96,8 @@ impl PyRtResult {
     )> {
         let damping = damping
             .unwrap_or_else(|| default_damping(self.rt.times.last().copied().unwrap_or(0.0)));
+        ferric_rt::check_spectrum_settings(damping, omega_max, n_omega)
+            .map_err(|e| crate::errors::input_err(format!("spectrum: {e}")))?;
         let points = self
             .rt
             .spectrum(damping, &uniform_omegas(omega_max, n_omega))

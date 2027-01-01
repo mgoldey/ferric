@@ -20,6 +20,6 @@ pub use hamiltonian::{check_functional, Evaluation, Hamiltonian, MeanField};
 pub use propagate::{propagator_apply, Propagator, Step};
 pub use run::{run_rt, RtConfig, RtResult};
 pub use spectrum::{
-    default_damping, kick_spectrum, spectrum_peaks, uniform_omegas, SpectrumPoint, DEFAULT_N_OMEGA,
-    DEFAULT_OMEGA_MAX,
+    check_spectrum_settings, default_damping, kick_spectrum, spectrum_peaks, uniform_omegas,
+    SpectrumPoint, DEFAULT_N_OMEGA, DEFAULT_OMEGA_MAX,
 };

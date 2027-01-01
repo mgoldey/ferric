@@ -8,8 +8,9 @@ use crate::methods::PostScf;
 use ferric_core::basis::BasisSet;
 use ferric_core::parallel::ParallelContext;
 use ferric_rt::{
-    default_damping, run_rt, spectrum_peaks, uniform_omegas, ExternalField, Pulse, PulseSettings,
-    RtConfig, RtResult, SpectrumPoint, DEFAULT_N_OMEGA, DEFAULT_OMEGA_MAX,
+    check_spectrum_settings, default_damping, run_rt, spectrum_peaks, uniform_omegas,
+    ExternalField, Pulse, PulseSettings, RtConfig, RtResult, SpectrumPoint, DEFAULT_N_OMEGA,
+    DEFAULT_OMEGA_MAX,
 };
 use ferric_scf::PreparedSystem;
 use serde::Deserialize;
@@ -87,7 +88,9 @@ impl RtCfg {
         if config.n_steps == 0 {
             return Err("[rt] n_steps must be at least 1".into());
         }
-        if !matches!(pulse, Pulse::Kick { .. }) {
+        if let Pulse::Kick { strength } = pulse {
+            self.check_kick_spectrum(strength, config.dt * config.n_steps as f64)?;
+        } else {
             let kick_only = [
                 ("damping", self.damping.is_some()),
                 ("omega_max", self.omega_max.is_some()),
@@ -101,6 +104,21 @@ impl RtCfg {
             }
         }
         Ok(config)
+    }
+
+    /// The spectrum settings of a kick run, before the SCF: a requested
+    /// spectrum needs a kick of nonzero strength, and the grid and damping
+    /// are those of [`check_spectrum_settings`].
+    fn check_kick_spectrum(&self, strength: f64, total_time: f64) -> Result<(), String> {
+        if strength == 0.0 && self.spectrum_csv.is_some() {
+            return Err("[rt] spectrum_csv needs a kick of nonzero strength".into());
+        }
+        check_spectrum_settings(
+            self.damping.unwrap_or_else(|| default_damping(total_time)),
+            self.omega_max.unwrap_or(DEFAULT_OMEGA_MAX),
+            self.n_omega.unwrap_or(DEFAULT_N_OMEGA),
+        )
+        .map_err(|e| format!("[rt] {e}"))
     }
 }
 
