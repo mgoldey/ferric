@@ -474,6 +474,14 @@ def fci_strengths(case, nroots):
 # ------------------------------------------------------------------ checks
 
 
+def max_finite(values):
+    """max() of the values, refusing NaN/inf (max(0.0, nan) is 0.0)."""
+    values = list(values)
+    if not all(np.isfinite(values)):
+        raise AssertionError(f"non-finite value in an error reduction: {values}")
+    return max(values)
+
+
 def check(label, value, bar):
     print(f"  {label}: {value:.2e} (bar {bar:.0e})")
     if not value < bar:
@@ -534,20 +542,26 @@ def run_many_electron(atom, basis, nroots, label, ff=True, mutate=None):
     n = clusters(w, nroots)[-1].stop
     check(
         "r0: eta.r/omega + lambda.r",
-        max(abs(eta_bf @ r[:, k] / w[k] + lam_bf @ r[:, k]) for k in range(n)),
+        max_finite(abs(eta_bf @ r[:, k] / w[k] + lam_bf @ r[:, k]) for k in range(n)),
         1e-9,
     )
     check(
         "ground dipole vs brute force",
-        max(abs(ground_value(d, lam, t1, t2) - bf.ground(d, lam_bf)) for d in case.dip),
+        max_finite(
+            abs(ground_value(d, lam, t1, t2) - bf.ground(d, lam_bf)) for d in case.dip
+        ),
         1e-8,
     )
     worst0 = worst1 = 0.0
     for k in range(n):
         for d in case.dip:
             m0k, mk0 = bf.moments(d, lam_bf, r[:, k], left[:, k])
-            worst0 = max(worst0, abs(moment_0k(d, lam, r[:, k], t1, t2, mutate) - m0k))
-            worst1 = max(worst1, abs(moment_k0(d, left[:, k], t1, t2, mutate) - mk0))
+            worst0 = max_finite(
+                [worst0, abs(moment_0k(d, lam, r[:, k], t1, t2, mutate) - m0k)]
+            )
+            worst1 = max_finite(
+                [worst1, abs(moment_k0(d, left[:, k], t1, t2, mutate) - mk0)]
+            )
     check("<0|V|k> vs brute force", worst0, 1e-8)
     check("<k|V|0> vs brute force", worst1, 1e-8)
     for wk, deg, f in strengths(case, w, r, left, lam, n, mutate):
@@ -563,8 +577,8 @@ def run_two_electron(atom, basis, charge, nroots, label, mutate=None):
     w, r, left = eigen(a)
     mine = strengths(case, w, r, left, lam, nroots, mutate)
     exact = fci_strengths(case, 4 * nroots + 8)
-    dw = max(abs(m[0] - e[0]) for m, e in zip(mine, exact))
-    df = max(abs(m[2] - e[2]) for m, e in zip(mine, exact))
+    dw = max_finite(abs(m[0] - e[0]) for m, e in zip(mine, exact))
+    df = max_finite(abs(m[2] - e[2]) for m, e in zip(mine, exact))
     check("omega vs full CI", dw, 1e-7)
     check("f vs full CI", df, 1e-7)
     for (wk, deg, f), (_, degx, fx) in zip(mine, exact):
@@ -586,7 +600,7 @@ def run_zero_amplitudes(atom, basis, label):
         for d in case.dip:
             cis = 2 * np.sum(d[:no, no:] * x[:, k].reshape(no, nv)) ** 2
             got = moment_0k(d, lam, r, z1, z2) * moment_k0(d, r, z1, z2)
-            worst = max(worst, abs(got - cis))
+            worst = max_finite([worst, abs(got - cis)])
     check("<0|V|k><k|V|0> vs CIS 2 (V.X)^2", worst, 1e-12)
 
 

@@ -130,6 +130,16 @@ fn left_product_is_the_transpose_of_the_right_one() {
     );
 }
 
+/// Running maximum of `|diff|` that refuses a non-finite difference:
+/// `f64::max` returns the other operand for NaN, which would read as zero error.
+fn max_finite(acc: f64, diff: f64) -> f64 {
+    assert!(
+        diff.is_finite(),
+        "non-finite difference in an error reduction"
+    );
+    acc.max(diff.abs())
+}
+
 fn floats(v: &Value) -> Vec<f64> {
     v.as_array()
         .unwrap()
@@ -166,7 +176,7 @@ fn against_reference(name: &str, xyz: &str, basis_name: &str) -> (f64, f64, f64,
     let mu_ref = floats(&r["ground_state_dipole"]);
     let dmu = (0..3)
         .map(|x| (props.ground_state_dipole[x] - mu_ref[x]).abs())
-        .fold(0.0f64, f64::max);
+        .fold(0.0f64, max_finite);
 
     let (mut dw, mut dm, mut df) = (0.0f64, 0.0f64, 0.0f64);
     let mut k = 0;
@@ -176,16 +186,16 @@ fn against_reference(name: &str, xyz: &str, basis_name: &str) -> (f64, f64, f64,
         let mut moments = [0.0f64; 3];
         let mut f = 0.0;
         for root in k..k + deg {
-            dw = dw.max((eom.excitation_energies[root] - omega).abs());
+            dw = max_finite(dw, eom.excitation_energies[root] - omega);
             f += props.oscillator_strengths[root];
             for (x, m) in moments.iter_mut().enumerate() {
                 *m += props.transition_dipoles[root][x] * props.transition_dipoles_left[root][x];
             }
         }
         for (m, mr) in moments.iter().zip(floats(&g["moment_products"])) {
-            dm = dm.max((m - mr).abs());
+            dm = max_finite(dm, m - mr);
         }
-        df = df.max((f - g["oscillator_strength"].as_f64().unwrap()).abs());
+        df = max_finite(df, f - g["oscillator_strength"].as_f64().unwrap());
         k += deg;
     }
     println!(
@@ -241,7 +251,10 @@ fn left_and_right_vectors_are_biorthonormal() {
     let mut dw = 0.0f64;
     let mut overlap = 0.0f64;
     for k in 0..6 {
-        dw = dw.max((eom.excitation_energies[k] - props.left_excitation_energies[k]).abs());
+        dw = max_finite(
+            dw,
+            eom.excitation_energies[k] - props.left_excitation_energies[k],
+        );
         for m in 0..6 {
             let dot: f64 = props.l1[k]
                 .iter()
@@ -254,7 +267,7 @@ fn left_and_right_vectors_are_biorthonormal() {
                     .map(|(a, b)| a * b)
                     .sum::<f64>();
             let want = if k == m { 1.0 } else { 0.0 };
-            overlap = overlap.max((dot - want).abs());
+            overlap = max_finite(overlap, dot - want);
         }
     }
     println!(

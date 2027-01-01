@@ -518,6 +518,16 @@ pub(crate) fn transition_properties(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Running maximum of `|diff|` that refuses a non-finite difference:
+    /// `f64::max` returns the other operand for NaN, which would read as zero error.
+    fn max_finite(acc: f64, diff: f64) -> f64 {
+        assert!(
+            diff.is_finite(),
+            "non-finite difference in an error reduction"
+        );
+        acc.max(diff.abs())
+    }
     use ferric_core::basis;
     use ferric_core::mol::Molecule;
     use ferric_core::parallel::ParallelContext;
@@ -584,7 +594,7 @@ mod tests {
             }
             let a: f64 = ours[k..end].iter().sum();
             let b: f64 = cis.oscillator_strength[k..end].iter().sum();
-            worst = worst.max((a - b).abs());
+            worst = max_finite(worst, (a - b).abs());
             k = end;
         }
         println!("t=0 moments vs run_cis_tda: max |df| = {worst:.3e}");

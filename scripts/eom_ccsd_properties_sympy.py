@@ -53,6 +53,14 @@ Z_WEIGHT = 1  # weight of z.Omega_1 in <0~|V|k>
 FOO_SIGN = 1  # sign of the dressed occupied term in omega_v
 
 
+def max_finite(values):
+    """max() of the values, refusing NaN/inf (max(0.0, nan) is 0.0)."""
+    values = list(values)
+    if not all(np.isfinite(values)):
+        raise AssertionError(f"non-finite value in an error reduction: {values}")
+    return max(values)
+
+
 def check(name, ok, detail=""):
     print(f"{'PASS' if ok else 'FAIL'} [{name}] {detail}")
     if not ok:
@@ -386,7 +394,7 @@ def claim_models():
         )
 
         w, r, left = roots(a)
-        r0 = max(
+        r0 = max_finite(
             abs(eta @ r[:, k] / w[k] + lam @ r[:, k]) for k in range(min(6, model.n))
         )
         check("C4 r0", r0 < 1e-9, f"max |eta.r/omega + lambda.r| = {r0:.1e}")
@@ -401,8 +409,8 @@ def claim_models():
             m0k = x[0] + lam @ (model.dual @ x)
             mk0 = left[k] @ (model.dual @ space.similar(tm, vm, space.hf.astype(float)))
             got0, gotk = moments(v, lam, r[:, k], left[k], t1, t2)
-            worst0 = max(worst0, abs(got0 - m0k))
-            worstk = max(worstk, abs(gotk - mk0))
+            worst0 = max_finite([worst0, abs(got0 - m0k)])
+            worstk = max_finite([worstk, abs(gotk - mk0)])
             exact.append(got0 * gotk)
         check("C5 <0~|V|k>", worst0 < 1e-8, f"max difference {worst0:.1e}")
         check("C5 <k~|V|0>", worstk < 1e-8, f"max difference {worstk:.1e}")
@@ -413,8 +421,10 @@ def claim_models():
             worst_w = worst_m = 0.0
             for k in range(model.n):
                 j = int(np.argmin(np.abs(e - e[0] - w[k])))
-                worst_w = max(worst_w, abs(e[j] - e[0] - w[k]))
-                worst_m = max(worst_m, abs((c[:, 0] @ vm @ c[:, j]) ** 2 - exact[k]))
+                worst_w = max_finite([worst_w, abs(e[j] - e[0] - w[k])])
+                worst_m = max_finite(
+                    [worst_m, abs((c[:, 0] @ vm @ c[:, j]) ** 2 - exact[k])]
+                )
             check("C6 omega", worst_w < 1e-9, f"max |omega - CI| = {worst_w:.1e}")
             check("C6 moments", worst_m < 1e-8, f"max difference {worst_m:.1e}")
 
