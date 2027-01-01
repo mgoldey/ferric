@@ -68,9 +68,9 @@ use crate::lmp2_direct::{assemble_ragged_direct_local_screened, DirectConfig, Di
 use crate::local_memory::local_storage_policy;
 use crate::pair_product::{ordered_product, panel_bytes, worker_bytes};
 use crate::ragged::{
-    fock_dressed, kept_fraction, larger, occupied_couplings, occupied_gate, occupied_kappa,
-    ring_product, ring_product_planned, ring_worker_bytes, smooth_weights, PairBlock, PairRef,
-    Ragged, RingPlan, RING_TRIPLE_BYTES,
+    flatten_kept, fock_dressed, kept_fraction, larger, occupied_couplings, occupied_gate,
+    occupied_kappa, ring_product, ring_product_planned, ring_worker_bytes, smooth_weights,
+    unflatten_kept, PairBlock, PairRef, Ragged, RingPlan, RING_TRIPLE_BYTES,
 };
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ferric_mo::metric::metric_inverse_sqrt;
@@ -323,54 +323,10 @@ fn to2(m: &Array4<f64>) -> Array2<f64> {
         .expect("compound reshape")
 }
 
-/// The kept elements of the blocks `x`, one per ordered pair, in the order of the
-/// blocks: what the DIIS history stores. The rest of a block is 0 in every
-/// iterate and error.
-fn kept<'a>(
-    rg: &'a Ragged,
-    x: impl IntoIterator<Item = &'a Array2<f64>> + 'a,
-) -> impl Iterator<Item = &'a f64> + 'a {
-    let on = |(x, pb): (&'a Array2<f64>, &'a PairBlock)| x.iter().zip(&pb.pat);
-    let elements = x.into_iter().zip(blocks_in_order(rg)).flat_map(on);
-    elements.filter_map(|(x, &on)| on.then_some(x))
-}
-
-/// Elements of [`kept`].
+/// Kept elements of the vectors of the solve, one block per ordered pair.
 fn n_kept(rg: &Ragged) -> usize {
-    let of = |pb: &PairBlock| pb.pat.iter().filter(|&&on| on).count();
     let both = rg.pairs.iter().enumerate();
-    both.map(|(p, pb)| rg.orders(p) * of(pb)).sum()
-}
-
-/// [`kept`] as one row vector of `n` elements ([`n_kept`]).
-fn flatten_kept(rg: &Ragged, n: usize, t: Vec<Array2<f64>>) -> Array2<f64> {
-    let mut out = Array2::<f64>::zeros((1, n));
-    for (o, x) in out.iter_mut().zip(kept(rg, &t)) {
-        *o = *x;
-    }
-    out
-}
-
-/// `next − t` for a flat `next` ([`flatten_kept`]).
-fn increment(rg: &Ragged, next: &Array2<f64>, t: Vec<Array2<f64>>) -> Array2<f64> {
-    let mut out = next.clone();
-    for (o, x) in out.iter_mut().zip(kept(rg, &t)) {
-        *o -= *x;
-    }
-    out
-}
-
-/// Inverse of [`flatten_kept`]: the blocks, 0 off the pattern.
-fn unflatten_kept(rg: &Ragged, flat: &Array2<f64>) -> Vec<Array2<f64>> {
-    let mut next = flat.iter();
-    let mut block = |pb: &PairBlock| {
-        let mut b = Array2::<f64>::zeros(pb.j_blk.dim());
-        for (x, _) in b.iter_mut().zip(&pb.pat).filter(|(_, &on)| on) {
-            *x = *next.next().expect("one value per kept element");
-        }
-        b
-    };
-    blocks_in_order(rg).map(&mut block).collect()
+    both.map(|(p, pb)| rg.orders(p) * pb.n_kept()).sum()
 }
 
 /// [`amplitude_drpa`] on the system `aux` was prepared on (see [`PreparedAux`]):
@@ -1165,7 +1121,7 @@ fn riccati_masked_solve(
     let fock_product = |t: &[Array2<f64>], flops: &mut u64| {
         ordered_product(rg, f_oo, t.to_vec(), flops).expect("check_system passed above")
     };
-    let n_history = n_kept(rg);
+    let blocks: Vec<&PairBlock> = blocks_in_order(rg).collect();
     let fp_rtol_eff = effective_fp_rtol(cfg);
     let mut diis = cfg
         .diis
@@ -1186,11 +1142,14 @@ fn riccati_masked_solve(
             // error vector = iterate increment (ferric-cc convention:
             // ccsd.rs/ccd.rs/linlccd*.rs all DIIS on (amplitude, increment)
             // pairs, not the raw residual R)
-            let mut next = flatten_kept(rg, n_history, new_t);
-            let err = increment(rg, &next, t);
+            let mut next = flatten_kept(&blocks, &new_t);
+            drop(new_t);
+            let mut err = flatten_kept(&blocks, &t);
+            drop(t);
+            err.zip_mut_with(&next, |e, &n| *e = n - *e);
             d.try_step_in_place(&mut next, &err)?;
             drop(err);
-            new_t = unflatten_kept(rg, &next);
+            new_t = unflatten_kept(&blocks, &next);
         }
         t = new_t;
         if relres < fp_rtol_eff {
@@ -1659,9 +1618,10 @@ mod tests {
         let (n, all) = (n_kept(&rg), x.iter().map(|b| b.len()).sum::<usize>());
         assert_eq!(n, x.iter().flatten().filter(|&&v| v != 0.0).count());
         assert!(n < all, "vacuous: every element is kept");
-        let flat = flatten_kept(&rg, n, x.clone());
-        assert_eq!(unflatten_kept(&rg, &flat), x);
-        assert!(increment(&rg, &flat, x).iter().all(|&d| d == 0.0));
+        let blocks: Vec<&PairBlock> = blocks_in_order(&rg).collect();
+        let flat = flatten_kept(&blocks, &x);
+        assert_eq!(flat.len(), n);
+        assert_eq!(unflatten_kept(&blocks, &flat), x);
         let size = RiccatiSize::of(&rg);
         let history = |n| VecHistory::capacity_elems(8, n) * 16;
         assert_eq!(size.history(Some(8), Tier::Memory), history(n));

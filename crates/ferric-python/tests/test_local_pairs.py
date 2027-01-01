@@ -213,6 +213,20 @@ def test_threshold_patterns(sys):
             np.testing.assert_array_equal(same.mask(p), cut.mask(p))
 
 
+def test_ring_product_is_the_dense_sum_on_the_pattern(sys):
+    """Blocks without a swap symmetry, on a truncated pattern: the reference
+    sums over the virtuals that both pairs keep."""
+    pairs = _truncated(sys)
+    no, nv = pairs.n_occ, pairs.n_vir
+    rng = np.random.default_rng(7)
+    x, y = (pairs.blocks_from_dense(rng.standard_normal((no, no, nv, nv))) for _ in range(2))
+    dense = np.einsum("ikac,kjcb->ijab", x.to_dense(), y.to_dense())
+    want = pairs.blocks_from_dense(dense).to_dense()
+    got = pairs.ring_product(x, y).to_dense()
+    assert np.abs(got - want).max() < 1e-12
+    assert np.abs(want).max() > 1.0
+
+
 def test_memory_and_disk_tiers_agree_bitwise(sys):
     def run(tier):
         pairs = _truncated(sys).with_storage(tier)

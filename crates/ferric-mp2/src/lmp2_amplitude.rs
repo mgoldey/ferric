@@ -2984,7 +2984,7 @@ impl CandidateBounds {
 /// [`metric_inverse_sqrt`] picks for `op`: for the Cholesky operators by one
 /// triangular solve ([`ferric_mo::metric::cholesky_whiten`], no explicit `L⁻¹`
 /// and half the flops of the GEMM), else the symmetric eigh factor (erf).
-pub(crate) fn whiten_b(
+pub fn whiten_b(
     v2c: &Array2<f64>,
     b: &Array2<f64>,
     op: Operator,

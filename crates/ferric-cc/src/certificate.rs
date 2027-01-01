@@ -44,6 +44,21 @@ pub fn cc_certificate(
     }
 }
 
+/// Amplitude-threshold local CCD on `reference` at threshold `eps` with the
+/// kept fraction `keep`. The canonical energy anchor does not cover a
+/// truncated run, so none is attached.
+pub fn local_ccd_certificate(
+    reference: &Certificate,
+    aux: &str,
+    frozen_core: usize,
+    (eps, keep): (f64, f64),
+) -> Certificate {
+    let c = Certificate::for_post_scf("ccd", reference)
+        .with_ri(aux)
+        .with_frozen_core(frozen_core);
+    with_amplitude_threshold(c, eps, keep)
+}
+
 /// [`cc_certificate`] for a run whose virtual space was truncated to frozen
 /// natural orbitals (`fno`): the energy anchor does not cover it, so none is
 /// attached, and the truncation is listed as an approximation with what it kept

@@ -3623,6 +3623,11 @@ class CcResult:
     @property
     def t_correction(self) -> float | None: ...
     @property
+    def local(self) -> dict[str, Any] | None:
+        """``run_ccd(local=...)`` only: ``scheme``, ``eps``, the maps,
+        ``keep_fraction``, ``iterations`` and ``e_corr_exact``."""
+        ...
+    @property
     def ladder_route(self) -> str | None:
         """Closed-shell CCSD ladder route taken: "dense" or "ri" (None for CCD)."""
         ...
@@ -8974,8 +8979,21 @@ def run_ccd(
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
     scf_ri_k_local: float | None = None,
+    local: str | None = None,
+    eps: float | None = None,
+    compute_reference: bool | None = None,
+    switch_ratio: float | None = None,
+    fock_screen: bool | None = None,
+    lambda_boys: float | None = None,
+    localization: str | None = None,
 ) -> CcResult:
     """Coupled-cluster doubles (CCD).
+
+    ``local="amplitude-threshold"`` with ``eps`` keeps the amplitudes of
+    local MP2's pattern (book section "Local CCD on an amplitude
+    threshold"); ``eps=0`` is canonical CCD. ``switch_ratio``,
+    ``fock_screen``, ``lambda_boys``, ``localization`` and
+    ``compute_reference`` as in ``run_linlccd``.
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.
@@ -11465,6 +11483,11 @@ class LocalPairs:
     def project(self, x: PairBlocks) -> PairBlocks:
         """The blocks ``x`` of another pattern of the same orbitals on this
         one: elements both keep are copied, the rest are zero."""
+        ...
+    def ring_product(self, x: PairBlocks, y: PairBlocks) -> PairBlocks:
+        """``P sum_k x_ik y_kj`` on the pattern, ``c`` over the virtuals that
+        both ``(i, k)`` and ``(k, j)`` keep: the ring product of the local dRPA
+        and CCD drivers. ``x`` and ``y`` may have any symmetry."""
         ...
     def matvec(self, x: PairBlocks) -> PairBlocks:
         """``A x`` on the pattern."""

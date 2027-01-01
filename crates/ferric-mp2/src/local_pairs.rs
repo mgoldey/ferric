@@ -631,6 +631,21 @@ impl PairSystem {
         })
     }
 
+    /// `P Σ_k x_ik y_kj` over the ordered pairs (the ring product of the pair
+    /// blocks, [`crate::ragged::ring_product`]), `c` running over the virtuals
+    /// both `(i, k)` and `(k, j)` keep. `x` and `y` need no symmetry.
+    pub fn ring_product(
+        self: &Arc<Self>,
+        x: &PairValues,
+        y: &PairValues,
+        at: Place,
+    ) -> Result<PairValues, FerricError> {
+        self.check_own(x)?;
+        self.check_own(y)?;
+        let z = crate::ragged::ring_product(&self.rg, &x.blocks()?, &y.blocks()?);
+        self.fill("x y", at, |(p0, p1), _| Ok(z[p0..p1].to_vec()))
+    }
+
     /// `P A x` (the module docs' operator).
     pub fn matvec(self: &Arc<Self>, x: &PairValues, at: Place) -> Result<PairValues, FerricError> {
         self.check_own(x)?;

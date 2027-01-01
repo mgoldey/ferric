@@ -76,6 +76,7 @@ mod adc3_terms;
 pub mod cc2;
 /// Coupled-cluster doubles (CCD): spin-adapted, and the spin-orbital reference.
 pub mod ccd;
+pub mod ccd_amplitude;
 /// Spin-orbital CCSD: the reference the spin-adapted and unrestricted solvers
 /// are tested against.
 pub mod ccsd;

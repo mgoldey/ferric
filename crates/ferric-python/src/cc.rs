@@ -38,6 +38,12 @@ pub(crate) struct PyCcResult {
     /// includes `delta_mp2`. `None` without a truncation.
     #[pyo3(get)]
     pub(crate) fno: Option<std::collections::HashMap<String, f64>>,
+    /// What a local run did (`run_ccd(local="amplitude-threshold")`): the
+    /// keys of `run_linlccd`'s `local` dict, with `iterations` and
+    /// `e_corr_exact` (`compute_reference=True`, else `None`). `None` on a
+    /// canonical run.
+    #[pyo3(get)]
+    pub(crate) local: Option<Py<pyo3::types::PyDict>>,
     pub(crate) certificate_data: ferric_core::certificate::Certificate,
 }
 
@@ -114,6 +120,7 @@ fn run_u_ccsd_inner(
         reference: "uhf".into(),
         spin_components: Some(comps),
         fno: None,
+        local: None,
         certificate_data: ferric_cc::certificate::u_cc_certificate(
             level.kind(),
             &reference,
@@ -185,7 +192,7 @@ impl PyCcResult {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, scf_ri_k_local=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, scf_ri_k_local=None, local=None, eps=None, compute_reference=None, switch_ratio=None, fock_screen=None, lambda_boys=None, localization=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_ccd(
     py: Python<'_>,
@@ -200,6 +207,13 @@ pub(crate) fn run_ccd(
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
     scf_ri_k_local: Option<f64>,
+    local: Option<String>,
+    eps: Option<f64>,
+    compute_reference: Option<bool>,
+    switch_ratio: Option<f64>,
+    fock_screen: Option<bool>,
+    lambda_boys: Option<f64>,
+    localization: Option<String>,
 ) -> PyResult<PyCcResult> {
     let mut omitted_aux = None;
     let auxbasis =
@@ -209,6 +223,19 @@ pub(crate) fn run_ccd(
     // this call will run on and with its ECP applied.
     let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
+    let model = crate::mp2::local_model_from_kwargs(
+        "run_ccd",
+        ferric_cli::LocalCfg {
+            scheme: local,
+            eps,
+            switch_ratio,
+            fock_screen,
+            lambda_boys,
+            localization,
+            reference: compute_reference,
+            ..Default::default()
+        },
+    )?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let rhf_config = rhf_config_conv(
@@ -227,6 +254,15 @@ pub(crate) fn run_ccd(
         memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         ..Default::default()
     };
+    if let Some(m) = &model {
+        let reference = reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner);
+        return run_local_ccd(
+            py,
+            m,
+            (&dfbs, &rhf, &cfg),
+            (reference, &auxbasis.inner.name),
+        );
+    }
     let r = ccd_on(&dfbs, &rhf, &cfg).map_err(make_err)?;
     let certificate_data = ferric_cc::certificate::cc_certificate(
         "ccd",
@@ -243,6 +279,60 @@ pub(crate) fn run_ccd(
         reference: "rhf".into(),
         spin_components: None,
         fno: None,
+        local: None,
+        certificate_data,
+    })
+}
+
+/// The `local=` branch of `run_ccd`: amplitude-threshold CCD on `rhf`.
+fn run_local_ccd(
+    py: Python<'_>,
+    m: &ferric_cli::LocalModel,
+    (dfbs, rhf, cfg): (&ferric_scf::PreparedAux<'_>, &ScfResult, &CcConfig),
+    (reference, aux): (ferric_core::certificate::Certificate, &str),
+) -> PyResult<PyCcResult> {
+    use ferric_cc::ccd_amplitude::{amplitude_ccd_on, AmplitudeCcdConfig};
+    let eps = m.eps[0];
+    let r = amplitude_ccd_on(
+        dfbs,
+        rhf,
+        &AmplitudeCcdConfig {
+            eps,
+            switch_ratio: m.switch_ratio,
+            fock_screen: m.fock_screen,
+            lambda_boys: m.lambda_boys,
+            localization: m.localization,
+            frozen_core: cfg.frozen_core,
+            memory_budget_bytes: cfg.memory_budget_bytes,
+            ..Default::default()
+        },
+    )
+    .map_err(make_err)?;
+    let d = crate::mp2::local_dict(py, (eps, m.maps()), r.keep_fraction, false)?;
+    d.set_item("iterations", r.iterations)?;
+    let e_exact = if m.reference {
+        Some(ccd_on(dfbs, rhf, cfg).map_err(make_err)?.correlation_energy)
+    } else {
+        None
+    };
+    d.set_item("e_corr_exact", e_exact)?;
+    let certificate_data = ferric_cc::certificate::local_ccd_certificate(
+        &reference,
+        aux,
+        cfg.frozen_core,
+        (eps, r.keep_fraction),
+    );
+    let certificate_data =
+        ferric_mp2::certificate::with_localization(certificate_data, &m.maps(), &r.lambda_boys);
+    Ok(PyCcResult {
+        correlation_energy: r.e_corr,
+        t_correction: None,
+        ladder_route: None,
+        ladder_block: None,
+        reference: "rhf".into(),
+        spin_components: None,
+        fno: None,
+        local: Some(d.unbind()),
         certificate_data,
     })
 }
@@ -433,6 +523,7 @@ fn run_ccsd_level(py: Python<'_>, a: CcsdArgs<'_>, level: CcLevel) -> PyResult<P
         reference: "rhf".into(),
         spin_components: None,
         fno: fno_info,
+        local: None,
         certificate_data,
     })
 }

@@ -517,6 +517,18 @@ impl PyLocalPairs {
         let x = &x.get().x;
         self.run(py, |s, at| s.project(x, at))
     }
+    /// `P sum_k x_ik y_kj` on the pattern, `c` over the virtuals that both
+    /// `(i, k)` and `(k, j)` keep: the ring product of the local dRPA and CCD
+    /// drivers. `x` and `y` may have any symmetry.
+    fn ring_product(
+        &self,
+        py: Python<'_>,
+        x: &Bound<'_, PyPairBlocks>,
+        y: &Bound<'_, PyPairBlocks>,
+    ) -> PyResult<PyPairBlocks> {
+        let (x, y) = (&x.get().x, &y.get().x);
+        self.run(py, |s, at| s.ring_product(x, y, at))
+    }
     /// `P A x`: `(A x)_ij = F_vv x_ij + x_ij F_vv - sum_k (F_ik x_kj + x_ik
     /// F_kj)` on the pattern, positive definite (`eps_a + eps_b - eps_i -
     /// eps_j` in canonical orbitals).

@@ -235,7 +235,7 @@ pub fn amplitude_linlccd(
 /// [`whitened_oo_vv`](ferric_mo::mo_transform::whitened_oo_vv) holds to build
 /// them is [`ladder_setup`], which the caller declares where it puts the AO
 /// tensor.
-fn reserve_ladders(plan: &mut MemoryPlan, s: &LocalShapes, variant: LadderVariant) {
+pub(crate) fn reserve_ladders(plan: &mut MemoryPlan, s: &LocalShapes, variant: LadderVariant) {
     let LocalShapes { naux, no, nv, .. } = *s;
     let oo = no.saturating_pow(2);
     plan.reserve(
@@ -260,7 +260,7 @@ fn reserve_ladders(plan: &mut MemoryPlan, s: &LocalShapes, variant: LadderVarian
 /// The stage that builds the whitened blocks: the AO tensor, on the tensor
 /// store, beside the metric factor, the OO block and the MO chunk of the one
 /// pass that fills both blocks. `oo_g` does not exist yet.
-fn ladder_setup(s: &LocalShapes, variant: LadderVariant) -> AoSetup<'static> {
+pub(crate) fn ladder_setup(s: &LocalShapes, variant: LadderVariant) -> AoSetup<'static> {
     let LocalShapes { nbas, naux, no, nv } = *s;
     let (oo, vv) = (no.saturating_pow(2), nv.saturating_pow(2));
     let vv = if variant.needs_vvvv_pub() { vv } else { 0 };

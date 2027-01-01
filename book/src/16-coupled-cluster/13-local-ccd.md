@@ -140,6 +140,26 @@ equations are as many as the unknowns (check `mask-symmetry` of the script).
 At $\epsilon = 0$ the pattern is complete and these are the canonical CCD
 equations in a rotated basis, so the energy is the canonical CCD energy.
 
+## Pair domains for the intermediates {#local-ccd-domains}
+
+The mask acts on the amplitudes and the residual. The intermediates of
+@eq:local-ccd-w and @eq:local-ccd-one-body are products of pair blocks, and
+their own blocks are kept on pair domains: the virtual orbitals $a$ for which
+the pair $(i,k)$ holds any amplitude of the pattern. The products then run
+block by block over the intermediate orbital, as in local MP2 and local dRPA.
+This is a second approximation, separate from the mask, and it vanishes with
+it: at $\epsilon = 0$ every domain is complete.
+
+Under the smooth cutoff a virtual orbital enters a domain with the weight of
+its largest amplitude,
+
+$$ w_a^{(ik)} = \max_{b}\,\big(w_{iakb},\ w_{ibka}\big), $$
+
+and the intermediate blocks carry that weight, so the energy does not step
+when a domain grows. `ferric-cc/src/ccd_amplitude.rs::{amplitude_ccd}` runs
+these equations; `crates/ferric-cc/tests/ccd_amplitude.rs` holds the
+canonical limit and the scan.
+
 ## What is proven and what is not {#local-ccd-proven}
 
 The box covers the equations. It does not say how large the error is at

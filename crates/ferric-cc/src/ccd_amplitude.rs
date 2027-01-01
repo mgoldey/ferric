@@ -1,0 +1,522 @@
+//! Amplitude-threshold closed-shell CCD in the localized basis: the ring and
+//! quadratic member of the single-threshold family (MP2:
+//! `ferric_mp2::lmp2_amplitude`; dRPA: `ferric_mp2::drpa_amplitude`; LinLCCD:
+//! [`crate::linlccd_amplitude`]).
+//!
+//! The equations are those of `book/src/16-coupled-cluster/13-local-ccd.md`,
+//! proved by `scripts/cc_local_ccd_sympy.py`. With every quantity a matrix
+//! over the pair index `(ia)` and `U = 2T − T̃`:
+//!
+//! ```text
+//! R  = V + F(T) + HH(T) + PP(T) + P{F'vv T − T F'oo + W1 U − W2 T − S(W2 T̃)}
+//! M  = U V,   W1 = V + (M − T Ṽ)/2,   W2 = J − (T̃ Ṽ)/2
+//! F'vv[a,c] = −Σ_k M[ka,kc],   F'oo[k,i] = Σ_c M[ic,kc]
+//! HH_ij = Σ_kl [(ik|jl) + Σ_cd (kc|ld) t_ij^cd] t_kl
+//! E  = Σ V U
+//! ```
+//!
+//! Every product is block-wise on the ragged pair blocks: the ladders are
+//! [`ferric_mp2::ladders`] (the dressed hole-hole coefficient goes in through
+//! [`OoGram`]), the compound products are
+//! [`ferric_mp2::ragged::ring_product`].
+//!
+//! # Where the compound matrices live
+//!
+//! Amplitudes are kept on the pattern. Every other compound matrix (V, J, M,
+//! W1, W2) is kept on the virtual domain of its pair and multiplied by the
+//! virtual weights of [`PairBlock::virtual_weights`], so that a virtual
+//! enters a domain with no step in the energy. On a sharp mask the weights
+//! are 1 on the domain. At `eps = 0` the domains are all virtuals and the
+//! equations are canonical CCD ([`crate::ccd::ccd`]) in a rotated basis.
+//!
+//! Scope: assembly on the global RI factor, dense J and ladder blocks
+//! (`naux·nv²`, `no²·nv²`, `no⁴`). No cost or scaling claim attaches to this
+//! module. Closed-shell RHF.
+
+use ndarray::{Array2, Axis};
+use rayon::prelude::*;
+
+use ferric_core::basis::BasisSet;
+use ferric_core::error::FerricError;
+use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::mol::Molecule;
+use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::operator::Operator;
+use ferric_mo::mo_transform::whitened_oo_vv;
+use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
+use ferric_mp2::ladders::{apply_ladders_into, PpSource};
+use ferric_mp2::lmp2_amplitude::{
+    assemble_basis, assemble_ragged_direct_aux, checked_vvhv, linear_energy, whiten_b,
+    AmplitudeLmp2Config, FOCK_SCREEN_KAPPA_DEFAULT,
+};
+use ferric_mp2::lmp2_direct::OoGram;
+use ferric_mp2::local_memory::LocalShapes;
+use ferric_mp2::pair_product::{check_system, PairProduct, Parity};
+use ferric_mp2::ragged::{
+    flatten_kept, gather_into, kept_fraction, ring_product, unflatten_kept, PairBlock, PairRef,
+    Ragged,
+};
+use ferric_scf::{PreparedAux, ScfResult};
+use ferric_solve::diis::Diis;
+
+use crate::linlccd::LadderVariant;
+use crate::linlccd_amplitude::{ladder_setup, reserve_ladders};
+
+/// Configuration for amplitude-threshold CCD.
+#[derive(Debug, Clone)]
+pub struct AmplitudeCcdConfig {
+    /// Threshold ε on |(ia|jb)| (swap-closed test); 0 keeps everything.
+    pub eps: f64,
+    /// Width of the smooth cutoff ([`ferric_mp2::cutoff`]); 1 is the sharp
+    /// mask. Unused at `eps = 0`.
+    pub switch_ratio: f64,
+    /// The Fock-propagated screen of the local MP2 at this κ
+    /// ([`AmplitudeLmp2Config::fock_screen`]).
+    pub fock_screen: Option<f64>,
+    /// λ of the λ-Boys occupied orbitals ([`AmplitudeLmp2Config::lambda_boys`]).
+    pub lambda_boys: f64,
+    /// [`AmplitudeLmp2Config::lambda_boys_solver`].
+    pub lambda_boys_solver: ferric_mo::boys::LambdaBoysSolver,
+    /// The localization of the occupied orbitals.
+    pub localization: ferric_mo::localize::OccupiedScheme,
+    /// Lowest occupied MOs excluded from the localized occupied space.
+    pub frozen_core: usize,
+    /// Residual bar, `‖R‖ / ‖V‖` over the pattern.
+    pub rtol: f64,
+    /// Iteration cap; reaching it is an error.
+    pub max_iter: usize,
+    /// DIIS subspace of the amplitude iteration.
+    pub diis: usize,
+    /// Byte budget; `None` auto-resolves.
+    pub memory_budget_bytes: Option<usize>,
+}
+
+impl Default for AmplitudeCcdConfig {
+    fn default() -> Self {
+        Self {
+            eps: 1e-4,
+            switch_ratio: SWITCH_RATIO_DEFAULT,
+            fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
+            lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
+            lambda_boys_solver: ferric_mo::boys::LAMBDA_BOYS_SOLVER,
+            localization: Default::default(),
+            frozen_core: 0,
+            rtol: 1e-9,
+            max_iter: 200,
+            diis: 8,
+            memory_budget_bytes: None,
+        }
+    }
+}
+
+/// Result of an amplitude-threshold CCD calculation.
+#[derive(Debug, Clone)]
+#[must_use]
+pub struct AmplitudeCcdResult {
+    /// CCD correlation energy (Hartree), `Σ (ia|jb)(2 t_ij^ab − t_ij^ba)`.
+    pub e_corr: f64,
+    /// Reference SCF energy plus `e_corr` (Hartree).
+    pub e_total: f64,
+    /// Kept `(ia, jb)` amplitude entries divided by `(no·nv)²`.
+    pub keep_fraction: f64,
+    /// Amplitude iterations.
+    pub iterations: usize,
+    /// Final `‖R‖ / ‖V‖`.
+    pub relres: f64,
+    /// What the localization did.
+    pub lambda_boys: ferric_mo::boys::LambdaBoysReport,
+}
+
+/// [`amplitude_ccd`] on the system `aux` was prepared on.
+pub fn amplitude_ccd_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    cfg: &AmplitudeCcdConfig,
+) -> Result<AmplitudeCcdResult, FerricError> {
+    let sys = aux.system();
+    aux.check_restricted_reference(rhf)?;
+    amplitude_ccd(
+        sys.mol(),
+        sys.basis(),
+        sys.basis_set(),
+        aux.basis(),
+        sys.op(),
+        rhf,
+        cfg,
+    )
+}
+
+/// Amplitude-threshold CCD of a closed-shell Hartree-Fock reference.
+///
+/// # Errors
+///
+/// A reference that is not converged Hartree-Fock, a plan over budget, or an
+/// iteration that does not reach `rtol`.
+pub fn amplitude_ccd(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    obs_bs: &BasisSet,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    rhf: &ScfResult,
+    cfg: &AmplitudeCcdConfig,
+) -> Result<AmplitudeCcdResult, FerricError> {
+    crate::helpers::require_hf_reference(rhf, "local CCD (run solve_rhf)")?;
+    crate::helpers::require_converged_reference(rhf)?;
+    let cut = Cutoff {
+        eps: cfg.eps,
+        ratio: cfg.switch_ratio,
+    };
+    cut.validate("amplitude CCD")?;
+    let (vvhv, _) = checked_vvhv(mol, obs, obs_bs, rhf, "ccd_amplitude")?;
+    let lcfg = AmplitudeLmp2Config {
+        localization: cfg.localization,
+        ..AmplitudeLmp2Config::family(
+            (
+                cfg.eps,
+                cfg.fock_screen,
+                (cfg.lambda_boys, cfg.lambda_boys_solver),
+            ),
+            cfg.frozen_core,
+            cfg.memory_budget_bytes,
+        )
+    };
+    let lb = assemble_basis(mol, obs, dfbs, op, rhf, &lcfg, &vvhv)?;
+    let (no, nv) = (lb.no, lb.nv);
+    let (rg, ..) = assemble_ragged_direct_aux(
+        mol,
+        dfbs,
+        op,
+        &lb,
+        cut,
+        1.0,
+        None,
+        None,
+        None,
+        cfg.fock_screen,
+    )?;
+
+    // The dense planes: the ladder blocks of local LinLCCD, and J, the
+    // flattened V and amplitudes of the hole-hole dressing.
+    let naux = dfbs.nbasis();
+    let mut plan = MemoryPlan::resolve(
+        cfg.memory_budget_bytes,
+        format!("amplitude CCD (no={no}, nv={nv}, naux={naux})"),
+    );
+    let shapes = LocalShapes {
+        nbas: obs.nbasis(),
+        naux,
+        no,
+        nv,
+    };
+    reserve_ladders(&mut plan, &shapes, LadderVariant::Full);
+    let oovv = no.saturating_pow(2).saturating_mul(nv.saturating_pow(2));
+    plan.reserve(
+        "J (ij|ab), flattened V and t (no^2 nv^2 each)",
+        oovv.saturating_mul(3),
+        Lifetime::Resident,
+    );
+    plan.reserve(
+        "dressed hole-hole coefficient (no^4)",
+        no.saturating_pow(4).saturating_mul(2),
+        Lifetime::Resident,
+    );
+    plan.reserve(
+        "whitened B (P|ia), for V on the pair domains",
+        naux.saturating_mul(no).saturating_mul(nv).saturating_mul(2),
+        Lifetime::Resident,
+    );
+    if let Some(pool) = ferric_core::memory::pool::global() {
+        plan = plan.with_pool(&pool);
+    }
+    let ao = ladder_setup(&shapes, LadderVariant::Full).decide(&mut plan)?;
+    let _charge = plan.commit()?;
+
+    let (boo_t, bvv_t) =
+        whitened_oo_vv(op, obs, dfbs, &lb.v2c, &lb.c_locc, Some(&vvhv.c_vloc), ao)?;
+    let bvv_t = bvv_t.ok_or_else(|| FerricError::General("amplitude CCD: no Bvv block".into()))?;
+    let oo_g = boo_t.t().dot(&boo_t); // rows (i,k), cols (j,l): (ik|jl)
+    let j_all = boo_t.t().dot(&bvv_t); // rows (i,j), cols (a,b): (ij|ab)
+    drop(boo_t);
+    // V on the whole pair domains: the pair blocks hold it on the pattern only.
+    let bov_t = whiten_b(&lb.v2c, &lb.b_flat, op)?;
+
+    let problem = Problem::new(&rg, &lb.f_oo, oo_g, &bvv_t, (&bov_t, j_all), (no, nv))?;
+    let (t, iterations, relres) = problem.solve(cfg)?;
+    let e_corr = linear_energy(&rg, &t);
+    Ok(AmplitudeCcdResult {
+        e_corr,
+        e_total: rhf.energy + e_corr,
+        keep_fraction: kept_fraction(&rg, no, nv),
+        iterations,
+        relres,
+        lambda_boys: lb.lambda_boys,
+    })
+}
+
+/// The constant data of the amplitude iteration. `ordered` lists every ordered
+/// pair; the `*_o` vectors hold one block per entry of it.
+struct Problem<'a> {
+    rg: &'a Ragged,
+    f_oo: &'a Array2<f64>,
+    bvv_t: &'a Array2<f64>,
+    no: usize,
+    nv: usize,
+    ordered: Vec<PairRef>,
+    /// Position of the ordered pair `(i, j)`.
+    at: Vec<Option<usize>>,
+    /// Virtual weights of the stored pairs.
+    weights: Vec<Vec<f64>>,
+    /// V = (ia|jb), Ṽ = (ib|ja) and J = (ij|ab) on the domains, weighted.
+    v_o: Vec<Array2<f64>>,
+    vx_o: Vec<Array2<f64>>,
+    j_o: Vec<Array2<f64>>,
+    /// `(ik|jl)`, rows `(i,k)`, columns `(j,l)`.
+    oo_g: Array2<f64>,
+    /// The weighted V of the ordered pair `(k, l)` over all `(c, d)`, rows
+    /// `k·no + l`.
+    v_flat: Array2<f64>,
+}
+
+impl<'a> Problem<'a> {
+    fn new(
+        rg: &'a Ragged,
+        f_oo: &'a Array2<f64>,
+        oo_g: Array2<f64>,
+        bvv_t: &'a Array2<f64>,
+        (bov_t, j_all): (&Array2<f64>, Array2<f64>),
+        (no, nv): (usize, usize),
+    ) -> Result<Self, FerricError> {
+        check_system(rg, f_oo)?;
+        if rg.pairs.iter().any(|pb| pb.da != pb.db) {
+            return Err(FerricError::General(
+                "amplitude CCD: a pair with different row and column virtuals".into(),
+            ));
+        }
+        let ordered = rg.ordered();
+        let mut at = vec![None; no * no];
+        for (o, r) in ordered.iter().enumerate() {
+            at[r.i * no + r.j] = Some(o);
+        }
+        let weights: Vec<Vec<f64>> = rg.pairs.iter().map(PairBlock::virtual_weights).collect();
+        let mut this = Problem {
+            rg,
+            f_oo,
+            bvv_t,
+            no,
+            nv,
+            ordered,
+            at,
+            weights,
+            v_o: Vec::new(),
+            vx_o: Vec::new(),
+            j_o: Vec::new(),
+            oo_g,
+            v_flat: Array2::zeros((no * no, nv * nv)),
+        };
+        let v_o = this
+            .ordered
+            .par_iter()
+            .map(|r| {
+                let d = &rg.pairs[r.p].da;
+                let b = |i: usize| {
+                    let columns: Vec<usize> = d.iter().map(|&a| i * nv + a).collect();
+                    bov_t.select(Axis(1), &columns)
+                };
+                b(r.i).t().dot(&b(r.j))
+            })
+            .collect();
+        let v_o = this.weighted(v_o);
+        let j_o = this
+            .ordered
+            .iter()
+            .map(|r| {
+                let d = &rg.pairs[r.p].da;
+                Array2::from_shape_fn((d.len(), d.len()), |(a, b)| {
+                    j_all[(r.i * no + r.j, d[a] * nv + d[b])]
+                })
+            })
+            .collect();
+        this.j_o = this.weighted(j_o);
+        this.vx_o = v_o.iter().map(|v| v.t().to_owned()).collect();
+        for (r, v) in this.ordered.iter().zip(&v_o) {
+            let d = &rg.pairs[r.p].da;
+            for ((a, b), &x) in v.indexed_iter() {
+                this.v_flat[(r.i * no + r.j, d[a] * nv + d[b])] = x;
+            }
+        }
+        this.v_o = v_o;
+        Ok(this)
+    }
+
+    /// `x`, one block per ordered pair, times the virtual weights of its pair.
+    fn weighted(&self, mut x: Vec<Array2<f64>>) -> Vec<Array2<f64>> {
+        x.par_iter_mut().zip(&self.ordered).for_each(|(x, r)| {
+            let w = &self.weights[r.p];
+            for ((a, b), v) in x.indexed_iter_mut() {
+                *v *= w[a] * w[b];
+            }
+        });
+        x
+    }
+
+    /// The hole-hole coefficient at the stored amplitudes `t`:
+    /// `(ik|jl) + Σ_cd (kc|ld) t_ij^cd` at `[(i,k), (j,l)]`.
+    fn dressed_oo(&self, t_o: &[Array2<f64>]) -> Array2<f64> {
+        let (no, nv) = (self.no, self.nv);
+        let mut t_flat = Array2::<f64>::zeros((no * no, nv * nv));
+        for (r, t) in self.ordered.iter().zip(t_o) {
+            let d = &self.rg.pairs[r.p].da;
+            for ((a, b), &x) in t.indexed_iter() {
+                t_flat[(r.i * no + r.j, d[a] * nv + d[b])] = x;
+            }
+        }
+        let g = self.v_flat.dot(&t_flat.t()); // [(k,l), (i,j)]
+        let mut w = self.oo_g.clone();
+        for ((ik, jl), v) in w.indexed_iter_mut() {
+            let (i, k) = (ik / no, ik % no);
+            let (j, l) = (jl / no, jl % no);
+            *v += g[(k * no + l, i * no + j)];
+        }
+        w
+    }
+
+    /// `P{F'vv t − t F'oo + W1 U − W2 T − S(W2 T̃)}` added into the stored
+    /// blocks `r`.
+    fn add_ring(&self, t_o: &[Array2<f64>], r: &mut [Array2<f64>]) {
+        let (no, nv, rg) = (self.no, self.nv, self.rg);
+        let tx_o: Vec<Array2<f64>> = t_o.iter().map(|t| t.t().to_owned()).collect();
+        let u_o: Vec<Array2<f64>> = t_o.iter().zip(&tx_o).map(|(t, x)| 2.0 * t - x).collect();
+
+        let m = self.weighted(ring_product(rg, &u_o, &self.v_o));
+        let t_vx = self.weighted(ring_product(rg, t_o, &self.vx_o));
+        let tx_vx = self.weighted(ring_product(rg, &tx_o, &self.vx_o));
+
+        // the partial traces of M
+        let mut fvv = Array2::<f64>::zeros((nv, nv));
+        let mut trace_oo = Array2::<f64>::zeros((no, no)); // [k, i] = Σ_c M[ic,kc]
+        for (r, m) in self.ordered.iter().zip(&m) {
+            trace_oo[(r.j, r.i)] = m.diag().sum();
+            if r.i == r.j {
+                let d = &rg.pairs[r.p].da;
+                for ((a, c), &x) in m.indexed_iter() {
+                    fvv[(d[a], d[c])] -= x;
+                }
+            }
+        }
+
+        let w1: Vec<Array2<f64>> = (self.v_o.iter().zip(&m).zip(&t_vx))
+            .map(|((v, m), x)| v + &(0.5 * (m - x)))
+            .collect();
+        let w2: Vec<Array2<f64>> = (self.j_o.iter().zip(&tx_vx))
+            .map(|(j, x)| j - &(0.5 * x))
+            .collect();
+        drop((m, t_vx, tx_vx));
+
+        let mut x_o = ring_product(rg, &w1, &u_o);
+        drop(w1);
+        let w2_t = ring_product(rg, &w2, t_o);
+        let w2_tx = ring_product(rg, &w2, &tx_o);
+        x_o.par_iter_mut().enumerate().for_each(|(o, x)| {
+            let out = self.ordered[o];
+            let pb = &rg.pairs[out.p];
+            *x -= &w2_t[o];
+            *x -= &w2_tx[o].t();
+            let d = &pb.da;
+            let f = Array2::from_shape_fn((d.len(), d.len()), |(a, c)| fvv[(d[a], d[c])]);
+            *x += &f.dot(&t_o[o]);
+            let mut flops = 0u64;
+            for &k in rg.with_first(out.i) {
+                // the amplitudes of (k, j)
+                let Some(kj) = self.at[k.j * no + out.j] else {
+                    continue;
+                };
+                let coeff = -trace_oo[(k.j, out.i)];
+                let src = &rg.pairs[self.ordered[kj].p];
+                gather_into(x, src, pb, coeff, &t_o[kj], &mut flops);
+            }
+        });
+        // P: (ij) and the transpose of (ji), into the stored blocks
+        for (p, r) in r.iter_mut().enumerate() {
+            let pb = &rg.pairs[p];
+            let (Some(ij), Some(ji)) = (self.at[pb.i * no + pb.j], self.at[pb.j * no + pb.i])
+            else {
+                continue;
+            };
+            *r += &x_o[ij];
+            *r += &x_o[ji].t();
+        }
+    }
+
+    /// The residual at the stored amplitudes `t`, on the pattern.
+    fn residual(&self, fock: &PairProduct<'_>, t: &[Array2<f64>]) -> Vec<Array2<f64>> {
+        let rg = self.rg;
+        let mut r: Vec<Array2<f64>> = t.iter().map(|t| Array2::zeros(t.dim())).collect();
+        let mut flops = 0u64;
+        fock.apply_from(t, 0, &mut r, &mut flops);
+        let t_o: Vec<Array2<f64>> = self.ordered.iter().map(|o| o.owned(&t[o.p])).collect();
+        let oo = OoGram::dense(self.dressed_oo(&t_o), self.no);
+        let pp = PpSource::GlobalWhitened {
+            bvv_t: self.bvv_t,
+            nv: self.nv,
+        };
+        apply_ladders_into(rg, t, Some(&oo), &pp, 0, &mut r, &mut flops);
+        self.add_ring(&t_o, &mut r);
+        for (r, pb) in r.iter_mut().zip(&rg.pairs) {
+            *r += &pb.j_blk;
+            for (x, _) in r.iter_mut().zip(&pb.pat).filter(|(_, &on)| !on) {
+                *x = 0.0;
+            }
+        }
+        r
+    }
+
+    /// Preconditioned DIIS iteration `t ← t − R/D`.
+    fn solve(
+        &self,
+        cfg: &AmplitudeCcdConfig,
+    ) -> Result<(Vec<Array2<f64>>, usize, f64), FerricError> {
+        let rg = self.rg;
+        let fock = PairProduct::new(rg, self.f_oo, &[], Parity::Even)?;
+        let blocks: Vec<&PairBlock> = rg.pairs.iter().collect();
+        let norm = |x: &[Array2<f64>]| rg.dot(x, x).sqrt();
+        let step = |r: &[Array2<f64>]| -> Vec<Array2<f64>> {
+            r.iter()
+                .zip(&rg.pairs)
+                .map(|(r, pb)| pb.denom.divide(r))
+                .collect()
+        };
+        let zero: Vec<Array2<f64>> = blocks
+            .iter()
+            .map(|pb| Array2::zeros(pb.j_blk.dim()))
+            .collect();
+        // t = 0: the residual is V on the pattern
+        let driver = self.residual(&fock, &zero);
+        let vnorm = norm(&driver).max(1e-300);
+        let mut t = zero;
+        let mut r = driver;
+        let mut diis = Diis::new(cfg.diis);
+        let mut relres = norm(&r) / vnorm;
+        for it in 1..=cfg.max_iter {
+            let next: Vec<Array2<f64>> = t.iter().zip(step(&r)).map(|(t, s)| t - &s).collect();
+            // DIIS on (iterate, increment) pairs of the kept elements
+            let mut flat = flatten_kept(&blocks, &next);
+            let mut err = flatten_kept(&blocks, &t);
+            err.zip_mut_with(&flat, |e, &n| *e = n - *e);
+            diis.try_step_in_place(&mut flat, &err)?;
+            t = unflatten_kept(&blocks, &flat);
+            r = self.residual(&fock, &t);
+            relres = norm(&r) / vnorm;
+            if !relres.is_finite() {
+                break;
+            }
+            if relres < cfg.rtol {
+                return Ok((t, it, relres));
+            }
+        }
+        Err(FerricError::Convergence(format!(
+            "amplitude CCD did not converge (relres {relres:.2e} after at most {} iterations)",
+            cfg.max_iter
+        )))
+    }
+}
