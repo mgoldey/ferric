@@ -363,7 +363,7 @@ again without smearing first, from the smeared density if need be.
 
 Smearing is RHF only, and so is `[scf] diis`. The CLI refuses both keys on
 an open-shell run (`Config::validate_open_shell_scf_keys` in
-`crates/ferric-cli/src/config.rs`), and the Python open-shell entry points
+`crates/ferric-cli/src/config/guards.rs`), and the Python open-shell entry points
 do not take them.
 
 ## Sources

@@ -8,7 +8,7 @@
 //! exit status: open-shell `ksdft` and `uhf`/`rohf` + `[dft] functional` run
 //! UKS/ROKS, open-shell `rimp2`/`oo-rimp2` run their unrestricted variants
 //! on a UHF reference, and the MP2 double hybrids honour `[scf] df_j_aux`.
-//! The pure config logic is unit-tested in `config.rs` (`compat_guard_tests`);
+//! The pure config logic is unit-tested in `config/compat_guard_tests.rs`;
 //! these tests pin that `run()` actually calls it, and that the
 //! configurations the guards must NOT touch still run.
 

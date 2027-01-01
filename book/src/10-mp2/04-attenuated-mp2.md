@@ -414,7 +414,7 @@ terfc energy of this section is their sum. Figures from
 | Goldey and Head-Gordon, J. Phys. Chem. Lett. 3, 3592 (2012) (dissertation chapter 2) | the two same-sign errors, the scaling factor, the aDZ parameters |
 | Goldey, Dutoi and Head-Gordon, Phys. Chem. Chem. Phys. 15, 15869 (2013) (dissertation chapter 3) | the aTZ parameter, Table 3.1 |
 | Dutoi and Head-Gordon, J. Phys. Chem. A 112, 2110 (2008) | the terfc kernel |
-| `crates/ferric-mp2/src/attenuated.rs`, `crates/ferric-mp2/src/terfc_r0.rs`, `crates/ferric-integrals/src/operator.rs`, `crates/ferric-integrals/src/qqr3.rs`, `crates/ferric-cli/src/config.rs` | defaults, keys, metric, screening |
+| `crates/ferric-mp2/src/attenuated.rs`, `crates/ferric-mp2/src/terfc_r0.rs`, `crates/ferric-integrals/src/operator.rs`, `crates/ferric-integrals/src/qqr3.rs`, `crates/ferric-cli/src/config/correlation.rs` | defaults, keys, metric, screening |
 | Goldey and Head-Gordon, Chem. Phys. Lett. 608, 249 (2014) | the per-basis terfc $r_0$ table (`ferric-mp2/src/terfc_r0.rs::TERFC_R0_TABLE`) |
 | Goldey dissertation, chapter 2 (Table 2.1), chapter 3 (Eqs. 3.1–3.2, Table 3.1), chapter 5 (section 5.1), chapter 6 (Eq. 6.3) | definitions, the two same-sign errors, the scaling factor, parameters, summary table |
 | `scripts/mp2_family_sympy.py`, part D; `scripts/u_attenuated_sympy.py` | verified boxes |

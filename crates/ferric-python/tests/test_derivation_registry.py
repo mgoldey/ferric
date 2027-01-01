@@ -20,7 +20,7 @@ The method list is DERIVED from the code, never hand-listed:
   point (``*_gamma``, ``*_kpts``) that takes ``with_gradient`` or
   ``with_stress`` (the molecular gradients are their ``optimize:`` routes);
 * ``cell:<route>`` for every ``PeriodicRoute`` of the CLI ``[cell]`` section
-  (``crates/ferric-cli/src/config.rs``), and ``cell-optimize:<route>`` and
+  (``crates/ferric-cli/src/config/periodic.rs``), and ``cell-optimize:<route>`` and
   ``cell-stress:<route>`` for every route with a ``k_derivs_*`` arm (one SCF
   serving both the force and the stress) in ``crates/ferric-cli/src/periodic.rs``.
 
@@ -44,7 +44,7 @@ ROOT = Path(__file__).resolve().parents[3]
 REGISTRY = ROOT / "testdata" / "derivations" / "registry.json"
 CAPABILITY = ROOT / "crates" / "ferric-core" / "src" / "capability.rs"
 CLI_METHODS = ROOT / "crates" / "ferric-cli" / "src" / "methods.rs"
-CLI_CONFIG = ROOT / "crates" / "ferric-cli" / "src" / "config.rs"
+CLI_CONFIG = ROOT / "crates" / "ferric-cli" / "src" / "config" / "periodic.rs"
 CLI_PERIODIC = ROOT / "crates" / "ferric-cli" / "src" / "periodic.rs"
 PYI = ROOT / "crates" / "ferric-python" / "python" / "ferric" / "ferric.pyi"
 TESTS = Path(__file__).resolve().parent

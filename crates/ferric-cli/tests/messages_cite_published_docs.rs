@@ -34,13 +34,19 @@ fn no_message_cites_a_docs_path() {
     let root = workspace_root();
     let mut offenders = Vec::new();
     let mut scanned = 0usize;
-    for rel in [
+    let mut files: Vec<PathBuf> = [
         "crates/ferric-cli/src/lib.rs",
         "crates/ferric-cli/src/config.rs",
         "crates/ferric-cli/src/methods.rs",
         "crates/ferric-cli/src/bin/ferric-batch.rs",
-    ] {
-        let src = std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+    ]
+    .iter()
+    .map(|rel| root.join(rel))
+    .collect();
+    rust_files(&root.join("crates/ferric-cli/src/config"), &mut files);
+    for path in files {
+        let rel = path.strip_prefix(&root).unwrap_or(&path).display();
+        let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{rel}: {e}"));
         for (i, line) in src.lines().enumerate() {
             scanned += 1;
             if line.trim_start().starts_with("//") {

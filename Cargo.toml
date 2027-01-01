@@ -38,7 +38,7 @@ categories = ["science::computational-chemistry::electronic-structure"]
 #     cosmetic doc-rendering nit, not a correctness or clarity issue.
 #   - derivable_impls / field_reassign_with_default: hand-written `Default`
 #     impls / post-default field assignment in CLI config structs
-#     (ferric-cli/src/config.rs) that predate #[derive(Default)] support for
+#     (ferric-cli/src/config/) that predate #[derive(Default)] support for
 #     the same shape; cosmetic.
 #   - redundant_pattern_matching / unnecessary_map_or / unnecessary_min_or_max:
 #     small idiom nits in vv10.rs/ladder.rs/lanczos.rs on already-reviewed,

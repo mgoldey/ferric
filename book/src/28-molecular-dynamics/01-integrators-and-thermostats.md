@@ -456,7 +456,7 @@ and its O step is `ornstein_uhlenbeck`, unchanged:
 ## Running it {#molecular-dynamics-running}
 
 The CLI reads `[md]` with `method.task = "md"`; `run_aimd` and `run_ffmd`
-take the same settings as keyword arguments (`crates/ferric-cli/src/config.rs::MdCfg`,
+take the same settings as keyword arguments (`crates/ferric-cli/src/config/geometry.rs::MdCfg`,
 `ferric-md/src/config.rs::MdConfig`).
 
 | Key | Default | Meaning |
@@ -544,5 +544,5 @@ AIMD run the SCF at the final geometry is folded in as the reference.
 |---|---|
 | `crates/ferric-md/src/driver.rs`, `crates/ferric-md/src/config.rs`, `crates/ferric-md/src/velocities.rs`, `crates/ferric-md/src/rng.rs` | the integrators, thermostats, velocities, random numbers |
 | `scripts/md_integrators_sympy.py` | verified boxes |
-| `crates/ferric-cli/src/config.rs` (`MdCfg`), `crates/ferric-cli/src/md.rs`, `crates/ferric-python/python/ferric/ferric.pyi` (`run_aimd`, `run_ffmd`, `MdResult`) | the `[md]` keys, defaults and the certificate |
+| `crates/ferric-cli/src/config/geometry.rs` (`MdCfg`), `crates/ferric-cli/src/md.rs`, `crates/ferric-python/python/ferric/ferric.pyi` (`run_aimd`, `run_ffmd`, `MdResult`) | the `[md]` keys, defaults and the certificate |
 | `crates/ferric-scf/tests/md_aimd.rs` | the SCF thresholds of the AIMD tests |

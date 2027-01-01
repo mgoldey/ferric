@@ -151,7 +151,7 @@ fn refusal(tag: &str, kind: &str, mult: usize, dft: &str, cell: &str) -> String 
 fn unsupported_kpoint_ks_combinations_are_refused_by_name() {
     // k-point ROKS meta-GGA: SCAN / r2SCAN / TPSS run (#498, #492,
     // periodic_open_mgga_energy.rs); a raw meta-GGA component is refused by the
-    // early gate (config.rs), not a later library refusal.
+    // early gate (config/periodic.rs), not a later library refusal.
     let e = refusal(
         "roks-meta",
         "rohf",
