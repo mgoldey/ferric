@@ -5998,6 +5998,9 @@ fn run_eom_ccsd(
         &eom.residuals,
         &eom.singles_weight,
     );
+    if let Some(p) = &eom.properties {
+        print_eom_properties(p);
+    }
     let cert = print_certificate(&ferric_cc::eom_ccsd::eom_ccsd_certificate(
         scf_cert,
         &aux_name,
@@ -6013,6 +6016,11 @@ fn run_eom_ccsd(
                 "excitation_energies": eom.excitation_energies,
                 "residuals": eom.residuals,
                 "singles_weight": eom.singles_weight,
+                "oscillator_strengths": eom.properties.as_ref().map(|p| &p.oscillator_strengths),
+                "transition_dipoles": eom.properties.as_ref().map(|p| &p.transition_dipoles),
+                "transition_dipoles_left":
+                    eom.properties.as_ref().map(|p| &p.transition_dipoles_left),
+                "ground_state_dipole": eom.properties.as_ref().map(|p| p.ground_state_dipole),
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,
                 "certificate": cert,
@@ -6020,6 +6028,22 @@ fn run_eom_ccsd(
         );
     }
     Ok(())
+}
+
+/// The transition properties under the root table.
+fn print_eom_properties(p: &ferric_cc::eom_ccsd_props::EomCcsdProperties) {
+    let [x, y, z] = p.ground_state_dipole;
+    println!("  CCSD dipole (unrelaxed, a.u.) = [{x:.6}, {y:.6}, {z:.6}]");
+    println!("  transitions (length gauge, a.u.):");
+    for (k, f) in p.oscillator_strengths.iter().enumerate() {
+        let [a, b, c] = p.transition_dipoles[k];
+        let [d, e, g] = p.transition_dipoles_left[k];
+        println!(
+            "  root {:>2}: f = {f:.6}  <0|r|n> = [{a:.6}, {b:.6}, {c:.6}]  <n|r|0> = [{d:.6}, \
+             {e:.6}, {g:.6}]",
+            k + 1
+        );
+    }
 }
 
 /// `method.kind = "cc2"`: the closed-shell RI-CC2 ground-state energy

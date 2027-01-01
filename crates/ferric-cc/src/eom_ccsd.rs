@@ -44,11 +44,15 @@
 //! * PySCF `eomee_ccsd_singlet` on like-for-like DF integrals (water and
 //!   C2H4), `scripts/validation/gen_eom_ccsd.py`.
 //!
-//! Right eigenvectors only: no left vectors, so no oscillator strengths or
-//! EOM properties. Singlets only (no triplets, no spin flip). Closed-shell
-//! RHF reference only.
+//! With [`EomCcsdConfig::properties`] the Lambda equations, the left
+//! eigenvectors and the ground-to-excited transition dipoles are solved too
+//! ([`crate::eom_ccsd_props`]). Singlets only (no triplets, no spin flip).
+//! Closed-shell RHF reference only.
 
 use crate::ccsd_closed_shell::{aux_store, LadderRoute};
+use crate::eom_ccsd_props::{
+    property_vectors, transition_properties, DipoleInputs, EomCcsdProperties, PROPERTY_PAD,
+};
 use crate::CcResult;
 
 /// Plan label of the EOM Davidson subspace and its products.
@@ -97,6 +101,10 @@ pub struct EomCcsdConfig {
     /// Resident-bytes ceiling for the EOM tensors (`None`: resolved by
     /// [`ferric_core::memory::resolve_budget_bytes`]).
     pub memory_budget_bytes: Option<usize>,
+    /// Also solve the Lambda equations and the left eigenvectors and report
+    /// transition dipoles and oscillator strengths
+    /// ([`EomCcsdResult::properties`]).
+    pub properties: bool,
 }
 
 impl Default for EomCcsdConfig {
@@ -107,6 +115,7 @@ impl Default for EomCcsdConfig {
             max_iter: 100,
             max_space: None,
             memory_budget_bytes: None,
+            properties: false,
         }
     }
 }
@@ -132,6 +141,9 @@ pub struct EomCcsdResult {
     pub products: usize,
     /// The particle-particle ladder route the products took.
     pub ladder_route: LadderRoute,
+    /// Transition properties, when [`EomCcsdConfig::properties`] asked for
+    /// them.
+    pub properties: Option<EomCcsdProperties>,
 }
 
 /// The dimensions the EOM memory plan depends on.
@@ -397,7 +409,7 @@ pub(crate) fn perm(x: &ArrayD<f64>, axes: &[usize]) -> ArrayD<f64> {
 }
 
 /// `t2 + fac/2 · (t1_ia r1_jb + t1_jb r1_ia)` (PySCF `_make_tau`).
-fn make_tau(
+pub(crate) fn make_tau(
     t2: &ArrayD<f64>,
     t1: &ArrayD<f64>,
     r1: &ArrayD<f64>,
@@ -419,18 +431,18 @@ pub(crate) fn theta_of(x: &ArrayD<f64>) -> ArrayD<f64> {
 /// `oooo[i,j,k,l] = (ij|kl)`, `ovoo[i,a,j,k] = (ia|jk)`, `ovov = (ia|jb)`,
 /// `oovv[i,j,a,b] = (ij|ab)`, `ovvo[i,a,b,j] = (ia|bj)`, `ovvv[i,a,b,c] =
 /// (ia|bc)`; the ladder holds the packed `(ae|bf)` or the RI factor `B_vv`.
-struct Blocks {
-    oooo: ArrayD<f64>,
-    ovoo: ArrayD<f64>,
-    ovov: ArrayD<f64>,
-    oovv: ArrayD<f64>,
-    ovvo: ArrayD<f64>,
-    ovvv: ArrayD<f64>,
-    ladder: Ladder,
+pub(crate) struct Blocks {
+    pub(crate) oooo: ArrayD<f64>,
+    pub(crate) ovoo: ArrayD<f64>,
+    pub(crate) ovov: ArrayD<f64>,
+    pub(crate) oovv: ArrayD<f64>,
+    pub(crate) ovvo: ArrayD<f64>,
+    pub(crate) ovvv: ArrayD<f64>,
+    pub(crate) ladder: Ladder,
 }
 
 /// The particle-particle ladder `Z_ijab = Σ_ef τ_ijef (ae|bf)`.
-enum Ladder {
+pub(crate) enum Ladder {
     /// The pair-packed rows of `(ae|bf)` ([`packed_vacbd`]).
     Dense(Array2<f64>),
     /// `B^P_ae`, the `a`-panel width and the workers that may pack at once.
@@ -443,7 +455,7 @@ enum Ladder {
 
 impl Ladder {
     /// `tau` has the pair symmetry `tau_ijef = tau_jife`.
-    fn apply(&self, tau: &ArrayD<f64>) -> Result<ArrayD<f64>, FerricError> {
+    pub(crate) fn apply(&self, tau: &ArrayD<f64>) -> Result<ArrayD<f64>, FerricError> {
         match self {
             Ladder::Dense(rows) => packed_dense_ladder(rows, tau, None),
             Ladder::Ri {
@@ -496,16 +508,16 @@ fn build_blocks(
 // ------------------------------------------------------- EE intermediates
 
 /// Spin-adapted EE intermediates (PySCF `_IMDS.make_ee` names).
-struct Imds {
-    f_oo: ArrayD<f64>,
-    f_vv: ArrayD<f64>,
-    fov: ArrayD<f64>,
-    w_oooo: ArrayD<f64>,
-    w_ovoo: ArrayD<f64>,
-    w_ovvo: ArrayD<f64>,
-    w_ovvo_x: ArrayD<f64>,
-    w_ooov: ArrayD<f64>,
-    w_vovv: ArrayD<f64>,
+pub(crate) struct Imds {
+    pub(crate) f_oo: ArrayD<f64>,
+    pub(crate) f_vv: ArrayD<f64>,
+    pub(crate) fov: ArrayD<f64>,
+    pub(crate) w_oooo: ArrayD<f64>,
+    pub(crate) w_ovoo: ArrayD<f64>,
+    pub(crate) w_ovvo: ArrayD<f64>,
+    pub(crate) w_ovvo_x: ArrayD<f64>,
+    pub(crate) w_ooov: ArrayD<f64>,
+    pub(crate) w_vovv: ArrayD<f64>,
 }
 
 fn diag_matrix(e: &[f64]) -> ArrayD<f64> {
@@ -729,17 +741,17 @@ pub(crate) fn unpack(
 
 /// The packed singlet operator `H̄ − E_CC` for one set of amplitudes.
 pub struct EomCcsdOperator {
-    no: usize,
-    nv: usize,
-    t1: ArrayD<f64>,
-    t2: ArrayD<f64>,
-    blocks: Blocks,
-    imds: Imds,
-    route: LadderRoute,
+    pub(crate) no: usize,
+    pub(crate) nv: usize,
+    pub(crate) t1: ArrayD<f64>,
+    pub(crate) t2: ArrayD<f64>,
+    pub(crate) blocks: Blocks,
+    pub(crate) imds: Imds,
+    pub(crate) route: LadderRoute,
     /// Where the Davidson subspace lives (the plan's decision).
-    davidson_tier: Tier,
+    pub(crate) davidson_tier: Tier,
     // Holds the plan's debit against the global pool while the tensors live.
-    _charge: ferric_core::memory::pool::Reservation,
+    pub(crate) _charge: ferric_core::memory::pool::Reservation,
 }
 
 impl EomCcsdOperator {
@@ -765,6 +777,40 @@ impl EomCcsdOperator {
         n_roots: usize,
         max_space: Option<usize>,
         memory_budget_bytes: Option<usize>,
+    ) -> Result<Self, FerricError> {
+        Self::new_holding(
+            mol,
+            obs,
+            dfbs,
+            op,
+            rhf,
+            t1,
+            t2,
+            frozen_core,
+            n_roots,
+            max_space,
+            memory_budget_bytes,
+            0,
+        )
+    }
+
+    /// [`Self::new`] with a plan that also charges `extra_vectors` packed
+    /// vectors the caller holds beside the operator (the transition
+    /// properties' roots and Krylov basis).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_holding(
+        mol: &Molecule,
+        obs: &PreparedBasis,
+        dfbs: &PreparedBasis,
+        op: Operator,
+        rhf: &ScfResult,
+        t1: &Array2<f64>,
+        t2: &Array4<f64>,
+        frozen_core: usize,
+        n_roots: usize,
+        max_space: Option<usize>,
+        memory_budget_bytes: Option<usize>,
+        extra_vectors: usize,
     ) -> Result<Self, FerricError> {
         if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
             return Err(FerricError::General(
@@ -802,6 +848,15 @@ impl EomCcsdOperator {
             budget = budget.min(p.available_bytes());
         }
         let (route, mut plan) = choose_run_route(shape, memory_budget_bytes, budget)?;
+        if extra_vectors > 0 {
+            // Checked by the commit below; the ladder block was chosen
+            // without them, so a budget with no room left refuses the run.
+            plan.reserve(
+                "transition properties: root vectors and Lambda Krylov basis",
+                extra_vectors.saturating_mul(dim),
+                Lifetime::Resident,
+            );
+        }
         if let Some(p) = pool {
             plan = plan.with_pool(&p);
         }
@@ -1008,7 +1063,16 @@ pub fn eom_ccsd_singlets(
             "EOM-CCSD: n_roots must be at least 1".into(),
         ));
     }
-    let opr = EomCcsdOperator::new(
+    // With properties, a few more roots: a degenerate set cut by `n_roots`
+    // has to be complete to be biorthonormalised.
+    let (n_solve, extra) = match cfg.properties {
+        true => {
+            let n = cfg.n_roots.saturating_add(PROPERTY_PAD);
+            (n, property_vectors(n))
+        }
+        false => (cfg.n_roots, 0),
+    };
+    let opr = EomCcsdOperator::new_holding(
         mol,
         obs,
         dfbs,
@@ -1017,9 +1081,10 @@ pub fn eom_ccsd_singlets(
         t1,
         &cc.t2,
         frozen_core,
-        cfg.n_roots,
+        n_solve,
         cfg.max_space,
         cfg.memory_budget_bytes,
+        extra,
     )?;
     let diag = opr.diagonal();
     let settings = DavidsonSettings {
@@ -1029,29 +1094,70 @@ pub fn eom_ccsd_singlets(
     };
     let mut op = vector_by_vector(|x| opr.apply(x));
     let tier = opr.davidson_tier();
-    let sol = match davidson_nonsymmetric(&mut op, &diag, cfg.n_roots, &settings, tier)? {
+    let sol = match davidson_nonsymmetric(&mut op, &diag, n_solve, &settings, tier)? {
         Outcome::Converged(pairs, _) => pairs,
         Outcome::Unconverged(u) => return Err(unconverged("EOM", u)),
     };
     let mut r1s = Vec::new();
     let mut r2s = Vec::new();
     let mut weights = Vec::new();
+    let mut scales = Vec::new();
     for x in &sol.vectors {
         let (r1, r2) = opr.split(ArrayView1::from(x));
         let (w, scale) = spin_norm(&r1, &r2);
         r1s.push(r1 * scale);
         r2s.push(r2 * scale);
         weights.push(w);
+        scales.push(scale);
     }
+    let n_report = cfg.n_roots.min(sol.eigenvalues.len());
+    let properties = if cfg.properties {
+        let orbitals = crate::helpers::closed_shell_space(mol, rhf, frozen_core)?;
+        let (c_occ, c_vir) = orbitals.active_blocks(rhf.mos_r())?;
+        let mut nuclear = [0.0; 3];
+        // Effective charges: under an ECP the orbitals hold the valence
+        // electrons only.
+        for atom in &mol.atoms {
+            for (v, r) in nuclear.iter_mut().zip([atom.x, atom.y, atom.zpos]) {
+                *v += f64::from(atom.effective_z()) * r;
+            }
+        }
+        let inputs = DipoleInputs {
+            obs,
+            c_core: rhf.mos_r().slice(s![.., ..frozen_core]).to_owned(),
+            c_occ,
+            c_vir,
+            nuclear,
+        };
+        Some(transition_properties(
+            &opr,
+            &sol.eigenvalues,
+            &sol.vectors,
+            &scales,
+            n_report,
+            sol.eigenvalues.len() == opr.dim(),
+            &settings,
+            &inputs,
+        )?)
+    } else {
+        None
+    };
+    r1s.truncate(n_report);
+    r2s.truncate(n_report);
+    weights.truncate(n_report);
+    let (mut excitation_energies, mut residuals) = (sol.eigenvalues, sol.residuals);
+    excitation_energies.truncate(n_report);
+    residuals.truncate(n_report);
     Ok(EomCcsdResult {
-        excitation_energies: sol.eigenvalues,
+        excitation_energies,
         r1: r1s,
         r2: r2s,
         singles_weight: weights,
-        residuals: sol.residuals,
+        residuals,
         iterations: sol.iterations,
         products: sol.products,
         ladder_route: opr.ladder_route(),
+        properties,
     })
 }
 

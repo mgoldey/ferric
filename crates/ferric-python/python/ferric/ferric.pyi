@@ -3762,7 +3762,7 @@ class Adc3Result:
         ...
 
 class EomCcsdResult:
-    """Result of an EE-EOM-CCSD singlet calculation (right eigenvectors)."""
+    """Result of an EE-EOM-CCSD singlet calculation."""
 
     @property
     def certificate(self) -> dict[str, Any]:
@@ -3791,6 +3791,31 @@ class EomCcsdResult:
     @property
     def singles_weight(self) -> NDArray[np.float64]:
         """``2|r1|^2 / |R|^2`` per root in the spin-orbital norm."""
+        ...
+    @property
+    def oscillator_strengths(self) -> NDArray[np.float64] | None:
+        """Length-gauge ``(2/3) w <0|r|n> . <n|r|0>`` per root; None unless
+        ``properties=True``."""
+        ...
+    @property
+    def transition_dipoles(self) -> list[list[float]] | None:
+        """``<0|r|n>`` per root (a.u., origin at 0): the Lambda ground state bra
+        and the excited ket."""
+        ...
+    @property
+    def transition_dipoles_left(self) -> list[list[float]] | None:
+        """``<n|r|0>`` per root (a.u.): the left excited bra and the ground ket."""
+        ...
+    @property
+    def ground_state_dipole(self) -> list[float] | None:
+        """Unrelaxed CCSD ground-state dipole (a.u., nuclear plus electronic)."""
+        ...
+    def l1(self, k: int) -> NDArray[np.float64]:
+        """Singles part of root ``k``'s left eigenvector, normalised to
+        ``sum(l1*r1) + sum(l2*r2) = 1``. Needs ``properties=True``."""
+        ...
+    def l2(self, k: int) -> NDArray[np.float64]:
+        """Doubles part of root ``k``'s left eigenvector."""
         ...
     def r1(self, k: int) -> NDArray[np.float64]:
         """Singles part ``r1[i, a]`` of root ``k`` (active occupied x virtual)."""
@@ -9174,8 +9199,12 @@ def run_eom_ccsd(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     scf_ri_k_local: float | None = None,
+    properties: bool = False,
 ) -> EomCcsdResult:
     """EE-EOM-CCSD singlet excitation energies on an RHF reference.
+
+    ``properties=True`` also solves the Lambda equations and the left
+    eigenvectors and fills the oscillator strengths and dipoles.
 
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
