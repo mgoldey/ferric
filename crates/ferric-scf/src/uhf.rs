@@ -201,28 +201,30 @@ fn virtual_level_shift_terms(
 }
 
 /// The error variant carries no text: say why a run whose density settled
-/// still failed (the orbital-gradient or the non-aufbau veto refused it), when
-/// it did.
+/// still failed (the orbital-gradient veto refused it), when it did.
 fn note_vetoed_nonconvergence(r: &ScfResult) {
-    let Some(c) = r.convergence else {
+    let Some(v) = r.convergence.and_then(|c| c.gradient_vetoes) else {
         return;
     };
-    if let Some(v) = c.gradient_vetoes {
-        eprintln!(
-            "UHF: not converged after {} iterations; the density settled but the \
-             orbital-gradient veto refused it {} time(s) (last at iteration {}, \
-             gradient {:.3e} > {:.1e})",
-            r.iterations, v.count, v.last_iteration, v.last_orbital_gradient, v.bound
-        );
-    }
-    if let Some(v) = c.non_aufbau_refusals {
-        eprintln!(
-            "UHF: not converged after {} iterations; the density settled but was refused {} \
-             time(s) because the occupied orbitals were not the lowest (last at iteration {}, \
-             first-order energy change {:.3e} Ha, tolerance {:.1e})",
-            r.iterations, v.count, v.last_iteration, v.last_energy_drop, v.tol
-        );
-    }
+    eprintln!(
+        "UHF: not converged after {} iterations; the density settled but the \
+         orbital-gradient veto refused it {} time(s) (last at iteration {}, \
+         gradient {:.3e} > {:.1e})",
+        r.iterations, v.count, v.last_iteration, v.last_orbital_gradient, v.bound
+    );
+}
+
+/// [`note_vetoed_nonconvergence`] for the non-aufbau veto.
+fn note_non_aufbau_nonconvergence(r: &ScfResult) {
+    let Some(v) = r.convergence.and_then(|c| c.non_aufbau_refusals) else {
+        return;
+    };
+    eprintln!(
+        "UHF: not converged after {} iterations; the density settled but was refused {} \
+         time(s) because the occupied orbitals were not the lowest (last at iteration {}, \
+         first-order energy change {:.3e} Ha, tolerance {:.1e})",
+        r.iterations, v.count, v.last_iteration, v.last_energy_drop, v.tol
+    );
 }
 
 /// Convert a non-converged best-effort result into the historical hard error.
@@ -231,6 +233,7 @@ fn err_if_unconverged(r: ScfResult) -> Result<ScfResult, FerricError> {
         Ok(r)
     } else {
         note_vetoed_nonconvergence(&r);
+        note_non_aufbau_nonconvergence(&r);
         Err(FerricError::ScfConvergence {
             iterations: r.iterations,
             last_energy: r.energy,

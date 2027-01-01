@@ -647,6 +647,21 @@ pub(super) fn route_from_meta(meta: RouteMeta) -> Result<DfJkRoute, CheckpointEr
     })
 }
 
+fn refusals_to_meta(refusals: NonAufbauRefusals) -> RefusalsMeta {
+    let NonAufbauRefusals {
+        count,
+        last_iteration,
+        last_energy_drop,
+        tol,
+    } = refusals;
+    RefusalsMeta {
+        count,
+        last_iteration,
+        last_energy_drop,
+        tol,
+    }
+}
+
 fn convergence_to_meta(report: &ConvergenceReport) -> ConvergenceMeta {
     let ConvergenceReport {
         iteration,
@@ -701,20 +716,7 @@ fn convergence_to_meta(report: &ConvergenceReport) -> ConvergenceMeta {
                 bound,
             }
         }),
-        non_aufbau_refusals: non_aufbau_refusals.map(|v| {
-            let NonAufbauRefusals {
-                count,
-                last_iteration,
-                last_energy_drop,
-                tol,
-            } = v;
-            RefusalsMeta {
-                count,
-                last_iteration,
-                last_energy_drop,
-                tol,
-            }
-        }),
+        non_aufbau_refusals: non_aufbau_refusals.map(refusals_to_meta),
         one_step_energy_drop,
     }
 }
