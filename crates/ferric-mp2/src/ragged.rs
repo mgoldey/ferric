@@ -8,6 +8,7 @@ use crate::cutoff::{level_shift, Cutoff, LevelShift, WEIGHT_FLOOR};
 use crate::near_levels::NearLevels;
 use crate::pair_product::{worker_bytes, PairPlan, Parity};
 use crate::ragged_transport::position_map;
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_solve::{pcg_with, CgTrace, CgVectors, LinearOutcome, Residual, Solution};
 use ferric_tensors::store::stream::STREAM_BUFFER_BYTES;
@@ -2651,16 +2652,15 @@ pub(crate) fn ring_worker_bytes(n: usize, no: usize) -> usize {
     3 * 8 * n * n + 2 * no * lists
 }
 
-/// The blocks `each(o)`, `o < n`, of a ring product, on as many workers as the
-/// budget holds at `scratch` bytes each.
+/// The blocks `each(o)`, `o < n`, of a ring product, on the workers of `width`.
 fn ring_blocks(
+    width: WorkerWidth,
     n: usize,
-    scratch: usize,
     each: impl Fn(usize) -> Array2<f64> + Sync + Send,
 ) -> Vec<Array2<f64>> {
     let mut out = vec![Array2::zeros((0, 0)); n];
     let jobs = out.iter_mut().enumerate().collect();
-    crate::pair_product::run(scratch, jobs, |(o, z): (usize, &mut Array2<f64>)| {
+    crate::pair_product::run_at(width, jobs, |(o, z): (usize, &mut Array2<f64>)| {
         *z = each(o);
     });
     out
@@ -2837,7 +2837,8 @@ pub fn ring_product_planned(plan: &RingPlan, y: &[Array2<f64>]) -> Vec<Array2<f6
     // the panel of `y` and the product
     let scratch = plan.triples.iter().flatten();
     let scratch = scratch.map(|t| 8 * (t.cset.len() + t.rows.len()) * t.cols.len());
-    ring_blocks(plan.dims.len(), scratch.max().unwrap_or(0), |o| {
+    let width = WorkerWidth::beside_live(scratch.max().unwrap_or(0), 0, None);
+    ring_blocks(width, plan.dims.len(), |o| {
         let mut acc = Array2::<f64>::zeros(plan.dims[o]);
         for t in &plan.triples[o] {
             accumulate_triple(&mut acc, t, y);
@@ -2882,9 +2883,20 @@ fn accumulate_triple(acc: &mut Array2<f64>, t: &RingTriple, y: &[Array2<f64>]) {
 /// deterministic by construction). The result is NOT pattern-masked here;
 /// callers project with [`apply_pattern`] when required.
 pub fn ring_product(rg: &Ragged, x: &[Array2<f64>], y: &[Array2<f64>]) -> Vec<Array2<f64>> {
-    let order = OrderedPairs::of(rg);
     let scratch = ring_worker_bytes(rg.widest(), rg.occupied().count());
-    ring_blocks(order.refs.len(), scratch, |o| {
+    let width = WorkerWidth::beside_live(scratch, 0, None);
+    ring_product_at(width, rg, x, y)
+}
+
+/// [`ring_product`] on at most the workers of `width`.
+pub(crate) fn ring_product_at(
+    width: WorkerWidth,
+    rg: &Ragged,
+    x: &[Array2<f64>],
+    y: &[Array2<f64>],
+) -> Vec<Array2<f64>> {
+    let order = OrderedPairs::of(rg);
+    ring_blocks(width, order.refs.len(), |o| {
         let out = order.refs[o];
         let mut acc = Array2::<f64>::zeros((out.rows(rg).len(), out.cols(rg).len()));
         // One gathered panel at a time; [`RingPlan`] keeps them all.

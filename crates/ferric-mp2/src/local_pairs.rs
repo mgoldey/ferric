@@ -66,6 +66,7 @@ use crate::ragged::{
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::pool::Reservation as PoolReservation;
 use ferric_core::memory::resolve_budget_bytes;
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -643,15 +644,19 @@ impl PairSystem {
     ) -> Result<PairValues, FerricError> {
         self.check_own(x)?;
         self.check_own(y)?;
-        let _charge = self.admit_ring_product(at.budget_bytes)?;
-        let z = crate::ragged::ring_product(&self.rg, &x.blocks()?, &y.blocks()?);
+        let (_charge, width) = self.admit_ring_product(at.budget_bytes)?;
+        let z = crate::ragged::ring_product_at(width, &self.rg, &x.blocks()?, &y.blocks()?);
         self.fill("x y", at, |(p0, p1), _| Ok(z[p0..p1].to_vec()))
     }
 
     /// Check and debit what [`Self::ring_product`] holds: a copy of each
     /// operand and the product, whatever their tiers, beside the values of
-    /// this system already in memory, and one worker's panels.
-    fn admit_ring_product(&self, budget: Option<usize>) -> Result<PoolReservation, FerricError> {
+    /// this system already in memory, and one worker's panels. Returns the
+    /// workers the budget holds beside the rest.
+    fn admit_ring_product(
+        &self,
+        budget: Option<usize>,
+    ) -> Result<(PoolReservation, WorkerWidth), FerricError> {
         let mut plan = MemoryPlan::resolve(budget, "local pair ring product");
         plan.reserve("pair pattern", self.rg.heap_bytes() / 8, Lifetime::Resident);
         let held = self.live.load(Ordering::Relaxed) / 8;
@@ -667,7 +672,10 @@ impl PairSystem {
         if let Some(pool) = ferric_core::memory::pool::global() {
             plan = plan.with_pool(&pool);
         }
-        plan.commit()
+        let charge = plan.commit()?;
+        let held = plan.peak_bytes().saturating_sub(scratch);
+        let left = plan.budget_bytes().saturating_sub(held);
+        Ok((charge, WorkerWidth::beside(scratch, 0, left)))
     }
 
     /// `P A x` (the module docs' operator).
@@ -1210,6 +1218,35 @@ mod tests {
         let roomy = s.ring_product(&x, &x, under(1 << 30)).unwrap();
         let unset = s.ring_product(&x, &x, DISK).unwrap();
         assert_eq!(roomy.to_dense(None).unwrap(), unset.to_dense(None).unwrap());
+    }
+
+    /// The workers of an admitted ring product are those its budget holds,
+    /// whatever the pool.
+    #[test]
+    fn a_ring_product_runs_on_the_workers_its_budget_holds() {
+        let s = truncated();
+        let scratch = ring_worker_bytes(s.rg.widest(), s.rg.occupied().count());
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(8)
+            .build()
+            .unwrap();
+        // the least budget: the plan with one worker
+        let (mut lo, mut hi) = (0usize, 1usize << 30);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            match s.admit_ring_product(Some(mid)) {
+                Ok(_) => hi = mid,
+                Err(_) => lo = mid,
+            }
+        }
+        for workers in [1, 3] {
+            let budget = hi + (workers - 1) * scratch;
+            let live = pool.install(|| {
+                let (_, width) = s.admit_ring_product(Some(budget)).unwrap();
+                width.live_workers("test", 1000)
+            });
+            assert_eq!(live, workers, "budget {budget}");
+        }
     }
 
     /// The projected operator over the kept elements, built elementwise from

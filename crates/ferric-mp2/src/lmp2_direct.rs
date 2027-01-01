@@ -690,6 +690,9 @@ struct AssemblyBudget {
     /// Without, it decides only how the strips of the occupied gate are built and
     /// where they are.
     gated: bool,
+    /// Without `gated`: refuse pair blocks that, with the least solve, are over
+    /// these bytes. The strips are placed as without it.
+    block_ceiling: Option<usize>,
 }
 
 impl AssemblyBudget {
@@ -697,6 +700,13 @@ impl AssemblyBudget {
         self.gated.then_some(SolveGate {
             budget_bytes: self.bytes,
         })
+    }
+
+    /// The gate of the pair fits and their blocks.
+    fn block_gate(self) -> Option<SolveGate> {
+        let ceiling = self.block_ceiling;
+        self.gate()
+            .or(ceiling.map(|budget_bytes| SolveGate { budget_bytes }))
     }
 }
 
@@ -2841,6 +2851,7 @@ fn ungated_budget(explicit: Option<usize>) -> AssemblyBudget {
     AssemblyBudget {
         bytes: ferric_core::memory::resolve_budget_bytes(explicit),
         gated: false,
+        block_ceiling: None,
     }
 }
 
@@ -2884,6 +2895,48 @@ pub fn assemble_ragged_direct_local_screened(
     )
 }
 
+/// [`assemble_ragged_direct_local_screened`] that refuses, as local MP2's
+/// assembly does, once the pair blocks with the vectors of the least solve are
+/// over the ceiling: what the process pool has left, without a pool the budget.
+/// The strips are placed by `budget_bytes` and refuse nothing. For a caller
+/// whose solve holds at least that much.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn assemble_ragged_direct_local_refusing(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    spaces: &LocalizedSpaces,
+    cut: Cutoff,
+    scale: f64,
+    pair_gate_cal: Option<f64>,
+    dcfg: &DirectConfig,
+    fock_screen: Option<f64>,
+    budget_bytes: Option<usize>,
+) -> Result<(Ragged, usize, DirectStats), FerricError> {
+    let placing = ungated_budget(budget_bytes);
+    let ceiling = ferric_core::memory::pool::global_available_bytes().unwrap_or(placing.bytes);
+    assemble_gated(
+        mol,
+        obs,
+        dfbs,
+        op,
+        spaces,
+        cut,
+        scale,
+        pair_gate_cal,
+        &DirectConfig {
+            exact_gate: true,
+            ..dcfg.clone()
+        },
+        AssemblyBudget {
+            block_ceiling: Some(ceiling),
+            ..placing
+        },
+        fock_screen,
+    )
+}
+
 /// [`assemble_ragged_direct_local_screened`] gated against the memory
 /// budget of the LMP2 solve it feeds, or not ([`AssemblyBudget::gated`]).
 /// `fock_screen = None`: the plain Eq-8 mask.
@@ -2902,7 +2955,7 @@ fn assemble_gated(
     fock_screen: Option<f64>,
 ) -> Result<(Ragged, usize, DirectStats), FerricError> {
     let _timing = ferric_core::timing::Stage::scope("local direct: pairs");
-    let (dcfg, gate) = (&dcfg.under(cut), budget.gate());
+    let (dcfg, gate) = (&dcfg.under(cut), budget.block_gate());
     let mut stats = DirectStats::default();
     // A rank that failed alone after the strip exchange (its strips, its metric
     // blocks) must not leave its peers in the collectives of the fits, nor one that
@@ -4516,6 +4569,7 @@ pub fn amplitude_lmp2_direct_with_virtuals(
         AssemblyBudget {
             bytes: budget_bytes,
             gated: true,
+            block_ceiling: None,
         },
         cfg.fock_screen,
     )?;
@@ -5714,6 +5768,7 @@ mod stage_c_tests {
     const OPEN: AssemblyBudget = AssemblyBudget {
         bytes: usize::MAX,
         gated: false,
+        block_ceiling: None,
     };
 
     /// Stages 1–4 at ε under `dcfg` (gate `cal`, `None` = every pair), with

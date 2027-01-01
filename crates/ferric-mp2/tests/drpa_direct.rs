@@ -15,6 +15,7 @@
 //! the energy loudly. No sweep runs until these pass.
 
 use ferric_core::basis;
+use ferric_core::error::FerricError;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -546,4 +547,44 @@ fn the_strips_of_the_occupied_gate_follow_the_budget() {
             "{said:?}"
         );
     }
+}
+
+/// An assembly over the budget is refused, and so is the canonical reference,
+/// before its factor is built.
+#[test]
+fn the_direct_route_and_its_reference_are_refused_over_budget() {
+    let _pool = ferric_testkit::pool::CleanSlot::acquire();
+    let su = setup("alkane_4.xyz", "6-31g", "cc-pvdz-ri");
+    let run = |compute_reference, eri3_budget_bytes| {
+        let cfg = AmplitudeDrpaConfig {
+            eps: 1e-2,
+            frozen_core: 4,
+            compute_reference,
+            eri3_budget_bytes,
+            ..Default::default()
+        };
+        amplitude_drpa_direct(
+            &su.mol,
+            &su.obs,
+            &su.obs_bs,
+            &su.dfbs,
+            Operator::coulomb(),
+            &su.rhf,
+            &cfg,
+            &DirectConfig::production(),
+        )
+        .map(|(r, _)| r.e_corr)
+    };
+    let refused = |r: Result<f64, FerricError>| match r {
+        Err(e @ FerricError::MemoryExhausted(_)) => e.to_string(),
+        other => panic!("expected a memory refusal, got {other:?}"),
+    };
+    let said = refused(run(false, Some(100_000)));
+    assert!(said.contains("lmp2_direct"), "{said}");
+    // room for the direct solve, not for the reference's n^2 matrices
+    let budget = Some(8_000_000);
+    let e = run(false, budget).unwrap();
+    assert!(e < 0.0);
+    let said = refused(run(true, budget));
+    assert!(said.contains("canonical plasmon"), "{said}");
 }

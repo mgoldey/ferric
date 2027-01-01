@@ -51,6 +51,7 @@ use ndarray::{s, Array2, Array4};
 
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
+use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::pool::Reservation;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -64,7 +65,7 @@ use crate::lmp2_amplitude::{
     localized_spaces_lambda, AmplitudeLmp2Config, LocalizedProblem, VvHv,
     FOCK_SCREEN_KAPPA_DEFAULT,
 };
-use crate::lmp2_direct::{assemble_ragged_direct_local_screened, DirectConfig, DirectStats};
+use crate::lmp2_direct::{assemble_ragged_direct_local_refusing, DirectConfig, DirectStats};
 use crate::local_memory::local_storage_policy;
 use crate::pair_product::{ordered_product, panel_bytes, worker_bytes};
 use crate::ragged::{
@@ -1260,8 +1261,10 @@ pub fn amplitude_drpa_direct_on(
 /// configuration, see `tests/drpa_direct.rs`).
 ///
 /// `cfg.eri3_budget_bytes` decides how the strips of the occupied gate are built and
-/// where they are, and it refuses no assembly. Only the opt-in canonical plasmon
-/// reference (`compute_reference`) builds a global B.
+/// where they are. An assembly over what the process pool has left (without a
+/// pool, over the budget) is refused. Only the opt-in canonical
+/// plasmon reference (`compute_reference`) builds a global B; one that does not fit
+/// is refused before the assembly.
 #[allow(clippy::too_many_arguments)]
 pub fn amplitude_drpa_direct(
     mol: &Molecule,
@@ -1295,9 +1298,13 @@ pub fn amplitude_drpa_direct_with_virtuals(
     cut.validate("amplitude dRPA")?;
     let lambda = lcfg.lambda_boys_spec();
     let spaces = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, lambda)?;
+    if cfg.compute_reference {
+        // refused before the solve, not after it
+        canonical_plasmon_check((spaces.no, spaces.nv, dfbs.nbasis()), cfg.eri3_budget_bytes)?;
+    }
     // B = 2 (ia|jb) on per-occupied sparse strips; the eps mask acts on
     // the scaled integrals inside the assembly, exactly as the global path
-    let (rg, _n_gated, dstats) = assemble_ragged_direct_local_screened(
+    let (rg, _n_gated, dstats) = assemble_ragged_direct_local_refusing(
         mol,
         obs,
         dfbs,
@@ -1567,6 +1574,39 @@ pub fn amplitude_drpa_dense(
     })
 }
 
+/// What [`canonical_plasmon_drpa`] holds, checked against the budget before its
+/// first integral.
+fn canonical_plasmon_check(
+    (no, nv, naux): (usize, usize, usize),
+    budget: Option<usize>,
+) -> Result<(), FerricError> {
+    let n = no.saturating_mul(nv);
+    let nn = n.saturating_mul(n);
+    let mut plan = MemoryPlan::resolve(
+        budget,
+        format!("canonical plasmon dRPA reference (no={no}, nv={nv}, naux={naux})"),
+    );
+    plan.reserve(
+        "RI factor (P|ia), its whitened copy and the metric",
+        naux.saturating_mul(n)
+            .saturating_mul(2)
+            .saturating_add(naux.saturating_mul(naux)),
+        Lifetime::Resident,
+    );
+    plan.reserve("A and B", nn.saturating_mul(2), Lifetime::Resident);
+    // the product (A-B)(A+B), the eigensolver's copy of it, the real
+    // eigenvectors and their complex form
+    plan.reserve(
+        "nonsymmetric eigensolve of (A-B)(A+B)",
+        nn.saturating_mul(5),
+        Lifetime::Transient,
+    );
+    if let Some(pool) = ferric_core::memory::pool::global() {
+        plan = plan.with_pool(&pool);
+    }
+    plan.check()
+}
+
 /// Canonical plasmon-formula dRPA on the EXACTLY semicanonicalized
 /// recomputed Fock: A = D + B, B = 2(ia|jb);
 /// Ω_n² = eig[(A−B)(A+B)]; E = ½(ΣΩ − Tr A).
@@ -1586,6 +1626,7 @@ pub fn canonical_plasmon_drpa(
     use ndarray_linalg::{Eig, Eigh, UPLO};
     let space = rhf.closed_shell_space(mol, cfg.frozen_core)?;
     let (no, nvir) = (space.nocc, space.nvir);
+    canonical_plasmon_check((no, nvir, dfbs.nbasis()), cfg.eri3_budget_bytes)?;
 
     let f_ao = rhf.fock_r();
     let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;

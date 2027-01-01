@@ -28,7 +28,10 @@ the files only.
   refuse a run that does not fit, and `run_drpa` no longer charges the direct
   route for the global RI factor it does not build. The certificates of direct local
   MP2, dRPA, LinLCCD and CCD runs record the maps, the virtual radius among
-  them, and are `not graded` when a map truncates or screens.
+  them, and are `not graded` when a map truncates or screens. Integral-direct
+  `run_drpa` refuses pair blocks the memory budget cannot hold, and the
+  canonical reference of `compute_reference=True` is checked against the budget
+  before it is built.
 - `LocalPairs.ring_product` in Python, and `scripts/local_scaling.py` for
   time, memory and error sweeps over methods, localization schemes and `eps`.
 

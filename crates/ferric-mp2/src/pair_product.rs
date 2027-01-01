@@ -397,8 +397,12 @@ fn union(rg: &Ragged, sources: &[PairRef]) -> (Vec<usize>, usize) {
 /// Run `body` over `jobs` whose workers each hold `scratch` bytes: charged, and
 /// on no more workers than the budget holds. Every job owns its output.
 pub(crate) fn run<J: Send>(scratch: usize, jobs: Vec<J>, body: impl Fn(J) + Sync + Send) {
+    run_at(WorkerWidth::beside_live(scratch, 0, None), jobs, body);
+}
+
+/// [`run`] at a width the caller derived from its own budget.
+pub(crate) fn run_at<J: Send>(width: WorkerWidth, jobs: Vec<J>, body: impl Fn(J) + Sync + Send) {
     const WHAT: &str = "scratch of a pair product";
-    let width = WorkerWidth::beside_live(scratch, 0, None);
     let _charge = width.charge_soft(WHAT, jobs.len());
     width.for_each_tile(WHAT, jobs, body);
 }
