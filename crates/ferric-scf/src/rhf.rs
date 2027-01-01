@@ -1557,6 +1557,13 @@ impl GradientVeto {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Every `(drop, tol)` that [`AufbauVeto::apply`] compared on this thread.
+    static AUFBAU_CHECKS: std::cell::RefCell<Vec<(f64, f64)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Non-aufbau veto on an accepted exit, shared by the RHF and UHF loops, and
 /// the density-averaging step that leaves the state it refused.
 ///
@@ -1570,7 +1577,8 @@ impl GradientVeto {
 ///
 /// The test is the first-order energy change of one aufbau step
 /// ([`crate::result::roothaan_model_drop`]) against
-/// [`crate::result::stationarity_tol`], the same pair the exit warning uses.
+/// [`crate::result::stationarity_tol`] plus
+/// `crate::result::roothaan_drop_rounding`, the same pair the exit warning uses.
 /// It costs one diagonalization per spin and runs only when the gate has
 /// accepted; an exit that passes is bit-identical to one without the veto.
 ///
@@ -1612,6 +1620,8 @@ impl AufbauVeto {
             return Ok(conv_exit);
         }
         let (drop, tol) = drop_and_tol()?;
+        #[cfg(test)]
+        AUFBAU_CHECKS.with(|c| c.borrow_mut().push((drop, tol)));
         // Written so that a NaN drop is not a refusal: it is the energy gate's.
         if !(drop < -tol) {
             return Ok(conv_exit);
@@ -4089,7 +4099,7 @@ impl RhfState {
                 config.density_conv,
                 f.nrows(),
                 crate::result::eps_span(&eps),
-            );
+            ) + crate::result::roothaan_drop_rounding(f, d);
             let drop = crate::result::roothaan_model_drop(&eps, inp.nocc, 2.0, f, d);
             Ok((drop, tol))
         };
@@ -4236,7 +4246,7 @@ impl RhfState {
                     config.density_conv,
                     f.nrows(),
                     crate::result::eps_span(&orb_e),
-                );
+                ) + crate::result::roothaan_drop_rounding(&f, &d);
                 crate::result::warn_if_non_stationary("RHF", drop, tol, ctx.is_root());
             }
         }
@@ -7082,6 +7092,54 @@ mod tests {
         assert_eq!(r.exit, ScfExit::MaxIter);
         assert_eq!(r.density_total.dim(), (prep.nbasis(), prep.nbasis()));
         assert!(r.density_total.iter().all(|v| v.is_finite()));
+    }
+
+    /// At thresholds near rounding, the first-order energy drop of a
+    /// stationary state is a difference of two sums of ~40 Ha and comes out at
+    /// a few 1e-14 Ha, either sign. That is not a non-aufbau state: taking it
+    /// for one restarted DIIS until the iterations ran out (NH3,
+    /// `energy_conv = 1e-14`, drops up to 6.4e-14 Ha). The tolerance is checked
+    /// as well as the refusals, because the sign of the noise is chance.
+    #[test]
+    fn rounding_at_tight_thresholds_is_not_a_non_aufbau_state() {
+        let bs = basis::bundled("cc-pvdz").unwrap();
+        let ctx = ParallelContext::default();
+        let op = Operator::coulomb();
+        for step in 0..4 {
+            let z = 0.10 + 1e-3 * f64::from(step);
+            let xyz = format!(
+                "4\n\nN 0.02 -0.01 {z}\nH 0.01 0.95 -0.28\nH 0.80 -0.49 -0.26\n\
+                 H -0.83 -0.45 -0.30\n"
+            );
+            let mol = Molecule::parse_xyz(&xyz, 0, 1).unwrap();
+            let prep = PreparedBasis::new(&mol, &bs).unwrap();
+            let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+            let c = RhfConfig::default()
+                .with_ri_j_precision(crate::df_j::RiJPrecision::F64)
+                .with_max_iter(200)
+                .with_energy_conv(1e-14)
+                .with_density_conv(1e-12)
+                .with_df_j_aux(crate::options::AuxBasis::parse("cc-pvdz-ri").unwrap())
+                .with_df_k_aux(crate::options::AuxBasis::Off);
+            for unrestricted in [false, true] {
+                AUFBAU_CHECKS.with(|checks| checks.borrow_mut().clear());
+                let res = if unrestricted {
+                    crate::uhf::solve_uhf(&ctx, &mol, &prep, &bounds, &c)
+                } else {
+                    solve_rhf(&ctx, &mol, &prep, op, &bounds, &c)
+                };
+                let checks = AUFBAU_CHECKS.with(|checks| checks.take());
+                let label = format!("z={z} unrestricted={unrestricted}");
+                eprintln!("{label}: (drop, tol) = {checks:?}");
+                assert!(res.is_ok_and(|r| r.converged), "{label}: not converged");
+                assert!(!checks.is_empty(), "{label}: the veto never looked");
+                for (drop, tol) in checks {
+                    assert!(drop >= -tol, "{label}: refused, {drop:.2e} < -{tol:.2e}");
+                    // Above the measured noise, far below any real inversion.
+                    assert!((1e-13..1e-11).contains(&tol), "{label}: tol = {tol:.2e}");
+                }
+            }
+        }
     }
 
     // --- scf_converged: pure-decision tests (ΔP-primary gate with a loose ΔE bound) ---

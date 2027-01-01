@@ -1076,7 +1076,8 @@ fn solve_uhf_impl(
 /// The first-order energy change of one aufbau step from `(d_a, d_b)`, summed
 /// over spins, and the most negative value a stationary exit can show
 /// ([`crate::result::ConvergenceReport::one_step_energy_drop`],
-/// [`crate::result::stationarity_tol`]).
+/// [`crate::result::stationarity_tol`] plus
+/// `crate::result::roothaan_drop_rounding`).
 fn one_step_drop_and_tol(
     inp: &UhfInputs<'_, '_>,
     (f_a, f_b): (&Array2<f64>, &Array2<f64>),
@@ -1092,7 +1093,8 @@ fn one_step_drop_and_tol(
         inp.config.density_conv,
         f_a.nrows(),
         crate::result::eps_span(&ea).max(crate::result::eps_span(&eb)),
-    );
+    ) + crate::result::roothaan_drop_rounding(f_a, d_a)
+        + crate::result::roothaan_drop_rounding(f_b, d_b);
     Ok((drop, tol))
 }
 

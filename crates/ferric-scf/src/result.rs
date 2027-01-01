@@ -308,6 +308,21 @@ pub(crate) fn roothaan_model_drop(
     occ * e[..nocc].iter().sum::<f64>() - (f * d).sum()
 }
 
+/// Floating-point rounding of [`roothaan_model_drop`] for one spin channel:
+/// `n * eps_machine * sum_ij |F_ij D_ij|`.
+///
+/// The drop is the difference of two nearly equal sums, each of the size of
+/// `sum_ij |F_ij D_ij|` (tens of Ha already for NH3), so at a stationary state
+/// what is left is their rounding, of either sign. The eigenvalues carry the
+/// backward error of the symmetric eigensolver, `O(n eps_machine |F|)`, and
+/// the `n^2`-term trace accumulates about `sqrt(n^2) = n` units of rounding.
+/// This is an estimate of that scale, not a worst-case bound. Callers that
+/// compare a drop with [`stationarity_tol`] add it to the tolerance.
+pub(crate) fn roothaan_drop_rounding(f: &ndarray::Array2<f64>, d: &ndarray::Array2<f64>) -> f64 {
+    let magnitude: f64 = f.iter().zip(d).map(|(f, d)| (f * d).abs()).sum();
+    f.nrows() as f64 * f64::EPSILON * magnitude
+}
+
 /// Slack for [`ConvergenceReport::one_step_energy_drop`]: the most negative
 /// drop a stationary converged exit can show.
 ///
@@ -315,7 +330,9 @@ pub(crate) fn roothaan_model_drop(
 /// step, `|dE| <= span(e) * |kappa|_F^2` with `span(e)` the eigenvalue range
 /// of `F`; at a converged exit `|kappa|_F <= n * density_conv`; the energy gate
 /// adds `energy_conv`. Hence `tol = energy_conv + span * (n * density_conv)^2`.
-/// Shared by the solvers' warning and `tests/scf_variational_invariant.rs`.
+/// Shared by the solvers and `tests/scf_variational_invariant.rs`. It has no
+/// floating-point term: the solvers add `roothaan_drop_rounding`, which matters
+/// at thresholds near rounding.
 pub fn stationarity_tol(energy_conv: f64, density_conv: f64, nbasis: usize, span: f64) -> f64 {
     energy_conv + span * (nbasis as f64 * density_conv).powi(2)
 }
