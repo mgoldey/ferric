@@ -21,7 +21,7 @@ use ferric_integrals::operator::Operator;
 use ferric_scf::result::{non_stationary_warnings_on_this_thread, ScfResult};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
-use ferric_scf::uhf::solve_uhf;
+use ferric_scf::uhf::{solve_uhf, solve_uhf_best_effort};
 use ndarray::{array, Array2};
 
 /// Total densities: both electrons on atom A, and one shared pair.
@@ -70,6 +70,15 @@ impl H2 {
     fn uhf(&self, c: &RhfConfig) -> Result<ScfResult, FerricError> {
         let ctx = ParallelContext::default();
         solve_uhf(&ctx, &self.mol, &self.prep, &self.bounds, c)
+    }
+
+    /// RHF or UHF, returning a non-converged state with its report.
+    fn best_effort(&self, unrestricted: bool, c: &RhfConfig) -> ScfResult {
+        if !unrestricted {
+            return self.rhf(c);
+        }
+        let ctx = ParallelContext::default();
+        solve_uhf_best_effort(&ctx, &self.mol, &self.prep, &self.bounds, c, None).unwrap()
     }
 }
 
@@ -150,6 +159,76 @@ fn stability_descent_still_reaches_two_atoms_from_an_ionic_start() {
             "{r} A: converged={} E={:.8}",
             res.converged,
             res.energy
+        );
+    }
+}
+
+/// A run that stops on a refused exit says so: the density and energy criteria
+/// are met there, and the report must not read "all criteria met".
+#[test]
+fn a_refusal_on_the_last_iteration_is_in_the_report() {
+    let sys = H2::new(8.0);
+    for unrestricted in [false, true] {
+        let label = if unrestricted { "UHF" } else { "RHF" };
+        // The refusal comes within a few iterations; stop the run at each.
+        let refused = (2..=12).find_map(|max_iter| {
+            let mut c = H2::config(ionic()).with_max_iter(max_iter);
+            // Both spins start on the same atom, as in RHF.
+            c.uhf_mix_beta_frontier = false;
+            let r = sys.best_effort(unrestricted, &c);
+            let (converged, rep) = (r.converged, r.convergence.expect("a report"));
+            let v = rep.non_aufbau_refusals?;
+            (v.last_iteration == max_iter).then_some((converged, rep, v))
+        });
+        let (converged, rep, v) = refused.unwrap_or_else(|| panic!("{label}: never refused"));
+        assert!(!converged, "{label}");
+        assert_eq!(rep.unmet(), vec!["aufbau_occupation"], "{label}");
+        let text = rep.describe();
+        assert!(!text.contains("all criteria met"), "{label}: {text}");
+        // Moving the pair to the other atom's orbital: -1.29 Ha to first order.
+        assert!(v.count >= 1 && v.last_energy_drop < -0.1, "{label}: {v:?}");
+        assert!(v.tol > 0.0 && v.tol < 1e-3, "{label}: {v:?}");
+    }
+}
+
+/// A TRAH step taken just before a refused exit is never scored: the energies
+/// that follow belong to the averaged density, not to the point it led to.
+///
+/// One DIIS entry makes the first three iterations plain aufbau flips between
+/// the atoms; TRAH then takes iteration 4 with a radius so small that the
+/// density and energy settle, and the veto refuses the state at iteration 5
+/// with that step pending. TRAH is armed throughout, so nothing but the
+/// refusal can drop the prediction.
+#[test]
+fn a_refused_exit_drops_the_pending_trah_step() {
+    use ferric_scf::trah::{TRAH_PREDICTIONS_DISCARDED, TRAH_STEPS_TAKEN};
+    use std::sync::atomic::Ordering::Relaxed;
+    let sys = H2::new(8.0);
+    let mut c = H2::config(ionic())
+        .with_max_iter(12)
+        .with_density_conv(1e-3);
+    c.diis_size = 1;
+    c.uhf_mix_beta_frontier = false;
+    c.trah_trigger = Some(1e6);
+    c.trah.radius0 = 1e-5;
+    c.trah.radius_min = 1e-12;
+    c.trah.predicted_min = 0.0;
+    for unrestricted in [false, true] {
+        let label = if unrestricted { "UHF" } else { "RHF" };
+        let (taken, discarded) = (
+            TRAH_STEPS_TAKEN.load(Relaxed),
+            TRAH_PREDICTIONS_DISCARDED.load(Relaxed),
+        );
+        let r = sys.best_effort(unrestricted, &c);
+        let v = r.convergence.and_then(|rep| rep.non_aufbau_refusals);
+        assert!(v.is_some(), "{label}: the veto never refused");
+        assert!(
+            TRAH_STEPS_TAKEN.load(Relaxed) > taken,
+            "{label}: no TRAH step"
+        );
+        assert!(
+            TRAH_PREDICTIONS_DISCARDED.load(Relaxed) > discarded,
+            "{label}: the pending prediction outlived the refusal"
         );
     }
 }

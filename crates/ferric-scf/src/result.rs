@@ -276,6 +276,10 @@ pub struct ConvergenceReport {
     /// (RHF and UHF orbital-gradient veto, `rhf::GradientVeto`); `None` when
     /// it never fired (always `None` for ROHF, whose F6 guard is separate).
     pub gradient_vetoes: Option<GradientVetoes>,
+    /// Density-settled exits refused because the occupied orbitals were not
+    /// the lowest of their own Fock matrix (RHF and UHF, `rhf::AufbauVeto`);
+    /// `None` when it never fired (always `None` for ROHF).
+    pub non_aufbau_refusals: Option<NonAufbauRefusals>,
     /// First-order energy change of one plain Roothaan step from the
     /// converged density: `Tr[F[D] (D' - D)]` summed over spins, where `D'` is
     /// the aufbau density of the final `F[D]` (RHF: `D' = 2 C_occ C_occᵀ`).
@@ -287,7 +291,9 @@ pub struct ConvergenceReport {
     /// `½ Tr[ΔD G(ΔD)]`. Costs one diagonalization per spin, no Fock build.
     ///
     /// Set at a converged RHF/UHF exit; `None` otherwise, and under MOM,
-    /// Fermi smearing, `fractional_occ` or `irrep_nelec` (non-aufbau by design).
+    /// Fermi smearing, `fractional_occ` or an `irrep_nelec` request, in
+    /// `RhfConfig` or as the argument of `solve_uhf_symmetric` (non-aufbau by
+    /// design).
     /// Report only: nothing reads it back.
     pub one_step_energy_drop: Option<f64>,
 }
@@ -408,6 +414,22 @@ pub struct GradientVetoes {
     pub bound: f64,
 }
 
+/// Running record of the RHF/UHF non-aufbau veto: how many density-settled
+/// exits were refused because filling the lowest orbitals of the final Fock
+/// matrix lowers the energy to first order, and the most recent one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NonAufbauRefusals {
+    /// Number of refused exits so far.
+    pub count: usize,
+    /// Iteration of the most recent refusal.
+    pub last_iteration: usize,
+    /// First-order energy change (Ha, negative) of one aufbau step at the most
+    /// recent refusal; defined as [`ConvergenceReport::one_step_energy_drop`].
+    pub last_energy_drop: f64,
+    /// The refusal was for a drop below `-tol`.
+    pub tol: f64,
+}
+
 /// A record that ADIIS/EDIIS stalled and the run restarted on plain Pulay DIIS:
 /// the density stopped moving while the commutator was still above the
 /// energy-to-Pulay crossover, so the density-based gate was refused.
@@ -427,8 +449,9 @@ pub struct DiisFallback {
 impl ConvergenceReport {
     /// Names of the gate criteria this report does NOT satisfy, in gate order
     /// (`dp_rms`, `dp_max`, `dE`, then `err_max` when the ADIIS/EDIIS commutator
-    /// veto refused THIS iteration's exit); empty when all are met. NaN signals
-    /// count as unmet.
+    /// veto refused THIS iteration's exit, `orbital_gradient` when the gradient
+    /// veto did, `aufbau_occupation` when the non-aufbau veto did); empty when
+    /// all are met. NaN signals count as unmet.
     pub fn unmet(&self) -> Vec<&'static str> {
         let mut u = Vec::new();
         if !(self.dp_rms < self.density_conv) {
@@ -452,7 +475,26 @@ impl ConvergenceReport {
         {
             u.push("orbital_gradient");
         }
+        if self
+            .non_aufbau_refusals
+            .is_some_and(|v| v.last_iteration == self.iteration)
+        {
+            u.push("aufbau_occupation");
+        }
         u
+    }
+
+    /// What [`Self::describe`] says of the refused non-aufbau exits.
+    fn non_aufbau_note(&self) -> String {
+        match self.non_aufbau_refusals {
+            Some(v) => format!(
+                "; occupied orbitals not the lowest: density-settled exit refused {} time(s), \
+                 last at iteration {} where filling the lowest changes the energy by {:.3e} Ha \
+                 to first order (tolerance {:.1e})",
+                v.count, v.last_iteration, v.last_energy_drop, v.tol
+            ),
+            None => String::new(),
+        }
     }
 
     /// One-line human description: iteration, each signal against its
@@ -500,7 +542,7 @@ impl ConvergenceReport {
         };
         format!(
             "iteration {}: dp_rms={:.3e} (need < {:.1e}), dp_max={:.3e} ({}), \
-             dE={:.3e} (need < {:.1e}), DIIS err_max={:.3e}; {}{}{}{}",
+             dE={:.3e} (need < {:.1e}), DIIS err_max={:.3e}; {}{}{}{}{}",
             self.iteration,
             self.dp_rms,
             self.density_conv,
@@ -512,7 +554,8 @@ impl ConvergenceReport {
             verdict,
             floor_note,
             fallback_note,
-            veto_note
+            veto_note,
+            self.non_aufbau_note()
         )
     }
 }
@@ -806,7 +849,7 @@ mod tests {
 
 #[cfg(test)]
 mod convergence_report_tests {
-    use super::{ConvergenceReport, DiisFallback};
+    use super::{ConvergenceReport, DiisFallback, NonAufbauRefusals};
 
     fn rep(de: f64, dp_rms: f64, dp_max: f64) -> ConvergenceReport {
         ConvergenceReport {
@@ -821,6 +864,7 @@ mod convergence_report_tests {
             de_noise_floor: None,
             diis_fallback: None,
             gradient_vetoes: None,
+            non_aufbau_refusals: None,
             one_step_energy_drop: None,
         }
     }
@@ -947,5 +991,31 @@ mod convergence_report_tests {
         });
         assert!(r.unmet().is_empty());
         assert!(r.describe().contains("restarted on Pulay DIIS"));
+    }
+
+    #[test]
+    fn unmet_and_describe_name_the_occupation_when_the_non_aufbau_veto_refused_this_exit() {
+        let mut r = rep(1e-12, 1e-10, 1e-10);
+        let refusal = NonAufbauRefusals {
+            count: 2,
+            last_iteration: r.iteration,
+            last_energy_drop: -0.7,
+            tol: 1e-6,
+        };
+        r.non_aufbau_refusals = Some(refusal);
+        assert_eq!(r.unmet(), vec!["aufbau_occupation"]);
+        let d = r.describe();
+        assert!(!d.contains("all criteria met"), "{d}");
+        assert!(
+            d.contains("refused 2 time(s)") && d.contains("-7.000e-1 Ha") && d.contains("1.0e-6"),
+            "{d}"
+        );
+        // A refusal at an EARLIER iteration is a note, not an unmet criterion.
+        r.non_aufbau_refusals = Some(NonAufbauRefusals {
+            last_iteration: r.iteration - 1,
+            ..refusal
+        });
+        assert!(r.unmet().is_empty());
+        assert!(r.describe().contains("occupied orbitals not the lowest"));
     }
 }

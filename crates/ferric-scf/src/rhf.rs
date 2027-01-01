@@ -1444,6 +1444,8 @@ fn veto_stalled_energy_diis(
 /// Whether the converged occupation is the aufbau state of the final Fock
 /// matrix by construction: false under MOM, Fermi smearing, `fractional_occ`
 /// and `irrep_nelec`, where `ConvergenceReport::one_step_energy_drop` is `None`.
+/// The per-spin `irrep_nelec` of `solve_uhf_symmetric` is not in the config:
+/// `UhfInputs::aufbau_by_design` adds it.
 pub(crate) fn aufbau_by_design(config: &RhfConfig) -> bool {
     !config.mom_enabled()
         && !config.smearing_sigma.is_some_and(|s| s > 0.0)
@@ -1588,7 +1590,7 @@ std::thread_local! {
 /// sides of the averaged density, whose Fock matrix belongs to neither end.
 #[derive(Debug, Default)]
 pub(crate) struct AufbauVeto {
-    count: usize,
+    record: Option<crate::result::NonAufbauRefusals>,
     stage: AveragingStage,
 }
 
@@ -1607,7 +1609,8 @@ enum AveragingStage {
 
 impl AufbauVeto {
     /// Returns the exit to take. `drop_and_tol` is evaluated only on an
-    /// accepted exit.
+    /// accepted exit. `report` (this iteration's, already built) gets the
+    /// updated record of a refusal.
     pub(crate) fn apply(
         &mut self,
         conv_exit: Option<ScfExit>,
@@ -1615,6 +1618,7 @@ impl AufbauVeto {
         iter: usize,
         label: &str,
         announce: bool,
+        report: &mut Option<crate::result::ConvergenceReport>,
     ) -> Result<Option<ScfExit>, FerricError> {
         if conv_exit != Some(ScfExit::Converged) {
             return Ok(conv_exit);
@@ -1626,9 +1630,18 @@ impl AufbauVeto {
         if !(drop < -tol) {
             return Ok(conv_exit);
         }
-        self.count += 1;
+        let count = self.record.map_or(0, |r| r.count) + 1;
+        self.record = Some(crate::result::NonAufbauRefusals {
+            count,
+            last_iteration: iter,
+            last_energy_drop: drop,
+            tol,
+        });
+        if let Some(rep) = report.as_mut() {
+            rep.non_aufbau_refusals = self.record;
+        }
         self.stage = AveragingStage::Average;
-        if announce && self.count == 1 {
+        if announce && count == 1 {
             eprintln!(
                 "{label}: density and energy have stopped changing at iteration {iter} but the \
                  occupied orbitals are not the lowest ones (filling those lowers the energy by \
@@ -1639,8 +1652,7 @@ impl AufbauVeto {
         }
         if scf_trace() {
             eprintln!(
-                "{label} iter={iter}: non-aufbau veto #{}, drop={drop:.3e} (tol {tol:.1e})",
-                self.count
+                "{label} iter={iter}: non-aufbau veto #{count}, drop={drop:.3e} (tol {tol:.1e})"
             );
         }
         Ok(None)
@@ -1649,11 +1661,29 @@ impl AufbauVeto {
     /// Whether this iteration's orbital update must be the plain DIIS-loop step
     /// (no second-order step, no level shift): the averaging step itself, or
     /// the one that starts from the averaged, non-idempotent density.
-    pub(crate) fn plain_step(&self) -> bool {
+    fn plain_step(&self) -> bool {
         matches!(
             self.stage,
             AveragingStage::Average | AveragingStage::LeaveAverage
         )
+    }
+
+    /// The running record, for the next iteration's report.
+    pub(crate) fn record(&self) -> Option<crate::result::NonAufbauRefusals> {
+        self.record
+    }
+
+    /// Whether the loop skips the second-order step this iteration (see
+    /// `plain_step`). Skipping it is a hand-off to DIIS, so a TRAH step still
+    /// waiting for its ρ is dropped with its undo state, as at any other
+    /// hand-off ([`crate::driver::TrahLoop::arm`]): the averaged density is
+    /// not the point that step led to, and its energy must not score it.
+    pub(crate) fn skip_second_order<U>(&self, trah: &mut crate::driver::TrahLoop<U>) -> bool {
+        let plain = self.plain_step();
+        if plain {
+            trah.arm(false);
+        }
+        plain
     }
 
     /// Advance to the next stage at an orbital update, calling `reset_diis`
@@ -2867,7 +2897,7 @@ fn solve_rhf_impl(
                 "TRAH-ITER-TRACE: iter={iter} E={energy:.12} |D|={dnorm:.12} err_max={err_max:.3e}"
             );
         }
-        if !st.aufbau_veto.plain_step()
+        if !st.aufbau_veto.skip_second_order(&mut st.trah)
             && st.second_order_step(&inp, &mut jk, iter, energy, err_max)?
         {
             continue;
@@ -4050,6 +4080,7 @@ impl RhfState {
             ),
             diis_fallback: self.diis_fallback,
             gradient_vetoes: self.grad_veto.record(),
+            non_aufbau_refusals: self.aufbau_veto.record(),
             one_step_energy_drop: None,
         });
 
@@ -4103,8 +4134,14 @@ impl RhfState {
             let drop = crate::result::roothaan_model_drop(&eps, inp.nocc, 2.0, f, d);
             Ok((drop, tol))
         };
-        self.aufbau_veto
-            .apply(conv_exit, drop_and_tol, iter, "RHF", inp.ctx.is_root())
+        self.aufbau_veto.apply(
+            conv_exit,
+            drop_and_tol,
+            iter,
+            "RHF",
+            inp.ctx.is_root(),
+            &mut self.last_report,
+        )
     }
 
     /// The convergence and ladder decision.
@@ -7140,6 +7177,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A TRAH step pending when the non-aufbau veto refuses the exit is never
+    /// scored against a later energy: the prediction and its undo state go.
+    #[test]
+    fn a_refused_exit_drops_the_pending_trah_prediction() {
+        let config = RhfConfig {
+            trah_trigger: Some(1e-2),
+            ..RhfConfig::default()
+        };
+        let mut trah = crate::driver::TrahLoop::<()>::new(&config);
+        let step = crate::trah::TrahStep {
+            kappa: vec![0.1],
+            norm: 0.1,
+            level_shift: -1.0,
+            alpha: 1.0,
+            predicted: -1e-3,
+            predicted_cheap: -1e-3,
+            predicted_residual: 0.0,
+            on_boundary: false,
+            shift_iterations: 1,
+        };
+        trah.state.as_mut().unwrap().record_step(-1.0, &step);
+        trah.undo = Some(());
+        trah.engaged = true;
+
+        let mut veto = AufbauVeto::default();
+        assert!(!veto.skip_second_order(&mut trah));
+        assert!(trah.state.as_ref().unwrap().has_pending());
+        let exit = Some(ScfExit::Converged);
+        let refused = veto.apply(exit, || Ok((-0.7, 1e-6)), 5, "RHF", false, &mut None);
+        assert_eq!(refused.unwrap(), None);
+        assert!(veto.skip_second_order(&mut trah));
+        assert!(trah.undo.is_none() && !trah.engaged);
+        // Armed again later: nothing is left to score.
+        assert!(trah.arm(true).runs);
+        assert!(trah.assess(-1.5, 8, |_| {}).is_none());
     }
 
     // --- scf_converged: pure-decision tests (ΔP-primary gate with a loose ΔE bound) ---

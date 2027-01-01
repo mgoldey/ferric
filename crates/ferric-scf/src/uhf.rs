@@ -201,17 +201,28 @@ fn virtual_level_shift_terms(
 }
 
 /// The error variant carries no text: say why a run whose density settled
-/// still failed (the orbital-gradient veto refused it), when it did.
+/// still failed (the orbital-gradient or the non-aufbau veto refused it), when
+/// it did.
 fn note_vetoed_nonconvergence(r: &ScfResult) {
-    let Some(v) = r.convergence.and_then(|c| c.gradient_vetoes) else {
+    let Some(c) = r.convergence else {
         return;
     };
-    eprintln!(
-        "UHF: not converged after {} iterations; the density settled but the \
-         orbital-gradient veto refused it {} time(s) (last at iteration {}, \
-         gradient {:.3e} > {:.1e})",
-        r.iterations, v.count, v.last_iteration, v.last_orbital_gradient, v.bound
-    );
+    if let Some(v) = c.gradient_vetoes {
+        eprintln!(
+            "UHF: not converged after {} iterations; the density settled but the \
+             orbital-gradient veto refused it {} time(s) (last at iteration {}, \
+             gradient {:.3e} > {:.1e})",
+            r.iterations, v.count, v.last_iteration, v.last_orbital_gradient, v.bound
+        );
+    }
+    if let Some(v) = c.non_aufbau_refusals {
+        eprintln!(
+            "UHF: not converged after {} iterations; the density settled but was refused {} \
+             time(s) because the occupied orbitals were not the lowest (last at iteration {}, \
+             first-order energy change {:.3e} Ha, tolerance {:.1e})",
+            r.iterations, v.count, v.last_iteration, v.last_energy_drop, v.tol
+        );
+    }
 }
 
 /// Convert a non-converged best-effort result into the historical hard error.
@@ -1062,7 +1073,7 @@ fn solve_uhf_impl(
             return st.converged(&inp, &xc, &mut jk, (energy, iter, swapped));
         }
         st.mon.note_energy(energy);
-        if !st.aufbau_veto.plain_step() {
+        if !st.aufbau_veto.skip_second_order(&mut st.trah) {
             match st.second_order_step(&inp, &xc, &mut jk, (iter, energy, err_max))? {
                 UhfStep::Continue => continue,
                 UhfStep::Diis => {}
@@ -1268,6 +1279,17 @@ struct UhfInputs<'r, 'e> {
     pluggable_k_kind: Option<KBuilderKind>,
     /// The builders that produced the energy, for the analytic gradient.
     df_jk_route: Option<crate::result::DfJkRoute>,
+}
+
+impl UhfInputs<'_, '_> {
+    /// [`crate::rhf::aufbau_by_design`], and no per-spin irrep occupations were
+    /// requested: `solve_uhf_symmetric` takes those beside the config, and
+    /// they may leave an orbital below an occupied one of another irrep empty.
+    fn aufbau_by_design(&self) -> bool {
+        crate::rhf::aufbau_by_design(self.config)
+            && !self.diag.0.has_irrep_request()
+            && !self.diag.1.has_irrep_request()
+    }
 }
 
 /// The convergence and ladder decision of one UHF iteration.
@@ -1548,6 +1570,7 @@ impl UhfState {
             // UHF reads no `diis_flavor`: it always runs Pulay.
             diis_fallback: None,
             gradient_vetoes: self.exit_gate.record(),
+            non_aufbau_refusals: self.aufbau_veto.record(),
             one_step_energy_drop: None,
         });
 
@@ -1579,9 +1602,10 @@ impl UhfState {
     }
 
     /// [`crate::rhf::AufbauVeto::apply`] on this iteration's Fock matrices and
-    /// densities. Not under the degenerate-flip pin, whose Kohn-Sham state is
-    /// non-aufbau by construction (see `FlipPin`), nor for a degenerate swap,
-    /// which has its own acceptance test.
+    /// densities. Not where the occupation is non-aufbau by choice
+    /// ([`UhfInputs::aufbau_by_design`]), not under the degenerate-flip pin,
+    /// whose Kohn-Sham state is non-aufbau by construction (see `FlipPin`), nor
+    /// for a degenerate swap, which has its own acceptance test.
     fn veto_non_aufbau(
         &mut self,
         inp: &UhfInputs<'_, '_>,
@@ -1589,7 +1613,7 @@ impl UhfState {
         iter: usize,
         swapped: bool,
     ) -> Result<Option<ScfExit>, FerricError> {
-        if !crate::rhf::aufbau_by_design(inp.config) || self.exit_gate.pinned() || swapped {
+        if !inp.aufbau_by_design() || self.exit_gate.pinned() || swapped {
             return Ok(conv_exit);
         }
         let (f, d) = ((&self.f_a, &self.f_b), (&self.d_a, &self.d_b));
@@ -1599,6 +1623,7 @@ impl UhfState {
             iter,
             "UHF",
             inp.ctx.is_root(),
+            &mut self.last_report,
         )
     }
 
@@ -1719,7 +1744,7 @@ impl UhfState {
         // MEASURED not to lower E, see `FlipPin`): the one-step model drop
         // is its inverted gap, not a stationarity defect. Its
         // stationarity is the gate's: ΔP/ΔE plus the gradient veto.
-        if crate::rhf::aufbau_by_design(config) && !exit_gate.pinned() {
+        if inp.aufbau_by_design() && !exit_gate.pinned() {
             let (drop, tol) = one_step_drop_and_tol(inp, (&f_a, &f_b), (&d_a, &d_b))?;
             if let Some(rep) = last_report.as_mut() {
                 rep.one_step_energy_drop = Some(drop);

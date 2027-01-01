@@ -1139,6 +1139,8 @@ the files only.
   RHF energy, with only a printed warning. Such a state is now refused; the SCF restarts from the average of
   the two densities it was alternating between, and reports non-convergence if that does not help. Runs that used
   to finish with the "not a stationary point" warning may now report that they did not converge.
+  The convergence report counts the refusals and names `aufbau_occupation` as the unmet criterion. Occupations the
+  caller chose (MOM, smearing, fractional occupation, `irrep_nelec`, also per spin) are not checked.
 - **CAS-CI and CASSCF return the lowest root of their `(n_alpha, n_beta)`
   sector.** The CI solve started from the lowest determinant only and could
   converge to a higher state of that determinant's symmetry without a sign of
