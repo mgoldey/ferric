@@ -44,11 +44,16 @@
 //! * PySCF `eomee_ccsd_singlet` on like-for-like DF integrals (water and
 //!   C2H4), `scripts/validation/gen_eom_ccsd.py`.
 //!
-//! Right eigenvectors only: no left vectors, so no oscillator strengths or
-//! EOM properties. Singlets only (no triplets, no spin flip). Closed-shell
-//! RHF reference only.
+//! With [`EomCcsdConfig::properties`] the Lambda equations, the left
+//! eigenvectors and the ground-to-excited transition dipoles are solved too
+//! ([`crate::eom_ccsd_props`]). Singlets only (no triplets, no spin flip).
+//! Closed-shell RHF reference only.
 
 use crate::ccsd_closed_shell::{aux_store, LadderRoute};
+use crate::eom_ccsd_props::{
+    property_vectors, transition_properties, DipoleInputs, EomCcsdProperties, RightRoots,
+    PROPERTY_PAD,
+};
 use crate::CcResult;
 
 /// Plan label of the EOM Davidson subspace and its products.
@@ -97,6 +102,10 @@ pub struct EomCcsdConfig {
     /// Resident-bytes ceiling for the EOM tensors (`None`: resolved by
     /// [`ferric_core::memory::resolve_budget_bytes`]).
     pub memory_budget_bytes: Option<usize>,
+    /// Also solve the Lambda equations and the left eigenvectors and report
+    /// transition dipoles and oscillator strengths
+    /// ([`EomCcsdResult::properties`]).
+    pub properties: bool,
 }
 
 impl Default for EomCcsdConfig {
@@ -107,6 +116,7 @@ impl Default for EomCcsdConfig {
             max_iter: 100,
             max_space: None,
             memory_budget_bytes: None,
+            properties: false,
         }
     }
 }
@@ -132,6 +142,9 @@ pub struct EomCcsdResult {
     pub products: usize,
     /// The particle-particle ladder route the products took.
     pub ladder_route: LadderRoute,
+    /// Transition properties, when [`EomCcsdConfig::properties`] asked for
+    /// them.
+    pub properties: Option<EomCcsdProperties>,
 }
 
 /// The dimensions the EOM memory plan depends on.
@@ -176,6 +189,18 @@ impl EomShape {
 /// the budget then holds and packs on no more than those, so the core count
 /// refuses nothing.
 pub fn eom_memory_plan(shape: EomShape, route: LadderRoute, budget_bytes: usize) -> MemoryPlan {
+    eom_memory_plan_holding(shape, route, budget_bytes, 0)
+}
+
+/// [`eom_memory_plan`] that also keeps `extra_elems` f64 resident beside the
+/// operator (the transition properties' vectors; none when they are off), so
+/// that the route and the ladder block are chosen with them in.
+fn eom_memory_plan_holding(
+    shape: EomShape,
+    route: LadderRoute,
+    budget_bytes: usize,
+    extra_elems: usize,
+) -> MemoryPlan {
     let EomShape {
         no,
         nv,
@@ -241,6 +266,13 @@ pub fn eom_memory_plan(shape: EomShape, route: LadderRoute, budget_bytes: usize)
         plan.reserve(
             "(ae|bf) packed ladder rows",
             packed_w_elems(nv),
+            Lifetime::Resident,
+        );
+    }
+    if extra_elems > 0 {
+        plan.reserve(
+            "transition properties: root vectors and Lambda Krylov basis",
+            extra_elems,
             Lifetime::Resident,
         );
     }
@@ -321,18 +353,23 @@ fn admit_ladder_workers(
 /// packing row for each of its jobs (so that the block leaves every worker
 /// room, and never reads their number); an error naming the plan when even
 /// block 1 does not with one row.
-fn choose_route(shape: EomShape, budget: usize) -> Result<(LadderRoute, MemoryPlan), FerricError> {
-    let dense = eom_memory_plan(shape, LadderRoute::Dense, budget);
+fn choose_route(
+    shape: EomShape,
+    extra_elems: usize,
+    budget: usize,
+) -> Result<(LadderRoute, MemoryPlan), FerricError> {
+    let plan_for = |route| eom_memory_plan_holding(shape, route, budget, extra_elems);
+    let dense = plan_for(LadderRoute::Dense);
     if dense.check().is_ok() {
         return Ok((LadderRoute::Dense, dense));
     }
     let block = ferric_core::memory::plan::widest_fitting(shape.nv, |block| {
         let route = LadderRoute::Ri { block };
-        let mut plan = eom_memory_plan(shape, route, budget);
+        let mut plan = plan_for(route);
         reserve_product(&mut plan, shape, route, usize::MAX);
         plan.check().is_ok()
     });
-    let plan = eom_memory_plan(shape, LadderRoute::Ri { block }, budget);
+    let plan = plan_for(LadderRoute::Ri { block });
     plan.check()?;
     Ok((LadderRoute::Ri { block }, plan))
 }
@@ -341,6 +378,7 @@ fn choose_route(shape: EomShape, budget: usize) -> Result<(LadderRoute, MemoryPl
 /// `live` bytes.
 fn choose_run_route(
     shape: EomShape,
+    extra_elems: usize,
     explicit: Option<usize>,
     live: usize,
 ) -> Result<(LadderRoute, MemoryPlan), FerricError> {
@@ -350,11 +388,11 @@ fn choose_run_route(
         live,
         &|pin: Option<&(LadderRoute, MemoryPlan)>, bytes| match pin {
             Some(&(route, _)) => {
-                let plan = eom_memory_plan(shape, route, bytes);
+                let plan = eom_memory_plan_holding(shape, route, bytes, extra_elems);
                 plan.check()?;
                 Ok((route, plan))
             }
-            None => choose_route(shape, bytes),
+            None => choose_route(shape, extra_elems, bytes),
         },
         &|p| (crate::ccsd_closed_shell::describe_route(p.0), None),
     )
@@ -397,7 +435,7 @@ pub(crate) fn perm(x: &ArrayD<f64>, axes: &[usize]) -> ArrayD<f64> {
 }
 
 /// `t2 + fac/2 · (t1_ia r1_jb + t1_jb r1_ia)` (PySCF `_make_tau`).
-fn make_tau(
+pub(crate) fn make_tau(
     t2: &ArrayD<f64>,
     t1: &ArrayD<f64>,
     r1: &ArrayD<f64>,
@@ -419,18 +457,18 @@ pub(crate) fn theta_of(x: &ArrayD<f64>) -> ArrayD<f64> {
 /// `oooo[i,j,k,l] = (ij|kl)`, `ovoo[i,a,j,k] = (ia|jk)`, `ovov = (ia|jb)`,
 /// `oovv[i,j,a,b] = (ij|ab)`, `ovvo[i,a,b,j] = (ia|bj)`, `ovvv[i,a,b,c] =
 /// (ia|bc)`; the ladder holds the packed `(ae|bf)` or the RI factor `B_vv`.
-struct Blocks {
-    oooo: ArrayD<f64>,
-    ovoo: ArrayD<f64>,
-    ovov: ArrayD<f64>,
-    oovv: ArrayD<f64>,
-    ovvo: ArrayD<f64>,
-    ovvv: ArrayD<f64>,
-    ladder: Ladder,
+pub(crate) struct Blocks {
+    pub(crate) oooo: ArrayD<f64>,
+    pub(crate) ovoo: ArrayD<f64>,
+    pub(crate) ovov: ArrayD<f64>,
+    pub(crate) oovv: ArrayD<f64>,
+    pub(crate) ovvo: ArrayD<f64>,
+    pub(crate) ovvv: ArrayD<f64>,
+    pub(crate) ladder: Ladder,
 }
 
 /// The particle-particle ladder `Z_ijab = Σ_ef τ_ijef (ae|bf)`.
-enum Ladder {
+pub(crate) enum Ladder {
     /// The pair-packed rows of `(ae|bf)` ([`packed_vacbd`]).
     Dense(Array2<f64>),
     /// `B^P_ae`, the `a`-panel width and the workers that may pack at once.
@@ -443,7 +481,7 @@ enum Ladder {
 
 impl Ladder {
     /// `tau` has the pair symmetry `tau_ijef = tau_jife`.
-    fn apply(&self, tau: &ArrayD<f64>) -> Result<ArrayD<f64>, FerricError> {
+    pub(crate) fn apply(&self, tau: &ArrayD<f64>) -> Result<ArrayD<f64>, FerricError> {
         match self {
             Ladder::Dense(rows) => packed_dense_ladder(rows, tau, None),
             Ladder::Ri {
@@ -496,16 +534,16 @@ fn build_blocks(
 // ------------------------------------------------------- EE intermediates
 
 /// Spin-adapted EE intermediates (PySCF `_IMDS.make_ee` names).
-struct Imds {
-    f_oo: ArrayD<f64>,
-    f_vv: ArrayD<f64>,
-    fov: ArrayD<f64>,
-    w_oooo: ArrayD<f64>,
-    w_ovoo: ArrayD<f64>,
-    w_ovvo: ArrayD<f64>,
-    w_ovvo_x: ArrayD<f64>,
-    w_ooov: ArrayD<f64>,
-    w_vovv: ArrayD<f64>,
+pub(crate) struct Imds {
+    pub(crate) f_oo: ArrayD<f64>,
+    pub(crate) f_vv: ArrayD<f64>,
+    pub(crate) fov: ArrayD<f64>,
+    pub(crate) w_oooo: ArrayD<f64>,
+    pub(crate) w_ovoo: ArrayD<f64>,
+    pub(crate) w_ovvo: ArrayD<f64>,
+    pub(crate) w_ovvo_x: ArrayD<f64>,
+    pub(crate) w_ooov: ArrayD<f64>,
+    pub(crate) w_vovv: ArrayD<f64>,
 }
 
 fn diag_matrix(e: &[f64]) -> ArrayD<f64> {
@@ -727,19 +765,41 @@ pub(crate) fn unpack(
 
 // ------------------------------------------------------------- operator
 
+/// The system and amplitudes an [`EomCcsdOperator`] is built from.
+pub(crate) struct OperatorInputs<'a> {
+    mol: &'a Molecule,
+    obs: &'a PreparedBasis,
+    dfbs: &'a PreparedBasis,
+    op: Operator,
+    rhf: &'a ScfResult,
+    t1: &'a Array2<f64>,
+    t2: &'a Array4<f64>,
+    frozen_core: usize,
+}
+
+/// What the memory plan of an [`EomCcsdOperator`] has to leave room for.
+pub(crate) struct SolveRoom {
+    n_roots: usize,
+    max_space: Option<usize>,
+    memory_budget_bytes: Option<usize>,
+    /// Packed vectors the caller holds beside the operator (the transition
+    /// properties' roots and Krylov basis).
+    extra_vectors: usize,
+}
+
 /// The packed singlet operator `H̄ − E_CC` for one set of amplitudes.
 pub struct EomCcsdOperator {
-    no: usize,
-    nv: usize,
-    t1: ArrayD<f64>,
-    t2: ArrayD<f64>,
-    blocks: Blocks,
-    imds: Imds,
-    route: LadderRoute,
+    pub(crate) no: usize,
+    pub(crate) nv: usize,
+    pub(crate) t1: ArrayD<f64>,
+    pub(crate) t2: ArrayD<f64>,
+    pub(crate) blocks: Blocks,
+    pub(crate) imds: Imds,
+    pub(crate) route: LadderRoute,
     /// Where the Davidson subspace lives (the plan's decision).
-    davidson_tier: Tier,
+    pub(crate) davidson_tier: Tier,
     // Holds the plan's debit against the global pool while the tensors live.
-    _charge: ferric_core::memory::pool::Reservation,
+    pub(crate) _charge: ferric_core::memory::pool::Reservation,
 }
 
 impl EomCcsdOperator {
@@ -766,6 +826,48 @@ impl EomCcsdOperator {
         max_space: Option<usize>,
         memory_budget_bytes: Option<usize>,
     ) -> Result<Self, FerricError> {
+        Self::new_holding(
+            &OperatorInputs {
+                mol,
+                obs,
+                dfbs,
+                op,
+                rhf,
+                t1,
+                t2,
+                frozen_core,
+            },
+            &SolveRoom {
+                n_roots,
+                max_space,
+                memory_budget_bytes,
+                extra_vectors: 0,
+            },
+        )
+    }
+
+    /// [`Self::new`] with a plan that also charges the caller's
+    /// [`SolveRoom::extra_vectors`].
+    pub(crate) fn new_holding(
+        inputs: &OperatorInputs<'_>,
+        room: &SolveRoom,
+    ) -> Result<Self, FerricError> {
+        let &OperatorInputs {
+            mol,
+            obs,
+            dfbs,
+            op,
+            rhf,
+            t1,
+            t2,
+            frozen_core,
+        } = inputs;
+        let &SolveRoom {
+            n_roots,
+            max_space,
+            memory_budget_bytes,
+            extra_vectors,
+        } = room;
         if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
             return Err(FerricError::General(
                 "EOM-CCSD singlets need a closed-shell RHF reference".into(),
@@ -801,7 +903,8 @@ impl EomCcsdOperator {
         if let Some(p) = &pool {
             budget = budget.min(p.available_bytes());
         }
-        let (route, mut plan) = choose_run_route(shape, memory_budget_bytes, budget)?;
+        let extra_elems = extra_vectors.saturating_mul(dim);
+        let (route, mut plan) = choose_run_route(shape, extra_elems, memory_budget_bytes, budget)?;
         if let Some(p) = pool {
             plan = plan.with_pool(&p);
         }
@@ -1008,18 +1111,24 @@ pub fn eom_ccsd_singlets(
             "EOM-CCSD: n_roots must be at least 1".into(),
         ));
     }
-    let opr = EomCcsdOperator::new(
-        mol,
-        obs,
-        dfbs,
-        op,
-        rhf,
-        t1,
-        &cc.t2,
-        frozen_core,
-        cfg.n_roots,
-        cfg.max_space,
-        cfg.memory_budget_bytes,
+    let (n_solve, extra_vectors) = roots_to_solve(cfg);
+    let opr = EomCcsdOperator::new_holding(
+        &OperatorInputs {
+            mol,
+            obs,
+            dfbs,
+            op,
+            rhf,
+            t1,
+            t2: &cc.t2,
+            frozen_core,
+        },
+        &SolveRoom {
+            n_roots: n_solve,
+            max_space: cfg.max_space,
+            memory_budget_bytes: cfg.memory_budget_bytes,
+            extra_vectors,
+        },
     )?;
     let diag = opr.diagonal();
     let settings = DavidsonSettings {
@@ -1029,30 +1138,114 @@ pub fn eom_ccsd_singlets(
     };
     let mut op = vector_by_vector(|x| opr.apply(x));
     let tier = opr.davidson_tier();
-    let sol = match davidson_nonsymmetric(&mut op, &diag, cfg.n_roots, &settings, tier)? {
+    let sol = match davidson_nonsymmetric(&mut op, &diag, n_solve, &settings, tier)? {
         Outcome::Converged(pairs, _) => pairs,
         Outcome::Unconverged(u) => return Err(unconverged("EOM", u)),
     };
-    let mut r1s = Vec::new();
-    let mut r2s = Vec::new();
-    let mut weights = Vec::new();
-    for x in &sol.vectors {
-        let (r1, r2) = opr.split(ArrayView1::from(x));
-        let (w, scale) = spin_norm(&r1, &r2);
-        r1s.push(r1 * scale);
-        r2s.push(r2 * scale);
-        weights.push(w);
-    }
+    let mut roots = reported_vectors(&opr, &sol.vectors);
+    let n_report = cfg.n_roots.min(sol.eigenvalues.len());
+    let properties = cfg
+        .properties
+        .then(|| {
+            let right = RightRoots {
+                w: &sol.eigenvalues,
+                right: &sol.vectors,
+                scales: &roots.scales,
+                n_report,
+            };
+            properties_stage(mol, obs, rhf, frozen_core, &opr, &right, &settings)
+        })
+        .transpose()?;
+    roots.r1.truncate(n_report);
+    roots.r2.truncate(n_report);
+    roots.singles_weight.truncate(n_report);
+    let (mut excitation_energies, mut residuals) = (sol.eigenvalues, sol.residuals);
+    excitation_energies.truncate(n_report);
+    residuals.truncate(n_report);
     Ok(EomCcsdResult {
-        excitation_energies: sol.eigenvalues,
-        r1: r1s,
-        r2: r2s,
-        singles_weight: weights,
-        residuals: sol.residuals,
+        excitation_energies,
+        r1: roots.r1,
+        r2: roots.r2,
+        singles_weight: roots.singles_weight,
+        residuals,
         iterations: sol.iterations,
         products: sol.products,
         ladder_route: opr.ladder_route(),
+        properties,
     })
+}
+
+/// `(roots to solve, extra packed vectors to charge)`. With properties a few
+/// more roots are solved: a degenerate set cut by `n_roots` has to be complete
+/// to be biorthonormalised.
+fn roots_to_solve(cfg: &EomCcsdConfig) -> (usize, usize) {
+    if !cfg.properties {
+        return (cfg.n_roots, 0);
+    }
+    let n = cfg.n_roots.saturating_add(PROPERTY_PAD);
+    (n, property_vectors(n))
+}
+
+/// The right vectors split and scaled to unit norm, with their singles
+/// weights and the scale of each.
+struct ReportedVectors {
+    r1: Vec<Array2<f64>>,
+    r2: Vec<Array4<f64>>,
+    singles_weight: Vec<f64>,
+    scales: Vec<f64>,
+}
+
+fn reported_vectors(opr: &EomCcsdOperator, vectors: &[Vec<f64>]) -> ReportedVectors {
+    let mut out = ReportedVectors {
+        r1: Vec::new(),
+        r2: Vec::new(),
+        singles_weight: Vec::new(),
+        scales: Vec::new(),
+    };
+    for x in vectors {
+        let (r1, r2) = opr.split(ArrayView1::from(x));
+        let (w, scale) = spin_norm(&r1, &r2);
+        out.r1.push(r1 * scale);
+        out.r2.push(r2 * scale);
+        out.singles_weight.push(w);
+        out.scales.push(scale);
+    }
+    out
+}
+
+/// The nuclear dipole about the origin. Effective charges: under an ECP the
+/// orbitals hold the valence electrons only.
+fn nuclear_dipole(mol: &Molecule) -> [f64; 3] {
+    let mut nuclear = [0.0; 3];
+    for atom in &mol.atoms {
+        for (v, r) in nuclear.iter_mut().zip([atom.x, atom.y, atom.zpos]) {
+            *v += f64::from(atom.effective_z()) * r;
+        }
+    }
+    nuclear
+}
+
+/// The transition properties of the solved right `roots`, over the orbitals of
+/// `rhf` that `opr` was built on.
+fn properties_stage(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    rhf: &ScfResult,
+    frozen_core: usize,
+    opr: &EomCcsdOperator,
+    roots: &RightRoots<'_>,
+    settings: &DavidsonSettings,
+) -> Result<EomCcsdProperties, FerricError> {
+    let orbitals = crate::helpers::closed_shell_space(mol, rhf, frozen_core)?;
+    let (c_occ, c_vir) = orbitals.active_blocks(rhf.mos_r())?;
+    let inputs = DipoleInputs {
+        obs,
+        c_core: rhf.mos_r().slice(s![.., ..frozen_core]).to_owned(),
+        c_occ,
+        c_vir,
+        nuclear: nuclear_dipole(mol),
+    };
+    transition_properties(opr, roots, settings, &inputs)
 }
 
 /// `apply` to each vector of a block in turn, as the solver's operator. It copies
@@ -1103,5 +1296,54 @@ pub fn eom_ccsd_certificate(
             format!("integral-direct VVVV ladder, block {block}"),
         ),
         LadderRoute::Dense => c,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The shape of the review case: five solved roots (one asked plus the
+    /// property padding), 63 Davidson columns.
+    fn padded_shape() -> EomShape {
+        let (no, nv) = (5, 100);
+        let settings = DavidsonSettings::default();
+        let n_roots = 1 + PROPERTY_PAD;
+        EomShape {
+            no,
+            nv,
+            nbas: 105,
+            naux: 300,
+            n_roots,
+            max_space: nonsymmetric_space_floor(&settings, n_roots, packed_len(no, nv)),
+        }
+    }
+
+    /// Planning only: the dense plan (780.3 MB) fits 800 MB without the
+    /// property vectors and does not with them (846.7 MB), so the RI ladder
+    /// has to be chosen; zero property vectors leave the plan unchanged.
+    #[test]
+    fn route_choice_counts_the_property_storage() {
+        let shape = padded_shape();
+        assert_eq!(shape.max_space, 63);
+        let budget = 800_000_000;
+        let extra = property_vectors(shape.n_roots) * shape.dim();
+        let peak = |route, extra| eom_memory_plan_holding(shape, route, budget, extra).peak_bytes();
+        assert!(peak(LadderRoute::Dense, 0) <= budget);
+        assert!(peak(LadderRoute::Dense, extra) > budget);
+        assert_eq!(
+            peak(LadderRoute::Dense, 0),
+            eom_memory_plan(shape, LadderRoute::Dense, budget).peak_bytes()
+        );
+
+        let (without, _) = choose_route(shape, 0, budget).unwrap();
+        assert_eq!(without, LadderRoute::Dense);
+        let (route, plan) = choose_route(shape, extra, budget).unwrap();
+        assert!(matches!(route, LadderRoute::Ri { .. }), "{route:?}");
+        assert!(plan.peak_bytes() <= budget);
+
+        // The pinned-route check of a run charges them as well.
+        let (pinned, _) = choose_run_route(shape, extra, Some(budget), budget).unwrap();
+        assert!(matches!(pinned, LadderRoute::Ri { .. }), "{pinned:?}");
     }
 }

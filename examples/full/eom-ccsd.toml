@@ -154,10 +154,11 @@ ladder = "auto"  # particle-particle ladder: auto | dense | ri
 # fno_retained: frozen natural orbitals: keep the fewest MP2 natural virtuals holding this fraction of the virtual occupation, add DeltaMP2 (1 = all); not read here: ccsd and ccsd(t) only
 
 [eom]
-n_roots = 5      # lowest singlet excitations
-conv_tol = 1e-6  # Davidson residual norm per root
-max_iter = 100   # Davidson iterations
-max_space = 63   # subspace columns before a collapse: max(g + 10 n_roots, 50), g = max(2 n_roots, n_roots + 8)
+n_roots = 5         # lowest singlet excitations
+conv_tol = 1e-6     # Davidson residual norm per root
+max_iter = 100      # Davidson iterations
+max_space = 63      # subspace columns before a collapse: max(g + 10 n_roots, 50), g = max(2 n_roots, n_roots + 8)
+properties = false  # also report transition dipoles and oscillator strengths (CCSD Lambda and left eigenvectors)
 
 [memory]
 storage = "auto"  # tensor storage: auto | memory | disk | recompute

@@ -747,6 +747,7 @@ fn keys() -> Vec<Key> {
         key!("eom", "conv_tol", "Davidson residual norm per root", |_| v(eom0().conv_tol)),
         key!("eom", "max_iter", "Davidson iterations", |_| v(eom0().max_iter)),
         key!("eom", "max_space", "subspace columns before a collapse: max(g + 10 n_roots, 50), g = max(2 n_roots, n_roots + 8)", |_| n("63")),
+        key!("eom", "properties", "also report transition dipoles and oscillator strengths (CCSD Lambda and left eigenvectors)", |_| v(eom0().properties)),
         // ---- [adc2]
         key!("adc2", "n_roots", "lowest singlet excitations", |_| v(adc0().n_roots)),
         key!("adc2", "conv_tol", "Davidson residual norm per root", |_| v(adc0().conv_tol)),

@@ -2442,6 +2442,9 @@ pub struct EomCfg {
     /// Davidson subspace size before a collapse. Default
     /// `max(n_guess + 10·n_roots, 50)`.
     pub max_space: Option<usize>,
+    /// Also report transition dipoles and oscillator strengths (CCSD Lambda
+    /// and left eigenvectors). Default false.
+    pub properties: Option<bool>,
 }
 
 impl EomCfg {
@@ -2473,6 +2476,7 @@ impl EomCfg {
             max_iter,
             max_space: self.max_space,
             memory_budget_bytes,
+            properties: self.properties.unwrap_or(d.properties),
         })
     }
 }

@@ -1823,10 +1823,12 @@
     "eom-ccsd": {
       "book": [
         "book/src/16-coupled-cluster/04-eom-ccsd.md#eom-ccsd-equations",
-        "book/src/16-coupled-cluster/04-eom-ccsd.md#eom-ccsd-product"
+        "book/src/16-coupled-cluster/04-eom-ccsd.md#eom-ccsd-product",
+        "book/src/16-coupled-cluster/04-eom-ccsd.md#eom-ccsd-properties"
       ],
       "scripts": [
-        "scripts/cc_ccsd_eom_brute_force_sympy.py"
+        "scripts/cc_ccsd_eom_brute_force_sympy.py",
+        "scripts/eom_ccsd_properties_sympy.py"
       ]
     },
     "u-ri-mp2-gradient": {
