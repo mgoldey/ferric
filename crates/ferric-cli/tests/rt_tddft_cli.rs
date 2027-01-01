@@ -4,6 +4,10 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+#[path = "support/cli_bin.rs"]
+mod cli_bin;
+use cli_bin::ferric_cli_bin;
+
 /// A fresh directory for one test's input and outputs.
 fn scratch(tag: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("rt_tddft_{tag}"));
@@ -19,7 +23,7 @@ fn run(dir: &std::path::Path, extra: &str) -> std::process::Output {
          [method]\nkind = \"rt-tddft\"\n{extra}"
     );
     std::fs::write(dir.join("in.toml"), input).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_ferric"))
+    Command::new(ferric_cli_bin())
         .arg("in.toml")
         .current_dir(dir)
         .env("OPENBLAS_NUM_THREADS", "1")
@@ -41,6 +45,13 @@ fn a_kick_run_writes_the_series_and_the_spectrum() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(stdout.contains("Absorption along the kick"), "{stdout}");
+    let (_, certificate) = stdout
+        .rsplit_once("\ncertificate\n")
+        .expect("a certificate");
+    assert!(
+        certificate.contains("dt = 0.2 au, 100 steps"),
+        "{certificate}"
+    );
     let series = std::fs::read_to_string(dir.join("t.csv")).unwrap();
     assert_eq!(series.lines().count(), 102);
     let spectrum = std::fs::read_to_string(dir.join("s.csv")).unwrap();

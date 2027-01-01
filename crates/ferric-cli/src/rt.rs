@@ -8,9 +8,9 @@ use crate::methods::PostScf;
 use ferric_core::basis::BasisSet;
 use ferric_core::parallel::ParallelContext;
 use ferric_rt::{
-    check_spectrum_settings, default_damping, run_rt, spectrum_peaks, uniform_omegas,
-    ExternalField, Pulse, PulseSettings, RtConfig, RtResult, SpectrumPoint, DEFAULT_N_OMEGA,
-    DEFAULT_OMEGA_MAX,
+    check_spectrum_settings, default_damping, rt_certificate, run_rt, spectrum_peaks,
+    uniform_omegas, ExternalField, Pulse, PulseSettings, RtConfig, RtResult, SpectrumPoint,
+    DEFAULT_N_OMEGA, DEFAULT_OMEGA_MAX,
 };
 use ferric_scf::PreparedSystem;
 use serde::Deserialize;
@@ -244,9 +244,10 @@ pub(crate) fn run_rt_arm(run: PostScf<'_>) -> Result<(), CliError> {
     if let Some((path, points)) = cfg.spectrum_csv.as_deref().zip(spectrum.as_deref()) {
         write(path, &spectrum_csv(points))?;
     }
+    let certificate = crate::print_certificate(&rt_certificate(run.cert, &rt));
     if let Some(rl) = ferric_scf::runlog::log() {
         rl.result(
-            run.cfg.method.kind.as_str(),
+            "rt-tddft",
             run.result.energy,
             serde_json::json!({
                 "energy_is": "scf_reference_only",
@@ -256,6 +257,7 @@ pub(crate) fn run_rt_arm(run: PostScf<'_>) -> Result<(), CliError> {
                 "dipole": r.dipole,
                 "electronic_energy": r.energy,
                 "midpoint_builds": r.midpoint_builds,
+                "certificate": certificate,
             }),
         );
     }

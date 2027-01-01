@@ -100,6 +100,10 @@ ENERGY = {
         '[tddft]\nxc = "PBE"\n',
         _correlated("run_tddft", functional="PBE", method="tddft"),
     ),
+    "rt-tddft": (
+        "[rt]\nn_steps = 2\n",
+        lambda mol, bs: ferric.run_rt_tddft(mol, bs, n_steps=2),
+    ),
     "casscf": (CAS, _scf("run_casscf", 4, (2, 2))),
     "nevpt2": (CAS, _scf("run_nevpt2", 4, (2, 2))),
     "opmp3": ("", _scf("run_opmp3")),

@@ -9,12 +9,14 @@
 //! Derivation: `book/src/19-tddft/09-real-time.md`; proof:
 //! `scripts/rt_tddft_sympy.py`.
 
+mod certificate;
 mod field;
 mod hamiltonian;
 mod propagate;
 mod run;
 mod spectrum;
 
+pub use certificate::rt_certificate;
 pub use field::{ExternalField, Pulse, PulseSettings, DEFAULT_KICK_STRENGTH};
 pub use hamiltonian::{check_functional, Evaluation, Hamiltonian, MeanField};
 pub use propagate::{propagator_apply, Propagator, Step};

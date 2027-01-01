@@ -8,8 +8,8 @@ use crate::system::prepare;
 use ferric_core::certificate::Certificate;
 use ferric_core::parallel::ParallelContext;
 use ferric_rt::{
-    default_damping, run_rt, uniform_omegas, ExternalField, Pulse, PulseSettings, RtConfig,
-    RtResult, DEFAULT_N_OMEGA, DEFAULT_OMEGA_MAX,
+    default_damping, rt_certificate, run_rt, uniform_omegas, ExternalField, Pulse, PulseSettings,
+    RtConfig, RtResult, DEFAULT_N_OMEGA, DEFAULT_OMEGA_MAX,
 };
 use numpy::{PyArray1, PyArray2};
 use pyo3::types::PyDict;
@@ -299,19 +299,12 @@ pub(crate) fn run_rt_tddft(
         })
         .map_err(make_err)?;
     let reference = reference_certificate(sys.mol(), &scf, &cfg, &basis_set.inner);
-    let certificate_data = Certificate::for_method_kind("rt-tddft")
-        .with_build(ferric_core::certificate::BuildStamp::new(
+    let certificate_data =
+        rt_certificate(&reference, &rt).with_build(ferric_core::certificate::BuildStamp::new(
             ferric_build_info::VERSION,
             ferric_build_info::COMMIT,
             ferric_build_info::DIRTY,
-        ))
-        .with_approximation(
-            "integrator",
-            "second-order Magnus, self-consistent midpoint",
-        )
-        .with_approximation("time-step", format!("dt = {dt} au, {n_steps} steps"))
-        .with_approximation("exchange", "exact four-centre J and K")
-        .with_reference(&reference);
+        ));
     Ok(PyRtResult {
         scf_energy: scf.energy,
         rt: r,
