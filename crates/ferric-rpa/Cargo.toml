@@ -4,7 +4,8 @@ version = "0.1.0"
 license.workspace = true
 edition.workspace = true
 description = "RPA correlation energies and response properties for ferric"
-exclude = ["/tests"]
+# data/ comes from a downloaded table with no recorded licence; only that example reads it.
+exclude = ["/tests", "/data", "/examples/run_h2o_ao_rpa.rs"]
 readme.workspace = true
 repository.workspace = true
 homepage.workspace = true
