@@ -397,13 +397,36 @@ fn union(rg: &Ragged, sources: &[PairRef]) -> (Vec<usize>, usize) {
 /// Run `body` over `jobs` whose workers each hold `scratch` bytes: charged, and
 /// on no more workers than the budget holds. Every job owns its output.
 pub(crate) fn run<J: Send>(scratch: usize, jobs: Vec<J>, body: impl Fn(J) + Sync + Send) {
-    run_at(WorkerWidth::beside_live(scratch, 0, None), jobs, body);
+    run_within(scratch, None, jobs, body);
+}
+
+/// [`run`] with the workers the budget `explicit` (else the resolved one) and
+/// the process pool leave room for.
+pub(crate) fn run_within<J: Send>(
+    scratch: usize,
+    explicit: Option<usize>,
+    jobs: Vec<J>,
+    body: impl Fn(J) + Sync + Send,
+) {
+    run_at(WorkerWidth::beside_live(scratch, 0, explicit), jobs, body);
 }
 
 /// [`run`] at a width the caller derived from its own budget.
 pub(crate) fn run_at<J: Send>(width: WorkerWidth, jobs: Vec<J>, body: impl Fn(J) + Sync + Send) {
     const WHAT: &str = "scratch of a pair product";
     let _charge = width.charge_soft(WHAT, jobs.len());
+    width.for_each_tile(WHAT, jobs, body);
+}
+
+/// [`run_at`] for a caller whose plan holds one worker already: the others are
+/// charged, so that each is counted once.
+pub(crate) fn run_charged<J: Send>(
+    width: WorkerWidth,
+    jobs: Vec<J>,
+    body: impl Fn(J) + Sync + Send,
+) {
+    const WHAT: &str = "scratch of a pair product";
+    let _charge = width.charge_others(WHAT, width.live_workers(WHAT, jobs.len()));
     width.for_each_tile(WHAT, jobs, body);
 }
 
@@ -826,5 +849,23 @@ mod tests {
             let n = pb.da.len();
             assert_eq!(of(p), if n == nv { 0 } else { 8 * n * n });
         }
+    }
+
+    /// A caller that holds one worker's charge is charged the others only: the
+    /// ledger then has each admitted worker once.
+    #[test]
+    fn a_caller_charged_worker_is_not_charged_twice() {
+        use ferric_core::memory::pool::{global, install_global, reserve_global, MemoryPool};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        install_global(MemoryPool::with_capacity_bytes(300));
+        let _first = reserve_global("one worker", 100).unwrap();
+        let width = WorkerWidth::beside(100, 0, 300);
+        let live = width.live_workers("test", 3);
+        let seen = std::sync::Mutex::new(Vec::new());
+        run_charged(width, vec![(); 3], |()| {
+            let held = global().map_or(0, |p| p.outstanding_bytes());
+            seen.lock().unwrap().push(held);
+        });
+        assert_eq!(*seen.lock().unwrap(), vec![100 * live; 3]);
     }
 }

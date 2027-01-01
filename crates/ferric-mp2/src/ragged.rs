@@ -2656,13 +2656,16 @@ pub(crate) fn ring_worker_bytes(n: usize, no: usize) -> usize {
 fn ring_blocks(
     width: WorkerWidth,
     n: usize,
+    first_charged: bool,
     each: impl Fn(usize) -> Array2<f64> + Sync + Send,
 ) -> Vec<Array2<f64>> {
     let mut out = vec![Array2::zeros((0, 0)); n];
     let jobs = out.iter_mut().enumerate().collect();
-    crate::pair_product::run_at(width, jobs, |(o, z): (usize, &mut Array2<f64>)| {
-        *z = each(o);
-    });
+    let body = |(o, z): (usize, &mut Array2<f64>)| *z = each(o);
+    match first_charged {
+        true => crate::pair_product::run_charged(width, jobs, body),
+        false => crate::pair_product::run_at(width, jobs, body),
+    }
     out
 }
 
@@ -2838,7 +2841,7 @@ pub fn ring_product_planned(plan: &RingPlan, y: &[Array2<f64>]) -> Vec<Array2<f6
     let scratch = plan.triples.iter().flatten();
     let scratch = scratch.map(|t| 8 * (t.cset.len() + t.rows.len()) * t.cols.len());
     let width = WorkerWidth::beside_live(scratch.max().unwrap_or(0), 0, None);
-    ring_blocks(width, plan.dims.len(), |o| {
+    ring_blocks(width, plan.dims.len(), false, |o| {
         let mut acc = Array2::<f64>::zeros(plan.dims[o]);
         for t in &plan.triples[o] {
             accumulate_triple(&mut acc, t, y);
@@ -2885,18 +2888,29 @@ fn accumulate_triple(acc: &mut Array2<f64>, t: &RingTriple, y: &[Array2<f64>]) {
 pub fn ring_product(rg: &Ragged, x: &[Array2<f64>], y: &[Array2<f64>]) -> Vec<Array2<f64>> {
     let scratch = ring_worker_bytes(rg.widest(), rg.occupied().count());
     let width = WorkerWidth::beside_live(scratch, 0, None);
-    ring_product_at(width, rg, x, y)
+    ring_product_blocks(width, false, rg, x, y)
 }
 
-/// [`ring_product`] on at most the workers of `width`.
+/// [`ring_product`] on at most the workers of `width`, for a caller that has
+/// charged the pool with one worker already.
 pub(crate) fn ring_product_at(
     width: WorkerWidth,
     rg: &Ragged,
     x: &[Array2<f64>],
     y: &[Array2<f64>],
 ) -> Vec<Array2<f64>> {
+    ring_product_blocks(width, true, rg, x, y)
+}
+
+fn ring_product_blocks(
+    width: WorkerWidth,
+    first_charged: bool,
+    rg: &Ragged,
+    x: &[Array2<f64>],
+    y: &[Array2<f64>],
+) -> Vec<Array2<f64>> {
     let order = OrderedPairs::of(rg);
-    ring_blocks(width, order.refs.len(), |o| {
+    ring_blocks(width, order.refs.len(), first_charged, |o| {
         let out = order.refs[o];
         let mut acc = Array2::<f64>::zeros((out.rows(rg).len(), out.cols(rg).len()));
         // One gathered panel at a time; [`RingPlan`] keeps them all.

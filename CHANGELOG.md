@@ -34,6 +34,11 @@ the files only.
   `run_drpa` refuses pair blocks the memory budget cannot hold, and the
   canonical reference of `compute_reference=True` is checked against the budget
   before it is built.
+- The direct local routes are held to the memory budget more closely: direct
+  LinLCCD refuses a run whose solve does not fit, the ladder workers stay within
+  the run's budget, the integral blocks kept while the pair fits run are taken
+  from the fitting scratch, and `run_drpa`'s `memory_budget_gb` bounds its pair
+  blocks also inside a larger pool.
 - The particle-particle factors of direct local CCD and direct local LinLCCD go
   to scratch disk when the memory budget does not hold them, with the same
   energy. `local["pp_factors"]` says where they were.

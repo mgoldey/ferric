@@ -173,8 +173,14 @@ impl HhSources {
     /// `(ik|jl) = Σ_P B_P,ik B_P,jl` of each listed entry, in the order of the
     /// list. `col_of[i·no + k]` is the column of `b` that holds `(ik|`, or
     /// `usize::MAX` for a column that is zero. One `(no, no)` product per
-    /// stored pair.
-    pub fn gram(&self, rg: &Ragged, b: ArrayView2<'_, f64>, col_of: &[usize]) -> Vec<f64> {
+    /// stored pair, on the workers `budget` (`None` auto-resolves) holds.
+    pub fn gram(
+        &self,
+        rg: &Ragged,
+        b: ArrayView2<'_, f64>,
+        col_of: &[usize],
+        budget: Option<usize>,
+    ) -> Vec<f64> {
         let ordered = rg.ordered();
         let no = col_of.len().isqrt();
         let columns = |i: usize| {
@@ -190,7 +196,7 @@ impl HhSources {
         let runs = self.per_pair_mut(&mut values);
         let jobs: Vec<_> = runs.into_iter().enumerate().collect();
         let scratch = Self::gram_worker_bytes(b.nrows(), no);
-        crate::pair_product::run(scratch, jobs, |(p, run)| {
+        crate::pair_product::run_within(scratch, budget, jobs, |(p, run)| {
             if run.is_empty() {
                 return;
             }
@@ -212,6 +218,18 @@ pub enum HoleHole<'a> {
     Gram(&'a OoGram),
     /// One coefficient per entry of the list, in its order.
     Listed(&'a HhSources, &'a [f64]),
+}
+
+/// The two ladders of one application, and the budget their workers share.
+#[derive(Clone, Copy)]
+pub struct LadderOperator<'a> {
+    /// `None` for no hole-hole ladder.
+    pub hole_hole: Option<HoleHole<'a>>,
+    /// The particle-particle factors.
+    pub pp: &'a PpSource<'a>,
+    /// The run's memory budget (`None` auto-resolves), which the workers, each
+    /// holding its pair's `(ac|bd)`, stay within beside what the pool has.
+    pub memory_budget_bytes: Option<usize>,
 }
 
 /// pp-ladder source.
@@ -416,29 +434,34 @@ pub fn apply_ladders_into(
     r: &mut [Array2<f64>],
     flops: &mut u64,
 ) -> Result<(), FerricError> {
-    let hh = oo.map(HoleHole::Gram);
-    apply_ladders_hh_into(rg, t, hh, pp, first, r, flops)
+    let ladders = LadderOperator {
+        hole_hole: oo.map(HoleHole::Gram),
+        pp,
+        memory_budget_bytes: None,
+    };
+    apply_ladder_operator_into(rg, t, &ladders, first, r, flops)
 }
 
-/// [`apply_ladders_into`] with either kind of hole-hole coefficients.
+/// [`apply_ladders_into`] with either kind of hole-hole coefficients, under the
+/// operator's memory budget.
 ///
 /// # Errors
 ///
 /// A read of the fitted factors.
-pub fn apply_ladders_hh_into(
+pub fn apply_ladder_operator_into(
     rg: &Ragged,
     t: &[Array2<f64>],
-    hh: Option<HoleHole<'_>>,
-    pp: &PpSource<'_>,
+    ladders: &LadderOperator<'_>,
     first: usize,
     r: &mut [Array2<f64>],
     flops: &mut u64,
 ) -> Result<(), FerricError> {
+    let pp = ladders.pp;
     let ladder = Ladder {
         rg,
         sources: rg.ordered(),
         t,
-        hh,
+        hh: ladders.hole_hole,
         pp,
     };
     let range = first..first + r.len();
@@ -455,7 +478,8 @@ pub fn apply_ladders_hh_into(
             .into_iter()
             .filter_map(|p| Some((p, slots[p - first].take()?)))
             .collect();
-        crate::pair_product::run(scratch, jobs, |(p, (out, count))| {
+        let budget = ladders.memory_budget_bytes;
+        crate::pair_product::run_within(scratch, budget, jobs, |(p, (out, count))| {
             *count = ladder.pair(p, batch, out);
         });
     })?;
@@ -543,7 +567,12 @@ mod tests {
     fn ladder(rg: &Ragged, t: &[Array2<f64>], hh: HoleHole<'_>) -> Vec<Array2<f64>> {
         let mut r: Vec<_> = t.iter().map(|t| Array2::zeros(t.dim())).collect();
         let mut flops = 0;
-        apply_ladders_hh_into(rg, t, Some(hh), &PpSource::None, 0, &mut r, &mut flops).unwrap();
+        let ladders = LadderOperator {
+            hole_hole: Some(hh),
+            pp: &PpSource::None,
+            memory_budget_bytes: None,
+        };
+        apply_ladder_operator_into(rg, t, &ladders, 0, &mut r, &mut flops).unwrap();
         r
     }
 
@@ -602,7 +631,7 @@ mod tests {
             }
         }
         let b = Array2::from_shape_fn((naux, ncols), |(p, c)| noise((p * 1000 + c) as u64 + 9));
-        let got = list.gram(&rg, b.view(), &col_of);
+        let got = list.gram(&rg, b.view(), &col_of, None);
         for (p, pb) in rg.pairs.iter().enumerate() {
             for (&x, &s) in list.run(&got, p).iter().zip(list.of_pair(p)) {
                 let src = ordered[s as usize];

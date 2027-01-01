@@ -116,6 +116,10 @@ pub struct AmplitudeDrpaConfig {
     /// Memory budget (bytes) for the blocked 3-index MO transform, forwarded
     /// to the LMP2 assembly and the canonical reference; `None` auto-sizes.
     pub eri3_budget_bytes: Option<usize>,
+    /// A ceiling on what the direct route's pair blocks and least solve may
+    /// take, beside what the process pool has free: the caller's total budget
+    /// when it may be smaller than the pool it joins. `None` leaves the pool.
+    pub memory_ceiling_bytes: Option<usize>,
     /// Integral-free pair gate (see `lmp2_amplitude`); gated pairs are
     /// never assembled in the ragged path.
     pub pair_gate_cal: Option<f64>,
@@ -207,6 +211,7 @@ impl Default for AmplitudeDrpaConfig {
             fp_rtol: 1e-12,
             fp_max_iter: 500,
             eri3_budget_bytes: None,
+            memory_ceiling_bytes: None,
             pair_gate_cal: None,
             compute_reference: false,
             diis: None,
@@ -1306,7 +1311,11 @@ pub fn amplitude_drpa_direct_with_virtuals(
         &spaces,
         (cut, 2.0, cfg.pair_gate_cal),
         dcfg,
-        (cfg.fock_screen, cfg.eri3_budget_bytes),
+        (
+            cfg.fock_screen,
+            cfg.eri3_budget_bytes,
+            cfg.memory_ceiling_bytes,
+        ),
     )?;
     let solve = riccati_masked_solve(&rg, &spaces.f_oo, cfg, true)?;
     let e_corr = solve.e_corr;
@@ -1587,11 +1596,16 @@ fn canonical_plasmon_check(
         format!("canonical plasmon dRPA reference (no={no}, nv={nv}, naux={naux})"),
     );
     plan.reserve(
-        "RI factor (P|ia), its whitened copy and the metric",
+        "RI factor (P|ia), its whitened copy, the metric and its inverse root",
         naux.saturating_mul(n)
-            .saturating_mul(2)
-            .saturating_add(naux.saturating_mul(naux)),
+            .saturating_add(naux.saturating_mul(naux))
+            .saturating_mul(2),
         Lifetime::Resident,
+    );
+    plan.reserve(
+        "factorization workspace of the metric",
+        naux.saturating_mul(naux),
+        Lifetime::Transient,
     );
     plan.reserve("A and B", nn.saturating_mul(2), Lifetime::Resident);
     // the product (A-B)(A+B), the eigensolver's copy of it, the real

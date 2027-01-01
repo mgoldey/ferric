@@ -9004,10 +9004,11 @@ def run_ccd(
     default ``aux_radius``, ``virt_radius``, ``ao_tail`` and ``schwarz_skip``
     stay active at ``eps=0``. ``switch_ratio``,
     ``fock_screen``, ``lambda_boys``, ``localization`` and
-    ``compute_reference`` as in ``run_linlccd``. ``integral_direct=True``
-    never forms the global 3-index tensors: each pair's integrals are fitted
-    within ``aux_radius`` (Bohr) and the maps of direct local MP2
-    (``virt_radius``, ``ao_tail``) apply.
+    ``compute_reference`` as in ``run_linlccd``. With ``integral_direct=True``
+    the correlation solve forms no global 3-index tensor: each pair's integrals
+    are fitted within ``aux_radius`` (Bohr) and the maps of direct local MP2
+    (``virt_radius``, ``ao_tail``) apply. ``compute_reference=True`` still
+    builds the global RI tensors of the canonical CCD.
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.

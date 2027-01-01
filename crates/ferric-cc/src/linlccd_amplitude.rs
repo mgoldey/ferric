@@ -62,7 +62,7 @@ use ferric_scf::ScfResult;
 use crate::linlccd::LadderVariant;
 use ferric_mo::mo_transform::{dressed_setup_elems, whitened_oo_vv, AoSetup};
 use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
-use ferric_mp2::ladders::{apply_ladders_into, PpSource};
+use ferric_mp2::ladders::{apply_ladder_operator_into, HoleHole, LadderOperator, PpSource};
 use ferric_mp2::lmp2_amplitude::{
     assemble_basis, assemble_ragged_direct_aux, checked_vvhv, localized_spaces_lambda,
     AmplitudeLmp2Config, LocalizedSpaces, VvHv, FOCK_SCREEN_KAPPA_DEFAULT,
@@ -77,7 +77,9 @@ use ferric_mp2::local_memory::{
     LocalRoute, LocalShapes,
 };
 use ferric_mp2::pair_product::{check_system, PairProduct, Parity};
-use ferric_mp2::ragged::{kept_fraction, pcg_place, solve_bytes_at, solve_ragged_into, Ragged};
+use ferric_mp2::ragged::{
+    kept_fraction, pcg_place, solve_bytes_at, solve_least_bytes, solve_ragged_into, Ragged,
+};
 use ferric_tensors::store::{StoreWant, Tier};
 
 /// Configuration for amplitude-threshold LinLCCD.
@@ -473,7 +475,10 @@ impl DirectLadders<'_> {
             .iter()
             .filter(|r| r.lifetime != Lifetime::Transient)
             .fold(0usize, |sum, r| sum.saturating_add(r.bytes()));
-        let left = plan.budget_bytes().saturating_sub(resident);
+        // the returned blocks pile up beside the fits still running
+        let left = plan
+            .budget_bytes()
+            .saturating_sub(resident.saturating_add(pp.retained));
         dcfg.scratch_budget_bytes = dcfg.scratch_budget_bytes.min(left);
         Ok((dcfg, charge, place))
     }
@@ -661,6 +666,11 @@ fn linlccd_masked_solve(
     // (ferric_mp2::ladders: per-output-pair tasks, pattern-projected).
     check_system(rg, f_oo)?;
     let fock = PairProduct::new(rg, f_oo, &[], Parity::Even)?;
+    let operator = LadderOperator {
+        hole_hole: oo.map(HoleHole::Gram),
+        pp: &pp,
+        memory_budget_bytes: cfg.eri3_budget_bytes,
+    };
     let mut ladders = FirstError(None);
     let solve = solve_ragged_into(
         rg,
@@ -669,7 +679,7 @@ fn linlccd_masked_solve(
         place,
         |t, first, out, flops| {
             fock.apply_from(t, first, out, flops);
-            ladders.run(|| apply_ladders_into(rg, t, oo, &pp, first, out, flops));
+            ladders.run(|| apply_ladder_operator_into(rg, t, &operator, first, out, flops));
         },
     );
     let solve = ladders.then(solve)?;
@@ -795,7 +805,9 @@ fn direct_ladders(
         dcfg: under,
         hole_hole: Some((floor, cfg.pair_gate_cal, None)),
         particle_particle: variant.needs_vvvv_pub().then_some(false),
-        iteration_bytes: 0,
+        // the least the PCG solve holds beside the pair blocks and these
+        // tensors, so that a run it cannot fit is refused here
+        iteration_bytes: solve_least_bytes(rg, cfg.cg_max_iter).saturating_sub(rg.heap_bytes()),
     }
     .admit(plan)?;
     let oo = assemble_boo_direct(obs, dfbs, op, spaces, floor, cfg.pair_gate_cal, &built)?;

@@ -48,7 +48,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mo::mo_transform::whitened_oo_vv;
 use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
-use ferric_mp2::ladders::{apply_ladders_hh_into, pp_apply_bytes, HhSources, HoleHole, PpSource};
+use ferric_mp2::ladders::{
+    apply_ladder_operator_into, pp_apply_bytes, HhSources, HoleHole, LadderOperator, PpSource,
+};
 use ferric_mp2::lmp2_amplitude::{
     assemble_basis, assemble_ragged_direct_aux, checked_vvhv, linear_energy,
     localized_spaces_lambda, whiten_b, AmplitudeLmp2Config, FOCK_SCREEN_KAPPA_DEFAULT,
@@ -280,7 +282,7 @@ pub fn amplitude_ccd(
     let (v, j) = global_blocks(&rg, &boo_t, &bvv_t, &bov_t, (no, nv));
     drop(bov_t);
     let columns: Vec<usize> = (0..no * no).collect();
-    let oo = hh.gram(&rg, boo_t.view(), &columns);
+    let oo = hh.gram(&rg, boo_t.view(), &columns, cfg.memory_budget_bytes);
     drop(boo_t);
     let integrals = Integrals {
         hh,
@@ -425,7 +427,7 @@ pub fn amplitude_ccd_direct_on(
     let gate = cfg.pair_gate_cal;
     let maps = (cut.floor(), gate);
     let (boo_t, columns) = whitened_boo_direct((obs, dfbs, op), &spaces, maps, &dcfg)?;
-    let oo = hh.gram(&rg, boo_t.view(), &columns);
+    let oo = hh.gram(&rg, boo_t.view(), &columns, cfg.memory_budget_bytes);
     drop(boo_t);
     let system = (mol, obs, dfbs, op);
     let (fitted, factors) = assemble_ccd_fitted_direct_at(system, &spaces, &rg, (&dcfg, place))?;
@@ -701,6 +703,7 @@ impl<'a> Problem<'a> {
         &self,
         fock: &PairProduct<'_>,
         t: &[Array2<f64>],
+        memory_budget_bytes: Option<usize>,
     ) -> Result<Vec<Array2<f64>>, FerricError> {
         let rg = self.rg;
         let mut r: Vec<Array2<f64>> = t.iter().map(|t| Array2::zeros(t.dim())).collect();
@@ -708,8 +711,12 @@ impl<'a> Problem<'a> {
         fock.apply_from(t, 0, &mut r, &mut flops);
         let t_o: Vec<Array2<f64>> = self.ordered.iter().map(|o| o.owned(&t[o.p])).collect();
         let dressed = self.dressed_oo(t);
-        let hh = Some(HoleHole::Listed(&self.hh, &dressed));
-        apply_ladders_hh_into(rg, t, hh, &self.pp, 0, &mut r, &mut flops)?;
+        let ladders = LadderOperator {
+            hole_hole: Some(HoleHole::Listed(&self.hh, &dressed)),
+            pp: &self.pp,
+            memory_budget_bytes,
+        };
+        apply_ladder_operator_into(rg, t, &ladders, 0, &mut r, &mut flops)?;
         drop(dressed);
         self.add_ring(&t_o, &mut r);
         for (r, pb) in r.iter_mut().zip(&rg.pairs) {
@@ -742,7 +749,7 @@ impl<'a> Problem<'a> {
             .map(|pb| Array2::zeros(pb.j_blk.dim()))
             .collect();
         // t = 0: the residual is V on the pattern
-        let driver = self.residual(&fock, &zero)?;
+        let driver = self.residual(&fock, &zero, cfg.memory_budget_bytes)?;
         let vnorm = norm(&driver).max(1e-300);
         let mut t = zero;
         let mut r = driver;
@@ -756,7 +763,7 @@ impl<'a> Problem<'a> {
             err.zip_mut_with(&flat, |e, &n| *e = n - *e);
             diis.try_step_in_place(&mut flat, &err)?;
             t = unflatten_kept(&blocks, &flat);
-            r = self.residual(&fock, &t)?;
+            r = self.residual(&fock, &t, cfg.memory_budget_bytes)?;
             relres = norm(&r) / vnorm;
             if !relres.is_finite() {
                 break;

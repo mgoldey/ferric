@@ -1775,6 +1775,7 @@ pub(crate) fn drpa_config(
         });
     let localization = maps.map_or_else(Default::default, |m| m.localization);
     AmplitudeDrpaConfig {
+        memory_ceiling_bytes: budget_bytes_from_gb(memory_budget_gb),
         // The caller always resolves eps (0.0 for the exact method): there is
         // no default threshold.
         eps: eps.unwrap_or(0.0),

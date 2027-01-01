@@ -2898,7 +2898,8 @@ pub fn assemble_ragged_direct_local_screened(
 
 /// [`assemble_ragged_direct_local_screened`] that refuses, as local MP2's
 /// assembly does, once the pair blocks with the vectors of the least solve are
-/// over the ceiling: what the process pool has left, without a pool the budget.
+/// over the ceiling: what the process pool has left (without a pool the
+/// budget), at most `total_bytes`.
 /// The strips are placed by `budget_bytes` and refuse nothing. For a caller
 /// whose solve holds at least that much.
 pub(crate) fn assemble_ragged_direct_local_refusing(
@@ -2906,13 +2907,16 @@ pub(crate) fn assemble_ragged_direct_local_refusing(
     spaces: &LocalizedSpaces,
     (cut, scale, pair_gate_cal): (Cutoff, f64, Option<f64>),
     dcfg: &DirectConfig,
-    (fock_screen, budget_bytes): (Option<f64>, Option<usize>),
+    (fock_screen, budget_bytes, total_bytes): (Option<f64>, Option<usize>, Option<usize>),
 ) -> Result<(Ragged, usize, DirectStats), FerricError> {
     let placing = ungated_budget(budget_bytes);
-    // admission only: what the process pool has left, without a pool the budget
-    let ceiling = ferric_core::memory::pool::global().map_or(placing.bytes, |pool| {
-        ferric_core::memory::plan::MemoryPlan::from_pool(&pool, "lmp2_direct").budget_bytes()
-    });
+    // admission only: what the process pool has left, without a pool the
+    // budget, and never more than the caller's total
+    let ceiling = ferric_core::memory::pool::global()
+        .map_or(placing.bytes, |pool| {
+            ferric_core::memory::plan::MemoryPlan::from_pool(&pool, "lmp2_direct").budget_bytes()
+        })
+        .min(total_bytes.unwrap_or(usize::MAX));
     assemble_gated(
         mol,
         obs,
@@ -3785,6 +3789,9 @@ pub struct DirectBytes {
     pub movable: usize,
     /// The largest piece of `movable` that is read or written at once.
     pub largest: usize,
+    /// The part of `build` that accumulates while it runs and is returned (each
+    /// pair's `(ia|jb)` and `(ij|ab)`): no scratch of the fits may use it.
+    pub retained: usize,
 }
 
 /// What [`assemble_boo_direct`] will take, before any integral: the bytes of
@@ -3809,6 +3816,7 @@ pub fn boo_direct_bytes(
     DirectBytes {
         movable: 0,
         largest: 0,
+        retained: 0,
         stored: 8 * ncols * ncols + std::mem::size_of_val(&col_of[..]),
         build: 8 * slab.max(whitening),
         apply: 0,
@@ -4117,6 +4125,33 @@ struct Couples {
 }
 
 impl Couples {
+    /// The length of [`Self::of`]'s list from one bit per couple, without the
+    /// square row map: for the size estimate, which runs before the plan that
+    /// admits the fits.
+    fn count(rg: &Ragged, pxs: &[usize], virtuals: &[usize], nv: usize) -> usize {
+        let n_own = virtuals.len();
+        let mut own = vec![usize::MAX; nv];
+        for (k, &a) in virtuals.iter().enumerate() {
+            own[a] = k;
+        }
+        let mut seen = vec![0u64; (n_own * (n_own + 1) / 2).div_ceil(64)];
+        let mut mark = |domain: &[usize]| {
+            for (x, &a) in domain.iter().enumerate() {
+                for &c in &domain[..=x] {
+                    let (a, c) = (own[a].max(own[c]), own[a].min(own[c]));
+                    let at = a * (a + 1) / 2 + c;
+                    seen[at / 64] |= 1 << (at % 64);
+                }
+            }
+        };
+        for &px in pxs {
+            let pb = &rg.pairs[px];
+            mark(&pb.da);
+            mark(&pb.db);
+        }
+        seen.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
     /// `virtuals`: the union of the pairs' virtuals
     /// ([`GroupOrbitals::virtuals`]); the couple map covers them only.
     fn of(rg: &Ragged, pxs: &[usize], virtuals: &[usize], nv: usize) -> Self {
@@ -4223,9 +4258,7 @@ fn group_fit_bytes(
     let v_shells = sorted_union(v_supp.iter().map(|s| s.iter().copied()));
     let nvf = shell_funcs(obs, &v_shells).len();
     let nu = orbitals.occupied.len() + orbitals.virtuals.len();
-    let couples = Couples::of(rg, pxs, &orbitals.virtuals, spaces.nv)
-        .list
-        .len();
+    let couples = Couples::count(rg, pxs, &orbitals.virtuals, spaces.nv);
     // the couple map of the group's virtuals
     let map = 4 * orbitals.virtuals.len().pow(2);
     // (ac|P) of one pair, for its (ij|ab)
@@ -4257,15 +4290,16 @@ pub fn pp_fitted_bytes(
         let (fixed, slab) = group_fit_bytes((obs, dfbs), spaces, rg, &group, (dcfg, with_occupied));
         total.build = total.build.max(fixed + slab);
         let virtuals = GroupOrbitals::of(rg, &group.1, false).virtuals;
-        let couples = Couples::of(rg, &group.1, &virtuals, spaces.nv);
-        let half = 8 * couples.list.len() * d;
+        let couples = Couples::count(rg, &group.1, &virtuals, spaces.nv);
+        let half = 8 * couples * d;
         total.stored += half;
         total.movable += half;
         total.largest = total.largest.max(half);
-        for (&px, (a, b)) in group.1.iter().zip(&couples.pairs) {
+        for &px in &group.1 {
             let pb = &rg.pairs[px];
             let (na, nb) = (pb.da.len(), pb.db.len());
-            let rows = a.len() + b.as_ref().map_or(0, Vec::len);
+            // the row numbers of `Couples::of`
+            let rows = na * na + if pb.db == pb.da { 0 } else { nb * nb };
             total.stored += 4 * rows;
             total.apply = total
                 .apply
@@ -4276,6 +4310,7 @@ pub fn pp_fitted_bytes(
         }
     }
     total.build += blocks;
+    total.retained = blocks;
     total
 }
 
@@ -4583,7 +4618,7 @@ fn fit_pair_groups<T: Send>(
         .iter()
         .map(|(dsh, pxs)| {
             let virtuals = GroupOrbitals::of(rg, pxs, false).virtuals;
-            let couples = Couples::of(rg, pxs, &virtuals, spaces.nv).list.len();
+            let couples = Couples::count(rg, pxs, &virtuals, spaces.nv);
             (couples, dsh.iter().map(|&sh| dims_df[sh]).sum())
         })
         .collect();
