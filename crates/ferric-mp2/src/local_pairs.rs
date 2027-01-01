@@ -72,12 +72,13 @@ use crate::pair_product::{joined, split, PairProduct, Parity};
 use crate::ragged::{
     amplitude_vector_bytes, block_views, check_swap_closed, gather_into, kept_fraction,
     lanczos_kappa, pair_block_from_g_cand, pair_blocks_with_gate, panels_within, read_all_blocks,
-    solve_ragged_rhs_stored, write_blocks, MatvecPath, PairBlock, PairRef, Passes, Ragged,
-    RaggedSolve,
+    ring_worker_bytes, solve_ragged_rhs_stored, write_blocks, MatvecPath, PairBlock, PairRef,
+    Passes, Ragged, RaggedSolve,
 };
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::pool::{count_global, Reservation};
 use ferric_core::memory::resolve_budget_bytes;
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -702,6 +703,63 @@ impl PairSystem {
         })
     }
 
+    /// `P Σ_k x_ik y_kj` over the ordered pairs (the ring product of the pair
+    /// blocks, [`crate::ragged::ring_product`]), `c` running over the virtuals
+    /// both `(i, k)` and `(k, j)` keep. `x` and `y` need no symmetry.
+    pub fn ring_product(
+        self: &Arc<Self>,
+        x: &PairValues,
+        y: &PairValues,
+        at: Place,
+    ) -> Result<PairValues, FerricError> {
+        self.check_own(x)?;
+        self.check_own(y)?;
+        let (_charge, width) = self.admit_ring_product(at.budget_bytes)?;
+        let z = crate::ragged::ring_product_at(width, &self.rg, &x.blocks()?, &y.blocks()?);
+        self.fill("x y", at, |(p0, p1), _| Ok(z[p0..p1].to_vec()))
+    }
+
+    /// Check and debit what [`Self::ring_product`] holds: a copy of each
+    /// operand and the product, whatever their tiers, and one worker's panels.
+    /// The budget is checked with the pattern and the values of this system
+    /// already in memory; those are on the pool's record already, so the pool
+    /// is debited for the new allocations alone. Returns the workers both hold
+    /// beside the rest.
+    fn admit_ring_product(
+        &self,
+        budget: Option<usize>,
+    ) -> Result<(Reservation, WorkerWidth), FerricError> {
+        const LABEL: &str = "local pair ring product";
+        let total: usize = self.lens().iter().sum();
+        let scratch = ring_worker_bytes(self.rg.widest(), self.rg.occupied().count());
+        let new = |plan: &mut MemoryPlan| {
+            plan.reserve(
+                "both operands and the product",
+                total.saturating_mul(3),
+                Lifetime::Resident,
+            );
+            plan.reserve("one worker's panels", scratch / 8, Lifetime::Transient);
+        };
+        let mut whole = MemoryPlan::resolve(budget, LABEL);
+        whole.reserve("pair pattern", self.rg.heap_bytes() / 8, Lifetime::Resident);
+        let held = self.live.load(Ordering::Relaxed) / 8;
+        whole.reserve("pair values in memory", held, Lifetime::Resident);
+        new(&mut whole);
+        whole.check()?;
+        let mut fresh = MemoryPlan::resolve(budget, LABEL);
+        new(&mut fresh);
+        if let Some(pool) = ferric_core::memory::pool::global() {
+            fresh = fresh.with_pool(&pool);
+        }
+        let charge = fresh.commit()?;
+        let beside = |plan: &MemoryPlan| {
+            let held = plan.peak_bytes().saturating_sub(scratch);
+            plan.budget_bytes().saturating_sub(held)
+        };
+        let left = beside(&whole).min(beside(&fresh));
+        Ok((charge, WorkerWidth::beside(scratch, 0, left)))
+    }
+
     /// `P A x` (the module docs' operator), with the level shift of a smooth
     /// cutoff.
     pub fn matvec(self: &Arc<Self>, x: &PairValues, at: Place) -> Result<PairValues, FerricError> {
@@ -1243,6 +1301,90 @@ mod tests {
     fn dense_integrals(b: &Array2<f64>) -> Array4<f64> {
         let g = b.t().dot(b);
         Array4::from_shape_fn((NO, NO, NV, NV), |(i, j, a, c)| g[(i * NV + a, j * NV + c)])
+    }
+
+    /// Both operands and the product are held in memory, wherever the
+    /// operands live, and a budget without room for them is refused.
+    #[test]
+    fn a_ring_product_over_budget_is_refused() {
+        let s = truncated();
+        let (_, _, b) = system_data();
+        let dense = dense_integrals(&b);
+        let x = s.values_from_dense(dense.view(), DISK).unwrap();
+        let bytes: usize = 8 * s.lens().iter().sum::<usize>();
+        let under = |budget_bytes| Place {
+            tier: Some(Tier::Disk),
+            budget_bytes: Some(budget_bytes),
+        };
+        let refused = s.ring_product(&x, &x, under(2 * bytes));
+        assert!(
+            matches!(refused, Err(FerricError::MemoryExhausted(_))),
+            "{refused:?}"
+        );
+        let roomy = s.ring_product(&x, &x, under(1 << 30)).unwrap();
+        let unset = s.ring_product(&x, &x, DISK).unwrap();
+        assert_eq!(roomy.to_dense(None).unwrap(), unset.to_dense(None).unwrap());
+    }
+
+    /// The pool has the pattern and the values on record already: a ring
+    /// product is debited for what it adds alone.
+    #[test]
+    fn a_ring_product_debits_the_pool_for_new_allocations_alone() {
+        use ferric_core::memory::pool::{install_global, MemoryPool};
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let (_, _, b) = system_data();
+        let dense = dense_integrals(&b);
+        let admitted = |capacity| {
+            let pool = MemoryPool::with_capacity_bytes(capacity);
+            install_global(pool.clone());
+            let s = truncated();
+            let _x = s.values_from_dense(dense.view(), MEM).unwrap();
+            let held = pool.outstanding_bytes();
+            let total: usize = s.lens().iter().sum();
+            let scratch = ring_worker_bytes(s.rg.widest(), s.rg.occupied().count());
+            let fits = s.admit_ring_product(None).map(drop);
+            (held, 3 * 8 * total + scratch, fits)
+        };
+        let (held, new, roomy) = admitted(1 << 30);
+        roomy.unwrap();
+        admitted(held + new + 64).2.unwrap();
+        let refused = admitted(held + new - 64).2;
+        assert!(
+            matches!(refused, Err(FerricError::MemoryExhausted(_))),
+            "{refused:?}"
+        );
+    }
+
+    /// The workers of an admitted ring product are those its budget holds,
+    /// whatever the pool.
+    #[test]
+    fn a_ring_product_runs_on_the_workers_its_budget_holds() {
+        let s = truncated();
+        let scratch = ring_worker_bytes(s.rg.widest(), s.rg.occupied().count());
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(8)
+            .build()
+            .unwrap();
+        // the least budget: the plan with one worker
+        let (mut lo, mut hi) = (0usize, 1usize << 30);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            match s.admit_ring_product(Some(mid)) {
+                Ok(_) => hi = mid,
+                Err(_) => lo = mid,
+            }
+        }
+        for workers in [1, 3] {
+            let budget = hi + (workers - 1) * scratch;
+            let live = pool.install(|| {
+                let (_, width) = s.admit_ring_product(Some(budget)).unwrap();
+                width.live_workers("test", 1000)
+            });
+            assert_eq!(live, workers, "budget {budget}");
+        }
     }
 
     /// The projected operator over the kept elements, built elementwise from

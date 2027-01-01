@@ -51,6 +51,7 @@ use ndarray::{s, Array2, Array4};
 
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
+use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::pool::Reservation;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -64,16 +65,16 @@ use crate::lmp2_amplitude::{
     localized_spaces_lambda, AmplitudeLmp2Config, LocalizedProblem, VvHv,
     FOCK_SCREEN_KAPPA_DEFAULT,
 };
-use crate::lmp2_direct::{assemble_ragged_direct_local_screened, DirectConfig, DirectStats};
+use crate::lmp2_direct::{assemble_ragged_direct_local_refusing, DirectConfig, DirectStats};
 use crate::local_memory::local_storage_policy;
 use crate::pair_product::{ordered_product, panel_bytes, worker_bytes};
 use crate::ragged::{
-    fock_dressed, kept_fraction, larger, occupied_couplings, occupied_gate, occupied_kappa,
-    ring_product, ring_product_planned, ring_worker_bytes, smooth_weights, PairBlock, PairRef,
-    Ragged, RingPlan, RING_TRIPLE_BYTES,
+    flatten_kept, fock_dressed, kept_fraction, larger, occupied_couplings, occupied_gate,
+    occupied_kappa, ring_product, ring_product_planned, ring_worker_bytes, smooth_weights,
+    unflatten_kept, PairBlock, PairRef, Ragged, RingPlan, RING_TRIPLE_BYTES,
 };
 use ferric_integrals::threeindex::coulomb_metric_2c;
-use ferric_mo::metric::metric_inverse_sqrt;
+use ferric_mo::metric::{metric_inverse_sqrt, metric_inverse_sqrt_workspace_elems};
 use ferric_mo::mo_stream::{eri3_budget_bytes, eri3_mo_ov_blocked};
 use ferric_tensors::store::residency::move_notice;
 use ferric_tensors::store::{scratch, StoragePolicy, Tier, VecHistory};
@@ -115,6 +116,10 @@ pub struct AmplitudeDrpaConfig {
     /// Memory budget (bytes) for the blocked 3-index MO transform, forwarded
     /// to the LMP2 assembly and the canonical reference; `None` auto-sizes.
     pub eri3_budget_bytes: Option<usize>,
+    /// A ceiling on what the direct route's pair blocks and least solve may
+    /// take, beside what the process pool has free: the caller's total budget
+    /// when it may be smaller than the pool it joins. `None` leaves the pool.
+    pub memory_ceiling_bytes: Option<usize>,
     /// Integral-free pair gate (see `lmp2_amplitude`); gated pairs are
     /// never assembled in the ragged path.
     pub pair_gate_cal: Option<f64>,
@@ -206,6 +211,7 @@ impl Default for AmplitudeDrpaConfig {
             fp_rtol: 1e-12,
             fp_max_iter: 500,
             eri3_budget_bytes: None,
+            memory_ceiling_bytes: None,
             pair_gate_cal: None,
             compute_reference: false,
             diis: None,
@@ -323,54 +329,10 @@ fn to2(m: &Array4<f64>) -> Array2<f64> {
         .expect("compound reshape")
 }
 
-/// The kept elements of the blocks `x`, one per ordered pair, in the order of the
-/// blocks: what the DIIS history stores. The rest of a block is 0 in every
-/// iterate and error.
-fn kept<'a>(
-    rg: &'a Ragged,
-    x: impl IntoIterator<Item = &'a Array2<f64>> + 'a,
-) -> impl Iterator<Item = &'a f64> + 'a {
-    let on = |(x, pb): (&'a Array2<f64>, &'a PairBlock)| x.iter().zip(&pb.pat);
-    let elements = x.into_iter().zip(blocks_in_order(rg)).flat_map(on);
-    elements.filter_map(|(x, &on)| on.then_some(x))
-}
-
-/// Elements of [`kept`].
+/// Kept elements of the vectors of the solve, one block per ordered pair.
 fn n_kept(rg: &Ragged) -> usize {
-    let of = |pb: &PairBlock| pb.pat.iter().filter(|&&on| on).count();
     let both = rg.pairs.iter().enumerate();
-    both.map(|(p, pb)| rg.orders(p) * of(pb)).sum()
-}
-
-/// [`kept`] as one row vector of `n` elements ([`n_kept`]).
-fn flatten_kept(rg: &Ragged, n: usize, t: Vec<Array2<f64>>) -> Array2<f64> {
-    let mut out = Array2::<f64>::zeros((1, n));
-    for (o, x) in out.iter_mut().zip(kept(rg, &t)) {
-        *o = *x;
-    }
-    out
-}
-
-/// `next − t` for a flat `next` ([`flatten_kept`]).
-fn increment(rg: &Ragged, next: &Array2<f64>, t: Vec<Array2<f64>>) -> Array2<f64> {
-    let mut out = next.clone();
-    for (o, x) in out.iter_mut().zip(kept(rg, &t)) {
-        *o -= *x;
-    }
-    out
-}
-
-/// Inverse of [`flatten_kept`]: the blocks, 0 off the pattern.
-fn unflatten_kept(rg: &Ragged, flat: &Array2<f64>) -> Vec<Array2<f64>> {
-    let mut next = flat.iter();
-    let mut block = |pb: &PairBlock| {
-        let mut b = Array2::<f64>::zeros(pb.j_blk.dim());
-        for (x, _) in b.iter_mut().zip(&pb.pat).filter(|&(_, &on)| on) {
-            *x = *next.next().expect("one value per kept element");
-        }
-        b
-    };
-    blocks_in_order(rg).map(&mut block).collect()
+    both.map(|(p, pb)| rg.orders(p) * pb.n_kept()).sum()
 }
 
 /// [`amplitude_drpa`] on the system `aux` was prepared on (see [`PreparedAux`]):
@@ -424,6 +386,7 @@ fn drpa_memory_check(
     let model = LocalDrpaMemory {
         eps,
         diis: cfg.diis,
+        direct: None,
     };
     local_memory_check("amplitude dRPA", &model, &s, cfg.eri3_budget_bytes).map(drop)
 }
@@ -927,9 +890,29 @@ pub struct LocalDrpaMemory {
     pub eps: f64,
     /// The DIIS subspace of the Riccati solve.
     pub diis: Option<usize>,
+    /// `None`: the in-core route, on the global RI factor. `Some(full)`: the
+    /// integral-direct route, which builds neither that factor nor the metric;
+    /// `full` when its maps keep every element at ε = 0 (no virtual radius, no
+    /// pair gate).
+    pub direct: Option<bool>,
+}
+
+impl LocalDrpaMemory {
+    /// Whether the shapes give the pattern: ε = 0 with nothing truncated.
+    fn full_pattern(&self) -> bool {
+        self.eps == 0.0 && self.direct != Some(false)
+    }
 }
 
 impl crate::local_memory::LocalMemoryModel for LocalDrpaMemory {
+    fn route(&self) -> crate::local_memory::LocalRoute {
+        use crate::local_memory::LocalRoute;
+        match self.direct {
+            None => LocalRoute::GlobalFactor,
+            Some(_) => LocalRoute::OwnIntegrals,
+        }
+    }
+
     fn eps(&self) -> f64 {
         self.eps
     }
@@ -939,8 +922,11 @@ impl crate::local_memory::LocalMemoryModel for LocalDrpaMemory {
         s: &crate::local_memory::LocalShapes,
         plan: &mut ferric_core::memory::plan::MemoryPlan,
     ) -> String {
-        if self.eps != 0.0 {
-            return "eps-pattern Riccati solve (charged by the solve)".into();
+        if !self.full_pattern() {
+            return "pattern-sized Riccati solve (charged by the solve)".into();
+        }
+        if self.direct.is_some() {
+            crate::local_memory::reserve_own_full_pattern(plan, s);
         }
         plan.reserve_sized(
             "exact Riccati working sets and DIIS history",
@@ -1060,7 +1046,22 @@ fn charge_riccati(rg: &Ragged, cfg: &AmplitudeDrpaConfig) -> Result<RiccatiRoom,
     let size = RiccatiSize::of(rg);
     let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
     let beside = |b: usize| b.saturating_sub(rg.heap_bytes()).min(free);
-    let budget = cfg.eri3_budget_bytes.map_or(free, beside);
+    let mut budget = cfg.eri3_budget_bytes.map_or(free, beside);
+    if let Some(ceiling) = cfg.memory_ceiling_bytes {
+        let need = rg
+            .heap_bytes()
+            .saturating_add(riccati_least_bytes(rg, cfg.diis));
+        let mut plan = MemoryPlan::with_budget_bytes(ceiling, "local dRPA Riccati solve");
+        plan.reserve_sized(
+            "pair blocks and least working sets",
+            need,
+            1,
+            Lifetime::Resident,
+            1,
+        );
+        plan.check()?;
+        budget = budget.min(beside(ceiling));
+    }
     let (diis_tier, over) = size.place_history(cfg.diis, budget)?;
     let history = size.history(cfg.diis, diis_tier.unwrap_or(Tier::Memory));
     let solve = ferric_mo::ov_store::charge_mo_side(
@@ -1118,6 +1119,7 @@ fn riccati_masked_solve(
     cfg: &AmplitudeDrpaConfig,
     ring_terms: bool,
 ) -> Result<RiccatiSolve, FerricError> {
+    let _timing = ferric_core::timing::Stage::scope("drpa: solve");
     crate::pair_product::check_system(rg, f_oo)?;
     let room = charge_riccati(rg, cfg)?;
     // The vectors hold one block per ordered pair: T is not symmetric at ε > 0.
@@ -1165,7 +1167,7 @@ fn riccati_masked_solve(
     let fock_product = |t: &[Array2<f64>], flops: &mut u64| {
         ordered_product(rg, f_oo, t.to_vec(), flops).expect("check_system passed above")
     };
-    let n_history = n_kept(rg);
+    let blocks: Vec<&PairBlock> = blocks_in_order(rg).collect();
     let fp_rtol_eff = effective_fp_rtol(cfg);
     let mut diis = cfg
         .diis
@@ -1186,11 +1188,14 @@ fn riccati_masked_solve(
             // error vector = iterate increment (ferric-cc convention:
             // ccsd.rs/ccd.rs/linlccd*.rs all DIIS on (amplitude, increment)
             // pairs, not the raw residual R)
-            let mut next = flatten_kept(rg, n_history, new_t);
-            let err = increment(rg, &next, t);
+            let mut next = flatten_kept(&blocks, &new_t);
+            drop(new_t);
+            let mut err = flatten_kept(&blocks, &t);
+            drop(t);
+            err.zip_mut_with(&next, |e, &n| *e = n - *e);
             d.try_step_in_place(&mut next, &err)?;
             drop(err);
-            new_t = unflatten_kept(rg, &next);
+            new_t = unflatten_kept(&blocks, &next);
         }
         t = new_t;
         if relres < fp_rtol_eff {
@@ -1249,11 +1254,25 @@ fn masked_energy(rg: &Ragged, pairs: &[PairRef], t: &[Array2<f64>]) -> f64 {
     e_corr
 }
 
+/// [`amplitude_drpa_direct`] on the system `aux` was prepared on.
+pub fn amplitude_drpa_direct_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    cfg: &AmplitudeDrpaConfig,
+    dcfg: &DirectConfig,
+) -> Result<AmplitudeDrpaResult, FerricError> {
+    let sys = aux.system();
+    aux.check_restricted_reference(rhf)?;
+    let (obs, bs) = (sys.basis(), sys.basis_set());
+    let r = amplitude_drpa_direct(sys.mol(), obs, bs, aux.basis(), sys.op(), rhf, cfg, dcfg)?;
+    Ok(r.0)
+}
+
 /// Integral-direct amplitude-threshold dRPA — the direct-path sibling of
 /// [`amplitude_drpa`]: the global (naux, no·nv) B tensor and the N⁵
 /// whitening GEMM are never formed. Builds the shared [`localized_spaces_lambda`]
 /// front end, assembles B = 2 (ia|jb) via per-occupied sparse strips
-/// ([`assemble_ragged_direct_local_screened`], scale = 2.0 — the Eq-8 mask acts on
+/// (`assemble_ragged_direct_local_refusing`, scale = 2.0 — the Eq-8 mask acts on
 /// the SCALED integrals exactly as the global-B path), then runs the
 /// UNCHANGED masked Riccati fixed point (`riccati_masked_solve` — private,
 /// so a code span, not a doc link; shared
@@ -1262,8 +1281,10 @@ fn masked_energy(rg: &Ragged, pairs: &[PairRef], t: &[Array2<f64>]) -> f64 {
 /// configuration, see `tests/drpa_direct.rs`).
 ///
 /// `cfg.eri3_budget_bytes` decides how the strips of the occupied gate are built and
-/// where they are, and it refuses no assembly. Only the opt-in canonical plasmon
-/// reference (`compute_reference`) builds a global B.
+/// where they are. An assembly over what the process pool has left (without a
+/// pool, over the budget) is refused. Only the opt-in canonical
+/// plasmon reference (`compute_reference`) builds a global B; one that does not fit
+/// is refused before the assembly.
 #[allow(clippy::too_many_arguments)]
 pub fn amplitude_drpa_direct(
     mol: &Molecule,
@@ -1297,34 +1318,30 @@ pub fn amplitude_drpa_direct_with_virtuals(
     cut.validate("amplitude dRPA")?;
     let lambda = lcfg.lambda_boys_spec();
     let spaces = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, lambda)?;
+    check_reference_fits(cfg, op, (spaces.no, spaces.nv, dfbs.nbasis()))?;
     // B = 2 (ia|jb) on per-occupied sparse strips; the eps mask acts on
     // the scaled integrals inside the assembly, exactly as the global path
-    let (rg, _n_gated, dstats) = assemble_ragged_direct_local_screened(
-        mol,
-        obs,
-        dfbs,
-        op,
+    let (rg, _n_gated, dstats) = assemble_ragged_direct_local_refusing(
+        (mol, obs, dfbs, op),
         &spaces,
-        cut,
-        2.0,
-        cfg.pair_gate_cal,
+        (cut, 2.0, cfg.pair_gate_cal),
         dcfg,
-        cfg.fock_screen,
-        cfg.eri3_budget_bytes,
+        (
+            cfg.fock_screen,
+            cfg.eri3_budget_bytes,
+            cfg.memory_ceiling_bytes,
+        ),
     )?;
     let solve = riccati_masked_solve(&rg, &spaces.f_oo, cfg, true)?;
     let e_corr = solve.e_corr;
-    let e_ref = if cfg.compute_reference {
-        canonical_plasmon_drpa(mol, obs, dfbs, op, rhf, cfg)?
-    } else {
-        f64::NAN
-    };
+    let reference = || canonical_plasmon_drpa(mol, obs, dfbs, op, rhf, cfg);
+    let e_ref = cfg.compute_reference.then(reference).transpose()?;
     let keep_fraction = kept_fraction(&rg, spaces.no, spaces.nv);
     Ok((
         AmplitudeDrpaResult {
             e_corr,
             e_total: rhf.energy + e_corr,
-            e_corr_plasmon_canonical: e_ref,
+            e_corr_plasmon_canonical: e_ref.unwrap_or(f64::NAN),
             keep_fraction,
             pair_fraction: rg.ordered().len() as f64 / (spaces.no * spaces.no) as f64,
             iterations: solve.iterations,
@@ -1569,6 +1586,58 @@ pub fn amplitude_drpa_dense(
     })
 }
 
+/// [`canonical_plasmon_check`] when `cfg` asks for the reference, so that it is
+/// refused before the solve and not after it.
+fn check_reference_fits(
+    cfg: &AmplitudeDrpaConfig,
+    op: Operator,
+    shape: (usize, usize, usize),
+) -> Result<(), FerricError> {
+    match cfg.compute_reference {
+        true => canonical_plasmon_check(shape, op, cfg.eri3_budget_bytes),
+        false => Ok(()),
+    }
+}
+
+/// What [`canonical_plasmon_drpa`] holds, checked against the budget before its
+/// first integral.
+fn canonical_plasmon_check(
+    (no, nv, naux): (usize, usize, usize),
+    op: Operator,
+    budget: Option<usize>,
+) -> Result<(), FerricError> {
+    let n = no.saturating_mul(nv);
+    let nn = n.saturating_mul(n);
+    let mut plan = MemoryPlan::resolve(
+        budget,
+        format!("canonical plasmon dRPA reference (no={no}, nv={nv}, naux={naux})"),
+    );
+    plan.reserve(
+        "RI factor (P|ia), its whitened copy, the metric and its inverse root",
+        naux.saturating_mul(n)
+            .saturating_add(naux.saturating_mul(naux))
+            .saturating_mul(2),
+        Lifetime::Resident,
+    );
+    plan.reserve(
+        "factorization workspace of the metric",
+        metric_inverse_sqrt_workspace_elems(naux, op),
+        Lifetime::Transient,
+    );
+    plan.reserve("A and B", nn.saturating_mul(2), Lifetime::Resident);
+    // the product (A-B)(A+B), the eigensolver's copy of it, the real
+    // eigenvectors and their complex form
+    plan.reserve(
+        "nonsymmetric eigensolve of (A-B)(A+B)",
+        nn.saturating_mul(5),
+        Lifetime::Transient,
+    );
+    if let Some(pool) = ferric_core::memory::pool::global() {
+        plan = plan.with_pool(&pool);
+    }
+    plan.check()
+}
+
 /// Canonical plasmon-formula dRPA on the EXACTLY semicanonicalized
 /// recomputed Fock: A = D + B, B = 2(ia|jb);
 /// Ω_n² = eig[(A−B)(A+B)]; E = ½(ΣΩ − Tr A).
@@ -1588,6 +1657,7 @@ pub fn canonical_plasmon_drpa(
     use ndarray_linalg::{Eig, Eigh, UPLO};
     let space = rhf.closed_shell_space(mol, cfg.frozen_core)?;
     let (no, nvir) = (space.nocc, space.nvir);
+    canonical_plasmon_check((no, nvir, dfbs.nbasis()), op, cfg.eri3_budget_bytes)?;
 
     let f_ao = rhf.fock_r();
     let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
@@ -1659,9 +1729,10 @@ mod tests {
         let (n, all) = (n_kept(&rg), x.iter().map(|b| b.len()).sum::<usize>());
         assert_eq!(n, x.iter().flatten().filter(|&&v| v != 0.0).count());
         assert!(n < all, "vacuous: every element is kept");
-        let flat = flatten_kept(&rg, n, x.clone());
-        assert_eq!(unflatten_kept(&rg, &flat), x);
-        assert!(increment(&rg, &flat, x).iter().all(|&d| d == 0.0));
+        let blocks: Vec<&PairBlock> = blocks_in_order(&rg).collect();
+        let flat = flatten_kept(&blocks, &x);
+        assert_eq!(flat.len(), n);
+        assert_eq!(unflatten_kept(&blocks, &flat), x);
         let size = RiccatiSize::of(&rg);
         let history = |n| VecHistory::capacity_elems(8, n) * 16;
         assert_eq!(size.history(Some(8), Tier::Memory), history(n));
@@ -1710,5 +1781,46 @@ mod tests {
             assert!(it > 2);
             assert_eq!(flops, 2 * one + (it as u64 - 2 + after) * 2 * one);
         }
+    }
+
+    /// The caller's total holds the pair blocks and the least working sets of
+    /// the Riccati solve, or the solve is refused.
+    #[test]
+    fn the_riccati_solve_is_held_to_the_ceiling() {
+        let cut = Cutoff {
+            eps: 1e-3,
+            ratio: crate::cutoff::SWITCH_RATIO_DEFAULT,
+        };
+        let (rg, _) = coupled_system_under(&[-1.4, -1.2, -1.0, -0.8, -0.6], cut);
+        let cfg = |ceiling| AmplitudeDrpaConfig {
+            eps: cut.eps,
+            memory_ceiling_bytes: Some(ceiling),
+            ..AmplitudeDrpaConfig::default()
+        };
+        let need = rg.heap_bytes() + riccati_least_bytes(&rg, cfg(0).diis);
+        let refused = charge_riccati(&rg, &cfg(need - 1)).map(drop);
+        assert!(
+            matches!(refused, Err(FerricError::MemoryExhausted(_))),
+            "{refused:?}"
+        );
+        assert!(charge_riccati(&rg, &cfg(need)).is_ok());
+    }
+
+    /// The erf metric is factored by an eigendecomposition, which holds the
+    /// metric, the eigenvectors, their scaled copy and the factor at once: four
+    /// `naux^2` where a Cholesky factor takes three.
+    #[test]
+    fn the_reference_check_counts_the_erf_metric_workspace() {
+        let (no, nv, naux) = (1, 1, 200);
+        let (rectangles, square) = (2 * naux * no * nv, naux * naux);
+        // room for three `naux^2` and not four
+        let budget = Some(8 * (rectangles + 3 * square + square / 2));
+        let check = |op| canonical_plasmon_check((no, nv, naux), op, budget);
+        assert!(check(Operator::coulomb()).is_ok());
+        let refused = check(Operator::erf(0.3));
+        assert!(
+            matches!(refused, Err(FerricError::MemoryExhausted(_))),
+            "{refused:?}"
+        );
     }
 }

@@ -1949,6 +1949,7 @@ pub fn localized_spaces_lambda(
     vvhv: &VvHv,
     lambda_boys: impl Into<ferric_mo::boys::LambdaBoysSpec>,
 ) -> Result<LocalizedSpaces, FerricError> {
+    let _timing = ferric_core::timing::Stage::scope("local: localize");
     localized_spaces_with_fock(mol, obs, rhf, rhf.fock_r(), frozen_core, vvhv, lambda_boys)
 }
 
@@ -2986,7 +2987,7 @@ impl CandidateBounds {
 /// [`metric_inverse_sqrt`] picks for `op`: for the Cholesky operators by one
 /// triangular solve ([`ferric_mo::metric::cholesky_whiten`], no explicit `L⁻¹`
 /// and half the flops of the GEMM), else the symmetric eigh factor (erf).
-pub(crate) fn whiten_b(
+pub fn whiten_b(
     v2c: &Array2<f64>,
     b: &Array2<f64>,
     op: Operator,

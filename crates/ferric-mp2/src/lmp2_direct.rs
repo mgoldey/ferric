@@ -58,6 +58,7 @@ use ferric_integrals::engine::Engine;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::shell_pairs::{PairCut, PairOrder, ShellPairSet, Triangle};
 use ferric_scf::result::ScfResult;
+use ferric_tensors::store::{row_panels, RaggedStore, Tier};
 
 use crate::column_file::{ColumnFile, Pass, Wanted};
 use crate::cutoff::Cutoff;
@@ -690,6 +691,9 @@ struct AssemblyBudget {
     /// Without, it decides only how the strips of the occupied gate are built and
     /// where they are.
     gated: bool,
+    /// Without `gated`: refuse pair blocks that, with the least solve, are over
+    /// these bytes. The strips are placed as without it.
+    block_ceiling: Option<usize>,
 }
 
 impl AssemblyBudget {
@@ -697,6 +701,13 @@ impl AssemblyBudget {
         self.gated.then_some(SolveGate {
             budget_bytes: self.bytes,
         })
+    }
+
+    /// The gate of the pair fits and their blocks.
+    fn block_gate(self) -> Option<SolveGate> {
+        let ceiling = self.block_ceiling;
+        self.gate()
+            .or(ceiling.map(|budget_bytes| SolveGate { budget_bytes }))
     }
 }
 
@@ -1033,7 +1044,7 @@ fn store_strips(
     budget: usize,
 ) -> Result<bool, FerricError> {
     use ferric_core::memory::plan::{Lifetime, MemoryPlan};
-    use ferric_tensors::store::{RaggedStore, StoragePolicy, Tier};
+    use ferric_tensors::store::StoragePolicy;
     let lens: Vec<usize> = strips.iter().map(|st| st.values().len()).collect();
     let mut plan = MemoryPlan::resolve(Some(budget), "lmp2_direct stage 5 (pair fits)");
     plan.reserve("metric blocks", est.metric_bytes / 8, Lifetime::Resident);
@@ -2841,6 +2852,7 @@ fn ungated_budget(explicit: Option<usize>) -> AssemblyBudget {
     AssemblyBudget {
         bytes: ferric_core::memory::resolve_budget_bytes(explicit),
         gated: false,
+        block_ceiling: None,
     }
 }
 
@@ -2884,6 +2896,48 @@ pub fn assemble_ragged_direct_local_screened(
     )
 }
 
+/// [`assemble_ragged_direct_local_screened`] that refuses, as local MP2's
+/// assembly does, once the pair blocks with the vectors of the least solve are
+/// over the ceiling: what the process pool has left (without a pool the
+/// budget), at most `total_bytes`.
+/// The strips are placed by `budget_bytes` and refuse nothing. For a caller
+/// whose solve holds at least that much.
+pub(crate) fn assemble_ragged_direct_local_refusing(
+    (mol, obs, dfbs, op): (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
+    spaces: &LocalizedSpaces,
+    (cut, scale, pair_gate_cal): (Cutoff, f64, Option<f64>),
+    dcfg: &DirectConfig,
+    (fock_screen, budget_bytes, total_bytes): (Option<f64>, Option<usize>, Option<usize>),
+) -> Result<(Ragged, usize, DirectStats), FerricError> {
+    let placing = ungated_budget(budget_bytes);
+    // admission only: what the process pool has left, without a pool the
+    // budget, and never more than the caller's total
+    let ceiling = ferric_core::memory::pool::global()
+        .map_or(placing.bytes, |pool| {
+            ferric_core::memory::plan::MemoryPlan::from_pool(&pool, "lmp2_direct").budget_bytes()
+        })
+        .min(total_bytes.unwrap_or(usize::MAX));
+    assemble_gated(
+        mol,
+        obs,
+        dfbs,
+        op,
+        spaces,
+        cut,
+        scale,
+        pair_gate_cal,
+        &DirectConfig {
+            exact_gate: true,
+            ..dcfg.clone()
+        },
+        AssemblyBudget {
+            block_ceiling: Some(ceiling),
+            ..placing
+        },
+        fock_screen,
+    )
+}
+
 /// [`assemble_ragged_direct_local_screened`] gated against the memory
 /// budget of the LMP2 solve it feeds, or not ([`AssemblyBudget::gated`]).
 /// `fock_screen = None`: the plain Eq-8 mask.
@@ -2901,7 +2955,8 @@ fn assemble_gated(
     budget: AssemblyBudget,
     fock_screen: Option<f64>,
 ) -> Result<(Ragged, usize, DirectStats), FerricError> {
-    let (dcfg, gate) = (&dcfg.under(cut), budget.gate());
+    let _timing = ferric_core::timing::Stage::scope("local direct: pairs");
+    let (dcfg, gate) = (&dcfg.under(cut), budget.block_gate());
     let mut stats = DirectStats::default();
     // A rank that failed alone after the strip exchange (its strips, its metric
     // blocks) must not leave its peers in the collectives of the fits, nor one that
@@ -3609,24 +3664,88 @@ pub fn assemble_boo_direct(
     pair_gate_cal: Option<f64>,
     dcfg: &DirectConfig,
 ) -> Result<OoGram, FerricError> {
-    let no = spaces.no;
-    let naux = dfbs.nbasis();
-    let nao = obs.nbasis();
-    let (keep, _) = match pair_gate_cal {
-        Some(cal) => pair_gate_keep(&spaces.occ_centers, &spaces.occ_spreads, no, eps, cal),
-        None => (vec![true; no * no], 0),
-    };
-    let mut col_of = vec![usize::MAX; no * no];
-    let mut cols: Vec<(usize, usize)> = Vec::new();
-    for i in 0..no {
-        for k in i..no {
-            if keep[i * no + k] {
-                col_of[i * no + k] = cols.len();
-                col_of[k * no + i] = cols.len();
-                cols.push((i, k));
+    let system = (obs, dfbs, op);
+    let (boo_t, col_of) = whitened_boo_direct(system, spaces, (eps, pair_gate_cal), dcfg)?;
+    let g = boo_t.t().dot(&boo_t);
+    Ok(OoGram {
+        g,
+        col_of,
+        no: spaces.no,
+    })
+}
+
+/// `(P|ab)` for the aux shells of `slab` (functions `p_funcs`) over the AO
+/// shells `u_shells`, as `t[P, a, b]` on the compact AO axis `u_pos` of `nuf`
+/// functions.
+fn eri3_slab(
+    eng: &mut Engine,
+    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+    slab: &[usize],
+    p_funcs: &[usize],
+    (u_shells, u_pos, nuf): (&[usize], &[usize], usize),
+) -> Array3<f64> {
+    let (dims_obs, offs_obs) = (obs.shell_dims(), obs.shell_offsets());
+    let (dims_df, offs_df) = (dfbs.shell_dims(), dfbs.shell_offsets());
+    let mut p_local = vec![usize::MAX; dfbs.nbasis()];
+    for (k, &f) in p_funcs.iter().enumerate() {
+        p_local[f] = k;
+    }
+    let mut t_slab = Array3::<f64>::zeros((p_funcs.len(), nuf, nuf));
+    for &sp in slab {
+        for (ux, &ua) in u_shells.iter().enumerate() {
+            for &ub in &u_shells[..=ux] {
+                let Some(block) = eng.compute_eri3(obs, dfbs, sp, ua, ub) else {
+                    continue;
+                };
+                let shells = [
+                    (offs_df[sp], dims_df[sp]),
+                    (offs_obs[ua], dims_obs[ua]),
+                    (offs_obs[ub], dims_obs[ub]),
+                ];
+                scatter_eri3_block(&mut t_slab, block, &p_local, u_pos, shells);
             }
         }
     }
+    t_slab
+}
+
+/// One `(P|ab)` shell block into the slab `t_slab[P, a, b]`, both orders of
+/// the AO pair. `shells` is `(first function, size)` of P, a and b.
+fn scatter_eri3_block(
+    t_slab: &mut Array3<f64>,
+    block: &[f64],
+    p_local: &[usize],
+    u_pos: &[usize],
+    shells: [(usize, usize); 3],
+) {
+    let [(p0, np), (a0, n1), (b0, n2)] = shells;
+    let values = block.iter().take(np * n1 * n2);
+    for (k, &val) in values.enumerate() {
+        let pl = p_local[p0 + k / (n1 * n2)];
+        let (ga, gb) = (a0 + (k / n2) % n1, b0 + k % n2);
+        t_slab[(pl, u_pos[ga], u_pos[gb])] = val;
+        t_slab[(pl, u_pos[gb], u_pos[ga])] = val;
+    }
+}
+
+/// The whitened `B_oo` behind [`assemble_boo_direct`], `(naux, columns)`, and
+/// the column of each ordered `(i, k)` at `i·no + k` (`usize::MAX` for a column
+/// the pair gate drops). `(ik|jl)` is the product of two columns.
+///
+/// # Errors
+///
+/// As [`assemble_boo_direct`].
+pub fn whitened_boo_direct(
+    (obs, dfbs, op): (&PreparedBasis, &PreparedBasis, Operator),
+    spaces: &LocalizedSpaces,
+    (eps, pair_gate_cal): (f64, Option<f64>),
+    dcfg: &DirectConfig,
+) -> Result<(Array2<f64>, Vec<usize>), FerricError> {
+    let _timing = ferric_core::timing::Stage::scope("local direct: occupied Gram");
+    let no = spaces.no;
+    let naux = dfbs.nbasis();
+    let nao = obs.nbasis();
+    let (col_of, cols) = boo_columns(spaces, eps, pair_gate_cal);
     // the occupieds without their tails, as in the ov strips
     let (c_occ, occ_supp) = without_tails(obs, &spaces.c_locc, dcfg);
     let u_shells = sorted_union(occ_supp.iter().map(|s| s.iter().copied()));
@@ -3639,7 +3758,6 @@ pub fn assemble_boo_direct(
     let dims_obs = obs.shell_dims();
     let offs_obs = obs.shell_offsets();
     let dims_df = dfbs.shell_dims();
-    let offs_df = dfbs.shell_offsets();
     // support-masked occupied coefficients on the compact AO axis
     let mut c_m = Array2::<f64>::zeros((nuf, no));
     for (i, supp) in occ_supp.iter().enumerate() {
@@ -3655,7 +3773,9 @@ pub fn assemble_boo_direct(
     let mut boo = Array2::<f64>::zeros((naux, cols.len()));
     let mut eng = Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION)?;
     let per_func = nuf.max(1) * nuf.max(1) * 8;
-    let max_funcs = (dcfg.scratch_budget_bytes / per_func).max(1);
+    // the slab and the columns it fills share the scratch budget
+    let slab_budget = dcfg.scratch_budget_bytes.saturating_sub(8 * boo.len());
+    let max_funcs = (slab_budget / per_func).max(1);
     let nsh_df = dfbs.nshells();
     let mut slab_start = 0usize;
     while slab_start < nsh_df {
@@ -3671,32 +3791,13 @@ pub fn assemble_boo_direct(
         }
         let slab: Vec<usize> = (slab_start..slab_end).collect();
         let p_funcs = shell_funcs(dfbs, &slab);
-        let mut p_local = vec![usize::MAX; naux];
-        for (k, &f) in p_funcs.iter().enumerate() {
-            p_local[f] = k;
-        }
-        let mut t_slab = Array3::<f64>::zeros((p_funcs.len(), nuf, nuf));
-        for &sp in &slab {
-            for (ux, &ua) in u_shells.iter().enumerate() {
-                for &ub in &u_shells[..=ux] {
-                    if let Some(block) = eng.compute_eri3(obs, dfbs, sp, ua, ub) {
-                        let (n1, n2) = (dims_obs[ua], dims_obs[ub]);
-                        for p in 0..dims_df[sp] {
-                            let pl = p_local[offs_df[sp] + p];
-                            for fa in 0..n1 {
-                                let ga = offs_obs[ua] + fa;
-                                for fb in 0..n2 {
-                                    let gb = offs_obs[ub] + fb;
-                                    let val = block[(p * n1 + fa) * n2 + fb];
-                                    t_slab[(pl, u_pos[ga], u_pos[gb])] = val;
-                                    t_slab[(pl, u_pos[gb], u_pos[ga])] = val;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let t_slab = eri3_slab(
+            &mut eng,
+            (obs, dfbs),
+            &slab,
+            &p_funcs,
+            (&u_shells, &u_pos, nuf),
+        );
         boo_transform_slab(&mut boo, &t_slab, &p_funcs, &c_m, &cols);
         slab_start = slab_end;
     }
@@ -3704,17 +3805,130 @@ pub fn assemble_boo_direct(
     // gated columns are exactly zero, so this stays an exact Gram.
     let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
     let vis = ferric_mo::metric::metric_inverse_sqrt(&v2c, op)?;
-    let boo_t = vis.dot(&boo);
-    let g = boo_t.t().dot(&boo_t);
-    Ok(OoGram { g, col_of, no })
+    Ok((vis.dot(&boo), col_of))
 }
 
-/// Per-pair FITTED pp-ladder factors for the integral-direct LinLCCD Full
-/// tier: the pair's block, rows (a,c) ∈ Da², cols (b,d) ∈ Db², is the
-/// domain-local same-kernel fit
-/// `(ac|bd)_fit = Σ_{P,Q ∈ D_ij} (ac|P) [V_DD⁻¹]_PQ (Q|bd)`,
-/// held factored — `m = a_rows · gb` is formed per solver iteration (the
-/// same per-iteration GEMM shape as the licensed whitened-Bvv gather).
+/// What an integral-direct ladder tensor takes, in bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DirectBytes {
+    /// Held while the amplitudes are solved.
+    pub stored: usize,
+    /// The most its construction holds beside `stored`, on one worker and with
+    /// the smallest integral slab.
+    pub build: usize,
+    /// What one worker holds to apply it to one pair.
+    pub apply: usize,
+    /// The part of `stored` that may go to scratch disk (the half factors of
+    /// [`PpFitted`]).
+    pub movable: usize,
+    /// The largest piece of `movable` that is read or written at once.
+    pub largest: usize,
+    /// The part of `build` that accumulates while it runs and is returned (each
+    /// pair's `(ia|jb)` and `(ij|ab)`): no scratch of the fits may use it.
+    pub retained: usize,
+}
+
+/// What [`assemble_boo_direct`] will take, before any integral: the bytes of
+/// its Gram, and of the half-transformed columns, the metric and one integral
+/// slab while it is built.
+pub fn boo_direct_bytes(
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    spaces: &LocalizedSpaces,
+    eps: f64,
+    pair_gate_cal: Option<f64>,
+    dcfg: &DirectConfig,
+) -> DirectBytes {
+    let (col_of, cols) = boo_columns(spaces, eps, pair_gate_cal);
+    let (_, occ_supp) = without_tails(obs, &spaces.c_locc, dcfg);
+    let u_shells = sorted_union(occ_supp.iter().map(|s| s.iter().copied()));
+    let nuf = shell_funcs(obs, &u_shells).len();
+    let (naux, ncols) = (dfbs.nbasis(), cols.len());
+    let shell = dfbs.shell_dims().iter().copied().max().unwrap_or(0);
+    let slab = naux * ncols + shell * nuf * nuf;
+    let whitening = 2 * (naux * ncols + naux * naux);
+    DirectBytes {
+        movable: 0,
+        largest: 0,
+        retained: 0,
+        stored: 8 * ncols * ncols + std::mem::size_of_val(&col_of[..]),
+        build: 8 * slab.max(whitening),
+        apply: 0,
+    }
+}
+
+/// Bytes of one listed hole-hole entry that stay: its source and `(ik|jl)`.
+pub const HH_LISTED_BYTES: usize = std::mem::size_of::<u32>() + std::mem::size_of::<f64>();
+
+/// What [`whitened_boo_direct`] and `listed` hole-hole coefficients on an
+/// [`HhSources`](crate::ladders::HhSources) take: the list and its `(ik|jl)`
+/// stay; the build is that of [`boo_direct_bytes`], or the whitened columns
+/// beside one worker of the products, whichever is more.
+pub fn boo_listed_bytes(
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    spaces: &LocalizedSpaces,
+    (eps, pair_gate_cal): (f64, Option<f64>),
+    dcfg: &DirectConfig,
+    listed: usize,
+) -> DirectBytes {
+    let dense = boo_direct_bytes(obs, dfbs, spaces, eps, pair_gate_cal, dcfg);
+    let (_, cols) = boo_columns(spaces, eps, pair_gate_cal);
+    let naux = dfbs.nbasis();
+    let products =
+        8 * naux * cols.len() + crate::ladders::HhSources::gram_worker_bytes(naux, spaces.no);
+    DirectBytes {
+        stored: listed.saturating_mul(HH_LISTED_BYTES),
+        build: dense.build.max(products),
+        ..dense
+    }
+}
+
+/// The compact columns of the occupied Gram: for each ordered `(i, k)` its
+/// column (`usize::MAX` when the pair gate drops it), and the `(i, k)`,
+/// `i <= k`, of each column.
+fn boo_columns(
+    spaces: &LocalizedSpaces,
+    eps: f64,
+    pair_gate_cal: Option<f64>,
+) -> (Vec<usize>, Vec<(usize, usize)>) {
+    let no = spaces.no;
+    let (keep, _) = match pair_gate_cal {
+        Some(cal) => pair_gate_keep(&spaces.occ_centers, &spaces.occ_spreads, no, eps, cal),
+        None => (vec![true; no * no], 0),
+    };
+    let mut col_of = vec![usize::MAX; no * no];
+    let mut cols: Vec<(usize, usize)> = Vec::new();
+    for i in 0..no {
+        for k in i..no {
+            if keep[i * no + k] {
+                col_of[i * no + k] = cols.len();
+                col_of[k * no + i] = cols.len();
+                cols.push((i, k));
+            }
+        }
+    }
+    (col_of, cols)
+}
+
+/// The label of the half factors of [`PpFitted`] in plans and on scratch disk.
+pub const PP_FACTORS: &str = "particle-particle factors of the pair fits";
+
+/// FITTED pp-ladder factors for the integral-direct LinLCCD Full tier and
+/// local CCD: the block of pair `(i, j)`, rows (a,c) ∈ Da², cols (b,d) ∈ Db²,
+/// is the domain-local same-kernel fit
+/// `(ac|bd)_fit = Σ_{P,Q ∈ D_ij} (ac|P) [V_DD⁻¹]_PQ (Q|bd) = Σ_R B_acR B_bdR`
+/// with the half factor `B_acR = Σ_P [L⁻¹]_RP (P|ac)`, `V_DD = L Lᵀ`.
+///
+/// `B` depends on the pair only through its aux domain, so it is stored once
+/// per domain group, one row per unordered couple `{a, c}` that a pair of the
+/// group reads. A pair holds the row numbers of its couples, and
+/// [`PpFitted::block`] gathers them and forms `(ac|bd)` per solver iteration.
+///
+/// The `B` are in memory or, as a [`PpPlace`] says, on scratch disk in a
+/// [`RaggedStore`], one row per group, and read back in panels of whole groups
+/// ([`PpPlace`]). The numbers read are the numbers written, so
+/// the ladder is the same on both.
 ///
 /// PSD LICENSE (empirical, measured — NOT an algebraic Gram identity):
 /// one V_DD per pair domain means these blocks are NOT submatrices of one
@@ -3730,12 +3944,408 @@ pub fn assemble_boo_direct(
 /// ε = 1e-3 from the global-fit one. The rows are in
 /// `scripts/queue/out/linlccd_pp_psd.txt`. Do not extend this construction
 /// to new operators or regimes without re-running that measurement.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct PpFitted {
-    /// `(|Da|², d)` — rows (a,c), unwhitened `(ac|P ∈ D_ij)`.
-    pub a_rows: Array2<f64>,
-    /// `(d, |Db|²)` — `V_DD⁻¹ · Abᵀ`, cols (b,d).
-    pub gb: Array2<f64>,
+    /// `B` of each domain group, `(couples, d)`.
+    half: HalfFactors,
+    /// `(couples, d)` of each group.
+    dims: Vec<(usize, usize)>,
+    /// Per stored pair of the ragged system.
+    pairs: Vec<PpPair>,
+}
+
+/// Where the half factors of a [`PpFitted`] are.
+#[derive(Debug)]
+enum HalfFactors {
+    Memory(Vec<Array2<f64>>),
+    Disk {
+        /// Row `g` is `B` of group `g`, row-major.
+        store: Box<RaggedStore<'static>>,
+        /// The groups `(g0, g1)` of each read.
+        panels: Vec<(usize, usize)>,
+        /// Elements of the largest panel.
+        largest: usize,
+    },
+}
+
+/// Where the half factors of a [`PpFitted`] are to be built. The ladder is the
+/// same on either tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PpPlace {
+    /// Memory or scratch disk.
+    pub tier: Tier,
+    /// On disk, the most elements of one read; a read holds at least one group.
+    pub panel_elems: usize,
+}
+
+impl PpPlace {
+    /// All the half factors in memory.
+    pub const MEMORY: Self = Self {
+        tier: Tier::Memory,
+        panel_elems: usize::MAX,
+    };
+
+    /// The tier as results record it.
+    pub fn name(self) -> &'static str {
+        match self.tier {
+            Tier::Memory => "memory",
+            Tier::Disk => "disk",
+            Tier::Recompute => "recompute",
+        }
+    }
+}
+
+/// Pairs whose half factors are in memory together
+/// ([`PpFitted::for_each_batch`]).
+pub(crate) struct PpBatch<'a> {
+    pub(crate) pairs: Vec<usize>,
+    first_group: usize,
+    /// `B` of the groups from `first_group` on.
+    half: Vec<ArrayView2<'a, f64>>,
+}
+
+/// Where one pair's couples are in its group's `B`.
+#[derive(Debug, Clone)]
+struct PpPair {
+    group: usize,
+    /// Rows of `(a, c)` over `Da²`.
+    rows_a: Vec<u32>,
+    /// Rows of `(b, d)` over `Db²`; `None` when `Db` is `Da`.
+    rows_b: Option<Vec<u32>>,
+}
+
+impl PpFitted {
+    /// `(ac|bd)` of stored pair `p`, rows `(a, c)`, columns `(b, d)`. On disk
+    /// this reads the pair's group; the ladder reads whole panels
+    /// (`for_each_batch`).
+    ///
+    /// # Errors
+    ///
+    /// The half factor could not be read from scratch disk.
+    pub fn block(&self, p: usize) -> Result<Array2<f64>, FerricError> {
+        let g = self.pairs[p].group;
+        match &self.half {
+            HalfFactors::Memory(half) => Ok(self.block_of(p, half[g].view())),
+            HalfFactors::Disk { store, .. } => {
+                let mut buf = Vec::new();
+                store.with_row(g, &mut buf, |v| {
+                    self.group_view(g, v).map(|half| self.block_of(p, half))
+                })?
+            }
+        }
+    }
+
+    /// [`Self::block`] from the `B` of the pair's group.
+    fn block_of(&self, p: usize, half: ArrayView2<'_, f64>) -> Array2<f64> {
+        let pair = &self.pairs[p];
+        let gather = |rows: &[u32]| {
+            let mut out = Array2::<f64>::zeros((rows.len(), half.ncols()));
+            for (mut to, &r) in out.rows_mut().into_iter().zip(rows) {
+                to.assign(&half.row(r as usize));
+            }
+            out
+        };
+        let a = gather(&pair.rows_a);
+        match &pair.rows_b {
+            Some(rows) => a.dot(&gather(rows).t()),
+            None => a.dot(&a.t()),
+        }
+    }
+
+    fn group_view<'a>(&self, g: usize, v: &'a [f64]) -> Result<ArrayView2<'a, f64>, FerricError> {
+        ArrayView2::from_shape(self.dims[g], v)
+            .map_err(|e| FerricError::General(format!("local pair fit: half factor {g}: {e}")))
+    }
+
+    /// `f` on batches that together hold every stored pair of `range` once,
+    /// with the `B` of their groups. In memory there is one batch, in pair
+    /// order; on disk one per panel of groups that a pair of `range` reads, the
+    /// next panel read ahead.
+    ///
+    /// # Errors
+    ///
+    /// Of the reads.
+    pub(crate) fn for_each_batch(
+        &self,
+        range: std::ops::Range<usize>,
+        mut f: impl FnMut(&PpBatch<'_>),
+    ) -> Result<(), FerricError> {
+        match &self.half {
+            HalfFactors::Memory(half) => {
+                f(&PpBatch {
+                    pairs: range.collect(),
+                    first_group: 0,
+                    half: half.iter().map(|b| b.view()).collect(),
+                });
+                Ok(())
+            }
+            HalfFactors::Disk { store, panels, .. } => {
+                // the pairs of the range in each panel of groups
+                let mut of_panel = vec![Vec::new(); panels.len()];
+                for p in range {
+                    let g = self.pairs[p].group;
+                    of_panel[panels.partition_point(|&(_, g1)| g1 <= g)].push(p);
+                }
+                let (spans, pairs): (Vec<_>, Vec<_>) = panels
+                    .iter()
+                    .copied()
+                    .zip(of_panel)
+                    .filter(|(_, pairs)| !pairs.is_empty())
+                    .unzip();
+                let mut pairs = pairs.into_iter();
+                store.for_each_span(&spans, true, |k, g0, flat| {
+                    let base = store.row_offset(g0);
+                    let half = (g0..spans[k].1)
+                        .map(|g| {
+                            let at = store.row_offset(g) - base;
+                            self.group_view(g, &flat[at..at + store.row_len(g)])
+                        })
+                        .collect::<Result<_, _>>()?;
+                    f(&PpBatch {
+                        pairs: pairs.next().unwrap_or_default(),
+                        first_group: g0,
+                        half,
+                    });
+                    Ok(())
+                })
+            }
+        }
+    }
+
+    /// `(ac|bd)` of pair `p` of `batch`.
+    pub(crate) fn block_in(&self, batch: &PpBatch<'_>, p: usize) -> Array2<f64> {
+        let half = batch.half[self.pairs[p].group - batch.first_group];
+        self.block_of(p, half)
+    }
+
+    /// Aux functions in the fit domain of stored pair `p`.
+    pub fn aux_len(&self, p: usize) -> usize {
+        self.dims[self.pairs[p].group].1
+    }
+
+    /// Where the half factors are.
+    pub fn tier(&self) -> Tier {
+        match &self.half {
+            HalfFactors::Memory(_) => Tier::Memory,
+            HalfFactors::Disk { store, .. } => store.tier(),
+        }
+    }
+
+    /// Bytes resident beside the scratch file: the pairs' row numbers, and the
+    /// half factors in memory or the two panels a disk pass holds.
+    pub fn heap_bytes(&self) -> usize {
+        let rows: usize = self
+            .pairs
+            .iter()
+            .map(|p| p.rows_a.len() + p.rows_b.as_ref().map_or(0, Vec::len))
+            .sum();
+        let half = match &self.half {
+            HalfFactors::Memory(half) => half.iter().map(Array2::len).sum::<usize>(),
+            HalfFactors::Disk { store, largest, .. } => {
+                largest.saturating_mul(2).min(store.total())
+            }
+        };
+        8 * half + 4 * rows
+    }
+}
+
+/// The couples of virtuals one domain group stores, and each of its pairs'
+/// row numbers among them.
+struct Couples {
+    /// `(a, c)`, global virtual indices, one per stored row.
+    list: Vec<(usize, usize)>,
+    /// `(rows_a, rows_b)` of each pair, in the group's pair order.
+    pairs: Vec<(Vec<u32>, Option<Vec<u32>>)>,
+}
+
+impl Couples {
+    /// The length of [`Self::of`]'s list from one bit per couple, without the
+    /// square row map: for the size estimate, which runs before the plan that
+    /// admits the fits.
+    fn count(rg: &Ragged, pxs: &[usize], virtuals: &[usize], nv: usize) -> usize {
+        let n_own = virtuals.len();
+        let mut own = vec![usize::MAX; nv];
+        for (k, &a) in virtuals.iter().enumerate() {
+            own[a] = k;
+        }
+        let mut seen = vec![0u64; (n_own * (n_own + 1) / 2).div_ceil(64)];
+        let mut mark = |domain: &[usize]| {
+            for (x, &a) in domain.iter().enumerate() {
+                for &c in &domain[..=x] {
+                    let (a, c) = (own[a].max(own[c]), own[a].min(own[c]));
+                    let at = a * (a + 1) / 2 + c;
+                    seen[at / 64] |= 1 << (at % 64);
+                }
+            }
+        };
+        for &px in pxs {
+            let pb = &rg.pairs[px];
+            mark(&pb.da);
+            mark(&pb.db);
+        }
+        seen.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    /// `virtuals`: the union of the pairs' virtuals
+    /// ([`GroupOrbitals::virtuals`]); the couple map covers them only.
+    fn of(rg: &Ragged, pxs: &[usize], virtuals: &[usize], nv: usize) -> Self {
+        let n_own = virtuals.len();
+        let mut own = vec![usize::MAX; nv];
+        for (k, &a) in virtuals.iter().enumerate() {
+            own[a] = k;
+        }
+        let mut row = vec![u32::MAX; n_own * n_own];
+        let mut list = Vec::new();
+        let mut rows_of = |domain: &[usize]| -> Vec<u32> {
+            let n = domain.len();
+            (0..n * n)
+                .map(|ac| {
+                    let (a, c) = (domain[ac / n], domain[ac % n]);
+                    let (a, c) = (a.max(c), a.min(c));
+                    let at = own[a] * n_own + own[c];
+                    if row[at] == u32::MAX {
+                        row[at] = list.len() as u32;
+                        list.push((a, c));
+                    }
+                    row[at]
+                })
+                .collect()
+        };
+        let pairs = pxs
+            .iter()
+            .map(|&px| {
+                let pb = &rg.pairs[px];
+                let rows_b = (pb.db != pb.da).then(|| rows_of(&pb.db));
+                (rows_of(&pb.da), rows_b)
+            })
+            .collect();
+        Couples { list, pairs }
+    }
+}
+
+/// The stored pairs of `rg` grouped by aux domain: (aux shells, pair slots).
+fn pair_fit_groups(
+    mol: &Molecule,
+    dfbs: &PreparedBasis,
+    spaces: &LocalizedSpaces,
+    rg: &Ragged,
+    dcfg: &DirectConfig,
+) -> Vec<(Vec<usize>, Vec<usize>)> {
+    let occ_xyz = rows_as_points(spaces.occ_centers.view());
+    let aux_dom = aux_shell_domains(mol, dfbs, &occ_xyz, dcfg.aux_radius_bohr);
+    let unique: Vec<(usize, usize)> = rg.pairs.iter().map(|pb| (pb.i, pb.j)).collect();
+    group_by_domain(pair_domains(&unique, &aux_dom))
+}
+
+/// The orbitals the fit of one aux-domain group transforms: the group's
+/// occupieds (only `with_occupied`) and the virtuals of its pairs.
+struct GroupOrbitals {
+    occupied: Vec<usize>,
+    virtuals: Vec<usize>,
+}
+
+impl GroupOrbitals {
+    fn of(rg: &Ragged, pxs: &[usize], with_occupied: bool) -> Self {
+        let virtuals = sorted_union(pxs.iter().map(|&px| {
+            let pb = &rg.pairs[px];
+            pb.da
+                .iter()
+                .copied()
+                .chain(pb.db.iter().copied())
+                .collect::<Vec<_>>()
+        }));
+        let occupied = match with_occupied {
+            true => sorted_union(pxs.iter().map(|&px| {
+                let pb = &rg.pairs[px];
+                [pb.i, pb.j]
+            })),
+            false => Vec::new(),
+        };
+        Self { occupied, virtuals }
+    }
+
+    /// Their AO coefficients, occupieds first.
+    fn coefficients(&self, spaces: &LocalizedSpaces) -> Array2<f64> {
+        ndarray::concatenate![
+            Axis(1),
+            spaces.c_locc.select(Axis(1), &self.occupied),
+            spaces.c_vloc.select(Axis(1), &self.virtuals)
+        ]
+    }
+}
+
+/// What the fit of one group holds while it runs: `(fixed, slab)`, the planes
+/// whose size is given and the smallest integral slab (one aux shell). The
+/// stored factor is not in it.
+fn group_fit_bytes(
+    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+    spaces: &LocalizedSpaces,
+    rg: &Ragged,
+    (dsh, pxs): &(Vec<usize>, Vec<usize>),
+    (dcfg, with_occupied): (&DirectConfig, bool),
+) -> (usize, usize) {
+    let dims_df = dfbs.shell_dims();
+    let d: usize = dsh.iter().map(|&sh| dims_df[sh]).sum();
+    let shell = dsh.iter().map(|&sh| dims_df[sh]).max().unwrap_or(0);
+    let orbitals = GroupOrbitals::of(rg, pxs, with_occupied);
+    let (_, v_supp) = without_tails(obs, &orbitals.coefficients(spaces), dcfg);
+    let v_shells = sorted_union(v_supp.iter().map(|s| s.iter().copied()));
+    let nvf = shell_funcs(obs, &v_shells).len();
+    let nu = orbitals.occupied.len() + orbitals.virtuals.len();
+    let couples = Couples::count(rg, pxs, &orbitals.virtuals, spaces.nv);
+    // the couple map of the group's virtuals
+    let map = 4 * orbitals.virtuals.len().pow(2);
+    // (ac|P) of one pair, for its (ij|ab)
+    let widest = pxs.iter().map(|&px| rg.pairs[px].da.len()).max();
+    let make = match (with_occupied, widest) {
+        (true, Some(n)) => n * n * (d + 1) + n * d,
+        _ => 0,
+    };
+    // V_DD, its inverse and factor; (pq|P); (P|ac) beside its reordered copy
+    let fixed = 3 * d * d + d * nu * nu + d * couples + nvf * nu + make;
+    (8 * fixed + map, 8 * shell * nvf * nvf)
+}
+
+/// What the [`PpFitted`] of `rg` will take, before any integral. With
+/// `with_occupied` (local CCD) `build` counts each pair's `(ia|jb)` and
+/// `(ij|ab)` too.
+pub fn pp_fitted_bytes(
+    (mol, obs, dfbs): (&Molecule, &PreparedBasis, &PreparedBasis),
+    spaces: &LocalizedSpaces,
+    rg: &Ragged,
+    dcfg: &DirectConfig,
+    with_occupied: bool,
+) -> DirectBytes {
+    let dims_df = dfbs.shell_dims();
+    let mut total = DirectBytes::default();
+    let mut blocks = 0usize;
+    for group in pair_fit_groups(mol, dfbs, spaces, rg, dcfg) {
+        let d: usize = group.0.iter().map(|&sh| dims_df[sh]).sum();
+        let (fixed, slab) = group_fit_bytes((obs, dfbs), spaces, rg, &group, (dcfg, with_occupied));
+        total.build = total.build.max(fixed + slab);
+        let virtuals = GroupOrbitals::of(rg, &group.1, false).virtuals;
+        let couples = Couples::count(rg, &group.1, &virtuals, spaces.nv);
+        let half = 8 * couples * d;
+        total.stored += half;
+        total.movable += half;
+        total.largest = total.largest.max(half);
+        for &px in &group.1 {
+            let pb = &rg.pairs[px];
+            let (na, nb) = (pb.da.len(), pb.db.len());
+            // the row numbers of `Couples::of`
+            let rows = na * na + if pb.db == pb.da { 0 } else { nb * nb };
+            total.stored += 4 * rows;
+            total.apply = total
+                .apply
+                .max(8 * (rows * d + na * na * nb * nb + na * nb));
+            if with_occupied {
+                blocks += 16 * na * na;
+            }
+        }
+    }
+    total.build += blocks;
+    total.retained = blocks;
+    total
 }
 
 /// Gathered V_DD for one aux-shell domain, evaluated shell pair by shell
@@ -3770,7 +4380,7 @@ fn vdd_for_domain(
     Ok(vdd)
 }
 
-/// One domain group's `(ac|P)` tensor over the group's union virtuals:
+/// One domain group's `(pq|P)` tensor over the orbitals `c_union` (nao, n):
 /// `avv[(pl, u1, u2)]` with `pl` local to `dfuncs`, evaluated slab by slab
 /// over the domain's aux shells under the scratch budget share.
 #[allow(clippy::too_many_arguments)]
@@ -3778,9 +4388,8 @@ fn avv_for_group(
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
     op: Operator,
-    spaces: &LocalizedSpaces,
+    c_union: &Array2<f64>,
     dsh: &[usize],
-    uvirt: &[usize],
     dcfg: &DirectConfig,
     budget_bytes: usize,
 ) -> Result<Array3<f64>, FerricError> {
@@ -3790,10 +4399,9 @@ fn avv_for_group(
     let offs_obs = obs.shell_offsets();
     let dims_df = dfbs.shell_dims();
     let offs_df = dfbs.shell_offsets();
-    let nu = uvirt.len();
-    // the union virtuals without their tails, as in the strips
-    let c_union = spaces.c_vloc.select(Axis(1), uvirt);
-    let (c_union, v_supp) = without_tails(obs, &c_union, dcfg);
+    let nu = c_union.ncols();
+    // the orbitals without their tails, as in the strips
+    let (c_union, v_supp) = without_tails(obs, c_union, dcfg);
     let v_shells = sorted_union(v_supp.iter().map(|s| s.iter().copied()));
     let v_funcs = shell_funcs(obs, &v_shells);
     let nvf = v_funcs.len();
@@ -3890,87 +4498,277 @@ pub fn assemble_pp_fitted_direct(
     spaces: &LocalizedSpaces,
     rg: &Ragged,
     dcfg: &DirectConfig,
-) -> Result<Vec<PpFitted>, FerricError> {
+) -> Result<PpFitted, FerricError> {
+    let system = (mol, obs, dfbs, op);
+    assemble_pp_fitted_direct_at(system, spaces, rg, (dcfg, PpPlace::MEMORY))
+}
+
+/// [`assemble_pp_fitted_direct`] with the half factors at `place`.
+///
+/// # Errors
+///
+/// A fit that fails, or a write to scratch disk.
+pub fn assemble_pp_fitted_direct_at(
+    system: (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
+    spaces: &LocalizedSpaces,
+    rg: &Ragged,
+    under: (&DirectConfig, PpPlace),
+) -> Result<PpFitted, FerricError> {
+    Ok(fit_pair_groups(system, spaces, rg, under, false, |_| ())?.1)
+}
+
+/// The blocks of one pair on its virtual domain that the local CCD intermediates
+/// need beside its amplitudes, fitted in the pair's aux domain.
+#[derive(Debug, Clone)]
+pub struct CcdPairFitted {
+    /// `(ia|jb)` over all of the domain, on and off the amplitude pattern.
+    pub v: Array2<f64>,
+    /// `(ij|ab)`.
+    pub j: Array2<f64>,
+}
+
+/// [`assemble_pp_fitted_direct`] with each pair's `(ia|jb)` and `(ij|ab)` from the
+/// same fit. As the aux radius grows and `ao_tail` goes to zero all three go to
+/// the global RI values.
+pub fn assemble_ccd_fitted_direct(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    spaces: &LocalizedSpaces,
+    rg: &Ragged,
+    dcfg: &DirectConfig,
+) -> Result<(Vec<CcdPairFitted>, PpFitted), FerricError> {
+    let system = (mol, obs, dfbs, op);
+    assemble_ccd_fitted_direct_at(system, spaces, rg, (dcfg, PpPlace::MEMORY))
+}
+
+/// [`assemble_ccd_fitted_direct`] with the half factors at `place`.
+///
+/// # Errors
+///
+/// As [`assemble_pp_fitted_direct_at`].
+pub fn assemble_ccd_fitted_direct_at(
+    system: (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
+    spaces: &LocalizedSpaces,
+    rg: &Ragged,
+    under: (&DirectConfig, PpPlace),
+) -> Result<(Vec<CcdPairFitted>, PpFitted), FerricError> {
+    fit_pair_groups(system, spaces, rg, under, true, |f| {
+        let (da, i, j) = (&f.pair.da, f.pair.i, f.pair.j);
+        let of_j = f.v_inverse.dot(&f.occupied_rows(j, da).t());
+        let v = f.occupied_rows(i, da).dot(&of_j);
+        let occupied = f.occupied_pair(i, j);
+        let joined = f.virtual_rows(da).dot(&f.v_inverse.dot(&occupied));
+        let n = da.len();
+        let coulomb = Array2::from_shape_fn((n, n), |(a, b)| joined[a * n + b]);
+        CcdPairFitted { v, j: coulomb }
+    })
+}
+
+/// What one pair's fit is made from: the group's `(pq|P)` and `V_DD⁻¹`.
+struct PairFit<'a> {
+    pair: &'a PairBlock,
+    /// `(P, p, q)`, `p` and `q` over the group's occupieds, then its virtuals.
+    pqp: &'a Array3<f64>,
+    v_inverse: &'a Array2<f64>,
+    /// Column of each occupied and each virtual in `pqp`.
+    occupied: &'a [usize],
+    virtuals: &'a [usize],
+}
+
+impl PairFit<'_> {
+    /// `(ac|P)`, rows `(a, c)` over `idx²`.
+    fn virtual_rows(&self, idx: &[usize]) -> Array2<f64> {
+        let (n, d) = (idx.len(), self.v_inverse.nrows());
+        Array2::from_shape_fn((n * n, d), |(ac, r)| {
+            let (a, c) = (idx[ac / n], idx[ac % n]);
+            self.pqp[(r, self.virtuals[a], self.virtuals[c])]
+        })
+    }
+
+    /// `(ia|P)`, rows `a` over `idx`.
+    fn occupied_rows(&self, i: usize, idx: &[usize]) -> Array2<f64> {
+        let d = self.v_inverse.nrows();
+        Array2::from_shape_fn((idx.len(), d), |(a, r)| {
+            self.pqp[(r, self.occupied[i], self.virtuals[idx[a]])]
+        })
+    }
+
+    /// `(ij|P)`.
+    fn occupied_pair(&self, i: usize, j: usize) -> ndarray::Array1<f64> {
+        let (p, q) = (self.occupied[i], self.occupied[j]);
+        self.pqp.slice(ndarray::s![.., p, q]).to_owned()
+    }
+}
+
+/// `B = L⁻¹ (P|ac)` over `couples`, `(couples, d)`, with `V_DD = L Lᵀ`.
+fn half_factor(
+    vdd: &Array2<f64>,
+    pqp: &Array3<f64>,
+    couples: &[(usize, usize)],
+    virtual_column: &[usize],
+) -> Result<Array2<f64>, ndarray_linalg::error::LinalgError> {
+    use ndarray_linalg::{Cholesky, Diag, SolveTriangularInto, UPLO};
+    let l = vdd.cholesky(UPLO::Lower)?;
+    let three = Array2::from_shape_fn((vdd.nrows(), couples.len()), |(r, k)| {
+        let (a, c) = couples[k];
+        pqp[(r, virtual_column[a], virtual_column[c])]
+    });
+    let half = l.solve_triangular_into(UPLO::Lower, Diag::NonUnit, three)?;
+    Ok(half.t().as_standard_layout().into_owned())
+}
+
+/// The [`PpFitted`] of `rg` and `make` of every stored pair, the pairs grouped
+/// by aux domain; the group's `(pq|P)` carries occupieds only `with_occupied`.
+fn fit_pair_groups<T: Send>(
+    (mol, obs, dfbs, op): (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
+    spaces: &LocalizedSpaces,
+    rg: &Ragged,
+    (dcfg, place): (&DirectConfig, PpPlace),
+    with_occupied: bool,
+    make: impl Fn(PairFit<'_>) -> T + Sync,
+) -> Result<(Vec<T>, PpFitted), FerricError> {
+    let _timing = ferric_core::timing::Stage::scope("local direct: pair fits");
     use ndarray_linalg::InverseC;
-    use rayon::prelude::*;
-    let occ_xyz = rows_as_points(spaces.occ_centers.view());
-    let aux_dom = aux_shell_domains(mol, dfbs, &occ_xyz, dcfg.aux_radius_bohr);
-    let unique: Vec<(usize, usize)> = rg.pairs.iter().map(|pb| (pb.i, pb.j)).collect();
-    let group_list = group_by_domain(pair_domains(&unique, &aux_dom));
-    Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION)?; // surface construction errors serially
-    let n_workers = rayon::current_num_threads()
-        .max(1)
-        .min(group_list.len().max(1));
-    let budget_share = (dcfg.scratch_budget_bytes / n_workers).max(1);
-    let group_out: Vec<Result<Vec<(usize, PpFitted)>, FerricError>> = group_list
-        .par_iter()
+    let group_list = pair_fit_groups(mol, dfbs, spaces, rg, dcfg);
+    // surface construction errors serially
+    Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION)?;
+    // as many groups at once as the scratch budget holds, each with an equal
+    // share of what is left for its integral slab
+    const WHAT: &str = "local pair fits";
+    let (fixed, slab) = group_list
+        .iter()
+        .map(|g| group_fit_bytes((obs, dfbs), spaces, rg, g, (dcfg, with_occupied)))
+        .fold((0, 0), |m, g| (m.0.max(g.0), m.1.max(g.1)));
+    let width = WorkerWidth::beside(fixed + slab, 0, dcfg.scratch_budget_bytes);
+    let n_workers = width.live_workers(WHAT, group_list.len());
+    let budget_share = (dcfg.scratch_budget_bytes / n_workers)
+        .saturating_sub(fixed)
+        .max(1);
+    // (couples, d) of each group: the shape of its B
+    let dims_df = dfbs.shell_dims();
+    let dims: Vec<(usize, usize)> = group_list
+        .iter()
         .map(|(dsh, pxs)| {
-            let (i0, j0) = (rg.pairs[pxs[0]].i, rg.pairs[pxs[0]].j);
-            let dfuncs = shell_funcs(dfbs, dsh);
-            let d = dfuncs.len();
-            if d == 0 {
-                return Err(FerricError::General(format!(
-                    "pp_fitted_direct: empty aux domain for pair ({i0},{j0}) at radius {} Bohr",
-                    dcfg.aux_radius_bohr
-                )));
-            }
-            let vdd = vdd_for_domain(dfbs, op, dsh, d)?;
-            let vdd_inv = vdd.invc().map_err(|e| {
-                FerricError::General(format!(
-                    "pp_fitted_direct V_DD Cholesky inverse (group of pair ({i0},{j0})): {e}"
-                ))
-            })?;
-            let uvirt = sorted_union(pxs.iter().map(|&px| {
-                let pb = &rg.pairs[px];
-                pb.da
-                    .iter()
-                    .copied()
-                    .chain(pb.db.iter().copied())
-                    .collect::<Vec<_>>()
-            }));
-            let mut u_pos = vec![usize::MAX; spaces.nv];
-            for (k, &a) in uvirt.iter().enumerate() {
-                u_pos[a] = k;
-            }
-            let avv = avv_for_group(obs, dfbs, op, spaces, dsh, &uvirt, dcfg, budget_share)?;
-            let mut out = Vec::with_capacity(pxs.len());
-            for &px in pxs {
-                let pb = &rg.pairs[px];
-                let gather = |idx: &[usize]| {
-                    let n = idx.len();
-                    let mut a = Array2::<f64>::zeros((n * n, d));
-                    for (ra, &va) in idx.iter().enumerate() {
-                        for (rc, &vc) in idx.iter().enumerate() {
-                            for r in 0..d {
-                                a[(ra * n + rc, r)] = avv[(r, u_pos[va], u_pos[vc])];
-                            }
-                        }
-                    }
-                    a
-                };
-                let a_rows = gather(&pb.da);
-                let ab = gather(&pb.db);
-                let gb = vdd_inv.dot(&ab.t());
-                out.push((px, PpFitted { a_rows, gb }));
-            }
-            Ok(out)
+            let virtuals = GroupOrbitals::of(rg, pxs, false).virtuals;
+            let couples = Couples::count(rg, pxs, &virtuals, spaces.nv);
+            (couples, dsh.iter().map(|&sh| dims_df[sh]).sum())
         })
         .collect();
-    let mut slots: Vec<Option<PpFitted>> = (0..rg.pairs.len()).map(|_| None).collect();
+    let lens: Vec<usize> = dims.iter().map(|&(c, d)| c * d).collect();
+    let store = match place.tier {
+        Tier::Memory => None,
+        tier => Some(Mutex::new(RaggedStore::new(&lens, 1, PP_FACTORS, tier)?)),
+    };
+    type Group<T> = (Array2<f64>, Vec<(usize, T, PpPair)>);
+    let one_group = |group: usize, (dsh, pxs): &(Vec<usize>, Vec<usize>)| {
+        let (i0, j0) = (rg.pairs[pxs[0]].i, rg.pairs[pxs[0]].j);
+        let failed = |what: &str, e: ndarray_linalg::error::LinalgError| {
+            FerricError::General(format!(
+                "local pair fit: V_DD {what} (group of pair ({i0},{j0})): {e}"
+            ))
+        };
+        let dfuncs = shell_funcs(dfbs, dsh);
+        let d = dfuncs.len();
+        if d == 0 {
+            return Err(FerricError::General(format!(
+                "local pair fit: empty aux domain for pair ({i0},{j0}) at radius {} Bohr",
+                dcfg.aux_radius_bohr
+            )));
+        }
+        let vdd = vdd_for_domain(dfbs, op, dsh, d)?;
+        let vdd_inv = vdd.invc().map_err(|e| failed("Cholesky inverse", e))?;
+        let of_group = GroupOrbitals::of(rg, pxs, with_occupied);
+        let (occupied, uvirt) = (&of_group.occupied, &of_group.virtuals);
+        let mut occupied_column = vec![usize::MAX; spaces.no];
+        for (k, &i) in occupied.iter().enumerate() {
+            occupied_column[i] = k;
+        }
+        let mut virtual_column = vec![usize::MAX; spaces.nv];
+        for (k, &a) in uvirt.iter().enumerate() {
+            virtual_column[a] = occupied.len() + k;
+        }
+        let orbitals = of_group.coefficients(spaces);
+        let pqp = avv_for_group(obs, dfbs, op, &orbitals, dsh, dcfg, budget_share)?;
+        let couples = Couples::of(rg, pxs, uvirt, spaces.nv);
+        let mut half = half_factor(&vdd, &pqp, &couples.list, &virtual_column)
+            .map_err(|e| failed("half factor", e))?;
+        if let Some(store) = &store {
+            let values = half
+                .as_slice()
+                .ok_or_else(|| FerricError::General(format!("{PP_FACTORS}: not contiguous")))?;
+            store
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .write_row(group, values)?;
+            half = Array2::zeros((0, 0));
+        }
+        let out = pxs
+            .iter()
+            .zip(couples.pairs)
+            .map(|(&px, (rows_a, rows_b))| {
+                let made = make(PairFit {
+                    pair: &rg.pairs[px],
+                    pqp: &pqp,
+                    v_inverse: &vdd_inv,
+                    occupied: &occupied_column,
+                    virtuals: &virtual_column,
+                });
+                let pair = PpPair {
+                    group,
+                    rows_a,
+                    rows_b,
+                };
+                (px, made, pair)
+            })
+            .collect();
+        Ok((half, out))
+    };
+    let mut group_out: Vec<Option<Result<Group<T>, FerricError>>> =
+        group_list.iter().map(|_| None).collect();
+    let jobs: Vec<_> = group_out.iter_mut().zip(&group_list).enumerate().collect();
+    width.for_each_tile(WHAT, jobs, |(group, (out, g))| {
+        *out = Some(one_group(group, g));
+    });
+    let mut halves = Vec::with_capacity(group_out.len());
+    let mut slots: Vec<Option<(T, PpPair)>> = (0..rg.pairs.len()).map(|_| None).collect();
     for r in group_out {
-        for (px, f) in r? {
-            slots[px] = Some(f);
+        let (half, out) = r.expect("every group was run")?;
+        halves.push(half);
+        for (px, made, pair) in out {
+            slots[px] = Some((made, pair));
         }
     }
-    slots
-        .into_iter()
-        .enumerate()
-        .map(|(px, s)| {
-            s.ok_or_else(|| {
-                FerricError::General(format!("pp_fitted_direct: pair slot {px} never filled"))
-            })
-        })
-        .collect()
+    let mut made = Vec::with_capacity(slots.len());
+    let mut pairs = Vec::with_capacity(slots.len());
+    for (px, slot) in slots.into_iter().enumerate() {
+        let (m, pair) = slot.ok_or_else(|| {
+            FerricError::General(format!("local pair fit: pair slot {px} never filled"))
+        })?;
+        made.push(m);
+        pairs.push(pair);
+    }
+    let half = match store {
+        None => HalfFactors::Memory(halves),
+        Some(store) => {
+            let mut store = store.into_inner().unwrap_or_else(PoisonError::into_inner);
+            store.finish_writes()?;
+            let panels = row_panels(lens.iter().copied(), place.panel_elems);
+            let largest = panels
+                .iter()
+                .map(|&(g0, g1)| lens[g0..g1].iter().sum())
+                .max()
+                .unwrap_or(0);
+            HalfFactors::Disk {
+                store: Box::new(store),
+                panels,
+                largest,
+            }
+        }
+    };
+    let pp = PpFitted { half, dims, pairs };
+    Ok((made, pp))
 }
 
 /// [`amplitude_lmp2_direct`] on the system `aux` was prepared on (see [`PreparedAux`]):
@@ -4123,6 +4921,7 @@ pub fn amplitude_lmp2_direct_with_virtuals(
         AssemblyBudget {
             bytes: budget_bytes,
             gated: true,
+            block_ceiling: None,
         },
         cfg.fock_screen,
     )?;
@@ -5321,6 +6120,7 @@ mod stage_c_tests {
     const OPEN: AssemblyBudget = AssemblyBudget {
         bytes: usize::MAX,
         gated: false,
+        block_ceiling: None,
     };
 
     /// Stages 1–4 at ε under `dcfg` (gate `cal`, `None` = every pair), with

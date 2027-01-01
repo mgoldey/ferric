@@ -1,0 +1,50 @@
+{
+ "water": {
+  "xyz": "testdata/molecules/water.xyz",
+  "basis": "cc-pvdz",
+  "aux": "cc-pvdz-ri",
+  "pyscf": {
+   "version": "2.13.1",
+   "e_rhf": -76.0267679973767,
+   "e_ccd": -0.21277157861772894
+  },
+  "psi4": {
+   "version": "1.11",
+   "e_rhf": -76.02676799735471,
+   "e_ccd": -0.21277157877391062,
+   "e_lccd": -0.21582851419867666
+  }
+ },
+ "methane": {
+  "xyz": "testdata/molecules/methane.xyz",
+  "basis": "cc-pvdz",
+  "aux": "cc-pvdz-ri",
+  "pyscf": {
+   "version": "2.13.1",
+   "e_rhf": -40.19870854248139,
+   "e_ccd": -0.18691862507721485
+  },
+  "psi4": {
+   "version": "1.11",
+   "e_rhf": -40.19870854248435,
+   "e_ccd": -0.18691862504471857,
+   "e_lccd": -0.1915319874427439
+  }
+ },
+ "alkane_4": {
+  "xyz": "testdata/molecules/alkane_4.xyz",
+  "basis": "6-31g",
+  "aux": "cc-pvdz-ri",
+  "pyscf": {
+   "version": "2.13.1",
+   "e_rhf": -157.23112330765244,
+   "e_ccd": -0.4287141222166312
+  },
+  "psi4": {
+   "version": "1.11",
+   "e_rhf": -157.23112330762743,
+   "e_ccd": -0.42871412239091455,
+   "e_lccd": -0.43585398532385966
+  }
+ }
+}

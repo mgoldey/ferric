@@ -19,3 +19,4 @@ The derivations, proofs and measurements for `ferric-cc` are in the ferric book 
 | Strict ADC(2) singlet excitation energies | `adc2` | [`book/src/16-coupled-cluster/10-adc2.md`](../../book/src/16-coupled-cluster/10-adc2.md) | `scripts/cc_adc2_singlets_sympy.py` | `cc.adc2.coupling`, `cc.adc2.m11`, `cc.adc2.newton` |
 | Strict ADC(3) singlet excitation energies | `adc3` | [`book/src/16-coupled-cluster/11-adc3.md`](../../book/src/16-coupled-cluster/11-adc3.md) | `scripts/cc_adc3_singlets_sympy.py` | `cc.adc3.blocks` |
 | Closed-shell RI-CC2 | `cc2` | [`book/src/16-coupled-cluster/12-cc2.md`](../../book/src/16-coupled-cluster/12-cc2.md) | `scripts/cc_cc2_sympy.py` | `cc.cc2.residual` |
+| Local CCD on an amplitude threshold | `local-ccd` | [`book/src/16-coupled-cluster/13-local-ccd.md`](../../book/src/16-coupled-cluster/13-local-ccd.md) | `scripts/cc_local_ccd_sympy.py` | `cc.local-ccd.compound` |

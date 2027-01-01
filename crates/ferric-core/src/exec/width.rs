@@ -142,6 +142,29 @@ impl WorkerWidth {
             .unwrap_or_else(|| Reservation::inert(what))
     }
 
+    /// [`WorkerWidth::charge_others`] for `n` tasks, narrowed to the widest
+    /// fan-out whose extra workers the pool takes. The pool may have been
+    /// drawn on since the width was derived, and a worker must not start
+    /// without its scratch on record. Run at the returned width: the first
+    /// worker is the caller's, so it is at least one.
+    pub fn charged_others(self, what: &'static str, n: usize) -> (Self, Reservation) {
+        let mut workers = self.live_workers(what, n);
+        while workers > 1 {
+            let extra = (workers - 1).saturating_mul(self.per_worker_bytes);
+            if let Some(charge) = pool::try_reserve_global(what, extra) {
+                return (
+                    Self {
+                        width: workers,
+                        ..self
+                    },
+                    charge,
+                );
+            }
+            workers -= 1;
+        }
+        (Self { width: 1, ..self }, Reservation::inert(what))
+    }
+
     /// Run `body(tile)` over owned `tiles` at this width ([`tile_waves`] of
     /// [`WorkerWidth::wave_len`]). Each tile owns its piece of the output, so
     /// the result does not depend on the width.

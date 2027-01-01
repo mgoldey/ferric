@@ -57,7 +57,7 @@
       "reason": "soft charge and a note; the width uses NOMINAL_TASK_WORKERS"
     },
     "crates/ferric-mp2/src/lmp2_direct.rs": {
-      "count": 5,
+      "count": 4,
       "class": "ABC",
       "reason": "tasks in flight; the disk-tier strip charge, which binds only at eps = 0 and needs a bounded strip reader through stage 5 to shrink"
     },
@@ -192,11 +192,6 @@
       "count": 1,
       "class": "A",
       "reason": "maximum and a logical and"
-    },
-    "crates/ferric-mp2/src/ladders.rs": {
-      "count": 1,
-      "class": "A",
-      "reason": "integer sum"
     },
     "crates/ferric-pbc/src/dft.rs": {
       "count": 1,

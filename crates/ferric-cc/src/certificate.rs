@@ -5,7 +5,8 @@
 //! The build stamp comes from the reference.
 
 use ferric_core::certificate::{with_anchor_in_scope, Certificate};
-use ferric_mp2::certificate::with_amplitude_threshold;
+use ferric_mp2::certificate::{with_amplitude_threshold, with_direct_maps};
+use ferric_mp2::lmp2_direct::DirectConfig;
 
 use crate::ccsd_closed_shell::LadderRoute;
 use crate::double_hybrid::DoubleHybridConfig;
@@ -41,6 +42,27 @@ pub fn cc_certificate(
             format!("integral-direct VVVV ladder, block {block}"),
         ),
         Some(LadderRoute::Dense) | None => c,
+    }
+}
+
+/// Amplitude-threshold local CCD on `reference` at threshold `eps` with the
+/// kept fraction `keep`. The canonical energy anchor does not cover a
+/// truncated run, so none is attached. `direct` is the maps of the
+/// integral-direct route ([`with_direct_maps`]), `None` in core.
+pub fn local_ccd_certificate(
+    reference: &Certificate,
+    aux: &str,
+    frozen_core: usize,
+    (eps, keep): (f64, f64),
+    direct: Option<&DirectConfig>,
+) -> Certificate {
+    let c = Certificate::for_post_scf("ccd", reference)
+        .with_ri(aux)
+        .with_frozen_core(frozen_core);
+    let c = with_amplitude_threshold(c, eps, keep);
+    match direct {
+        Some(d) => with_direct_maps(c, d),
+        None => c,
     }
 }
 
@@ -98,8 +120,9 @@ pub fn u_cc_certificate(
 
 /// LinLCCD (`linlccd`) with `variant`; `aux` is the RI basis (`None` for
 /// the exact-integral route, which fits nothing); `local` is
-/// `(eps, keep_fraction)` under `[local]`, `None` for the canonical method.
-/// A local PCG that did not converge is a warning (the run still reports
+/// `(eps, keep_fraction)` under `[local]`, `None` for the canonical method;
+/// `direct` is the maps of the integral-direct route ([`with_direct_maps`]),
+/// `None` in core. A local PCG that did not converge is a warning (the run still reports
 /// its energy).
 pub fn linlccd_certificate(
     reference: &Certificate,
@@ -107,6 +130,7 @@ pub fn linlccd_certificate(
     frozen_core: usize,
     variant: LadderVariant,
     local: Option<(f64, f64)>,
+    direct: Option<&DirectConfig>,
     cg_converged: bool,
 ) -> Certificate {
     let c = Certificate::for_post_scf("linlccd", reference);
@@ -118,6 +142,9 @@ pub fn linlccd_certificate(
     .with_approximation("variant", variant.as_str());
     if let Some((eps, keep)) = local {
         c = with_amplitude_threshold(c, eps, keep);
+    }
+    if let Some(d) = direct {
+        c = with_direct_maps(c, d);
     }
     if !cg_converged {
         c.push_warning("local LinLCCD PCG did not converge");
@@ -230,14 +257,71 @@ mod tests {
         }
     }
 
+    /// Only the direct maps that truncate and screen nothing keep the grade
+    /// of an ε = 0 run.
+    #[test]
+    fn local_ccd_direct_maps_are_recorded_and_capped() {
+        let rhf = Certificate::for_method_kind("rhf");
+        let run = |d: Option<&DirectConfig>| local_ccd_certificate(&rhf, "a", 0, (0.0, 1.0), d);
+        assert_eq!(run(None).grade, Grade::ProvenNarrow);
+        // the exactness-anchor configuration, with a global fit domain
+        let anchor = DirectConfig {
+            aux_radius_bohr: 1e6,
+            ..Default::default()
+        };
+        let c = run(Some(&anchor));
+        assert_eq!(c.grade, Grade::ProvenNarrow);
+        assert_eq!(c.approximations.last().unwrap().name, "integral-direct");
+        let c = run(Some(&DirectConfig::production()));
+        assert_eq!(c.grade, Grade::Ungraded);
+        let detail = &c.approximations.last().unwrap().detail;
+        assert!(
+            detail.contains("aux_radius = 10") && detail.contains("virt_radius = 20"),
+            "{detail}"
+        );
+    }
+
+    /// The direct dRPA and LinLCCD certificates follow the local CCD rule.
+    #[test]
+    fn local_linlccd_and_drpa_direct_maps_are_recorded_and_capped() {
+        let rhf = Certificate::for_method_kind("rhf");
+        let op = ferric_integrals::operator::Operator::coulomb();
+        let (v, local) = (LadderVariant::Hh, Some((0.0, 1.0)));
+        let both = |d: Option<&DirectConfig>| {
+            [
+                linlccd_certificate(&rhf, Some("a"), 0, v, local, d, true),
+                ferric_mp2::certificate::drpa_certificate(
+                    &rhf, "a", 0, &op, local, d, true, 9, 1e-9,
+                ),
+            ]
+        };
+        let anchor = DirectConfig {
+            aux_radius_bohr: 1e6,
+            ..Default::default()
+        };
+        let runs = [
+            both(None),
+            both(Some(&anchor)),
+            both(Some(&DirectConfig::production())),
+        ];
+        for ((in_core, exact), screened) in runs[0].iter().zip(&runs[1]).zip(&runs[2]) {
+            assert_eq!(in_core.grade, Grade::ProvenNarrow);
+            assert_eq!(exact.grade, Grade::ProvenNarrow);
+            assert_eq!(exact.approximations.last().unwrap().name, "integral-direct");
+            assert_eq!(screened.grade, Grade::Ungraded);
+            let detail = &screened.approximations.last().unwrap().detail;
+            assert!(detail.contains("virt_radius = 20"), "{detail}");
+        }
+    }
+
     #[test]
     fn linlccd_exact_and_local() {
         let rhf = Certificate::for_method_kind("rhf");
         let v = LadderVariant::Hh;
-        let exact = linlccd_certificate(&rhf, Some("a"), 0, v, None, true);
+        let exact = linlccd_certificate(&rhf, Some("a"), 0, v, None, None, true);
         assert_eq!(exact.grade, Grade::ProvenNarrow);
         assert_eq!(exact.approximations[1].detail, v.as_str());
-        let local = linlccd_certificate(&rhf, Some("a"), 0, v, Some((1e-5, 0.5)), false);
+        let local = linlccd_certificate(&rhf, Some("a"), 0, v, Some((1e-5, 0.5)), None, false);
         assert_eq!(local.grade, Grade::Ungraded);
         assert_eq!(local.warnings.len(), 2, "{:?}", local.warnings);
         assert!(local.warnings[1].contains("PCG did not converge"));

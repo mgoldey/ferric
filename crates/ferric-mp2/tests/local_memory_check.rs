@@ -140,7 +140,11 @@ fn local_drpa_runs_at_its_minimum_and_not_below() {
             diis: Some(8),
             ..Default::default()
         };
-        let min = su.minimum(&LocalDrpaMemory { eps, diis: Some(8) });
+        let min = su.minimum(&LocalDrpaMemory {
+            eps,
+            diis: Some(8),
+            direct: None,
+        });
         assert_minimum_is_exact(&format!("local dRPA eps={eps}"), min, |b| {
             let (mol, obs, set, df) = (sys.mol(), sys.basis(), sys.basis_set(), aux.basis());
             amplitude_drpa(mol, obs, set, df, Operator::coulomb(), &su.rhf, &cfg(b))
@@ -156,6 +160,7 @@ fn local_operator_session_runs_at_its_minimum_and_not_below() {
     let (sys, aux) = (&su.sys, su.sys.prepare_aux(&su.aux).unwrap());
     let eps = 0.0;
     let min = su.minimum(&LocalDrpaMemory {
+        direct: None,
         eps,
         diis: Some(DRPA_DIIS_SUBSPACE),
     });

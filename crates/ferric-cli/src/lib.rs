@@ -5572,6 +5572,7 @@ fn run_linlccd(
         cc_config.frozen_core,
         variant,
         local.as_ref().map(|l| (l.eps, l.keep_fraction)),
+        None,
         cg_converged,
     );
     let cert = match &local {
@@ -5639,6 +5640,7 @@ fn run_u_linlccd(
         Some(&aux_name),
         cc_config.frozen_core,
         variant,
+        None,
         None,
         true,
     ));
@@ -6368,6 +6370,7 @@ fn run_drpa(
             base.frozen_core,
             &op,
             Some((local.eps, local.keep_fraction)),
+            None,
             r.converged,
             r.iterations,
             r.relres,
@@ -6833,6 +6836,7 @@ fn local_drpa_memory(
     Ok(Box::new(ferric_mp2::drpa_amplitude::LocalDrpaMemory {
         eps: model.smallest_eps(),
         diis: Some(diis),
+        direct: None,
     }))
 }
 
