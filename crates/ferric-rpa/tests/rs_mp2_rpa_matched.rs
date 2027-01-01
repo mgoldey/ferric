@@ -134,6 +134,27 @@ fn zero_cutoff_is_lr_rings_terf() {
     zero_cutoff_is_lr_rings(&terf());
 }
 
+/// The localization named is the one used: it is reported, it leaves the
+/// `eps = 0` energy alone, and it changes what a finite cutoff keeps.
+#[test]
+fn another_localization_is_used_and_exact_at_zero_cutoff() {
+    use ferric_mo::localize::OccupiedScheme::PipekMezey;
+    let (c, cfg) = (case(WATER), erf());
+    let run = |eps: f64, pm: bool| {
+        let mut local = MatchedLocal::new(eps);
+        if pm {
+            (local.localization, local.lambda_boys) = (PipekMezey, 0.0);
+        }
+        c.matched(&cfg, local)
+    };
+    let (boys, pm) = (run(0.0, false), run(0.0, true));
+    assert_eq!(pm.lambda_boys.unwrap().localization, PipekMezey);
+    let d = (boys.e_corr - pm.e_corr).abs();
+    assert!(d < 1e-10, "eps = 0 moved by {d:e}");
+    let d = (run(1e-3, false).e_corr - run(1e-3, true).e_corr).abs();
+    assert!(d > 1e-8, "the cutoff saw the same orbitals: {d:e}");
+}
+
 fn the_error_shrinks_with_the_cutoff(cfg: &RsMp2RpaConfig) {
     let c = case(WATER);
     let exact = c.exact(cfg);

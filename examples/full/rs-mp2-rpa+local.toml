@@ -156,6 +156,7 @@ attenuator = "erf"        # erf | terf
 scheme = "amplitude-threshold"  # none | amplitude-threshold [minimal input]
 eps = 0.0001                    # amplitude threshold (required with amplitude-threshold; no default) [minimal input]
 lambda_boys = 10.0              # weight of the energy term in the occupied localization
+localization = "boys"           # occupied localization: boys, pipek-mezey, pipek-mezey-lowdin, ibo or cholesky; other than boys, remove lambda_boys or set it to 0
 subtraction = "matched"         # the long-range second order of rs-mp2-rpa: per-range (every range has its own mask) | matched (one kept set, the dRPA without a mask) [minimal input]
 switch_ratio = 2.0              # the smooth cutoff ends at eps / switch_ratio
 # eps_sweep: several eps on one SCF (drpa); not read here: drpa with scheme = "amplitude-threshold" only

@@ -18,7 +18,9 @@ pub mod ml;
 /// Writing a PDEP-RPA property bundle (NPZ file, eigenpotential cubes).
 pub mod pdep_bundle;
 
-pub use cube::{export_cube, export_mo_cubes, GridSpec};
+pub use cube::{
+    export_cube, export_mo_cubes, GridSpec, DEFAULT_CUBE_PADDING, DEFAULT_CUBE_SPACING,
+};
 pub use gto_eval::{eval_basis_on_grid, nbasis as eval_nbasis, GtoEvalError};
 pub use ml::export_npz;
 

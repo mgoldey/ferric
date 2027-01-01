@@ -157,7 +157,7 @@ impl PyOpmp3Result {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, reference="hf", x_ss=None, auxbasis=None, frozen_core=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, local=None, eps=None, compute_reference=None, fock_screen=None, lambda_boys=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, switch_ratio=None))]
+#[pyo3(signature = (mol, basis_set, reference="hf", x_ss=None, auxbasis=None, frozen_core=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, local=None, eps=None, compute_reference=None, fock_screen=None, lambda_boys=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, switch_ratio=None, localization=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_opmp3(
     py: Python<'_>,
@@ -182,6 +182,7 @@ pub(crate) fn run_opmp3(
     virtual_solve_radius: Option<f64>,
     virtual_boys_tau: Option<f64>,
     switch_ratio: Option<f64>,
+    localization: Option<String>,
 ) -> PyResult<PyOpmp3Result> {
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
@@ -202,6 +203,7 @@ pub(crate) fn run_opmp3(
             virtual_solve_radius,
             virtual_boys_tau,
             lambda_boys,
+            localization,
             ..Default::default()
         },
     )?;

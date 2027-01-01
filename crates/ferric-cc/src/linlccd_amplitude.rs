@@ -98,6 +98,9 @@ pub struct AmplitudeLinLccdConfig {
     /// [`AmplitudeLmp2Config::lambda_boys_solver`]. A run that misses its
     /// targets goes on with a warning ([`AmplitudeLmp2Config::family`]).
     pub lambda_boys_solver: ferric_mo::boys::LambdaBoysSolver,
+    /// The localization of the occupied orbitals
+    /// ([`AmplitudeLmp2Config::localization`]; default Boys).
+    pub localization: ferric_mo::localize::OccupiedScheme,
     /// Number of lowest occupied MOs excluded from the localized occupied
     /// space.
     pub frozen_core: usize,
@@ -130,15 +133,15 @@ impl AmplitudeLinLccdConfig {
     /// The localized-basis assembly configuration of this run, for the in-core
     /// and the integral-direct path.
     fn assembly_config(&self) -> AmplitudeLmp2Config {
-        AmplitudeLmp2Config::family(
-            (
-                self.eps,
-                self.fock_screen,
-                (self.lambda_boys, self.lambda_boys_solver),
-            ),
-            self.frozen_core,
-            self.eri3_budget_bytes,
-        )
+        let maps = (
+            self.eps,
+            self.fock_screen,
+            (self.lambda_boys, self.lambda_boys_solver),
+        );
+        AmplitudeLmp2Config {
+            localization: self.localization,
+            ..AmplitudeLmp2Config::family(maps, self.frozen_core, self.eri3_budget_bytes)
+        }
     }
 }
 
@@ -150,6 +153,7 @@ impl Default for AmplitudeLinLccdConfig {
             fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
             lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
             lambda_boys_solver: ferric_mo::boys::LAMBDA_BOYS_SOLVER,
+            localization: Default::default(),
             frozen_core: 0,
             cg_rtol: 1e-11,
             cg_max_iter: 600,

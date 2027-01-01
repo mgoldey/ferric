@@ -666,6 +666,7 @@ The Claim column is the one claim of the script that the box binds and the check
 | oo-rimp2 | ch. 12, 12.1 | `scripts/oomp2_mp3_identities_sympy.py` |
 | oo-rimp2-gradient | 15.3, 27.6 | `scripts/mp2_gradient_sympy.py` |
 | opmp3 | 10.11 | `scripts/opmp3_identities_sympy.py`, `scripts/ump3_spin_blocks_sympy.py`, `scripts/opmp3_closed_shell_sympy.py` |
+| orbital-localization | 13.10 | `scripts/orbital_localization_sympy.py` |
 | pbc-drpa | 24.9 | `scripts/pbc_kpoint_corr_sympy.py`, `scripts/pbc_rsgdf_sympy.py`, `scripts/rpa_drpa_pdep_sympy.py` |
 | pbc-ecp | 24.3 | `scripts/pbc_ecp_sympy.py` |
 | pbc-ewald-pairft-stress | 24.1, 24.2, 24.3, 24.8 | `scripts/pbc_ewald_pairft_stress_sympy.py` |

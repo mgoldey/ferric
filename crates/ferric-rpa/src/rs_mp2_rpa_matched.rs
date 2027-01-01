@@ -93,6 +93,9 @@ pub struct MatchedLocal {
     pub switch_ratio: f64,
     /// λ of the λ-Boys occupied orbitals (Bohr²/Ha², ≥ 0; 0: plain Boys).
     pub lambda_boys: f64,
+    /// The localization of the occupied orbitals (default Boys, the only one
+    /// that reads `lambda_boys`).
+    pub localization: ferric_mo::localize::OccupiedScheme,
 }
 
 impl MatchedLocal {
@@ -103,6 +106,7 @@ impl MatchedLocal {
             eps,
             switch_ratio: SWITCH_RATIO_DEFAULT,
             lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
+            localization: Default::default(),
         }
     }
 
@@ -128,7 +132,7 @@ impl MatchedLocal {
         }
     }
 
-    /// The ranges of the three settings.
+    /// The ranges of `eps`, `switch_ratio` and `lambda_boys`.
     pub fn validate(&self) -> Result<(), FerricError> {
         self.cutoff().validate(WHO)?;
         ferric_mo::boys::check_lambda_boys(self.lambda_boys)
@@ -533,7 +537,11 @@ fn second_order(
     let ov = shapes.no * shapes.nv;
     let _spaces = count_global("localized spaces", spaces);
     let (vvhv, _) = checked_vvhv(mol, obs, sys.basis_set(), rhf, "local rs-mp2-rpa")?;
-    let sp = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, &vvhv, local.lambda_boys)?;
+    let occupied = ferric_mo::boys::LambdaBoysSpec {
+        scheme: local.localization,
+        ..local.lambda_boys.into()
+    };
+    let sp = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, &vvhv, occupied)?;
     // The AO blocks of a factor take the room its whitened copy needs later.
     let for_factor = Some(8 * dressed_factor_elems(shapes.naux, ov) + spaces);
     let place = |tier, budget_bytes| Place {
