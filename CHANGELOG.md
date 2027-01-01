@@ -17,6 +17,15 @@ the files only.
 
 ### Added
 
+- **EOM-CCSD oscillator strengths.** `[eom] properties = true` or `run_eom_ccsd(..., properties=True)` solves
+  the CCSD Lambda equations and the left eigenvectors of the closed-shell singlet roots, and reports
+  `oscillator_strengths` (length gauge), `transition_dipoles` (`<0|r|n>`), `transition_dipoles_left`
+  (`<n|r|0>`), the left vectors and the unrelaxed CCSD ground-state dipole.
+- **Real-time electron dynamics.** `method.kind = "rt-tddft"` with an `[rt]` section, `run_rt_tddft` and the
+  `ferric-rt` crate propagate a closed-shell Hartree-Fock or Kohn-Sham (LDA, GGA, global hybrid) density in time
+  under a delta kick, a continuous wave or a Gaussian pulse, with fixed nuclei and exact four-centre J and K. A
+  kick run gives an absorption spectrum. Grade Smoke. Meta-GGAs, range-separated and double hybrids, open
+  shells and density fitting are refused.
 - **One home for orbital localization, with five schemes** (`ferric_mo::localize`, Python
   `ferric.localize`): Foster-Boys, Pipek-Mezey (Mulliken or Löwdin), intrinsic bond orbitals,
   Edmiston-Ruedenberg and Cholesky. λ-Boys, the periodic Berghold localization and local MP2's screened
@@ -662,6 +671,26 @@ the files only.
   `BasisSet.generate_aux(basis_set, mol, kind="accd", aux_threshold=1e-5)`, and
   `BasisSet.name`. No run uses a generated set unless it is named; the warning
   about an orbital basis without a matched fitting set now mentions it.
+- **Local second order for `rs-mp2-rpa` with the full long-range dRPA.**
+  `[local] subtraction = "matched"` (Python `local_matched_eps=`) solves the MP2
+  energy and the subtracted long-range second-order term in localized orbitals
+  on one set of kept amplitudes, so a dropped distant pair loses only its
+  short-range and exchange energy. The long-range dRPA has no amplitude mask;
+  with erf, `[rpa] trunc_thresh` still truncates its response where it is set
+  above 0. It takes the erf and the terf split, closed shell and formulation
+  `lr-rings`, and refuses `rings = "all"` and the keys of the smaller long-range
+  fitting set. The cutoff is that of the other local kinds (`switch_ratio`,
+  Python `local_switch_ratio=`), so an amplitude that leaves the kept set makes
+  no step in the energy; `eps = 0` gives the energy of the run without
+  `[local]`. Off unless named. **It is not a speed-up at small sizes**: for
+  linear alkanes in def2-SVP with erf it takes more CPU time than the exact run
+  up to C16H34 (105 s with an error of 4.9 mEh at `eps = 1e-4`, 226 s with
+  0.17 mEh at 1e-5, exact 85 s), and at C24H50 less only at 1e-4 (354 s with
+  7.9 mEh, exact 425 s). In Python, `LocalPairs.from_factor` and
+  `from_operator` take `switch_ratio=`.
+- **In-core local MP2 whose pair solve goes over the memory budget says so**: a
+  warning before the solve gives the need, with the RI factor held beside it, and
+  the budget. The run goes on and gives the same energy.
 - **Fewer fitting functions for the long range of `rs-mp2-rpa`.**
   `[mp2] lr_aux_threshold` (Python `lr_aux_threshold=`) computes the long-range
   dRPA of `formulation = "lr-rings"` and the second-order term
@@ -1137,6 +1166,16 @@ the files only.
 
 ### Fixed
 
+- **Degenerate EOM-CCSD roots could return one eigenvector twice.** A degenerate pair that LAPACK reported as
+  complex with a rounding-sized imaginary part gave both roots the same vector (`r1`, `r2`). Energies were
+  unaffected.
+- **RHF and UHF no longer accept a state that does not fill its lowest orbitals.** With H2 stretched to 8-12 Å,
+  both electrons could end up on one atom and the result was returned as converged, up to 0.37 Ha above the
+  RHF energy, with only a printed warning. Such a state is now refused; the SCF restarts from the average of
+  the two densities it was alternating between, and reports non-convergence if that does not help. Runs that used
+  to finish with the "not a stationary point" warning may now report that they did not converge.
+  The convergence report counts the refusals and names `aufbau_occupation` as the unmet criterion. Occupations the
+  caller chose (MOM, smearing, fractional occupation, `irrep_nelec`, also per spin) are not checked.
 - **CAS-CI and CASSCF return the lowest root of their `(n_alpha, n_beta)`
   sector.** The CI solve started from the lowest determinant only and could
   converge to a higher state of that determinant's symmetry without a sign of

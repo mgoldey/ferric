@@ -52,7 +52,8 @@ fn environment_beats_the_default_and_the_errors_say_what_is_wrong() {
     let broken = tempfile::tempdir().unwrap();
 
     // Nothing set.
-    std::env::remove_var(TABLE_DIR_ENV);
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var(TABLE_DIR_ENV) };
     assert_eq!(table_dir(), None);
     let none = failure(&prep).expect("no tables, yet an engine was made");
     assert!(none.contains("no table directory was found"), "{none}");
@@ -64,7 +65,8 @@ fn environment_beats_the_default_and_the_errors_say_what_is_wrong() {
 
     // The variable wins, also when its directory is unusable and the default
     // is not. The tables the shim holds from the step above are not reused.
-    std::env::set_var(TABLE_DIR_ENV, empty.path());
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var(TABLE_DIR_ENV, empty.path()) };
     assert_eq!(table_dir().as_deref(), Some(empty.path()));
     let missing = failure(&prep).expect("the variable did not win");
     assert!(missing.contains("16_4_2.bin is missing"), "{missing}");
@@ -84,15 +86,18 @@ fn environment_beats_the_default_and_the_errors_say_what_is_wrong() {
         .open(broken.path().join("4_20_20.bin"))
         .unwrap();
     short.set_len(1000).unwrap();
-    std::env::set_var(TABLE_DIR_ENV, broken.path());
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var(TABLE_DIR_ENV, broken.path()) };
     let corrupt = failure(&prep).expect("a truncated table was accepted");
     assert!(corrupt.contains("4_20_20.bin is corrupt"), "{corrupt}");
 
     // The variable wins over an unusable default; set but empty is not set.
     set_default_table_dir(Some(empty.path().to_path_buf()));
-    std::env::set_var(TABLE_DIR_ENV, &repo);
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var(TABLE_DIR_ENV, &repo) };
     assert_eq!(failure(&prep), None);
-    std::env::set_var(TABLE_DIR_ENV, "");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var(TABLE_DIR_ENV, "") };
     assert_eq!(table_dir().as_deref(), Some(empty.path()));
 
     // Clearing the default.

@@ -1444,6 +1444,8 @@ fn veto_stalled_energy_diis(
 /// Whether the converged occupation is the aufbau state of the final Fock
 /// matrix by construction: false under MOM, Fermi smearing, `fractional_occ`
 /// and `irrep_nelec`, where `ConvergenceReport::one_step_energy_drop` is `None`.
+/// The per-spin `irrep_nelec` of `solve_uhf_symmetric` is not in the config:
+/// `UhfInputs::aufbau_by_design` adds it.
 pub(crate) fn aufbau_by_design(config: &RhfConfig) -> bool {
     !config.mom_enabled()
         && !config.smearing_sigma.is_some_and(|s| s > 0.0)
@@ -1554,6 +1556,151 @@ impl GradientVeto {
     /// The running record, for the next iteration's report.
     pub(crate) fn record(&self) -> Option<crate::result::GradientVetoes> {
         self.record
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Every `(drop, tol)` that [`AufbauVeto::apply`] compared on this thread.
+    static AUFBAU_CHECKS: std::cell::RefCell<Vec<(f64, f64)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Non-aufbau veto on an accepted exit, shared by the RHF and UHF loops, and
+/// the density-averaging step that leaves the state it refused.
+///
+/// [`GradientVeto`] cannot see a state whose orbital gradient is zero but whose
+/// occupied orbitals are not the lowest of its own Fock matrix. MEASURED on
+/// H2/STO-3G at 8-12 Angstrom: with both electrons on atom A, `F` puts atom B's
+/// orbital lowest by ~0.7 Ha, and the overlap is too small for a gradient. Each
+/// aufbau step moves the pair to the other atom (`dp_max` = 2); every DIIS entry
+/// has a zero error, so the extrapolation is singular, freezes on one end and
+/// the ΔP gate accepts it, 0.35 Ha above the symmetric solution.
+///
+/// The test is the first-order energy change of one aufbau step
+/// ([`crate::result::roothaan_model_drop`]) against
+/// [`crate::result::stationarity_tol`] plus
+/// `crate::result::roothaan_drop_rounding`, the same pair the exit warning uses.
+/// It costs one diagonalization per spin and runs only when the gate has
+/// accepted; an exit that passes is bit-identical to one without the veto.
+///
+/// On a refusal the next density is the average of the current one and its
+/// aufbau successor, the two ends of the flip. The model drop is the slope of
+/// the energy along that line, so it leaves downhill. DIIS restarts on both
+/// sides of the averaged density, whose Fock matrix belongs to neither end.
+#[derive(Debug, Default)]
+pub(crate) struct AufbauVeto {
+    record: Option<crate::result::NonAufbauRefusals>,
+    stage: AveragingStage,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum AveragingStage {
+    /// No refusal pending: every step is the ordinary one.
+    #[default]
+    Idle,
+    /// The next orbital update averages the densities.
+    Average,
+    /// The current density is the average; its Fock matrix starts a new history.
+    LeaveAverage,
+    /// The first aufbau density after it; the averaged entry is dropped.
+    DropAverage,
+}
+
+impl AufbauVeto {
+    /// Returns the exit to take. `drop_and_tol` is evaluated only on an
+    /// accepted exit. `report` (this iteration's, already built) gets the
+    /// updated record of a refusal.
+    pub(crate) fn apply(
+        &mut self,
+        conv_exit: Option<ScfExit>,
+        drop_and_tol: impl FnOnce() -> Result<(f64, f64), FerricError>,
+        iter: usize,
+        label: &str,
+        announce: bool,
+        report: &mut Option<crate::result::ConvergenceReport>,
+    ) -> Result<Option<ScfExit>, FerricError> {
+        if conv_exit != Some(ScfExit::Converged) {
+            return Ok(conv_exit);
+        }
+        let (drop, tol) = drop_and_tol()?;
+        #[cfg(test)]
+        AUFBAU_CHECKS.with(|c| c.borrow_mut().push((drop, tol)));
+        // Written so that a NaN drop is not a refusal: it is the energy gate's.
+        if !(drop < -tol) {
+            return Ok(conv_exit);
+        }
+        let count = self.record.map_or(0, |r| r.count) + 1;
+        self.record = Some(crate::result::NonAufbauRefusals {
+            count,
+            last_iteration: iter,
+            last_energy_drop: drop,
+            tol,
+        });
+        if let Some(rep) = report.as_mut() {
+            rep.non_aufbau_refusals = self.record;
+        }
+        self.stage = AveragingStage::Average;
+        if announce && count == 1 {
+            eprintln!(
+                "{label}: density and energy have stopped changing at iteration {iter} but the \
+                 occupied orbitals are not the lowest ones (filling those lowers the energy by \
+                 {:.3e} Ha to first order) — not accepted as converged. Averaging the two \
+                 densities and continuing.",
+                -drop
+            );
+        }
+        if scf_trace() {
+            eprintln!(
+                "{label} iter={iter}: non-aufbau veto #{count}, drop={drop:.3e} (tol {tol:.1e})"
+            );
+        }
+        Ok(None)
+    }
+
+    /// Whether this iteration's orbital update must be the plain DIIS-loop step
+    /// (no second-order step, no level shift): the averaging step itself, or
+    /// the one that starts from the averaged, non-idempotent density.
+    fn plain_step(&self) -> bool {
+        matches!(
+            self.stage,
+            AveragingStage::Average | AveragingStage::LeaveAverage
+        )
+    }
+
+    /// The running record, for the next iteration's report.
+    pub(crate) fn record(&self) -> Option<crate::result::NonAufbauRefusals> {
+        self.record
+    }
+
+    /// Whether the loop skips the second-order step this iteration (see
+    /// `plain_step`). Skipping it is a hand-off to DIIS, so a TRAH step still
+    /// waiting for its ρ is dropped with its undo state, as at any other
+    /// hand-off ([`crate::driver::TrahLoop::arm`]): the averaged density is
+    /// not the point that step led to, and its energy must not score it.
+    pub(crate) fn skip_second_order<U>(&self, trah: &mut crate::driver::TrahLoop<U>) -> bool {
+        let plain = self.plain_step();
+        if plain {
+            trah.arm(false);
+        }
+        plain
+    }
+
+    /// Advance to the next stage at an orbital update, calling `reset_diis`
+    /// where the stage asks for it. Returns `(plain_step(), average the densities)`.
+    pub(crate) fn begin_step(&mut self, reset_diis: impl FnOnce()) -> (bool, bool) {
+        let plain = self.plain_step();
+        let (next, restart, average) = match self.stage {
+            AveragingStage::Idle => (AveragingStage::Idle, false, false),
+            AveragingStage::Average => (AveragingStage::LeaveAverage, true, true),
+            AveragingStage::LeaveAverage => (AveragingStage::DropAverage, true, false),
+            AveragingStage::DropAverage => (AveragingStage::Idle, true, false),
+        };
+        self.stage = next;
+        if restart {
+            reset_diis();
+        }
+        (plain, average)
     }
 }
 
@@ -2750,7 +2897,9 @@ fn solve_rhf_impl(
                 "TRAH-ITER-TRACE: iter={iter} E={energy:.12} |D|={dnorm:.12} err_max={err_max:.3e}"
             );
         }
-        if st.second_order_step(&inp, &mut jk, iter, energy, err_max)? {
+        if !st.aufbau_veto.skip_second_order(&mut st.trah)
+            && st.second_order_step(&inp, &mut jk, iter, energy, err_max)?
+        {
             continue;
         }
         st.diis_step(&inp, iter, energy, err_max, &mut phases)?;
@@ -3681,6 +3830,8 @@ struct RhfState {
     diis_fallback: Option<crate::result::DiisFallback>,
     /// Orbital-gradient veto state (`GradientVeto`): notice latch + count.
     grad_veto: GradientVeto,
+    /// Non-aufbau veto state (`AufbauVeto`) and its averaging step.
+    aufbau_veto: AufbauVeto,
     /// True until the first ADIIS/EDIIS history entry has been vetted.
     energy_diis_unchecked: bool,
     /// MOM reference: last accepted occupied MO block (None until armed).
@@ -3766,6 +3917,7 @@ impl RhfState {
             ),
             diis_fallback: None,
             grad_veto: GradientVeto::default(),
+            aufbau_veto: AufbauVeto::default(),
             energy_diis_unchecked: true,
             mom_ref: None,
             mon: crate::driver::ScfMonitor::new(),
@@ -3928,6 +4080,7 @@ impl RhfState {
             ),
             diis_fallback: self.diis_fallback,
             gradient_vetoes: self.grad_veto.record(),
+            non_aufbau_refusals: self.aufbau_veto.record(),
             one_step_energy_drop: None,
         });
 
@@ -3955,6 +4108,40 @@ impl RhfState {
             Some(grad_rms),
         );
         err_max
+    }
+
+    /// [`AufbauVeto::apply`] on this iteration's Fock matrix and density. Not
+    /// where the occupation is non-aufbau by choice ([`aufbau_by_design`]).
+    fn veto_non_aufbau(
+        &mut self,
+        inp: &RhfInputs<'_, '_>,
+        conv_exit: Option<ScfExit>,
+        iter: usize,
+    ) -> Result<Option<ScfExit>, FerricError> {
+        let config = inp.config;
+        if !aufbau_by_design(config) {
+            return Ok(conv_exit);
+        }
+        let (f, d) = (&self.f, &self.d);
+        let drop_and_tol = || {
+            let (eps, _) = inp.diag.run(f)?;
+            let tol = crate::result::stationarity_tol(
+                config.energy_conv,
+                config.density_conv,
+                f.nrows(),
+                crate::result::eps_span(&eps),
+            ) + crate::result::roothaan_drop_rounding(f, d);
+            let drop = crate::result::roothaan_model_drop(&eps, inp.nocc, 2.0, f, d);
+            Ok((drop, tol))
+        };
+        self.aufbau_veto.apply(
+            conv_exit,
+            drop_and_tol,
+            iter,
+            "RHF",
+            inp.ctx.is_root(),
+            &mut self.last_report,
+        )
     }
 
     /// The convergence and ladder decision.
@@ -4011,6 +4198,7 @@ impl RhfState {
             is_root,
             &mut self.last_report,
         );
+        let conv_exit = self.veto_non_aufbau(inp, conv_exit, iter)?;
         // A converged exit after a mixed J/K build is refused: this iteration
         // is redone in f64 at the same density, from a clean DIIS history and
         // with ΔP/ΔE invalidated (see `crate::jk_ladder::JkExit`).
@@ -4095,7 +4283,7 @@ impl RhfState {
                     config.density_conv,
                     f.nrows(),
                     crate::result::eps_span(&orb_e),
-                );
+                ) + crate::result::roothaan_drop_rounding(&f, &d);
                 crate::result::warn_if_non_stationary("RHF", drop, tol, ctx.is_root());
             }
         }
@@ -4762,6 +4950,7 @@ impl RhfState {
         } else {
             true
         };
+        let (plain_step, average) = self.aufbau_veto.begin_step(|| self.diis.reset());
         let extrapolate_t = phases.begin("diis_extrapolate");
         let mut f_new =
             self.diis
@@ -4780,7 +4969,9 @@ impl RhfState {
         // F, so an accepted solution never carries the shift.
         let diagonalize_t = phases.begin("diagonalize");
         let (eps, mut c) = with_blas_threads(opt_in_blas_threads(), || {
-            add_virtual_level_shift(inp, self.c_prev.as_ref(), err_max, &mut f_new);
+            if !plain_step {
+                add_virtual_level_shift(inp, self.c_prev.as_ref(), err_max, &mut f_new);
+            }
             inp.diag.run(&f_new)
         })?;
         phases.stop(diagonalize_t);
@@ -4811,7 +5002,12 @@ impl RhfState {
         }
 
         let density_t = phases.begin("density");
-        let d_new = self.occupy(inp, &c)?;
+        let mut d_new = self.occupy(inp, &c)?;
+        if average {
+            d_new = 0.5 * (&d_new + &self.d);
+            // Not `2 C_occ C_occᵀ` of any orbitals: DF-K takes the density.
+            self.d_occ = None;
+        }
         phases.stop(density_t);
         // Density change ΔP = D_new − D_old — the primary convergence signal
         // (consumed at the top of the next iteration by scf_converged). Unlike
@@ -6935,6 +7131,91 @@ mod tests {
         assert!(r.density_total.iter().all(|v| v.is_finite()));
     }
 
+    /// At thresholds near rounding, the first-order energy drop of a
+    /// stationary state is a difference of two sums of ~40 Ha and comes out at
+    /// a few 1e-14 Ha, either sign. That is not a non-aufbau state: taking it
+    /// for one restarted DIIS until the iterations ran out (NH3,
+    /// `energy_conv = 1e-14`, drops up to 6.4e-14 Ha). The tolerance is checked
+    /// as well as the refusals, because the sign of the noise is chance.
+    #[test]
+    fn rounding_at_tight_thresholds_is_not_a_non_aufbau_state() {
+        let bs = basis::bundled("cc-pvdz").unwrap();
+        let ctx = ParallelContext::default();
+        let op = Operator::coulomb();
+        for step in 0..4 {
+            let z = 0.10 + 1e-3 * f64::from(step);
+            let xyz = format!(
+                "4\n\nN 0.02 -0.01 {z}\nH 0.01 0.95 -0.28\nH 0.80 -0.49 -0.26\n\
+                 H -0.83 -0.45 -0.30\n"
+            );
+            let mol = Molecule::parse_xyz(&xyz, 0, 1).unwrap();
+            let prep = PreparedBasis::new(&mol, &bs).unwrap();
+            let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+            let c = RhfConfig::default()
+                .with_ri_j_precision(crate::df_j::RiJPrecision::F64)
+                .with_max_iter(200)
+                .with_energy_conv(1e-14)
+                .with_density_conv(1e-12)
+                .with_df_j_aux(crate::options::AuxBasis::parse("cc-pvdz-ri").unwrap())
+                .with_df_k_aux(crate::options::AuxBasis::Off);
+            for unrestricted in [false, true] {
+                AUFBAU_CHECKS.with(|checks| checks.borrow_mut().clear());
+                let res = if unrestricted {
+                    crate::uhf::solve_uhf(&ctx, &mol, &prep, &bounds, &c)
+                } else {
+                    solve_rhf(&ctx, &mol, &prep, op, &bounds, &c)
+                };
+                let checks = AUFBAU_CHECKS.with(|checks| checks.take());
+                let label = format!("z={z} unrestricted={unrestricted}");
+                eprintln!("{label}: (drop, tol) = {checks:?}");
+                assert!(res.is_ok_and(|r| r.converged), "{label}: not converged");
+                assert!(!checks.is_empty(), "{label}: the veto never looked");
+                for (drop, tol) in checks {
+                    assert!(drop >= -tol, "{label}: refused, {drop:.2e} < -{tol:.2e}");
+                    // Above the measured noise, far below any real inversion.
+                    assert!((1e-13..1e-11).contains(&tol), "{label}: tol = {tol:.2e}");
+                }
+            }
+        }
+    }
+
+    /// A TRAH step pending when the non-aufbau veto refuses the exit is never
+    /// scored against a later energy: the prediction and its undo state go.
+    #[test]
+    fn a_refused_exit_drops_the_pending_trah_prediction() {
+        let config = RhfConfig {
+            trah_trigger: Some(1e-2),
+            ..RhfConfig::default()
+        };
+        let mut trah = crate::driver::TrahLoop::<()>::new(&config);
+        let step = crate::trah::TrahStep {
+            kappa: vec![0.1],
+            norm: 0.1,
+            level_shift: -1.0,
+            alpha: 1.0,
+            predicted: -1e-3,
+            predicted_cheap: -1e-3,
+            predicted_residual: 0.0,
+            on_boundary: false,
+            shift_iterations: 1,
+        };
+        trah.state.as_mut().unwrap().record_step(-1.0, &step);
+        trah.undo = Some(());
+        trah.engaged = true;
+
+        let mut veto = AufbauVeto::default();
+        assert!(!veto.skip_second_order(&mut trah));
+        assert!(trah.state.as_ref().unwrap().has_pending());
+        let exit = Some(ScfExit::Converged);
+        let refused = veto.apply(exit, || Ok((-0.7, 1e-6)), 5, "RHF", false, &mut None);
+        assert_eq!(refused.unwrap(), None);
+        assert!(veto.skip_second_order(&mut trah));
+        assert!(trah.undo.is_none() && !trah.engaged);
+        // Armed again later: nothing is left to score.
+        assert!(trah.arm(true).runs);
+        assert!(trah.assess(-1.5, 8, |_| {}).is_none());
+    }
+
     // --- scf_converged: pure-decision tests (ΔP-primary gate with a loose ΔE bound) ---
 
     fn sig(de: f64, dp_rms: f64, dp_max: f64) -> ConvergenceSignals {
@@ -7300,13 +7581,16 @@ mod tests {
         };
 
         // Full-rebuild-every-iteration reference.
-        std::env::set_var("FERRIC_SCF_INCREMENTAL", "0");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", "0") };
         let full = solve_rhf(&ctx, &mol, &prep, op, &bounds, &config).unwrap();
 
         // Incremental.
-        std::env::set_var("FERRIC_SCF_INCREMENTAL", "1");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", "1") };
         let incr = solve_rhf(&ctx, &mol, &prep, op, &bounds, &config).unwrap();
-        std::env::remove_var("FERRIC_SCF_INCREMENTAL");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_SCF_INCREMENTAL") };
 
         assert!(
             full.converged,
@@ -7381,7 +7665,8 @@ mod tests {
         let e_edge = INCREMENTAL_ENERGY_CONV_FACTOR * t;
         let p_edge = INCREMENTAL_DENSITY_CONV_FACTOR * t;
 
-        std::env::remove_var("FERRIC_SCF_INCREMENTAL");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_SCF_INCREMENTAL") };
         assert!(enabled(d.energy_conv, d.density_conv, t), "default config");
         assert!(enabled(e_edge, p_edge, t), "both at their edge");
         assert!(
@@ -7397,11 +7682,14 @@ mod tests {
             "tight conv with a tighter thresh"
         );
 
-        std::env::set_var("FERRIC_SCF_INCREMENTAL", "1");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", "1") };
         assert!(enabled(0.0, 0.0, t), "=1 forces on");
-        std::env::set_var("FERRIC_SCF_INCREMENTAL", "0");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", "0") };
         assert!(!enabled(d.energy_conv, d.density_conv, t), "=0 forces off");
-        std::env::remove_var("FERRIC_SCF_INCREMENTAL");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_SCF_INCREMENTAL") };
     }
 
     /// `solve_rhf` takes the path the gate above picks: the default config runs
@@ -7421,11 +7709,14 @@ mod tests {
         let ctx = ParallelContext::default();
         let solve = |cfg: &RhfConfig, mode: Option<&str>| {
             match mode {
-                Some(m) => std::env::set_var("FERRIC_SCF_INCREMENTAL", m),
-                None => std::env::remove_var("FERRIC_SCF_INCREMENTAL"),
+                // SAFETY: one test per process under nextest, which is how CI runs them.
+                Some(m) => unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", m) },
+                // SAFETY: one test per process under nextest, which is how CI runs them.
+                None => unsafe { std::env::remove_var("FERRIC_SCF_INCREMENTAL") },
             }
             let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, cfg).unwrap();
-            std::env::remove_var("FERRIC_SCF_INCREMENTAL");
+            // SAFETY: one test per process under nextest, which is how CI runs them.
+            unsafe { std::env::remove_var("FERRIC_SCF_INCREMENTAL") };
             assert!(r.converged);
             (r.energy.to_bits(), r.computed_quartets, r.iterations)
         };
@@ -7485,9 +7776,11 @@ mod tests {
         let ctx = ParallelContext::default();
         let config = RhfConfig::default();
 
-        std::env::set_var("FERRIC_SHELLPAIR_CACHE", "0");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_SHELLPAIR_CACHE", "0") };
         let uncached = solve_rhf(&ctx, &mol, &prep, op, &bounds, &config).unwrap();
-        std::env::remove_var("FERRIC_SHELLPAIR_CACHE");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_SHELLPAIR_CACHE") };
 
         let cached = solve_rhf(&ctx, &mol, &prep, op, &bounds, &config).unwrap();
 
@@ -7545,9 +7838,11 @@ mod tests {
         let ctx = ParallelContext::default();
         let config = RhfConfig::default();
 
-        std::env::set_var("FERRIC_SHELLPAIR_CACHE", "0");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_SHELLPAIR_CACHE", "0") };
         let uncached = solve_rhf(&ctx, &mol, &prep, op, &bounds, &config).unwrap();
-        std::env::remove_var("FERRIC_SHELLPAIR_CACHE");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_SHELLPAIR_CACHE") };
 
         let cached = solve_rhf(&ctx, &mol, &prep, op, &bounds, &config).unwrap();
 

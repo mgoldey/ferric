@@ -586,7 +586,7 @@ where
         let idx = evals
             .iter()
             .enumerate()
-            .find(|(_, &v)| v < -EIG_TOL)
+            .find(|&(_, &v)| v < -EIG_TOL)
             .map(|(i, _)| i)
             .expect("n_imaginary == 1 guarantees a negative eigenvalue exists");
         let sqrt_m: Vec<f64> = (0..n).map(|i| mass_au[i / 3].sqrt()).collect();

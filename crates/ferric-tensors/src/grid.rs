@@ -132,13 +132,13 @@ impl Grid {
     }
 
     /// Every block `[lo, hi)`.
-    pub fn blocks(&self) -> impl Iterator<Item = (usize, usize)> {
+    pub fn blocks(&self) -> impl Iterator<Item = (usize, usize)> + use<> {
         sum_blocks(self.block, 0, self.n)
     }
 
     /// `[p0, p1)` cut at the block edges. The pieces are whole blocks when
     /// [`is_whole`](Self::is_whole) holds.
-    pub fn within(&self, p0: usize, p1: usize) -> impl Iterator<Item = (usize, usize)> {
+    pub fn within(&self, p0: usize, p1: usize) -> impl Iterator<Item = (usize, usize)> + use<> {
         sum_blocks(self.block, p0, p1.min(self.n))
     }
 

@@ -1162,7 +1162,8 @@ three_index_budget_gb = 8.0
     #[test]
     fn divisor_is_the_effective_job_count_not_the_requested_one() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("FERRIC_MEM_BUDGET_GB", "16");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_MEM_BUDGET_GB", "16") };
 
         // What main() computes: min(--jobs, job_count).
         let njobs_requested = 16usize;
@@ -1179,18 +1180,21 @@ three_index_budget_gb = 8.0
         let buggy = resolve_per_child_budget_gib(njobs_requested).unwrap();
         assert!((buggy - 1.0).abs() < 1e-9);
 
-        std::env::remove_var("FERRIC_MEM_BUDGET_GB");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_MEM_BUDGET_GB") };
     }
 
     /// More jobs than molecules never shrinks the share below one-per-molecule.
     #[test]
     fn effective_count_saturates_at_the_molecule_count() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("FERRIC_MEM_BUDGET_GB", "12");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_MEM_BUDGET_GB", "12") };
         // 1 molecule, --jobs 100 -> the single child gets the WHOLE budget.
         let per_child = resolve_per_child_budget_gib(100usize.min(1usize.max(1))).unwrap();
         assert!((per_child - 12.0).abs() < 1e-9, "got {per_child}");
-        std::env::remove_var("FERRIC_MEM_BUDGET_GB");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_MEM_BUDGET_GB") };
     }
 
     /// REGRESSION: a degenerate division used to `return None`, which means
@@ -1201,7 +1205,8 @@ three_index_budget_gb = 8.0
     #[test]
     fn zero_per_child_budget_clamps_instead_of_going_unlimited() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("FERRIC_MEM_BUDGET_GB", "1");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_MEM_BUDGET_GB", "1") };
 
         // A divisor large enough to floor the byte division to 0.
         let huge = 4 * 1024 * 1024 * 1024usize;
@@ -1222,7 +1227,8 @@ three_index_budget_gb = 8.0
             assert!(got >= MIN_PER_CHILD_BUDGET_GIB, "n={n} gave {got}");
         }
 
-        std::env::remove_var("FERRIC_MEM_BUDGET_GB");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_MEM_BUDGET_GB") };
     }
 
     /// End-to-end on the shape `main()` actually produces: template ->

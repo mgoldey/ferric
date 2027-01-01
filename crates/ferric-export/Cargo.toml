@@ -2,8 +2,10 @@
 name = "ferric-export"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "Writers for ferric results: cube, Molden, NPZ and related formats"
+exclude = ["/tests"]
+readme.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
@@ -15,9 +17,9 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-ferric-core = { path = "../ferric-core" }
-ferric-integrals = { path = "../ferric-integrals" }
-ferric-scf = { path = "../ferric-scf" }
+ferric-core = { workspace = true }
+ferric-integrals = { workspace = true }
+ferric-scf = { workspace = true }
 ndarray = { workspace = true }
 # Writes Stored npz only (NpzWriter::new); no deflate/zopfli in the wheel.
 # default-features = false also drops the other default, num-complex-0_4

@@ -2492,7 +2492,8 @@ mod budget_tests {
     #[test]
     fn the_gate_rejects_an_over_budget_shape_and_names_the_largest_term() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var(VAR, "1"); // 1 GiB
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(VAR, "1") }; // 1 GiB
 
         // 2000 basis functions on a 500k-point grid: the AO tensors alone are
         // 13 · 2000 · 500_000 · 8 = 104 TB. Nothing subtle about this one.
@@ -2507,7 +2508,8 @@ mod budget_tests {
             true,
         );
         let err = plan.check().unwrap_err().to_string();
-        std::env::remove_var(VAR);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(VAR) };
 
         assert!(err.contains("KS-DFT UKS meta-GGA XC gradient"), "{err}");
         assert!(
@@ -2555,9 +2557,11 @@ mod budget_tests {
     #[test]
     fn a_gradient_width_collapsed_to_one_point_is_reported() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var(VAR, "0.000001"); // ~1 KB: below one point's planes
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(VAR, "0.000001") }; // ~1 KB: below one point's planes
         let width = running_grad_batch_size(200, 10_000, 3, false);
-        std::env::remove_var(VAR);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(VAR) };
         assert_eq!(width, 1, "the fixture must force the collapse");
         assert!(ferric_core::memory::width_collapse_was_reported(
             "KS-DFT XC-gradient grid batch"
@@ -2570,7 +2574,8 @@ mod budget_tests {
     #[test]
     fn the_declared_peak_exceeds_what_check_ao_grid_budget_alone_approves() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var(VAR, "1024"); // large, so check() is not the subject here
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(VAR, "1024") }; // large, so check() is not the subject here
 
         let (nbf, npts, natoms) = (300usize, 200_000usize, 20usize);
         let plane_bytes = nbf * npts * 8;
@@ -2596,7 +2601,8 @@ mod budget_tests {
             true,
             true,
         );
-        std::env::remove_var(VAR);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(VAR) };
 
         // Closed shell: 13 AO + 4 (m, mdchi) resident + 3 transient = 20 planes.
         assert!(
@@ -2624,7 +2630,8 @@ mod budget_tests {
     #[test]
     fn an_ample_budget_still_passes_the_gate() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var(VAR, "8"); // 8 GiB — an unremarkable desktop budget
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(VAR, "8") }; // 8 GiB — an unremarkable desktop budget
 
         // H2O-sized: nbf 25, a default 75x302 grid over 3 atoms ~ 68k points.
         for &(kind, uks) in &[
@@ -2656,7 +2663,8 @@ mod budget_tests {
             plan.check().is_err(),
             "24 planes of 300x200k does not fit 8 GiB"
         );
-        std::env::set_var(VAR, "32");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(VAR, "32") };
         let plan = xc_gradient_plan(
             "t",
             300,
@@ -2673,7 +2681,8 @@ mod budget_tests {
             plan.report()
         );
 
-        std::env::remove_var(VAR);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(VAR) };
     }
 
     /// `weight1` scales as `npts × natoms`, and the gate must see that: the
@@ -2681,11 +2690,13 @@ mod budget_tests {
     #[test]
     fn the_weight1_term_scales_with_both_npts_and_natoms() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var(VAR, "1024");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(VAR, "1024") };
         let small = crate::grid::grid_response_plan(100_000, 5).peak_bytes();
         let many_atoms = crate::grid::grid_response_plan(100_000, 50).peak_bytes();
         let many_pts = crate::grid::grid_response_plan(1_000_000, 5).peak_bytes();
-        std::env::remove_var(VAR);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(VAR) };
 
         assert!(many_atoms > 5 * small, "{many_atoms} vs {small}");
         assert!(many_pts > 9 * small, "{many_pts} vs {small}");

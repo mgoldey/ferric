@@ -26201,7 +26201,7 @@
   },
   "crates/ferric-core/src/memory.rs::clear_budget_env": {
     "cc": 1.0,
-    "mi": 122.16994268287652
+    "mi": 113.11649389935127
   },
   "crates/ferric-core/src/memory.rs::detect_available_bytes": {
     "cc": 1.0,
@@ -31021,7 +31021,7 @@
   },
   "crates/ferric-dft/src/ao_grid.rs::clear": {
     "cc": 1.0,
-    "mi": 134.9997572104644
+    "mi": 129.14768086864618
   },
   "crates/ferric-dft/src/ao_grid.rs::large_scale_grad_allocation_rejected_under_tiny_budget": {
     "cc": 2.0,
@@ -34145,7 +34145,7 @@
   },
   "crates/ferric-dft/src/ks.rs::clear_budget_env": {
     "cc": 1.0,
-    "mi": 134.9997572104644
+    "mi": 129.14768086864618
   },
   "crates/ferric-dft/src/ks.rs::commit_pending": {
     "cc": 6.0,
@@ -155325,19 +155325,19 @@
   },
   "crates/ferric-testkit/src/heap.rs::impl:Counting::alloc": {
     "cc": 1.0,
-    "mi": 124.68625431117269
+    "mi": 117.68413519333737
   },
   "crates/ferric-testkit/src/heap.rs::impl:Counting::alloc_zeroed": {
     "cc": 1.0,
-    "mi": 121.07132877988249
+    "mi": 115.1868941801358
   },
   "crates/ferric-testkit/src/heap.rs::impl:Counting::dealloc": {
     "cc": 1.0,
-    "mi": 123.37702317193475
+    "mi": 116.46169327318938
   },
   "crates/ferric-testkit/src/heap.rs::impl:Counting::realloc": {
     "cc": 1.0,
-    "mi": 117.56596753587749
+    "mi": 111.8732132213124
   },
   "crates/ferric-testkit/src/heap.rs::peak_of": {
     "cc": 1.0,

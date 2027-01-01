@@ -487,6 +487,34 @@ fn irrep_nelec_reaches_the_excited_water_cation_state() {
     }
 }
 
+/// H2 with both electrons in the antibonding orbital: its energy lies above
+/// the empty bonding orbital's (by 0.3 Ha per spin for STO-3G at 0.74
+/// Angstrom). The caller asked for that occupation, so the solver must not
+/// refuse it as a state that leaves a lower orbital empty. The unconstrained
+/// blocked run keeps that check, which it reports as `one_step_energy_drop`.
+#[test]
+fn a_requested_occupation_with_a_lower_empty_orbital_converges() {
+    let mol = Molecule::parse_xyz("2\nh2\nH 0 0 0.37\nH 0 0 -0.37\n", 0, 1).unwrap();
+    let ground = uhf_on(&mol, "sto-3g", None).unwrap();
+    let drop = |r: &SymmetricUhf| r.scf_in_frame().convergence.unwrap().one_step_energy_drop;
+    assert!(drop(&ground).is_some(), "the global check did not run");
+
+    let antibonding = ground.orbital_irreps_alpha()[1].clone();
+    let request = vec![(antibonding.clone(), (1, 1))];
+    let excited = uhf_on(&mol, "sto-3g", Some(&request)).unwrap();
+    assert!(excited.scf_in_frame().converged);
+    assert_eq!(
+        counts(excited.irrep_occupations()),
+        BTreeMap::from([(antibonding, (1, 1))])
+    );
+    assert_eq!(drop(&excited), None);
+    assert!(excited.energy() - ground.energy() > 1.0);
+
+    // The case is what it claims: the occupied orbital is not the lowest.
+    let eps = &excited.scf_in_frame().eps_alpha;
+    assert!(eps[0] > eps[1] + 0.1, "no inversion: {eps:?}");
+}
+
 // ---------------------------------------------------------------- negative control
 
 #[test]

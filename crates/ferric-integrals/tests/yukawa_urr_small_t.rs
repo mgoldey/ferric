@@ -111,7 +111,7 @@ fn max_m() -> usize {
 const STOCK_ABS_BAR: f64 = 1e-13;
 const STOCK_REL_BAR: f64 = 1e-11;
 
-extern "C" {
+unsafe extern "C" {
     fn erfc(x: f64) -> f64;
 }
 

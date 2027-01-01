@@ -31,7 +31,8 @@ use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 
 fn h2o_atz_rpa(blas_threads: &str) -> f64 {
-    std::env::set_var("FERRIC_LANCZOS_BLAS_THREADS", blas_threads);
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_LANCZOS_BLAS_THREADS", blas_threads) };
     let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
     let obs = PreparedBasis::new(&mol, &basis::bundled("aug-cc-pvtz").unwrap()).unwrap();
     let dfbs = PreparedBasis::new(&mol, &basis::bundled("aug-cc-pvtz-rifit").unwrap()).unwrap();
@@ -50,7 +51,8 @@ fn h2o_atz_rpa(blas_threads: &str) -> f64 {
     let e = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &PdepRpaConfig::default())
         .unwrap()
         .e_rpa;
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
     e
 }
 

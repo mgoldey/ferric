@@ -644,6 +644,44 @@ impl PyEomCcsdResult {
     fn singles_weight<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_slice(py, &self.inner.singles_weight)
     }
+    /// Length-gauge oscillator strength of each root,
+    /// `(2/3) w <0|r|n> . <n|r|0>`; None unless `properties=True`.
+    #[getter]
+    fn oscillator_strengths<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArray1<f64>>> {
+        let props = self.inner.properties.as_ref()?;
+        Some(PyArray1::from_slice(py, &props.oscillator_strengths))
+    }
+    /// `<0|r|n>` per root (a.u., origin at 0): the Lambda ground state bra
+    /// and the excited ket. None unless `properties=True`.
+    #[getter]
+    fn transition_dipoles(&self) -> Option<Vec<[f64; 3]>> {
+        let props = self.inner.properties.as_ref()?;
+        Some(props.transition_dipoles.clone())
+    }
+    /// `<n|r|0>` per root (a.u.): the left excited bra and the ground ket.
+    /// Differs from `transition_dipoles`, since EOM-CCSD is not Hermitian.
+    #[getter]
+    fn transition_dipoles_left(&self) -> Option<Vec<[f64; 3]>> {
+        let props = self.inner.properties.as_ref()?;
+        Some(props.transition_dipoles_left.clone())
+    }
+    /// Unrelaxed CCSD dipole of the ground state (a.u., nuclear plus
+    /// electronic). None unless `properties=True`.
+    #[getter]
+    fn ground_state_dipole(&self) -> Option<[f64; 3]> {
+        Some(self.inner.properties.as_ref()?.ground_state_dipole)
+    }
+    /// Singles part `l1[i, a]` of root `k`'s left eigenvector, normalised to
+    /// `sum(l1 * r1) + sum(l2 * r2) = 1`. Needs `properties=True`.
+    fn l1<'py>(&self, py: Python<'py>, k: usize) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let l = self.left(k, |p| p.l1.get(k))?;
+        Ok(PyArray2::from_array(py, l))
+    }
+    /// Doubles part `l2[i, j, a, b]` of root `k`'s left eigenvector.
+    fn l2<'py>(&self, py: Python<'py>, k: usize) -> PyResult<Bound<'py, numpy::PyArray4<f64>>> {
+        let l = self.left(k, |p| p.l2.get(k))?;
+        Ok(numpy::PyArray4::from_array(py, l))
+    }
     /// Singles part `r1[i, a]` of root `k`'s right eigenvector.
     fn r1<'py>(&self, py: Python<'py>, k: usize) -> PyResult<Bound<'py, PyArray2<f64>>> {
         let r = self.inner.r1.get(k).ok_or_else(|| {
@@ -671,6 +709,22 @@ impl PyEomCcsdResult {
     }
 }
 
+impl PyEomCcsdResult {
+    /// A left vector of root `k`, or the reason there is none.
+    fn left<'a, T>(
+        &'a self,
+        k: usize,
+        get: impl FnOnce(&'a ferric_cc::eom_ccsd_props::EomCcsdProperties) -> Option<&'a T>,
+    ) -> PyResult<&'a T> {
+        let props = self.inner.properties.as_ref().ok_or_else(|| {
+            crate::errors::input_err("left eigenvectors need run_eom_ccsd(properties=True)")
+        })?;
+        get(props).ok_or_else(|| {
+            pyo3::exceptions::PyIndexError::new_err(format!("root {k} out of range"))
+        })
+    }
+}
+
 /// EE-EOM-CCSD singlet excitation energies on an RHF reference.
 ///
 ///     Spin-adapted CCSD (amplitudes converged to |dE| < 1e-10), then the lowest
@@ -679,8 +733,13 @@ impl PyEomCcsdResult {
 ///     residual ``conv_tol`` (the energy error is first order in it). An
 ///     unconverged root raises. ``ladder`` is the CCSD ladder route as in
 ///     ``run_ccsd``; the EOM products take the dense nv^4 ladder when its memory
-///     plan fits and an RI-panel one otherwise. No left vectors, so no
-///     oscillator strengths.
+///     plan fits and an RI-panel one otherwise.
+///
+///     ``properties=True`` also solves the CCSD Lambda equations and the left
+///     eigenvectors (about as much work again as the energies) and fills
+///     ``oscillator_strengths``, ``transition_dipoles``,
+///     ``transition_dipoles_left`` and ``ground_state_dipole``. Four roots
+///     beyond ``n_roots`` are solved, so that a degenerate set is complete.
 ///
 ///     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
 ///     the one `run_rhf` solves.
@@ -690,7 +749,7 @@ impl PyEomCcsdResult {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, n_roots=5, conv_tol=1e-6, max_iter=100, max_space=None, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, n_roots=5, conv_tol=1e-6, max_iter=100, max_space=None, frozen_core=None, k_builder=None, memory_budget_gb=None, ladder="auto", scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None, properties=false))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_eom_ccsd(
     py: Python<'_>,
@@ -714,6 +773,7 @@ pub(crate) fn run_eom_ccsd(
     reference_file: Option<String>,
     read_reference_other_build: bool,
     scf_ri_k_local: Option<f64>,
+    properties: bool,
 ) -> PyResult<PyEomCcsdResult> {
     let mut omitted_aux = None;
     let auxbasis = crate::system::correlation_aux_set(
@@ -761,6 +821,7 @@ pub(crate) fn run_eom_ccsd(
         max_iter,
         max_space,
         memory_budget_bytes: budget,
+        properties,
     };
     let (rhf_energy, cc, eom, reference) = py
         .detach(|| -> Result<_, DriverError> {

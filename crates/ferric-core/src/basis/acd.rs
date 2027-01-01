@@ -182,7 +182,7 @@ struct Product {
 
 impl Product {
     /// The channels the auxiliary shell of this product spans.
-    fn channels(&self) -> impl Iterator<Item = i32> {
+    fn channels(&self) -> impl Iterator<Item = i32> + use<> {
         let last = if self.pure { self.l } else { self.l % 2 };
         (last..=self.l).rev().step_by(2)
     }
@@ -325,7 +325,7 @@ fn radial_norm(l: i32, a: f64) -> f64 {
 
 /// The spherical parts of a shell: `l` alone, or `l, l-2, ...` for a
 /// Cartesian one.
-fn angular_parts(s: &Shell) -> impl Iterator<Item = i32> {
+fn angular_parts(s: &Shell) -> impl Iterator<Item = i32> + use<> {
     let last = if s.pure || s.l < 2 { s.l } else { s.l % 2 };
     (last..=s.l).rev().step_by(2)
 }

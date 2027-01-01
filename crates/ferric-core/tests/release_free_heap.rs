@@ -97,7 +97,8 @@ fn resolving_the_auto_budget_releases_the_freed_heap() {
         ferric_core::memory::ENV_LEGACY_OOC,
         ferric_core::memory::ENV_LEGACY_ERI3,
     ] {
-        std::env::remove_var(var);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(var) };
     }
     let (fence, _, retained) = retain_freed_heap();
     past_trim_throttle();

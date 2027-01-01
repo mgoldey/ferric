@@ -34,6 +34,15 @@
 //! which is checked too; an asymmetry of up to 1e-8 of the largest element is
 //! averaged away.
 //!
+//! ## A cutoff without a step
+//!
+//! A pattern decided by a threshold changes discontinuously along a geometry
+//! path, and so does the energy. [`PairSystem::from_factor`] and
+//! [`PairSystem::from_spaces`] take a [`Cutoff`]: with a width, the elements near
+//! the threshold carry its weights as a level shift on the diagonal of `A`, and
+//! every product and solve on the system has it. An element whose weight goes to
+//! 0 is decoupled there, so it leaves the pattern without a step.
+//!
 //! ## One block per pair
 //!
 //! The system stores the pattern of `i ≤ j` once for both orders. Values are
@@ -49,13 +58,16 @@
 //! and the disk tier give the same bits. On disk a panel of blocks is one read
 //! or one write, never one per block.
 
+use crate::cutoff::Cutoff;
 use crate::lmp2_amplitude::{
-    assemble_ragged_on_factor, check_eps, gram_tasks, operator_lambda_min_lower_bound, whiten_b,
-    with_pair_grams, LocalizedSpaces,
+    assemble_ragged_on_factor, check_eps, gram_tasks, gram_tiles, operator_lambda_min_lower_bound,
+    whiten_owned, with_pair_grams, LocalizedSpaces,
 };
 use crate::local_memory::{
-    check_basis_planes, decide_local_stores, exact_ragged_bytes, local_storage_policy, LocalShapes,
+    check_basis_planes, decide_local_stores, dressed_factor_elems, exact_ragged_bytes,
+    local_storage_policy, LocalShapes,
 };
+use crate::near_levels::NearLevels;
 use crate::pair_product::{joined, split, PairProduct, Parity};
 use crate::ragged::{
     amplitude_vector_bytes, block_views, check_swap_closed, gather_into, kept_fraction,
@@ -64,6 +76,7 @@ use crate::ragged::{
     RaggedSolve,
 };
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::pool::{count_global, Reservation};
 use ferric_core::memory::resolve_budget_bytes;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -117,6 +130,8 @@ pub struct PairSystem {
     index: HashMap<(usize, usize), usize>,
     /// Bytes of the values of this system held in memory.
     live: Arc<AtomicUsize>,
+    /// The pool charge of `rg` and the Fock blocks.
+    _charge: Reservation,
 }
 
 /// What a [`PairSystem::solve`] did.
@@ -194,6 +209,8 @@ impl PairSystem {
         for pb in &mut rg.pairs {
             pb.j_blk = Array2::zeros((0, 0));
         }
+        let fock = 8 * (f_oo.len() + rg.f_vv.len());
+        let _charge = count_global("pair pattern and Fock blocks", rg.heap_bytes() + fock);
         let order = rg.ordered();
         let index = order.iter().enumerate().map(|(p, r)| ((r.i, r.j), p));
         Ok(Arc::new(Self {
@@ -202,7 +219,14 @@ impl PairSystem {
             f_oo: symmetrized(f_oo),
             order,
             live: Arc::new(AtomicUsize::new(0)),
+            _charge,
         }))
+    }
+
+    /// The pattern as the solver takes it, without integrals: for the byte
+    /// counts of [`crate::ragged`].
+    pub fn ragged(&self) -> &Ragged {
+        &self.rg
     }
 
     /// The stored block of the ordered pair at `p`. Masks and domains are
@@ -227,23 +251,57 @@ impl PairSystem {
         panels_within(self.lens(), usize::MAX)
     }
 
-    /// The pattern the local drivers use at threshold `eps`: `(i, j, a, b)` is
-    /// kept iff `|(ia|jb)| > eps` or `|(ib|ja)| > eps`, for the integrals of
-    /// the dressed factor `b` `(rows, no·nv)` (every element at `eps = 0`).
+    /// The pattern the local drivers use at `cutoff`, for the integrals of the
+    /// dressed factor `b` `(rows, no·nv)`. A bare threshold `eps` is the sharp
+    /// mask: `(i, j, a, b)` is kept iff `|(ia|jb)| > eps` or `|(ib|ja)| > eps`
+    /// (every element at `eps = 0`). A [`Cutoff`] with a width also keeps the
+    /// elements down to `eps / ratio`, whose weights the system's operator
+    /// carries.
     pub fn from_factor(
         b: ArrayView2<'_, f64>,
         f_oo: Array2<f64>,
         f_vv: Array2<f64>,
-        eps: f64,
+        cutoff: impl Into<Cutoff>,
         budget: Option<usize>,
     ) -> Result<Arc<Self>, FerricError> {
-        check_eps("local pairs: eps", eps).map_err(err)?;
-        check_fock(&f_oo, &f_vv)?;
-        if eps == 0.0 {
+        let near = NearLevels::default();
+        Self::assembled(b, (f_oo, &Arc::new(f_vv), &near), cutoff.into(), budget)
+    }
+
+    /// [`Self::from_factor`] on the localized spaces `sp`, whose hard virtuals
+    /// close in energy share a smooth cutoff ([`NearLevels`]), as in the
+    /// drivers.
+    pub fn from_spaces(
+        b: ArrayView2<'_, f64>,
+        sp: &LocalizedSpaces,
+        cutoff: impl Into<Cutoff>,
+        budget: Option<usize>,
+    ) -> Result<Arc<Self>, FerricError> {
+        let fock = (sp.f_oo.clone(), &sp.f_vv, &*sp.near);
+        Self::assembled(b, fock, cutoff.into(), budget)
+    }
+
+    fn assembled(
+        b: ArrayView2<'_, f64>,
+        (f_oo, f_vv, near): (Array2<f64>, &Arc<Array2<f64>>, &NearLevels),
+        cutoff: Cutoff,
+        budget: Option<usize>,
+    ) -> Result<Arc<Self>, FerricError> {
+        cutoff.validate("local pairs")?;
+        check_fock(&f_oo, f_vv)?;
+        if cutoff.eps == 0.0 {
             let need = exact_ragged_bytes(f_oo.nrows(), f_vv.nrows());
             within_budget("the complete pair pattern (eps = 0)", need, budget)?;
         }
-        let rg = assemble_ragged_on_factor(b, (&f_oo, &Arc::new(f_vv)), eps)?;
+        let rg = assemble_ragged_on_factor(b, (&f_oo, f_vv, near), cutoff)?;
+        if rg.pairs.is_empty() {
+            return Err(err(format!(
+                "the cutoff eps = {} keeps no pair: no integral reaches eps / switch_ratio = \
+                 {:e}; a smaller eps keeps some, 0 keeps all",
+                cutoff.eps,
+                cutoff.floor()
+            )));
+        }
         Self::from_ragged(rg, f_oo)
     }
 
@@ -306,7 +364,8 @@ impl PairSystem {
     /// The part of this pattern the Eq-8 test keeps for the values `x` at
     /// `eps` (`|x_ij[a,b]| > eps` or `|x_ij[b,a]| > eps`; at `eps = 0` the
     /// whole virtual square of each pair): the pattern of any combination of
-    /// operators, e.g. a difference with no factor of its own. `x` must have
+    /// operators, e.g. a difference with no factor of its own. The mask is
+    /// sharp, whatever the cutoff of this system. `x` must have
     /// the pair symmetry `x_ji = x_ijᵀ`; the blocks `i ≤ j` are read.
     pub fn with_threshold(
         self: &Arc<Self>,
@@ -425,6 +484,7 @@ impl PairSystem {
             sys: Arc::clone(self),
             store,
             bytes,
+            _charge: count_global("pair values", bytes),
         })
     }
 
@@ -483,18 +543,20 @@ impl PairSystem {
                 held += elems(tasks[t1]);
                 t1 += 1;
             }
-            let made: Vec<Vec<(usize, Array2<f64>)>> = tasks[t0..t1]
-                .par_iter()
-                .map(|blk| {
-                    let cands: Vec<&[usize]> = blk.iter().map(dom).collect();
-                    with_pair_grams(b, blk, &cands, nv, 1.0, None, |k, cand, gram, _| {
-                        let p = self.index[&k];
-                        let mut g = gram.on_candidates(cand, 1.0);
-                        self.at(p).project(&mut g);
-                        (p, g)
-                    })
+            let held = |(_, g): &(usize, Array2<f64>)| 8 * g.len();
+            // without the mirrors, which are made after the products
+            let most_held = |blk: &[(usize, usize)]| 8 * elems(blk) / 2;
+            let shape = (nv, b.nrows(), 1);
+            let made = gram_tiles(&tasks[t0..t1], shape, (held, most_held), |blk| {
+                let cands: Vec<&[usize]> = blk.iter().map(dom).collect();
+                with_pair_grams(b, blk, &cands, nv, 1.0, None, |k, cand, gram, _| {
+                    let p = self.index[&k];
+                    let mut g = gram.on_candidates(cand, 1.0);
+                    self.at(p).project(&mut g);
+                    (p, g)
                 })
-                .collect();
+            });
+            let (made, _charges): (Vec<_>, Vec<_>) = made.into_iter().unzip();
             self.write_with_mirrors(&mut out.store, made, &mut buf)?;
             t0 = t1;
         }
@@ -540,14 +602,23 @@ impl PairSystem {
         coeffs: (&Array2<f64>, &Array2<f64>),
         at: Place,
     ) -> Result<PairValues, FerricError> {
-        let of = |op: Operator| {
-            let b = dressed_local_factor(basis, op, coeffs, at.budget_bytes)?;
-            self.values_from_factor(b.view(), at)
-        };
+        let of = |op: Operator| self.values_in_own_metric(basis, op, coeffs, at);
         match ferric_mo::metric_factor::signed_split(op) {
             None => of(op),
             Some((pos, neg)) => self.combine(&[(1.0, &of(pos)?), (-1.0, &of(neg)?)], at),
         }
+    }
+
+    /// [`Self::values_of_operator`] of an operator with a positive metric.
+    fn values_in_own_metric(
+        self: &Arc<Self>,
+        basis: (&PreparedBasis, &PreparedBasis),
+        op: Operator,
+        coeffs: (&Array2<f64>, &Array2<f64>),
+        at: Place,
+    ) -> Result<PairValues, FerricError> {
+        let (b, _charge) = charged_local_factor(basis, op, coeffs, at.budget_bytes)?;
+        self.values_from_factor(b.view(), at)
     }
 
     /// The values `x[i, j, a, b]` of a dense `(no, no, nv, nv)` array.
@@ -631,9 +702,11 @@ impl PairSystem {
         })
     }
 
-    /// `P A x` (the module docs' operator).
+    /// `P A x` (the module docs' operator), with the level shift of a smooth
+    /// cutoff.
     pub fn matvec(self: &Arc<Self>, x: &PairValues, at: Place) -> Result<PairValues, FerricError> {
         self.check_own(x)?;
+        let _charge = count_global("local pairs: vector of a product", 8 * x.store.total());
         let parts = split(&self.rg, x.blocks()?)?;
         self.fill("A x", at, |panel, _| self.product_panel(&parts, panel))
     }
@@ -685,7 +758,9 @@ impl PairSystem {
     ) -> Result<(PairValues, PairSolveInfo), FerricError> {
         self.check_own(rhs)?;
         check_solve(rtol, max_iter, at)?;
+        let whole = count_global("local pairs: right-hand side", 8 * rhs.store.total());
         let (even, odd) = split(&self.rg, rhs.blocks()?)?;
+        drop(whole);
         let norm = |x: &[Array2<f64>]| self.rg.dot(x, x).sqrt();
         let norms = [norm(&even), odd.as_deref().map_or(0.0, norm)];
         let targets = part_tolerances(norms, rtol);
@@ -699,6 +774,8 @@ impl PairSystem {
         let odd = odd
             .map(|rhs| self.solve_part(rhs, targets[1], Parity::Odd, limits))
             .transpose()?;
+        let held = (1 + usize::from(odd.is_some())) * amplitude_vector_bytes(&self.rg);
+        let _charge = count_global("local pairs: solution", held);
         let parts: Vec<&RaggedSolve> = std::iter::once(&even).chain(&odd).collect();
         let info = joint_info(&parts, norms);
         let odd = odd.as_ref().map(|s| s.t.as_slice());
@@ -866,6 +943,8 @@ pub struct PairValues {
     store: RaggedStore<'static>,
     /// Bytes counted in the system's `live`.
     bytes: usize,
+    /// Their pool charge.
+    _charge: Reservation,
 }
 
 impl Drop for PairValues {
@@ -1022,6 +1101,22 @@ fn project_panel(
     Ok(out)
 }
 
+/// [`dressed_local_factor`] with its charge in the memory pool: the build
+/// ([`dressed_factor_elems`]), then the factor alone.
+pub fn charged_local_factor(
+    basis: (&PreparedBasis, &PreparedBasis),
+    op: Operator,
+    coeffs: (&Array2<f64>, &Array2<f64>),
+    budget_bytes: Option<usize>,
+) -> Result<(Array2<f64>, Reservation), FerricError> {
+    let ov = coeffs.0.ncols() * coeffs.1.ncols();
+    let build = 8 * dressed_factor_elems(basis.1.nbasis(), ov);
+    let mut charge = count_global("dressed RI factor of the local pairs", build);
+    let b = dressed_local_factor(basis, op, coeffs, budget_bytes)?;
+    charge.shrink_to(8 * b.len());
+    Ok((b, charge))
+}
+
 /// The dressed RI factor `B[P, i·nv+a]` of `op` for the orbitals
 /// `(c_occ, c_vir)`, in `op`'s own metric (`(ia|jb) = Bᵀ B`): the factor the
 /// local drivers whiten. terf is refused (it has no positive metric).
@@ -1058,7 +1153,7 @@ pub fn dressed_local_factor(
         .into_shape_with_order((shapes.naux, no * nv))
         .map_err(|e| err(format!("dressed_local_factor: {e}")))?;
     let v = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    whiten_b(&v, &raw, op)
+    whiten_owned(&v, raw.into(), op)
 }
 
 /// `(U_occ, U_vir)` with `C_loc = C_can U`: the rotations from the canonical
@@ -1199,6 +1294,66 @@ mod tests {
             let c = s.combine(&[(2.0, &j), (-1.0, &k)], MEM).unwrap();
             assert!(worst(&c.to_dense(None).unwrap(), &(2.0 * &gp - &kd)) < 1e-14);
         }
+    }
+
+    /// A smooth cutoff solves the dense `(w A w + (1 − w²) D) y = w b` with
+    /// `t = w y`, `w` from [`Cutoff::weight`] on the integrals: on both tiers with
+    /// the same bits. The product undoes the solve.
+    #[test]
+    fn a_smooth_cutoff_is_the_dense_weighted_solution() {
+        let (f_oo, f_vv, b) = system_data();
+        let g = dense_integrals(&b);
+        let top = g.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        let cut = Cutoff {
+            eps: 0.2 * top,
+            ratio: 8.0,
+        };
+        let w = Array4::from_shape_fn(g.dim(), |(i, j, a, c)| {
+            cut.weight(g[[i, j, a, c]], g[[i, j, c, a]])
+        });
+        let kept: Vec<[usize; 4]> = w
+            .indexed_iter()
+            .filter(|&(_, &w)| w > crate::cutoff::WEIGHT_FLOOR)
+            .map(|((i, j, a, c), _)| [i, j, a, c])
+            .collect();
+        let partial = kept.iter().filter(|&&x| w[x] < 1.0).count();
+        assert!(partial > 3 && kept.len() < w.len(), "vacuous: {partial}");
+
+        let d = |x: usize, y: usize| f64::from(u8::from(x == y));
+        let op = Array2::from_shape_fn((kept.len(), kept.len()), |(x, y)| {
+            let ([i, j, a, b], [k, l, c, e]) = (kept[x], kept[y]);
+            let bare = d(i, k) * d(j, l) * (f_vv[(a, c)] * d(b, e) + f_vv[(b, e)] * d(a, c))
+                - d(a, c) * d(b, e) * (f_oo[(i, k)] * d(j, l) + f_oo[(j, l)] * d(i, k));
+            let den = f_vv[(a, a)] + f_vv[(b, b)] - f_oo[(i, i)] - f_oo[(j, j)];
+            let (wx, wy) = (w[kept[x]], w[kept[y]]);
+            wx * bare * wy + if x == y { (1.0 - wx * wx) * den } else { 0.0 }
+        });
+        let rhs: Array1<f64> = kept.iter().map(|&x| w[x] * g[x]).collect();
+        let y = op.solve(&rhs).unwrap();
+        let mut want = Array4::zeros(g.dim());
+        for (&x, &y) in kept.iter().zip(&y) {
+            want[x] = w[x] * y;
+        }
+
+        let s = PairSystem::from_factor(b.view(), f_oo.clone(), f_vv.clone(), cut, None).unwrap();
+        assert_eq!(s.n_kept(), kept.len());
+        let solved = |at: Place| {
+            let j = s.values_from_factor(b.view(), at).unwrap();
+            let (t, info) = s.solve(&j, 1e-13, 200, at).unwrap();
+            assert!(info.converged, "{info:?}");
+            let back = s.matvec(&t, at).unwrap();
+            let left = s.combine(&[(1.0, &back), (-1.0, &j)], at).unwrap();
+            assert!(left.dot(&left).unwrap() < 1e-22 * j.dot(&j).unwrap());
+            t.to_dense(None).unwrap()
+        };
+        let t = solved(MEM);
+        assert!(worst(&t, &want) < 1e-11, "{:.2e}", worst(&t, &want));
+        assert_eq!(t, solved(DISK));
+        // the sharp mask at the same threshold is another energy
+        let sharp = PairSystem::from_factor(b.view(), f_oo, f_vv, cut.eps, None).unwrap();
+        let j = sharp.values_from_factor(b.view(), MEM).unwrap();
+        let (hard, _) = sharp.solve(&j, 1e-13, 200, MEM).unwrap();
+        assert!(worst(&hard.to_dense(None).unwrap(), &want) > 1e-6);
     }
 
     /// The truncated solution is the Galerkin one: the LU solution of the
@@ -1392,6 +1547,12 @@ mod tests {
         assert!(make(&[(0, 0)], Some(&[vec![]])).contains("no virtuals"));
         assert!(make(&[(0, 0)], Some(&uneven)).contains("2 virtual lists for 1 pairs"));
         assert!(make(&[], None).contains("keeps no pair"));
+        let none = PairSystem::from_factor(b.view(), f_oo.clone(), f_vv.clone(), 1e3, None);
+        let Err(e) = none else {
+            panic!("a pattern of nothing");
+        };
+        let msg = e.to_string();
+        assert!(msg.contains("eps = 1000 keeps no pair"), "{msg}");
         let refused = |o: Array2<f64>, v: Array2<f64>| {
             PairSystem::from_factor(b.view(), o, v, 0.0, None).is_err()
         };

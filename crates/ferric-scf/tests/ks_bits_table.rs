@@ -71,7 +71,8 @@ fn print_ks_bits_table() {
         let tensor = aux.nbasis() * prep.nbasis() * prep.nbasis() * 8;
         let op = Operator::coulomb();
         let bounds = SchwarzBounds::compute(op, &prep).unwrap();
-        std::env::set_var("FERRIC_JK_STORAGE", storage);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_JK_STORAGE", storage) };
         for t in [1usize, 4, 12] {
             let p = if ratio == 0.0 {
                 8_000_000_000
@@ -122,5 +123,6 @@ fn print_ks_bits_table() {
             clear_global();
         }
     }
-    std::env::remove_var("FERRIC_JK_STORAGE");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_JK_STORAGE") };
 }

@@ -110,6 +110,7 @@ pub(crate) fn rohf_report(
         de_noise_floor: None,
         diis_fallback: None,
         gradient_vetoes: None,
+        non_aufbau_refusals: None,
         one_step_energy_drop: None,
     };
     note_accepted(config, Some(&mut report), announce);

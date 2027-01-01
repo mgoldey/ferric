@@ -198,12 +198,17 @@ and doubly excited singlets, on top of the closed-shell RI-CCSD ground state.
 H̄ is not symmetric, so the roots come from a non-symmetric Davidson solver
 (`ferric_solve::davidson_nonsymmetric`) that keeps every Ritz pair real, applies an Olsen
 correction, and starts from unit vectors with a small dense part, so roots in
-any point-group irrep are reachable. Only right eigenvectors are computed.
+any point-group irrep are reachable. With `properties` the CCSD Lambda
+equations and the left eigenvectors are solved too, for transition dipoles and
+oscillator strengths.
 
 **Run it.** `method.kind = "eom-ccsd"` with an optional [`[eom]`](../reference/input.md#eom)
 section (`examples/water-eom-ccsd.toml`); Python
 `ferric.run_eom_ccsd(mol, bs, aux, n_roots=5)`, which returns the excitation
 energies, each root's residual and singles weight, and `r1(k)` / `r2(k)`.
+`properties=True` (`[eom] properties = true`) adds `oscillator_strengths`,
+`transition_dipoles` (`<0|r|n>`), `transition_dipoles_left` (`<n|r|0>`),
+`ground_state_dipole` and `l1(k)` / `l2(k)`.
 Closed shell only; refuses `multiplicity > 1`.
 
 **Accuracy.** `eom-ccsd` is Proven (narrow): singlets, closed shell, all
@@ -221,8 +226,8 @@ At water / cc-pVDZ (`examples/water-eom-ccsd.toml`) the lowest singlet is
 into ω: choose the aux basis for the accuracy you need.
 
 **Limits.** Singlets only (no triplets, no spin-flip, no open-shell
-reference); no left eigenvectors, so no oscillator strengths or transition
-properties; no point-group symmetry, so roots of every irrep are mixed in
+reference); oscillator strengths in the length gauge only, no excited-state
+properties, and an unrelaxed ground-state dipole; no point-group symmetry, so roots of every irrep are mixed in
 the requested count. A target root still complex (a near-degenerate pair)
 when `max_iter` runs out is an error, as is an unconverged one.
 

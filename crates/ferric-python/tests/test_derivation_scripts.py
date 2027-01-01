@@ -36,6 +36,16 @@ SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
 # (script, typical-runtime budget in s (the subprocess gets 4x, at least 120 s), [(old source text, mutated text, failing-check marker)])
 CASES = [
     (
+        "eom_ccsd_properties_sympy.py",
+        15,
+        [
+            ("DIAGONAL = 2", "DIAGONAL = 1", "FAIL [C2 z_singles]"),
+            ("REFERENCE_WEIGHT = 1 ", "REFERENCE_WEIGHT = 0 ", "FAIL [C5 <0~|V|k>]"),
+            ("Z_WEIGHT = 1 ", "Z_WEIGHT = 0 ", "FAIL [C5 <0~|V|k>]"),
+            ("FOO_SIGN = 1 ", "FOO_SIGN = -1 ", "FAIL [C1 omega_v]"),
+        ],
+    ),
+    (
         "orbital_localization_sympy.py",
         10,
         [
@@ -258,6 +268,16 @@ CASES = [
                 "schur = aee - aek @ np.linalg.solve(m.a[np.ix_(k, k)], aek.T)",
                 "schur = aee",
                 "FAIL [element-jump]",
+            ),
+            (
+                "pen = (1.0 - w**2) * d",
+                "pen = (1.0 - w) * d",
+                "FAIL [switch-order]",
+            ),
+            (
+                "return u**3 * (10 - 15 * u + 6 * u**2)",
+                "return u",
+                "FAIL [switch-smooth]",
             ),
         ],
     ),
@@ -3375,6 +3395,15 @@ CASES = [
                 "    values = list(DEFAULTS)\n",
                 "[FAIL] S4",
             ),
+        ],
+    ),
+    (
+        "rt_tddft_sympy.py",
+        10,
+        [
+            ("KQ_SIGN = 1  #", "KQ_SIGN = -1  #", "FAIL [C2]"),
+            ("KQ_KEPT = 1  #", "KQ_KEPT = 0  #", "FAIL [C7]"),
+            ("MIDPOINT = True  #", "MIDPOINT = False  #", "FAIL [C4]"),
         ],
     ),
     (

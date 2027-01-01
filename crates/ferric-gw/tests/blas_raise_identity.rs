@@ -54,8 +54,10 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 #[test]
 fn build_full_b_consistent_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     let mol = Molecule::parse_xyz("3\nH2O\nO 0 0 0\nH 0 0 0.96\nH 0.93 0 -0.26\n", 0, 1).unwrap();
     let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
@@ -71,9 +73,11 @@ fn build_full_b_consistent_across_blas_thread_counts() {
 
     let baseline = build();
 
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let raised = build();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     let maxdiff_b = (&baseline.b_full - &raised.b_full)
         .iter()
@@ -101,8 +105,10 @@ fn build_full_b_consistent_across_blas_thread_counts() {
 #[test]
 fn redress_identical_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     // Well-conditioned lower-triangular v_inv_sqrt (as solve_triangular would
     // produce) and an arbitrary phys-basis eigenpotential matrix.
@@ -111,9 +117,11 @@ fn redress_identical_across_blas_thread_counts() {
 
     let baseline = w_pdep::redress_eigenpotentials(&v_inv_sqrt, &eigenpotentials_phys).unwrap();
 
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let raised = w_pdep::redress_eigenpotentials(&v_inv_sqrt, &eigenpotentials_phys).unwrap();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     assert_eq!(
         baseline, raised,
@@ -155,8 +163,10 @@ fn synthetic_mo_b(naux: usize, n_act: usize, n_occ_act: usize) -> MoB {
 #[test]
 fn project_b_into_pdep_consistent_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     // naux=64 makes the reduction dimension large enough that 2-thread OpenBLAS
     // splits it (small naux can run single-threaded internally, hiding the path).
@@ -175,9 +185,11 @@ fn project_b_into_pdep_consistent_across_blas_thread_counts() {
 
     let baseline = cohsex::project_b_into_pdep(&mo_b, &v_dressed, None).unwrap();
 
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let raised = cohsex::project_b_into_pdep(&mo_b, &v_dressed, None).unwrap();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     assert_eq!(baseline.dim(), raised.dim());
     // `project_b_into_pdep` returns an `MProj` (the tensor plus its pool
@@ -205,8 +217,10 @@ fn project_b_into_pdep_consistent_across_blas_thread_counts() {
 #[test]
 fn run_cis_tda_eigh_consistent_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     let mol = Molecule::parse_xyz("3\nH2O\nO 0 0 0\nH 0 0 0.96\nH 0.93 0 -0.26\n", 0, 1).unwrap();
     let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
@@ -222,9 +236,11 @@ fn run_cis_tda_eigh_consistent_across_blas_thread_counts() {
 
     let baseline = run();
 
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let raised = run();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     assert_eq!(baseline.omega.len(), raised.omega.len());
     let maxdiff = baseline

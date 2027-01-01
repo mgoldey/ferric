@@ -393,6 +393,44 @@ points. Python takes lists: `run_rs_mp2_rpa(..., omega_ang=[0.2, 0.42, 0.673],
 formulation=["lr-rings", "mixed-rings"])` returns a list of results,
 ω-major.
 
+**Local second order.** `[local] scheme = "amplitude-threshold"` with `eps`
+and `subtraction = "matched"` (Python `local_matched_eps=`) solves the MP2
+energy and the subtracted long-range second-order term in localized orbitals,
+on one set of kept elements. A dropped distant pair then loses only its
+short-range and exchange energy, because its long-range energy is missing from
+both terms and the dRPA has no such mask. With erf, `[rpa] trunc_thresh` still
+truncates the response of the dRPA where it is set above its default 0. The cutoff
+is smooth (`switch_ratio`), so an amplitude that leaves the kept set makes no step
+in the energy. `eps = 0` with `trunc_thresh = 0` gives the energy of the run without `[local]`.
+The localized virtual orbitals are chosen by a ranking at each geometry. Where two
+candidates change places along a path, a run with `eps > 0` can still make a small
+step; it shrinks with `eps` and is absent at `eps = 0`.
+Closed shell only, erf or terf, `lr-rings` only. `mixed-rings`, `rings = "all"`,
+scans and the keys `lr_aux_threshold`, `lr_local_fit` and `lr_propagator` are
+refused. `frozen_core` works as without `[local]`. The error has no sign, and a finite `eps` is
+ungraded on the certificate.
+
+It is not a speed-up at small sizes. For linear alkanes (def2-SVP with
+def2-svp-rifit, erf at 0.673 1/Angstrom, frozen core), CPU seconds after the SCF
+and error against the run without `[local]`:
+
+| Alkane | Exact | `eps = 1e-4` | `eps = 1e-5` |
+|---|---|---|---|
+| C10H22 | 14 s | 31 s, 2.7 mEh | 67 s, 0.08 mEh |
+| C16H34 | 85 s | 105 s, 4.9 mEh | 226 s, 0.17 mEh |
+| C24H50 | 425 s | 354 s, 7.9 mEh | 735 s, 0.28 mEh |
+
+The error grows with the size of the molecule at a fixed `eps`.
+
+The memory need at `eps > 0` depends on how many amplitudes are kept, so it is
+checked once more when they are known. The pair integrals and the solver's
+vectors go to scratch disk when the budget asks, with the same bits in the
+result. A budget that does not hold the part that stays in memory
+is refused before the solve. This refusal
+is of `subtraction = "matched"` only: in-core local MP2 (`[local]` with
+`rimp2`, `att-rimp2`, and the per-range subtraction here) warns when its solve
+goes over the budget, and runs on with the same energy.
+
 **Fewer fitting functions for the long range.** `[mp2] lr_aux_threshold = 1e-2`
 (Python `lr_aux_threshold=1e-2`) computes the long-range dRPA and the
 second-order term subtracted from it in part of the fitting set. The long-range

@@ -2,7 +2,7 @@
 name = "ferric-xtb"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
@@ -10,6 +10,8 @@ rust-version.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Optional GFN-xTB semiempirical binding (conformer screening front-end for ferric)"
+# Not on crates.io: only ferric-python uses it, and it needs libxtb.
+publish = false
 build = "build.rs"
 
 [lints]
@@ -26,6 +28,6 @@ xtb = ["dep:ferric-core", "dep:ferric-scf", "dep:ndarray"]
 # All only with the `xtb` feature: without it the crate is one function. The
 # geometry/frequency drivers reuse the SCF optimizer and finite-difference
 # Hessian machinery.
-ferric-core = { path = "../ferric-core", optional = true }
+ferric-core = { workspace = true, optional = true }
 ndarray = { workspace = true, optional = true }
-ferric-scf = { path = "../ferric-scf", optional = true }
+ferric-scf = { workspace = true, optional = true }

@@ -75,8 +75,10 @@ fn gemm(a: &Array2<f64>) -> Array2<f64> {
 fn the_parked_pool_grows_again_and_gives_the_same_results() {
     watchdog(300);
     // The default path of `init_threading`: baseline 1, no user timeout.
-    std::env::remove_var("OPENBLAS_NUM_THREADS");
-    std::env::remove_var("OPENBLAS_THREAD_TIMEOUT");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("OPENBLAS_NUM_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("OPENBLAS_THREAD_TIMEOUT") };
     let (Some(num), Some(avail)) = (
         int_symbol(c"blas_num_threads"),
         int_symbol(c"blas_server_avail"),

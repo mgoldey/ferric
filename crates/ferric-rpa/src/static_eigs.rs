@@ -392,10 +392,12 @@ mod tests {
     /// scratch.
     fn with_panel<T>(panel: Option<usize>, f: impl FnOnce() -> T) -> T {
         if let Some(p) = panel {
-            std::env::set_var(ENV_PANEL, p.to_string());
+            // SAFETY: one test per process under nextest, which is how CI runs them.
+            unsafe { std::env::set_var(ENV_PANEL, p.to_string()) };
         }
         let out = f();
-        std::env::remove_var(ENV_PANEL);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(ENV_PANEL) };
         out
     }
 
@@ -704,12 +706,16 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let _restore = crate::BudgetEnvCleared::new();
-        std::env::set_var(ENV_LEGACY_PANEL, "7");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(ENV_LEGACY_PANEL, "7") };
         assert_eq!(panel_width(100, 1000, None), 7);
-        std::env::set_var(ENV_PANEL, "9");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(ENV_PANEL, "9") };
         assert_eq!(panel_width(100, 1000, None), 9);
-        std::env::remove_var(ENV_LEGACY_PANEL);
-        std::env::remove_var(ENV_PANEL);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(ENV_LEGACY_PANEL) };
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(ENV_PANEL) };
         assert_eq!(panel_width(100, 1000, None), 100);
     }
 

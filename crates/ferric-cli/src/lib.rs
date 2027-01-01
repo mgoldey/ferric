@@ -29,6 +29,7 @@ mod opmp3;
 mod periodic;
 mod polarization;
 pub mod reference_io;
+mod rt;
 mod thermo_ir;
 
 use crate::error::CliError;
@@ -4387,29 +4388,7 @@ fn run_rs_mp2_rpa(
             ferric_rpa::rs_mp2_rpa::rs_mp2_lr_rpa_on(&dfbs, result, &rs_cfg)
                 .map_err(CliError::msg)?
         }
-        Some(m) => {
-            // eps and the PCG stop come from the shared `[local]` model; the
-            // library route refuses what it cannot mask (terf, open shell).
-            let l = ferric_mp2::local_operators::LocalEps {
-                eps: m.eps[0],
-                switch_ratio: m.switch_ratio,
-                fock_screen: m.fock_screen,
-                lambda_boys: m.lambda_boys,
-                localization: m.localization,
-                cg_energy_target: m.cg_energy_target,
-                ..ferric_mp2::local_operators::LocalEps::new(m.eps[0])
-            };
-            let mut rs = ferric_rpa::rs_mp2_rpa_local::rs_mp2_lr_rpa_local_on(
-                &dfbs,
-                result,
-                &rs_cfg,
-                &l,
-                &[ferric_rpa::ScanPoint::erf(rs_cfg.omega)],
-                &[rs_cfg.formulation],
-            )
-            .map_err(CliError::msg)?;
-            rs.remove(0)
-        }
+        Some(m) => run_local_rs_mp2_rpa(mol, &dfbs, result, &rs_cfg, m)?,
     };
     print_rs_mp2_rpa_block(
         cfg,
@@ -4425,6 +4404,81 @@ fn run_rs_mp2_rpa(
         false,
     );
     Ok(())
+}
+
+/// `rs-mp2-rpa` under `[local]`: the matched second order beside an exact
+/// long-range dRPA, or the rings of each range on a mask.
+fn run_local_rs_mp2_rpa(
+    mol: &ferric_core::mol::Molecule,
+    dfbs: &ferric_scf::PreparedAux<'_>,
+    result: &ferric_scf::result::ScfResult,
+    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
+    model: &LocalModel,
+) -> Result<ferric_rpa::RsMp2RpaResult, CliError> {
+    if let Some(m) = &model.matched {
+        print_rs_frequency_grid(rs_cfg, mol, result)?;
+        return ferric_rpa::rs_mp2_rpa_matched::rs_mp2_lr_rpa_matched_on(dfbs, result, rs_cfg, m)
+            .map_err(CliError::msg);
+    }
+    // eps and the PCG stop come from the shared `[local]` model; the
+    // library route refuses what it cannot mask (terf, open shell).
+    let l = ferric_mp2::local_operators::LocalEps {
+        eps: model.eps[0],
+        switch_ratio: model.switch_ratio,
+        fock_screen: model.fock_screen,
+        lambda_boys: model.lambda_boys,
+        localization: model.localization,
+        cg_energy_target: model.cg_energy_target,
+        ..ferric_mp2::local_operators::LocalEps::new(model.eps[0])
+    };
+    let mut rs = ferric_rpa::rs_mp2_rpa_local::rs_mp2_lr_rpa_local_on(
+        dfbs,
+        result,
+        rs_cfg,
+        &l,
+        &[ferric_rpa::ScanPoint::erf(rs_cfg.omega)],
+        &[rs_cfg.formulation],
+    )
+    .map_err(CliError::msg)?;
+    Ok(rs.remove(0))
+}
+
+/// The certificate of the result `r`, with its fits and local approximations.
+fn rs_mp2_rpa_result_certificate(
+    scf_cert: &Certificate,
+    aux_name: &str,
+    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
+    r: &ferric_rpa::RsMp2RpaResult,
+) -> Certificate {
+    let cert = ferric_rpa::certificate::rs_mp2_rpa_certificate(scf_cert, aux_name, rs_cfg);
+    let cert = ferric_rpa::certificate::with_rs_mp2_rpa_result(cert, r);
+    match (&r.local_maps, &r.lambda_boys) {
+        (Some(maps), Some(lb)) => ferric_mp2::certificate::with_localization(cert, maps, lb),
+        _ => cert,
+    }
+}
+
+/// The long-range ring of `lr-rings`, and the energy without the cross term where
+/// the run computed its parts.
+fn print_lr_rings(r: &ferric_rpa::RsMp2RpaResult, lr_name: &str) {
+    println!(
+        "  {:<20} = {:>16.10} Hartree",
+        format!("E(dRPA, {lr_name})"),
+        r.e_drpa_lr.unwrap()
+    );
+    if let Some(e) = r.e_corr_split {
+        println!(
+            "  E_corr (split)       = {e:>16.10} Hartree   [diagnostic: misses SR×LR cross terms]"
+        );
+    }
+}
+
+/// What a matched local run kept, or the terms of each range.
+fn print_second_order_detail(r: &ferric_rpa::RsMp2RpaResult, names: [&str; 2]) {
+    match &r.matched {
+        Some(m) => println!("  Local second order   : {m}"),
+        None => print_range_terms(r, names),
+    }
 }
 
 /// The frequency-grid line of an `rs-mp2-rpa` run, shared by all its dRPA terms.
@@ -4502,16 +4556,7 @@ fn print_rs_mp2_rpa_block(
     print_long_range_ri(r);
     print_local_long_range(rs_cfg, r);
     println!("  E(MP2, Coulomb)      = {:>16.10} Hartree", r.e_mp2_full);
-    println!(
-        "  {:<20} = {:>16.10} Hartree",
-        format!("E(SR-MP2, {sr_name})"),
-        r.e_sr_mp2
-    );
-    println!(
-        "  {:<20} = {}",
-        format!("E(LR-MP2, {lr_name})"),
-        hartree_or_absent(r.e_lr_mp2)
-    );
+    print_range_mp2(r, [lr_name, sr_name]);
     println!(
         "  {:<20} = {:>16.10} Hartree",
         format!("E(dMP2, {lr_name})"),
@@ -4519,14 +4564,7 @@ fn print_rs_mp2_rpa_block(
     );
     // Formulation-specific lines.
     match rs_cfg.formulation {
-        ferric_rpa::RsMp2RpaFormulation::LrRings => {
-            println!(
-                "  {:<20} = {:>16.10} Hartree",
-                format!("E(dRPA, {lr_name})"),
-                r.e_drpa_lr.unwrap()
-            );
-            println!("  E_corr (split)       = {:>16.10} Hartree   [diagnostic: misses SR×LR cross terms]", r.e_corr_split.unwrap());
-        }
+        ferric_rpa::RsMp2RpaFormulation::LrRings => print_lr_rings(r, lr_name),
         ferric_rpa::RsMp2RpaFormulation::MixedRings => {
             println!(
                 "  E(ΔdRPA, Coulomb)    = {:>16.10} Hartree",
@@ -4552,15 +4590,10 @@ fn print_rs_mp2_rpa_block(
         );
     }
     println!("  Total energy         = {:>16.10} Hartree", r.total_energy);
-    let mut cert = ferric_rpa::certificate::with_rs_mp2_rpa_result(
-        ferric_rpa::certificate::rs_mp2_rpa_certificate(scf_cert, aux_name, rs_cfg),
-        r,
-    );
-    if let (Some(maps), Some(lb)) = (&r.local_maps, &r.lambda_boys) {
-        cert = ferric_mp2::certificate::with_localization(cert, maps, lb);
-    }
-    let cert = print_certificate(&cert);
-    print_range_terms(r, [lr_name, sr_name]);
+    let cert = print_certificate(&rs_mp2_rpa_result_certificate(
+        scf_cert, aux_name, rs_cfg, r,
+    ));
+    print_second_order_detail(r, [lr_name, sr_name]);
     if let Some(rl) = ferric_scf::runlog::log() {
         let mut detail = serde_json::json!({
             "e_mp2_full": r.e_mp2_full,
@@ -4582,6 +4615,7 @@ fn print_rs_mp2_rpa_block(
         }
         add_long_range_ri_json(&mut detail, r);
         add_local_long_range_json(&mut detail, rs_cfg, r);
+        add_matched_json(&mut detail, r);
         if scan {
             detail["omega_ang_inv"] = serde_json::json!(omega_ang_inv);
             if rs_cfg.attenuator == ferric_rpa::rs_mp2_rpa::Attenuator::Terf {
@@ -4592,6 +4626,38 @@ fn print_rs_mp2_rpa_block(
         }
         rl.result("rs-mp2-rpa", r.total_energy, detail);
     }
+}
+
+/// The MP2 energy of each range; the matched local form solves neither.
+fn print_range_mp2(r: &ferric_rpa::RsMp2RpaResult, [lr_name, sr_name]: [&str; 2]) {
+    if r.matched.is_some() {
+        return;
+    }
+    for (name, e) in [
+        (format!("E(SR-MP2, {sr_name})"), r.e_sr_mp2),
+        (format!("E(LR-MP2, {lr_name})"), r.e_lr_mp2),
+    ] {
+        println!("  {name:<20} = {}", hartree_or_absent(e));
+    }
+}
+
+/// Add what a matched local run kept to the run-log entry of `r`.
+fn add_matched_json(detail: &mut serde_json::Value, r: &ferric_rpa::RsMp2RpaResult) {
+    let Some(m) = &r.matched else { return };
+    detail["e_dmp2_lr"] = serde_json::json!(r.e_dmp2_lr);
+    let mut local = local_maps_json(m.local.eps, &m.local.maps());
+    for (key, value) in [
+        ("subtraction", serde_json::json!("matched")),
+        ("pairs", serde_json::json!(m.pairs)),
+        ("pairs_total", serde_json::json!(m.pairs_total)),
+        ("mean_domain", serde_json::json!(m.mean_domain)),
+        ("n_vir", serde_json::json!(m.n_vir)),
+        ("kept_fraction", serde_json::json!(m.kept_fraction)),
+        ("iterations", serde_json::json!(m.iterations)),
+    ] {
+        local[key] = value;
+    }
+    detail["local"] = local;
 }
 
 /// The smaller fitting set of the long-range numbers, if the run had one.
@@ -6010,6 +6076,9 @@ fn run_eom_ccsd(
         &eom.residuals,
         &eom.singles_weight,
     );
+    if let Some(p) = &eom.properties {
+        print_eom_properties(p);
+    }
     let cert = print_certificate(&ferric_cc::eom_ccsd::eom_ccsd_certificate(
         scf_cert,
         &aux_name,
@@ -6025,6 +6094,11 @@ fn run_eom_ccsd(
                 "excitation_energies": eom.excitation_energies,
                 "residuals": eom.residuals,
                 "singles_weight": eom.singles_weight,
+                "oscillator_strengths": eom.properties.as_ref().map(|p| &p.oscillator_strengths),
+                "transition_dipoles": eom.properties.as_ref().map(|p| &p.transition_dipoles),
+                "transition_dipoles_left":
+                    eom.properties.as_ref().map(|p| &p.transition_dipoles_left),
+                "ground_state_dipole": eom.properties.as_ref().map(|p| p.ground_state_dipole),
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,
                 "certificate": cert,
@@ -6032,6 +6106,22 @@ fn run_eom_ccsd(
         );
     }
     Ok(())
+}
+
+/// The transition properties under the root table.
+fn print_eom_properties(p: &ferric_cc::eom_ccsd_props::EomCcsdProperties) {
+    let [x, y, z] = p.ground_state_dipole;
+    println!("  CCSD dipole (unrelaxed, a.u.) = [{x:.6}, {y:.6}, {z:.6}]");
+    println!("  transitions (length gauge, a.u.):");
+    for (k, f) in p.oscillator_strengths.iter().enumerate() {
+        let [a, b, c] = p.transition_dipoles[k];
+        let [d, e, g] = p.transition_dipoles_left[k];
+        println!(
+            "  root {:>2}: f = {f:.6}  <0|r|n> = [{a:.6}, {b:.6}, {c:.6}]  <n|r|0> = [{d:.6}, \
+             {e:.6}, {g:.6}]",
+            k + 1
+        );
+    }
 }
 
 /// `method.kind = "cc2"`: the closed-shell RI-CC2 ground-state energy
@@ -6744,6 +6834,17 @@ fn local_drpa_memory(
         eps: model.smallest_eps(),
         diis: Some(diis),
     }))
+}
+
+/// The local `rs-mp2-rpa` under `model`: the pair solves of the matched
+/// subtraction, or the masked rings, whose dRPA is the largest part.
+fn local_rs_mp2_rpa_memory(
+    model: &config::LocalModel,
+) -> Result<Box<dyn ferric_mp2::local_memory::LocalMemoryModel>, CliError> {
+    match model.matched {
+        Some(m) => Ok(Box::new(m.memory())),
+        None => local_drpa_memory(model, ferric_mp2::local_operators::DRPA_DIIS_SUBSPACE),
+    }
 }
 
 /// The local LinLCCD under `model`, at its smallest ε.
@@ -7783,7 +7884,7 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
     }
     let rpa_cert = ferric_core::certificate::with_anchor_envelope(
         ferric_rpa::certificate::rpa_certificate(kind, scf_cert, aux_name, &rpa_cfg, &rpa_result),
-        label,
+        ferric_rpa::certificate::rpa_anchor_name(ferric_rpa::certificate::rpa_kind_of(&rpa_result)),
         mol,
         bs,
         Some(&aux_bs),
@@ -8317,7 +8418,7 @@ fn run_gw(
                 .mo_indices
                 .iter()
                 .zip(flags.iter())
-                .filter(|(_, &c)| !c)
+                .filter(|&(_, &c)| !c)
                 .map(|(&m, _)| m)
                 .collect();
             if !unconverged_mos.is_empty() {
@@ -8403,7 +8504,7 @@ fn run_gw(
         .mo_indices
         .iter()
         .zip(gw_result.qp_converged.iter())
-        .filter(|(_, &c)| !c)
+        .filter(|&(_, &c)| !c)
         .map(|(&m, _)| m)
         .collect();
     if !unconverged_mos.is_empty() {
@@ -11461,13 +11562,16 @@ mod energy_conv_advisory_tests {
     ) -> Option<String> {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         match incremental {
-            Some(v) => std::env::set_var("FERRIC_SCF_INCREMENTAL", v),
-            None => std::env::remove_var("FERRIC_SCF_INCREMENTAL"),
+            // SAFETY: one test per process under nextest, which is how CI runs them.
+            Some(v) => unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", v) },
+            // SAFETY: one test per process under nextest, which is how CI runs them.
+            None => unsafe { std::env::remove_var("FERRIC_SCF_INCREMENTAL") },
         }
         let cfg = load(kind, scf);
         let mol = Molecule::load_xyz(ALKANE20).unwrap();
         let out = energy_conv_advisory(&cfg, kind, &mol, 142, &rhf);
-        std::env::remove_var("FERRIC_SCF_INCREMENTAL");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_SCF_INCREMENTAL") };
         out
     }
 

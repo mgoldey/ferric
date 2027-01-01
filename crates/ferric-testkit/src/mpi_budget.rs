@@ -29,7 +29,8 @@ pub fn assert_plans_fill_the_node(
     assert_eq!(node_sharers(), ctx.size, "{what}: the ranks share no node");
     let vars = [ENV_UNIFIED, ENV_LEGACY_OOC, ENV_LEGACY_ERI3].map(|v| (v, std::env::var_os(v)));
     for (var, _) in &vars {
-        std::env::remove_var(var);
+        // SAFETY: no other test may run beside this one (see above).
+        unsafe { std::env::remove_var(var) };
     }
     override_available_ram_for_test(Some(2 * GIB));
     let auto = plan(None);
@@ -37,7 +38,8 @@ pub fn assert_plans_fill_the_node(
     let set = plan(Some(GIB));
     for (var, value) in vars {
         if let Some(value) = value {
-            std::env::set_var(var, value);
+            // SAFETY: no other test may run beside this one (see above).
+            unsafe { std::env::set_var(var, value) };
         }
     }
     let mut sums = [auto as f64, set as f64];

@@ -35,6 +35,7 @@ pub use ferric_pbc as pbc;
 pub use ferric_pcm as pcm;
 pub use ferric_quadrature as quadrature;
 pub use ferric_rpa as rpa;
+pub use ferric_rt as rt;
 pub use ferric_scf as scf;
 pub use ferric_solve as solve;
 pub use ferric_tddft as tddft;

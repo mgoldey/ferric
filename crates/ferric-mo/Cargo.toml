@@ -2,8 +2,16 @@
 name = "ferric-mo"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Orbital transforms, dressed three-index factors and localized spaces shared by the correlated methods"
+exclude = ["/tests"]
+readme.workspace = true
 
 [lints]
 workspace = true
@@ -11,11 +19,11 @@ workspace = true
 # Between ferric-scf (whose results it reads) and the correlated methods, which
 # all build their factors here. Nothing in it is an energy.
 [dependencies]
-ferric-core = { path = "../ferric-core" }
-ferric-integrals = { path = "../ferric-integrals" }
-ferric-scf = { path = "../ferric-scf" }
-ferric-solve = { path = "../ferric-solve" }
-ferric-tensors = { path = "../ferric-tensors" }
+ferric-core = { workspace = true }
+ferric-integrals = { workspace = true }
+ferric-scf = { workspace = true }
+ferric-solve = { workspace = true }
+ferric-tensors = { workspace = true }
 ndarray = { workspace = true, features = ["rayon"] }
 ndarray-linalg = { workspace = true }
 rayon = { workspace = true }

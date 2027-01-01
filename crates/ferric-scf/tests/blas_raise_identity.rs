@@ -54,8 +54,10 @@ fn water() -> Molecule {
 #[test]
 fn rhf_converged_energy_consistent_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     let mol = water();
     let bs = basis::bundled("cc-pvdz").unwrap();
@@ -70,9 +72,11 @@ fn rhf_converged_energy_consistent_across_blas_thread_counts() {
 
     let baseline = run();
 
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let raised = run();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     let e_diff = (baseline.energy - raised.energy).abs();
     assert!(
@@ -112,8 +116,10 @@ fn rhf_converged_energy_consistent_across_blas_thread_counts() {
 #[test]
 fn rks_lda_dfj_converged_energy_consistent_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     // The default 2 MiB test-thread stack overflows on this path: KsXc::new
     // builds a (75,110) atomic grid (~tens of thousands of points) and
@@ -145,9 +151,11 @@ fn rks_lda_dfj_converged_energy_consistent_across_blas_thread_counts() {
 
             let baseline = run();
 
-            std::env::set_var("FERRIC_BLAS_THREADS", "2");
+            // SAFETY: one test per process under nextest, which is how CI runs them.
+            unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
             let raised = run();
-            std::env::remove_var("FERRIC_BLAS_THREADS");
+            // SAFETY: one test per process under nextest, which is how CI runs them.
+            unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
             (baseline.energy, raised.energy)
         })
@@ -175,8 +183,10 @@ fn rks_lda_dfj_converged_energy_consistent_across_blas_thread_counts() {
 #[test]
 fn sad_guess_density_bit_identical_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     let mol = water();
     let bs = basis::bundled("cc-pvdz").unwrap();
@@ -186,9 +196,11 @@ fn sad_guess_density_bit_identical_across_blas_thread_counts() {
 
     let baseline = run();
 
-    std::env::set_var("FERRIC_BLAS_THREADS", "4");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "4") };
     let raised = run();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     assert_eq!(
         baseline, raised,

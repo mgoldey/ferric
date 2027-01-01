@@ -232,39 +232,47 @@ static PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::ne
 // updates two atomic counters.
 unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
-        use std::sync::atomic::Ordering::Relaxed;
-        let p = std::alloc::System.alloc(l);
-        if !p.is_null() {
-            let now = LIVE.fetch_add(l.size(), Relaxed) + l.size();
-            PEAK.fetch_max(now, Relaxed);
+        unsafe {
+            use std::sync::atomic::Ordering::Relaxed;
+            let p = std::alloc::System.alloc(l);
+            if !p.is_null() {
+                let now = LIVE.fetch_add(l.size(), Relaxed) + l.size();
+                PEAK.fetch_max(now, Relaxed);
+            }
+            p
         }
-        p
     }
     unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
-        LIVE.fetch_sub(l.size(), std::sync::atomic::Ordering::Relaxed);
-        std::alloc::System.dealloc(p, l)
+        unsafe {
+            LIVE.fetch_sub(l.size(), std::sync::atomic::Ordering::Relaxed);
+            std::alloc::System.dealloc(p, l)
+        }
     }
     unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 {
-        use std::sync::atomic::Ordering::Relaxed;
-        let p = std::alloc::System.alloc_zeroed(l);
-        if !p.is_null() {
-            let now = LIVE.fetch_add(l.size(), Relaxed) + l.size();
-            PEAK.fetch_max(now, Relaxed);
+        unsafe {
+            use std::sync::atomic::Ordering::Relaxed;
+            let p = std::alloc::System.alloc_zeroed(l);
+            if !p.is_null() {
+                let now = LIVE.fetch_add(l.size(), Relaxed) + l.size();
+                PEAK.fetch_max(now, Relaxed);
+            }
+            p
         }
-        p
     }
     unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, new: usize) -> *mut u8 {
-        use std::sync::atomic::Ordering::Relaxed;
-        let q = std::alloc::System.realloc(p, l, new);
-        if !q.is_null() {
-            if new >= l.size() {
-                let now = LIVE.fetch_add(new - l.size(), Relaxed) + (new - l.size());
-                PEAK.fetch_max(now, Relaxed);
-            } else {
-                LIVE.fetch_sub(l.size() - new, Relaxed);
+        unsafe {
+            use std::sync::atomic::Ordering::Relaxed;
+            let q = std::alloc::System.realloc(p, l, new);
+            if !q.is_null() {
+                if new >= l.size() {
+                    let now = LIVE.fetch_add(new - l.size(), Relaxed) + (new - l.size());
+                    PEAK.fetch_max(now, Relaxed);
+                } else {
+                    LIVE.fetch_sub(l.size() - new, Relaxed);
+                }
             }
+            q
         }
-        q
     }
 }
 

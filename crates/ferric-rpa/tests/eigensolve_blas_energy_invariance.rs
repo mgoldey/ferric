@@ -38,8 +38,10 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 fn rpa_energy_at(threads: Option<&str>) -> f64 {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match threads {
-        Some(t) => std::env::set_var("FERRIC_LANCZOS_BLAS_THREADS", t),
-        None => std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS"),
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        Some(t) => unsafe { std::env::set_var("FERRIC_LANCZOS_BLAS_THREADS", t) },
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        None => unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") },
     }
 
     let ctx = ParallelContext::default();
@@ -58,7 +60,8 @@ fn rpa_energy_at(threads: Option<&str>) -> f64 {
         .unwrap()
         .e_rpa;
 
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
     e
 }
 

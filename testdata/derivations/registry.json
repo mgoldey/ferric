@@ -125,6 +125,9 @@
       "pcm",
       "cosmo"
     ],
+    "cli:rt-tddft": [
+      "rt-tddft"
+    ],
     "cli:rs-mp2-rpa": [
       "rs-mp2-rpa",
       "u-rs-mp2-rpa"
@@ -548,6 +551,9 @@
     "py:run_scs_mp2_2terfc": [
       "scs-mp2-2terfc",
       "u-attenuated-mp2"
+    ],
+    "py:run_rt_tddft": [
+      "rt-tddft"
     ],
     "py:run_tddft": [
       "tddft",
@@ -1615,7 +1621,8 @@
     "rs-mp2-rpa-matched-local": {
       "book": [
         "book/src/26-rs-mp2-rpa/08-matched-local.md#matched-local-energy",
-        "book/src/26-rs-mp2-rpa/08-matched-local.md#matched-local-error"
+        "book/src/26-rs-mp2-rpa/08-matched-local.md#matched-local-error",
+        "book/src/26-rs-mp2-rpa/08-matched-local.md#matched-local-switch"
       ],
       "scripts": [
         "scripts/rs_mp2_rpa_matched_local_sympy.py"
@@ -1672,6 +1679,16 @@
       ],
       "scripts": [
         "scripts/mp2_gradient_sympy.py"
+      ]
+    },
+    "rt-tddft": {
+      "book": [
+        "book/src/19-tddft/09-real-time.md#rt-equation",
+        "book/src/19-tddft/09-real-time.md#rt-integrator",
+        "book/src/19-tddft/09-real-time.md#rt-spectrum"
+      ],
+      "scripts": [
+        "scripts/rt_tddft_sympy.py"
       ]
     },
     "tddft": {
@@ -1823,10 +1840,12 @@
     "eom-ccsd": {
       "book": [
         "book/src/16-coupled-cluster/04-eom-ccsd.md#eom-ccsd-equations",
-        "book/src/16-coupled-cluster/04-eom-ccsd.md#eom-ccsd-product"
+        "book/src/16-coupled-cluster/04-eom-ccsd.md#eom-ccsd-product",
+        "book/src/16-coupled-cluster/04-eom-ccsd.md#eom-ccsd-properties"
       ],
       "scripts": [
-        "scripts/cc_ccsd_eom_brute_force_sympy.py"
+        "scripts/cc_ccsd_eom_brute_force_sympy.py",
+        "scripts/eom_ccsd_properties_sympy.py"
       ]
     },
     "u-ri-mp2-gradient": {

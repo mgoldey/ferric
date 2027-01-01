@@ -88,7 +88,8 @@ fn the_last_iteration_builds_the_whole_fock_matrix() {
     if ferric_testkit::pool::rerun_in_own_process() {
         return;
     }
-    std::env::set_var("FERRIC_SCF_INCREMENTAL", "1");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", "1") };
     let mut base = RhfConfig::default();
     base.eri = ferric_scf::incore_jk::EriMode::Direct;
     for spin in [Spin::Restricted, Spin::Unrestricted, Spin::RestrictedOpen] {

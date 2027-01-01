@@ -410,7 +410,7 @@ pub(super) fn sigma_terms(
     import subprocess
 
     if shutil.which("rustfmt"):
-        subprocess.run(["rustfmt", "--edition", "2021", str(OUT)], check=True)
+        subprocess.run(["rustfmt", "--edition", "2024", str(OUT)], check=True)
     print(
         f"wrote {OUT.relative_to(ROOT)}: get_imds {imds.count} terms, matvec {sigma.count} terms"
     )

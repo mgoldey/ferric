@@ -81,6 +81,11 @@ pub struct Config {
     pub pcm: Option<PcmCfg>,
     #[serde(default)]
     pub tddft: TddftCfg,
+    /// Optional `[rt]` section: the field, time step and outputs of
+    /// `method.kind = "rt-tddft"` (see [`crate::rt::RtCfg`]); refused by every
+    /// other kind.
+    #[serde(default)]
+    pub rt: Option<crate::rt::RtCfg>,
     /// Optional `[output]` section: where the machine-readable JSON run log
     /// goes. Absent means the default (a `.ferric.jsonl` beside the input
     /// file) -- logging is ON BY DEFAULT, see [`OutputCfg`].
@@ -1801,6 +1806,14 @@ pub struct LocalCfg {
     /// interval on the amplitude-mask error for the integrals solved.
     /// Default false; an error with `integral_direct = true`.
     pub mask_certificate: Option<bool>,
+    /// `kind = "rs-mp2-rpa"` only: how the local approximation treats the
+    /// long-range second-order term that is subtracted from the MP2 energy.
+    /// `"per-range"` (default): every operator has its own amplitude mask, and
+    /// the dRPA is masked too (`ferric_rpa::rs_mp2_rpa_local`, erf only).
+    /// `"matched"`: both second-order terms on one kept set, the dRPA without a
+    /// mask (`ferric_rpa::rs_mp2_rpa_matched`, erf and terf, formulation
+    /// `"lr-rings"`).
+    pub subtraction: Option<String>,
     /// Every local kind: integrals between `eps` and `eps / switch_ratio` are
     /// weighted smoothly between 0 and 1 (`ferric_mp2::cutoff`). Finite and
     /// >= 1; 1 is the sharp mask. Default
@@ -1957,6 +1970,8 @@ pub struct LocalModel {
     /// `[local] mask_certificate`: compute the Hylleraas mask certificate
     /// (in-core local MP2 only). Default false.
     pub mask_certificate: bool,
+    /// `Some` exactly when `subtraction = "matched"` (rs-mp2-rpa).
+    pub matched: Option<ferric_rpa::rs_mp2_rpa_matched::MatchedLocal>,
 }
 
 impl LocalModel {
@@ -2258,6 +2273,7 @@ impl LocalCfg {
                 ("localization", self.localization.is_some()),
                 ("cg_energy_target", self.cg_energy_target.is_some()),
                 ("mask_certificate", self.mask_certificate.is_some()),
+                ("subtraction", self.subtraction.is_some()),
             ]
             .into_iter()
             .filter_map(|(k, set)| set.then_some(k))
@@ -2290,7 +2306,8 @@ impl LocalCfg {
                     "[local] scheme = \"amplitude-threshold\" requires eps (or, for \
                             kind = \"drpa\", eps_sweep): the threshold is part of the model \
                             and has no default. eps = 0 keeps every amplitude (the exact \
-                            method); 1e-4 is the value the measured error maps use."
+                            method). The error grows with the molecule: run two values, \
+                            such as 1e-5 and 1e-6, and compare the energies."
                         .to_string(),
                 )
             }
@@ -2329,6 +2346,7 @@ impl LocalCfg {
             .switch_ratio
             .unwrap_or(ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT);
         ferric_mp2::cutoff::check_switch_ratio("[local] switch_ratio", switch_ratio)?;
+        let matched = self.matched(eps[0], switch_ratio, (localization, lambda_boys))?;
         Ok(Some(LocalModel {
             eps,
             switch_ratio,
@@ -2341,7 +2359,44 @@ impl LocalCfg {
             fock_screen,
             cg_energy_target,
             mask_certificate,
+            matched,
         }))
+    }
+
+    /// `subtraction` at the resolved settings: `Some` for the matched
+    /// subtraction. Keys the matched solve does not read are errors.
+    fn matched(
+        &self,
+        eps: f64,
+        switch_ratio: f64,
+        (localization, lambda_boys): (ferric_mo::localize::OccupiedScheme, f64),
+    ) -> Result<Option<ferric_rpa::rs_mp2_rpa_matched::MatchedLocal>, String> {
+        match self.subtraction.as_deref() {
+            None | Some("per-range") => Ok(None),
+            Some("matched") if self.cg_energy_target.is_some() => Err(
+                "[local] cg_energy_target is not read with subtraction = \"matched\", whose \
+                 pair solves stop at a fixed relative residual; remove it"
+                    .to_string(),
+            ),
+            Some("matched") if self.fock_screen == Some(true) => Err(
+                "[local] fock_screen = true is not read with subtraction = \"matched\", whose \
+                 mask reads the bare Coulomb integrals; remove it"
+                    .to_string(),
+            ),
+            Some("matched") => {
+                let m = ferric_rpa::rs_mp2_rpa_matched::MatchedLocal {
+                    eps,
+                    switch_ratio,
+                    lambda_boys,
+                    localization,
+                };
+                m.validate().map_err(|e| format!("[local] {e}"))?;
+                Ok(Some(m))
+            }
+            Some(other) => Err(format!(
+                "[local] unknown subtraction \"{other}\"; expected \"per-range\" or \"matched\""
+            )),
+        }
     }
 }
 
@@ -2442,6 +2497,9 @@ pub struct EomCfg {
     /// Davidson subspace size before a collapse. Default
     /// `max(n_guess + 10·n_roots, 50)`.
     pub max_space: Option<usize>,
+    /// Also report transition dipoles and oscillator strengths (CCSD Lambda
+    /// and left eigenvectors). Default false.
+    pub properties: Option<bool>,
 }
 
 impl EomCfg {
@@ -2473,6 +2531,7 @@ impl EomCfg {
             max_iter,
             max_space: self.max_space,
             memory_budget_bytes,
+            properties: self.properties.unwrap_or(d.properties),
         })
     }
 }
@@ -3022,6 +3081,22 @@ impl Mp2Cfg {
                 "[mp2] rings: unknown \"{other}\"; expected \"needed\" or \"all\""
             )),
         }
+    }
+
+    /// What `[local] subtraction = "matched"` does not run, by key.
+    fn validate_matched_subtraction(&self) -> Result<(), String> {
+        let bad = if self.rs_formulations()? != [ferric_rpa::RsMp2RpaFormulation::LrRings] {
+            "formulation = \"mixed-rings\": the matched subtraction belongs to \"lr-rings\""
+        } else if self.rs_rings() == ferric_rpa::RingSelection::All {
+            "rings = \"all\": only the long-range ring is computed"
+        } else if self.r0_sweep.is_some() || self.attenuator_name() == "both" {
+            "r0_sweep or attenuator = \"both\": one point per run"
+        } else {
+            return Ok(());
+        };
+        Err(format!(
+            "[local] subtraction = \"matched\" does not take [mp2] {bad}"
+        ))
     }
 
     /// `[mp2] lr_aux_threshold`: read by `method.kind = "rs-mp2-rpa"` with
@@ -5818,7 +5893,7 @@ impl Config {
     /// is baked into the double hybrid).
     pub fn ks_functional(&self) -> Option<String> {
         match methods::entry(&self.method.kind).functional {
-            Functional::Dft { .. } => self.dft.functional.clone(),
+            Functional::Dft { .. } | Functional::RealTime => self.dft.functional.clone(),
             _ => None,
         }
     }
@@ -5870,7 +5945,7 @@ impl Config {
     fn ks_grid_functional(&self) -> Option<String> {
         match methods::entry(&self.method.kind).functional {
             Functional::HartreeFock => None,
-            Functional::Dft { .. } => self.ks_functional(),
+            Functional::Dft { .. } | Functional::RealTime => self.ks_functional(),
             Functional::Rpa => self.rpa.xc.clone(),
             Functional::Tddft => self.tddft.xc.clone(),
             Functional::DoubleHybrid { name, .. } => Some(name().to_string()),
@@ -5914,7 +5989,9 @@ impl Config {
         if let Some(f) = self.dft.functional.as_deref() {
             // The double hybrids warn when it is not their own.
             let hint = match methods::entry(kind).functional {
-                Functional::Dft { .. } | Functional::DoubleHybrid { .. } => None,
+                Functional::Dft { .. } | Functional::RealTime | Functional::DoubleHybrid { .. } => {
+                    None
+                }
                 Functional::Rpa => {
                     Some("this method's Kohn-Sham reference is selected by [rpa] xc".to_string())
                 }
@@ -6311,11 +6388,14 @@ impl Config {
     }
 
     /// What `[local]` on `method.kind = "rs-mp2-rpa"` does not support, each
-    /// refused by the key that asks for it (`ferric_rpa::rs_mp2_rpa_local`):
-    /// the terf split (the signed long-range factor has no path under
-    /// masking), so `attenuator`, `r0`, `r0_sweep` and `terf_omega`, and a
-    /// canonical reference. `integral_direct`, `virtual_space`
-    /// and `eps_sweep` are refused by the shared rules above
+    /// refused by the key that asks for it: more than one point, the smaller
+    /// fitting set of the long range, a canonical reference, and with the
+    /// per-range masks (`ferric_rpa::rs_mp2_rpa_local`) the terf split (the
+    /// signed long-range factor has no path under masking), so `attenuator`,
+    /// `r0`, `r0_sweep` and `terf_omega`. The matched subtraction
+    /// (`ferric_rpa::rs_mp2_rpa_matched`) takes the terf split, and refuses
+    /// formulation `"mixed-rings"` and `rings = "all"`. `integral_direct`,
+    /// `virtual_space` and `eps_sweep` are refused by the shared rules above
     /// and below; open shell by the closed-shell rule at the end of
     /// [`Config::validate_local`].
     fn validate_local_rs_mp2_rpa(&self, model: &LocalModel) -> Result<(), String> {
@@ -6345,16 +6425,19 @@ impl Config {
         if m.lr_aux_threshold.is_some() {
             return Err(
                 "[mp2] lr_aux_threshold (and lr_local_fit, lr_propagator) is not read \
-                 under [local], whose masks fit every range in the full set: remove one of the two"
+                 under [local], which fits every range in the full set: remove one of the two"
                     .to_string(),
             );
         }
-        if let Some((_, key)) = terf_keys.iter().find(|(set, _)| *set) {
+        if model.matched.is_some() {
+            m.validate_matched_subtraction()?;
+        } else if let Some((_, key)) = terf_keys.iter().find(|(set, _)| *set) {
             return Err(format!(
                 "[local] with method.kind = \"rs-mp2-rpa\" supports the erf split only: \
                  [mp2] {key} selects the terf split, whose long-range factor is the signed \
                  [B_C; B_terfc] and has no path under the amplitude mask. Remove [mp2] {key} \
-                 (erf), or remove [local] to run terf exactly"
+                 (erf), set [local] subtraction = \"matched\", or remove [local] to run terf \
+                 exactly"
             ));
         }
         if model.reference {
@@ -7195,6 +7278,11 @@ impl Config {
         };
         if kind == "rs-mp2-rpa" {
             self.validate_local_rs_mp2_rpa(&model)?;
+        } else if self.local.as_ref().is_some_and(|l| l.subtraction.is_some()) {
+            return Err(format!(
+                "[local] subtraction chooses the long-range subtraction of method.kind = \
+                 \"rs-mp2-rpa\"; kind = \"{kind}\" has none and would silently ignore it"
+            ));
         }
         if model.is_sweep && kind != "drpa" {
             return Err(format!(
@@ -8766,6 +8854,8 @@ mod compat_guard_tests {
             e.contains("requires eps") && e.contains("no default"),
             "{e}"
         );
+        // 1e-4 loses tens of mEh on a chain of 16 carbons: not a value to name
+        assert!(!e.contains("1e-4") && e.contains("compare"), "{e}");
         // eps = 0 is allowed (the exactness anchor)
         let m = model("scheme = \"amplitude-threshold\"\neps = 0.0")
             .unwrap()
@@ -9069,6 +9159,72 @@ mod compat_guard_tests {
         assert!(e.contains("closed-shell only"), "{e}");
     }
 
+    /// `subtraction = "matched"` takes both splits, one point and the
+    /// frequency grid of its exact ring, and is never on unless named.
+    #[test]
+    fn matched_subtraction_is_named_and_refuses_what_it_does_not_read() {
+        let at = "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n";
+        let on = "subtraction = \"matched\"\n";
+        let make = |kind: &str, mp2: &str, l: &str| cfg(kind, "energy", &format!("{mp2}{at}{l}"));
+        let model = |mp2: &str, l: &str| {
+            let c = make("rs-mp2-rpa", mp2, l);
+            c.validate_local().unwrap();
+            c.local_model().unwrap().unwrap().matched
+        };
+        assert_eq!(model("", ""), None);
+        assert_eq!(model("", "subtraction = \"per-range\"\n"), None);
+        let m = model("", on).unwrap();
+        let ratio = ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT;
+        assert_eq!((m.eps, m.switch_ratio), (1e-4, ratio));
+        assert_eq!(m.lambda_boys, ferric_mo::boys::LAMBDA_BOYS_DEFAULT);
+        assert_eq!(m.localization, ferric_mo::localize::OccupiedScheme::Boys);
+        let ibo = model("", &format!("{on}localization = \"ibo\"\n")).unwrap();
+        assert_eq!(ibo.localization, ferric_mo::localize::OccupiedScheme::Ibo);
+        assert_eq!(ibo.lambda_boys, 0.0);
+        let terf = "[mp2]\nattenuator = \"terf\"\nr0 = 0.73\nterf_omega = 0.9\n";
+        let m = model(terf, &format!("{on}switch_ratio = 5.0\n")).unwrap();
+        assert_eq!(m.switch_ratio, 5.0);
+        // 1 is the sharp mask, as in every local kind
+        let m = model("", &format!("{on}switch_ratio = 1.0\nlambda_boys = 0.0\n")).unwrap();
+        assert_eq!((m.switch_ratio, m.lambda_boys), (1.0, 0.0));
+        // the matched mask has no Fock screen
+        assert!(model("", &format!("{on}fock_screen = false\n")).is_some());
+        // the ring is the exact one, on the [rpa] grid
+        let c = make("rs-mp2-rpa", "[rpa]\nn_quad = 24\n", on);
+        key_table::check_section(&c, "rpa").unwrap();
+        let c = make("rs-mp2-rpa", "[rpa]\nn_quad = 24\n", "");
+        assert!(key_table::check_section(&c, "rpa").is_err());
+
+        let refused = |mp2: &str, l: &str, key: &str| {
+            let e = make("rs-mp2-rpa", mp2, l).validate_local().expect_err(key);
+            assert!(e.contains(key), "{key}: {e}");
+        };
+        refused("", &format!("{on}switch_ratio = 0.5\n"), "switch_ratio");
+        refused("", &format!("{on}fock_screen = true\n"), "fock_screen");
+        refused("", &format!("{on}reference = true\n"), "reference");
+        refused("[mp2]\nlr_aux_threshold = 1e-6\n", on, "lr_aux_threshold");
+        let fit = "[mp2]\nlr_aux_threshold = 1e-6\nlr_local_fit = [5.0, 7.0]\n";
+        refused(fit, on, "lr_local_fit");
+        refused(
+            "",
+            &format!("{on}cg_energy_target = 1e-8\n"),
+            "cg_energy_target",
+        );
+        refused("", "subtraction = \"both\"\n", "unknown subtraction");
+        refused("[mp2]\nformulation = \"mixed-rings\"\n", on, "mixed-rings");
+        refused("[mp2]\nrings = \"all\"\n", on, "rings");
+        refused("[mp2]\nomega_scan = [0.3, 0.4]\n", on, "omega_scan");
+        refused(
+            "[mp2]\nattenuator = \"terf\"\nr0_sweep = [1.0]\n",
+            on,
+            "r0_sweep",
+        );
+        for kind in ["rimp2", "drpa"] {
+            let e = make(kind, "", on).validate_local().unwrap_err();
+            assert!(e.contains("subtraction"), "{kind}: {e}");
+        }
+    }
+
     /// Every local kind reads `[local] switch_ratio`: 2 by default, 1 is the
     /// sharp mask. A width below 1 or not finite is refused, and so is the key
     /// without a scheme.
@@ -9090,7 +9246,9 @@ mod compat_guard_tests {
             }
             let c = cfg(kind, "energy", "[local]\nswitch_ratio = 2.0\n");
             let e = c.validate_local().unwrap_err();
-            assert!(e.contains("switch_ratio"), "{kind}: {e}");
+            // one key, named once and in the singular
+            assert!(e.contains("[local] switch_ratio set with"), "{kind}: {e}");
+            assert!(e.ends_with("or remove the key"), "{kind}: {e}");
         }
     }
 
@@ -9454,6 +9612,7 @@ fn validate_loaded(cfg: &mut Config, text: &str) -> Result<(), String> {
 /// `[cas]` and `[opmp3]` runs, and the sections and `[scf]` keys a `[cdft]` run reads.
 fn resolve_kind_plans(cfg: &mut Config, text: &str) -> Result<(), String> {
     cfg.cas_plan = crate::cas::resolve_plan(cfg, text)?;
+    crate::rt::check_section(cfg)?;
     cfg.opmp3_plan = crate::opmp3::resolve_plan(cfg, text)?;
     crate::cdft::check_sections(cfg, text)
 }

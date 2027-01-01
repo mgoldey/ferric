@@ -1,0 +1,4 @@
+# Edition 2024 brings a new default formatting style. Keep the 2021 style until
+# the reformat lands as its own commit (listed in .git-blame-ignore-revs), so
+# that it does not conflict with every open branch.
+style_edition = "2021"

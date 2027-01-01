@@ -1,0 +1,31 @@
+[package]
+name = "ferric-rt"
+version = "0.1.0"
+license.workspace = true
+edition.workspace = true
+description = "Real-time electronic dynamics (RT-TDHF and RT-TDDFT) for ferric"
+exclude = ["/tests"]
+readme.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ferric-core = { workspace = true }
+ferric-integrals = { workspace = true }
+ferric-dft = { workspace = true }
+ferric-scf = { workspace = true }
+ndarray = { workspace = true }
+ndarray-linalg = { workspace = true }
+num-complex = "0.4"
+
+[dev-dependencies]
+# The linear-response roots a weak kick must reproduce.
+ferric-tddft = { path = "../ferric-tddft" }
+serde_json = { workspace = true }

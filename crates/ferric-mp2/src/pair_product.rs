@@ -413,7 +413,7 @@ fn add_row_products(
 ) -> usize {
     let nb = pb.db.len();
     let mut kept = 0;
-    for ((k, _), v) in pb.pat.iter().enumerate().zip(x).filter(|((_, &on), _)| on) {
+    for ((k, _), v) in pb.pat.iter().enumerate().zip(x).filter(|&((_, &on), _)| on) {
         z.row_mut(k / nb).scaled_add(*v, &f.row(k % nb));
         kept += 1;
     }
@@ -423,7 +423,7 @@ fn add_row_products(
 /// `z += f x`, as [`add_row_products`]: one row of `f` goes to a column of `z`.
 fn add_column_products(pb: &PairBlock, x: &Array2<f64>, f: &Array2<f64>, z: &mut Array2<f64>) {
     let nb = pb.db.len();
-    for ((k, _), v) in pb.pat.iter().enumerate().zip(x).filter(|((_, &on), _)| on) {
+    for ((k, _), v) in pb.pat.iter().enumerate().zip(x).filter(|&((_, &on), _)| on) {
         z.column_mut(k % nb).scaled_add(*v, &f.row(k / nb));
     }
 }
@@ -787,7 +787,7 @@ mod tests {
         for rank in 0..2 {
             let mut part = rg.clone();
             let owned: Vec<bool> = (0..rg.pairs.len()).map(|p| p % 2 == rank).collect();
-            for (pb, _) in part.pairs.iter_mut().zip(&owned).filter(|(_, &own)| !own) {
+            for (pb, _) in part.pairs.iter_mut().zip(&owned).filter(|&(_, &own)| !own) {
                 pb.j_blk = Array2::zeros((0, 0));
                 pb.denom = Default::default();
             }

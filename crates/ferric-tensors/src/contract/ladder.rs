@@ -203,7 +203,7 @@ fn pack_tau_rows(
             .expect("fresh")
             .par_chunks_mut(pv)
             .zip(pairs_le.par_iter())
-            .filter(|(_, &(i, j))| held.contains(&(i * no + j)))
+            .filter(|&(_, &(i, j))| held.contains(&(i * no + j)))
             .for_each(|(row, &(i, j))| {
                 let m = slab(i, j);
                 let mut r = 0;
@@ -222,7 +222,7 @@ fn pack_tau_rows(
             .expect("fresh")
             .par_chunks_mut(pvm)
             .zip(pairs_lt.par_iter())
-            .filter(|(_, &(i, j))| held.contains(&(i * no + j)))
+            .filter(|&(_, &(i, j))| held.contains(&(i * no + j)))
             .for_each(|(row, &(i, j))| {
                 let m = slab(i, j);
                 let mut r = 0;

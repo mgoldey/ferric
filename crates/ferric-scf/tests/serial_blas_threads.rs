@@ -33,7 +33,8 @@ fn probes() -> (usize, usize) {
 
 #[test]
 fn scf_serial_sections_follow_the_serial_blas_setting() {
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
     rayon::ThreadPoolBuilder::new()
         .num_threads(POOL)
         .build_global()
@@ -84,9 +85,11 @@ fn scf_serial_sections_follow_the_serial_blas_setting() {
     assert!(de <= 1e-10, "threaded vs single BLAS: dE = {de:e}");
 
     // The env knob, when nothing explicit is set.
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let _ = run();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
     assert_eq!(probes(), (2, 1), "FERRIC_BLAS_THREADS must be honoured");
 
     // Inside a rayon pool the serial sections stay on one BLAS thread.

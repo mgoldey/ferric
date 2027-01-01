@@ -147,7 +147,7 @@ fn plan_rounds(
             let room = load
                 .iter()
                 .zip(&per_row)
-                .filter(|(_, &p)| p > 0)
+                .filter(|&(_, &p)| p > 0)
                 .map(|(&l, &p)| (max_elems - l) / p)
                 .min()
                 .unwrap_or(usize::MAX);

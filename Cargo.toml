@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/*", "benchmarks/harness"]
-resolver = "2"
+resolver = "3"
 
 [workspace.package]
 authors = ["Matthew Goldey <matthew.goldey@gmail.com>"]
@@ -11,6 +11,9 @@ documentation = "https://matthew.thegoldeys.com/ferric/api/ferric/index.html"
 # The oldest compiler the code can build with: `File::try_lock` (ferric-core's
 # atomic_write.rs) is stable since 1.89. CI builds with the current stable only.
 rust-version = "1.89"
+# The page crates.io shows for a crate with no README of its own.
+readme = "crates/README-published.md"
+edition = "2024"
 keywords = ["quantum-chemistry", "electronic-structure", "dft", "mp2", "rpa"]
 categories = ["science::computational-chemistry::electronic-structure"]
 
@@ -72,6 +75,9 @@ unnecessary_min_or_max = "allow"
 type_complexity = "allow"
 needless_borrows_for_generic_args = "allow"
 if_same_then_else = "allow"
+# Edition 2024 has `if let .. && ..` chains, so this now fires on a few hundred
+# nested `if`s. Rewriting them is its own commit, like the 2024 reformat.
+collapsible_if = "allow"
 # NaN-aware comparison idiom: `!(a < b)` is deliberately NOT `a >= b` — a NaN
 # must take the guard branch (DIIS fallbacks, config validation). Rewriting per
 # the lint would silently change NaN behavior. Same policy class as
@@ -147,6 +153,41 @@ opt-level = "s"
 opt-level = "s"
 
 [workspace.dependencies]
+# Workspace crates. `version` is what a published crate asks crates.io for, so
+# it must equal the dependency's own version. Dev-dependencies do not use these
+# entries: they stay `path` only, which cargo drops from the package (some
+# point at a crate published later, or never). See
+# site/src/contributing/releasing.md.
+ferric = { path = "crates/ferric", version = "0.1.0" }
+ferric-build-info = { path = "crates/ferric-build-info", version = "0.1.0" }
+ferric-cc = { path = "crates/ferric-cc", version = "0.1.0" }
+ferric-ci = { path = "crates/ferric-ci", version = "0.1.0" }
+ferric-cli = { path = "crates/ferric-cli", version = "0.1.0" }
+ferric-core = { path = "crates/ferric-core", version = "0.1.0" }
+ferric-cuest = { path = "crates/ferric-cuest", version = "0.1.0" }
+ferric-d3 = { path = "crates/ferric-d3", version = "0.1.0" }
+ferric-dft = { path = "crates/ferric-dft", version = "0.1.0" }
+ferric-einsum-spec = { path = "crates/ferric-einsum-spec", version = "0.1.0" }
+ferric-export = { path = "crates/ferric-export", version = "0.1.0" }
+ferric-gw = { path = "crates/ferric-gw", version = "0.1.0" }
+ferric-integrals = { path = "crates/ferric-integrals", version = "0.1.0" }
+ferric-md = { path = "crates/ferric-md", version = "0.1.0" }
+ferric-mm = { path = "crates/ferric-mm", version = "0.1.0" }
+ferric-mo = { path = "crates/ferric-mo", version = "0.1.0" }
+ferric-mp2 = { path = "crates/ferric-mp2", version = "0.1.0" }
+ferric-pbc = { path = "crates/ferric-pbc", version = "0.1.0" }
+ferric-pcm = { path = "crates/ferric-pcm", version = "0.1.0" }
+ferric-quadrature = { path = "crates/ferric-quadrature", version = "0.1.0" }
+ferric-rpa = { path = "crates/ferric-rpa", version = "0.1.0" }
+ferric-rt = { path = "crates/ferric-rt", version = "0.1.0" }
+ferric-scf = { path = "crates/ferric-scf", version = "0.1.0" }
+ferric-solve = { path = "crates/ferric-solve", version = "0.1.0" }
+ferric-tddft = { path = "crates/ferric-tddft", version = "0.1.0" }
+ferric-tensor-macro = { path = "crates/ferric-tensor-macro", version = "0.1.0" }
+ferric-tensors = { path = "crates/ferric-tensors", version = "0.1.0" }
+ferric-xtb = { path = "crates/ferric-xtb" }
+
+# Third-party crates.
 ndarray = "0.17"
 ndarray-linalg = { version = "0.18", features = ["openblas-system"] }
 openblas-src = { version = "0.10", features = ["system", "rustls"] }

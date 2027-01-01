@@ -638,7 +638,7 @@ fn warn_unconverged(result: &UGwResult, gw_cfg: &GwConfig) {
         let bad: Vec<usize> = flags
             .iter()
             .enumerate()
-            .filter(|(_, &c)| !c)
+            .filter(|&(_, &c)| !c)
             .map(|(i, _)| result.mo_indices[i])
             .collect();
         if !bad.is_empty() {
@@ -913,7 +913,7 @@ fn warn_gw_unconverged(result: &GwResult, gw_cfg: &GwConfig) {
         .qp_converged
         .iter()
         .enumerate()
-        .filter(|(_, &c)| !c)
+        .filter(|&(_, &c)| !c)
         .map(|(i, _)| result.mo_indices[i])
         .collect();
     if !bad.is_empty() {

@@ -2331,7 +2331,7 @@ mod tests {
                 let crossings = [(&r.rho_a, &dd.rho_a), (&r.rho_b, &dd.rho_b)]
                     .iter()
                     .flat_map(|(rho, drho)| rho.iter().zip(drho.iter()))
-                    .filter(|(&x, &d)| {
+                    .filter(|&(&x, &d)| {
                         let live = above_density_floor(x, floor);
                         above_density_floor(x + eps * d, floor) != live
                             || above_density_floor(x - eps * d, floor) != live

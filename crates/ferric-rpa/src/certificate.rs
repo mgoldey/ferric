@@ -30,6 +30,36 @@ fn in_pdep_anchor_scope(reference: &Certificate, cfg: &PdepRpaConfig) -> bool {
         && in_evidence_grids(&cfg.quadrature, &EVIDENCE_N_POINTS)
 }
 
+/// The frozen-core counts `validation_drpa_frequency.rs` compares with its
+/// numpy references.
+const LOG_DET_EVIDENCE_FROZEN_CORE: [usize; 4] = [0, 1, 4, 8];
+
+/// Whether `cfg` on `reference` is what the RPA anchor's evidence
+/// (`validation_drpa_frequency.rs`) runs on the log-determinant route: an RHF
+/// reference, the dense χ₀, the default elliptic grid, and one of its
+/// frozen-core counts.
+fn in_log_det_anchor_scope(reference: &Certificate, cfg: &PdepRpaConfig) -> bool {
+    reference.capability == "rhf"
+        && LOG_DET_EVIDENCE_FROZEN_CORE.contains(&cfg.frozen_core)
+        && cfg.chi0_backend == Chi0Backend::Dense
+        && cfg.quadrature == QuadratureConfig::elliptic_default()
+}
+
+/// The energy anchor of the route `r` took, attached inside the scope of that
+/// route's own evidence.
+fn with_route_anchor(
+    c: Certificate,
+    reference: &Certificate,
+    cfg: &PdepRpaConfig,
+    r: &PdepRpaResult,
+) -> Certificate {
+    let in_scope = match r.route {
+        RpaEnergyRoute::StaticEigenbasis => in_pdep_anchor_scope(reference, cfg),
+        RpaEnergyRoute::AuxBasisLogDet => in_log_det_anchor_scope(reference, cfg),
+    };
+    with_anchor_in_scope(c, rpa_anchor_name(rpa_kind_of(r)), in_scope)
+}
+
 /// The frequency grids the evidence tests compare with PySCF's
 /// Gauss-Legendre ones: the same grid (u₀ = 0.5, one of `n_points`), and the
 /// default elliptic rule against the 40-point reference.
@@ -50,8 +80,9 @@ pub fn rpa_kind_of(r: &PdepRpaResult) -> &'static str {
     }
 }
 
-/// The energy anchor of `kind` (`rpa` or `pdep-rpa`), by name. Both rest on
-/// the same full-rank evidence.
+/// The energy anchor of `kind` (`rpa` or `pdep-rpa`), by name. Each rests on
+/// the evidence of its own route; the anchor a certificate carries is the one
+/// of the route the run took, `rpa_anchor_name(rpa_kind_of(r))`.
 pub fn rpa_anchor_name(kind: &str) -> &'static str {
     if kind == "pdep-rpa" {
         "PDEP-RPA"
@@ -71,8 +102,8 @@ pub fn pdep_rpa_certificate(
 }
 
 /// Direct RPA (`kind` is `rpa` or `pdep-rpa`) run with `cfg`. The energy
-/// anchor is attached inside the scope of its evidence (see
-/// `in_pdep_anchor_scope`).
+/// anchor is that of the route `r` took, attached inside the scope of its
+/// evidence (`with_route_anchor`).
 pub fn rpa_certificate(
     kind: &str,
     reference: &Certificate,
@@ -84,9 +115,7 @@ pub fn rpa_certificate(
         .with_ri(aux)
         .with_frozen_core(cfg.frozen_core)
         .with_approximation("frequency-quadrature", cfg.quadrature.label());
-    let in_scope = in_pdep_anchor_scope(reference, cfg);
-    c = with_anchor_in_scope(c, rpa_anchor_name(kind), in_scope)
-        .with_route("rpa-energy", r.route.describe());
+    c = with_route_anchor(c, reference, cfg, r).with_route("rpa-energy", r.route.describe());
     c = with_denominator(c, cfg);
     // The aux-basis route runs only when every mode is kept, so nothing is
     // truncated there whatever the threshold says.
@@ -149,8 +178,7 @@ pub fn exact_drpa_certificate(
 }
 
 /// [`exact_drpa_certificate`] of a Coulomb run that keeps every mode, with the
-/// RPA energy anchor inside its scope (`in_pdep_anchor_scope`): the
-/// anchor's evidence is this full-rank energy.
+/// energy anchor of the route `r` took (`with_route_anchor`).
 pub fn full_rpa_certificate(
     reference: &Certificate,
     aux: &str,
@@ -159,7 +187,7 @@ pub fn full_rpa_certificate(
 ) -> Certificate {
     let op = ferric_integrals::operator::Operator::coulomb();
     let c = exact_drpa_certificate(reference, aux, &op, cfg, r);
-    with_anchor_in_scope(c, "RPA", in_pdep_anchor_scope(reference, cfg))
+    with_route_anchor(c, reference, cfg, r)
 }
 
 /// dRPA by the plasmon formula ([`crate::plasmon`]).
@@ -229,6 +257,19 @@ fn in_rs_mp2_rpa_anchor_scope(reference: &Certificate, cfg: &RsMp2RpaConfig) -> 
 /// PySCF's `gw.rpa.RPA`.
 const RS_EVIDENCE_N_POINTS: [usize; 2] = [20, 40];
 
+/// Record the PDEP truncation of the dRPA rings; a threshold of 0 keeps every
+/// mode. Runs whose rings have no modes to drop (terf, `lr_propagator`) refuse a
+/// threshold above 0.
+fn with_ring_truncation(c: Certificate, drpa: &PdepRpaConfig) -> Certificate {
+    if drpa.trunc_thresh <= 0.0 {
+        return c;
+    }
+    c.with_approximation(
+        "pdep-truncation",
+        format!("eigenpotentials below {:e} dropped", drpa.trunc_thresh),
+    )
+}
+
 /// Range-separated MP2 + long-range RPA (`rs-mp2-rpa`) run with `cfg`. The
 /// RS-MP2-RPA anchor is attached inside the scope of its evidence (see
 /// `in_rs_mp2_rpa_anchor_scope`).
@@ -249,6 +290,7 @@ pub fn rs_mp2_rpa_certificate(
             format!("{split}, {}", cfg.formulation.name()),
         )
         .with_approximation("frequency-quadrature", cfg.drpa.quadrature.label());
+    let c = with_ring_truncation(c, &cfg.drpa);
     let c = match &cfg.lr_local_fit {
         Some(local) => c.with_approximation("local-long-range", local.describe()),
         None => c,
@@ -272,10 +314,22 @@ pub fn with_rs_mp2_rpa_local(c: Certificate, eps: f64) -> Certificate {
 /// approximation the result `r` was computed with, if any.
 pub fn with_rs_mp2_rpa_result(c: Certificate, r: &crate::RsMp2RpaResult) -> Certificate {
     let c = with_long_range_numbers(c, r);
-    match r.local_eps {
-        Some(eps) => with_rs_mp2_rpa_local(c, eps),
-        None => c,
+    match (&r.matched, r.local_eps) {
+        (Some(m), _) => with_rs_mp2_rpa_matched(c, m),
+        (None, Some(eps)) => with_rs_mp2_rpa_local(c, eps),
+        (None, None) => c,
     }
+}
+
+/// Record the matched local second order of `rs_mp2_rpa_matched`: the cutoff,
+/// the switch and what was kept. A finite cutoff is capped to
+/// [`ferric_core::certificate::Grade::Ungraded`].
+pub fn with_rs_mp2_rpa_matched(
+    c: Certificate,
+    m: &crate::rs_mp2_rpa_matched::MatchedStats,
+) -> Certificate {
+    let text = format!("matched subtraction, dRPA not masked: {m}");
+    ferric_mp2::certificate::cap_finite_eps(c.with_approximation("local", text), m.local.eps)
 }
 
 /// The small fitting set of the long range and the times of its local response.
@@ -294,6 +348,44 @@ fn with_long_range_numbers(c: Certificate, r: &crate::RsMp2RpaResult) -> Certifi
 mod tests {
     use super::*;
     use ferric_core::certificate::Grade;
+
+    /// The dRPA beside a matched second order has no mask, but may have a PDEP
+    /// truncation: the certificate lists it, and the matched entry does not deny it.
+    #[test]
+    fn a_matched_certificate_lists_the_pdep_truncation() {
+        use crate::rs_mp2_rpa_matched::{MatchedLocal, MatchedStats};
+        let stats = |eps| MatchedStats {
+            local: MatchedLocal::new(eps),
+            pairs: 1,
+            pairs_total: 1,
+            mean_domain: 2.0,
+            n_vir: 2,
+            kept_fraction: 1.0,
+            iterations: [1, 1],
+        };
+        let cert = |eps, trunc_thresh| {
+            let mut cfg = RsMp2RpaConfig::default();
+            cfg.drpa.trunc_thresh = trunc_thresh;
+            let c = rs_mp2_rpa_certificate(&Certificate::for_method_kind("rhf"), "a", &cfg);
+            with_rs_mp2_rpa_matched(c, &stats(eps))
+        };
+        let truncation = |c: &Certificate| {
+            let mut of = c.approximations.iter();
+            of.find(|a| a.name == "pdep-truncation")
+                .map(|a| a.detail.clone())
+        };
+        assert_eq!(
+            truncation(&cert(1e-4, 1e-3)).as_deref(),
+            Some("eigenpotentials below 1e-3 dropped")
+        );
+        assert_eq!(truncation(&cert(1e-4, 0.0)), None);
+        let text = |eps| cert(eps, 1e-3).to_string();
+        let finite = text(1e-4);
+        assert!(finite.contains("dRPA not masked"), "{finite}");
+        assert!(!finite.contains("not truncated"), "{finite}");
+        // the switch is stated where it acts
+        assert!(finite.contains("switch_ratio") && !text(0.0).contains("switch_ratio"));
+    }
 
     fn result(converged: bool) -> PdepRpaResult {
         PdepRpaResult {
@@ -432,6 +524,55 @@ mod tests {
         }
         let uhf = Certificate::for_method_kind("uhf");
         assert!(cert(&uhf, &base()).measured_error.is_none());
+    }
+
+    /// The log-determinant route cites its own evidence, and only inside it.
+    #[test]
+    fn log_det_route_cites_the_log_det_evidence() {
+        let rhf = Certificate::for_method_kind("rhf");
+        let aux = || PdepRpaResult {
+            route: RpaEnergyRoute::AuxBasisLogDet,
+            ..result(true)
+        };
+        let base = || crate::exact_drpa_config(0, None);
+        let evidence = |reference: &Certificate, cfg: &PdepRpaConfig, r: &PdepRpaResult| {
+            let full = full_rpa_certificate(reference, "cc-pvdz-ri", cfg, r).measured_error;
+            let kind = rpa_certificate("rpa", reference, "cc-pvdz-ri", cfg, r).measured_error;
+            assert_eq!(full, kind, "the two certificates cite the same evidence");
+            full.map(|m| m.evidence)
+        };
+        let log_det = "crates/ferric-rpa/tests/validation_drpa_frequency.rs";
+        for fc in LOG_DET_EVIDENCE_FROZEN_CORE {
+            let cfg = crate::exact_drpa_config(fc, None);
+            assert_eq!(evidence(&rhf, &cfg, &aux()).as_deref(), Some(log_det));
+        }
+        // The static route keeps the eigenmode evidence, whatever the kind.
+        assert_eq!(
+            evidence(&rhf, &base(), &result(true)).as_deref(),
+            Some("crates/ferric-rpa/tests/validation_rpa_gradient.rs")
+        );
+        let with = |f: &dyn Fn(&mut PdepRpaConfig)| {
+            let mut c = base();
+            f(&mut c);
+            c
+        };
+        let outside = [
+            ("frozen core", with(&|c| c.frozen_core = 2)),
+            ("n_points", with(&|c| c.quadrature.n_points = 40)),
+            (
+                "Gauss-Legendre grid",
+                with(&|c| c.quadrature = QuadratureConfig::default()),
+            ),
+            (
+                "laplace chi0",
+                with(&|c| c.chi0_backend = Chi0Backend::Laplace { n_quad: 7 }),
+            ),
+        ];
+        for (what, cfg) in outside {
+            assert_eq!(evidence(&rhf, &cfg, &aux()), None, "{what}");
+        }
+        let uhf = Certificate::for_method_kind("uhf");
+        assert_eq!(evidence(&uhf, &base(), &aux()), None, "uhf");
     }
 
     #[test]

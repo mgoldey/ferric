@@ -556,7 +556,7 @@ impl MemoryPool {
             s.push_str("    <occupancy map poisoned>\n");
             return s;
         };
-        let mut rows: Vec<(&String, &usize)> = m.iter().filter(|(_, &b)| b > 0).collect();
+        let mut rows: Vec<(&String, &usize)> = m.iter().filter(|&(_, &b)| b > 0).collect();
         rows.sort_by_key(|(l, b)| (std::cmp::Reverse(**b), (*l).clone()));
         for (label, bytes) in rows {
             s.push_str(&format!(

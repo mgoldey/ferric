@@ -1,9 +1,13 @@
 [package]
 name = "ferric-integrals"
 version = "0.1.0"
-license.workspace = true
-edition = "2021"
+# The package carries libecpint and Faddeeva (MIT, shim/libecpint) and patched
+# copies of libint2 headers (LGPL, shim/libint2_overrides).
+license = "(MIT OR Apache-2.0) AND MIT AND LGPL-3.0-or-later"
+edition.workspace = true
 description = "Gaussian integrals for ferric: libint2 and libecpint bindings and the terf/terfc kernels"
+exclude = ["/tests"]
+readme.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
@@ -15,13 +19,13 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-ferric-core = { path = "../ferric-core" }
+ferric-core = { workspace = true }
 # The tensor store (scratch dir, SlabFile) backs the 3-index disk spill.
 # ferric-tensors depends only on ferric-core, so no cycle.
-ferric-tensors = { path = "../ferric-tensors" }
+ferric-tensors = { workspace = true }
 # Gauss-Legendre rules of the ECP and Gaussian-geminal integrals. Depends only on
 # ferric-core, so no cycle.
-ferric-quadrature = { path = "../ferric-quadrature" }
+ferric-quadrature = { workspace = true }
 ndarray = { workspace = true }
 rayon = { workspace = true }
 thiserror = { workspace = true }

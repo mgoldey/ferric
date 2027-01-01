@@ -145,7 +145,7 @@ use std::sync::{Mutex, Once, OnceLock};
 // is implicit — the binary already links openblas. NOT weakly linked: a build
 // against a reference-LAPACK/BLAS (lacking these symbols) fails at link time
 // with an undefined-symbol error, not a runtime no-op.
-extern "C" {
+unsafe extern "C" {
     fn openblas_get_num_threads() -> c_int;
     fn openblas_set_num_threads(n: c_int);
     // Present in every OpenBLAS that has the two above (same link contract).
@@ -325,7 +325,10 @@ pub fn init_threading() {
 /// [`THREAD_STACK_BYTES`] stacks. `RAYON_NUM_THREADS` always wins.
 pub fn init_threading_with(rayon_threads: Option<usize>) {
     if std::env::var_os("RUST_MIN_STACK").is_none() {
-        std::env::set_var("RUST_MIN_STACK", THREAD_STACK_BYTES.to_string());
+        // SAFETY: runs before ferric spawns a thread (this function's contract). A
+        // host that imports ferric with threads running must not read the environment
+        // from them meanwhile.
+        unsafe { std::env::set_var("RUST_MIN_STACK", THREAD_STACK_BYTES.to_string()) };
     }
     let stack = std::env::var("RUST_MIN_STACK")
         .ok()
@@ -370,7 +373,10 @@ pub fn init_threading_with(rayon_threads: Option<usize>) {
     // the env so child processes / late OpenBLAS initialization observe it.
     set_count(1);
     BASELINE.store(1, Ordering::SeqCst);
-    std::env::set_var("OPENBLAS_NUM_THREADS", "1");
+    // SAFETY: runs before ferric spawns a thread (this function's contract). A
+    // host that imports ferric with threads running must not read the environment
+    // from them meanwhile.
+    unsafe { std::env::set_var("OPENBLAS_NUM_THREADS", "1") };
     shorten_worker_timeout(first_use);
     park_idle_pool(1, first_use);
 }
@@ -620,14 +626,16 @@ fn shorten_worker_timeout(first_use: bool) {
         ) else {
             return false;
         };
-        std::env::set_var(VAR, WORKER_TIMEOUT_LOG2.to_string());
+        // SAFETY: as in `init_threading_with`, the only caller.
+        unsafe { std::env::set_var(VAR, WORKER_TIMEOUT_LOG2.to_string()) };
         // SAFETY: the addresses of OpenBLAS's `void openblas_read_env(void)`
         // and `int blas_thread_shutdown_(void)`; no BLAS call is running.
         unsafe {
             std::mem::transmute::<usize, unsafe extern "C" fn()>(read_env)();
             std::mem::transmute::<usize, unsafe extern "C" fn() -> c_int>(shutdown)();
         }
-        std::env::remove_var(VAR);
+        // SAFETY: as in `init_threading_with`, the only caller.
+        unsafe { std::env::remove_var(VAR) };
         true
     });
 }
@@ -778,7 +786,8 @@ mod tests {
     fn init_threading_pins_to_one_by_default() {
         let _g = lock_thread_state();
         // No explicit override → baseline pinned to 1.
-        std::env::remove_var("OPENBLAS_NUM_THREADS");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("OPENBLAS_NUM_THREADS") };
         init_threading();
         assert_eq!(unsafe { openblas_get_num_threads() }, 1);
         assert_eq!(std::env::var("OPENBLAS_NUM_THREADS").as_deref(), Ok("1"));
@@ -790,7 +799,8 @@ mod tests {
     fn init_threading_respects_explicit_override() {
         let _g = lock_thread_state();
         // Explicit OPENBLAS_NUM_THREADS is honored, not clobbered to 1.
-        std::env::set_var("OPENBLAS_NUM_THREADS", "3");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("OPENBLAS_NUM_THREADS", "3") };
         init_threading();
         let three = effective_blas_threads(3) as c_int;
         assert_eq!(unsafe { openblas_get_num_threads() }, three);
@@ -798,7 +808,8 @@ mod tests {
         with_blas_threads(2, || ());
         assert_eq!(unsafe { openblas_get_num_threads() }, three);
         // Back to the default baseline for the other tests in this binary.
-        std::env::remove_var("OPENBLAS_NUM_THREADS");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("OPENBLAS_NUM_THREADS") };
         init_threading();
         assert_eq!(unsafe { openblas_get_num_threads() }, 1);
     }
