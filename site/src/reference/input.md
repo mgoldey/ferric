@@ -340,6 +340,7 @@ tensors in panels, whatever `[cc] ladder` says.
 | `conv_tol` | float | `1e-6` | > 0 | Davidson residual norm ‖H̄r − ωr‖ per root. The solver is non-symmetric, so ω is accurate to first order in this number. |
 | `max_iter` | integer | `100` | ≥ 1 | Davidson iterations; a root still above `conv_tol` after them is an error. |
 | `max_space` | integer | max(g + 10·`n_roots`, 50) | ≥ 1 | Subspace columns before a collapse onto the current Ritz vectors. The solver starts from g = max(2·`n_roots`, `n_roots` + 8) guesses and raises a smaller value to g + 2·`n_roots`; the space dimension caps it. |
+| `properties` | bool | `false` | `true` `false` | Also solve the CCSD Lambda equations and the left eigenvectors and report length-gauge oscillator strengths, both transition dipoles and the unrelaxed ground-state dipole. Four roots beyond `n_roots` are solved. |
 
 ## `[adc2]`
 

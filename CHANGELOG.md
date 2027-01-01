@@ -17,6 +17,10 @@ the files only.
 
 ### Added
 
+- **EOM-CCSD oscillator strengths.** `[eom] properties = true` or `run_eom_ccsd(..., properties=True)` solves
+  the CCSD Lambda equations and the left eigenvectors of the closed-shell singlet roots, and reports
+  `oscillator_strengths` (length gauge), `transition_dipoles` (`<0|r|n>`), `transition_dipoles_left`
+  (`<n|r|0>`), the left vectors and the unrelaxed CCSD ground-state dipole.
 - **CC2 ground-state energies.** `method.kind = "cc2"` and `run_cc2`: closed-shell RI-CC2 at
   RI-MP2's cost per iteration, with the doubles never stored. The correlation energies of H2O, OH⁻ and N2 /
   cc-pVDZ match Psi4's exact-integral CC2 to 2.9e-6 Ha with def2-QZVPP-RIFIT.
@@ -1119,6 +1123,9 @@ the files only.
 
 ### Fixed
 
+- **Degenerate EOM-CCSD roots could return one eigenvector twice.** A degenerate pair that LAPACK reported as
+  complex with a rounding-sized imaginary part gave both roots the same vector (`r1`, `r2`). Energies were
+  unaffected.
 - **CAS-CI and CASSCF return the lowest root of their `(n_alpha, n_beta)`
   sector.** The CI solve started from the lowest determinant only and could
   converge to a higher state of that determinant's symmetry without a sign of

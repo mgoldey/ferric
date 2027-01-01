@@ -36,6 +36,16 @@ SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
 # (script, typical-runtime budget in s (the subprocess gets 4x, at least 120 s), [(old source text, mutated text, failing-check marker)])
 CASES = [
     (
+        "eom_ccsd_properties_sympy.py",
+        15,
+        [
+            ("DIAGONAL = 2", "DIAGONAL = 1", "FAIL [C2 z_singles]"),
+            ("REFERENCE_WEIGHT = 1 ", "REFERENCE_WEIGHT = 0 ", "FAIL [C5 <0~|V|k>]"),
+            ("Z_WEIGHT = 1 ", "Z_WEIGHT = 0 ", "FAIL [C5 <0~|V|k>]"),
+            ("FOO_SIGN = 1 ", "FOO_SIGN = -1 ", "FAIL [C1 omega_v]"),
+        ],
+    ),
+    (
         "omega_ri_sympy.py",
         10,
         [
