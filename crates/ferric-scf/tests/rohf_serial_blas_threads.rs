@@ -67,7 +67,8 @@ fn cfg(xc: Option<&str>) -> RhfConfig {
 
 #[test]
 fn rohf_and_level_shift_sites_follow_the_serial_blas_setting() {
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
     rayon::ThreadPoolBuilder::new()
         .num_threads(POOL)
         .build_global()

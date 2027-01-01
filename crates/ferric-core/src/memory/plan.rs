@@ -248,14 +248,14 @@ impl SumBlocks {
     }
 
     /// The outer spans `[p0, p1)` of `0..n`.
-    pub fn spans(&self, n: usize) -> impl Iterator<Item = (usize, usize)> {
+    pub fn spans(&self, n: usize) -> impl Iterator<Item = (usize, usize)> + use<> {
         let outer = self.outer.max(1);
         (0..n).step_by(outer).map(move |p| (p, (p + outer).min(n)))
     }
 
     /// The blocks inside `[p0, p1)`, cut at multiples of `block` counted from
     /// zero, so any span of whole blocks gives the same blocks.
-    pub fn blocks_in(&self, p0: usize, p1: usize) -> impl Iterator<Item = (usize, usize)> {
+    pub fn blocks_in(&self, p0: usize, p1: usize) -> impl Iterator<Item = (usize, usize)> + use<> {
         sum_blocks(self.block, p0, p1)
     }
 }

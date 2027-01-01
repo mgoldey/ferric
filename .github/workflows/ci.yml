@@ -197,7 +197,7 @@ jobs:
           for t in crates/ferric-integrals/tests/boys_override_ci_config.rs \
                    crates/ferric-cli/tests/ci_validation_tier_guard.rs; do
             CARGO_MANIFEST_DIR="$PWD/$(dirname "$(dirname "$t")")" \
-              rustc --edition 2021 --test -o "$RUNNER_TEMP/guard" "$t"
+              rustc --edition 2024 --test -o "$RUNNER_TEMP/guard" "$t"
             "$RUNNER_TEMP/guard"
           done
 

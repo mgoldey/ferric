@@ -28,7 +28,7 @@ pub type XtbMolecule = *mut std::ffi::c_void;
 pub type XtbCalculator = *mut std::ffi::c_void;
 pub type XtbResults = *mut std::ffi::c_void;
 
-extern "C" {
+unsafe extern "C" {
     // --- environment ---
     pub fn xtb_newEnvironment() -> XtbEnvironment;
     pub fn xtb_delEnvironment(env: *mut XtbEnvironment);

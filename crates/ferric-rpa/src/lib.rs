@@ -197,7 +197,8 @@ impl BudgetEnvCleared {
             .into_iter()
             .map(|k| {
                 let prev = std::env::var(k).ok();
-                std::env::remove_var(k);
+                // SAFETY: one test per process under nextest, which is how CI runs them.
+                unsafe { std::env::remove_var(k) };
                 (k, prev)
             })
             .collect(),
@@ -210,8 +211,10 @@ impl Drop for BudgetEnvCleared {
     fn drop(&mut self) {
         for (k, v) in &self.0 {
             match v {
-                Some(val) => std::env::set_var(k, val),
-                None => std::env::remove_var(k),
+                // SAFETY: one test per process under nextest, which is how CI runs them.
+                Some(val) => unsafe { std::env::set_var(k, val) },
+                // SAFETY: one test per process under nextest, which is how CI runs them.
+                None => unsafe { std::env::remove_var(k) },
             }
         }
     }

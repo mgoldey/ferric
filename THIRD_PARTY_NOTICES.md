@@ -27,6 +27,7 @@ optimizer, the CLI and the PyO3 bindings. Native code enters in these places:
 ferric also carries modified libint2 headers (`crates/ferric-integrals/shim/libint2_overrides/`: patched copies of
 `boys.h`, and four patches for the optional terf operator). They are derived from libint2 and stay under LGPL-3.0;
 see `libint2_overrides/2.7.2/TERF_PATCHES.md`. No wheel on PyPI contains the terf patches.
+The LGPL-3.0 and GPL-3.0 texts are next to them, in `libint2_overrides/COPYING.LESSER` and `COPYING`.
 
 The optional GPU backends (CUDA through cuBLAS, and the separate
 `ferric-cuest` crate) and the optional MPI build are source-build features.

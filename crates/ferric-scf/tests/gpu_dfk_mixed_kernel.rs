@@ -291,11 +291,11 @@ fn mixed_k_is_inside_its_bound_and_the_operand_class_gate_separates_truncation()
         // plain f32 accumulation across panels, reported (not asserted: the exact
         // cross-panel pin below is the guarantee)
         let prev = std::env::var("FERRIC_GPU_MIXED_K_PANEL").ok();
-        std::env::set_var("FERRIC_GPU_MIXED_K_PANEL", n.to_string());
+        unsafe { std::env::set_var("FERRIC_GPU_MIXED_K_PANEL", n.to_string()) };
         let k_a = dispatched_k(&xyz, "cc-pvdz", &c);
         match prev {
-            Some(v) => std::env::set_var("FERRIC_GPU_MIXED_K_PANEL", v),
-            None => std::env::remove_var("FERRIC_GPU_MIXED_K_PANEL"),
+            Some(v) => unsafe { std::env::set_var("FERRIC_GPU_MIXED_K_PANEL", v) },
+            None => unsafe { std::env::remove_var("FERRIC_GPU_MIXED_K_PANEL") },
         }
         let ta = rms_ratio(&k_a, &k_twin, &s, eps);
         eprintln!(

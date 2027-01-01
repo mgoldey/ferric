@@ -705,7 +705,7 @@ fn pcg_vector_bytes(rg: &Ragged) -> usize {
         .pairs
         .iter()
         .zip(&s.owned)
-        .filter(|(_, &o)| o)
+        .filter(|&(_, &o)| o)
         .map(|(pb, _)| pb.da.len() * pb.db.len() * std::mem::size_of::<f64>())
         .sum();
     let own = elements + rg.pairs.len() * std::mem::size_of::<Array2<f64>>();

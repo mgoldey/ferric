@@ -63,9 +63,12 @@ impl Drop for CleanSlot {
 }
 
 fn pin_env_budget(gib: &str) {
-    std::env::set_var("FERRIC_MEM_BUDGET_GB", gib);
-    std::env::remove_var("FERRIC_OOC_BUDGET_GB");
-    std::env::remove_var("FERRIC_ERI3_BUDGET_GB");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_MEM_BUDGET_GB", gib) };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_OOC_BUDGET_GB") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_ERI3_BUDGET_GB") };
 }
 
 /// `FERRIC_MEM_BUDGET_GB` (GiB) that resolves to exactly `bytes`: a byte count

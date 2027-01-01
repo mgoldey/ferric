@@ -108,7 +108,7 @@ fn gw_convergence(
         let bad: Vec<usize> = mo_indices
             .iter()
             .zip(flags.iter())
-            .filter(|(_, &ok)| !ok)
+            .filter(|&(_, &ok)| !ok)
             .map(|(&m, _)| m)
             .collect();
         if !bad.is_empty() {

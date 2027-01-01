@@ -32,7 +32,7 @@ use ferric_scf::screening::SchwarzBounds;
 use ndarray::Array2;
 use std::sync::{Mutex, MutexGuard};
 
-extern "C" {
+unsafe extern "C" {
     fn cblas_dgemm();
 }
 

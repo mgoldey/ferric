@@ -7581,13 +7581,16 @@ mod tests {
         };
 
         // Full-rebuild-every-iteration reference.
-        std::env::set_var("FERRIC_SCF_INCREMENTAL", "0");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", "0") };
         let full = solve_rhf(&ctx, &mol, &prep, op, &bounds, &config).unwrap();
 
         // Incremental.
-        std::env::set_var("FERRIC_SCF_INCREMENTAL", "1");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", "1") };
         let incr = solve_rhf(&ctx, &mol, &prep, op, &bounds, &config).unwrap();
-        std::env::remove_var("FERRIC_SCF_INCREMENTAL");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_SCF_INCREMENTAL") };
 
         assert!(
             full.converged,
@@ -7662,7 +7665,8 @@ mod tests {
         let e_edge = INCREMENTAL_ENERGY_CONV_FACTOR * t;
         let p_edge = INCREMENTAL_DENSITY_CONV_FACTOR * t;
 
-        std::env::remove_var("FERRIC_SCF_INCREMENTAL");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_SCF_INCREMENTAL") };
         assert!(enabled(d.energy_conv, d.density_conv, t), "default config");
         assert!(enabled(e_edge, p_edge, t), "both at their edge");
         assert!(
@@ -7678,11 +7682,14 @@ mod tests {
             "tight conv with a tighter thresh"
         );
 
-        std::env::set_var("FERRIC_SCF_INCREMENTAL", "1");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", "1") };
         assert!(enabled(0.0, 0.0, t), "=1 forces on");
-        std::env::set_var("FERRIC_SCF_INCREMENTAL", "0");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", "0") };
         assert!(!enabled(d.energy_conv, d.density_conv, t), "=0 forces off");
-        std::env::remove_var("FERRIC_SCF_INCREMENTAL");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_SCF_INCREMENTAL") };
     }
 
     /// `solve_rhf` takes the path the gate above picks: the default config runs
@@ -7702,11 +7709,14 @@ mod tests {
         let ctx = ParallelContext::default();
         let solve = |cfg: &RhfConfig, mode: Option<&str>| {
             match mode {
-                Some(m) => std::env::set_var("FERRIC_SCF_INCREMENTAL", m),
-                None => std::env::remove_var("FERRIC_SCF_INCREMENTAL"),
+                // SAFETY: one test per process under nextest, which is how CI runs them.
+                Some(m) => unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", m) },
+                // SAFETY: one test per process under nextest, which is how CI runs them.
+                None => unsafe { std::env::remove_var("FERRIC_SCF_INCREMENTAL") },
             }
             let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, cfg).unwrap();
-            std::env::remove_var("FERRIC_SCF_INCREMENTAL");
+            // SAFETY: one test per process under nextest, which is how CI runs them.
+            unsafe { std::env::remove_var("FERRIC_SCF_INCREMENTAL") };
             assert!(r.converged);
             (r.energy.to_bits(), r.computed_quartets, r.iterations)
         };
@@ -7766,9 +7776,11 @@ mod tests {
         let ctx = ParallelContext::default();
         let config = RhfConfig::default();
 
-        std::env::set_var("FERRIC_SHELLPAIR_CACHE", "0");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_SHELLPAIR_CACHE", "0") };
         let uncached = solve_rhf(&ctx, &mol, &prep, op, &bounds, &config).unwrap();
-        std::env::remove_var("FERRIC_SHELLPAIR_CACHE");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_SHELLPAIR_CACHE") };
 
         let cached = solve_rhf(&ctx, &mol, &prep, op, &bounds, &config).unwrap();
 
@@ -7826,9 +7838,11 @@ mod tests {
         let ctx = ParallelContext::default();
         let config = RhfConfig::default();
 
-        std::env::set_var("FERRIC_SHELLPAIR_CACHE", "0");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_SHELLPAIR_CACHE", "0") };
         let uncached = solve_rhf(&ctx, &mol, &prep, op, &bounds, &config).unwrap();
-        std::env::remove_var("FERRIC_SHELLPAIR_CACHE");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_SHELLPAIR_CACHE") };
 
         let cached = solve_rhf(&ctx, &mol, &prep, op, &bounds, &config).unwrap();
 

@@ -3,7 +3,7 @@ use ferric_core::gpu::precision::{MixedKernelSet, Precision};
 use ferric_core::gpu::GpuMode;
 use std::collections::HashMap;
 
-fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
     let m: HashMap<String, String> = pairs
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))

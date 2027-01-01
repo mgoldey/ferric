@@ -45,7 +45,7 @@ impl NearLevels {
             let mut row: Vec<(usize, f64)> = hard_atom
                 .iter()
                 .enumerate()
-                .filter(|(_, &other)| other == atom)
+                .filter(|&(_, &other)| other == atom)
                 .map(|(q, _)| first + q)
                 .map(|b| {
                     (

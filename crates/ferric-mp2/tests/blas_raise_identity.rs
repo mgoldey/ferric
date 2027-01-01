@@ -55,8 +55,10 @@ fn water() -> Molecule {
 #[test]
 fn ri_mp2_spin_components_consistent_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     let mol = water();
     let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
@@ -73,9 +75,11 @@ fn ri_mp2_spin_components_consistent_across_blas_thread_counts() {
 
     let (sc_base, b_base) = run();
 
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let (sc_raised, b_raised) = run();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     let e_os_diff = (sc_base.e_os - sc_raised.e_os).abs();
     let e_ss_diff = (sc_base.e_ss - sc_raised.e_ss).abs();
@@ -102,8 +106,10 @@ fn ri_mp2_spin_components_consistent_across_blas_thread_counts() {
 #[test]
 fn compute_rpa_intermediates_consistent_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     let mol = water();
     let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
@@ -127,9 +133,11 @@ fn compute_rpa_intermediates_consistent_across_blas_thread_counts() {
 
     let baseline = run();
 
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let raised = run();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     let maxdiff_b = (&baseline.b_ov - &raised.b_ov)
         .iter()
@@ -157,8 +165,10 @@ fn compute_rpa_intermediates_consistent_across_blas_thread_counts() {
 #[test]
 fn rimp2_gradient_analytical_consistent_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     let mol = Molecule::parse_xyz("2\nH2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
     let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
@@ -182,9 +192,11 @@ fn rimp2_gradient_analytical_consistent_across_blas_thread_counts() {
 
     let baseline = run();
 
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let raised = run();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     let maxdiff = (&baseline - &raised)
         .iter()

@@ -348,7 +348,8 @@ at your option.
 `crates/ferric-integrals/shim/libecpint/LICENSE`.
 
 `crates/ferric-cc/src/adc3_terms.rs` is derived from
-[PySCF](https://github.com/pyscf/pyscf) and is licensed under Apache-2.0 only.
+[PySCF](https://github.com/pyscf/pyscf) and is licensed under Apache-2.0 only,
+so the `ferric-cc` crate is published under Apache-2.0.
 
 ferric links against external libraries with their own licenses, notably
 libint2 (LGPL-3.0), libxc (MPL-2.0), OpenBLAS/LAPACK (BSD), and

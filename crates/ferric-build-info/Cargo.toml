@@ -2,7 +2,7 @@
 name = "ferric-build-info"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
@@ -10,6 +10,7 @@ rust-version.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Build identity (version, git commit, dirty flag, profile) embedded at compile time"
+readme.workspace = true
 
 [lints]
 workspace = true

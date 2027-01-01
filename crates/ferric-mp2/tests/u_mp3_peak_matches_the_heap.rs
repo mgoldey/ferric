@@ -51,33 +51,41 @@ fn grew(by: usize) {
 // atomics afterwards; no allocation happens inside the allocator.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let p = System.alloc(l);
-        if !p.is_null() {
-            grew(l.size());
+        unsafe {
+            let p = System.alloc(l);
+            if !p.is_null() {
+                grew(l.size());
+            }
+            p
         }
-        p
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-        let p = System.alloc_zeroed(l);
-        if !p.is_null() {
-            grew(l.size());
+        unsafe {
+            let p = System.alloc_zeroed(l);
+            if !p.is_null() {
+                grew(l.size());
+            }
+            p
         }
-        p
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        System.dealloc(p, l);
-        LIVE.fetch_sub(l.size(), SeqCst);
+        unsafe {
+            System.dealloc(p, l);
+            LIVE.fetch_sub(l.size(), SeqCst);
+        }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
-        let q = System.realloc(p, l, new);
-        if !q.is_null() {
-            if new >= l.size() {
-                grew(new - l.size());
-            } else {
-                LIVE.fetch_sub(l.size() - new, SeqCst);
+        unsafe {
+            let q = System.realloc(p, l, new);
+            if !q.is_null() {
+                if new >= l.size() {
+                    grew(new - l.size());
+                } else {
+                    LIVE.fetch_sub(l.size() - new, SeqCst);
+                }
             }
+            q
         }
-        q
     }
 }
 
@@ -109,9 +117,12 @@ fn charged<T>(f: impl FnOnce() -> T) -> usize {
 
 #[test]
 fn u_mp3_charge_covers_the_measured_heap_peak() {
-    std::env::set_var("FERRIC_MEM_BUDGET_GB", "64");
-    std::env::remove_var("FERRIC_OOC_BUDGET_GB");
-    std::env::remove_var("FERRIC_ERI3_BUDGET_GB");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_MEM_BUDGET_GB", "64") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_OOC_BUDGET_GB") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_ERI3_BUDGET_GB") };
     clear_global();
 
     let mol = Molecule::load_xyz_with_charge("../../testdata/molecules/validation/oh.xyz", 0, 2)

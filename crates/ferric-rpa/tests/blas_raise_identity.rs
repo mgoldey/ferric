@@ -39,16 +39,20 @@ fn toy_dielectric(v_mat: &Array2<f64>) -> Array2<f64> {
 #[test]
 fn projection_route_identical_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     let run = || projected_static_eigs(2, 20, None, toy_dielectric).unwrap();
 
     let baseline = run();
 
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let raised = run();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     assert_eq!(baseline.eigenvalues, raised.eigenvalues);
     assert_eq!(baseline.eigenvectors, raised.eigenvectors);
@@ -58,8 +62,10 @@ fn projection_route_identical_across_blas_thread_counts() {
 #[test]
 fn operator_route_identical_across_blas_thread_counts_via_umbrella() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     let a = array![[2.0f64, 0.5, 0.0], [0.5, 3.0, 0.1], [0.0, 0.1, 1.5]];
     let matvec = |v: &Array2<f64>| a.dot(v);
@@ -68,9 +74,11 @@ fn operator_route_identical_across_blas_thread_counts_via_umbrella() {
 
     let baseline = run();
 
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let raised = run();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     assert_eq!(baseline.eigenvalues, raised.eigenvalues);
     assert_eq!(baseline.eigenvectors, raised.eigenvectors);

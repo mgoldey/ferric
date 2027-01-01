@@ -2087,10 +2087,10 @@ mod tests {
     #[test]
     fn solid_harmonic_generator_matches_the_libint2_tables() {
         for l in 2..=md3c1e::MAX_L {
-            let gen = solid_harmonic_c2s(l);
+            let c2s = solid_harmonic_c2s(l);
             let tab = md3c1e::ferric_cart2sph(l);
-            assert_eq!(gen.len(), tab.len());
-            for (i, (a, b)) in gen.iter().zip(&tab).enumerate() {
+            assert_eq!(c2s.len(), tab.len());
+            for (i, (a, b)) in c2s.iter().zip(&tab).enumerate() {
                 assert!(
                     (a - b).abs() <= 1e-14 * b.abs().max(1.0),
                     "l={l} entry {i}: {a} vs {b}"

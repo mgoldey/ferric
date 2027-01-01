@@ -100,7 +100,7 @@ fn eigenpair_matches_finite_differences(
     assert!(err <= bar, "{name}: |D v - lambda v| {err:e} > bar {bar:e}");
 }
 
-fn run(xyz: &str, cfg: &CasScfConfig) -> (CasScfResult, impl Fn(&str, &CasScfResult)) {
+fn run(xyz: &str, cfg: &CasScfConfig) -> (CasScfResult, impl Fn(&str, &CasScfResult) + use<>) {
     let (mol, prep, rhf) = setup_text(xyz, "cc-pvdz");
     let c0 = rhf.mos_r().clone();
     let problem = CasScfProblem::new(&mol, &prep, c0.ncols(), cfg).unwrap();

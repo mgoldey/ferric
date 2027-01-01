@@ -207,7 +207,7 @@ fn drop_zeros(sh: &Shell, coefs: &[f64]) -> Shell {
         .exponents
         .iter()
         .zip(coefs)
-        .filter(|(_, &c)| c != 0.0)
+        .filter(|&(_, &c)| c != 0.0)
         .map(|(&a, &c)| (a, c))
         .unzip();
     Shell {

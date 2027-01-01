@@ -8418,7 +8418,7 @@ fn run_gw(
                 .mo_indices
                 .iter()
                 .zip(flags.iter())
-                .filter(|(_, &c)| !c)
+                .filter(|&(_, &c)| !c)
                 .map(|(&m, _)| m)
                 .collect();
             if !unconverged_mos.is_empty() {
@@ -8504,7 +8504,7 @@ fn run_gw(
         .mo_indices
         .iter()
         .zip(gw_result.qp_converged.iter())
-        .filter(|(_, &c)| !c)
+        .filter(|&(_, &c)| !c)
         .map(|(&m, _)| m)
         .collect();
     if !unconverged_mos.is_empty() {
@@ -11562,13 +11562,16 @@ mod energy_conv_advisory_tests {
     ) -> Option<String> {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         match incremental {
-            Some(v) => std::env::set_var("FERRIC_SCF_INCREMENTAL", v),
-            None => std::env::remove_var("FERRIC_SCF_INCREMENTAL"),
+            // SAFETY: one test per process under nextest, which is how CI runs them.
+            Some(v) => unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", v) },
+            // SAFETY: one test per process under nextest, which is how CI runs them.
+            None => unsafe { std::env::remove_var("FERRIC_SCF_INCREMENTAL") },
         }
         let cfg = load(kind, scf);
         let mol = Molecule::load_xyz(ALKANE20).unwrap();
         let out = energy_conv_advisory(&cfg, kind, &mol, 142, &rhf);
-        std::env::remove_var("FERRIC_SCF_INCREMENTAL");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_SCF_INCREMENTAL") };
         out
     }
 

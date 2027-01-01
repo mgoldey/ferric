@@ -54,13 +54,13 @@ pub fn cross_overlap(
     let obs_idx: Vec<usize> = mask
         .iter()
         .enumerate()
-        .filter(|(_, &m)| m)
+        .filter(|&(_, &m)| m)
         .map(|(i, _)| i)
         .collect();
     let ri_idx: Vec<usize> = mask
         .iter()
         .enumerate()
-        .filter(|(_, &m)| !m)
+        .filter(|&(_, &m)| !m)
         .map(|(i, _)| i)
         .collect();
     let nobs = obs_idx.len();

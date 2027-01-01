@@ -85,9 +85,11 @@ fn closed_shell_laplace_is_panel_width_independent() {
     let c = cfg(Eigensolver::Dense, Some(3), 1e-3);
     let wide = run(&s, &rhf, &c);
     // Own test binary, so the process-global env var cannot leak into others.
-    std::env::set_var("FERRIC_PDEP_PANEL", "7");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_PDEP_PANEL", "7") };
     let narrow = run(&s, &rhf, &c);
-    std::env::remove_var("FERRIC_PDEP_PANEL");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_PDEP_PANEL") };
     let d = max_abs_diff(&wide.eigenvalues_static, &narrow.eigenvalues_static);
     assert!(d < 1e-10, "panel-width dependence: {d:.3e}");
     assert!((wide.e_rpa - narrow.e_rpa).abs() < 1e-10);
@@ -113,9 +115,11 @@ fn open_shell_laplace_is_panel_width_independent() {
     let c = cfg(Eigensolver::Dense, Some(3), 1e-3);
     let go = || ferric_rpa::run_u_pdep_rpa(&s.mol, &s.obs, &s.dfbs, s.op, &uhf, &c).unwrap();
     let wide = go();
-    std::env::set_var("FERRIC_PDEP_PANEL", "7");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_PDEP_PANEL", "7") };
     let narrow = go();
-    std::env::remove_var("FERRIC_PDEP_PANEL");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_PDEP_PANEL") };
     let d = max_abs_diff(&wide.eigenvalues_static, &narrow.eigenvalues_static);
     assert!(d < 1e-10, "panel-width dependence: {d:.3e}");
     assert!((wide.e_rpa - narrow.e_rpa).abs() < 1e-10);

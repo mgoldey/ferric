@@ -2,7 +2,7 @@
 
 Usage: uv run --no-sync --with mpmath python scripts/gen_yukawa_urr_refs.py \
     crates/ferric-integrals/tests/data/yukawa_urr_ref.rs
-then `rustfmt --edition 2021` that file: the committed data file is generator
+then `rustfmt --edition 2024` that file: the committed data file is generator
 output piped through rustfmt.
 Needs mpmath. 50-digit working precision; the stock rows (REF_STOCK) are good to
 ~3e-15 absolute worst case (see the comment in ref()).

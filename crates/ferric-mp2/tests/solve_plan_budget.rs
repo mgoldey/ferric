@@ -45,15 +45,19 @@ fn bump(delta: isize) {
 
 unsafe impl GlobalAlloc for ThreadCounting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let p = System.alloc(l);
-        if !p.is_null() {
-            bump(l.size() as isize);
+        unsafe {
+            let p = System.alloc(l);
+            if !p.is_null() {
+                bump(l.size() as isize);
+            }
+            p
         }
-        p
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        System.dealloc(p, l);
-        bump(-(l.size() as isize));
+        unsafe {
+            System.dealloc(p, l);
+            bump(-(l.size() as isize));
+        }
     }
 }
 

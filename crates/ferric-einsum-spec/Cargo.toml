@@ -2,8 +2,9 @@
 name = "ferric-einsum-spec"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "Parser for the binary einsum specs of ferric-tensors"
+readme.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true

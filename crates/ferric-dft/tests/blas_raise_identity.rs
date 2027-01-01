@@ -59,8 +59,10 @@ fn water() -> Molecule {
 #[test]
 fn semilocal_vxc_gga_consistent_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     let mol = water();
     let bs = basis::bundled("cc-pvdz").unwrap();
@@ -79,9 +81,11 @@ fn semilocal_vxc_gga_consistent_across_blas_thread_counts() {
     let run = || semilocal_vxc_closed(&grid, &chi, &dchi, &dens, None, &xc);
 
     let (e_base, v_base) = run();
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let (e_raised, v_raised) = run();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     let e_diff = (e_base - e_raised).abs();
     assert!(
@@ -107,8 +111,10 @@ fn semilocal_vxc_gga_consistent_across_blas_thread_counts() {
 #[test]
 fn eval_density_closed_consistent_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     let mol = water();
     let bs = basis::bundled("cc-pvdz").unwrap();
@@ -129,9 +135,11 @@ fn eval_density_closed_consistent_across_blas_thread_counts() {
     let run = || eval_density_closed(&rhf.density_total, &chi, &dchi);
 
     let base = run();
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let raised = run();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     let maxdiff_rho = (&base.rho - &raised.rho)
         .iter()
@@ -154,8 +162,10 @@ fn eval_density_closed_consistent_across_blas_thread_counts() {
 #[test]
 fn eval_density_uks_consistent_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     let mol = water();
     let bs = basis::bundled("cc-pvdz").unwrap();
@@ -185,9 +195,11 @@ fn eval_density_uks_consistent_across_blas_thread_counts() {
     let run = || eval_density_uks(&d_a, &d_b, &chi, &dchi);
 
     let base = run();
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let raised = run();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     let maxdiff_a = (&base.rho_a - &raised.rho_a)
         .iter()
@@ -212,8 +224,10 @@ fn eval_density_uks_consistent_across_blas_thread_counts() {
 #[test]
 fn lda_fxc_apply_with_ref_consistent_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     let mol = water();
     let bs = basis::bundled("cc-pvdz").unwrap();
@@ -251,9 +265,11 @@ fn lda_fxc_apply_with_ref_consistent_across_blas_thread_counts() {
     let run = || kernel.apply_with_ref(&rho_a0, &rho_b0, &dd_a, &dd_b);
 
     let (base_a, base_b) = run();
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let (raised_a, raised_b) = run();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     let maxdiff_a = (&base_a - &raised_a)
         .iter()
@@ -276,8 +292,10 @@ fn lda_fxc_apply_with_ref_consistent_across_blas_thread_counts() {
 #[test]
 fn cdft_weight_matrix_consistent_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     let mol = water();
     let bs = basis::bundled("cc-pvdz").unwrap();
@@ -289,9 +307,11 @@ fn cdft_weight_matrix_consistent_across_blas_thread_counts() {
     let run = || build_weight_matrix(&mol, &grid, &chi, &fragment);
 
     let base = run();
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let raised = run();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     let maxdiff = (&base - &raised)
         .iter()
@@ -314,8 +334,10 @@ fn cdft_weight_matrix_consistent_across_blas_thread_counts() {
 #[test]
 fn wb97xv_gradient_consistent_across_blas_thread_counts() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::remove_var("FERRIC_BLAS_THREADS");
-    std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_LANCZOS_BLAS_THREADS") };
 
     let mol = Molecule::parse_xyz("2\nH2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
     let bs = basis::bundled("6-31g").unwrap();
@@ -334,9 +356,11 @@ fn wb97xv_gradient_consistent_across_blas_thread_counts() {
     let run = || ks_gradient_closed(&mol, &obs, &bs, op, &bounds, "wB97X-V", &rhf, None).unwrap();
 
     let base = run();
-    std::env::set_var("FERRIC_BLAS_THREADS", "2");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_BLAS_THREADS", "2") };
     let raised = run();
-    std::env::remove_var("FERRIC_BLAS_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_BLAS_THREADS") };
 
     let maxdiff = (&base - &raised)
         .iter()

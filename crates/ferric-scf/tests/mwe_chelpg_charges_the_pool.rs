@@ -70,7 +70,8 @@ fn pin_chelpg_settings() {
         ("FERRIC_CHELPG_OUTER_CUTOFF", "2.8"),
         (ferric_core::memory::ENV_UNIFIED, "64"),
     ] {
-        std::env::set_var(k, v);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(k, v) };
     }
 }
 

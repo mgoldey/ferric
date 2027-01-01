@@ -1935,9 +1935,12 @@ mod tests {
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn clear_budget_env() {
-        std::env::remove_var(ENV_UNIFIED);
-        std::env::remove_var(ENV_LEGACY_OOC);
-        std::env::remove_var(ENV_LEGACY_ERI3);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(ENV_UNIFIED) };
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(ENV_LEGACY_OOC) };
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(ENV_LEGACY_ERI3) };
     }
 
     // ---- parser tests (fixture strings, never the live machine) ----
@@ -2013,8 +2016,10 @@ mod tests {
     fn explicit_wins_over_everything() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_budget_env();
-        std::env::set_var(ENV_UNIFIED, "16");
-        std::env::set_var(ENV_LEGACY_OOC, "4");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(ENV_UNIFIED, "16") };
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(ENV_LEGACY_OOC, "4") };
         let r = resolve_budget(Some(gib_to_bytes(1.0)));
         assert_eq!(r.source, BudgetSource::Explicit);
         assert_eq!(r.bytes, gib_to_bytes(1.0));
@@ -2025,7 +2030,8 @@ mod tests {
     fn explicit_zero_is_ignored() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_budget_env();
-        std::env::set_var(ENV_UNIFIED, "16");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(ENV_UNIFIED, "16") };
         // explicit=Some(0) is "unset" — must fall through to the unified env.
         let r = resolve_budget(Some(0));
         assert_eq!(r.source, BudgetSource::UnifiedEnv);
@@ -2037,9 +2043,12 @@ mod tests {
     fn unified_env_wins_over_legacy() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_budget_env();
-        std::env::set_var(ENV_UNIFIED, "16");
-        std::env::set_var(ENV_LEGACY_OOC, "4");
-        std::env::set_var(ENV_LEGACY_ERI3, "32");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(ENV_UNIFIED, "16") };
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(ENV_LEGACY_OOC, "4") };
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(ENV_LEGACY_ERI3, "32") };
         let r = resolve_budget(None);
         assert_eq!(r.source, BudgetSource::UnifiedEnv);
         assert_eq!(r.bytes, gib_to_bytes(16.0));
@@ -2050,8 +2059,10 @@ mod tests {
     fn legacy_conservative_wins_when_both_set() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_budget_env();
-        std::env::set_var(ENV_LEGACY_OOC, "8");
-        std::env::set_var(ENV_LEGACY_ERI3, "3");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(ENV_LEGACY_OOC, "8") };
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(ENV_LEGACY_ERI3, "3") };
         let r = resolve_budget(None);
         // Smaller (3 GiB, eri3) wins.
         assert_eq!(r.source, BudgetSource::LegacyEri3Env);
@@ -2059,8 +2070,10 @@ mod tests {
         clear_budget_env();
 
         // Flip: OOC smaller.
-        std::env::set_var(ENV_LEGACY_OOC, "2");
-        std::env::set_var(ENV_LEGACY_ERI3, "9");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(ENV_LEGACY_OOC, "2") };
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(ENV_LEGACY_ERI3, "9") };
         let r = resolve_budget(None);
         assert_eq!(r.source, BudgetSource::LegacyOocEnv);
         assert_eq!(r.bytes, gib_to_bytes(2.0));
@@ -2071,7 +2084,8 @@ mod tests {
     fn single_legacy_var_used() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_budget_env();
-        std::env::set_var(ENV_LEGACY_ERI3, "5");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(ENV_LEGACY_ERI3, "5") };
         let r = resolve_budget(None);
         assert_eq!(r.source, BudgetSource::LegacyEri3Env);
         assert_eq!(r.bytes, gib_to_bytes(5.0));
@@ -2133,7 +2147,8 @@ mod tests {
         );
         let r = resolve_budget_with(Some(5), || None, |_| quiet = false);
         assert_eq!(r.source, BudgetSource::Explicit);
-        std::env::set_var(ENV_UNIFIED, "3");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var(ENV_UNIFIED, "3") };
         let r = resolve_budget_with(None, || None, |_| quiet = false);
         assert_eq!(r.source, BudgetSource::UnifiedEnv);
         clear_budget_env();

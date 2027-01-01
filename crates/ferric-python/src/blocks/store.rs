@@ -69,12 +69,12 @@ impl<T: 'static> Leaked<T> {
     /// The reference must not outlive `self`, and no `get_mut` borrow may be
     /// live at the same time.
     pub(super) unsafe fn get(&self) -> &'static T {
-        &*self.0.as_ptr()
+        unsafe { &*self.0.as_ptr() }
     }
     /// # Safety
     /// The reference must not outlive `self`, and must be the only borrow.
     pub(super) unsafe fn get_mut(&self) -> &'static mut T {
-        &mut *self.0.as_ptr()
+        unsafe { &mut *self.0.as_ptr() }
     }
 }
 

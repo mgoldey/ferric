@@ -441,7 +441,7 @@ impl OrbitalFit<'_> {
 /// The columns `at` that are not `usize::MAX`, as runs `(position, column, length)`.
 pub(crate) fn column_runs(at: &[usize]) -> Vec<(usize, usize, usize)> {
     let mut runs: Vec<(usize, usize, usize)> = Vec::new();
-    for (to, &from) in at.iter().enumerate().filter(|(_, &c)| c != usize::MAX) {
+    for (to, &from) in at.iter().enumerate().filter(|&(_, &c)| c != usize::MAX) {
         match runs.last_mut() {
             Some((t, f, n)) if *t + *n == to && *f + *n == from => *n += 1,
             _ => runs.push((to, from, 1)),

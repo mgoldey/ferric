@@ -79,7 +79,8 @@ static THREAD_WARNINGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::
 pub(crate) fn plan_threads() {
     let plan = ferric_core::parallel::rank_thread_plan();
     if let Some(t) = plan.threads {
-        std::env::set_var("RAYON_NUM_THREADS", t.to_string());
+        // SAFETY: runs before this process spawns any thread (see above).
+        unsafe { std::env::set_var("RAYON_NUM_THREADS", t.to_string()) };
     }
     let _ = THREAD_WARNINGS.set(plan.warnings);
 }

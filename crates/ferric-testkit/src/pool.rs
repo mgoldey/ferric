@@ -69,7 +69,8 @@ impl UnsetBudget {
         let slot = CleanSlot::acquire();
         let was = [ENV_UNIFIED, ENV_LEGACY_OOC, ENV_LEGACY_ERI3].map(|v| {
             let old = std::env::var_os(v);
-            std::env::remove_var(v);
+            // SAFETY: the holder runs alone in its process (see `UnsetBudget`).
+            unsafe { std::env::remove_var(v) };
             (v, old)
         });
         Self { was, _slot: slot }
@@ -80,7 +81,8 @@ impl Drop for UnsetBudget {
     fn drop(&mut self) {
         for (v, old) in &self.was {
             if let Some(old) = old {
-                std::env::set_var(v, old);
+                // SAFETY: the holder runs alone in its process (see `UnsetBudget`).
+                unsafe { std::env::set_var(v, old) };
             }
         }
     }

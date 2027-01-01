@@ -188,7 +188,7 @@ impl SlaterProatom {
             .iter()
             .zip(&zeta)
             .zip(&valence)
-            .filter(|(_, &nv)| nv > 0)
+            .filter(|&(_, &nv)| nv > 0)
             .map(|((&(n, _, _), &zt), &nv)| {
                 let ns = n_star(n);
                 let a = 2.0 * zt;

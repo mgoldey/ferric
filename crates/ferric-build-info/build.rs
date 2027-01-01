@@ -34,6 +34,14 @@ fn main() {
     let version = std::fs::read_to_string(root.join("pyproject.toml"))
         .ok()
         .and_then(|t| probe::pyproject_version(&t))
+        // A crates.io package (cargo adds Cargo.toml.orig) has no workspace
+        // around it; its own version is the release version.
+        .or_else(|| {
+            manifest_dir
+                .join("Cargo.toml.orig")
+                .is_file()
+                .then(|| std::env::var("CARGO_PKG_VERSION").expect("set by cargo"))
+        })
         .unwrap_or_else(|| {
             println!(
                 "cargo:warning=ferric-build-info: no [project] version in {}; reporting \"{}\"",
