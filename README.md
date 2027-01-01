@@ -218,9 +218,9 @@ that use the terf or terfc operator need their interpolation tables:
   [QM/MM](https://matthew.thegoldeys.com/ferric/using/qmmm.html).
 - **Files for other codes:** `ferric.molden` and `ferric.fcidump` write Molden
   and FCIDUMP files. See [Export](https://matthew.thegoldeys.com/ferric/using/export.html).
-- **Jupyter:** six notebooks in [`examples/notebooks/`](examples/notebooks/)
+- **Jupyter:** seven notebooks in [`examples/notebooks/`](examples/notebooks/)
   cover a first run, orbitals and the ESP, solvent and QM/MM, a periodic cell,
-  ML features, and RPA built step by step from the integrals.
+  ML features, orbital localization, and RPA built step by step from the integrals.
 - **Coming from PySCF:** [For PySCF users](https://matthew.thegoldeys.com/ferric/using/pyscf-users.html)
   maps the common calls.
 - **Agents:** ferric has no MCP server of its own. smeltery ships one
