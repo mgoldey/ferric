@@ -1,8 +1,9 @@
 [package]
 name = "ferric-cc"
 version = "0.1.0"
-# src/adc3_terms.rs is derived from PySCF and is Apache-2.0 only.
-license = "(MIT OR Apache-2.0) AND Apache-2.0"
+# src/adc3_terms.rs is derived from PySCF and is Apache-2.0 only, so the crate
+# as a whole is offered under Apache-2.0.
+license = "Apache-2.0"
 edition.workspace = true
 description = "Coupled-cluster and algebraic-diagrammatic-construction methods for ferric"
 exclude = ["/tests"]
