@@ -12,7 +12,10 @@ route with every locality map at its no-op limit against the in-core route.
 `sweep` runs every system, method, scheme and eps, one subprocess at a time,
 appends to OUT and skips what OUT already holds: per system and method first
 the canonical in-core energy (route "canonical"), then the direct points, then
-every scheme in core at eps 1e-4 up to --incore-max carbons.
+up to
+--incore-max carbons every scheme in core at eps 1e-4, and at every eps where
+the direct route failed. Each point is capped at --cap-gb; one that does not
+fit is recorded as failed.
 """
 
 import argparse
@@ -101,12 +104,18 @@ def run_point(a):
     }
 
 
-def spawn(args, timeout=None):
-    """`point` in a subprocess, with its stage timings."""
+def spawn(args, timeout=None, cap_gb=None):
+    """`point` in a subprocess, with its stage timings. With `cap_gb` it runs
+    in its own cgroup (systemd) with that much memory and no swap, so a point
+    that does not fit is killed instead of paging the box."""
+    cap = []
+    if cap_gb:
+        cap = ["systemd-run", "--user", "--scope", "-q"]
+        cap += ["-p", f"MemoryMax={int(cap_gb * 1024)}M", "-p", "MemorySwapMax=0"]
     env = dict(os.environ, FERRIC_TIMING="1", OPENBLAS_NUM_THREADS="1")
     try:
         p = subprocess.run(
-            [sys.executable, __file__, "point", *args],
+            [*cap, sys.executable, __file__, "point", *args],
             capture_output=True,
             text=True,
             check=False,
@@ -115,56 +124,63 @@ def spawn(args, timeout=None):
         )
     except subprocess.TimeoutExpired:
         return {"failed": f"over {timeout} s", "args": args}
+    stages = {}
+    for label, ms in re.findall(r"\[timing\] (.+?)\s+([\d.]+) ms", p.stderr):
+        stages[label.strip()] = round(stages.get(label.strip(), 0.0) + float(ms), 1)
+    if p.returncode in (-9, 137):
+        why = f"killed at the {cap_gb} GB memory cap"
+        return {"failed": why, "args": args, "stages_ms": stages}
     if p.returncode != 0:
         tail = p.stderr.strip().split("\n")
         errors = [t for t in tail if "Error" in t or "error" in t]
         return {"failed": (errors or tail)[-1][:400], "args": args}
     row = json.loads(p.stdout.strip().split("\n")[-1])
-    stages = {}
-    for label, ms in re.findall(r"\[timing\] (.+?)\s+([\d.]+) ms", p.stderr):
-        stages[label.strip()] = round(stages.get(label.strip(), 0.0) + float(ms), 1)
     row["stages_ms"] = stages
     return row
 
 
 def sweep(a):
-    done = set()
+    done = {}
     if os.path.exists(a.json):
         with open(a.json) as fh:
-            done = {json.loads(line)["key"] for line in fh}
+            rows = map(json.loads, fh)
+            done = {r["key"]: "failed" not in r for r in rows}
 
     def run(xyz, method, route, scheme, eps):
         key = f"{xyz} {method} {route} {scheme} {eps:g}"
         if key in done:
-            return
+            return done[key]
         args = [xyz, method, str(eps), "--route", route]
         args += ["--basis", a.basis, "--aux", a.aux, "--memory-gb", str(a.memory_gb)]
         localization, lambda_boys = SCHEMES[scheme]
         args += ["--localization", localization]
         if lambda_boys is not None:
             args += ["--lambda-boys", str(lambda_boys)]
-        row = spawn(args, a.timeout)
+        row = spawn(args, a.timeout, a.cap_gb)
         row.update(key=key, xyz=xyz, method=method, route=route, scheme=scheme)
         row["eps"] = eps
         with open(a.json, "a") as fh:
             fh.write(json.dumps(row) + "\n")
-        done.add(key)
+        done[key] = "failed" not in row
         state = row.get("failed") or (
             f"E={row['e_corr']:.10f} kept={row['keep_fraction']:.4f} "
             f"{row['wall_s']}s {row['peak_rss_gb']}GB"
         )
         print(f"{key}: {state}", flush=True)
+        return done[key]
 
     for xyz in a.systems:
         carbons = int(re.sub(r"\D", "", os.path.basename(xyz)) or 0)
         for method in a.methods:
             run(xyz, method, "canonical", "boys", 0.0)
             for scheme in SCHEMES:
-                for eps in a.eps_list:
-                    run(xyz, method, "direct", scheme, eps)
-            if carbons <= a.incore_max:
-                for scheme in SCHEMES:
-                    run(xyz, method, "incore", scheme, 1e-4)
+                ok = [run(xyz, method, "direct", scheme, e) for e in a.eps_list]
+                if carbons > a.incore_max:
+                    continue
+                # in core at one eps beside the direct points; at every eps
+                # where the direct route did not run
+                for eps in a.eps_list if not all(ok) else [1e-4]:
+                    run(xyz, method, "incore", scheme, eps)
 
 
 def main():
@@ -179,9 +195,10 @@ def main():
         choices=["direct", "trivial", "incore", "canonical"],
     )
     ap.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS))
-    ap.add_argument("--incore-max", type=int, default=8)
+    ap.add_argument("--incore-max", type=int, default=12)
+    ap.add_argument("--cap-gb", type=float, default=8.0)
     ap.add_argument("--timeout", type=int, default=3600)
-    ap.add_argument("--memory-gb", type=float, default=8.0)
+    ap.add_argument("--memory-gb", type=float, default=6.0)
     ap.add_argument("--basis", default="6-31g")
     ap.add_argument("--aux", default="cc-pvdz-ri")
     ap.add_argument("--localization", default="boys")
