@@ -856,6 +856,9 @@ mod tests {
     #[test]
     fn a_caller_charged_worker_is_not_charged_twice() {
         use ferric_core::memory::pool::{global, install_global, reserve_global, MemoryPool};
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
         let _slot = ferric_testkit::pool::CleanSlot::acquire();
         install_global(MemoryPool::with_capacity_bytes(300));
         let _first = reserve_global("one worker", 100).unwrap();
