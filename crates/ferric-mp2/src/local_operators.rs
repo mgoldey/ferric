@@ -79,6 +79,8 @@ pub struct LocalEps {
     /// [`AmplitudeLmp2Config::lambda_boys_solver`]. A run that misses its
     /// targets goes on with a warning ([`AmplitudeLmp2Config::family`]).
     pub lambda_boys_solver: ferric_mo::boys::LambdaBoysSolver,
+    /// The occupied localization ([`AmplitudeLmp2Config::localization`]).
+    pub localization: ferric_mo::localize::OccupiedScheme,
     /// Stop of the local-MP2 PCG (its own tolerance, independent of ε).
     pub cg_energy_target: CgEnergyTarget,
 }
@@ -101,6 +103,7 @@ impl LocalEps {
             fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
             lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
             lambda_boys_solver: ferric_mo::boys::LAMBDA_BOYS_SOLVER,
+            localization: Default::default(),
             cg_energy_target: CgEnergyTarget::default(),
         }
     }
@@ -169,6 +172,7 @@ impl<'a> LocalOperatorSession<'a> {
             fock_screen: local.fock_screen,
             lambda_boys: local.lambda_boys,
             lambda_boys_solver: local.lambda_boys_solver,
+            localization: local.localization,
             frozen_core,
             eri3_budget_bytes: budget,
             diis: Some(DRPA_DIIS_SUBSPACE),

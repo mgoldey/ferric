@@ -7,6 +7,7 @@ from typing import Any, Callable, Literal, NoReturn, Sequence, TypedDict, overlo
 
 import numpy as np
 from numpy.typing import NDArray
+from typing_extensions import Unpack
 
 # run_rhf / run_dft fock_hook: hook(D_total) -> (E, V), V = dE/dD symmetric.
 FockHook = Callable[[NDArray[np.float64]], tuple[float, NDArray[np.float64]]]
@@ -4626,6 +4627,48 @@ class DoubleHybridResult:
         ``spin-component-scaling`` (``c_os``, ``c_ss``)."""
         ...
 
+class LocalizedOrbitals:
+    """Result of ``localize``."""
+
+    @property
+    def method(self) -> str: ...
+    @property
+    def sweeps(self) -> int:
+        """Jacobi sweeps run (0 for Cholesky)."""
+        ...
+
+    @property
+    def newton_iters(self) -> int:
+        """Newton iterations after the sweeps (Foster-Boys only)."""
+        ...
+
+    @property
+    def maximum_unconfirmed(self) -> str | None:
+        """Why a converged Foster-Boys result could not be confirmed as a
+        maximum, or None when that did not come up."""
+        ...
+
+    @property
+    def objective(self) -> tuple[float, float] | None:
+        """The maximized functional at the start and end (None for Cholesky)."""
+        ...
+
+    def c_loc(self) -> NDArray[np.float64]:
+        """Localized MO coefficients (n_bf, n_orb)."""
+        ...
+
+    def u(self) -> NDArray[np.float64]:
+        """Orthogonal (n_orb, n_orb) with ``c_loc = c_orbs @ u``."""
+        ...
+
+    def centers(self) -> NDArray[np.float64]:
+        """Orbital centroids <i|r|i> (n_orb, 3) in Bohr."""
+        ...
+
+    def spreads(self) -> NDArray[np.float64]:
+        """Orbital spreads <r^2> - <r>^2 (n_orb,) in Bohr^2."""
+        ...
+
 class BoysResult:
     """Result of Boys localization."""
 
@@ -7346,6 +7389,7 @@ def run_rimp2(
     omega_bohr: float | None = None,
     switch_ratio: float | None = None,
     exact_gate: bool | None = None,
+    localization: str | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
     `f12_cabs` (a BasisSet, e.g. ``ferric.basis("cc-pvdz-f12-optri")``) adds the
@@ -7674,6 +7718,7 @@ def run_opmp3(
     virtual_solve_radius: float | None = None,
     virtual_boys_tau: float | None = None,
     switch_ratio: float | None = None,
+    localization: str | None = None,
 ) -> Opmp3Result:
     """OP-MP3, SOP-MP3, SSD-OPMP3 (and MP2, MP3, scalar Pade) on an RHF/ROHF
     (``reference="hf"``) or RKS/ROKS (``reference=<functional>``) reference,
@@ -10294,6 +10339,7 @@ def run_drpa(
     switch_ratio: float | None = None,
     fock_screen: bool | None = None,
     lambda_boys: float | None = None,
+    localization: str | None = None,
 ) -> dict[str, object]:
     """Direct RPA (dRPA@HF) by the drCCD Riccati solve, closed-shell.
 
@@ -10393,6 +10439,7 @@ def run_drpa_scan(
     switch_ratio: float | None = None,
     fock_screen: bool | None = None,
     lambda_boys: float | None = None,
+    localization: str | None = None,
 ) -> list[dict[str, object]]:
     """The LOCAL (amplitude-threshold) dRPA over a list of eps values, one
     SCF and one localized assembly. Each dict carries "local" and the
@@ -10511,6 +10558,7 @@ def run_linlccd(
     switch_ratio: float | None = None,
     fock_screen: bool | None = None,
     lambda_boys: float | None = None,
+    localization: str | None = None,
 ) -> dict[str, object]:
     """Linearized ladder CCD, closed-shell RHF or open-shell UHF. variant: "hh" (default),
 
@@ -11247,6 +11295,8 @@ class LocalizedSpaces:
         rhf: RhfResult,
         frozen_core: int | str | None = None,
         lambda_boys: float = 0.0,
+        localization: str = "boys",
+        c_occ: NDArray[np.float64] | None = None,
     ) -> None: ...
     @property
     def n_occ(self) -> int:
@@ -11951,6 +12001,28 @@ def eval_mo_on_points(
     Bohr^-3/2. mo_indices are 0-based columns of mo_coefficients."""
     ...
 
+class OrbitalCubeOptions(TypedDict, total=False):
+    """Keyword options of :func:`write_orbital_cubes`; lengths in Bohr."""
+
+    spacing: float  # default 0.3
+    padding: float  # default 4.0
+    origin: tuple[float, float, float] | None
+    shape: tuple[int, int, int] | None
+    memory_budget_gb: float | None
+
+def write_orbital_cubes(
+    path_prefix: str,
+    mol: Molecule,
+    basis_set: BasisSet,
+    c_orbs: NDArray[np.float64],
+    indices: list[int] | None = None,
+    **options: Unpack[OrbitalCubeOptions],
+) -> list[str]:
+    """Write one Gaussian cube file per column of `c_orbs`, for example
+    localized orbitals: ``{path_prefix}_mo{i:03}.cube``. The grid arguments are
+    those of `write_cube`, in Bohr. Returns the paths."""
+    ...
+
 def write_cube(
     path: str,
     mol: Molecule,
@@ -12144,6 +12216,56 @@ def boys_localize_with(
     Newton stage; None = the values the methods use (1e-8, 1e-8, 30). Raises if
     neither stage converges, or if the Newton end point cannot be confirmed as a
     maximum."""
+    ...
+
+class LocalizeOptions(TypedDict, total=False):
+    """Keyword options of :func:`localize`."""
+
+    population: str  # default "mulliken"
+    power: int  # default 4
+    aux_basis: BasisSet | None
+    reference_occ: NDArray[np.float64] | None
+    blocks: list[tuple[int, int]] | None
+    max_sweeps: int  # default 500
+    angle_tol: float  # default 1e-8
+    memory_budget_gb: float | None
+
+def localize(
+    mol: Molecule,
+    basis_set: BasisSet,
+    c_orbs: NDArray[np.float64],
+    method: str = "boys",
+    **options: Unpack[LocalizeOptions],
+) -> LocalizedOrbitals:
+    """Localize the orthonormal orbitals in the columns of `c_orbs`.
+
+    `method`: "boys" (Foster-Boys), "pipek-mezey", "ibo" (intrinsic bond
+    orbitals), "edmiston-ruedenberg" or "cholesky". `population` (Pipek-Mezey)
+    is "mulliken" or "lowdin"; `power` (IBO) is 2 or 4; `aux_basis` is required
+    for Edmiston-Ruedenberg; `reference_occ` is the whole occupied block IBO
+    builds its intrinsic atomic orbitals from when `c_orbs` is part of it;
+    `blocks` lists (start, stop) column ranges rotated separately. Raises if the
+    sweeps do not converge."""
+    ...
+
+def jacobi_localize(
+    operators: NDArray[np.float64],
+    weights: list[float] | None = None,
+    power: int = 2,
+    max_sweeps: int = 500,
+    angle_tol: float = 1e-8,
+) -> tuple[NDArray[np.float64], int, tuple[float, float]]:
+    """Maximize sum_k w_k sum_i (Q^k_ii)^power over orbital rotations U for
+    symmetric `operators` (k, n, n). Returns (U, sweeps, (start, end))."""
+    ...
+
+def intrinsic_atomic_orbitals(
+    mol: Molecule,
+    basis_set: BasisSet,
+    c_occ: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], list[int]]:
+    """Intrinsic atomic orbitals (n_bf, n_min) of the occupied orbitals, and
+    the atom index of each."""
     ...
 
 def shell_info(

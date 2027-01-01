@@ -1527,6 +1527,14 @@
         "scripts/scf_orbital_hessian_sympy.py"
       ]
     },
+    "orbital-localization": {
+      "book": [
+        "book/src/13-local-mp2/10-orbital-localization.md#orbital-localization-rotation"
+      ],
+      "scripts": [
+        "scripts/orbital_localization_sympy.py"
+      ]
+    },
     "ri-mp2": {
       "book": [
         "book/src/10-mp2/01-closed-shell-ri-mp2.md#closed-shell-ri-mp2-energy-splits"

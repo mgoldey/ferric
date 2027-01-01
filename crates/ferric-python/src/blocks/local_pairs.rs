@@ -14,15 +14,21 @@ use super::{make_err, PyAoIntegrals};
 use crate::errors::input_err;
 use crate::frozen_core::FrozenCoreArg;
 use crate::{PyBasisSet, PyRhfResult};
+use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
+use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
+use ferric_mo::localize::OccupiedScheme;
 use ferric_mp2::cutoff::Switch;
-use ferric_mp2::lmp2_amplitude::{checked_vvhv, localized_spaces_lambda, LocalizedSpaces};
+use ferric_mp2::lmp2_amplitude::{
+    checked_vvhv, localized_spaces_lambda, localized_spaces_with_occupied, LocalizedSpaces, VvHv,
+};
 use ferric_mp2::local_memory::LocalShapes;
 use ferric_mp2::local_pairs::{
     canonical_rotations, dressed_local_factor, PairSystem, PairValues, Place,
 };
 use ferric_mp2::ragged;
+use ferric_scf::result::ScfResult;
 use ferric_tensors::store::Tier;
 use ndarray::{s, Array2, Array4};
 use numpy::{
@@ -53,22 +59,63 @@ pub(super) struct PyLocalizedSpaces {
     u_vir: Array2<f64>,
 }
 
+/// The `localization` / `c_occ` keywords of `LocalizedSpaces`, checked.
+fn occupied_choice(
+    localization: &str,
+    c_occ: Option<numpy::PyReadonlyArray2<'_, f64>>,
+    lambda_boys: f64,
+) -> PyResult<(OccupiedScheme, Option<Array2<f64>>)> {
+    let scheme = OccupiedScheme::parse(localization).map_err(input_err)?;
+    let given = c_occ.map(|c| c.as_array().to_owned());
+    let not_boys = scheme != OccupiedScheme::Boys;
+    if (not_boys || given.is_some()) && lambda_boys != 0.0 {
+        return Err(input_err("lambda_boys belongs to localization=\"boys\""));
+    }
+    if not_boys && given.is_some() {
+        return Err(input_err("give localization or c_occ, not both"));
+    }
+    Ok((scheme, given))
+}
+
+/// The spaces on the given occupieds, or on those `scheme` localizes.
+fn spaces(
+    (mol, prep, scf, fc, vvhv): (&Molecule, &PreparedBasis, &ScfResult, usize, &VvHv),
+    given: Option<&Array2<f64>>,
+    (scheme, lambda_boys): (OccupiedScheme, f64),
+) -> Result<LocalizedSpaces, FerricError> {
+    if let Some(c) = given {
+        return localized_spaces_with_occupied(mol, prep, scf, fc, vvhv, c);
+    }
+    let spec = ferric_mo::boys::LambdaBoysSpec {
+        scheme,
+        ..lambda_boys.into()
+    };
+    localized_spaces_lambda(mol, prep, scf, fc, vvhv, spec)
+}
+
 #[pymethods]
 impl PyLocalizedSpaces {
     /// Localize the orbitals of `rhf`, solved on the molecule and basis of
     /// `ints`. `frozen_core` as in `run_rimp2`; `lambda_boys` (Bohr^2/Ha^2)
     /// weights the orbital-energy spread in the occupied localization (0:
-    /// plain Boys). `f_oo` and `f_vv` are the reference's own Fock matrix, the
+    /// plain Boys). The occupied orbitals that the thresholds see are chosen
+    /// by `localization` ("boys", "pipek-mezey", "pipek-mezey-lowdin", "ibo"
+    /// or "cholesky"), or given as `c_occ` (nao, n_occ): orthonormal and
+    /// spanning the active occupied space. `lambda_boys` belongs to "boys".
+    /// `f_oo` and `f_vv` are the reference's own Fock matrix, the
     /// Kohn-Sham one for a KS reference.
     #[new]
-    #[pyo3(signature = (ints, rhf, frozen_core=None, lambda_boys=0.0))]
+    #[pyo3(signature = (ints, rhf, frozen_core=None, lambda_boys=0.0, localization="boys", c_occ=None))]
     fn new(
         py: Python<'_>,
         ints: Py<PyAoIntegrals>,
         rhf: PyRef<'_, PyRhfResult>,
         frozen_core: Option<FrozenCoreArg>,
         lambda_boys: f64,
+        localization: &str,
+        c_occ: Option<numpy::PyReadonlyArray2<'_, f64>>,
     ) -> PyResult<Self> {
+        let (scheme, given) = occupied_choice(localization, c_occ, lambda_boys)?;
         let this = ints.get();
         let fc = crate::frozen_core::resolve(frozen_core, &this.mol, &this.bs)?.unwrap_or(0);
         let scf = Arc::clone(&rhf.scf_data);
@@ -94,7 +141,8 @@ impl PyLocalizedSpaces {
             .detach(|| -> Result<_, FerricError> {
                 let (mol, prep) = (&this.mol, &this.prep);
                 let (vvhv, _) = checked_vvhv(mol, prep, &this.bs, &scf, "LocalizedSpaces")?;
-                let sp = localized_spaces_lambda(mol, prep, &scf, fc, &vvhv, lambda_boys)?;
+                let data = (mol, prep, &*scf, fc, &vvhv);
+                let sp = spaces(data, given.as_ref(), (scheme, lambda_boys))?;
                 let c_occ = scf.mos_r().slice(s![.., fc..nocc]).to_owned();
                 let c_vir = scf.mos_r().slice(s![.., nocc..nmo]).to_owned();
                 let s_ao = oneelectron::overlap(prep);

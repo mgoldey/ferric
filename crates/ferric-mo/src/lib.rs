@@ -16,8 +16,11 @@ pub mod boys;
 pub mod intermediates;
 /// Pair natural orbital (PNO) construction and truncation.
 pub mod local_pno;
+/// Orbital localization: every scheme behind one entry point.
+pub mod localize;
 pub mod metric;
 pub mod metric_factor;
+pub mod minimal_basis;
 /// One AO-to-MO pass for every dressed RI factor a method needs.
 pub mod mo_factors;
 pub mod mo_rows;

@@ -62,11 +62,9 @@
 use crate::pair_energy_screen::build_pair_domains_by_energy;
 use crate::rimp2::SpinComponents;
 use ferric_core::FerricError;
-use ferric_mo::boys::boys_localize_checked;
 use ferric_mo::pair_domains::PairIndex;
 use ndarray::{s, Array2};
 use rayon::prelude::*;
-use std::ops::Range;
 
 /// Settings for [`dlpno_mp2_localized_from_b_ov`].
 #[derive(Debug, Clone)]
@@ -191,52 +189,6 @@ pub fn localized_occupied_fock(eps_occ: &[f64], u: &Array2<f64>) -> Array2<f64> 
         row *= eps_occ[i];
     }
     u.t().dot(&ue)
-}
-
-/// Boys-localize the active occupieds block by block (e.g. core and valence
-/// separately, so the core is not mixed into the valence).
-///
-/// `c_occ` is `(nbas, nocc)`, `s_ao` the AO overlap, `dip` the AO dipole
-/// matrices, `blocks` a partition of `0..nocc`. Returns the orthogonal
-/// block-diagonal `U` (`C_loc = C_occ U`) and the `(nocc, 3)` Boys centers.
-///
-/// # Errors
-/// [`FerricError::General`] if a block fails to converge or `blocks` is not a
-/// partition of `0..nocc`.
-pub fn localize_occupied_boys_blocks(
-    c_occ: &Array2<f64>,
-    s_ao: &Array2<f64>,
-    dip: &[Array2<f64>; 3],
-    blocks: &[Range<usize>],
-) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
-    let nocc = c_occ.ncols();
-    let mut covered = vec![false; nocc];
-    for r in blocks {
-        for i in r.clone() {
-            if i >= nocc || covered[i] {
-                return Err(FerricError::General(
-                    "localize_occupied_boys_blocks: blocks must partition 0..nocc".into(),
-                ));
-            }
-            covered[i] = true;
-        }
-    }
-    if covered.iter().any(|c| !c) {
-        return Err(FerricError::General(
-            "localize_occupied_boys_blocks: blocks must partition 0..nocc".into(),
-        ));
-    }
-    let mut u = Array2::<f64>::zeros((nocc, nocc));
-    let mut centers = Array2::<f64>::zeros((nocc, 3));
-    for r in blocks {
-        let cb = c_occ.slice(s![.., r.clone()]).to_owned();
-        let res = boys_localize_checked(&cb, dip, 400)
-            .map_err(|e| FerricError::General(format!("block {r:?}: {e}")))?;
-        let ub = cb.t().dot(s_ao).dot(&res.c_loc);
-        u.slice_mut(s![r.clone(), r.clone()]).assign(&ub);
-        centers.slice_mut(s![r.clone(), ..]).assign(&res.centers);
-    }
-    Ok((u, centers))
 }
 
 /// `(ia|jb)` for the pair, from the rotated RI tensor.
