@@ -12,7 +12,8 @@ The plan: put the singles into the three-index factors, so that the doubles
 equation is the one of local CCD; add the singles equation; take the
 linear part; then choose which singles to keep.
 
-ferric has no local CCSD in Rust. The equations run in
+ferric runs local LCCSD (`ferric-cc/src/lccsd_amplitude.rs`, Python
+`run_lccsd`). It has no local CCSD in Rust. The equations of both run in
 `scripts/local_ccsd_proto.py`, on dense masked arrays.
 
 | Symbol | Meaning |
@@ -167,8 +168,41 @@ in the form of (@eq:smooth-cutoff-union). It is 1 where one element is whole and
 The largest weight has a kink where two elements have the same weight; the union
 has none.
 
-**How large the error is.** Prototype, sharp mask, all singles, 6-31G with the
-cc-pVDZ-RI auxiliary basis, carbon 1s frozen. The error is the difference from the same
+**The integrals that multiply the singles.** In the linear equations,
+$(ia|kc)$ and $(ki|ac)$ are the blocks of the ring terms, on the pair domains
+with their weights. $(ac|jb)$ is cut in the same way, with $c$ in the domain of
+the pair $(i,j)$:
+
+$$ X_{ij}^{ab} = \sum_{c}(ac\vert jb)\,w_c^{(ij)}\,t_i^c - \sum_k t_k^a\,(ki\vert jb), \label{eq:local-ccsd-external} $$
+
+and the doubles receive $\mathcal P X$. The singles residual receives the
+transpose of the same map applied to $U$, so the cut keeps the linear operator
+symmetric. Without it a pair would need fit factors for every virtual that any
+orbital keeps. The sum over $k$ has no cut of its own. All three cuts are gone at
+$\varepsilon = 0$.
+
+> **Verified equation @eq:local-ccsd-external** · the cut couplings are transposes
+>
+> With pair domains that are smaller than the virtual space and weights between 0
+> and 1, the operator of the linear equations stays symmetric, and the domains
+> change it.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/cc_local_ccsd_sympy.py`, check `domain-coupling` |
+> | Negative control | the runner's mutation: no weight on the singles side |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/singles_coupling.rs::{SinglesCoupling}` |
+> | Code test | `it_is_the_dense_sum_and_its_own_transpose` in `crates/ferric-mp2/src/singles_coupling.rs` |
+>
+> <!-- verified: id=cc.local-ccsd.domain-coupling; script=scripts/cc_local_ccsd_sympy.py; claim=domain-coupling; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/singles_coupling.rs::{SinglesCoupling}; rust_test=ferric-mp2/src/singles_coupling.rs::it_is_the_dense_sum_and_its_own_transpose; registry=ccsd-local -->
+
+The cut changes the LCCSD energy of butane (6-31G, cc-pVDZ-RI, 1s frozen, sharp
+mask) by $+21$, $+2.6$ and $-0.06$ in $10^{-6}$ Ha at $\varepsilon = 10^{-3}$,
+$3\times10^{-4}$ and $10^{-4}$. The mask on the doubles loses 9900, 2400 and 490.
+
+**How large the error is.** Prototype, sharp mask, all singles, no cut on the
+integrals that multiply them, 6-31G with the cc-pVDZ-RI auxiliary basis, carbon 1s frozen. The error is the difference from the same
 method at $\varepsilon = 0$.
 
 | Molecule | $\varepsilon$ | Kept doubles | CCSD error (mHa) | LCCSD error (mHa) |
@@ -234,7 +268,7 @@ $a\leftrightarrow b$ commutes with $\mathcal G$, so the projected equations are
 the stationary condition of $\mathcal F$ on the kept amplitudes. Where
 $\mathcal G\mathcal A$ is positive definite the solution is the minimum: the
 masked energy lies above the full one and falls as amplitudes or singles are
-added. This holds for a mask on the amplitudes with full intermediates. The pair
+added. This bound holds for a mask on the amplitudes with full intermediates. The pair
 domains of the intermediates are a second truncation, outside the bound. CCSD is
 not linear and has no such bound.
 
@@ -333,9 +367,20 @@ of a local CCSD iteration, and 86 to 88 percent for LCCSD. In CCSD the dressing 
 $t_1$ of the particle factors is next, 12 to 36 percent, growing with the chain. Its
 count takes every orbital that shares a pair with $i$ or $j$, an upper bound.
 
+## The integral-direct route {#local-ccsd-direct}
+
+`amplitude_lccsd_direct_on` takes the integrals from the pair fits of local CCD
+(section @sec:local-ccd-direct). The fit of a pair then also gives $B_{ia}$ and
+$B_{ja}$ on the pair's virtuals, stored beside its $B_{ac}$, and $(ki|jb)$ and
+$(kj|ib)$ for the occupied orbitals $k$ that the pair gate couples to $i$ and to
+$j$. The factors are in memory or on scratch disk, with the same energy. On disk
+they are read twice in an iteration: once for the ladder and once for
+(@eq:local-ccsd-external). With every locality map at its no-op limit the route
+gives the in-core energy.
+
 ## What is proven and what is not {#local-ccsd-proven}
 
 The boxes cover the equations. They do not say how large the error is at
 $\varepsilon > 0$; the errors above are measurements on small molecules in a small
-basis. The costs are operation counts. Nothing has been timed, and the fit
-domains of a direct route have not been tried with singles.
+basis. The costs are operation counts unless a table says it is a timing. Local
+CCSD has not been timed.

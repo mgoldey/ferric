@@ -1117,6 +1117,7 @@ spin-blocked UCCSD and UCCSD(T) on UHF, and the others refuse it.
 | Name | Purpose | CLI |
 |---|---|---|
 | `run_ccd` | CCD correlation energy. | `ccd` |
+| `run_lccsd` | Linearized CCSD (CEPA(0)), closed shell; `eps=` is the amplitude threshold of the local route. | none |
 | `run_ccsd` | CCSD, spin-adapted for a closed shell. `relativistic="x2c1e"` for an X2C reference. | `ccsd` |
 | `run_ccsd_t` | CCSD plus the (T) correction. `relativistic="x2c1e"` for an X2C reference. | `ccsd(t)` |
 | `CcResult` | `correlation_energy` and `t_correction` (`None` without triples). No reference energy. | |

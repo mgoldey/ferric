@@ -539,6 +539,39 @@ impl PyLocalPairs {
         let (x, y) = (&x.get().x, &y.get().x);
         self.run(py, |s, at| s.ring_product(x, y, at))
     }
+    /// `(r1, r2)`: how the singles `t1` `(n_occ, n_vir)` and the doubles `t2`
+    /// drive each other in local LCCSD. With `w` the weights of the pair's
+    /// virtuals and `U = 2 t2 - t2.swap()`:
+    ///
+    /// `X_ij[a,b] = sum_c (ac|jb) w_c t1[i,c] - sum_k t1[k,a] (ki|jb)`,
+    /// `r2 = P (X + X^T)`, and `r1` the transpose of that map on `U`. The
+    /// integrals are products of the whitened factors `b_oo`
+    /// `(naux, n_occ**2)`, `b_ov` `(naux, n_occ*n_vir)` and `b_vv`
+    /// `(naux, n_vir**2)`; `t2` has the symmetry `t_ji = t_ij^T`.
+    fn singles_coupling<'py>(
+        &self,
+        py: Python<'py>,
+        t1: PyReadonlyArray2<'_, f64>,
+        t2: &Bound<'py, PyPairBlocks>,
+        b_oo: PyReadonlyArray2<'_, f64>,
+        b_ov: PyReadonlyArray2<'_, f64>,
+        b_vv: PyReadonlyArray2<'_, f64>,
+    ) -> PyResult<(Bound<'py, PyArray2<f64>>, PyPairBlocks)> {
+        let _pool = crate::memory_scope::enter(self.at.gb);
+        let own = |x: &PyReadonlyArray2<'_, f64>| x.as_array().to_owned();
+        let (t1, factors) = (own(&t1), (own(&b_oo), own(&b_ov), own(&b_vv)));
+        let (t2, at) = (&t2.get().x, self.at.place());
+        let (r1, x) = py
+            .detach(|| {
+                let (oo, ov, vv) = &factors;
+                self.sys.singles_coupling((&t1, t2), (oo, ov, vv), at)
+            })
+            .map_err(pair_err)?;
+        Ok((
+            PyArray2::from_owned_array(py, r1),
+            PyPairBlocks { x, at: self.at },
+        ))
+    }
     /// `P A x`: `(A x)_ij = F_vv x_ij + x_ij F_vv - sum_k (F_ik x_kj + x_ik
     /// F_kj)` on the pattern, positive definite (`eps_a + eps_b - eps_i -
     /// eps_j` in canonical orbitals).

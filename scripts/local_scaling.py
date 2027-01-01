@@ -5,7 +5,9 @@
     local_scaling.py anchor XYZ [--eps 1e-4] --json OUT
     local_scaling.py sweep XYZ... --json OUT [--eps-list 1e-3 1e-4 1e-5]
 
-METHOD is mp2, drpa, linlccd-hh, linlccd or ccd. `point` prints one JSON line:
+METHOD is mp2, drpa, linlccd-hh, linlccd, ccd, lccsd or ccsd. ferric has no
+canonical LCCSD: its route "canonical" is the local one at eps 0. ccsd is
+canonical only and is left out of a sweep unless named. `point` prints one JSON line:
 energy, kept fraction, wall time of the call (SCF included), peak resident
 memory, the [timing] stages and the load average. `anchor` compares the direct
 route with every locality map at its no-op limit against the in-core route.
@@ -34,7 +36,7 @@ TRIVIAL = {
     "schwarz_skip": 0.0,
     "gate_cal": "off",
 }
-METHODS = ("mp2", "drpa", "linlccd-hh", "linlccd", "ccd")
+METHODS = ("mp2", "drpa", "linlccd-hh", "linlccd", "ccd", "lccsd", "ccsd")
 # name: (localization, lambda_boys)
 SCHEMES = {
     "boys": ("boys", None),
@@ -57,6 +59,8 @@ def run_point(a):
         atoms = fh.read().split("\n")[2:]
     nc = sum(1 for at in atoms if at.split() and at.split()[0] in ("C", "N", "O"))
     kw = {"frozen_core": nc, "memory_budget_gb": a.memory_gb}
+    if a.route == "canonical" and a.method == "lccsd":
+        kw["eps"] = 0.0
     if a.route != "canonical":
         kw.update(local="amplitude-threshold", eps=a.eps)
         if a.localization != "boys":
@@ -74,6 +78,14 @@ def run_point(a):
     elif a.method == "ccd":
         r = ferric.run_ccd(mol, bs, ax, **kw)
         e, local = r.correlation_energy, r.local
+    elif a.method == "lccsd":
+        kw.pop("local", None)
+        r = ferric.run_lccsd(mol, bs, ax, **kw)
+        e, local = r.correlation_energy, r.local
+    elif a.method == "ccsd":
+        if a.route != "canonical":
+            raise ValueError("ccsd runs on the canonical route only")
+        e, local = ferric.run_ccsd(mol, bs, ax, **kw).correlation_energy, None
     elif a.method == "drpa":
         r = ferric.run_drpa(mol, bs, ax, **kw)
         e, local = r["e_corr"], r["local"]
@@ -183,6 +195,8 @@ def sweep(a):
         carbons = int(re.sub(r"\D", "", os.path.basename(xyz)) or 0)
         for method in a.methods:
             run(xyz, method, "canonical", "boys", 0.0)
+            if method == "ccsd":
+                continue
             for scheme in SCHEMES:
                 ok = [run(xyz, method, "direct", scheme, e) for e in a.eps_list]
                 if carbons > a.incore_max:
@@ -204,7 +218,7 @@ def main():
         default="direct",
         choices=["direct", "trivial", "incore", "canonical"],
     )
-    ap.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS))
+    ap.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS[:-1]))
     ap.add_argument("--incore-max", type=int, default=12)
     ap.add_argument("--cap-gb", type=float, default=8.0)
     ap.add_argument("--timeout", type=int, default=3600)

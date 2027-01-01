@@ -65,6 +65,7 @@ def triplet_water():
         pytest.param(lambda m, bs, aux: ferric.run_rhf(m, bs), id="run_rhf"),
         pytest.param(lambda m, bs, aux: ferric.run_dft(m, bs, "PBE"), id="run_dft"),
         pytest.param(lambda m, bs, aux: ferric.run_ccd(m, bs, aux), id="run_ccd"),
+        pytest.param(lambda m, bs, aux: ferric.run_lccsd(m, bs, aux), id="run_lccsd"),
     ],
 )
 def test_triplet_water_is_refused_not_answered_as_the_singlet(

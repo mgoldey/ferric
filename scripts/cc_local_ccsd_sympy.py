@@ -217,9 +217,7 @@ def external_coupling(bov, bvv, t1, U, w):
     return r1, r2
 
 
-def linear_residuals(
-    ints, t1, T, cut=lambda x: x, driver=1, exchange=1, domains=None
-):
+def linear_residuals(ints, t1, T, cut=lambda x: x, driver=1, exchange=1, domains=None):
     """LCCSD (R1[i,a], R2[ia,jb], E): the terms of `residuals` of order 0 and 1
     (driver = 0 leaves the linear operator alone). With `domains`, the weights
     w[i,j,a] of the pair domains, the integrals that multiply t1 are kept on
