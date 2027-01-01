@@ -219,7 +219,9 @@ def test_ring_product_is_the_dense_sum_on_the_pattern(sys):
     pairs = _truncated(sys)
     no, nv = pairs.n_occ, pairs.n_vir
     rng = np.random.default_rng(7)
-    x, y = (pairs.blocks_from_dense(rng.standard_normal((no, no, nv, nv))) for _ in range(2))
+    x, y = (
+        pairs.blocks_from_dense(rng.standard_normal((no, no, nv, nv))) for _ in range(2)
+    )
     dense = np.einsum("ikac,kjcb->ijab", x.to_dense(), y.to_dense())
     want = pairs.blocks_from_dense(dense).to_dense()
     got = pairs.ring_product(x, y).to_dense()

@@ -42,6 +42,12 @@ def main():
     for line in Path(args.jsonl).read_text().splitlines():
         p = json.loads(line)
         data.setdefault((Path(p["xyz"]).stem, p["method"]), []).append(p)
+    # one configuration per curve: the exact energy belongs to its settings
+    settings = ("basis", "aux", "domain", "frozen_core", "localization")
+    for (molecule, method), points in data.items():
+        seen = {tuple(str(p.get(k)) for k in settings) for p in points}
+        if len(seen) > 1:
+            ap.error(f"{molecule} {method}: mixed settings {sorted(seen)}")
     molecules = list(dict.fromkeys(m for m, _ in data))
     for relative, targets, unit in (
         (False, (3.0, 1.0, 0.3), "mEh"),

@@ -139,17 +139,28 @@ def spawn(args, timeout=None, cap_gb=None):
     return row
 
 
+def identity(row):
+    """What makes two sweep rows the same calculation. `None` for a row that
+    does not record its bases, which therefore matches nothing."""
+    fields = ("xyz", "method", "route", "scheme", "eps", "basis", "aux")
+    if any(f not in row for f in fields):
+        return None
+    return tuple(row[f] for f in fields)
+
+
 def sweep(a):
     done = {}
     if os.path.exists(a.json):
         with open(a.json) as fh:
             rows = map(json.loads, fh)
-            done = {r["key"]: "failed" not in r for r in rows}
+            done = {identity(r): "failed" not in r for r in rows}
 
     def run(xyz, method, route, scheme, eps):
-        key = f"{xyz} {method} {route} {scheme} {eps:g}"
-        if key in done:
-            return done[key]
+        key = f"{xyz} {method} {route} {scheme} {eps!r} {a.basis}/{a.aux}"
+        point = dict(xyz=xyz, method=method, route=route, scheme=scheme)
+        point.update(eps=eps, basis=a.basis, aux=a.aux)
+        if identity(point) in done:
+            return done[identity(point)]
         args = [xyz, method, str(eps), "--route", route]
         args += ["--basis", a.basis, "--aux", a.aux, "--memory-gb", str(a.memory_gb)]
         localization, lambda_boys = SCHEMES[scheme]
@@ -157,17 +168,16 @@ def sweep(a):
         if lambda_boys is not None:
             args += ["--lambda-boys", str(lambda_boys)]
         row = spawn(args, a.timeout, a.cap_gb)
-        row.update(key=key, xyz=xyz, method=method, route=route, scheme=scheme)
-        row["eps"] = eps
+        row.update(point, key=key)
         with open(a.json, "a") as fh:
             fh.write(json.dumps(row) + "\n")
-        done[key] = "failed" not in row
+        done[identity(point)] = "failed" not in row
         state = row.get("failed") or (
             f"E={row['e_corr']:.10f} kept={row['keep_fraction']:.4f} "
             f"{row['wall_s']}s {row['peak_rss_gb']}GB"
         )
         print(f"{key}: {state}", flush=True)
-        return done[key]
+        return done[identity(point)]
 
     for xyz in a.systems:
         carbons = int(re.sub(r"\D", "", os.path.basename(xyz)) or 0)
@@ -216,9 +226,17 @@ def main():
             a.eps = float(a.rest[2])
         print(json.dumps(run_point(a)))
         return
-    for method in METHODS:
+    options = ["--basis", a.basis, "--aux", a.aux, "--memory-gb", str(a.memory_gb)]
+    options += ["--localization", a.localization]
+    if a.lambda_boys is not None:
+        options += ["--lambda-boys", str(a.lambda_boys)]
+    for method in a.methods:
         rows = [
-            spawn([a.xyz, method, str(a.eps), "--route", route])
+            spawn(
+                [a.xyz, method, str(a.eps), "--route", route, *options],
+                a.timeout,
+                a.cap_gb,
+            )
             for route in ("incore", "trivial", "direct")
         ]
         if any("failed" in r for r in rows):
