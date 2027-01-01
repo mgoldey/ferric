@@ -21,10 +21,6 @@ pub struct BoysOccupied {
     pub c_loc: Array2<f64>,
     /// Per-orbital Boys centroid ⟨i_loc | r | i_loc⟩, `[nocc_active][3]` (Bohr).
     pub centroids: Vec<[f64; 3]>,
-    /// Per-orbital Boys "spread" (Σ_α ⟨i|r_α²|i⟩ − ⟨i|r_α|i⟩² is the canonical
-    /// definition, but here we report ‖centroid − centroid_mean‖ as a cheap
-    /// diagnostic — true spreads need r² integrals which we skip).
-    pub spreads: Vec<f64>,
     /// Number of Foster-Boys Jacobi sweeps performed.
     pub iterations: usize,
     /// Always `true`: a localization that does not converge is an error.
@@ -64,30 +60,9 @@ pub fn boys_localize_occupied(
 
     let centroids = rows_as_points(boys.centers.view());
 
-    // Cheap diagnostic: distance of each centroid from the mean (Bohr).
-    let mut mean = [0.0f64; 3];
-    for c in &centroids {
-        for a in 0..3 {
-            mean[a] += c[a];
-        }
-    }
-    for a in 0..3 {
-        mean[a] /= nocc_active.max(1) as f64;
-    }
-    let spreads: Vec<f64> = centroids
-        .iter()
-        .map(|c| {
-            let dx = c[0] - mean[0];
-            let dy = c[1] - mean[1];
-            let dz = c[2] - mean[2];
-            (dx * dx + dy * dy + dz * dz).sqrt()
-        })
-        .collect();
-
     Ok(BoysOccupied {
         c_loc: boys.c_loc,
         centroids,
-        spreads,
         iterations: boys.iterations,
         converged: boys.converged,
         maximum_unconfirmed: boys.maximum_unconfirmed,

@@ -102,6 +102,9 @@ pub struct AmplitudeDrpaConfig {
     /// [`AmplitudeLmp2Config::lambda_boys_solver`]. A run that misses its
     /// targets goes on with a warning ([`AmplitudeLmp2Config::family`]).
     pub lambda_boys_solver: ferric_mo::boys::LambdaBoysSolver,
+    /// The localization of the occupied orbitals
+    /// ([`AmplitudeLmp2Config::localization`]; default Boys).
+    pub localization: ferric_mo::localize::OccupiedScheme,
     /// Number of lowest occupied orbitals excluded from correlation.
     pub frozen_core: usize,
     /// Fixed-point stopping tolerance on ‖R‖/‖B‖ (pattern-projected Riccati
@@ -184,6 +187,7 @@ impl AmplitudeDrpaConfig {
         let maps = (self.eps, self.fock_screen, spec);
         AmplitudeLmp2Config {
             switch_ratio: self.switch_ratio,
+            localization: self.localization,
             ..AmplitudeLmp2Config::family(maps, self.frozen_core, self.eri3_budget_bytes)
         }
     }
@@ -197,6 +201,7 @@ impl Default for AmplitudeDrpaConfig {
             fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
             lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
             lambda_boys_solver: ferric_mo::boys::LAMBDA_BOYS_SOLVER,
+            localization: Default::default(),
             frozen_core: 0,
             fp_rtol: 1e-12,
             fp_max_iter: 500,

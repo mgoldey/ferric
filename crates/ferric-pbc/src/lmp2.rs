@@ -132,11 +132,13 @@ use crate::mp2::{
 };
 use crate::pair_ft::pair_ft;
 use crate::rsgdf::{PeriodicFitParts, RsGdf};
-use ferric_core::basis::{BasisSet, Shell};
+use ferric_core::basis::BasisSet;
 use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::orbitals::active_occ;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_mo::localize::jacobi::{sweep, Power, SweepRules};
+use ferric_mo::minimal_basis::{combine_with_minimal, Combined};
 use ferric_mp2::cutoff::{check_switch_ratio, Cutoff, SWITCH_RATIO_DEFAULT};
 use ferric_mp2::lmp2_amplitude::{
     canonical_orth, linear_energy, orthonormal_hard_virtuals, pair_gate_keep_with,
@@ -149,7 +151,7 @@ use ndarray::{s, Array1, Array2, Array3, ArrayView1};
 use ndarray_linalg::Solve;
 use num_complex::Complex64;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
@@ -827,49 +829,22 @@ pub fn berghold_localize(
     let f_initial = fval(x.as_slice());
     let mut sweeps = 0usize;
     let mut converged = n <= 1;
-    while !converged && sweeps < cfg.max_sweeps {
-        sweeps += 1;
-        let mut tmax = 0.0_f64;
-        for i in 0..n.saturating_sub(1) {
-            for j in (i + 1)..n {
-                let (mut aa, mut bb) = (0.0, 0.0);
-                for (xc, wc) in x.iter().zip(&w) {
-                    let (xij, dd) = (xc[(i, j)], xc[(i, i)] - xc[(j, j)]);
-                    aa += wc * (xij * xij - 0.25 * dd * dd);
-                    bb += wc * xij * dd;
-                }
-                if aa.hypot(bb) < 1e-15 {
-                    continue;
-                }
-                let t = 0.25 * bb.atan2(-aa);
-                if t.abs() < 1e-15 {
-                    continue;
-                }
-                tmax = tmax.max(t.abs());
-                let (cs, sn) = (t.cos(), t.sin());
-                for mu in 0..c.nrows() {
-                    let (ci, cj) = (c[(mu, i)], c[(mu, j)]);
-                    c[(mu, i)] = cs * ci + sn * cj;
-                    c[(mu, j)] = -sn * ci + cs * cj;
-                }
-                for xc in x.iter_mut() {
-                    for p in 0..n {
-                        let (xi, xj) = (xc[(i, p)], xc[(j, p)]);
-                        xc[(i, p)] = cs * xi + sn * xj;
-                        xc[(j, p)] = -sn * xi + cs * xj;
-                    }
-                    for p in 0..n {
-                        let (xi, xj) = (xc[(p, i)], xc[(p, j)]);
-                        xc[(p, i)] = cs * xi + sn * xj;
-                        xc[(p, j)] = -sn * xi + cs * xj;
-                    }
-                }
-            }
-        }
-        if tmax < cfg.angle_tol {
-            converged = true;
+    let rules = SweepRules {
+        power: Power::Two,
+        skip_angle: 1e-15,
+        flat: 1e-15,
+        screen_tau: 0.0,
+        noise: 0.0,
+    };
+    let mut ct: Array2<f64> = c.t().as_standard_layout().into_owned();
+    {
+        let mut ops: Vec<&mut Array2<f64>> = x.iter_mut().collect();
+        while !converged && sweeps < cfg.max_sweeps {
+            sweeps += 1;
+            converged = sweep(&mut ops, &w, &mut ct, &rules).max_angle < cfg.angle_tol;
         }
     }
+    let c = ct.t().as_standard_layout().into_owned();
     let mut max_gradient = 0.0_f64;
     for i in 0..n {
         for j in (i + 1)..n {
@@ -902,61 +877,25 @@ pub fn berghold_localize(
 // ---------------------------------------------------------------------------
 
 /// Lattice-summed `⟨obs μ | minimal ν⟩`, `(nao, nmin)`: pair FT at G = 0 on
-/// ONE combined basis (obs shells then minimal shells per element — the
-/// molecular `cross_overlap_with_minimal` construction), sliced.
+/// the combined basis of [`combine_with_minimal`], sliced.
 fn lattice_cross_overlap_with_minimal(
     cell: &Cell,
     obs: &PreparedBasis,
     obs_bs: &BasisSet,
     min_bs: &BasisSet,
 ) -> Result<Array2<f64>, FerricError> {
-    let mol = cell.mol();
-    let mut merged: HashMap<i32, Vec<Shell>> = HashMap::new();
-    let mut n_obs_shells: HashMap<i32, usize> = HashMap::new();
-    for atom in &mol.atoms {
-        let z = atom.z;
-        if merged.contains_key(&z) {
-            continue;
-        }
-        let o = obs_bs
-            .for_element(z)
-            .ok_or_else(|| FerricError::Basis(format!("gamma_lmp2: no obs shells for Z={z}")))?;
+    let Combined {
+        basis,
+        obs_idx,
+        min_idx,
+        ..
+    } = combine_with_minimal(cell.mol(), obs, obs_bs, |z| {
         let m = min_bs.for_element(z).ok_or_else(|| {
             FerricError::Basis(format!("gamma_lmp2: no minimal shells for Z={z}"))
         })?;
-        let mut v = o.to_vec();
-        v.extend(m.iter().cloned());
-        n_obs_shells.insert(z, o.len());
-        merged.insert(z, v);
-    }
-    let merged_bs = BasisSet {
-        name: "gamma-lmp2-obs+minimal".to_string(),
-        shells: merged,
-        ecps: obs_bs.ecps.clone(),
-    };
-    let comb = PreparedBasis::new(mol, &merged_bs)?;
-    let p = pair_ft(cell, &comb, &[[0.0; 3]])?;
-    let (mut obs_idx, mut min_idx) = (Vec::new(), Vec::new());
-    let mut count = vec![0usize; mol.atoms.len()];
-    for (sh, &ai) in comb.shell_to_atom().iter().enumerate() {
-        let is_obs = count[ai] < n_obs_shells[&mol.atoms[ai].z];
-        let off = comb.shell_offsets()[sh];
-        for f in 0..comb.shell_dims()[sh] {
-            if is_obs {
-                obs_idx.push(off + f);
-            } else {
-                min_idx.push(off + f);
-            }
-        }
-        count[ai] += 1;
-    }
-    if obs_idx.len() != obs.nbasis() {
-        return Err(FerricError::General(format!(
-            "gamma_lmp2: combined-basis bookkeeping mismatch ({} obs AOs vs {})",
-            obs_idx.len(),
-            obs.nbasis()
-        )));
-    }
+        Ok(m.to_vec())
+    })?;
+    let p = pair_ft(cell, &basis, &[[0.0; 3]])?;
     Ok(Array2::from_shape_fn(
         (obs_idx.len(), min_idx.len()),
         |(r, c)| p[(obs_idx[r], min_idx[c], 0)].re,
