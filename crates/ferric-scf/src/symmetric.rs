@@ -321,6 +321,14 @@ impl<'a> FockDiag<'a> {
         self.blocked.is_some()
     }
 
+    /// Whether the caller fixed the occupation of at least one irrep: the
+    /// occupied orbitals are then the lowest of each irrep, not of the matrix.
+    pub(crate) fn has_irrep_request(&self) -> bool {
+        self.blocked
+            .as_ref()
+            .is_some_and(|b| b.spec.request.iter().any(Option::is_some))
+    }
+
     pub(crate) fn run(&self, f: &Array2<f64>) -> Result<(Vec<f64>, Array2<f64>), FerricError> {
         match (&self.blocked, self.plain) {
             (Some(b), _) => b.diagonalize(f),
