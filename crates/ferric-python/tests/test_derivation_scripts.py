@@ -56,6 +56,7 @@ CASES = [
             ("dressed_w1=True", "dressed_w1=False", "FAIL [doubles]"),
             ("m, exchange=1", "m, exchange=0", "FAIL [energy]"),
             ("[2 * r1.ravel()", "[1 * r1.ravel()", "FAIL [symmetric]"),
+            ("r1[i] += w[i, j] * np", "r1[i] += np", "FAIL [domain-coupling]"),
         ],
     ),
     (

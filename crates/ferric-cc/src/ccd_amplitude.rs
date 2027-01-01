@@ -48,7 +48,7 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT;
 use ferric_mp2::ladders::HhSources;
 use ferric_mp2::lmp2_amplitude::FOCK_SCREEN_KAPPA_DEFAULT;
-use ferric_mp2::lmp2_direct::DirectConfig;
+use ferric_mp2::lmp2_direct::{DirectConfig, FitBlocks};
 use ferric_mp2::ragged::ring_product;
 use ferric_scf::{PreparedAux, ScfResult};
 
@@ -108,11 +108,20 @@ impl Default for AmplitudeCcdConfig {
     }
 }
 
-/// Result of an amplitude-threshold CCD calculation.
+/// The single amplitudes of a local solve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KeptSingles {
+    /// How many `t_i^a` are kept.
+    pub kept: usize,
+    /// `‖t1‖`, `(Σ_ia t_i^a²)^½`.
+    pub norm: f64,
+}
+
+/// Result of an amplitude-threshold CCD or linearized CCSD calculation.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct AmplitudeCcdResult {
-    /// CCD correlation energy (Hartree), `Σ (ia|jb)(2 t_ij^ab − t_ij^ba)`.
+    /// Correlation energy (Hartree), `Σ (ia|jb)(2 t_ij^ab − t_ij^ba)`.
     pub e_corr: f64,
     /// Reference SCF energy plus `e_corr` (Hartree).
     pub e_total: f64,
@@ -120,6 +129,8 @@ pub struct AmplitudeCcdResult {
     pub keep_fraction: f64,
     /// Amplitude iterations.
     pub iterations: usize,
+    /// The singles; `None` for a method without them.
+    pub singles: Option<KeptSingles>,
     /// Final `‖R‖ / ‖V‖`.
     pub relres: f64,
     /// What the localization did.
@@ -190,6 +201,7 @@ pub(crate) struct Ccd;
 
 impl PairEquations for Ccd {
     const NAME: &'static str = "amplitude CCD";
+    const BLOCKS: FitBlocks = FitBlocks::Doubles;
 
     /// At its residual, `V`, `Ṽ`, `J`, `T`, `T̃`, `U` and five intermediates on
     /// the ordered pairs; the DIIS history and five more amplitude vectors on
@@ -205,7 +217,9 @@ impl PairEquations for Ccd {
         integrals: Integrals<'_>,
         cfg: &AmplitudeCcdConfig,
     ) -> Result<Solved, FerricError> {
-        let Integrals { hh, oo, v, j, pp } = integrals;
+        let Integrals {
+            hh, oo, v, j, pp, ..
+        } = integrals;
         let v_o = space.on_domains(&v);
         let dressing = Dressing {
             vx_o: v_o.iter().map(|v| v.t().to_owned()).collect(),
@@ -227,6 +241,7 @@ impl PairEquations for Ccd {
             })
         })?;
         Ok(Solved {
+            singles: None,
             doubles: t.doubles,
             iterations,
             relres,
@@ -273,18 +288,18 @@ impl Dressing<'_> {
     /// `F'vv[a,c] = −Σ_k M[ka,kc]` and `F'oo[k,i] = Σ_c M[ic,kc]`.
     fn partial_traces(&self, m: &[Array2<f64>]) -> (Array2<f64>, Array2<f64>) {
         let space = self.space;
-        let mut fvv = Array2::<f64>::zeros((space.nv, space.nv));
-        let mut foo = Array2::<f64>::zeros((space.no, space.no));
+        let mut f_vv = Array2::<f64>::zeros((space.nv, space.nv));
+        let mut f_oo = Array2::<f64>::zeros((space.no, space.no));
         for (r, m) in space.ordered.iter().zip(m) {
-            foo[(r.j, r.i)] = m.diag().sum();
+            f_oo[(r.j, r.i)] = m.diag().sum();
             if r.i == r.j {
                 let d = &space.rg.pairs[r.p].da;
                 for ((a, c), &x) in m.indexed_iter() {
-                    fvv[(d[a], d[c])] -= x;
+                    f_vv[(d[a], d[c])] -= x;
                 }
             }
         }
-        (fvv, foo)
+        (f_vv, f_oo)
     }
 
     /// The hole-hole coefficients at the stored amplitudes `t`:

@@ -112,6 +112,7 @@ pub mod eom_ccsd_props;
 pub mod fno;
 /// Shared CC helpers: MO integrals, amplitude utilities.
 pub mod helpers;
+pub mod lccsd_amplitude;
 /// Linearized LCCD (LinLCCD) from RI intermediates.
 pub mod linlccd;
 /// LinLCCD amplitude update kernel.

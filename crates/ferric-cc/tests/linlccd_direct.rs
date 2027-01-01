@@ -752,7 +752,7 @@ fn the_shared_pp_factors_apply_the_ladder_of_each_pair() {
     }
     let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, &su.dfbs).unwrap();
     let bvv = metric_inverse_sqrt(&v2c, op).unwrap().dot(&bvv);
-    let global = apply(&PpSource::GlobalWhitened { bvv_t: &bvv, nv });
+    let global = apply(&PpSource::ladder_of(&bvv, nv));
     let full = fit(&rg, 1e6);
     let d_global = far(&apply(&PpSource::Fitted(&full)), &global);
 
@@ -826,7 +826,7 @@ fn direct_linlccd_over_budget_is_refused() {
 #[test]
 fn the_pp_estimate_is_what_the_factors_hold() {
     use ferric_mp2::lmp2_direct::{
-        assemble_pp_fitted_direct, assemble_ragged_direct_local, pp_fitted_bytes,
+        assemble_pp_fitted_direct, assemble_ragged_direct_local, pp_fitted_bytes, FitBlocks,
     };
     let su = setup("alkane_4.xyz");
     let vvhv = build_vvhv(&su.mol, &su.obs, &su.obs_bs, &su.rhf).unwrap();
@@ -838,11 +838,11 @@ fn the_pp_estimate_is_what_the_factors_hold() {
     )
     .unwrap();
     let system = (&su.mol, &su.obs, &su.dfbs);
-    let bytes = pp_fitted_bytes(system, &spaces, &rg, &maps, false);
+    let bytes = pp_fitted_bytes(system, &spaces, &rg, &maps, FitBlocks::Ladder);
     let pp = assemble_pp_fitted_direct(&su.mol, &su.obs, &su.dfbs, op, &spaces, &rg, &maps);
     assert_eq!(bytes.stored, pp.unwrap().heap_bytes());
     assert!(bytes.build > 0 && bytes.apply > 0, "{bytes:?}");
-    assert!(pp_fitted_bytes(system, &spaces, &rg, &maps, true).build > bytes.build);
+    assert!(pp_fitted_bytes(system, &spaces, &rg, &maps, FitBlocks::Doubles).build > bytes.build);
 }
 
 /// Under a budget without room for the fitted factors they go to scratch disk,

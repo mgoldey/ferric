@@ -38,8 +38,9 @@ use ferric_mp2::lmp2_amplitude::{
     localized_spaces_lambda, whiten_b, AmplitudeLmp2Config,
 };
 use ferric_mp2::lmp2_direct::{
-    assemble_ccd_fitted_direct_at, assemble_ragged_direct_local_screened, whitened_boo_direct,
-    DirectConfig, HH_LISTED_BYTES,
+    assemble_ccd_fitted_direct_at, assemble_ccsd_fitted_direct_at,
+    assemble_ragged_direct_local_screened, boo_direct, whiten_boo, DirectConfig, FitBlocks,
+    HH_LISTED_BYTES,
 };
 use ferric_mp2::local_memory::{local_memory_check, LocalMemoryModel, LocalShapes};
 use ferric_mp2::pair_product::{check_system, PairProduct, Parity};
@@ -47,10 +48,11 @@ use ferric_mp2::ragged::{
     flatten_kept, gather_into, kept_fraction, ring_product, unflatten_kept, PairBlock, PairRef,
     Ragged,
 };
+use ferric_mp2::singles_coupling::{internal_blocks_global, InternalBlocks};
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_solve::diis::Diis;
 
-use crate::ccd_amplitude::{AmplitudeCcdConfig, AmplitudeCcdResult};
+use crate::ccd_amplitude::{AmplitudeCcdConfig, AmplitudeCcdResult, KeptSingles};
 use crate::linlccd::LadderVariant;
 use crate::linlccd_amplitude::{
     ladder_setup, reserve_ladder_minimum, reserve_ladders, DirectEarly, DirectLadders,
@@ -60,6 +62,8 @@ use crate::linlccd_amplitude::{
 pub(crate) trait PairEquations {
     /// Its name in messages and plans.
     const NAME: &'static str;
+    /// The integral blocks it reads beside the ladder factors.
+    const BLOCKS: FitBlocks;
 
     /// Elements (8 bytes) its iteration holds beside the pair blocks, the
     /// hole-hole list and the particle-particle factors, with a DIIS subspace
@@ -76,6 +80,7 @@ pub(crate) trait PairEquations {
 
 /// A converged amplitude iteration.
 pub(crate) struct Solved {
+    pub(crate) singles: Option<KeptSingles>,
     pub(crate) doubles: Vec<Array2<f64>>,
     pub(crate) iterations: usize,
     pub(crate) relres: f64,
@@ -91,6 +96,8 @@ pub(crate) struct Integrals<'a> {
     pub(crate) v: Vec<Array2<f64>>,
     pub(crate) j: Vec<Array2<f64>>,
     pub(crate) pp: PpSource<'a>,
+    /// `(ki|jb)` of each stored pair; empty without singles.
+    pub(crate) internal: Vec<InternalBlocks>,
 }
 
 /// What the size of an amplitude iteration follows from.
@@ -99,6 +106,8 @@ pub(crate) struct IterationShape {
     pub(crate) ordered: usize,
     /// The same over the stored pairs.
     pub(crate) stored: usize,
+    /// Elements of `(ki|jb)` over the ordered pairs.
+    pub(crate) internal: usize,
     /// Entries of the hole-hole list.
     pub(crate) listed: usize,
 }
@@ -106,7 +115,10 @@ pub(crate) struct IterationShape {
 impl IterationShape {
     fn of(rg: &Ragged, listed: usize) -> Self {
         let of = |p: usize| rg.pairs[p].da.len().pow(2);
+        let no = rg.pairs.iter().map(|pb| pb.j + 1).max().unwrap_or(0);
+        let internal = |pb: &PairBlock| InternalBlocks::elems(no, pb.da.len(), pb.i == pb.j);
         Self {
+            internal: rg.pairs.iter().map(internal).sum(),
             ordered: rg.ordered().iter().map(|r| of(r.p)).sum(),
             stored: (0..rg.pairs.len()).map(of).sum(),
             listed,
@@ -121,6 +133,7 @@ impl IterationShape {
         Self {
             ordered: no.saturating_mul(no).saturating_mul(nv2),
             stored: pairs.saturating_mul(nv2),
+            internal: no.saturating_pow(3).saturating_mul(s.nv),
             listed: pairs.saturating_mul(no.saturating_mul(no)),
         }
     }
@@ -236,9 +249,14 @@ pub(crate) fn run_in_core<M: PairEquations>(
     );
     let ov = naux.saturating_mul(no).saturating_mul(nv);
     plan.reserve("localized B (P|ia)", ov, Lifetime::Resident);
+    let singles = M::BLOCKS == FitBlocks::Singles;
+    if singles {
+        plan.reserve("whitened B (P|ia)", ov, Lifetime::Resident);
+    }
     plan.reserve(
         "whitened B, V and J on the pair domains",
-        ov.saturating_add(shape.stored.saturating_mul(2)),
+        ov.saturating_add(shape.stored.saturating_mul(2))
+            .saturating_add(if singles { shape.internal } else { 0 }),
         Lifetime::Transient,
     );
     let apply = rg
@@ -266,7 +284,13 @@ pub(crate) fn run_in_core<M: PairEquations>(
     // V on the whole pair domains: the pair blocks hold it on the pattern only.
     let bov_t = whiten_b(&lb.v2c, &lb.b_flat, op)?;
     let (v, j) = global_blocks(&rg, &boo_t, &bvv_t, &bov_t, (no, nv));
-    drop(bov_t);
+    let (internal, bov_t) = match singles {
+        true => {
+            let blocks = internal_blocks_global(&rg, &boo_t, &bov_t, (no, nv));
+            (blocks, Some(bov_t))
+        }
+        false => (Vec::new(), None),
+    };
     let columns: Vec<usize> = (0..no * no).collect();
     let oo = hh.gram(&rg, boo_t.view(), &columns, cfg.memory_budget_bytes);
     drop(boo_t);
@@ -275,7 +299,12 @@ pub(crate) fn run_in_core<M: PairEquations>(
         oo,
         v,
         j,
-        pp: PpSource::GlobalWhitened { bvv_t: &bvv_t, nv },
+        pp: PpSource::GlobalWhitened {
+            bvv_t: &bvv_t,
+            nv,
+            bov_t: bov_t.as_ref(),
+        },
+        internal,
     };
     finish::<M>(
         (&rg, &lb.f_oo, (no, nv)),
@@ -342,7 +371,7 @@ pub(crate) fn run_direct<M: PairEquations>(
         rg: &rg,
         dcfg: &dcfg.under(cut),
         hole_hole: Some((cut.floor(), cfg.pair_gate_cal, Some(counted.len()))),
-        particle_particle: Some(true),
+        particle_particle: Some(M::BLOCKS),
         iteration_bytes: M::iteration_elems(&IterationShape::of(&rg, counted.len()), cfg.diis)
             .saturating_mul(8),
     }
@@ -351,11 +380,27 @@ pub(crate) fn run_direct<M: PairEquations>(
     drop(counting);
 
     let maps = (cut.floor(), cfg.pair_gate_cal);
-    let (boo_t, columns) = whitened_boo_direct((obs, dfbs, op), &spaces, maps, &dcfg)?;
+    let (boo, columns) = boo_direct((obs, dfbs, op), &spaces, maps, &dcfg)?;
+    let boo_t = whiten_boo((obs, dfbs, op), &boo)?;
+    // the unwhitened factor is for the (ki|jb) of the pair fits
+    let boo = (M::BLOCKS == FitBlocks::Singles).then_some(boo);
     let oo = hh.gram(&rg, boo_t.view(), &columns, cfg.memory_budget_bytes);
     drop(boo_t);
     let system = (mol, obs, dfbs, op);
-    let (fitted, factors) = assemble_ccd_fitted_direct_at(system, &spaces, &rg, (&dcfg, place))?;
+    let under = (&dcfg, place);
+    let ((fitted, internal), factors) = match &boo {
+        None => {
+            let (fitted, factors) = assemble_ccd_fitted_direct_at(system, &spaces, &rg, under)?;
+            ((fitted, Vec::new()), factors)
+        }
+        Some(boo) => {
+            let occupied = (boo, &columns[..]);
+            let (made, factors) =
+                assemble_ccsd_fitted_direct_at(system, &spaces, &rg, under, occupied)?;
+            (made.into_iter().unzip(), factors)
+        }
+    };
+    drop(boo);
     let (v, j) = fitted.into_iter().map(|pair| (pair.v, pair.j)).unzip();
     let integrals = Integrals {
         hh,
@@ -363,6 +408,7 @@ pub(crate) fn run_direct<M: PairEquations>(
         v,
         j,
         pp: PpSource::Fitted(&factors),
+        internal,
     };
     finish::<M>(
         (&rg, &spaces.f_oo, (no, nv)),
@@ -391,6 +437,7 @@ fn finish<M: PairEquations>(
         e_total: e_rhf + e_corr,
         keep_fraction: kept_fraction(rg, no, nv),
         iterations: solved.iterations,
+        singles: solved.singles,
         relres: solved.relres,
         lambda_boys,
         pp_factors,
@@ -647,7 +694,7 @@ impl<'a> PairSpace<'a> {
     /// `F'vv T − T F'oo` of the ordered pair `o` added to `x`.
     fn add_fock(
         &self,
-        (fvv, foo): &(Array2<f64>, Array2<f64>),
+        (f_vv, f_oo): &(Array2<f64>, Array2<f64>),
         t: &[Array2<f64>],
         o: usize,
         x: &mut Array2<f64>,
@@ -655,7 +702,7 @@ impl<'a> PairSpace<'a> {
         let (rg, out) = (self.rg, self.ordered[o]);
         let pb = &rg.pairs[out.p];
         let d = &pb.da;
-        let f = Array2::from_shape_fn((d.len(), d.len()), |(a, c)| fvv[(d[a], d[c])]);
+        let f = Array2::from_shape_fn((d.len(), d.len()), |(a, c)| f_vv[(d[a], d[c])]);
         *x += &f.dot(&t[o]);
         let mut flops = 0u64;
         for &k in rg.with_first(out.i) {
@@ -664,7 +711,7 @@ impl<'a> PairSpace<'a> {
                 continue;
             };
             let src = &rg.pairs[self.ordered[kj].p];
-            gather_into(x, src, pb, -foo[(k.j, out.i)], &t[kj], &mut flops);
+            gather_into(x, src, pb, -f_oo[(k.j, out.i)], &t[kj], &mut flops);
         }
     }
 

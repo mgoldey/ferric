@@ -10,7 +10,8 @@ Doubles: the mask on max(|(ia|jb)|, |(ib|ja)|) of local CCD, sharp (--ratio 1)
 or with the smooth window eps/ratio..eps. Its level shift is the one of
 book/src/13-local-mp2/07-smooth-cutoff.md; the Fock-propagated screen, the
 occupied gate and the near-level averages are left out. Intermediates live on
-the pair domains, whose weights are the union of their elements' weights.
+the pair domains, whose weights are the union of their elements' weights; in
+LCCSD the integrals that multiply the singles do too.
 
 Singles (--singles):
   all      every t_i^a;
@@ -76,8 +77,9 @@ class Weights:
         dom = (1 - gone.prod(axis=3)).transpose(0, 2, 1)  # [i, j, a]
         inter = dom[:, :, :, None] * dom[:, :, None, :]  # [i, j, a, b]
         self.inter = inter.transpose(0, 2, 1, 3).reshape(no * nv, no * nv)
+        self.domains = dom
         if eps == 0.0:
-            self.inter = None
+            self.inter = self.domains = None
         if singles == "all":
             self.w1 = np.ones((no, nv))
         elif singles == "domain":
@@ -132,12 +134,13 @@ def solve(s, eps, method, ratio=1.0, singles="all", tol=1e-9, max_iter=120, diis
     w = Weights(s, eps, ratio, singles)
     pre = Preconditioner(s, w)
     equations = {"ccsd": residuals, "lccsd": linear_residuals}[method]
+    kept = {"domains": w.domains} if method == "lccsd" else {}
     on1, on2 = w.w1 > 0, w.w2 > 0
     t1 = np.zeros((s.no, s.nv))
     t2 = -pre(t1, s.V)[1]
     hist = []
     for it in range(max_iter):
-        r1, r2, e = equations(factors(s), t1, t2, w.cut)
+        r1, r2, e = equations(factors(s), t1, t2, w.cut, **kept)
         r1 = np.where(on1, r1 + pre.shift1 * t1, 0.0)
         r2 = np.where(on2, r2 + pre.shift2 * t2, 0.0)
         # the residual of t = W y, whose shift stays bounded

@@ -59,6 +59,7 @@
 //! or one write, never one per block.
 
 use crate::cutoff::Cutoff;
+use crate::ladders::PpSource;
 use crate::lmp2_amplitude::{
     assemble_ragged_on_factor, check_eps, gram_tasks, gram_tiles, operator_lambda_min_lower_bound,
     whiten_owned, with_pair_grams, LocalizedSpaces,
@@ -74,6 +75,9 @@ use crate::ragged::{
     lanczos_kappa, pair_block_from_g_cand, pair_blocks_with_gate, panels_within, read_all_blocks,
     ring_worker_bytes, solve_ragged_rhs_stored, write_blocks, MatvecPath, PairBlock, PairRef,
     Passes, Ragged, RaggedSolve,
+};
+use crate::singles_coupling::{
+    internal_blocks_global, singles_apply_bytes, InternalBlocks, SinglesCoupling,
 };
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::pool::{count_global, Reservation};
@@ -742,24 +746,32 @@ impl PairSystem {
         &self,
         budget: Option<usize>,
     ) -> Result<(Reservation, WorkerWidth), FerricError> {
-        const LABEL: &str = "local pair ring product";
         let total: usize = self.lens().iter().sum();
         let scratch = ring_worker_bytes(self.rg.widest(), self.rg.occupied().count());
+        let held = ("both operands and the product", total.saturating_mul(3));
+        self.admit("local pair ring product", held, scratch, budget)
+    }
+
+    /// Check and debit `elems` new elements and one worker's `scratch` bytes
+    /// for the operation `label`, as [`Self::admit_ring_product`] says.
+    fn admit(
+        &self,
+        label: &str,
+        (what, elems): (&str, usize),
+        scratch: usize,
+        budget: Option<usize>,
+    ) -> Result<(Reservation, WorkerWidth), FerricError> {
         let new = |plan: &mut MemoryPlan| {
-            plan.reserve(
-                "both operands and the product",
-                total.saturating_mul(3),
-                Lifetime::Resident,
-            );
+            plan.reserve(what, elems, Lifetime::Resident);
             plan.reserve("one worker's panels", scratch / 8, Lifetime::Transient);
         };
-        let mut whole = MemoryPlan::resolve(budget, LABEL);
+        let mut whole = MemoryPlan::resolve(budget, label);
         whole.reserve("pair pattern", self.rg.heap_bytes() / 8, Lifetime::Resident);
         let held = self.live.load(Ordering::Relaxed) / 8;
         whole.reserve("pair values in memory", held, Lifetime::Resident);
         new(&mut whole);
         whole.check()?;
-        let mut fresh = MemoryPlan::resolve(budget, LABEL);
+        let mut fresh = MemoryPlan::resolve(budget, label);
         new(&mut fresh);
         if let Some(pool) = ferric_core::memory::pool::global() {
             fresh = fresh.with_pool(&pool);
@@ -771,6 +783,70 @@ impl PairSystem {
         };
         let left = beside(&whole).min(beside(&fresh));
         Ok((charge, WorkerWidth::beside(scratch, 0, left)))
+    }
+
+    /// The coupling of the singles `t1`, `(no, nv)`, and the doubles `t2` of
+    /// local LCCSD ([`SinglesCoupling`]) from whitened factors `b_oo`, `(naux,
+    /// no²)`, `b_ov`, `(naux, no·nv)`, and `b_vv`, `(naux, nv²)`: its part of the
+    /// singles residual, and that of the doubles residual on the pattern. `t2`
+    /// has the symmetry `t_ji = t_ijᵀ`.
+    pub fn singles_coupling(
+        self: &Arc<Self>,
+        (t1, t2): (&Array2<f64>, &PairValues),
+        (b_oo, b_ov, b_vv): (&Array2<f64>, &Array2<f64>, &Array2<f64>),
+        at: Place,
+    ) -> Result<(Array2<f64>, PairValues), FerricError> {
+        self.check_own(t2)?;
+        let (no, nv, naux) = (self.n_occ(), self.n_vir(), b_oo.nrows());
+        for (what, x, dim) in [
+            ("t1", t1, (no, nv)),
+            ("b_oo", b_oo, (naux, no * no)),
+            ("b_ov", b_ov, (naux, no * nv)),
+            ("b_vv", b_vv, (naux, nv * nv)),
+        ] {
+            if x.dim() != dim {
+                let have = x.dim();
+                return Err(err(format!("{what} has shape {have:?}, expected {dim:?}")));
+            }
+        }
+        let internal: usize = (self.rg.pairs.iter())
+            .map(|pb| InternalBlocks::elems(no, pb.da.len(), pb.i == pb.j))
+            .sum();
+        let total: usize = self.lens().iter().sum();
+        let held = (
+            "the doubles, their residual and (ki|jb)",
+            total.saturating_mul(2).saturating_add(2 * internal),
+        );
+        let scratch = singles_apply_bytes(naux, self.rg.widest(), (no, nv));
+        let _gate = ring_product_gate();
+        let (_charge, _) = self.admit("local singles coupling", held, scratch, at.budget_bytes)?;
+        let (even, odd) = split(&self.rg, t2.blocks()?)?;
+        if odd.is_some() {
+            return Err(err("the doubles must have the symmetry t_ji = t_ij^T"));
+        }
+        let pp = PpSource::GlobalWhitened {
+            bvv_t: b_vv,
+            nv,
+            bov_t: Some(b_ov),
+        };
+        let weights: Vec<_> = (self.rg.pairs.iter())
+            .map(PairBlock::virtual_weights)
+            .collect();
+        let coupling = SinglesCoupling {
+            rg: &self.rg,
+            pp: &pp,
+            internal: &internal_blocks_global(&self.rg, b_oo, b_ov, (no, nv)),
+            weights: &weights,
+            memory_budget_bytes: at.budget_bytes,
+        };
+        let mut r1 = Array2::zeros((no, nv));
+        let mut r2: Vec<_> = even.iter().map(|t| Array2::zeros(t.dim())).collect();
+        coupling.apply((t1, &even), &mut r1, &mut r2)?;
+        let r2 = self.fill("singles coupling", at, |(p0, p1), _| {
+            let of = |r: &PairRef| r.owned(&r2[r.p]);
+            Ok(self.order[p0..p1].iter().map(of).collect())
+        })?;
+        Ok((r1, r2))
     }
 
     /// `P A x` (the module docs' operator), with the level shift of a smooth

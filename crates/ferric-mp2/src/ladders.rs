@@ -339,6 +339,9 @@ pub enum PpSource<'a> {
         bvv_t: &'a Array2<f64>,
         /// Number of localized virtuals.
         nv: usize,
+        /// Whitened `B_ov`, `(naux, no·nv)`, column `i·nv + a`, for the
+        /// coupling to the singles ([`crate::singles_coupling`]).
+        bov_t: Option<&'a Array2<f64>>,
     },
     /// Integral-direct domain-FITTED factors, one per pair aux domain — the
     /// PSD contract here is the MEASURED one (see [`PpFitted`]'s doc for the
@@ -366,7 +369,7 @@ pub fn pp_apply_bytes(naux: usize, na: usize, nb: usize, shared: bool) -> usize 
 
 /// The half factor `B_ac^P` of one side of a pair, over its domain `D`.
 #[derive(Clone, Copy)]
-enum HalfFactor<'a> {
+pub(crate) enum HalfFactor<'a> {
     /// One row of `half` per couple of virtuals, `rows[a·n + c]` that of
     /// `(a, c)`.
     Couples {
@@ -405,7 +408,7 @@ impl HalfFactor<'_> {
     }
 
     /// The run `first..first + width` in `buffer`, `(a, p, c)`.
-    fn run<'b>(
+    pub(crate) fn run<'b>(
         &self,
         (first, width): (usize, usize),
         n: usize,
@@ -455,14 +458,22 @@ fn add_pp(
 }
 
 impl PpSource<'_> {
+    /// Aux functions of the factors of stored pair `p`.
+    pub(crate) fn aux_len(&self, p: usize) -> usize {
+        match self {
+            PpSource::None => 0,
+            PpSource::GlobalWhitened { bvv_t, .. } => bvv_t.nrows(),
+            PpSource::Fitted(f) => f.aux_len(p),
+        }
+    }
+
     /// Bytes one worker holds to apply the ladders to pair `p` of `rg`.
     fn apply_bytes(&self, rg: &Ragged, p: usize) -> usize {
         let pb = &rg.pairs[p];
         let (na, nb, shared) = (pb.da.len(), pb.db.len(), pb.da == pb.db);
         match self {
             PpSource::None => 8 * na * nb,
-            PpSource::GlobalWhitened { bvv_t, .. } => pp_apply_bytes(bvv_t.nrows(), na, nb, shared),
-            PpSource::Fitted(f) => pp_apply_bytes(f.aux_len(p), na, nb, shared),
+            _ => pp_apply_bytes(self.aux_len(p), na, nb, shared),
         }
     }
 
@@ -478,18 +489,31 @@ impl PpSource<'_> {
         }
     }
 
+    /// The ladder alone from the whitened `B_vv`, `(naux, nv²)`.
+    pub fn ladder_of(bvv_t: &Array2<f64>, nv: usize) -> PpSource<'_> {
+        PpSource::GlobalWhitened {
+            bvv_t,
+            nv,
+            bov_t: None,
+        }
+    }
+
     /// Bytes of the factors behind the source.
     pub fn heap_bytes(&self) -> usize {
         match self {
             PpSource::None => 0,
-            PpSource::GlobalWhitened { bvv_t, .. } => 8 * bvv_t.len(),
+            PpSource::GlobalWhitened { bvv_t, bov_t, .. } => global_bytes(bvv_t, *bov_t),
             PpSource::Fitted(f) => f.heap_bytes(),
         }
     }
 }
 
+fn global_bytes(bvv: &Array2<f64>, bov: Option<&Array2<f64>>) -> usize {
+    8 * (bvv.len() + bov.map_or(0, Array2::len))
+}
+
 /// The row and column factors of one pair.
-type Sides<'a> = (HalfFactor<'a>, Option<HalfFactor<'a>>);
+pub(crate) type Sides<'a> = (HalfFactor<'a>, Option<HalfFactor<'a>>);
 
 /// What the ladders of one output pair read.
 struct Ladder<'a> {
@@ -516,7 +540,7 @@ impl Ladder<'_> {
             }
             None => {}
         }
-        if let Some((sides, naux)) = self.half_factors(p, batch) {
+        if let Some((sides, naux)) = self.pp.half_factors(pb, p, batch) {
             let (nda, ndb) = (pb.da.len(), pb.db.len());
             fl += (naux * nda * ndb * (nda + ndb)) as u64;
             add_pp(&mut rp, sides, &self.t[p], naux);
@@ -524,36 +548,6 @@ impl Ladder<'_> {
         *out += &rp;
         pb.project(out);
         fl
-    }
-
-    /// The half factors of the row and column domain of pair `p` (the second
-    /// `None` when the domains are one) and their aux length.
-    fn half_factors<'b>(
-        &'b self,
-        p: usize,
-        batch: Option<&'b PpBatch<'_>>,
-    ) -> Option<(Sides<'b>, usize)> {
-        let pb = &self.rg.pairs[p];
-        match self.pp {
-            PpSource::None => None,
-            PpSource::GlobalWhitened { bvv_t, nv } => {
-                let side = |domain| HalfFactor::Whitened {
-                    bvv: bvv_t,
-                    nv: *nv,
-                    domain,
-                };
-                let column = (pb.da != pb.db).then(|| side(&pb.db[..]));
-                Some(((side(&pb.da[..]), column), bvv_t.nrows()))
-            }
-            PpSource::Fitted(factors) => {
-                let Some(batch) = batch else {
-                    unreachable!("fitted factors are applied batch by batch")
-                };
-                let (half, rows, columns) = factors.half_in(batch, p);
-                let side = |rows| HalfFactor::Couples { half, rows };
-                Some(((side(rows), columns.map(side)), factors.aux_len(p)))
-            }
-        }
     }
 
     /// `out_ij += Σ_(k,l) (ik|jl) · gather(T_kl)`. For a FIXED output (i,j),
@@ -586,10 +580,41 @@ impl Ladder<'_> {
 }
 
 impl PpSource<'_> {
+    /// The half factors of the row and column domain of pair `p` (the second
+    /// `None` when the domains are one) and their aux length. `batch` holds the
+    /// fitted factors of the pair.
+    pub(crate) fn half_factors<'b>(
+        &'b self,
+        pb: &'b PairBlock,
+        p: usize,
+        batch: Option<&'b PpBatch<'_>>,
+    ) -> Option<(Sides<'b>, usize)> {
+        match self {
+            PpSource::None => None,
+            PpSource::GlobalWhitened { bvv_t, nv, .. } => {
+                let side = |domain| HalfFactor::Whitened {
+                    bvv: bvv_t,
+                    nv: *nv,
+                    domain,
+                };
+                let column = (pb.da != pb.db).then(|| side(&pb.db[..]));
+                Some(((side(&pb.da[..]), column), bvv_t.nrows()))
+            }
+            PpSource::Fitted(factors) => {
+                let Some(batch) = batch else {
+                    unreachable!("fitted factors are applied batch by batch")
+                };
+                let (half, rows, columns) = factors.half_in(batch, p);
+                let side = |rows| HalfFactor::Couples { half, rows };
+                Some(((side(rows), columns.map(side)), factors.aux_len(p)))
+            }
+        }
+    }
+
     /// `f` on lists that together hold every pair of `range` once, each with
     /// the fitted factors its pairs read: one list, or one per panel of
     /// factors on scratch disk.
-    fn for_each_batch(
+    pub(crate) fn for_each_batch(
         &self,
         range: std::ops::Range<usize>,
         mut f: impl FnMut(Vec<usize>, Option<&PpBatch<'_>>),
@@ -682,17 +707,18 @@ pub fn apply_ladder_operator_into(
     Ok(())
 }
 
+/// A ragged system without integrals, for the unit tests of what runs on one.
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_system {
     use super::*;
     use crate::ragged::Denominators;
     use crate::ragged_transport::position_map;
 
-    const NO: usize = 6;
-    const NV: usize = 70;
+    pub(crate) const NO: usize = 6;
+    pub(crate) const NV: usize = 70;
 
     /// Deterministic values in `[-1, 1)`.
-    fn noise(mut x: u64) -> f64 {
+    pub(crate) fn noise(mut x: u64) -> f64 {
         x = x.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (x >> 7);
         x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
         (x >> 11) as f64 / (1u64 << 52) as f64 - 1.0
@@ -701,7 +727,7 @@ mod tests {
     /// Pairs `i <= j` of a chain, each on a window of virtuals that moves with
     /// `i + j` (past one 64-bit word), with a pattern of scattered elements;
     /// that of a diagonal pair is symmetric.
-    fn chain() -> Ragged {
+    pub(crate) fn chain() -> Ragged {
         let mut pairs = Vec::new();
         for i in 0..NO {
             for j in i..NO.min(i + 4) {
@@ -739,7 +765,7 @@ mod tests {
     }
 
     /// Amplitudes on the pattern, zero off it.
-    fn amplitudes(rg: &Ragged) -> Vec<Array2<f64>> {
+    pub(crate) fn amplitudes(rg: &Ragged) -> Vec<Array2<f64>> {
         let of = |(p, pb): (usize, &PairBlock)| {
             let n = pb.da.len();
             let at = |r: usize, c: usize| match pb.i == pb.j {
@@ -758,6 +784,12 @@ mod tests {
         };
         rg.pairs.iter().enumerate().map(of).collect()
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_system::*;
+    use super::*;
 
     fn ladder(rg: &Ragged, t: &[Array2<f64>], hh: HoleHole<'_>) -> Vec<Array2<f64>> {
         let mut r: Vec<_> = t.iter().map(|t| Array2::zeros(t.dim())).collect();

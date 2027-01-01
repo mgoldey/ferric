@@ -39,6 +39,9 @@ Checks (labels in brackets are printed and cited by the book):
                    singles, 2 - S on doubles) and positive on this model, so the
                    equations are the stationary condition of
                    2 <V, G t> + <t, G A t>, whose minimum is the energy.
+  [domain-coupling] with the integrals that multiply t1 on the pair domains, of any
+                   weights, the operator is still symmetric in G; weights of 1
+                   change nothing.
   [mask-bound]     with the full intermediates, singles on any set and doubles
                    on a swap-closed pattern, the masked LCCSD energy is never
                    below the full one and falls when the pattern grows.
@@ -50,7 +53,9 @@ Mutations (each turns the script red with the marker given):
   - the hole term of the singles residual doubled (marker "FAIL [singles]");
   - the undressed (ia|kc) in W1 (marker "FAIL [doubles]");
   - the exchange term of the t1 t1 energy dropped (marker "FAIL [energy]");
-  - weight 1 in place of 2 on the singles of G (marker "FAIL [symmetric]").
+  - weight 1 in place of 2 on the singles of G (marker "FAIL [symmetric]");
+  - no weight on the singles side of the external coupling (marker
+    "FAIL [domain-coupling]").
 """
 
 import itertools
@@ -199,9 +204,27 @@ def residuals(ints, t1, T, cut=lambda x: x, half=0.5, dressed_w1=True):
     return r1, r2, np.sum(V * U) + e1
 
 
-def linear_residuals(ints, t1, T, cut=lambda x: x, driver=1, exchange=1):
+def external_coupling(bov, bvv, t1, U, w):
+    """sum_c (ac|jb) w_ij^c t_ic as [ia,jb] and sum_ja'b w_ij^c (ac|jb) U[ia,jb]
+    as [i,c], with the weights w[i,j,c] of the pair domains."""
+    naux, no, nv = bov.shape
+    r1, r2 = np.zeros((no, nv), dtype=U.dtype), np.zeros_like(U)
+    u, x = U.reshape(no, nv, no, nv), r2.reshape(no, nv, no, nv)
+    for i, j in itertools.product(range(no), repeat=2):
+        x[i, :, j, :] = dot3(bvv, w[i, j] * t1[i], 2, 0).T.dot(bov[:, j])
+        y = bov[:, j].dot(u[i, :, j, :].T)  # [P, a]
+        r1[i] += w[i, j] * np.tensordot(bvv, y, axes=((0, 1), (0, 1)))
+    return r1, r2
+
+
+def linear_residuals(
+    ints, t1, T, cut=lambda x: x, driver=1, exchange=1, domains=None
+):
     """LCCSD (R1[i,a], R2[ia,jb], E): the terms of `residuals` of order 0 and 1
-    (driver = 0 leaves the linear operator alone)."""
+    (driver = 0 leaves the linear operator alone). With `domains`, the weights
+    w[i,j,a] of the pair domains, the integrals that multiply t1 are kept on
+    those too: (ia|kc) and (ki|ac) as in the ring terms, and the c of (ac|jb) on
+    the domain of (i,j)."""
     foo, fvv, boo, bov, bvv = ints
     naux, no, nv = bov.shape
     d = no * nv
@@ -212,8 +235,8 @@ def linear_residuals(ints, t1, T, cut=lambda x: x, driver=1, exchange=1):
     s = dot3(bvv, t1, 2, 1).transpose(0, 2, 1)  # sum_c B_ac t_ic
     db = s - dot3(boo, t1, 1, 0)  # the first-order part of B^_ai
     x = gram(db, bov).reshape(d, d)
-    x = x + cut(cut(V).dot(U)) - cut(J.dot(T))
-    x = x - swap_virtuals(cut(J.dot(Tx)), no, nv)
+    # the products are not cut: the mask on the residual does that
+    x = x + cut(V).dot(U) - J.dot(T) - swap_virtuals(J.dot(Tx), no, nv)
     w_klij = gram(boo, boo).transpose(0, 2, 1, 3).reshape(no * no, no * no)
     w_acbd = gram(bvv, bvv).transpose(0, 2, 1, 3).reshape(nv * nv, nv * nv)
     r2 = driver * V + x + x.T + fock_and_ladders(T, foo, fvv, w_klij, w_acbd)
@@ -221,6 +244,11 @@ def linear_residuals(ints, t1, T, cut=lambda x: x, driver=1, exchange=1):
     r1 = t1.dot(fvv.T) - foo.T.dot(t1) + 2 * np.tensordot(g, bov, axes=(0, 0))
     r1 = r1 - exchange * np.tensordot(boo, s, axes=((0, 1), (0, 1)))
     r1 = r1 + singles_from_y(boo, bvv, y_factor(bov, U))
+    if domains is not None:
+        full = 2 * V - exchange * gram(boo, bvv).transpose(1, 2, 0, 3).reshape(d, d)
+        r1 = r1 + (cut(full) - full).dot(t1.reshape(d)).reshape(no, nv)
+        d1, d2 = external_coupling(bov, bvv, t1, U, domains - 1)
+        r1, r2 = r1 + d1, r2 + d2 + d2.T
     return r1, r2, np.sum(V * U)
 
 
@@ -437,14 +465,31 @@ def claim_variational(ints):
     pair[np.arange(d * d), swap.T.ravel()] += 0.5
     proj = np.eye(n)
     proj[d:, d:] = pair
-    cols = []
-    for k in range(n):
-        x1, x2 = unpack(proj[:, k])
-        cols.append(metric(*linear_residuals(ints, x1, x2, driver=0)[:2]))
-    a = proj @ np.array(cols).T  # metric * linear operator
+
+    def operator(**kept):
+        """metric * linear operator"""
+        cols = []
+        for k in range(n):
+            x1, x2 = unpack(proj[:, k])
+            cols.append(metric(*linear_residuals(ints, x1, x2, driver=0, **kept)[:2]))
+        return proj @ np.array(cols).T
+
+    a = operator()
     asym = np.abs(a - a.T).max()
     low = np.linalg.eigvalsh(a + 10 * (np.eye(n) - proj)).min()
     check(asym < 1e-12 and low > 0, "symmetric", f"{asym:.1e}, lowest {low:.3f}")
+
+    w = ccd.rng.random((no, no, nv))
+    w = 0.5 * (w + w.transpose(1, 0, 2))
+    on = (w[:, :, :, None] * w[:, :, None, :]).transpose(0, 2, 1, 3).reshape(d, d)
+    part = operator(cut=lambda x: on * x, domains=w)
+    off, moved = np.abs(part - part.T).max(), np.abs(part - a).max()
+    same = np.abs(operator(domains=np.ones_like(w)) - a).max()
+    check(
+        off < 1e-12 and same < 1e-12 and moved > 1e-3,
+        "domain-coupling",
+        f"{off:.1e}, weights of 1 {same:.1e}, moved {moved:.3f}",
+    )
 
     _, v, _ = linear_residuals(ints, np.zeros((no, nv)), np.zeros((d, d)))
 
