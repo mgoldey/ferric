@@ -2,13 +2,14 @@
 //! book/src/16-coupled-cluster/13-local-ccd.md; the canonical reference is
 //! ferric_cc::ccd::ccd, which shares only the RI integrals.
 use ferric_cc::ccd::ccd;
-use ferric_cc::ccd_amplitude::{amplitude_ccd, AmplitudeCcdConfig};
+use ferric_cc::ccd_amplitude::{amplitude_ccd, amplitude_ccd_direct, AmplitudeCcdConfig};
 use ferric_cc::CcConfig;
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT;
+use ferric_mp2::lmp2_direct::DirectConfig;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_testkit::scan::{assert_smooth, water_dimer};
@@ -145,4 +146,54 @@ fn the_energy_does_not_step_along_a_scan() {
     };
     let (smooth, sharp) = (along(SWITCH_RATIO_DEFAULT), along(1.0));
     assert_smooth("local CCD", &smooth, &sharp, 1e-9);
+}
+
+fn direct(su: &Setup, cfg: &AmplitudeCcdConfig, dcfg: &DirectConfig) -> f64 {
+    let op = Operator::coulomb();
+    amplitude_ccd_direct(
+        &su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, cfg, dcfg,
+    )
+    .unwrap()
+    .e_corr
+}
+
+/// With every locality map at its no-op limit (`DirectConfig::default`) the
+/// pair fits are the global RI, so the two routes share an energy.
+#[test]
+fn the_direct_route_without_maps_is_the_in_core_one() {
+    let su = setup("alkane_4.xyz", "6-31g");
+    for eps in [0.0, 1e-3] {
+        let cfg = AmplitudeCcdConfig {
+            eps,
+            frozen_core: 4,
+            rtol: 1e-10,
+            ..Default::default()
+        };
+        let (got, want) = (
+            direct(&su, &cfg, &DirectConfig::default()),
+            local(&su, &cfg),
+        );
+        assert!(
+            (got - want).abs() < 1e-7,
+            "eps {eps:e}: {got:.10} vs {want:.10}"
+        );
+    }
+}
+
+/// The production maps are a second approximation; printed for the record and
+/// bounded loosely.
+#[test]
+fn the_production_maps_change_the_energy_little() {
+    let su = setup("alkane_4.xyz", "6-31g");
+    let cfg = AmplitudeCcdConfig {
+        eps: 1e-4,
+        frozen_core: 4,
+        ..Default::default()
+    };
+    let (got, want) = (
+        direct(&su, &cfg, &DirectConfig::production()),
+        local(&su, &cfg),
+    );
+    println!("direct - in-core at eps 1e-4: {:.2e} Ha", got - want);
+    assert!((got - want).abs() < 1e-3, "{got:.10} vs {want:.10}");
 }

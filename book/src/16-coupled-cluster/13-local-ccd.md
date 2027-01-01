@@ -160,6 +160,16 @@ when a domain grows. `ferric-cc/src/ccd_amplitude.rs::{amplitude_ccd}` runs
 these equations; `crates/ferric-cc/tests/ccd_amplitude.rs` holds the
 canonical limit and the scan.
 
+## Integral-direct route {#local-ccd-direct}
+
+The direct route never forms the global $(P|ia)$, $(P|ab)$ or AO three-index
+tensors. The pattern and $V$ on it come from the per-occupied strips of direct
+local MP2, $(ik|jl)$ from a pass over the occupied orbitals, and each pair's
+$(ia|jb)$, $(ij|ab)$ and $(ac|bd)$ from one fit in the auxiliary functions
+within a radius of its two occupied orbitals. This fit is a further
+approximation; it goes to the global RI as the radius grows.
+`ferric-cc/src/ccd_amplitude.rs::{amplitude_ccd_direct}`.
+
 ## What is proven and what is not {#local-ccd-proven}
 
 The box covers the equations. It does not say how large the error is at

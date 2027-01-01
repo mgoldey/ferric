@@ -36,6 +36,16 @@ def test_a_threshold_drops_amplitudes(water):
     assert r.correlation_energy < 0.0
 
 
+def test_the_direct_route_agrees_on_a_small_molecule(water):
+    direct = _run(water, eps=1e-3, integral_direct=True)
+    assert direct.local["integral_direct"]
+    assert direct.correlation_energy == pytest.approx(
+        _run(water, eps=1e-3).correlation_energy, abs=1e-6
+    )
+    with pytest.raises(ValueError):
+        _run(water, eps=1e-3, aux_radius=8.0)
+
+
 def test_eps_without_local_is_refused(water):
     with pytest.raises(ValueError):
         ferric.run_ccd(*water, eps=1e-3)

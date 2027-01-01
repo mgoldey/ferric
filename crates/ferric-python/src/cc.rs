@@ -1,6 +1,7 @@
 //! Coupled-cluster bindings: moved verbatim from `lib.rs`.
 
 use super::*;
+use crate::errors::input_err;
 use crate::frozen_core::FrozenCoreArg;
 use crate::reference_file::{
     solve_reference, solve_rhf_reference, with_read_route, DriverError, ReferenceFile,
@@ -192,7 +193,7 @@ impl PyCcResult {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, scf_ri_k_local=None, local=None, eps=None, compute_reference=None, switch_ratio=None, fock_screen=None, lambda_boys=None, localization=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, scf_ri_k_local=None, local=None, eps=None, compute_reference=None, switch_ratio=None, fock_screen=None, lambda_boys=None, localization=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_ccd(
     py: Python<'_>,
@@ -214,6 +215,10 @@ pub(crate) fn run_ccd(
     fock_screen: Option<bool>,
     lambda_boys: Option<f64>,
     localization: Option<String>,
+    integral_direct: Option<bool>,
+    aux_radius: Option<f64>,
+    virt_radius: Option<f64>,
+    ao_tail: Option<f64>,
 ) -> PyResult<PyCcResult> {
     let mut omitted_aux = None;
     let auxbasis =
@@ -254,11 +259,17 @@ pub(crate) fn run_ccd(
         memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         ..Default::default()
     };
+    let direct = direct_maps(
+        model.is_some() && integral_direct == Some(true),
+        integral_direct,
+        (aux_radius, virt_radius, ao_tail),
+    )?;
     if let Some(m) = &model {
         let reference = reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner);
         return run_local_ccd(
             py,
             m,
+            direct,
             (&dfbs, &rhf, &cfg),
             (reference, &auxbasis.inner.name),
         );
@@ -284,29 +295,67 @@ pub(crate) fn run_ccd(
     })
 }
 
+/// The locality maps of `run_ccd(integral_direct=True)`: the production
+/// ones, each replaced by its keyword.
+fn direct_maps(
+    direct: bool,
+    asked: Option<bool>,
+    (aux_radius, virt_radius, ao_tail): (Option<f64>, Option<f64>, Option<f64>),
+) -> PyResult<Option<ferric_mp2::lmp2_direct::DirectConfig>> {
+    let maps = [aux_radius, virt_radius, ao_tail];
+    if asked == Some(true) && !direct {
+        return Err(input_err(
+            "run_ccd: integral_direct needs local=\"amplitude-threshold\"",
+        ));
+    }
+    if !direct {
+        return match maps.iter().any(Option::is_some) {
+            true => Err(input_err(
+                "run_ccd: aux_radius, virt_radius and ao_tail need integral_direct=True",
+            )),
+            false => Ok(None),
+        };
+    }
+    if maps
+        .into_iter()
+        .flatten()
+        .any(|x| !(x.is_finite() && x >= 0.0))
+    {
+        return Err(input_err(
+            "run_ccd: aux_radius, virt_radius and ao_tail must be finite and >= 0",
+        ));
+    }
+    let mut d = ferric_mp2::lmp2_direct::DirectConfig::production();
+    d.aux_radius_bohr = aux_radius.unwrap_or(d.aux_radius_bohr);
+    d.virt_radius_bohr = virt_radius.or(d.virt_radius_bohr);
+    d.ao_tail = ao_tail.unwrap_or(d.ao_tail);
+    Ok(Some(d))
+}
+
 /// The `local=` branch of `run_ccd`: amplitude-threshold CCD on `rhf`.
 fn run_local_ccd(
     py: Python<'_>,
     m: &ferric_cli::LocalModel,
+    direct: Option<ferric_mp2::lmp2_direct::DirectConfig>,
     (dfbs, rhf, cfg): (&ferric_scf::PreparedAux<'_>, &ScfResult, &CcConfig),
     (reference, aux): (ferric_core::certificate::Certificate, &str),
 ) -> PyResult<PyCcResult> {
-    use ferric_cc::ccd_amplitude::{amplitude_ccd_on, AmplitudeCcdConfig};
+    use ferric_cc::ccd_amplitude::{amplitude_ccd_direct_on, amplitude_ccd_on, AmplitudeCcdConfig};
     let eps = m.eps[0];
-    let r = amplitude_ccd_on(
-        dfbs,
-        rhf,
-        &AmplitudeCcdConfig {
-            eps,
-            switch_ratio: m.switch_ratio,
-            fock_screen: m.fock_screen,
-            lambda_boys: m.lambda_boys,
-            localization: m.localization,
-            frozen_core: cfg.frozen_core,
-            memory_budget_bytes: cfg.memory_budget_bytes,
-            ..Default::default()
-        },
-    )
+    let local_cfg = AmplitudeCcdConfig {
+        eps,
+        switch_ratio: m.switch_ratio,
+        fock_screen: m.fock_screen,
+        lambda_boys: m.lambda_boys,
+        localization: m.localization,
+        frozen_core: cfg.frozen_core,
+        memory_budget_bytes: cfg.memory_budget_bytes,
+        ..Default::default()
+    };
+    let r = match &direct {
+        Some(d) => amplitude_ccd_direct_on(dfbs, rhf, &local_cfg, d),
+        None => amplitude_ccd_on(dfbs, rhf, &local_cfg),
+    }
     .map_err(make_err)?;
     let d = crate::mp2::local_dict(py, (eps, m.maps()), r.keep_fraction, false)?;
     d.set_item("iterations", r.iterations)?;
@@ -316,6 +365,7 @@ fn run_local_ccd(
         None
     };
     d.set_item("e_corr_exact", e_exact)?;
+    d.set_item("integral_direct", direct.is_some())?;
     let certificate_data = ferric_cc::certificate::local_ccd_certificate(
         &reference,
         aux,

@@ -8986,6 +8986,10 @@ def run_ccd(
     fock_screen: bool | None = None,
     lambda_boys: float | None = None,
     localization: str | None = None,
+    integral_direct: bool | None = None,
+    aux_radius: float | None = None,
+    virt_radius: float | None = None,
+    ao_tail: float | None = None,
 ) -> CcResult:
     """Coupled-cluster doubles (CCD).
 
@@ -8993,7 +8997,10 @@ def run_ccd(
     local MP2's pattern (book section "Local CCD on an amplitude
     threshold"); ``eps=0`` is canonical CCD. ``switch_ratio``,
     ``fock_screen``, ``lambda_boys``, ``localization`` and
-    ``compute_reference`` as in ``run_linlccd``.
+    ``compute_reference`` as in ``run_linlccd``. ``integral_direct=True``
+    never forms the global 3-index tensors: each pair's integrals are fitted
+    within ``aux_radius`` (Bohr) and the maps of direct local MP2
+    (``virt_radius``, ``ao_tail``) apply.
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.

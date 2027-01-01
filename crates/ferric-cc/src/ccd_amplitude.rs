@@ -46,10 +46,13 @@ use ferric_mo::mo_transform::whitened_oo_vv;
 use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
 use ferric_mp2::ladders::{apply_ladders_into, PpSource};
 use ferric_mp2::lmp2_amplitude::{
-    assemble_basis, assemble_ragged_direct_aux, checked_vvhv, linear_energy, whiten_b,
-    AmplitudeLmp2Config, FOCK_SCREEN_KAPPA_DEFAULT,
+    assemble_basis, assemble_ragged_direct_aux, checked_vvhv, linear_energy,
+    localized_spaces_lambda, whiten_b, AmplitudeLmp2Config, FOCK_SCREEN_KAPPA_DEFAULT,
 };
-use ferric_mp2::lmp2_direct::OoGram;
+use ferric_mp2::lmp2_direct::{
+    assemble_boo_direct, assemble_ccd_fitted_direct, assemble_ragged_direct_local_screened,
+    DirectConfig, OoGram,
+};
 use ferric_mp2::local_memory::LocalShapes;
 use ferric_mp2::pair_product::{check_system, PairProduct, Parity};
 use ferric_mp2::ragged::{
@@ -146,6 +149,27 @@ pub fn amplitude_ccd_on(
     )
 }
 
+/// [`amplitude_ccd_direct`] on the system `aux` was prepared on.
+pub fn amplitude_ccd_direct_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    cfg: &AmplitudeCcdConfig,
+    dcfg: &DirectConfig,
+) -> Result<AmplitudeCcdResult, FerricError> {
+    let sys = aux.system();
+    aux.check_restricted_reference(rhf)?;
+    amplitude_ccd_direct(
+        sys.mol(),
+        sys.basis(),
+        sys.basis_set(),
+        aux.basis(),
+        sys.op(),
+        rhf,
+        cfg,
+        dcfg,
+    )
+}
+
 /// Amplitude-threshold CCD of a closed-shell Hartree-Fock reference.
 ///
 /// # Errors
@@ -210,21 +234,7 @@ pub fn amplitude_ccd(
         nv,
     };
     reserve_ladders(&mut plan, &shapes, LadderVariant::Full);
-    let domains: usize = rg
-        .ordered()
-        .iter()
-        .map(|r| rg.pairs[r.p].da.len().pow(2))
-        .sum();
-    plan.reserve(
-        "V, J, the intermediates and the DIIS history on the pair domains",
-        domains.saturating_mul(14 + 2 * cfg.diis),
-        Lifetime::Resident,
-    );
-    plan.reserve(
-        "dressed hole-hole coefficient (no^4)",
-        no.saturating_pow(4).saturating_mul(2),
-        Lifetime::Resident,
-    );
+    reserve_solve(&mut plan, &rg, no, cfg.diis);
     plan.reserve(
         "whitened B (P|ia), for V on the pair domains",
         naux.saturating_mul(no).saturating_mul(nv).saturating_mul(2),
@@ -241,8 +251,16 @@ pub fn amplitude_ccd(
     let bvv_t = bvv_t.ok_or_else(|| FerricError::General("amplitude CCD: no Bvv block".into()))?;
     // V on the whole pair domains: the pair blocks hold it on the pattern only.
     let bov_t = whiten_b(&lb.v2c, &lb.b_flat, op)?;
+    let (v, j) = global_blocks(&rg, &boo_t, &bvv_t, &bov_t, (no, nv));
+    drop(bov_t);
+    let integrals = Integrals {
+        oo_g: boo_t.t().dot(&boo_t),
+        v,
+        j,
+        pp: PpSource::GlobalWhitened { bvv_t: &bvv_t, nv },
+    };
 
-    let problem = Problem::new(&rg, &lb.f_oo, &bvv_t, (&bov_t, &boo_t), (no, nv))?;
+    let problem = Problem::new(&rg, &lb.f_oo, integrals, (no, nv))?;
     let (t, iterations, relres) = problem.solve(cfg)?;
     let e_corr = linear_energy(&rg, &t);
     Ok(AmplitudeCcdResult {
@@ -255,12 +273,170 @@ pub fn amplitude_ccd(
     })
 }
 
+/// `(ia|jb)` and `(ij|ab)` of every stored pair on its domain, from the
+/// whitened factors.
+fn global_blocks(
+    rg: &Ragged,
+    boo_t: &Array2<f64>,
+    bvv_t: &Array2<f64>,
+    bov_t: &Array2<f64>,
+    (no, nv): (usize, usize),
+) -> (Vec<Array2<f64>>, Vec<Array2<f64>>) {
+    let one = |pb: &PairBlock| {
+        let d = &pb.da;
+        let ov = |i: usize| {
+            let columns: Vec<usize> = d.iter().map(|&a| i * nv + a).collect();
+            bov_t.select(Axis(1), &columns)
+        };
+        let columns: Vec<usize> = d
+            .iter()
+            .flat_map(|&a| d.iter().map(move |&b| a * nv + b))
+            .collect();
+        let j = bvv_t
+            .select(Axis(1), &columns)
+            .t()
+            .dot(&boo_t.column(pb.i * no + pb.j));
+        let j = Array2::from_shape_fn((d.len(), d.len()), |(a, b)| j[a * d.len() + b]);
+        (ov(pb.i).t().dot(&ov(pb.j)), j)
+    };
+    rg.pairs.par_iter().map(one).unzip()
+}
+
+/// The integrals the iteration reads, from the global RI or from pair fits.
+struct Integrals<'a> {
+    /// `(ik|jl)`, rows `(i,k)`, columns `(j,l)`.
+    oo_g: Array2<f64>,
+    /// `(ia|jb)` and `(ij|ab)` of each stored pair, on all of its domain.
+    v: Vec<Array2<f64>>,
+    j: Vec<Array2<f64>>,
+    pp: PpSource<'a>,
+}
+
+/// Integral-direct [`amplitude_ccd`]: the global `(P|ia)`, `(P|ab)` and AO
+/// 3-index tensors are never formed. The pattern and the driver come from the
+/// per-occupied strips of direct local MP2, `(ik|jl)` from the direct
+/// occupied pass, and each pair's `(ia|jb)`, `(ij|ab)` and `(ac|bd)` from a fit
+/// in its aux domain ([`assemble_ccd_fitted_direct`]). The fit is a second
+/// approximation, set by `dcfg`.
+///
+/// # Errors
+///
+/// As [`amplitude_ccd`].
+#[allow(clippy::too_many_arguments)]
+pub fn amplitude_ccd_direct(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    obs_bs: &BasisSet,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    rhf: &ScfResult,
+    cfg: &AmplitudeCcdConfig,
+    dcfg: &DirectConfig,
+) -> Result<AmplitudeCcdResult, FerricError> {
+    crate::helpers::require_hf_reference(rhf, "local CCD (run solve_rhf)")?;
+    crate::helpers::require_converged_reference(rhf)?;
+    let cut = Cutoff {
+        eps: cfg.eps,
+        ratio: cfg.switch_ratio,
+    };
+    cut.validate("amplitude CCD")?;
+    let (vvhv, _) = checked_vvhv(mol, obs, obs_bs, rhf, "ccd_amplitude(direct)")?;
+    let spec = ferric_mo::boys::LambdaBoysSpec {
+        scheme: cfg.localization,
+        ..(cfg.lambda_boys, cfg.lambda_boys_solver).into()
+    };
+    let spaces = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, &vvhv, spec)?;
+    let (no, nv) = (spaces.no, spaces.nv);
+    let (rg, ..) = assemble_ragged_direct_local_screened(
+        mol,
+        obs,
+        dfbs,
+        op,
+        &spaces,
+        cut,
+        1.0,
+        None,
+        dcfg,
+        cfg.fock_screen,
+        cfg.memory_budget_bytes,
+    )?;
+
+    let naux = dfbs.nbasis();
+    let mut plan = MemoryPlan::resolve(
+        cfg.memory_budget_bytes,
+        format!("direct amplitude CCD (no={no}, nv={nv}, naux={naux})"),
+    );
+    reserve_solve(&mut plan, &rg, no, cfg.diis);
+    plan.reserve(
+        "particle-particle factors of the pair fits",
+        rg.pairs
+            .iter()
+            .map(|pb| 2 * pb.da.len().pow(2) * naux)
+            .sum(),
+        Lifetime::Resident,
+    );
+    if let Some(pool) = ferric_core::memory::pool::global() {
+        plan = plan.with_pool(&pool);
+    }
+    let _charge = plan.commit()?;
+
+    let dcfg = dcfg.under(cut);
+    let oo = assemble_boo_direct(obs, dfbs, op, &spaces, cut.floor(), None, &dcfg)?;
+    let oo_g = Array2::from_shape_fn((no * no, no * no), |(ik, jl)| {
+        oo.coeff(ik / no, ik % no, jl / no, jl % no)
+    });
+    let fitted = assemble_ccd_fitted_direct(mol, obs, dfbs, op, &spaces, &rg, &dcfg)?;
+    let mut factors = Vec::with_capacity(fitted.len());
+    let (mut v, mut j) = (Vec::new(), Vec::new());
+    for pair in fitted {
+        v.push(pair.v);
+        j.push(pair.j);
+        factors.push(pair.pp);
+    }
+    let integrals = Integrals {
+        oo_g,
+        v,
+        j,
+        pp: PpSource::Fitted(&factors),
+    };
+    let problem = Problem::new(&rg, &spaces.f_oo, integrals, (no, nv))?;
+    let (t, iterations, relres) = problem.solve(cfg)?;
+    let e_corr = linear_energy(&rg, &t);
+    Ok(AmplitudeCcdResult {
+        e_corr,
+        e_total: rhf.energy + e_corr,
+        keep_fraction: kept_fraction(&rg, no, nv),
+        iterations,
+        relres,
+        lambda_boys: spaces.lambda_boys,
+    })
+}
+
+/// The blocks on the pair domains and the dressed `(ik|jl)`.
+fn reserve_solve(plan: &mut MemoryPlan, rg: &Ragged, no: usize, diis: usize) {
+    let domains: usize = rg
+        .ordered()
+        .iter()
+        .map(|r| rg.pairs[r.p].da.len().pow(2))
+        .sum();
+    plan.reserve(
+        "V, J, the intermediates and the DIIS history on the pair domains",
+        domains.saturating_mul(14 + 2 * diis),
+        Lifetime::Resident,
+    );
+    plan.reserve(
+        "dressed hole-hole coefficient (no^4)",
+        no.saturating_pow(4).saturating_mul(2),
+        Lifetime::Resident,
+    );
+}
+
 /// The constant data of the amplitude iteration. `ordered` lists every ordered
 /// pair; the `*_o` vectors hold one block per entry of it.
 struct Problem<'a> {
     rg: &'a Ragged,
     f_oo: &'a Array2<f64>,
-    bvv_t: &'a Array2<f64>,
+    pp: PpSource<'a>,
     no: usize,
     nv: usize,
     ordered: Vec<PairRef>,
@@ -280,8 +456,7 @@ impl<'a> Problem<'a> {
     fn new(
         rg: &'a Ragged,
         f_oo: &'a Array2<f64>,
-        bvv_t: &'a Array2<f64>,
-        (bov_t, boo_t): (&Array2<f64>, &Array2<f64>),
+        integrals: Integrals<'a>,
         (no, nv): (usize, usize),
     ) -> Result<Self, FerricError> {
         check_system(rg, f_oo)?;
@@ -296,10 +471,11 @@ impl<'a> Problem<'a> {
             at[r.i * no + r.j] = Some(o);
         }
         let weights: Vec<Vec<f64>> = rg.pairs.iter().map(PairBlock::virtual_weights).collect();
+        let Integrals { oo_g, v, j, pp } = integrals;
         let mut this = Problem {
             rg,
             f_oo,
-            bvv_t,
+            pp,
             no,
             nv,
             ordered,
@@ -308,41 +484,14 @@ impl<'a> Problem<'a> {
             v_o: Vec::new(),
             vx_o: Vec::new(),
             j_o: Vec::new(),
-            // rows (i,k), columns (j,l): (ik|jl)
-            oo_g: boo_t.t().dot(boo_t),
+            oo_g,
         };
-        let v_o = this
-            .ordered
-            .par_iter()
-            .map(|r| {
-                let d = &rg.pairs[r.p].da;
-                let b = |i: usize| {
-                    let columns: Vec<usize> = d.iter().map(|&a| i * nv + a).collect();
-                    bov_t.select(Axis(1), &columns)
-                };
-                b(r.i).t().dot(&b(r.j))
-            })
-            .collect();
-        let v_o = this.weighted(v_o);
-        let j_o = this
-            .ordered
-            .par_iter()
-            .map(|r| {
-                let d = &rg.pairs[r.p].da;
-                let columns: Vec<usize> = d
-                    .iter()
-                    .flat_map(|&a| d.iter().map(move |&b| a * nv + b))
-                    .collect();
-                let j = bvv_t
-                    .select(Axis(1), &columns)
-                    .t()
-                    .dot(&boo_t.column(r.i * no + r.j));
-                Array2::from_shape_fn((d.len(), d.len()), |(a, b)| j[a * d.len() + b])
-            })
-            .collect();
-        this.j_o = this.weighted(j_o);
-        this.vx_o = v_o.iter().map(|v| v.t().to_owned()).collect();
-        this.v_o = v_o;
+        let on_ordered = |x: &[Array2<f64>]| -> Vec<Array2<f64>> {
+            rg.ordered().iter().map(|r| r.owned(&x[r.p])).collect()
+        };
+        this.v_o = this.weighted(on_ordered(&v));
+        this.j_o = this.weighted(on_ordered(&j));
+        this.vx_o = this.v_o.iter().map(|v| v.t().to_owned()).collect();
         Ok(this)
     }
 
@@ -477,11 +626,7 @@ impl<'a> Problem<'a> {
         fock.apply_from(t, 0, &mut r, &mut flops);
         let t_o: Vec<Array2<f64>> = self.ordered.iter().map(|o| o.owned(&t[o.p])).collect();
         let oo = OoGram::dense(self.dressed_oo(&t_o), self.no);
-        let pp = PpSource::GlobalWhitened {
-            bvv_t: self.bvv_t,
-            nv: self.nv,
-        };
-        apply_ladders_into(rg, t, Some(&oo), &pp, 0, &mut r, &mut flops);
+        apply_ladders_into(rg, t, Some(&oo), &self.pp, 0, &mut r, &mut flops);
         self.add_ring(&t_o, &mut r);
         for (r, pb) in r.iter_mut().zip(&rg.pairs) {
             *r += &pb.j_blk;
