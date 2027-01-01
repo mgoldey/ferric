@@ -545,9 +545,8 @@ fn pp_fitted_domain_gutted_is_loud() {
     )
     .unwrap();
     let mut dmax = 0.0f64;
-    for (b, g) in base.iter().zip(&gutted) {
-        let mb = b.a_rows.dot(&b.gb);
-        let mg = g.a_rows.dot(&g.gb);
+    for p in 0..rg.pairs.len() {
+        let (mb, mg) = (base.block(p), gutted.block(p));
         for (x, y) in mb.iter().zip(mg.iter()) {
             dmax = dmax.max((x - y).abs());
         }
@@ -631,4 +630,102 @@ fn the_strips_of_the_occupied_gate_follow_the_budget() {
     assert!((e - want).abs() < 1e-10, "{e} {want}");
     let said = said.expect("not recorded");
     assert!(said.contains("its strips in memory"), "{said}");
+}
+
+/// SHARED pp FACTOR ANCHOR: the pp ladder applied from the per-domain half
+/// factors equals (i) the one applied from the global whitened `B_vv` when the
+/// domain is the whole aux basis, and (ii) at a finite radius, pair by pair,
+/// the ladder of that pair fitted alone.
+#[test]
+fn the_shared_pp_factors_apply_the_ladder_of_each_pair() {
+    use ferric_mp2::ladders::{apply_ladders_into, PpSource};
+    use ferric_mp2::lmp2_direct::{assemble_pp_fitted_direct, assemble_ragged_direct_local};
+    let su = setup("alkane_4.xyz");
+    let vvhv = build_vvhv(&su.mol, &su.obs, &su.obs_bs, &su.rhf).unwrap();
+    let spaces = localized_spaces(&su.mol, &su.obs, &su.rhf, 4, &vvhv).unwrap();
+    let op = Operator::coulomb();
+    let (rg, _, _) = assemble_ragged_direct_local(
+        &su.mol,
+        &su.obs,
+        &su.dfbs,
+        op,
+        &spaces,
+        1e-3,
+        1.0,
+        None,
+        &trivial_maps(),
+    )
+    .unwrap();
+    let fit = |rg: &ferric_mp2::ragged::Ragged, radius| {
+        let maps = DirectConfig {
+            aux_radius_bohr: radius,
+            ..trivial_maps()
+        };
+        assemble_pp_fitted_direct(&su.mol, &su.obs, &su.dfbs, op, &spaces, rg, &maps).unwrap()
+    };
+    let t: Vec<_> = rg
+        .pairs
+        .iter()
+        .map(|pb| {
+            ndarray::Array2::from_shape_fn((pb.da.len(), pb.db.len()), |(a, b)| {
+                ((7 * pb.da[a] + 3 * pb.db[b] + pb.i + pb.j) as f64).sin()
+            })
+        })
+        .collect();
+    let apply = |pp: &PpSource<'_>| {
+        let mut r: Vec<_> = t.iter().map(|t| ndarray::Array2::zeros(t.dim())).collect();
+        apply_ladders_into(&rg, &t, None, pp, 0, &mut r, &mut 0);
+        r
+    };
+    let far = |x: &[ndarray::Array2<f64>], y: &[ndarray::Array2<f64>]| {
+        x.iter()
+            .zip(y)
+            .flat_map(|(x, y)| x.iter().zip(y).map(|(x, y)| (x - y).abs()))
+            .fold(0.0, f64::max)
+    };
+
+    let eri3 = ferric_integrals::threeindex::eri3_tensor(op, &su.obs, &su.dfbs).unwrap();
+    let (naux, nv) = (su.dfbs.nbasis(), spaces.nv);
+    let mut bvv = ndarray::Array2::zeros((naux, nv * nv));
+    for p in 0..naux {
+        let ao = eri3.index_axis(ndarray::Axis(0), p);
+        let mo = spaces.c_vloc.t().dot(&ao).dot(&spaces.c_vloc);
+        bvv.row_mut(p)
+            .assign(&ndarray::Array1::from_iter(mo.iter().copied()));
+    }
+    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, &su.dfbs).unwrap();
+    let bvv = metric_inverse_sqrt(&v2c, op).unwrap().dot(&bvv);
+    let global = apply(&PpSource::GlobalWhitened { bvv_t: &bvv, nv });
+    let full = fit(&rg, 1e6);
+    let d_global = far(&apply(&PpSource::Fitted(&full)), &global);
+
+    let radius = 4.0;
+    let shared = fit(&rg, radius);
+    let together = apply(&PpSource::Fitted(&shared));
+    let domains: std::collections::BTreeSet<usize> =
+        (0..rg.pairs.len()).map(|p| shared.aux_len(p)).collect();
+    let mut d_alone = 0.0f64;
+    for (p, pb) in rg.pairs.iter().enumerate() {
+        let mut one = rg.clone();
+        one.pairs = vec![pb.clone()];
+        let alone = fit(&one, radius);
+        let diff = &shared.block(p) - &alone.block(0);
+        d_alone = diff.iter().fold(d_alone, |m, x| m.max(x.abs()));
+    }
+    let scale = global
+        .iter()
+        .flatten()
+        .fold(0.0, |m: f64, x| m.max(x.abs()));
+    eprintln!(
+        "SHARED pp C4: vs global B_vv {d_global:.2e}, vs pair alone {d_alone:.2e}, \
+         scale {scale:.2e}, domain sizes {domains:?}, bytes {}",
+        shared.heap_bytes()
+    );
+    assert!(scale > 1e-2 && together.len() == rg.pairs.len());
+    assert!(
+        domains.len() > 1,
+        "one domain only: the groups are untested"
+    );
+    assert!(d_global < 1e-9, "shared factors vs global: {d_global:.2e}");
+    assert!(d_alone < 1e-10, "shared vs pair alone: {d_alone:.2e}");
 }

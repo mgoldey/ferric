@@ -524,7 +524,8 @@ pub fn amplitude_linlccd_direct_on(
 /// block via the occ-occ direct pass ([`assemble_boo_direct`] — full aux
 /// rows + GLOBAL whitening, so the hh matvec stays the exact Gram the
 /// proof-notebook license requires). `Full` adds the pp ladder as
-/// per-pair domain-FITTED factors ([`assemble_pp_fitted_direct`]) — that
+/// domain-FITTED factors, one per pair aux domain
+/// ([`assemble_pp_fitted_direct`]) — that
 /// block's SPD contract is the MEASURED one from the Phase-1 prototype
 /// (scripts/queue/proto_linlccd_pp_psd.py),
 /// not a Gram identity: re-run the measurement before extending it to new
@@ -589,10 +590,10 @@ pub fn amplitude_linlccd_direct_with_virtuals(
             &dcfg.under(cut),
         )?)
     };
-    // Full tier: per-pair domain-FITTED pp factors — ported on the
+    // Full tier: domain-FITTED pp factors — ported on the
     // strength of the Phase-1 PSD measurement
     // (scripts/queue/proto_linlccd_pp_psd.py); see PpFitted's doc for the license.
-    let pp_factors: Option<Vec<PpFitted>> = if variant.needs_vvvv_pub() {
+    let pp_factors: Option<PpFitted> = if variant.needs_vvvv_pub() {
         Some(assemble_pp_fitted_direct(
             mol,
             obs,

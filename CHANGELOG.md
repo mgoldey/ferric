@@ -21,8 +21,10 @@ the files only.
   Python `run_ccd(local='amplitude-threshold', eps=...)`), in core and
   integral-direct. Not available from the command line.
 - Python `run_drpa`, `run_linlccd` and `run_ccd` can take the integral-direct
-  local route, with stage timings. The direct LinLCCD and CCD routes keep a
-  fitted factor for every occupied pair without checking the memory budget.
+  local route, with stage timings. The direct LinLCCD and CCD routes keep one
+  fitted particle-particle factor for all the pairs with the same auxiliary
+  domain. Direct CCD counts it against the memory budget before building it;
+  direct LinLCCD does not check it.
 - `LocalPairs.ring_product` in Python, and `scripts/local_scaling.py` for
   time, memory and error sweeps over methods, localization schemes and `eps`.
 

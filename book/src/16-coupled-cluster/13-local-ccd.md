@@ -168,7 +168,18 @@ local MP2, $(ik|jl)$ from a pass over the occupied orbitals, and each pair's
 $(ia|jb)$, $(ij|ab)$ and $(ac|bd)$ from one fit in the auxiliary functions
 within a radius of its two occupied orbitals. This fit is a further
 approximation; it goes to the global RI as the radius grows.
-`ferric-cc/src/ccd_amplitude.rs::{amplitude_ccd_direct_on}`.
+
+The ladder block is not stored. With $V_{DD} = LL^{\mathsf T}$ over the auxiliary
+functions $D$ of the fit,
+
+$$ (ac|bd) \approx \sum_R B^R_{ac} B^R_{bd}, \qquad B^R_{ac} = \sum_{P \in D} (L^{-1})_{RP}\,(P|ac). $$
+
+$B$ depends on a pair only through $D$, so it is kept once for all pairs with
+the same $D$, one row per unordered couple $\{a,c\}$ that one of them reads.
+A pair holds the row numbers of its couples and gathers them each time the
+ladder is applied. Local LinLCCD's direct route stores its ladder the same way.
+`ferric-cc/src/ccd_amplitude.rs::{amplitude_ccd_direct_on}`,
+`ferric-mp2/src/lmp2_direct.rs::{PpFitted}`.
 
 ## What is proven and what is not {#local-ccd-proven}
 

@@ -51,7 +51,7 @@ use ferric_mp2::lmp2_amplitude::{
 };
 use ferric_mp2::lmp2_direct::{
     assemble_boo_direct, assemble_ccd_fitted_direct, assemble_ragged_direct_local_screened,
-    DirectConfig, OoGram,
+    pp_fitted_bytes, DirectConfig, OoGram,
 };
 use ferric_mp2::local_memory::LocalShapes;
 use ferric_mp2::pair_product::{check_system, PairProduct, Parity};
@@ -349,33 +349,30 @@ pub fn amplitude_ccd_direct_on(
         format!("direct amplitude CCD (no={no}, nv={nv}, naux={naux})"),
     );
     reserve_solve(&mut plan, &rg, no, cfg.diis);
+    let dcfg = dcfg.under(cut);
+    let (stored, gathered) = pp_fitted_bytes(mol, dfbs, &spaces, &rg, &dcfg);
     plan.reserve(
         "particle-particle factors of the pair fits",
-        rg.pairs
-            .iter()
-            .map(|pb| 2 * pb.da.len().pow(2) * naux)
-            .sum(),
+        stored.div_ceil(8),
         Lifetime::Resident,
+    );
+    plan.reserve_per_worker(
+        "particle-particle rows of one pair",
+        gathered.div_ceil(8),
+        rayon::current_num_threads(),
     );
     if let Some(pool) = ferric_core::memory::pool::global() {
         plan = plan.with_pool(&pool);
     }
     let _charge = plan.commit()?;
 
-    let dcfg = dcfg.under(cut);
     let gate = cfg.pair_gate_cal;
     let oo = assemble_boo_direct(obs, dfbs, op, &spaces, cut.floor(), gate, &dcfg)?;
     let oo_g = Array2::from_shape_fn((no * no, no * no), |(ik, jl)| {
         oo.coeff(ik / no, ik % no, jl / no, jl % no)
     });
-    let fitted = assemble_ccd_fitted_direct(mol, obs, dfbs, op, &spaces, &rg, &dcfg)?;
-    let mut factors = Vec::with_capacity(fitted.len());
-    let (mut v, mut j) = (Vec::new(), Vec::new());
-    for pair in fitted {
-        v.push(pair.v);
-        j.push(pair.j);
-        factors.push(pair.pp);
-    }
+    let (fitted, factors) = assemble_ccd_fitted_direct(mol, obs, dfbs, op, &spaces, &rg, &dcfg)?;
+    let (v, j) = fitted.into_iter().map(|pair| (pair.v, pair.j)).unzip();
     let integrals = Integrals {
         oo_g,
         v,

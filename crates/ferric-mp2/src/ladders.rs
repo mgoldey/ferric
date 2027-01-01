@@ -35,9 +35,10 @@ pub enum PpSource<'a> {
         /// Number of localized virtuals.
         nv: usize,
     },
-    /// Integral-direct per-pair domain-FITTED factors — the PSD contract
-    /// here is the MEASURED one (see [`PpFitted`]'s doc for the license).
-    Fitted(&'a [PpFitted]),
+    /// Integral-direct domain-FITTED factors, one per pair aux domain — the
+    /// PSD contract here is the MEASURED one (see [`PpFitted`]'s doc for the
+    /// license).
+    Fitted(&'a PpFitted),
 }
 
 /// pp block application shared by both pp sources: given the pair's block
@@ -59,10 +60,10 @@ fn apply_pp_block(rp: &mut Array2<f64>, m: &Array2<f64>, nda: usize, ndb: usize,
 impl PpSource<'_> {
     /// Bytes of the factors behind the source.
     pub fn heap_bytes(&self) -> usize {
-        8 * match self {
+        match self {
             PpSource::None => 0,
-            PpSource::GlobalWhitened { bvv_t, .. } => bvv_t.len(),
-            PpSource::Fitted(f) => f.iter().map(|f| f.a_rows.len() + f.gb.len()).sum(),
+            PpSource::GlobalWhitened { bvv_t, .. } => 8 * bvv_t.len(),
+            PpSource::Fitted(f) => f.heap_bytes(),
         }
     }
 }
@@ -134,9 +135,8 @@ pub fn apply_ladders_into(
                 }
                 PpSource::Fitted(factors) => {
                     let (nda, ndb) = (pb.da.len(), pb.db.len());
-                    let f = &factors[p];
-                    let m = f.a_rows.dot(&f.gb); // rows (a,c), cols (b,d)
-                    fl += (nda * nda * ndb * ndb * f.gb.nrows()) as u64;
+                    let m = factors.block(p); // rows (a,c), cols (b,d)
+                    fl += (nda * nda * ndb * ndb * factors.aux_len(p)) as u64;
                     apply_pp_block(&mut rp, &m, nda, ndb, &t[p]);
                 }
             }
