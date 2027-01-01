@@ -8,11 +8,9 @@ use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
-use ferric_integrals::oneelectron::{dipole, overlap};
 use ferric_integrals::operator::Operator;
-use ferric_mp2::dlpno_localized::{
-    localize_occupied_boys_blocks, localized_occupied_fock, rotate_b_ov_occupied,
-};
+use ferric_mo::localize::{localize_blocks, Scheme, Settings, System};
+use ferric_mp2::dlpno_localized::{localized_occupied_fock, rotate_b_ov_occupied};
 use ferric_mp2::rimp2::{ri_mp2_spin_components, RiMp2Config};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -37,7 +35,8 @@ pub struct LocFixture {
 pub fn load(xyz: &str, obs_name: &str, aux_name: &str, frozen_core: bool) -> LocFixture {
     let mol = Molecule::load_xyz(xyz).unwrap_or_else(|e| panic!("load {xyz}: {e}"));
     let ctx = ParallelContext::new();
-    let obs = PreparedBasis::new(&mol, &basis::bundled(obs_name).unwrap()).unwrap();
+    let obs_bs = basis::bundled(obs_name).unwrap();
+    let obs = PreparedBasis::new(&mol, &obs_bs).unwrap();
     let dfbs = PreparedBasis::new(&mol, &basis::bundled(aux_name).unwrap()).unwrap();
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
@@ -59,15 +58,23 @@ pub fn load(xyz: &str, obs_name: &str, aux_name: &str, frozen_core: bool) -> Loc
     let eps = rhf.eps_r().to_vec();
     let c = rhf.mos_r();
     let c_occ = c.slice(s![.., fc..nocc_total]).to_owned();
-    let dip = dipole(&obs, [0.0, 0.0, 0.0]).unwrap();
     #[allow(clippy::single_range_in_vec_init)]
     let blocks: Vec<std::ops::Range<usize>> = if frozen_core || ncore == 0 {
         vec![0..nocc]
     } else {
         vec![0..ncore, ncore..nocc]
     };
-    let (u, centers) =
-        localize_occupied_boys_blocks(&c_occ, &overlap(&obs), &dip, &blocks).unwrap();
+    let sys = System {
+        mol: &mol,
+        obs: &obs,
+        obs_bs: &obs_bs,
+    };
+    let settings = Settings {
+        max_sweeps: 400,
+        ..Settings::default()
+    };
+    let boys = localize_blocks(&sys, Scheme::FosterBoys, &c_occ, &blocks, None, &settings).unwrap();
+    let (u, centers) = (boys.u, boys.centers);
     let eps_occ = eps[fc..nocc_total].to_vec();
     let b_loc = rotate_b_ov_occupied(&b_ov, &u, nocc, nvir).unwrap();
     let f_loc = localized_occupied_fock(&eps_occ, &u);

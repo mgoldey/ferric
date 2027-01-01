@@ -46,6 +46,28 @@ CASES = [
         ],
     ),
     (
+        "orbital_localization_sympy.py",
+        10,
+        [
+            ("b += w * 2 * d * q", "b += w * d * q", "FAIL [C1]"),
+            (
+                "4 * q * (qii**3 - qjj**3)",
+                "4 * q * (qii**3 + qjj**3)",
+                "FAIL [C2]",
+            ),
+            (
+                "6 * (qii**2 + qjj**2) * q**2",
+                "2 * (qii**2 + qjj**2) * q**2",
+                "FAIL [C3]",
+            ),
+            (
+                "a_iao = p12 + 2 * otp - op - tp",
+                "a_iao = p12 + otp - op",
+                "FAIL [C4]",
+            ),
+        ],
+    ),
+    (
         "omega_ri_sympy.py",
         10,
         [

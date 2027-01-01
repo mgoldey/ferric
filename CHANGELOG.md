@@ -21,6 +21,21 @@ the files only.
   the CCSD Lambda equations and the left eigenvectors of the closed-shell singlet roots, and reports
   `oscillator_strengths` (length gauge), `transition_dipoles` (`<0|r|n>`), `transition_dipoles_left`
   (`<n|r|0>`), the left vectors and the unrelaxed CCSD ground-state dipole.
+- **One home for orbital localization, with five schemes** (`ferric_mo::localize`, Python
+  `ferric.localize`): Foster-Boys, Pipek-Mezey (Mulliken or Löwdin), intrinsic bond orbitals,
+  Edmiston-Ruedenberg and Cholesky. λ-Boys, the periodic Berghold localization and local MP2's screened
+  virtual Boys use the same Jacobi sweep. Only Foster-Boys tests for a saddle point, and only when its sweeps
+  stall and the Newton stage takes over; a result the sweeps converge on is not tested. IBO builds its
+  intrinsic atomic orbitals from STO-3G, not MINAO.
+- **The occupied localization of the local methods is a setting**: `[local] localization`
+  (Python `localization=`) takes `boys` (the default, unchanged), `pipek-mezey`,
+  `pipek-mezey-lowdin`, `ibo` or `cholesky` for local MP2, dRPA, LinLCCD and OP-MP3, and
+  `ferric.LocalizedSpaces(c_occ=...)` takes your own orbitals. `lambda_boys` belongs to Boys.
+  The errors at a finite `eps` were measured with the default only.
+- Python also gains `ferric.jacobi_localize`, `ferric.intrinsic_atomic_orbitals` and
+  `ferric.write_orbital_cubes`, and `ferric.viz` draws orbitals in Jupyter (`view_orbitals`,
+  `show_orbitals`, `plot_orbital_slices`, `orbital_table`, `orbital_labels`). The notebook is
+  `examples/notebooks/07_orbital_localization.ipynb`.
 - **CC2 ground-state energies.** `method.kind = "cc2"` and `run_cc2`: closed-shell RI-CC2 at
   RI-MP2's cost per iteration, with the doubles never stored. The correlation energies of H2O, OH⁻ and N2 /
   cc-pVDZ match Psi4's exact-integral CC2 to 2.9e-6 Ha with def2-QZVPP-RIFIT.

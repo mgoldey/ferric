@@ -3011,6 +3011,7 @@ fn lmp2_local_json_with_vs(
         }
         let lb = &r.lambda_boys;
         for (k, v) in [
+            ("localization", serde_json::json!(lb.localization.name())),
             ("lambda_boys", serde_json::json!(lb.lambda)),
             ("lambda_boys_sweeps", serde_json::json!(lb.sweeps)),
             (
@@ -3031,12 +3032,21 @@ fn lmp2_local_json_with_vs(
     j
 }
 
+/// The log's name for occupieds localized without the λ-Boys weight.
+fn unweighted_localization(scheme: ferric_mo::localize::OccupiedScheme) -> String {
+    if scheme == Default::default() {
+        "Boys (lambda_boys = 0)".to_string()
+    } else {
+        format!("{} (localization)", scheme.name())
+    }
+}
+
 /// The printout's occupied-localization line: plain Boys at λ = 0, else λ,
 /// Jacobi sweeps, Newton iterations, final gradient, last Newton step and
 /// wall time of the λ-Boys stage.
 fn lambda_boys_line(lb: &ferric_mo::boys::LambdaBoysReport) -> String {
     if lb.lambda == 0.0 {
-        "Boys (lambda_boys = 0)".to_string()
+        unweighted_localization(lb.localization)
     } else {
         format!(
             "lambda-Boys, lambda_boys = {} ({} sweeps + {} Newton, max |grad| {:.1e}, \
@@ -4385,6 +4395,7 @@ fn run_rs_mp2_rpa(
                 switch_ratio: m.switch_ratio,
                 fock_screen: m.fock_screen,
                 lambda_boys: m.lambda_boys,
+                localization: m.localization,
                 cg_energy_target: m.cg_energy_target,
                 ..ferric_mp2::local_operators::LocalEps::new(m.eps[0])
             };
@@ -5656,6 +5667,7 @@ fn local_linlccd(
             switch_ratio: m.switch_ratio,
             fock_screen: m.fock_screen,
             lambda_boys: m.lambda_boys,
+            localization: m.localization,
             frozen_core: cc.frozen_core,
             eri3_budget_bytes: cc.memory_budget_bytes,
             ..Default::default()
@@ -6226,6 +6238,7 @@ fn run_drpa(
         switch_ratio: model.switch_ratio,
         fock_screen: model.fock_screen,
         lambda_boys: model.lambda_boys,
+        localization: model.localization,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         eri3_budget_bytes: budget_bytes,
         compute_reference: model.reference,

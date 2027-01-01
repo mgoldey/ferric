@@ -35,9 +35,8 @@ use rayon::prelude::*;
 use ferric_integrals::oneelectron::{dipole, overlap, r2_moment};
 
 use crate::lmp2_amplitude::{
-    boys_error, build_vvhv_traced_dense, canonical_orth, cross_overlap_with_minimal_atoms,
-    hard_complement, solve_spd, warn_ranked_hard, HardSet, StageTimings, VvHv,
-    LMP2_BOYS_MAX_SWEEPS, RANKED_DEPENDENT,
+    boys_error, build_vvhv_traced_dense, canonical_orth, hard_complement, solve_spd,
+    warn_ranked_hard, HardSet, StageTimings, VvHv, LMP2_BOYS_MAX_SWEEPS, RANKED_DEPENDENT,
 };
 use crate::lmp2_certificate::CertValue;
 use crate::vvhv_bsr::{
@@ -45,6 +44,7 @@ use crate::vvhv_bsr::{
     TieRule,
 };
 use ferric_mo::boys::LAMBDA_BOYS_SOLVER;
+use ferric_mo::localize::jacobi::{sweep, SweepRules};
 
 /// Which VV-HV virtual-space build a local MP2 run uses.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -608,75 +608,24 @@ pub(crate) fn boys_screened(
     boys_tau: f64,
     max_iter: usize,
 ) -> (usize, u64, u64, bool) {
-    let n = c.ncols();
     let mut ct: Array2<f64> = c.t().as_standard_layout().into_owned();
+    let rules = SweepRules {
+        screen_tau: boys_tau,
+        ..ferric_mo::boys::BOYS_SWEEP
+    };
     let (mut evaluated, mut screened) = (0u64, 0u64);
     let mut converged = false;
     let mut iterations = 0;
-    'outer: for _sweep in 0..max_iter {
+    let [dx, dy, dz] = d;
+    let mut ops = [dx, dy, dz];
+    for _sweep in 0..max_iter {
         iterations += 1;
-        let mut max_theta: f64 = 0.0;
-        for i in 0..n {
-            for j in (i + 1)..n {
-                if boys_tau > 0.0 {
-                    let mut q2 = 0.0;
-                    let mut r2 = 0.0;
-                    for dm in d.iter() {
-                        q2 += dm[(i, j)] * dm[(i, j)];
-                        r2 += (dm[(i, i)] - dm[(j, j)]).powi(2);
-                    }
-                    if q2 < boys_tau * boys_tau * r2 {
-                        screened += 1;
-                        continue;
-                    }
-                }
-                evaluated += 1;
-                let mut big_a = 0.0_f64;
-                let mut big_b = 0.0_f64;
-                for dm in d.iter() {
-                    let da = dm[(i, i)] - dm[(j, j)];
-                    let oa = dm[(i, j)];
-                    big_a += da * da / 4.0 - oa * oa;
-                    big_b += oa * da;
-                }
-                let theta = f64::atan2(-big_b, big_a) / 4.0;
-                if theta.abs() > max_theta {
-                    max_theta = theta.abs();
-                }
-                if theta.abs() < 1e-12 {
-                    continue;
-                }
-                let cos_t = theta.cos();
-                let sin_t = theta.sin();
-                {
-                    let (mut ri, mut rj) =
-                        ct.multi_slice_mut((ndarray::s![i, ..], ndarray::s![j, ..]));
-                    for (x, y) in ri.iter_mut().zip(rj.iter_mut()) {
-                        let ci = *x;
-                        let cj = *y;
-                        *x = cos_t * ci - sin_t * cj;
-                        *y = sin_t * ci + cos_t * cj;
-                    }
-                }
-                for dm in d.iter_mut() {
-                    for p in 0..n {
-                        let dpi = dm[(p, i)];
-                        let dpj = dm[(p, j)];
-                        dm[(p, i)] = cos_t * dpi - sin_t * dpj;
-                        dm[(p, j)] = sin_t * dpi + cos_t * dpj;
-                    }
-                    for p in 0..n {
-                        let dip_val = dm[(i, p)];
-                        let djp = dm[(j, p)];
-                        dm[(i, p)] = cos_t * dip_val - sin_t * djp;
-                        dm[(j, p)] = sin_t * dip_val + cos_t * djp;
-                    }
-                }
-            }
-        }
-        if max_theta < 1e-8 {
+        let st = sweep(&mut ops, &[1.0; 3], &mut ct, &rules);
+        evaluated += st.evaluated;
+        screened += st.screened;
+        if st.max_angle < ferric_mo::boys::BOYS_ANGLE_TOL {
             converged = true;
-            break 'outer;
+            break;
         }
     }
     c.assign(&ct.t());
@@ -788,7 +737,9 @@ pub(crate) fn build_vvhv_local_with(
     stats.n_groups = ng;
     let a2a = obs.ao_to_atom();
     let aop = Partition::from_labels(&a2a.iter().map(|&a| atom_group[a]).collect::<Vec<_>>(), ng);
-    let (s_x, nmin, min_atom) = cross_overlap_with_minimal_atoms(mol, obs, obs_bs)?;
+    let min = ferric_mo::minimal_basis::cross_overlap_with_minimal(mol, obs, obs_bs)?;
+    let (s_x, min_atom) = (min.cross, min.atom);
+    let nmin = min_atom.len();
     let minp = Partition::from_labels(
         &min_atom.iter().map(|&a| atom_group[a]).collect::<Vec<_>>(),
         ng,

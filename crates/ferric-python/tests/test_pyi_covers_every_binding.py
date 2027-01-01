@@ -40,7 +40,14 @@ PYI = CRATE / "python" / "ferric" / "ferric.pyi"
 # NOT registered by the module (TypedDict return types, TypeAliases, Protocols,
 # TypeVars). Add a name here only if it has no runtime counterpart by design.
 STUB_ONLY: frozenset[str] = frozenset(
-    {"BuildInfo", "GpuDevice", "GpuStatus", "ScfProgressEvent"}
+    {
+        "BuildInfo",
+        "GpuDevice",
+        "GpuStatus",
+        "LocalizeOptions",
+        "OrbitalCubeOptions",
+        "ScfProgressEvent",
+    }
 )
 
 

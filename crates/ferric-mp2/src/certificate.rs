@@ -333,7 +333,11 @@ pub fn with_localization(
     maps: &LocalMaps,
     lb: &ferric_mo::boys::LambdaBoysReport,
 ) -> Certificate {
-    let mut c = c.with_approximation("local-maps", maps.to_string());
+    let mut text = maps.to_string();
+    if lb.localization != Default::default() {
+        text = format!("{text}, localization = {}", lb.localization.name());
+    }
+    let mut c = c.with_approximation("local-maps", text);
     c.extend_warnings(lb.warnings());
     c
 }
