@@ -106,17 +106,6 @@ check_stability = false                # diagnostic orbital-Hessian check of the
 # reference_file = "water.ref"  # read the reference SCF from this file when it exists, else solve it and save it there; unset: the reference SCF is solved and not saved
 # ladder: [[scf.ladder]] convergence-ladder rungs; not read here: rhf and ksdft only
 
-[dft]
-grid_prune = "nwchem-radial"  # none | nwchem | nwchem-radial | defgrid1..3
-grid_radial = 75              # radial points per atom
-grid_angular = 302            # Lebedev order
-grid_partition = "ssf"        # ssf | becke
-grid_weight_cut = 1e-14       # drop grid points with |weight| below this; 0 = off
-# functional = "PBE"  # XC functional name (LDA, PBE, B3LYP, ...) or libxc name; unset: Hartree-Fock; a functional makes it Kohn-Sham
-# lambda: wB97X-L-V double-hybrid lambda; not read here: wb97x-l-v only
-# omega: wB97X-L-V double-hybrid omega, Bohr^-1; not read here: wb97x-l-v only
-# dispersion: d3bj | d3bj(<functional>) | mbd | mbd(<functional>); not read here: Kohn-Sham SCF and the MP2 double hybrids only
-
 [rt]
 dt = 0.05                    # time step, au
 n_steps = 1000               # number of steps

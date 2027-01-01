@@ -453,9 +453,10 @@ impl Ctx {
             no
         }
     }
-    /// The run builds a Kohn-Sham grid (gw excepted: it refuses grid keys).
+    /// The run builds a Kohn-Sham grid (gw excepted: it refuses grid keys;
+    /// the rt-tddft files are Hartree-Fock).
     fn ks_grid(&self) -> bool {
-        self.is(&["ksdft", "tda", "tddft", "rt-tddft"]) || self.double_hybrid()
+        self.is(&["ksdft", "tda", "tddft"]) || self.double_hybrid()
     }
     /// The reference SCF builds four-centre K.
     fn exact_k(&self) -> bool {
