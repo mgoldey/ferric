@@ -1981,6 +1981,7 @@ pub(crate) fn run_drpa(
         cfg.frozen_core,
         &Operator::coulomb(),
         model.as_ref().map(|_| (eps, r.keep_fraction)),
+        direct.as_ref().map(|(d, _)| d),
         r.converged,
         r.iterations,
         r.relres,
@@ -2124,6 +2125,7 @@ pub(crate) fn run_drpa_scan(
             frozen_core.unwrap_or(0),
             &Operator::coulomb(),
             Some((*eps, r.keep_fraction)),
+            None,
             r.converged,
             r.iterations,
             r.relres,
@@ -2372,6 +2374,7 @@ pub(crate) fn run_linlccd(
         fc,
         var,
         local_cert,
+        direct.as_ref().map(|(d, _)| d),
         cg_converged,
     );
     let certificate = match &model {
@@ -2440,6 +2443,7 @@ fn run_u_linlccd_dict(
         Some(&auxbasis.inner.name),
         fc,
         var,
+        None,
         None,
         true,
     );

@@ -300,12 +300,45 @@ pub struct Lmp2Certificate {
     pub mask_certificate_not_computed: Option<String>,
 }
 
+/// A radius at or above this is no restriction
+/// ([`DirectConfig::aux_radius_bohr`]).
+const NO_RADIUS_BOHR: f64 = 1e5;
+
 impl DirectMaps {
+    /// Whether no map restricts or screens anything. The maps stay active at
+    /// ε = 0, so only then does an ε = 0 run reach the canonical energy.
+    pub(crate) fn truncate_nothing(&self) -> bool {
+        self.aux_radius >= NO_RADIUS_BOHR
+            && self.virt_radius.is_none_or(|r| r >= NO_RADIUS_BOHR)
+            && self.ao_tail == 0.0
+            && self.schwarz_skip == 0.0
+    }
+
+    /// `c` capped to [`ferric_core::certificate::Grade::Ungraded`] unless
+    /// [`Self::truncate_nothing`].
+    pub(crate) fn cap(
+        &self,
+        c: ferric_core::certificate::Certificate,
+    ) -> ferric_core::certificate::Certificate {
+        if self.truncate_nothing() {
+            c
+        } else {
+            c.cap_grade(
+                ferric_core::certificate::Grade::Ungraded,
+                "integral-direct maps that truncate or screen: not validated against the \
+                 canonical energy",
+            )
+        }
+    }
+
     /// The maps as the certificate's `integral-direct` approximation words them.
     pub(crate) fn detail(&self) -> String {
         format!(
-            "aux_radius = {}, ao_tail = {:e}, schwarz_skip = {:e}",
-            self.aux_radius, self.ao_tail, self.schwarz_skip
+            "aux_radius = {}, ao_tail = {:e}, schwarz_skip = {:e}, virt_radius = {}",
+            self.aux_radius,
+            self.ao_tail,
+            self.schwarz_skip,
+            self.virt_radius.map_or("none".into(), |r| r.to_string())
         )
     }
 }
@@ -462,7 +495,7 @@ impl Lmp2Certificate {
             ),
         );
         if let Some(m) = &self.maps {
-            c = c.with_approximation("integral-direct", m.detail());
+            c = m.cap(c.with_approximation("integral-direct", m.detail()));
         }
         if self.frozen_core > 0 {
             c = c.with_approximation("frozen-core", self.frozen_core.to_string());
@@ -803,5 +836,28 @@ mod tests {
         assert!(finite.approximations[1].detail.contains("eps = 1e-5"));
         assert_eq!(finite.precision.as_ref().unwrap()["precision"], "f64");
         assert!(finite.build.is_none(), "the library never stamps a build");
+    }
+
+    /// An ε = 0 direct run keeps its grade only with maps that truncate and
+    /// screen nothing.
+    #[test]
+    fn unified_certificate_caps_direct_maps_that_truncate() {
+        use ferric_core::certificate::Grade;
+        let run = |d: &DirectConfig| {
+            let mut c = cert(0.0);
+            c.maps = Some(DirectMaps::from(d));
+            c.certificate()
+        };
+        let anchor = DirectConfig {
+            aux_radius_bohr: 1e6,
+            ..Default::default()
+        };
+        assert_eq!(run(&anchor).grade, Grade::ProvenNarrow);
+        let screened = run(&DirectConfig::production());
+        assert_eq!(screened.grade, Grade::Ungraded);
+        assert!(screened
+            .approximations
+            .iter()
+            .any(|a| a.detail.contains("virt_radius = 20")));
     }
 }

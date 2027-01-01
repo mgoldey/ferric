@@ -26,9 +26,9 @@ the files only.
   domain. Both count it, and what building it holds, against the memory budget
   before building it. Local CCD, direct LinLCCD and `LocalPairs.ring_product`
   refuse a run that does not fit, and `run_drpa` no longer charges the direct
-  route for the global RI factor it does not build. The certificate of a direct
-  local CCD run records its maps and is `not graded` when they truncate or
-  screen.
+  route for the global RI factor it does not build. The certificates of direct local
+  MP2, dRPA, LinLCCD and CCD runs record the maps, the virtual radius among
+  them, and are `not graded` when a map truncates or screens.
 - `LocalPairs.ring_product` in Python, and `scripts/local_scaling.py` for
   time, memory and error sweeps over methods, localization schemes and `eps`.
 

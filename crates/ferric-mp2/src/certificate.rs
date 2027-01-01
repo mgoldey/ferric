@@ -289,36 +289,14 @@ pub fn with_amplitude_threshold(c: Certificate, eps: f64, keep_fraction: f64) ->
     )
 }
 
-/// A radius at or above this is no restriction
-/// ([`crate::lmp2_direct::DirectConfig::aux_radius_bohr`]).
-const NO_RADIUS_BOHR: f64 = 1e5;
-
 /// Record the integral-direct maps of a local run, worded as local MP2's
 /// certificate words them, with the virtual radius. The maps stay active at
 /// ε = 0, so a run with one that truncates or screens is capped to
 /// [`Grade::Ungraded`]: the canonical limit is anchored only with none
 /// (`the_direct_route_without_maps_is_the_in_core_one`).
 pub fn with_direct_maps(c: Certificate, d: &crate::lmp2_direct::DirectConfig) -> Certificate {
-    let virt = d.virt_radius_bohr;
-    let detail = format!(
-        "{}, virt_radius = {}",
-        crate::lmp2_certificate::DirectMaps::from(d).detail(),
-        virt.map_or("none".into(), |r| r.to_string())
-    );
-    let c = c.with_approximation("integral-direct", detail);
-    let exact = d.aux_radius_bohr >= NO_RADIUS_BOHR
-        && virt.is_none_or(|r| r >= NO_RADIUS_BOHR)
-        && d.ao_tail == 0.0
-        && d.schwarz_skip == 0.0;
-    if exact {
-        c
-    } else {
-        c.cap_grade(
-            Grade::Ungraded,
-            "integral-direct maps that truncate or screen: not validated against the \
-             canonical energy",
-        )
-    }
+    let maps = crate::lmp2_certificate::DirectMaps::from(d);
+    maps.cap(c.with_approximation("integral-direct", maps.detail()))
 }
 
 /// The settings beside `eps` that define a local amplitude-threshold energy.
@@ -406,8 +384,9 @@ fn cap_finite_eps(c: Certificate, eps: f64) -> Certificate {
 }
 
 /// dRPA by the drCCD Riccati solve (`drpa`). `local` is `(eps, keep_fraction)`
-/// under `[local]`, `None` for the exact method. A fixed point that did not
-/// converge is capped to [`Grade::Ungraded`].
+/// under `[local]`, `None` for the exact method; `direct` is the maps of the
+/// integral-direct route ([`with_direct_maps`]), `None` in core. A fixed point
+/// that did not converge is capped to [`Grade::Ungraded`].
 #[allow(clippy::too_many_arguments)]
 pub fn drpa_certificate(
     reference: &Certificate,
@@ -415,6 +394,7 @@ pub fn drpa_certificate(
     frozen_core: usize,
     op: &Operator,
     local: Option<(f64, f64)>,
+    direct: Option<&crate::lmp2_direct::DirectConfig>,
     converged: bool,
     iterations: usize,
     relres: f64,
@@ -422,6 +402,9 @@ pub fn drpa_certificate(
     let mut c = ri_correlation_certificate("drpa", reference, aux, frozen_core, op);
     if let Some((eps, keep)) = local {
         c = with_amplitude_threshold(c, eps, keep);
+    }
+    if let Some(d) = direct {
+        c = with_direct_maps(c, d);
     }
     if converged {
         c
@@ -1113,20 +1096,20 @@ mod tests {
     #[test]
     fn drpa_exact_local_and_unconverged() {
         let op = Operator::coulomb();
-        let exact = drpa_certificate(&rhf(), "a", 0, &op, None, true, 9, 1e-9);
+        let exact = drpa_certificate(&rhf(), "a", 0, &op, None, None, true, 9, 1e-9);
         assert_eq!(exact.capability, "drpa");
         assert_eq!(exact.grade, Grade::ProvenNarrow);
         assert!(!names(&exact).contains(&"local"));
-        let anchor = drpa_certificate(&rhf(), "a", 0, &op, Some((0.0, 1.0)), true, 9, 1e-9);
+        let anchor = drpa_certificate(&rhf(), "a", 0, &op, Some((0.0, 1.0)), None, true, 9, 1e-9);
         assert_eq!(anchor.grade, Grade::ProvenNarrow, "eps = 0 is the anchor");
         assert_eq!(
             anchor.approximations[2].detail,
             "amplitude-threshold eps = 0e0, keep_fraction = 1"
         );
-        let finite = drpa_certificate(&rhf(), "a", 0, &op, Some((1e-4, 0.3)), true, 9, 1e-9);
+        let finite = drpa_certificate(&rhf(), "a", 0, &op, Some((1e-4, 0.3)), None, true, 9, 1e-9);
         assert_eq!(finite.grade, Grade::Ungraded);
         assert!(finite.warnings[0].contains("finite eps = 1e-4"));
-        let bad = drpa_certificate(&rhf(), "a", 0, &op, None, false, 40, 1e-3);
+        let bad = drpa_certificate(&rhf(), "a", 0, &op, None, None, false, 40, 1e-3);
         assert_eq!(bad.grade, Grade::Ungraded);
         assert!(bad.warnings[0].contains("did not converge (relres 1.00e-3 after 40"));
     }
