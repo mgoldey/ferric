@@ -358,17 +358,10 @@ pub const PP_AUX_CHUNK: usize = 64;
 /// factor `B_bd` (none of its own when `shared`, the two domains being one)
 /// and of the intermediate `Y`, and the pair's output.
 pub fn pp_apply_bytes(naux: usize, na: usize, nb: usize, shared: bool) -> usize {
-    let nb2 = match shared {
-        true => 0,
-        false => nb.saturating_mul(nb),
-    };
-    let out = na.saturating_mul(nb);
-    na.saturating_mul(na)
-        .saturating_add(nb2)
-        .saturating_add(out)
-        .saturating_mul(naux.min(PP_AUX_CHUNK))
-        .saturating_add(out)
-        .saturating_mul(8)
+    let (out, own) = (na.saturating_mul(nb), nb * usize::from(!shared));
+    let rows = (na.saturating_mul(na).saturating_add(own.saturating_mul(nb))).saturating_add(out);
+    let run = rows.saturating_mul(naux.min(PP_AUX_CHUNK));
+    run.saturating_add(out).saturating_mul(8)
 }
 
 /// The half factor `B_ac^P` of one side of a pair, over its domain `D`.

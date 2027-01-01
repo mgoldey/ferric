@@ -696,10 +696,14 @@ fn linlccd_masked_solve(
         )));
     }
 
-    // E = Σ (ia|jb)(2 T_iajb − T_ibja) over the pattern (proof notebook §1):
-    // the LINEAR form, exact at convergence but NOT stationary (its error is
-    // first order in the CG residual, which cg_rtol must keep small). The
-    // stationary Hylleraas form is an open decision (see the module doc).
+    Ok((linear_energy(rg, &t), it, relres))
+}
+
+/// E = Σ (ia|jb)(2 T_iajb − T_ibja) over the pattern (proof notebook §1): the
+/// LINEAR form, exact at convergence but NOT stationary (its error is first
+/// order in the CG residual, which `cg_rtol` must keep small). The stationary
+/// Hylleraas form is an open decision (see the module doc).
+fn linear_energy(rg: &Ragged, t: &[Array2<f64>]) -> f64 {
     let mut e_corr = 0.0;
     for (p, pb) in rg.pairs.iter().enumerate() {
         let (nbb, both) = (pb.db.len(), rg.weight(p));
@@ -720,7 +724,7 @@ fn linlccd_masked_solve(
             }
         }
     }
-    Ok((e_corr, it, relres))
+    e_corr
 }
 
 /// [`pcg_place`] in what `budget` leaves beside the `ladders` bytes of factors
