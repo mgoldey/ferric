@@ -250,9 +250,7 @@ def claim_omega_v():
     predicted = (space.twice_basis.astype(object) @ coeff) / sp.Integer(2)
     predicted[0] += reference_value(v, t1)
     # Triple and higher determinants are not part of either projection.
-    support = [0] + [
-        k for k in range(space.dim) if any(space.twice_basis[k, :] != 0)
-    ]
+    support = [0] + [k for k in range(space.dim) if any(space.twice_basis[k, :] != 0)]
     wrong = [k for k in support if sp.expand(out[k] - predicted[k]) != 0]
     check(
         "C1 omega_v",
@@ -330,10 +328,7 @@ class Model:
         tm = self.space.cluster(t1, t2)
         energy, _ = self.energy_and_residual(t, h)
         cols = np.array(
-            [
-                self.space.similar(tm, h, c)
-                for c in (self.space.twice_basis / 2.0).T
-            ]
+            [self.space.similar(tm, h, c) for c in (self.space.twice_basis / 2.0).T]
         ).T
         return self.dual @ cols - energy * np.eye(self.n), cols[0].copy()
 

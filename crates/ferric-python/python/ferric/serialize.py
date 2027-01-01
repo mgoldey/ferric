@@ -236,8 +236,10 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "EomCcsdResult": _s(
         (
-            "ccsd_correlation_energy certificate excitation_energies iterations "
-            "ladder_route products residuals rhf_energy singles_weight"
+            "ccsd_correlation_energy certificate excitation_energies "
+            "ground_state_dipole iterations ladder_route oscillator_strengths "
+            "products residuals rhf_energy singles_weight transition_dipoles "
+            "transition_dipoles_left"
         ),
     ),
     "FrequencyResult": _s(

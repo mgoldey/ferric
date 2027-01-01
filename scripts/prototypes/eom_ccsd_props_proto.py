@@ -290,7 +290,9 @@ class BruteForce:
         """(A, eta, E_CC, Omega): the packed Jacobian, gradient and residual."""
         h0 = self.hbar(self.hf).ravel()
         ecc = h0[0]
-        cols = np.array([self.hbar(c.reshape(self.shape)).ravel() for c in self.basis.T]).T
+        cols = np.array(
+            [self.hbar(c.reshape(self.shape)).ravel() for c in self.basis.T]
+        ).T
         a = self.dual @ cols - ecc * np.eye(self.basis.shape[1])
         eta = cols[0].copy()
         return a, eta, ecc, self.dual @ h0
@@ -393,9 +395,7 @@ class Case:
         at = np.zeros((dim, dim))
         for k, u in enumerate(np.eye(dim)):
             a[:, k] = pack(
-                *right.eom_matvec(
-                    *unpack(u, no, nv), self.t1, self.t2, self.g, self.im
-                )
+                *right.eom_matvec(*unpack(u, no, nv), self.t1, self.t2, self.g, self.im)
             )
             at[:, k] = left_apply(u, self.t1, self.t2, self.g, self.im, mutate)
         return a, at
@@ -539,18 +539,14 @@ def run_many_electron(atom, basis, nroots, label, ff=True, mutate=None):
     )
     check(
         "ground dipole vs brute force",
-        max(
-            abs(ground_value(d, lam, t1, t2) - bf.ground(d, lam_bf)) for d in case.dip
-        ),
+        max(abs(ground_value(d, lam, t1, t2) - bf.ground(d, lam_bf)) for d in case.dip),
         1e-8,
     )
     worst0 = worst1 = 0.0
     for k in range(n):
         for d in case.dip:
             m0k, mk0 = bf.moments(d, lam_bf, r[:, k], left[:, k])
-            worst0 = max(
-                worst0, abs(moment_0k(d, lam, r[:, k], t1, t2, mutate) - m0k)
-            )
+            worst0 = max(worst0, abs(moment_0k(d, lam, r[:, k], t1, t2, mutate) - m0k))
             worst1 = max(worst1, abs(moment_k0(d, left[:, k], t1, t2, mutate) - mk0))
     check("<0|V|k> vs brute force", worst0, 1e-8)
     check("<k|V|0> vs brute force", worst1, 1e-8)

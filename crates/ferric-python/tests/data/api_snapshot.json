@@ -2752,10 +2752,42 @@
     "excitation_energies": {
      "kind": "attribute"
     },
+    "ground_state_dipole": {
+     "kind": "attribute"
+    },
     "iterations": {
      "kind": "attribute"
     },
+    "l1": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "k"
+      }
+     ]
+    },
+    "l2": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "k"
+      }
+     ]
+    },
     "ladder_route": {
+     "kind": "attribute"
+    },
+    "oscillator_strengths": {
      "kind": "attribute"
     },
     "products": {
@@ -2794,6 +2826,12 @@
      "kind": "attribute"
     },
     "singles_weight": {
+     "kind": "attribute"
+    },
+    "transition_dipoles": {
+     "kind": "attribute"
+    },
+    "transition_dipoles_left": {
      "kind": "attribute"
     }
    }
@@ -13704,6 +13742,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "properties"
    }
   ],
   "run_ffmd": [
