@@ -4,6 +4,8 @@ version = "0.1.0"
 license.workspace = true
 edition.workspace = true
 description = "MP2-family methods for ferric: RI-MP2, attenuated, orbital-optimized, Laplace and local MP2"
+exclude = ["/tests"]
+readme.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
@@ -15,20 +17,20 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-ferric-core = { path = "../ferric-core" }
-ferric-integrals = { path = "../ferric-integrals" }
-ferric-scf = { path = "../ferric-scf" }
-ferric-mo = { path = "../ferric-mo" }
-ferric-solve = { path = "../ferric-solve" }
+ferric-core = { workspace = true }
+ferric-integrals = { workspace = true }
+ferric-scf = { workspace = true }
+ferric-mo = { workspace = true }
+ferric-solve = { workspace = true }
 # att_vv10.rs (attenuated MP2 + VV10, "MP2-V") needs the VV10 nonlocal
 # functional and the Becke-Lebedev grid it integrates on. NO CYCLE: ferric-dft
 # depends only on ferric-core + ferric-integrals (it takes ferric-scf as a
 # DEV-dependency only), so this edge points strictly down the graph. It also
 # adds NO new link-time cost: ferric-scf already depends on ferric-dft, so
 # every ferric-mp2 consumer was already pulling libxc in transitively.
-ferric-dft = { path = "../ferric-dft" }
-ferric-tensors = { path = "../ferric-tensors" }
-ferric-quadrature = { path = "../ferric-quadrature" }
+ferric-dft = { workspace = true }
+ferric-tensors = { workspace = true }
+ferric-quadrature = { workspace = true }
 # `rayon` feature enables ndarray::Zip::into_par_iter for the par-over-aux-P
 # 3-center MO transform (mo_transform.rs). Additive feature, local to this crate.
 ndarray = { workspace = true, features = ["rayon"] }

@@ -4,6 +4,8 @@ version = "0.1.0"
 license.workspace = true
 edition.workspace = true
 description = "Iterative solvers shared by the ferric method crates"
+exclude = ["/tests"]
+readme.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
@@ -18,8 +20,8 @@ workspace = true
 # below ferric-integrals, so every method crate can use it. ferric-core cannot:
 # that would be a cycle.
 [dependencies]
-ferric-core = { path = "../ferric-core" }
-ferric-tensors = { path = "../ferric-tensors" }
+ferric-core = { workspace = true }
+ferric-tensors = { workspace = true }
 ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
 rayon = { workspace = true }

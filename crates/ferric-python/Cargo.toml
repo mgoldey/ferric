@@ -4,6 +4,8 @@ version = "0.1.0-dev0"  # SemVer twin of pyproject.toml's 0.1.0.dev0; see the co
 license.workspace = true
 edition.workspace = true
 description = "Python bindings for ferric"
+# Not on crates.io: it is the Python extension module, released on PyPI.
+publish = false
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
@@ -19,31 +21,31 @@ name = "ferric"
 crate-type = ["cdylib"]
 
 [dependencies]
-ferric-build-info = { path = "../ferric-build-info" }
-ferric-core = { path = "../ferric-core" }
-ferric-md = { path = "../ferric-md" }
-ferric-integrals = { path = "../ferric-integrals" }
-ferric-mm = { path = "../ferric-mm" }
-ferric-d3 = { path = "../ferric-d3" }
-ferric-scf = { path = "../ferric-scf" }
-ferric-solve = { path = "../ferric-solve" }
-ferric-pcm = { path = "../ferric-pcm" }
-ferric-quadrature = { path = "../ferric-quadrature" }
-ferric-mo = { path = "../ferric-mo" }
-ferric-mp2 = { path = "../ferric-mp2" }
-ferric-rpa = { path = "../ferric-rpa" }
-ferric-gw = { path = "../ferric-gw" }
-ferric-dft = { path = "../ferric-dft" }
-ferric-cc = { path = "../ferric-cc" }
+ferric-build-info = { workspace = true }
+ferric-core = { workspace = true }
+ferric-md = { workspace = true }
+ferric-integrals = { workspace = true }
+ferric-mm = { workspace = true }
+ferric-d3 = { workspace = true }
+ferric-scf = { workspace = true }
+ferric-solve = { workspace = true }
+ferric-pcm = { workspace = true }
+ferric-quadrature = { workspace = true }
+ferric-mo = { workspace = true }
+ferric-mp2 = { workspace = true }
+ferric-rpa = { workspace = true }
+ferric-gw = { workspace = true }
+ferric-dft = { workspace = true }
+ferric-cc = { workspace = true }
 # `run_casci` (src/ci.rs).
-ferric-ci = { path = "../ferric-ci" }
-ferric-tddft = { path = "../ferric-tddft" }
+ferric-ci = { workspace = true }
+ferric-tddft = { workspace = true }
 # `ferric.einsum`: the run-time face of the `einsum!` contraction engine.
-ferric-tensors = { path = "../ferric-tensors" }
+ferric-tensors = { workspace = true }
 # Gamma-point periodic RHF (`run_rhf_gamma`): lattice hcore + the dense AFT
 # oracle J/K. Pure Rust on top of crates already linked here (core/integrals/
 # scf) plus num-complex -- no new native linkage.
-ferric-pbc = { path = "../ferric-pbc" }
+ferric-pbc = { workspace = true }
 # The `ferric` console-script entry point (pyproject.toml [project.scripts]):
 # calls ferric_cli::main() from a #[pyfunction] compiled into THIS .so, so
 # `pip install ferric` gets a `ferric input.toml` command with no second
@@ -57,11 +59,11 @@ ferric-pbc = { path = "../ferric-pbc" }
 # new native (OpenBLAS/libxc/libint2) linkage -- only ferric-cli's own Rust
 # code (TOML parsing, dispatch) and the small pure-Rust toml/serde deps it
 # needs.
-ferric-cli = { path = "../ferric-cli" }
+ferric-cli = { workspace = true }
 # `eval_*_on_points` / `write_cube`: GTO-on-grid evaluation and the cube writer.
-ferric-export = { path = "../ferric-export" }
+ferric-export = { workspace = true }
 # GFN-xTB (run_xtb_*): OFF by default; the `xtb` feature below links libxtb.
-ferric-xtb = { path = "../ferric-xtb", optional = true }
+ferric-xtb = { workspace = true, optional = true }
 pyo3 = { workspace = true }
 numpy = { workspace = true }
 ndarray = { workspace = true }

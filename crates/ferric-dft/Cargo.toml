@@ -4,6 +4,8 @@ version = "0.1.0"
 license.workspace = true
 edition.workspace = true
 description = "Kohn-Sham exchange-correlation on numerical grids for ferric, through libxc"
+exclude = ["/tests"]
+readme.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
@@ -15,9 +17,9 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-ferric-core = { path = "../ferric-core" }
-ferric-integrals = { path = "../ferric-integrals" }
-ferric-quadrature = { path = "../ferric-quadrature" }
+ferric-core = { workspace = true }
+ferric-integrals = { workspace = true }
+ferric-quadrature = { workspace = true }
 ndarray = { workspace = true }
 thiserror = { workspace = true }
 rayon = { workspace = true }

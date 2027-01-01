@@ -1,5 +1,9 @@
 # ferric-cuest
 
+This crate is part of [ferric](https://github.com/mgoldey/ferric). The other
+ferric crates it builds on need native libraries: see
+[Building from source](https://matthew.thegoldeys.com/ferric/using/installation.html#building-from-source).
+
 Optional NVIDIA [cuEST](https://docs.nvidia.com/cuda/cuest/) backend for
 ferric. **Status: wired into the SCF; validated on one supported GPU
 (RTX 3080 Ti, sm_86) by Joe ([LRParser](https://github.com/LRParser)), PR #723.**

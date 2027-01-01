@@ -4,6 +4,8 @@ version = "0.1.0"
 license.workspace = true
 edition.workspace = true
 description = "Hartree-Fock and Kohn-Sham solvers, gradients and Hessians for ferric"
+exclude = ["/tests"]
+readme.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
@@ -15,16 +17,16 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-ferric-cuest = { path = "../ferric-cuest" }
-ferric-core = { path = "../ferric-core" }
-ferric-md = { path = "../ferric-md" }
-ferric-dft = { path = "../ferric-dft" }
-ferric-integrals = { path = "../ferric-integrals" }
-ferric-tensors = { path = "../ferric-tensors" }
-ferric-mm = { path = "../ferric-mm" }
-ferric-pcm = { path = "../ferric-pcm" }
-ferric-quadrature = { path = "../ferric-quadrature" }
-ferric-solve = { path = "../ferric-solve" }
+ferric-cuest = { workspace = true }
+ferric-core = { workspace = true }
+ferric-md = { workspace = true }
+ferric-dft = { workspace = true }
+ferric-integrals = { workspace = true }
+ferric-tensors = { workspace = true }
+ferric-mm = { workspace = true }
+ferric-pcm = { workspace = true }
+ferric-quadrature = { workspace = true }
+ferric-solve = { workspace = true }
 ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
 # npz only: checkpoints are Stored-only (checkpoint/format.rs), so the default
