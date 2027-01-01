@@ -263,7 +263,7 @@ a long chain $n$, $m$ and $q$ become constant and $P$ grows with the size.
 | Term | Existing piece | Cost per iteration |
 |---|---|---|
 | $F(T)$ with $\hat f$ | pair-coupled Fock product, new matrices | $Pn^3 + Pqn^2$ |
-| $\mathrm{PP}(T)$, bare | `ferric-mp2/src/ladders.rs::apply_ladder_operator_into` | $Pmn^3$ |
+| $\mathrm{PP}(T)$, bare | `ferric-mp2/src/ladders.rs::apply_ladder_operator_into` | $Pmn^3$ in two products, $Pmn^4$ forming $(ac\vert bd)$ |
 | $\mathrm{HH}$ with $(ki\vert lj)^{\wedge} + G$ | the same, listed coefficients | $Pq^2n^2$ |
 | $M$, $T\tilde V$, $\tilde T\tilde V$, $W_1U$, $W_2T$, $W_2\tilde T$ | `ferric-mp2/src/ragged.rs::ring_product` | $6Pqn^3$ |
 | $\hat V$, $\hat K$, $\hat J$ on the pair domains | pair fits of local CCD, rebuilt in each iteration | $Pmn^2$ |
@@ -274,22 +274,64 @@ a long chain $n$, $m$ and $q$ become constant and $P$ grows with the size.
 LCCSD needs $F$, the bare ladders, the three products $VU$, $JT$ and $J\tilde T$,
 $\delta B$ and $Y$, and nothing is rebuilt but $\delta B$.
 
-Counted on n-alkanes (6-31G with cc-pVDZ-RI, carbon 1s frozen, sharp mask, fit
-functions within 10 Bohr of either occupied orbital), one iteration of the table
-against $\tfrac14N_\mathrm{occ}^2N_\mathrm{virt}^4 + 6(N_\mathrm{occ}N_\mathrm{virt})^3$
-multiply-adds of canonical CCSD:
+**The particle ladder of a pair** can be applied in two ways. Forming
+$(ac|bd)$ from its factors costs $mn^4$ per pair. Applying the factors in turn,
 
-| | C₈ | C₁₂ | C₁₆ | C₂₄ |
+$$ \mathrm{PP}_{ij} = \sum_P B^P\,(t_{ij}B^{P\mathsf T}), $$
+
+is two matrix products of $mn^3$ each, with the same factors and so the same
+approximation. The table above has the second. The function named there forms
+$(ac|bd)$. With dressed factors the same two products also carry the $t_1$ terms.
+
+**Counts** on n-alkanes: 6-31G with cc-pVDZ-RI, carbon 1s frozen, sharp mask, fit
+functions within 10 Bohr of either occupied orbital. The Fock products and the
+build of $G_{pq}$ are left out on both sides.
+
+| Kept doubles | C₈ | C₁₂ | C₁₆ | C₂₄ |
 |---|---|---|---|---|
-| Kept doubles, $\varepsilon = 10^{-3}$ | 0.0133 | 0.0044 | 0.0020 | 0.0006 |
-| Kept doubles, $\varepsilon = 10^{-4}$ | 0.111 | 0.039 | 0.018 | 0.0058 |
-| Kept doubles, $\varepsilon = 10^{-5}$ | 0.383 | 0.157 | 0.076 | 0.026 |
-| Canonical over local, $\varepsilon = 10^{-3}$ | 7.5 | 38 | 130 | 870 |
-| Canonical over local, $\varepsilon = 10^{-4}$ | 0.7 | 2.9 | 9.4 | 53 |
-| Canonical over local, $\varepsilon = 10^{-5}$ | 0.2 | 0.6 | 1.6 | 8.0 |
+| $\varepsilon = 10^{-3}$ | 0.0133 | 0.0044 | 0.0020 | 0.0006 |
+| $\varepsilon = 10^{-4}$ | 0.111 | 0.039 | 0.018 | 0.0058 |
+| $\varepsilon = 10^{-5}$ | 0.383 | 0.157 | 0.076 | 0.026 |
 
-The particle ladder, which forms $(ac|bd)$ from its factors in every iteration, is
-the largest term.
+The canonical side is the cheapest canonical form in operations: a stored, pair-packed
+$(ac|bd)$, with $\tfrac14N_\mathrm{occ}^2N_\mathrm{virt}^4$ multiply-adds for the
+ladder, $6(N_\mathrm{occ}N_\mathrm{virt})^3$ for the ring products and
+$N_\mathrm{occ}^4N_\mathrm{virt}^2$ for the hole ladder (half of the last two for
+LCCSD). Multiply-adds of one iteration, canonical over local:
+
+| Method | $\varepsilon$ | Local ladder | C₈ | C₁₂ | C₁₆ | C₂₄ |
+|---|---|---|---|---|---|---|
+| CCSD | $10^{-3}$ | $(ac\vert bd)$ formed | 0.67 | 3.5 | 13 | 83 |
+| CCSD | $10^{-3}$ | two products | 6.7 | 34 | 118 | 778 |
+| CCSD | $10^{-4}$ | $(ac\vert bd)$ formed | 0.035 | 0.14 | 0.45 | 2.8 |
+| CCSD | $10^{-4}$ | two products | 0.68 | 2.8 | 9.1 | 52 |
+| CCSD | $10^{-5}$ | $(ac\vert bd)$ formed | 0.0092 | 0.02 | 0.051 | 0.27 |
+| CCSD | $10^{-5}$ | two products | 0.22 | 0.58 | 1.6 | 8 |
+| LCCSD | $10^{-3}$ | $(ac\vert bd)$ formed | 0.38 | 2 | 7.3 | 48 |
+| LCCSD | $10^{-3}$ | two products | 5.3 | 29 | 106 | 706 |
+| LCCSD | $10^{-4}$ | $(ac\vert bd)$ formed | 0.02 | 0.078 | 0.26 | 1.6 |
+| LCCSD | $10^{-4}$ | two products | 0.49 | 2.1 | 7.3 | 46 |
+| LCCSD | $10^{-5}$ | $(ac\vert bd)$ formed | 0.0052 | 0.011 | 0.028 | 0.15 |
+| LCCSD | $10^{-5}$ | two products | 0.16 | 0.42 | 1.2 | 6.4 |
+
+The canonical ladder in two products costs
+$N_\mathrm{aux}N_\mathrm{occ}^2N_\mathrm{virt}^3$. That is $4N_\mathrm{aux}/N_\mathrm{virt}$
+times the stored form, about 37 times here. It needs no $N_\mathrm{virt}^4$ storage.
+Against it:
+
+| Method | $\varepsilon$ | Both ladders | C₈ | C₁₂ | C₁₆ | C₂₄ |
+|---|---|---|---|---|---|---|
+| CCSD | $10^{-3}$ | two products | 32 | 163 | 570 | 3771 |
+| CCSD | $10^{-4}$ | two products | 3.3 | 14 | 44 | 252 |
+| CCSD | $10^{-5}$ | two products | 1.1 | 2.8 | 7.6 | 39 |
+| LCCSD | $10^{-3}$ | two products | 42 | 231 | 844 | 5615 |
+| LCCSD | $10^{-4}$ | two products | 3.9 | 17 | 58 | 363 |
+| LCCSD | $10^{-5}$ | two products | 1.3 | 3.3 | 9.3 | 51 |
+
+With two products the particle ladder is still the largest term: 53 to 68 percent
+of a local CCSD iteration, and 86 to 88 percent for LCCSD. In CCSD the dressing by
+$t_1$ of the particle factors is next, 12 to 36 percent, growing with the chain. Its
+count takes every orbital that shares a pair with $i$ or $j$, an upper bound.
 
 ## What is proven and what is not {#local-ccsd-proven}
 
