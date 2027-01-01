@@ -1298,38 +1298,26 @@ pub fn amplitude_drpa_direct_with_virtuals(
     cut.validate("amplitude dRPA")?;
     let lambda = lcfg.lambda_boys_spec();
     let spaces = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, lambda)?;
-    if cfg.compute_reference {
-        // refused before the solve, not after it
-        canonical_plasmon_check((spaces.no, spaces.nv, dfbs.nbasis()), cfg.eri3_budget_bytes)?;
-    }
+    check_reference_fits(cfg, (spaces.no, spaces.nv, dfbs.nbasis()))?;
     // B = 2 (ia|jb) on per-occupied sparse strips; the eps mask acts on
     // the scaled integrals inside the assembly, exactly as the global path
     let (rg, _n_gated, dstats) = assemble_ragged_direct_local_refusing(
-        mol,
-        obs,
-        dfbs,
-        op,
+        (mol, obs, dfbs, op),
         &spaces,
-        cut,
-        2.0,
-        cfg.pair_gate_cal,
+        (cut, 2.0, cfg.pair_gate_cal),
         dcfg,
-        cfg.fock_screen,
-        cfg.eri3_budget_bytes,
+        (cfg.fock_screen, cfg.eri3_budget_bytes),
     )?;
     let solve = riccati_masked_solve(&rg, &spaces.f_oo, cfg, true)?;
     let e_corr = solve.e_corr;
-    let e_ref = if cfg.compute_reference {
-        canonical_plasmon_drpa(mol, obs, dfbs, op, rhf, cfg)?
-    } else {
-        f64::NAN
-    };
+    let reference = || canonical_plasmon_drpa(mol, obs, dfbs, op, rhf, cfg);
+    let e_ref = cfg.compute_reference.then(reference).transpose()?;
     let keep_fraction = kept_fraction(&rg, spaces.no, spaces.nv);
     Ok((
         AmplitudeDrpaResult {
             e_corr,
             e_total: rhf.energy + e_corr,
-            e_corr_plasmon_canonical: e_ref,
+            e_corr_plasmon_canonical: e_ref.unwrap_or(f64::NAN),
             keep_fraction,
             pair_fraction: rg.ordered().len() as f64 / (spaces.no * spaces.no) as f64,
             iterations: solve.iterations,
@@ -1572,6 +1560,18 @@ pub fn amplitude_drpa_dense(
         diis_tier: cfg.diis.map(|_| Tier::Memory),
         lambda_boys: lp.lambda_boys,
     })
+}
+
+/// [`canonical_plasmon_check`] when `cfg` asks for the reference, so that it is
+/// refused before the solve and not after it.
+fn check_reference_fits(
+    cfg: &AmplitudeDrpaConfig,
+    shape: (usize, usize, usize),
+) -> Result<(), FerricError> {
+    match cfg.compute_reference {
+        true => canonical_plasmon_check(shape, cfg.eri3_budget_bytes),
+        false => Ok(()),
+    }
 }
 
 /// What [`canonical_plasmon_drpa`] holds, checked against the budget before its

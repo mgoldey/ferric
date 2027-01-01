@@ -2900,22 +2900,18 @@ pub fn assemble_ragged_direct_local_screened(
 /// over the ceiling: what the process pool has left, without a pool the budget.
 /// The strips are placed by `budget_bytes` and refuse nothing. For a caller
 /// whose solve holds at least that much.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn assemble_ragged_direct_local_refusing(
-    mol: &Molecule,
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    op: Operator,
+    (mol, obs, dfbs, op): (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
     spaces: &LocalizedSpaces,
-    cut: Cutoff,
-    scale: f64,
-    pair_gate_cal: Option<f64>,
+    (cut, scale, pair_gate_cal): (Cutoff, f64, Option<f64>),
     dcfg: &DirectConfig,
-    fock_screen: Option<f64>,
-    budget_bytes: Option<usize>,
+    (fock_screen, budget_bytes): (Option<f64>, Option<usize>),
 ) -> Result<(Ragged, usize, DirectStats), FerricError> {
     let placing = ungated_budget(budget_bytes);
-    let ceiling = ferric_core::memory::pool::global_available_bytes().unwrap_or(placing.bytes);
+    // admission only: what the process pool has left, without a pool the budget
+    let ceiling = ferric_core::memory::pool::global().map_or(placing.bytes, |pool| {
+        ferric_core::memory::plan::MemoryPlan::from_pool(&pool, "lmp2_direct").budget_bytes()
+    });
     assemble_gated(
         mol,
         obs,
