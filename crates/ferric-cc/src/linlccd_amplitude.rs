@@ -491,6 +491,30 @@ fn linlccd_masked_solve(
     Ok((e_corr, it, relres))
 }
 
+/// [`amplitude_linlccd_direct`] on the system `aux` was prepared on.
+pub fn amplitude_linlccd_direct_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    cfg: &AmplitudeLinLccdConfig,
+    dcfg: &DirectConfig,
+    variant: LadderVariant,
+) -> Result<AmplitudeLinLccdResult, FerricError> {
+    let sys = aux.system();
+    aux.check_restricted_reference(rhf)?;
+    let r = amplitude_linlccd_direct(
+        sys.mol(),
+        sys.basis(),
+        sys.basis_set(),
+        aux.basis(),
+        sys.op(),
+        rhf,
+        cfg,
+        dcfg,
+        variant,
+    )?;
+    Ok(r.0)
+}
+
 /// Integral-direct amplitude-threshold LinLCCD — the direct-path sibling
 /// of [`amplitude_linlccd`] (the `amplitude_drpa_direct` pattern): the
 /// global (naux, no·nv) B, the (naux, nao²) AO `eri3_tensor`, and the N⁵
@@ -537,7 +561,10 @@ pub fn amplitude_linlccd_direct_with_virtuals(
 ) -> Result<(AmplitudeLinLccdResult, DirectStats), FerricError> {
     let cut = cfg.cutoff()?;
     let lambda = cfg.assembly_config().lambda_boys_spec();
+    let stage = ferric_core::timing::Stage::start("linlccd direct: localize");
     let spaces = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, lambda)?;
+    stage.end();
+    let stage = ferric_core::timing::Stage::start("linlccd direct: pairs");
     let (rg, _n_gated, dstats) = assemble_ragged_direct_local_screened(
         mol,
         obs,
@@ -551,6 +578,8 @@ pub fn amplitude_linlccd_direct_with_virtuals(
         cfg.fock_screen,
         cfg.eri3_budget_bytes,
     )?;
+    stage.end();
+    let stage = ferric_core::timing::Stage::start("linlccd direct: occupied Gram");
     let oo = if matches!(variant, LadderVariant::DriversOnly) {
         None
     } else {
@@ -564,9 +593,11 @@ pub fn amplitude_linlccd_direct_with_virtuals(
             &dcfg.under(cut),
         )?)
     };
+    stage.end();
     // Full tier: per-pair domain-FITTED pp factors — ported on the
     // strength of the Phase-1 PSD measurement
     // (scripts/queue/proto_linlccd_pp_psd.py); see PpFitted's doc for the license.
+    let stage = ferric_core::timing::Stage::start("linlccd direct: pair fits");
     let pp_factors: Option<Vec<PpFitted>> = if variant.needs_vvvv_pub() {
         Some(assemble_pp_fitted_direct(
             mol,
@@ -580,11 +611,14 @@ pub fn amplitude_linlccd_direct_with_virtuals(
     } else {
         None
     };
+    stage.end();
     let pp = match &pp_factors {
         Some(f) => PpSource::Fitted(f),
         None => PpSource::None,
     };
+    let stage = ferric_core::timing::Stage::start("linlccd direct: solve");
     let (e_corr, it, relres) = linlccd_masked_solve(&rg, &spaces.f_oo, oo.as_ref(), pp, cfg)?;
+    stage.end();
     let keep_fraction = kept_fraction(&rg, spaces.no, spaces.nv);
     Ok((
         AmplitudeLinLccdResult {

@@ -80,6 +80,9 @@ pub struct AmplitudeCcdConfig {
     pub lambda_boys: f64,
     /// [`AmplitudeLmp2Config::lambda_boys_solver`].
     pub lambda_boys_solver: ferric_mo::boys::LambdaBoysSolver,
+    /// The integral-free pair gate of the direct route
+    /// ([`AmplitudeLmp2Config::pair_gate_cal`]); `None` keeps every pair.
+    pub pair_gate_cal: Option<f64>,
     /// The localization of the occupied orbitals.
     pub localization: ferric_mo::localize::OccupiedScheme,
     /// Lowest occupied MOs excluded from the localized occupied space.
@@ -102,6 +105,7 @@ impl Default for AmplitudeCcdConfig {
             fock_screen: Some(FOCK_SCREEN_KAPPA_DEFAULT),
             lambda_boys: ferric_mo::boys::LAMBDA_BOYS_DEFAULT,
             lambda_boys_solver: ferric_mo::boys::LAMBDA_BOYS_SOLVER,
+            pair_gate_cal: None,
             localization: Default::default(),
             frozen_core: 0,
             rtol: 1e-9,
@@ -345,8 +349,11 @@ pub fn amplitude_ccd_direct(
         scheme: cfg.localization,
         ..(cfg.lambda_boys, cfg.lambda_boys_solver).into()
     };
+    let stage = ferric_core::timing::Stage::start("ccd direct: localize");
     let spaces = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, &vvhv, spec)?;
+    stage.end();
     let (no, nv) = (spaces.no, spaces.nv);
+    let stage = ferric_core::timing::Stage::start("ccd direct: pairs");
     let (rg, ..) = assemble_ragged_direct_local_screened(
         mol,
         obs,
@@ -355,11 +362,12 @@ pub fn amplitude_ccd_direct(
         &spaces,
         cut,
         1.0,
-        None,
+        cfg.pair_gate_cal,
         dcfg,
         cfg.fock_screen,
         cfg.memory_budget_bytes,
     )?;
+    stage.end();
 
     let naux = dfbs.nbasis();
     let mut plan = MemoryPlan::resolve(
@@ -381,11 +389,16 @@ pub fn amplitude_ccd_direct(
     let _charge = plan.commit()?;
 
     let dcfg = dcfg.under(cut);
-    let oo = assemble_boo_direct(obs, dfbs, op, &spaces, cut.floor(), None, &dcfg)?;
+    let gate = cfg.pair_gate_cal;
+    let stage = ferric_core::timing::Stage::start("ccd direct: occupied Gram");
+    let oo = assemble_boo_direct(obs, dfbs, op, &spaces, cut.floor(), gate, &dcfg)?;
+    stage.end();
     let oo_g = Array2::from_shape_fn((no * no, no * no), |(ik, jl)| {
         oo.coeff(ik / no, ik % no, jl / no, jl % no)
     });
+    let stage = ferric_core::timing::Stage::start("ccd direct: pair fits");
     let fitted = assemble_ccd_fitted_direct(mol, obs, dfbs, op, &spaces, &rg, &dcfg)?;
+    stage.end();
     let mut factors = Vec::with_capacity(fitted.len());
     let (mut v, mut j) = (Vec::new(), Vec::new());
     for pair in fitted {
@@ -400,7 +413,9 @@ pub fn amplitude_ccd_direct(
         pp: PpSource::Fitted(&factors),
     };
     let problem = Problem::new(&rg, &spaces.f_oo, integrals, (no, nv))?;
+    let stage = ferric_core::timing::Stage::start("ccd direct: solve");
     let (t, iterations, relres) = problem.solve(cfg)?;
+    stage.end();
     let e_corr = linear_energy(&rg, &t);
     Ok(AmplitudeCcdResult {
         e_corr,

@@ -162,7 +162,9 @@ fn parse_cg_energy_target(
 
 /// `gate_cal=` of `run_rimp2`: a number or `"off"`, as the CLI's `[local] gate_cal`,
 /// validated there.
-fn parse_gate_cal(v: Option<&Bound<'_, PyAny>>) -> PyResult<Option<ferric_cli::GateCalSpec>> {
+pub(crate) fn parse_gate_cal(
+    v: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<ferric_cli::GateCalSpec>> {
     use ferric_cli::GateCalSpec::{Cal, Keyword};
     number_or_word(v, (Cal, Keyword))
         .map_err(|()| crate::errors::input_err("gate_cal must be a number (float > 0) or \"off\""))
@@ -202,6 +204,16 @@ pub(crate) fn local_model_from_kwargs(
             e.trim_start_matches("[local] ")
         ))
     })
+}
+
+/// The integral-direct maps and pair gate of a model with
+/// `integral_direct = True`, as local MP2 resolves them.
+pub(crate) fn direct_route(
+    model: Option<&ferric_cli::LocalModel>,
+) -> Option<(ferric_mp2::lmp2_direct::DirectConfig, Option<f64>)> {
+    let m = model?;
+    let gate = m.direct.as_ref()?.gate_cal;
+    Some((m.rimp2_configs(0, None).1?, gate))
 }
 
 /// The `local` dict every local result carries: scheme, threshold, the maps
@@ -1771,7 +1783,7 @@ pub(crate) fn drpa_result_to_dict(
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, local=None, eps=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None, switch_ratio=None, fock_screen=None, lambda_boys=None, localization=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, frozen_core=None, k_builder=None, memory_budget_gb=None, local=None, eps=None, compute_reference=None, diis=None, eps_rtol_factor=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None, switch_ratio=None, fock_screen=None, lambda_boys=None, localization=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, gate_cal=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_drpa(
     py: Python<'_>,
@@ -1799,6 +1811,12 @@ pub(crate) fn run_drpa(
     fock_screen: Option<bool>,
     lambda_boys: Option<f64>,
     localization: Option<String>,
+    integral_direct: Option<bool>,
+    aux_radius: Option<f64>,
+    virt_radius: Option<f64>,
+    ao_tail: Option<f64>,
+    schwarz_skip: Option<f64>,
+    gate_cal: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
     let mut omitted_aux = None;
     let auxbasis =
@@ -1814,7 +1832,9 @@ pub(crate) fn run_drpa(
         reference_file,
         read_reference_other_build,
     )?;
-    use ferric_mp2::drpa_amplitude::{amplitude_drpa_on, LocalDrpaMemory};
+    use ferric_mp2::drpa_amplitude::{
+        amplitude_drpa_direct_on, amplitude_drpa_on, LocalDrpaMemory,
+    };
     use ferric_mp2::local_memory::{local_memory_check, LocalShapes};
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let model = local_model_from_kwargs(
@@ -1827,9 +1847,16 @@ pub(crate) fn run_drpa(
             lambda_boys,
             localization,
             reference: compute_reference,
+            integral_direct,
+            aux_radius,
+            virt_radius,
+            ao_tail,
+            schwarz_skip,
+            gate_cal: parse_gate_cal(gate_cal)?,
             ..Default::default()
         },
     )?;
+    let direct = direct_route(model.as_ref());
     if model.is_none() && eps_rtol_factor.is_some() {
         return Err(crate::errors::input_err(
             "run_drpa: eps_rtol_factor links the stopping tolerance to eps and is a no-op at \
@@ -1875,11 +1902,24 @@ pub(crate) fn run_drpa(
         ("run_drpa", scf_df_guess),
         reference_file.as_ref(),
     )?;
-    let r = amplitude_drpa_on(&dfbs, &rhf, &cfg).map_err(make_err)?;
+    let r = match &direct {
+        Some((dcfg, gate)) => {
+            let cfg = ferric_mp2::drpa_amplitude::AmplitudeDrpaConfig {
+                pair_gate_cal: *gate,
+                ..cfg.clone()
+            };
+            amplitude_drpa_direct_on(&dfbs, &rhf, &cfg, dcfg)
+        }
+        None => amplitude_drpa_on(&dfbs, &rhf, &cfg),
+    }
+    .map_err(make_err)?;
     let d = drpa_result_to_dict(py, &r, rhf.energy, compute_reference)?;
     let local_v = match &model {
         None => None,
-        Some(m) => Some(local_dict(py, (eps, m.maps()), r.keep_fraction, false)?),
+        Some(m) => {
+            let d = local_dict(py, (eps, m.maps()), r.keep_fraction, direct.is_some())?;
+            Some(d)
+        }
     };
     let certificate = ferric_mp2::certificate::drpa_certificate(
         &with_read_route(
@@ -2096,7 +2136,7 @@ pub(crate) fn run_drpa_scan(
 /// `switch_ratio` (local only, default 2) is the width of the smooth cutoff, as in `run_drpa`.
 /// `fock_screen` (local only, default true) and `lambda_boys` (local only, default 10) as in `run_drpa`.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis=None, variant=None, local=None, eps=None, compute_reference=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None, switch_ratio=None, fock_screen=None, lambda_boys=None, localization=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, variant=None, local=None, eps=None, compute_reference=None, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None, switch_ratio=None, fock_screen=None, lambda_boys=None, localization=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, gate_cal=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_linlccd(
     py: Python<'_>,
@@ -2123,6 +2163,12 @@ pub(crate) fn run_linlccd(
     fock_screen: Option<bool>,
     lambda_boys: Option<f64>,
     localization: Option<String>,
+    integral_direct: Option<bool>,
+    aux_radius: Option<f64>,
+    virt_radius: Option<f64>,
+    ao_tail: Option<f64>,
+    schwarz_skip: Option<f64>,
+    gate_cal: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Py<pyo3::types::PyDict>> {
     let mut omitted_aux = None;
     let auxbasis = crate::system::correlation_aux_set(
@@ -2144,7 +2190,9 @@ pub(crate) fn run_linlccd(
         read_reference_other_build,
     )?;
     use ferric_cc::linlccd::{linlccd_on, LadderVariant};
-    use ferric_cc::linlccd_amplitude::{amplitude_linlccd_on, AmplitudeLinLccdConfig};
+    use ferric_cc::linlccd_amplitude::{
+        amplitude_linlccd_direct_on, amplitude_linlccd_on, AmplitudeLinLccdConfig,
+    };
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let var = match variant {
         None => LadderVariant::Hh,
@@ -2161,9 +2209,16 @@ pub(crate) fn run_linlccd(
             lambda_boys,
             localization,
             reference: compute_reference,
+            integral_direct,
+            aux_radius,
+            virt_radius,
+            ao_tail,
+            schwarz_skip,
+            gate_cal: parse_gate_cal(gate_cal)?,
             ..Default::default()
         },
     )?;
+    let direct = direct_route(model.as_ref());
     let open_shell = mol.inner.multiplicity > 1;
     if open_shell {
         // The open-shell LinLCCD is the canonical RI solver on a UHF
@@ -2232,23 +2287,23 @@ pub(crate) fn run_linlccd(
         }
         Some(m) => {
             let eps = m.eps[0];
-            let r = amplitude_linlccd_on(
-                &dfbs,
-                &rhf,
-                &AmplitudeLinLccdConfig {
-                    eps,
-                    switch_ratio: m.switch_ratio,
-                    fock_screen: m.fock_screen,
-                    lambda_boys: m.lambda_boys,
-                    localization: m.localization,
-                    frozen_core: fc,
-                    eri3_budget_bytes: budget,
-                    ..Default::default()
-                },
-                var,
-            )
+            let lcfg = AmplitudeLinLccdConfig {
+                eps,
+                switch_ratio: m.switch_ratio,
+                fock_screen: m.fock_screen,
+                lambda_boys: m.lambda_boys,
+                localization: m.localization,
+                frozen_core: fc,
+                eri3_budget_bytes: budget,
+                pair_gate_cal: direct.as_ref().and_then(|d| d.1),
+                ..Default::default()
+            };
+            let r = match &direct {
+                Some((dcfg, _)) => amplitude_linlccd_direct_on(&dfbs, &rhf, &lcfg, dcfg, var),
+                None => amplitude_linlccd_on(&dfbs, &rhf, &lcfg, var),
+            }
             .map_err(make_err)?;
-            let l = local_dict(py, (eps, m.maps()), r.keep_fraction, false)?;
+            let l = local_dict(py, (eps, m.maps()), r.keep_fraction, direct.is_some())?;
             l.set_item("cg_iterations", r.cg_iterations)?;
             l.set_item("converged", r.cg_converged)?;
             local_cert = Some((eps, r.keep_fraction));

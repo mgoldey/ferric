@@ -1208,6 +1208,20 @@ fn masked_energy(rg: &Ragged, pairs: &[PairRef], t: &[Array2<f64>]) -> f64 {
     e_corr
 }
 
+/// [`amplitude_drpa_direct`] on the system `aux` was prepared on.
+pub fn amplitude_drpa_direct_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    cfg: &AmplitudeDrpaConfig,
+    dcfg: &DirectConfig,
+) -> Result<AmplitudeDrpaResult, FerricError> {
+    let sys = aux.system();
+    aux.check_restricted_reference(rhf)?;
+    let (obs, bs) = (sys.basis(), sys.basis_set());
+    let r = amplitude_drpa_direct(sys.mol(), obs, bs, aux.basis(), sys.op(), rhf, cfg, dcfg)?;
+    Ok(r.0)
+}
+
 /// Integral-direct amplitude-threshold dRPA — the direct-path sibling of
 /// [`amplitude_drpa`]: the global (naux, no·nv) B tensor and the N⁵
 /// whitening GEMM are never formed. Builds the shared [`localized_spaces_lambda`]
@@ -1255,9 +1269,12 @@ pub fn amplitude_drpa_direct_with_virtuals(
     let cut = lcfg.cutoff();
     cut.validate("amplitude dRPA")?;
     let lambda = lcfg.lambda_boys_spec();
+    let stage = ferric_core::timing::Stage::start("drpa direct: localize");
     let spaces = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, lambda)?;
+    stage.end();
     // B = 2 (ia|jb) on per-occupied sparse strips; the eps mask acts on
     // the scaled integrals inside the assembly, exactly as the global path
+    let stage = ferric_core::timing::Stage::start("drpa direct: pairs");
     let (rg, _n_gated, dstats) = assemble_ragged_direct_local_screened(
         mol,
         obs,
@@ -1271,7 +1288,10 @@ pub fn amplitude_drpa_direct_with_virtuals(
         cfg.fock_screen,
         cfg.eri3_budget_bytes,
     )?;
+    stage.end();
+    let stage = ferric_core::timing::Stage::start("drpa direct: solve");
     let solve = riccati_masked_solve(&rg, &spaces.f_oo, cfg, true)?;
+    stage.end();
     let e_corr = solve.e_corr;
     let e_ref = if cfg.compute_reference {
         canonical_plasmon_drpa(mol, obs, dfbs, op, rhf, cfg)?

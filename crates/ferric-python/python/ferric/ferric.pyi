@@ -8990,6 +8990,8 @@ def run_ccd(
     aux_radius: float | None = None,
     virt_radius: float | None = None,
     ao_tail: float | None = None,
+    schwarz_skip: float | None = None,
+    gate_cal: float | str | None = None,
 ) -> CcResult:
     """Coupled-cluster doubles (CCD).
 
@@ -10365,6 +10367,12 @@ def run_drpa(
     fock_screen: bool | None = None,
     lambda_boys: float | None = None,
     localization: str | None = None,
+    integral_direct: bool | None = None,
+    aux_radius: float | None = None,
+    virt_radius: float | None = None,
+    ao_tail: float | None = None,
+    schwarz_skip: float | None = None,
+    gate_cal: float | str | None = None,
 ) -> dict[str, object]:
     """Direct RPA (dRPA@HF) by the drCCD Riccati solve, closed-shell.
 
@@ -10584,6 +10592,12 @@ def run_linlccd(
     fock_screen: bool | None = None,
     lambda_boys: float | None = None,
     localization: str | None = None,
+    integral_direct: bool | None = None,
+    aux_radius: float | None = None,
+    virt_radius: float | None = None,
+    ao_tail: float | None = None,
+    schwarz_skip: float | None = None,
+    gate_cal: float | str | None = None,
 ) -> dict[str, object]:
     """Linearized ladder CCD, closed-shell RHF or open-shell UHF. variant: "hh" (default),
 
