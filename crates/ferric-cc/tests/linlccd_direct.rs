@@ -671,6 +671,21 @@ fn a_drivers_only_solve_over_the_budget_is_recorded() {
     assert!((e - want).abs() < 1e-10, "{e} {want}");
     let said = said.expect("not recorded");
     assert!(said.contains("LinLCCD drivers-only pair solve"), "{said}");
+
+    // in core, the RI factor and metric the caller keeps are counted as well
+    install_global(MemoryPool::with_capacity_bytes(1 << 40));
+    let cfg = AmplitudeLinLccdConfig {
+        eri3_budget_bytes: Some(6_000_000),
+        ..Default::default()
+    };
+    let go = || {
+        let (op, v) = (Operator::coulomb(), LadderVariant::DriversOnly);
+        amplitude_linlccd(&s.mol, &s.obs, &s.obs_bs, &s.dfbs, op, &s.rhf, &cfg, v)
+    };
+    with_storage_policy(StoragePolicy::Auto, go).unwrap();
+    let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
+    let said = said.and_then(|c| c.fitted).expect("not recorded");
+    assert!(!said.contains("RI factor and metric 0.000 GB"), "{said}");
 }
 
 /// SHARED pp FACTOR ANCHOR: the pp ladder applied from the per-domain half

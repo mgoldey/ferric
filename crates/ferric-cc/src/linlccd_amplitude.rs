@@ -617,7 +617,9 @@ pub fn amplitude_linlccd_with_virtuals(
         Some(bvv) => PpSource::GlobalWhitened { bvv_t: bvv, nv },
         None => PpSource::None,
     };
-    let (e_corr, it, relres) = linlccd_masked_solve(&rg, &lb.f_oo, oo.as_ref(), pp, cfg)?;
+    // the localized RI factor and metric stay alive across the solve
+    let held = 8 * (lb.b_flat.len() + lb.v2c.len());
+    let (e_corr, it, relres) = linlccd_masked_solve(&rg, &lb.f_oo, oo.as_ref(), pp, cfg, held)?;
 
     let keep_fraction = kept_fraction(&rg, no, nv);
     Ok(AmplitudeLinLccdResult {
@@ -648,20 +650,23 @@ pub fn amplitude_linlccd_with_virtuals(
 /// and for the solve as long as there is room; a debit that does not fit is
 /// not a refusal, because the pair blocks exist already. Without ladders
 /// (drivers only) nothing refuses the run, so a solve over the budget is
-/// printed and recorded ([`note_solve_over_budget`]).
+/// printed and recorded ([`note_solve_over_budget`]), counting the
+/// `caller_bytes` the caller holds across the solve.
 fn linlccd_masked_solve(
     rg: &Ragged,
     f_oo: &Array2<f64>,
     oo: Option<&OoGram>,
     pp: PpSource<'_>,
     cfg: &AmplitudeLinLccdConfig,
+    caller_bytes: usize,
 ) -> Result<(f64, usize, f64), FerricError> {
     let _timing = ferric_core::timing::Stage::scope("linlccd: solve");
     let ladders = oo.map_or(0, OoGram::heap_bytes) + pp.heap_bytes();
     let budget = ferric_core::memory::resolve_budget_bytes(cfg.eri3_budget_bytes);
     let place = solve_place(rg, ladders, &pp, budget);
     if oo.is_none() && matches!(pp, PpSource::None) {
-        note_solve_over_budget("LinLCCD drivers-only", rg, cfg.cg_max_iter, 0, budget);
+        let who = "LinLCCD drivers-only";
+        note_solve_over_budget(who, rg, cfg.cg_max_iter, caller_bytes, budget);
     }
     let _ladder_charge = try_reserve_global("LinLCCD ladder factors", ladders);
     let _solve_charge = try_reserve_global(
@@ -885,7 +890,7 @@ pub fn amplitude_linlccd_direct_with_virtuals(
         Some(f) => PpSource::Fitted(f),
         None => PpSource::None,
     };
-    let (e_corr, it, relres) = linlccd_masked_solve(&rg, &spaces.f_oo, oo.as_ref(), pp, cfg)?;
+    let (e_corr, it, relres) = linlccd_masked_solve(&rg, &spaces.f_oo, oo.as_ref(), pp, cfg, 0)?;
     let keep_fraction = kept_fraction(&rg, spaces.no, spaces.nv);
     Ok((
         AmplitudeLinLccdResult {
