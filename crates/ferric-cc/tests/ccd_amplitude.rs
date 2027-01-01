@@ -160,14 +160,16 @@ fn direct(su: &Setup, cfg: &AmplitudeCcdConfig, dcfg: &DirectConfig) -> f64 {
 }
 
 /// With every locality map at its no-op limit (`DirectConfig::default`) the
-/// pair fits are the global RI, so the two routes share an energy.
+/// pair fits are the global RI, so the two routes share an energy. Ethane, so
+/// that both routes at both thresholds fit a CI test shard's time limit.
 #[test]
 fn the_direct_route_without_maps_is_the_in_core_one() {
-    let su = setup("alkane_4.xyz", "6-31g");
+    let su = setup("alkane_2.xyz", "6-31g");
+    let mut energies = Vec::new();
     for eps in [0.0, 1e-3] {
         let cfg = AmplitudeCcdConfig {
             eps,
-            frozen_core: 4,
+            frozen_core: 2,
             rtol: 1e-10,
             ..Default::default()
         };
@@ -179,17 +181,20 @@ fn the_direct_route_without_maps_is_the_in_core_one() {
             (got - want).abs() < 1e-7,
             "eps {eps:e}: {got:.10} vs {want:.10}"
         );
+        energies.push(want);
     }
+    // the truncated case truncates
+    assert!((energies[0] - energies[1]).abs() > 1e-5, "{energies:?}");
 }
 
 /// The production maps are a second approximation; printed for the record and
 /// bounded loosely.
 #[test]
 fn the_production_maps_change_the_energy_little() {
-    let su = setup("alkane_4.xyz", "6-31g");
+    let su = setup("alkane_3.xyz", "6-31g");
     let cfg = AmplitudeCcdConfig {
         eps: 1e-4,
-        frozen_core: 4,
+        frozen_core: 3,
         ..Default::default()
     };
     let (got, want) = (
