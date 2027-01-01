@@ -189,6 +189,18 @@ impl EomShape {
 /// the budget then holds and packs on no more than those, so the core count
 /// refuses nothing.
 pub fn eom_memory_plan(shape: EomShape, route: LadderRoute, budget_bytes: usize) -> MemoryPlan {
+    eom_memory_plan_holding(shape, route, budget_bytes, 0)
+}
+
+/// [`eom_memory_plan`] that also keeps `extra_elems` f64 resident beside the
+/// operator (the transition properties' vectors; none when they are off), so
+/// that the route and the ladder block are chosen with them in.
+fn eom_memory_plan_holding(
+    shape: EomShape,
+    route: LadderRoute,
+    budget_bytes: usize,
+    extra_elems: usize,
+) -> MemoryPlan {
     let EomShape {
         no,
         nv,
@@ -254,6 +266,13 @@ pub fn eom_memory_plan(shape: EomShape, route: LadderRoute, budget_bytes: usize)
         plan.reserve(
             "(ae|bf) packed ladder rows",
             packed_w_elems(nv),
+            Lifetime::Resident,
+        );
+    }
+    if extra_elems > 0 {
+        plan.reserve(
+            "transition properties: root vectors and Lambda Krylov basis",
+            extra_elems,
             Lifetime::Resident,
         );
     }
@@ -334,18 +353,23 @@ fn admit_ladder_workers(
 /// packing row for each of its jobs (so that the block leaves every worker
 /// room, and never reads their number); an error naming the plan when even
 /// block 1 does not with one row.
-fn choose_route(shape: EomShape, budget: usize) -> Result<(LadderRoute, MemoryPlan), FerricError> {
-    let dense = eom_memory_plan(shape, LadderRoute::Dense, budget);
+fn choose_route(
+    shape: EomShape,
+    extra_elems: usize,
+    budget: usize,
+) -> Result<(LadderRoute, MemoryPlan), FerricError> {
+    let plan_for = |route| eom_memory_plan_holding(shape, route, budget, extra_elems);
+    let dense = plan_for(LadderRoute::Dense);
     if dense.check().is_ok() {
         return Ok((LadderRoute::Dense, dense));
     }
     let block = ferric_core::memory::plan::widest_fitting(shape.nv, |block| {
         let route = LadderRoute::Ri { block };
-        let mut plan = eom_memory_plan(shape, route, budget);
+        let mut plan = plan_for(route);
         reserve_product(&mut plan, shape, route, usize::MAX);
         plan.check().is_ok()
     });
-    let plan = eom_memory_plan(shape, LadderRoute::Ri { block }, budget);
+    let plan = plan_for(LadderRoute::Ri { block });
     plan.check()?;
     Ok((LadderRoute::Ri { block }, plan))
 }
@@ -354,6 +378,7 @@ fn choose_route(shape: EomShape, budget: usize) -> Result<(LadderRoute, MemoryPl
 /// `live` bytes.
 fn choose_run_route(
     shape: EomShape,
+    extra_elems: usize,
     explicit: Option<usize>,
     live: usize,
 ) -> Result<(LadderRoute, MemoryPlan), FerricError> {
@@ -363,11 +388,11 @@ fn choose_run_route(
         live,
         &|pin: Option<&(LadderRoute, MemoryPlan)>, bytes| match pin {
             Some(&(route, _)) => {
-                let plan = eom_memory_plan(shape, route, bytes);
+                let plan = eom_memory_plan_holding(shape, route, bytes, extra_elems);
                 plan.check()?;
                 Ok((route, plan))
             }
-            None => choose_route(shape, bytes),
+            None => choose_route(shape, extra_elems, bytes),
         },
         &|p| (crate::ccsd_closed_shell::describe_route(p.0), None),
     )
@@ -878,16 +903,8 @@ impl EomCcsdOperator {
         if let Some(p) = &pool {
             budget = budget.min(p.available_bytes());
         }
-        let (route, mut plan) = choose_run_route(shape, memory_budget_bytes, budget)?;
-        if extra_vectors > 0 {
-            // Checked by the commit below; the ladder block was chosen
-            // without them, so a budget with no room left refuses the run.
-            plan.reserve(
-                "transition properties: root vectors and Lambda Krylov basis",
-                extra_vectors.saturating_mul(dim),
-                Lifetime::Resident,
-            );
-        }
+        let extra_elems = extra_vectors.saturating_mul(dim);
+        let (route, mut plan) = choose_run_route(shape, extra_elems, memory_budget_bytes, budget)?;
         if let Some(p) = pool {
             plan = plan.with_pool(&p);
         }
@@ -1279,5 +1296,54 @@ pub fn eom_ccsd_certificate(
             format!("integral-direct VVVV ladder, block {block}"),
         ),
         LadderRoute::Dense => c,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The shape of the review case: five solved roots (one asked plus the
+    /// property padding), 63 Davidson columns.
+    fn padded_shape() -> EomShape {
+        let (no, nv) = (5, 100);
+        let settings = DavidsonSettings::default();
+        let n_roots = 1 + PROPERTY_PAD;
+        EomShape {
+            no,
+            nv,
+            nbas: 105,
+            naux: 300,
+            n_roots,
+            max_space: nonsymmetric_space_floor(&settings, n_roots, packed_len(no, nv)),
+        }
+    }
+
+    /// Planning only: the dense plan (780.3 MB) fits 800 MB without the
+    /// property vectors and does not with them (846.7 MB), so the RI ladder
+    /// has to be chosen; zero property vectors leave the plan unchanged.
+    #[test]
+    fn route_choice_counts_the_property_storage() {
+        let shape = padded_shape();
+        assert_eq!(shape.max_space, 63);
+        let budget = 800_000_000;
+        let extra = property_vectors(shape.n_roots) * shape.dim();
+        let peak = |route, extra| eom_memory_plan_holding(shape, route, budget, extra).peak_bytes();
+        assert!(peak(LadderRoute::Dense, 0) <= budget);
+        assert!(peak(LadderRoute::Dense, extra) > budget);
+        assert_eq!(
+            peak(LadderRoute::Dense, 0),
+            eom_memory_plan(shape, LadderRoute::Dense, budget).peak_bytes()
+        );
+
+        let (without, _) = choose_route(shape, 0, budget).unwrap();
+        assert_eq!(without, LadderRoute::Dense);
+        let (route, plan) = choose_route(shape, extra, budget).unwrap();
+        assert!(matches!(route, LadderRoute::Ri { .. }), "{route:?}");
+        assert!(plan.peak_bytes() <= budget);
+
+        // The pinned-route check of a run charges them as well.
+        let (pinned, _) = choose_run_route(shape, extra, Some(budget), budget).unwrap();
+        assert!(matches!(pinned, LadderRoute::Ri { .. }), "{pinned:?}");
     }
 }

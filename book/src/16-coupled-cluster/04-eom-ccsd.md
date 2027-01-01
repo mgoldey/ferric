@@ -456,7 +456,7 @@ as large as the energy solve.
 | `[eom] conv_tol`, `conv_tol=` | Hartree, $>0$ | $10^{-6}$ | Davidson residual-norm threshold |
 | `[eom] max_iter`, `max_iter=` | integer | 100 | iteration cap; an unconverged root is an error |
 | `[eom] max_space`, `max_space=` | integer | $\max(n_{\rm guess} + 10n_{\rm roots}, 50)$ | subspace size before a collapse |
-| `[eom] properties`, `properties=` | bool | false | transition dipoles, oscillator strengths, ground-state dipole |
+| `[eom] properties`, `properties=` | bool | false | transition dipoles, oscillator strengths, ground-state dipole; four roots beyond $n_{\rm roots}$ are solved, and $n_{\rm guess}$ and the default subspace size use $n_{\rm roots}+4$ (5 roots: 108 columns, not 63) |
 | `[cc] ladder`, `ladder=` | `auto`, `dense`, `ri` | `auto` | ladder route of CCSD and of the product |
 
 The residual threshold bounds the eigenvalue error only to first order in
