@@ -2,7 +2,7 @@
 //! RT-TDDFT (LDA, GGA, global hybrids) in a Gaussian basis.
 //!
 //! `i dC/dt = F[D(t), t] C` is integrated by the second-order Magnus method with
-//! a self-consistent midpoint ([`propagate`]). The propagator knows the physics
+//! a self-consistent midpoint ([`Propagator`]). The propagator knows the physics
 //! only through the [`Hamiltonian`] trait; [`MeanField`] is its one
 //! implementation. [`run_rt`] is the entry point.
 //!

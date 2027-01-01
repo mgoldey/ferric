@@ -12,6 +12,7 @@ use ferric_rt::{
     RtResult, DEFAULT_N_OMEGA, DEFAULT_OMEGA_MAX,
 };
 use numpy::{PyArray1, PyArray2};
+use pyo3::types::PyDict;
 
 /// Add `run_rt_tddft` and `RtResult` to the module.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -115,36 +116,11 @@ impl PyRtResult {
     }
 }
 
-/// Real-time Hartree-Fock or Kohn-Sham propagation of a closed-shell molecule
-/// with fixed nuclei, from its own SCF ground state.
-///
-/// `functional` as in `run_dft` (LDA, GGA or global hybrid; `None` is
-/// Hartree-Fock). `field` is `"kick"` (`strength`, default 1e-3), `"cw"`
-/// (`amplitude`, `omega`, `phase`), `"gaussian"` (also `center`, `width`) or
-/// `"off"`, polarized along `direction`. Exact four-centre J and K.
-#[pyfunction]
-#[pyo3(signature = (
-    mol, basis_set, functional=None, *, field="kick", direction=(0.0, 0.0, 1.0),
-    strength=None, amplitude=None, omega=None, center=None, width=None, phase=None,
-    dt=0.05, n_steps=1000, midpoint_tol=1e-9, midpoint_max_iter=50,
-    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
-    grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None,
-    grid_partition=None, point_charges=None,
-))]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_rt_tddft(
-    py: Python<'_>,
-    mol: &PyMolecule,
-    basis_set: &PyBasisSet,
-    functional: Option<&str>,
-    field: &str,
+/// The keywords of `run_rt_tddft` after `functional`, read from `**kwargs`.
+struct Keywords {
+    field: String,
     direction: (f64, f64, f64),
-    strength: Option<f64>,
-    amplitude: Option<f64>,
-    omega: Option<f64>,
-    center: Option<f64>,
-    width: Option<f64>,
-    phase: Option<f64>,
+    pulse: PulseSettings,
     dt: f64,
     n_steps: usize,
     midpoint_tol: f64,
@@ -154,28 +130,114 @@ pub(crate) fn run_rt_tddft(
     scf_density_conv: Option<f64>,
     grid_radial: Option<usize>,
     grid_angular: Option<usize>,
-    grid_prune: Option<&str>,
+    grid_prune: Option<String>,
     grid_weight_cut: Option<f64>,
-    grid_partition: Option<&str>,
+    grid_partition: Option<String>,
     point_charges: Option<Vec<(f64, f64, f64, f64)>>,
+}
+
+/// Remove `name` from `kwargs` and convert it; `None` when it was not passed.
+/// A value of the wrong type is a `TypeError` naming the keyword.
+fn take<'py, T: pyo3::conversion::FromPyObjectOwned<'py>>(
+    kwargs: &Bound<'py, PyDict>,
+    name: &str,
+) -> PyResult<Option<T>> {
+    let Some(value) = kwargs.get_item(name)? else {
+        return Ok(None);
+    };
+    kwargs.del_item(name)?;
+    value.extract::<T>().map(Some).map_err(|e| {
+        let e: PyErr = e.into();
+        let py = kwargs.py();
+        if e.is_instance_of::<pyo3::exceptions::PyTypeError>(py) {
+            pyo3::exceptions::PyTypeError::new_err(format!("argument '{name}': {}", e.value(py)))
+        } else {
+            e
+        }
+    })
+}
+
+impl Keywords {
+    /// The keywords with their defaults; any other keyword is a `TypeError`.
+    fn read(kwargs: Option<&Bound<'_, PyDict>>, py: Python<'_>) -> PyResult<Self> {
+        let d = match kwargs {
+            Some(k) => k.copy()?,
+            None => PyDict::new(py),
+        };
+        let keywords = Self {
+            field: take(&d, "field")?.unwrap_or_else(|| "kick".to_string()),
+            direction: take(&d, "direction")?.unwrap_or((0.0, 0.0, 1.0)),
+            pulse: PulseSettings {
+                strength: take(&d, "strength")?.flatten(),
+                amplitude: take(&d, "amplitude")?.flatten(),
+                omega: take(&d, "omega")?.flatten(),
+                center: take(&d, "center")?.flatten(),
+                width: take(&d, "width")?.flatten(),
+                phase: take(&d, "phase")?.flatten(),
+            },
+            dt: take(&d, "dt")?.unwrap_or(0.05),
+            n_steps: take(&d, "n_steps")?.unwrap_or(1000),
+            midpoint_tol: take(&d, "midpoint_tol")?.unwrap_or(1e-9),
+            midpoint_max_iter: take(&d, "midpoint_max_iter")?.unwrap_or(50),
+            scf_max_iter: take(&d, "scf_max_iter")?.flatten(),
+            scf_energy_conv: take(&d, "scf_energy_conv")?.flatten(),
+            scf_density_conv: take(&d, "scf_density_conv")?.flatten(),
+            grid_radial: take(&d, "grid_radial")?.flatten(),
+            grid_angular: take(&d, "grid_angular")?.flatten(),
+            grid_prune: take(&d, "grid_prune")?.flatten(),
+            grid_weight_cut: take(&d, "grid_weight_cut")?.flatten(),
+            grid_partition: take(&d, "grid_partition")?.flatten(),
+            point_charges: take(&d, "point_charges")?.flatten(),
+        };
+        if let Some(name) = d.keys().iter().next() {
+            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "run_rt_tddft() got an unexpected keyword argument '{name}'"
+            )));
+        }
+        Ok(keywords)
+    }
+
+    fn sets_a_grid(&self) -> bool {
+        self.grid_radial.is_some()
+            || self.grid_angular.is_some()
+            || self.grid_prune.is_some()
+            || self.grid_weight_cut.is_some()
+            || self.grid_partition.is_some()
+    }
+}
+
+/// Real-time Hartree-Fock or Kohn-Sham propagation of a closed-shell molecule
+/// with fixed nuclei, from its own SCF ground state.
+///
+/// `functional` as in `run_dft` (LDA, GGA or global hybrid; `None` is
+/// Hartree-Fock). The other arguments are keywords. `field` is `"kick"`
+/// (`strength`, default 1e-3), `"cw"` (`amplitude`, `omega`, `phase`),
+/// `"gaussian"` (also `center`, `width`) or `"off"`, polarized along
+/// `direction`. `dt` (0.05), `n_steps` (1000), `midpoint_tol` (1e-9) and
+/// `midpoint_max_iter` (50) set the propagation; `scf_max_iter`,
+/// `scf_energy_conv`, `scf_density_conv`, the `grid_*` settings and
+/// `point_charges` are as in `run_dft`. Exact four-centre J and K.
+#[pyfunction]
+#[pyo3(signature = (mol, basis_set, functional=None, **kwargs))]
+pub(crate) fn run_rt_tddft(
+    py: Python<'_>,
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    functional: Option<&str>,
+    kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PyRtResult> {
+    let k = Keywords::read(kwargs, py)?;
     let input =
         |e: ferric_core::FerricError| crate::errors::input_err(format!("run_rt_tddft: {e}"));
-    let settings = PulseSettings {
-        strength,
-        amplitude,
-        omega,
-        center,
-        width,
-        phase,
-    };
-    let pulse = Pulse::from_settings(field, settings).map_err(input)?;
+    let pulse = Pulse::from_settings(&k.field, k.pulse).map_err(input)?;
+    let (x, y, z) = k.direction;
+    let (dt, n_steps) = (k.dt, k.n_steps);
     let rt = RtConfig {
         dt,
         n_steps,
-        field: ExternalField::new(pulse, [direction.0, direction.1, direction.2]).map_err(input)?,
-        midpoint_tol,
-        midpoint_max_iter,
+        field: ExternalField::new(pulse, [x, y, z]).map_err(input)?,
+        midpoint_tol: k.midpoint_tol,
+        midpoint_max_iter: k.midpoint_max_iter,
     };
     if !(dt.is_finite() && dt > 0.0) || n_steps == 0 {
         return Err(crate::errors::input_err(
@@ -189,33 +251,28 @@ pub(crate) fn run_rt_tddft(
     }
     if let Some(name) = functional {
         ferric_rt::check_functional(name).map_err(input)?;
-    } else if grid_radial.is_some()
-        || grid_angular.is_some()
-        || grid_prune.is_some()
-        || grid_weight_cut.is_some()
-        || grid_partition.is_some()
-    {
+    } else if k.sets_a_grid() {
         return Err(crate::errors::input_err(
             "run_rt_tddft: the grid_* settings set the Kohn-Sham grid, and functional=None \
              (Hartree-Fock) builds none",
         ));
     }
     let mut cfg = RhfConfig::default().with_external_potential(
-        build_external_potential_with_smeared(point_charges, None, None),
+        build_external_potential_with_smeared(k.point_charges, None, None),
     );
     cfg.set_correlated_density_conv();
-    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut cfg);
+    ScfConv::new(k.scf_max_iter, k.scf_energy_conv, k.scf_density_conv).apply(&mut cfg);
     let sys = prepare(py, mol, basis_set)?;
     let scf = if let Some(name) = functional {
         cfg =
             crate::mp2::ks_reference_config(cfg, name, None, &crate::DfAuxKwargs::new(None, None))?;
         cfg.dft_grid = resolve_dft_grid_with_cut(
             Some(name),
-            grid_radial,
-            grid_angular,
-            grid_prune,
-            grid_weight_cut,
-            grid_partition,
+            k.grid_radial,
+            k.grid_angular,
+            k.grid_prune.as_deref(),
+            k.grid_weight_cut,
+            k.grid_partition.as_deref(),
         )?;
         let plan = crate::scf::reference_plan_for("run_rt_tddft", None, &cfg, sys.mol(), false)?;
         solve_ks_ladder_reference(None, &sys, &cfg, &plan)?.0

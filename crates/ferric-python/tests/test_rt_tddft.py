@@ -12,6 +12,19 @@ def h2():
     return mol, ferric.BasisSet.bundled("sto-3g")
 
 
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"n_step": 3}, "unexpected keyword argument 'n_step'"),
+        ({"dt": "0.1"}, "argument 'dt'"),
+    ],
+)
+def test_bad_keywords_are_type_errors(h2, kwargs, message):
+    mol, basis = h2
+    with pytest.raises(TypeError, match=message):
+        ferric.run_rt_tddft(mol, basis, **kwargs)
+
+
 def test_kick_peak_is_the_tdhf_root(h2):
     mol, basis = h2
     r = ferric.run_rt_tddft(mol, basis, dt=0.1, n_steps=1500, scf_density_conv=1e-10)
