@@ -16,8 +16,8 @@
 //! ```
 //!
 //! Every product is block-wise on the ragged pair blocks: the ladders are
-//! [`ferric_mp2::ladders`] (the dressed hole-hole coefficient goes in through
-//! [`OoGram`]), the compound products are
+//! [`ferric_mp2::ladders`] (the dressed hole-hole coefficients go in as one
+//! value per entry of an [`HhSources`] list), the compound products are
 //! [`ferric_mp2::ragged::ring_product`].
 //!
 //! # Where the compound matrices live
@@ -29,9 +29,13 @@
 //! are 1 on the domain. At `eps = 0` the domains are all virtuals and the
 //! equations are canonical CCD ([`crate::ccd::ccd`]) in a rotated basis.
 //!
+//! `(ik|jl)` and its dressing are held only where the hole-hole ladder reads
+//! them: for a kept pair `(i, j)` and a source pair `(k, l)` whose patterns
+//! share an element ([`HhSources`]).
+//!
 //! Scope: assembly on the global RI factor, dense J and ladder blocks
-//! (`naux·nv²`, `no²·nv²`, `no⁴`). No cost or scaling claim attaches to this
-//! module. Closed-shell RHF.
+//! (`naux·nv²`, `no²·nv²`). No cost or scaling claim attaches to this module.
+//! Closed-shell RHF.
 
 use ndarray::{Array2, Axis};
 use rayon::prelude::*;
@@ -44,14 +48,14 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mo::mo_transform::whitened_oo_vv;
 use ferric_mp2::cutoff::{Cutoff, SWITCH_RATIO_DEFAULT};
-use ferric_mp2::ladders::{apply_ladders_into, pp_apply_bytes, PpSource};
+use ferric_mp2::ladders::{apply_ladders_hh_into, pp_apply_bytes, HhSources, HoleHole, PpSource};
 use ferric_mp2::lmp2_amplitude::{
     assemble_basis, assemble_ragged_direct_aux, checked_vvhv, linear_energy,
     localized_spaces_lambda, whiten_b, AmplitudeLmp2Config, FOCK_SCREEN_KAPPA_DEFAULT,
 };
 use ferric_mp2::lmp2_direct::{
-    assemble_boo_direct, assemble_ccd_fitted_direct_at, assemble_ragged_direct_local_screened,
-    DirectConfig, OoGram,
+    assemble_ccd_fitted_direct_at, assemble_ragged_direct_local_screened, whitened_boo_direct,
+    DirectConfig, HH_LISTED_BYTES,
 };
 use ferric_mp2::local_memory::{local_memory_check, LocalMemoryModel, LocalShapes};
 use ferric_mp2::pair_product::{check_system, PairProduct, Parity};
@@ -64,7 +68,7 @@ use ferric_solve::diis::Diis;
 
 use crate::linlccd::LadderVariant;
 use crate::linlccd_amplitude::{
-    ladder_setup, reserve_ladders, DirectEarly, DirectLadders, LocalLinLccdMemory,
+    ladder_setup, reserve_ladder_minimum, reserve_ladders, DirectEarly, DirectLadders,
 };
 
 /// Configuration for amplitude-threshold CCD.
@@ -227,7 +231,17 @@ pub fn amplitude_ccd(
         no,
         nv,
     };
-    reserve_ladders(&mut plan, &shapes, LadderVariant::Full);
+    let hh = HhSources::of(&rg);
+    let listed = (
+        "(ik|jl) on the pairs the hole-hole ladder reads",
+        listed_elems(hh.len()),
+    );
+    reserve_ladders(&mut plan, &shapes, LadderVariant::Full, listed);
+    plan.reserve(
+        "products forming (ik|jl)",
+        HhSources::gram_worker_bytes(naux, no) / 8,
+        Lifetime::Transient,
+    );
     let (ordered, stored) = domain_elems(&rg);
     plan.reserve(
         "ragged pair blocks",
@@ -249,13 +263,13 @@ pub fn amplitude_ccd(
         .unwrap_or(0);
     plan.reserve(
         "amplitude iteration",
-        iteration_bytes((ordered, stored), no, cfg.diis).saturating_add(apply) / 8,
+        iteration_bytes((ordered, stored), hh.len(), cfg.diis).saturating_add(apply) / 8,
         Lifetime::Transient,
     );
     if let Some(pool) = ferric_core::memory::pool::global() {
         plan = plan.with_pool(&pool);
     }
-    let ao = ladder_setup(&shapes, LadderVariant::Full).decide(&mut plan)?;
+    let ao = ladder_setup(&shapes, LadderVariant::Full, listed.1).decide(&mut plan)?;
     let _charge = plan.commit()?;
 
     let (boo_t, bvv_t) =
@@ -265,8 +279,12 @@ pub fn amplitude_ccd(
     let bov_t = whiten_b(&lb.v2c, &lb.b_flat, op)?;
     let (v, j) = global_blocks(&rg, &boo_t, &bvv_t, &bov_t, (no, nv));
     drop(bov_t);
+    let columns: Vec<usize> = (0..no * no).collect();
+    let oo = hh.gram(&rg, boo_t.view(), &columns);
+    drop(boo_t);
     let integrals = Integrals {
-        oo_g: boo_t.t().dot(&boo_t),
+        hh,
+        oo,
         v,
         j,
         pp: PpSource::GlobalWhitened { bvv_t: &bvv_t, nv },
@@ -315,10 +333,17 @@ fn global_blocks(
     rg.pairs.par_iter().map(one).unzip()
 }
 
+/// Elements (8 bytes) of the resident hole-hole list of `listed` entries.
+fn listed_elems(listed: usize) -> usize {
+    listed.saturating_mul(HH_LISTED_BYTES).div_ceil(8)
+}
+
 /// The integrals the iteration reads, from the global RI or from pair fits.
 struct Integrals<'a> {
-    /// `(ik|jl)`, rows `(i,k)`, columns `(j,l)`.
-    oo_g: Array2<f64>,
+    /// The source pairs of each stored pair's hole-hole ladder.
+    hh: HhSources,
+    /// `(ik|jl)` of each listed entry.
+    oo: Vec<f64>,
     /// `(ia|jb)` and `(ij|ab)` of each stored pair, on all of its domain.
     v: Vec<Array2<f64>>,
     j: Vec<Array2<f64>>,
@@ -381,33 +406,33 @@ pub fn amplitude_ccd_direct_on(
     )?;
 
     let naux = dfbs.nbasis();
-    let mut plan = MemoryPlan::resolve(
+    let plan = MemoryPlan::resolve(
         cfg.memory_budget_bytes,
         format!("direct amplitude CCD (no={no}, nv={nv}, naux={naux})"),
     );
-    // (ik|jl) stays beside the pair fits
-    plan.reserve("(ik|jl)", no.saturating_pow(4), Lifetime::Resident);
+    let hh = HhSources::of(&rg);
     let (dcfg, _charge, place) = DirectLadders {
         system: (mol, obs, dfbs),
         spaces: &spaces,
         rg: &rg,
         dcfg: &dcfg.under(cut),
-        hole_hole: Some((cut.floor(), cfg.pair_gate_cal)),
+        hole_hole: Some((cut.floor(), cfg.pair_gate_cal, Some(hh.len()))),
         particle_particle: Some(true),
-        iteration_bytes: iteration_bytes(domain_elems(&rg), no, cfg.diis),
+        iteration_bytes: iteration_bytes(domain_elems(&rg), hh.len(), cfg.diis),
     }
     .admit(plan)?;
 
     let gate = cfg.pair_gate_cal;
-    let oo = assemble_boo_direct(obs, dfbs, op, &spaces, cut.floor(), gate, &dcfg)?;
-    let oo_g = Array2::from_shape_fn((no * no, no * no), |(ik, jl)| {
-        oo.coeff(ik / no, ik % no, jl / no, jl % no)
-    });
+    let maps = (cut.floor(), gate);
+    let (boo_t, columns) = whitened_boo_direct((obs, dfbs, op), &spaces, maps, &dcfg)?;
+    let oo = hh.gram(&rg, boo_t.view(), &columns);
+    drop(boo_t);
     let system = (mol, obs, dfbs, op);
     let (fitted, factors) = assemble_ccd_fitted_direct_at(system, &spaces, &rg, (&dcfg, place))?;
     let (v, j) = fitted.into_iter().map(|pair| (pair.v, pair.j)).unzip();
     let integrals = Integrals {
-        oo_g,
+        hh,
+        oo,
         v,
         j,
         pp: PpSource::Fitted(&factors),
@@ -437,23 +462,28 @@ fn domain_elems(rg: &Ragged) -> (usize, usize) {
 /// Bytes the amplitude iteration holds beside the pair blocks and the
 /// integrals: at its residual, `V`, `Ṽ`, `J`, `T`, `T̃`, `U` and five
 /// intermediates on the ordered pairs; the DIIS history and five more
-/// amplitude vectors on the stored ones; and while `(ik|jl)` is dressed, the
-/// per-pair sums and the dressed copy, `no⁴` each.
-fn iteration_bytes((ordered, stored): (usize, usize), no: usize, diis: usize) -> usize {
+/// amplitude vectors on the stored ones; and the dressed hole-hole coefficients,
+/// one per `listed` entry.
+fn iteration_bytes((ordered, stored): (usize, usize), listed: usize, diis: usize) -> usize {
     ordered
         .saturating_mul(11)
         .saturating_add(stored.saturating_mul(2 * diis + 5))
-        .saturating_add(no.saturating_pow(4).saturating_mul(2))
+        .saturating_add(listed)
         .saturating_mul(8)
 }
 
 /// [`iteration_bytes`] when every pair holds every virtual (ε = 0), with one
-/// worker's pp application ([`pp_apply_bytes`]).
+/// worker's pp application ([`pp_apply_bytes`]) and the hole-hole list, which
+/// then has every source pair for every stored pair.
 fn full_iteration_bytes(s: &LocalShapes, diis: usize) -> usize {
     let (no, nv2) = (s.no, s.nv.saturating_pow(2));
     let ordered = no.saturating_mul(no).saturating_mul(nv2);
-    let stored = (no.saturating_mul(no + 1) / 2).saturating_mul(nv2);
-    iteration_bytes((ordered, stored), no, diis).saturating_add(pp_apply_bytes(s.naux, s.nv, s.nv))
+    let pairs = no.saturating_mul(no + 1) / 2;
+    let stored = pairs.saturating_mul(nv2);
+    let listed = pairs.saturating_mul(no.saturating_mul(no));
+    iteration_bytes((ordered, stored), listed, diis)
+        .saturating_add(listed.saturating_mul(HH_LISTED_BYTES))
+        .saturating_add(pp_apply_bytes(s.naux, s.nv, s.nv))
 }
 
 /// The in-core local CCD's part of the early memory check
@@ -471,11 +501,10 @@ impl LocalMemoryModel for LocalCcdMemory {
     }
 
     fn reserve_minimum(&self, s: &LocalShapes, plan: &mut MemoryPlan) -> String {
-        let ladders = LocalLinLccdMemory {
-            eps: self.eps,
-            variant: LadderVariant::Full,
-        };
-        ladders.reserve_minimum(s, plan);
+        // the hole-hole list is known from the shapes only on the full
+        // pattern, where `full_iteration_bytes` holds it
+        let listed = ("(ik|jl) on the kept pairs", 0);
+        reserve_ladder_minimum(plan, s, LadderVariant::Full, listed);
         if self.eps == 0.0 {
             plan.reserve(
                 "amplitude iteration on the full pattern",
@@ -504,8 +533,10 @@ struct Problem<'a> {
     v_o: Vec<Array2<f64>>,
     vx_o: Vec<Array2<f64>>,
     j_o: Vec<Array2<f64>>,
-    /// `(ik|jl)`, rows `(i,k)`, columns `(j,l)`.
-    oo_g: Array2<f64>,
+    /// The source pairs of each stored pair's hole-hole ladder, and `(ik|jl)`
+    /// of each entry.
+    hh: HhSources,
+    oo: Vec<f64>,
 }
 
 impl<'a> Problem<'a> {
@@ -527,7 +558,7 @@ impl<'a> Problem<'a> {
             at[r.i * no + r.j] = Some(o);
         }
         let weights: Vec<Vec<f64>> = rg.pairs.iter().map(PairBlock::virtual_weights).collect();
-        let Integrals { oo_g, v, j, pp } = integrals;
+        let Integrals { hh, oo, v, j, pp } = integrals;
         let mut this = Problem {
             rg,
             f_oo,
@@ -540,7 +571,8 @@ impl<'a> Problem<'a> {
             v_o: Vec::new(),
             vx_o: Vec::new(),
             j_o: Vec::new(),
-            oo_g,
+            hh,
+            oo,
         };
         let on_ordered = |x: &[Array2<f64>]| -> Vec<Array2<f64>> {
             rg.ordered().iter().map(|r| r.owned(&x[r.p])).collect()
@@ -562,48 +594,38 @@ impl<'a> Problem<'a> {
         x
     }
 
-    /// The hole-hole coefficient at the stored amplitudes `t`:
-    /// `(ik|jl) + Σ_cd (kc|ld) t_ij^cd` at `[(i,k), (j,l)]`, `c` and `d` over
-    /// the virtuals that both pairs `(k,l)` and `(i,j)` keep.
-    fn dressed_oo(&self, t_o: &[Array2<f64>]) -> Array2<f64> {
-        let (no, nv) = (self.no, self.nv);
-        let domain = |r: &PairRef| &self.rg.pairs[r.p].da;
-        // per pair (i,j), one sum over each pair (k,l)
-        let sums: Vec<Vec<f64>> = self
-            .ordered
-            .par_iter()
-            .zip(t_o)
-            .map(|(out, t)| {
-                let mut position = vec![usize::MAX; nv];
-                for (a, &v) in domain(out).iter().enumerate() {
-                    position[v] = a;
-                }
-                // (position in (k,l), position in (i,j)) of the shared virtuals
-                let mut shared: Vec<(usize, usize)> = Vec::new();
-                let of_source = |(src, v): (&PairRef, &Array2<f64>)| {
-                    shared.clear();
-                    let on = domain(src).iter().enumerate();
-                    shared.extend(
-                        on.filter(|&(_, &x)| position[x] != usize::MAX)
-                            .map(|(c, &x)| (c, position[x])),
-                    );
-                    let mut sum = 0.0;
-                    for &(cs, co) in &shared {
-                        for &(ds, d_o) in &shared {
-                            sum += v[(cs, ds)] * t[(co, d_o)];
-                        }
-                    }
-                    sum
-                };
-                self.ordered.iter().zip(&self.v_o).map(of_source).collect()
-            })
-            .collect();
-        let mut w = self.oo_g.clone();
-        for (out, sums) in self.ordered.iter().zip(&sums) {
-            for (src, &g) in self.ordered.iter().zip(sums) {
-                w[(out.i * no + src.i, out.j * no + src.j)] += g;
+    /// The hole-hole coefficients at the stored amplitudes `t`:
+    /// `(ik|jl) + Σ_cd (kc|ld) t_ij^cd` for each listed pair `(i,j)` and source
+    /// `(k,l)`, `c` and `d` over the virtuals that both keep.
+    fn dressed_oo(&self, t: &[Array2<f64>]) -> Vec<f64> {
+        let mut w = self.oo.clone();
+        let runs = self.hh.per_pair_mut(&mut w);
+        runs.into_par_iter().enumerate().for_each(|(p, run)| {
+            let domain = |p: usize| &self.rg.pairs[p].da;
+            let t = &t[p];
+            let mut position = vec![usize::MAX; self.nv];
+            for (a, &v) in domain(p).iter().enumerate() {
+                position[v] = a;
             }
-        }
+            // (position in (k,l), position in (i,j)) of the shared virtuals
+            let mut shared: Vec<(usize, usize)> = Vec::new();
+            for (w, &s) in run.iter_mut().zip(self.hh.of_pair(p)) {
+                let (src, v) = (&self.ordered[s as usize], &self.v_o[s as usize]);
+                shared.clear();
+                let on = domain(src.p).iter().enumerate();
+                shared.extend(
+                    on.filter(|&(_, &x)| position[x] != usize::MAX)
+                        .map(|(c, &x)| (c, position[x])),
+                );
+                let mut sum = 0.0;
+                for &(cs, co) in &shared {
+                    for &(ds, d_o) in &shared {
+                        sum += v[(cs, ds)] * t[(co, d_o)];
+                    }
+                }
+                *w += sum;
+            }
+        });
         w
     }
 
@@ -685,8 +707,10 @@ impl<'a> Problem<'a> {
         let mut flops = 0u64;
         fock.apply_from(t, 0, &mut r, &mut flops);
         let t_o: Vec<Array2<f64>> = self.ordered.iter().map(|o| o.owned(&t[o.p])).collect();
-        let oo = OoGram::dense(self.dressed_oo(&t_o), self.no);
-        apply_ladders_into(rg, t, Some(&oo), &self.pp, 0, &mut r, &mut flops)?;
+        let dressed = self.dressed_oo(t);
+        let hh = Some(HoleHole::Listed(&self.hh, &dressed));
+        apply_ladders_hh_into(rg, t, hh, &self.pp, 0, &mut r, &mut flops)?;
+        drop(dressed);
         self.add_ring(&t_o, &mut r);
         for (r, pb) in r.iter_mut().zip(&rg.pairs) {
             *r += &pb.j_blk;
@@ -745,5 +769,40 @@ impl<'a> Problem<'a> {
             "amplitude CCD did not converge (relres {relres:.2e} after at most {} iterations)",
             cfg.max_iter
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::linlccd_amplitude::LocalLinLccdMemory;
+
+    /// At a truncated ε the early check of local CCD charges no `(ik|jl)`,
+    /// whose size then follows the pattern; local LinLCCD's still charges the
+    /// dense one.
+    #[test]
+    fn the_early_check_holds_no_dense_hole_hole() {
+        // few basis functions, so that the AO tensor, which is gone before
+        // the coefficients exist, does not set the peak
+        let s = LocalShapes {
+            nbas: 20,
+            naux: 4000,
+            no: 145,
+            nv: 435,
+        };
+        let charge = |model: &dyn LocalMemoryModel| {
+            let mut plan = MemoryPlan::resolve(Some(usize::MAX), "test");
+            model.reserve_minimum(&s, &mut plan);
+            plan.peak_bytes()
+        };
+        let ccd = charge(&LocalCcdMemory { eps: 1e-4, diis: 8 });
+        let linlccd = charge(&LocalLinLccdMemory {
+            eps: 1e-4,
+            variant: LadderVariant::Full,
+        });
+        assert!(
+            linlccd.saturating_sub(ccd) >= 4 * s.no.pow(4),
+            "{linlccd} {ccd}"
+        );
     }
 }

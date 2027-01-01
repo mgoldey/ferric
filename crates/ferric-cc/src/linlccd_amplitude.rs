@@ -69,8 +69,8 @@ use ferric_mp2::lmp2_amplitude::{
 };
 use ferric_mp2::lmp2_direct::{
     assemble_boo_direct, assemble_pp_fitted_direct_at, assemble_ragged_direct_local_screened,
-    boo_direct_bytes, pp_fitted_bytes, DirectBytes, DirectConfig, DirectStats, OoGram, PpFitted,
-    PpPlace, PP_FACTORS,
+    boo_direct_bytes, boo_listed_bytes, pp_fitted_bytes, DirectBytes, DirectConfig, DirectStats,
+    OoGram, PpFitted, PpPlace, PP_FACTORS,
 };
 use ferric_mp2::local_memory::{
     decide_local_stores, local_memory_check, reserve_own_full_pattern, LocalMemoryModel,
@@ -237,13 +237,19 @@ pub fn amplitude_linlccd(
     amplitude_linlccd_with_virtuals(mol, obs, dfbs, op, rhf, cfg, variant, &vvhv)
 }
 
-/// The ladder planes the in-core local LinLCCD holds beside the localized
-/// basis, declared on `plan`: `oo_g` (no⁴, resident) and `bvv_t` (naux·nv²,
-/// resident, `Full` only), and the whitened OO block beside `oo_g`. What
+/// The ladder planes the in-core local LinLCCD and CCD hold beside the
+/// localized basis, declared on `plan`: the hole-hole coefficients (a label and
+/// their size, resident) and `bvv_t` (naux·nv²,
+/// resident, `Full` only), and the whitened OO block beside them. What
 /// [`whitened_oo_vv`](ferric_mo::mo_transform::whitened_oo_vv) holds to build
 /// them is [`ladder_setup`], which the caller declares where it puts the AO
 /// tensor.
-pub(crate) fn reserve_ladders(plan: &mut MemoryPlan, s: &LocalShapes, variant: LadderVariant) {
+pub(crate) fn reserve_ladders(
+    plan: &mut MemoryPlan,
+    s: &LocalShapes,
+    variant: LadderVariant,
+    (hole_hole, hole_hole_elems): (&str, usize),
+) {
     let LocalShapes { naux, no, nv, .. } = *s;
     let oo = no.saturating_pow(2);
     plan.reserve(
@@ -251,11 +257,7 @@ pub(crate) fn reserve_ladders(plan: &mut MemoryPlan, s: &LocalShapes, variant: L
         naux.saturating_mul(oo),
         Lifetime::Transient,
     );
-    plan.reserve(
-        "oo_g (ik|jl) whitened Gram",
-        oo.saturating_mul(oo),
-        Lifetime::Resident,
-    );
+    plan.reserve(hole_hole, hole_hole_elems, Lifetime::Resident);
     if variant.needs_vvvv_pub() {
         plan.reserve(
             "bvv_t whitened (naux, nv^2)",
@@ -265,10 +267,21 @@ pub(crate) fn reserve_ladders(plan: &mut MemoryPlan, s: &LocalShapes, variant: L
     }
 }
 
+/// The dense `(ik|jl)` of local LinLCCD, as [`reserve_ladders`] takes it.
+pub(crate) fn dense_hole_hole(s: &LocalShapes) -> (&'static str, usize) {
+    let oo = s.no.saturating_pow(2);
+    ("oo_g (ik|jl) whitened Gram", oo.saturating_mul(oo))
+}
+
 /// The stage that builds the whitened blocks: the AO tensor, on the tensor
 /// store, beside the metric factor, the OO block and the MO chunk of the one
-/// pass that fills both blocks. `oo_g` does not exist yet.
-pub(crate) fn ladder_setup(s: &LocalShapes, variant: LadderVariant) -> AoSetup<'static> {
+/// pass that fills both blocks. The `hole_hole_elems` of the coefficients come
+/// later.
+pub(crate) fn ladder_setup(
+    s: &LocalShapes,
+    variant: LadderVariant,
+    hole_hole_elems: usize,
+) -> AoSetup<'static> {
     let LocalShapes { nbas, naux, no, nv } = *s;
     let (oo, vv) = (no.saturating_pow(2), nv.saturating_pow(2));
     let vv = if variant.needs_vvvv_pub() { vv } else { 0 };
@@ -278,7 +291,7 @@ pub(crate) fn ladder_setup(s: &LocalShapes, variant: LadderVariant) -> AoSetup<'
         nao: nbas,
         beside: dressed_setup_elems(naux, oo.saturating_add(vv))
             .saturating_sub(naux.saturating_mul(vv)),
-        later: oo.saturating_mul(oo),
+        later: hole_hole_elems,
     }
 }
 
@@ -299,15 +312,25 @@ impl LocalMemoryModel for LocalLinLccdMemory {
     }
 
     fn reserve_minimum(&self, s: &LocalShapes, plan: &mut MemoryPlan) -> String {
-        reserve_ladders(plan, s, self.variant);
-        // One recomputed row of the AO tensor, unless `storage = "memory"`
-        // keeps it whole; a storage setting that does not parse is reported by
-        // the run itself.
-        let setup = ladder_setup(s, self.variant);
-        setup.reserve_dense(plan);
-        let _ = setup.reserve_least(plan);
+        reserve_ladder_minimum(plan, s, self.variant, dense_hole_hole(s));
         format!("dense {:?} ladder blocks", self.variant)
     }
+}
+
+/// The ladder blocks at their least, with the hole-hole coefficients given.
+pub(crate) fn reserve_ladder_minimum(
+    plan: &mut MemoryPlan,
+    s: &LocalShapes,
+    variant: LadderVariant,
+    hole_hole: (&str, usize),
+) {
+    reserve_ladders(plan, s, variant, hole_hole);
+    // One recomputed row of the AO tensor, unless `storage = "memory"` keeps
+    // it whole; a storage setting that does not parse is reported by the run
+    // itself.
+    let setup = ladder_setup(s, variant, hole_hole.1);
+    setup.reserve_dense(plan);
+    let _ = setup.reserve_least(plan);
 }
 
 /// The early memory check of a local LinLCCD run on the reference `rhf`,
@@ -384,8 +407,10 @@ pub(crate) struct DirectLadders<'a> {
     pub(crate) rg: &'a Ragged,
     /// The maps, under the run's cutoff ([`DirectConfig::under`]).
     pub(crate) dcfg: &'a DirectConfig,
-    /// The hole-hole Gram, at this ε and pair gate.
-    pub(crate) hole_hole: Option<(f64, Option<f64>)>,
+    /// The hole-hole coefficients, at this ε and pair gate: the dense Gram, or
+    /// with `Some(n)` the `n` entries of an
+    /// [`HhSources`](ferric_mp2::ladders::HhSources).
+    pub(crate) hole_hole: Option<(f64, Option<f64>, Option<usize>)>,
     /// The particle-particle factors; `true` with each pair's `(ia|jb)` and
     /// `(ij|ab)` (local CCD).
     pub(crate) particle_particle: Option<bool>,
@@ -404,11 +429,12 @@ impl DirectLadders<'_> {
         plan: MemoryPlan,
     ) -> Result<(DirectConfig, PoolReservation, PpPlace), FerricError> {
         let (_, obs, dfbs) = self.system;
-        let hh = self
-            .hole_hole
-            .map_or_else(DirectBytes::default, |(eps, gate)| {
-                boo_direct_bytes(obs, dfbs, self.spaces, eps, gate, self.dcfg)
-            });
+        let hh =
+            self.hole_hole
+                .map_or_else(DirectBytes::default, |(eps, gate, listed)| match listed {
+                    Some(n) => boo_listed_bytes(obs, dfbs, self.spaces, (eps, gate), self.dcfg, n),
+                    None => boo_direct_bytes(obs, dfbs, self.spaces, eps, gate, self.dcfg),
+                });
         let pp = self
             .particle_particle
             .map_or_else(DirectBytes::default, |with_occupied| {
@@ -540,7 +566,7 @@ pub fn amplitude_linlccd_with_virtuals(
         no,
         nv,
     };
-    reserve_ladders(&mut plan, &shapes, variant);
+    reserve_ladders(&mut plan, &shapes, variant, dense_hole_hole(&shapes));
     // COMMIT against the process-global pool rather than merely CHECK against
     // a ceiling every other subsystem may re-read in full. `commit()` is
     // `check()` plus a DEBIT plus an RAII guard; with no pool installed it
@@ -555,7 +581,8 @@ pub fn amplitude_linlccd_with_virtuals(
     if let Some(pool) = ferric_core::memory::pool::global() {
         plan = plan.with_pool(&pool);
     }
-    let ao = ladder_setup(&shapes, variant).decide(&mut plan)?;
+    let hole_hole = dense_hole_hole(&shapes).1;
+    let ao = ladder_setup(&shapes, variant, hole_hole).decide(&mut plan)?;
     let build_charge = plan.commit()?;
 
     // hh ladder coefficients (ik|jl): the OOOO block is no⁴ — tiny — via
@@ -766,7 +793,7 @@ fn direct_ladders(
         spaces,
         rg,
         dcfg: under,
-        hole_hole: Some((floor, cfg.pair_gate_cal)),
+        hole_hole: Some((floor, cfg.pair_gate_cal, None)),
         particle_particle: variant.needs_vvvv_pub().then_some(false),
         iteration_bytes: 0,
     }
@@ -875,8 +902,8 @@ mod memory_tests {
             ),
         ] {
             let mut plan = MemoryPlan::with_budget_bytes(usize::MAX, "t");
-            reserve_ladders(&mut plan, &s, variant);
-            ladder_setup(&s, variant).reserve_dense(&mut plan);
+            reserve_ladders(&mut plan, &s, variant, dense_hole_hole(&s));
+            ladder_setup(&s, variant, dense_hole_hole(&s).1).reserve_dense(&mut plan);
             let building = naux * nbas * nbas + naux * naux + naux * no * no + bvv + chunk;
             assert_eq!(plan.peak_bytes(), building * 8, "{variant:?}");
         }
@@ -888,8 +915,8 @@ mod memory_tests {
             nv: 1,
         };
         let mut plan = MemoryPlan::with_budget_bytes(usize::MAX, "t");
-        reserve_ladders(&mut plan, &s, LadderVariant::Hh);
-        ladder_setup(&s, LadderVariant::Hh).reserve_dense(&mut plan);
+        reserve_ladders(&mut plan, &s, LadderVariant::Hh, dense_hole_hole(&s));
+        ladder_setup(&s, LadderVariant::Hh, dense_hole_hole(&s).1).reserve_dense(&mut plan);
         assert_eq!(plan.peak_bytes(), (40usize.pow(4) + 60 * 1600) * 8);
     }
 }

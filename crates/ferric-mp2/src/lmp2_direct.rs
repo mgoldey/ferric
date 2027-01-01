@@ -3660,6 +3660,29 @@ pub fn assemble_boo_direct(
     pair_gate_cal: Option<f64>,
     dcfg: &DirectConfig,
 ) -> Result<OoGram, FerricError> {
+    let system = (obs, dfbs, op);
+    let (boo_t, col_of) = whitened_boo_direct(system, spaces, (eps, pair_gate_cal), dcfg)?;
+    let g = boo_t.t().dot(&boo_t);
+    Ok(OoGram {
+        g,
+        col_of,
+        no: spaces.no,
+    })
+}
+
+/// The whitened `B_oo` behind [`assemble_boo_direct`], `(naux, columns)`, and
+/// the column of each ordered `(i, k)` at `i·no + k` (`usize::MAX` for a column
+/// the pair gate drops). `(ik|jl)` is the product of two columns.
+///
+/// # Errors
+///
+/// As [`assemble_boo_direct`].
+pub fn whitened_boo_direct(
+    (obs, dfbs, op): (&PreparedBasis, &PreparedBasis, Operator),
+    spaces: &LocalizedSpaces,
+    (eps, pair_gate_cal): (f64, Option<f64>),
+    dcfg: &DirectConfig,
+) -> Result<(Array2<f64>, Vec<usize>), FerricError> {
     let _timing = ferric_core::timing::Stage::scope("local direct: occupied Gram");
     let no = spaces.no;
     let naux = dfbs.nbasis();
@@ -3744,9 +3767,7 @@ pub fn assemble_boo_direct(
     // gated columns are exactly zero, so this stays an exact Gram.
     let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
     let vis = ferric_mo::metric::metric_inverse_sqrt(&v2c, op)?;
-    let boo_t = vis.dot(&boo);
-    let g = boo_t.t().dot(&boo_t);
-    Ok(OoGram { g, col_of, no })
+    Ok((vis.dot(&boo), col_of))
 }
 
 /// What an integral-direct ladder tensor takes, in bytes.
@@ -3791,6 +3812,33 @@ pub fn boo_direct_bytes(
         stored: 8 * ncols * ncols + std::mem::size_of_val(&col_of[..]),
         build: 8 * slab.max(whitening),
         apply: 0,
+    }
+}
+
+/// Bytes of one listed hole-hole entry that stay: its source and `(ik|jl)`.
+pub const HH_LISTED_BYTES: usize = std::mem::size_of::<u32>() + std::mem::size_of::<f64>();
+
+/// What [`whitened_boo_direct`] and `listed` hole-hole coefficients on an
+/// [`HhSources`](crate::ladders::HhSources) take: the list and its `(ik|jl)`
+/// stay; the build is that of [`boo_direct_bytes`], or the whitened columns
+/// beside one worker of the products, whichever is more.
+pub fn boo_listed_bytes(
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    spaces: &LocalizedSpaces,
+    (eps, pair_gate_cal): (f64, Option<f64>),
+    dcfg: &DirectConfig,
+    listed: usize,
+) -> DirectBytes {
+    let dense = boo_direct_bytes(obs, dfbs, spaces, eps, pair_gate_cal, dcfg);
+    let (_, cols) = boo_columns(spaces, eps, pair_gate_cal);
+    let naux = dfbs.nbasis();
+    let products =
+        8 * naux * cols.len() + crate::ladders::HhSources::gram_worker_bytes(naux, spaces.no);
+    DirectBytes {
+        stored: listed.saturating_mul(HH_LISTED_BYTES),
+        build: dense.build.max(products),
+        ..dense
     }
 }
 

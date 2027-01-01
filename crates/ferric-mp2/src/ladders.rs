@@ -5,7 +5,7 @@
 //! For each OUTPUT pair `(i, j)`:
 //!
 //! ```text
-//! hh: R_ij += Σ_(k,l) (ik|jl) · gather(T_kl)          (coefficients: OoGram)
+//! hh: R_ij += Σ_(k,l) (ik|jl) · gather(T_kl)          (coefficients: HoleHole)
 //! pp: R_ij[a,b] += Σ_(c,d) (ac|bd) T_ij[c,d]          (source: PpSource)
 //! ```
 //!
@@ -18,10 +18,201 @@
 //! read at random and stay in memory.
 
 use ferric_core::error::FerricError;
-use ndarray::Array2;
+use ndarray::{Array2, ArrayView2, Axis};
+use rayon::prelude::*;
 
 use crate::lmp2_direct::{OoGram, PpBatch, PpFitted};
 use crate::ragged::{gather_into, PairBlock, PairRef, Ragged};
+
+/// Which source pairs `(k,l)` the hole-hole ladder of each stored pair `(i,j)`
+/// reads: the ordered pairs whose pattern has an element `(a,b)` in common
+/// with the pattern of `(i,j)`.
+///
+/// The ladder adds `coeff · T_kl[a,b]` into `R_ij[a,b]` and projects on the
+/// pattern of `(i,j)`, and `T_kl` is zero off its own pattern, so no other
+/// source changes the result: the list is exact, not a screen. One coefficient
+/// per listed entry takes memory that follows the number of kept pairs, where
+/// the dense `(no², no²)` matrix of [`OoGram`] does not. At a full pattern
+/// every source is listed, once per stored pair.
+///
+/// The amplitudes the list is applied to must be zero off their patterns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HhSources {
+    /// Entries of stored pair `p` are `offsets[p]..offsets[p + 1]`.
+    offsets: Vec<usize>,
+    /// Positions in [`Ragged::ordered`].
+    sources: Vec<u32>,
+}
+
+/// The pattern of a stored block, or of its transpose, as one bit row over all
+/// virtuals per row of the block, and which virtuals have an element.
+struct PatternRows {
+    words: usize,
+    bits: Vec<u64>,
+    rows: Vec<u64>,
+}
+
+impl PatternRows {
+    fn of(pb: &PairBlock, transposed: bool, words: usize) -> Self {
+        let (da, db) = (&pb.da, &pb.db);
+        let n = if transposed { db.len() } else { da.len() };
+        let mut bits = vec![0u64; n * words];
+        let mut rows = vec![0u64; words];
+        for (x, _) in pb.pat.iter().enumerate().filter(|(_, &on)| on) {
+            let (mut r, c) = (x / db.len(), x % db.len());
+            let (mut a, mut b) = (da[r], db[c]);
+            if transposed {
+                r = c;
+                std::mem::swap(&mut a, &mut b);
+            }
+            bits[r * words + b / 64] |= 1 << (b % 64);
+            rows[a / 64] |= 1 << (a % 64);
+        }
+        Self { words, bits, rows }
+    }
+
+    fn row(&self, r: usize) -> &[u64] {
+        &self.bits[r * self.words..(r + 1) * self.words]
+    }
+}
+
+fn meet(x: &[u64], y: &[u64]) -> bool {
+    x.iter().zip(y).any(|(a, b)| a & b != 0)
+}
+
+impl HhSources {
+    /// The sources of every stored pair of `rg`.
+    pub fn of(rg: &Ragged) -> Self {
+        let words = rg.f_vv.nrows().div_ceil(64).max(1);
+        let rows_of = |transposed: bool| -> Vec<PatternRows> {
+            let of = |pb| PatternRows::of(pb, transposed, words);
+            rg.pairs.par_iter().map(of).collect()
+        };
+        let (stored, mirrored) = (rows_of(false), rows_of(true));
+        let ordered = rg.ordered();
+        let lists: Vec<Vec<u32>> = rg
+            .pairs
+            .par_iter()
+            .zip(&stored)
+            .map(|(out, mine)| {
+                let meets = |src: &PairRef| {
+                    let from = &rg.pairs[src.p];
+                    let (other, position) = match src.transposed {
+                        true => (&mirrored[src.p], &from.pos_db),
+                        false => (&stored[src.p], &from.pos_da),
+                    };
+                    meet(&mine.rows, &other.rows)
+                        && out.da.iter().enumerate().any(|(r, &a)| {
+                            position[a] != usize::MAX && meet(mine.row(r), other.row(position[a]))
+                        })
+                };
+                let listed = ordered.iter().enumerate().filter(|(_, src)| meets(src));
+                listed.map(|(s, _)| s as u32).collect()
+            })
+            .collect();
+        let mut offsets = vec![0];
+        let mut total = 0;
+        for list in &lists {
+            total += list.len();
+            offsets.push(total);
+        }
+        let mut sources = Vec::with_capacity(total);
+        lists.into_iter().for_each(|l| sources.extend(l));
+        Self { offsets, sources }
+    }
+
+    /// Listed entries, over all stored pairs.
+    pub fn len(&self) -> usize {
+        self.sources.len()
+    }
+
+    /// Whether nothing is listed.
+    pub fn is_empty(&self) -> bool {
+        self.sources.is_empty()
+    }
+
+    /// Bytes of the list.
+    pub fn heap_bytes(&self) -> usize {
+        std::mem::size_of_val(&self.sources[..]) + std::mem::size_of_val(&self.offsets[..])
+    }
+
+    /// The sources of stored pair `p`, as positions in [`Ragged::ordered`].
+    pub fn of_pair(&self, p: usize) -> &[u32] {
+        &self.sources[self.offsets[p]..self.offsets[p + 1]]
+    }
+
+    /// The part of `values`, one per listed entry, that belongs to stored pair
+    /// `p`.
+    pub fn run<'v>(&self, values: &'v [f64], p: usize) -> &'v [f64] {
+        &values[self.offsets[p]..self.offsets[p + 1]]
+    }
+
+    /// `values`, one per listed entry, cut into the run of each stored pair.
+    ///
+    /// # Panics
+    ///
+    /// `values` is not [`Self::len`] long.
+    pub fn per_pair_mut<'v>(&self, mut values: &'v mut [f64]) -> Vec<&'v mut [f64]> {
+        assert_eq!(values.len(), self.len(), "one value per listed entry");
+        let runs = self.offsets.windows(2).map(|w| {
+            let (run, rest) = std::mem::take(&mut values).split_at_mut(w[1] - w[0]);
+            values = rest;
+            run
+        });
+        runs.collect()
+    }
+
+    /// Bytes one worker of [`Self::gram`] holds.
+    pub fn gram_worker_bytes(naux: usize, no: usize) -> usize {
+        let columns = naux.saturating_mul(no).saturating_mul(2);
+        columns
+            .saturating_add(no.saturating_mul(no))
+            .saturating_mul(8)
+    }
+
+    /// `(ik|jl) = Σ_P B_P,ik B_P,jl` of each listed entry, in the order of the
+    /// list. `col_of[i·no + k]` is the column of `b` that holds `(ik|`, or
+    /// `usize::MAX` for a column that is zero. One `(no, no)` product per
+    /// stored pair.
+    pub fn gram(&self, rg: &Ragged, b: ArrayView2<'_, f64>, col_of: &[usize]) -> Vec<f64> {
+        let ordered = rg.ordered();
+        let no = col_of.len().isqrt();
+        let columns = |i: usize| {
+            let mut out = Array2::<f64>::zeros((b.nrows(), no));
+            for (k, mut to) in out.axis_iter_mut(Axis(1)).enumerate() {
+                if col_of[i * no + k] != usize::MAX {
+                    to.assign(&b.column(col_of[i * no + k]));
+                }
+            }
+            out
+        };
+        let mut values = vec![0.0; self.len()];
+        let runs = self.per_pair_mut(&mut values);
+        let jobs: Vec<_> = runs.into_iter().enumerate().collect();
+        let scratch = Self::gram_worker_bytes(b.nrows(), no);
+        crate::pair_product::run(scratch, jobs, |(p, run)| {
+            if run.is_empty() {
+                return;
+            }
+            let pb = &rg.pairs[p];
+            let g = columns(pb.i).t().dot(&columns(pb.j));
+            for (x, &s) in run.iter_mut().zip(self.of_pair(p)) {
+                let src = ordered[s as usize];
+                *x = g[(src.i, src.j)];
+            }
+        });
+        values
+    }
+}
+
+/// The hole-hole coefficients of the ladder.
+#[derive(Clone, Copy)]
+pub enum HoleHole<'a> {
+    /// `(ik|jl)` looked up for every source pair.
+    Gram(&'a OoGram),
+    /// One coefficient per entry of the list, in its order.
+    Listed(&'a HhSources, &'a [f64]),
+}
 
 /// pp-ladder source.
 pub enum PpSource<'a> {
@@ -110,7 +301,7 @@ struct Ladder<'a> {
     rg: &'a Ragged,
     sources: Vec<PairRef>,
     t: &'a [Array2<f64>],
-    oo: Option<&'a OoGram>,
+    hh: Option<HoleHole<'a>>,
     pp: &'a PpSource<'a>,
 }
 
@@ -121,8 +312,14 @@ impl Ladder<'_> {
         let pb = &self.rg.pairs[p];
         let mut rp = Array2::<f64>::zeros((pb.da.len(), pb.db.len()));
         let mut fl = 0u64;
-        if let Some(oo) = self.oo {
-            self.hh(oo, pb, &mut rp, &mut fl);
+        match self.hh {
+            Some(HoleHole::Gram(oo)) => self.hh_gram(oo, pb, &mut rp, &mut fl),
+            Some(HoleHole::Listed(list, values)) => {
+                for (&s, &coeff) in list.of_pair(p).iter().zip(list.run(values, p)) {
+                    self.hh_source(self.sources[s as usize], coeff, pb, &mut rp, &mut fl);
+                }
+            }
+            None => {}
         }
         let block = match self.pp {
             PpSource::None => None,
@@ -152,12 +349,23 @@ impl Ladder<'_> {
     /// ITS rp. The virtuals of a pair's rows and columns are the same
     /// (swap-closed masks), so the stored block places the transposed
     /// amplitudes too.
-    fn hh(&self, oo: &OoGram, pb: &PairBlock, rp: &mut Array2<f64>, fl: &mut u64) {
-        for src in &self.sources {
+    fn hh_gram(&self, oo: &OoGram, pb: &PairBlock, rp: &mut Array2<f64>, fl: &mut u64) {
+        for &src in &self.sources {
             let coeff = oo.coeff(pb.i, src.i, pb.j, src.j);
-            if coeff == 0.0 {
-                continue;
-            }
+            self.hh_source(src, coeff, pb, rp, fl);
+        }
+    }
+
+    /// `rp += coeff · gather(T_src)`.
+    fn hh_source(
+        &self,
+        src: PairRef,
+        coeff: f64,
+        pb: &PairBlock,
+        rp: &mut Array2<f64>,
+        fl: &mut u64,
+    ) {
+        if coeff != 0.0 {
             let from = &self.rg.pairs[src.p];
             gather_into(rp, from, pb, coeff, &src.of(self.t), fl);
         }
@@ -208,11 +416,29 @@ pub fn apply_ladders_into(
     r: &mut [Array2<f64>],
     flops: &mut u64,
 ) -> Result<(), FerricError> {
+    let hh = oo.map(HoleHole::Gram);
+    apply_ladders_hh_into(rg, t, hh, pp, first, r, flops)
+}
+
+/// [`apply_ladders_into`] with either kind of hole-hole coefficients.
+///
+/// # Errors
+///
+/// A read of the fitted factors.
+pub fn apply_ladders_hh_into(
+    rg: &Ragged,
+    t: &[Array2<f64>],
+    hh: Option<HoleHole<'_>>,
+    pp: &PpSource<'_>,
+    first: usize,
+    r: &mut [Array2<f64>],
+    flops: &mut u64,
+) -> Result<(), FerricError> {
     let ladder = Ladder {
         rg,
         sources: rg.ordered(),
         t,
-        oo,
+        hh,
         pp,
     };
     let range = first..first + r.len();
@@ -235,4 +461,158 @@ pub fn apply_ladders_into(
     })?;
     *flops += counts.iter().sum::<u64>();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ragged::Denominators;
+    use crate::ragged_transport::position_map;
+
+    const NO: usize = 6;
+    const NV: usize = 70;
+
+    /// Deterministic values in `[-1, 1)`.
+    fn noise(mut x: u64) -> f64 {
+        x = x.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (x >> 7);
+        x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        (x >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+    }
+
+    /// Pairs `i <= j` of a chain, each on a window of virtuals that moves with
+    /// `i + j` (past one 64-bit word), with a pattern of scattered elements;
+    /// that of a diagonal pair is symmetric.
+    fn chain() -> Ragged {
+        let mut pairs = Vec::new();
+        for i in 0..NO {
+            for j in i..NO.min(i + 4) {
+                let da: Vec<usize> = (5 * (i + j)..5 * (i + j) + 18)
+                    .filter(|&a| a < NV)
+                    .collect();
+                let n = da.len();
+                let seed = (i * NO + j) as u64 * 1009;
+                let on = |r: usize, c: usize| {
+                    let (r, c) = match i == j {
+                        true => (r.min(c), r.max(c)),
+                        false => (r, c),
+                    };
+                    noise(seed + (r * n + c) as u64) > 0.6
+                };
+                pairs.push(PairBlock {
+                    i,
+                    j,
+                    pat: (0..n * n).map(|x| on(x / n, x % n)).collect(),
+                    j_blk: Array2::zeros((n, n)),
+                    denom: Denominators {
+                        row: vec![0.0; n],
+                        col: vec![0.0; n],
+                        occ: [-1.0; 2],
+                        shift: Default::default(),
+                    },
+                    pos_da: position_map(&da, NV).unwrap(),
+                    pos_db: position_map(&da, NV).unwrap(),
+                    db: da.clone(),
+                    da,
+                });
+            }
+        }
+        Ragged::from_pairs(pairs, Array2::zeros((NV, NV)))
+    }
+
+    /// Amplitudes on the pattern, zero off it.
+    fn amplitudes(rg: &Ragged) -> Vec<Array2<f64>> {
+        let of = |(p, pb): (usize, &PairBlock)| {
+            let n = pb.da.len();
+            let at = |r: usize, c: usize| match pb.i == pb.j {
+                true => (r.min(c), r.max(c)),
+                false => (r, c),
+            };
+            Array2::from_shape_fn((n, n), |(r, c)| {
+                let (a, b) = at(r, c);
+                let v = noise((p * 100_000 + a * n + b) as u64 + 77);
+                if pb.pat[r * n + c] {
+                    v
+                } else {
+                    0.0
+                }
+            })
+        };
+        rg.pairs.iter().enumerate().map(of).collect()
+    }
+
+    fn ladder(rg: &Ragged, t: &[Array2<f64>], hh: HoleHole<'_>) -> Vec<Array2<f64>> {
+        let mut r: Vec<_> = t.iter().map(|t| Array2::zeros(t.dim())).collect();
+        let mut flops = 0;
+        apply_ladders_hh_into(rg, t, Some(hh), &PpSource::None, 0, &mut r, &mut flops).unwrap();
+        r
+    }
+
+    /// The ladder on the listed coefficients is the ladder on the dense matrix,
+    /// bit for bit, and what the dense matrix holds for an unlisted source
+    /// never reaches the result.
+    #[test]
+    fn the_listed_ladder_is_the_dense_one() {
+        let rg = chain();
+        let t = amplitudes(&rg);
+        let (list, ordered) = (HhSources::of(&rg), rg.ordered());
+        let all = rg.pairs.len() * ordered.len();
+        assert!(3 * list.len() < 2 * all, "{} of {all}", list.len());
+        let coefficient = |i: usize, k: usize, j: usize, l: usize| {
+            noise(((i * NO + k) * NO * NO + j * NO + l) as u64 + 5)
+        };
+        let mut values = vec![0.0; list.len()];
+        let mut listed = vec![false; NO.pow(4)];
+        for (p, run) in list.per_pair_mut(&mut values).into_iter().enumerate() {
+            let pb = &rg.pairs[p];
+            for (v, &s) in run.iter_mut().zip(list.of_pair(p)) {
+                let src = ordered[s as usize];
+                *v = coefficient(pb.i, src.i, pb.j, src.j);
+                listed[(pb.i * NO + src.i) * NO * NO + pb.j * NO + src.j] = true;
+            }
+        }
+        let dense = |unlisted: f64| {
+            let g = Array2::from_shape_fn((NO * NO, NO * NO), |(ik, jl)| {
+                match listed[ik * NO * NO + jl] {
+                    true => coefficient(ik / NO, ik % NO, jl / NO, jl % NO),
+                    false => unlisted,
+                }
+            });
+            ladder(&rg, &t, HoleHole::Gram(&OoGram::dense(g, NO)))
+        };
+        let got = ladder(&rg, &t, HoleHole::Listed(&list, &values));
+        assert!(got.iter().any(|r| r.iter().any(|&x| x != 0.0)));
+        assert_eq!(got, dense(0.0));
+        assert_eq!(got, dense(1e6));
+    }
+
+    /// [`HhSources::gram`] is the product of the columns of `B`, a dropped
+    /// column counting as zero.
+    #[test]
+    fn the_listed_gram_is_the_dense_one() {
+        let rg = chain();
+        let (list, ordered) = (HhSources::of(&rg), rg.ordered());
+        let naux = 11;
+        // one column per unordered (i, k); that of (1, 2) is dropped
+        let mut col_of = vec![usize::MAX; NO * NO];
+        let mut ncols = 0;
+        for i in 0..NO {
+            for k in (i..NO).filter(|&k| (i, k) != (1, 2)) {
+                (col_of[i * NO + k], col_of[k * NO + i]) = (ncols, ncols);
+                ncols += 1;
+            }
+        }
+        let b = Array2::from_shape_fn((naux, ncols), |(p, c)| noise((p * 1000 + c) as u64 + 9));
+        let got = list.gram(&rg, b.view(), &col_of);
+        for (p, pb) in rg.pairs.iter().enumerate() {
+            for (&x, &s) in list.run(&got, p).iter().zip(list.of_pair(p)) {
+                let src = ordered[s as usize];
+                let (ik, jl) = (col_of[pb.i * NO + src.i], col_of[pb.j * NO + src.j]);
+                let want = match (ik, jl) {
+                    (usize::MAX, _) | (_, usize::MAX) => 0.0,
+                    _ => b.column(ik).dot(&b.column(jl)),
+                };
+                assert!((x - want).abs() < 1e-13, "{x} vs {want}");
+            }
+        }
+    }
 }

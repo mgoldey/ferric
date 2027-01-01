@@ -19,7 +19,9 @@ the files only.
 
 - Local CCD: amplitude-threshold closed-shell CCD (`ferric_cc::ccd_amplitude`,
   Python `run_ccd(local='amplitude-threshold', eps=...)`), in core and
-  integral-direct. Not available from the command line.
+  integral-direct. Not available from the command line. The hole-hole
+  coefficients are held only where the ladder reads them, not as a dense
+  `N_occ^4` array.
 - Python `run_drpa`, `run_linlccd` and `run_ccd` can take the integral-direct
   local route, with stage timings. The direct LinLCCD and CCD routes keep one
   fitted particle-particle factor for all the pairs with the same auxiliary

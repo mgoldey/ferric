@@ -90,6 +90,14 @@ $$
 \end{aligned} \label{eq:local-ccd-ladders}
 $$
 
+With a truncated pattern the hole-hole coefficient is read only for a kept
+pair $(i,j)$ and a source pair $(k,l)$ whose patterns share an element
+$(a,b)$: $t_{kl}^{ab}$ is zero off the pattern of $(k,l)$, and
+$\mathrm{HH}_{ij}^{ab}$ is kept only on that of $(i,j)$. ferric holds $(ik|jl)$
+and its dressing for those combinations only, so their memory follows the
+number of kept pairs and not $N_\mathrm{occ}^4$. Nothing is screened; at
+$\varepsilon = 0$ every source pair is held for every pair $i \le j$.
+
 **The residual and the energy.**
 
 $$ R = V + F(T) + \mathrm{HH}(T) + \mathrm{PP}(T) + Q(T) = 0, \qquad
