@@ -2175,6 +2175,12 @@ fn add_gw_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+/// Linear-response and real-time TDDFT.
+fn add_tddft_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(run_tddft, m)?)?;
+    rt::register(m)
+}
+
 /// `check_route` / `route_capabilities`: the route capability table.
 fn add_capability_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_route, m)?)?;
@@ -2345,8 +2351,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_rs_mp2_rpa, m)?)?;
     add_gw_functions(m)?;
     add_capability_functions(m)?;
-    m.add_function(wrap_pyfunction!(run_tddft, m)?)?;
-    rt::register(m)?;
+    add_tddft_functions(m)?;
     m.add_function(wrap_pyfunction!(compute_eri3, m)?)?;
     register_mo_pieces(m)?;
     register_device_and_geometry(m)?;
