@@ -3,7 +3,7 @@
 //!
 //! The numerical equivalence with Python `run_cdft` / `run_qmmm` is
 //! `crates/ferric-python/tests/test_cli_cdft_thole.py`; the value rules are
-//! unit-tested in `src/cdft.rs` and `src/config.rs`. These pin that the
+//! unit-tested in `src/cdft.rs` and `src/config/`. These pin that the
 //! refusals reach the user as a nonzero exit and a message naming the key.
 
 use std::path::{Path, PathBuf};

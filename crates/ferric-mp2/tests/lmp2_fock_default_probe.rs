@@ -81,7 +81,7 @@ fn setup(xyz: &str, basis_name: &str, aux_name: &str) -> Setup {
 }
 
 /// The CLI defaults of `[local] integral_direct = true`
-/// (`ferric-cli/src/config.rs`, `LocalDirectKnobs`).
+/// (`ferric-cli/src/config/local.rs`, `LocalDirectKnobs`).
 fn prod_maps() -> DirectConfig {
     DirectConfig {
         aux_radius_bohr: 10.0,

@@ -120,7 +120,7 @@ def load1():
 #
 # Gamma point (RHF and RKS; both go through ferric_scf::rhf::solve_rhf_injected ->
 # solve_rhf_impl, crates/ferric-scf/src/rhf.rs:1411 / :1716, loop at :2349):
-#   density_conv = 1e-10   crates/ferric-cli/src/config.rs:5347-5351 (periodic_scf_knobs default when
+#   density_conv = 1e-10   crates/ferric-cli/src/config/periodic.rs (periodic_scf_knobs default when
 #                          [scf] density_conv is not written; every toml_ri input leaves it unwritten)
 #   energy_conv  = 1e-3    RhfConfig::default, crates/ferric-scf/src/rhf.rs:463, reached through
 #                          gamma_scf_config's `..Default::default()` (crates/ferric-cli/src/periodic.rs:629-636)

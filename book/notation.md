@@ -284,7 +284,7 @@ atomic units. The user surfaces do not all agree:
 | Surface | Parameter | Unit | Reference |
 |---|---|---|---|
 | TOML `[mp2] omega`, `terf_omega`, `att_omega`, `mp2v_omega` | $\omega$ | Å$^{-1}$ | `site/src/reference/input.md:166`, `:176`, `:179`, `:188` |
-| TOML `[mp2] att_r0` and the other $r_0$ keys | $r_0$ | Å | `crates/ferric-cli/src/config.rs:1981-1983` |
+| TOML `[mp2] att_r0` and the other $r_0$ keys | $r_0$ | Å | `crates/ferric-cli/src/config/correlation.rs::att_rimp2_operator` |
 | TOML `[dft] omega` (`wb97x-l-v`) | $\omega$ | Bohr$^{-1}$ | `site/src/reference/input.md:152` |
 | TOML `[cell] omega`, `gdf_omega` (Ewald splits) | $\omega$ | inverse of `[cell] unit`, Å$^{-1}$ by default | `site/src/reference/input.md:632`, `:639-640` |
 | Python `run_attenuated_rimp2(omega=)` and the other MP2 entry points | $\omega$ | Å$^{-1}$ | `crates/ferric-python/python/ferric/ferric.pyi:5039` |

@@ -681,7 +681,7 @@ Done:
     flatten typed errors into `Msg` strings (`CliError::msg`), which a
     later pass could keep as `Ferric`, starting with cas.rs, opmp3.rs,
     periodic.rs and cdft.rs, whose driver errors are all `FerricError`;
-    `CliError` construction should move out of `config.rs`
+    `CliError` construction should move out of `config/geometry.rs`
     (`OptimizeCfg::search_options`) and `md.rs` (`md_error`) into their
     callers, so the config layer returns plain errors; `ferric-batch`
     could report a child's error class from its exit status (2 vs 1).
@@ -1249,10 +1249,11 @@ Next, each as its own PR following the patterns above:
       `vec_f64` / `matrix` reference readers; a `max_abs_diff_at` that returns
       the location of the worst entry.
 14b. (Open) File splits. About 38 hand-written Rust files are over 3000 lines.
-    The longest: ferric-cli `config.rs` (17 000) and `lib.rs` (12 000),
+    The longest: ferric-cli `lib.rs` (12 000),
     ferric-mp2 `lmp2_direct.rs` (8900), ferric-scf `hessian.rs` (5500),
     ferric-mp2 `rimp2.rs` (5400), ferric-python `pbc.rs` (5000). ferric-scf
-    `rhf.rs` is split into `rhf/`. A split is move-only with `pub use` re-exports, one file per PR,
+    `rhf.rs` is split into `rhf/`, and ferric-cli `config.rs` into
+    `config/`. A split is move-only with `pub use` re-exports, one file per PR,
     when nothing else is open against that file. The method table is already
     in `methods.rs`. Plan for the rest of `ferric-cli/src/lib.rs` (`try_run`
     stays and only calls into these):
@@ -1296,9 +1297,7 @@ Next, each as its own PR following the patterns above:
       `task_reference_certificate*`, `rimp2_gradient_scf_jk`,
       `rpa_gradient_setup`, `att_rimp2_*`, `scs_*_config`,
       `oo_rimp2_config`.
-    Do `config.rs` along the same lines (one module per `[section]`
-    struct plus its validation) in a second PR, after `lib.rs`, since the
-    CLI arms read it everywhere. The unit-test modules move with the code
+    The unit-test modules move with the code
     they exercise; a `mod` added at a time with `pub(crate) use` keeps every
     path in the arms unchanged.
 

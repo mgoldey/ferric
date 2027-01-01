@@ -14,7 +14,7 @@ Every section and key is specified in the book's
 [Input reference](../../site/src/reference/input.md)
 (`site/src/reference/input.md`), which a test
 (`config_doc_tests.rs`) keeps in step with the config structs in
-`crates/ferric-cli/src/config.rs`. This README does not repeat those tables.
+`crates/ferric-cli/src/config.rs` and `config/`. This README does not repeat those tables.
 
 Unknown keys are a hard error. Every config struct is
 `#[serde(deny_unknown_fields)]`, so a misspelled key or section aborts the run

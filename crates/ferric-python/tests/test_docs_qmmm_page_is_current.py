@@ -99,7 +99,7 @@ def test_every_toml_key_the_page_shows_is_real():
     `[qmmm]` is `deny_unknown_fields`, so a typo'd key in the docs is a hard
     error for whoever pastes it.
     """
-    config = REPO / "crates/ferric-cli/src/config.rs"
+    config = REPO / "crates/ferric-cli/src/config/environment.rs"
     if not config.is_file():  # pragma: no cover - source checkout only
         pytest.skip("ferric-cli source not present")
 

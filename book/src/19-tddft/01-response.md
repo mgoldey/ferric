@@ -606,7 +606,7 @@ spin = "triplet"
 `examples/water-tda.toml` (CIS), `examples/water-tddft-pbe.toml` and
 `examples/nh2-tddft-uks.toml` (an open-shell UKS reference, chosen by
 `multiplicity = 2`) are the other three. The keys of `[tddft]`
-(`ferric-cli/src/config.rs::TddftCfg`), with their Python equivalents in
+(`ferric-cli/src/config/response.rs::TddftCfg`), with their Python equivalents in
 `run_tddft`:
 
 | Key | Python | Default | Meaning |

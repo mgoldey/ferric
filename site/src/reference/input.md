@@ -3,10 +3,10 @@
 Every key the `ferric` CLI accepts, section by section.
 
 > **Unknown keys are a hard error.** The config structs in
-> `crates/ferric-cli/src/config.rs` are `#[serde(deny_unknown_fields)]`, so a
-> misspelled key or section aborts the run before anything is computed. That
-> includes `[external_potential]`, its point charges, and each
-> `[[scf.ladder]]` rung.
+> `crates/ferric-cli/src/config.rs` and `config/` are
+> `#[serde(deny_unknown_fields)]`, so a misspelled key or section aborts the
+> run before anything is computed. That includes `[external_potential]`, its
+> point charges, and each `[[scf.ladder]]` rung.
 >
 > **So are keys the run does not read**: `[mp2] c_os` on `rimp2`, `[optimize]`
 > on an energy, `[scf] smearing_sigma` on an `rimp2` geometry optimization (whose

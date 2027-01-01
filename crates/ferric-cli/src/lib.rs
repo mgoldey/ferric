@@ -1537,7 +1537,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // gives KS-DFT the same DIIS-oscillation fallback RHF already had: a hybrid
     // like B3LYP on a π-system that limit-cycles at level_shift=0 escalates the
     // virtual-block shift instead of silently running to max_iter. `build_ladder`
-    // (config.rs) dispatches on `base.xc` -- KS-DFT runs get `ksdft_ladder`
+    // (config/scf.rs) dispatches on `base.xc` -- KS-DFT runs get `ksdft_ladder`
     // (starts from the caller's own max_iter, carries the DFT grid), plain RHF
     // gets `default_ladder_from` (hard-codes DF-JK, HF-tuned rung budgets). The
     // HF-tuned ladder starves rung 0 of a KS-DFT run of iterations and walks
