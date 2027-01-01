@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Cyclomatic complexity (CC) / maintainability index (MI) regression gate.
+Cyclomatic complexity (CC), maintainability index (MI) and cognitive
+complexity regression gate.
 
 Uses `rust-code-analysis-cli` (Mozilla's radon-equivalent for Rust; install
 via `cargo install rust-code-analysis-cli`) to compute real, per-function
@@ -11,9 +12,8 @@ WHY REGRESSION-TRACKING, NOT AN ABSOLUTE THRESHOLD:
 This repo's own Cargo.toml deliberately allow-lists `clippy::too_many_arguments`
 specifically for numerical kernels whose argument lists mirror the physics
 (e.g. mol/basis/operator/bounds/config in ff_polar.rs) -- the same reasoning
-applies to complexity metrics. Several SCF/RPA kernels (solve_rhf CC=134,
-solve_uhf_fockmod CC=111, solve_rohf CC=111, pdep_polarizability_becke_dynamic
-CC=106) are legitimately complex iterative numerical code, already covered by
+applies to complexity metrics. Several SCF/RPA and integral kernels are legitimately
+complex iterative numerical code, already covered by
 regression tests, and are explicitly NOT a target for mechanical splitting
 (see docs/performance.md and the 2026-07-19 cyclomatic-complexity sweep that
 split crates/ferric-cli/src/main.rs's CC=289 dispatch function but left these
@@ -30,6 +30,17 @@ strict one -- see NEW_FUNCTION_CC_CEILING below). This catches organic
 accretion (a new giant dispatch function, or an existing one growing worse
 over time) without re-litigating decisions already made about existing code.
 
+COGNITIVE COMPLEXITY:
+Cyclomatic complexity counts the paths through a function. Cognitive
+complexity also charges more for each level of nesting, so it is closer to how
+hard the function is to read. The same scan reports it; a function's score
+includes its closures and nested functions. Scores are kept in a separate file,
+scripts/cognitive_baseline.json, one entry per named function:
+  * a recorded function may not rise by more than COGNITIVE_TOLERANCE;
+  * any other function may not score above COGNITIVE_CEILING, unless
+    the file's "exempt" table lists it with a reason, or it is a recorded
+    function that moved (same name, no worse) or was renamed (same score).
+
 Usage:
   python3 scripts/complexity_gate.py                  # check against baseline
   python3 scripts/complexity_gate.py --diff-base REF  # check against commit REF
@@ -37,10 +48,14 @@ Usage:
                                                         # (only after a deliberate,
                                                         # reviewed complexity change --
                                                         # e.g. this session's main.rs split)
+  python3 scripts/complexity_gate.py --update-cognitive-baseline
+                                                        # rewrite only the cognitive file;
+                                                        # refuses a new function above the
+                                                        # ceiling that has no exemption
 
 --diff-base REF measures the tree at commit REF (via `git archive`) instead of
 reading the baseline file, so the report lists exactly the functions whose
-complexity changed between REF and the working tree. Against the merge-base
+complexity changed between REF and the working tree (cognitive scores too). Against the merge-base
 with origin/main this shows a lane its own regressions and none of the
 functions main grew meanwhile (those are the "re-baseline: entries main grew"
 commits). It never writes the baseline.
@@ -59,6 +74,7 @@ import tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 BASELINE_PATH = os.path.join(ROOT, "scripts", "complexity_baseline.json")
+COGNITIVE_PATH = os.path.join(ROOT, "scripts", "cognitive_baseline.json")
 CRATES_DIR = os.path.join(ROOT, "crates")
 
 # Regression tolerance: baseline metrics are re-measured per-run (not
@@ -73,6 +89,11 @@ MI_TOLERANCE = 5.0  # mi_original units are large-magnitude and coarse
 # code, but still catches genuinely new dispatch-sprawl before it grows to
 # main()'s old CC=289.
 NEW_FUNCTION_CC_CEILING = 150
+
+# Cognitive complexity: the ceiling for a function not yet recorded, and how far
+# a recorded one may rise.
+COGNITIVE_CEILING = 25
+COGNITIVE_TOLERANCE = 3
 
 # Paths excluded from the scan -- tests/examples/build scripts are not
 # production code paths this gate cares about.
@@ -93,7 +114,7 @@ def check_tool_available():
 
 def scan(root: str | None = None) -> dict:
     """Run rust-code-analysis-cli over <root>/crates/, return
-    {qualified_name: {cc, mi, path, name, line}} with repo-relative keys."""
+    {qualified_name: {cc, mi, cog, path, name, line}} with repo-relative keys."""
     root = root or ROOT
     crates_dir = os.path.join(root, "crates")
     with tempfile.TemporaryDirectory() as tmp:
@@ -165,11 +186,13 @@ def scan(root: str | None = None) -> dict:
                             metrics = child.get("metrics", {})
                             cc = metrics.get("cyclomatic", {}).get("sum")
                             mi = metrics.get("mi", {}).get("mi_original")
+                            cog = metrics.get("cognitive", {}).get("sum")
                             qualified = "::".join([rel, *scope, label])
                             if cc is not None:
                                 results[qualified] = {
                                     "cc": cc,
                                     "mi": mi,
+                                    "cog": None if cog is None else int(cog),
                                     "path": rel,
                                     "name": name,
                                     "line": child.get("start_line"),
@@ -263,6 +286,177 @@ def compare(current: dict, baseline: dict):
     return regressions, new_functions, reshaped
 
 
+def cognitive_scores(current: dict) -> dict:
+    """The named functions of a scan. A closure has no entry of its own: its
+    score is already part of the function around it."""
+    named = {k: v for k, v in current.items() if v["name"] != "<anonymous>"}
+    missing = [k for k, v in named.items() if v["cog"] is None]
+    if missing:
+        raise SystemExit(
+            f"complexity_gate.py: no cognitive score for {missing[0]} -- "
+            "use rust-code-analysis-cli 0.0.25"
+        )
+    return named
+
+
+def compare_cognitive(current: dict, baseline: dict, exempt: dict):
+    """(worsened, new over the ceiling) of `current` against `baseline`
+    ({key: score}). Each item is (key, old score or None, old key or None)."""
+    named = cognitive_scores(current)
+    reshaped = reshaped_keys(named, baseline)
+    matched = {k for k in named if k in baseline and k not in reshaped}
+    worse = [
+        (k, baseline[k], k)
+        for k in sorted(matched)
+        if named[k]["cog"] > baseline[k] + COGNITIVE_TOLERANCE
+    ]
+
+    # A function above the ceiling under an unrecorded key may be a moved or
+    # renamed one. Each recorded entry that lost its function covers one.
+    gone = {
+        k: v for k, v in baseline.items() if k not in matched and v > COGNITIVE_CEILING
+    }
+    pending = [
+        k
+        for k in sorted(named)
+        if k not in matched and k not in exempt and named[k]["cog"] > COGNITIVE_CEILING
+    ]
+
+    def take(wanted, fits):
+        for key in list(pending):
+            name, score = named[key]["name"], named[key]["cog"]
+            donors = [
+                d for d, old in gone.items() if wanted(d, name) and fits(score, old)
+            ]
+            if donors:
+                del gone[min(donors, key=lambda d: (d != key, abs(gone[d] - score), d))]
+                pending.remove(key)
+
+    def same_name(donor, name):
+        return _base_label(donor.split("::")[-1]) == name
+
+    take(same_name, lambda score, old: score == old)  # moved, unchanged
+    take(same_name, lambda score, old: score <= old + COGNITIVE_TOLERANCE)  # moved
+    take(lambda donor, name: True, lambda score, old: score == old)  # renamed
+
+    over = []
+    for key in pending:
+        donors = [d for d in gone if same_name(d, named[key]["name"])]
+        old_key = min(donors) if donors else None
+        over.append((key, gone.pop(old_key) if old_key else None, old_key))
+    return worse, over
+
+
+def cognitive_report(current: dict, worse: list, over: list) -> list:
+    lines = []
+    for key, old, _ in worse:
+        v = current[key]
+        lines.append(
+            f"  Cognitive regression: {v['path']}:{v['line']} {v['name']} "
+            f"-- {old} -> {v['cog']} (+{v['cog'] - old})"
+        )
+    for key, old, old_key in over:
+        v = current[key]
+        was = (
+            f"{old} -> {v['cog']} (was in {old_key.split('::')[0]})"
+            if old_key
+            else f"new, {v['cog']}"
+        )
+        lines.append(
+            f"  NEW function above cognitive ceiling {COGNITIVE_CEILING}: "
+            f"{v['path']}:{v['line']} {v['name']} -- {was}\n"
+            f"      exemption key: {key}"
+        )
+    if lines:
+        lines += [
+            "",
+            "What to do: reduce nesting (return early, `continue`, `?`) or move a "
+            "block into a named function.",
+            "If the score is deliberate: for a function that got worse, run "
+            "python3 scripts/complexity_gate.py --update-cognitive-baseline and "
+            "commit scripts/cognitive_baseline.json. For a new function, first add "
+            'its exemption key to "exempt" in that file with the reason, as '
+            '"<key>": "<why>".',
+        ]
+    return lines
+
+
+def load_cognitive():
+    """The cognitive baseline file, or None when there is none."""
+    if not os.path.exists(COGNITIVE_PATH):
+        return None
+    with open(COGNITIVE_PATH) as fh:
+        data = json.load(fh)
+    scores = {
+        f"{path}::{rest}": score
+        for path, entries in data["scores"].items()
+        for rest, score in entries.items()
+    }
+    return {"scores": scores, "exempt": data.get("exempt", {})}
+
+
+def write_cognitive(current: dict, exempt: dict) -> int:
+    named = cognitive_scores(current)
+    scores: dict = {}
+    for key, v in named.items():
+        path, rest = key.split("::", 1)
+        scores.setdefault(path, {})[rest] = v["cog"]
+    data = {"exempt": {k: r for k, r in exempt.items() if k in named}, "scores": scores}
+    with open(COGNITIVE_PATH, "w") as fh:
+        json.dump(data, fh, indent=1, sort_keys=True)
+        fh.write("\n")
+    return len(named)
+
+
+def unexplained(exempt: dict) -> list:
+    return [
+        f"  Exemption without a reason: {key}"
+        for key, reason in sorted(exempt.items())
+        if not str(reason).strip()
+    ]
+
+
+def update_cognitive(current: dict) -> int:
+    """Record the current scores. A new function above the ceiling needs an
+    exemption first; the first recording takes the tree as it is."""
+    old = load_cognitive()
+    exempt = old["exempt"] if old else {}
+    if old:
+        _, over = compare_cognitive(current, old["scores"], exempt)
+        problems = cognitive_report(current, [], over) + unexplained(exempt)
+        if problems:
+            print("complexity_gate.py: FAIL -- cognitive baseline not written")
+            print("\n".join(problems))
+            return 1
+    n = write_cognitive(current, exempt)
+    print(
+        f"complexity_gate.py: cognitive baseline updated -> {COGNITIVE_PATH} "
+        f"({n} functions)"
+    )
+    return 0
+
+
+def check_cognitive(current: dict) -> int:
+    base = load_cognitive()
+    if base is None:
+        print(
+            f"complexity_gate.py: FAIL -- no cognitive baseline at {COGNITIVE_PATH} "
+            "(create it with --update-cognitive-baseline)"
+        )
+        return 1
+    worse, over = compare_cognitive(current, base["scores"], base["exempt"])
+    lines = cognitive_report(current, worse, over) + unexplained(base["exempt"])
+    if lines:
+        print("complexity_gate.py: FAIL -- cognitive complexity")
+        print("\n".join(lines))
+        return 1
+    print(
+        f"complexity_gate.py: PASS -- cognitive complexity of "
+        f"{len(cognitive_scores(current))} named functions"
+    )
+    return 0
+
+
 def scan_ref(ref: str) -> dict:
     """Scan the crates/ tree of commit `ref` (extracted with git archive)."""
     with tempfile.TemporaryDirectory() as src:
@@ -280,6 +474,14 @@ def diff_base(ref: str) -> int:
     current = scan()
     base = scan_ref(ref)
     regressions, new_functions, _ = compare(current, base)
+    # The working tree's exemptions apply; the old scores come from `ref`.
+    recorded = load_cognitive()
+    worse, over = compare_cognitive(
+        current,
+        {k: v["cog"] for k, v in cognitive_scores(base).items()},
+        recorded["exempt"] if recorded else {},
+    )
+    cognitive = cognitive_report(current, worse, over)
     changed = sum(
         1
         for k, v in current.items()
@@ -290,9 +492,9 @@ def diff_base(ref: str) -> int:
         f"{changed} changed metrics, {len(set(current) - set(base))} new, "
         f"{len(set(base) - set(current))} gone"
     )
-    if regressions or new_functions:
+    if regressions or new_functions or cognitive:
         print(f"complexity_gate.py: FAIL -- regression(s) since {ref}")
-        for line in regressions + new_functions:
+        for line in regressions + new_functions + cognitive:
             print(line)
         return 1
     print(f"complexity_gate.py: PASS -- no regression since {ref}")
@@ -300,12 +502,13 @@ def diff_base(ref: str) -> int:
 
 
 def main():
-    global ROOT, BASELINE_PATH
+    global ROOT, BASELINE_PATH, COGNITIVE_PATH
     update = "--update-baseline" in sys.argv
     check_tool_available()
     if "--root" in sys.argv:  # another checkout (the script's tests use it)
         ROOT = os.path.realpath(sys.argv[sys.argv.index("--root") + 1])
         BASELINE_PATH = os.path.join(ROOT, "scripts", "complexity_baseline.json")
+        COGNITIVE_PATH = os.path.join(ROOT, "scripts", "cognitive_baseline.json")
     if "--diff-base" in sys.argv:
         i = sys.argv.index("--diff-base")
         if i + 1 >= len(sys.argv):
@@ -314,6 +517,9 @@ def main():
         return diff_base(sys.argv[i + 1])
 
     current = scan()
+
+    if "--update-cognitive-baseline" in sys.argv:
+        return update_cognitive(current)
 
     if update:
         # Store a stable, sorted, minimal snapshot -- diffable in review.
@@ -360,6 +566,8 @@ def main():
             "commit the updated scripts/complexity_baseline.json alongside "
             "your change so the regression is visible in review, not silent."
         )
+        print()
+        check_cognitive(current)
         return 1
 
     note = (
@@ -371,7 +579,7 @@ def main():
         f"complexity_gate.py: PASS -- {len(current)} functions checked, "
         f"no regressions vs baseline{note}"
     )
-    return 0
+    return check_cognitive(current)
 
 
 if __name__ == "__main__":
