@@ -106,6 +106,8 @@ pub mod dlpno_linlccd;
 pub mod double_hybrid;
 /// EE-EOM-CCSD singlet excitation energies (closed shell, right vectors).
 pub mod eom_ccsd;
+mod eom_ccsd_left;
+pub mod eom_ccsd_props;
 /// Frozen natural orbitals with a second-order (ΔMP2) correction.
 pub mod fno;
 /// Shared CC helpers: MO integrals, amplitude utilities.

@@ -3335,6 +3335,15 @@ class RsMp2RpaResult:
         ...
 
     @property
+    def local(self) -> dict[str, Any] | None:
+        """None for the exact run. With ``local_matched_eps``: ``subtraction``
+        ("matched"), ``eps``, ``switch_ratio``, ``lambda_boys``, ``pairs``,
+        ``pairs_total``, ``mean_domain`` (virtuals per kept pair), ``n_vir``, ``kept_fraction``
+        and ``iterations``. The MP2 energies of the two ranges and every spin
+        part are then NaN: that run does not compute them."""
+        ...
+
+    @property
     def long_range_ri(self) -> dict[str, Any] | None:
         """None in the full fitting set. With ``lr_aux_threshold``:
         ``lr_aux_threshold``, ``functions`` (kept for the long-range numbers)
@@ -3770,7 +3779,7 @@ class Adc3Result:
         ...
 
 class EomCcsdResult:
-    """Result of an EE-EOM-CCSD singlet calculation (right eigenvectors)."""
+    """Result of an EE-EOM-CCSD singlet calculation."""
 
     @property
     def certificate(self) -> dict[str, Any]:
@@ -3799,6 +3808,31 @@ class EomCcsdResult:
     @property
     def singles_weight(self) -> NDArray[np.float64]:
         """``2|r1|^2 / |R|^2`` per root in the spin-orbital norm."""
+        ...
+    @property
+    def oscillator_strengths(self) -> NDArray[np.float64] | None:
+        """Length-gauge ``(2/3) w <0|r|n> . <n|r|0>`` per root; None unless
+        ``properties=True``."""
+        ...
+    @property
+    def transition_dipoles(self) -> list[list[float]] | None:
+        """``<0|r|n>`` per root (a.u., origin at 0): the Lambda ground state bra
+        and the excited ket."""
+        ...
+    @property
+    def transition_dipoles_left(self) -> list[list[float]] | None:
+        """``<n|r|0>`` per root (a.u.): the left excited bra and the ground ket."""
+        ...
+    @property
+    def ground_state_dipole(self) -> list[float] | None:
+        """Unrelaxed CCSD ground-state dipole (a.u., nuclear plus electronic)."""
+        ...
+    def l1(self, k: int) -> NDArray[np.float64]:
+        """Singles part of root ``k``'s left eigenvector, normalised to
+        ``sum(l1*r1) + sum(l2*r2) = 1``. Needs ``properties=True``."""
+        ...
+    def l2(self, k: int) -> NDArray[np.float64]:
+        """Doubles part of root ``k``'s left eigenvector."""
         ...
     def r1(self, k: int) -> NDArray[np.float64]:
         """Singles part ``r1[i, a]`` of root ``k`` (active occupied x virtual)."""
@@ -8241,6 +8275,8 @@ def run_rs_mp2_rpa(
     lr_aux_threshold: float | None = None,
     lr_local_fit: tuple[float, float] | None = None,
     lr_propagator: tuple[float, float] | None = None,
+    local_matched_eps: float | None = None,
+    local_switch_ratio: float | None = None,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
     """SR-MP2 + LR-dRPA. omega/terf_omega in Angstrom^-1, r0 in Angstrom.
 
@@ -8295,6 +8331,17 @@ def run_rs_mp2_rpa(
     to correlate every occupied orbital.
 
     scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+
+    `local_matched_eps` (Hartree, >= 0; off unless given): the MP2 energy and
+    the long-range second-order term subtracted from it are solved in localized
+    orbitals on one set of kept elements, `(ia|jb)` above the cutoff. The
+    long-range dRPA has no such mask. 0 keeps everything and gives the exact
+    `formulation="lr-rings"`. Integrals between the cutoff divided by
+    `local_switch_ratio` (default 2; 1 is a sharp mask) and the cutoff are
+    weighted smoothly, so an element that leaves makes no step in the energy.
+    Closed shell, `formulation="lr-rings"`, one point, erf or terf, without
+    `rings="all"` and `lr_aux_threshold`; ValueError otherwise. `result.local`
+    says what was kept.
 
     `lr_aux_threshold` (between 0 and 1; off unless given): the long-range
     dRPA and the second order subtracted from it are computed in the shells of
@@ -9252,8 +9299,12 @@ def run_eom_ccsd(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     scf_ri_k_local: float | None = None,
+    properties: bool = False,
 ) -> EomCcsdResult:
     """EE-EOM-CCSD singlet excitation energies on an RHF reference.
+
+    ``properties=True`` also solves the Lambda equations and the left
+    eigenvectors and fills the oscillator strengths and dipoles.
 
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
@@ -10119,6 +10170,64 @@ def run_tdhf_static_polarizability(
     run_rhf's spellings. Unset is exact four-centre J/K.
     """
     ...
+
+class RtResult:
+    """Result of `run_rt_tddft`: `n_steps + 1` samples from t = 0 (after the
+    kick, if there is one). Atomic units."""
+
+    @property
+    def scf_energy(self) -> float: ...
+    @property
+    def times(self) -> NDArray[np.float64]: ...
+    @property
+    def dipole(self) -> NDArray[np.float64]:
+        """Total dipole moment about the coordinate origin, (n_samples, 3)."""
+    @property
+    def energy(self) -> NDArray[np.float64]:
+        """Energy without the field interaction, nuclear repulsion included."""
+    @property
+    def field(self) -> NDArray[np.float64]:
+        """Applied field, (n_samples, 3); a delta kick is not sampled."""
+    @property
+    def electrons(self) -> NDArray[np.float64]: ...
+    @property
+    def idempotency_error(self) -> NDArray[np.float64]: ...
+    @property
+    def midpoint_builds(self) -> int: ...
+    @property
+    def certificate(self) -> dict[str, Any]: ...
+    def spectrum(
+        self, damping: float | None = None, omega_max: float = 2.0, n_omega: int = 2001
+    ) -> tuple[NDArray[np.float64], NDArray[np.complex128], NDArray[np.float64]]:
+        """(omega, polarizability, strength) along the kick of a delta-kick run.
+        `damping` defaults to 4 / (total time)."""
+
+def run_rt_tddft(
+    mol: Molecule,
+    basis_set: BasisSet,
+    functional: str | None = None,
+    **kwargs: Any,
+) -> RtResult:
+    """Real-time Hartree-Fock or Kohn-Sham propagation of a closed-shell
+    molecule with fixed nuclei. The other arguments are keywords, in atomic
+    units; an unknown one raises TypeError.
+
+    field: str = "kick"  ("kick", "cw", "gaussian" or "off")
+    direction: tuple[float, float, float] = (0.0, 0.0, 1.0)
+    strength: float | None = None  (kick; 1e-3)
+    amplitude, omega, phase: float | None = None  (cw and gaussian)
+    center, width: float | None = None  (gaussian)
+    dt: float = 0.05
+    n_steps: int = 1000
+    midpoint_tol: float = 1e-9
+    midpoint_max_iter: int = 50
+    scf_max_iter: int | None = None
+    scf_energy_conv, scf_density_conv: float | None = None
+    grid_radial, grid_angular: int | None = None
+    grid_prune, grid_partition: str | None = None
+    grid_weight_cut: float | None = None
+    point_charges: list[tuple[float, float, float, float]] | None = None
+    """
 
 def run_tddft(
     mol: Molecule,
@@ -11425,11 +11534,16 @@ class LocalPairs:
         f_vv: NDArray[np.float64],
         b: NDArray[np.float64],
         eps: float,
+        switch_ratio: float = 1.0,
     ) -> LocalPairs:
         """The local drivers' pattern at threshold ``eps``: ``(i, j, a, b)`` is
         kept when ``|(ia|jb)| > eps`` or ``|(ib|ja)| > eps`` for the integrals
         of the dressed factor ``b`` ``(rows, n_occ*n_vir)``; ``eps=0`` keeps
-        everything."""
+        everything. With ``switch_ratio > 1`` the cutoff is the smooth one of
+        the drivers: every element down to ``eps / switch_ratio`` is kept, and
+        those below ``eps`` have a level shift ``D (1/w^2 - 1)``, ``w`` their
+        weight, in ``matvec`` and ``solve``. ``t, info = pairs.solve(j)`` then
+        gives amplitudes that leave the pattern without a step in the energy."""
         ...
     @staticmethod
     def from_operator(
@@ -11439,8 +11553,11 @@ class LocalPairs:
         operator: str = "coulomb",
         omega: float | None = None,
         r0: float | None = None,
+        switch_ratio: float = 1.0,
     ) -> LocalPairs:
-        """``from_factor`` with the factor of ``operator`` in ``spaces``."""
+        """``from_factor`` with the factor of ``operator`` in ``spaces``. Under
+        a smooth cutoff the hard virtuals of an atom that are close in energy
+        share it, as in the drivers."""
         ...
     def with_threshold(self, x: PairBlocks, eps: float) -> LocalPairs:
         """The part of this pattern where ``|x_ij[a,b]| > eps`` or
@@ -11520,7 +11637,10 @@ class LocalPairs:
         """``A x`` on the pattern."""
         ...
     def solve(
-        self, rhs: PairBlocks, rtol: float = 1e-10, max_iter: int = 200
+        self,
+        rhs: PairBlocks,
+        rtol: float = 1e-10,
+        max_iter: int = 200,
     ) -> tuple[PairBlocks, dict[str, Any]]:
         """``t`` with ``A t = rhs`` on the pattern (the Galerkin solution; no
         sign is added), by the local drivers' preconditioned CG to ``|r| < rtol

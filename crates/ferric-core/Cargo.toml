@@ -2,8 +2,10 @@
 name = "ferric-core"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "Core types for ferric: molecules, basis sets, memory planning, certificates"
+exclude = ["/tests"]
+readme.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true

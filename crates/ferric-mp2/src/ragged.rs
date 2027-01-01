@@ -8,6 +8,7 @@ use crate::cutoff::{level_shift, Cutoff, LevelShift, WEIGHT_FLOOR};
 use crate::near_levels::NearLevels;
 use crate::pair_product::{worker_bytes, PairPlan, Parity};
 use crate::ragged_transport::position_map;
+use ferric_core::memory::pool::{count_global, try_reserve_global};
 use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_solve::{pcg_with, CgTrace, CgVectors, LinearOutcome, Residual, Solution};
@@ -329,7 +330,7 @@ pub fn unflatten_kept(blocks: &[&PairBlock], flat: &Array2<f64>) -> Vec<Array2<f
     let mut next = flat.iter();
     let mut block = |pb: &&PairBlock| {
         let mut b = Array2::<f64>::zeros(pb.j_blk.dim());
-        for (x, _) in b.iter_mut().zip(&pb.pat).filter(|(_, &on)| on) {
+        for (x, _) in b.iter_mut().zip(&pb.pat).filter(|&(_, &on)| on) {
             *x = *next.next().expect("one value per kept element");
         }
         b
@@ -425,6 +426,17 @@ impl PairBlock {
             + self.pat.capacity()
             + f * self.held_elems()
             + self.shift_bytes()
+    }
+
+    /// The most [`PairBlock::heap_bytes`] a block on `nc` candidates of `nv`
+    /// virtuals can hold; with a `smooth` cutoff every element may have a shift.
+    pub(crate) fn most_heap_bytes(nc: usize, nv: usize, smooth: bool) -> usize {
+        let (us, f) = (std::mem::size_of::<usize>(), std::mem::size_of::<f64>());
+        let shifts = if smooth { nc * (nc + 1) / 2 } else { 0 };
+        nc * nc * (f + 1)
+            + shifts * std::mem::size_of::<(u32, f64)>()
+            + 2 * nc * (us + f)
+            + 2 * nv * us
     }
 }
 
@@ -667,6 +679,22 @@ impl Ragged {
     }
 }
 
+/// At most what the complete pattern over `no` occupied orbitals holds beside
+/// its elements: the block structs and the index map of
+/// [`Ragged::heap_bytes`], and the array headers of one
+/// [`amplitude_vector_bytes`]. A vector that grew has up to the next power of two
+/// of entries.
+pub fn complete_header_bytes(no: usize) -> usize {
+    use std::mem::size_of;
+    let pairs = no.saturating_mul(no + 1) / 2;
+    let buckets = 2 * (no + 1).next_power_of_two();
+    let refs = no.saturating_mul(no.next_power_of_two().max(4));
+    pairs.next_power_of_two() * size_of::<PairBlock>()
+        + pairs * size_of::<Array2<f64>>()
+        + buckets * (size_of::<(usize, Vec<PairRef>)>() + 1)
+        + refs.saturating_mul(size_of::<PairRef>())
+}
+
 /// Bytes of ONE amplitude-shaped block vector over `rg` (one `|Da|×|Db|`
 /// f64 block per pair plus the outer `Vec`).
 pub fn amplitude_vector_bytes(rg: &Ragged) -> usize {
@@ -732,7 +760,7 @@ fn pcg_vector_bytes(rg: &Ragged) -> usize {
         .pairs
         .iter()
         .zip(&s.owned)
-        .filter(|(_, &o)| o)
+        .filter(|&(_, &o)| o)
         .map(|(pb, _)| pb.da.len() * pb.db.len() * std::mem::size_of::<f64>())
         .sum();
     let own = elements + rg.pairs.len() * std::mem::size_of::<Array2<f64>>();
@@ -759,6 +787,37 @@ pub fn solve_bytes_at(rg: &Ragged, max_iter: usize, tier: Tier) -> usize {
                 + 2 * std::mem::size_of::<f64>() * max_iter
         }
     }
+}
+
+/// Warn, and record, that a solve over `rg` goes on over `budget_bytes`
+/// ([`go_on_over_budget`]). Call it before the solve; it refuses nothing. The
+/// need is what the run holds: `beside_bytes` of the caller (its RI factor), and
+/// [`solve_bytes_at`] for at most `max_iter` iterations at the tier [`pcg_place`]
+/// takes. `who` names the method. Returns the need.
+///
+/// [`go_on_over_budget`]: ferric_core::memory::choices::go_on_over_budget
+pub fn note_solve_over_budget(
+    who: &str,
+    rg: &Ragged,
+    max_iter: usize,
+    beside_bytes: usize,
+    budget_bytes: usize,
+) -> usize {
+    let tier = pcg_place(rg, budget_bytes).tier;
+    let need = beside_bytes.saturating_add(solve_bytes_at(rg, max_iter, tier));
+    if need > budget_bytes {
+        let gb = |b: usize| b as f64 / 1e9;
+        let what = format!(
+            "{who} pair solve (RI factor and metric {:.3} GB, {} pair blocks {:.3} GB, \
+             solver vectors of {:.3} GB each)",
+            gb(beside_bytes),
+            rg.pairs.len(),
+            gb(rg.heap_bytes()),
+            gb(amplitude_vector_bytes(rg)),
+        );
+        ferric_core::memory::choices::go_on_over_budget(&what, need, budget_bytes);
+    }
+    need
 }
 
 /// Where a solve keeps its vectors `t`, `r`, `ap`, and the elements one panel of
@@ -2020,7 +2079,7 @@ where
         (neg_j_rhs(rg), Parity::Even),
         rtol,
         max_iter,
-        Tier::Memory.into(),
+        (Tier::Memory.into(), 0),
         fvv_rho_star,
         steer,
     )
@@ -2053,7 +2112,7 @@ where
         (neg_j_rhs(rg), Parity::Even),
         rtol,
         max_iter,
-        place,
+        (place, 0),
         fvv_rho_star,
         steer,
     )
@@ -2073,7 +2132,7 @@ pub fn solve_ragged_rhs(
     rtol: f64,
     max_iter: usize,
 ) -> Result<RaggedSolve, FerricError> {
-    let at = Tier::Memory.into();
+    let at = (Tier::Memory.into(), 0);
     let rhs = (rhs.to_vec(), Parity::Even);
     steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, 0.0, |_| None).map(|b| b.solve)
 }
@@ -2087,6 +2146,9 @@ pub fn solve_ragged_rhs(
 /// projected out. Its parity says what the blocks are in the other order
 /// of a pair; a right-hand side without a parity is two solves
 /// ([`crate::pair_product::split`]).
+///
+/// `rg` itself is charged to the memory pool by its owner, a
+/// [`crate::local_pairs::PairSystem`]; the solve charges the rest.
 ///
 /// # Errors
 ///
@@ -2104,11 +2166,13 @@ pub fn solve_ragged_rhs_stored(
         tier: tier.unwrap_or_else(|| pcg_tier(rg, budget_bytes)),
         panel_elems: pcg_panel_elems(rg, budget_bytes),
     };
-    steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, 0.0, |_| None)
+    let held = (at, rg.heap_bytes());
+    steered_rhs(rg, f_oo, rhs, rtol, max_iter, held, 0.0, |_| None)
 }
 
-/// [`solve_ragged_steered`] with an explicit right-hand side,
-/// and the place of the PCG vectors.
+/// [`solve_ragged_steered`] with an explicit right-hand side, the place of the
+/// PCG vectors, and the bytes of the resident footprint the caller has charged
+/// to the memory pool.
 #[allow(clippy::too_many_arguments)]
 fn steered_rhs<S>(
     rg: &Ragged,
@@ -2116,7 +2180,7 @@ fn steered_rhs<S>(
     (rhs, parity): (Vec<Array2<f64>>, Parity),
     rtol: f64,
     max_iter: usize,
-    place: PcgPlace,
+    (place, charged_bytes): (PcgPlace, usize),
     fvv_rho_star: f64,
     steer: S,
 ) -> Result<BudgetedSolve, FerricError>
@@ -2132,11 +2196,13 @@ where
         resident_bytes,
     };
     // The workers of the matvec charge themselves. Where the pool does not hold
-    // the rest, the solve runs without the charge: the blocks exist already.
-    let charge = ferric_core::memory::pool::try_reserve_global(
-        "ragged PCG solve",
-        (decision.plan_bytes + resident_bytes).saturating_sub(worker_bytes(rg)),
-    );
+    // the rest, the solve runs without the charge: the blocks exist already. A
+    // caller that charges `rg` itself has the rest counted in every case.
+    const WHAT: &str = "ragged PCG solve";
+    let bytes =
+        (decision.plan_bytes + resident_bytes).saturating_sub(worker_bytes(rg) + charged_bytes);
+    let counted = || (charged_bytes > 0).then(|| count_global(WHAT, bytes));
+    let charge = try_reserve_global(WHAT, bytes).or_else(counted);
     crate::lmp2_direct::mem_trace(
         "solve-plan",
         &[("plan", decision.plan_bytes), ("resident", resident_bytes)],

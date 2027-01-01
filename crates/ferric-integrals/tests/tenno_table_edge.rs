@@ -93,7 +93,7 @@ fn skip_unpatched_272() -> bool {
     false
 }
 
-extern "C" {
+unsafe extern "C" {
     fn erfc(x: f64) -> f64;
 }
 

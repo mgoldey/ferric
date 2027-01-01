@@ -63,7 +63,8 @@ const HOI: &str = "3\nHOI tilted\nH 0.30 -0.40 0.20\nO 0.00 0.10 0.95\nI 0.45 0.
 const TOL_SKELETON_BACKENDS: f64 = 1e-6;
 
 fn probe(backend: &str) -> Result<(), ferric_core::FerricError> {
-    std::env::set_var("FERRIC_ECP_BACKEND", backend);
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_ECP_BACKEND", backend) };
     let bs = basis::bundled("def2-svp").unwrap();
     let mut mol = Molecule::parse_xyz(HOI, 0, 1).unwrap();
     mol.apply_ecp(&bs);
@@ -74,7 +75,8 @@ fn probe(backend: &str) -> Result<(), ferric_core::FerricError> {
         Operator::coulomb(),
         &RhfConfig::default(),
     );
-    std::env::remove_var("FERRIC_ECP_BACKEND");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_ECP_BACKEND") };
     r
 }
 
@@ -106,11 +108,14 @@ fn libecpint_backend_is_refused_by_the_probe_and_its_skeleton_agrees_on_hoi() {
     assert!(scf.converged);
     let d = scf.density_r();
 
-    std::env::set_var("FERRIC_ECP_BACKEND", "quadrature");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_ECP_BACKEND", "quadrature") };
     let quad = ecp_skeleton_hessian(&mol, &bs, d).unwrap();
-    std::env::set_var("FERRIC_ECP_BACKEND", "libecpint");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_ECP_BACKEND", "libecpint") };
     let lib = ecp_skeleton_hessian(&mol, &bs, d).unwrap();
-    std::env::remove_var("FERRIC_ECP_BACKEND");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_ECP_BACKEND") };
 
     let scale = quad.iter().fold(0.0f64, |m, v| m.max(v.abs()));
     let diff = quad

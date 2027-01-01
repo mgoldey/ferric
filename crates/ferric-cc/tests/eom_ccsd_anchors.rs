@@ -163,6 +163,7 @@ fn dense_vs_davidson(c: &Case, n_roots: usize, max_space: Option<usize>) -> usiz
         max_iter: 300,
         max_space,
         memory_budget_bytes: None,
+        properties: false,
     };
     let res = eom_ccsd_singlets(
         &c.mol,

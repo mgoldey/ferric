@@ -38,6 +38,7 @@ class System:
         self.rhf = ferric.run_rhf(mol, bs, energy_conv=1e-11, density_conv=1e-10)
         self.ints = ferric.AoIntegrals(mol, bs)
         self.sp = ferric.LocalizedSpaces(self.ints, self.rhf, frozen_core=1)
+        self.b = self.sp.factor(self.aux)
         c, e = self.rhf.mo_coefficients(), self.rhf.orbital_energies()
         self.co, self.cv = c[:, 1:5], c[:, 5:]
         self.eo, self.ev = e[1:5], e[5:]
@@ -246,6 +247,59 @@ def test_memory_and_disk_tiers_agree_bitwise(sys):
         )
 
     assert run("memory") == run("disk")
+
+
+def _weights(x, eps, ratio):
+    """The weights of the smooth cutoff, as book section 13.7 states them."""
+    p = 8.0 if ratio >= 2.0 else 8.0 * np.log(2.0) / np.log(ratio)
+    m = (0.5 * (np.abs(x) ** p + np.abs(_swap(x)) ** p)) ** (1.0 / p)
+    width = np.log(ratio) - np.log(2.0) / p
+    u = np.clip(np.log(ratio * np.maximum(m, 1e-300) / eps) / width, 0.0, 1.0)
+    return u**3 * (10.0 - 15.0 * u + 6.0 * u**2)
+
+
+def test_smooth_cutoff_matches_a_dense_solve(sys):
+    """`y = w t` solves `(w A w + (1 - w^2) D) y' = w j`, `t = w y'`, on every
+    element: numpy against the level shift of the pattern."""
+    c, _ = sys.blocks(sys.full())
+    x = c.to_dense()
+    eps, ratio = 1e-3, 4.0
+    w = _weights(x, eps, ratio)
+    assert ((w > 0) & (w < 1)).sum() > 50 and (w == 0).sum() > 50
+    foo, fvv = sys.sp.f_oo, sys.sp.f_vv
+    pairs = ferric.LocalPairs.from_factor(foo, fvv, sys.b, eps, switch_ratio=ratio)
+    assert pairs.n_kept == (w > 0).sum()
+    dv, do = np.diag(fvv), np.diag(foo)
+    den = (
+        dv[None, None, :, None]
+        + dv[None, None, None, :]
+        - do[:, None, None, None]
+        - do[None, :, None, None]
+    )
+    t, info = pairs.solve(pairs.blocks_from_factor(sys.b), rtol=1e-12)
+    assert info["converged"]
+    td = t.to_dense()
+    assert not td[w == 0].any()
+    at = np.einsum("ac,ijcb->ijab", fvv, td) + np.einsum("ijac,cb->ijab", td, fvv)
+    at -= np.einsum("ik,kjab->ijab", foo, td) + np.einsum("ikab,kj->ijab", td, foo)
+    y = np.divide(td, w, out=np.zeros_like(td), where=w > 0)
+    np.testing.assert_allclose(w * at + (1.0 - w**2) * den * y, w * x, atol=1e-11)
+    sharp = ferric.LocalPairs.from_factor(foo, fvv, sys.b, eps)
+    assert pairs.n_kept > sharp.n_kept
+    plain, _ = sharp.solve(sharp.blocks_from_factor(sys.b), rtol=1e-12)
+    assert np.abs(plain.to_dense() - td).max() > 1e-6
+
+
+def test_bad_cutoffs_are_refused(sys):
+    foo, fvv = sys.sp.f_oo, sys.sp.f_vv
+    for eps, ratio, needle in [
+        (-1.0, 2.0, "eps"),
+        (1e-3, 0.5, "switch_ratio"),
+        (1e-3, float("nan"), "switch_ratio"),
+        (1e3, 2.0, "keeps no pair"),
+    ]:
+        with pytest.raises(ValueError, match=needle):
+            ferric.LocalPairs.from_factor(foo, fvv, sys.b, eps, switch_ratio=ratio)
 
 
 @pytest.mark.needs_terf

@@ -22,7 +22,7 @@ use ferric_integrals as _;
 
 use std::os::raw::{c_double, c_int};
 
-extern "C" {
+unsafe extern "C" {
     fn scf_terfc_debug_tail_G(s_big: c_double, s_small: c_double, m: c_int) -> c_double;
 }
 

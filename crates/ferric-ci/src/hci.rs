@@ -1166,7 +1166,7 @@ pub fn run_hci(ints: &ActiveSpaceIntegrals, cfg: &HciConfig) -> Result<HciResult
                 .cols
                 .iter()
                 .zip(&r.vals)
-                .filter(|(&j, _)| (j as usize) < n_old)
+                .filter(|&(&j, _)| (j as usize) < n_old)
                 .map(|(&j, &v)| v * c[j as usize])
                 .sum();
             let den = e_var - h.diag[k];

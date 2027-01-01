@@ -2233,7 +2233,7 @@ impl<'a> CosxK<'a> {
                     let b_aos: Vec<usize> = match touched {
                         None => (0..nbf).collect(),
                         Some(tch) => aos_of_shells(
-                            tch.iter().enumerate().filter(|(_, &v)| v).map(|(s, _)| s),
+                            tch.iter().enumerate().filter(|&(_, &v)| v).map(|(s, _)| s),
                             &self.shell_off,
                             &self.shell_dim,
                         ),

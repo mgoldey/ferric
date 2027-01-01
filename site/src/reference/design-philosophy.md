@@ -168,6 +168,7 @@ the layers.
 | `ferric-cc` | CCD, CCSD, (T), EOM-CCSD, ADC, linearized and local variants | RPA, GW | Methods beside each other stay independent |
 | `ferric-ci` | CAS-CI, CASSCF, NEVPT2, selected CI | Coupled cluster, RPA | As above |
 | `ferric-tddft` | TDA, TDDFT, transition properties | GW and BSE | As above |
+| `ferric-rt` | Real-time propagation of the density under an external field | Linear-response solvers | It takes a Hamiltonian at a density and time, so another one can be propagated |
 | `ferric-rpa` | RPA correlation, range-separated MP2+RPA, C6 coefficients and polarizabilities | Quasiparticle energies | GW builds on its screened interaction |
 | `ferric-gw` | G0W0, evGW, COHSEX, BSE | RPA energies | As above |
 | `ferric-pbc` | Periodic cells: lattice sums, SCF, MP2, RPA, forces, stress | Molecular drivers | Lattice sums need their own integrals and memory plans |

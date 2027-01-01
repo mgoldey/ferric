@@ -64,7 +64,7 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 
 // libm's C99 erf/erfc, bound directly (same convention as ferric-pcm).
-extern "C" {
+unsafe extern "C" {
     fn erf(x: f64) -> f64;
     fn erfc(x: f64) -> f64;
 }

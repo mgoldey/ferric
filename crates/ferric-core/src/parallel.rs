@@ -381,7 +381,7 @@ impl ParallelContext {
             use mpi::datatype::Equivalence;
             use mpi::raw::AsRaw;
 
-            extern "C" {
+            unsafe extern "C" {
                 /// `MPI_IN_PLACE` from the linked library's own `mpi.h`
                 /// (`src/mpi_in_place.c`); rsmpi 0.8 does not expose it.
                 fn ferric_mpi_in_place() -> *mut std::ffi::c_void;

@@ -1,0 +1,13 @@
+# Absorption along z from a delta kick, real-time Hartree-Fock (60 au).
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "sto-3g"
+
+[method]
+kind = "rt-tddft"
+
+[rt]
+dt = 0.2
+n_steps = 300

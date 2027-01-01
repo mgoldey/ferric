@@ -18,7 +18,8 @@ exchange-correlation kernel and which functionals are accepted, section
 solves the spin-conserving problem of UHF and UKS references and gives
 $\langle S^2\rangle$ for each root. Section @sec:td-pcm adds the IEF-PCM solvent response
 (nonequilibrium or equilibrium) to $\mathbf A$ and $\mathbf B$. Section @sec:srsh defines the screened
-range-separated hybrid, whose long-range exchange is set by a dielectric.
+range-separated hybrid, whose long-range exchange is set by a dielectric. Section
+@sec:rt propagates the density in time instead of solving for the poles.
 
 The kernel itself is derived in section @sec:fxc, and the matrix
 $\mathbf A + \mathbf B$ is the orbital Hessian of sections @sec:second-order and @sec:stability.
@@ -27,6 +28,7 @@ $\mathbf A + \mathbf B$ is the orbital Hessian of sections @sec:second-order and
 |---|---|---|---|
 | `tda` | `run_tddft(method="tda")` | @sec:response to @sec:srsh | Proven (narrow) |
 | `tddft` (Casida) | `run_tddft(method="casida")` | @sec:response to @sec:srsh | Proven (narrow) |
+| `rt-tddft` | `run_rt_tddft` | @sec:rt | Smoke |
 
 The grades and their envelopes are the `tda` and `tddft` rows of
 `site/src/reference/validation.md`. A functional or spin outside the

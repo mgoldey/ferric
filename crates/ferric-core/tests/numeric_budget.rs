@@ -37,7 +37,8 @@ impl Drop for CleanSlot {
 
 fn unset_env() {
     for v in [ENV_UNIFIED, ENV_LEGACY_OOC, ENV_LEGACY_ERI3] {
-        std::env::remove_var(v);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(v) };
     }
 }
 

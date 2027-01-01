@@ -335,7 +335,7 @@ impl<'a> Tiles<'a> {
     }
 
     /// The tiles `(x, y)`, `x ≤ y`, in their order.
-    fn pairs_of_blocks(&self) -> impl Iterator<Item = (usize, usize)> {
+    fn pairs_of_blocks(&self) -> impl Iterator<Item = (usize, usize)> + use<> {
         let n = self.blocks.len();
         (0..n).flat_map(move |x| (x..n).map(move |y| (x, y)))
     }
@@ -362,7 +362,7 @@ impl<'a> Tiles<'a> {
     }
 
     /// The runs of partners of occupied `k`, itself the first.
-    pub fn runs(&self, k: usize) -> impl Iterator<Item = Range<usize>> {
+    pub fn runs(&self, k: usize) -> impl Iterator<Item = Range<usize>> + use<> {
         let (no, run) = (self.no, self.run);
         (k..no).step_by(run).map(move |j| j..(j + run).min(no))
     }

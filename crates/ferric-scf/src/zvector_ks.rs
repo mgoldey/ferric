@@ -1876,7 +1876,8 @@ mod degenerate_somo_investigation {
         let xc = cfg.xc.as_deref().unwrap();
         let bounds = SchwarzBounds::compute(Operator::coulomb(), prep).unwrap();
         let s_ao = ferric_integrals::oneelectron::overlap(prep);
-        let gen = linear_axis(mol).map(|ax| axis_rotation_generator(mol, bs, ax).expect("G"));
+        let axis_rotation =
+            linear_axis(mol).map(|ax| axis_rotation_generator(mol, bs, ax).expect("G"));
         match r.spin {
             Spin::Unrestricted => {
                 let nelec = mol.nelec() as i64;
@@ -1917,7 +1918,7 @@ mod degenerate_somo_investigation {
                     }
                 }
                 let gap = flatten(&[sa.gap.clone(), sb.gap.clone()]);
-                let kl = gen.map(|g| {
+                let kl = axis_rotation.map(|g| {
                     let k = |sp: &SpinBlock| sp.cv.t().dot(&s_ao).dot(&g.t()).dot(&sp.co);
                     flatten(&[k(&sa), k(&sb)])
                 });

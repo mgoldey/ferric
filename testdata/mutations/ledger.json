@@ -218,33 +218,33 @@
     {
       "anchor": "RPA",
       "patch": "testdata/mutations/pdep-rpa.patch",
-      "mutation": "sternheimer.rs: the closed-shell chi0 scale factor uses the per-spin prefactor 2 instead of 4 (one spin channel dropped).",
-      "evidence": "crates/ferric-rpa/tests/validation_rpa_gradient.rs",
-      "test": "rpa_gradient_h2o_energy_vs_pyscf",
+      "mutation": "energy.rs (assemble_projected_dielectric): the closed-shell chi0 at the quadrature frequencies uses the per-spin prefactor 2 instead of 4 (one spin channel dropped).",
+      "evidence": "crates/ferric-rpa/tests/validation_drpa_frequency.rs",
+      "test": "drpa_frequency_h2o_ccpvdz_vs_numpy_plasmon",
       "result": {
-        "patch_sha256": "f7eeac19040c3d5aaf3385b8bba4a35f12da8b20f0f949b959d7ef1756f1881c",
-        "base_commit": "3c49625213f684d0d2ae9d997b5732bc7c253ae3",
-        "failing_test": "rpa_gradient_h2o_energy_vs_pyscf",
-        "assertion": "crates/ferric-rpa/tests/validation_rpa_gradient.rs:183",
-        "message": "h2o_distorted/cc-pvdz: E_c (40-pt GL): ferric -0.065171466969 vs reference -0.231489779443 (|d| 1.66e-1) exceeds 1.0e-12",
+        "patch_sha256": "874445749d85c7644ff6dff3c26dcd96fb0045335ebb6ad1262728c6a501421e",
+        "base_commit": "81a4e49dff2c4ed5de63633813248fb694a3e451",
+        "failing_test": "drpa_frequency_h2o_ccpvdz_vs_numpy_plasmon",
+        "assertion": "crates/ferric-rpa/tests/validation_drpa_frequency.rs:129",
+        "message": "h2o/cc-pvdz/fc=0: frequency route: ferric -0.0650778206708 vs reference -0.2312195467413 (|d| 1.66e-1) exceeds 3.0e-10",
         "baseline_run": true,
-        "date": "2026-11-13"
+        "date": "2026-12-31"
       }
     },
     {
       "anchor": "PDEP-RPA",
       "patch": "testdata/mutations/pdep-rpa.patch",
-      "mutation": "sternheimer.rs: the closed-shell chi0 scale factor uses the per-spin prefactor 2 instead of 4 (one spin channel dropped).",
+      "mutation": "energy.rs (assemble_projected_dielectric): the closed-shell chi0 at the quadrature frequencies uses the per-spin prefactor 2 instead of 4 (one spin channel dropped).",
       "evidence": "crates/ferric-rpa/tests/validation_rpa_gradient.rs",
       "test": "rpa_gradient_h2o_energy_vs_pyscf",
       "result": {
-        "patch_sha256": "f7eeac19040c3d5aaf3385b8bba4a35f12da8b20f0f949b959d7ef1756f1881c",
-        "base_commit": "3c49625213f684d0d2ae9d997b5732bc7c253ae3",
+        "patch_sha256": "874445749d85c7644ff6dff3c26dcd96fb0045335ebb6ad1262728c6a501421e",
+        "base_commit": "ccf62aee564f1986036b6345be506ad8deb80e95",
         "failing_test": "rpa_gradient_h2o_energy_vs_pyscf",
-        "assertion": "crates/ferric-rpa/tests/validation_rpa_gradient.rs:183",
-        "message": "h2o_distorted/cc-pvdz: E_c (40-pt GL): ferric -0.065171466969 vs reference -0.231489779443 (|d| 1.66e-1) exceeds 1.0e-12",
+        "assertion": "crates/ferric-rpa/tests/validation_rpa_gradient.rs:181",
+        "message": "h2o_distorted/cc-pvdz: E_c (40-pt GL): ferric -0.065171466969 vs reference -0.231489779443 (|d| 1.66e-1) exceeds 5.0e-12",
         "baseline_run": true,
-        "date": "2026-11-13"
+        "date": "2026-12-31"
       }
     },
     {

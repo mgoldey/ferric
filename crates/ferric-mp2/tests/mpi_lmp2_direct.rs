@@ -460,7 +460,7 @@ fn mpi_lmp2_direct_one_rank_misreads_the_storage_policy() {
     let before = std::env::var("FERRIC_STORAGE").ok();
     let dog = Watchdog::arm(120, "one rank misreads the storage policy");
     if misread {
-        std::env::set_var("FERRIC_STORAGE", "nonsense");
+        unsafe { std::env::set_var("FERRIC_STORAGE", "nonsense") };
     }
     let res = amplitude_lmp2_direct(
         &a.mol,
@@ -473,8 +473,8 @@ fn mpi_lmp2_direct_one_rank_misreads_the_storage_policy() {
         &maps,
     );
     match before {
-        Some(v) => std::env::set_var("FERRIC_STORAGE", v),
-        None => std::env::remove_var("FERRIC_STORAGE"),
+        Some(v) => unsafe { std::env::set_var("FERRIC_STORAGE", v) },
+        None => unsafe { std::env::remove_var("FERRIC_STORAGE") },
     }
     let err = res.err().map(|e| e.to_string());
     eprintln!("[policy] rank {}/{}: {err:?}", ctx.rank, ctx.size);
@@ -874,7 +874,7 @@ fn shared(rg: &Ragged, ctx: ParallelContext, owner: impl Fn(usize) -> usize) -> 
     let mut rg = rg.clone();
     let mine = |i: usize, j: usize| owner(i + j) == ctx.rank;
     let owned: Vec<bool> = rg.pairs.iter().map(|pb| mine(pb.i, pb.j)).collect();
-    for (pb, _) in rg.pairs.iter_mut().zip(&owned).filter(|(_, &own)| !own) {
+    for (pb, _) in rg.pairs.iter_mut().zip(&owned).filter(|&(_, &own)| !own) {
         pb.j_blk = ndarray::Array2::zeros((0, 0));
     }
     rg.share = Some(RaggedShare { ctx, owned });

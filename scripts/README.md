@@ -102,6 +102,30 @@ shift is visible in review:
 python3 scripts/complexity_gate.py --update-baseline
 ```
 
+The same run checks **cognitive complexity**. Cyclomatic complexity counts the
+paths through a function. Cognitive complexity counts the breaks in straight
+reading (`if`, `match`, loops, mixed `&&` and `||`) and charges more for one
+nested inside another. Three `if`s in a row score 3; three nested `if`s score 6.
+A function's score includes its closures. The scores are in
+`cognitive_baseline.json`, and:
+
+- a recorded function may rise by at most 3;
+- any other function may score at most 25;
+- a recorded function that moves passes if it is no worse, and one that is
+  renamed passes if its score is the same;
+- a new function that has to score more than 25 goes in the file's `"exempt"`
+  table as `"<key>": "<reason>"`. The failure message prints the key.
+
+After a deliberate change, rewrite that file alone:
+
+```
+python3 scripts/complexity_gate.py --update-cognitive-baseline
+```
+
+It refuses to record a new function above 25 that has no exemption.
+`--update-baseline` does not touch it. Do not compare these scores with
+`clippy::cognitive_complexity`, which measures something else.
+
 This step **soft-skips** (does not fail the gate) if `rust-code-analysis-cli`
 isn't installed, or if `CI_GATE_SKIP_COMPLEXITY=1` is set.
 
@@ -291,7 +315,7 @@ box-lease run --label ledger -- scripts/check_anchor_mutations.py --scratch DIR 
   curated evidence files that docs cite. Each sweep dir must keep the scripts
   that regenerate it.
 - **The CI gate** (`ci-gate.sh`, `install-hooks.sh`, `complexity_gate.py`,
-  `complexity_baseline.json`): the only local correctness-gate mechanism this
+  `complexity_baseline.json`, `cognitive_baseline.json`): the only local correctness-gate mechanism this
   repo has (see above). Always committed.
 - **Measurement helpers** (`measure_mem.sh`): reusable wrappers that run
   ferric-cli with a diagnostic switched on (here `FERRIC_MEM_TRACE=1`).

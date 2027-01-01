@@ -61,6 +61,7 @@ pub const SUPPORTED_METHOD_KINDS: &[&str] = &[
     "wb97x-l-v",
     "b2plyp",
     "dsd-pbep86",
+    "rt-tddft",
     "tda",
     "tddft",
     "casscf",

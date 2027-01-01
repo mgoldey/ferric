@@ -34,15 +34,19 @@ fn grew(by: usize) {
 // `alloc_zeroed` and `realloc` keep their defaults, which call these two.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let p = System.alloc(l);
-        if !p.is_null() {
-            grew(l.size());
+        unsafe {
+            let p = System.alloc(l);
+            if !p.is_null() {
+                grew(l.size());
+            }
+            p
         }
-        p
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        System.dealloc(p, l);
-        LIVE.fetch_sub(l.size(), SeqCst);
+        unsafe {
+            System.dealloc(p, l);
+            LIVE.fetch_sub(l.size(), SeqCst);
+        }
     }
 }
 

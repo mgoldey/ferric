@@ -13,13 +13,17 @@ static HIGH: AtomicUsize = AtomicUsize::new(0);
 // the default `realloc` and `alloc_zeroed` go through them.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let now = LIVE.fetch_add(l.size(), SeqCst) + l.size();
-        HIGH.fetch_max(now, SeqCst);
-        System.alloc(l)
+        unsafe {
+            let now = LIVE.fetch_add(l.size(), SeqCst) + l.size();
+            HIGH.fetch_max(now, SeqCst);
+            System.alloc(l)
+        }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        LIVE.fetch_sub(l.size(), SeqCst);
-        System.dealloc(p, l);
+        unsafe {
+            LIVE.fetch_sub(l.size(), SeqCst);
+            System.dealloc(p, l);
+        }
     }
 }
 

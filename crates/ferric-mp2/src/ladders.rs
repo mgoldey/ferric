@@ -58,7 +58,7 @@ impl PatternRows {
         let n = if transposed { db.len() } else { da.len() };
         let mut bits = vec![0u64; n * words];
         let mut rows = vec![0u64; words];
-        for (x, _) in pb.pat.iter().enumerate().filter(|(_, &on)| on) {
+        for (x, _) in pb.pat.iter().enumerate().filter(|&(_, &on)| on) {
             let (mut r, c) = (x / db.len(), x % db.len());
             let (mut a, mut b) = (da[r], db[c]);
             if transposed {

@@ -3564,7 +3564,8 @@ H 0.93 0 -0.26
 
         // One nbf² partial for cc-pVDZ water is ~24² · 8 ≈ 4.6 kB; a 4 kB band
         // budget forces band width 1 (each aux chunk its own band).
-        std::env::set_var("FERRIC_REDUCE_BAND_BYTES", "4096");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_REDUCE_BAND_BYTES", "4096") };
         let build_k = |threads: usize| -> Array2<f64> {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
@@ -3580,7 +3581,8 @@ H 0.93 0 -0.26
         let k1 = build_k(1);
         let k2 = build_k(2);
         let k8 = build_k(8);
-        std::env::remove_var("FERRIC_REDUCE_BAND_BYTES");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_REDUCE_BAND_BYTES") };
         assert_eq!(
             k1, k2,
             "narrow-band DfK must be bit-identical at 1 vs 2 threads"

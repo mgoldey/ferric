@@ -152,7 +152,7 @@ Hessians run on a generated set as on a bundled one. The construction is derived
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|
-| `kind` | string | **required** | `rhf` `uhf` `rohf` `ksdft` `rimp2` `mp3` `oo-rimp2` `att-rimp2` `mp2-v` `scs-mp2` `scs-mp2-2terfc` `laplace-mp2` `laplace-sos-mp2` `rpa` `pdep-rpa` `rs-mp2-rpa` `gw` `bse-tda` `tdhf-static-polarizability` `ccsd` `ccd` `ccsd(t)` `eom-ccsd` `cc2` `adc2` `linlccd` `drpa` `rpax` `wb97x-l-v` `b2plyp` `dsd-pbep86` `tda` `tddft` `casscf` `nevpt2` `opmp3` | Any other value is an error. Smoke- and Spike-grade kinds print a `[warning]` grade line on stderr; Proven kinds print none. `casscf` and `nevpt2` need a [`[cas]`](#cas) section; `opmp3` reads [`[opmp3]`](#opmp3). `rimp2`, `drpa` and `linlccd` name the method and are computed exactly unless [`[local]`](#local) sets a local approximation (see [Capabilities and validation](./validation.md#grades)). |
+| `kind` | string | **required** | `rhf` `uhf` `rohf` `ksdft` `rimp2` `mp3` `oo-rimp2` `att-rimp2` `mp2-v` `scs-mp2` `scs-mp2-2terfc` `laplace-mp2` `laplace-sos-mp2` `rpa` `pdep-rpa` `rs-mp2-rpa` `gw` `bse-tda` `tdhf-static-polarizability` `ccsd` `ccd` `ccsd(t)` `eom-ccsd` `cc2` `adc2` `linlccd` `drpa` `rpax` `wb97x-l-v` `b2plyp` `dsd-pbep86` `tda` `tddft` `casscf` `nevpt2` `opmp3` `rt-tddft` | Any other value is an error. Smoke- and Spike-grade kinds print a `[warning]` grade line on stderr; Proven kinds print none. `casscf` and `nevpt2` need a [`[cas]`](#cas) section; `opmp3` reads [`[opmp3]`](#opmp3). `rimp2`, `drpa` and `linlccd` name the method and are computed exactly unless [`[local]`](#local) sets a local approximation (see [Capabilities and validation](./validation.md#grades)). |
 | `task` | string | `"energy"` | `energy` `optimize` `frequencies` `md` | `optimize`: `rhf` `ksdft` `uhf` `rohf` `rimp2` `scs-mp2` `oo-rimp2` `att-rimp2` `rpa` `pdep-rpa` only (`rimp2` and `att-rimp2` (erfc or terfc): closed shell, or an open shell on a UHF reference, `[scf] jk` `exact` or `rijk`; `scs-mp2`: closed shell or an open shell on a UHF reference, `[scf] jk` `exact` or `rijk`; `oo-rimp2`: closed shell, `[scf] jk = "exact"` or `"rijk"`, `frozen_core = 0`). `frequencies`: the same kinds, with the same restrictions (`rimp2`, `scs-mp2` and `att-rimp2` also on an open-shell UHF reference); `rhf` `ksdft` `uhf` `rohf` use the SCF Hessian routes of `[frequencies] hessian`, and `rimp2` `scs-mp2` `oo-rimp2` `att-rimp2` `rpa` `pdep-rpa` take central differences of the gradient `optimize` follows (`6 N_atoms` gradients). Any other kind is an error that lists these. `md`: Born-Oppenheimer molecular dynamics on `rhf` `ksdft` `uhf` `rohf` only, configured by [`[md]`](#md) (required with this task). |
 
 ## `[scf]`
@@ -340,6 +340,7 @@ tensors in panels, whatever `[cc] ladder` says.
 | `conv_tol` | float | `1e-6` | > 0 | Davidson residual norm ‖H̄r − ωr‖ per root. The solver is non-symmetric, so ω is accurate to first order in this number. |
 | `max_iter` | integer | `100` | ≥ 1 | Davidson iterations; a root still above `conv_tol` after them is an error. |
 | `max_space` | integer | max(g + 10·`n_roots`, 50) | ≥ 1 | Subspace columns before a collapse onto the current Ritz vectors. The solver starts from g = max(2·`n_roots`, `n_roots` + 8) guesses and raises a smaller value to g + 2·`n_roots`; the space dimension caps it. |
+| `properties` | bool | `false` | `true` `false` | Also solve the CCSD Lambda equations and the left eigenvectors and report length-gauge oscillator strengths, both transition dipoles and the unrelaxed ground-state dipole. Four roots beyond `n_roots` are solved, so the guess count g and the `max_space` default above use `n_roots` + 4 (for `n_roots = 5`: g = 18 and a subspace of 108 columns, not 63); the extra vectors are part of the memory plan. |
 
 ## `[adc2]`
 
@@ -492,7 +493,7 @@ scheme, `eps` and kept fraction. See
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|
 | `scheme` | string | `"none"` | `none` `amplitude-threshold` | `amplitude-threshold`: drop pair amplitudes whose localized integral is at or below `eps` (single threshold), with a smooth cutoff (`switch_ratio`). Any other value is an error. |
-| `eps` | float | **required** with `amplitude-threshold` | ≥ 0, finite | The threshold is part of the model and has no default. `0` keeps every amplitude and reproduces the exact method. An error with `scheme = "none"`. |
+| `eps` | float | **required** with `amplitude-threshold` | ≥ 0, finite | The threshold is part of the model and has no default. The error grows with the molecule: compare two values, such as 1e-5 and 1e-6. `0` keeps every amplitude and reproduces the exact method. An error with `scheme = "none"`. |
 | `eps_sweep` | array of floats | none | each ≥ 0 | `drpa` only. Several ε on one SCF and one localized assembly; sorted and de-duplicated, one result block per point. Instead of `eps`, not with it. |
 | `reference` | bool | `false` | | Also compute the exact method (canonical RI-MP2, canonical plasmon dRPA, exact LinLCCD, canonical OP-MP3) and print the local error against it. Costs the full exact calculation. An error with `scheme = "none"`. |
 | `integral_direct` | bool | `false` | | `rimp2` / `att-rimp2` only. The integral-direct local MP2: never forms the global 3-index tensor. |
@@ -516,7 +517,8 @@ scheme, `eps` and kept fraction. See
 | `lambda_boys` | float | `10.0`; `0` with another `localization` | Bohr²/Ha², finite, ≥ 0 | Every local kind. Weight λ of Σᵢ Fᵢᵢ² in the λ-Boys occupied localization, started from the converged Boys orbitals; `0` is plain Boys. It belongs to `localization = "boys"`: with any other scheme it defaults to `0` and a non-zero value is an error. The ε = 0 energy does not depend on it. Python `lambda_boys=`. If the optimiser misses its target, `rimp2` stops with an error, and `drpa`, `linlccd` and `rs-mp2-rpa` go on with the orbitals reached and put a warning in the output and the certificate. The printout's `occupied localization` line and the run log's `local.lambda_boys*` fields record it. |
 | `cg_energy_target` | float or `"strict"` | `1e-7` | Ha, finite, > 0; or `"strict"` | `rimp2` / `att-rimp2` only (an error on the other kinds). Stop of the amplitude PCG: the relative residual that puts the solver-error bound `3‖PJ‖²·relres²/λ_min` at a quarter of this energy, never above relres 1e-4. `"strict"` is the earlier rule (relres 1e-6, tightened while the bound exceeds 1e-10 Ha), bit-identical to it ([MP2: local](../methods/mp2.md)). Python `cg_energy_target=`. |
 | `mask_certificate` | bool | `false` | | `rimp2` / `att-rimp2` in core only (an error with `integral_direct = true` and on any other kind). Also compute the Hylleraas mask certificate: a lower and an upper bound on the error the amplitude mask makes, a point estimate of it, and the corrected energy. It bounds the mask error for the RI integrals the run solves, so its interval is on the canonical RI-MP2 energy, not on the exact-integral MP2 energy. Printed as `mask certificate` lines and logged as `local.mask_certificate`; if it does not fit in memory after the solve, the energy is kept and `local.mask_certificate_not_computed` gives the reason. See [the mask certificate](../methods/mp2.md#the-mask-certificate). |
-| `switch_ratio` | float | `2.0` | finite, ≥ 1 | Every local kind. Width of the smooth cutoff: elements from `eps` on are whole, those up to `eps / switch_ratio` are dropped, and in between they are weighted, so the energy has no step where an element leaves. Hard virtuals of one atom within 0.1 Ha of each other are weighted by the mean size of their integrals. `1` is the sharp mask at `eps`, whose energy steps as the atoms move; it does not restore energies of versions before the smooth cutoff (book section 13.7 lists the other settings). At `eps = 0` the amplitude cutoff keeps everything whatever the ratio. `virt_radius`, `ao_tail` and `schwarz_skip` of `integral_direct` follow the ratio there too, and with them the energy. Python `switch_ratio=`. |
+| `subtraction` | string | `"per-range"` | `per-range` `matched` | `rs-mp2-rpa` only (an error on any other kind). `per-range`: every operator has its own mask and the dRPA is masked too (erf only). `matched`: the MP2 energy and the long-range second-order term subtracted from it are solved on one set of kept elements, and the long-range dRPA has no amplitude mask (`[rpa] trunc_thresh` above 0 truncates its response with `attenuator = "erf"` and is an error with `"terf"`); `attenuator` `erf` or `terf`, `formulation = "lr-rings"`, one point, closed shell, without `rings = "all"`, `lr_aux_threshold` and `cg_energy_target`; `fock_screen = true` is an error. `eps` then acts on the Coulomb integrals. Python `local_matched_eps=` and `local_switch_ratio=`. See [SR-MP2 + LR-RPA](../methods/mp2.md). |
+| `switch_ratio` | float | `2.0` | finite, ≥ 1 | Every local kind. Width of the smooth cutoff: elements from `eps` on are whole, those up to `eps / switch_ratio` are dropped, and in between they are weighted by the size of `(ia\|jb)` and its swapped partner `(ib\|ja)` together (a power mean close to the larger of the two), so the energy has no step where an element leaves. Hard virtuals of one atom within 0.1 Ha of each other are weighted by the mean size of their integrals. `1` is the sharp mask at `eps`, whose energy steps as the atoms move; it does not restore energies of versions before the smooth cutoff (book section 13.7 lists the other settings). At `eps = 0` the amplitude cutoff keeps everything whatever the ratio. `virt_radius`, `ao_tail` and `schwarz_skip` of `integral_direct` follow the ratio there too, and with them the energy. Python `switch_ratio=`. |
 
 ## `[rpa]`
 
@@ -529,7 +531,8 @@ computes no modes, equals `rpa` and is printed as `RPA`.
 Read by `rpa`, `pdep-rpa`, `gw`, `bse-tda`, `tdhf-static-polarizability` and
 `rs-mp2-rpa`. The last reads `n_quad`, `quadrature`, `u0` and `trunc_thresh`
 on every route, refuses any other `[rpa]` key, and with `[local]` refuses
-them all (its rings have no frequency grid).
+them all (its rings have no frequency grid) unless `subtraction = "matched"`,
+which keeps the exact ring.
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|
@@ -602,6 +605,30 @@ Read by `tda` and `tddft`. Also set `[mp2] auxbasis` (see above).
 | `solver` | string | `"auto"` | `dense` `davidson` `auto` | `dense`: full A (and B) and a full diagonalization. `davidson`: matrix-free block Davidson (RI Coulomb, RI exchange, one batched f_xc application per block of trial vectors); an unconverged root is an error. `auto`: dense for nocc·nvir ≤ 200, Davidson above. Every root prints its residual and the certificate records the solver. Python `run_tddft(solver=)`. |
 | `spin` | string | `"singlet"` | `singlet` `triplet` | `triplet`: no Coulomb term, the f_αα − f_αβ kernel, oscillator strengths 0; a triplet Casida instability (Ω² < 0) is an error. Python `run_tddft(spin=)`. |
 | `pcm_solvation` | string | `"nonequilibrium"` | `nonequilibrium` `equilibrium` | Requires `[pcm]`. The IEF-PCM response to the transition density in A and B: at `[pcm] eps_optical` (nonequilibrium, for vertical absorption) or at the static dielectric (equilibrium). The reference SCF carries the static reaction field either way. Python `run_tddft(pcm_solvation=)`. |
+
+## `[rt]`
+
+Read by `method.kind = "rt-tddft"` only (every other kind refuses it): real-time propagation of the closed-shell Hartree-Fock or `[dft] functional` reference with fixed nuclei. All values are in atomic units. The method and its limits: [Real-time propagation](https://github.com/mgoldey/ferric/blob/main/book/src/19-tddft/09-real-time.md).
+
+| Key | Type | Default | Allowed values | Notes |
+|---|---|---|---|---|
+| `dt` | float | `0.05` | finite and > 0 | Time step (1 au = 24.19 as). |
+| `n_steps` | integer | `1000` | ≥ 1 | The run records `n_steps + 1` samples. |
+| `field` | string | `"kick"` | `kick` `cw` `gaussian` `off` | Delta kick at t = 0, continuous wave, Gaussian pulse, or none. A key the chosen field does not read is an error. |
+| `direction` | array of 3 floats | `[0, 0, 1]` | nonzero | Polarization; normalized. |
+| `strength` | float | `1e-3` | finite | `kick` only. |
+| `amplitude` | float | none | finite | Peak field; required by `cw` and `gaussian`. |
+| `omega` | float | none | finite | Carrier frequency (Hartree); required by `cw` and `gaussian`. |
+| `center` | float | none | finite | Time of the envelope maximum; required by `gaussian`. |
+| `width` | float | none | > 0 | Standard deviation of the envelope; required by `gaussian`. |
+| `phase` | float | `0` | radians | `cw` and `gaussian`. |
+| `midpoint_tol` | float | `1e-9` | > 0 | Convergence of the midpoint Fock matrix. |
+| `midpoint_max_iter` | integer | `50` | ≥ 1 | Fock builds allowed per step; a step that does not converge is an error. |
+| `damping` | float | `4 / (dt n_steps)` | | `kick` only: half width of the spectral lines. |
+| `omega_max` | float | `2.0` | | `kick` only: largest frequency of the spectrum (Hartree). |
+| `n_omega` | integer | `2001` | | `kick` only: number of frequencies. |
+| `csv` | string | none | path | Time, field, dipole, energy and electron count. |
+| `spectrum_csv` | string | none | path | `kick` only: frequency, polarizability and strength function. |
 
 ## `[optimize]`
 

@@ -46,7 +46,7 @@ mod ffi {
     // against a full libxc, and fail only in the wheel. Needing one means
     // turning KXC back on in wheels.yml first (about +17 MB in the wheel);
     // `tests::no_third_or_fourth_derivative_entry_points` enforces this.
-    extern "C" {
+    unsafe extern "C" {
         /// Allocate an uninitialized libxc functional handle.
         pub fn xc_func_alloc() -> *mut XcFuncOpaque;
         /// Initialize a functional by numeric ID and spin count (1=unpolarized, 2=polarized).
@@ -251,7 +251,7 @@ impl SendPtr {
     /// straight through to the bare `*mut f64` field (which is not).
     #[inline(always)]
     unsafe fn add(self, offset: usize) -> *mut f64 {
-        self.0.add(offset)
+        unsafe { self.0.add(offset) }
     }
 }
 

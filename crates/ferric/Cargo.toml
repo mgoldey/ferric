@@ -1,13 +1,15 @@
 [package]
 name = "ferric"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
 homepage.workspace = true
 documentation.workspace = true
 rust-version.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Rust-native quantum chemistry engine — facade crate re-exporting the public API"
+exclude = ["/tests"]
+readme = "README.md"
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -16,23 +18,24 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-ferric-core = { path = "../ferric-core" }
-ferric-md = { path = "../ferric-md" }
-ferric-integrals = { path = "../ferric-integrals" }
-ferric-scf = { path = "../ferric-scf" }
-ferric-dft = { path = "../ferric-dft" }
-ferric-mo = { path = "../ferric-mo" }
-ferric-mp2 = { path = "../ferric-mp2" }
-ferric-rpa = { path = "../ferric-rpa" }
-ferric-gw = { path = "../ferric-gw" }
-ferric-cc = { path = "../ferric-cc" }
-ferric-ci = { path = "../ferric-ci" }
-ferric-pcm = { path = "../ferric-pcm" }
-ferric-export = { path = "../ferric-export" }
-ferric-tensors = { path = "../ferric-tensors" }
-ferric-quadrature = { path = "../ferric-quadrature" }
-ferric-tddft = { path = "../ferric-tddft" }
-ferric-pbc = { path = "../ferric-pbc" }
-ferric-solve = { path = "../ferric-solve" }
-ferric-mm = { path = "../ferric-mm" }
-ferric-d3 = { path = "../ferric-d3" }
+ferric-core = { workspace = true }
+ferric-md = { workspace = true }
+ferric-integrals = { workspace = true }
+ferric-scf = { workspace = true }
+ferric-dft = { workspace = true }
+ferric-mo = { workspace = true }
+ferric-mp2 = { workspace = true }
+ferric-rpa = { workspace = true }
+ferric-rt = { workspace = true }
+ferric-gw = { workspace = true }
+ferric-cc = { workspace = true }
+ferric-ci = { workspace = true }
+ferric-pcm = { workspace = true }
+ferric-export = { workspace = true }
+ferric-tensors = { workspace = true }
+ferric-quadrature = { workspace = true }
+ferric-tddft = { workspace = true }
+ferric-pbc = { workspace = true }
+ferric-solve = { workspace = true }
+ferric-mm = { workspace = true }
+ferric-d3 = { workspace = true }

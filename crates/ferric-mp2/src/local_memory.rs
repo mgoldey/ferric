@@ -158,6 +158,23 @@ pub fn reserve_own_full_pattern(plan: &mut MemoryPlan, s: &LocalShapes) {
     );
 }
 
+/// f64 of the localized spaces: the occupied and two copies of the virtual
+/// coefficients, and the Fock blocks.
+pub fn spaces_elems(s: &LocalShapes) -> usize {
+    let LocalShapes { nbas, no, nv, .. } = *s;
+    nbas.saturating_mul(no.saturating_add(nv.saturating_mul(2)))
+        .saturating_add(no.saturating_mul(no))
+        .saturating_add(nv.saturating_mul(nv))
+}
+
+/// f64 the build of one dressed factor ([`crate::local_pairs::dressed_local_factor`])
+/// holds at the least, for `ov` occupied-virtual products: two copies of
+/// `(P|ia)` (LAPACK solves on a transposed one, and a GEMM needs a second), the
+/// metric, its factor and the transposed factor.
+pub fn dressed_factor_elems(naux: usize, ov: usize) -> usize {
+    naux.saturating_mul(ov.saturating_mul(2).saturating_add(naux.saturating_mul(3)))
+}
+
 /// The plan of `model`'s smallest tier on `s`, against `budget_bytes`: the
 /// shared planes of its route, then the method's own.
 pub fn local_memory_plan(
@@ -176,9 +193,7 @@ pub fn local_memory_plan(
     );
     plan.reserve(
         "localized spaces (occupied and two virtual coefficient copies, Fock blocks)",
-        nbas.saturating_mul(no.saturating_add(nv.saturating_mul(2)))
-            .saturating_add(no.saturating_mul(no))
-            .saturating_add(nv.saturating_mul(nv)),
+        spaces_elems(s),
         Lifetime::Resident,
     );
     let ov = naux.saturating_mul(no).saturating_mul(nv);

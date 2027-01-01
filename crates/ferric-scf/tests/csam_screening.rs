@@ -549,9 +549,11 @@ fn solve_rhf_direct_full_rebuild(
     config: &RhfConfig,
 ) -> ferric_scf::result::ScfResult {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::set_var("FERRIC_SCF_INCREMENTAL", "0");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_SCF_INCREMENTAL", "0") };
     let result = solve_rhf(ctx, mol, prep, op, bounds, config);
-    std::env::remove_var("FERRIC_SCF_INCREMENTAL");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_SCF_INCREMENTAL") };
     result.expect("RHF solve failed")
 }
 
@@ -976,7 +978,8 @@ struct ShellPairCacheOff(Option<String>);
 impl ShellPairCacheOff {
     fn new() -> Self {
         let prev = std::env::var("FERRIC_SHELLPAIR_CACHE").ok();
-        std::env::set_var("FERRIC_SHELLPAIR_CACHE", "0");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_SHELLPAIR_CACHE", "0") };
         Self(prev)
     }
 }
@@ -984,8 +987,10 @@ impl ShellPairCacheOff {
 impl Drop for ShellPairCacheOff {
     fn drop(&mut self) {
         match self.0.take() {
-            Some(v) => std::env::set_var("FERRIC_SHELLPAIR_CACHE", v),
-            None => std::env::remove_var("FERRIC_SHELLPAIR_CACHE"),
+            // SAFETY: one test per process under nextest, which is how CI runs them.
+            Some(v) => unsafe { std::env::set_var("FERRIC_SHELLPAIR_CACHE", v) },
+            // SAFETY: one test per process under nextest, which is how CI runs them.
+            None => unsafe { std::env::remove_var("FERRIC_SHELLPAIR_CACHE") },
         }
     }
 }

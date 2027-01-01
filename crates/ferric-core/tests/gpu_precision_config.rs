@@ -15,7 +15,7 @@ const ALL_SHIPPED: MixedKernelSet = MixedKernelSet::EMPTY
     .with(MixedKernel::CcsdAmplitudes)
     .with(MixedKernel::DfkOcc);
 
-fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
     let m: HashMap<String, String> = pairs
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))

@@ -23,8 +23,10 @@ fn read(p: *const i32) -> i32 {
 
 #[test]
 fn a_pool_in_use_is_left_running() {
-    std::env::remove_var("OPENBLAS_THREAD_TIMEOUT");
-    std::env::remove_var("OPENBLAS_NUM_THREADS");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("OPENBLAS_THREAD_TIMEOUT") };
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("OPENBLAS_NUM_THREADS") };
     let (Some(num), Some(avail)) = (
         int_symbol(c"blas_num_threads"),
         int_symbol(c"blas_server_avail"),

@@ -2755,10 +2755,42 @@
     "excitation_energies": {
      "kind": "attribute"
     },
+    "ground_state_dipole": {
+     "kind": "attribute"
+    },
     "iterations": {
      "kind": "attribute"
     },
+    "l1": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "k"
+      }
+     ]
+    },
+    "l2": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "k"
+      }
+     ]
+    },
     "ladder_route": {
+     "kind": "attribute"
+    },
+    "oscillator_strengths": {
      "kind": "attribute"
     },
     "products": {
@@ -2797,6 +2829,12 @@
      "kind": "attribute"
     },
     "singles_weight": {
+     "kind": "attribute"
+    },
+    "transition_dipoles": {
+     "kind": "attribute"
+    },
+    "transition_dipoles_left": {
      "kind": "attribute"
     }
    }
@@ -3950,6 +3988,11 @@
       {
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "eps"
+      },
+      {
+       "default": "1.0",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "switch_ratio"
       }
      ]
     },
@@ -3982,6 +4025,11 @@
        "default": "None",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "r0"
+      },
+      {
+       "default": "1.0",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "switch_ratio"
       }
      ]
     },
@@ -6968,6 +7016,9 @@
     "jk_label": {
      "kind": "attribute"
     },
+    "local": {
+     "kind": "attribute"
+    },
     "long_range_ri": {
      "kind": "attribute"
     },
@@ -6987,6 +7038,62 @@
      "kind": "attribute"
     },
     "total_energy": {
+     "kind": "attribute"
+    }
+   }
+  },
+  "RtResult": {
+   "constructor": null,
+   "members": {
+    "certificate": {
+     "kind": "attribute"
+    },
+    "dipole": {
+     "kind": "attribute"
+    },
+    "electrons": {
+     "kind": "attribute"
+    },
+    "energy": {
+     "kind": "attribute"
+    },
+    "field": {
+     "kind": "attribute"
+    },
+    "idempotency_error": {
+     "kind": "attribute"
+    },
+    "midpoint_builds": {
+     "kind": "attribute"
+    },
+    "scf_energy": {
+     "kind": "attribute"
+    },
+    "spectrum": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "damping"
+      },
+      {
+       "default": "Ellipsis",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "omega_max"
+      },
+      {
+       "default": "Ellipsis",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "n_omega"
+      }
+     ]
+    },
+    "times": {
      "kind": "attribute"
     }
    }
@@ -13819,6 +13926,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "properties"
    }
   ],
   "run_ffmd": [
@@ -18795,6 +18907,35 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "lr_propagator"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "local_matched_eps"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "local_switch_ratio"
+   }
+  ],
+  "run_rt_tddft": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis_set"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "functional"
+   },
+   {
+    "kind": "VAR_KEYWORD",
+    "name": "kwargs"
    }
   ],
   "run_saddle": [

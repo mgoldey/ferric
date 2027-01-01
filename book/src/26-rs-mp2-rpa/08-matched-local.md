@@ -13,11 +13,13 @@ both terms and cancels. This section derives the error of the second choice,
 the matched subtraction, and says where the cancellation stops.
 
 The plan is: the energy on a kept set, its error, the size of what remains,
-the changes that spoil the second order, and the jump when a pair leaves.
+the changes that spoil the second order, the jump when a pair leaves, and a
+cutoff without that jump.
 
-ferric has no driver for this form. The pieces are in
-`ferric-mp2/src/local_pairs.rs::PairSystem` and, in Python, `LocalizedSpaces`,
-`LocalPairs` and `PairBlocks`. The local route of
+The driver is `ferric-rpa/src/rs_mp2_rpa_matched.rs::rs_mp2_lr_rpa_matched_on`
+(`[local] subtraction = "matched"`, Python `local_matched_eps=`). The pieces are
+in `ferric-mp2/src/local_pairs.rs::PairSystem` and, in Python,
+`LocalizedSpaces`, `LocalPairs` and `PairBlocks`. The local route of
 `ferric-rpa/src/rs_mp2_rpa_local.rs::rs_mp2_lr_rpa_local_on` is a different
 approximation: it gives each operator its own kept set and truncates the dRPA
 too.
@@ -45,7 +47,9 @@ $$ E_{\mathrm{MP2}}[\mathrm C]{}(K) = -\langle(2-\mathcal S)\,t_{\mathrm C}(K),\
 
 $$ E^{\mathrm{lr\text{-}rings}}_c(K) = E_{\mathrm{MP2}}[\mathrm C]{}(K) - E_{\mathrm{dMP2}}[\mathrm{lr}]{}(K) + E_{\mathrm{dRPA}}[\mathrm{lr}] . \label{eq:matched-local-energy} $$
 
-The dRPA term is not truncated. The subtraction has no $\mathcal S$: the
+The dRPA term has no kept set: it is that of `lr-rings` without a local
+approximation. (With erf, `[rpa] trunc_thresh` above its default 0 still drops modes of
+its response, and changes the energy, with or without the local form.) The subtraction has no $\mathcal S$: the
 second-order ring is direct only (@eq:rsrpa-ring2-2eos), so the long-range
 second-order exchange stays in the energy.
 
@@ -179,7 +183,7 @@ complete subtraction leaves the direct error $2J_{\mathrm C}^2/\Delta \sim R^{-6
 The matched one leaves $2(J_{\mathrm C}^2 - J_l^2)/\Delta = 2J_s(J_{\mathrm C} + J_l)/\Delta$,
 which decays with the short-range kernel, and an exchange error that decays
 with the overlap. The pair keeps its dispersion energy, since
-$E_{\mathrm{dRPA}}[\mathrm{lr}]$ was not truncated.
+$E_{\mathrm{dRPA}}[\mathrm{lr}]$ was not masked.
 
 > **Verified claim** · a dropped pair of distant dipoles
 >
@@ -281,6 +285,106 @@ jumps.
 >
 > <!-- verified: id=rsrpa.matched-local.jump; script=scripts/rs_mp2_rpa_matched_local_sympy.py; claim=element-jump; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/local_pairs.rs::{PairSystem,with_threshold}; registry=rs-mp2-rpa-matched-local -->
 
+## A cutoff without the jump {#matched-local-switch}
+
+Give every element a weight $w \in [0,1]$ instead of a yes or no. Let $W$ be
+the diagonal matrix of the weights and $\mathcal D$ the diagonal of $\mathcal A$.
+Solve
+
+$$ \big[W\mathcal A W + (1 - W^2)\,\mathcal D\big]\,y_x = W J_x, \qquad t_x(W) = W y_x , \label{eq:matched-local-switch} $$
+
+and put $t_x(W)$ in the place of $t_x(K)$ in (@eq:matched-local-terms). An
+element with $w = 0$ has its own equation $\mathcal D y = 0$, so it is gone. An
+element with $w = 1$ has its equation of before. With weights 0 and 1 only this
+is the solution on the kept set, and with all weights 1 it is the exact one.
+This is the smooth cutoff of the other local methods (section
+@sec:lmp2-smooth-cutoff). It has one difference here: both operators
+take the same weights.
+
+The matrix is positive definite, because
+$\langle y, W\mathcal A W y\rangle \ge 0$ and the second term is positive
+wherever $w < 1$. Its elements are polynomials in $w$, so the energy is as
+smooth as the weights are. They come from the Coulomb integrals by
+(@eq:smooth-cutoff-weight), with $x = (ia|jb)_{\mathrm C}$ and $y = (ib|ja)_{\mathrm C}$:
+an element is whole where the larger of the two reaches $\epsilon$, gone where it
+is at most $\epsilon/\rho$, and $w$ has two continuous derivatives in between. The
+default is $\rho = 2$. $w$ is the same for $(a,b)$ and $(b,a)$, so $W$ commutes
+with $\mathcal S$. Hard virtuals of nearly equal energy share their weights as in
+section @sec:lmp2-smooth-cutoff-near-levels. The Fock-propagated screen and the
+gate on the occupied couplings are not used: the mask reads the bare integrals.
+
+**The error is second order in the amplitudes below the cutoff.** On the
+elements with $w > 0$, multiply (@eq:matched-local-switch) by $W^{-1}$:
+
+$$ \big(\mathcal A + \Pi\big)\,t_x(W) = J_x, \qquad \Pi = \frac{1 - W^2}{W^2}\,\mathcal D \ge 0 . $$
+
+This is the form the solver uses: $\Pi$ is its level shift, added to the
+denominators of the kept elements. The cutoff is a penalty on the amplitudes that
+grows without limit as $w$ goes to 0. Put $\mathcal G_W = \mathcal A^{-1} - (\mathcal A + \Pi)^{-1}$ in the
+place of $\mathcal G$. It is symmetric, has no negative eigenvalue and commutes
+with $\mathcal S$, and these are the facts the error formula used. So
+
+$$ E^{\mathrm{lr\text{-}rings}}_c(W) - E^{\mathrm{lr\text{-}rings}}_c = 2\,\langle J_s, \mathcal G_W J_s\rangle + 4\,\langle J_s, \mathcal G_W J_l\rangle - \langle\mathcal S J_{\mathrm C}, \mathcal G_W J_{\mathrm C}\rangle , \label{eq:matched-local-switch-error} $$
+
+$$ \langle J_x, \mathcal G_W J_x\rangle = \lVert t_x - t_x(W)\rVert_{\mathcal A}^2 + \langle t_x(W), \Pi\,t_x(W)\rangle . $$
+
+The second term is new. It is the price of the partial weights, and it is linear
+in the missing amplitude $t_x - t_x(W)$: with one element and
+$\mathcal A = \mathcal D = J_x = 1$, both the missing amplitude and the left side are
+$1 - w^2$. What is small is the partial amplitude itself. Let $D$ be the
+elements with $w < 1$. $\Pi$ is zero on the others, so the left side is at most
+that of the sharp mask that drops $D$, and
+
+$$ \langle J_x, \mathcal G_W J_x\rangle \le \lVert t_{x,D}\rVert_{\mathcal A}^2 . $$
+
+By the Cauchy–Schwarz inequality for $\mathcal G_W$ every term of
+(@eq:matched-local-switch-error) is then of second order in the exact amplitudes
+on $D$. For each
+operator $x$ alone the left side is at most that of the sharp mask at the same
+$\epsilon$, which has $w = 0$ wherever the switch has $w < 1$: the switch keeps
+the elements between $\epsilon/\rho$ and $\epsilon$ in part. (Weights shared by
+hard virtuals of nearly equal energy can make small exceptions.) The matched error
+(@eq:matched-local-switch-error) is a combination of such terms with both signs,
+so the same does not follow for it.
+
+The error of the solver is another matter. Both energies are evaluated in the
+Hylleraas form $\langle t, 2J_x - (\mathcal A + \Pi)\,t\rangle$, so an unconverged $t$ enters
+with the square of its distance from $t_x(W)$. The preconditioner is the shifted
+denominator, as in local MP2.
+
+> **Verified equation @eq:matched-local-switch-error** · the error and the smoothness of the switched cutoff
+>
+> On the model with a third of the elements off and a third partial, the
+> energies from (@eq:matched-local-switch) differ from the exact ones by the
+> right-hand side, $\mathcal G_W$ has the stated properties, and the elements
+> with weight 0 have $y = 0$ exactly. The second line and the bound by $t_{x,D}$
+> hold, the error of one element is $1 - w^2$ in symbols, and weights of 0
+> and 1 give the amplitudes on the kept set. The ends of $s$ are symbolic. When
+> one exchange couple passes the threshold, the energy of the hard cutoff jumps
+> by an amount that does not depend on the distance $\delta$ to the threshold,
+> and the energy of the switched one changes in proportion to $\delta$, there and
+> at $\epsilon/\rho$, where the couple is dropped.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/rs_mp2_rpa_matched_local_sympy.py`, checks `switch-error`, `switch-order`, `switch-smooth` |
+> | Negative control | the runner replaces $1 - W^2$ by $1 - W$, and $s(u)$ by $u$ |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-mp2/src/cutoff.rs::Cutoff`, `ferric-mp2/src/local_pairs.rs::{PairSystem,from_spaces,solve}`, `ferric-rpa/src/rs_mp2_rpa_matched.rs::rs_mp2_lr_rpa_matched_on` |
+>
+> <!-- verified: id=rsrpa.matched-local.switch; script=scripts/rs_mp2_rpa_matched_local_sympy.py; claim=switch-error; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/cutoff.rs::Cutoff,ferric-mp2/src/local_pairs.rs::{PairSystem,from_spaces,solve},ferric-rpa/src/rs_mp2_rpa_matched.rs::rs_mp2_lr_rpa_matched_on; registry=rs-mp2-rpa-matched-local -->
+
+The weights remove the steps that the cutoff makes. They do not remove a step
+of the localized orbitals themselves, where two localizations of one molecule
+are equally good and the orbitals jump from one to the other.
+
+Nor do they remove a step of the hard virtuals where these are picked by rank.
+That happens when the SCF dropped linearly dependent functions, and when the
+fixed hard functions of the atoms cannot be built or are linearly dependent in
+the molecule (section @sec:amplitude-lmp2-hard-virtuals). Two functions can then
+change rank along a path, and the energy at $\epsilon > 0$ can step whatever the weights.
+The run prints a warning.
+
 ## What is proven and what is not {#matched-local-proven}
 
 The identities hold for any reference whose Fock matrix has a gap and no
@@ -291,6 +395,12 @@ fitting errors.
 
 The derivation gives no threshold. It bounds the error through missing
 amplitudes, which a calculation does not know.
+
+Nor does it promise a gain. Measured on linear alkanes in def2-SVP with erf at
+$0.673\,\text{Å}^{-1}$ and $\rho = 2$, the local run takes more CPU time than the
+exact one up to C16H34 (105 s with an error of 4.9 mEh at $\varepsilon = 10^{-4}$,
+226 s with 0.17 mEh at $10^{-5}$, exact 85 s). At C24H50 it is faster at $10^{-4}$
+only (354 s with 7.9 mEh, 735 s with 0.28 mEh at $10^{-5}$, exact 425 s).
 
 ## Sources
 

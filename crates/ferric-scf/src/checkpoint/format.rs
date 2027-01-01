@@ -3,7 +3,9 @@
 use super::identity::{BuildStamp, Fnv, ScfIdentity};
 use super::{Checkpoint, CheckpointError, FinalState, OrbitalState, FORMAT_VERSION};
 use crate::incore_jk::{EriMode, EriRoute};
-use crate::result::{ConvergenceReport, DfJkRoute, DiisFallback, GradientVetoes, ScfExit, Spin};
+use crate::result::{
+    ConvergenceReport, DfJkRoute, DiisFallback, GradientVetoes, NonAufbauRefusals, ScfExit, Spin,
+};
 use crate::rsh_lr::RshLrRecord;
 use ferric_core::memory::{choices::Choice, BudgetResolution, BudgetSource};
 use ferric_integrals::operator::{Operator, OperatorKind};
@@ -79,6 +81,17 @@ struct FallbackMeta {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RefusalsMeta {
+    count: usize,
+    last_iteration: usize,
+    #[serde(with = "float_bits")]
+    last_energy_drop: f64,
+    #[serde(with = "float_bits")]
+    tol: f64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ConvergenceMeta {
     iteration: usize,
     #[serde(with = "float_bits")]
@@ -101,6 +114,10 @@ struct ConvergenceMeta {
     de_noise_floor: Option<f64>,
     diis_fallback: Option<FallbackMeta>,
     gradient_vetoes: Option<VetoesMeta>,
+    /// Absent when no exit was refused, as in checkpoints written before the
+    /// field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    non_aufbau_refusals: Option<RefusalsMeta>,
     /// Absent in checkpoints written before the field existed.
     #[serde(default, with = "opt_float_bits")]
     one_step_energy_drop: Option<f64>,
@@ -630,6 +647,21 @@ pub(super) fn route_from_meta(meta: RouteMeta) -> Result<DfJkRoute, CheckpointEr
     })
 }
 
+fn refusals_to_meta(refusals: NonAufbauRefusals) -> RefusalsMeta {
+    let NonAufbauRefusals {
+        count,
+        last_iteration,
+        last_energy_drop,
+        tol,
+    } = refusals;
+    RefusalsMeta {
+        count,
+        last_iteration,
+        last_energy_drop,
+        tol,
+    }
+}
+
 fn convergence_to_meta(report: &ConvergenceReport) -> ConvergenceMeta {
     let ConvergenceReport {
         iteration,
@@ -643,6 +675,7 @@ fn convergence_to_meta(report: &ConvergenceReport) -> ConvergenceMeta {
         de_noise_floor,
         diis_fallback,
         gradient_vetoes,
+        non_aufbau_refusals,
         one_step_energy_drop,
     } = *report;
     ConvergenceMeta {
@@ -683,6 +716,7 @@ fn convergence_to_meta(report: &ConvergenceReport) -> ConvergenceMeta {
                 bound,
             }
         }),
+        non_aufbau_refusals: non_aufbau_refusals.map(refusals_to_meta),
         one_step_energy_drop,
     }
 }
@@ -733,6 +767,12 @@ fn convergence_from_meta(meta: ConvergenceMeta) -> Result<ConvergenceReport, Che
             last_iteration: v.last_iteration,
             last_orbital_gradient: v.last_orbital_gradient,
             bound: v.bound,
+        }),
+        non_aufbau_refusals: meta.non_aufbau_refusals.map(|v| NonAufbauRefusals {
+            count: v.count,
+            last_iteration: v.last_iteration,
+            last_energy_drop: v.last_energy_drop,
+            tol: v.tol,
         }),
         one_step_energy_drop: meta.one_step_energy_drop,
     })

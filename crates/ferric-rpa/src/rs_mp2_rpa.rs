@@ -381,6 +381,9 @@ pub struct RsMp2RpaResult {
     /// The set of the long-range numbers (`lr` and what is derived from it)
     /// when it is not the full fitting set, `None` otherwise.
     pub lr_aux: Option<LrAuxStats>,
+    /// What the matched local second order kept, when the result is from
+    /// [`crate::rs_mp2_rpa_matched`]; `None` for every other route.
+    pub matched: Option<crate::rs_mp2_rpa_matched::MatchedStats>,
 }
 
 impl RsMp2RpaResult {
@@ -949,7 +952,7 @@ pub fn rs_mp2_lr_rpa(
 /// `Erf` uses erf(ω)/erfc(ω); `Terf` uses the tempered terf(r0)/terfc(r0)
 /// (ω derived from r0 unless `terf_omega` overrides it). terf + terfc =
 /// Coulomb exactly, so the telescoping and exact limits are unchanged.
-fn operators_from_cfg(cfg: &RsMp2RpaConfig) -> ScanPoint {
+pub(crate) fn operators_from_cfg(cfg: &RsMp2RpaConfig) -> ScanPoint {
     match cfg.attenuator {
         Attenuator::Erf => ScanPoint::erf(cfg.omega),
         Attenuator::Terf => match cfg.terf_omega {
@@ -1275,6 +1278,30 @@ fn scan_impl(
             })
         })
         .collect())
+}
+
+/// The dRPA correlation energy of `point`'s long-range operator alone: the ring
+/// term of `lr-rings`, from the scan's own memory plan, factors and solver,
+/// without the canonical MP2 of any range. A local second order
+/// ([`crate::rs_mp2_rpa_matched`]) adds it unmasked.
+pub(crate) fn long_range_ring(
+    system: (&Molecule, &PreparedBasis, &PreparedBasis),
+    rhf: &ScfResult,
+    cfg: &RsMp2RpaConfig,
+    point: &ScanPoint,
+) -> Result<f64, FerricError> {
+    let signed = lr_terf_flags(&[(point.lr, point.sr)], cfg)?[0];
+    if signed {
+        refuse_unsupported_signed_drpa(cfg)?;
+    }
+    let (case, _persistent) = closed_case(system, rhf, cfg, true, "long-range ring only")?;
+    if signed {
+        let mut pos = case.build(Operator::coulomb(), true, &RiFit::Coulomb)?;
+        let mut neg = case.build(point.sr, false, &RiFit::Coulomb)?;
+        return case.signed_ring(&mut pos, &mut neg);
+    }
+    let mut it = case.build(point.lr, false, &RiFit::Coulomb)?;
+    case.ring(&mut it, point.lr)
 }
 
 /// The local response (`lr_propagator`) takes the frequency grid of `drpa.quadrature` and
@@ -2082,6 +2109,7 @@ impl Rings {
             lambda_boys: None,
             local_maps: None,
             lr_aux: None,
+            matched: None,
         }
     }
 }

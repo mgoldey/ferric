@@ -2,8 +2,10 @@
 name = "ferric-cli"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "The ferric command line: runs calculations from TOML input files"
+exclude = ["/tests"]
+readme = "README.md"
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
@@ -42,36 +44,37 @@ name = "ferric-batch"
 path = "src/bin/ferric-batch.rs"
 
 [dependencies]
-ferric-build-info = { path = "../ferric-build-info" }
-ferric-core = { path = "../ferric-core" }
-ferric-tensors = { path = "../ferric-tensors" }
-ferric-md = { path = "../ferric-md" }
-ferric-integrals = { path = "../ferric-integrals" }
-ferric-scf = { path = "../ferric-scf" }
-ferric-mo = { path = "../ferric-mo" }
-ferric-mp2 = { path = "../ferric-mp2" }
+ferric-build-info = { workspace = true }
+ferric-core = { workspace = true }
+ferric-tensors = { workspace = true }
+ferric-md = { workspace = true }
+ferric-integrals = { workspace = true }
+ferric-scf = { workspace = true }
+ferric-mo = { workspace = true }
+ferric-mp2 = { workspace = true }
 # Needed by the `mp2-v` config builder: AttVv10Config's `nlc_grid`
 # (ferric_dft::grid::AtomicGridConfig) and `vv10_damping`
 # (ferric_dft::vv10::Vv10Damping) are ferric-dft types re-exported through
 # ferric-mp2's public API, so the CLI must name the crate to construct them.
-ferric-dft = { path = "../ferric-dft" }
-ferric-d3 = { path = "../ferric-d3" }
-ferric-rpa = { path = "../ferric-rpa" }
-ferric-gw = { path = "../ferric-gw" }
-ferric-export = { path = "../ferric-export" }
-ferric-cc = { path = "../ferric-cc" }
+ferric-dft = { workspace = true }
+ferric-d3 = { workspace = true }
+ferric-rpa = { workspace = true }
+ferric-rt = { workspace = true }
+ferric-gw = { workspace = true }
+ferric-export = { workspace = true }
+ferric-cc = { workspace = true }
 # `method.kind = "casscf"` / `"nevpt2"` (src/cas.rs): the shared drivers of
 # `ferric_ci::driver`, which the Python run_casscf / run_nevpt2 also call.
-ferric-ci = { path = "../ferric-ci" }
-ferric-tddft = { path = "../ferric-tddft" }
+ferric-ci = { workspace = true }
+ferric-tddft = { workspace = true }
 # `[pcm]`: the solvent table and PcmConfig validation live in ferric-pcm
 # (`PcmConfig::for_solvent` / `with_epsilon` / `with_lebedev_order`), shared
 # with the Python `solvent=` kwarg.
-ferric-pcm = { path = "../ferric-pcm" }
+ferric-pcm = { workspace = true }
 # `[cell]` periodic runs (src/periodic.rs): the Gamma-point and k-point
 # drivers the Python periodic bindings call. No cycle: ferric-pbc does not
 # depend on ferric-cli.
-ferric-pbc = { path = "../ferric-pbc" }
+ferric-pbc = { workspace = true }
 # The k-point optimizer's warm start holds the previous step's complex D(k)
 # (src/periodic.rs `KWarmStart`); the ferric-pbc spec, already in Cargo.lock.
 num-complex = "0.4"

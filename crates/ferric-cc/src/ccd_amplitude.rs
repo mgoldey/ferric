@@ -721,7 +721,7 @@ impl<'a> Problem<'a> {
         self.add_ring(&t_o, &mut r);
         for (r, pb) in r.iter_mut().zip(&rg.pairs) {
             *r += &pb.j_blk;
-            for (x, _) in r.iter_mut().zip(&pb.pat).filter(|(_, &on)| !on) {
+            for (x, _) in r.iter_mut().zip(&pb.pat).filter(|&(_, &on)| !on) {
                 *x = 0.0;
             }
         }

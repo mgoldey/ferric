@@ -33,7 +33,8 @@ fn over_budget_batches_instead_of_failing_and_under_budget_uses_full_cache() {
     // would silently turn the "1e-6 GB" below into 3 GB and make the VV10
     // OverBudget assertion vacuous. Remove it for the duration and restore.
     let saved_unified = std::env::var_os("FERRIC_MEM_BUDGET_GB");
-    std::env::remove_var("FERRIC_MEM_BUDGET_GB");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_MEM_BUDGET_GB") };
     let mol = h2o();
     let bs = basis::bundled("cc-pvdz").unwrap();
     let main = AtomicGridConfig::default();
@@ -45,7 +46,8 @@ fn over_budget_batches_instead_of_failing_and_under_budget_uses_full_cache() {
 
     // Tiny budget: even H2O/cc-pVDZ's cache (a few MB) cannot fit 1e-6 GB.
     // A non-VV10 functional must NOT fail — it falls back to batching.
-    std::env::set_var("FERRIC_ERI3_BUDGET_GB", "1e-6");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_ERI3_BUDGET_GB", "1e-6") };
 
     KsXc::new(&mol, &bs, "B3LYP", &main, &nlc)
         .expect("KsXc::new must NOT fail under a tiny budget (batched fallback instead)");
@@ -82,13 +84,16 @@ fn over_budget_batches_instead_of_failing_and_under_budget_uses_full_cache() {
 
     // Generous budget: construction succeeds via the Full cache path (and
     // unset = unlimited works too).
-    std::env::set_var("FERRIC_ERI3_BUDGET_GB", "64");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::set_var("FERRIC_ERI3_BUDGET_GB", "64") };
     KsXc::new(&mol, &bs, "B3LYP", &main, &nlc)
         .expect("KsXc::new must succeed under a 64 GB budget");
 
-    std::env::remove_var("FERRIC_ERI3_BUDGET_GB");
+    // SAFETY: one test per process under nextest, which is how CI runs them.
+    unsafe { std::env::remove_var("FERRIC_ERI3_BUDGET_GB") };
     if let Some(v) = saved_unified {
-        std::env::set_var("FERRIC_MEM_BUDGET_GB", v);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_MEM_BUDGET_GB", v) };
     }
     KsXcUks::new(&mol, &bs, "B3LYP", &main, &nlc)
         .expect("KsXcUks::new must succeed with no budget set");

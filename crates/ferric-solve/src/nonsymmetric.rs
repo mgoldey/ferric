@@ -26,8 +26,8 @@ use ferric_core::davidson::{
 };
 use ferric_core::FerricError;
 use ferric_tensors::store::Tier;
-use ndarray::{Array1, Array2};
-use ndarray_linalg::Eig;
+use ndarray::{Array1, Array2, ArrayView1};
+use ndarray_linalg::{c64, Eig};
 
 const WHO: &str = "nonsymmetric Davidson";
 
@@ -108,12 +108,29 @@ fn ritz_pairs(g: &Array2<f64>, floor: Option<f64>) -> Result<Vec<Ritz>, FerricEr
     Ok(order
         .into_iter()
         .filter(|&k| floor.is_none_or(|f| w[k].re > f) && !(complex(k) && w[k].im < 0.0))
-        .map(|k| Ritz {
-            theta: w[k].re,
-            re: y.column(k).iter().map(|c| c.re).collect(),
-            im: complex(k).then(|| y.column(k).iter().map(|c| c.im).collect()),
-        })
+        .map(|k| ritz_of(w[k], y.column(k), complex(k)))
         .collect())
+}
+
+/// The Ritz pair of one listed eigenvalue `theta` and its eigenvector.
+///
+/// A conjugate pair whose imaginary part is rounding (a degenerate real
+/// eigenvalue) is two roots: the real part of the shared vector for one, its
+/// imaginary part for the other. Taking the real part for both would return
+/// one vector twice.
+fn ritz_of(theta: c64, column: ArrayView1<c64>, complex: bool) -> Ritz {
+    let other_half = !complex && theta.im < 0.0;
+    let real_parts = column.iter().map(|c| c.re);
+    let imaginary_parts = column.iter().map(|c| c.im);
+    Ritz {
+        theta: theta.re,
+        re: if other_half {
+            imaginary_parts.clone().collect()
+        } else {
+            real_parts.collect()
+        },
+        im: complex.then(|| imaginary_parts.collect()),
+    }
 }
 
 /// The targets of one step and the directions their residuals ask for.

@@ -430,7 +430,7 @@ pub(crate) fn run_gw(
         .qp_converged
         .iter()
         .enumerate()
-        .filter(|(_, &c)| !c)
+        .filter(|&(_, &c)| !c)
         .map(|(i, _)| r.mo_indices[i])
         .collect();
     if !bad.is_empty() {
@@ -779,7 +779,7 @@ pub(crate) fn run_u_gw(
         let bad: Vec<usize> = flags
             .iter()
             .enumerate()
-            .filter(|(_, &c)| !c)
+            .filter(|&(_, &c)| !c)
             .map(|(i, _)| r.mo_indices[i])
             .collect();
         if !bad.is_empty() {

@@ -120,7 +120,9 @@
 # splitting, same reasoning as the allow-list above. The
 # gate only fails on a REGRESSION (a function getting worse vs. baseline, or
 # a brand-new function appearing above a generous ceiling) -- see the
-# script's own doc comment for the full rationale. Soft-skips (does not fail
+# script's own doc comment for the full rationale. The same run checks
+# cognitive complexity against scripts/cognitive_baseline.json, where an
+# unrecorded function does have a ceiling (25). Soft-skips (does not fail
 # the gate) if rust-code-analysis-cli isn't installed, since it's a
 # machine-local dev tool, not a workspace dependency.
 
@@ -568,6 +570,7 @@ ALLOWED_LINTS=(
     "clippy::type_complexity"
     "clippy::needless_borrows_for_generic_args"
     "clippy::if_same_then_else"
+    "clippy::collapsible_if"
     "clippy::neg_cmp_op_on_partial_ord"
     "unused_parens"
 )
@@ -766,7 +769,7 @@ if [[ "${CI_GATE_CUEST:-0}" == "1" ]]; then
     fi
 fi
 
-# ---- 3. complexity regression (CC/MI vs. checked-in baseline) ----------
+# ---- 3. complexity regression (CC/MI/cognitive vs. baselines) ----------
 # Soft-skip (does not set FAILED) if the tool isn't installed -- this is a
 # machine-local dev tool (`cargo install rust-code-analysis-cli`), not a
 # workspace dependency every contributor is required to have. A missing

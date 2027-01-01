@@ -175,6 +175,9 @@ pub(crate) enum Functional {
     Rpa,
     /// `[tddft] xc`.
     Tddft,
+    /// `[dft] functional`, or Hartree-Fock without one, for a reference that
+    /// is then propagated in time: the kind is not an SCF kind.
+    RealTime,
     /// A double hybrid's own functional (`name`). `mp2_based` ones add their
     /// own D3(BJ).
     DoubleHybrid {
@@ -635,9 +638,7 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             ..Keys::NONE
         }),
         logs_result: true,
-        local_memory: Some(|_, model, _, _| {
-            crate::local_drpa_memory(model, ferric_mp2::local_operators::DRPA_DIIS_SUBSPACE)
-        }),
+        local_memory: Some(|_, model, _, _| crate::local_rs_mp2_rpa_memory(model)),
         energy: Some(Energy::OnReference(|r| {
             crate::run_rs_mp2_rpa(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
         })),
@@ -882,6 +883,20 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         energy: Some(Energy::OwnReference(|r| {
             crate::run_mp2_double_hybrid_arm(r, DoubleHybridKind::DsdPbep86)
         })),
+        ..NONE
+    },
+    MethodEntry {
+        kind: "rt-tddft",
+        functional: Functional::RealTime,
+        keys: Some(Keys::NONE),
+        warning: Some(
+            "method.kind = \"rt-tddft\" is Smoke-grade (see site/src/reference/validation.md): \
+             H2 and water in minimal and small bases only, against a PySCF-based propagation \
+             and ferric's linear-response roots; closed shell, no meta-GGA or range separation.",
+        ),
+        before_scf: Some(crate::rt::refuse_before_scf),
+        logs_result: true,
+        energy: Some(Energy::OnReference(crate::rt::run_rt_arm)),
         ..NONE
     },
     MethodEntry {

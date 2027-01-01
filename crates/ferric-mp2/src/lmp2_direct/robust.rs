@@ -382,7 +382,7 @@ fn later_shells(domains: &[FitDomain], later: &[Vec<usize>]) -> Vec<Vec<usize>> 
 /// that are `mine`.
 fn later_partners(no: usize, unique: &[(usize, usize)], mine: &[bool]) -> Vec<Vec<usize>> {
     let mut later = vec![Vec::new(); no];
-    for (&(i, j), _) in unique.iter().zip(mine).filter(|(_, &m)| m) {
+    for (&(i, j), _) in unique.iter().zip(mine).filter(|&(_, &m)| m) {
         later[i].push(j);
     }
     later
@@ -409,7 +409,7 @@ pub(super) fn least_scratch(
         let made = least_pair_bytes(dims, domains, &shells[i], n);
         8 * n * n + made.max(8 * squares * n * n)
     };
-    let here = unique.iter().zip(&mine).filter(|(_, &m)| m);
+    let here = unique.iter().zip(&mine).filter(|&(_, &m)| m);
     here.map(|(ij, _)| of(ij)).max().unwrap_or(0)
 }
 
@@ -1269,7 +1269,7 @@ pub(super) fn pair_slots(
     if let Some(why) = why.filter(|_| !stats.fits_kept) {
         say_made_again(budget, parts, &why);
     }
-    let here = unique.iter().zip(&mine).filter(|(_, &m)| m);
+    let here = unique.iter().zip(&mine).filter(|&(_, &m)| m);
     let own: Vec<(usize, usize)> = here.map(|(&ij, _)| ij).collect();
     let mut gate = None;
     if let Some(gated) = gated {

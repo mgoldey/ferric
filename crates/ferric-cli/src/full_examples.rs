@@ -119,6 +119,8 @@ fn targets() -> Vec<Target> {
         t("eom-ccsd", W_STO, "[method]\nkind = \"eom-ccsd\"\n"),
         t("cc2", W_STO, "[method]\nkind = \"cc2\"\n"),
         t("adc2", W_STO, "[method]\nkind = \"adc2\"\n"),
+        t("rt-tddft", H2_STO, "[method]\nkind = \"rt-tddft\"\n"),
+        t("rt-tddft+gaussian", H2_STO, "[method]\nkind = \"rt-tddft\"\n[rt]\nfield = \"gaussian\"\namplitude = 0.01\nomega = 0.5\ncenter = 10.0\nwidth = 3.0\n"),
         t("linlccd", W_STO, "[method]\nkind = \"linlccd\"\n"),
         t("drpa", W_STO, "[method]\nkind = \"drpa\"\n"),
         t("rpax", W_STO, "[method]\nkind = \"rpax\"\n"),
@@ -176,6 +178,7 @@ fn targets() -> Vec<Target> {
         t("rimp2+gpu", W_STO, "[method]\nkind = \"rimp2\"\n[gpu]\nmode = \"auto\"\n"),
         t("att-rimp2+terfc", W_STO, "[method]\nkind = \"att-rimp2\"\n[mp2]\natt_operator = \"terfc\"\natt_r0 = 1.05\n"),
         t("rs-mp2-rpa+terf", W_STO, "[method]\nkind = \"rs-mp2-rpa\"\n[mp2]\nattenuator = \"terf\"\n"),
+        t("rs-mp2-rpa+local", W_631, "[method]\nkind = \"rs-mp2-rpa\"\n[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\nsubtraction = \"matched\"\n"),
         t("laplace-mp2+cdd", W_STO, "[method]\nkind = \"laplace-mp2\"\n[mp2]\ncdd_tol = 0.0\n"),
         t("laplace-sos-mp2+ao-sparse", W_STO, "[method]\nkind = \"laplace-sos-mp2\"\n[mp2]\nsos_formulation = \"ao-sparse\"\ndomain_cutoff_bohr = 12.0\n"),
         t("drpa+local", W_631, "[method]\nkind = \"drpa\"\n[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n"),
@@ -312,6 +315,10 @@ impl Ctx {
             Off(off)
         }
     }
+    /// A real-time run with a delta kick (the default field).
+    fn rt_kick(&self) -> bool {
+        !self.has("rt", "field") || self.on("rt", "field", "kick")
+    }
     /// A local (amplitude-threshold) run.
     fn local(&self) -> bool {
         self.on("local", "scheme", "amplitude-threshold")
@@ -374,6 +381,15 @@ impl Ctx {
     fn is(&self, kinds: &[&str]) -> bool {
         kinds.contains(&self.kind.as_str())
     }
+    /// `line`, but for a local `rs-mp2-rpa` run, which refuses the key.
+    fn unless_local_ranges(&self, line: Line) -> Line {
+        if self.local() && self.is(&["rs-mp2-rpa"]) {
+            Off("refused with [local]: use a separate input without that section")
+        } else {
+            line
+        }
+    }
+
     /// A key of the full-rank `drpa`, which `[local]` replaces by its own solver.
     fn full_rank_rpa(&self, value: Line, otherwise: &'static str) -> Line {
         if self.local() {
@@ -437,7 +453,8 @@ impl Ctx {
             no
         }
     }
-    /// The run builds a Kohn-Sham grid (gw excepted: it refuses grid keys).
+    /// The run builds a Kohn-Sham grid (gw excepted: it refuses grid keys;
+    /// the rt-tddft files are Hartree-Fock).
     fn ks_grid(&self) -> bool {
         self.is(&["ksdft", "tda", "tddft"]) || self.double_hybrid()
     }
@@ -641,7 +658,7 @@ fn keys() -> Vec<Key> {
         key!("scf", "ladder", "[[scf.ladder]] convergence-ladder rungs", |c| if c.is(&["rhf", "ksdft"]) { Unset("[{ guess = \"hcore\", level_shift = 0.5, max_iter = 100, stall_window = 20, divergence_tol = 1.0, restart = true, df_j_aux = \"def2-universal-jkfit\", df_k_aux = \"def2-universal-jkfit\" }]", "the built-in ladder; [[scf.ladder]] rungs replace it") } else { Off("rhf and ksdft only") }),
         // ---- [dft]
         key!("dft", "functional", "XC functional name (LDA, PBE, B3LYP, ...) or libxc name", |c| {
-            if c.is(&["ksdft"]) { s("LDA") } else if c.scf_kind() { Unset("\"PBE\"", "Hartree-Fock; a functional makes it Kohn-Sham") } else { Off("this kind sets its functional elsewhere") }
+            if c.is(&["ksdft"]) { s("LDA") } else if c.scf_kind() || c.is(&["rt-tddft"]) { Unset("\"PBE\"", "Hartree-Fock; a functional makes it Kohn-Sham") } else { Off("this kind sets its functional elsewhere") }
         }),
         key!("dft", "lambda", "wB97X-L-V double-hybrid lambda", |c| c.only(&["wb97x-l-v"], n("0.6"), "wb97x-l-v only")),
         key!("dft", "omega", "wB97X-L-V double-hybrid omega, Bohr^-1", |c| c.only(&["wb97x-l-v"], n("0.1"), "wb97x-l-v only")),
@@ -660,9 +677,9 @@ fn keys() -> Vec<Key> {
         key!("mp2", "linlccd_variant", "hh | drivers-only | full", |c| c.only(&["linlccd"], s("hh"), "linlccd only")),
         key!("mp2", "linlccd_integrals", "ri | exact", |c| c.only(&["linlccd"], s("ri"), "linlccd only")),
         key!("mp2", "rings", "needed | all", |c| c.only(&["rs-mp2-rpa"], s("needed"), "rs-mp2-rpa only")),
-        key!("mp2", "lr_aux_threshold", "smaller fitting set of the long-range numbers", |c| c.only(&["rs-mp2-rpa"], Unset("1e-2", "the full set"), "rs-mp2-rpa with formulation = \"lr-rings\" only")),
-        key!("mp2", "lr_local_fit", "local fit of the long-range coefficients, [inner, outer] in Angstrom; needs lr_aux_threshold; with lr_propagator the long-range part is faster for straight chains beyond about 24 carbons", |c| if c.on("mp2", "attenuator", "terf") { Off("the erf long range only") } else { c.only(&["rs-mp2-rpa"], Unset("[4.0, 7.0]", "the global fit"), "rs-mp2-rpa with lr_aux_threshold only") }),
-        key!("mp2", "lr_propagator", "fade of the occupied propagator of the imaginary-time response, [inner, outer] in Angstrom; needs lr_local_fit", |c| if c.on("mp2", "attenuator", "terf") { Off("the erf long range only") } else { c.only(&["rs-mp2-rpa"], Unset("[8.0, 10.0]", "the dense response"), "rs-mp2-rpa with lr_local_fit only") }),
+        key!("mp2", "lr_aux_threshold", "smaller fitting set of the long-range numbers", |c| c.unless_local_ranges(c.only(&["rs-mp2-rpa"], Unset("1e-2", "the full set"), "rs-mp2-rpa with formulation = \"lr-rings\" only"))),
+        key!("mp2", "lr_local_fit", "local fit of the long-range coefficients, [inner, outer] in Angstrom; needs lr_aux_threshold; with lr_propagator the long-range part is faster for straight chains beyond about 24 carbons", |c| c.unless_local_ranges(if c.on("mp2", "attenuator", "terf") { Off("the erf long range only") } else { c.only(&["rs-mp2-rpa"], Unset("[4.0, 7.0]", "the global fit"), "rs-mp2-rpa with lr_aux_threshold only") })),
+        key!("mp2", "lr_propagator", "fade of the occupied propagator of the imaginary-time response, [inner, outer] in Angstrom; needs lr_local_fit", |c| c.unless_local_ranges(if c.on("mp2", "attenuator", "terf") { Off("the erf long range only") } else { c.only(&["rs-mp2-rpa"], Unset("[8.0, 10.0]", "the dense response"), "rs-mp2-rpa with lr_local_fit only") })),
         key!("mp2", "rpa_route", "log-det | laplace[:N] (N = 3, 5, 7) | imaginary-time | plasmon", |c| c.full_rank_rpa(s("log-det"), "drpa only")),
         key!("mp2", "rpa_local_fit", "local fit of the imaginary-time route, [inner, outer] in Angstrom", |c| c.full_rank_rpa(Unset("[6.0, 9.0]", "the global fit"), "drpa with rpa_route = \"imaginary-time\" only")),
         key!("mp2", "rpa_propagator", "fade of the occupied propagator, [inner, outer] in Angstrom; needs rpa_local_fit", |c| c.full_rank_rpa(Unset("[8.0, 10.0]", "every pair of occupieds"), "drpa with rpa_local_fit only")),
@@ -687,8 +704,8 @@ fn keys() -> Vec<Key> {
         key!("mp2", "r0", "terf seam radius, Angstrom", |c| c.when(c.on("mp2", "attenuator", "terf"), v(3.18 / ferric_core::units::ANGSTROM_TO_BOHR), "rs-mp2-rpa with attenuator = \"terf\" only")),
         key!("mp2", "terf_omega", "terf sharpness, Angstrom^-1", |c| c.when(c.on("mp2", "attenuator", "terf"), Unset("0.4", "linked, omega = 1/(r0 sqrt 2)"), "rs-mp2-rpa with attenuator = \"terf\" only")),
         key!("mp2", "r0_sweep", "several terf r0 values on one SCF", |c| c.when(c.on("mp2", "attenuator", "terf"), Unset("[1.5, 1.8]", "one value, r0; exclusive with it"), "rs-mp2-rpa with attenuator = \"terf\" only")),
-        key!("mp2", "omega_scan", "several omega values on one SCF", |c| c.when(c.is(&["rs-mp2-rpa"]) && !c.on("mp2", "attenuator", "terf"), Unset("[0.3, 0.42]", "one value, omega; exclusive with it"), "rs-mp2-rpa only, instead of omega")),
-        key!("mp2", "formulations", "several formulations in one job", |c| c.when(c.is(&["rs-mp2-rpa"]), Unset("[\"lr-rings\", \"mixed-rings\"]", "one value, formulation; exclusive with it"), "rs-mp2-rpa only, instead of formulation")),
+        key!("mp2", "omega_scan", "several omega values on one SCF", |c| c.unless_local_ranges(c.when(c.is(&["rs-mp2-rpa"]) && !c.on("mp2", "attenuator", "terf"), Unset("[0.3, 0.42]", "one value, omega; exclusive with it"), "rs-mp2-rpa only, instead of omega"))),
+        key!("mp2", "formulations", "several formulations in one job", |c| c.unless_local_ranges(c.when(c.is(&["rs-mp2-rpa"]), Unset("[\"lr-rings\", \"mixed-rings\"]", "one value, formulation; exclusive with it"), "rs-mp2-rpa only, instead of formulation"))),
         key!("mp2", "r0_bonded", "bonded terfc r0, Angstrom", |c| c.only(&["scs-mp2-2terfc"], n("0.75"), "scs-mp2-2terfc only")),
         key!("mp2", "r0_nonbonded", "non-bonded terfc r0, Angstrom", |c| c.only(&["scs-mp2-2terfc"], n("1.05"), "scs-mp2-2terfc only")),
         key!("mp2", "mp2v_r0", "MP2-V r0, Angstrom (also the VV10 damping r0)", |c| c.only(&["mp2-v"], n("1.0"), "mp2-v only")),
@@ -716,7 +733,7 @@ fn keys() -> Vec<Key> {
         key!("local", "scheme", "none | amplitude-threshold", |_| s("none")),
         key!("local", "eps", "amplitude threshold (required with amplitude-threshold; no default)", |_| Off("only with scheme = \"amplitude-threshold\", where it is required")),
         key!("local", "eps_sweep", "several eps on one SCF (drpa)", |c| c.when(c.local() && c.is(&["drpa"]), Unset("[1e-5, 1e-4]", "one value, eps; exclusive with it"), "drpa with scheme = \"amplitude-threshold\" only")),
-        key!("local", "reference", "also run the exact method", |c| c.when(c.local() && !c.is(&["opmp3"]), n("false"), LOCAL)),
+        key!("local", "reference", "also run the exact method", |c| c.unless_local_ranges(c.when(c.local() && !c.is(&["opmp3"]), n("false"), LOCAL))),
         key!("local", "integral_direct", "integral-direct local MP2", |c| c.when(c.local_mp2(), n("false"), "rimp2 and att-rimp2 with scheme = \"amplitude-threshold\" only")),
         key!("local", "aux_radius", "auxiliary-fit domain radius, Bohr", |c| c.when(c.local_direct(), v(direct0().aux_radius_bohr), "only with integral_direct = true")),
         key!("local", "virt_radius", "virtual domain radius, Bohr", |c| c.when(c.local_direct(), v(direct0().virt_radius_bohr.unwrap()), "only with integral_direct = true")),
@@ -728,7 +745,7 @@ fn keys() -> Vec<Key> {
         key!("local", "virt_schwarz_kappa", "Schwarz screen on the virtual candidates", |c| c.when(c.local_direct(), Unset("1.0", "no candidate screen; needs fock_screen = false"), "only with integral_direct = true")),
         key!("local", "pair_skip", "skip pairs proven empty: auto | off", |c| c.when(c.local_direct(), s("auto"), "only with integral_direct = true")),
         key!("local", "exact_gate", "make every integral the occupied gate reads (for tests)", |c| c.when(c.local_direct(), n("false"), "only with integral_direct = true")),
-        key!("local", "fock_screen", "keep amplitudes coupled through the Fock matrix", |c| c.when(c.local(), n("true"), LOCAL)),
+        key!("local", "fock_screen", "keep amplitudes coupled through the Fock matrix", |c| if c.on("local", "subtraction", "matched") { Off("the mask of subtraction = \"matched\" reads the bare integrals; true is refused") } else { c.when(c.local(), n("true"), LOCAL) }),
         key!("local", "virtual_space", "virtual orbital build: dense | local", |c| c.when(c.local() && c.is(&["rimp2", "att-rimp2", "opmp3"]), s("dense"), "only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2, opmp3)")),
         key!("local", "virtual_tau", "sparsity threshold of the local build", |c| c.when(c.local_virtuals(), v(vvhv0().tau), "only with virtual_space = \"local\"")),
         key!("local", "virtual_tau_loose", "sparsity threshold of its intermediates", |c| c.when(c.local_virtuals(), v(vvhv0().tau_loose), "only with virtual_space = \"local\"")),
@@ -738,6 +755,7 @@ fn keys() -> Vec<Key> {
         key!("local", "localization", "occupied localization: boys, pipek-mezey, pipek-mezey-lowdin, ibo or cholesky; other than boys, remove lambda_boys or set it to 0", |c| c.when(c.local(), v("boys"), LOCAL)),
         key!("local", "cg_energy_target", "stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or \"strict\" (relres 1e-6 tightened to a 1e-10 Ha bound)", |c| c.when(c.local_mp2(), v(ferric_mp2::lmp2_amplitude::LMP2_CG_ENERGY_TARGET_DEFAULT), "only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2)")),
         key!("local", "mask_certificate", "bound the energy of the dropped amplitudes", |c| c.when(c.local_mp2() && !c.local_direct(), n("false"), "only with scheme = \"amplitude-threshold\" in core (rimp2, att-rimp2)")),
+        key!("local", "subtraction", "the long-range second order of rs-mp2-rpa: per-range (every range has its own mask) | matched (one kept set, the dRPA without a mask)", |c| c.when(c.local() && c.is(&["rs-mp2-rpa"]), s("per-range"), "rs-mp2-rpa with scheme = \"amplitude-threshold\" only")),
         key!("local", "switch_ratio", "the smooth cutoff ends at eps / switch_ratio", |c| c.when(c.local(), v(ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT), LOCAL)),
         // ---- [cc] / [eom]
         key!("cc", "ladder", "particle-particle ladder: auto | dense | ri", |_| s("auto")),
@@ -747,6 +765,7 @@ fn keys() -> Vec<Key> {
         key!("eom", "conv_tol", "Davidson residual norm per root", |_| v(eom0().conv_tol)),
         key!("eom", "max_iter", "Davidson iterations", |_| v(eom0().max_iter)),
         key!("eom", "max_space", "subspace columns before a collapse: max(g + 10 n_roots, 50), g = max(2 n_roots, n_roots + 8)", |_| n("63")),
+        key!("eom", "properties", "also report transition dipoles and oscillator strengths (CCSD Lambda and left eigenvectors)", |_| v(eom0().properties)),
         // ---- [adc2]
         key!("adc2", "n_roots", "lowest singlet excitations", |_| v(adc0().n_roots)),
         key!("adc2", "conv_tol", "Davidson residual norm per root", |_| v(adc0().conv_tol)),
@@ -754,6 +773,24 @@ fn keys() -> Vec<Key> {
         key!("adc2", "max_iter", "Davidson iterations per Newton step", |_| v(adc0().max_iter)),
         key!("adc2", "max_newton", "Newton iterations per root", |_| v(adc0().max_newton)),
         key!("adc2", "max_space", "subspace columns before a collapse: max(g + 10 n_roots, 50), g = max(2 n_roots, n_roots + 8)", |_| n("63")),
+        // ---- [rt]
+        key!("rt", "dt", "time step, au", |_| n("0.05")),
+        key!("rt", "n_steps", "number of steps", |_| n("1000")),
+        key!("rt", "field", "kick | cw | gaussian | off", |_| s("kick")),
+        key!("rt", "direction", "polarization", |_| n("[0.0, 0.0, 1.0]")),
+        key!("rt", "strength", "kick strength, au", |c| c.when(c.rt_kick(), v(ferric_rt::DEFAULT_KICK_STRENGTH), RT_KICK)),
+        key!("rt", "amplitude", "field amplitude, au", |_| Off(RT_PULSE)),
+        key!("rt", "omega", "carrier frequency, Hartree", |_| Off(RT_PULSE)),
+        key!("rt", "center", "time of the pulse maximum, au", |_| Off(RT_GAUSSIAN)),
+        key!("rt", "width", "width of the pulse envelope, au", |_| Off(RT_GAUSSIAN)),
+        key!("rt", "phase", "carrier phase, radians", |c| c.when(!c.rt_kick(), n("0.0"), RT_PULSE)),
+        key!("rt", "midpoint_tol", "convergence of the midpoint Fock matrix", |_| n("1e-9")),
+        key!("rt", "midpoint_max_iter", "Fock builds allowed per step", |_| n("50")),
+        key!("rt", "damping", "damping of the spectrum, Hartree", |c| c.when(c.rt_kick(), Unset("0.08", "4 / (dt n_steps)"), RT_KICK)),
+        key!("rt", "omega_max", "largest frequency of the spectrum, Hartree", |c| c.when(c.rt_kick(), v(ferric_rt::DEFAULT_OMEGA_MAX), RT_KICK)),
+        key!("rt", "n_omega", "number of frequencies of the spectrum", |c| c.when(c.rt_kick(), v(ferric_rt::DEFAULT_N_OMEGA), RT_KICK)),
+        key!("rt", "csv", "write time, field, dipole, energy and electron count to this file", |_| Unset("\"rt.csv\"", "no file is written")),
+        key!("rt", "spectrum_csv", "write frequency, polarizability and strength to this file", |c| c.when(c.rt_kick(), Unset("\"spectrum.csv\"", "no file is written"), RT_KICK)),
         // ---- [rpa]
         key!("rpa", "auxbasis", "RI auxiliary basis", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s(omitted_ri(&c.basis)) }),
         key!("rpa", "frozen_core", "as [mp2] frozen_core", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("0") }),
@@ -953,6 +990,9 @@ fn keys() -> Vec<Key> {
     ]
 }
 
+const RT_KICK: &str = "field = \"kick\" only";
+const RT_PULSE: &str = "field = \"cw\" or \"gaussian\" only; required there";
+const RT_GAUSSIAN: &str = "field = \"gaussian\" only; required there";
 const RS_RPA: &str = "rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]";
 
 /// Sections that switch a feature on: their absence is the default, so a file
@@ -1046,6 +1086,9 @@ fn sections(c: &Ctx) -> Vec<&'static str> {
     }
     if c.is(&["adc2"]) {
         out.push("adc2");
+    }
+    if c.is(&["rt-tddft"]) {
+        out.push("rt");
     }
     if c.is(&[
         "rpa",

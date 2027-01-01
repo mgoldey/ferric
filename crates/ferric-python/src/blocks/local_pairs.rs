@@ -19,7 +19,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_mo::localize::OccupiedScheme;
-use ferric_mp2::cutoff::Switch;
+use ferric_mp2::cutoff::{Cutoff, Switch};
 use ferric_mp2::lmp2_amplitude::{
     checked_vvhv, localized_spaces_lambda, localized_spaces_with_occupied, LocalizedSpaces, VvHv,
 };
@@ -313,6 +313,10 @@ impl PyLocalPairs {
     }
 }
 
+fn cutoff(eps: f64, ratio: f64) -> Cutoff {
+    Cutoff { eps, ratio }
+}
+
 fn matrix(a: &PyReadonlyArray2<'_, f64>) -> Array2<f64> {
     a.as_array().as_standard_layout().into_owned()
 }
@@ -345,38 +349,44 @@ impl PyLocalPairs {
     /// The pattern the local drivers use at threshold `eps`: `(i, j, a, b)` is
     /// kept when `|(ia|jb)| > eps` or `|(ib|ja)| > eps` for the integrals of
     /// the dressed factor `b` `(rows, n_occ*n_vir)`; `eps=0` keeps everything.
+    /// With `switch_ratio > 1` the cutoff is the smooth one of the drivers: every
+    /// element down to `eps / switch_ratio` is kept, and those below `eps` have a
+    /// level shift `D (1/w^2 - 1)`, `w` their weight, in `matvec` and `solve`.
     #[staticmethod]
+    #[pyo3(signature = (f_oo, f_vv, b, eps, switch_ratio=1.0))]
     fn from_factor(
         py: Python<'_>,
         f_oo: PyReadonlyArray2<'_, f64>,
         f_vv: PyReadonlyArray2<'_, f64>,
         b: PyReadonlyArray2<'_, f64>,
         eps: f64,
+        switch_ratio: f64,
     ) -> PyResult<Self> {
         let (f_oo, f_vv, b) = (matrix(&f_oo), matrix(&f_vv), b.as_array());
-        py.detach(|| PairSystem::from_factor(b, f_oo, f_vv, eps, None))
+        py.detach(|| PairSystem::from_factor(b, f_oo, f_vv, cutoff(eps, switch_ratio), None))
             .map(Self::wrap)
             .map_err(pair_err)
     }
     /// `from_factor` with the factor of `operator` (`omega` in Bohr^-1, `r0`
     /// in Bohr) in `spaces`. terf is refused: threshold its integrals with
-    /// `with_threshold`.
+    /// `with_threshold`. Under a smooth cutoff the hard virtuals of an atom that
+    /// are close in energy share it, as in the drivers.
     #[staticmethod]
-    #[pyo3(signature = (spaces, aux, eps, operator="coulomb", omega=None, r0=None))]
+    #[pyo3(signature = (spaces, aux, eps, operator="coulomb", omega=None, r0=None, switch_ratio=1.0))]
     fn from_operator(
-        py: Python<'_>,
         spaces: &Bound<'_, PyLocalizedSpaces>,
         aux: &PyBasisSet,
         eps: f64,
         operator: &str,
         omega: Option<f64>,
         r0: Option<f64>,
+        switch_ratio: f64,
     ) -> PyResult<Self> {
         let _pool = crate::memory_scope::enter(None);
-        let sp = spaces.get();
+        let (py, sp) = (spaces.py(), spaces.get());
         let b = sp.dressed(py, aux, (operator, omega, r0), None)?;
-        let (f_oo, f_vv) = (sp.sp.f_oo.clone(), (*sp.sp.f_vv).clone());
-        py.detach(|| PairSystem::from_factor(b.view(), f_oo, f_vv, eps, None))
+        let cut = cutoff(eps, switch_ratio);
+        py.detach(|| PairSystem::from_spaces(b.view(), &sp.sp, cut, None))
             .map(Self::wrap)
             .map_err(pair_err)
     }

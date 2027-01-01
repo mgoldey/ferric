@@ -855,7 +855,7 @@ mod tests {
             w_transform: vec![0.0, 0.0],
         };
         // 1e-7 GiB ≈ 107 bytes; even this tiny synthetic tensor set exceeds it.
-        std::env::set_var("FERRIC_MEM_BUDGET_GB", "0.0000001");
+        unsafe { std::env::set_var("FERRIC_MEM_BUDGET_GB", "0.0000001") };
         let res = ao_rpa_correlation_energy_minimax(
             &eri3,
             &v_inv_sqrt,
@@ -865,7 +865,7 @@ mod tests {
             &eps_vir,
             &joint,
         );
-        std::env::remove_var("FERRIC_MEM_BUDGET_GB");
+        unsafe { std::env::remove_var("FERRIC_MEM_BUDGET_GB") };
         let err = res.unwrap_err();
         let msg = err.to_string();
         assert!(

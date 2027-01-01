@@ -265,13 +265,17 @@ const UHF_INCREMENTAL_KEY: &str = "FERRIC_SCF_UHF_INCREMENTAL";
 fn with_env<T>(key: &str, value: Option<&str>, f: impl FnOnce() -> T) -> T {
     let prev = std::env::var(key).ok();
     match value {
-        Some(v) => std::env::set_var(key, v),
-        None => std::env::remove_var(key),
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        Some(v) => unsafe { std::env::set_var(key, v) },
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        None => unsafe { std::env::remove_var(key) },
     }
     let out = f();
     match prev {
-        Some(v) => std::env::set_var(key, v),
-        None => std::env::remove_var(key),
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        Some(v) => unsafe { std::env::set_var(key, v) },
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        None => unsafe { std::env::remove_var(key) },
     }
     out
 }

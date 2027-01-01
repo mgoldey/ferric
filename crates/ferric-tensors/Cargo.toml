@@ -2,8 +2,10 @@
 name = "ferric-tensors"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "Dense tensors, contractions and tensor storage for ferric"
+exclude = ["/tests"]
+readme.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
@@ -24,9 +26,9 @@ log = "0.4"
 tempfile = "3"
 bytemuck = "1"
 libc = "0.2"
-ferric-core = { path = "../ferric-core" }
-ferric-tensor-macro = { path = "../ferric-tensor-macro" }
-ferric-einsum-spec = { path = "../ferric-einsum-spec" }
+ferric-core = { workspace = true }
+ferric-tensor-macro = { workspace = true }
+ferric-einsum-spec = { workspace = true }
 
 [features]
 gpu = ["ferric-core/gpu"]

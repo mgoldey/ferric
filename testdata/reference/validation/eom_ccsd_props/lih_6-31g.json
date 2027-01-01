@@ -1,0 +1,100 @@
+{
+  "system": "lih",
+  "basis": "6-31g",
+  "aux_basis": "cc-pvdz-ri",
+  "charge": 0,
+  "frozen_core": 0,
+  "ccsd": {
+    "e_corr": -0.019030396999686113
+  },
+  "ground_state_dipole": [
+    8.129684111982399e-15,
+    2.8839158783033417e-15,
+    -2.167901041330455
+  ],
+  "ground_state_dipole_finite_field_error": 1.874241206678562e-09,
+  "moment_source": "determinant space",
+  "groups": [
+    {
+      "omega": 0.12064632871393677,
+      "degeneracy": 1,
+      "moment_products": [
+        -2.2564546018554464e-31,
+        3.8934392420792946e-29,
+        1.1267934668401205
+      ],
+      "oscillator_strength": 0.09062899666207305
+    },
+    {
+      "omega": 0.15866764271072906,
+      "degeneracy": 2,
+      "moment_products": [
+        2.5349683657552244,
+        2.534968365755222,
+        3.7301348845866925e-29
+      ],
+      "oscillator_strength": 0.5362899399208674
+    },
+    {
+      "omega": 0.25880869129514167,
+      "degeneracy": 1,
+      "moment_products": [
+        -2.045376704388354e-30,
+        -6.3526970481835e-30,
+        0.12087241826645388
+      ],
+      "oscillator_strength": 0.020855221590146602
+    },
+    {
+      "omega": 0.2962237355796421,
+      "degeneracy": 2,
+      "moment_products": [
+        0.00876190153698446,
+        0.008761901536985084,
+        -1.4355047034950192e-29
+      ],
+      "oscillator_strength": 0.003460644272088849
+    }
+  ],
+  "provenance": {
+    "code": "PySCF + numpy",
+    "version": "2.13.1",
+    "keywords": {
+      "reference": "scf.RHF, exact 4-index J/K",
+      "correlation_integrals": "DF, B = L^-1 (P|mn) as gen_cc.py",
+      "fock": "diag(RHF mo_energy)",
+      "moments": "determinant space",
+      "dipole": "cc.CCSD solve_lambda + make_rdm1, finite field"
+    },
+    "grid": "none",
+    "aux_basis": "cc-pvdz-ri",
+    "frozen_core": 0,
+    "scf_convergence": 1e-12,
+    "stability": null,
+    "basis": "6-31g",
+    "basis_json": "crates/ferric-core/src/basis/bundled/6-31g.json",
+    "basis_sha256": "0c5f3f03df3efd000bf8750687caa1c2a6e777015d5c35b5e45aba794249bff8",
+    "ecp_json": "none",
+    "ecp_sha256": "none",
+    "geometry_xyz": "testdata/molecules/validation/lih.xyz",
+    "geometry_xyz_sha256": "5a49e24c6e2d4c1d7d10d0915321276dfa62c73f98c332570cbe34d4bed2ff35",
+    "geometry_bohr": [
+      [
+        "Li",
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        "H",
+        0.0,
+        0.0,
+        3.0235617993040993
+      ]
+    ],
+    "bohr_in_angstrom": 0.52917721092,
+    "generator": "scripts/validation/gen_eom_ccsd_props.py",
+    "git_head": "95fecec6b0f98b032ce6f49fd96494c06dfdb388",
+    "generated_utc": "2026-12-31T23:18:54+00:00"
+  }
+}

@@ -333,7 +333,7 @@ pub fn free_bytes_at(path: &std::path::Path) -> Option<u64> {
 pub fn free_bytes_at(path: &std::path::Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetDiskFreeSpaceExW(
             directory: *const u16,
             free_to_caller: *mut u64,

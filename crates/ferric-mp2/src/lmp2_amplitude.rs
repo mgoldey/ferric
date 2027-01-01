@@ -76,8 +76,10 @@ use std::sync::Arc;
 
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
+use ferric_core::exec::WorkerWidth;
 use ferric_core::linalg::{eigh_dc, eigvalsh_dc, max_or_nan, Uplo};
 use ferric_core::lowdin::lowdin_orthonormalize;
+use ferric_core::memory::pool::{count_global, try_reserve_global, Reservation};
 use ferric_core::memory::trace;
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::retained_mos;
@@ -2602,7 +2604,7 @@ pub fn hylleraas_energy_and_residual(
                 .iter()
                 .zip(a.iter())
                 .zip(&pb.pat)
-                .filter(|(_, &k)| k)
+                .filter(|&(_, &k)| k)
                 .map(|((j, av), _)| (j + av) * (j + av))
                 .sum::<f64>()
                 * rg.weight(p)
@@ -2623,7 +2625,7 @@ pub fn pattern_rhs_norm(rg: &Ragged) -> f64 {
             pb.j_blk
                 .iter()
                 .zip(&pb.pat)
-                .filter(|(_, &k)| k)
+                .filter(|&(_, &k)| k)
                 .map(|(j, _)| j * j)
                 .sum::<f64>()
                 * rg.weight(p)
@@ -2990,10 +2992,20 @@ pub fn whiten_b(
     b: &Array2<f64>,
     op: Operator,
 ) -> Result<Array2<f64>, FerricError> {
+    whiten_owned(v2c, b.into(), op)
+}
+
+/// [`whiten_b`] of a factor that need not outlive it: an owned one is
+/// overwritten by the triangular solve instead of copied.
+pub(crate) fn whiten_owned(
+    v2c: &Array2<f64>,
+    b: ndarray::CowArray<'_, f64, ndarray::Ix2>,
+    op: Operator,
+) -> Result<Array2<f64>, FerricError> {
     use ferric_integrals::operator::OperatorKind;
     match op.kind {
-        OperatorKind::ErfCoulomb | OperatorKind::Terf => Ok(metric_inverse_sqrt(v2c, op)?.dot(b)),
-        _ => ferric_mo::metric::cholesky_whiten(v2c, b.clone()),
+        OperatorKind::ErfCoulomb | OperatorKind::Terf => Ok(metric_inverse_sqrt(v2c, op)?.dot(&b)),
+        _ => ferric_mo::metric::cholesky_whiten(v2c, b.into_owned()),
     }
 }
 
@@ -3249,7 +3261,7 @@ fn screened_subset_blocks(
 /// wide product (`nv × width·nv`): at most 32 partners (task balance) and
 /// ~32 MB. A function of `nv` only, so the task list never depends on the
 /// thread count.
-fn gram_partner_block(nv: usize) -> usize {
+pub fn gram_partner_block(nv: usize) -> usize {
     const WIDE_GRAM_BYTES: usize = 32 << 20;
     (WIDE_GRAM_BYTES / (8 * nv * nv).max(1)).clamp(1, 32)
 }
@@ -3267,6 +3279,75 @@ pub(crate) fn gram_tasks(unique: &[(usize, usize)], nv: usize) -> Vec<&[(usize, 
         start += len;
     }
     tasks
+}
+
+/// `f` of every task of [`gram_tasks`], in order, with the charge of what it
+/// made (`bytes` of each result). A worker holds the columns of its task's
+/// partners in a factor of `rows` rows and `squares` products over all virtuals;
+/// as many run as the memory left holds beside the results, each with its own
+/// charge. `most_made` bounds the bytes of a task's results before it runs. How
+/// many run changes no bit: a task does not see the others.
+pub(crate) fn gram_tiles<'t, T: Send>(
+    tasks: &[&'t [(usize, usize)]],
+    shape: (usize, usize, usize),
+    (bytes, most_made): (
+        impl Fn(&T) -> usize + Sync,
+        impl Fn(&[(usize, usize)]) -> usize + Sync,
+    ),
+    f: impl Fn(&'t [(usize, usize)]) -> Vec<T> + Sync + Send,
+) -> Vec<(Vec<T>, Reservation)> {
+    use rayon::prelude::*;
+    let free = WorkerWidth::beside_live(0, 0, None).budget_bytes;
+    let most_made: Vec<usize> = tasks.par_iter().map(|t| most_made(t)).collect();
+    gram_tiles_within(free, (tasks, most_made.as_slice()), shape, bytes, f)
+}
+
+/// [`gram_tiles`] with `free` bytes for the results and the workers, in rounds of
+/// [`gram_round`]: what a round made is taken off `free` at its true size.
+fn gram_tiles_within<'t, T: Send>(
+    free: usize,
+    (tasks, most_made): (&[&'t [(usize, usize)]], &[usize]),
+    (nv, rows, squares): (usize, usize, usize),
+    bytes: impl Fn(&T) -> usize + Sync,
+    f: impl Fn(&'t [(usize, usize)]) -> Vec<T> + Sync + Send,
+) -> Vec<(Vec<T>, Reservation)> {
+    const WHAT: &str = "wide products of the pair integrals";
+    let scratch = |blk: &[(usize, usize)]| 8 * blk.len() * nv * (rows + squares * nv);
+    let most = tasks.iter().map(|t| scratch(t)).max().unwrap_or(0);
+    let held = |made: &Vec<T>| made.iter().map(&bytes).sum::<usize>();
+    let mut left = free;
+    let mut out: Vec<(Vec<T>, Reservation)> = Vec::with_capacity(tasks.len());
+    while out.len() < tasks.len() {
+        let done = out.len();
+        let (n, width) = gram_round(&most_made[done..], most, left);
+        let mut round: Vec<Option<(Vec<T>, Reservation)>> = (0..n).map(|_| None).collect();
+        let jobs = tasks[done..done + n].iter().zip(&mut round).collect();
+        width.for_each_tile(WHAT, jobs, |(blk, out)| {
+            let _worker = try_reserve_global(WHAT, scratch(blk));
+            let made = f(blk);
+            let charge = count_global("pair blocks", held(&made));
+            *out = Some((made, charge));
+        });
+        out.extend(round.into_iter().map(|o| o.expect("every task ran")));
+        let made: usize = out[done..].iter().map(|(made, _)| held(made)).sum();
+        left = left.saturating_sub(made);
+    }
+    out
+}
+
+/// How many of the next tasks run before the memory is counted again, and at what
+/// width: the results of a round take at most half of the `left` bytes by their
+/// bound `most_made`, the workers the rest. At least one task and one worker.
+fn gram_round(most_made: &[usize], per_worker: usize, left: usize) -> (usize, WorkerWidth) {
+    let (mut n, mut held) = (0, 0usize);
+    for &m in most_made {
+        let with = held.saturating_add(m);
+        if n > 0 && with > left / 2 {
+            break;
+        }
+        (n, held) = (n + 1, with);
+    }
+    (n, WorkerWidth::beside(per_worker, held, left))
 }
 
 /// Whether [`with_pair_grams`] forms the whole square of a pair with the
@@ -3543,12 +3624,13 @@ pub fn assemble_ragged_direct_aux(
 
 /// The Eq-8 ragged system of a caller-supplied dressed factor `b`
 /// `(rows, no·nv)`, `(ia|jb) = Σ_P b[P, i·nv+a] b[P, j·nv+b]`, with the
-/// localized Fock blocks `(f_oo, f_vv)`: [`assemble_ragged_direct`] after its
-/// whitening, with every pair a candidate.
+/// localized Fock blocks `(f_oo, f_vv)` and the hard virtuals `near` that share a
+/// smooth cutoff: [`assemble_ragged_direct`] after its whitening, with every pair
+/// a candidate.
 pub fn assemble_ragged_on_factor(
     b: ArrayView2<'_, f64>,
-    (f_oo, f_vv): (&Array2<f64>, &Arc<Array2<f64>>),
-    eps: f64,
+    (f_oo, f_vv, near): (&Array2<f64>, &Arc<Array2<f64>>, &NearLevels),
+    cutoff: impl Into<Cutoff>,
 ) -> Result<Ragged, FerricError> {
     let ov = f_oo.nrows() * f_vv.nrows();
     if b.ncols() != ov {
@@ -3559,9 +3641,9 @@ pub fn assemble_ragged_on_factor(
     }
     assemble_pairs(
         (Some(b), None),
-        (f_oo, f_vv, &NearLevels::default()),
+        (f_oo, f_vv, near),
         None,
-        (eps.into(), 1.0),
+        (cutoff.into(), 1.0),
         None,
         None,
     )
@@ -3708,24 +3790,34 @@ fn assemble_pairs(
     let cands_of = |i: usize, j: usize| near.close(bounds.candidates(i, j));
     use rayon::prelude::*;
     let t_pairs = ferric_core::timing::Stage::start("lmp2:pair blocks");
+    // the charge of the blocks, until their owner charges the system
+    let mut block_charges = Vec::new();
     let per_pair: Vec<PairOut> = match (&btilde, &n_block, tail_budget) {
         // Every pair reads all of B̃, through the wide products of
         // `with_pair_grams`; collected in `unique` order.
         (Some(bt), None, _) => {
-            let per_task: Vec<Vec<PairOut>> = gram_tasks(&unique, nv)
-                .par_iter()
-                .map(|blk| {
-                    let cands: Vec<Vec<usize>> = blk.iter().map(|&(i, j)| cands_of(i, j)).collect();
-                    let b = bt.view();
-                    with_pair_grams(b, blk, &cands, nv, scale, dressed, |ij, cand, gram, occ| {
-                        if cand.is_empty() {
-                            return (Vec::new(), 0);
-                        }
-                        (pair_blocks_of(ij, cand, gram, occ, &ctx), bt.nrows())
-                    })
+            let tasks = gram_tasks(&unique, nv);
+            let shape = (nv, bt.nrows(), 1 + usize::from(dressed.is_some()));
+            let held = |out: &PairOut| out.0.iter().map(PairBlock::heap_bytes).sum();
+            let most_held = |blk: &[(usize, usize)]| -> usize {
+                let of = |&(i, j): &(usize, usize)| {
+                    PairBlock::most_heap_bytes(cands_of(i, j).len(), nv, cut.is_smooth())
+                };
+                blk.iter().map(of).sum()
+            };
+            let per_task = gram_tiles(&tasks, shape, (held, most_held), |blk| {
+                let cands: Vec<Vec<usize>> = blk.iter().map(|&(i, j)| cands_of(i, j)).collect();
+                let b = bt.view();
+                with_pair_grams(b, blk, &cands, nv, scale, dressed, |ij, cand, gram, occ| {
+                    if cand.is_empty() {
+                        return (Vec::new(), 0);
+                    }
+                    (pair_blocks_of(ij, cand, gram, occ, &ctx), bt.nrows())
                 })
-                .collect();
-            per_task.into_iter().flatten().collect()
+            });
+            let (made, charges): (Vec<_>, Vec<_>) = per_task.into_iter().unzip();
+            block_charges = charges;
+            made.into_iter().flatten().collect()
         }
         // ε-linked aux truncation: each pair reads its own aux rows.
         (Some(bt), Some(nb), Some(budget)) => unique
@@ -3755,6 +3847,7 @@ fn assemble_pairs(
     t_pairs.end();
     let (pairs, aux_dom_mean, aux_dom_max) = joined_pairs(per_pair);
     let rg = Ragged::from_pairs(pairs, Arc::clone(f_vv));
+    drop(block_charges);
     Ok((rg, aux_dom_mean, aux_dom_max))
 }
 
@@ -3901,6 +3994,9 @@ pub fn amplitude_lmp2_from_basis(
         cfg.aux_tail_frac,
         cfg.fock_screen,
     )?;
+    let budget = eri3_budget_bytes(cfg.eri3_budget_bytes);
+    let beside = std::mem::size_of::<f64>() * (lb.b_flat.len() + lb.v2c.len());
+    crate::ragged::note_solve_over_budget("lmp2_amplitude", &rg, cfg.cg_max_iter, beside, budget);
     let t_assembly_s = t0.elapsed().as_secs_f64();
 
     // canonical reference on the same (mol, basis, aux, op, frozen core) —
@@ -4314,6 +4410,79 @@ mod tests {
                 let off = (&x - &want).iter().fold(0.0f64, |m, d| m.max(d.abs()));
                 assert!(off < 1e-12, "{ij:?}: {off:.1e}");
             }
+        }
+    }
+
+    /// The results that stay and the scratch of the running workers never take more
+    /// than the free memory together, on a pool wider than that memory holds. With
+    /// less than one worker needs, every task still runs, one at a time.
+    #[test]
+    fn gram_tiles_leave_room_for_what_they_made() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let pairs: Vec<(usize, usize)> = (0..32).map(|j| (0, j)).collect();
+        let tasks: Vec<&[(usize, usize)]> = pairs.chunks(1).collect();
+        // 8 * 2 * (6 + 2) bytes of scratch, a quarter of it made
+        let (shape, scratch, made) = ((2, 6, 1), 128, 32);
+        let most_made = vec![made; tasks.len()];
+        let run = |free: usize| {
+            let (live, held) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let (peak, widest) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let out = gram_tiles_within(
+                free,
+                (tasks.as_slice(), most_made.as_slice()),
+                shape,
+                |_: &usize| made,
+                |blk| {
+                    let running = live.fetch_add(1, SeqCst) + 1;
+                    widest.fetch_max(running, SeqCst);
+                    peak.fetch_max(running * scratch + held.load(SeqCst), SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    held.fetch_add(made, SeqCst);
+                    live.fetch_sub(1, SeqCst);
+                    vec![blk[0].1]
+                },
+            );
+            let got: Vec<usize> = out.into_iter().flat_map(|(made, _)| made).collect();
+            assert_eq!(got, (0..32).collect::<Vec<_>>());
+            (peak.into_inner(), widest.into_inner())
+        };
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(8)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            for workers in [1, 2, 4] {
+                let free = tasks.len() * made + workers * scratch;
+                let (peak, _) = run(free);
+                assert!(peak <= free, "{workers}: {peak} > {free}");
+            }
+            assert_eq!(run(0).1, 1);
+        });
+        // ample memory: one round of everything
+        let (n, width) = gram_round(&[made; 32], scratch, 1 << 20);
+        assert_eq!(n, 32);
+        assert!(width.width > 1000);
+    }
+
+    /// The bound that sizes a round covers the block made from the candidates, with
+    /// every element kept and, under a smooth cutoff, every element shifted.
+    #[test]
+    fn the_bytes_of_a_block_are_within_the_bound_of_its_candidates() {
+        let (nv, cand) = (9, [0usize, 2, 3, 7]);
+        let (fo, fv) = ([-1.0, -0.5], vec![0.5; 9]);
+        let f_vv = Array2::from_diag(&ndarray::Array1::from(fv.clone()));
+        // 0.7 of eps: in the switch of width 2
+        let g = Array2::from_elem((4, 4), 0.7e-3);
+        for (eps, ratio, shifted) in [(1e-3, 2.0, 10), (0.0, 1.0, 0)] {
+            let cut = Cutoff { eps, ratio };
+            let near = NearLevels::default();
+            let blocks =
+                pair_blocks_screened(0, 1, &g, &cand, nv, &f_vv, &fo, &fv, cut, None, &near, None);
+            assert_eq!(blocks.len(), 1);
+            assert_eq!(blocks[0].denom.shift.len(), shifted);
+            assert_eq!(blocks[0].da.len(), 4);
+            let most = PairBlock::most_heap_bytes(4, nv, cut.is_smooth());
+            assert_eq!(blocks[0].heap_bytes(), most);
         }
     }
 

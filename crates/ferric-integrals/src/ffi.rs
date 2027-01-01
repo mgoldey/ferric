@@ -56,7 +56,7 @@ pub struct CAtom {
     pub z: c_double,
 }
 
-extern "C" {
+unsafe extern "C" {
     /// Reference-counted `libint2::initialize()`: the first call initializes
     /// libint2, later calls only increment the count. Must run before any engine
     /// is created.

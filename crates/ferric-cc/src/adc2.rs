@@ -571,7 +571,7 @@ impl Adc2Operator {
     }
 
     /// The bands `(first, width)` of the first occupied index.
-    fn bands(&self) -> impl Iterator<Item = (usize, usize)> + 'static {
+    fn bands(&self) -> impl Iterator<Item = (usize, usize)> + 'static + use<> {
         let (no, band) = (self.no, self.band.max(1));
         (0..no).step_by(band).map(move |i0| (i0, band.min(no - i0)))
     }

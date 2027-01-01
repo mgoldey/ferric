@@ -3674,6 +3674,60 @@ pub fn assemble_boo_direct(
     })
 }
 
+/// `(P|ab)` for the aux shells of `slab` (functions `p_funcs`) over the AO
+/// shells `u_shells`, as `t[P, a, b]` on the compact AO axis `u_pos` of `nuf`
+/// functions.
+fn eri3_slab(
+    eng: &mut Engine,
+    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+    slab: &[usize],
+    p_funcs: &[usize],
+    (u_shells, u_pos, nuf): (&[usize], &[usize], usize),
+) -> Array3<f64> {
+    let (dims_obs, offs_obs) = (obs.shell_dims(), obs.shell_offsets());
+    let (dims_df, offs_df) = (dfbs.shell_dims(), dfbs.shell_offsets());
+    let mut p_local = vec![usize::MAX; dfbs.nbasis()];
+    for (k, &f) in p_funcs.iter().enumerate() {
+        p_local[f] = k;
+    }
+    let mut t_slab = Array3::<f64>::zeros((p_funcs.len(), nuf, nuf));
+    for &sp in slab {
+        for (ux, &ua) in u_shells.iter().enumerate() {
+            for &ub in &u_shells[..=ux] {
+                let Some(block) = eng.compute_eri3(obs, dfbs, sp, ua, ub) else {
+                    continue;
+                };
+                let shells = [
+                    (offs_df[sp], dims_df[sp]),
+                    (offs_obs[ua], dims_obs[ua]),
+                    (offs_obs[ub], dims_obs[ub]),
+                ];
+                scatter_eri3_block(&mut t_slab, block, &p_local, u_pos, shells);
+            }
+        }
+    }
+    t_slab
+}
+
+/// One `(P|ab)` shell block into the slab `t_slab[P, a, b]`, both orders of
+/// the AO pair. `shells` is `(first function, size)` of P, a and b.
+fn scatter_eri3_block(
+    t_slab: &mut Array3<f64>,
+    block: &[f64],
+    p_local: &[usize],
+    u_pos: &[usize],
+    shells: [(usize, usize); 3],
+) {
+    let [(p0, np), (a0, n1), (b0, n2)] = shells;
+    let values = block.iter().take(np * n1 * n2);
+    for (k, &val) in values.enumerate() {
+        let pl = p_local[p0 + k / (n1 * n2)];
+        let (ga, gb) = (a0 + (k / n2) % n1, b0 + k % n2);
+        t_slab[(pl, u_pos[ga], u_pos[gb])] = val;
+        t_slab[(pl, u_pos[gb], u_pos[ga])] = val;
+    }
+}
+
 /// The whitened `B_oo` behind [`assemble_boo_direct`], `(naux, columns)`, and
 /// the column of each ordered `(i, k)` at `i·no + k` (`usize::MAX` for a column
 /// the pair gate drops). `(ik|jl)` is the product of two columns.
@@ -3704,7 +3758,6 @@ pub fn whitened_boo_direct(
     let dims_obs = obs.shell_dims();
     let offs_obs = obs.shell_offsets();
     let dims_df = dfbs.shell_dims();
-    let offs_df = dfbs.shell_offsets();
     // support-masked occupied coefficients on the compact AO axis
     let mut c_m = Array2::<f64>::zeros((nuf, no));
     for (i, supp) in occ_supp.iter().enumerate() {
@@ -3738,32 +3791,13 @@ pub fn whitened_boo_direct(
         }
         let slab: Vec<usize> = (slab_start..slab_end).collect();
         let p_funcs = shell_funcs(dfbs, &slab);
-        let mut p_local = vec![usize::MAX; naux];
-        for (k, &f) in p_funcs.iter().enumerate() {
-            p_local[f] = k;
-        }
-        let mut t_slab = Array3::<f64>::zeros((p_funcs.len(), nuf, nuf));
-        for &sp in &slab {
-            for (ux, &ua) in u_shells.iter().enumerate() {
-                for &ub in &u_shells[..=ux] {
-                    if let Some(block) = eng.compute_eri3(obs, dfbs, sp, ua, ub) {
-                        let (n1, n2) = (dims_obs[ua], dims_obs[ub]);
-                        for p in 0..dims_df[sp] {
-                            let pl = p_local[offs_df[sp] + p];
-                            for fa in 0..n1 {
-                                let ga = offs_obs[ua] + fa;
-                                for fb in 0..n2 {
-                                    let gb = offs_obs[ub] + fb;
-                                    let val = block[(p * n1 + fa) * n2 + fb];
-                                    t_slab[(pl, u_pos[ga], u_pos[gb])] = val;
-                                    t_slab[(pl, u_pos[gb], u_pos[ga])] = val;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let t_slab = eri3_slab(
+            &mut eng,
+            (obs, dfbs),
+            &slab,
+            &p_funcs,
+            (&u_shells, &u_pos, nuf),
+        );
         boo_transform_slab(&mut boo, &t_slab, &p_funcs, &c_m, &cols);
         slab_start = slab_end;
     }

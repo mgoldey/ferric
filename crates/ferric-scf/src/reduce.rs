@@ -1274,7 +1274,8 @@ mod tests {
     #[test]
     fn resolve_band_bytes_caps_by_quarter_budget_env_wins() {
         // No env override: min(512 MiB default, budget/4).
-        std::env::remove_var("FERRIC_REDUCE_BAND_BYTES");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_REDUCE_BAND_BYTES") };
         let gib = 1024 * 1024 * 1024;
         // Large budget → the 512 MiB default is the binding cap.
         assert_eq!(resolve_band_bytes(4 * gib), DEFAULT_BAND_BYTES);
@@ -1286,8 +1287,10 @@ mod tests {
         // Explicit env override wins verbatim over both. (Env is process-global;
         // a transient value here can only alter another test's band width, which
         // never changes results — see the band_width doc.)
-        std::env::set_var("FERRIC_REDUCE_BAND_BYTES", "12345");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::set_var("FERRIC_REDUCE_BAND_BYTES", "12345") };
         assert_eq!(resolve_band_bytes(gib), 12345);
-        std::env::remove_var("FERRIC_REDUCE_BAND_BYTES");
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var("FERRIC_REDUCE_BAND_BYTES") };
     }
 }

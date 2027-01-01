@@ -29,21 +29,29 @@ fn add(n: usize) {
 // SAFETY: forwards every call to `System` unchanged and only keeps counters.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        add(l.size());
-        System.alloc(l)
+        unsafe {
+            add(l.size());
+            System.alloc(l)
+        }
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-        add(l.size());
-        System.alloc_zeroed(l)
+        unsafe {
+            add(l.size());
+            System.alloc_zeroed(l)
+        }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        LIVE.fetch_sub(l.size(), Relaxed);
-        System.dealloc(p, l)
+        unsafe {
+            LIVE.fetch_sub(l.size(), Relaxed);
+            System.dealloc(p, l)
+        }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        add(n);
-        LIVE.fetch_sub(l.size(), Relaxed);
-        System.realloc(p, l, n)
+        unsafe {
+            add(n);
+            LIVE.fetch_sub(l.size(), Relaxed);
+            System.realloc(p, l, n)
+        }
     }
 }
 

@@ -2,7 +2,7 @@
 name = "ferric-benchmarks"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 description = "Benchmark and research harnesses for ferric; not published"
 repository.workspace = true
 homepage.workspace = true
@@ -22,15 +22,15 @@ workspace = true
 # harnesses never recompile with (or tangle into) the library crates.
 
 [dependencies]
-ferric-core = { path = "../../crates/ferric-core" }
-ferric-integrals = { path = "../../crates/ferric-integrals" }
-ferric-scf = { path = "../../crates/ferric-scf" }
-ferric-dft = { path = "../../crates/ferric-dft" }
-ferric-mo = { path = "../../crates/ferric-mo" }
-ferric-mp2 = { path = "../../crates/ferric-mp2" }
-ferric-rpa = { path = "../../crates/ferric-rpa" }
-ferric-tensors = { path = "../../crates/ferric-tensors" }
-ferric-quadrature = { path = "../../crates/ferric-quadrature" }
+ferric-core = { workspace = true }
+ferric-integrals = { workspace = true }
+ferric-scf = { workspace = true }
+ferric-dft = { workspace = true }
+ferric-mo = { workspace = true }
+ferric-mp2 = { workspace = true }
+ferric-rpa = { workspace = true }
+ferric-tensors = { workspace = true }
+ferric-quadrature = { workspace = true }
 ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
 lapack-sys = { workspace = true }

@@ -2,7 +2,7 @@
 name = "ferric-testkit"
 version = "0.1.0"
 license.workspace = true
-edition = "2021"
+edition.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation.workspace = true
@@ -21,7 +21,7 @@ workspace = true
 # crates below them cannot). Never add it under
 # [dependencies]: scripts/check_testkit_dev_only.py enforces that.
 [dependencies]
-ferric-core = { path = "../ferric-core" }
-ferric-tensors = { path = "../ferric-tensors" }
+ferric-core = { workspace = true }
+ferric-tensors = { workspace = true }
 ndarray = { workspace = true }
 serde_json = { workspace = true }

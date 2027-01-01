@@ -2113,7 +2113,7 @@ impl AoEvalPlan {
                     .iter()
                     .zip(sh.coefficients)
                     .enumerate()
-                    .filter(|(_, (_, &c))| c != 0.0)
+                    .filter(|&(_, (_, &c))| c != 0.0)
                     .map(|(p, (&a, &c))| PrimTerm::new(p, a, c, sh.l))
                     .collect();
                 let nfunc = num_functions(sh.l, sh.pure);

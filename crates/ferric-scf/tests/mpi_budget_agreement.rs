@@ -73,7 +73,8 @@ fn mpi_budget_agreement_the_hessian_ri_j_precision_is_one_choice_on_every_rank()
     // every rank, and the detected figure this test shortens is never read.
     // `--test-threads=1` under mpirun makes the process-wide change safe.
     for var in [ENV_UNIFIED, ENV_LEGACY_OOC, ENV_LEGACY_ERI3] {
-        std::env::remove_var(var);
+        // SAFETY: one test per process under nextest, which is how CI runs them.
+        unsafe { std::env::remove_var(var) };
     }
     let world = ParallelContext::default();
     let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
