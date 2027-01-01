@@ -7884,7 +7884,7 @@ fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
     }
     let rpa_cert = ferric_core::certificate::with_anchor_envelope(
         ferric_rpa::certificate::rpa_certificate(kind, scf_cert, aux_name, &rpa_cfg, &rpa_result),
-        label,
+        ferric_rpa::certificate::rpa_anchor_name(ferric_rpa::certificate::rpa_kind_of(&rpa_result)),
         mol,
         bs,
         Some(&aux_bs),
