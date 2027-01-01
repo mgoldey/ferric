@@ -1789,6 +1789,10 @@ pub struct LocalCfg {
     /// occupied localization (finite, >= 0). Default
     /// [`ferric_mo::boys::LAMBDA_BOYS_DEFAULT`]; 0 = plain Boys.
     pub lambda_boys: Option<f64>,
+    /// Every local kind: the occupied localization, one of
+    /// [`ferric_mo::localize::OccupiedScheme::NAMES`]. Default `"boys"`;
+    /// `lambda_boys` belongs to Boys and defaults to 0 with any other.
+    pub localization: Option<String>,
     /// `kind = "rimp2"` / `"att-rimp2"` only: the stopping rule of the
     /// local-MP2 PCG
     /// (`ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config::cg_energy_target`):
@@ -1945,6 +1949,8 @@ pub struct LocalModel {
     pub virtual_space: ferric_mp2::vvhv_local::VirtualSpace,
     /// `[local] lambda_boys`, default applied. Every local kind reads it.
     pub lambda_boys: f64,
+    /// `[local] localization`, default applied. Every local kind reads it.
+    pub localization: ferric_mo::localize::OccupiedScheme,
     /// `[local] fock_screen`: the Fock-propagated mask screen's κ, on both
     /// the in-core and the integral-direct path. `Some(
     /// ferric_mp2::lmp2_amplitude::FOCK_SCREEN_KAPPA_DEFAULT)` by default,
@@ -1988,6 +1994,7 @@ impl LocalModel {
             fock_screen: self.fock_screen,
             virtual_space: self.virtual_space.clone(),
             lambda_boys: self.lambda_boys,
+            localization: self.localization,
             cg_energy_target: self.cg_energy_target,
             ..ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config::production(
                 self.eps[0],
@@ -2113,6 +2120,34 @@ impl LocalCfg {
         }
     }
 
+    /// `[local] localization` with `lambda_boys` and `fock_screen`, defaults
+    /// applied. `lambda_boys` is a Boys setting: with another scheme it
+    /// defaults to 0 and any other value is refused.
+    fn occupied_settings(
+        &self,
+        eps: f64,
+    ) -> Result<(ferric_mo::localize::OccupiedScheme, f64, Option<f64>), String> {
+        use ferric_mo::localize::OccupiedScheme;
+        let localization = self
+            .localization
+            .as_deref()
+            .map_or(Ok(Default::default()), |s| {
+                OccupiedScheme::parse(s).map_err(|e| format!("[local] {e}"))
+            })?;
+        let (lambda_boys, fock_screen) = self.model_defaults(eps);
+        if localization == OccupiedScheme::Boys {
+            return Ok((localization, lambda_boys, fock_screen));
+        }
+        match self.lambda_boys.unwrap_or(0.0) {
+            0.0 => Ok((localization, 0.0, fock_screen)),
+            lambda => Err(format!(
+                "[local] lambda_boys = {lambda} belongs to localization = \"boys\"; remove it \
+                 for {:?}",
+                localization.name()
+            )),
+        }
+    }
+
     /// `(lambda_boys, fock_screen)` with every key the user left out taken
     /// from the library's production model
     /// (`AmplitudeLmp2Config::production`, the single source of the
@@ -2225,6 +2260,7 @@ impl LocalCfg {
                 ("virtual_solve_radius", self.virtual_solve_radius.is_some()),
                 ("virtual_boys_tau", self.virtual_boys_tau.is_some()),
                 ("lambda_boys", self.lambda_boys.is_some()),
+                ("localization", self.localization.is_some()),
                 ("cg_energy_target", self.cg_energy_target.is_some()),
                 ("mask_certificate", self.mask_certificate.is_some()),
             ]
@@ -2284,7 +2320,7 @@ impl LocalCfg {
         };
         let direct = self.direct_knobs()?;
         let virtual_space = self.virtual_space()?;
-        let (lambda_boys, fock_screen) = self.model_defaults(eps[0]);
+        let (localization, lambda_boys, fock_screen) = self.occupied_settings(eps[0])?;
         ferric_mo::boys::check_lambda_boys(lambda_boys).map_err(|e| format!("[local] {e}"))?;
         let fock_on = fock_screen.is_some();
         refuse_kappa_under_fock_screen(fock_on, direct.as_ref())?;
@@ -2306,6 +2342,7 @@ impl LocalCfg {
             direct,
             virtual_space,
             lambda_boys,
+            localization,
             fock_screen,
             cg_energy_target,
             mask_certificate,
@@ -9099,6 +9136,17 @@ mod compat_guard_tests {
         );
         assert_eq!(lam(model("rimp2", "lambda_boys = 0.0\n")), 0.0);
         assert_eq!(lam(model("rimp2", "lambda_boys = 3.5\n")), 3.5);
+        // another scheme: lambda_boys is Boys' own, so unset means 0
+        let ibo = "localization = \"ibo\"\n";
+        for kind in ["rimp2", "drpa", "linlccd"] {
+            let m = model(kind, ibo).unwrap().unwrap();
+            assert_eq!(m.localization, ferric_mo::localize::OccupiedScheme::Ibo);
+            assert_eq!(m.lambda_boys, 0.0);
+        }
+        let e = model("rimp2", &format!("{ibo}lambda_boys = 3.5\n")).unwrap_err();
+        assert!(e.contains("lambda_boys") && e.contains("boys"), "{e}");
+        let e = model("rimp2", "localization = \"bogus\"\n").unwrap_err();
+        assert!(e.contains("unknown localization"), "{e}");
         for bad in ["-1.0", "nan", "inf"] {
             let e = model("rimp2", &format!("lambda_boys = {bad}\n")).unwrap_err();
             assert!(

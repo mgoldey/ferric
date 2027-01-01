@@ -4145,6 +4145,62 @@
     }
    }
   },
+  "LocalizedOrbitals": {
+   "constructor": null,
+   "members": {
+    "c_loc": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "centers": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "maximum_unconfirmed": {
+     "kind": "attribute"
+    },
+    "method": {
+     "kind": "attribute"
+    },
+    "newton_iters": {
+     "kind": "attribute"
+    },
+    "objective": {
+     "kind": "attribute"
+    },
+    "spreads": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "sweeps": {
+     "kind": "attribute"
+    },
+    "u": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    }
+   }
+  },
   "LocalizedSpaces": {
    "constructor": [
     {
@@ -4164,6 +4220,16 @@
      "default": "0.0",
      "kind": "POSITIONAL_OR_KEYWORD",
      "name": "lambda_boys"
+    },
+    {
+     "default": "'boys'",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "localization"
+    },
+    {
+     "default": "None",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "c_occ"
     }
    ],
    "members": {
@@ -10259,6 +10325,46 @@
     "name": "strict"
    }
   ],
+  "intrinsic_atomic_orbitals": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis_set"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "c_occ"
+   }
+  ],
+  "jacobi_localize": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "operators"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "weights"
+   },
+   {
+    "default": "2",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "power"
+   },
+   {
+    "default": "500",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "max_sweeps"
+   },
+   {
+    "default": "1e-08",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "angle_tol"
+   }
+  ],
   "ladder_block_elems": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -10430,6 +10536,29 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "window"
+   }
+  ],
+  "localize": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis_set"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "c_orbs"
+   },
+   {
+    "default": "'boys'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "method"
+   },
+   {
+    "kind": "VAR_KEYWORD",
+    "name": "options"
    }
   ],
   "lowdin_charges": [
@@ -13190,6 +13319,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "lambda_boys"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "localization"
    }
   ],
   "run_drpa_distributed": [
@@ -13521,6 +13655,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "lambda_boys"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "localization"
    }
   ],
   "run_eom_ccsd": [
@@ -14701,6 +14840,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "lambda_boys"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "localization"
    }
   ],
   "run_mp2_gamma": [
@@ -15607,6 +15751,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "switch_ratio"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "localization"
    }
   ],
   "run_optimize": [
@@ -17143,6 +17292,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "exact_gate"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "localization"
    }
   ],
   "run_rks_gamma": [
@@ -21382,6 +21536,33 @@
     "name": "memory_budget_gb"
    }
   ],
+  "write_orbital_cubes": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "path_prefix"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis_set"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "c_orbs"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "indices"
+   },
+   {
+    "kind": "VAR_KEYWORD",
+    "name": "options"
+   }
+  ],
   "write_response_mode_cube": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -21977,6 +22158,80 @@
       "name": "mol"
      }
     ],
+    "orbital_labels": [
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "mol"
+     },
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "basis_set"
+     },
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "c_orbs"
+     },
+     {
+      "default": "0.1",
+      "kind": "KEYWORD_ONLY",
+      "name": "threshold"
+     }
+    ],
+    "orbital_table": [
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "mol"
+     },
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "basis_set"
+     },
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "localized"
+     }
+    ],
+    "plot_orbital_slices": [
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "paths"
+     },
+     {
+      "default": "'y'",
+      "kind": "KEYWORD_ONLY",
+      "name": "normal"
+     },
+     {
+      "default": "0.0",
+      "kind": "KEYWORD_ONLY",
+      "name": "offset"
+     },
+     {
+      "default": "None",
+      "kind": "KEYWORD_ONLY",
+      "name": "titles"
+     },
+     {
+      "default": "4",
+      "kind": "KEYWORD_ONLY",
+      "name": "columns"
+     },
+     {
+      "default": "(0.02, 0.05, 0.1, 0.2)",
+      "kind": "KEYWORD_ONLY",
+      "name": "levels"
+     },
+     {
+      "default": "('#3b6fd6', '#d64545')",
+      "kind": "KEYWORD_ONLY",
+      "name": "colors"
+     },
+     {
+      "default": "2.6",
+      "kind": "KEYWORD_ONLY",
+      "name": "panel"
+     }
+    ],
     "read_cube": [
      {
       "kind": "POSITIONAL_OR_KEYWORD",
@@ -22055,6 +22310,51 @@
       "name": "view"
      }
     ],
+    "show_orbitals": [
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "paths"
+     },
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "mol"
+     },
+     {
+      "default": "3",
+      "kind": "KEYWORD_ONLY",
+      "name": "columns"
+     },
+     {
+      "default": "0.05",
+      "kind": "KEYWORD_ONLY",
+      "name": "isovalue"
+     },
+     {
+      "default": "('#3b6fd6', '#d64545')",
+      "kind": "KEYWORD_ONLY",
+      "name": "colors"
+     },
+     {
+      "default": "0.8",
+      "kind": "KEYWORD_ONLY",
+      "name": "opacity"
+     },
+     {
+      "default": "(300, 260)",
+      "kind": "KEYWORD_ONLY",
+      "name": "cell"
+     },
+     {
+      "default": "None",
+      "kind": "KEYWORD_ONLY",
+      "name": "turn"
+     },
+     {
+      "default": "1.0",
+      "kind": "KEYWORD_ONLY",
+      "name": "zoom"
+     }
+    ],
     "show_surface_values": [
      {
       "kind": "POSITIONAL_OR_KEYWORD",
@@ -22092,6 +22392,49 @@
       "default": "None",
       "kind": "KEYWORD_ONLY",
       "name": "view"
+     }
+    ],
+    "view_orbitals": [
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "mol"
+     },
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "basis_set"
+     },
+     {
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "c_orbs"
+     },
+     {
+      "default": "None",
+      "kind": "KEYWORD_ONLY",
+      "name": "indices"
+     },
+     {
+      "default": "'3d'",
+      "kind": "KEYWORD_ONLY",
+      "name": "kind"
+     },
+     {
+      "default": "0.25",
+      "kind": "KEYWORD_ONLY",
+      "name": "spacing"
+     },
+     {
+      "default": "4.0",
+      "kind": "KEYWORD_ONLY",
+      "name": "padding"
+     },
+     {
+      "default": "None",
+      "kind": "KEYWORD_ONLY",
+      "name": "titles"
+     },
+     {
+      "kind": "VAR_KEYWORD",
+      "name": "kwargs"
      }
     ]
    }

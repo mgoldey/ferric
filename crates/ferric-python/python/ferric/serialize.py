@@ -157,6 +157,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         ),
     ),
     "BoysResult": _s("converged iterations newton_iters"),
+    "LocalizedOrbitals": _s("maximum_unconfirmed method newton_iters objective sweeps"),
     "BseResult": _s(
         (
             "certificate eps_qp iterations method nocc nonpositive_roots nvir omega "
