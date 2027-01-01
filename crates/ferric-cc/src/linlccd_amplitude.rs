@@ -968,21 +968,26 @@ pub(crate) mod memory_tests {
     /// beside a pp application too.
     #[test]
     fn the_pcg_tier_leaves_room_for_the_pp_application() {
-        let rg = small_ragged();
-        let bvv = Array2::<f64>::zeros((500, 36));
-        let pp = PpSource::GlobalWhitened { bvv_t: &bvv, nv: 6 };
-        let apply = pp.worker_bytes(&rg);
-        assert!(apply > 0);
-        let (mut lo, mut hi) = (0usize, 1usize << 30);
-        while hi - lo > 1 {
-            let mid = lo + (hi - lo) / 2;
-            match pcg_place(&rg, mid).tier {
-                Tier::Memory => hi = mid,
-                _ => lo = mid,
+        use ferric_mp2::local_memory::with_storage_policy;
+        use ferric_tensors::store::StoragePolicy;
+        // the placement is what is tested: FERRIC_STORAGE must not decide it
+        with_storage_policy(StoragePolicy::Auto, || {
+            let rg = small_ragged();
+            let bvv = Array2::<f64>::zeros((500, 36));
+            let pp = PpSource::GlobalWhitened { bvv_t: &bvv, nv: 6 };
+            let apply = pp.worker_bytes(&rg);
+            assert!(apply > 0);
+            let (mut lo, mut hi) = (0usize, 1usize << 30);
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                match pcg_place(&rg, mid).tier {
+                    Tier::Memory => hi = mid,
+                    _ => lo = mid,
+                }
             }
-        }
-        assert_ne!(solve_place(&rg, 0, &pp, hi).tier, Tier::Memory);
-        assert_eq!(solve_place(&rg, 0, &pp, hi + apply).tier, Tier::Memory);
-        assert_eq!(solve_place(&rg, 0, &PpSource::None, hi).tier, Tier::Memory);
+            assert_ne!(solve_place(&rg, 0, &pp, hi).tier, Tier::Memory);
+            assert_eq!(solve_place(&rg, 0, &pp, hi + apply).tier, Tier::Memory);
+            assert_eq!(solve_place(&rg, 0, &PpSource::None, hi).tier, Tier::Memory);
+        });
     }
 }
