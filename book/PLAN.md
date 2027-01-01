@@ -143,8 +143,8 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | Label | Section | Sources | Code | Status |
 |---|---|---|---|---|
 | `energy-functionals` | RHF, UHF and ROHF energy functionals | S `hf_energy_sympy.py`†; R rhf, uhf, rohf; D 1.1.2 | `ferric-scf/src/rhf.rs::solve_rhf`, `ferric-scf/src/uhf.rs::solve_uhf`, `ferric-scf/src/rohf.rs::solve_rohf` | ready |
-| `orthogonalization-and-guesses` | Orthogonalization and starting guesses | none | `ferric-scf/src/rhf.rs::canonical_orthogonalizer`, `ferric-scf/src/guess.rs::{hcore_guess,sad_guess,minao_projection_guess}` | edit |
-| `direct-and-incremental` | Direct and incremental J/K builds | none | `ferric-scf/src/rhf.rs::build_jk`, `ferric-scf/src/fock.rs::{JBuilder,KBuilder}`, `ferric-scf/src/direct_jk.rs::build_incremental` | ready |
+| `orthogonalization-and-guesses` | Orthogonalization and starting guesses | none | `ferric-scf/src/rhf/orthogonalizer.rs::canonical_orthogonalizer`, `ferric-scf/src/guess.rs::{hcore_guess,sad_guess,minao_projection_guess}` | edit |
+| `direct-and-incremental` | Direct and incremental J/K builds | none | `ferric-scf/src/rhf/pooled_jk.rs::build_jk`, `ferric-scf/src/fock.rs::{JBuilder,KBuilder}`, `ferric-scf/src/direct_jk.rs::build_incremental` | ready |
 | `ri-j-ri-k-split-ri-j` | RI-J, RI-K and Split-RI-J | M scf "Choosing how exchange is built"; module docs of `df_j.rs`, `df_k.rs` | `ferric-scf/src/df_j.rs::DfJ`, `ferric-scf/src/df_k.rs::DfK`, `ferric-scf/src/split_rij.rs::SplitRiJ` | ready |
 | `link-cosx-cfmm` | LinK, seminumerical exchange (COSX) and CFMM | M scf | `ferric-scf/src/link_k.rs::LinkK`, `ferric-scf/src/cosx_k.rs::CosxK`, `ferric-scf/src/cfmm.rs::CfmmJ` | ready |
 | `fock-hooks` | Fock hooks | none | `ferric-scf/src/rhf.rs::{solve_rhf_with_hook,validate_fock_hook}` | edit |
@@ -158,7 +158,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `level-shift-mom-smearing` | Level shift, MOM and smearing | none | `ferric-scf/src/mom.rs::mom_reorder`, `ferric-scf/src/smearing.rs::{fermi_dirac,solve_fermi_level}` | ready |
 | `second-order` | Second-order steps: Newton, augmented Hessian, trust region | none | `ferric-scf/src/rhf_newton.rs::{rhf_newton_step,hessian_matvec}`, `ferric-scf/src/uhf_newton.rs::uhf_newton_step`, `ferric-scf/src/rohf_newton.rs::rohf_newton_step`, `ferric-scf/src/rohf_ah.rs::rohf_ah_step`, `ferric-scf/src/trah.rs::{solve_trust_region,rhf_trah_step}`, `ferric-core/src/orbital_rotation.rs::cayley_rotation` | ready |
 | `stability` | Stability analysis | none | `ferric-scf/src/stability.rs::{rhf_internal_stability,rhf_external_stability,uhf_internal_stability}` | ready |
-| `scf-exits` | Exits, the ladder and opt-in solvers | none | `ferric-scf/src/rhf.rs::{scf_converged,veto_stalled_energy_diis,stall_detected}`, `ferric-scf/src/ladder.rs::{solve_rhf_ladder,default_ladder_from,ksdft_ladder}`, `ferric-scf/src/symmetric.rs::solve_rhf_symmetric` | edit |
+| `scf-exits` | Exits, the ladder and opt-in solvers | none | `ferric-scf/src/rhf/convergence.rs::{scf_converged,veto_stalled_energy_diis,stall_detected}`, `ferric-scf/src/ladder.rs::{solve_rhf_ladder,default_ladder_from,ksdft_ladder}`, `ferric-scf/src/symmetric.rs::solve_rhf_symmetric` | edit |
 
 ### Part IV. Density functional theory
 

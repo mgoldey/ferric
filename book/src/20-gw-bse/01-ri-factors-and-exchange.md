@@ -208,7 +208,7 @@ holds a fraction of exact exchange next to the semilocal potential. $\Sigma^x_p$
 is the full exchange, so a $v^{xc}_p$ without that fraction counts it twice.
 
 **The Fock matrix.** Closed shell, with $D = 2D^\alpha$, the SCF assembles
-(`ferric-scf/src/rhf.rs`, "F = H + J − ½ K_total")
+(`ferric-scf/src/rhf/jk.rs`, "F = H + J − ½ K_total")
 
 $$ F = h + J[D] + V^{\rm sl} - \tfrac12\big(c_{\rm sr} K^{\rm erfc}_\omega[D] + c_{\rm lr} K^{\rm erf}_\omega[D]\big), \qquad K[D]_{\mu\nu} = \sum_{\lambda\sigma} (\mu\lambda|\nu\sigma) D_{\lambda\sigma} . $$
 
@@ -268,7 +268,7 @@ error is several eV.
 **The code.** `ferric-gw/src/vxc_mo.rs::add_exact_exchange` adds the $K$ term
 of (@eq:gw-hybrid-vmf) to the AO potential that `add_xc` built, before the MO
 transform. The excerpt is the operator choice. Each term's $K[D^\sigma]$ comes
-from `ferric-scf/src/rhf.rs::build_jk` and is subtracted with its coefficient:
+from `ferric-scf/src/rhf/pooled_jk.rs::build_jk` and is subtracted with its coefficient:
 
 <!-- excerpt: ferric-gw/src/vxc_mo.rs::add_exact_exchange -->
 ```rust

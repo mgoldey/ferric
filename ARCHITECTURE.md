@@ -1250,9 +1250,9 @@ Next, each as its own PR following the patterns above:
       the location of the worst entry.
 14b. (Open) File splits. About 38 hand-written Rust files are over 3000 lines.
     The longest: ferric-cli `config.rs` (17 000) and `lib.rs` (12 000),
-    ferric-mp2 `lmp2_direct.rs` (8900), ferric-scf `rhf.rs` (8300) and
-    `hessian.rs` (5500), ferric-mp2 `rimp2.rs` (5400), ferric-python `pbc.rs`
-    (5000). A split is move-only with `pub use` re-exports, one file per PR,
+    ferric-mp2 `lmp2_direct.rs` (8900), ferric-scf `hessian.rs` (5500),
+    ferric-mp2 `rimp2.rs` (5400), ferric-python `pbc.rs` (5000). ferric-scf
+    `rhf.rs` is split into `rhf/`. A split is move-only with `pub use` re-exports, one file per PR,
     when nothing else is open against that file. The method table is already
     in `methods.rs`. Plan for the rest of `ferric-cli/src/lib.rs` (`try_run`
     stays and only calls into these):

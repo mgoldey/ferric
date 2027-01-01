@@ -133,9 +133,9 @@ chapter, section @sec:notation-density-matrices-fock-matrix). The factor 2 in $D
 > | Proof | `scripts/oomp2_mp3_identities_sympy.py`, the check labelled "claim B0" |
 > | Negative control | the spatial model built as $h + 2J - 2K$ (mutation `fock_k_double`) must fail the check |
 > | Runner | `crates/ferric-python/tests/test_oomp2_mp3_identities_sympy.py`, which applies the mutation |
-> | Code | `ferric-scf/src/rhf.rs::RhfJk::build_fock` assembles $F = h + J[D] - \tfrac12 K[D]$ |
+> | Code | `ferric-scf/src/rhf/jk.rs::RhfJk::build_fock` assembles $F = h + J[D] - \tfrac12 K[D]$ |
 >
-> <!-- verified: id=so.fock-closed-shell; script=scripts/oomp2_mp3_identities_sympy.py; claim=B0; runner=crates/ferric-python/tests/test_oomp2_mp3_identities_sympy.py; code=ferric-scf/src/rhf.rs::RhfJk::build_fock -->
+> <!-- verified: id=so.fock-closed-shell; script=scripts/oomp2_mp3_identities_sympy.py; claim=B0; runner=crates/ferric-python/tests/test_oomp2_mp3_identities_sympy.py; code=ferric-scf/src/rhf/jk.rs::RhfJk::build_fock -->
 
 ### The energy as the code computes it
 
@@ -145,10 +145,10 @@ To see that it is the same number, expand the trace with
 $D = 2C_oC_o^{\mathsf T}$, which turns a trace over AOs into a sum over
 occupied orbitals: $\mathrm{tr}[Dh] = 2\sum_i h_{ii}$ and
 $\mathrm{tr}[DF] = 2\sum_i f_{ii} = 2\sum_i h_{ii} + 2\sum_{ij}[2(ii|jj) - (ij|ij)]$.
-Half their sum is (@eq:so-closed-shell-energy). `ferric-scf/src/rhf.rs::RhfState::energy`
+Half their sum is (@eq:so-closed-shell-energy). `ferric-scf/src/rhf/state.rs::RhfState::energy`
 evaluates it in one line:
 
-<!-- excerpt: ferric-scf/src/rhf.rs::RhfState::energy -->
+<!-- excerpt: ferric-scf/src/rhf/state.rs::RhfState::energy -->
 ```rust
 let e_elec_no_xc: f64 = 0.5 * (d * &(&env.h + &*f)).sum();  // 1/2 tr[D (h + F)]
 ```

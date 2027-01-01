@@ -39,6 +39,7 @@ No wheel on PyPI contains them.
 |---|---|---|
 | `crates/ferric-cc/src/adc3_terms.rs` | Generated from `pyscf/adc/radc_ee.py` of [PySCF](https://github.com/pyscf/pyscf) by `scripts/gen_adc3_terms.py` | Apache-2.0 only, not MIT; PySCF's attribution notices are at the top of the file |
 | `crates/ferric-d3/src/tables.rs` | The published D3 parameters, read from the sources of [simple-dftd3](https://github.com/dftd3/simple-dftd3) (LGPL-3.0-or-later) by `crates/ferric-d3/generate_tables.py` | Data only; no simple-dftd3 code is copied or linked |
+| `crates/ferric-quadrature/src/minimax.rs` | The minimax exponents and weights of Takatsuka, Ten-no and Hackbusch, [J. Chem. Phys. 129, 044112 (2008)](https://doi.org/10.1063/1.2958921), taken from the data of [laplace-minimax](https://github.com/bhelmichparis/laplace-minimax) (LGPL-3.0) | Data only; laplace-minimax is not linked |
 
 ## What each wheel contains
 

@@ -137,7 +137,7 @@ e_pcm
 The energy of the iteration is the trace plus the standalone terms, and the
 PCM energy is one of them:
 
-<!-- excerpt: ferric-scf/src/rhf.rs::RhfState::energy -->
+<!-- excerpt: ferric-scf/src/rhf/state.rs::RhfState::energy -->
 ```rust
 Ok(e_elec_no_xc + e_xc + e_hook + e_cosmo + e_pcm + e_pol + env.vnn)
 ```
@@ -205,7 +205,7 @@ block is independent of the others. A tessera that coincides with a nucleus
 | Option | Values | Default | Effect |
 |---|---|---|---|
 | `PcmConfig::probe` | `Point`, `GaussianSmeared` | `Point` | the probe of the table above; library only |
-| `[pcm]` absent | | | a vacuum run, byte-identical to a build with no solvent code (`pcm_none_matches_vacuum_exactly` in `ferric-scf/src/rhf.rs`) |
+| `[pcm]` absent | | | a vacuum run, byte-identical to a build with no solvent code (`pcm_none_matches_vacuum_exactly` in `ferric-scf/src/rhf/tests.rs`) |
 
 ## Numerical anchors {#reaction-field-numerical-anchors}
 

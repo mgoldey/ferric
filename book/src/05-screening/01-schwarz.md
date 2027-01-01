@@ -407,7 +407,7 @@ Three callers reach CSB from Python, all through the same
 | Caller | Python | Rust |
 |---|---|---|
 | the $M$ table | `AoIntegrals.csb_m(operator, omega)` | `ferric-integrals/src/csb.rs::csb_m_table` |
-| direct J/K | `AoIntegrals.jk(D, ..., screening=)` | `ferric-python/src/blocks.rs::jk_screening`, then `ferric-scf/src/rhf.rs::build_jk` |
+| direct J/K | `AoIntegrals.jk(D, ..., screening=)` | `ferric-python/src/blocks.rs::jk_screening`, then `ferric-scf/src/rhf/pooled_jk.rs::build_jk` |
 | LinK K | `AoIntegrals.link_k(D, ..., screening=)` | `LinkBound::SchwarzRef` into `ferric-scf/src/link_k.rs::LinkK` |
 | the exact short-range band of an RSH SCF | `run_dft(rsh_sr_exchange="link", screening=)` | section @sec:hybrids-exact-sr-exchange |
 

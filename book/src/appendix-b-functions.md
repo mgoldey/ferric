@@ -1842,22 +1842,22 @@ The text also has 2300 distinct backticked snake_case names that are not in this
 | `ferric-scf/src/result.rs::DfJkRoute` | type | [9.4](09-kohn-sham/04-hybrids.md) |
 | `ferric-scf/src/result.rs::ScfExit` | type | [8.5](08-convergence/05-exits-ladder.md) |
 | `ferric-scf/src/result.rs::density_total` | function | [10.8](10-mp2/08-mp2-v.md) |
-| `ferric-scf/src/rhf.rs::GradientVeto` | type | [8.5](08-convergence/05-exits-ladder.md) |
-| `ferric-scf/src/rhf.rs::RhfConfig` | type | [23.1](23-embedding/01-external-potentials.md) |
-| `ferric-scf/src/rhf.rs::RhfJk::build_fock` | function | [1.3](01-second-quantization/03-spin-adaptation.md) |
-| `ferric-scf/src/rhf.rs::RhfState::energy` | function | [1.3](01-second-quantization/03-spin-adaptation.md), [9.1](09-kohn-sham/01-ks-equations.md), [22.3](22-implicit-solvation/03-reaction-field.md) |
-| `ferric-scf/src/rhf.rs::build_jk` | function | [5.1](05-screening/01-schwarz.md), [20.1](20-gw-bse/01-ri-factors-and-exchange.md) |
-| `ferric-scf/src/rhf.rs::canonical_orthogonalizer` | function | [7.2](07-hartree-fock/02-orthogonalization-and-guesses.md) |
 | `ferric-scf/src/rhf.rs::ks_vxc_closed` | function | [9.1](09-kohn-sham/01-ks-equations.md) |
-| `ferric-scf/src/rhf.rs::pow2_normalizer` | function | [15.1](15-correlated-gradients/01-lagrangian-zvector.md) |
 | `ferric-scf/src/rhf.rs::rhf_stability_descent` | function | [8.4](08-convergence/04-stability.md) |
-| `ferric-scf/src/rhf.rs::scf_converged` | function | [8.5](08-convergence/05-exits-ladder.md) |
 | `ferric-scf/src/rhf.rs::solve_rhf` | function | [1.3](01-second-quantization/03-spin-adaptation.md), [7.1](07-hartree-fock/01-energy-functionals.md), [9.1](09-kohn-sham/01-ks-equations.md), [13.1](13-local-mp2/01-amplitude-lmp2.md) |
 | `ferric-scf/src/rhf.rs::solve_rhf_with_hook` | function | [7.6](07-hartree-fock/06-fock-hooks.md), [14.7](14-derivatives/07-fock-hook-gradient.md) |
-| `ferric-scf/src/rhf.rs::stall_detected` | function | [8.5](08-convergence/05-exits-ladder.md) |
-| `ferric-scf/src/rhf.rs::take_orbitals` | function | [Notation](00-notation.md) |
 | `ferric-scf/src/rhf.rs::validate_fock_hook` | function | [7.6](07-hartree-fock/06-fock-hooks.md) |
-| `ferric-scf/src/rhf.rs::veto_stalled_energy_diis` | function | [8.5](08-convergence/05-exits-ladder.md) |
+| `ferric-scf/src/rhf/config.rs::RhfConfig` | type | [23.1](23-embedding/01-external-potentials.md) |
+| `ferric-scf/src/rhf/convergence.rs::GradientVeto` | type | [8.5](08-convergence/05-exits-ladder.md) |
+| `ferric-scf/src/rhf/convergence.rs::scf_converged` | function | [8.5](08-convergence/05-exits-ladder.md) |
+| `ferric-scf/src/rhf/convergence.rs::stall_detected` | function | [8.5](08-convergence/05-exits-ladder.md) |
+| `ferric-scf/src/rhf/convergence.rs::veto_stalled_energy_diis` | function | [8.5](08-convergence/05-exits-ladder.md) |
+| `ferric-scf/src/rhf/jk.rs::RhfJk::build_fock` | function | [1.3](01-second-quantization/03-spin-adaptation.md) |
+| `ferric-scf/src/rhf/orthogonalizer.rs::canonical_orthogonalizer` | function | [7.2](07-hartree-fock/02-orthogonalization-and-guesses.md) |
+| `ferric-scf/src/rhf/pooled_jk.rs::build_jk` | function | [5.1](05-screening/01-schwarz.md), [20.1](20-gw-bse/01-ri-factors-and-exchange.md) |
+| `ferric-scf/src/rhf/pooled_jk.rs::pow2_normalizer` | function | [15.1](15-correlated-gradients/01-lagrangian-zvector.md) |
+| `ferric-scf/src/rhf/state.rs::RhfState::energy` | function | [1.3](01-second-quantization/03-spin-adaptation.md), [9.1](09-kohn-sham/01-ks-equations.md), [22.3](22-implicit-solvation/03-reaction-field.md) |
+| `ferric-scf/src/rhf/state.rs::take_orbitals` | function | [Notation](00-notation.md) |
 | `ferric-scf/src/rhf_newton.rs::hessian_matvec_jk` | function | [8.3](08-convergence/03-second-order.md) |
 | `ferric-scf/src/rhf_newton.rs::rhf_newton_step` | function | [8.3](08-convergence/03-second-order.md) |
 | `ferric-scf/src/rhf_newton.rs::triplet_hessian_matvec` | function | [19.5](19-tddft/05-triplets.md) |

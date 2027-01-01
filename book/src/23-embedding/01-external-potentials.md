@@ -31,7 +31,7 @@ anchors (@sec:external-potentials-options to @sec:external-potentials-sources). 
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-core/src/external_potential.rs::ExternalPotential`, `ferric-integrals/src/oneelectron.rs::{hcore_with_external,hcore_ecp_with_external,nuclear_with_external,smeared_attraction,field_hcore_term}`, `ferric-scf/src/rhf.rs::RhfConfig` field `external_potential` |
+| Rust | `ferric-core/src/external_potential.rs::ExternalPotential`, `ferric-integrals/src/oneelectron.rs::{hcore_with_external,hcore_ecp_with_external,nuclear_with_external,smeared_attraction,field_hcore_term}`, `ferric-scf/src/rhf/config.rs::RhfConfig` field `external_potential` |
 | CLI | `[external_potential]` with `[[external_potential.point_charges]]` (`q`, `x`, `y`, `z`, optional `width`) and `field` (`examples/water-rhf-smeared-charge.toml`) |
 | Python | `point_charges=` and `external_field=` on `run_rhf`, `run_uhf`, `run_rohf`, `run_dft`, `run_optimize`, `run_frequencies`, `run_saddle`, `run_irc` and `run_pdep_rpa`; `smeared_charges=` on `run_rhf`; `point_charges=` and `smeared_charges=` (no field) on `run_tddft`, whose response is unchanged (section @sec:response-external-charges) |
 
@@ -216,7 +216,7 @@ Three points about this function:
   point charges, no smeared charges, no field) both return `t + nuclear(prep)`,
   the vacuum expression. The SCF energy is then bit-identical to a run with
   `external_potential = None`
-  (`external_potential_none_matches_default_exactly` in `ferric-scf/src/rhf.rs`).
+  (`external_potential_none_matches_default_exactly` in `ferric-scf/src/rhf/tests.rs`).
 - **Point charges cost nothing extra.** They are appended to the list of
   nuclear centres, so one call of the nuclear-attraction engine builds
   $V_{\mathrm{nuc}}$ and the charge attraction together.

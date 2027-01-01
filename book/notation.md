@@ -148,7 +148,7 @@ $$ D_{\mu\nu} = 2\sum_i C_{\mu i} C_{\nu i}, \qquad \operatorname{tr}(DS) = N_{\
 Spin densities are $D^\sigma = \sum_{i \in \sigma} C^\sigma_{\mu i} C^\sigma_{\nu i}$
 with $D = D^\alpha + D^\beta$.
 
-This is what the code builds (`crates/ferric-scf/src/rhf.rs:3738`,
+This is what the code builds (`crates/ferric-scf/src/rhf/state.rs::take_orbitals`,
 `D = 2·C_occ·C_occᵀ`), what the Python surface documents
 (`crates/ferric-python/python/ferric/ferric.pyi:567`), and what the DFT pages assume
 (`site/src/methods/dft-derivations.md:13-15`).

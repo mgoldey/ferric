@@ -197,7 +197,7 @@ $\max\lvert e\rvert = 7\times10^{-3}$ the linear ramp keeps 7% of it and the
 rational one 87%.
 
 In RHF the shift is added inside `diis_step` in
-`crates/ferric-scf/src/rhf.rs`; here it is with only a test probe removed:
+`crates/ferric-scf/src/rhf/state.rs`; here it is with only a test probe removed:
 
 ```rust
 if inp.effective_level_shift > 0.0 {
