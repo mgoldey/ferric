@@ -128,6 +128,10 @@ the files only.
 
 ### Changed
 
+- Local CCD under the smooth cutoff weights a virtual orbital in a pair domain by the union
+  `1 - prod(1 - w)` of its amplitude weights, not by the largest of them, which put a kink in the energy.
+  Energies with `switch_ratio > 1` and `eps > 0` change; a sharp mask and `eps = 0` give what they gave.
+
 - The particle-particle ladder of the local amplitude methods (local CCD and local LinLCCD, in core and
   integral-direct) is applied from the fitted factors, `Y = B·T` then `R += Y·Bᵀ` in runs of 64 auxiliary
   functions, instead of forming `(ac|bd)` for each pair at every iteration. The approximation is the same and the

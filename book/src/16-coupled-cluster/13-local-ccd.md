@@ -160,13 +160,16 @@ block by block over the intermediate orbital, as in local MP2 and local dRPA.
 This is a second approximation, separate from the mask, and it vanishes with
 it: at $\epsilon = 0$ every domain is complete.
 
-Under the smooth cutoff a virtual orbital enters a domain with the weight of
-its largest amplitude,
+Under the smooth cutoff a virtual orbital enters a domain with the union of the
+weights of its amplitudes,
 
-$$ w_a^{(ik)} = \max_{b}\,\big(w_{iakb},\ w_{ibka}\big), $$
+$$ w_a^{(ik)} = 1 - \prod_{b}\big(1 - w_{iakb}\big)\big(1 - w_{ibka}\big), $$
 
-and the intermediate blocks carry that weight, so the energy does not step
-when a domain grows. `ferric-cc/src/ccd_amplitude.rs::{amplitude_ccd}` runs
+and the intermediate blocks carry that weight. It is 0 for a virtual with no
+amplitude, 1 as soon as one amplitude has weight 1, and as smooth in the
+geometry as the amplitude weights, so the energy does not step when a domain
+grows. The largest weight in its place would put a kink in the energy where two
+weights cross. `ferric-cc/src/ccd_amplitude.rs::{amplitude_ccd}` runs
 these equations; `crates/ferric-cc/tests/ccd_amplitude.rs` holds the
 canonical limit and the scan.
 
