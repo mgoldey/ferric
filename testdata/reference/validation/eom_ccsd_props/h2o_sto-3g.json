@@ -1,0 +1,116 @@
+{
+  "system": "h2o",
+  "basis": "sto-3g",
+  "aux_basis": "cc-pvdz-ri",
+  "charge": 0,
+  "frozen_core": 0,
+  "ccsd": {
+    "e_corr": -0.049513065795125974
+  },
+  "ground_state_dipole": [
+    5.597574405683857e-17,
+    5.498944141930019e-15,
+    -0.6355464860500695
+  ],
+  "ground_state_dipole_finite_field_error": 3.202349496689294e-11,
+  "moment_source": "determinant space",
+  "groups": [
+    {
+      "omega": 0.45710875147705293,
+      "degeneracy": 1,
+      "moment_products": [
+        0.010526254898016334,
+        1.2280250652985329e-30,
+        -5.9375330744366184e-30
+      ],
+      "oscillator_strength": 0.0032077621561076393
+    },
+    {
+      "omega": 0.5405760079047703,
+      "degeneracy": 1,
+      "moment_products": [
+        -3.685612652546447e-30,
+        -5.7384711017481475e-30,
+        9.760057064739155e-29
+      ],
+      "oscillator_strength": 3.177739551715844e-29
+    },
+    {
+      "omega": 0.5997491582420519,
+      "degeneracy": 1,
+      "moment_products": [
+        -2.4056629422474394e-31,
+        -3.8181972579042407e-29,
+        0.18330442461956128
+      ],
+      "oscillator_strength": 0.07329111624508369
+    },
+    {
+      "omega": 0.6989956962693854,
+      "degeneracy": 1,
+      "moment_products": [
+        -6.262222782883672e-32,
+        0.16369204737800058,
+        2.761570454314195e-29
+      ],
+      "oscillator_strength": 0.07628002442049783
+    },
+    {
+      "omega": 0.8260554154751203,
+      "degeneracy": 1,
+      "moment_products": [
+        2.47936912984265e-32,
+        1.8039501504254363,
+        6.896959616750574e-29
+      ],
+      "oscillator_strength": 0.9934418606707264
+    }
+  ],
+  "provenance": {
+    "code": "PySCF + numpy",
+    "version": "2.13.1",
+    "keywords": {
+      "reference": "scf.RHF, exact 4-index J/K",
+      "correlation_integrals": "DF, B = L^-1 (P|mn) as gen_cc.py",
+      "fock": "diag(RHF mo_energy)",
+      "moments": "determinant space",
+      "dipole": "cc.CCSD solve_lambda + make_rdm1, finite field"
+    },
+    "grid": "none",
+    "aux_basis": "cc-pvdz-ri",
+    "frozen_core": 0,
+    "scf_convergence": 1e-12,
+    "stability": null,
+    "basis": "sto-3g",
+    "basis_json": "crates/ferric-core/src/basis/bundled/sto-3g.json",
+    "basis_sha256": "fc10db84e56bf6623fde21a81e77c07474484b91135e6c9b9a8d85d432da538c",
+    "ecp_json": "none",
+    "ecp_sha256": "none",
+    "geometry_xyz": "testdata/molecules/validation/h2o.xyz",
+    "geometry_xyz_sha256": "284b6da243e9abcf0aa2d6e13ad7204946feecb55d27b7819f12097095fdd6ae",
+    "geometry_bohr": [
+      [
+        "O",
+        0.0,
+        0.0,
+        0.22259084021251865
+      ],
+      [
+        "H",
+        0.0,
+        1.4275992699810498,
+        -0.8903652505761991
+      ],
+      [
+        "H",
+        0.0,
+        -1.4275992699810498,
+        -0.8903652505761991
+      ]
+    ],
+    "bohr_in_angstrom": 0.52917721092,
+    "generator": "scripts/validation/gen_eom_ccsd_props.py",
+    "git_head": "95fecec6b0f98b032ce6f49fd96494c06dfdb388",
+    "generated_utc": "2026-12-31T23:19:23+00:00"
+  }
+}

@@ -333,12 +333,20 @@ class Case:
             b = np.linalg.solve(low, j3c.reshape(nao * nao, naux).T)
             b = einsum("Pmn,mp,nq->Ppq", b.reshape(naux, nao, nao), c, c)
             eri = einsum("Ppq,Prs->pqrs", b, b)
-        self.mol, self.mf, self.eri = mol, mf, eri
-        self.no = mol.nelectron // 2
-        self.nv = c.shape[1] - self.no
-        self.e = mf.mo_energy
-        self.dip = [c.T @ m @ c for m in mol.intor("int1e_r")]
-        no = self.no
+        self.setup(mol, mf, eri)
+
+    def setup(self, mol, mf, eri, frozen=0):
+        """From a converged RHF and the chemist MO integrals over the orbitals
+        after the `frozen` lowest ones."""
+        c = mf.mo_coeff[:, frozen:]
+        self.mol, self.mf, self.eri, self.frozen = mol, mf, eri, frozen
+        self.no = no = mol.nelectron // 2 - frozen
+        self.nv = c.shape[1] - no
+        self.e = mf.mo_energy[frozen:]
+        ao = mol.intor("int1e_r")
+        self.dip = [c.T @ m @ c for m in ao]
+        core = mf.mo_coeff[:, :frozen]
+        self.core_dip = np.array([2 * np.trace(core.T @ m @ core) for m in ao])
         # h with J - K of the occupied reference = diag(mo_energy).
         veff = 2 * einsum("pqii->pq", eri[:, :, :no, :no]) - einsum(
             "piiq->pq", eri[:, :no, :no, :]
@@ -350,10 +358,11 @@ class Case:
         self.im = right.intermediates(
             self.t1, self.t2, self.g, self.e[:no], self.e[no:]
         )
+        return self
 
     def run_cc(self, fock):
         no, eri, nv = self.no, self.eri, self.nv
-        mycc = cc.CCSD(self.mf)
+        mycc = cc.CCSD(self.mf, frozen=self.frozen or None)
         mycc.conv_tol = 1e-13
         mycc.conv_tol_normt = 1e-11
         mycc.max_cycle = 300
@@ -400,8 +409,12 @@ def eigen(a):
     vectors (rows of inv(R)), so degenerate sets come out consistent."""
     w, r = np.linalg.eig(a)
     assert np.abs(w.imag).max() < 1e-8
+    # A degenerate pair can come back as a conjugate pair with a rounding-sized
+    # imaginary part; the second member then has to take Im, not Re again.
+    r = np.where(w.imag < 0.0, r.imag, r.real)
+    r = r / np.linalg.norm(r, axis=0)
     w = w.real
-    r = r.real
+    assert np.linalg.cond(r) < 1e8, "dependent eigenvectors"
     left = np.linalg.inv(r)
     order = [k for k in np.argsort(w) if w[k] > 1e-8]
     return w[order], r[:, order], left[order].T
