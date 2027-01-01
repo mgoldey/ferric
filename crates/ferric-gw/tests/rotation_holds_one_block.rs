@@ -13,7 +13,7 @@ static HEAP: Counting = Counting;
 
 #[test]
 fn a_second_rotation_holds_one_block() {
-    let (naux, n_act) = (96usize, 32usize);
+    let (naux, n_act) = (128usize, 32usize);
     let wave = |k: usize| ((k * 7919 % 100_003) as f64 * 0.37).sin();
     let modes = |seed: usize| {
         let a = Array2::from_shape_fn((naux, naux), |(p, q)| wave(seed + p * naux + q));
@@ -29,8 +29,9 @@ fn a_second_rotation_holds_one_block() {
     let (peak, turned) = peak_of(|| mob.rotate_to(&second).unwrap());
     assert!(turned && mob.is_rotated_to(&second));
 
-    // One block is one GEMM column block, 128 columns: 4/3 of naux². The
-    // overlap would add naux² to it.
+    // One block is one GEMM column block, 128 columns: naux². The overlap would
+    // add naux² to it. The half left over is 64 KiB, for what rayon allocates at
+    // a moment of its own choosing (up to 35 KiB seen).
     let square = 8 * naux * naux;
     assert!(peak >= square, "vacuous: {peak} B");
     assert!(
