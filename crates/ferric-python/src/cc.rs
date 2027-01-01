@@ -229,7 +229,7 @@ pub(crate) fn run_ccd(
     // this call will run on and with its ECP applied.
     let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
-    let model = crate::mp2::local_model_from_kwargs(
+    let (model, direct) = crate::mp2::local_model_and_route(
         "run_ccd",
         ferric_cli::LocalCfg {
             scheme: local,
@@ -244,47 +244,54 @@ pub(crate) fn run_ccd(
             virt_radius,
             ao_tail,
             schwarz_skip,
-            gate_cal: crate::mp2::parse_gate_cal(gate_cal)?,
             ..Default::default()
         },
+        gate_cal,
     )?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let rhf_config = rhf_config_conv(
-        k_builder,
-        budget_bytes_from_gb(memory_budget_gb),
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
-    )?;
-    let df_guess = crate::scf::reference_plan("run_ccd", scf_df_guess, &rhf_config, sys.mol())?;
-    let rhf = sys
-        .solve_rhf_reference(&rhf_config, &df_guess)
-        .and_then(ScfResult::into_converged)
-        .map_err(make_err)?;
-    let mol = sys.mol();
+    let conv =
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local);
+    let budget = budget_bytes_from_gb(memory_budget_gb);
+    let (rhf_config, rhf) = ccd_rhf(&sys, k_builder, budget, conv, scf_df_guess)?;
     let cfg = CcConfig {
         frozen_core: frozen_core.unwrap_or(0),
-        memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
+        memory_budget_bytes: budget,
         ..Default::default()
     };
-    let direct = crate::mp2::direct_route(model.as_ref());
-    if let Some(m) = &model {
-        let reference = reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner);
-        return run_local_ccd(
-            py,
-            m,
-            direct,
-            (&dfbs, &rhf, &cfg),
-            (reference, &auxbasis.inner.name),
-        );
+    let reference = reference_certificate(sys.mol(), &rhf, &rhf_config, &basis_set.inner);
+    let run = (&dfbs, &rhf, &cfg);
+    let reference = (reference, auxbasis.inner.name.as_str());
+    match &model {
+        Some(m) => run_local_ccd(py, m, direct, run, reference),
+        None => canonical_ccd(run, reference),
     }
-    let r = ccd_on(&dfbs, &rhf, &cfg).map_err(make_err)?;
-    let certificate_data = ferric_cc::certificate::cc_certificate(
-        "ccd",
-        &reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner),
-        &auxbasis.inner.name,
-        &cfg,
-        &r,
-    );
+}
+
+/// The converged RHF reference of `run_ccd` and the settings it ran with.
+fn ccd_rhf(
+    sys: &ferric_scf::PreparedSystem,
+    k_builder: Option<&str>,
+    budget: Option<usize>,
+    conv: ScfConv,
+    df_guess: Option<bool>,
+) -> PyResult<(ferric_scf::rhf::RhfConfig, ScfResult)> {
+    let config = rhf_config_conv(k_builder, budget, conv)?;
+    let plan = crate::scf::reference_plan("run_ccd", df_guess, &config, sys.mol())?;
+    let rhf = sys
+        .solve_rhf_reference(&config, &plan)
+        .and_then(ScfResult::into_converged)
+        .map_err(make_err)?;
+    Ok((config, rhf))
+}
+
+/// The canonical branch of `run_ccd`.
+fn canonical_ccd(
+    (dfbs, rhf, cfg): (&ferric_scf::PreparedAux<'_>, &ScfResult, &CcConfig),
+    (reference, aux): (ferric_core::certificate::Certificate, &str),
+) -> PyResult<PyCcResult> {
+    let r = ccd_on(dfbs, rhf, cfg).map_err(make_err)?;
+    let certificate_data = ferric_cc::certificate::cc_certificate("ccd", &reference, aux, cfg, &r);
     Ok(PyCcResult {
         correlation_energy: r.correlation_energy,
         t_correction: None,
@@ -302,7 +309,7 @@ pub(crate) fn run_ccd(
 fn run_local_ccd(
     py: Python<'_>,
     m: &ferric_cli::LocalModel,
-    direct: Option<(ferric_mp2::lmp2_direct::DirectConfig, Option<f64>)>,
+    direct: crate::mp2::DirectRoute,
     (dfbs, rhf, cfg): (&ferric_scf::PreparedAux<'_>, &ScfResult, &CcConfig),
     (reference, aux): (ferric_core::certificate::Certificate, &str),
 ) -> PyResult<PyCcResult> {

@@ -153,27 +153,6 @@ pub fn amplitude_ccd_on(
     )
 }
 
-/// [`amplitude_ccd_direct`] on the system `aux` was prepared on.
-pub fn amplitude_ccd_direct_on(
-    aux: &PreparedAux<'_>,
-    rhf: &ScfResult,
-    cfg: &AmplitudeCcdConfig,
-    dcfg: &DirectConfig,
-) -> Result<AmplitudeCcdResult, FerricError> {
-    let sys = aux.system();
-    aux.check_restricted_reference(rhf)?;
-    amplitude_ccd_direct(
-        sys.mol(),
-        sys.basis(),
-        sys.basis_set(),
-        aux.basis(),
-        sys.op(),
-        rhf,
-        cfg,
-        dcfg,
-    )
-}
-
 /// Amplitude-threshold CCD of a closed-shell Hartree-Fock reference.
 ///
 /// # Errors
@@ -326,17 +305,16 @@ struct Integrals<'a> {
 /// # Errors
 ///
 /// As [`amplitude_ccd`].
-#[allow(clippy::too_many_arguments)]
-pub fn amplitude_ccd_direct(
-    mol: &Molecule,
-    obs: &PreparedBasis,
-    obs_bs: &BasisSet,
-    dfbs: &PreparedBasis,
-    op: Operator,
+pub fn amplitude_ccd_direct_on(
+    aux: &PreparedAux<'_>,
     rhf: &ScfResult,
     cfg: &AmplitudeCcdConfig,
     dcfg: &DirectConfig,
 ) -> Result<AmplitudeCcdResult, FerricError> {
+    let sys = aux.system();
+    aux.check_restricted_reference(rhf)?;
+    let (mol, obs, obs_bs) = (sys.mol(), sys.basis(), sys.basis_set());
+    let (dfbs, op) = (aux.basis(), sys.op());
     crate::helpers::require_hf_reference(rhf, "local CCD (run solve_rhf)")?;
     crate::helpers::require_converged_reference(rhf)?;
     let cut = Cutoff {
@@ -349,11 +327,8 @@ pub fn amplitude_ccd_direct(
         scheme: cfg.localization,
         ..(cfg.lambda_boys, cfg.lambda_boys_solver).into()
     };
-    let stage = ferric_core::timing::Stage::start("ccd direct: localize");
     let spaces = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, &vvhv, spec)?;
-    stage.end();
     let (no, nv) = (spaces.no, spaces.nv);
-    let stage = ferric_core::timing::Stage::start("ccd direct: pairs");
     let (rg, ..) = assemble_ragged_direct_local_screened(
         mol,
         obs,
@@ -367,7 +342,6 @@ pub fn amplitude_ccd_direct(
         cfg.fock_screen,
         cfg.memory_budget_bytes,
     )?;
-    stage.end();
 
     let naux = dfbs.nbasis();
     let mut plan = MemoryPlan::resolve(
@@ -390,15 +364,11 @@ pub fn amplitude_ccd_direct(
 
     let dcfg = dcfg.under(cut);
     let gate = cfg.pair_gate_cal;
-    let stage = ferric_core::timing::Stage::start("ccd direct: occupied Gram");
     let oo = assemble_boo_direct(obs, dfbs, op, &spaces, cut.floor(), gate, &dcfg)?;
-    stage.end();
     let oo_g = Array2::from_shape_fn((no * no, no * no), |(ik, jl)| {
         oo.coeff(ik / no, ik % no, jl / no, jl % no)
     });
-    let stage = ferric_core::timing::Stage::start("ccd direct: pair fits");
     let fitted = assemble_ccd_fitted_direct(mol, obs, dfbs, op, &spaces, &rg, &dcfg)?;
-    stage.end();
     let mut factors = Vec::with_capacity(fitted.len());
     let (mut v, mut j) = (Vec::new(), Vec::new());
     for pair in fitted {
@@ -413,9 +383,7 @@ pub fn amplitude_ccd_direct(
         pp: PpSource::Fitted(&factors),
     };
     let problem = Problem::new(&rg, &spaces.f_oo, integrals, (no, nv))?;
-    let stage = ferric_core::timing::Stage::start("ccd direct: solve");
     let (t, iterations, relres) = problem.solve(cfg)?;
-    stage.end();
     let e_corr = linear_energy(&rg, &t);
     Ok(AmplitudeCcdResult {
         e_corr,
@@ -657,6 +625,7 @@ impl<'a> Problem<'a> {
         &self,
         cfg: &AmplitudeCcdConfig,
     ) -> Result<(Vec<Array2<f64>>, usize, f64), FerricError> {
+        let _timing = ferric_core::timing::Stage::scope("ccd: solve");
         let rg = self.rg;
         let fock = PairProduct::new(rg, self.f_oo, &[], Parity::Even)?;
         let blocks: Vec<&PairBlock> = rg.pairs.iter().collect();

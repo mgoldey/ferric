@@ -1947,6 +1947,7 @@ pub fn localized_spaces_lambda(
     vvhv: &VvHv,
     lambda_boys: impl Into<ferric_mo::boys::LambdaBoysSpec>,
 ) -> Result<LocalizedSpaces, FerricError> {
+    let _timing = ferric_core::timing::Stage::scope("local: localize");
     localized_spaces_with_fock(mol, obs, rhf, rhf.fock_r(), frozen_core, vvhv, lambda_boys)
 }
 

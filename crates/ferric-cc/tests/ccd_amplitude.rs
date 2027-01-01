@@ -2,7 +2,7 @@
 //! book/src/16-coupled-cluster/13-local-ccd.md; the canonical reference is
 //! ferric_cc::ccd::ccd, which shares only the RI integrals.
 use ferric_cc::ccd::ccd;
-use ferric_cc::ccd_amplitude::{amplitude_ccd, amplitude_ccd_direct, AmplitudeCcdConfig};
+use ferric_cc::ccd_amplitude::{amplitude_ccd, amplitude_ccd_direct_on, AmplitudeCcdConfig};
 use ferric_cc::CcConfig;
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -12,6 +12,7 @@ use ferric_mp2::cutoff::SWITCH_RATIO_DEFAULT;
 use ferric_mp2::lmp2_direct::DirectConfig;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_scf::PreparedSystem;
 use ferric_testkit::scan::{assert_smooth, water_dimer};
 
 struct Setup {
@@ -149,12 +150,12 @@ fn the_energy_does_not_step_along_a_scan() {
 }
 
 fn direct(su: &Setup, cfg: &AmplitudeCcdConfig, dcfg: &DirectConfig) -> f64 {
-    let op = Operator::coulomb();
-    amplitude_ccd_direct(
-        &su.mol, &su.obs, &su.obs_bs, &su.dfbs, op, &su.rhf, cfg, dcfg,
-    )
-    .unwrap()
-    .e_corr
+    let sys = PreparedSystem::new(su.mol.clone(), &su.obs_bs).unwrap();
+    let aux_bs = basis::bundled("cc-pvdz-ri").unwrap();
+    let aux = sys.prepare_aux(&aux_bs).unwrap();
+    amplitude_ccd_direct_on(&aux, &su.rhf, cfg, dcfg)
+        .unwrap()
+        .e_corr
 }
 
 /// With every locality map at its no-op limit (`DirectConfig::default`) the

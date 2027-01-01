@@ -168,7 +168,7 @@ local MP2, $(ik|jl)$ from a pass over the occupied orbitals, and each pair's
 $(ia|jb)$, $(ij|ab)$ and $(ac|bd)$ from one fit in the auxiliary functions
 within a radius of its two occupied orbitals. This fit is a further
 approximation; it goes to the global RI as the radius grows.
-`ferric-cc/src/ccd_amplitude.rs::{amplitude_ccd_direct}`.
+`ferric-cc/src/ccd_amplitude.rs::{amplitude_ccd_direct_on}`.
 
 ## What is proven and what is not {#local-ccd-proven}
 

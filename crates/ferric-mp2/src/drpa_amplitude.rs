@@ -1074,6 +1074,7 @@ fn riccati_masked_solve(
     cfg: &AmplitudeDrpaConfig,
     ring_terms: bool,
 ) -> Result<RiccatiSolve, FerricError> {
+    let _timing = ferric_core::timing::Stage::scope("drpa: solve");
     crate::pair_product::check_system(rg, f_oo)?;
     let room = charge_riccati(rg, cfg)?;
     // The vectors hold one block per ordered pair: T is not symmetric at ε > 0.
@@ -1269,12 +1270,9 @@ pub fn amplitude_drpa_direct_with_virtuals(
     let cut = lcfg.cutoff();
     cut.validate("amplitude dRPA")?;
     let lambda = lcfg.lambda_boys_spec();
-    let stage = ferric_core::timing::Stage::start("drpa direct: localize");
     let spaces = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, lambda)?;
-    stage.end();
     // B = 2 (ia|jb) on per-occupied sparse strips; the eps mask acts on
     // the scaled integrals inside the assembly, exactly as the global path
-    let stage = ferric_core::timing::Stage::start("drpa direct: pairs");
     let (rg, _n_gated, dstats) = assemble_ragged_direct_local_screened(
         mol,
         obs,
@@ -1288,10 +1286,7 @@ pub fn amplitude_drpa_direct_with_virtuals(
         cfg.fock_screen,
         cfg.eri3_budget_bytes,
     )?;
-    stage.end();
-    let stage = ferric_core::timing::Stage::start("drpa direct: solve");
     let solve = riccati_masked_solve(&rg, &spaces.f_oo, cfg, true)?;
-    stage.end();
     let e_corr = solve.e_corr;
     let e_ref = if cfg.compute_reference {
         canonical_plasmon_drpa(mol, obs, dfbs, op, rhf, cfg)?

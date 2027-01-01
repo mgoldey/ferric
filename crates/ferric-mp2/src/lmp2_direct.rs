@@ -2866,6 +2866,7 @@ pub fn assemble_ragged_direct_local_screened(
     fock_screen: Option<f64>,
     budget_bytes: Option<usize>,
 ) -> Result<(Ragged, usize, DirectStats), FerricError> {
+    let _timing = ferric_core::timing::Stage::scope("local direct: pairs");
     assemble_gated(
         mol,
         obs,
@@ -3609,6 +3610,7 @@ pub fn assemble_boo_direct(
     pair_gate_cal: Option<f64>,
     dcfg: &DirectConfig,
 ) -> Result<OoGram, FerricError> {
+    let _timing = ferric_core::timing::Stage::scope("local direct: occupied Gram");
     let no = spaces.no;
     let naux = dfbs.nbasis();
     let nao = obs.nbasis();
@@ -3986,6 +3988,7 @@ fn fit_pair_groups<T: Send>(
     with_occupied: bool,
     make: impl Fn(PairFit<'_>) -> Result<T, FerricError> + Sync,
 ) -> Result<Vec<T>, FerricError> {
+    let _timing = ferric_core::timing::Stage::scope("local direct: pair fits");
     use ndarray_linalg::InverseC;
     use rayon::prelude::*;
     let occ_xyz = rows_as_points(spaces.occ_centers.view());

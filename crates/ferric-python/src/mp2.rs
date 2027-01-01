@@ -162,9 +162,7 @@ fn parse_cg_energy_target(
 
 /// `gate_cal=` of `run_rimp2`: a number or `"off"`, as the CLI's `[local] gate_cal`,
 /// validated there.
-pub(crate) fn parse_gate_cal(
-    v: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Option<ferric_cli::GateCalSpec>> {
+fn parse_gate_cal(v: Option<&Bound<'_, PyAny>>) -> PyResult<Option<ferric_cli::GateCalSpec>> {
     use ferric_cli::GateCalSpec::{Cal, Keyword};
     number_or_word(v, (Cal, Keyword))
         .map_err(|()| crate::errors::input_err("gate_cal must be a number (float > 0) or \"off\""))
@@ -206,14 +204,62 @@ pub(crate) fn local_model_from_kwargs(
     })
 }
 
-/// The integral-direct maps and pair gate of a model with
-/// `integral_direct = True`, as local MP2 resolves them.
-pub(crate) fn direct_route(
-    model: Option<&ferric_cli::LocalModel>,
-) -> Option<(ferric_mp2::lmp2_direct::DirectConfig, Option<f64>)> {
-    let m = model?;
-    let gate = m.direct.as_ref()?.gate_cal;
-    Some((m.rimp2_configs(0, None).1?, gate))
+/// The integral-direct maps and pair gate of a local model, as local MP2
+/// resolves them; `None` on the in-core route.
+pub(crate) type DirectRoute = Option<(ferric_mp2::lmp2_direct::DirectConfig, Option<f64>)>;
+
+/// [`local_model_from_kwargs`] with `gate_cal=` and the [`DirectRoute`] that
+/// `integral_direct = True` selects.
+pub(crate) fn local_model_and_route(
+    method: &str,
+    mut cfg: ferric_cli::LocalCfg,
+    gate_cal: Option<&Bound<'_, PyAny>>,
+) -> PyResult<(Option<ferric_cli::LocalModel>, DirectRoute)> {
+    cfg.gate_cal = parse_gate_cal(gate_cal)?;
+    let model = local_model_from_kwargs(method, cfg)?;
+    let direct = model.as_ref().and_then(|m| {
+        let gate = m.direct.as_ref()?.gate_cal;
+        Some((m.rimp2_configs(0, None).1?, gate))
+    });
+    Ok((model, direct))
+}
+
+/// Local dRPA on the route of `direct`.
+fn drpa_local_solve(
+    dfbs: &ferric_scf::PreparedAux<'_>,
+    rhf: &ScfResult,
+    cfg: &ferric_mp2::drpa_amplitude::AmplitudeDrpaConfig,
+    direct: &DirectRoute,
+) -> PyResult<ferric_mp2::drpa_amplitude::AmplitudeDrpaResult> {
+    use ferric_mp2::drpa_amplitude::{amplitude_drpa_direct_on, amplitude_drpa_on};
+    match direct {
+        Some((dcfg, gate)) => {
+            let mut cfg = cfg.clone();
+            cfg.pair_gate_cal = *gate;
+            amplitude_drpa_direct_on(dfbs, rhf, &cfg, dcfg)
+        }
+        None => amplitude_drpa_on(dfbs, rhf, cfg),
+    }
+    .map_err(make_err)
+}
+
+/// Local LinLCCD on the route of `direct`.
+fn linlccd_local_solve(
+    dfbs: &ferric_scf::PreparedAux<'_>,
+    rhf: &ScfResult,
+    mut cfg: ferric_cc::linlccd_amplitude::AmplitudeLinLccdConfig,
+    direct: &DirectRoute,
+    variant: ferric_cc::linlccd::LadderVariant,
+) -> PyResult<ferric_cc::linlccd_amplitude::AmplitudeLinLccdResult> {
+    use ferric_cc::linlccd_amplitude::{amplitude_linlccd_direct_on, amplitude_linlccd_on};
+    match direct {
+        Some((dcfg, gate)) => {
+            cfg.pair_gate_cal = *gate;
+            amplitude_linlccd_direct_on(dfbs, rhf, &cfg, dcfg, variant)
+        }
+        None => amplitude_linlccd_on(dfbs, rhf, &cfg, variant),
+    }
+    .map_err(make_err)
 }
 
 /// The `local` dict every local result carries: scheme, threshold, the maps
@@ -1832,12 +1878,10 @@ pub(crate) fn run_drpa(
         reference_file,
         read_reference_other_build,
     )?;
-    use ferric_mp2::drpa_amplitude::{
-        amplitude_drpa_direct_on, amplitude_drpa_on, LocalDrpaMemory,
-    };
+    use ferric_mp2::drpa_amplitude::LocalDrpaMemory;
     use ferric_mp2::local_memory::{local_memory_check, LocalShapes};
     let _pool = crate::memory_scope::enter(memory_budget_gb);
-    let model = local_model_from_kwargs(
+    let (model, direct) = local_model_and_route(
         "run_drpa",
         ferric_cli::LocalCfg {
             scheme: local,
@@ -1852,11 +1896,10 @@ pub(crate) fn run_drpa(
             virt_radius,
             ao_tail,
             schwarz_skip,
-            gate_cal: parse_gate_cal(gate_cal)?,
             ..Default::default()
         },
+        gate_cal,
     )?;
-    let direct = direct_route(model.as_ref());
     if model.is_none() && eps_rtol_factor.is_some() {
         return Err(crate::errors::input_err(
             "run_drpa: eps_rtol_factor links the stopping tolerance to eps and is a no-op at \
@@ -1902,24 +1945,17 @@ pub(crate) fn run_drpa(
         ("run_drpa", scf_df_guess),
         reference_file.as_ref(),
     )?;
-    let r = match &direct {
-        Some((dcfg, gate)) => {
-            let cfg = ferric_mp2::drpa_amplitude::AmplitudeDrpaConfig {
-                pair_gate_cal: *gate,
-                ..cfg.clone()
-            };
-            amplitude_drpa_direct_on(&dfbs, &rhf, &cfg, dcfg)
-        }
-        None => amplitude_drpa_on(&dfbs, &rhf, &cfg),
-    }
-    .map_err(make_err)?;
+    let r = drpa_local_solve(&dfbs, &rhf, &cfg, &direct)?;
     let d = drpa_result_to_dict(py, &r, rhf.energy, compute_reference)?;
+    let via_direct = direct.is_some();
     let local_v = match &model {
         None => None,
-        Some(m) => {
-            let d = local_dict(py, (eps, m.maps()), r.keep_fraction, direct.is_some())?;
-            Some(d)
-        }
+        Some(m) => Some(local_dict(
+            py,
+            (eps, m.maps()),
+            r.keep_fraction,
+            via_direct,
+        )?),
     };
     let certificate = ferric_mp2::certificate::drpa_certificate(
         &with_read_route(
@@ -2190,16 +2226,14 @@ pub(crate) fn run_linlccd(
         read_reference_other_build,
     )?;
     use ferric_cc::linlccd::{linlccd_on, LadderVariant};
-    use ferric_cc::linlccd_amplitude::{
-        amplitude_linlccd_direct_on, amplitude_linlccd_on, AmplitudeLinLccdConfig,
-    };
+    use ferric_cc::linlccd_amplitude::AmplitudeLinLccdConfig;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let var = match variant {
         None => LadderVariant::Hh,
         Some(v) => LadderVariant::parse_config_str(v)
             .map_err(|e| crate::errors::input_err_msg(&e, format!("run_linlccd: variant: {e}")))?,
     };
-    let model = local_model_from_kwargs(
+    let (model, direct) = local_model_and_route(
         "run_linlccd",
         ferric_cli::LocalCfg {
             scheme: local,
@@ -2214,11 +2248,10 @@ pub(crate) fn run_linlccd(
             virt_radius,
             ao_tail,
             schwarz_skip,
-            gate_cal: parse_gate_cal(gate_cal)?,
             ..Default::default()
         },
+        gate_cal,
     )?;
-    let direct = direct_route(model.as_ref());
     let open_shell = mol.inner.multiplicity > 1;
     if open_shell {
         // The open-shell LinLCCD is the canonical RI solver on a UHF
@@ -2295,14 +2328,9 @@ pub(crate) fn run_linlccd(
                 localization: m.localization,
                 frozen_core: fc,
                 eri3_budget_bytes: budget,
-                pair_gate_cal: direct.as_ref().and_then(|d| d.1),
                 ..Default::default()
             };
-            let r = match &direct {
-                Some((dcfg, _)) => amplitude_linlccd_direct_on(&dfbs, &rhf, &lcfg, dcfg, var),
-                None => amplitude_linlccd_on(&dfbs, &rhf, &lcfg, var),
-            }
-            .map_err(make_err)?;
+            let r = linlccd_local_solve(&dfbs, &rhf, lcfg, &direct, var)?;
             let l = local_dict(py, (eps, m.maps()), r.keep_fraction, direct.is_some())?;
             l.set_item("cg_iterations", r.cg_iterations)?;
             l.set_item("converged", r.cg_converged)?;

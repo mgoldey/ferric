@@ -28,7 +28,7 @@ The text also has 2291 distinct backticked snake_case names that are not in this
 | `ferric-cc/src/ccd.rs::ccd` | function | [16.1](16-coupled-cluster/01-ccd-ccsd-spin-orbital.md) |
 | `ferric-cc/src/ccd.rs::ccd_spinorbital` | function | [16.1](16-coupled-cluster/01-ccd-ccsd-spin-orbital.md) |
 | `ferric-cc/src/ccd_amplitude.rs::amplitude_ccd` | function | [16.13](16-coupled-cluster/13-local-ccd.md) |
-| `ferric-cc/src/ccd_amplitude.rs::amplitude_ccd_direct` | function | [16.13](16-coupled-cluster/13-local-ccd.md) |
+| `ferric-cc/src/ccd_amplitude.rs::amplitude_ccd_direct_on` | function | [16.13](16-coupled-cluster/13-local-ccd.md) |
 | `ferric-cc/src/ccsd.rs::ccsd` | function | [16.1](16-coupled-cluster/01-ccd-ccsd-spin-orbital.md) |
 | `ferric-cc/src/ccsd.rs::ccsd_uhf_spin_orbital` | function | [16.8](16-coupled-cluster/08-uccsd.md) |
 | `ferric-cc/src/ccsd_closed_shell.rs::ccsd_closed_shell` | function | [16.2](16-coupled-cluster/02-closed-shell-ccsd.md), [16.13](16-coupled-cluster/13-local-ccd.md) |
