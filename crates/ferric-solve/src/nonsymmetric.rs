@@ -108,10 +108,21 @@ fn ritz_pairs(g: &Array2<f64>, floor: Option<f64>) -> Result<Vec<Ritz>, FerricEr
     Ok(order
         .into_iter()
         .filter(|&k| floor.is_none_or(|f| w[k].re > f) && !(complex(k) && w[k].im < 0.0))
-        .map(|k| Ritz {
-            theta: w[k].re,
-            re: y.column(k).iter().map(|c| c.re).collect(),
-            im: complex(k).then(|| y.column(k).iter().map(|c| c.im).collect()),
+        .map(|k| {
+            // A conjugate pair whose imaginary part is rounding (a degenerate
+            // real eigenvalue) is two roots: the real part of the shared
+            // vector for one, its imaginary part for the other. Taking the
+            // real part for both would return one vector twice.
+            let other_half = !complex(k) && w[k].im < 0.0;
+            Ritz {
+                theta: w[k].re,
+                re: y
+                    .column(k)
+                    .iter()
+                    .map(|c| if other_half { c.im } else { c.re })
+                    .collect(),
+                im: complex(k).then(|| y.column(k).iter().map(|c| c.im).collect()),
+            }
         })
         .collect())
 }

@@ -193,3 +193,35 @@ fn subspace_size_matches_the_solver_rule() {
     assert_eq!(space(&small, 5, None), 15);
     assert_eq!(floor(15, 5, Some(1)), 15);
 }
+
+/// A double eigenvalue that `dgeev` returns as a conjugate pair with a
+/// rounding-sized imaginary part gives two independent vectors.
+///
+/// The 2x2 block `[[0.3, e], [-e, 0.3]]` with `e = 1e-15` is such a pair: its
+/// shared complex eigenvector is `(1, ±i)/√2`, so the real part alone is the
+/// same vector for both roots.
+///
+/// Mutation: taking the real part for both members (`ritz_pairs`) fails the
+/// overlap assertion with `|x0·x1| = 1`.
+#[test]
+fn a_degenerate_pair_returned_as_complex_gives_two_vectors() {
+    let mut a = Array2::from_diag(&Array1::from(vec![0.3, 0.3, 0.7, 0.9]));
+    a[[0, 1]] = 1e-15;
+    a[[1, 0]] = -1e-15;
+    let s = settings(None, 50);
+    let Outcome::Converged(got, _) = solve(&a, 2, &s, Tier::Memory) else {
+        panic!("not converged");
+    };
+    let dot: f64 = got.vectors[0]
+        .iter()
+        .zip(&got.vectors[1])
+        .map(|(x, y)| x * y)
+        .sum();
+    assert!(
+        dot.abs() < 0.5,
+        "one vector returned twice: |x0.x1| = {dot}"
+    );
+    for e in &got.eigenvalues {
+        assert!((e - 0.3).abs() < 1e-12);
+    }
+}
