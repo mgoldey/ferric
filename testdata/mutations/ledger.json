@@ -219,8 +219,8 @@
       "anchor": "RPA",
       "patch": "testdata/mutations/pdep-rpa.patch",
       "mutation": "energy.rs (assemble_projected_dielectric): the closed-shell chi0 at the quadrature frequencies uses the per-spin prefactor 2 instead of 4 (one spin channel dropped).",
-      "evidence": "crates/ferric-rpa/tests/validation_rpa_gradient.rs",
-      "test": "rpa_gradient_h2o_energy_vs_pyscf",
+      "evidence": "crates/ferric-rpa/tests/validation_drpa_frequency.rs",
+      "test": "drpa_frequency_h2o_ccpvdz_vs_numpy_plasmon",
       "result": {
         "patch_sha256": "874445749d85c7644ff6dff3c26dcd96fb0045335ebb6ad1262728c6a501421e",
         "base_commit": "ccf62aee564f1986036b6345be506ad8deb80e95",
