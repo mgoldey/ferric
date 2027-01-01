@@ -51,7 +51,8 @@
 
 use crate::ccsd_closed_shell::{aux_store, LadderRoute};
 use crate::eom_ccsd_props::{
-    property_vectors, transition_properties, DipoleInputs, EomCcsdProperties, PROPERTY_PAD,
+    property_vectors, transition_properties, DipoleInputs, EomCcsdProperties, RightRoots,
+    PROPERTY_PAD,
 };
 use crate::CcResult;
 
@@ -739,6 +740,28 @@ pub(crate) fn unpack(
 
 // ------------------------------------------------------------- operator
 
+/// The system and amplitudes an [`EomCcsdOperator`] is built from.
+pub(crate) struct OperatorInputs<'a> {
+    mol: &'a Molecule,
+    obs: &'a PreparedBasis,
+    dfbs: &'a PreparedBasis,
+    op: Operator,
+    rhf: &'a ScfResult,
+    t1: &'a Array2<f64>,
+    t2: &'a Array4<f64>,
+    frozen_core: usize,
+}
+
+/// What the memory plan of an [`EomCcsdOperator`] has to leave room for.
+pub(crate) struct SolveRoom {
+    n_roots: usize,
+    max_space: Option<usize>,
+    memory_budget_bytes: Option<usize>,
+    /// Packed vectors the caller holds beside the operator (the transition
+    /// properties' roots and Krylov basis).
+    extra_vectors: usize,
+}
+
 /// The packed singlet operator `H̄ − E_CC` for one set of amplitudes.
 pub struct EomCcsdOperator {
     pub(crate) no: usize,
@@ -779,6 +802,32 @@ impl EomCcsdOperator {
         memory_budget_bytes: Option<usize>,
     ) -> Result<Self, FerricError> {
         Self::new_holding(
+            &OperatorInputs {
+                mol,
+                obs,
+                dfbs,
+                op,
+                rhf,
+                t1,
+                t2,
+                frozen_core,
+            },
+            &SolveRoom {
+                n_roots,
+                max_space,
+                memory_budget_bytes,
+                extra_vectors: 0,
+            },
+        )
+    }
+
+    /// [`Self::new`] with a plan that also charges the caller's
+    /// [`SolveRoom::extra_vectors`].
+    pub(crate) fn new_holding(
+        inputs: &OperatorInputs<'_>,
+        room: &SolveRoom,
+    ) -> Result<Self, FerricError> {
+        let &OperatorInputs {
             mol,
             obs,
             dfbs,
@@ -787,31 +836,13 @@ impl EomCcsdOperator {
             t1,
             t2,
             frozen_core,
+        } = inputs;
+        let &SolveRoom {
             n_roots,
             max_space,
             memory_budget_bytes,
-            0,
-        )
-    }
-
-    /// [`Self::new`] with a plan that also charges `extra_vectors` packed
-    /// vectors the caller holds beside the operator (the transition
-    /// properties' roots and Krylov basis).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new_holding(
-        mol: &Molecule,
-        obs: &PreparedBasis,
-        dfbs: &PreparedBasis,
-        op: Operator,
-        rhf: &ScfResult,
-        t1: &Array2<f64>,
-        t2: &Array4<f64>,
-        frozen_core: usize,
-        n_roots: usize,
-        max_space: Option<usize>,
-        memory_budget_bytes: Option<usize>,
-        extra_vectors: usize,
-    ) -> Result<Self, FerricError> {
+            extra_vectors,
+        } = room;
         if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
             return Err(FerricError::General(
                 "EOM-CCSD singlets need a closed-shell RHF reference".into(),
@@ -1063,28 +1094,24 @@ pub fn eom_ccsd_singlets(
             "EOM-CCSD: n_roots must be at least 1".into(),
         ));
     }
-    // With properties, a few more roots: a degenerate set cut by `n_roots`
-    // has to be complete to be biorthonormalised.
-    let (n_solve, extra) = match cfg.properties {
-        true => {
-            let n = cfg.n_roots.saturating_add(PROPERTY_PAD);
-            (n, property_vectors(n))
-        }
-        false => (cfg.n_roots, 0),
-    };
+    let (n_solve, extra_vectors) = roots_to_solve(cfg);
     let opr = EomCcsdOperator::new_holding(
-        mol,
-        obs,
-        dfbs,
-        op,
-        rhf,
-        t1,
-        &cc.t2,
-        frozen_core,
-        n_solve,
-        cfg.max_space,
-        cfg.memory_budget_bytes,
-        extra,
+        &OperatorInputs {
+            mol,
+            obs,
+            dfbs,
+            op,
+            rhf,
+            t1,
+            t2: &cc.t2,
+            frozen_core,
+        },
+        &SolveRoom {
+            n_roots: n_solve,
+            max_space: cfg.max_space,
+            memory_budget_bytes: cfg.memory_budget_bytes,
+            extra_vectors,
+        },
     )?;
     let diag = opr.diagonal();
     let settings = DavidsonSettings {
@@ -1098,67 +1125,110 @@ pub fn eom_ccsd_singlets(
         Outcome::Converged(pairs, _) => pairs,
         Outcome::Unconverged(u) => return Err(unconverged("EOM", u)),
     };
-    let mut r1s = Vec::new();
-    let mut r2s = Vec::new();
-    let mut weights = Vec::new();
-    let mut scales = Vec::new();
-    for x in &sol.vectors {
-        let (r1, r2) = opr.split(ArrayView1::from(x));
-        let (w, scale) = spin_norm(&r1, &r2);
-        r1s.push(r1 * scale);
-        r2s.push(r2 * scale);
-        weights.push(w);
-        scales.push(scale);
-    }
+    let mut roots = reported_vectors(&opr, &sol.vectors);
     let n_report = cfg.n_roots.min(sol.eigenvalues.len());
-    let properties = if cfg.properties {
-        let orbitals = crate::helpers::closed_shell_space(mol, rhf, frozen_core)?;
-        let (c_occ, c_vir) = orbitals.active_blocks(rhf.mos_r())?;
-        let mut nuclear = [0.0; 3];
-        // Effective charges: under an ECP the orbitals hold the valence
-        // electrons only.
-        for atom in &mol.atoms {
-            for (v, r) in nuclear.iter_mut().zip([atom.x, atom.y, atom.zpos]) {
-                *v += f64::from(atom.effective_z()) * r;
-            }
-        }
-        let inputs = DipoleInputs {
-            obs,
-            c_core: rhf.mos_r().slice(s![.., ..frozen_core]).to_owned(),
-            c_occ,
-            c_vir,
-            nuclear,
-        };
-        Some(transition_properties(
-            &opr,
-            &sol.eigenvalues,
-            &sol.vectors,
-            &scales,
-            n_report,
-            sol.eigenvalues.len() == opr.dim(),
-            &settings,
-            &inputs,
-        )?)
-    } else {
-        None
-    };
-    r1s.truncate(n_report);
-    r2s.truncate(n_report);
-    weights.truncate(n_report);
+    let properties = cfg
+        .properties
+        .then(|| {
+            let right = RightRoots {
+                w: &sol.eigenvalues,
+                right: &sol.vectors,
+                scales: &roots.scales,
+                n_report,
+            };
+            properties_stage(mol, obs, rhf, frozen_core, &opr, &right, &settings)
+        })
+        .transpose()?;
+    roots.r1.truncate(n_report);
+    roots.r2.truncate(n_report);
+    roots.singles_weight.truncate(n_report);
     let (mut excitation_energies, mut residuals) = (sol.eigenvalues, sol.residuals);
     excitation_energies.truncate(n_report);
     residuals.truncate(n_report);
     Ok(EomCcsdResult {
         excitation_energies,
-        r1: r1s,
-        r2: r2s,
-        singles_weight: weights,
+        r1: roots.r1,
+        r2: roots.r2,
+        singles_weight: roots.singles_weight,
         residuals,
         iterations: sol.iterations,
         products: sol.products,
         ladder_route: opr.ladder_route(),
         properties,
     })
+}
+
+/// `(roots to solve, extra packed vectors to charge)`. With properties a few
+/// more roots are solved: a degenerate set cut by `n_roots` has to be complete
+/// to be biorthonormalised.
+fn roots_to_solve(cfg: &EomCcsdConfig) -> (usize, usize) {
+    if !cfg.properties {
+        return (cfg.n_roots, 0);
+    }
+    let n = cfg.n_roots.saturating_add(PROPERTY_PAD);
+    (n, property_vectors(n))
+}
+
+/// The right vectors split and scaled to unit norm, with their singles
+/// weights and the scale of each.
+struct ReportedVectors {
+    r1: Vec<Array2<f64>>,
+    r2: Vec<Array4<f64>>,
+    singles_weight: Vec<f64>,
+    scales: Vec<f64>,
+}
+
+fn reported_vectors(opr: &EomCcsdOperator, vectors: &[Vec<f64>]) -> ReportedVectors {
+    let mut out = ReportedVectors {
+        r1: Vec::new(),
+        r2: Vec::new(),
+        singles_weight: Vec::new(),
+        scales: Vec::new(),
+    };
+    for x in vectors {
+        let (r1, r2) = opr.split(ArrayView1::from(x));
+        let (w, scale) = spin_norm(&r1, &r2);
+        out.r1.push(r1 * scale);
+        out.r2.push(r2 * scale);
+        out.singles_weight.push(w);
+        out.scales.push(scale);
+    }
+    out
+}
+
+/// The nuclear dipole about the origin. Effective charges: under an ECP the
+/// orbitals hold the valence electrons only.
+fn nuclear_dipole(mol: &Molecule) -> [f64; 3] {
+    let mut nuclear = [0.0; 3];
+    for atom in &mol.atoms {
+        for (v, r) in nuclear.iter_mut().zip([atom.x, atom.y, atom.zpos]) {
+            *v += f64::from(atom.effective_z()) * r;
+        }
+    }
+    nuclear
+}
+
+/// The transition properties of the solved right `roots`, over the orbitals of
+/// `rhf` that `opr` was built on.
+fn properties_stage(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    rhf: &ScfResult,
+    frozen_core: usize,
+    opr: &EomCcsdOperator,
+    roots: &RightRoots<'_>,
+    settings: &DavidsonSettings,
+) -> Result<EomCcsdProperties, FerricError> {
+    let orbitals = crate::helpers::closed_shell_space(mol, rhf, frozen_core)?;
+    let (c_occ, c_vir) = orbitals.active_blocks(rhf.mos_r())?;
+    let inputs = DipoleInputs {
+        obs,
+        c_core: rhf.mos_r().slice(s![.., ..frozen_core]).to_owned(),
+        c_occ,
+        c_vir,
+        nuclear: nuclear_dipole(mol),
+    };
+    transition_properties(opr, roots, settings, &inputs)
 }
 
 /// `apply` to each vector of a block in turn, as the solver's operator. It copies

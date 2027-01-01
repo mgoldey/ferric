@@ -14,7 +14,7 @@
 //!
 //! `<0~| = <0|(1+Λ)e^{−T}` and `<k~| = <0|L_k e^{−T}`. `E_V` and `Ω_V` are the
 //! CC energy and residual of a one-electron operator `V`, both linear in `V`
-//! ([`omega_v`]). `z_ia = <0|Λ₂R₁|Φ_i^a>` ([`z_singles`]). The last term of
+//! (`omega_v`). `z_ia = <0|Λ₂R₁|Φ_i^a>` (`z_singles`). The last term of
 //! `<0~|V|k>` is what is left of the reference component `r0 = −λ·r_k` of
 //! `R_k`. Every dot is over the packed vectors.
 //!
@@ -432,21 +432,34 @@ fn transition_moments(
     Ok((mu_0n, mu_n0))
 }
 
-/// Lambda, left vectors and moments for the right roots `(w, right)` (packed,
-/// any scale) of `opr`. The first `n_report` roots are reported, their right
-/// vectors scaled by `scales`; `complete` says that `w` holds every root of
-/// the operator.
-#[allow(clippy::too_many_arguments)]
+/// The right roots of the Davidson solve, as `transition_properties` takes
+/// them.
+pub(crate) struct RightRoots<'a> {
+    /// Eigenvalues, ascending.
+    pub(crate) w: &'a [f64],
+    /// Packed right vectors, in any scale.
+    pub(crate) right: &'a [Vec<f64>],
+    /// The factor each right vector is reported with.
+    pub(crate) scales: &'a [f64],
+    /// How many of the first roots are reported.
+    pub(crate) n_report: usize,
+}
+
+/// Lambda, left vectors and moments for the right `roots` of `opr`.
 pub(crate) fn transition_properties(
     opr: &EomCcsdOperator,
-    w: &[f64],
-    right: &[Vec<f64>],
-    scales: &[f64],
-    n_report: usize,
-    complete: bool,
+    roots: &RightRoots<'_>,
     settings: &DavidsonSettings,
     dip: &DipoleInputs<'_>,
 ) -> Result<EomCcsdProperties, FerricError> {
+    let &RightRoots {
+        w,
+        right,
+        scales,
+        n_report,
+    } = roots;
+    // Whether `w` holds every root of the operator.
+    let complete = w.len() == opr.dim();
     let (no, nv) = opr.sizes();
     let t1 = &opr.t1;
     let diag = opr.diagonal();
