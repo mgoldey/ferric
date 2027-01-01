@@ -11,13 +11,13 @@
         "BASIS_COVERAGE_ONLY": "6-31g*/h2o"
       },
       "result": {
-        "patch_sha256": "b488a086e3cff9f6baeee4a661448b8d6e70385f1a79c9edcec2bc1c0852bdb7",
-        "base_commit": "1729392cd1a243c9460af9d7f73aa23029ff1dbd",
+        "patch_sha256": "59199052ac732d68fc7281fa019e0a258c68914ac1159751fc0aec4a24c54e3a",
+        "base_commit": "e0aff9897f8d212b46cbf17be127e98c55dde359",
         "failing_test": "orbital_sets_match_pyscf_rhf",
-        "assertion": "crates/ferric-mp2/tests/common/basis_coverage.rs:243",
+        "assertion": "crates/ferric-mp2/tests/common/basis_coverage.rs:245",
         "message": "1 of 1 rhf cases failed:",
         "baseline_run": true,
-        "date": "2026-12-07"
+        "date": "2027-01-01"
       }
     },
     {
