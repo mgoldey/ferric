@@ -229,7 +229,11 @@ def main(argv=None):
     for method in args.method:
         for eps in args.eps:
             t0 = time.time()
-            res = solve(s, eps, method, args.domain)
+            try:
+                res = solve(s, eps, method, args.domain)
+            except RuntimeError as err:  # recorded; the other points still run
+                print(f"{method:8s} eps={eps:8.1e} FAILED: {err}", flush=True)
+                continue
             res.pop("T")
             res.update(
                 xyz=args.xyz,
