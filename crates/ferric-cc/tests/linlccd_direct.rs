@@ -682,7 +682,8 @@ fn a_drivers_only_solve_over_the_budget_is_recorded() {
         let (op, v) = (Operator::coulomb(), LadderVariant::DriversOnly);
         amplitude_linlccd(&s.mol, &s.obs, &s.obs_bs, &s.dfbs, op, &s.rhf, &cfg, v)
     };
-    with_storage_policy(StoragePolicy::Auto, go).unwrap();
+    let r = with_storage_policy(StoragePolicy::Auto, go).unwrap();
+    assert!(r.cg_converged);
     let said = snapshot().into_iter().find(|c| c.site == OVER_BUDGET_SITE);
     let said = said.and_then(|c| c.fitted).expect("not recorded");
     assert!(!said.contains("RI factor and metric 0.000 GB"), "{said}");
