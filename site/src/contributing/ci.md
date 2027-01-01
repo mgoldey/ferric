@@ -47,7 +47,7 @@ lists the clippy lints that are allowed, with the reason for each.
 | `ci-scripts` | Python tests that need no build |
 | `fmt`, `pre-commit`, `python-quality` | Formatting, bandit, shellcheck, secret detection |
 | `lint` | `check`, clippy, rustdoc, the GPU feature without a toolkit, and compilation for macOS and Windows |
-| `complexity gate` | Fails when a function becomes more complex than its recorded value |
+| `complexity gate` | Fails when a function becomes more complex than its recorded value, or a new one has a cognitive complexity above 25 |
 | `build-tests`, `test-shard` | The Rust tests, in 8 shards, plus the tiered tests your change can affect |
 | `python-wheel`, `python-shard` | The extension, the Python tests and the small examples, in 3 shards |
 | `mpi`, `rpa-research`, `malloc-perturb` | MPI build and tests, the research feature, uninitialised-memory checks |
