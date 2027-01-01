@@ -24,7 +24,9 @@ number. A build from a checkout reports a `.devN` version.
 ## Checklist
 
 1. `ci.yml` and the latest nightly `wheels.yml` and `platform-tests.yml` runs on
-   `main` are green.
+   `main` are green. The nightly `wheels.yml` run does not build the macOS wheel:
+   start one that does with `gh workflow run wheels.yml --ref main`, and wait
+   for it to pass.
 2. The latest weekly `validation` run is green.
 3. `CHANGELOG.md` has a dated section, if you want one in the notes.
 4. [Installation](../using/installation.md) names the right platforms and

@@ -19,13 +19,14 @@ name: Platform tests (macOS / Windows)
 #
 # NATIVE DEPS COME FROM THE CACHE, NEVER FROM A BUILD. Both jobs restore the
 # libint2 and OpenBLAS+libxc caches that native-deps-macwin.yml saves (called
-# by wheels.yml: nightly on main, tags), under the keys
+# by wheels.yml: Windows nightly on main; macOS only on tags and by hand,
+# `gh workflow run wheels.yml --ref main`), under the keys
 # scripts/wheels/native-cache-key.sh computes from scripts/wheels/native-pins.env
 # (the same script the builder uses). GitHub lets a run restore caches of its
-# own ref and of main, so a branch hits once main's nightly has built the
-# current keys. On a MISS (before the first nightly after a merge, after a pin
+# own ref and of main, so a branch hits once a run on main has built the
+# current keys. On a MISS (before the first such run after a merge, after a pin
 # or build-script change, or after cache eviction) every test step is skipped,
-# the job ends green, and a notice plus a step-summary line say
+# the job ends green, and a warning plus a step-summary line say
 # "SKIPPED: no native-deps cache ...". A green run is a test result only if its
 # `tested` job ran. For a release (`require-natives`) a miss is an error.
 #
@@ -51,8 +52,8 @@ name: Platform tests (macOS / Windows)
 
 on:
   schedule:
-    # 13:37 UTC: after the 10:53 wheels nightly, which builds the native-deps
-    # caches this workflow restores.
+    # 13:37 UTC: after the 10:53 wheels nightly, which builds the Windows
+    # native-deps caches this workflow restores.
     - cron: '37 13 * * *'
   workflow_dispatch: {}
   # wheels.yml, on a release tag: publish waits for it.
@@ -190,9 +191,9 @@ jobs:
             cp -R native-blas-xc/. native/
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
-            msg="SKIPPED: no native-deps cache for ${{ matrix.platform }} (libint2 hit: ${HIT_LIBINT2:-false}, blas-xc hit: ${HIT_BLAS_XC:-false}). They are built and cached by native-deps-macwin.yml (wheels.yml's nightly on main, or a wheels run on this branch); this run tests nothing."
+            msg="SKIPPED: no native-deps cache for ${{ matrix.platform }} (libint2 hit: ${HIT_LIBINT2:-false}, blas-xc hit: ${HIT_BLAS_XC:-false}). They are built and cached by native-deps-macwin.yml (a wheels.yml run on main or on this branch: gh workflow run wheels.yml --ref main); this run tests nothing."
             [ "$REQUIRE" != true ] || { echo "::error::$msg"; exit 1; }
-            echo "::notice title=platform tests skipped::$msg"
+            echo "::warning title=platform tests skipped::$msg"
             echo "$msg" >> "$GITHUB_STEP_SUMMARY"
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
@@ -379,9 +380,9 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
             echo "${{ matrix.platform }}=true" >> "$GITHUB_OUTPUT"
           else
-            msg="SKIPPED: no native-deps cache for ${{ matrix.platform }} (libint2 hit: ${HIT_LIBINT2:-false}, blas-xc hit: ${HIT_BLAS_XC:-false}). They are built and cached by native-deps-macwin.yml (wheels.yml's nightly on main, or a wheels run on this branch); this run tests nothing."
+            msg="SKIPPED: no native-deps cache for ${{ matrix.platform }} (libint2 hit: ${HIT_LIBINT2:-false}, blas-xc hit: ${HIT_BLAS_XC:-false}). They are built and cached by native-deps-macwin.yml (a wheels.yml run on main or on this branch: gh workflow run wheels.yml --ref main); this run tests nothing."
             [ "$REQUIRE" != true ] || { echo "::error::$msg"; exit 1; }
-            echo "::notice title=platform tests skipped::$msg"
+            echo "::warning title=platform tests skipped::$msg"
             echo "$msg" >> "$GITHUB_STEP_SUMMARY"
             echo "ready=false" >> "$GITHUB_OUTPUT"
             echo "${{ matrix.platform }}=false" >> "$GITHUB_OUTPUT"

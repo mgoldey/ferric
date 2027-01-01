@@ -2,7 +2,8 @@
 
 Used by `.github/workflows/native-deps-macwin.yml` (the native libraries) and
 `.github/workflows/wheels-macwin.yml` (the wheels). Both are reusable
-workflows. `wheels.yml` calls them for releases and nightly runs. The Linux
+workflows. `wheels.yml` calls them for releases and nightly runs (the nightly
+builds Windows only, because GitHub often has no macOS runner free). The Linux
 wheels are built by `wheels.yml` itself and use only `add_licenses.py` and
 `collect-licenses-linux.sh` from here.
 
