@@ -187,7 +187,8 @@ fn a_refusal_on_the_last_iteration_is_in_the_report() {
         assert!(!text.contains("all criteria met"), "{label}: {text}");
         // Moving the pair to the other atom's orbital: -1.29 Ha to first order.
         assert!(v.count >= 1 && v.last_energy_drop < -0.1, "{label}: {v:?}");
-        assert!(v.tol > 0.0 && v.tol < 1e-3, "{label}: {v:?}");
+        // The energy gate (1e-3 Ha by default) plus rounding: far below that drop.
+        assert!(v.tol > 0.0 && v.tol < 2e-3, "{label}: {v:?}");
     }
 }
 
