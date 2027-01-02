@@ -379,9 +379,64 @@ they are read twice in an iteration: once for the ladder and once for
 (@eq:local-ccsd-external). With every locality map at its no-op limit the route
 gives the in-core energy.
 
+## Measured times of LCCSD {#local-ccsd-times}
+
+n-Alkanes, 6-31G with cc-pVDZ-RI, carbon 1s frozen, smooth cutoff, three threads. The
+error is against canonical LCCSD (section @sec:closed-shell-lccsd) in the same basis
+sets. The wall time includes the SCF. The machine ran other jobs (load 17 to 25 on 12
+hardware threads); repeats of canonical CCSD differed by a factor of 1.9 for C₄ and
+1.4 for C₈, so smaller differences in the table mean nothing.
+
+| System | Method | $\varepsilon$ | Route | Kept doubles | Error / $10^{-3}$ Ha | Iterations | Wall / s | Peak / GB |
+|---|---|---|---|---|---|---|---|---|
+| C₄H₁₀ | canonical LCCSD | | | 1 | 0 | 14 | 5.4 | 0.17 |
+| C₄H₁₀ | local LCCSD | $10^{-4}$ | direct | 0.708 | 0.107 | 28 | 36.7 | 0.12 |
+| C₄H₁₀ | local LCCSD | $10^{-4}$ | in core | 0.708 | 0.107 | 28 | 26.2 | 0.13 |
+| C₄H₁₀ | local LCCSD | $10^{-5}$ | direct | 0.979 | 0.0005 | 31 | 39.8 | 0.13 |
+| C₄H₁₀ | local LCCSD | $10^{-5}$ | in core | 0.979 | 0.0005 | 31 | 31.8 | 0.14 |
+| C₄H₁₀ | canonical CCSD | | | 1 | | 14 | 6.0, 11.4 | 0.18 |
+| C₈H₁₈ | canonical LCCSD | | | 1 | 0 | 15 | 78.8 | 1.3 |
+| C₈H₁₈ | local LCCSD | $10^{-4}$ | direct | 0.200 | 0.661 | 29 | 320 | 0.75 |
+| C₈H₁₈ | local LCCSD | $10^{-4}$ | in core | 0.200 | 0.661 | 29 | 415 | 0.52 |
+| C₈H₁₈ | local LCCSD | $10^{-5}$ | direct | 0.550 | 0.015 | 31 | 925 | 0.84 |
+| C₈H₁₈ | local LCCSD | $10^{-5}$ | in core | 0.550 | 0.015 | 31 | 752 | 0.71 |
+| C₈H₁₈ | canonical CCSD | | | 1 | | 15 | 120, 166 | 1.5 |
+| C₁₂H₂₆ | canonical LCCSD | | | 1 | 0 | 15 | 488 | 4.8 |
+| C₁₂H₂₆ | local LCCSD | $10^{-4}$ | direct | 0.073 | 1.287 | 29 | 885 | 2.1 |
+| C₁₂H₂₆ | local LCCSD | $10^{-4}$ | in core | 0.073 | 1.287 | 29 | 1107 | 1.2 |
+| C₁₂H₂₆ | local LCCSD | $10^{-5}$ | direct | 0.246 | 0.043 | 31 | 4499 | 3.2 |
+| C₁₂H₂₆ | local LCCSD | $10^{-5}$ | in core | | not run | | | |
+| C₁₂H₂₆ | canonical CCSD | | | 1 | | 15 | 1199 | 4.9 |
+
+Canonical LCCSD is faster in every row. Local LCCSD at $10^{-4}$, direct, takes 6.8, 4.1
+and 1.8 times its wall time for C₄, C₈ and C₁₂. At $10^{-5}$, direct, the factors
+are 7.4, 11.7 and 9.2.
+
+**The two solvers stop on different tests.** The canonical one stops when the energy
+changes by less than $10^{-9}$ Ha between iterations, the local one when the norm of the
+residual falls below $10^{-9}$ of that of the driver. The next table gives the
+distance of the energy from that of a tighter run of the same solver (canonical: an
+energy change of $10^{-13}$ Ha; local: residual $10^{-10}$ for C₄, $10^{-9}$ for C₈), at
+$\varepsilon = 10^{-4}$, direct. The times leave out the SCF and were taken at loads
+between 24 and 62, so they compare only within one system.
+
+| System | Solver | Bar | Iterations | Energy from converged / Ha | Time / s |
+|---|---|---|---|---|---|
+| C₄H₁₀ | canonical | energy $10^{-9}$ | 14 | $3\times10^{-10}$ | 4.9 |
+| C₄H₁₀ | local | residual $10^{-9}$ | 28 | $10^{-11}$ | 42.3 |
+| C₄H₁₀ | local | residual $10^{-7}$ | 21 | $5\times10^{-10}$ | 20.3 |
+| C₄H₁₀ | local | residual $10^{-6}$ | 17 | $2\times10^{-8}$ | 27.7 |
+| C₈H₁₈ | canonical | energy $10^{-9}$ | 15 | $10^{-10}$ | 110.5 |
+| C₈H₁₈ | local | residual $10^{-9}$ | 29 | the reference | 571.3 |
+| C₈H₁₈ | local | residual $10^{-7}$ | 21 | $7\times10^{-10}$ | 362.8 |
+
+At a residual of $10^{-7}$ both solvers are within $10^{-9}$ Ha, and local LCCSD takes 4.1
+and 3.3 times the canonical time for C₄ and C₈. It needs a quarter fewer iterations
+than at the default, less than the factor 1.8 by which it trails for C₁₂.
+
 ## What is proven and what is not {#local-ccsd-proven}
 
 The boxes cover the equations. They do not say how large the error is at
 $\varepsilon > 0$; the errors above are measurements on small molecules in a small
 basis. The costs are operation counts unless a table says it is a timing. Local
-CCSD has not been timed.
+CCSD is not implemented in ferric and has not been timed.
