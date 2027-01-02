@@ -10,7 +10,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_rt::{
     check_spectrum_settings, default_damping, rt_certificate, run_rt, run_rt_with_cubes,
     spectrum_peaks, uniform_omegas, DensityCubes, ExternalField, Pulse, PulseSettings, RtConfig,
-    RtResult, SpectrumPoint, DEFAULT_N_OMEGA, DEFAULT_OMEGA_MAX,
+    RtResult, RtSystem, SpectrumPoint, DEFAULT_N_OMEGA, DEFAULT_OMEGA_MAX,
 };
 use ferric_scf::PreparedSystem;
 use serde::Deserialize;
@@ -200,7 +200,17 @@ pub(crate) fn run_rt_arm(run: PostScf<'_>) -> Result<(), CliError> {
     let (scf_config, scf) = (run.rhf_config, run.result);
     let r = match cfg.cubes().map_err(CliError::msg)? {
         Some(cubes) => run_rt_with_cubes(
-            &ctx, mol, prep, bounds, scf_config, scf, &rt, &cubes, run.bs,
+            &RtSystem {
+                ctx: &ctx,
+                mol,
+                prep,
+                bounds,
+                config: scf_config,
+                scf,
+            },
+            &rt,
+            &cubes,
+            run.bs,
         ),
         None => run_rt(&ctx, mol, prep, bounds, scf_config, scf, &rt),
     }

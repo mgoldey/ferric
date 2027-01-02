@@ -168,51 +168,76 @@ pub fn run_rt(
     scf: &ScfResult,
     rt: &RtConfig,
 ) -> Result<RtResult, FerricError> {
-    propagate(ctx, mol, prep, bounds, config, scf, rt, &mut |_, _, _| {
-        Ok(())
-    })
+    let system = RtSystem {
+        ctx,
+        mol,
+        prep,
+        bounds,
+        config,
+        scf,
+    };
+    propagate(&system, rt, &mut |_, _, _| Ok(()))
+}
+
+/// What a propagation starts from: the arguments of [`run_rt`] before the
+/// settings.
+#[derive(Clone, Copy)]
+pub struct RtSystem<'a> {
+    /// The parallel context.
+    pub ctx: &'a ParallelContext,
+    /// The molecule.
+    pub mol: &'a Molecule,
+    /// Its prepared basis.
+    pub prep: &'a PreparedBasis,
+    /// Schwarz bounds of the Coulomb integrals.
+    pub bounds: &'a SchwarzBounds,
+    /// The configuration of the SCF.
+    pub config: &'a RhfConfig,
+    /// The converged ground state.
+    pub scf: &'a ScfResult,
 }
 
 /// [`run_rt`], also writing the electron density of every `cubes.every`-th
 /// step to a Gaussian cube file. A second thread evaluates and writes them, so
 /// the time steps do not wait for the files; the call returns when the last
-/// one is written. `basis` is the basis of `prep`.
+/// one is written. `basis` is the basis of `system.prep`.
 ///
 /// # Errors
 ///
 /// Those of [`run_rt`] and [`DensityCubes::check`], and a file that cannot be
 /// written, which stops the propagation.
-#[allow(clippy::too_many_arguments)]
 pub fn run_rt_with_cubes(
-    ctx: &ParallelContext,
-    mol: &Molecule,
-    prep: &PreparedBasis,
-    bounds: &SchwarzBounds,
-    config: &RhfConfig,
-    scf: &ScfResult,
+    system: &RtSystem<'_>,
     rt: &RtConfig,
     cubes: &DensityCubes,
     basis: &BasisSet,
 ) -> Result<RtResult, FerricError> {
     let samples = rt.n_steps / cubes.every.max(1) + 1;
-    let (mut out, files) = with_writer(cubes, mol, basis, samples, prep.nbasis(), |sink| {
-        propagate(ctx, mol, prep, bounds, config, scf, rt, sink)
-    })?;
+    let (mut out, files) = with_writer(
+        cubes,
+        system.mol,
+        basis,
+        samples,
+        system.prep.nbasis(),
+        |sink| propagate(system, rt, sink),
+    )?;
     out.density_cubes = files;
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn propagate(
-    ctx: &ParallelContext,
-    mol: &Molecule,
-    prep: &PreparedBasis,
-    bounds: &SchwarzBounds,
-    config: &RhfConfig,
-    scf: &ScfResult,
+    system: &RtSystem<'_>,
     rt: &RtConfig,
     sink: &mut Sink<'_>,
 ) -> Result<RtResult, FerricError> {
+    let RtSystem {
+        ctx,
+        mol,
+        prep,
+        bounds,
+        config,
+        scf,
+    } = *system;
     check(mol, scf, rt)?;
     if scf.df_jk.is_some() {
         return Err(refuse(

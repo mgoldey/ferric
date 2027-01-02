@@ -9,7 +9,8 @@ use ferric_core::certificate::Certificate;
 use ferric_core::parallel::ParallelContext;
 use ferric_rt::{
     default_damping, rt_certificate, run_rt, run_rt_with_cubes, uniform_omegas, DensityCubes,
-    ExternalField, Pulse, PulseSettings, RtConfig, RtResult, DEFAULT_N_OMEGA, DEFAULT_OMEGA_MAX,
+    ExternalField, Pulse, PulseSettings, RtConfig, RtResult, RtSystem, DEFAULT_N_OMEGA,
+    DEFAULT_OMEGA_MAX,
 };
 use numpy::{PyArray1, PyArray2};
 use pyo3::types::PyDict;
@@ -325,12 +326,14 @@ pub(crate) fn run_rt_tddft(
             let (mol, prep, bounds) = (sys.mol(), sys.basis(), sys.bounds());
             match &k.cubes {
                 Some(cubes) => run_rt_with_cubes(
-                    &ctx,
-                    mol,
-                    prep,
-                    bounds,
-                    &cfg,
-                    &scf,
+                    &RtSystem {
+                        ctx: &ctx,
+                        mol,
+                        prep,
+                        bounds,
+                        config: &cfg,
+                        scf: &scf,
+                    },
                     &rt,
                     cubes,
                     &basis_set.inner,

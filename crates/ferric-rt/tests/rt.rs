@@ -14,7 +14,7 @@ use ferric_integrals::dense_eri::dense_ao_eri;
 use ferric_integrals::operator::Operator;
 use ferric_rt::{
     run_rt, run_rt_with_cubes, DensityCubes, ExternalField, Hamiltonian, MeanField, Propagator,
-    Pulse, RtConfig, RtResult,
+    Pulse, RtConfig, RtResult, RtSystem,
 };
 use ferric_scf::result::ScfResult;
 use ferric_scf::rhf::{build_multi_jk, solve_rhf, RhfConfig};
@@ -582,17 +582,15 @@ fn density_cubes_hold_the_sampled_densities() {
         let mut cubes = DensityCubes::new(dir.join(name).to_str().unwrap());
         cubes.every = 3;
         cubes.spacing = 0.5;
-        let r = run_rt_with_cubes(
-            &sys.ctx,
-            &sys.mol,
-            &sys.prep,
-            &sys.bounds,
-            &sys.config,
-            &sys.scf,
-            &rt,
-            &cubes,
-            &bs,
-        );
+        let start = RtSystem {
+            ctx: &sys.ctx,
+            mol: &sys.mol,
+            prep: &sys.prep,
+            bounds: &sys.bounds,
+            config: &sys.config,
+            scf: &sys.scf,
+        };
+        let r = run_rt_with_cubes(&start, &rt, &cubes, &bs);
         (cubes, r)
     };
     let (cubes, r) = run("water");

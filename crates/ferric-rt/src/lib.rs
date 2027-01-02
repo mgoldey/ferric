@@ -22,7 +22,7 @@ pub use cubes::DensityCubes;
 pub use field::{ExternalField, Pulse, PulseSettings, DEFAULT_KICK_STRENGTH};
 pub use hamiltonian::{check_functional, Evaluation, Hamiltonian, MeanField};
 pub use propagate::{propagator_apply, Propagator, Step};
-pub use run::{run_rt, run_rt_with_cubes, RtConfig, RtResult};
+pub use run::{run_rt, run_rt_with_cubes, RtConfig, RtResult, RtSystem};
 pub use spectrum::{
     check_spectrum_settings, default_damping, kick_spectrum, spectrum_peaks, uniform_omegas,
     SpectrumPoint, DEFAULT_N_OMEGA, DEFAULT_OMEGA_MAX,

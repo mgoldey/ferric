@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
 
 use ferric_core::basis::BasisSet;
-use ferric_core::memory::{check_alloc, resolve_budget_bytes};
+use ferric_core::memory::{check_alloc, numeric_budget};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_export::{eval_basis_on_grid, export_cube, GridSpec};
@@ -71,7 +71,7 @@ impl DensityCubes {
         check_alloc(
             "density cube (raise cube_spacing to shrink it)",
             values.saturating_mul(8),
-            resolve_budget_bytes(None),
+            numeric_budget(None),
         )
     }
 
@@ -112,7 +112,7 @@ pub(crate) fn with_writer<R>(
         return Ok((propagate(&mut |_, _, _| Ok(()))?, Vec::new()));
     }
     let bytes = nao.saturating_mul(nao).saturating_mul(8).max(1);
-    let depth = (resolve_budget_bytes(None) / 4 / bytes).clamp(1, samples.clamp(1, 1 << 16));
+    let depth = (numeric_budget(None) / 4 / bytes).clamp(1, samples.clamp(1, 1 << 16));
     let (tx, rx) = sync_channel::<Snapshot>(depth);
     let cancelled = AtomicBool::new(false);
     std::thread::scope(|scope| {
