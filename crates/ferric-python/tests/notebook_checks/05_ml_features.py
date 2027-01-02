@@ -53,3 +53,11 @@ assert abs(larger["molecule"]["alpha_rpa"] - w["bigger"]["molecule"]["alpha_rpa"
 assert back["records"][0]["certificate"]["build"] == certificate["build"]
 assert back["records"][0]["molecule"] == runs["water"]["bigger"]["molecule"]
 assert back["records"][0]["label_info"]["qc_basis"] == "aug-cc-pvdz"
+
+# The measured dipoles and DOSD C6 values, and the errors the verdicts quote.
+for name, error in [("water", 0.09), ("ammonia", 0.12), ("formaldehyde", 0.27)]:
+    assert abs(dipole_error[name] - error) < 0.01, (name, dipole_error)
+for name in C6_DOSD:
+    assert abs(c6_error[name] + 0.22) < 0.01, (name, c6_error)
+    base = runs[name]["base"]["molecule"]["c6"]
+    assert abs(base / C6_DOSD[name] - 1) < abs(c6_error[name])

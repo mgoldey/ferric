@@ -79,3 +79,13 @@ assert mirror.converged and abs(mirror.energy - pyr_opt.energy) < 1e-5
 # Section 7 default: methanol is a minimum with 3N - 6 = 12 modes.
 assert len(mine_freq.frequencies) == 12 and min(mine_freq.frequencies) > 0
 assert len(mine_int) == 12
+
+# The scan's wells are far shallower than the relaxed barrier, and the N-H
+# bonds stretch along it, as the text says.
+assert 900 < -scan_cm.min() < 1000 and drop > 2 * -scan_cm.min()
+assert abs(distance(np.array(flat.coords()), 0, 1) - 1.003) < 0.002
+_well = displaced(flat, down_mode, amplitudes[int(np.argmin(scan_cm))])
+assert abs(distance(np.array(_well.coords()), 0, 1) - 1.040) < 0.002
+
+# The methanol plot is titled with the formula, not the SMILES "CO".
+assert formula == "CH4O" and ax.get_title().startswith("CH4O ")
