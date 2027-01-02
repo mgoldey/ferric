@@ -24,6 +24,7 @@
 #   omega = 0.5
 #   center = 10.0
 #   width = 3.0
+#   density_cubes = "target/h2-rt"
 # --- minimal input (end) ---
 
 [molecule]
@@ -107,17 +108,21 @@ check_stability = false                # diagnostic orbital-Hessian check of the
 # ladder: [[scf.ladder]] convergence-ladder rungs; not read here: rhf and ksdft only
 
 [rt]
-dt = 0.05                    # time step, au
-n_steps = 1000               # number of steps
-field = "gaussian"           # kick | cw | gaussian | off [minimal input]
-direction = [0.0, 0.0, 1.0]  # polarization
-amplitude = 0.01             # field amplitude, au [minimal input]
-omega = 0.5                  # carrier frequency, Hartree [minimal input]
-center = 10.0                # time of the pulse maximum, au [minimal input]
-width = 3.0                  # width of the pulse envelope, au [minimal input]
-phase = 0.0                  # carrier phase, radians
-midpoint_tol = 1e-9          # convergence of the midpoint Fock matrix
-midpoint_max_iter = 50       # Fock builds allowed per step
+dt = 0.05                       # time step, au
+n_steps = 1000                  # number of steps
+field = "gaussian"              # kick | cw | gaussian | off [minimal input]
+direction = [0.0, 0.0, 1.0]     # polarization
+amplitude = 0.01                # field amplitude, au [minimal input]
+omega = 0.5                     # carrier frequency, Hartree [minimal input]
+center = 10.0                   # time of the pulse maximum, au [minimal input]
+width = 3.0                     # width of the pulse envelope, au [minimal input]
+phase = 0.0                     # carrier phase, radians
+midpoint_tol = 1e-9             # convergence of the midpoint Fock matrix
+midpoint_max_iter = 50          # Fock builds allowed per step
+density_cubes = "target/h2-rt"  # write the electron density to <prefix>_density_<step>.cube [minimal input]
+density_every = 20              # steps between two density cubes
+cube_spacing = 0.3              # grid step of the density cubes, Bohr
+cube_margin = 4.0               # grid margin around the molecule, Bohr
 # strength: kick strength, au; not read here: field = "kick" only
 # damping: damping of the spectrum, Hartree; not read here: field = "kick" only
 # omega_max: largest frequency of the spectrum, Hartree; not read here: field = "kick" only

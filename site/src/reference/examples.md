@@ -8,10 +8,10 @@
 | `examples/approximations/<name>/` | Each approximation beside its exact partner (`exact.toml`), with the measured energy difference in the comment. |
 | `examples/full/` | Every key of every section written out at its default: one file per `method.kind`, and `<name>+<feature>.toml` files with a feature switched on ([Fully specified examples](./input.md#fully-specified-examples)). |
 | `examples/*.toml` | 106 larger or more special inputs, listed below. |
-| `examples/python/` | Methods built from `AoIntegrals` blocks ([Python bindings](../using/python.md#building-blocks)). |
+| `examples/python/` | Methods built from `AoIntegrals` blocks ([Python bindings](../using/python.md#building-blocks)), and a check of periodic Hartree–Fock forces and stress. |
 
-`examples/integrations/` (two scripts) and `examples/notebooks/` (seven notebooks)
-are not indexed here. To start on a method, copy its `minimal.toml`. Run a file
+`examples/integrations/` (two scripts) is not indexed here, and the notebooks
+in `examples/notebooks/` are listed in [Learn](../learn.md). To start on a method, copy its `minimal.toml`. Run a file
 from the repository root:
 
 ```bash

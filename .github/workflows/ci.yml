@@ -3415,20 +3415,35 @@ jobs:
 
       # NEVER RUN IN CI BEFORE THIS STEP WAS ADDED (2026-12-22), nor tried with
       # these package versions: the first nightly is the notebooks' first run.
-      # They assert the numbers they print. The packages go in here, after the
-      # suite above, so that nothing else runs with them.
+      # The checks are their own asserts and tests/notebook_checks/. The packages
+      # go in here, after the suite above, so that nothing else runs with them.
       - name: pytest -- the example notebooks execute
         if: ${{ !cancelled() }}
-        timeout-minutes: 30
+        timeout-minutes: 45
         env:
           OPENBLAS_NUM_THREADS: "1"
           FERRIC_RUN_NOTEBOOKS: "1"
+          # Each notebook that passes is written here with its outputs, for
+          # docs.yml to publish.
+          FERRIC_NOTEBOOK_OUT_DIR: ${{ runner.temp }}/executed-notebooks
         run: |
           set -euo pipefail
           source scripts/ci-blas-coretype.sh
-          uv pip install nbclient==0.11.0 nbformat==5.11.1 ipykernel==7.4.0 py3Dmol==2.5.5
-          uv run --no-sync python -c "import ferric, nbclient, nbformat, ipykernel, py3Dmol"
+          uv pip install nbclient==0.11.0 nbformat==5.11.1 ipykernel==7.4.0 py3Dmol==2.5.5 \
+            matplotlib==3.11.2 rdkit==2026.9.3
+          uv run --no-sync python -c "import ferric, nbclient, nbformat, ipykernel, py3Dmol, matplotlib, rdkit, sympy"
           uv run --no-sync pytest crates/ferric-python/tests/test_notebooks.py -q -rs
+
+      # Read by docs.yml, which accepts it only from a nightly or manual run on
+      # main (scripts/find_notebook_run.py).
+      - name: Upload the executed notebooks
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: executed-notebooks
+          path: ${{ runner.temp }}/executed-notebooks
+          if-no-files-found: warn
+          retention-days: 30
 
       # ── Python version range: build once, test on both ends ────────────────
       # `requires-python >= 3.11` and the wheels claim 3.11-3.13, but the full

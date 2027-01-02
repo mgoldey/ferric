@@ -5,7 +5,7 @@ code's conventions and proved by a sympy script that exits nonzero on a
 mismatch. The full equations, function locations and test cross-references
 are in
 the Kohn-Sham chapter of the ferric book,
-[`book/src/09-kohn-sham/`](https://github.com/mgoldey/ferric/tree/main/book/src/09-kohn-sham).
+[`book/src/09-kohn-sham/`](https://matthew.thegoldeys.com/ferric/book/09-kohn-sham/index.html).
 Each script also checks mutated formulas (a dropped factor of 2,
 a wrong libxc packing slot) and requires them to fail.
 

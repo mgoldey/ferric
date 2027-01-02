@@ -10243,6 +10243,9 @@ class RtResult:
     @property
     def midpoint_builds(self) -> int: ...
     @property
+    def density_cubes(self) -> list[tuple[float, str]]:
+        """(time, path) of each density cube file, in time order."""
+    @property
     def certificate(self) -> dict[str, Any]: ...
     def spectrum(
         self, damping: float | None = None, omega_max: float = 2.0, n_omega: int = 2001
@@ -10269,6 +10272,15 @@ def run_rt_tddft(
     n_steps: int = 1000
     midpoint_tol: float = 1e-9
     midpoint_max_iter: int = 50
+    density_cubes: str | os.PathLike[str] | None = None
+        Path prefix: write the electron density (e/Bohr^3) of every
+        density_every-th step to <prefix>_density_<step>.cube. A second thread
+        writes them during the run. The directory must exist.
+    density_every: int = 20
+    cube_spacing: float = 0.3  (Bohr)
+        Fine for pictures and differences between cubes; too coarse near the
+        nuclei to integrate a single cube (use 0.15).
+    cube_margin: float = 4.0  (Bohr, around the atoms)
     scf_max_iter: int | None = None
     scf_energy_conv, scf_density_conv: float | None = None
     grid_radial, grid_angular: int | None = None

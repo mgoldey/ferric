@@ -608,7 +608,7 @@ Read by `tda` and `tddft`. Also set `[mp2] auxbasis` (see above).
 
 ## `[rt]`
 
-Read by `method.kind = "rt-tddft"` only (every other kind refuses it): real-time propagation of the closed-shell Hartree-Fock or `[dft] functional` reference with fixed nuclei. All values are in atomic units. The method and its limits: [Real-time propagation](https://github.com/mgoldey/ferric/blob/main/book/src/19-tddft/09-real-time.md).
+Read by `method.kind = "rt-tddft"` only (every other kind refuses it): real-time propagation of the closed-shell Hartree-Fock or `[dft] functional` reference with fixed nuclei. All values are in atomic units. The method and its limits: [Real-time propagation](https://matthew.thegoldeys.com/ferric/book/19-tddft/09-real-time.html).
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|
@@ -629,6 +629,10 @@ Read by `method.kind = "rt-tddft"` only (every other kind refuses it): real-time
 | `n_omega` | integer | `2001` | | `kick` only: number of frequencies. |
 | `csv` | string | none | path | Time, field, dipole, energy and electron count. |
 | `spectrum_csv` | string | none | path | `kick` only: frequency, polarizability and strength function. |
+| `density_cubes` | string | none | path prefix | Writes the electron density (e/Bohr³) to `<prefix>_density_<step>.cube` during the run, from a second thread. The directory must exist. |
+| `density_every` | integer | `20` | ≥ 1 | Steps between two density cubes, from step 0. Needs `density_cubes`. |
+| `cube_spacing` | float | `0.3` | > 0 | Grid step (Bohr). Needs `density_cubes`. 0.3 is fine for pictures and for differences between cubes, but too coarse near the nuclei to integrate one cube: butadiene sums to 29.71 of its 30 electrons, and to 29.99 at 0.15. |
+| `cube_margin` | float | `4.0` | ≥ 0 | Grid margin around the atoms (Bohr). Needs `density_cubes`. |
 
 ## `[optimize]`
 

@@ -59,6 +59,26 @@ fn a_kick_run_writes_the_series_and_the_spectrum() {
 }
 
 #[test]
+fn density_cubes_are_written_and_listed() {
+    let dir = scratch("cubes");
+    let out = run(
+        &dir,
+        "[rt]\nn_steps = 5\ndensity_cubes = \"d\"\ndensity_every = 2\ncube_spacing = 0.8\n",
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let line = "3 density cubes: d_density_000000.cube to d_density_000004.cube";
+    assert!(stdout.contains(line), "{stdout}");
+    for step in [0, 2, 4] {
+        assert!(dir.join(format!("d_density_{step:06}.cube")).is_file());
+    }
+}
+
+#[test]
 fn unsupported_inputs_are_refused() {
     let dir = scratch("refusals");
     for (extra, needle) in [
@@ -73,6 +93,11 @@ fn unsupported_inputs_are_refused() {
         (
             "[rt]\nstrength = 0.0\nspectrum_csv = \"s.csv\"\n",
             "nonzero strength",
+        ),
+        ("[rt]\ndensity_every = 5\n", "needs density_cubes"),
+        (
+            "[rt]\ndensity_cubes = \"no/such/d\"\n",
+            "no/such is not a directory",
         ),
         ("[rt]\nn_omega = 0\n", "n_omega must be at least 2"),
         ("[rt]\nomega_max = -1.0\n", "omega_max must be positive"),

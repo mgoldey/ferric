@@ -60,7 +60,8 @@ the files only.
 - **Real-time electron dynamics.** `method.kind = "rt-tddft"` with an `[rt]` section, `run_rt_tddft` and the
   `ferric-rt` crate propagate a closed-shell Hartree-Fock or Kohn-Sham (LDA, GGA, global hybrid) density in time
   under a delta kick, a continuous wave or a Gaussian pulse, with fixed nuclei and exact four-centre J and K. A
-  kick run gives an absorption spectrum. Grade Smoke. Meta-GGAs, range-separated and double hybrids, open
+  kick run gives an absorption spectrum. `density_cubes` writes the density to cube files during the run, from
+  a second thread. Grade Smoke. Meta-GGAs, range-separated and double hybrids, open
   shells and density fitting are refused.
 - **One home for orbital localization, with five schemes** (`ferric_mo::localize`, Python
   `ferric.localize`): Foster-Boys, Pipek-Mezey (Mulliken or Löwdin), intrinsic bond orbitals,
@@ -103,12 +104,13 @@ the files only.
 - **`chi0_backend=` on `run_pdep_rpa` and `run_u_pdep_rpa`**: `"dense"` (default) or `"laplace[:N]"`. An
   energy-only run with the Laplace denominator no longer needs the static eigensolve, and the certificate
   lists the denominator as an approximation.
-- **A notebook that builds RPA from the integrals.** `examples/notebooks/06_rpa_from_first_principles.ipynb`
-  computes the dRPA energy of water in numpy by three formulas, then mode truncation, imaginary time and
-  RPAx, and checks each against ferric.
+- **A notebook on what RPA correlation adds to Hartree-Fock.** `examples/notebooks/06_rpa_from_first_principles.ipynb`
+  computes the dRPA energy of water in numpy and checks it against ferric, draws the charge patterns that
+  respond most, shows why the screening is summed to all orders, and plots two argon atoms with and without
+  the correlation.
 - **A notebook that writes Hartree-Fock by hand.** `examples/notebooks/08_hartree_fock_by_hand.ipynb` builds
   the SCF loop of water in numpy from ferric's integrals, adds DIIS where plain iteration oscillates, and
-  compares RHF with UHF as H2 is pulled apart, each checked against ferric.
+  compares RHF with UHF as H2 is pulled apart.
 - **A local fit and a local response for the long range of `rs-mp2-rpa`.** Two keys in `[mp2]`, both
   off unless named. Both are read by `method.kind = "rs-mp2-rpa"` with `formulation = "lr-rings"`, the erf
   long range, a closed-shell reference and `lr_aux_threshold` (the small fitting set); `mixed-rings`, terf,
@@ -1214,6 +1216,9 @@ the files only.
 
 ### Fixed
 
+- Vibrational frequencies of a nearly linear molecule (HCN or CO2 from a force
+  field or an optimizer) no longer fail with "translation/rotation subspace has
+  rank 6, expected 5" when the molecule lies along no Cartesian axis.
 - **Degenerate EOM-CCSD roots could return one eigenvector twice.** A degenerate pair that LAPACK reported as
   complex with a rounding-sized imaginary part gave both roots the same vector (`r1`, `r2`). Energies were
   unaffected.

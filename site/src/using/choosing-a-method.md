@@ -11,6 +11,10 @@ has no validated option for a task, the row says so.
 
 ## By task
 
+Two questions are worked through as notebooks:
+[how strong is a hydrogen bond?](https://matthew.thegoldeys.com/ferric/notebooks/10_hydrogen_bond.html) and
+[what does water around a molecule do to it?](https://matthew.thegoldeys.com/ferric/notebooks/03_solvent_and_qmmm.html)
+
 ### General tasks
 
 | Task | Recommended | Where | Grade | Scaling | Example |

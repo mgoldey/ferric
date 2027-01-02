@@ -7077,6 +7077,9 @@
     "certificate": {
      "kind": "attribute"
     },
+    "density_cubes": {
+     "kind": "attribute"
+    },
     "dipole": {
      "kind": "attribute"
     },

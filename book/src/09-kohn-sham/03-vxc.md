@@ -1,4 +1,4 @@
-# $V_{xc}$ matrix elements: LDA, GGA, meta-GGA {#vxc}
+# Vxc matrix elements: LDA, GGA, meta-GGA {#vxc}
 
 <!-- status: ready; registry: ks-semilocal, ks-mgga -->
 

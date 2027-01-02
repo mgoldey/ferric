@@ -1,6 +1,8 @@
 """`run_rt_tddft` through the bindings: the kick spectrum against `run_tddft`,
 and the refusals. The numerics are tested in crates/ferric-rt/tests/rt.rs."""
 
+from pathlib import Path
+
 import ferric
 import numpy as np
 import pytest
@@ -41,6 +43,52 @@ def test_kick_peak_is_the_tdhf_root(h2):
     assert r.certificate["grade"]
 
 
+def read_cube(path):
+    """Points (n, 3) and values (n,) of a cube file, and the volume per point."""
+    lines = Path(path).read_text().splitlines()[2:]
+    n_atoms, *origin = lines[0].split()
+    rows = [line.split() for line in lines[1:4]]
+    shape = [int(r[0]) for r in rows]
+    steps = np.array([[float(x) for x in r[1:]] for r in rows])
+    index = np.indices(shape).reshape(3, -1).T
+    values = np.array(" ".join(lines[4 + int(n_atoms) :]).split(), float)
+    points = np.array(origin, float) + index @ steps
+    return points, values, np.linalg.det(steps)
+
+
+def test_density_cubes_follow_the_dipole(h2, tmp_path):
+    mol, basis = h2
+    run = {
+        "field": "gaussian",
+        "amplitude": 0.05,
+        "omega": 0.9,
+        "center": 1.0,
+        "width": 0.5,
+        "dt": 0.1,
+        "n_steps": 20,
+    }
+    r = ferric.run_rt_tddft(
+        mol,
+        basis,
+        **run,
+        density_cubes=tmp_path / "h2",
+        density_every=6,
+        cube_spacing=0.2,
+        cube_margin=7.0,
+    )
+    steps = [0, 6, 12, 18]
+    assert [t for t, _ in r.density_cubes] == list(r.times[steps])
+    bond = 0.74 / 0.529177210903
+    for (_, path), mu in zip(r.density_cubes, r.dipole[steps], strict=True):
+        points, rho, volume = read_cube(path)
+        assert abs(rho.sum() * volume - 2) < 1e-3
+        assert abs(bond - rho @ points[:, 2] * volume - mu[2]) < 2e-3
+    assert abs(r.dipole[18, 2] - r.dipole[0, 2]) > 1e-2
+    plain = ferric.run_rt_tddft(mol, basis, **run)
+    assert plain.density_cubes == []
+    assert np.array_equal(plain.dipole, r.dipole)
+
+
 @pytest.mark.parametrize(
     "kwargs, message",
     [
@@ -49,6 +97,11 @@ def test_kick_peak_is_the_tdhf_root(h2):
         ({"field": "gaussian", "amplitude": 0.1, "omega": 0.5}, "center"),
         ({"field": "kick", "omega": 0.5}, "does not read omega"),
         ({"dt": -0.1}, "dt must be positive"),
+        ({"density_every": 5}, "need density_cubes"),
+        ({"density_cubes": "d", "density_every": 0}, "must be at least 1"),
+        ({"density_cubes": "d", "cube_spacing": 0.0}, "cube_spacing must be positive"),
+        ({"density_cubes": "d", "cube_spacing": 1e-5}, "raise cube_spacing"),
+        ({"density_cubes": "no/such/d"}, "no/such is not a directory"),
     ],
 )
 def test_refusals(h2, kwargs, message):

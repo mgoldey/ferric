@@ -1,4 +1,4 @@
-# Unrestricted references and $\langle S^2\rangle$ {#unrestricted}
+# Unrestricted references and ⟨S²⟩ {#unrestricted}
 
 <!-- status: ready; registry: tddft -->
 

@@ -36,17 +36,16 @@ same reference (section @sec:polarizability-pdep-c6). A model trained on these a
 learns Hartree–Fock electrostatics plus a direct-RPA response. It does not
 learn correlated densities.
 
-The CLI and Python reach the bundle with two different defaults:
+The CLI and Python reach the bundle with the same reference by default:
 
 | Setting | CLI `pdep-rpa` | Python `run_pdep_rpa` |
 |---|---|---|
-| Reference J/K | RI-JK on `def2-universal-jkfit` | exact four-centre J and K, unless `df_j_aux` / `df_k_aux` are set |
+| Reference J/K | exact four-centre J and K, unless `[scf] df_j_aux` / `df_k_aux` are set | exact four-centre J and K, unless `df_j_aux` / `df_k_aux` are set |
 | `compute_*` knobs | on, except `compute_esp_surface` | the same, once `properties=True` or `export_npz=` is passed |
 
-The first row matters for a dataset. The same molecule, basis and auxiliary
-basis give arrays that differ by the density-fitting error of the reference,
-depending on which front end produced them. Pin one front end for the whole
-dataset, or pin `df_j_aux` / `df_k_aux`.
+The first row matters for a dataset. Density fitting the reference changes the
+arrays by the fitting error, so pin `df_j_aux` / `df_k_aux` to one value, or
+leave both unset, for the whole dataset.
 
 ## Layout {#npz-bundle-layout}
 

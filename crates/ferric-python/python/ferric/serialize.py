@@ -460,7 +460,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "RtResult": _s(
         (
-            "certificate dipole electrons energy field idempotency_error "
+            "certificate density_cubes dipole electrons energy field idempotency_error "
             "midpoint_builds scf_energy times"
         ),
     ),

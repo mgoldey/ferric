@@ -1,4 +1,4 @@
-# The screened interaction on the imaginary axis; PDEP as $W$ {#screened-interaction}
+# The screened interaction on the imaginary axis; PDEP as W {#screened-interaction}
 
 <!-- status: ready; registry: gw -->
 

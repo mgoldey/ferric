@@ -8,6 +8,10 @@
 - [Your first calculation](./using/quickstart.md)
 - [Sharp bits](./using/sharp-bits.md)
 
+# Learn
+
+- [Learn with notebooks](./learn.md)
+
 # How-to guides
 
 - [Recipes](./using/recipes.md)

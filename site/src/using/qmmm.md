@@ -11,6 +11,10 @@ Gaussian-smeared charges, Thole polarizable embedding, an AMBER-form MM crate,
 analytic QM and MM forces, a full-structure gradient across the cut, geometry
 optimization.
 
+For a first look, the notebook
+[what does water around a molecule do to it?](https://matthew.thegoldeys.com/ferric/notebooks/03_solvent_and_qmmm.html)
+works through an example with plots.
+
 What is missing: no AMBER `prmtop` reader (go through OpenMM), and no
 periodic boundary conditions.
 

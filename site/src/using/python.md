@@ -591,7 +591,7 @@ make each local. `method` is `"boys"`, `"pipek-mezey"`, `"ibo"`,
 `write_orbital_cubes` writes one cube file per orbital, and `ferric.viz` draws
 them in Jupyter: `view_orbitals`, `show_orbitals`, `plot_orbital_slices`,
 `orbital_table`. The
-[localization notebook](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/07_orbital_localization.ipynb)
+[localization notebook](https://matthew.thegoldeys.com/ferric/notebooks/07_orbital_localization.html)
 compares the five schemes on ethylene.
 
 ```python

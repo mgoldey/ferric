@@ -56,7 +56,7 @@ than rounding, so a dataset should set them on purpose.
 | RI-J tensor storage | f64 for every task (`[scf] ri_j_precision`) | smooth surface; a named f32 tensor jitters by up to about 1e-6 Ha between nearby geometries (`site/src/reference/input.md`) |
 | Python `run_rhf` `density_conv` | 1e-6, with the largest element gated at 10× | sets the density, hence every property's, convergence |
 | Python `run_rhf` `energy_conv` | 1e-3 | a sanity bound, not the convergence target |
-| CLI `pdep-rpa` reference | RI-JK (`def2-universal-jkfit`) | differs from Python's exact-J/K default by the fitting error (section @sec:npz-bundle-every-array-computed) |
+| `pdep-rpa` reference J/K | exact four-centre, CLI and Python | a run that sets `df_j_aux` / `df_k_aux` differs from the default by the fitting error (section @sec:npz-bundle-every-array-computed) |
 
 For energy and force labels on a set of nearby geometries (a scan, an MD
 trajectory, a conformer set), keep `ri_j_precision` at its f64 default. The
