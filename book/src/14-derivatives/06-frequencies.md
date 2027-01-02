@@ -125,10 +125,13 @@ atom $A$ by $e_k \times (R_A - R_{\rm com})$, so
 
 $$ r_k[3A + \cdot\,] = \sqrt{m_A}\,\big(e_k \times (R_A - R_{\rm com})\big) . $$
 
-The six vectors are orthonormalized by modified Gram–Schmidt. A vector that
-vanishes is dropped; that is the axial rotation of a linear molecule. The
-rank is 6, or 5 if linear, and it is cross-checked against
-`ferric-scf/src/frequencies.rs::detect_linear`.
+The code rotates about the principal axes of inertia. The squared length of
+each rotation vector is then a principal moment, and the one about the axis of
+a linear molecule vanishes, however the molecule is oriented. It is dropped
+when its moment is below $10^{-6}$ of the largest, the same test as
+`ferric-scf/src/frequencies.rs::detect_linear`, so a slightly bent geometry
+from an optimizer still counts as linear. The rest are orthonormalized by
+modified Gram–Schmidt. The rank is 6, or 5 if linear.
 
 Does the centre of rotation matter? No. Replace $R_{\rm com}$ by any point
 $c$. Then $e_k\times(R_A - c) = e_k\times(R_A - R_{\rm com}) + e_k\times(R_{\rm com} - c)$,
