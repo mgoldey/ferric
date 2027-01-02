@@ -229,26 +229,9 @@ method fit already, and the run log says so.
 | The whole Python surface | [Python bindings](./python.md) |
 | Coming from PySCF | [For PySCF users](./pyscf-users.md) |
 | Know what to trust | [Capabilities and validation](../reference/validation.md#anchors) |
-| Run it in a browser, nothing installed locally | [Notebooks](#notebooks) |
+| See worked questions with plots, or run them in a browser | [Learn with notebooks](../learn.md) |
 
-### Notebooks
-
-Eight notebooks under
-[`examples/notebooks/`](https://github.com/mgoldey/ferric/tree/main/examples/notebooks)
-install `ferric` from PyPI in their first cell and run on a Google Colab CPU
-runtime, each in about two minutes or less. Their reference values are
-asserted, so a cell that finishes has reproduced them.
-
-| Notebook | What it shows |
-|---|---|
-| [01 quickstart](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/01_quickstart.ipynb) | HF and RI-MP2 energies and the validation certificate |
-| [02 orbitals and ESP](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/02_orbitals_and_esp.ipynb) | HOMO, LUMO and density cubes and the electrostatic potential, in py3Dmol |
-| [03 solvent and QM/MM](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/03_solvent_and_qmmm.ipynb) | IEF-PCM solvation and a QM/MM water dimer |
-| [04 periodic H2](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/04_periodic_h2.ipynb) | k-point HF with analytic forces and stress, checked by finite difference |
-| [05 ML features](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/05_ml_features.ipynb) | the NPZ feature bundle for three molecules |
-| [06 RPA from first principles](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/06_rpa_from_first_principles.ipynb) | the dRPA energy of water in numpy by three formulas, then mode truncation, imaginary time and RPAx, each checked against ferric |
-| [07 orbital localization](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/07_orbital_localization.ipynb) | Boys, Pipek-Mezey, IBO, Edmiston-Ruedenberg and Cholesky orbitals of ethylene, drawn |
-| [08 Hartree–Fock by hand](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/08_hartree_fock_by_hand.ipynb) | the SCF loop of water written in numpy, DIIS where plain iteration fails, and RHF against UHF for H2 |
+### Looking at molecules and orbitals
 
 The 3-D views come from `ferric.viz`, which imports
 [py3Dmol](https://pypi.org/project/py3Dmol/) only when a view is drawn:

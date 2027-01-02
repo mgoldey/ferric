@@ -161,6 +161,10 @@ From Python, multiplicity belongs to the molecule, not to the `run_*` call:
 
 ## 3. Optimize a geometry
 
+To go from a SMILES string or an XYZ file of your own to a structure and an IR
+spectrum, with plots, see the notebook
+[your own molecule](https://matthew.thegoldeys.com/ferric/notebooks/09_your_own_molecule.html).
+
 ```bash
 ferric examples/h2-lda-opt.toml
 ```

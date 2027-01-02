@@ -75,12 +75,19 @@ printf '3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH
 ferric water-rhf.toml
 ```
 
+**New to this? [Start here](https://matthew.thegoldeys.com/ferric/learn.html):**
+short notebooks that each answer one question about a molecule, such as how
+strong a hydrogen bond is, with the numbers and plots already on the page.
+
 For a radical or a triplet, set the multiplicity and call `run_uhf`, `run_rohf`,
 `run_uks` or `run_roks`; `run_rhf` and `run_dft` refuse unpaired electrons.
 `run_rimp2`, `run_ccsd` and `run_ccsd_t` take both.
 
 Continue with [Your first calculation](https://matthew.thegoldeys.com/ferric/using/quickstart.html)
 and the [Sharp bits](https://matthew.thegoldeys.com/ferric/using/sharp-bits.html).
+
+The derivations behind the methods, and how the code computes them, are in the
+[theory book](https://matthew.thegoldeys.com/ferric/book/index.html).
 
 ## How it compares to PySCF
 
@@ -218,9 +225,9 @@ that use the terf or terfc operator need their interpolation tables:
   [QM/MM](https://matthew.thegoldeys.com/ferric/using/qmmm.html).
 - **Files for other codes:** `ferric.molden` and `ferric.fcidump` write Molden
   and FCIDUMP files. See [Export](https://matthew.thegoldeys.com/ferric/using/export.html).
-- **Jupyter:** seven notebooks in [`examples/notebooks/`](examples/notebooks/)
-  cover a first run, orbitals and the ESP, solvent and QM/MM, a periodic cell,
-  ML features, orbital localization, and RPA built step by step from the integrals.
+- **Jupyter:** [Learn with notebooks](https://matthew.thegoldeys.com/ferric/learn.html)
+  lists the notebooks in [`examples/notebooks/`](examples/notebooks/) by the
+  question each answers, with a Colab link for each.
 - **Coming from PySCF:** [For PySCF users](https://matthew.thegoldeys.com/ferric/using/pyscf-users.html)
   maps the common calls.
 - **Agents:** ferric has no MCP server of its own. smeltery ships one

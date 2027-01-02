@@ -46,7 +46,7 @@ that the chosen method cannot honour is an error or a warning.
 nearest reference test, the approximations and routes used, and warnings.
 
 **A method arrives with its evidence.** That means a derivation in the
-[book](https://github.com/mgoldey/ferric/tree/main/book), a sympy script that
+[book](https://matthew.thegoldeys.com/ferric/book/index.html), a sympy script that
 checks it, and tests against an independent reference. Every quoted number
 names its method, its basis and its reference.
 

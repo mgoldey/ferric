@@ -608,7 +608,7 @@ Read by `tda` and `tddft`. Also set `[mp2] auxbasis` (see above).
 
 ## `[rt]`
 
-Read by `method.kind = "rt-tddft"` only (every other kind refuses it): real-time propagation of the closed-shell Hartree-Fock or `[dft] functional` reference with fixed nuclei. All values are in atomic units. The method and its limits: [Real-time propagation](https://github.com/mgoldey/ferric/blob/main/book/src/19-tddft/09-real-time.md).
+Read by `method.kind = "rt-tddft"` only (every other kind refuses it): real-time propagation of the closed-shell Hartree-Fock or `[dft] functional` reference with fixed nuclei. All values are in atomic units. The method and its limits: [Real-time propagation](https://matthew.thegoldeys.com/ferric/book/19-tddft/09-real-time.html).
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|

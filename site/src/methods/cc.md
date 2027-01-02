@@ -187,7 +187,7 @@ Measured against ferric's own canonical CCSD(T) at cc-pVTZ over nine molecules (
 ΔMP2 cuts the error of the plain truncated CCSD(T) by a factor of 4 to 8 (mean 0.94, 4.76 and 9.67 mHa without it). The hydrogenation energy of C₂H₄ + H₂ → C₂H₆ changes by
 0.02 to 0.08 kcal/mol for these three fractions. The error grows with molecule size, and at cc-pVDZ the saving is small (1.2× to 2.2× on benzene and furan) because few
 virtuals can be dropped. Scaling the (T) energy by an MP2 or CCSD ratio was tested and made the error larger. The derivation and the sympy proof are in the
-[book section](https://github.com/mgoldey/ferric/blob/main/book/src/16-coupled-cluster/09-fno.md) and `scripts/fno_mp2_sympy.py`.
+[book section](https://matthew.thegoldeys.com/ferric/book/16-coupled-cluster/09-fno.html) and `scripts/fno_mp2_sympy.py`.
 
 ## EOM-CCSD excitation energies
 
@@ -269,7 +269,7 @@ MP2, CC2 is not meant for molecules with a small gap or strong static correlatio
 singles of water / cc-pVDZ converge in eight. The doubles are formed for a few occupied orbitals at a
 time and never stored; the largest array is the n<sub>aux</sub>n<sub>v</sub>² RI
 block. The derivation is
-[book section 16.12](https://github.com/mgoldey/ferric/blob/main/book/src/16-coupled-cluster/12-cc2.md).
+[book section 16.12](https://matthew.thegoldeys.com/ferric/book/16-coupled-cluster/12-cc2.html).
 
 ## Strict ADC(2) excitation energies
 
@@ -313,7 +313,7 @@ error, as is an ω within 1e-6 Ha of a doubles energy.
 the RI-CC2 scaling, and holds three n<sub>o</sub>²n<sub>v</sub>² arrays while it
 runs; the MP1 amplitudes (one n<sub>o</sub>²n<sub>v</sub>² array) and the RI
 factors stay resident. The memory plan is checked before the build. The
-derivation is [book section 16.10](https://github.com/mgoldey/ferric/blob/main/book/src/16-coupled-cluster/10-adc2.md).
+derivation is [book section 16.10](https://matthew.thegoldeys.com/ferric/book/16-coupled-cluster/10-adc2.html).
 
 ## Strict ADC(3) excitation energies
 
@@ -371,7 +371,7 @@ the n<sub>o</sub>²n<sub>v</sub>²/2 distinct singlet doubles. Each product cost
 O(n<sub>o</sub>²n<sub>v</sub>⁴), the order of one EOM-CCSD product. The memory
 plan is checked before the build. Water / cc-pVDZ takes 1.4 s for five roots.
 The method is described in
-[book section 16.11](https://github.com/mgoldey/ferric/blob/main/book/src/16-coupled-cluster/11-adc3.md).
+[book section 16.11](https://matthew.thegoldeys.com/ferric/book/16-coupled-cluster/11-adc3.html).
 
 ## LinLCCD and ωB97X-L-V
 
@@ -485,7 +485,7 @@ run carries no anchor.
 
 The equations each solver implements, with the function behind each, are in
 the coupled-cluster chapter of the ferric book,
-[`book/src/16-coupled-cluster/`](https://github.com/mgoldey/ferric/tree/main/book/src/16-coupled-cluster).
+[`book/src/16-coupled-cluster/`](https://matthew.thegoldeys.com/ferric/book/16-coupled-cluster/index.html).
 
 All contractions go through `einsum!`, a macro that maps tensor
 contractions onto BLAS3 GEMMs. The permutation copies that feed those GEMMs are

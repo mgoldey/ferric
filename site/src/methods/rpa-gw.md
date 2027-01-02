@@ -55,7 +55,7 @@ hundred thousand; above 1e-6 the run warns. Raise `[rpa] n_quad` to lower it.
 fixed grid that other codes use, which has no estimate: 48 points miss all-electron
 Ne/cc-pVQZ by 1.3e-5 Eh where the elliptic rule at 20 points is converged. The
 derivation is in the
-[book](https://github.com/mgoldey/ferric/blob/main/book/src/18-rpa/02-quadratures.md#quadratures-elliptic);
+[book](https://matthew.thegoldeys.com/ferric/book/18-rpa/02-quadratures.html#quadratures-elliptic);
 Python `ferric.elliptic_quadrature(n_quad, emin, emax)` returns the nodes,
 weights and the largest relative error for energies in `[emin, emax]`.
 
@@ -145,7 +145,7 @@ The sum of all chains is \\( W = (1 + \Pi)^{-1} \\) applied to \\( v \\): the Co
 \\( 1 + \Pi \\) is the dielectric matrix, the one whose eigenvectors PDEP uses. [GW](#gw) puts this \\( W \\) in
 place of \\( v \\) in the exchange energy of an orbital.
 
-The derivations are in the book, [section 18.1](https://github.com/mgoldey/ferric/blob/main/book/src/18-rpa/01-drpa-three-ways.md).
+The derivations are in the book, [section 18.1](https://matthew.thegoldeys.com/ferric/book/18-rpa/01-drpa-three-ways.html).
 
 ## RPA correlation energy
 
@@ -174,9 +174,9 @@ on an imaginary-frequency quadrature.
   Up to 32 carbons the local route took about as long as `log-det`; it needs
   fewer operations as the chain grows, and longer chains have not been timed.
   Closed shell only. The derivation is in the book,
-  [section 26.10](https://github.com/mgoldey/ferric/blob/main/book/src/26-rs-mp2-rpa/10-imaginary-time.md),
+  [section 26.10](https://matthew.thegoldeys.com/ferric/book/26-rs-mp2-rpa/10-imaginary-time.html),
   and step by step in numpy in the
-  [RPA notebook](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/06_rpa_from_first_principles.ipynb).
+  [RPA notebook](https://matthew.thegoldeys.com/ferric/notebooks/06_rpa_from_first_principles.html).
 - **RPA**, closed and open shell: `method.kind = "rpa"`, with gradients and
   frequencies for a closed shell. With `multiplicity > 1` (`task = "energy"`) the
   CLI solves UHF, or UKS with `[rpa] xc`, and sums the response over spins.
@@ -426,7 +426,7 @@ underbinds against FCI, SO2 least (+46 mEh at 4 Å against dRPA's +94).
 The equations and conventions of this section, the BSE-TDA and the RPAx
 polarizability, with the code paths and tests behind each, are in
 the GW chapter of the ferric book,
-[`book/src/20-gw-bse/`](https://github.com/mgoldey/ferric/tree/main/book/src/20-gw-bse);
+[`book/src/20-gw-bse/`](https://matthew.thegoldeys.com/ferric/book/20-gw-bse/index.html);
 the identities it relies on are checked by
 [`scripts/gw_self_energy_sympy.py`](https://github.com/mgoldey/ferric/blob/main/scripts/gw_self_energy_sympy.py).
 
