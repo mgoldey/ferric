@@ -91,11 +91,11 @@
 //! block untouched.
 //!
 //! The translation vectors are `sqrt(m_A)` times a unit Cartesian direction on
-//! every atom; the rotation vectors are `sqrt(m_A) * (e_k x (R_A - R_com))`.
-//! For a linear molecule the rotation about the molecular axis vanishes
-//! identically, so Gram-Schmidt finds only 2 independent rotations and the
-//! subspace has rank 5 — [`crate::frequencies::detect_linear`] and the rank found by
-//! orthonormalization are cross-checked against each other.
+//! every atom; the rotation vectors are `sqrt(m_A) * (u_k x (R_A - R_com))`
+//! about the principal axes of inertia `u_k`. For a linear molecule the
+//! moment about the molecular axis vanishes, that rotation is dropped and the
+//! subspace has rank 5. [`crate::frequencies::detect_linear`] and the rank use
+//! the same criterion on the same moments.
 //!
 //! # SCF warm start
 //!
@@ -1614,6 +1614,27 @@ pub fn detect_linear(mol: &Molecule, mass_au: &[f64]) -> bool {
         // Any 2-atom system is linear by construction.
         return true;
     }
+    let Ok((moments, _)) = principal_axes(mol, mass_au) else {
+        return false;
+    };
+    let max = largest_moment(&moments);
+    max > 0.0 && is_axial_moment(moments[0], max)
+}
+
+/// Is `moment` the vanishing moment about the axis of a linear molecule, given
+/// the largest principal moment `max`? The ONE linearity criterion: both
+/// [`detect_linear`] and [`translation_rotation_basis`] use it.
+fn is_axial_moment(moment: f64, max: f64) -> bool {
+    moment.abs() < LINEARITY_THRESH * max
+}
+
+fn largest_moment(moments: &[f64]) -> f64 {
+    moments.iter().fold(0.0f64, |acc, v| acc.max(v.abs()))
+}
+
+/// Principal moments of inertia (ascending) and axes (columns) about the
+/// center of mass.
+fn principal_axes(mol: &Molecule, mass_au: &[f64]) -> Result<(Vec<f64>, Array2<f64>), FerricError> {
     let com = center_of_mass(mol, mass_au);
     let mut inertia = Array2::<f64>::zeros((3, 3));
     for (a, m) in mol.atoms.iter().zip(mass_au.iter()) {
@@ -1625,27 +1646,23 @@ pub fn detect_linear(mol: &Molecule, mass_au: &[f64]) -> bool {
             }
         }
     }
-    let Ok((evals, _)) = eigh_dc(&inertia, Uplo::Lower) else {
-        return false;
-    };
-    let max = evals.iter().fold(0.0f64, |acc, v| acc.max(v.abs()));
-    if max <= 0.0 {
-        return false;
-    }
-    evals[0].abs() / max < LINEARITY_THRESH
+    eigh_dc(&inertia, Uplo::Lower)
 }
 
 /// Orthonormal basis (in mass-weighted Cartesian coordinates) for the
 /// translation + rotation subspace.
 ///
 /// Translations: `t_k[3A + i] = sqrt(m_A) * delta_ik`.
-/// Rotations:    `r_k[3A + .] = sqrt(m_A) * (e_k x (R_A - R_com))`.
+/// Rotations:    `r_k[3A + .] = sqrt(m_A) * (u_k x (R_A - R_com))`, with `u_k`
+/// the principal axes of inertia.
 ///
-/// The six raw vectors are orthonormalized by modified Gram-Schmidt; vectors
-/// whose norm collapses are dropped, which is exactly what happens to the
-/// third rotation of a linear molecule. The returned length is therefore 6 for
-/// a nonlinear molecule and 5 for a linear one, determined by the numerics
-/// rather than asserted up front.
+/// The squared norm of `r_k` is the `k`-th principal moment, so the axial
+/// rotation of a linear molecule is the one whose moment vanishes, whatever
+/// the molecule's orientation. It is dropped by the criterion `detect_linear`
+/// uses. Rotations about the Cartesian axes do not have this property: for a
+/// tilted, nearly linear molecule all three are large and only a combination
+/// of them is small. The returned length is 6 for a nonlinear molecule and 5
+/// for a linear one.
 pub(crate) fn translation_rotation_basis(
     mol: &Molecule,
     mass_au: &[f64],
@@ -1666,17 +1683,22 @@ pub(crate) fn translation_rotation_basis(
         raw.push(v);
     }
 
-    // Three rotations: e_k x (R_A - R_com), mass-weighted.
+    // Rotations about the principal axes: u_k x (R_A - R_com), mass-weighted.
+    let (moments, axes) = principal_axes(mol, mass_au)?;
+    let max_moment = largest_moment(&moments);
     for k in 0..3 {
+        if is_axial_moment(moments[k], max_moment) {
+            continue;
+        }
+        let u = axes.column(k);
         let mut v = Array1::<f64>::zeros(n_coord);
         for (a, atom) in mol.atoms.iter().enumerate() {
             let r = [atom.x - com[0], atom.y - com[1], atom.zpos - com[2]];
-            // e_k x r
-            let cross = match k {
-                0 => [0.0, -r[2], r[1]],
-                1 => [r[2], 0.0, -r[0]],
-                _ => [-r[1], r[0], 0.0],
-            };
+            let cross = [
+                u[1] * r[2] - u[2] * r[1],
+                u[2] * r[0] - u[0] * r[2],
+                u[0] * r[1] - u[1] * r[0],
+            ];
             for i in 0..3 {
                 v[3 * a + i] = sqrt_m[a] * cross[i];
             }
@@ -1687,31 +1709,10 @@ pub(crate) fn translation_rotation_basis(
     // Modified Gram-Schmidt. The drop threshold is relative to the vector's
     // original norm so it is invariant to the overall mass/length scale.
     let mut basis: Vec<Array1<f64>> = Vec::with_capacity(6);
-    // Absolute scale of a rotation vector, sqrt(sum m |R - R_com|^2). The
-    // axial rotation of a collinear molecule is not 0 but ROUNDOFF (atoms
-    // 1e-16 off the axis), and the relative test below cannot see that such a
-    // vector is pure noise: its norm and its projected norm are equal.
-    let scale: f64 = mol
-        .atoms
-        .iter()
-        .zip(mass_au.iter())
-        .map(|(a, m)| {
-            let r = [a.x - com[0], a.y - com[1], a.zpos - com[2]];
-            m * (r[0] * r[0] + r[1] * r[1] + r[2] * r[2])
-        })
-        .sum::<f64>()
-        .sqrt();
-    for (idx, v) in raw.iter().enumerate() {
+    for v in &raw {
         let mut w = v.clone();
         let norm0 = w.dot(&w).sqrt();
         if norm0 <= 0.0 {
-            continue;
-        }
-        // A rotation whose squared norm is below LINEARITY_THRESH of the
-        // geometry's scale is the axial rotation of a (numerically) linear
-        // molecule: the same criterion `detect_linear` applies to the inertia
-        // tensor, so the two cannot disagree about the rank.
-        if idx >= 3 && norm0 * norm0 < LINEARITY_THRESH * scale * scale {
             continue;
         }
         for b in basis.iter() {
@@ -1719,8 +1720,8 @@ pub(crate) fn translation_rotation_basis(
             w = &w - &(b * proj);
         }
         let norm = w.dot(&w).sqrt();
-        // 1e-6 relative: the axial rotation of a linear molecule collapses to
-        // ~1e-16 here, while a genuinely independent rotation retains O(1).
+        // Translations and principal rotations are already orthogonal, so this
+        // only removes roundoff; a collapse means coincident atoms.
         if norm / norm0 > 1.0e-6 {
             basis.push(w / norm);
         }
@@ -2062,6 +2063,50 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(detect_linear(&c, &mass));
         assert_eq!(translation_rotation_basis(&c, &mass).unwrap().len(), 5);
+    }
+
+    /// CO2 tilted off every Cartesian axis and bent by `bend` Bohr at the carbon.
+    fn tilted_co2(bend: f64) -> Molecule {
+        let mut m = co2();
+        let n = 3.0_f64.sqrt();
+        let (u, p) = (
+            [1.0 / n; 3],
+            [1.0 / 2.0_f64.sqrt(), -1.0 / 2.0_f64.sqrt(), 0.0],
+        );
+        for (atom, (along, off)) in m
+            .atoms
+            .iter_mut()
+            .zip([(0.0, bend), (-2.2, 0.0), (2.2, 0.0)])
+        {
+            atom.x = along * u[0] + off * p[0];
+            atom.y = along * u[1] + off * p[1];
+            atom.zpos = along * u[2] + off * p[2];
+        }
+        m
+    }
+
+    /// A geometry from a force field or an optimizer is linear only to its
+    /// convergence. `detect_linear` and the rank must agree at every bend, for
+    /// a molecule that lies along no Cartesian axis.
+    #[test]
+    fn test_tr_rank_matches_detect_linear_for_tilted_near_linear() {
+        for bend in [0.0, 1e-9, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 3e-3, 1e-2, 0.1] {
+            let m = tilted_co2(bend);
+            let mass: Vec<f64> = atom_masses(&m)
+                .unwrap()
+                .iter()
+                .map(|x| x * AMU_TO_ELECTRON_MASS)
+                .collect();
+            let linear = detect_linear(&m, &mass);
+            let rank = translation_rotation_basis(&m, &mass).unwrap().len();
+            assert_eq!(rank, if linear { 5 } else { 6 }, "bend {bend} Bohr");
+            if bend <= 1e-4 {
+                assert!(linear, "bend {bend} Bohr is linear");
+            }
+            if bend >= 0.1 {
+                assert!(!linear, "bend {bend} Bohr is bent");
+            }
+        }
     }
 
     #[test]

@@ -1205,6 +1205,9 @@ the files only.
 
 ### Fixed
 
+- Vibrational frequencies of a nearly linear molecule (HCN or CO2 from a force
+  field or an optimizer) no longer fail with "translation/rotation subspace has
+  rank 6, expected 5" when the molecule lies along no Cartesian axis.
 - **Degenerate EOM-CCSD roots could return one eigenvector twice.** A degenerate pair that LAPACK reported as
   complex with a rounding-sized imaginary part gave both roots the same vector (`r1`, `r2`). Energies were
   unaffected.
