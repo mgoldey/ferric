@@ -144,8 +144,8 @@ it. `ferric.QmmmSystem` takes Ångström coordinates, and its `point_charges()`
 accessor returns Bohr, ready to pass to `run_rhf`.
 
 **Only some drivers raise on an unconverged SCF.** PySCF's `kernel()` returns the energy
-either way. ferric's `run_rhf`, `run_uhf`, `run_rohf` and `run_qmmm` do the
-same, so check `.converged`. `run_dft` and every correlated driver raise
+either way. ferric's `run_rhf` does the same, so check `.converged`. `run_uhf`,
+`run_rohf`, `run_dft`, `run_qmmm` and every correlated driver raise
 instead when their SCF does not converge.
 
 **TDDFT refuses VV10 functionals.** ferric's `run_tddft` includes the f_xc

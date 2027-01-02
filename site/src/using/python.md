@@ -331,11 +331,11 @@ each key in its own section (`[scf]`, `[optimize]`, `[gw]`, `[rpa]`, `[mp2] oo_*
 
 ### Check `.converged`, and know what it means
 
-`run_rhf`, `run_uhf`, `run_rohf` and `run_qmmm` return a result whether or
-not the SCF converged. A non-converged result has `converged = False`, and its
-energy is a plausible, wrong number.
-`run_dft`, `run_ksdft` and the correlated drivers (MP2, CC, RPA, GW, TDDFT)
-behave differently: they raise if their reference SCF does not converge.
+`run_rhf` returns a result whether or not the SCF converged. A non-converged
+result has `converged = False`, and its energy is a plausible, wrong number.
+`run_uhf`, `run_rohf`, `run_dft`, `run_ksdft`, `run_qmmm` and the correlated
+drivers (MP2, CC, RPA, GW, TDDFT) behave differently: they raise
+`ConvergenceError` if their SCF does not converge.
 
 `converged = True` means the SCF reached a stationary point. It does not mean
 the lowest one. The O2 triplet above with `sto-3g` instead of `cc-pvdz` shows
