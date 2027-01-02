@@ -7,6 +7,7 @@
 - [Installation](./using/installation.md)
 - [Your first calculation](./using/quickstart.md)
 - [Sharp bits](./using/sharp-bits.md)
+- [How far can I trust a result?](./reference/what-is-checked.md)
 
 # Learn
 

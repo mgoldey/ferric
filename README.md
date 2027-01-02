@@ -141,7 +141,8 @@ shells or gradients is tabulated in
 
 > **Implemented ≠ validated.** Working code is not a checked number. Each
 > capability is graded (Proven / Smoke / Spike) against independent references
-> on the same page. Read it before relying on a result.
+> on the same page. Before relying on a result, read
+> [How far can I trust a result?](https://matthew.thegoldeys.com/ferric/reference/what-is-checked.html).
 
 ## Use it from Avogadro
 
