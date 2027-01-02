@@ -52,7 +52,7 @@ use ferric_integrals::operator::Operator;
 /// row, PySCF SGX level 1) on 25 radial shells. One SGX row below the
 /// production default (35,194) on BOTH axes. The peak-50 row (ORCA's
 /// AngularGrid 1) was not chosen: the angular order dominates the COSX error
-/// (`site/src/methods/scf.md`), and the overlap fit inverts the numerical
+/// (`site/src/reference/scf-options.md`), and the overlap fit inverts the numerical
 /// overlap `S_num`, which a 50-point valence shell makes far worse conditioned
 /// — a too-coarse first phase would trade grid cost for a failed fit or extra
 /// production iterations, neither of which has been measured.

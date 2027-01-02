@@ -253,7 +253,7 @@ pub struct ScfCfg {
     pub relativistic: Option<String>,
     /// COSX exchange grid (the SCF grid),
     /// `cosx_grid = { radial = 35, angular = 194, prune = "sgx" }`. Omitted =
-    /// `ferric_scf::cosx_k::CosxConfig::default()` (see `site/src/methods/scf.md`,
+    /// `ferric_scf::cosx_k::CosxConfig::default()` (see `site/src/reference/scf-options.md`,
     /// "Choosing how exchange is built"). `angular` is a tabulated Lebedev order
     /// (6/14/26/50/110/194/302/434/590), and with `prune = "sgx"` the PEAK of an
     /// ORCA-GridX-like row (50/110/194/302/434/590). A table WITHOUT `prune` is

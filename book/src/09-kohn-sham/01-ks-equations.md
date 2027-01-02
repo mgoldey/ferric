@@ -315,5 +315,5 @@ From `site/src/reference/validation.md`, rows "KS-DFT energies" and
 
 | Source | What it gives |
 |---|---|
-| `site/src/methods/scf.md` | how to run KS, the J and K choices, measured costs |
+| `site/src/methods/scf.md`, `site/src/reference/scf-options.md` | how to run KS, the J and K choices, measured costs |
 | Kohn and Sham, Phys. Rev. 140, A1133 (1965) | the equations |

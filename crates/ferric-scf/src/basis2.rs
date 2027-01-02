@@ -56,7 +56,7 @@
 //!   report carries `converged: false`, the exit reason and
 //!   `used_as_guess: false`. (A converged guess is not neutral either: it can
 //!   select WHICH stationary state the target converges to, in either
-//!   direction. See `site/src/methods/scf.md`.)
+//!   direction. See `site/src/reference/scf-options.md`.)
 //! * Genuinely unusable guesses are errors: an element missing from the
 //!   secondary basis, an ECP core count that differs between the two bases
 //!   (the electron counts would differ), a non-finite secondary density, and

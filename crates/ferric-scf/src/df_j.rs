@@ -198,7 +198,7 @@ seam_flag!(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RiJPrecision {
     /// One round-to-nearest f32 per stored integral, only when named: half the
-    /// resident tensor (measured error: `site/src/methods/scf.md`).
+    /// resident tensor (measured error: `site/src/reference/scf-options.md`).
     F32,
     /// The f64 tensor (the default).
     F64,

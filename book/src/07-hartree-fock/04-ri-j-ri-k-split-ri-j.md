@@ -7,7 +7,7 @@ $\chi_\mu\chi_\nu$ in an auxiliary basis, so the four-centre integrals of
 section @sec:direct-and-incremental factor into three-centre ones that are computed once per geometry
 and stored. It is the default of Kohn–Sham and MP2-family optimizations and
 frequencies, and opt-in for every energy; the route table in
-`site/src/methods/scf.md`, "Choosing how exchange is built", lists which route
+`site/src/reference/scf-options.md`, "Choosing how exchange is built", lists which route
 runs when. Coulomb and exchange use the fit differently. The Coulomb matrix
 is the potential of one charge cloud, the density, so one fit per iteration
 is enough. Exchange has no single cloud, because the density connects the two
@@ -373,7 +373,7 @@ the `None` arm runs the density route.
 ## Precision {#ri-j-ri-k-split-ri-j-precision}
 
 The f32 RI-J storage is described with the example above: the energy error
-is first order in the rounding (`site/src/methods/scf.md` states the same).
+is first order in the rounding (`site/src/reference/scf-options.md` states the same).
 There is no f64 exit: the reported energy is the f32 functional's, and
 `crates/ferric-scf/tests/dfj_f32_storage.rs` checks that it lies in the
 first-order window the `df_j.rs` module doc derives.
@@ -489,7 +489,7 @@ option.
 ## Numerical anchors {#ri-j-ri-k-split-ri-j-numerical-anchors}
 
 The fitting error is a property of the auxiliary basis and grows with system
-size; `site/src/methods/scf.md` records that RI-JK has not been measured
+size; `site/src/reference/scf-options.md` records that RI-JK has not been measured
 against exact exchange on the systems of its exchange table. The equations of
 this section are checked by the proofs above and by
 `crates/ferric-scf/tests/split_rij.rs` (Split-RI-J against a reference
@@ -510,6 +510,6 @@ tensor) and `crates/ferric-scf/tests/dfj_f32_storage.rs` (f32 storage).
 | Source | Used for |
 |---|---|
 | `scripts/scf_jk_builders_sympy.py` | verified equations @eq:scf-rij-packed to @eq:scf-rik-routes |
-| `site/src/methods/scf.md`, "Choosing how exchange is built" | routes and the f32 statement |
+| `site/src/reference/scf-options.md`, "Choosing how exchange is built" | routes and the f32 statement |
 | B. I. Dunlap, J. W. D. Connolly and J. R. Sabin, J. Chem. Phys. 71, 3396 (1979); F. Weigend, Phys. Chem. Chem. Phys. 4, 4285 (2002) | the Coulomb-metric fit and RI-K |
 | F. Neese, J. Comput. Chem. 24, 1740 (2003) | Split-RI-J |

@@ -244,7 +244,7 @@ exactly every iteration. `rsh_lr_anchor="link"` anchors the cheap long-range
 builder to exact LinK, which takes two exact builds per SCF and reports an
 energy exact at the anchor and through first order in the density change,
 with the second-order term from the cheap builder (see
-[long-range exchange of range-separated hybrids](../methods/scf.md#long-range-exchange-of-range-separated-hybrids)).
+[long-range exchange of range-separated hybrids](../reference/scf-options.md#long-range-exchange-of-range-separated-hybrids)).
 `run_uks`, `run_roks` and the reference SCF of every correlated energy are exact
 by default too. `run_optimize`, `run_frequencies` and `run_aimd` with `xc=` fit
 both on `def2-universal-jkfit`, for RKS, UKS and ROKS alike, so name the same
@@ -255,7 +255,7 @@ an omitted setting means, for any reference and task, and
 the fitting sets built for an orbital basis. A named RI-J tensor is stored in f64,
 whatever the task, the system size or the memory. `ri_j_precision="f32"` stores
 it in f32 at every size (half the memory; about 1e-7 Ha per atom of energy
-shift, see [RI-J tensor precision](../methods/scf.md#ri-j-tensor-precision)),
+shift, see [RI-J tensor precision](../reference/scf-options.md#ri-j-tensor-precision)),
 any other value than `"f32"`/`"f64"` raises `ValueError`, and
 `dft.ri_j_precision` says which was used. Drivers with more than one iterative
 stage (`run_frequencies`, `run_cdft`, the MP2 family, GW, TDDFT, ...) spell it
@@ -280,7 +280,7 @@ as its packed
 symmetric half; `ri_k_precision="f32"` (opt-in; `scf_ri_k_precision` on
 `run_cdft` and `run_frequencies`) stores it in f32 for another factor of
 two, at a cost described in
-[RI-K tensor storage](../methods/scf.md#ri-k-tensor-storage);
+[RI-K tensor storage](../reference/scf-options.md#ri-k-tensor-storage);
 `dft.ri_k_precision` says which was used.
 `dispersion="d3bj"` adds Grimme D3(BJ);
 the result then carries `e_scf`, `e_dispersion` and their sum in
