@@ -115,16 +115,15 @@ pub(crate) struct IterationShape {
 }
 
 impl IterationShape {
-    fn of(rg: &Ragged, listed: usize, singles: usize) -> Self {
+    fn of(rg: &Ragged, listed: usize, (no, nv): (usize, usize)) -> Self {
         let of = |p: usize| rg.pairs[p].da.len().pow(2);
-        let no = rg.pairs.iter().map(|pb| pb.j + 1).max().unwrap_or(0);
         let internal = |pb: &PairBlock| InternalBlocks::elems(no, pb.da.len(), pb.i == pb.j);
         Self {
             internal: rg.pairs.iter().map(internal).sum(),
             ordered: rg.ordered().iter().map(|r| of(r.p)).sum(),
             stored: (0..rg.pairs.len()).map(of).sum(),
             listed,
-            singles,
+            singles: no.saturating_mul(nv),
         }
     }
 
@@ -245,7 +244,7 @@ pub(crate) fn run_in_core<M: PairEquations>(
         HhSources::gram_worker_bytes(naux, no) / 8,
         Lifetime::Transient,
     );
-    let shape = IterationShape::of(&rg, counted.len(), no.saturating_mul(nv));
+    let shape = IterationShape::of(&rg, counted.len(), (no, nv));
     plan.reserve(
         "ragged pair blocks",
         rg.heap_bytes().div_ceil(8),
@@ -377,7 +376,7 @@ pub(crate) fn run_direct<M: PairEquations>(
         hole_hole: Some((cut.floor(), cfg.pair_gate_cal, Some(counted.len()))),
         particle_particle: Some(M::BLOCKS),
         iteration_bytes: M::iteration_elems(
-            &IterationShape::of(&rg, counted.len(), no.saturating_mul(nv)),
+            &IterationShape::of(&rg, counted.len(), (no, nv)),
             cfg.diis,
         )
         .saturating_mul(8),

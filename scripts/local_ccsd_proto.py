@@ -263,6 +263,8 @@ def main(argv=None):
     ap.add_argument("--step", type=float, default=0.002, help="scan step, Angstrom")
     ap.add_argument("--start", type=float, default=0.0, help="scan start, Angstrom")
     args = ap.parse_args(argv)
+    if not 1.0 <= args.ratio < float("inf"):
+        ap.error(f"--ratio must be a finite number of at least 1, not {args.ratio}")
     if args.xyz == "scan":
         cases = [(e, r, s) for e in args.eps for s in args.singles for r in (1.0, 2.0)]
         for method in args.method:
@@ -275,7 +277,7 @@ def main(argv=None):
     print(f"# {args.xyz} {args.basis}/{aux} no={s.no} nv={s.nv} fc={args.frozen_core}")
     for method in args.method:
         for eps in args.eps:
-            for singles in args.singles if eps > 0 else ["all"]:
+            for singles in args.singles:
                 t0 = time.time()
                 res = solve(s, eps, method, args.ratio, singles)
                 res.update(
