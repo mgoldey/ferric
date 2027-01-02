@@ -89,6 +89,12 @@ CASES = [
                 "a_iao = p12 + otp - op",
                 "FAIL [C4]",
             ),
+            (
+                "s = qii**2 + qii * qjj + qjj**2",
+                "s = qii**2 - qii * qjj + qjj**2",
+                "FAIL [C6]",
+            ),
+            ("mat = 2 * comm(v, m)", "mat = comm(v, m)", "FAIL [C7]"),
         ],
     ),
     (

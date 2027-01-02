@@ -4690,13 +4690,13 @@ class LocalizedOrbitals:
 
     @property
     def newton_iters(self) -> int:
-        """Newton iterations after the sweeps (Foster-Boys only)."""
+        """Newton iterations after the sweeps (0 when the sweeps converged)."""
         ...
 
     @property
     def maximum_unconfirmed(self) -> str | None:
-        """Why a converged Foster-Boys result could not be confirmed as a
-        maximum, or None when that did not come up."""
+        """Why the end point of the Newton iterations could not be confirmed as
+        a maximum, or None when that did not come up."""
         ...
 
     @property
@@ -12500,8 +12500,9 @@ def localize(
     is "mulliken" or "lowdin"; `power` (IBO) is 2 or 4; `aux_basis` is required
     for Edmiston-Ruedenberg; `reference_occ` is the whole occupied block IBO
     builds its intrinsic atomic orbitals from when `c_orbs` is part of it;
-    `blocks` lists (start, stop) column ranges rotated separately. Raises if the
-    sweeps do not converge."""
+    `blocks` lists (start, stop) column ranges rotated separately. Newton
+    iterations go on when `max_sweeps` runs out; raises if they do not
+    converge either."""
     ...
 
 def jacobi_localize(
@@ -12512,7 +12513,8 @@ def jacobi_localize(
     angle_tol: float = 1e-8,
 ) -> tuple[NDArray[np.float64], int, tuple[float, float]]:
     """Maximize sum_k w_k sum_i (Q^k_ii)^power over orbital rotations U for
-    symmetric `operators` (k, n, n). Returns (U, sweeps, (start, end))."""
+    symmetric `operators` (k, n, n), by Jacobi sweeps and, when those run out,
+    Newton iterations. Returns (U, sweeps, (start, end))."""
     ...
 
 def intrinsic_atomic_orbitals(

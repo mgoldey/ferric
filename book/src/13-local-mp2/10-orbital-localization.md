@@ -64,19 +64,64 @@ $$a = \sum_k w_k\Big(Q_{ii}^4 + Q_{jj}^4 - 6\,(Q_{ii}^2+Q_{jj}^2)Q_{ij}^2
 
 $$b = \sum_k w_k\, 4 Q_{ij}\big(Q_{ii}^3 - Q_{jj}^3\big),$$ {#eq:orbital-localization-6}
 
-with the superscript $k$ dropped from $Q$. A converged sweep has every angle
+with the superscript $k$ dropped from $Q$. The code factors
+$d = Q_{ii}-Q_{jj}$ out of both,
+
+$$Q_{ii}^4 + Q_{jj}^4 - Q_{ii}Q_{jj}(Q_{ii}^2+Q_{jj}^2) = d^2\,t, \qquad
+Q_{ii}^3 - Q_{jj}^3 = d\,t, \qquad
+t = Q_{ii}^2 + Q_{ii}Q_{jj} + Q_{jj}^2.$$ {#eq:orbital-localization-7}
+
+Expanded, $a$ is a small difference of terms of order one. Two core orbitals
+of one atom both have population 1, to $10^{-8}$ or so. The expanded form then
+returns rounding noise, and with it an angle that never settles. A converged sweep has every angle
 zero, so every $b$ is zero and the orbitals are a stationary point.
 
 `localize::jacobi::sweep` is this loop. It runs on one thread in a fixed pair
 order, so the orbitals do not depend on the thread count. A sweep of the
 schemes other than Boys has converged when the largest angle is below
-`angle_tol`. Running out of sweeps is an error.
+`angle_tol`. When the sweeps run out, Newton steps take over.
 
-A stationary point need not be the global maximum. When the Foster-Boys
-sweeps stall, the Newton stage that takes over checks the lowest curvature and
-climbs away from saddle points (@amplitude-lmp2-lambda-boys-newton). A result
-the sweeps converge on is not checked, and the other schemes have no such
-check at all.
+## When the sweeps creep {#orbital-localization-second-order}
+
+Some rotations hardly change $F$. The $1s$, $2s$ and $2p$ orbitals of a
+chlorine atom all have population 1 there, whichever way they are mixed. In
+chloromethane (cc-pVDZ, Pipek-Mezey) the curvature of $F$ along such mixtures
+is $10^{-10}$ and less, against 8 for the stiffest direction. The pair angles
+stay large there, and each sweep covers a small fraction of the distance left.
+That molecule needs 6822 sweeps to reach $10^{-8}$ rad.
+
+A Newton step uses the curvature of all pairs at once. Rotate the orbitals as
+$U \to Ue^{\kappa}$ with $\kappa$ antisymmetric. To second order
+$Q \to Q + [Q,\kappa] + \tfrac12[[Q,\kappa],\kappa]$. Let $P$ and $V$ be the
+diagonal matrices
+
+$$P_{ii} = \tfrac p2\, Q_{ii}^{\,p-1}, \qquad
+V_{ii} = \tfrac{p(p-1)}2\, Q_{ii}^{\,p-2}\,[Q,\eta]_{ii}.$$ {#eq:orbital-localization-8}
+
+Then the gradient $\gamma$ and the Hessian $H$ applied to an antisymmetric
+$\eta$ are
+
+$$\gamma = \Gamma^{\mathsf T} - \Gamma, \qquad
+\Gamma = 2\sum_k w_k [P_k, Q^k],$$ {#eq:orbital-localization-9}
+
+$$H\eta = M^{\mathsf T} - M, \qquad
+M = \sum_k w_k\big(2[V_k, Q^k] + [[\eta, P_k], Q^k] + [P_k, [Q^k,\eta]]\big).$$ {#eq:orbital-localization-10}
+
+At $p=2$, $P = \operatorname{diag}(Q)$ and these are the equations of λ-Boys
+(@amplitude-lmp2-lambda-boys-newton). The solver is the same code for every
+scheme, `localize::newton::newton`. It solves $(-H)\kappa = \gamma$ by
+conjugate gradients and stops when the largest entry of the step is below
+`angle_tol`. That step is the predicted distance to the maximum.
+
+Directions with less than $10^{-11}$ of the largest curvature count as flat and
+are left where they are (`NEWTON_FLAT_REL`). $F$ does not tell points along
+them apart, so the mixture of inner orbitals that comes back is one of many
+equally good ones.
+
+Sweeps that converge are returned as they are, so the Newton stage changes
+none of those results. It also checks the lowest curvature where it stops, and
+climbs away from a saddle point. A result the sweeps converge on is not
+checked. Neither stage proves that the maximum is the global one.
 
 ## The operators {#orbital-localization-operators}
 
@@ -84,7 +129,7 @@ check at all.
 Mulliken populations are
 
 $$Q^A_{ij} = \tfrac12 \sum_{\mu\in\mathcal A}
-\big(C_{\mu i}(SC)_{\mu j} + C_{\mu j}(SC)_{\mu i}\big).$$ {#eq:orbital-localization-7}
+\big(C_{\mu i}(SC)_{\mu j} + C_{\mu j}(SC)_{\mu i}\big).$$ {#eq:orbital-localization-11}
 
 Löwdin populations are $X_{\mathcal A}^{\mathsf T}X_{\mathcal A}$ with
 $X = S^{1/2}C$. Both sum over atoms to $C^{\mathsf T}SC = 1$.
@@ -96,13 +141,13 @@ not. Let $B_2$ be the minimal basis, STO-3G without any core an ECP
 replaces, and let $P_{12} = S_{11}^{-1}S_{12}$ project it into the orbital
 basis. Project the occupied orbitals $C$ down to $B_2$ and back,
 
-$$\tilde C = \mathrm{orth}\big(P_{12}\,S_{22}^{-1}S_{21}\,C\big),$$ {#eq:orbital-localization-8}
+$$\tilde C = \mathrm{orth}\big(P_{12}\,S_{22}^{-1}S_{21}\,C\big),$$ {#eq:orbital-localization-12}
 
 where $\mathrm{orth}$ is symmetric orthonormalization in $S_{11}$. With the
 projectors $O = CC^{\mathsf T}S_{11}$ and
 $\tilde O = \tilde C\tilde C^{\mathsf T}S_{11}$,
 
-$$A = \mathrm{orth}\Big(\big[O\tilde O + (1-O)(1-\tilde O)\big]P_{12}\Big).$$ {#eq:orbital-localization-9}
+$$A = \mathrm{orth}\Big(\big[O\tilde O + (1-O)(1-\tilde O)\big]P_{12}\Big).$$ {#eq:orbital-localization-13}
 
 The columns of $A$ span the occupied orbitals exactly, so populations over
 them again sum to 1. `localize::operators::intrinsic_atomic_orbitals` builds
@@ -138,5 +183,5 @@ The double bond of ethylene tells the schemes apart. Foster-Boys and Edmiston-Ru
 ## Checks {#orbital-localization-checks}
 
 `scripts/orbital_localization_sympy.py` proves
-(@eq:orbital-localization-3) to (@eq:orbital-localization-6), the IAO span of
-(@eq:orbital-localization-9) and the Cholesky rotation.
+(@eq:orbital-localization-3) to (@eq:orbital-localization-10), the IAO span of
+(@eq:orbital-localization-13) and the Cholesky rotation.
