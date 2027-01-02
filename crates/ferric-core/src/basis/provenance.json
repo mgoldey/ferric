@@ -6729,14 +6729,14 @@
   },
   {
    "file": "aug-cc-pvdz-jkfit.json",
-   "source": "psi4",
+   "source": "pyscf",
    "not_in_bse": true,
    "name": "aug-cc-pVDZ-JKFIT",
-   "psi4_commit": "1ea3b9552909a365ea66cc4a10f4b4ca0e522db3",
-   "url": "https://github.com/psi4/psi4/blob/1ea3b9552909a365ea66cc4a10f4b4ca0e522db3/psi4/share/psi4/basis/aug-cc-pvdz-jkfit.gbs",
+   "pyscf_commit": "f3754ed5baad778280dba5ad3f4982a8bed0ec2f",
+   "url": "https://github.com/pyscf/pyscf/blob/f3754ed5baad778280dba5ad3f4982a8bed0ec2f/pyscf/gto/basis/aug-cc-pvdz-jkfit.dat",
    "origin": "Molpro weigend_jkfit.libmol, 11 February 2010",
    "reference": "F. Weigend, Phys. Chem. Chem. Phys. 4, 4285 (2002)",
-   "cross_check": "bit-identical to PySCF's aug-cc-pv?z-jkfit.dat (import_psi4_jkfit.py)",
+   "cross_check": "bit-identical to what PySCF's parser returns (import_pyscf_jkfit.py)",
    "role": "jkfit",
    "elements": [
     1,
@@ -6764,18 +6764,18 @@
     18,
     36
    ],
-   "truncated_from": "aug-cc-pVTZ-JKFIT: not published; formed by dropping the highest angular momentum of the TZ set (per the Molpro/Psi4/PySCF header)"
+   "truncated_from": "aug-cc-pVTZ-JKFIT: not published; formed by dropping the highest angular momentum of the TZ set (per the Molpro/PySCF header)"
   },
   {
    "file": "aug-cc-pvtz-jkfit.json",
-   "source": "psi4",
+   "source": "pyscf",
    "not_in_bse": true,
    "name": "aug-cc-pVTZ-JKFIT",
-   "psi4_commit": "1ea3b9552909a365ea66cc4a10f4b4ca0e522db3",
-   "url": "https://github.com/psi4/psi4/blob/1ea3b9552909a365ea66cc4a10f4b4ca0e522db3/psi4/share/psi4/basis/aug-cc-pvtz-jkfit.gbs",
+   "pyscf_commit": "f3754ed5baad778280dba5ad3f4982a8bed0ec2f",
+   "url": "https://github.com/pyscf/pyscf/blob/f3754ed5baad778280dba5ad3f4982a8bed0ec2f/pyscf/gto/basis/aug-cc-pvtz-jkfit.dat",
    "origin": "Molpro weigend_jkfit.libmol, 11 February 2010",
    "reference": "F. Weigend, Phys. Chem. Chem. Phys. 4, 4285 (2002)",
-   "cross_check": "bit-identical to PySCF's aug-cc-pv?z-jkfit.dat (import_psi4_jkfit.py)",
+   "cross_check": "bit-identical to what PySCF's parser returns (import_pyscf_jkfit.py)",
    "role": "jkfit",
    "elements": [
     1,
@@ -6806,14 +6806,14 @@
   },
   {
    "file": "aug-cc-pvqz-jkfit.json",
-   "source": "psi4",
+   "source": "pyscf",
    "not_in_bse": true,
    "name": "aug-cc-pVQZ-JKFIT",
-   "psi4_commit": "1ea3b9552909a365ea66cc4a10f4b4ca0e522db3",
-   "url": "https://github.com/psi4/psi4/blob/1ea3b9552909a365ea66cc4a10f4b4ca0e522db3/psi4/share/psi4/basis/aug-cc-pvqz-jkfit.gbs",
+   "pyscf_commit": "f3754ed5baad778280dba5ad3f4982a8bed0ec2f",
+   "url": "https://github.com/pyscf/pyscf/blob/f3754ed5baad778280dba5ad3f4982a8bed0ec2f/pyscf/gto/basis/aug-cc-pvqz-jkfit.dat",
    "origin": "Molpro weigend_jkfit.libmol, 11 February 2010",
    "reference": "F. Weigend, Phys. Chem. Chem. Phys. 4, 4285 (2002)",
-   "cross_check": "bit-identical to PySCF's aug-cc-pv?z-jkfit.dat (import_psi4_jkfit.py)",
+   "cross_check": "bit-identical to what PySCF's parser returns (import_pyscf_jkfit.py)",
    "role": "jkfit",
    "elements": [
     1,

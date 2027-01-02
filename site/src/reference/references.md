@@ -2,7 +2,7 @@
 
 ## Citing ferric
 
-If you publish a number computed with ferric, cite three things:
+If you publish a number computed with ferric, cite four things:
 
 1. **The software.** The repository carries a `CITATION.cff`, which GitHub
    turns into a "Cite this repository" entry:
@@ -23,7 +23,17 @@ If you publish a number computed with ferric, cite three things:
      [doi:10.1016/j.softx.2017.11.002](https://doi.org/10.1016/j.softx.2017.11.002).
      Only needed if you ran a DFT functional or a DFT reference.
 
-3. **The method papers for what you ran**, from the list below. Each method
+3. **The basis sets and ECPs you used**, including auxiliary sets. Cite the
+   original papers, which the
+   [Basis Set Exchange](https://www.basissetexchange.org) lists per set and
+   element, and the Exchange itself (Pritchard et al., *J. Chem. Inf. Model.*
+   **59**, 4814 (2019),
+   [doi:10.1021/acs.jcim.9b00725](https://doi.org/10.1021/acs.jcim.9b00725)).
+   The aug-cc-pVXZ-JKFIT sets come from Psi4, not the Exchange: cite Weigend,
+   *Phys. Chem. Chem. Phys.* **4**, 4285 (2002). Sources per file are in
+   [THIRD_PARTY_NOTICES.md](https://github.com/mgoldey/ferric/blob/main/THIRD_PARTY_NOTICES.md#bundled-scientific-data).
+
+4. **The method papers for what you ran**, from the list below. Each method
    page also ends with a short *Cite* line naming the entries it relies on.
 
 ## Methods implemented in ferric

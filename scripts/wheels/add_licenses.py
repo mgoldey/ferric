@@ -9,7 +9,8 @@ byte for byte with its original compression. Standard library only.
 
 Used by the macOS/Windows wheel jobs (wheels-macwin.yml): their wheels carry
 libint2 (LGPL-3.0-only, statically linked), libxc (MPL-2.0), OpenBLAS
-(BSD-3-Clause), Eigen (MPL-2.0, headers), libecpint and Faddeeva (MIT).
+(BSD-3-Clause), Eigen (MPL-2.0, headers), libecpint and Faddeeva (MIT), and
+the Basis Set Exchange text (BSD-3-Clause) for the bundled basis sets.
 """
 
 from __future__ import annotations

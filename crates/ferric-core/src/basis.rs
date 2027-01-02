@@ -649,8 +649,7 @@ const REGISTRY: &[(&str, &[&str])] = &[
     ("cc-pvtz-jkfit", &["cc-pvtz-jkfit", "cc-pvtz/jk"]),
     ("cc-pvqz-jkfit", &["cc-pvqz-jkfit", "cc-pvqz/jk"]),
     // Weigend's aug-cc-pVXZ-JKFIT. NOT in the Basis Set Exchange: imported
-    // from Psi4 (pinned commit) and checked bit-identical to PySCF's copy by
-    // scripts/import_psi4_jkfit.py. H, B-F, Al-Cl, Ga-Br plus Ne/Ar/Kr, whose
+    // from PySCF (pinned commit) by scripts/import_pyscf_jkfit.py. H, B-F, Al-Cl, Ga-Br plus Ne/Ar/Kr, whose
     // functions are EXTRAPOLATED, not published; the DZ set is the TZ set
     // truncated, not published either (see provenance.json).
     (
