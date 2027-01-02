@@ -12,12 +12,18 @@ C3  p = 4: d2F/dt2 at t = 0 is -8a, so 4t = atan2(b, a) is the maximum of
 C4  intrinsic atomic orbitals span the occupied orbitals, so their atomic
     populations sum to the identity
 C5  the pivoted Cholesky factor L of D = C C^T is a rotation of C
+C6  the p = 4 (a, b) with q_ii - q_jj factored out, as the code computes them,
+    equal the expanded ones
+C7  the generator gradient and the Hessian-vector product are the first and
+    second derivatives of F along exp(s K), at p = 2 and p = 4
 
 Recorded mutations (test_derivation_scripts.py; each turns its check red):
   C1  halve the kernel's p = 2 b
   C2  flip the sign of the q_jj cube in the p = 4 b
   C3  weaken the p = 4 a's coupling coefficient from 6 to 2
   C4  drop the projector on the depolarized orbitals from the IAO formula
+  C6  flip the sign of the cross term in the factored p = 4 pair
+  C7  drop the factor 2 of the [V, Q] term of the Hessian
 """
 
 import sys
@@ -146,7 +152,57 @@ def c5():
     )
 
 
+def factored_ab_four(qii, qjj, q):
+    """(a, b) of ``pair_terms`` for p = 4."""
+    d = qii - qjj
+    s = qii**2 + qii * qjj + qjj**2
+    return d * d * s - 6 * (qii**2 + qjj**2) * q * q, 4 * q * d * s
+
+
+def c6():
+    qii, qjj, q = sp.symbols("qii qjj q", real=True)
+    pairs = zip(factored_ab_four(qii, qjj, q), kernel_ab_four(qii, qjj, q), strict=True)
+    check("C6", all(sp.expand(x - y) == 0 for x, y in pairs))
+
+
+def comm(a, b):
+    return a * b - b * a
+
+
+def generator_derivatives(m, k, p):
+    """(tr(Gamma k), tr(M k)) of ``Functional::gradient`` and ``hessian_vec``."""
+    n = m.shape[0]
+    half_slope = sp.diag(*[sp.Rational(p, 2) * m[i, i] ** (p - 1) for i in range(n)])
+    a = comm(m, k)
+    v = sp.diag(
+        *[sp.Rational(p * (p - 1), 2) * m[i, i] ** (p - 2) * a[i, i] for i in range(n)]
+    )
+    e = comm(k, half_slope)
+    mat = 2 * comm(v, m) + comm(e, m) + comm(half_slope, a)
+    return (2 * comm(half_slope, m) * k).trace(), (mat * k).trace()
+
+
+def c7():
+    n = 3
+    m = sp.Matrix(n, n, lambda i, j: sp.Symbol(f"m{min(i, j)}{max(i, j)}"))
+    u, v, w = sp.symbols("u v w")
+    k = sp.Matrix([[0, u, v], [-u, 0, w], [-v, -w, 0]])
+    first = comm(m, k)
+    second = comm(first, k)  # Q -> Q + s [Q,K] + s^2/2 [[Q,K],K]
+    ok = True
+    for p in (2, 4):
+        slope, curvature = generator_derivatives(m, k, p)
+        d1 = sum(p * m[i, i] ** (p - 1) * first[i, i] for i in range(n))
+        d2 = sum(
+            p * (p - 1) * m[i, i] ** (p - 2) * first[i, i] ** 2
+            + p * m[i, i] ** (p - 1) * second[i, i]
+            for i in range(n)
+        )
+        ok = ok and sp.expand(slope - d1) == 0 and sp.expand(curvature - d2) == 0
+    check("C7", ok)
+
+
 if __name__ == "__main__":
-    for f in (c1, c2, c3, c4, c5):
+    for f in (c1, c2, c3, c4, c5, c6, c7):
         f()
     sys.exit(1 if FAILED else 0)

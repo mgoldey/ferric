@@ -8,19 +8,21 @@
 //! | Edmiston-Ruedenberg | `Σ_i (ii|ii)` | RI factors `B^P` |
 //! | Cholesky | (not iterative) | the density |
 //!
-//! All but Cholesky are sweeps of the one kernel in [`jacobi`], which also
+//! All but Cholesky are sweeps of the one kernel in [`jacobi`], finished by
+//! the Newton stage in [`newton`] when the sweeps run out. The kernel also
 //! carries the λ-Boys objective ([`crate::boys`]) and the periodic
 //! Berghold-Resta one (ferric-pbc). Derivations: book section
 //! `orbital-localization`.
 
 pub mod cholesky;
 pub mod jacobi;
+pub mod newton;
 pub mod operators;
 
 pub use jacobi::Power;
 pub use operators::Population;
 
-use crate::boys::{boys_localize_checked, BOYS_ANGLE_TOL};
+use crate::boys::{boys_localize_checked, warn_unconfirmed, BOYS_ANGLE_TOL};
 use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -28,6 +30,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::{dipole, orbital_centroids, overlap, r2_moment};
 use jacobi::{objective, sweep, SweepRules};
 use ndarray::{s, Array2};
+use newton::{maximum, NewtonLimits, CURVATURE_LIMITS};
 use std::ops::Range;
 
 /// The power of the IBO functional when the caller names none (Knizia 2013).
@@ -130,13 +133,13 @@ pub struct System<'a> {
 /// Iteration settings of the sweeps.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Settings {
-    /// Most sweeps over all pairs. Foster-Boys goes on with Newton steps
-    /// after them; the other schemes then fail.
+    /// Most sweeps over all pairs. Newton steps go on after them.
     pub max_sweeps: usize,
-    /// Largest pair angle (radians) of a converged sweep, for the schemes
-    /// other than Foster-Boys.
+    /// Largest pair angle (radians) of a converged sweep, and largest entry of
+    /// the Newton step after them, for the schemes other than Foster-Boys.
     pub angle_tol: f64,
-    /// Budget of the three-index pass of Edmiston-Ruedenberg.
+    /// Budget of the three-index pass of Edmiston-Ruedenberg, and of the
+    /// operators the Newton stage holds.
     pub memory_budget_bytes: usize,
 }
 
@@ -164,13 +167,13 @@ pub struct Localized {
     pub spreads: Vec<f64>,
     /// Sweeps run (0 for Cholesky).
     pub sweeps: usize,
-    /// Newton iterations after the sweeps (Foster-Boys only).
+    /// Newton iterations after the sweeps (0 when the sweeps converged).
     pub newton_iters: usize,
     /// The scheme's functional at the start and at the end, in its own units;
     /// `None` for Cholesky.
     pub objective: Option<(f64, f64)>,
-    /// Why a Foster-Boys point could not be confirmed as a maximum
-    /// ([`crate::boys::BoysResult::maximum_unconfirmed`]).
+    /// Why the end point of the Newton stage could not be confirmed as a
+    /// maximum ([`crate::boys::BoysResult::maximum_unconfirmed`]).
     pub maximum_unconfirmed: Option<String>,
 }
 
@@ -181,7 +184,7 @@ pub struct Localized {
 /// that whole block. The other schemes ignore it.
 ///
 /// # Errors
-/// Sweeps that do not converge, shapes that do not match the basis, and for
+/// A localization that does not converge, shapes that do not match the basis, and for
 /// IBO orbitals outside the span of the intrinsic atomic orbitals.
 pub fn localize(
     sys: &System<'_>,
@@ -243,7 +246,11 @@ pub fn localize(
     };
     let weights = vec![1.0; ops.len()];
     let run = maximize(ops, &weights, c, power, settings)?;
-    Ok(done(run.c_loc, run.sweeps, Some(run.objective)))
+    warn_unconfirmed("localization", run.maximum_unconfirmed.as_deref());
+    let mut out = done(run.c_loc, run.sweeps, Some(run.objective));
+    out.newton_iters = run.newton_iters;
+    out.maximum_unconfirmed = run.maximum_unconfirmed;
+    Ok(out)
 }
 
 /// [`localize`] block by block: orbitals are rotated only within their block
@@ -338,6 +345,11 @@ pub struct Maximized {
     pub c_loc: Array2<f64>,
     /// Sweeps run.
     pub sweeps: usize,
+    /// Newton iterations after the sweeps (0 when the sweeps converged).
+    pub newton_iters: usize,
+    /// Why the end point of the Newton stage could not be confirmed as a
+    /// maximum. `None` after converged sweeps, whose end point is not checked.
+    pub maximum_unconfirmed: Option<String>,
     /// `Σ_k w_k Σ_i (Q^k_ii)^p` at the start and at the end.
     pub objective: (f64, f64),
 }
@@ -364,19 +376,67 @@ fn in_block(r: &Range<usize>, e: FerricError) -> FerricError {
 /// largest operator element have no preferred angle ([`SweepRules::noise`]).
 const NOISE_RTOL: f64 = 1e-12;
 
-/// Maximize `Σ_k w_k Σ_i (Q^k_ii)^p` over rotations of the orbitals in the
-/// columns of `c`, for symmetric `ops = Q^k` in the basis of those orbitals.
-/// The building block of the schemes above, open to new functionals.
-///
-/// # Errors
-/// Shapes that disagree, and sweeps that do not converge.
-pub fn maximize(
-    mut ops: Vec<Array2<f64>>,
+/// Gradient target of the Newton stage, for operators scaled by
+/// [`newton_finish`]. The step target, `angle_tol`, is the tighter one.
+const NEWTON_GRAD_TOL: f64 = 1e-8;
+/// Newton iterations of [`newton_finish`]. Ten small molecules in cc-pVDZ took at
+/// most 6 after 500 sweeps.
+const NEWTON_MAX_ITER: usize = 30;
+
+/// The rotation from orbitals the sweeps left short of a maximum to it, for
+/// `ops` in the basis of those orbitals.
+fn newton_finish(
+    ops: &[Array2<f64>],
     weights: &[f64],
-    c: &Array2<f64>,
     power: Power,
     settings: &Settings,
-) -> Result<Maximized, FerricError> {
+) -> Result<newton::Maximum, FerricError> {
+    // the operators, and the two copies the Newton stage rotates
+    let held = ops.iter().map(Array2::len).sum::<usize>();
+    let held = held.saturating_mul(3 * std::mem::size_of::<f64>());
+    if held > settings.memory_budget_bytes {
+        return Err(FerricError::MemoryExhausted(format!(
+            "localization: the sweeps did not converge, and the Newton stage after them needs \
+             {} MiB, over the {} MiB budget",
+            held >> 20,
+            settings.memory_budget_bytes >> 20
+        )));
+    }
+    // the stage's rounding tests are for a functional of order one
+    let order = match power {
+        Power::Two => 2,
+        Power::Four => 4,
+    };
+    let size = ops.iter().zip(weights).fold(0.0f64, |sum, (m, w)| {
+        sum + w.abs() * newton::max_abs(m).powi(order)
+    });
+    if !size.is_normal() {
+        return Err(FerricError::Convergence(
+            "the functional is too large or too small for the Newton stage".into(),
+        ));
+    }
+    let weights: Vec<f64> = weights.iter().map(|w| w / size).collect();
+    let limits = NewtonLimits {
+        grad_tol: NEWTON_GRAD_TOL,
+        step_tol: settings.angle_tol,
+        max_iter: NEWTON_MAX_ITER,
+    };
+    maximum(ops, &weights, power, &limits, CURVATURE_LIMITS)
+}
+
+/// The error `e` of [`newton_finish`] with what the sweeps before it did.
+fn after_sweeps(e: FerricError, sweeps: usize, angle: f64, target: f64) -> FerricError {
+    match e {
+        FerricError::Convergence(why) => FerricError::Convergence(format!(
+            "localization did not converge in {sweeps} sweeps (largest pair angle {angle:.1e} \
+             rad, target {target:.0e}), nor in the Newton stage after them: {why}"
+        )),
+        other => other,
+    }
+}
+
+/// Refuse operators and weights that are not finite.
+fn check_finite(ops: &[Array2<f64>], weights: &[f64]) -> Result<(), FerricError> {
     // element by element: a maximum would pass over a NaN
     if ops.iter().flat_map(|m| m.iter()).any(|v| !v.is_finite())
         || weights.iter().any(|w| !w.is_finite())
@@ -385,6 +445,28 @@ pub fn maximize(
             "localization: the operators and weights must be finite".into(),
         ));
     }
+    Ok(())
+}
+
+/// Maximize `Σ_k w_k Σ_i (Q^k_ii)^p` over rotations of the orbitals in the
+/// columns of `c`, for symmetric `ops = Q^k` in the basis of those orbitals.
+/// The building block of the schemes above, open to new functionals.
+///
+/// Sweeps that converge are returned as they are. When `max_sweeps` runs out,
+/// the Newton stage ([`newton`]) goes on from the last sweep: a direction that
+/// couples many pairs and has little curvature can take the sweeps thousands
+/// of passes and Newton a few steps.
+///
+/// # Errors
+/// Shapes that disagree, and a localization that neither stage converges.
+pub fn maximize(
+    mut ops: Vec<Array2<f64>>,
+    weights: &[f64],
+    c: &Array2<f64>,
+    power: Power,
+    settings: &Settings,
+) -> Result<Maximized, FerricError> {
+    check_finite(&ops, weights)?;
     // weighted as the noise test weighs a pair, so that rescaling the weights
     // changes nothing and an operator of weight zero counts for nothing
     let scale = ops.iter().zip(weights).fold(0.0f64, |scale, (m, w)| {
@@ -428,21 +510,27 @@ pub fn maximize(
             ));
         }
     }
+    let (mut newton_iters, mut maximum_unconfirmed) = (0, None);
     if !converged {
-        return Err(FerricError::Convergence(format!(
-            "localization did not converge in {sweeps} sweeps (largest pair angle {angle:.1e} \
-             rad, target {:.0e})",
-            settings.angle_tol
-        )));
+        let end = newton_finish(&ops, weights, power, settings)
+            .map_err(|e| after_sweeps(e, sweeps, angle, settings.angle_tol))?;
+        for m in &mut ops {
+            *m = end.u.t().dot(&m.dot(&end.u));
+        }
+        ct = end.u.t().dot(&ct);
+        newton_iters = end.iters;
+        maximum_unconfirmed = end.maximum_unconfirmed;
     }
     // a rotation can gather finite elements into a diagonal that overflows
-    let end = objective(&refs, weights, power);
+    let end = objective(&ops, weights, power);
     if !end.is_finite() {
         return Err(too_large());
     }
     Ok(Maximized {
         c_loc: ct.t().as_standard_layout().into_owned(),
         sweeps,
+        newton_iters,
+        maximum_unconfirmed,
         objective: (start, end),
     })
 }

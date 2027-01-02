@@ -147,7 +147,8 @@ impl<'a, 'py> Keywords<'a, 'py> {
 /// * `max_sweeps` (default 500), `angle_tol` (default 1e-8).
 /// * `memory_budget_gb` bounds the Edmiston-Ruedenberg factors.
 ///
-/// Raises if the sweeps do not converge.
+/// Newton iterations go on when `max_sweeps` runs out. Raises if they do not
+/// converge either.
 #[pyfunction]
 #[pyo3(signature = (mol, basis_set, c_orbs, method="boys", **options))]
 pub(crate) fn localize(

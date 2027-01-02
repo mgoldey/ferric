@@ -14,6 +14,7 @@
 //! depend on the thread count.
 
 use ndarray::{s, Array2};
+use std::borrow::Borrow;
 
 /// The power `p` of the diagonal elements in the functional.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -59,6 +60,26 @@ pub struct SweepStats {
     pub screened: u64,
 }
 
+/// One operator's share of the `(a, b)` of [`pair_ab`].
+///
+/// At `p = 4` the difference `Q_ii − Q_jj` is factored out of `a` and `b`.
+/// Expanded, they are differences of terms of order one: for two cores on one
+/// atom, both populations 1 to 1e-8, the rest is rounding and so is the angle.
+pub(crate) fn pair_terms(qii: f64, qjj: f64, qij: f64, power: Power) -> (f64, f64) {
+    match power {
+        Power::Two => {
+            let d = 0.5 * (qii - qjj);
+            (d * d - qij * qij, 2.0 * d * qij)
+        }
+        Power::Four => {
+            let (i2, j2) = (qii * qii, qjj * qjj);
+            let d = qii - qjj;
+            let s = i2 + qii * qjj + j2;
+            (d * d * s - 6.0 * (i2 + j2) * (qij * qij), 4.0 * qij * d * s)
+        }
+    }
+}
+
 /// The `(a, b)` of one pair: the functional in the `(i, j)` plane is
 /// stationary at `tan 4θ = b / a`.
 pub(crate) fn pair_ab(
@@ -68,23 +89,10 @@ pub(crate) fn pair_ab(
     j: usize,
     power: Power,
 ) -> (f64, f64) {
-    let (mut a, mut b) = (0.0, 0.0);
-    for (m, &w) in ops.iter().zip(weights) {
-        let (qii, qjj, qij) = (m[(i, i)], m[(j, j)], m[(i, j)]);
-        match power {
-            Power::Two => {
-                let d = 0.5 * (qii - qjj);
-                a += w * (d * d - qij * qij);
-                b += w * 2.0 * d * qij;
-            }
-            Power::Four => {
-                let (i2, j2, x2) = (qii * qii, qjj * qjj, qij * qij);
-                a += w * (i2 * i2 + j2 * j2 - 6.0 * (i2 + j2) * x2 - qii * qjj * (i2 + j2));
-                b += w * 4.0 * qij * (qii * i2 - qjj * j2);
-            }
-        }
-    }
-    (a, b)
+    ops.iter().zip(weights).fold((0.0, 0.0), |(a, b), (m, &w)| {
+        let (da, db) = pair_terms(m[(i, i)], m[(j, j)], m[(i, j)], power);
+        (a + w * da, b + w * db)
+    })
 }
 
 /// Whether the pair is at the floor of [`SweepRules::noise`].
@@ -210,7 +218,7 @@ pub fn sweep(
 }
 
 /// `Σ_k w_k Σ_i (Q^k_ii)^p`.
-pub fn objective(ops: &[&mut Array2<f64>], weights: &[f64], power: Power) -> f64 {
+pub fn objective<M: Borrow<Array2<f64>>>(ops: &[M], weights: &[f64], power: Power) -> f64 {
     ops.iter()
         .zip(weights)
         .map(|(m, w)| {
@@ -218,7 +226,7 @@ pub fn objective(ops: &[&mut Array2<f64>], weights: &[f64], power: Power) -> f64
                 Power::Two => x * x,
                 Power::Four => (x * x) * (x * x),
             };
-            w * m.diag().iter().map(|&x| p(x)).sum::<f64>()
+            w * m.borrow().diag().iter().map(|&x| p(x)).sum::<f64>()
         })
         .sum()
 }
@@ -309,6 +317,21 @@ mod tests {
             let stats = sweep(&mut refs, &[1.0, 1.0], &mut rows, &rules);
             assert_eq!(stats.max_angle, 0.0, "{power:?}");
             assert_eq!(rows, Array2::<f64>::eye(2), "{power:?}");
+        }
+    }
+
+    /// Two nearly equal populations at p = 4 keep the digits of their angle:
+    /// `a ≈ 3 (d² − 4x²)` and `b ≈ 12 x d` for `d = Q_ii − Q_jj`, `x = Q_ij`.
+    #[test]
+    fn nearly_equal_populations_keep_their_angle() {
+        for e in [1e-4, 1e-7, 1e-10] {
+            let (qii, qjj) = (1.0, 1.0 - e);
+            let d = qii - qjj;
+            let x = 0.3 * d;
+            let (a, b) = pair_terms(qii, qjj, x, Power::Four);
+            let angle = b.atan2(a) / 4.0;
+            let limit = (12.0 * x * d).atan2(3.0 * (d * d - 4.0 * x * x)) / 4.0;
+            assert!((angle - limit).abs() < e, "{e}: {angle} {limit}");
         }
     }
 

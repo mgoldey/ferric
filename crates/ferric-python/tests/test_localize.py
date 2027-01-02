@@ -147,8 +147,6 @@ def test_bad_input():
         ferric.localize(mol, bs, c[:, :N_OCC], method="edmiston-ruedenberg")
     with pytest.raises(RuntimeError, match="partition"):
         run("boys", c[:, :N_OCC], blocks=[(0, 3)])
-    with pytest.raises(RuntimeError, match="did not converge"):
-        run("pipek-mezey", c[:, :N_OCC], max_sweeps=1)
 
 
 def test_an_unknown_keyword_is_refused():
@@ -181,6 +179,79 @@ def test_degenerate_pi_bonds_converge(method):
     occ = np.asarray(ferric.run_rhf(mol, bs).mo_coefficients())[:, :7]
     res = ferric.localize(mol, bs, occ, method=method)
     assert res.sweeps < 100
+
+
+CH3CL = """5
+chloromethane
+C   0.000000  0.000000  0.000000
+Cl  0.000000  0.000000  1.780000
+H   1.030000  0.000000 -0.360000
+H  -0.515000  0.892000 -0.360000
+H  -0.515000 -0.892000 -0.360000
+"""
+
+
+@functools.cache
+def chloromethane():
+    mol = ferric.Molecule.from_xyz_string(CH3CL)
+    bs = ferric.BasisSet.bundled("cc-pvdz")
+    c = np.asarray(ferric.run_rhf(mol, bs, density_conv=1e-9).mo_coefficients())
+    return mol, bs, c[:, :13]
+
+
+# The functional hardly depends on how chlorine's inner orbitals are mixed, and
+# the sweeps alone creep along those directions: 6822 of them for Pipek-Mezey
+# at 1e-8 rad, 2614 for IBO at power 2. The values are from those runs.
+@pytest.mark.parametrize(
+    ("kwargs", "maximum"),
+    [
+        ({"method": "pipek-mezey"}, 11.1302383592),
+        ({"method": "ibo", "power": 2}, 11.0013871535),
+    ],
+)
+def test_soft_directions_converge_to_the_maximum_of_the_sweeps(kwargs, maximum):
+    mol, bs, occ = chloromethane()
+    res = ferric.localize(mol, bs, occ, **kwargs)
+    assert abs(res.objective[1] - maximum) < 1e-9
+    u = np.asarray(res.u())
+    np.testing.assert_allclose(u.T @ u, np.eye(13), atol=1e-10)
+    np.testing.assert_allclose(occ @ u, np.asarray(res.c_loc()), atol=1e-10)
+
+
+def test_a_flat_gradient_does_not_block_the_other_steps():
+    """Cl- + CH3Cl near its barrier: one direction is flat to rounding, and the
+    gradient left along it must not stop the steps along the others."""
+    xyz = """6
+Cl- CH3Cl
+C   0.000000  0.000000  0.000000
+Cl  0.000000  0.000000 -2.633333
+Cl  0.000000  0.000000  2.166667
+H   0.000000  1.073749 -0.116052
+H  -0.929894 -0.536875 -0.116052
+H   0.929894 -0.536875 -0.116052
+"""
+    mol = ferric.Molecule.from_xyz_string(xyz, -1, 1)
+    bs = ferric.BasisSet.bundled("6-31+g*")
+    c = np.asarray(ferric.run_rhf(mol, bs).mo_coefficients())
+    valence = np.ascontiguousarray(c[:, 11 : mol.nelec() // 2])
+    res = ferric.localize(mol, bs, valence, method="pipek-mezey")
+    assert res.newton_iters > 0
+    assert abs(res.objective[1] - 9.28788) < 1e-3
+
+
+def test_near_identical_cores_converge_at_power_four():
+    mol, bs, occ = chloromethane()
+    res = ferric.localize(mol, bs, occ, method="ibo", blocks=[(0, 6), (6, 13)])
+    assert res.sweeps < 100
+
+
+@pytest.mark.parametrize("method", ["pipek-mezey", "ibo", "edmiston-ruedenberg"])
+def test_one_sweep_and_the_second_order_finish_reach_the_maximum(method):
+    _, _, c, _ = system()
+    swept = run(method, c[:, N_CORE:N_OCC])
+    short = run(method, c[:, N_CORE:N_OCC], max_sweeps=1)
+    assert short.sweeps == 1
+    assert abs(short.objective[1] - swept.objective[1]) < 1e-9
 
 
 def test_a_budget_too_small_for_the_ri_factors_is_refused():

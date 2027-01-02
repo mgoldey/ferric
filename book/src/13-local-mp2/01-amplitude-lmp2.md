@@ -1570,24 +1570,27 @@ $10^{-12}$), because the loose solve of a Newton move ($10^{-3}$) leaves an
 error of $\lVert r\rVert/h$ along the flat mode.
 
 **The code.** `ferric-mo/src/boys.rs::lambda_boys_solve` runs at most 100
-sweeps and then `ferric-mo/src/boys.rs::lambda_boys_newton`. Its test and
-move, with the backtracking line search removed:
+sweeps and then `ferric-mo/src/boys.rs::lambda_boys_newton`, which calls the
+Newton stage of every localization scheme
+(@orbital-localization-second-order). The test and move of that stage, with the
+backtracking line search removed:
 
-<!-- excerpt: ferric-mo/src/boys.rs::lambda_boys_newton -->
+<!-- excerpt: ferric-mo/src/localize/newton.rs::newton -->
 ```rust
-let noise = lambda_boys_grad_noise(x0, f0, lambda, &u, &gam);
+let noise = start.gradient_noise(&u, &gam);
 let g2 = antisym_dot(&gam, &gam).sqrt();
-let system = NewtonSystem::new(&x, &f, lambda);
+let system = NewtonSystem::new(Functional::new(&ops, weights, power), g_max);
 // κ = (−H)⁻¹ γ by PCG, preconditioned by 16 a_pq
 let target = (NEWTON_CG_RTOL * g2).max(noise);
 let Step {
     kappa: mut kap,
     cg_iters: cg,
+    mut flat,
     ..
 } = system.step(&gam, target, 1);
 cg_iters += cg;
 let mut step = max_abs(&kap);
-if g_max < solver.grad_tol && step < solver.step_tol {
+if g_max < limits.grad_tol && step < limits.step_tol {
     // converged if an accurate solve confirms the distance
     let target = (NEWTON_CG_RTOL_FINAL * g2).max(noise);
     let fine = system.step(&gam, target, NEWTON_FINAL_EFFORT);
@@ -1595,11 +1598,11 @@ if g_max < solver.grad_tol && step < solver.step_tol {
     cg_iters += fine.cg_iters;
     step = max_abs(&k_fine);
     // the size of an unfinished solve bounds no distance
-    if fine.solved && step < solver.step_tol {
+    if fine.solved && step < limits.step_tol {
         converged = true;
         break step;
     }
-    kap = k_fine;
+    (kap, flat) = (k_fine, fine.flat);
 }
 ```
 
@@ -1612,7 +1615,7 @@ if g_max < solver.grad_tol && step < solver.step_tol {
 - Negative curvature along a PCG direction (a saddle region far from the
   maximum) ends the solve with a step to the cap, 0.3 rad, along it. The
   move is accepted only if $G$ rises, or stays level within rounding while
-  the gradient falls; after 30 halvings without that, the run has not
+  the gradient outside the flat directions falls; after 30 halvings without that, the run has not
   converged (section @sec:amplitude-lmp2-lambda-boys).
 - The gradient's rounding noise, measured as the difference of $\gamma$
   formed in two association orders, sets the floor of every PCG residual.
@@ -1623,7 +1626,8 @@ largest pair curvature). A Newton step along it is rounding noise divided
 by rounding noise. `NewtonSystem::step` deflates any step direction whose
 curvature is below $10^{-11}$ of the largest $16a_{pq}$
 (`NEWTON_FLAT_REL`) and solves again, so the optimiser does not move along
-a symmetry. The softest real mode measured, S22 benzene B with a ghost A
+a symmetry. A pair whose own gradient and curvature are both below that
+threshold is left out from the start. The softest real mode measured, S22 benzene B with a ghost A
 in STO-3G, is $1.4\times10^{-9}$ of the largest, and is resolved. On the
 flat curve itself the λ-Boys orbitals are not unique, and neither is
 $E_{\mathrm{corr}}$ at finite $\varepsilon$: from the Boys orbitals the

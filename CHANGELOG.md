@@ -1229,6 +1229,13 @@ the files only.
 
 ### Fixed
 
+- `ferric.localize` and `jacobi_localize` no longer fail to converge where the pair sweeps creep, such as
+  among the inner orbitals of chlorine (chloromethane, Pipek-Mezey: 6822 sweeps needed, 500 allowed).
+  Edmiston-Ruedenberg failed this way on every molecule with sulfur or chlorine tried. When the sweeps
+  run out, the second-order finish that Foster-Boys had now runs for every scheme. Runs whose sweeps
+  converged before are unchanged, apart from rounding for intrinsic bond orbitals at `power=4`, whose
+  pair angle is computed without cancellation: nearly identical core orbitals used to make it noise.
+  A `max_sweeps` too small to converge is therefore no longer an error by itself.
 - Vibrational frequencies of a nearly linear molecule (HCN or CO2 from a force
   field or an optimizer) no longer fail with "translation/rotation subspace has
   rank 6, expected 5" when the molecule lies along no Cartesian axis.

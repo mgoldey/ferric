@@ -592,7 +592,9 @@ make each local. `method` is `"boys"`, `"pipek-mezey"`, `"ibo"`,
 them in Jupyter: `view_orbitals`, `show_orbitals`, `plot_orbital_slices`,
 `orbital_table`. The
 [localization notebook](https://matthew.thegoldeys.com/ferric/notebooks/07_orbital_localization.html)
-compares the five schemes on ethylene.
+compares the five schemes on ethylene. When `max_sweeps` pair sweeps do not
+converge, as with the inner orbitals of chlorine, second-order steps finish the
+search; `lmo.newton_iters` counts them.
 
 ```python
 occ = rhf.mo_coefficients()[:, :5]                     # water's occupied MOs
