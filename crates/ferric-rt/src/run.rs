@@ -1,5 +1,6 @@
 //! The driver: from a converged SCF to the time series.
 
+use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
@@ -11,6 +12,7 @@ use ferric_scf::screening::SchwarzBounds;
 use ndarray::Array2;
 use num_complex::Complex64;
 
+use crate::cubes::{with_writer, DensityCubes, Sink};
 use crate::field::{ExternalField, Pulse};
 use crate::hamiltonian::{refuse, MeanField};
 use crate::propagate::{propagator_apply, Propagator};
@@ -62,6 +64,8 @@ pub struct RtResult {
     pub idempotency_error: Vec<f64>,
     /// Fock builds of all midpoint iterations.
     pub midpoint_builds: usize,
+    /// Time (au) and path of each density cube file ([`run_rt_with_cubes`]).
+    pub density_cubes: Vec<(f64, String)>,
     /// The field and time step of the run.
     pub config: RtConfig,
 }
@@ -164,6 +168,76 @@ pub fn run_rt(
     scf: &ScfResult,
     rt: &RtConfig,
 ) -> Result<RtResult, FerricError> {
+    let system = RtSystem {
+        ctx,
+        mol,
+        prep,
+        bounds,
+        config,
+        scf,
+    };
+    propagate(&system, rt, &mut |_, _, _| Ok(()))
+}
+
+/// What a propagation starts from: the arguments of [`run_rt`] before the
+/// settings.
+#[derive(Clone, Copy)]
+pub struct RtSystem<'a> {
+    /// The parallel context.
+    pub ctx: &'a ParallelContext,
+    /// The molecule.
+    pub mol: &'a Molecule,
+    /// Its prepared basis.
+    pub prep: &'a PreparedBasis,
+    /// Schwarz bounds of the Coulomb integrals.
+    pub bounds: &'a SchwarzBounds,
+    /// The configuration of the SCF.
+    pub config: &'a RhfConfig,
+    /// The converged ground state.
+    pub scf: &'a ScfResult,
+}
+
+/// [`run_rt`], also writing the electron density of every `cubes.every`-th
+/// step to a Gaussian cube file. A second thread evaluates and writes them, so
+/// the time steps do not wait for the files; the call returns when the last
+/// one is written. `basis` is the basis of `system.prep`.
+///
+/// # Errors
+///
+/// Those of [`run_rt`] and [`DensityCubes::check`], and a file that cannot be
+/// written, which stops the propagation.
+pub fn run_rt_with_cubes(
+    system: &RtSystem<'_>,
+    rt: &RtConfig,
+    cubes: &DensityCubes,
+    basis: &BasisSet,
+) -> Result<RtResult, FerricError> {
+    let samples = rt.n_steps / cubes.every.max(1) + 1;
+    let (mut out, files) = with_writer(
+        cubes,
+        system.mol,
+        basis,
+        samples,
+        system.prep.nbasis(),
+        |sink| propagate(system, rt, sink),
+    )?;
+    out.density_cubes = files;
+    Ok(out)
+}
+
+fn propagate(
+    system: &RtSystem<'_>,
+    rt: &RtConfig,
+    sink: &mut Sink<'_>,
+) -> Result<RtResult, FerricError> {
+    let RtSystem {
+        ctx,
+        mol,
+        prep,
+        bounds,
+        config,
+        scf,
+    } = *system;
     check(mol, scf, rt)?;
     if scf.df_jk.is_some() {
         return Err(refuse(
@@ -200,6 +274,7 @@ pub fn run_rt(
         electrons: Vec::with_capacity(n_samples),
         idempotency_error: Vec::with_capacity(n_samples),
         midpoint_builds: 0,
+        density_cubes: Vec::new(),
         config: *rt,
     };
     for step in 0..n_samples {
@@ -209,6 +284,7 @@ pub fn run_rt(
         }
         let eval = prop.evaluate(&mut ham)?;
         let (re, _) = prop.density();
+        sink(step, prop.time(), &re)?;
         let mu = ham.dipole(&re);
         let c = prop.orbitals();
         let p = c.dot(&c.t().mapv(|z| z.conj())) * Complex64::from(2.0);

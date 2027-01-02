@@ -24,6 +24,13 @@ Kohn-Sham one, and exchange and correlation use the density of the same instant
 | Rust | `ferric-rt/src/run.rs::run_rt` |
 | Python | `run_rt_tddft` |
 | CLI | `method.kind = "rt-tddft"` with `[rt]` |
+| Density cubes | `ferric-rt/src/cubes.rs::DensityCubes` |
+
+With `density_cubes` set, the density of every `density_every`-th step is also
+written to a Gaussian cube file. $Q$ is antisymmetric and drops out of
+$\rho(\mathbf r)=\sum_{\mu\nu}D_{\mu\nu}\chi_\mu(\mathbf r)\chi_\nu(\mathbf r)$,
+so $R$ alone gives the density. A second thread evaluates and writes the files
+while the time steps go on.
 
 ## The equation of motion {#rt-equation}
 

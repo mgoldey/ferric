@@ -120,7 +120,7 @@ fn targets() -> Vec<Target> {
         t("cc2", W_STO, "[method]\nkind = \"cc2\"\n"),
         t("adc2", W_STO, "[method]\nkind = \"adc2\"\n"),
         t("rt-tddft", H2_STO, "[method]\nkind = \"rt-tddft\"\n"),
-        t("rt-tddft+gaussian", H2_STO, "[method]\nkind = \"rt-tddft\"\n[rt]\nfield = \"gaussian\"\namplitude = 0.01\nomega = 0.5\ncenter = 10.0\nwidth = 3.0\n"),
+        t("rt-tddft+gaussian", H2_STO, "[method]\nkind = \"rt-tddft\"\n[rt]\nfield = \"gaussian\"\namplitude = 0.01\nomega = 0.5\ncenter = 10.0\nwidth = 3.0\ndensity_cubes = \"target/h2-rt\"\n"),
         t("linlccd", W_STO, "[method]\nkind = \"linlccd\"\n"),
         t("drpa", W_STO, "[method]\nkind = \"drpa\"\n"),
         t("rpax", W_STO, "[method]\nkind = \"rpax\"\n"),
@@ -251,6 +251,9 @@ fn adc0() -> ferric_cc::adc2::Adc2Config {
 }
 fn npz0() -> ferric_rpa::property_bundle::PdepPropertyRequest {
     ferric_rpa::property_bundle::PdepPropertyRequest::default()
+}
+fn rt_cubes0() -> ferric_rt::DensityCubes {
+    ferric_rt::DensityCubes::new("")
 }
 fn cube0() -> ferric_export::pdep_bundle::EigpotCubeSpec {
     ferric_export::pdep_bundle::EigpotCubeSpec::default()
@@ -791,6 +794,10 @@ fn keys() -> Vec<Key> {
         key!("rt", "n_omega", "number of frequencies of the spectrum", |c| c.when(c.rt_kick(), v(ferric_rt::DEFAULT_N_OMEGA), RT_KICK)),
         key!("rt", "csv", "write time, field, dipole, energy and electron count to this file", |_| Unset("\"rt.csv\"", "no file is written")),
         key!("rt", "spectrum_csv", "write frequency, polarizability and strength to this file", |c| c.when(c.rt_kick(), Unset("\"spectrum.csv\"", "no file is written"), RT_KICK)),
+        key!("rt", "density_cubes", "write the electron density to <prefix>_density_<step>.cube", |_| Unset("\"rt\"", "no cube files")),
+        key!("rt", "density_every", "steps between two density cubes", |c| c.when(c.has("rt", "density_cubes"), v(rt_cubes0().every), "only with density_cubes (default 20)")),
+        key!("rt", "cube_spacing", "grid step of the density cubes, Bohr", |c| c.when(c.has("rt", "density_cubes"), v(rt_cubes0().spacing), "only with density_cubes (default 0.3 Bohr)")),
+        key!("rt", "cube_margin", "grid margin around the molecule, Bohr", |c| c.when(c.has("rt", "density_cubes"), v(rt_cubes0().margin), "only with density_cubes (default 4.0 Bohr)")),
         // ---- [rpa]
         key!("rpa", "auxbasis", "RI auxiliary basis", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s(omitted_ri(&c.basis)) }),
         key!("rpa", "frozen_core", "as [mp2] frozen_core", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("0") }),

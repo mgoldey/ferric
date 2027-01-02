@@ -118,6 +118,10 @@ n_omega = 2001               # number of frequencies of the spectrum
 # damping = 0.08  # damping of the spectrum, Hartree; unset: 4 / (dt n_steps)
 # csv = "rt.csv"  # write time, field, dipole, energy and electron count to this file; unset: no file is written
 # spectrum_csv = "spectrum.csv"  # write frequency, polarizability and strength to this file; unset: no file is written
+# density_cubes = "rt"  # write the electron density to <prefix>_density_<step>.cube; unset: no cube files
+# density_every: steps between two density cubes; not read here: only with density_cubes (default 20)
+# cube_spacing: grid step of the density cubes, Bohr; not read here: only with density_cubes (default 0.3 Bohr)
+# cube_margin: grid margin around the molecule, Bohr; not read here: only with density_cubes (default 4.0 Bohr)
 
 [memory]
 storage = "auto"  # tensor storage: auto | memory | disk | recompute

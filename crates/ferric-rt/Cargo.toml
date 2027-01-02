@@ -20,6 +20,7 @@ workspace = true
 ferric-core = { workspace = true }
 ferric-integrals = { workspace = true }
 ferric-dft = { workspace = true }
+ferric-export = { workspace = true }
 ferric-scf = { workspace = true }
 ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
