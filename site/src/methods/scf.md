@@ -615,13 +615,11 @@ of the one before:
 The log names each rung (`[scf-ladder] rung 2/4`, counting from 0). A result
 from the last rung has fractional occupations; the certificate lists `smearing`.
 
-Your `max_iter` and `level_shift` do not apply to every rung:
-
-- `ksdft`, `run_dft`, `run_ksdft`: they apply to the first rung. Later rungs
-  have their own iteration caps.
-- CLI `rhf` without a functional: the built-in ladder ignores `[scf] max_iter`
-  and `level_shift`. Write your own `[[scf.ladder]]` rungs to control them
-  ([rungs](../reference/input.md#scfladder-rungs)).
+Your `max_iter` is the cap of the first rung only. The later rungs have their
+own caps (60, 60, 80 and 100 iterations), so a small `max_iter` does not stop
+the run early. Your `level_shift` applies to the first two rungs; the later ones
+use it or the value above, whichever is larger. To control every rung, write
+your own `[[scf.ladder]]` ([rungs](../reference/input.md#scfladder-rungs)).
 
 Python `run_rhf`, `run_uhf` and `run_rohf` make one attempt with your settings.
 

@@ -215,6 +215,7 @@ reproduces the closed-shell assembly to $2\times10^{-16}$.
 
 | Quantity | Systems | Agreement | Bar | Test |
 |---|---|---|---|---|
+| analytic vs Richardson FD of PySCF's UHF + `DFUMP2` energy (`scripts/validation/gen_u_rimp2_gradient_pyscf.py`) | OH, NH2 doublets, O2 triplet / cc-pVDZ + cc-pVDZ-RI; NH2 / def2-SVP; NH2 / cc-pVDZ on RI-JK, frozen core 1 | ≤ 1.6e-9 Ha/Bohr (NH2 / def2-SVP), 4.4e-10 (others) | about 2.8e-7 Ha/Bohr | `crates/ferric-mp2/tests/validation_u_rimp2_gradient_pyscf.rs` |
 | analytic vs Richardson FD of ferric's own U-RI-MP2 energy, four-centre and RI-JK | OH, NH2 doublets, O2 triplet / 6-31G; OH frozen core 1 | ≤ 3.1e-9 Ha/Bohr (O2), 1.8e-9 (NH2), 8e-10 (OH); frozen core 2.5e-10 | 2.1e-7 to 2.3e-7 Ha/Bohr, derived in the test header | `crates/ferric-mp2/tests/u_rimp2_gradient_fd.rs` |
 | closed-shell limit vs the restricted analytic gradient | H2O / 6-31G, both routes, frozen core | ≤ 3.1e-15 Ha/Bohr | 1e-10 Ha/Bohr | `crates/ferric-mp2/src/u_rimp2_gradient.rs` |
 

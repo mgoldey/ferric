@@ -73,9 +73,7 @@ These have their own grades, which can be lower than the energy's.
 | `optimize` | `rhf`, `uhf`, `rohf`, `ksdft`, `rimp2`, `rpa`, `pdep-rpa` | `scs-mp2`, `att-rimp2`, `scs-mp2-2terfc`, `oo-rimp2` |
 | `frequencies` | `rhf`, `uhf`, `rohf`, `ksdft` | `rimp2`, `rpa`, `pdep-rpa` |
 
-Open-shell `rimp2` optimization is narrower than its row: that gradient is
-checked only against ferric's own energies, because PySCF has no matching one. Any task
-and kind not in this table is not graded. SCF-level optimizations are compared
+Any task and kind not in this table is not graded. SCF-level optimizations are compared
 with PySCF: bond lengths agree to 2.6e-6 Bohr on the molecules tested.
 
 ## What has no grade

@@ -1529,30 +1529,12 @@ impl ScfCfg {
     ) -> Result<Vec<ferric_scf::ladder::Rung>, String> {
         use ferric_scf::ladder::Rung;
         if self.ladder.is_empty() {
-            // Default escalation, but seeded from the user's [scf] settings
-            // (base) so max_iter/energy_conv/density_conv/mom_after_iter/etc.
-            // are honored -- a plain `kind = "rhf"`/`kind = "ksdft"` run with
-            // no [[scf.ladder]] table must not silently discard the [scf]
-            // block.
-            //
-            // Dispatch on whether `base` carries a functional: `default_ladder_from`
-            // hard-codes DF-JK aux unconditionally and does not honor the
-            // caller's own `max_iter` on rung 0 (always 60) -- correct for
-            // pure-HF heavy-atom divergence, but it starves a hybrid/GGA
-            // KS-DFT run of its rung-0 iteration budget (measured: benzene/
-            // def2-SVP DF-B3LYP walks the whole 5-rung ladder to MaxIter
-            // instead of converging on rung 0 the way `ksdft_ladder` does in
-            // ~8s). `ksdft_ladder` is the KS-DFT-specific sibling: it starts
-            // rung 0 from the caller's own level_shift/max_iter and carries the
-            // DFT grid through every rung. `ferric-python`'s run_dft/run_ksdft
-            // paths already call `ksdft_ladder` directly (lib.rs) -- this
-            // brings the CLI's `ksdft` path in line with that, instead of
-            // silently falling through to the HF-tuned ladder.
-            return Ok(if base.xc.is_some() {
-                ferric_scf::ladder::ksdft_ladder(base)
-            } else {
-                ferric_scf::ladder::default_ladder_from(base)
-            });
+            // Seeded from the user's [scf] settings (base), so a run with no
+            // [[scf.ladder]] table does not discard the [scf] block: rung 0
+            // runs its max_iter and level_shift, and every other field
+            // (energy_conv, mom_after_iter, xc, the grid, J/K) is carried
+            // through every rung.
+            return Ok(ferric_scf::ladder::default_ladder_from(base));
         }
         self.ladder
             .iter()

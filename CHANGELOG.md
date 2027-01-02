@@ -146,6 +146,12 @@ the files only.
   force-field terms out. Code that added `mm_energy["total"]` to `energy` must
   stop, or read `scf_energy`. Runs without `mm_topology` are unchanged.
 
+- A command-line `rhf` run without `[[scf.ladder]]` tables uses `[scf] max_iter`
+  (default 200) and `level_shift` on its first attempt, as `ksdft` already did.
+  Both were ignored: the first attempt always had 60 iterations and no shift. A
+  run that converged within 60 iterations without a shift set is unchanged.
+  Rust: `default_ladder` and `default_ladder_from` change the same way.
+
 - Drivers-only local LinLCCD, which is never refused for memory, prints and records when its pair solve goes
   over the memory budget.
 

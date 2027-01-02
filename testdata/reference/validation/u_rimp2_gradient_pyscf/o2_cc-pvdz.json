@@ -1,0 +1,169 @@
+{
+  "system": "o2",
+  "xyz": "o2.xyz",
+  "basis": "cc-pvdz",
+  "aux": "cc-pvdz-ri",
+  "jk_aux": null,
+  "charge": 0,
+  "multiplicity": 3,
+  "like_for_like": {
+    "nao": 28,
+    "replica_self_overlap_max_dev": 4.440892098500626e-16,
+    "pyscf_diag_max_dev": 2.220446049250313e-16,
+    "diag_checked": 28,
+    "diag_skipped_cartesian": 0
+  },
+  "frozen_core": 0,
+  "h_bohr": 0.002,
+  "uhf": {
+    "energy": -149.6277575036954,
+    "converged": true,
+    "s_squared": 2.0330518053176174,
+    "multiplicity_from_s2": 3.0219542056871855,
+    "nelec_alpha": 9,
+    "nelec_beta": 7,
+    "stability": {
+      "internal_stable": true,
+      "kind": "PySCF UHF internal (real)",
+      "rounds": 0,
+      "selected_guess": "huckel",
+      "lambda_min": 0.022856072455246415
+    },
+    "guess_scan": [
+      {
+        "guess": "minao",
+        "energy": -149.62775750369534,
+        "converged": true,
+        "internal_stable": true,
+        "stability_rounds": 0,
+        "energy_trajectory": [
+          -149.62775750369534
+        ]
+      },
+      {
+        "guess": "atom",
+        "energy": -149.6277575036953,
+        "converged": true,
+        "internal_stable": true,
+        "stability_rounds": 0,
+        "energy_trajectory": [
+          -149.6277575036953
+        ]
+      },
+      {
+        "guess": "huckel",
+        "energy": -149.6277575036954,
+        "converged": true,
+        "internal_stable": true,
+        "stability_rounds": 0,
+        "energy_trajectory": [
+          -149.6277575036954
+        ]
+      }
+    ],
+    "multiple_stable_minima": false,
+    "homo_alpha": -0.5491723935570906,
+    "lumo_alpha": 0.4279897243847808,
+    "homo_beta": -0.5724606012029749,
+    "lumo_beta": 0.11503815802538063,
+    "somo_alpha": [
+      -0.5491723935570986,
+      -0.5491723935570906
+    ]
+  },
+  "energy_total": -149.97655887987796,
+  "s2": 2.0330518053177613,
+  "fd": [
+    {
+      "atom": 0,
+      "coord": 2,
+      "energies": {
+        "-2": -149.97667571038752,
+        "-1": -149.97661879088335,
+        "1": -149.97649595064783,
+        "2": -149.9764299762888
+      },
+      "s2": {
+        "-2": 2.0331651500008157,
+        "-1": 2.0331085245870177,
+        "1": 2.032994992557949,
+        "2": 2.0329380866757747
+      },
+      "d_h": 0.030710058879890312,
+      "d_2h": 0.03071676233901144,
+      "richardson": 0.030707824393516603,
+      "richardson_uhf": -0.09327606095036838
+    },
+    {
+      "atom": 1,
+      "coord": 2,
+      "energies": {
+        "-2": -149.97642997628896,
+        "-1": -149.97649595064772,
+        "1": -149.97661879088355,
+        "2": -149.9766757103877
+      },
+      "s2": {
+        "-2": 2.0329380866757765,
+        "-1": 2.0329949925584456,
+        "1": 2.0331085245867504,
+        "2": 2.0331651500005705
+      },
+      "d_h": -0.030710058958050013,
+      "d_2h": -0.030716762342564152,
+      "richardson": -0.0307078244965453,
+      "richardson_uhf": 0.0932760609290521
+    }
+  ],
+  "generator_seconds": 30.830533070955426,
+  "provenance": {
+    "code": "PySCF (scf.UHF; df.DF; mp.dfump2.DFUMP2), central differences of the total energy",
+    "version": "2.13.1",
+    "keywords": {
+      "uhf": "scf.UHF, conv_tol 1e-13, conv_tol_grad 1e-11; reference stability-followed, displaced points from its density",
+      "jk": "exact integrals",
+      "fd": "h = 0.002 Bohr and 2h, Richardson (4 D(h) - D(2h)) / 3"
+    },
+    "grid": "none",
+    "aux_basis": "cc-pvdz-ri",
+    "frozen_core": 0,
+    "scf_convergence": {
+      "conv_tol": 1e-13,
+      "conv_tol_grad": 1e-11
+    },
+    "stability": {
+      "uhf": {
+        "internal_stable": true,
+        "kind": "PySCF UHF internal (real)",
+        "rounds": 0,
+        "selected_guess": "huckel",
+        "lambda_min": 0.022856072455246415
+      }
+    },
+    "basis": "cc-pvdz",
+    "basis_json": "crates/ferric-core/src/basis/bundled/cc-pvdz.json",
+    "basis_sha256": "4c2f450a81a8545e4df9e24a313111642cf70d5f7213fc8e879ef9dacab5da2f",
+    "ecp_json": "none",
+    "ecp_sha256": "none",
+    "geometry_xyz": "testdata/molecules/validation/o2.xyz",
+    "geometry_xyz_sha256": "4c45f5a29d19998e7ac59d07384a6ba1b34e8137f1e1f6bae897f403ea4a9dce",
+    "geometry_bohr": [
+      [
+        "O",
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        "O",
+        0.0,
+        0.0,
+        2.2818442954123124
+      ]
+    ],
+    "bohr_in_angstrom": 0.52917721092,
+    "generator": "scripts/validation/gen_u_rimp2_gradient_pyscf.py",
+    "git_head": "3e314d68cb834c0a45f58f89121153b10139c837",
+    "generated_utc": "2027-01-02T17:30:03+00:00"
+  }
+}
