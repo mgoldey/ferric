@@ -22,6 +22,7 @@ them from the top.
 | What does water around a molecule do to it? | [Read](https://matthew.thegoldeys.com/ferric/notebooks/03_solvent_and_qmmm.html) · [Colab](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/03_solvent_and_qmmm.ipynb) · [Source](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/03_solvent_and_qmmm.ipynb) |
 | Which computed columns can a machine-learning model trust? | [Read](https://matthew.thegoldeys.com/ferric/notebooks/05_ml_features.html) · [Colab](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/05_ml_features.ipynb) · [Source](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/05_ml_features.ipynb) |
 | Can a molecule's orbitals be made to look like its chemical bonds? | [Read](https://matthew.thegoldeys.com/ferric/notebooks/07_orbital_localization.html) · [Colab](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/07_orbital_localization.ipynb) · [Source](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/07_orbital_localization.ipynb) |
+| When a light pulse hits a molecule, where do the electrons go, and how fast? | [Read](https://matthew.thegoldeys.com/ferric/notebooks/11_charge_sloshing.html) · [Colab](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/11_charge_sloshing.ipynb) · [Source](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/11_charge_sloshing.ipynb) |
 
 ## How it works
 
