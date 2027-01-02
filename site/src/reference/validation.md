@@ -2,6 +2,8 @@
 
 > **Implemented ≠ validated.** Working code is not a checked number.
 
+For a one-page summary, see [How far can I trust a result?](./what-is-checked.md).
+
 Read this page before trusting any result. It lists every CLI `method.kind`
 (which references it accepts, which tasks it supports, the matching Python
 function, an example input) and the Python entry points. Each graded CLI
