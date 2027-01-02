@@ -815,7 +815,10 @@ impl PairSystem {
         let total: usize = self.lens().iter().sum();
         let held = (
             "the doubles, their residual and (ki|jb)",
-            total.saturating_mul(2).saturating_add(2 * internal),
+            total
+                .saturating_mul(2)
+                .saturating_add(2 * internal)
+                .saturating_add(no.saturating_mul(nv)),
         );
         let scratch = singles_apply_bytes(naux, self.rg.widest(), (no, nv));
         let _gate = ring_product_gate();

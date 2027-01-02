@@ -238,7 +238,15 @@ pub fn internal_blocks_global(
         let columns: Vec<usize> = pb.da.iter().map(|&b| j * nv + b).collect();
         // (ki| = (ik|
         let row = boo.slice(s![.., i * no..(i + 1) * no]);
-        row.t().dot(&bov.select(Axis(1), &columns))
+        let mut out = Array2::zeros((no, columns.len()));
+        // in runs of aux functions, so the selected columns stay small
+        for (row, bov) in row
+            .axis_chunks_iter(Axis(0), 64)
+            .zip(bov.axis_chunks_iter(Axis(0), 64))
+        {
+            general_mat_mul(1.0, &row.t(), &bov.select(Axis(1), &columns), 1.0, &mut out);
+        }
+        out
     };
     let of = |pb: &PairBlock| InternalBlocks {
         ij: block(pb, pb.i, pb.j),

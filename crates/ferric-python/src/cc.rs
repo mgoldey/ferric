@@ -283,8 +283,9 @@ const LCCSD_KEYWORDS: [&str; 21] = [
 /// Canonical by default, in the solver of `run_ccsd`. With
 /// `local="amplitude-threshold"`, in localized orbitals: `eps` keeps the doubles
 /// of local MP2's pattern, a single `t_i^a` is kept when `a` is in the domain of
-/// the pair `(i, i)`, and `eps=0` keeps every amplitude. The keywords are those
-/// of `run_ccd`.
+/// the pair `(i, i)`, and `eps=0` keeps every amplitude in core; with
+/// `integral_direct=True` the maps must also truncate and screen nothing. The
+/// keywords are those of `run_ccd`.
 #[pyfunction]
 #[pyo3(signature = (mol, basis_set, auxbasis=None, **kwargs))]
 pub(crate) fn run_lccsd(

@@ -110,10 +110,12 @@ pub(crate) struct IterationShape {
     pub(crate) internal: usize,
     /// Entries of the hole-hole list.
     pub(crate) listed: usize,
+    /// Elements of the singles, `(no, nv)`; kept or not, they are stored dense.
+    pub(crate) singles: usize,
 }
 
 impl IterationShape {
-    fn of(rg: &Ragged, listed: usize) -> Self {
+    fn of(rg: &Ragged, listed: usize, singles: usize) -> Self {
         let of = |p: usize| rg.pairs[p].da.len().pow(2);
         let no = rg.pairs.iter().map(|pb| pb.j + 1).max().unwrap_or(0);
         let internal = |pb: &PairBlock| InternalBlocks::elems(no, pb.da.len(), pb.i == pb.j);
@@ -122,6 +124,7 @@ impl IterationShape {
             ordered: rg.ordered().iter().map(|r| of(r.p)).sum(),
             stored: (0..rg.pairs.len()).map(of).sum(),
             listed,
+            singles,
         }
     }
 
@@ -135,6 +138,7 @@ impl IterationShape {
             stored: pairs.saturating_mul(nv2),
             internal: no.saturating_pow(3).saturating_mul(s.nv),
             listed: pairs.saturating_mul(no.saturating_mul(no)),
+            singles: no.saturating_mul(s.nv),
         }
     }
 }
@@ -241,7 +245,7 @@ pub(crate) fn run_in_core<M: PairEquations>(
         HhSources::gram_worker_bytes(naux, no) / 8,
         Lifetime::Transient,
     );
-    let shape = IterationShape::of(&rg, counted.len());
+    let shape = IterationShape::of(&rg, counted.len(), no.saturating_mul(nv));
     plan.reserve(
         "ragged pair blocks",
         rg.heap_bytes().div_ceil(8),
@@ -372,8 +376,11 @@ pub(crate) fn run_direct<M: PairEquations>(
         dcfg: &dcfg.under(cut),
         hole_hole: Some((cut.floor(), cfg.pair_gate_cal, Some(counted.len()))),
         particle_particle: Some(M::BLOCKS),
-        iteration_bytes: M::iteration_elems(&IterationShape::of(&rg, counted.len()), cfg.diis)
-            .saturating_mul(8),
+        iteration_bytes: M::iteration_elems(
+            &IterationShape::of(&rg, counted.len(), no.saturating_mul(nv)),
+            cfg.diis,
+        )
+        .saturating_mul(8),
     }
     .admit(plan)?;
     let hh = counted.build(&rg);

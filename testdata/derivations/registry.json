@@ -1287,15 +1287,6 @@
         "scripts/laplace_local_sympy.py"
       ]
     },
-    "lccsd": {
-      "book": [
-        "book/src/16-coupled-cluster/02-closed-shell-ccsd.md#closed-shell-lccsd",
-        "book/src/16-coupled-cluster/14-local-ccsd.md#local-ccsd"
-      ],
-      "scripts": [
-        "scripts/cc_local_ccsd_sympy.py"
-      ]
-    },
     "linlccd": {
       "book": [
         "book/src/16-coupled-cluster/05-linlccd.md#linlccd-equations",
@@ -2225,7 +2216,8 @@
     },
     "lccsd": {
       "book": [
-        "book/src/16-coupled-cluster/02-closed-shell-ccsd.md#closed-shell-lccsd"
+        "book/src/16-coupled-cluster/02-closed-shell-ccsd.md#closed-shell-lccsd",
+        "book/src/16-coupled-cluster/14-local-ccsd.md#local-ccsd"
       ],
       "scripts": [
         "scripts/cc_local_ccsd_sympy.py"

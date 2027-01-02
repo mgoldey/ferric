@@ -431,8 +431,11 @@ LinLCCD and prints the local error. Closed shell and energy only.
 **Local LCCSD.** `run_lccsd(mol, bs, aux, local="amplitude-threshold", eps=1e-4)`
 is linearized CCSD on local LinLCCD's mask of the doubles. The singles have no
 threshold: `t_i^a` is kept where `a` is in the domain of the pair `(i, i)`.
-`eps = 0` keeps every amplitude and agrees with canonical LCCSD to 1e-8 Ha.
-`integral_direct=True` and the localization arguments are those of `run_ccd`.
+In core, `eps = 0` keeps every amplitude and agrees with canonical LCCSD to
+1e-8 Ha. `integral_direct=True` and the localization arguments are those of
+`run_ccd`; on the direct route `eps = 0` alone does not switch off the maps
+(`aux_radius`, `virt_radius`, `ao_tail`, `schwarz_skip`), which must also
+truncate and screen nothing for that agreement.
 
 **ωB97X-L-V** is a double-hybrid functional that uses short-range LinLCCD(hh)
 instead of MP2 for its correlation term. It converges its own ωB97X-L

@@ -111,11 +111,13 @@ impl PairEquations for Lccsd {
 
     /// `V`, `J`, `T`, `T̃`, `U` and the three ring products on the ordered
     /// pairs; the history, five more amplitude vectors and the driver on the
-    /// stored ones; `(ki|jb)` and the singles residual of each pair.
+    /// stored ones; `(ki|jb)` and the singles residual of each pair; the dense
+    /// singles with their history.
     fn iteration_elems(shape: &IterationShape, diis: usize) -> usize {
         (shape.ordered.saturating_mul(8))
             .saturating_add(shape.stored.saturating_mul(2 * diis + 6))
             .saturating_add(shape.internal.saturating_mul(2))
+            .saturating_add(shape.singles.saturating_mul(2 * diis + 6))
     }
 
     fn solve(
@@ -231,5 +233,23 @@ fn add_singles_rings(
         for (&a, x) in domain.iter().zip(&x) {
             r1[(ik.i, a)] += x;
         }
+    }
+}
+
+#[cfg(test)]
+mod estimate_tests {
+    use super::*;
+
+    /// The singles are dense and in the DIIS history even when no pair is kept.
+    #[test]
+    fn the_estimate_counts_the_dense_singles() {
+        let shape = IterationShape {
+            ordered: 0,
+            stored: 0,
+            internal: 0,
+            listed: 0,
+            singles: 100 * 1000,
+        };
+        assert_eq!(Lccsd::iteration_elems(&shape, 8), 100 * 1000 * 22);
     }
 }

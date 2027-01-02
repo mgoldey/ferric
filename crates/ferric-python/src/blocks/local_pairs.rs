@@ -558,9 +558,20 @@ impl PyLocalPairs {
         b_vv: PyReadonlyArray2<'_, f64>,
     ) -> PyResult<(Bound<'py, PyArray2<f64>>, PyPairBlocks)> {
         let _pool = crate::memory_scope::enter(self.at.gb);
+        // the four copies are admitted before they are made, and come off the
+        // handle's budget for what the coupling then admits
+        let mut at = self.at.place();
+        let bytes = [&t1, &b_oo, &b_ov, &b_vv]
+            .iter()
+            .map(|x| x.as_array().len().saturating_mul(8))
+            .fold(0usize, usize::saturating_add);
+        let _copies = crate::memory_scope::charge("local singles inputs", bytes, at.budget_bytes)
+            .map_err(pair_err)?;
+        let budget = ferric_core::memory::resolve_budget_bytes(at.budget_bytes);
+        at.budget_bytes = Some(budget.saturating_sub(bytes));
         let own = |x: &PyReadonlyArray2<'_, f64>| x.as_array().to_owned();
         let (t1, factors) = (own(&t1), (own(&b_oo), own(&b_ov), own(&b_vv)));
-        let (t2, at) = (&t2.get().x, self.at.place());
+        let t2 = &t2.get().x;
         let (r1, x) = py
             .detach(|| {
                 let (oo, ov, vv) = &factors;

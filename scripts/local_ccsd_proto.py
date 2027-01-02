@@ -43,6 +43,12 @@ def factors(s):
     return s.foo, s.fvv, s.boo, s.bov, s.bvv
 
 
+def power(ratio):
+    """The exponent of the mean: 8, and larger for a window narrower than a
+    factor of 2 (`ferric-mp2/src/cutoff.rs`)."""
+    return 8.0 * max(1.0, np.log(2) / np.log(ratio))
+
+
 def window(x, eps, ratio):
     """The weight of book section lmp2-smooth-cutoff: 1 at |x| >= eps, 0 at
     |x| <= eps/ratio; the sharp test at ratio 1."""
@@ -51,16 +57,20 @@ def window(x, eps, ratio):
     if ratio == 1.0:
         return (x > eps).astype(float)
     with np.errstate(divide="ignore"):
-        u = np.log(ratio * x / eps) / (np.log(ratio) - np.log(2) / 8)
+        u = np.log(ratio * x / eps) / (np.log(ratio) - np.log(2) / power(ratio))
     u = np.clip(u, 0.0, 1.0)
     return u**3 * (10 - 15 * u + 6 * u * u)
 
 
 def larger(x, y, ratio):
-    """max(x, y), or its smooth stand-in (the p = 8 mean)."""
+    """max(x, y), or its smooth stand-in (the power mean), of x, y >= 0."""
+    hi = np.maximum(x, y)
     if ratio == 1.0:
-        return np.maximum(x, y)
-    return (0.5 * (x**8 + y**8)) ** 0.125
+        return hi
+    # scaled by the larger, so that a high power does not underflow
+    p = power(ratio)
+    part = np.divide(np.minimum(x, y), hi, out=np.zeros_like(hi), where=hi > 0)
+    return hi * (0.5 * (1 + part**p)) ** (1 / p)
 
 
 class Weights:
@@ -205,6 +215,9 @@ def fourth_difference(y):
 def scan(points, step, method, settings, out=None, start=0.0):
     """Energies along the water dimer from `start` (Angstrom), 6-31G; settings:
     (eps, ratio, singles)."""
+    # the fourth difference at twice the step needs five points
+    if points < 9:
+        raise SystemExit("scan: --points must be at least 9")
     curves = [[] for _ in settings]
     for p in range(points):
         with tempfile.NamedTemporaryFile("w", suffix=".xyz") as fh:

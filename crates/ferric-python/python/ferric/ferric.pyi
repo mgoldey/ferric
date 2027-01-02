@@ -9109,7 +9109,10 @@ def run_lccsd(
     ``local="amplitude-threshold"`` it runs in localized orbitals (book section
     "Local CCSD and linearized CCSD"): ``eps`` keeps the doubles of local MP2's
     pattern, and a single ``t_i^a`` is kept when ``a`` is in the domain of the
-    pair ``(i, i)``. ``eps=0`` keeps every amplitude. ``CcResult.local`` then also
+    pair ``(i, i)``. ``eps=0`` keeps every amplitude in core; with
+    ``integral_direct=True`` the maps (``aux_radius``, ``virt_radius``,
+    ``ao_tail``, ``schwarz_skip``) must also truncate and screen nothing.
+    ``CcResult.local`` then also
     holds ``kept_singles`` and ``t1_norm``, the norm of the singles.
     """
     ...
