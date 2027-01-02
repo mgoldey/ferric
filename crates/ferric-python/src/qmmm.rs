@@ -404,15 +404,22 @@ impl PyQmmmSystem {
     }
 }
 
-/// Result of `run_qmmm`: the embedded SCF energy and the three gradient
-/// views. All gradients are `dE/dR` in Hartree/Bohr except `mm_forces()`,
+/// Result of `run_qmmm`: the QM/MM energy and the three gradient views. All gradients are `dE/dR` in Hartree/Bohr except `mm_forces()`,
 /// which is the FORCE (`−dE/dR`) on each embedding charge, because that is
 /// what an MM integrator consumes.
 #[pyclass(frozen)]
 #[pyo3(name = "QmmmResult")]
 pub(crate) struct PyQmmmResult {
+    /// The QM/MM total (Hartree): `scf_energy` plus the force-field terms
+    /// `mm_energy["total"]`. This is the energy `full_gradient()`
+    /// differentiates, and the one `run_optimize_qmmm` minimizes.
     #[pyo3(get)]
     pub(crate) energy: f64,
+    /// The embedded SCF energy alone (Hartree): the QM region in the field of
+    /// the embedding charges and polarizable sites, without the force-field
+    /// terms. Equal to `energy` when no `mm_topology` was given.
+    #[pyo3(get)]
+    pub(crate) scf_energy: f64,
     #[pyo3(get)]
     pub(crate) converged: bool,
     #[pyo3(get)]
@@ -505,8 +512,9 @@ impl PyQmmmResult {
     }
     fn __repr__(&self) -> String {
         format!(
-            "QmmmResult(energy={:.10}, converged={}, e_pol={:.3e}, n_full={})",
+            "QmmmResult(energy={:.10}, scf_energy={:.10}, converged={}, e_pol={:.3e}, n_full={})",
             self.energy,
+            self.scf_energy,
             self.converged,
             self.e_pol,
             self.full_gradient_data.nrows()
@@ -514,17 +522,19 @@ impl PyQmmmResult {
     }
 }
 
-/// Embedded SCF energy plus gradients for a `QmmmSystem` in one call.
+/// QM/MM energy plus gradients for a `QmmmSystem` in one call.
 ///
 /// `method` is `"rhf"` (default), `"uhf"`, `"rks"` or `"uks"`. The SCF knobs
 /// mirror `run_rhf`/`run_ksdft`: `xc` selects the functional for `"rks"`/
 /// `"uks"` (required for those methods; J and K are exact four-centre unless
 /// `df_j_aux` / `df_k_aux` name a fitting set, as in `run_ksdft`) and is
 /// rejected for `"rhf"`/`"uhf"` (passing a functional to a method that
-/// ignores it would silently produce a plain-HF result). No MM force field
-/// is involved (unless `mm_topology=` is given): the energy is `E_QM` in
+/// ignores it would silently produce a plain-HF result). Without
+/// `mm_topology=` no MM force field is involved: the energy is `E_QM` in
 /// the field of the fixed charges (plus the classical charge-nuclear term),
-/// and the gradients are its exact derivatives.
+/// and the gradients are its exact derivatives. With it, `energy` is that
+/// embedded SCF energy (kept as `scf_energy`) plus the force-field terms
+/// (`mm_energy["total"]`), and `full_gradient()` is the derivative of the sum.
 ///
 /// **Thole-damped polarizable embedding**: if `system` was built with
 /// `polarizabilities_angstrom3=` (any nonzero entry among the MM atoms),
@@ -862,7 +872,8 @@ pub(crate) fn run_qmmm(
     );
 
     Ok(PyQmmmResult {
-        energy: r.energy,
+        energy: r.energy + mm_energy.total,
+        scf_energy: r.energy,
         converged: r.converged,
         iterations: r.iterations,
         e_pol,

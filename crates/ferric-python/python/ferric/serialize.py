@@ -416,7 +416,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "Permutation": _s("order"),
     "ProgressScope": _s("active"),
     "QmmmOptimizeResult": _s("certificate converged energy steps"),
-    "QmmmResult": _s("certificate converged e_pol energy iterations mm_energy"),
+    "QmmmResult": _s("certificate converged e_pol energy iterations mm_energy scf_energy"),
     "QmmmSystem": _s(""),
     "RaggedStore": _s("io_calls n_rows panel_rows tier total"),
     "RangeTerms": _s("dmp2 e_mp2 e_os e_ss e_ss_split ring"),

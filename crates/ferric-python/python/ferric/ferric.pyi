@@ -538,7 +538,16 @@ class QmmmResult:
         ...
 
     @property
-    def energy(self) -> float: ...
+    def energy(self) -> float:
+        """QM/MM total (Hartree): scf_energy plus mm_energy["total"]. full_gradient() is its
+        derivative, and run_optimize_qmmm minimizes the same quantity. Without mm_topology= there
+        are no force-field terms and it equals scf_energy."""
+        ...
+    @property
+    def scf_energy(self) -> float:
+        """Embedded SCF energy alone (Hartree): the QM region in the field of the MM charges and
+        polarizable sites, without the force-field terms."""
+        ...
     @property
     def converged(self) -> bool: ...
     @property
@@ -604,7 +613,7 @@ def run_qmmm(
     df_j_aux: str | BasisSet | None = None,
     df_k_aux: str | BasisSet | None = None,
 ) -> QmmmResult:
-    """Embedded SCF ("rhf" default, "uhf", "rks" or "uks") energy + QM gradient + MM forces + full gradient.
+    """QM/MM energy (SCF "rhf" default, "uhf", "rks" or "uks") + QM gradient + MM forces + full gradient.
 
     xc is required for "rks"/"uks" and rejected for "rhf"/"uhf".
 
@@ -618,7 +627,8 @@ def run_qmmm(
     convention (MM-MM bonded/nonbonded + QM-MM Lennard-Jones; no QM-MM Coulomb, already inside
     the embedding). QM-MM Lennard-Jones follows the topology's own exclusion rules across the
     cut: pairs 1-2/1-3 apart through its bond list are skipped and 1-4 pairs are scaled by its
-    LJ 1-4 factor (AMBER 0.5). Omitting it is bit-identical to a topology with zero energy/gradient
+    LJ 1-4 factor (AMBER 0.5). QmmmResult.energy includes these terms; scf_energy is the embedded
+    SCF energy without them and mm_energy lists them one by one. Omitting it is bit-identical to a topology with zero energy/gradient
     everywhere (QmmmResult.mm_energy reports all-zero, not absent).
 
     thole_a controls Thole damping for polarizable sites (system built with

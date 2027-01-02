@@ -70,6 +70,12 @@ print(res.energy)
 `charges` are ignored for atoms that end up in the QM region, so you can pass a
 full force-field charge set and let the selection decide.
 
+`res.energy` is the QM/MM total. Here it is the energy of the QM region in the
+field of the charges, because there is no force field. With `mm_topology=` it
+also includes the force-field terms, as in `run_optimize_qmmm`:
+`res.energy == res.scf_energy + res.mm_energy["total"]`, and
+`res.full_gradient()` is its derivative.
+
 ## Selecting the QM region
 
 Three ways:
