@@ -1662,7 +1662,7 @@ fn select_lowest_stable(
 /// ferric's open-shell G0W0@UKS exactly as the CLI's `run_gw` open-shell
 /// branch runs it: v_xc per spin, then `run_u_gw(.., Some((&v_xc_α,
 /// &v_xc_β)))` (shift inside the QP equation). KEEP IN STEP with
-/// crates/ferric-cli/src/lib.rs `run_gw` and the Python `run_u_gw`. Returns
+/// crates/ferric-cli/src/gw.rs `run_gw` and the Python `run_u_gw`. Returns
 /// (the result, v_xc α, v_xc β).
 fn u_gw_at_uks(
     sys: &Sys,

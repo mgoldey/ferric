@@ -1,5 +1,5 @@
 //! Every `[local]` kind takes the shared early memory check BEFORE the SCF
-//! (`preflight_local` / `preflight_opmp3` in ferric-cli lib.rs, both
+//! (`preflight_local` / `preflight_opmp3` in ferric-cli preflight.rs, both
 //! `ferric_mp2::local_memory::local_memory_check` on the pre-SCF shapes).
 //!
 //! Per kind: at a one-byte budget the run is refused by that check (its

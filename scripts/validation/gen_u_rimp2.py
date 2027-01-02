@@ -7,7 +7,7 @@ WHAT FERRIC COMPUTES (read from crates/ferric-mp2/src/u_rimp2.rs and the CLI,
 not assumed)
 -------------------------------------------------------------------------
 `method.kind = "rimp2"` on a molecule with multiplicity > 1 solves a UHF
-reference (crates/ferric-cli/src/lib.rs `solve_open_shell_reference`: plain
+reference (crates/ferric-cli/src/scf.rs `solve_open_shell_reference`: plain
 `solve_uhf` with the `[scf]` keys, EXACT four-centre J/K -- the CLI's
 `scf_xc_and_aux_defaults` returns no SCF aux for rimp2) and dispatches to
 `run_u_rimp2` -> `ferric_mp2::u_rimp2::u_ri_mp2` with

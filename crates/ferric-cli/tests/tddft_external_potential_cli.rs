@@ -12,7 +12,7 @@
 //! largest-shifted root by 0.41 eV or more, so a CLI that dropped the charges
 //! from the reference SCF fails every case at about 1e4 bars (checked against the stored `vacuum`
 //! control). Mutation check (applied and reverted, 2026-11-26): the SCF
-//! lowering in `src/lib.rs` fed `external_potential = None` fails both tests
+//! lowering in `src/scf_setup.rs` fed `external_potential = None` fails both tests
 //! on the vacuum-control assertion (the roots 4.1e-7 Ha from vacuum).
 
 use std::path::PathBuf;

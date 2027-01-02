@@ -64,7 +64,7 @@ fn unknown_kind_message_lists_every_supported_kind() {
 fn body_of<'a>(src: &'a str, name: &str) -> Vec<&'a str> {
     let start = src
         .find(&format!("fn {name}("))
-        .unwrap_or_else(|| panic!("{name} must exist in lib.rs"));
+        .unwrap_or_else(|| panic!("{name} must exist"));
     let len = src[start..].find("\n}\n").expect("a top-level fn ends");
     src[start..start + len]
         .lines()
@@ -94,17 +94,16 @@ fn every_kind_is_dispatched_by_the_method_table_alone() {
     let distinct: BTreeSet<&String> = table.iter().collect();
     assert_eq!(distinct.len(), table.len(), "a kind has two rows");
 
-    let lib = read("lib.rs");
     let mut table_reads = 0;
-    for name in [
-        "try_run",
-        "preflight_correlation",
-        "preflight_local",
-        "run_optimize",
-        "run_frequencies",
-        "run_frequencies_correlated",
+    for (file, name) in [
+        ("lib.rs", "try_run"),
+        ("preflight.rs", "preflight_correlation"),
+        ("preflight.rs", "preflight_local"),
+        ("optimize.rs", "run_optimize"),
+        ("frequencies.rs", "run_frequencies"),
+        ("frequencies.rs", "run_frequencies_correlated"),
     ] {
-        for line in body_of(&lib, name) {
+        for line in body_of(&read(file), name) {
             table_reads += line.matches("methods::entry(").count();
             for kind in ferric_cli::SUPPORTED_METHOD_KINDS {
                 assert!(

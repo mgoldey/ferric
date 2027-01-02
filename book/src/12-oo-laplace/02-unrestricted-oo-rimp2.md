@@ -28,7 +28,7 @@ The loop has the shape of section @sec:oo-rimp2. It differs in four places:
 | Entry point | Location |
 |---|---|
 | Rust | `ferric-mp2/src/u_oo_rimp2.rs::u_oo_ri_mp2`; configuration `UOoRiMp2Config` |
-| CLI | `method.kind = "oo-rimp2"` on an open-shell molecule, which arrives with a UHF reference (`solve_open_shell_reference`); same `[mp2]` keys as section @sec:oo-rimp2 (`run_oo_rimp2` in `crates/ferric-cli/src/lib.rs` dispatches) |
+| CLI | `method.kind = "oo-rimp2"` on an open-shell molecule, which arrives with a UHF reference (`solve_open_shell_reference`); same `[mp2]` keys as section @sec:oo-rimp2 (`run_oo_rimp2` in `crates/ferric-cli/src/mp2.rs` dispatches) |
 | Python | `run_oo_rimp2` on an open-shell molecule (UHF reference; `with_gradient=True` raises) |
 
 The reference must be UHF or ROHF; a restricted reference is refused

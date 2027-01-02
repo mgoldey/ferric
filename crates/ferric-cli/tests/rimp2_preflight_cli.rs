@@ -1,5 +1,5 @@
 //! The RI-MP2 MO-side admission runs BEFORE the reference SCF
-//! (`preflight_ri_mp2_mo_side` in ferric-cli lib.rs).
+//! (`preflight_ri_mp2_mo_side` in ferric-cli preflight.rs).
 //!
 //! The budget is half the MO side's hard floor, found from the library's own
 //! pre-SCF admission (`ri_mp2_preflight` / `u_ri_mp2_preflight`) at this

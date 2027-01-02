@@ -13,8 +13,8 @@ How to read it: find the capability in the [matrix](#cli-methodkind-matrix)
 or the [Python entry points](#python-entry-points). A matrix Grade cell links
 to the [Anchors](#anchors) table when a row there holds the evidence; the
 [Known limits](#known-limits-and-negatives) section records the measured
-negatives. Every matrix cell comes from the CLI dispatch in
-`crates/ferric-cli/src/lib.rs` or the bindings in
+negatives. Every matrix cell comes from the CLI method table in
+`crates/ferric-cli/src/methods.rs` or the bindings in
 `crates/ferric-python/src/lib.rs`. The page is maintained by hand, so check
 those two files if a cell looks wrong. For keyword details see the
 [input reference](./input.md); for the example files see the

@@ -76,7 +76,7 @@ scalars.
 |---|---|
 | the esp-conditioning builder at commit `46a58e3` (2026-11-17): `src/esp_conditioning/build/prep.py` (conformers), `build/rpa.py` (TOML generation, the CLI run, NPZ loading and the energy line), `build/postprocess.py` (CM5), `build/pack.py` and `storage/hdf5_io.py` (HDF5 schema, shard provenance), `schema.py` (field names) | every step in @sec:esp-conditioning-pipeline and the provenance hash |
 | `crates/ferric-export/src/ml.rs`, `crates/ferric-export/src/pdep_bundle.rs`, `crates/ferric-rpa/src/property_bundle.rs` | the ferric side of each step |
-| `site/src/using/run-logs.md`, `crates/ferric-cli/src/lib.rs` | why step 5 has no structured alternative in the CLI |
+| `site/src/using/run-logs.md`, `crates/ferric-cli/src/rpa.rs` | why step 5 has no structured alternative in the CLI |
 
 Changes from the sources: none; the project's comments are corrected in the
 text where they disagree with its code.

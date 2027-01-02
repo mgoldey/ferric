@@ -143,7 +143,7 @@ facts make a trajectory frame usable as a label directly.
   @sec:training-labels-nuclear-gradients-forces (`rhf`, `uhf`, `rohf` or
   `ksdft`), with the grade and agreement given there.
 - The CLI `task = "md"` and the Python `run_aimd` mark their SCF as a
-  geometry task (`ferric-cli/src/lib.rs::ri_j_task_for`), and the default
+  geometry task (`ferric-cli/src/args.rs::ri_j_task_for`), and the default
   `ri_j_precision` is f64 for every task. The f32 jitter of section
   @sec:reproducibility-and-grades-precision-convergence-defaults-move does
   not enter the trajectory's energies.
@@ -163,6 +163,6 @@ SCF convergence along the run, not the labels.
 | `crates/ferric-scf/src/gradient.rs` | the ghost-atom refusal |
 | `crates/ferric-rpa/src/gradient.rs`, `crates/ferric-rpa/src/gradient_analytic.rs` | the PDEP-RPA gradient routes and the default choice |
 | `crates/ferric-core/src/certificate.rs` | the task grades of the gradient table |
-| `crates/ferric-cli/src/lib.rs`, `crates/ferric-cli/src/md.rs` | the RI-J precision of `task = "md"` and the MD certificate |
+| `crates/ferric-cli/src/args.rs`, `crates/ferric-cli/src/md.rs` | the RI-J precision of `task = "md"` and the MD certificate |
 
 Changes from the sources: none.
