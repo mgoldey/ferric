@@ -14,7 +14,8 @@ its own [style guide](https://github.com/mgoldey/ferric/blob/main/book/STYLE.md)
 
 A test for a notebook: delete the `run_*` calls. If the argument still stands,
 it belongs in the book. A new notebook is listed in `site/src/learn.md`, the
-one list of notebooks.
+one list of notebooks. The notebooks listed there under "How it works" are
+exempt from this test, because they open up a method instead of using it.
 
 Notebooks are committed without outputs. The nightly CI run executes them, and
 the Pages workflow publishes the result under `/notebooks/`. A check that is

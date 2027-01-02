@@ -175,8 +175,8 @@ on an imaginary-frequency quadrature.
   fewer operations as the chain grows, and longer chains have not been timed.
   Closed shell only. The derivation is in the book,
   [section 26.10](https://matthew.thegoldeys.com/ferric/book/26-rs-mp2-rpa/10-imaginary-time.html),
-  and step by step in numpy in the
-  [RPA notebook](https://matthew.thegoldeys.com/ferric/notebooks/06_rpa_from_first_principles.html).
+  and step by step in numpy in
+  [`examples/python/imaginary_time_rpa_from_blocks.py`](https://github.com/mgoldey/ferric/blob/main/examples/python/imaginary_time_rpa_from_blocks.py).
 - **RPA**, closed and open shell: `method.kind = "rpa"`, with gradients and
   frequencies for a closed shell. With `multiplicity > 1` (`task = "energy"`) the
   CLI solves UHF, or UKS with `[rpa] xc`, and sums the response over spins.

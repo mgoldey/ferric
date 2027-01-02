@@ -94,12 +94,13 @@ the files only.
 - **`chi0_backend=` on `run_pdep_rpa` and `run_u_pdep_rpa`**: `"dense"` (default) or `"laplace[:N]"`. An
   energy-only run with the Laplace denominator no longer needs the static eigensolve, and the certificate
   lists the denominator as an approximation.
-- **A notebook that builds RPA from the integrals.** `examples/notebooks/06_rpa_from_first_principles.ipynb`
-  computes the dRPA energy of water in numpy by three formulas, then mode truncation, imaginary time and
-  RPAx, and checks each against ferric.
+- **A notebook on what RPA correlation adds to Hartree-Fock.** `examples/notebooks/06_rpa_from_first_principles.ipynb`
+  computes the dRPA energy of water in numpy and checks it against ferric, draws the charge patterns that
+  respond most, shows why the screening is summed to all orders, and plots two argon atoms with and without
+  the correlation.
 - **A notebook that writes Hartree-Fock by hand.** `examples/notebooks/08_hartree_fock_by_hand.ipynb` builds
   the SCF loop of water in numpy from ferric's integrals, adds DIIS where plain iteration oscillates, and
-  compares RHF with UHF as H2 is pulled apart, each checked against ferric.
+  compares RHF with UHF as H2 is pulled apart.
 - **A local fit and a local response for the long range of `rs-mp2-rpa`.** Two keys in `[mp2]`, both
   off unless named. Both are read by `method.kind = "rs-mp2-rpa"` with `formulation = "lr-rings"`, the erf
   long range, a closed-shell reference and `lr_aux_threshold` (the small fitting set); `mixed-rings`, terf,
