@@ -305,5 +305,5 @@ Device memory is a separate pool (`[gpu] memory_gb`); the host `[memory] budget_
 
 A method listed on these pages exists and runs. How closely its numbers have
 been checked against an independent reference differs a lot from method to
-method. Look up the grade in [Capabilities and validation](../reference/validation.md)
+method. Look up the grade in [How far can I trust a result?](../reference/what-is-checked.md)
 before relying on a number.

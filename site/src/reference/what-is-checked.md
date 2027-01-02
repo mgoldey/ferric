@@ -19,7 +19,8 @@ implementation can still be the wrong method for your molecule.
 ## Energies and properties, by `method.kind`
 
 A grade is for the exact method on a molecule. Local, F12 and similar options
-are graded separately. In the tables, DF means density-fitted integrals.
+are graded separately. In the tables, DF means density-fitted integrals,
+and numpy means a separate numpy script for the same equations.
 
 ### SCF and DFT
 
@@ -57,7 +58,7 @@ are graded separately. In the tables, DF means density-fitted integrals.
 | `method.kind` | Grade | Compared with | Main limit |
 |---|---|---|---|
 | `tda`, `tddft` | Proven (narrow) | PySCF | Some untested functionals drop to Smoke. |
-| `eom-ccsd`, `adc2` | Proven (narrow) | PySCF | Closed-shell singlets; no oscillator strengths. |
+| `eom-ccsd`, `adc2` | Proven (narrow) | PySCF | Closed-shell singlets only. `adc2` gives no oscillator strengths; those of `eom-ccsd` are optional and tested on very small molecules. |
 | `gw` | Proven (narrow) | PySCF, exact pole sums | Says nothing about agreement with experiment. |
 | `bse-tda` | Smoke | numpy | Compared only with quasiparticle energies held equal. |
 | `tdhf-static-polarizability` | Smoke | numpy, PySCF | Static only; the physics is not established. |
@@ -72,8 +73,8 @@ These have their own grades, which can be lower than the energy's.
 | `optimize` | `rhf`, `uhf`, `rohf`, `ksdft`, `rimp2`, `rpa`, `pdep-rpa` | `scs-mp2`, `att-rimp2`, `scs-mp2-2terfc`, `oo-rimp2` |
 | `frequencies` | `rhf`, `uhf`, `rohf`, `ksdft` | `rimp2`, `rpa`, `pdep-rpa` |
 
-For open-shell `rimp2` optimization, the
-[matrix](./validation.md#cli-methodkind-matrix) says Proven (narrow). Any task
+Open-shell `rimp2` optimization is narrower than its row: that gradient is
+checked only against ferric's own energies, because PySCF has no matching one. Any task
 and kind not in this table is not graded. SCF-level optimizations are compared
 with PySCF: bond lengths agree to 2.6e-6 Bohr on the molecules tested.
 
