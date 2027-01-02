@@ -47,6 +47,19 @@ CASES = [
         ],
     ),
     (
+        "cc_local_ccsd_sympy.py",
+        60,
+        [
+            ("t1, sign=-1):", "t1, sign=1):", "FAIL [dressing]"),
+            ("driver=1, exchange=1", "driver=1, exchange=0", "FAIL [linear-terms]"),
+            ("y, hole=1", "y, hole=2", "FAIL [singles]"),
+            ("dressed_w1=True", "dressed_w1=False", "FAIL [doubles]"),
+            ("m, exchange=1", "m, exchange=0", "FAIL [energy]"),
+            ("[2 * r1.ravel()", "[1 * r1.ravel()", "FAIL [symmetric]"),
+            ("r1[i] += w[i, j] * np", "r1[i] += np", "FAIL [domain-coupling]"),
+        ],
+    ),
+    (
         "eom_ccsd_properties_sympy.py",
         15,
         [

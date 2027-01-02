@@ -278,6 +278,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `adc3` | Strict ADC(3) singlets | S `cc_adc3_singlets_sympy.py`; R adc3 | `ferric-cc/src/adc3.rs::adc3_singlets`, `ferric-cc/src/adc3.rs::Adc3Operator` | edit |
 | `cc2` | Closed-shell RI-CC2 | S `cc_cc2_sympy.py`; R cc2 | `ferric-cc/src/cc2.rs::cc2_on` | edit |
 | `local-ccd` | Local CCD on an amplitude threshold | new | `ferric-cc/src/ccsd_closed_shell.rs::ccsd_closed_shell` | edit |
+| `local-ccsd` | Local CCSD and linearized CCSD on an amplitude threshold | S `cc_local_ccsd_sympy.py` | `ferric-cc/src/ccsd_closed_shell.rs::ccsd_closed_shell` | edit |
 
 ### Part VIII. Multireference
 
@@ -476,7 +477,7 @@ registry row and are the largest block of `gap` sections.
 | IV. Density functional theory | 7 | 0 | 0 | 0 | 7 |
 | V. The MP2 family | 21 | 8 | 1 | 6 | 36 |
 | VI. Derivatives | 12 | 3 | 0 | 0 | 15 |
-| VII. Coupled cluster | 7 | 6 | 0 | 0 | 13 |
+| VII. Coupled cluster | 7 | 7 | 0 | 0 | 14 |
 | VIII. Multireference | 6 | 0 | 0 | 0 | 6 |
 | IX. RPA, PDEP and GW | 14 | 0 | 0 | 2 | 16 |
 | X. Response and excited states | 9 | 2 | 0 | 1 | 12 |
@@ -487,9 +488,9 @@ registry row and are the largest block of `gap` sections.
 | XV. Interfaces | 1 | 5 | 1 | 0 | 7 |
 | XVI. Dynamics | 0 | 1 | 0 | 0 | 1 |
 | Appendices | 4 | 0 | 0 | 0 | 4 |
-| **Total** | **105** | **67** | **7** | **10** | **189** |
+| **Total** | **105** | **68** | **7** | **10** | **190** |
 
-189 sections: 56% `ready`, 35% `edit`, 4% `gap` and 5% `verify`.
+190 sections: 55% `ready`, 36% `edit`, 4% `gap` and 5% `verify`.
 <!-- status-table:end -->
 
 ## 5. Gaps, ranked by how much rests on them

@@ -68,6 +68,11 @@ reference on purpose (`wb97x-l-v`).
 - CCD: `method.kind = "ccd"` (`examples/water-ccd.toml`); Python `ferric.run_ccd(mol, bs, aux)`.
   It runs the spin-adapted CCSD solver with no singles, so the ladder choice
   below applies to it.
+- Linearized CCSD (LCCSD), also called CEPA(0): Python `ferric.run_lccsd(mol, bs, aux)`.
+  It is CCSD without the terms of second and higher order in the amplitudes, in the
+  same solver. Closed shell and energy only, and not available from the command
+  line. It agrees with the linear part of PySCF's RI-CCSD to 1e-8 Ha for water and
+  methane in cc-pVDZ.
 - `ccsd` and `ccsd(t)` with `multiplicity > 1` run UCCSD / UCCSD(T) on a
   UHF reference (energy only; Python: an open-shell `Molecule`). `ccd`
   refuses `multiplicity > 1`.
@@ -422,6 +427,15 @@ An amplitude whose integral is small stays if its Fock-dressed integral exceeds
 reference (≤ 4.4e-13 Ha, every variant), which is how the local path is
 anchored. `[local] reference = true` also runs the exact
 LinLCCD and prints the local error. Closed shell and energy only.
+
+**Local LCCSD.** `run_lccsd(mol, bs, aux, local="amplitude-threshold", eps=1e-4)`
+is linearized CCSD on local LinLCCD's mask of the doubles. The singles have no
+threshold: `t_i^a` is kept where `a` is in the domain of the pair `(i, i)`.
+In core, `eps = 0` keeps every amplitude and agrees with canonical LCCSD to
+1e-8 Ha. `integral_direct=True` and the localization arguments are those of
+`run_ccd`; on the direct route `eps = 0` alone does not switch off the maps
+(`aux_radius`, `virt_radius`, `ao_tail`, `schwarz_skip`), which must also
+truncate and screen nothing for that agreement.
 
 **ωB97X-L-V** is a double-hybrid functional that uses short-range LinLCCD(hh)
 instead of MP2 for its correlation term. It converges its own ωB97X-L

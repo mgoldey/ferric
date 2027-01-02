@@ -112,6 +112,7 @@ pub mod eom_ccsd_props;
 pub mod fno;
 /// Shared CC helpers: MO integrals, amplitude utilities.
 pub mod helpers;
+pub mod lccsd_amplitude;
 /// Linearized LCCD (LinLCCD) from RI intermediates.
 pub mod linlccd;
 /// LinLCCD amplitude update kernel.
@@ -124,6 +125,8 @@ pub mod linlccd_exact;
 pub mod linlccd_hh_direct;
 /// Unrestricted LinLCCD (α/β spin channels).
 pub mod linlccd_u;
+/// What the amplitude-threshold local doubles methods share.
+mod local_doubles;
 /// The `ovvv` integrals of closed-shell CCSD on the tensor store.
 mod ovvv_store;
 /// Integral-direct (RI) particle-particle ladder for closed-shell CCSD.

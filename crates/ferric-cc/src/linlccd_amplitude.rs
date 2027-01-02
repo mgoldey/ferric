@@ -69,8 +69,8 @@ use ferric_mp2::lmp2_amplitude::{
 };
 use ferric_mp2::lmp2_direct::{
     assemble_boo_direct, assemble_pp_fitted_direct_at, assemble_ragged_direct_local_screened,
-    boo_direct_bytes, boo_listed_bytes, pp_fitted_bytes, DirectBytes, DirectConfig, DirectStats,
-    OoGram, PpFitted, PpPlace, PP_FACTORS,
+    boo_direct_bytes, boo_factor_bytes, boo_listed_bytes, pp_fitted_bytes, DirectBytes,
+    DirectConfig, DirectStats, FitBlocks, OoGram, PpFitted, PpPlace, PP_FACTORS,
 };
 use ferric_mp2::local_memory::{
     decide_local_stores, local_memory_check, reserve_own_full_pattern, LocalMemoryModel,
@@ -414,9 +414,8 @@ pub(crate) struct DirectLadders<'a> {
     /// with `Some(n)` the `n` entries of an
     /// [`HhSources`](ferric_mp2::ladders::HhSources).
     pub(crate) hole_hole: Option<(f64, Option<f64>, Option<usize>)>,
-    /// The particle-particle factors; `true` with each pair's `(ia|jb)` and
-    /// `(ij|ab)` (local CCD).
-    pub(crate) particle_particle: Option<bool>,
+    /// The particle-particle factors, and the blocks made with them.
+    pub(crate) particle_particle: Option<FitBlocks>,
     /// What the solve holds beside these and the pair blocks.
     pub(crate) iteration_bytes: usize,
 }
@@ -432,17 +431,26 @@ impl DirectLadders<'_> {
         plan: MemoryPlan,
     ) -> Result<(DirectConfig, PoolReservation, PpPlace), FerricError> {
         let (_, obs, dfbs) = self.system;
-        let hh =
-            self.hole_hole
-                .map_or_else(DirectBytes::default, |(eps, gate, listed)| match listed {
-                    Some(n) => boo_listed_bytes(obs, dfbs, self.spaces, (eps, gate), self.dcfg, n),
-                    None => boo_direct_bytes(obs, dfbs, self.spaces, eps, gate, self.dcfg),
-                });
-        let pp = self
-            .particle_particle
-            .map_or_else(DirectBytes::default, |with_occupied| {
-                pp_fitted_bytes(self.system, self.spaces, self.rg, self.dcfg, with_occupied)
+        let mut hh = self
+            .hole_hole
+            .map_or_else(DirectBytes::default, |(eps, gate, listed)| match listed {
+                Some(n) => boo_listed_bytes(obs, dfbs, self.spaces, (eps, gate), self.dcfg, n),
+                None => boo_direct_bytes(obs, dfbs, self.spaces, eps, gate, self.dcfg),
             });
+        let mut pp = self
+            .particle_particle
+            .map_or_else(DirectBytes::default, |blocks| {
+                pp_fitted_bytes(self.system, self.spaces, self.rg, self.dcfg, blocks)
+            });
+        if let (Some(FitBlocks::Singles), Some((eps, gate, _))) =
+            (self.particle_particle, self.hole_hole)
+        {
+            // (P|ik) lives until the fits are done
+            let factor = boo_factor_bytes(dfbs, self.spaces, eps, gate);
+            hh.build += factor;
+            pp.build += factor;
+            pp.retained += factor;
+        }
         let mut plan = plan;
         for (label, bytes) in [
             ("ragged pair blocks", self.rg.heap_bytes()),
@@ -614,7 +622,7 @@ pub fn amplitude_linlccd_with_virtuals(
         Some(OoGram::dense(oo_g, no))
     };
     let pp = match &bvv_t {
-        Some(bvv) => PpSource::GlobalWhitened { bvv_t: bvv, nv },
+        Some(bvv) => PpSource::ladder_of(bvv, nv),
         None => PpSource::None,
     };
     // the localized RI factor and metric stay alive across the solve
@@ -826,7 +834,7 @@ fn direct_ladders(
         rg,
         dcfg: under,
         hole_hole: Some((floor, cfg.pair_gate_cal, None)),
-        particle_particle: variant.needs_vvvv_pub().then_some(false),
+        particle_particle: variant.needs_vvvv_pub().then_some(FitBlocks::Ladder),
         // the least the PCG solve holds beside the pair blocks and these
         // tensors, so that a run it cannot fit is refused here
         iteration_bytes: solve_least_bytes(rg, cfg.cg_max_iter).saturating_sub(rg.heap_bytes()),
@@ -919,6 +927,8 @@ impl LadderVariant {
 #[cfg(test)]
 pub(crate) mod memory_tests {
     use super::*;
+    use ferric_mp2::local_memory::with_storage_policy;
+    use ferric_tensors::store::StoragePolicy;
 
     /// The build peak of the ladder blocks, plane by plane: the AO tensor,
     /// the metric factor, both whitened blocks and the MO chunk, with `oo_g`
@@ -982,13 +992,11 @@ pub(crate) mod memory_tests {
     /// beside a pp application too.
     #[test]
     fn the_pcg_tier_leaves_room_for_the_pp_application() {
-        use ferric_mp2::local_memory::with_storage_policy;
-        use ferric_tensors::store::StoragePolicy;
         // the placement is what is tested: FERRIC_STORAGE must not decide it
         with_storage_policy(StoragePolicy::Auto, || {
             let rg = small_ragged();
             let bvv = Array2::<f64>::zeros((500, 36));
-            let pp = PpSource::GlobalWhitened { bvv_t: &bvv, nv: 6 };
+            let pp = PpSource::ladder_of(&bvv, 6);
             let apply = pp.worker_bytes(&rg);
             assert!(apply > 0);
             let (mut lo, mut hi) = (0usize, 1usize << 30);

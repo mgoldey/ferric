@@ -221,17 +221,18 @@ pub(crate) fn run_ccd(
     schwarz_skip: Option<f64>,
     gate_cal: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<PyCcResult> {
-    let mut omitted_aux = None;
-    let auxbasis =
-        crate::system::correlation_aux_set("run_ccd", auxbasis, basis_set, mol, &mut omitted_aux)?;
-    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
-    // `frozen_core="auto"` becomes a number here, against the molecule
-    // this call will run on and with its ECP applied.
-    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
-    let _pool = crate::memory_scope::enter(memory_budget_gb);
-    let (model, direct) = crate::mp2::local_model_and_route(
-        "run_ccd",
-        ferric_cli::LocalCfg {
+    LocalCcCall {
+        method: LocalCc::Ccd,
+        mol,
+        basis_set,
+        auxbasis,
+        frozen_core,
+        k_builder,
+        memory_budget_gb,
+        conv: ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        scf_ri_k_local,
+        scf_df_guess,
+        local: ferric_cli::LocalCfg {
             scheme: local,
             eps,
             switch_ratio,
@@ -247,29 +248,185 @@ pub(crate) fn run_ccd(
             ..Default::default()
         },
         gate_cal,
-    )?;
-    let sys = prepare(py, mol, basis_set)?;
-    let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let conv =
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local);
-    let budget = budget_bytes_from_gb(memory_budget_gb);
-    let (rhf_config, rhf) = ccd_rhf(&sys, k_builder, budget, conv, scf_df_guess)?;
-    let cfg = CcConfig {
-        frozen_core: frozen_core.unwrap_or(0),
-        memory_budget_bytes: budget,
-        ..Default::default()
-    };
-    let reference = reference_certificate(sys.mol(), &rhf, &rhf_config, &basis_set.inner);
-    let run = (&dfbs, &rhf, &cfg);
-    let reference = (reference, auxbasis.inner.name.as_str());
-    match &model {
-        Some(m) => run_local_ccd(py, m, direct, run, reference),
-        None => canonical_ccd(run, reference),
+    }
+    .run(py)
+}
+
+/// The keywords of `run_lccsd`.
+const LCCSD_KEYWORDS: [&str; 21] = [
+    "k_builder",
+    "gate_cal",
+    "frozen_core",
+    "memory_budget_gb",
+    "scf_max_iter",
+    "scf_energy_conv",
+    "scf_density_conv",
+    "scf_ri_k_local",
+    "scf_df_guess",
+    "local",
+    "eps",
+    "compute_reference",
+    "switch_ratio",
+    "fock_screen",
+    "lambda_boys",
+    "localization",
+    "integral_direct",
+    "aux_radius",
+    "virt_radius",
+    "ao_tail",
+    "schwarz_skip",
+];
+
+/// Linearized CCSD (LCCSD, also CEPA(0)) of a closed-shell molecule: the CCSD
+/// equations without the terms of second and higher order in the amplitudes.
+///
+/// Canonical by default, in the solver of `run_ccsd`. With
+/// `local="amplitude-threshold"`, in localized orbitals: `eps` keeps the doubles
+/// of local MP2's pattern, a single `t_i^a` is kept when `a` is in the domain of
+/// the pair `(i, i)`, and `eps=0` keeps every amplitude in core; with
+/// `integral_direct=True` the maps must also truncate and screen nothing. The
+/// keywords are those of `run_ccd`.
+#[pyfunction]
+#[pyo3(signature = (mol, basis_set, auxbasis=None, **kwargs))]
+pub(crate) fn run_lccsd(
+    py: Python<'_>,
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
+    kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
+) -> PyResult<PyCcResult> {
+    let d = crate::localize::Keywords::new("run_lccsd", kwargs, &LCCSD_KEYWORDS)?;
+    let k_builder: Option<String> = d.get("k_builder")?;
+    let gate_cal: Option<Bound<'_, PyAny>> = d.get("gate_cal")?;
+    LocalCcCall {
+        method: LocalCc::Lccsd,
+        mol,
+        basis_set,
+        auxbasis,
+        frozen_core: d.get("frozen_core")?,
+        k_builder: k_builder.as_deref(),
+        memory_budget_gb: d.get("memory_budget_gb")?,
+        conv: ScfConv::new(
+            d.get("scf_max_iter")?,
+            d.get("scf_energy_conv")?,
+            d.get("scf_density_conv")?,
+        ),
+        scf_ri_k_local: d.get("scf_ri_k_local")?,
+        scf_df_guess: d.get("scf_df_guess")?,
+        local: ferric_cli::LocalCfg {
+            scheme: d.get("local")?,
+            eps: d.get("eps")?,
+            reference: d.get("compute_reference")?,
+            switch_ratio: d.get("switch_ratio")?,
+            fock_screen: d.get("fock_screen")?,
+            lambda_boys: d.get("lambda_boys")?,
+            localization: d.get("localization")?,
+            integral_direct: d.get("integral_direct")?,
+            aux_radius: d.get("aux_radius")?,
+            virt_radius: d.get("virt_radius")?,
+            ao_tail: d.get("ao_tail")?,
+            schwarz_skip: d.get("schwarz_skip")?,
+            ..Default::default()
+        },
+        gate_cal: gate_cal.as_ref(),
+    }
+    .run(py)
+}
+
+/// A method with an amplitude-threshold local route.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalCc {
+    Ccd,
+    Lccsd,
+}
+
+impl LocalCc {
+    fn entry(self) -> &'static str {
+        match self {
+            Self::Ccd => "run_ccd",
+            Self::Lccsd => "run_lccsd",
+        }
+    }
+
+    /// The certificate's method kind.
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Ccd => "ccd",
+            Self::Lccsd => "lccsd",
+        }
+    }
+
+    /// The method with every amplitude, in canonical orbitals.
+    fn canonical(
+        self,
+        (dfbs, rhf, cfg): (&ferric_scf::PreparedAux<'_>, &ScfResult, &CcConfig),
+    ) -> PyResult<ferric_cc::CcResult> {
+        match self {
+            Self::Ccd => ccd_on(dfbs, rhf, cfg),
+            Self::Lccsd => ferric_cc::ccsd_closed_shell::lccsd_closed_shell_on(dfbs, rhf, cfg),
+        }
+        .map_err(make_err)
     }
 }
 
-/// The converged RHF reference of `run_ccd` and the settings it ran with.
+/// The Python arguments of `run_ccd` and `run_lccsd`.
+struct LocalCcCall<'a, 'py> {
+    method: LocalCc,
+    mol: &'a PyMolecule,
+    basis_set: &'a PyBasisSet,
+    auxbasis: Option<&'a PyBasisSet>,
+    frozen_core: Option<FrozenCoreArg>,
+    k_builder: Option<&'a str>,
+    memory_budget_gb: Option<f64>,
+    conv: ScfConv,
+    scf_ri_k_local: Option<f64>,
+    scf_df_guess: Option<bool>,
+    local: ferric_cli::LocalCfg,
+    gate_cal: Option<&'a Bound<'py, PyAny>>,
+}
+
+impl LocalCcCall<'_, '_> {
+    fn run(self, py: Python<'_>) -> PyResult<PyCcResult> {
+        let (entry, mol, basis_set) = (self.method.entry(), self.mol, self.basis_set);
+        let mut omitted_aux = None;
+        let auxbasis = crate::system::correlation_aux_set(
+            entry,
+            self.auxbasis,
+            basis_set,
+            mol,
+            &mut omitted_aux,
+        )?;
+        let scf_ri_k_local = crate::scf::parse_ri_k_local(self.scf_ri_k_local)?;
+        // `frozen_core="auto"` becomes a number here, against the molecule
+        // this call will run on and with its ECP applied.
+        let frozen_core =
+            crate::frozen_core::resolve(self.frozen_core, &mol.inner, &basis_set.inner)?;
+        let _pool = crate::memory_scope::enter(self.memory_budget_gb);
+        let (model, direct) = crate::mp2::local_model_and_route(entry, self.local, self.gate_cal)?;
+        let sys = prepare(py, mol, basis_set)?;
+        let dfbs = prepare_aux(py, &sys, auxbasis)?;
+        let conv = self.conv.ri_k_local(scf_ri_k_local);
+        let budget = budget_bytes_from_gb(self.memory_budget_gb);
+        let (rhf_config, rhf) =
+            ccd_rhf(entry, &sys, self.k_builder, budget, conv, self.scf_df_guess)?;
+        let cfg = CcConfig {
+            frozen_core: frozen_core.unwrap_or(0),
+            memory_budget_bytes: budget,
+            ..Default::default()
+        };
+        let reference = reference_certificate(sys.mol(), &rhf, &rhf_config, &basis_set.inner);
+        let run = (&dfbs, &rhf, &cfg);
+        let reference = (reference, auxbasis.inner.name.as_str());
+        match &model {
+            Some(m) => run_local_cc(py, self.method, (m, direct), run, reference),
+            None => canonical_cc(self.method, run, reference),
+        }
+    }
+}
+
+/// The converged RHF reference of the Python function `entry` and the settings it ran with.
 fn ccd_rhf(
+    entry: &str,
     sys: &ferric_scf::PreparedSystem,
     k_builder: Option<&str>,
     budget: Option<usize>,
@@ -277,7 +434,7 @@ fn ccd_rhf(
     df_guess: Option<bool>,
 ) -> PyResult<(ferric_scf::rhf::RhfConfig, ScfResult)> {
     let config = rhf_config_conv(k_builder, budget, conv)?;
-    let plan = crate::scf::reference_plan("run_ccd", df_guess, &config, sys.mol())?;
+    let plan = crate::scf::reference_plan(entry, df_guess, &config, sys.mol())?;
     let rhf = sys
         .solve_rhf_reference(&config, &plan)
         .and_then(ScfResult::into_converged)
@@ -285,18 +442,24 @@ fn ccd_rhf(
     Ok((config, rhf))
 }
 
-/// The canonical branch of `run_ccd`.
-fn canonical_ccd(
+/// The canonical branch of `run_ccd` and `run_lccsd`.
+fn canonical_cc(
+    method: LocalCc,
     (dfbs, rhf, cfg): (&ferric_scf::PreparedAux<'_>, &ScfResult, &CcConfig),
     (reference, aux): (ferric_core::certificate::Certificate, &str),
 ) -> PyResult<PyCcResult> {
-    let r = ccd_on(dfbs, rhf, cfg).map_err(make_err)?;
-    let certificate_data = ferric_cc::certificate::cc_certificate("ccd", &reference, aux, cfg, &r);
+    let r = method.canonical((dfbs, rhf, cfg))?;
+    let (ladder_route, ladder_block) = match method {
+        LocalCc::Ccd => (None, None),
+        LocalCc::Lccsd => py_ladder_route(&r),
+    };
+    let certificate_data =
+        ferric_cc::certificate::cc_certificate(method.kind(), &reference, aux, cfg, &r);
     Ok(PyCcResult {
         correlation_energy: r.correlation_energy,
         t_correction: None,
-        ladder_route: None,
-        ladder_block: None,
+        ladder_route,
+        ladder_block,
         reference: "rhf".into(),
         spin_components: None,
         fno: None,
@@ -305,15 +468,16 @@ fn canonical_ccd(
     })
 }
 
-/// The `local=` branch of `run_ccd`: amplitude-threshold CCD on `rhf`.
-fn run_local_ccd(
+/// The amplitude-threshold branch of `run_ccd` and `run_lccsd` on `rhf`.
+fn run_local_cc(
     py: Python<'_>,
-    m: &ferric_cli::LocalModel,
-    direct: crate::mp2::DirectRoute,
+    method: LocalCc,
+    (m, direct): (&ferric_cli::LocalModel, crate::mp2::DirectRoute),
     (dfbs, rhf, cfg): (&ferric_scf::PreparedAux<'_>, &ScfResult, &CcConfig),
     (reference, aux): (ferric_core::certificate::Certificate, &str),
 ) -> PyResult<PyCcResult> {
     use ferric_cc::ccd_amplitude::{amplitude_ccd_direct_on, amplitude_ccd_on, AmplitudeCcdConfig};
+    use ferric_cc::lccsd_amplitude::{amplitude_lccsd_direct_on, amplitude_lccsd_on};
     let eps = m.eps[0];
     let local_cfg = AmplitudeCcdConfig {
         eps,
@@ -326,23 +490,26 @@ fn run_local_ccd(
         pair_gate_cal: direct.as_ref().and_then(|d| d.1),
         ..Default::default()
     };
-    let r = match &direct {
-        Some((d, _)) => amplitude_ccd_direct_on(dfbs, rhf, &local_cfg, d),
-        None => amplitude_ccd_on(dfbs, rhf, &local_cfg),
+    let r = match (method, &direct) {
+        (LocalCc::Ccd, Some((d, _))) => amplitude_ccd_direct_on(dfbs, rhf, &local_cfg, d),
+        (LocalCc::Ccd, None) => amplitude_ccd_on(dfbs, rhf, &local_cfg),
+        (LocalCc::Lccsd, Some((d, _))) => amplitude_lccsd_direct_on(dfbs, rhf, &local_cfg, d),
+        (LocalCc::Lccsd, None) => amplitude_lccsd_on(dfbs, rhf, &local_cfg),
     }
     .map_err(make_err)?;
     let d = crate::mp2::local_dict(py, (eps, m.maps()), r.keep_fraction, direct.is_some())?;
     d.set_item("iterations", r.iterations)?;
     d.set_item("pp_factors", r.pp_factors)?;
-    let e_exact = if m.reference {
-        Some(ccd_on(dfbs, rhf, cfg).map_err(make_err)?.correlation_energy)
-    } else {
-        None
-    };
-    d.set_item("e_corr_exact", e_exact)?;
-    let certificate_data = ferric_cc::certificate::local_ccd_certificate(
-        &reference,
-        aux,
+    if let Some(singles) = r.singles {
+        d.set_item("kept_singles", singles.kept)?;
+        d.set_item("t1_norm", singles.norm)?;
+    }
+    let exact = m.reference.then(|| method.canonical((dfbs, rhf, cfg)));
+    let exact = exact.transpose()?.map(|r| r.correlation_energy);
+    d.set_item("e_corr_exact", exact)?;
+    let certificate_data = ferric_cc::certificate::local_cc_certificate(
+        method.kind(),
+        (&reference, aux),
         cfg.frozen_core,
         (eps, r.keep_fraction),
         direct.as_ref().map(|(d, _)| d),
@@ -1434,6 +1601,11 @@ pub(crate) fn run_adc3(
         inner: adc,
         certificate_data,
     })
+}
+
+/// Register `run_lccsd`.
+pub(crate) fn register_lccsd(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(run_lccsd, m)?)
 }
 
 /// Register the closed-shell CC entry points (`run_ccd`, `run_ccsd`,

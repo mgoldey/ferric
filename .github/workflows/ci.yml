@@ -2719,9 +2719,14 @@ jobs:
             # is gone -- a red result now means a red result.
             local oks outdir
             outdir="$log.d"
-            rm -rf "$outdir"
+            rm -rf "$outdir" "$log.held"
+            # The test binaries never call MPI_Finalize, so mpirun kills the
+            # other ranks when the first one exits, which can lose a slower
+            # rank's summary. mpi-hold-exit.sh holds each exit until every
+            # rank's tests have finished.
             timeout 300 mpirun -np "$np" --oversubscribe \
               --output-filename "$outdir" \
+              scripts/mpi-hold-exit.sh "$log.held" \
               "$BIN" --nocapture --test-threads=1 "$filter" > "$log.launch" 2>&1 || true
             # OpenMPI writes $outdir/1/rank.N/std{out,err}; older builds write
             # $outdir.N directly. Concatenate whatever appeared, newline-safe,

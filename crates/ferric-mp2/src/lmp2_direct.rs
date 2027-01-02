@@ -70,6 +70,7 @@ pub use crate::lmp2_pair_skip::PairSkip;
 use crate::ragged::{occupied_kappa, pair_blocks_in_reach, OccupiedTerm, PairBlock, Ragged};
 use crate::rimp2::{ri_mp2, RiMp2Config};
 use crate::robust_fit::{column_runs, copy_runs, fit_domains, FitDomain, FitWindow};
+use crate::singles_coupling::InternalBlocks;
 
 mod fit_strips;
 mod pair_rows;
@@ -1087,8 +1088,8 @@ thread_local! {
     static STRIPS_STORED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn sorted_union(lists: impl IntoIterator<Item = impl IntoIterator<Item = usize>>) -> Vec<usize> {
-    let set: BTreeSet<usize> = lists.into_iter().flatten().collect();
+fn sorted_union<T: Ord>(lists: impl IntoIterator<Item = impl IntoIterator<Item = T>>) -> Vec<T> {
+    let set: BTreeSet<T> = lists.into_iter().flatten().collect();
     set.into_iter().collect()
 }
 
@@ -3736,6 +3737,37 @@ fn scatter_eri3_block(
 ///
 /// As [`assemble_boo_direct`].
 pub fn whitened_boo_direct(
+    system: (&PreparedBasis, &PreparedBasis, Operator),
+    spaces: &LocalizedSpaces,
+    maps: (f64, Option<f64>),
+    dcfg: &DirectConfig,
+) -> Result<(Array2<f64>, Vec<usize>), FerricError> {
+    let (boo, col_of) = boo_direct(system, spaces, maps, dcfg)?;
+    Ok((whiten_boo(system, &boo)?, col_of))
+}
+
+/// The global whitening of [`boo_direct`]'s `(P|ik)`: `(ik|jl) = Boõᵀ Boõ` from
+/// one consistent whitened factor. Gated columns are exactly zero, so this
+/// stays an exact Gram.
+///
+/// # Errors
+///
+/// A metric that cannot be formed or inverted.
+pub fn whiten_boo(
+    (_, dfbs, op): (&PreparedBasis, &PreparedBasis, Operator),
+    boo: &Array2<f64>,
+) -> Result<Array2<f64>, FerricError> {
+    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
+    Ok(ferric_mo::metric::metric_inverse_sqrt(&v2c, op)?.dot(boo))
+}
+
+/// `(P|ik)` over the global aux basis for the ordered occupied pairs the pair
+/// gate keeps, and the column of each `(i, k)` (`usize::MAX` when dropped).
+///
+/// # Errors
+///
+/// An integral engine that cannot be built.
+pub fn boo_direct(
     (obs, dfbs, op): (&PreparedBasis, &PreparedBasis, Operator),
     spaces: &LocalizedSpaces,
     (eps, pair_gate_cal): (f64, Option<f64>),
@@ -3801,11 +3833,7 @@ pub fn whitened_boo_direct(
         boo_transform_slab(&mut boo, &t_slab, &p_funcs, &c_m, &cols);
         slab_start = slab_end;
     }
-    // GLOBAL whitening: (ik|jl) = Boõᵀ Boõ, one consistent whitened B —
-    // gated columns are exactly zero, so this stays an exact Gram.
-    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let vis = ferric_mo::metric::metric_inverse_sqrt(&v2c, op)?;
-    Ok((vis.dot(&boo), col_of))
+    Ok((boo, col_of))
 }
 
 /// What an integral-direct ladder tensor takes, in bytes.
@@ -3855,6 +3883,16 @@ pub fn boo_direct_bytes(
         build: 8 * slab.max(whitening),
         apply: 0,
     }
+}
+
+/// Bytes of the `(P|ik)` of [`boo_direct`].
+pub fn boo_factor_bytes(
+    dfbs: &PreparedBasis,
+    spaces: &LocalizedSpaces,
+    eps: f64,
+    pair_gate_cal: Option<f64>,
+) -> usize {
+    8 * dfbs.nbasis() * boo_columns(spaces, eps, pair_gate_cal).1.len()
 }
 
 /// Bytes of one listed hole-hole entry that stay: its source and `(ik|jl)`.
@@ -4014,6 +4052,8 @@ struct PpPair {
     rows_a: Vec<u32>,
     /// Rows of `(b, d)` over `Db²`; `None` when `Db` is `Da`.
     rows_b: Option<Vec<u32>>,
+    /// Rows of `(i, a)`, then of `(j, a)`, over `Da` ([`FitBlocks::Singles`]).
+    rows_ov: Vec<u32>,
 }
 
 impl PpFitted {
@@ -4126,6 +4166,18 @@ impl PpFitted {
         (half, &pair.rows_a, pair.rows_b.as_deref())
     }
 
+    /// Whether `B_ia` of every pair's occupieds is stored too.
+    pub fn has_occupied_virtual(&self) -> bool {
+        self.pairs.iter().all(|p| !p.rows_ov.is_empty())
+    }
+
+    /// The rows of `(i, a)` and of `(j, a)` of pair `p` in
+    /// [`Self::half_in`]'s factor.
+    pub(crate) fn occupied_virtual_rows(&self, p: usize) -> (&[u32], &[u32]) {
+        let rows = &self.pairs[p].rows_ov;
+        rows.split_at(rows.len() / 2)
+    }
+
     /// Aux functions in the fit domain of stored pair `p`.
     pub fn aux_len(&self, p: usize) -> usize {
         self.dims[self.pairs[p].group].1
@@ -4145,7 +4197,7 @@ impl PpFitted {
         let rows: usize = self
             .pairs
             .iter()
-            .map(|p| p.rows_a.len() + p.rows_b.as_ref().map_or(0, Vec::len))
+            .map(|p| p.rows_a.len() + p.rows_b.as_ref().map_or(0, Vec::len) + p.rows_ov.len())
             .sum();
         let half = match &self.half {
             HalfFactors::Memory(half) => half.iter().map(Array2::len).sum::<usize>(),
@@ -4154,6 +4206,71 @@ impl PpFitted {
             }
         };
         8 * half + 4 * rows
+    }
+}
+
+/// What the fits of `fit_pair_groups` make for each pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FitBlocks {
+    /// The ladder factors only.
+    Ladder,
+    /// And `(ia|jb)` and `(ij|ab)` ([`CcdPairFitted`]).
+    Doubles,
+    /// And `B_ia`, beside the ladder factors, and `(ki|jb)`
+    /// ([`InternalBlocks`]), for the singles.
+    Singles,
+}
+
+impl FitBlocks {
+    fn with_occupied(self) -> bool {
+        self >= Self::Doubles
+    }
+
+    /// Elements of the blocks made for the pair `pb`.
+    fn elems(self, pb: &PairBlock, no: usize) -> usize {
+        let doubles = 2 * pb.da.len().pow(2);
+        match self {
+            Self::Ladder => 0,
+            Self::Doubles => doubles,
+            Self::Singles => doubles + InternalBlocks::elems(no, pb.da.len(), pb.i == pb.j),
+        }
+    }
+}
+
+/// The occupied-virtual rows one domain group stores after its couples, and
+/// each of its pairs' row numbers among them.
+struct OccupiedVirtualRows {
+    /// `(i, a)`, one per stored row.
+    list: Vec<(usize, usize)>,
+    /// `(i, a)` then `(j, a)` over the domain of each pair.
+    pairs: Vec<Vec<u32>>,
+}
+
+impl OccupiedVirtualRows {
+    /// Of the pairs `pxs`, the rows numbered from `start`; none unless `make`
+    /// is [`FitBlocks::Singles`].
+    fn of(rg: &Ragged, pxs: &[usize], start: usize, make: FitBlocks) -> Self {
+        if make != FitBlocks::Singles {
+            return Self {
+                list: Vec::new(),
+                pairs: vec![Vec::new(); pxs.len()],
+            };
+        }
+        let of_pair = |&px: &usize| {
+            let pb = &rg.pairs[px];
+            [pb.i, pb.j]
+                .into_iter()
+                .flat_map(|i| pb.da.iter().map(move |&a| (i, a)))
+                .collect::<Vec<_>>()
+        };
+        let list = sorted_union(pxs.iter().map(of_pair));
+        let number = |x: &(usize, usize)| {
+            (start + list.binary_search(x).expect("every row is in the union")) as u32
+        };
+        let pairs = (pxs.iter())
+            .map(|px| of_pair(px).iter().map(number).collect())
+            .collect();
+        Self { list, pairs }
     }
 }
 
@@ -4290,50 +4407,55 @@ fn group_fit_bytes(
     spaces: &LocalizedSpaces,
     rg: &Ragged,
     (dsh, pxs): &(Vec<usize>, Vec<usize>),
-    (dcfg, with_occupied): (&DirectConfig, bool),
+    (dcfg, blocks): (&DirectConfig, FitBlocks),
 ) -> (usize, usize) {
     let dims_df = dfbs.shell_dims();
     let d: usize = dsh.iter().map(|&sh| dims_df[sh]).sum();
     let shell = dsh.iter().map(|&sh| dims_df[sh]).max().unwrap_or(0);
-    let orbitals = GroupOrbitals::of(rg, pxs, with_occupied);
+    let orbitals = GroupOrbitals::of(rg, pxs, blocks.with_occupied());
     let (_, v_supp) = without_tails(obs, &orbitals.coefficients(spaces), dcfg);
     let v_shells = sorted_union(v_supp.iter().map(|s| s.iter().copied()));
     let nvf = shell_funcs(obs, &v_shells).len();
     let nu = orbitals.occupied.len() + orbitals.virtuals.len();
-    let couples = Couples::count(rg, pxs, &orbitals.virtuals, spaces.nv);
+    let couples = stored_rows(rg, pxs, spaces.nv, blocks);
     // the couple map of the group's virtuals
     let map = 4 * orbitals.virtuals.len().pow(2);
     // (ac|P) of one pair, for its (ij|ab)
     let widest = pxs.iter().map(|&px| rg.pairs[px].da.len()).max();
-    let make = match (with_occupied, widest) {
-        (true, Some(n)) => n * n * (d + 1) + n * d,
-        _ => 0,
+    let make = match (blocks, widest) {
+        (FitBlocks::Ladder, _) | (_, None) => 0,
+        (FitBlocks::Doubles, Some(n)) => n * n * (d + 1) + n * d,
+        // or (P|ki) of one occupied with (jb|P) and its fit
+        (FitBlocks::Singles, Some(n)) => (n * n * (d + 1) + n * d).max((spaces.no + 2 * n) * d),
     };
     // V_DD, its inverse and factor; (pq|P); (P|ac) beside its reordered copy
     let fixed = 3 * d * d + d * nu * nu + d * couples + nvf * nu + make;
     (8 * fixed + map, 8 * shell * nvf * nvf)
 }
 
-/// What the [`PpFitted`] of `rg` will take, before any integral. With
-/// `with_occupied` (local CCD) `build` counts each pair's `(ia|jb)` and
-/// `(ij|ab)` too.
+/// The rows of the half factor of one group.
+fn stored_rows(rg: &Ragged, pxs: &[usize], nv: usize, make: FitBlocks) -> usize {
+    let virtuals = GroupOrbitals::of(rg, pxs, false).virtuals;
+    Couples::count(rg, pxs, &virtuals, nv) + OccupiedVirtualRows::of(rg, pxs, 0, make).list.len()
+}
+
+/// What the [`PpFitted`] of `rg` will take, before any integral; `build` counts
+/// the blocks `make` of each pair too.
 pub fn pp_fitted_bytes(
     (mol, obs, dfbs): (&Molecule, &PreparedBasis, &PreparedBasis),
     spaces: &LocalizedSpaces,
     rg: &Ragged,
     dcfg: &DirectConfig,
-    with_occupied: bool,
+    make: FitBlocks,
 ) -> DirectBytes {
     let dims_df = dfbs.shell_dims();
     let mut total = DirectBytes::default();
     let mut blocks = 0usize;
     for group in pair_fit_groups(mol, dfbs, spaces, rg, dcfg) {
         let d: usize = group.0.iter().map(|&sh| dims_df[sh]).sum();
-        let (fixed, slab) = group_fit_bytes((obs, dfbs), spaces, rg, &group, (dcfg, with_occupied));
+        let (fixed, slab) = group_fit_bytes((obs, dfbs), spaces, rg, &group, (dcfg, make));
         total.build = total.build.max(fixed + slab);
-        let virtuals = GroupOrbitals::of(rg, &group.1, false).virtuals;
-        let couples = Couples::count(rg, &group.1, &virtuals, spaces.nv);
-        let half = 8 * couples * d;
+        let half = 8 * stored_rows(rg, &group.1, spaces.nv, make) * d;
         total.stored += half;
         total.movable += half;
         total.largest = total.largest.max(half);
@@ -4341,13 +4463,17 @@ pub fn pp_fitted_bytes(
             let pb = &rg.pairs[px];
             let (na, nb) = (pb.da.len(), pb.db.len());
             // the row numbers of `Couples::of`
-            let rows = na * na + if pb.db == pb.da { 0 } else { nb * nb };
+            let rows = na * na
+                + if pb.db == pb.da { 0 } else { nb * nb }
+                + if make == FitBlocks::Singles {
+                    2 * na
+                } else {
+                    0
+                };
             total.stored += 4 * rows;
             let apply = crate::ladders::pp_apply_bytes(d, na, nb, pb.db == pb.da);
             total.apply = total.apply.max(apply);
-            if with_occupied {
-                blocks += 16 * na * na;
-            }
+            blocks += 8 * make.elems(pb, spaces.no);
         }
     }
     total.build += blocks;
@@ -4521,7 +4647,7 @@ pub fn assemble_pp_fitted_direct_at(
     rg: &Ragged,
     under: (&DirectConfig, PpPlace),
 ) -> Result<PpFitted, FerricError> {
-    Ok(fit_pair_groups(system, spaces, rg, under, false, |_| ())?.1)
+    Ok(fit_pair_groups(system, spaces, rg, under, FitBlocks::Ladder, |_| ())?.1)
 }
 
 /// The blocks of one pair on its virtual domain that the local CCD intermediates
@@ -4561,15 +4687,31 @@ pub fn assemble_ccd_fitted_direct_at(
     rg: &Ragged,
     under: (&DirectConfig, PpPlace),
 ) -> Result<(Vec<CcdPairFitted>, PpFitted), FerricError> {
-    fit_pair_groups(system, spaces, rg, under, true, |f| {
-        let (da, i, j) = (&f.pair.da, f.pair.i, f.pair.j);
-        let of_j = f.v_inverse.dot(&f.occupied_rows(j, da).t());
-        let v = f.occupied_rows(i, da).dot(&of_j);
-        let occupied = f.occupied_pair(i, j);
-        let joined = f.virtual_rows(da).dot(&f.v_inverse.dot(&occupied));
-        let n = da.len();
-        let coulomb = Array2::from_shape_fn((n, n), |(a, b)| joined[a * n + b]);
-        CcdPairFitted { v, j: coulomb }
+    fit_pair_groups(system, spaces, rg, under, FitBlocks::Doubles, |f| {
+        f.doubles()
+    })
+}
+
+/// `(P|ik)` over the global aux basis and the column of each `(i, k)`
+/// ([`boo_direct`]).
+pub type OccupiedFactor<'a> = (&'a Array2<f64>, &'a [usize]);
+
+/// [`assemble_ccd_fitted_direct_at`] with what the singles of local CCSD-type
+/// methods need: the half factors hold `B_ia` of each pair's occupieds too, and
+/// each pair has its `(ki|jb)` for every `k` whose `(P|ki)` is in `occupied`.
+///
+/// # Errors
+///
+/// As [`assemble_pp_fitted_direct_at`].
+pub fn assemble_ccsd_fitted_direct_at(
+    system: (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
+    spaces: &LocalizedSpaces,
+    rg: &Ragged,
+    under: (&DirectConfig, PpPlace),
+    occupied: OccupiedFactor<'_>,
+) -> Result<(Vec<(CcdPairFitted, InternalBlocks)>, PpFitted), FerricError> {
+    fit_pair_groups(system, spaces, rg, under, FitBlocks::Singles, |f| {
+        (f.doubles(), f.internal(occupied))
     })
 }
 
@@ -4579,12 +4721,49 @@ struct PairFit<'a> {
     /// `(P, p, q)`, `p` and `q` over the group's occupieds, then its virtuals.
     pqp: &'a Array3<f64>,
     v_inverse: &'a Array2<f64>,
+    /// The aux functions of the domain.
+    functions: &'a [usize],
     /// Column of each occupied and each virtual in `pqp`.
     occupied: &'a [usize],
     virtuals: &'a [usize],
 }
 
 impl PairFit<'_> {
+    /// `(ia|jb)` and `(ij|ab)` on the pair's domain.
+    fn doubles(&self) -> CcdPairFitted {
+        let (da, i, j) = (&self.pair.da, self.pair.i, self.pair.j);
+        let of_j = self.v_inverse.dot(&self.occupied_rows(j, da).t());
+        let v = self.occupied_rows(i, da).dot(&of_j);
+        let occupied = self.occupied_pair(i, j);
+        let joined = (self.virtual_rows(da)).dot(&self.v_inverse.dot(&occupied));
+        let n = da.len();
+        let coulomb = Array2::from_shape_fn((n, n), |(a, b)| joined[a * n + b]);
+        CcdPairFitted { v, j: coulomb }
+    }
+
+    /// `(ki|jb)` and `(kj|ib)` for all `k`, zero where `columns` has none.
+    fn internal(&self, (boo, columns): OccupiedFactor<'_>) -> InternalBlocks {
+        let (da, i, j) = (&self.pair.da, self.pair.i, self.pair.j);
+        let no = columns.len().isqrt();
+        let block = |i: usize, j: usize| {
+            let of_k = Array2::from_shape_fn((no, self.functions.len()), |(k, p)| {
+                let column = columns[k * no + i];
+                match column == usize::MAX {
+                    true => 0.0,
+                    false => boo[(self.functions[p], column)],
+                }
+            });
+            of_k.dot(&self.v_inverse.dot(&self.occupied_rows(j, da).t()))
+        };
+        InternalBlocks {
+            ij: block(i, j),
+            ji: match i == j {
+                true => Array2::zeros((0, 0)),
+                false => block(j, i),
+            },
+        }
+    }
+
     /// `(ac|P)`, rows `(a, c)` over `idx²`.
     fn virtual_rows(&self, idx: &[usize]) -> Array2<f64> {
         let (n, d) = (idx.len(), self.v_inverse.nrows());
@@ -4609,31 +4788,31 @@ impl PairFit<'_> {
     }
 }
 
-/// `B = L⁻¹ (P|ac)` over `couples`, `(couples, d)`, with `V_DD = L Lᵀ`.
+/// `B = L⁻¹ (P|pq)`, `(rows, d)`, with `V_DD = L Lᵀ`; `rows` are columns
+/// `(p, q)` of `pqp`.
 fn half_factor(
     vdd: &Array2<f64>,
     pqp: &Array3<f64>,
-    couples: &[(usize, usize)],
-    virtual_column: &[usize],
+    rows: &[(usize, usize)],
 ) -> Result<Array2<f64>, ndarray_linalg::error::LinalgError> {
     use ndarray_linalg::{Cholesky, Diag, SolveTriangularInto, UPLO};
     let l = vdd.cholesky(UPLO::Lower)?;
-    let three = Array2::from_shape_fn((vdd.nrows(), couples.len()), |(r, k)| {
-        let (a, c) = couples[k];
-        pqp[(r, virtual_column[a], virtual_column[c])]
+    let three = Array2::from_shape_fn((vdd.nrows(), rows.len()), |(r, k)| {
+        let (p, q) = rows[k];
+        pqp[(r, p, q)]
     });
     let half = l.solve_triangular_into(UPLO::Lower, Diag::NonUnit, three)?;
     Ok(half.t().as_standard_layout().into_owned())
 }
 
 /// The [`PpFitted`] of `rg` and `make` of every stored pair, the pairs grouped
-/// by aux domain; the group's `(pq|P)` carries occupieds only `with_occupied`.
+/// by aux domain; `blocks` says what `make` needs.
 fn fit_pair_groups<T: Send>(
     (mol, obs, dfbs, op): (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
     spaces: &LocalizedSpaces,
     rg: &Ragged,
     (dcfg, place): (&DirectConfig, PpPlace),
-    with_occupied: bool,
+    blocks: FitBlocks,
     make: impl Fn(PairFit<'_>) -> T + Sync,
 ) -> Result<(Vec<T>, PpFitted), FerricError> {
     let _timing = ferric_core::timing::Stage::scope("local direct: pair fits");
@@ -4646,7 +4825,7 @@ fn fit_pair_groups<T: Send>(
     const WHAT: &str = "local pair fits";
     let (fixed, slab) = group_list
         .iter()
-        .map(|g| group_fit_bytes((obs, dfbs), spaces, rg, g, (dcfg, with_occupied)))
+        .map(|g| group_fit_bytes((obs, dfbs), spaces, rg, g, (dcfg, blocks)))
         .fold((0, 0), |m, g| (m.0.max(g.0), m.1.max(g.1)));
     let width = WorkerWidth::beside(fixed + slab, 0, dcfg.scratch_budget_bytes);
     let n_workers = width.live_workers(WHAT, group_list.len());
@@ -4658,9 +4837,8 @@ fn fit_pair_groups<T: Send>(
     let dims: Vec<(usize, usize)> = group_list
         .iter()
         .map(|(dsh, pxs)| {
-            let virtuals = GroupOrbitals::of(rg, pxs, false).virtuals;
-            let couples = Couples::count(rg, pxs, &virtuals, spaces.nv);
-            (couples, dsh.iter().map(|&sh| dims_df[sh]).sum())
+            let rows = stored_rows(rg, pxs, spaces.nv, blocks);
+            (rows, dsh.iter().map(|&sh| dims_df[sh]).sum())
         })
         .collect();
     let lens: Vec<usize> = dims.iter().map(|&(c, d)| c * d).collect();
@@ -4686,7 +4864,7 @@ fn fit_pair_groups<T: Send>(
         }
         let vdd = vdd_for_domain(dfbs, op, dsh, d)?;
         let vdd_inv = vdd.invc().map_err(|e| failed("Cholesky inverse", e))?;
-        let of_group = GroupOrbitals::of(rg, pxs, with_occupied);
+        let of_group = GroupOrbitals::of(rg, pxs, blocks.with_occupied());
         let (occupied, uvirt) = (&of_group.occupied, &of_group.virtuals);
         let mut occupied_column = vec![usize::MAX; spaces.no];
         for (k, &i) in occupied.iter().enumerate() {
@@ -4699,8 +4877,11 @@ fn fit_pair_groups<T: Send>(
         let orbitals = of_group.coefficients(spaces);
         let pqp = avv_for_group(obs, dfbs, op, &orbitals, dsh, dcfg, budget_share)?;
         let couples = Couples::of(rg, pxs, uvirt, spaces.nv);
-        let mut half = half_factor(&vdd, &pqp, &couples.list, &virtual_column)
-            .map_err(|e| failed("half factor", e))?;
+        let ov = OccupiedVirtualRows::of(rg, pxs, couples.list.len(), blocks);
+        let virtuals = (couples.list.iter()).map(|&(a, c)| (virtual_column[a], virtual_column[c]));
+        let mixed = (ov.list.iter()).map(|&(i, a)| (occupied_column[i], virtual_column[a]));
+        let rows: Vec<(usize, usize)> = virtuals.chain(mixed).collect();
+        let mut half = half_factor(&vdd, &pqp, &rows).map_err(|e| failed("half factor", e))?;
         if let Some(store) = &store {
             let values = half
                 .as_slice()
@@ -4714,11 +4895,13 @@ fn fit_pair_groups<T: Send>(
         let out = pxs
             .iter()
             .zip(couples.pairs)
-            .map(|(&px, (rows_a, rows_b))| {
+            .zip(ov.pairs)
+            .map(|((&px, (rows_a, rows_b)), rows_ov)| {
                 let made = make(PairFit {
                     pair: &rg.pairs[px],
                     pqp: &pqp,
                     v_inverse: &vdd_inv,
+                    functions: &dfuncs,
                     occupied: &occupied_column,
                     virtuals: &virtual_column,
                 });
@@ -4726,6 +4909,7 @@ fn fit_pair_groups<T: Send>(
                     group,
                     rows_a,
                     rows_b,
+                    rows_ov,
                 };
                 (px, made, pair)
             })

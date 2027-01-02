@@ -26,7 +26,7 @@ pub const SWITCH_RATIO_DEFAULT: f64 = 2.0;
 /// An element whose weight is not above this is dropped. Its energy is below
 /// `w² J²/D`, 24 orders below that of a kept element, so dropping it is no step
 /// in f64.
-pub(crate) const WEIGHT_FLOOR: f64 = 1e-12;
+pub const WEIGHT_FLOOR: f64 = 1e-12;
 
 /// The switch ratio must be finite and at least 1 (1: the sharp mask). `what`
 /// names the setting in the message.
@@ -158,13 +158,19 @@ impl Cutoff {
 /// both. Empty for a sharp mask.
 pub type LevelShift = Arc<[(u32, f64)]>;
 
+/// The level shift `d (1/w² − 1)` of an amplitude of weight `w` and denominator
+/// `d`.
+pub fn shift_of(w: f64, d: f64) -> f64 {
+    d * ((1.0 - w) * (1.0 + w) / (w * w))
+}
+
 /// The shift of the kept elements (`w > `[`WEIGHT_FLOOR`]) of one block.
 pub(crate) fn level_shift(w: &Array2<f64>, d: &Denominators) -> LevelShift {
     let nb = w.ncols();
     let index = |r, c| u32::try_from(r * nb + c).expect("pair block larger than 2^32 elements");
     w.indexed_iter()
         .filter(|&((ref r, ref c), &w)| r <= c && w > WEIGHT_FLOOR && w < 1.0)
-        .map(|((r, c), &w)| (index(r, c), d.at(r, c) * ((1.0 - w) * (1.0 + w) / (w * w))))
+        .map(|((r, c), &w)| (index(r, c), shift_of(w, d.at(r, c))))
         .collect()
 }
 

@@ -123,6 +123,7 @@ pub mod robust_fit;
 pub mod scs;
 /// Analytic gradient of SCS-MP2(2terfc), closed and open shell.
 pub mod scs_2terfc_gradient;
+pub mod singles_coupling;
 /// Spin-orbital integral/amplitude helpers for unrestricted references.
 pub mod spinorbital_u;
 pub mod terfc_r0;

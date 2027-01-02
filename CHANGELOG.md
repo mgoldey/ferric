@@ -22,6 +22,15 @@ the files only.
   integral-direct. Not available from the command line. The hole-hole
   coefficients are held only where the ladder reads them, not as a dense
   `N_occ^4` array.
+- Closed-shell linearized CCSD (LCCSD), also called CEPA(0), in the solver of
+  closed-shell CCSD (`ferric_cc::ccsd_closed_shell::lccsd_closed_shell`, Python
+  `run_lccsd`).
+- Local linearized CCSD on an amplitude threshold (`ferric_cc::lccsd_amplitude`,
+  Python `run_lccsd(local='amplitude-threshold', eps=...)`), in core and
+  integral-direct. With `eps=0` every amplitude is kept.
+  A single is kept on the domain of its orbital's diagonal pair, without a
+  threshold of its own. Neither is available from the command line.
+  `LocalPairs.singles_coupling` has its coupling of the singles and doubles.
 - Python `run_drpa`, `run_linlccd` and `run_ccd` can take the integral-direct
   local route, with stage timings. The direct LinLCCD and CCD routes keep one
   fitted particle-particle factor for all the pairs with the same auxiliary

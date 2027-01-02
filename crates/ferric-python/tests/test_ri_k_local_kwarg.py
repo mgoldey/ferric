@@ -127,6 +127,7 @@ _A = ferric.BasisSet.bundled("cc-pvdz-ri")
 _CONST = [ferric.CdftConstraint([0], 8.0, kind="charge")]
 DRIVERS = {
     "run_ccd": (_W, _B, _A),
+    "run_lccsd": (_W, _B, _A),
     "run_ccsd": (_W, _B, _A),
     "run_ccsd_t": (_W, _B, _A),
     "run_eom_ccsd": (_W, _B, _A),

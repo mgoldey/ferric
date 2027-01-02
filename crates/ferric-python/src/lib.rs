@@ -2344,6 +2344,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mbd_rsscs_energy, m)?)?;
     m.add_class::<PyMbdRsscsResult>()?;
     cc::register(m)?;
+    cc::register_lccsd(m)?;
     rpa_full::register(m)?;
     m.add_function(wrap_pyfunction!(run_pdep_rpa, m)?)?;
     m.add_function(wrap_pyfunction!(run_u_pdep_rpa, m)?)?;

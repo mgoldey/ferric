@@ -315,8 +315,9 @@ class Brute:
         self.h = h
         self.e_ref = self.ref @ (h @ self.ref)
 
-    def project(self, t2):
-        """E and the alpha-beta doubles block of e^{-T2} H e^{T2}|0>."""
+    def project(self, t2, t1=None):
+        """E and the alpha-beta doubles block of e^{-T} H e^T|0>, T = T2; with
+        t1[i,a] also the alpha singles, T = T1 + T2."""
         A, C = self.A, self.C
         t = sps.csr_matrix((1 << NSO, 1 << NSO))
         # spin orbital amplitudes of the spatial t2 (closed shell)
@@ -334,6 +335,10 @@ class Brute:
             for a, b in itertools.combinations(range(NV2), 2):
                 if so[i, j, a, b] != 0:
                     t = t + so[i, j, a, b] * (C[NO2 + a] @ C[NO2 + b] @ A[j] @ A[i])
+        if t1 is not None:
+            for i, a in itertools.product(range(NO2), range(NV2)):
+                if i % 2 == a % 2:
+                    t = t + t1[i // 2, a // 2] * (C[NO2 + a] @ A[i])
 
         def exp_apply(v, sign):
             out, term = v.copy(), v.copy()
@@ -349,7 +354,13 @@ class Brute:
                 C[NO2 + 2 * b + 1] @ (A[2 * j + 1] @ (A[2 * i] @ self.ref))
             )
             r[i, j, a, b] = det @ u
-        return self.ref @ u - self.e_ref, r
+        energy = self.ref @ u - self.e_ref
+        if t1 is None:
+            return energy, r
+        r1 = np.zeros((NO, NV))
+        for i, a in itertools.product(range(NO), range(NV)):
+            r1[i, a] = (C[NO2 + 2 * a] @ (A[2 * i] @ self.ref)) @ u
+        return energy, r1, r
 
 
 def random_t2(scale=0.15):
