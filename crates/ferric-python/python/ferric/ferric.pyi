@@ -10230,6 +10230,8 @@ def run_rt_tddft(
         writes them during the run. The directory must exist.
     density_every: int = 20
     cube_spacing: float = 0.3  (Bohr)
+        Fine for pictures and differences between cubes; too coarse near the
+        nuclei to integrate a single cube (use 0.15).
     cube_margin: float = 4.0  (Bohr, around the atoms)
     scf_max_iter: int | None = None
     scf_energy_conv, scf_density_conv: float | None = None

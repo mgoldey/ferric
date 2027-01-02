@@ -631,7 +631,7 @@ Read by `method.kind = "rt-tddft"` only (every other kind refuses it): real-time
 | `spectrum_csv` | string | none | path | `kick` only: frequency, polarizability and strength function. |
 | `density_cubes` | string | none | path prefix | Writes the electron density (e/Bohr³) to `<prefix>_density_<step>.cube` during the run, from a second thread. The directory must exist. |
 | `density_every` | integer | `20` | ≥ 1 | Steps between two density cubes, from step 0. Needs `density_cubes`. |
-| `cube_spacing` | float | `0.3` | > 0 | Grid step (Bohr). Needs `density_cubes`. |
+| `cube_spacing` | float | `0.3` | > 0 | Grid step (Bohr). Needs `density_cubes`. 0.3 is fine for pictures and for differences between cubes, but too coarse near the nuclei to integrate one cube: butadiene sums to 29.71 of its 30 electrons, and to 29.99 at 0.15. |
 | `cube_margin` | float | `4.0` | ≥ 0 | Grid margin around the atoms (Bohr). Needs `density_cubes`. |
 
 ## `[optimize]`
