@@ -6270,6 +6270,9 @@
        "name": "self"
       }
      ]
+    },
+    "scf_energy": {
+     "kind": "attribute"
     }
    }
   },

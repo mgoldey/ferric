@@ -486,10 +486,11 @@ def test_run_qmmm_energy_is_the_scf_plus_force_field_total():
     assert r.energy == pytest.approx(opt.energies()[0], abs=1e-8)
 
 
-@pytest.mark.parametrize("atom", [0, 1, 3])
+@pytest.mark.parametrize("atom", [1, 2, 3])
 def test_run_qmmm_full_gradient_is_the_derivative_of_energy(atom):
-    # A QM carbon, the MM carbon across the cut, and an MM hydrogen. All three
-    # feel the force field, so an energy without it fails here.
+    # The MM carbon at the cut, a QM hydrogen and an MM hydrogen. All three feel
+    # the force field (1.5e-4 Ha/Bohr or more; on the QM carbon it cancels by
+    # symmetry), so an energy without it fails here.
     symbols, coords, charges, bonds = _ethane()
     top = _ethane_topology(charges)
 
