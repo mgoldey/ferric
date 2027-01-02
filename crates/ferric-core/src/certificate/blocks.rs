@@ -135,9 +135,13 @@ fn lists(v: &serde_json::Value, z: i32) -> bool {
 /// The source text of element `z` of the bundled set `entry`.
 fn bundled_source(entry: &serde_json::Value, z: i32) -> String {
     let text = |k: &str| entry[k].as_str().unwrap_or("unknown").to_string();
-    if entry["source"].as_str() == Some("psi4") {
-        let commit = text("psi4_commit");
-        let mut s = format!("Psi4 {} @{}", text("name"), &commit[..12.min(commit.len())]);
+    if entry["source"].as_str() == Some("pyscf") {
+        let commit = text("pyscf_commit");
+        let mut s = format!(
+            "PySCF {} @{}",
+            text("name"),
+            &commit[..12.min(commit.len())]
+        );
         if let Some(t) = entry["truncated_from"].as_str() {
             s += &format!(", truncated from {}", t.split(':').next().unwrap_or(t));
         }
@@ -450,7 +454,7 @@ mod tests {
         assert!(!src("6-311g**", 8).contains("spherical"));
         let jk = src("aug-cc-pvdz-jkfit", 18);
         assert!(
-            jk.starts_with("Psi4 aug-cc-pVDZ-JKFIT @1ea3b9552909"),
+            jk.starts_with("PySCF aug-cc-pVDZ-JKFIT @f3754ed5baad"),
             "{jk}"
         );
         assert!(jk.contains("truncated from aug-cc-pVTZ-JKFIT"), "{jk}");

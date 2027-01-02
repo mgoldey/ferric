@@ -3,7 +3,7 @@
 Two CodeRabbit findings on PR #596, each pinned by a test that fails on the
 pre-fix script:
 
-* ``scripts/import_psi4_jkfit.py`` wrote each set's JSON as soon as it passed
+* ``scripts/import_pyscf_jkfit.py`` wrote each set's JSON as soon as it passed
   the PySCF cross-check, so a LATER failure left an earlier JSON on disk with
   no provenance record. The import is now all-or-nothing.
 * ``scripts/fetch_bse_bases.py --check`` applied SPHERICAL_OVERRIDE to the
@@ -34,28 +34,28 @@ def _load(name):
 
 
 @pytest.fixture
-def psi4_import(monkeypatch, tmp_path):
+def pyscf_import(monkeypatch, tmp_path):
     pytest.importorskip("pyscf")
-    mod = _load("import_psi4_jkfit")
+    mod = _load("import_pyscf_jkfit")
     bundled = tmp_path / "bundled"
     bundled.mkdir()
     prov = tmp_path / "provenance.json"
     prov.write_text(json.dumps({"sets": []}) + "\n")
-    psi4 = tmp_path / "psi4"
-    psi4.mkdir()
+    source = tmp_path / "pyscf"
+    source.mkdir()
     for stem in mod.NAMES:
-        (psi4 / f"{stem}.gbs").write_text("unused: parse_gbs is patched\n")
+        (source / f"{stem}.dat").write_text("unused: parse_nwchem is patched\n")
     monkeypatch.setattr(mod, "BUNDLED", bundled)
     monkeypatch.setattr(mod, "PROVENANCE", prov)
     one_shell = {1: [(0, ["1.0"], ["1.0"])]}
-    monkeypatch.setattr(mod, "parse_gbs", lambda text: one_shell)
-    argv = ["import_psi4_jkfit.py", "--psi4-dir", str(psi4), "--sha", "0" * 40]
+    monkeypatch.setattr(mod, "parse_nwchem", lambda text: one_shell)
+    argv = ["import_pyscf_jkfit.py", "--pyscf-dir", str(source), "--sha", "0" * 40]
     monkeypatch.setattr(sys, "argv", argv)
     return mod, bundled, prov
 
 
-def test_psi4_import_writes_nothing_when_a_later_set_fails(psi4_import, monkeypatch):
-    mod, bundled, prov = psi4_import
+def test_pyscf_import_writes_nothing_when_a_later_set_fails(pyscf_import, monkeypatch):
+    mod, bundled, prov = pyscf_import
     stems = list(mod.NAMES)
     assert len(stems) >= 2, "need a set AFTER the first to fail"
     failing = stems[1]
@@ -68,11 +68,11 @@ def test_psi4_import_writes_nothing_when_a_later_set_fails(psi4_import, monkeypa
     assert prov.read_text() == before
 
 
-def test_psi4_import_writes_every_set_and_its_provenance_on_success(
-    psi4_import, monkeypatch
+def test_pyscf_import_writes_every_set_and_its_provenance_on_success(
+    pyscf_import, monkeypatch
 ):
     """Guard the guard: the all-or-nothing path must still write on success."""
-    mod, bundled, prov = psi4_import
+    mod, bundled, prov = pyscf_import
     monkeypatch.setattr(mod, "same_as_pyscf", lambda stem, data: [])
     assert mod.main() == 0
     assert sorted(p.name for p in bundled.iterdir()) == sorted(
@@ -151,7 +151,7 @@ def test_check_passes_an_already_spherical_6311g_file(bse_check):
 
 def test_write_atomic_keeps_the_destination_mode(tmp_path):
     pytest.importorskip("pyscf")
-    mod = _load("import_psi4_jkfit")
+    mod = _load("import_pyscf_jkfit")
     dest = tmp_path / "set.json"
     dest.write_text("old")
     dest.chmod(0o644)

@@ -26,10 +26,9 @@
 //!   matching orbital set, `TOL_E` Ha (and the RHF energy again);
 //! * JK sets also in their own role: RHF with J AND K density-fitted
 //!   (`df_j_aux` = `df_k_aux` = the set) vs PySCF `density_fit`, `TOL_E` Ha.
-//!   aug-cc-pVXZ-JKFIT is not in BSE: its PySCF side is PySCF's own copy,
-//!   proved bit-identical to ferric's by `scripts/import_psi4_jkfit.py`, so
-//!   for those three sets this file checks parsing/normalization and the
-//!   import script checks the digits;
+//!   aug-cc-pVXZ-JKFIT is not in BSE: ferric's files are converted from
+//!   PySCF's own by `scripts/import_pyscf_jkfit.py`, which compares the digits, so
+//!   for those three sets this file checks parsing and normalization only;
 //! * every case: basis-function count equal to PySCF's (catches a 5D/6D or
 //!   7F/10F mix-up independently of the energy), and the libint overlap
 //!   diagonal equal to 1 (Cartesian l >= 2 sets: the axial components only,
@@ -49,7 +48,7 @@
 //!   (fitting error < 1e-8 Ha): this bar catches errors in the functions that
 //!   carry weight, not every digit. Digit-level fidelity is the job of
 //!   `scripts/fetch_bse_bases.py --check` (numerical equality with BSE) and,
-//!   for the aug-JKFIT sets, `scripts/import_psi4_jkfit.py`;
+//!   for the aug-JKFIT sets, `scripts/import_pyscf_jkfit.py`;
 //! * `renormalize_contraction` made a no-op -> ferric-core's
 //!   `every_bundled_contraction_has_unit_self_overlap` (libint renormalizes
 //!   internally, so the energies here cannot see it).

@@ -231,6 +231,7 @@ jobs:
             "$lic/libint2-LICENSE.txt" "$lic/libint2-COPYING.txt" "$lic/libint2-COPYING.LESSER.txt"
             "$lic/libxc-COPYING.txt" "$lic/OpenBLAS-LICENSE.txt" "$lic/eigen-COPYING.MPL2.txt"
             "$RUNNER_TEMP/libecpint-LICENSE.txt" "$RUNNER_TEMP/Faddeeva-LICENSE.txt"
+            crates/ferric-core/basis-set-exchange-LICENSE.txt
           )
           ls -l "${files[@]}"
           grep -q "GNU LESSER GENERAL PUBLIC LICENSE" "$lic/libint2-COPYING.LESSER.txt"

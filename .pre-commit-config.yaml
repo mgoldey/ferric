@@ -72,7 +72,7 @@ repos:
         # is not the point; reviewing the generator is.
         #
         # The same holds for the bundled basis-set JSONs: they are written by
-        # scripts/fetch_bse_bases.py (or import_psi4_jkfit.py) from the Basis
+        # scripts/fetch_bse_bases.py (or import_pyscf_jkfit.py) from the Basis
         # Set Exchange, recorded in basis/provenance.json, and 15 of them were
         # already over 500 KB before this exclusion. build.rs packs them into
         # one 0.6 MB deduplicated blob, so their size never reaches the wheel.
