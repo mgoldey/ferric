@@ -4139,6 +4139,35 @@
       }
      ]
     },
+    "singles_coupling": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "t1"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "t2"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "b_oo"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "b_ov"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "b_vv"
+      }
+     ]
+    },
     "solve": {
      "kind": "method",
      "signature": [
@@ -14907,6 +14936,25 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_k_local"
+   }
+  ],
+  "run_lccsd": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis_set"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "auxbasis"
+   },
+   {
+    "kind": "VAR_KEYWORD",
+    "name": "kwargs"
    }
   ],
   "run_linlccd": [

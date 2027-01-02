@@ -45,18 +45,18 @@ pub fn cc_certificate(
     }
 }
 
-/// Amplitude-threshold local CCD on `reference` at threshold `eps` with the
+/// The amplitude-threshold local method `kind` (`ccd`, `lccsd`) on `reference` at threshold `eps` with the
 /// kept fraction `keep`. The canonical energy anchor does not cover a
 /// truncated run, so none is attached. `direct` is the maps of the
 /// integral-direct route ([`with_direct_maps`]), `None` in core.
-pub fn local_ccd_certificate(
-    reference: &Certificate,
-    aux: &str,
+pub fn local_cc_certificate(
+    kind: &str,
+    (reference, aux): (&Certificate, &str),
     frozen_core: usize,
     (eps, keep): (f64, f64),
     direct: Option<&DirectConfig>,
 ) -> Certificate {
-    let c = Certificate::for_post_scf("ccd", reference)
+    let c = Certificate::for_post_scf(kind, reference)
         .with_ri(aux)
         .with_frozen_core(frozen_core);
     let c = with_amplitude_threshold(c, eps, keep);
@@ -262,7 +262,8 @@ mod tests {
     #[test]
     fn local_ccd_direct_maps_are_recorded_and_capped() {
         let rhf = Certificate::for_method_kind("rhf");
-        let run = |d: Option<&DirectConfig>| local_ccd_certificate(&rhf, "a", 0, (0.0, 1.0), d);
+        let run =
+            |d: Option<&DirectConfig>| local_cc_certificate("ccd", (&rhf, "a"), 0, (0.0, 1.0), d);
         assert_eq!(run(None).grade, Grade::ProvenNarrow);
         // the exactness-anchor configuration, with a global fit domain
         let anchor = DirectConfig {

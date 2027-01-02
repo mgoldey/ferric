@@ -396,6 +396,9 @@
       "laplace-sos-mp2",
       "laplace-sos-mp2-local"
     ],
+    "py:run_lccsd": [
+      "lccsd"
+    ],
     "py:run_linlccd": [
       "linlccd"
     ],
@@ -2201,6 +2204,23 @@
       ],
       "scripts": [
         "scripts/cc_local_ccd_sympy.py"
+      ]
+    },
+    "ccsd-local": {
+      "book": [
+        "book/src/16-coupled-cluster/14-local-ccsd.md#local-ccsd-equations"
+      ],
+      "scripts": [
+        "scripts/cc_local_ccsd_sympy.py"
+      ]
+    },
+    "lccsd": {
+      "book": [
+        "book/src/16-coupled-cluster/02-closed-shell-ccsd.md#closed-shell-lccsd",
+        "book/src/16-coupled-cluster/14-local-ccsd.md#local-ccsd"
+      ],
+      "scripts": [
+        "scripts/cc_local_ccsd_sympy.py"
       ]
     },
     "linlccd-local": {

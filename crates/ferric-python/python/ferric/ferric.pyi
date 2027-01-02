@@ -9079,6 +9079,54 @@ def run_ccd(
     """
     ...
 
+class LccsdOptions(TypedDict, total=False):
+    """Keyword options of :func:`run_lccsd`, those of :func:`run_ccd`."""
+
+    frozen_core: int | str | None
+    k_builder: str | None
+    memory_budget_gb: float | None
+    scf_max_iter: int | None
+    scf_energy_conv: float | None
+    scf_density_conv: float | None
+    scf_df_guess: bool | None
+    scf_ri_k_local: float | None
+    local: str | None
+    eps: float | None
+    compute_reference: bool | None
+    switch_ratio: float | None
+    fock_screen: bool | None
+    lambda_boys: float | None
+    localization: str | None
+    integral_direct: bool | None
+    aux_radius: float | None
+    virt_radius: float | None
+    ao_tail: float | None
+    schwarz_skip: float | None
+    gate_cal: float | str | None
+
+def run_lccsd(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet | None = None,
+    **kwargs: Unpack[LccsdOptions],
+) -> CcResult:
+    """Linearized CCSD (LCCSD, also CEPA(0)) of a closed-shell molecule: the
+    CCSD equations without the terms of second and higher order in the
+    amplitudes. The keywords (``LccsdOptions``) are those of ``run_ccd``.
+
+    Canonical by default, in the solver of ``run_ccsd``, with its convergence
+    test and its choice of ladder (``CcResult.ladder_route``). With
+    ``local="amplitude-threshold"`` it runs in localized orbitals (book section
+    "Local CCSD and linearized CCSD"): ``eps`` keeps the doubles of local MP2's
+    pattern, and a single ``t_i^a`` is kept when ``a`` is in the domain of the
+    pair ``(i, i)``. ``eps=0`` keeps every amplitude in core; with
+    ``integral_direct=True`` the maps (``aux_radius``, ``virt_radius``,
+    ``ao_tail``, ``schwarz_skip``) must also truncate and screen nothing.
+    ``CcResult.local`` then also
+    holds ``kept_singles`` and ``t1_norm``, the norm of the singles.
+    """
+    ...
+
 def run_ccsd(
     mol: Molecule,
     basis_set: BasisSet,
@@ -11654,6 +11702,22 @@ class LocalPairs:
         """``P sum_k x_ik y_kj`` on the pattern, ``c`` over the virtuals that
         both ``(i, k)`` and ``(k, j)`` keep: the ring product of the local dRPA
         and CCD drivers. ``x`` and ``y`` may have any symmetry."""
+        ...
+    def singles_coupling(
+        self,
+        t1: NDArray[np.float64],
+        t2: PairBlocks,
+        b_oo: NDArray[np.float64],
+        b_ov: NDArray[np.float64],
+        b_vv: NDArray[np.float64],
+    ) -> tuple[NDArray[np.float64], PairBlocks]:
+        """``(r1, r2)``: how the singles ``t1`` ``(n_occ, n_vir)`` and the
+        doubles ``t2`` (``t_ji = t_ij.T``) drive each other in local LCCSD.
+        ``r2`` is ``P (X + X.T)`` with ``X_ij[a,b] = sum_c (ac|jb) w_c t1[i,c] -
+        sum_k t1[k,a] (ki|jb)``, ``w`` the weights of the pair's virtuals, and
+        ``r1`` the transpose of that map on ``2 t2 - t2.swap()``. The integrals
+        are products of the whitened factors ``b_oo`` ``(naux, n_occ**2)``,
+        ``b_ov`` ``(naux, n_occ*n_vir)`` and ``b_vv`` ``(naux, n_vir**2)``."""
         ...
     def matvec(self, x: PairBlocks) -> PairBlocks:
         """``A x`` on the pattern."""
