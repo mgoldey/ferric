@@ -88,6 +88,7 @@
 use super::{CcConfig, CcResult, CcsdLadder};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
+use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -99,7 +100,8 @@ use ferric_tensors::contract::ladder::{
 };
 use ferric_tensors::contract::spin_ladder::add_hole_ladder;
 use ferric_tensors::store::{
-    decide_all, storage_policy, PanelStore, Residency, StoragePolicy, StoreWant, Tier, VecHistory,
+    decide_all, storage_policy, PanelStore, Panels, Residency, StoragePolicy, StoreWant, Tier,
+    VecHistory,
 };
 use ferric_tensors::{
     combine4, combine4_into, compose, einsum, permute_to_owned, Axis, PermSrc, Tensor,
@@ -976,6 +978,8 @@ fn commit_hoist(plan: &MemoryPlan, shape: CsCcsdShape) -> Hoist {
 /// The loop-invariant integral layouts the iteration's GEMMs read. Names are
 /// `<block>_<axes>`: `ovov_1023` is `perm(ovov, [1,0,2,3])`.
 struct IntLayouts<'a> {
+    /// Whether the layouts are held, those of the amplitudes included.
+    held: bool,
     ovov_0213: Gathered<'a>,
     ovov_1023: Gathered<'a>,
     ovov_0312: Gathered<'a>,
@@ -998,6 +1002,7 @@ impl<'a> IntLayouts<'a> {
     ) -> Self {
         let p = hoist.pairs;
         Self {
+            held: p,
             ovov_0213: Gathered::new(ovov, [0, 2, 1, 3], p),
             ovov_1023: Gathered::new(ovov, [1, 0, 2, 3], p),
             ovov_0312: Gathered::new(ovov, [0, 3, 1, 2], p),
@@ -1131,30 +1136,39 @@ fn ladder_x1(y: &ArrayD<f64>, t1: &ArrayD<f64>) -> ArrayD<f64> {
     einsum!("kaij,kb->aijb", &y, t1)
 }
 
+/// `r2 -= x1 + x1^T`, `x1` as [`ladder_x1`] holds it.
+fn subtract_x1(x1: &ArrayD<f64>, r2: &mut ArrayD<f64>) {
+    const X: [usize; 4] = [1, 2, 0, 3];
+    combine4_into(
+        r2,
+        &[PermSrc::new(x1, X), PermSrc::new(x1, compose(X, T_IJAB))],
+        |r, v| (r - v[0]) - v[1],
+    );
+}
+
 /// Add the particle-particle ladder `Σ_cd W_abcd τ_ij^cd` to `r2`
-/// (`[i,j,a,b]`). `y` is the sweep's `Σ_cd (kd|ac) τ_ijcd`, which carries both
-/// t1 terms of `W` (see [`dense_ladder`]).
+/// (`[i,j,a,b]`). `dressing` is `(y, t1)`, `y` the sweep's `Σ_cd (kd|ac) τ_ijcd`,
+/// which carries both t1 terms of `W` (see [`dense_ladder`]); without it `W` is
+/// `(ac|bd)`.
 fn add_ladder(
     op: &LadderOperand,
     b_vv: &PanelStore,
-    y: &ArrayD<f64>,
-    (t1, tau): (&ArrayD<f64>, &ArrayD<f64>),
+    dressing: Option<(&ArrayD<f64>, &ArrayD<f64>)>,
+    tau: &ArrayD<f64>,
     r2: &mut ArrayD<f64>,
 ) -> Result<(), FerricError> {
+    let x1 = dressing.map(|(y, t1)| ladder_x1(y, t1));
     let z = match op {
         LadderOperand::Rebuilt { block } => {
             ferric_tensors::contract::ladder::ri_ladder_undressed_into(b_vv, tau, *block, r2)?;
-            let x1 = ladder_x1(y, t1);
-            const X: [usize; 4] = [1, 2, 0, 3];
-            combine4_into(
-                r2,
-                &[PermSrc::new(&x1, X), PermSrc::new(&x1, compose(X, T_IJAB))],
-                |r, v| (r - v[0]) - v[1],
-            );
+            x1.iter().for_each(|x1| subtract_x1(x1, r2));
             return Ok(());
         }
-        LadderOperand::Packed(c) => packed_dense_ladder(c, tau, Some(&ladder_x1(y, t1)))?,
+        LadderOperand::Packed(c) => packed_dense_ladder(c, tau, x1.as_ref())?,
         LadderOperand::Reference { vacbd, ovvv_0213 } => {
+            let (_, t1) = dressing.ok_or_else(|| {
+                FerricError::General("the reference ladder kernel is for CCSD only".into())
+            })?;
             dense_ladder_reference(vacbd, ovvv_0213, t1, tau)
         }
     };
@@ -1193,35 +1207,570 @@ pub fn ccsd_closed_shell_with_kernel(
     kernel: LadderKernel,
 ) -> Result<(CcResult, usize), FerricError> {
     let sys = (mol, obs, dfbs, op);
-    solve(sys, rhf, cfg, kernel, Singles::Solved)
+    solve(sys, rhf, cfg, kernel, Equations::Ccsd)
 }
 
-/// Whether the singles amplitudes are solved for or held at zero.
+/// The amplitude equations of a [`solve`].
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Singles {
-    /// CCSD.
-    Solved,
-    /// CCD: the doubles equations at `t1 = 0`.
-    Zero,
+pub(crate) enum Equations {
+    Ccsd,
+    /// The doubles equations of CCSD at `t1 = 0`.
+    Ccd,
+    /// Linearized CCSD, CEPA(0): the terms of CCSD of first order in the
+    /// amplitudes.
+    Lccsd,
 }
 
-impl Singles {
+impl Equations {
     fn method(self) -> &'static str {
         match self {
-            Self::Solved => "CCSD",
-            Self::Zero => "CCD",
+            Self::Ccsd => "CCSD",
+            Self::Ccd => "CCD",
+            Self::Lccsd => "LCCSD",
         }
+    }
+
+    /// `(tau1, tau)`: `t1_ia t1_jb` and its sum with `t2`. The linear
+    /// equations have no such product: `tau1` has no elements and `tau` is
+    /// `t2`.
+    fn products(self, t1: &ArrayD<f64>, t2: &ArrayD<f64>) -> (ArrayD<f64>, ArrayD<f64>) {
+        if self == Self::Lccsd {
+            return (ArrayD::zeros(IxDyn(&[0, 0, 0, 0])), t2.clone());
+        }
+        let tau1 = tau_t1t1(t1);
+        let tau = combine4(&[PermSrc::id(t2), PermSrc::id(&tau1)], |v| v[0] + v[1]);
+        (tau1, tau)
     }
 }
 
-/// The solver of [`ccsd_closed_shell`] and of [`crate::ccd::ccd`]; also
-/// returns the iteration count.
+/// Spin-adapted closed-shell linearized CCSD (LCCSD), also called CEPA(0): the
+/// equations of [`ccsd_closed_shell`] without the terms of second and higher
+/// order in the amplitudes, from the same solver. So the convergence test, the
+/// ladder routes, the stores and the memory plan are those of CCSD; the plan
+/// counts the products of the amplitudes too, which this method does not form.
+///
+/// # Errors
+///
+/// As [`ccsd_closed_shell`].
+pub fn lccsd_closed_shell(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    rhf: &ScfResult,
+    cfg: &CcConfig,
+) -> Result<CcResult, FerricError> {
+    let sys = (mol, obs, dfbs, op);
+    solve(sys, rhf, cfg, LadderKernel::Production, Equations::Lccsd).map(|r| r.0)
+}
+
+/// [`lccsd_closed_shell`] on the system `aux` was prepared on. The reference
+/// must be restricted Hartree-Fock
+/// ([`PreparedAux::check_restricted_reference`]).
+///
+/// # Errors
+///
+/// As [`ccsd_closed_shell`].
+pub fn lccsd_closed_shell_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    cfg: &CcConfig,
+) -> Result<CcResult, FerricError> {
+    aux.check_restricted_reference(rhf)?;
+    let sys = aux.system();
+    lccsd_closed_shell(sys.mol(), sys.basis(), aux.basis(), sys.op(), rhf, cfg)
+}
+
+/// What the residuals read in every iteration: the integral blocks of
+/// [`solve`] but `ovvv`, and the ladder operand.
+struct Blocks<'a> {
+    oooo: &'a ArrayD<f64>,
+    ovov: &'a ArrayD<f64>,
+    oovv: &'a ArrayD<f64>,
+    ovvo: &'a ArrayD<f64>,
+    ovoo: &'a ArrayD<f64>,
+    lay: IntLayouts<'a>,
+    ladder: &'a LadderOperand,
+    b_vv: &'a PanelStore,
+}
+
+/// `(R1[i,a], R2[i,j,a,b])`, the residual without its `-D t`.
+type Residual = (ArrayD<f64>, ArrayD<f64>);
+
+impl Blocks<'_> {
+    /// `r1 + 2 (kc|ai) t1_kc - (ki|ac) t1_kc`.
+    fn add_singles_rings(&self, r1: ArrayD<f64>, t1: &ArrayD<f64>) -> ArrayD<f64> {
+        let ovvo = self.ovvo;
+        // 2 (kc|ai) t1_kc - (ki|ac) t1_kc : ovvo=(kc|ai)='kcai';
+        // (ki|ac) = oovv[k,i,a,c], held at [i,a,k,c] by `oovv_1203`.
+        let a1: ArrayD<f64> = perm(&einsum!("kcai,kc->ai", ovvo, t1), &[1, 0]);
+        let a2: ArrayD<f64> = einsum!("iakc,kc->ia", &*self.lay.oovv_1203.get(), t1);
+        r1 + &(2.0 * &a1) - &a2
+    }
+
+    /// `r1 - 2 (lc|ki) t2[kl,ac] + (kc|li) t2[kl,ac]`.
+    fn add_ovoo_doubles(
+        &self,
+        r1: ArrayD<f64>,
+        (t2_1302, t2_0312): (&Gathered<'_>, &Gathered<'_>),
+    ) -> ArrayD<f64> {
+        let ovoo = self.ovoo;
+        // - 2 (lc|ki) t2[kl,ac] + (kc|li) t2[kl,ac]: t2[k,l,a,c] at
+        // [l,c,k,a] is `t2_1302`, at [k,c,l,a] is `t2_0312`.
+        let a1: ArrayD<f64> = einsum!("lcki,lcka->ia", ovoo, &*t2_1302.get());
+        let a2: ArrayD<f64> = einsum!("kcli,kcla->ia", ovoo, &*t2_0312.get());
+        r1 - &(2.0 * &a1) + &a2
+    }
+
+    /// The terms of first order in the amplitudes, and the driver:
+    ///
+    /// ```text
+    /// R1 = [2(kc|ai) - (ki|ac)] t_kc + [2(kd|ac) - (kc|ad)] t_ikcd
+    ///      - [2(lc|ki) - (kc|li)] t_klac
+    /// R2 = (ia|jb) + (ki|lj) t_klab + (ac|bd) t_ijcd
+    ///      + P{(ia|cb) t_jc - (ia|kj) t_kb
+    ///          + [2(ia|kc) - (ki|ac)] t_kjcb - (ia|kc) t_kjbc - (ki|bc) t_kjac}
+    /// ```
+    ///
+    /// with `P` the sum with `(ia) <-> (jb)`.
+    fn linear_residual(
+        &self,
+        ovvv: &mut Panels<'_>,
+        (t1, t2): (&ArrayD<f64>, &ArrayD<f64>),
+        phases: &mut PhaseAccumulator,
+    ) -> Result<Residual, FerricError> {
+        let lay = &self.lay;
+        let tok = phases.begin("iter: ovvv sweep");
+        let from_ovvv = crate::ovvv_store::sweep_linear(ovvv, t1, t2)?;
+        phases.stop(tok);
+
+        let tok = phases.begin("iter: T1 residual");
+        let t2_0312 = Gathered::new(t2, [0, 3, 1, 2], lay.held);
+        let t2_1302 = Gathered::new(t2, [1, 3, 0, 2], false);
+        let r1 = self.add_singles_rings(perm(&from_ovvv.r1, &[1, 0]), t1);
+        let r1 = self.add_ovoo_doubles(r1, (&t2_1302, &t2_0312));
+        phases.stop(tok);
+
+        let tok = phases.begin("iter: T2 t1-driven + (ia|jb)");
+        // (ai|jk) at [a,i,j,k]
+        let aijk = perm(self.ovoo, &[1, 0, 2, 3]);
+        let of_k: ArrayD<f64> = einsum!("aijk,kb->aijb", &aijk, t1);
+        drop(aijk);
+        // the axis orders that present each piece at [i,j,a,b]
+        const A: [usize; 4] = [1, 3, 2, 0];
+        const B: [usize; 4] = [1, 2, 0, 3];
+        let mut r2 = combine4(
+            &[
+                PermSrc::new(&from_ovvv.voov, A),
+                PermSrc::new(&from_ovvv.voov, compose(A, T_IJAB)),
+                PermSrc::new(&of_k, B),
+                PermSrc::new(&of_k, compose(B, T_IJAB)),
+                PermSrc::id(&lay.ovov_0213.get()),
+            ],
+            |v| v[0] + v[1] - v[2] - v[3] + v[4],
+        );
+        drop((of_k, from_ovvv));
+        phases.stop(tok);
+
+        let tok = phases.begin("iter: T2 hh ladder (Woooo)");
+        add_hole_ladder(&perm(self.oooo, &[0, 2, 1, 3]), t2, &mut r2)?;
+        phases.stop(tok);
+        let tok = phases.begin("iter: T2 pp ladder");
+        add_ladder(self.ladder, self.b_vv, None, t2, &mut r2)?;
+        phases.stop(tok);
+
+        let tok = phases.begin("iter: T2 ring terms (Wvoov/Wvovo)");
+        // (ac|ki) and (ki|ac) at [a,i,k,c]
+        let voov = perm(self.ovvo, &compose([2, 0, 3, 1], AIKC));
+        let vovo = perm(self.oovv, &compose([2, 0, 3, 1], AKCI_TO_AIKC));
+        let t2_0213 = Gathered::new(t2, [0, 2, 1, 3], false);
+        add_rings((&voov, &vovo), (&t2_0213, &t2_0312), &mut r2);
+        phases.stop(tok);
+        Ok((r1, r2))
+    }
+
+    /// The residual of CCSD; `tau1` and `tau` are [`Equations::products`].
+    fn residual(
+        &self,
+        ovvv: &mut Panels<'_>,
+        (t1, t2): (&ArrayD<f64>, &ArrayD<f64>),
+        (tau1, tau): (&ArrayD<f64>, &ArrayD<f64>),
+        phases: &mut PhaseAccumulator,
+    ) -> Result<Residual, FerricError> {
+        let (oooo, ovov, oovv) = (self.oooo, self.ovov, self.oovv);
+        let (ovvo, ovoo, lay) = (self.ovvo, self.ovoo, &self.lay);
+        // Every ovvv contraction of this pass, from one sweep over the store.
+        let tok = phases.begin("iter: ovvv sweep");
+        let from_ovvv = crate::ovvv_store::sweep(ovvv, t1, tau)?;
+        let lvv_ovvv = from_ovvv.lvv();
+        let crate::ovvv_store::OvvvTerms {
+            voov: ovvv_voov,
+            vovo: ovvv_vovo,
+            y: ovvv_y,
+            r1: ovvv_r1,
+        } = from_ovvv;
+        phases.stop(tok);
+        let tok = phases.begin("iter: F + L intermediates");
+        // Amplitude layouts several GEMMs of this pass read (each is exactly
+        // the gather `einsum!` would make for them): shared, not re-gathered.
+        let t2_0213 = Gathered::new(t2, [0, 2, 1, 3], lay.held);
+        let t2_1203 = Gathered::new(t2, [1, 2, 0, 3], lay.held);
+        let t2_1302 = Gathered::new(t2, [1, 3, 0, 2], lay.held);
+        let t2_0312 = Gathered::new(t2, [0, 3, 1, 2], lay.held);
+        let tau1_1203 = Gathered::new(tau1, [1, 2, 0, 3], lay.held);
+
+        // ============ F intermediates (Eqs. 37-39, fock terms zero) ============
+        // Foo (Fki): Fki = 2 (kc|ld) t2[il,cd] - (kd|lc) t2[il,cd]
+        //                 + 2 (kc|ld) t1_ic t1_ld - (kd|lc) t1_ic t1_ld
+        // (kc|ld)=ovov[k,c,l,d] (plain ovov as 'kcld'); (kd|lc)=ovov[k,d,l,c] (plain
+        // ovov as 'kdlc' — the raw block already holds (pq|rs) at [p,q,r,s], so NO
+        // permutation: relabeling suffices, permuting first would double-count).
+        // tau1[i,l,c,d] = t1_ic t1_ld is `tau1`.
+        let f_oo: ArrayD<f64> = {
+            let a1: ArrayD<f64> = einsum!("kcld,ilcd->ki", ovov, t2);
+            let a2: ArrayD<f64> = einsum!("kdlc,ilcd->ki", ovov, t2);
+            let a3: ArrayD<f64> = einsum!("kcld,ilcd->ki", ovov, tau1);
+            let a4: ArrayD<f64> = einsum!("kdlc,ilcd->ki", ovov, tau1);
+            &(2.0 * &a1) - &a2 + &(2.0 * &a3) - &a4
+        };
+        // Fvv (Fac): -2 (kc|ld) t2[kl,ad] + (kd|lc) t2[kl,ad]
+        //            -2 (kc|ld) t1_ka t1_ld + (kd|lc) t1_ka t1_ld
+        // left-free of 'kcld,klad' is (c,a)->'ca'; permute to (a,c).
+        // `ovov_1023` holds (kc|ld) at [c,k,l,d].
+        let fvv: ArrayD<f64> = {
+            let ov_ckld = lay.ovov_1023.get();
+            let a1: ArrayD<f64> = perm(&einsum!("ckld,klad->ca", &*ov_ckld, t2), &[1, 0]);
+            let a2: ArrayD<f64> = perm(&einsum!("kdlc,klad->ca", ovov, t2), &[1, 0]);
+            let a3: ArrayD<f64> = perm(&einsum!("ckld,klad->ca", &*ov_ckld, tau1), &[1, 0]);
+            let a4: ArrayD<f64> = perm(&einsum!("kdlc,klad->ca", ovov, tau1), &[1, 0]);
+            &(-2.0 * &a1) + &a2 - &(2.0 * &a3) + &a4
+        };
+        // Fov (Fkc): 2 (kc|ld) t1_ld - (kd|lc) t1_ld; `ovov_0312` holds
+        // (kd|lc) at [k,c,d,l].
+        let fov: ArrayD<f64> = {
+            let a1: ArrayD<f64> = einsum!("kcld,ld->kc", ovov, t1);
+            let a2: ArrayD<f64> = einsum!("kcdl,ld->kc", &*lay.ovov_0312.get(), t1);
+            &(2.0 * &a1) - &a2
+        };
+
+        // ============ L intermediates (Eqs. 40-41; fov=0 so no fov piece) ======
+        // Loo (Lki) = Foo + 2 (lc|ki) t1_lc - (kc|li) t1_lc
+        //   (lc|ki)=ovoo[l,c,k,i]; (kc|li)=ovoo[k,c,l,i], held at [k,i,c,l]
+        //   by `ovoo_0312`.
+        let ovoo_kicl = lay.ovoo_0312.get();
+        let loo: ArrayD<f64> = {
+            let a1: ArrayD<f64> = einsum!("lcki,lc->ki", ovoo, t1);
+            let a2: ArrayD<f64> = einsum!("kicl,lc->ki", &*ovoo_kicl, t1);
+            &f_oo + &(2.0 * &a1) - &a2
+        };
+        // Lvv (Lac) = Fvv + 2 (kd|ac) t1_kd - (kc|ad) t1_kd
+        let lvv: ArrayD<f64> = &fvv + &lvv_ovvv;
+        // NO orbital-energy diagonal shift. PySCF's cc_Foo/cc_Fvv/Loo/Lvv ADD the
+        // bare Fock (foo/fvv) then SUBTRACT mo_e_o/mo_e_v; for canonical RHF the
+        // Fock diagonal IS the orbital energies, so the two exactly cancel. We
+        // never add the Fock (fov=foo=fvv=0 here), so we must not subtract mo_e
+        // either — the orbital-energy dependence lives entirely in the amplitude
+        // denominators dia/dijab. (Subtracting mo_e here double-counts it and
+        // makes the iteration diverge; verified against PySCF at the MP2 guess.)
+        phases.stop(tok);
+        let tok = phases.begin("iter: T1 residual");
+
+        // ================= T1 equation (Eq. 35; fov=0) ==================
+        // t1new = Fvv_ac t1_ic - Foo_ki t1_ka
+        //       + 2 Fov_kc t2[ki,ca] - Fov_kc t2[ik,ca] + Fov_kc t1_ic t1_ka
+        //       + 2 (kc|ai) t1_kc - (ki|ac) t1_kc            [ovvo, oovv]
+        //       + 2 (kd|ac) t2[ik,cd] - (kc|ad) t2[ik,cd]    [ovvv]
+        //       + 2 (kd|ac) t1_kd t1_ic - (kc|ad) t1_kd t1_ic
+        //       - 2 (lc|ki) t2[kl,ac] + (kc|li) t2[kl,ac]    [ovoo]
+        //       - 2 (lc|ki) t1_lc t1_ka + (kc|li) t1_lc t1_ka
+        let mut r1: ArrayD<f64> = perm(&einsum!("ac,ic->ai", &fvv, t1), &[1, 0]);
+        {
+            let ki: ArrayD<f64> = einsum!("ki,ka->ia", &f_oo, t1);
+            r1 -= &ki;
+        }
+        {
+            // 2 Fov_kc t2[ki,ca] -> 'kc,kica->ia'; - Fov_kc t2[ik,ca] -> 'kc,ikca->ia'.
+            // t2[k,i,c,a] at [k,c,i,a] is `t2_0213`; t2[i,k,c,a] there is `t2_1203`.
+            let a1: ArrayD<f64> = einsum!("kc,kcia->ia", &fov, &*t2_0213.get());
+            let a2: ArrayD<f64> = einsum!("kc,kcia->ia", &fov, &*t2_1203.get());
+            r1 = r1 + &(2.0 * &a1) - &a2;
+            // + Fov_kc t1_ic t1_ka = sum_k ( sum_c Fov_kc t1_ic ) t1_ka.
+            let pki: ArrayD<f64> = einsum!("kc,ic->ki", &fov, t1);
+            let z: ArrayD<f64> = einsum!("ki,ka->ia", &pki, t1);
+            r1 += &z;
+        }
+        r1 = self.add_singles_rings(r1, t1);
+        // The four ovvv terms: [2 (kd|ac) - (kc|ad)] (t2[ik,cd] + t1_ic t1_kd).
+        r1 += &perm(&ovvv_r1, &[1, 0]);
+        {
+            r1 = self.add_ovoo_doubles(r1, (&t2_1302, &t2_0312));
+            // - 2 (lc|ki) t1_lc t1_ka + (kc|li) t1_lc t1_ka
+            //   = sum_ki? : sum_lc (lc|ki) t1_lc = X[k,i]; then sum_k X[k,i] t1_ka.
+            let x1: ArrayD<f64> = einsum!("lcki,lc->ki", ovoo, t1); // [k,i]
+            let z1: ArrayD<f64> = einsum!("ki,ka->ia", &x1, t1);
+            // 'kcli,lc->': contract l,c; free k, i. (kc|li) at [k,i,c,l].
+            let x2: ArrayD<f64> = einsum!("kicl,lc->ki", &*ovoo_kicl, t1);
+            let z2: ArrayD<f64> = einsum!("ki,ka->ia", &x2, t1);
+            r1 = r1 - &(2.0 * &z1) + &z2;
+        }
+        drop(ovoo_kicl);
+
+        phases.stop(tok);
+
+        // ================= W intermediates for T2 (Eqs. 42-45) ==================
+        let tok = phases.begin("iter: Woooo");
+        // cc_Woooo (Wklij) = (lc|ki) t1_jc + (kc|lj) t1_ic + (kc|ld) t2[ij,cd]
+        //                    + (kc|ld) t1_ic t1_jd + (ki|lj)   [oooo transposed]
+        let woooo: ArrayD<f64> = {
+            // (lc|ki) at [l,k,i,c] and (kc|lj) at [k,l,j,c] are `ovoo_0231`.
+            let ovoo_g = lay.ovoo_0231.get();
+            // (lc|ki) t1_jc: left-free (l,k,i)->'lkij'; permute [l,k,i,j]->[k,l,i,j].
+            let e1: ArrayD<f64> = einsum!("lkic,jc->lkij", &*ovoo_g, t1);
+            // (kc|lj) t1_ic: left-free (k,l,j)->'klji'; permute [k,l,j,i]->[k,l,i,j].
+            let e2: ArrayD<f64> = einsum!("kljc,ic->klji", &*ovoo_g, t1);
+            // (kc|ld) t2[ij,cd] and (kc|ld) t1_ic t1_jd: (kc|ld) at [k,l,c,d]
+            // is `ovov_0213`.
+            let ov_klcd = lay.ovov_0213.get();
+            let a3: ArrayD<f64> = einsum!("klcd,ijcd->klij", &*ov_klcd, t2);
+            let a4: ArrayD<f64> = einsum!("klcd,ijcd->klij", &*ov_klcd, tau1);
+            // (ki|lj) = oooo.transpose(0,2,1,3): oooo=(ij|kl) so [k,l,i,j] = oooo[k,i,l,j]
+            combine4(
+                &[
+                    PermSrc::new(&e1, [1, 0, 2, 3]),
+                    PermSrc::new(&e2, [0, 1, 3, 2]),
+                    PermSrc::id(&a3),
+                    PermSrc::id(&a4),
+                    PermSrc::new(oooo, [0, 2, 1, 3]),
+                ],
+                |v| (((v[0] + v[1]) + v[2]) + v[3]) + v[4],
+            )
+        };
+        phases.stop(tok);
+
+        // cc_Wvvvv is not formed: the ladder distributes it (`dense_ladder`).
+        let tok = phases.begin("iter: Wvoov");
+
+        // cc_Wvoov (Wakic):
+        //   (kc|ad) t1_id - (kc|li) t1_la + (ac|ki)[ovvo transp]
+        //   - 0.5 (ld|kc) t2[il,da] - 0.5 (lc|kd) t2[il,ad]
+        //   - (ld|kc) t1_id t1_la + (ld|kc) t2[il,ad]
+        // Assembled straight into [a,i,k,c] (`AIKC` of the [a,k,i,c] order),
+        // the layout both ring GEMMs read it in.
+        let wvoov: ArrayD<f64> = {
+            // (kc|ad) t1_id is the sweep's `ovvv_voov` at [a,k,c,i]; to
+            // (a,k,i,c) by [0,1,3,2].
+            // -(kc|li) t1_la: (kc|li) at [k,c,i,l] is `ovoo_0132`; 'kcia' by [3,0,2,1].
+            let a2: ArrayD<f64> = einsum!("kcil,la->kcia", &*lay.ovoo_0132.get(), t1);
+            // -0.5 (ld|kc) t2[il,da]: t2[i,l,d,a] at [l,d,i,a] is `t2_1203`; 'kcia'.
+            let a4: ArrayD<f64> = einsum!("ldkc,ldia->kcia", ovov, &*t2_1203.get());
+            // -0.5 (lc|kd) t2[il,ad]: (lc|kd) at [c,k,l,d] is `ovov_1203`, t2[i,l,a,d]
+            // at [l,d,i,a] is `t2_1302`; 'ckia' by [3,1,2,0].
+            let ov_ckld = lay.ovov_1203.get();
+            let a5: ArrayD<f64> = einsum!("ckld,ldia->ckia", &*ov_ckld, &*t2_1302.get());
+            drop(ov_ckld);
+            // -(ld|kc) t1_id t1_la: tau1[i,l,d,a] at [l,d,i,a] is `tau1_1203`.
+            let a6: ArrayD<f64> = einsum!("ldkc,ldia->kcia", ovov, &*tau1_1203.get());
+            // +(ld|kc) t2[il,ad]: t2[i,l,a,d] at [l,d,i,a] is `t2_1302`.
+            let a7: ArrayD<f64> = einsum!("ldkc,ldia->kcia", ovov, &*t2_1302.get());
+            // (ac|ki) = ovvo[k,c,a,i] by [2,0,3,1].
+            let kcia = compose([3, 0, 2, 1], AIKC);
+            combine4(
+                &[
+                    PermSrc::new(&ovvv_voov, compose([0, 1, 3, 2], AIKC)),
+                    PermSrc::new(&a2, kcia),
+                    PermSrc::new(ovvo, compose([2, 0, 3, 1], AIKC)),
+                    PermSrc::new(&a4, kcia),
+                    PermSrc::new(&a5, compose([3, 1, 2, 0], AIKC)),
+                    PermSrc::new(&a6, kcia),
+                    PermSrc::new(&a7, kcia),
+                ],
+                |v| (((((v[0] - v[1]) + v[2]) - 0.5 * v[3]) - 0.5 * v[4]) - v[5]) + v[6],
+            )
+        };
+        phases.stop(tok);
+        let tok = phases.begin("iter: Wvovo");
+
+        // cc_Wvovo (Wakci):
+        //   (kd|ac) t1_id - (lc|ki) t1_la + (ki|ac)[oovv transp]
+        //   - 0.5 (lc|kd) t2[il,da] - (lc|kd) t1_id t1_la
+        // Assembled straight into [a,i,k,c] (`AICK... ` the [0,3,1,2] gather of
+        // [a,k,c,i]), the layout both ring GEMMs read it in.
+        let wvovo: ArrayD<f64> = {
+            // (kd|ac) t1_id is the sweep's `ovvv_vovo`, already at [a,k,c,i].
+            // -(lc|ki) t1_la: left-free (c,k,i)->'ckia'; to (a,k,c,i) by [3,1,0,2].
+            let a2: ArrayD<f64> = einsum!("lcki,la->ckia", ovoo, t1);
+            // -0.5 (lc|kd) t2[il,da]: (lc|kd) at [c,k,l,d] is `ovov_1203`,
+            // t2[i,l,d,a] at [l,d,i,a] is `t2_1203`.
+            let ov_ckld = lay.ovov_1203.get();
+            let a4: ArrayD<f64> = einsum!("ckld,ldia->ckia", &*ov_ckld, &*t2_1203.get());
+            // -(lc|kd) t1_id t1_la: tau1[i,l,d,a] at [l,d,i,a] is `tau1_1203`.
+            let a5: ArrayD<f64> = einsum!("ckld,ldia->ckia", &*ov_ckld, &*tau1_1203.get());
+            // (ki|ac) = oovv[k,i,a,c] by [2,0,3,1].
+            let ckia = compose([3, 1, 0, 2], AKCI_TO_AIKC);
+            combine4(
+                &[
+                    PermSrc::new(&ovvv_vovo, AKCI_TO_AIKC),
+                    PermSrc::new(&a2, ckia),
+                    PermSrc::new(oovv, compose([2, 0, 3, 1], AKCI_TO_AIKC)),
+                    PermSrc::new(&a4, ckia),
+                    PermSrc::new(&a5, ckia),
+                ],
+                |v| (((v[0] - v[1]) + v[2]) - 0.5 * v[3]) - v[4],
+            )
+        };
+        drop((tau1_1203, ovvv_vovo));
+        phases.stop(tok);
+
+        // ======================= T2 equation (Eq. 36) ==========================
+        // r2 is assembled by in-place fused passes, each evaluating the same
+        // terms in the same order as the PySCF-shaped chain it replaces:
+        //   r2 = tmpA + tmpA^T - tmpB - tmpB^T + (ia|jb) + Woooo.tau + Wvvvv.tau
+        //        + tmpL + tmpL^T - tmpO - tmpO^T + ring terms,
+        // with X^T = X.transpose(1,0,3,2) (the `t_ijab` partner).
+        let tok = phases.begin("iter: T2 t1-driven + (ia|jb)");
+        // tmpA[a,b,i,j] = (ia|bc) t1_jc - (ki|bc) t1_ka t1_jc
+        //   PySCF: tmp2 = einsum('kibc,ka->abic', oovv, -t1)
+        //          tmp2 += ovvv.conj().transpose(1,3,0,2), then tmp2 . t1.
+        //   The first term is the sweep's `ovvv_voov` at [b,i,a,j]; the second
+        //   goes through (ki|bc) t1_jc, which has no nv^3 intermediate.
+        let tmp_a: ArrayD<f64> = {
+            let kibj: ArrayD<f64> = einsum!("kibc,jc->kibj", oovv, t1);
+            einsum!("kibj,ka->ibja", &kibj, t1)
+        };
+        // tmp2b[a,k,i,j] = (kc|ai) t1_jc + ovoo.transpose(1,3,0,2)
+        //   PySCF: tmp2 = einsum('kcai,jc->akij', ovvo, t1); tmp2 += ovoo.transpose(1,3,0,2)
+        //   einsum('kcai,jc->kaij') (`ovvo_0231` holds (kc|ai) at [k,a,i,c])
+        //   then perm [1,0,2,3] gives (a,k,i,j); assembled straight into the
+        //   [a,i,j,k] order the next GEMM reads it in.
+        let tmp_b: ArrayD<f64> = {
+            let e: ArrayD<f64> = einsum!("kaic,jc->kaij", &*lay.ovvo_0231.get(), t1);
+            const AKIJ_TO_AIJK: [usize; 4] = [0, 2, 3, 1];
+            let tmp2 = combine4(
+                &[
+                    PermSrc::new(&e, compose([1, 0, 2, 3], AKIJ_TO_AIJK)),
+                    PermSrc::new(ovoo, compose([1, 3, 0, 2], AKIJ_TO_AIJK)),
+                ],
+                |v| v[0] + v[1],
+            );
+            drop(e);
+            // tmp[i,j,a,b] = einsum('akij,kb->aijb') then perm [1,2,0,3].
+            einsum!("aijk,kb->aijb", &tmp2, t1)
+        };
+        // r2 = tmpA + tmpA^T - tmpB - tmpB^T + ovov.transpose(0,2,1,3).
+        // Axis orders that present each piece at [i,j,a,b].
+        const A_OVVV: [usize; 4] = [1, 3, 2, 0];
+        const A_OOVV: [usize; 4] = [0, 2, 3, 1];
+        const B: [usize; 4] = [1, 2, 0, 3];
+        let ov_ijab = lay.ovov_0213.get();
+        let mut r2 = combine4(
+            &[
+                PermSrc::new(&ovvv_voov, A_OVVV),
+                PermSrc::new(&tmp_a, A_OOVV),
+                PermSrc::new(&ovvv_voov, compose(A_OVVV, T_IJAB)),
+                PermSrc::new(&tmp_a, compose(A_OOVV, T_IJAB)),
+                PermSrc::new(&tmp_b, B),
+                PermSrc::new(&tmp_b, compose(B, T_IJAB)),
+                PermSrc::id(&ov_ijab),
+            ],
+            |v| ((((v[0] - v[1]) + (v[2] - v[3])) - v[4]) - v[5]) + v[6],
+        );
+        drop((tmp_a, tmp_b, ov_ijab, ovvv_voov));
+        phases.stop(tok);
+        {
+            // + einsum('klij,klab->ijab', Woooo, tau): legal.
+            let tok = phases.begin("iter: T2 hh ladder (Woooo)");
+            add_hole_ladder(&woooo, tau, &mut r2)?;
+            phases.stop(tok);
+            // + einsum('abcd,ijcd->ijab', Wvvvv, tau): the pp ladder.
+            let tok = phases.begin("iter: T2 pp ladder");
+            add_ladder(self.ladder, self.b_vv, Some((&ovvv_y, t1)), tau, &mut r2)?;
+            phases.stop(tok);
+        }
+        let tok = phases.begin("iter: T2 Lvv/Loo terms");
+        {
+            // tmpL = einsum('ac,ijcb->ijab', Lvv, t2): legal='aijb', perm [1,2,0,3];
+            // tmpO = einsum('ki,kjab->ijab', Loo, t2): legal.
+            let el: ArrayD<f64> = einsum!("ac,ijcb->aijb", &lvv, t2);
+            let eo: ArrayD<f64> = einsum!("ki,kjab->ijab", &loo, t2);
+            combine4_into(
+                &mut r2,
+                &[
+                    PermSrc::new(&el, [1, 2, 0, 3]),
+                    PermSrc::new(&el, compose([1, 2, 0, 3], T_IJAB)),
+                    PermSrc::id(&eo),
+                    PermSrc::new(&eo, T_IJAB),
+                ],
+                |r, v| (((r + v[0]) + v[1]) - v[2]) - v[3],
+            );
+        }
+        phases.stop(tok);
+        let tok = phases.begin("iter: T2 ring terms (Wvoov/Wvovo)");
+        add_rings((&wvoov, &wvovo), (&t2_0213, &t2_0312), &mut r2);
+        drop(t2_0213);
+        drop((t2_1203, t2_1302, t2_0312, wvoov, wvovo, woooo));
+        phases.stop(tok);
+        Ok((r1, r2))
+    }
+}
+
+/// Add `P{2 W1_aikc t_kjcb - W2_aikc t_kjcb - W1_aikc t_kjbc - W2_bikc t_kjac}` to
+/// `r2`, `w` at `[a,i,k,c]` and `P` the sum with `(ia) <-> (jb)`.
+fn add_rings(
+    (wvoov, wvovo): (&ArrayD<f64>, &ArrayD<f64>),
+    (t2_0213, t2_0312): (&Gathered<'_>, &Gathered<'_>),
+    r2: &mut ArrayD<f64>,
+) {
+    {
+        // tmp = 2 einsum('akic,kjcb->ijab') - einsum('akci,kjcb->ijab'); both
+        // legal='aijb', perm [1,2,0,3]. Wvoov/Wvovo are held at [a,i,k,c];
+        // t2[k,j,c,b] at [k,c,j,b] is `t2_0213`.
+        let t2g = t2_0213.get();
+        let e1: ArrayD<f64> = einsum!("aikc,kcjb->aijb", wvoov, &*t2g);
+        let e2: ArrayD<f64> = einsum!("aikc,kcjb->aijb", wvovo, &*t2g);
+        drop(t2g);
+        const P: [usize; 4] = [1, 2, 0, 3];
+        combine4_into(
+            r2,
+            &[
+                PermSrc::new(&e1, P),
+                PermSrc::new(&e2, P),
+                PermSrc::new(&e1, compose(P, T_IJAB)),
+                PermSrc::new(&e2, compose(P, T_IJAB)),
+            ],
+            |r, v| (r + (2.0 * v[0] - v[1])) + (2.0 * v[2] - v[3]),
+        );
+    }
+    {
+        // tmp = einsum('akic,kjbc->ijab'): legal='aijb', perm [1,2,0,3];
+        // tmp = einsum('bkci,kjac->ijab'): legal='bija', perm [1,2,3,0].
+        // t2[k,j,b,c] at [k,c,j,b] (and t2[k,j,a,c] at [k,c,j,a]) is `t2_0312`.
+        let t2g = t2_0312.get();
+        let e3: ArrayD<f64> = einsum!("aikc,kcjb->aijb", wvoov, &*t2g);
+        let e4: ArrayD<f64> = einsum!("bikc,kcja->bija", wvovo, &*t2g);
+        drop(t2g);
+        const P3: [usize; 4] = [1, 2, 0, 3];
+        const P4: [usize; 4] = [1, 2, 3, 0];
+        combine4_into(
+            r2,
+            &[
+                PermSrc::new(&e3, P3),
+                PermSrc::new(&e3, compose(P3, T_IJAB)),
+                PermSrc::new(&e4, P4),
+                PermSrc::new(&e4, compose(P4, T_IJAB)),
+            ],
+            |r, v| (((r - v[0]) - v[1]) - v[2]) - v[3],
+        );
+    }
+}
+
+/// The solver of [`ccsd_closed_shell`], [`lccsd_closed_shell`] and
+/// [`crate::ccd::ccd`]; also returns the iteration count.
 pub(crate) fn solve(
     (mol, obs, dfbs, op): (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
     rhf: &ScfResult,
     cfg: &CcConfig,
     kernel: LadderKernel,
-    singles: Singles,
+    equations: Equations,
 ) -> Result<(CcResult, usize), FerricError> {
     ferric_scf::occupations::check_perturbative_reference(
         mol,
@@ -1255,8 +1804,7 @@ pub(crate) fn solve(
     }
 
     // FERRIC_TIMING phase table (inert otherwise); reports on every exit.
-    let mut phases =
-        ferric_core::timing::PhaseAccumulator::new().report_on_drop("closed-shell CCSD");
+    let mut phases = PhaseAccumulator::new().report_on_drop("closed-shell CCSD");
 
     // V^{-1/2} metric and AO 3-center integrals, then dressed RI MO blocks.
     let tok = phases.begin("setup: metric + AO 3-index");
@@ -1313,7 +1861,17 @@ pub(crate) fn solve(
     // reads them in place. Same values to the same dgemm calls: bit-identical.
     let tok = phases.begin("setup: hoisted operand layouts");
     let hoist = commit_hoist(&plan, shape);
-    let lay = IntLayouts::new(&ovov, &ovvo, &oovv, &ovoo, &hoist);
+    let blocks = Blocks {
+        lay: IntLayouts::new(&ovov, &ovvo, &oovv, &ovoo, &hoist),
+        oooo: &oooo,
+        ovov: &ovov,
+        oovv: &oovv,
+        ovvo: &ovvo,
+        ovoo: &ovoo,
+        ladder: &ladder,
+        b_vv: &b_vv,
+    };
+    let lay = &blocks.lay;
     phases.stop(tok);
 
     // Stage-seam RSS safety net. Everything the plan above declared as resident
@@ -1354,34 +1912,18 @@ pub(crate) fn solve(
     let mut t2: ArrayD<f64> = &*lay.ovov_0213.get() / &dijab;
     // tau1[i,j,a,b] = t1_ia t1_jb and tau = t2 + tau1, for the CURRENT
     // amplitudes. Built once per iteration (at the energy, for the next pass).
-    let mut tau1 = tau_t1t1(&t1);
-    let mut tau = combine4(&[PermSrc::id(&t2), PermSrc::id(&tau1)], |v| v[0] + v[1]);
+    let (mut tau1, mut tau) = equations.products(&t1, &t2);
 
     let mut diis = ferric_solve::diis::Diis::with_tier(shape.diis_subspace.max(1), diis_tier);
     let mut e_old = 0.0;
     phases.stop(tok);
 
     for iter in 0..cfg.max_iter {
-        // Every ovvv contraction of this pass, from one sweep over the store.
-        let tok = phases.begin("iter: ovvv sweep");
-        let from_ovvv = crate::ovvv_store::sweep(&mut ovvv, &t1, &tau)?;
-        let lvv_ovvv = from_ovvv.lvv();
-        let crate::ovvv_store::OvvvTerms {
-            voov: ovvv_voov,
-            vovo: ovvv_vovo,
-            y: ovvv_y,
-            r1: ovvv_r1,
-        } = from_ovvv;
-        phases.stop(tok);
-        let tok = phases.begin("iter: F + L intermediates");
-        // Amplitude layouts several GEMMs of this pass read (each is exactly
-        // the gather `einsum!` would make for them): shared, not re-gathered.
-        let t2_0213 = Gathered::new(&t2, [0, 2, 1, 3], hoist.pairs);
-        let t2_1203 = Gathered::new(&t2, [1, 2, 0, 3], hoist.pairs);
-        let t2_1302 = Gathered::new(&t2, [1, 3, 0, 2], hoist.pairs);
-        let t2_0312 = Gathered::new(&t2, [0, 3, 1, 2], hoist.pairs);
-        let tau1_1203 = Gathered::new(&tau1, [1, 2, 0, 3], hoist.pairs);
-
+        let amplitudes = (&t1, &t2);
+        let (mut r1, r2) = match equations {
+            Equations::Lccsd => blocks.linear_residual(&mut ovvv, amplitudes, &mut phases)?,
+            _ => blocks.residual(&mut ovvv, amplitudes, (&tau1, &tau), &mut phases)?,
+        };
         // Second stage seam: the amplitude working set and the per-iteration
         // `nv⁴` W intermediates are the largest thing this method builds, and
         // they are rebuilt identically every pass. Checked once, on the first
@@ -1396,352 +1938,11 @@ pub(crate) fn solve(
             );
         }
 
-        // ============ F intermediates (Eqs. 37-39, fock terms zero) ============
-        // Foo (Fki): Fki = 2 (kc|ld) t2[il,cd] - (kd|lc) t2[il,cd]
-        //                 + 2 (kc|ld) t1_ic t1_ld - (kd|lc) t1_ic t1_ld
-        // (kc|ld)=ovov[k,c,l,d] (plain ovov as 'kcld'); (kd|lc)=ovov[k,d,l,c] (plain
-        // ovov as 'kdlc' — the raw block already holds (pq|rs) at [p,q,r,s], so NO
-        // permutation: relabeling suffices, permuting first would double-count).
-        // tau1[i,l,c,d] = t1_ic t1_ld is `tau1`.
-        let f_oo: ArrayD<f64> = {
-            let a1: ArrayD<f64> = einsum!("kcld,ilcd->ki", &ovov, &t2);
-            let a2: ArrayD<f64> = einsum!("kdlc,ilcd->ki", &ovov, &t2);
-            let a3: ArrayD<f64> = einsum!("kcld,ilcd->ki", &ovov, &tau1);
-            let a4: ArrayD<f64> = einsum!("kdlc,ilcd->ki", &ovov, &tau1);
-            &(2.0 * &a1) - &a2 + &(2.0 * &a3) - &a4
-        };
-        // Fvv (Fac): -2 (kc|ld) t2[kl,ad] + (kd|lc) t2[kl,ad]
-        //            -2 (kc|ld) t1_ka t1_ld + (kd|lc) t1_ka t1_ld
-        // left-free of 'kcld,klad' is (c,a)->'ca'; permute to (a,c).
-        // `ovov_1023` holds (kc|ld) at [c,k,l,d].
-        let fvv: ArrayD<f64> = {
-            let ov_ckld = lay.ovov_1023.get();
-            let a1: ArrayD<f64> = perm(&einsum!("ckld,klad->ca", &*ov_ckld, &t2), &[1, 0]);
-            let a2: ArrayD<f64> = perm(&einsum!("kdlc,klad->ca", &ovov, &t2), &[1, 0]);
-            let a3: ArrayD<f64> = perm(&einsum!("ckld,klad->ca", &*ov_ckld, &tau1), &[1, 0]);
-            let a4: ArrayD<f64> = perm(&einsum!("kdlc,klad->ca", &ovov, &tau1), &[1, 0]);
-            &(-2.0 * &a1) + &a2 - &(2.0 * &a3) + &a4
-        };
-        // Fov (Fkc): 2 (kc|ld) t1_ld - (kd|lc) t1_ld; `ovov_0312` holds
-        // (kd|lc) at [k,c,d,l].
-        let fov: ArrayD<f64> = {
-            let a1: ArrayD<f64> = einsum!("kcld,ld->kc", &ovov, &t1);
-            let a2: ArrayD<f64> = einsum!("kcdl,ld->kc", &*lay.ovov_0312.get(), &t1);
-            &(2.0 * &a1) - &a2
-        };
-
-        // ============ L intermediates (Eqs. 40-41; fov=0 so no fov piece) ======
-        // Loo (Lki) = Foo + 2 (lc|ki) t1_lc - (kc|li) t1_lc
-        //   (lc|ki)=ovoo[l,c,k,i]; (kc|li)=ovoo[k,c,l,i], held at [k,i,c,l]
-        //   by `ovoo_0312`.
-        let ovoo_kicl = lay.ovoo_0312.get();
-        let loo: ArrayD<f64> = {
-            let a1: ArrayD<f64> = einsum!("lcki,lc->ki", &ovoo, &t1);
-            let a2: ArrayD<f64> = einsum!("kicl,lc->ki", &*ovoo_kicl, &t1);
-            &f_oo + &(2.0 * &a1) - &a2
-        };
-        // Lvv (Lac) = Fvv + 2 (kd|ac) t1_kd - (kc|ad) t1_kd
-        let lvv: ArrayD<f64> = &fvv + &lvv_ovvv;
-        // NO orbital-energy diagonal shift. PySCF's cc_Foo/cc_Fvv/Loo/Lvv ADD the
-        // bare Fock (foo/fvv) then SUBTRACT mo_e_o/mo_e_v; for canonical RHF the
-        // Fock diagonal IS the orbital energies, so the two exactly cancel. We
-        // never add the Fock (fov=foo=fvv=0 here), so we must not subtract mo_e
-        // either — the orbital-energy dependence lives entirely in the amplitude
-        // denominators dia/dijab. (Subtracting mo_e here double-counts it and
-        // makes the iteration diverge; verified against PySCF at the MP2 guess.)
-        phases.stop(tok);
-        let tok = phases.begin("iter: T1 residual");
-
-        // ================= T1 equation (Eq. 35; fov=0) ==================
-        // t1new = Fvv_ac t1_ic - Foo_ki t1_ka
-        //       + 2 Fov_kc t2[ki,ca] - Fov_kc t2[ik,ca] + Fov_kc t1_ic t1_ka
-        //       + 2 (kc|ai) t1_kc - (ki|ac) t1_kc            [ovvo, oovv]
-        //       + 2 (kd|ac) t2[ik,cd] - (kc|ad) t2[ik,cd]    [ovvv]
-        //       + 2 (kd|ac) t1_kd t1_ic - (kc|ad) t1_kd t1_ic
-        //       - 2 (lc|ki) t2[kl,ac] + (kc|li) t2[kl,ac]    [ovoo]
-        //       - 2 (lc|ki) t1_lc t1_ka + (kc|li) t1_lc t1_ka
-        let mut r1: ArrayD<f64> = perm(&einsum!("ac,ic->ai", &fvv, &t1), &[1, 0]);
-        {
-            let ki: ArrayD<f64> = einsum!("ki,ka->ia", &f_oo, &t1);
-            r1 -= &ki;
-        }
-        {
-            // 2 Fov_kc t2[ki,ca] -> 'kc,kica->ia'; - Fov_kc t2[ik,ca] -> 'kc,ikca->ia'.
-            // t2[k,i,c,a] at [k,c,i,a] is `t2_0213`; t2[i,k,c,a] there is `t2_1203`.
-            let a1: ArrayD<f64> = einsum!("kc,kcia->ia", &fov, &*t2_0213.get());
-            let a2: ArrayD<f64> = einsum!("kc,kcia->ia", &fov, &*t2_1203.get());
-            r1 = r1 + &(2.0 * &a1) - &a2;
-            // + Fov_kc t1_ic t1_ka = sum_k ( sum_c Fov_kc t1_ic ) t1_ka.
-            let pki: ArrayD<f64> = einsum!("kc,ic->ki", &fov, &t1);
-            let z: ArrayD<f64> = einsum!("ki,ka->ia", &pki, &t1);
-            r1 += &z;
-        }
-        {
-            // 2 (kc|ai) t1_kc - (ki|ac) t1_kc : ovvo=(kc|ai)='kcai';
-            // (ki|ac) = oovv[k,i,a,c], held at [i,a,k,c] by `oovv_1203`.
-            let a1: ArrayD<f64> = perm(&einsum!("kcai,kc->ai", &ovvo, &t1), &[1, 0]);
-            let a2: ArrayD<f64> = einsum!("iakc,kc->ia", &*lay.oovv_1203.get(), &t1);
-            r1 = r1 + &(2.0 * &a1) - &a2;
-        }
-        // The four ovvv terms: [2 (kd|ac) - (kc|ad)] (t2[ik,cd] + t1_ic t1_kd).
-        r1 += &perm(&ovvv_r1, &[1, 0]);
-        {
-            // - 2 (lc|ki) t2[kl,ac] + (kc|li) t2[kl,ac]: t2[k,l,a,c] at
-            // [l,c,k,a] is `t2_1302`, at [k,c,l,a] is `t2_0312`.
-            let a1: ArrayD<f64> = einsum!("lcki,lcka->ia", &ovoo, &*t2_1302.get());
-            let a2: ArrayD<f64> = einsum!("kcli,kcla->ia", &ovoo, &*t2_0312.get());
-            r1 = r1 - &(2.0 * &a1) + &a2;
-            // - 2 (lc|ki) t1_lc t1_ka + (kc|li) t1_lc t1_ka
-            //   = sum_ki? : sum_lc (lc|ki) t1_lc = X[k,i]; then sum_k X[k,i] t1_ka.
-            let x1: ArrayD<f64> = einsum!("lcki,lc->ki", &ovoo, &t1); // [k,i]
-            let z1: ArrayD<f64> = einsum!("ki,ka->ia", &x1, &t1);
-            // 'kcli,lc->': contract l,c; free k, i. (kc|li) at [k,i,c,l].
-            let x2: ArrayD<f64> = einsum!("kicl,lc->ki", &*ovoo_kicl, &t1);
-            let z2: ArrayD<f64> = einsum!("ki,ka->ia", &x2, &t1);
-            r1 = r1 - &(2.0 * &z1) + &z2;
-        }
-        drop(ovoo_kicl);
-
-        phases.stop(tok);
-
-        // ================= W intermediates for T2 (Eqs. 42-45) ==================
-        let tok = phases.begin("iter: Woooo");
-        // cc_Woooo (Wklij) = (lc|ki) t1_jc + (kc|lj) t1_ic + (kc|ld) t2[ij,cd]
-        //                    + (kc|ld) t1_ic t1_jd + (ki|lj)   [oooo transposed]
-        let woooo: ArrayD<f64> = {
-            // (lc|ki) at [l,k,i,c] and (kc|lj) at [k,l,j,c] are `ovoo_0231`.
-            let ovoo_g = lay.ovoo_0231.get();
-            // (lc|ki) t1_jc: left-free (l,k,i)->'lkij'; permute [l,k,i,j]->[k,l,i,j].
-            let e1: ArrayD<f64> = einsum!("lkic,jc->lkij", &*ovoo_g, &t1);
-            // (kc|lj) t1_ic: left-free (k,l,j)->'klji'; permute [k,l,j,i]->[k,l,i,j].
-            let e2: ArrayD<f64> = einsum!("kljc,ic->klji", &*ovoo_g, &t1);
-            // (kc|ld) t2[ij,cd] and (kc|ld) t1_ic t1_jd: (kc|ld) at [k,l,c,d]
-            // is `ovov_0213`.
-            let ov_klcd = lay.ovov_0213.get();
-            let a3: ArrayD<f64> = einsum!("klcd,ijcd->klij", &*ov_klcd, &t2);
-            let a4: ArrayD<f64> = einsum!("klcd,ijcd->klij", &*ov_klcd, &tau1);
-            // (ki|lj) = oooo.transpose(0,2,1,3): oooo=(ij|kl) so [k,l,i,j] = oooo[k,i,l,j]
-            combine4(
-                &[
-                    PermSrc::new(&e1, [1, 0, 2, 3]),
-                    PermSrc::new(&e2, [0, 1, 3, 2]),
-                    PermSrc::id(&a3),
-                    PermSrc::id(&a4),
-                    PermSrc::new(&oooo, [0, 2, 1, 3]),
-                ],
-                |v| (((v[0] + v[1]) + v[2]) + v[3]) + v[4],
-            )
-        };
-        phases.stop(tok);
-
-        // cc_Wvvvv is not formed: the ladder distributes it (`dense_ladder`).
-        let tok = phases.begin("iter: Wvoov");
-
-        // cc_Wvoov (Wakic):
-        //   (kc|ad) t1_id - (kc|li) t1_la + (ac|ki)[ovvo transp]
-        //   - 0.5 (ld|kc) t2[il,da] - 0.5 (lc|kd) t2[il,ad]
-        //   - (ld|kc) t1_id t1_la + (ld|kc) t2[il,ad]
-        // Assembled straight into [a,i,k,c] (`AIKC` of the [a,k,i,c] order),
-        // the layout both ring GEMMs read it in.
-        let wvoov: ArrayD<f64> = {
-            // (kc|ad) t1_id is the sweep's `ovvv_voov` at [a,k,c,i]; to
-            // (a,k,i,c) by [0,1,3,2].
-            // -(kc|li) t1_la: (kc|li) at [k,c,i,l] is `ovoo_0132`; 'kcia' by [3,0,2,1].
-            let a2: ArrayD<f64> = einsum!("kcil,la->kcia", &*lay.ovoo_0132.get(), &t1);
-            // -0.5 (ld|kc) t2[il,da]: t2[i,l,d,a] at [l,d,i,a] is `t2_1203`; 'kcia'.
-            let a4: ArrayD<f64> = einsum!("ldkc,ldia->kcia", &ovov, &*t2_1203.get());
-            // -0.5 (lc|kd) t2[il,ad]: (lc|kd) at [c,k,l,d] is `ovov_1203`, t2[i,l,a,d]
-            // at [l,d,i,a] is `t2_1302`; 'ckia' by [3,1,2,0].
-            let ov_ckld = lay.ovov_1203.get();
-            let a5: ArrayD<f64> = einsum!("ckld,ldia->ckia", &*ov_ckld, &*t2_1302.get());
-            drop(ov_ckld);
-            // -(ld|kc) t1_id t1_la: tau1[i,l,d,a] at [l,d,i,a] is `tau1_1203`.
-            let a6: ArrayD<f64> = einsum!("ldkc,ldia->kcia", &ovov, &*tau1_1203.get());
-            // +(ld|kc) t2[il,ad]: t2[i,l,a,d] at [l,d,i,a] is `t2_1302`.
-            let a7: ArrayD<f64> = einsum!("ldkc,ldia->kcia", &ovov, &*t2_1302.get());
-            // (ac|ki) = ovvo[k,c,a,i] by [2,0,3,1].
-            let kcia = compose([3, 0, 2, 1], AIKC);
-            combine4(
-                &[
-                    PermSrc::new(&ovvv_voov, compose([0, 1, 3, 2], AIKC)),
-                    PermSrc::new(&a2, kcia),
-                    PermSrc::new(&ovvo, compose([2, 0, 3, 1], AIKC)),
-                    PermSrc::new(&a4, kcia),
-                    PermSrc::new(&a5, compose([3, 1, 2, 0], AIKC)),
-                    PermSrc::new(&a6, kcia),
-                    PermSrc::new(&a7, kcia),
-                ],
-                |v| (((((v[0] - v[1]) + v[2]) - 0.5 * v[3]) - 0.5 * v[4]) - v[5]) + v[6],
-            )
-        };
-        phases.stop(tok);
-        let tok = phases.begin("iter: Wvovo");
-
-        // cc_Wvovo (Wakci):
-        //   (kd|ac) t1_id - (lc|ki) t1_la + (ki|ac)[oovv transp]
-        //   - 0.5 (lc|kd) t2[il,da] - (lc|kd) t1_id t1_la
-        // Assembled straight into [a,i,k,c] (`AICK... ` the [0,3,1,2] gather of
-        // [a,k,c,i]), the layout both ring GEMMs read it in.
-        let wvovo: ArrayD<f64> = {
-            // (kd|ac) t1_id is the sweep's `ovvv_vovo`, already at [a,k,c,i].
-            // -(lc|ki) t1_la: left-free (c,k,i)->'ckia'; to (a,k,c,i) by [3,1,0,2].
-            let a2: ArrayD<f64> = einsum!("lcki,la->ckia", &ovoo, &t1);
-            // -0.5 (lc|kd) t2[il,da]: (lc|kd) at [c,k,l,d] is `ovov_1203`,
-            // t2[i,l,d,a] at [l,d,i,a] is `t2_1203`.
-            let ov_ckld = lay.ovov_1203.get();
-            let a4: ArrayD<f64> = einsum!("ckld,ldia->ckia", &*ov_ckld, &*t2_1203.get());
-            // -(lc|kd) t1_id t1_la: tau1[i,l,d,a] at [l,d,i,a] is `tau1_1203`.
-            let a5: ArrayD<f64> = einsum!("ckld,ldia->ckia", &*ov_ckld, &*tau1_1203.get());
-            // (ki|ac) = oovv[k,i,a,c] by [2,0,3,1].
-            let ckia = compose([3, 1, 0, 2], AKCI_TO_AIKC);
-            combine4(
-                &[
-                    PermSrc::new(&ovvv_vovo, AKCI_TO_AIKC),
-                    PermSrc::new(&a2, ckia),
-                    PermSrc::new(&oovv, compose([2, 0, 3, 1], AKCI_TO_AIKC)),
-                    PermSrc::new(&a4, ckia),
-                    PermSrc::new(&a5, ckia),
-                ],
-                |v| (((v[0] - v[1]) + v[2]) - 0.5 * v[3]) - v[4],
-            )
-        };
-        drop((tau1_1203, ovvv_vovo));
-        phases.stop(tok);
-
-        // ======================= T2 equation (Eq. 36) ==========================
-        // r2 is assembled by in-place fused passes, each evaluating the same
-        // terms in the same order as the PySCF-shaped chain it replaces:
-        //   r2 = tmpA + tmpA^T - tmpB - tmpB^T + (ia|jb) + Woooo.tau + Wvvvv.tau
-        //        + tmpL + tmpL^T - tmpO - tmpO^T + ring terms,
-        // with X^T = X.transpose(1,0,3,2) (the `t_ijab` partner).
-        let tok = phases.begin("iter: T2 t1-driven + (ia|jb)");
-        // tmpA[a,b,i,j] = (ia|bc) t1_jc - (ki|bc) t1_ka t1_jc
-        //   PySCF: tmp2 = einsum('kibc,ka->abic', oovv, -t1)
-        //          tmp2 += ovvv.conj().transpose(1,3,0,2), then tmp2 . t1.
-        //   The first term is the sweep's `ovvv_voov` at [b,i,a,j]; the second
-        //   goes through (ki|bc) t1_jc, which has no nv^3 intermediate.
-        let tmp_a: ArrayD<f64> = {
-            let kibj: ArrayD<f64> = einsum!("kibc,jc->kibj", &oovv, &t1);
-            einsum!("kibj,ka->ibja", &kibj, &t1)
-        };
-        // tmp2b[a,k,i,j] = (kc|ai) t1_jc + ovoo.transpose(1,3,0,2)
-        //   PySCF: tmp2 = einsum('kcai,jc->akij', ovvo, t1); tmp2 += ovoo.transpose(1,3,0,2)
-        //   einsum('kcai,jc->kaij') (`ovvo_0231` holds (kc|ai) at [k,a,i,c])
-        //   then perm [1,0,2,3] gives (a,k,i,j); assembled straight into the
-        //   [a,i,j,k] order the next GEMM reads it in.
-        let tmp_b: ArrayD<f64> = {
-            let e: ArrayD<f64> = einsum!("kaic,jc->kaij", &*lay.ovvo_0231.get(), &t1);
-            const AKIJ_TO_AIJK: [usize; 4] = [0, 2, 3, 1];
-            let tmp2 = combine4(
-                &[
-                    PermSrc::new(&e, compose([1, 0, 2, 3], AKIJ_TO_AIJK)),
-                    PermSrc::new(&ovoo, compose([1, 3, 0, 2], AKIJ_TO_AIJK)),
-                ],
-                |v| v[0] + v[1],
-            );
-            drop(e);
-            // tmp[i,j,a,b] = einsum('akij,kb->aijb') then perm [1,2,0,3].
-            einsum!("aijk,kb->aijb", &tmp2, &t1)
-        };
-        // r2 = tmpA + tmpA^T - tmpB - tmpB^T + ovov.transpose(0,2,1,3).
-        // Axis orders that present each piece at [i,j,a,b].
-        const A_OVVV: [usize; 4] = [1, 3, 2, 0];
-        const A_OOVV: [usize; 4] = [0, 2, 3, 1];
-        const B: [usize; 4] = [1, 2, 0, 3];
-        let ov_ijab = lay.ovov_0213.get();
-        let mut r2 = combine4(
-            &[
-                PermSrc::new(&ovvv_voov, A_OVVV),
-                PermSrc::new(&tmp_a, A_OOVV),
-                PermSrc::new(&ovvv_voov, compose(A_OVVV, T_IJAB)),
-                PermSrc::new(&tmp_a, compose(A_OOVV, T_IJAB)),
-                PermSrc::new(&tmp_b, B),
-                PermSrc::new(&tmp_b, compose(B, T_IJAB)),
-                PermSrc::id(&ov_ijab),
-            ],
-            |v| ((((v[0] - v[1]) + (v[2] - v[3])) - v[4]) - v[5]) + v[6],
-        );
-        drop((tmp_a, tmp_b, ov_ijab, ovvv_voov));
-        phases.stop(tok);
-        {
-            // + einsum('klij,klab->ijab', Woooo, tau): legal.
-            let tok = phases.begin("iter: T2 hh ladder (Woooo)");
-            add_hole_ladder(&woooo, &tau, &mut r2)?;
-            phases.stop(tok);
-            // + einsum('abcd,ijcd->ijab', Wvvvv, tau): the pp ladder.
-            let tok = phases.begin("iter: T2 pp ladder");
-            add_ladder(&ladder, &b_vv, &ovvv_y, (&t1, &tau), &mut r2)?;
-            phases.stop(tok);
-        }
-        let tok = phases.begin("iter: T2 Lvv/Loo terms");
-        {
-            // tmpL = einsum('ac,ijcb->ijab', Lvv, t2): legal='aijb', perm [1,2,0,3];
-            // tmpO = einsum('ki,kjab->ijab', Loo, t2): legal.
-            let el: ArrayD<f64> = einsum!("ac,ijcb->aijb", &lvv, &t2);
-            let eo: ArrayD<f64> = einsum!("ki,kjab->ijab", &loo, &t2);
-            combine4_into(
-                &mut r2,
-                &[
-                    PermSrc::new(&el, [1, 2, 0, 3]),
-                    PermSrc::new(&el, compose([1, 2, 0, 3], T_IJAB)),
-                    PermSrc::id(&eo),
-                    PermSrc::new(&eo, T_IJAB),
-                ],
-                |r, v| (((r + v[0]) + v[1]) - v[2]) - v[3],
-            );
-        }
-        phases.stop(tok);
-        let tok = phases.begin("iter: T2 ring terms (Wvoov/Wvovo)");
-        {
-            // tmp = 2 einsum('akic,kjcb->ijab') - einsum('akci,kjcb->ijab'); both
-            // legal='aijb', perm [1,2,0,3]. Wvoov/Wvovo are held at [a,i,k,c];
-            // t2[k,j,c,b] at [k,c,j,b] is `t2_0213`.
-            let t2g = t2_0213.get();
-            let e1: ArrayD<f64> = einsum!("aikc,kcjb->aijb", &wvoov, &*t2g);
-            let e2: ArrayD<f64> = einsum!("aikc,kcjb->aijb", &wvovo, &*t2g);
-            drop(t2g);
-            const P: [usize; 4] = [1, 2, 0, 3];
-            combine4_into(
-                &mut r2,
-                &[
-                    PermSrc::new(&e1, P),
-                    PermSrc::new(&e2, P),
-                    PermSrc::new(&e1, compose(P, T_IJAB)),
-                    PermSrc::new(&e2, compose(P, T_IJAB)),
-                ],
-                |r, v| (r + (2.0 * v[0] - v[1])) + (2.0 * v[2] - v[3]),
-            );
-        }
-        drop(t2_0213);
-        {
-            // tmp = einsum('akic,kjbc->ijab'): legal='aijb', perm [1,2,0,3];
-            // tmp = einsum('bkci,kjac->ijab'): legal='bija', perm [1,2,3,0].
-            // t2[k,j,b,c] at [k,c,j,b] (and t2[k,j,a,c] at [k,c,j,a]) is `t2_0312`.
-            let t2g = t2_0312.get();
-            let e3: ArrayD<f64> = einsum!("aikc,kcjb->aijb", &wvoov, &*t2g);
-            let e4: ArrayD<f64> = einsum!("bikc,kcja->bija", &wvovo, &*t2g);
-            drop(t2g);
-            const P3: [usize; 4] = [1, 2, 0, 3];
-            const P4: [usize; 4] = [1, 2, 3, 0];
-            combine4_into(
-                &mut r2,
-                &[
-                    PermSrc::new(&e3, P3),
-                    PermSrc::new(&e3, compose(P3, T_IJAB)),
-                    PermSrc::new(&e4, P4),
-                    PermSrc::new(&e4, compose(P4, T_IJAB)),
-                ],
-                |r, v| (((r - v[0]) - v[1]) - v[2]) - v[3],
-            );
-        }
-        drop((t2_1203, t2_1302, t2_0312, wvoov, wvovo, woooo));
-        phases.stop(tok);
-
         // --- amplitude update: t = r / D, then DIIS on the joint (t1,t2) ---
         // The DIIS error is the increment t_new - t (t is last pass's
         // extrapolated amplitude, which is what the history holds).
         let tok = phases.begin("iter: update + DIIS");
-        if singles == Singles::Zero {
+        if equations == Equations::Ccd {
             r1.fill(0.0);
         }
         (t1, t2) = diis_step_two(&mut diis, &r1, &dia, &t1, &r2, &dijab, &t2)?;
@@ -1750,8 +1951,7 @@ pub(crate) fn solve(
 
         // --- energy: 2 (ia|jb) tau[i,j,a,b] - (ib|ja) tau[i,j,a,b] (fov=0) ---
         let tok = phases.begin("iter: energy");
-        tau1 = tau_t1t1(&t1);
-        tau = combine4(&[PermSrc::id(&t2), PermSrc::id(&tau1)], |v| v[0] + v[1]);
+        (tau1, tau) = equations.products(&t1, &t2);
         // 2 einsum('ijab,iajb', tau, ovov): (ia|jb) at [i,j,a,b] is `ovov_0213`.
         let e_a: f64 = einsum!("ijab,ijab->", &tau, &*lay.ovov_0213.get());
         // - einsum('ijab,ibja', tau, ovov): (ib|ja) at [i,j,a,b] is `ovov_0231`.
@@ -1765,7 +1965,7 @@ pub(crate) fn solve(
             let t1_out = t1.into_dimensionality::<ndarray::Ix2>().unwrap();
             println!(
                 "closed-shell {} converged in {} iterations. E_corr = {:.10}",
-                singles.method(),
+                equations.method(),
                 iter,
                 e_corr
             );
@@ -1784,7 +1984,7 @@ pub(crate) fn solve(
 
     Err(FerricError::Convergence(format!(
         "closed-shell {} did not converge",
-        singles.method()
+        equations.method()
     )))
 }
 

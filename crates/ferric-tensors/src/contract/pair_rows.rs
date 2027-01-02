@@ -84,7 +84,8 @@ pub fn row_grid(na: usize, nk: usize) -> Grid {
     Grid::of_items(na, nk, MIN_FREE_EXTENT)
 }
 
-/// What [`sweep`] contracts `S[a][k][d][c]` with, all C-contiguous.
+/// What [`sweep`] contracts `S[a][k][d][c]` with, all C-contiguous. An operand
+/// with no rows (`i`, or `p` and `q`) skips its contraction.
 pub struct SweepOperands<'t> {
     /// `(i, c)`.
     pub last: &'t ArrayD<f64>,
@@ -116,6 +117,9 @@ fn rows_into(
     right: &ArrayD<f64>,
     out: &mut ArrayD<f64>,
 ) -> Result<(), FerricError> {
+    if out.is_empty() {
+        return Ok(());
+    }
     let w = left.shape()[0];
     let rows = out.slice_axis_mut(Axis(0), Slice::from(a0..a0 + w));
     einsum_dyn_into(spec, left.view(), right.view(), rows, 1.0, 0.0)

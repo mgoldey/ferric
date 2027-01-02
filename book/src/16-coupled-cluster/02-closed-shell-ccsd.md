@@ -1,6 +1,6 @@
 # Closed-shell CCSD and the particle-particle ladder {#closed-shell-ccsd}
 
-<!-- status: ready; registry: ccsd -->
+<!-- status: ready; registry: ccsd, lccsd -->
 
 In a closed-shell molecule every spatial orbital holds an α and a β
 electron, and the two spins are excited in mirror-image ways. The
@@ -195,6 +195,48 @@ checks a numpy transcription of the Rust loop, not the Rust loop itself;
 that the Rust evaluates the same expressions is shown by its comparison
 with the spin-orbital `ccsd` on the same integrals and with PySCF
 `cc.CCSD` (`tests/validation_cc.rs`).
+
+## Linearized CCSD {#closed-shell-lccsd}
+
+Linearized CCSD (LCCSD), also called CEPA(0), keeps the terms of
+(@eq:cc-rccsd-singles) and (@eq:cc-rccsd-doubles) of order 0 and 1 in the
+amplitudes. Every $F$ and $L$ is of first order and multiplies an amplitude, so
+all of them go. Of the $W$ only the bare integrals stay, and $\tau$ becomes
+$t_{ij}^{ab}$:
+
+$$
+\begin{aligned}
+r_i^a ={}& \textstyle\sum_{kc}\big[2(kc|ai) - (ki|ac)\big]t_k^c
+ + \sum_{kcd}\big[2(kd|ac) - (kc|ad)\big]t_{ik}^{cd}
+ - \sum_{klc}\big[2(lc|ki) - (kc|li)\big]t_{kl}^{ac}, \\
+r_{ij}^{ab} ={}& (ia|jb) + \textstyle\sum_{kl}(ki|lj)\,t_{kl}^{ab} + \sum_{cd}(ac|bd)\,t_{ij}^{cd}
+ + \mathcal P\Big\{\textstyle\sum_c(ia|cb)\,t_j^c - \sum_k(ia|jk)\,t_k^b \\
+ &+ \textstyle\sum_{kc}\big[2(kc|ai) - (ki|ac)\big]t_{kj}^{cb}
+ - \sum_{kc}(kc|ai)\,t_{kj}^{bc} - \sum_{kc}(ki|bc)\,t_{kj}^{ac}\Big\}, \\
+E_c ={}& \textstyle\sum_{ijab}\big[2(ia|jb) - (ib|ja)\big]t_{ij}^{ab} .
+\end{aligned} \label{eq:cc-rlccsd}
+$$
+
+The update, DIIS, the convergence test, the ladder routes and the stores are those
+of CCSD. The memory plan is CCSD's too. It counts the products of amplitudes, which
+LCCSD does not form, so it is an upper bound.
+
+> **Verified equation @eq:cc-rlccsd** · LCCSD is the first-order part of CCSD
+>
+> With symbols for the amplitudes and the Fock matrix and rational numbers for the
+> RI factors, (@eq:cc-rlccsd) with its $-Dt$ equals the linear residual in
+> compound-matrix form (@eq:local-ccsd-linear). In exact rational numbers that
+> residual is the part of order 0 and 1 of the full CCSD residual.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/cc_local_ccsd_sympy.py`, checks `linear-terms`, `linear-part` |
+> | Negative control | the runner's mutation: the exchange part of the singles ring term dropped |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-cc/src/ccsd_closed_shell.rs::{lccsd_closed_shell}` |
+> | Code test | `canonical_lccsd_matches_pyscf_on_both_ladder_routes` in `crates/ferric-cc/tests/lccsd_amplitude.rs` |
+>
+> <!-- verified: id=cc.lccsd.linear-terms; script=scripts/cc_local_ccsd_sympy.py; claim=linear-terms; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-cc/src/ccsd_closed_shell.rs::{lccsd_closed_shell}; rust_test=ferric-cc/tests/lccsd_amplitude.rs::canonical_lccsd_matches_pyscf_on_both_ladder_routes; registry=lccsd -->
 
 ## The algorithm {#closed-shell-ccsd-algorithm}
 

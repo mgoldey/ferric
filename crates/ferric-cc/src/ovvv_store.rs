@@ -145,7 +145,29 @@ pub(crate) fn sweep(
     t1: &ArrayD<f64>,
     tau: &ArrayD<f64>,
 ) -> Result<OvvvTerms, FerricError> {
-    let (no, nv) = (t1.shape()[0], t1.shape()[1]);
+    contract(ovvv, (t1, t1), (tau, tau))
+}
+
+/// [`sweep`] for the terms of linearized CCSD: `voov` and, with `t2` in the
+/// place of `tau`, `r1`. The other two have no elements.
+pub(crate) fn sweep_linear(
+    ovvv: &mut Panels<'_>,
+    t1: &ArrayD<f64>,
+    t2: &ArrayD<f64>,
+) -> Result<OvvvTerms, FerricError> {
+    let nv = t1.shape()[1];
+    let none = |shape: &[usize]| ArrayD::zeros(IxDyn(shape));
+    contract(ovvv, (t1, &none(&[0, nv])), (&none(&[0, 0, nv, nv]), t2))
+}
+
+/// `voov` from `last`, `vovo` from `third`, `y` from `pairs` and `r1` from
+/// `tau`.
+fn contract(
+    ovvv: &mut Panels<'_>,
+    (last, third): (&ArrayD<f64>, &ArrayD<f64>),
+    (pairs, tau): (&ArrayD<f64>, &ArrayD<f64>),
+) -> Result<OvvvTerms, FerricError> {
+    let (no, nv) = (last.shape()[0], last.shape()[1]);
     // u[i,k,d,c] = 2 tau_ikcd - tau_ikdc.
     let u = combine4(&[PermSrc::new(tau, [0, 1, 3, 2]), PermSrc::id(tau)], |v| {
         2.0 * v[0] - v[1]
@@ -155,10 +177,10 @@ pub(crate) fn sweep(
         (no, nv, nv),
         &SweepOperands {
             // S[a,k,c,d] = (kc|ad).
-            last: t1,
-            third: t1,
+            last,
+            third,
             // tau_ijcd = tau_jidc puts the pair (d, c) in the order S has it.
-            pairs: tau,
+            pairs,
             triples: &u,
         },
     )?;
@@ -291,6 +313,22 @@ mod tests {
             }
         }
         assert!(scale > 1e-3, "vacuous");
+    }
+
+    /// The linear sweep has the bits of the whole one at `tau = t2`.
+    #[test]
+    fn the_linear_sweep_is_part_of_the_whole_one() {
+        let c = case(11, 3, 5);
+        let (b_ov, b_vv) = (aux_store(&c.b_ov), aux_store(&c.b_vv));
+        let at = Residency {
+            tier: Tier::Memory,
+            panel_rows: 2,
+        };
+        let mut p = build(&b_ov, &b_vv, (c.no, c.nv), &at).unwrap();
+        let whole = sweep(&mut p, &c.t1, &c.tau).unwrap();
+        let part = sweep_linear(&mut p, &c.t1, &c.tau).unwrap();
+        assert!(part.voov == whole.voov && part.r1 == whole.r1);
+        assert!(part.vovo.is_empty() && part.y.is_empty());
     }
 
     fn all_bits((t, l): &(OvvvTerms, ArrayD<f64>)) -> Vec<u64> {

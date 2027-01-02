@@ -1,5 +1,5 @@
 use super::{CcConfig, CcResult};
-use crate::ccsd_closed_shell::{self, expand_amplitudes_to_spin_orbital, LadderKernel, Singles};
+use crate::ccsd_closed_shell::{self, expand_amplitudes_to_spin_orbital, Equations, LadderKernel};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -61,7 +61,7 @@ pub fn ccd(
         rhf,
         cfg,
         LadderKernel::Production,
-        Singles::Zero,
+        Equations::Ccd,
     )?;
     let _charge = commit_expansion(plan)?;
     let (_, t2) =

@@ -9082,7 +9082,9 @@ def run_lccsd(
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
     scf_ri_k_local: float | None = None,
+    local: str | None = None,
     eps: float | None = None,
+    compute_reference: bool | None = None,
     switch_ratio: float | None = None,
     fock_screen: bool | None = None,
     lambda_boys: float | None = None,
@@ -9096,16 +9098,16 @@ def run_lccsd(
 ) -> CcResult:
     """Linearized CCSD (LCCSD, also CEPA(0)) of a closed-shell molecule: the
     CCSD equations without the terms of second and higher order in the
-    amplitudes (book section "Local CCSD and linearized CCSD").
+    amplitudes. The arguments after ``auxbasis`` are keywords, those of
+    ``run_ccd``.
 
-    ``eps`` is the amplitude threshold, in localized orbitals: it keeps the
-    doubles of local MP2's pattern, and a single ``t_i^a`` is kept when ``a`` is
-    in the domain of the pair ``(i, i)``. Omitted or 0, every amplitude is kept.
-    The arguments after ``auxbasis`` are keywords, those of ``run_ccd`` with
-    ``local="amplitude-threshold"``.
-
-    ``CcResult.local`` also holds ``kept_singles`` and ``t1_norm``, the norm of
-    the singles.
+    Canonical by default, in the solver of ``run_ccsd``, with its convergence
+    test and its choice of ladder (``CcResult.ladder_route``). With
+    ``local="amplitude-threshold"`` it runs in localized orbitals (book section
+    "Local CCSD and linearized CCSD"): ``eps`` keeps the doubles of local MP2's
+    pattern, and a single ``t_i^a`` is kept when ``a`` is in the domain of the
+    pair ``(i, i)``. ``eps=0`` keeps every amplitude. ``CcResult.local`` then also
+    holds ``kept_singles`` and ``t1_norm``, the norm of the singles.
     """
     ...
 

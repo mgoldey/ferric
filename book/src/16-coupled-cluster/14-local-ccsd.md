@@ -6,7 +6,8 @@ The pair excitations of local CCD act on orbitals that Hartree–Fock fixed. The
 single excitations of CCSD let those orbitals relax in the field of the
 correlated pairs. Local CCSD adds them to local CCD (section @sec:local-ccd)
 with the same mask on the doubles. Local linearized CCSD (LCCSD) keeps only the
-terms of order 0 and 1 in the amplitudes; it is also known as CEPA(0).
+terms of order 0 and 1 in the amplitudes (section @sec:closed-shell-lccsd); it is
+also known as CEPA(0).
 
 The plan: put the singles into the three-index factors, so that the doubles
 equation is the one of local CCD; add the singles equation; take the

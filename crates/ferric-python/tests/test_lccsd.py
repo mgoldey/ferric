@@ -22,8 +22,16 @@ def water():
     return _system("6-31g")
 
 
-def test_without_a_threshold_it_is_pyscf_s_energy():
-    r = ferric.run_lccsd(*_system("cc-pvdz"))
+LOCAL = {"local": "amplitude-threshold"}
+
+
+def test_canonical_and_local_are_pyscf_s_energy():
+    system = _system("cc-pvdz")
+    full = ferric.run_lccsd(*system)
+    assert full.correlation_energy == pytest.approx(E_WATER, abs=1e-8)
+    assert full.local is None and full.ladder_route == "dense"
+    assert full.certificate["capability"] == "lccsd"
+    r = ferric.run_lccsd(*system, eps=0.0, **LOCAL)
     assert r.correlation_energy == pytest.approx(E_WATER, abs=1e-8)
     assert r.local["keep_fraction"] == 1.0
     assert r.local["kept_singles"] == 5 * 19
@@ -31,16 +39,18 @@ def test_without_a_threshold_it_is_pyscf_s_energy():
 
 
 def test_the_threshold_is_recorded(water):
-    r = ferric.run_lccsd(*water, eps=1e-4)
+    r = ferric.run_lccsd(*water, eps=1e-4, compute_reference=True, **LOCAL)
     assert r.local["eps"] == 1e-4 and r.local["pp_factors"] is None
-    assert r.certificate["capability"].endswith("lccsd")
+    assert r.certificate["capability"] == "lccsd"
     assert r.certificate["grade"] == "ungraded"
-    assert "e_corr_exact" not in r.local
+    exact = ferric.run_lccsd(*water).correlation_energy
+    assert r.local["e_corr_exact"] == exact
+    assert 0 < r.correlation_energy - exact < 1e-3
 
 
 def test_the_direct_route_agrees_on_a_small_molecule(water):
-    direct = ferric.run_lccsd(*water, eps=1e-3, integral_direct=True)
-    in_core = ferric.run_lccsd(*water, eps=1e-3)
+    direct = ferric.run_lccsd(*water, eps=1e-3, integral_direct=True, **LOCAL)
+    in_core = ferric.run_lccsd(*water, eps=1e-3, **LOCAL)
     assert direct.local["pp_factors"] == "memory"
     assert direct.local["kept_singles"] == in_core.local["kept_singles"]
     assert direct.correlation_energy == pytest.approx(
@@ -58,8 +68,10 @@ def test_an_open_shell_is_refused():
 
 
 def test_keywords_are_checked(water):
-    with pytest.raises(TypeError, match="unexpected keyword argument 'local'"):
-        ferric.run_lccsd(*water, local="amplitude-threshold")
+    with pytest.raises(TypeError, match="unexpected keyword argument 'ladder'"):
+        ferric.run_lccsd(*water, ladder="ri")
+    with pytest.raises(ValueError, match="local"):
+        ferric.run_lccsd(*water, eps=1e-3)
     with pytest.raises(TypeError):
         ferric.run_lccsd(*water, eps="small")
 

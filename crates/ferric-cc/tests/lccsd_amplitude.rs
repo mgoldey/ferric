@@ -1,9 +1,11 @@
-//! Anchors for amplitude-threshold linearized CCSD. Equations proved in
+//! Anchors for linearized CCSD, canonical and amplitude-threshold. Equations proved in
 //! book/src/16-coupled-cluster/14-local-ccsd.md; the references are PySCF
 //! (scripts/validation/gen_local_ccsd_refs.py) and the dense prototype
 //! (scripts/local_ccsd_proto.py).
 use ferric_cc::ccd_amplitude::{AmplitudeCcdConfig, AmplitudeCcdResult};
+use ferric_cc::ccsd_closed_shell::{lccsd_closed_shell_on, LadderRoute};
 use ferric_cc::lccsd_amplitude::{amplitude_lccsd_direct_on, amplitude_lccsd_on};
+use ferric_cc::{CcConfig, CcResult, CcsdLadder};
 use ferric_core::basis;
 use ferric_core::error::FerricError;
 use ferric_core::mol::Molecule;
@@ -58,14 +60,65 @@ fn run(
 }
 
 /// PySCF 2.13.1, the linear part of its DF-CCSD residual solved on ferric's
-/// basis data, all electrons. Psi4's cepa(0) on conventional integrals agrees
-/// with the prototype on those.
+/// basis data, all electrons, cc-pVDZ with cc-pVDZ-RI. Psi4's cepa(0) on
+/// conventional integrals agrees with the prototype on those.
+const PYSCF: [(&str, f64); 2] = [
+    ("water.xyz", -0.216_795_676_591_854_56),
+    ("methane.xyz", -0.192_350_248_443_907_33),
+];
+
+fn canonical(su: &Setup, cfg: &CcConfig) -> CcResult {
+    let aux = su.sys.prepare_aux(&basis::bundled("cc-pvdz-ri").unwrap());
+    lccsd_closed_shell_on(&aux.unwrap(), &su.rhf, cfg).unwrap()
+}
+
+#[test]
+fn canonical_lccsd_matches_pyscf_on_both_ladder_routes() {
+    for (xyz, want) in PYSCF {
+        let su = setup(xyz, "cc-pvdz");
+        for ladder in [CcsdLadder::Dense, CcsdLadder::Ri] {
+            let cfg = CcConfig {
+                energy_conv: 1e-11,
+                ladder,
+                ..Default::default()
+            };
+            let got = canonical(&su, &cfg);
+            let e = got.correlation_energy;
+            assert!((e - want).abs() < 1e-8, "{xyz}: {e:.12} vs {want:.12}");
+            let dense = got.ladder_route == Some(LadderRoute::Dense);
+            assert_eq!(dense, ladder == CcsdLadder::Dense);
+            let norm = got.t1.unwrap().iter().map(|x| x * x).sum::<f64>().sqrt();
+            assert!(norm > 1e-3, "{norm}");
+        }
+    }
+}
+
+/// Two solvers of the same equations, in canonical and in localized orbitals,
+/// with a frozen core.
+#[test]
+fn the_local_energy_at_zero_threshold_is_the_canonical_one() {
+    let su = setup("alkane_2.xyz", "6-31g");
+    let full = CcConfig {
+        energy_conv: 1e-11,
+        frozen_core: 2,
+        ..Default::default()
+    };
+    let cfg = AmplitudeCcdConfig {
+        eps: 0.0,
+        rtol: 1e-10,
+        frozen_core: 2,
+        ..Default::default()
+    };
+    let (e, want) = (
+        run(&su, &cfg, None).unwrap().e_corr,
+        canonical(&su, &full).correlation_energy,
+    );
+    assert!((e - want).abs() < 1e-8, "{e:.12} vs {want:.12}");
+}
+
 #[test]
 fn at_zero_threshold_it_matches_pyscf() {
-    for (xyz, want) in [
-        ("water.xyz", -0.216_795_676_591_854_56),
-        ("methane.xyz", -0.192_350_248_443_907_33),
-    ] {
+    for (xyz, want) in PYSCF {
         let su = setup(xyz, "cc-pvdz");
         let cfg = AmplitudeCcdConfig {
             eps: 0.0,

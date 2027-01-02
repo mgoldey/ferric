@@ -2211,6 +2211,14 @@
         "scripts/cc_local_ccsd_sympy.py"
       ]
     },
+    "lccsd": {
+      "book": [
+        "book/src/16-coupled-cluster/02-closed-shell-ccsd.md#closed-shell-lccsd"
+      ],
+      "scripts": [
+        "scripts/cc_local_ccsd_sympy.py"
+      ]
+    },
     "linlccd-local": {
       "book": [
         "book/src/16-coupled-cluster/07-local-cc.md#local-cc-amplitude-threshold-linlccd",
