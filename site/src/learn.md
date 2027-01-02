@@ -31,7 +31,7 @@ These two open up a method instead of using it.
 | The question | Notebook |
 |---|---|
 | How does a program find orbitals that depend on themselves? (Hartree–Fock, written out in numpy) | [Read](https://matthew.thegoldeys.com/ferric/notebooks/08_hartree_fock_by_hand.html) · [Colab](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/08_hartree_fock_by_hand.ipynb) · [Source](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/08_hartree_fock_by_hand.ipynb) |
-| What does RPA correlation add that Hartree–Fock misses? (It ends with the curve of two argon atoms.) | [Read](https://matthew.thegoldeys.com/ferric/notebooks/06_rpa_from_first_principles.html) · [Colab](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/06_rpa_from_first_principles.ipynb) · [Source](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/06_rpa_from_first_principles.ipynb) |
+| What does RPA correlation add that Hartree–Fock misses? (Stretching H₂ until second order fails, and the attraction between two argon atoms.) | [Read](https://matthew.thegoldeys.com/ferric/notebooks/06_rpa_from_first_principles.html) · [Colab](https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/06_rpa_from_first_principles.ipynb) · [Source](https://github.com/mgoldey/ferric/blob/main/examples/notebooks/06_rpa_from_first_principles.ipynb) |
 
 ## Where to go from a notebook
 
