@@ -470,7 +470,11 @@ The rings beyond second order remove 30% of direct MP2 here
 
 ## The algorithms {#drpa-three-ways-algorithms}
 
-Each form costs something different, which is why each has one job.
+Each form costs something different, which is why each has one job. With $N$
+the size of the molecule and no use of distance, the dense plasmon formula
+grows as $N^6$, the amplitude iteration as $N^6$ per iteration and the
+frequency integral as $N^4$ per node. `examples/python/drpa_from_blocks.py`
+writes all three in numpy on water.
 
 **Frequency, aux basis** (`run_pdep_rpa_energy` with `exact_drpa_config`).
 
@@ -536,6 +540,7 @@ codes, and rounding. The Riccati route has no quadrature.
 | Source | What it gives |
 |---|---|
 | `scripts/rpa_drpa_pdep_sympy.py` | the equivalence of the three forms |
+| `examples/python/drpa_from_blocks.py` | the three forms and the truncated-mode energy in numpy on ferric's integrals |
 | `site/src/methods/rpa-gw.md`, "Exact and local dRPA" | the user guide |
 | Eshuis, Bates and Furche, Theor. Chem. Acc. 131, 1084 (2012) | review of RI-RPA: the frequency form in the auxiliary basis |
 | Furche, J. Chem. Phys. 129, 114105 (2008) | the plasmon formula (@eq:rpa-drpa-three-routes) |

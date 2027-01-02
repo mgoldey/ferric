@@ -365,6 +365,10 @@ runs.
 >
 > <!-- verified: id=rpa.rpax.zero-modes; script=scripts/rpax_plasmon_sympy.py; claim=z-two-vectors-limit; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-rpa/src/exchange_variants.rs::{solve_ring,solve_paired_zeros,ambiguous_amplitudes}; rust_test=ferric-rpa/src/exchange_variants.rs::zero_modes_of_both_matrices_give_the_shifted_limit; registry=u-rpax -->
 
+`examples/python/rpax_from_blocks.py` writes the closed-shell energy of this
+section in numpy on ferric's fitted integrals and checks it against
+`run_rpax` and MP2.
+
 ## Integrals and operators {#rpax-plasmon-operators}
 
 $J$, $J'$ and $X'$ all come from one set of factors $L$ with
