@@ -26,6 +26,9 @@ pip install ferric      # Linux x86_64, macOS arm64, Windows x86_64; Python 3.11
 
 ## Start here
 
+**New to this? [Start here](./learn.md):** short notebooks that each answer one
+question about a molecule, readable without installing anything.
+
 <div class="routes">
 
 **[Get started →](./using/quickstart.md)**
@@ -46,12 +49,14 @@ and what to cite.
 [Input file](./reference/input.md) ·
 [Python API](./using/python.md) ·
 [Examples](./reference/examples.md) ·
-[Rust API](./reference/api.md)
+[Rust API](./reference/api.md) ·
+[Theory book](https://matthew.thegoldeys.com/ferric/book/index.html)
 
 </div>
 
 | If you are | Start with |
 |---|---|
+| New to quantum chemistry | [Learn with notebooks](./learn.md) |
 | A chemist who wants numbers | [Your first calculation](./using/quickstart.md), then [Choosing a method](./using/choosing-a-method.md) |
 | Coming from PySCF | [For PySCF users](./using/pyscf-users.md) |
 | Working on drug-discovery workflows | [End-to-end applications](./using/applications.md) and [QM/MM](./using/qmmm.md) |

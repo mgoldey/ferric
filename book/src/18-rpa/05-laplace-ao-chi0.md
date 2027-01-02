@@ -1,4 +1,4 @@
-# The Laplace form of $\chi_0$ {#laplace-ao-chi0}
+# The Laplace form of χ₀ {#laplace-ao-chi0}
 
 <!-- status: ready; registry: pdep-rpa, rpa-laplace -->
 

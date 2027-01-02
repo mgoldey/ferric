@@ -4,6 +4,25 @@ The user guide is the mdBook under `site/src`; its table of contents is
 `site/src/SUMMARY.md`. The derivations are a separate book under `book/`, with
 its own [style guide](https://github.com/mgoldey/ferric/blob/main/book/STYLE.md).
 
+## Where a piece of text belongs
+
+| Home | Holds |
+|---|---|
+| Notebook (`examples/notebooks/`) | One question about a molecule, answered by running ferric, changing an input and reading a plot. An equation appears only if the next cell computes it. |
+| This guide (`site/src`) | Which call to make, its options, units, limits and cost. |
+| Book (`book/src`) | Why an equation is true and how the code computes it. |
+
+A test for a notebook: delete the `run_*` calls. If the argument still stands,
+it belongs in the book. A new notebook is listed in `site/src/learn.md`, the
+one list of notebooks. The notebooks listed there under "How it works" are
+exempt from this test, because they open up a method instead of using it.
+
+Notebooks are committed without outputs. The nightly CI run executes them, and
+the Pages workflow publishes the result under `/notebooks/`. A check that is
+not part of the lesson goes in
+`crates/ferric-python/tests/notebook_checks/<notebook stem>.py`, which runs in
+the notebook's kernel after its last cell.
+
 ## Build and check
 
 CI pins [mdBook 0.4.40](https://github.com/rust-lang/mdBook/releases/tag/v0.4.40).

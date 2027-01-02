@@ -5,7 +5,7 @@ ferric propagates nuclei classically on two surfaces: the SCF surface
 AMBER-form force field of an `MmTopology` (FFMD). Both use the integrators of
 the `ferric-md` crate: velocity Verlet (NVE), Berendsen rescaling and Langevin
 BAOAB. The derivations are in
-[`book/src/28-molecular-dynamics/`](https://github.com/mgoldey/ferric/tree/main/book/src/28-molecular-dynamics).
+[`book/src/28-molecular-dynamics/`](https://matthew.thegoldeys.com/ferric/book/28-molecular-dynamics/index.html).
 
 | Surface | Python | CLI |
 |---|---|---|

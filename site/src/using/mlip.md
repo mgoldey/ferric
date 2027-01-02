@@ -6,6 +6,9 @@ stress as extended XYZ and as an
 that machine-learned interatomic potential trainers read. It converts
 results ferric already computed; it runs nothing itself.
 
+To use computed properties as model features, see the notebook
+[which computed columns can a model trust?](https://matthew.thegoldeys.com/ferric/notebooks/05_ml_features.html)
+
 ASE is optional. Building the frames needs only numpy; the writers import ASE
 when called and raise `ImportError` ("pip install ase") without it. Install it
 with `pip install "ferric[ase]"` or `pip install ase`.

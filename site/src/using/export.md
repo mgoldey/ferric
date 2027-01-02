@@ -24,6 +24,9 @@ take Bohr throughout.
 
 ## Cube files from Python
 
+To see cubes and an electrostatic potential drawn in 3-D, read the notebook on
+[orbitals and the electrostatic potential](https://matthew.thegoldeys.com/ferric/notebooks/02_orbitals_and_esp.html).
+
 `write_cube` writes the total density or one restricted MO on an axis-aligned
 grid. Without `origin` and `shape` the grid is the atoms' bounding box plus
 `padding`. It returns the `(origin, shape)` used. `what="mo"` needs
@@ -231,6 +234,9 @@ densely (`n_active^4` doubles), so very large active spaces are limited by
 memory.
 
 ## NPZ bundles from the CLI
+
+Before training on the bundle's columns, read the notebook
+[which computed columns can a model trust?](https://matthew.thegoldeys.com/ferric/notebooks/05_ml_features.html)
 
 A `pdep-rpa` run with `[rpa] export_npz = "<path>"` writes the bundle. The
 `compute_*` keys then default to `true`; the full key list and defaults are

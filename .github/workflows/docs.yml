@@ -1,6 +1,7 @@
 name: docs
 
 # Builds the mdBook site and publishes it to GitHub Pages, together with the
+# theory book (book/, at /book/), the example notebooks (at /notebooks/) and the
 # rustdoc API docs that the CI workflow produces.
 #
 # This job deliberately builds NO Rust. `cargo doc` looks like it should be
@@ -11,6 +12,11 @@ name: docs
 # native build on every docs edit, ci.yml — which already builds and caches
 # libint2 — emits target/doc as the `api-docs` artifact, and this job downloads
 # it.
+#
+# The notebooks are stored without outputs. CI's nightly run executes them and
+# uploads the `executed-notebooks` artifact; this job converts the newest one
+# from main to HTML (scripts/find_notebook_run.py says which runs qualify). A
+# notebook with no executed copy gets a page that links to Colab instead.
 #
 # Hence `workflow_run`: it fires AFTER CI finishes on main, so the artifact
 # exists. A plain `push` trigger would race CI and find nothing.
@@ -87,6 +93,51 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           run-id: ${{ github.event.workflow_run.id || github.run_id }}
 
+      # Like the API docs, the book and the notebooks are extras: none of these
+      # steps may stop the site from deploying.
+      - name: Build the theory book
+        continue-on-error: true
+        run: |
+          python3 scripts/book_build.py --build
+          rm -rf site/book/book
+          cp -r book/out/html site/book/book
+
+      - name: Find the last nightly's executed notebooks
+        id: notebooks
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/find_notebook_run.py
+
+      - name: Download the executed notebooks
+        if: steps.notebooks.outputs.run_id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: executed-notebooks
+          path: ${{ runner.temp }}/executed-notebooks
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ steps.notebooks.outputs.run_id }}
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        continue-on-error: true
+        with:
+          python-version: '3.11'
+
+      - name: Install nbconvert
+        continue-on-error: true
+        run: python3 -m pip install nbconvert==7.18.0 nbformat==5.11.1
+
+      - name: Render the notebook pages
+        continue-on-error: true
+        env:
+          COMMIT: ${{ steps.notebooks.outputs.commit }}
+          RUN_DATE: ${{ steps.notebooks.outputs.date }}
+        run: |
+          python3 scripts/render_notebooks.py --out site/book/notebooks \
+            --executed "$RUNNER_TEMP/executed-notebooks" \
+            --commit "$COMMIT" --date "$RUN_DATE"
+
       - name: Assemble the site
         run: |
           test -f site/book/index.html
@@ -99,6 +150,10 @@ jobs:
             echo "::warning::api-docs artifact missing or empty; publishing the book WITHOUT /api. The API link on the reference page will 404."
             rm -rf site/book/api
           fi
+          test -f site/book/book/index.html ||
+            echo "::warning::the theory book did not build; links to /book/ will 404."
+          test -d site/book/notebooks ||
+            echo "::warning::no notebook pages; links to /notebooks/ will 404."
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1

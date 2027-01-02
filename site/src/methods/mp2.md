@@ -9,7 +9,7 @@ transformation. Grades per `method.kind` are on
 variant on this page (spin factors, frozen core, operator and unit
 conventions), with the code path behind each, are in
 the MP2 chapter of the ferric book,
-[`book/src/10-mp2/`](https://github.com/mgoldey/ferric/tree/main/book/src/10-mp2);
+[`book/src/10-mp2/`](https://matthew.thegoldeys.com/ferric/book/10-mp2/index.html);
 the identities it relies on are checked by
 [`scripts/mp2_variant_identities.py`](https://github.com/mgoldey/ferric/blob/main/scripts/mp2_variant_identities.py).
 

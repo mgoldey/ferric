@@ -1,4 +1,4 @@
-# Polarizabilities, PDEP modes and $C_6$ {#polarizability-pdep-c6}
+# Polarizabilities, PDEP modes and C₆ {#polarizability-pdep-c6}
 
 <!-- status: ready; registry: rpa-polarizability-c6, pdep-rpa -->
 

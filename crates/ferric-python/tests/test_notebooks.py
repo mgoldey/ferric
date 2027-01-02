@@ -8,12 +8,19 @@ Always on (no kernel needed):
     badge that points at the notebook's own path;
   * every `ferric.<name>` and `viz.<name>` a code cell uses exists in the
     module under test, so a renamed or removed binding fails here and not on
-    a user's runtime.
+    a user's runtime;
+  * every file in `notebook_checks/` is named after a notebook, so renaming a
+    notebook cannot silently drop its checks.
 
 Opt-in (`FERRIC_RUN_NOTEBOOKS=1`, needs nbclient, ipykernel and py3Dmol): each
 notebook is executed top to bottom with the install cell dropped (the build
-under test is already importable). The notebooks assert the numbers they
-print, so a clean run is the evidence.
+under test is already importable). If `notebook_checks/<stem>.py` exists, its
+code runs in the same kernel after the last cell, so it can assert on the
+notebook's variables; a failing check fails the test.
+
+With `FERRIC_NOTEBOOK_OUT_DIR=<dir>` each notebook that passes is also written
+there with its outputs (and without the check cell). The nightly CI job uploads
+that directory, and `.github/workflows/docs.yml` publishes it as HTML.
 """
 
 import json
@@ -27,6 +34,7 @@ import ferric
 
 NOTEBOOK_DIR = Path(__file__).resolve().parents[3] / "examples" / "notebooks"
 NOTEBOOKS = sorted(NOTEBOOK_DIR.glob("*.ipynb"))
+CHECKS_DIR = Path(__file__).resolve().parent / "notebook_checks"
 COLAB = "https://colab.research.google.com/github/mgoldey/ferric/blob/main/examples/notebooks/"
 
 
@@ -42,6 +50,16 @@ def _code(nb):
 
 def test_there_are_notebooks():
     assert len(NOTEBOOKS) >= 3
+
+
+def test_every_check_file_matches_a_notebook():
+    names = {f"{p.stem}.py" for p in NOTEBOOKS}
+    orphans = sorted(
+        p.name
+        for p in CHECKS_DIR.glob("*")
+        if p.name != "__pycache__" and p.name not in names
+    )
+    assert not orphans, f"notebook_checks/ files without a notebook: {orphans}"
 
 
 @pytest.mark.parametrize("path", NOTEBOOKS, ids=lambda p: p.stem)
@@ -80,11 +98,23 @@ def test_notebook_executes(path, tmp_path):
     nbclient = pytest.importorskip("nbclient")
     pytest.importorskip("py3Dmol")
     nb = nbformat.read(path, as_version=4)
+    sources = [cell.source for cell in nb.cells]
     for cell in nb.cells:
         if cell.cell_type == "code" and cell.source.startswith("%pip"):
             cell.source = "\n".join(
                 line for line in cell.source.splitlines() if not line.startswith("%pip")
             )
+    checks = CHECKS_DIR / f"{path.stem}.py"
+    if checks.is_file():
+        nb.cells.append(nbformat.v4.new_code_cell(checks.read_text()))
     nbclient.NotebookClient(
         nb, timeout=300, resources={"metadata": {"path": str(tmp_path)}}
     ).execute()
+
+    out_dir = os.environ.get("FERRIC_NOTEBOOK_OUT_DIR")
+    if out_dir:
+        del nb.cells[len(sources) :]
+        for cell, source in zip(nb.cells, sources, strict=True):
+            cell.source = source
+        Path(out_dir).mkdir(parents=True, exist_ok=True)
+        nbformat.write(nb, Path(out_dir) / path.name)
