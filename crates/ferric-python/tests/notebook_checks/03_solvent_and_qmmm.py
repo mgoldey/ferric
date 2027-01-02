@@ -60,3 +60,13 @@ topology = ferric.MmTopology.from_amber_units(
 with_ff = ferric.run_qmmm(system, "aug-cc-pvdz", method="rhf", mm_topology=topology)
 assert abs(with_ff.mm_energy["total"]) > 1e-3
 assert abs(with_ff.energy - bare.energy) < 1e-8, "energy now includes the MM terms"
+
+# The distances at which section 3 says the point charges stop agreeing with MP2.
+for solute, near, far, off, beyond in [
+    ("water", 3.2, 3.8, 0.6, 0.1),
+    ("methane", 3.7, 4.1, 0.26, 0.05),
+]:
+    error = curves[solute]["charges"] - curves[solute]["mp2"]
+    i = DISTANCES[solute].index(near)
+    assert abs(abs(error[i]) - off) < 0.05, (solute, error)
+    assert np.all(np.abs(error[DISTANCES[solute].index(far) :]) < beyond), error

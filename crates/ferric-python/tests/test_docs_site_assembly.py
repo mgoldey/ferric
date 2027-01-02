@@ -57,8 +57,7 @@ def test_learn_page_lists_the_notebooks():
         for page, part, name, _ in _links()
         if page == "site/src/learn.md" and part == "notebooks"
     }
-    # 04 checks periodic forces and stress; it is not a lesson.
-    expected = {p.stem for p in NOTEBOOK_DIR.glob("*.ipynb")} - {"04_periodic_h2"}
+    expected = {p.stem for p in NOTEBOOK_DIR.glob("*.ipynb")}
     assert expected <= listed, f"not listed in learn.md: {sorted(expected - listed)}"
 
 
