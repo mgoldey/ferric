@@ -130,7 +130,7 @@ impl<'a> Functional<'a> {
 
     /// Hessian of `F(U exp(κ))` at `κ = 0` applied to the antisymmetric `eta`:
     /// `Hη = Mᵀ − M`, `M = Σ_k w_k (2[V, Q] + [E, Q] + [P, A])` with
-    /// `A = [Q, η]`, `P` the diagonal matrix of [`half_slopes`], `E = [η, P]`
+    /// `A = [Q, η]`, `P_ii = (p/2) Q_ii^(p−1)` diagonal, `E = [η, P]`
     /// and `V_ii = p(p−1)/2 · Q_ii^(p−2) A_ii` (book eq
     /// `orbital-localization-10`).
     pub fn hessian_vec(&self, eta: &Array2<f64>) -> Array2<f64> {
@@ -428,7 +428,8 @@ impl NewtonEnd {
 /// `max |γ_pq| < grad_tol` and `max |κ_pq| < step_tol`, and otherwise (up to
 /// `max_iter` times) caps `max |κ_pq|` at 0.3 rad and backtracks (halving, at
 /// most 30 times) until `F` rises or, within rounding of `F`, the gradient
-/// outside the flat directions ([`NEWTON_FLAT_REL`]) falls. A step that does neither ends the run [`NewtonEnd::stalled`]. Serial
+/// outside the flat directions (`NEWTON_FLAT_REL`) falls. A step that does
+/// neither ends the run [`NewtonEnd::stalled`]. Serial
 /// and in a fixed order: the result does not depend on the thread count.
 ///
 /// Holds two copies of the operators beside `ops0`.
