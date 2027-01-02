@@ -1,4 +1,4 @@
-# $f_{xc}$ response kernels {#fxc}
+# fxc response kernels {#fxc}
 
 <!-- status: ready; registry: ks-hessian, tddft, ks-zvector -->
 

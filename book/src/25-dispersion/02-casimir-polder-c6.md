@@ -1,4 +1,4 @@
-# Casimir–Polder $C_6$ from dynamic polarizabilities {#casimir-polder-c6}
+# Casimir–Polder C₆ from dynamic polarizabilities {#casimir-polder-c6}
 
 <!-- status: ready; registry: rpa-polarizability-c6, ts-volume-ratio -->
 

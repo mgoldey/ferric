@@ -65,7 +65,11 @@ $$ \tilde{\boldsymbol\varepsilon}(0)\,\mathbf v_\xi = \lambda_\xi(0)\,\mathbf v_
 
 $\lambda_\xi(0) - 1$ measures how strongly the molecule screens the
 potential $\mathbf v_\xi$. A mode with $\lambda_\xi(0)$ close to 1 is a
-potential the molecule barely screens. The kept set is
+potential the molecule barely screens. $\boldsymbol\Pi$ is a sum of $n_on_v$
+outer products, so at most $n_on_v$ eigenvalues differ from 1: a small
+molecule in a large auxiliary set has modes that are exactly idle (water in
+6-31G with a frozen core has 32 excitations and 84 functions in cc-pVDZ-RI).
+The kept set is
 
 $$ \mathcal K = \{\xi : |\lambda_\xi(0) - 1| > \tau\}, \qquad \tau = \texttt{trunc\_thresh}, \label{eq:pdep-3} $$
 
@@ -375,6 +379,7 @@ half the closed-shell $-\mathbf V^{\mathsf T}\boldsymbol\Pi\mathbf V$.
 | Source | What it gives |
 |---|---|
 | `scripts/rpa_drpa_pdep_sympy.py`, check group 7 | projection and truncation |
+| `routes_and_modes` in `examples/python/drpa_from_blocks.py` | the projected energy in numpy, against `run_pdep_rpa` on water |
 | `crates/ferric-rpa/tests/pdep_eigenpotentials_are_physical.rs` | the back-transform of step 4 |
 | Wilson, Gygi and Galli, Phys. Rev. B 78, 113303 (2008) | dielectric eigenpotentials as a basis for the response |
 | Nguyen and de Gironcoli, Phys. Rev. B 79, 205114 (2009) | the RPA correlation energy from a few eigenmodes of the dielectric matrix |

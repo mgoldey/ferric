@@ -222,6 +222,21 @@ first order in the omitted part. With the window wide enough to hold every pair,
 dense response is returned: the test `a_wide_local_response_is_the_dense_response` checks it to
 $10^{-9}$ Ha.
 
+**How far the window can be pulled in** depends on the interaction and the basis, so here is a second measurement,
+with the whole Coulomb interaction and a global fit: octane, 6-31G with cc-pVDZ-RI, carbon 1s frozen, 12 times, in
+numpy (`examples/python/imaginary_time_rpa_from_blocks.py`). The energy against the same numpy route with no fade:
+
+| Fade window, Å | Mean orbitals within reach, of 25 | Error, µEh |
+|---|---|---|
+| 2 to 4 | 14.2 | $+153.4$ |
+| 4 to 6 | 20.4 | $+0.76$ |
+| 6 to 8 | 23.5 | $-0.025$ |
+| 8 to 10 | 25.0 | $-0.004$ |
+
+Beyond 6 Å the largest $|O_{ij}|$, relative to $\sqrt{O_{ii}O_{jj}}$, is $9\times10^{-4}$ at $\tau = 1$, $4\times10^{-3}$ at
+$\tau = 3$ and $2\times10^{-2}$ at $\tau = 8$. The propagator spreads with $\tau$, but at long times $\mathbf Y_i$ is small,
+because it also carries the decay with the gap.
+
 **Why on the half propagator.** $\tilde{\mathbf O}$ enters $\mathbf Y_i$, and $\boldsymbol\chi$ is then still a sum of
 squares, positive semidefinite whatever $f$ is. Cutting the whole propagator,
 $f(R)\,[\mathbf O\mathbf O^{\mathsf T}]_{ij}$, would not keep that: a truncated exponential can
@@ -557,3 +572,4 @@ the dielectric matrix as a sum over minimax-Laplace nodes. The identities are th
 | section @sec:small-set | the small fitting set and the error of the long range |
 | section @sec:lmp2-robust-local-fit | the penalty fit and its window |
 | `scripts/lr_local_fit_sympy.py` | the verified boxes |
+| `examples/python/imaginary_time_rpa_from_blocks.py` | the time grid, the sum of squares and the fade in numpy on ferric's integrals |

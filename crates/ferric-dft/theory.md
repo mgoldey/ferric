@@ -9,11 +9,11 @@ The derivations, proofs and measurements for `ferric-dft` are in the ferric book
 | erf and erfc; terf and terfc; the curvature constraint | `erf-terf` | [`book/src/04-operators/01-erf-terf.md`](../../book/src/04-operators/01-erf-terf.md) | — | — |
 | The Kohn–Sham equations and functional families | `ks-equations` | [`book/src/09-kohn-sham/01-ks-equations.md`](../../book/src/09-kohn-sham/01-ks-equations.md) | — | — |
 | Radial and angular grids, the Becke partition, pruning | `grids` | [`book/src/09-kohn-sham/02-grids.md`](../../book/src/09-kohn-sham/02-grids.md) | `scripts/dft_becke_weight_grad_sympy.py` | `ks.grid.becke`, `ks.grid.radial` |
-| $V_{xc}$ matrix elements: LDA, GGA, meta-GGA | `vxc` | [`book/src/09-kohn-sham/03-vxc.md`](../../book/src/09-kohn-sham/03-vxc.md) | `scripts/dft_vxc_matrix_elements_sympy.py` | `ks.vxc.matrix-elements` |
-| Global and range-separated hybrids; tuning $\omega$ | `hybrids` | [`book/src/09-kohn-sham/04-hybrids.md`](../../book/src/09-kohn-sham/04-hybrids.md) | `scripts/dft_hybrid_rsh_sympy.py` | `ks.rsh.libxc-map` |
+| Vxc matrix elements: LDA, GGA, meta-GGA | `vxc` | [`book/src/09-kohn-sham/03-vxc.md`](../../book/src/09-kohn-sham/03-vxc.md) | `scripts/dft_vxc_matrix_elements_sympy.py` | `ks.vxc.matrix-elements` |
+| Global and range-separated hybrids; tuning ω | `hybrids` | [`book/src/09-kohn-sham/04-hybrids.md`](../../book/src/09-kohn-sham/04-hybrids.md) | `scripts/dft_hybrid_rsh_sympy.py` | `ks.rsh.libxc-map` |
 | VV10 nonlocal correlation | `vv10` | [`book/src/09-kohn-sham/05-vv10.md`](../../book/src/09-kohn-sham/05-vv10.md) | `scripts/dft_vv10_potential_sympy.py` | `ks.vv10.potentials` |
 | Constrained DFT and the electron-transfer coupling | `cdft` | [`book/src/09-kohn-sham/06-cdft.md`](../../book/src/09-kohn-sham/06-cdft.md) | — | — |
-| $f_{xc}$ response kernels | `fxc` | [`book/src/09-kohn-sham/07-fxc.md`](../../book/src/09-kohn-sham/07-fxc.md) | `scripts/dft_fxc_kernel_sympy.py`, `scripts/tddft_response_sympy.py` | `ks.fxc.linearization`, `ks.fxc.ov-block` |
+| fxc response kernels | `fxc` | [`book/src/09-kohn-sham/07-fxc.md`](../../book/src/09-kohn-sham/07-fxc.md) | `scripts/dft_fxc_kernel_sympy.py`, `scripts/tddft_response_sympy.py` | `ks.fxc.linearization`, `ks.fxc.ov-block` |
 | MP2-V: attenuated MP2 with a VV10 tail | `mp2-v` | [`book/src/10-mp2/08-mp2-v.md`](../../book/src/10-mp2/08-mp2-v.md) | `scripts/mp2_family_sympy.py` | `mp2v.damping` |
 | MP2-based double hybrids | `double-hybrids` | [`book/src/10-mp2/10-double-hybrids.md`](../../book/src/10-mp2/10-double-hybrids.md) | `scripts/double_hybrid_sympy.py` | `dh.parameters` |
 | Hartree–Fock nuclear gradient | `hf-gradient` | [`book/src/14-derivatives/01-hf-gradient.md`](../../book/src/14-derivatives/01-hf-gradient.md) | — | — |
