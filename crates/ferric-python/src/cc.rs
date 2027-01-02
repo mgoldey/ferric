@@ -1602,6 +1602,11 @@ pub(crate) fn run_adc3(
     })
 }
 
+/// Register `run_lccsd`.
+pub(crate) fn register_lccsd(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(run_lccsd, m)?)
+}
+
 /// Register the closed-shell CC entry points (`run_ccd`, `run_ccsd`,
 /// `run_ccsd_t`, `run_eom_ccsd`, `run_cc2`, `run_adc2`, `run_adc3`) and their result classes.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -1611,7 +1616,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAdc2Result>()?;
     m.add_class::<PyAdc3Result>()?;
     m.add_function(wrap_pyfunction!(run_ccd, m)?)?;
-    m.add_function(wrap_pyfunction!(run_lccsd, m)?)?;
     m.add_function(wrap_pyfunction!(run_ccsd, m)?)?;
     m.add_function(wrap_pyfunction!(run_ccsd_t, m)?)?;
     m.add_function(wrap_pyfunction!(run_eom_ccsd, m)?)?;

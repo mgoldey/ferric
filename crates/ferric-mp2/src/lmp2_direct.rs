@@ -4209,7 +4209,7 @@ impl PpFitted {
     }
 }
 
-/// What the fits of [`fit_pair_groups`] make for each pair.
+/// What the fits of `fit_pair_groups` make for each pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FitBlocks {
     /// The ladder factors only.
