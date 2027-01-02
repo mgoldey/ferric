@@ -391,7 +391,7 @@ pub fn default_final_grid() -> AtomicGridConfig {
 }
 
 /// `(radial, peak angular, prune)` of the final grid a bare
-/// `cosx_final_pass = true` selects. See `site/src/methods/scf.md`
+/// `cosx_final_pass = true` selects. See `site/src/reference/scf-options.md`
 /// ("Choosing how exchange is built") for the measurement behind it.
 pub const COSX_DEFAULT_FINAL_GRID: (usize, usize, Option<ferric_dft::prune::PruneScheme>) =
     (50, 434, Some(ferric_dft::prune::PruneScheme::Sgx));
@@ -409,7 +409,7 @@ pub struct CosxConfig {
     /// (50,434) ([`CosxConfig::final_grid`]).
     ///
     /// Measured against exact exchange on eight molecules
-    /// (`scripts/cosx_grid_sweep.py`, table in `site/src/methods/scf.md`):
+    /// (`scripts/cosx_grid_sweep.py`, table in `site/src/reference/scf-options.md`):
     /// the SCF grid alone is more accurate than flat (50,110) on seven of
     /// the eight, 1.15x worse on methane/cc-pVDZ (9.2e-6 vs 8.0e-6 Ha); geometry
     /// drivers run without the final pass (it is energy-only), so their

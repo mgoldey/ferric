@@ -47,10 +47,10 @@ throughput across many molecules, run many single-threaded processes
 
 ## `converged` is a flag, and it does not mean "ground state"
 
-**What happens:** `run_rhf`, `run_uhf` and `run_rohf` return a result object
-even when they hit `max_iter`; they do not raise. (`run_dft`, `run_ksdft` and the
-correlated drivers behave differently: they raise if their reference SCF does
-not converge.)
+**What happens:** `run_rhf` returns a result object even when it hits
+`max_iter`; it warns and does not raise. (Every other driver, `run_uhf`,
+`run_rohf`, `run_dft`, `run_qmmm` and the correlated ones among them, raises
+`ConvergenceError` if its SCF does not converge.)
 
 **Why:** a non-converged state is still useful for diagnosis, and raising would
 discard it.
