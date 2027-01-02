@@ -1,4 +1,4 @@
-# Global and range-separated hybrids; tuning $\omega$ {#hybrids}
+# Global and range-separated hybrids; tuning ω {#hybrids}
 
 <!-- status: ready; registry: ks-hybrid-rsh, ks-omega-tuning -->
 

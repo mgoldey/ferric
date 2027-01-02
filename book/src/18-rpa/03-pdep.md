@@ -379,7 +379,7 @@ half the closed-shell $-\mathbf V^{\mathsf T}\boldsymbol\Pi\mathbf V$.
 | Source | What it gives |
 |---|---|
 | `scripts/rpa_drpa_pdep_sympy.py`, check group 7 | projection and truncation |
-| `examples/python/drpa_from_blocks.py::routes_and_modes` | the projected energy in numpy, against `run_pdep_rpa` on water |
+| `routes_and_modes` in `examples/python/drpa_from_blocks.py` | the projected energy in numpy, against `run_pdep_rpa` on water |
 | `crates/ferric-rpa/tests/pdep_eigenpotentials_are_physical.rs` | the back-transform of step 4 |
 | Wilson, Gygi and Galli, Phys. Rev. B 78, 113303 (2008) | dielectric eigenpotentials as a basis for the response |
 | Nguyen and de Gironcoli, Phys. Rev. B 79, 205114 (2009) | the RPA correlation energy from a few eigenmodes of the dielectric matrix |
