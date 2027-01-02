@@ -9069,37 +9069,40 @@ def run_ccd(
     """
     ...
 
+class LccsdOptions(TypedDict, total=False):
+    """Keyword options of :func:`run_lccsd`, those of :func:`run_ccd`."""
+
+    frozen_core: int | str | None
+    k_builder: str | None
+    memory_budget_gb: float | None
+    scf_max_iter: int | None
+    scf_energy_conv: float | None
+    scf_density_conv: float | None
+    scf_df_guess: bool | None
+    scf_ri_k_local: float | None
+    local: str | None
+    eps: float | None
+    compute_reference: bool | None
+    switch_ratio: float | None
+    fock_screen: bool | None
+    lambda_boys: float | None
+    localization: str | None
+    integral_direct: bool | None
+    aux_radius: float | None
+    virt_radius: float | None
+    ao_tail: float | None
+    schwarz_skip: float | None
+    gate_cal: float | str | None
+
 def run_lccsd(
     mol: Molecule,
     basis_set: BasisSet,
     auxbasis: BasisSet | None = None,
-    *,
-    frozen_core: int | str | None = None,
-    k_builder: str | None = None,
-    memory_budget_gb: float | None = None,
-    scf_max_iter: int | None = None,
-    scf_energy_conv: float | None = None,
-    scf_density_conv: float | None = None,
-    scf_df_guess: bool | None = None,
-    scf_ri_k_local: float | None = None,
-    local: str | None = None,
-    eps: float | None = None,
-    compute_reference: bool | None = None,
-    switch_ratio: float | None = None,
-    fock_screen: bool | None = None,
-    lambda_boys: float | None = None,
-    localization: str | None = None,
-    integral_direct: bool | None = None,
-    aux_radius: float | None = None,
-    virt_radius: float | None = None,
-    ao_tail: float | None = None,
-    schwarz_skip: float | None = None,
-    gate_cal: float | str | None = None,
+    **kwargs: Unpack[LccsdOptions],
 ) -> CcResult:
     """Linearized CCSD (LCCSD, also CEPA(0)) of a closed-shell molecule: the
     CCSD equations without the terms of second and higher order in the
-    amplitudes. The arguments after ``auxbasis`` are keywords, those of
-    ``run_ccd``.
+    amplitudes. The keywords (``LccsdOptions``) are those of ``run_ccd``.
 
     Canonical by default, in the solver of ``run_ccsd``, with its convergence
     test and its choice of ladder (``CcResult.ladder_route``). With

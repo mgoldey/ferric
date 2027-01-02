@@ -44,6 +44,7 @@ STUB_ONLY: frozenset[str] = frozenset(
         "BuildInfo",
         "GpuDevice",
         "GpuStatus",
+        "LccsdOptions",
         "LocalizeOptions",
         "OrbitalCubeOptions",
         "ScfProgressEvent",
