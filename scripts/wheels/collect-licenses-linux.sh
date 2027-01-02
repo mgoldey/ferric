@@ -78,6 +78,9 @@ cp "$REPO/crates/ferric-integrals/shim/libecpint/LICENSE" "$OUT/libecpint-LICENS
 head -23 "$REPO/crates/ferric-integrals/shim/libecpint/external/Faddeeva/Faddeeva.cpp" \
   > "$OUT/Faddeeva-LICENSE.txt"
 
+# --- Basis Set Exchange (bundled basis set data) ---
+cp "$REPO/crates/ferric-core/basis-set-exchange-LICENSE.txt" "$OUT/"
+
 # --- GCC runtime (libgfortran, libquadmath, bundled by auditwheel) ---
 gcc_raw="https://raw.githubusercontent.com/gcc-mirror/gcc/${GCC_LICENSE_REF}"
 fetch "$OUT/gcc-COPYING3.txt" "$gcc_raw/COPYING3"
@@ -94,6 +97,7 @@ check OpenBLAS-LICENSE.txt "Redistribution and use in source and binary forms"
 check eigen-COPYING.MPL2.txt "Mozilla Public License"
 check libecpint-LICENSE.txt "Permission is hereby granted"
 check Faddeeva-LICENSE.txt "Permission is hereby granted"
+check basis-set-exchange-LICENSE.txt "Redistribution and use in source and binary forms"
 check gcc-COPYING3.txt "GNU GENERAL PUBLIC LICENSE"
 check gcc-COPYING.RUNTIME.txt "GCC RUNTIME LIBRARY EXCEPTION"
 check libquadmath-COPYING.LIB.txt "GNU LESSER GENERAL PUBLIC LICENSE"
