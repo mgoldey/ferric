@@ -32,8 +32,8 @@ are graded separately. In the tables, DF means density-fitted integrals.
 | `method.kind` | Grade | Compared with | Main limit |
 |---|---|---|---|
 | `rimp2`, `mp3`, `scs-mp2` | Proven | PySCF, numpy | Finite `[local]` thresholds in `rimp2` are not validated. |
-| `att-rimp2` | Proven | PySCF | The grade is for the energy, not the gradient. |
-| `laplace-mp2`, `laplace-sos-mp2` | Proven | PySCF | Open-shell `laplace-sos-mp2` is checked only against ferric. Its `ao-sparse` and `local` forms are not graded. |
+| `att-rimp2` | Proven | numpy on PySCF integrals | The grade is for the energy, not the gradient. |
+| `laplace-mp2`, `laplace-sos-mp2` | Proven | numpy, PySCF | Open-shell `laplace-sos-mp2` is checked only against ferric. Its `ao-sparse` and `local` forms are not graded. |
 | `b2plyp`, `dsd-pbep86` | Proven | PySCF | The tests use a coarser XC grid than the CLI default. |
 | `ccsd` | Proven | PySCF, same DF integrals | Open shells and frozen natural orbitals are outside this grade's anchor. |
 | `ccd`, `ccsd(t)` | Proven (narrow) | PySCF, same DF integrals | Tested on a few small molecules. |
