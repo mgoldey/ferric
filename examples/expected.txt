@@ -227,8 +227,10 @@ python/delta_scf_from_blocks                                   19.9003243561  1e
 python/drpa_from_blocks                                        -0.2312195467  1e-06  numpy dRPA (120 nodes)
 python/embedding_from_blocks                                  -76.1371925232  1e-06  HF-in-PBE, mu=1e6
 python/fno_mp2_from_blocks                                   -0.183116139884  1e-06  half the NOs
+python/imaginary_time_rpa_from_blocks                                9.0e-04  1e-05  water, 6 times: error
 python/periodic_rhf_forces_stress                                 -1.4258185084  1e-07  E =
 python/rhf_from_blocks                                        -76.0267679974  1e-06  numpy RHF
 python/rimp2_from_blocks                                       -0.2040334571  1e-06  numpy RI-MP2
+python/rpax_from_blocks                                        -0.1826996582  1e-06  numpy RPAx
 python/streamed_mp2_from_blocks                              -0.775764461390  1e-06  benzene SCS-MP2
 python/tdhf_from_blocks                                             0.335863  2e-06  singlet
