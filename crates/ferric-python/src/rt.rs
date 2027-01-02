@@ -8,8 +8,8 @@ use crate::system::prepare;
 use ferric_core::certificate::Certificate;
 use ferric_core::parallel::ParallelContext;
 use ferric_rt::{
-    default_damping, rt_certificate, run_rt, uniform_omegas, ExternalField, Pulse, PulseSettings,
-    RtConfig, RtResult, DEFAULT_N_OMEGA, DEFAULT_OMEGA_MAX,
+    default_damping, rt_certificate, run_rt, run_rt_with_cubes, uniform_omegas, DensityCubes,
+    ExternalField, Pulse, PulseSettings, RtConfig, RtResult, DEFAULT_N_OMEGA, DEFAULT_OMEGA_MAX,
 };
 use numpy::{PyArray1, PyArray2};
 use pyo3::types::PyDict;
@@ -74,6 +74,11 @@ impl PyRtResult {
     fn midpoint_builds(&self) -> usize {
         self.rt.midpoint_builds
     }
+    /// `(time, path)` of each density cube file, in time order.
+    #[getter]
+    fn density_cubes(&self) -> Vec<(f64, String)> {
+        self.rt.density_cubes.clone()
+    }
     #[getter]
     fn certificate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::certificate_dict(py, &self.certificate_data)
@@ -127,6 +132,7 @@ struct Keywords {
     n_steps: usize,
     midpoint_tol: f64,
     midpoint_max_iter: usize,
+    cubes: Option<DensityCubes>,
     scf_max_iter: Option<usize>,
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
@@ -159,6 +165,27 @@ fn take<'py, T: pyo3::conversion::FromPyObjectOwned<'py>>(
     })
 }
 
+/// The density cube settings; `None` without `density_cubes`.
+fn density_cubes(d: &Bound<'_, PyDict>) -> PyResult<Option<DensityCubes>> {
+    let prefix = take::<Option<std::path::PathBuf>>(d, "density_cubes")?.flatten();
+    let every = take::<Option<usize>>(d, "density_every")?.flatten();
+    let spacing = take::<Option<f64>>(d, "cube_spacing")?.flatten();
+    let margin = take::<Option<f64>>(d, "cube_margin")?.flatten();
+    let Some(prefix) = prefix else {
+        if every.is_some() || spacing.is_some() || margin.is_some() {
+            return Err(crate::errors::input_err(
+                "run_rt_tddft: density_every, cube_spacing and cube_margin need density_cubes",
+            ));
+        }
+        return Ok(None);
+    };
+    let mut cubes = DensityCubes::new(prefix.to_string_lossy());
+    cubes.every = every.unwrap_or(cubes.every);
+    cubes.spacing = spacing.unwrap_or(cubes.spacing);
+    cubes.margin = margin.unwrap_or(cubes.margin);
+    Ok(Some(cubes))
+}
+
 impl Keywords {
     /// The keywords with their defaults; any other keyword is a `TypeError`.
     fn read(kwargs: Option<&Bound<'_, PyDict>>, py: Python<'_>) -> PyResult<Self> {
@@ -182,6 +209,7 @@ impl Keywords {
             n_steps: take(&d, "n_steps")?.unwrap_or(defaults.n_steps),
             midpoint_tol: take(&d, "midpoint_tol")?.unwrap_or(defaults.midpoint_tol),
             midpoint_max_iter: take(&d, "midpoint_max_iter")?.unwrap_or(defaults.midpoint_max_iter),
+            cubes: density_cubes(&d)?,
             scf_max_iter: take(&d, "scf_max_iter")?.flatten(),
             scf_energy_conv: take(&d, "scf_energy_conv")?.flatten(),
             scf_density_conv: take(&d, "scf_density_conv")?.flatten(),
@@ -220,6 +248,9 @@ impl Keywords {
 /// `midpoint_max_iter` (50) set the propagation; `scf_max_iter`,
 /// `scf_energy_conv`, `scf_density_conv`, the `grid_*` settings and
 /// `point_charges` are as in `run_dft`. Exact four-centre J and K.
+/// `density_cubes` (a path prefix) writes the electron density of every
+/// `density_every`-th step (20) to a cube file while the run goes on, on a grid
+/// of `cube_spacing` (0.3) and `cube_margin` (4.0) Bohr.
 #[pyfunction]
 #[pyo3(signature = (mol, basis_set, functional=None, **kwargs))]
 pub(crate) fn run_rt_tddft(
@@ -260,6 +291,9 @@ pub(crate) fn run_rt_tddft(
              (Hartree-Fock) builds none",
         ));
     }
+    if let Some(cubes) = &k.cubes {
+        cubes.check(&mol.inner).map_err(input)?;
+    }
     let mut cfg = RhfConfig::default().with_external_potential(
         build_external_potential_with_smeared(k.point_charges, None, None),
     );
@@ -287,15 +321,22 @@ pub(crate) fn run_rt_tddft(
     // Only Rust values are borrowed, so the GIL is released for the run.
     let r = py
         .detach(|| {
-            run_rt(
-                &ParallelContext::default(),
-                sys.mol(),
-                sys.basis(),
-                sys.bounds(),
-                &cfg,
-                &scf,
-                &rt,
-            )
+            let ctx = ParallelContext::default();
+            let (mol, prep, bounds) = (sys.mol(), sys.basis(), sys.bounds());
+            match &k.cubes {
+                Some(cubes) => run_rt_with_cubes(
+                    &ctx,
+                    mol,
+                    prep,
+                    bounds,
+                    &cfg,
+                    &scf,
+                    &rt,
+                    cubes,
+                    &basis_set.inner,
+                ),
+                None => run_rt(&ctx, mol, prep, bounds, &cfg, &scf, &rt),
+            }
         })
         .map_err(make_err)?;
     let reference = reference_certificate(sys.mol(), &scf, &cfg, &basis_set.inner);

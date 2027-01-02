@@ -629,6 +629,10 @@ Read by `method.kind = "rt-tddft"` only (every other kind refuses it): real-time
 | `n_omega` | integer | `2001` | | `kick` only: number of frequencies. |
 | `csv` | string | none | path | Time, field, dipole, energy and electron count. |
 | `spectrum_csv` | string | none | path | `kick` only: frequency, polarizability and strength function. |
+| `density_cubes` | string | none | path prefix | Writes the electron density (e/Bohr³) to `<prefix>_density_<step>.cube` during the run, from a second thread. The directory must exist. |
+| `density_every` | integer | `20` | ≥ 1 | Steps between two density cubes, from step 0. Needs `density_cubes`. |
+| `cube_spacing` | float | `0.3` | > 0 | Grid step (Bohr). Needs `density_cubes`. |
+| `cube_margin` | float | `4.0` | ≥ 0 | Grid margin around the atoms (Bohr). Needs `density_cubes`. |
 
 ## `[optimize]`
 

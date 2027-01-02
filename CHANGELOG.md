@@ -51,7 +51,8 @@ the files only.
 - **Real-time electron dynamics.** `method.kind = "rt-tddft"` with an `[rt]` section, `run_rt_tddft` and the
   `ferric-rt` crate propagate a closed-shell Hartree-Fock or Kohn-Sham (LDA, GGA, global hybrid) density in time
   under a delta kick, a continuous wave or a Gaussian pulse, with fixed nuclei and exact four-centre J and K. A
-  kick run gives an absorption spectrum. Grade Smoke. Meta-GGAs, range-separated and double hybrids, open
+  kick run gives an absorption spectrum. `density_cubes` writes the density to cube files during the run, from
+  a second thread. Grade Smoke. Meta-GGAs, range-separated and double hybrids, open
   shells and density fitting are refused.
 - **One home for orbital localization, with five schemes** (`ferric_mo::localize`, Python
   `ferric.localize`): Foster-Boys, Pipek-Mezey (Mulliken or Löwdin), intrinsic bond orbitals,

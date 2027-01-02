@@ -13,7 +13,8 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::dense_eri::dense_ao_eri;
 use ferric_integrals::operator::Operator;
 use ferric_rt::{
-    run_rt, ExternalField, Hamiltonian, MeanField, Propagator, Pulse, RtConfig, RtResult,
+    run_rt, run_rt_with_cubes, DensityCubes, ExternalField, Hamiltonian, MeanField, Propagator,
+    Pulse, RtConfig, RtResult,
 };
 use ferric_scf::result::ScfResult;
 use ferric_scf::rhf::{build_multi_jk, solve_rhf, RhfConfig};
@@ -540,4 +541,87 @@ fn refuses_what_it_cannot_do() {
     assert!(err.contains("dt must be positive"), "{err}");
     let r = sys.run(Pulse::Off, [0.0, 0.0, 1.0], 0.1, 2);
     assert!(r.spectrum(0.01, &[0.5]).is_err());
+}
+
+/// The values of a cube file, in file order.
+fn cube_values(path: &str) -> Vec<f64> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let atoms: usize = text
+        .lines()
+        .nth(2)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    text.lines()
+        .skip(6 + atoms)
+        .flat_map(str::split_whitespace)
+        .map(|v| v.parse().unwrap())
+        .collect()
+}
+
+/// The cubes hold the density of the samples they name: the first is the
+/// ground state's, evaluated here on the whole grid at once, and a file that
+/// cannot be written stops the run with its name.
+#[test]
+fn density_cubes_hold_the_sampled_densities() {
+    let sys = System::new(WATER, "sto-3g", tight(None));
+    let bs = basis::bundled("sto-3g").unwrap();
+    let rt = RtConfig {
+        dt: 0.1,
+        n_steps: 7,
+        field: ExternalField::new(pulse(0.05, 1.0, 0.5), [0.0, 0.6, 0.8]).unwrap(),
+        ..RtConfig::default()
+    };
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("rt_density_cubes");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |name: &str| {
+        let mut cubes = DensityCubes::new(dir.join(name).to_str().unwrap());
+        cubes.every = 3;
+        cubes.spacing = 0.5;
+        let r = run_rt_with_cubes(
+            &sys.ctx,
+            &sys.mol,
+            &sys.prep,
+            &sys.bounds,
+            &sys.config,
+            &sys.scf,
+            &rt,
+            &cubes,
+            &bs,
+        );
+        (cubes, r)
+    };
+    let (cubes, r) = run("water");
+    let r = r.unwrap();
+    let expected: Vec<(f64, String)> = [0, 3, 6]
+        .iter()
+        .map(|&step| (r.times[step], cubes.path(step)))
+        .collect();
+    assert_eq!(r.density_cubes, expected);
+
+    let grid = ferric_export::GridSpec::bounding_box(&sys.mol, cubes.margin, cubes.spacing);
+    let chi = ferric_export::eval_basis_on_grid(&sys.mol, &bs, &grid).unwrap();
+    let rho = (&chi * &sys.scf.density_total.dot(&chi)).sum_axis(ndarray::Axis(0));
+    let first = cube_values(&r.density_cubes[0].1);
+    assert_eq!(first.len(), rho.len());
+    for (file, &exact) in first.iter().zip(&rho) {
+        // Five decimals in the file.
+        assert!((file - exact).abs() <= 1e-5 * exact.abs() + 1e-9);
+    }
+    let last = cube_values(&r.density_cubes[2].1);
+    let moved = first
+        .iter()
+        .zip(&last)
+        .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
+    assert!(moved > 1e-3, "the pulse moves the density: {moved:e}");
+
+    // A directory in the way of the second file.
+    let blocked = dir.join("blocked_density_000003.cube");
+    std::fs::create_dir_all(blocked.join("x")).unwrap();
+    let message = run("blocked").1.unwrap_err().to_string();
+    assert!(message.contains("blocked_density_000003"), "{message}");
 }

@@ -8,9 +8,9 @@ use crate::methods::PostScf;
 use ferric_core::basis::BasisSet;
 use ferric_core::parallel::ParallelContext;
 use ferric_rt::{
-    check_spectrum_settings, default_damping, rt_certificate, run_rt, spectrum_peaks,
-    uniform_omegas, ExternalField, Pulse, PulseSettings, RtConfig, RtResult, SpectrumPoint,
-    DEFAULT_N_OMEGA, DEFAULT_OMEGA_MAX,
+    check_spectrum_settings, default_damping, rt_certificate, run_rt, run_rt_with_cubes,
+    spectrum_peaks, uniform_omegas, DensityCubes, ExternalField, Pulse, PulseSettings, RtConfig,
+    RtResult, SpectrumPoint, DEFAULT_N_OMEGA, DEFAULT_OMEGA_MAX,
 };
 use ferric_scf::PreparedSystem;
 use serde::Deserialize;
@@ -57,6 +57,14 @@ pub struct RtCfg {
     pub csv: Option<String>,
     /// Kick only: write frequency, polarizability and strength to this file.
     pub spectrum_csv: Option<String>,
+    /// Write the electron density as `<prefix>_density_<step>.cube`.
+    pub density_cubes: Option<String>,
+    /// Steps between two density cubes. Default 20.
+    pub density_every: Option<usize>,
+    /// Grid step of the density cubes (Bohr). Default 0.3.
+    pub cube_spacing: Option<f64>,
+    /// Grid margin around the atoms (Bohr). Default 4.
+    pub cube_margin: Option<f64>,
 }
 
 impl RtCfg {
@@ -106,6 +114,26 @@ impl RtCfg {
         Ok(config)
     }
 
+    /// The density cubes asked for, if any.
+    fn cubes(&self) -> Result<Option<DensityCubes>, String> {
+        let Some(prefix) = &self.density_cubes else {
+            let needs = [
+                ("density_every", self.density_every.is_some()),
+                ("cube_spacing", self.cube_spacing.is_some()),
+                ("cube_margin", self.cube_margin.is_some()),
+            ];
+            return match needs.iter().find(|(_, set)| *set) {
+                Some((key, _)) => Err(format!("[rt] {key} needs density_cubes")),
+                None => Ok(None),
+            };
+        };
+        let mut cubes = DensityCubes::new(prefix);
+        cubes.every = self.density_every.unwrap_or(cubes.every);
+        cubes.spacing = self.cube_spacing.unwrap_or(cubes.spacing);
+        cubes.margin = self.cube_margin.unwrap_or(cubes.margin);
+        Ok(Some(cubes))
+    }
+
     /// The spectrum settings of a kick run, before the SCF: a requested
     /// spectrum needs a kick of nonzero strength, and the grid and damping
     /// are those of [`check_spectrum_settings`].
@@ -136,15 +164,17 @@ pub(crate) fn check_section(cfg: &Config) -> Result<(), String> {
 /// What the propagation would refuse, before the reference SCF runs.
 pub(crate) fn refuse_before_scf(
     cfg: &Config,
-    _sys: &PreparedSystem,
+    sys: &PreparedSystem,
     _bs: &BasisSet,
     _budget: Option<usize>,
 ) -> Result<(), CliError> {
-    cfg.rt
-        .clone()
-        .unwrap_or_default()
-        .config()
-        .map_err(CliError::msg)?;
+    let rt = cfg.rt.clone().unwrap_or_default();
+    rt.config().map_err(CliError::msg)?;
+    if let Some(cubes) = rt.cubes().map_err(CliError::msg)? {
+        cubes
+            .check(sys.mol())
+            .map_err(|e| CliError::msg(e.to_string()))?;
+    }
     if cfg.molecule.multiplicity != 1 {
         return Err(CliError::msg(
             "method.kind = \"rt-tddft\" is closed-shell only (multiplicity 1)",
@@ -166,15 +196,14 @@ pub(crate) fn run_rt_arm(run: PostScf<'_>) -> Result<(), CliError> {
     let cfg = run.cfg.rt.clone().unwrap_or_default();
     let rt = cfg.config().map_err(CliError::msg)?;
     let ctx = ParallelContext::new();
-    let r = run_rt(
-        &ctx,
-        run.sys.mol(),
-        run.sys.basis(),
-        run.sys.bounds(),
-        run.rhf_config,
-        run.result,
-        &rt,
-    )
+    let (mol, prep, bounds) = (run.sys.mol(), run.sys.basis(), run.sys.bounds());
+    let (scf_config, scf) = (run.rhf_config, run.result);
+    let r = match cfg.cubes().map_err(CliError::msg)? {
+        Some(cubes) => run_rt_with_cubes(
+            &ctx, mol, prep, bounds, scf_config, scf, &rt, &cubes, run.bs,
+        ),
+        None => run_rt(&ctx, mol, prep, bounds, scf_config, scf, &rt),
+    }
     .map_err(|e| CliError::msg(format!("rt-tddft failed: {e}")))?;
 
     println!(
@@ -197,6 +226,13 @@ pub(crate) fn run_rt_arm(run: PostScf<'_>) -> Result<(), CliError> {
          {idempotency:.1e}",
         r.midpoint_builds
     );
+
+    if let (Some((_, first)), Some((_, last))) = (r.density_cubes.first(), r.density_cubes.last()) {
+        println!(
+            "  {} density cubes: {first} to {last}",
+            r.density_cubes.len()
+        );
+    }
 
     let spectrum = if let Pulse::Kick { strength } = rt.field.pulse {
         if strength == 0.0 {
