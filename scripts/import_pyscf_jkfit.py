@@ -3,21 +3,21 @@
 
 BSE (package 0.12 and its REST API, checked 2026-10-29) carries cc-pVXZ-JKFIT
 but no aug- variant. The data are Weigend's (PCCP 4, 4285 (2002)), distributed
-via Molpro's ``weigend_jkfit.libmol`` (11 Feb 2010) in both Psi4
-(``psi4/share/psi4/basis/aug-cc-pv?z-jkfit.gbs``) and PySCF
-(``pyscf/gto/basis/aug-cc-pv?z-jkfit.dat``). Per that header the DZ sets are
-the TZ sets truncated (not published) and Ne/Ar/Kr are extrapolated.
+via Molpro's ``weigend_jkfit.libmol`` (11 Feb 2010); this script takes them from
+PySCF (Apache-2.0), ``pyscf/gto/basis/aug-cc-pv?z-jkfit.dat``. Per that header
+the DZ sets are the TZ sets truncated (not published) and Ne/Ar/Kr are
+extrapolated.
 
-This script converts Psi4's Gaussian-94 file (fetched at a pinned commit) to
-the BSE-JSON layout of ``crates/ferric-core/src/basis/bundled/`` with the
-digit strings untouched, then cross-checks it shell by shell against PySCF's
-independent copy (every exponent and coefficient parses to the bit-identical double). It
-refuses to write a file whose two sources disagree.
+It converts PySCF's NWChem-format file, taken at a pinned commit, to the
+BSE-JSON layout of ``crates/ferric-core/src/basis/bundled/`` with the digit
+strings untouched, then compares the result shell by shell with what PySCF's own
+parser returns (bit-identical doubles). It refuses to write anything if one
+value differs.
 
-    python -I scripts/import_psi4_jkfit.py --psi4-dir DIR --sha SHA
+    python -I scripts/import_pyscf_jkfit.py --pyscf-dir DIR --sha SHA
 
-where DIR holds ``aug-cc-pv{d,t,q}z-jkfit.gbs`` downloaded from
-``https://raw.githubusercontent.com/psi4/psi4/<SHA>/psi4/share/psi4/basis/``.
+where DIR holds ``aug-cc-pv{d,t,q}z-jkfit.dat`` from
+``https://raw.githubusercontent.com/pyscf/pyscf/<SHA>/pyscf/gto/basis/``.
 Run with an interpreter that has PySCF (the repo's .venv does).
 """
 
@@ -42,32 +42,27 @@ NAMES = {"aug-cc-pvdz-jkfit": "aug-cc-pVDZ-JKFIT", "aug-cc-pvtz-jkfit": "aug-cc-
          "aug-cc-pvqz-jkfit": "aug-cc-pVQZ-JKFIT"}  # fmt: skip
 
 
-def parse_gbs(text: str) -> dict[int, list[tuple[int, list[str], list[str]]]]:
-    """Gaussian-94 text -> {Z: [(l, exponents, coefficients)]}, strings kept."""
-    lines = [ln.strip() for ln in text.splitlines()]
-    lines = [ln for ln in lines if ln and not ln.startswith("!")]
-    assert lines[0].lower() == "spherical", "expected a 'spherical' Psi4 header"
+def parse_nwchem(text: str) -> dict[int, list[tuple[int, list[str], list[str]]]]:
+    """NWChem basis text -> {Z: [(l, exponents, coefficients)]}, strings kept."""
     out: dict[int, list] = {}
-    i, z = 1, None
-    while i < len(lines):
-        tok = lines[i].split()
-        if tok[0] == "****":
-            z = None
-        elif z is None:
-            z = ELEMENTS.index(tok[0].capitalize())
-            out[z] = []
+    for line in text.splitlines():
+        tok = line.split("#")[0].split()
+        if not tok or tok[0].upper() in ("BASIS", "END"):
+            continue
+        if tok[0].isalpha():
+            assert len(tok) == 2, f"expected 'element shell', got {line!r}"
+            z, ang = ELEMENTS.index(tok[0].capitalize()), L_OF[tok[1].upper()]
+            out.setdefault(z, []).append((ang, [], []))
         else:
-            ang, nprim = L_OF[tok[0].upper()], int(tok[1])
-            prims = [lines[i + 1 + k].replace("D", "E").split() for k in range(nprim)]
-            assert all(len(p) == 2 for p in prims), f"Z={z}: not a 1-column shell"
-            out[z].append((ang, [p[0] for p in prims], [p[1] for p in prims]))
-            i += nprim
-        i += 1
+            assert len(tok) == 2, f"not a 1-column shell: {line!r}"
+            _, exponents, coefficients = out[z][-1]
+            exponents.append(tok[0].replace("D", "E"))
+            coefficients.append(tok[1].replace("D", "E"))
     return out
 
 
 def same_as_pyscf(stem: str, data: dict) -> list[str]:
-    """Disagreements between the Psi4-derived data and PySCF's own copy."""
+    """Disagreements between the converted data and PySCF's own parser."""
     problems = []
     for z, shells in data.items():
         sym = ELEMENTS[z]
@@ -93,7 +88,7 @@ def same_as_pyscf(stem: str, data: dict) -> list[str]:
 
 
 def to_bse_json(stem: str, data: dict, sha: str) -> dict:
-    url = f"https://github.com/psi4/psi4/blob/{sha}/psi4/share/psi4/basis/{stem}.gbs"
+    url = f"https://github.com/pyscf/pyscf/blob/{sha}/pyscf/gto/basis/{stem}.dat"
     elements = {
         str(z): {
             "electron_shells": [
@@ -113,13 +108,13 @@ def to_bse_json(stem: str, data: dict, sha: str) -> dict:
         "molssi_bse_schema": {"schema_type": "complete", "schema_version": "0.1"},
         "revision_description": (
             f"NOT from the Basis Set Exchange (it has no aug-cc-pVXZ-JKFIT). Data "
-            f"from Psi4 {url} (Molpro weigend_jkfit.libmol, 11 Feb 2010), checked "
-            "equal to PySCF's copy by scripts/import_psi4_jkfit.py. Ne/Ar/Kr are "
+            f"from PySCF {url} (Molpro weigend_jkfit.libmol, 11 Feb 2010), "
+            "converted by scripts/import_pyscf_jkfit.py. Ne/Ar/Kr are "
             "extrapolated; the DZ set is the TZ set truncated (per that header)."
         ),
         "revision_date": "2010-02-11",
         "elements": elements,
-        "version": "psi4-" + sha[:12],
+        "version": "pyscf-" + sha[:12],
         "function_types": ["gto", "gto_spherical"],
         "names": [NAMES[stem]],
         "tags": [],
@@ -134,14 +129,14 @@ def to_bse_json(stem: str, data: dict, sha: str) -> dict:
 def provenance_record(stem: str, data: dict, sha: str) -> dict:
     rec = {
         "file": f"{stem}.json",
-        "source": "psi4",
+        "source": "pyscf",
         "not_in_bse": True,
         "name": NAMES[stem],
-        "psi4_commit": sha,
-        "url": f"https://github.com/psi4/psi4/blob/{sha}/psi4/share/psi4/basis/{stem}.gbs",
+        "pyscf_commit": sha,
+        "url": f"https://github.com/pyscf/pyscf/blob/{sha}/pyscf/gto/basis/{stem}.dat",
         "origin": "Molpro weigend_jkfit.libmol, 11 February 2010",
         "reference": "F. Weigend, Phys. Chem. Chem. Phys. 4, 4285 (2002)",
-        "cross_check": "bit-identical to PySCF's aug-cc-pv?z-jkfit.dat (import_psi4_jkfit.py)",
+        "cross_check": "bit-identical to what PySCF's parser returns (import_pyscf_jkfit.py)",
         "role": "jkfit",
         "elements": sorted(data),
         "extrapolated_elements": [z for z in EXTRAPOLATED if z in data],
@@ -149,7 +144,7 @@ def provenance_record(stem: str, data: dict, sha: str) -> dict:
     if stem == "aug-cc-pvdz-jkfit":
         rec["truncated_from"] = (
             "aug-cc-pVTZ-JKFIT: not published; formed by dropping the highest "
-            "angular momentum of the TZ set (per the Molpro/Psi4/PySCF header)"
+            "angular momentum of the TZ set (per the Molpro/PySCF header)"
         )
     return rec
 
@@ -180,15 +175,16 @@ def write_atomic(path: Path, text: str) -> None:
 
 def update_provenance(records: list[dict]) -> None:
     prov = json.loads(PROVENANCE.read_text())
-    files = {r["file"] for r in records}
-    prov["sets"] = [r for r in prov["sets"] if r["file"] not in files] + records
+    new = {r["file"]: r for r in records}
+    kept = [new.pop(r["file"], r) for r in prov["sets"]]  # replaced in place
+    prov["sets"] = kept + list(new.values())
     write_atomic(PROVENANCE, json.dumps(prov, indent=1) + "\n")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--psi4-dir", type=Path, required=True)
-    ap.add_argument("--sha", required=True, help="psi4 commit the files came from")
+    ap.add_argument("--pyscf-dir", type=Path, required=True)
+    ap.add_argument("--sha", required=True, help="pyscf commit the files came from")
     args = ap.parse_args()
     # All-or-nothing: every set is converted and cross-checked in memory, and
     # nothing (JSON or provenance) is written unless the whole batch passes.
@@ -196,7 +192,7 @@ def main() -> int:
     # record whenever a later set failed.
     bad, docs, records = [], {}, []
     for stem in NAMES:
-        data = parse_gbs((args.psi4_dir / f"{stem}.gbs").read_text())
+        data = parse_nwchem((args.pyscf_dir / f"{stem}.dat").read_text())
         problems = same_as_pyscf(stem, data)
         print(
             f"{stem}: {len(data)} elements, PySCF cross-check: {problems or 'identical'}"

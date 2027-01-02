@@ -6,7 +6,8 @@ version = "0.1.0"
 license = "(MIT OR Apache-2.0) AND MIT AND LGPL-3.0-or-later"
 edition.workspace = true
 description = "Gaussian integrals for ferric: libint2 and libecpint bindings and the terf/terfc kernels"
-exclude = ["/tests"]
+# shim/libecpint/share holds ECP files that ferric never reads.
+exclude = ["/tests", "/shim/libecpint/share"]
 readme.workspace = true
 repository.workspace = true
 homepage.workspace = true

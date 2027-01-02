@@ -33,7 +33,7 @@ from it. The type is BSE's, except for a set whose provenance record carries a
 
 ``--update`` keeps every case already in the output and computes only new
 ones; to recompute a case, delete it from the output first. The aug-cc-pVXZ-JKFIT sets are not in BSE; for them PySCF's own copy is
-used (proved bit-identical to ferric's by scripts/import_psi4_jkfit.py).
+used (ferric's files are converted from it by scripts/import_pyscf_jkfit.py).
 """
 
 from __future__ import annotations
@@ -219,10 +219,10 @@ def element_basis(bundled: str, symbols: set[str]) -> tuple[dict, dict, set[str]
     rec = BY_FILE[REG[bundled] + ".json"]
     for sym in sorted(symbols):
         z = gto.charge(sym)
-        if rec.get("source") == "psi4":
-            # Not in BSE. PySCF's own copy, which import_psi4_jkfit.py proved
-            # bit-identical to the Psi4 file ferric ships: this case checks
-            # ferric's parse/normalization, the import script checks digits.
+        if rec.get("source") == "pyscf":
+            # Not in BSE. ferric's file is converted from PySCF's own by
+            # import_pyscf_jkfit.py: this case checks ferric's
+            # parse/normalization, the import script checks digits.
             assert z in rec["elements"], f"{bundled}: no Z={z}"
             basis[sym] = gto.basis.load(REG[bundled], sym)
             ftypes.add("gto_spherical")

@@ -342,7 +342,7 @@ def main() -> int:
                 "function_type_override and SPHERICAL_OVERRIDE in the fetch "
                 "script)."
             ),
-            # Sets imported from elsewhere (scripts/import_psi4_jkfit.py)
+            # Sets imported from elsewhere (scripts/import_pyscf_jkfit.py)
             # keep their own records.
             "sets": records + kept_non_bse(),
         }

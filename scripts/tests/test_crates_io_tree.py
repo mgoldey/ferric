@@ -95,3 +95,10 @@ def test_the_written_tree_has_the_published_names(tmp_path):
                     assert spec["package"] in published, f"{path}: {dep}"
     # The checkout keeps its own names.
     assert "ferric-scf" in tree.published_crates(ROOT)
+
+
+def test_the_integrals_crate_leaves_out_the_unread_ecp_files():
+    """libecpint's own ECP library is vendored but never read (build.rs turns
+    file reading off), so it is not published."""
+    package = load(ROOT / "crates/ferric-integrals/Cargo.toml")["package"]
+    assert "/shim/libecpint/share" in package["exclude"]

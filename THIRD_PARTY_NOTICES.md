@@ -94,23 +94,23 @@ for the basis set data. The license text is in
 BSE asks users of its software to cite Pritchard and others,
 [J. Chem. Inf. Model. 59, 4814 (2019)](https://doi.org/10.1021/acs.jcim.9b00725).
 
-3 files come from [Psi4](https://github.com/psi4/psi4), because BSE has no
+3 files come from [PySCF](https://github.com/pyscf/pyscf), because BSE has no
 aug-cc-pVXZ-JKFIT: `aug-cc-pv{d,t,q}z-jkfit.json`.
 
 | Item | Detail |
 |---|---|
-| Immediate source | [`psi4/share/psi4/basis`](https://github.com/psi4/psi4/tree/1ea3b9552909a365ea66cc4a10f4b4ca0e522db3/psi4/share/psi4/basis) at commit `1ea3b955`, converted to JSON by `scripts/import_psi4_jkfit.py` |
-| Source named in the Psi4 file | Molpro `weigend_jkfit.libmol`, 11 February 2010 |
+| Immediate source | [`pyscf/gto/basis`](https://github.com/pyscf/pyscf/tree/f3754ed5baad778280dba5ad3f4982a8bed0ec2f/pyscf/gto/basis) at release 2.13.1 (commit `f3754ed5`), converted to JSON by `scripts/import_pyscf_jkfit.py` with the digits unchanged |
+| Source named in the PySCF file | Molpro `weigend_jkfit.libmol`, 11 February 2010 |
 | Original publication | Weigend, Phys. Chem. Chem. Phys. 4, 4285 (2002). Ne, Ar and Kr are extrapolated, and the double-zeta set is the triple-zeta set truncated |
-| Terms | Psi4's README states "Psi4 is free software; you can redistribute it and/or modify it under the terms of the GNU Lesser General Public License as published by the Free Software Foundation, version 3." The basis files state no license of their own. The LGPL-3.0 text is in [`libint2_overrides/COPYING.LESSER`](crates/ferric-integrals/shim/libint2_overrides/COPYING.LESSER) |
+| Terms | PySCF is under Apache-2.0, in [`LICENSE-APACHE`](LICENSE-APACHE). The basis files state no license of their own |
 
 ### ECP library files vendored with libecpint
 
 `crates/ferric-integrals/shim/libecpint/share/libecpint/` holds LANL2DZ and
 Stuttgart/Cologne `ecpNNmdf` ECPs (`raw/`, and `xml/` converted from them).
 ferric does not read them: it builds libecpint with file reading off and passes
-the ECPs of the basis sets above. They are not in any wheel. They are in the
-`ferric-qc-integrals` crate and the sdist.
+the ECPs of the basis sets above. They are in the repository only. The
+`ferric-qc-integrals` crate excludes them, and no wheel holds them.
 
 - `raw/lanl2dz.ecp` says it came from the EMSL Basis Set Exchange. Original
   publications: Hay and Wadt, J. Chem. Phys. 82, 270, 284 and 299 (1985).

@@ -3,7 +3,7 @@
   "schema_type": "complete",
   "schema_version": "0.1"
  },
- "revision_description": "NOT from the Basis Set Exchange (it has no aug-cc-pVXZ-JKFIT). Data from Psi4 https://github.com/psi4/psi4/blob/1ea3b9552909a365ea66cc4a10f4b4ca0e522db3/psi4/share/psi4/basis/aug-cc-pvdz-jkfit.gbs (Molpro weigend_jkfit.libmol, 11 Feb 2010), checked equal to PySCF's copy by scripts/import_psi4_jkfit.py. Ne/Ar/Kr are extrapolated; the DZ set is the TZ set truncated (per that header).",
+ "revision_description": "NOT from the Basis Set Exchange (it has no aug-cc-pVXZ-JKFIT). Data from PySCF https://github.com/pyscf/pyscf/blob/f3754ed5baad778280dba5ad3f4982a8bed0ec2f/pyscf/gto/basis/aug-cc-pvdz-jkfit.dat (Molpro weigend_jkfit.libmol, 11 Feb 2010), converted by scripts/import_pyscf_jkfit.py. Ne/Ar/Kr are extrapolated; the DZ set is the TZ set truncated (per that header).",
  "revision_date": "2010-02-11",
  "elements": {
   "1": {
@@ -11173,7 +11173,7 @@
    ]
   }
  },
- "version": "psi4-1ea3b9552909",
+ "version": "pyscf-f3754ed5baad",
  "function_types": [
   "gto",
   "gto_spherical"
