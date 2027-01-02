@@ -120,7 +120,7 @@ fn targets() -> Vec<Target> {
         t("cc2", W_STO, "[method]\nkind = \"cc2\"\n"),
         t("adc2", W_STO, "[method]\nkind = \"adc2\"\n"),
         t("rt-tddft", H2_STO, "[method]\nkind = \"rt-tddft\"\n"),
-        t("rt-tddft+gaussian", H2_STO, "[method]\nkind = \"rt-tddft\"\n[rt]\nfield = \"gaussian\"\namplitude = 0.01\nomega = 0.5\ncenter = 10.0\nwidth = 3.0\n"),
+        t("rt-tddft+gaussian", H2_STO, "[method]\nkind = \"rt-tddft\"\n[rt]\nfield = \"gaussian\"\namplitude = 0.01\nomega = 0.5\ncenter = 10.0\nwidth = 3.0\ndensity_cubes = \"target/h2-rt\"\n"),
         t("linlccd", W_STO, "[method]\nkind = \"linlccd\"\n"),
         t("drpa", W_STO, "[method]\nkind = \"drpa\"\n"),
         t("rpax", W_STO, "[method]\nkind = \"rpax\"\n"),
